@@ -1,15 +1,14 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 /**
- * Every path the platform touches. The whole runtime state lives in `data/`, except the
- * pi-durable session database (`runtime.db`) which pi-durable owns exclusively.
+ * Every path the platform touches. The whole runtime state lives in the data directory, except
+ * the pi-durable session database (`runtime.db`) which pi-durable owns exclusively.
  */
-const ROOT = process.cwd();
-
 export const DATA_DIR = process.env.PI_BOT_DATA
   ? path.resolve(process.env.PI_BOT_DATA)
-  : path.join(ROOT, 'data');
+  : path.join(os.homedir(), '.pi-bot');
 
 export const PATHS = {
   data: DATA_DIR,
