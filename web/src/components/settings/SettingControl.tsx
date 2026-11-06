@@ -15,6 +15,7 @@ function formatGroupedK(tokens: number): string {
 /** 服务端值 → 输入框草稿（`unit: 'k'` 的字段换算成 k 显示）。 */
 export function displayValue(spec: SettingSpec, stored: unknown): string | boolean {
   if (spec.type === 'boolean') return stored === true;
+  if (spec.type === 'string') return typeof stored === 'string' ? stored : String(spec.default ?? '');
   const value = typeof stored === 'number' ? stored : Number(spec.default);
   if (!Number.isFinite(value)) return '';
   return spec.unit === 'k' ? formatTokensAsK(value) : String(value);
@@ -24,8 +25,9 @@ export function displayValue(spec: SettingSpec, stored: unknown): string | boole
  * 输入框草稿 → 服务端值。`unit: 'k'` 的字段在这里乘回 1000（唯一一处换算），
  * 越界/非整数抛中文错误，交给保存逻辑显示。
  */
-export function toStoredValue(spec: SettingSpec, draft: string | boolean): number | boolean {
+export function toStoredValue(spec: SettingSpec, draft: string | boolean): number | boolean | string {
   if (spec.type === 'boolean') return draft === true;
+  if (spec.type === 'string') return String(draft ?? '').trim();
   const raw = String(draft).trim();
   if (raw === '') throw new Error(`${spec.label}不能为空`);
   const shown = Number(raw);
@@ -68,6 +70,7 @@ export const SettingControl: React.FC<SettingControlProps> = ({
   onChange,
 }) => {
   const id = `setting-${spec.key.replace(/[^\w-]/g, '-')}`;
+  const isText = spec.type === 'string';
   const min = spec.min !== undefined ? (spec.unit === 'k' ? spec.min / 1000 : spec.min) : undefined;
   const max = spec.max !== undefined ? (spec.unit === 'k' ? spec.max / 1000 : spec.max) : undefined;
 
@@ -101,6 +104,15 @@ export const SettingControl: React.FC<SettingControlProps> = ({
               }`}
             />
           </button>
+        ) : isText ? (
+          <input
+            id={id}
+            type="text"
+            value={String(draft ?? '')}
+            disabled={disabled}
+            onChange={(e) => onChange(e.target.value)}
+            className="w-44 flex-shrink-0 px-2.5 py-1.5 rounded-xl border border-zinc-200 bg-white text-xs text-zinc-800 outline-none transition-colors focus:border-zinc-400 disabled:bg-zinc-50"
+          />
         ) : (
           <div className="relative flex-shrink-0">
             <input

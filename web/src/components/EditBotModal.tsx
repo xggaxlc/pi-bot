@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Pencil, X } from 'lucide-react';
 import { api } from '../lib/api';
-import type { ApprovalMode, BotConfig, CompactionPolicy } from '../types';
+import type { ApprovalMode, BotConfig, CompactionPolicy, SettingsPayload } from '../types';
 
 interface BotEditorPayload extends BotConfig {
   soul?: string;
@@ -33,12 +33,22 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
   const [memory, setMemory] = useState('');
   const [memoryLimit, setMemoryLimit] = useState(0);
   const [approvalMode, setApprovalMode] = useState<ApprovalMode>('default');
+  /** 全局默认模型（`values['model.default']`）；空串表示自动挑选。模型不再在 Bot 里选。 */
+  const [globalModel, setGlobalModel] = useState('');
 
   useEffect(() => {
     if (!open || !bot) return;
     let cancelled = false;
     setLoading(true);
     setError('');
+    // 只读提示用：全局默认模型。读不到就只说「跟随全局」，不影响保存。
+    api<SettingsPayload>('/api/settings')
+      .then((settings) => {
+        if (!cancelled) setGlobalModel(String(settings.values['model.default'] ?? ''));
+      })
+      .catch(() => {
+        if (!cancelled) setGlobalModel('');
+      });
     api<BotEditorPayload>(`/api/bots/${encodeURIComponent(bot.id)}`)
       .then((detail) => {
         if (cancelled) return;
@@ -151,6 +161,17 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                       className="w-full px-3 py-2 rounded-xl border border-zinc-200 bg-zinc-100 text-xs font-mono text-zinc-500"
                     />
                   </div>
+
+                  <p className="rounded-xl border border-zinc-200 bg-zinc-50/60 px-3 py-2 text-[11px] text-zinc-500 leading-relaxed">
+                    模型：跟随全局（{globalModel || '自动'}） · 可在对话窗口临时切换
+                    {bot?.model ? (
+                      <span className="block text-[10.5px] text-zinc-400">
+                        当前会话模型：{bot.model.provider}/{bot.model.modelId}（在对话窗口切换）
+                      </span>
+                    ) : (
+                      <span className="block text-[10.5px] text-zinc-400">当前会话还没有指定模型，走全局默认。</span>
+                    )}
+                  </p>
 
                   <div>
                     <label htmlFor="edit-bot-soul" className="block font-medium text-zinc-700 mb-1">人设（SOUL）</label>

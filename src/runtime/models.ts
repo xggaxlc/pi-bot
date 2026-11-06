@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { ModelInfo, ModelRef } from '../domain/types.js';
+import { readGlobalSettings } from '../domain/settings.js';
 import { createLogger } from '../log.js';
 
 const log = createLogger('models');
@@ -122,8 +123,25 @@ export class ModelManager {
     return found ? { provider: found.provider, modelId: found.id } : undefined;
   }
 
-  /** Fallback when a bot has no model configured: an explicit env override, then a fast remote model. */
+  /** The last `model.default` value that did not resolve, so one bad setting warns once, not per request. */
+  private warnedModelDefault: string | undefined;
+
+  /**
+   * The model a conversation with no model of its own gets: the `model.default` setting, then `PI_BOT_MODEL`,
+   * then a fast remote model. Read from `settings.yaml` on every call (a small synchronous yaml read): a saved
+   * change must apply to the next conversation without a restart, so there is no cache to invalidate.
+   */
   defaultModelRef(): ModelRef | undefined {
+    const configured = String(readGlobalSettings()['model.default'] ?? '').trim();
+    if (configured) {
+      const fromSettings = this.resolve(configured);
+      if (fromSettings) return fromSettings;
+      // A model that is no longer in the catalog must not break startup or a thread create: warn once, fall through.
+      if (this.warnedModelDefault !== configured) {
+        this.warnedModelDefault = configured;
+        log.warn(`model.default「${configured}」不在模型目录里，改用环境变量/自动挑选`);
+      }
+    }
     const fromEnv = process.env.PI_BOT_MODEL;
     if (fromEnv?.includes('/')) {
       const [provider, ...rest] = fromEnv.split('/');

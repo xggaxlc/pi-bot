@@ -200,19 +200,21 @@ export interface SettingSpec {
   group: string;
   label: string;
   hint?: string;
-  type: 'int' | 'boolean';
+  type: 'int' | 'boolean' | 'string' | 'enum';
   /** 显示单位：`k` 表示输入框显示千 token，存储仍是原始 token。 */
-  unit?: 'k' | 'min';
-  default: number | boolean;
+  unit?: 'k' | 'min' | 'count' | '';
+  default: number | boolean | string;
   overridable: boolean;
   min?: number;
   max?: number;
+  /** `type === 'enum'` 时的可选值。 */
+  options?: Array<{ value: string; label: string }>;
 }
 
 /** `GET /api/settings` / `PUT /api/settings` 的响应。 */
 export interface SettingsPayload {
   schema: SettingSpec[];
-  values: Record<string, number | boolean>;
+  values: Record<string, number | boolean | string>;
   sources: Record<string, 'default' | 'global'>;
   /** 按模型覆盖的压缩阈值，key 是 `<provider>/<modelId>`，值是 token 数。 */
   modelCompaction: Record<string, number>;

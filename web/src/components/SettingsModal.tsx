@@ -67,6 +67,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [overrideDrafts, setOverrideDrafts] = useState<Record<string, string>>({});
   const [bots, setBots] = useState<BotConfig[]>([]);
   const [modelWindows, setModelWindows] = useState<Record<string, number>>({});
+  /** `/api/models` 的原始列表：通用 tab 的默认模型下拉用它拼 `"<provider>/<id>"`。 */
+  const [models, setModels] = useState<Array<{ id: string; provider: string }>>([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -120,8 +122,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           }
         }
         setModelWindows(windows);
+        setModels(models.map((model) => ({ id: model.id, provider: model.provider })));
       })
-      .catch(() => setModelWindows({}));
+      .catch(() => {
+        setModelWindows({});
+        setModels([]);
+      });
   }, [open, load]);
 
   const specByKey = useMemo(() => {
@@ -135,6 +141,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     [payload],
   );
   const limitSpecs = useMemo(() => (payload?.schema ?? []).filter((spec) => spec.group === 'limits'), [payload]);
+  const generalSpecs = useMemo(() => (payload?.schema ?? []).filter((spec) => spec.group === 'general'), [payload]);
   const advancedContextSpecs = contextSpecs.filter((spec) => !PINNED_CONTEXT_KEYS.includes(spec.key));
 
   /** 表里出现的模型：已有覆盖的 + 各 Bot 正在用的，去重排序。 */
@@ -167,14 +174,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setDrafts((prev) => ({ ...prev, [key]: next }));
   };
 
-  const collectValuePatch = (): Record<string, number | boolean> => {
+  const collectValuePatch = (): Record<string, number | boolean | string> => {
     if (!payload) return {};
-    const patch: Record<string, number | boolean> = {};
+    const patch: Record<string, number | boolean | string> = {};
     for (const spec of payload.schema) {
       const draft = drafts[spec.key];
       if (draft === undefined) continue;
       const stored = toStoredValue(spec, draft);
       const initial = payload.values[spec.key];
+      if (typeof stored === 'string') {
+        if (stored !== String(initial ?? '')) patch[spec.key] = stored;
+        continue;
+      }
       if (typeof stored === 'boolean' || typeof initial === 'boolean') {
         if (Boolean(stored) !== Boolean(initial)) patch[spec.key] = Boolean(stored);
         continue;
@@ -223,6 +234,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     } finally {
       setSaving(false);
     }
+  };
+
+  /** `model.default` 是模型引用而不是自由文本：下拉里用 `"<provider>/<id>"` 作值，空串 = 自动。 */
+  const renderModelDefault = (spec: SettingSpec) => {
+    const value = String(drafts[spec.key] ?? '');
+    const known = models.some((model) => `${model.provider}/${model.id}` === value);
+    return (
+      <div key={spec.key} className="space-y-1.5">
+        <label htmlFor="setting-model-default" className="font-medium text-zinc-700">
+          {spec.label}
+        </label>
+        <div className="relative">
+          <select
+            id="setting-model-default"
+            value={value}
+            disabled={saving || loading}
+            onChange={(e) => setDraft(spec.key, e.target.value)}
+            className="w-full appearance-none px-3 py-2 pr-8 rounded-xl border border-zinc-200 bg-white text-xs text-zinc-800 outline-none cursor-pointer hover:border-zinc-300 transition-colors disabled:bg-zinc-50"
+          >
+            <option value="">自动（跟随模型目录挑选）</option>
+            {models.map((model) => (
+              <option key={`${model.provider}/${model.id}`} value={`${model.provider}/${model.id}`}>
+                {model.id}（{model.provider}）
+              </option>
+            ))}
+            {value && !known && <option value={value}>{value}（不在目录里）</option>}
+          </select>
+          <ChevronDown className="w-3.5 h-3.5 text-zinc-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+        </div>
+        {spec.hint && <p className="text-[11px] text-zinc-400 leading-relaxed">{spec.hint}</p>}
+        {payload?.sources?.[spec.key] === 'global' && (
+          <p className="text-[10.5px] text-zinc-400">当前：{value || '自动'}</p>
+        )}
+      </div>
+    );
   };
 
   const renderSetting = (spec: SettingSpec) => (
@@ -396,7 +442,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   )}
                 </div>
               ) : tab === 'general' ? (
-                placeholderTab('通用设置')
+                <div className="space-y-4">
+                  <div>
+                    <h3 className="font-medium text-zinc-800">模型</h3>
+                    <p className="mt-1 text-[11px] text-zinc-400 leading-relaxed">
+                      会话窗口里可临时切换模型；这里只决定新会话的默认值。
+                    </p>
+                  </div>
+                  <div className="space-y-4">
+                    {generalSpecs.map((spec) =>
+                      spec.key === 'model.default' ? renderModelDefault(spec) : renderSetting(spec),
+                    )}
+                  </div>
+                  {generalSpecs.length === 0 && (
+                    <p className="text-[11px] text-zinc-400">服务端没有 `general` 分组的设置项。</p>
+                  )}
+                </div>
               ) : tab === 'security' ? (
                 placeholderTab('安全设置')
               ) : tab === 'data' ? (
