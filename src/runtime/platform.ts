@@ -601,44 +601,64 @@ export class Platform {
     };
     this.subscriptions.set(conversationId, subscription);
 
+    // Opening a subscription awaits storage; a rejection here used to be an unhandled rejection (which ends
+    // the process on Node >= 15) and left the entry in `subscriptions` with no watch, so every later
+    // `subscribe()` for that conversation returned a zombie. Fail loudly, clean up, and let the next call retry.
     void (async () => {
-      const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
-      if (!conversation) {
-        this.subscriptions.delete(conversationId);
-        return;
-      }
-      // Seed the seen set and the index with what is already there.
-      const page = await conversation.entries({ order: 'descending' }, 200, undefined, ctx);
-      for (const record of page.items) {
-        seen.add(String(record.id));
-        this.indexEntry(conversationId, record);
-      }
-      const watch = await conversation.watch(ctx, { min: 50, max: 200 });
-      watchHandle = watch;
-      if (stopped) {
-        void watch.stop();
-        return;
-      }
-      const fresh = this.liveFrom(watch.value);
-      for (const target of listeners) target.onLive(fresh);
-
-      watch.start(async (call) => {
-        if (call.kind !== 'value') return;
-        const appended: ThreadEntry[] = [];
-        for (const record of call.value.entries) {
-          const id = String(record.id);
-          if (seen.has(id)) continue;
-          seen.add(id);
+      try {
+        const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
+        if (!conversation) {
+          if (this.subscriptions.get(conversationId) === subscription) this.subscriptions.delete(conversationId);
+          return;
+        }
+        // Seed the seen set and the index with what is already there.
+        const page = await conversation.entries({ order: 'descending' }, 200, undefined, ctx);
+        for (const record of page.items) {
+          seen.add(String(record.id));
           this.indexEntry(conversationId, record);
-          const entry = this.toThreadEntry(record);
-          if (entry) appended.push(entry);
         }
-        if (appended.length > 0) {
-          for (const target of listeners) target.onEntries(appended);
+        const watch = await conversation.watch(ctx, { min: 50, max: 200 });
+        watchHandle = watch;
+        if (stopped) {
+          void watch.stop();
+          return;
         }
-        const live = this.liveFrom(call.value);
-        for (const target of listeners) target.onLive(live);
-      });
+        const fresh = this.liveFrom(watch.value);
+        for (const target of listeners) target.onLive(fresh);
+
+        watch.start(async (call) => {
+          if (call.kind !== 'value') return;
+          // A throwing listener or index write must not escape as an unhandled rejection of the watch callback.
+          try {
+            const appended: ThreadEntry[] = [];
+            for (const record of call.value.entries) {
+              const id = String(record.id);
+              if (seen.has(id)) continue;
+              seen.add(id);
+              this.indexEntry(conversationId, record);
+              const entry = this.toThreadEntry(record);
+              if (entry) appended.push(entry);
+            }
+            if (appended.length > 0) {
+              for (const target of listeners) target.onEntries(appended);
+            }
+            const live = this.liveFrom(call.value);
+            for (const target of listeners) target.onLive(live);
+          } catch (error) {
+            log.warn(`thread subscription callback failed for ${conversationId}`, error);
+          }
+        });
+      } catch (error) {
+        log.warn(`thread subscription failed for ${conversationId}`, error);
+        // Only drop the entry this attempt created: a later `subscribe()` may already have replaced it.
+        if (this.subscriptions.get(conversationId) === subscription) this.subscriptions.delete(conversationId);
+        try {
+          await watchHandle?.stop();
+        } catch (stopError) {
+          log.warn('stopping a failed subscription failed', stopError);
+        }
+        watchHandle = undefined;
+      }
     })();
 
     return () => {
