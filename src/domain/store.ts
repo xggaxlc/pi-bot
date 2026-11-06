@@ -460,8 +460,10 @@ export class DomainStore {
    */
   resolveCwd(bot: BotConfig): string {
     const workspaceId = bot.workspace ?? (bot.team ? this.getTeam(bot.team)?.workspace : undefined);
-    const workspace = workspaceId ? this.getWorkspace(workspaceId) : undefined;
+    const workspace = workspaceId ? this.getWorkspace(workspaceId) : this.listWorkspaces()[0];
     if (workspace && fs.existsSync(workspace.path)) return workspace.path;
+    // A bot in a team defaults to the project root
+    if (bot.team && fs.existsSync(process.cwd())) return process.cwd();
     ensureDir(botHome(bot.id));
     return botHome(bot.id);
   }
@@ -487,8 +489,13 @@ export class DomainStore {
     }
     if (this.readBotIds().length > 0) return;
 
-    // First run: a software team plus a standalone assistant, so the app is usable immediately.
-    this.createTeamFromTemplate('software-project', { name: 'A 项目' });
+    // First run: create default workspace, a software team, and an assistant.
+    const workspace = this.createWorkspace({
+      name: 'pi-bot',
+      path: process.cwd(),
+      description: '当前项目仓库',
+    });
+    this.createTeamFromTemplate('software-project', { name: 'A 项目', workspace: workspace.id });
     this.createBotFromTemplate('assistant', { name: '助理' });
   }
 }

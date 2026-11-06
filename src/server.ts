@@ -61,7 +61,7 @@ app.post('/api/bots', async (c) => {
     title?: string;
     avatar?: BotConfig['avatar'];
     soul?: string;
-    model?: BotConfig['model'];
+    model?: BotConfig['model'] | string;
     thinkingLevel?: BotConfig['thinkingLevel'];
     team?: string | null;
     workspace?: string | null;
@@ -69,6 +69,9 @@ app.post('/api/bots', async (c) => {
   };
   if (!body.name?.trim()) return c.json({ error: 'name 必填' }, 400);
   try {
+    const resolvedModel = body.model
+      ? (typeof body.model === 'string' ? platform.models.resolve(body.model) : body.model)
+      : platform.models.defaultModelRef();
     const bot = body.template
       ? platform.store.createBotFromTemplate(body.template, { name: body.name, team: body.team ?? null, workspace: body.workspace ?? null })
       : platform.store.createBot({
@@ -76,7 +79,7 @@ app.post('/api/bots', async (c) => {
           title: body.title,
           avatar: body.avatar,
           soul: body.soul,
-          model: body.model ?? platform.models.defaultModelRef(),
+          model: resolvedModel,
           thinkingLevel: body.thinkingLevel,
           team: body.team ?? null,
           workspace: body.workspace ?? null,
@@ -91,11 +94,24 @@ app.patch('/api/bots/:id', async (c) => {
   const id = c.req.param('id');
   const existing = platform.store.getBot(id);
   if (!existing) return c.json({ error: 'Bot 不存在' }, 404);
-  const body = (await c.req.json()) as Partial<BotConfig> & { soul?: string };
-  const { soul, ...patch } = body;
-  const next = platform.store.saveBot({ ...existing, ...patch, id });
+  const body = (await c.req.json()) as Partial<BotConfig> & { soul?: string; model?: BotConfig['model'] | string | null };
+  const { soul, model, ...patch } = body;
+  let resolvedModel = existing.model;
+  if (model === null || model === '') {
+    resolvedModel = undefined;
+  } else if (model !== undefined) {
+    resolvedModel = typeof model === 'string' ? platform.models.resolve(model) : model;
+  }
+  const next = platform.store.saveBot({ ...existing, ...patch, id, model: resolvedModel });
   if (typeof soul === 'string') platform.store.writeSoul(id, soul);
-  return c.json({ ...next, soul: platform.store.readSoul(id) });
+
+  // Refresh active threads for this bot so the newly selected model & thinking level take effect immediately!
+  const threads = await platform.listThreads(id);
+  for (const thread of threads) {
+    await platform.refreshMemory(thread.conversationId);
+  }
+
+  return c.json({ ...next, soul: platform.store.readSoul(id), cwd: platform.store.resolveCwd(next) });
 });
 
 app.delete('/api/bots/:id', (c) => {

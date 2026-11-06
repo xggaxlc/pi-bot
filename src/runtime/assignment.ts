@@ -1,4 +1,4 @@
-import { AssistantEntry, configure, defineTask } from '@earendil-works/pi-durable';
+import { AssistantEntry, defineTask } from '@earendil-works/pi-durable';
 import type { ConversationId } from '@earendil-works/pi-durable';
 import type { PluginServices } from './services.js';
 import type { TaskStatus } from '../domain/types.js';
@@ -45,21 +45,36 @@ export function createAssignmentTask(services: PluginServices) {
     initial: () => ({ phase: 'open' }),
     phases: {
       open: async (task, runtime, ctx) => {
-        const target = services.store.getBot(services.getTask(task.input.taskId)?.toBotId ?? '');
+        const boardTask = services.getTask(task.input.taskId);
+        const target = services.store.getBot(boardTask?.toBotId ?? '');
         if (!target) throw new Error(`任务目标 Bot 不存在: ${task.input.taskId}`);
 
+        let targetConvId = '';
         await runtime.commit(async (tx) => {
           const existing = (await tx.scanConversations({ ownerTaskId: runtime.taskId }, 1)).items[0];
           const conversation =
             existing ??
             (await tx.createConversation({ ownership: { kind: 'task', taskId: runtime.taskId } }));
+          targetConvId = conversationKey(conversation.id);
           if (!existing) {
-            // The child starts as a copy of the delegator's agent; drop the lead-only tools so a
-            // worker can never delegate further and blow up the depth budget.
-            await configure(tx, conversation.id, {});
+            await services.initThread(tx, conversation.id, {
+              botId: target.id,
+              kind: 'task',
+              title: task.input.title,
+              taskId: task.input.taskId,
+              depth: boardTask?.depth ?? 1,
+            });
           }
-          return { status: 'running', checkpoint: { phase: 'run', conversationId: conversationKey(conversation.id), startedAt: Date.now() } } as const;
+          return { status: 'running', checkpoint: { phase: 'run', conversationId: targetConvId, startedAt: Date.now() } } as const;
         }, ctx);
+
+        if (boardTask && targetConvId) {
+          services.db.upsertTask({
+            ...boardTask,
+            conversationId: targetConvId,
+            updatedAt: Date.now(),
+          });
+        }
       },
 
       run: async (task, runtime, ctx) => {

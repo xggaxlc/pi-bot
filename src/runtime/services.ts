@@ -1,3 +1,4 @@
+import type { ConversationId, Tx } from '@earendil-works/pi-durable';
 import type { BotConfig, TaskStatus, TeamConfig, TeamTask, ThreadKind } from '../domain/types.js';
 import type { MemoryScope, MemoryStore, MemoryView } from '../memory/store.js';
 import type { MemoryConfig } from '../memory/config.js';
@@ -16,6 +17,12 @@ export interface PluginServices {
   /** Resolve who is speaking: the bot, its team, and the thread metadata for a conversation. */
   whoIs(conversationId: string): Promise<{ bot: BotConfig; team: TeamConfig | undefined }>;
   leadTeamOf(bot: BotConfig): TeamConfig | undefined;
+
+  initThread(
+    tx: Tx,
+    conversationId: ConversationId,
+    init: { botId: string; kind: ThreadKind; title: string; taskId?: string; depth?: number },
+  ): Promise<void>;
 
   assignTask(input: {
     fromConversationId: string;

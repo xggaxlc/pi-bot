@@ -51,8 +51,15 @@ export class ModelManager {
     }));
   }
 
-  resolve(ref: ModelRef | undefined): ModelRef | undefined {
-    if (!ref?.provider || !ref?.modelId) return undefined;
+  resolve(ref: ModelRef | string | undefined): ModelRef | undefined {
+    if (!ref) return undefined;
+    if (typeof ref === 'string') {
+      const trimmed = ref.trim();
+      if (!trimmed) return undefined;
+      const all = this.runtime?.getAllModels() ?? [];
+      const exact = all.find((m) => `${m.provider}/${m.id}` === trimmed || m.id === trimmed);
+      return exact ? { provider: exact.provider, modelId: exact.id } : undefined;
+    }
     const found = this.runtime?.getAllModels().find((model) => model.provider === ref.provider && model.id === ref.modelId);
     return found ? { provider: found.provider, modelId: found.id } : undefined;
   }

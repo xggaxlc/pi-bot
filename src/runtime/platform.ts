@@ -3,7 +3,7 @@ import path from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord';
 import { Harness, createRegistry } from '@earendil-works/pi-durable';
-import type { Conversation, ConversationView, EntryRecord, Extension, TaskId, Tx } from '@earendil-works/pi-durable';
+import type { Conversation, ConversationId, ConversationView, EntryRecord, Extension, TaskId, Tx } from '@earendil-works/pi-durable';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { PATHS, DEFAULTS, botSkillsDir, ensureDir } from '../config.js';
@@ -20,7 +20,7 @@ import { resolveMemoryConfig } from '../memory/config.js';
 import { MemoryDb } from '../memory/db.js';
 import type { MemoryScope } from '../memory/store.js';
 import { createLogger } from '../log.js';
-import { AppThread } from './docs.js';
+import { AppThread, AppThreadIndex } from './docs.js';
 import type { ThreadDoc } from './docs.js';
 import { EventBus } from './events.js';
 import { conversationIdOf, conversationKey } from './ids.js';
@@ -211,21 +211,33 @@ export class Platform {
       memoryProposals: (input) => platform.memoryProposals(input),
       refreshThreadMemory: (conversationId) => platform.refreshMemory(conversationId),
       memoryConfig: (bot) => resolveMemoryConfig(bot),
+      initThread: (tx, conversationId, init) => platform.initThread(tx, conversationId, init),
     };
   }
 
   // --------------------------------------------------------------- threads
   async whoIs(conversationId: string): Promise<{ bot: BotConfig; team: TeamConfig | undefined; thread: ThreadDoc | undefined }> {
     const thread = await this.harness.snapshot(AppThread, conversationIdOf(conversationId), ctx);
-    const botId = thread?.botId ?? '';
+    let botId = thread?.botId ?? '';
+    if (!botId) {
+      const index = await this.harness.snapshot(AppThreadIndex, ctx);
+      const indexed = index?.threads[conversationId];
+      if (indexed?.botId) {
+        botId = indexed.botId;
+      } else {
+        const allTasks = this.db.listTasks({ limit: 100 });
+        const matching = allTasks.find((t) => t.conversationId === conversationId);
+        if (matching?.toBotId) botId = matching.toBotId;
+      }
+    }
     const bot = this.store.getBot(botId);
     if (!bot) throw new Error(`会话 ${conversationId} 不属于任何已知 Bot`);
     const team = bot.team ? this.store.getTeam(bot.team) : undefined;
     return { bot, team, thread };
   }
 
-  async initThread(tx: Tx, conversationId: number, init: { botId: string; kind: 'dm' | 'task' | 'group'; title: string; taskId?: string; depth?: number }): Promise<void> {
-    await this.threads.applyThread(tx, conversationId as never, init);
+  async initThread(tx: Tx, conversationId: ConversationId, init: { botId: string; kind: 'dm' | 'task' | 'group'; title: string; taskId?: string; depth?: number }): Promise<void> {
+    await this.threads.applyThread(tx, conversationId, init);
   }
 
   async ensureDmThread(botId: string): Promise<Conversation> {
