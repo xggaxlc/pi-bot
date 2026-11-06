@@ -14,7 +14,7 @@ import type { ApprovalRequest } from '../db.js';
 import { DomainStore } from '../domain/store.js';
 import { effectiveCompaction, envelopeCompaction, estimateTokens, loadCompactionSettings, reserveFromTrigger } from '../domain/compaction.js';
 import { loadSecurityPolicy, effectiveRules, isDangerousCommand, isInside, CAPABILITIES } from '../domain/security.js';
-import { getSpec, resolveSettings } from '../domain/settings.js';
+import { getSpec, resolveSettings, triggerTokensForModel } from '../domain/settings.js';
 import type { Capability } from '../domain/security.js';
 import type { BotConfig, TeamConfig, TeamTask } from '../domain/types.js';
 import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
@@ -1389,10 +1389,8 @@ export class Platform {
     this.store.saveBot({ ...bot, security: { ...bot.security, rules } });
   }
 
-  /** One bot's compaction trigger in tokens (`compaction.triggerTokens`), never below the schema default. */
-  private triggerTokensFor(botId: string): number {
-    const value = Number(resolveSettings(botId).values['compaction.triggerTokens']);
-    if (Number.isFinite(value) && value > 0) return value;
+  /** The schema default, used only when no model ref can be resolved at all (gate fails open elsewhere). */
+  private compactionTriggerDefault(): number {
     const fallback = Number(getSpec('compaction.triggerTokens')?.default ?? 400_000);
     return Number.isFinite(fallback) && fallback > 0 ? fallback : 400_000;
   }
@@ -1402,10 +1400,10 @@ export class Platform {
    *
    * `reserveTokens` is "how much room the context must leave", so the user-facing trigger ("compact once
    * this many tokens accumulate") is its complement: `reserve = window - trigger`. The base library keys
-   * `modelOverrides` by the exact `provider/modelId` of the agent's model ref, so each model a bot names gets
-   * its own entry, built from the *smallest* trigger of the bots using it (the most eager bot sets the line;
-   * a bot with a later trigger declines in `allowThresholdCompaction`). A model no bot names falls back to
-   * the most conservative entry we know, or to the legacy reserve when nothing is known.
+   * `modelOverrides` by the exact `"<provider>/<modelId>"` of the agent's model ref, so each model a bot names gets
+   * its own entry, built from that model's own threshold (`triggerTokensForModel`: the per-model table, else
+   * the global value — never a bot-level setting, since a bot's model can change). A model no bot names
+   * falls back to the most conservative entry we know, or to the legacy reserve when nothing is known.
    */
   private compactionSettings(): {
     enabled: boolean;
@@ -1425,10 +1423,8 @@ export class Platform {
       // Unknown window: no guess, the global fallback covers it.
       if (!window || window <= 0) continue;
       const key = `${ref.provider}/${ref.modelId}`;
-      const trigger = this.triggerTokensFor(bot.id);
-      const known = perModel.get(key);
-      if (known) known.trigger = Math.min(known.trigger, trigger);
-      else perModel.set(key, { window, trigger });
+      if (perModel.has(key)) continue; // already seen: the trigger belongs to the model, not the bot
+      perModel.set(key, { window, trigger: triggerTokensForModel(key) });
     }
 
     const modelOverrides: Record<string, { reserveTokens: number }> = {};
@@ -1461,12 +1457,13 @@ export class Platform {
       const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
       if (!conversation) return true;
       const view = await conversation.context(ctx);
-      const window = this.models.contextWindow(bot.model ?? this.models.defaultModelRef());
+      const modelRef = bot.model ?? this.models.defaultModelRef();
+      const window = this.models.contextWindow(modelRef);
       if (!window) return true;
       const tokens = estimateTokens(view.messages);
       if (tokens <= 0) return true;
-      // Same line the harness used to decide: the bot's own trigger, capped at 90% of its window.
-      const trigger = this.triggerTokensFor(bot.id);
+      // Same line the harness used to decide: the current model's own threshold, capped at 90% of its window.
+      const trigger = modelRef ? triggerTokensForModel(`${modelRef.provider}/${modelRef.modelId}`) : this.compactionTriggerDefault();
       const capped = Math.min(trigger, Math.floor(window * 0.9));
       if (tokens > capped) return true;
       // Below the line by `backgroundTokens`: let a background compaction start early.

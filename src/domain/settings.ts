@@ -278,6 +278,78 @@ export function writeGlobalSettings(patch: Record<string, unknown>): Record<stri
   return readGlobalSettings();
 }
 
+// ------------------------------------------------------------------ per-model compaction
+
+/** Same bounds as `compaction.triggerTokens`; a row outside them is dirty and ignored/refused. */
+const MODEL_TRIGGER_MIN = 8192;
+const MODEL_TRIGGER_MAX = 2_000_000;
+
+/**
+ * The per-model table lives at the top level of `settings.yaml`, beside `keys`:
+ * `modelCompaction: { "magpie/remote-magpie/opencode-go/…": 600000 }`.
+ * A model's own row beats the global `compaction.triggerTokens`; the window cap is applied later.
+ */
+function modelCompactionTable(file: SettingsFile): Record<string, unknown> {
+  const table = file.modelCompaction;
+  return table && typeof table === 'object' && !Array.isArray(table) ? (table as Record<string, unknown>) : {};
+}
+
+/** `<provider>/<modelId>`, exactly as the harness keys its own `modelOverrides`. */
+function checkModelKey(modelKey: string): string {
+  const key = modelKey.trim();
+  if (!key.includes('/')) throw new Error(`模型 key 需要形如 "<provider>/<modelId>"：${modelKey}`);
+  return key;
+}
+
+function checkModelTrigger(value: unknown, modelKey: string): number {
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < MODEL_TRIGGER_MIN || parsed > MODEL_TRIGGER_MAX) {
+    throw new Error(`${modelKey} 的压缩阈值需要是 ${MODEL_TRIGGER_MIN} 到 ${MODEL_TRIGGER_MAX} 的整数`);
+  }
+  return parsed;
+}
+
+/** The table, cleaned: a hand-edited row that does not parse is dropped instead of breaking compaction. */
+export function readModelCompaction(): Record<string, number> {
+  const file = readYaml<SettingsFile>(PATHS.settings, {});
+  const out: Record<string, number> = {};
+  for (const [rawKey, value] of Object.entries(modelCompactionTable(file))) {
+    const key = rawKey.trim();
+    if (!key.includes('/')) continue;
+    const parsed = Number(value);
+    if (!Number.isInteger(parsed) || parsed < MODEL_TRIGGER_MIN || parsed > MODEL_TRIGGER_MAX) continue;
+    out[key] = parsed;
+  }
+  return out;
+}
+
+/** Patch the table; a `null` value deletes that model's row. Returns the whole table afterwards. */
+export function writeModelCompaction(patch: Record<string, number | null>): Record<string, number> {
+  const file = readYaml<SettingsFile>(PATHS.settings, {});
+  const table: Record<string, unknown> = { ...modelCompactionTable(file) };
+  for (const [rawKey, value] of Object.entries(patch)) {
+    const key = checkModelKey(rawKey);
+    if (value === null || value === undefined) {
+      delete table[key];
+      continue;
+    }
+    table[key] = checkModelTrigger(value, key);
+  }
+  const next: SettingsFile = { ...file };
+  if (Object.keys(table).length > 0) next.modelCompaction = table;
+  else delete next.modelCompaction;
+  writeYaml(PATHS.settings, next);
+  return readModelCompaction();
+}
+
+/** The trigger one model actually uses: its own row, else the global `compaction.triggerTokens`. */
+export function triggerTokensForModel(modelKey: string): number {
+  const own = readModelCompaction()[modelKey.trim()];
+  if (own !== undefined) return own;
+  const fallback = Number(readGlobalSettings()['compaction.triggerTokens']);
+  return Number.isFinite(fallback) && fallback > 0 ? fallback : 400_000;
+}
+
 // ------------------------------------------------------------------ bot layer
 
 function botFilePath(botId: string): string {

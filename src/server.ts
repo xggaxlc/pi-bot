@@ -13,7 +13,14 @@ import type { ThreadEntry } from './runtime/platform.js';
 import { effectiveCompaction, loadCompactionSettings, parseCompactionOverride, saveCompactionSettings } from './domain/compaction.js';
 import type { CompactionPolicy } from './domain/compaction.js';
 import { loadPluginsFile, savePluginsFile } from './domain/plugins.js';
-import { resolveSettings, SETTINGS, writeBotOverrides, writeGlobalSettings } from './domain/settings.js';
+import {
+  readModelCompaction,
+  resolveSettings,
+  SETTINGS,
+  writeBotOverrides,
+  writeGlobalSettings,
+  writeModelCompaction,
+} from './domain/settings.js';
 import { effectiveRules, loadSecurityPolicy, saveSecurityPolicy, SECURITY_PRESETS } from './domain/security.js';
 import { BUILTIN_TEAMS } from './domain/templates.js';
 import { createLogger } from './log.js';
@@ -74,7 +81,7 @@ function settingsPayload(botId?: string) {
  */
 function globalSettingsPayload() {
   // TODO: drop `compaction` once the settings screen reads `schema`/`values` (transitional only).
-  return { ...settingsPayload(), compaction: loadCompactionSettings() };
+  return { ...settingsPayload(), compaction: loadCompactionSettings(), modelCompaction: readModelCompaction() };
 }
 
 /** Bot settings: what this bot resolves to, and which of those values are its own overrides. */
@@ -106,6 +113,19 @@ app.put('/api/settings', async (c) => {
       writeGlobalSettings(body.values);
     }
     return c.json(globalSettingsPayload());
+  } catch (error) {
+    return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+  }
+});
+
+app.put('/api/settings/model-compaction', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { modelCompaction?: Record<string, number | null> };
+  try {
+    const patch = body.modelCompaction;
+    if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) {
+      return c.json({ error: 'modelCompaction 必须是对象（值为 null 表示删除该模型）' }, 400);
+    }
+    return c.json({ modelCompaction: writeModelCompaction(patch) });
   } catch (error) {
     return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
   }
