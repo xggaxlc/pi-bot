@@ -1,0 +1,192 @@
+export type BotShape = 'squircle' | 'hexagon' | 'circle' | 'cloud' | 'triangle' | 'star';
+export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export type ApprovalMode = 'default' | 'off';
+export type SendMode = 'steer' | 'followUp' | 'interrupt';
+
+export interface CompactionPolicy {
+  enabled: boolean;
+  reserveTokens: number;
+  keepRecentTokens: number;
+  backgroundTokens: number;
+}
+
+/** Absent fields inherit the global compaction policy. */
+export interface CompactionOverride {
+  enabled?: boolean;
+  reserveTokens?: number;
+  keepRecentTokens?: number;
+  backgroundTokens?: number;
+}
+
+export interface BotAvatar {
+  shape: BotShape;
+  color: string;
+}
+
+export interface ModelRef {
+  provider: string;
+  modelId: string;
+}
+
+export interface BotConfig {
+  id: string;
+  name: string;
+  title: string;
+  avatar: BotAvatar;
+  model?: ModelRef;
+  thinkingLevel?: ThinkingLevel;
+  team?: string | null;
+  group?: string | null;
+  workspace?: string | null;
+  plugins?: Record<string, unknown>;
+  security?: Record<string, unknown>;
+  /** `off` skips approval prompts. Unset means follow the security policy. */
+  approvalMode?: ApprovalMode;
+  compaction?: CompactionOverride;
+  maxTurns?: number;
+  concurrency?: number;
+  maxDepth?: number;
+  createdAt: number;
+  updatedAt: number;
+  template?: string;
+  hidden?: boolean;
+}
+
+export interface BotGroup {
+  id: string;
+  name: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface TeamConfig {
+  id: string;
+  name: string;
+  lead: string;
+  members: string[];
+  workspace?: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface WorkspaceConfig {
+  id: string;
+  name: string;
+  path: string;
+  description: string;
+  createdAt: number;
+}
+
+export interface ThreadMeta {
+  conversationId: string;
+  botId: string;
+  teamId: string | null;
+  kind: 'dm' | 'task' | 'group';
+  taskId: string | null;
+  title: string;
+  depth: number;
+  userMemory: string;
+  botMemory: string;
+  teamMemory: string;
+  createdAt: number;
+  archived?: boolean;
+}
+
+export interface ThreadAttachment {
+  name: string;
+  kind: 'image' | 'text';
+  url: string;
+}
+
+export interface ThreadEntry {
+  id: string;
+  conversationId: string;
+  kind: string;
+  role: 'user' | 'assistant' | 'tool' | 'note' | 'system';
+  text: string;
+  toolName?: string;
+  ts: number;
+  taskId?: string;
+  attachments?: ThreadAttachment[];
+}
+
+export interface QueuedSubmission {
+  id: string;
+  text: string;
+  mode: 'steer' | 'followUp';
+}
+
+export interface LiveStateView {
+  conversationId: string;
+  running: boolean;
+  partial: string;
+  failure?: string;
+  tools: { callId: string; name: string; status: string; output?: string }[];
+  queue?: QueuedSubmission[];
+}
+
+export type TaskStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'timeout';
+
+export interface TeamTask {
+  id: string;
+  title: string;
+  spec: string;
+  priority: 'low' | 'normal' | 'high';
+  status: TaskStatus;
+  fromBotId: string;
+  fromConversationId: string;
+  toBotId: string;
+  teamId: string | null;
+  conversationId: string | null;
+  runtimeTaskId: string | null;
+  depth: number;
+  progress: string;
+  result: string;
+  error: string;
+  createdAt: number;
+  updatedAt: number;
+  completedAt: number | null;
+  turns?: number;
+  cost?: number;
+}
+
+export interface ApprovalRequest {
+  id: string;
+  botId: string;
+  tool: string;
+  args: Record<string, unknown>;
+  capability: string;
+  reason: string;
+  status: 'pending' | 'allowed' | 'denied';
+  createdAt: number;
+}
+
+export interface BootstrapData {
+  bots: BotConfig[];
+  teams: TeamConfig[];
+  groups: BotGroup[];
+  workspaces: WorkspaceConfig[];
+  templates: Array<{
+    id: string;
+    name: string;
+    title: string;
+    description: string;
+    avatar: BotAvatar;
+    builtin: boolean;
+  }>;
+  teamTemplates: unknown[];
+  models: Array<{
+    id: string;
+    name: string;
+    provider: string;
+    reasoning?: boolean;
+    contextWindow?: number;
+  }>;
+  defaultModel: ModelRef;
+  plugins: Record<string, unknown>;
+  security: Record<string, unknown>;
+  securityPresets: Record<string, unknown>;
+  settings?: { compaction: CompactionPolicy };
+  statuses: Record<string, string>;
+  limits: Record<string, unknown>;
+}

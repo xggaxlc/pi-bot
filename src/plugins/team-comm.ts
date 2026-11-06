@@ -166,7 +166,7 @@ export function createTeamCommPlugin(services: PluginServices) {
         : services.store.listBots().filter((member) => member.id !== bot.id);
       if (peers.length === 0) return { output: [{ type: 'text' as const, text: '(没有其他 Bot)' }] };
       const text = peers
-        .map((peer) => `- ${peer.id}（${peer.name} · ${peer.title}）${team?.lead === peer.id ? ' [lead]' : ''}`)
+        .map((peer) => `- ${peer.id}（${peer.name}）${team?.lead === peer.id ? ' [lead]' : ''}`)
         .join('\n');
       return { output: [{ type: 'text' as const, text }] };
     },

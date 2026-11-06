@@ -1,16 +1,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import type { Context } from '@earendil-works/chord';
-import { Harness, createRegistry } from '@earendil-works/pi-durable';
+import type { Context, JsonValue } from '@earendil-works/chord';
+import { Harness, createRegistry, InboxDoc } from '@earendil-works/pi-durable';
 import type { Conversation, ConversationId, ConversationView, EntryRecord, Extension, TaskId, Tx } from '@earendil-works/pi-durable';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
-import { PATHS, DEFAULTS, botSkillsDir, ensureDir } from '../config.js';
+import { PATHS, DEFAULTS, botSkillsDir, botUploadsDir, ensureDir } from '../config.js';
+import { ATTACHMENT_NOTE_MARK, modelContent, storeAttachments } from '../attachments.js';
+import type { IncomingFile, UserContent } from '../attachments.js';
 import { BotDb } from '../db.js';
 import type { ApprovalRequest } from '../db.js';
 import { DomainStore } from '../domain/store.js';
-import { loadSecurityPolicy, effectiveRules, isDangerousCommand, isInside } from '../domain/security.js';
+import { effectiveCompaction, envelopeCompaction, estimateTokens, loadCompactionSettings } from '../domain/compaction.js';
+import { loadSecurityPolicy, effectiveRules, isDangerousCommand, isInside, CAPABILITIES } from '../domain/security.js';
 import type { Capability } from '../domain/security.js';
 import type { BotConfig, TeamConfig, TeamTask } from '../domain/types.js';
 import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
@@ -33,6 +36,12 @@ import type { AssignmentInput } from './assignment.js';
 const log = createLogger('platform');
 const ctx: Context = BACKGROUND_CONTEXT;
 
+export interface ThreadAttachment {
+  name: string;
+  kind: 'image' | 'text';
+  url: string;
+}
+
 export interface ThreadEntry {
   id: string;
   conversationId: string;
@@ -42,6 +51,13 @@ export interface ThreadEntry {
   toolName?: string;
   ts: number;
   taskId?: string;
+  attachments?: ThreadAttachment[];
+}
+
+export interface QueuedSubmission {
+  id: string;
+  text: string;
+  mode: 'steer' | 'followUp';
 }
 
 export interface LiveStateView {
@@ -50,6 +66,7 @@ export interface LiveStateView {
   partial: string;
   failure?: string;
   tools: { callId: string; name: string; status: string; output?: string }[];
+  queue?: QueuedSubmission[];
 }
 
 export interface ThreadListener {
@@ -130,11 +147,15 @@ export class Platform {
         models: () => this.models.models,
         registry: this.registry,
         env: ({ cwd }) => new NodeExecutionEnv({ cwd: cwd ?? process.cwd() }),
-        settings: {
-          toolExecution: 'parallel',
-          afterFailedRun: 'continue',
-          compaction: { enabled: true },
-        },
+        settings: () => ({
+          toolExecution: 'parallel' as const,
+          afterFailedRun: 'continue' as const,
+          // One harness policy, widened to the most eager bot. Each bot accepts or declines in beforeCompact.
+          compaction: envelopeCompaction(
+            loadCompactionSettings(),
+            this.store.listBots().map((bot) => bot.compaction),
+          ),
+        }),
         conversationCreated: async (tx, conversation) => {
           // Every conversation gets its thread document, so prompt sections never see a missing one.
           await tx.doc(AppThread, conversation.id);
@@ -210,6 +231,7 @@ export class Platform {
       sessionRead: (input) => platform.sessionRead(input),
       memoryProposals: (input) => platform.memoryProposals(input),
       refreshThreadMemory: (conversationId) => platform.refreshMemory(conversationId),
+      allowThresholdCompaction: (conversationId) => platform.allowThresholdCompaction(conversationId),
       memoryConfig: (bot) => resolveMemoryConfig(bot),
       initThread: (tx, conversationId, init) => platform.initThread(tx, conversationId, init),
     };
@@ -292,24 +314,107 @@ export class Platform {
   async sendUserMessage(input: {
     botId: string;
     text: string;
-    mode?: 'steer' | 'followUp';
+    mode?: 'steer' | 'followUp' | 'interrupt';
     threadId?: string;
+    files?: IncomingFile[];
   }): Promise<{ conversationId: string; submissionId: string }> {
     const conversation = input.threadId
       ? await this.harness.conversation(conversationIdOf(input.threadId), ctx)
       : await this.threads.ensureDmThread(input.botId);
     if (!conversation) throw new Error(`会话不存在: ${input.threadId}`);
-    this.subscribe(conversationKey(conversation.id));
+    const conversationId = conversationKey(conversation.id);
+    this.subscribe(conversationId);
+    // The chat bar used to ask for this by hand. Memory is already written as the bot works;
+    // the next message just picks up the latest snapshot. A failure here must not block the send:
+    // the previous snapshot is still valid.
+    try {
+      await this.refreshMemory(conversationId);
+    } catch (error) {
+      log.warn('refresh memory before send failed', error);
+    }
+
+    // Interrupt stops the current run, then sends this text as a normal follow-up. Abort also
+    // drops anything still queued, so those items are put back behind the new message.
+    // A tool waiting on approval never goes idle, so those prompts are declined as abort starts.
+    const prepared = this.prepareUserInput(input.botId, input.text, input.files ?? []);
+
+    if (input.mode === 'interrupt') {
+      const live = await this.liveState(conversationId);
+      const queued = live.running ? await this.snapshotQueuedInputs(conversationId) : [];
+      const stopping = live.running ? conversation.abort(ctx) : Promise.resolve();
+      if (live.running) this.releaseApprovals(conversationId);
+      await stopping;
+      const submission = await conversation.submit(
+        {
+          type: 'input',
+          content: prepared.content,
+          whenBusy: 'followUp',
+          entry: { kind: 'app.chat', data: prepared.entry },
+        },
+        ctx,
+      );
+      for (const item of queued) {
+        if (isEmptyContent(item.content)) continue;
+        await conversation.submit(
+          {
+            type: 'input',
+            content: item.content,
+            whenBusy: item.mode,
+            entry: {
+              kind: item.entry?.kind ?? 'app.chat',
+              data: (item.entry?.data ?? { author: 'user' }) as JsonValue,
+            },
+          },
+          ctx,
+        );
+      }
+      return { conversationId, submissionId: String(submission.id) };
+    }
+
     const submission = await conversation.submit(
       {
         type: 'input',
-        content: input.text,
+        content: prepared.content,
         whenBusy: input.mode ?? 'followUp',
-        entry: { kind: 'app.chat', data: { author: 'user' } },
+        entry: { kind: 'app.chat', data: prepared.entry },
       },
       ctx,
     );
-    return { conversationId: conversationKey(conversation.id), submissionId: String(submission.id) };
+    return { conversationId, submissionId: String(submission.id) };
+  }
+
+  /** The queued inputs abort is about to drop, including image parts a text-only copy would lose. */
+  private async snapshotQueuedInputs(conversationId: string): Promise<Array<{ mode: 'steer' | 'followUp'; content: UserContent; entry?: { kind: string; data?: unknown } }>> {
+    const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
+    if (!conversation) return [];
+    const watch = await conversation.watch(ctx);
+    try {
+      const inbox = watch.value.docs['pi.inbox'] as { items?: Array<{ mode?: string; content?: UserContent; entry?: { kind: string; data?: unknown } }> } | undefined;
+      return (inbox?.items ?? [])
+        .filter((item) => item && item.content !== undefined)
+        .map((item) => ({
+          mode: item.mode === 'steer' ? 'steer' as const : 'followUp' as const,
+          content: item.content as UserContent,
+          entry: item.entry,
+        }));
+    } finally {
+      await watch.stop();
+    }
+  }
+
+  private prepareUserInput(botId: string, text: string, files: IncomingFile[]): { content: UserContent; entry: JsonValue } {
+    const saved = storeAttachments(botId, files);
+    const built = modelContent(text, saved);
+    const attachments: ThreadAttachment[] = saved.map((file) => ({
+      name: file.name,
+      kind: file.kind,
+      url: `/api/bots/${encodeURIComponent(botId)}/uploads/${encodeURIComponent(file.storedName)}`,
+    }));
+    const entry: { [key: string]: JsonValue } = { author: 'user', text: built.display };
+    if (attachments.length > 0) {
+      entry.attachments = attachments.map((file) => ({ name: file.name, kind: file.kind, url: file.url }));
+    }
+    return { content: built.content, entry };
   }
 
   async abortThread(conversationId: string): Promise<void> {
@@ -317,14 +422,81 @@ export class Platform {
     await conversation?.abort(ctx);
   }
 
+  async steerQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
+    const cid = conversationIdOf(conversationId);
+    return (
+      (await this.harness.commit(async (tx) => {
+        const inbox = await tx.doc(InboxDoc, cid);
+        const item = inbox.items.find((i: any) => String(i.id) === String(submissionId));
+        if (item && 'mode' in item) {
+          item.mode = 'steer';
+          return true;
+        }
+        return false;
+      }, ctx)) ?? false
+    );
+  }
+
+  /** Rewrite a queued input that has not been placed yet. Placed entries stay immutable. */
+  async editQueueItem(conversationId: string, submissionId: string, text: string): Promise<boolean> {
+    const next = text.trim();
+    if (!next) return false;
+    const cid = conversationIdOf(conversationId);
+    return (
+      (await this.harness.commit(async (tx) => {
+        const inbox = await tx.doc(InboxDoc, cid);
+        const item = inbox.items.find((entry: { id: unknown }) => String(entry.id) === String(submissionId));
+        if (!item || !('content' in item)) return false;
+        if (Array.isArray(item.content)) {
+          let current = '';
+          for (const part of item.content) {
+            if (part?.type === 'text' && typeof part.text === 'string') {
+              current = part.text;
+              break;
+            }
+          }
+          const rewritten = keepAttachmentNote(current, next);
+          const rest = item.content.filter((part: { type?: string }) => part?.type !== 'text');
+          item.content = rest.length > 0 ? [{ type: 'text', text: rewritten }, ...rest] : rewritten;
+        } else if (typeof item.content === 'string') {
+          item.content = keepAttachmentNote(item.content, next);
+        } else {
+          return false;
+        }
+        const data = (item.entry?.data ?? undefined) as { text?: string } | undefined;
+        if (data && typeof data === 'object') data.text = next;
+        return true;
+      }, ctx)) ?? false
+    );
+  }
+
+  async cancelQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
+    const cid = conversationIdOf(conversationId);
+    return (
+      (await this.harness.commit(async (tx) => {
+        const inbox = await tx.doc(InboxDoc, cid);
+        const idx = inbox.items.findIndex((i: any) => String(i.id) === String(submissionId));
+        if (idx >= 0) {
+          inbox.items.splice(idx, 1);
+          return true;
+        }
+        return false;
+      }, ctx)) ?? false
+    );
+  }
+
   // ------------------------------------------------------------- transcript
+  /**
+   * The active context only. A reset or a compaction moves the head, so earlier entries stay in
+   * storage and in the recall index, but they are not this topic anymore.
+   */
   async transcript(conversationId: string, limit = 200): Promise<ThreadEntry[]> {
     const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
     if (!conversation) return [];
-    const page = await conversation.entries({ order: 'descending' }, limit, undefined, ctx);
-    return page.items
+    const view = await conversation.context(ctx);
+    return view.entries
+      .slice(-limit)
       .map((record) => this.toThreadEntry(record))
-      .reverse()
       .filter((entry): entry is ThreadEntry => entry !== undefined);
   }
 
@@ -419,6 +591,18 @@ export class Platform {
         }
       | undefined;
     const failure = (live as { runFailure?: { reason: string; detail?: string } } | undefined)?.runFailure;
+
+    const inbox = view.docs['pi.inbox'] as {
+      items?: Array<{ id: unknown; mode?: string; content?: unknown; entry?: { data?: { text?: unknown } } }>;
+    } | undefined;
+    const queue: QueuedSubmission[] = (inbox?.items ?? [])
+      .filter((item) => item && typeof item === 'object' && 'content' in item)
+      .map((item) => ({
+        id: String(item.id),
+        text: queuedText(item),
+        mode: (item.mode === 'steer' ? 'steer' : 'followUp') as 'steer' | 'followUp',
+      }));
+
     return {
       conversationId: conversationKey(view.conversation.id),
       running: live?.run !== undefined,
@@ -430,6 +614,7 @@ export class Platform {
         status: tool.status,
         output: tool.output,
       })),
+      queue,
     };
   }
 
@@ -446,7 +631,12 @@ export class Platform {
     }
     const message = record.model?.[0] as { role: string; content?: unknown; toolName?: string } | undefined;
     if (!message) return undefined;
-    if (message.role === 'user') return { ...base, role: 'user', text: extractText(message.content) };
+    if (message.role === 'user') {
+      const data = (record.data ?? {}) as { text?: string; attachments?: ThreadAttachment[] };
+      const attachments = Array.isArray(data.attachments) ? data.attachments : undefined;
+      const text = typeof data.text === 'string' && data.text.length > 0 ? data.text : extractText(message.content);
+      return { ...base, role: 'user', text, attachments };
+    }
     if (message.role === 'assistant') {
       const text = extractText(message.content);
       if (!text.trim()) return undefined;
@@ -734,10 +924,12 @@ export class Platform {
     const { rules, dangerousPatterns } = effectiveRules(policy, bot.security);
     const root = this.store.resolveCwd(bot);
 
-    const { capability, reason } = this.capabilityOf(input.tool, input.args, root, dangerousPatterns);
+    const { capability, reason } = this.capabilityOf(input.tool, input.args, root, botUploadsDir(bot.id), dangerousPatterns);
     if (!capability) return { decision: 'allow', capability: 'none', reason: '' };
 
-    const decision = rules[capability];
+    // Bot-level "不审批": skip the ask, keep an explicit deny.
+    let decision = rules[capability];
+    if (bot.approvalMode === 'off' && decision === 'ask') decision = 'allow';
     if (decision !== 'allow') {
       this.db.audit({
         botId: bot.id,
@@ -757,13 +949,17 @@ export class Platform {
     tool: string,
     args: Record<string, unknown>,
     root: string,
+    uploads: string,
     dangerousPatterns: string[],
   ): { capability: Capability | undefined; reason: string } {
     const pathArg = typeof args.path === 'string' ? args.path : undefined;
 
     if (FS_READ_TOOLS.has(tool) || FS_WRITE_TOOLS.has(tool)) {
       const target = pathArg ? path.resolve(root, pathArg) : root;
-      const inside = isInside(root, target, realpathOf);
+      const inWorkspace = isInside(root, target, realpathOf);
+      // Pasted files live outside the workspace. Reading them is the point of attaching them.
+      const inUploads = FS_READ_TOOLS.has(tool) && isInside(uploads, target, realpathOf);
+      const inside = inWorkspace || inUploads;
       const prefix = FS_WRITE_TOOLS.has(tool) ? 'fs.write' : 'fs.read';
       return {
         capability: `${prefix}.${inside ? 'inside' : 'outside'}` as Capability,
@@ -856,7 +1052,10 @@ export class Platform {
   decideApproval(id: string, decision: 'allow' | 'deny' | 'always'): ApprovalRequest | undefined {
     const pending = this.db.getApproval(id);
     if (!pending || pending.status !== 'pending') return pending;
-    if (decision === 'always') this.alwaysAllow.add(`${pending.botId}:${pending.capability}`);
+    if (decision === 'always') {
+      this.alwaysAllow.add(`${pending.botId}:${pending.capability}`);
+      this.rememberAllow(pending.botId, pending.capability);
+    }
     const status = decision === 'deny' ? 'denied' : 'allowed';
     const updated = this.db.decideApproval(id, status, decision === 'always' ? 'always' : 'user');
     this.pendingApprovals.get(id)?.(decision !== 'deny');
@@ -866,6 +1065,49 @@ export class Platform {
 
   listApprovals(status?: string): ApprovalRequest[] {
     return this.db.listApprovals(status);
+  }
+
+  /** Decline prompts that are holding a run open, so abort can reach idle. */
+  private releaseApprovals(conversationId: string): void {
+    for (const approval of this.listApprovals('pending')) {
+      if (approval.conversationId === conversationId) this.decideApproval(approval.id, 'deny');
+    }
+  }
+
+  /** "始终允许" is a bot rule, so it survives a restart and applies to every chat of this bot. */
+  private rememberAllow(botId: string, capability: string): void {
+    if (!CAPABILITIES.includes(capability as Capability)) return;
+    const bot = this.store.getBot(botId);
+    if (!bot) return;
+    const rules = { ...(bot.security?.rules ?? {}), [capability]: 'allow' as const };
+    this.store.saveBot({ ...bot, security: { ...bot.security, rules } });
+  }
+
+  /**
+   * Gate a threshold compaction for this bot. Overflow and manual compaction do not come here:
+   * a full window still has to compact, and a hand compact is explicit.
+   * Unknown window or a failed read fails open, so a gate bug cannot trap a conversation.
+   */
+  async allowThresholdCompaction(conversationId: string): Promise<boolean> {
+    try {
+      const { bot } = await this.whoIs(conversationId);
+      const policy = effectiveCompaction(loadCompactionSettings(), bot.compaction);
+      if (!policy.enabled) return false;
+      const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
+      if (!conversation) return true;
+      const view = await conversation.context(ctx);
+      const window = this.models.contextWindow(bot.model ?? this.models.defaultModelRef());
+      if (!window) return true;
+      const tokens = estimateTokens(view.messages);
+      if (tokens <= 0) return true;
+      const blocking = window - policy.reserveTokens;
+      if (tokens > blocking) return true;
+      if (policy.backgroundTokens > 0 && tokens > blocking - policy.backgroundTokens) return true;
+      return false;
+    } catch (error) {
+      log.warn('compaction gate failed open', error);
+      return true;
+    }
   }
 
   // ---------------------------------------------------------------- memory
@@ -902,7 +1144,7 @@ export class Platform {
   private searchMemoryDocs(
     query: string,
     bot: BotConfig,
-    team: TeamConfig | undefined,
+    _team: TeamConfig | undefined,
     limit: number,
     since?: number,
   ): string[] {
@@ -910,7 +1152,6 @@ export class Platform {
       { scope: 'user', owner: 'global' },
       { scope: 'bot', owner: bot.id },
     ];
-    if (team) owners.push({ scope: 'team', owner: team.id });
     return this.memoryDb
       .searchDocs(query, owners, limit, since)
       .map((hit) => `· [${hit.scope}] ${path.basename(hit.path)}\n  ${hit.text.slice(0, 300).replace(/\n/g, ' ')}`);
@@ -1033,8 +1274,35 @@ export class Platform {
   }
 }
 
+function isEmptyContent(content: UserContent): boolean {
+  if (typeof content === 'string') return content.trim().length === 0;
+  return content.length === 0;
+}
+
+/** The bubble shows the short text. The path note after the mark stays for the model. */
+function keepAttachmentNote(current: string, next: string): string {
+  const at = current.indexOf(ATTACHMENT_NOTE_MARK);
+  if (at < 0) return next;
+  return `${next}${current.slice(at)}`;
+}
+
+function queuedText(item: { content?: unknown; entry?: { data?: { text?: unknown } } }): string {
+  const shown = item.entry?.data?.text;
+  if (typeof shown === 'string' && shown.trim()) return shown;
+  const full = extractText(item.content);
+  const at = full.indexOf(ATTACHMENT_NOTE_MARK);
+  return at >= 0 ? full.slice(0, at) : full;
+}
+
 function extractText(content: unknown): string {
   if (typeof content === 'string') return content;
+  if (!content) return '';
+  if (typeof content === 'object' && !Array.isArray(content)) {
+    if ('text' in (content as any) && typeof (content as any).text === 'string') {
+      return (content as any).text;
+    }
+    return '';
+  }
   if (!Array.isArray(content)) return '';
   return content
     .filter((part): part is { type: string; text?: string } => typeof part === 'object' && part !== null)

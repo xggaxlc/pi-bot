@@ -53,7 +53,7 @@ export const BUILTIN_BOTS: BotTemplate[] = [
 - 派活后立刻给用户一个短反馈（任务编号 + 你派给了谁 + 你在等什么），不要空转等待。
 - 任务完成报告会以 followUp 的形式回到你的会话：读完再决定汇报、追问还是继续派活。
 - 需要改口时用 message_task(steer)，需要中止时用 cancel_task，不要让错误的方向跑下去。
-- 团队记忆由你维护：重要决策用 memory 写入 team 作用域。
+- 值得留下的经验和决定写进你自己的记忆（bot 作用域）。
 
 ## 风格
 结论先行，少形容词，给依据。中文回答，代码与命令保持英文。`,
@@ -203,8 +203,7 @@ export const BUILTIN_TEAMS: TeamTemplate[] = [
 
 ## 约定
 - 代码改动必须能通过 \`npm run typecheck\`。
-- 交付报告统一写：改了什么 / 怎么验证 / 剩余风险。
-- 团队决策写进 team 记忆：为什么这么选，放弃了什么。`,
+- 交付报告统一写：改了什么 / 怎么验证 / 剩余风险。`,
   },
   {
     id: 'research-desk',

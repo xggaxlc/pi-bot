@@ -1,0 +1,269 @@
+import React, { useState } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
+import { vscDarkPlus } from 'react-syntax-highlighter/dist/esm/styles/prism';
+import { Check, Copy, ChevronDown, ChevronRight, Sparkles, FileCode } from 'lucide-react';
+import { BotAvatarIcon } from './BotAvatarIcon';
+import { BotConfig } from '../types';
+
+interface MessageRendererProps {
+  content: string;
+  isStreaming?: boolean;
+  allBots?: BotConfig[];
+  onSelectBot?: (botId: string) => void;
+}
+
+export const MessageRenderer: React.FC<MessageRendererProps> = ({
+  content,
+  isStreaming = false,
+  allBots = [],
+  onSelectBot,
+}) => {
+  // 1. 检查思考过程 <think>...</think>
+  const thinkMatch = content.match(/<think>([\s\S]*?)<\/think>/);
+  let thinkingText: string | null = null;
+  let mainContent = content;
+
+  if (thinkMatch) {
+    thinkingText = thinkMatch[1].trim();
+    mainContent = content.replace(/<think>[\s\S]*?<\/think>/, '').trim();
+  } else if (content.startsWith('<think>')) {
+    thinkingText = content.replace('<think>', '').trim();
+    mainContent = '';
+  }
+
+  const [thinkOpen, setThinkOpen] = useState(false);
+
+  // 2. 检测文本中是否包含类似截图 1 中的结构化卡片前缀，如 "[B] 标题..." 或 "B 深度整理：..."
+  const renderStructuredPrefix = (text: string) => {
+    // 匹配类似 "B 深度整理：" 或 "[B] 深度整理："
+    const badgeMatch = text.match(/^(\[?[A-Z]\]?)\s+([^\n]+)/);
+    if (badgeMatch) {
+      const badgeLetter = badgeMatch[1].replace(/\[|\]/g, '');
+      const title = badgeMatch[2];
+      const rest = text.slice(badgeMatch[0].length).trim();
+      return (
+        <div className="space-y-2">
+          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white border border-zinc-200/80 shadow-2xs">
+            <span className="w-5 h-5 rounded-md bg-blue-600 text-white font-bold text-xs flex items-center justify-center">
+              {badgeLetter}
+            </span>
+            <span className="font-semibold text-xs text-zinc-900">{title}</span>
+          </div>
+          {rest && <div>{rest}</div>}
+        </div>
+      );
+    }
+    return null;
+  };
+
+  // 3. 增强文本中的 @Bot 提及
+  const enhanceBotMentions = (text: string) => {
+    if (!allBots.length || typeof text !== 'string') return text;
+    // 如果文本包含 @Bot 或已知 Bot 名字，可以通过 react-markdown 自定义处理或预替换
+    return text;
+  };
+
+  return (
+    <div className="flex flex-col gap-2.5 w-full text-[13.5px] leading-relaxed select-text">
+      {/* 思考中折叠卡片 */}
+      {thinkingText && (
+        <div className="rounded-xl border border-zinc-200/90 bg-zinc-50/80 overflow-hidden shadow-2xs">
+          <button
+            type="button"
+            onClick={() => setThinkOpen(!thinkOpen)}
+            className="w-full flex items-center justify-between px-3 py-1.5 text-xs text-zinc-600 hover:text-zinc-900 transition-colors"
+          >
+            <div className="flex items-center gap-1.5 font-medium">
+              <Sparkles className={`w-3.5 h-3.5 text-amber-500 ${isStreaming && !mainContent ? 'animate-spin' : ''}`} />
+              <span>{isStreaming && !mainContent ? '正在深度思考…' : '已完成深度思考'}</span>
+            </div>
+            <div className="flex items-center gap-1 text-[11px] text-zinc-400">
+              <span>{thinkOpen ? '收起' : '展开'}</span>
+              {thinkOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+            </div>
+          </button>
+          {thinkOpen && (
+            <div className="px-3 pb-2.5 pt-1 text-xs text-zinc-600 bg-white/60 border-t border-zinc-100 whitespace-pre-wrap font-mono max-h-60 overflow-y-auto">
+              {thinkingText}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 主文本渲染 */}
+      {mainContent ? (
+        <div className="prose prose-zinc max-w-none text-zinc-800">
+          <ReactMarkdown
+            remarkPlugins={[remarkGfm]}
+            components={{
+              // 代码块高亮与一键复制
+              code({ node, inline, className, children, ...props }: any) {
+                const match = /language-(\w+)/.exec(className || '');
+                const codeString = String(children).replace(/\n$/, '');
+                const hasMultipleLines = codeString.includes('\n');
+
+                // 只有明确指定语言或者有多行时才渲染全宽代码块，否则作为轻量紧凑代码块
+                if (!inline && (match || hasMultipleLines)) {
+                  return <CodeBlock language={match ? match[1] : 'text'} value={codeString} />;
+                }
+
+                // 紧凑行内代码
+                return (
+                  <code
+                    className="px-1.5 py-0.5 rounded-md bg-zinc-200/60 text-zinc-900 font-mono text-[12px] border border-zinc-300/40"
+                    {...props}
+                  >
+                    {children}
+                  </code>
+                );
+              },
+              // 文本节点如果匹配到已知 Bot（如 @VPS），渲染为小药丸
+              text({ children }) {
+                const str = String(children);
+                for (const bot of allBots) {
+                  const pattern = new RegExp(`(@?${bot.name})`, 'gi');
+                  if (pattern.test(str)) {
+                    const parts = str.split(pattern);
+                    return (
+                      <>
+                        {parts.map((part, i) => {
+                          if (part.toLowerCase() === bot.name.toLowerCase() || part.toLowerCase() === `@${bot.name.toLowerCase()}`) {
+                            return (
+                              <button
+                                key={i}
+                                type="button"
+                                onClick={() => onSelectBot?.(bot.id)}
+                                className="inline-flex items-center gap-1 mx-1 px-1.5 py-0.2 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition-colors font-medium text-xs align-baseline"
+                              >
+                                <BotAvatarIcon avatar={bot.avatar} name={bot.name} size="sm" className="w-3.5 h-3.5 text-[8px]" />
+                                <span>{bot.name}</span>
+                              </button>
+                            );
+                          }
+                          return part;
+                        })}
+                      </>
+                    );
+                  }
+                }
+                return <>{str}</>;
+              },
+              blockquote({ children }) {
+                return (
+                  <blockquote className="border-l-3 border-emerald-500 pl-3 my-2 text-zinc-600 bg-emerald-50/40 py-1 rounded-r-lg">
+                    {children}
+                  </blockquote>
+                );
+              },
+              table({ children }) {
+                return (
+                  <div className="my-3 overflow-x-auto rounded-lg border border-zinc-200">
+                    <table className="w-full text-left text-xs border-collapse">
+                      {children}
+                    </table>
+                  </div>
+                );
+              },
+              th({ children }) {
+                return <th className="bg-zinc-100 px-3 py-2 font-semibold text-zinc-700 border-b border-zinc-200">{children}</th>;
+              },
+              td({ children }) {
+                return <td className="px-3 py-2 border-b border-zinc-100 text-zinc-700">{children}</td>;
+              },
+              a({ href, children }) {
+                return (
+                  <a
+                    href={href}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-blue-600 hover:underline font-medium"
+                  >
+                    {children}
+                  </a>
+                );
+              },
+              p({ children }) {
+                return <p className="mb-2 last:mb-0 leading-relaxed">{children}</p>;
+              },
+              ul({ children }) {
+                return <ul className="list-disc pl-4 mb-2 space-y-1">{children}</ul>;
+              },
+              ol({ children }) {
+                return <ol className="list-decimal pl-4 mb-2 space-y-1">{children}</ol>;
+              },
+            }}
+          >
+            {mainContent}
+          </ReactMarkdown>
+        </div>
+      ) : isStreaming ? (
+        <div className="flex items-center gap-1.5 text-zinc-400 text-xs py-1">
+          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping"></span>
+          <span>生成回复中…</span>
+        </div>
+      ) : null}
+    </div>
+  );
+};
+
+const CodeBlock: React.FC<{ language: string; value: string }> = ({ language, value }) => {
+  const [copied, setCopied] = useState(false);
+
+  const onCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // ignore
+    }
+  };
+
+  return (
+    <div className="relative my-2 rounded-xl overflow-hidden border border-zinc-800 bg-[#141416] text-zinc-200 text-xs shadow-2xs">
+      <div className="flex items-center justify-between px-3.5 py-1.5 bg-[#1c1c1f] border-b border-zinc-800 text-zinc-400 select-none">
+        <span className="text-[11px] font-mono tracking-wider lowercase text-zinc-400 flex items-center gap-1.5">
+          <FileCode className="w-3.5 h-3.5 text-zinc-500" />
+          {language || 'code'}
+        </span>
+        <button
+          type="button"
+          onClick={onCopy}
+          className="flex items-center gap-1 px-2 py-0.5 rounded text-[11px] hover:bg-zinc-700/60 text-zinc-400 hover:text-zinc-200 transition-colors"
+          title="复制代码"
+        >
+          {copied ? (
+            <>
+              <Check className="w-3 h-3 text-emerald-400" />
+              <span className="text-emerald-400 font-medium">已复制</span>
+            </>
+          ) : (
+            <>
+              <Copy className="w-3 h-3" />
+              <span>复制</span>
+            </>
+          )}
+        </button>
+      </div>
+
+      <div className="overflow-x-auto text-[12.5px] font-mono">
+        <SyntaxHighlighter
+          language={language || 'text'}
+          style={vscDarkPlus}
+          customStyle={{
+            margin: 0,
+            padding: '12px 14px',
+            backgroundColor: '#141416',
+            fontSize: '12.5px',
+            lineHeight: 1.5,
+          }}
+          wrapLongLines={false}
+        >
+          {value}
+        </SyntaxHighlighter>
+      </div>
+    </div>
+  );
+};

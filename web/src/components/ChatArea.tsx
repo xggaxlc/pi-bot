@@ -1,0 +1,854 @@
+import React, { useState, useRef, useEffect } from 'react';
+import { BotConfig, ThreadEntry, LiveStateView, TeamTask, ApprovalRequest, SendMode } from '../types';
+import { BotAvatarIcon } from './BotAvatarIcon';
+import { MessageRenderer } from './MessageRenderer';
+import { BotHandoffBanner } from './BotHandoffBanner';
+import { BotHandoffDialog } from './BotHandoffDialog';
+import { ToolExecutionCard } from './ToolExecutionCard';
+import { ModelSelector } from './ModelSelector';
+import { SafetyApprovalCard } from './SafetyApprovalCard';
+import { RightTaskPanel } from './RightTaskPanel';
+import {
+  Plus,
+  Send,
+  RotateCcw,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Zap,
+  X,
+  PanelRight,
+  ShieldAlert,
+  Pencil,
+  FileText,
+} from 'lucide-react';
+import { attachmentError, classifyFile, FILE_ACCEPT, MAX_ATTACHMENTS, PASTE_FILE_CHARS, pasteFileName, type AttachmentKind } from '../lib/attachments';
+
+interface ChatAreaProps {
+  activeBot: BotConfig | null;
+  allBots: BotConfig[];
+  availableModels: Array<{ id: string; name: string; provider: string }>;
+  entries: ThreadEntry[];
+  liveState: LiveStateView | null;
+  tasks: TeamTask[];
+  approvals?: ApprovalRequest[];
+  onSendMessage: (text: string, mode?: SendMode, files?: File[]) => Promise<void>;
+  onResetThread: () => Promise<void>;
+  onSelectBot: (botId: string) => void;
+  onUpdateBot: (botId: string, patch: Partial<BotConfig>) => Promise<void>;
+  onSteerQueue?: (submissionId: string) => Promise<void>;
+  onCancelQueue?: (submissionId: string) => Promise<void>;
+  onEditQueue?: (submissionId: string, text: string) => Promise<void>;
+  onDecideApproval?: (id: string, decision: 'allow' | 'deny' | 'always') => Promise<void>;
+}
+
+export const ChatArea: React.FC<ChatAreaProps> = ({
+  activeBot,
+  allBots,
+  availableModels,
+  entries,
+  liveState,
+  tasks,
+  approvals = [],
+  onSendMessage,
+  onResetThread,
+  onSelectBot,
+  onUpdateBot,
+  onSteerQueue,
+  onCancelQueue,
+  onEditQueue,
+  onDecideApproval,
+}) => {
+  const [inputText, setInputText] = useState('');
+  const [pendingFiles, setPendingFiles] = useState<Array<{ id: string; file: File; kind: AttachmentKind; previewUrl?: string }>>([]);
+  const [attachError, setAttachError] = useState('');
+  const [dragging, setDragging] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [editingQueueId, setEditingQueueId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState('');
+  const [expandedReports, setExpandedReports] = useState<Record<string, boolean>>({});
+  const [rightPanelOpen, setRightPanelOpen] = useState(false);
+
+  // 跨 Bot 传话弹窗状态
+  const [handoffOpen, setHandoffOpen] = useState(false);
+  const [currentHandoffTask, setCurrentHandoffTask] = useState<TeamTask | null>(null);
+
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // 当前 Bot 的安全审批 与 其它 Bot 的待审批
+  const activeBotPendingApprovals = approvals.filter(
+    (a) => a.botId === activeBot?.id && a.status === 'pending'
+  );
+  const otherPendingApprovals = approvals.filter(
+    (a) => a.botId !== activeBot?.id && a.status === 'pending'
+  );
+
+  const scrollToBottom = () => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  useEffect(() => {
+    scrollToBottom();
+  }, [entries, liveState?.partial]);
+
+  // 处理文本域多行自适应高度
+  const handleTextareaChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    setInputText(e.target.value);
+    adjustHeight();
+  };
+
+  const adjustHeight = () => {
+    if (textareaRef.current) {
+      textareaRef.current.style.height = 'auto';
+      const scrollH = textareaRef.current.scrollHeight;
+      textareaRef.current.style.height = `${Math.min(Math.max(scrollH, 36), 180)}px`;
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key !== 'Enter') return;
+    const modifier = e.metaKey || e.ctrlKey;
+    // Shift+Enter 换行。带 Ctrl/Cmd 的组合键仍是发送。
+    if (e.shiftKey && !modifier) return;
+    e.preventDefault();
+    // 中文等输入法用 Enter 确认选词，这时不能把半截文字发出去。
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (modifier && e.shiftKey) handleSend('interrupt');
+    else if (modifier) handleSend('steer');
+    else handleSend();
+  };
+
+  const addFiles = (list: File[]) => {
+    if (list.length === 0) return;
+    setAttachError('');
+    setPendingFiles((current) => {
+      const next = [...current];
+      for (const file of list) {
+        if (next.length >= MAX_ATTACHMENTS) {
+          setAttachError(`一次最多 ${MAX_ATTACHMENTS} 个文件。`);
+          break;
+        }
+        const kind = classifyFile(file);
+        const problem = attachmentError(file, kind);
+        if (problem || !kind) {
+          setAttachError(problem || `不支持「${file.name}」。`);
+          continue;
+        }
+        next.push({
+          id: `${Date.now()}-${next.length}-${file.name}`,
+          file,
+          kind,
+          previewUrl: kind === 'image' ? URL.createObjectURL(file) : undefined,
+        });
+      }
+      return next;
+    });
+  };
+
+  const removePending = (id: string) => {
+    setPendingFiles((current) => {
+      const found = current.find((item) => item.id === id);
+      if (found?.previewUrl) URL.revokeObjectURL(found.previewUrl);
+      return current.filter((item) => item.id !== id);
+    });
+  };
+
+  const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const data = event.clipboardData;
+    if (!data) return;
+    const files: File[] = [];
+    for (const item of Array.from(data.items)) {
+      if (item.kind !== 'file') continue;
+      const file = item.getAsFile();
+      if (file) files.push(file);
+    }
+    if (files.length === 0) {
+      for (const file of Array.from(data.files)) files.push(file);
+    }
+    if (files.length > 0) {
+      event.preventDefault();
+      addFiles(files);
+      return;
+    }
+    const text = data.getData('text/plain');
+    if (text.length >= PASTE_FILE_CHARS) {
+      event.preventDefault();
+      addFiles([new File([text], pasteFileName(), { type: 'text/plain' })]);
+    }
+  };
+
+  const handleSend = async (forcedMode?: SendMode) => {
+    const text = inputText.trim();
+    const files = pendingFiles.map((item) => item.file);
+    if ((!text && files.length === 0) || sending || !activeBot) return;
+
+    const snapshot = pendingFiles;
+    setInputText('');
+    setPendingFiles([]);
+    setAttachError('');
+    if (textareaRef.current) {
+      textareaRef.current.style.height = '36px';
+    }
+
+    setSending(true);
+    try {
+      await onSendMessage(text, forcedMode, files);
+      for (const item of snapshot) {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      }
+    } catch {
+      setInputText(text);
+      setPendingFiles(snapshot);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const saveQueueEdit = async (submissionId: string) => {
+    const next = editDraft.trim();
+    if (!next || !onEditQueue) return;
+    await onEditQueue(submissionId, next);
+    setEditingQueueId(null);
+  };
+
+  const handleQueueEditKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>, submissionId: string) => {
+    if (e.key !== 'Enter' || e.shiftKey) return;
+    e.preventDefault();
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    void saveQueueEdit(submissionId);
+  };
+
+  const formatTimestamp = (ts: number) => {
+    const date = new Date(ts);
+    const now = new Date();
+    const isToday =
+      date.getDate() === now.getDate() &&
+      date.getMonth() === now.getMonth() &&
+      date.getFullYear() === now.getFullYear();
+
+    const hours = date.getHours().toString().padStart(2, '0');
+    const minutes = date.getMinutes().toString().padStart(2, '0');
+
+    return isToday ? `今天 ${hours}:${minutes}` : `${date.getMonth() + 1}月${date.getDate()}日 ${hours}:${minutes}`;
+  };
+
+  const toggleReport = (id: string) => {
+    setExpandedReports((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const findHandoffTarget = (text: string) => {
+    const match = text.match(/(?:已发消息给|转给|转交给|派给|我让|→)\s*[@]?([a-zA-Z0-9_\u4e00-\u9fa5]+)/);
+    if (match) {
+      const name = match[1];
+      const targetBot = allBots.find(
+        (b) => b.name.toLowerCase() === name.toLowerCase() || b.id.toLowerCase() === name.toLowerCase()
+      );
+      if (targetBot) return targetBot;
+    }
+    return null;
+  };
+
+  const findTaskForEntry = (entry: ThreadEntry) => {
+    if (entry.taskId) {
+      const found = tasks.find((t) => t.id === entry.taskId);
+      if (found) return found;
+    }
+    const match = entry.text.match(/#([a-zA-Z0-9_-]+)/);
+    if (match) {
+      const taskId = match[1];
+      const found = tasks.find((t) => t.id === taskId);
+      if (found) return found;
+    }
+    return null;
+  };
+
+  const handleOpenHandoff = (entry: ThreadEntry, targetBot?: BotConfig) => {
+    const task = findTaskForEntry(entry);
+    if (task) {
+      setCurrentHandoffTask(task);
+    } else {
+      setCurrentHandoffTask({
+        id: 'handoff',
+        title: '跨智能体协作传话',
+        spec: entry.text,
+        result: '',
+        priority: 'normal',
+        status: 'completed',
+        fromBotId: activeBot?.id || 'pm',
+        fromConversationId: '',
+        toBotId: targetBot?.id || 'dev',
+        teamId: null,
+        conversationId: null,
+        runtimeTaskId: null,
+        depth: 1,
+        progress: '已完成',
+        error: '',
+        createdAt: entry.ts,
+        updatedAt: entry.ts,
+        completedAt: entry.ts,
+      });
+    }
+    setHandoffOpen(true);
+  };
+
+  return (
+    <div className="flex-1 h-full bg-[#fbfbfb] flex flex-col overflow-hidden relative">
+      {/* 顶部轻量栏 */}
+      <div className="h-11 px-6 border-b border-zinc-200/60 bg-white/70 backdrop-blur-xs flex items-center justify-between select-none">
+        <div className="flex items-center gap-2">
+          <span className="font-semibold text-xs text-zinc-900">
+            {activeBot?.name || '选择一个智能体'}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {activeBot && (
+            <button
+              type="button"
+              onClick={onResetThread}
+              className="flex items-center gap-1 px-2.5 py-1 text-xs text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 rounded-lg transition-colors cursor-pointer"
+              title="清空当前会话并开启新话题"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>新话题</span>
+            </button>
+          )}
+
+          {/* 右侧面板折叠开关 (复刻截图 3) */}
+          <button
+            type="button"
+            onClick={() => setRightPanelOpen(!rightPanelOpen)}
+            className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+              rightPanelOpen
+                ? 'bg-zinc-200/90 text-zinc-900 shadow-2xs'
+                : 'text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100'
+            }`}
+            title={rightPanelOpen ? '折叠协作任务面板' : '展开协作任务面板'}
+          >
+            <PanelRight className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* 其它 Bot 待审批提示横幅 */}
+      {otherPendingApprovals.length > 0 && (
+        <div className="bg-amber-50/90 border-b border-amber-200/80 px-4 py-2 flex items-center justify-between text-xs text-amber-900 z-10 animate-in fade-in select-none">
+          <div className="flex items-center gap-2">
+            <ShieldAlert className="w-3.5 h-3.5 text-amber-600 flex-shrink-0" />
+            <span>
+              智能体 <strong className="font-semibold">{otherPendingApprovals[0].botId}</strong> 正在等待危险操作安全审批
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onSelectBot(otherPendingApprovals[0].botId)}
+            className="text-amber-800 font-semibold hover:underline flex items-center gap-1 cursor-pointer text-xs"
+          >
+            前往处理 →
+          </button>
+        </div>
+      )}
+
+      {/* 主体双栏区域：左侧聊天，右侧折叠协作任务面板 */}
+      <div className="flex-1 flex overflow-hidden min-h-0">
+        {/* 左侧消息主区域 */}
+        <div className="flex-1 flex flex-col min-w-0 h-full">
+          {/* 聊天内容滚动容器 */}
+          <div className="flex-1 overflow-y-auto px-4 sm:px-12 py-6 space-y-4">
+        {entries.length === 0 && (!liveState || !liveState.running) ? (
+          <div className="h-full flex flex-col items-center justify-center text-center p-8 select-none">
+            {activeBot && (
+              <div className="mb-4">
+                <BotAvatarIcon
+                  avatar={activeBot.avatar}
+                  name={activeBot.name}
+                  size="xl"
+                />
+              </div>
+            )}
+            <h3 className="font-semibold text-zinc-800 text-sm mb-1">
+              向 {activeBot?.name || '智能体'} 发起对话
+            </h3>
+            <p className="text-xs text-zinc-400 max-w-sm leading-relaxed">
+              随时提出需求，编写代码、检查系统状态、或者由智能体团队自动分工协作。
+            </p>
+          </div>
+        ) : (
+          <>
+            {entries.map((entry, index) => {
+              const isTool = entry.role === 'tool';
+              const isNote = entry.role === 'note';
+              const isTaskReport =
+                entry.role === 'user' && entry.text.trim().startsWith('[任务 #');
+              const isTaskDispatch =
+                isNote ||
+                (isTool && (entry.toolName === 'assign_task' || entry.toolName === 'delegate_task'));
+
+              if (isTaskDispatch) {
+                const prev = entries[index - 1];
+                const prevWasDispatch =
+                  prev &&
+                  (prev.role === 'note' ||
+                    (prev.role === 'tool' &&
+                      (prev.toolName === 'assign_task' || prev.toolName === 'delegate_task')));
+                if (prevWasDispatch) {
+                  return null;
+                }
+
+                const targetBot = findHandoffTarget(entry.text);
+                const task = findTaskForEntry(entry);
+
+                return (
+                  <div key={entry.id || index} className="my-2">
+                    <BotHandoffBanner
+                      targetBot={targetBot || undefined}
+                      targetBotName={targetBot?.name || '协作智能体'}
+                      task={task || undefined}
+                      onClick={() => handleOpenHandoff(entry, targetBot || undefined)}
+                    />
+                  </div>
+                );
+              }
+
+              if (isTool) {
+                return (
+                  <div key={entry.id || index} className="flex justify-start">
+                    <ToolExecutionCard
+                      toolName={entry.toolName}
+                      text={entry.text}
+                      status="success"
+                    />
+                  </div>
+                );
+              }
+
+              if (isTaskReport) {
+                const isExpanded = expandedReports[entry.id || index];
+                const titleLine = entry.text.split('\n')[0] || '后台协作任务已完成';
+                const task = findTaskForEntry(entry);
+
+                return (
+                  <div key={entry.id || index} className="my-1.5 max-w-xl">
+                    <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/80 overflow-hidden text-xs shadow-2xs">
+                      <div className="w-full flex items-center justify-between px-3 py-1.5 hover:bg-zinc-100/60 transition-colors">
+                        <button
+                          type="button"
+                          onClick={() => toggleReport(entry.id || String(index))}
+                          className="flex items-center gap-2 text-zinc-700 flex-1 text-left"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 flex-shrink-0" />
+                          <span className="font-medium text-zinc-800 truncate max-w-[280px]">
+                            {titleLine}
+                          </span>
+                        </button>
+
+                        <div className="flex items-center gap-2 text-[11px] text-zinc-400">
+                          {task && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCurrentHandoffTask(task);
+                                setHandoffOpen(true);
+                              }}
+                              className="text-emerald-700 hover:underline font-medium"
+                            >
+                              查看传话流
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => toggleReport(entry.id || String(index))}
+                            className="flex items-center gap-0.5 hover:text-zinc-600"
+                          >
+                            <span>{isExpanded ? '收起' : '展开'}</span>
+                            {isExpanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                          </button>
+                        </div>
+                      </div>
+
+                      {isExpanded && (
+                        <div className="p-3 bg-white border-t border-zinc-100 text-zinc-700 text-xs max-h-60 overflow-y-auto">
+                          <MessageRenderer content={entry.text} allBots={allBots} onSelectBot={onSelectBot} />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              }
+
+              if (entry.role === 'user') {
+                return (
+                  <div key={entry.id || index} className="flex flex-col items-end gap-1">
+                    <div className="max-w-[85%] sm:max-w-[70%] bg-[#1a1a1c] text-white px-4 py-2.5 rounded-2xl rounded-tr-xs shadow-xs text-[13.5px] leading-relaxed break-words whitespace-pre-wrap select-text">
+                      {entry.text}
+                      {entry.attachments?.some((item) => item.kind === 'image' && item.url) && (
+                        <div className="mt-2 flex flex-col gap-2">
+                          {entry.attachments.filter((item) => item.kind === 'image' && item.url).map((item) => (
+                            <img key={item.url} src={item.url} alt={item.name} className="max-h-52 max-w-full rounded-lg" />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    <div className="text-[10px] text-zinc-400 px-1 select-none">
+                      {formatTimestamp(entry.ts)}
+                    </div>
+                  </div>
+                );
+              }
+
+              return (
+                <div key={entry.id || index} className="flex flex-col gap-2">
+                  <div className="flex items-start gap-3">
+                    <div className="mt-1 select-none">
+                      <BotAvatarIcon
+                        avatar={activeBot?.avatar}
+                        name={activeBot?.name || 'Bot'}
+                        size="md"
+                      />
+                    </div>
+
+                    <div className="flex-1 max-w-[92%] sm:max-w-[85%] space-y-2">
+                      <div className="bg-[#f4f4f6] text-zinc-900 p-4 rounded-2xl rounded-tl-xs shadow-2xs">
+                        <MessageRenderer
+                          content={entry.text}
+                          allBots={allBots}
+                          onSelectBot={onSelectBot}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {index === entries.length - 1 && (
+                    <div className="text-[10px] text-zinc-400 pl-10 select-none">
+                      {formatTimestamp(entry.ts)}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {liveState && liveState.running && (
+              <div className="flex items-start gap-3">
+                <div className="mt-1 select-none">
+                  <BotAvatarIcon
+                    avatar={activeBot?.avatar}
+                    name={activeBot?.name || 'Bot'}
+                    size="md"
+                  />
+                </div>
+
+                <div className="flex-1 max-w-[92%] sm:max-w-[85%] space-y-2">
+                  <div className="bg-[#f4f4f6] text-zinc-900 p-4 rounded-2xl rounded-tl-xs shadow-2xs">
+                    <MessageRenderer
+                      content={liveState.partial}
+                      isStreaming={true}
+                      allBots={allBots}
+                      onSelectBot={onSelectBot}
+                    />
+
+                    {liveState.tools && liveState.tools.length > 0 && (
+                      <div className="mt-2 space-y-1">
+                        {liveState.tools.map((t) => (
+                          <ToolExecutionCard
+                            key={t.callId}
+                            toolName={t.name}
+                            text={t.output || '正在运行中…'}
+                            status={t.status === 'running' ? 'running' : 'success'}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* 当前智能体的待审批请求 (安全审批直接在对话中处理) */}
+            {activeBotPendingApprovals.length > 0 && (
+              <div className="space-y-2 pt-1">
+                {activeBotPendingApprovals.map((approval) => (
+                  <SafetyApprovalCard
+                    key={approval.id}
+                    approval={approval}
+                    onDecide={onDecideApproval || (async () => {})}
+                  />
+                ))}
+              </div>
+            )}
+
+          </>
+        )}
+
+        <div ref={messagesEndRef} />
+      </div>
+
+      {/* 底部输入框。还没发出去的消息钉在输入框上方，不进对话流。 */}
+      <div className="p-4 sm:px-12 pb-5 bg-gradient-to-t from-[#fbfbfb] via-[#fbfbfb] to-transparent">
+        {liveState?.queue && liveState.queue.length > 0 && (
+          <div className="mb-2 space-y-1.5">
+            {liveState.queue.map((item) => {
+              const pending = item.id.startsWith('temp-queue-');
+              const isSteerMode = item.mode === 'steer';
+              const editing = editingQueueId === item.id;
+              return (
+                <div key={item.id} className="rounded-2xl border border-zinc-200 bg-white px-3 py-2 shadow-2xs">
+                  {editing ? (
+                    <div className="space-y-1.5">
+                      <label htmlFor={`queue-edit-${item.id}`} className="sr-only">编辑排队消息</label>
+                      <textarea
+                        id={`queue-edit-${item.id}`}
+                        value={editDraft}
+                        onChange={(e) => setEditDraft(e.target.value)}
+                        onKeyDown={(e) => handleQueueEditKeyDown(e, item.id)}
+                        rows={2}
+                        className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-2.5 py-1.5 text-[13px] text-zinc-800 outline-none resize-y"
+                      />
+                      <div className="flex justify-end gap-1.5">
+                        <button type="button" onClick={() => setEditingQueueId(null)} className="px-2 py-1 text-[11px] text-zinc-500 hover:bg-zinc-100 rounded-full">
+                          取消编辑
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void saveQueueEdit(item.id)}
+                          disabled={!editDraft.trim()}
+                          className="px-2.5 py-1 text-[11px] bg-zinc-900 text-white rounded-full disabled:bg-zinc-200 disabled:text-zinc-400"
+                        >
+                          保存
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-start gap-2">
+                      <p className="flex-1 min-w-0 text-[13px] text-zinc-800 leading-relaxed break-words whitespace-pre-wrap">{item.text}</p>
+                      <div className="flex items-center gap-1 flex-shrink-0">
+                        {isSteerMode ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-50 text-amber-700 border border-amber-200/80 rounded-full text-[11px]">
+                            <Zap className="w-3 h-3" />
+                            干预中
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-zinc-100 text-zinc-600 rounded-full text-[11px]">
+                            <Clock className="w-3 h-3" />
+                            排队中
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          disabled={pending || !onEditQueue}
+                          title={pending ? '同步后可编辑' : '编辑这条还没发出去的消息'}
+                          onClick={() => {
+                            setEditingQueueId(item.id);
+                            setEditDraft(item.text);
+                          }}
+                          className="inline-flex items-center gap-0.5 px-2 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-100 rounded-full disabled:opacity-40"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          编辑
+                        </button>
+                        {!isSteerMode && onSteerQueue && (
+                          <button
+                            type="button"
+                            disabled={pending}
+                            onClick={() => onSteerQueue(item.id)}
+                            className="px-2 py-0.5 text-[11px] text-amber-700 hover:bg-amber-50 rounded-full disabled:opacity-40"
+                          >
+                            干预
+                          </button>
+                        )}
+                        {onCancelQueue && (
+                          <button
+                            type="button"
+                            disabled={pending}
+                            onClick={() => onCancelQueue(item.id)}
+                            className="inline-flex items-center px-1.5 py-0.5 text-[11px] text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 rounded-full disabled:opacity-40"
+                            title="取消这条消息"
+                          >
+                            <X className="w-3 h-3" />
+                            <span className="sr-only">取消</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        <div
+          className={`relative flex flex-col bg-white rounded-3xl border shadow-sm transition-all p-2.5 ${
+            dragging
+              ? 'border-emerald-400 ring-2 ring-emerald-100'
+              : 'border-zinc-200/90 focus-within:border-zinc-400 focus-within:ring-2 focus-within:ring-zinc-100'
+          }`}
+          onDragOver={(event) => {
+            if (!event.dataTransfer?.types.includes('Files')) return;
+            event.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={(event) => {
+            if (event.currentTarget.contains(event.relatedTarget as Node)) return;
+            setDragging(false);
+          }}
+          onDrop={(event) => {
+            if (!event.dataTransfer?.files?.length) return;
+            event.preventDefault();
+            setDragging(false);
+            addFiles(Array.from(event.dataTransfer.files));
+          }}
+        >
+          {pendingFiles.length > 0 && (
+            <ul className="flex flex-wrap gap-1.5 px-1 pb-2">
+              {pendingFiles.map((item) => (
+                <li key={item.id} className="flex items-center gap-1.5 max-w-full rounded-xl border border-zinc-200 bg-zinc-50 pl-1 pr-1 py-1">
+                  {item.previewUrl ? (
+                    <img src={item.previewUrl} alt="" className="w-8 h-8 rounded-lg object-cover" />
+                  ) : (
+                    <span className="w-8 h-8 rounded-lg bg-zinc-200 text-zinc-500 flex items-center justify-center">
+                      <FileText className="w-3.5 h-3.5" />
+                    </span>
+                  )}
+                  <span className="truncate max-w-[160px] text-[11px] text-zinc-700">{item.file.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => removePending(item.id)}
+                    className="w-5 h-5 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-200"
+                    aria-label={`移除 ${item.file.name}`}
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="flex items-start gap-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept={FILE_ACCEPT}
+              tabIndex={-1}
+              className="sr-only"
+              onChange={(event) => {
+                addFiles(Array.from(event.target.files ?? []));
+                event.target.value = '';
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="w-7 h-7 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors flex-shrink-0 mt-1"
+              title="添加图片或文本文件"
+              aria-label="添加图片或文本文件"
+            >
+              <Plus className="w-4 h-4" />
+            </button>
+
+            <label htmlFor="chat-input" className="sr-only">
+              给 {activeBot?.name || '智能体'} 发消息
+            </label>
+            <textarea
+              id="chat-input"
+              ref={textareaRef}
+              rows={1}
+              value={inputText}
+              onChange={handleTextareaChange}
+              onPaste={handlePaste}
+              onKeyDown={handleKeyDown}
+              placeholder={
+                liveState?.running
+                  ? `给 ${activeBot?.name || '智能体'} 发消息。Enter 排队，也可以直接打断`
+                  : `给 ${activeBot?.name || '智能体'} 发消息`
+              }
+              className="flex-1 bg-transparent border-0 outline-none text-xs sm:text-[13.5px] text-zinc-800 placeholder:text-zinc-400 px-1 py-1.5 resize-y min-h-[36px] max-h-[180px] leading-relaxed"
+            />
+          </div>
+
+          <div className="flex items-center justify-between pt-1 border-t border-zinc-100/80 mt-1 pl-1 gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <ModelSelector
+                activeBot={activeBot}
+                availableModels={availableModels}
+                onUpdateBot={onUpdateBot}
+              />
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-shrink-0">
+              {liveState?.running && (
+                <button
+                  type="button"
+                  onClick={() => handleSend('interrupt')}
+                  disabled={(!inputText.trim() && pendingFiles.length === 0) || sending}
+                  title="停掉当前回复，马上发送这条。已经排队的消息会排到它后面。"
+                  className={`px-2.5 h-7 rounded-full text-[11px] font-medium ${
+                    (inputText.trim() || pendingFiles.length > 0) && !sending
+                      ? 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'
+                      : 'bg-zinc-100 text-zinc-300 cursor-not-allowed'
+                  }`}
+                >
+                  直接打断
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => handleSend()}
+                disabled={(!inputText.trim() && pendingFiles.length === 0) || sending}
+                className={`w-7 h-7 rounded-full flex items-center justify-center transition-all ${
+                  (inputText.trim() || pendingFiles.length > 0) && !sending
+                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs'
+                    : 'bg-zinc-100 text-zinc-300 cursor-not-allowed'
+                }`}
+                title={liveState?.running ? '加入排队' : '发送'}
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span className="sr-only">{liveState?.running ? '加入排队' : '发送'}</span>
+              </button>
+            </div>
+          </div>
+          {attachError && (
+            <p role="alert" className="px-2 pt-1.5 text-[11px] text-red-600">{attachError}</p>
+          )}
+        </div>
+
+        <div className="flex items-center justify-end text-[10.5px] text-zinc-400 px-4 pt-1.5 select-none">
+          <span>
+            {liveState?.running
+              ? 'Enter 排队，Ctrl/⌘Enter 干预，Ctrl/⌘⇧Enter 直接打断，Shift+Enter 换行'
+              : 'Enter 发送，Shift+Enter 换行'}
+            <span className="mx-1.5">·</span>
+            <span>长文本粘贴会存成文件</span>
+          </span>
+        </div>
+      </div>
+    </div>
+
+    {/* 右侧折叠面板 (协作任务与后续扩展板块) */}
+    <RightTaskPanel
+      open={rightPanelOpen}
+      onClose={() => setRightPanelOpen(false)}
+      tasks={tasks}
+      allBots={allBots}
+      activeBot={activeBot}
+      onSelectTask={(task) => {
+        setCurrentHandoffTask(task);
+        setHandoffOpen(true);
+      }}
+    />
+  </div>
+
+  {/* 跨智能体传话弹窗 */}
+      <BotHandoffDialog
+        open={handoffOpen}
+        onOpenChange={setHandoffOpen}
+        task={currentHandoffTask}
+        fromBot={allBots.find((b) => b.id === currentHandoffTask?.fromBotId) || null}
+        toBot={allBots.find((b) => b.id === currentHandoffTask?.toBotId) || null}
+        allBots={allBots}
+      />
+    </div>
+  );
+};

@@ -1,5 +1,9 @@
 /** Domain model: Bot, Team, Workspace, Thread, Task. Nothing here is a "project". */
+import type { CompactionOverride } from './compaction.js';
 import type { SecurityOverride } from './security.js';
+
+/** `default` follows the security policy. `off` turns `ask` into `allow`; `deny` still blocks. */
+export type ApprovalMode = 'default' | 'off';
 
 export type BotShape = 'squircle' | 'hexagon' | 'circle' | 'cloud' | 'triangle' | 'star';
 
@@ -34,10 +38,22 @@ export interface BotConfig {
   thinkingLevel?: ThinkingLevel;
   /** At most one team. `null` for a standalone bot. */
   team?: string | null;
+  /**
+   * Sidebar folder. A group is only a name: it does not share memory or assign tasks.
+   * `null` means the bot sits in no group.
+   */
+  group?: string | null;
   /** Default mount; when absent the bot's own `home/` is the cwd. */
   workspace?: string | null;
   plugins?: PluginOverride;
   security?: SecurityOverride;
+  /**
+   * `default` (or unset): ask when the security policy says ask.
+   * `off`: do not ask; calls that would have asked are allowed. `deny` is unchanged.
+   */
+  approvalMode?: ApprovalMode;
+  /** Unset fields inherit `data/settings.yaml`. */
+  compaction?: CompactionOverride;
   /** Caps, falling back to `DEFAULTS`. */
   maxTurns?: number;
   concurrency?: number;
@@ -46,6 +62,14 @@ export interface BotConfig {
   updatedAt: number;
   /** Template this bot was created from, if any. */
   template?: string;
+}
+
+/** A named folder in the bot list. Membership lives on the bot (`BotConfig.group`). */
+export interface BotGroup {
+  id: string;
+  name: string;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface TeamConfig {

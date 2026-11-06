@@ -157,18 +157,10 @@ export class MemoryStore {
     return path.join(path.dirname(this.fileFor(scope, bot, team)), 'topics');
   }
 
-  /** Scope the caller may write; team memory is lead-write, members propose. */
-  canWrite(scope: MemoryScope, bot: BotConfig, team?: TeamConfig): { ok: boolean; reason: string; propose?: boolean } {
+  /** Scope the caller may write. Each bot keeps its own memory; there is no shared team memory. */
+  canWrite(scope: MemoryScope, _bot: BotConfig, _team?: TeamConfig): { ok: boolean; reason: string; propose?: boolean } {
     if (scope === 'user' || scope === 'bot') return { ok: true, reason: '' };
-    if (!team) return { ok: false, reason: '不在 Team 中，没有 team 记忆' };
-    if (team.lead !== bot.id && team.memoryProposals !== 'auto') {
-      return {
-        ok: false,
-        propose: true,
-        reason: `team 记忆由 lead（${team.lead}）维护，你的这条已作为提议提交给他审核。`,
-      };
-    }
-    return { ok: true, reason: '' };
+    return { ok: false, reason: '没有团队记忆。要记的内容写到 bot。' };
   }
 
   // ------------------------------------------------------------------- read
@@ -189,12 +181,12 @@ export class MemoryStore {
     };
   }
 
-  /** Frozen snapshot injected into a conversation's system prompt. */
-  snapshot(bot: BotConfig, team?: TeamConfig): { user: string; bot: string; team: string; takenAt: number } {
+  /** Frozen snapshot injected into a conversation's system prompt. Team text is not injected. */
+  snapshot(bot: BotConfig, _team?: TeamConfig): { user: string; bot: string; team: string; takenAt: number } {
     return {
       user: this.read('user', bot).text,
       bot: this.read('bot', bot).text,
-      team: team ? this.read('team', bot, team).text : '',
+      team: '',
       takenAt: Date.now(),
     };
   }
@@ -279,6 +271,14 @@ export class MemoryStore {
 
   /** UI edits replace the whole file; everything else (limits, secrets, audit) still applies. */
   replaceAll(scope: MemoryScope, text: string, bot: BotConfig, team: TeamConfig | undefined, actor: MemoryActor): MemoryResult {
+    const permission = this.canWrite(scope, bot, team);
+    if (!permission.ok) {
+      return {
+        ok: false,
+        message: permission.reason,
+        view: { scope, owner: '', file: '', text: '', entries: [], used: 0, limit: 0, rev: 0, topics: [] },
+      };
+    }
     const current = this.read(scope, bot, team);
     if (text.length > current.limit) {
       return { ok: false, message: `超过上限：${text.length}/${current.limit}`, view: current };

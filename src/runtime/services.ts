@@ -93,6 +93,11 @@ export interface PluginServices {
   }): Promise<{ ok: boolean; message: string }>;
   /** Re-freeze the memory snapshot: after a compaction or a reset, where the prompt changes anyway. */
   refreshThreadMemory(conversationId: string): Promise<void>;
+  /**
+   * Whether this bot's own compaction line has been crossed. The harness fires at the earliest
+   * line of any bot; a bot under its own line declines so the others are not pulled along.
+   */
+  allowThresholdCompaction(conversationId: string): Promise<boolean>;
   /** One bot's memory plugin config (limits / injection / autoReview / reviewModel). */
   memoryConfig(bot: BotConfig): MemoryConfig;
 }

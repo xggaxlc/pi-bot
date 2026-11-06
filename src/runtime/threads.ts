@@ -83,11 +83,11 @@ export class ThreadService {
     const members = team ? this.store.botsInTeam(team.id) : [];
     const peers = members
       .filter((member) => member.id !== bot.id)
-      .map((member) => `- ${member.id}（${member.name}，${member.title}）${team?.lead === member.id ? ' — lead' : ''}`)
+      .map((member) => `- ${member.id}（${member.name}）${team?.lead === member.id ? ' — lead' : ''}`)
       .join('\n');
     const workspace = this.store.resolveCwd(bot);
     const lines = [
-      `你是 ${bot.name}（id: ${bot.id}，${bot.title || 'Bot'}）。`,
+      `你是 ${bot.name}（id: ${bot.id}）。`,
       team ? `你属于团队「${team.name}」（id: ${team.id}），lead 是 ${team.lead}。` : '你是一个独立 Bot，不属于任何 Team。',
     ];
     if (peers) lines.push(`团队其他成员：\n${peers}`);

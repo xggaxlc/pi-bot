@@ -1,0 +1,433 @@
+import React, { useState } from 'react';
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
+import { BotAvatarIcon } from './BotAvatarIcon';
+import { ConfirmDialog } from './ConfirmDialog';
+import { BotConfig, BotGroup, ApprovalRequest } from '../types';
+import {
+  ChevronDown,
+  ChevronRight,
+  Plus,
+  Settings,
+  FolderPlus,
+  MoreVertical,
+  FolderInput,
+  Copy,
+  Trash2,
+  Sparkles,
+  ShieldAlert,
+  Pencil,
+} from 'lucide-react';
+
+interface SidebarProps {
+  bots: BotConfig[];
+  groups: BotGroup[];
+  activeBotId: string | null;
+  botStatuses?: Record<string, string>;
+  isLiveRunning?: boolean;
+  approvals?: ApprovalRequest[];
+  onSelectBot: (botId: string) => void;
+  onOpenSettings: () => void;
+  onCreateBot: () => void;
+  onCreateGroup: () => void;
+  onMoveBot: (botId: string, targetGroupId: string | null) => Promise<void>;
+  onEditBot: (bot: BotConfig) => void;
+  onCloneBot: (bot: BotConfig) => void;
+  onDeleteBot: (botId: string) => Promise<void>;
+  onDeleteGroup?: (groupId: string) => Promise<void>;
+}
+
+export const Sidebar: React.FC<SidebarProps> = ({
+  bots,
+  groups,
+  activeBotId,
+  botStatuses = {},
+  isLiveRunning = false,
+  approvals = [],
+  onSelectBot,
+  onOpenSettings,
+  onCreateBot,
+  onCreateGroup,
+  onMoveBot,
+  onEditBot,
+  onCloneBot,
+  onDeleteBot,
+  onDeleteGroup,
+}) => {
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [showHidden, setShowHidden] = useState(false);
+  const [botToDelete, setBotToDelete] = useState<BotConfig | null>(null);
+  const [groupToDelete, setGroupToDelete] = useState<BotGroup | null>(null);
+
+  const activeBot = bots.find((b) => b.id === activeBotId) || bots[0];
+
+  const toggleGroup = (groupId: string) => {
+    setCollapsedGroups((prev) => ({ ...prev, [groupId]: !prev[groupId] }));
+  };
+
+  const hiddenBots = bots.filter((b) => b.hidden);
+  const visibleBots = bots.filter((b) => !b.hidden);
+
+  const groupMap = new Map<string, BotConfig[]>();
+  const ungroupedBots: BotConfig[] = [];
+
+  for (const bot of visibleBots) {
+    if (bot.group) {
+      const list = groupMap.get(bot.group) || [];
+      list.push(bot);
+      groupMap.set(bot.group, list);
+    } else {
+      ungroupedBots.push(bot);
+    }
+  }
+
+  // 检查某个 Bot 是否正在运行/回复
+  const isBotActive = (botId: string) => {
+    if (botId === activeBotId && isLiveRunning) return true;
+    return botStatuses[botId] === 'running';
+  };
+
+  // 渲染单个 Bot 项
+  const renderBotItem = (bot: BotConfig) => {
+    const isActive = bot.id === activeBotId;
+    const running = isBotActive(bot.id);
+
+    const pendingApprovalsCount = approvals.filter(
+      (a) => a.botId === bot.id && a.status === 'pending'
+    ).length;
+
+    return (
+      <div
+        key={bot.id}
+        onClick={() => onSelectBot(bot.id)}
+        className={`group relative w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-left transition-all cursor-pointer ${
+          isActive
+            ? 'bg-zinc-200/90 text-zinc-900 shadow-2xs font-medium'
+            : 'text-zinc-700 hover:bg-zinc-200/50'
+        }`}
+      >
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          <BotAvatarIcon avatar={bot.avatar} name={bot.name} size="md" />
+          <div className="flex-1 min-w-0">
+            <div className="text-xs font-medium truncate flex items-center gap-1.5">
+              <span>{bot.name}</span>
+              {running && (
+                <span className="relative flex h-2 w-2">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                </span>
+              )}
+              {pendingApprovalsCount > 0 && (
+                <span className="flex items-center gap-1 px-1.5 py-0.2 rounded-full bg-amber-100 text-amber-800 text-[10px] font-semibold border border-amber-200/80 animate-pulse">
+                  <ShieldAlert className="w-2.5 h-2.5 text-amber-600" />
+                  <span>待审批</span>
+                </span>
+              )}
+            </div>
+            {running && (
+              <div className="text-[11px] truncate mt-0.5 text-emerald-600 font-medium">
+                正在思考与回复…
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* 操作菜单 ··· */}
+        <div className="ml-1 flex-shrink-0" onClick={(e) => e.stopPropagation()}>
+          <DropdownMenu.Root>
+            <DropdownMenu.Trigger asChild>
+              <button
+                type="button"
+                className="w-6 h-6 rounded-md flex items-center justify-center opacity-30 group-hover:opacity-100 hover:bg-zinc-300/60 text-zinc-500 hover:text-zinc-800 transition-all"
+                title="更多操作"
+              >
+                <MoreVertical className="w-3.5 h-3.5" />
+              </button>
+            </DropdownMenu.Trigger>
+
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content
+                align="end"
+                sideOffset={4}
+                className="w-48 bg-white rounded-2xl shadow-xl border border-zinc-200 p-1.5 z-50 text-xs animate-in fade-in-50 zoom-in-95 outline-none select-none"
+              >
+                <DropdownMenu.Item
+                  onClick={() => onEditBot(bot)}
+                  className="w-full flex items-center gap-2 px-3 py-1.5 rounded-xl cursor-pointer hover:bg-zinc-50 text-zinc-700 outline-none"
+                >
+                  <Pencil className="w-3.5 h-3.5 text-zinc-400" />
+                  <span>编辑</span>
+                </DropdownMenu.Item>
+
+                {/* 移动到文件夹 */}
+                <DropdownMenu.Sub>
+                  <DropdownMenu.SubTrigger className="w-full flex items-center justify-between px-3 py-1.5 rounded-xl cursor-pointer hover:bg-zinc-50 text-zinc-700 outline-none">
+                    <div className="flex items-center gap-2">
+                      <FolderInput className="w-3.5 h-3.5 text-zinc-400" />
+                      <span>移动到文件夹</span>
+                    </div>
+                    <ChevronRight className="w-3.5 h-3.5 text-zinc-400" />
+                  </DropdownMenu.SubTrigger>
+
+                  <DropdownMenu.Portal>
+                    <DropdownMenu.SubContent
+                      sideOffset={6}
+                      className="w-44 bg-white rounded-2xl shadow-xl border border-zinc-200 p-1.5 z-50 text-xs animate-in fade-in-50 zoom-in-95 outline-none select-none"
+                    >
+                      <DropdownMenu.Item
+                        onClick={() => onMoveBot(bot.id, null)}
+                        className={`flex items-center px-3 py-1.5 rounded-xl cursor-pointer hover:bg-zinc-50 outline-none ${
+                          !bot.group ? 'font-semibold text-emerald-700 bg-emerald-50/50' : 'text-zinc-700'
+                        }`}
+                      >
+                        未分组
+                      </DropdownMenu.Item>
+
+                      {groups.map((g) => (
+                        <DropdownMenu.Item
+                          key={g.id}
+                          onClick={() => onMoveBot(bot.id, g.id)}
+                          className={`flex items-center px-3 py-1.5 rounded-xl cursor-pointer hover:bg-zinc-50 outline-none truncate ${
+                            bot.group === g.id ? 'font-semibold text-emerald-700 bg-emerald-50/50' : 'text-zinc-700'
+                          }`}
+                        >
+                          {g.name}
+                        </DropdownMenu.Item>
+                      ))}
+                    </DropdownMenu.SubContent>
+                  </DropdownMenu.Portal>
+                </DropdownMenu.Sub>
+
+                {/* 克隆 */}
+                <DropdownMenu.Item
+                  onClick={() => onCloneBot(bot)}
+                  className="w-full flex items-center gap-2 px-3 py-1.5 rounded-xl cursor-pointer hover:bg-zinc-50 text-zinc-700 outline-none"
+                >
+                  <Copy className="w-3.5 h-3.5 text-zinc-400" />
+                  <span>克隆智能体</span>
+                </DropdownMenu.Item>
+
+                {/* 删除 */}
+                <DropdownMenu.Item
+                  onClick={() => setBotToDelete(bot)}
+                  className="w-full flex items-center gap-2 px-3 py-1.5 rounded-xl cursor-pointer hover:bg-red-50 text-red-600 outline-none"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>删除智能体</span>
+                </DropdownMenu.Item>
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <aside className="w-[250px] h-full bg-[#f5f5f7] flex flex-col border-r border-zinc-200/80 select-none">
+      {/* 顶部主 Bot 焦点区 */}
+      <div className="p-4 flex flex-col items-center justify-center border-b border-zinc-200/60 bg-gradient-to-b from-[#fafafa] to-[#f5f5f7]">
+        {activeBot ? (
+          <div className="flex flex-col items-center gap-1.5 cursor-pointer group">
+            <BotAvatarIcon
+              avatar={activeBot.avatar}
+              name={activeBot.name}
+              size="xl"
+              badge={isBotActive(activeBot.id) ? '⚡' : undefined}
+              className="group-hover:scale-105 transition-transform"
+            />
+            <div className="font-semibold text-xs text-zinc-900 tracking-tight flex items-center gap-1.5 mt-0.5">
+              <span>{activeBot.name}</span>
+              {isBotActive(activeBot.id) && (
+                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="text-xs text-zinc-400 py-4">暂无智能体</div>
+        )}
+      </div>
+
+      {/* 智能体列表滚动区 */}
+      <div className="flex-1 overflow-y-auto px-2 py-3 space-y-4">
+        {/* 分组列表 */}
+        {groups.map((group) => {
+          const groupBots = groupMap.get(group.id) || groupMap.get(group.name) || [];
+          const isCollapsed = collapsedGroups[group.id];
+
+          return (
+            <div key={group.id} className="space-y-1">
+              <div className="w-full flex items-center justify-between px-2.5 py-1 text-xs font-semibold text-zinc-500 hover:text-zinc-800 transition-colors group">
+                <button
+                  type="button"
+                  onClick={() => toggleGroup(group.id)}
+                  className="flex items-center gap-1.5 flex-1 min-w-0 text-left cursor-pointer"
+                >
+                  <span className="truncate">{group.name}</span>
+                  <span className="text-[10px] text-zinc-400 font-normal">
+                    {groupBots.length}
+                  </span>
+                </button>
+
+                <div className="flex items-center gap-0.5">
+                  {onDeleteGroup && (
+                    <DropdownMenu.Root>
+                      <DropdownMenu.Trigger asChild>
+                        <button
+                          type="button"
+                          className="w-5 h-5 rounded-md flex items-center justify-center opacity-0 group-hover:opacity-100 hover:bg-zinc-200/80 text-zinc-400 hover:text-zinc-700 transition-all cursor-pointer"
+                          title="分组操作"
+                        >
+                          <MoreVertical className="w-3 h-3" />
+                        </button>
+                      </DropdownMenu.Trigger>
+                      <DropdownMenu.Portal>
+                        <DropdownMenu.Content
+                          align="end"
+                          sideOffset={4}
+                          className="w-36 bg-white rounded-xl shadow-xl border border-zinc-200 p-1 z-50 text-xs animate-in fade-in-50 zoom-in-95 outline-none select-none"
+                        >
+                          <DropdownMenu.Item
+                            onClick={() => setGroupToDelete(group)}
+                            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg cursor-pointer hover:bg-red-50 text-red-600 outline-none"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>删除分组</span>
+                          </DropdownMenu.Item>
+                        </DropdownMenu.Content>
+                      </DropdownMenu.Portal>
+                    </DropdownMenu.Root>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => toggleGroup(group.id)}
+                    className="p-0.5 text-zinc-400 hover:text-zinc-600 cursor-pointer"
+                  >
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 transition-transform ${
+                        isCollapsed ? '-rotate-90' : ''
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+
+              {!isCollapsed && (
+                <div className="space-y-0.5">
+                  {groupBots.length === 0 ? (
+                    <div className="px-3 py-2 text-[11px] text-zinc-400 italic">
+                      空文件夹 (可通过 Bot 菜单移动至此)
+                    </div>
+                  ) : (
+                    groupBots.map((bot) => renderBotItem(bot))
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+
+        {/* 全部未分组智能体 */}
+        {ungroupedBots.length > 0 && (
+          <div className="space-y-1">
+            <div className="px-2.5 py-1 text-[11px] font-semibold text-zinc-400 uppercase tracking-wider flex items-center justify-between">
+              <span>全部智能体</span>
+              <span className="text-[10px] font-normal">{ungroupedBots.length}</span>
+            </div>
+            <div className="space-y-0.5">
+              {ungroupedBots.map((bot) => renderBotItem(bot))}
+            </div>
+          </div>
+        )}
+
+        {/* 已隐藏智能体 */}
+        {hiddenBots.length > 0 && (
+          <div className="pt-2">
+            <button
+              type="button"
+              onClick={() => setShowHidden(!showHidden)}
+              className="w-full flex items-center justify-between px-2.5 py-1 text-xs text-zinc-400 hover:text-zinc-600 transition-colors"
+            >
+              <span>已隐藏 ({hiddenBots.length})</span>
+              <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showHidden ? 'rotate-180' : ''}`} />
+            </button>
+            {showHidden && (
+              <div className="space-y-0.5 mt-1">
+                {hiddenBots.map((bot) => renderBotItem(bot))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* 底部真实系统状态与操作栏 */}
+      <div className="p-3 border-t border-zinc-200/70 bg-[#fafafa]/90 flex items-center justify-between">
+        <div className="flex items-center gap-2 text-zinc-600 text-xs">
+          <span className="w-2 h-2 rounded-full bg-emerald-500 shadow-xs"></span>
+          <span className="font-medium text-[11.5px] text-zinc-700">Pi-Bot 平台</span>
+        </div>
+
+        <div className="flex items-center gap-1 text-zinc-400">
+          <button
+            type="button"
+            onClick={onCreateGroup}
+            className="p-1.5 rounded-lg hover:text-zinc-800 hover:bg-zinc-200/60 transition-colors"
+            title="新建文件夹/分组"
+          >
+            <FolderPlus className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={onCreateBot}
+            className="p-1.5 rounded-lg hover:text-zinc-800 hover:bg-zinc-200/60 transition-colors"
+            title="新建智能体"
+          >
+            <Plus className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="p-1.5 rounded-lg hover:text-zinc-800 hover:bg-zinc-200/60 transition-colors"
+            title="平台与模型设置"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* 删除智能体确认弹窗 */}
+      <ConfirmDialog
+        open={Boolean(botToDelete)}
+        onOpenChange={(open) => {
+          if (!open) setBotToDelete(null);
+        }}
+        title={`删除智能体「${botToDelete?.name}」`}
+        description="确定要删除该智能体吗？此操作将彻底移除该智能体配置，无法撤销。"
+        confirmText="确认删除"
+        onConfirm={async () => {
+          if (botToDelete) {
+            await onDeleteBot(botToDelete.id);
+            setBotToDelete(null);
+          }
+        }}
+      />
+
+      {/* 删除分组确认弹窗 */}
+      <ConfirmDialog
+        open={Boolean(groupToDelete)}
+        onOpenChange={(open) => {
+          if (!open) setGroupToDelete(null);
+        }}
+        title={`删除分组「${groupToDelete?.name}」`}
+        description="确定要删除此文件夹/分组吗？删除后，该分组下的所有智能体会自动移至「全部智能体」，智能体本身不会被删除。"
+        confirmText="确认删除"
+        onConfirm={async () => {
+          if (groupToDelete && onDeleteGroup) {
+            await onDeleteGroup(groupToDelete.id);
+            setGroupToDelete(null);
+          }
+        }}
+      />
+    </aside>
+  );
+};

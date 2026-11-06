@@ -2,11 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PATHS, botDir, botHome, botMemoryDir, botSkillsDir, ensureDir, teamDir, teamMemoryDir } from '../config.js';
 import { ensureFile, readText, readYaml, writeTextAtomic, writeYaml } from '../util/files.js';
+import { readCompactionOverride } from './compaction.js';
 import { BUILTIN_BOTS, findBotTemplate, findTeamTemplate } from './templates.js';
 import { DEFAULT_SECURITY } from './security.js';
-import type { BotConfig, BotShape, TeamConfig, ThinkingLevel, WorkspaceConfig } from './types.js';
+import type { BotConfig, BotGroup, BotShape, TeamConfig, ThinkingLevel, WorkspaceConfig } from './types.js';
 
-const BOT_FIELDS = ['id', 'name', 'title', 'avatar', 'model', 'thinkingLevel', 'team', 'workspace', 'plugins', 'security', 'maxTurns', 'concurrency', 'maxDepth', 'createdAt', 'updatedAt', 'template'];
+const BOT_FIELDS = ['id', 'name', 'title', 'avatar', 'model', 'thinkingLevel', 'team', 'group', 'workspace', 'plugins', 'security', 'approvalMode', 'compaction', 'maxTurns', 'concurrency', 'maxDepth', 'createdAt', 'updatedAt', 'template'];
 
 function slug(value: string): string {
   return (
@@ -38,6 +39,7 @@ function uniqueId(base: string, taken: Set<string>): string {
 export class DomainStore {
   constructor() {
     this.ensureSeeded();
+    this.ensureGroups();
   }
 
   // ------------------------------------------------------------------ bots
@@ -71,9 +73,12 @@ export class DomainStore {
       model: raw.model,
       thinkingLevel: raw.thinkingLevel,
       team: raw.team ?? null,
+      group: raw.group ?? null,
       workspace: raw.workspace ?? null,
       plugins: raw.plugins,
       security: raw.security,
+      approvalMode: raw.approvalMode === 'off' ? 'off' : undefined,
+      compaction: readCompactionOverride(raw.compaction),
       maxTurns: raw.maxTurns,
       concurrency: raw.concurrency,
       maxDepth: raw.maxDepth,
@@ -102,8 +107,9 @@ export class DomainStore {
       const value = (next as unknown as Record<string, unknown>)[field];
       if (value !== undefined && value !== null) persisted[field] = value;
     }
-    // An explicit `team: null` must survive the round trip: it detaches the bot.
+    // Explicit nulls must survive the round trip: they detach the bot from a team, a group, or a workspace.
     persisted.team = next.team ?? null;
+    persisted.group = next.group ?? null;
     persisted.workspace = next.workspace ?? null;
     writeYaml(path.join(botDir(bot.id), 'bot.yaml'), persisted);
     this.syncTeamMembership(next);
@@ -143,6 +149,7 @@ export class DomainStore {
     model?: BotConfig['model'];
     thinkingLevel?: ThinkingLevel;
     team?: string | null;
+    group?: string | null;
     workspace?: string | null;
     template?: string;
     id?: string;
@@ -157,6 +164,7 @@ export class DomainStore {
       model: input.model,
       thinkingLevel: input.thinkingLevel,
       team: input.team ?? null,
+      group: input.group ?? null,
       workspace: input.workspace ?? null,
       createdAt: Date.now(),
       updatedAt: Date.now(),
@@ -168,7 +176,7 @@ export class DomainStore {
   }
 
   /** Create a bot from a shipped template (read-only, versioned with the code). */
-  createBotFromTemplate(templateId: string, options: { name?: string; team?: string | null; workspace?: string | null } = {}): BotConfig {
+  createBotFromTemplate(templateId: string, options: { name?: string; team?: string | null; group?: string | null; workspace?: string | null } = {}): BotConfig {
     const template = findBotTemplate(templateId) ?? this.findUserTemplate(templateId);
     if (!template) throw new Error(`未知模板: ${templateId}`);
     const taken = new Set(this.readBotIds());
@@ -180,6 +188,7 @@ export class DomainStore {
       avatar: template.avatar,
       thinkingLevel: template.thinkingLevel,
       team: options.team ?? null,
+      group: options.group ?? null,
       workspace: options.workspace ?? null,
       plugins: template.plugins,
       security: template.security,
@@ -310,6 +319,98 @@ export class DomainStore {
 
   botsInTeam(teamId: string): BotConfig[] {
     return this.listBots().filter((bot) => bot.team === teamId);
+  }
+
+  // ---------------------------------------------------------------- groups
+  /** Folders in the bot list. A group is a name; deleting one never deletes a bot. */
+  listGroups(): BotGroup[] {
+    const raw = readYaml<unknown>(PATHS.groups, []);
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter((item): item is Partial<BotGroup> => !!item && typeof item === 'object')
+      .map((item) => ({
+        id: String(item.id ?? ''),
+        name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : String(item.id ?? ''),
+        createdAt: Number(item.createdAt ?? 0),
+        updatedAt: Number(item.updatedAt ?? item.createdAt ?? 0),
+      }))
+      .filter((group) => group.id.length > 0)
+      .sort((a, b) => a.createdAt - b.createdAt);
+  }
+
+  getGroup(groupId: string): BotGroup | undefined {
+    return this.listGroups().find((group) => group.id === groupId);
+  }
+
+  createGroup(name: string): BotGroup {
+    const trimmed = name.trim();
+    if (!trimmed) throw new Error('组名不能为空');
+    if (trimmed.length > 40) throw new Error('组名最多 40 个字');
+    const groups = this.listGroups();
+    if (groups.some((group) => group.name === trimmed)) throw new Error('已有同名组');
+    const taken = new Set(groups.map((group) => group.id));
+    const now = Date.now();
+    const group: BotGroup = { id: uniqueId(slug(trimmed), taken), name: trimmed, createdAt: now, updatedAt: now };
+    this.writeGroups([...groups, group]);
+    return group;
+  }
+
+  renameGroup(groupId: string, name: string): BotGroup {
+    const trimmed = name.trim();
+    if (!trimmed) throw new Error('组名不能为空');
+    if (trimmed.length > 40) throw new Error('组名最多 40 个字');
+    const groups = this.listGroups();
+    const current = groups.find((group) => group.id === groupId);
+    if (!current) throw new Error('组不存在');
+    if (groups.some((group) => group.id !== groupId && group.name === trimmed)) throw new Error('已有同名组');
+    const next = { ...current, name: trimmed, updatedAt: Date.now() };
+    this.writeGroups(groups.map((group) => (group.id === groupId ? next : group)));
+    return next;
+  }
+
+  /**
+   * Remove the folder only. Bots that were in it become ungrouped; nothing else is deleted,
+   * including the team a bot may still belong to.
+   */
+  deleteGroup(groupId: string): number {
+    if (!this.getGroup(groupId)) throw new Error('组不存在');
+    const members = this.listBots().filter((bot) => bot.group === groupId);
+    for (const bot of members) this.saveBot({ ...bot, group: null });
+    this.writeGroups(this.listGroups().filter((group) => group.id !== groupId));
+    return members.length;
+  }
+
+  private writeGroups(groups: BotGroup[]): void {
+    writeYaml(
+      PATHS.groups,
+      groups.map((group) => ({
+        id: group.id,
+        name: group.name,
+        createdAt: group.createdAt,
+        updatedAt: group.updatedAt,
+      })),
+    );
+  }
+
+  /**
+   * First launch after groups existed only as teams: copy each team name into a folder and
+   * place those bots in it, so the list does not collapse into "ungrouped". Later edits are
+   * independent — moving a bot does not change its team.
+   */
+  private ensureGroups(): void {
+    if (fs.existsSync(PATHS.groups)) return;
+    const now = Date.now();
+    const groups: BotGroup[] = this.listTeams().map((team) => ({
+      id: team.id,
+      name: team.name,
+      createdAt: team.createdAt || now,
+      updatedAt: now,
+    }));
+    const ids = new Set(groups.map((group) => group.id));
+    for (const bot of this.listBots()) {
+      if (bot.team && ids.has(bot.team)) this.saveBot({ ...bot, group: bot.team });
+    }
+    this.writeGroups(groups);
   }
 
   // ----------------------------------------------------------------- teams

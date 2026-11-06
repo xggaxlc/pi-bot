@@ -9,26 +9,30 @@ import { conversationKey } from '../runtime/ids.js';
 
 /** Rules for when to write and when not to; fixed text, part of every prompt. */
 const GUIDE = `<memory-guide>
-记忆有三个作用域，按内容归属选择：
+记忆有两个作用域，按内容归属选择：
 
 - user —— 关于用户本人的稳定事实：偏好、环境、沟通方式。所有 Bot 共享。
-- bot —— 你自己学到的东西：经验、踩过的坑、工作习惯。只有你能看到。
-- team —— 项目事实与决策。**lead 直接写；成员写入会变成给 lead 的提议。**
+- bot —— 你自己的记忆：经验、踩过的坑、工作习惯、你做过的决定。只有你能看到。
 
-该记：用户纠正过你的事、稳定的偏好、环境事实（路径/命令/版本）、团队决策及其原因、反复出现的问题的解法。
+该记：用户纠正过你的事、稳定的偏好、环境事实（路径/命令/版本）、你自己的决定及其原因、反复出现的问题的解法。
 不该记：一次性任务进度（用 todo）、能从代码或文档直接查到的内容、**任何密钥/令牌/密码**、未经确认的猜测。
 
 一条一个事实，短而具体。接近上限时先合并或删除旧条目，细节放进主题文件（memory_files）。
 写完就用工具返回里的用量数字判断是否该整理。
 </memory-guide>`;
 
-const SCOPES = new Set<MemoryScope>(['user', 'bot', 'team']);
+const SCOPES = new Set<MemoryScope>(['user', 'bot']);
+
+function scopeError(scope: string): string {
+  if (scope === 'team') return 'Error: 没有团队记忆。要记的内容写到 bot。';
+  return `Error: 未知作用域 ${scope}（user | bot）`;
+}
 
 export function createMemoryPlugin(services: PluginServices) {
   const memoryTool = defineTool({
     name: 'memory',
     description:
-      'Long-term memory (L1). action=view lists entries; add/replace/remove edit exactly one entry. scope: user | bot | team. replace/remove match a unique entry by substring in old_text.',
+      'Long-term memory (L1). action=view lists entries; add/replace/remove edit exactly one entry. scope: user | bot. replace/remove match a unique entry by substring in old_text.',
     parameters: obj({
       action: str(),
       scope: opt(str()),
@@ -43,10 +47,7 @@ export function createMemoryPlugin(services: PluginServices) {
       const { bot, team } = await services.whoIs(conversationKey(api.conversationId));
       const scope = (args.scope ?? 'bot') as MemoryScope;
       if (!SCOPES.has(scope)) {
-        return { output: [{ type: 'text' as const, text: `Error: 未知作用域 ${scope}（user | bot | team）` }], isError: true };
-      }
-      if (scope === 'team' && !team) {
-        return { output: [{ type: 'text' as const, text: 'Error: 你不在任何 Team 中，没有 team 记忆。' }], isError: true };
+        return { output: [{ type: 'text' as const, text: scopeError(scope) }], isError: true };
       }
 
       const action = (args.action ?? 'view').toLowerCase();
@@ -74,7 +75,7 @@ export function createMemoryPlugin(services: PluginServices) {
   const memoryFiles = defineTool({
     name: 'memory_files',
     description:
-      'Topic memory files (L3): view / create / str_replace / insert / delete / rename inside one scope. The MEMORY.md topic index is maintained automatically.',
+      'Topic memory files (L3): view / create / str_replace / insert / delete / rename inside one scope (user | bot). The MEMORY.md topic index is maintained automatically.',
     parameters: obj({
       command: str(),
       scope: opt(str()),
@@ -96,7 +97,7 @@ export function createMemoryPlugin(services: PluginServices) {
       if (!thread?.botId) return { output: [{ type: 'text' as const, text: 'Error: 无法确定当前 Bot' }], isError: true };
       const { bot, team } = await services.whoIs(conversationKey(api.conversationId));
       const scope = (args.scope ?? 'bot') as MemoryScope;
-      if (!SCOPES.has(scope)) return { output: [{ type: 'text' as const, text: `Error: 未知作用域 ${scope}` }], isError: true };
+      if (!SCOPES.has(scope)) return { output: [{ type: 'text' as const, text: scopeError(scope) }], isError: true };
       const actor = { botId: bot.id, conversationId: conversationKey(api.conversationId), source: 'tool' as const };
       const name = args.path ?? '';
       const command = (args.command ?? 'view').toLowerCase();
@@ -191,21 +192,6 @@ export function createMemoryPlugin(services: PluginServices) {
     },
   });
 
-  const memoryProposals = defineTool({
-    name: 'memory_proposals',
-    description: 'Team memory proposals from members: list pending ones, then accept or reject them. Lead only.',
-    parameters: obj({ action: str(), id: opt(str()) }),
-    execute: async (rawArgs, api) => {
-      const args = rawArgs as { action?: string; id?: string };
-      const result = await services.memoryProposals({
-        conversationId: conversationKey(api.conversationId),
-        action: (args.action ?? 'list') as 'list' | 'accept' | 'reject',
-        proposalId: args.id,
-      });
-      return { output: [{ type: 'text' as const, text: result.message }], isError: !result.ok };
-    },
-  });
-
   // ------------------------------------------------------------- sections
   /**
    * One L1 section. Two injection modes (design §4.1):
@@ -218,7 +204,6 @@ export function createMemoryPlugin(services: PluginServices) {
   const memorySection = (scope: MemoryScope) =>
     section(scope === 'user' ? 'user-profile' : `${scope}-memory`, async (input, ctx) => {
       const { bot, team } = await services.whoIs(conversationKey(input.conversationId));
-      if (scope === 'team' && !team) return undefined;
       const config: MemoryConfig = services.memoryConfig(bot);
 
       if (config.injection === 'live') {
@@ -236,17 +221,18 @@ export function createMemoryPlugin(services: PluginServices) {
 
   const userProfile = memorySection('user');
   const botMemorySection = memorySection('bot');
-  const teamMemory = memorySection('team');
 
   /**
    * Compaction is one of the moments the prompt changes anyway (design §4.1), so it is the right
-   * time to re-freeze the snapshot: the summarization request itself is followed by a new context,
-   * and therefore by a new request. `beforeCompact` runs before the summary is built, so the fresh
-   * snapshot is in place for the first post-compaction turn. The hook returns `undefined` so the
-   * compaction proceeds normally and the conversation never waits on memory work.
+   * time to re-freeze the snapshot. A threshold compaction the bot's own line has not reached is
+   * declined here; the harness fires at the earliest line of any bot. Overflow still compacts.
    */
   const snapshotAfterCompaction = hook(CompactionTask, {
-    beforeCompact: async (_compaction, api) => {
+    beforeCompact: async (compaction, api) => {
+      if (compaction.reason === 'threshold') {
+        const allow = await services.allowThresholdCompaction(conversationKey(api.conversationId));
+        if (!allow) return { decline: true };
+      }
       try {
         await services.refreshThreadMemory(conversationKey(api.conversationId));
       } catch {
@@ -258,8 +244,8 @@ export function createMemoryPlugin(services: PluginServices) {
 
   return defineExtension({
     name: 'memory',
-    tools: [memoryTool, memoryFiles, memorySearch, sessionRead, memoryProposals],
-    sections: [section('memory-guide', () => GUIDE), userProfile, botMemorySection, teamMemory],
+    tools: [memoryTool, memoryFiles, memorySearch, sessionRead],
+    sections: [section('memory-guide', () => GUIDE), userProfile, botMemorySection],
     hooks: [snapshotAfterCompaction],
   });
 }

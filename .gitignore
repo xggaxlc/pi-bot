@@ -8,3 +8,4 @@ data/projects/*/sessions/
 *.db
 *.db-shm
 *.db-wal
+data/bots/*/uploads/

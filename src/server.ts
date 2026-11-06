@@ -1,11 +1,17 @@
+import fs from 'node:fs';
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { streamSSE } from 'hono/streaming';
 import { DEFAULTS, PATHS } from './config.js';
+import { AttachmentError, resolveUpload, uploadContentType } from './attachments.js';
+import type { IncomingFile } from './attachments.js';
 import { createHealthRouter } from './health.js';
 import { Platform } from './runtime/platform.js';
 import type { ThreadEntry } from './runtime/platform.js';
+import { effectiveCompaction, loadCompactionSettings, parseCompactionOverride, saveCompactionSettings } from './domain/compaction.js';
+import type { CompactionPolicy } from './domain/compaction.js';
 import { loadPluginsFile, savePluginsFile } from './domain/plugins.js';
 import { effectiveRules, loadSecurityPolicy, saveSecurityPolicy, SECURITY_PRESETS } from './domain/security.js';
 import { BUILTIN_TEAMS } from './domain/templates.js';
@@ -24,6 +30,7 @@ app.get('/api/bootstrap', async (c) => {
   return c.json({
     bots,
     teams,
+    groups: platform.store.listGroups(),
     workspaces: platform.store.listWorkspaces(),
     templates: platform.store.listTemplates().map((template) => ({
       id: template.id,
@@ -39,6 +46,7 @@ app.get('/api/bootstrap', async (c) => {
     plugins: loadPluginsFile(),
     security: loadSecurityPolicy(),
     securityPresets: SECURITY_PRESETS,
+    settings: { compaction: loadCompactionSettings() },
     statuses: platform.botStatuses(),
     limits: DEFAULTS,
   });
@@ -46,13 +54,39 @@ app.get('/api/bootstrap', async (c) => {
 
 app.get('/api/models', (c) => c.json(platform.models.list()));
 
+app.get('/api/settings', (c) => c.json({ compaction: loadCompactionSettings() }));
+
+app.put('/api/settings', async (c) => {
+  const body = (await c.req.json()) as { compaction?: Partial<CompactionPolicy> };
+  const current = loadCompactionSettings();
+  try {
+    const override = parseCompactionOverride(body.compaction ?? {});
+    const saved = saveCompactionSettings(effectiveCompaction(current, override));
+    return c.json({ compaction: saved });
+  } catch (error) {
+    return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+  }
+});
+
+function botPayload(bot: BotConfig) {
+  const team = bot.team ? platform.store.getTeam(bot.team) : undefined;
+  const memory = platform.memory.read('bot', bot, team ?? undefined);
+  return {
+    ...bot,
+    soul: platform.store.readSoul(bot.id),
+    cwd: platform.store.resolveCwd(bot),
+    memory: { text: memory.text, used: memory.used, limit: memory.limit },
+    effectiveCompaction: effectiveCompaction(loadCompactionSettings(), bot.compaction),
+  };
+}
+
 // --------------------------------------------------------------------- bots
 app.get('/api/bots', (c) => c.json(platform.store.listBots()));
 
 app.get('/api/bots/:id', (c) => {
   const bot = platform.store.getBot(c.req.param('id'));
   if (!bot) return c.json({ error: 'Bot 不存在' }, 404);
-  return c.json({ ...bot, soul: platform.store.readSoul(bot.id), cwd: platform.store.resolveCwd(bot) });
+  return c.json(botPayload(bot));
 });
 
 app.post('/api/bots', async (c) => {
@@ -64,16 +98,23 @@ app.post('/api/bots', async (c) => {
     model?: BotConfig['model'] | string;
     thinkingLevel?: BotConfig['thinkingLevel'];
     team?: string | null;
+    group?: string | null;
     workspace?: string | null;
     template?: string;
   };
   if (!body.name?.trim()) return c.json({ error: 'name 必填' }, 400);
+  if (body.group && !platform.store.getGroup(body.group)) return c.json({ error: '组不存在' }, 400);
   try {
     const resolvedModel = body.model
       ? (typeof body.model === 'string' ? platform.models.resolve(body.model) : body.model)
       : platform.models.defaultModelRef();
     const bot = body.template
-      ? platform.store.createBotFromTemplate(body.template, { name: body.name, team: body.team ?? null, workspace: body.workspace ?? null })
+      ? platform.store.createBotFromTemplate(body.template, {
+          name: body.name,
+          team: body.team ?? null,
+          group: body.group ?? null,
+          workspace: body.workspace ?? null,
+        })
       : platform.store.createBot({
           name: body.name,
           title: body.title,
@@ -82,6 +123,7 @@ app.post('/api/bots', async (c) => {
           model: resolvedModel,
           thinkingLevel: body.thinkingLevel,
           team: body.team ?? null,
+          group: body.group ?? null,
           workspace: body.workspace ?? null,
         });
     return c.json(bot);
@@ -94,24 +136,71 @@ app.patch('/api/bots/:id', async (c) => {
   const id = c.req.param('id');
   const existing = platform.store.getBot(id);
   if (!existing) return c.json({ error: 'Bot 不存在' }, 404);
-  const body = (await c.req.json()) as Partial<BotConfig> & { soul?: string; model?: BotConfig['model'] | string | null };
-  const { soul, model, ...patch } = body;
+  const body = (await c.req.json()) as Partial<BotConfig> & {
+    soul?: string;
+    memory?: string;
+    model?: BotConfig['model'] | string | null;
+    compaction?: BotConfig['compaction'] | null;
+  };
+  const { soul, memory, model, compaction, ...patch } = body;
+  delete patch.id;
+  delete patch.createdAt;
+  delete patch.updatedAt;
+  if ('name' in patch) {
+    const name = typeof patch.name === 'string' ? patch.name.trim() : '';
+    if (!name) return c.json({ error: '名称不能为空' }, 400);
+    patch.name = name.slice(0, 80);
+  }
+  if ('title' in patch && typeof patch.title === 'string') patch.title = patch.title.trim().slice(0, 80);
+  if ('approvalMode' in patch && patch.approvalMode !== 'off') patch.approvalMode = undefined;
+  if ('group' in patch) {
+    const group = typeof patch.group === 'string' ? patch.group.trim() : '';
+    if (!group) patch.group = null;
+    else if (!platform.store.getGroup(group)) return c.json({ error: '组不存在' }, 400);
+    else patch.group = group;
+  }
   let resolvedModel = existing.model;
   if (model === null || model === '') {
     resolvedModel = undefined;
   } else if (model !== undefined) {
     resolvedModel = typeof model === 'string' ? platform.models.resolve(model) : model;
   }
-  const next = platform.store.saveBot({ ...existing, ...patch, id, model: resolvedModel });
+  let nextCompaction = existing.compaction;
+  if ('compaction' in body) {
+    try {
+      nextCompaction = compaction === null ? undefined : parseCompactionOverride(compaction);
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  }
+  const team = existing.team ? platform.store.getTeam(existing.team) : undefined;
+  if (typeof memory === 'string') {
+    const written = platform.memory.replaceAll('bot', memory, { ...existing, ...patch, id }, team ?? undefined, {
+      botId: id,
+      source: 'ui',
+    });
+    if (!written.ok) return c.json({ error: written.message }, 400);
+  }
+  const next = platform.store.saveBot({
+    ...existing,
+    ...patch,
+    id,
+    model: resolvedModel,
+    compaction: nextCompaction,
+  });
   if (typeof soul === 'string') platform.store.writeSoul(id, soul);
 
-  // Refresh active threads for this bot so the newly selected model & thinking level take effect immediately!
-  const threads = await platform.listThreads(id);
-  for (const thread of threads) {
-    await platform.refreshMemory(thread.conversationId);
+  // A folder move does not change the prompt. Model, thinking, persona, name, and memory do.
+  const onlyGroup = Object.keys(body).every((key) => key === 'group');
+  if (!onlyGroup) {
+    const threads = await platform.listThreads(id);
+    for (const thread of threads) {
+      await platform.refreshMemory(thread.conversationId);
+    }
   }
 
-  return c.json({ ...next, soul: platform.store.readSoul(id), cwd: platform.store.resolveCwd(next) });
+  const saved = platform.store.getBot(id) ?? next;
+  return c.json(botPayload(saved));
 });
 
 app.delete('/api/bots/:id', (c) => {
@@ -194,6 +283,38 @@ app.delete('/api/teams/:id', (c) => {
   return c.json({ ok: true });
 });
 
+// --------------------------------------------------------- list groups
+app.get('/api/groups', (c) => c.json(platform.store.listGroups()));
+
+app.post('/api/groups', async (c) => {
+  const body = (await c.req.json()) as { name?: string };
+  try {
+    return c.json(platform.store.createGroup(body.name ?? ''));
+  } catch (error) {
+    return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+  }
+});
+
+app.patch('/api/groups/:id', async (c) => {
+  const body = (await c.req.json()) as { name?: string };
+  try {
+    return c.json(platform.store.renameGroup(c.req.param('id'), body.name ?? ''));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return c.json({ error: message }, message === '组不存在' ? 404 : 400);
+  }
+});
+
+app.delete('/api/groups/:id', (c) => {
+  try {
+    const kept = platform.store.deleteGroup(c.req.param('id'));
+    return c.json({ ok: true, kept });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return c.json({ error: message }, message === '组不存在' ? 404 : 400);
+  }
+});
+
 // --------------------------------------------------------------- workspaces
 app.get('/api/workspaces', (c) => c.json(platform.store.listWorkspaces()));
 app.post('/api/workspaces', async (c) => {
@@ -228,6 +349,27 @@ app.post('/api/threads/:conversationId/abort', async (c) => {
   return c.json({ ok: true });
 });
 
+app.post('/api/threads/:conversationId/queue/:submissionId/steer', async (c) => {
+  const conversationId = c.req.param('conversationId');
+  const submissionId = c.req.param('submissionId');
+  const success = await platform.steerQueueItem(conversationId, submissionId);
+  return c.json({ ok: success });
+});
+
+app.patch('/api/threads/:conversationId/queue/:submissionId', async (c) => {
+  const body = (await c.req.json()) as { text?: string };
+  if (!body.text?.trim()) return c.json({ error: 'text 不能为空' }, 400);
+  const success = await platform.editQueueItem(c.req.param('conversationId'), c.req.param('submissionId'), body.text);
+  return c.json({ ok: success });
+});
+
+app.delete('/api/threads/:conversationId/queue/:submissionId', async (c) => {
+  const conversationId = c.req.param('conversationId');
+  const submissionId = c.req.param('submissionId');
+  const success = await platform.cancelQueueItem(conversationId, submissionId);
+  return c.json({ ok: success });
+});
+
 app.post('/api/threads/:conversationId/archive', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { archived?: boolean };
   await platform.archiveThread(c.req.param('conversationId'), body.archived !== false);
@@ -250,17 +392,41 @@ app.post('/api/threads/:conversationId/refresh-memory', async (c) => {
   return c.json({ ok: true });
 });
 
+/** A saved paste or attachment. Names are basenames; the directory is the bot's uploads folder. */
+app.get('/api/bots/:id/uploads/:name', (c) => {
+  const botId = c.req.param('id');
+  if (!platform.store.getBot(botId)) return c.json({ error: 'Bot 不存在' }, 404);
+  const name = c.req.param('name');
+  const file = resolveUpload(botId, name);
+  if (!file || !fs.existsSync(file)) return c.json({ error: '文件不存在' }, 404);
+  const bytes = fs.readFileSync(file);
+  return new Response(bytes, {
+    headers: {
+      'Content-Type': uploadContentType(name),
+      'Content-Disposition': `inline; filename="${encodeURIComponent(name)}"`,
+      'Cache-Control': 'private, max-age=3600',
+    },
+  });
+});
+
 /** Submit user input. Returns immediately: the answer arrives through `/api/events`. */
 app.post('/api/bots/:id/messages', async (c) => {
   const botId = c.req.param('id');
-  const body = (await c.req.json()) as { text?: string; mode?: 'steer' | 'followUp'; threadId?: string };
-  if (!body.text?.trim()) return c.json({ error: 'text 不能为空' }, 400);
   if (!platform.store.getBot(botId)) return c.json({ error: 'Bot 不存在' }, 404);
   try {
-    const result = await platform.sendUserMessage({ botId, text: body.text, mode: body.mode, threadId: body.threadId });
+    const body = await readMessagePayload(c);
+    if (!body.text.trim() && body.files.length === 0) return c.json({ error: '请输入文字或添加文件' }, 400);
+    const result = await platform.sendUserMessage({
+      botId,
+      text: body.text,
+      mode: body.mode,
+      threadId: body.threadId,
+      files: body.files,
+    });
     return c.json(result);
   } catch (error) {
-    return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    const message = error instanceof Error ? error.message : String(error);
+    return c.json({ error: message }, error instanceof AttachmentError ? 400 : 500);
   }
 });
 
@@ -338,6 +504,8 @@ app.get('/api/audit', (c) => c.json(platform.db.listAudit(Number(c.req.query('li
 app.get('/api/memory/:scope', async (c) => {
   const conversationId = c.req.query('conversationId');
   const scope = c.req.param('scope') as 'user' | 'bot' | 'team';
+  if (scope === 'team') return c.json({ error: '没有团队记忆。' }, 400);
+  if (scope !== 'user' && scope !== 'bot') return c.json({ error: '未知作用域' }, 400);
   if (!conversationId) return c.json({ error: 'conversationId 必填' }, 400);
   try {
     const view = await platform.memoryView({ conversationId, scope });
@@ -351,6 +519,8 @@ app.put('/api/memory/:scope', async (c) => {
   const body = (await c.req.json()) as { conversationId?: string; text?: string };
   if (!body.conversationId) return c.json({ error: 'conversationId 必填' }, 400);
   const scope = c.req.param('scope') as 'user' | 'bot' | 'team';
+  if (scope === 'team') return c.json({ error: '没有团队记忆。' }, 400);
+  if (scope !== 'user' && scope !== 'bot') return c.json({ error: '未知作用域' }, 400);
   const { bot, team } = await platform.whoIs(body.conversationId);
   const result = platform.memory.replaceAll(scope, body.text ?? '', bot, team, {
     botId: bot.id,
@@ -481,6 +651,36 @@ app.get('/api/events', async (c) => {
 
 app.route('/', createHealthRouter());
 app.use('/*', serveStatic({ root: './public' }));
+
+async function readMessagePayload(c: Context): Promise<{
+  text: string;
+  mode?: 'steer' | 'followUp' | 'interrupt';
+  threadId?: string;
+  files: IncomingFile[];
+}> {
+  const type = c.req.header('content-type') ?? '';
+  if (type.includes('multipart/form-data')) {
+    const body = await c.req.parseBody({ all: true });
+    const text = typeof body.text === 'string' ? body.text : '';
+    const mode = body.mode === 'steer' || body.mode === 'followUp' || body.mode === 'interrupt' ? body.mode : undefined;
+    const threadId = typeof body.threadId === 'string' && body.threadId ? body.threadId : undefined;
+    const raw = body.file;
+    const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+    const files: IncomingFile[] = [];
+    for (const item of list) {
+      if (!(item instanceof File)) continue;
+      files.push({
+        name: item.name || 'file',
+        mime: item.type || '',
+        bytes: Buffer.from(await item.arrayBuffer()),
+      });
+    }
+    return { text, mode, threadId, files };
+  }
+  const body = (await c.req.json()) as { text?: string; mode?: 'steer' | 'followUp' | 'interrupt'; threadId?: string };
+  const mode = body.mode === 'steer' || body.mode === 'followUp' || body.mode === 'interrupt' ? body.mode : undefined;
+  return { text: body.text ?? '', mode, threadId: body.threadId, files: [] };
+}
 
 async function memoryScopeArgs(conversationId: string): Promise<[BotConfig, TeamConfig | undefined]> {
   const { bot, team } = await platform.whoIs(conversationId);

@@ -1,0 +1,580 @@
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { Sidebar } from './components/Sidebar';
+import { ChatArea } from './components/ChatArea';
+import { SettingsModal } from './components/SettingsModal';
+import { EditBotModal } from './components/EditBotModal';
+import { CreateBotModal } from './components/CreateBotModal';
+import { CreateGroupModal } from './components/CreateGroupModal';
+import { CloneBotModal } from './components/CloneBotModal';
+import { api, postMessage } from './lib/api';
+import { classifyFile, displayMessage } from './lib/attachments';
+import {
+  BotConfig,
+  BotGroup,
+  ThreadEntry,
+  LiveStateView,
+  TeamTask,
+  ApprovalRequest,
+  BootstrapData,
+  CompactionPolicy,
+  SendMode,
+} from './types';
+
+function releaseTempMedia(item: ThreadEntry) {
+  for (const attachment of item.attachments ?? []) {
+    if (attachment.url.startsWith('blob:')) URL.revokeObjectURL(attachment.url);
+  }
+}
+
+const DEFAULT_COMPACTION: CompactionPolicy = {
+  enabled: true,
+  reserveTokens: 16384,
+  keepRecentTokens: 20000,
+  backgroundTokens: 32768,
+};
+
+export default function App() {
+  const [bots, setBots] = useState<BotConfig[]>([]);
+  const [groups, setGroups] = useState<BotGroup[]>([]);
+  const [availableModels, setAvailableModels] = useState<Array<{ id: string; name: string; provider: string }>>([]);
+  const [botStatuses, setBotStatuses] = useState<Record<string, string>>({});
+  const [activeBotId, setActiveBotId] = useState<string | null>(null);
+  const [conversationId, setConversationId] = useState<string | null>(null);
+  const [entries, setEntries] = useState<ThreadEntry[]>([]);
+  const [liveState, setLiveState] = useState<LiveStateView | null>(null);
+  const [tasks, setTasks] = useState<TeamTask[]>([]);
+  const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
+  
+  // 弹窗状态
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [compaction, setCompaction] = useState<CompactionPolicy>(DEFAULT_COMPACTION);
+  const [editingBot, setEditingBot] = useState<BotConfig | null>(null);
+  const [createBotOpen, setCreateBotOpen] = useState(false);
+  const [createGroupOpen, setCreateGroupOpen] = useState(false);
+  const [cloningBot, setCloningBot] = useState<BotConfig | null>(null);
+
+  // SSE EventSource ref
+  const eventSourceRef = useRef<EventSource | null>(null);
+
+  // 1. 初始化平台元数据
+  const loadBootstrap = useCallback(async () => {
+    try {
+      const data = await api<BootstrapData>('/api/bootstrap');
+      setBots(data.bots || []);
+      setGroups(data.groups || []);
+      setAvailableModels(data.models || []);
+      setBotStatuses(data.statuses || {});
+      if (data.settings?.compaction) setCompaction(data.settings.compaction);
+
+      // 默认选中第一个活跃 Bot
+      if (!activeBotId && data.bots && data.bots.length > 0) {
+        setActiveBotId(data.bots[0].id);
+      }
+    } catch (err) {
+      console.error('Failed to load bootstrap data:', err);
+    }
+  }, [activeBotId]);
+
+  // 加载任务和待审批列表
+  const loadTasksAndApprovals = useCallback(async () => {
+    try {
+      const [tasksRes, approvalsRes] = await Promise.all([
+        api<TeamTask[]>('/api/tasks').catch(() => []),
+        api<ApprovalRequest[]>('/api/approvals').catch(() => []),
+      ]);
+      setTasks(tasksRes);
+      setApprovals(approvalsRes);
+    } catch (err) {
+      console.error('Failed to load tasks/approvals:', err);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadBootstrap();
+    loadTasksAndApprovals();
+  }, [loadBootstrap, loadTasksAndApprovals]);
+
+  // 2. 当 activeBotId 改变时，查询或建立对应 conversation
+  useEffect(() => {
+    if (!activeBotId) return;
+
+    let isMounted = true;
+
+    async function initConversation() {
+      try {
+        const threads = await api<Array<{ conversationId: string }>>(`/api/threads?botId=${encodeURIComponent(activeBotId!)}`);
+        if (!isMounted) return;
+
+        if (threads && threads.length > 0) {
+          const cid = threads[0].conversationId;
+          setConversationId(cid);
+
+          // 主动获取全量历史消息，保证秒切瞬间有历史记录
+          const detail = await api<{ entries: ThreadEntry[]; live: LiveStateView }>(`/api/threads/${encodeURIComponent(cid)}`).catch(() => null);
+          if (isMounted && detail?.entries) {
+            setEntries(detail.entries);
+            if (detail.live) setLiveState(detail.live);
+          }
+        } else {
+          setConversationId(null);
+          setEntries([]);
+          setLiveState(null);
+        }
+      } catch (err) {
+        console.error('Error fetching threads:', err);
+      }
+    }
+
+    initConversation();
+
+    return () => {
+      isMounted = false;
+    };
+  }, [activeBotId]);
+
+  // 3. 建立 SSE 连接监听实时事件
+  useEffect(() => {
+    if (eventSourceRef.current) {
+      eventSourceRef.current.close();
+      eventSourceRef.current = null;
+    }
+
+    if (!conversationId) return;
+
+    const url = `/api/events?conversationId=${encodeURIComponent(conversationId)}`;
+    const es = new EventSource(url);
+    eventSourceRef.current = es;
+
+    es.addEventListener('snapshot', (e: MessageEvent) => {
+      try {
+        const data = JSON.parse(e.data);
+        if (data && data.conversationId === conversationId) {
+          setEntries(data.entries || []);
+          setLiveState(data.live || null);
+        }
+      } catch (err) {
+        console.error('Error parsing snapshot:', err);
+      }
+    });
+
+    es.addEventListener('entries', (e: MessageEvent) => {
+      try {
+        const data = JSON.parse(e.data);
+        if (data && data.conversationId === conversationId) {
+          const incoming: ThreadEntry[] = data.entries || [];
+          if (incoming.length === 0) return;
+
+          setEntries((prev) => {
+            const map = new Map<string, ThreadEntry>();
+            for (const item of prev) {
+              if (!item.id.startsWith('temp-')) {
+                map.set(item.id, item);
+              }
+            }
+            for (const item of incoming) {
+              map.set(item.id, item);
+            }
+
+            const merged = Array.from(map.values());
+            for (const item of prev) {
+              if (item.id.startsWith('temp-')) {
+                const alreadyIncluded = incoming.some(
+                  (inc) => inc.role === 'user' && (inc.text === item.text || inc.text.startsWith(item.text)),
+                );
+                if (!alreadyIncluded) merged.push(item);
+                else releaseTempMedia(item);
+              }
+            }
+
+            return merged.sort((a, b) => a.ts - b.ts);
+          });
+        }
+      } catch (err) {
+        console.error('Error parsing entries event:', err);
+      }
+    });
+
+    es.addEventListener('live', (e: MessageEvent) => {
+      try {
+        const data = JSON.parse(e.data) as LiveStateView;
+        setLiveState((prev) => {
+          if (!data) return null;
+          // 保留尚未同步回来的本地乐观排队项
+          const backendQueue = data.queue || [];
+          const pendingTemps = (prev?.queue || []).filter(
+            (q) => q.id.startsWith('temp-queue-') && !backendQueue.some((item) => item.text === q.text || item.text.startsWith(q.text)),
+          );
+          return {
+            ...data,
+            queue: [...backendQueue, ...pendingTemps],
+          };
+        });
+      } catch (err) {
+        console.error('Error parsing live event:', err);
+      }
+    });
+
+    es.addEventListener('task', () => {
+      loadTasksAndApprovals();
+    });
+
+    es.addEventListener('approval', () => {
+      loadTasksAndApprovals();
+    });
+
+    return () => {
+      es.close();
+      eventSourceRef.current = null;
+    };
+  }, [conversationId, loadTasksAndApprovals]);
+
+  // 发送消息
+  const handleSendMessage = async (text: string, mode?: SendMode, files?: File[]) => {
+    if (!activeBotId) return;
+
+    const isRunning = Boolean(liveState && liveState.running);
+    const chosenMode: SendMode | undefined = mode || (isRunning ? 'followUp' : undefined);
+    const shown = displayMessage(
+      text,
+      (files ?? []).map((file) => ({ name: file.name, kind: classifyFile(file) === 'image' ? 'image' as const : 'text' as const })),
+    );
+
+    if (isRunning && chosenMode !== 'interrupt') {
+      // 正在生成回复中，新消息加入队列（不放入已完成的 entries，避免倒挂在正在流式的气泡上方）
+      const tempQueueId = `temp-queue-${Date.now()}`;
+      setLiveState((prev) => {
+        if (!prev) return prev;
+        const currentQueue = prev.queue || [];
+        return {
+          ...prev,
+          queue: [...currentQueue, { id: tempQueueId, text: shown, mode: chosenMode === 'steer' ? 'steer' : 'followUp' }],
+        };
+      });
+    } else {
+      // 闲置状态下，立即乐观展示用户气泡
+      const tempUserEntry: ThreadEntry = {
+        id: `temp-${Date.now()}`,
+        conversationId: conversationId || '',
+        kind: 'text',
+        role: 'user',
+        text: shown,
+        ts: Date.now(),
+        attachments: (files ?? []).filter((file) => classifyFile(file) === 'image').map((file) => ({
+          name: file.name,
+          kind: 'image' as const,
+          url: URL.createObjectURL(file),
+        })),
+      };
+      setEntries((prev) => [...prev, tempUserEntry]);
+      if (chosenMode === 'interrupt') {
+        setLiveState((prev) => (prev ? { ...prev, running: false, partial: '', tools: [] } : prev));
+      }
+    }
+
+    try {
+      const res = await postMessage(activeBotId, {
+        text,
+        mode: chosenMode,
+        threadId: conversationId || undefined,
+        files,
+      });
+
+      if (res?.conversationId && res.conversationId !== conversationId) {
+        setConversationId(res.conversationId);
+      }
+      loadTasksAndApprovals();
+    } catch (err: any) {
+      alert(`发送失败: ${err.message || err}`);
+      setEntries((prev) => prev.filter((item) => {
+        const drop = item.id.startsWith('temp-') && item.text === shown;
+        if (drop) releaseTempMedia(item);
+        return !drop;
+      }));
+      setLiveState((prev) => {
+        if (!prev?.queue) return prev;
+        return { ...prev, queue: prev.queue.filter((item) => !(item.id.startsWith('temp-queue-') && item.text === shown)) };
+      });
+      throw err;
+    }
+  };
+
+  // 指令干预排队项
+  const handleSteerQueue = async (submissionId: string) => {
+    if (!conversationId) return;
+    setLiveState((prev) => {
+      if (!prev || !prev.queue) return prev;
+      return {
+        ...prev,
+        queue: prev.queue.map((item) => (item.id === submissionId ? { ...item, mode: 'steer' as const } : item)),
+      };
+    });
+    try {
+      await api(`/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}/steer`, {
+        method: 'POST',
+      });
+    } catch (err: any) {
+      console.error('Steer failed:', err);
+    }
+  };
+
+  // 取消排队项
+  const handleCancelQueue = async (submissionId: string) => {
+    if (!conversationId) return;
+    setLiveState((prev) => {
+      if (!prev || !prev.queue) return prev;
+      return {
+        ...prev,
+        queue: prev.queue.filter((item) => item.id !== submissionId),
+      };
+    });
+    try {
+      await api(`/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}`, {
+        method: 'DELETE',
+      });
+    } catch (err: any) {
+      console.error('Cancel queue failed:', err);
+    }
+  };
+
+  const handleEditQueue = async (submissionId: string, text: string) => {
+    if (!conversationId) return;
+    const next = text.trim();
+    if (!next) return;
+    setLiveState((prev) => {
+      if (!prev?.queue) return prev;
+      return {
+        ...prev,
+        queue: prev.queue.map((item) => (item.id === submissionId ? { ...item, text: next } : item)),
+      };
+    });
+    try {
+      await api(`/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}`, {
+        method: 'PATCH',
+        body: { text: next },
+      });
+    } catch (err: any) {
+      alert(`修改排队消息失败: ${err.message || err}`);
+      throw err;
+    }
+  };
+
+  const handleSaveCompaction = async (policy: CompactionPolicy) => {
+    const saved = await api<{ compaction: CompactionPolicy }>('/api/settings', {
+      method: 'PUT',
+      body: { compaction: policy },
+    });
+    setCompaction(saved.compaction);
+  };
+
+  // 重置话题
+  const handleResetThread = async () => {
+    if (!conversationId) return;
+    try {
+      await api(`/api/threads/${encodeURIComponent(conversationId)}/reset`, {
+        method: 'POST',
+        body: {},
+      });
+      setEntries([]);
+      setLiveState(null);
+    } catch (err: any) {
+      alert(`重置失败: ${err.message || err}`);
+    }
+  };
+
+  // 创建 Bot
+  const handleCreateBot = async (params: {
+    name: string;
+    avatar: { shape: any; color: string };
+    group?: string;
+  }) => {
+    const newBot = await api<BotConfig>('/api/bots', {
+      method: 'POST',
+      body: params,
+    });
+    await loadBootstrap();
+    setActiveBotId(newBot.id);
+  };
+
+  // 新建文件夹/分组
+  const handleCreateGroup = async (name: string) => {
+    try {
+      await api('/api/groups', {
+        method: 'POST',
+        body: { name },
+      });
+      await loadBootstrap();
+    } catch (err: any) {
+      alert(`创建文件夹失败: ${err.message || err}`);
+    }
+  };
+
+  // 删除文件夹/分组 (后端保留组内 Bot 并设 group: null)
+  const handleDeleteGroup = async (groupId: string) => {
+    try {
+      await api(`/api/groups/${encodeURIComponent(groupId)}`, {
+        method: 'DELETE',
+      });
+      await loadBootstrap();
+    } catch (err: any) {
+      console.error(`删除分组失败:`, err);
+    }
+  };
+
+  // 移动 Bot 到指定文件夹
+  const handleMoveBot = async (botId: string, targetGroupId: string | null) => {
+    try {
+      await api(`/api/bots/${encodeURIComponent(botId)}`, {
+        method: 'PATCH',
+        body: { group: targetGroupId },
+      });
+      await loadBootstrap();
+    } catch (err: any) {
+      console.error(`移动失败:`, err);
+    }
+  };
+
+  // 克隆 Bot
+  const handleCloneBot = async (botId: string, name: string) => {
+    try {
+      const cloned = await api<BotConfig>(`/api/bots/${encodeURIComponent(botId)}/clone`, {
+        method: 'POST',
+        body: { name },
+      });
+      await loadBootstrap();
+      if (cloned?.id) {
+        setActiveBotId(cloned.id);
+      }
+    } catch (err: any) {
+      console.error(`克隆失败:`, err);
+    }
+  };
+
+  // 删除 Bot
+  const handleDeleteBot = async (botId: string) => {
+    try {
+      await api(`/api/bots/${encodeURIComponent(botId)}`, {
+        method: 'DELETE',
+      });
+      const remaining = bots.filter((b) => b.id !== botId);
+      setBots(remaining);
+      if (activeBotId === botId && remaining.length > 0) {
+        setActiveBotId(remaining[0].id);
+      }
+      await loadBootstrap();
+    } catch (err: any) {
+      console.error(`删除失败:`, err);
+    }
+  };
+
+  // 更新 Bot 配置（如模型、思考等级）
+  const handleUpdateBot = async (botId: string, patch: Partial<BotConfig>) => {
+    try {
+      const updated = await api<BotConfig>(`/api/bots/${encodeURIComponent(botId)}`, {
+        method: 'PATCH',
+        body: patch,
+      });
+      setBots((prev) => prev.map((b) => (b.id === botId ? { ...b, ...updated } : b)));
+    } catch (err: any) {
+      console.error(`更新设置失败:`, err);
+    }
+  };
+
+  // 审批操作
+  const handleDecideApproval = async (id: string, decision: 'allow' | 'deny' | 'always') => {
+    try {
+      await api(`/api/approvals/${encodeURIComponent(id)}`, {
+        method: 'POST',
+        body: { decision },
+      });
+      loadTasksAndApprovals();
+    } catch (err: any) {
+      console.error(`审批操作失败:`, err);
+    }
+  };
+
+  const activeBot = bots.find((b) => b.id === activeBotId) || null;
+
+  return (
+    <div className="flex h-screen w-screen overflow-hidden bg-white text-zinc-900 font-sans">
+      {/* 左侧边栏 */}
+      <Sidebar
+        bots={bots}
+        groups={groups}
+        activeBotId={activeBotId}
+        botStatuses={botStatuses}
+        isLiveRunning={Boolean(liveState?.running)}
+        approvals={approvals}
+        onSelectBot={setActiveBotId}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onCreateBot={() => setCreateBotOpen(true)}
+        onCreateGroup={() => setCreateGroupOpen(true)}
+        onMoveBot={handleMoveBot}
+        onEditBot={(bot) => setEditingBot(bot)}
+        onCloneBot={(bot) => setCloningBot(bot)}
+        onDeleteBot={handleDeleteBot}
+        onDeleteGroup={handleDeleteGroup}
+      />
+
+      {/* 主对话区 */}
+      <ChatArea
+        activeBot={activeBot}
+        allBots={bots}
+        availableModels={availableModels}
+        entries={entries}
+        liveState={liveState}
+        tasks={tasks}
+        approvals={approvals}
+        onSendMessage={handleSendMessage}
+        onResetThread={handleResetThread}
+        onSelectBot={setActiveBotId}
+        onUpdateBot={handleUpdateBot}
+        onSteerQueue={handleSteerQueue}
+        onCancelQueue={handleCancelQueue}
+        onEditQueue={handleEditQueue}
+        onDecideApproval={handleDecideApproval}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        activeBot={activeBot}
+        allBots={bots}
+        availableModels={availableModels}
+        compaction={compaction}
+        onSaveCompaction={handleSaveCompaction}
+        onUpdateBot={handleUpdateBot}
+      />
+
+      <EditBotModal
+        bot={editingBot}
+        open={Boolean(editingBot)}
+        onOpenChange={(open) => { if (!open) setEditingBot(null); }}
+        globalCompaction={compaction}
+        onSaved={loadBootstrap}
+      />
+
+      {/* 新建 Bot 对话框 */}
+      <CreateBotModal
+        open={createBotOpen}
+        onOpenChange={setCreateBotOpen}
+        groups={groups}
+        onCreate={handleCreateBot}
+      />
+
+      {/* 新建文件夹/分组 对话框 */}
+      <CreateGroupModal
+        open={createGroupOpen}
+        onOpenChange={setCreateGroupOpen}
+        onCreate={handleCreateGroup}
+      />
+
+      {/* 克隆智能体 对话框 */}
+      <CloneBotModal
+        open={Boolean(cloningBot)}
+        onOpenChange={(open) => { if (!open) setCloningBot(null); }}
+        bot={cloningBot}
+        onClone={handleCloneBot}
+      />
+    </div>
+  );
+}

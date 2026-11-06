@@ -16,8 +16,12 @@ export const PATHS = {
   user: path.join(DATA_DIR, 'USER.md'),
   plugins: path.join(DATA_DIR, 'plugins.json'),
   security: path.join(DATA_DIR, 'security.yaml'),
+  /** Global runtime settings. Compaction lives here; bots may override it in `bot.yaml`. */
+  settings: path.join(DATA_DIR, 'settings.yaml'),
   bots: path.join(DATA_DIR, 'bots'),
   teams: path.join(DATA_DIR, 'teams'),
+  /** Named bot-list folders. Not teams: a group has no lead, memory, or tasks. */
+  groups: path.join(DATA_DIR, 'groups.yaml'),
   workspaces: path.join(DATA_DIR, 'workspaces'),
   templates: path.join(DATA_DIR, 'templates'),
   builtinTemplates: path.join(DATA_DIR, 'templates', 'builtin'),
@@ -75,6 +79,11 @@ export function botMemoryDir(botId: string): string {
 
 export function botSkillsDir(botId: string): string {
   return path.join(botDir(botId), 'skills');
+}
+
+/** Files the user pasted or attached. Outside the workspace, so they do not land in the project tree. */
+export function botUploadsDir(botId: string): string {
+  return path.join(botDir(botId), 'uploads');
 }
 
 export function teamDir(teamId: string): string {

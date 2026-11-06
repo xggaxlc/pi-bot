@@ -40,15 +40,45 @@ export class ModelManager {
     return this.runtime;
   }
 
+  /**
+   * Chat models the user actually configured in `~/.pi/agent/models.json`.
+   * The built-in catalog (Claude, Gemini, GPT, …) stays available to the runtime for resolution,
+   * but the picker only lists providers declared in that file.
+   */
   list(): ModelInfo[] {
     if (!this.runtime) return [];
-    return this.runtime.getAllModels().map((model) => ({
+    const allowed = this.configuredProviderIds();
+    const chat = this.runtime.getModels();
+    const source = allowed ? chat.filter((model) => allowed.has(model.provider)) : chat;
+    return (source.length > 0 ? source : chat).map((model) => ({
       id: model.id,
       name: model.name ?? model.id,
       provider: model.provider,
       reasoning: 'reasoning' in model ? Boolean(model.reasoning) : false,
       contextWindow: 'contextWindow' in model ? Number(model.contextWindow) : undefined,
     }));
+  }
+
+  /** Context window of a configured model, when the catalog knows it. */
+  contextWindow(ref: ModelRef | undefined): number | undefined {
+    if (!this.runtime || !ref) return undefined;
+    const model = this.runtime.getModel(ref.provider, ref.modelId);
+    const size = model && 'contextWindow' in model ? Number(model.contextWindow) : 0;
+    return size > 0 ? size : undefined;
+  }
+
+  /** Provider ids declared in models.json. `null` when that file is absent: the caller shows the full chat catalog. */
+  private configuredProviderIds(): Set<string> | null {
+    const modelsPath = path.join(os.homedir(), '.pi', 'agent', 'models.json');
+    if (!fs.existsSync(modelsPath)) return null;
+    try {
+      const raw = JSON.parse(fs.readFileSync(modelsPath, 'utf8')) as { providers?: Record<string, unknown> };
+      const ids = Object.keys(raw.providers ?? {});
+      return ids.length > 0 ? new Set(ids) : null;
+    } catch (error) {
+      log.warn('could not read models.json providers', error);
+      return null;
+    }
   }
 
   resolve(ref: ModelRef | string | undefined): ModelRef | undefined {
