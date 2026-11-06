@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { ChatArea } from './components/ChatArea';
 import { SettingsModal } from './components/SettingsModal';
@@ -533,6 +533,11 @@ export default function App() {
   };
 
   const activeBot = bots.find((b) => b.id === activeBotId) || null;
+  // 正在跑任务的 Bot：任务列表在 SSE 的 `task` 事件里重载，所以这里派生出来就是实时的。
+  const runningBotIds = useMemo(
+    () => new Set(tasks.filter((t) => t.status === 'running').map((t) => t.toBotId)),
+    [tasks],
+  );
 
   return (
     <div className="flex h-full h-[100dvh] w-full overflow-hidden bg-white text-zinc-900 font-sans relative">
@@ -542,6 +547,7 @@ export default function App() {
         groups={groups}
         activeBotId={activeBotId}
         botStatuses={botStatuses}
+        runningBotIds={runningBotIds}
         isLiveRunning={Boolean(liveState?.running)}
         approvals={approvals}
         mobileOpen={mobileMenuOpen}

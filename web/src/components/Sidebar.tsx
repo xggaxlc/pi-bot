@@ -25,6 +25,8 @@ interface SidebarProps {
   groups: BotGroup[];
   activeBotId: string | null;
   botStatuses?: Record<string, string>;
+  /** 有 `running` 任务的 Bot（从任务列表派生，比 `botStatuses` 快照更实时）。 */
+  runningBotIds?: Set<string>;
   isLiveRunning?: boolean;
   approvals?: ApprovalRequest[];
   mobileOpen?: boolean;
@@ -46,6 +48,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   groups,
   activeBotId,
   botStatuses = {},
+  runningBotIds = new Set<string>(),
   isLiveRunning = false,
   approvals = [],
   mobileOpen = false,
@@ -89,10 +92,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
   }
 
-  // 检查某个 Bot 是否正在运行/回复
+  // 检查某个 Bot 是否正在运行/回复。
+  // 选中的 Bot 以真实 run 状态为准（它可能正在跑一段不属于任务的回复）；其它 Bot 看任务列表，
+  // 再退回 `botStatuses`（服务端给的是 'idle' | 'busy'，历史版本可能给 'running' / 'active'）。
   const isBotActive = (botId: string) => {
-    if (botId === activeBotId && isLiveRunning) return true;
-    return botStatuses[botId] === 'running';
+    if (botId === activeBotId) return isLiveRunning;
+    const status = botStatuses[botId];
+    return runningBotIds.has(botId) || status === 'busy' || status === 'running' || status === 'active';
   };
 
   // 渲染单个 Bot 项

@@ -1,5 +1,5 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { BotConfig, ThreadEntry, LiveStateView, TeamTask, ApprovalRequest, SendMode } from '../types';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { BotConfig, ThreadEntry, LiveStateView, TeamTask, ApprovalRequest, SendMode, ThreadAttachment } from '../types';
 import { BotAvatarIcon } from './BotAvatarIcon';
 import { MessageRenderer } from './MessageRenderer';
 import { BotHandoffBanner } from './BotHandoffBanner';
@@ -9,6 +9,7 @@ import { ToolExecutionCard } from './ToolExecutionCard';
 import { ModelSelector } from './ModelSelector';
 import { Composer } from './Composer';
 import { MessageDialog } from './MessageDialog';
+import { ImageLightbox } from './ImageLightbox';
 import { SafetyApprovalCard } from './SafetyApprovalCard';
 import { RightTaskPanel } from './RightTaskPanel';
 import {
@@ -90,6 +91,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [editDraft, setEditDraft] = useState('');
   // 点击队列摘要后展示全文的弹窗（存 id，队列项被移除时弹窗自动关闭）
   const [previewQueueId, setPreviewQueueId] = useState<string | null>(null);
+  // 大图查看：entryId（用户消息用 entry.id，队列项用 item.id）+ 该条消息里全部图片的下标。
+  const [lightbox, setLightbox] = useState<{ entryId: string; index: number } | null>(null);
   const [expandedReports, setExpandedReports] = useState<Record<string, boolean>>({});
   // Bot 间消息不在行内展开：点击折叠行直接开弹窗看全文（消息体可能是整份任务书）。
   const [previewBotMessage, setPreviewBotMessage] = useState<ThreadEntry | null>(null);
@@ -126,6 +129,16 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const previewQueueItem = previewQueueId
     ? liveState?.queue?.find((item) => item.id === previewQueueId) ?? null
     : null;
+  // Lightbox 的图片源：先当 entry id 找，找不到再当队列项 id 找（队列项还没进 entries）。
+  const lightboxImages = useMemo(() => {
+    if (!lightbox) return [];
+    const pick = (attachments?: ThreadAttachment[]) =>
+      (attachments ?? []).filter((item) => item.kind === 'image' && item.url);
+    const fromEntry = entries.find((entry) => entry.id === lightbox.entryId);
+    if (fromEntry) return pick(fromEntry.attachments);
+    const fromQueue = liveState?.queue?.find((item) => item.id === lightbox.entryId);
+    return pick(fromQueue?.attachments);
+  }, [lightbox, entries, liveState?.queue]);
 
   // 空对话时展示的「最近协作任务」：只取派给当前 Bot 的任务，createdAt 倒序，最多 5 条。
   // filter 已返回新数组，sort 不会就地改动 tasks prop。
@@ -819,13 +832,39 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   <div key={entry.id || index} className="flex flex-col items-end gap-1">
                     <div className="max-w-[85%] sm:max-w-[70%] bg-[#1a1a1c] text-white px-4 py-2.5 rounded-2xl rounded-tr-xs shadow-xs text-[13.5px] leading-relaxed break-words whitespace-pre-wrap select-text">
                       {entry.text}
-                      {entry.attachments?.some((item) => item.kind === 'image' && item.url) && (
-                        <div className="mt-2 flex flex-col gap-2">
-                          {entry.attachments.filter((item) => item.kind === 'image' && item.url).map((item) => (
-                            <img key={item.url} src={item.url} alt={item.name} className="max-h-52 w-auto h-auto max-w-full rounded-lg object-contain self-start" />
-                          ))}
-                        </div>
-                      )}
+                      {(() => {
+                        // 一条消息的全部图片进 Lightbox，缩略图只露前 3 张；下标仍是「全部图片」里的位置。
+                        const photos = (entry.attachments ?? []).filter((item) => item.kind === 'image' && item.url);
+                        if (photos.length === 0) return null;
+                        const shown = photos.slice(0, 3);
+                        const hidden = photos.length - shown.length;
+                        return (
+                          <div className="mt-2 flex flex-wrap gap-2">
+                            {shown.map((item, photoIndex) => (
+                              <button
+                                key={item.url}
+                                type="button"
+                                onClick={() => setLightbox({ entryId: entry.id, index: photoIndex })}
+                                title="查看大图"
+                                aria-label={`查看图片 ${item.name}`}
+                                className="relative rounded-lg overflow-hidden cursor-zoom-in hover:opacity-90 transition-opacity"
+                              >
+                                <img
+                                  src={item.url}
+                                  alt={item.name}
+                                  loading="lazy"
+                                  className="h-20 w-auto rounded-lg object-cover"
+                                />
+                                {hidden > 0 && photoIndex === shown.length - 1 && (
+                                  <span className="absolute inset-0 flex items-center justify-center bg-black/50 text-white text-xs font-medium">
+                                    +{hidden}
+                                  </span>
+                                )}
+                              </button>
+                            ))}
+                          </div>
+                        );
+                      })()}
                     </div>
                     <div className="text-[10px] text-zinc-400 px-1 select-none">
                       {formatTimestamp(entry.ts)}
@@ -1008,22 +1047,36 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     </div>
                   ) : (
                     <div className="flex items-center gap-2">
-                      {/* 缩略图只是展示，不可点；点开全文只走右侧文本按钮。 */}
+                      {/* 缩略图可点开大图；文本全文仍走右侧按钮。 */}
                       {shownImages.length > 0 && (
                         <div className="flex items-center gap-1 flex-shrink-0">
-                          {shownImages.map((image) => (
-                            <img
+                          {shownImages.map((image, imageIndex) => (
+                            <button
                               key={image.url}
-                              src={image.url}
-                              alt={image.name}
-                              loading="lazy"
-                              className="w-7 h-7 rounded-md object-cover flex-shrink-0"
-                            />
+                              type="button"
+                              onClick={() => setLightbox({ entryId: item.id, index: imageIndex })}
+                              title="查看大图"
+                              aria-label={`查看图片 ${image.name}`}
+                              className="cursor-zoom-in hover:opacity-90 transition-opacity flex-shrink-0"
+                            >
+                              <img
+                                src={image.url}
+                                alt={image.name}
+                                loading="lazy"
+                                className="w-7 h-7 rounded-md object-cover"
+                              />
+                            </button>
                           ))}
                           {extraImageCount > 0 && (
-                            <span className="w-7 h-7 rounded-md bg-zinc-100 text-zinc-500 text-[10px] flex items-center justify-center flex-shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setLightbox({ entryId: item.id, index: shownImages.length })}
+                              title="查看全部图片"
+                              aria-label={`查看其余 ${extraImageCount} 张图片`}
+                              className="w-7 h-7 rounded-md bg-zinc-100 text-zinc-500 text-[10px] flex items-center justify-center flex-shrink-0 cursor-zoom-in hover:bg-zinc-200 transition-colors"
+                            >
                               +{extraImageCount}
-                            </span>
+                            </button>
                           )}
                         </div>
                       )}
@@ -1233,6 +1286,14 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 setEditDraft(previewQueueItem.text);
               }
             : undefined
+        }
+      />
+      {/* 图片大图：用户消息与队列缩略图共用，index 是「该条消息全部图片」里的下标 */}
+      <ImageLightbox
+        images={lightboxImages}
+        index={lightbox?.index ?? null}
+        onIndexChange={(next) =>
+          setLightbox((current) => (current === null || next === null ? null : { ...current, index: next }))
         }
       />
       {/* Bot 间消息全文：点折叠行打开，正文走 MessageRenderer（markdown / 代码块） */}
