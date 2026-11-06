@@ -1,0 +1,518 @@
+import path from 'node:path';
+import type { ConversationView, EntryRecord } from '@earendil-works/pi-durable';
+import { ATTACHMENT_NOTE_MARK } from '../attachments.js';
+import type { DomainStore } from '../domain/store.js';
+import { createLogger } from '../log.js';
+import type { ThreadDoc } from './docs.js';
+import { conversationKey } from './ids.js';
+import type { ModelManager } from './models.js';
+
+const log = createLogger('platform');
+
+/**
+ * The runtime wraps a compaction summary in an English sentence and `<summary>` tags. Both are noise in the UI:
+ * strip them, keep the markdown body. An empty result falls back to the raw text so nothing ever renders blank.
+ */
+export function cleanCompactionSummary(raw: string): string {
+  const cleaned = raw
+    .replace(/^\s*the conversation history before this point was compacted into the following summary:?\s*/i, '')
+    .replace(/<\/?summary>/gi, '')
+    .trim();
+  return cleaned || raw.trim();
+}
+
+export interface ThreadAttachment {
+  name: string;
+  kind: 'image' | 'text';
+  url: string;
+}
+
+export interface ThreadEntry {
+  id: string;
+  conversationId: string;
+  kind: string;
+  role: 'user' | 'assistant' | 'tool' | 'note' | 'system' | 'bot-message' | 'task-card' | 'divider';
+  text: string;
+  toolName?: string;
+  ts: number;
+  taskId?: string;
+  /** `app.bot-message`: sending and receiving bot of the message. */
+  from?: string;
+  to?: string;
+  direction?: 'request' | 'reply';
+  /** `app.task-card`: the task's status when the card was written. */
+  status?: string;
+  attachments?: ThreadAttachment[];
+}
+
+export interface QueuedSubmission {
+  id: string;
+  text: string;
+  mode: 'steer' | 'followUp';
+  /**
+   * Who wrote it: `user` typed it in the composer, `bot` is a bot-to-bot message (request or reply) admitted
+   * as an input, `system` is anything else. Only a `user` item may be edited, steered or cancelled in the UI.
+   */
+  origin: 'user' | 'bot' | 'system';
+  /** Sender bot id when `origin === 'bot'`. */
+  from?: string;
+  /** Image attachments of a queued input, so the UI can show thumbnails before it is placed. */
+  attachments?: ThreadAttachment[];
+}
+
+/** One compaction the runtime is running, shaped from pi-durable's `CompactionStatus`. */
+export interface CompactionView {
+  /** The compaction task's id. */
+  id?: string;
+  /** Why it runs: `manual` (`compact()`), a `threshold` in generation preparation, or a context `overflow`. */
+  trigger: 'manual' | 'threshold' | 'overflow';
+  /** A generation waits for it — the run the user is watching is blocked on this compaction. */
+  blocking: boolean;
+  /** Attempt count, so a UI can say it is retrying. */
+  attempt?: number;
+  /** A scheduled retry's delay end, and why the last attempt failed. */
+  retryAt?: number;
+  error?: string;
+}
+
+/** The newest compaction that failed since one last succeeded (`LiveState.compactionFailure`). */
+export interface CompactionFailureView {
+  id?: string;
+  trigger: 'manual' | 'threshold' | 'overflow';
+  error: string;
+}
+
+export interface LiveStateView {
+  conversationId: string;
+  running: boolean;
+  partial: string;
+  failure?: string;
+  tools: { callId: string; name: string; status: string; output?: string }[];
+  queue?: QueuedSubmission[];
+  /** Tool rounds this run has taken. Resets to 0 on every run. */
+  turns?: number;
+  /** The conversation's cap, so a UI can show `turns/maxTurns`. */
+  maxTurns?: number;
+  /** Prompt tokens of the last model response (input + cacheRead + cacheWrite) ≈ the context in use. */
+  contextTokens?: number;
+  /** The conversation model's context window; absent when the catalog does not know it. */
+  contextWindow?: number;
+  /** Compactions in flight, in task id order; empty when none. */
+  compactions: CompactionView[];
+  /** The newest compaction failure, kept after the task ends so a UI can explain a retry. */
+  compactionFailure: CompactionFailureView | null;
+}
+
+export interface ThreadListener {
+  onEntries(entries: ThreadEntry[]): void;
+  onLive(state: LiveStateView): void;
+}
+
+/** pi-durable's `CompactionReason`; anything unexpected (a newer runtime) reads as `manual`. */
+function compactionReason(raw: unknown): 'manual' | 'threshold' | 'overflow' {
+  return raw === 'threshold' || raw === 'overflow' ? raw : 'manual';
+}
+
+/** The prompt-side fields of pi-ai's `Usage`; anything else is irrelevant for a context reading. */
+type UsageLike = { input?: unknown; cacheRead?: unknown; cacheWrite?: unknown };
+
+/** Context actually sent = input + cacheRead + cacheWrite. Missing terms count as 0. */
+function promptTokensOf(usage: UsageLike | undefined): number {
+  return [usage?.input, usage?.cacheRead, usage?.cacheWrite].reduce<number>(
+    (sum, value) => (typeof value === 'number' && Number.isFinite(value) ? sum + value : sum),
+    0,
+  );
+}
+
+/** `lastContextTokens` cap: conversations are few, this only guards against unbounded growth. */
+const CONTEXT_TOKEN_CACHE_MAX = 256;
+
+
+/** What the view builder reads from the rest of the app; nothing else is passed in. */
+export interface LiveViewDeps {
+  store: DomainStore;
+  models: ModelManager;
+  /** `ThreadService.botIdOf`: the `conversationId → botId` cache the view needs synchronously. */
+  threads: { botIdOf(conversationId: string): string | undefined };
+  memoryDb: {
+    indexChunk(chunk: { conversationId: string; entryId: string; botId: string; kind: string; ts: number; text: string }): void;
+  };
+}
+
+/**
+ * Builds the conversation view: entries, the live state the UI follows, and the recall index behind
+ * `memory_search`. A factory rather than a class: the four collaborators above plus its own caches are all it
+ * needs. Every method body below is moved verbatim from `Platform`.
+ */
+export function createLiveView(deps: LiveViewDeps) {
+  const view = {
+    store: deps.store,
+    models: deps.models,
+    threads: deps.threads,
+    memoryDb: deps.memoryDb,
+    /**
+     * Last prompt-token count per conversation. `pi.live.generation` is emptied when a run ends, but the
+     * context that was just sent is still the context in use, so the last number is kept and reused. Bounded
+     * by size rather than dropped on unsubscribe: the client unsubscribes whenever it switches bots, and
+     * dropping the value there would blank the indicator until the next reply.
+     */
+    lastContextTokens: new Map<string, number>(),
+    entryTimes: new Map<string, number>(),
+
+  liveFrom(view: ConversationView): LiveStateView {
+    const live = view.docs['pi.live'] as
+      | {
+          run?: unknown;
+          generation?: { message?: { content?: unknown } };
+          tools?: { callId: string; name: string; status: string; output?: string }[];
+          compactions?: Array<{
+            taskId?: unknown;
+            trigger?: unknown;
+            blocking?: unknown;
+            attempt?: unknown;
+            retry?: { at?: unknown; error?: unknown };
+          }>;
+          compactionFailure?: { taskId?: unknown; trigger?: unknown; error?: unknown };
+        }
+      | undefined;
+    const failure = (live as { runFailure?: { reason: string; detail?: string } } | undefined)?.runFailure;
+    // `pi.live.run.turns` counts the tool rounds of the run in flight; `pi.agent.maxTurns` is its cap
+    // (unset there means no limit). Both are read straight from the docs so no extra bookkeeping is kept.
+    const turns = (live?.run as { turns?: unknown } | undefined)?.turns;
+    const maxTurns = (view.docs['pi.agent'] as { maxTurns?: unknown } | undefined)?.maxTurns;
+
+    const inbox = view.docs['pi.inbox'] as {
+      items?: Array<{
+        id: unknown;
+        mode?: string;
+        content?: unknown;
+        entry?: { kind?: unknown; data?: { text?: unknown; from?: unknown } };
+      }>;
+    } | undefined;
+    const threadDoc = view.docs['app.thread'] as ThreadDoc | undefined;
+    const threadKey = conversationKey(view.conversation.id);
+    // Older conversations have no `app.thread` doc at all (the hook that writes it came later), which used to
+    // leave `contextWindow` permanently unknown. Fall back to the thread index's cached `conversationId → botId`.
+    const threadBotId =
+      (typeof threadDoc?.botId === 'string' ? threadDoc.botId : '') || (this.threads.botIdOf(threadKey) ?? '');
+    // `live.generation.message` is a throttled partial that usually has no `usage` yet, and it is removed the
+    // moment the run ends — so the durable source is the transcript: the newest assistant entry carries the
+    // complete `AssistantMessage`. Order: in-flight partial, newest assistant entry, then the cache.
+    const contextTokens = this.rememberContextTokens(threadKey, [
+      (live?.generation?.message as { usage?: UsageLike } | undefined)?.usage,
+      this.lastEntryUsage(view.entries),
+    ]);
+    // Window of the model this bot is configured with; unknown stays unfilled so a UI can say "未知".
+    const threadBot = threadBotId ? this.store.getBot(threadBotId) : undefined;
+    const contextWindow = threadBot
+      ? this.models.contextWindow(threadBot.model ?? this.models.defaultModelRef())
+      : undefined;
+    const queue: QueuedSubmission[] = (inbox?.items ?? [])
+      .filter((item) => item && typeof item === 'object' && 'content' in item)
+      .map((item) => {
+        // The inbox item keeps the entry it will be placed as, so the origin survives queueing: without it
+        // the UI cannot tell a bot's receipt from something the user typed.
+        const queued: QueuedSubmission = {
+          id: String(item.id),
+          text: queuedText(item),
+          mode: (item.mode === 'steer' ? 'steer' : 'followUp') as 'steer' | 'followUp',
+          origin:
+            item.entry?.kind === 'app.bot-message'
+              ? 'bot'
+              : item.entry?.kind === 'app.chat'
+                ? 'user'
+                : 'system',
+        };
+        const from = item.entry?.data?.from;
+        if (queued.origin === 'bot' && typeof from === 'string' && from) queued.from = from;
+        const attachments = queuedAttachments(threadBotId, item);
+        if (attachments) queued.attachments = attachments;
+        return queued;
+      });
+
+    return {
+      conversationId: conversationKey(view.conversation.id),
+      running: live?.run !== undefined,
+      failure: failure ? `${failure.reason}${failure.detail ? `: ${failure.detail}` : ''}` : undefined,
+      partial: extractText(live?.generation?.message?.content),
+      tools: (live?.tools ?? []).map((tool) => ({
+        callId: tool.callId,
+        name: tool.name,
+        status: tool.status,
+        output: tool.output,
+      })),
+      queue,
+      compactions: (live?.compactions ?? []).map((item) => {
+        const compaction: CompactionView = {
+          id: item.taskId === undefined ? undefined : String(item.taskId),
+          trigger: compactionReason(item.trigger),
+          blocking: item.blocking === true,
+        };
+        if (typeof item.attempt === 'number' && Number.isFinite(item.attempt)) compaction.attempt = item.attempt;
+        if (typeof item.retry?.at === 'number' && Number.isFinite(item.retry.at)) compaction.retryAt = item.retry.at;
+        if (typeof item.retry?.error === 'string' && item.retry.error) compaction.error = item.retry.error;
+        return compaction;
+      }),
+      compactionFailure: live?.compactionFailure
+        ? {
+            id: live.compactionFailure.taskId === undefined ? undefined : String(live.compactionFailure.taskId),
+            trigger: compactionReason(live.compactionFailure.trigger),
+            error: typeof live.compactionFailure.error === 'string' ? live.compactionFailure.error : '',
+          }
+        : null,
+      turns: typeof turns === 'number' && Number.isFinite(turns) ? turns : undefined,
+      maxTurns: typeof maxTurns === 'number' && maxTurns > 0 ? Math.floor(maxTurns) : undefined,
+      contextTokens,
+      contextWindow,
+    };
+  },
+
+  /**
+   * Prompt tokens of this conversation's last response, remembered so the value survives the run ending.
+   * Sources are tried in order; a usage with all terms missing/zero counts as "not read" and the next one
+   * is tried. Every hit refreshes the cache, so an idle conversation keeps showing the last number.
+   */
+  rememberContextTokens(
+    conversationId: string,
+    sources: ReadonlyArray<UsageLike | undefined>,
+  ): number | undefined {
+    for (const usage of sources) {
+      const total = promptTokensOf(usage);
+      if (total <= 0) continue;
+      // Re-insert so the oldest key is the first to go when the cap is reached.
+      this.lastContextTokens.delete(conversationId);
+      this.lastContextTokens.set(conversationId, total);
+      if (this.lastContextTokens.size > CONTEXT_TOKEN_CACHE_MAX) {
+        const oldest = this.lastContextTokens.keys().next().value;
+        if (oldest !== undefined) this.lastContextTokens.delete(oldest);
+      }
+      return total;
+    }
+    return this.lastContextTokens.get(conversationId);
+  },
+
+  /**
+   * Usage of the newest assistant message in a context window. `view.entries` is the window (newest ~50),
+   * which always contains the reply that just finished, so no full-history scan is needed.
+   */
+  lastEntryUsage(entries: readonly EntryRecord[]): UsageLike | undefined {
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const record = entries[i];
+      // Neither a reset nor a compaction summary carries an assistant message; skip rather than trust kind.
+      if (record.kind === 'pi.compaction' || record.kind === 'pi.reset') continue;
+      const message = record.model?.[0] as { role?: string; usage?: UsageLike } | undefined;
+      if (message?.role !== 'assistant' || !message.usage) continue;
+      return message.usage;
+    }
+    return undefined;
+  },
+
+  toThreadEntry(record: EntryRecord): ThreadEntry | undefined {
+    const id = String(record.id);
+    const key = `${conversationKey(record.conversationId)}:${id}`;
+    if (!this.entryTimes.has(key)) this.entryTimes.set(key, Date.now());
+    const ts = this.entryTimes.get(key) ?? 0;
+    const base = { id, conversationId: conversationKey(record.conversationId), kind: record.kind, ts, taskId: record.byTaskId ? String(record.byTaskId) : undefined };
+
+    if (record.kind === 'app.note') {
+      const data = (record.data ?? {}) as { text?: string };
+      return { ...base, role: 'note', text: data.text ?? '' };
+    }
+    // Structured hand-offs: the model reads the `pi.user` message of the same entry, the UI reads
+    // these fields instead of guessing the peer from the text (see toThreadEntry in web).
+    if (record.kind === 'app.bot-message') {
+      const data = (record.data ?? {}) as {
+        from?: string;
+        to?: string;
+        text?: string;
+        direction?: string;
+        taskId?: string;
+      };
+      return {
+        ...base,
+        role: 'bot-message',
+        text: data.text ?? '',
+        from: data.from,
+        to: data.to,
+        direction: data.direction === 'reply' ? 'reply' : data.direction === 'request' ? 'request' : undefined,
+        taskId: data.taskId ?? base.taskId,
+      };
+    }
+    if (record.kind === 'app.task-card') {
+      const data = (record.data ?? {}) as { taskId?: string; to?: string; title?: string; status?: string };
+      return {
+        ...base,
+        role: 'task-card',
+        text: data.title ?? '',
+        taskId: data.taskId ?? base.taskId,
+        to: data.to,
+        status: data.status,
+      };
+    }
+    if (record.kind === 'pi.compaction') {
+      // A compaction summary is bookkeeping, not something the user said, so it must not render as a user
+      // bubble (it used to, with tens of thousands of characters of raw markdown). The UI shows a hairline
+      // that opens the summary on demand; the body stays out of the transcript.
+      const summary = cleanCompactionSummary(extractText(record.model?.[0]?.content));
+      return { ...base, role: 'divider', kind: 'app.compaction', text: summary };
+    }
+    if (record.kind === 'pi.reset') {
+      // A reset starts a new context; the handoff text, when there is one, rides in its user message.
+      const handoff = extractText(record.model?.[0]?.content).trim();
+      return { ...base, role: 'divider', text: handoff ? `上下文已重置：${handoff}` : '上下文已重置' };
+    }
+    const message = record.model?.[0] as { role: string; content?: unknown; toolName?: string } | undefined;
+    if (!message) return undefined;
+    if (message.role === 'user') {
+      const data = (record.data ?? {}) as { text?: string; attachments?: ThreadAttachment[] };
+      const attachments = Array.isArray(data.attachments) ? data.attachments : undefined;
+      const text = typeof data.text === 'string' && data.text.length > 0 ? data.text : extractText(message.content);
+      return { ...base, role: 'user', text, attachments };
+    }
+    if (message.role === 'assistant') {
+      const text = extractText(message.content);
+      if (!text.trim()) return undefined;
+      return { ...base, role: 'assistant', text };
+    }
+    if (message.role === 'toolResult') {
+      return {
+        ...base,
+        role: 'tool',
+        toolName: message.toolName ?? 'tool',
+        text: extractText(message.content).slice(0, 4000),
+      };
+    }
+    return undefined;
+  },
+
+  indexEntry(conversationId: string, record: EntryRecord): void {
+    const entry = this.toThreadEntry(record);
+    if (!entry) return;
+    // Design §7.1: tool results are indexed too, truncated to 2,000 characters and tagged `tool`;
+    // thinking is never indexed. `toThreadEntry` already dropped the model's reasoning blocks.
+    const text = entry.role === 'tool' ? entry.text.slice(0, 2000) : entry.text;
+    if (!text.trim()) return;
+    // Design §7.1 also wants compaction summaries searchable, so they get their own kind.
+    const kind = record.kind === 'pi.compaction' ? 'summary' : entry.role;
+    const thread = this.threadCache.get(conversationId);
+    this.memoryIndexQueue.push({
+      conversationId,
+      entryId: String(record.id),
+      botId: thread?.botId ?? '',
+      kind,
+      ts: entry.ts,
+      text,
+    });
+    this.flushIndexQueue();
+  },
+
+  threadCache: new Map<string, { botId: string }>(),
+  memoryIndexQueue: [] as { conversationId: string; entryId: string; botId: string; kind: string; ts: number; text: string }[],
+  flushScheduled: false,
+
+  /** Chunks are indexed outside the view callback: `advance` must never block a commit. */
+  flushIndexQueue(): void {
+    if (this.flushScheduled) return;
+    this.flushScheduled = true;
+    setTimeout(() => {
+      this.flushScheduled = false;
+      const batch = this.memoryIndexQueue.splice(0, this.memoryIndexQueue.length);
+      for (const chunk of batch) {
+        try {
+          if (!chunk.botId) {
+            const cached = this.threadCache.get(chunk.conversationId);
+            if (cached) chunk.botId = cached.botId;
+          }
+          this.memoryDb.indexChunk(chunk);
+        } catch (error) {
+          log.warn('index failed', error);
+        }
+      }
+    }, 50);
+  },
+
+    rememberBot(conversationId: string, botId: string): void {
+      this.threadCache.set(conversationId, { botId });
+    },
+
+    clearContextTokens(): void {
+      this.lastContextTokens.clear();
+    },
+  };
+
+  return view;
+}
+
+function queuedText(item: { content?: unknown; entry?: { data?: { text?: unknown } } }): string {
+  const shown = item.entry?.data?.text;
+  if (typeof shown === 'string' && shown.trim()) return shown;
+  const full = extractText(item.content);
+  const at = full.indexOf(ATTACHMENT_NOTE_MARK);
+  return at >= 0 ? full.slice(0, at) : full;
+}
+
+/** One listing line `modelContent` appends per saved attachment: `- 图片 name（mime，size）：path`. */
+const QUEUED_FILE_LINE = /^-\s*(图片|文件)\s+(.+?)（([^，]+)，([^）]+)）：(.+)$/;
+
+/** Basename only, same rule as `resolveUpload`: no separators, no `.`/`..`, nothing escaping the uploads dir. */
+function storedNameOf(filePath: string): string | undefined {
+  const name = path.basename(filePath.trim());
+  if (!name || name === '.' || name.includes('/') || name.includes('\\') || name.includes('..')) return undefined;
+  return name;
+}
+
+/**
+ * Text parts only. `extractText` renders image parts as `[image]`, which would be glued onto the last listed
+ * path when the content carries the inline base64 parts.
+ */
+function contentText(content: unknown): string {
+  if (!Array.isArray(content)) return extractText(content);
+  return content
+    .map((part) =>
+      part && typeof part === 'object' && (part as { type?: unknown }).type === 'text'
+        ? String((part as { text?: unknown }).text ?? '')
+        : '',
+    )
+    .join('');
+}
+
+/**
+ * Thumbnails of a queued input's images. The paths are read back out of the attachment note in the full model
+ * content (`queuedText` is truncated for display and has no paths); the inline base64 parts are never forwarded,
+ * because the queue travels over SSE.
+ */
+export function queuedAttachments(botId: string, item: { content?: unknown }): ThreadAttachment[] | undefined {
+  if (!botId) return undefined;
+  const full = contentText(item.content);
+  const at = full.indexOf(ATTACHMENT_NOTE_MARK);
+  if (at < 0) return undefined;
+  const found: ThreadAttachment[] = [];
+  for (const line of full.slice(at).split('\n')) {
+    const match = QUEUED_FILE_LINE.exec(line.trim());
+    if (!match || match[1] !== '图片') continue;
+    const storedName = storedNameOf(match[5] ?? '');
+    if (!storedName) continue;
+    found.push({
+      name: (match[2] ?? '').trim() || storedName,
+      kind: 'image',
+      url: `/api/bots/${encodeURIComponent(botId)}/uploads/${encodeURIComponent(storedName)}`,
+    });
+  }
+  return found.length > 0 ? found : undefined;
+}
+
+function extractText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!content) return '';
+  if (typeof content === 'object' && !Array.isArray(content)) {
+    if ('text' in (content as any) && typeof (content as any).text === 'string') {
+      return (content as any).text;
+    }
+    return '';
+  }
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter((part): part is { type: string; text?: string } => typeof part === 'object' && part !== null)
+    .map((part) => (part.type === 'text' ? (part.text ?? '') : part.type === 'image' ? '[image]' : ''))
+    .join('');
+}
