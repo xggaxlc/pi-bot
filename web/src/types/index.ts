@@ -27,7 +27,6 @@ export interface BotConfig {
   avatar: BotAvatar;
   model?: ModelRef;
   thinkingLevel?: ThinkingLevel;
-  team?: string | null;
   group?: string | null;
   workspace?: string | null;
   plugins?: Record<string, unknown>;
@@ -49,16 +48,6 @@ export interface BotGroup {
   updatedAt: number;
 }
 
-export interface TeamConfig {
-  id: string;
-  name: string;
-  lead: string;
-  members: string[];
-  workspace?: string | null;
-  createdAt: number;
-  updatedAt: number;
-}
-
 export interface WorkspaceConfig {
   id: string;
   name: string;
@@ -70,14 +59,12 @@ export interface WorkspaceConfig {
 export interface ThreadMeta {
   conversationId: string;
   botId: string;
-  teamId: string | null;
   kind: 'dm' | 'task' | 'group';
   taskId: string | null;
   title: string;
   depth: number;
   userMemory: string;
   botMemory: string;
-  teamMemory: string;
   createdAt: number;
   archived?: boolean;
 }
@@ -159,7 +146,7 @@ export interface LiveStateView {
 
 export type TaskStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'timeout';
 
-export interface TeamTask {
+export interface BoardTask {
   id: string;
   title: string;
   spec: string;
@@ -168,7 +155,6 @@ export interface TeamTask {
   fromBotId: string;
   fromConversationId: string;
   toBotId: string;
-  teamId: string | null;
   conversationId: string | null;
   runtimeTaskId: string | null;
   depth: number;
@@ -222,7 +208,6 @@ export interface SettingsPayload {
 
 export interface BootstrapData {
   bots: BotConfig[];
-  teams: TeamConfig[];
   groups: BotGroup[];
   workspaces: WorkspaceConfig[];
   templates: Array<{
@@ -233,7 +218,6 @@ export interface BootstrapData {
     avatar: BotAvatar;
     builtin: boolean;
   }>;
-  teamTemplates: unknown[];
   models: Array<{
     id: string;
     name: string;

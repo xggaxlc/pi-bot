@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { BotConfig, ThreadEntry, LiveStateView, TeamTask, ApprovalRequest, SendMode, ThreadAttachment } from '../types';
+import { BotConfig, ThreadEntry, LiveStateView, BoardTask, ApprovalRequest, SendMode, ThreadAttachment } from '../types';
 import { BotAvatarIcon } from './BotAvatarIcon';
 import { MessageRenderer } from './MessageRenderer';
 import { BotHandoffBanner } from './BotHandoffBanner';
@@ -46,9 +46,9 @@ const FOLLOW_THRESHOLD = 60;
 
 // Statuses `compactTaskStatus` knows. A task card can carry a status string the badge table predates,
 // so unknown values degrade to `queued` instead of falling into the 超时 default branch.
-const KNOWN_TASK_STATUSES: TeamTask['status'][] = ['queued', 'running', 'completed', 'failed', 'cancelled', 'timeout'];
-const asTaskStatus = (value?: string): TeamTask['status'] =>
-  KNOWN_TASK_STATUSES.includes(value as TeamTask['status']) ? (value as TeamTask['status']) : 'queued';
+const KNOWN_TASK_STATUSES: BoardTask['status'][] = ['queued', 'running', 'completed', 'failed', 'cancelled', 'timeout'];
+const asTaskStatus = (value?: string): BoardTask['status'] =>
+  KNOWN_TASK_STATUSES.includes(value as BoardTask['status']) ? (value as BoardTask['status']) : 'queued';
 
 interface ChatAreaProps {
   activeBot: BotConfig | null;
@@ -56,7 +56,7 @@ interface ChatAreaProps {
   availableModels: Array<{ id: string; name: string; provider: string }>;
   entries: ThreadEntry[];
   liveState: LiveStateView | null;
-  tasks: TeamTask[];
+  tasks: BoardTask[];
   approvals?: ApprovalRequest[];
   onOpenMobileMenu?: () => void;
   onSendMessage: (text: string, mode?: SendMode, files?: File[]) => Promise<void>;
@@ -110,7 +110,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   // 跨 Bot 传话弹窗状态
   const [handoffOpen, setHandoffOpen] = useState(false);
-  const [currentHandoffTask, setCurrentHandoffTask] = useState<TeamTask | null>(null);
+  const [currentHandoffTask, setCurrentHandoffTask] = useState<BoardTask | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -325,7 +325,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   };
 
   // 空态任务行的紧凑状态徽标：配色对齐 RightTaskPanel，但只留圆点 + 文字，行高更省。
-  const compactTaskStatus = (status: TeamTask['status']) => {
+  const compactTaskStatus = (status: BoardTask['status']) => {
     switch (status) {
       case 'completed':
         return { label: '已完成', tone: 'text-emerald-600 bg-emerald-50 border-emerald-200/60', dot: 'bg-emerald-500' };
@@ -416,7 +416,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
    * then the structured `to` / `from` fields. Legacy notes with no task and no ids resolve to null,
    * which makes the banner fall back to neutral wording instead of guessing from the text.
    */
-  const resolveHandoffTarget = (entry: ThreadEntry, task: TeamTask | null) => {
+  const resolveHandoffTarget = (entry: ThreadEntry, task: BoardTask | null) => {
     const candidateIds = [task?.toBotId, entry.to, entry.from];
     for (const id of candidateIds) {
       const bot = botById(id);
@@ -441,7 +441,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         fromConversationId: '',
         // Never guess a recipient: an empty id makes the dialog fall back to neutral wording.
         toBotId: targetBot?.id ?? '',
-        teamId: null,
         conversationId: null,
         runtimeTaskId: null,
         depth: 1,

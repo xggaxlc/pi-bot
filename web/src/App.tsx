@@ -14,7 +14,7 @@ import {
   BotGroup,
   ThreadEntry,
   LiveStateView,
-  TeamTask,
+  BoardTask,
   ApprovalRequest,
   BootstrapData,
   CompactionPolicy,
@@ -57,7 +57,7 @@ export default function App() {
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [entries, setEntries] = useState<ThreadEntry[]>([]);
   const [liveState, setLiveState] = useState<LiveStateView | null>(null);
-  const [tasks, setTasks] = useState<TeamTask[]>([]);
+  const [tasks, setTasks] = useState<BoardTask[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   
@@ -95,7 +95,7 @@ export default function App() {
   const loadTasksAndApprovals = useCallback(async () => {
     try {
       const [tasksRes, approvalsRes] = await Promise.all([
-        api<TeamTask[]>('/api/tasks').catch(() => []),
+        api<BoardTask[]>('/api/tasks').catch(() => []),
         api<ApprovalRequest[]>('/api/approvals').catch(() => []),
       ]);
       setTasks(tasksRes);

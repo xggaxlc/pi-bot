@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { TeamTask, BotConfig } from '../types';
+import { BoardTask, BotConfig } from '../types';
 import { BotAvatarIcon } from './BotAvatarIcon';
 import {
   CheckCircle2,
@@ -15,10 +15,10 @@ import { Hint } from './Tooltip';
 interface RightTaskPanelProps {
   open: boolean;
   onClose: () => void;
-  tasks: TeamTask[];
+  tasks: BoardTask[];
   allBots: BotConfig[];
   activeBot: BotConfig | null;
-  onSelectTask: (task: TeamTask) => void;
+  onSelectTask: (task: BoardTask) => void;
 }
 
 export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
@@ -43,7 +43,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
     return true;
   });
 
-  const getStatusBadge = (status: TeamTask['status']) => {
+  const getStatusBadge = (status: BoardTask['status']) => {
     switch (status) {
       case 'completed':
         return (

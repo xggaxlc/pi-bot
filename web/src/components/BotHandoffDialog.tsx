@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { ArrowLeftRight, Loader2, X } from 'lucide-react';
-import { BotConfig, TeamTask, ThreadEntry } from '../types';
+import { BotConfig, BoardTask, ThreadEntry } from '../types';
 import { BotAvatarIcon } from './BotAvatarIcon';
 import { MessageRenderer } from './MessageRenderer';
 import { MessageDialog } from './MessageDialog';
@@ -11,7 +11,7 @@ import { Hint } from './Tooltip';
 interface BotHandoffDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  task: TeamTask | null;
+  task: BoardTask | null;
   fromBot: BotConfig | null;
   toBot: BotConfig | null;
   allBots: BotConfig[];
@@ -23,7 +23,7 @@ interface BotHandoffDialogProps {
 const POLL_INTERVAL_MS = 1500;
 
 /** 任务已经不会再变的状态，到了这些就停轮询。 */
-const TERMINAL_STATUSES: TeamTask['status'][] = ['completed', 'failed', 'cancelled', 'timeout'];
+const TERMINAL_STATUSES: BoardTask['status'][] = ['completed', 'failed', 'cancelled', 'timeout'];
 
 export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   open,
@@ -37,7 +37,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   const [entries, setEntries] = useState<ThreadEntry[]>([]);
   const [loading, setLoading] = useState(false);
   /** 轮询拿到的最新任务：状态、progress 与 `conversationId` 都从它来。 */
-  const [liveTask, setLiveTask] = useState<TeamTask | null>(null);
+  const [liveTask, setLiveTask] = useState<BoardTask | null>(null);
   const [specOpen, setSpecOpen] = useState(false);
 
   const current = liveTask ?? task;
@@ -80,7 +80,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   useEffect(() => {
     if (!open || !task || (status && TERMINAL_STATUSES.includes(status))) return;
     const timer = setInterval(() => {
-      void api<TeamTask>(`/api/tasks/${encodeURIComponent(task.id)}`)
+      void api<BoardTask>(`/api/tasks/${encodeURIComponent(task.id)}`)
         .then(setLiveTask)
         .catch(() => {
           // 轮询失败不打断：下一次 tick 再来。

@@ -87,6 +87,18 @@
 
 ---
 
+## 11. 审批策略改成可配置（安全能力按 Bot / 全局设置）
+- 现状：能力决策写死在 `src/domain/security.ts` 的默认表里（如 `fs.read.outside: 'ask'`、`shell: 'ask'`），只有 `bot.yaml` 的 `security.rules` 能逐 Bot 覆盖，界面上没有入口。
+- 实际踩到的问题：无人值守（用户离开/夜里跑任务）时 `ask` 等于"静默挂死" —— 审批卡片没人点，任务等到超时才失败，还可能重复重试。当时只能手工把 tester/dev 的 `fs.read.outside` 改成 `deny` 应急。
+- 需求：把每个能力的决策做成**可配置**：
+  - 全局默认（`settings.yaml` 新设置项，或在「安全」tab 里按能力列出 dropdown：allow / ask / deny）
+  - Bot 级覆盖（`bot.yaml` 的 `security.rules`，界面上可编辑）
+  - 额外需要一个「无人值守模式」开关：打开后所有 `ask` 降级为 `deny`（或按配置批量降级），避免挂死。
+- 相关代码：`src/domain/security.ts`（`CAPABILITIES` / 默认表）、`src/domain/settings.ts`（新增设置项）、`src/components/SettingsModal.tsx`（安全 tab 目前是「即将上线」占位）、`EditBotModal.tsx`（安全规则编辑）。
+- 状态：`待做`
+
+---
+
 ## 运维现状（重要）
 
 - **live 实例**：`/Users/duwei/MyProject/pi-bot-master-run`（commit `89659f9`），端口 **3210**，数据 `~/.pi-bot`。

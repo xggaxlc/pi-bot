@@ -22,14 +22,14 @@ const COPY = {
   create: {
     title: '新建文件夹 / 分组',
     label: '文件夹名称',
-    placeholder: '例如：服务器运维、日常助理、测试团队…',
+    placeholder: '例如：服务器运维、日常助理、测试环境…',
     submit: '创建',
     submitting: '创建中…',
   },
   rename: {
     title: '重命名文件夹 / 分组',
     label: '新的文件夹名称',
-    placeholder: '例如：服务器运维、日常助理、测试团队…',
+    placeholder: '例如：服务器运维、日常助理、测试环境…',
     submit: '保存',
     submitting: '保存中…',
   },
