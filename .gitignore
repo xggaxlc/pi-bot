@@ -5,3 +5,6 @@ dist/
 *.log
 .DS_Store
 data/projects/*/sessions/
+*.db
+*.db-shm
+*.db-wal
