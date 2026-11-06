@@ -12,7 +12,7 @@ export function createTeamCommPlugin(services: PluginServices) {
   const assignTask = defineTool({
     name: 'assign_task',
     description:
-      'Create a task for another bot and start it in its own thread. Returns at once with the task id; the result comes back to this conversation as a follow-up. Requires being the team lead.',
+      'Create a task for another bot and start it in its own thread. Returns at once with the task id; the result comes back to this conversation as a follow-up.',
     parameters: obj({
       to: str(),
       title: str(),
@@ -161,13 +161,10 @@ export function createTeamCommPlugin(services: PluginServices) {
     parameters: obj({}),
     execute: async (_args, api, _ctx) => {
       const { bot, team } = await services.whoIs(conversationKey(api.conversationId));
-      const peers = team
-        ? services.store.botsInTeam(team.id).filter((member) => member.id !== bot.id)
-        : services.store.listBots().filter((member) => member.id !== bot.id);
+      // 名单是全部 Bot，不按团队过滤：平级协作，任何 Bot 都能给任何 Bot 派活或发消息。
+      const peers = services.store.listBots().filter((member) => member.id !== bot.id);
       if (peers.length === 0) return { output: [{ type: 'text' as const, text: '(没有其他 Bot)' }] };
-      const text = peers
-        .map((peer) => `- ${peer.id}（${peer.name}）${team?.lead === peer.id ? ' [lead]' : ''}`)
-        .join('\n');
+      const text = peers.map((peer) => `- ${peer.id}（${peer.name}）`).join('\n');
       return { output: [{ type: 'text' as const, text }] };
     },
   });
@@ -179,4 +176,3 @@ export function createTeamCommPlugin(services: PluginServices) {
 }
 
 /** Tools a member bot must not have: assigning and cancelling belongs to the lead. */
-export const LEAD_ONLY_TOOLS = ['assign_task', 'cancel_task'];

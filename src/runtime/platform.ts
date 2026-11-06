@@ -19,7 +19,6 @@ import type { Capability } from '../domain/security.js';
 import type { BotConfig, TeamConfig, TeamTask } from '../domain/types.js';
 import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
 import { MemoryStore } from '../memory/store.js';
-import type { Proposal } from '../memory/store.js';
 import { resolveMemoryConfig } from '../memory/config.js';
 import { MemoryDb } from '../memory/db.js';
 import type { MemoryScope } from '../memory/store.js';
@@ -211,8 +210,6 @@ export class Platform {
     this.db = new BotDb();
     this.memoryDb = new MemoryDb();
     this.memory = new MemoryStore(this.memoryDb, null, (bot) => resolveMemoryConfig(bot).limits);
-    // A member's team-memory write becomes a proposal; the lead must hear about it (design §5.4).
-    this.memory.setProposalHook((proposal, team) => this.notifyProposal(proposal, team));
   }
 
   // ------------------------------------------------------------------ boot
@@ -278,6 +275,7 @@ export class Platform {
     } catch (error) {
       log.warn('hiding legacy task threads failed', error);
     }
+    this.migrateLegacyTeamMemory();
     // Conversations that predate the `conversationCreated` hook never got an `app.thread` doc, so their
     // context window stayed unknown (no ring in the UI). Write the identity from the thread index once.
     // Best-effort: a failure here must not keep the platform from starting.
@@ -339,7 +337,6 @@ export class Platform {
       listSkills: (botId) => platform.listSkills(botId),
       readSkill: (botId, name) => platform.readSkill(botId, name),
       sessionRead: (input) => platform.sessionRead(input),
-      memoryProposals: (input) => platform.memoryProposals(input),
       refreshThreadMemory: (conversationId) => platform.refreshMemory(conversationId),
       allowThresholdCompaction: (conversationId) => platform.allowThresholdCompaction(conversationId),
       memoryConfig: (bot) => resolveMemoryConfig(bot),
@@ -399,25 +396,6 @@ export class Platform {
     const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
     if (!conversation) throw new Error(`会话不存在: ${conversationId}`);
     await conversation.reset(handoff?.trim() ? handoff : undefined, ctx);
-  }
-
-  /** Tell the lead that a member proposed a team memory change: a passive `write`, never a run. */
-  private notifyProposal(proposal: Proposal, team: TeamConfig): void {
-    void (async () => {
-      try {
-        const lead = this.store.getBot(team.lead);
-        if (!lead) return;
-        const leadConversation = await this.threads.ensureDmThread(lead.id);
-        const summary = proposal.action === 'remove' ? `删除：${proposal.oldText}` : proposal.content;
-        const text = `成员 ${proposal.botId} 提交了团队记忆提议 #${proposal.id}：${summary.slice(0, 200)}`;
-        await leadConversation.submit(
-          { type: 'write', entry: { kind: 'app.note', data: { text, level: 'info', proposalId: proposal.id } } },
-          ctx,
-        );
-      } catch (error) {
-        log.warn('notifyProposal failed', error);
-      }
-    })();
   }
 
   // ---------------------------------------------------------------- inputs
@@ -983,7 +961,6 @@ export class Platform {
       conversationId,
       entryId: String(record.id),
       botId: thread?.botId ?? '',
-      teamId: thread?.teamId ?? '',
       kind,
       ts: entry.ts,
       text,
@@ -991,12 +968,11 @@ export class Platform {
     this.flushIndexQueue();
   }
 
-  private readonly threadCache = new Map<string, { botId: string; teamId: string }>();
+  private readonly threadCache = new Map<string, { botId: string }>();
   private readonly memoryIndexQueue: {
     conversationId: string;
     entryId: string;
     botId: string;
-    teamId: string;
     kind: string;
     ts: number;
     text: string;
@@ -1014,10 +990,7 @@ export class Platform {
         try {
           if (!chunk.botId) {
             const cached = this.threadCache.get(chunk.conversationId);
-            if (cached) {
-              chunk.botId = cached.botId;
-              chunk.teamId = cached.teamId;
-            }
+            if (cached) chunk.botId = cached.botId;
           }
           this.memoryDb.indexChunk(chunk);
         } catch (error) {
@@ -1027,10 +1000,32 @@ export class Platform {
     }, 50);
   }
 
+  /**
+   * `team` memory is gone (DECISIONS D22). Copy the old `teams/` tree into `backup/teams-<timestamp>/` and
+   * delete it. The contents are deliberately **not** merged into user memory: those files carry role wording
+   * we are removing, and the two generic conventions that still matter were moved over by hand.
+   *
+   * Idempotent (nothing to do without a `teams/` directory) and never fatal: a failure only warns, the
+   * platform still starts.
+   */
+  private migrateLegacyTeamMemory(): void {
+    try {
+      if (!fs.existsSync(PATHS.teams)) return;
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const target = path.join(PATHS.data, 'backup', `teams-${stamp}`);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.cpSync(PATHS.teams, target, { recursive: true });
+      fs.rmSync(PATHS.teams, { recursive: true, force: true });
+      log.info(`legacy teams/ backed up to ${target} and removed`);
+    } catch (error) {
+      log.warn('legacy teams/ migration failed', error);
+    }
+  }
+
   private async reindexThreads(): Promise<void> {
     const threads = await this.threads.threads();
     for (const thread of threads) {
-      this.threadCache.set(thread.conversationId, { botId: thread.botId, teamId: thread.teamId });
+      this.threadCache.set(thread.conversationId, { botId: thread.botId });
       this.subscribe(thread.conversationId);
     }
     log.info(`observing ${threads.length} thread(s)`);
@@ -1044,17 +1039,16 @@ export class Platform {
     spec: string;
     priority?: TeamTask['priority'];
   }): Promise<{ ok: boolean; message: string; task?: TeamTask }> {
+    // 平级协作：任何 Bot 都能给任何 Bot 派活，不要求同团队、不要求是不是「lead」。
     const { bot: fromBot, team } = await this.whoIs(input.fromConversationId);
-    if (team && team.lead !== fromBot.id) {
-      return { ok: false, message: `只有 lead（${team.lead}）可以派任务；请用 send_message 把需求发给 lead。` };
-    }
     const target = this.store.getBot(input.toBotId);
     if (!target) {
-      const candidates = (team ? this.store.botsInTeam(team.id) : this.store.listBots()).map((bot) => bot.id);
+      const candidates = this.store.listBots().map((bot) => bot.id);
       return { ok: false, message: `未知 Bot「${input.toBotId}」。可用：${candidates.join(', ')}` };
     }
-    if (team && target.team !== team.id) {
-      return { ok: false, message: `${target.id} 不在你的团队里。团队成员：${this.store.botsInTeam(team.id).map((b) => b.id).join(', ')}` };
+    // 护栏只有两条：不能派给自己、不能超过 runtime.maxDepth。
+    if (target.id === fromBot.id) {
+      return { ok: false, message: '不能把任务派给自己。' };
     }
     if (!input.title.trim() || !input.spec.trim()) {
       return { ok: false, message: 'title 和 spec 不能为空。' };
@@ -1586,8 +1580,8 @@ export class Platform {
 
   // ---------------------------------------------------------------- memory
   async memoryView(input: { conversationId: string; scope: MemoryScope }) {
-    const { bot, team } = await this.whoIs(input.conversationId);
-    return this.memory.read(input.scope, bot, team);
+    const { bot } = await this.whoIs(input.conversationId);
+    return this.memory.read(input.scope, bot);
   }
 
   async searchMemory(input: {
@@ -1666,36 +1660,6 @@ export class Platform {
     const half = Math.floor(input.window / 2);
     const slice = entries.slice(Math.max(0, anchor - half), Math.min(entries.length, anchor + half + 1));
     return slice.map((entry) => `[${entry.role}${entry.toolName ? `:${entry.toolName}` : ''}] ${entry.text.slice(0, 800)}`).join('\n\n');
-  }
-
-  async memoryProposals(input: { conversationId: string; action: 'list' | 'accept' | 'reject'; proposalId?: string }): Promise<{ ok: boolean; message: string }> {
-    const { bot, team } = await this.whoIs(input.conversationId);
-    if (!team) return { ok: false, message: '你不在任何 Team 中。' };
-    if (team.lead !== bot.id) return { ok: false, message: `只有 lead（${team.lead}）可以审核团队记忆提议。` };
-
-    if (input.action === 'list') {
-      const pending = this.memory.listProposals(team, 'pending');
-      if (pending.length === 0) return { ok: true, message: '没有待审的团队记忆提议。' };
-      return {
-        ok: true,
-        message: pending
-          .map(
-            (proposal) =>
-              `#${proposal.id} · 来自 ${proposal.botId} · ${proposal.action}\n  ${
-                proposal.action === 'remove' ? `删除：${proposal.oldText}` : `${proposal.content}`
-              }`,
-          )
-          .join('\n'),
-      };
-    }
-
-    if (!input.proposalId) return { ok: false, message: '需要 id。' };
-    const result = this.memory.decideProposal(team, input.proposalId, input.action === 'accept' ? 'accept' : 'reject', bot, {
-      botId: bot.id,
-      conversationId: input.conversationId,
-      source: 'tool',
-    });
-    return result;
   }
 
   listSkills(botId: string): { name: string; description: string }[] {

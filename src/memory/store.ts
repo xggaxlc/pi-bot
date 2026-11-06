@@ -1,12 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { PATHS, botMemoryDir, teamMemoryDir } from '../config.js';
+import { PATHS, botMemoryDir } from '../config.js';
 import { readText, writeTextAtomic } from '../util/files.js';
 import type { MemoryDb } from './db.js';
-import type { BotConfig, TeamConfig } from '../domain/types.js';
+import type { BotConfig } from '../domain/types.js';
 import type { MemoryProvider } from './provider.js';
 
-export type MemoryScope = 'user' | 'bot' | 'team';
+export type MemoryScope = 'user' | 'bot';
 
 export interface MemoryEvent {
   id: number;
@@ -50,14 +50,11 @@ export interface MemoryResult {
   ok: boolean;
   message: string;
   view: MemoryView;
-  /** When the write became a pending proposal instead of reaching the team file. */
-  proposalId?: string;
 }
 
 export interface MemoryLimits {
   user: number;
   bot: number;
-  team: number;
   topicFile: number;
   maxTopics: number;
 }
@@ -66,7 +63,6 @@ export interface MemoryLimits {
 export const MEMORY_LIMITS: MemoryLimits = {
   user: 1500,
   bot: 2500,
-  team: 4000,
   topicFile: 8000,
   maxTopics: 50,
 };
@@ -84,26 +80,13 @@ const SECRET_PATTERNS: { name: string; pattern: RegExp }[] = [
   { name: 'assigned secret', pattern: /\b(api[_-]?key|secret|password|token)\s*[:=]\s*\S{8,}/i },
 ];
 
-export interface Proposal {
-  id: string;
-  ts: number;
-  teamId: string;
-  botId: string;
-  scope: MemoryScope;
-  action: 'add' | 'replace' | 'remove';
-  content: string;
-  oldText: string;
-  status: 'pending' | 'accepted' | 'rejected';
-  conversationId: string | null;
-}
 
 /**
  * The single write path for memory.
  *
- * Files are the source of truth (`USER.md`, `bots/<id>/memory/MEMORY.md`,
- * `teams/<id>/memory/MEMORY.md`, plus `topics/*.md`). This class adds the parts a file cannot carry:
- * the size limit (a write past it *fails*, so the model must merge or delete), the secret scan, the
- * audit trail, team proposals, and the FTS mirror in `memory.db`.
+ * Files are the source of truth (`USER.md`, `bots/<id>/memory/MEMORY.md`, plus `topics/*.md`). This class
+ * adds the parts a file cannot carry: the size limit (a write past it *fails*, so the model must merge or
+ * delete), the secret scan, the audit trail, and the FTS mirror in `memory.db`.
  */
 export class MemoryStore {
   constructor(
@@ -124,13 +107,6 @@ export class MemoryStore {
     this.resolveLimits = resolveLimits;
   }
 
-  /** Called after a team-memory proposal is written, so the platform can tell the lead. */
-  setProposalHook(hook: ((proposal: Proposal, team: TeamConfig) => void) | null): void {
-    this.proposalHook = hook;
-  }
-
-  private proposalHook: ((proposal: Proposal, team: TeamConfig) => void) | null = null;
-
   limitsFor(bot: BotConfig): MemoryLimits {
     try {
       return this.resolveLimits(bot);
@@ -140,33 +116,22 @@ export class MemoryStore {
   }
 
   // ------------------------------------------------------------------ paths
-  fileFor(scope: MemoryScope, bot: BotConfig, team?: TeamConfig): string {
-    if (scope === 'user') return PATHS.user;
-    if (scope === 'bot') return path.join(botMemoryDir(bot.id), 'MEMORY.md');
-    if (!team) throw new Error('该 Bot 不在任何 Team 中，无法读写 team 记忆');
-    return path.join(teamMemoryDir(team.id), 'MEMORY.md');
+  fileFor(scope: MemoryScope, bot: BotConfig): string {
+    return scope === 'user' ? PATHS.user : path.join(botMemoryDir(bot.id), 'MEMORY.md');
   }
 
-  ownerFor(scope: MemoryScope, bot: BotConfig, team?: TeamConfig): string {
-    if (scope === 'user') return 'global';
-    if (scope === 'bot') return bot.id;
-    return team?.id ?? 'none';
+  ownerFor(scope: MemoryScope, bot: BotConfig): string {
+    return scope === 'user' ? 'global' : bot.id;
   }
 
-  private topicsDir(scope: MemoryScope, bot: BotConfig, team?: TeamConfig): string {
-    return path.join(path.dirname(this.fileFor(scope, bot, team)), 'topics');
-  }
-
-  /** Scope the caller may write. Each bot keeps its own memory; there is no shared team memory. */
-  canWrite(scope: MemoryScope, _bot: BotConfig, _team?: TeamConfig): { ok: boolean; reason: string; propose?: boolean } {
-    if (scope === 'user' || scope === 'bot') return { ok: true, reason: '' };
-    return { ok: false, reason: '没有团队记忆。要记的内容写到 bot。' };
+  private topicsDir(scope: MemoryScope, bot: BotConfig): string {
+    return path.join(path.dirname(this.fileFor(scope, bot)), 'topics');
   }
 
   // ------------------------------------------------------------------- read
-  read(scope: MemoryScope, bot: BotConfig, team?: TeamConfig): MemoryView {
-    const file = this.fileFor(scope, bot, team);
-    const owner = this.ownerFor(scope, bot, team);
+  read(scope: MemoryScope, bot: BotConfig): MemoryView {
+    const file = this.fileFor(scope, bot);
+    const owner = this.ownerFor(scope, bot);
     const text = readText(file);
     return {
       scope,
@@ -177,49 +142,27 @@ export class MemoryStore {
       used: bodyLength(text),
       limit: this.limitsFor(bot)[scope],
       rev: this.db.docRev(scope, owner, file),
-      topics: this.listTopicFiles(scope, bot, team),
+      topics: this.listTopicFiles(scope, bot),
     };
   }
 
-  /** Frozen snapshot injected into a conversation's system prompt. Team text is not injected. */
-  snapshot(bot: BotConfig, _team?: TeamConfig): { user: string; bot: string; team: string; takenAt: number } {
+  /** Frozen snapshot injected into a conversation's system prompt. */
+  snapshot(bot: BotConfig): { user: string; bot: string; takenAt: number } {
     return {
       user: this.read('user', bot).text,
       bot: this.read('bot', bot).text,
-      team: '',
       takenAt: Date.now(),
     };
   }
 
   // ------------------------------------------------------------------ write
-  apply(
-    scope: MemoryScope,
-    op: MemoryOp,
-    bot: BotConfig,
-    team: TeamConfig | undefined,
-    actor: MemoryActor,
-  ): MemoryResult {
+  apply(scope: MemoryScope, op: MemoryOp, bot: BotConfig, actor: MemoryActor): MemoryResult {
     if (op.action === 'view') {
-      const view = this.read(scope, bot, team);
+      const view = this.read(scope, bot);
       return { ok: true, message: renderUsage(view), view };
     }
 
-    const permission = this.canWrite(scope, bot, team);
-    if (!permission.ok && permission.propose && team && (op.action === 'add' || op.action === 'replace')) {
-      const proposal = this.addProposal(team, bot, scope, op, actor);
-      this.proposalHook?.(proposal, team);
-      return {
-        ok: true,
-        message: `${permission.reason}（提议 #${proposal.id}）`,
-        view: this.read(scope, bot, team),
-        proposalId: proposal.id,
-      };
-    }
-    if (!permission.ok) {
-      return { ok: false, message: permission.reason, view: this.read(scope, bot, team) };
-    }
-
-    const current = this.read(scope, bot, team);
+    const current = this.read(scope, bot);
     const content = 'content' in op ? op.content : '';
     if (content) {
       const secret = SECRET_PATTERNS.find(({ pattern }) => pattern.test(content));
@@ -264,42 +207,33 @@ export class MemoryStore {
       };
     }
 
-    this.persist(scope, bot, team, current.text, nextText, op.action, actor);
-    const view = this.read(scope, bot, team);
+    this.persist(scope, bot, current.text, nextText, op.action, actor);
+    const view = this.read(scope, bot);
     return { ok: true, message: `${op.action} 已写入（${view.used}/${view.limit} 字符）。`, view };
   }
 
   /** UI edits replace the whole file; everything else (limits, secrets, audit) still applies. */
-  replaceAll(scope: MemoryScope, text: string, bot: BotConfig, team: TeamConfig | undefined, actor: MemoryActor): MemoryResult {
-    const permission = this.canWrite(scope, bot, team);
-    if (!permission.ok) {
-      return {
-        ok: false,
-        message: permission.reason,
-        view: { scope, owner: '', file: '', text: '', entries: [], used: 0, limit: 0, rev: 0, topics: [] },
-      };
-    }
-    const current = this.read(scope, bot, team);
+  replaceAll(scope: MemoryScope, text: string, bot: BotConfig, actor: MemoryActor): MemoryResult {
+    const current = this.read(scope, bot);
     if (text.length > current.limit) {
       return { ok: false, message: `超过上限：${text.length}/${current.limit}`, view: current };
     }
     const secret = SECRET_PATTERNS.find(({ pattern }) => pattern.test(text));
     if (secret) return { ok: false, message: `拒绝写入：内容看起来包含 ${secret.name}。`, view: current };
-    this.persist(scope, bot, team, current.text, text, 'edit', actor);
-    return { ok: true, message: '已保存。', view: this.read(scope, bot, team) };
+    this.persist(scope, bot, current.text, text, 'edit', actor);
+    return { ok: true, message: '已保存。', view: this.read(scope, bot) };
   }
 
   private persist(
     scope: MemoryScope,
     bot: BotConfig,
-    team: TeamConfig | undefined,
     before: string,
     after: string,
     op: string,
     actor: MemoryActor,
   ): void {
-    const file = this.fileFor(scope, bot, team);
-    const owner = this.ownerFor(scope, bot, team);
+    const file = this.fileFor(scope, bot);
+    const owner = this.ownerFor(scope, bot);
     writeTextAtomic(file, after);
     this.db.upsertMemoryDoc({ scope, owner, path: file, text: after });
     this.db.recordEvent({
@@ -315,8 +249,8 @@ export class MemoryStore {
     this.providerImpl?.onMemoryWrite?.({ scope, owner, before, after, actor }, owner);
   }
 
-  history(scope: MemoryScope, bot: BotConfig, team?: TeamConfig, limit = 30): MemoryEvent[] {
-    return this.db.events(scope, this.ownerFor(scope, bot, team), limit);
+  history(scope: MemoryScope, bot: BotConfig, limit = 30): MemoryEvent[] {
+    return this.db.events(scope, this.ownerFor(scope, bot), limit);
   }
 
   /** Restore the value a change replaced. The undo itself is recorded as a new event. */
@@ -324,7 +258,6 @@ export class MemoryStore {
     const event = this.db.event(eventId);
     if (!event) return { ok: false, message: `没有变更 ${eventId}` };
     const file = this.scopeFile(event.scope, event.owner);
-    if (!file) return { ok: false, message: '该变更的作用域已不存在' };
     if (event.before.length > 0 && !fs.existsSync(file)) return { ok: false, message: '目标文件不存在' };
     writeTextAtomic(file, event.before);
     this.db.upsertMemoryDoc({ scope: event.scope, owner: event.owner, path: file, text: event.before });
@@ -341,17 +274,15 @@ export class MemoryStore {
     return { ok: true, message: `已撤销变更 #${eventId}` };
   }
 
-  private scopeFile(scope: MemoryScope, owner: string): string | undefined {
-    if (scope === 'user') return PATHS.user;
-    if (scope === 'bot') return path.join(botMemoryDir(owner), 'MEMORY.md');
-    return path.join(teamMemoryDir(owner), 'MEMORY.md');
+  private scopeFile(scope: MemoryScope, owner: string): string {
+    return scope === 'user' ? PATHS.user : path.join(botMemoryDir(owner), 'MEMORY.md');
   }
 
   // --------------------------------------------------------------- L3 files
-  listTopicFiles(scope: MemoryScope, bot: BotConfig, team?: TeamConfig): string[] {
+  listTopicFiles(scope: MemoryScope, bot: BotConfig): string[] {
     try {
       return fs
-        .readdirSync(this.topicsDir(scope, bot, team))
+        .readdirSync(this.topicsDir(scope, bot))
         .filter((name) => name.endsWith('.md'))
         .sort();
     } catch {
@@ -359,8 +290,8 @@ export class MemoryStore {
     }
   }
 
-  readTopic(scope: MemoryScope, name: string, bot: BotConfig, team?: TeamConfig): string {
-    return readText(path.join(this.topicsDir(scope, bot, team), safeTopicName(name)));
+  readTopic(scope: MemoryScope, name: string, bot: BotConfig): string {
+    return readText(path.join(this.topicsDir(scope, bot), safeTopicName(name)));
   }
 
   writeTopic(
@@ -368,26 +299,23 @@ export class MemoryStore {
     name: string,
     text: string,
     bot: BotConfig,
-    team: TeamConfig | undefined,
     actor: MemoryActor,
   ): { ok: boolean; message: string } {
-    const permission = this.canWrite(scope, bot, team);
-    if (!permission.ok) return { ok: false, message: permission.reason };
     const limits = this.limitsFor(bot);
     if (text.length > limits.topicFile) {
       return { ok: false, message: `主题文件单篇上限 ${limits.topicFile} 字符，当前 ${text.length}，请拆分。` };
     }
-    const files = this.listTopicFiles(scope, bot, team);
+    const files = this.listTopicFiles(scope, bot);
     const target = safeTopicName(name);
     if (!files.includes(target) && files.length >= limits.maxTopics) {
       return { ok: false, message: `主题文件数量已达上限 ${limits.maxTopics}，请先合并或删除。` };
     }
-    const file = path.join(this.topicsDir(scope, bot, team), target);
+    const file = path.join(this.topicsDir(scope, bot), target);
     writeTextAtomic(file, text);
-    this.db.upsertMemoryDoc({ scope, owner: this.ownerFor(scope, bot, team), path: file, text });
+    this.db.upsertMemoryDoc({ scope, owner: this.ownerFor(scope, bot), path: file, text });
     this.db.recordEvent({
       scope,
-      owner: this.ownerFor(scope, bot, team),
+      owner: this.ownerFor(scope, bot),
       op: `topic:${target}`,
       before: '',
       after: text,
@@ -395,18 +323,18 @@ export class MemoryStore {
       source: actor.source,
       conversationId: actor.conversationId ?? null,
     });
-    this.syncTopicIndex(scope, bot, team, actor);
+    this.syncTopicIndex(scope, bot, actor);
     return { ok: true, message: `已写入 ${target}（${text.length} 字符）` };
   }
 
-  deleteTopic(scope: MemoryScope, name: string, bot: BotConfig, team: TeamConfig | undefined, actor: MemoryActor): { ok: boolean; message: string } {
-    const file = path.join(this.topicsDir(scope, bot, team), safeTopicName(name));
+  deleteTopic(scope: MemoryScope, name: string, bot: BotConfig, actor: MemoryActor): { ok: boolean; message: string } {
+    const file = path.join(this.topicsDir(scope, bot), safeTopicName(name));
     if (!fs.existsSync(file)) return { ok: false, message: '主题文件不存在' };
     const before = readText(file);
     fs.rmSync(file);
     this.db.recordEvent({
       scope,
-      owner: this.ownerFor(scope, bot, team),
+      owner: this.ownerFor(scope, bot),
       op: `topic-delete:${safeTopicName(name)}`,
       before,
       after: '',
@@ -414,15 +342,15 @@ export class MemoryStore {
       source: actor.source,
       conversationId: actor.conversationId ?? null,
     });
-    this.syncTopicIndex(scope, bot, team, actor);
+    this.syncTopicIndex(scope, bot, actor);
     return { ok: true, message: `已删除 ${safeTopicName(name)}` };
   }
 
   /** Keep the `<!-- topics -->` index inside MEMORY.md in sync with the files on disk. */
-  private syncTopicIndex(scope: MemoryScope, bot: BotConfig, team: TeamConfig | undefined, actor: MemoryActor): void {
-    const view = this.read(scope, bot, team);
-    const lines = this.listTopicFiles(scope, bot, team).map((name) => {
-      const text = this.readTopic(scope, name, bot, team);
+  private syncTopicIndex(scope: MemoryScope, bot: BotConfig, actor: MemoryActor): void {
+    const view = this.read(scope, bot);
+    const lines = this.listTopicFiles(scope, bot).map((name) => {
+      const text = this.readTopic(scope, name, bot);
       const title = /^#\s+(.+)$/m.exec(text)?.[1]?.trim() ?? name.replace(/\.md$/, '');
       return `- [${name}](${path.posix.join('topics', name)}): ${title}`;
     });
@@ -433,77 +361,6 @@ export class MemoryStore {
     writeTextAtomic(view.file, next);
     this.db.upsertMemoryDoc({ scope, owner: view.owner, path: view.file, text: next });
     void actor;
-  }
-
-  // ------------------------------------------------------------- proposals
-  private proposalsFile(team: TeamConfig): string {
-    return path.join(teamMemoryDir(team.id), 'proposals.jsonl');
-  }
-
-  addProposal(team: TeamConfig, bot: BotConfig, scope: MemoryScope, op: { action: string; content?: string; oldText?: string }, actor: MemoryActor): Proposal {
-    const proposal: Proposal = {
-      id: `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 4)}`,
-      ts: Date.now(),
-      teamId: team.id,
-      botId: bot.id,
-      scope,
-      action: op.action as Proposal['action'],
-      content: op.content ?? '',
-      oldText: op.oldText ?? '',
-      status: 'pending',
-      conversationId: actor.conversationId ?? null,
-    };
-    const file = this.proposalsFile(team);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.appendFileSync(file, `${JSON.stringify(proposal)}\n`, 'utf-8');
-    return proposal;
-  }
-
-  listProposals(team: TeamConfig, status?: Proposal['status']): Proposal[] {
-    let raw = '';
-    try {
-      raw = fs.readFileSync(this.proposalsFile(team), 'utf-8');
-    } catch {
-      return [];
-    }
-    const proposals: Proposal[] = [];
-    for (const line of raw.split('\n')) {
-      if (!line.trim()) continue;
-      try {
-        const proposal = JSON.parse(line) as Proposal;
-        if (!status || proposal.status === status) proposals.push(proposal);
-      } catch {
-        /* skip a corrupt line */
-      }
-    }
-    return proposals.reverse();
-  }
-
-  private rewriteProposals(team: TeamConfig, proposals: Proposal[]): void {
-    writeTextAtomic(this.proposalsFile(team), proposals.map((proposal) => JSON.stringify(proposal)).join('\n') + (proposals.length > 0 ? '\n' : ''));
-  }
-
-  decideProposal(team: TeamConfig, proposalId: string, decision: 'accept' | 'reject', leadBot: BotConfig, actor: MemoryActor): { ok: boolean; message: string } {
-    const all = this.listProposals(team).reverse();
-    const proposal = all.find((entry) => entry.id === proposalId);
-    if (!proposal) return { ok: false, message: `没有提议 ${proposalId}` };
-    if (proposal.status !== 'pending') return { ok: false, message: `提议 ${proposalId} 已经是 ${proposal.status}` };
-
-    proposal.status = decision === 'accept' ? 'accepted' : 'rejected';
-    this.rewriteProposals(team, all);
-    if (decision === 'reject') return { ok: true, message: `已拒绝提议 ${proposalId}` };
-
-    const op: MemoryOp =
-      proposal.action === 'replace'
-        ? { action: 'replace', oldText: proposal.oldText, content: proposal.content }
-        : proposal.action === 'remove'
-          ? { action: 'remove', oldText: proposal.oldText }
-          : { action: 'add', content: proposal.content };
-    const result = this.apply(proposal.scope, op, leadBot, team, { ...actor, botId: leadBot.id });
-    return {
-      ok: result.ok,
-      message: result.ok ? `已接受提议 ${proposalId}：${result.message}` : `提议 ${proposalId} 已接受，但写入失败：${result.message}`,
-    };
   }
 
   // --------------------------------------------------------------- rebuild
@@ -533,10 +390,7 @@ export class MemoryStore {
       this.db.upsertMemoryDoc({ scope: 'user', owner: 'global', path: PATHS.user, text: readText(PATHS.user) });
       count += 1;
     }
-    for (const [scope, root] of [
-      ['bot', PATHS.bots],
-      ['team', PATHS.teams],
-    ] as const) {
+    for (const [scope, root] of [['bot', PATHS.bots]] as const) {
       let entries: fs.Dirent[] = [];
       try {
         entries = fs.readdirSync(root, { withFileTypes: true });

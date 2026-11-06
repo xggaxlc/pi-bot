@@ -135,9 +135,10 @@ export class DomainStore {
     fs.rmSync(botDir(botId), { recursive: true, force: true });
     const team = bot.team ? this.getTeam(bot.team) : undefined;
     if (team && team.lead === botId) {
-      // Promote another member so the team never ends up without a lead.
+      // `lead` no longer grants anything (DECISIONS D22); the field is only kept populated so old data and
+      // the transitional team API stay readable. Promote another member, or clear it when none is left.
       const rest = this.botsInTeam(team.id).filter((member) => member.id !== botId);
-      if (rest.length > 0) this.saveTeam({ ...team, lead: rest[0].id, members: rest.map((m) => m.id) });
+      this.saveTeam({ ...team, lead: rest[0]?.id ?? '', members: rest.map((m) => m.id) });
     }
   }
 

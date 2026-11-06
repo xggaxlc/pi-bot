@@ -1,6 +1,6 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { AgentDoc, configure } from '@earendil-works/pi-durable';
-import type { AgentChange, Conversation, ConversationId, Extension, ToolRegistration, Tx } from '@earendil-works/pi-durable';
+import type { AgentChange, Conversation, ConversationId, Extension, Tx } from '@earendil-works/pi-durable';
 import type { Harness } from '@earendil-works/pi-durable';
 import { DEFAULTS } from '../config.js';
 import { createLogger } from '../log.js';
@@ -12,7 +12,6 @@ import type { MemoryStore } from '../memory/store.js';
 import type { BotConfig, ModelRef, TeamConfig, ThreadKind } from '../domain/types.js';
 import { AppMemory, AppThread, AppThreadIndex } from './docs.js';
 import { conversationIdOf, conversationKey } from './ids.js';
-import { LEAD_ONLY_TOOLS } from '../plugins/index.js';
 
 const log = createLogger('threads');
 
@@ -69,22 +68,14 @@ export class ThreadService {
   /** The stored agent choices for one thread. */
   agentChangeFor(bot: BotConfig, team: TeamConfig | undefined, thread: { kind: ThreadKind; title: string; depth: number; taskId?: string }): AgentChange {
     const extensions = this.extensionsFor(bot, team);
-    const isLead = team ? team.lead === bot.id : true;
-    const memberTools: ToolRegistration[] = [];
-    if (!isLead) {
-      const teamComm = this.extensions.get('team-comm');
-      for (const tool of teamComm?.tools ?? []) {
-        if (LEAD_ONLY_TOOLS.includes(tool.name)) memberTools.push(tool);
-      }
-    }
+    // 所有 Bot 拿到同一套工具：派活/改口/中止不再按「是不是 lead」过滤。
     return {
       model: bot.model ?? this.defaultModel(),
       thinkingLevel: bot.thinkingLevel ?? 'medium',
       extensions,
       cwd: this.store.resolveCwd(bot),
       maxTurns: this.maxTurnsFor(bot),
-      modelTools: memberTools.length > 0 ? { remove: memberTools } : undefined,
-      instructions: this.instructionsFor(bot, team, thread),
+      instructions: this.instructionsFor(bot, thread),
     };
   }
 
@@ -102,34 +93,29 @@ export class ThreadService {
   }
 
   /** Everything the prompt needs beyond SOUL/team brief/memory: who you are and who your peers are. */
-  private instructionsFor(bot: BotConfig, team: TeamConfig | undefined, thread: { kind: ThreadKind; title: string; depth: number; taskId?: string }): string {
-    const members = team ? this.store.botsInTeam(team.id) : [];
-    const peers = members
+  /**
+   * Prompt facts: who this bot is, who else exists, where it works, and what this thread is. Identity and
+   * tone come from SOUL. No team/lead wording: every bot is a peer of every other bot (see DECISIONS D21/D22).
+   */
+  private instructionsFor(bot: BotConfig, thread: { kind: ThreadKind; title: string; depth: number; taskId?: string }): string {
+    // 名单是全部 Bot，不按团队过滤 —— 跨团队也能直接派活/发消息，列出来才看得见对方。
+    const peers = this.store
+      .listBots()
       .filter((member) => member.id !== bot.id)
-      // 成员只列事实（id / 名字）：职位由用户自己设定，「可把工作分派给你」是能力说明，不是称呼。
-      .map((member) => `- ${member.id}（${member.name}）${team?.lead === member.id ? '（可把工作分派给你）' : ''}`)
+      .map((member) => `- ${member.id}（${member.name}）`)
       .join('\n');
-    const dispatcher = team && team.lead !== bot.id ? members.find((member) => member.id === team.lead) : undefined;
     const workspace = this.store.resolveCwd(bot);
     const lines = [
       `你是 ${bot.name}（id: ${bot.id}）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。`,
-      team ? `你属于团队「${team.name}」（id: ${team.id}）。` : '你是一个独立 Bot，不属于任何 Team。',
     ];
-    if (peers) lines.push(`团队其他成员：\n${peers}`);
+    if (peers) lines.push(`其他 Bot：\n${peers}`);
     lines.push(`当前工作目录：${workspace}`);
     if (thread.kind === 'task') {
       lines.push(`这是一条任务线程（任务 #${thread.taskId ?? '?'}，标题「${thread.title}」，委派深度 ${thread.depth}）。`);
       lines.push('把这件事做完：改动前先读清楚，完成后给出可验收的结论（改了什么 / 怎么验证 / 剩余风险）。需要更多信息时说明你需要什么，不要凭空假设。');
     } else if (thread.kind === 'dm') {
       lines.push('这是你与用户的直接对话线程。');
-      if (team && team.lead === bot.id) {
-        lines.push('你可以把工作分派给团队里的其他 Bot（assign_task）、给进行中的任务追加指示（message_task）、中止任务（cancel_task）。派活后先给用户一句简短反馈，不要空等；对方完成后结果会以 followUp 回到这里。');
-      } else if (team) {
-        lines.push(`分派工作的权限在 ${dispatcher?.name ?? '另一位 Bot'}（id: ${team.lead}）手里；需要协调时用 send_message 发给它。`);
-      }
-      if (team) {
-        lines.push('你可以用 send_message 给任何 Bot 发消息，用 report_to_user 向用户汇报。');
-      }
+      lines.push('所有 Bot 都是平级协作关系：你可以把工作分派给任何 Bot（assign_task）、给进行中的任务追加指示（message_task）、中止任务（cancel_task），也可以随时用 send_message 直接联系对方，用 report_to_user 向用户汇报。');
     }
     // 沟通风格：默认建议，写在这里而不是每个前台文案里，Bot 才能自己说出「收到了什么任务、在做什么」。
     lines.push(
@@ -148,7 +134,7 @@ export class ThreadService {
   async applyThread(tx: Tx, conversationId: ConversationId, init: ThreadInit): Promise<void> {
     const bot = this.store.requireBot(init.botId);
     const team = bot.team ? this.store.getTeam(bot.team) : undefined;
-    const snapshot = this.memory.snapshot(bot, team);
+    const snapshot = this.memory.snapshot(bot);
     const depth = init.depth ?? 0;
 
     const doc = await tx.doc(AppThread, conversationId);
@@ -165,7 +151,6 @@ export class ThreadService {
     const memory = await tx.doc(AppMemory, conversationId);
     memory.user = snapshot.user;
     memory.bot = snapshot.bot;
-    memory.team = snapshot.team;
     memory.takenAt = snapshot.takenAt;
 
     // The stored agent choices: model, thinking level, plugins, cwd, turn cap, tool filter.
@@ -371,7 +356,7 @@ export class ThreadService {
     if (!entry) return;
     const bot = this.store.requireBot(entry.botId);
     const team = bot.team ? this.store.getTeam(bot.team) : undefined;
-    const snapshot = this.memory.snapshot(bot, team);
+    const snapshot = this.memory.snapshot(bot);
     const thread = index?.threads[conversationId];
     const agent = this.agentChangeFor(bot, team, {
       kind: (thread?.kind ?? 'dm') as ThreadKind,
@@ -384,7 +369,6 @@ export class ThreadService {
       const memoryDoc = await tx.doc(AppMemory, conversationIdOf(conversationId));
       memoryDoc.user = snapshot.user;
       memoryDoc.bot = snapshot.bot;
-      memoryDoc.team = snapshot.team;
       memoryDoc.takenAt = snapshot.takenAt;
     }, this.background);
   }

@@ -24,7 +24,7 @@ const GUIDE = `<memory-guide>
 const SCOPES = new Set<MemoryScope>(['user', 'bot']);
 
 function scopeError(scope: string): string {
-  if (scope === 'team') return 'Error: 没有团队记忆。要记的内容写到 bot。';
+  if (scope === 'team') return 'Error: 只有 user 与 bot 两个作用域，没有 team。';
   return `Error: 未知作用域 ${scope}（user | bot）`;
 }
 
@@ -44,7 +44,7 @@ export function createMemoryPlugin(services: PluginServices) {
       const args = rawArgs as { action?: string; scope?: string; content?: string; oldText?: string; old_text?: string };
       const thread = await api.snapshot(AppThread, api.conversationId, ctx);
       if (!thread?.botId) return { output: [{ type: 'text' as const, text: 'Error: 无法确定当前 Bot' }], isError: true };
-      const { bot, team } = await services.whoIs(conversationKey(api.conversationId));
+      const { bot } = await services.whoIs(conversationKey(api.conversationId));
       const scope = (args.scope ?? 'bot') as MemoryScope;
       if (!SCOPES.has(scope)) {
         return { output: [{ type: 'text' as const, text: scopeError(scope) }], isError: true };
@@ -59,7 +59,7 @@ export function createMemoryPlugin(services: PluginServices) {
       else if (action === 'remove') op = { action: 'remove', oldText };
       else return { output: [{ type: 'text' as const, text: `Error: 未知 action ${action}（view | add | replace | remove）` }], isError: true };
 
-      const result = services.memory.apply(scope, op, bot, team, {
+      const result = services.memory.apply(scope, op, bot, {
         botId: bot.id,
         conversationId: conversationKey(api.conversationId),
         source: 'tool',
@@ -95,7 +95,7 @@ export function createMemoryPlugin(services: PluginServices) {
       const args = rawArgs as Record<string, string | undefined>;
       const thread = await api.snapshot(AppThread, api.conversationId, ctx);
       if (!thread?.botId) return { output: [{ type: 'text' as const, text: 'Error: 无法确定当前 Bot' }], isError: true };
-      const { bot, team } = await services.whoIs(conversationKey(api.conversationId));
+      const { bot } = await services.whoIs(conversationKey(api.conversationId));
       const scope = (args.scope ?? 'bot') as MemoryScope;
       if (!SCOPES.has(scope)) return { output: [{ type: 'text' as const, text: scopeError(scope) }], isError: true };
       const actor = { botId: bot.id, conversationId: conversationKey(api.conversationId), source: 'tool' as const };
@@ -104,45 +104,45 @@ export function createMemoryPlugin(services: PluginServices) {
       if (!name) return { output: [{ type: 'text' as const, text: 'Error: path 必填' }], isError: true };
 
       if (command === 'view') {
-        const text = services.memory.readTopic(scope, name, bot, team);
+        const text = services.memory.readTopic(scope, name, bot);
         return { output: [{ type: 'text' as const, text: text || `(${name} 不存在或为空)` }] };
       }
       if (command === 'create') {
-        if (services.memory.readTopic(scope, name, bot, team)) {
+        if (services.memory.readTopic(scope, name, bot)) {
           return { output: [{ type: 'text' as const, text: `Error: ${name} 已存在，请用 str_replace 或 insert` }], isError: true };
         }
-        const result = services.memory.writeTopic(scope, name, args.file_text ?? args.fileText ?? '', bot, team, actor);
+        const result = services.memory.writeTopic(scope, name, args.file_text ?? args.fileText ?? '', bot, actor);
         return { output: [{ type: 'text' as const, text: result.message }], isError: !result.ok };
       }
       if (command === 'str_replace') {
-        const current = services.memory.readTopic(scope, name, bot, team);
+        const current = services.memory.readTopic(scope, name, bot);
         const from = args.old_str ?? args.oldStr ?? '';
         const to = args.new_str ?? args.newStr ?? '';
         if (!current.includes(from)) {
           return { output: [{ type: 'text' as const, text: `Error: ${name} 中没有找到要替换的片段` }], isError: true };
         }
-        const result = services.memory.writeTopic(scope, name, current.replace(from, to), bot, team, actor);
+        const result = services.memory.writeTopic(scope, name, current.replace(from, to), bot, actor);
         return { output: [{ type: 'text' as const, text: result.message }], isError: !result.ok };
       }
       if (command === 'insert') {
-        const current = services.memory.readTopic(scope, name, bot, team);
+        const current = services.memory.readTopic(scope, name, bot);
         const lines = current.split('\n');
         const at = Math.max(0, Math.min(Number(args.insert_line ?? args.insertLine ?? '0') || 0, lines.length));
         lines.splice(at, 0, args.new_str ?? args.newStr ?? '');
-        const result = services.memory.writeTopic(scope, name, lines.join('\n'), bot, team, actor);
+        const result = services.memory.writeTopic(scope, name, lines.join('\n'), bot, actor);
         return { output: [{ type: 'text' as const, text: result.message }], isError: !result.ok };
       }
       if (command === 'delete') {
-        const result = services.memory.deleteTopic(scope, name, bot, team, actor);
+        const result = services.memory.deleteTopic(scope, name, bot, actor);
         return { output: [{ type: 'text' as const, text: result.message }], isError: !result.ok };
       }
       if (command === 'rename') {
-        const current = services.memory.readTopic(scope, name, bot, team);
+        const current = services.memory.readTopic(scope, name, bot);
         const next = args.new_path ?? args.newPath ?? '';
         if (!next) return { output: [{ type: 'text' as const, text: 'Error: new_path 必填' }], isError: true };
-        const written = services.memory.writeTopic(scope, next, current, bot, team, actor);
+        const written = services.memory.writeTopic(scope, next, current, bot, actor);
         if (!written.ok) return { output: [{ type: 'text' as const, text: written.message }], isError: true };
-        const removed = services.memory.deleteTopic(scope, name, bot, team, actor);
+        const removed = services.memory.deleteTopic(scope, name, bot, actor);
         return { output: [{ type: 'text' as const, text: `已重命名为 ${next}${removed.ok ? '' : `（旧文件删除失败：${removed.message}）`}` }] };
       }
       return { output: [{ type: 'text' as const, text: `Error: 未知 command ${command}` }], isError: true };
@@ -203,11 +203,11 @@ export function createMemoryPlugin(services: PluginServices) {
    */
   const memorySection = (scope: MemoryScope) =>
     section(scope === 'user' ? 'user-profile' : `${scope}-memory`, async (input, ctx) => {
-      const { bot, team } = await services.whoIs(conversationKey(input.conversationId));
+      const { bot } = await services.whoIs(conversationKey(input.conversationId));
       const config: MemoryConfig = services.memoryConfig(bot);
 
       if (config.injection === 'live') {
-        const view = services.memory.read(scope, bot, team);
+        const view = services.memory.read(scope, bot);
         if (!view.text.trim()) return undefined;
         return `${view.text.trim()}\n\n(${view.used}/${view.limit} 字符)`;
       }

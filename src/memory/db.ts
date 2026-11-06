@@ -66,13 +66,12 @@ export class MemoryDb {
         conversation_id TEXT NOT NULL,
         entry_id TEXT NOT NULL,
         bot_id TEXT NOT NULL DEFAULT '',
-        team_id TEXT NOT NULL DEFAULT '',
         kind TEXT NOT NULL,
         ts INTEGER NOT NULL,
         text TEXT NOT NULL,
         UNIQUE (conversation_id, entry_id)
       );
-      CREATE INDEX IF NOT EXISTS chunks_scope ON chunks(bot_id, team_id);
+      CREATE INDEX IF NOT EXISTS chunks_scope ON chunks(bot_id);
       CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
         text,
         content='chunks',
@@ -85,6 +84,17 @@ export class MemoryDb {
         value TEXT NOT NULL
       );
     `);
+
+    // `team` scope is gone (DECISIONS D22): the recall index no longer needs a team column, and the
+    // proposal queue has no meaning without team memory. Both are dropped, not kept empty.
+    this.db.exec('DROP TABLE IF EXISTS memory_proposals');
+    const columns = this.db.prepare('PRAGMA table_info(chunks)').all() as { name: string }[];
+    if (columns.some((column) => column.name === 'team_id')) {
+      this.db.exec('DROP INDEX IF EXISTS chunks_scope');
+      this.db.exec('ALTER TABLE chunks DROP COLUMN team_id');
+      this.db.exec('CREATE INDEX IF NOT EXISTS chunks_scope ON chunks(bot_id)');
+      log.info('dropped chunks.team_id');
+    }
   }
 
   // ----------------------------------------------------------- memory files
@@ -242,7 +252,6 @@ export class MemoryDb {
     conversationId: string;
     entryId: string;
     botId: string;
-    teamId: string;
     kind: string;
     ts: number;
     text: string;
@@ -254,8 +263,8 @@ export class MemoryDb {
       .get(chunk.conversationId, chunk.entryId) as { id: number } | undefined;
     if (existing) return;
     this.db
-      .prepare('INSERT INTO chunks (conversation_id, entry_id, bot_id, team_id, kind, ts, text) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(chunk.conversationId, chunk.entryId, chunk.botId, chunk.teamId, chunk.kind, chunk.ts, text);
+      .prepare('INSERT INTO chunks (conversation_id, entry_id, bot_id, kind, ts, text) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(chunk.conversationId, chunk.entryId, chunk.botId, chunk.kind, chunk.ts, text);
     this.db.prepare('INSERT INTO chunks_fts (rowid, text) SELECT id, text FROM chunks WHERE id = last_insert_rowid()').run();
   }
 
@@ -274,15 +283,15 @@ export class MemoryDb {
           .prepare(
             `SELECT c.text AS text, c.ts AS ts, c.conversation_id AS conversation_id FROM chunks_fts f
              JOIN chunks c ON c.id = f.rowid
-             WHERE chunks_fts MATCH ? AND (c.bot_id = ? OR c.team_id = ?) AND c.ts >= ? LIMIT ?`,
+             WHERE chunks_fts MATCH ? AND c.bot_id = ? AND c.ts >= ? LIMIT ?`,
           )
-          .all(query, scope, scope, floor, limit) as { text: string; ts: number; conversation_id: string }[];
+          .all(query, scope, floor, limit) as { text: string; ts: number; conversation_id: string }[];
       } catch {
         rows = this.db
           .prepare(
-            'SELECT text, ts, conversation_id FROM chunks WHERE (bot_id = ? OR team_id = ?) AND text LIKE ? AND ts >= ? LIMIT ?',
+            'SELECT text, ts, conversation_id FROM chunks WHERE bot_id = ? AND text LIKE ? AND ts >= ? LIMIT ?',
           )
-          .all(scope, scope, `%${query}%`, floor, limit) as { text: string; ts: number; conversation_id: string }[];
+          .all(scope, `%${query}%`, floor, limit) as { text: string; ts: number; conversation_id: string }[];
       }
       if (rows.length === 0) rows = this.likeChunks(query, scope, floor, limit);
       for (const row of rows) {
@@ -303,11 +312,11 @@ export class MemoryDb {
     return this.db
       .prepare(
         `SELECT text, ts, conversation_id FROM chunks
-         WHERE (bot_id = ? OR team_id = ?) AND ts >= ?
+         WHERE bot_id = ? AND ts >= ?
            AND text LIKE ? AND text LIKE ? AND text LIKE ?
          LIMIT ?`,
       )
-      .all(scope, scope, floor, first, second, third, limit) as {
+      .all(scope, floor, first, second, third, limit) as {
       text: string;
       ts: number;
       conversation_id: string;

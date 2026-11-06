@@ -45,7 +45,6 @@ function coerceLimits(raw: unknown): MemoryLimits {
   return {
     user: num(input.user, MEMORY_LIMITS.user),
     bot: num(input.bot, MEMORY_LIMITS.bot),
-    team: num(input.team, MEMORY_LIMITS.team),
     topicFile: num(input.topicFile, MEMORY_LIMITS.topicFile),
     maxTopics: num(input.maxTopics, MEMORY_LIMITS.maxTopics),
   };

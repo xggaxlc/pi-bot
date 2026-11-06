@@ -89,11 +89,6 @@ export interface PluginServices {
     aroundEntryId?: string;
     window: number;
   }): Promise<string>;
-  memoryProposals(input: {
-    conversationId: string;
-    action: 'list' | 'accept' | 'reject';
-    proposalId?: string;
-  }): Promise<{ ok: boolean; message: string }>;
   /** Re-freeze the memory snapshot: after a compaction or a reset, where the prompt changes anyway. */
   refreshThreadMemory(conversationId: string): Promise<void>;
   /**

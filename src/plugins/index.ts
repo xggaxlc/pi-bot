@@ -8,7 +8,7 @@ import { createWebPlugin } from './web.js';
 import { createTodoPlugin } from './todo.js';
 import { createMemoryPlugin } from './memory.js';
 import { createSkillsPlugin } from './skills.js';
-import { createTeamCommPlugin, LEAD_ONLY_TOOLS } from './team-comm.js';
+import { createTeamCommPlugin } from './team-comm.js';
 import { createSecurityPlugin } from './security.js';
 
 /**
@@ -58,4 +58,3 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
   return extensions;
 }
 
-export { LEAD_ONLY_TOOLS };

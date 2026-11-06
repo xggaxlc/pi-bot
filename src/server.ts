@@ -154,8 +154,7 @@ app.put('/api/bots/:id/settings', async (c) => {
 });
 
 function botPayload(bot: BotConfig) {
-  const team = bot.team ? platform.store.getTeam(bot.team) : undefined;
-  const memory = platform.memory.read('bot', bot, team ?? undefined);
+  const memory = platform.memory.read('bot', bot);
   return {
     ...bot,
     soul: platform.store.readSoul(bot.id),
@@ -262,9 +261,8 @@ app.patch('/api/bots/:id', async (c) => {
   } else if (model !== undefined) {
     resolvedModel = typeof model === 'string' ? platform.models.resolve(model) : model;
   }
-  const team = existing.team ? platform.store.getTeam(existing.team) : undefined;
   if (typeof memory === 'string') {
-    const written = platform.memory.replaceAll('bot', memory, { ...existing, ...patch, id }, team ?? undefined, {
+    const written = platform.memory.replaceAll('bot', memory, { ...existing, ...patch, id }, {
       botId: id,
       source: 'ui',
     });
@@ -594,8 +592,7 @@ app.get('/api/audit', (c) => c.json(platform.db.listAudit(Number(c.req.query('li
 // ------------------------------------------------------------------- memory
 app.get('/api/memory/:scope', async (c) => {
   const conversationId = c.req.query('conversationId');
-  const scope = c.req.param('scope') as 'user' | 'bot' | 'team';
-  if (scope === 'team') return c.json({ error: '没有团队记忆。' }, 400);
+  const scope = c.req.param('scope') as 'user' | 'bot';
   if (scope !== 'user' && scope !== 'bot') return c.json({ error: '未知作用域' }, 400);
   if (!conversationId) return c.json({ error: 'conversationId 必填' }, 400);
   try {
@@ -609,11 +606,10 @@ app.get('/api/memory/:scope', async (c) => {
 app.put('/api/memory/:scope', async (c) => {
   const body = (await c.req.json()) as { conversationId?: string; text?: string };
   if (!body.conversationId) return c.json({ error: 'conversationId 必填' }, 400);
-  const scope = c.req.param('scope') as 'user' | 'bot' | 'team';
-  if (scope === 'team') return c.json({ error: '没有团队记忆。' }, 400);
+  const scope = c.req.param('scope') as 'user' | 'bot';
   if (scope !== 'user' && scope !== 'bot') return c.json({ error: '未知作用域' }, 400);
-  const { bot, team } = await platform.whoIs(body.conversationId);
-  const result = platform.memory.replaceAll(scope, body.text ?? '', bot, team, {
+  const { bot } = await platform.whoIs(body.conversationId);
+  const result = platform.memory.replaceAll(scope, body.text ?? '', bot, {
     botId: bot.id,
     conversationId: body.conversationId,
     source: 'ui',
@@ -640,26 +636,6 @@ app.get('/api/memory-search', async (c) => {
   if (!conversationId || !query) return c.json({ error: 'conversationId 和 query 必填' }, 400);
   const text = await platform.searchMemory({ conversationId, query, scope: 'all' });
   return c.json({ text });
-});
-
-app.get('/api/proposals', async (c) => {
-  const teamId = c.req.query('teamId');
-  const team = teamId ? platform.store.getTeam(teamId) : undefined;
-  if (!team) return c.json([]);
-  return c.json(platform.memory.listProposals(team));
-});
-
-app.post('/api/proposals/decide', async (c) => {
-  const body = (await c.req.json()) as { teamId?: string; proposalId?: string; decision?: 'accept' | 'reject'; botId?: string };
-  const team = body.teamId ? platform.store.getTeam(body.teamId) : undefined;
-  if (!team || !body.proposalId) return c.json({ error: 'teamId 和 proposalId 必填' }, 400);
-  const lead = platform.store.getBot(body.botId ?? team.lead);
-  if (!lead) return c.json({ error: '未找到审核 Bot' }, 400);
-  const result = platform.memory.decideProposal(team, body.proposalId, body.decision ?? 'reject', lead, {
-    botId: lead.id,
-    source: 'ui',
-  });
-  return c.json(result, result.ok ? 200 : 400);
 });
 
 // ------------------------------------------------------------------ plugins
@@ -773,9 +749,9 @@ async function readMessagePayload(c: Context): Promise<{
   return { text: body.text ?? '', mode, threadId: body.threadId, files: [] };
 }
 
-async function memoryScopeArgs(conversationId: string): Promise<[BotConfig, TeamConfig | undefined]> {
-  const { bot, team } = await platform.whoIs(conversationId);
-  return [bot, team];
+async function memoryScopeArgs(conversationId: string): Promise<[BotConfig]> {
+  const { bot } = await platform.whoIs(conversationId);
+  return [bot];
 }
 
 const port = DEFAULTS.port;
