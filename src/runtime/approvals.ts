@@ -1,0 +1,243 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { botUploadsDir } from '../config.js';
+import type { ApprovalRequest, BotDb } from '../db.js';
+import { CAPABILITIES, effectiveRules, isDangerousCommand, isInside, loadSecurityPolicy } from '../domain/security.js';
+import type { Capability } from '../domain/security.js';
+import type { DomainStore } from '../domain/store.js';
+import type { BotConfig } from '../domain/types.js';
+import { createLogger } from '../log.js';
+import type { EventBus } from './events.js';
+
+const log = createLogger('platform');
+
+/** What the security policy says about one tool call. */
+export type Decision = { decision: 'allow' | 'ask' | 'deny'; capability: string; reason: string };
+
+/** Input of `evaluateCall`: one tool call, and where it came from. */
+export interface EvaluationInput {
+  conversationId: string;
+  taskId: string;
+  tool: string;
+  args: Record<string, unknown>;
+}
+
+/** Input of `requestApproval`: the prompt a waiting tool call raises. */
+export interface ApprovalInput {
+  conversationId: string;
+  taskId: string;
+  tool: string;
+  capability: string;
+  args: Record<string, unknown>;
+  reason: string;
+}
+
+export interface ApprovalsDeps {
+  db: BotDb;
+  events: EventBus;
+  store: DomainStore;
+  /** Bot behind a conversation; the platform owns that lookup (thread docs + index). */
+  whoIs(conversationId: string): Promise<{ bot: BotConfig }>;
+}
+
+/**
+ * The approval queue and the decision that feeds it: `evaluateCall` maps a tool call to a capability and the
+ * bot's security policy to allow/ask/deny; the queue then carries the prompt to an answer. The bodies are moved
+ * verbatim from `Platform`.
+ */
+export function createApprovals(deps: ApprovalsDeps) {
+  const approvals = {
+    db: deps.db,
+    events: deps.events,
+    store: deps.store,
+    whoIs: deps.whoIs,
+    alwaysAllow: new Set<string>(),
+    pendingApprovals: new Map<string, (approved: boolean) => void>(),
+
+  async requestApproval(input: {
+    conversationId: string;
+    taskId: string;
+    tool: string;
+    capability: string;
+    args: Record<string, unknown>;
+    reason: string;
+  }): Promise<boolean> {
+    const { bot } = await this.whoIs(input.conversationId);
+    const rememberKey = `${bot.id}:${input.capability}`;
+    if (this.alwaysAllow.has(rememberKey)) return true;
+
+    const id = `ap${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+    const approval: ApprovalRequest = {
+      id,
+      botId: bot.id,
+      conversationId: input.conversationId,
+      taskId: input.taskId,
+      tool: input.tool,
+      capability: input.capability,
+      args: input.args,
+      reason: input.reason,
+      status: 'pending',
+      createdAt: Date.now(),
+    };
+    this.db.createApproval(approval);
+    this.events.publish({ type: 'approval', data: approval });
+
+    const policy = loadSecurityPolicy();
+    const approved = await new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        if (this.pendingApprovals.delete(id)) {
+          this.db.decideApproval(id, 'expired', 'timeout');
+          this.events.publish({ type: 'approval_resolved', data: { id, status: 'expired' } });
+          resolve(false);
+        }
+      }, Math.max(policy.askTimeoutSec, 5) * 1000);
+      this.pendingApprovals.set(id, (value) => {
+        clearTimeout(timer);
+        this.pendingApprovals.delete(id);
+        resolve(value);
+      });
+    });
+
+    this.db.audit({
+      botId: bot.id,
+      conversationId: input.conversationId,
+      taskId: input.taskId,
+      tool: input.tool,
+      capability: input.capability,
+      decision: approved ? 'allowed' : 'denied',
+      detail: input.reason,
+    });
+    return approved;
+  },
+
+  decideApproval(id: string, decision: 'allow' | 'deny' | 'always'): ApprovalRequest | undefined {
+    const pending = this.db.getApproval(id);
+    if (!pending || pending.status !== 'pending') return pending;
+    if (decision === 'always') {
+      this.alwaysAllow.add(`${pending.botId}:${pending.capability}`);
+      this.rememberAllow(pending.botId, pending.capability);
+    }
+    const status = decision === 'deny' ? 'denied' : 'allowed';
+    const updated = this.db.decideApproval(id, status, decision === 'always' ? 'always' : 'user');
+    this.pendingApprovals.get(id)?.(decision !== 'deny');
+    this.events.publish({ type: 'approval_resolved', data: { id, status } });
+    return updated;
+  },
+
+  listApprovals(status?: string): ApprovalRequest[] {
+    return this.db.listApprovals(status);
+  },
+
+  /** Decline prompts that are holding a run open, so abort can reach idle. */
+  releaseApprovals(conversationId: string): void {
+    for (const approval of this.listApprovals('pending')) {
+      if (approval.conversationId === conversationId) this.decideApproval(approval.id, 'deny');
+    }
+  },
+
+  /** "始终允许" is a bot rule, so it survives a restart and applies to every chat of this bot. */
+  rememberAllow(botId: string, capability: string): void {
+    if (!CAPABILITIES.includes(capability as Capability)) return;
+    const bot = this.store.getBot(botId);
+    if (!bot) return;
+    const rules = { ...(bot.security?.rules ?? {}), [capability]: 'allow' as const };
+    this.store.saveBot({ ...bot, security: { ...bot.security, rules } });
+  },
+
+  async evaluateCall(input: {
+    conversationId: string;
+    taskId: string;
+    tool: string;
+    args: Record<string, unknown>;
+  }): Promise<Decision> {
+    const { bot } = await this.whoIs(input.conversationId);
+    const policy = loadSecurityPolicy();
+    const { rules, dangerousPatterns } = effectiveRules(policy, bot.security);
+    const root = this.store.resolveCwd(bot);
+
+    const { capability, reason } = this.capabilityOf(input.tool, input.args, root, botUploadsDir(bot.id), dangerousPatterns);
+    if (!capability) return { decision: 'allow', capability: 'none', reason: '' };
+
+    // Bot-level "不审批": skip the ask, keep an explicit deny.
+    let decision = rules[capability];
+    if (bot.approvalMode === 'off' && decision === 'ask') decision = 'allow';
+    if (decision !== 'allow') {
+      this.db.audit({
+        botId: bot.id,
+        conversationId: input.conversationId,
+        taskId: input.taskId,
+        tool: input.tool,
+        capability,
+        decision,
+        detail: reason,
+      });
+    }
+    return { decision: decision ?? 'ask', capability, reason: reason || capability };
+  },
+
+  capabilityOf(
+    tool: string,
+    args: Record<string, unknown>,
+    root: string,
+    uploads: string,
+    dangerousPatterns: string[],
+  ): { capability: Capability | undefined; reason: string } {
+    const pathArg = typeof args.path === 'string' ? args.path : undefined;
+
+    if (FS_READ_TOOLS.has(tool) || FS_WRITE_TOOLS.has(tool)) {
+      const target = pathArg ? path.resolve(root, pathArg) : root;
+      const inWorkspace = isInside(root, target, realpathOf);
+      // Pasted files live outside the workspace. Reading them is the point of attaching them.
+      const inUploads = FS_READ_TOOLS.has(tool) && isInside(uploads, target, realpathOf);
+      const inside = inWorkspace || inUploads;
+      const prefix = FS_WRITE_TOOLS.has(tool) ? 'fs.write' : 'fs.read';
+      return {
+        capability: `${prefix}.${inside ? 'inside' : 'outside'}` as Capability,
+        reason: `${tool} ${target}${inside ? '（工作区内）' : '（工作区外）'}`,
+      };
+    }
+
+    if (SHELL_TOOLS.has(tool)) {
+      const command = typeof args.command === 'string' ? args.command : '';
+      if (isDangerousCommand(command, dangerousPatterns)) {
+        return { capability: 'shell.dangerous', reason: `危险命令：${command.slice(0, 160)}` };
+      }
+      return { capability: 'shell', reason: `执行命令：${command.slice(0, 160)}` };
+    }
+
+    if (NETWORK_TOOLS.has(tool) || tool.startsWith('mcp__')) {
+      return { capability: 'network', reason: `${tool} ${String(args.url ?? args.query ?? '')}`.slice(0, 160) };
+    }
+
+    if (BOT_TOOLS.has(tool)) {
+      return { capability: 'bot.message', reason: `${tool} → ${String(args.to ?? args.taskId ?? '')}` };
+    }
+
+    if ((tool === 'memory' || tool === 'memory_files') && (args.scope ?? 'bot') === 'user') {
+      const action = String(args.action ?? 'view');
+      if (action === 'view' || action === 'list' || action === 'read') return { capability: undefined, reason: '' };
+      return { capability: 'memory.write.user', reason: '写入全局 USER.md' };
+    }
+
+    return { capability: undefined, reason: '' };
+  },
+  };
+
+  return approvals;
+}
+
+const FS_READ_TOOLS = new Set(['read', 'list_dir']);
+const FS_WRITE_TOOLS = new Set(['write', 'edit']);
+const SHELL_TOOLS = new Set(['bash', 'powershell']);
+const NETWORK_TOOLS = new Set(['web_search', 'web_fetch']);
+const BOT_TOOLS = new Set(['assign_task', 'message_task', 'cancel_task', 'send_message', 'report_to_user']);
+
+function realpathOf(target: string): string | undefined {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    const parent = path.dirname(target);
+    if (parent === target) return undefined;
+    return realpathOf(parent);
+  }
+}

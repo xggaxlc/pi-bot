@@ -6,17 +6,15 @@ import { ConversationBusy, Harness, createRegistry, InboxDoc } from '@earendil-w
 import type { Conversation, ConversationId, ConversationView, Cursor, EntryRecord, Extension, Submission, TaskId, Tx } from '@earendil-works/pi-durable';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
-import { PATHS, DEFAULTS, DATA_DIR, botSkillsDir, botUploadsDir, ensureDir } from '../config.js';
+import { PATHS, DEFAULTS, botSkillsDir, ensureDir } from '../config.js';
 import { ATTACHMENT_NOTE_MARK, modelContent, storeAttachments } from '../attachments.js';
 import type { IncomingFile, UserContent } from '../attachments.js';
 import { BotDb } from '../db.js';
 import type { ApprovalRequest } from '../db.js';
 import { DomainStore } from '../domain/store.js';
 import { estimateTokens, loadCompactionSettings, reserveFromTrigger } from '../domain/compaction.js';
-import { loadPluginsFile, savePluginsFile } from '../domain/plugins.js';
-import { loadSecurityPolicy, effectiveRules, isDangerousCommand, isInside, CAPABILITIES } from '../domain/security.js';
+import { loadSecurityPolicy } from '../domain/security.js';
 import { getSpec, resolveSettings, triggerTokensForModel } from '../domain/settings.js';
-import type { Capability } from '../domain/security.js';
 import type { BotConfig, BoardTask } from '../domain/types.js';
 import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
 import { MemoryStore } from '../memory/store.js';
@@ -24,7 +22,9 @@ import { resolveMemoryConfig } from '../memory/config.js';
 import { MemoryDb } from '../memory/db.js';
 import type { MemoryScope } from '../memory/store.js';
 import { createLogger } from '../log.js';
-import { readYaml, writeYaml } from '../util/files.js';
+import { createApprovals } from './approvals.js';
+import type { ApprovalInput, Decision, EvaluationInput } from './approvals.js';
+import { createMigrations } from './migrations.js';
 import { AppThread, AppThreadIndex } from './docs.js';
 import type { ThreadDoc } from './docs.js';
 import { EventBus } from './events.js';
@@ -67,21 +67,6 @@ export { cleanCompactionSummary, queuedAttachments } from './live-view.js';
 const TRANSCRIPT_PAGE = 200;
 const TRANSCRIPT_MAX_PAGES = 50;
 
-const FS_READ_TOOLS = new Set(['read', 'list_dir']);
-const FS_WRITE_TOOLS = new Set(['write', 'edit']);
-const SHELL_TOOLS = new Set(['bash', 'powershell']);
-const NETWORK_TOOLS = new Set(['web_search', 'web_fetch']);
-const BOT_TOOLS = new Set(['assign_task', 'message_task', 'cancel_task', 'send_message', 'report_to_user']);
-
-function realpathOf(target: string): string | undefined {
-  try {
-    return fs.realpathSync(target);
-  } catch {
-    const parent = path.dirname(target);
-    if (parent === target) return undefined;
-    return realpathOf(parent);
-  }
-}
 
 /**
  * Everything the app needs on top of the Harness: the domain model, the task board, approvals,
@@ -107,8 +92,8 @@ export class Platform {
    * stores created there; the few points where `Platform` feeds or clears its caches stay explicit.
    */
   private readonly live: ReturnType<typeof createLiveView>;
-  private readonly alwaysAllow = new Set<string>();
-  private readonly pendingApprovals = new Map<string, (approved: boolean) => void>();
+  private readonly migrations: ReturnType<typeof createMigrations>;
+  private readonly approvals: ReturnType<typeof createApprovals>;
   private services!: PluginServices;
 
   constructor() {
@@ -116,6 +101,13 @@ export class Platform {
     this.db = new BotDb();
     this.memoryDb = new MemoryDb();
     this.memory = new MemoryStore(this.memoryDb, null, (bot) => resolveMemoryConfig(bot).limits);
+    this.migrations = createMigrations({ store: this.store });
+    this.approvals = createApprovals({
+      db: this.db,
+      events: this.events,
+      store: this.store,
+      whoIs: (conversationId) => this.whoIs(conversationId),
+    });
     this.live = createLiveView({
       store: this.store,
       models: this.models,
@@ -679,81 +671,12 @@ export class Platform {
     this.live.indexEntry(conversationId, record);
   }
 
-  /**
-   * One-time disk cleanup for data written during the `team` era (DECISIONS D22/D24). Every rewritten file
-   * is copied into `backup/` first; nothing is merged and no old key is kept as a fallback:
-   *
-   *   - `groups.yaml`: the `teams:` section is gone (a group is only a sidebar folder now).
-   *   - `bots/<id>/bot.yaml`: the `team:` key is gone.
-   *   - `plugins.yaml`: the `team-comm` plugin is now `bot-comm`.
-   *
-   * Idempotent (a second start finds nothing to rewrite) and never fatal: a failure only warns.
-   */
   private migrateLegacyConfig(): void {
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const backupDir = path.join(PATHS.data, 'backup', `teams-config-${stamp}`);
-    const backup = (file: string, name: string): void => {
-      fs.mkdirSync(backupDir, { recursive: true });
-      fs.copyFileSync(file, path.join(backupDir, name));
-    };
-    try {
-      const groupsRaw = readYaml<unknown>(PATHS.groups, undefined);
-      if (groupsRaw && typeof groupsRaw === 'object' && !Array.isArray(groupsRaw) && 'teams' in groupsRaw) {
-        const raw = groupsRaw as Record<string, unknown>;
-        if (raw.groups !== undefined && !Array.isArray(raw.groups)) {
-          // `groups` in a shape we do not understand: leave the file alone rather than clear the user's list.
-          log.warn('groups.yaml: groups is not a list, legacy teams section left in place');
-        } else {
-          backup(PATHS.groups, path.basename(PATHS.groups));
-          // Only the legacy section goes; every other top-level key (`version`, …) is written back as is.
-          delete raw.teams;
-          writeYaml(PATHS.groups, raw);
-          log.info('groups.yaml: legacy teams section backed up and removed');
-        }
-      }
-
-      for (const id of this.store.listBots().map((bot) => bot.id)) {
-        const file = path.join(PATHS.bots, id, 'bot.yaml');
-        const raw = readYaml<Record<string, unknown> | undefined>(file, undefined);
-        if (!raw || typeof raw !== 'object' || !('team' in raw)) continue;
-        backup(file, `bot-${id}${path.extname(file)}`);
-        delete raw.team;
-        writeYaml(file, raw);
-        log.info(`bots/${id}/bot.yaml: legacy team key backed up and removed`);
-      }
-
-      const plugins = loadPluginsFile();
-      if ('team-comm' in plugins) {
-        // The real file is `plugins.json`; the backup keeps that name so it can be read back as is.
-        backup(PATHS.plugins, path.basename(PATHS.plugins));
-        const next = { ...plugins, 'bot-comm': plugins['team-comm'] as typeof plugins[string] };
-        delete (next as Record<string, unknown>)['team-comm'];
-        savePluginsFile(next);
-        log.info(`${path.basename(PATHS.plugins)}: team-comm renamed to bot-comm (backup kept)`);
-      }
-    } catch (error) {
-      log.warn('legacy team config migration failed', error);
-    }
+    this.migrations.migrateLegacyConfig();
   }
 
-  /**
-   * The `teams/` tree is dead data (DECISIONS D22/D24). Copy it into `backup/teams-<timestamp>/` and delete
-   * it; the contents are never read or merged. Idempotent (no directory, nothing to do) and never fatal.
-   * The path is built here because `PATHS.teams` is gone: nothing else may point at it any more.
-   */
   private migrateLegacyTeamsDir(): void {
-    const legacy = path.join(DATA_DIR, 'teams');
-    try {
-      if (!fs.existsSync(legacy)) return;
-      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const target = path.join(PATHS.data, 'backup', `teams-${stamp}`);
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.cpSync(legacy, target, { recursive: true });
-      fs.rmSync(legacy, { recursive: true, force: true });
-      log.info(`legacy teams/ backed up to ${target} and removed`);
-    } catch (error) {
-      log.warn('legacy teams/ backup failed', error);
-    }
+    this.migrations.migrateLegacyTeamsDir();
   }
 
   private async reindexThreads(): Promise<void> {
@@ -1056,176 +979,29 @@ export class Platform {
     }
   }
 
+
   // -------------------------------------------------------------- security
-  async evaluateCall(input: {
-    conversationId: string;
-    taskId: string;
-    tool: string;
-    args: Record<string, unknown>;
-  }): Promise<{ decision: 'allow' | 'ask' | 'deny'; capability: string; reason: string }> {
-    const { bot } = await this.whoIs(input.conversationId);
-    const policy = loadSecurityPolicy();
-    const { rules, dangerousPatterns } = effectiveRules(policy, bot.security);
-    const root = this.store.resolveCwd(bot);
-
-    const { capability, reason } = this.capabilityOf(input.tool, input.args, root, botUploadsDir(bot.id), dangerousPatterns);
-    if (!capability) return { decision: 'allow', capability: 'none', reason: '' };
-
-    // Bot-level "不审批": skip the ask, keep an explicit deny.
-    let decision = rules[capability];
-    if (bot.approvalMode === 'off' && decision === 'ask') decision = 'allow';
-    if (decision !== 'allow') {
-      this.db.audit({
-        botId: bot.id,
-        conversationId: input.conversationId,
-        taskId: input.taskId,
-        tool: input.tool,
-        capability,
-        decision,
-        detail: reason,
-      });
-    }
-    return { decision: decision ?? 'ask', capability, reason: reason || capability };
+  async evaluateCall(input: EvaluationInput): Promise<Decision> {
+    return this.approvals.evaluateCall(input);
   }
 
-  private capabilityOf(
-    tool: string,
-    args: Record<string, unknown>,
-    root: string,
-    uploads: string,
-    dangerousPatterns: string[],
-  ): { capability: Capability | undefined; reason: string } {
-    const pathArg = typeof args.path === 'string' ? args.path : undefined;
-
-    if (FS_READ_TOOLS.has(tool) || FS_WRITE_TOOLS.has(tool)) {
-      const target = pathArg ? path.resolve(root, pathArg) : root;
-      const inWorkspace = isInside(root, target, realpathOf);
-      // Pasted files live outside the workspace. Reading them is the point of attaching them.
-      const inUploads = FS_READ_TOOLS.has(tool) && isInside(uploads, target, realpathOf);
-      const inside = inWorkspace || inUploads;
-      const prefix = FS_WRITE_TOOLS.has(tool) ? 'fs.write' : 'fs.read';
-      return {
-        capability: `${prefix}.${inside ? 'inside' : 'outside'}` as Capability,
-        reason: `${tool} ${target}${inside ? '（工作区内）' : '（工作区外）'}`,
-      };
-    }
-
-    if (SHELL_TOOLS.has(tool)) {
-      const command = typeof args.command === 'string' ? args.command : '';
-      if (isDangerousCommand(command, dangerousPatterns)) {
-        return { capability: 'shell.dangerous', reason: `危险命令：${command.slice(0, 160)}` };
-      }
-      return { capability: 'shell', reason: `执行命令：${command.slice(0, 160)}` };
-    }
-
-    if (NETWORK_TOOLS.has(tool) || tool.startsWith('mcp__')) {
-      return { capability: 'network', reason: `${tool} ${String(args.url ?? args.query ?? '')}`.slice(0, 160) };
-    }
-
-    if (BOT_TOOLS.has(tool)) {
-      return { capability: 'bot.message', reason: `${tool} → ${String(args.to ?? args.taskId ?? '')}` };
-    }
-
-    if ((tool === 'memory' || tool === 'memory_files') && (args.scope ?? 'bot') === 'user') {
-      const action = String(args.action ?? 'view');
-      if (action === 'view' || action === 'list' || action === 'read') return { capability: undefined, reason: '' };
-      return { capability: 'memory.write.user', reason: '写入全局 USER.md' };
-    }
-
-    return { capability: undefined, reason: '' };
-  }
-
-  async requestApproval(input: {
-    conversationId: string;
-    taskId: string;
-    tool: string;
-    capability: string;
-    args: Record<string, unknown>;
-    reason: string;
-  }): Promise<boolean> {
-    const { bot } = await this.whoIs(input.conversationId);
-    const rememberKey = `${bot.id}:${input.capability}`;
-    if (this.alwaysAllow.has(rememberKey)) return true;
-
-    const id = `ap${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
-    const approval: ApprovalRequest = {
-      id,
-      botId: bot.id,
-      conversationId: input.conversationId,
-      taskId: input.taskId,
-      tool: input.tool,
-      capability: input.capability,
-      args: input.args,
-      reason: input.reason,
-      status: 'pending',
-      createdAt: Date.now(),
-    };
-    this.db.createApproval(approval);
-    this.events.publish({ type: 'approval', data: approval });
-
-    const policy = loadSecurityPolicy();
-    const approved = await new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => {
-        if (this.pendingApprovals.delete(id)) {
-          this.db.decideApproval(id, 'expired', 'timeout');
-          this.events.publish({ type: 'approval_resolved', data: { id, status: 'expired' } });
-          resolve(false);
-        }
-      }, Math.max(policy.askTimeoutSec, 5) * 1000);
-      this.pendingApprovals.set(id, (value) => {
-        clearTimeout(timer);
-        this.pendingApprovals.delete(id);
-        resolve(value);
-      });
-    });
-
-    this.db.audit({
-      botId: bot.id,
-      conversationId: input.conversationId,
-      taskId: input.taskId,
-      tool: input.tool,
-      capability: input.capability,
-      decision: approved ? 'allowed' : 'denied',
-      detail: input.reason,
-    });
-    return approved;
+  async requestApproval(input: ApprovalInput): Promise<boolean> {
+    return this.approvals.requestApproval(input);
   }
 
   decideApproval(id: string, decision: 'allow' | 'deny' | 'always'): ApprovalRequest | undefined {
-    const pending = this.db.getApproval(id);
-    if (!pending || pending.status !== 'pending') return pending;
-    if (decision === 'always') {
-      this.alwaysAllow.add(`${pending.botId}:${pending.capability}`);
-      this.rememberAllow(pending.botId, pending.capability);
-    }
-    const status = decision === 'deny' ? 'denied' : 'allowed';
-    const updated = this.db.decideApproval(id, status, decision === 'always' ? 'always' : 'user');
-    this.pendingApprovals.get(id)?.(decision !== 'deny');
-    this.events.publish({ type: 'approval_resolved', data: { id, status } });
-    return updated;
+    return this.approvals.decideApproval(id, decision);
   }
 
   listApprovals(status?: string): ApprovalRequest[] {
-    return this.db.listApprovals(status);
+    return this.approvals.listApprovals(status);
   }
 
   /** Decline prompts that are holding a run open, so abort can reach idle. */
   private releaseApprovals(conversationId: string): void {
-    for (const approval of this.listApprovals('pending')) {
-      if (approval.conversationId === conversationId) this.decideApproval(approval.id, 'deny');
-    }
+    this.approvals.releaseApprovals(conversationId);
   }
 
-  /** "始终允许" is a bot rule, so it survives a restart and applies to every chat of this bot. */
-  private rememberAllow(botId: string, capability: string): void {
-    if (!CAPABILITIES.includes(capability as Capability)) return;
-    const bot = this.store.getBot(botId);
-    if (!bot) return;
-    const rules = { ...(bot.security?.rules ?? {}), [capability]: 'allow' as const };
-    this.store.saveBot({ ...bot, security: { ...bot.security, rules } });
-  }
-
-  /** The schema default, used only when no model ref can be resolved at all (gate fails open elsewhere). */
   private compactionTriggerDefault(): number {
     const fallback = Number(getSpec('compaction.triggerTokens')?.default ?? 400_000);
     return Number.isFinite(fallback) && fallback > 0 ? fallback : 400_000;
