@@ -100,6 +100,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [previewBotMessage, setPreviewBotMessage] = useState<ThreadEntry | null>(null);
   // 压缩摘要默认折叠在这一行里，点开才在弹窗里按 markdown 看。
   const [previewCompaction, setPreviewCompaction] = useState<ThreadEntry | null>(null);
+  /** 被手点关掉的那条压缩失败（按 error 文本记住，换一条失败会重新出现）。 */
+  const [dismissedCompactionError, setDismissedCompactionError] = useState<string | null>(null);
   const [rightPanelOpen, setRightPanelOpen] = useState(false);
   // 仅用于“回到底部”按钮的显隐与未读计数；跟随状态本身存在 followingRef 里。
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
@@ -467,7 +469,23 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const compactions = liveState?.compactions ?? [];
   const compaction =
     compactions.find((item) => item.blocking === true) ?? (liveState?.running ? undefined : compactions[0]);
-  const compactionFailed = compaction !== undefined && liveState?.compactionFailure != null;
+  // `compactionFailure` 在压缩任务结束之后仍会保留（底座 live.d.ts:161：「so a client can show it after the
+  // task ended」），所以失败提示不能挂在 `compactions` 上：重试耗尽/放弃后 `compactions` 会空掉。
+  const compactionFailure = liveState?.compactionFailure ?? null;
+  const compactionFailed = compaction !== undefined && compactionFailure != null;
+  // 关掉的那一条失败按 error 文本记住；error 变了（新的失败）就不是同一条，自动重新出现。
+  const failureDismissed = compactionFailure !== null && compactionFailure.error === dismissedCompactionError;
+  const failureText = compactionFailure
+    ? `${
+        compactionFailure.trigger === 'threshold'
+          ? '上下文达到阈值，压缩失败'
+          : compactionFailure.trigger === 'overflow'
+            ? '上下文溢出，压缩失败'
+            : compactionFailure.trigger === 'manual'
+              ? '手动压缩失败'
+              : '上下文压缩失败'
+      }：${compactionFailure.error.length > 80 ? `${compactionFailure.error.slice(0, 80)}…` : compactionFailure.error}`
+    : '';
   const compactionText = compaction
     ? compactionFailed
       ? '压缩失败，正在重试…'
@@ -950,6 +968,25 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 </div>
               );
             })}
+
+            {/* 重试耗尽后 `compactions` 变空，但失败要一直看得见，直到用户自己关掉（或出现新的失败）。 */}
+            {compactionFailure && !compaction && !failureDismissed && (
+              <div
+                className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-1.5 text-xs text-red-700 select-none"
+                title={`${failureText}\ntrigger: ${compactionFailure.trigger}\n${compactionFailure.error}`}
+              >
+                <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
+                <span className="truncate">{failureText}</span>
+                <button
+                  type="button"
+                  onClick={() => setDismissedCompactionError(compactionFailure.error)}
+                  aria-label="忽略这条压缩失败"
+                  className="ml-auto flex-shrink-0 rounded p-0.5 text-red-400 hover:text-red-700 hover:bg-red-100 transition-colors cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
 
             {compaction && (
               <div

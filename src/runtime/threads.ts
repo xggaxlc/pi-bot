@@ -1,8 +1,9 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { configure } from '@earendil-works/pi-durable';
+import { AgentDoc, configure } from '@earendil-works/pi-durable';
 import type { AgentChange, Conversation, ConversationId, Extension, ToolRegistration, Tx } from '@earendil-works/pi-durable';
 import type { Harness } from '@earendil-works/pi-durable';
 import { DEFAULTS } from '../config.js';
+import { createLogger } from '../log.js';
 import type { DomainStore } from '../domain/store.js';
 import { resolvePluginIds } from '../domain/plugins.js';
 import { resolveSettings } from '../domain/settings.js';
@@ -12,6 +13,8 @@ import type { BotConfig, ModelRef, TeamConfig, ThreadKind } from '../domain/type
 import { AppMemory, AppThread, AppThreadIndex } from './docs.js';
 import { conversationIdOf, conversationKey } from './ids.js';
 import { LEAD_ONLY_TOOLS } from '../plugins/index.js';
+
+const log = createLogger('threads');
 
 export interface ThreadInit {
   botId: string;
@@ -171,6 +174,33 @@ export class ThreadService {
     };
   }
 
+  /**
+   * Keep `pi.agent.maxTurns` in step with `runtime.maxTurns` before a run starts.
+   *
+   * The cap is frozen into the agent doc when a thread is created/refreshed, so a saved settings change never
+   * reached an existing conversation ("改了没反应"). The check is the idempotency: `configure(tx, cid, change)`
+   * takes no key, so an equal stored value means no commit at all — one doc read is the whole cost otherwise.
+   * Best-effort: a failed reconfigure only warns, it must never block the run.
+   */
+  async ensureMaxTurns(conversationId: string): Promise<boolean> {
+    try {
+      const botId = this.botIdOf(conversationId) ?? (await this.thread(conversationId))?.botId;
+      if (!botId) return false;
+      const bot = this.store.getBot(botId);
+      if (!bot) return false;
+      const expected = this.maxTurnsFor(bot);
+      const current = await this.harness.snapshot(AgentDoc, conversationIdOf(conversationId), this.background);
+      if (current?.maxTurns === expected) return false;
+      await this.harness.commit(async (tx) => {
+        await configure(tx, conversationIdOf(conversationId), { maxTurns: expected });
+      }, this.background);
+      return true;
+    } catch (error) {
+      log.warn('syncing maxTurns failed', error);
+      return false;
+    }
+  }
+
   /** The bot's main thread, created on first use. */
   async ensureDmThread(botId: string): Promise<Conversation> {
     const bot = this.store.requireBot(botId);
@@ -180,7 +210,12 @@ export class ThreadService {
     );
     if (existing) {
       const conversation = await this.harness.conversation(conversationIdOf(existing.conversationId), this.background);
-      if (conversation) return conversation;
+      if (conversation) {
+        // Every run starts from a dm handed out here (user send, bot message, task assignment), so this is
+        // the one place that covers them all.
+        await this.ensureMaxTurns(existing.conversationId);
+        return conversation;
+      }
     }
     return this.harness.createConversation(
       {

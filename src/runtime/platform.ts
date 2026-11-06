@@ -435,6 +435,8 @@ export class Platform {
     if (!conversation) throw new Error(`会话不存在: ${input.threadId}`);
     const conversationId = conversationKey(conversation.id);
     this.subscribe(conversationId);
+    // A dm handed out by `ensureDmThread` already synced; a thread opened by id did not.
+    if (input.threadId) await this.threads.ensureMaxTurns(conversationId);
     // The chat bar used to ask for this by hand. Memory is already written as the bot works;
     // the next message just picks up the latest snapshot. A failure here must not block the send:
     // the previous snapshot is still valid.
@@ -1058,14 +1060,27 @@ export class Platform {
       return { ok: false, message: 'title 和 spec 不能为空。' };
     }
 
+    // One settings read for the whole dispatch: the guard rails below and the timeout further down share it, so
+    // wiring them costs no extra yaml read (and needs no cache to invalidate after a save).
+    const settings = resolveSettings(target.id).values;
+    const configured = (key: string, fallback: number, min: number): number => {
+      const value = Number(settings[key]);
+      return Number.isFinite(value) && value >= min ? Math.floor(value) : fallback;
+    };
     const thread = await this.harness.snapshot(AppThread, conversationIdOf(input.fromConversationId), ctx);
     const depth = (thread?.depth ?? 0) + 1;
-    const maxDepth = Math.min(fromBot.maxDepth ?? DEFAULTS.maxDepth, target.maxDepth ?? DEFAULTS.maxDepth);
+    // `runtime.maxDepth` / `runtime.concurrency` are global-only settings (`overridable: false`), so the setting
+    // wins and the per-bot fields are only a fallback for a value the settings layer cannot read.
+    const maxDepth = configured(
+      'runtime.maxDepth',
+      Math.min(fromBot.maxDepth ?? DEFAULTS.maxDepth, target.maxDepth ?? DEFAULTS.maxDepth),
+      1,
+    );
     if (depth > maxDepth) {
       return { ok: false, message: `委派层数超过上限（${maxDepth}）。请自己完成，或把任务拆小后交给 lead 处理。` };
     }
     const running = this.db.countRunning(target.id);
-    const limit = target.concurrency ?? DEFAULTS.concurrency;
+    const limit = configured('runtime.concurrency', target.concurrency ?? DEFAULTS.concurrency, 1);
     if (running >= limit) {
       return { ok: false, message: `${target.id} 已经有 ${running} 个任务在跑（并发上限 ${limit}）。稍后再派，或先取消一个。` };
     }
@@ -1096,7 +1111,7 @@ export class Platform {
 
     // The wall clock is the executor's working budget, so it follows the executor's settings
     // (`runtime.taskTimeoutMin`), not whoever dispatched the task.
-    const assignedTimeout = Number(resolveSettings(target.id).values['runtime.taskTimeoutMin']);
+    const assignedTimeout = Number(settings['runtime.taskTimeoutMin']);
     const assignmentInput: AssignmentInput = {
       taskId,
       title: input.title,
@@ -1164,6 +1179,8 @@ export class Platform {
     }
     const conversation = await this.harness.conversation(conversationIdOf(task.conversationId), ctx);
     if (!conversation) return { ok: false, message: '任务会话不存在' };
+    // Same reason as `sendUserMessage`: this conversation was opened by id, not handed out by `ensureDmThread`.
+    await this.threads.ensureMaxTurns(task.conversationId);
 
     // The task runs in the bot's chat dm, which the user and the other bots share, so an interrupt must not
     // abort it: `Conversation.abort()` withdraws every queued input and would cut off the user's own run.
