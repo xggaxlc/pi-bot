@@ -7,10 +7,11 @@ import { BotHandoffDialog } from './BotHandoffDialog';
 import { TextPreviewDialog } from './TextPreviewDialog';
 import { ToolExecutionCard } from './ToolExecutionCard';
 import { ModelSelector } from './ModelSelector';
+import { Composer } from './Composer';
+import { MessageDialog } from './MessageDialog';
 import { SafetyApprovalCard } from './SafetyApprovalCard';
 import { RightTaskPanel } from './RightTaskPanel';
 import {
-  Plus,
   Send,
   RotateCcw,
   CheckCircle2,
@@ -25,9 +26,10 @@ import {
   Pencil,
   FileText,
   MessageSquareText,
+  Maximize2,
   Menu,
 } from 'lucide-react';
-import { attachmentError, classifyFile, FILE_ACCEPT, MAX_ATTACHMENTS, PASTE_FILE_CHARS, pasteFileName, type AttachmentKind } from '../lib/attachments';
+import { attachmentError, classifyFile, MAX_ATTACHMENTS, type AttachmentKind } from '../lib/attachments';
 import { MAX_IMAGE_EDGE, shrinkImage } from '../lib/imageShrink';
 
 // 切换会话后的“瞬时窗口”：历史 / 快照 / 流式首批数据可能分几批到达，
@@ -81,18 +83,16 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onEditQueue,
   onDecideApproval,
 }) => {
-  const [inputText, setInputText] = useState('');
   const [pendingFiles, setPendingFiles] = useState<Array<{ id: string; file: File; kind: AttachmentKind; previewUrl?: string; shrunk?: boolean }>>([]);
   const [attachError, setAttachError] = useState('');
-  const [dragging, setDragging] = useState(false);
   const [sending, setSending] = useState(false);
   const [editingQueueId, setEditingQueueId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
   // 点击队列摘要后展示全文的弹窗（存 id，队列项被移除时弹窗自动关闭）
   const [previewQueueId, setPreviewQueueId] = useState<string | null>(null);
   const [expandedReports, setExpandedReports] = useState<Record<string, boolean>>({});
-  // Structured bot-to-bot messages start collapsed: the body can be long, only the peer line shows.
-  const [expandedBotMessages, setExpandedBotMessages] = useState<Record<string, boolean>>({});
+  // Bot 间消息不在行内展开：点击折叠行直接开弹窗看全文（消息体可能是整份任务书）。
+  const [previewBotMessage, setPreviewBotMessage] = useState<ThreadEntry | null>(null);
   const [rightPanelOpen, setRightPanelOpen] = useState(false);
   // 仅用于“回到底部”按钮的显隐与未读计数；跟随状态本身存在 followingRef 里。
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
@@ -115,8 +115,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const followingRef = useRef(true);
   // 上一次 onScroll 看到的距底距离，用来区分“用户上翻”和“自动平滑滚动的动画途中”
   const lastDistanceRef = useRef(Number.POSITIVE_INFINITY);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   // 当前 Bot 的安全审批 与 其它 Bot 的待审批
   const activeBotPendingApprovals = approvals.filter(
@@ -205,33 +203,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     scrollToBottom(Date.now() < instantUntilRef.current);
   }, [entries, liveState?.partial, activeBot?.id]);
 
-  // 处理文本域多行自适应高度
-  const handleTextareaChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    setInputText(e.target.value);
-    adjustHeight();
-  };
-
-  const adjustHeight = () => {
-    if (textareaRef.current) {
-      textareaRef.current.style.height = 'auto';
-      const scrollH = textareaRef.current.scrollHeight;
-      textareaRef.current.style.height = `${Math.min(Math.max(scrollH, 36), 180)}px`;
-    }
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key !== 'Enter') return;
-    const modifier = e.metaKey || e.ctrlKey;
-    // Shift+Enter 换行。带 Ctrl/Cmd 的组合键仍是发送。
-    if (e.shiftKey && !modifier) return;
-    e.preventDefault();
-    // 中文等输入法用 Enter 确认选词，这时不能把半截文字发出去。
-    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-    if (modifier && e.shiftKey) handleSend('interrupt');
-    else if (modifier) handleSend('steer');
-    else handleSend();
-  };
-
   const addFiles = async (list: File[]) => {
     if (list.length === 0) return;
     setAttachError('');
@@ -295,42 +266,15 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     });
   };
 
-  const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const data = event.clipboardData;
-    if (!data) return;
-    const files: File[] = [];
-    for (const item of Array.from(data.items)) {
-      if (item.kind !== 'file') continue;
-      const file = item.getAsFile();
-      if (file) files.push(file);
-    }
-    if (files.length === 0) {
-      for (const file of Array.from(data.files)) files.push(file);
-    }
-    if (files.length > 0) {
-      event.preventDefault();
-      void addFiles(files);
-      return;
-    }
-    const text = data.getData('text/plain');
-    if (text.length >= PASTE_FILE_CHARS) {
-      event.preventDefault();
-      void addFiles([new File([text], pasteFileName(), { type: 'text/plain' })]);
-    }
-  };
-
-  const handleSend = async (forcedMode?: SendMode) => {
-    const text = inputText.trim();
+  // 文本由 Composer 持有并传进来；附件、乐观更新、队列仍在这一层。
+  // 失败时把附件放回并向上抛，Composer 据此保留输入框里的文本。
+  const handleSendText = async (text: string, forcedMode?: SendMode) => {
     const files = pendingFiles.map((item) => item.file);
     if ((!text && files.length === 0) || sending || !activeBot) return;
 
     const snapshot = pendingFiles;
-    setInputText('');
     setPendingFiles([]);
     setAttachError('');
-    if (textareaRef.current) {
-      textareaRef.current.style.height = '36px';
-    }
 
     setSending(true);
     try {
@@ -338,9 +282,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       for (const item of snapshot) {
         if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
       }
-    } catch {
-      setInputText(text);
+    } catch (error) {
       setPendingFiles(snapshot);
+      throw error;
     } finally {
       setSending(false);
     }
@@ -397,10 +341,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     setExpandedReports((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  const toggleBotMessage = (id: string) => {
-    setExpandedBotMessages((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
-
   /** Peer lookup for structured entries: only ids we can resolve in `allBots`, never an invented label. */
   const botById = (id?: string) => (id ? allBots.find((b) => b.id === id) : undefined);
   const botDisplayName = (id?: string) => botById(id)?.name ?? id ?? '';
@@ -424,6 +364,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       lead: isOutgoing ? (isReply ? '已回复' : '已发消息给') : '收到',
       tail: isOutgoing ? '' : isReply ? '的回复' : '的消息',
     };
+  };
+
+  // 弹窗标题复用折叠行的措辞：<lead> <peerName> <tail>。
+  const describeBotMessageTitle = (entry: ThreadEntry) => {
+    const { lead, peerName, tail } = describeBotMessage(entry);
+    return [lead, peerName, tail].filter(Boolean).join(' ');
   };
 
   /**
@@ -655,25 +601,20 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 isTool && (entry.toolName === 'assign_task' || entry.toolName === 'delegate_task');
               const isTaskDispatch = isNote || isDispatchTool;
 
-              // Structured bot-to-bot message: peer and direction come from the entry fields, the body is
-              // only revealed on click (it can be a whole spec). Collapsed it stays a pill like the banner.
+              // Structured bot-to-bot message: peer and direction come from the entry fields. The row stays a
+              // pill like the banner; the body (possibly a whole spec) opens in a dialog, never inline.
               if (entry.role === 'bot-message') {
                 const messageKey = entry.id || String(index);
-                const isExpanded = expandedBotMessages[messageKey];
                 const { isOutgoing, peerBot, peerName, lead, tail } = describeBotMessage(entry);
 
                 return (
                   <div key={messageKey} className="my-2 flex justify-start">
-                    <div
-                      className={`border border-zinc-200 bg-white shadow-2xs overflow-hidden transition-colors max-w-xl ${
-                        isExpanded ? 'w-full rounded-2xl' : 'rounded-full'
-                      }`}
-                    >
+                    <div className="border border-zinc-200 bg-white shadow-2xs overflow-hidden max-w-xl rounded-full">
                       <button
                         type="button"
-                        onClick={() => toggleBotMessage(messageKey)}
-                        aria-expanded={Boolean(isExpanded)}
-                        title={isExpanded ? '收起消息内容' : '展开查看消息内容'}
+                        onClick={() => setPreviewBotMessage(entry)}
+                        title="查看消息全文"
+                        aria-haspopup="dialog"
                         className="group w-full flex items-center gap-1.5 px-3.5 py-1 text-xs text-zinc-500 hover:bg-zinc-50 transition-colors select-none cursor-pointer"
                       >
                         {isOutgoing ? (
@@ -695,18 +636,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
                         {tail && peerName && <span className="text-[11.5px] text-zinc-400 flex-shrink-0">{tail}</span>}
 
-                        {isExpanded ? (
-                          <ChevronDown className="w-3 h-3 ml-auto text-zinc-400 flex-shrink-0" />
-                        ) : (
-                          <ChevronRight className="w-3 h-3 ml-auto text-zinc-400 flex-shrink-0" />
-                        )}
+                        <Maximize2 className="w-3 h-3 ml-auto text-zinc-400 group-hover:text-zinc-600 transition-colors flex-shrink-0" />
                       </button>
-
-                      {isExpanded && (
-                        <div className="px-3.5 pt-1 pb-2.5 border-t border-zinc-100 whitespace-pre-wrap text-xs text-zinc-700 max-h-60 overflow-y-auto select-text">
-                          {entry.text}
-                        </div>
-                      )}
                     </div>
                   </div>
                 );
@@ -1010,7 +941,17 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             {liveState.queue.map((item) => {
               const pending = item.id.startsWith('temp-queue-');
               const isSteerMode = item.mode === 'steer';
-              const editing = editingQueueId === item.id;
+              // 只有用户自己打的字可以编辑 / 干预 / 取消。Bot 间消息（回执、传话）与系统写入本来就不是用
+              // 输入框发的，给它们「编辑/干预/×」会让人误以为能改。
+              const origin = item.origin ?? 'user';
+              const readOnly = origin !== 'user';
+              const editing = !readOnly && editingQueueId === item.id;
+              const fromName =
+                origin === 'bot'
+                  ? item.from
+                    ? allBots.find((bot) => bot.id === item.from)?.name ?? item.from
+                    : '未知发送方'
+                  : '';
               // 只有图片带可用的 url；队列行最多露 3 张，其余计入 +N 徽标。
               const queueImages = (item.attachments ?? []).filter((attachment) => attachment.kind === 'image' && attachment.url);
               const shownImages = queueImages.slice(0, 3);
@@ -1084,61 +1025,88 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                           )}
                         </div>
                       )}
-                      {/* 摘要固定单行：truncate 自带省略号，点击可看全文 */}
-                      <button
-                        type="button"
-                        onClick={() => setPreviewQueueId(item.id)}
-                        title="查看完整内容"
-                        className="flex-1 min-w-0 -mx-1 px-1 py-0.5 rounded-lg text-left text-[13px] text-zinc-800 leading-relaxed truncate cursor-pointer hover:bg-zinc-50 transition-colors"
-                      >
-                        {item.text}
-                      </button>
-                      <div className="flex items-center gap-1 flex-shrink-0">
-                        {isSteerMode ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-50 text-amber-700 border border-amber-200/80 rounded-full text-[11px]">
-                            <Zap className="w-3 h-3" />
-                            干预中
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-zinc-100 text-zinc-600 rounded-full text-[11px]">
-                            <Clock className="w-3 h-3" />
-                            排队中
-                          </span>
-                        )}
+                      {origin === 'bot' && (
+                        <span className="shrink-0 text-[11px] text-zinc-400">
+                          收到 {fromName} 的消息{isSteerMode ? '' : '（排队中）'}
+                        </span>
+                      )}
+                      {/* 摘要固定单行：truncate 自带省略号。Bot 消息可点开全文，系统写入是纯展示。 */}
+                      {origin === 'system' ? (
+                        <div className="flex-1 min-w-0 px-1 py-0.5 text-[13px] text-zinc-800 leading-relaxed truncate">
+                          {item.text}
+                        </div>
+                      ) : (
                         <button
                           type="button"
-                          disabled={pending || !onEditQueue}
-                          title={pending ? '同步后可编辑' : '编辑这条还没发出去的消息'}
-                          onClick={() => {
-                            setEditingQueueId(item.id);
-                            setEditDraft(item.text);
-                          }}
-                          className="inline-flex items-center gap-0.5 px-2 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-100 rounded-full disabled:opacity-40"
+                          onClick={() => setPreviewQueueId(item.id)}
+                          title="查看完整内容"
+                          className="flex-1 min-w-0 -mx-1 px-1 py-0.5 rounded-lg text-left text-[13px] text-zinc-800 leading-relaxed truncate cursor-pointer hover:bg-zinc-50 transition-colors"
                         >
-                          <Pencil className="w-3 h-3" />
-                          编辑
+                          {item.text}
                         </button>
-                        {!isSteerMode && onSteerQueue && (
-                          <button
-                            type="button"
-                            disabled={pending}
-                            onClick={() => onSteerQueue(item.id)}
-                            className="px-2 py-0.5 text-[11px] text-amber-700 hover:bg-amber-50 rounded-full disabled:opacity-40"
-                          >
-                            干预
-                          </button>
-                        )}
-                        {onCancelQueue && (
-                          <button
-                            type="button"
-                            disabled={pending}
-                            onClick={() => onCancelQueue(item.id)}
-                            className="inline-flex items-center px-1.5 py-0.5 text-[11px] text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 rounded-full disabled:opacity-40"
-                            title="取消这条消息"
-                          >
-                            <X className="w-3 h-3" />
-                            <span className="sr-only">取消</span>
-                          </button>
+                      )}
+                      <div className="flex items-center gap-1 flex-shrink-0">
+                        {readOnly ? (
+                          isSteerMode ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-50 text-amber-700 border border-amber-200/80 rounded-full text-[11px]">
+                              <Zap className="w-3 h-3" />
+                              干预中
+                            </span>
+                          ) : origin === 'system' ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-zinc-100 text-zinc-600 rounded-full text-[11px]">
+                              <Clock className="w-3 h-3" />
+                              排队中
+                            </span>
+                          ) : null
+                        ) : (
+                          <>
+                            {isSteerMode ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-50 text-amber-700 border border-amber-200/80 rounded-full text-[11px]">
+                                <Zap className="w-3 h-3" />
+                                干预中
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-zinc-100 text-zinc-600 rounded-full text-[11px]">
+                                <Clock className="w-3 h-3" />
+                                排队中
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              disabled={pending || !onEditQueue}
+                              title={pending ? '同步后可编辑' : '编辑这条还没发出去的消息'}
+                              onClick={() => {
+                                setEditingQueueId(item.id);
+                                setEditDraft(item.text);
+                              }}
+                              className="inline-flex items-center gap-0.5 px-2 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-100 rounded-full disabled:opacity-40"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              编辑
+                            </button>
+                            {!isSteerMode && onSteerQueue && (
+                              <button
+                                type="button"
+                                disabled={pending}
+                                onClick={() => onSteerQueue(item.id)}
+                                className="px-2 py-0.5 text-[11px] text-amber-700 hover:bg-amber-50 rounded-full disabled:opacity-40"
+                              >
+                                干预
+                              </button>
+                            )}
+                            {onCancelQueue && (
+                              <button
+                                type="button"
+                                disabled={pending}
+                                onClick={() => onCancelQueue(item.id)}
+                                className="inline-flex items-center px-1.5 py-0.5 text-[11px] text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 rounded-full disabled:opacity-40"
+                                title="取消这条消息"
+                              >
+                                <X className="w-3 h-3" />
+                                <span className="sr-only">取消</span>
+                              </button>
+                            )}
+                          </>
                         )}
                       </div>
                     </div>
@@ -1149,30 +1117,22 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           </div>
         )}
 
-        <div
-          className={`relative flex flex-col bg-white rounded-3xl border shadow-sm transition-all p-2.5 ${
-            dragging
-              ? 'border-emerald-400 ring-2 ring-emerald-100'
-              : 'border-zinc-200/90 focus-within:border-zinc-400 focus-within:ring-2 focus-within:ring-zinc-100'
-          }`}
-          onDragOver={(event) => {
-            if (!event.dataTransfer?.types.includes('Files')) return;
-            event.preventDefault();
-            setDragging(true);
-          }}
-          onDragLeave={(event) => {
-            if (event.currentTarget.contains(event.relatedTarget as Node)) return;
-            setDragging(false);
-          }}
-          onDrop={(event) => {
-            if (!event.dataTransfer?.files?.length) return;
-            event.preventDefault();
-            setDragging(false);
-            void addFiles(Array.from(event.dataTransfer.files));
-          }}
-        >
-          {pendingFiles.length > 0 && (
-            <ul className="flex flex-wrap gap-1.5 px-1 pb-2">
+        <Composer
+          disabled={!activeBot}
+          sending={sending}
+          pendingCount={pendingFiles.length}
+          running={Boolean(liveState?.running)}
+          attachError={attachError}
+          placeholder={
+            liveState?.running
+              ? `给 ${activeBot?.name || '智能体'} 发消息。Enter 排队，也可以直接打断`
+              : `给 ${activeBot?.name || '智能体'} 发消息`
+          }
+          onSend={handleSendText}
+          onFiles={(files) => void addFiles(files)}
+          attachments={
+            pendingFiles.length > 0 ? (
+              <ul className="flex flex-wrap gap-1.5 px-1 pb-2">
               {pendingFiles.map((item) => (
                 <li key={item.id} className="flex items-center gap-1.5 max-w-full rounded-xl border border-zinc-200 bg-zinc-50 pl-1 pr-1 py-1">
                   {item.previewUrl ? (
@@ -1202,95 +1162,16 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 </li>
               ))}
             </ul>
-          )}
-          <div className="flex items-start gap-2">
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              accept={FILE_ACCEPT}
-              tabIndex={-1}
-              className="sr-only"
-              onChange={(event) => {
-                void addFiles(Array.from(event.target.files ?? []));
-                event.target.value = '';
-              }}
+            ) : null
+          }
+          modelSelector={
+            <ModelSelector
+              activeBot={activeBot}
+              availableModels={availableModels}
+              onUpdateBot={onUpdateBot}
             />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="w-7 h-7 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors flex-shrink-0 mt-1"
-              title="添加图片或文本文件"
-              aria-label="添加图片或文本文件"
-            >
-              <Plus className="w-4 h-4" />
-            </button>
-
-            <label htmlFor="chat-input" className="sr-only">
-              给 {activeBot?.name || '智能体'} 发消息
-            </label>
-            <textarea
-              id="chat-input"
-              ref={textareaRef}
-              rows={1}
-              value={inputText}
-              onChange={handleTextareaChange}
-              onPaste={handlePaste}
-              onKeyDown={handleKeyDown}
-              placeholder={
-                liveState?.running
-                  ? `给 ${activeBot?.name || '智能体'} 发消息。Enter 排队，也可以直接打断`
-                  : `给 ${activeBot?.name || '智能体'} 发消息`
-              }
-              className="flex-1 bg-transparent border-0 outline-none text-[16px] sm:text-[13.5px] text-zinc-800 placeholder:text-zinc-400 px-1 py-1.5 resize-y min-h-[36px] max-h-[180px] leading-relaxed"
-            />
-          </div>
-
-          <div className="flex items-center justify-between pt-1 border-t border-zinc-100/80 mt-1 pl-1 gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <ModelSelector
-                activeBot={activeBot}
-                availableModels={availableModels}
-                onUpdateBot={onUpdateBot}
-              />
-            </div>
-
-            <div className="flex items-center gap-1.5 flex-shrink-0">
-              {liveState?.running && (
-                <button
-                  type="button"
-                  onClick={() => handleSend('interrupt')}
-                  disabled={(!inputText.trim() && pendingFiles.length === 0) || sending}
-                  title="停掉当前回复，马上发送这条。已经排队的消息会排到它后面。"
-                  className={`px-2.5 h-7 rounded-full text-[11px] font-medium transition-colors ${
-                    (inputText.trim() || pendingFiles.length > 0) && !sending
-                      ? 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 active:bg-amber-200 cursor-pointer'
-                      : 'bg-zinc-100 text-zinc-300 cursor-not-allowed'
-                  }`}
-                >
-                  打断
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => handleSend()}
-                disabled={(!inputText.trim() && pendingFiles.length === 0) || sending}
-                className={`w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all ${
-                  (inputText.trim() || pendingFiles.length > 0) && !sending
-                    ? 'bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white shadow-xs cursor-pointer'
-                    : 'bg-zinc-100 text-zinc-300 cursor-not-allowed'
-                }`}
-                title={liveState?.running ? '加入排队' : '发送'}
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span className="sr-only">{liveState?.running ? '加入排队' : '发送'}</span>
-              </button>
-            </div>
-          </div>
-          {attachError && (
-            <p role="alert" className="px-2 pt-1.5 text-[11px] text-red-600">{attachError}</p>
-          )}
-        </div>
+          }
+        />
 
         <div className="flex items-center justify-end text-[10.5px] text-zinc-400 px-2 sm:px-4 pt-1.5 select-none">
           <span>
@@ -1341,13 +1222,27 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           .filter((item) => item.kind === 'image' && item.url)
           .map((item) => ({ name: item.name, url: item.url }))}
         onEdit={
-          previewQueueItem && onEditQueue && !previewQueueItem.id.startsWith('temp-queue-')
+          previewQueueItem &&
+          (previewQueueItem.origin ?? 'user') === 'user' &&
+          onEditQueue &&
+          !previewQueueItem.id.startsWith('temp-queue-')
             ? () => {
                 setEditingQueueId(previewQueueItem.id);
                 setEditDraft(previewQueueItem.text);
               }
             : undefined
         }
+      />
+      {/* Bot 间消息全文：点折叠行打开，正文走 MessageRenderer（markdown / 代码块） */}
+      <MessageDialog
+        open={previewBotMessage !== null}
+        onOpenChange={(next) => {
+          if (!next) setPreviewBotMessage(null);
+        }}
+        title={previewBotMessage ? describeBotMessageTitle(previewBotMessage) : ''}
+        content={previewBotMessage?.text ?? ''}
+        allBots={allBots}
+        onSelectBot={onSelectBot}
       />
     </div>
   );

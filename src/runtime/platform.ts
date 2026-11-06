@@ -64,6 +64,13 @@ export interface QueuedSubmission {
   id: string;
   text: string;
   mode: 'steer' | 'followUp';
+  /**
+   * Who wrote it: `user` typed it in the composer, `bot` is a bot-to-bot message (request or reply) admitted
+   * as an input, `system` is anything else. Only a `user` item may be edited, steered or cancelled in the UI.
+   */
+  origin: 'user' | 'bot' | 'system';
+  /** Sender bot id when `origin === 'bot'`. */
+  from?: string;
   /** Image attachments of a queued input, so the UI can show thumbnails before it is placed. */
   attachments?: ThreadAttachment[];
 }
@@ -610,18 +617,33 @@ export class Platform {
     const maxTurns = (view.docs['pi.agent'] as { maxTurns?: unknown } | undefined)?.maxTurns;
 
     const inbox = view.docs['pi.inbox'] as {
-      items?: Array<{ id: unknown; mode?: string; content?: unknown; entry?: { data?: { text?: unknown } } }>;
+      items?: Array<{
+        id: unknown;
+        mode?: string;
+        content?: unknown;
+        entry?: { kind?: unknown; data?: { text?: unknown; from?: unknown } };
+      }>;
     } | undefined;
     const threadDoc = view.docs['app.thread'] as ThreadDoc | undefined;
     const queuedBotId = typeof threadDoc?.botId === 'string' ? threadDoc.botId : '';
     const queue: QueuedSubmission[] = (inbox?.items ?? [])
       .filter((item) => item && typeof item === 'object' && 'content' in item)
       .map((item) => {
+        // The inbox item keeps the entry it will be placed as, so the origin survives queueing: without it
+        // the UI cannot tell a bot's receipt from something the user typed.
         const queued: QueuedSubmission = {
           id: String(item.id),
           text: queuedText(item),
           mode: (item.mode === 'steer' ? 'steer' : 'followUp') as 'steer' | 'followUp',
+          origin:
+            item.entry?.kind === 'app.bot-message'
+              ? 'bot'
+              : item.entry?.kind === 'app.chat'
+                ? 'user'
+                : 'system',
         };
+        const from = item.entry?.data?.from;
+        if (queued.origin === 'bot' && typeof from === 'string' && from) queued.from = from;
         const attachments = queuedAttachments(queuedBotId, item);
         if (attachments) queued.attachments = attachments;
         return queued;

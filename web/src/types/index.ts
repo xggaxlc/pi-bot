@@ -122,6 +122,14 @@ export interface QueuedSubmission {
   id: string;
   text: string;
   mode: 'steer' | 'followUp';
+  /**
+   * 来源：`user` 用户在输入框打的、`bot` Bot 间消息（request/reply）、`system` 其它系统写入。
+   * 可选以兼容没有该字段的旧快照；缺失时按 `user` 处理。
+   * 只有 `user` 项可以被编辑 / 干预 / 取消。
+   */
+  origin?: 'user' | 'bot' | 'system';
+  /** `origin === 'bot'` 时的发送方 botId。 */
+  from?: string;
   /** 随该条消息一起发出的附件；仅图片带 url（可直接用于 <img src>）。 */
   attachments?: ThreadAttachment[];
 }
