@@ -59,12 +59,40 @@ export class ModelManager {
     }));
   }
 
-  /** Context window of a configured model, when the catalog knows it. */
+  /**
+   * Context window of a configured model, when the catalog knows it.
+   *
+   * `getModel(provider, id)` misses ids that carry a provider prefix (a bot.yaml model keeps the full
+   * catalog id, e.g. `remote-magpie/opencode-go/…`), while `list()` reads the same catalog and does
+   * resolve them. So the direct lookup comes first and the catalog is the fallback: exact first, then a
+   * prefix-tolerant match, then the id alone.
+   */
   contextWindow(ref: ModelRef | undefined): number | undefined {
     if (!this.runtime || !ref) return undefined;
-    const model = this.runtime.getModel(ref.provider, ref.modelId);
-    const size = model && 'contextWindow' in model ? Number(model.contextWindow) : 0;
-    return size > 0 ? size : undefined;
+    const direct = this.runtime.getModel(ref.provider, ref.modelId);
+    const directSize = direct && 'contextWindow' in direct ? Number(direct.contextWindow) : 0;
+    if (directSize > 0) return directSize;
+
+    const catalog = this.list();
+    const usable = (model: ModelInfo | undefined) =>
+      model?.contextWindow && Number.isFinite(model.contextWindow) && model.contextWindow > 0
+        ? model.contextWindow
+        : undefined;
+
+    const exact = usable(catalog.find((model) => model.provider === ref.provider && model.id === ref.modelId));
+    if (exact) return exact;
+
+    const prefixed = usable(
+      catalog.find(
+        (model) =>
+          model.provider === ref.provider &&
+          (model.id.endsWith(`/${ref.modelId}`) || ref.modelId.endsWith(`/${model.id}`)),
+      ),
+    );
+    if (prefixed) return prefixed;
+
+    // Last resort: the id alone, when the provider in the bot config is stale.
+    return usable(catalog.find((model) => model.id === ref.modelId));
   }
 
   /** Provider ids declared in models.json. `null` when that file is absent: the caller shows the full chat catalog. */
