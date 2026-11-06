@@ -394,11 +394,11 @@ export function createLiveView(deps: LiveViewDeps) {
     if (!text.trim()) return;
     // Design §7.1 also wants compaction summaries searchable, so they get their own kind.
     const kind = record.kind === 'pi.compaction' ? 'summary' : entry.role;
-    const thread = this.threadCache.get(conversationId);
+    const botId = this.botIdOf(conversationId);
     this.memoryIndexQueue.push({
       conversationId,
       entryId: String(record.id),
-      botId: thread?.botId ?? '',
+      botId,
       kind,
       ts: entry.ts,
       text,
@@ -406,29 +406,72 @@ export function createLiveView(deps: LiveViewDeps) {
     this.flushIndexQueue();
   },
 
+  /**
+   * `botId` of a conversation, resolved in the only order that is synchronously available: the local cache (fed
+   * at startup and on every fresh hit) → the thread service's index cache → nothing. A miss is remembered so a
+   * dawning conversation is not re-resolved for every entry, and warned once per conversation: chunks without a
+   * bot are unsearchable, so a silent miss is a silent hole.
+   */
+  botIdOf(conversationId: string): string {
+    const cached = this.threadCache.get(conversationId)?.botId;
+    if (cached) return cached;
+    const resolved = this.threads.botIdOf(conversationId) ?? '';
+    if (resolved) {
+      this.threadCache.set(conversationId, { botId: resolved });
+      return resolved;
+    }
+    if (!this.warnedNoBot.has(conversationId)) {
+      this.warnedNoBot.add(conversationId);
+      log.warn(`no botId for conversation ${conversationId}; its entries are indexed without one`);
+    }
+    return '';
+  },
+
   threadCache: new Map<string, { botId: string }>(),
+  warnedNoBot: new Set<string>(),
   memoryIndexQueue: [] as { conversationId: string; entryId: string; botId: string; kind: string; ts: number; text: string }[],
   flushScheduled: false,
+  flushTimer: undefined as ReturnType<typeof setTimeout> | undefined,
 
   /** Chunks are indexed outside the view callback: `advance` must never block a commit. */
   flushIndexQueue(): void {
     if (this.flushScheduled) return;
     this.flushScheduled = true;
-    setTimeout(() => {
+    this.flushTimer = setTimeout(() => {
       this.flushScheduled = false;
-      const batch = this.memoryIndexQueue.splice(0, this.memoryIndexQueue.length);
-      for (const chunk of batch) {
-        try {
-          if (!chunk.botId) {
-            const cached = this.threadCache.get(chunk.conversationId);
-            if (cached) chunk.botId = cached.botId;
-          }
-          this.memoryDb.indexChunk(chunk);
-        } catch (error) {
-          log.warn('index failed', error);
-        }
-      }
+      this.flushTimer = undefined;
+      this.drainIndexQueue();
     }, 50);
+  },
+
+  /** Write every queued chunk now. The single writer for both the timer and the shutdown path. */
+  drainIndexQueue(): void {
+    const batch = this.memoryIndexQueue.splice(0, this.memoryIndexQueue.length);
+    for (const chunk of batch) {
+      try {
+        if (!chunk.botId) chunk.botId = this.botIdOf(chunk.conversationId);
+        this.memoryDb.indexChunk(chunk);
+      } catch (error) {
+        log.warn('index failed', error);
+      }
+    }
+  },
+
+  /**
+   * Shutdown: the queue is written by a 50ms timer, and `db.close()` has no ordering against it, so the batch
+   * still waiting would be lost (or throw after the database closed). Called before anything is closed.
+   */
+  flushIndexNow(): void {
+    if (this.flushTimer !== undefined) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = undefined;
+    }
+    this.flushScheduled = false;
+    try {
+      this.drainIndexQueue();
+    } catch (error) {
+      log.warn('flushing the index on shutdown failed', error);
+    }
   },
 
     rememberBot(conversationId: string, botId: string): void {

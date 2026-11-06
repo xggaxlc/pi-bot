@@ -189,6 +189,19 @@ export class Platform {
     }
     this.migrateLegacyConfig();
     this.migrateLegacyTeamsDir();
+    // Chunks indexed before their conversation's bot was known carry `bot_id = ''` and are invisible to
+    // `searchChunks`, which filters by bot. Fill them in once, from the thread index.
+    try {
+      const index = await this.harness.snapshot(AppThreadIndex, ctx);
+      const bots = new Map(Object.entries(index?.threads ?? {}).map(([conversationId, thread]) => [conversationId, thread.botId]));
+      const { updated, unresolved } = this.memoryDb.backfillMissingBotIds(
+        (conversationId) => bots.get(conversationId) ?? this.threads.botIdOf(conversationId),
+      );
+      if (updated > 0) log.info(`backfilled chunks.bot_id for ${updated} conversation(s)`);
+      if (unresolved > 0) log.warn(`${unresolved} conversation(s) with chunks have no known bot; left without one`);
+    } catch (error) {
+      log.warn('backfilling chunks.bot_id failed', error);
+    }
     // Conversations that predate the `conversationCreated` hook never got an `app.thread` doc, so their
     // context window stayed unknown (no ring in the UI). Write the identity from the thread index once.
     // Best-effort: a failure here must not keep the platform from starting.
@@ -212,6 +225,8 @@ export class Platform {
     for (const subscription of this.subscriptions.values()) subscription.stop();
     this.subscriptions.clear();
     this.live.clearContextTokens();
+    // Write the pending index batch while the memory database is still open.
+    this.live.flushIndexNow();
     try {
       await this.harness?.close(ctx);
       await this.storage?.close(ctx);

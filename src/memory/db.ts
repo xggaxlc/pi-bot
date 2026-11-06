@@ -273,6 +273,31 @@ export class MemoryDb {
     this.db.prepare('INSERT INTO chunks_fts (rowid, text) SELECT id, text FROM chunks WHERE id = last_insert_rowid()').run();
   }
 
+  /**
+   * Fill in `chunks.bot_id = ''` rows from a `conversationId → botId` mapping (B1). Chunks written before the
+   * bot was known were indexed without one and `searchChunks` filters by `bot_id`, so they were unsearchable.
+   * Idempotent: with no empty row it does nothing. A conversation the mapping does not know (deleted thread)
+   * keeps its empty id and is counted as unresolved.
+   */
+  backfillMissingBotIds(resolve: (conversationId: string) => string | undefined): { updated: number; unresolved: number } {
+    const rows = this.db
+      .prepare("SELECT DISTINCT conversation_id AS conversationId FROM chunks WHERE bot_id = ''")
+      .all() as { conversationId: string }[];
+    const update = this.db.prepare("UPDATE chunks SET bot_id = ? WHERE conversation_id = ? AND bot_id = ''");
+    let updated = 0;
+    let unresolved = 0;
+    for (const row of rows) {
+      const botId = resolve(row.conversationId);
+      if (!botId) {
+        unresolved += 1;
+        continue;
+      }
+      update.run(botId, row.conversationId);
+      updated += 1;
+    }
+    return { updated, unresolved };
+  }
+
   searchChunks(
     query: string,
     scopes: string[],
