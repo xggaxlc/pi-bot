@@ -7,7 +7,7 @@
 1. 当前批次：输入框卡顿（#5）、Bot 间消息弹窗（#0 的一部分）、队列来源区分
 2. **#4 上下文用量圆环**（用户要求提前，改动小、可见）
 3. 设置接线（schema → API → tab UI → 压缩简化 → 模型收敛）
-4. team 删除 P1–P5（见 `DECISIONS.md` D13）
+4. ✅ 已完成的清理项：原「team 删除 P1–P5」——team 概念已整体删除（后端 + 前端，见 `DECISIONS.md` D22–D24）
 5. #0 后台 subagent（串行 → 后台 → 自主判定）
 6. #8 定时任务（用户标注非常重要，但不插队）
 7. 其余（#1 #2 #3 #6 #7 #9）按需插入
@@ -69,7 +69,7 @@
 
 ## 9. 插件系统 / MCP
 - 需求：按需安装插件给 Bot 增加能力（如 web 搜索）。
-- 现状：已有 `src/plugins/*`（coding / shell / web / memory / skills / todo / team-comm / identity / security），插件清单见 `docs/plugins.json` 与 `src/domain/plugins.ts`。
+- 现状：已有 `src/plugins/*`（coding / shell / web / memory / skills / todo / bot-comm / identity / security），插件清单见 `docs/plugins.json` 与 `src/domain/plugins.ts`。
 - 方向：插件声明式加载 + 能力开关（全局/Bot 级），后续考虑兼容 MCP server。
 - 状态：`待做`
 
