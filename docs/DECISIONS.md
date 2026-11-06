@@ -99,3 +99,17 @@
 - **不变**：记忆索引里仍记为 `kind:'summary'`（检索要能搜到摘要）；`lastEntryUsage()` 跳过 `pi.compaction` 的逻辑不动。
 - **相关**：`live.compactions` / `live.compactionFailure` 已透出到前端，压缩期间 UI 显示「压缩上下文中…」（threshold / overflow / manual 三档文案），失败转红并带 `title`。
 
+### D19. 设置改动在 run 前重配，而不是「下次建会话才生效」
+- **日期**：2026-11-06
+- **决定**：`pi.agent.maxTurns` 这类被写进会话文档的值，在**每次启动 run 前**与 `maxTurnsFor(bot)` 比对，不一致就重配（`ThreadService.ensureMaxTurns()`）；判定点覆盖 `ensureDmThread()` 的既有 dm 分支、`sendUserMessage()` 的 threadId 分支、`messageTask()` 三处，覆盖用户发消息、Bot 间消息、任务派发三条入口。
+- **理由**：设置面板能改、老会话却不生效，是「能改但不生效」里最伤信任的形态。`configure(tx, conversationId, change)` 的签名里没有幂等 key（见 `node_modules/@earendil-works/pi-durable/dist/harness/agent.d.ts:15`），所以幂等只能靠「比较文档现值」：相等就不写，不相等才 commit。重配失败只 `log.warn`，绝不阻断运行。
+- **影响**：每次 run 多一次 `AgentDoc` 快照读（匹配时零 commit）。**以后再加会话级文档字段，必须同时提供「重配/补写」路径**，否则老会话会静默停在旧值（同 D14 之后 `app.thread` 缺失的坑，见 `AGENTS.md §7`）。
+
+> ⚠️ 已被同日修订取代：原「轮询 conversationId + 任务板兜底 + 30 秒重试」的方案已废弃，理由见本条。
+
+### D20. 「消息往来」以任务板为请求的权威来源，请求行立即渲染
+- **日期**：2026-11-06
+- **决定**：请求泡直接用任务板的 `task.spec` / `task.title` / `task.fromBotId` / `task.createdAt` 渲染（正文点击走 `MessageDialog` 看 markdown），**不依赖 `conversationId` 是否存在**。真实 `bot-message` 条目只用来补充回复与中途消息；`direction === 'request'` 且正文与 `task.spec` 相同的派发原件去重不渲染（同一 taskId 的请求只出现一次，以任务板版本为准），`message_task` 的中途指令正文不同，照常保留。`conversationId` 为空时只在请求行下方显示一行「等待 <执行方> 开始执行…」，不再有独立空态；轮询 `GET /api/tasks/:id`（1.5s）只用于刷新五态标签，进入 `completed` / `failed` / `cancelled` / `timeout` 或弹窗关闭即停。
+- **理由**：内容归属**发送方**——`spec` / `title` / `fromBotId` / `createdAt` 在派发那一刻就已确定，不该被接收方的执行进度决定能不能看见。旧实现把「有没有内容」绑在 `conversationId` 上（为空 → 空态），而 `assignTask` 建看板任务时就已经是 `status:'running'`（进度「已派发，等待接单」），`conversationId` 要等 assignment 的 `prepare` 阶段才写回；这段窗口里 UI 显示「暂无消息记录」，与卡片上的「执行中」自相矛盾。用任务板兜底整条消息、而不是在空态里放合成条目，也顺带消掉了 30 秒超时与「重试」这类没有意义的状态。
+- **影响**：以后任何「按任务展示消息」的视图，都以**任务板为请求的权威来源、会话条目为补充**；`conversationId` 为空只代表「执行方还没接单」，不代表没有内容。
+
