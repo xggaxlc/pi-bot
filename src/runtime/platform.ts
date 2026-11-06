@@ -1026,7 +1026,7 @@ export class Platform {
           // `groups` in a shape we do not understand: leave the file alone rather than clear the user's list.
           log.warn('groups.yaml: groups is not a list, legacy teams section left in place');
         } else {
-          backup(PATHS.groups, 'groups.yaml');
+          backup(PATHS.groups, path.basename(PATHS.groups));
           // Only the legacy section goes; every other top-level key (`version`, …) is written back as is.
           delete raw.teams;
           writeYaml(PATHS.groups, raw);
@@ -1038,7 +1038,7 @@ export class Platform {
         const file = path.join(PATHS.bots, id, 'bot.yaml');
         const raw = readYaml<Record<string, unknown> | undefined>(file, undefined);
         if (!raw || typeof raw !== 'object' || !('team' in raw)) continue;
-        backup(file, `bot-${id}.yaml`);
+        backup(file, `bot-${id}${path.extname(file)}`);
         delete raw.team;
         writeYaml(file, raw);
         log.info(`bots/${id}/bot.yaml: legacy team key backed up and removed`);
@@ -1046,11 +1046,12 @@ export class Platform {
 
       const plugins = loadPluginsFile();
       if ('team-comm' in plugins) {
-        backup(PATHS.plugins, 'plugins.yaml');
+        // The real file is `plugins.json`; the backup keeps that name so it can be read back as is.
+        backup(PATHS.plugins, path.basename(PATHS.plugins));
         const next = { ...plugins, 'bot-comm': plugins['team-comm'] as typeof plugins[string] };
         delete (next as Record<string, unknown>)['team-comm'];
         savePluginsFile(next);
-        log.info('plugins.yaml: team-comm renamed to bot-comm (backup kept)');
+        log.info(`${path.basename(PATHS.plugins)}: team-comm renamed to bot-comm (backup kept)`);
       }
     } catch (error) {
       log.warn('legacy team config migration failed', error);
@@ -1314,6 +1315,10 @@ export class Platform {
   async cancelTask(input: { taskId: string; reason: string; fromBotId: string }): Promise<{ ok: boolean; message: string }> {
     const task = this.db.getTask(input.taskId);
     if (!task) return { ok: false, message: `没有任务 ${input.taskId}` };
+    // A finished task is history: cancelling it again must not overwrite its result or final status.
+    if (task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled' || task.status === 'timeout') {
+      return { ok: false, message: `任务 #${task.id} 已结束（${task.status}），不能再取消。` };
+    }
     if (!task.runtimeTaskId) {
       this.db.upsertTask({ ...task, status: 'cancelled', progress: '已取消（未启动）', updatedAt: Date.now(), completedAt: Date.now() });
       return { ok: true, message: `任务 #${task.id} 已在排队阶段取消。` };

@@ -1,4 +1,4 @@
-import { AssistantEntry, defineTask } from '@earendil-works/pi-durable';
+import { defineTask } from '@earendil-works/pi-durable';
 import type { ConversationId, Cursor, EntryId, EntryRecord, SettledSubmissionRecord, TaskId } from '@earendil-works/pi-durable';
 import type { PluginServices } from './services.js';
 import type { TaskStatus } from '../domain/types.js';
@@ -353,22 +353,6 @@ export function lastAssistantText(messages: readonly { role: string; content?: u
     }
   }
   return '';
-}
-
-/** Read the answer of an answered submission; exported for the API layer. */
-export async function readAnswer(
-  conversation: { commit: (cb: (tx: unknown) => unknown, ctx: unknown) => Promise<unknown> },
-  answerId: number,
-): Promise<string> {
-  try {
-    const entry = (await conversation.commit(
-      (tx) => (tx as { entry: (token: unknown, id: number) => unknown }).entry(AssistantEntry, answerId),
-      undefined,
-    )) as { model?: readonly { role: string; content?: unknown }[] } | undefined;
-    return entry?.model?.[0] ? lastAssistantText([entry.model[0]]) : '';
-  } catch {
-    return '';
-  }
 }
 
 export type { ConversationId };
