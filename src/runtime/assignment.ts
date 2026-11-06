@@ -172,6 +172,18 @@ export function createAssignmentTask(services: PluginServices) {
               type: 'input',
               content: `${header}\n\n${body}\n\n请据此向用户汇报或决定下一步。`,
               requestId: `report:${task.input.taskId}`,
+              // The same entry, structurally: the UI shows a reply from the executor instead of
+              // parsing the header line for a peer name.
+              entry: {
+                kind: 'app.bot-message',
+                data: {
+                  from: existing?.toBotId ?? '',
+                  to: task.input.fromBotId,
+                  text: `${header}\n\n${body}`,
+                  direction: 'reply',
+                  taskId: task.input.taskId,
+                },
+              },
             },
             ctx,
           );

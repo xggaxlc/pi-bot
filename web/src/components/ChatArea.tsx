@@ -24,6 +24,7 @@ import {
   ShieldAlert,
   Pencil,
   FileText,
+  MessageSquareText,
   Menu,
 } from 'lucide-react';
 import { attachmentError, classifyFile, FILE_ACCEPT, MAX_ATTACHMENTS, PASTE_FILE_CHARS, pasteFileName, type AttachmentKind } from '../lib/attachments';
@@ -36,6 +37,12 @@ const INSTANT_WINDOW_MS = 1500;
 // 判定“用户是否贴着底部”的容差：小于它才算跟随。别放大到 150 / 1.5 屏这种量级，
 // 距离远恰恰说明用户主动上翻在读历史，这时任何自动滚动都是干扰。
 const FOLLOW_THRESHOLD = 60;
+
+// Statuses `compactTaskStatus` knows. A task card can carry a status string the badge table predates,
+// so unknown values degrade to `queued` instead of falling into the 超时 default branch.
+const KNOWN_TASK_STATUSES: TeamTask['status'][] = ['queued', 'running', 'completed', 'failed', 'cancelled', 'timeout'];
+const asTaskStatus = (value?: string): TeamTask['status'] =>
+  KNOWN_TASK_STATUSES.includes(value as TeamTask['status']) ? (value as TeamTask['status']) : 'queued';
 
 interface ChatAreaProps {
   activeBot: BotConfig | null;
@@ -84,6 +91,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   // 点击队列摘要后展示全文的弹窗（存 id，队列项被移除时弹窗自动关闭）
   const [previewQueueId, setPreviewQueueId] = useState<string | null>(null);
   const [expandedReports, setExpandedReports] = useState<Record<string, boolean>>({});
+  // Structured bot-to-bot messages start collapsed: the body can be long, only the peer line shows.
+  const [expandedBotMessages, setExpandedBotMessages] = useState<Record<string, boolean>>({});
   const [rightPanelOpen, setRightPanelOpen] = useState(false);
   // 仅用于“回到底部”按钮的显隐与未读计数；跟随状态本身存在 followingRef 里。
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
@@ -388,17 +397,33 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     setExpandedReports((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  /** Wording fallback only: recover the recipient from hand-off phrasing such as "→ dev：…". */
-  const findHandoffTarget = (text: string) => {
-    const match = text.match(/(?:已发消息给|转给|转交给|派给|我让|→)\s*[@]?([a-zA-Z0-9_\u4e00-\u9fa5]+)/);
-    if (match) {
-      const name = match[1];
-      const targetBot = allBots.find(
-        (b) => b.name.toLowerCase() === name.toLowerCase() || b.id.toLowerCase() === name.toLowerCase()
-      );
-      if (targetBot) return targetBot;
-    }
-    return null;
+  const toggleBotMessage = (id: string) => {
+    setExpandedBotMessages((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  /** Peer lookup for structured entries: only ids we can resolve in `allBots`, never an invented label. */
+  const botById = (id?: string) => (id ? allBots.find((b) => b.id === id) : undefined);
+  const botDisplayName = (id?: string) => botById(id)?.name ?? id ?? '';
+
+  /**
+   * Wording for a structured bot-to-bot message. The entry says who sent it and to whom, so the
+   * direction is read from ids only — no text parsing (old regex guessed the peer from "→ dev：…").
+   */
+  const describeBotMessage = (entry: ThreadEntry) => {
+    const isOutgoing = Boolean(activeBot && entry.from === activeBot.id);
+    const peerId = isOutgoing ? entry.to : entry.from;
+    const isReply = entry.direction === 'reply';
+    const peerBot = botById(peerId);
+
+    return {
+      isOutgoing,
+      peerBot,
+      peerName: peerBot?.name ?? peerId ?? '',
+      // Four wordings, all symmetric around the peer name: <lead> <name> <tail>.
+      // request/outgoing 已发消息给 dev · request/incoming 收到 pm 的消息 · reply/outgoing 已回复 pm · reply/incoming 收到 dev 的回复
+      lead: isOutgoing ? (isReply ? '已回复' : '已发消息给') : '收到',
+      tail: isOutgoing ? '' : isReply ? '的回复' : '的消息',
+    };
   };
 
   /**
@@ -421,15 +446,17 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   };
 
   /**
-   * Who the hand-off actually went to: the task row is authoritative, the message text only a fallback.
-   * The fallback stays for `note` entries that carry no task number (e.g. "→ dev：…") and for old transcripts.
+   * Who the hand-off actually went to, resolved from ids only: the task row is authoritative,
+   * then the structured `to` / `from` fields. Legacy notes with no task and no ids resolve to null,
+   * which makes the banner fall back to neutral wording instead of guessing from the text.
    */
   const resolveHandoffTarget = (entry: ThreadEntry, task: TeamTask | null) => {
-    if (task) {
-      const fromTask = allBots.find((b) => b.id === task.toBotId);
-      if (fromTask) return fromTask;
+    const candidateIds = [task?.toBotId, entry.to, entry.from];
+    for (const id of candidateIds) {
+      const bot = botById(id);
+      if (bot) return bot;
     }
-    return findHandoffTarget(entry.text);
+    return null;
   };
 
   const handleOpenHandoff = (entry: ThreadEntry, targetBot?: BotConfig) => {
@@ -462,6 +489,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     setHandoffOpen(true);
   };
 
+  // 本次 run 的工具轮次预算：服务端只在 run 进行中带 turns，缺任一条件（未运行 / 未上报）整块不渲染，
+  // 免得顶部栏出现 `0/undefined` 这种半截状态。maxTurns 缺省 = 无上限。
+  const turns = liveState?.running === true && typeof liveState.turns === 'number' ? liveState.turns : null;
+  const maxTurns = typeof liveState?.maxTurns === 'number' && liveState.maxTurns > 0 ? liveState.maxTurns : null;
+  const turnBudgetTight = turns !== null && maxTurns !== null && turns / maxTurns >= 0.8;
+
   return (
     <div className="flex-1 h-full bg-[#fbfbfb] flex flex-col overflow-hidden relative">
       {/* 顶部轻量栏 */}
@@ -489,6 +522,19 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         </div>
 
         <div className="flex items-center gap-1 sm:gap-1.5 flex-shrink-0">
+          {turns !== null && (
+            <span
+              className={`text-[11px] tabular-nums px-1.5 py-0.5 rounded-md border truncate ${
+                turnBudgetTight
+                  ? 'text-amber-700 border-amber-200 bg-amber-50'
+                  : 'text-zinc-500 border-zinc-200 bg-zinc-50'
+              }`}
+              title={`本次回复已用 ${turns} 个工具轮次${maxTurns !== null ? ` / 上限 ${maxTurns}` : ''}`}
+            >
+              ⚡ {turns}{maxTurns !== null ? `/${maxTurns}` : ''}
+            </span>
+          )}
+
           {activeBot && (
             <button
               type="button"
@@ -608,6 +654,125 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               const isDispatchTool =
                 isTool && (entry.toolName === 'assign_task' || entry.toolName === 'delegate_task');
               const isTaskDispatch = isNote || isDispatchTool;
+
+              // Structured bot-to-bot message: peer and direction come from the entry fields, the body is
+              // only revealed on click (it can be a whole spec). Collapsed it stays a pill like the banner.
+              if (entry.role === 'bot-message') {
+                const messageKey = entry.id || String(index);
+                const isExpanded = expandedBotMessages[messageKey];
+                const { isOutgoing, peerBot, peerName, lead, tail } = describeBotMessage(entry);
+
+                return (
+                  <div key={messageKey} className="my-2 flex justify-start">
+                    <div
+                      className={`border border-zinc-200 bg-white shadow-2xs overflow-hidden transition-colors max-w-xl ${
+                        isExpanded ? 'w-full rounded-2xl' : 'rounded-full'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleBotMessage(messageKey)}
+                        aria-expanded={Boolean(isExpanded)}
+                        title={isExpanded ? '收起消息内容' : '展开查看消息内容'}
+                        className="group w-full flex items-center gap-1.5 px-3.5 py-1 text-xs text-zinc-500 hover:bg-zinc-50 transition-colors select-none cursor-pointer"
+                      >
+                        {isOutgoing ? (
+                          <Send className="w-3 h-3 text-zinc-400 group-hover:text-zinc-600 transition-colors flex-shrink-0" />
+                        ) : (
+                          <MessageSquareText className="w-3 h-3 text-zinc-400 group-hover:text-zinc-600 transition-colors flex-shrink-0" />
+                        )}
+
+                        <span className="font-normal text-[11.5px] text-zinc-400">{lead}</span>
+
+                        {peerName && (
+                          <span className="inline-flex items-center gap-1 font-semibold text-zinc-800 min-w-0">
+                            {peerBot && (
+                              <BotAvatarIcon name={peerName} avatar={peerBot.avatar} size="xs" />
+                            )}
+                            <span className="truncate group-hover:text-emerald-700 transition-colors">{peerName}</span>
+                          </span>
+                        )}
+
+                        {tail && peerName && <span className="text-[11.5px] text-zinc-400 flex-shrink-0">{tail}</span>}
+
+                        {isExpanded ? (
+                          <ChevronDown className="w-3 h-3 ml-auto text-zinc-400 flex-shrink-0" />
+                        ) : (
+                          <ChevronRight className="w-3 h-3 ml-auto text-zinc-400 flex-shrink-0" />
+                        )}
+                      </button>
+
+                      {isExpanded && (
+                        <div className="px-3.5 pt-1 pb-2.5 border-t border-zinc-100 whitespace-pre-wrap text-xs text-zinc-700 max-h-60 overflow-y-auto select-text">
+                          {entry.text}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              }
+
+              // Task card written when a hand-off was dispatched: the row in `tasks` owns the live status,
+              // the entry only carries a snapshot. Without the row the card is informational only.
+              if (entry.role === 'task-card') {
+                const cardKey = entry.id || String(index);
+                const task = entry.taskId ? tasks.find((t) => t.id === entry.taskId) : undefined;
+                const badge = compactTaskStatus(task?.status ?? asTaskStatus(entry.status));
+                const targetName = botDisplayName(entry.to);
+
+                return (
+                  <div key={cardKey} className="my-2 max-w-xl">
+                    <button
+                      type="button"
+                      disabled={!task}
+                      onClick={
+                        task
+                          ? () => {
+                              setCurrentHandoffTask(task);
+                              setHandoffOpen(true);
+                            }
+                          : undefined
+                      }
+                      title={entry.text}
+                      className={`w-full flex items-center gap-2 rounded-xl border border-zinc-200/80 bg-white px-3 py-2 text-xs text-left shadow-2xs transition-colors ${
+                        task ? 'hover:bg-zinc-50 cursor-pointer' : 'cursor-default opacity-80'
+                      }`}
+                    >
+                      <FileText className="w-3.5 h-3.5 text-zinc-400 flex-shrink-0" />
+                      <span className="flex-1 min-w-0 truncate text-zinc-700">{entry.text || '（无标题任务）'}</span>
+                      {targetName && (
+                        <span className="flex-shrink-0 text-[10px] text-zinc-400">→ {targetName}</span>
+                      )}
+                      <span
+                        className={`flex items-center gap-1 flex-shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${badge.tone}`}
+                      >
+                        <span className={`w-1.5 h-1.5 rounded-full ${badge.dot}`} />
+                        <span>{badge.label}</span>
+                      </span>
+                    </button>
+                  </div>
+                );
+              }
+
+              // `pi.reset`: a new context starts here, so the transcript gets a hairline instead of a bubble.
+              if (entry.role === 'divider') {
+                return (
+                  <div
+                    key={entry.id || index}
+                    role="separator"
+                    className="flex items-center gap-3 my-2 select-none"
+                  >
+                    <div className="flex-1 h-px bg-zinc-200" />
+                    <span
+                      className="min-w-0 text-center break-words text-[11px] text-zinc-400"
+                      title={entry.text}
+                    >
+                      {entry.text || '上下文已重置'}
+                    </span>
+                    <div className="flex-1 h-px bg-zinc-200" />
+                  </div>
+                );
+              }
 
               if (isTaskDispatch) {
                 const prev = entries[index - 1];

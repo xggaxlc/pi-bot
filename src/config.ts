@@ -34,14 +34,20 @@ export const PATHS = {
 
 export const DEFAULTS = {
   port: Number(process.env.PI_BOT_PORT ?? 3210),
-  /** Tool rounds one run may take before it is cut off. */
-  maxTurns: 40,
+  /**
+   * Tool rounds one run may take before it is cut off. A circuit breaker against a looping run, not a
+   * budget for the workflow: keep it high enough that a long but productive task is never cut.
+   */
+  maxTurns: 200,
   /** Parallel tasks one bot may run. */
   concurrency: 2,
   /** PM → Dev → Tester → … chains deeper than this are refused. */
   maxDepth: 3,
-  /** Wall clock budget of one assigned task, minutes. */
-  taskTimeoutMin: 45,
+  /**
+   * Wall clock budget of one assigned task, minutes. Generous on purpose: a slow model may take hours
+   * on one task, and this timer aborts the run when it fires.
+   */
+  taskTimeoutMin: 180,
   /** Approval requests older than this are treated as denied. */
   askTimeoutSec: 600,
 } as const;

@@ -46,11 +46,17 @@ export interface ThreadEntry {
   id: string;
   conversationId: string;
   kind: string;
-  role: 'user' | 'assistant' | 'tool' | 'note' | 'system';
+  role: 'user' | 'assistant' | 'tool' | 'note' | 'system' | 'bot-message' | 'task-card' | 'divider';
   text: string;
   toolName?: string;
   ts: number;
   taskId?: string;
+  /** `app.bot-message`: sending and receiving bot of the message. */
+  from?: string;
+  to?: string;
+  direction?: 'request' | 'reply';
+  /** `app.task-card`: the task's status when the card was written. */
+  status?: string;
   attachments?: ThreadAttachment[];
 }
 
@@ -69,6 +75,10 @@ export interface LiveStateView {
   failure?: string;
   tools: { callId: string; name: string; status: string; output?: string }[];
   queue?: QueuedSubmission[];
+  /** Tool rounds this run has taken. Resets to 0 on every run. */
+  turns?: number;
+  /** The conversation's cap, so a UI can show `turns/maxTurns`. */
+  maxTurns?: number;
 }
 
 export interface ThreadListener {
@@ -593,6 +603,10 @@ export class Platform {
         }
       | undefined;
     const failure = (live as { runFailure?: { reason: string; detail?: string } } | undefined)?.runFailure;
+    // `pi.live.run.turns` counts the tool rounds of the run in flight; `pi.agent.maxTurns` is its cap
+    // (unset there means no limit). Both are read straight from the docs so no extra bookkeeping is kept.
+    const turns = (live?.run as { turns?: unknown } | undefined)?.turns;
+    const maxTurns = (view.docs['pi.agent'] as { maxTurns?: unknown } | undefined)?.maxTurns;
 
     const inbox = view.docs['pi.inbox'] as {
       items?: Array<{ id: unknown; mode?: string; content?: unknown; entry?: { data?: { text?: unknown } } }>;
@@ -624,6 +638,8 @@ export class Platform {
         output: tool.output,
       })),
       queue,
+      turns: typeof turns === 'number' && Number.isFinite(turns) ? turns : undefined,
+      maxTurns: typeof maxTurns === 'number' && maxTurns > 0 ? Math.floor(maxTurns) : undefined,
     };
   }
 
@@ -637,6 +653,42 @@ export class Platform {
     if (record.kind === 'app.note') {
       const data = (record.data ?? {}) as { text?: string };
       return { ...base, role: 'note', text: data.text ?? '' };
+    }
+    // Structured hand-offs: the model reads the `pi.user` message of the same entry, the UI reads
+    // these fields instead of guessing the peer from the text (see toThreadEntry in web).
+    if (record.kind === 'app.bot-message') {
+      const data = (record.data ?? {}) as {
+        from?: string;
+        to?: string;
+        text?: string;
+        direction?: string;
+        taskId?: string;
+      };
+      return {
+        ...base,
+        role: 'bot-message',
+        text: data.text ?? '',
+        from: data.from,
+        to: data.to,
+        direction: data.direction === 'reply' ? 'reply' : data.direction === 'request' ? 'request' : undefined,
+        taskId: data.taskId ?? base.taskId,
+      };
+    }
+    if (record.kind === 'app.task-card') {
+      const data = (record.data ?? {}) as { taskId?: string; to?: string; title?: string; status?: string };
+      return {
+        ...base,
+        role: 'task-card',
+        text: data.title ?? '',
+        taskId: data.taskId ?? base.taskId,
+        to: data.to,
+        status: data.status,
+      };
+    }
+    if (record.kind === 'pi.reset') {
+      // A reset starts a new context; the handoff text, when there is one, rides in its user message.
+      const handoff = extractText(record.model?.[0]?.content).trim();
+      return { ...base, role: 'divider', text: handoff ? `上下文已重置：${handoff}` : '上下文已重置' };
     }
     const message = record.model?.[0] as { role: string; content?: unknown; toolName?: string } | undefined;
     if (!message) return undefined;
@@ -818,12 +870,21 @@ export class Platform {
       return { ok: false, message: `派发失败：${error instanceof Error ? error.message : String(error)}` };
     }
 
-    // A note in the delegator's thread so the hand-off is visible in the transcript.
+    // A task card in the delegator's thread so the hand-off is visible in the transcript. The
+    // executor needs no card of its own: it runs on the spec as its user message.
     const delegator = await this.harness.conversation(conversationIdOf(input.fromConversationId), ctx);
     await delegator?.submit(
       {
         type: 'write',
-        entry: { kind: 'app.note', data: { text: `→ ${target.id}：${input.title}（任务 #${taskId}）` } },
+        entry: {
+          kind: 'app.task-card',
+          data: {
+            taskId,
+            to: target.id,
+            title: input.title,
+            status: this.db.getTask(taskId)?.status ?? 'queued',
+          },
+        },
       },
       ctx,
     );
@@ -903,7 +964,15 @@ export class Platform {
         type: 'input',
         content: `[来自 ${input.fromBotId} 的消息]\n${input.text}`,
         whenBusy: input.mode,
-        entry: { kind: 'app.chat', data: { author: input.fromBotId } },
+        entry: {
+          kind: 'app.bot-message',
+          data: {
+            from: input.fromBotId,
+            to: target.id,
+            text: input.text,
+            direction: 'request',
+          },
+        },
       },
       ctx,
     );

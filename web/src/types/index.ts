@@ -102,11 +102,19 @@ export interface ThreadEntry {
   id: string;
   conversationId: string;
   kind: string;
-  role: 'user' | 'assistant' | 'tool' | 'note' | 'system';
+  /** Structured entries: bot-to-bot messages, task cards and context resets come with their own role instead of being re-parsed from text. */
+  role: 'user' | 'assistant' | 'tool' | 'note' | 'system' | 'bot-message' | 'task-card' | 'divider';
   text: string;
   toolName?: string;
   ts: number;
   taskId?: string;
+  /** `app.bot-message`: sending / receiving bot id. */
+  from?: string;
+  to?: string;
+  /** `app.bot-message`: 'request' = a task hand-off, 'reply' = the executor's result coming back. */
+  direction?: 'request' | 'reply';
+  /** `app.task-card`: the task status at the time the card was written. */
+  status?: string;
   attachments?: ThreadAttachment[];
 }
 
@@ -125,6 +133,10 @@ export interface LiveStateView {
   failure?: string;
   tools: { callId: string; name: string; status: string; output?: string }[];
   queue?: QueuedSubmission[];
+  /** 本次 run 已用的工具轮数，每 run 重置为 0；未运行或未上报时缺省。 */
+  turns?: number;
+  /** 会话的工具轮次上限；缺省表示无上限。 */
+  maxTurns?: number;
 }
 
 export type TaskStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'timeout';
