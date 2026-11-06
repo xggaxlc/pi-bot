@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context, JsonValue } from '@earendil-works/chord';
-import { Harness, createRegistry, InboxDoc } from '@earendil-works/pi-durable';
-import type { Conversation, ConversationId, ConversationView, EntryRecord, Extension, TaskId, Tx } from '@earendil-works/pi-durable';
+import { ConversationBusy, Harness, createRegistry, InboxDoc } from '@earendil-works/pi-durable';
+import type { Conversation, ConversationId, ConversationView, EntryRecord, Extension, Submission, TaskId, Tx } from '@earendil-works/pi-durable';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { PATHS, DEFAULTS, botSkillsDir, botUploadsDir, ensureDir } from '../config.js';
@@ -910,24 +910,38 @@ export class Platform {
     const conversation = await this.harness.conversation(conversationIdOf(task.conversationId), ctx);
     if (!conversation) return { ok: false, message: '任务会话不存在' };
 
-    if (input.mode === 'interrupt') await conversation.abort(ctx);
-    const submission = await conversation.submit(
-      {
-        type: 'input',
-        content: input.text,
-        whenBusy: input.mode === 'interrupt' ? 'followUp' : input.mode,
-        // Structured hand-off so the executor sees the bot-message card, same shape as sendBotMessage.
-        entry: {
-          kind: 'app.bot-message',
-          data: {
-            from: input.fromBotId,
-            to: task.toBotId,
-            text: input.text,
-            direction: 'request',
-            taskId: task.id,
-          },
-        },
-      },
+    // The task runs in the bot's chat dm, which the user and the other bots share, so an interrupt must not
+    // abort it: `Conversation.abort()` withdraws every queued input and would cut off the user's own run.
+    // Withdraw only this task's hand-off while it is still queued. Once placed it cannot be withdrawn, so the
+    // new text steers the run (and queues behind it when a steer is refused between tool rounds).
+    if (input.mode === 'interrupt') {
+      // `submissionByRequest` is a `Tx` read, not a `Harness` method: look the hand-off up in a read-only commit
+      // (no writes before it, so no `ReadAfterWrite`), then withdraw it through `Harness.abortSubmission`.
+      const conversationId = conversationIdOf(task.conversationId);
+      const handoffId = await this.harness.commit(async (tx) => {
+        const record = await tx.submissionByRequest(conversationId, `assign:${task.id}`);
+        // Only a queued hand-off is worth withdrawing; a placed one is answered `already_placed` below.
+        return record?.status === 'queued' ? record.id : undefined;
+      }, ctx);
+      const outcome = handoffId ? await this.harness.abortSubmission(handoffId, ctx, conversationId) : 'not_found';
+      const withdrawn = outcome === 'aborted';
+      const mode = withdrawn ? 'followUp' : 'steer';
+      const { submission, used } = await this.admitTaskMessage(conversation, input, mode, ctx);
+      this.updateTaskProgress(task.id, withdrawn ? '收到改口指令（原派发已撤回）' : '收到改口指令（干预执行中）');
+      return {
+        ok: true,
+        message: withdrawn
+          ? `已撤回任务 #${task.id} 排队中的派发（原指令未执行），新指令已投递（submission ${submission.id}）。注意：该任务会以「未完成」收尾。`
+          : used === 'steer'
+            ? `无法中断已开始的执行，已改为干预：任务 #${task.id} 会在当前工具轮结束后看到新指令（submission ${submission.id}）。`
+            : `无法中断已开始的执行，已改为补充要求：任务 #${task.id} 当前轮次结束后再处理（submission ${submission.id}）。`,
+      };
+    }
+
+    const { submission } = await this.admitTaskMessage(
+      conversation,
+      input,
+      input.mode === 'followUp' ? 'followUp' : 'steer',
       ctx,
     );
     this.updateTaskProgress(task.id, input.mode === 'steer' ? '收到改口指令' : '收到补充要求');
@@ -937,6 +951,44 @@ export class Platform {
         input.mode === 'steer' ? '它会在当前工具轮结束后看到。' : ''
       }`,
     };
+  }
+
+  /**
+   * Admit one instruction into the task's dm, preferring `mode` and falling back to `followUp` when a steer
+   * is refused (a run that is not at a tool boundary cannot be steered). Never aborts the conversation.
+   */
+  private async admitTaskMessage(
+    conversation: Conversation,
+    input: { taskId: string; text: string; fromBotId: string },
+    mode: 'steer' | 'followUp',
+    context: Context,
+  ): Promise<{ submission: Submission; used: 'steer' | 'followUp' }> {
+    const send = (whenBusy: 'steer' | 'followUp') =>
+      conversation.submit(
+        {
+          type: 'input',
+          content: input.text,
+          whenBusy,
+          // Structured hand-off so the executor sees the bot-message card, same shape as sendBotMessage.
+          entry: {
+            kind: 'app.bot-message',
+            data: {
+              from: input.fromBotId,
+              to: this.db.getTask(input.taskId)?.toBotId ?? '',
+              text: input.text,
+              direction: 'request',
+              taskId: input.taskId,
+            },
+          },
+        },
+        context,
+      );
+    try {
+      return { submission: await send(mode), used: mode };
+    } catch (error) {
+      if (mode !== 'steer' || !(error instanceof ConversationBusy)) throw error;
+      return { submission: await send('followUp'), used: 'followUp' };
+    }
   }
 
   async cancelTask(input: { taskId: string; reason: string; fromBotId: string }): Promise<{ ok: boolean; message: string }> {

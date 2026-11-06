@@ -1,5 +1,5 @@
 import { AssistantEntry, defineTask } from '@earendil-works/pi-durable';
-import type { ConversationId, EntryRecord, SettledSubmissionRecord } from '@earendil-works/pi-durable';
+import type { ConversationId, Cursor, EntryId, EntryRecord, SettledSubmissionRecord, TaskId } from '@earendil-works/pi-durable';
 import type { PluginServices } from './services.js';
 import type { TaskStatus } from '../domain/types.js';
 import { conversationIdOf, conversationKey } from './ids.js';
@@ -34,6 +34,12 @@ export interface AssignmentResult {
  *          answer, and is bounded by a wall-clock timer plus the conversation's `maxTurns`.
  * `report` writes the board row, posts the result back into the delegator's conversation as a
  *          follow-up input, and only then settles.
+ *
+ * The dm is a *shared* conversation: the user and the other bots talk there too, so a single task's
+ * timeout only stops our own waiting. It never aborts the conversation, which would withdraw the user's
+ * run and every other queued input with it. A task that already started keeps running on its own; we
+ * stop collecting its answer instead (see the `timedOut` branch below). Cancelling a task is the
+ * board-level `abort` phase, which likewise touches no conversation.
  *
  * A crash at any point reruns that phase; the `requestId`s keep the submission and the report from
  * being sent twice.
@@ -77,11 +83,6 @@ export function createAssignmentTask(services: PluginServices) {
         if (!handle) throw new Error(`任务会话丢失: ${task.state.checkpoint.conversationId}`);
         const targetId = services.getTask(task.input.taskId)?.toBotId ?? '';
 
-        // The dm keeps the whole chat, so `lastAssistantText` over it would return the previous task's
-        // reply. This anchor is the newest entry before the hand-off; only what comes after it counts.
-        const before = await runtime.context(conversationId, ctx);
-        const anchor = before.entries.at(-1)?.id ?? 0;
-
         services.updateTaskProgress(task.input.taskId, '执行中');
         const submission = await handle.submit(
           {
@@ -123,29 +124,46 @@ export function createAssignmentTask(services: PluginServices) {
         });
 
         if (timedOut) {
-          // Only this hand-off is withdrawn (a queued one), never the whole dm: the chat may also be
-          // running the user's own message, which a conversation abort would cut off.
-          await submission.abort(ctx);
-          services.updateTaskProgress(task.input.taskId, `超时（${task.input.timeoutMin} 分钟）`);
-          await runtime.commit(
-            () => ({
-              status: 'running',
-              checkpoint: {
-                phase: 'report',
-                conversationId: task.state.checkpoint.conversationId,
-                answer: '',
-                status: 'timeout' as TaskStatus,
-              },
-            }),
-            ctx,
-          );
-          return;
+          // Submission-level stop: a still-queued hand-off is withdrawn, so nothing of ours ever runs.
+          // A placed one cannot be withdrawn ('already_placed'), and we do NOT downgrade to a conversation
+          // abort: that would kill the user's own run and withdraw every other bot's queued input in this
+          // shared dm. The run finishes with nobody collecting its answer, and the board says so.
+          const outcome = await submission.abort(ctx);
+          if (outcome !== 'settled') {
+            services.updateTaskProgress(
+              task.input.taskId,
+              outcome === 'aborted'
+                ? `超时（${task.input.timeoutMin} 分钟，已撤回排队中的派发）`
+                : `超时（${task.input.timeoutMin} 分钟，任务仍可能在后台跑完）`,
+            );
+            await runtime.commit(
+              () => ({
+                status: 'running',
+                checkpoint: {
+                  phase: 'report',
+                  conversationId: task.state.checkpoint.conversationId,
+                  answer: '',
+                  status: 'timeout' as TaskStatus,
+                },
+              }),
+              ctx,
+            );
+            return;
+          }
+          // Settled in the same instant the timer fired: keep the result instead of reporting a timeout.
+          settled = await submission.wait(ctx);
         }
 
-        const view = await runtime.context(conversationId, ctx);
-        const settledStatus = settled?.status === 'done' ? 'done' : 'failed';
-        const answer = settled && settledStatus === 'done' ? answerFrom(view.entries, settled, anchor, task.input.taskId) : '';
-        const status: TaskStatus = settledStatus === 'done' ? 'completed' : 'failed';
+        // Read from the dm's raw history rather than `context()`: a reset or a compaction moves the head
+        // past the entry, while `entries()` returns it either way.
+        let answer = '';
+        if (settled?.status === 'done' && targetId) {
+          const dm = await services.ensureDmThread(targetId);
+          answer = await answerFrom(settled, task.input.taskId, (query, cursor) =>
+            dm.entries(query, ENTRY_PAGE, cursor, ctx),
+          );
+        }
+        const status: TaskStatus = settled?.status === 'done' ? 'completed' : 'failed';
         if (status === 'failed' && settled && 'reason' in settled) {
           services.updateTaskProgress(task.input.taskId, `未完成: ${String(settled.reason)}`);
         }
@@ -248,38 +266,75 @@ export function createAssignmentTask(services: PluginServices) {
   });
 }
 
+/** Entry ids are global and monotonic, so a page window is an ID range. */
+type EntryPage = { readonly items: readonly EntryRecord[]; readonly next?: Cursor };
+
+/** `Conversation.entries()`: fork-aware raw history, including what a reset or compaction hid. */
+export type ReadEntries = (
+  query: { readonly minEntryId?: EntryId; readonly maxEntryId?: EntryId; readonly order?: 'ascending' | 'descending' },
+  cursor: Cursor | undefined,
+) => Promise<EntryPage>;
+
+/** `Conversation.entries()` page size, and a cap so a dm with no following hand-off cannot page forever. */
+const ENTRY_PAGE = 100;
+const MAX_PAGES = 20;
+
 /**
- * The answer this submission got, read from the dm's active entries.
+ * The answer this submission got.
  *
- * The dm also holds every earlier turn, so the extraction has to be bounded: `settled.answer` names the
- * exact assistant entry, so another task's reply can never be read as ours. After a compaction moved the
- * head past it, fall back to the last assistant entry after the hand-off itself (its own placement when
- * the record names it, else the pre-submit anchor), stopping at the next task's request.
+ * Read from raw history, not `context()`: a reset or a compaction moves the head past an entry, and
+ * `entries()` still returns it. `settled.answer` names the exact assistant entry, so the common path is one
+ * bounded read and no scanning. Only when that entry yields no text do we page forward from the hand-off,
+ * stopping at the next task's hand-off (or at a new user turn): the dm also holds every earlier turn and
+ * every later one, so an unbounded "last assistant text" would hand back someone else's reply.
+ *
+ * `read` is `undefined` when the dm cannot be resolved; extraction then yields nothing rather than guessing.
  */
-export function answerFrom(
-  entries: readonly EntryRecord[],
+export async function answerFrom(
   settled: SettledSubmissionRecord,
-  anchor: number,
   taskId: string,
-): string {
+  read: ReadEntries | undefined,
+): Promise<string> {
   // An unanswered hand-off produced no answer: anything after it belongs to someone else.
-  if (settled.status !== 'done') return '';
-  const exact = entries.find((record) => record.id === settled.answer);
-  const exactText = exact ? lastAssistantText(exact.model ?? []) : '';
+  if (settled.status !== 'done' || !read) return '';
+
+  // 1. The record names its answer entry: one read, no scan, unaffected by the head.
+  const exact = await read({ minEntryId: settled.answer, maxEntryId: settled.answer }, undefined);
+  const exactText = lastAssistantText(exact.items[0]?.model ?? []);
   if (exactText.trim()) return exactText;
-  const boundary = settled.entry ?? anchor;
-  for (let i = entries.length - 1; i >= 0; i -= 1) {
-    const record = entries[i];
-    if (record.id <= boundary) break;
-    // The next hand-off in the same dm: our answer, if any, sits before it.
-    if (record.kind === 'app.bot-message') {
-      const data = record.data as { taskId?: string; direction?: string } | undefined;
-      if (data?.direction === 'request' && data.taskId !== taskId) break;
+
+  // 2. Fallback: page the raw history forward from the hand-off's own entry, keeping the last assistant
+  //    text before the next hand-off. `settled.entry` is always set for a done submission.
+  let cursor: Cursor | undefined;
+  let ownTaskId: TaskId | undefined;
+  let answer = '';
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const chunk = await read({ minEntryId: settled.entry, order: 'ascending' }, cursor);
+    for (const record of chunk.items) {
+      const data = record.kind === 'app.bot-message'
+        ? (record.data as { taskId?: string; direction?: string } | undefined)
+        : undefined;
+      if (data?.direction === 'request' && data.taskId === taskId) ownTaskId ??= record.byTaskId;
+      if (endsInterval(record, taskId, ownTaskId)) return answer;
+      const text = lastAssistantText(record.model ?? []);
+      if (text.trim()) answer = text;
     }
-    const text = lastAssistantText(record.model ?? []);
-    if (text.trim()) return text;
+    cursor = chunk.next;
+    if (!cursor) break;
   }
-  return '';
+  return answer;
+}
+
+/** Whether this entry belongs to someone else's turn, which ends the interval we may read from. */
+function endsInterval(record: EntryRecord, taskId: string, ownTaskId: TaskId | undefined): boolean {
+  // A new user turn: whatever the bot answers after it answers the user, not us.
+  if (record.kind === 'app.chat') return true;
+  if (record.kind !== 'app.bot-message') return false;
+  const data = record.data as { taskId?: string; direction?: string } | undefined;
+  if (data?.direction !== 'request') return false;
+  // The next hand-off in the same dm. Ours carry our task id; before one is seen, compare the appending task.
+  if (data.taskId !== undefined) return data.taskId !== taskId;
+  return ownTaskId !== undefined && record.byTaskId !== undefined && record.byTaskId !== ownTaskId;
 }
 
 /** The last assistant text in a context, which is the worker's answer. */

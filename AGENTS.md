@@ -24,6 +24,9 @@ npm run dev                       # watch 模式（会成为 live 实例，慎�
 
 ## 3. 红线（违反会直接让用户失联）
 
+0. **live 实例从独立目录运行**：`/Users/duwei/MyProject/pi-bot-master-run`（只跑已提交的 commit），端口 3210，数据 `~/.pi-bot`。**不要在工作区 `/Users/duwei/MyProject/pi-bot` 里启动服务** —— 工作区经常有未提交的半成品，曾因一个编译错误把 live 打挂、用户失联。
+   让改动生效的方式：提交 + push → 在 live 目录 `git pull` → `npm run build:web` → 重启 live。
+
 1. **不要碰正在运行的 `localhost:3210` 实例**：不 kill、不重启、不改它的数据目录。
 2. 需要起实例验证时：`PI_BOT_DATA=$(mktemp -d)` + `PI_BOT_PORT` 用 **3400 以上**空闲端口；结束时只 kill 自己记录的 PID，**不要 pkill**。
 3. **不要读工作区外的文件**（尤其 `/tmp` 下的截图）：会触发 `fs.read.outside` 审批，超时即 expired 并导致死循环重试。临时文件放仓库内 `scratch/`，或只输出数字不回读图片。
@@ -70,7 +73,7 @@ npm run dev                       # watch 模式（会成为 live 实例，慎�
 ### 6.2 设置
 
 - 所有全局设置定义在 `src/domain/settings.ts` 的 `SETTINGS` 注册表（schema 驱动：`group/label/type/default/overridable/min/max`）。
-- 分层：`global(settings.yaml) → bot(bot.yaml overrides) → 运行时`；team 层预留。
+- 分层：`global(settings.yaml) → bot(bot.yaml overrides) → 运行时`。team 层已废弃（见 DECISIONS D13），不要再往分层里加 team。
 - **新增设置 = 加一条 spec**，不要在每个 UI 里手写字段。
 - ⚠️ `src/domain/store.ts` 的 `BOT_FIELDS` 白名单必须包含 `overrides`，否则保存 Bot 会抹掉覆盖值。
 
@@ -89,6 +92,8 @@ npm run dev                       # watch 模式（会成为 live 实例，慎�
 | 移动端 `/tmp` 图片审批 | 12 次 expired 死循环 | 见 §3.3 |
 | 撞 `turn_limit` | 任务"未产出结果"但代码已改完 | 用 continue 续跑，别重派 |
 | 前端 typecheck 盲区 | 根 `typecheck` 不覆盖 `web/` | 两条都跑 |
+| **猜底座 API** | 写了 `harness.submissionByRequest`（不存在）→ 编译失败 → live 崩溃、用户失联 | 涉及 pi-durable 的 API，**先读 `node_modules/@earendil-works/pi-durable/dist/**/*.d.ts` 确认签名**，再写代码 |
+| 在工作区启动服务 | 未提交半成品被打挂 | 见 §3.0：live 只从 `pi-bot-master-run` 跑已提交 commit |
 | 构建产物残留 | `public/assets` 堆积旧 hash | `emptyOutDir: true` 已处理 |
 
 ## 8. 提交节奏

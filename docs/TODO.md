@@ -1,0 +1,72 @@
+# TODO / 路线图
+
+> 用户提出的待办，按提出顺序记录。状态：`待做` / `进行中` / `待评审` / `已完成`。
+
+## 0. Bot 对话的后台 subagent（进行中）
+- 目标：Bot 收到消息 → 立即 ack（"正在处理"）→ 实际工作交给 `background: true` 的子会话 → reporter 投回结果。
+- 前置：M1（任务改在 Bot 自己的会话执行）已完成；M2 前端渲染；M3 后台任务。
+- 参考：`docs/prd-bot-messaging.md` §8、§14.4（anchor / worker / reporter 三角色）。
+- 状态：`进行中`
+
+## 1. 侧边栏改为不脱离文档流
+- 现状：`Sidebar` 是 `fixed`（移动端抽屉）/ `md:static`，桌面端占位但交互上仍像浮层。
+- 期望：桌面端把它做成**占据内容区域的常驻栏**（不覆盖内容、可一直开着），移动端仍保持抽屉。
+- 涉及：`web/src/components/Sidebar.tsx`（`aside` 的 `fixed inset-y-0` / `md:static`）、`web/src/App.tsx` 布局容器。
+- 状态：`待做`
+
+## 2. 侧边栏的"协作任务"改造成 TODO 面板
+- 现状：`RightTaskPanel` + 侧边栏任务列表，信息重复且用处不大。
+- 期望：换成一个需要用户处理的 TODO 面板（待办事项），先确认底座是否已有 task 列表能力可复用。
+- 调研点：`harness.watchTaskGraph(context)`（README §Task Graph）、我们自己的 `bot.db` tasks 表、是否要引入独立的 todo store。
+- 状态：`待做`
+
+## 3. 思考（thinking）的展示开关
+- 需求：全局设置 + Bot 级设置里，各有一个"是否显示思考过程"与"思考 UI 如何展示"的开关。
+- 依赖：设置分层（`src/domain/settings.ts` SETTINGS 注册表）已就绪，加 spec 即可；thinking 内容目前在 `liveState.partial` / entry 里。
+- 状态：`待做`
+
+## 4. Chat 显示上下文用量（圆环）
+- 需求：聊天窗口显示当前上下文大小 / 已用比例，用**圆环图**表示，hover 显示文字版百分比与具体 token 数。
+- 数据来源：`pi.usage`（usage/spend）与模型 `contextWindow`（`/api/models` 已暴露 `contextWindow`），当前 compaction 阈值也在设置里。
+- 状态：`待做`
+
+## 5. 聊天输入框打字卡顿（性能）
+- 现象：用户在 chat 输入框打字明显卡顿。
+- 排查方向：`ChatArea` 输入框受 `entries` / `liveState` 高频更新影响而重渲染（每次 SSE 增量都重渲整棵树）；`handleTextareaChange` 每次改 `height` 触发重排；长会话下 `entries.map` 无虚拟化。
+- 初步方案：输入框拆成独立组件 + `React.memo`；textarea 高度调整改 `requestAnimationFrame`；长列表虚拟化或分段渲染。
+- 状态：`待做`
+
+## 6. 服务端压缩/裁剪图片
+- 现状：客户端降采样（webp/jpeg 候选、压不小回退原图），服务端仅做 2000px 硬拒绝。
+- 需求：服务端用 `sharp` 兜底压缩/裁剪，覆盖非浏览器入口，并剥 EXIF。
+- 决策记录：`docs/DECISIONS.md` D10（客户端回退原图 + 服务端 sharp 兜底，sharp 尚未实现）。
+- 状态：`待做`
+
+## 7. Bot 的内置能力提示词（capability prompt）
+- 问题：Bot 不知道自己有哪些能力（创建 Bot、派活、改动设置等），也不会主动告诉用户。
+- 需求：一套内置提示词，声明"你有什么工具/能做什么"，并随功能演进维护。
+- 设计要点：
+  - 与工具注册表联动，**自动生成**能力清单，避免手写提示词漂移。
+  - 新增/修改功能时，提示词自动跟随（或在 CI 里检查提示词与工具列表是否一致）。
+  - `AGENTS.md` 增加一条：新增工具必须同时更新能力提示词来源。
+- 状态：`待做`
+
+## 8. 定时任务（高优先级）
+- 需求：Bot 能按 cron/间隔执行任务（例如每天检查部署、定时汇报）。
+- 可行性：pi-durable 有 durable task 与 `setTimer`（`runtime.setTimer`），日志式持久化可跨重启；需要定义调度器（单进程内 tick + 持久化 next-run）。
+- 注意：与后台 subagent（#0）共用任务基础设施；重启后必须恢复调度。
+- 状态：`待做`（用户标注"非常非常重要"）
+
+## 9. 插件系统 / MCP
+- 需求：按需安装插件给 Bot 增加能力（如 web 搜索）。
+- 现状：已有 `src/plugins/*`（coding / shell / web / memory / skills / todo / team-comm / identity / security），插件清单见 `docs/plugins.json` 与 `src/domain/plugins.ts`。
+- 方向：插件声明式加载 + 能力开关（全局/Bot 级），后续考虑兼容 MCP server。
+- 状态：`待做`
+
+---
+
+## 运维现状（重要）
+
+- **live 实例**：`/Users/duwei/MyProject/pi-bot-master-run`（commit `89659f9`），端口 **3210**，数据 `~/.pi-bot`。
+- **开发工作区**：`/Users/duwei/MyProject/pi-bot`（本仓库），改动完成并 push 后，需要在 live 目录 `git pull` + `npm run build:web` + 重启才能生效。
+- 教训：**未提交的半成品代码曾把 live 打挂**（`platform.ts` 用了不存在的 `harness.submissionByRequest`）。今后：改动先在本地 `npm run typecheck` 通过再提交；live 只从已提交的 commit 启动。

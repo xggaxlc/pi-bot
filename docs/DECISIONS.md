@@ -59,3 +59,10 @@
 ### D12. 分组允许重名
 - **决定**：移除 `createGroup` / `renameGroup` 的"已有同名组"校验，分组一律以 `groupId` 标识。
 - **理由**：用户明确要求允许重名；全仓除该两行外无任何按 name 匹配分组的逻辑，id 由 `uniqueId(slug(name), taken)` 自动去重，不影响稳定性。
+
+### D13. 彻底删除 team 概念
+- **决定**：移除 `TeamConfig`、`bot.team`、`thread.teamId`、`teams.yaml`、团队记忆（`TEAM.md` 与 memory `team` scope）、prompt 里的团队简介，以及 "只有 lead 能派活" 的门禁。
+- **理由**：产品层早已没有 team 概念（前端只剩 1 处占位）。分组（group）是纯 UI 文件夹，Bot 可随时改组，与协作关系无关，不能拿来当 team。
+- **新规则**：**任意 Bot 都能派活给任意 Bot**；护栏只有两条 —— 不能派给自己、`maxDepth`（默认 3）防递归。
+- **`TEAM.md` 内容不迁移**（用户已确认），`~/.pi-bot/teams/` 作为历史数据保留但不再读取。
+- **实施分 5 步**：P1 去门禁（行为）→ P2 数据模型 → P3 记忆 → P4 前端/API → P5 迁移与文档。
