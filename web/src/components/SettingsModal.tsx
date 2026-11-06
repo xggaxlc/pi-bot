@@ -23,6 +23,7 @@ import {
   triggerSummary,
 } from './settings/SettingControl';
 import { ModelCompactionTable } from './settings/ModelCompactionTable';
+import { Hint, clipHint } from './Tooltip';
 
 interface SettingsModalProps {
   open: boolean;
@@ -473,9 +474,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {error ? (
                 <>
                   <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 text-red-500" />
-                  <span className="text-red-600 truncate" title={error}>
-                    {error}
-                  </span>
+                  <Hint label={clipHint(error)}>
+                    <span aria-label="保存失败" className="text-red-600 truncate">
+                      {error}
+                    </span>
+                  </Hint>
                 </>
               ) : saved ? (
                 <>

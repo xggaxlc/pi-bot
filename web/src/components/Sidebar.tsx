@@ -19,6 +19,7 @@ import {
   Pencil,
   X,
 } from 'lucide-react';
+import { Hint } from './Tooltip';
 
 interface SidebarProps {
   bots: BotConfig[];
@@ -153,13 +154,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="ml-1 flex-shrink-0" onClick={(e) => e.stopPropagation()}>
           <DropdownMenu.Root>
             <DropdownMenu.Trigger asChild>
-              <button
-                type="button"
-                className="w-6 h-6 rounded-md flex items-center justify-center opacity-70 md:opacity-30 md:group-hover:opacity-100 hover:bg-zinc-300/60 text-zinc-500 hover:text-zinc-800 transition-all cursor-pointer"
-                title="更多操作"
-              >
-                <MoreVertical className="w-3.5 h-3.5" />
-              </button>
+              <Hint label="更多操作">
+                <button
+                  aria-label="更多操作"
+                  type="button"
+                  className="w-6 h-6 rounded-md flex items-center justify-center opacity-70 md:opacity-30 md:group-hover:opacity-100 hover:bg-zinc-300/60 text-zinc-500 hover:text-zinc-800 transition-all cursor-pointer"
+                >
+                  <MoreVertical className="w-3.5 h-3.5" />
+                </button>
+              </Hint>
             </DropdownMenu.Trigger>
 
             <DropdownMenu.Portal>
@@ -320,13 +323,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   {(onRenameGroup || onDeleteGroup) && (
                     <DropdownMenu.Root>
                       <DropdownMenu.Trigger asChild>
-                        <button
-                          type="button"
-                          className="w-5 h-5 rounded-md flex items-center justify-center opacity-0 group-hover:opacity-100 hover:bg-zinc-200/80 text-zinc-400 hover:text-zinc-700 transition-all cursor-pointer"
-                          title="分组操作"
-                        >
-                          <MoreVertical className="w-3 h-3" />
-                        </button>
+                        <Hint label="分组操作">
+                          <button
+                            aria-label="分组操作"
+                            type="button"
+                            className="w-5 h-5 rounded-md flex items-center justify-center opacity-0 group-hover:opacity-100 hover:bg-zinc-200/80 text-zinc-400 hover:text-zinc-700 transition-all cursor-pointer"
+                          >
+                            <MoreVertical className="w-3 h-3" />
+                          </button>
+                        </Hint>
                       </DropdownMenu.Trigger>
                       <DropdownMenu.Portal>
                         <DropdownMenu.Content
@@ -428,39 +433,45 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
 
         <div className="flex items-center gap-1 text-zinc-400">
-          <button
-            type="button"
-            onClick={() => {
-              onCreateGroup();
-              onCloseMobile?.();
-            }}
-            className="p-1.5 rounded-lg hover:text-zinc-800 hover:bg-zinc-200/60 transition-colors cursor-pointer"
-            title="新建文件夹/分组"
-          >
-            <FolderPlus className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              onCreateBot();
-              onCloseMobile?.();
-            }}
-            className="p-1.5 rounded-lg hover:text-zinc-800 hover:bg-zinc-200/60 transition-colors cursor-pointer"
-            title="新建智能体"
-          >
-            <Plus className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              onOpenSettings();
-              onCloseMobile?.();
-            }}
-            className="p-1.5 rounded-lg hover:text-zinc-800 hover:bg-zinc-200/60 transition-colors cursor-pointer"
-            title="平台与模型设置"
-          >
-            <Settings className="w-4 h-4" />
-          </button>
+          <Hint label="新建文件夹/分组">
+            <button
+              aria-label="新建文件夹/分组"
+              type="button"
+              onClick={() => {
+                onCreateGroup();
+                onCloseMobile?.();
+              }}
+              className="p-1.5 rounded-lg hover:text-zinc-800 hover:bg-zinc-200/60 transition-colors cursor-pointer"
+            >
+              <FolderPlus className="w-4 h-4" />
+            </button>
+          </Hint>
+          <Hint label="新建智能体">
+            <button
+              aria-label="新建智能体"
+              type="button"
+              onClick={() => {
+                onCreateBot();
+                onCloseMobile?.();
+              }}
+              className="p-1.5 rounded-lg hover:text-zinc-800 hover:bg-zinc-200/60 transition-colors cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+            </button>
+          </Hint>
+          <Hint label="平台与模型设置">
+            <button
+              aria-label="平台与模型设置"
+              type="button"
+              onClick={() => {
+                onOpenSettings();
+                onCloseMobile?.();
+              }}
+              className="p-1.5 rounded-lg hover:text-zinc-800 hover:bg-zinc-200/60 transition-colors cursor-pointer"
+            >
+              <Settings className="w-4 h-4" />
+            </button>
+          </Hint>
         </div>
       </div>
 

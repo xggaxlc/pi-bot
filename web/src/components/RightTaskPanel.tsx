@@ -10,6 +10,7 @@ import {
   Layers,
   ArrowRight,
 } from 'lucide-react';
+import { Hint } from './Tooltip';
 
 interface RightTaskPanelProps {
   open: boolean;
@@ -99,14 +100,16 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-7 h-7 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors cursor-pointer"
-            title="折叠面板"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <Hint label="折叠面板">
+            <button
+              aria-label="折叠面板"
+              type="button"
+              onClick={onClose}
+              className="w-7 h-7 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </Hint>
         </div>
 
       {/* 快捷筛选器 */}

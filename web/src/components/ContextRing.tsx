@@ -1,4 +1,5 @@
 import React from 'react';
+import { Hint } from './Tooltip';
 
 interface ContextRingProps {
   /** Prompt tokens of the last response ≈ context in use. */
@@ -39,8 +40,9 @@ export const ContextRing: React.FC<ContextRingProps> = ({ tokens, window }) => {
   const title = `已用 ${formatTokens(tokens)} / ${formatTokens(window)}（${percent}%）`;
 
   return (
-    <span className="inline-flex flex-shrink-0 cursor-help" title={title}>
-      <svg
+    <Hint label={title}>
+      <span className="inline-flex flex-shrink-0 cursor-help">
+        <svg
         viewBox="0 0 36 36"
         className="w-7 h-7"
         role="img"
@@ -78,7 +80,8 @@ export const ContextRing: React.FC<ContextRingProps> = ({ tokens, window }) => {
         >
           {label}
         </text>
-      </svg>
-    </span>
+        </svg>
+      </span>
+    </Hint>
   );
 };

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { SendMode } from '../types';
 import { FILE_ACCEPT, PASTE_FILE_CHARS, pasteFileName } from '../lib/attachments';
 import { Plus, Send } from 'lucide-react';
+import { Hint } from './Tooltip';
 
 // 与旧实现一致：单行 36px，最多长到 180px。
 const MIN_HEIGHT = 36;
@@ -173,15 +174,16 @@ export const Composer: React.FC<ComposerProps> = ({
             event.target.value = '';
           }}
         />
-        <button
-          type="button"
-          onClick={() => fileInputRef.current?.click()}
-          className="w-7 h-7 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors flex-shrink-0 mt-1"
-          title="添加图片或文本文件"
-          aria-label="添加图片或文本文件"
-        >
-          <Plus className="w-4 h-4" />
-        </button>
+        <Hint label="添加图片或文本文件">
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="w-7 h-7 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors flex-shrink-0 mt-1"
+            aria-label="添加图片或文本文件"
+          >
+            <Plus className="w-4 h-4" />
+          </button>
+        </Hint>
 
         <label htmlFor="chat-input" className="sr-only">
           {placeholder ?? '发消息'}
@@ -204,34 +206,36 @@ export const Composer: React.FC<ComposerProps> = ({
 
         <div className="flex items-center gap-1.5 flex-shrink-0">
           {running && (
+            <Hint label="停掉当前回复，马上发送这条。已经排队的消息会排到它后面。">
+              <button
+                type="button"
+                onClick={() => void submit('interrupt')}
+                disabled={!hasContent || sending}
+                className={`px-2.5 h-7 rounded-full text-[11px] font-medium transition-colors ${
+                  hasContent && !sending
+                    ? 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 active:bg-amber-200 cursor-pointer'
+                    : 'bg-zinc-100 text-zinc-300 cursor-not-allowed'
+                }`}
+              >
+                打断
+              </button>
+            </Hint>
+          )}
+          <Hint label={running ? '加入排队' : '发送'}>
             <button
               type="button"
-              onClick={() => void submit('interrupt')}
+              onClick={() => void submit()}
               disabled={!hasContent || sending}
-              title="停掉当前回复，马上发送这条。已经排队的消息会排到它后面。"
-              className={`px-2.5 h-7 rounded-full text-[11px] font-medium transition-colors ${
+              className={`w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all ${
                 hasContent && !sending
-                  ? 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 active:bg-amber-200 cursor-pointer'
+                  ? 'bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white shadow-xs cursor-pointer'
                   : 'bg-zinc-100 text-zinc-300 cursor-not-allowed'
               }`}
             >
-              打断
+              <Send className="w-3.5 h-3.5" />
+              <span className="sr-only">{running ? '加入排队' : '发送'}</span>
             </button>
-          )}
-          <button
-            type="button"
-            onClick={() => void submit()}
-            disabled={!hasContent || sending}
-            className={`w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all ${
-              hasContent && !sending
-                ? 'bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white shadow-xs cursor-pointer'
-                : 'bg-zinc-100 text-zinc-300 cursor-not-allowed'
-            }`}
-            title={running ? '加入排队' : '发送'}
-          >
-            <Send className="w-3.5 h-3.5" />
-            <span className="sr-only">{running ? '加入排队' : '发送'}</span>
-          </button>
+          </Hint>
         </div>
       </div>
       {attachError && (

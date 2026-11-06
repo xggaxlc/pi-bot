@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { Sidebar } from './components/Sidebar';
 import { ChatArea } from './components/ChatArea';
 import { SettingsModal } from './components/SettingsModal';
+import { TooltipProvider } from './components/Tooltip';
 import { EditBotModal } from './components/EditBotModal';
 import { CreateBotModal } from './components/CreateBotModal';
 import { GroupNameModal } from './components/GroupNameModal';
@@ -540,98 +541,100 @@ export default function App() {
   );
 
   return (
-    <div className="flex h-full h-[100dvh] w-full overflow-hidden bg-white text-zinc-900 font-sans relative">
-      {/* 左侧边栏 */}
-      <Sidebar
-        bots={bots}
-        groups={groups}
-        activeBotId={activeBotId}
-        botStatuses={botStatuses}
-        runningBotIds={runningBotIds}
-        isLiveRunning={Boolean(liveState?.running)}
-        approvals={approvals}
-        mobileOpen={mobileMenuOpen}
-        onCloseMobile={() => setMobileMenuOpen(false)}
-        onSelectBot={(botId) => {
-          setActiveBotId(botId);
-          setMobileMenuOpen(false);
-        }}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onCreateBot={() => setCreateBotOpen(true)}
-        onCreateGroup={() => setCreateGroupOpen(true)}
-        onMoveBot={handleMoveBot}
-        onEditBot={(bot) => setEditingBot(bot)}
-        onCloneBot={(bot) => setCloningBot(bot)}
-        onDeleteBot={handleDeleteBot}
-        onDeleteGroup={handleDeleteGroup}
-        onRenameGroup={handleRenameGroup}
-      />
+    <TooltipProvider delayDuration={120} skipDelayDuration={300}>
+      <div className="flex h-full h-[100dvh] w-full overflow-hidden bg-white text-zinc-900 font-sans relative">
+        {/* 左侧边栏 */}
+        <Sidebar
+          bots={bots}
+          groups={groups}
+          activeBotId={activeBotId}
+          botStatuses={botStatuses}
+          runningBotIds={runningBotIds}
+          isLiveRunning={Boolean(liveState?.running)}
+          approvals={approvals}
+          mobileOpen={mobileMenuOpen}
+          onCloseMobile={() => setMobileMenuOpen(false)}
+          onSelectBot={(botId) => {
+            setActiveBotId(botId);
+            setMobileMenuOpen(false);
+          }}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onCreateBot={() => setCreateBotOpen(true)}
+          onCreateGroup={() => setCreateGroupOpen(true)}
+          onMoveBot={handleMoveBot}
+          onEditBot={(bot) => setEditingBot(bot)}
+          onCloneBot={(bot) => setCloningBot(bot)}
+          onDeleteBot={handleDeleteBot}
+          onDeleteGroup={handleDeleteGroup}
+          onRenameGroup={handleRenameGroup}
+        />
 
-      {/* 主对话区 */}
-      <ChatArea
-        activeBot={activeBot}
-        allBots={bots}
-        availableModels={availableModels}
-        entries={entries}
-        liveState={liveState}
-        tasks={tasks}
-        approvals={approvals}
-        onOpenMobileMenu={() => setMobileMenuOpen(true)}
-        onSendMessage={handleSendMessage}
-        onResetThread={handleResetThread}
-        onSelectBot={(botId) => {
-          setActiveBotId(botId);
-          setMobileMenuOpen(false);
-        }}
-        onUpdateBot={handleUpdateBot}
-        onSteerQueue={handleSteerQueue}
-        onCancelQueue={handleCancelQueue}
-        onEditQueue={handleEditQueue}
-        onDecideApproval={handleDecideApproval}
-      />
+        {/* 主对话区 */}
+        <ChatArea
+          activeBot={activeBot}
+          allBots={bots}
+          availableModels={availableModels}
+          entries={entries}
+          liveState={liveState}
+          tasks={tasks}
+          approvals={approvals}
+          onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          onSendMessage={handleSendMessage}
+          onResetThread={handleResetThread}
+          onSelectBot={(botId) => {
+            setActiveBotId(botId);
+            setMobileMenuOpen(false);
+          }}
+          onUpdateBot={handleUpdateBot}
+          onSteerQueue={handleSteerQueue}
+          onCancelQueue={handleCancelQueue}
+          onEditQueue={handleEditQueue}
+          onDecideApproval={handleDecideApproval}
+        />
 
-      <SettingsModal
-        open={settingsOpen}
-        onOpenChange={setSettingsOpen}
-        activeBot={activeBot}
-        allBots={bots}
-        availableModels={availableModels}
-        compaction={compaction}
-        onSaveCompaction={handleSaveCompaction}
-        onUpdateBot={handleUpdateBot}
-      />
+        <SettingsModal
+          open={settingsOpen}
+          onOpenChange={setSettingsOpen}
+          activeBot={activeBot}
+          allBots={bots}
+          availableModels={availableModels}
+          compaction={compaction}
+          onSaveCompaction={handleSaveCompaction}
+          onUpdateBot={handleUpdateBot}
+        />
 
-      <EditBotModal
-        bot={editingBot}
-        open={Boolean(editingBot)}
-        onOpenChange={(open) => { if (!open) setEditingBot(null); }}
-        globalCompaction={compaction}
-        onSaved={loadBootstrap}
-      />
+        <EditBotModal
+          bot={editingBot}
+          open={Boolean(editingBot)}
+          onOpenChange={(open) => { if (!open) setEditingBot(null); }}
+          globalCompaction={compaction}
+          onSaved={loadBootstrap}
+        />
 
-      {/* 新建 Bot 对话框 */}
-      <CreateBotModal
-        open={createBotOpen}
-        onOpenChange={setCreateBotOpen}
-        groups={groups}
-        onCreate={handleCreateBot}
-      />
+        {/* 新建 Bot 对话框 */}
+        <CreateBotModal
+          open={createBotOpen}
+          onOpenChange={setCreateBotOpen}
+          groups={groups}
+          onCreate={handleCreateBot}
+        />
 
-      {/* 新建文件夹/分组 对话框 */}
-      <GroupNameModal
-        open={createGroupOpen}
-        onOpenChange={setCreateGroupOpen}
-        mode="create"
-        onSubmit={handleCreateGroup}
-      />
+        {/* 新建文件夹/分组 对话框 */}
+        <GroupNameModal
+          open={createGroupOpen}
+          onOpenChange={setCreateGroupOpen}
+          mode="create"
+          onSubmit={handleCreateGroup}
+        />
 
-      {/* 克隆智能体 对话框 */}
-      <CloneBotModal
-        open={Boolean(cloningBot)}
-        onOpenChange={(open) => { if (!open) setCloningBot(null); }}
-        bot={cloningBot}
-        onClone={handleCloneBot}
-      />
-    </div>
+        {/* 克隆智能体 对话框 */}
+        <CloneBotModal
+          open={Boolean(cloningBot)}
+          onOpenChange={(open) => { if (!open) setCloningBot(null); }}
+          bot={cloningBot}
+          onClone={handleCloneBot}
+        />
+      </div>
+    </TooltipProvider>
   );
 }

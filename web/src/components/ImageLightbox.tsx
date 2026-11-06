@@ -1,6 +1,7 @@
 import React from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { ChevronLeft, ChevronRight, ExternalLink, X } from 'lucide-react';
+import { Hint } from './Tooltip';
 
 export interface LightboxImage {
   url: string;
@@ -53,16 +54,17 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({ images, index, onI
           {/* 右上角：原图 / 关闭 */}
           <div className="absolute top-3 right-3 flex items-center gap-1.5 z-10">
             {current && (
-              <a
-                href={current.url}
-                target="_blank"
-                rel="noreferrer"
-                title="在新标签打开原图"
-                className="inline-flex items-center gap-1 px-2.5 h-8 rounded-full bg-white/10 text-white/90 hover:bg-white/20 hover:text-white transition-colors text-[11px]"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">原图</span>
-              </a>
+              <Hint label="在新标签打开原图">
+                <a
+                  href={current.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 h-8 rounded-full bg-white/10 text-white/90 hover:bg-white/20 hover:text-white transition-colors text-[11px]"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">原图</span>
+                </a>
+              </Hint>
             )}
             <Dialog.Close asChild>
               <button

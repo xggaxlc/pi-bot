@@ -6,6 +6,7 @@ import { BotAvatarIcon } from './BotAvatarIcon';
 import { MessageRenderer } from './MessageRenderer';
 import { MessageDialog } from './MessageDialog';
 import { api } from '../lib/api';
+import { Hint } from './Tooltip';
 
 interface BotHandoffDialogProps {
   open: boolean;
@@ -196,16 +197,18 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
               {current.title && <div className="pl-8 text-[11px] text-zinc-400">{current.title}</div>}
 
               {spec ? (
-                <button
-                  type="button"
-                  onClick={() => setSpecOpen(true)}
-                  title="查看任务说明全文"
-                  className="block w-full text-left pl-8 pr-2 py-1 rounded-lg text-[13px] leading-relaxed text-zinc-800 hover:bg-zinc-50 transition-colors cursor-pointer"
-                >
-                  <div className="line-clamp-6">
-                    <MessageRenderer content={spec} allBots={allBots} />
-                  </div>
-                </button>
+                <Hint label="查看任务说明全文">
+                  <button
+                    aria-label="查看任务说明全文"
+                    type="button"
+                    onClick={() => setSpecOpen(true)}
+                    className="block w-full text-left pl-8 pr-2 py-1 rounded-lg text-[13px] leading-relaxed text-zinc-800 hover:bg-zinc-50 transition-colors cursor-pointer"
+                  >
+                    <div className="line-clamp-6">
+                      <MessageRenderer content={spec} allBots={allBots} />
+                    </div>
+                  </button>
+                </Hint>
               ) : (
                 <div className="pl-8 text-[13px] text-zinc-400">（任务说明为空）</div>
               )}

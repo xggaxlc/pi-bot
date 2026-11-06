@@ -1,6 +1,7 @@
 import React from 'react';
 import { Trash2 } from 'lucide-react';
 import { formatTokensAsK } from './SettingControl';
+import { Hint } from '../Tooltip';
 
 interface ModelCompactionTableProps {
   /** 模型 key，`<provider>/<modelId>`，已去重排序。 */
@@ -52,9 +53,11 @@ export const ModelCompactionTable: React.FC<ModelCompactionTableProps> = ({
             return (
               <tr key={modelKey} className="border-t border-zinc-100">
                 <td className="px-2.5 py-1.5">
-                  <span className="block truncate max-w-[190px] font-mono text-[11px] text-zinc-700" title={modelKey}>
-                    {modelKey}
-                  </span>
+                  <Hint label={modelKey}>
+                    <span aria-label={modelKey} className="block truncate max-w-[190px] font-mono text-[11px] text-zinc-700">
+                      {modelKey}
+                    </span>
+                  </Hint>
                   {overridden && <span className="text-[10px] text-emerald-600">已覆盖</span>}
                 </td>
                 <td className="px-2.5 py-1.5 text-right">
@@ -71,16 +74,17 @@ export const ModelCompactionTable: React.FC<ModelCompactionTableProps> = ({
                   />
                 </td>
                 <td className="px-2.5 py-1.5 text-right">
-                  <button
-                    type="button"
-                    disabled={disabled || (draft === '' && !overridden)}
-                    onClick={() => onChange(modelKey, '')}
-                    title="清除该模型的覆盖"
-                    className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[10.5px] text-zinc-500 hover:text-red-600 hover:bg-red-50 disabled:text-zinc-300 disabled:hover:bg-transparent disabled:cursor-not-allowed transition-colors"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                    清除
-                  </button>
+                  <Hint label="清除该模型的覆盖">
+                    <button
+                      type="button"
+                      disabled={disabled || (draft === '' && !overridden)}
+                      onClick={() => onChange(modelKey, '')}
+                      className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[10.5px] text-zinc-500 hover:text-red-600 hover:bg-red-50 disabled:text-zinc-300 disabled:hover:bg-transparent disabled:cursor-not-allowed transition-colors"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      清除
+                    </button>
+                  </Hint>
                 </td>
               </tr>
             );

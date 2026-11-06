@@ -6,6 +6,7 @@ import { vscDarkPlus } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import { Check, Copy, ChevronDown, ChevronRight, Sparkles, FileCode } from 'lucide-react';
 import { BotAvatarIcon } from './BotAvatarIcon';
 import { BotConfig } from '../types';
+import { Hint } from './Tooltip';
 
 interface MessageRendererProps {
   content: string;
@@ -228,24 +229,26 @@ const CodeBlock: React.FC<{ language: string; value: string }> = ({ language, va
           <FileCode className="w-3.5 h-3.5 text-zinc-500" />
           {language || 'code'}
         </span>
-        <button
-          type="button"
-          onClick={onCopy}
-          className="flex items-center gap-1 px-2 py-0.5 rounded text-[11px] hover:bg-zinc-700/60 text-zinc-400 hover:text-zinc-200 transition-colors"
-          title="复制代码"
-        >
-          {copied ? (
-            <>
-              <Check className="w-3 h-3 text-emerald-400" />
-              <span className="text-emerald-400 font-medium">已复制</span>
-            </>
-          ) : (
-            <>
-              <Copy className="w-3 h-3" />
-              <span>复制</span>
-            </>
-          )}
-        </button>
+        <Hint label="复制代码">
+          <button
+            aria-label="复制代码"
+            type="button"
+            onClick={onCopy}
+            className="flex items-center gap-1 px-2 py-0.5 rounded text-[11px] hover:bg-zinc-700/60 text-zinc-400 hover:text-zinc-200 transition-colors"
+          >
+            {copied ? (
+              <>
+                <Check className="w-3 h-3 text-emerald-400" />
+                <span className="text-emerald-400 font-medium">已复制</span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-3 h-3" />
+                <span>复制</span>
+              </>
+            )}
+          </button>
+        </Hint>
       </div>
 
       <div className="overflow-x-auto text-[12.5px] font-mono">

@@ -34,6 +34,7 @@ import {
 } from 'lucide-react';
 import { attachmentError, classifyFile, MAX_ATTACHMENTS, type AttachmentKind } from '../lib/attachments';
 import { MAX_IMAGE_EDGE, shrinkImage } from '../lib/imageShrink';
+import { Hint, clipHint } from './Tooltip';
 
 // 切换会话后的“瞬时窗口”：历史 / 快照 / 流式首批数据可能分几批到达，
 // 这段时间内一律瞬移到底，别让短会话看到滑动动画。
@@ -501,15 +502,16 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       {/* 顶部轻量栏 */}
       <div className="h-12 px-3 sm:px-6 pt-safe border-b border-zinc-200/60 bg-white/80 backdrop-blur-md flex items-center justify-between select-none z-10">
         <div className="flex items-center gap-2 min-w-0">
-          <button
-            type="button"
-            onClick={onOpenMobileMenu}
-            className="md:hidden p-1.5 -ml-1 rounded-lg text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 transition-colors cursor-pointer"
-            aria-label="打开侧边栏"
-            title="打开智能体列表"
-          >
-            <Menu className="w-5 h-5" />
-          </button>
+          <Hint label="打开智能体列表">
+            <button
+              type="button"
+              onClick={onOpenMobileMenu}
+              className="md:hidden p-1.5 -ml-1 rounded-lg text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 transition-colors cursor-pointer"
+              aria-label="打开侧边栏"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+          </Hint>
 
           {activeBot && (
             <div className="md:hidden flex-shrink-0 cursor-pointer" onClick={onOpenMobileMenu}>
@@ -524,16 +526,19 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
         <div className="flex items-center gap-1 sm:gap-1.5 flex-shrink-0">
           {turns !== null && (
-            <span
-              className={`text-[11px] tabular-nums px-1.5 py-0.5 rounded-md border truncate ${
-                turnBudgetTight
-                  ? 'text-amber-700 border-amber-200 bg-amber-50'
-                  : 'text-zinc-500 border-zinc-200 bg-zinc-50'
-              }`}
-              title={`本次回复已用 ${turns} 个工具轮次${maxTurns !== null ? ` / 上限 ${maxTurns}` : ''}`}
+            <Hint
+              label={`本次回复已用 ${turns} 个工具轮次${maxTurns !== null ? ` / 上限 ${maxTurns}` : ''}`}
             >
-              ⚡ {turns}{maxTurns !== null ? `/${maxTurns}` : ''}
-            </span>
+              <span
+                className={`text-[11px] tabular-nums px-1.5 py-0.5 rounded-md border truncate ${
+                  turnBudgetTight
+                    ? 'text-amber-700 border-amber-200 bg-amber-50'
+                    : 'text-zinc-500 border-zinc-200 bg-zinc-50'
+                }`}
+              >
+                ⚡ {turns}{maxTurns !== null ? `/${maxTurns}` : ''}
+              </span>
+            </Hint>
           )}
 
           {contextTokens !== null && contextWindow !== null && (
@@ -541,33 +546,36 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           )}
 
           {activeBot && (
-            <button
-              type="button"
-              onClick={onResetThread}
-              className="flex items-center gap-1 px-2 sm:px-2.5 py-1 text-xs text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 rounded-lg transition-colors cursor-pointer"
-              title="清空当前会话并开启新话题"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">新话题</span>
-            </button>
+            <Hint label="清空当前会话并开启新话题">
+              <button
+                type="button"
+                onClick={onResetThread}
+                className="flex items-center gap-1 px-2 sm:px-2.5 py-1 text-xs text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 rounded-lg transition-colors cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">新话题</span>
+              </button>
+            </Hint>
           )}
 
           {/* 右侧面板折叠开关 */}
-          <button
-            type="button"
-            onClick={() => setRightPanelOpen(!rightPanelOpen)}
-            className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer relative ${
-              rightPanelOpen
-                ? 'bg-zinc-200/90 text-zinc-900 shadow-2xs'
-                : 'text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100'
-            }`}
-            title={rightPanelOpen ? '折叠协作任务面板' : '展开协作任务面板'}
-          >
-            <PanelRight className="w-4 h-4" />
-            {tasks.filter((t) => t.status === 'running').length > 0 && (
-              <span className="w-1.5 h-1.5 rounded-full bg-blue-500 absolute top-1 right-1" />
-            )}
-          </button>
+          <Hint label={rightPanelOpen ? '折叠协作任务面板' : '展开协作任务面板'}>
+            <button
+              aria-label={rightPanelOpen ? '折叠协作任务面板' : '展开协作任务面板'}
+              type="button"
+              onClick={() => setRightPanelOpen(!rightPanelOpen)}
+              className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer relative ${
+                rightPanelOpen
+                  ? 'bg-zinc-200/90 text-zinc-900 shadow-2xs'
+                  : 'text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100'
+              }`}
+            >
+              <PanelRight className="w-4 h-4" />
+              {tasks.filter((t) => t.status === 'running').length > 0 && (
+                <span className="w-1.5 h-1.5 rounded-full bg-blue-500 absolute top-1 right-1" />
+              )}
+            </button>
+          </Hint>
         </div>
       </div>
 
@@ -623,27 +631,29 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 {recentBotTasks.map((task) => {
                   const badge = compactTaskStatus(task.status);
                   return (
-                    <button
-                      key={task.id}
-                      type="button"
-                      onClick={() => {
-                        setCurrentHandoffTask(task);
-                        setHandoffOpen(true);
-                      }}
-                      title={task.title}
-                      className="w-full flex items-center gap-2 rounded-xl border border-zinc-200/70 bg-white hover:bg-zinc-50 px-3 py-2 text-xs transition-colors cursor-pointer"
-                    >
-                      <span
-                        className={`flex items-center gap-1 flex-shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${badge.tone}`}
+                    <Hint label={task.title}>
+                      <button
+                        aria-label={task.title}
+                        key={task.id}
+                        type="button"
+                        onClick={() => {
+                          setCurrentHandoffTask(task);
+                          setHandoffOpen(true);
+                        }}
+                        className="w-full flex items-center gap-2 rounded-xl border border-zinc-200/70 bg-white hover:bg-zinc-50 px-3 py-2 text-xs transition-colors cursor-pointer"
                       >
-                        <span className={`w-1.5 h-1.5 rounded-full ${badge.dot}`} />
-                        <span>{badge.label}</span>
-                      </span>
-                      <span className="flex-1 min-w-0 truncate text-zinc-700">{task.title}</span>
-                      <span className="flex-shrink-0 text-[10px] text-zinc-400 tabular-nums">
-                        {formatTimestamp(task.createdAt)}
-                      </span>
-                    </button>
+                        <span
+                          className={`flex items-center gap-1 flex-shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${badge.tone}`}
+                        >
+                          <span className={`w-1.5 h-1.5 rounded-full ${badge.dot}`} />
+                          <span>{badge.label}</span>
+                        </span>
+                        <span className="flex-1 min-w-0 truncate text-zinc-700">{task.title}</span>
+                        <span className="flex-shrink-0 text-[10px] text-zinc-400 tabular-nums">
+                          {formatTimestamp(task.createdAt)}
+                        </span>
+                      </button>
+                    </Hint>
                   );
                 })}
               </div>
@@ -669,34 +679,35 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 return (
                   <div key={messageKey} className="my-2 pl-10 flex justify-start">
                     <div className="border border-zinc-200 bg-white shadow-2xs overflow-hidden max-w-xl rounded-full">
-                      <button
-                        type="button"
-                        onClick={() => setPreviewBotMessage(entry)}
-                        title="查看消息全文"
-                        aria-haspopup="dialog"
-                        className="group w-full flex items-center gap-1.5 px-3.5 py-1 text-xs text-zinc-500 hover:bg-zinc-50 transition-colors select-none cursor-pointer"
-                      >
-                        {isOutgoing ? (
-                          <Send className="w-3 h-3 text-zinc-400 group-hover:text-zinc-600 transition-colors flex-shrink-0" />
-                        ) : (
-                          <MessageSquareText className="w-3 h-3 text-zinc-400 group-hover:text-zinc-600 transition-colors flex-shrink-0" />
-                        )}
+                      <Hint label="查看消息全文">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewBotMessage(entry)}
+                          aria-haspopup="dialog"
+                          className="group w-full flex items-center gap-1.5 px-3.5 py-1 text-xs text-zinc-500 hover:bg-zinc-50 transition-colors select-none cursor-pointer"
+                        >
+                          {isOutgoing ? (
+                            <Send className="w-3 h-3 text-zinc-400 group-hover:text-zinc-600 transition-colors flex-shrink-0" />
+                          ) : (
+                            <MessageSquareText className="w-3 h-3 text-zinc-400 group-hover:text-zinc-600 transition-colors flex-shrink-0" />
+                          )}
 
-                        <span className="font-normal text-[11.5px] text-zinc-400">{lead}</span>
+                          <span className="font-normal text-[11.5px] text-zinc-400">{lead}</span>
 
-                        {peerName && (
-                          <span className="inline-flex items-center gap-1 font-semibold text-zinc-800 min-w-0">
-                            {peerBot && (
-                              <BotAvatarIcon name={peerName} avatar={peerBot.avatar} size="xs" />
-                            )}
-                            <span className="truncate group-hover:text-emerald-700 transition-colors">{peerName}</span>
-                          </span>
-                        )}
+                          {peerName && (
+                            <span className="inline-flex items-center gap-1 font-semibold text-zinc-800 min-w-0">
+                              {peerBot && (
+                                <BotAvatarIcon name={peerName} avatar={peerBot.avatar} size="xs" />
+                              )}
+                              <span className="truncate group-hover:text-emerald-700 transition-colors">{peerName}</span>
+                            </span>
+                          )}
 
-                        {tail && peerName && <span className="text-[11.5px] text-zinc-400 flex-shrink-0">{tail}</span>}
+                          {tail && peerName && <span className="text-[11.5px] text-zinc-400 flex-shrink-0">{tail}</span>}
 
-                        <Maximize2 className="w-3 h-3 ml-auto text-zinc-400 group-hover:text-zinc-600 transition-colors flex-shrink-0" />
-                      </button>
+                          <Maximize2 className="w-3 h-3 ml-auto text-zinc-400 group-hover:text-zinc-600 transition-colors flex-shrink-0" />
+                        </button>
+                      </Hint>
                     </div>
                   </div>
                 );
@@ -713,34 +724,35 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 return (
                   <div key={cardKey} className="pl-10">
                     <div className="my-2 max-w-xl">
-                      <button
-                        type="button"
-                        disabled={!task}
-                        onClick={
-                          task
-                            ? () => {
-                                setCurrentHandoffTask(task);
-                                setHandoffOpen(true);
-                              }
-                            : undefined
-                        }
-                        title={entry.text}
-                        className={`w-full flex items-center gap-2 rounded-xl border border-zinc-200/80 bg-white px-3 py-2 text-xs text-left shadow-2xs transition-colors ${
-                          task ? 'hover:bg-zinc-50 cursor-pointer' : 'cursor-default opacity-80'
-                        }`}
-                      >
-                        <FileText className="w-3.5 h-3.5 text-zinc-400 flex-shrink-0" />
-                        <span className="flex-1 min-w-0 truncate text-zinc-700">{entry.text || '（无标题任务）'}</span>
-                        {targetName && (
-                          <span className="flex-shrink-0 text-[10px] text-zinc-400">→ {targetName}</span>
-                        )}
-                        <span
-                          className={`flex items-center gap-1 flex-shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${badge.tone}`}
+                      <Hint label={clipHint(entry.text)}>
+                        <button
+                          type="button"
+                          disabled={!task}
+                          onClick={
+                            task
+                              ? () => {
+                                  setCurrentHandoffTask(task);
+                                  setHandoffOpen(true);
+                                }
+                              : undefined
+                          }
+                          className={`w-full flex items-center gap-2 rounded-xl border border-zinc-200/80 bg-white px-3 py-2 text-xs text-left shadow-2xs transition-colors ${
+                            task ? 'hover:bg-zinc-50 cursor-pointer' : 'cursor-default opacity-80'
+                          }`}
                         >
-                          <span className={`w-1.5 h-1.5 rounded-full ${badge.dot}`} />
-                          <span>{badge.label}</span>
-                        </span>
-                      </button>
+                          <FileText className="w-3.5 h-3.5 text-zinc-400 flex-shrink-0" />
+                          <span className="flex-1 min-w-0 truncate text-zinc-700">{entry.text || '（无标题任务）'}</span>
+                          {targetName && (
+                            <span className="flex-shrink-0 text-[10px] text-zinc-400">→ {targetName}</span>
+                          )}
+                          <span
+                            className={`flex items-center gap-1 flex-shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${badge.tone}`}
+                          >
+                            <span className={`w-1.5 h-1.5 rounded-full ${badge.dot}`} />
+                            <span>{badge.label}</span>
+                          </span>
+                        </button>
+                      </Hint>
                     </div>
                   </div>
                 );
@@ -749,19 +761,20 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               // `pi.compaction`：摘要正文不进聊天流，只留一行可点的分隔线（点开在弹窗里按 markdown 渲染）。
               if (entry.role === 'divider' && entry.kind === 'app.compaction') {
                 return (
-                  <button
-                    key={entry.id || index}
-                    type="button"
-                    onClick={() => setPreviewCompaction(entry)}
-                    title="查看压缩摘要"
-                    className="group w-full flex items-center gap-3 py-2 my-2 select-none cursor-pointer rounded-lg hover:bg-zinc-50/80 transition-colors"
-                  >
-                    <div className="flex-1 h-px bg-zinc-200 group-hover:bg-zinc-300 transition-colors" />
-                    <span className="flex-shrink-0 text-center text-[11px] text-zinc-400 group-hover:text-zinc-600 transition-colors">
-                      上下文已压缩 · 查看摘要
-                    </span>
-                    <div className="flex-1 h-px bg-zinc-200 group-hover:bg-zinc-300 transition-colors" />
-                  </button>
+                  <Hint label="查看压缩摘要">
+                    <button
+                      key={entry.id || index}
+                      type="button"
+                      onClick={() => setPreviewCompaction(entry)}
+                      className="group w-full flex items-center gap-3 py-2 my-2 select-none cursor-pointer rounded-lg hover:bg-zinc-50/80 transition-colors"
+                    >
+                      <div className="flex-1 h-px bg-zinc-200 group-hover:bg-zinc-300 transition-colors" />
+                      <span className="flex-shrink-0 text-center text-[11px] text-zinc-400 group-hover:text-zinc-600 transition-colors">
+                        上下文已压缩 · 查看摘要
+                      </span>
+                      <div className="flex-1 h-px bg-zinc-200 group-hover:bg-zinc-300 transition-colors" />
+                    </button>
+                  </Hint>
                 );
               }
 
@@ -774,12 +787,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     className="flex items-center gap-3 my-2 select-none"
                   >
                     <div className="flex-1 h-px bg-zinc-200" />
-                    <span
-                      className="min-w-0 text-center break-words text-[11px] text-zinc-400"
-                      title={entry.text}
-                    >
-                      {entry.text || '上下文已重置'}
-                    </span>
+                    <Hint label={clipHint(entry.text)}>
+                      <span aria-label={clipHint(entry.text, 60)}
+                        className="min-w-0 text-center break-words text-[11px] text-zinc-400"
+                      >
+                        {entry.text || '上下文已重置'}
+                      </span>
+                    </Hint>
                     <div className="flex-1 h-px bg-zinc-200" />
                   </div>
                 );
@@ -906,26 +920,27 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                         return (
                           <div className="mt-2 flex flex-wrap gap-2">
                             {shown.map((item, photoIndex) => (
-                              <button
-                                key={item.url}
-                                type="button"
-                                onClick={() => setLightbox({ entryId: entry.id, index: photoIndex })}
-                                title="查看大图"
-                                aria-label={`查看图片 ${item.name}`}
-                                className="relative rounded-lg overflow-hidden cursor-zoom-in hover:opacity-90 transition-opacity"
-                              >
-                                <img
-                                  src={item.url}
-                                  alt={item.name}
-                                  loading="lazy"
-                                  className="h-20 w-auto rounded-lg object-cover"
-                                />
-                                {hidden > 0 && photoIndex === shown.length - 1 && (
-                                  <span className="absolute inset-0 flex items-center justify-center bg-black/50 text-white text-xs font-medium">
-                                    +{hidden}
-                                  </span>
-                                )}
-                              </button>
+                              <Hint label="查看大图">
+                                <button
+                                  key={item.url}
+                                  type="button"
+                                  onClick={() => setLightbox({ entryId: entry.id, index: photoIndex })}
+                                  aria-label={`查看图片 ${item.name}`}
+                                  className="relative rounded-lg overflow-hidden cursor-zoom-in hover:opacity-90 transition-opacity"
+                                >
+                                  <img
+                                    src={item.url}
+                                    alt={item.name}
+                                    loading="lazy"
+                                    className="h-20 w-auto rounded-lg object-cover"
+                                  />
+                                  {hidden > 0 && photoIndex === shown.length - 1 && (
+                                    <span className="absolute inset-0 flex items-center justify-center bg-black/50 text-white text-xs font-medium">
+                                      +{hidden}
+                                    </span>
+                                  )}
+                                </button>
+                              </Hint>
                             ))}
                           </div>
                         );
@@ -971,48 +986,52 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
             {/* 重试耗尽后 `compactions` 变空，但失败要一直看得见，直到用户自己关掉（或出现新的失败）。 */}
             {compactionFailure && !compaction && !failureDismissed && (
-              <div
-                className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-1.5 text-xs text-red-700 select-none"
-                title={`${failureText}\ntrigger: ${compactionFailure.trigger}\n${compactionFailure.error}`}
-              >
-                <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
-                <span className="truncate">{failureText}</span>
-                <button
-                  type="button"
-                  onClick={() => setDismissedCompactionError(compactionFailure.error)}
-                  aria-label="忽略这条压缩失败"
-                  className="ml-auto flex-shrink-0 rounded p-0.5 text-red-400 hover:text-red-700 hover:bg-red-100 transition-colors cursor-pointer"
+              <Hint label={clipHint(`${failureText}\ntrigger: ${compactionFailure.trigger}\n${compactionFailure.error}`)}>
+                <div
+                  className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-1.5 text-xs text-red-700 select-none"
                 >
-                  <X className="w-3 h-3" />
-                </button>
-              </div>
+                  <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
+                  <span className="truncate">{failureText}</span>
+                  <button
+                    type="button"
+                    onClick={() => setDismissedCompactionError(compactionFailure.error)}
+                    aria-label="忽略这条压缩失败"
+                    className="ml-auto flex-shrink-0 rounded p-0.5 text-red-400 hover:text-red-700 hover:bg-red-100 transition-colors cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              </Hint>
             )}
 
             {compaction && (
-              <div
-                className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs select-none ${
-                  compactionFailed
-                    ? 'border-red-200 bg-red-50 text-red-700'
-                    : 'border-amber-200 bg-amber-50 text-amber-700'
-                }`}
-                title={
+              <Hint
+                label={
                   compactionFailed
                     ? `压缩失败：${liveState?.compactionFailure?.error || compaction.error || '未知原因'}${
                         compaction.attempt && compaction.attempt > 1 ? `（第 ${compaction.attempt} 次重试）` : ''
                       }`
-                    : undefined
+                    : ''
                 }
               >
-                {compactionFailed ? (
-                  <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
-                ) : (
-                  <Zap className="w-3.5 h-3.5 flex-shrink-0 animate-pulse" />
-                )}
-                <span className="truncate">{compactionText}</span>
-                {compaction.attempt && compaction.attempt > 1 && (
-                  <span className="flex-shrink-0 opacity-70">第 {compaction.attempt} 次</span>
-                )}
-              </div>
+                <div
+                  className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs select-none ${
+                    compactionFailed
+                      ? 'border-red-200 bg-red-50 text-red-700'
+                      : 'border-amber-200 bg-amber-50 text-amber-700'
+                  }`}
+                >
+                  {compactionFailed ? (
+                    <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
+                  ) : (
+                    <Zap className="w-3.5 h-3.5 flex-shrink-0 animate-pulse" />
+                  )}
+                  <span className="truncate">{compactionText}</span>
+                  {compaction.attempt && compaction.attempt > 1 && (
+                    <span className="flex-shrink-0 opacity-70">第 {compaction.attempt} 次</span>
+                  )}
+                </div>
+              </Hint>
             )}
 
             {liveState && liveState.running && !compaction && (
@@ -1071,18 +1090,19 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       </div>
 
       {showScrollToBottom && (
-        <button
-          type="button"
-          onClick={handleScrollToBottomClick}
-          title="回到底部"
-          aria-label="回到底部"
-          className="absolute bottom-3 right-3 sm:right-6 z-20 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/95 backdrop-blur border border-zinc-200 text-zinc-600 shadow-md hover:bg-white hover:text-zinc-900 hover:border-zinc-300 active:scale-95 transition-all cursor-pointer select-none animate-in fade-in"
-        >
-          <ArrowDown className="w-3.5 h-3.5" />
-          <span className="text-[11px] font-medium">
-            {unreadCount > 0 ? `${unreadCount > 99 ? '99+' : unreadCount} 条新消息` : '回到底部'}
-          </span>
-        </button>
+        <Hint label="回到底部">
+          <button
+            type="button"
+            onClick={handleScrollToBottomClick}
+            aria-label="回到底部"
+            className="absolute bottom-3 right-3 sm:right-6 z-20 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/95 backdrop-blur border border-zinc-200 text-zinc-600 shadow-md hover:bg-white hover:text-zinc-900 hover:border-zinc-300 active:scale-95 transition-all cursor-pointer select-none animate-in fade-in"
+          >
+            <ArrowDown className="w-3.5 h-3.5" />
+            <span className="text-[11px] font-medium">
+              {unreadCount > 0 ? `${unreadCount > 99 ? '99+' : unreadCount} 条新消息` : '回到底部'}
+            </span>
+          </button>
+        </Hint>
       )}
           </div>
 
@@ -1162,32 +1182,34 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       {shownImages.length > 0 && (
                         <div className="flex items-center gap-1 flex-shrink-0">
                           {shownImages.map((image, imageIndex) => (
-                            <button
-                              key={image.url}
-                              type="button"
-                              onClick={() => setLightbox({ entryId: item.id, index: imageIndex })}
-                              title="查看大图"
-                              aria-label={`查看图片 ${image.name}`}
-                              className="cursor-zoom-in hover:opacity-90 transition-opacity flex-shrink-0"
-                            >
-                              <img
-                                src={image.url}
-                                alt={image.name}
-                                loading="lazy"
-                                className="w-7 h-7 rounded-md object-cover"
-                              />
-                            </button>
+                            <Hint label="查看大图">
+                              <button
+                                key={image.url}
+                                type="button"
+                                onClick={() => setLightbox({ entryId: item.id, index: imageIndex })}
+                                aria-label={`查看图片 ${image.name}`}
+                                className="cursor-zoom-in hover:opacity-90 transition-opacity flex-shrink-0"
+                              >
+                                <img
+                                  src={image.url}
+                                  alt={image.name}
+                                  loading="lazy"
+                                  className="w-7 h-7 rounded-md object-cover"
+                                />
+                              </button>
+                            </Hint>
                           ))}
                           {extraImageCount > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => setLightbox({ entryId: item.id, index: shownImages.length })}
-                              title="查看全部图片"
-                              aria-label={`查看其余 ${extraImageCount} 张图片`}
-                              className="w-7 h-7 rounded-md bg-zinc-100 text-zinc-500 text-[10px] flex items-center justify-center flex-shrink-0 cursor-zoom-in hover:bg-zinc-200 transition-colors"
-                            >
-                              +{extraImageCount}
-                            </button>
+                            <Hint label="查看全部图片">
+                              <button
+                                type="button"
+                                onClick={() => setLightbox({ entryId: item.id, index: shownImages.length })}
+                                aria-label={`查看其余 ${extraImageCount} 张图片`}
+                                className="w-7 h-7 rounded-md bg-zinc-100 text-zinc-500 text-[10px] flex items-center justify-center flex-shrink-0 cursor-zoom-in hover:bg-zinc-200 transition-colors"
+                              >
+                                +{extraImageCount}
+                              </button>
+                            </Hint>
                           )}
                         </div>
                       )}
@@ -1202,14 +1224,16 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                           {item.text}
                         </div>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() => setPreviewQueueId(item.id)}
-                          title="查看完整内容"
-                          className="flex-1 min-w-0 -mx-1 px-1 py-0.5 rounded-lg text-left text-[13px] text-zinc-800 leading-relaxed truncate cursor-pointer hover:bg-zinc-50 transition-colors"
-                        >
-                          {item.text}
-                        </button>
+                        <Hint label="查看完整内容">
+                          <button
+                            aria-label="查看完整内容"
+                            type="button"
+                            onClick={() => setPreviewQueueId(item.id)}
+                            className="flex-1 min-w-0 -mx-1 px-1 py-0.5 rounded-lg text-left text-[13px] text-zinc-800 leading-relaxed truncate cursor-pointer hover:bg-zinc-50 transition-colors"
+                          >
+                            {item.text}
+                          </button>
+                        </Hint>
                       )}
                       <div className="flex items-center gap-1 flex-shrink-0">
                         {readOnly ? (
@@ -1237,19 +1261,20 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                                 排队中
                               </span>
                             )}
-                            <button
-                              type="button"
-                              disabled={pending || !onEditQueue}
-                              title={pending ? '同步后可编辑' : '编辑这条还没发出去的消息'}
-                              onClick={() => {
-                                setEditingQueueId(item.id);
-                                setEditDraft(item.text);
-                              }}
-                              className="inline-flex items-center gap-0.5 px-2 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-100 rounded-full disabled:opacity-40"
-                            >
-                              <Pencil className="w-3 h-3" />
-                              编辑
-                            </button>
+                            <Hint label={pending ? '同步后可编辑' : '编辑这条还没发出去的消息'}>
+                              <button
+                                type="button"
+                                disabled={pending || !onEditQueue}
+                                onClick={() => {
+                                  setEditingQueueId(item.id);
+                                  setEditDraft(item.text);
+                                }}
+                                className="inline-flex items-center gap-0.5 px-2 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-100 rounded-full disabled:opacity-40"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                编辑
+                              </button>
+                            </Hint>
                             {!isSteerMode && onSteerQueue && (
                               <button
                                 type="button"
@@ -1261,16 +1286,17 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                               </button>
                             )}
                             {onCancelQueue && (
-                              <button
-                                type="button"
-                                disabled={pending}
-                                onClick={() => onCancelQueue(item.id)}
-                                className="inline-flex items-center px-1.5 py-0.5 text-[11px] text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 rounded-full disabled:opacity-40"
-                                title="取消这条消息"
-                              >
-                                <X className="w-3 h-3" />
-                                <span className="sr-only">取消</span>
-                              </button>
+                              <Hint label="取消这条消息">
+                                <button
+                                  type="button"
+                                  disabled={pending}
+                                  onClick={() => onCancelQueue(item.id)}
+                                  className="inline-flex items-center px-1.5 py-0.5 text-[11px] text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 rounded-full disabled:opacity-40"
+                                >
+                                  <X className="w-3 h-3" />
+                                  <span className="sr-only">取消</span>
+                                </button>
+                              </Hint>
                             )}
                           </>
                         )}
@@ -1310,12 +1336,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   )}
                   <span className="truncate max-w-[160px] text-[11px] text-zinc-700">{item.file.name}</span>
                   {item.shrunk && (
-                    <span
-                      className="shrink-0 rounded-full bg-emerald-50 px-1 text-[10px] leading-4 text-emerald-700"
-                      title={`已自动等比压缩到 ${MAX_IMAGE_EDGE}px 以内`}
-                    >
-                      已压缩
-                    </span>
+                    <Hint label={`已自动等比压缩到 ${MAX_IMAGE_EDGE}px 以内`}>
+                      <span
+                        className="shrink-0 rounded-full bg-emerald-50 px-1 text-[10px] leading-4 text-emerald-700"
+                      >
+                        已压缩
+                      </span>
+                    </Hint>
                   )}
                   <button
                     type="button"
