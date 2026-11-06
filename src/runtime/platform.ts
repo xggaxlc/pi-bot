@@ -172,6 +172,13 @@ export class Platform {
     }
     this.migrateLegacyConfig();
     this.migrateLegacyTeamsDir();
+    // A bot may have two dms from the pre-mutex race (B3): keep the oldest live one, archive the rest.
+    try {
+      const { archived } = await this.threads.archiveDuplicateDmThreads();
+      if (archived > 0) log.info(`archived ${archived} duplicate dm thread(s)`);
+    } catch (error) {
+      log.warn('archiving duplicate dm threads failed', error);
+    }
     // Chunks indexed before their conversation's bot was known carry `bot_id = ''` and are invisible to
     // `searchChunks`, which filters by bot. Fill them in once, from the thread index.
     try {

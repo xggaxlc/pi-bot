@@ -106,10 +106,12 @@
 1. **`sessionRead` 是否允许跨 Bot 读取**
    - 现状：仍限制"只能读自己或自己任务相关的会话"（`platform.ts` 的 `sessionRead`）。删 team 后，老任务的隐藏执行会话读不到内容。
    - 选项：A 保持现状（隐私优先）｜B 允许任意 Bot 读任意会话（协作优先）｜C 只放开"与自己有任务关系"的会话。
+   - 状态：**已决（2026-11-06）** —— 选 A，保持限制。需要看别人会话时用 `send_message` 转问对方（`sendBotMessage` 走 `type:'input'`，会触发目标 Bot 跑一次），不要放开跨 Bot 读取。
 
 2. **`ensureDmThread` 并发建出两个 dm**
    - 现状：先查后建、无锁无唯一键；用户发消息与两个 Bot 同时派活时，同一 Bot 可能出现两条 `kind:'dm'` 线程。
    - 选项：A 加唯一索引 + 冲突重试｜B 进程内互斥锁（单实例够用）｜C 维持现状（概率低）。
+   - 状态：**已修（2026-11-06）** —— 选 B：`ThreadService.ensureDmThread` 进程内互斥（`dmInflight`，并发调用复用同一 dm），并在启动时归档历史重复 dm（只归档、不删会话数据）。
 
 3. **重启后历史条目 `ts` 全部变成"现在"**
    - 成因：底座 `EntryRecord` 无时间戳，`entryTimes` 记的是"本进程首次看到"的时间 → 重启后 `memory_search` 的 `since` 与 `chunks.ts` 时间衰减失真。
@@ -118,6 +120,7 @@
 4. **是否引入最小测试体系**
    - 现状：全仓 0 个测试文件。本轮"审批落库必然抛错"（`createApproval` 占位符不匹配）只能靠人肉发现。
    - 建议范围：只用 node:test + `PI_BOT_DATA=$(mktemp -d)`，覆盖 5 条关键路径（审批落库/订阅生命周期/索引 flush 与回填/迁移幂等/stop 关机顺序），**不做 E2E**。
+   - 状态：**已完成（2026-11-06）** —— `npm test`（`tsx --test test/*.test.ts`），5 个文件 9 个用例，不引第三方框架、不做 E2E。
 
 5. **`platform.ts` 是否继续拆（task-board.ts）**
    - 现状：1835 → 1216 行；剩余 `assignTask`/`messageTask`/`cancelTask`/`taskTranscript` 仍集中在一处。
@@ -126,6 +129,7 @@
 6. **`fs.read.outside` 是否恢复为 `ask`**
    - 现状：为无人值守改成 `deny`（tester/dev）。副作用：以后要读工作区外数据会被直接拒绝（需改走 API 或复制到 `scratch/`）。
    - 选项：A 保持 `deny`｜B 恢复 `ask`（有人值守时更安全）｜C 按 TODO #11 做成可配置项后再定。
+   - 状态：**已恢复 `ask`（2026-11-06）** —— 选 B，tester/dev 的 `fs.read.outside` 已改回 `ask`；长期仍建议按 TODO #11 做成可配置项。
 
 7. **`plugins/bot-comm.ts:78` 的 `ctx` 未使用**
    - 低优先，`--noUnusedParameters` 唯一残留；确认是预留参数还是应删。

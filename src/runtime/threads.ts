@@ -196,8 +196,26 @@ export class ThreadService {
     }
   }
 
+  /**
+   * One in-flight `ensureDmThread` per bot. Two callers that arrive while the first is still reading the index
+   * would both find no dm and both create one; sharing the promise makes them get the same conversation. Single
+   * process only, which is how the app is deployed: a cross-process race would need a uniqueness guarantee the
+   * harness documents cannot give us.
+   */
+  private readonly dmInflight = new Map<string, Promise<Conversation>>();
+
   /** The bot's main thread, created on first use. */
   async ensureDmThread(botId: string): Promise<Conversation> {
+    const inflight = this.dmInflight.get(botId);
+    if (inflight) return inflight;
+    const pending = this.openDmThread(botId).finally(() => {
+      this.dmInflight.delete(botId);
+    });
+    this.dmInflight.set(botId, pending);
+    return pending;
+  }
+
+  private async openDmThread(botId: string): Promise<Conversation> {
     const bot = this.store.requireBot(botId);
     const index = await this.harness.snapshot(AppThreadIndex, this.background);
     const existing = Object.values(index?.threads ?? {}).find(
@@ -219,6 +237,46 @@ export class ThreadService {
       },
       this.background,
     );
+  }
+
+  /**
+   * One-time cleanup for the race above (B3): a bot that ended up with more than one `kind: 'dm'` thread keeps
+   * the oldest one that is not archived, and every other dm is archived — never deleted, the conversation data
+   * stays readable. Idempotent: nothing is written when a bot has at most one live dm.
+   */
+  async archiveDuplicateDmThreads(): Promise<{ archived: number }> {
+    const index = await this.harness.snapshot(AppThreadIndex, this.background);
+    const entries = Object.values(index?.threads ?? {});
+    const byBot = new Map<string, typeof entries>();
+    for (const entry of entries) {
+      if (entry.kind !== 'dm') continue;
+      const list = byBot.get(entry.botId);
+      if (list) list.push(entry);
+      else byBot.set(entry.botId, [entry]);
+    }
+    const duplicates: { botId: string; conversationId: string }[] = [];
+    for (const [botId, list] of byBot) {
+      // Already-archived dms are history: only live ones are the race's leftovers, so they are all this can fix.
+      const live = list.filter((entry) => !entry.archived);
+      if (live.length < 2) continue;
+      const [keep, ...rest] = [...live].sort((a, b) => a.createdAt - b.createdAt);
+      if (!keep) continue;
+      for (const entry of rest) duplicates.push({ botId, conversationId: entry.conversationId });
+      log.warn(`archived ${rest.length} duplicate dm thread(s) for bot ${botId} (kept ${keep.conversationId})`);
+    }
+    if (duplicates.length === 0) return { archived: 0 };
+    await this.harness.commit(async (tx) => {
+      // The index is what `threads()` (and every picker) reads, so it has to carry the flag too — same as
+      // `markArchived`. Without it the next start would see the duplicates again and never converge.
+      const index = await tx.doc(AppThreadIndex);
+      for (const duplicate of duplicates) {
+        const entry = index.threads[duplicate.conversationId];
+        if (entry) entry.archived = true;
+        const doc = await tx.doc(AppThread, conversationIdOf(duplicate.conversationId));
+        doc.archived = true;
+      }
+    }, this.background);
+    return { archived: duplicates.length };
   }
 
   async threads(): Promise<ThreadSummary[]> {

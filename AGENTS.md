@@ -15,6 +15,7 @@
 
 ```bash
 npm run typecheck                 # 只覆盖 src/，不覆盖 web/
+npm test                          # 最小单测（node:test，5 条关键路径，不做 E2E）
 cd web && npx tsc --noEmit        # 前端必须单独跑
 npm run build:web                 # 构建前端到 public/（运行中的服务刷新页面即生效，无需重启）
 npm run dev                       # watch 模式（会成为 live 实例，慎用）
