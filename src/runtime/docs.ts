@@ -1,0 +1,111 @@
+import type { JsonValue } from '@earendil-works/chord';
+import { defineDoc } from '@earendil-works/pi-durable';
+
+/** Document payloads must be plain JSON objects, so every one of them carries an index signature. */
+interface JsonDoc {
+  [key: string]: JsonValue;
+}
+
+/**
+ * Identity of one conversation: whose thread it is, why it exists, and the memory snapshot frozen
+ * when it was opened. Written for every conversation by `conversationCreated`, then refined by the
+ * creator in the same commit.
+ */
+export interface ThreadDoc extends JsonDoc {
+  botId: string;
+  /** Empty string when the bot is not in a team. */
+  teamId: string;
+  kind: 'dm' | 'task' | 'group';
+  taskId: string;
+  title: string;
+  depth: number;
+  createdAt: number;
+  archived: boolean;
+}
+
+export const AppThread = defineDoc<ThreadDoc>({
+  kind: 'app.thread',
+  version: 1,
+  scope: 'conversation',
+  history: 'latest',
+  fork: 'current',
+  initial: () => ({
+    botId: '',
+    teamId: '',
+    kind: 'dm',
+    taskId: '',
+    title: '',
+    depth: 0,
+    createdAt: 0,
+    archived: false,
+  }),
+  checkpointWhen: () => true,
+});
+
+/**
+ * The frozen memory snapshot of one conversation (`app.memory.snapshot`). Taken when the thread is
+ * created and refreshed on reset/compaction/manual refresh; memory written mid-run lands on disk
+ * only, which keeps the system prompt stable so provider prompt caches keep hitting.
+ */
+export interface MemorySnapshotDoc extends JsonDoc {
+  user: string;
+  bot: string;
+  team: string;
+  takenAt: number;
+}
+
+export const AppMemory = defineDoc<MemorySnapshotDoc>({
+  kind: 'app.memory.snapshot',
+  version: 1,
+  scope: 'conversation',
+  history: 'latest',
+  fork: 'current',
+  initial: () => ({ user: '', bot: '', team: '', takenAt: 0 }),
+  checkpointWhen: () => true,
+});
+
+export interface ThreadIndexEntry extends JsonDoc {
+  conversationId: string;
+  botId: string;
+  teamId: string;
+  kind: 'dm' | 'task' | 'group';
+  taskId: string;
+  title: string;
+  depth: number;
+  createdAt: number;
+  archived: boolean;
+}
+
+/** Index of every thread this process knows, so the UI can list them without scanning storage. */
+export interface ThreadIndexDoc extends JsonDoc {
+  threads: Record<string, ThreadIndexEntry>;
+}
+
+export const AppThreadIndex = defineDoc<ThreadIndexDoc>({
+  kind: 'app.thread-index',
+  version: 1,
+  scope: 'session',
+  initial: () => ({ threads: {} }),
+  checkpointWhen: () => true,
+});
+
+export interface TodoItem extends JsonDoc {
+  id: string;
+  text: string;
+  status: 'pending' | 'in_progress' | 'completed';
+}
+
+/** Per-conversation todo list; state lives in the session, not in a file. */
+export interface TodosDoc extends JsonDoc {
+  items: TodoItem[];
+}
+
+export const AppTodos = defineDoc<TodosDoc>({
+  kind: 'app.todos',
+  version: 1,
+  scope: 'conversation',
+  history: 'latest',
+  fork: 'initial',
+  initial: () => ({ items: [] }),
+  checkpointWhen: () => false,
+});

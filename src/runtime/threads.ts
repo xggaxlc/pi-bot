@@ -1,0 +1,224 @@
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { configure } from '@earendil-works/pi-durable';
+import type { AgentChange, Conversation, ConversationId, Extension, ToolRegistration, Tx } from '@earendil-works/pi-durable';
+import type { Harness } from '@earendil-works/pi-durable';
+import { DEFAULTS } from '../config.js';
+import type { DomainStore } from '../domain/store.js';
+import { resolvePluginIds } from '../domain/plugins.js';
+import type { PluginMeta } from '../domain/plugins.js';
+import type { MemoryStore } from '../memory/store.js';
+import type { BotConfig, ModelRef, TeamConfig, ThreadKind } from '../domain/types.js';
+import { AppMemory, AppThread, AppThreadIndex } from './docs.js';
+import { conversationIdOf, conversationKey } from './ids.js';
+import { LEAD_ONLY_TOOLS } from '../plugins/index.js';
+
+export interface ThreadInit {
+  botId: string;
+  kind: ThreadKind;
+  title: string;
+  taskId?: string;
+  depth?: number;
+}
+
+export interface ThreadSummary {
+  conversationId: string;
+  botId: string;
+  teamId: string;
+  kind: ThreadKind;
+  taskId: string;
+  title: string;
+  depth: number;
+  createdAt: number;
+  archived: boolean;
+}
+
+/**
+ * Conversations are the unit of work; a thread is a conversation plus the identity of the bot that
+ * owns it. This service creates them, resolves their plugin set and working directory, and keeps
+ * the `app.thread` document in sync so prompt sections and tools know who is speaking.
+ */
+export class ThreadService {
+  constructor(
+    private readonly harness: Harness,
+    private readonly store: DomainStore,
+    private readonly memory: MemoryStore,
+    private readonly extensions: Map<string, Extension>,
+    private readonly known: PluginMeta[],
+    /** Fallback when a bot has no model of its own (`bot.yaml` may omit it). */
+    private readonly defaultModel: () => ModelRef | undefined,
+  ) {}
+
+  /** Plugins for this bot, resolved through global → team → bot. */
+  extensionsFor(bot: BotConfig, team?: TeamConfig): Extension[] {
+    const ids = resolvePluginIds({ bot, team, known: this.known });
+    return ids
+      .map((id) => this.extensions.get(id))
+      .filter((extension): extension is Extension => extension !== undefined);
+  }
+
+  /** The stored agent choices for one thread. */
+  agentChangeFor(bot: BotConfig, team: TeamConfig | undefined, thread: { kind: ThreadKind; title: string; depth: number; taskId?: string }): AgentChange {
+    const extensions = this.extensionsFor(bot, team);
+    const isLead = team ? team.lead === bot.id : true;
+    const memberTools: ToolRegistration[] = [];
+    if (!isLead) {
+      const teamComm = this.extensions.get('team-comm');
+      for (const tool of teamComm?.tools ?? []) {
+        if (LEAD_ONLY_TOOLS.includes(tool.name)) memberTools.push(tool);
+      }
+    }
+    return {
+      model: bot.model ?? this.defaultModel(),
+      thinkingLevel: bot.thinkingLevel ?? 'medium',
+      extensions,
+      cwd: this.store.resolveCwd(bot),
+      maxTurns: bot.maxTurns ?? DEFAULTS.maxTurns,
+      modelTools: memberTools.length > 0 ? { remove: memberTools } : undefined,
+      instructions: this.instructionsFor(bot, team, thread),
+    };
+  }
+
+  /** Everything the prompt needs beyond SOUL/team brief/memory: who you are and who your peers are. */
+  private instructionsFor(bot: BotConfig, team: TeamConfig | undefined, thread: { kind: ThreadKind; title: string; depth: number; taskId?: string }): string {
+    const members = team ? this.store.botsInTeam(team.id) : [];
+    const peers = members
+      .filter((member) => member.id !== bot.id)
+      .map((member) => `- ${member.id}（${member.name}，${member.title}）${team?.lead === member.id ? ' — lead' : ''}`)
+      .join('\n');
+    const workspace = this.store.resolveCwd(bot);
+    const lines = [
+      `你是 ${bot.name}（id: ${bot.id}，${bot.title || 'Bot'}）。`,
+      team ? `你属于团队「${team.name}」（id: ${team.id}），lead 是 ${team.lead}。` : '你是一个独立 Bot，不属于任何 Team。',
+    ];
+    if (peers) lines.push(`团队其他成员：\n${peers}`);
+    lines.push(`当前工作目录：${workspace}`);
+    if (thread.kind === 'task') {
+      lines.push(`这是一条任务线程（任务 #${thread.taskId ?? '?'}，标题「${thread.title}」，委派深度 ${thread.depth}）。`);
+      lines.push('专注于把这件事做完：改动前先读，完成后给出可验收的报告。需要更多信息时说明你需要什么，不要凭空假设。');
+    } else if (thread.kind === 'dm') {
+      lines.push('这是你与用户的直接对话线程。');
+      if (team && team.lead === bot.id) {
+        lines.push('作为 lead，你可以用 assign_task 把工程/验证工作派给成员，用 message_task 改口，用 cancel_task 中止。');
+        lines.push('派活后立即给用户一个简短反馈，不要空等；成员完成后结果会以 followUp 回到这里。');
+      } else if (team) {
+        lines.push(`你在一线执行。有需要 lead 决策的事，用 send_message 发给他（${team.lead}）。`);
+      }
+    }
+    return lines.join('\n');
+  }
+
+  /** Write the thread identity (and freeze the memory snapshot) in the caller's commit. */
+  async applyThread(tx: Tx, conversationId: ConversationId, init: ThreadInit): Promise<void> {
+    const bot = this.store.requireBot(init.botId);
+    const team = bot.team ? this.store.getTeam(bot.team) : undefined;
+    const snapshot = this.memory.snapshot(bot, team);
+    const depth = init.depth ?? 0;
+
+    const doc = await tx.doc(AppThread, conversationId);
+    doc.botId = bot.id;
+    doc.teamId = team?.id ?? '';
+    doc.kind = init.kind;
+    doc.taskId = init.taskId ?? '';
+    doc.title = init.title;
+    doc.depth = depth;
+    doc.createdAt = Date.now();
+    doc.archived = false;
+
+    // Freeze the memory snapshot now: the system prompt stays stable for the whole conversation.
+    const memory = await tx.doc(AppMemory, conversationId);
+    memory.user = snapshot.user;
+    memory.bot = snapshot.bot;
+    memory.team = snapshot.team;
+    memory.takenAt = snapshot.takenAt;
+
+    // The stored agent choices: model, thinking level, plugins, cwd, turn cap, tool filter.
+    await configure(tx, conversationId, this.agentChangeFor(bot, team, { ...init, depth }));
+
+    const index = await tx.doc(AppThreadIndex);
+    index.threads[conversationKey(conversationId)] = {
+      conversationId: conversationKey(conversationId),
+      botId: bot.id,
+      teamId: team?.id ?? '',
+      kind: init.kind,
+      taskId: init.taskId ?? '',
+      title: init.title,
+      depth,
+      createdAt: doc.createdAt,
+      archived: false,
+    };
+  }
+
+  /** The bot's main thread, created on first use. */
+  async ensureDmThread(botId: string): Promise<Conversation> {
+    const bot = this.store.requireBot(botId);
+    const index = await this.harness.snapshot(AppThreadIndex, this.background);
+    const existing = Object.values(index?.threads ?? {}).find(
+      (entry) => entry.botId === botId && entry.kind === 'dm' && !entry.archived,
+    );
+    if (existing) {
+      const conversation = await this.harness.conversation(conversationIdOf(existing.conversationId), this.background);
+      if (conversation) return conversation;
+    }
+    return this.harness.createConversation(
+      {
+        ownership: { kind: 'ownerless' },
+        init: (tx, id) => this.applyThread(tx, id, { botId, kind: 'dm', title: bot.name }),
+      },
+      this.background,
+    );
+  }
+
+  async threads(): Promise<ThreadSummary[]> {
+    const index = await this.harness.snapshot(AppThreadIndex, this.background);
+    return Object.values(index?.threads ?? {})
+      .map((entry) => ({ ...entry, kind: entry.kind as ThreadKind }))
+      .sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  async thread(conversationId: string): Promise<ThreadSummary | undefined> {
+    return (await this.threads()).find((entry) => entry.conversationId === conversationId);
+  }
+
+  async markArchived(conversationId: string, archived: boolean): Promise<void> {
+    await this.harness.commit(async (tx) => {
+      const index = await tx.doc(AppThreadIndex);
+      const entry = index.threads[conversationId];
+      if (entry) entry.archived = archived;
+      const doc = await tx.doc(AppThread, conversationIdOf(conversationId));
+      doc.archived = archived;
+    }, this.background);
+  }
+
+  /** Re-apply the agent (model, plugins, cwd, caps) and the memory snapshot to an existing thread. */
+  async refresh(conversationId: string): Promise<void> {
+    await this.refreshMemory(conversationId);
+  }
+
+  /** Refresh the frozen memory snapshot, so the next request sees newer memory. */
+  async refreshMemory(conversationId: string): Promise<void> {
+    const index = await this.harness.snapshot(AppThreadIndex, this.background);
+    const entry = index?.threads[conversationId];
+    if (!entry) return;
+    const bot = this.store.requireBot(entry.botId);
+    const team = bot.team ? this.store.getTeam(bot.team) : undefined;
+    const snapshot = this.memory.snapshot(bot, team);
+    const thread = index?.threads[conversationId];
+    const agent = this.agentChangeFor(bot, team, {
+      kind: (thread?.kind ?? 'dm') as ThreadKind,
+      title: thread?.title ?? bot.name,
+      depth: thread?.depth ?? 0,
+      taskId: thread?.taskId,
+    });
+    await this.harness.commit(async (tx) => {
+      await configure(tx, conversationIdOf(conversationId), agent);
+      const memoryDoc = await tx.doc(AppMemory, conversationIdOf(conversationId));
+      memoryDoc.user = snapshot.user;
+      memoryDoc.bot = snapshot.bot;
+      memoryDoc.team = snapshot.team;
+      memoryDoc.takenAt = snapshot.takenAt;
+    }, this.background);
+  }
+
+  /** `BACKGROUND_CONTEXT`: nothing we open is cancellable by a request. */
+  private readonly background = BACKGROUND_CONTEXT;
+}

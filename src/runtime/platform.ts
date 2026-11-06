@@ -1,0 +1,970 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import type { Context } from '@earendil-works/chord';
+import { Harness, createRegistry } from '@earendil-works/pi-durable';
+import type { Conversation, ConversationView, EntryRecord, Extension, TaskId, Tx } from '@earendil-works/pi-durable';
+import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
+import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
+import { PATHS, DEFAULTS, botSkillsDir, ensureDir } from '../config.js';
+import { BotDb } from '../db.js';
+import type { ApprovalRequest } from '../db.js';
+import { DomainStore } from '../domain/store.js';
+import { loadSecurityPolicy, effectiveRules, isDangerousCommand, isInside } from '../domain/security.js';
+import type { Capability } from '../domain/security.js';
+import type { BotConfig, TaskStatus, TeamConfig, TeamTask } from '../domain/types.js';
+import { LEAD_ONLY_TOOLS, PLUGIN_META, buildExtensions } from '../plugins/index.js';
+import { MemoryStore } from '../memory/store.js';
+import { MemoryDb } from '../memory/db.js';
+import type { MemoryScope } from '../memory/store.js';
+import { createLogger } from '../log.js';
+import { AppThread } from './docs.js';
+import type { ThreadDoc } from './docs.js';
+import { EventBus } from './events.js';
+import { conversationIdOf, conversationKey } from './ids.js';
+import { ModelManager } from './models.js';
+import type { PluginServices } from './services.js';
+import { ThreadService } from './threads.js';
+import { createAssignmentTask } from './assignment.js';
+import type { AssignmentInput } from './assignment.js';
+
+const log = createLogger('platform');
+const ctx: Context = BACKGROUND_CONTEXT;
+
+export interface ThreadEntry {
+  id: string;
+  conversationId: string;
+  kind: string;
+  role: 'user' | 'assistant' | 'tool' | 'note' | 'system';
+  text: string;
+  toolName?: string;
+  ts: number;
+  taskId?: string;
+}
+
+export interface LiveStateView {
+  conversationId: string;
+  running: boolean;
+  partial: string;
+  failure?: string;
+  tools: { callId: string; name: string; status: string; output?: string }[];
+}
+
+export interface ThreadListener {
+  onEntries(entries: ThreadEntry[]): void;
+  onLive(state: LiveStateView): void;
+}
+
+const FS_READ_TOOLS = new Set(['read', 'list_dir']);
+const FS_WRITE_TOOLS = new Set(['write', 'edit']);
+const SHELL_TOOLS = new Set(['bash', 'powershell']);
+const NETWORK_TOOLS = new Set(['web_search', 'web_fetch']);
+const BOT_TOOLS = new Set(['assign_task', 'message_task', 'cancel_task', 'send_message', 'report_to_user']);
+
+function realpathOf(target: string): string | undefined {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    const parent = path.dirname(target);
+    if (parent === target) return undefined;
+    return realpathOf(parent);
+  }
+}
+
+/**
+ * Everything the app needs on top of the Harness: the domain model, the task board, approvals,
+ * memory, and the event stream the UI subscribes to.
+ */
+export class Platform {
+  readonly store: DomainStore;
+  readonly db: BotDb;
+  readonly memory: MemoryStore;
+  readonly memoryDb: MemoryDb;
+  readonly events = new EventBus();
+  readonly models = new ModelManager();
+
+  private harness!: Harness;
+  private registry!: ReturnType<typeof createRegistry>;
+  private extensions!: Map<string, Extension>;
+  private threads!: ThreadService;
+  private assignmentTask!: ReturnType<typeof createAssignmentTask>;
+  private storage!: Awaited<ReturnType<typeof openNodeSqliteStorage>>;
+  private readonly subscriptions = new Map<string, { listeners: Set<ThreadListener>; seen: Set<string>; stop: () => void }>();
+  private readonly alwaysAllow = new Set<string>();
+  private readonly pendingApprovals = new Map<string, (approved: boolean) => void>();
+  private readonly entryTimes = new Map<string, number>();
+  private services!: PluginServices;
+
+  constructor() {
+    this.store = new DomainStore();
+    this.db = new BotDb();
+    this.memoryDb = new MemoryDb();
+    this.memory = new MemoryStore(this.memoryDb);
+  }
+
+  // ------------------------------------------------------------------ boot
+  async start(): Promise<void> {
+    await this.models.init();
+    this.extensions = buildExtensions(this.buildServices());
+    this.services = this.buildServices();
+
+    this.registry = createRegistry();
+    for (const meta of PLUGIN_META) {
+      const extension = this.extensions.get(meta.id);
+      if (extension) this.registry.install(extension);
+    }
+
+    this.assignmentTask = createAssignmentTask(this.services);
+    // SAFETY: an extension with only `tasks` is a valid Extension; the cast only satisfies the tool generic.
+    const assignmentExtension = { name: 'assignments', tasks: [this.assignmentTask] } as unknown as Extension;
+    this.registry.install(assignmentExtension);
+
+    this.storage = await openNodeSqliteStorage(PATHS.runtimeDb);
+    this.harness = await Harness.open(
+      this.storage,
+      {
+        models: () => this.models.models,
+        registry: this.registry,
+        env: ({ cwd }) => new NodeExecutionEnv({ cwd: cwd ?? process.cwd() }),
+        settings: {
+          toolExecution: 'parallel',
+          afterFailedRun: 'continue',
+          compaction: { enabled: true },
+        },
+        conversationCreated: async (tx, conversation) => {
+          // Every conversation gets its thread document, so prompt sections never see a missing one.
+          await tx.doc(AppThread, conversation.id);
+        },
+        onReport: (report) => {
+          log.warn(`report ${report.kind}`, report.error);
+          this.events.publish({
+            type: 'notice',
+            data: { level: report.kind === 'task_error' ? 'warn' : 'error', message: `${report.kind}: ${String(report.error ?? '')}` },
+          });
+        },
+      },
+      ctx,
+    );
+    this.harness.resume();
+
+    this.threads = new ThreadService(this.harness, this.store, this.memory, this.extensions, PLUGIN_META, () =>
+      this.models.defaultModelRef(),
+    );
+
+    const expired = this.db.expirePendingApprovals();
+    if (expired > 0) log.info(`expired ${expired} approval(s) left over from a previous process`);
+    this.memory.reindex();
+    this.memoryDb.rebuildIndexes();
+    this.reindexThreads();
+
+    this.harness.closed.then((end) => {
+      if (end.kind === 'failed') log.error('harness failed', end.error);
+    });
+    log.info('platform ready');
+  }
+
+  async stop(): Promise<void> {
+    for (const subscription of this.subscriptions.values()) subscription.stop();
+    this.subscriptions.clear();
+    try {
+      await this.harness?.close(ctx);
+      await this.storage?.close(ctx);
+    } catch (error) {
+      log.warn('shutdown error', error);
+    }
+    this.db.close();
+    this.memoryDb.close();
+  }
+
+  get threadService(): ThreadService {
+    return this.threads;
+  }
+
+  private buildServices(): PluginServices {
+    const platform = this;
+    return {
+      store: this.store,
+      db: this.db,
+      memory: this.memory,
+      events: this.events,
+      whoIs: (conversationId) => platform.whoIs(conversationId),
+      leadTeamOf: (bot) => (bot.team ? platform.store.getTeam(bot.team) : undefined),
+      assignTask: (input) => platform.assignTask(input),
+      messageTask: (input) => platform.messageTask(input),
+      cancelTask: (input) => platform.cancelTask(input),
+      getTask: (taskId) => platform.db.getTask(taskId),
+      listTasks: (filter) => platform.db.listTasks(filter),
+      updateTaskProgress: (taskId, progress) => platform.updateTaskProgress(taskId, progress),
+      sendBotMessage: (input) => platform.sendBotMessage(input),
+      reportToUser: (input) => platform.reportToUser(input),
+      evaluateCall: (input) => platform.evaluateCall(input),
+      requestApproval: (input) => platform.requestApproval(input),
+      searchMemory: (input) => platform.searchMemory(input),
+      memoryView: (input) => platform.memoryView(input),
+      listSkills: (botId) => platform.listSkills(botId),
+      readSkill: (botId, name) => platform.readSkill(botId, name),
+      sessionRead: (input) => platform.sessionRead(input),
+      memoryProposals: (input) => platform.memoryProposals(input),
+    };
+  }
+
+  // --------------------------------------------------------------- threads
+  async whoIs(conversationId: string): Promise<{ bot: BotConfig; team: TeamConfig | undefined; thread: ThreadDoc | undefined }> {
+    const thread = await this.harness.snapshot(AppThread, conversationIdOf(conversationId), ctx);
+    const botId = thread?.botId ?? '';
+    const bot = this.store.getBot(botId);
+    if (!bot) throw new Error(`会话 ${conversationId} 不属于任何已知 Bot`);
+    const team = bot.team ? this.store.getTeam(bot.team) : undefined;
+    return { bot, team, thread };
+  }
+
+  async initThread(tx: Tx, conversationId: number, init: { botId: string; kind: 'dm' | 'task' | 'group'; title: string; taskId?: string; depth?: number }): Promise<void> {
+    await this.threads.applyThread(tx, conversationId as never, init);
+  }
+
+  async ensureDmThread(botId: string): Promise<Conversation> {
+    return this.threads.ensureDmThread(botId);
+  }
+
+  async listThreads(botId?: string) {
+    const threads = await this.threads.threads();
+    return botId ? threads.filter((thread) => thread.botId === botId) : threads;
+  }
+
+  async archiveThread(conversationId: string, archived: boolean): Promise<void> {
+    await this.threads.markArchived(conversationId, archived);
+  }
+
+  async refreshMemory(conversationId: string): Promise<void> {
+    await this.threads.refreshMemory(conversationId);
+  }
+
+  // ---------------------------------------------------------------- inputs
+  /** Submit user input and return immediately; the answer arrives through events. */
+  async sendUserMessage(input: {
+    botId: string;
+    text: string;
+    mode?: 'steer' | 'followUp';
+    threadId?: string;
+  }): Promise<{ conversationId: string; submissionId: string }> {
+    const conversation = input.threadId
+      ? await this.harness.conversation(conversationIdOf(input.threadId), ctx)
+      : await this.threads.ensureDmThread(input.botId);
+    if (!conversation) throw new Error(`会话不存在: ${input.threadId}`);
+    this.subscribe(conversationKey(conversation.id));
+    const submission = await conversation.submit(
+      {
+        type: 'input',
+        content: input.text,
+        whenBusy: input.mode ?? 'followUp',
+        entry: { kind: 'app.chat', data: { author: 'user' } },
+      },
+      ctx,
+    );
+    return { conversationId: conversationKey(conversation.id), submissionId: String(submission.id) };
+  }
+
+  async abortThread(conversationId: string): Promise<void> {
+    const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
+    await conversation?.abort(ctx);
+  }
+
+  // ------------------------------------------------------------- transcript
+  async transcript(conversationId: string, limit = 200): Promise<ThreadEntry[]> {
+    const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
+    if (!conversation) return [];
+    const page = await conversation.entries({ order: 'descending' }, limit, undefined, ctx);
+    return page.items
+      .map((record) => this.toThreadEntry(record))
+      .reverse()
+      .filter((entry): entry is ThreadEntry => entry !== undefined);
+  }
+
+  async liveState(conversationId: string): Promise<LiveStateView> {
+    const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
+    if (!conversation) return { conversationId, running: false, partial: '', tools: [] };
+    const watch = await conversation.watch(ctx);
+    const state = this.liveFrom(watch.value);
+    await watch.stop();
+    return state;
+  }
+
+  /** Attach to a conversation's view: entry appends, live state, and the recall index. */
+  subscribe(conversationId: string, listener?: ThreadListener): () => void {
+    const existing = this.subscriptions.get(conversationId);
+    if (existing) {
+      if (listener) existing.listeners.add(listener);
+      return () => {
+        existing.listeners.delete(listener!);
+      };
+    }
+
+    const listeners = new Set<ThreadListener>();
+    if (listener) listeners.add(listener);
+    const seen = new Set<string>();
+    let stopped = false;
+    let watchHandle: { stop: () => Promise<unknown> } | undefined;
+
+    const subscription = {
+      listeners,
+      seen,
+      stop: () => {
+        stopped = true;
+        void watchHandle?.stop();
+        this.subscriptions.delete(conversationId);
+      },
+    };
+    this.subscriptions.set(conversationId, subscription);
+
+    void (async () => {
+      const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
+      if (!conversation) {
+        this.subscriptions.delete(conversationId);
+        return;
+      }
+      // Seed the seen set and the index with what is already there.
+      const page = await conversation.entries({ order: 'descending' }, 200, undefined, ctx);
+      for (const record of page.items) {
+        seen.add(String(record.id));
+        this.indexEntry(conversationId, record);
+      }
+      const watch = await conversation.watch(ctx, { min: 50, max: 200 });
+      watchHandle = watch;
+      if (stopped) {
+        void watch.stop();
+        return;
+      }
+      const fresh = this.liveFrom(watch.value);
+      for (const target of listeners) target.onLive(fresh);
+
+      watch.start(async (call) => {
+        if (call.kind !== 'value') return;
+        const appended: ThreadEntry[] = [];
+        for (const record of call.value.entries) {
+          const id = String(record.id);
+          if (seen.has(id)) continue;
+          seen.add(id);
+          this.indexEntry(conversationId, record);
+          const entry = this.toThreadEntry(record);
+          if (entry) appended.push(entry);
+        }
+        if (appended.length > 0) {
+          for (const target of listeners) target.onEntries(appended);
+        }
+        const live = this.liveFrom(call.value);
+        for (const target of listeners) target.onLive(live);
+      });
+    })();
+
+    return () => {
+      listeners.delete(listener!);
+      if (listeners.size === 0) subscription.stop();
+    };
+  }
+
+  private liveFrom(view: ConversationView): LiveStateView {
+    const live = view.docs['pi.live'] as
+      | {
+          run?: unknown;
+          generation?: { message?: { content?: unknown } };
+          tools?: { callId: string; name: string; status: string; output?: string }[];
+        }
+      | undefined;
+    const failure = (live as { runFailure?: { reason: string; detail?: string } } | undefined)?.runFailure;
+    return {
+      conversationId: conversationKey(view.conversation.id),
+      running: live?.run !== undefined,
+      failure: failure ? `${failure.reason}${failure.detail ? `: ${failure.detail}` : ''}` : undefined,
+      partial: extractText(live?.generation?.message?.content),
+      tools: (live?.tools ?? []).map((tool) => ({
+        callId: tool.callId,
+        name: tool.name,
+        status: tool.status,
+        output: tool.output,
+      })),
+    };
+  }
+
+  private toThreadEntry(record: EntryRecord): ThreadEntry | undefined {
+    const id = String(record.id);
+    const key = `${conversationKey(record.conversationId)}:${id}`;
+    if (!this.entryTimes.has(key)) this.entryTimes.set(key, Date.now());
+    const ts = this.entryTimes.get(key) ?? 0;
+    const base = { id, conversationId: conversationKey(record.conversationId), kind: record.kind, ts, taskId: record.byTaskId ? String(record.byTaskId) : undefined };
+
+    if (record.kind === 'app.note') {
+      const data = (record.data ?? {}) as { text?: string };
+      return { ...base, role: 'note', text: data.text ?? '' };
+    }
+    const message = record.model?.[0] as { role: string; content?: unknown; toolName?: string } | undefined;
+    if (!message) return undefined;
+    if (message.role === 'user') return { ...base, role: 'user', text: extractText(message.content) };
+    if (message.role === 'assistant') {
+      const text = extractText(message.content);
+      if (!text.trim()) return undefined;
+      return { ...base, role: 'assistant', text };
+    }
+    if (message.role === 'toolResult') {
+      return {
+        ...base,
+        role: 'tool',
+        toolName: message.toolName ?? 'tool',
+        text: extractText(message.content).slice(0, 4000),
+      };
+    }
+    return undefined;
+  }
+
+  private indexEntry(conversationId: string, record: EntryRecord): void {
+    const entry = this.toThreadEntry(record);
+    if (!entry || entry.role === 'tool') return;
+    const thread = this.threadCache.get(conversationId);
+    this.memoryIndexQueue.push({
+      conversationId,
+      entryId: String(record.id),
+      botId: thread?.botId ?? '',
+      teamId: thread?.teamId ?? '',
+      kind: entry.role,
+      ts: entry.ts,
+      text: entry.text,
+    });
+    this.flushIndexQueue();
+  }
+
+  private readonly threadCache = new Map<string, { botId: string; teamId: string }>();
+  private readonly memoryIndexQueue: {
+    conversationId: string;
+    entryId: string;
+    botId: string;
+    teamId: string;
+    kind: string;
+    ts: number;
+    text: string;
+  }[] = [];
+  private flushScheduled = false;
+
+  /** Chunks are indexed outside the view callback: `advance` must never block a commit. */
+  private flushIndexQueue(): void {
+    if (this.flushScheduled) return;
+    this.flushScheduled = true;
+    setTimeout(() => {
+      this.flushScheduled = false;
+      const batch = this.memoryIndexQueue.splice(0, this.memoryIndexQueue.length);
+      for (const chunk of batch) {
+        try {
+          if (!chunk.botId) {
+            const cached = this.threadCache.get(chunk.conversationId);
+            if (cached) {
+              chunk.botId = cached.botId;
+              chunk.teamId = cached.teamId;
+            }
+          }
+          this.memoryDb.indexChunk(chunk);
+        } catch (error) {
+          log.warn('index failed', error);
+        }
+      }
+    }, 50);
+  }
+
+  private async reindexThreads(): Promise<void> {
+    const threads = await this.threads.threads();
+    for (const thread of threads) {
+      this.threadCache.set(thread.conversationId, { botId: thread.botId, teamId: thread.teamId });
+      this.subscribe(thread.conversationId);
+    }
+    log.info(`observing ${threads.length} thread(s)`);
+  }
+
+  // ------------------------------------------------------------------ tasks
+  async assignTask(input: {
+    fromConversationId: string;
+    toBotId: string;
+    title: string;
+    spec: string;
+    priority?: TeamTask['priority'];
+  }): Promise<{ ok: boolean; message: string; task?: TeamTask }> {
+    const { bot: fromBot, team } = await this.whoIs(input.fromConversationId);
+    if (team && team.lead !== fromBot.id) {
+      return { ok: false, message: `只有 lead（${team.lead}）可以派任务；请用 send_message 把需求发给 lead。` };
+    }
+    const target = this.store.getBot(input.toBotId);
+    if (!target) {
+      const candidates = (team ? this.store.botsInTeam(team.id) : this.store.listBots()).map((bot) => bot.id);
+      return { ok: false, message: `未知 Bot「${input.toBotId}」。可用：${candidates.join(', ')}` };
+    }
+    if (team && target.team !== team.id) {
+      return { ok: false, message: `${target.id} 不在你的团队里。团队成员：${this.store.botsInTeam(team.id).map((b) => b.id).join(', ')}` };
+    }
+    if (!input.title.trim() || !input.spec.trim()) {
+      return { ok: false, message: 'title 和 spec 不能为空。' };
+    }
+
+    const thread = await this.harness.snapshot(AppThread, conversationIdOf(input.fromConversationId), ctx);
+    const depth = (thread?.depth ?? 0) + 1;
+    const maxDepth = Math.min(fromBot.maxDepth ?? DEFAULTS.maxDepth, target.maxDepth ?? DEFAULTS.maxDepth);
+    if (depth > maxDepth) {
+      return { ok: false, message: `委派层数超过上限（${maxDepth}）。请自己完成，或把任务拆小后交给 lead 处理。` };
+    }
+    const running = this.db.countRunning(target.id);
+    const limit = target.concurrency ?? DEFAULTS.concurrency;
+    if (running >= limit) {
+      return { ok: false, message: `${target.id} 已经有 ${running} 个任务在跑（并发上限 ${limit}）。稍后再派，或先取消一个。` };
+    }
+
+    const taskId = `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+    const board: TeamTask = {
+      id: taskId,
+      title: input.title,
+      spec: input.spec,
+      priority: input.priority ?? 'normal',
+      status: 'queued',
+      fromBotId: fromBot.id,
+      fromConversationId: input.fromConversationId,
+      toBotId: target.id,
+      teamId: team?.id ?? null,
+      conversationId: null,
+      runtimeTaskId: null,
+      depth,
+      progress: '排队中',
+      result: '',
+      error: '',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      completedAt: null,
+    };
+    this.db.upsertTask(board);
+    this.events.publish({ type: 'task', data: board });
+
+    const assignmentInput: AssignmentInput = {
+      taskId,
+      title: input.title,
+      spec: input.spec,
+      fromBotId: fromBot.id,
+      fromConversationId: input.fromConversationId,
+      timeoutMin: DEFAULTS.taskTimeoutMin,
+    };
+
+    try {
+      const runtimeTaskId = await this.harness.commit(async (tx) => {
+        const id = await tx.createTask(this.assignmentTask, assignmentInput, {
+          ownership: { kind: 'conversation' },
+          conversationId: conversationIdOf(input.fromConversationId),
+          background: true,
+        });
+        return String(id);
+      }, ctx);
+      this.db.upsertTask({ ...board, runtimeTaskId, status: 'running', progress: '已派发，等待接单', updatedAt: Date.now() });
+    } catch (error) {
+      this.db.upsertTask({
+        ...board,
+        status: 'failed',
+        error: error instanceof Error ? error.message : String(error),
+        updatedAt: Date.now(),
+      });
+      return { ok: false, message: `派发失败：${error instanceof Error ? error.message : String(error)}` };
+    }
+
+    // A note in the delegator's thread so the hand-off is visible in the transcript.
+    const delegator = await this.harness.conversation(conversationIdOf(input.fromConversationId), ctx);
+    await delegator?.submit(
+      {
+        type: 'write',
+        entry: { kind: 'app.note', data: { text: `→ ${target.id}：${input.title}（任务 #${taskId}）` } },
+      },
+      ctx,
+    );
+
+    return {
+      ok: true,
+      message: `任务 #${taskId} 已派给 ${target.id}（「${input.title}」）。完成或失败时会自动回到这个会话，你可以继续做别的事。`,
+      task: this.db.getTask(taskId),
+    };
+  }
+
+  async messageTask(input: { taskId: string; text: string; mode: 'steer' | 'followUp' | 'interrupt'; fromBotId: string }): Promise<{ ok: boolean; message: string }> {
+    const task = this.db.getTask(input.taskId);
+    if (!task) return { ok: false, message: `没有任务 ${input.taskId}` };
+    if (!input.text.trim()) return { ok: false, message: '内容不能为空' };
+    if (task.status === 'completed' || task.status === 'cancelled' || task.status === 'failed') {
+      return { ok: false, message: `任务 #${task.id} 已结束（${task.status}），如需继续请新建任务。` };
+    }
+    if (!task.conversationId) {
+      return { ok: false, message: `任务 #${task.id} 还没开始执行，稍后再试。` };
+    }
+    const conversation = await this.harness.conversation(conversationIdOf(task.conversationId), ctx);
+    if (!conversation) return { ok: false, message: '任务会话不存在' };
+
+    if (input.mode === 'interrupt') await conversation.abort(ctx);
+    const submission = await conversation.submit(
+      {
+        type: 'input',
+        content: input.text,
+        whenBusy: input.mode === 'interrupt' ? 'followUp' : input.mode,
+        entry: { kind: 'app.chat', data: { author: input.fromBotId } },
+      },
+      ctx,
+    );
+    this.updateTaskProgress(task.id, input.mode === 'steer' ? '收到改口指令' : '收到补充要求');
+    return {
+      ok: true,
+      message: `已投递到任务 #${task.id}（${input.mode}，submission ${submission.id}）。${
+        input.mode === 'steer' ? '它会在当前工具轮结束后看到。' : ''
+      }`,
+    };
+  }
+
+  async cancelTask(input: { taskId: string; reason: string; fromBotId: string }): Promise<{ ok: boolean; message: string }> {
+    const task = this.db.getTask(input.taskId);
+    if (!task) return { ok: false, message: `没有任务 ${input.taskId}` };
+    if (!task.runtimeTaskId) {
+      this.db.upsertTask({ ...task, status: 'cancelled', progress: '已取消（未启动）', updatedAt: Date.now(), completedAt: Date.now() });
+      return { ok: true, message: `任务 #${task.id} 已在排队阶段取消。` };
+    }
+    await this.harness.abortTask(Number(task.runtimeTaskId) as TaskId, ctx);
+    this.db.upsertTask({
+      ...task,
+      status: 'cancelled',
+      progress: input.reason ? `已取消：${input.reason}` : '已取消',
+      updatedAt: Date.now(),
+      completedAt: Date.now(),
+    });
+    this.events.publish({ type: 'task', data: this.db.getTask(task.id)! });
+    return { ok: true, message: `任务 #${task.id} 已中止。` };
+  }
+
+  updateTaskProgress(taskId: string, progress: string): void {
+    const task = this.db.getTask(taskId);
+    if (!task) return;
+    const next = this.db.upsertTask({ ...task, progress, updatedAt: Date.now() });
+    this.events.publish({ type: 'task', data: next });
+  }
+
+  async sendBotMessage(input: { fromBotId: string; toBotId: string; text: string; mode: 'steer' | 'followUp' }): Promise<{ ok: boolean; message: string }> {
+    const target = this.store.getBot(input.toBotId);
+    if (!target) return { ok: false, message: `未知 Bot「${input.toBotId}」` };
+    if (!input.text.trim()) return { ok: false, message: '内容不能为空' };
+    const conversation = await this.threads.ensureDmThread(target.id);
+    await conversation.submit(
+      {
+        type: 'input',
+        content: `[来自 ${input.fromBotId} 的消息]\n${input.text}`,
+        whenBusy: input.mode,
+        entry: { kind: 'app.chat', data: { author: input.fromBotId } },
+      },
+      ctx,
+    );
+    return { ok: true, message: `已发送给 ${target.id}。` };
+  }
+
+  async reportToUser(input: { fromBotId: string; conversationId: string; text: string }): Promise<void> {
+    const bot = this.store.getBot(input.fromBotId);
+    if (!bot) return;
+    const dm = await this.threads.ensureDmThread(bot.id);
+    await dm.submit({ type: 'write', entry: { kind: 'app.note', data: { text: input.text, level: 'info' } } }, ctx);
+    if (conversationKey(dm.id) !== input.conversationId) {
+      const current = await this.harness.conversation(conversationIdOf(input.conversationId), ctx);
+      await current?.submit({ type: 'write', entry: { kind: 'app.note', data: { text: input.text, level: 'info' } } }, ctx);
+    }
+  }
+
+  // -------------------------------------------------------------- security
+  async evaluateCall(input: {
+    conversationId: string;
+    taskId: string;
+    tool: string;
+    args: Record<string, unknown>;
+  }): Promise<{ decision: 'allow' | 'ask' | 'deny'; capability: string; reason: string }> {
+    const { bot, team } = await this.whoIs(input.conversationId);
+    const policy = loadSecurityPolicy();
+    const { rules, dangerousPatterns } = effectiveRules(policy, bot.security);
+    const root = this.store.resolveCwd(bot);
+
+    const { capability, reason } = this.capabilityOf(input.tool, input.args, root, dangerousPatterns);
+    if (!capability) return { decision: 'allow', capability: 'none', reason: '' };
+
+    const decision = rules[capability];
+    if (decision !== 'allow') {
+      this.db.audit({
+        botId: bot.id,
+        conversationId: input.conversationId,
+        taskId: input.taskId,
+        tool: input.tool,
+        capability,
+        decision,
+        detail: reason,
+      });
+    }
+    void team;
+    return { decision: decision ?? 'ask', capability, reason: reason || capability };
+  }
+
+  private capabilityOf(
+    tool: string,
+    args: Record<string, unknown>,
+    root: string,
+    dangerousPatterns: string[],
+  ): { capability: Capability | undefined; reason: string } {
+    const pathArg = typeof args.path === 'string' ? args.path : undefined;
+
+    if (FS_READ_TOOLS.has(tool) || FS_WRITE_TOOLS.has(tool)) {
+      const target = pathArg ? path.resolve(root, pathArg) : root;
+      const inside = isInside(root, target, realpathOf);
+      const prefix = FS_WRITE_TOOLS.has(tool) ? 'fs.write' : 'fs.read';
+      return {
+        capability: `${prefix}.${inside ? 'inside' : 'outside'}` as Capability,
+        reason: `${tool} ${target}${inside ? '（工作区内）' : '（工作区外）'}`,
+      };
+    }
+
+    if (SHELL_TOOLS.has(tool)) {
+      const command = typeof args.command === 'string' ? args.command : '';
+      if (isDangerousCommand(command, dangerousPatterns)) {
+        return { capability: 'shell.dangerous', reason: `危险命令：${command.slice(0, 160)}` };
+      }
+      return { capability: 'shell', reason: `执行命令：${command.slice(0, 160)}` };
+    }
+
+    if (NETWORK_TOOLS.has(tool) || tool.startsWith('mcp__')) {
+      return { capability: 'network', reason: `${tool} ${String(args.url ?? args.query ?? '')}`.slice(0, 160) };
+    }
+
+    if (BOT_TOOLS.has(tool)) {
+      return { capability: 'bot.message', reason: `${tool} → ${String(args.to ?? args.taskId ?? '')}` };
+    }
+
+    if ((tool === 'memory' || tool === 'memory_files') && (args.scope ?? 'bot') === 'user') {
+      const action = String(args.action ?? 'view');
+      if (action === 'view' || action === 'list' || action === 'read') return { capability: undefined, reason: '' };
+      return { capability: 'memory.write.user', reason: '写入全局 USER.md' };
+    }
+
+    return { capability: undefined, reason: '' };
+  }
+
+  async requestApproval(input: {
+    conversationId: string;
+    taskId: string;
+    tool: string;
+    capability: string;
+    args: Record<string, unknown>;
+    reason: string;
+  }): Promise<boolean> {
+    const { bot, team } = await this.whoIs(input.conversationId);
+    const rememberKey = `${bot.id}:${input.capability}`;
+    if (this.alwaysAllow.has(rememberKey)) return true;
+
+    const id = `ap${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+    const approval: ApprovalRequest = {
+      id,
+      botId: bot.id,
+      teamId: team?.id ?? null,
+      conversationId: input.conversationId,
+      taskId: input.taskId,
+      tool: input.tool,
+      capability: input.capability,
+      args: input.args,
+      reason: input.reason,
+      status: 'pending',
+      createdAt: Date.now(),
+    };
+    this.db.createApproval(approval);
+    this.events.publish({ type: 'approval', data: approval });
+
+    const policy = loadSecurityPolicy();
+    const approved = await new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        if (this.pendingApprovals.delete(id)) {
+          this.db.decideApproval(id, 'expired', 'timeout');
+          this.events.publish({ type: 'approval_resolved', data: { id, status: 'expired' } });
+          resolve(false);
+        }
+      }, Math.max(policy.askTimeoutSec, 5) * 1000);
+      this.pendingApprovals.set(id, (value) => {
+        clearTimeout(timer);
+        this.pendingApprovals.delete(id);
+        resolve(value);
+      });
+    });
+
+    this.db.audit({
+      botId: bot.id,
+      conversationId: input.conversationId,
+      taskId: input.taskId,
+      tool: input.tool,
+      capability: input.capability,
+      decision: approved ? 'allowed' : 'denied',
+      detail: input.reason,
+    });
+    return approved;
+  }
+
+  decideApproval(id: string, decision: 'allow' | 'deny' | 'always'): ApprovalRequest | undefined {
+    const pending = this.db.getApproval(id);
+    if (!pending || pending.status !== 'pending') return pending;
+    if (decision === 'always') this.alwaysAllow.add(`${pending.botId}:${pending.capability}`);
+    const status = decision === 'deny' ? 'denied' : 'allowed';
+    const updated = this.db.decideApproval(id, status, decision === 'always' ? 'always' : 'user');
+    this.pendingApprovals.get(id)?.(decision !== 'deny');
+    this.events.publish({ type: 'approval_resolved', data: { id, status } });
+    return updated;
+  }
+
+  listApprovals(status?: string): ApprovalRequest[] {
+    return this.db.listApprovals(status);
+  }
+
+  // ---------------------------------------------------------------- memory
+  async memoryView(input: { conversationId: string; scope: MemoryScope }) {
+    const { bot, team } = await this.whoIs(input.conversationId);
+    return this.memory.read(input.scope, bot, team);
+  }
+
+  async searchMemory(input: { conversationId: string; query: string; scope: 'all' | 'memory' | 'conversations'; limit?: number }): Promise<string> {
+    const { bot, team } = await this.whoIs(input.conversationId);
+    const query = input.query.trim();
+    if (!query) return '请给出检索关键词。';
+    const limit = Math.min(Math.max(input.limit ?? 8, 1), 30);
+    const parts: string[] = [];
+
+    if (input.scope !== 'conversations') {
+      const memoryHits = this.searchMemoryDocs(query, bot, team, limit);
+      if (memoryHits.length > 0) parts.push(`【记忆文件】\n${memoryHits.join('\n')}`);
+    }
+    if (input.scope !== 'memory') {
+      const hits = this.searchChunks(query, bot, team, limit);
+      if (hits.length > 0) parts.push(`【历史会话】\n${hits.join('\n')}`);
+    }
+    return parts.length > 0 ? parts.join('\n\n') : `没有找到与「${query}」相关的记忆。`;
+  }
+
+  private searchMemoryDocs(query: string, bot: BotConfig, team: TeamConfig | undefined, limit: number): string[] {
+    const owners: { scope: string; owner: string }[] = [
+      { scope: 'user', owner: 'global' },
+      { scope: 'bot', owner: bot.id },
+    ];
+    if (team) owners.push({ scope: 'team', owner: team.id });
+    return this.memoryDb
+      .searchDocs(query, owners, limit)
+      .map((hit) => `· [${hit.scope}] ${path.basename(hit.path)}\n  ${hit.text.slice(0, 300).replace(/\n/g, ' ')}`);
+  }
+
+  private searchChunks(query: string, bot: BotConfig, team: TeamConfig | undefined, limit: number): string[] {
+    const scopes = team ? [bot.id, team.id] : [bot.id];
+    return this.memoryDb
+      .searchChunks(query, scopes, limit)
+      .sort((a, b) => b.ts - a.ts)
+      .slice(0, limit)
+      .map((hit) => `· [会话 ${hit.conversationId}] ${hit.text.slice(0, 400).replace(/\n/g, ' ')}`);
+  }
+
+  /** Expand a search hit: a window of another conversation's transcript around one entry. */
+  async sessionRead(input: {
+    conversationId: string;
+    targetConversationId: string;
+    aroundEntryId?: string;
+    window: number;
+  }): Promise<string> {
+    if (!input.targetConversationId) return '需要 conversationId。';
+    const { bot, team } = await this.whoIs(input.conversationId);
+    const thread = await this.threads.thread(input.targetConversationId);
+    if (!thread) return `会话 ${input.targetConversationId} 不在可访问范围内。`;
+    if (thread.botId !== bot.id && (!team || thread.teamId !== team.id)) {
+      return '这个会话不属于你所在的团队，无法读取。';
+    }
+    const entries = await this.transcript(input.targetConversationId, 400);
+    const anchor = input.aroundEntryId ? entries.findIndex((entry) => entry.id === input.aroundEntryId) : entries.length - 1;
+    if (anchor < 0) return '没有找到该条目。';
+    const half = Math.floor(input.window / 2);
+    const slice = entries.slice(Math.max(0, anchor - half), Math.min(entries.length, anchor + half + 1));
+    return slice.map((entry) => `[${entry.role}${entry.toolName ? `:${entry.toolName}` : ''}] ${entry.text.slice(0, 800)}`).join('\n\n');
+  }
+
+  async memoryProposals(input: { conversationId: string; action: 'list' | 'accept' | 'reject'; proposalId?: string }): Promise<{ ok: boolean; message: string }> {
+    const { bot, team } = await this.whoIs(input.conversationId);
+    if (!team) return { ok: false, message: '你不在任何 Team 中。' };
+    if (team.lead !== bot.id) return { ok: false, message: `只有 lead（${team.lead}）可以审核团队记忆提议。` };
+
+    if (input.action === 'list') {
+      const pending = this.memory.listProposals(team, 'pending');
+      if (pending.length === 0) return { ok: true, message: '没有待审的团队记忆提议。' };
+      return {
+        ok: true,
+        message: pending
+          .map(
+            (proposal) =>
+              `#${proposal.id} · 来自 ${proposal.botId} · ${proposal.action}\n  ${
+                proposal.action === 'remove' ? `删除：${proposal.oldText}` : `${proposal.content}`
+              }`,
+          )
+          .join('\n'),
+      };
+    }
+
+    if (!input.proposalId) return { ok: false, message: '需要 id。' };
+    const result = this.memory.decideProposal(team, input.proposalId, input.action === 'accept' ? 'accept' : 'reject', bot, {
+      botId: bot.id,
+      conversationId: input.conversationId,
+      source: 'tool',
+    });
+    return result;
+  }
+
+  listSkills(botId: string): { name: string; description: string }[] {
+    const dir = botSkillsDir(botId);
+    if (!fs.existsSync(dir)) return [];
+    return fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .flatMap((entry) => {
+        const file = path.join(dir, entry.name, 'SKILL.md');
+        if (!fs.existsSync(file)) return [];
+        const head = fs.readFileSync(file, 'utf-8').split('\n').slice(0, 15).join(' ');
+        return [{ name: entry.name, description: /description:\s*(.+)/.exec(head)?.[1]?.trim() ?? '' }];
+      });
+  }
+
+  readSkill(botId: string, name: string): string {
+    const file = path.join(botSkillsDir(botId), path.basename(name), 'SKILL.md');
+    return fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : '';
+  }
+
+  // ---------------------------------------------------------------- status
+  botStatuses(): Record<string, 'idle' | 'busy'> {
+    const statuses: Record<string, 'idle' | 'busy'> = {};
+    for (const bot of this.store.listBots()) {
+      statuses[bot.id] = this.db.countRunning(bot.id) > 0 ? 'busy' : 'idle';
+    }
+    return statuses;
+  }
+
+  get harnessInstance(): Harness {
+    return this.harness;
+  }
+
+  async tasks(): Promise<TeamTask[]> {
+    return this.db.listTasks({ limit: 500 });
+  }
+
+  ensureHome(botId: string): string {
+    const dir = this.store.resolveCwd(this.store.requireBot(botId));
+    ensureDir(dir);
+    return dir;
+  }
+
+  /** Team members that a bot may assign to; used by the UI and by `list_team`. */
+  teamMembersOf(botId: string): BotConfig[] {
+    const bot = this.store.getBot(botId);
+    if (!bot?.team) return [];
+    return this.store.botsInTeam(bot.team).filter((member) => member.id !== botId);
+  }
+}
+
+function extractText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter((part): part is { type: string; text?: string } => typeof part === 'object' && part !== null)
+    .map((part) => (part.type === 'text' ? (part.text ?? '') : part.type === 'image' ? '[image]' : ''))
+    .join('');
+}

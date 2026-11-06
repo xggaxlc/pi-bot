@@ -1,0 +1,324 @@
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { PATHS, ensureDir } from './config.js';
+import { createLogger } from './log.js';
+import type { Decision } from './domain/security.js';
+import type { TaskStatus, TeamTask } from './domain/types.js';
+
+const log = createLogger('db');
+
+/**
+ * Our own tables, kept out of `runtime.db` because pi-durable requires one exclusive owner of its
+ * storage and because the recall index must be rebuildable on its own.
+ */
+export class BotDb {
+  readonly db: DatabaseSync;
+
+  constructor(file: string = PATHS.botDb) {
+    ensureDir(path.dirname(file));
+    this.db = new DatabaseSync(file);
+    this.db.exec('PRAGMA journal_mode = WAL');
+    this.migrate();
+  }
+
+  close(): void {
+    try {
+      this.db.close();
+    } catch (error) {
+      log.warn('close failed', error);
+    }
+  }
+
+  private migrate(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS tasks (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        spec TEXT NOT NULL,
+        priority TEXT NOT NULL,
+        status TEXT NOT NULL,
+        from_bot_id TEXT NOT NULL,
+        from_conversation_id TEXT NOT NULL,
+        to_bot_id TEXT NOT NULL,
+        team_id TEXT,
+        conversation_id TEXT,
+        runtime_task_id TEXT,
+        depth INTEGER NOT NULL DEFAULT 0,
+        progress TEXT NOT NULL DEFAULT '',
+        result TEXT NOT NULL DEFAULT '',
+        error TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        completed_at INTEGER,
+        turns INTEGER,
+        cost REAL
+      );
+      CREATE INDEX IF NOT EXISTS tasks_status ON tasks(status);
+      CREATE INDEX IF NOT EXISTS tasks_to_bot ON tasks(to_bot_id);
+
+      CREATE TABLE IF NOT EXISTS approvals (
+        id TEXT PRIMARY KEY,
+        bot_id TEXT NOT NULL,
+        team_id TEXT,
+        conversation_id TEXT NOT NULL,
+        task_id TEXT,
+        tool TEXT NOT NULL,
+        capability TEXT NOT NULL,
+        args TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        decided_at INTEGER,
+        decided_by TEXT
+      );
+      CREATE INDEX IF NOT EXISTS approvals_status ON approvals(status);
+
+      CREATE TABLE IF NOT EXISTS audit (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts INTEGER NOT NULL,
+        bot_id TEXT NOT NULL,
+        conversation_id TEXT,
+        task_id TEXT,
+        tool TEXT NOT NULL,
+        capability TEXT NOT NULL,
+        decision TEXT NOT NULL,
+        detail TEXT NOT NULL DEFAULT ''
+      );
+      CREATE INDEX IF NOT EXISTS audit_ts ON audit(ts);
+
+    `);
+  }
+
+  // ------------------------------------------------------------------ tasks
+  upsertTask(task: TeamTask): TeamTask {
+    this.db
+      .prepare(
+        `INSERT INTO tasks (id, title, spec, priority, status, from_bot_id, from_conversation_id, to_bot_id,
+           team_id, conversation_id, runtime_task_id, depth, progress, result, error, created_at, updated_at,
+           completed_at, turns, cost)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET title=excluded.title, spec=excluded.spec, priority=excluded.priority,
+           status=excluded.status, team_id=excluded.team_id, conversation_id=excluded.conversation_id,
+           runtime_task_id=excluded.runtime_task_id, depth=excluded.depth, progress=excluded.progress,
+           result=excluded.result, error=excluded.error, updated_at=excluded.updated_at,
+           completed_at=excluded.completed_at, turns=excluded.turns, cost=excluded.cost`,
+      )
+      .run(
+        task.id,
+        task.title,
+        task.spec,
+        task.priority,
+        task.status,
+        task.fromBotId,
+        task.fromConversationId,
+        task.toBotId,
+        task.teamId,
+        task.conversationId,
+        task.runtimeTaskId,
+        task.depth,
+        task.progress,
+        task.result,
+        task.error,
+        task.createdAt,
+        task.updatedAt,
+        task.completedAt,
+        task.turns ?? null,
+        task.cost ?? null,
+      );
+    return task;
+  }
+
+  getTask(id: string): TeamTask | undefined {
+    const row = this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return row ? toTask(row) : undefined;
+  }
+
+  listTasks(filter: { botId?: string; teamId?: string; status?: TaskStatus | TaskStatus[]; fromBotId?: string; limit?: number } = {}): TeamTask[] {
+    // Filtering happens in JS: the board is small, and no SQL predicate is ever assembled from input.
+    const rows = this.db.prepare('SELECT * FROM tasks ORDER BY created_at DESC').all() as Record<string, unknown>[];
+    const statuses = filter.status ? new Set(Array.isArray(filter.status) ? filter.status : [filter.status]) : undefined;
+    const tasks = rows.map(toTask).filter((task) => {
+      if (filter.botId && task.toBotId !== filter.botId && task.fromBotId !== filter.botId) return false;
+      if (filter.fromBotId && task.fromBotId !== filter.fromBotId) return false;
+      if (filter.teamId && task.teamId !== filter.teamId) return false;
+      if (statuses && !statuses.has(task.status)) return false;
+      return true;
+    });
+    return tasks.slice(0, filter.limit ?? 200);
+  }
+
+  countRunning(botId: string): number {
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS n FROM tasks WHERE to_bot_id = ? AND status IN ('queued','running')")
+      .get(botId) as { n: number } | undefined;
+    return row?.n ?? 0;
+  }
+
+  // -------------------------------------------------------------- approvals
+  createApproval(approval: ApprovalRequest): ApprovalRequest {
+    this.db
+      .prepare(
+        `INSERT INTO approvals (id, bot_id, team_id, conversation_id, task_id, tool, capability, args, reason, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+      )
+      .run(
+        approval.id,
+        approval.botId,
+        approval.teamId,
+        approval.conversationId,
+        approval.taskId,
+        approval.tool,
+        approval.capability,
+        JSON.stringify(approval.args),
+        approval.reason,
+        approval.createdAt,
+      );
+    return approval;
+  }
+
+  decideApproval(id: string, status: 'allowed' | 'denied' | 'expired', by = 'user'): ApprovalRequest | undefined {
+    this.db
+      .prepare('UPDATE approvals SET status = ?, decided_at = ?, decided_by = ? WHERE id = ? AND status = ?')
+      .run(status, Date.now(), by, id, 'pending');
+    return this.getApproval(id);
+  }
+
+  getApproval(id: string): ApprovalRequest | undefined {
+    const row = this.db.prepare('SELECT * FROM approvals WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return row ? toApproval(row) : undefined;
+  }
+
+  listApprovals(status?: string): ApprovalRequest[] {
+    const rows = status
+      ? (this.db.prepare('SELECT * FROM approvals WHERE status = ? ORDER BY created_at ASC').all(status) as Record<string, unknown>[])
+      : (this.db.prepare('SELECT * FROM approvals ORDER BY created_at DESC LIMIT 200').all() as Record<string, unknown>[]);
+    return rows.map(toApproval);
+  }
+
+  /** Approvals left pending by a restart can never be answered: the waiting hook is gone. */
+  expirePendingApprovals(): number {
+    const result = this.db
+      .prepare("UPDATE approvals SET status = 'expired', decided_at = ? WHERE status = 'pending'")
+      .run(Date.now());
+    return Number(result.changes ?? 0);
+  }
+
+  // ------------------------------------------------------------------ audit
+  audit(entry: {
+    botId: string;
+    conversationId?: string | null;
+    taskId?: string | null;
+    tool: string;
+    capability: string;
+    decision: Decision | 'allowed' | 'denied' | 'expired';
+    detail?: string;
+  }): void {
+    this.db
+      .prepare(
+        'INSERT INTO audit (ts, bot_id, conversation_id, task_id, tool, capability, decision, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      )
+      .run(
+        Date.now(),
+        entry.botId,
+        entry.conversationId ?? null,
+        entry.taskId ?? null,
+        entry.tool,
+        entry.capability,
+        entry.decision,
+        entry.detail ?? '',
+      );
+  }
+
+  listAudit(limit = 200): AuditEntry[] {
+    const rows = this.db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT ?').all(limit) as Record<string, unknown>[];
+    return rows.map((row) => ({
+      id: Number(row.id),
+      ts: Number(row.ts),
+      botId: String(row.bot_id),
+      conversationId: row.conversation_id === null ? null : String(row.conversation_id),
+      taskId: row.task_id === null ? null : String(row.task_id),
+      tool: String(row.tool),
+      capability: String(row.capability),
+      decision: String(row.decision),
+      detail: String(row.detail),
+    }));
+  }
+
+}
+
+export interface ApprovalRequest {
+  id: string;
+  botId: string;
+  teamId: string | null;
+  conversationId: string;
+  taskId: string | null;
+  tool: string;
+  capability: string;
+  args: Record<string, unknown>;
+  reason: string;
+  status: 'pending' | 'allowed' | 'denied' | 'expired';
+  createdAt: number;
+  decidedAt?: number | null;
+  decidedBy?: string | null;
+}
+
+export interface AuditEntry {
+  id: number;
+  ts: number;
+  botId: string;
+  conversationId: string | null;
+  taskId: string | null;
+  tool: string;
+  capability: string;
+  decision: string;
+  detail: string;
+}
+
+function toTask(row: Record<string, unknown>): TeamTask {
+  return {
+    id: String(row.id),
+    title: String(row.title),
+    spec: String(row.spec),
+    priority: String(row.priority) as TeamTask['priority'],
+    status: String(row.status) as TaskStatus,
+    fromBotId: String(row.from_bot_id),
+    fromConversationId: String(row.from_conversation_id),
+    toBotId: String(row.to_bot_id),
+    teamId: row.team_id === null ? null : String(row.team_id),
+    conversationId: row.conversation_id === null ? null : String(row.conversation_id),
+    runtimeTaskId: row.runtime_task_id === null ? null : String(row.runtime_task_id),
+    depth: Number(row.depth),
+    progress: String(row.progress),
+    result: String(row.result),
+    error: String(row.error),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+    completedAt: row.completed_at === null ? null : Number(row.completed_at),
+    turns: row.turns === null ? undefined : Number(row.turns),
+    cost: row.cost === null ? undefined : Number(row.cost),
+  };
+}
+
+function toApproval(row: Record<string, unknown>): ApprovalRequest {
+  let args: Record<string, unknown> = {};
+  try {
+    args = JSON.parse(String(row.args ?? '{}')) as Record<string, unknown>;
+  } catch {
+    args = {};
+  }
+  return {
+    id: String(row.id),
+    botId: String(row.bot_id),
+    teamId: row.team_id === null ? null : String(row.team_id),
+    conversationId: String(row.conversation_id),
+    taskId: row.task_id === null ? null : String(row.task_id),
+    tool: String(row.tool),
+    capability: String(row.capability),
+    args,
+    reason: String(row.reason ?? ''),
+    status: String(row.status) as ApprovalRequest['status'],
+    createdAt: Number(row.created_at),
+    decidedAt: row.decided_at === null ? null : Number(row.decided_at),
+    decidedBy: row.decided_by === null ? null : String(row.decided_by),
+  };
+}

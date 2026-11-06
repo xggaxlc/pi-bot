@@ -1,0 +1,86 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+/**
+ * Every path the platform touches. The whole runtime state lives in `data/`, except the
+ * pi-durable session database (`runtime.db`) which pi-durable owns exclusively.
+ */
+const ROOT = process.cwd();
+
+export const DATA_DIR = process.env.PI_BOT_DATA
+  ? path.resolve(process.env.PI_BOT_DATA)
+  : path.join(ROOT, 'data');
+
+export const PATHS = {
+  data: DATA_DIR,
+  user: path.join(DATA_DIR, 'USER.md'),
+  plugins: path.join(DATA_DIR, 'plugins.json'),
+  security: path.join(DATA_DIR, 'security.yaml'),
+  bots: path.join(DATA_DIR, 'bots'),
+  teams: path.join(DATA_DIR, 'teams'),
+  workspaces: path.join(DATA_DIR, 'workspaces'),
+  templates: path.join(DATA_DIR, 'templates'),
+  builtinTemplates: path.join(DATA_DIR, 'templates', 'builtin'),
+  /** pi-durable conversations, tasks, inboxes. One process owns this file. */
+  runtimeDb: path.join(DATA_DIR, 'runtime.db'),
+  /** Our own tables: task board, approvals, audit log. */
+  botDb: path.join(DATA_DIR, 'bot.db'),
+  /** Memory files mirror, memory change log, and the L2 recall index. Rebuildable at any time. */
+  memoryDb: path.join(DATA_DIR, 'memory.db'),
+} as const;
+
+export const DEFAULTS = {
+  port: Number(process.env.PI_BOT_PORT ?? 3210),
+  /** Tool rounds one run may take before it is cut off. */
+  maxTurns: 40,
+  /** Parallel tasks one bot may run. */
+  concurrency: 2,
+  /** PM → Dev → Tester → … chains deeper than this are refused. */
+  maxDepth: 3,
+  /** Wall clock budget of one assigned task, minutes. */
+  taskTimeoutMin: 45,
+  /** Approval requests older than this are treated as denied. */
+  askTimeoutSec: 600,
+} as const;
+
+export function ensureDir(dir: string): string {
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+export function ensureLayout(): void {
+  for (const dir of [
+    PATHS.data,
+    PATHS.bots,
+    PATHS.teams,
+    PATHS.workspaces,
+    PATHS.templates,
+    PATHS.builtinTemplates,
+  ]) {
+    ensureDir(dir);
+  }
+}
+
+export function botDir(botId: string): string {
+  return path.join(PATHS.bots, botId);
+}
+
+export function botHome(botId: string): string {
+  return path.join(botDir(botId), 'home');
+}
+
+export function botMemoryDir(botId: string): string {
+  return path.join(botDir(botId), 'memory');
+}
+
+export function botSkillsDir(botId: string): string {
+  return path.join(botDir(botId), 'skills');
+}
+
+export function teamDir(teamId: string): string {
+  return path.join(PATHS.teams, teamId);
+}
+
+export function teamMemoryDir(teamId: string): string {
+  return path.join(teamDir(teamId), 'memory');
+}

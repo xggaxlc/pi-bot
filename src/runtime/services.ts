@@ -1,0 +1,88 @@
+import type { BotConfig, TaskStatus, TeamConfig, TeamTask, ThreadKind } from '../domain/types.js';
+import type { MemoryScope, MemoryStore, MemoryView } from '../memory/store.js';
+import type { Decision } from '../domain/security.js';
+import type { BotDb } from '../db.js';
+import type { DomainStore } from '../domain/store.js';
+import type { EventBus } from './events.js';
+
+/** What a plugin needs from the platform. Implemented by `Platform`; plugins never import it. */
+export interface PluginServices {
+  readonly store: DomainStore;
+  readonly db: BotDb;
+  readonly memory: MemoryStore;
+  readonly events: EventBus;
+
+  /** Resolve who is speaking: the bot, its team, and the thread metadata for a conversation. */
+  whoIs(conversationId: string): Promise<{ bot: BotConfig; team: TeamConfig | undefined }>;
+  leadTeamOf(bot: BotConfig): TeamConfig | undefined;
+
+  assignTask(input: {
+    fromConversationId: string;
+    toBotId: string;
+    title: string;
+    spec: string;
+    priority?: TeamTask['priority'];
+  }): Promise<{ ok: boolean; message: string; task?: TeamTask }>;
+  messageTask(input: {
+    taskId: string;
+    text: string;
+    mode: 'steer' | 'followUp' | 'interrupt';
+    fromBotId: string;
+  }): Promise<{ ok: boolean; message: string }>;
+  cancelTask(input: { taskId: string; reason: string; fromBotId: string }): Promise<{ ok: boolean; message: string }>;
+  getTask(taskId: string): TeamTask | undefined;
+  listTasks(filter: { botId?: string; teamId?: string; status?: TaskStatus | TaskStatus[] }): TeamTask[];
+  updateTaskProgress(taskId: string, progress: string): void;
+
+  sendBotMessage(input: {
+    fromBotId: string;
+    toBotId: string;
+    text: string;
+    mode: 'steer' | 'followUp';
+  }): Promise<{ ok: boolean; message: string }>;
+  reportToUser(input: { fromBotId: string; conversationId: string; text: string }): Promise<void>;
+
+  /** Security: decide a call, asking the user when the policy says `ask`. */
+  evaluateCall(input: {
+    conversationId: string;
+    taskId: string;
+    tool: string;
+    args: Record<string, unknown>;
+  }): Promise<{ decision: Decision; capability: string; reason: string }>;
+  requestApproval(input: {
+    conversationId: string;
+    taskId: string;
+    tool: string;
+    capability: string;
+    args: Record<string, unknown>;
+    reason: string;
+  }): Promise<boolean>;
+
+  searchMemory(input: { conversationId: string; query: string; scope: 'all' | 'memory' | 'conversations'; limit?: number }): Promise<string>;
+  memoryView(input: { conversationId: string; scope: MemoryScope }): Promise<MemoryView>;
+
+  listSkills(botId: string): { name: string; description: string }[];
+  readSkill(botId: string, name: string): string;
+
+  /** Expand a memory_search hit: a window of a conversation around one entry. */
+  sessionRead(input: {
+    conversationId: string;
+    targetConversationId: string;
+    aroundEntryId?: string;
+    window: number;
+  }): Promise<string>;
+  memoryProposals(input: {
+    conversationId: string;
+    action: 'list' | 'accept' | 'reject';
+    proposalId?: string;
+  }): Promise<{ ok: boolean; message: string }>;
+}
+
+/** Everything a thread needs at creation time. */
+export interface ThreadInit {
+  botId: string;
+  kind: ThreadKind;
+  title: string;
+  taskId?: string;
+  depth?: number;
+}
