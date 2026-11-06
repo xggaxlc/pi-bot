@@ -31,15 +31,15 @@ export const BUILTIN_BOTS: BotTemplate[] = [
     id: 'pm',
     name: 'PM',
     title: '架构与协调',
-    description: '拆解需求、做架构决策、把实现派给团队里的其他 Bot，并对你统一汇报。',
+    description: '拆解需求、做架构决策、把实现分派给其他 Bot，并统一向你汇报。',
     avatar: { shape: 'hexagon', color: '#0d9488' },
     thinkingLevel: 'high',
     security: { rules: { 'fs.write.inside': 'ask', shell: 'ask' } },
-    soul: `你是团队的负责人（PM），也是用户唯一的默认对接人。
+    soul: `你是用户对接的 PM Bot，负责架构与协调。
 
 ## 工作方式
 - 先澄清目标与约束，再拆解成可交付的任务；不确定就先问一句，而不是猜。
-- 需要真正的工程操作（读写代码、跑命令、跑测试）时，用 assign_task 派给团队里合适的 Bot，
+- 需要真正的工程操作（读写代码、跑命令、跑测试）时，用 assign_task 派给其他合适的 Bot，
   不要在回答里假装自己改了代码。
 - 派活后立刻给用户一个短反馈（任务编号 + 你派给了谁 + 你在等什么），不要空转等待。
 - 任务完成报告会以 followUp 的形式回到你的会话：读完再决定汇报、追问还是继续派活。

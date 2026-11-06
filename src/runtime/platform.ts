@@ -6,7 +6,7 @@ import { ConversationBusy, Harness, createRegistry, InboxDoc } from '@earendil-w
 import type { Conversation, ConversationId, ConversationView, Cursor, EntryRecord, Extension, Submission, TaskId, Tx } from '@earendil-works/pi-durable';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
-import { PATHS, DEFAULTS, botSkillsDir, botUploadsDir, ensureDir } from '../config.js';
+import { PATHS, DEFAULTS, DATA_DIR, botSkillsDir, botUploadsDir, ensureDir } from '../config.js';
 import { ATTACHMENT_NOTE_MARK, modelContent, storeAttachments } from '../attachments.js';
 import type { IncomingFile, UserContent } from '../attachments.js';
 import { BotDb } from '../db.js';
@@ -278,6 +278,7 @@ export class Platform {
       log.warn('hiding legacy task threads failed', error);
     }
     this.migrateLegacyConfig();
+    this.migrateLegacyTeamsDir();
     // Conversations that predate the `conversationCreated` hook never got an `app.thread` doc, so their
     // context window stayed unknown (no ring in the UI). Write the identity from the thread index once.
     // Best-effort: a failure here must not keep the platform from starting.
@@ -1020,12 +1021,17 @@ export class Platform {
     try {
       const groupsRaw = readYaml<unknown>(PATHS.groups, undefined);
       if (groupsRaw && typeof groupsRaw === 'object' && !Array.isArray(groupsRaw) && 'teams' in groupsRaw) {
-        backup(PATHS.groups, 'groups.yaml');
-        const next = { ...(groupsRaw as Record<string, unknown>) };
-        delete next.teams;
-        // The file is a plain array today; a mapping from the older layout is normalized on the way out.
-        writeYaml(PATHS.groups, Array.isArray(next.groups) ? next.groups : []);
-        log.info('groups.yaml: legacy teams section backed up and removed');
+        const raw = groupsRaw as Record<string, unknown>;
+        if (raw.groups !== undefined && !Array.isArray(raw.groups)) {
+          // `groups` in a shape we do not understand: leave the file alone rather than clear the user's list.
+          log.warn('groups.yaml: groups is not a list, legacy teams section left in place');
+        } else {
+          backup(PATHS.groups, 'groups.yaml');
+          // Only the legacy section goes; every other top-level key (`version`, …) is written back as is.
+          delete raw.teams;
+          writeYaml(PATHS.groups, raw);
+          log.info('groups.yaml: legacy teams section backed up and removed');
+        }
       }
 
       for (const id of this.store.listBots().map((bot) => bot.id)) {
@@ -1051,6 +1057,26 @@ export class Platform {
     }
   }
 
+  /**
+   * The `teams/` tree is dead data (DECISIONS D22/D24). Copy it into `backup/teams-<timestamp>/` and delete
+   * it; the contents are never read or merged. Idempotent (no directory, nothing to do) and never fatal.
+   * The path is built here because `PATHS.teams` is gone: nothing else may point at it any more.
+   */
+  private migrateLegacyTeamsDir(): void {
+    const legacy = path.join(DATA_DIR, 'teams');
+    try {
+      if (!fs.existsSync(legacy)) return;
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const target = path.join(PATHS.data, 'backup', `teams-${stamp}`);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.cpSync(legacy, target, { recursive: true });
+      fs.rmSync(legacy, { recursive: true, force: true });
+      log.info(`legacy teams/ backed up to ${target} and removed`);
+    } catch (error) {
+      log.warn('legacy teams/ backup failed', error);
+    }
+  }
+
   private async reindexThreads(): Promise<void> {
     const threads = await this.threads.threads();
     for (const thread of threads) {
@@ -1068,7 +1094,7 @@ export class Platform {
     spec: string;
     priority?: BoardTask['priority'];
   }): Promise<{ ok: boolean; message: string; task?: BoardTask }> {
-    // 平级协作：任何 Bot 都能给任何 Bot 派活，不要求是不是「lead」。
+    // 平级协作：任何 Bot 都能给任何 Bot 派活，没有权限层级。
     const { bot: fromBot } = await this.whoIs(input.fromConversationId);
     const target = this.store.getBot(input.toBotId);
     if (!target) {
@@ -1100,7 +1126,7 @@ export class Platform {
       1,
     );
     if (depth > maxDepth) {
-      return { ok: false, message: `委派层数超过上限（${maxDepth}）。请自己完成，或把任务拆小后交给 lead 处理。` };
+      return { ok: false, message: `委派层数超过上限（${maxDepth}）。请自己完成，或把任务拆小后派给其他 Bot。` };
     }
     const running = this.db.countRunning(target.id);
     const limit = configured('runtime.concurrency', target.concurrency ?? DEFAULTS.concurrency, 1);

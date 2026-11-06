@@ -1,6 +1,8 @@
 # Pi-Bot 架构审查与重构方案
 
-> 目标定位：**类 Grok Bot 的个人 Bot 平台**。Bot 是一等公民，能干工程也能干日常事务；多个 Bot 可以组队协作；你主要和"负责人 Bot"对话。
+> ⚠️ 已被 D22/D23/D24 取代：本文是重构前的调研与方案，其中 **Team（团队）/ `TEAM.md` / 团队记忆 / `lead` 权限 / `team.yaml` 插件层** 均已在实现中删除——所有 Bot 平级协作，任意 Bot 可给任意 Bot 派活，记忆只有 `user` / `bot` 两级，设置分层只有 global → bot。下文涉及 team 的段落已就地标注为历史方案。
+>
+> 目标定位：**类 Grok Bot 的个人 Bot 平台**。Bot 是一等公民，能干工程也能干日常事务；多个 Bot 平级协作；你与任意 Bot 直接对话。
 
 ---
 
@@ -42,30 +44,24 @@
 |---|---|---|
 | **Bot** | 一等公民。有身份、人设、模型、插件、记忆、家目录 | ✅ |
 | **Thread（会话）** | 你与 Bot（或 Bot 与 Bot）之间的一条对话线 | ✅ |
-| **Team（团队）** | 一组 Bot + 共享简报 + 共享记忆 + 共享任务板。"你们都服务 A 项目" = 建一个 Team | ❌ 可选 |
-| **Workspace（工作区）** | 一个被"挂载"的目录资源（代码仓库、笔记库…），可挂到 Bot 或 Team 上 | ❌ 可选 |
+| **Workspace（工作区）** | 一个被"挂载"的目录资源（代码仓库、笔记库…），挂在 Bot 上 | ❌ 可选 |
 | **Task（任务）** | Bot 之间委派的工作单元，有 ID、状态、可取消/可改 | 协作时产生 |
 
 ```mermaid
 erDiagram
     BOT ||--o{ THREAD : "participates"
-    BOT }o--o| TEAM : "member of (at most one)"
-    TEAM ||--o| WORKSPACE : "mounts (optional)"
     BOT ||--o| WORKSPACE : "default mount (optional)"
-    TEAM ||--o{ TASK : "board"
     BOT ||--o{ TASK : "assignee"
     TASK ||--|| THREAD : "runs in its own thread"
     BOT ||--o{ PLUGIN_BINDING : "enabled plugins"
-    TEAM ||--o{ PLUGIN_BINDING : "enabled plugins"
 ```
 
 两个场景对照：
 
-- **日常事务**：你直接 DM「生活助理 Bot」，没有 Team，没有 Workspace（默认 cwd = Bot 自己的家目录 `data/bots/<id>/home`）。
-- **A 项目**：建 Team「A 项目」，挂载 Workspace `~/code/A`，成员 = PM(lead) / Dev / Tester，写一份 `TEAM.md` 简报。你只和 PM 对话；PM 在 Team 范围内派活。
+- **日常事务**：你直接 DM「生活助理 Bot」，没有 Workspace（默认 cwd = Bot 自己的家目录 `data/bots/<id>/home`）。
+- **A 项目**：给几个 Bot 挂上 Workspace `~/code/A`，你与其中任意一个对话；任意 Bot 都能把活派给另一个 Bot（PM / Dev / Tester 只是它们的名字与 SOUL 里的分工，不是权限层级）。
 
-> [!NOTE]
-> Team 的 `lead` 字段决定"谁是你的默认对话对象、谁有派活权限、谁写团队记忆"。这就把 "PM 统筹" 从 prompt 约定变成了数据模型约束。
+> ⚠️ 已被 D22 取代：原方案里「Team + `lead` 字段（默认对话对象 / 派活权限 / 团队记忆作者）」已删除。当时把 "PM 统筹" 做成数据模型约束，现在它只由 SOUL 与提示词描述，代码里没有任何 team/lead 门禁。
 
 ---
 
@@ -174,7 +170,7 @@ Plugin {
 解析顺序（后者覆盖前者）：
 
 ```
-全局默认 (global) → Team 级 → Bot 级 → (单次消息临时覆盖，不落盘)
+全局默认 (global) → Bot 级 → (单次消息临时覆盖，不落盘)
 ```
 
 ```jsonc
@@ -182,11 +178,11 @@ Plugin {
 {
   "todo":        { "scope": "global" },                       // 所有 Bot
   "memory":      { "scope": "global" },
-  "team-comm":   { "scope": "global" },                       // 协作工具，非 lead 只有 send_message/report
+  "bot-comm":    { "scope": "global" },                       // 协作工具，所有 Bot 能力一致
   "coding":      { "scope": "selected", "bots": ["dev", "tester"] },
   "shell":       { "scope": "selected", "bots": ["dev", "vps", "minihost"], "config": { "timeoutSec": 600 } },
   "web":         { "scope": "global", "deny": ["tester"] },
-  "mcp:github":  { "scope": "selected", "teams": ["team-a"] }
+  "mcp:github":  { "scope": "selected", "bots": ["dev"] }
 }
 ```
 
@@ -200,7 +196,7 @@ Plugin {
 | `shell` | bash | `beforeTool` hook 做危险命令审批 |
 | `web` | 真实搜索 + fetch | 替换假桩 |
 | `todo` | todo_write / todo_read，状态存会话文档，UI 展示 | 类 pi / Claude Code TodoWrite |
-| `team-comm` | 3.3 节的协作工具 | 按 lead/member 区分可见工具 |
+| `bot-comm` | 3.3 节的协作工具（原名 `team-comm`，已改名） | 所有 Bot 能力一致，无 lead/member 之分 |
 | `memory` | 第 6 节的记忆工具 | |
 | `scheduler` | 定时/提醒/周期任务 | 日常事务必备（"每天早上汇总…"） |
 | `mcp` | 桥接任意 MCP Server | 你已装 `pi-mcp` |
@@ -284,8 +280,7 @@ data/
 ├── plugins.json                 # 插件全局作用域配置
 ├── security.yaml                # 全局安全策略（Bot 可在 bot.yaml 覆盖）
 ├── templates/                   # 用户模板（内置模板随代码发布在 src/templates/，只读）
-│   ├── bots/<name>/ { bot.yaml, SOUL.md }
-│   └── teams/<name>/ { team.yaml, TEAM.md }   # 团队模板 = 一组 Bot 模板 + 简报骨架
+│   └── bots/<name>/ { bot.yaml, SOUL.md }
 ├── bots/
 │   └── <botId>/
 │       ├── bot.yaml             # 身份/外观/模型/thinking/插件/权限/默认workspace
@@ -295,34 +290,29 @@ data/
 │       │   └── *.md             # 主题记忆文件（按需读取）
 │       ├── skills/              # Bot 私有技能
 │       └── home/                # 无 workspace 时的默认 cwd
-├── teams/
-│   └── <teamId>/
-│       ├── team.yaml            # 成员、lead、挂载的 workspace、团队插件
-│       ├── TEAM.md              # 团队简报："你们都服务 A 项目，目标是…"
-│       └── memory/MEMORY.md     # 团队共享记忆（lead 维护）
 └── runtime.db                   # pi-durable 会话/任务/收件箱 + 消息 FTS 索引（SQLite）
 ```
 
 **配置分层**（只有这一条覆盖链）：
 
 ```
-全局默认 → bot.yaml（由模板/克隆生成后独立） → team.yaml（团队级插件、Workspace、简报） → 单次消息临时参数
+全局默认 → bot.yaml（由模板/克隆生成后独立） → 单次消息临时参数
 ```
 
 **系统提示组装顺序**（每次新会话冻结一次，利于 prompt cache）：
 
 ```
-SOUL.md → USER.md → Bot MEMORY.md → (若在 Team) TEAM.md + Team MEMORY.md
+SOUL.md → USER.md → Bot MEMORY.md
 → (若挂载 Workspace) AGENTS.md / CLAUDE.md → 已启用插件的 sections → 技能索引
 ```
 
-**Bot 与 Team 的关系（已定：一个 Bot 最多属于一个 Team）**
+**Bot 与「项目」的关系（现：没有 Team）**
 
-- 每个 Bot 要么是**独立 Bot**（不属于任何 Team，干日常事务），要么**只属于一个 Team**。不支持同一个 Bot 加入多个 Team。
-- 想要"A 项目一个 Dev、B 项目一个 Dev"，就从**模板创建**或**克隆**出两个 Bot。
-- 好处：线程、记忆、Workspace 都只有一个归属，不需要 `(bot, team)` 这类组合作用域，实现和心智模型都简单。
-- 团队内的 Bot 你仍然可以直接对话（例如绕过 PM 直接问 Dev），对话发生在该 Team 的上下文里。
-- Bot 可以**移出 / 转入**另一个 Team（同一时刻仍只有一个），它的个人记忆跟着 Bot 走，原 Team 的团队记忆留在原 Team。
+> ⚠️ 已被 D22/D23 取代：原方案规定"一个 Bot 最多属于一个 Team"，并把它当作线程 / 记忆 / Workspace 的归属依据。Team 已从数据模型删除（`TeamConfig`、`bot.team`、`teams/` 目录、`team.yaml` 都不存在），因此：
+>
+> - 每个 Bot 都是独立个体，没有任何团队归属；想要"A 项目一个 Dev、B 项目一个 Dev"，用**模板创建**或**克隆**出两个 Bot。
+> - 你的 Workspace 挂在 Bot 上，记忆作用域只有 `user` / `bot`，线程归属只看 `botId`。
+> - 你始终可以直接和任意一个 Bot 对话；它们之间的派活由 `bot-comm` 提供，没有权限层级。
 
 **Bot 模板与克隆**
 
@@ -330,9 +320,8 @@ SOUL.md → USER.md → Bot MEMORY.md → (若在 Team) TEAM.md + Team MEMORY.md
 |---|---|
 | 内置模板 | 随代码发布、只读：PM、Dev、Tester、Reviewer、运维、生活助理、研究员……每个模板 = `bot.yaml` + `SOUL.md` + 推荐插件/安全设置 |
 | 用户模板 | 任意 Bot 可「另存为模板」，保存在 `data/templates/` |
-| 从模板创建 | 选模板 → 填名字 → 可选直接加入某个 Team |
+| 从模板创建 | 选模板 → 填名字 |
 | 克隆 | 复制现有 Bot 的配置与人设；**可选**复制个人记忆、技能；对话线程和任务从不复制 |
-| 从模板建团队 | 团队模板 = 一组 Bot 模板 + `TEAM.md` 骨架，例如「软件项目：PM + Dev + Tester」一键创建 |
 
 ---
 
@@ -342,8 +331,8 @@ SOUL.md → USER.md → Bot MEMORY.md → (若在 Team) TEAM.md + Team MEMORY.md
 
 | 层 | 内容 | 来源/参照 | 何时进入上下文 | 谁写 |
 |---|---|---|---|---|
-| **L0 指令** | `AGENTS.md`/`CLAUDE.md`、`TEAM.md`、`SOUL.md` | AGENTS.md 标准、Claude Code `CLAUDE.md` | 会话开始，全文 | 人 |
-| **L1 核心记忆** | `USER.md`（你）、Bot `MEMORY.md`、Team `MEMORY.md` | Hermes `MEMORY.md`/`USER.md`（有字符上限）、Claude Code auto memory（`MEMORY.md` 索引 ~200 行） | 会话开始，**冻结快照** | Agent 通过 `memory` 工具 |
+| **L0 指令** | `AGENTS.md`/`CLAUDE.md`、`SOUL.md` | AGENTS.md 标准、Claude Code `CLAUDE.md` | 会话开始，全文 | 人 |
+| **L1 核心记忆** | `USER.md`（你）、Bot `MEMORY.md` | Hermes `MEMORY.md`/`USER.md`（有字符上限）、Claude Code auto memory（`MEMORY.md` 索引 ~200 行） | 会话开始，**冻结快照** | Agent 通过 `memory` 工具 |
 | **L2 回忆检索** | 所有历史会话/任务的全文检索 | Hermes `session_search`（SQLite FTS5 + BM25） | 按需，工具调用 | 自动索引 |
 | **L3 主题档案** | `memory/*.md` 细分主题文件，由 `MEMORY.md` 索引 | Claude Code auto memory、Claude API Memory Tool（`/memories` 目录 + view/create/str_replace/insert/delete/rename） | 按需读取 | Agent |
 | **L4 程序性记忆** | 技能 `SKILL.md` | Hermes 自建技能、Agent Skills 规范 | 只注入索引，按需加载正文 | Agent/人 |
@@ -355,9 +344,9 @@ SOUL.md → USER.md → Bot MEMORY.md → (若在 Team) TEAM.md + Team MEMORY.md
 2. **冻结快照**：L1 在会话开始注入，中途写入只落盘、下次会话生效 → 系统提示稳定，prompt cache 命中率高。
 3. **作用域与权限**：
    - `USER.md`：所有 Bot 可读可写，默认无需确认（所有改动进审计历史、可撤销）。
-   - Team `MEMORY.md`：成员可读，**lead（PM）写**，其他成员通过 `propose_memory` 提交给 PM。
    - Bot `MEMORY.md`：自己读写。
-4. **工具接口**：`memory(action=add|replace|remove|view, scope=user|bot|team, ...)` + `memory_search(query, scope)`（L2+L3）。采用 Claude Memory Tool 那套文件命令语义，模型熟悉度最高。
+   - ~~Team `MEMORY.md`：成员可读、lead 写、其他成员提交 `propose_memory`~~ —— 已被 D23 取代，team 作用域与提议机制已删除。
+4. **工具接口**：`memory(action=add|replace|remove|view, scope=user|bot, ...)` + `memory_search(query, scope)`（L2+L3）。采用 Claude Memory Tool 那套文件命令语义，模型熟悉度最高。
 5. **巩固（consolidation）**：用 pi-durable 的 `afterRun` hook 或 `scheduler` 插件，在会话结束/每日定时让 Bot 回顾并整理记忆（去重、过期、合并）。
 6. **Provider 接口先留好，不急着上向量库**：`interface MemoryProvider { prefetch(turn); sync(turn); onWrite(entry) }`。文件 + FTS5 对个人场景足够，可审计、可 `grep`、可 git。
 
@@ -382,8 +371,8 @@ flowchart TD
     end
 
     subgraph Core["核心域"]
-        Registry["Bot / Team / Workspace 注册表"]
-        Router["消息路由 (DM / Team / 任务线程)"]
+        Registry["Bot / Workspace 注册表"]
+        Router["消息路由 (DM / 任务线程)"]
         Policy["安全策略: 全局 + Bot 覆盖 / 审批 / 预算 / 跳数"]
         PluginMgr["插件管理: 作用域解析"]
     end
@@ -396,7 +385,7 @@ flowchart TD
 
     subgraph Plugins["插件"]
         P1["core-fs / shell / web"]
-        P2["team-comm"]
+        P2["bot-comm"]
         P3["todo / scheduler"]
         P4["memory"]
         P5["mcp / skills"]
@@ -427,8 +416,8 @@ flowchart TD
 | 阶段 | 内容 | 产出 | 估时 |
 |---|---|---|---|
 | **Phase 0 PoC** | 独立脚本验证 pi-durable：① 现有模型配置（`~/.pi/agent/models.json` / magpie）能否接入 `Models`；② 后台子线程 spawn / steer / abort；③ 子线程结果以 `followUp` 回投父线程；④ `ask` 审批挂起 + 重启后恢复；⑤ SQLite 存储与 `watchTaskGraph` | 可行性结论 + 关键代码样板 | 1–2 天 |
-| **Phase 1 领域模型 + 存储** | Bot/Team/Workspace/Thread/Task（Bot ↔ Team 至多一对一）；家目录结构；配置单一来源；内置 Bot/团队模板 + 克隆；`runtime.db`；旧 `data/` 迁移脚本 | 新数据层 | 3–4 天 |
-| **Phase 2 运行时 + 协作** | Harness 接管所有会话；任务子线程；`team-comm` 工具；护栏（跳数/预算/并发）；API 改为提交即返回 + SSE | 解决"卡死/改口" | 4–6 天 |
+| **Phase 1 领域模型 + 存储** | Bot/Workspace/Thread/Task；家目录结构；配置单一来源；内置 Bot 模板 + 克隆；`runtime.db`；旧 `data/` 迁移脚本 | 新数据层 | 3–4 天 |
+| **Phase 2 运行时 + 协作** | Harness 接管所有会话；任务子线程；`bot-comm` 工具；护栏（跳数/预算/并发）；API 改为提交即返回 + SSE | 解决"卡死/改口" | 4–6 天 |
 | **Phase 3 插件 + 安全** | 插件注册表与作用域解析；`security` 系统插件（全局 + Bot 覆盖、审批 UI、审计日志）；内置 core-fs / shell / web / todo | 全局/部分启用、可控权限 | 3–5 天 |
 | **Phase 4 记忆** | L0–L2（文件 + 冻结快照 + FTS5），L3/L4 跟进；Provider 接口 | 跨会话记忆 | 3–5 天 |
 | **Phase 5 扩展** | scheduler（定时/提醒）、MCP、技能、外部记忆 Provider | 日常事务场景 | 按需 |
@@ -443,7 +432,7 @@ flowchart TD
 | # | 决策 | 结论 | 影响章节 |
 |---|---|---|---|
 | 1 | 运行时 | **迁移到 `pi-durable`** | §3.6、§8 |
-| 2 | Bot 与 Team 关系 | **一个 Bot 最多属于一个 Team**；多项目同角色通过内置/用户模板创建或克隆实现 | §5 |
+| 2 | Bot 与 Team 关系 | ~~一个 Bot 最多属于一个 Team~~ —— **已被 D22 推翻**：没有 team/lead，多项目同角色通过模板创建或克隆实现 | §5 |
 | 3 | IM 通道 | **不接入**，仅 Web UI | §7、§8 |
 | 4 | 安全边界 | **全局策略 + 单 Bot 覆盖**，`allow/ask/deny` 矩阵 + 三个预设 | §4.4 |
 

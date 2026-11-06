@@ -88,12 +88,17 @@ export class MemoryDb {
     // `team` scope is gone (DECISIONS D22): the recall index no longer needs a team column, and the
     // proposal queue has no meaning without team memory. Both are dropped, not kept empty.
     this.db.exec('DROP TABLE IF EXISTS memory_proposals');
-    const columns = this.db.prepare('PRAGMA table_info(chunks)').all() as { name: string }[];
-    if (columns.some((column) => column.name === 'team_id')) {
-      this.db.exec('DROP INDEX IF EXISTS chunks_scope');
-      this.db.exec('ALTER TABLE chunks DROP COLUMN team_id');
-      this.db.exec('CREATE INDEX IF NOT EXISTS chunks_scope ON chunks(bot_id)');
-      log.info('dropped chunks.team_id');
+    try {
+      const columns = this.db.prepare('PRAGMA table_info(chunks)').all() as { name: string }[];
+      if (columns.some((column) => column.name === 'team_id')) {
+        // Index first, then the column: a failure in between only warns, the index is rebuilt next start.
+        this.db.exec('DROP INDEX IF EXISTS chunks_scope');
+        this.db.exec('ALTER TABLE chunks DROP COLUMN team_id');
+        this.db.exec('CREATE INDEX IF NOT EXISTS chunks_scope ON chunks(bot_id)');
+        log.info('dropped chunks.team_id');
+      }
+    } catch (error) {
+      log.warn('drop team_id failed', error);
     }
   }
 

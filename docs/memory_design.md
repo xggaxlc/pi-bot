@@ -1,13 +1,15 @@
 # Pi-Bot 记忆系统接入方案
 
-> 前置：本方案基于 [architecture_review.md](file:///Users/duwei/.gemini/antigravity/brain/60e06419-9923-46f2-ad8b-78f7979f7697/architecture_review.md) 的已定决策——运行时为 `pi-durable`、Bot 至多属于一个 Team、记忆以**插件**形式接入、安全策略为"全局 + Bot 覆盖"。
+> ⚠️ 已被 D22/D23 取代：不存在 team / lead，记忆只有 `user` / `bot` 两级。`team` 作用域、团队 `MEMORY.md` 与「记忆提议」机制已从代码删除（`chunks.team_id` 列、`memory_proposals` 表已迁移删除）。本文件保留为设计史料，下述涉及 team 的内容或已改写为现状、或已就地标注为历史。
+>
+> 前置：本方案基于 [architecture_review.md](file:///Users/duwei/.gemini/antigravity/brain/60e06419-9923-46f2-ad8b-78f7979f7697/architecture_review.md) 的已定决策——运行时为 `pi-durable`、记忆以**插件**形式接入、安全策略为"全局 + Bot 覆盖"。
 
 ---
 
 ## 0. 目标与非目标
 
 **目标**
-- Bot 跨会话记住：**你是谁**（偏好/习惯）、**它自己学到的经验**、**团队/项目的事实与决策**。
+- Bot 跨会话记住：**你是谁**（偏好/习惯）、**它自己学到的经验**、**项目的事实与决策**。
 - 能找回过去聊过的内容（"上周我们为什么放弃了方案 B？"）。
 - 可审计、可手改、可撤销：记忆是你能直接打开看的 Markdown 文件。
 - 不破坏 prompt cache，不让上下文无限膨胀。
@@ -15,7 +17,7 @@
 
 **非目标（本期不做）**
 - 不以向量库作为主记忆；不做自动抽取全部对话的"黑盒记忆"。
-- 不做跨 Bot 的私有记忆互读（Bot 只能读自己的 + 所在 Team 的 + 你的 `USER.md`）。
+- 不做跨 Bot 的私有记忆互读（Bot 只能读自己的 + 你的 `USER.md`）。
 
 ---
 
@@ -34,22 +36,20 @@
 
 ## 2. 记忆模型：作用域 × 分层
 
-### 2.1 三个可写作用域
+### 2.1 两个可写作用域
 
 | 作用域 | 文件 | 谁能读 | 谁能写 | 内容 |
 |---|---|---|---|---|
 | `user` | `data/USER.md` | 所有 Bot | 所有 Bot 直接写入，无需确认（受安全策略 `memory.write.user` 控制，默认 `allow`；事后可在历史中查看、撤销） | 你的身份、偏好、沟通风格、常用环境 |
 | `bot` | `data/bots/<id>/memory/` | 该 Bot | 该 Bot | 个人经验、工作习惯、踩过的坑 |
-| `team` | `data/teams/<id>/memory/` | 团队成员 | **lead 直接写**；成员提交**提议**由 lead 审核（可配置为自动通过） | 项目事实、架构决策、约定、进度里程碑 |
 
-> [!NOTE]
-> 因为 Bot 至多属于一个 Team，一个会话的记忆上下文永远是确定的：`user` + 自己的 `bot` + （若有）唯一的 `team`。不需要组合作用域。
+> ⚠️ 已被 D23 取代：曾有第三个作用域 `team`（`data/teams/<id>/memory/`，lead 直接写、成员提交提议），已随 team 概念一起删除；旧 `teams/` 目录在启动时备份到 `backup/teams-<ts>/` 后移除。
 
 ### 2.2 五个层次
 
 | 层 | 内容 | 存储 | 进入上下文的方式 | 写入者 |
 |---|---|---|---|---|
-| **L0 指令** | `SOUL.md`、`TEAM.md`、Workspace 的 `AGENTS.md`/`CLAUDE.md` | 文件 | 会话开始全文注入 | 人（本插件只读） |
+| **L0 指令** | `SOUL.md`、Workspace 的 `AGENTS.md`/`CLAUDE.md` | 文件 | 会话开始全文注入 | 人（本插件只读） |
 | **L1 核心记忆** | 各作用域的 `MEMORY.md`、`USER.md` | 文件，**有字符上限** | 会话开始**冻结快照**注入 | Agent（`memory` 工具）/ 人 |
 | **L2 回忆** | 全部历史会话与任务记录 | `memory.db` FTS5 | 按需：`memory_search` / `session_read` 工具 | 自动索引 |
 | **L3 主题档案** | `memory/topics/*.md`，由 `MEMORY.md` 末尾的索引列出 | 文件，单文件有上限 | 按需：`memory_files` 工具读取 | Agent / 人 |
@@ -63,10 +63,6 @@ data/
 ├── bots/<botId>/memory/
 │   ├── MEMORY.md                 # L1（含主题索引段）
 │   └── topics/*.md               # L3
-├── teams/<teamId>/memory/
-│   ├── MEMORY.md
-│   ├── topics/*.md
-│   └── proposals.jsonl           # 成员提交的待审记忆提议
 └── memory.db                     # L2 索引 + 记忆变更审计（独立于 runtime.db）
 ```
 
@@ -98,7 +94,6 @@ data/
 |---|---|---|
 | `USER.md` | 1,500 字符 | Hermes USER.md ≈ 1,375 |
 | Bot `MEMORY.md` | 2,500 字符 | Hermes MEMORY.md ≈ 2,200 |
-| Team `MEMORY.md` | 4,000 字符 | 团队信息更多 |
 | 单个主题文件 | 8,000 字符 | 按需读取，可更大 |
 | 主题文件数 / 作用域 | 50 | |
 
@@ -110,7 +105,7 @@ data/
 
 ### 4.1 冻结快照
 
-- 会话**创建时**（`HarnessOptions.conversationCreated`）读取 `USER.md`、Bot/Team `MEMORY.md`，写入会话文档 `app.memory.snapshot`（`scope: "conversation"`）。
+- 会话**创建时**（`HarnessOptions.conversationCreated`）读取 `USER.md` 与 Bot `MEMORY.md`，写入会话文档 `app.memory.snapshot`（`scope: "conversation"`）。
 - 记忆的 `section` 只渲染这个快照文档，因此会话期间系统提示稳定，prompt cache 持续命中。
 - 会话中途写入的记忆：立即落盘，模型通过工具结果知道自己写了什么；**快照不变**。
 - 快照刷新时机：新会话、`reset()`/handoff、压缩完成之后（这些时刻上下文本来就变了，不损失缓存）。UI 也提供手动"刷新记忆"。
@@ -126,7 +121,6 @@ data/
 <memory-guide>    何时写、写哪个作用域、不该写什么（固定文本，见 §5.1）
 <user-profile>    USER.md 快照，附 "1,180/1,500 chars"
 <bot-memory>      Bot MEMORY.md 快照，附用量
-<team-memory>     Team MEMORY.md 快照，附用量（不在 Team 时省略）
 ```
 
 带上用量数字，模型能自己判断何时该整理。
@@ -143,9 +137,9 @@ data/
 
 `memory-guide` 中写给模型的规则（要点）：
 
-- **该记**：你纠正过它的事；稳定偏好；环境事实（路径、命令、版本）；团队决策及原因；反复出现的问题的解法。
+- **该记**：你纠正过它的事；稳定偏好；环境事实（路径、命令、版本）；项目决策及原因；反复出现的问题的解法。
 - **不该记**：一次性任务进度（那属于 Task/todo）；能从代码或文档直接查到的内容；**任何密钥/令牌/密码**；未经确认的猜测。
-- **作用域选择**：关于你本人 → `user`；关于这个项目/团队 → `team`；关于它自己的工作方式 → `bot`。在 Team 里不确定时默认 `team`。
+- **作用域选择**：关于你本人 → `user`；关于它自己的工作方式 → `bot`。
 - 短而具体，一条一个事实；详细内容放主题文件，`MEMORY.md` 里只留索引。
 
 ### 5.2 用户主动
@@ -168,11 +162,9 @@ data/
 - 插件配置 `autoReview: off | review | flush | both`，默认 `both`，可对单个 Bot 关闭。
 - 回顾/冲刷使用的模型：全局配置 `reviewModel`，**默认不设置 = 跟随该 Bot 自己的模型**；设置后所有 Bot 统一使用该模型（例如指定一个便宜模型省钱）。单个 Bot 也可在 `bot.yaml` 覆盖。
 
-### 5.4 团队记忆的提议与审核
+### 5.4 提议与审核：已删除
 
-- 成员 Bot 调用 `memory(action="add", scope="team", ...)` 时，若自己不是 lead，写入 `proposals.jsonl`，返回"已提交给 PM 审核"。
-- 系统向 lead 主线程投递一条 `write` 条目（不触发模型），lead 下次运行时在上下文中看到；同时 lead 拥有 `memory_proposals(list|accept|reject)` 工具。
-- 团队配置 `memoryProposals: review | auto`，`auto` 时直接写入并通知 lead。
+> ⚠️ 已被 D22/D23 取代：原方案里「成员 Bot 提交记忆提议、lead 审核／自动通过」的整条链路（`Proposal` 类型、`memory_proposals` 表与工具、`setProposalHook`、`notifyProposal`、`/api/proposals` 路由）已随 team 一起删除。现在只有 `user` / `bot` 两个作用域，每个 Bot 只能写自己的 bot 记忆，不需要审核者。
 
 ### 5.5 `MemoryStore`：所有写入的唯一入口
 
@@ -195,13 +187,12 @@ interface MemoryStore {
 
 | 工具 | 参数 | 说明 |
 |---|---|---|
-| `memory` | `action: add \| replace \| remove`，`scope: user \| bot \| team`，`content?`，`old_text?` | L1 条目操作。`replace/remove` 用 `old_text` 子串匹配唯一条目（Hermes 语义）；匹配不到或多处匹配都返回错误并列出候选 |
+| `memory` | `action: add \| replace \| remove`，`scope: user \| bot`，`content?`，`old_text?` | L1 条目操作。`replace/remove` 用 `old_text` 子串匹配唯一条目（Hermes 语义）；匹配不到或多处匹配都返回错误并列出候选 |
 | `memory_files` | `command: view \| create \| str_replace \| insert \| delete \| rename`，`scope`，`path`，… | L3 主题文件操作，语义对齐 Claude Memory Tool；`create/delete/rename` 自动维护 `MEMORY.md` 的主题索引段 |
 | `memory_search` | `query`，`scope?: conversations \| memory \| all`，`limit?`，`since?` | L2 + L3 检索，返回片段、来源会话、时间 |
 | `session_read` | `conversationId`，`aroundEntryId?`，`window?` | 展开某条检索结果的上下文 |
-| `memory_proposals` | `action: list \| accept \| reject`，`id?` | 仅 Team lead 可见 |
 
-可见性由插件按 Bot 身份决定：不在 Team 的 Bot 看不到 `scope: team`；非 lead 看不到 `memory_proposals`。
+可见性：每个 Bot 只见自己的 `bot` 作用域与共享的 `user` 作用域；没有按团队划分的记忆，也不再有审核工具。
 
 ---
 
@@ -227,7 +218,7 @@ interface MemoryStore {
 CREATE TABLE chunks (
   id INTEGER PRIMARY KEY,
   conversation_id TEXT, entry_id TEXT, task_id TEXT,
-  bot_id TEXT, team_id TEXT, kind TEXT, ts INTEGER, text TEXT
+  bot_id TEXT, kind TEXT, ts INTEGER, text TEXT
 );
 CREATE VIRTUAL TABLE chunks_fts USING fts5(text, content='chunks', content_rowid='id', tokenize='trigram');
 CREATE TABLE memory_docs (scope TEXT, path TEXT, rev INTEGER, text TEXT, PRIMARY KEY (scope, path));
@@ -245,7 +236,7 @@ CREATE TABLE index_state (key TEXT PRIMARY KEY, value TEXT);
 
 ### 7.4 检索权限
 
-Bot 只能检索：它参与过的会话（包括它名下的任务线程）+ 所在 Team 的全部会话。Team lead 额外可检索成员的任务线程。
+Bot 只能检索它自己参与过的会话（含它名下的任务线程）。`session_read` 只允许展开自己名下的会话。
 
 ---
 
@@ -255,9 +246,9 @@ Bot 只能检索：它参与过的会话（包括它名下的任务线程）+ �
 interface MemoryProvider {
   id: string;
   /** 每次模型请求前，返回要临时附加到本次请求的上下文（不写入会话记录） */
-  prefetch?(input: { botId: string; teamId?: string; query: string }, ctx: Context): Promise<string | undefined>;
+  prefetch?(input: { botId: string; query: string }, ctx: Context): Promise<string | undefined>;
   /** 每次运行结束后，异步同步本轮对话 */
-  sync?(turn: { botId: string; teamId?: string; messages: Message[] }, ctx: Context): Promise<void>;
+  sync?(turn: { botId: string; messages: Message[] }, ctx: Context): Promise<void>;
   /** 内置记忆发生写入时镜像 */
   onMemoryWrite?(event: MemoryEvent, ctx: Context): Promise<void>;
   /** 作为 memory_search 的附加检索源，结果与 FTS 合并 */
@@ -280,12 +271,11 @@ interface MemoryProvider {
 export function createMemoryExtension(deps: { store: MemoryStore; index: RecallIndex; config: MemoryConfig }) {
   return defineExtension({
     name: "memory",
-    tools: [memoryTool(deps), memoryFilesTool(deps), memorySearchTool(deps), sessionReadTool(deps), memoryProposalsTool(deps)],
+    tools: [memoryTool(deps), memoryFilesTool(deps), memorySearchTool(deps), sessionReadTool(deps)],
     sections: [
       section("memory-guide", () => MEMORY_GUIDE, { tag: true }),
       section("user-profile", (input) => renderSnapshot(input, "user")),
       section("bot-memory", (input) => renderSnapshot(input, "bot")),
-      section("team-memory", (input) => renderSnapshot(input, "team")), // 不在 Team 时返回 undefined
     ],
     hooks: [
       hook(GenerationTask, {
@@ -301,7 +291,7 @@ export function createMemoryExtension(deps: { store: MemoryStore; index: RecallI
 }
 
 // 快照文档
-export const MemorySnapshot = defineDoc<{ user?: string; bot?: string; team?: string; takenAt: number }>({
+export const MemorySnapshot = defineDoc<{ user?: string; bot?: string; takenAt: number }>({
   kind: "app.memory.snapshot", version: 1, scope: "conversation",
   history: "latest", fork: "current", initial: () => ({ takenAt: 0 }),
   checkpointWhen: () => true,
@@ -309,7 +299,7 @@ export const MemorySnapshot = defineDoc<{ user?: string; bot?: string; team?: st
 // HarnessOptions.conversationCreated(tx, conv) 中写入快照；压缩完成/reset 后刷新
 ```
 
-会话 → Bot/Team 的映射由领域层维护（会话创建时写入 `app.thread` 文档：`botId`、`teamId`、`role`），记忆插件从中读取当前作用域。
+会话 → Bot 的映射由领域层维护（会话创建时写入 `app.thread` 文档：`botId`、`kind`、`taskId`），记忆插件从中读取当前作用域。
 
 ---
 
@@ -323,7 +313,7 @@ export const MemorySnapshot = defineDoc<{ user?: string; bot?: string; team?: st
   "scope": "global",
   "config": {
     "injection": "frozen",
-    "limits": { "user": 1500, "bot": 2500, "team": 4000, "topicFile": 8000 },
+    "limits": { "user": 1500, "bot": 2500, "topicFile": 8000 },
     "autoReview": "both",            // off | review | flush | both
     "reviewEvery": 8,
     "reviewModel": null,             // null = 跟随各 Bot 自己的模型；填模型 id 则全局统一使用
@@ -340,14 +330,13 @@ export const MemorySnapshot = defineDoc<{ user?: string; bot?: string; team?: st
 |---|---|
 | `memory.write.user` | `allow`（直接写入，事后可在历史中查看、撤销） |
 | `memory.write.bot` | `allow` |
-| `memory.write.team` | `allow`（lead）/ 走提议（成员） |
 
 ### 10.3 UI：记忆面板
 
-- 三个标签：**我的画像** / **Bot 记忆** / **团队记忆**；显示用量条。
+- 两个标签：**我的画像** / **Bot 记忆**；显示用量条。
 - 直接编辑 L1 文件与主题文件；保存经 `MemoryStore` 校验。
 - **历史**：按时间列出变更（来源：工具 / 后台回顾 / 压缩冲刷 / 手动），可一键撤销。
-- **待审**：团队记忆提议、需确认的 `USER.md` 修改。
+- **待审**：需确认的 `USER.md` 修改（记忆提议机制已删除，见 §5.4）。
 - **搜索**：直接调用 L2 检索，结果可跳转到原会话位置。
 
 ---
@@ -356,9 +345,9 @@ export const MemorySnapshot = defineDoc<{ user?: string; bot?: string; team?: st
 
 | 阶段 | 内容 | 验收标准 |
 |---|---|---|
-| **M1 核心记忆** | `MemoryStore`（锁、原子写、上限、密钥扫描、审计）；`memory` 工具；快照文档 + 4 个 section；`memory-guide` | 说"记住我用 pnpm" → 新会话中 Bot 主动使用 pnpm；超限写入返回明确错误；写入包含 `sk-...` 被拒绝 |
+| **M1 核心记忆** | `MemoryStore`（锁、原子写、上限、密钥扫描、审计）；`memory` 工具；快照文档 + 3 个 section；`memory-guide` | 说"记住我用 pnpm" → 新会话中 Bot 主动使用 pnpm；超限写入返回明确错误；写入包含 `sk-...` 被拒绝 |
 | **M2 回忆检索** | `memory.db`；`observeCommits` 增量索引与补齐；`memory_search`、`session_read`；trigram + 短词回退 | 能检索到一周前会话中的决策并给出原会话链接；删除 `memory.db` 后重启能完整重建；中文 2 字查询有结果 |
-| **M3 自动化与团队** | `MemoryReviewTask`、`MemoryFlushTask`；团队提议流程；`memory_files` 主题文件 | 长对话触发压缩后，被摘要掉的关键决策出现在团队记忆中；成员提议在 lead 处可见并可接受；后台任务不使会话变忙 |
+| **M3 自动化** | `MemoryReviewTask`、`MemoryFlushTask`；`memory_files` 主题文件 | 长对话触发压缩后，被摘要掉的关键决策进入 bot 记忆；后台任务不使会话变忙 |
 | **M4 UI 与扩展** | 记忆面板（编辑/历史/撤销/待审/搜索）；`MemoryProvider` 接口与 Provider 注册 | UI 改动即时生效于下一个新会话；撤销能恢复到任意历史版本 |
 
 建议的测试：`MemoryStore` 单元测试（并发写、上限、匹配歧义、外部手改检测）；索引器用 pi-durable `MemoryStorage` 构造会话后断言检索结果；后台任务用崩溃重启场景验证不重复写入（`requestId` 去重）。

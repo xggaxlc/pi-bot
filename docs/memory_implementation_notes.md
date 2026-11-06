@@ -1,16 +1,18 @@
 # 记忆系统实现补充说明
 
 > 对应 [memory_design.md](memory_design.md)。本文只记录**实现**层面的取舍与偏差，不改设计决策。
+>
+> ⚠️ 已被 D22/D23 取代：本文写于 team 记忆与「记忆提议」还在的年代。现在记忆只有 `user` / `bot` 两级，`team` 作用域、`team-brief` / `team-memory` section、`MemoryStore.setProposalHook()` / `Platform.notifyProposal()` / `memory_proposals` 工具与表、`/api/proposals` 路由、`PluginServices.memoryProposals` 都已删除。下表相关行保留为当时的实测记录。
 
 ## 1. 本次补齐的 6 处差距
 
 | # | 设计 | 实现 |
 |---|---|---|
-| 1 | §4.2 记忆 section 在 L0 之后、其他插件之前 | `src/plugins/index.ts` 的 `PLUGIN_META` 顺序改为 `identity → memory → security → coding …`；section 的渲染顺序由 extension 顺序决定，实测为 `soul → team-brief → workspace-rules → memory-guide → user-profile → bot-memory → team-memory → skills`。L4 技能索引原本在 identity 里、会插到记忆之前，已挪进 `skills` 插件（`src/plugins/skills.ts`），因此排在最后 |
+| 1 | §4.2 记忆 section 在 L0 之后、其他插件之前 | `src/plugins/index.ts` 的 `PLUGIN_META` 顺序改为 `identity → memory → security → coding …`；section 的渲染顺序由 extension 顺序决定，实测为 `soul → workspace-rules → memory-guide → user-profile → bot-memory → skills`（当时还含 `team-brief` / `team-memory` 两段，已随 team 删除）。L4 技能索引原本在 identity 里、会插到记忆之前，已挪进 `skills` 插件（`src/plugins/skills.ts`），因此排在最后 |
 | 2 | §7.1 工具结果也索引，截断 2000、`kind=tool` | `platform.indexEntry()` 不再跳过 tool 条目，截断 2000 字符；压缩摘要单独标 `kind=summary`；thinking 仍不索引 |
 | 3 | §10.1 `limits` / `autoReview` / `reviewEvery` / `reviewModel` 可配 | 新增 `src/memory/config.ts`：`resolveMemoryConfig(bot)` 走 `pluginConfig('memory', …)`（`data/plugins.json` → `bot.yaml` 覆盖），每次调用重新解析。`MemoryStore` 的上限改为**按 bot 解析**（`setLimitResolver` / 构造参数），不再固定常量 |
 | 4 | §4.1 `injection: "frozen" \| "live"` | `src/plugins/memory.ts` 的 section 按 bot 配置分支：`frozen` 读 `app.memory.snapshot`（默认，保 prompt cache），`live` 直接读磁盘文件 |
-| 5 | §5.4 成员提议后向 lead 投递 `write` 条目 | `MemoryStore.setProposalHook()` 在提议落盘后回调；`Platform.notifyProposal()` 用 `conversation.submit({type:'write'})` 写进 lead 的主线程（不触发模型）。store 不依赖 platform，避免循环引用 |
+| 5 | §5.4 成员提议后向 lead 投递 `write` 条目（**已删**，见文首标注） | 当时用 `MemoryStore.setProposalHook()` + `Platform.notifyProposal()` 写进 lead 主线程；随 D22/D23 整条链路删除 |
 | 6 | §6 `since` 过滤；§4.1 压缩/reset 后刷新快照 | `memory_search` 增加 `since`（ISO 日期或 epoch ms，参数化 SQL）；`memoryProposals` 之外的 `searchDocs/searchChunks` 都支持时间下界。压缩：`hook(CompactionTask, { beforeCompact })` 里刷新快照；reset：`Platform.resetThread()`（新增 `POST /api/threads/:id/reset`）先刷新快照再 `reset()` |
 
 ## 2. 顺带修掉的一个真实缺陷
@@ -50,4 +52,4 @@ PI_BOT_DATA=/tmp/pi-bot-smoke PI_BOT_PORT=3211 npx tsx src/server.ts
 
 - `resolveMemoryConfig()` 每次 section 渲染都会读 `data/plugins.json` + `bot.yaml`（同步文件读）。个人规模可接受；若要降低开销可加 mtime 缓存。
 - `injection: "live"` 会随记忆变化改写系统提示，**主动放弃 prompt cache**；只在确实需要即时性时开启。
-- 提议通知是"投递即忘"（`void (async …)`），失败只记 warn，不会重试；lead 可能在极端情况下漏看一条提议（可以用 `memory_proposals list` 兜底）。
+- ~~提议通知是"投递即忘"，lead 可能漏看一条提议~~ —— 提议机制已删除（D22/D23），该风险不再存在。

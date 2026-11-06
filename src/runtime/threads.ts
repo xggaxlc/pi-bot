@@ -67,7 +67,7 @@ export class ThreadService {
   /** The stored agent choices for one thread. */
   agentChangeFor(bot: BotConfig, thread: { kind: ThreadKind; title: string; depth: number; taskId?: string }): AgentChange {
     const extensions = this.extensionsFor(bot);
-    // 所有 Bot 拿到同一套工具：派活/改口/中止不再按「是不是 lead」过滤。
+    // 所有 Bot 拿到同一套工具：派活/改口/中止对每个 Bot 都一样。
     return {
       model: bot.model ?? this.defaultModel(),
       thinkingLevel: bot.thinkingLevel ?? 'medium',
@@ -97,7 +97,7 @@ export class ThreadService {
    * tone come from SOUL. Every bot is a peer of every other bot (see DECISIONS D21/D22).
    */
   private instructionsFor(bot: BotConfig, thread: { kind: ThreadKind; title: string; depth: number; taskId?: string }): string {
-    // 名单是全部 Bot，不按团队过滤 —— 跨团队也能直接派活/发消息，列出来才看得见对方。
+    // 名单是全部 Bot，不按归属过滤 —— 任意两个 Bot 之间都能直接派活/发消息，列出来才看得见对方。
     const peers = this.store
       .listBots()
       .filter((member) => member.id !== bot.id)

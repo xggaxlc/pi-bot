@@ -95,10 +95,15 @@ export class BotDb {
    */
   private dropTeamColumns(): void {
     for (const table of ['tasks', 'approvals']) {
-      const columns = this.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
-      if (!columns.some((column) => column.name === 'team_id')) continue;
-      this.db.exec(`ALTER TABLE ${table} DROP COLUMN team_id`);
-      log.info(`dropped ${table}.team_id`);
+      try {
+        const columns = this.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+        if (!columns.some((column) => column.name === 'team_id')) continue;
+        this.db.exec(`ALTER TABLE ${table} DROP COLUMN team_id`);
+        log.info(`dropped ${table}.team_id`);
+      } catch (error) {
+        // SQLite < 3.35 or a column referenced by an index: keep the column and start anyway.
+        log.warn('drop team_id failed', error);
+      }
     }
   }
 

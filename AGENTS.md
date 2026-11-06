@@ -99,7 +99,7 @@ npm run dev                       # watch 模式（会成为 live 实例，慎�
 | 在工作区启动服务 | 未提交半成品被打挂 | 见 §3.0：live 只从 `pi-bot-master-run` 跑已提交 commit |
 | 构建产物残留 | `public/assets` 堆积旧 hash | `emptyOutDir: true` 已处理 |
 | **老会话缺 `app.thread` 文档** | 早于 `conversationCreated` 钩子的会话没有该 doc → `liveFrom()` 取不到 `botId` → `contextWindow` 为 `undefined` → 前端上下文圆环整块不渲染 | 已有两层防护：`ThreadService.botIdOf()` 同步兜底（缓存由 `threads()` 填）+ 启动时 `backfillThreadDocs()` 幂等补写。**以后再加会话级文档，必须同时给同步兜底与启动补写**，否则老会话会静默缺字段 |
-| **team 概念已移除** | `app.thread` 老文档里的 `teamId`、`tasks.team_id`、`groups.yaml` 的 `teams` 段都属于待清理项 | 新代码**不得再引入 team**；清理进度见 D22/D23，别为老字段写 fallback（见 §9） |
+| **team 概念已移除** | 代码里没有 `TeamConfig` / `bot.team` / `teamId`；老数据在启动时一次性清理（`groups.yaml` 的 `teams` 段、`bot.yaml` 的 `team` 键、`plugins.json` 的 `team-comm` 键 → 备份后删除/改名；`tasks`/`approvals` 的 `team_id` 列 DROP；`app.thread` 老文档的 `teamId` 忽略不读） | 新代码**不得再引入 team**；别为老字段写 fallback（见 §9、D22–D24） |
 
 ## 8. 提交节奏
 
