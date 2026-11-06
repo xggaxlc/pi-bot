@@ -49,6 +49,12 @@ export class ThreadService {
     private readonly defaultModel: () => ModelRef | undefined,
   ) {}
 
+  /**
+   * `conversationId → botId`, filled by every `threads()` read so a synchronous caller can resolve a
+   * conversation's bot without waiting on the index. `liveFrom()` needs exactly that: it must stay sync.
+   */
+  private readonly botIds = new Map<string, string>();
+
   /** Plugins for this bot, resolved through global → team → bot. */
   extensionsFor(bot: BotConfig, team?: TeamConfig): Extension[] {
     const ids = resolvePluginIds({ bot, team, known: this.known });
@@ -148,6 +154,9 @@ export class ThreadService {
     // The stored agent choices: model, thinking level, plugins, cwd, turn cap, tool filter.
     await configure(tx, conversationId, this.agentChangeFor(bot, team, { ...init, depth }));
 
+    // Seed the sync cache too: a conversation created in this process is resolvable immediately.
+    this.botIds.set(conversationKey(conversationId), bot.id);
+
     const index = await tx.doc(AppThreadIndex);
     index.threads[conversationKey(conversationId)] = {
       conversationId: conversationKey(conversationId),
@@ -184,13 +193,65 @@ export class ThreadService {
 
   async threads(): Promise<ThreadSummary[]> {
     const index = await this.harness.snapshot(AppThreadIndex, this.background);
-    return Object.values(index?.threads ?? {})
-      .map((entry) => ({ ...entry, kind: entry.kind as ThreadKind }))
-      .sort((a, b) => b.createdAt - a.createdAt);
+    const entries = Object.values(index?.threads ?? {});
+    this.botIds.clear();
+    for (const entry of entries) this.botIds.set(entry.conversationId, entry.botId);
+    return entries.map((entry) => ({ ...entry, kind: entry.kind as ThreadKind })).sort((a, b) => b.createdAt - a.createdAt);
   }
 
   async thread(conversationId: string): Promise<ThreadSummary | undefined> {
     return (await this.threads()).find((entry) => entry.conversationId === conversationId);
+  }
+
+  /**
+   * The owning bot of a thread, read synchronously from the cache `threads()` fills. `undefined` until the
+   * index has been read once (or when the conversation is not in it) — callers must treat that as unknown.
+   */
+  botIdOf(conversationId: string): string | undefined {
+    return this.botIds.get(conversationId) || undefined;
+  }
+
+  /**
+   * Conversations created before the `conversationCreated` hook existed have no `app.thread` doc, so
+   * `liveFrom()` cannot resolve their bot and the context window stays unknown. Write the identity from the
+   * thread index for the ones that are missing it.
+   *
+   * Idempotent and additive: an existing doc with a `botId` is never touched, and a thread the index does
+   * not know is skipped (nothing to write). The agent state is left alone on purpose — reconfiguring it here
+   * would change an old conversation's model at boot.
+   */
+  async backfillThreadDocs(): Promise<{ written: number }> {
+    const threads = await this.threads();
+    const missing: ThreadSummary[] = [];
+    for (const entry of threads) {
+      if (!entry.botId) continue;
+      const doc = await this.harness.snapshot(AppThread, conversationIdOf(entry.conversationId), this.background);
+      if (doc?.botId) continue;
+      missing.push(entry);
+    }
+    if (missing.length === 0) return { written: 0 };
+
+    const written = await this.harness.commit(async (tx) => {
+      let count = 0;
+      for (const entry of missing) {
+        const doc = await tx.doc(AppThread, conversationIdOf(entry.conversationId));
+        if (doc.botId) continue;
+        const bot = this.store.getBot(entry.botId);
+        if (!bot) continue;
+        const team = bot.team ? this.store.getTeam(bot.team) : undefined;
+        doc.botId = bot.id;
+        doc.teamId = team?.id ?? '';
+        doc.kind = entry.kind;
+        doc.taskId = entry.taskId ?? '';
+        doc.title = entry.title || bot.name;
+        doc.depth = entry.depth ?? 0;
+        doc.createdAt = entry.createdAt || Date.now();
+        doc.archived = entry.archived ?? false;
+        count += 1;
+      }
+      return count;
+    }, this.background);
+    return { written };
   }
 
   async markArchived(conversationId: string, archived: boolean): Promise<void> {

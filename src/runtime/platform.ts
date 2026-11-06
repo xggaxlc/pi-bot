@@ -12,7 +12,7 @@ import type { IncomingFile, UserContent } from '../attachments.js';
 import { BotDb } from '../db.js';
 import type { ApprovalRequest } from '../db.js';
 import { DomainStore } from '../domain/store.js';
-import { effectiveCompaction, envelopeCompaction, estimateTokens, loadCompactionSettings, reserveFromTrigger } from '../domain/compaction.js';
+import { estimateTokens, loadCompactionSettings, reserveFromTrigger } from '../domain/compaction.js';
 import { loadSecurityPolicy, effectiveRules, isDangerousCommand, isInside, CAPABILITIES } from '../domain/security.js';
 import { getSpec, resolveSettings, triggerTokensForModel } from '../domain/settings.js';
 import type { Capability } from '../domain/security.js';
@@ -76,6 +76,28 @@ export interface QueuedSubmission {
   attachments?: ThreadAttachment[];
 }
 
+/** One compaction the runtime is running, shaped from pi-durable's `CompactionStatus`. */
+export interface CompactionView {
+  /** The compaction task's id. */
+  id?: string;
+  /** Why it runs: `manual` (`compact()`), a `threshold` in generation preparation, or a context `overflow`. */
+  trigger: 'manual' | 'threshold' | 'overflow';
+  /** A generation waits for it — the run the user is watching is blocked on this compaction. */
+  blocking: boolean;
+  /** Attempt count, so a UI can say it is retrying. */
+  attempt?: number;
+  /** A scheduled retry's delay end, and why the last attempt failed. */
+  retryAt?: number;
+  error?: string;
+}
+
+/** The newest compaction that failed since one last succeeded (`LiveState.compactionFailure`). */
+export interface CompactionFailureView {
+  id?: string;
+  trigger: 'manual' | 'threshold' | 'overflow';
+  error: string;
+}
+
 export interface LiveStateView {
   conversationId: string;
   running: boolean;
@@ -91,11 +113,32 @@ export interface LiveStateView {
   contextTokens?: number;
   /** The conversation model's context window; absent when the catalog does not know it. */
   contextWindow?: number;
+  /** Compactions in flight, in task id order; empty when none. */
+  compactions: CompactionView[];
+  /** The newest compaction failure, kept after the task ends so a UI can explain a retry. */
+  compactionFailure: CompactionFailureView | null;
 }
 
 export interface ThreadListener {
   onEntries(entries: ThreadEntry[]): void;
   onLive(state: LiveStateView): void;
+}
+
+/**
+ * The runtime wraps a compaction summary in an English sentence and `<summary>` tags. Both are noise in the UI:
+ * strip them, keep the markdown body. An empty result falls back to the raw text so nothing ever renders blank.
+ */
+export function cleanCompactionSummary(raw: string): string {
+  const cleaned = raw
+    .replace(/^\s*the conversation history before this point was compacted into the following summary:?\s*/i, '')
+    .replace(/<\/?summary>/gi, '')
+    .trim();
+  return cleaned || raw.trim();
+}
+
+/** pi-durable's `CompactionReason`; anything unexpected (a newer runtime) reads as `manual`. */
+function compactionReason(raw: unknown): 'manual' | 'threshold' | 'overflow' {
+  return raw === 'threshold' || raw === 'overflow' ? raw : 'manual';
 }
 
 /** The prompt-side fields of pi-ai's `Usage`; anything else is irrelevant for a context reading. */
@@ -199,9 +242,9 @@ export class Platform {
         settings: () => ({
           toolExecution: 'parallel' as const,
           afterFailedRun: 'continue' as const,
-          // One harness policy, widened to the most eager bot, plus a per-model entry so the user-facing
-          // `compaction.triggerTokens` decides when each model compacts. Each bot still accepts or declines
-          // the attempt in `allowThresholdCompaction`.
+          // One harness policy plus a per-model entry, so the user-facing `compaction.triggerTokens`
+          // (a model's own row beats the global value) decides when each model compacts. Each bot still
+          // accepts or declines the attempt in `allowThresholdCompaction`.
           compaction: this.compactionSettings(),
         }),
         conversationCreated: async (tx, conversation) => {
@@ -234,6 +277,15 @@ export class Platform {
       if (hidden > 0) log.info(`hid ${hidden} legacy task thread(s) from the thread index`);
     } catch (error) {
       log.warn('hiding legacy task threads failed', error);
+    }
+    // Conversations that predate the `conversationCreated` hook never got an `app.thread` doc, so their
+    // context window stayed unknown (no ring in the UI). Write the identity from the thread index once.
+    // Best-effort: a failure here must not keep the platform from starting.
+    try {
+      const { written } = await this.threads.backfillThreadDocs();
+      if (written > 0) log.info(`backfilled app.thread for ${written} conversation(s)`);
+    } catch (error) {
+      log.warn('backfilling thread docs failed', error);
     }
     this.memory.reindex();
     this.memoryDb.rebuildIndexes();
@@ -607,7 +659,9 @@ export class Platform {
 
   async liveState(conversationId: string): Promise<LiveStateView> {
     const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
-    if (!conversation) return { conversationId, running: false, partial: '', tools: [] };
+    if (!conversation) {
+      return { conversationId, running: false, partial: '', tools: [], compactions: [], compactionFailure: null };
+    }
     const watch = await conversation.watch(ctx);
     const state = this.liveFrom(watch.value);
     await watch.stop();
@@ -693,6 +747,14 @@ export class Platform {
           run?: unknown;
           generation?: { message?: { content?: unknown } };
           tools?: { callId: string; name: string; status: string; output?: string }[];
+          compactions?: Array<{
+            taskId?: unknown;
+            trigger?: unknown;
+            blocking?: unknown;
+            attempt?: unknown;
+            retry?: { at?: unknown; error?: unknown };
+          }>;
+          compactionFailure?: { taskId?: unknown; trigger?: unknown; error?: unknown };
         }
       | undefined;
     const failure = (live as { runFailure?: { reason: string; detail?: string } } | undefined)?.runFailure;
@@ -710,8 +772,11 @@ export class Platform {
       }>;
     } | undefined;
     const threadDoc = view.docs['app.thread'] as ThreadDoc | undefined;
-    const queuedBotId = typeof threadDoc?.botId === 'string' ? threadDoc.botId : '';
     const threadKey = conversationKey(view.conversation.id);
+    // Older conversations have no `app.thread` doc at all (the hook that writes it came later), which used to
+    // leave `contextWindow` permanently unknown. Fall back to the thread index's cached `conversationId → botId`.
+    const threadBotId =
+      (typeof threadDoc?.botId === 'string' ? threadDoc.botId : '') || (this.threads.botIdOf(threadKey) ?? '');
     // `live.generation.message` is a throttled partial that usually has no `usage` yet, and it is removed the
     // moment the run ends — so the durable source is the transcript: the newest assistant entry carries the
     // complete `AssistantMessage`. Order: in-flight partial, newest assistant entry, then the cache.
@@ -720,7 +785,7 @@ export class Platform {
       this.lastEntryUsage(view.entries),
     ]);
     // Window of the model this bot is configured with; unknown stays unfilled so a UI can say "未知".
-    const threadBot = queuedBotId ? this.store.getBot(queuedBotId) : undefined;
+    const threadBot = threadBotId ? this.store.getBot(threadBotId) : undefined;
     const contextWindow = threadBot
       ? this.models.contextWindow(threadBot.model ?? this.models.defaultModelRef())
       : undefined;
@@ -742,7 +807,7 @@ export class Platform {
         };
         const from = item.entry?.data?.from;
         if (queued.origin === 'bot' && typeof from === 'string' && from) queued.from = from;
-        const attachments = queuedAttachments(queuedBotId, item);
+        const attachments = queuedAttachments(threadBotId, item);
         if (attachments) queued.attachments = attachments;
         return queued;
       });
@@ -759,6 +824,24 @@ export class Platform {
         output: tool.output,
       })),
       queue,
+      compactions: (live?.compactions ?? []).map((item) => {
+        const compaction: CompactionView = {
+          id: item.taskId === undefined ? undefined : String(item.taskId),
+          trigger: compactionReason(item.trigger),
+          blocking: item.blocking === true,
+        };
+        if (typeof item.attempt === 'number' && Number.isFinite(item.attempt)) compaction.attempt = item.attempt;
+        if (typeof item.retry?.at === 'number' && Number.isFinite(item.retry.at)) compaction.retryAt = item.retry.at;
+        if (typeof item.retry?.error === 'string' && item.retry.error) compaction.error = item.retry.error;
+        return compaction;
+      }),
+      compactionFailure: live?.compactionFailure
+        ? {
+            id: live.compactionFailure.taskId === undefined ? undefined : String(live.compactionFailure.taskId),
+            trigger: compactionReason(live.compactionFailure.trigger),
+            error: typeof live.compactionFailure.error === 'string' ? live.compactionFailure.error : '',
+          }
+        : null,
       turns: typeof turns === 'number' && Number.isFinite(turns) ? turns : undefined,
       maxTurns: typeof maxTurns === 'number' && maxTurns > 0 ? Math.floor(maxTurns) : undefined,
       contextTokens,
@@ -847,6 +930,13 @@ export class Platform {
         to: data.to,
         status: data.status,
       };
+    }
+    if (record.kind === 'pi.compaction') {
+      // A compaction summary is bookkeeping, not something the user said, so it must not render as a user
+      // bubble (it used to, with tens of thousands of characters of raw markdown). The UI shows a hairline
+      // that opens the summary on demand; the body stays out of the transcript.
+      const summary = cleanCompactionSummary(extractText(record.model?.[0]?.content));
+      return { ...base, role: 'divider', kind: 'app.compaction', text: summary };
     }
     if (record.kind === 'pi.reset') {
       // A reset starts a new context; the handoff text, when there is one, rides in its user message.
@@ -1413,7 +1503,9 @@ export class Platform {
     modelOverrides: Record<string, { reserveTokens: number }>;
   } {
     const bots = this.store.listBots();
-    const envelope = envelopeCompaction(loadCompactionSettings(), bots.map((bot) => bot.compaction));
+    // One policy for the harness: the global block as stored. Per-model thresholds below turn the
+    // user-facing `triggerTokens` into the reserve the base library wants; there is no bot level any more.
+    const global = loadCompactionSettings();
 
     const perModel = new Map<string, { window: number; trigger: number }>();
     for (const bot of bots) {
@@ -1439,9 +1531,9 @@ export class Platform {
             Math.min(...known.map((entry) => entry.trigger)),
             Math.min(...known.map((entry) => entry.window)),
           )
-        : envelope.reserveTokens;
+        : global.reserveTokens;
 
-    return { ...envelope, reserveTokens, modelOverrides };
+    return { ...global, reserveTokens, modelOverrides };
   }
 
   /**
@@ -1452,7 +1544,7 @@ export class Platform {
   async allowThresholdCompaction(conversationId: string): Promise<boolean> {
     try {
       const { bot } = await this.whoIs(conversationId);
-      const policy = effectiveCompaction(loadCompactionSettings(), bot.compaction);
+      const policy = loadCompactionSettings();
       if (!policy.enabled) return false;
       const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
       if (!conversation) return true;

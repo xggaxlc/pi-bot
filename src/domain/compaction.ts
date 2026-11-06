@@ -17,14 +17,6 @@ export interface CompactionPolicy {
   backgroundTokens: number;
 }
 
-/** Fields a bot sets itself. Absent fields inherit the global policy. */
-export interface CompactionOverride {
-  enabled?: boolean;
-  reserveTokens?: number;
-  keepRecentTokens?: number;
-  backgroundTokens?: number;
-}
-
 export const DEFAULT_COMPACTION: CompactionPolicy = {
   enabled: true,
   reserveTokens: 16_384,
@@ -73,23 +65,15 @@ export function saveCompactionSettings(policy: CompactionPolicy): CompactionPoli
 }
 
 /**
- * Validate a bot override. `null` clears it. An empty object is the same as unset.
- * Throws a message the API can show when a number is outside the bounds.
+ * Validate a partial policy (still used by the transitional `PUT /api/settings` path an old cached bundle
+ * may call). `null` clears it, an empty object is the same as unset. Throws a message the API can show when
+ * a number is outside the bounds.
  */
-/** A hand-edited override that does not parse is ignored, so one bad bot.yaml cannot break compaction. */
-export function readCompactionOverride(raw: unknown): CompactionOverride | undefined {
-  try {
-    return parseCompactionOverride(raw);
-  } catch {
-    return undefined;
-  }
-}
-
-export function parseCompactionOverride(raw: unknown): CompactionOverride | undefined {
+export function parseCompactionOverride(raw: unknown): Partial<CompactionPolicy> | undefined {
   if (raw == null) return undefined;
   if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error('压缩设置格式不对');
   const value = raw as Record<string, unknown>;
-  const out: CompactionOverride = {};
+  const out: Partial<CompactionPolicy> = {};
   if (value.enabled !== undefined) {
     if (typeof value.enabled !== 'boolean') throw new Error('enabled 需要是布尔值');
     out.enabled = value.enabled;
@@ -106,8 +90,8 @@ export function parseCompactionOverride(raw: unknown): CompactionOverride | unde
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-/** Global policy with one bot's own fields laid on top. */
-export function effectiveCompaction(global: CompactionPolicy, override?: CompactionOverride | null): CompactionPolicy {
+/** Global policy with the given partial laid on top (only the transitional settings PUT needs one). */
+export function effectiveCompaction(global: CompactionPolicy, override?: Partial<CompactionPolicy> | null): CompactionPolicy {
   return {
     enabled: override?.enabled ?? global.enabled,
     reserveTokens: override?.reserveTokens ?? global.reserveTokens,
@@ -125,22 +109,6 @@ export function effectiveCompaction(global: CompactionPolicy, override?: Compact
 export function reserveFromTrigger(triggerTokens: number, contextWindow: number): number {
   const capped = Math.min(Math.max(triggerTokens, 8192), Math.floor(contextWindow * 0.9));
   return Math.max(contextWindow - capped, Math.floor(contextWindow * 0.1));
-}
-
-/**
- * The harness has one compaction policy. It has to fire early enough for the most eager bot, and
- * keep at least as much tail as the bot that wants the longest one. Each bot then accepts or
- * declines that attempt against its own line, so a stricter bot does not compact the others.
- */
-export function envelopeCompaction(global: CompactionPolicy, overrides: Array<CompactionOverride | null | undefined>): CompactionPolicy {
-  const active = [global, ...overrides.map((override) => effectiveCompaction(global, override))].filter((policy) => policy.enabled);
-  const source = active.length > 0 ? active : [global];
-  return {
-    enabled: active.length > 0,
-    reserveTokens: Math.max(...source.map((policy) => policy.reserveTokens)),
-    keepRecentTokens: Math.max(...source.map((policy) => policy.keepRecentTokens)),
-    backgroundTokens: Math.max(...source.map((policy) => policy.backgroundTokens)),
-  };
 }
 
 /** Rough size of a model context. Used only to decide whether this bot's own line has been crossed. */

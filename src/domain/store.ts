@@ -2,12 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PATHS, botDir, botHome, botMemoryDir, botSkillsDir, ensureDir, teamDir, teamMemoryDir } from '../config.js';
 import { ensureFile, readText, readYaml, writeTextAtomic, writeYaml } from '../util/files.js';
-import { readCompactionOverride } from './compaction.js';
 import { BUILTIN_BOTS, findBotTemplate, findTeamTemplate } from './templates.js';
 import { DEFAULT_SECURITY } from './security.js';
 import type { BotConfig, BotGroup, BotShape, TeamConfig, ThinkingLevel, WorkspaceConfig } from './types.js';
 
-const BOT_FIELDS = ['id', 'name', 'title', 'avatar', 'model', 'thinkingLevel', 'team', 'group', 'workspace', 'plugins', 'security', 'approvalMode', 'compaction', 'overrides', 'maxTurns', 'concurrency', 'maxDepth', 'createdAt', 'updatedAt', 'template'];
+const BOT_FIELDS = ['id', 'name', 'title', 'avatar', 'model', 'thinkingLevel', 'team', 'group', 'workspace', 'plugins', 'security', 'approvalMode', 'overrides', 'concurrency', 'maxDepth', 'createdAt', 'updatedAt', 'template'];
 
 function slug(value: string): string {
   return (
@@ -80,9 +79,7 @@ export class DomainStore {
       plugins: raw.plugins,
       security: raw.security,
       approvalMode: raw.approvalMode === 'off' ? 'off' : undefined,
-      compaction: readCompactionOverride(raw.compaction),
       overrides: raw.overrides,
-      maxTurns: raw.maxTurns,
       concurrency: raw.concurrency,
       maxDepth: raw.maxDepth,
       createdAt: raw.createdAt ?? fs.statSync(file).mtimeMs,

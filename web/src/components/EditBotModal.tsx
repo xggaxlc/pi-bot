@@ -2,8 +2,7 @@ import React, { useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Pencil, X } from 'lucide-react';
 import { api } from '../lib/api';
-import type { ApprovalMode, BotConfig, CompactionOverride, CompactionPolicy } from '../types';
-import { CompactionFields, draftFromPolicy, parseCompactionDraft, type CompactionDraft } from './CompactionFields';
+import type { ApprovalMode, BotConfig, CompactionPolicy } from '../types';
 
 interface BotEditorPayload extends BotConfig {
   soul?: string;
@@ -15,7 +14,8 @@ interface EditBotModalProps {
   bot: BotConfig | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  globalCompaction: CompactionPolicy;
+  /** 过渡期保留：压缩已没有 Bot 级（DECISIONS D14），`App` 仍在传，等它一起清理。 */
+  globalCompaction?: CompactionPolicy;
   onSaved: () => Promise<void> | void;
 }
 
@@ -23,7 +23,6 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
   bot,
   open,
   onOpenChange,
-  globalCompaction,
   onSaved,
 }) => {
   const [loading, setLoading] = useState(false);
@@ -34,8 +33,6 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
   const [memory, setMemory] = useState('');
   const [memoryLimit, setMemoryLimit] = useState(0);
   const [approvalMode, setApprovalMode] = useState<ApprovalMode>('default');
-  const [customCompaction, setCustomCompaction] = useState(false);
-  const [draft, setDraft] = useState<CompactionDraft>(() => draftFromPolicy(globalCompaction));
 
   useEffect(() => {
     if (!open || !bot) return;
@@ -45,20 +42,11 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
     api<BotEditorPayload>(`/api/bots/${encodeURIComponent(bot.id)}`)
       .then((detail) => {
         if (cancelled) return;
-        const effective = detail.effectiveCompaction ?? globalCompaction;
-        const own = detail.compaction;
         setName(detail.name ?? '');
         setSoul(detail.soul ?? '');
         setMemory(detail.memory?.text ?? '');
         setMemoryLimit(detail.memory?.limit ?? 0);
         setApprovalMode(detail.approvalMode === 'off' ? 'off' : 'default');
-        setCustomCompaction(Boolean(own));
-        setDraft(draftFromPolicy({
-          enabled: own?.enabled ?? effective.enabled,
-          reserveTokens: own?.reserveTokens ?? effective.reserveTokens,
-          keepRecentTokens: own?.keepRecentTokens ?? effective.keepRecentTokens,
-          backgroundTokens: own?.backgroundTokens ?? effective.backgroundTokens,
-        }));
       })
       .catch((err: Error) => {
         if (!cancelled) setError(err.message || '读取失败');
@@ -69,7 +57,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [open, bot, globalCompaction]);
+  }, [open, bot]);
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -78,16 +66,6 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
     if (!trimmedName) {
       setError('名称不能为空');
       return;
-    }
-
-    let compaction: CompactionOverride | null = null;
-    if (customCompaction) {
-      const parsed = parseCompactionDraft(draft);
-      if (!parsed.ok) {
-        setError(parsed.error);
-        return;
-      }
-      compaction = parsed.policy;
     }
 
     setSaving(true);
@@ -100,7 +78,6 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
           soul,
           memory,
           approvalMode,
-          compaction,
         },
       });
       await onSaved();
@@ -240,32 +217,6 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                     </label>
                   </fieldset>
 
-                  <fieldset className="rounded-2xl border border-zinc-200 p-3 space-y-3">
-                    <legend className="px-1 font-medium text-zinc-700">压缩</legend>
-                    <label htmlFor="edit-bot-custom-compaction" className="flex items-start gap-2">
-                      <input
-                        id="edit-bot-custom-compaction"
-                        name="customCompaction"
-                        type="checkbox"
-                        className="mt-0.5 accent-emerald-600"
-                        checked={customCompaction}
-                        onChange={(e) => setCustomCompaction(e.target.checked)}
-                      />
-                      <span>
-                        <span className="block font-medium text-zinc-800">使用自己的压缩设置</span>
-                        <span className="block text-[11px] text-zinc-400 leading-relaxed">
-                          不勾选就跟随全局。关掉只影响这个 Bot。多个 Bot 同时开着压缩时，近期原文按保留得更多的那份来切。
-                        </span>
-                      </span>
-                    </label>
-                    {customCompaction ? (
-                      <CompactionFields idPrefix="edit-bot-compaction" draft={draft} onChange={setDraft} />
-                    ) : (
-                      <p className="text-[11px] text-zinc-500 leading-relaxed">
-                        跟随全局：{globalCompaction.enabled ? '自动压缩开' : '自动压缩关'}，预留 {globalCompaction.reserveTokens}，保留近期 {globalCompaction.keepRecentTokens}，后台提前 {globalCompaction.backgroundTokens}。
-                      </p>
-                    )}
-                  </fieldset>
                 </>
               )}
 

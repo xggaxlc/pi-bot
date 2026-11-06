@@ -161,7 +161,8 @@ function botPayload(bot: BotConfig) {
     soul: platform.store.readSoul(bot.id),
     cwd: platform.store.resolveCwd(bot),
     memory: { text: memory.text, used: memory.used, limit: memory.limit },
-    effectiveCompaction: effectiveCompaction(loadCompactionSettings(), bot.compaction),
+    // Transitional: an old cached bundle still reads this. Compaction has no bot level any more.
+    effectiveCompaction: loadCompactionSettings(),
   };
 }
 
@@ -237,9 +238,8 @@ app.patch('/api/bots/:id', async (c) => {
     soul?: string;
     memory?: string;
     model?: BotConfig['model'] | string | null;
-    compaction?: BotConfig['compaction'] | null;
   };
-  const { soul, memory, model, compaction, ...patch } = body;
+  const { soul, memory, model, ...patch } = body;
   delete patch.id;
   delete patch.createdAt;
   delete patch.updatedAt;
@@ -262,14 +262,6 @@ app.patch('/api/bots/:id', async (c) => {
   } else if (model !== undefined) {
     resolvedModel = typeof model === 'string' ? platform.models.resolve(model) : model;
   }
-  let nextCompaction = existing.compaction;
-  if ('compaction' in body) {
-    try {
-      nextCompaction = compaction === null ? undefined : parseCompactionOverride(compaction);
-    } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
-    }
-  }
   const team = existing.team ? platform.store.getTeam(existing.team) : undefined;
   if (typeof memory === 'string') {
     const written = platform.memory.replaceAll('bot', memory, { ...existing, ...patch, id }, team ?? undefined, {
@@ -283,7 +275,6 @@ app.patch('/api/bots/:id', async (c) => {
     ...patch,
     id,
     model: resolvedModel,
-    compaction: nextCompaction,
   });
   if (typeof soul === 'string') platform.store.writeSoul(id, soul);
 

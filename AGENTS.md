@@ -67,6 +67,7 @@ npm run dev                       # watch 模式（会成为 live 实例，慎�
 | `app.bot-message` | `bot-message` | Bot 间消息：`{ from, to, text, direction: 'request'\|'reply', taskId? }` |
 | `app.task-card` | `task-card` | 任务派发卡片：`{ taskId, to, title, status }` |
 | `pi.reset` | `divider` | 上下文重置分隔线 |
+| `pi.compaction` | `divider`（`kind:'app.compaction'`） | 压缩摘要：前端折叠成一行，点开在 `MessageDialog` 看 markdown |
 
 **禁止**在前端用正则从文本推断"发给谁/是什么消息"——一律用结构化字段。
 
@@ -74,6 +75,8 @@ npm run dev                       # watch 模式（会成为 live 实例，慎�
 
 - 所有全局设置定义在 `src/domain/settings.ts` 的 `SETTINGS` 注册表（schema 驱动：`group/label/type/default/overridable/min/max`）。
 - 分层：`global(settings.yaml) → bot(bot.yaml overrides) → 运行时`。team 层已废弃（见 DECISIONS D13），不要再往分层里加 team。
+- **压缩阈值是例外**：`global(compaction.triggerTokens，默认 400000) → 按模型(settings.yaml **顶层** `modelCompaction: { "<provider>/<modelId>": tokens }`) → 运行时 90% 窗口兜底`。**Bot 级不覆盖压缩**（模型可在会话内切换，per-bot 阈值会漂移，见 D14）。
+- `modelCompaction` 与 `keys` 平级，**不要塞进 `keys` 子树**；读写走 `readModelCompaction()` / `writeModelCompaction()` / `triggerTokensForModel()`。
 - **新增设置 = 加一条 spec**，不要在每个 UI 里手写字段。
 - ⚠️ `src/domain/store.ts` 的 `BOT_FIELDS` 白名单必须包含 `overrides`，否则保存 Bot 会抹掉覆盖值。
 
@@ -95,6 +98,7 @@ npm run dev                       # watch 模式（会成为 live 实例，慎�
 | **猜底座 API** | 写了 `harness.submissionByRequest`（不存在）→ 编译失败 → live 崩溃、用户失联 | 涉及 pi-durable 的 API，**先读 `node_modules/@earendil-works/pi-durable/dist/**/*.d.ts` 确认签名**，再写代码 |
 | 在工作区启动服务 | 未提交半成品被打挂 | 见 §3.0：live 只从 `pi-bot-master-run` 跑已提交 commit |
 | 构建产物残留 | `public/assets` 堆积旧 hash | `emptyOutDir: true` 已处理 |
+| **老会话缺 `app.thread` 文档** | 早于 `conversationCreated` 钩子的会话没有该 doc → `liveFrom()` 取不到 `botId` → `contextWindow` 为 `undefined` → 前端上下文圆环整块不渲染 | 已有两层防护：`ThreadService.botIdOf()` 同步兜底（缓存由 `threads()` 填）+ 启动时 `backfillThreadDocs()` 幂等补写。**以后再加会话级文档，必须同时给同步兜底与启动补写**，否则老会话会静默缺字段 |
 
 ## 8. 提交节奏
 

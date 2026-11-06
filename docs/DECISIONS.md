@@ -66,3 +66,36 @@
 - **新规则**：**任意 Bot 都能派活给任意 Bot**；护栏只有两条 —— 不能派给自己、`maxDepth`（默认 3）防递归。
 - **`TEAM.md` 内容不迁移**（用户已确认），`~/.pi-bot/teams/` 作为历史数据保留但不再读取。
 - **实施分 5 步**：P1 去门禁（行为）→ P2 数据模型 → P3 记忆 → P4 前端/API → P5 迁移与文档。
+
+### D14. 压缩阈值按模型配置，不按 Bot
+- **日期**：2026-11-06
+- **决定**：压缩阈值分层为 `global(compaction.triggerTokens，默认 400000) → 按模型(settings.yaml 顶层 modelCompaction 表) → 运行时 90% 窗口兜底`；`triggerTokensForModel()` 覆盖表优先，`platform.compactionSettings()` 用它生成底座的 `modelOverrides`。**Bot 级不再覆盖压缩阈值**。
+- **理由**：阈值真正取决于**模型窗口**，而 Bot 的模型可以在会话内切换（`bot.yaml.model` 只是回退值），per-bot 阈值会随模型漂移；同一模型被多个 Bot 使用时，按模型只算一次也更省。
+- **边界**：模型窗口未知（catalog 不认）时跳过该模型，走全局 `reserveTokens` 兜底，不猜。
+- **推翻**：早期计划里的「Bot 覆盖压缩」（D8 曾把压缩当成通用的 per-bot 设置）。
+
+### D15. `triggerTokens` 取代 `reserveTokens` 作为唯一语义
+- **日期**：2026-11-06
+- **决定**：对外只有「上下文累计到多少 token 就压缩」（`compaction.triggerTokens`）。内部换算是 `reserveFromTrigger(trigger, window)`：`capped = min(max(trigger, 8192), floor(window*0.9))`，`reserveTokens = max(window - capped, floor(window*0.1))`。
+- **理由**：`reserveTokens` 是"反过来算"的余量（窗口 − 阈值），用户无法直观理解"还要留多少"，也无法跨模型比较；把换算和 90% 兜底收进一处，前端只需给一个 k 值。
+- **影响**：旧 `reserveTokens` 字段仍可读（兼容层过渡），但**不驱动任何计算**；UI 不再让用户填它。
+
+### D16. 开发阶段不留兼容层
+- **日期**：2026-11-06
+- **决定**：默认取新语义。旧字段（`bot.maxTurns`、旧 `compaction` 块、旧 `/api/settings` 的 `compaction` 响应）**只读不写**，没有读取方就清理；不做"新旧双写"。
+- **理由**：用户明确要求开发阶段不背历史包袱。兼容层最坏的结果是"界面上能改、实际不生效"——本批的 `reserveTokens` 就是这个坑（用户反馈"还是旧版本"）。
+- **待办（不阻塞）**：`BotConfig.maxTurns` / `BOT_FIELDS` / 前端类型里的 `maxTurns` 现已无读取方；`/api/settings` 的 `compaction` 响应字段等设置面板完全切到 `schema`/`values` 后删除。
+
+### D17. Bot 间消息视图只含消息本身
+- **日期**：2026-11-06
+- **决定**：`BotHandoffDialog` 只渲染 `role === 'bot-message'`（请求 + 回复），不再混入 `tool` / `assistant` / `note` / `user` 条目；`request` 条目下给一个「查看 <执行方> 的工作过程 →」跳转（关弹窗 + 切到该 Bot 的对话）。
+- **理由**：PRD 规定「收到消息 = 触发一次工作；工作输出直接铺在接收方自己的对话流里」。把工具块塞进"消息"里既违反语义，又让弹窗变成噪音墙（实测整屏 `工具 bash` 输出）。
+- **影响**：空态改为「暂无消息记录（工作过程在 <执行方> 自己的对话里）」；标题「关闭聊天」改「关闭」。
+
+### D18. 压缩摘要 = 分隔行 + 弹窗
+- **日期**：2026-11-06
+- **决定**：`pi.compaction` 从 `role:'user'` 改为 `role:'divider'` + `kind:'app.compaction'`；聊天流里只留一行「上下文已压缩 · 查看摘要」，点开在 `MessageDialog` 里按 markdown 渲染。文本经 `cleanCompactionSummary()` 剥掉英文前缀与 `<summary>` 标签（剥完为空回退原文）。
+- **理由**：摘要曾伪装成用户消息全文铺开（几万字符、markdown 不渲染），既误导又拖慢滚动；摘要本身属于系统记账，不是用户说的话。
+- **不变**：记忆索引里仍记为 `kind:'summary'`（检索要能搜到摘要）；`lastEntryUsage()` 跳过 `pi.compaction` 的逻辑不动。
+- **相关**：`live.compactions` / `live.compactionFailure` 已透出到前端，压缩期间 UI 显示「压缩上下文中…」（threshold / overflow / manual 三档文案），失败转红并带 `title`。
+

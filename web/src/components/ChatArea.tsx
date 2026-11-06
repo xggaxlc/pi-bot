@@ -30,6 +30,7 @@ import {
   MessageSquareText,
   Maximize2,
   Menu,
+  AlertTriangle,
 } from 'lucide-react';
 import { attachmentError, classifyFile, MAX_ATTACHMENTS, type AttachmentKind } from '../lib/attachments';
 import { MAX_IMAGE_EDGE, shrinkImage } from '../lib/imageShrink';
@@ -97,6 +98,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [expandedReports, setExpandedReports] = useState<Record<string, boolean>>({});
   // Bot 间消息不在行内展开：点击折叠行直接开弹窗看全文（消息体可能是整份任务书）。
   const [previewBotMessage, setPreviewBotMessage] = useState<ThreadEntry | null>(null);
+  // 压缩摘要默认折叠在这一行里，点开才在弹窗里按 markdown 看。
+  const [previewCompaction, setPreviewCompaction] = useState<ThreadEntry | null>(null);
   const [rightPanelOpen, setRightPanelOpen] = useState(false);
   // 仅用于“回到底部”按钮的显隐与未读计数；跟随状态本身存在 followingRef 里。
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
@@ -459,6 +462,21 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     typeof liveState?.contextTokens === 'number' && liveState.contextTokens >= 0 ? liveState.contextTokens : null;
   const contextWindow =
     typeof liveState?.contextWindow === 'number' && liveState.contextWindow > 0 ? liveState.contextWindow : null;
+  // 压缩状态优先于“生成回复中”：blocking 压缩期间生成其实在等它，用户等的就是它。背景压缩不遮住
+  // 正在流式的文本（否则生成内容会被一行状态盖掉），只在空闲时显示。
+  const compactions = liveState?.compactions ?? [];
+  const compaction =
+    compactions.find((item) => item.blocking === true) ?? (liveState?.running ? undefined : compactions[0]);
+  const compactionFailed = compaction !== undefined && liveState?.compactionFailure != null;
+  const compactionText = compaction
+    ? compactionFailed
+      ? '压缩失败，正在重试…'
+      : compaction.trigger === 'threshold'
+        ? '上下文达到阈值，正在压缩…'
+        : compaction.trigger === 'overflow'
+          ? '上下文溢出，正在压缩…'
+          : '正在压缩上下文…'
+    : '';
 
   return (
     <div className="flex-1 h-full bg-[#fbfbfb] flex flex-col overflow-hidden relative">
@@ -710,6 +728,25 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 );
               }
 
+              // `pi.compaction`：摘要正文不进聊天流，只留一行可点的分隔线（点开在弹窗里按 markdown 渲染）。
+              if (entry.role === 'divider' && entry.kind === 'app.compaction') {
+                return (
+                  <button
+                    key={entry.id || index}
+                    type="button"
+                    onClick={() => setPreviewCompaction(entry)}
+                    title="查看压缩摘要"
+                    className="group w-full flex items-center gap-3 py-2 my-2 select-none cursor-pointer rounded-lg hover:bg-zinc-50/80 transition-colors"
+                  >
+                    <div className="flex-1 h-px bg-zinc-200 group-hover:bg-zinc-300 transition-colors" />
+                    <span className="flex-shrink-0 text-center text-[11px] text-zinc-400 group-hover:text-zinc-600 transition-colors">
+                      上下文已压缩 · 查看摘要
+                    </span>
+                    <div className="flex-1 h-px bg-zinc-200 group-hover:bg-zinc-300 transition-colors" />
+                  </button>
+                );
+              }
+
               // `pi.reset`: a new context starts here, so the transcript gets a hairline instead of a bubble.
               if (entry.role === 'divider') {
                 return (
@@ -813,7 +850,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                               }}
                               className="text-emerald-700 hover:underline font-medium"
                             >
-                              查看传话流
+                              查看消息往来
                             </button>
                           )}
                           <button
@@ -914,7 +951,34 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               );
             })}
 
-            {liveState && liveState.running && (
+            {compaction && (
+              <div
+                className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs select-none ${
+                  compactionFailed
+                    ? 'border-red-200 bg-red-50 text-red-700'
+                    : 'border-amber-200 bg-amber-50 text-amber-700'
+                }`}
+                title={
+                  compactionFailed
+                    ? `压缩失败：${liveState?.compactionFailure?.error || compaction.error || '未知原因'}${
+                        compaction.attempt && compaction.attempt > 1 ? `（第 ${compaction.attempt} 次重试）` : ''
+                      }`
+                    : undefined
+                }
+              >
+                {compactionFailed ? (
+                  <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
+                ) : (
+                  <Zap className="w-3.5 h-3.5 flex-shrink-0 animate-pulse" />
+                )}
+                <span className="truncate">{compactionText}</span>
+                {compaction.attempt && compaction.attempt > 1 && (
+                  <span className="flex-shrink-0 opacity-70">第 {compaction.attempt} 次</span>
+                )}
+              </div>
+            )}
+
+            {liveState && liveState.running && !compaction && (
               <div className="flex items-start gap-3">
                 <div className="mt-1 select-none">
                   <BotAvatarIcon
@@ -1266,7 +1330,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     />
   </div>
 
-  {/* 跨智能体传话弹窗 */}
+  {/* 跨智能体消息往来弹窗 */}
       <BotHandoffDialog
         open={handoffOpen}
         onOpenChange={setHandoffOpen}
@@ -1274,6 +1338,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         fromBot={allBots.find((b) => b.id === currentHandoffTask?.fromBotId) || null}
         toBot={allBots.find((b) => b.id === currentHandoffTask?.toBotId) || null}
         allBots={allBots}
+        onOpenBot={onSelectBot}
       />
       {/* 队列消息全文预览弹窗 */}
       <TextPreviewDialog
@@ -1307,6 +1372,16 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         }
       />
       {/* Bot 间消息全文：点折叠行打开，正文走 MessageRenderer（markdown / 代码块） */}
+      <MessageDialog
+        open={previewCompaction !== null}
+        onOpenChange={(next) => {
+          if (!next) setPreviewCompaction(null);
+        }}
+        title="上下文压缩摘要"
+        content={previewCompaction?.text ?? ''}
+        allBots={allBots}
+        onSelectBot={onSelectBot}
+      />
       <MessageDialog
         open={previewBotMessage !== null}
         onOpenChange={(next) => {

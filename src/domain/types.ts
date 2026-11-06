@@ -1,5 +1,4 @@
 /** Domain model: Bot, Team, Workspace, Thread, Task. Nothing here is a "project". */
-import type { CompactionOverride } from './compaction.js';
 import type { SecurityOverride } from './security.js';
 
 /** `default` follows the security policy. `off` turns `ask` into `allow`; `deny` still blocks. */
@@ -52,15 +51,11 @@ export interface BotConfig {
    * `off`: do not ask; calls that would have asked are allowed. `deny` is unchanged.
    */
   approvalMode?: ApprovalMode;
-  /** Unset fields inherit `data/settings.yaml`. */
-  compaction?: CompactionOverride;
   /**
    * Bot-level settings overrides, layered over `<data>/settings.yaml` by `domain/settings.ts`.
    * Stored as written (nested groups or flat dotted keys), so no shape is lost on a round trip.
    */
   overrides?: Record<string, unknown>;
-  /** Caps, falling back to `DEFAULTS`. */
-  maxTurns?: number;
   concurrency?: number;
   maxDepth?: number;
   createdAt: number;

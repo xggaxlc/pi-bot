@@ -13,6 +13,8 @@ interface BotHandoffDialogProps {
   fromBot: BotConfig | null;
   toBot: BotConfig | null;
   allBots: BotConfig[];
+  /** 切到某个 Bot 的对话（用于「查看工作过程」）；不传则链接不显示。 */
+  onOpenBot?: (botId: string) => void;
 }
 
 export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
@@ -22,6 +24,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   fromBot,
   toBot,
   allBots,
+  onOpenBot,
 }) => {
   const [entries, setEntries] = useState<ThreadEntry[]>([]);
   const [loading, setLoading] = useState(false);
@@ -64,8 +67,9 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   // 结构化条目自带 from/to，名字从这里解析，不再按 role==='user' 猜发送方。
   const nameOf = (id?: string) => (id ? allBots.find((bot) => bot.id === id)?.name ?? id : '');
   const avatarOf = (id?: string) => allBots.find((bot) => bot.id === id)?.avatar;
-  // 任务卡在右栏/卡片里已有，上下文重置分隔线与本次任务的区间无关，都不在这个视图里出现。
-  const visible = entries.filter((entry) => entry.role !== 'task-card' && entry.role !== 'divider');
+  // 这里只放「消息往来」：请求与回复。工具调用、助手文本属于执行方自己的对话（PRD：工作输出铺在
+  // 接收方自己的对话流里），任务卡在右栏也有，因此都过滤掉。
+  const visible = entries.filter((entry) => entry.role === 'bot-message');
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -103,68 +107,18 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
             </Dialog.Close>
           </div>
 
-          {/* 中间传话流滚动区（复刻截图 2 的聊天气泡交互） */}
+          {/* 消息往来：只有 Bot 之间的请求与回复，工作过程在执行方自己的对话里 */}
           <div className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 sm:py-5 space-y-4 sm:space-y-6 bg-white">
             {loading ? (
               <div className="h-full flex items-center justify-center text-xs text-zinc-400">
-                加载传话记录中…
+                加载消息往来中…
               </div>
             ) : visible.length > 0 ? (
               visible.map((entry, index) => {
                 const key = entry.id || String(index);
                 const fromName = nameOf(entry.from) || '未知 Bot';
                 const toName = nameOf(entry.to) || '未知 Bot';
-
-                if (entry.role === 'tool') {
-                  return (
-                    <div key={key} className="pl-7 space-y-1">
-                      <div className="text-[11px] text-zinc-400 font-mono select-none">工具 {entry.toolName ?? 'tool'}</div>
-                      <div className="text-[11px] text-zinc-400 font-mono bg-zinc-50 p-2 rounded-lg border border-zinc-100 max-h-32 overflow-auto">
-                        {entry.text.slice(0, 300)}
-                      </div>
-                    </div>
-                  );
-                }
-
-                if (entry.role === 'note') {
-                  return (
-                    <div key={key} className="pl-7 text-[11px] text-zinc-400 whitespace-pre-wrap">
-                      系统通知：{entry.text}
-                    </div>
-                  );
-                }
-
-                if (entry.role === 'user') {
-                  return (
-                    <div key={key} className="space-y-1">
-                      <div className="flex items-center gap-2 select-none">
-                        <span className="w-6 h-6 rounded-full bg-zinc-100 text-zinc-500 text-[10px] font-semibold flex items-center justify-center flex-shrink-0">
-                          你
-                        </span>
-                        <span className="text-[12px] font-medium text-zinc-600">用户</span>
-                      </div>
-                      <div className="pl-8 text-[13px] leading-relaxed text-zinc-800 whitespace-pre-wrap">
-                        {entry.text}
-                      </div>
-                    </div>
-                  );
-                }
-
-                if (entry.role === 'assistant') {
-                  return (
-                    <div key={key} className="space-y-1">
-                      <div className="flex items-center gap-2 select-none">
-                        <BotAvatarIcon avatar={toBot?.avatar} name={botBName} size="sm" />
-                        <span className="text-[12px] font-medium text-emerald-700">{botBName} 的输出</span>
-                      </div>
-                      <div className="pl-8 text-[13px] leading-relaxed text-zinc-800">
-                        <MessageRenderer content={entry.text} allBots={allBots} />
-                      </div>
-                    </div>
-                  );
-                }
-
-                // bot-message：方向与发送方都来自条目字段，不猜。
+                // 方向与发送方都来自条目字段，不猜。
                 const label =
                   entry.direction === 'request' && entry.from && entry.from === task.fromBotId
                     ? `发起：${fromName}`
@@ -181,24 +135,39 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                     <div className="pl-8 text-[13px] leading-relaxed text-zinc-800">
                       <MessageRenderer content={entry.text} allBots={allBots} />
                     </div>
+                    {entry.direction === 'request' && entry.to && onOpenBot && (
+                      <div className="pl-8">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onOpenChange(false);
+                            onOpenBot(entry.to!);
+                          }}
+                          className="text-[11px] text-emerald-700 hover:text-emerald-800 hover:underline transition-colors"
+                        >
+                          查看 {nameOf(entry.to) || entry.to} 的工作过程 →
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })
             ) : (
-              <div className="h-full flex items-center justify-center text-xs text-zinc-400">
-                该任务暂无可展示的执行记录
+              <div className="h-full flex flex-col items-center justify-center gap-1 text-center text-xs text-zinc-400">
+                <span>暂无消息记录</span>
+                <span>（工作过程在 {botBName} 自己的对话里）</span>
               </div>
             )}
           </div>
 
-          {/* 底部按钮栏（复刻截图 2 底部红箭头指向的“关闭聊天”按钮） */}
+          {/* 底部按钮栏 */}
           <div className="p-4 border-t border-zinc-100 flex items-center justify-center bg-white select-none">
             <Dialog.Close asChild>
               <button
                 type="button"
                 className="px-6 py-2 rounded-full bg-zinc-100 hover:bg-zinc-200 text-xs font-semibold text-zinc-800 transition-colors shadow-2xs"
               >
-                关闭聊天
+                关闭
               </button>
             </Dialog.Close>
           </div>

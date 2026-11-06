@@ -10,14 +10,6 @@ export interface CompactionPolicy {
   backgroundTokens: number;
 }
 
-/** Absent fields inherit the global compaction policy. */
-export interface CompactionOverride {
-  enabled?: boolean;
-  reserveTokens?: number;
-  keepRecentTokens?: number;
-  backgroundTokens?: number;
-}
-
 export interface BotAvatar {
   shape: BotShape;
   color: string;
@@ -42,8 +34,6 @@ export interface BotConfig {
   security?: Record<string, unknown>;
   /** `off` skips approval prompts. Unset means follow the security policy. */
   approvalMode?: ApprovalMode;
-  compaction?: CompactionOverride;
-  maxTurns?: number;
   concurrency?: number;
   maxDepth?: number;
   createdAt: number;
@@ -101,8 +91,13 @@ export interface ThreadAttachment {
 export interface ThreadEntry {
   id: string;
   conversationId: string;
+  /** 原始 entry kind：`app.chat` / `app.bot-message` / `pi.reset` …；压缩摘要折行记为 `app.compaction`。 */
   kind: string;
-  /** Structured entries: bot-to-bot messages, task cards and context resets come with their own role instead of being re-parsed from text. */
+  /**
+   * Structured entries: bot-to-bot messages, task cards, context resets and compaction summaries come with
+   * their own role instead of being re-parsed from text. `divider` + `kind === 'app.compaction'` is the
+   * collapsible compaction summary line.
+   */
   role: 'user' | 'assistant' | 'tool' | 'note' | 'system' | 'bot-message' | 'task-card' | 'divider';
   text: string;
   toolName?: string;
@@ -149,6 +144,17 @@ export interface LiveStateView {
   contextTokens?: number;
   /** 该会话模型的上下文窗口；目录不认识该模型时缺省。 */
   contextWindow?: number;
+  /** 正在跑的压缩任务；`trigger` 说明为什么压：`threshold` / `overflow` / `manual`。 */
+  compactions?: Array<{
+    id?: string;
+    trigger: 'manual' | 'threshold' | 'overflow' | string;
+    blocking?: boolean;
+    attempt?: number;
+    retryAt?: number;
+    error?: string;
+  }>;
+  /** 最近一次失败的压缩（成功一次后清除），用来解释重试。 */
+  compactionFailure?: { id?: string; trigger: string; error: string } | null;
 }
 
 export type TaskStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'timeout';
@@ -185,6 +191,31 @@ export interface ApprovalRequest {
   reason: string;
   status: 'pending' | 'allowed' | 'denied';
   createdAt: number;
+}
+
+/** 设置注册表的一项，与 `src/domain/settings.ts` 的 SETTINGS 同形（服务端返回的 `schema`）。 */
+export interface SettingSpec {
+  key: string;
+  /** `context`（上下文）、`limits`（运行限制）…；前端按它分组渲染。 */
+  group: string;
+  label: string;
+  hint?: string;
+  type: 'int' | 'boolean';
+  /** 显示单位：`k` 表示输入框显示千 token，存储仍是原始 token。 */
+  unit?: 'k' | 'min';
+  default: number | boolean;
+  overridable: boolean;
+  min?: number;
+  max?: number;
+}
+
+/** `GET /api/settings` / `PUT /api/settings` 的响应。 */
+export interface SettingsPayload {
+  schema: SettingSpec[];
+  values: Record<string, number | boolean>;
+  sources: Record<string, 'default' | 'global'>;
+  /** 按模型覆盖的压缩阈值，key 是 `<provider>/<modelId>`，值是 token 数。 */
+  modelCompaction: Record<string, number>;
 }
 
 export interface BootstrapData {
