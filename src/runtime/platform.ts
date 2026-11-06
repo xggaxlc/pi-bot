@@ -97,6 +97,17 @@ export interface ThreadListener {
   onLive(state: LiveStateView): void;
 }
 
+/** The prompt-side fields of pi-ai's `Usage`; anything else is irrelevant for a context reading. */
+type UsageLike = { input?: unknown; cacheRead?: unknown; cacheWrite?: unknown };
+
+/** Context actually sent = input + cacheRead + cacheWrite. Missing terms count as 0. */
+function promptTokensOf(usage: UsageLike | undefined): number {
+  return [usage?.input, usage?.cacheRead, usage?.cacheWrite].reduce<number>(
+    (sum, value) => (typeof value === 'number' && Number.isFinite(value) ? sum + value : sum),
+    0,
+  );
+}
+
 /** `lastContextTokens` cap: conversations are few, this only guards against unbounded growth. */
 const CONTEXT_TOKEN_CACHE_MAX = 256;
 
@@ -701,14 +712,13 @@ export class Platform {
     const threadDoc = view.docs['app.thread'] as ThreadDoc | undefined;
     const queuedBotId = typeof threadDoc?.botId === 'string' ? threadDoc.botId : '';
     const threadKey = conversationKey(view.conversation.id);
-    // The generation message is pi-ai's `AssistantMessage`, so its `usage` is the prompt accounting of the
-    // last request: input + cacheRead + cacheWrite is the context that was actually sent.
-    const contextTokens = this.rememberContextTokens(
-      threadKey,
-      (live?.generation?.message as
-        | { usage?: { input?: unknown; cacheRead?: unknown; cacheWrite?: unknown } }
-        | undefined)?.usage,
-    );
+    // `live.generation.message` is a throttled partial that usually has no `usage` yet, and it is removed the
+    // moment the run ends — so the durable source is the transcript: the newest assistant entry carries the
+    // complete `AssistantMessage`. Order: in-flight partial, newest assistant entry, then the cache.
+    const contextTokens = this.rememberContextTokens(threadKey, [
+      (live?.generation?.message as { usage?: UsageLike } | undefined)?.usage,
+      this.lastEntryUsage(view.entries),
+    ]);
     // Window of the model this bot is configured with; unknown stays unfilled so a UI can say "未知".
     const threadBot = queuedBotId ? this.store.getBot(queuedBotId) : undefined;
     const contextWindow = threadBot
@@ -758,17 +768,16 @@ export class Platform {
 
   /**
    * Prompt tokens of this conversation's last response, remembered so the value survives the run ending.
-   * Missing terms count as 0; a usage with no usable field at all leaves the previous value in place.
+   * Sources are tried in order; a usage with all terms missing/zero counts as "not read" and the next one
+   * is tried. Every hit refreshes the cache, so an idle conversation keeps showing the last number.
    */
   private rememberContextTokens(
     conversationId: string,
-    usage: { input?: unknown; cacheRead?: unknown; cacheWrite?: unknown } | undefined,
+    sources: ReadonlyArray<UsageLike | undefined>,
   ): number | undefined {
-    const total = [usage?.input, usage?.cacheRead, usage?.cacheWrite].reduce<number>(
-      (sum, value) => (typeof value === 'number' && Number.isFinite(value) ? sum + value : sum),
-      0,
-    );
-    if (total > 0) {
+    for (const usage of sources) {
+      const total = promptTokensOf(usage);
+      if (total <= 0) continue;
       // Re-insert so the oldest key is the first to go when the cap is reached.
       this.lastContextTokens.delete(conversationId);
       this.lastContextTokens.set(conversationId, total);
@@ -779,6 +788,22 @@ export class Platform {
       return total;
     }
     return this.lastContextTokens.get(conversationId);
+  }
+
+  /**
+   * Usage of the newest assistant message in a context window. `view.entries` is the window (newest ~50),
+   * which always contains the reply that just finished, so no full-history scan is needed.
+   */
+  private lastEntryUsage(entries: readonly EntryRecord[]): UsageLike | undefined {
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const record = entries[i];
+      // Neither a reset nor a compaction summary carries an assistant message; skip rather than trust kind.
+      if (record.kind === 'pi.compaction' || record.kind === 'pi.reset') continue;
+      const message = record.model?.[0] as { role?: string; usage?: UsageLike } | undefined;
+      if (message?.role !== 'assistant' || !message.usage) continue;
+      return message.usage;
+    }
+    return undefined;
   }
 
   private toThreadEntry(record: EntryRecord): ThreadEntry | undefined {
