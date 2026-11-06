@@ -1,5 +1,5 @@
 import type { Conversation, ConversationId, Tx } from '@earendil-works/pi-durable';
-import type { BotConfig, TaskStatus, TeamConfig, TeamTask, ThreadKind } from '../domain/types.js';
+import type { BotConfig, TaskStatus, BoardTask, ThreadKind } from '../domain/types.js';
 import type { MemoryScope, MemoryStore, MemoryView } from '../memory/store.js';
 import type { MemoryConfig } from '../memory/config.js';
 import type { Decision } from '../domain/security.js';
@@ -14,9 +14,8 @@ export interface PluginServices {
   readonly memory: MemoryStore;
   readonly events: EventBus;
 
-  /** Resolve who is speaking: the bot, its team, and the thread metadata for a conversation. */
-  whoIs(conversationId: string): Promise<{ bot: BotConfig; team: TeamConfig | undefined }>;
-  leadTeamOf(bot: BotConfig): TeamConfig | undefined;
+  /** Resolve who is speaking for a conversation. */
+  whoIs(conversationId: string): Promise<{ bot: BotConfig }>;
 
   initThread(
     tx: Tx,
@@ -32,8 +31,8 @@ export interface PluginServices {
     toBotId: string;
     title: string;
     spec: string;
-    priority?: TeamTask['priority'];
-  }): Promise<{ ok: boolean; message: string; task?: TeamTask }>;
+    priority?: BoardTask['priority'];
+  }): Promise<{ ok: boolean; message: string; task?: BoardTask }>;
   messageTask(input: {
     taskId: string;
     text: string;
@@ -41,8 +40,8 @@ export interface PluginServices {
     fromBotId: string;
   }): Promise<{ ok: boolean; message: string }>;
   cancelTask(input: { taskId: string; reason: string; fromBotId: string }): Promise<{ ok: boolean; message: string }>;
-  getTask(taskId: string): TeamTask | undefined;
-  listTasks(filter: { botId?: string; teamId?: string; status?: TaskStatus | TaskStatus[] }): TeamTask[];
+  getTask(taskId: string): BoardTask | undefined;
+  listTasks(filter: { botId?: string; status?: TaskStatus | TaskStatus[] }): BoardTask[];
   updateTaskProgress(taskId: string, progress: string): void;
 
   sendBotMessage(input: {

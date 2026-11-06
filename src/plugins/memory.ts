@@ -24,7 +24,6 @@ const GUIDE = `<memory-guide>
 const SCOPES = new Set<MemoryScope>(['user', 'bot']);
 
 function scopeError(scope: string): string {
-  if (scope === 'team') return 'Error: 只有 user 与 bot 两个作用域，没有 team。';
   return `Error: 未知作用域 ${scope}（user | bot）`;
 }
 

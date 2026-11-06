@@ -119,3 +119,21 @@
 - **理由**：Bot 是用户自定义扮演的，不存在固定的 PM/Dev 分工；把职位写进系统提示词会让自定义 Bot（如「审稿人」「翻译」）收到错误的自述。
 - **影响**：`team.lead` 字段保留（它是权限数据），但只用于能力判断与找到「谁有派活权」，不得拼成自然语言职位；`src/domain/templates.ts` 里的预设 SOUL 属于新建 Bot 的初始文案，不受此约束。
 
+### D22. 没有 team，也没有 lead：所有 Bot 平级协作
+- **日期**：2026-11-06
+- **决定**：删除 `team` / `lead` 概念。任意 Bot 可给任意 Bot 派活（`assign_task`）、追加指示（`message_task`）、中止（`cancel_task`）、发消息（`send_message`），护栏只剩「不能派给自己」+ `runtime.maxDepth`。`team.lead` 字段与 `/api/teams` 在后续步骤删除。
+- **理由**：Bot 的身份与分工由用户通过 SOUL 定义，系统层面的固定层级会与用户设定冲突；所谓「lead 才能派活」只是实现便利，不是产品需求。
+- **影响**：`LEAD_ONLY_TOOLS` 工具过滤已删除；提示词的成员名单改为「其他 Bot」并列全部；`assignTask` 不再校验同 team。`group`（用户自定义分组名）与此无关，保留。
+
+### D23. 记忆只有 user / bot 两级；team 记忆整体废弃
+- **日期**：2026-11-06
+- **决定**：`MemoryScope` 取消 `team`；删除「记忆提议」机制（两级作用域下每个 Bot 都能直接写自己的记忆，提议没有存在意义）；`memory.db` 删除 `team_id` 列与 proposals 表；已有 `teams/*/memory/**` 经**人工筛选**后备份并删除，不自动合并。
+- **理由**：team 记忆依赖 team 边界；自动合并会把过时内容（如旧的角色分工、「谁代跑兜底」）重新灌回共享记忆，让所有 Bot 读到。
+- **影响**：`memory` / `memory_files` 工具的 scope 只剩 `user` / `bot`；启动时执行一次性迁移（`backup/teams-<timestamp>/` → 删除 `teams/`）。
+
+### D24. 开发阶段不做兼容层
+- **日期**：2026-11-06
+- **决定**：不为「旧前端 bundle / 旧数据」保留分支与兜底；旧字段直接删（`bot.maxTurns`、`bot.compaction`、`team` 系列），旧数据走一次性迁移（迁移前备份到 `backup/<name>-<timestamp>/`）。
+- **理由**：兼容分支会长期留在热路径上，每加一个概念就要维护 N 个历史版本，后续没法维护。
+- **影响**：`/api/settings` 里过渡的 `compaction` 字段、旧 `PUT` 分支等也应尽快删除，而不是长期保留。
+

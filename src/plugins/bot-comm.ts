@@ -8,7 +8,7 @@ import type { PluginServices } from '../runtime/services.js';
  * The replacement for `delegate_task`: tasks are created immediately and report back through the
  * delegator's inbox. Nothing here blocks on another bot.
  */
-export function createTeamCommPlugin(services: PluginServices) {
+export function createBotCommPlugin(services: PluginServices) {
   const assignTask = defineTool({
     name: 'assign_task',
     description:
@@ -73,15 +73,13 @@ export function createTeamCommPlugin(services: PluginServices) {
 
   const listTasks = defineTool({
     name: 'list_tasks',
-    description: 'List tasks of this bot (or its team). Filter by status to see what is running, done or stuck.',
+    description: 'List tasks of this bot, or of every bot. Filter by status to see what is running, done or stuck.',
     parameters: obj({ status: opt(str()), scope: opt(str()) }),
     execute: async (rawArgs, api, ctx) => {
       const args = rawArgs as { status?: string; scope?: string };
-      const thread = await api.snapshot(AppThread, api.conversationId, ctx);
-      const { bot, team } = await services.whoIs(conversationKey(api.conversationId));
+      const { bot } = await services.whoIs(conversationKey(api.conversationId));
       const tasks = services.listTasks({
         botId: args.scope === 'all' ? undefined : bot.id,
-        teamId: args.scope === 'team' ? (team?.id ?? thread?.teamId ?? undefined) : undefined,
         status: (args.status as never) ?? undefined,
       });
       if (tasks.length === 0) return { output: [{ type: 'text' as const, text: '(没有任务)' }] };
@@ -155,13 +153,13 @@ export function createTeamCommPlugin(services: PluginServices) {
     },
   });
 
-  const teamRoster = defineTool({
-    name: 'list_team',
+  const roster = defineTool({
+    name: 'list_bots',
     description: 'List the bots you can talk to, with their ids and roles.',
     parameters: obj({}),
     execute: async (_args, api, _ctx) => {
-      const { bot, team } = await services.whoIs(conversationKey(api.conversationId));
-      // 名单是全部 Bot，不按团队过滤：平级协作，任何 Bot 都能给任何 Bot 派活或发消息。
+      const { bot } = await services.whoIs(conversationKey(api.conversationId));
+      // 名单是全部 Bot：平级协作，任何 Bot 都能给任何 Bot 派活或发消息。
       const peers = services.store.listBots().filter((member) => member.id !== bot.id);
       if (peers.length === 0) return { output: [{ type: 'text' as const, text: '(没有其他 Bot)' }] };
       const text = peers.map((peer) => `- ${peer.id}（${peer.name}）`).join('\n');
@@ -170,9 +168,8 @@ export function createTeamCommPlugin(services: PluginServices) {
   });
 
   return defineExtension({
-    name: 'team-comm',
-    tools: [assignTask, messageTask, cancelTask, listTasks, getTask, sendMessage, reportToUser, teamRoster],
+    name: 'bot-comm',
+    tools: [assignTask, messageTask, cancelTask, listTasks, getTask, sendMessage, reportToUser, roster],
   });
 }
 
-/** Tools a member bot must not have: assigning and cancelling belongs to the lead. */

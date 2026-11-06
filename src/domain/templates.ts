@@ -14,15 +14,6 @@ export interface BotTemplate {
   soul: string;
 }
 
-export interface TeamTemplate {
-  id: string;
-  name: string;
-  description: string;
-  /** Template ids of the members; the first one is the lead. */
-  members: string[];
-  brief: string;
-}
-
 const CODE_BOT: SecurityOverride = {
   rules: {
     'fs.read.inside': 'allow',
@@ -185,50 +176,6 @@ export const BUILTIN_BOTS: BotTemplate[] = [
   },
 ];
 
-export const BUILTIN_TEAMS: TeamTemplate[] = [
-  {
-    id: 'software-project',
-    name: '软件项目',
-    description: 'PM + Dev + Tester：一个完整的软件交付小团队。',
-    members: ['pm', 'dev', 'tester'],
-    brief: `# 团队简报
-
-## 目标
-维护并交付本仓库的功能与质量。
-
-## 分工
-- **PM**（lead）：接需求、定方案、拆任务、对你汇报。
-- **Dev**：实现与修复，跑构建。
-- **Tester**：验收与回归，给出通过/不通过的结论。
-
-## 约定
-- 代码改动必须能通过 \`npm run typecheck\`。
-- 交付报告统一写：改了什么 / 怎么验证 / 剩余风险。`,
-  },
-  {
-    id: 'research-desk',
-    name: '调研小组',
-    description: 'PM + 研究员：把一个问题查清楚并写成结论。',
-    members: ['pm', 'researcher'],
-    brief: `# 团队简报
-
-## 目标
-把模糊的问题变成有来源、可引用的结论。
-
-## 分工
-- **PM**（lead）：定问题边界，拆检索子问题，汇总成结论。
-- **研究员**：检索与阅读，给出来源与不确定性。
-
-## 约定
-- 结论必须带来源链接与日期。
-- 互相矛盾的信息要写出来，而不是二选一。`,
-  },
-];
-
 export function findBotTemplate(templateId: string): BotTemplate | undefined {
   return BUILTIN_BOTS.find((template) => template.id === templateId);
-}
-
-export function findTeamTemplate(templateId: string): TeamTemplate | undefined {
-  return BUILTIN_TEAMS.find((template) => template.id === templateId);
 }

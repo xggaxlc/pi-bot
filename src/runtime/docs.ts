@@ -13,8 +13,6 @@ interface JsonDoc {
  */
 export interface ThreadDoc extends JsonDoc {
   botId: string;
-  /** Empty string when the bot is not in a team. */
-  teamId: string;
   kind: 'dm' | 'task' | 'group';
   taskId: string;
   title: string;
@@ -31,7 +29,6 @@ export const AppThread = defineDoc<ThreadDoc>({
   fork: 'current',
   initial: () => ({
     botId: '',
-    teamId: '',
     kind: 'dm',
     taskId: '',
     title: '',
@@ -50,7 +47,6 @@ export const AppThread = defineDoc<ThreadDoc>({
 export interface MemorySnapshotDoc extends JsonDoc {
   user: string;
   bot: string;
-  team: string;
   takenAt: number;
 }
 
@@ -60,14 +56,13 @@ export const AppMemory = defineDoc<MemorySnapshotDoc>({
   scope: 'conversation',
   history: 'latest',
   fork: 'current',
-  initial: () => ({ user: '', bot: '', team: '', takenAt: 0 }),
+  initial: () => ({ user: '', bot: '', takenAt: 0 }),
   checkpointWhen: () => true,
 });
 
 export interface ThreadIndexEntry extends JsonDoc {
   conversationId: string;
   botId: string;
-  teamId: string;
   kind: 'dm' | 'task' | 'group';
   taskId: string;
   title: string;

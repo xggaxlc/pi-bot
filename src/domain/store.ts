@@ -1,12 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { PATHS, botDir, botHome, botMemoryDir, botSkillsDir, ensureDir, teamDir, teamMemoryDir } from '../config.js';
+import { PATHS, botDir, botHome, botMemoryDir, botSkillsDir, ensureDir } from '../config.js';
 import { ensureFile, readText, readYaml, writeTextAtomic, writeYaml } from '../util/files.js';
-import { BUILTIN_BOTS, findBotTemplate, findTeamTemplate } from './templates.js';
+import { BUILTIN_BOTS, findBotTemplate } from './templates.js';
 import { DEFAULT_SECURITY } from './security.js';
-import type { BotConfig, BotGroup, BotShape, TeamConfig, ThinkingLevel, WorkspaceConfig } from './types.js';
+import type { BotConfig, BotGroup, BotShape, ThinkingLevel, WorkspaceConfig } from './types.js';
 
-const BOT_FIELDS = ['id', 'name', 'title', 'avatar', 'model', 'thinkingLevel', 'team', 'group', 'workspace', 'plugins', 'security', 'approvalMode', 'overrides', 'concurrency', 'maxDepth', 'createdAt', 'updatedAt', 'template'];
+const BOT_FIELDS = ['id', 'name', 'title', 'avatar', 'model', 'thinkingLevel', 'group', 'workspace', 'plugins', 'security', 'approvalMode', 'overrides', 'concurrency', 'maxDepth', 'createdAt', 'updatedAt', 'template'];
 
 function slug(value: string): string {
   return (
@@ -30,7 +30,6 @@ function uniqueId(base: string, taken: Set<string>): string {
  * Single source of truth for the domain model, stored as readable files:
  *
  *   <data>/bots/<id>/{bot.yaml, SOUL.md, memory/MEMORY.md, skills/, home/}
- *   <data>/teams/<id>/{team.yaml, TEAM.md, memory/MEMORY.md}
  *   <data>/workspaces/<id>.yaml
  *
  * `<data>` is `~/.pi-bot` unless `PI_BOT_DATA` overrides it (see config.ts).
@@ -73,7 +72,6 @@ export class DomainStore {
       avatar: raw.avatar ?? { shape: 'squircle' as BotShape, color: '#10b981' },
       model: raw.model,
       thinkingLevel: raw.thinkingLevel,
-      team: raw.team ?? null,
       group: raw.group ?? null,
       workspace: raw.workspace ?? null,
       plugins: raw.plugins,
@@ -107,18 +105,11 @@ export class DomainStore {
       const value = (next as unknown as Record<string, unknown>)[field];
       if (value !== undefined && value !== null) persisted[field] = value;
     }
-    // Explicit nulls must survive the round trip: they detach the bot from a team, a group, or a workspace.
-    persisted.team = next.team ?? null;
+    // Explicit nulls must survive the round trip: they detach the bot from a group or a workspace.
     persisted.group = next.group ?? null;
     persisted.workspace = next.workspace ?? null;
     writeYaml(path.join(botDir(bot.id), 'bot.yaml'), persisted);
-    this.syncTeamMembership(next);
     return next;
-  }
-
-  /** The bot's team membership is stored on the bot only; teams derive their member list. */
-  private syncTeamMembership(_bot: BotConfig): void {
-    /* nothing to do: `botsInTeam` scans bots */
   }
 
   readSoul(botId: string): string {
@@ -133,13 +124,6 @@ export class DomainStore {
     const bot = this.getBot(botId);
     if (!bot) return;
     fs.rmSync(botDir(botId), { recursive: true, force: true });
-    const team = bot.team ? this.getTeam(bot.team) : undefined;
-    if (team && team.lead === botId) {
-      // `lead` no longer grants anything (DECISIONS D22); the field is only kept populated so old data and
-      // the transitional team API stay readable. Promote another member, or clear it when none is left.
-      const rest = this.botsInTeam(team.id).filter((member) => member.id !== botId);
-      this.saveTeam({ ...team, lead: rest[0]?.id ?? '', members: rest.map((m) => m.id) });
-    }
   }
 
   createBot(input: {
@@ -149,7 +133,6 @@ export class DomainStore {
     soul?: string;
     model?: BotConfig['model'];
     thinkingLevel?: ThinkingLevel;
-    team?: string | null;
     group?: string | null;
     workspace?: string | null;
     template?: string;
@@ -164,7 +147,6 @@ export class DomainStore {
       avatar: input.avatar ?? { shape: 'squircle', color: '#10b981' },
       model: input.model,
       thinkingLevel: input.thinkingLevel,
-      team: input.team ?? null,
       group: input.group ?? null,
       workspace: input.workspace ?? null,
       createdAt: Date.now(),
@@ -177,7 +159,7 @@ export class DomainStore {
   }
 
   /** Create a bot from a shipped template (read-only, versioned with the code). */
-  createBotFromTemplate(templateId: string, options: { name?: string; team?: string | null; group?: string | null; workspace?: string | null } = {}): BotConfig {
+  createBotFromTemplate(templateId: string, options: { name?: string; group?: string | null; workspace?: string | null } = {}): BotConfig {
     const template = findBotTemplate(templateId) ?? this.findUserTemplate(templateId);
     if (!template) throw new Error(`未知模板: ${templateId}`);
     const taken = new Set(this.readBotIds());
@@ -188,7 +170,6 @@ export class DomainStore {
       title: template.title,
       avatar: template.avatar,
       thinkingLevel: template.thinkingLevel,
-      team: options.team ?? null,
       group: options.group ?? null,
       workspace: options.workspace ?? null,
       plugins: template.plugins,
@@ -211,7 +192,7 @@ export class DomainStore {
    */
   cloneBot(
     sourceId: string,
-    options: { name: string; team?: string | null; copyMemory?: boolean; copySkills?: boolean },
+    options: { name: string; copyMemory?: boolean; copySkills?: boolean },
   ): BotConfig {
     const source = this.requireBot(sourceId);
     const taken = new Set(this.readBotIds());
@@ -220,14 +201,13 @@ export class DomainStore {
       ...source,
       id,
       name: options.name,
-      team: options.team ?? source.team ?? null,
       createdAt: Date.now(),
       updatedAt: Date.now(),
       template: source.template,
     };
     this.saveBot(bot);
     writeTextAtomic(path.join(botDir(id), 'SOUL.md'), this.readSoul(sourceId));
-    if (options.copyMemory && source.team) {
+    if (options.copyMemory) {
       const memory = readText(path.join(botMemoryDir(sourceId), 'MEMORY.md'));
       writeTextAtomic(path.join(botMemoryDir(id), 'MEMORY.md'), memory);
     }
@@ -318,10 +298,6 @@ export class DomainStore {
     return [...builtin, ...user.filter((template) => template !== undefined).map((template) => ({ ...template, builtin: false }))];
   }
 
-  botsInTeam(teamId: string): BotConfig[] {
-    return this.listBots().filter((bot) => bot.team === teamId);
-  }
-
   // ---------------------------------------------------------------- groups
   /** Folders in the bot list. A group is a name; deleting one never deletes a bot. */
   listGroups(): BotGroup[] {
@@ -369,7 +345,7 @@ export class DomainStore {
 
   /**
    * Remove the folder only. Bots that were in it become ungrouped; nothing else is deleted,
-   * including the team a bot may still belong to.
+   * including the group it may still belong to.
    */
   deleteGroup(groupId: string): number {
     if (!this.getGroup(groupId)) throw new Error('组不存在');
@@ -391,131 +367,9 @@ export class DomainStore {
     );
   }
 
-  /**
-   * First launch after groups existed only as teams: copy each team name into a folder and
-   * place those bots in it, so the list does not collapse into "ungrouped". Later edits are
-   * independent — moving a bot does not change its team.
-   */
   private ensureGroups(): void {
     if (fs.existsSync(PATHS.groups)) return;
-    const now = Date.now();
-    const groups: BotGroup[] = this.listTeams().map((team) => ({
-      id: team.id,
-      name: team.name,
-      createdAt: team.createdAt || now,
-      updatedAt: now,
-    }));
-    const ids = new Set(groups.map((group) => group.id));
-    for (const bot of this.listBots()) {
-      if (bot.team && ids.has(bot.team)) this.saveBot({ ...bot, group: bot.team });
-    }
-    this.writeGroups(groups);
-  }
-
-  // ----------------------------------------------------------------- teams
-  listTeams(): TeamConfig[] {
-    let ids: string[] = [];
-    try {
-      ids = fs
-        .readdirSync(PATHS.teams, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory())
-        .map((entry) => entry.name);
-    } catch {
-      ids = [];
-    }
-    return ids
-      .map((id) => this.getTeam(id))
-      .filter((team): team is TeamConfig => team !== undefined)
-      .sort((a, b) => a.createdAt - b.createdAt);
-  }
-
-  getTeam(teamId: string): TeamConfig | undefined {
-    const file = path.join(teamDir(teamId), 'team.yaml');
-    if (!fs.existsSync(file)) return undefined;
-    const raw = readYaml<Partial<TeamConfig>>(file, {});
-    const members = this.botsInTeam(teamId).map((bot) => bot.id);
-    return {
-      id: teamId,
-      name: raw.name ?? teamId,
-      lead: raw.lead ?? members[0] ?? '',
-      members,
-      workspace: raw.workspace ?? null,
-      plugins: raw.plugins,
-      memoryProposals: raw.memoryProposals ?? 'review',
-      createdAt: raw.createdAt ?? Date.now(),
-      updatedAt: raw.updatedAt ?? Date.now(),
-    };
-  }
-
-  requireTeam(teamId: string): TeamConfig {
-    const team = this.getTeam(teamId);
-    if (!team) throw new Error(`未知 Team: ${teamId}`);
-    return team;
-  }
-
-  saveTeam(team: TeamConfig): TeamConfig {
-    ensureDir(teamDir(team.id));
-    ensureDir(teamMemoryDir(team.id));
-    ensureFile(path.join(teamMemoryDir(team.id), 'MEMORY.md'), '');
-    ensureFile(path.join(teamDir(team.id), 'TEAM.md'), `# ${team.name}\n`);
-    const next = { ...team, updatedAt: Date.now() };
-    writeYaml(path.join(teamDir(team.id), 'team.yaml'), {
-      name: next.name,
-      lead: next.lead,
-      workspace: next.workspace ?? null,
-      plugins: next.plugins,
-      memoryProposals: next.memoryProposals,
-      createdAt: next.createdAt,
-      updatedAt: next.updatedAt,
-    });
-    return next;
-  }
-
-  deleteTeam(teamId: string): void {
-    for (const bot of this.botsInTeam(teamId)) {
-      this.saveBot({ ...bot, team: null });
-    }
-    fs.rmSync(teamDir(teamId), { recursive: true, force: true });
-  }
-
-  readTeamBrief(teamId: string): string {
-    return readText(path.join(teamDir(teamId), 'TEAM.md'));
-  }
-
-  writeTeamBrief(teamId: string, brief: string): void {
-    writeTextAtomic(path.join(teamDir(teamId), 'TEAM.md'), brief);
-  }
-
-  createTeamFromTemplate(
-    templateId: string,
-    options: { name?: string; workspace?: string | null; model?: BotConfig['model'] } = {},
-  ): TeamConfig {
-    const template = findTeamTemplate(templateId);
-    if (!template) throw new Error(`未知团队模板: ${templateId}`);
-    const taken = new Set(this.listTeams().map((team) => team.id));
-    const teamId = uniqueId(slug(options.name ?? template.id), taken);
-    const team: TeamConfig = {
-      id: teamId,
-      name: options.name ?? template.name,
-      lead: '',
-      members: [],
-      workspace: options.workspace ?? null,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    };
-    this.saveTeam(team);
-    writeTextAtomic(path.join(teamDir(teamId), 'TEAM.md'), template.brief);
-    const created: BotConfig[] = [];
-    for (const memberTemplate of template.members) {
-      const bot = this.createBotFromTemplate(memberTemplate, {
-        team: teamId,
-        workspace: options.workspace ?? null,
-      });
-      if (options.model) this.saveBot({ ...bot, model: options.model });
-      created.push(bot);
-    }
-    const lead = created[0]?.id ?? '';
-    return this.saveTeam({ ...team, lead, members: created.map((bot) => bot.id) });
+    this.writeGroups([]);
   }
 
   // ------------------------------------------------------------ workspaces
@@ -554,16 +408,10 @@ export class DomainStore {
     return this.saveWorkspace(workspace);
   }
 
-  /**
-   * A bot's working directory: its workspace when mounted, otherwise its own home directory.
-   * A team's workspace wins over the bot's when the bot has none of its own.
-   */
+  /** A bot's working directory: its workspace when mounted, otherwise its own home directory. */
   resolveCwd(bot: BotConfig): string {
-    const workspaceId = bot.workspace ?? (bot.team ? this.getTeam(bot.team)?.workspace : undefined);
-    const workspace = workspaceId ? this.getWorkspace(workspaceId) : this.listWorkspaces()[0];
+    const workspace = bot.workspace ? this.getWorkspace(bot.workspace) : this.listWorkspaces()[0];
     if (workspace && fs.existsSync(workspace.path)) return workspace.path;
-    // A bot in a team defaults to the project root
-    if (bot.team && fs.existsSync(process.cwd())) return process.cwd();
     ensureDir(botHome(bot.id));
     return botHome(bot.id);
   }
@@ -589,7 +437,7 @@ export class DomainStore {
     }
     if (this.readBotIds().length > 0) return;
 
-    // First run: a single assistant. Teams, workspaces and further bots are opt-in.
+    // First run: a single assistant. Workspaces and further bots are opt-in.
     this.createBotFromTemplate('assistant', { name: '助理' });
   }
 }
@@ -605,7 +453,7 @@ export const DEFAULT_PLUGINS = {
   shell: { scope: 'global' },
   web: { scope: 'global' },
   todo: { scope: 'global' },
-  'team-comm': { scope: 'global' },
+  'bot-comm': { scope: 'global' },
   memory: { scope: 'global' },
   skills: { scope: 'global' },
 };

@@ -74,7 +74,7 @@ npm run dev                       # watch 模式（会成为 live 实例，慎�
 ### 6.2 设置
 
 - 所有全局设置定义在 `src/domain/settings.ts` 的 `SETTINGS` 注册表（schema 驱动：`group/label/type/default/overridable/min/max`）。
-- 分层：`global(settings.yaml) → bot(bot.yaml overrides) → 运行时`。team 层已废弃（见 DECISIONS D13），不要再往分层里加 team。
+- 分层：`global(settings.yaml) → bot(bot.yaml overrides) → 运行时`。**不存在 team 层**（见 DECISIONS D22/D23）：设置分层只有 `global → bot → 运行时`；记忆作用域只有 `user` / `bot`。
 - **压缩阈值是例外**：`global(compaction.triggerTokens，默认 400000) → 按模型(settings.yaml **顶层** `modelCompaction: { "<provider>/<modelId>": tokens }`) → 运行时 90% 窗口兜底`。**Bot 级不覆盖压缩**（模型可在会话内切换，per-bot 阈值会漂移，见 D14）。
 - `modelCompaction` 与 `keys` 平级，**不要塞进 `keys` 子树**；读写走 `readModelCompaction()` / `writeModelCompaction()` / `triggerTokensForModel()`。
 - **新增设置 = 加一条 spec**，不要在每个 UI 里手写字段。
@@ -99,7 +99,12 @@ npm run dev                       # watch 模式（会成为 live 实例，慎�
 | 在工作区启动服务 | 未提交半成品被打挂 | 见 §3.0：live 只从 `pi-bot-master-run` 跑已提交 commit |
 | 构建产物残留 | `public/assets` 堆积旧 hash | `emptyOutDir: true` 已处理 |
 | **老会话缺 `app.thread` 文档** | 早于 `conversationCreated` 钩子的会话没有该 doc → `liveFrom()` 取不到 `botId` → `contextWindow` 为 `undefined` → 前端上下文圆环整块不渲染 | 已有两层防护：`ThreadService.botIdOf()` 同步兜底（缓存由 `threads()` 填）+ 启动时 `backfillThreadDocs()` 幂等补写。**以后再加会话级文档，必须同时给同步兜底与启动补写**，否则老会话会静默缺字段 |
+| **team 概念已移除** | `app.thread` 老文档里的 `teamId`、`tasks.team_id`、`groups.yaml` 的 `teams` 段都属于待清理项 | 新代码**不得再引入 team**；清理进度见 D22/D23，别为老字段写 fallback（见 §9） |
 
 ## 8. 提交节奏
 
 **开发阶段：每个改动做完 + 验过就立即提交并 push，不必攒批、不必每次询问。** push 前两条 typecheck 必须通过。
+
+## 9. 开发原则：不留兼容层
+
+开发阶段（用户明确）：**旧字段直接删、旧数据一次性迁移（迁移前备份），不要为「旧 bundle / 旧数据还能跑」写 fallback。** 提交前 grep 确认没有遗留的兼容分支（见 DECISIONS D24）。

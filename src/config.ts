@@ -18,8 +18,7 @@ export const PATHS = {
   /** Global runtime settings. Compaction lives here; bots may override it in `bot.yaml`. */
   settings: path.join(DATA_DIR, 'settings.yaml'),
   bots: path.join(DATA_DIR, 'bots'),
-  teams: path.join(DATA_DIR, 'teams'),
-  /** Named bot-list folders. Not teams: a group has no lead, memory, or tasks. */
+  /** Named bot-list folders: a sidebar grouping only. */
   groups: path.join(DATA_DIR, 'groups.yaml'),
   workspaces: path.join(DATA_DIR, 'workspaces'),
   templates: path.join(DATA_DIR, 'templates'),
@@ -61,7 +60,6 @@ export function ensureLayout(): void {
   for (const dir of [
     PATHS.data,
     PATHS.bots,
-    PATHS.teams,
     PATHS.workspaces,
     PATHS.templates,
     PATHS.builtinTemplates,
@@ -89,12 +87,4 @@ export function botSkillsDir(botId: string): string {
 /** Files the user pasted or attached. Outside the workspace, so they do not land in the project tree. */
 export function botUploadsDir(botId: string): string {
   return path.join(botDir(botId), 'uploads');
-}
-
-export function teamDir(teamId: string): string {
-  return path.join(PATHS.teams, teamId);
-}
-
-export function teamMemoryDir(teamId: string): string {
-  return path.join(teamDir(teamId), 'memory');
 }

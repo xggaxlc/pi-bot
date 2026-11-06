@@ -1,15 +1,14 @@
 import { PATHS } from '../config.js';
 import { readJson, writeJson } from '../util/files.js';
-import type { BotConfig, PluginOverride, TeamConfig } from './types.js';
+import type { BotConfig, PluginOverride } from './types.js';
 
 /**
- * Where a plugin is enabled: everywhere, only for the listed bots/teams, or nowhere.
+ * Where a plugin is enabled: everywhere, only for the listed bots, or nowhere.
  * `deny` carves an exception out of `global` (the doc's `"web": { "scope": "global", "deny": ["tester"] }`).
  */
 export interface PluginSelection {
   scope: 'global' | 'selected' | 'off';
   bots?: string[];
-  teams?: string[];
   deny?: string[];
   config?: Record<string, unknown>;
 }
@@ -30,9 +29,8 @@ export function savePluginsFile(file: PluginsFile): void {
   writeJson(PATHS.plugins, file);
 }
 
-function denied(selection: PluginSelection, botId: string, teamId: string | null): boolean {
-  const deny = selection.deny ?? [];
-  return deny.includes(botId) || (teamId !== null && deny.includes(teamId));
+function denied(selection: PluginSelection, botId: string): boolean {
+  return (selection.deny ?? []).includes(botId);
 }
 
 /** `remove` wins over `add`: an explicit off is never silently re-enabled. */
@@ -49,18 +47,16 @@ function applyOverride(ids: string[], overrides: (PluginOverride | undefined)[])
 }
 
 /**
- * A bot's effective plugin set: `global default → team → bot`. `alwaysOn` plugins are never part
- * of the decision. The order returned is `known` order, so the registry stays deterministic.
+ * A bot's effective plugin set: `global default → bot`. `alwaysOn` plugins are never part of the
+ * decision. The order returned is `known` order, so the registry stays deterministic.
  */
 export function resolvePluginIds(input: {
   bot: BotConfig;
-  team?: TeamConfig;
   known: PluginMeta[];
   file?: PluginsFile;
 }): string[] {
   const file = input.file ?? loadPluginsFile();
   const botId = input.bot.id;
-  const teamId = input.team?.id ?? null;
   let selected: string[] = [];
 
   for (const plugin of input.known) {
@@ -71,18 +67,16 @@ export function resolvePluginIds(input: {
     const selection = file[plugin.id] ?? { scope: 'off' };
     let enabled: boolean;
     if (selection.scope === 'global') {
-      enabled = !denied(selection, botId, teamId);
+      enabled = !denied(selection, botId);
     } else if (selection.scope === 'selected') {
-      const byBot = (selection.bots ?? []).includes(botId);
-      const byTeam = teamId !== null && (selection.teams ?? []).includes(teamId);
-      enabled = (byBot || byTeam) && !denied(selection, botId, teamId);
+      enabled = (selection.bots ?? []).includes(botId) && !denied(selection, botId);
     } else {
       enabled = false;
     }
     if (enabled) selected.push(plugin.id);
   }
 
-  selected = applyOverride(selected, [input.team?.plugins, input.bot.plugins]);
+  selected = applyOverride(selected, [input.bot.plugins]);
   // `alwaysOn` plugins cannot be removed by an override either.
   for (const plugin of input.known) {
     if (plugin.alwaysOn && !selected.includes(plugin.id)) selected.push(plugin.id);

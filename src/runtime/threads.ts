@@ -9,7 +9,7 @@ import { resolvePluginIds } from '../domain/plugins.js';
 import { resolveSettings } from '../domain/settings.js';
 import type { PluginMeta } from '../domain/plugins.js';
 import type { MemoryStore } from '../memory/store.js';
-import type { BotConfig, ModelRef, TeamConfig, ThreadKind } from '../domain/types.js';
+import type { BotConfig, ModelRef, ThreadKind } from '../domain/types.js';
 import { AppMemory, AppThread, AppThreadIndex } from './docs.js';
 import { conversationIdOf, conversationKey } from './ids.js';
 
@@ -26,7 +26,6 @@ export interface ThreadInit {
 export interface ThreadSummary {
   conversationId: string;
   botId: string;
-  teamId: string;
   kind: ThreadKind;
   taskId: string;
   title: string;
@@ -57,17 +56,17 @@ export class ThreadService {
    */
   private readonly botIds = new Map<string, string>();
 
-  /** Plugins for this bot, resolved through global → team → bot. */
-  extensionsFor(bot: BotConfig, team?: TeamConfig): Extension[] {
-    const ids = resolvePluginIds({ bot, team, known: this.known });
+  /** Plugins for this bot, resolved through global → bot. */
+  extensionsFor(bot: BotConfig): Extension[] {
+    const ids = resolvePluginIds({ bot, known: this.known });
     return ids
       .map((id) => this.extensions.get(id))
       .filter((extension): extension is Extension => extension !== undefined);
   }
 
   /** The stored agent choices for one thread. */
-  agentChangeFor(bot: BotConfig, team: TeamConfig | undefined, thread: { kind: ThreadKind; title: string; depth: number; taskId?: string }): AgentChange {
-    const extensions = this.extensionsFor(bot, team);
+  agentChangeFor(bot: BotConfig, thread: { kind: ThreadKind; title: string; depth: number; taskId?: string }): AgentChange {
+    const extensions = this.extensionsFor(bot);
     // 所有 Bot 拿到同一套工具：派活/改口/中止不再按「是不是 lead」过滤。
     return {
       model: bot.model ?? this.defaultModel(),
@@ -92,10 +91,10 @@ export class ThreadService {
     return Number.isFinite(resolved) && resolved > 0 ? Math.floor(resolved) : DEFAULTS.maxTurns;
   }
 
-  /** Everything the prompt needs beyond SOUL/team brief/memory: who you are and who your peers are. */
+  /** Everything the prompt needs beyond SOUL and memory: who you are and who your peers are. */
   /**
    * Prompt facts: who this bot is, who else exists, where it works, and what this thread is. Identity and
-   * tone come from SOUL. No team/lead wording: every bot is a peer of every other bot (see DECISIONS D21/D22).
+   * tone come from SOUL. Every bot is a peer of every other bot (see DECISIONS D21/D22).
    */
   private instructionsFor(bot: BotConfig, thread: { kind: ThreadKind; title: string; depth: number; taskId?: string }): string {
     // 名单是全部 Bot，不按团队过滤 —— 跨团队也能直接派活/发消息，列出来才看得见对方。
@@ -133,13 +132,11 @@ export class ThreadService {
   /** Write the thread identity (and freeze the memory snapshot) in the caller's commit. */
   async applyThread(tx: Tx, conversationId: ConversationId, init: ThreadInit): Promise<void> {
     const bot = this.store.requireBot(init.botId);
-    const team = bot.team ? this.store.getTeam(bot.team) : undefined;
     const snapshot = this.memory.snapshot(bot);
     const depth = init.depth ?? 0;
 
     const doc = await tx.doc(AppThread, conversationId);
     doc.botId = bot.id;
-    doc.teamId = team?.id ?? '';
     doc.kind = init.kind;
     doc.taskId = init.taskId ?? '';
     doc.title = init.title;
@@ -154,7 +151,7 @@ export class ThreadService {
     memory.takenAt = snapshot.takenAt;
 
     // The stored agent choices: model, thinking level, plugins, cwd, turn cap, tool filter.
-    await configure(tx, conversationId, this.agentChangeFor(bot, team, { ...init, depth }));
+    await configure(tx, conversationId, this.agentChangeFor(bot, { ...init, depth }));
 
     // Seed the sync cache too: a conversation created in this process is resolvable immediately.
     this.botIds.set(conversationKey(conversationId), bot.id);
@@ -163,7 +160,6 @@ export class ThreadService {
     index.threads[conversationKey(conversationId)] = {
       conversationId: conversationKey(conversationId),
       botId: bot.id,
-      teamId: team?.id ?? '',
       kind: init.kind,
       taskId: init.taskId ?? '',
       title: init.title,
@@ -272,10 +268,8 @@ export class ThreadService {
         if (doc.botId) continue;
         const bot = this.store.getBot(entry.botId);
         if (!bot) continue;
-        const team = bot.team ? this.store.getTeam(bot.team) : undefined;
         doc.botId = bot.id;
-        doc.teamId = team?.id ?? '';
-        doc.kind = entry.kind;
+            doc.kind = entry.kind;
         doc.taskId = entry.taskId ?? '';
         doc.title = entry.title || bot.name;
         doc.depth = entry.depth ?? 0;
@@ -355,10 +349,9 @@ export class ThreadService {
     const entry = index?.threads[conversationId];
     if (!entry) return;
     const bot = this.store.requireBot(entry.botId);
-    const team = bot.team ? this.store.getTeam(bot.team) : undefined;
     const snapshot = this.memory.snapshot(bot);
     const thread = index?.threads[conversationId];
-    const agent = this.agentChangeFor(bot, team, {
+    const agent = this.agentChangeFor(bot, {
       kind: (thread?.kind ?? 'dm') as ThreadKind,
       title: thread?.title ?? bot.name,
       depth: thread?.depth ?? 0,

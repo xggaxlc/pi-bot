@@ -18,13 +18,6 @@ export function createIdentityPlugin(services: PluginServices) {
     return text.trim() || undefined;
   });
 
-  const teamBrief = section('team-brief', async (input, ctx) => {
-    const thread = await input.read.snapshot(AppThread, input.conversationId, ctx);
-    if (!thread?.teamId) return undefined;
-    const text = services.store.readTeamBrief(thread.teamId);
-    return text.trim() || undefined;
-  });
-
   const workspaceRules: PromptSection = section('workspace-rules', async (input) => {
     const root = input.agent.cwd;
     if (!root) return undefined;
@@ -40,6 +33,6 @@ export function createIdentityPlugin(services: PluginServices) {
 
   return defineExtension({
     name: 'identity',
-    sections: [soul, teamBrief, workspaceRules],
+    sections: [soul, workspaceRules],
   });
 }

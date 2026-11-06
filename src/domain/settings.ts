@@ -8,8 +8,7 @@
  *   1. default  — `SettingSpec.default`, the value when nothing is stored.
  *   2. global   — `<data>/settings.yaml` under `keys: { 'runtime.maxTurns': 200, ... }`. Only
  *                 non-default values are written, so the file stays small and readable.
- *   3. team     — reserved. A team-level layer would slot between global and bot; not implemented.
- *   4. bot      — `<data>/bots/<id>/bot.yaml` under `overrides: { runtime: { maxTurns: 120 } }`.
+ *   3. bot      — `<data>/bots/<id>/bot.yaml` under `overrides: { runtime: { maxTurns: 120 } }`.
  *                 Nested on disk, flat (`'runtime.maxTurns'`) in memory. Only specs with
  *                 `overridable: true` may be set here; anything else is ignored (never trusted).
  *

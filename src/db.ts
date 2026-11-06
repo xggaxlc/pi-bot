@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { PATHS, ensureDir } from './config.js';
 import { createLogger } from './log.js';
 import type { Decision } from './domain/security.js';
-import type { TaskStatus, TeamTask } from './domain/types.js';
+import type { TaskStatus, BoardTask } from './domain/types.js';
 
 const log = createLogger('db');
 
@@ -40,7 +40,6 @@ export class BotDb {
         from_bot_id TEXT NOT NULL,
         from_conversation_id TEXT NOT NULL,
         to_bot_id TEXT NOT NULL,
-        team_id TEXT,
         conversation_id TEXT,
         runtime_task_id TEXT,
         depth INTEGER NOT NULL DEFAULT 0,
@@ -59,7 +58,6 @@ export class BotDb {
       CREATE TABLE IF NOT EXISTS approvals (
         id TEXT PRIMARY KEY,
         bot_id TEXT NOT NULL,
-        team_id TEXT,
         conversation_id TEXT NOT NULL,
         task_id TEXT,
         tool TEXT NOT NULL,
@@ -87,18 +85,33 @@ export class BotDb {
       CREATE INDEX IF NOT EXISTS audit_ts ON audit(ts);
 
     `);
+
+    this.dropTeamColumns();
+  }
+
+  /**
+   * `team` is gone (DECISIONS D22/D23): the columns have no meaning, so they are dropped rather than left
+   * empty. Old rows keep everything else. Idempotent: nothing happens once the column is gone.
+   */
+  private dropTeamColumns(): void {
+    for (const table of ['tasks', 'approvals']) {
+      const columns = this.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+      if (!columns.some((column) => column.name === 'team_id')) continue;
+      this.db.exec(`ALTER TABLE ${table} DROP COLUMN team_id`);
+      log.info(`dropped ${table}.team_id`);
+    }
   }
 
   // ------------------------------------------------------------------ tasks
-  upsertTask(task: TeamTask): TeamTask {
+  upsertTask(task: BoardTask): BoardTask {
     this.db
       .prepare(
         `INSERT INTO tasks (id, title, spec, priority, status, from_bot_id, from_conversation_id, to_bot_id,
-           team_id, conversation_id, runtime_task_id, depth, progress, result, error, created_at, updated_at,
+           conversation_id, runtime_task_id, depth, progress, result, error, created_at, updated_at,
            completed_at, turns, cost)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET title=excluded.title, spec=excluded.spec, priority=excluded.priority,
-           status=excluded.status, team_id=excluded.team_id, conversation_id=excluded.conversation_id,
+           status=excluded.status, conversation_id=excluded.conversation_id,
            runtime_task_id=excluded.runtime_task_id, depth=excluded.depth, progress=excluded.progress,
            result=excluded.result, error=excluded.error, updated_at=excluded.updated_at,
            completed_at=excluded.completed_at, turns=excluded.turns, cost=excluded.cost`,
@@ -112,7 +125,6 @@ export class BotDb {
         task.fromBotId,
         task.fromConversationId,
         task.toBotId,
-        task.teamId,
         task.conversationId,
         task.runtimeTaskId,
         task.depth,
@@ -128,19 +140,18 @@ export class BotDb {
     return task;
   }
 
-  getTask(id: string): TeamTask | undefined {
+  getTask(id: string): BoardTask | undefined {
     const row = this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as Record<string, unknown> | undefined;
     return row ? toTask(row) : undefined;
   }
 
-  listTasks(filter: { botId?: string; teamId?: string; status?: TaskStatus | TaskStatus[]; fromBotId?: string; limit?: number } = {}): TeamTask[] {
+  listTasks(filter: { botId?: string; status?: TaskStatus | TaskStatus[]; fromBotId?: string; limit?: number } = {}): BoardTask[] {
     // Filtering happens in JS: the board is small, and no SQL predicate is ever assembled from input.
     const rows = this.db.prepare('SELECT * FROM tasks ORDER BY created_at DESC').all() as Record<string, unknown>[];
     const statuses = filter.status ? new Set(Array.isArray(filter.status) ? filter.status : [filter.status]) : undefined;
     const tasks = rows.map(toTask).filter((task) => {
       if (filter.botId && task.toBotId !== filter.botId && task.fromBotId !== filter.botId) return false;
       if (filter.fromBotId && task.fromBotId !== filter.fromBotId) return false;
-      if (filter.teamId && task.teamId !== filter.teamId) return false;
       if (statuses && !statuses.has(task.status)) return false;
       return true;
     });
@@ -158,13 +169,12 @@ export class BotDb {
   createApproval(approval: ApprovalRequest): ApprovalRequest {
     this.db
       .prepare(
-        `INSERT INTO approvals (id, bot_id, team_id, conversation_id, task_id, tool, capability, args, reason, status, created_at)
+        `INSERT INTO approvals (id, bot_id, conversation_id, task_id, tool, capability, args, reason, status, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
       )
       .run(
         approval.id,
         approval.botId,
-        approval.teamId,
         approval.conversationId,
         approval.taskId,
         approval.tool,
@@ -249,7 +259,6 @@ export class BotDb {
 export interface ApprovalRequest {
   id: string;
   botId: string;
-  teamId: string | null;
   conversationId: string;
   taskId: string | null;
   tool: string;
@@ -274,17 +283,16 @@ export interface AuditEntry {
   detail: string;
 }
 
-function toTask(row: Record<string, unknown>): TeamTask {
+function toTask(row: Record<string, unknown>): BoardTask {
   return {
     id: String(row.id),
     title: String(row.title),
     spec: String(row.spec),
-    priority: String(row.priority) as TeamTask['priority'],
+    priority: String(row.priority) as BoardTask['priority'],
     status: String(row.status) as TaskStatus,
     fromBotId: String(row.from_bot_id),
     fromConversationId: String(row.from_conversation_id),
     toBotId: String(row.to_bot_id),
-    teamId: row.team_id === null ? null : String(row.team_id),
     conversationId: row.conversation_id === null ? null : String(row.conversation_id),
     runtimeTaskId: row.runtime_task_id === null ? null : String(row.runtime_task_id),
     depth: Number(row.depth),
@@ -309,7 +317,6 @@ function toApproval(row: Record<string, unknown>): ApprovalRequest {
   return {
     id: String(row.id),
     botId: String(row.bot_id),
-    teamId: row.team_id === null ? null : String(row.team_id),
     conversationId: String(row.conversation_id),
     taskId: row.task_id === null ? null : String(row.task_id),
     tool: String(row.tool),

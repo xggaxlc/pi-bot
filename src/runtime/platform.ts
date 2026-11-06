@@ -13,16 +13,18 @@ import { BotDb } from '../db.js';
 import type { ApprovalRequest } from '../db.js';
 import { DomainStore } from '../domain/store.js';
 import { estimateTokens, loadCompactionSettings, reserveFromTrigger } from '../domain/compaction.js';
+import { loadPluginsFile, savePluginsFile } from '../domain/plugins.js';
 import { loadSecurityPolicy, effectiveRules, isDangerousCommand, isInside, CAPABILITIES } from '../domain/security.js';
 import { getSpec, resolveSettings, triggerTokensForModel } from '../domain/settings.js';
 import type { Capability } from '../domain/security.js';
-import type { BotConfig, TeamConfig, TeamTask } from '../domain/types.js';
+import type { BotConfig, BoardTask } from '../domain/types.js';
 import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
 import { MemoryStore } from '../memory/store.js';
 import { resolveMemoryConfig } from '../memory/config.js';
 import { MemoryDb } from '../memory/db.js';
 import type { MemoryScope } from '../memory/store.js';
 import { createLogger } from '../log.js';
+import { readYaml, writeYaml } from '../util/files.js';
 import { AppThread, AppThreadIndex } from './docs.js';
 import type { ThreadDoc } from './docs.js';
 import { EventBus } from './events.js';
@@ -275,7 +277,7 @@ export class Platform {
     } catch (error) {
       log.warn('hiding legacy task threads failed', error);
     }
-    this.migrateLegacyTeamMemory();
+    this.migrateLegacyConfig();
     // Conversations that predate the `conversationCreated` hook never got an `app.thread` doc, so their
     // context window stayed unknown (no ring in the UI). Write the identity from the thread index once.
     // Best-effort: a failure here must not keep the platform from starting.
@@ -321,7 +323,6 @@ export class Platform {
       memory: this.memory,
       events: this.events,
       whoIs: (conversationId) => platform.whoIs(conversationId),
-      leadTeamOf: (bot) => (bot.team ? platform.store.getTeam(bot.team) : undefined),
       assignTask: (input) => platform.assignTask(input),
       messageTask: (input) => platform.messageTask(input),
       cancelTask: (input) => platform.cancelTask(input),
@@ -346,7 +347,7 @@ export class Platform {
   }
 
   // --------------------------------------------------------------- threads
-  async whoIs(conversationId: string): Promise<{ bot: BotConfig; team: TeamConfig | undefined; thread: ThreadDoc | undefined }> {
+  async whoIs(conversationId: string): Promise<{ bot: BotConfig; thread: ThreadDoc | undefined }> {
     const thread = await this.harness.snapshot(AppThread, conversationIdOf(conversationId), ctx);
     let botId = thread?.botId ?? '';
     if (!botId) {
@@ -362,8 +363,7 @@ export class Platform {
     }
     const bot = this.store.getBot(botId);
     if (!bot) throw new Error(`会话 ${conversationId} 不属于任何已知 Bot`);
-    const team = bot.team ? this.store.getTeam(bot.team) : undefined;
-    return { bot, team, thread };
+    return { bot, thread };
   }
 
   async initThread(tx: Tx, conversationId: ConversationId, init: { botId: string; kind: 'dm' | 'task' | 'group'; title: string; taskId?: string; depth?: number }): Promise<void> {
@@ -1001,24 +1001,53 @@ export class Platform {
   }
 
   /**
-   * `team` memory is gone (DECISIONS D22). Copy the old `teams/` tree into `backup/teams-<timestamp>/` and
-   * delete it. The contents are deliberately **not** merged into user memory: those files carry role wording
-   * we are removing, and the two generic conventions that still matter were moved over by hand.
+   * One-time disk cleanup for data written during the `team` era (DECISIONS D22/D24). Every rewritten file
+   * is copied into `backup/` first; nothing is merged and no old key is kept as a fallback:
    *
-   * Idempotent (nothing to do without a `teams/` directory) and never fatal: a failure only warns, the
-   * platform still starts.
+   *   - `groups.yaml`: the `teams:` section is gone (a group is only a sidebar folder now).
+   *   - `bots/<id>/bot.yaml`: the `team:` key is gone.
+   *   - `plugins.yaml`: the `team-comm` plugin is now `bot-comm`.
+   *
+   * Idempotent (a second start finds nothing to rewrite) and never fatal: a failure only warns.
    */
-  private migrateLegacyTeamMemory(): void {
+  private migrateLegacyConfig(): void {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const backupDir = path.join(PATHS.data, 'backup', `teams-config-${stamp}`);
+    const backup = (file: string, name: string): void => {
+      fs.mkdirSync(backupDir, { recursive: true });
+      fs.copyFileSync(file, path.join(backupDir, name));
+    };
     try {
-      if (!fs.existsSync(PATHS.teams)) return;
-      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const target = path.join(PATHS.data, 'backup', `teams-${stamp}`);
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.cpSync(PATHS.teams, target, { recursive: true });
-      fs.rmSync(PATHS.teams, { recursive: true, force: true });
-      log.info(`legacy teams/ backed up to ${target} and removed`);
+      const groupsRaw = readYaml<unknown>(PATHS.groups, undefined);
+      if (groupsRaw && typeof groupsRaw === 'object' && !Array.isArray(groupsRaw) && 'teams' in groupsRaw) {
+        backup(PATHS.groups, 'groups.yaml');
+        const next = { ...(groupsRaw as Record<string, unknown>) };
+        delete next.teams;
+        // The file is a plain array today; a mapping from the older layout is normalized on the way out.
+        writeYaml(PATHS.groups, Array.isArray(next.groups) ? next.groups : []);
+        log.info('groups.yaml: legacy teams section backed up and removed');
+      }
+
+      for (const id of this.store.listBots().map((bot) => bot.id)) {
+        const file = path.join(PATHS.bots, id, 'bot.yaml');
+        const raw = readYaml<Record<string, unknown> | undefined>(file, undefined);
+        if (!raw || typeof raw !== 'object' || !('team' in raw)) continue;
+        backup(file, `bot-${id}.yaml`);
+        delete raw.team;
+        writeYaml(file, raw);
+        log.info(`bots/${id}/bot.yaml: legacy team key backed up and removed`);
+      }
+
+      const plugins = loadPluginsFile();
+      if ('team-comm' in plugins) {
+        backup(PATHS.plugins, 'plugins.yaml');
+        const next = { ...plugins, 'bot-comm': plugins['team-comm'] as typeof plugins[string] };
+        delete (next as Record<string, unknown>)['team-comm'];
+        savePluginsFile(next);
+        log.info('plugins.yaml: team-comm renamed to bot-comm (backup kept)');
+      }
     } catch (error) {
-      log.warn('legacy teams/ migration failed', error);
+      log.warn('legacy team config migration failed', error);
     }
   }
 
@@ -1037,10 +1066,10 @@ export class Platform {
     toBotId: string;
     title: string;
     spec: string;
-    priority?: TeamTask['priority'];
-  }): Promise<{ ok: boolean; message: string; task?: TeamTask }> {
-    // 平级协作：任何 Bot 都能给任何 Bot 派活，不要求同团队、不要求是不是「lead」。
-    const { bot: fromBot, team } = await this.whoIs(input.fromConversationId);
+    priority?: BoardTask['priority'];
+  }): Promise<{ ok: boolean; message: string; task?: BoardTask }> {
+    // 平级协作：任何 Bot 都能给任何 Bot 派活，不要求是不是「lead」。
+    const { bot: fromBot } = await this.whoIs(input.fromConversationId);
     const target = this.store.getBot(input.toBotId);
     if (!target) {
       const candidates = this.store.listBots().map((bot) => bot.id);
@@ -1080,7 +1109,7 @@ export class Platform {
     }
 
     const taskId = `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
-    const board: TeamTask = {
+    const board: BoardTask = {
       id: taskId,
       title: input.title,
       spec: input.spec,
@@ -1089,7 +1118,6 @@ export class Platform {
       fromBotId: fromBot.id,
       fromConversationId: input.fromConversationId,
       toBotId: target.id,
-      teamId: team?.id ?? null,
       conversationId: null,
       runtimeTaskId: null,
       depth,
@@ -1326,7 +1354,7 @@ export class Platform {
     tool: string;
     args: Record<string, unknown>;
   }): Promise<{ decision: 'allow' | 'ask' | 'deny'; capability: string; reason: string }> {
-    const { bot, team } = await this.whoIs(input.conversationId);
+    const { bot } = await this.whoIs(input.conversationId);
     const policy = loadSecurityPolicy();
     const { rules, dangerousPatterns } = effectiveRules(policy, bot.security);
     const root = this.store.resolveCwd(bot);
@@ -1348,7 +1376,6 @@ export class Platform {
         detail: reason,
       });
     }
-    void team;
     return { decision: decision ?? 'ask', capability, reason: reason || capability };
   }
 
@@ -1407,7 +1434,7 @@ export class Platform {
     args: Record<string, unknown>;
     reason: string;
   }): Promise<boolean> {
-    const { bot, team } = await this.whoIs(input.conversationId);
+    const { bot } = await this.whoIs(input.conversationId);
     const rememberKey = `${bot.id}:${input.capability}`;
     if (this.alwaysAllow.has(rememberKey)) return true;
 
@@ -1415,7 +1442,6 @@ export class Platform {
     const approval: ApprovalRequest = {
       id,
       botId: bot.id,
-      teamId: team?.id ?? null,
       conversationId: input.conversationId,
       taskId: input.taskId,
       tool: input.tool,
@@ -1592,30 +1618,24 @@ export class Platform {
     /** Only hits newer than this (epoch ms), from `memory_search`'s `since`. */
     since?: number;
   }): Promise<string> {
-    const { bot, team } = await this.whoIs(input.conversationId);
+    const { bot } = await this.whoIs(input.conversationId);
     const query = input.query.trim();
     if (!query) return '请给出检索关键词。';
     const limit = Math.min(Math.max(input.limit ?? 8, 1), 30);
     const parts: string[] = [];
 
     if (input.scope !== 'conversations') {
-      const memoryHits = this.searchMemoryDocs(query, bot, team, limit, input.since);
+      const memoryHits = this.searchMemoryDocs(query, bot, limit, input.since);
       if (memoryHits.length > 0) parts.push(`【记忆文件】\n${memoryHits.join('\n')}`);
     }
     if (input.scope !== 'memory') {
-      const hits = this.searchChunks(query, bot, team, limit, input.since);
+      const hits = this.searchChunks(query, bot, limit, input.since);
       if (hits.length > 0) parts.push(`【历史会话】\n${hits.join('\n')}`);
     }
     return parts.length > 0 ? parts.join('\n\n') : `没有找到与「${query}」相关的记忆。`;
   }
 
-  private searchMemoryDocs(
-    query: string,
-    bot: BotConfig,
-    _team: TeamConfig | undefined,
-    limit: number,
-    since?: number,
-  ): string[] {
+  private searchMemoryDocs(query: string, bot: BotConfig, limit: number, since?: number): string[] {
     const owners: { scope: string; owner: string }[] = [
       { scope: 'user', owner: 'global' },
       { scope: 'bot', owner: bot.id },
@@ -1625,14 +1645,8 @@ export class Platform {
       .map((hit) => `· [${hit.scope}] ${path.basename(hit.path)}\n  ${hit.text.slice(0, 300).replace(/\n/g, ' ')}`);
   }
 
-  private searchChunks(
-    query: string,
-    bot: BotConfig,
-    team: TeamConfig | undefined,
-    limit: number,
-    since?: number,
-  ): string[] {
-    const scopes = team ? [bot.id, team.id] : [bot.id];
+  private searchChunks(query: string, bot: BotConfig, limit: number, since?: number): string[] {
+    const scopes = [bot.id];
     return this.memoryDb
       .searchChunks(query, scopes, limit, since)
       .sort((a, b) => b.ts - a.ts)
@@ -1648,12 +1662,10 @@ export class Platform {
     window: number;
   }): Promise<string> {
     if (!input.targetConversationId) return '需要 conversationId。';
-    const { bot, team } = await this.whoIs(input.conversationId);
+    const { bot } = await this.whoIs(input.conversationId);
     const thread = await this.threads.thread(input.targetConversationId);
     if (!thread) return `会话 ${input.targetConversationId} 不在可访问范围内。`;
-    if (thread.botId !== bot.id && (!team || thread.teamId !== team.id)) {
-      return '这个会话不属于你所在的团队，无法读取。';
-    }
+    if (thread.botId !== bot.id) return '这个会话不属于你，无法读取。';
     const entries = await this.transcript(input.targetConversationId, 400);
     const anchor = input.aroundEntryId ? entries.findIndex((entry) => entry.id === input.aroundEntryId) : entries.length - 1;
     if (anchor < 0) return '没有找到该条目。';
@@ -1694,7 +1706,7 @@ export class Platform {
     return this.harness;
   }
 
-  async tasks(): Promise<TeamTask[]> {
+  async tasks(): Promise<BoardTask[]> {
     return this.db.listTasks({ limit: 500 });
   }
 
@@ -1702,13 +1714,6 @@ export class Platform {
     const dir = this.store.resolveCwd(this.store.requireBot(botId));
     ensureDir(dir);
     return dir;
-  }
-
-  /** Team members that a bot may assign to; used by the UI and by `list_team`. */
-  teamMembersOf(botId: string): BotConfig[] {
-    const bot = this.store.getBot(botId);
-    if (!bot?.team) return [];
-    return this.store.botsInTeam(bot.team).filter((member) => member.id !== botId);
   }
 }
 

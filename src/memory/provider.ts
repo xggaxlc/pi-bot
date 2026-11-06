@@ -11,9 +11,9 @@ import type { MemoryScope } from './store.js';
 export interface MemoryProvider {
   readonly id: string;
   /** Extra context for one model request. Not written to the transcript. */
-  prefetch?(input: { botId: string; teamId?: string; query: string }): Promise<string | undefined>;
+  prefetch?(input: { botId: string; query: string }): Promise<string | undefined>;
   /** Mirror one finished turn. Runs in the background, never blocks the conversation. */
-  sync?(turn: { botId: string; teamId?: string; messages: readonly unknown[] }): Promise<void>;
+  sync?(turn: { botId: string; messages: readonly unknown[] }): Promise<void>;
   /** Mirror a built-in memory write. */
   onMemoryWrite?(
     event: { scope: MemoryScope; owner: string; before: string; after: string; actor: { botId: string } },

@@ -22,9 +22,8 @@ import {
   writeModelCompaction,
 } from './domain/settings.js';
 import { effectiveRules, loadSecurityPolicy, saveSecurityPolicy, SECURITY_PRESETS } from './domain/security.js';
-import { BUILTIN_TEAMS } from './domain/templates.js';
 import { createLogger } from './log.js';
-import type { BotConfig, TeamConfig } from './domain/types.js';
+import type { BotConfig } from './domain/types.js';
 
 const log = createLogger('server');
 const app = new Hono();
@@ -34,10 +33,8 @@ await platform.start();
 // ---------------------------------------------------------------- bootstrap
 app.get('/api/bootstrap', async (c) => {
   const bots = platform.store.listBots();
-  const teams = platform.store.listTeams();
   return c.json({
     bots,
-    teams,
     groups: platform.store.listGroups(),
     workspaces: platform.store.listWorkspaces(),
     templates: platform.store.listTemplates().map((template) => ({
@@ -48,7 +45,6 @@ app.get('/api/bootstrap', async (c) => {
       avatar: template.avatar,
       builtin: (template as { builtin?: boolean }).builtin ?? true,
     })),
-    teamTemplates: BUILTIN_TEAMS,
     models: platform.models.list(),
     defaultModel: platform.models.defaultModelRef(),
     plugins: loadPluginsFile(),
@@ -194,7 +190,6 @@ app.post('/api/bots', async (c) => {
     soul?: string;
     model?: BotConfig['model'] | string;
     thinkingLevel?: BotConfig['thinkingLevel'];
-    team?: string | null;
     group?: string | null;
     workspace?: string | null;
     template?: string;
@@ -208,7 +203,6 @@ app.post('/api/bots', async (c) => {
     const bot = body.template
       ? platform.store.createBotFromTemplate(body.template, {
           name: body.name,
-          team: body.team ?? null,
           group: body.group ?? null,
           workspace: body.workspace ?? null,
         })
@@ -219,7 +213,6 @@ app.post('/api/bots', async (c) => {
           soul: body.soul,
           model: resolvedModel,
           thinkingLevel: body.thinkingLevel,
-          team: body.team ?? null,
           group: body.group ?? null,
           workspace: body.workspace ?? null,
         });
@@ -297,13 +290,12 @@ app.delete('/api/bots/:id', (c) => {
 });
 
 app.post('/api/bots/:id/clone', async (c) => {
-  const body = (await c.req.json()) as { name?: string; team?: string | null; copyMemory?: boolean; copySkills?: boolean };
+  const body = (await c.req.json()) as { name?: string; copyMemory?: boolean; copySkills?: boolean };
   if (!body.name?.trim()) return c.json({ error: 'name 必填' }, 400);
   try {
     return c.json(
       platform.store.cloneBot(c.req.param('id'), {
         name: body.name,
-        team: body.team ?? null,
         copyMemory: Boolean(body.copyMemory),
         copySkills: Boolean(body.copySkills),
       }),
@@ -316,57 +308,6 @@ app.post('/api/bots/:id/clone', async (c) => {
 app.post('/api/bots/:id/template', (c) => {
   const templateId = platform.store.saveAsTemplate(c.req.param('id'));
   return c.json({ ok: true, templateId });
-});
-
-// -------------------------------------------------------------------- teams
-app.get('/api/teams', (c) => c.json(platform.store.listTeams()));
-app.get('/api/teams/:id', (c) => {
-  const team = platform.store.getTeam(c.req.param('id'));
-  if (!team) return c.json({ error: 'Team 不存在' }, 404);
-  return c.json({ ...team, brief: platform.store.readTeamBrief(team.id) });
-});
-
-app.post('/api/teams', async (c) => {
-  const body = (await c.req.json()) as { template?: string; name?: string; workspace?: string | null; model?: BotConfig['model'] };
-  try {
-    if (body.template) {
-      return c.json(
-        platform.store.createTeamFromTemplate(body.template, {
-          name: body.name,
-          workspace: body.workspace ?? null,
-          model: body.model ?? platform.models.defaultModelRef(),
-        }),
-      );
-    }
-    if (!body.name?.trim()) return c.json({ error: 'name 必填' }, 400);
-    const team: TeamConfig = {
-      id: body.name.trim().toLowerCase().replace(/\s+/g, '-'),
-      name: body.name,
-      lead: '',
-      members: [],
-      workspace: body.workspace ?? null,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    };
-    return c.json(platform.store.saveTeam(team));
-  } catch (error) {
-    return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
-  }
-});
-
-app.patch('/api/teams/:id', async (c) => {
-  const team = platform.store.getTeam(c.req.param('id'));
-  if (!team) return c.json({ error: 'Team 不存在' }, 404);
-  const body = (await c.req.json()) as Partial<TeamConfig> & { brief?: string };
-  const { brief, ...patch } = body;
-  const next = platform.store.saveTeam({ ...team, ...patch, id: team.id });
-  if (typeof brief === 'string') platform.store.writeTeamBrief(team.id, brief);
-  return c.json(next);
-});
-
-app.delete('/api/teams/:id', (c) => {
-  platform.store.deleteTeam(c.req.param('id'));
-  return c.json({ ok: true });
 });
 
 // --------------------------------------------------------- list groups

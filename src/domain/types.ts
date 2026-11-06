@@ -1,4 +1,4 @@
-/** Domain model: Bot, Team, Workspace, Thread, Task. Nothing here is a "project". */
+/** Domain model: Bot, Workspace, Thread, Task. Nothing here is a "project". */
 import type { SecurityOverride } from './security.js';
 
 /** `default` follows the security policy. `off` turns `ask` into `allow`; `deny` still blocks. */
@@ -35,8 +35,6 @@ export interface BotConfig {
   avatar: BotAvatar;
   model?: ModelRef;
   thinkingLevel?: ThinkingLevel;
-  /** At most one team. `null` for a standalone bot. */
-  team?: string | null;
   /**
    * Sidebar folder. A group is only a name: it does not share memory or assign tasks.
    * `null` means the bot sits in no group.
@@ -72,19 +70,6 @@ export interface BotGroup {
   updatedAt: number;
 }
 
-export interface TeamConfig {
-  id: string;
-  name: string;
-  /** The lead is the default conversation partner and the only one who assigns tasks. */
-  lead: string;
-  members: string[];
-  workspace?: string | null;
-  plugins?: PluginOverride;
-  memoryProposals?: 'review' | 'auto';
-  createdAt: number;
-  updatedAt: number;
-}
-
 export interface WorkspaceConfig {
   id: string;
   name: string;
@@ -95,30 +80,10 @@ export interface WorkspaceConfig {
 
 export type ThreadKind = 'dm' | 'task' | 'group';
 
-/** What one conversation is: whose it is, and why it exists. Stored in the `app.thread` document. */
-export interface ThreadMeta {
-  conversationId: string;
-  botId: string;
-  teamId: string | null;
-  kind: ThreadKind;
-  /** Team task this thread runs, for `kind: "task"`. */
-  taskId: string | null;
-  title: string;
-  /** How deep in a delegation chain this thread sits: 0 for a DM. */
-  depth: number;
-  /** Memory snapshot frozen at thread creation (L1), so the system prompt stays stable. */
-  userMemory: string;
-  botMemory: string;
-  teamMemory: string;
-  createdAt: number;
-  /** `true` once the thread was archived by the user; hidden from the default listing. */
-  archived?: boolean;
-}
-
 export type TaskStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'timeout';
 
 /** One unit of work a bot hands to another bot. */
-export interface TeamTask {
+export interface BoardTask {
   id: string;
   title: string;
   spec: string;
@@ -127,7 +92,6 @@ export interface TeamTask {
   fromBotId: string;
   fromConversationId: string;
   toBotId: string;
-  teamId: string | null;
   /** Conversation the task runs in, once the worker opened it. */
   conversationId: string | null;
   /** pi-durable task id of the worker state machine. */

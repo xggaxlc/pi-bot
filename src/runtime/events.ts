@@ -1,12 +1,12 @@
 import { EventEmitter } from 'node:events';
 import type { ApprovalRequest } from '../db.js';
-import type { TeamTask } from '../domain/types.js';
+import type { BoardTask } from '../domain/types.js';
 
 export type PlatformEvent =
   | { type: 'thread'; data: { conversationId: string; botId: string; kind: string } }
   | { type: 'entry'; data: { conversationId: string; entryId: string; kind: string; text: string; role: string; ts: number } }
   | { type: 'live'; data: { conversationId: string; running: boolean; partial: string; tool: string | null } }
-  | { type: 'task'; data: TeamTask }
+  | { type: 'task'; data: BoardTask }
   | { type: 'approval'; data: ApprovalRequest }
   | { type: 'approval_resolved'; data: { id: string; status: string } }
   | { type: 'bot_status'; data: { botId: string; status: 'idle' | 'busy' } }
