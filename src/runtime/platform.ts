@@ -3,7 +3,7 @@ import path from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context, JsonValue } from '@earendil-works/chord';
 import { ConversationBusy, Harness, createRegistry, InboxDoc } from '@earendil-works/pi-durable';
-import type { Conversation, ConversationId, ConversationView, EntryRecord, Extension, Submission, TaskId, Tx } from '@earendil-works/pi-durable';
+import type { Conversation, ConversationId, ConversationView, Cursor, EntryRecord, Extension, Submission, TaskId, Tx } from '@earendil-works/pi-durable';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { PATHS, DEFAULTS, botSkillsDir, botUploadsDir, ensureDir } from '../config.js';
@@ -92,6 +92,10 @@ export interface ThreadListener {
   onEntries(entries: ThreadEntry[]): void;
   onLive(state: LiveStateView): void;
 }
+
+/** `transcriptForTask` paging: page size, and a cap so a long dm cannot be scanned without bound. */
+const TRANSCRIPT_PAGE = 200;
+const TRANSCRIPT_MAX_PAGES = 50;
 
 const FS_READ_TOOLS = new Set(['read', 'list_dir']);
 const FS_WRITE_TOOLS = new Set(['write', 'edit']);
@@ -197,6 +201,15 @@ export class Platform {
 
     const expired = this.db.expirePendingApprovals();
     if (expired > 0) log.info(`expired ${expired} approval(s) left over from a previous process`);
+    // M1 runs every task in the target bot's own dm, so the legacy `kind: 'task'` threads are dead index
+    // entries. Drop them before `reindexThreads()` subscribes to them. Never fatal: a failure here must not
+    // keep the platform from starting.
+    try {
+      const { hidden } = await this.threads.hideLegacyTaskThreads();
+      if (hidden > 0) log.info(`hid ${hidden} legacy task thread(s) from the thread index`);
+    } catch (error) {
+      log.warn('hiding legacy task threads failed', error);
+    }
     this.memory.reindex();
     this.memoryDb.rebuildIndexes();
     this.reindexThreads();
@@ -518,6 +531,52 @@ export class Platform {
       .slice(-limit)
       .map((record) => this.toThreadEntry(record))
       .filter((entry): entry is ThreadEntry => entry !== undefined);
+  }
+
+  /**
+   * Entries produced by one board task inside a shared session: from its request entry up to the next
+   * task's request. M1 runs every task in the target bot's own chat dm, so `transcript()` would hand back
+   * the whole conversation — every earlier task, the user's messages, the notes — and a "task detail" view
+   * built on it shows unrelated history. This reads the raw history instead of `context()`, so a reset or a
+   * compaction cannot hide the interval.
+   */
+  async transcriptForTask(conversationId: string, boardTaskId: string, limit = 200): Promise<ThreadEntry[]> {
+    const board = this.db.getTask(boardTaskId);
+    if (!board?.runtimeTaskId) return [];
+    const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
+    if (!conversation) return [];
+
+    const runtimeTaskId = String(board.runtimeTaskId);
+    const collected: ThreadEntry[] = [];
+    let anchored = false;
+    let cursor: Cursor | undefined;
+    // Page forward from the oldest entry: the anchor is the task's own request, everything after it up to
+    // the next request belongs to this task. A dm can be long, so pages are capped rather than unbounded.
+    for (let page = 0; page < TRANSCRIPT_MAX_PAGES; page += 1) {
+      const chunk = await conversation.entries({ order: 'ascending' }, TRANSCRIPT_PAGE, cursor, ctx);
+      for (const record of chunk.items) {
+        const data = (record.data ?? {}) as { taskId?: string; direction?: string; author?: string };
+        const isRequest = record.kind === 'app.bot-message' && data.direction === 'request';
+        if (!anchored) {
+          const byRuntimeTask = record.byTaskId !== undefined && String(record.byTaskId) === runtimeTaskId;
+          const byTaskId = isRequest && data.taskId === boardTaskId;
+          if (!byRuntimeTask && !byTaskId) continue;
+          anchored = true;
+        } else if (isRequest && data.taskId !== boardTaskId) {
+          // The next task's hand-off: this task's interval ends here.
+          return collected;
+        } else if (record.kind === 'app.chat' && data.author === 'user') {
+          // A new user turn answers the user, not us.
+          return collected;
+        }
+        const entry = this.toThreadEntry(record);
+        if (entry) collected.push(entry);
+        if (collected.length >= limit) return collected;
+      }
+      cursor = chunk.next;
+      if (!cursor) break;
+    }
+    return collected;
   }
 
   async liveState(conversationId: string): Promise<LiveStateView> {

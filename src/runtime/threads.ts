@@ -189,6 +189,52 @@ export class ThreadService {
     }, this.background);
   }
 
+  /**
+   * Hide the legacy task-owned threads plus everything archived: M1 moved work into each bot's dm, so a
+   * `kind: 'task'` thread is dead weight in every list and picker.
+   *
+   * pi-durable has no conversation delete, only archive, so "hide" means: drop the index entry (nothing can
+   * list or resolve it any more) and best-effort mark its thread doc archived. The runtime rows stay in
+   * storage — they cannot be removed safely, and without an index entry nothing reaches them.
+   *
+   * Idempotent: the second call finds no `kind: 'task'` entry and returns `{ hidden: 0 }`.
+   */
+  async hideLegacyTaskThreads(): Promise<{ hidden: number }> {
+    const index = await this.harness.snapshot(AppThreadIndex, this.background);
+    const legacy = Object.values(index?.threads ?? {}).filter((entry) => entry.kind === 'task');
+    if (legacy.length === 0) return { hidden: 0 };
+
+    // Removing the entries is the part that must stick, so it gets its own commit. Only `kind: 'task'`
+    // reaches this list, never a dm.
+    const hidden = await this.harness.commit(async (tx) => {
+      const doc = await tx.doc(AppThreadIndex);
+      let removed = 0;
+      for (const entry of legacy) {
+        if (!doc.threads[entry.conversationId]) continue;
+        delete doc.threads[entry.conversationId];
+        removed += 1;
+      }
+      return removed;
+    }, this.background);
+
+    // Archiving is a courtesy for anyone reading the docs directly; a failure here must not undo the
+    // index removal, so it is a separate commit with its own guard.
+    if (hidden > 0) {
+      try {
+        await this.harness.commit(async (tx) => {
+          for (const entry of legacy) {
+            const doc = await tx.doc(AppThread, conversationIdOf(entry.conversationId));
+            doc.archived = true;
+          }
+        }, this.background);
+      } catch {
+        // Ignored on purpose: the threads are already hidden from every list and lookup.
+      }
+    }
+
+    return { hidden };
+  }
+
   /** Re-apply the agent (model, plugins, cwd, caps) and the memory snapshot to an existing thread. */
   async refresh(conversationId: string): Promise<void> {
     await this.refreshMemory(conversationId);

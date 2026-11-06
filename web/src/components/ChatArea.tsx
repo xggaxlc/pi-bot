@@ -608,7 +608,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 const { isOutgoing, peerBot, peerName, lead, tail } = describeBotMessage(entry);
 
                 return (
-                  <div key={messageKey} className="my-2 flex justify-start">
+                  <div key={messageKey} className="my-2 pl-10 flex justify-start">
                     <div className="border border-zinc-200 bg-white shadow-2xs overflow-hidden max-w-xl rounded-full">
                       <button
                         type="button"
@@ -652,35 +652,37 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 const targetName = botDisplayName(entry.to);
 
                 return (
-                  <div key={cardKey} className="my-2 max-w-xl">
-                    <button
-                      type="button"
-                      disabled={!task}
-                      onClick={
-                        task
-                          ? () => {
-                              setCurrentHandoffTask(task);
-                              setHandoffOpen(true);
-                            }
-                          : undefined
-                      }
-                      title={entry.text}
-                      className={`w-full flex items-center gap-2 rounded-xl border border-zinc-200/80 bg-white px-3 py-2 text-xs text-left shadow-2xs transition-colors ${
-                        task ? 'hover:bg-zinc-50 cursor-pointer' : 'cursor-default opacity-80'
-                      }`}
-                    >
-                      <FileText className="w-3.5 h-3.5 text-zinc-400 flex-shrink-0" />
-                      <span className="flex-1 min-w-0 truncate text-zinc-700">{entry.text || '（无标题任务）'}</span>
-                      {targetName && (
-                        <span className="flex-shrink-0 text-[10px] text-zinc-400">→ {targetName}</span>
-                      )}
-                      <span
-                        className={`flex items-center gap-1 flex-shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${badge.tone}`}
+                  <div key={cardKey} className="pl-10">
+                    <div className="my-2 max-w-xl">
+                      <button
+                        type="button"
+                        disabled={!task}
+                        onClick={
+                          task
+                            ? () => {
+                                setCurrentHandoffTask(task);
+                                setHandoffOpen(true);
+                              }
+                            : undefined
+                        }
+                        title={entry.text}
+                        className={`w-full flex items-center gap-2 rounded-xl border border-zinc-200/80 bg-white px-3 py-2 text-xs text-left shadow-2xs transition-colors ${
+                          task ? 'hover:bg-zinc-50 cursor-pointer' : 'cursor-default opacity-80'
+                        }`}
                       >
-                        <span className={`w-1.5 h-1.5 rounded-full ${badge.dot}`} />
-                        <span>{badge.label}</span>
-                      </span>
-                    </button>
+                        <FileText className="w-3.5 h-3.5 text-zinc-400 flex-shrink-0" />
+                        <span className="flex-1 min-w-0 truncate text-zinc-700">{entry.text || '（无标题任务）'}</span>
+                        {targetName && (
+                          <span className="flex-shrink-0 text-[10px] text-zinc-400">→ {targetName}</span>
+                        )}
+                        <span
+                          className={`flex items-center gap-1 flex-shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${badge.tone}`}
+                        >
+                          <span className={`w-1.5 h-1.5 rounded-full ${badge.dot}`} />
+                          <span>{badge.label}</span>
+                        </span>
+                      </button>
+                    </div>
                   </div>
                 );
               }
@@ -724,7 +726,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 // tool card instead of claiming a message that never went out.
                 if (isDispatchTool && !task) {
                   return (
-                    <div key={entry.id || index} className="flex justify-start">
+                    <div key={entry.id || index} className="pl-10 flex justify-start">
                       <ToolExecutionCard
                         toolName={entry.toolName}
                         text={entry.text}
@@ -748,7 +750,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
               if (isTool) {
                 return (
-                  <div key={entry.id || index} className="flex justify-start">
+                  <div key={entry.id || index} className="pl-10 flex justify-start">
                     <ToolExecutionCard
                       toolName={entry.toolName}
                       text={entry.text}
@@ -764,7 +766,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 const task = findTaskForEntry(entry);
 
                 return (
-                  <div key={entry.id || index} className="my-1.5 max-w-xl">
+                  <div key={entry.id || index} className="my-1.5 pl-10 max-w-xl">
                     <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/80 overflow-hidden text-xs shadow-2xs">
                       <div className="w-full flex items-center justify-between px-3 py-1.5 hover:bg-zinc-100/60 transition-colors">
                         <button

@@ -348,8 +348,11 @@ app.get('/api/threads', async (c) => {
 
 app.get('/api/threads/:conversationId', async (c) => {
   const conversationId = c.req.param('conversationId');
+  // `?taskId=` narrows the read to one board task's interval: tasks run inside the bot's own dm, so the
+  // plain transcript is the whole chat and a task-detail view built on it shows unrelated history.
+  const taskId = c.req.query('taskId');
   const [entries, live, threads] = await Promise.all([
-    platform.transcript(conversationId),
+    taskId ? platform.transcriptForTask(conversationId, taskId) : platform.transcript(conversationId),
     platform.liveState(conversationId),
     platform.listThreads(),
   ]);
