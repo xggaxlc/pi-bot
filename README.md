@@ -64,9 +64,14 @@ http://localhost:3210
 
 ```
 pi-bot/
-├── data/                      # 项目配置、聊天记录与任务状态持久化存储
-│   ├── projects.json          # 已注册项目元数据
-│   └── projects/{id}/         # 各项目的独立消息与任务数据
+├── data/                      # 运行时状态（不入库，首次启动自动生成）
+│   ├── USER.md                # 全局用户档案
+│   ├── bots/{id}/             # Bot 配置 bot.yaml + 人格 SOUL.md + 记忆 + 技能 + 上传件
+│   ├── teams/{id}/            # 团队 TEAM.md、team.yaml 与团队记忆
+│   ├── workspaces/            # 已注册项目工作区
+│   ├── *.yaml / plugins.json  # 全局设置、安全策略、Bot 分组、插件开关
+│   └── *.db                   # 会话 / 任务 / 记忆索引（SQLite）
+│                              # 换位置可用环境变量 PI_BOT_DATA 指向其他目录
 ├── public/                    # Web 前端静态目录（构建产物，不入库，由 npm run build:web 生成）
 │   └── index.html             # Vite 构建入口页（引用 assets/ 下带 hash 的资源）
 ├── web/                       # 前端源码（React + Vite + Tailwind）

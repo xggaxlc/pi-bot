@@ -5,12 +5,13 @@ dist/
 public/assets/
 public/index.html
 
+# 运行时状态（用户档案 / Bot 与团队配置 / 记忆 / SQLite / 上传件），首启自动生成，不入库
+data/
+
 .env
 .env.*
 *.log
 .DS_Store
-data/projects/*/sessions/
 *.db
 *.db-shm
 *.db-wal
-data/bots/*/uploads/
