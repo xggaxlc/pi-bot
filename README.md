@@ -60,20 +60,15 @@ npm run dev
 http://localhost:3210
 ```
 
+> 运行时状态（用户档案、Bot/团队/工作区、记忆、SQLite）默认放在 `~/.pi-bot`，与代码仓彻底分离；
+> 可用 `PI_BOT_DATA` 指向其他目录。首次启动只创建一个「助理」Bot，团队与工作区按需自建。
+
 ---
 
 ## 📁 目录结构
 
 ```
-pi-bot/
-├── data/                      # 运行时状态（不入库，首次启动自动生成）
-│   ├── USER.md                # 全局用户档案
-│   ├── bots/{id}/             # Bot 配置 bot.yaml + 人格 SOUL.md + 记忆 + 技能 + 上传件
-│   ├── teams/{id}/            # 团队 TEAM.md、team.yaml 与团队记忆
-│   ├── workspaces/            # 已注册项目工作区
-│   ├── *.yaml / plugins.json  # 全局设置、安全策略、Bot 分组、插件开关
-│   └── *.db                   # 会话 / 任务 / 记忆索引（SQLite）
-│                              # 换位置可用环境变量 PI_BOT_DATA 指向其他目录
+pi-bot/                         # 代码仓（与运行时状态完全分离）
 ├── public/                    # Web 前端静态目录（构建产物，不入库，由 npm run build:web 生成）
 │   └── index.html             # Vite 构建入口页（引用 assets/ 下带 hash 的资源）
 ├── web/                       # 前端源码（React + Vite + Tailwind）
@@ -88,6 +83,15 @@ pi-bot/
 │   └── server.ts              # Hono HTTP API 与 SSE 事件推流服务
 ├── package.json
 └── tsconfig.json
+
+~/.pi-bot/                      # 运行时状态（用户目录，不入库，首次启动自动生成）
+├── USER.md                     # 全局用户档案
+├── bots/{id}/                  # Bot 配置 bot.yaml + 人格 SOUL.md + 记忆 + 技能 + 上传件
+├── teams/{id}/                 # 团队 TEAM.md、team.yaml 与团队记忆
+├── workspaces/                 # 已注册项目工作区
+├── *.yaml / plugins.json       # 全局设置、安全策略、Bot 分组、插件开关
+└── *.db                        # 会话 / 任务 / 记忆索引（SQLite）
+                                # 换位置用环境变量 PI_BOT_DATA 指向其他目录
 ```
 
 ---

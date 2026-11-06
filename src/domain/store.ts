@@ -30,9 +30,11 @@ function uniqueId(base: string, taken: Set<string>): string {
 /**
  * Single source of truth for the domain model, stored as readable files:
  *
- *   data/bots/<id>/{bot.yaml, SOUL.md, memory/MEMORY.md, skills/, home/}
- *   data/teams/<id>/{team.yaml, TEAM.md, memory/MEMORY.md}
- *   data/workspaces/<id>.yaml
+ *   <data>/bots/<id>/{bot.yaml, SOUL.md, memory/MEMORY.md, skills/, home/}
+ *   <data>/teams/<id>/{team.yaml, TEAM.md, memory/MEMORY.md}
+ *   <data>/workspaces/<id>.yaml
+ *
+ * `<data>` is `~/.pi-bot` unless `PI_BOT_DATA` overrides it (see config.ts).
  *
  * Nothing is cached, so a hand edit is picked up without a restart.
  */
@@ -590,13 +592,7 @@ export class DomainStore {
     }
     if (this.readBotIds().length > 0) return;
 
-    // First run: create default workspace, a software team, and an assistant.
-    const workspace = this.createWorkspace({
-      name: 'pi-bot',
-      path: process.cwd(),
-      description: '当前项目仓库',
-    });
-    this.createTeamFromTemplate('software-project', { name: 'A 项目', workspace: workspace.id });
+    // First run: a single assistant. Teams, workspaces and further bots are opt-in.
     this.createBotFromTemplate('assistant', { name: '助理' });
   }
 }
