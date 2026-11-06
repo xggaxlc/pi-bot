@@ -1,5 +1,6 @@
 import type { BotConfig, TaskStatus, TeamConfig, TeamTask, ThreadKind } from '../domain/types.js';
 import type { MemoryScope, MemoryStore, MemoryView } from '../memory/store.js';
+import type { MemoryConfig } from '../memory/config.js';
 import type { Decision } from '../domain/security.js';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
@@ -58,7 +59,14 @@ export interface PluginServices {
     reason: string;
   }): Promise<boolean>;
 
-  searchMemory(input: { conversationId: string; query: string; scope: 'all' | 'memory' | 'conversations'; limit?: number }): Promise<string>;
+  searchMemory(input: {
+    conversationId: string;
+    query: string;
+    scope: 'all' | 'memory' | 'conversations';
+    limit?: number;
+    /** Lower bound on hit time (epoch ms), from `memory_search`'s `since`. */
+    since?: number;
+  }): Promise<string>;
   memoryView(input: { conversationId: string; scope: MemoryScope }): Promise<MemoryView>;
 
   listSkills(botId: string): { name: string; description: string }[];
@@ -76,6 +84,10 @@ export interface PluginServices {
     action: 'list' | 'accept' | 'reject';
     proposalId?: string;
   }): Promise<{ ok: boolean; message: string }>;
+  /** Re-freeze the memory snapshot: after a compaction or a reset, where the prompt changes anyway. */
+  refreshThreadMemory(conversationId: string): Promise<void>;
+  /** One bot's memory plugin config (limits / injection / autoReview / reviewModel). */
+  memoryConfig(bot: BotConfig): MemoryConfig;
 }
 
 /** Everything a thread needs at creation time. */

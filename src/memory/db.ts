@@ -132,27 +132,54 @@ export class MemoryDb {
     return row?.rev ?? 0;
   }
 
-  searchDocs(query: string, owners: { scope: string; owner: string }[], limit: number): { path: string; text: string; scope: string }[] {
+  /** `since` (epoch ms) filters on the doc's last write, so "what changed recently" is answerable. */
+  searchDocs(
+    query: string,
+    owners: { scope: string; owner: string }[],
+    limit: number,
+    since?: number,
+  ): { path: string; text: string; scope: string }[] {
     const results: { path: string; text: string; scope: string }[] = [];
     for (const { scope, owner } of owners) {
       let rows: { path: string; text: string }[] = [];
+      const floor = since ?? 0;
       try {
         rows = this.db
           .prepare(
             `SELECT d.path AS path, d.text AS text FROM memory_docs_fts f
              JOIN memory_docs d ON d.rowid = f.rowid
-             WHERE memory_docs_fts MATCH ? AND d.scope = ? AND d.owner = ? LIMIT ?`,
+             WHERE memory_docs_fts MATCH ? AND d.scope = ? AND d.owner = ? AND d.updated_at >= ? LIMIT ?`,
           )
-          .all(query, scope, owner, limit) as { path: string; text: string }[];
+          .all(query, scope, owner, floor, limit) as { path: string; text: string }[];
       } catch {
         // The trigram tokenizer cannot match fewer than three characters; fall back to LIKE.
         rows = this.db
-          .prepare('SELECT path, text FROM memory_docs WHERE scope = ? AND owner = ? AND text LIKE ? LIMIT ?')
-          .all(scope, owner, `%${query}%`, limit) as { path: string; text: string }[];
+          .prepare(
+            'SELECT path, text FROM memory_docs WHERE scope = ? AND owner = ? AND text LIKE ? AND updated_at >= ? LIMIT ?',
+          )
+          .all(scope, owner, `%${query}%`, floor, limit) as { path: string; text: string }[];
       }
+      if (rows.length === 0) rows = this.likeDocs(query, scope, owner, floor, limit);
       for (const row of rows) results.push({ ...row, scope });
     }
     return results.slice(0, limit);
+  }
+
+  /**
+   * LIKE fallback for the trigram tokenizer (design §7.3): a query token shorter than three
+   * characters makes `MATCH` return no rows rather than throw, so "登录" would silently find
+   * nothing. Up to three whitespace-separated tokens are AND-ed; SQL stays literal and parameterized.
+   */
+  private likeDocs(query: string, scope: string, owner: string, floor: number, limit: number): { path: string; text: string }[] {
+    const [first, second, third] = likeTokens(query);
+    return this.db
+      .prepare(
+        `SELECT path, text FROM memory_docs
+         WHERE scope = ? AND owner = ? AND updated_at >= ?
+           AND text LIKE ? AND text LIKE ? AND text LIKE ?
+         LIMIT ?`,
+      )
+      .all(scope, owner, floor, first, second, third, limit) as { path: string; text: string }[];
   }
 
   // ---------------------------------------------------------------- events
@@ -232,28 +259,59 @@ export class MemoryDb {
     this.db.prepare('INSERT INTO chunks_fts (rowid, text) SELECT id, text FROM chunks WHERE id = last_insert_rowid()').run();
   }
 
-  searchChunks(query: string, scopes: string[], limit: number): { text: string; ts: number; conversationId: string }[] {
+  searchChunks(
+    query: string,
+    scopes: string[],
+    limit: number,
+    since?: number,
+  ): { text: string; ts: number; conversationId: string }[] {
     const results: { text: string; ts: number; conversationId: string }[] = [];
     for (const scope of scopes) {
       let rows: { text: string; ts: number; conversation_id: string }[] = [];
+      const floor = since ?? 0;
       try {
         rows = this.db
           .prepare(
             `SELECT c.text AS text, c.ts AS ts, c.conversation_id AS conversation_id FROM chunks_fts f
              JOIN chunks c ON c.id = f.rowid
-             WHERE chunks_fts MATCH ? AND (c.bot_id = ? OR c.team_id = ?) LIMIT ?`,
+             WHERE chunks_fts MATCH ? AND (c.bot_id = ? OR c.team_id = ?) AND c.ts >= ? LIMIT ?`,
           )
-          .all(query, scope, scope, limit) as { text: string; ts: number; conversation_id: string }[];
+          .all(query, scope, scope, floor, limit) as { text: string; ts: number; conversation_id: string }[];
       } catch {
         rows = this.db
-          .prepare('SELECT text, ts, conversation_id FROM chunks WHERE (bot_id = ? OR team_id = ?) AND text LIKE ? LIMIT ?')
-          .all(scope, scope, `%${query}%`, limit) as { text: string; ts: number; conversation_id: string }[];
+          .prepare(
+            'SELECT text, ts, conversation_id FROM chunks WHERE (bot_id = ? OR team_id = ?) AND text LIKE ? AND ts >= ? LIMIT ?',
+          )
+          .all(scope, scope, `%${query}%`, floor, limit) as { text: string; ts: number; conversation_id: string }[];
       }
+      if (rows.length === 0) rows = this.likeChunks(query, scope, floor, limit);
       for (const row of rows) {
         results.push({ text: String(row.text), ts: Number(row.ts), conversationId: String(row.conversation_id) });
       }
     }
     return results;
+  }
+
+  /** The chunks counterpart of `likeDocs()`; see there for why this fallback exists. */
+  private likeChunks(
+    query: string,
+    scope: string,
+    floor: number,
+    limit: number,
+  ): { text: string; ts: number; conversation_id: string }[] {
+    const [first, second, third] = likeTokens(query);
+    return this.db
+      .prepare(
+        `SELECT text, ts, conversation_id FROM chunks
+         WHERE (bot_id = ? OR team_id = ?) AND ts >= ?
+           AND text LIKE ? AND text LIKE ? AND text LIKE ?
+         LIMIT ?`,
+      )
+      .all(scope, scope, floor, first, second, third, limit) as {
+      text: string;
+      ts: number;
+      conversation_id: string;
+    }[];
   }
 
   indexedEntries(conversationId: string): Set<string> {
@@ -283,4 +341,19 @@ export class MemoryDb {
       .prepare('INSERT INTO index_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
       .run(key, value);
   }
+}
+
+/**
+ * Up to three LIKE patterns, AND-ed by the caller. Extra tokens are ignored on purpose: the SQL is
+ * literal so nothing is assembled from user input, and three tokens already narrow a personal
+ * memory well below the noise floor.
+ */
+function likeTokens(query: string): [string, string, string] {
+  const tokens = query
+    .trim()
+    .split(/\s+/)
+    .filter((token) => token.length > 0)
+    .slice(0, 3);
+  const pattern = (token: string | undefined): string => (token ? `%${token}%` : '%');
+  return [pattern(tokens[0]), pattern(tokens[1]), pattern(tokens[2])];
 }

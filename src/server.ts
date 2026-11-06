@@ -218,6 +218,17 @@ app.post('/api/threads/:conversationId/archive', async (c) => {
   return c.json({ ok: true });
 });
 
+/** Start a new context; the memory snapshot is refreshed in the same step (design §4.1). */
+app.post('/api/threads/:conversationId/reset', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { handoff?: string };
+  try {
+    await platform.resetThread(c.req.param('conversationId'), body.handoff);
+    return c.json({ ok: true });
+  } catch (error) {
+    return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+  }
+});
+
 app.post('/api/threads/:conversationId/refresh-memory', async (c) => {
   await platform.refreshMemory(c.req.param('conversationId'));
   return c.json({ ok: true });

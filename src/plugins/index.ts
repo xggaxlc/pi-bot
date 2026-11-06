@@ -11,15 +11,31 @@ import { createSkillsPlugin } from './skills.js';
 import { createTeamCommPlugin, LEAD_ONLY_TOOLS } from './team-comm.js';
 import { createSecurityPlugin } from './security.js';
 
-/** Install order is significant: later tools with the same name win, and hooks run in this order. */
+/**
+ * Order is significant three times over:
+ *
+ * 1. **Prompt sections** render in extension order (pi-durable: `agent.extensions` order → their
+ *    sections). The design (memory_design.md §4.2) wants `identity`'s L0 instructions first, then the
+ *    memory sections, and only then the capability plugins' sections — so `memory` sits right after
+ *    `identity` instead of at the end where it used to be.
+ * 2. **Tools**: a later extension's tool with the same name replaces an earlier one. No two plugins
+ *    share a tool name today; anything added later must respect that.
+ * 3. **Hooks** run in this order. `security` is the only `beforeTool` implementer and hook *coverage*
+ *    comes from the selection, not the order, so moving it after `memory` cannot let a call through
+ *    unchecked. Keep `security` before every plugin that adds tools that touch the filesystem or the
+ *    network, so its intent is obvious even though the order is not what enforces it.
+ *
+ * Sections are assembled from this list by `ThreadService.extensionsFor()`; do not reorder without
+ * checking the rendered prompt order.
+ */
 export const PLUGIN_META: PluginMeta[] = [
   { id: 'identity', alwaysOn: true },
+  { id: 'memory' },
   { id: 'security', alwaysOn: true },
   { id: 'coding' },
   { id: 'shell' },
   { id: 'web' },
   { id: 'todo' },
-  { id: 'memory' },
   { id: 'skills' },
   { id: 'team-comm' },
 ];
@@ -28,13 +44,14 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
   const extensions = new Map<string, Extension>();
   const add = (extension: Extension) => extensions.set(extension.name, extension);
 
+  // Same order as PLUGIN_META (see the comment there): L0 instructions, memory, then capabilities.
   add(createIdentityPlugin(services));
+  add(createMemoryPlugin(services));
   add(createSecurityPlugin(services));
   add(createCodingPlugin());
   add(createShellPlugin());
   add(createWebPlugin());
   add(createTodoPlugin());
-  add(createMemoryPlugin(services));
   add(createSkillsPlugin(services));
   add(createTeamCommPlugin(services));
 

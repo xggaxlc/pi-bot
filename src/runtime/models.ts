@@ -67,6 +67,7 @@ export class ModelManager {
     }
     const all = this.list();
     const preferred =
+      all.find((model) => model.provider === 'magpie' && /glm-5\.3/i.test(model.id)) ??
       all.find((model) => model.provider === 'magpie' && /flash/i.test(model.id)) ??
       all.find((model) => model.provider === 'magpie') ??
       all.find((model) => /gpt/i.test(model.id)) ??

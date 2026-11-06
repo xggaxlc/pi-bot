@@ -109,11 +109,34 @@ export class MemoryStore {
   constructor(
     private readonly db: MemoryDb,
     private providerImpl: MemoryProvider | null = null,
-    private readonly limits: MemoryLimits = MEMORY_LIMITS,
+    /**
+     * Limits are resolved per bot, not fixed at construction: the plugin config is per bot
+     * (`data/plugins.json` + `bot.yaml`), while this store is a single process-wide instance.
+     */
+    private resolveLimits: (bot: BotConfig) => MemoryLimits = () => MEMORY_LIMITS,
   ) {}
 
   setProvider(provider: MemoryProvider | null): void {
     this.providerImpl = provider;
+  }
+
+  setLimitResolver(resolveLimits: (bot: BotConfig) => MemoryLimits): void {
+    this.resolveLimits = resolveLimits;
+  }
+
+  /** Called after a team-memory proposal is written, so the platform can tell the lead. */
+  setProposalHook(hook: ((proposal: Proposal, team: TeamConfig) => void) | null): void {
+    this.proposalHook = hook;
+  }
+
+  private proposalHook: ((proposal: Proposal, team: TeamConfig) => void) | null = null;
+
+  limitsFor(bot: BotConfig): MemoryLimits {
+    try {
+      return this.resolveLimits(bot);
+    } catch {
+      return MEMORY_LIMITS;
+    }
   }
 
   // ------------------------------------------------------------------ paths
@@ -160,7 +183,7 @@ export class MemoryStore {
       text,
       entries: splitEntries(text),
       used: bodyLength(text),
-      limit: this.limits[scope],
+      limit: this.limitsFor(bot)[scope],
       rev: this.db.docRev(scope, owner, file),
       topics: this.listTopicFiles(scope, bot, team),
     };
@@ -192,6 +215,7 @@ export class MemoryStore {
     const permission = this.canWrite(scope, bot, team);
     if (!permission.ok && permission.propose && team && (op.action === 'add' || op.action === 'replace')) {
       const proposal = this.addProposal(team, bot, scope, op, actor);
+      this.proposalHook?.(proposal, team);
       return {
         ok: true,
         message: `${permission.reason}（提议 #${proposal.id}）`,
@@ -349,13 +373,14 @@ export class MemoryStore {
   ): { ok: boolean; message: string } {
     const permission = this.canWrite(scope, bot, team);
     if (!permission.ok) return { ok: false, message: permission.reason };
-    if (text.length > this.limits.topicFile) {
-      return { ok: false, message: `主题文件单篇上限 ${this.limits.topicFile} 字符，当前 ${text.length}，请拆分。` };
+    const limits = this.limitsFor(bot);
+    if (text.length > limits.topicFile) {
+      return { ok: false, message: `主题文件单篇上限 ${limits.topicFile} 字符，当前 ${text.length}，请拆分。` };
     }
     const files = this.listTopicFiles(scope, bot, team);
     const target = safeTopicName(name);
-    if (!files.includes(target) && files.length >= this.limits.maxTopics) {
-      return { ok: false, message: `主题文件数量已达上限 ${this.limits.maxTopics}，请先合并或删除。` };
+    if (!files.includes(target) && files.length >= limits.maxTopics) {
+      return { ok: false, message: `主题文件数量已达上限 ${limits.maxTopics}，请先合并或删除。` };
     }
     const file = path.join(this.topicsDir(scope, bot, team), target);
     writeTextAtomic(file, text);

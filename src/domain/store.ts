@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PATHS, botDir, botHome, botMemoryDir, botSkillsDir, ensureDir, teamDir, teamMemoryDir } from '../config.js';
 import { ensureFile, readText, readYaml, writeTextAtomic, writeYaml } from '../util/files.js';
-import { BUILTIN_BOTS, BUILTIN_TEAMS, findBotTemplate, findTeamTemplate } from './templates.js';
+import { BUILTIN_BOTS, findBotTemplate, findTeamTemplate } from './templates.js';
 import { DEFAULT_SECURITY } from './security.js';
 import type { BotConfig, BotShape, TeamConfig, ThinkingLevel, WorkspaceConfig } from './types.js';
 

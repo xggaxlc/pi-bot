@@ -1,9 +1,10 @@
-import { defineExtension, defineTool, section } from '@earendil-works/pi-durable';
+import { CompactionTask, defineExtension, defineTool, hook, section } from '@earendil-works/pi-durable';
 import { obj, opt, str } from '@earendil-works/pi-schema';
 import { AppMemory, AppThread } from '../runtime/docs.js';
 import type { PluginServices } from '../runtime/services.js';
 import { renderUsage } from '../memory/store.js';
 import type { MemoryOp, MemoryScope } from '../memory/store.js';
+import type { MemoryConfig } from '../memory/config.js';
 import { conversationKey } from '../runtime/ids.js';
 
 /** Rules for when to write and when not to; fixed text, part of every prompt. */
@@ -150,16 +151,24 @@ export function createMemoryPlugin(services: PluginServices) {
   const memorySearch = defineTool({
     name: 'memory_search',
     description:
-      'Search memory files and past conversations (L2+L3). Use it to recall an earlier decision instead of guessing.',
-    parameters: obj({ query: str(), scope: opt(str()), limit: opt(str()) }),
+      'Search memory files and past conversations (L2+L3). Use it to recall an earlier decision instead of guessing. `since` (ISO date or epoch ms) restricts to newer hits.',
+    parameters: obj({ query: str(), scope: opt(str()), limit: opt(str()), since: opt(str()) }),
     execute: async (rawArgs, api) => {
-      const args = rawArgs as { query?: string; scope?: string; limit?: string };
+      const args = rawArgs as { query?: string; scope?: string; limit?: string; since?: string };
       const scope = args.scope === 'conversations' || args.scope === 'memory' ? args.scope : 'all';
+      const since = parseSince(args.since);
+      if (since === 'invalid') {
+        return {
+          output: [{ type: 'text' as const, text: `Error: 无法解析 since「${args.since}」，请用 ISO 日期（2025-01-31）或毫秒时间戳。` }],
+          isError: true,
+        };
+      }
       const text = await services.searchMemory({
         conversationId: conversationKey(api.conversationId),
         query: args.query ?? '',
         scope,
         limit: Number(args.limit ?? '8') || 8,
+        since,
       });
       return { output: [{ type: 'text' as const, text }] };
     },
@@ -198,21 +207,68 @@ export function createMemoryPlugin(services: PluginServices) {
   });
 
   // ------------------------------------------------------------- sections
-  const memorySection = (key: 'user' | 'bot' | 'team', limit: number) =>
-    section(`${key === 'user' ? 'user-profile' : `${key}-memory`}`, async (input, ctx) => {
+  /**
+   * One L1 section. Two injection modes (design §4.1):
+   * - `frozen` (default): render `app.memory.snapshot`, frozen when the thread was created. The
+   *   prompt stays byte-identical for the whole conversation, so provider prompt caches keep hitting.
+   * - `live`: read the files on every request. A write is visible on the very next turn, but the
+   *   system section changes whenever memory changes, which invalidates the prompt cache.
+   * The limit in the label comes from the bot's own plugin config, not from a constant.
+   */
+  const memorySection = (scope: MemoryScope) =>
+    section(scope === 'user' ? 'user-profile' : `${scope}-memory`, async (input, ctx) => {
+      const { bot, team } = await services.whoIs(conversationKey(input.conversationId));
+      if (scope === 'team' && !team) return undefined;
+      const config: MemoryConfig = services.memoryConfig(bot);
+
+      if (config.injection === 'live') {
+        const view = services.memory.read(scope, bot, team);
+        if (!view.text.trim()) return undefined;
+        return `${view.text.trim()}\n\n(${view.used}/${view.limit} 字符)`;
+      }
+
       const doc = await input.read.snapshot(AppMemory, input.conversationId, ctx);
-      const text = doc?.[key];
+      const text = doc?.[scope];
       if (!text?.trim()) return undefined;
+      const limit = config.limits[scope];
       return `${text.trim()}\n\n(${text.length}/${limit} 字符)`;
     });
 
-  const userProfile = memorySection('user', 1500);
-  const botMemorySection = memorySection('bot', 2500);
-  const teamMemory = memorySection('team', 4000);
+  const userProfile = memorySection('user');
+  const botMemorySection = memorySection('bot');
+  const teamMemory = memorySection('team');
+
+  /**
+   * Compaction is one of the moments the prompt changes anyway (design §4.1), so it is the right
+   * time to re-freeze the snapshot: the summarization request itself is followed by a new context,
+   * and therefore by a new request. `beforeCompact` runs before the summary is built, so the fresh
+   * snapshot is in place for the first post-compaction turn. The hook returns `undefined` so the
+   * compaction proceeds normally and the conversation never waits on memory work.
+   */
+  const snapshotAfterCompaction = hook(CompactionTask, {
+    beforeCompact: async (_compaction, api) => {
+      try {
+        await services.refreshThreadMemory(conversationKey(api.conversationId));
+      } catch {
+        // A memory refresh must never break a compaction; the next turn just sees the older snapshot.
+      }
+      return undefined;
+    },
+  });
 
   return defineExtension({
     name: 'memory',
     tools: [memoryTool, memoryFiles, memorySearch, sessionRead, memoryProposals],
     sections: [section('memory-guide', () => GUIDE), userProfile, botMemorySection, teamMemory],
+    hooks: [snapshotAfterCompaction],
   });
+}
+
+/** `since` accepts an ISO date/date-time or an epoch-millisecond number; `undefined` means "no floor". */
+function parseSince(raw: string | undefined): number | undefined | 'invalid' {
+  if (raw === undefined || raw.trim() === '') return undefined;
+  const text = raw.trim();
+  if (/^\d{10,}$/.test(text)) return Number(text);
+  const parsed = Date.parse(text);
+  return Number.isFinite(parsed) ? parsed : 'invalid';
 }

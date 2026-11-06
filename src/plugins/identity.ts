@@ -4,7 +4,7 @@ import { defineExtension, section } from '@earendil-works/pi-durable';
 import type { PromptSection } from '@earendil-works/pi-durable';
 import { AppThread } from '../runtime/docs.js';
 import type { PluginServices } from '../runtime/services.js';
-import { botDir, botSkillsDir } from '../config.js';
+
 
 /**
  * L0 instructions and the workspace rules file. These are human-written and injected whole: they
@@ -38,26 +38,8 @@ export function createIdentityPlugin(services: PluginServices) {
     return undefined;
   });
 
-  const skillsIndex = section('skills', async (input, ctx) => {
-    const thread = await input.read.snapshot(AppThread, input.conversationId, ctx);
-    if (!thread?.botId) return undefined;
-    const dir = botSkillsDir(thread.botId);
-    if (!fs.existsSync(dir)) return undefined;
-    const found: string[] = [];
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      const file = path.join(dir, entry.name, 'SKILL.md');
-      if (!fs.existsSync(file)) continue;
-      const head = fs.readFileSync(file, 'utf-8').split('\n').slice(0, 12).join(' ');
-      const description = /description:\s*(.+)/.exec(head)?.[1]?.trim() ?? '';
-      found.push(`- ${entry.name}: ${description || '（无描述）'}`);
-    }
-    if (found.length === 0) return undefined;
-    return `可用技能（需要时用 read 打开 ${path.join(botDir(thread.botId), 'skills')}/<name>/SKILL.md）：\n${found.join('\n')}`;
-  });
-
   return defineExtension({
     name: 'identity',
-    sections: [soul, teamBrief, workspaceRules, skillsIndex],
+    sections: [soul, teamBrief, workspaceRules],
   });
 }

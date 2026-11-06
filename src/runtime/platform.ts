@@ -12,9 +12,11 @@ import type { ApprovalRequest } from '../db.js';
 import { DomainStore } from '../domain/store.js';
 import { loadSecurityPolicy, effectiveRules, isDangerousCommand, isInside } from '../domain/security.js';
 import type { Capability } from '../domain/security.js';
-import type { BotConfig, TaskStatus, TeamConfig, TeamTask } from '../domain/types.js';
-import { LEAD_ONLY_TOOLS, PLUGIN_META, buildExtensions } from '../plugins/index.js';
+import type { BotConfig, TeamConfig, TeamTask } from '../domain/types.js';
+import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
 import { MemoryStore } from '../memory/store.js';
+import type { Proposal } from '../memory/store.js';
+import { resolveMemoryConfig } from '../memory/config.js';
 import { MemoryDb } from '../memory/db.js';
 import type { MemoryScope } from '../memory/store.js';
 import { createLogger } from '../log.js';
@@ -99,7 +101,9 @@ export class Platform {
     this.store = new DomainStore();
     this.db = new BotDb();
     this.memoryDb = new MemoryDb();
-    this.memory = new MemoryStore(this.memoryDb);
+    this.memory = new MemoryStore(this.memoryDb, null, (bot) => resolveMemoryConfig(bot).limits);
+    // A member's team-memory write becomes a proposal; the lead must hear about it (design §5.4).
+    this.memory.setProposalHook((proposal, team) => this.notifyProposal(proposal, team));
   }
 
   // ------------------------------------------------------------------ boot
@@ -205,6 +209,8 @@ export class Platform {
       readSkill: (botId, name) => platform.readSkill(botId, name),
       sessionRead: (input) => platform.sessionRead(input),
       memoryProposals: (input) => platform.memoryProposals(input),
+      refreshThreadMemory: (conversationId) => platform.refreshMemory(conversationId),
+      memoryConfig: (bot) => resolveMemoryConfig(bot),
     };
   }
 
@@ -237,6 +243,36 @@ export class Platform {
 
   async refreshMemory(conversationId: string): Promise<void> {
     await this.threads.refreshMemory(conversationId);
+  }
+
+  /**
+   * Start a new context. The memory snapshot is refreshed in the same step, because a reset is one
+   * of the moments where the prompt changes anyway (design §4.1) — so refreshing costs no cache hit.
+   */
+  async resetThread(conversationId: string, handoff?: string): Promise<void> {
+    await this.threads.refreshMemory(conversationId);
+    const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
+    if (!conversation) throw new Error(`会话不存在: ${conversationId}`);
+    await conversation.reset(handoff?.trim() ? handoff : undefined, ctx);
+  }
+
+  /** Tell the lead that a member proposed a team memory change: a passive `write`, never a run. */
+  private notifyProposal(proposal: Proposal, team: TeamConfig): void {
+    void (async () => {
+      try {
+        const lead = this.store.getBot(team.lead);
+        if (!lead) return;
+        const leadConversation = await this.threads.ensureDmThread(lead.id);
+        const summary = proposal.action === 'remove' ? `删除：${proposal.oldText}` : proposal.content;
+        const text = `成员 ${proposal.botId} 提交了团队记忆提议 #${proposal.id}：${summary.slice(0, 200)}`;
+        await leadConversation.submit(
+          { type: 'write', entry: { kind: 'app.note', data: { text, level: 'info', proposalId: proposal.id } } },
+          ctx,
+        );
+      } catch (error) {
+        log.warn('notifyProposal failed', error);
+      }
+    })();
   }
 
   // ---------------------------------------------------------------- inputs
@@ -417,16 +453,22 @@ export class Platform {
 
   private indexEntry(conversationId: string, record: EntryRecord): void {
     const entry = this.toThreadEntry(record);
-    if (!entry || entry.role === 'tool') return;
+    if (!entry) return;
+    // Design §7.1: tool results are indexed too, truncated to 2,000 characters and tagged `tool`;
+    // thinking is never indexed. `toThreadEntry` already dropped the model's reasoning blocks.
+    const text = entry.role === 'tool' ? entry.text.slice(0, 2000) : entry.text;
+    if (!text.trim()) return;
+    // Design §7.1 also wants compaction summaries searchable, so they get their own kind.
+    const kind = record.kind === 'pi.compaction' ? 'summary' : entry.role;
     const thread = this.threadCache.get(conversationId);
     this.memoryIndexQueue.push({
       conversationId,
       entryId: String(record.id),
       botId: thread?.botId ?? '',
       teamId: thread?.teamId ?? '',
-      kind: entry.role,
+      kind,
       ts: entry.ts,
-      text: entry.text,
+      text,
     });
     this.flushIndexQueue();
   }
@@ -820,7 +862,14 @@ export class Platform {
     return this.memory.read(input.scope, bot, team);
   }
 
-  async searchMemory(input: { conversationId: string; query: string; scope: 'all' | 'memory' | 'conversations'; limit?: number }): Promise<string> {
+  async searchMemory(input: {
+    conversationId: string;
+    query: string;
+    scope: 'all' | 'memory' | 'conversations';
+    limit?: number;
+    /** Only hits newer than this (epoch ms), from `memory_search`'s `since`. */
+    since?: number;
+  }): Promise<string> {
     const { bot, team } = await this.whoIs(input.conversationId);
     const query = input.query.trim();
     if (!query) return '请给出检索关键词。';
@@ -828,31 +877,43 @@ export class Platform {
     const parts: string[] = [];
 
     if (input.scope !== 'conversations') {
-      const memoryHits = this.searchMemoryDocs(query, bot, team, limit);
+      const memoryHits = this.searchMemoryDocs(query, bot, team, limit, input.since);
       if (memoryHits.length > 0) parts.push(`【记忆文件】\n${memoryHits.join('\n')}`);
     }
     if (input.scope !== 'memory') {
-      const hits = this.searchChunks(query, bot, team, limit);
+      const hits = this.searchChunks(query, bot, team, limit, input.since);
       if (hits.length > 0) parts.push(`【历史会话】\n${hits.join('\n')}`);
     }
     return parts.length > 0 ? parts.join('\n\n') : `没有找到与「${query}」相关的记忆。`;
   }
 
-  private searchMemoryDocs(query: string, bot: BotConfig, team: TeamConfig | undefined, limit: number): string[] {
+  private searchMemoryDocs(
+    query: string,
+    bot: BotConfig,
+    team: TeamConfig | undefined,
+    limit: number,
+    since?: number,
+  ): string[] {
     const owners: { scope: string; owner: string }[] = [
       { scope: 'user', owner: 'global' },
       { scope: 'bot', owner: bot.id },
     ];
     if (team) owners.push({ scope: 'team', owner: team.id });
     return this.memoryDb
-      .searchDocs(query, owners, limit)
+      .searchDocs(query, owners, limit, since)
       .map((hit) => `· [${hit.scope}] ${path.basename(hit.path)}\n  ${hit.text.slice(0, 300).replace(/\n/g, ' ')}`);
   }
 
-  private searchChunks(query: string, bot: BotConfig, team: TeamConfig | undefined, limit: number): string[] {
+  private searchChunks(
+    query: string,
+    bot: BotConfig,
+    team: TeamConfig | undefined,
+    limit: number,
+    since?: number,
+  ): string[] {
     const scopes = team ? [bot.id, team.id] : [bot.id];
     return this.memoryDb
-      .searchChunks(query, scopes, limit)
+      .searchChunks(query, scopes, limit, since)
       .sort((a, b) => b.ts - a.ts)
       .slice(0, limit)
       .map((hit) => `· [会话 ${hit.conversationId}] ${hit.text.slice(0, 400).replace(/\n/g, ' ')}`);

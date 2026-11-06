@@ -93,7 +93,7 @@ const Worker = defineTask<WorkerInput, WorkerState, { answer: string }, object>(
   version: 1,
   initial: () => ({ phase: 'open' }),
   phases: {
-    open: async (task, runtime, ctx) => {
+    open: async (_task, runtime, ctx) => {
       trace(`worker ${runtime.taskId} open`);
       await runtime.commit(async (tx) => {
         const existing = (await tx.scanConversations({ ownerTaskId: runtime.taskId }, 1)).items[0];
@@ -174,8 +174,7 @@ const Subagent = defineExtension({
         return {
           output: [{ type: 'text', text: `worker started: ${id}` }],
           structuredOutput: undefined,
-          // SAFETY: task ids are branded numbers; JSON details need the string form.
-        details: { taskId: id as unknown as string },
+          details: { taskId: String(id) },
         };
       },
     }),
@@ -263,9 +262,9 @@ async function main() {
   if (!workerTask) throw new Error('worker task not found');
   record('task-graph', liveNodes.length > 0, `${liveNodes.length} live task(s) in graph`);
 
-  const childId = workerTask.record.state.checkpoint
-    ? ((workerTask.record.state.checkpoint as WorkerState & { childId?: string }).childId as ConversationId | undefined)
-    : undefined;
+  // The checkpoint is stored as JSON; the worker's own phases guarantee the `childId` field here.
+  const checkpointState = workerTask.record.state.checkpoint as { childId?: ConversationId } | undefined;
+  const childId = checkpointState?.childId;
 
   // steer while the child runs
   let steered = false;
