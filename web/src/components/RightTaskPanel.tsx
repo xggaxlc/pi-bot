@@ -78,28 +78,36 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
   };
 
   return (
-    <aside className="w-80 sm:w-92 h-full flex flex-col bg-[#fcfcfd] border-l border-zinc-200/80 shadow-xs flex-shrink-0 animate-in slide-in-from-right duration-200 z-20">
-      {/* 顶部标题与关闭按钮 */}
-      <div className="flex items-center justify-between px-4 py-3.5 border-b border-zinc-200/70 bg-white">
-        <div className="flex items-center gap-2">
-          <div className="w-6 h-6 rounded-lg bg-zinc-100 flex items-center justify-center text-zinc-600">
-            <Layers className="w-3.5 h-3.5" />
-          </div>
-          <div>
-            <h3 className="text-[13px] font-semibold text-zinc-900 leading-none">协作任务</h3>
-            <span className="text-[10.5px] text-zinc-400 mt-0.5 block">跨智能体派工与对话流</span>
-          </div>
-        </div>
+    <>
+      {/* 移动端遮罩层 */}
+      <div
+        className="fixed inset-0 bg-black/40 backdrop-blur-xs z-40 md:hidden animate-in fade-in duration-200"
+        onClick={onClose}
+        aria-hidden="true"
+      />
 
-        <button
-          type="button"
-          onClick={onClose}
-          className="w-7 h-7 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors"
-          title="折叠面板"
-        >
-          <X className="w-4 h-4" />
-        </button>
-      </div>
+      <aside className="fixed inset-y-0 right-0 z-50 w-full sm:w-92 max-w-[92vw] h-full h-[100dvh] flex flex-col bg-[#fcfcfd] border-l border-zinc-200/80 shadow-2xl animate-in slide-in-from-right duration-200 md:static md:w-80 md:max-w-none md:shadow-xs md:z-20 md:flex-shrink-0 select-none">
+        {/* 顶部标题与关闭按钮 */}
+        <div className="flex items-center justify-between px-4 py-3.5 pt-safe border-b border-zinc-200/70 bg-white">
+          <div className="flex items-center gap-2">
+            <div className="w-6 h-6 rounded-lg bg-zinc-100 flex items-center justify-center text-zinc-600">
+              <Layers className="w-3.5 h-3.5" />
+            </div>
+            <div>
+              <h3 className="text-[13px] font-semibold text-zinc-900 leading-none">协作任务</h3>
+              <span className="text-[10.5px] text-zinc-400 mt-0.5 block">跨智能体派工与对话流</span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-7 h-7 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors cursor-pointer"
+            title="折叠面板"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
 
       {/* 快捷筛选器 */}
       <div className="flex items-center gap-1.5 px-4 py-2 border-b border-zinc-100 bg-white text-[11px]">
@@ -141,7 +149,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
       </div>
 
       {/* 任务列表区域 */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
+      <div className="flex-1 overflow-y-auto p-3 space-y-2.5 pb-safe">
         {filteredTasks.length === 0 ? (
           <div className="h-48 flex flex-col items-center justify-center text-center p-4">
             <Clock className="w-7 h-7 text-zinc-300 mb-2 stroke-[1.5]" />
@@ -205,5 +213,6 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
         )}
       </div>
     </aside>
+    </>
   );
 };

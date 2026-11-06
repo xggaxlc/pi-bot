@@ -32,20 +32,20 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
       : null;
 
   return (
-    <div className="bg-amber-50/70 border border-amber-200/90 rounded-2xl p-4 sm:p-5 shadow-xs space-y-3.5 my-3 animate-in fade-in zoom-in-98 duration-150">
+    <div className="bg-amber-50/70 border border-amber-200/90 rounded-2xl p-3.5 sm:p-5 shadow-xs space-y-3 sm:space-y-3.5 my-2.5 sm:my-3 animate-in fade-in zoom-in-98 duration-150">
       {/* 头部标题与状态胶囊 */}
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2 text-zinc-900 font-semibold text-[13.5px]">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2 text-zinc-900 font-semibold text-xs sm:text-[13.5px] min-w-0">
           <ShieldAlert className="w-4 h-4 text-amber-600 flex-shrink-0" />
-          <span>
+          <span className="truncate">
             <strong className="font-semibold text-zinc-900">{approval.botId}</strong> 申请执行{' '}
-            <code className="text-xs bg-amber-100/80 text-amber-900 px-1.5 py-0.5 rounded-md font-mono">
+            <code className="text-[11px] sm:text-xs bg-amber-100/80 text-amber-900 px-1.5 py-0.5 rounded-md font-mono">
               {approval.tool}
             </code>
           </span>
         </div>
 
-        <span className="text-[11px] font-medium bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full border border-amber-200/60 flex-shrink-0">
+        <span className="text-[10.5px] sm:text-[11px] font-medium bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full border border-amber-200/60 flex-shrink-0">
           待审批
         </span>
       </div>

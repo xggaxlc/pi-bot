@@ -34,7 +34,7 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 animate-in fade-in" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[90vw] max-w-[360px] bg-white rounded-2xl shadow-xl z-50 p-5 border border-zinc-200 outline-none">
+        <Dialog.Content className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[90vw] max-w-[360px] bg-white rounded-2xl shadow-xl z-50 p-4 sm:p-5 border border-zinc-200 outline-none">
           <div className="flex items-center justify-between pb-3 border-b border-zinc-100">
             <Dialog.Title className="text-sm font-bold text-zinc-900 flex items-center gap-2">
               <FolderPlus className="w-4 h-4 text-emerald-600" />

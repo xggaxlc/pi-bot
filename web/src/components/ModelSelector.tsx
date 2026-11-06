@@ -80,14 +80,16 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
       <DropdownMenu.Trigger asChild>
         <button
           type="button"
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 transition-colors select-none outline-none group"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 transition-colors select-none outline-none group cursor-pointer max-w-full"
         >
-          <Cpu className="w-3.5 h-3.5 text-zinc-400 group-hover:text-zinc-600" />
-          <span className="font-semibold text-zinc-800">{currentModelName}</span>
-          <span className="text-[11px] text-zinc-400 font-normal">
+          <Cpu className="w-3.5 h-3.5 text-zinc-400 group-hover:text-zinc-600 flex-shrink-0" />
+          <span className="font-semibold text-zinc-800 truncate max-w-[110px] xs:max-w-[150px] sm:max-w-[200px]">
+            {currentModelName}
+          </span>
+          <span className="text-[11px] text-zinc-400 font-normal flex-shrink-0">
             {formatThinkingLabel(currentThinking)}
           </span>
-          <ChevronUp className="w-3 h-3 text-zinc-400 group-hover:text-zinc-600" />
+          <ChevronUp className="w-3 h-3 text-zinc-400 group-hover:text-zinc-600 flex-shrink-0" />
         </button>
       </DropdownMenu.Trigger>
 
@@ -95,7 +97,8 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         <DropdownMenu.Content
           align="start"
           sideOffset={8}
-          className="w-76 bg-white rounded-2xl shadow-xl border border-zinc-200 p-2 z-50 text-xs animate-in fade-in-50 zoom-in-95 outline-none select-none"
+          collisionPadding={12}
+          className="w-76 max-w-[calc(100vw-24px)] bg-white rounded-2xl shadow-xl border border-zinc-200 p-2 z-50 text-xs animate-in fade-in-50 zoom-in-95 outline-none select-none"
         >
           {/* 搜索框 */}
           <div className="relative mb-2">

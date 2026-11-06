@@ -117,10 +117,10 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 animate-in fade-in" />
         <Dialog.Content
-          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[90vw] max-w-[560px] max-h-[86vh] bg-white rounded-2xl shadow-2xl z-50 flex flex-col overflow-hidden border border-zinc-200/90 outline-none overscroll-contain"
+          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[90vw] max-w-[560px] max-h-[90vh] max-h-[90dvh] bg-white rounded-2xl shadow-2xl z-50 flex flex-col overflow-hidden border border-zinc-200/90 outline-none overscroll-contain"
           aria-describedby="edit-bot-description"
         >
-          <div className="flex items-center justify-between px-6 pt-5 pb-4 border-b border-zinc-100">
+          <div className="flex items-center justify-between px-4 sm:px-6 pt-4 sm:pt-5 pb-3 sm:pb-4 border-b border-zinc-100">
             <div className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-xl bg-zinc-100 flex items-center justify-center text-zinc-700">
                 <Pencil className="w-4 h-4" />
@@ -135,14 +135,14 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
               </div>
             </div>
             <Dialog.Close asChild>
-              <button type="button" className="rounded-full p-1.5 text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100" aria-label="关闭">
+              <button type="button" className="rounded-full p-1.5 text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors" aria-label="关闭">
                 <X className="w-4 h-4" />
               </button>
             </Dialog.Close>
           </div>
 
           <form onSubmit={handleSubmit} className="flex flex-col min-h-0">
-            <div className="px-6 py-4 space-y-4 text-xs overflow-y-auto overscroll-contain">
+            <div className="px-4 sm:px-6 py-4 space-y-4 text-xs overflow-y-auto overscroll-contain">
               {loading ? (
                 <p className="py-8 text-center text-zinc-400">正在读取…</p>
               ) : (
@@ -276,16 +276,16 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
               )}
             </div>
 
-            <div className="px-6 py-3.5 border-t border-zinc-100 bg-[#fafafa] flex items-center justify-end gap-2">
+            <div className="px-4 sm:px-6 py-3 sm:py-3.5 pb-safe border-t border-zinc-100 bg-[#fafafa] flex items-center justify-end gap-2">
               <Dialog.Close asChild>
-                <button type="button" className="px-3 py-1.5 rounded-xl text-xs text-zinc-600 hover:bg-zinc-100">
+                <button type="button" className="px-3 py-1.5 rounded-xl text-xs text-zinc-600 hover:bg-zinc-100 cursor-pointer">
                   取消
                 </button>
               </Dialog.Close>
               <button
                 type="submit"
                 disabled={loading || saving}
-                className="px-4 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 disabled:bg-zinc-300 text-white text-xs font-medium"
+                className="px-4 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 disabled:bg-zinc-300 text-white text-xs font-medium cursor-pointer"
               >
                 {saving ? '保存中…' : '保存'}
               </button>
