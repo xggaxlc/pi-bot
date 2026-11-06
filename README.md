@@ -40,14 +40,20 @@
 npm install
 ```
 
-### 2. 启动服务
+### 2. 构建前端（首次运行必做）
+```bash
+npm run build:web
+# 产物输出到 public/（assets/ + index.html），该目录不入库
+```
+
+### 3. 启动服务
 ```bash
 npm start
 # 或者开发热重载模式：
 npm run dev
 ```
 
-### 3. 打开浏览器访问
+### 4. 打开浏览器访问
 ```
 http://localhost:3210
 ```
@@ -61,8 +67,9 @@ pi-bot/
 ├── data/                      # 项目配置、聊天记录与任务状态持久化存储
 │   ├── projects.json          # 已注册项目元数据
 │   └── projects/{id}/         # 各项目的独立消息与任务数据
-├── public/                    # 极客风格 Web 前端
-│   └── index.html             # 单页响应式应用（Tailwind + Markdown + SSE）
+├── public/                    # Web 前端静态目录（构建产物，不入库，由 npm run build:web 生成）
+│   └── index.html             # Vite 构建入口页（引用 assets/ 下带 hash 的资源）
+├── web/                       # 前端源码（React + Vite + Tailwind）
 ├── src/                       # 后端核心源码
 │   ├── types.ts               # 核心数据结构与接口定义
 │   ├── storage.ts             # 项目与任务持久化引擎
