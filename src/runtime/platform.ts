@@ -13,7 +13,6 @@ import { BotDb } from '../db.js';
 import type { ApprovalRequest } from '../db.js';
 import { DomainStore } from '../domain/store.js';
 import { estimateTokens, loadCompactionSettings, reserveFromTrigger } from '../domain/compaction.js';
-import { loadSecurityPolicy } from '../domain/security.js';
 import { getSpec, resolveSettings, triggerTokensForModel } from '../domain/settings.js';
 import type { BotConfig, BoardTask } from '../domain/types.js';
 import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
@@ -38,15 +37,7 @@ import type { AssignmentInput } from './assignment.js';
 const log = createLogger('platform');
 const ctx: Context = BACKGROUND_CONTEXT;
 
-import type {
-  CompactionFailureView,
-  CompactionView,
-  LiveStateView,
-  QueuedSubmission,
-  ThreadAttachment,
-  ThreadEntry,
-  ThreadListener,
-} from './live-view.js';
+import type { LiveStateView, ThreadAttachment, ThreadEntry, ThreadListener } from './live-view.js';
 import { createLiveView } from './live-view.js';
 
 export type {
@@ -217,8 +208,13 @@ export class Platform {
     for (const subscription of this.subscriptions.values()) subscription.stop();
     this.subscriptions.clear();
     this.live.clearContextTokens();
-    // Write the pending index batch while the memory database is still open.
-    this.live.flushIndexNow();
+    // Write the pending index batch while the memory database is still open. A throwing flush must not skip
+    // the closes below, or the connections leak on a shutdown that is already failing.
+    try {
+      this.live.flushIndexNow();
+    } catch (error) {
+      log.warn('flush index on stop failed', error);
+    }
     try {
       await this.harness?.close(ctx);
       await this.storage?.close(ctx);

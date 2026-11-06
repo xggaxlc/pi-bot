@@ -6,10 +6,7 @@ import { CAPABILITIES, effectiveRules, isDangerousCommand, isInside, loadSecurit
 import type { Capability } from '../domain/security.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
-import { createLogger } from '../log.js';
 import type { EventBus } from './events.js';
-
-const log = createLogger('platform');
 
 /** What the security policy says about one tool call. */
 export type Decision = { decision: 'allow' | 'ask' | 'deny'; capability: string; reason: string };
