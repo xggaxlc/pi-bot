@@ -63,23 +63,23 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 animate-in fade-in transition-opacity" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[92vw] max-w-[620px] h-[85vh] max-h-[720px] bg-white rounded-3xl shadow-2xl z-50 flex flex-col overflow-hidden border border-zinc-200 outline-none animate-in zoom-in-95">
+        <Dialog.Content className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] max-w-[620px] h-[88vh] h-[88dvh] max-h-[720px] bg-white rounded-3xl shadow-2xl z-50 flex flex-col overflow-hidden border border-zinc-200 outline-none animate-in zoom-in-95">
           {/* 顶部胶囊导航（复刻截图 2 顶部红箭头指向的胶囊） */}
-          <div className="pt-5 pb-3 px-6 flex items-center justify-between border-b border-zinc-100 select-none bg-white">
+          <div className="pt-4 pb-3 px-3 sm:px-6 flex items-center justify-between border-b border-zinc-100 select-none bg-white">
             <div className="w-8"></div>
 
             {/* 居中双向 Bot 胶囊 */}
-            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-zinc-100/90 border border-zinc-200/80 shadow-2xs">
-              <div className="flex items-center gap-1.5 font-semibold text-xs text-zinc-800">
+            <div className="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-1 sm:py-1.5 rounded-full bg-zinc-100/90 border border-zinc-200/80 shadow-2xs max-w-[calc(100%-48px)]">
+              <div className="flex items-center gap-1.5 font-semibold text-xs text-zinc-800 min-w-0">
                 <BotAvatarIcon avatar={fromBot?.avatar} name={botAName} size="sm" />
-                <span>{botAName}</span>
+                <span className="truncate max-w-[65px] xs:max-w-[100px] sm:max-w-[140px]">{botAName}</span>
               </div>
 
-              <ArrowLeftRight className="w-3.5 h-3.5 text-zinc-400" />
+              <ArrowLeftRight className="w-3.5 h-3.5 text-zinc-400 flex-shrink-0" />
 
-              <div className="flex items-center gap-1.5 font-semibold text-xs text-zinc-800">
+              <div className="flex items-center gap-1.5 font-semibold text-xs text-zinc-800 min-w-0">
                 <BotAvatarIcon avatar={toBot?.avatar} name={botBName} size="sm" />
-                <span>{botBName}</span>
+                <span className="truncate max-w-[65px] xs:max-w-[100px] sm:max-w-[140px]">{botBName}</span>
               </div>
             </div>
 
@@ -87,7 +87,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
             <Dialog.Close asChild>
               <button
                 type="button"
-                className="w-8 h-8 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors"
+                className="w-8 h-8 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors flex-shrink-0"
                 aria-label="关闭"
               >
                 <X className="w-4 h-4" />
@@ -96,7 +96,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
           </div>
 
           {/* 中间传话流滚动区（复刻截图 2 的聊天气泡交互） */}
-          <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6 bg-white">
+          <div className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 sm:py-5 space-y-4 sm:space-y-6 bg-white">
             {loading ? (
               <div className="h-full flex items-center justify-center text-xs text-zinc-400">
                 加载传话记录中…

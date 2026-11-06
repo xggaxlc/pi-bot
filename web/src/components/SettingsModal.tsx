@@ -67,8 +67,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 transition-opacity animate-in fade-in duration-150" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[90vw] max-w-[540px] max-h-[86vh] bg-white rounded-2xl shadow-2xl z-50 flex flex-col overflow-hidden border border-zinc-200/90 outline-none animate-in zoom-in-95 duration-150 overscroll-contain">
-          <div className="flex items-center justify-between px-6 pt-5 pb-4 border-b border-zinc-100">
+        <Dialog.Content className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[90vw] max-w-[540px] max-h-[90vh] max-h-[90dvh] bg-white rounded-2xl shadow-2xl z-50 flex flex-col overflow-hidden border border-zinc-200/90 outline-none animate-in zoom-in-95 duration-150 overscroll-contain">
+          <div className="flex items-center justify-between px-4 sm:px-6 pt-4 sm:pt-5 pb-3 sm:pb-4 border-b border-zinc-100">
             <div className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-xl bg-zinc-100 flex items-center justify-center text-zinc-700">
                 <Cpu className="w-4 h-4" />
@@ -94,7 +94,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </Dialog.Close>
           </div>
 
-          <div className="p-6 space-y-4 text-xs overflow-y-auto overscroll-contain">
+          <div className="p-4 sm:p-6 space-y-4 text-xs overflow-y-auto overscroll-contain">
             <form onSubmit={handleSaveCompaction} className="space-y-3 rounded-2xl border border-zinc-200/90 p-4 bg-white shadow-2xs">
               <div>
                 <h3 className="font-medium text-zinc-800">全局压缩</h3>
@@ -110,7 +110,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <button
                   type="submit"
                   disabled={saving}
-                  className="px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 disabled:bg-zinc-300 text-white text-xs font-medium"
+                  className="px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 disabled:bg-zinc-300 text-white text-xs font-medium cursor-pointer"
                 >
                   {saving ? '保存中…' : '保存压缩设置'}
                 </button>
@@ -119,7 +119,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {currentBot ? (
               <div className="space-y-4">
-                <div className="flex items-center justify-between p-3 rounded-2xl bg-zinc-50 border border-zinc-200/80">
+                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between p-3 rounded-2xl bg-zinc-50 border border-zinc-200/80 gap-2.5">
                   <div className="flex items-center gap-2.5 min-w-0">
                     <BotAvatarIcon avatar={currentBot.avatar} name={currentBot.name} size="md" />
                     <div className="min-w-0">
@@ -127,13 +127,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </div>
 
-                  <div className="relative flex-shrink-0">
+                  <div className="relative flex-shrink-0 w-full sm:w-auto">
                     <label htmlFor="settings-bot" className="sr-only">选择智能体</label>
                     <select
                       id="settings-bot"
                       value={currentBot.id}
                       onChange={(e) => setSelectedBotId(e.target.value)}
-                      className="appearance-none bg-white border border-zinc-200/90 rounded-xl px-3 py-1.5 pr-8 text-xs font-medium text-zinc-700 cursor-pointer outline-none shadow-2xs hover:border-zinc-300 transition-colors"
+                      className="w-full sm:w-auto appearance-none bg-white border border-zinc-200/90 rounded-xl px-3 py-1.5 pr-8 text-xs font-medium text-zinc-700 cursor-pointer outline-none shadow-2xs hover:border-zinc-300 transition-colors"
                     >
                       {allBots.map((b) => (
                         <option key={b.id} value={b.id}>
@@ -219,11 +219,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
           </div>
 
-          <div className="px-6 py-3.5 border-t border-zinc-100 bg-[#fafafa] flex items-center justify-end">
+          <div className="px-4 sm:px-6 py-3 sm:py-3.5 pb-safe border-t border-zinc-100 bg-[#fafafa] flex items-center justify-end">
             <button
               type="button"
               onClick={() => onOpenChange(false)}
-              className="px-4 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-medium transition-colors shadow-2xs"
+              className="px-4 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-medium transition-colors shadow-2xs cursor-pointer"
             >
               完成
             </button>

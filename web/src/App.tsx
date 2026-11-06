@@ -44,6 +44,7 @@ export default function App() {
   const [liveState, setLiveState] = useState<LiveStateView | null>(null);
   const [tasks, setTasks] = useState<TeamTask[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   
   // 弹窗状态
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -495,7 +496,7 @@ export default function App() {
   const activeBot = bots.find((b) => b.id === activeBotId) || null;
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-white text-zinc-900 font-sans">
+    <div className="flex h-full h-[100dvh] w-full overflow-hidden bg-white text-zinc-900 font-sans relative">
       {/* 左侧边栏 */}
       <Sidebar
         bots={bots}
@@ -504,7 +505,12 @@ export default function App() {
         botStatuses={botStatuses}
         isLiveRunning={Boolean(liveState?.running)}
         approvals={approvals}
-        onSelectBot={setActiveBotId}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
+        onSelectBot={(botId) => {
+          setActiveBotId(botId);
+          setMobileMenuOpen(false);
+        }}
         onOpenSettings={() => setSettingsOpen(true)}
         onCreateBot={() => setCreateBotOpen(true)}
         onCreateGroup={() => setCreateGroupOpen(true)}
@@ -524,9 +530,13 @@ export default function App() {
         liveState={liveState}
         tasks={tasks}
         approvals={approvals}
+        onOpenMobileMenu={() => setMobileMenuOpen(true)}
         onSendMessage={handleSendMessage}
         onResetThread={handleResetThread}
-        onSelectBot={setActiveBotId}
+        onSelectBot={(botId) => {
+          setActiveBotId(botId);
+          setMobileMenuOpen(false);
+        }}
         onUpdateBot={handleUpdateBot}
         onSteerQueue={handleSteerQueue}
         onCancelQueue={handleCancelQueue}

@@ -22,6 +22,7 @@ import {
   ShieldAlert,
   Pencil,
   FileText,
+  Menu,
 } from 'lucide-react';
 import { attachmentError, classifyFile, FILE_ACCEPT, MAX_ATTACHMENTS, PASTE_FILE_CHARS, pasteFileName, type AttachmentKind } from '../lib/attachments';
 
@@ -33,6 +34,7 @@ interface ChatAreaProps {
   liveState: LiveStateView | null;
   tasks: TeamTask[];
   approvals?: ApprovalRequest[];
+  onOpenMobileMenu?: () => void;
   onSendMessage: (text: string, mode?: SendMode, files?: File[]) => Promise<void>;
   onResetThread: () => Promise<void>;
   onSelectBot: (botId: string) => void;
@@ -51,6 +53,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   liveState,
   tasks,
   approvals = [],
+  onOpenMobileMenu,
   onSendMessage,
   onResetThread,
   onSelectBot,
@@ -297,31 +300,47 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   return (
     <div className="flex-1 h-full bg-[#fbfbfb] flex flex-col overflow-hidden relative">
       {/* 顶部轻量栏 */}
-      <div className="h-11 px-6 border-b border-zinc-200/60 bg-white/70 backdrop-blur-xs flex items-center justify-between select-none">
-        <div className="flex items-center gap-2">
-          <span className="font-semibold text-xs text-zinc-900">
+      <div className="h-12 px-3 sm:px-6 pt-safe border-b border-zinc-200/60 bg-white/80 backdrop-blur-md flex items-center justify-between select-none z-10">
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={onOpenMobileMenu}
+            className="md:hidden p-1.5 -ml-1 rounded-lg text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 transition-colors cursor-pointer"
+            aria-label="打开侧边栏"
+            title="打开智能体列表"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
+
+          {activeBot && (
+            <div className="md:hidden flex-shrink-0 cursor-pointer" onClick={onOpenMobileMenu}>
+              <BotAvatarIcon avatar={activeBot.avatar} name={activeBot.name} size="xs" />
+            </div>
+          )}
+
+          <span className="font-semibold text-xs text-zinc-900 truncate max-w-[140px] sm:max-w-none">
             {activeBot?.name || '选择一个智能体'}
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1 sm:gap-1.5 flex-shrink-0">
           {activeBot && (
             <button
               type="button"
               onClick={onResetThread}
-              className="flex items-center gap-1 px-2.5 py-1 text-xs text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 rounded-lg transition-colors cursor-pointer"
+              className="flex items-center gap-1 px-2 sm:px-2.5 py-1 text-xs text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 rounded-lg transition-colors cursor-pointer"
               title="清空当前会话并开启新话题"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>新话题</span>
+              <span className="hidden sm:inline">新话题</span>
             </button>
           )}
 
-          {/* 右侧面板折叠开关 (复刻截图 3) */}
+          {/* 右侧面板折叠开关 */}
           <button
             type="button"
             onClick={() => setRightPanelOpen(!rightPanelOpen)}
-            className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+            className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer relative ${
               rightPanelOpen
                 ? 'bg-zinc-200/90 text-zinc-900 shadow-2xs'
                 : 'text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100'
@@ -329,35 +348,38 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             title={rightPanelOpen ? '折叠协作任务面板' : '展开协作任务面板'}
           >
             <PanelRight className="w-4 h-4" />
+            {tasks.filter((t) => t.status === 'running').length > 0 && (
+              <span className="w-1.5 h-1.5 rounded-full bg-blue-500 absolute top-1 right-1" />
+            )}
           </button>
         </div>
       </div>
 
       {/* 其它 Bot 待审批提示横幅 */}
       {otherPendingApprovals.length > 0 && (
-        <div className="bg-amber-50/90 border-b border-amber-200/80 px-4 py-2 flex items-center justify-between text-xs text-amber-900 z-10 animate-in fade-in select-none">
-          <div className="flex items-center gap-2">
+        <div className="bg-amber-50/90 border-b border-amber-200/80 px-3 sm:px-4 py-2 flex items-center justify-between text-xs text-amber-900 z-10 animate-in fade-in select-none gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <ShieldAlert className="w-3.5 h-3.5 text-amber-600 flex-shrink-0" />
-            <span>
-              智能体 <strong className="font-semibold">{otherPendingApprovals[0].botId}</strong> 正在等待危险操作安全审批
+            <span className="truncate">
+              智能体 <strong className="font-semibold">{otherPendingApprovals[0].botId}</strong> 等待审批
             </span>
           </div>
           <button
             type="button"
             onClick={() => onSelectBot(otherPendingApprovals[0].botId)}
-            className="text-amber-800 font-semibold hover:underline flex items-center gap-1 cursor-pointer text-xs"
+            className="text-amber-800 font-semibold hover:underline flex items-center gap-1 cursor-pointer text-xs flex-shrink-0"
           >
-            前往处理 →
+            处理 →
           </button>
         </div>
       )}
 
       {/* 主体双栏区域：左侧聊天，右侧折叠协作任务面板 */}
-      <div className="flex-1 flex overflow-hidden min-h-0">
+      <div className="flex-1 flex overflow-hidden min-h-0 relative">
         {/* 左侧消息主区域 */}
         <div className="flex-1 flex flex-col min-w-0 h-full">
           {/* 聊天内容滚动容器 */}
-          <div className="flex-1 overflow-y-auto px-4 sm:px-12 py-6 space-y-4">
+          <div className="flex-1 overflow-y-auto px-3 sm:px-12 py-3 sm:py-6 space-y-3 sm:space-y-4">
         {entries.length === 0 && (!liveState || !liveState.running) ? (
           <div className="h-full flex flex-col items-center justify-center text-center p-8 select-none">
             {activeBot && (
@@ -586,7 +608,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       </div>
 
       {/* 底部输入框。还没发出去的消息钉在输入框上方，不进对话流。 */}
-      <div className="p-4 sm:px-12 pb-5 bg-gradient-to-t from-[#fbfbfb] via-[#fbfbfb] to-transparent">
+      <div className="p-2.5 sm:px-12 pb-safe bg-gradient-to-t from-[#fbfbfb] via-[#fbfbfb] to-transparent">
         {liveState?.queue && liveState.queue.length > 0 && (
           <div className="mb-2 space-y-1.5">
             {liveState.queue.map((item) => {
@@ -764,7 +786,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   ? `给 ${activeBot?.name || '智能体'} 发消息。Enter 排队，也可以直接打断`
                   : `给 ${activeBot?.name || '智能体'} 发消息`
               }
-              className="flex-1 bg-transparent border-0 outline-none text-xs sm:text-[13.5px] text-zinc-800 placeholder:text-zinc-400 px-1 py-1.5 resize-y min-h-[36px] max-h-[180px] leading-relaxed"
+              className="flex-1 bg-transparent border-0 outline-none text-[16px] sm:text-[13.5px] text-zinc-800 placeholder:text-zinc-400 px-1 py-1.5 resize-y min-h-[36px] max-h-[180px] leading-relaxed"
             />
           </div>
 
@@ -784,22 +806,22 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   onClick={() => handleSend('interrupt')}
                   disabled={(!inputText.trim() && pendingFiles.length === 0) || sending}
                   title="停掉当前回复，马上发送这条。已经排队的消息会排到它后面。"
-                  className={`px-2.5 h-7 rounded-full text-[11px] font-medium ${
+                  className={`px-2.5 h-7 rounded-full text-[11px] font-medium transition-colors ${
                     (inputText.trim() || pendingFiles.length > 0) && !sending
-                      ? 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'
+                      ? 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 active:bg-amber-200 cursor-pointer'
                       : 'bg-zinc-100 text-zinc-300 cursor-not-allowed'
                   }`}
                 >
-                  直接打断
+                  打断
                 </button>
               )}
               <button
                 type="button"
                 onClick={() => handleSend()}
                 disabled={(!inputText.trim() && pendingFiles.length === 0) || sending}
-                className={`w-7 h-7 rounded-full flex items-center justify-center transition-all ${
+                className={`w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all ${
                   (inputText.trim() || pendingFiles.length > 0) && !sending
-                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs'
+                    ? 'bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white shadow-xs cursor-pointer'
                     : 'bg-zinc-100 text-zinc-300 cursor-not-allowed'
                 }`}
                 title={liveState?.running ? '加入排队' : '发送'}
@@ -814,12 +836,14 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           )}
         </div>
 
-        <div className="flex items-center justify-end text-[10.5px] text-zinc-400 px-4 pt-1.5 select-none">
+        <div className="flex items-center justify-end text-[10.5px] text-zinc-400 px-2 sm:px-4 pt-1.5 select-none">
           <span>
-            {liveState?.running
-              ? 'Enter 排队，Ctrl/⌘Enter 干预，Ctrl/⌘⇧Enter 直接打断，Shift+Enter 换行'
-              : 'Enter 发送，Shift+Enter 换行'}
-            <span className="mx-1.5">·</span>
+            <span className="hidden sm:inline">
+              {liveState?.running
+                ? 'Enter 排队，Ctrl/⌘Enter 干预，Ctrl/⌘⇧Enter 直接打断，Shift+Enter 换行'
+                : 'Enter 发送，Shift+Enter 换行'}
+              <span className="mx-1.5">·</span>
+            </span>
             <span>长文本粘贴会存成文件</span>
           </span>
         </div>

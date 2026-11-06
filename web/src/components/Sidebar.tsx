@@ -16,6 +16,7 @@ import {
   Sparkles,
   ShieldAlert,
   Pencil,
+  X,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -25,6 +26,8 @@ interface SidebarProps {
   botStatuses?: Record<string, string>;
   isLiveRunning?: boolean;
   approvals?: ApprovalRequest[];
+  mobileOpen?: boolean;
+  onCloseMobile?: () => void;
   onSelectBot: (botId: string) => void;
   onOpenSettings: () => void;
   onCreateBot: () => void;
@@ -43,6 +46,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   botStatuses = {},
   isLiveRunning = false,
   approvals = [],
+  mobileOpen = false,
+  onCloseMobile,
   onSelectBot,
   onOpenSettings,
   onCreateBot,
@@ -98,7 +103,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return (
       <div
         key={bot.id}
-        onClick={() => onSelectBot(bot.id)}
+        onClick={() => {
+          onSelectBot(bot.id);
+          onCloseMobile?.();
+        }}
         className={`group relative w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-left transition-all cursor-pointer ${
           isActive
             ? 'bg-zinc-200/90 text-zinc-900 shadow-2xs font-medium'
@@ -137,7 +145,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <DropdownMenu.Trigger asChild>
               <button
                 type="button"
-                className="w-6 h-6 rounded-md flex items-center justify-center opacity-30 group-hover:opacity-100 hover:bg-zinc-300/60 text-zinc-500 hover:text-zinc-800 transition-all"
+                className="w-6 h-6 rounded-md flex items-center justify-center opacity-70 md:opacity-30 md:group-hover:opacity-100 hover:bg-zinc-300/60 text-zinc-500 hover:text-zinc-800 transition-all cursor-pointer"
                 title="更多操作"
               >
                 <MoreVertical className="w-3.5 h-3.5" />
@@ -223,29 +231,59 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   return (
-    <aside className="w-[250px] h-full bg-[#f5f5f7] flex flex-col border-r border-zinc-200/80 select-none">
-      {/* 顶部主 Bot 焦点区 */}
-      <div className="p-4 flex flex-col items-center justify-center border-b border-zinc-200/60 bg-gradient-to-b from-[#fafafa] to-[#f5f5f7]">
-        {activeBot ? (
-          <div className="flex flex-col items-center gap-1.5 cursor-pointer group">
-            <BotAvatarIcon
-              avatar={activeBot.avatar}
-              name={activeBot.name}
-              size="xl"
-              badge={isBotActive(activeBot.id) ? '⚡' : undefined}
-              className="group-hover:scale-105 transition-transform"
-            />
-            <div className="font-semibold text-xs text-zinc-900 tracking-tight flex items-center gap-1.5 mt-0.5">
-              <span>{activeBot.name}</span>
-              {isBotActive(activeBot.id) && (
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-              )}
+    <>
+      {/* 移动端遮罩层 */}
+      <div
+        className={`fixed inset-0 bg-black/40 backdrop-blur-xs z-40 md:hidden transition-opacity duration-200 ${
+          mobileOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
+        }`}
+        onClick={onCloseMobile}
+        aria-hidden="true"
+      />
+
+      <aside
+        className={`fixed inset-y-0 left-0 z-50 w-[270px] max-w-[85vw] h-full h-[100dvh] bg-[#f5f5f7] flex flex-col border-r border-zinc-200/80 shadow-2xl transition-transform duration-200 ease-out md:static md:w-[250px] md:h-full md:shadow-none md:translate-x-0 select-none ${
+          mobileOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
+        }`}
+      >
+        {/* 顶部主 Bot 焦点区 */}
+        <div className="relative p-4 pt-safe flex flex-col items-center justify-center border-b border-zinc-200/60 bg-gradient-to-b from-[#fafafa] to-[#f5f5f7]">
+          {onCloseMobile && (
+            <button
+              type="button"
+              onClick={onCloseMobile}
+              className="md:hidden absolute top-3 right-3 p-1.5 rounded-lg text-zinc-400 hover:text-zinc-700 hover:bg-zinc-200/60 transition-colors"
+              aria-label="关闭侧边栏"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+          {activeBot ? (
+            <div
+              className="flex flex-col items-center gap-1.5 cursor-pointer group"
+              onClick={() => {
+                onSelectBot(activeBot.id);
+                onCloseMobile?.();
+              }}
+            >
+              <BotAvatarIcon
+                avatar={activeBot.avatar}
+                name={activeBot.name}
+                size="xl"
+                badge={isBotActive(activeBot.id) ? '⚡' : undefined}
+                className="group-hover:scale-105 transition-transform"
+              />
+              <div className="font-semibold text-xs text-zinc-900 tracking-tight flex items-center gap-1.5 mt-0.5">
+                <span>{activeBot.name}</span>
+                {isBotActive(activeBot.id) && (
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                )}
+              </div>
             </div>
-          </div>
-        ) : (
-          <div className="text-xs text-zinc-400 py-4">暂无智能体</div>
-        )}
-      </div>
+          ) : (
+            <div className="text-xs text-zinc-400 py-4">暂无智能体</div>
+          )}
+        </div>
 
       {/* 智能体列表滚动区 */}
       <div className="flex-1 overflow-y-auto px-2 py-3 space-y-4">
@@ -361,7 +399,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* 底部真实系统状态与操作栏 */}
-      <div className="p-3 border-t border-zinc-200/70 bg-[#fafafa]/90 flex items-center justify-between">
+      <div className="p-3 pb-safe border-t border-zinc-200/70 bg-[#fafafa]/90 flex items-center justify-between">
         <div className="flex items-center gap-2 text-zinc-600 text-xs">
           <span className="w-2 h-2 rounded-full bg-emerald-500 shadow-xs"></span>
           <span className="font-medium text-[11.5px] text-zinc-700">Pi-Bot 平台</span>
@@ -370,24 +408,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="flex items-center gap-1 text-zinc-400">
           <button
             type="button"
-            onClick={onCreateGroup}
-            className="p-1.5 rounded-lg hover:text-zinc-800 hover:bg-zinc-200/60 transition-colors"
+            onClick={() => {
+              onCreateGroup();
+              onCloseMobile?.();
+            }}
+            className="p-1.5 rounded-lg hover:text-zinc-800 hover:bg-zinc-200/60 transition-colors cursor-pointer"
             title="新建文件夹/分组"
           >
             <FolderPlus className="w-4 h-4" />
           </button>
           <button
             type="button"
-            onClick={onCreateBot}
-            className="p-1.5 rounded-lg hover:text-zinc-800 hover:bg-zinc-200/60 transition-colors"
+            onClick={() => {
+              onCreateBot();
+              onCloseMobile?.();
+            }}
+            className="p-1.5 rounded-lg hover:text-zinc-800 hover:bg-zinc-200/60 transition-colors cursor-pointer"
             title="新建智能体"
           >
             <Plus className="w-4 h-4" />
           </button>
           <button
             type="button"
-            onClick={onOpenSettings}
-            className="p-1.5 rounded-lg hover:text-zinc-800 hover:bg-zinc-200/60 transition-colors"
+            onClick={() => {
+              onOpenSettings();
+              onCloseMobile?.();
+            }}
+            className="p-1.5 rounded-lg hover:text-zinc-800 hover:bg-zinc-200/60 transition-colors cursor-pointer"
             title="平台与模型设置"
           >
             <Settings className="w-4 h-4" />
@@ -429,5 +476,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
         }}
       />
     </aside>
+    </>
   );
 };
