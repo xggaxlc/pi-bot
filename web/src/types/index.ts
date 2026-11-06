@@ -145,6 +145,10 @@ export interface LiveStateView {
   turns?: number;
   /** 会话的工具轮次上限；缺省表示无上限。 */
   maxTurns?: number;
+  /** 最近一次模型响应的 prompt token 数（input + cacheRead + cacheWrite）≈ 当前上下文已用。 */
+  contextTokens?: number;
+  /** 该会话模型的上下文窗口；目录不认识该模型时缺省。 */
+  contextWindow?: number;
 }
 
 export type TaskStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'timeout';

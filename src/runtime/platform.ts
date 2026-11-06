@@ -86,12 +86,19 @@ export interface LiveStateView {
   turns?: number;
   /** The conversation's cap, so a UI can show `turns/maxTurns`. */
   maxTurns?: number;
+  /** Prompt tokens of the last model response (input + cacheRead + cacheWrite) ≈ the context in use. */
+  contextTokens?: number;
+  /** The conversation model's context window; absent when the catalog does not know it. */
+  contextWindow?: number;
 }
 
 export interface ThreadListener {
   onEntries(entries: ThreadEntry[]): void;
   onLive(state: LiveStateView): void;
 }
+
+/** `lastContextTokens` cap: conversations are few, this only guards against unbounded growth. */
+const CONTEXT_TOKEN_CACHE_MAX = 256;
 
 /** `transcriptForTask` paging: page size, and a cap so a long dm cannot be scanned without bound. */
 const TRANSCRIPT_PAGE = 200;
@@ -132,6 +139,13 @@ export class Platform {
   private assignmentTask!: ReturnType<typeof createAssignmentTask>;
   private storage!: Awaited<ReturnType<typeof openNodeSqliteStorage>>;
   private readonly subscriptions = new Map<string, { listeners: Set<ThreadListener>; seen: Set<string>; stop: () => void }>();
+  /**
+   * Last prompt-token count per conversation. `pi.live.generation` is emptied when a run ends, but the
+   * context that was just sent is still the context in use, so the last number is kept and reused. Bounded
+   * by size rather than dropped on unsubscribe: the client unsubscribes whenever it switches bots, and
+   * dropping the value there would blank the indicator until the next reply.
+   */
+  private readonly lastContextTokens = new Map<string, number>();
   private readonly alwaysAllow = new Set<string>();
   private readonly pendingApprovals = new Map<string, (approved: boolean) => void>();
   private readonly entryTimes = new Map<string, number>();
@@ -223,6 +237,7 @@ export class Platform {
   async stop(): Promise<void> {
     for (const subscription of this.subscriptions.values()) subscription.stop();
     this.subscriptions.clear();
+    this.lastContextTokens.clear();
     try {
       await this.harness?.close(ctx);
       await this.storage?.close(ctx);
@@ -685,6 +700,20 @@ export class Platform {
     } | undefined;
     const threadDoc = view.docs['app.thread'] as ThreadDoc | undefined;
     const queuedBotId = typeof threadDoc?.botId === 'string' ? threadDoc.botId : '';
+    const threadKey = conversationKey(view.conversation.id);
+    // The generation message is pi-ai's `AssistantMessage`, so its `usage` is the prompt accounting of the
+    // last request: input + cacheRead + cacheWrite is the context that was actually sent.
+    const contextTokens = this.rememberContextTokens(
+      threadKey,
+      (live?.generation?.message as
+        | { usage?: { input?: unknown; cacheRead?: unknown; cacheWrite?: unknown } }
+        | undefined)?.usage,
+    );
+    // Window of the model this bot is configured with; unknown stays unfilled so a UI can say "未知".
+    const threadBot = queuedBotId ? this.store.getBot(queuedBotId) : undefined;
+    const contextWindow = threadBot
+      ? this.models.contextWindow(threadBot.model ?? this.models.defaultModelRef())
+      : undefined;
     const queue: QueuedSubmission[] = (inbox?.items ?? [])
       .filter((item) => item && typeof item === 'object' && 'content' in item)
       .map((item) => {
@@ -722,7 +751,34 @@ export class Platform {
       queue,
       turns: typeof turns === 'number' && Number.isFinite(turns) ? turns : undefined,
       maxTurns: typeof maxTurns === 'number' && maxTurns > 0 ? Math.floor(maxTurns) : undefined,
+      contextTokens,
+      contextWindow,
     };
+  }
+
+  /**
+   * Prompt tokens of this conversation's last response, remembered so the value survives the run ending.
+   * Missing terms count as 0; a usage with no usable field at all leaves the previous value in place.
+   */
+  private rememberContextTokens(
+    conversationId: string,
+    usage: { input?: unknown; cacheRead?: unknown; cacheWrite?: unknown } | undefined,
+  ): number | undefined {
+    const total = [usage?.input, usage?.cacheRead, usage?.cacheWrite].reduce<number>(
+      (sum, value) => (typeof value === 'number' && Number.isFinite(value) ? sum + value : sum),
+      0,
+    );
+    if (total > 0) {
+      // Re-insert so the oldest key is the first to go when the cap is reached.
+      this.lastContextTokens.delete(conversationId);
+      this.lastContextTokens.set(conversationId, total);
+      if (this.lastContextTokens.size > CONTEXT_TOKEN_CACHE_MAX) {
+        const oldest = this.lastContextTokens.keys().next().value;
+        if (oldest !== undefined) this.lastContextTokens.delete(oldest);
+      }
+      return total;
+    }
+    return this.lastContextTokens.get(conversationId);
   }
 
   private toThreadEntry(record: EntryRecord): ThreadEntry | undefined {

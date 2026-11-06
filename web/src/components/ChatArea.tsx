@@ -10,6 +10,7 @@ import { ModelSelector } from './ModelSelector';
 import { Composer } from './Composer';
 import { MessageDialog } from './MessageDialog';
 import { ImageLightbox } from './ImageLightbox';
+import { ContextRing } from './ContextRing';
 import { SafetyApprovalCard } from './SafetyApprovalCard';
 import { RightTaskPanel } from './RightTaskPanel';
 import {
@@ -453,6 +454,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const turns = liveState?.running === true && typeof liveState.turns === 'number' ? liveState.turns : null;
   const maxTurns = typeof liveState?.maxTurns === 'number' && liveState.maxTurns > 0 ? liveState.maxTurns : null;
   const turnBudgetTight = turns !== null && maxTurns !== null && turns / maxTurns >= 0.8;
+  // 上下文用量：两个字段都得有值才能算比例，缺一个就整块不渲染（宁可不显示也不显示半截/NaN）。
+  const contextTokens =
+    typeof liveState?.contextTokens === 'number' && liveState.contextTokens >= 0 ? liveState.contextTokens : null;
+  const contextWindow =
+    typeof liveState?.contextWindow === 'number' && liveState.contextWindow > 0 ? liveState.contextWindow : null;
 
   return (
     <div className="flex-1 h-full bg-[#fbfbfb] flex flex-col overflow-hidden relative">
@@ -492,6 +498,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             >
               ⚡ {turns}{maxTurns !== null ? `/${maxTurns}` : ''}
             </span>
+          )}
+
+          {contextTokens !== null && contextWindow !== null && (
+            <ContextRing tokens={contextTokens} window={contextWindow} />
           )}
 
           {activeBot && (
