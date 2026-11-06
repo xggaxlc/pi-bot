@@ -106,25 +106,29 @@ export class ThreadService {
     const members = team ? this.store.botsInTeam(team.id) : [];
     const peers = members
       .filter((member) => member.id !== bot.id)
-      .map((member) => `- ${member.id}（${member.name}）${team?.lead === member.id ? ' — lead' : ''}`)
+      // 成员只列事实（id / 名字）：职位由用户自己设定，「可把工作分派给你」是能力说明，不是称呼。
+      .map((member) => `- ${member.id}（${member.name}）${team?.lead === member.id ? '（可把工作分派给你）' : ''}`)
       .join('\n');
+    const dispatcher = team && team.lead !== bot.id ? members.find((member) => member.id === team.lead) : undefined;
     const workspace = this.store.resolveCwd(bot);
     const lines = [
-      `你是 ${bot.name}（id: ${bot.id}）。`,
-      team ? `你属于团队「${team.name}」（id: ${team.id}），lead 是 ${team.lead}。` : '你是一个独立 Bot，不属于任何 Team。',
+      `你是 ${bot.name}（id: ${bot.id}）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。`,
+      team ? `你属于团队「${team.name}」（id: ${team.id}）。` : '你是一个独立 Bot，不属于任何 Team。',
     ];
     if (peers) lines.push(`团队其他成员：\n${peers}`);
     lines.push(`当前工作目录：${workspace}`);
     if (thread.kind === 'task') {
       lines.push(`这是一条任务线程（任务 #${thread.taskId ?? '?'}，标题「${thread.title}」，委派深度 ${thread.depth}）。`);
-      lines.push('专注于把这件事做完：改动前先读，完成后给出可验收的报告。需要更多信息时说明你需要什么，不要凭空假设。');
+      lines.push('把这件事做完：改动前先读清楚，完成后给出可验收的结论（改了什么 / 怎么验证 / 剩余风险）。需要更多信息时说明你需要什么，不要凭空假设。');
     } else if (thread.kind === 'dm') {
       lines.push('这是你与用户的直接对话线程。');
       if (team && team.lead === bot.id) {
-        lines.push('作为 lead，你可以用 assign_task 把工程/验证工作派给成员，用 message_task 改口，用 cancel_task 中止。');
-        lines.push('派活后立即给用户一个简短反馈，不要空等；成员完成后结果会以 followUp 回到这里。');
+        lines.push('你可以把工作分派给团队里的其他 Bot（assign_task）、给进行中的任务追加指示（message_task）、中止任务（cancel_task）。派活后先给用户一句简短反馈，不要空等；对方完成后结果会以 followUp 回到这里。');
       } else if (team) {
-        lines.push(`你在一线执行。有需要 lead 决策的事，用 send_message 发给他（${team.lead}）。`);
+        lines.push(`分派工作的权限在 ${dispatcher?.name ?? '另一位 Bot'}（id: ${team.lead}）手里；需要协调时用 send_message 发给它。`);
+      }
+      if (team) {
+        lines.push('你可以用 send_message 给任何 Bot 发消息，用 report_to_user 向用户汇报。');
       }
     }
     // 沟通风格：默认建议，写在这里而不是每个前台文案里，Bot 才能自己说出「收到了什么任务、在做什么」。
