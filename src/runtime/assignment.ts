@@ -1,5 +1,5 @@
 import { AssistantEntry, defineTask } from '@earendil-works/pi-durable';
-import type { ConversationId } from '@earendil-works/pi-durable';
+import type { ConversationId, EntryRecord, SettledSubmissionRecord } from '@earendil-works/pi-durable';
 import type { PluginServices } from './services.js';
 import type { TaskStatus } from '../domain/types.js';
 import { conversationIdOf, conversationKey } from './ids.js';
@@ -29,9 +29,9 @@ export interface AssignmentResult {
 /**
  * One assigned task, durable from creation to report.
  *
- * `open`   creates the task-owned conversation for the target bot.
- * `run`    submits the spec (idempotent by requestId), waits for the answer, and is bounded by a
- *          wall-clock timer plus the conversation's `maxTurns`.
+ * `open`   resolves the target bot's own chat conversation (its dm) as the place the task runs.
+ * `run`    submits the spec there (idempotent by requestId, queued behind a busy run), waits for the
+ *          answer, and is bounded by a wall-clock timer plus the conversation's `maxTurns`.
  * `report` writes the board row, posts the result back into the delegator's conversation as a
  *          follow-up input, and only then settles.
  *
@@ -49,26 +49,20 @@ export function createAssignmentTask(services: PluginServices) {
         const target = services.store.getBot(boardTask?.toBotId ?? '');
         if (!target) throw new Error(`任务目标 Bot 不存在: ${task.input.taskId}`);
 
-        let targetConvId = '';
-        await runtime.commit(async (tx) => {
-          const existing = (await tx.scanConversations({ ownerTaskId: runtime.taskId }, 1)).items[0];
-          const conversation =
-            existing ??
-            (await tx.createConversation({ ownership: { kind: 'task', taskId: runtime.taskId } }));
-          targetConvId = conversationKey(conversation.id);
-          if (!existing) {
-            await services.initThread(tx, conversation.id, {
-              botId: target.id,
-              kind: 'task',
-              title: task.input.title,
-              taskId: task.input.taskId,
-              depth: boardTask?.depth ?? 1,
-            });
-          }
-          return { status: 'running', checkpoint: { phase: 'run', conversationId: targetConvId, startedAt: Date.now() } } as const;
-        }, ctx);
+        // The task runs in the target bot's own chat, so the UI shows a real conversation. `ensureDmThread`
+        // commits on its own, so it stays outside the commit below: a nested commit would queue on that line.
+        const dm = await services.ensureDmThread(target.id);
+        const targetConvId = conversationKey(dm.id);
 
-        if (boardTask && targetConvId) {
+        await runtime.commit(
+          () => ({
+            status: 'running',
+            checkpoint: { phase: 'run', conversationId: targetConvId, startedAt: Date.now() } as const,
+          }),
+          ctx,
+        );
+
+        if (boardTask) {
           services.db.upsertTask({
             ...boardTask,
             conversationId: targetConvId,
@@ -80,20 +74,45 @@ export function createAssignmentTask(services: PluginServices) {
       run: async (task, runtime, ctx) => {
         const conversationId = conversationIdOf(task.state.checkpoint.conversationId);
         const handle = await runtime.conversation(conversationId, ctx);
-        if (!handle) throw new Error('任务会话丢失');
+        if (!handle) throw new Error(`任务会话丢失: ${task.state.checkpoint.conversationId}`);
+        const targetId = services.getTask(task.input.taskId)?.toBotId ?? '';
+
+        // The dm keeps the whole chat, so `lastAssistantText` over it would return the previous task's
+        // reply. This anchor is the newest entry before the hand-off; only what comes after it counts.
+        const before = await runtime.context(conversationId, ctx);
+        const anchor = before.entries.at(-1)?.id ?? 0;
 
         services.updateTaskProgress(task.input.taskId, '执行中');
         const submission = await handle.submit(
-          { type: 'input', content: task.input.spec, requestId: `assign:${task.input.taskId}` },
+          {
+            type: 'input',
+            // The model still reads the bare spec; the entry is only what the transcript shows.
+            content: task.input.spec,
+            // The chat may be mid-run on another message: queue the task instead of failing the hand-off.
+            whenBusy: 'followUp',
+            requestId: `assign:${task.input.taskId}`,
+            entry: {
+              kind: 'app.bot-message',
+              data: {
+                from: task.input.fromBotId,
+                to: targetId,
+                text: task.input.spec,
+                direction: 'request',
+                taskId: task.input.taskId,
+              },
+            },
+          },
           ctx,
         );
 
         const timeoutMs = Math.max(task.input.timeoutMin, 1) * 60_000;
+        let settled: Awaited<ReturnType<typeof submission.wait>> | undefined;
         const timedOut = await new Promise<boolean>((resolve) => {
           const disarm = runtime.setTimer(() => resolve(true), timeoutMs);
           submission
             .wait(ctx)
-            .then(() => {
+            .then((record) => {
+              settled = record;
               disarm();
               resolve(false);
             })
@@ -104,7 +123,9 @@ export function createAssignmentTask(services: PluginServices) {
         });
 
         if (timedOut) {
-          await handle.abort(ctx);
+          // Only this hand-off is withdrawn (a queued one), never the whole dm: the chat may also be
+          // running the user's own message, which a conversation abort would cut off.
+          await submission.abort(ctx);
           services.updateTaskProgress(task.input.taskId, `超时（${task.input.timeoutMin} 分钟）`);
           await runtime.commit(
             () => ({
@@ -122,10 +143,10 @@ export function createAssignmentTask(services: PluginServices) {
         }
 
         const view = await runtime.context(conversationId, ctx);
-        const answer = lastAssistantText(view.messages);
-        const settled = await submission.status(ctx);
-        const status: TaskStatus = settled.status === 'done' ? 'completed' : 'failed';
-        if (status === 'failed' && 'reason' in settled) {
+        const settledStatus = settled?.status === 'done' ? 'done' : 'failed';
+        const answer = settled && settledStatus === 'done' ? answerFrom(view.entries, settled, anchor, task.input.taskId) : '';
+        const status: TaskStatus = settledStatus === 'done' ? 'completed' : 'failed';
+        if (status === 'failed' && settled && 'reason' in settled) {
           services.updateTaskProgress(task.input.taskId, `未完成: ${String(settled.reason)}`);
         }
         await runtime.commit(
@@ -225,6 +246,40 @@ export function createAssignmentTask(services: PluginServices) {
       log.info(`task ${task.input.taskId} aborted`);
     },
   });
+}
+
+/**
+ * The answer this submission got, read from the dm's active entries.
+ *
+ * The dm also holds every earlier turn, so the extraction has to be bounded: `settled.answer` names the
+ * exact assistant entry, so another task's reply can never be read as ours. After a compaction moved the
+ * head past it, fall back to the last assistant entry after the hand-off itself (its own placement when
+ * the record names it, else the pre-submit anchor), stopping at the next task's request.
+ */
+export function answerFrom(
+  entries: readonly EntryRecord[],
+  settled: SettledSubmissionRecord,
+  anchor: number,
+  taskId: string,
+): string {
+  // An unanswered hand-off produced no answer: anything after it belongs to someone else.
+  if (settled.status !== 'done') return '';
+  const exact = entries.find((record) => record.id === settled.answer);
+  const exactText = exact ? lastAssistantText(exact.model ?? []) : '';
+  if (exactText.trim()) return exactText;
+  const boundary = settled.entry ?? anchor;
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const record = entries[i];
+    if (record.id <= boundary) break;
+    // The next hand-off in the same dm: our answer, if any, sits before it.
+    if (record.kind === 'app.bot-message') {
+      const data = record.data as { taskId?: string; direction?: string } | undefined;
+      if (data?.direction === 'request' && data.taskId !== taskId) break;
+    }
+    const text = lastAssistantText(record.model ?? []);
+    if (text.trim()) return text;
+  }
+  return '';
 }
 
 /** The last assistant text in a context, which is the worker's answer. */

@@ -1,0 +1,376 @@
+/**
+ * Settings foundation: one schema registry drives the settings screen, the global settings file,
+ * and the per-bot overrides. Adding a setting means adding one `SettingSpec` to `SETTINGS`; the UI
+ * (label/hint/group/unit/bounds) and the bot-override support follow from it.
+ *
+ * Layering (lowest priority first), each layer only speaking about the keys it sets:
+ *
+ *   1. default  — `SettingSpec.default`, the value when nothing is stored.
+ *   2. global   — `<data>/settings.yaml` under `keys: { 'runtime.maxTurns': 200, ... }`. Only
+ *                 non-default values are written, so the file stays small and readable.
+ *   3. team     — reserved. A team-level layer would slot between global and bot; not implemented.
+ *   4. bot      — `<data>/bots/<id>/bot.yaml` under `overrides: { runtime: { maxTurns: 120 } }`.
+ *                 Nested on disk, flat (`'runtime.maxTurns'`) in memory. Only specs with
+ *                 `overridable: true` may be set here; anything else is ignored (never trusted).
+ *
+ * `resolveSettings()` walks the layers and reports the winning source per key, so a settings screen
+ * can show "inherited from global" without re-deriving the rules.
+ *
+ * Backwards compatibility: `<data>/settings.yaml` still carries the old `compaction:` block that
+ * `loadCompactionSettings()` reads. We never delete or rewrite it. When `keys` has no value for a
+ * `compaction.*` key we map the matching legacy field read-only. `compaction.triggerTokens` cannot
+ * be derived from the legacy block (the old field is a *reserve*, it needs the model window to
+ * become a trigger), so it falls back to its default until someone saves it explicitly.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { PATHS, botDir } from '../config.js';
+import { readYaml, writeYaml } from '../util/files.js';
+
+/** Settings panel tabs. Every spec belongs to exactly one group. */
+export type SettingsGroup = 'general' | 'context' | 'limits' | 'security' | 'data' | 'about';
+
+export type SettingValue = number | boolean | string;
+
+export type SettingSource = 'default' | 'global' | 'bot';
+
+export interface SettingSpec {
+  /** Dotted path, e.g. `runtime.maxTurns`. Also the key in the global `keys` map. */
+  key: string;
+  group: SettingsGroup;
+  label: string;
+  /** One line shown under the label in the UI. */
+  hint?: string;
+  type: 'int' | 'boolean' | 'string' | 'enum';
+  /** `'k'` means the UI shows k tokens (1024) while the stored value is raw tokens. */
+  unit?: 'k' | 'min' | 'count' | '';
+  default: SettingValue;
+  /** Whether a bot may set its own value. */
+  overridable: boolean;
+  min?: number;
+  max?: number;
+  /** Allowed values when `type === 'enum'`. */
+  options?: Array<{ value: string; label: string }>;
+}
+
+/** The registry. Add a spec here and the global file, the bot overrides and the UI all know it. */
+export const SETTINGS: SettingSpec[] = [
+  { key: 'runtime.maxTurns', group: 'limits', label: '单次回复工具轮次上限', hint: '防止模型陷入死循环的断路器，不是工作流预算', type: 'int', default: 200, overridable: true, min: 1, max: 2000 },
+  { key: 'runtime.taskTimeoutMin', group: 'limits', label: '单任务墙钟上限', hint: '慢模型可能跑很久，默认 180 分钟', type: 'int', unit: 'min', default: 180, overridable: true, min: 1, max: 1440 },
+  { key: 'runtime.concurrency', group: 'limits', label: '单 Bot 并发任务数', type: 'int', default: 2, overridable: false, min: 1, max: 16 },
+  { key: 'runtime.maxDepth', group: 'limits', label: '协作链最大深度', type: 'int', default: 3, overridable: false, min: 1, max: 10 },
+  { key: 'compaction.enabled', group: 'context', label: '自动压缩', type: 'boolean', default: true, overridable: true },
+  // Stored as raw tokens; the UI shows k tokens because of `unit: 'k'`.
+  { key: 'compaction.triggerTokens', group: 'context', label: '启动压缩阈值', hint: '上下文累计到这个值就压缩；超过模型窗口 90% 时自动限制到 90%', type: 'int', unit: 'k', default: 163840, overridable: true, min: 8192, max: 2_000_000 },
+  { key: 'compaction.keepRecentTokens', group: 'context', label: '压缩后保留近期原文', hint: '留空则自动派生为阈值的 1/4（上限 20000）', type: 'int', default: 20000, overridable: true, min: 1000, max: 500_000 },
+  { key: 'compaction.backgroundTokens', group: 'context', label: '后台提前量', hint: '比阈值更早这么多就开始后台压缩；0 关闭', type: 'int', default: 16384, overridable: true, min: 0, max: 500_000 },
+];
+
+const SPEC_BY_KEY = new Map(SETTINGS.map((spec) => [spec.key, spec]));
+
+/** Old `compaction:` fields that stand in for a `keys` entry that has not been written yet. */
+const LEGACY_COMPACTION_KEYS: Record<string, string> = {
+  'compaction.enabled': 'enabled',
+  'compaction.keepRecentTokens': 'keepRecentTokens',
+  'compaction.backgroundTokens': 'backgroundTokens',
+};
+
+const TOKENS_PER_K = 1024;
+
+/** On-disk shape of `<data>/settings.yaml`. The legacy `compaction` block is preserved untouched. */
+interface SettingsFile {
+  keys?: Record<string, unknown>;
+  compaction?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+/** On-disk shape of `bot.yaml`. We only touch `overrides`; every other field is written back as-is. */
+interface BotFile {
+  overrides?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+// ------------------------------------------------------------------ schema helpers
+
+export function getSpec(key: string): SettingSpec | undefined {
+  return SPEC_BY_KEY.get(key);
+}
+
+function requireSpec(key: string): SettingSpec {
+  const spec = SPEC_BY_KEY.get(key);
+  if (!spec) throw new Error(`未知设置项: ${key}`);
+  return spec;
+}
+
+function isDefault(spec: SettingSpec, value: SettingValue): boolean {
+  return value === spec.default;
+}
+
+/**
+ * UI value for `unit: 'k'` specs (k tokens, unrounded so a round trip is lossless); everything else
+ * is shown as stored. The caller decides how many decimals to display.
+ */
+export function toDisplayValue(spec: SettingSpec, value: number): number {
+  return spec.unit === 'k' ? value / TOKENS_PER_K : value;
+}
+
+/** Turn a UI-entered value back into the stored raw value (`'k'` → tokens). */
+export function fromDisplayValue(spec: SettingSpec, display: number): number {
+  const value = spec.unit === 'k' ? display * TOKENS_PER_K : display;
+  return Math.round(value);
+}
+
+/**
+ * Validate one value against its spec. Ints are rounded and clamped into `min`/`max`, booleans must
+ * be real booleans, enums must be one of `options`. Anything unusable throws a message the API can
+ * show as-is.
+ */
+function coerceValue(spec: SettingSpec, raw: unknown): SettingValue {
+  switch (spec.type) {
+    case 'int': {
+      const num =
+        typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : Number.NaN;
+      if (!Number.isFinite(num)) throw new Error(`${spec.label}（${spec.key}）需要是整数`);
+      const min = spec.min ?? Number.NEGATIVE_INFINITY;
+      const max = spec.max ?? Number.POSITIVE_INFINITY;
+      return Math.min(max, Math.max(min, Math.round(num)));
+    }
+    case 'boolean': {
+      if (typeof raw !== 'boolean') throw new Error(`${spec.label}（${spec.key}）需要是布尔值`);
+      return raw;
+    }
+    case 'enum': {
+      const values = (spec.options ?? []).map((option) => option.value);
+      if (typeof raw !== 'string' || !values.includes(raw)) {
+        throw new Error(`${spec.label}（${spec.key}）只能取 ${values.join(' / ')}`);
+      }
+      return raw;
+    }
+    case 'string': {
+      if (typeof raw !== 'string') throw new Error(`${spec.label}（${spec.key}）需要是字符串`);
+      return raw;
+    }
+    default:
+      throw new Error(`设置项 ${spec.key} 的类型未知`);
+  }
+}
+
+// ------------------------------------------------------------------ path helpers
+
+/** Read a dotted path, preferring the literal flat key so `keys: { 'runtime.maxTurns': 1 }` works. */
+function lookup(root: Record<string, unknown>, key: string): unknown {
+  if (Object.prototype.hasOwnProperty.call(root, key)) return root[key];
+  let node: unknown = root;
+  for (const part of key.split('.')) {
+    if (node === null || typeof node !== 'object') return undefined;
+    node = (node as Record<string, unknown>)[part];
+  }
+  return node;
+}
+
+/** Expand `'runtime.maxTurns'` into the nested `overrides` tree, creating parents as needed. */
+function setPath(root: Record<string, unknown>, key: string, value: SettingValue): void {
+  const parts = key.split('.');
+  let node = root;
+  for (const part of parts.slice(0, -1)) {
+    const next = node[part];
+    if (next === null || typeof next !== 'object' || Array.isArray(next)) node[part] = {};
+    node = node[part] as Record<string, unknown>;
+  }
+  node[parts[parts.length - 1]] = value;
+}
+
+/** Remove a dotted path and every parent left empty, so no `runtime: {}` husks are written. */
+function deletePath(root: Record<string, unknown>, key: string): void {
+  const parts = key.split('.');
+  const chain: Array<Record<string, unknown>> = [root];
+  for (const part of parts.slice(0, -1)) {
+    const next = chain[chain.length - 1][part];
+    if (next === null || typeof next !== 'object' || Array.isArray(next)) return;
+    chain.push(next as Record<string, unknown>);
+  }
+  delete chain[chain.length - 1][parts[parts.length - 1]];
+  for (let i = chain.length - 1; i > 0; i -= 1) {
+    if (Object.keys(chain[i]).length > 0) break;
+    delete chain[i - 1][parts[i - 1]];
+  }
+}
+
+// ------------------------------------------------------------------ global layer
+
+/**
+ * Effective global values plus which keys were actually stored. A stored value equal to the default
+ * counts as unset: `writeGlobalSettings` never persists those, so the two stay consistent.
+ */
+function readGlobalState(): { values: Record<string, SettingValue>; explicit: Record<string, boolean> } {
+  const file = readYaml<SettingsFile>(PATHS.settings, {});
+  const keys = file.keys && typeof file.keys === 'object' ? file.keys : {};
+  const legacy = file.compaction && typeof file.compaction === 'object' ? file.compaction : {};
+  const values: Record<string, SettingValue> = {};
+  const explicit: Record<string, boolean> = {};
+  for (const spec of SETTINGS) {
+    let raw = lookup(keys, spec.key);
+    if (raw === undefined || raw === null) {
+      const legacyField = LEGACY_COMPACTION_KEYS[spec.key];
+      if (legacyField) raw = legacy[legacyField];
+    }
+    if (raw === undefined || raw === null) {
+      values[spec.key] = spec.default;
+      explicit[spec.key] = false;
+      continue;
+    }
+    try {
+      const value = coerceValue(spec, raw);
+      values[spec.key] = value;
+      explicit[spec.key] = !isDefault(spec, value);
+    } catch {
+      // A hand-edited value that does not parse must not break anything: fall back to the default.
+      values[spec.key] = spec.default;
+      explicit[spec.key] = false;
+    }
+  }
+  return { values, explicit };
+}
+
+/** Effective global settings: stored value, else legacy `compaction` field, else `default`. */
+export function readGlobalSettings(): Record<string, SettingValue> {
+  return readGlobalState().values;
+}
+
+/**
+ * Patch the global layer. `null`/`undefined` resets a key to its default; a value equal to the
+ * default is dropped instead of written, so `settings.yaml` only lists what was actually changed.
+ * The legacy `compaction` block is left alone.
+ */
+export function writeGlobalSettings(patch: Record<string, unknown>): Record<string, SettingValue> {
+  const file = readYaml<SettingsFile>(PATHS.settings, {});
+  const keys: Record<string, unknown> =
+    file.keys && typeof file.keys === 'object' && !Array.isArray(file.keys) ? { ...file.keys } : {};
+
+  for (const [key, raw] of Object.entries(patch)) {
+    const spec = requireSpec(key);
+    if (raw === null || raw === undefined) {
+      delete keys[key];
+      continue;
+    }
+    const value = coerceValue(spec, raw);
+    if (isDefault(spec, value)) delete keys[key];
+    else keys[key] = value;
+  }
+
+  // Anything left equal to its default (hand edit, or a value that became the default) is dropped too.
+  for (const spec of SETTINGS) {
+    const stored = keys[spec.key];
+    if (stored === undefined) continue;
+    try {
+      if (isDefault(spec, coerceValue(spec, stored))) delete keys[spec.key];
+    } catch {
+      delete keys[spec.key];
+    }
+  }
+
+  const next: SettingsFile = { ...file };
+  if (Object.keys(keys).length > 0) next.keys = keys;
+  else delete next.keys;
+  writeYaml(PATHS.settings, next);
+  return readGlobalSettings();
+}
+
+// ------------------------------------------------------------------ bot layer
+
+function botFilePath(botId: string): string {
+  return path.join(botDir(botId), 'bot.yaml');
+}
+
+/** Raw `bot.yaml` contents, or `undefined` when the bot does not exist. */
+function readBotFileRaw(botId: string): BotFile | undefined {
+  const file = botFilePath(botId);
+  if (!fs.existsSync(file)) return undefined;
+  return readYaml<BotFile>(file, {});
+}
+
+/**
+ * One bot's overrides, flattened to `key -> value`. Unknown keys, non-overridable keys and values
+ * that do not parse are skipped: a hand-edited `bot.yaml` must never break a bot.
+ */
+export function readBotOverrides(botId: string): Record<string, SettingValue> {
+  const file = readBotFileRaw(botId);
+  if (!file) return {};
+  const raw = file.overrides && typeof file.overrides === 'object' && !Array.isArray(file.overrides) ? file.overrides : {};
+  const out: Record<string, SettingValue> = {};
+  for (const spec of SETTINGS) {
+    if (!spec.overridable) continue;
+    const value = lookup(raw as Record<string, unknown>, spec.key);
+    if (value === undefined || value === null) continue;
+    try {
+      out[spec.key] = coerceValue(spec, value);
+    } catch {
+      /* ignore the bad field */
+    }
+  }
+  return out;
+}
+
+/**
+ * Patch one bot's overrides. `null` removes a single override, `{}` clears them all. Values equal to
+ * the default are kept on purpose: a bot may pin the default while the global layer moved elsewhere.
+ * Throws for an unknown bot, an unknown key, and any key whose spec is not `overridable`.
+ */
+export function writeBotOverrides(botId: string, patch: Record<string, unknown>): Record<string, SettingValue> {
+  const file = readBotFileRaw(botId);
+  if (!file) throw new Error(`未知 Bot: ${botId}`);
+  const existing = file.overrides;
+  const overrides: Record<string, unknown> =
+    existing && typeof existing === 'object' && !Array.isArray(existing) ? { ...existing } : {};
+
+  // `{}` means "clear everything", so an empty patch starts from scratch.
+  if (Object.keys(patch).length === 0) {
+    for (const key of Object.keys(overrides)) delete overrides[key];
+  }
+
+  for (const [key, raw] of Object.entries(patch)) {
+    const spec = requireSpec(key);
+    if (!spec.overridable) throw new Error(`${spec.label}（${key}）是全局设置，不允许 Bot 覆盖`);
+    if (raw === null || raw === undefined) {
+      deletePath(overrides, key);
+      continue;
+    }
+    setPath(overrides, key, coerceValue(spec, raw));
+  }
+
+  const next: BotFile = { ...file };
+  if (Object.keys(overrides).length > 0) next.overrides = overrides;
+  else delete next.overrides;
+  writeYaml(botFilePath(botId), next);
+  return readBotOverrides(botId);
+}
+
+// ------------------------------------------------------------------ resolution
+
+/**
+ * Effective settings for a bot (or for the platform when `botId` is omitted): default → global →
+ * bot. `sources` says which layer won each key, so the UI can label inherited values.
+ */
+export function resolveSettings(botId?: string): {
+  values: Record<string, SettingValue>;
+  overrides: Record<string, SettingValue>;
+  sources: Record<string, SettingSource>;
+} {
+  const global = readGlobalState();
+  const overrides = botId ? readBotOverrides(botId) : {};
+  const values: Record<string, SettingValue> = {};
+  const sources: Record<string, SettingSource> = {};
+  for (const spec of SETTINGS) {
+    if (Object.prototype.hasOwnProperty.call(overrides, spec.key)) {
+      values[spec.key] = overrides[spec.key];
+      sources[spec.key] = 'bot';
+    } else if (global.explicit[spec.key]) {
+      values[spec.key] = global.values[spec.key];
+      sources[spec.key] = 'global';
+    } else {
+      values[spec.key] = spec.default;
+      sources[spec.key] = 'default';
+    }
+  }
+  return { values, overrides, sources };
+}

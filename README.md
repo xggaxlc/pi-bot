@@ -1,5 +1,8 @@
 # Pi-Bot (Team Edition)
 
+> 📚 **文档索引**：协作约定见 [AGENTS.md](AGENTS.md)；Bot 间消息与会话模型见 [docs/prd-bot-messaging.md](docs/prd-bot-messaging.md)；设计与实现决策见 [docs/DECISIONS.md](docs/DECISIONS.md)。
+> 本 README 描述产品愿景，若与 PRD 冲突以 PRD 为准。
+
 基于 **Pi 智能体生态（`@earendil-works/pi-*`）** 与 **Hono** 构建的多项目、多角色智能体协同平台。
 
 专为开发者打造：**本地运行 + 多项目隔离 + 专属 Bot 团队（PM / Dev / Tester）+ 异步非阻塞委派 + 类 Pi TUI 极客 Web 界面**。

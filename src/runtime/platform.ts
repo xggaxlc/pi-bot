@@ -246,6 +246,7 @@ export class Platform {
       allowThresholdCompaction: (conversationId) => platform.allowThresholdCompaction(conversationId),
       memoryConfig: (bot) => resolveMemoryConfig(bot),
       initThread: (tx, conversationId, init) => platform.initThread(tx, conversationId, init),
+      ensureDmThread: (botId) => platform.ensureDmThread(botId),
     };
   }
 
@@ -915,7 +916,17 @@ export class Platform {
         type: 'input',
         content: input.text,
         whenBusy: input.mode === 'interrupt' ? 'followUp' : input.mode,
-        entry: { kind: 'app.chat', data: { author: input.fromBotId } },
+        // Structured hand-off so the executor sees the bot-message card, same shape as sendBotMessage.
+        entry: {
+          kind: 'app.bot-message',
+          data: {
+            from: input.fromBotId,
+            to: task.toBotId,
+            text: input.text,
+            direction: 'request',
+            taskId: task.id,
+          },
+        },
       },
       ctx,
     );

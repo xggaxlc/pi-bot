@@ -1,5 +1,8 @@
 # Bot 会话模型设计（session / bot 间消息）
 
+> ⚠️ 本文是早期调研稿。**权威文档已迁移到 [prd-bot-messaging.md](prd-bot-messaging.md)**（PRD）与 [DECISIONS.md](DECISIONS.md)（决策日志）。
+> 与 PRD 冲突时**以 PRD 为准**。本文保留作为调研过程与取舍记录。
+
 > 目标：每个 Bot 只有一个 **active chat session**（点开 Bot 看到的那个）；「新话题」= 新开一个 session 并成为 active；Bot 之间发消息在双方窗口都可见可点开。
 > 约束：以 `@earendil-works/pi-durable` 的既有语义为准，**不自造 session 系统**。
 
@@ -65,6 +68,8 @@
 - **删除** `findHandoffTarget` 正则与"未知智能体/协作智能体"兜底逻辑。
 
 ### P1 — 单会话 + 历史可回看（**取代早先的 active session 方案，已否决多会话**）
+
+> ⚠️ 已被 PRD / DECISIONS D1 确认：一个 Bot 一个 conversation，不做 active 概念，不做多会话管理。下方为实现细节。
 
 结论：**一个 Bot 固定一个 conversation，不引入 active 概念，不做多会话管理。**
 「新话题」= 现有 `reset()`，只影响模型可见上下文；旧记录靠换读取接口即可回看。

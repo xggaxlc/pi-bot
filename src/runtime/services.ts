@@ -1,4 +1,4 @@
-import type { ConversationId, Tx } from '@earendil-works/pi-durable';
+import type { Conversation, ConversationId, Tx } from '@earendil-works/pi-durable';
 import type { BotConfig, TaskStatus, TeamConfig, TeamTask, ThreadKind } from '../domain/types.js';
 import type { MemoryScope, MemoryStore, MemoryView } from '../memory/store.js';
 import type { MemoryConfig } from '../memory/config.js';
@@ -23,6 +23,9 @@ export interface PluginServices {
     conversationId: ConversationId,
     init: { botId: string; kind: ThreadKind; title: string; taskId?: string; depth?: number },
   ): Promise<void>;
+
+  /** The bot's chat conversation: reuse its non-archived dm, create one when missing. */
+  ensureDmThread(botId: string): Promise<Conversation>;
 
   assignTask(input: {
     fromConversationId: string;

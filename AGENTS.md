@@ -1,0 +1,96 @@
+# AGENTS.md
+
+给在本仓库工作的智能体（PM / Dev / Tester）看的约定。**动手前先读这份**；改完代码顺手更新相关文档。
+
+---
+
+## 1. 项目速览
+
+- 后端：Node + TypeScript（ESM），Hono，运行时是 `@earendil-works/pi-durable`（conversation / entry / task 语义）
+- 前端：`web/` 独立 package（Vite + React + Tailwind），构建产物输出到 `public/`（**不入库**）
+- 数据目录：`PI_BOT_DATA`，默认 `~/.pi-bot`（`bot.db` / `runtime.db` / `memory.db` / `groups.yaml` / `bots/*/bot.yaml`）
+- 端口：`PI_BOT_PORT`，默认 **3210**
+
+## 2. 常用命令
+
+```bash
+npm run typecheck                 # 只覆盖 src/，不覆盖 web/
+cd web && npx tsc --noEmit        # 前端必须单独跑
+npm run build:web                 # 构建前端到 public/（运行中的服务刷新页面即生效，无需重启）
+npm run dev                       # watch 模式（会成为 live 实例，慎用）
+```
+
+**交付前必须两条 typecheck 都过。**
+
+## 3. 红线（违反会直接让用户失联）
+
+1. **不要碰正在运行的 `localhost:3210` 实例**：不 kill、不重启、不改它的数据目录。
+2. 需要起实例验证时：`PI_BOT_DATA=$(mktemp -d)` + `PI_BOT_PORT` 用 **3400 以上**空闲端口；结束时只 kill 自己记录的 PID，**不要 pkill**。
+3. **不要读工作区外的文件**（尤其 `/tmp` 下的截图）：会触发 `fs.read.outside` 审批，超时即 expired 并导致死循环重试。临时文件放仓库内 `scratch/`，或只输出数字不回读图片。
+4. 不要 `git push --force`、不要 `git reset --hard`、不要 `git clean -fd`（会删掉别人的临时文件）。
+
+## 4. 任务颗粒度
+
+- **Dev**：一个任务只做一个可验证的点（单文件改动 + typecheck）。不要在一个任务里塞"调研 + 实现 + 构建 + 端到端验证"。
+- **Tester**：禁止 mock 整个应用、禁止起整站 E2E。用「静态 HTML 复刻真实 class + headless 量值」或纯代码审查；实机验证只读访问 live 实例。
+- 预算：`maxTurns` 默认 200、任务墙钟 180 分钟。撞 `turn_limit` 时**优先 `continue` 续跑**（计数重置），不要重派（会重读所有文件）。
+
+## 5. 文档地图（改了什么就更新哪份）
+
+| 文档 | 内容 | 什么时候必须更新 |
+|---|---|---|
+| `docs/prd-bot-messaging.md` | **核心 PRD**：Bot 间消息、工作会话模型、子 agent 演进 | 任何影响"消息如何在两个 Bot 窗口呈现"的改动 |
+| `docs/session-model-design.md` | 会话模型早期调研（部分结论已被 PRD 取代） | 补充调研结论时；与 PRD 冲突以 PRD 为准 |
+| `docs/architecture_review.md` | 总体架构与重构方向 | 引入新的运行时概念 / 分层变更 |
+| `docs/memory_design.md`、`docs/memory_implementation_notes.md` | 记忆系统 | 记忆写入、召回、快照策略变更 |
+| `docs/DECISIONS.md` | **决策日志**（ADR-lite） | **每次做出会影响后续实现的决策，追加一条**（含日期、决定、理由、被推翻的旧结论） |
+| `AGENTS.md`（本文件） | 协作约定 | 约定变化时 |
+
+### 文档维护规则
+
+1. **决策即时落盘**：在对话里定下的方案，当天写进 `docs/DECISIONS.md`，不要只留在聊天记录里。
+2. **被推翻的旧结论要标注**，不要静默删除：在该段前加 `> ⚠️ 已被 <新文档/日期> 取代：<一句话原因>`。
+3. **PRD 是唯一事实来源**：实现与 PRD 不一致时，要么改代码，要么改 PRD，不允许两边各说一套。
+4. 新增"约定/坑"时，优先加到本文件 §3/§7，而不是散落在注释里。
+
+## 6. 技术约定
+
+### 6.1 Entry kinds（`platform.toThreadEntry`）
+
+| kind | role | 用途 |
+|---|---|---|
+| `app.chat` | `user` | 用户消息（含附件） |
+| `app.note` | `note` | 系统通知 / 历史遗留的派活记录 |
+| `app.bot-message` | `bot-message` | Bot 间消息：`{ from, to, text, direction: 'request'\|'reply', taskId? }` |
+| `app.task-card` | `task-card` | 任务派发卡片：`{ taskId, to, title, status }` |
+| `pi.reset` | `divider` | 上下文重置分隔线 |
+
+**禁止**在前端用正则从文本推断"发给谁/是什么消息"——一律用结构化字段。
+
+### 6.2 设置
+
+- 所有全局设置定义在 `src/domain/settings.ts` 的 `SETTINGS` 注册表（schema 驱动：`group/label/type/default/overridable/min/max`）。
+- 分层：`global(settings.yaml) → bot(bot.yaml overrides) → 运行时`；team 层预留。
+- **新增设置 = 加一条 spec**，不要在每个 UI 里手写字段。
+- ⚠️ `src/domain/store.ts` 的 `BOT_FIELDS` 白名单必须包含 `overrides`，否则保存 Bot 会抹掉覆盖值。
+
+### 6.3 其他
+
+- `web/vite.config.ts` 的 `emptyOutDir: true`：`public/` 必须只放构建产物（`public/` 内不要提交任何被跟踪文件）。
+- 安全区 padding：`.pt-safe` / `.pb-safe` 会覆盖同名方向 padding。与 `p-*` 共用时写成 `pt-[calc(1rem_+_env(safe-area-inset-top,0px))]`（`calc` 里 `+` 两侧必须有空格，Tailwind 用下划线转义）。
+- 图片：客户端降采样到 2000px 内；**压完不比原图小就回退原图**；GIF 超限阻断不静默丢帧；服务端 sharp 兜底尚未实现。
+- 历史兼容：`findTaskForEntry` 里的 `#<id>` 正则为历史 `[任务 #x]` 消息保留，不要删。
+
+## 7. 已知坑
+
+| 坑 | 现象 | 处理 |
+|---|---|---|
+| `tsx watch` 会随 `src/**` 变化重启 live | 打断正在跑的任务、对话断线 | live 应改为无 watch 或独立 worktree；改动先提交再重启 |
+| 移动端 `/tmp` 图片审批 | 12 次 expired 死循环 | 见 §3.3 |
+| 撞 `turn_limit` | 任务"未产出结果"但代码已改完 | 用 continue 续跑，别重派 |
+| 前端 typecheck 盲区 | 根 `typecheck` 不覆盖 `web/` | 两条都跑 |
+| 构建产物残留 | `public/assets` 堆积旧 hash | `emptyOutDir: true` 已处理 |
+
+## 8. 提交节奏
+
+**开发阶段：每个改动做完 + 验过就立即提交并 push，不必攒批、不必每次询问。** push 前两条 typecheck 必须通过。
