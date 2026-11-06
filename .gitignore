@@ -15,3 +15,10 @@ data/
 *.db
 *.db-shm
 *.db-wal
+
+# 临时验证与 QA 产物
+/scratch/qa/
+/scratch/*/chrome-profile/
+.scratch/
+*.pid
+.tmp-*/

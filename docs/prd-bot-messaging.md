@@ -1,8 +1,9 @@
 # PRD：Bot 间消息与工作会话模型
 
-> 状态：草案（待 Dev review）
+> 状态：草案 v2（已按 Dev review 修订，见 §14 修订记录）
 > 相关文档：`docs/session-model-design.md`（早期调研，部分结论已被本文取代）
-> 关联提交：`c732a9e`（结构化 entry 第一批）
+> 关联提交：`c732a9e`（结构化 entry 第一批）、M1 任务改造
+> ⚠️ 本文是**唯一事实来源**。实现与本文不一致时，要么改代码，要么改本文。
 
 ---
 
@@ -79,6 +80,9 @@ B 回复 A：
 ### 6.1 Entry kinds
 
 ```ts
+// 用户消息（含附件）
+{ kind: 'app.chat', data: { author: 'user', text: string, attachments?: ThreadAttachment[] } }
+
 // Bot 间消息
 {
   kind: 'app.bot-message',
@@ -87,23 +91,28 @@ B 回复 A：
     to: string;              // botId
     text: string;            // 纯正文（不含任何前缀）
     direction: 'request' | 'reply';
-    taskId?: string;         // 由任务触发时携带
+    taskId?: string;         // board 任务 id（t...）
   }
 }
 
 // 任务派发卡片（发送方视图，供点开任务详情）
+// ⚠️ status 是写入时快照，会过期；UI 必须用 tasks 列表里的实时状态覆盖
 { kind: 'app.task-card', data: { taskId, to, title, status } }
 
-// 上下文重置分隔线
-// 由 pi.reset 映射而来：role 'divider'，text 形如「上下文已重置」或「上下文已重置：<handoff>」
+// 上下文重置分隔线（由 pi.reset 映射）
 ```
 
 映射规则（`platform.toThreadEntry`）：
 
+- `app.chat` → `role:'user'`
 - `app.bot-message` → `role:'bot-message'`，透出 `from/to/direction/taskId`
 - `app.task-card` → `role:'task-card'`，透出 `taskId/to/status`
 - `pi.reset` → `role:'divider'`
-- `app.note` 保持原样（历史数据与系统通知）
+- `app.note` → `role:'note'`（`level`/`proposalId` 目前被丢弃，已知）
+
+> ⚠️ **`ThreadEntry.taskId` 是 runtime task id（`byTaskId`），不是 board 的 `t...` id。**
+> M1 之后目标 Bot 的 DM 里每条 entry 都带 runtime id，前端 `findTaskForEntry` 映射不到 board 行。
+> 必须建立 board ↔ runtime 双向映射（见 §14.2）。
 
 ### 6.2 模型可见内容
 
@@ -112,23 +121,39 @@ B 回复 A：
 
 > 待定：是否需要统一加 `[来自 <bot> 的消息]` 前缀。见 §12 Q3。
 
-## 7. 生命周期
+## 7. 生命周期（已按实现校正）
 
 ```
 A.assign_task(B, spec)
    │
-   ├─ A 会话写入 app.task-card（+ 可选 app.bot-message request）
-   ├─ 创建 board 行（status=running）
-   └─ 后台任务 app.assignment 启动
+   ├─ 1) 写 board 行（status=queued/running）
+   ├─ 2) A 会话写入 app.task-card{taskId, to, title, status}
+   └─ 3) 启动 app.assignment durable task
           │
-          ├─ open:  取 B 的 chat 会话（ensureDmThread），记录 conversationId
-          ├─ run:   向 B 的 chat 提交输入（entry=app.bot-message request, whenBusy=followUp）
-          │          等待 settle（受任务墙钟约束）
-          └─ report: 向 A 的 chat 提交 app.bot-message reply；
-                     board 行置 completed/failed
+          ├─ open:   ensureDmThread(B) → 记录 board.conversationId = B 的 dm
+          ├─ run:    向 B 的 dm 提交输入
+          │            entry=app.bot-message{request, from=A, to=B, taskId}
+          │            whenBusy='followUp'（DM 忙则排队）
+          │            requestId=`assign:<taskId>`（重放幂等）
+          │            等待 settle（受任务墙钟约束）
+          └─ report: board 写 runtimeTaskId / result / completedAt
+                     向 A 的 dm 提交 app.bot-message{reply, from=B, to=A, taskId}
+                     （注意：reply 是 **input**，会唤醒 A 跑一轮）
 ```
 
-失败/超时/取消：`report` 阶段仍投递 reply（`text` 说明失败原因），board 行状态对应 `failed` / `timeout` / `cancelled`。
+**状态与失败语义**：
+
+| 结果 | board 状态 | 是否投递 reply |
+|---|---|---|
+| 正常完成 | `completed` | ✅ 摘要 |
+| 超时 | `timeout` | ✅ 说明超时 |
+| 模型报错 / `turn_limit` | `failed` | ✅ 说明原因 |
+| 会话被 `reset` 打断 | `failed`（原因：被 reset） | ✅ 说明 |
+| 用户 `cancel_task` | `cancelled` | 走 abort handler 写 `app.note`，**不经 report** |
+
+**硬约束（M1 修复项）**：
+- 单任务超时/取消**不得 abort 共享 DM**，只能用 `submission.abort()` 撤排队项；已开始执行的 run 允许跑完（结果无人消费）。
+- `cancel` 的语义是**止损**，不是撤销：已 placed 的输入无法撤回。
 
 ## 8. 并发与阻塞策略（三阶段演进）
 
@@ -205,3 +230,80 @@ Bot 从未有过消息时：一行说明「这是与 X 的对话，还没有消�
 | 答案提取取错（拿到上一轮回复） | 回复给发起方错误内容 | 提交前记录 entry 位置，只取其后内容；M1 验收必须覆盖 |
 | 子 agent 判断失误 | 该后台的没后台 / 不该后台的乱开 | §8 判定顺序，显式信号优先 |
 | 旧数据/旧 entry 混用 | 出现两种渲染风格并存 | 兼容只读，不做迁移 |
+
+---
+
+## 14. Review 修订记录（2026-11-06，Dev 评审结论）
+
+> 本节补充/修正前文，**冲突时以本节为准**。
+
+### 14.1 阻塞项（M1 必须先修）
+
+| # | 问题 | 修法 |
+|---|---|---|
+| B1 | 超时/取消 `handle.abort()` 会撤掉共享 DM 里其他输入与用户 run | 只 `submission.abort()`；已 placed 允许跑完，board 标注"可能仍在后台跑完" |
+| B2 | `ensureDmThread` 无并发去重，两个 Bot 同时派活可能建出两个 DM | 加互斥/索引；归档后策略需明确（见 14.3） |
+| B3 | 答案提取回退路径用 `context()`，受 head 截断 | 改 `conversation.entries({minEntryId: settled.entry})` 翻页 |
+| B4 | DM 的系统提示无任务上下文，`depth` 恒为 1 → 递归防护失效 | `threads.ts` 需要能感知"当前 run 由哪个任务触发"并传入 depth |
+| B5 | `ThreadEntry.taskId` = runtime id ≠ board id，前端映射失败 | 建 board ↔ runtime 双向映射，并给任务视图加过滤 |
+
+### 14.2 board ↔ runtime 映射（B5）
+
+- board 行已有 `runtimeTaskId` 字段（`assignment.ts` report 阶段写入）。
+- 前端需要：`runtimeTaskId → board.id` 的查找表（从 `tasks` 列表构建），`findTaskForEntry` 先按 `entry.taskId` 查 `runtimeTaskId`，再回退 board id。
+- 任务视图（传话流）：`GET /api/threads/:cid?taskId=<boardId>` 或服务端直接提供 `entries({minEntryId})` 区间，禁止把整段 DM 当成任务记录展示。
+
+### 14.3 边界补充（前文 §10 未覆盖）
+
+| 场景 | 期望行为 |
+|---|---|
+| DM 内 `reset` 时任务正在跑 | 该 submission 结算 `unanswered: reset`；board 记 `failed`，原因"被 reset 打断"，**不要**记成"未产出结果" |
+| 用户在 B 窗口点 interrupt | 会 abort B 的 dm 并撤回排队任务 → 必须**显式提示**"这会中断正在执行的任务"，避免静默丢单 |
+| DM 被归档 | `ensureDmThread` 会新建 dm，导致任务投到新会话 → 归档 dm 必须有明确语义（要么禁止归档，要么归档即新建并提示） |
+| `cancel_task` | 只能撤排队中（`submission.abort()`）；已 placed 无法撤销，语义为"止损" |
+| 删除 Bot 时仍有任务在跑 | 需 abort 该 bot 的运行中任务并标记 `cancelled`，不能继续烧 token |
+
+### 14.4 阶段 ② 的正确形态（修正 §8）
+
+原 §8 的"ack 后后台干活"必须拆成两个任务角色：
+
+```
+anchor 任务：立刻 ack（父会话写一句"正在处理"，run 结束 → 父会话 idle）
+worker 子会话：background:true，真正干活
+reporter 任务：等 worker settle → 以 follow-up 投回父会话（report:<taskId> 幂等）
+```
+
+- **代价**：`message_task` 的 steer/followUp 不能打到父会话（会开新 run 而非送给 worker），必须打到 **worker 子会话**，因此 board 需存"工作子会话 id"，与 `conversationId`（父会话）区分。
+- **与 §5.2 的矛盾**：②上线后，B 的 dm 里只能看到 ack 与最终结果，中间过程在子会话里。UI 需要能展开子会话（M4 的嵌套展示），否则用户会觉得"看不到它干活"。
+
+### 14.5 里程碑判据（可测化，替代 §11 的笼统描述）
+
+- **M1**：B 的 dm 中恰有 1 条 `app.bot-message{taskId}`；其后 ≥1 条 `byTaskId == runtimeTaskId` 的 assistant entry；board 状态 `queued → running → completed`；`result` 等于该区间最后一条 assistant 文本；A 的 dm 恰有 1 条 reply；任务重放后不产生重复 reply。
+- **M2**：真实浏览器断言四类文案；`未知智能体`/`协作智能体` 计数为 0；折叠行点击后文本长度增加。
+- **M3**：并发 3 个请求时，3 条 ack 全部在 10s 内出现（N=3，重复 5 次取中位数）；worker 完成时间不计入。
+- **M4**：spec 字数 > 2000 或命中词表 `[重构, 调研, 跑测试, 全量, 端到端]` 时转后台；同一 bot 连续 3 个此类任务应并行而非串行。
+- **M5**：`GET /api/threads/:cid/entries?limit=50&cursor=` 可翻页；顶部「加载更早」可用；侧边栏按 reset 分段可跳转。
+
+### 14.6 新增 API 清单
+
+| 接口 | 用途 |
+|---|---|
+| `GET /api/threads/:cid/entries?limit&cursor&around` | 历史分页（读 `conversation.entries`，含被 reset 隐藏的） |
+| `GET /api/threads/:cid/topics` | 话题分段（由 reset entry 派生） |
+| `GET /api/settings`（改造） | 返回 `{ values, schema }` |
+| `GET/PUT /api/bots/:id/settings` | Bot 覆盖值的读写（`null` = 清除覆盖） |
+
+### 14.7 错误分类与用户可见文案
+
+| 原因 | board 状态 | 用户可见文案 |
+|---|---|---|
+| `turn_limit` | failed | 已达工具轮次上限（200），可继续 |
+| 超时 | timeout | 超过 N 分钟未完成（任务可能仍在后台跑完） |
+| `reset` | failed | 会话被重置打断 |
+| 模型报错 / `no_model` | failed | 模型不可用：<原因> |
+| 目标 Bot 被删 | failed | 目标 Bot 已不存在 |
+| 用户取消 | cancelled | 已取消（止损，已开始的执行无法撤销） |
+
+### 14.8 回滚开关
+
+M2 完成后、M3 开始前，保留"任务使用独立 `kind:'task'` 会话"的开关（环境变量或设置项），出问题可一键切回。M4 之后再删除该开关与旧代码路径。
