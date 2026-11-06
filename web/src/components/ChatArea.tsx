@@ -4,6 +4,7 @@ import { BotAvatarIcon } from './BotAvatarIcon';
 import { MessageRenderer } from './MessageRenderer';
 import { BotHandoffBanner } from './BotHandoffBanner';
 import { BotHandoffDialog } from './BotHandoffDialog';
+import { TextPreviewDialog } from './TextPreviewDialog';
 import { ToolExecutionCard } from './ToolExecutionCard';
 import { ModelSelector } from './ModelSelector';
 import { SafetyApprovalCard } from './SafetyApprovalCard';
@@ -13,6 +14,7 @@ import {
   Send,
   RotateCcw,
   CheckCircle2,
+  ArrowDown,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -25,6 +27,15 @@ import {
   Menu,
 } from 'lucide-react';
 import { attachmentError, classifyFile, FILE_ACCEPT, MAX_ATTACHMENTS, PASTE_FILE_CHARS, pasteFileName, type AttachmentKind } from '../lib/attachments';
+import { MAX_IMAGE_EDGE, shrinkImage } from '../lib/imageShrink';
+
+// 切换会话后的“瞬时窗口”：历史 / 快照 / 流式首批数据可能分几批到达，
+// 这段时间内一律瞬移到底，别让短会话看到滑动动画。
+const INSTANT_WINDOW_MS = 1500;
+
+// 判定“用户是否贴着底部”的容差：小于它才算跟随。别放大到 150 / 1.5 屏这种量级，
+// 距离远恰恰说明用户主动上翻在读历史，这时任何自动滚动都是干扰。
+const FOLLOW_THRESHOLD = 60;
 
 interface ChatAreaProps {
   activeBot: BotConfig | null;
@@ -64,20 +75,37 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onDecideApproval,
 }) => {
   const [inputText, setInputText] = useState('');
-  const [pendingFiles, setPendingFiles] = useState<Array<{ id: string; file: File; kind: AttachmentKind; previewUrl?: string }>>([]);
+  const [pendingFiles, setPendingFiles] = useState<Array<{ id: string; file: File; kind: AttachmentKind; previewUrl?: string; shrunk?: boolean }>>([]);
   const [attachError, setAttachError] = useState('');
   const [dragging, setDragging] = useState(false);
   const [sending, setSending] = useState(false);
   const [editingQueueId, setEditingQueueId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
+  // 点击队列摘要后展示全文的弹窗（存 id，队列项被移除时弹窗自动关闭）
+  const [previewQueueId, setPreviewQueueId] = useState<string | null>(null);
   const [expandedReports, setExpandedReports] = useState<Record<string, boolean>>({});
   const [rightPanelOpen, setRightPanelOpen] = useState(false);
+  // 仅用于“回到底部”按钮的显隐与未读计数；跟随状态本身存在 followingRef 里。
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+  const [unreadCount, setUnreadCount] = useState(0);
 
   // 跨 Bot 传话弹窗状态
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [currentHandoffTask, setCurrentHandoffTask] = useState<TeamTask | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  // 上一次滚动时的 bot id：undefined 表示还没滚动过（首次挂载）
+  const lastBotIdRef = useRef<string | null | undefined>(undefined);
+  // 切 Bot 后历史 entries 会稍后分批到达（fetch 全量 + SSE snapshot + SSE entries 合并），
+  // 用一段时间的“瞬时窗口”覆盖整个切换过程，窗口内所有自动滚动都瞬移到底。
+  const instantUntilRef = useRef(0);
+  const lastEntriesRef = useRef<ThreadEntry[] | null>(null);
+  // 用户是否“贴着底部”。只有贴底时才自动跟随新消息；一旦上翻就完全不改滚动位置。
+  // 用 ref 承接 onScroll 的高频写入，避免每帧滚动都触发重渲染。
+  const followingRef = useRef(true);
+  // 上一次 onScroll 看到的距底距离，用来区分“用户上翻”和“自动平滑滚动的动画途中”
+  const lastDistanceRef = useRef(Number.POSITIVE_INFINITY);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -88,14 +116,85 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const otherPendingApprovals = approvals.filter(
     (a) => a.botId !== activeBot?.id && a.status === 'pending'
   );
+  const previewQueueItem = previewQueueId
+    ? liveState?.queue?.find((item) => item.id === previewQueueId) ?? null
+    : null;
 
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  // 空对话时展示的「最近协作任务」：只取派给当前 Bot 的任务，createdAt 倒序，最多 5 条。
+  // filter 已返回新数组，sort 不会就地改动 tasks prop。
+  const recentBotTasks = activeBot
+    ? tasks
+        .filter((t) => t.toBotId === activeBot.id)
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(0, 5)
+    : [];
+
+  const distanceToBottom = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight;
+
+  // instant 优先级最高：切换会话 / 首次挂载 / 点击“回到底部”时永远瞬移。
+  // 跟随状态（平滑贴底）只在调用方确认 following 时才走，这里不再按距离自行决定跳到底。
+  const scrollToBottom = (instant = false) => {
+    followingRef.current = true;
+    setShowScrollToBottom(false);
+    setUnreadCount(0);
+    const container = scrollContainerRef.current;
+    if (!container) {
+      messagesEndRef.current?.scrollIntoView({ behavior: instant ? 'auto' : 'smooth' });
+      return;
+    }
+    container.scrollTo({ top: container.scrollHeight, behavior: instant ? 'auto' : 'smooth' });
+  };
+
+  // 每次滚动重新判定是否贴底：只有贴底才跟随，上翻后连“回到底部”按钮一起露出来。
+  const handleScroll = () => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    const distance = distanceToBottom(container);
+    const prevDistance = lastDistanceRef.current;
+    lastDistanceRef.current = distance;
+
+    if (distance < FOLLOW_THRESHOLD) {
+      followingRef.current = true;
+      setShowScrollToBottom(false);
+      setUnreadCount(0);
+      return;
+    }
+    // 距离变大 = 用户真的往上翻了；距离变小说明是自动平滑滚动的动画途中，不能当成上翻。
+    // 否则长消息追加时动画中途的距离会误判成“用户跑了”，流式输出会在半路停止跟随。
+    if (distance > prevDistance) {
+      followingRef.current = false;
+      setShowScrollToBottom(true);
+    }
+  };
+
+  const handleScrollToBottomClick = () => {
+    scrollToBottom(true);
   };
 
   useEffect(() => {
-    scrollToBottom();
-  }, [entries, liveState?.partial]);
+    const botId = activeBot?.id ?? null;
+    const firstMount = lastBotIdRef.current === undefined;
+    const botChanged = lastBotIdRef.current !== botId;
+    const entriesChanged = lastEntriesRef.current !== entries;
+    lastBotIdRef.current = botId;
+    lastEntriesRef.current = entries;
+
+    // 首次进入 / 切换 Bot（会话）：直接瞬间到底，不做平滑动画，并打开瞬时窗口
+    if (firstMount || botChanged) {
+      instantUntilRef.current = Date.now() + INSTANT_WINDOW_MS;
+      scrollToBottom(true);
+      return;
+    }
+
+    // 唯一真理：只有用户当前贴底时才跟随。上翻阅读期间，新消息 / 流式输出一律不改滚动位置。
+    if (!followingRef.current) {
+      if (entriesChanged) setUnreadCount((n) => n + 1);
+      return;
+    }
+
+    // 贴底跟随：切换后分批到达的历史仍瞬移（避免滑动动画），其余平滑贴底即可。
+    scrollToBottom(Date.now() < instantUntilRef.current);
+  }, [entries, liveState?.partial, activeBot?.id]);
 
   // 处理文本域多行自适应高度
   const handleTextareaChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
@@ -124,31 +223,59 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     else handleSend();
   };
 
-  const addFiles = (list: File[]) => {
+  const addFiles = async (list: File[]) => {
     if (list.length === 0) return;
     setAttachError('');
+    const notices: string[] = [];
+    const prepared: Array<{ file: File; kind: AttachmentKind; shrunk: boolean }> = [];
+    for (const original of list) {
+      const kind = classifyFile(original);
+      let file = original;
+      let shrunk = false;
+      let note: string | undefined;
+      if (kind === 'image') {
+        // 超限的图片先在浏览器里等比缩小；服务端 2000px 的兜底校验不动。
+        const result = await shrinkImage(original);
+        file = result.file;
+        shrunk = result.shrunk;
+        note = result.note;
+        // 只有 blocked 才不该进入待发列表（动图无法压缩、图片无法解码）。
+        // 「压缩无收益」不是阻断：note 只做提示，原图照常带上发出去。
+        if (result.blocked === true) {
+          notices.push(note ? `「${original.name}」${note}` : `「${original.name}」无法发送，已跳过。`);
+          continue;
+        }
+      }
+      const problem = attachmentError(file, kind);
+      if (problem || !kind) {
+        notices.push(note ? `${problem ?? ''} ${note}`.trim() : problem ?? `不支持「${original.name}」。`);
+        continue;
+      }
+      if (note) notices.push(`「${original.name}」${note}`);
+      prepared.push({ file, kind, shrunk });
+    }
+    if (prepared.length === 0) {
+      setAttachError(notices.join(' '));
+      return;
+    }
     setPendingFiles((current) => {
       const next = [...current];
-      for (const file of list) {
+      for (const item of prepared) {
         if (next.length >= MAX_ATTACHMENTS) {
           setAttachError(`一次最多 ${MAX_ATTACHMENTS} 个文件。`);
           break;
         }
-        const kind = classifyFile(file);
-        const problem = attachmentError(file, kind);
-        if (problem || !kind) {
-          setAttachError(problem || `不支持「${file.name}」。`);
-          continue;
-        }
         next.push({
-          id: `${Date.now()}-${next.length}-${file.name}`,
-          file,
-          kind,
-          previewUrl: kind === 'image' ? URL.createObjectURL(file) : undefined,
+          id: `${Date.now()}-${next.length}-${item.file.name}`,
+          file: item.file,
+          kind: item.kind,
+          shrunk: item.shrunk,
+          previewUrl: item.kind === 'image' ? URL.createObjectURL(item.file) : undefined,
         });
       }
       return next;
     });
+    if (notices.length > 0) setAttachError(notices.join(' '));
   };
 
   const removePending = (id: string) => {
@@ -173,13 +300,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     }
     if (files.length > 0) {
       event.preventDefault();
-      addFiles(files);
+      void addFiles(files);
       return;
     }
     const text = data.getData('text/plain');
     if (text.length >= PASTE_FILE_CHARS) {
       event.preventDefault();
-      addFiles([new File([text], pasteFileName(), { type: 'text/plain' })]);
+      void addFiles([new File([text], pasteFileName(), { type: 'text/plain' })]);
     }
   };
 
@@ -224,6 +351,25 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     void saveQueueEdit(submissionId);
   };
 
+  // 空态任务行的紧凑状态徽标：配色对齐 RightTaskPanel，但只留圆点 + 文字，行高更省。
+  const compactTaskStatus = (status: TeamTask['status']) => {
+    switch (status) {
+      case 'completed':
+        return { label: '已完成', tone: 'text-emerald-600 bg-emerald-50 border-emerald-200/60', dot: 'bg-emerald-500' };
+      case 'running':
+        return { label: '执行中', tone: 'text-blue-600 bg-blue-50 border-blue-200/60', dot: 'bg-blue-500 animate-pulse' };
+      case 'failed':
+        return { label: '失败', tone: 'text-rose-600 bg-rose-50 border-rose-200/60', dot: 'bg-rose-500' };
+      case 'queued':
+        return { label: '排队中', tone: 'text-zinc-500 bg-zinc-50 border-zinc-200/70', dot: 'bg-zinc-400' };
+      case 'cancelled':
+        return { label: '已取消', tone: 'text-zinc-400 bg-zinc-50 border-zinc-200/60', dot: 'bg-zinc-300' };
+      case 'timeout':
+      default:
+        return { label: '超时', tone: 'text-zinc-400 bg-zinc-50 border-zinc-200/60', dot: 'bg-zinc-300' };
+    }
+  };
+
   const formatTimestamp = (ts: number) => {
     const date = new Date(ts);
     const now = new Date();
@@ -242,6 +388,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     setExpandedReports((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
+  /** Wording fallback only: recover the recipient from hand-off phrasing such as "→ dev：…". */
   const findHandoffTarget = (text: string) => {
     const match = text.match(/(?:已发消息给|转给|转交给|派给|我让|→)\s*[@]?([a-zA-Z0-9_\u4e00-\u9fa5]+)/);
     if (match) {
@@ -254,6 +401,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     return null;
   };
 
+  /**
+   * Maps an entry to a real row in `tasks`, or null when there is none.
+   * `entry.taskId` is NOT trustworthy on its own: a failed `assign_task` carries an internal entry
+   * id there (e.g. '3351') that never exists in `tasks`, so it is only used after a hit.
+   */
   const findTaskForEntry = (entry: ThreadEntry) => {
     if (entry.taskId) {
       const found = tasks.find((t) => t.id === entry.taskId);
@@ -268,6 +420,18 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     return null;
   };
 
+  /**
+   * Who the hand-off actually went to: the task row is authoritative, the message text only a fallback.
+   * The fallback stays for `note` entries that carry no task number (e.g. "→ dev：…") and for old transcripts.
+   */
+  const resolveHandoffTarget = (entry: ThreadEntry, task: TeamTask | null) => {
+    if (task) {
+      const fromTask = allBots.find((b) => b.id === task.toBotId);
+      if (fromTask) return fromTask;
+    }
+    return findHandoffTarget(entry.text);
+  };
+
   const handleOpenHandoff = (entry: ThreadEntry, targetBot?: BotConfig) => {
     const task = findTaskForEntry(entry);
     if (task) {
@@ -280,9 +444,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         result: '',
         priority: 'normal',
         status: 'completed',
-        fromBotId: activeBot?.id || 'pm',
+        fromBotId: activeBot?.id ?? '',
         fromConversationId: '',
-        toBotId: targetBot?.id || 'dev',
+        // Never guess a recipient: an empty id makes the dialog fall back to neutral wording.
+        toBotId: targetBot?.id ?? '',
         teamId: null,
         conversationId: null,
         runtimeTaskId: null,
@@ -378,8 +543,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       <div className="flex-1 flex overflow-hidden min-h-0 relative">
         {/* 左侧消息主区域 */}
         <div className="flex-1 flex flex-col min-w-0 h-full">
+          {/* 消息滚动区（relative 供右下角“回到底部”按钮定位，不遮挡输入框） */}
+          <div className="relative flex-1 min-h-0 flex flex-col">
           {/* 聊天内容滚动容器 */}
-          <div className="flex-1 overflow-y-auto px-3 sm:px-12 py-3 sm:py-6 space-y-3 sm:space-y-4">
+          <div ref={scrollContainerRef} onScroll={handleScroll} className="flex-1 overflow-y-auto px-3 sm:px-12 py-3 sm:py-6 space-y-3 sm:space-y-4">
         {entries.length === 0 && (!liveState || !liveState.running) ? (
           <div className="h-full flex flex-col items-center justify-center text-center p-8 select-none">
             {activeBot && (
@@ -395,8 +562,41 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               向 {activeBot?.name || '智能体'} 发起对话
             </h3>
             <p className="text-xs text-zinc-400 max-w-sm leading-relaxed">
-              随时提出需求，编写代码、检查系统状态、或者由智能体团队自动分工协作。
+              这是与 {activeBot?.name || '智能体'} 的对话，还没有消息。它执行的协作任务会记录在下方。
             </p>
+            {/* DM 线程是懒创建的、本身 0 条消息，产出都在 task 线程里；
+                这里把该 Bot 最近的任务列出来，避免看起来像坏了。无任务时整块不渲染。 */}
+            {recentBotTasks.length > 0 && (
+              <div className="max-w-md w-full mt-6 space-y-1.5 text-left">
+                <div className="text-[11px] font-medium text-zinc-400 px-1">最近协作任务</div>
+                {recentBotTasks.map((task) => {
+                  const badge = compactTaskStatus(task.status);
+                  return (
+                    <button
+                      key={task.id}
+                      type="button"
+                      onClick={() => {
+                        setCurrentHandoffTask(task);
+                        setHandoffOpen(true);
+                      }}
+                      title={task.title}
+                      className="w-full flex items-center gap-2 rounded-xl border border-zinc-200/70 bg-white hover:bg-zinc-50 px-3 py-2 text-xs transition-colors cursor-pointer"
+                    >
+                      <span
+                        className={`flex items-center gap-1 flex-shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${badge.tone}`}
+                      >
+                        <span className={`w-1.5 h-1.5 rounded-full ${badge.dot}`} />
+                        <span>{badge.label}</span>
+                      </span>
+                      <span className="flex-1 min-w-0 truncate text-zinc-700">{task.title}</span>
+                      <span className="flex-shrink-0 text-[10px] text-zinc-400 tabular-nums">
+                        {formatTimestamp(task.createdAt)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         ) : (
           <>
@@ -405,9 +605,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               const isNote = entry.role === 'note';
               const isTaskReport =
                 entry.role === 'user' && entry.text.trim().startsWith('[任务 #');
-              const isTaskDispatch =
-                isNote ||
-                (isTool && (entry.toolName === 'assign_task' || entry.toolName === 'delegate_task'));
+              const isDispatchTool =
+                isTool && (entry.toolName === 'assign_task' || entry.toolName === 'delegate_task');
+              const isTaskDispatch = isNote || isDispatchTool;
 
               if (isTaskDispatch) {
                 const prev = entries[index - 1];
@@ -416,19 +616,34 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   (prev.role === 'note' ||
                     (prev.role === 'tool' &&
                       (prev.toolName === 'assign_task' || prev.toolName === 'delegate_task')));
+                // One dispatch must render one card: the note written by a successful hand-off and
+                // the tool result right after it collapse into a single banner (failures dedupe too).
                 if (prevWasDispatch) {
                   return null;
                 }
 
-                const targetBot = findHandoffTarget(entry.text);
                 const task = findTaskForEntry(entry);
+                // A tool call only becomes "已发消息给…" once it maps to a real task. A failed
+                // assign_task (concurrency limit etc.) has no task row, so fall back to the plain
+                // tool card instead of claiming a message that never went out.
+                if (isDispatchTool && !task) {
+                  return (
+                    <div key={entry.id || index} className="flex justify-start">
+                      <ToolExecutionCard
+                        toolName={entry.toolName}
+                        text={entry.text}
+                        status="error"
+                      />
+                    </div>
+                  );
+                }
+
+                const targetBot = resolveHandoffTarget(entry, task);
 
                 return (
                   <div key={entry.id || index} className="my-2">
                     <BotHandoffBanner
                       targetBot={targetBot || undefined}
-                      targetBotName={targetBot?.name || '协作智能体'}
-                      task={task || undefined}
                       onClick={() => handleOpenHandoff(entry, targetBot || undefined)}
                     />
                   </div>
@@ -509,7 +724,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       {entry.attachments?.some((item) => item.kind === 'image' && item.url) && (
                         <div className="mt-2 flex flex-col gap-2">
                           {entry.attachments.filter((item) => item.kind === 'image' && item.url).map((item) => (
-                            <img key={item.url} src={item.url} alt={item.name} className="max-h-52 max-w-full rounded-lg" />
+                            <img key={item.url} src={item.url} alt={item.name} className="max-h-52 w-auto h-auto max-w-full rounded-lg object-contain self-start" />
                           ))}
                         </div>
                       )}
@@ -607,18 +822,59 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         <div ref={messagesEndRef} />
       </div>
 
+      {showScrollToBottom && (
+        <button
+          type="button"
+          onClick={handleScrollToBottomClick}
+          title="回到底部"
+          aria-label="回到底部"
+          className="absolute bottom-3 right-3 sm:right-6 z-20 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/95 backdrop-blur border border-zinc-200 text-zinc-600 shadow-md hover:bg-white hover:text-zinc-900 hover:border-zinc-300 active:scale-95 transition-all cursor-pointer select-none animate-in fade-in"
+        >
+          <ArrowDown className="w-3.5 h-3.5" />
+          <span className="text-[11px] font-medium">
+            {unreadCount > 0 ? `${unreadCount > 99 ? '99+' : unreadCount} 条新消息` : '回到底部'}
+          </span>
+        </button>
+      )}
+          </div>
+
       {/* 底部输入框。还没发出去的消息钉在输入框上方，不进对话流。 */}
-      <div className="p-2.5 sm:px-12 pb-safe bg-gradient-to-t from-[#fbfbfb] via-[#fbfbfb] to-transparent">
+      <div className="p-2.5 sm:px-12 pb-[calc(0.625rem_+_env(safe-area-inset-bottom,0px))] bg-gradient-to-t from-[#fbfbfb] via-[#fbfbfb] to-transparent">
         {liveState?.queue && liveState.queue.length > 0 && (
           <div className="mb-2 space-y-1.5">
             {liveState.queue.map((item) => {
               const pending = item.id.startsWith('temp-queue-');
               const isSteerMode = item.mode === 'steer';
               const editing = editingQueueId === item.id;
+              // 只有图片带可用的 url；队列行最多露 3 张，其余计入 +N 徽标。
+              const queueImages = (item.attachments ?? []).filter((attachment) => attachment.kind === 'image' && attachment.url);
+              const shownImages = queueImages.slice(0, 3);
+              const extraImageCount = queueImages.length - shownImages.length;
               return (
                 <div key={item.id} className="rounded-2xl border border-zinc-200 bg-white px-3 py-2 shadow-2xs">
                   {editing ? (
                     <div className="space-y-1.5">
+                      {queueImages.length > 0 && (
+                        <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1 flex-shrink-0">
+                            {shownImages.map((image) => (
+                              <img
+                                key={image.url}
+                                src={image.url}
+                                alt={image.name}
+                                loading="lazy"
+                                className="w-7 h-7 rounded-md object-cover flex-shrink-0"
+                              />
+                            ))}
+                            {extraImageCount > 0 && (
+                              <span className="w-7 h-7 rounded-md bg-zinc-100 text-zinc-500 text-[10px] flex items-center justify-center flex-shrink-0">
+                                +{extraImageCount}
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[11px] text-zinc-500 truncate">图片会随消息一起发送</span>
+                        </div>
+                      )}
                       <label htmlFor={`queue-edit-${item.id}`} className="sr-only">编辑排队消息</label>
                       <textarea
                         id={`queue-edit-${item.id}`}
@@ -643,8 +899,35 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       </div>
                     </div>
                   ) : (
-                    <div className="flex items-start gap-2">
-                      <p className="flex-1 min-w-0 text-[13px] text-zinc-800 leading-relaxed break-words whitespace-pre-wrap">{item.text}</p>
+                    <div className="flex items-center gap-2">
+                      {/* 缩略图只是展示，不可点；点开全文只走右侧文本按钮。 */}
+                      {shownImages.length > 0 && (
+                        <div className="flex items-center gap-1 flex-shrink-0">
+                          {shownImages.map((image) => (
+                            <img
+                              key={image.url}
+                              src={image.url}
+                              alt={image.name}
+                              loading="lazy"
+                              className="w-7 h-7 rounded-md object-cover flex-shrink-0"
+                            />
+                          ))}
+                          {extraImageCount > 0 && (
+                            <span className="w-7 h-7 rounded-md bg-zinc-100 text-zinc-500 text-[10px] flex items-center justify-center flex-shrink-0">
+                              +{extraImageCount}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {/* 摘要固定单行：truncate 自带省略号，点击可看全文 */}
+                      <button
+                        type="button"
+                        onClick={() => setPreviewQueueId(item.id)}
+                        title="查看完整内容"
+                        className="flex-1 min-w-0 -mx-1 px-1 py-0.5 rounded-lg text-left text-[13px] text-zinc-800 leading-relaxed truncate cursor-pointer hover:bg-zinc-50 transition-colors"
+                      >
+                        {item.text}
+                      </button>
                       <div className="flex items-center gap-1 flex-shrink-0">
                         {isSteerMode ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-50 text-amber-700 border border-amber-200/80 rounded-full text-[11px]">
@@ -720,7 +1003,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             if (!event.dataTransfer?.files?.length) return;
             event.preventDefault();
             setDragging(false);
-            addFiles(Array.from(event.dataTransfer.files));
+            void addFiles(Array.from(event.dataTransfer.files));
           }}
         >
           {pendingFiles.length > 0 && (
@@ -735,6 +1018,14 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     </span>
                   )}
                   <span className="truncate max-w-[160px] text-[11px] text-zinc-700">{item.file.name}</span>
+                  {item.shrunk && (
+                    <span
+                      className="shrink-0 rounded-full bg-emerald-50 px-1 text-[10px] leading-4 text-emerald-700"
+                      title={`已自动等比压缩到 ${MAX_IMAGE_EDGE}px 以内`}
+                    >
+                      已压缩
+                    </span>
+                  )}
                   <button
                     type="button"
                     onClick={() => removePending(item.id)}
@@ -756,7 +1047,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               tabIndex={-1}
               className="sr-only"
               onChange={(event) => {
-                addFiles(Array.from(event.target.files ?? []));
+                void addFiles(Array.from(event.target.files ?? []));
                 event.target.value = '';
               }}
             />
@@ -872,6 +1163,26 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         fromBot={allBots.find((b) => b.id === currentHandoffTask?.fromBotId) || null}
         toBot={allBots.find((b) => b.id === currentHandoffTask?.toBotId) || null}
         allBots={allBots}
+      />
+      {/* 队列消息全文预览弹窗 */}
+      <TextPreviewDialog
+        open={previewQueueItem !== null}
+        onOpenChange={(next) => {
+          if (!next) setPreviewQueueId(null);
+        }}
+        title={previewQueueItem?.mode === 'steer' ? '干预中消息' : '排队中消息'}
+        content={previewQueueItem?.text ?? ''}
+        images={(previewQueueItem?.attachments ?? [])
+          .filter((item) => item.kind === 'image' && item.url)
+          .map((item) => ({ name: item.name, url: item.url }))}
+        onEdit={
+          previewQueueItem && onEditQueue && !previewQueueItem.id.startsWith('temp-queue-')
+            ? () => {
+                setEditingQueueId(previewQueueItem.id);
+                setEditDraft(previewQueueItem.text);
+              }
+            : undefined
+        }
       />
     </div>
   );

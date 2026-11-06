@@ -58,6 +58,8 @@ export interface QueuedSubmission {
   id: string;
   text: string;
   mode: 'steer' | 'followUp';
+  /** Image attachments of a queued input, so the UI can show thumbnails before it is placed. */
+  attachments?: ThreadAttachment[];
 }
 
 export interface LiveStateView {
@@ -595,13 +597,20 @@ export class Platform {
     const inbox = view.docs['pi.inbox'] as {
       items?: Array<{ id: unknown; mode?: string; content?: unknown; entry?: { data?: { text?: unknown } } }>;
     } | undefined;
+    const threadDoc = view.docs['app.thread'] as ThreadDoc | undefined;
+    const queuedBotId = typeof threadDoc?.botId === 'string' ? threadDoc.botId : '';
     const queue: QueuedSubmission[] = (inbox?.items ?? [])
       .filter((item) => item && typeof item === 'object' && 'content' in item)
-      .map((item) => ({
-        id: String(item.id),
-        text: queuedText(item),
-        mode: (item.mode === 'steer' ? 'steer' : 'followUp') as 'steer' | 'followUp',
-      }));
+      .map((item) => {
+        const queued: QueuedSubmission = {
+          id: String(item.id),
+          text: queuedText(item),
+          mode: (item.mode === 'steer' ? 'steer' : 'followUp') as 'steer' | 'followUp',
+        };
+        const attachments = queuedAttachments(queuedBotId, item);
+        if (attachments) queued.attachments = attachments;
+        return queued;
+      });
 
     return {
       conversationId: conversationKey(view.conversation.id),
@@ -1292,6 +1301,56 @@ function queuedText(item: { content?: unknown; entry?: { data?: { text?: unknown
   const full = extractText(item.content);
   const at = full.indexOf(ATTACHMENT_NOTE_MARK);
   return at >= 0 ? full.slice(0, at) : full;
+}
+
+/** One listing line `modelContent` appends per saved attachment: `- 图片 name（mime，size）：path`. */
+const QUEUED_FILE_LINE = /^-\s*(图片|文件)\s+(.+?)（([^，]+)，([^）]+)）：(.+)$/;
+
+/** Basename only, same rule as `resolveUpload`: no separators, no `.`/`..`, nothing escaping the uploads dir. */
+function storedNameOf(filePath: string): string | undefined {
+  const name = path.basename(filePath.trim());
+  if (!name || name === '.' || name.includes('/') || name.includes('\\') || name.includes('..')) return undefined;
+  return name;
+}
+
+/**
+ * Text parts only. `extractText` renders image parts as `[image]`, which would be glued onto the last listed
+ * path when the content carries the inline base64 parts.
+ */
+function contentText(content: unknown): string {
+  if (!Array.isArray(content)) return extractText(content);
+  return content
+    .map((part) =>
+      part && typeof part === 'object' && (part as { type?: unknown }).type === 'text'
+        ? String((part as { text?: unknown }).text ?? '')
+        : '',
+    )
+    .join('');
+}
+
+/**
+ * Thumbnails of a queued input's images. The paths are read back out of the attachment note in the full model
+ * content (`queuedText` is truncated for display and has no paths); the inline base64 parts are never forwarded,
+ * because the queue travels over SSE.
+ */
+export function queuedAttachments(botId: string, item: { content?: unknown }): ThreadAttachment[] | undefined {
+  if (!botId) return undefined;
+  const full = contentText(item.content);
+  const at = full.indexOf(ATTACHMENT_NOTE_MARK);
+  if (at < 0) return undefined;
+  const found: ThreadAttachment[] = [];
+  for (const line of full.slice(at).split('\n')) {
+    const match = QUEUED_FILE_LINE.exec(line.trim());
+    if (!match || match[1] !== '图片') continue;
+    const storedName = storedNameOf(match[5] ?? '');
+    if (!storedName) continue;
+    found.push({
+      name: (match[2] ?? '').trim() || storedName,
+      kind: 'image',
+      url: `/api/bots/${encodeURIComponent(botId)}/uploads/${encodeURIComponent(storedName)}`,
+    });
+  }
+  return found.length > 0 ? found : undefined;
 }
 
 function extractText(content: unknown): string {

@@ -89,6 +89,18 @@ app.get('/api/bots/:id', (c) => {
   return c.json(botPayload(bot));
 });
 
+/**
+ * The bot's one and only conversation. A bot has exactly one DM thread; task threads are execution
+ * contexts, not conversations the user can open. `ensureDmThread` creates it on first use, so the
+ * UI always gets an id even before the first message.
+ */
+app.get('/api/bots/:id/thread', async (c) => {
+  const id = c.req.param('id');
+  if (!platform.store.getBot(id)) return c.json({ error: 'Bot 不存在' }, 404);
+  const conversation = await platform.ensureDmThread(id);
+  return c.json({ conversationId: String(conversation.id) });
+});
+
 app.post('/api/bots', async (c) => {
   const body = (await c.req.json()) as {
     name?: string;

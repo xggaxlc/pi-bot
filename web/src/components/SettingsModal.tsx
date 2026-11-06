@@ -219,7 +219,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
           </div>
 
-          <div className="px-4 sm:px-6 py-3 sm:py-3.5 pb-safe border-t border-zinc-100 bg-[#fafafa] flex items-center justify-end">
+          <div className="px-4 sm:px-6 py-3 sm:py-3.5 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] border-t border-zinc-100 bg-[#fafafa] flex items-center justify-end">
             <button
               type="button"
               onClick={() => onOpenChange(false)}

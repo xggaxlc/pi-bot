@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { BotAvatarIcon } from './BotAvatarIcon';
 import { ConfirmDialog } from './ConfirmDialog';
+import { GroupNameModal } from './GroupNameModal';
 import { BotConfig, BotGroup, ApprovalRequest } from '../types';
 import {
   ChevronDown,
@@ -37,6 +38,7 @@ interface SidebarProps {
   onCloneBot: (bot: BotConfig) => void;
   onDeleteBot: (botId: string) => Promise<void>;
   onDeleteGroup?: (groupId: string) => Promise<void>;
+  onRenameGroup?: (groupId: string, name: string) => Promise<void>;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -57,11 +59,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCloneBot,
   onDeleteBot,
   onDeleteGroup,
+  onRenameGroup,
 }) => {
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [showHidden, setShowHidden] = useState(false);
   const [botToDelete, setBotToDelete] = useState<BotConfig | null>(null);
   const [groupToDelete, setGroupToDelete] = useState<BotGroup | null>(null);
+  const [groupToRename, setGroupToRename] = useState<BotGroup | null>(null);
 
   const activeBot = bots.find((b) => b.id === activeBotId) || bots[0];
 
@@ -247,7 +251,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         }`}
       >
         {/* 顶部主 Bot 焦点区 */}
-        <div className="relative p-4 pt-safe flex flex-col items-center justify-center border-b border-zinc-200/60 bg-gradient-to-b from-[#fafafa] to-[#f5f5f7]">
+        <div className="relative p-4 pt-[calc(1rem_+_env(safe-area-inset-top,0px))] flex flex-col items-center justify-center border-b border-zinc-200/60 bg-gradient-to-b from-[#fafafa] to-[#f5f5f7]">
           {onCloseMobile && (
             <button
               type="button"
@@ -307,7 +311,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </button>
 
                 <div className="flex items-center gap-0.5">
-                  {onDeleteGroup && (
+                  {(onRenameGroup || onDeleteGroup) && (
                     <DropdownMenu.Root>
                       <DropdownMenu.Trigger asChild>
                         <button
@@ -324,13 +328,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           sideOffset={4}
                           className="w-36 bg-white rounded-xl shadow-xl border border-zinc-200 p-1 z-50 text-xs animate-in fade-in-50 zoom-in-95 outline-none select-none"
                         >
-                          <DropdownMenu.Item
-                            onClick={() => setGroupToDelete(group)}
-                            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg cursor-pointer hover:bg-red-50 text-red-600 outline-none"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>删除分组</span>
-                          </DropdownMenu.Item>
+                          {onRenameGroup && (
+                            <DropdownMenu.Item
+                              onClick={() => setGroupToRename(group)}
+                              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg cursor-pointer hover:bg-zinc-50 text-zinc-700 outline-none"
+                            >
+                              <Pencil className="w-3.5 h-3.5 text-zinc-400" />
+                              <span>重命名分组</span>
+                            </DropdownMenu.Item>
+                          )}
+
+                          {onDeleteGroup && (
+                            <DropdownMenu.Item
+                              onClick={() => setGroupToDelete(group)}
+                              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg cursor-pointer hover:bg-red-50 text-red-600 outline-none"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>删除分组</span>
+                            </DropdownMenu.Item>
+                          )}
                         </DropdownMenu.Content>
                       </DropdownMenu.Portal>
                     </DropdownMenu.Root>
@@ -399,7 +415,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* 底部真实系统状态与操作栏 */}
-      <div className="p-3 pb-safe border-t border-zinc-200/70 bg-[#fafafa]/90 flex items-center justify-between">
+      <div className="p-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] border-t border-zinc-200/70 bg-[#fafafa]/90 flex items-center justify-between">
         <div className="flex items-center gap-2 text-zinc-600 text-xs">
           <span className="w-2 h-2 rounded-full bg-emerald-500 shadow-xs"></span>
           <span className="font-medium text-[11.5px] text-zinc-700">Pi-Bot 平台</span>
@@ -458,6 +474,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
           }
         }}
       />
+
+      {/* 重命名分组弹窗 */}
+      {onRenameGroup && (
+        <GroupNameModal
+          open={Boolean(groupToRename)}
+          onOpenChange={(open) => {
+            if (!open) setGroupToRename(null);
+          }}
+          mode="rename"
+          initialName={groupToRename?.name ?? ''}
+          onSubmit={async (name) => {
+            if (!groupToRename) return;
+            await onRenameGroup(groupToRename.id, name);
+            setGroupToRename(null);
+          }}
+        />
+      )}
 
       {/* 删除分组确认弹窗 */}
       <ConfirmDialog

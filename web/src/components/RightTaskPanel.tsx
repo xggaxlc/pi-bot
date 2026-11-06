@@ -88,7 +88,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
 
       <aside className="fixed inset-y-0 right-0 z-50 w-full sm:w-92 max-w-[92vw] h-full h-[100dvh] flex flex-col bg-[#fcfcfd] border-l border-zinc-200/80 shadow-2xl animate-in slide-in-from-right duration-200 md:static md:w-80 md:max-w-none md:shadow-xs md:z-20 md:flex-shrink-0 select-none">
         {/* 顶部标题与关闭按钮 */}
-        <div className="flex items-center justify-between px-4 py-3.5 pt-safe border-b border-zinc-200/70 bg-white">
+        <div className="flex items-center justify-between px-4 py-3.5 pt-[calc(0.875rem_+_env(safe-area-inset-top,0px))] border-b border-zinc-200/70 bg-white">
           <div className="flex items-center gap-2">
             <div className="w-6 h-6 rounded-lg bg-zinc-100 flex items-center justify-center text-zinc-600">
               <Layers className="w-3.5 h-3.5" />
@@ -149,7 +149,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
       </div>
 
       {/* 任务列表区域 */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-2.5 pb-safe">
+      <div className="flex-1 overflow-y-auto p-3 space-y-2.5 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))]">
         {filteredTasks.length === 0 ? (
           <div className="h-48 flex flex-col items-center justify-center text-center p-4">
             <Clock className="w-7 h-7 text-zinc-300 mb-2 stroke-[1.5]" />

@@ -114,6 +114,8 @@ export interface QueuedSubmission {
   id: string;
   text: string;
   mode: 'steer' | 'followUp';
+  /** 随该条消息一起发出的附件；仅图片带 url（可直接用于 <img src>）。 */
+  attachments?: ThreadAttachment[];
 }
 
 export interface LiveStateView {

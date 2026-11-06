@@ -107,11 +107,21 @@ html, body, #root {
   }
 }
 
+/*
+ * 安全区是"额外加上去"，不是覆盖。基础 padding 由组件类提供，这里只补 env()。
+ *
+ * 注意：下面这两个类定义在 @tailwind utilities 之后，同优先级会覆盖 base 方向上的 padding。
+ * 所以任何已经用了 p-* / py-* / pt-* / pb-* 的元素，必须显式写
+ *   pt-[calc(1rem_+_env(safe-area-inset-top,0px))]
+ *   pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))]
+ * 而不是 p-4 + pt-safe（后者会把 padding-top 覆盖成 0）。
+ * 未设 --safe-*-base 时行为等同于纯 env()，可安全用于"只想要安全区"的场景。
+ */
 .pt-safe {
-  padding-top: env(safe-area-inset-top, 0px);
+  padding-top: calc(var(--safe-pt-base, 0px) + env(safe-area-inset-top, 0px));
 }
 .pb-safe {
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-bottom: calc(var(--safe-pb-base, 0px) + env(safe-area-inset-bottom, 0px));
 }
 .pl-safe {
   padding-left: env(safe-area-inset-left, 0px);

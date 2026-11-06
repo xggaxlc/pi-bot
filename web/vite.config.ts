@@ -20,6 +20,6 @@ export default defineConfig({
   },
   build: {
     outDir: '../public',
-    emptyOutDir: false, // 我们手动管理或覆盖
+    emptyOutDir: true, // public/ 下只剩构建产物；index.legacy.html 已删除，安全清空
   },
 });

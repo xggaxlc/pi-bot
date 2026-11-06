@@ -276,7 +276,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
               )}
             </div>
 
-            <div className="px-4 sm:px-6 py-3 sm:py-3.5 pb-safe border-t border-zinc-100 bg-[#fafafa] flex items-center justify-end gap-2">
+            <div className="px-4 sm:px-6 py-3 sm:py-3.5 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] border-t border-zinc-100 bg-[#fafafa] flex items-center justify-end gap-2">
               <Dialog.Close asChild>
                 <button type="button" className="px-3 py-1.5 rounded-xl text-xs text-zinc-600 hover:bg-zinc-100 cursor-pointer">
                   取消

@@ -32,6 +32,17 @@ export async function postMessage(
   return res.json();
 }
 
+/** Rename a group. Only `name` changes; the groupId and its bot membership stay untouched. */
+export async function renameGroup(
+  groupId: string,
+  name: string,
+): Promise<{ id: string; name: string; createdAt: number; updatedAt: number }> {
+  return api(`/api/groups/${encodeURIComponent(groupId)}`, {
+    method: 'PATCH',
+    body: { name },
+  });
+}
+
 export async function api<T>(endpoint: string, options?: ApiOptions): Promise<T> {
   const res = await fetch(endpoint, {
     ...options,

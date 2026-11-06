@@ -349,7 +349,6 @@ export class DomainStore {
     if (!trimmed) throw new Error('组名不能为空');
     if (trimmed.length > 40) throw new Error('组名最多 40 个字');
     const groups = this.listGroups();
-    if (groups.some((group) => group.name === trimmed)) throw new Error('已有同名组');
     const taken = new Set(groups.map((group) => group.id));
     const now = Date.now();
     const group: BotGroup = { id: uniqueId(slug(trimmed), taken), name: trimmed, createdAt: now, updatedAt: now };
@@ -364,7 +363,6 @@ export class DomainStore {
     const groups = this.listGroups();
     const current = groups.find((group) => group.id === groupId);
     if (!current) throw new Error('组不存在');
-    if (groups.some((group) => group.id !== groupId && group.name === trimmed)) throw new Error('已有同名组');
     const next = { ...current, name: trimmed, updatedAt: Date.now() };
     this.writeGroups(groups.map((group) => (group.id === groupId ? next : group)));
     return next;

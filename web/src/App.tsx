@@ -4,9 +4,9 @@ import { ChatArea } from './components/ChatArea';
 import { SettingsModal } from './components/SettingsModal';
 import { EditBotModal } from './components/EditBotModal';
 import { CreateBotModal } from './components/CreateBotModal';
-import { CreateGroupModal } from './components/CreateGroupModal';
+import { GroupNameModal } from './components/GroupNameModal';
 import { CloneBotModal } from './components/CloneBotModal';
-import { api, postMessage } from './lib/api';
+import { api, postMessage, renameGroup } from './lib/api';
 import { classifyFile, displayMessage } from './lib/attachments';
 import {
   BotConfig,
@@ -25,6 +25,20 @@ function releaseTempMedia(item: ThreadEntry) {
     if (attachment.url.startsWith('blob:')) URL.revokeObjectURL(attachment.url);
   }
 }
+
+// 服务端存的文本可能带 \r\n（浏览器 textarea 只给 \n），乐观去重前统一规范化
+const normalizeForCompare = (s: string) => s.replace(/\r\n?/g, '\n').replace(/\s+/g, ' ').trim();
+
+// 乐观去重：双向 + 前缀宽松匹配（服务端可能保留额外的空行/尾巴行）
+const textsMatch = (incomingText: string, localText: string) => {
+  const a = normalizeForCompare(incomingText);
+  const b = normalizeForCompare(localText);
+  if (!a || !b) return a === b;
+  return a === b || a.startsWith(b) || b.startsWith(a);
+};
+
+// 临时气泡超过该时长仍未被真实条目认领就丢弃，避免幽灵气泡永久残留
+const TEMP_ENTRY_TTL_MS = 30_000;
 
 const DEFAULT_COMPACTION: CompactionPolicy = {
   enabled: true,
@@ -103,11 +117,24 @@ export default function App() {
 
     async function initConversation() {
       try {
-        const threads = await api<Array<{ conversationId: string }>>(`/api/threads?botId=${encodeURIComponent(activeBotId!)}`);
+        // 一个 Bot 只有一个对话：永远是它的 DM 主线程。任务线程（kind: 'task'）是内部执行
+        // 上下文，不能拿来当聊天窗口，否则派任务会把用户从主对话挤走。
+        const threads = await api<Array<{ conversationId: string; kind: string; archived?: boolean }>>(
+          `/api/threads?botId=${encodeURIComponent(activeBotId!)}`,
+        );
         if (!isMounted) return;
 
-        if (threads && threads.length > 0) {
-          const cid = threads[0].conversationId;
+        const dm = threads?.find((thread) => thread.kind === 'dm' && !thread.archived);
+        let cid = dm?.conversationId ?? null;
+        if (!cid) {
+          // 还没有 DM 线程（例如这个 Bot 只被派过任务）：让后端 ensureDmThread 建一个，
+          // 前端不自己造 id。
+          const ensured = await api<{ conversationId: string }>(`/api/bots/${encodeURIComponent(activeBotId!)}/thread`).catch(() => null);
+          if (!isMounted) return;
+          cid = ensured?.conversationId ?? null;
+        }
+
+        if (cid) {
           setConversationId(cid);
 
           // 主动获取全量历史消息，保证秒切瞬间有历史记录
@@ -177,13 +204,13 @@ export default function App() {
             }
 
             const merged = Array.from(map.values());
+            const now = Date.now();
             for (const item of prev) {
               if (item.id.startsWith('temp-')) {
-                const alreadyIncluded = incoming.some(
-                  (inc) => inc.role === 'user' && (inc.text === item.text || inc.text.startsWith(item.text)),
-                );
-                if (!alreadyIncluded) merged.push(item);
-                else releaseTempMedia(item);
+                const alreadyIncluded = incoming.some((inc) => inc.role === 'user' && textsMatch(inc.text, item.text));
+                const expired = !alreadyIncluded && now - item.ts > TEMP_ENTRY_TTL_MS;
+                if (alreadyIncluded || expired) releaseTempMedia(item);
+                else merged.push(item);
               }
             }
 
@@ -202,9 +229,14 @@ export default function App() {
           if (!data) return null;
           // 保留尚未同步回来的本地乐观排队项
           const backendQueue = data.queue || [];
-          const pendingTemps = (prev?.queue || []).filter(
-            (q) => q.id.startsWith('temp-queue-') && !backendQueue.some((item) => item.text === q.text || item.text.startsWith(q.text)),
-          );
+          const pendingTemps = (prev?.queue || []).filter((q) => {
+            if (!q.id.startsWith('temp-queue-')) return false;
+            const local = normalizeForCompare(q.text);
+            return !backendQueue.some((item) => {
+              const remote = normalizeForCompare(item.text);
+              return remote === local || remote.startsWith(local);
+            });
+          });
           return {
             ...data,
             queue: [...backendQueue, ...pendingTemps],
@@ -287,13 +319,18 @@ export default function App() {
     } catch (err: any) {
       alert(`发送失败: ${err.message || err}`);
       setEntries((prev) => prev.filter((item) => {
-        const drop = item.id.startsWith('temp-') && item.text === shown;
+        const drop = item.id.startsWith('temp-') && normalizeForCompare(item.text) === normalizeForCompare(shown);
         if (drop) releaseTempMedia(item);
         return !drop;
       }));
       setLiveState((prev) => {
         if (!prev?.queue) return prev;
-        return { ...prev, queue: prev.queue.filter((item) => !(item.id.startsWith('temp-queue-') && item.text === shown)) };
+        return {
+          ...prev,
+          queue: prev.queue.filter(
+            (item) => !(item.id.startsWith('temp-queue-') && normalizeForCompare(item.text) === normalizeForCompare(shown)),
+          ),
+        };
       });
       throw err;
     }
@@ -396,17 +433,19 @@ export default function App() {
     setActiveBotId(newBot.id);
   };
 
-  // 新建文件夹/分组
+  // 新建文件夹/分组（错误交给弹窗内联展示）
   const handleCreateGroup = async (name: string) => {
-    try {
-      await api('/api/groups', {
-        method: 'POST',
-        body: { name },
-      });
-      await loadBootstrap();
-    } catch (err: any) {
-      alert(`创建文件夹失败: ${err.message || err}`);
-    }
+    await api('/api/groups', {
+      method: 'POST',
+      body: { name },
+    });
+    await loadBootstrap();
+  };
+
+  // 重命名文件夹/分组（只改 name，groupId 与组内 Bot 归属不变）
+  const handleRenameGroup = async (groupId: string, name: string) => {
+    await renameGroup(groupId, name);
+    await loadBootstrap();
   };
 
   // 删除文件夹/分组 (后端保留组内 Bot 并设 group: null)
@@ -519,6 +558,7 @@ export default function App() {
         onCloneBot={(bot) => setCloningBot(bot)}
         onDeleteBot={handleDeleteBot}
         onDeleteGroup={handleDeleteGroup}
+        onRenameGroup={handleRenameGroup}
       />
 
       {/* 主对话区 */}
@@ -572,10 +612,11 @@ export default function App() {
       />
 
       {/* 新建文件夹/分组 对话框 */}
-      <CreateGroupModal
+      <GroupNameModal
         open={createGroupOpen}
         onOpenChange={setCreateGroupOpen}
-        onCreate={handleCreateGroup}
+        mode="create"
+        onSubmit={handleCreateGroup}
       />
 
       {/* 克隆智能体 对话框 */}
