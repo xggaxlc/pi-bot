@@ -117,6 +117,17 @@ export function effectiveCompaction(global: CompactionPolicy, override?: Compact
 }
 
 /**
+ * `triggerTokens`（上下文累计到多少就开始压）→ `reserveTokens`（底座要的「剩余空间」）。
+ *
+ * 底座判定的是 `contextWindow - reserveTokens`，所以两者互为补数。用户把阈值填到接近或超过窗口时
+ * 夹到窗口的 90%，保证至少留 10% 的余量给下一轮请求，避免「刚压完又贴顶」。
+ */
+export function reserveFromTrigger(triggerTokens: number, contextWindow: number): number {
+  const capped = Math.min(Math.max(triggerTokens, 8192), Math.floor(contextWindow * 0.9));
+  return Math.max(contextWindow - capped, Math.floor(contextWindow * 0.1));
+}
+
+/**
  * The harness has one compaction policy. It has to fire early enough for the most eager bot, and
  * keep at least as much tail as the bot that wants the longest one. Each bot then accepts or
  * declines that attempt against its own line, so a stricter bot does not compact the others.

@@ -5,6 +5,7 @@ import type { Harness } from '@earendil-works/pi-durable';
 import { DEFAULTS } from '../config.js';
 import type { DomainStore } from '../domain/store.js';
 import { resolvePluginIds } from '../domain/plugins.js';
+import { resolveSettings } from '../domain/settings.js';
 import type { PluginMeta } from '../domain/plugins.js';
 import type { MemoryStore } from '../memory/store.js';
 import type { BotConfig, ModelRef, TeamConfig, ThreadKind } from '../domain/types.js';
@@ -72,10 +73,23 @@ export class ThreadService {
       thinkingLevel: bot.thinkingLevel ?? 'medium',
       extensions,
       cwd: this.store.resolveCwd(bot),
-      maxTurns: bot.maxTurns ?? DEFAULTS.maxTurns,
+      maxTurns: this.maxTurnsFor(bot),
       modelTools: memberTools.length > 0 ? { remove: memberTools } : undefined,
       instructions: this.instructionsFor(bot, team, thread),
     };
+  }
+
+  /**
+   * Tool-round cap for a bot: `runtime.maxTurns` from the settings registry (global value with the bot's own
+   * override on top), falling back to the built-in default only when the stored value is unusable.
+   *
+   * Read on every call rather than cached: `resolveSettings` is a synchronous yaml read, and a saved change
+   * must apply on the next thread create/refresh without a restart. `agentChangeFor` runs only there, not
+   * per request, so the two small reads are cheap.
+   */
+  private maxTurnsFor(bot: BotConfig): number {
+    const resolved = Number(resolveSettings(bot.id).values['runtime.maxTurns']);
+    return Number.isFinite(resolved) && resolved > 0 ? Math.floor(resolved) : DEFAULTS.maxTurns;
   }
 
   /** Everything the prompt needs beyond SOUL/team brief/memory: who you are and who your peers are. */

@@ -54,6 +54,11 @@ export interface BotConfig {
   approvalMode?: ApprovalMode;
   /** Unset fields inherit `data/settings.yaml`. */
   compaction?: CompactionOverride;
+  /**
+   * Bot-level settings overrides, layered over `<data>/settings.yaml` by `domain/settings.ts`.
+   * Stored as written (nested groups or flat dotted keys), so no shape is lost on a round trip.
+   */
+  overrides?: Record<string, unknown>;
   /** Caps, falling back to `DEFAULTS`. */
   maxTurns?: number;
   concurrency?: number;

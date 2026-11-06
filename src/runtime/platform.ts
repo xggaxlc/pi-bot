@@ -12,8 +12,9 @@ import type { IncomingFile, UserContent } from '../attachments.js';
 import { BotDb } from '../db.js';
 import type { ApprovalRequest } from '../db.js';
 import { DomainStore } from '../domain/store.js';
-import { effectiveCompaction, envelopeCompaction, estimateTokens, loadCompactionSettings } from '../domain/compaction.js';
+import { effectiveCompaction, envelopeCompaction, estimateTokens, loadCompactionSettings, reserveFromTrigger } from '../domain/compaction.js';
 import { loadSecurityPolicy, effectiveRules, isDangerousCommand, isInside, CAPABILITIES } from '../domain/security.js';
+import { getSpec, resolveSettings } from '../domain/settings.js';
 import type { Capability } from '../domain/security.js';
 import type { BotConfig, TeamConfig, TeamTask } from '../domain/types.js';
 import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
@@ -198,11 +199,10 @@ export class Platform {
         settings: () => ({
           toolExecution: 'parallel' as const,
           afterFailedRun: 'continue' as const,
-          // One harness policy, widened to the most eager bot. Each bot accepts or declines in beforeCompact.
-          compaction: envelopeCompaction(
-            loadCompactionSettings(),
-            this.store.listBots().map((bot) => bot.compaction),
-          ),
+          // One harness policy, widened to the most eager bot, plus a per-model entry so the user-facing
+          // `compaction.triggerTokens` decides when each model compacts. Each bot still accepts or declines
+          // the attempt in `allowThresholdCompaction`.
+          compaction: this.compactionSettings(),
         }),
         conversationCreated: async (tx, conversation) => {
           // Every conversation gets its thread document, so prompt sections never see a missing one.
@@ -1004,13 +1004,16 @@ export class Platform {
     this.db.upsertTask(board);
     this.events.publish({ type: 'task', data: board });
 
+    // The wall clock is the executor's working budget, so it follows the executor's settings
+    // (`runtime.taskTimeoutMin`), not whoever dispatched the task.
+    const assignedTimeout = Number(resolveSettings(target.id).values['runtime.taskTimeoutMin']);
     const assignmentInput: AssignmentInput = {
       taskId,
       title: input.title,
       spec: input.spec,
       fromBotId: fromBot.id,
       fromConversationId: input.fromConversationId,
-      timeoutMin: DEFAULTS.taskTimeoutMin,
+      timeoutMin: Number.isFinite(assignedTimeout) && assignedTimeout > 0 ? assignedTimeout : DEFAULTS.taskTimeoutMin,
     };
 
     try {
@@ -1386,6 +1389,65 @@ export class Platform {
     this.store.saveBot({ ...bot, security: { ...bot.security, rules } });
   }
 
+  /** One bot's compaction trigger in tokens (`compaction.triggerTokens`), never below the schema default. */
+  private triggerTokensFor(botId: string): number {
+    const value = Number(resolveSettings(botId).values['compaction.triggerTokens']);
+    if (Number.isFinite(value) && value > 0) return value;
+    const fallback = Number(getSpec('compaction.triggerTokens')?.default ?? 400_000);
+    return Number.isFinite(fallback) && fallback > 0 ? fallback : 400_000;
+  }
+
+  /**
+   * The harness' single compaction policy.
+   *
+   * `reserveTokens` is "how much room the context must leave", so the user-facing trigger ("compact once
+   * this many tokens accumulate") is its complement: `reserve = window - trigger`. The base library keys
+   * `modelOverrides` by the exact `provider/modelId` of the agent's model ref, so each model a bot names gets
+   * its own entry, built from the *smallest* trigger of the bots using it (the most eager bot sets the line;
+   * a bot with a later trigger declines in `allowThresholdCompaction`). A model no bot names falls back to
+   * the most conservative entry we know, or to the legacy reserve when nothing is known.
+   */
+  private compactionSettings(): {
+    enabled: boolean;
+    reserveTokens: number;
+    keepRecentTokens: number;
+    backgroundTokens: number;
+    modelOverrides: Record<string, { reserveTokens: number }>;
+  } {
+    const bots = this.store.listBots();
+    const envelope = envelopeCompaction(loadCompactionSettings(), bots.map((bot) => bot.compaction));
+
+    const perModel = new Map<string, { window: number; trigger: number }>();
+    for (const bot of bots) {
+      const ref = bot.model ?? this.models.defaultModelRef();
+      if (!ref) continue;
+      const window = this.models.contextWindow(ref);
+      // Unknown window: no guess, the global fallback covers it.
+      if (!window || window <= 0) continue;
+      const key = `${ref.provider}/${ref.modelId}`;
+      const trigger = this.triggerTokensFor(bot.id);
+      const known = perModel.get(key);
+      if (known) known.trigger = Math.min(known.trigger, trigger);
+      else perModel.set(key, { window, trigger });
+    }
+
+    const modelOverrides: Record<string, { reserveTokens: number }> = {};
+    for (const [key, entry] of perModel) {
+      modelOverrides[key] = { reserveTokens: reserveFromTrigger(entry.trigger, entry.window) };
+    }
+
+    const known = [...perModel.values()];
+    const reserveTokens =
+      known.length > 0
+        ? reserveFromTrigger(
+            Math.min(...known.map((entry) => entry.trigger)),
+            Math.min(...known.map((entry) => entry.window)),
+          )
+        : envelope.reserveTokens;
+
+    return { ...envelope, reserveTokens, modelOverrides };
+  }
+
   /**
    * Gate a threshold compaction for this bot. Overflow and manual compaction do not come here:
    * a full window still has to compact, and a hand compact is explicit.
@@ -1403,9 +1465,12 @@ export class Platform {
       if (!window) return true;
       const tokens = estimateTokens(view.messages);
       if (tokens <= 0) return true;
-      const blocking = window - policy.reserveTokens;
-      if (tokens > blocking) return true;
-      if (policy.backgroundTokens > 0 && tokens > blocking - policy.backgroundTokens) return true;
+      // Same line the harness used to decide: the bot's own trigger, capped at 90% of its window.
+      const trigger = this.triggerTokensFor(bot.id);
+      const capped = Math.min(trigger, Math.floor(window * 0.9));
+      if (tokens > capped) return true;
+      // Below the line by `backgroundTokens`: let a background compaction start early.
+      if (policy.backgroundTokens > 0 && tokens > capped - policy.backgroundTokens) return true;
       return false;
     } catch (error) {
       log.warn('compaction gate failed open', error);

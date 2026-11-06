@@ -13,6 +13,7 @@ import type { ThreadEntry } from './runtime/platform.js';
 import { effectiveCompaction, loadCompactionSettings, parseCompactionOverride, saveCompactionSettings } from './domain/compaction.js';
 import type { CompactionPolicy } from './domain/compaction.js';
 import { loadPluginsFile, savePluginsFile } from './domain/plugins.js';
+import { resolveSettings, SETTINGS, writeBotOverrides, writeGlobalSettings } from './domain/settings.js';
 import { effectiveRules, loadSecurityPolicy, saveSecurityPolicy, SECURITY_PRESETS } from './domain/security.js';
 import { BUILTIN_TEAMS } from './domain/templates.js';
 import { createLogger } from './log.js';
@@ -54,15 +55,79 @@ app.get('/api/bootstrap', async (c) => {
 
 app.get('/api/models', (c) => c.json(platform.models.list()));
 
-app.get('/api/settings', (c) => c.json({ compaction: loadCompactionSettings() }));
+/**
+ * Settings screen payload: the registry that describes every key, the resolved values and which layer won
+ * each one. The screen renders itself from `schema`, so adding a setting needs no front-end change.
+ */
+function settingsPayload(botId?: string) {
+  const resolved = resolveSettings(botId);
+  return {
+    schema: SETTINGS,
+    values: resolved.values,
+    sources: resolved.sources,
+  };
+}
+
+/**
+ * Global settings: the schema payload plus the old `compaction` block. That block only stays for a cached
+ * old bundle hitting these two routes; the bot routes never had it, so they do not grow one.
+ */
+function globalSettingsPayload() {
+  // TODO: drop `compaction` once the settings screen reads `schema`/`values` (transitional only).
+  return { ...settingsPayload(), compaction: loadCompactionSettings() };
+}
+
+/** Bot settings: what this bot resolves to, and which of those values are its own overrides. */
+function botSettingsPayload(botId: string) {
+  const resolved = resolveSettings(botId);
+  return { schema: SETTINGS, values: resolved.values, overrides: resolved.overrides, sources: resolved.sources };
+}
+
+app.get('/api/settings', (c) => c.json(globalSettingsPayload()));
 
 app.put('/api/settings', async (c) => {
-  const body = (await c.req.json()) as { compaction?: Partial<CompactionPolicy> };
-  const current = loadCompactionSettings();
+  const body = (await c.req.json().catch(() => ({}))) as {
+    values?: Record<string, unknown>;
+    compaction?: Partial<CompactionPolicy>;
+  };
   try {
-    const override = parseCompactionOverride(body.compaction ?? {});
-    const saved = saveCompactionSettings(effectiveCompaction(current, override));
-    return c.json({ compaction: saved });
+    // Old front end: it only ever sends `compaction`, so the original path stays byte-for-byte. The two
+    // formats are told apart by which field is present; `values` wins if a caller sends both.
+    if (body.compaction !== undefined && body.values === undefined) {
+      const current = loadCompactionSettings();
+      const override = parseCompactionOverride(body.compaction);
+      const saved = saveCompactionSettings(effectiveCompaction(current, override));
+      return c.json({ ...settingsPayload(), compaction: saved });
+    }
+    if (body.values !== undefined) {
+      if (typeof body.values !== 'object' || body.values === null || Array.isArray(body.values)) {
+        return c.json({ error: 'values 必须是对象' }, 400);
+      }
+      writeGlobalSettings(body.values);
+    }
+    return c.json(globalSettingsPayload());
+  } catch (error) {
+    return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+  }
+});
+
+app.get('/api/bots/:id/settings', (c) => {
+  const botId = c.req.param('id');
+  if (!platform.store.getBot(botId)) return c.json({ error: 'Bot 不存在' }, 404);
+  return c.json(botSettingsPayload(botId));
+});
+
+app.put('/api/bots/:id/settings', async (c) => {
+  const botId = c.req.param('id');
+  if (!platform.store.getBot(botId)) return c.json({ error: 'Bot 不存在' }, 404);
+  const body = (await c.req.json().catch(() => ({}))) as { overrides?: Record<string, unknown> };
+  try {
+    if (typeof body.overrides !== 'object' || body.overrides === null || Array.isArray(body.overrides)) {
+      return c.json({ error: 'overrides 必须是对象（空对象表示清空全部覆盖）' }, 400);
+    }
+    // A `null` value clears that one key; `{}` clears them all. Both are `writeBotOverrides`' own rules.
+    writeBotOverrides(botId, body.overrides);
+    return c.json(botSettingsPayload(botId));
   } catch (error) {
     return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
   }

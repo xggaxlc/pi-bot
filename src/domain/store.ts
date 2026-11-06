@@ -7,7 +7,7 @@ import { BUILTIN_BOTS, findBotTemplate, findTeamTemplate } from './templates.js'
 import { DEFAULT_SECURITY } from './security.js';
 import type { BotConfig, BotGroup, BotShape, TeamConfig, ThinkingLevel, WorkspaceConfig } from './types.js';
 
-const BOT_FIELDS = ['id', 'name', 'title', 'avatar', 'model', 'thinkingLevel', 'team', 'group', 'workspace', 'plugins', 'security', 'approvalMode', 'compaction', 'maxTurns', 'concurrency', 'maxDepth', 'createdAt', 'updatedAt', 'template'];
+const BOT_FIELDS = ['id', 'name', 'title', 'avatar', 'model', 'thinkingLevel', 'team', 'group', 'workspace', 'plugins', 'security', 'approvalMode', 'compaction', 'overrides', 'maxTurns', 'concurrency', 'maxDepth', 'createdAt', 'updatedAt', 'template'];
 
 function slug(value: string): string {
   return (
@@ -81,6 +81,7 @@ export class DomainStore {
       security: raw.security,
       approvalMode: raw.approvalMode === 'off' ? 'off' : undefined,
       compaction: readCompactionOverride(raw.compaction),
+      overrides: raw.overrides,
       maxTurns: raw.maxTurns,
       concurrency: raw.concurrency,
       maxDepth: raw.maxDepth,

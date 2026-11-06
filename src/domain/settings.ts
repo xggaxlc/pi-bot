@@ -18,9 +18,11 @@
  *
  * Backwards compatibility: `<data>/settings.yaml` still carries the old `compaction:` block that
  * `loadCompactionSettings()` reads. We never delete or rewrite it. When `keys` has no value for a
- * `compaction.*` key we map the matching legacy field read-only. `compaction.triggerTokens` cannot
- * be derived from the legacy block (the old field is a *reserve*, it needs the model window to
- * become a trigger), so it falls back to its default until someone saves it explicitly.
+ * `compaction.*` key we map the matching legacy field read-only.
+ *
+ * `compaction.triggerTokens` is the exception: the old `reserveTokens` was a *reserve* measured back
+ * from the model window, not a trigger, and it no longer takes part in the calculation. With nothing in
+ * `keys`, the key falls back to its own default (400k); a saved value wins.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -61,7 +63,7 @@ export const SETTINGS: SettingSpec[] = [
   { key: 'runtime.maxDepth', group: 'limits', label: '协作链最大深度', type: 'int', default: 3, overridable: false, min: 1, max: 10 },
   { key: 'compaction.enabled', group: 'context', label: '自动压缩', type: 'boolean', default: true, overridable: true },
   // Stored as raw tokens; the UI shows k tokens because of `unit: 'k'`.
-  { key: 'compaction.triggerTokens', group: 'context', label: '启动压缩阈值', hint: '上下文累计到这个值就压缩；超过模型窗口 90% 时自动限制到 90%', type: 'int', unit: 'k', default: 163840, overridable: true, min: 8192, max: 2_000_000 },
+  { key: 'compaction.triggerTokens', group: 'context', label: '启动压缩阈值', hint: '默认 400k；上下文累计到这个值就压缩，超过模型窗口 90% 时会被自动限制到 90%', type: 'int', unit: 'k', default: 400000, overridable: true, min: 8192, max: 2_000_000 },
   { key: 'compaction.keepRecentTokens', group: 'context', label: '压缩后保留近期原文', hint: '留空则自动派生为阈值的 1/4（上限 20000）', type: 'int', default: 20000, overridable: true, min: 1000, max: 500_000 },
   { key: 'compaction.backgroundTokens', group: 'context', label: '后台提前量', hint: '比阈值更早这么多就开始后台压缩；0 关闭', type: 'int', default: 16384, overridable: true, min: 0, max: 500_000 },
 ];
