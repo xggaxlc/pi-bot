@@ -38,12 +38,14 @@
 ### 1. 安装依赖（已就绪）
 ```bash
 npm install
+npm --prefix web install   # 前端是独立 package，需单独安装
 ```
 
 ### 2. 构建前端（首次运行必做）
 ```bash
 npm run build:web
 # 产物输出到 public/（assets/ + index.html），该目录不入库
+# 跳过这步直接启动会导致页面 404
 ```
 
 ### 3. 启动服务
