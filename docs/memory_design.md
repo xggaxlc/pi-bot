@@ -1,5 +1,7 @@
 # Pi-Bot 记忆系统接入方案
 
+> 📌 **现状实现请读 [memory-system.md](memory-system.md)**：本文是早期接入设计稿；当前已落地的完整架构、表结构、快照刷新边界与任务后自动提炼（`app.memory.distill`，D61）统一收敛在 [memory-system.md](memory-system.md)。
+>
 > ⚠️ 已被 D22/D23 取代：不存在 team / lead，记忆只有 `user` / `bot` 两级。`team` 作用域、团队 `MEMORY.md` 与「记忆提议」机制已从代码删除（`chunks.team_id` 列、`memory_proposals` 表已迁移删除）。本文件保留为设计史料，下述涉及 team 的内容或已改写为现状、或已就地标注为历史。
 >
 > 前置：本方案基于 [architecture_review.md](file:///Users/duwei/.gemini/antigravity/brain/60e06419-9923-46f2-ad8b-78f7979f7697/architecture_review.md) 的已定决策——运行时为 `pi-durable`、记忆以**插件**形式接入、安全策略为"全局 + Bot 覆盖"。

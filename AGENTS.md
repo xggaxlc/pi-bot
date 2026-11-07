@@ -46,7 +46,7 @@ npm run dev                       # watch 模式（会成为 live 实例，慎�
 | `docs/prd-bot-messaging.md` | **核心 PRD**：Bot 间消息、工作会话模型、子 agent 演进 | 任何影响"消息如何在两个 Bot 窗口呈现"的改动 |
 | `docs/session-model-design.md` | 会话模型早期调研（部分结论已被 PRD 取代） | 补充调研结论时；与 PRD 冲突以 PRD 为准 |
 | `docs/architecture_review.md` | 总体架构与重构方向 | 引入新的运行时概念 / 分层变更 |
-| `docs/memory_design.md`、`docs/memory_implementation_notes.md` | 记忆系统 | 记忆写入、召回、快照策略变更 |
+| `docs/memory-system.md`、`docs/memory_design.md`、`docs/memory_implementation_notes.md` | 记忆系统（现状实现详解以 `memory-system.md` 为准） | 记忆写入、提炼、召回、快照策略变更 |
 | `docs/DECISIONS.md` | **决策日志**（ADR-lite） | **每次做出会影响后续实现的决策，追加一条**（含日期、决定、理由、被推翻的旧结论） |
 | `AGENTS.md`（本文件） | 协作约定 | 约定变化时 |
 
