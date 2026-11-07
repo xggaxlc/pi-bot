@@ -84,7 +84,7 @@ export interface ThreadMeta {
 
 export interface ThreadAttachment {
   name: string;
-  kind: 'image' | 'text';
+  kind: 'image' | 'text' | 'file';
   url: string;
 }
 

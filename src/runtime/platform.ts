@@ -7,7 +7,7 @@ import type { Conversation, ConversationId, ConversationView, Cursor, EntryId, E
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { PATHS, DEFAULTS, botSkillsDir, ensureDir } from '../config.js';
-import { ATTACHMENT_NOTE_MARK, displayMessage, modelContent, storeAttachments } from '../attachments.js';
+import { ATTACHMENT_GUIDE_TEXT, ATTACHMENT_NOTE_MARK, displayMessage, modelContent, storeAttachments } from '../attachments.js';
 import type { IncomingFile, UserContent } from '../attachments.js';
 import { BotDb } from '../db.js';
 import type { ApprovalRequest } from '../db.js';
@@ -1034,7 +1034,7 @@ export class Platform {
             const lines = noteSection.split('\n');
             const keptLines: string[] = [];
             const keptImageParts: Array<{ type: 'image'; data: string; mimeType: string }> = [];
-            const remainingFiles: Array<{ name: string; kind: 'image' | 'text' }> = [];
+            const remainingFiles: Array<{ name: string; kind: 'image' | 'text' | 'file' }> = [];
             let imgIdx = 0;
 
             for (const line of lines) {
@@ -1054,13 +1054,13 @@ export class Platform {
                 }
               } else {
                 keptLines.push(line);
-                remainingFiles.push({ name, kind: 'text' });
+                remainingFiles.push({ name, kind: 'file' });
               }
             }
 
             if (remainingFiles.length > 0) {
               const display = displayMessage(next, remainingFiles);
-              const rewritten = `${display}${ATTACHMENT_NOTE_MARK}文本用 read 按路径读取需要的部分。图片可以直接看。\n${keptLines.join('\n')}`;
+              const rewritten = `${display}${ATTACHMENT_NOTE_MARK}${ATTACHMENT_GUIDE_TEXT}\n${keptLines.join('\n')}`;
               item.content = keptImageParts.length > 0 ? [{ type: 'text', text: rewritten }, ...keptImageParts] : rewritten;
               if (data && typeof data === 'object') {
                 data.text = display;

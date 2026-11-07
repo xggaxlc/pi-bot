@@ -15,8 +15,11 @@ const MAX_IMAGE_BASE64_CHARS = Math.floor(4.5 * 1024 * 1024);
 export const MAX_IMAGE_BYTES = Math.floor(MAX_IMAGE_BASE64_CHARS / 4) * 3;
 export const MAX_IMAGE_EDGE = 2000;
 export const MAX_TEXT_BYTES = 8 * 1024 * 1024;
+export const MAX_DOCUMENT_BYTES = 30 * 1024 * 1024;
 /** Splits the short bubble text from the path note the model sees. */
 export const ATTACHMENT_NOTE_MARK = '\n\n这些文件已经在磁盘上。';
+export const ATTACHMENT_GUIDE_TEXT =
+  '文本用 read 按路径读取需要的部分。图片可以直接看。PDF/PPT/Word/Excel 等各类文档在磁盘上，可使用 bash 工具配合 python3（环境中已内置 pdfplumber, pptx, docx 等库）按路径直接解析读取。';
 
 const IMAGE_MIME = new Map<string, string>([
   ['image/png', 'image/png'],
@@ -42,6 +45,38 @@ const TEXT_EXT = new Set([
   '.diff', '.patch', '.tex', '.rst', '.svg', '.graphql', '.prisma',
 ]);
 
+const DOCUMENT_EXT = new Map<string, string>([
+  ['.pdf', 'application/pdf'],
+  ['.ppt', 'application/vnd.ms-powerpoint'],
+  ['.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
+  ['.doc', 'application/msword'],
+  ['.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+  ['.xls', 'application/vnd.ms-excel'],
+  ['.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+  ['.zip', 'application/zip'],
+  ['.tar', 'application/x-tar'],
+  ['.gz', 'application/gzip'],
+  ['.tgz', 'application/gzip'],
+  ['.7z', 'application/x-7z-compressed'],
+]);
+
+const DOCUMENT_MIME = new Set([
+  'application/pdf',
+  'application/vnd.ms-powerpoint',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'application/x-mspowerpoint',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/zip',
+  'application/x-zip-compressed',
+  'application/x-tar',
+  'application/gzip',
+  'application/x-gzip',
+  'application/x-7z-compressed',
+]);
+
 export class AttachmentError extends Error {}
 
 export interface IncomingFile {
@@ -53,7 +88,7 @@ export interface IncomingFile {
 export interface SavedAttachment {
   name: string;
   storedName: string;
-  kind: 'image' | 'text';
+  kind: 'image' | 'text' | 'file';
   mime: string;
   bytes: number;
   path: string;
@@ -63,7 +98,7 @@ export interface SavedAttachment {
 
 export type UserContent = string | Array<TextContent | ImageContent>;
 
-export function displayMessage(text: string, files: Array<{ name: string; kind: 'image' | 'text' }>): string {
+export function displayMessage(text: string, files: Array<{ name: string; kind: 'image' | 'text' | 'file' }>): string {
   const parts: string[] = [];
   const body = text.trim();
   if (body) parts.push(body);
@@ -85,12 +120,9 @@ export async function storeAttachments(botId: string, files: IncomingFile[]): Pr
   const saved: SavedAttachment[] = [];
 
   for (const file of files) {
-    if (isPdf(file)) {
-      throw new AttachmentError(`不支持「${file.name || 'PDF'}」。PDF 还读不了，可以先把文字存成文本文件。`);
-    }
     const kind = classify(file);
     if (!kind) {
-      throw new AttachmentError(`不支持「${file.name || '未命名文件'}」。可以添加图片（png、jpeg、gif、webp）和文本文件。`);
+      throw new AttachmentError(`不支持「${file.name || '未命名文件'}」。可以添加图片（png、jpeg、gif、webp）、文本文件和常用文档（PDF、PPT、Word、Excel、压缩包等）。`);
     }
     if (file.bytes.length === 0) throw new AttachmentError(`「${file.name}」是空的。`);
 
@@ -116,6 +148,11 @@ export async function storeAttachments(botId: string, files: IncomingFile[]): Pr
       if (finalBytes.length > MAX_IMAGE_BYTES) {
         const mb = Math.round((MAX_IMAGE_BYTES / (1024 * 1024)) * 10) / 10;
         throw new AttachmentError(`「${file.name}」压缩后仍超过 ${mb}MB，请缩小后再发。`);
+      }
+    } else if (kind.kind === 'file') {
+      if (file.bytes.length > MAX_DOCUMENT_BYTES) {
+        const mb = Math.round((MAX_DOCUMENT_BYTES / (1024 * 1024)) * 10) / 10;
+        throw new AttachmentError(`「${file.name}」超过 ${mb}MB，请缩小后再发。`);
       }
     }
 
@@ -153,7 +190,7 @@ export function modelContent(text: string, saved: SavedAttachment[]): { display:
     if (file.kind === 'image') return `- 图片 ${file.name}（${file.mime}，${size}）：${file.path}`;
     return `- 文件 ${file.name}（${file.mime}，${size}）：${file.path}`;
   });
-  const note = `${display}${ATTACHMENT_NOTE_MARK}文本用 read 按路径读取需要的部分。图片可以直接看。\n${lines.join('\n')}`;
+  const note = `${display}${ATTACHMENT_NOTE_MARK}${ATTACHMENT_GUIDE_TEXT}\n${lines.join('\n')}`;
   const images = saved.filter((file) => file.kind === 'image' && file.data);
   if (images.length === 0) return { display, content: note };
   const content: Array<TextContent | ImageContent> = [
@@ -164,11 +201,16 @@ export function modelContent(text: string, saved: SavedAttachment[]): { display:
 }
 
 export function uploadContentType(storedName: string): string {
-  const mime = IMAGE_EXT.get(path.extname(storedName).toLowerCase());
-  return mime ?? 'text/plain; charset=utf-8';
+  const ext = path.extname(storedName).toLowerCase();
+  const imgMime = IMAGE_EXT.get(ext);
+  if (imgMime) return imgMime;
+  const docMime = DOCUMENT_EXT.get(ext);
+  if (docMime) return docMime;
+  if (TEXT_EXT.has(ext)) return 'text/plain; charset=utf-8';
+  return 'application/octet-stream';
 }
 
-function classify(file: IncomingFile): { kind: 'image' | 'text'; mime: string; ext: string } | undefined {
+function classify(file: IncomingFile): { kind: 'image' | 'text' | 'file'; mime: string; ext: string } | undefined {
   const name = file.name || 'file';
   const ext = path.extname(name).toLowerCase();
   const mime = file.mime.toLowerCase().split(';')[0]?.trim() ?? '';
@@ -177,7 +219,31 @@ function classify(file: IncomingFile): { kind: 'image' | 'text'; mime: string; e
   if (mime.startsWith('text/') || TEXT_EXT.has(ext) || mime === 'application/json' || mime === 'application/xml' || mime === 'application/javascript' || mime === 'application/typescript' || mime === 'application/x-yaml' || mime === 'application/sql') {
     return { kind: 'text', mime: mime.startsWith('text/') ? mime : 'text/plain', ext: ext || '.txt' };
   }
+  const docMime = DOCUMENT_EXT.get(ext) ?? (DOCUMENT_MIME.has(mime) ? mime : undefined);
+  if (docMime || DOCUMENT_EXT.has(ext)) {
+    const finalMime = docMime ?? (mime && mime !== 'application/octet-stream' ? mime : 'application/octet-stream');
+    return { kind: 'file', mime: finalMime, ext: ext || extForDocMime(finalMime) };
+  }
   return undefined;
+}
+
+function extForDocMime(mime: string): string {
+  switch (mime) {
+    case 'application/pdf': return '.pdf';
+    case 'application/vnd.ms-powerpoint': return '.ppt';
+    case 'application/vnd.openxmlformats-officedocument.presentationml.presentation': return '.pptx';
+    case 'application/msword': return '.doc';
+    case 'application/vnd.openxmlformats-officedocument.wordprocessingml.document': return '.docx';
+    case 'application/vnd.ms-excel': return '.xls';
+    case 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': return '.xlsx';
+    case 'application/zip':
+    case 'application/x-zip-compressed': return '.zip';
+    case 'application/x-tar': return '.tar';
+    case 'application/gzip':
+    case 'application/x-gzip': return '.gz';
+    case 'application/x-7z-compressed': return '.7z';
+    default: return '.bin';
+  }
 }
 
 function extForMime(mime: string): string {
@@ -208,11 +274,6 @@ function formatSize(bytes: number): string {
   return `${Math.round(bytes / (1024 * 102.4)) / 10} MB`;
 }
 
-function isPdf(file: IncomingFile): boolean {
-  const ext = path.extname(file.name).toLowerCase();
-  const mime = file.mime.toLowerCase().split(';')[0]?.trim() ?? '';
-  return ext === '.pdf' || mime === 'application/pdf';
-}
 
 function isUtf8Text(bytes: Buffer): boolean {
   if (bytes.includes(0)) return false;
@@ -224,7 +285,7 @@ function isUtf8Text(bytes: Buffer): boolean {
   }
 }
 
-function imageFileName(name: string, kind: { kind: 'image' | 'text'; mime: string; ext: string }): string {
+function imageFileName(name: string, kind: { kind: 'image' | 'text' | 'file'; mime: string; ext: string }): string {
   if (kind.kind !== 'image') return name;
   const current = path.extname(name).toLowerCase();
   if (IMAGE_EXT.get(current) === kind.mime) return name;

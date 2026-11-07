@@ -23,7 +23,7 @@ export function cleanCompactionSummary(raw: string): string {
 
 export interface ThreadAttachment {
   name: string;
-  kind: 'image' | 'text';
+  kind: 'image' | 'text' | 'file';
   url: string;
 }
 

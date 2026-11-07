@@ -4,6 +4,7 @@ export const MAX_ATTACHMENTS = 8;
 /** Raw bytes whose base64 still fits the 4.5MB inline image cap. */
 export const MAX_IMAGE_BYTES = Math.floor(Math.floor(4.5 * 1024 * 1024) / 4) * 3;
 export const MAX_TEXT_BYTES = 8 * 1024 * 1024;
+export const MAX_DOCUMENT_BYTES = 30 * 1024 * 1024;
 
 const IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp']);
@@ -15,7 +16,29 @@ const TEXT_EXT = new Set([
   'diff', 'patch', 'tex', 'rst', 'svg', 'graphql', 'prisma',
 ]);
 
-export type AttachmentKind = 'image' | 'text';
+const DOCUMENT_MIME = new Set([
+  'application/pdf',
+  'application/vnd.ms-powerpoint',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'application/x-mspowerpoint',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/zip',
+  'application/x-zip-compressed',
+  'application/x-tar',
+  'application/gzip',
+  'application/x-gzip',
+  'application/x-7z-compressed',
+]);
+
+const DOCUMENT_EXT = new Set([
+  'pdf', 'ppt', 'pptx', 'doc', 'docx', 'xls', 'xlsx',
+  'zip', 'tar', 'gz', 'tgz', '7z',
+]);
+
+export type AttachmentKind = 'image' | 'text' | 'file';
 
 export function classifyFile(file: File): AttachmentKind | null {
   const mime = (file.type || '').toLowerCase().split(';')[0]?.trim() ?? '';
@@ -25,18 +48,14 @@ export function classifyFile(file: File): AttachmentKind | null {
   if (['application/json', 'application/xml', 'application/javascript', 'application/typescript', 'application/x-yaml', 'application/sql'].includes(mime)) {
     return 'text';
   }
+  if (DOCUMENT_MIME.has(mime) || DOCUMENT_EXT.has(ext)) return 'file';
   return null;
 }
 
 export function attachmentError(file: File, kind: AttachmentKind | null): string | null {
-  const mime = (file.type || '').toLowerCase().split(';')[0]?.trim() ?? '';
-  const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
-  if (ext === 'pdf' || mime === 'application/pdf') {
-    return `不支持「${file.name || 'PDF'}」。PDF 还读不了，可以先把文字存成文本文件。`;
-  }
-  if (!kind) return `不支持「${file.name || '未命名文件'}」。可以添加图片（png、jpeg、gif、webp）和文本文件。`;
+  if (!kind) return `不支持「${file.name || '未命名文件'}」。可以添加图片（png、jpeg、gif、webp）、文本文件和常用文档（PDF、PPT、Word、Excel、压缩包等）。`;
   if (file.size === 0) return `「${file.name}」是空的。`;
-  const limit = kind === 'image' ? MAX_IMAGE_BYTES : MAX_TEXT_BYTES;
+  const limit = kind === 'image' ? MAX_IMAGE_BYTES : kind === 'file' ? MAX_DOCUMENT_BYTES : MAX_TEXT_BYTES;
   if (file.size > limit) {
     const mb = Math.round((limit / (1024 * 1024)) * 10) / 10;
     return `「${file.name}」超过 ${mb}MB，请缩小后再发。`;
@@ -67,4 +86,5 @@ export const FILE_ACCEPT = [
   'image/webp',
   'text/*',
   ...Array.from(TEXT_EXT).map((ext) => `.${ext}`),
+  ...Array.from(DOCUMENT_EXT).map((ext) => `.${ext}`),
 ].join(',');
