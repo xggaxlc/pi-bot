@@ -64,6 +64,7 @@ function settingsPayload(botId?: string) {
   return {
     schema: SETTINGS,
     values: resolved.values,
+    defaults: resolved.defaults,
     sources: resolved.sources,
   };
 }
@@ -80,7 +81,13 @@ function globalSettingsPayload() {
 /** Bot settings: what this bot resolves to, and which of those values are its own overrides. */
 function botSettingsPayload(botId: string) {
   const resolved = resolveSettings(botId);
-  return { schema: SETTINGS, values: resolved.values, overrides: resolved.overrides, sources: resolved.sources };
+  return {
+    schema: SETTINGS,
+    values: resolved.values,
+    overrides: resolved.overrides,
+    defaults: resolved.defaults,
+    sources: resolved.sources,
+  };
 }
 
 app.get('/api/settings', (c) => c.json(globalSettingsPayload()));
