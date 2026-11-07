@@ -48,7 +48,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
         aria-hidden="true"
       />
 
-      <aside className="fixed inset-y-0 right-0 z-50 w-full sm:w-92 max-w-[92vw] h-full h-[100dvh] flex flex-col bg-[#fcfcfd] border-l border-zinc-200/80 shadow-2xl animate-in slide-in-from-right duration-200 md:static md:w-84 md:max-w-none md:shadow-xs md:z-20 md:flex-shrink-0 select-none">
+      <aside className="fixed inset-y-0 right-0 z-50 w-[340px] max-w-[85vw] h-full h-[100dvh] flex flex-col bg-[#fcfcfd] border-l border-zinc-200/80 shadow-2xl animate-in slide-in-from-right duration-200 md:static md:w-[360px] md:max-w-none md:shadow-none md:z-20 md:flex-shrink-0 select-none">
         {/* 顶部标题与关闭按钮 */}
         <div className="flex items-center justify-between px-4 py-3.5 pt-[calc(0.875rem_+_env(safe-area-inset-top,0px))] border-b border-zinc-200/70 bg-white flex-shrink-0">
           <div className="flex items-center gap-2">
