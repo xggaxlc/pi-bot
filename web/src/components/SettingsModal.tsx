@@ -41,10 +41,8 @@ interface SettingsModalProps {
   compaction?: CompactionPolicy;
   onSaveCompaction?: (policy: CompactionPolicy) => Promise<void>;
   onUpdateBot?: (botId: string, patch: Partial<BotConfig>) => Promise<void>;
-  /** 模板列表（`GET /api/templates`）：由 App 传下来，删/改名/恢复后由 `onTemplatesChanged` 重拉。 */
+  /** 模板列表（`bootstrap.templates`）：由 App 传下来，删/改名后由 `onTemplatesChanged` 重拉。 */
   templates?: BotTemplateSummary[];
-  /** 被删掉（tombstone）的内置模板：面板底部要给出「恢复」入口。 */
-  deletedBuiltins?: Array<{ id: string; name: string }>;
   onTemplatesChanged?: () => void | Promise<void>;
   /** 「用此模板建 Bot」：关掉设置、打开建 Bot 弹窗并预选模板（上一级负责）。 */
   onUseTemplate?: (template: BotTemplateSummary) => void;
@@ -75,7 +73,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   activeBot,
   allBots,
   templates = [],
-  deletedBuiltins = [],
   onTemplatesChanged,
   onUseTemplate,
 }) => {
@@ -397,7 +394,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 // 不依赖 settings payload：模板列表来自 bootstrap，删/改名后整页重拉（D51）。
                 <TemplatesPanel
                   templates={templates}
-                  deletedBuiltins={deletedBuiltins}
                   onUseTemplate={(template) => {
                     handoffRef.current = true;
                     onUseTemplate?.(template);

@@ -3,9 +3,7 @@ import test from 'node:test';
 
 // The template panel's grouping/prefill logic is a pure module in `web/src/lib/templateGroups.ts`; the React
 // components call it as-is, so this covers the part of the UI that can be covered without a browser.
-const { groupTemplates, draftFromTemplate, avatarDiffers, templateBadge } = await import(
-  '../web/src/lib/templateGroups.js'
-);
+const { groupTemplates, draftFromTemplate, avatarDiffers } = await import('../web/src/lib/templateGroups.js');
 
 const template = (id: string, source: 'builtin' | 'user', name = id) => ({
   id: `${source}:${id}`,
@@ -73,14 +71,4 @@ test('avatarDiffers only when the user actually changed something', () => {
   assert.equal(avatarDiffers({ shape: 'circle', color: '#111111' }, { shape: 'circle', color: '#111111' }), false);
   assert.equal(avatarDiffers({ shape: 'circle', color: '#111111' }, { shape: 'circle', color: '#222222' }), true);
   assert.equal(avatarDiffers({ shape: 'circle', color: '#111111' }, { shape: 'star', color: '#111111' }), true);
-});
-
-test('the row badge is one value: customized wins over stale, neither means nothing to show', () => {
-  // D49: the two flags are mutually exclusive by construction, but the UI still resolves them to one badge.
-  assert.equal(templateBadge({ customized: true }), 'customized');
-  assert.equal(templateBadge({ stale: true }), 'stale');
-  assert.equal(templateBadge({}), null);
-  assert.equal(templateBadge({ stale: true, customized: true }), 'customized', 'an edited copy is never nagged as stale');
-  // A user template has neither flag and therefore no badge.
-  assert.equal(templateBadge({ id: 'user:dev', source: 'user' } as never), null);
 });

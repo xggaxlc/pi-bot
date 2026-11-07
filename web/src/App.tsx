@@ -21,7 +21,6 @@ import {
   ApprovalRequest,
   BootstrapData,
   BotTemplateSummary,
-  TemplateListPayload,
   CompactionPolicy,
   ModelInfo,
   SendMode,
@@ -81,12 +80,8 @@ export default function App() {
   const [compaction, setCompaction] = useState<CompactionPolicy>(DEFAULT_COMPACTION);
   const [editingBot, setEditingBot] = useState<BotConfig | null>(null);
   const [createBotOpen, setCreateBotOpen] = useState(false);
-  /**
-   * 模板：**唯一数据源是 `GET /api/templates`**（对象形状，带 `deletedBuiltins` 与 stale/customized 标记，D49）。
-   * `bootstrap.templates` 是给建 Bot 页用的裸列表，这里不用它，避免两套形状。
-   */
-  const [templateList, setTemplateList] = useState<TemplateListPayload>({ templates: [], deletedBuiltins: [] });
-  const templates = templateList.templates;
+  /** 模板列表：来自 bootstrap，删/改名后重拉（另一个窗口靠 `settings` 全局事件，D45）。 */
+  const [templates, setTemplates] = useState<BotTemplateSummary[]>([]);
   /** 从模板面板点「建 Bot」时预选的模板 id（复合 id，D50）。 */
   const [createBotTemplateId, setCreateBotTemplateId] = useState<string | null>(null);
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
@@ -105,16 +100,10 @@ export default function App() {
   // 1. 初始化平台元数据
   const loadBootstrap = useCallback(async () => {
     try {
-      const [data, templatePayload] = await Promise.all([
-        api<BootstrapData>('/api/bootstrap'),
-        api<TemplateListPayload>('/api/templates').catch(() => ({ templates: [], deletedBuiltins: [] })),
-      ]);
+      const data = await api<BootstrapData>('/api/bootstrap');
       setBots(data.bots || []);
       setGroups(data.groups || []);
-      setTemplateList({
-        templates: templatePayload.templates ?? [],
-        deletedBuiltins: templatePayload.deletedBuiltins ?? [],
-      });
+      setTemplates(data.templates || []);
       setAvailableModels(data.models || []);
       setBotStatuses(data.statuses || {});
       if (data.settings?.compaction) setCompaction(data.settings.compaction);
@@ -751,7 +740,6 @@ export default function App() {
           onSaveCompaction={handleSaveCompaction}
           onUpdateBot={handleUpdateBot}
           templates={templates}
-          deletedBuiltins={templateList.deletedBuiltins}
           onTemplatesChanged={loadBootstrap}
           onUseTemplate={(template) => {
             // 关掉设置、带着这个模板打开建 Bot 弹窗：两件事在同一个手势里完成。

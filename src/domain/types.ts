@@ -58,8 +58,6 @@ export interface BotConfig {
   maxDepth?: number;
   createdAt: number;
   updatedAt: number;
-  /** Template this bot was created from, if any. */
-  template?: string;
 }
 
 /** A named folder in the bot list. Membership lives on the bot (`BotConfig.group`). */

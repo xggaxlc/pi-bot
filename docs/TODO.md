@@ -271,10 +271,8 @@
 
 **复制字段（从模板建 Bot）**：复制 `title / avatar / thinkingLevel / plugins / security / soul`，`name` 由用户填，`template` 记来源。**不复制** `model`（provider/凭据相关）、`overrides`、`concurrency` / `maxDepth`（走 `DEFAULTS`）、`approvalMode`、memory / skills / home（要复制请用**克隆**，`CloneBotModal` 已有）。`group` / `workspace` 由表单选，模板不带。
 
-**二期**：~~内置模板「恢复出厂」~~ **已完成（D49）**：内容指纹 + `stale`/`customized` 标记 +
-`POST /api/templates/:id/restore`（`DomainStore.restoreBuiltinTemplate`）。~~升级 diff 预览~~ **部分完成（D49）**：
-"仓库有更新"这件事可见了（`stale` 徽标 + 「恢复出厂」），**逐行 diff 预览未做**。
-**仍待做**：「重新应用模板到已有 Bot」（显式覆盖 + 字段勾选，**不自动跟随**）；导出/导入；模板 `description` 可编辑。
+**二期（已划掉，不是待办）**：~~恢复出厂~~ ~~升级 diff 预览~~ ~~重新应用模板到已有 Bot~~ ~~导出/导入~~ ~~模板 `description` 可编辑~~。
+**用户明确（2026-11-07）**：模板只做「建 Bot 的起点」，不做上游同步 / 覆盖提示 / 升级 diff，不要自己加需求（见 D52）。
 
 **明确不做**：自动跟随模板更新（会静默改人设）；模板带 `model` / `group`；模板拷 memory / skills；本期做导出/导入；独立模板页面。
 

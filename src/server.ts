@@ -16,7 +16,6 @@ import { effectiveCompaction, loadCompactionSettings, parseCompactionOverride } 
 import type { CompactionPolicy } from './domain/compaction.js';
 import { loadPluginsFile } from './domain/plugins.js';
 import { TemplateExistsError, TemplateNotFoundError } from './domain/store.js';
-import { parseTemplateId } from './domain/templates.js';
 import { readModelCompaction, resolveSettings, SETTINGS } from './domain/settings.js';
 import { effectiveRules, loadSecurityPolicy, SECURITY_PRESETS } from './domain/security.js';
 import { createLogger } from './log.js';
@@ -334,47 +333,19 @@ function templateFailure(c: Context, error: unknown) {
   return c.json({ error: message, code: 'template_invalid' as const }, 400);
 }
 
-/**
- * `GET /api/templates` — both namespaces plus the deleted built-ins.
- *
- * An object, not the bare array it used to be: a tombstoned built-in is invisible otherwise, which means the user
- * can see it is gone but has no way to bring it back (D49). `bootstrap.templates` keeps the bare list for the
- * bots screen — this route is the settings panel's payload.
- */
+/** `GET /api/templates` — both namespaces, composite ids. Same list as `bootstrap.templates`. */
 app.get('/api/templates', (c) =>
-  c.json({
-    templates: platform.store.listTemplates().map((template) => ({
+  c.json(
+    platform.store.listTemplates().map((template) => ({
       id: template.id,
       source: template.source,
       name: template.name,
       title: template.title,
       description: template.description,
       avatar: template.avatar,
-      // Only when true: an untouched, up-to-date template carries neither flag.
-      ...(template.stale ? { stale: true } : {}),
-      ...(template.customized ? { customized: true } : {}),
     })),
-    deletedBuiltins: platform.store.deletedBuiltinTemplates(),
-  }),
+  ),
 );
-
-/** `POST /api/templates/:id/restore` — put a built-in copy back to what the repo ships today. */
-app.post('/api/templates/:id/restore', (c) => {
-  const ref = c.req.param('id');
-  try {
-    const { source, id } = parseTemplateId(ref);
-    if (source !== 'builtin') {
-      return c.json(
-        { error: '只有内置模板能恢复出厂；用户模板请直接编辑或删除', code: 'template_not_builtin' as const },
-        400,
-      );
-    }
-    if (!platform.store.restoreBuiltinTemplate(id)) throw new TemplateNotFoundError(ref);
-    return c.json({ ok: true });
-  } catch (error) {
-    return templateFailure(c, error);
-  }
-});
 
 /** `DELETE /api/templates/:id` — built-in becomes a tombstone, user is a directory removal (D49/D50). */
 app.delete('/api/templates/:id', (c) => {

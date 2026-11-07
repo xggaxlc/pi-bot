@@ -36,12 +36,8 @@ function snapshot(dir: string): Record<string, string> {
   return out;
 }
 
-const seedState = (): {
-  revision: number;
-  ids: string[];
-  deleted: string[];
-  fingerprints: Record<string, Record<string, string>>;
-} => JSON.parse(fs.readFileSync(PATHS.templateSeed, 'utf-8'));
+const seedState = (): { revision: number; ids: string[]; deleted: string[] } =>
+  JSON.parse(fs.readFileSync(PATHS.templateSeed, 'utf-8'));
 
 test('seeding twice changes nothing: same files, same revision', () => {
   new DomainStore();
@@ -52,9 +48,7 @@ test('seeding twice changes nothing: same files, same revision', () => {
   assert.deepEqual(snapshot(PATHS.templates), first, 'the second seed must not touch a single byte');
 
   const seed = seedState();
-  assert.equal(seed.revision, 2, 'revision 2 added the content fingerprints (D49)');
-  assert.deepEqual(Object.keys(seed.fingerprints.dev).sort(), ['SOUL.md', 'bot.yaml']);
-  assert.match(seed.fingerprints.dev['SOUL.md'], /^sha256:[0-9a-f]{64}$/);
+  assert.equal(seed.revision, 1);
   assert.deepEqual(seed.ids, ['assistant', 'dev', 'ops', 'pm', 'researcher', 'reviewer', 'tester']);
   assert.deepEqual(seed.deleted, []);
 });
@@ -71,27 +65,6 @@ test('a built-in template the user edited is never overwritten', () => {
   assert.equal(fs.readFileSync(templateFile(seededDir, 'dev', 'bot.yaml'), 'utf-8'), repoFile('dev', 'bot.yaml'));
 
   fs.writeFileSync(soul, repoFile('dev', 'SOUL.md'), 'utf-8'); // keep later tests on the shipped persona
-});
-
-test('a deleted built-in template stays deleted, and can be restored', () => {
-  const store = new DomainStore();
-  assert.equal(store.deleteBuiltinTemplate('dev'), true);
-  assert.equal(fs.existsSync(path.join(seededDir, 'dev')), false);
-  assert.deepEqual(seedState().deleted, ['dev']);
-
-  // Restart: without the tombstone the next sync would copy it straight back.
-  const restarted = new DomainStore();
-  assert.equal(fs.existsSync(path.join(seededDir, 'dev')), false, 'the tombstone survives the restart');
-  assert.equal(restarted.findBotTemplate('dev'), undefined);
-  assert.equal(
-    restarted.listTemplates().some((template) => template.id === 'builtin:dev'),
-    false,
-    'a deleted template is not listed',
-  );
-
-  assert.equal(restarted.restoreBuiltinTemplate('dev'), true);
-  assert.deepEqual(seedState().deleted, []);
-  assert.equal(fs.readFileSync(templateFile(seededDir, 'dev', 'SOUL.md'), 'utf-8'), repoFile('dev', 'SOUL.md'));
 });
 
 test('a user template with the same id is a different namespace', () => {
@@ -174,8 +147,9 @@ test('builtin:dev and user:dev are two different templates (both create a bot)',
   const fromUser = store.createBotFromTemplate('user:dev', { name: 'From User' });
 
   assert.notEqual(fromBuiltin.id, fromUser.id, 'two bots, not one overwritten');
-  assert.equal(fromBuiltin.template, 'builtin:dev');
-  assert.equal(fromUser.template, 'user:dev');
+  // A template is a one-off copy: the bot does not record where it came from (D52).
+  assert.equal('template' in fromBuiltin, false);
+  assert.equal('template' in fromUser, false);
   assert.equal(fromBuiltin.title, '研发工程师');
   assert.equal(store.readSoul(fromBuiltin.id), repoFile('dev', 'SOUL.md'));
   assert.equal(store.readSoul(fromUser.id), '用户自己保存的人设\n');
@@ -183,41 +157,22 @@ test('builtin:dev and user:dev are two different templates (both create a bot)',
   assert.equal(fs.readFileSync(path.join(userDir, 'SOUL.md'), 'utf-8'), '用户自己保存的人设\n');
 });
 
-test('stale vs customized: what the seeder wrote is remembered per file', () => {
-  // A writable copy of the repo templates, so "an upgrade" is just a file edit in here — the working tree stays
-  // untouched. `new DomainStore()` over the same data dir is what a restart after an update does.
-  const repo = path.join(data, 'upgraded-repo');
-  fs.rmSync(repo, { recursive: true, force: true });
-  fs.cpSync(REPO_TEMPLATES_DIR, repo, { recursive: true });
-  const copySoul = templateFile(seededDir, 'dev', 'SOUL.md');
-  const shippedSoul = repoFile('dev', 'SOUL.md');
+// 放在最后：它会把 dev 从数据目录里删掉（tombstone），后面的用例需要完整的 7 个模板。
+test('a deleted built-in template stays deleted', () => {
+  const store = new DomainStore();
+  assert.equal(store.deleteBuiltinTemplate('dev'), true);
+  assert.equal(fs.existsSync(path.join(seededDir, 'dev')), false);
+  assert.deepEqual(seedState().deleted, ['dev']);
 
-  const fresh = new DomainStore({ templateRepoDir: repo });
-  const freshDev = fresh.listTemplates().find((template) => template.id === 'builtin:dev')!;
-  assert.equal(freshDev.stale, undefined, 'nothing moved, nothing edited');
-  assert.equal(freshDev.customized, undefined);
+  // Restart: without the tombstone the next sync would copy it straight back.
+  const restarted = new DomainStore();
+  assert.equal(fs.existsSync(path.join(seededDir, 'dev')), false, 'the tombstone survives the restart');
+  assert.equal(restarted.findBotTemplate('dev'), undefined);
+  assert.equal(
+    restarted.listTemplates().some((template) => template.id === 'builtin:dev'),
+    false,
+    'a deleted template is not listed',
+  );
 
-  // The user edits the copy: that is theirs, and it must never be called "stale" (no nagging to overwrite it).
-  fs.writeFileSync(copySoul, '# 我自己的人设\n', 'utf-8');
-  fs.writeFileSync(path.join(repo, 'dev', 'SOUL.md'), '# 仓库新版本\n', 'utf-8');
-  const edited = new DomainStore({ templateRepoDir: repo }).listTemplates().find((template) => template.id === 'builtin:dev')!;
-  assert.equal(edited.customized, true, 'the copy differs from what the seeder wrote');
-  assert.equal(edited.stale, undefined, 'an edited copy is never stale, even when the repo moved on');
 
-  // Put the copy back to the shipped bytes but keep the repo's new content: untouched + behind = stale.
-  fs.writeFileSync(copySoul, shippedSoul, 'utf-8');
-  const behind = new DomainStore({ templateRepoDir: repo }).listTemplates().find((template) => template.id === 'builtin:dev')!;
-  assert.equal(behind.stale, true, 'the copy is untouched and the repo has newer content');
-  assert.equal(behind.customized, undefined);
-
-  // Restore factory: the copy becomes the repo content and the flags go away.
-  assert.equal(behind && new DomainStore({ templateRepoDir: repo }).restoreBuiltinTemplate('dev'), true);
-  assert.equal(fs.readFileSync(copySoul, 'utf-8'), '# 仓库新版本\n');
-  const restored = new DomainStore({ templateRepoDir: repo }).listTemplates().find((template) => template.id === 'builtin:dev')!;
-  assert.equal(restored.stale, undefined);
-  assert.equal(restored.customized, undefined);
-
-  // Leave the shared data dir as later tests expect it: the copy equals the real repo file again.
-  fs.writeFileSync(copySoul, shippedSoul, 'utf-8');
-  new DomainStore().syncBuiltinTemplates();
 });
