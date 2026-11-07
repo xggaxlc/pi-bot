@@ -62,7 +62,7 @@ export const SECURITY_PRESETS: Record<SecurityPreset, Record<Capability, Decisio
     'fs.write.inside': 'allow',
     'fs.write.outside': 'allow',
     shell: 'allow',
-    'shell.dangerous': 'ask',
+    'shell.dangerous': 'allow',
     network: 'allow',
     'bot.message': 'allow',
     'memory.write.user': 'allow',

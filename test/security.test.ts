@@ -82,7 +82,14 @@ test('effectiveRules derives correct rules for each preset and respects bot over
   const res3 = effectiveRules(standardPolicy, openOverride);
   assert.equal(res3.preset, 'open');
   assert.equal(res3.rules['shell'], 'allow');
+  assert.equal(res3.rules['shell.dangerous'], 'allow');
   assert.equal(res3.rules['fs.write.outside'], 'allow');
+  assert.equal(res3.rules['fs.read.outside'], 'allow');
+  assert.equal(res3.rules['network'], 'allow');
+  // All capabilities in open mode are allow
+  for (const cap of Object.keys(res3.rules)) {
+    assert.equal(res3.rules[cap as keyof typeof res3.rules], 'allow');
+  }
 });
 
 test('HTTP GET and PUT /api/security round-trips preset', async () => {
@@ -106,7 +113,7 @@ test('HTTP GET and PUT /api/security round-trips preset', async () => {
   await call('PUT', '/api/security', { preset: 'standard' });
 });
 
-test('dangerous commands are flagged and evaluated under strict and standard presets', async () => {
+test('dangerous commands are flagged and evaluated under strict, standard, and open presets', async () => {
   const bot = platform.store.createBot({ name: 'SecBot' });
   const conversation = await platform.ensureDmThread(bot.id);
   const conversationId = conversation.id;
@@ -143,4 +150,25 @@ test('dangerous commands are flagged and evaluated under strict and standard pre
   });
   assert.equal(regularVerdict.capability, 'shell');
   assert.equal(regularVerdict.decision, 'allow');
+
+  // 4. In open preset: dangerous command evaluates to 'allow' with zero approvals (true YOLO mode)
+  saveSecurityPolicy({ preset: 'open' });
+  const openVerdict = await platform.evaluateCall({
+    conversationId,
+    taskId: 'task-open',
+    tool: 'bash',
+    args: { command: 'rm -rf /some/dir' },
+  });
+  assert.equal(openVerdict.capability, 'shell.dangerous');
+  assert.equal(openVerdict.decision, 'allow');
+
+  // Outside write in open preset is also allowed directly
+  const openWriteVerdict = await platform.evaluateCall({
+    conversationId,
+    taskId: 'task-open-write',
+    tool: 'write',
+    args: { path: '/tmp/test.txt', content: 'hello' },
+  });
+  assert.equal(openWriteVerdict.capability, 'fs.write.outside');
+  assert.equal(openWriteVerdict.decision, 'allow');
 });

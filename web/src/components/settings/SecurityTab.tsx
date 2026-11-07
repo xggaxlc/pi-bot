@@ -45,10 +45,10 @@ const PRESET_OPTIONS: PresetOption[] = [
     id: 'open',
     title: '开放',
     subtitle: 'Open',
-    badge: '全面放行',
-    badgeTone: 'bg-amber-50 text-amber-700 border border-amber-200/70',
+    badge: '免审批',
+    badgeTone: 'bg-emerald-50 text-emerald-700 border border-emerald-200/70',
     icon: ShieldAlert,
-    description: '常规命令与网络全面放行，仅极度危险命令保留审批。适合可信开发环境。',
+    description: '完全放行（免审批）：所有命令、文件读写与网络均自动执行，绝不弹出任何权限审批。',
   },
 ];
 
