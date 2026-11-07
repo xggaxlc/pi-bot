@@ -31,7 +31,13 @@ export function createBotCommPlugin(services: PluginServices) {
       return {
         output: [{ type: 'text' as const, text: result.message }],
         isError: !result.ok,
-        details: { taskId: result.task?.id ?? null },
+        // Structured fields for the UI: without `to`/`title` the hand-off banner has to wait for the board row
+        // to arrive and falls back to a neutral label until then (D44).
+        details: {
+          taskId: result.task?.id ?? null,
+          to: result.task?.toBotId ?? null,
+          title: result.task?.title ?? null,
+        },
       };
     },
   });

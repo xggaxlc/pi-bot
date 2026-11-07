@@ -423,3 +423,18 @@
 - **理由**：保留策略只该作用在「可重建 or 只读历史」上。裁剪真源会丢用户数据且违反底座的独占语义；裁剪派生索引的代价只是「老消息搜不到」，且 `rebuildIndexes()` 随时能重建。
 - **风险与边界**：老会话超过 2000 条 entry 后，更早的消息不再可召回（`searchChunks` 搜不到）；这是有意的取舍，不是 bug —— 会话正文本身完整保留在 `runtime.db`。裁剪只在启动跑一次，长跑进程期间库仍会增长到下次重启。
 - **验收（`test/retention.test.ts`，5 条）**：① 单会话 2500 条 → 剩 2000，边界为 `entry_id` 501..2500（全部 `ts` 相同，按时间裁会任意）；② 多会话 A=2500 / B=300 → A=2000、B=300（不跨会话合并计数）；③ FTS 一致：被删文本 `MATCH` 为 0、保留文本命中、`INSERT INTO chunks_fts(chunks_fts) VALUES('integrity-check')` 不抛；④ audit 2500→2000、终态 approvals 600→500 且 3 条 `pending` 一条不少；⑤ 让 `pruneChunks` 抛错 → `applyRetention()` resolve 且 `ok:false`。**能红**：保留窗口放到 200 万 → ①②③ 红；删掉 FTS delete → ③ 红；去掉 `PARTITION BY conversation_id` → ② 红；500→600 或 2000→2500 → ④ 红。
+
+### D44. 「找不到看板行」不是失败信号：失败只由 tool-result 的 `isError` 决定
+- **日期**：2026-11-07
+- **症状（用户实测）**：派发成功的卡片显示成红色「失败」。卡片标题「任务委派调度」（= `assign_task` 的显示名）、状态「失败」，正文却是「任务 #tmw5tqfsymgv 已派给 dev…」；核对数据：`bot.db.tasks` 该行 `running`、`web` 里 `runtime.db` 有对应 tool-result —— **任务其实成功了**。
+- **根因**：`ChatArea` 的派发分支是 `if (isDispatchTool && !task) → <ToolExecutionCard status="error" />`，`task` 来自 `findTaskForEntry(entry)` 在 `tasks` 里查。而 `tasks` 由**另一条** SSE 事件（`task`）刷新，与 `entries` 不同步：`entries` 先到、`tasks` 后到的那一瞬，`!task` 成立 → 整张卡片被画成失败。**「还没查到」被当成了「失败了」。**
+- **决定（不变量）**：
+  1. **失败信号只有一个**：tool-result 的 `isError`（pi-ai `ToolResultMessage.isError`）。`toThreadEntry` 把它结构化成 `ThreadEntry.failed: boolean`，前端只读这个字段。
+  2. **看板行是否已到达，不影响卡片类型**：派发卡片在 `tasks` 未刷新时**照常渲染 banner**（`BotHandoffBanner` 在没有目标时显示中性的「协作任务」，不虚构名字、不显示状态）。只有真正 `failed: true` 才渲染红色 tool 卡片。
+  3. **`byTaskId` 不是被派发的任务**：`record.byTaskId` 是「**执行这个工具调用**的任务」。`assign_task` 的 `ThreadEntry.taskId` 一律取 tool result 自己 `details.taskId`（`bot-comm.ts` 写入），工具条目不再继承 `byTaskId` —— 否则会匹配到一条跟本次派发无关的看板行。
+  4. **`to` / `title` 也结构化**：`assign_task` 的 `details` 增加 `to`（目标 botId）与 `title`，前端 banner 与传话对话框直接用它们，不从正文里抠（D2：禁止从文本推断结构化信息）。
+  5. **`findTaskForEntry` 的 `#<id>` 正则只留给历史数据**：早于结构化字段的 note 把任务号写进了正文（`[任务 #x]`），删掉会丢历史映射（AGENTS §6.3）。**不得**把它扩展到新写入的条目。
+- **顺带修**：普通 tool 卡片以前恒为 `status="success"`（失败的 `bash` 也显示绿勾），现在同样用 `entry.failed` 决定；这是同一个判据的一体两面，不是新功能。
+- **为什么不是「等 `tasks` 到了再渲染」**：那样每次派发都会先闪一下空白再出现卡片；且 `tasks` 可能一直不到（SSE 断线、面板过滤），卡片就永远不出现 —— 用「缺失」表达「失败」是这个 bug 的同一类错误。
+- **对历史数据的效果**：`isError` 与 `details.taskId` 本来就存在 `runtime.db` 的 entry record 里，所以旧条目重新渲染后**也会**变成 banner（红色误判不会残留），只是旧条目没有 `to`/`title`（显示中性文案）。
+- **验收（`test/tool-entry.test.ts`，4 条）**：① `isError:false` 的 `assign_task` → `failed:false` + `taskId`/`to`/`title` 结构化；② `isError:true` → `failed:true` 且无 `taskId`；③ 非派发工具（`bash`）同样按 `isError` 且**不**借用 `byTaskId`；④ 纯函数 `isDispatchFailure(entry, task)`：`failed:false` + `task=null` **不得**返回 error，`failed:true` 才返回 error。**能红**：把判据退回 `!task` → ④ 红（①②③ 仍绿）。

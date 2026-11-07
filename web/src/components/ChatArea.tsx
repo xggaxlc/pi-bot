@@ -15,7 +15,7 @@ import { ContextRing } from './ContextRing';
 import { SafetyApprovalCard } from './SafetyApprovalCard';
 import { RightTaskPanel } from './RightTaskPanel';
 import type { TopicsPanelData } from './TopicList';
-import { collapsesIntoDispatchCard, isDispatchToolEntry } from '../lib/dispatchCollapse';
+import { collapsesIntoDispatchCard, isDispatchFailure, isDispatchToolEntry } from '../lib/dispatchCollapse';
 import {
   Send,
   RotateCcw,
@@ -422,8 +422,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   /**
    * Maps an entry to a real row in `tasks`, or null when there is none.
-   * `entry.taskId` is NOT trustworthy on its own: a failed `assign_task` carries an internal entry
-   * id there (e.g. '3351') that never exists in `tasks`, so it is only used after a hit.
+   *
+   * `entry.taskId` is the structured id (for a dispatch tool result it comes from the tool's `details`, see
+   * D44); it is only trusted after it hits a row, because an old entry may carry an id that was never a board
+   * task (`byTaskId`, e.g. '3351').
+   *
+   * The `#<id>` fallback stays for **historical** data only: notes written before the app stored ids structured
+   * them into the text as `[任务 #x]`. Do not delete it (AGENTS §6.3), and do not extend it to new entries.
    */
   const findTaskForEntry = (entry: ThreadEntry) => {
     if (entry.taskId) {
@@ -467,7 +472,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       const isRecord = (fromBotId === '' && toBotId === '') || fromBotId === toBotId;
       setCurrentHandoffTask({
         id: 'handoff',
-        title: isRecord ? '工作记录' : '跨智能体协作传话',
+        // The dispatched task's own title, structured in the tool result (D44); the generic label is only for
+        // entries that have none (legacy notes, plain bot messages).
+        title: entry.title ?? (isRecord ? '工作记录' : '跨智能体协作传话'),
         spec: entry.text,
         result: '',
         priority: 'normal',
@@ -841,10 +848,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 }
 
                 const task = findTaskForEntry(entry);
-                // A tool call only becomes "已发消息给…" once it maps to a real task. A failed
-                // assign_task (concurrency limit etc.) has no task row, so fall back to the plain
-                // tool card instead of claiming a message that never went out.
-                if (isDispatchTool && !task) {
+                // Red only when the tool itself failed (`isError`). A dispatch whose board row has not arrived
+                // yet still renders the banner — `tasks` lags `entries` by its own SSE event, and reading that
+                // race as "failed" painted a red card over a task that was already running (D44).
+                if (isDispatchTool && isDispatchFailure(entry, task)) {
                   return (
                     <div key={entry.id || index} className="pl-10 flex justify-start">
                       <ToolExecutionCard
@@ -874,7 +881,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     <ToolExecutionCard
                       toolName={entry.toolName}
                       text={entry.text}
-                      status="success"
+                      // Same verdict as the dispatch card (D44): a failed tool must not render a green check.
+                      status={entry.failed ? 'error' : 'success'}
                     />
                   </div>
                 );

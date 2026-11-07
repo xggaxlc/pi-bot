@@ -47,6 +47,13 @@ export interface ThreadEntry {
   seq: number;
   taskId?: string;
   /**
+   * `tool` only: the tool result's own verdict (`isError`). This is the **only** failure signal the UI may use —
+   * "no matching board row yet" is a race, not a failure (D44). Absent on every other role.
+   */
+  failed?: boolean;
+  /** `tool` only: the dispatched task's title, from the tool's structured `details` (never parsed from text). */
+  title?: string;
+  /**
    * `app.compaction` only: the `seq` of the first entry the compaction **kept** (`record.head`). A compaction
    * summary is appended at the tail but describes a boundary further up, so the UI sorts it by this key to draw
    * the hairline where the context was actually cut (D39). Absent when the head is unknown or outside the window
@@ -412,11 +419,27 @@ export function createLiveView(deps: LiveViewDeps) {
       return { ...base, role: 'assistant', text };
     }
     if (message.role === 'toolResult') {
+      // A tool result carries its own verdict (`isError`, pi-ai `ToolResultMessage`), so the UI never has to
+      // guess "failed" from the absence of something else (see D44).
+      const result = message as {
+        isError?: boolean;
+        details?: { taskId?: unknown; to?: unknown; title?: unknown } | null;
+      };
+      const details = result.details ?? {};
+      // `base.taskId` is `byTaskId`: the task that *ran* this call, not the task it dispatched. A hand-off id
+      // comes from the tool's own `details` (set by `assign_task`), so a tool entry takes it from there only.
+      const taskId = typeof details.taskId === 'string' && details.taskId ? details.taskId : undefined;
+      const to = typeof details.to === 'string' && details.to ? details.to : undefined;
+      const title = typeof details.title === 'string' && details.title ? details.title : undefined;
       return {
         ...base,
         role: 'tool',
         toolName: message.toolName ?? 'tool',
         text: extractText(message.content).slice(0, 4000),
+        failed: result.isError === true,
+        taskId,
+        to,
+        title,
       };
     }
     return undefined;

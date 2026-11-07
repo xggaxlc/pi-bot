@@ -115,6 +115,13 @@ export interface ThreadEntry {
    */
   anchorSeq?: number;
   taskId?: string;
+  /**
+   * `tool` only: the tool result's own verdict (`isError`). The only failure signal the UI may use — a missing
+   * board row means `tasks` has not caught up yet, which is a race, not a failure (D44).
+   */
+  failed?: boolean;
+  /** `tool` only: dispatched task title, from the tool's structured `details` (never parsed from text). */
+  title?: string;
   /** `app.bot-message`: sending / receiving bot id. */
   from?: string;
   to?: string;

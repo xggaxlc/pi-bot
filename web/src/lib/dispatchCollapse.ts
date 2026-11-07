@@ -17,3 +17,18 @@ export function isDispatchToolEntry(entry: ThreadEntry | undefined): boolean {
 export function collapsesIntoDispatchCard(entry: ThreadEntry, prev: ThreadEntry | undefined): boolean {
   return entry.role === 'note' && isDispatchToolEntry(prev);
 }
+
+/**
+ * Whether a dispatch tool result should render as a **failed** card.
+ *
+ * The verdict comes from the tool result itself (`entry.failed` ← `isError`), never from the board: `tasks` is
+ * refreshed by its own SSE event, so it routinely arrives one tick after `entries`, and "no row yet" used to be
+ * read as "the hand-off failed" — a red card for a task that was actually running (D44).
+ *
+ * `task` is accepted **on purpose and ignored**: it is here so the signature spells out that a missing board row
+ * is not a failure signal. `test/tool-entry.test.ts` pins exactly that.
+ */
+export function isDispatchFailure(entry: ThreadEntry, task: unknown): boolean {
+  void task;
+  return entry.failed === true;
+}
