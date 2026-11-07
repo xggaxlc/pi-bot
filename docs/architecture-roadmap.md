@@ -86,7 +86,7 @@ D25 的话题**不是** UI 临时方案：分段不落库，`pi.reset` 就是边
 | 2 | **看板是第二份状态机，而且写得太早**：`Platform` 与 assignment 的三个 phase 各自 `upsertTask`，启动不对账 | `countRunning`（`db.ts:166`）会把幽灵行算进并发上限 | `db.ts` 的 tasks 表语义、`Platform.start`、assignment 失败路径 | Bot 被自己的脏数据封死（曾实测「墓碑 running 行占满并发」） | **已修**：`72dbf95` 启动对账 + 阶段异常回写（D38）；「投影而非状态机」的语义仍待 P0-1 |
 | 3 | **深度写在 DM 文档上**：`AppThread.depth` 只在创建 DM 时写 0，派活读它 +1 → 恒为 1 | `threads.ts:155-162`（写）、`platform.ts:983`（旧读法） | 只改派活时读的那个数，把 depth 放到看板行 | `runtime.maxDepth` 永远不生效（生产 163 条全 depth 1） | **已修**：`143cc1b` + `d78b412`（D36：沿任务链算 + 终态过滤 + `finally` 清理） |
 | 4 | **`Platform` 是唯一用例对象**：领域规则（能不能派、深度、并发）和 harness I/O、读模型（topics、history）搅在一起 | `assignTask` / `transcript` / `topics` / `subscribe` 同在一个类 | 抽 `WorkService`（assign/message/cancel/对账）与只读的 `ThreadQuery`（transcript/topics/history），`Platform` 只做 `start` + 装配 | 下一次能力（worker 会话、对账、审计）还会堆进同一个类 | **未做**（P0-5） |
-| 5 | **回执用 `input`，把「送达」和「再跑一轮」绑死** | `assignment.ts:260` 的 report 是 `type:'input'`；取消备注已经是 `type:'write'` | report 的 submission 类型 + 「父会话是否要接话」的显式选择 | 每个完成的任务都强制占用发起方 DM 一轮，用户对话被回执插队 | **提案** D41，**待拍板，未生效** |
+| 5 | **回执用 `input`，把「送达」和「再跑一轮」绑死** | `assignment.ts:260` 的 report 是 `type:'input'`（忙时 `followUp` 排队，**不插队**） | —— | P1 之前接受发起方多一轮（**≈3.5k–4k input tokens/次**，86% 是工具 schema，与回执正文无关）；这是目前唯一的唤醒机制 | **已撤回**（D41）：改 `write` 会断流，见 §3.1-2 |
 
 ### 2.3 缺的、要补
 
@@ -109,7 +109,7 @@ D25 的话题**不是** UI 临时方案：分段不落库，`pi.reset` 就是边
 
 **可借鉴**
 1. **计划是数据，执行循环不拥有计划。** 我们的差距：任务正文在 DM 的 entry、状态在 `bot.db`、相位在 harness 任务，三处都算「计划」。方案：Work 上只留 `spec` / `status` / `workerConversationId` / `depth`，DM 里的 `app.bot-message` 只是投影；先改 `assignTask` 的写入顺序（先建 Work，再 submit），不要先改 UI。成本 1–2 天。
-2. **步的结果回到编排者，不自动打开下一轮模型。** 见 D41（report 改 `write`，`narrate: true` 才补一条短 `input`，默认 false）。成本小时级。
+2. **步的结果回到编排者。** 曾提议改成 `write` + `narrate`（D41），**已撤回**：`write` 不唤醒，编排者会断流。现在的结论是**父 DM 的完成通知保持 `input`**（忙时 `followUp` 排队，不插队），P1 只保证 **worker 的过程不进父上下文**（父 DM 只留 ack 与结果）。真正省钱的是**合并回执**（N 轮 → 1 轮，见 TODO）。
 3. **工具进程和对话循环可分开。** 差距：bash 就在这个 Node 进程、这个 DM 的 run 里（`plugins/shell.ts`）。P1 不引入 MCP 宿主，只把「跑命令的会话」换成 worker conversation，工具仍用现有 extension；换进程是 P2。
 
 **别抄**：按 agent 名字选 executor（`get_executor` 用 `step_type` 当 agent key，DataAnalysis 这种固定角色）。我们是平级 Bot（D22），角色在 SOUL 里；把 executor 做成枚举，会把团队结构写回代码。
@@ -165,7 +165,7 @@ D25 的话题**不是** UI 临时方案：分段不落库，`pi.reset` 就是边
 ### P1 — 执行离开前台（把 D4 的阶段 ② 做成结构）
 
 - **目标**：父 DM 在数秒内回到 idle；干活在 task 拥有的会话里。
-- **包含项**：PRD §14.4 的三角色。worker 用 `createConversation({ ownership: { kind: 'task', taskId: assignmentId } })`，`background: true` 放在**会话的主人任务**上，而不是只放在 assignment 自己身上却让 generation 留在 DM；`message_task` 的 steer 打到 `workerConversationId`；结果默认 `write`，`narrate` 可选；侧边栏不列出 worker；任务详情读 worker 的 `entries()`，不再扫整个 DM。
+- **包含项**：PRD §14.4 的三角色。worker 用 `createConversation({ ownership: { kind: 'task', taskId: assignmentId } })`，`background: true` 放在**会话的主人任务**上，而不是只放在 assignment 自己身上却让 generation 留在 DM；`message_task` 的 steer 打到 `workerConversationId`；**父 DM 的完成通知保持 `input`**（D41 已撤回，`write` 会断流），P1 只保证 worker 的过程不进父上下文；侧边栏不列出 worker；任务详情读 worker 的 `entries()`，不再扫整个 DM。
 - **依赖**：P0 的 Work 字段必须先在（否则 `workerConversationId` 没处写）；话题视图（D25）不改。
 - **改动面**：`assignment.ts` 的 open/run/report、`messageTask`、任务详情 API；主聊天只多一个「查看执行过程」入口（D17 已有跳转，改成打开 worker 而不是对方整个 DM）。
 - **成本**：1–2 周。
@@ -189,7 +189,7 @@ D25 的话题**不是** UI 临时方案：分段不落库，`pi.reset` 就是边
 |---|---|---|
 | 用户仍只有一个 DM；worker 不可切换 | D1 | **补充**。D1 否的是用户侧多会话，不是底座里不许有 task 拥有的子会话；PRD 非目标已写「不把 task 会话暴露成窗口」 |
 | 阶段 ① 先留在 DM，P1 再挪走 | D3、D4 | **执行 D4，不推翻 D3**。D3 是当前阶段的产品形状：用户仍在这个 Bot 的对话里看到接单和结果 |
-| 回执默认 `write`，叙述可选 | PRD §7「reply 是 input，会唤醒 A」 | **局部修订**，已记 D41（待拍板）。不改 D2 的 entry 形状 |
+| 回执默认 `write`，叙述可选 | PRD §7「reply 是 input，会唤醒 A」 | **已撤回**（D41）：前提「回执插队」被实测推翻，且 `write` 不唤醒会让编排者断流。PRD §7 结论不变，只订正措辞 |
 | depth 放在 Work 上 | D22 的护栏 | **补充**（已由 D36 落地）。护栏仍是「不能派给自己 + maxDepth」，只是深度不再读 DM 文档 |
 | 话题仍是 reset 的视图 | D25–D29 | **不推翻**。worker 转录是任务详情，不是新的话题种类；不要把 `/topics` 扩成工作列表 |
 | 记忆仍是 user/bot、有上限 | D23 | **不推翻**。P0 只修正「冻结」的刷新点 |
@@ -223,4 +223,4 @@ D25 的话题**不是** UI 临时方案：分段不落库，`pi.reset` 就是边
 
 1. 记忆刷新点：用户消息不重冻，只在 `reset` / compaction / `PUT /memory` 重冻（§3.2-1）。
 2. chunks 保留上限 + 接上 `forgetConversation`（§3.2-2）。
-3. report 改 `write` + `narrate`（§3.1-2 / D41，**待拍板**）。
+3. ~~report 改 `write` + `narrate`~~ —— **D41 已撤回**；替代项是**合并回执**（N→1，见 `docs/TODO.md`）。

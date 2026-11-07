@@ -259,6 +259,10 @@ export function createAssignmentTask(services: PluginServices) {
             {
               type: 'input',
               content: `${header}\n\n${body}\n\n请据此向用户汇报或决定下一步。`,
+              // This wake-up is the **only** way a delegator learns that a task finished (D41 was withdrawn: a
+              // display-only `write` would drop the round and leave the workflow stuck). Pinned to `followUp` on
+              // purpose: `steer` would cut into the delegator's current turn, and `reject` would fail when busy.
+              whenBusy: 'followUp',
               requestId: `report:${task.input.taskId}`,
               // The same entry, structurally: the UI shows a reply from the executor instead of
               // parsing the header line for a peer name.

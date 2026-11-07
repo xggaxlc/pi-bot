@@ -120,7 +120,7 @@
 ### P1（1–2 周）
 
 3. **worker 会话（执行离开前台）** = 本文 §0 那一节
-   - 做什么：`createConversation({ ownership: { kind:'task', taskId } })` + `background` 落在主人任务上；父 DM 只留 ack 与结果；`message_task` steer 到 `workerConversationId`；任务详情读 worker `entries()`；回执默认 `write` + `narrate`。
+   - 做什么：`createConversation({ ownership: { kind:'task', taskId } })` + `background` 落在主人任务上；父 DM 只留 ack 与结果；`message_task` steer 到 `workerConversationId`；任务详情读 worker `entries()`；**回执保持 `input`**（D41 已撤回）。
    - 依赖：**P0-1（Work 字段）必须先有**，`workerConversationId` 才有地方写；D41 需先拍板。
    - 成本：1–2 周。验收：3 个长任务下父 DM ack 中位数 < 10 秒（N=3）、三个 worker 并行、父 DM `context()` 里没有工具输出、`report:<id>` 重放不产生第二条回执。
 
@@ -135,7 +135,16 @@
 
 - 记忆刷新点：用户消息不重冻，只在 `reset` / compaction / `PUT /memory` 重冻（Hermes 对照，§3.2）。
 - chunks 保留上限，并接上已有的 `forgetConversation`（`src/memory/db.ts:363`）。
-- 回执改 `write` + `narrate`（D41，**待拍板**）。
+- ~~回执改 `write` + `narrate`~~ —— **D41 已撤回**（`write` 不唤醒，编排者会断流）。
+
+## 合并回执（低成本，未排期）
+
+- **做什么**：同一发起方在窗口期（建议 60–120 秒）内多个任务完成 → **合并成一条 `input`** 回执（`[任务 #a 完成] …\n[任务 #b 完成] …`），N 轮 → 1 轮。
+- **动机**：每次回执轮 ≈ **3.5k–4k input tokens**，其中 **86% 是工具 schema（9,782 字符）**、回执正文只占 131 字符 —— 成本是**上下文重读**，不是正文长度，所以「写短」没用、**少开轮次**才有用；长会话线性放大（10 万 token 的 DM，每完成一个任务重读 10 万）。
+- **触发条件**：等**实际痛了**再做（批量派活时轮次叠加成 N 轮）。现在优先 P0-1/P0-5。
+- **不改 PRD**：PRD §7 的「reply 是 `input`，会唤醒 A」不变；合并只是把同一窗口内的多条合成一条，投递机制仍是一个 `input`。
+- **依赖**：窗口/flush 需要一点调度（dirty timer 或看板扫描），最好和 **Work 聚合**（D40）一起做——回执天然属于 Work。
+- **验收草案**：同一发起方 3 个任务在窗口内完成 → 只开 1 轮、收到 1 条含 3 个任务号的回执；窗口外的任务不受影响；`report:<id>` 幂等性不变。
 
 ## 待决问题（需用户拍板）
 

@@ -365,13 +365,22 @@
 - **理由**：今天一条工作由四段隐式协议组成（看板 id、`app.assignment`、`assign:<id>`、`report:<id>`），没有任何类型能回答「谁在执行 / 派发是否还在队列 / worker 会话是哪个 / 深度多少」；M3 要存的「工作子会话 id」无处可放，只能继续给看板加列。所有权树（assignment 属发起方、`background: true`）与执行树（generation 属目标 DM）也不是同一棵，这是「取消/删 Bot 之后还在烧 token」的根因。
 - **影响（计划）**：`src/runtime/platform.ts`（`WorkService` / `ThreadQuery` 抽取）、`src/runtime/assignment.ts`、`src/db.ts`（tasks 表语义）、`docs/architecture-roadmap.md`。**本条不产生代码改动。**
 
-### D41. 提案：任务回执默认 `write` 而非 `input`
+### D41. ~~提案：任务回执默认 `write` 而非 `input`~~ 已撤回
 - **日期**：2026-11-07
-- **状态**：**待用户拍板，未生效**。**D41 通过之前，P0 不得改 `report` 的 submission 类型。**
-- **提案**：assignment 的 `report` 阶段目前用 `submit({ type: 'input' })`（`src/runtime/assignment.ts:260`，`requestId: report:<id>`），因此**每条回执都会在发起方 DM 上开一轮模型**。改为默认 `type: 'write'`（只写 entry、不唤醒），仅当该 Work 显式标记 `narrate: true` **且**父会话 idle 时，再补一条短 `input` 叙述。
-- **理由**：底座明确把 `write`（不唤醒）与 `input`（唤醒下一轮）分开 —— 取消备注早已是 `write`（`assignment.ts` 的 abort 阶段）。现在每条回执都占用发起方一轮，用户自己的对话被回执插队，与「派活不阻塞」的目标直接冲突。改成 `write` 后，「结果送达」与「再跑一轮」解耦，`narrate` 让需要被叫醒的流程自己声明。
-- **与既有决策的关系**：这是对 **PRD §7**（「reply 是 `input`，会唤醒 A」）的**局部修订**；**不改 D2** 的 entry 形状（仍是 `app.bot-message{direction:'reply'}`），也不改回执的投递目标（仍是发起方 DM）。
-- **未决**：`narrate` 默认 false 是否会让 PM 类 Bot 漏看结果（需要 `report_to_user` 显式提醒）；已 `write` 的回执是否要在前端做角标。拍板前不改代码。
+- **状态**：**已撤回（2026-11-07，架构师 + Tester 双向确认）**。原提案作废，`report` 保持 `type: 'input'`。决策依据的实测书面版见 `scratch/d41-report-input-vs-write.md`。
+- **原提案**：assignment 的 `report` 阶段把 `submit({ type:'input' })` 改成默认 `type:'write'`，只有显式 `narrate: true` 才补一条 `input`，理由是「每条回执都占发起方一轮，用户对话被回执插队」。
+- **撤回理由（两点，都来自实测）**：
+  1. **前提被推翻**：回执**不插队**。`admitSubmission` 里 `whenBusy` 缺省即 `followUp`，忙时进 `pi.inbox` 排队，只在**最终 boundary** 被 place —— 它抢占的是**本轮结束后的下一轮**，不会插进当前轮。
+  2. **代价被低估**：改成 `write` 后**没有任何主动唤醒**。`write` 是 display-only、不进模型上下文；`list_tasks` 不返回 `result`，`get_task` 要先知道 taskId 且得主动问，`app.task-card` 同为 `write` 对模型无效，`report_to_user` 只告诉用户。编排者（不只 PM，任何派过活的 Bot）派完这轮就结束，**永远等不到子任务结果**——这就是断流。
+- **三条底座事实（撤回的依据）**：
+  1. `write`：display-only（无 `model`/`head`/`edits`）→ 只 append、立即 `done`、**不唤醒**、不进 `context()`。
+  2. `input`：忙时按 `whenBusy`（缺省 `followUp`）**排队**，本轮结束后 place 并**开新一轮**；`steer` 才会在工具轮边界插入。
+  3. `continue`：只接 idle 会话，忙时直接 `ConversationBusy` 失败，**不排队**——补不了「唤醒但不带新用户消息」的场景。
+- **实测数据**：一次回执轮 ≈ **3.5k–4k input tokens**（小 Bot），其中 **86% 是工具 schema（9,782 字符）**，回执正文只占 **131 字符** → 「写短回执」没有收益；长会话按上下文线性放大（10 万 token 的 DM，每完成一个任务重读 10 万）。
+- **保留的正确方向（等 Work 聚合根，D40）**：默认**唤醒**、按工作显式声明 `wake: false`。现在**不做**：没有 Work 这个聚合根，`BoardTask.notify` 只会变成一个隐式旗标——谁读、何时读、默认值怎么定都无处安放；等 P1 的 worker 会话落地后，通知属于 Work 的属性再谈。
+- **后续待做（唯一真省钱的杠杆）**：**合并回执** —— 同一发起方在窗口期内多个任务完成时合成一条 `input`（N 轮 → 1 轮）。成本是上下文重读而不是正文长度，所以「少开轮次」才有意义。见 `docs/TODO.md`。
+- **与 D42 的关系**：D42 的「用户打断不得吞掉 `report:`」正是这条不变量的另一半——回执是**必须送达的唤醒**，所以它既不能被 interrupt 的 abort 静默丢掉，也不能被改成不唤醒的 `write`。
+- **与 PRD 的关系**：**不修订 PRD §7 的结论**（「reply 是 `input`，会唤醒 A」本来是对的），只把措辞订正为实测事实（不插队、忙时排到本轮结束后）。
 
 ### D42. 打断会撤回排队中的派发：关掉看板行、写一条 note，**不重放**
 - **日期**：2026-11-07
