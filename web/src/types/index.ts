@@ -98,7 +98,7 @@ export interface ThreadEntry {
    * their own role instead of being re-parsed from text. `divider` + `kind === 'app.compaction'` is the
    * collapsible compaction summary line.
    */
-  role: 'user' | 'assistant' | 'tool' | 'note' | 'system' | 'bot-message' | 'task-card' | 'divider';
+  role: 'user' | 'assistant' | 'tool' | 'note' | 'system' | 'bot-message' | 'task-card' | 'scheduled-report' | 'divider';
   text: string;
   toolName?: string;
   /** Wall-clock ms, or `0` when the entry carries no time (old data, harness-written entries). Display only. */
@@ -119,15 +119,22 @@ export interface ThreadEntry {
    * board row means `tasks` has not caught up yet, which is a race, not a failure (D44).
    */
   failed?: boolean;
-  /** `tool` only: dispatched task title, from the tool's structured `details` (never parsed from text). */
+  /** `tool` / `app.scheduled-report`: dispatched task or schedule title, from structured fields (never parsed from text). */
   title?: string;
   /** `app.bot-message`: sending / receiving bot id. */
   from?: string;
   to?: string;
   /** `app.bot-message`: 'request' = a task hand-off, 'reply' = the executor's result coming back. */
   direction?: 'request' | 'reply';
-  /** `app.task-card`: the task status at the time the card was written. */
+  /** `app.task-card` / `app.scheduled-report`: status at write time or run outcome. */
   status?: string;
+  /** `app.scheduled-report`: structured metadata for scheduled task completion notifications. */
+  scheduleId?: string;
+  runId?: string;
+  scheduleSummary?: string;
+  trigger?: 'scheduled' | 'manual';
+  workerConversationId?: string;
+  error?: string;
   attachments?: ThreadAttachment[];
 }
 
@@ -269,6 +276,53 @@ export interface BotTemplateDetail extends BotTemplateSummary {
   soul: string;
 }
 
+export type ScheduleKind = 'cron' | 'every' | 'at';
+export type ScheduledRunStatus = 'running' | 'completed' | 'failed' | 'cancelled' | 'timeout';
+
+export interface ScheduledTask {
+  id: string;
+  botId: string;
+  title: string;
+  prompt: string;
+  kind: ScheduleKind;
+  cronExpr: string;
+  everyMs: number | null;
+  atMs: number | null;
+  timezone: string;
+  scheduleSummary: string;
+  enabled: boolean;
+  deleteAfterRun: boolean;
+  runningRunId: string | null;
+  runtimeTaskId: string | null;
+  nextRunAt: number | null;
+  lastRunAt: number | null;
+  lastStatus: ScheduledRunStatus | null;
+  lastResult: string;
+  lastError: string;
+  runCount: number;
+  consecutiveFailures: number;
+  createdBy: 'user' | 'bot';
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ScheduledTaskRun {
+  id: string;
+  scheduleId: string;
+  botId: string;
+  trigger: 'scheduled' | 'manual';
+  status: ScheduledRunStatus;
+  workerConversationId: string | null;
+  runtimeTaskId: string | null;
+  startedAt: number;
+  completedAt: number | null;
+  turns?: number;
+  cost?: number;
+  result: string;
+  error: string;
+  notifiedAt: number | null;
+}
+
 export interface BootstrapData {
   bots: BotConfig[];
   groups: BotGroup[];
@@ -285,6 +339,8 @@ export interface BootstrapData {
   };
   statuses: Record<string, string>;
   limits: Record<string, unknown>;
+  schedules?: ScheduledTask[];
+  defaultTimezone?: string;
 }
 
 /** `GET /api/skills/:botId` 里的一条技能。`hidden` 只在索引里隐藏，仍可按名读取。 */

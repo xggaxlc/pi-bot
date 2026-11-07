@@ -47,6 +47,7 @@ npm run dev                       # watch 模式（会成为 live 实例，慎�
 | `docs/session-model-design.md` | 会话模型早期调研（部分结论已被 PRD 取代） | 补充调研结论时；与 PRD 冲突以 PRD 为准 |
 | `docs/architecture_review.md` | 总体架构与重构方向 | 引入新的运行时概念 / 分层变更 |
 | `docs/memory-system.md`、`docs/memory_design.md`、`docs/memory_implementation_notes.md` | 记忆系统（现状实现详解以 `memory-system.md` 为准） | 记忆写入、提炼、召回、快照策略变更 |
+| `docs/scheduled-tasks.md` | **定时任务**：调研对比、三态调度、独立 worker 与主对话通知、侧边栏 UI | 修改定时调度、通知投递、`schedule_task` 工具或侧边栏展示时 |
 | `docs/DECISIONS.md` | **决策日志**（ADR-lite） | **每次做出会影响后续实现的决策，追加一条**（含日期、决定、理由、被推翻的旧结论） |
 | `AGENTS.md`（本文件） | 协作约定 | 约定变化时 |
 
@@ -67,6 +68,7 @@ npm run dev                       # watch 模式（会成为 live 实例，慎�
 | `app.note` | `note` | 系统通知 / 历史遗留的派活记录 |
 | `app.bot-message` | `bot-message` | Bot 间消息：`{ from, to, text, direction: 'request'\|'reply', taskId? }` |
 | `app.task-card` | `task-card` | 任务派发卡片：`{ taskId, to, title, status }` |
+| `app.scheduled-report` | `scheduled-report` | 定时任务执行结果通知：`{ scheduleId, runId, title, scheduleSummary, status, trigger, workerConversationId, text, error }` |
 | `pi.reset` | `divider` | 上下文重置分隔线 |
 | `pi.compaction` | `divider`（`kind:'app.compaction'`） | 压缩摘要：前端折叠成一行，点开在 `MessageDialog` 看 markdown |
 

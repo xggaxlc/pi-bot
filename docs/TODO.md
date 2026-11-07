@@ -75,11 +75,13 @@
   - `AGENTS.md` 增加一条：新增工具必须同时更新能力提示词来源。
 - 状态：`待做`
 
-## 8. 定时任务（高优先级）
-- 需求：Bot 能按 cron/间隔执行任务（例如每天检查部署、定时汇报）。
-- 可行性：pi-durable 有 durable task 与 `setTimer`（`runtime.setTimer`），日志式持久化可跨重启；需要定义调度器（单进程内 tick + 持久化 next-run）。
-- 注意：与后台 subagent（#0）共用任务基础设施；重启后必须恢复调度。
-- 状态：`外部承接`（用户拆出给别的 agent 执行，本组不派发，用户定 2026-11-07）
+## 8. 定时任务（高优先级）— 已完成（2026-11-07）
+- 需求：每个 Bot 都能拥有自己的定时任务（按 cron / 固定间隔 / 单次时间执行，例如每天巡检、定时汇报），任务完成必须通知到当前 Bot，并在 Bot Chat 侧边栏清晰准确地看到。
+- 设计与实现文档：`docs/scheduled-tasks.md`（对标调研 `NousResearch/hermes-agent` 与 `OpenClaw / OpenBot`）及 `docs/DECISIONS.md` **D62**。
+- 状态：**已完成**
+  1. ✅ **每 Bot 独立三态调度与工具/API 闭环**：零依赖 5 段 POSIX Cron + IANA 时区引擎（`src/domain/cron.ts`），支持 `cron` / `every` / `at`；`bot.db` 持久化 `scheduled_tasks` 与 `scheduled_task_runs`；内置 `schedule_task` 工具严格按当前 Bot 隔离并带防递归衍生守卫，配套完整 `/api/schedules/*` REST 接口；
+  2. ✅ **独立 Worker 执行与强制主对话唤醒通知**：`SchedulerService` + `app.scheduled_run` 在独立后台 worker 会话执行（含 `runningRunId` 防重入锁与启动对账 `reconcileScheduledTasks`）；无论完成/失败/超时，强制通过 `type: 'input'` + `whenBusy: 'followUp'` + 幂等 `requestId: sched-notify:<runId>` 向所属 Bot 主对话写入结构化 `app.scheduled-report` 并唤醒 Bot 汇报；
+  3. ✅ **Bot Chat 侧边栏与聊天流实时呈现**：SSE `schedule` 事件驱动右侧检查器 `ScheduledTasksSection`（实时状态、下次触发倒计时、上次结果、启停/立即运行/停止/新建编辑/历史日志 `ScheduleRunsDialog`）、聊天顶栏快捷胶囊、左侧 Bot 列表计数徽章及主对话 `scheduled-report` 报告卡片；13 条专属单测与端到端测试通过。
 
 ## 9. 插件系统 / MCP — 外部承接
 - 需求：按需安装插件给 Bot 增加能力（如 web 搜索）。

@@ -9,6 +9,7 @@ import { createTodoPlugin } from './todo.js';
 import { createMemoryPlugin } from './memory.js';
 import { createSkillsPlugin } from './skills.js';
 import { createBotCommPlugin } from './bot-comm.js';
+import { createSchedulePlugin } from './schedule.js';
 import { createSecurityPlugin } from './security.js';
 
 /**
@@ -38,6 +39,7 @@ export const PLUGIN_META: PluginMeta[] = [
   { id: 'todo' },
   { id: 'skills' },
   { id: 'bot-comm' },
+  { id: 'schedule', alwaysOn: true },
 ];
 
 export function buildExtensions(services: PluginServices): Map<string, Extension> {
@@ -54,6 +56,7 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
   add(createTodoPlugin());
   add(createSkillsPlugin(services));
   add(createBotCommPlugin(services));
+  add(createSchedulePlugin(services));
 
   return extensions;
 }

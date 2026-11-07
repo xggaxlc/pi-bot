@@ -1,9 +1,10 @@
 import React from 'react';
-import { PanelRightClose, Sparkles, X } from 'lucide-react';
-import type { BoardTask, BotConfig, LiveStateView, ModelInfo } from '../types';
+import { PanelRightClose, Sparkles } from 'lucide-react';
+import type { BoardTask, BotConfig, LiveStateView, ModelInfo, ScheduledTask } from '../types';
 import { Hint } from './Tooltip';
 import type { TopicsPanelData } from './TopicList';
 import { RuntimeSection } from './inspector/RuntimeSection';
+import { ScheduledTasksSection } from './inspector/ScheduledTasksSection';
 import { ActiveTasksSection } from './inspector/ActiveTasksSection';
 import { TopicsSection } from './inspector/TopicsSection';
 import { CapabilitiesSection } from './inspector/CapabilitiesSection';
@@ -12,9 +13,17 @@ export interface RightTaskPanelProps {
   open: boolean;
   onClose: () => void;
   tasks: BoardTask[];
+  schedules?: ScheduledTask[];
   allBots: BotConfig[];
   activeBot: BotConfig | null;
   onSelectTask: (task: BoardTask) => void;
+  onCreateSchedule?: () => void;
+  onEditSchedule?: (schedule: ScheduledTask) => void;
+  onOpenScheduleRuns?: (schedule: ScheduledTask) => void;
+  onToggleScheduleEnabled?: (schedule: ScheduledTask, enabled: boolean) => Promise<void>;
+  onRunScheduleNow?: (scheduleId: string) => Promise<void>;
+  onCancelScheduleRun?: (scheduleId: string) => Promise<void>;
+  onDeleteSchedule?: (scheduleId: string) => Promise<void>;
   /** 「历史话题」区块的数据与回调（App 拉一次，查看器共用同一份对象）。 */
   topicsPanel?: TopicsPanelData;
   /** 底座运行数据（上下文 token、轮次、思考深度、压缩状态等）。 */
@@ -29,9 +38,17 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
   open,
   onClose,
   tasks,
+  schedules = [],
   allBots,
   activeBot,
   onSelectTask,
+  onCreateSchedule,
+  onEditSchedule,
+  onOpenScheduleRuns,
+  onToggleScheduleEnabled,
+  onRunScheduleNow,
+  onCancelScheduleRun,
+  onDeleteSchedule,
   topicsPanel,
   liveState,
   availableModels = [],
@@ -60,7 +77,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
                 检查器 (Inspector)
               </h3>
               <span className="text-[10px] text-zinc-400 mt-0.5 block">
-                底座状态 · 任务 · 历史 · 记忆
+                底座状态 · 定时任务 · 协作 · 历史
               </span>
             </div>
           </div>
@@ -85,6 +102,29 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
             activeBot={activeBot}
             availableModels={availableModels}
           />
+
+          {/* 模块 S：当前 Bot 的专属定时任务 */}
+          <div id="inspector-scheduled-tasks">
+            <ScheduledTasksSection
+              schedules={schedules}
+              activeBot={activeBot}
+              onCreateClick={() => onCreateSchedule?.()}
+              onEditClick={(s) => onEditSchedule?.(s)}
+              onOpenRuns={(s) => onOpenScheduleRuns?.(s)}
+              onToggleEnabled={async (s, en) => {
+                await onToggleScheduleEnabled?.(s, en);
+              }}
+              onRunNow={async (id) => {
+                await onRunScheduleNow?.(id);
+              }}
+              onCancelRun={async (id) => {
+                await onCancelScheduleRun?.(id);
+              }}
+              onDelete={async (id) => {
+                await onDeleteSchedule?.(id);
+              }}
+            />
+          </div>
 
           {/* 模块 B：执行中协作与子 Agent */}
           <ActiveTasksSection

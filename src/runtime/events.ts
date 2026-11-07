@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import type { ApprovalRequest } from '../db.js';
-import type { BoardTask, GlobalChange } from '../domain/types.js';
+import type { BoardTask, GlobalChange, ScheduledTask } from '../domain/types.js';
 
 /**
  * The bus carries **global** facts only. Per-conversation entries / live state do not ride here: they go through
@@ -11,6 +11,7 @@ import type { BoardTask, GlobalChange } from '../domain/types.js';
  */
 export type PlatformEvent =
   | { type: 'task'; data: BoardTask }
+  | { type: 'schedule'; data: { botId: string; schedule?: ScheduledTask; deletedId?: string } }
   | { type: 'approval'; data: ApprovalRequest }
   | { type: 'approval_resolved'; data: { id: string; status: string } }
   | { type: 'notice'; data: { level: 'info' | 'warn' | 'error'; message: string } }

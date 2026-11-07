@@ -31,7 +31,7 @@ export interface ThreadEntry {
   id: string;
   conversationId: string;
   kind: string;
-  role: 'user' | 'assistant' | 'tool' | 'note' | 'system' | 'bot-message' | 'task-card' | 'divider';
+  role: 'user' | 'assistant' | 'tool' | 'note' | 'system' | 'bot-message' | 'task-card' | 'scheduled-report' | 'divider';
   text: string;
   toolName?: string;
   /**
@@ -64,8 +64,15 @@ export interface ThreadEntry {
   from?: string;
   to?: string;
   direction?: 'request' | 'reply';
-  /** `app.task-card`: the task's status when the card was written. */
+  /** `app.task-card` / `app.scheduled-report`: task status at write time or run outcome. */
   status?: string;
+  /** `app.scheduled-report`: structured metadata for scheduled task completion notifications. */
+  scheduleId?: string;
+  runId?: string;
+  scheduleSummary?: string;
+  trigger?: 'scheduled' | 'manual';
+  workerConversationId?: string;
+  error?: string;
   attachments?: ThreadAttachment[];
 }
 
@@ -403,6 +410,32 @@ export function createLiveView(deps: LiveViewDeps) {
         taskId: data.taskId ?? base.taskId,
         to: data.to,
         status: data.status,
+      };
+    }
+    if (record.kind === 'app.scheduled-report') {
+      const data = (record.data ?? {}) as {
+        scheduleId?: string;
+        runId?: string;
+        title?: string;
+        scheduleSummary?: string;
+        status?: string;
+        trigger?: string;
+        workerConversationId?: string;
+        text?: string;
+        error?: string;
+      };
+      return {
+        ...base,
+        role: 'scheduled-report',
+        text: data.text ?? '',
+        title: data.title,
+        scheduleId: data.scheduleId,
+        runId: data.runId,
+        scheduleSummary: data.scheduleSummary,
+        status: data.status,
+        trigger: data.trigger === 'manual' ? 'manual' : 'scheduled',
+        workerConversationId: data.workerConversationId || undefined,
+        error: data.error || undefined,
       };
     }
     if (record.kind === 'pi.compaction') {

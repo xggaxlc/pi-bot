@@ -1144,3 +1144,34 @@ D46 在系统提示收尾加了一句提醒（让模型自己用 `memory` 工具
 ### 影响与关联测试
 - `src/memory/distill.ts`、`src/memory/store.ts`、`src/runtime/models.ts`、`src/runtime/assignment.ts`、`src/runtime/platform.ts`、`src/runtime/services.ts`
 - `test/memory-distill.test.ts`（8 条单测 + 端到端集成测试：0 工具跳过、`bot` 专属写入且不重冻快照、同主题 `replace` 合并、Bot 已主动写 `memory` 时去重跳过、后台 worker 轨迹提炼、`>=80%` 容量禁 `add` / 精确条目替换 / 流水账拦截、`autoReview='off'` 与失败任务跳过）。
+
+---
+
+## D62 · 2026-11-07 · Bot 独立定时任务、隔离 Worker 执行与强制主对话唤醒通知（`app.scheduled_run` / `app.scheduled-report`）
+
+### 背景
+每个 Bot 都需要支持自己的定时任务（周期巡检、每日简报、固定间隔检查、单次提醒），且每次执行完成后必须可靠通知到所属 Bot 的主对话，同时用户在 Bot Chat 的侧边栏能清晰、准确、实时地查看和管理每个 Bot 的定时计划（`docs/TODO.md` #8，详细调研与设计见 `docs/scheduled-tasks.md`）。
+
+### 决定
+综合对标 `NousResearch/hermes-agent` 与 `OpenClaw / OpenBot` 的方案，基于 `pi-durable` 落地如下契约：
+
+1. **三态调度模型与零依赖时区引擎（`src/domain/cron.ts`）**
+   - 支持 `cron`（5 段标准 POSIX 语法 + `@daily`/`@weekdays` 等宏 + 基于原生 `Intl.DateTimeFormat` 的 IANA 时区推算，拦截 2 月 31 日等永不存在的日期）、`every`（最短 60 秒固定间隔，休眠恢复自动合并错过的周期不补跑风暴）、`at`（单次触发时间戳，触发一次后自动停用或按 `deleteAfterRun` 清理）。
+   - 服务端统一生成中文结构化摘要 `scheduleSummary`（如 `工作日 09:30`），前端直接渲染，禁止前端正则反推（AGENTS.md §6.1）。
+
+2. **严格按 Bot 隔离 + 防递归守卫（`src/plugins/schedule.ts`）**
+   - 内置常驻插件 `schedule` 提供 `schedule_task` 工具（`create / list / update / pause / resume / run / cancel_run / delete / runs`），不暴露 `botId` 参数，一律由服务端按当前会话所属 `bot.id` 强绑定，结构上杜绝跨 Bot 越权读写。
+   - 在定时执行 worker 会话（`thread.kind === 'task' && thread.taskId.startsWith('sched:')`）内部仅允许只读 `list` / `runs`，拦截一切写/触发动作，防止模型在定时任务中递归自我繁殖。
+
+3. **独立后台 Worker 执行 + 强制主对话 `input` 唤醒通知（`src/runtime/scheduler.ts`）**
+   - 每次触发（自动到点或手动 `run`）均以 `runningRunId` 互斥防重入，并启动挂载在所属 Bot DM 名下的 `background: true` 持久化任务 `app.scheduled_run`（`open -> run -> report`），在独立 worker 会话中执行（跑完自动归档，不污染主对话上下文窗口）。
+   - **强制通知所属 Bot（`notifyOwningBot`）**：无论运行结局为 `completed`、`failed` 还是 `timeout`，均向所属 Bot 的 `ensureDmThread(botId)` 提交 `type: 'input'` + `whenBusy: 'followUp'` + 幂等 `requestId: sched-notify:<runId>`，写入专属结构化条目 `app.scheduled-report`（`role: 'scheduled-report'`）并在 `scheduled_task_runs.notified_at` 盖戳。遵循 D41/D42：既保证真正唤醒所属 Bot 向用户汇报结论，又不插队打断正在进行的用户对话，且崩溃重放绝不发第二遍。
+   - 启动对账 `reconcileScheduledTasks()` 回收进程异常退出遗留的 `running` 记录并补发主对话失败通知；超过 15 分钟宽限期的陈旧周期任务直接推进至下一个未来时间点。
+
+4. **Bot Chat 侧边栏与聊天流呈现**
+   - 新增 SSE `schedule` 事件实时同步状态；右侧检查器面板置顶「定时任务」区块（`ScheduledTasksSection`）、聊天顶栏提供实时计数/运行脉冲胶囊按钮、左侧 Bot 列表展示每个 Bot 的启用/执行中徽章，主对话流用结构化卡片渲染 `app.scheduled-report` 并一键直达 `ScheduleRunsDialog` 查看独立 worker 执行轨迹。
+
+### 影响与关联测试
+- 后端：`src/domain/cron.ts`、`src/domain/types.ts`、`src/db.ts`、`src/runtime/scheduler.ts`、`src/plugins/schedule.ts`、`src/runtime/live-view.ts`、`src/runtime/platform.ts`、`src/server.ts`
+- 前端：`web/src/components/inspector/ScheduledTasksSection.tsx`、`web/src/components/ScheduleTaskModal.tsx`、`web/src/components/ScheduleRunsDialog.tsx`、`web/src/components/RightTaskPanel.tsx`、`web/src/components/ChatArea.tsx`、`web/src/components/Sidebar.tsx`、`web/src/App.tsx`
+- 测试：`test/cron.test.ts`（7 条单测）+ `test/scheduler.test.ts`（6 条端到端集成测试）。

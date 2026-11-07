@@ -153,3 +153,57 @@ export function executionConversationId(task: {
   // being handed to `conversationIdOf('')` → NaN.
   return task.workerConversationId || task.conversationId || null;
 }
+
+export type ScheduleKind = 'cron' | 'every' | 'at';
+
+export type ScheduledRunStatus = 'running' | 'completed' | 'failed' | 'timeout' | 'cancelled';
+
+/** Per-bot scheduled task persisted in `bot.db` (`scheduled_tasks`). */
+export interface ScheduledTask {
+  id: string;
+  botId: string;
+  title: string;
+  prompt: string;
+  kind: ScheduleKind;
+  cronExpr: string;
+  everyMs: number | null;
+  atMs: number | null;
+  timezone: string;
+  /** Human-readable schedule description derived from `kind/cronExpr/everyMs/atMs/timezone`. */
+  scheduleSummary: string;
+  enabled: boolean;
+  deleteAfterRun: boolean;
+  /** Active `scheduled_task_runs.id` while a run is executing; `null` when idle. */
+  runningRunId: string | null;
+  /** Active `pi-durable` task id while executing; `null` when idle. */
+  runtimeTaskId: string | null;
+  nextRunAt: number | null;
+  lastRunAt: number | null;
+  lastStatus: ScheduledRunStatus | null;
+  lastResult: string;
+  lastError: string;
+  runCount: number;
+  consecutiveFailures: number;
+  createdBy: 'user' | 'bot';
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** Execution history row for one trigger of a `ScheduledTask` (`scheduled_task_runs`). */
+export interface ScheduledTaskRun {
+  id: string;
+  scheduleId: string;
+  botId: string;
+  trigger: 'scheduled' | 'manual';
+  status: ScheduledRunStatus;
+  workerConversationId: string | null;
+  runtimeTaskId: string | null;
+  startedAt: number;
+  completedAt: number | null;
+  turns?: number;
+  cost?: number;
+  result: string;
+  error: string;
+  /** Timestamp when the mandatory completion notification was delivered to the owning bot's DM. */
+  notifiedAt: number | null;
+}

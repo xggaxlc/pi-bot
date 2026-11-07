@@ -1,5 +1,6 @@
 import type { Conversation, ConversationId, TaskId, Tx } from '@earendil-works/pi-durable';
-import type { BotConfig, TaskStatus, BoardTask, ThreadKind } from '../domain/types.js';
+import type { BotConfig, TaskStatus, BoardTask, ThreadKind, ScheduledTask, ScheduledTaskRun } from '../domain/types.js';
+import type { CreateScheduledTaskInput, UpdateScheduledTaskPatch } from './scheduler.js';
 import type { MemoryScope, MemoryStore, MemoryView } from '../memory/store.js';
 import type { MemoryConfig } from '../memory/config.js';
 import type { Decision } from '../domain/security.js';
@@ -196,6 +197,38 @@ export interface PluginServices {
    * Optional so unit-test stubs of `PluginServices` that exercise unrelated phases need not implement it.
    */
   scheduleTaskMemoryDistill?(taskId: string): Promise<void>;
+
+  // --------------------------------------------------------- scheduled tasks
+  listScheduledTasks(botId: string): ScheduledTask[];
+  listScheduledTaskRuns(scheduleId: string, limit?: number): ScheduledTaskRun[];
+  createScheduledTask(
+    input: CreateScheduledTaskInput,
+  ): { ok: true; schedule: ScheduledTask } | { ok: false; message: string };
+  updateScheduledTask(
+    id: string,
+    patch: UpdateScheduledTaskPatch,
+    actorBotId: string,
+  ): { ok: true; schedule: ScheduledTask } | { ok: false; message: string };
+  pauseScheduledTask(
+    id: string,
+    actorBotId: string,
+  ): Promise<{ ok: true; schedule: ScheduledTask } | { ok: false; message: string }>;
+  resumeScheduledTask(
+    id: string,
+    actorBotId: string,
+  ): Promise<{ ok: true; schedule: ScheduledTask } | { ok: false; message: string }>;
+  triggerScheduledTaskNow(
+    id: string,
+    actorBotId: string,
+  ): Promise<{ ok: true; schedule: ScheduledTask; run: ScheduledTaskRun } | { ok: false; message: string }>;
+  cancelScheduledTaskRun(
+    id: string,
+    actorBotId: string,
+  ): Promise<{ ok: true; schedule: ScheduledTask; message: string } | { ok: false; message: string }>;
+  deleteScheduledTask(
+    id: string,
+    actorBotId: string,
+  ): Promise<{ ok: true; message: string } | { ok: false; message: string }>;
 }
 
 /** Everything a thread needs at creation time. */
