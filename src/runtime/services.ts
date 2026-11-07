@@ -71,6 +71,22 @@ export interface PluginServices {
   markTaskRunning(taskId: string, input: { conversationId: string }): void;
   /** Record the task's own background worker on its row (D54). Never creates a second board row or task. */
   attachTaskWorker(taskId: string, workerConversationId: string): void;
+  /** Remember which submission starts the task's current background round (D57). Internal plumbing. */
+  setWorkerRound(taskId: string, submissionId: string): void;
+  /** The submission of the task's current background round, if it has one. */
+  workerRound(taskId: string): string | undefined;
+  /** How one submission ended: `undefined` while it is still queued or placed. */
+  taskRoundOutcome(submissionId: string): Promise<{ status: 'done' | 'unanswered'; reason?: string } | undefined>;
+  /**
+   * Tell the executor one background round ended (D57). **Not** the task's receipt: `report:<id>` stays the only
+   * "finished" message. `followUp` on purpose — it never cuts into the executor's current turn.
+   */
+  postWorkerDone(input: {
+    taskId: string;
+    workerConversationId: string;
+    round: string;
+    outcome: { status: 'done' | 'unanswered'; reason?: string } | 'cancelled';
+  }): Promise<boolean>;
   /** The live task driving this conversation, or undefined (the gate of `continue_in_background`). */
   driverTask(conversationId: string): BoardTask | undefined;
   /**

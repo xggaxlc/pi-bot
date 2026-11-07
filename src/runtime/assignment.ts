@@ -46,7 +46,14 @@ export type AssignmentState =
    * stays `running` the whole time: an assignment that ended here would leave a `running` row with no live task, which
    * the startup reconciliation fails on the next restart.
    */
-  | { phase: 'awaiting'; conversationId: string; workerConversationId: string; startedAt: number }
+  | {
+      phase: 'awaiting';
+      conversationId: string;
+      workerConversationId: string;
+      startedAt: number;
+      /** The background round already reported to the executor (D57): a round is announced once, never twice. */
+      reportedRound?: string;
+    }
   | { phase: 'report'; conversationId: string; answer: string; status: TaskStatus };
 
 export interface AssignmentResult {
@@ -278,7 +285,32 @@ export function createAssignmentTask(services: PluginServices) {
             return;
           }
 
-          // 第 2 步在这个位置接：worker 一轮结束时给发起方投 `worker-done:<id>`（只叫醒它，不把这一轮当结果）。
+          // D57: every background round that ended wakes the executor up — once per round, keyed by that round's own
+          // submission id, so a replay of this phase costs no second message. A round that ended `unanswered`
+          // (failure, turn limit, no model) is reported too: otherwise the executor would wait for a result that is
+          // never coming. Nothing here decides the task's outcome; `announcedStatus` (above) and the timeout (below)
+          // do that.
+          const roundId = services.workerRound(task.input.taskId);
+          if (roundId && roundId !== checkpoint.reportedRound) {
+            const outcome = await services.taskRoundOutcome(roundId);
+            if (outcome) {
+              await services.postWorkerDone({
+                taskId: task.input.taskId,
+                workerConversationId: checkpoint.workerConversationId,
+                round: roundId,
+                outcome,
+              });
+              await runtime.commit(
+                () => ({
+                  status: 'running',
+                  checkpoint: { ...checkpoint, reportedRound: roundId },
+                }),
+                ctx,
+              );
+              return;
+            }
+          }
+
           const timeoutMs = Math.max(task.input.timeoutMin, 1) * 60_000;
           if (Date.now() - checkpoint.startedAt >= timeoutMs) {
             services.updateTaskProgress(

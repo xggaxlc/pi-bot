@@ -482,6 +482,10 @@ export class Platform {
         platform.harness.conversation(conversationIdOf(conversationId), ctx),
       createTaskWorkerConversation: (input) => platform.createTaskWorkerConversation(input),
       attachTaskWorker: (taskId, workerConversationId) => platform.attachTaskWorker(taskId, workerConversationId),
+      setWorkerRound: (taskId, submissionId) => platform.setWorkerRound(taskId, submissionId),
+      workerRound: (taskId) => platform.workerRound(taskId),
+      taskRoundOutcome: (submissionId) => platform.taskRoundOutcome(submissionId),
+      postWorkerDone: (input) => platform.postWorkerDone(input),
       driverTask: (conversationId) => platform.driverTask(conversationId),
       announceTask: (taskId, input) => platform.announceTask(taskId, input),
     };
@@ -1304,6 +1308,34 @@ export class Platform {
 
   driverTask(conversationId: string): BoardTask | undefined {
     return this.work.driverTask(conversationId);
+  }
+
+  setWorkerRound(taskId: string, submissionId: string): void {
+    this.db.setWorkerRound(taskId, submissionId);
+  }
+
+  workerRound(taskId: string): string | undefined {
+    return this.db.workerRound(taskId);
+  }
+
+  /** How one submission ended — the fact `worker-done` reports (D57). */
+  async taskRoundOutcome(submissionId: string): Promise<{ status: 'done' | 'unanswered'; reason?: string } | undefined> {
+    const submission = await this.harness.submission(Number(submissionId) as never, ctx);
+    if (!submission) return undefined;
+    const record = await submission.status(ctx);
+    if (record.status !== 'done' && record.status !== 'unanswered') return undefined;
+    return record.status === 'done'
+      ? { status: 'done' }
+      : { status: 'unanswered', reason: 'reason' in record ? String(record.reason) : undefined };
+  }
+
+  postWorkerDone(input: {
+    taskId: string;
+    workerConversationId: string;
+    round: string;
+    outcome: { status: 'done' | 'unanswered'; reason?: string } | 'cancelled';
+  }): Promise<boolean> {
+    return this.work.postWorkerDone(input);
   }
 
   announceTask(taskId: string, input: { answer: string; status: TaskStatus }): boolean {

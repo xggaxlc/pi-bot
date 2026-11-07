@@ -871,3 +871,55 @@ PM 改方向时，DEV 可能正卡在一个长工具轮里。`message_task` **�
 阈值 `compaction.triggerTokens` 读设置注册表（`keys:`，可按模型覆盖），而 `backgroundTokens`
 读的是 `settings.yaml` 顶层老的 `compaction:` 段（`loadCompactionSettings()`），两者不在同一层——本次没动，
 测试里按各自的真实来源设置。
+
+---
+
+## D57 · `worker-done`：只叫醒，不判定（2026-11-07）
+
+### 与 `report` 的区别（这是本条的核心）
+| | `report:<id>` | `workerdone:<worker>:<round>` |
+|---|---|---|
+| 说什么 | **任务是这个结果**（完成/未完成/超时） | **后台结束了一轮，你自己验收** |
+| 谁发 | assignment 的 `report` 相 | 挂起中的 `awaiting` 相（正常/失败轮）、`cancelTask`（取消） |
+| 发到哪 | 派活方 A 的会话 | 执行方 B 自己的会话（`tasks.conversationId`） |
+| 之后 | 任务终态、行落定 | 什么也不判定：B 决定验收、迭代还是宣布完成 |
+
+`report` 的语义一个字没改。`worker-done` 不是结果：正文第一行是「[任务 #x 后台一轮结束]」，第二、三行明确写
+「这不是整个任务的结果：你自己验收……」。
+
+### 投递点（哪一层的生命周期钩子）
+**`assignment` 的 `awaiting` 相 + `cancelTask`**，没有新增调度器、没有定时巡检（用户明确不做兜底）。
+- `awaiting` 本来就每 15s 醒一次（D54 的挂起相），醒来先看「这一轮结束了没」，再看宣布/超时。延迟上限 15s。
+- 取消时 assignment 已经被 `abortTask` 干掉，`awaiting` 再也不会跑 —— 所以 `cancelTask` 自己投那一条，
+  否则 B 永远等一个不会来的结果。
+
+### 怎么知道"一轮结束了"
+不看模型输出、不数 entry：`tasks.worker_round_submission`（内部列，`BotDb.workerRound()/setWorkerRound()`，
+**不进 `BoardTask`**）记着"这一轮是由哪条提交发起的"——`continue_in_background` 的首轮、以及 `messageTask` 投进
+worker 的后续轮都会写它。`awaiting` 拿这条 submission 的终态（`done` / `unanswered` + `reason`）判断：
+未终结 → 还在跑；`done` → 完成一轮；`unanswered` → 失败一轮（正文带上原因，比如 `model_error`）。
+
+### requestId：`workerdone:<workerConversationId>:<round>`
+`<round>` 就是那一轮的 submission id（取消时是字面量 `cancelled`）。于是：
+- 同一轮重放 **不会** 投第二次（底座按 requestId 幂等，D42）；
+- 不同轮天然不同条（submission id 唯一）；
+- `awaiting` 的 checkpoint 还记 `reportedRound`，正常情况下连"再查一次"都省了。
+
+投递一律 `whenBusy: 'followUp'`：**不插队**。B 可能正在跟用户说话，叫醒必须等它这一轮结束。
+
+### 不做
+- 不做定时巡检、不做自动重试、不做"B 没响应就催第二次" —— 只有这一条叫醒 + 提示词。
+- 不因为 worker-done 改变看板状态：行还是 `running`，直到 B 宣布（第 3 步的 `finish_task`）或超时。
+- 提示词（任务线程）补了一句：收到「[任务 #… 后台一轮结束]」就自己验收，满意回复派活方，不满意继续迭代或用
+  `message_task` 给同一任务再开一轮。
+
+### 验收（`test/worker-done.test.ts` 6 条）
+1. 一轮正常结束 → 恰好一条 `workerdone:…`，`whenBusy='followUp'`（inbox item 的 `mode` 就是 `followUp`），
+   且 B 的会话忙时它是 `queued`（不插队）；checkpoint 记下 `reportedRound`，仍停在 `awaiting`；
+2. 同一轮重放（checkpoint 丢了 `reportedRound`）→ 不产生第二条；
+3. 两轮 → 两条、requestId 不同；
+4. 失败轮（`unanswered` + `model_error`）→ 也投，正文含「这一轮：未完成（model_error）」；
+5. 取消 → `cancelTask` 投 `workerdone:<worker>:cancelled`，正文「任务已被取消」，重复投也不会有第二条；
+6. 没有任何已结束的轮次 → 不投，继续睡。
+
+能红已验：去掉 requestId → 5 条红；改 `steer` → 4 条红；`awaiting` 不投 → 5 条红；取消不投 → 1 条红。

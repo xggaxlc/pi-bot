@@ -10,7 +10,7 @@ import type { DomainStore } from '../domain/store.js';
 import type { BoardTask, BotConfig, TaskStatus } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import type { AssignmentInput } from './assignment.js';
-import { assignRequestId, changeRequestId } from './work-ids.js';
+import { assignRequestId, changeRequestId, workerDoneRequestId } from './work-ids.js';
 import { foldChange, type FoldedChange } from './change-fold.js';
 import { executionConversationId } from '../domain/types.js';
 import type { ThreadDoc } from './docs.js';
@@ -281,6 +281,9 @@ export class WorkService {
     const token = randomUUID();
     const change = await this.admitChange(conversation, execConversation, input, token, mode, ctx);
     this.recordPendingChange(task.id, token);
+    // A change that lands in the task's *worker* starts the next background round: remember which submission it is, so
+    // the suspended assignment knows what to report when that round ends (D57).
+    if (task.workerConversationId) this.deps.db.setWorkerRound(task.id, String(change.submission.id));
 
     const previous =
       change.previous === 'aborted'
@@ -336,6 +339,57 @@ export class WorkService {
         }),
       abortPrevious: () => this.deps.harness().abortSubmission(previousId, context, conversationId),
     });
+  }
+
+  /**
+   * Wake the executor up: one background round of task `taskId` has ended (D57).
+   *
+   * It is **not** the task's result — `report:<id>` stays the only "the task is finished" receipt. This message only
+   * says "a round ended, go and check it", and it is delivered as a `followUp` so it never cuts into whatever the
+   * executor is saying right now. The request id is per round (`workerdone:<worker>:<submissionOrCancelled>`), which is
+   * what makes a replay after a crash cost no second entry.
+   */
+  async postWorkerDone(input: {
+    taskId: string;
+    workerConversationId: string;
+    /** The round's submission id, or `cancelled` when the whole task was cancelled. */
+    round: string;
+    outcome: { status: 'done' | 'unanswered'; reason?: string } | 'cancelled';
+  }): Promise<boolean> {
+    const task = this.deps.db.getTask(input.taskId);
+    if (!task) return false;
+    const conversation = await this.deps.harness().conversation(conversationIdOf(task.conversationId ?? ''), ctx);
+    if (!conversation) return false;
+    const header = `[任务 #${task.id} 后台一轮结束] ${task.title}`;
+    const body =
+      input.outcome === 'cancelled'
+        ? '这一轮不会再有结果：任务已被取消。'
+        : input.outcome.status === 'done'
+          ? '这一轮：已完成。'
+          : `这一轮：未完成${input.outcome.reason ? `（${input.outcome.reason}）` : ''}。`;
+    const text = `${header}\n${body}\n这不是整个任务的结果：你自己验收。满意就回复派活方（发起这个任务的人）；不满意就继续迭代，或用 message_task 给同一任务再开一轮。`;
+    await conversation.submit(
+      {
+        type: 'input',
+        content: text,
+        // Never cut in: the executor may be talking to someone right now.
+        whenBusy: 'followUp',
+        requestId: workerDoneRequestId(input.workerConversationId, input.round),
+        entry: {
+          kind: 'app.bot-message',
+          data: {
+            from: task.toBotId,
+            to: task.toBotId,
+            text,
+            direction: 'request',
+            taskId: task.id,
+            at: Date.now(),
+          },
+        },
+      },
+      ctx,
+    );
+    return true;
   }
 
   /**
@@ -426,6 +480,21 @@ export class WorkService {
     }
 
     await this.deps.harness().abortTask(Number(task.runtimeTaskId) as TaskId, ctx);
+    // The assignment task is gone from here on, so nobody else can tell the executor that its background round will
+    // never finish. One message, its own request id: a replayed cancel cannot double-post it.
+    if (task.workerConversationId) {
+      try {
+        await this.postWorkerDone({
+          taskId: task.id,
+          workerConversationId: task.workerConversationId,
+          round: 'cancelled',
+          outcome: 'cancelled',
+        });
+      } catch (error) {
+        // Wake-up is bookkeeping: a failed post must not turn a successful cancel into an error.
+        log.warn(`posting worker-done for the cancelled ${task.id} failed`, error);
+      }
+    }
     this.deps.db.upsertTask({
       ...task,
       status: 'cancelled',

@@ -52,6 +52,7 @@ export class BotDb {
         announced_answer TEXT,
         announced_status TEXT,
         pending_change_id TEXT,
+        worker_round_submission TEXT,
         runtime_task_id TEXT,
         depth INTEGER NOT NULL DEFAULT 0,
         progress TEXT NOT NULL DEFAULT '',
@@ -115,6 +116,7 @@ export class BotDb {
       ['announced_answer', 'TEXT'],
       ['announced_status', 'TEXT'],
       ['pending_change_id', 'TEXT'],
+      ['worker_round_submission', 'TEXT'],
     ] as const) {
       if (existing.has(name)) continue;
       this.db.exec(`ALTER TABLE tasks ADD COLUMN ${name} ${type}`);
@@ -200,6 +202,24 @@ export class BotDb {
 
   setPendingChange(taskId: string, token: string | null): void {
     this.db.prepare('UPDATE tasks SET pending_change_id = ? WHERE id = ?').run(token, taskId);
+  }
+
+  /**
+   * The submission that starts (or started) the task's current background round (D57).
+   *
+   * Same rule as `pendingChange()`: internal plumbing, not part of `BoardTask`, never serialized to the UI. It is how
+   * the suspended assignment knows which round to report and whether that round has ended.
+   */
+  workerRound(taskId: string): string | undefined {
+    const row = this.db.prepare('SELECT worker_round_submission FROM tasks WHERE id = ?').get(taskId) as
+      | { worker_round_submission: string | null }
+      | undefined;
+    const value = row?.worker_round_submission;
+    return value === null || value === undefined ? undefined : String(value);
+  }
+
+  setWorkerRound(taskId: string, submissionId: string | null): void {
+    this.db.prepare('UPDATE tasks SET worker_round_submission = ? WHERE id = ?').run(submissionId, taskId);
   }
 
   getTask(id: string): BoardTask | undefined {

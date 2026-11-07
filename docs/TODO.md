@@ -30,7 +30,8 @@
   1. ✅ **工具 + worker 创建 + 挂起等宣布**（本次）：`continue_in_background`（spec/title/done、立即返回、无任务驱动时拒绝）、
      `ownership.kind='task'` + `applyThread` + 同一行写 `workerConversationId`、`run` 停在 `awaiting`（durable sleep，15s 轮询）、
      宣布入口 `announceTask`、三处直读收口、取消钉住、重启对账不判死。
-  2. **`worker-done` 投回 B**：worker 每轮结束只叫醒发起方（`followUp`，独立 requestId，重放不双份），不把这一轮当结果。
+  2. ✅ **`worker-done` 投回 B**（本次，D57）：worker 每轮结束只叫醒发起方（`followUp`，每轮一个 requestId，重放不双份），
+     不把这一轮当结果；失败轮也投、取消也投（正文区分），不做定时巡检之类的兜底。
   3. **多轮复用 + 上限**：同一 worker 多轮（`fresh: true` 的边界）、轮次上限 5、`finish_task` 的完整语义（宣布入口接上）。
   4. **右侧「执行中」面板**：订阅 worker 并把过程渲染出来（worker 目前不进侧栏）。
 - = **roadmap P1（worker 会话）**，同一件事的两个说法（见 `docs/architecture-roadmap.md` §4 P1、D40）
@@ -41,21 +42,18 @@
 - 涉及：`web/src/components/Sidebar.tsx`（`aside` 的 `fixed inset-y-0` / `md:static`）、`web/src/App.tsx` 布局容器。
 - 状态：`待做`
 
-## 2. 侧边栏的"协作任务"改造成 TODO 面板
-- 现状：`RightTaskPanel` + 侧边栏任务列表，信息重复且用处不大。
-- 期望：换成一个需要用户处理的 TODO 面板（待办事项），先确认底座是否已有 task 列表能力可复用。
-- 调研点：`harness.watchTaskGraph(context)`（README §Task Graph）、我们自己的 `bot.db` tasks 表、是否要引入独立的 todo store。
-- 状态：`待做`
+## 2. ~~侧边栏的"协作任务"改造成 TODO 面板~~ —— 不做（用户 2026-11-07 决定）
+- 理由：和看板模型重复（`bot.db` 的 tasks 已经是任务列表，`RightTaskPanel` 在展示它），再叠一个独立 todo store 只会出现"两边各一套状态"。
 
 ## 3. 思考（thinking）的展示开关
 - 需求：全局设置 + Bot 级设置里，各有一个"是否显示思考过程"与"思考 UI 如何展示"的开关。
 - 依赖：设置分层（`src/domain/settings.ts` SETTINGS 注册表）已就绪，加 spec 即可；thinking 内容目前在 `liveState.partial` / entry 里。
 - 状态：`待做`
 
-## 4. Chat 显示上下文用量（圆环）
+## 4. Chat 显示上下文用量（圆环）—— 已完成
 - 需求：聊天窗口显示当前上下文大小 / 已用比例，用**圆环图**表示，hover 显示文字版百分比与具体 token 数。
 - 数据来源：`pi.usage`（usage/spend）与模型 `contextWindow`（`/api/models` 已暴露 `contextWindow`），当前 compaction 阈值也在设置里。
-- 状态：`待做`
+- 状态：**已完成**（圆环已上线；D56 之后压缩 gate 也用同一个真实 usage 口径，两边不会再打架）
 
 ## 5. 聊天输入框打字卡顿（性能）
 - 现象：用户在 chat 输入框打字明显卡顿。
@@ -100,6 +98,8 @@
   - 存储：`~/.pi-bot/bots/<id>/memory/`，走现有 memory store；写入后按需刷新快照（注意快照是冻结的，下一次 reset/压缩才进 prompt）。
   - 去重：同一主题的旧记忆要合并/覆盖，不能每次任务追加一条。
 - 相关代码：`src/memory/store.ts`、`src/runtime/assignment.ts`、`docs/memory_design.md`
+- **设计参考**：先读 `NousResearch/hermes-agent` 的记忆机制（何时写、写什么、如何防膨胀、何时生效），按其思路设计，
+  **不要做成每次追加一条**。架构师的调研报告稍后到，本条先记录方向。
 - 状态：`待做`
 
 ---

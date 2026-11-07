@@ -141,7 +141,7 @@ export function createBotCommPlugin(services: PluginServices) {
       const text = args.done?.trim() ? `${spec}\n\n完成标准：${args.done.trim()}` : spec;
       const handle = await services.conversationById(worker.conversationId);
       if (!handle) throw new Error(`后台会话丢失: ${worker.conversationId}`);
-      await handle.submit(
+      const submission = await handle.submit(
         {
           type: 'input',
           content: text,
@@ -163,6 +163,8 @@ export function createBotCommPlugin(services: PluginServices) {
         },
         ctx,
       );
+      // This submission *is* the first background round: the suspended assignment reports it when it ends (D57).
+      services.setWorkerRound(driver.id, String(submission.id));
 
       return {
         output: [

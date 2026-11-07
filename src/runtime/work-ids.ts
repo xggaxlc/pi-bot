@@ -19,6 +19,12 @@ export const WORKER_SPEC_PREFIX = 'worker:';
  * already has for a known request id, so a repeated token would hand back a dead record instead of admitting the text.
  */
 export const CHANGE_PREFIX = 'change:';
+/**
+ * Prefix of the wake-up that tells the executor a background round ended (D57). One per round: the suffix is the
+ * round's own submission id, so a replay of the same round cannot wake the executor twice, and two rounds never share
+ * a request id.
+ */
+export const WORKER_DONE_PREFIX = 'workerdone:';
 
 /** `assign:<boardTaskId>` — the hand-off submission of a task. */
 export const assignRequestId = (taskId: string): string => `${ASSIGN_PREFIX}${taskId}`;
@@ -30,6 +36,9 @@ export const reportCopyRequestId = (taskId: string): string => `${REPORT_COPY_PR
 export const workerSpecRequestId = (taskId: string): string => `${WORKER_SPEC_PREFIX}${taskId}`;
 /** `change:<boardTaskId>:<token>` — one direction change. The token is opaque and never shown to a model. */
 export const changeRequestId = (taskId: string, token: string): string => `${CHANGE_PREFIX}${taskId}:${token}`;
+/** `workerdone:<workerConversationId>:<round>` — the wake-up for one finished background round (D57). */
+export const workerDoneRequestId = (workerConversationId: string, round: string): string =>
+  `${WORKER_DONE_PREFIX}${workerConversationId}:${round}`;
 
 /**
  * A task hand-off is the only queued input an interrupt must **not** put back: the work itself is closed by
