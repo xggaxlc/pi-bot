@@ -1202,3 +1202,33 @@ D46 在系统提示收尾加了一句提醒（让模型自己用 `memory` 工具
 - `bash -n scripts/release.sh`、`bash scripts/release.sh --dry-run` 均通过。
 - 备份 `~/.pi-bot/backup/runtime-20261107-191401.db`（`pragma quick_check` = ok）。
 - 19:14:06 kickstart 后 `/api/threads` 200，`observing 10 thread(s)`；`/api/threads/2` 返回 500 条历史消息（窗口上限）。
+
+
+---
+
+## D64 · 2026-11-07 · 长期记忆扩容与分层归档闭环：L1 提至 4500/2500、后台 `archive_to_topic` 下沉 L3、侧边栏可视化管理弹窗
+
+### 背景
+实战运行中，工程研发类 Bot 的 `MEMORY.md` 在记录约 18 条踩坑经验（含代码路径、符号名与命令参数）后即触及 `2250 / 2500` 字符（90%）。对标 `NousResearch/hermes-agent`（`MEMORY.md` 2200 字符 / `USER.md` 1375 字符，靠高频将详细操作步骤提升进按需读取的 `skills/` 保持 L1 精简），`pi-bot` 原先存在四处瓶颈：
+1. 工程代码路径与符号天然比普通对话偏好占字符，`2500` 字符仅够约 15–18 条；而 `frozen` 快照机制下 L1 扩到 4500 字符仅多约 1k 缓存命中的输入 token，边际成本极低。
+2. 虽然底座已有 L3 `topics/*.md`（且 `<!-- topics -->` 索引设计为不占 L1 配额），但 `MemoryStore.apply()` / `replaceAll()` 校验时误用整篇 `nextText.length` 把索引长度也算进了上限，且后台提炼器（D61）只支持 `add` / `replace`，不会自动将同模块多条记录下沉归档到 `topics/*.md`。
+3. 前景 `CLOSING_MEMORY_INSTRUCTION` 原文写死「`add 1 条`」，`<memory-guide>` 硬编码了 `2000/2500` 旧数字，容易诱导模型盲目追加平行条目。
+4. 右侧检查器 `CapabilitiesSection` 的记忆进度条只读不可点，满容后用户无法在界面里直接查看、删改或整理条目与主题文件。
+
+### 决定
+1. **甜点默认配额升级 + 旧默认一次性迁移（取代早期 `user: 1500, bot: 2500` 默认值）**
+   - `MEMORY_LIMITS` 调整为 `bot: 4500`（约 30–35 条高价值工程红线）、`user: 2500`，L3 保持 `topicFile: 8000`、`maxTopics: 50`。
+   - `migrateLegacyConfig()` 启动时若检测到 `plugins.json` 中存留未改动的旧默认值 `{ user: 1500, bot: 2500 }`，先备份 `plugins.json` 再移除这两个硬编码旧键，使其平滑升级到新默认值；用户自定义过的数值保持原样不动。
+   - 修正 `MemoryStore.apply()`、`replaceAll()` 与 `plugins/memory.ts` 冻结快照尾注，统一用 `bodyLength(text)`（剔除末尾 `<!-- topics -->` 索引段）计费，确保 L3 主题目录真正零配额开销；同时补齐 `writeTopic` 密钥拦截、`deleteTopic` 同步清理 `memory_docs_fts` 外置索引，以及 `topic:*` / `topic-delete:*` 的 `undo` 回滚能力。
+2. **后台提炼支持 L1 → L3 自动归档（`archive_to_topic`）**
+   - `app.memory.distill`（`src/memory/distill.ts`）输入端附带当前 L3 主题索引，新增决策动作 `{"action":"archive_to_topic","topic":"<slug>","title":"<title>","indices":[...],"content":"...","summary":"..."}`。
+   - 当同模块积累 ≥ 2 条条目或容量 ≥ 80% 时，提炼器可将多条 L1 细碎经验连同新发现整合写入 `topics/<slug>.md`（若同名主题文件已存在则保留旧文追加 `---` 新段，绝不盲目覆盖未读原文），随后从 `MEMORY.md` 移除被归档条目（可选留一句 ≤180 字摘要），自动释放 L1 空间。
+3. **前景提示词对齐合并与分层纪律**
+   - 更新 `CLOSING_MEMORY_INSTRUCTION`（`src/runtime/threads.ts`）与 `<memory-guide>`（`src/plugins/memory.ts`），移除硬编码旧配额数字，明确「先看现有条目：同主题优先 `replace` 合并，同模块多条细节归档进 `memory_files` 并删旧条，确属新主题再 `add 1 条`」。
+4. **侧边栏可点击记忆管理弹窗（`MemoryManagerModal`）**
+   - 新增结构化接口 `POST /api/memory/:scope/op`（单条 `add/replace/remove`）与 `GET/PUT/DELETE /api/memory/:scope/topics/:name`（L3 主题文件读写删），修改后即时重冻对应会话快照（`user` 作用域广播重冻全部会话）。
+   - 右侧检查器 `CapabilitiesSection` 的「Bot 长期记忆 (L1)」改为可点击卡片，点开 `MemoryManagerModal` 支持切换 `Bot 记忆 / 用户档案`，按卡片逐条增删改或整篇编辑 L1 条目、管理 L3 `topics/*.md` 专题文件，以及查看变更审计并一键回滚。
+
+### 影响与关联测试
+- 代码：`src/memory/store.ts`、`src/memory/db.ts`、`src/memory/distill.ts`、`src/runtime/migrations.ts`、`src/runtime/threads.ts`、`src/plugins/memory.ts`、`src/server.ts`、`web/src/lib/api.ts`、`web/src/components/MemoryManagerModal.tsx`、`web/src/components/inspector/CapabilitiesSection.tsx`
+- 测试：`test/memory-capacity.test.ts`（4 组端到端与单测覆盖扩容迁移、零配额索引与密钥/FTS 同步、`archive_to_topic` 归档防覆盖、UI REST 路由）。

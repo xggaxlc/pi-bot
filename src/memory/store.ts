@@ -10,10 +10,14 @@ export type MemoryScope = 'user' | 'bot';
 
 /**
  * Ops that carry a before/after pair and may be undone. `edit` is the whole-file save (`replaceAll`, what
- * `PUT /memory` and the UI write); `search` is an audit row (D46) with empty before/after, so undoing it would
- * blank the file it points at (D47 keeps it out).
+ * `PUT /memory` and the UI write); `topic:*` / `topic-delete:*` mutate L3 topic files; `search` is an audit row
+ * (D46) with empty before/after, so undoing it would blank the file it points at (D47 keeps it out).
  */
 const UNDOABLE_OPS = new Set(['add', 'replace', 'remove', 'edit']);
+
+export function isUndoableMemoryOp(op: string): boolean {
+  return UNDOABLE_OPS.has(op) || op.startsWith('topic:') || op.startsWith('topic-delete:');
+}
 
 export interface MemoryEvent {
   id: number;
@@ -66,10 +70,10 @@ export interface MemoryLimits {
   maxTopics: number;
 }
 
-/** Defaults from the design doc; a plugin config may override them per bot. */
+/** Defaults (D64); a plugin config may override them globally or per bot. */
 export const MEMORY_LIMITS: MemoryLimits = {
-  user: 1500,
-  bot: 2500,
+  user: 2500,
+  bot: 4500,
   topicFile: 8000,
   maxTopics: 50,
 };
@@ -213,10 +217,11 @@ export class MemoryStore {
     }
 
     const nextText = composeText(entries, extractTopicsSection(current.text));
-    if (nextText.length > current.limit) {
+    const nextUsed = bodyLength(nextText);
+    if (nextUsed > current.limit) {
       return {
         ok: false,
-        message: `超过上限：当前 ${current.used}/${current.limit}，这次会变成 ${nextText.length}。请先合并或删除条目（或把细节写进主题文件）后重试。`,
+        message: `超过上限：当前 ${current.used}/${current.limit}，这次会变成 ${nextUsed}。请先合并或删除条目（或把细节写进主题文件）后重试。`,
         view: current,
       };
     }
@@ -229,12 +234,14 @@ export class MemoryStore {
   /** UI edits replace the whole file; everything else (limits, secrets, audit) still applies. */
   replaceAll(scope: MemoryScope, text: string, bot: BotConfig, actor: MemoryActor): MemoryResult {
     const current = this.read(scope, bot);
-    if (text.length > current.limit) {
-      return { ok: false, message: `超过上限：${text.length}/${current.limit}`, view: current };
+    const nextUsed = bodyLength(text);
+    if (nextUsed > current.limit) {
+      return { ok: false, message: `超过上限：${nextUsed}/${current.limit}`, view: current };
     }
     const secret = SECRET_PATTERNS.find(({ pattern }) => pattern.test(text));
     if (secret) return { ok: false, message: `拒绝写入：内容看起来包含 ${secret.name}。`, view: current };
     this.persist(scope, bot, current.text, text, 'edit', actor);
+    this.syncTopicIndexByOwner(scope, this.ownerFor(scope, bot));
     return { ok: true, message: '已保存。', view: this.read(scope, bot) };
   }
 
@@ -273,7 +280,35 @@ export class MemoryStore {
     if (!event) return { ok: false, message: `没有变更 ${eventId}` };
     // Only a write can be undone. A read (`op: 'search'`, D46) carries empty before/after by design, so
     // restoring it would blank the file it points at.
-    if (!UNDOABLE_OPS.has(event.op)) return { ok: false, message: `#${eventId} 是 ${event.op}，不是可撤销的变更` };
+    if (!isUndoableMemoryOp(event.op)) {
+      return { ok: false, message: `#${eventId} 是 ${event.op}，不是可撤销的变更` };
+    }
+
+    if (event.op.startsWith('topic:') || event.op.startsWith('topic-delete:')) {
+      const target = safeTopicName(event.op.replace(/^topic(?:-delete)?:/, ''));
+      const topicDir = path.join(path.dirname(this.scopeFile(event.scope, event.owner)), 'topics');
+      const topicFile = path.join(topicDir, target);
+      if (event.before === '') {
+        if (fs.existsSync(topicFile)) fs.rmSync(topicFile);
+        this.db.deleteMemoryDoc({ scope: event.scope, owner: event.owner, path: topicFile });
+      } else {
+        writeTextAtomic(topicFile, event.before);
+        this.db.upsertMemoryDoc({ scope: event.scope, owner: event.owner, path: topicFile, text: event.before });
+      }
+      this.db.recordEvent({
+        scope: event.scope,
+        owner: event.owner,
+        op: 'undo',
+        before: event.after,
+        after: event.before,
+        actor: actor.botId,
+        source: actor.source,
+        conversationId: actor.conversationId ?? null,
+      });
+      this.syncTopicIndexByOwner(event.scope, event.owner);
+      return { ok: true, message: `已撤销变更 #${eventId}` };
+    }
+
     const file = this.scopeFile(event.scope, event.owner);
     if (event.before.length > 0 && !fs.existsSync(file)) return { ok: false, message: '目标文件不存在' };
     writeTextAtomic(file, event.before);
@@ -288,6 +323,7 @@ export class MemoryStore {
       source: actor.source,
       conversationId: actor.conversationId ?? null,
     });
+    this.syncTopicIndexByOwner(event.scope, event.owner);
     return { ok: true, message: `已撤销变更 #${eventId}` };
   }
 
@@ -297,9 +333,13 @@ export class MemoryStore {
 
   // --------------------------------------------------------------- L3 files
   listTopicFiles(scope: MemoryScope, bot: BotConfig): string[] {
+    return this.listTopicFilesByDir(this.topicsDir(scope, bot));
+  }
+
+  private listTopicFilesByDir(dir: string): string[] {
     try {
       return fs
-        .readdirSync(this.topicsDir(scope, bot))
+        .readdirSync(dir)
         .filter((name) => name.endsWith('.md'))
         .sort();
     } catch {
@@ -318,6 +358,10 @@ export class MemoryStore {
     bot: BotConfig,
     actor: MemoryActor,
   ): { ok: boolean; message: string } {
+    const secret = SECRET_PATTERNS.find(({ pattern }) => pattern.test(text));
+    if (secret) {
+      return { ok: false, message: `拒绝写入：内容看起来包含 ${secret.name}。密钥不要写进记忆。` };
+    }
     const limits = this.limitsFor(bot);
     if (text.length > limits.topicFile) {
       return { ok: false, message: `主题文件单篇上限 ${limits.topicFile} 字符，当前 ${text.length}，请拆分。` };
@@ -327,57 +371,65 @@ export class MemoryStore {
     if (!files.includes(target) && files.length >= limits.maxTopics) {
       return { ok: false, message: `主题文件数量已达上限 ${limits.maxTopics}，请先合并或删除。` };
     }
+    const owner = this.ownerFor(scope, bot);
     const file = path.join(this.topicsDir(scope, bot), target);
+    const before = readText(file);
     writeTextAtomic(file, text);
-    this.db.upsertMemoryDoc({ scope, owner: this.ownerFor(scope, bot), path: file, text });
+    this.db.upsertMemoryDoc({ scope, owner, path: file, text });
     this.db.recordEvent({
       scope,
-      owner: this.ownerFor(scope, bot),
+      owner,
       op: `topic:${target}`,
-      before: '',
+      before,
       after: text,
       actor: actor.botId,
       source: actor.source,
       conversationId: actor.conversationId ?? null,
     });
-    this.syncTopicIndex(scope, bot, actor);
+    this.syncTopicIndexByOwner(scope, owner);
     return { ok: true, message: `已写入 ${target}（${text.length} 字符）` };
   }
 
   deleteTopic(scope: MemoryScope, name: string, bot: BotConfig, actor: MemoryActor): { ok: boolean; message: string } {
-    const file = path.join(this.topicsDir(scope, bot), safeTopicName(name));
+    const target = safeTopicName(name);
+    const file = path.join(this.topicsDir(scope, bot), target);
     if (!fs.existsSync(file)) return { ok: false, message: '主题文件不存在' };
+    const owner = this.ownerFor(scope, bot);
     const before = readText(file);
     fs.rmSync(file);
+    this.db.deleteMemoryDoc({ scope, owner, path: file });
     this.db.recordEvent({
       scope,
-      owner: this.ownerFor(scope, bot),
-      op: `topic-delete:${safeTopicName(name)}`,
+      owner,
+      op: `topic-delete:${target}`,
       before,
       after: '',
       actor: actor.botId,
       source: actor.source,
       conversationId: actor.conversationId ?? null,
     });
-    this.syncTopicIndex(scope, bot, actor);
-    return { ok: true, message: `已删除 ${safeTopicName(name)}` };
+    this.syncTopicIndexByOwner(scope, owner);
+    return { ok: true, message: `已删除 ${target}` };
   }
 
-  /** Keep the `<!-- topics -->` index inside MEMORY.md in sync with the files on disk. */
-  private syncTopicIndex(scope: MemoryScope, bot: BotConfig, actor: MemoryActor): void {
-    const view = this.read(scope, bot);
-    const lines = this.listTopicFiles(scope, bot).map((name) => {
-      const text = this.readTopic(scope, name, bot);
+  /** Keep the `<!-- topics -->` index inside MEMORY.md / USER.md in sync with the files on disk. */
+  private syncTopicIndexByOwner(scope: MemoryScope, owner: string): void {
+    const file = this.scopeFile(scope, owner);
+    const currentText = readText(file);
+    const topicDir = path.join(path.dirname(file), 'topics');
+    const topicFiles = this.listTopicFilesByDir(topicDir);
+    if (!currentText && topicFiles.length === 0 && !fs.existsSync(file)) return;
+    const lines = topicFiles.map((name) => {
+      const text = readText(path.join(topicDir, name));
       const title = /^#\s+(.+)$/m.exec(text)?.[1]?.trim() ?? name.replace(/\.md$/, '');
       return `- [${name}](${path.posix.join('topics', name)}): ${title}`;
     });
     const index = lines.length > 0 ? `${TOPICS_MARKER}\n${lines.join('\n')}` : '';
-    const body = splitEntries(view.text).join(ENTRY_SEPARATOR);
+    const body = splitEntries(currentText).join(ENTRY_SEPARATOR);
     const next = index ? `${body}${body ? '\n\n' : ''}${index}` : body;
-    if (next === view.text) return;
-    writeTextAtomic(view.file, next);
-    this.db.upsertMemoryDoc({ scope, owner: view.owner, path: view.file, text: next });
-    void actor;
+    if (next === currentText) return;
+    writeTextAtomic(file, next);
+    this.db.upsertMemoryDoc({ scope, owner, path: file, text: next });
   }
 
   // --------------------------------------------------------------- rebuild
@@ -463,7 +515,7 @@ function composeText(entries: string[], topics: string): string {
 }
 
 /** The size that counts against the limit: entries only, not the topic index. */
-function bodyLength(text: string): number {
+export function bodyLength(text: string): number {
   return text.replace(/\n*<!-- topics -->[\s\S]*$/, '').length;
 }
 

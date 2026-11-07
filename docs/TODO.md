@@ -101,7 +101,7 @@
 - 相关代码：`src/memory/distill.ts`、`src/memory/store.ts`、`src/runtime/assignment.ts`、`src/runtime/platform.ts`、`test/memory-distill.test.ts`、`docs/memory_design.md`
 - **设计参考**：先读 `NousResearch/hermes-agent` 的记忆机制（何时写、写什么、如何防膨胀、何时生效），按其思路设计，
   **不要做成每次追加一条**。架构师已出调研报告（任务 report 后短调用、只写 bot 作用域、同主题 replace、无工具调用跳过、不重冻快照）。
-- 状态：`已完成`（D61，`app.memory.distill`：任务 `report` 成功收尾后异步无工具短调用；0 实质工具/失败任务/Bot 已主动写 `memory`/`autoReview=off` 前置跳过；只写 `bot` 作用域；同主题按编号映射原文精确 `replace` 合并、≥80% 容量禁 `add`、单条 ≤300 字并拦截交付流水账；不重冻 `AppMemory` 快照，下次派活/`reset`/压缩生效；8 条单测与端到端测试通过）
+- 状态：`已完成`（D61 + D64，`app.memory.distill`：任务 `report` 成功收尾后异步无工具短调用；0 实质工具/失败任务/Bot 已主动写 `memory`/`autoReview=off` 前置跳过；只写 `bot` 作用域；默认配额提至 `bot: 4500 / user: 2500`，同主题单条 `replace` 合并、同模块多条 `archive_to_topic` 自动下沉至 L3 `topics/*.md`（`<!-- topics -->` 零配额索引）、≥80% 容量禁 `add`、拦截交付流水账，配套侧边栏 `MemoryManagerModal` 可视化管理与回滚）
 
 ---
 
@@ -183,7 +183,7 @@
 
 | | Hermes | 我们已有 | 差距 |
 |---|---|---|---|
-| L1 记忆 | 两份**有上限**的文件（MEMORY 2200 / USER 1375），会话开始**冻进提示词**（为前缀缓存），写超**报错**逼模型自己合并 | `MEMORY_LIMITS`（user 1500 / bot 2500，`src/memory/store.ts:63`）+ 冻结快照 `app.memory`（`plugins/memory.ts:203` 的 `frozen` 模式）+ D37 派活前重冻 | 见 b、d |
+| L1 记忆 | 两份**有上限**的文件（MEMORY 2200 / USER 1375），会话开始**冻进提示词**（为前缀缓存），写超**报错**逼模型自己合并 | `MEMORY_LIMITS`（user 2500 / bot 4500，`src/memory/store.ts`，D64）+ 冻结快照 `app.memory`（`plugins/memory.ts` 的 `frozen` 模式）+ D37 派活前重冻 + `archive_to_topic` 下沉 L3 | 见 b、d |
 | L2 跨会话 | 靠 **session search**，不把旧转录塞进提示词 | `memory_search` → `chunks` + `chunks_fts`（FTS5 trigram） | 见 c |
 | 学习循环 | 会话结束时才转 | 只在 Bot 主动调 `memory` 工具时落盘（TODO §10） | 见 e |
 

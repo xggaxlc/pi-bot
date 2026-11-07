@@ -64,13 +64,37 @@ export function createMigrations(deps: MigrationsDeps) {
       }
 
       const plugins = loadPluginsFile();
-      if ('team-comm' in plugins) {
-        // The real file is `plugins.json`; the backup keeps that name so it can be read back as is.
-        backup(PATHS.plugins, path.basename(PATHS.plugins));
-        const next = { ...plugins, 'bot-comm': plugins['team-comm'] as typeof plugins[string] };
-        delete (next as Record<string, unknown>)['team-comm'];
-        savePluginsFile(next);
+      let pluginsChanged = false;
+      const nextPlugins = { ...plugins };
+      if ('team-comm' in nextPlugins) {
+        nextPlugins['bot-comm'] = nextPlugins['team-comm'] as typeof nextPlugins[string];
+        delete (nextPlugins as Record<string, unknown>)['team-comm'];
+        pluginsChanged = true;
         log.info(`${path.basename(PATHS.plugins)}: team-comm renamed to bot-comm (backup kept)`);
+      }
+      // D64: upgrade untouched legacy default memory limits (`1500/2500`) baked into `plugins.json` so `MEMORY_LIMITS`
+      // (`2500/4500`) takes effect; any user-customized value is left intact.
+      const memConfig = nextPlugins.memory?.config as Record<string, unknown> | undefined;
+      const memLimits = memConfig?.limits as Record<string, unknown> | undefined;
+      if (memLimits && typeof memLimits === 'object' && memLimits.user === 1500 && memLimits.bot === 2500) {
+        const nextLimits = { ...memLimits };
+        delete nextLimits.user;
+        delete nextLimits.bot;
+        const nextMemConfig = { ...memConfig };
+        if (Object.keys(nextLimits).length === 0) delete nextMemConfig.limits;
+        else nextMemConfig.limits = nextLimits;
+        nextPlugins.memory = {
+          ...nextPlugins.memory!,
+          ...(Object.keys(nextMemConfig).length === 0 ? { config: undefined } : { config: nextMemConfig }),
+        };
+        if (nextPlugins.memory.config === undefined) delete nextPlugins.memory.config;
+        pluginsChanged = true;
+        log.info(`${path.basename(PATHS.plugins)}: legacy default memory limits (1500/2500) upgraded to D64 defaults (backup kept)`);
+      }
+      if (pluginsChanged) {
+        // The real file is `plugins.json`; the backup keeps that name so it can be read back as is.
+        if (fs.existsSync(PATHS.plugins)) backup(PATHS.plugins, path.basename(PATHS.plugins));
+        savePluginsFile(nextPlugins);
       }
     } catch (error) {
       log.warn('legacy team config migration failed', error);

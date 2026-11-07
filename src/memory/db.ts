@@ -136,6 +136,20 @@ export class MemoryDb {
     return rev;
   }
 
+  /** Remove one deleted memory file from both `memory_docs_fts` and `memory_docs`. */
+  deleteMemoryDoc(input: { scope: MemoryScope; owner: string; path: string }): void {
+    const existing = this.db
+      .prepare('SELECT rowid AS rid, text FROM memory_docs WHERE scope = ? AND owner = ? AND path = ?')
+      .get(input.scope, input.owner, input.path) as { rid: number; text: string } | undefined;
+    if (!existing) return;
+    this.db
+      .prepare("INSERT INTO memory_docs_fts (memory_docs_fts, rowid, text) VALUES ('delete', ?, ?)")
+      .run(existing.rid, existing.text);
+    this.db
+      .prepare('DELETE FROM memory_docs WHERE scope = ? AND owner = ? AND path = ?')
+      .run(input.scope, input.owner, input.path);
+  }
+
   /** Rebuild both FTS indexes from their content tables (used after a bulk reindex). */
   rebuildIndexes(): void {
     // FTS5's external-content `rebuild` command; the two statements are literal, never assembled.

@@ -25,7 +25,7 @@ const log = createLogger('threads');
  * (`ensureDmThread`), so legacy task threads are the only ones that ever see that branch.
  */
 export const CLOSING_MEMORY_INSTRUCTION =
-  '- 收尾时若这次有可复用的经验（踩过的坑、约定、环境事实/命令），用 `memory` 工具 **add 1 条** 到 bot 作用域；没有就跳过，不要抄交付报告。';
+  '- 收尾时若这次有跨任务可复用的经验（踩过的坑、硬约定、环境事实/命令），先看 `<bot-memory>` 现有条目：同主题优先用 `memory` 工具 **replace** 合并（同模块积累多条细节时归档进 `memory_files` 主题文件并删旧条），确属全新主题再 **add 1 条**；没有就跳过，不要抄交付报告。';
 
 export interface ThreadInit {
   botId: string;
