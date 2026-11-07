@@ -60,7 +60,7 @@ export const SETTINGS: SettingSpec[] = [
   { key: 'model.default', group: 'general', label: '全局默认模型', hint: '新会话用它；聊天窗口里可临时切换到别的模型。留空 = 自动挑选。', type: 'string', default: '', overridable: false },
   { key: 'runtime.maxTurns', group: 'limits', label: '单次回复工具轮次上限', hint: '防止模型陷入死循环的断路器，不是工作流预算', type: 'int', default: 200, overridable: true, min: 1, max: 2000 },
   { key: 'runtime.taskTimeoutMin', group: 'limits', label: '单任务墙钟上限', hint: '慢模型可能跑很久，默认 180 分钟', type: 'int', unit: 'min', default: 180, overridable: true, min: 1, max: 1440 },
-  { key: 'runtime.concurrency', group: 'limits', label: '单 Bot 并发任务数', type: 'int', default: 2, overridable: false, min: 1, max: 16 },
+  { key: 'runtime.concurrency', group: 'limits', label: '单 Bot 并发任务数', hint: '全局默认 2；每个 Bot 可以在自己的设置里覆盖（派活的并发守卫按它拦）', type: 'int', default: 2, overridable: true, min: 1, max: 16 },
   { key: 'runtime.maxDepth', group: 'limits', label: '协作链最大深度', type: 'int', default: 3, overridable: false, min: 1, max: 10 },
   { key: 'compaction.enabled', group: 'context', label: '自动压缩', type: 'boolean', default: true, overridable: false },
   // Stored as raw tokens; the UI shows k tokens because of `unit: 'k'`.

@@ -51,7 +51,7 @@ export class BotDb {
         worker_conversation_id TEXT,
         announced_answer TEXT,
         announced_status TEXT,
-        spec_version INTEGER NOT NULL DEFAULT 1,
+        pending_change_id TEXT,
         runtime_task_id TEXT,
         depth INTEGER NOT NULL DEFAULT 0,
         progress TEXT NOT NULL DEFAULT '',
@@ -114,7 +114,7 @@ export class BotDb {
       ['worker_conversation_id', 'TEXT'],
       ['announced_answer', 'TEXT'],
       ['announced_status', 'TEXT'],
-      ['spec_version', 'INTEGER NOT NULL DEFAULT 1'],
+      ['pending_change_id', 'TEXT'],
     ] as const) {
       if (existing.has(name)) continue;
       this.db.exec(`ALTER TABLE tasks ADD COLUMN ${name} ${type}`);
@@ -145,14 +145,13 @@ export class BotDb {
     this.db
       .prepare(
         `INSERT INTO tasks (id, title, spec, priority, status, from_bot_id, from_conversation_id, to_bot_id,
-           conversation_id, worker_conversation_id, announced_answer, announced_status, spec_version,
+           conversation_id, worker_conversation_id, announced_answer, announced_status,
            runtime_task_id, depth, progress, result, error, created_at, updated_at, completed_at, turns, cost)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET title=excluded.title, spec=excluded.spec, priority=excluded.priority,
            status=excluded.status, conversation_id=excluded.conversation_id,
            worker_conversation_id=excluded.worker_conversation_id,
            announced_answer=excluded.announced_answer, announced_status=excluded.announced_status,
-           spec_version=excluded.spec_version,
            runtime_task_id=excluded.runtime_task_id, depth=excluded.depth, progress=excluded.progress,
            result=excluded.result, error=excluded.error, updated_at=excluded.updated_at,
            completed_at=excluded.completed_at, turns=excluded.turns, cost=excluded.cost`,
@@ -170,7 +169,6 @@ export class BotDb {
         task.workerConversationId ?? null,
         task.announcedAnswer ?? null,
         task.announcedStatus ?? null,
-        task.specVersion ?? 1,
         task.runtimeTaskId,
         task.depth,
         task.progress,
@@ -183,6 +181,25 @@ export class BotDb {
         task.cost ?? null,
       );
     return task;
+  }
+
+  /**
+   * The token of the direction change still waiting to be executed (D55, `runtime/work.ts`).
+   *
+   * It is **not** part of `BoardTask` on purpose: the row is serialized to the UI (REST + SSE) and read by tools, and
+   * this token must never reach either. Keeping it behind its own accessor makes the leak impossible by construction
+   * rather than a rule someone has to remember.
+   */
+  pendingChange(taskId: string): string | undefined {
+    const row = this.db.prepare('SELECT pending_change_id FROM tasks WHERE id = ?').get(taskId) as
+      | { pending_change_id: string | null }
+      | undefined;
+    const token = row?.pending_change_id;
+    return token === null || token === undefined ? undefined : String(token);
+  }
+
+  setPendingChange(taskId: string, token: string | null): void {
+    this.db.prepare('UPDATE tasks SET pending_change_id = ? WHERE id = ?').run(token, taskId);
   }
 
   getTask(id: string): BoardTask | undefined {
@@ -384,8 +401,7 @@ function toTask(row: Record<string, unknown>): BoardTask {
       row.announced_status === null || row.announced_status === undefined
         ? undefined
         : (String(row.announced_status) as TaskStatus),
-    // A row written before the column existed reads as the first version, which is what it was.
-    specVersion: row.spec_version === null || row.spec_version === undefined ? 1 : Number(row.spec_version),
+
     runtimeTaskId: row.runtime_task_id === null ? null : String(row.runtime_task_id),
     depth: Number(row.depth),
     progress: String(row.progress),

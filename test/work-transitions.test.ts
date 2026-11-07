@@ -53,7 +53,6 @@ const boardRow = (overrides: Partial<Row> = {}): Row => ({
   toBotId: 'worker',
   conversationId: null,
   runtimeTaskId: null,
-  specVersion: 1,
   depth: 1,
   progress: '已派发，等待接单',
   result: '',

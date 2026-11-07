@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { Context } from '@earendil-works/chord';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { ConversationBusy } from '@earendil-works/pi-durable';
@@ -146,7 +147,10 @@ export class WorkService {
     }
 
     const running = this.deps.db.countRunning(target.id);
-    const limit = configured('runtime.concurrency', target.concurrency ?? DEFAULTS.concurrency, 1);
+    // `runtime.concurrency` is a normal setting now: `resolveSettings(target.id)` already merged global → bot, so a bot
+    // that set its own limit is guarded by it and a bot that did not follows the global value (default 2). The second
+    // argument only covers an unreadable settings file.
+    const limit = configured('runtime.concurrency', 2, 1);
     if (running >= limit) {
       return { ok: false, message: `${target.id} 已经有 ${running} 个任务在跑（并发上限 ${limit}）。稍后再派，或先取消一个。` };
     }
@@ -163,7 +167,6 @@ export class WorkService {
       toBotId: target.id,
       conversationId: null,
       runtimeTaskId: null,
-      specVersion: 1,
       depth,
       progress: '排队中',
       result: '',
@@ -272,26 +275,25 @@ export class WorkService {
       await this.deps.refreshBeforeDispatch(execConversation);
     }
 
-    // One change at a time (D55): the new direction goes in first, then the still-queued previous version is
-    // withdrawn. The base places one steer per tool round, so two queued changes would be executed in order — the
-    // abandoned one first. Version numbers never repeat (a request id is an idempotency key, D42).
-    const version = this.nextSpecVersion(task.id);
-    const change = await this.admitChange(conversation, execConversation, input, version, mode, ctx);
-    this.bumpSpecVersion(task.id, version, `收到改口（第 ${version} 版）`);
+    // One change at a time (D55): the new direction goes in first, then the still-queued previous one is withdrawn.
+    // The base places one steer per tool round, so two queued changes would be executed in order — the abandoned one
+    // first. The token is opaque and internal (never shown); it is only how the next change finds this one again.
+    const token = randomUUID();
+    const change = await this.admitChange(conversation, execConversation, input, token, mode, ctx);
+    this.recordPendingChange(task.id, token);
 
     const previous =
       change.previous === 'aborted'
-        ? `上一版（第 ${version - 1} 版）还排着队，已撤回，不会再执行。`
+        ? '上一版还排着队，已撤回，不会再执行。'
         : change.previous === 'already_placed'
-          ? `上一版（第 ${version - 1} 版）已经开跑、撤不回来，最迟本轮工具结束时切换。`
+          ? '上一版已经开跑、撤不回来，最迟本轮工具结束时切换。'
           : change.previous === 'settled'
-            ? `上一版（第 ${version - 1} 版）已经在上一轮里被执行过了。`
+            ? '上一版已经在上一轮里被执行过了。'
             : '';
     const withdrawnHandoff =
       handoff === 'aborted' ? `已撤回任务 #${task.id} 排队中的派发（原指令未执行）。` : '';
-    const delivery = `已投递到任务 #${task.id}（${change.used}，第 ${version} 版，submission ${change.submission.id}）。`;
-    const when =
-      change.used === 'steer' ? '它会在当前工具轮结束后看到。' : '它会在这一轮结束后被处理。';
+    const delivery = `已投递到任务 #${task.id}（${change.used}）。`;
+    const when = change.used === 'steer' ? '它会在当前工具轮结束后看到。' : '它会在这一轮结束后被处理。';
     return {
       ok: true,
       message: [delivery, withdrawnHandoff, previous, when].filter(Boolean).join(''),
@@ -299,47 +301,52 @@ export class WorkService {
   }
 
   /**
-   * Admit a direction change and fold it onto the previous version (D55): submit first, withdraw the older still-queued
+   * Admit a direction change and fold it onto the previous one (D55): submit first, withdraw the older still-queued
    * change second. `change-fold.ts` owns the order and the reason; this method only wires the two operations.
+   *
+   * The token is opaque and internal: it exists so the *next* change can rebuild this one's request id and withdraw it.
+   * It never reaches the transcript, the prompt, a tool result or the UI — there is no product concept of a version.
    */
   private async admitChange(
     conversation: Conversation,
     execConversation: string,
     input: { taskId: string; text: string; fromBotId: string },
-    version: number,
+    token: string,
     mode: 'steer' | 'followUp',
     context: Context,
   ): Promise<FoldedChange> {
     const conversationId = conversationIdOf(execConversation);
-    // Only the immediately previous version can still be queued: every change withdraws the one before it, so at most
+    // Only the immediately previous change can still be queued: every change withdraws the one before it, so at most
     // one is pending at any time. Looking it up is a `Tx` read (same pattern as `cancelTask`), done before the submit
-    // so the fold itself keeps the order submit → withdraw.
-    // The id is looked up whatever its status: a version that already started must be *reported* as such
-    // (`already_placed`), not silently treated as absent — "cannot withdraw this one" is information the delegator
-    // needs, and pretending there was nothing to withdraw would be a lie.
-    const previousId =
-      version > 1
-        ? await this.deps.harness().commit(async (tx) => {
-            const record = await tx.submissionByRequest(conversationId, changeRequestId(input.taskId, version - 1));
-            return record?.id;
-          }, ctx)
-        : undefined;
+    // so the fold itself keeps the order submit → withdraw. The id is looked up whatever its status: a change that
+    // already started must be *reported* as such (`already_placed`), not silently treated as absent — "cannot
+    // withdraw this one" is information the delegator needs, and pretending there was nothing to withdraw is a lie.
+    const previousToken = this.deps.db.pendingChange(input.taskId);
+    const previousId = previousToken
+      ? await this.deps.harness().commit(async (tx) => {
+          const record = await tx.submissionByRequest(conversationId, changeRequestId(input.taskId, previousToken));
+          return record?.id;
+        }, ctx)
+      : undefined;
     return foldChange({
       hasPrevious: previousId !== undefined,
       submit: () =>
         this.admitTaskMessage(conversation, input, mode, context, {
-          requestId: changeRequestId(input.taskId, version),
-          // The version leads the text because the executor reads text, not the board row (D55).
-          content: `[变更 #${version}]
-${input.text}`,
+          requestId: changeRequestId(input.taskId, token),
         }),
       abortPrevious: () => this.deps.harness().abortSubmission(previousId, context, conversationId),
     });
   }
 
-  /** The version the executor is about to work from: the row's current one plus one. */
-  private nextSpecVersion(taskId: string): number {
-    return (this.deps.db.getTask(taskId)?.specVersion ?? 1) + 1;
+  /**
+   * Remember which change is currently waiting to be executed (D55). Internal plumbing between two `message_task`
+   * calls: no text, tool result or UI reads it.
+   */
+  private recordPendingChange(taskId: string, token: string): void {
+    const board = this.deps.db.getTask(taskId);
+    if (!board || TERMINAL_TASK_STATUSES.includes(board.status)) return;
+    this.deps.db.setPendingChange(taskId, token);
+    this.deps.events.publish({ type: 'task', data: board });
   }
 
   /**
@@ -504,17 +511,6 @@ ${input.text}`,
     const board = this.deps.db.getTask(taskId);
     if (!board) return;
     const next = this.deps.db.upsertTask({ ...board, workerConversationId, updatedAt: Date.now() });
-    this.deps.events.publish({ type: 'task', data: next });
-  }
-
-  /**
-   * The executor is now working from `version` of the spec (D55). The row is the only place that answers "is it still
-   * on the old plan?", which `get_task` and the board show; the message text carries the same number for the model.
-   */
-  bumpSpecVersion(taskId: string, version: number, progress: string): void {
-    const board = this.deps.db.getTask(taskId);
-    if (!board || TERMINAL_TASK_STATUSES.includes(board.status)) return;
-    const next = this.deps.db.upsertTask({ ...board, specVersion: version, progress, updatedAt: Date.now() });
     this.deps.events.publish({ type: 'task', data: next });
   }
 

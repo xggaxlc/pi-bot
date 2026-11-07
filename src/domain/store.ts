@@ -47,7 +47,7 @@ export class TemplateNotFoundError extends Error {
   }
 }
 
-const BOT_FIELDS = ['id', 'name', 'title', 'avatar', 'model', 'thinkingLevel', 'group', 'workspace', 'plugins', 'security', 'approvalMode', 'overrides', 'concurrency', 'maxDepth', 'createdAt', 'updatedAt'];
+const BOT_FIELDS = ['id', 'name', 'title', 'avatar', 'model', 'thinkingLevel', 'group', 'workspace', 'plugins', 'security', 'approvalMode', 'overrides', 'maxDepth', 'createdAt', 'updatedAt'];
 
 function slug(value: string): string {
   return (
@@ -141,7 +141,6 @@ export class DomainStore {
       security: raw.security,
       approvalMode: raw.approvalMode === 'off' ? 'off' : undefined,
       overrides: raw.overrides,
-      concurrency: raw.concurrency,
       maxDepth: raw.maxDepth,
       createdAt: raw.createdAt ?? fs.statSync(file).mtimeMs,
       updatedAt: raw.updatedAt ?? raw.createdAt ?? Date.now(),

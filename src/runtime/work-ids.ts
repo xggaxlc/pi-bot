@@ -15,9 +15,8 @@ export const REPORT_COPY_PREFIX = 'report-copy:';
 /** Prefix of the spec that moves a task's remaining work into its own background worker (D54). */
 export const WORKER_SPEC_PREFIX = 'worker:';
 /**
- * Prefix of a direction change (D55). The suffix is the spec version, never a reused slot: the base returns the
- * submission it already has for a known request id, so a repeated number would hand back a dead record instead of
- * admitting the new text.
+ * Prefix of a direction change (D55). The suffix is an opaque token, never reused: the base returns the submission it
+ * already has for a known request id, so a repeated token would hand back a dead record instead of admitting the text.
  */
 export const CHANGE_PREFIX = 'change:';
 
@@ -29,8 +28,8 @@ export const reportRequestId = (taskId: string): string => `${REPORT_PREFIX}${ta
 export const reportCopyRequestId = (taskId: string): string => `${REPORT_COPY_PREFIX}${taskId}`;
 /** `worker:<boardTaskId>` — the spec handed to a task's background worker. Both ends look it up by this id. */
 export const workerSpecRequestId = (taskId: string): string => `${WORKER_SPEC_PREFIX}${taskId}`;
-/** `change:<boardTaskId>:<version>` — one direction change; the version is the task's `specVersion`. */
-export const changeRequestId = (taskId: string, version: number): string => `${CHANGE_PREFIX}${taskId}:${version}`;
+/** `change:<boardTaskId>:<token>` — one direction change. The token is opaque and never shown to a model. */
+export const changeRequestId = (taskId: string, token: string): string => `${CHANGE_PREFIX}${taskId}:${token}`;
 
 /**
  * A task hand-off is the only queued input an interrupt must **not** put back: the work itself is closed by

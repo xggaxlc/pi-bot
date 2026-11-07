@@ -148,8 +148,8 @@ export class ThreadService {
     if (thread.kind === 'task') {
       lines.push(`这是一条任务线程（任务 #${thread.taskId ?? '?'}，标题「${thread.title}」，委派深度 ${thread.depth}）。`);
       lines.push('把这件事做完：改动前先读清楚，完成后给出可验收的结论（改了什么 / 怎么验证 / 剩余风险）。需要更多信息时说明你需要什么，不要凭空假设。');
-      // 方向变更（D55）：正文开头的版本号是判断依据，模型不读看板行。
-      lines.push('如果收到以「[变更 #N]」开头的消息，它就是新的方向：看到比当前更高的版本号就停掉旧方向，磁盘上已经改的部分自己判断保留还是回退，不要把废弃的旧方案做完。');
+      // 方向变更（D55）：没有版本号，靠"最新那条"和说话人身份判断。
+      lines.push('如果收到新的方向变更（发起方改了要求），按最新那条执行：停掉旧方向，磁盘上已经改的部分自己判断保留还是回退，不要把废弃的旧方案做完。');
     } else if (thread.kind === 'dm') {
       lines.push('这是你与用户的直接对话线程。');
       lines.push('所有 Bot 都是平级协作关系：你可以把工作分派给任何 Bot（assign_task）、给进行中的任务追加指示（message_task）、中止任务（cancel_task），也可以随时用 send_message 直接联系对方，用 report_to_user 向用户汇报。');

@@ -47,7 +47,6 @@ export interface BotConfig {
   security?: Record<string, unknown>;
   /** `off` skips approval prompts. Unset means follow the security policy. */
   approvalMode?: ApprovalMode;
-  concurrency?: number;
   maxDepth?: number;
   createdAt: number;
   updatedAt: number;

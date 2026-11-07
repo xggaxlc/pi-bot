@@ -20,8 +20,9 @@
 - 目标：Bot 收到消息 → 立即 ack（"正在处理"）→ 实际工作交给 `background: true` 的子会话 → reporter 投回结果。
 - 前置：M1（任务改在 Bot 自己的会话执行）已完成；M2 前端渲染；M3 后台任务。
 - 参考：`docs/prd-bot-messaging.md` §8、§14.4（anchor / worker / reporter 三角色）。
-- 状态：**方向变更已折叠（D55）**：同一任务队列里永远只有最新一条待执行的变更（`change:<id>:<version>` + 先投后撤），
-  行上 `specVersion` 让 PM 用 `get_task` 就能看到 DEV 在按第几版执行。
+- 并发上限已可配置：`runtime.concurrency`（默认 2）改成可被 Bot 覆盖，派活守卫读 `resolveSettings(target)`（D55）。
+- 状态：**方向变更已折叠（D55，不做版本号）**：同一任务队列里永远只有最新一条待执行的变更（`change:<id>:<token>`
+  + 先投后撤），token 只存在库里（`tasks.pending_change_id`），模型、工具输出、API、UI 都看不到。
 - 历史：**方向已改（D54）** —— 不再"每个任务都建 worker"，改成 **Bot 自主判断**：`continue_in_background` 把剩余的活
   搬进属于这个任务自己的 worker，A 等 B **宣布**完成才收回执。已完成的底座：加列与 `executionConversationId` 读路径、
   `hideLegacy` 只归档无引用的 task 线程、取消语义（含 worker 在子树里一起停）。
@@ -332,3 +333,8 @@
 - **live 实例**：`/Users/duwei/MyProject/pi-bot-master-run`（commit `89659f9`），端口 **3210**，数据 `~/.pi-bot`。
 - **开发工作区**：`/Users/duwei/MyProject/pi-bot`（本仓库），改动完成并 push 后，需要在 live 目录 `git pull` + `npm run build:web` + 重启才能生效。
 - 教训：**未提交的半成品代码曾把 live 打挂**（`platform.ts` 用了不存在的 `harness.submissionByRequest`）。今后：改动先在本地 `npm run typecheck` 通过再提交；live 只从已提交的 commit 启动。
+
+## 看板 TODO / DOING / DONE + `waitingOn`（**暂缓**，用户 2026-11-07 决定先不做）
+- 想法：看板行从现在的 `queued/running/completed/failed/cancelled/timeout` 收敛成三态，并给"在等谁"一个显式字段。
+- 为什么缓：现行状态机已经够用（D48 把行写入收口到 Work，状态语义在 `docs/architecture-roadmap.md` 有记录），
+  改三态会牵动前端看板、`reconcileBoardTasks` 和全部转移方法，收益是"好看一点"。等有真实需求（例如面板要显示阻塞原因）再动。

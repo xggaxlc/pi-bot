@@ -54,7 +54,7 @@ export interface BotConfig {
    * Stored as written (nested groups or flat dotted keys), so no shape is lost on a round trip.
    */
   overrides?: Record<string, unknown>;
-  concurrency?: number;
+  // 并发上限已经收进设置层（`runtime.concurrency`，Bot 可覆盖）；老 bot.yaml 里的 `concurrency:` 读到即忽略（D24）。
   maxDepth?: number;
   createdAt: number;
   updatedAt: number;
@@ -108,12 +108,6 @@ export interface BoardTask {
    */
   announcedAnswer?: string;
   announcedStatus?: TaskStatus;
-  /**
-   * Which version of the spec the executor is working on (D55). Starts at 1 and grows by one per direction change, so
-   * `get_task` can answer "is it still on the old plan?" without reading the conversation. The version also leads the
-   * change message's text, because the model reads text, not row fields.
-   */
-  specVersion: number;
   /** pi-durable task id of the worker state machine. */
   runtimeTaskId: string | null;
   depth: number;

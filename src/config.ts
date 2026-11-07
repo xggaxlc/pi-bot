@@ -41,7 +41,6 @@ export const DEFAULTS = {
    */
   maxTurns: 200,
   /** Parallel tasks one bot may run. */
-  concurrency: 2,
   /** PM → Dev → Tester → … chains deeper than this are refused. */
   maxDepth: 3,
   /**
