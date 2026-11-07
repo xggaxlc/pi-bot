@@ -12,6 +12,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
 const { createAssignmentTask } = await import('../src/runtime/assignment.js');
+const { WorkService } = await import('../src/runtime/work.js');
 
 after(async () => {
   await platform.stop();
@@ -29,13 +30,36 @@ type Row = Parameters<typeof platform.db.upsertTask>[0];
  */
 async function runAbort(row: Row): Promise<Row> {
   const rows = new Map<string, Row>([[row.id, row]]);
-  const services = {
+  const db = {
     getTask: (id: string) => rows.get(id),
-    db: {
-      upsertTask: (next: Row) => {
-        rows.set(next.id, next);
-      },
+    upsertTask: (next: Row) => {
+      rows.set(next.id, next);
     },
+  };
+  // The abort phase no longer writes the row itself (D48 step 2): it calls a transition, so the stub services has
+  // to provide one. Run the **real** `WorkService` against the same in-memory row map — the code under test stays
+  // the production one, only the storage is fake.
+  const work = new WorkService({
+    db,
+    store: {},
+    events: { publish() {} },
+    get threads() {
+      return undefined;
+    },
+    harness: () => undefined,
+    assignmentTask: () => undefined,
+    whoIs: async () => {
+      throw new Error('not used by the abort phase');
+    },
+    ensureDmThread: async () => {
+      throw new Error('not used by the abort phase');
+    },
+    refreshBeforeDispatch: async () => {},
+  } as never);
+  const services = {
+    getTask: db.getTask,
+    db,
+    markTaskCancelled: (id: string) => work.markCancelled(id),
   };
   const { definition } = createAssignmentTask(services as never);
   const task = {

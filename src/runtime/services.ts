@@ -44,6 +44,14 @@ export interface PluginServices {
   getTask(taskId: string): BoardTask | undefined;
   listTasks(filter: { botId?: string; status?: TaskStatus | TaskStatus[] }): BoardTask[];
   updateTaskProgress(taskId: string, progress: string): void;
+  /**
+   * Board-row transitions (D48 step 2). The assignment phases call these instead of writing the row: the row is
+   * the product state's authority and its writes live in one place. None of them touches the harness.
+   */
+  markTaskRunning(taskId: string, input: { conversationId: string }): void;
+  markTaskSettled(taskId: string, input: { status: TaskStatus; answer: string; runtimeTaskId: string }): void;
+  markTaskCancelled(taskId: string): void;
+  markTaskFailed(taskId: string, phase: 'open' | 'run', error: unknown): void;
 
   sendBotMessage(input: {
     fromBotId: string;

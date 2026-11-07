@@ -117,10 +117,12 @@
 
 ### P0（剩下两项，2–4 天）
 
-1. **Work 聚合**（`work` 是聚合根，看板行只是投影）— **第 1 步已完成（D48）**：`WorkService` 抽出
+1. **Work 聚合**（`work` 是聚合根，看板行只是投影）— **第 1 步（D48）**：`WorkService` 抽出
    `assignTask / messageTask / cancelTask / updateTaskProgress / tasks / reconcileBoardTasks / dispatchDepth`，
-   `Platform` 只留一行委托（2031 → 1713 行），121 条测试逐条不变。**剩第 2 步**：写入顺序（先建 Work 再 submit）、
-   `depth` 由 Work 决定、`runtimeTaskId` 在 create 成功时才写；**第 3 步**：worker 会话（= P1）。
+   `Platform` 只留一行委托（2031 → 1713 行），121 条测试逐条不变。**第 2 步已完成（D48 第 2 步）**：`assignment.ts`
+   的四处方写入收敛成 Work 的转移方法（`markRunning / markSettled / markCancelled / markFailed`），位置与字段逐项不变；
+   写入顺序（行 → `createTask` → 行 running → 卡片）、`depth`、`runtimeTaskId` 在 create 成功时才写，均已满足。
+   **剩第 3 步**：worker 会话（= P1）；`Platform.markInterruptedHandoffs` 那一处直写也留到 `abortThread` 重构时再收。
    - 做什么：先建 Work（复用看板表补语义：`depth` 来自父 Work +1、`runtimeTaskId` 在 `createTask` 成功时写、`conversationId` 仍是执行 DM）；状态流转只由 Work 一处决定。
    - 依赖：无（其它 P0 项都已落地，不会被它挡住）。
    - 成本：1–2 天。风险：`assignTask` 的写入顺序（先建 Work 再 submit）。

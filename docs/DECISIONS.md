@@ -527,5 +527,25 @@
 - **ThreadQuery 这次不建**：`transcript*` / `topics` / `liveState` / `sessionRead` 是读模型，而 P1 会决定「任务详情读哪里」（worker 会话 vs DM），现在抽出来大概率要返工。等 P1 定形态再抽。
 - **验收**：`npm test` 121/121（与搬迁前逐条相同）；两条 typecheck 全绿；`platform.ts` 2031 → 1713 行，`work.ts` 432 行。
 
+#### D48 第 2 步：`assignment.ts` 的行写入收敛成 Work 的转移方法（2026-11-07）
+
+- **背景**：第 1 步之后 `updateTaskProgress` 已经经 `Platform → Work` 落库，但**其余四处**行写入还散在 `assignment.ts` 里（`failBoard`、`open`、`report`、`abort`）。这一步收敛的是「**谁决定状态迁移**」，不是把 `db` 调用搬家：每个 phase 在**原来那一行**改成调一个转移方法。
+- **四个转移方法**（`WorkService`，`platform.ts` 的 `buildServices()` 把它们接到 `PluginServices` 上给 `assignment.ts` 用）：
+
+| 转移方法 | 旧写法（位置） | 写的字段（逐项相同） |
+|---|---|---|
+| `markRunning(taskId, { conversationId })` | `open` 里 `if (boardTask) upsertTask({...boardTask, conversationId, updatedAt})` | `conversationId` + `updatedAt`；**不碰** `status` / `completedAt` |
+| `markSettled(taskId, { status, answer, runtimeTaskId })` | `report` 开头 `upsertTask({...existing, status, result, progress, error, completedAt, updatedAt, runtimeTaskId})` | `status`、`result`、`progress`（`completed` → 「已完成」，否则保留旧值）、`error`（`failed` → 旧值 `||` 「运行未产出结果」）、`completedAt`、`updatedAt`、`runtimeTaskId` |
+| `markCancelled(taskId)` | `abort` 开头 `upsertTask({...board, status:'cancelled', progress, updatedAt, completedAt})` | `status`、`progress`（`cancelTask` 已写过具体文案时保留，否则「已取消」）、`updatedAt`、`completedAt`；不碰 `result` / `error` |
+| `markFailed(taskId, phase, error)` | `failBoard()`（`open`/`run` 的 catch） | `status:'failed'`、`progress:`「失败（${phase} 阶段）」、`error`、`updatedAt`、`completedAt`；**终态行直接 return 不重写** |
+
+- **只搬行、不搬 harness**：`handle.submit` / `parent.submit` / `worker.submit` / `runtime.commit` 全部留在 `assignment.ts`。它们绑在 task runtime 上（`runtime.conversation()` 的 handle、`ctx`），搬进 Work 会让 Work 依赖 task-runtime，并与 `Platform.assignmentTask()` 形成双向耦合回路（Work → assignment → services → Work）。
+- **`open` 的 checkpoint 位置不动**：`runtime.commit({phase:'run', conversationId, startedAt})` 仍是 `task.conversationId` 的**唯一**写入点，且仍写在 `upsertTask(conversationId)` **之前**。UI 的「暂无消息记录」假空态就来自这段时间差；提前是行为变更，不属本步。
+- **事务边界（本步真正的危险点）**：结论是「**四处转移本来就在 `runtime.commit` 之外**」，所以不需要 `tx` 参数。核对顺序：`failBoard`（catch 里）、`open`（在 commit 之后）、`report`（在 commit 之前）、`abort`（在 commit 之前）。
+  - 另一条保险：**转移方法自己不碰 harness**（不调 `deps.harness()`、不 `commit()`），所以即使将来有人在 commit 里调它，它也不会去等那条被事务占住的 SQLite 连接。
+  - 两条都用静态断言锁住（`test/work-transitions.test.ts`）：① 用括号平衡扫描取出 `assignment.ts` 里**每一个** `runtime.commit(…)` 的实参文本，断言里面没有 `services.markTask*` / `services.updateTaskProgress`；② 取出 `work.ts` 的转移方法块，剥掉注释后断言不含 `deps.harness` / `harness(` / `.commit(` / `runtime.`。
+- **仍未收敛的一处（有意留下）**：`Platform.markInterruptedHandoffs`（D42 用户打断路径）仍直接 `upsertTask` 写 `failed` + 中断文案。它属于用户 DM 的 abort 流程（不在本次 5 处内，且顺序要求「标记必须在 abort 之前」），等 `abortThread` 那一摊再动。
+- **验收**：`assignment.ts` 里 `upsertTask` / `services.db` 出现次数为 0；`test/work-transitions.test.ts` 3 条（行写入收敛 / 四个转移方法的字段完整性 / 事务边界），能红已验（换回直写、去掉 `completedAt`、把转移塞进 `commit` 各自变红）；`npm test` 124/124（原 121 条**一条未删**，`test/board-abort-progress.test.ts` 的 stub services 补了 `markTaskCancelled` 并改为跑真实 `WorkService`）；两条 typecheck 全绿。
+
 ### D47 之后的两条边界补记（同批）
 - **`PUT /api/user-profile` 必须重冻**：`<user-profile>` 渲染的是 `app.memory.user` 的冻结值，D47 去掉了「每条用户消息重冻」之后，用户改档案若不重冻就永远到不了任何会话 —— 所以 `Platform.saveUserProfile` 改成 async，写完对所有会话各刷一次（与 `PATCH /api/bots/:id` 同一套循环），失败只 warn。

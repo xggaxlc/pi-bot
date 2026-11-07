@@ -7,9 +7,6 @@ import { createLogger } from '../log.js';
 
 const log = createLogger('assignment');
 
-/** Board statuses that are final: a later failure must not rewrite them. */
-const TERMINAL_BOARD_STATUSES: readonly TaskStatus[] = ['completed', 'failed', 'cancelled', 'timeout'];
-
 /**
  * A phase threw. The harness marks the task faulted, but nothing else ever writes the board row — it used to
  * stay `running` forever, and `runtime.concurrency` counts those rows, so two tombstones could lock a bot out
@@ -18,16 +15,8 @@ const TERMINAL_BOARD_STATUSES: readonly TaskStatus[] = ['completed', 'failed', '
  */
 function failBoard(services: PluginServices, taskId: string, phase: 'open' | 'run', error: unknown): void {
   try {
-    const board = services.getTask(taskId);
-    if (!board || TERMINAL_BOARD_STATUSES.includes(board.status)) return;
-    services.db.upsertTask({
-      ...board,
-      status: 'failed',
-      progress: `失败（${phase} 阶段）`,
-      error: error instanceof Error ? error.message : String(error),
-      updatedAt: Date.now(),
-      completedAt: Date.now(),
-    });
+    // The write itself (terminal-row guard included) is `WorkService.markFailed` (D48 step 2).
+    services.markTaskFailed(taskId, phase, error);
   } catch (writeError) {
     // Never let bookkeeping hide the original failure.
     log.warn(`writing the board for ${taskId} after a failed ${phase} phase failed too`, writeError);
@@ -97,11 +86,8 @@ export function createAssignmentTask(services: PluginServices) {
           );
 
           if (boardTask) {
-            services.db.upsertTask({
-              ...boardTask,
-              conversationId: targetConvId,
-              updatedAt: Date.now(),
-            });
+            // Same position, same fields: the row write is now Work's transition (D48 step 2).
+            services.markTaskRunning(task.input.taskId, { conversationId: targetConvId });
           }
         } catch (error) {
           failBoard(services, task.input.taskId, 'open', error);
@@ -234,14 +220,10 @@ export function createAssignmentTask(services: PluginServices) {
         const { answer, status } = task.state.checkpoint;
         const existing = services.getTask(task.input.taskId);
         if (existing) {
-          services.db.upsertTask({
-            ...existing,
+          // Same position, same fields (including the conditional progress/error): Work owns the transition.
+          services.markTaskSettled(task.input.taskId, {
             status,
-            result: answer,
-            progress: status === 'completed' ? '已完成' : existing.progress,
-            error: status === 'failed' ? existing.error || '运行未产出结果' : existing.error,
-            completedAt: Date.now(),
-            updatedAt: Date.now(),
+            answer,
             runtimeTaskId: String(runtime.taskId),
           });
         }
@@ -324,18 +306,8 @@ export function createAssignmentTask(services: PluginServices) {
     abort: async (task, runtime, ctx) => {
       const board = services.getTask(task.input.taskId);
       if (board) {
-        // `cancelTask` writes the specific line («排队中的派发已撤回» / «已在执行，无法撤回当前这一轮») *after* it
-        // awaits `abortTask`, while the harness marks first and schedules this invocation afterwards — so this
-        // phase may land after that write. Keep a cancelled row's progress: flattening it back to 「已取消」 loses
-        // the only place that says whether the queued hand-off was actually withdrawn.
-        const specific = board.status === 'cancelled' && board.progress.trim() !== '';
-        services.db.upsertTask({
-          ...board,
-          status: 'cancelled',
-          progress: specific ? board.progress : '已取消',
-          updatedAt: Date.now(),
-          completedAt: Date.now(),
-        });
+        // Same position, same rule about keeping `cancelTask`'s specific progress line: see `markCancelled`.
+        services.markTaskCancelled(task.input.taskId);
       }
       const parent = await runtime.conversation(conversationIdOf(task.input.fromConversationId), ctx);
       if (parent) {

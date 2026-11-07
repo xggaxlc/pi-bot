@@ -46,7 +46,6 @@ import { ModelManager } from './models.js';
 import type { PluginServices } from './services.js';
 import { ThreadService } from './threads.js';
 import { createAssignmentTask } from './assignment.js';
-import type { AssignmentInput } from './assignment.js';
 
 const log = createLogger('platform');
 const ctx: Context = BACKGROUND_CONTEXT;
@@ -458,6 +457,10 @@ export class Platform {
       getTask: (taskId) => platform.db.getTask(taskId),
       listTasks: (filter) => platform.db.listTasks(filter),
       updateTaskProgress: (taskId, progress) => platform.updateTaskProgress(taskId, progress),
+      markTaskRunning: (taskId, input) => platform.work.markRunning(taskId, input),
+      markTaskSettled: (taskId, input) => platform.work.markSettled(taskId, input),
+      markTaskCancelled: (taskId) => platform.work.markCancelled(taskId),
+      markTaskFailed: (taskId, phase, error) => platform.work.markFailed(taskId, phase, error),
       sendBotMessage: (input) => platform.sendBotMessage(input),
       reportToUser: (input) => platform.reportToUser(input),
       evaluateCall: (input) => platform.evaluateCall(input),

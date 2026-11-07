@@ -6,7 +6,7 @@ import { DEFAULTS } from '../config.js';
 import type { BotDb } from '../db.js';
 import { resolveSettings } from '../domain/settings.js';
 import type { DomainStore } from '../domain/store.js';
-import type { BoardTask, BotConfig } from '../domain/types.js';
+import type { BoardTask, BotConfig, TaskStatus } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import type { AssignmentInput } from './assignment.js';
 import type { ThreadDoc } from './docs.js';
@@ -389,6 +389,72 @@ export class WorkService {
     if (!task) return;
     const next = this.deps.db.upsertTask({ ...task, progress, updatedAt: Date.now() });
     this.deps.events.publish({ type: 'task', data: next });
+  }
+
+  // ------------------------------------------------------- board-row transitions
+  /**
+   * The row's state transitions (D48 step 2). `assignment.ts` no longer writes the board itself: each phase calls
+   * one of these **at the same point** it used to call `db.upsertTask`, and the fields are byte-for-byte what the
+   * inline write produced (same `progress` strings, same `completedAt` moment, same conditional `error`/`progress`
+   * rules). Nothing here touches the harness, so a row write can never be waiting on a `runtime.commit`.
+   */
+
+  /** `open` finished: the task now runs in `conversationId`. The row is the only place that records it. */
+  markRunning(taskId: string, input: { conversationId: string }): void {
+    const board = this.deps.db.getTask(taskId);
+    if (!board) return;
+    this.deps.db.upsertTask({ ...board, conversationId: input.conversationId, updatedAt: Date.now() });
+  }
+
+  /** `report` settled the task: status, answer and the harness task id all land together. */
+  markSettled(taskId: string, input: { status: TaskStatus; answer: string; runtimeTaskId: string }): void {
+    const existing = this.deps.db.getTask(taskId);
+    if (!existing) return;
+    this.deps.db.upsertTask({
+      ...existing,
+      status: input.status,
+      result: input.answer,
+      progress: input.status === 'completed' ? '已完成' : existing.progress,
+      error: input.status === 'failed' ? existing.error || '运行未产出结果' : existing.error,
+      completedAt: Date.now(),
+      updatedAt: Date.now(),
+      runtimeTaskId: input.runtimeTaskId,
+    });
+  }
+
+  /** The `abort` phase. A row `cancelTask` already annotated keeps its progress (D38). */
+  markCancelled(taskId: string): void {
+    const board = this.deps.db.getTask(taskId);
+    if (!board) return;
+    // `cancelTask` writes the specific line («排队中的派发已撤回» / «已在执行，无法撤回当前这一轮») *after* it awaits
+    // `abortTask`, while the harness marks first and schedules this invocation afterwards — so this phase may land
+    // after that write. Keep a cancelled row's progress: flattening it back to 「已取消」 loses the only place that
+    // says whether the queued hand-off was actually withdrawn.
+    const specific = board.status === 'cancelled' && board.progress.trim() !== '';
+    this.deps.db.upsertTask({
+      ...board,
+      status: 'cancelled',
+      progress: specific ? board.progress : '已取消',
+      updatedAt: Date.now(),
+      completedAt: Date.now(),
+    });
+  }
+
+  /**
+   * A phase threw. The harness marks the task faulted, but nothing else would write the board row — it used to
+   * stay `running` forever, and `runtime.concurrency` counts those rows. Terminal rows are left alone.
+   */
+  markFailed(taskId: string, phase: 'open' | 'run', error: unknown): void {
+    const board = this.deps.db.getTask(taskId);
+    if (!board || TERMINAL_TASK_STATUSES.includes(board.status)) return;
+    this.deps.db.upsertTask({
+      ...board,
+      status: 'failed',
+      progress: `失败（${phase} 阶段）`,
+      error: error instanceof Error ? error.message : String(error),
+      updatedAt: Date.now(),
+      completedAt: Date.now(),
+    });
   }
 
   async reconcileBoardTasks(): Promise<{ failed: number; skipped: number }> {
