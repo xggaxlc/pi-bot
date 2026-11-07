@@ -42,13 +42,12 @@ import { AppThread, AppThreadIndex } from './docs.js';
 import type { ThreadDoc } from './docs.js';
 import { EventBus } from './events.js';
 import { SchedulerService, type CreateScheduledTaskInput, type UpdateScheduledTaskPatch } from './scheduler.js';
-import { WorkService } from './work.js';
+import { createSelfRunTask, WorkService } from './work.js';
 import { conversationIdOf, conversationKey, entryIdOf } from './ids.js';
 import { ModelManager } from './models.js';
 import type { PluginServices } from './services.js';
 import { ThreadService } from './threads.js';
 import { createAssignmentTask } from './assignment.js';
-import { createSelfRunTask } from './self-run.js';
 import { assignRequestId, isHandoffRequest } from './work-ids.js';
 import { acquireRuntimeLock, isStorageFailure, markSelfRestart, recentSelfRestart } from './runtime-lock.js';
 import type { RuntimeLock } from './runtime-lock.js';
@@ -872,14 +871,17 @@ export class Platform {
 
   private async prepareUserInput(botId: string, text: string, files: IncomingFile[]): Promise<{ content: UserContent; entry: JsonValue }> {
     const saved = await storeAttachments(botId, files);
-    const built = modelContent(text, saved);
+    const modelText = text.startsWith('[来自系统真实用户本人]')
+      ? text
+      : `[来自系统真实用户本人]：\n${text}`;
+    const built = modelContent(modelText, saved);
     const attachments: ThreadAttachment[] = saved.map((file) => ({
       name: file.name,
       kind: file.kind,
       url: `/api/bots/${encodeURIComponent(botId)}/uploads/${encodeURIComponent(file.storedName)}`,
     }));
     // `at` is the transcript's own clock: storage keeps no timestamp, so the writer has to record one.
-    const entry: { [key: string]: JsonValue } = { author: 'user', text: built.display, at: Date.now() };
+    const entry: { [key: string]: JsonValue } = { author: 'user', text: displayMessage(text, saved), at: Date.now() };
     if (attachments.length > 0) {
       entry.attachments = attachments.map((file) => ({ name: file.name, kind: file.kind, url: file.url }));
     }

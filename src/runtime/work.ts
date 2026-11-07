@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Context } from '@earendil-works/chord';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { ConversationBusy } from '@earendil-works/pi-durable';
+import { ConversationBusy, defineTask } from '@earendil-works/pi-durable';
 import { LiveDoc } from '@earendil-works/pi-durable';
 import type { Conversation, Harness, Submission, TaskId } from '@earendil-works/pi-durable';
 import { DEFAULTS } from '../config.js';
@@ -10,20 +10,286 @@ import { resolveSettings } from '../domain/settings.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BoardTask, BotConfig, TaskStatus } from '../domain/types.js';
 import { createLogger } from '../log.js';
-import type { AssignmentInput } from './assignment.js';
-import type { SelfRunInput } from './self-run.js';
-import { assignRequestId, changeRequestId, workerDoneRequestId, workerMessageRequestId } from './work-ids.js';
+import { answerFrom, ENTRY_PAGE, type AssignmentInput } from './assignment.js';
+import { assignRequestId, changeRequestId, selfExecRequestId, selfReportRequestId, workerDoneRequestId, workerMessageRequestId } from './work-ids.js';
 import { foldChange, type FoldedChange } from './change-fold.js';
 import { executionConversationId } from '../domain/types.js';
 import type { ThreadDoc } from './docs.js';
 import type { EventBus } from './events.js';
 import { conversationIdOf } from './ids.js';
 import type { ThreadService } from './threads.js';
+import type { PluginServices } from './services.js';
 
 const log = createLogger('work');
+const selfRunLog = createLogger('self-run');
 const ctx: Context = BACKGROUND_CONTEXT;
 
 const TERMINAL_TASK_STATUSES: readonly BoardTask['status'][] = ['completed', 'failed', 'cancelled', 'timeout'];
+
+export interface SelfRunInput {
+  taskId: string;
+  title: string;
+  spec: string;
+  botId: string;
+  dmConversationId: string;
+  timeoutMin: number;
+}
+
+export type SelfRunState =
+  | { phase: 'open' }
+  | { phase: 'run'; workerConversationId: string; startedAt: number }
+  | { phase: 'report'; answer: string; status: TaskStatus };
+
+export interface SelfRunResult {
+  answer: string;
+  status: TaskStatus;
+}
+
+function failBoard(
+  services: PluginServices,
+  taskId: string,
+  phase: 'open' | 'run' | 'awaiting',
+  error: unknown,
+): void {
+  try {
+    services.markTaskFailed(taskId, phase, error);
+  } catch (writeError) {
+    selfRunLog.warn(`writing the board for ${taskId} after a failed ${phase} phase failed too`, writeError);
+  }
+}
+
+/**
+ * Background execution initiated autonomously by a bot inside its own DM conversation.
+ *
+ * Unlike `app.assignment` which bridges two bots and two distinct conversations, `app.self_run`
+ * is owned by the DM conversation with `background: true`:
+ * - DM is never blocked: user can continue sending messages in the DM while the worker runs;
+ * - User clicking "stop" (abortThread) in the DM only interrupts foreground turns, leaving background workers running;
+ * - `cancelTask` stops the task and automatically tears down the worker conversation;
+ * - When worker completes, the conclusion is reported back to the DM as a clean follow-up input.
+ */
+export function createSelfRunTask(services: PluginServices) {
+  return defineTask<SelfRunInput, SelfRunState, SelfRunResult, object>({
+    name: 'app.self_run',
+    version: 1,
+    initial: () => ({ phase: 'open' }),
+    phases: {
+      open: async (task, runtime, context) => {
+        try {
+          const { conversationId: workerConversationId } = await services.createTaskWorkerConversation({
+            botId: task.input.botId,
+            boardTaskId: task.input.taskId,
+            title: task.input.title,
+            depth: 1,
+            runtimeTaskId: runtime.taskId as never,
+          });
+
+          services.attachTaskWorker(task.input.taskId, workerConversationId);
+          await runtime.commit(
+            () => ({
+              status: 'running',
+              checkpoint: { phase: 'run', workerConversationId, startedAt: Date.now() } as const,
+            }),
+            context,
+          );
+        } catch (error) {
+          failBoard(services, task.input.taskId, 'open', error);
+          throw error;
+        }
+      },
+
+      run: async (task, runtime, context) => {
+        const workerConversationId = task.state.checkpoint.workerConversationId;
+        let registered = false;
+        try {
+          const handle = await services.conversationById(workerConversationId);
+          if (!handle) throw new Error(`后台会话丢失: ${workerConversationId}`);
+
+          services.updateTaskProgress(task.input.taskId, '后台执行中');
+          services.markTaskDriver(workerConversationId, task.input.taskId);
+          registered = true;
+
+          const submission = await handle.submit(
+            {
+              type: 'input',
+              content: task.input.spec,
+              whenBusy: 'followUp',
+              requestId: selfExecRequestId(task.input.taskId),
+              entry: {
+                kind: 'app.bot-message',
+                data: {
+                  from: task.input.botId,
+                  to: task.input.botId,
+                  text: task.input.spec,
+                  direction: 'request',
+                  taskId: task.input.taskId,
+                  at: Date.now(),
+                },
+              },
+            },
+            context,
+          );
+
+          const timeoutMs = Math.max(task.input.timeoutMin, 1) * 60_000;
+          let settled: Awaited<ReturnType<typeof submission.wait>> | undefined;
+          const timedOut = await new Promise<boolean>((resolve) => {
+            const disarm = runtime.setTimer(() => resolve(true), timeoutMs);
+            submission
+              .wait(context)
+              .then((record) => {
+                settled = record;
+                disarm();
+                resolve(false);
+              })
+              .catch(() => {
+                disarm();
+                resolve(false);
+              });
+          });
+
+          if (timedOut) {
+            const outcome = await submission.abort(context);
+            if (outcome !== 'settled') {
+              services.updateTaskProgress(
+                task.input.taskId,
+                outcome === 'aborted'
+                  ? `超时（${task.input.timeoutMin} 分钟，已撤回排队中任务）`
+                  : `超时（${task.input.timeoutMin} 分钟，任务仍可能在后台跑完）`,
+              );
+              await runtime.commit(
+                () => ({
+                  status: 'running',
+                  checkpoint: {
+                    phase: 'report',
+                    answer: '',
+                    status: 'timeout' as TaskStatus,
+                  },
+                }),
+                context,
+              );
+              return;
+            }
+            settled = await submission.wait(context);
+          }
+
+          let answer = '';
+          if (settled?.status === 'done') {
+            const workerConv = await services.conversationById(workerConversationId);
+            answer = await answerFrom(settled, task.input.taskId, (query, cursor) =>
+              workerConv?.entries(query, ENTRY_PAGE, cursor, context),
+            );
+          }
+          const status: TaskStatus = settled?.status === 'done' ? 'completed' : 'failed';
+          if (status === 'failed' && settled && 'reason' in settled) {
+            services.updateTaskProgress(task.input.taskId, `未完成: ${String(settled.reason)}`);
+          }
+          await runtime.commit(
+            () => ({
+              status: 'running',
+              checkpoint: {
+                phase: 'report',
+                answer,
+                status,
+              },
+            }),
+            context,
+          );
+        } catch (error) {
+          failBoard(services, task.input.taskId, 'run', error);
+          throw error;
+        } finally {
+          if (registered) services.clearTaskDriver(workerConversationId, task.input.taskId);
+        }
+      },
+
+      report: async (task, runtime, context) => {
+        const { answer, status } = task.state.checkpoint;
+        const existing = services.getTask(task.input.taskId);
+        if (existing) {
+          services.markTaskSettled(task.input.taskId, {
+            status,
+            answer,
+            runtimeTaskId: String(runtime.taskId),
+          });
+        }
+
+        const dm = await runtime.conversation(conversationIdOf(task.input.dmConversationId), context);
+        if (dm) {
+          const header =
+            status === 'completed'
+              ? `[后台任务 #${task.input.taskId} 完成] ${task.input.title}`
+              : status === 'timeout'
+                ? `[后台任务 #${task.input.taskId} 超时] ${task.input.title}`
+                : `[后台任务 #${task.input.taskId} 未完成] ${task.input.title}`;
+          const body = answer.trim() || '（后台执行没有产出文本结果）';
+          const content = `${header}\n\n${body}`;
+
+          await dm.submit(
+            {
+              type: 'input',
+              content,
+              whenBusy: 'followUp',
+              requestId: selfReportRequestId(task.input.taskId),
+              entry: {
+                kind: 'app.bot-message',
+                data: {
+                  from: task.input.botId,
+                  to: task.input.botId,
+                  text: content,
+                  direction: 'reply',
+                  taskId: task.input.taskId,
+                  at: Date.now(),
+                },
+              },
+            },
+            context,
+          );
+        }
+
+        if (status === 'completed') {
+          try {
+            await services.scheduleTaskMemoryDistill?.(task.input.taskId);
+          } catch (error) {
+            selfRunLog.warn(`scheduling memory distillation for task ${task.input.taskId} failed`, error);
+          }
+        }
+
+        await runtime.commit(
+          () => ({ status: 'terminal', outcome: { status: 'completed', result: { answer, status } } }),
+          context,
+        );
+      },
+    },
+
+    abort: async (task, runtime, context) => {
+      const board = services.getTask(task.input.taskId);
+      if (board) {
+        services.markTaskCancelled(task.input.taskId);
+      }
+      const dm = await runtime.conversation(conversationIdOf(task.input.dmConversationId), context);
+      if (dm) {
+        await dm.submit(
+          {
+            type: 'write',
+            entry: {
+              kind: 'app.note',
+              data: {
+                text: `后台任务 #${task.input.taskId}「${task.input.title}」已取消`,
+                level: 'warn',
+                at: Date.now(),
+              },
+            },
+          },
+          context,
+        );
+      }
+      await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'aborted' } }), context);
+      selfRunLog.info(`self-run task ${task.input.taskId} aborted`);
+    },
+  });
+}
+
+export const SelfRunTask = createSelfRunTask;
 
 /**
  * Everything one **board task** needs: dispatch it, steer it, cancel it, and keep the row honest about what the
@@ -33,7 +299,6 @@ const TERMINAL_TASK_STATUSES: readonly BoardTask['status'][] = ['completed', 'fa
  * Not here on purpose: the user's DM path (`sendUserMessage` / `abortThread` / the queued-input actions), bot
  * messaging, approvals, skills, settings, and the read models — `Platform` keeps those.
  */
-export { createSelfRunTask, type SelfRunInput, type SelfRunState, type SelfRunResult } from './self-run.js';
 export interface WorkDeps {
   db: BotDb;
   store: DomainStore;
@@ -43,7 +308,7 @@ export interface WorkDeps {
   harness(): Harness;
   /** Same reason: the assignment task is created in `start()`. */
   assignmentTask(): ReturnType<typeof import('./assignment.js').createAssignmentTask>;
-  selfRunTask(): ReturnType<typeof import('./self-run.js').createSelfRunTask>;
+  selfRunTask(): ReturnType<typeof createSelfRunTask>;
   whoIs(conversationId: string): Promise<{ bot: BotConfig; thread: ThreadDoc | undefined }>;
   ensureDmThread(botId: string): Promise<Conversation>;
   /** D37's re-freeze hook, owned by `Platform` (it also serves bot messages). */

@@ -1415,3 +1415,23 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
    - 当 Bot 回复缺失 `entry.ts` 时，通过上下文前后邻接追溯继承同轮次用户提问时间戳；
    - `formatTimestamp` 增加严格的 60 秒窗口判定（`0 <= diffMs < 60_000` 才是刚刚），历史消息恢复真实的 `今天 HH:mm` / `M月D日 HH:mm`。
 
+---
+
+## D74 · 2026-11-07 · 彻底解决「Bot 分不清是用户还是 PM」的身份混淆问题与 app.self_run 架构下沉
+
+### 背景
+1. 真实用户在主对话与 Bot 交流时，Bot 经常因上下文里存在同伴任务或提示词中的汇报习惯，将用户误当成 PM，回复类似“已完成，请向用户汇报”的荒谬话术；
+2. 架构师审核通过的 `app.self_run` 需下沉至 `src/runtime/work.ts`，独立于 `app.assignment` 统一收拢任务生命周期。
+
+### 决定
+1. **消息发送源显式透传**：
+   - 在 `src/runtime/platform.ts` 中，真实用户发送消息（`sendUserMessage`）时，提交给模型的 `content` 明确增加前缀：`[来自系统真实用户本人]：\n${input.text}`，而 UI 气泡呈现（`entry.text`）保持干净原始文本，对用户完全透明；
+   - 在 `src/runtime/assignment.ts` 中，同伴 Bot 派发任务时，提交给模型的 `content` 增加前缀：`[来自同伴智能体 ${task.input.fromBotId} 的委派任务 #${task.input.taskId}]：\n${task.input.spec}`。
+2. **系统提示词受众铁律（`src/runtime/threads.ts`）**：
+   在系统提示词「沟通风格」注入铁律：
+   - 当消息带有 `[来自系统真实用户本人]` 时，对话对象是用户本人，直接向用户交差交流，严禁对用户说“请向用户汇报”；
+   - 只有收到 `[来自同伴智能体 XX 的委派任务]` 时，才作为子任务协作者输出供其向用户汇报的技术回执。
+3. **`app.self_run` 任务下沉定义（`src/runtime/work.ts`）**：
+   将 `SelfRunTask` 及其输入输出类型直接内聚在 `src/runtime/work.ts`，彻底消除冗余独立文件，由 DM 拥有（`background: true`），实现 worker 会话独立运行与 `self-exec:` / `self-report:` 幂等闭环。
+
+

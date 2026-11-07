@@ -345,3 +345,38 @@ test('startup reconciliation leaves running self-run tasks with live harness tas
     return r !== undefined && r.status === 'completed';
   }, 'task completion');
 });
+
+test('optimization 2: message sender distinction and instructions iron rule', async () => {
+  // 1. Verify instructions prompt injects the audience iron rule
+  const instructions = platform.threads.instructionsFor(bot, {
+    kind: 'dm',
+    title: '直接对话',
+    depth: 0,
+  });
+  assert.ok(
+    instructions.includes(
+      '明确对话主体：当消息带有 `[来自系统真实用户本人]` 时，对话对象是用户本人，直接向用户交差交流，严禁对用户说“请向用户汇报”；只有收到 `[来自同伴智能体 XX 的委派任务]` 时，才作为子任务协作者输出供其向用户汇报的技术回执。',
+    ),
+    'instructions must contain audience distinction iron rule',
+  );
+
+  // 2. Verify platform.sendUserMessage explicitly prefixes content with [来自系统真实用户本人]：\n
+  const msgResult = await platform.sendUserMessage({
+    botId: bot.id,
+    text: '你好，帮我执行一个任务',
+    mode: 'followUp',
+  });
+  assert.ok(msgResult.submissionId);
+
+  // The model prompt receives the explicit [来自系统真实用户本人] prefix
+  await waitFor(() => {
+    return seenPrompts.some((p) => p.includes('[来自系统真实用户本人]：\\n你好，帮我执行一个任务') || p.includes('[来自系统真实用户本人]：\n你好，帮我执行一个任务'));
+  }, 'model sees [来自系统真实用户本人] prefix');
+
+  // But the transcript bubble seen by UI/user remains clean
+  const transcript = await platform.transcript(dmId);
+  const userEntry = transcript.find((e) => e.role === 'user' && e.text === '你好，帮我执行一个任务');
+  assert.ok(userEntry, 'transcript entry text must remain clean user input without internal prefix');
+  assert.equal(userEntry.text?.includes('[来自系统真实用户本人]'), false);
+});
+

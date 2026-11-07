@@ -139,8 +139,7 @@ export function createAssignmentTask(services: PluginServices) {
           const submission = await handle.submit(
             {
               type: 'input',
-              // The model still reads the bare spec; the entry is only what the transcript shows.
-              content: task.input.spec,
+              content: `[来自同伴智能体 ${task.input.fromBotId} 的委派任务 #${task.input.taskId}]：\n${task.input.spec}`,
               // The chat may be mid-run on another message: queue the task instead of failing the hand-off.
               whenBusy: 'followUp',
               requestId: assignRequestId(task.input.taskId),
