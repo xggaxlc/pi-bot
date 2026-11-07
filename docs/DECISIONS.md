@@ -660,3 +660,10 @@
 - **回执仍然是 `input`**（D41 已撤回 `write`）：P1 只保证 worker 的过程不进父上下文，不换唤醒机制。
 - **`anchor` 为什么用 `write`**：worker 的「查看执行过程」是**读**视图，不是消息通道；本步的 ack/回执两条写路径一条都不改，所以这里没有 `write` 的选择题 —— 真正需要 `write` 的地方是"过程事件"，P1 三步都不做。
 - **验收（第 1 步）**：旧行行为逐项不变、146+4 条测试全绿；新列存在且为空（`toTask` 对 `NULL` 返回 `undefined`，不返回 `null`，避免"有空值"这种第三态）。
+
+#### D53 第 2 步：`hideLegacyTaskThreads` 只归档「没有任何看板行引用」的 task 线程
+- **问题**：启动时它把所有 `kind: 'task'` 从索引里摘掉并归档（M1 之后 task 线程确实全是历史垃圾）。但 P1 的 worker **就是** `kind: 'task'` 线程 —— 第 3 步建出来的 worker 会在下一次重启时被这条清理归档，之后 `botIdOf()` 在重启后解析不到 bot，`liveFrom()` 拿不到 `botId`、任务详情也找不到会话（AGENTS §7「老会话缺 `app.thread` 文档」是同一类坑的镜像：索引没了，什么都解析不到）。
+- **判断依据**：该会话 id 是否出现在 `bot.db.tasks` 的 `conversationId` **或** `workerConversationId` 里。`ThreadService` 通过构造函数注入一个回调读它（`referencedTaskConversations`），**读取时刻是调用时刻**的看板，不是启动快照 —— 启动后新建的任务同样受保护。
+- **`listThreads` 收紧到 `kind === 'dm'`**：被引用的 worker 要留在索引里（任务详情读它、`botIdOf` 走它），但**绝不能**变成侧栏的一个窗口（D1：一个 Bot 一个窗口）。
+- **当下行为等价**：今天没有任何代码写 `workerConversationId`，M1 之后也没有代码新建 `kind: 'task'` 线程，所以线上跑起来与之前完全一样（无引用的照旧全部归档）。这次改的是「第 3 步建出来的线程不会被自己人误删」。
+- **验收**：`test/legacy-task-threads.test.ts` 3 条 —— 引用保留（`conversationId` 与 `workerConversationId` 两种引用都算）/ 无引用归档；侧栏每个 Bot 仍只有一条 DM；幂等，且引用消失后再跑会归档。能红已验：去掉引用判断 → 第 1、3 条红；去掉 dm 过滤 → 第 2 条红。

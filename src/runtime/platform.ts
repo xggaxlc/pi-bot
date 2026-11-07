@@ -349,6 +349,16 @@ export class Platform {
       // Model capabilities come from the catalog, and both lookups are pure: `agentChangeFor` stays sync.
       (ref) => this.models.supportedThinkingLevels(ref),
       (ref, level) => this.models.clampThinkingLevel(ref, level),
+      // Which task threads are still alive: a board row's dm or its worker conversation (D53). Read at call time —
+      // the board changes while the process runs.
+      () => {
+        const live = new Set<string>();
+        for (const task of this.db.listTasks({ limit: 100_000 })) {
+          if (task.conversationId) live.add(task.conversationId);
+          if (task.workerConversationId) live.add(task.workerConversationId);
+        }
+        return live;
+      },
     );
 
     const expired = this.db.expirePendingApprovals();
@@ -501,8 +511,12 @@ export class Platform {
     return this.threads.ensureDmThread(botId);
   }
 
+  /**
+   * Threads the UI lists: **dms only**. A task's worker conversation (P1) stays in the index — the task detail reads
+   * it and `botIdOf()` resolves through it — but it must never appear as a window in the sidebar (D53).
+   */
   async listThreads(botId?: string) {
-    const threads = await this.threads.threads();
+    const threads = (await this.threads.threads()).filter((thread) => thread.kind === 'dm');
     return botId ? threads.filter((thread) => thread.botId === botId) : threads;
   }
 

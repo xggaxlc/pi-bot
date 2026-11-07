@@ -64,6 +64,11 @@ export class ThreadService {
     private readonly supportedThinkingLevels: (ref: ModelRef | string | undefined) => ThinkingLevel[],
     /** Snap a level onto what the ref's model supports; unchanged when it cannot be resolved. */
     private readonly clampThinkingLevel: (ref: ModelRef | string | undefined, level: ThinkingLevel) => ThinkingLevel,
+    /**
+     * Conversation ids some board row still points at (`conversationId` or `workerConversationId`). A `kind: 'task'`
+     * thread in that set is live work, not legacy junk — P1 makes the worker one of those (D53).
+     */
+    private readonly referencedTaskConversations: () => Set<string>,
   ) {}
 
   /**
@@ -384,18 +389,25 @@ export class ThreadService {
   }
 
   /**
-   * Hide the legacy task-owned threads plus everything archived: M1 moved work into each bot's dm, so a
-   * `kind: 'task'` thread is dead weight in every list and picker.
+   * Hide the **unreferenced** legacy task-owned threads plus everything archived: M1 moved work into each bot's dm,
+   * so an old `kind: 'task'` thread is dead weight in every list and picker.
+   *
+   * A task thread a board row still points at is not legacy: P1 creates one per task (`workerConversationId`) and the
+   * assignment writes into it, so archiving those would break the task on the first restart — the index entry is what
+   * `botIdOf()` and the task-detail view resolve through (D53).
    *
    * pi-durable has no conversation delete, only archive, so "hide" means: drop the index entry (nothing can
    * list or resolve it any more) and best-effort mark its thread doc archived. The runtime rows stay in
    * storage — they cannot be removed safely, and without an index entry nothing reaches them.
    *
-   * Idempotent: the second call finds no `kind: 'task'` entry and returns `{ hidden: 0 }`.
+   * Idempotent: the second call finds no archivable `kind: 'task'` entry and returns `{ hidden: 0 }`.
    */
   async hideLegacyTaskThreads(): Promise<{ hidden: number }> {
     const index = await this.harness.snapshot(AppThreadIndex, this.background);
-    const legacy = Object.values(index?.threads ?? {}).filter((entry) => entry.kind === 'task');
+    const referenced = this.referencedTaskConversations();
+    const legacy = Object.values(index?.threads ?? {}).filter(
+      (entry) => entry.kind === 'task' && !referenced.has(entry.conversationId),
+    );
     if (legacy.length === 0) return { hidden: 0 };
 
     // Removing the entries is the part that must stick, so it gets its own commit. Only `kind: 'task'`
