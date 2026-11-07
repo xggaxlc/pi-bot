@@ -44,6 +44,7 @@ export const KNOWN_PROVIDERS = new Set([
   'minimax-cn',
   'moonshotai',
   'moonshotai-cn',
+  'moonshot',
   'huggingface',
   'fireworks',
   'together',
@@ -54,13 +55,17 @@ export const KNOWN_PROVIDERS = new Set([
   'meta',
   'cloudflare-workers-ai',
   'cloudflare-ai-gateway',
+  'cloudflare',
   'qwen-token-plan',
   'qwen-token-plan-cn',
   'qwen-token-plan-individual',
+  'qwen',
   'xiaomi',
   'xiaomi-token-plan-cn',
   'xiaomi-token-plan-ams',
   'xiaomi-token-plan-sgp',
+  'perplexity',
+  'cohere',
 ]);
 
 export interface ProviderModelInput {

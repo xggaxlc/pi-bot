@@ -78,7 +78,7 @@ export const SettingControl: React.FC<SettingControlProps> = ({
     <div className="flex items-start justify-between gap-3 py-0.5">
       <div className="min-w-0 flex-1 pr-2">
         <div className="flex items-center gap-1.5 flex-wrap">
-          <label htmlFor={id} className="font-medium text-zinc-700">
+          <label htmlFor={id} className="text-xs font-medium text-zinc-700">
             {spec.label}
           </label>
           {overridden && (
@@ -114,7 +114,7 @@ export const SettingControl: React.FC<SettingControlProps> = ({
           value={String(draft ?? '')}
           disabled={disabled}
           onChange={(e) => onChange(e.target.value)}
-          className="w-44 flex-shrink-0 px-2.5 py-1.5 rounded-xl border border-zinc-200 bg-white text-xs text-zinc-800 outline-none transition-colors focus:border-zinc-400 disabled:bg-zinc-50"
+          className="h-8 w-44 flex-shrink-0 px-2.5 py-1.5 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 outline-none transition-colors focus:border-zinc-400 disabled:bg-zinc-50"
         />
       ) : (
         <div className="relative flex-shrink-0">
@@ -128,7 +128,7 @@ export const SettingControl: React.FC<SettingControlProps> = ({
             step={1}
             disabled={disabled}
             onChange={(e) => onChange(e.target.value)}
-            className={`w-28 px-2.5 py-1.5 rounded-xl border border-zinc-200 bg-white text-xs text-zinc-800 outline-none text-right tabular-nums transition-colors focus:border-zinc-400 disabled:bg-zinc-50 ${
+            className={`h-8 w-28 px-2.5 py-1.5 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 outline-none text-right tabular-nums transition-colors focus:border-zinc-400 disabled:bg-zinc-50 ${
               spec.unit ? 'pr-8' : ''
             }`}
           />

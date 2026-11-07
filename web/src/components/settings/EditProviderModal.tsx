@@ -1,19 +1,25 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
   AlertCircle,
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
+  Cpu,
   Eye,
   EyeOff,
+  Globe,
   Loader2,
   Pencil,
   Plus,
   Radio,
+  Search,
   Server,
+  Sparkles,
   Trash2,
   X,
+  Zap,
 } from 'lucide-react';
 import { probeProvider, updateProvider } from '../../lib/api';
 import type {
@@ -22,6 +28,13 @@ import type {
   ProviderProbeResult,
   ProviderSummary,
 } from '../../types';
+import {
+  PRESET_PROVIDERS,
+  PresetProviderMeta,
+  findPresetById,
+  isPresetProvider,
+  searchPresets,
+} from './presetProviders';
 
 interface EditProviderModalProps {
   open: boolean;
@@ -43,6 +56,8 @@ const COMMON_APIS = [
   { value: 'anthropic-messages', label: 'Anthropic 兼容 (anthropic-messages)' },
   { value: 'google-generative-ai', label: 'Google Gemini 兼容 (google-generative-ai)' },
   { value: 'mistral-conversations', label: 'Mistral 兼容 (mistral-conversations)' },
+  { value: 'azure-openai-responses', label: 'Azure OpenAI 兼容 (azure-openai-responses)' },
+  { value: 'google-vertex', label: 'Google Vertex 兼容 (google-vertex)' },
 ];
 
 export const EditProviderModal: React.FC<EditProviderModalProps> = ({
@@ -53,36 +68,63 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
 }) => {
   const isCreate = !provider;
 
+  // 模式：'preset'（预设官方厂商）或 'custom'（自定义/Ollama）
+  const [mode, setMode] = useState<'preset' | 'custom'>('preset');
+
+  // 搜索关键字
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // 预设模式下当前选中的预设元数据（新建时默认选 DeepSeek）
+  const [selectedPreset, setSelectedPreset] = useState<PresetProviderMeta | null>(() =>
+    findPresetById('deepseek') || PRESET_PROVIDERS[0]
+  );
+
+  // 表单状态
   const [id, setId] = useState('');
   const [name, setName] = useState('');
   const [apiProtocol, setApiProtocol] = useState('openai-completions');
   const [baseUrl, setBaseUrl] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [showApiKey, setShowApiKey] = useState(false);
+  const [showAdvancedUrl, setShowAdvancedUrl] = useState(false);
   const [models, setModels] = useState<ModelDraftRow[]>([]);
 
+  // 状态反馈
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-
-  // Probe testing state
   const [probing, setProbing] = useState(false);
   const [probeResult, setProbeResult] = useState<ProviderProbeResult | null>(null);
 
+  // 当弹窗打开或 provider 变化时初始化
   useEffect(() => {
     if (!open) {
       setError(null);
       setProbeResult(null);
       setProbing(false);
+      setSearchQuery('');
+      setShowApiKey(false);
+      setShowAdvancedUrl(false);
       return;
     }
 
     if (provider) {
+      // 编辑模式
+      const preset = findPresetById(provider.id);
+      if (preset && !preset.isCustom) {
+        setMode('preset');
+        setSelectedPreset(preset);
+      } else {
+        setMode('custom');
+        setSelectedPreset(null);
+      }
+
       setId(provider.id);
       setName(provider.name || '');
-      setApiProtocol(provider.api || 'openai-completions');
+      setApiProtocol(provider.api || (preset?.apiProtocol || 'openai-completions'));
       setBaseUrl(provider.baseUrl || '');
       setApiKey('');
       setShowApiKey(false);
+      setShowAdvancedUrl(Boolean(provider.baseUrl));
       setError(null);
       setProbeResult(null);
 
@@ -97,26 +139,38 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
           })),
         );
       } else {
-        setModels([
-          {
-            key: 'default-1',
-            id: '',
-            name: '',
-            contextWindow: '131072',
-            reasoning: false,
-          },
-        ]);
+        setModels([]);
       }
     } else {
-      // Create mode default
-      setId('');
-      setName('');
-      setApiProtocol('openai-completions');
+      // 新建模式
+      setMode('preset');
+      const defaultPreset = findPresetById('deepseek') || PRESET_PROVIDERS[0];
+      setSelectedPreset(defaultPreset);
+      setId(defaultPreset.id);
+      setName(defaultPreset.name);
+      setApiProtocol(defaultPreset.apiProtocol || 'openai-completions');
       setBaseUrl('');
       setApiKey('');
       setShowApiKey(false);
+      setShowAdvancedUrl(false);
+      setSearchQuery('');
       setError(null);
       setProbeResult(null);
+      setModels([]);
+    }
+  }, [open, provider]);
+
+  // 当在新建预设模式下切换预设时
+  const handleSelectPreset = (preset: PresetProviderMeta) => {
+    if (preset.isCustom) {
+      setMode('custom');
+      setId('');
+      setName('自定义端点');
+      setApiProtocol('openai-completions');
+      setBaseUrl('');
+      setApiKey('');
+      setProbeResult(null);
+      setError(null);
       setModels([
         {
           key: 'default-1',
@@ -126,9 +180,51 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
           reasoning: false,
         },
       ]);
+      return;
     }
-  }, [open, provider]);
 
+    setSelectedPreset(preset);
+    setId(preset.id);
+    setName(preset.name);
+    setApiProtocol(preset.apiProtocol || 'openai-completions');
+    setBaseUrl('');
+    setApiKey('');
+    setShowAdvancedUrl(false);
+    setProbeResult(null);
+    setError(null);
+  };
+
+  // 切换到自定义端点模式（支持携带搜索内容）
+  const handleSwitchToCustom = (initialName?: string) => {
+    setMode('custom');
+    const safeName = (initialName || searchQuery || '').trim();
+    const generatedId = safeName
+      ? safeName.toLowerCase().replace(/[^a-z0-9_\-]/g, '')
+      : '';
+    setId(generatedId);
+    setName(safeName ? `${safeName}` : '自定义端点');
+    setApiProtocol('openai-completions');
+    setBaseUrl('');
+    setApiKey('');
+    setProbeResult(null);
+    setError(null);
+    setModels([
+      {
+        key: 'default-1',
+        id: '',
+        name: '',
+        contextWindow: '131072',
+        reasoning: false,
+      },
+    ]);
+  };
+
+  // 过滤预设厂商列表
+  const filteredPresets = useMemo(() => {
+    return searchPresets(searchQuery);
+  }, [searchQuery]);
+
+  // 动态模型增删改
   const handleAddModel = () => {
     setModels((prev) => [
       ...prev,
@@ -161,10 +257,11 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
     });
   };
 
+  // 探测连接握手
   const handleProbe = async () => {
     const targetId = id.trim();
     if (!targetId) {
-      setError('请先填写厂商 ID 再测试连接');
+      setError('请先选择或输入厂商 ID 再测试连接');
       return;
     }
 
@@ -195,6 +292,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
     }
   };
 
+  // 表单提交保存
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (saving) return;
@@ -210,37 +308,50 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
       return;
     }
 
-    // Validate models
-    const validModels: ProviderModelInput[] = [];
-    for (let i = 0; i < models.length; i++) {
-      const m = models[i];
-      const modelId = m.id.trim();
-      if (!modelId) {
-        setError(`第 ${i + 1} 个模型的模型 ID 不能为空`);
-        return;
-      }
+    const isPreset = mode === 'preset' || (isPresetProvider(trimmedId) && (!provider || !provider.models?.length));
 
-      let parsedContext: number | undefined;
-      if (m.contextWindow.trim()) {
-        const val = Number(m.contextWindow.trim());
-        if (!Number.isFinite(val) || val <= 0) {
-          setError(`模型「${modelId}」的上下文长度必须为正整数`);
+    // 自定义模式下校验模型配置
+    let validModels: ProviderModelInput[] | undefined;
+    if (!isPreset) {
+      validModels = [];
+      for (let i = 0; i < models.length; i++) {
+        const m = models[i];
+        const modelId = m.id.trim();
+        if (!modelId) {
+          setError(`第 ${i + 1} 个模型的模型 ID 不能为空`);
           return;
         }
-        parsedContext = Math.floor(val);
+
+        let parsedContext: number | undefined;
+        if (m.contextWindow.trim()) {
+          const val = Number(m.contextWindow.trim());
+          if (!Number.isFinite(val) || val <= 0) {
+            setError(`模型「${modelId}」的上下文长度必须为正整数`);
+            return;
+          }
+          parsedContext = Math.floor(val);
+        }
+
+        validModels.push({
+          id: modelId,
+          name: m.name.trim() || undefined,
+          contextWindow: parsedContext,
+          reasoning: m.reasoning || undefined,
+        });
       }
 
-      validModels.push({
-        id: modelId,
-        name: m.name.trim() || undefined,
-        contextWindow: parsedContext,
-        reasoning: m.reasoning || undefined,
-      });
-    }
-
-    if (validModels.length === 0) {
-      setError('自定义厂商必须至少提供一个模型配置');
-      return;
+      if (validModels.length === 0) {
+        setError('自定义厂商必须至少提供一个模型配置');
+        return;
+      }
+    } else if (selectedPreset?.defaultModels && selectedPreset.defaultModels.length > 0) {
+      // 预设厂商自带常用默认模型时随同保存
+      validModels = selectedPreset.defaultModels.map((dm) => ({
+        id: dm.id,
+        name: dm.name,
+        contextWindow: dm.contextWindow,
+        reasoning: dm.reasoning,
+      }));
     }
 
     setSaving(true);
@@ -248,7 +359,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
 
     const payload: ProviderInput = {
       name: name.trim() || trimmedId,
-      api: apiProtocol.trim() || 'openai-completions',
+      api: apiProtocol.trim() || (selectedPreset?.apiProtocol || 'openai-completions'),
       baseUrl: baseUrl.trim() || undefined,
       models: validModels,
     };
@@ -275,28 +386,30 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 animate-in fade-in" />
         <Dialog.Content
-          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[95vw] sm:w-[90vw] max-w-[640px] max-h-[92vh] max-h-[92dvh] bg-white rounded-2xl shadow-2xl z-50 flex flex-col overflow-hidden border border-zinc-200/90 outline-none overscroll-contain"
+          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[95vw] sm:w-[90vw] max-w-[620px] max-h-[90vh] max-h-[90dvh] bg-white rounded-2xl shadow-2xl z-50 flex flex-col overflow-hidden border border-zinc-200/90 outline-none overscroll-contain text-xs"
           aria-describedby="edit-provider-description"
         >
           {/* Header */}
-          <div className="flex items-center justify-between px-5 sm:px-6 pt-5 pb-4 border-b border-zinc-100 flex-shrink-0">
-            <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-xl bg-zinc-100 flex items-center justify-center text-zinc-700">
-                {isCreate ? <Plus className="w-5 h-5" /> : <Pencil className="w-4 h-4" />}
+          <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 border-b border-zinc-100 flex-shrink-0">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-lg bg-zinc-100 flex items-center justify-center text-zinc-700">
+                {isCreate ? <Plus className="w-4 h-4" /> : <Pencil className="w-4 h-4" />}
               </div>
               <div>
-                <Dialog.Title className="text-base font-semibold text-zinc-900 tracking-tight leading-none">
-                  {isCreate ? '添加自定义厂商' : `编辑厂商：${provider?.name || provider?.id}`}
+                <Dialog.Title className="text-sm font-semibold text-zinc-900 tracking-tight leading-none">
+                  {isCreate ? '添加模型厂商' : `编辑厂商：${provider?.name || provider?.id}`}
                 </Dialog.Title>
-                <p id="edit-provider-description" className="text-xs text-zinc-500 mt-1">
-                  配置兼容主流协议的私有或第三方模型端点与凭据
+                <p id="edit-provider-description" className="text-[11px] text-zinc-500 mt-1">
+                  {isCreate
+                    ? '配置主流官方大模型或私有 OpenAI / Ollama 兼容端点'
+                    : '修改该厂商的 API 密钥、端点地址与模型定义'}
                 </p>
               </div>
             </div>
             <Dialog.Close asChild>
               <button
                 type="button"
-                className="w-8 h-8 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-600 hover:bg-zinc-100 transition-colors"
+                className="w-7 h-7 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-600 hover:bg-zinc-100 transition-colors"
                 aria-label="关闭"
               >
                 <X className="w-4 h-4" />
@@ -304,256 +417,471 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
             </Dialog.Close>
           </div>
 
-          {/* Form body */}
-          <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-5 sm:px-6 py-4 space-y-4">
+          {/* Form */}
+          <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-4 sm:px-5 py-3.5 space-y-3.5">
             {error && (
-              <div className="flex items-start gap-2.5 p-3 rounded-xl bg-red-50 border border-red-200/80 text-red-700 text-xs leading-relaxed animate-in fade-in">
-                <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
-                <div className="flex-1">{error}</div>
+              <div className="flex items-start gap-2 p-2.5 rounded-lg bg-red-50 border border-red-200/80 text-red-700 text-xs leading-relaxed animate-in fade-in">
+                <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
+                <div className="flex-1 break-all">{error}</div>
               </div>
             )}
 
-            {/* Basic Provider Info */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <div>
-                <label className="block text-xs font-medium text-zinc-700 mb-1.5">
-                  厂商 ID <span className="text-red-500">*</span>
-                </label>
-                <input
-                  type="text"
-                  value={id}
-                  disabled={!isCreate}
-                  onChange={(e) => setId(e.target.value.toLowerCase().replace(/[^a-z0-9_\-]/g, ''))}
-                  placeholder="例如：my-vllm、ollama"
-                  className="w-full h-9 px-3 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-400 focus:ring-2 focus:ring-zinc-100 transition-all disabled:bg-zinc-50 disabled:text-zinc-500 disabled:cursor-not-allowed"
-                />
-                <p className="text-[11px] text-zinc-400 mt-1">唯一标识符，只允许小写英文字母、数字、下划线及破折号</p>
+            {/* 新建模式：模式切换 Tab */}
+            {isCreate && (
+              <div className="flex items-center p-1 bg-zinc-100 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('preset');
+                    if (!selectedPreset) {
+                      const def = findPresetById('deepseek') || PRESET_PROVIDERS[0];
+                      handleSelectPreset(def);
+                    }
+                  }}
+                  className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-medium transition-all flex items-center justify-center gap-1.5 ${
+                    mode === 'preset'
+                      ? 'bg-white text-zinc-900 shadow-2xs'
+                      : 'text-zinc-600 hover:text-zinc-900'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+                  <span>主流官方厂商</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSwitchToCustom()}
+                  className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-medium transition-all flex items-center justify-center gap-1.5 ${
+                    mode === 'custom'
+                      ? 'bg-white text-zinc-900 shadow-2xs'
+                      : 'text-zinc-600 hover:text-zinc-900'
+                  }`}
+                >
+                  <Server className="w-3.5 h-3.5 text-purple-500" />
+                  <span>自定义端点 / Ollama</span>
+                </button>
               </div>
+            )}
 
-              <div>
-                <label className="block text-xs font-medium text-zinc-700 mb-1.5">
-                  显示名称
-                </label>
-                <input
-                  type="text"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="例如：自建 vLLM 高性能集群"
-                  className="w-full h-9 px-3 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-400 focus:ring-2 focus:ring-zinc-100 transition-all"
-                />
-                <p className="text-[11px] text-zinc-400 mt-1">在界面列表中显示的别名</p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <div>
-                <label className="block text-xs font-medium text-zinc-700 mb-1.5">
-                  API 协议类型 <span className="text-red-500">*</span>
-                </label>
+            {/* 模式一：预设厂商选择与即时搜索 */}
+            {isCreate && mode === 'preset' && (
+              <div className="space-y-2.5">
+                {/* 搜索框 */}
                 <div className="relative">
-                  <select
-                    value={apiProtocol}
-                    onChange={(e) => setApiProtocol(e.target.value)}
-                    className="w-full h-9 px-3 pr-8 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 focus:outline-none focus:border-zinc-400 focus:ring-2 focus:ring-zinc-100 transition-all appearance-none cursor-pointer"
-                  >
-                    {COMMON_APIS.map((item) => (
-                      <option key={item.value} value={item.value}>
-                        {item.label}
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronDown className="w-3.5 h-3.5 text-zinc-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="即时搜索厂商（如 DeepSeek, Claude, Gemini, 通义千问, Groq）..."
+                    className="w-full h-8 pl-8 pr-8 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-400 focus:ring-1 focus:ring-zinc-200 transition-all"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 p-0.5"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
-                <p className="text-[11px] text-zinc-400 mt-1">与上游端点交互的 Wire Protocol</p>
-              </div>
 
-              <div>
-                <label className="block text-xs font-medium text-zinc-700 mb-1.5">
-                  Base URL 端点
-                </label>
-                <input
-                  type="text"
-                  value={baseUrl}
-                  onChange={(e) => setBaseUrl(e.target.value)}
-                  placeholder="例如：http://localhost:8000/v1"
-                  className="w-full h-9 px-3 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-400 focus:ring-2 focus:ring-zinc-100 transition-all"
-                />
-                <p className="text-[11px] text-zinc-400 mt-1">服务基础地址（末尾不必带斜杠）</p>
-              </div>
-            </div>
-
-            {/* API Key */}
-            <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <label className="text-xs font-medium text-zinc-700">
-                  API Key 密钥
-                </label>
-                {provider?.hasKey && (
-                  <span className="text-[11px] text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200/60 font-medium">
-                    {provider.apiKeyEnv ? `来自环境变量 ${provider.apiKeyEnv}` : `已配置凭证: ${provider.apiKeyMask}`}
-                  </span>
-                )}
-              </div>
-              <div className="relative">
-                <input
-                  type={showApiKey ? 'text' : 'password'}
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                  placeholder={
-                    provider?.hasKey
-                      ? '留空保持原有密钥不变，输入新值以覆盖'
-                      : '例如：sk-xxx，自建服务无密钥可留空'
-                  }
-                  className="w-full h-9 pl-3 pr-10 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-400 focus:ring-2 focus:ring-zinc-100 transition-all font-mono"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowApiKey(!showApiKey)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 transition-colors p-1"
-                  tabIndex={-1}
-                >
-                  {showApiKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                </button>
-              </div>
-            </div>
-
-            {/* Models section */}
-            <div className="pt-2">
-              <div className="flex items-center justify-between mb-2">
-                <div>
-                  <h4 className="text-xs font-semibold text-zinc-900">模型列表配置</h4>
-                  <p className="text-[11px] text-zinc-500">
-                    自定义厂商至少需要提供一个模型定义，添加后可在平台选择使用
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleAddModel}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-zinc-700 bg-zinc-100 hover:bg-zinc-200 rounded-lg transition-colors cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  添加模型
-                </button>
-              </div>
-
-              <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-                {models.map((model, idx) => (
-                  <div
-                    key={model.key}
-                    className="p-3 rounded-xl border border-zinc-200/90 bg-zinc-50/50 space-y-2"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold text-zinc-500">
-                        模型 #{idx + 1}
-                      </span>
-                      {models.length > 1 && (
+                {/* 厂商网格选择区 */}
+                {filteredPresets.length > 0 ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto p-0.5 border border-zinc-100 rounded-xl bg-zinc-50/50">
+                    {filteredPresets.map((preset) => {
+                      const isSelected = selectedPreset?.id === preset.id;
+                      return (
                         <button
+                          key={preset.id}
                           type="button"
-                          onClick={() => handleRemoveModel(idx)}
-                          className="text-zinc-400 hover:text-red-600 p-1 rounded transition-colors"
-                          title="删除此模型"
+                          onClick={() => handleSelectPreset(preset)}
+                          className={`text-left p-2 rounded-lg border transition-all flex flex-col justify-between ${
+                            isSelected
+                              ? 'bg-white border-zinc-900 ring-1 ring-zinc-900 shadow-2xs'
+                              : 'bg-white/80 border-zinc-200/80 hover:border-zinc-300 hover:bg-white'
+                          }`}
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <div className="flex items-center justify-between gap-1 w-full">
+                            <span className="font-semibold text-zinc-900 text-xs truncate">
+                              {preset.name}
+                            </span>
+                            <span className="px-1 py-0.2 rounded text-[9.5px] bg-zinc-100 text-zinc-600 font-mono flex-shrink-0">
+                              {preset.id}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-1 mt-1 w-full">
+                            <span className="text-[10.5px] text-zinc-500 truncate">
+                              {preset.tag}
+                            </span>
+                            {isSelected && (
+                              <span className="w-3.5 h-3.5 rounded-full bg-zinc-900 text-white flex items-center justify-center flex-shrink-0">
+                                <Check className="w-2.5 h-2.5" />
+                              </span>
+                            )}
+                          </div>
                         </button>
-                      )}
-                    </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  /* 搜索无匹配引导 */
+                  <div className="p-4 rounded-xl border border-dashed border-zinc-200 bg-zinc-50 text-center space-y-2">
+                    <p className="text-zinc-500 text-xs">
+                      未找到与「<span className="text-zinc-800 font-medium">{searchQuery}</span>」匹配的预设厂商
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => handleSwitchToCustom(searchQuery)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 transition-colors shadow-2xs"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>切换为「自定义端点 / Ollama」接入</span>
+                    </button>
+                  </div>
+                )}
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <div>
-                        <input
-                          type="text"
-                          value={model.id}
-                          onChange={(e) => handleModelChange(idx, 'id', e.target.value)}
-                          placeholder="模型 ID (如 qwen2.5-72b)"
-                          className="w-full h-8 px-2.5 rounded-md border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-400 font-mono"
-                        />
+                {/* 选中的厂商提示栏 */}
+                {selectedPreset && (
+                  <div className="px-3 py-2 rounded-xl bg-zinc-50 border border-zinc-200/80 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-semibold text-zinc-900 text-xs">
+                          已选厂商：{selectedPreset.name}
+                        </span>
+                        <span className="px-1.5 py-0.2 rounded text-[10px] bg-sky-50 text-sky-700 border border-sky-100 font-medium">
+                          {selectedPreset.tag}
+                        </span>
                       </div>
-                      <div>
-                        <input
-                          type="text"
-                          value={model.name}
-                          onChange={(e) => handleModelChange(idx, 'name', e.target.value)}
-                          placeholder="显示名称 (如 Qwen 2.5 72B)"
-                          className="w-full h-8 px-2.5 rounded-md border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-400"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-3 pt-1">
-                      <div className="flex items-center gap-2">
-                        <span className="text-[11px] text-zinc-500">上下文窗口:</span>
-                        <input
-                          type="number"
-                          value={model.contextWindow}
-                          onChange={(e) => handleModelChange(idx, 'contextWindow', e.target.value)}
-                          placeholder="131072"
-                          className="w-24 h-7 px-2 rounded border border-zinc-200 bg-white text-xs text-zinc-800 font-mono focus:outline-none focus:border-zinc-400"
-                        />
-                        <div className="flex items-center gap-1">
-                          {[32768, 131072, 200000].map((t) => (
-                            <button
-                              key={t}
-                              type="button"
-                              onClick={() => handleModelChange(idx, 'contextWindow', String(t))}
-                              className="px-1.5 py-0.5 text-[10px] bg-zinc-200/70 hover:bg-zinc-200 text-zinc-600 rounded transition-colors"
-                            >
-                              {t >= 1000 ? `${t / 1000}k` : t}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <label className="flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={model.reasoning}
-                          onChange={(e) => handleModelChange(idx, 'reasoning', e.target.checked)}
-                          className="rounded border-zinc-300 text-zinc-900 focus:ring-zinc-400 h-3.5 w-3.5"
-                        />
-                        <span className="text-[11px] text-zinc-600 font-medium">思考/推理模型</span>
-                      </label>
+                      <p className="text-[11px] text-zinc-500 truncate mt-0.5">
+                        {selectedPreset.description}
+                      </p>
                     </div>
                   </div>
-                ))}
+                )}
               </div>
-            </div>
+            )}
 
-            {/* Probe Feedback status if any */}
+            {/* 预设模式下的凭据输入 */}
+            {(mode === 'preset' || (!isCreate && isPresetProvider(id))) && (
+              <div className="space-y-3 pt-1">
+                {/* API Key */}
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-medium text-zinc-700">
+                      API Key 密钥 <span className="text-red-500">*</span>
+                    </label>
+                    {provider?.hasKey && (
+                      <span className="text-[10.5px] text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200/60 font-medium">
+                        {provider.apiKeyEnv ? `来自环境变量 $${provider.apiKeyEnv}` : `已配置: ${provider.apiKeyMask}`}
+                      </span>
+                    )}
+                  </div>
+                  <div className="relative">
+                    <input
+                      type={showApiKey ? 'text' : 'password'}
+                      value={apiKey}
+                      onChange={(e) => setApiKey(e.target.value)}
+                      placeholder={
+                        provider?.hasKey
+                          ? '留空保持原有密钥不变，输入新密钥以覆盖'
+                          : `输入 ${selectedPreset?.name || id} 的 API Key 或 $${selectedPreset?.envKeyHint || 'ENV_KEY'}`
+                      }
+                      className="w-full h-8 pl-2.5 pr-8 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-400 focus:ring-1 focus:ring-zinc-200 transition-all font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowApiKey(!showApiKey)}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 p-0.5"
+                      tabIndex={-1}
+                    >
+                      {showApiKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Base URL 可选折叠 */}
+                <div className="pt-0.5">
+                  {!showAdvancedUrl && !baseUrl ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowAdvancedUrl(true)}
+                      className="text-[11px] text-zinc-500 hover:text-zinc-800 cursor-pointer inline-flex items-center gap-1 transition-colors"
+                    >
+                      <span>自定义代理端点 / Base URL (可选)</span>
+                      <ChevronDown className="w-3 h-3" />
+                    </button>
+                  ) : (
+                    <div className="space-y-1 animate-in fade-in">
+                      <div className="flex items-center justify-between text-[11px] text-zinc-500">
+                        <span>Base URL 端点 (可选):</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowAdvancedUrl(false);
+                            setBaseUrl('');
+                          }}
+                          className="text-zinc-400 hover:text-zinc-600 text-[10.5px]"
+                        >
+                          收起并恢复默认
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        value={baseUrl}
+                        onChange={(e) => setBaseUrl(e.target.value)}
+                        placeholder={selectedPreset?.defaultBaseUrl || 'https://...'}
+                        className="w-full h-8 px-2.5 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-400 font-mono"
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* 模式二：自定义端点 / 私有端点详细配置 */}
+            {(mode === 'custom' && (!provider || !isPresetProvider(provider.id))) && (
+              <div className="space-y-3 pt-1">
+                {/* ID & 名称 */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-700 mb-1">
+                      厂商 ID <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={id}
+                      disabled={!isCreate}
+                      onChange={(e) => setId(e.target.value.toLowerCase().replace(/[^a-z0-9_\-]/g, ''))}
+                      placeholder="例如：my-vllm、ollama"
+                      className="w-full h-8 px-2.5 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-400 disabled:bg-zinc-50 disabled:text-zinc-500 font-mono"
+                    />
+                    <p className="text-[10px] text-zinc-400 mt-0.5">小写字母、数字、下划线及连字符</p>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-700 mb-1">
+                      显示名称
+                    </label>
+                    <input
+                      type="text"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder="例如：本地 Ollama 服务"
+                      className="w-full h-8 px-2.5 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-400"
+                    />
+                    <p className="text-[10px] text-zinc-400 mt-0.5">在界面展示的厂商别名</p>
+                  </div>
+                </div>
+
+                {/* 协议与 Base URL */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-700 mb-1">
+                      API 协议 <span className="text-red-500">*</span>
+                    </label>
+                    <div className="relative">
+                      <select
+                        value={apiProtocol}
+                        onChange={(e) => setApiProtocol(e.target.value)}
+                        className="w-full h-8 px-2.5 pr-7 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 focus:outline-none focus:border-zinc-400 appearance-none cursor-pointer"
+                      >
+                        {COMMON_APIS.map((item) => (
+                          <option key={item.value} value={item.value}>
+                            {item.label}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown className="w-3.5 h-3.5 text-zinc-400 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-700 mb-1">
+                      Base URL 端点
+                    </label>
+                    <input
+                      type="text"
+                      value={baseUrl}
+                      onChange={(e) => setBaseUrl(e.target.value)}
+                      placeholder="例如：http://localhost:11434/v1"
+                      className="w-full h-8 px-2.5 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-400 font-mono"
+                    />
+                  </div>
+                </div>
+
+                {/* API Key */}
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-medium text-zinc-700">
+                      API Key 密钥 (可选)
+                    </label>
+                    {provider?.hasKey && (
+                      <span className="text-[10px] text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200/60 font-medium">
+                        {provider.apiKeyEnv ? `来自环境变量 $${provider.apiKeyEnv}` : `已配置: ${provider.apiKeyMask}`}
+                      </span>
+                    )}
+                  </div>
+                  <div className="relative">
+                    <input
+                      type={showApiKey ? 'text' : 'password'}
+                      value={apiKey}
+                      onChange={(e) => setApiKey(e.target.value)}
+                      placeholder={
+                        provider?.hasKey
+                          ? '留空保持原有密钥不变，输入新密钥覆盖'
+                          : '自建免认证端点可留空，或输入认证 Token'
+                      }
+                      className="w-full h-8 pl-2.5 pr-8 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-400 font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowApiKey(!showApiKey)}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 p-0.5"
+                      tabIndex={-1}
+                    >
+                      {showApiKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+                </div>
+
+                {/* 自定义模型列表 */}
+                <div className="pt-1">
+                  <div className="flex items-center justify-between mb-1.5">
+                    <div>
+                      <h4 className="text-xs font-semibold text-zinc-800">模型列表配置</h4>
+                      <p className="text-[10.5px] text-zinc-400">
+                        自定义厂商需至少提供一个可用模型定义
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleAddModel}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-zinc-700 bg-zinc-100 hover:bg-zinc-200 rounded-lg transition-colors cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      添加模型
+                    </button>
+                  </div>
+
+                  <div className="space-y-2 max-h-48 overflow-y-auto pr-0.5">
+                    {models.map((model, idx) => (
+                      <div
+                        key={model.key}
+                        className="p-2.5 rounded-lg border border-zinc-200 bg-zinc-50/50 space-y-2"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10.5px] font-semibold text-zinc-500">
+                            模型 #{idx + 1}
+                          </span>
+                          {models.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveModel(idx)}
+                              className="text-zinc-400 hover:text-red-600 p-0.5 rounded transition-colors"
+                              title="删除此模型"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <input
+                            type="text"
+                            value={model.id}
+                            onChange={(e) => handleModelChange(idx, 'id', e.target.value)}
+                            placeholder="模型 ID (如 qwen2.5-72b)"
+                            className="w-full h-7 px-2 rounded border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-400 font-mono"
+                          />
+                          <input
+                            type="text"
+                            value={model.name}
+                            onChange={(e) => handleModelChange(idx, 'name', e.target.value)}
+                            placeholder="显示名称 (如 Qwen 2.5 72B)"
+                            className="w-full h-7 px-2 rounded border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-400"
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 pt-0.5">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[10.5px] text-zinc-500">上下文:</span>
+                            <input
+                              type="number"
+                              value={model.contextWindow}
+                              onChange={(e) => handleModelChange(idx, 'contextWindow', e.target.value)}
+                              placeholder="131072"
+                              className="w-20 h-6 px-1.5 rounded border border-zinc-200 bg-white text-[11px] text-zinc-800 font-mono focus:outline-none focus:border-zinc-400"
+                            />
+                            <div className="flex items-center gap-1">
+                              {[32768, 131072].map((t) => (
+                                <button
+                                  key={t}
+                                  type="button"
+                                  onClick={() => handleModelChange(idx, 'contextWindow', String(t))}
+                                  className="px-1 py-0.2 text-[9.5px] bg-zinc-200/70 hover:bg-zinc-200 text-zinc-600 rounded transition-colors"
+                                >
+                                  {t >= 1000 ? `${t / 1000}k` : t}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <label className="flex items-center gap-1 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={model.reasoning}
+                              onChange={(e) => handleModelChange(idx, 'reasoning', e.target.checked)}
+                              className="rounded border-zinc-300 text-zinc-900 focus:ring-zinc-400 h-3 w-3"
+                            />
+                            <span className="text-[10.5px] text-zinc-600 font-medium">深度思考模型</span>
+                          </label>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Probe Feedback status */}
             {probeResult && (
               <div
-                className={`flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium ${
+                className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium animate-in fade-in ${
                   probeResult.ok
                     ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                     : 'bg-red-50 text-red-800 border border-red-200'
                 }`}
               >
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5 truncate">
                   {probeResult.ok ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 flex-shrink-0" />
                   ) : (
-                    <AlertCircle className="w-4 h-4 text-red-600" />
+                    <AlertCircle className="w-3.5 h-3.5 text-red-600 flex-shrink-0" />
                   )}
-                  <span>
+                  <span className="truncate">
                     {probeResult.ok
-                      ? `连接成功 (HTTP ${probeResult.status})`
-                      : `连接失败: ${probeResult.error || `HTTP ${probeResult.status}`}`}
+                      ? `握手成功 (HTTP ${probeResult.status})`
+                      : `连接受阻: ${probeResult.error || `HTTP ${probeResult.status}`}`}
                   </span>
                 </div>
+                {probeResult.ok && <span className="text-[10px] text-emerald-600 flex-shrink-0">探测通过</span>}
               </div>
             )}
 
             {/* Footer */}
-            <div className="pt-3 border-t border-zinc-100 flex items-center justify-between gap-3">
+            <div className="pt-2.5 border-t border-zinc-100 flex items-center justify-between gap-2 flex-shrink-0">
               <button
                 type="button"
                 onClick={handleProbe}
                 disabled={probing || saving || !id.trim()}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-zinc-200 bg-white text-xs font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-zinc-200 bg-white text-xs font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                title="测试与该厂商端点的连通性"
               >
                 {probing ? (
                   <>
                     <Loader2 className="w-3.5 h-3.5 animate-spin text-zinc-500" />
-                    <span>测试中...</span>
+                    <span>握手测试中...</span>
                   </>
                 ) : (
                   <>
@@ -567,17 +895,17 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenChange(false)}
-                  className="px-4 py-2 rounded-xl text-xs font-medium text-zinc-600 hover:bg-zinc-100 transition-colors"
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-600 hover:bg-zinc-100 transition-colors"
                 >
                   取消
                 </button>
                 <button
                   type="submit"
                   disabled={saving || probing}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 disabled:opacity-50 transition-colors shadow-xs"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 disabled:opacity-50 transition-colors shadow-2xs"
                 >
                   {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>{isCreate ? '创建厂商' : '保存设置'}</span>
+                  <span>{isCreate ? '添加厂商' : '保存设置'}</span>
                 </button>
               </div>
             </div>

@@ -297,7 +297,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const known = models.some((model) => `${model.provider}/${model.id}` === value);
     return (
       <div key={spec.key} className="space-y-1.5">
-        <label htmlFor="setting-model-default" className="font-medium text-zinc-700">
+        <label htmlFor="setting-model-default" className="text-xs font-medium text-zinc-700">
           {spec.label}
         </label>
         <div className="relative">
@@ -306,7 +306,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             value={value}
             disabled={saving || loading}
             onChange={(e) => setDraft(spec.key, e.target.value)}
-            className="w-full appearance-none px-3 py-2 pr-8 rounded-xl border border-zinc-200 bg-white text-xs text-zinc-800 outline-none cursor-pointer hover:border-zinc-300 transition-colors disabled:bg-zinc-50"
+            className="w-full h-8 appearance-none px-2.5 py-1.5 pr-8 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 outline-none cursor-pointer hover:border-zinc-300 transition-colors disabled:bg-zinc-50"
           >
             <option value="">自动（跟随模型目录挑选）</option>
             {models.map((model) => (
