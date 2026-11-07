@@ -1,9 +1,19 @@
+import os from 'node:os';
 import path from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context, JsonValue } from '@earendil-works/chord';
 import { Harness, createRegistry, InboxDoc } from '@earendil-works/pi-durable';
 import type { Conversation, ConversationId, ConversationView, Cursor, EntryId, EntryRecord, Extension, SubmissionId, TaskId, Tx } from '@earendil-works/pi-durable';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
+import {
+  RemoteExecutionEnv,
+  acceptHostKey,
+  connectSsh,
+  forgetHostKey,
+  scanHostKey,
+  sshConnection,
+  type SshTarget,
+} from '@earendil-works/pi-env';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { PATHS, ensureDir } from '../config.js';
 import { ATTACHMENT_GUIDE_TEXT, ATTACHMENT_NOTE_MARK, displayMessage, modelContent, storeAttachments } from '../attachments.js';
@@ -189,6 +199,117 @@ export class Platform {
   private readonly migrations: ReturnType<typeof createMigrations>;
   private readonly approvals: ReturnType<typeof createApprovals>;
   private services!: PluginServices;
+  private sshConnections = new Map<
+    string,
+    {
+      handle: ReturnType<typeof sshConnection>;
+      key: string;
+    }
+  >();
+
+  buildSshTarget(bot: BotConfig): SshTarget {
+    const ssh = bot.execution?.ssh;
+    if (!ssh) throw new Error(`Bot ${bot.id} 未配置 SSH 参数`);
+    const knownHostsFile = path.join(PATHS.data, 'ssh', 'known_hosts');
+    ensureDir(path.dirname(knownHostsFile));
+    return {
+      host: ssh.host,
+      user: ssh.user || undefined,
+      port: ssh.port || undefined,
+      identityFile: ssh.identityFile
+        ? ssh.identityFile.startsWith('~/')
+          ? path.join(os.homedir(), ssh.identityFile.slice(2))
+          : ssh.identityFile
+        : undefined,
+      knownHostsFile,
+      hostKeyAlias: `pi-env-${bot.id}`,
+    };
+  }
+
+  getOrCreateSshConnection(bot: BotConfig): ReturnType<typeof sshConnection> {
+    const target = this.buildSshTarget(bot);
+    const key = JSON.stringify(target);
+    const existing = this.sshConnections.get(bot.id);
+    if (existing && existing.key === key) {
+      return existing.handle;
+    }
+    if (existing) {
+      try {
+        existing.handle.connection.close();
+      } catch {
+        // ignore
+      }
+      this.sshConnections.delete(bot.id);
+    }
+    const handle = sshConnection(target);
+    this.sshConnections.set(bot.id, { handle, key });
+    return handle;
+  }
+
+  closeSshConnection(botId: string): void {
+    const existing = this.sshConnections.get(botId);
+    if (existing) {
+      try {
+        existing.handle.connection.close();
+      } catch {
+        // ignore
+      }
+      this.sshConnections.delete(botId);
+    }
+  }
+
+  async scanExecutionHostKey(botId: string): Promise<{ lines: string[]; fingerprints: string[] }> {
+    const bot = this.store.requireBot(botId);
+    const target = this.buildSshTarget(bot);
+    return await scanHostKey(target);
+  }
+
+  async acceptExecutionHostKey(botId: string, lines: readonly string[]): Promise<void> {
+    const bot = this.store.requireBot(botId);
+    const target = this.buildSshTarget(bot);
+    await acceptHostKey(target, lines);
+  }
+
+  async forgetExecutionHostKey(botId: string): Promise<void> {
+    const bot = this.store.requireBot(botId);
+    const target = this.buildSshTarget(bot);
+    this.closeSshConnection(botId);
+    await forgetHostKey(target);
+  }
+
+  async probeExecution(botId: string): Promise<{
+    platform: string;
+    arch: string;
+    home: string;
+    warnings: string[];
+    daemonInfo?: {
+      version: string;
+      pid: number;
+      cwd: string;
+    };
+  }> {
+    const bot = this.store.requireBot(botId);
+    const target = this.buildSshTarget(bot);
+    const { connection, remote } = await connectSsh(target);
+    let daemonInfo: { version: string; pid: number; cwd: string } | undefined;
+    try {
+      const info = await connection.info();
+      daemonInfo = {
+        version: info.version,
+        pid: info.pid,
+        cwd: info.cwd,
+      };
+    } catch {
+      // ignore
+    }
+    return {
+      platform: remote.platform,
+      arch: remote.arch,
+      home: remote.home,
+      warnings: remote.warnings ?? [],
+      daemonInfo,
+    };
+  }
 
   constructor() {
     this.store = new DomainStore();
@@ -371,7 +492,32 @@ export class Platform {
       {
         models: () => this.models.models,
         registry: this.registry,
-        env: ({ cwd }) => new NodeExecutionEnv({ cwd: cwd ?? process.cwd() }),
+        env: async (target, context) => {
+          let botId = this.threads?.botIdOf(String(target.conversationId));
+          if (!botId) {
+            try {
+              const threadDoc = await target.read.snapshot(AppThread, target.conversationId, context);
+              if (threadDoc && typeof threadDoc.botId === 'string') {
+                botId = threadDoc.botId;
+              }
+            } catch {
+              // ignore
+            }
+          }
+          const bot = botId ? this.store.getBot(botId) : undefined;
+          if (bot?.execution?.transport === 'ssh') {
+            if (!bot.execution.ssh) {
+              throw new Error(`Bot ${bot.id} 配置了 transport=ssh 但缺少 ssh 连接参数`);
+            }
+            const handle = this.getOrCreateSshConnection(bot);
+            return new RemoteExecutionEnv({
+              connection: handle.connection,
+              id: `pi-env:${bot.id}`,
+              cwd: bot.execution.ssh.cwd,
+            });
+          }
+          return new NodeExecutionEnv({ cwd: target.cwd ?? process.cwd() });
+        },
         settings: () => ({
           toolExecution: 'parallel' as const,
           afterFailedRun: 'continue' as const,
@@ -489,6 +635,14 @@ export class Platform {
   }
 
   async stop(): Promise<void> {
+    for (const item of this.sshConnections.values()) {
+      try {
+        item.handle.connection.close();
+      } catch {
+        // ignore
+      }
+    }
+    this.sshConnections.clear();
     this.scheduler.stop();
     for (const subscription of this.subscriptions.values()) subscription.stop();
     this.subscriptions.clear();

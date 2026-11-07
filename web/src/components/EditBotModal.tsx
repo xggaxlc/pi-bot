@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Pencil, RefreshCw, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Key, Pencil, RefreshCw, Server, ShieldCheck, Terminal, X } from 'lucide-react';
 import { api } from '../lib/api';
-import type { ApprovalMode, BotConfig, BotSettingsPayload, CompactionPolicy, SettingsPayload, SkillCatalog } from '../types';
+import type { ApprovalMode, BotConfig, BotExecutionConfig, BotSettingsPayload, CompactionPolicy, SettingsPayload, SkillCatalog } from '../types';
 import { CopyPath, SkillRow } from './settings/SkillRow';
 
 interface BotEditorPayload extends BotConfig {
@@ -54,6 +54,29 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
   const [skillsError, setSkillsError] = useState('');
   const [skillsReload, setSkillsReload] = useState(0);
 
+  // 运行环境 (Execution: local vs ssh)
+  const [transport, setTransport] = useState<'local' | 'ssh'>('local');
+  const [sshHost, setSshHost] = useState('');
+  const [sshPort, setSshPort] = useState('22');
+  const [sshUser, setSshUser] = useState('');
+  const [sshIdentityFile, setSshIdentityFile] = useState('');
+  const [sshCwd, setSshCwd] = useState('');
+
+  // 远端 SSH 扫描与探针状态
+  const [scanLoading, setScanLoading] = useState(false);
+  const [scannedKeys, setScannedKeys] = useState<{ lines: string[]; fingerprints: string[] } | null>(null);
+  const [acceptingKey, setAcceptingKey] = useState(false);
+  const [probeLoading, setProbeLoading] = useState(false);
+  const [probeResult, setProbeResult] = useState<{
+    ok: boolean;
+    platform?: string;
+    arch?: string;
+    home?: string;
+    warnings?: string[];
+    error?: string;
+  } | null>(null);
+  const [sshOpMessage, setSshOpMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
   useEffect(() => {
     if (!open || !bot) return;
     let cancelled = false;
@@ -79,6 +102,16 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
         setMemory(detail.memory?.text ?? '');
         setMemoryLimit(detail.memory?.limit ?? 0);
         setApprovalMode(detail.approvalMode === 'off' ? 'off' : 'default');
+        const exec = detail.execution;
+        setTransport(exec?.transport === 'ssh' ? 'ssh' : 'local');
+        setSshHost(exec?.ssh?.host ?? '');
+        setSshPort(exec?.ssh?.port ? String(exec.ssh.port) : '22');
+        setSshUser(exec?.ssh?.user ?? '');
+        setSshIdentityFile(exec?.ssh?.identityFile ?? '');
+        setSshCwd(exec?.ssh?.cwd ?? '');
+        setScannedKeys(null);
+        setProbeResult(null);
+        setSshOpMessage(null);
       });
 
     const loadBotSettings = api<BotSettingsPayload>(`/api/bots/${encodeURIComponent(bot.id)}/settings`)
@@ -163,6 +196,80 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
     };
   }, [open, bot?.id, skillsReload]);
 
+  const handleScanHostKey = async () => {
+    if (!bot?.id) return;
+    setScanLoading(true);
+    setSshOpMessage(null);
+    try {
+      const res = await api<{ lines: string[]; fingerprints: string[] }>(
+        `/api/bots/${encodeURIComponent(bot.id)}/execution/scan`,
+        { method: 'POST' },
+      );
+      setScannedKeys(res);
+      setSshOpMessage({ type: 'success', text: `成功获取到 ${res.fingerprints.length} 个主机密钥指纹` });
+    } catch (err) {
+      setSshOpMessage({ type: 'error', text: err instanceof Error ? err.message : '扫描失败' });
+    } finally {
+      setScanLoading(false);
+    }
+  };
+
+  const handleAcceptHostKey = async () => {
+    if (!bot?.id || !scannedKeys) return;
+    setAcceptingKey(true);
+    setSshOpMessage(null);
+    try {
+      await api(`/api/bots/${encodeURIComponent(bot.id)}/execution/accept`, {
+        method: 'POST',
+        body: { lines: scannedKeys.lines },
+      });
+      setSshOpMessage({ type: 'success', text: '主机公钥指纹已成功受信任！' });
+      setScannedKeys(null);
+    } catch (err) {
+      setSshOpMessage({ type: 'error', text: err instanceof Error ? err.message : '信任保存失败' });
+    } finally {
+      setAcceptingKey(false);
+    }
+  };
+
+  const handleForgetHostKey = async () => {
+    if (!bot?.id) return;
+    setSshOpMessage(null);
+    try {
+      await api(`/api/bots/${encodeURIComponent(bot.id)}/execution/forget`, { method: 'POST' });
+      setScannedKeys(null);
+      setProbeResult(null);
+      setSshOpMessage({ type: 'success', text: '已清除该主机的已知指纹并重置连接' });
+    } catch (err) {
+      setSshOpMessage({ type: 'error', text: err instanceof Error ? err.message : '清除失败' });
+    }
+  };
+
+  const handleProbe = async () => {
+    if (!bot?.id) return;
+    setProbeLoading(true);
+    setSshOpMessage(null);
+    try {
+      const res = await api<{
+        ok: boolean;
+        platform: string;
+        arch: string;
+        home: string;
+        warnings?: string[];
+      }>(`/api/bots/${encodeURIComponent(bot.id)}/execution/probe`, { method: 'POST' });
+      setProbeResult(res);
+      setSshOpMessage({
+        type: 'success',
+        text: `握手成功：远端系统 ${res.platform} (${res.arch}) · 家目录 ${res.home}`,
+      });
+    } catch (err) {
+      setProbeResult({ ok: false, error: err instanceof Error ? err.message : '握手失败' });
+      setSshOpMessage({ type: 'error', text: err instanceof Error ? err.message : '握手测试失败' });
+    } finally {
+      setProbeLoading(false);
+    }
+  };
+
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!bot || saving || loading) return;
@@ -183,6 +290,43 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
       concurrencyValue = parsed;
     }
 
+    if (transport === 'ssh') {
+      if (!sshHost.trim()) {
+        setError('SSH 主机地址不能为空');
+        return;
+      }
+      if (!sshCwd.trim()) {
+        setError('远端工作目录 (cwd) 不能为空');
+        return;
+      }
+      const isAbsolute = sshCwd.trim().startsWith('/') || /^[a-zA-Z]:[/\\]/.test(sshCwd.trim());
+      if (!isAbsolute) {
+        setError(`远端工作目录必须是绝对路径，当前为: ${sshCwd.trim()}`);
+        return;
+      }
+      if (sshPort.trim()) {
+        const p = Number(sshPort.trim());
+        if (!Number.isInteger(p) || p < 1 || p > 65535) {
+          setError(`SSH 端口号必须是 1 到 65535 之间的整数`);
+          return;
+        }
+      }
+    }
+
+    const executionPayload: BotExecutionConfig =
+      transport === 'ssh'
+        ? {
+            transport: 'ssh',
+            ssh: {
+              host: sshHost.trim(),
+              port: sshPort.trim() ? Number(sshPort.trim()) : 22,
+              user: sshUser.trim() || undefined,
+              identityFile: sshIdentityFile.trim() || undefined,
+              cwd: sshCwd.trim(),
+            },
+          }
+        : { transport: 'local' };
+
     setSaving(true);
     setError('');
     try {
@@ -194,6 +338,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
             soul,
             memory,
             approvalMode,
+            execution: executionPayload,
           },
         }),
         api(`/api/bots/${encodeURIComponent(bot.id)}/settings`, {
@@ -451,6 +596,251 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                     <p className="mt-1 text-[11px] text-zinc-400 leading-relaxed">
                       是否在聊天中展示该 Bot 的工具调用卡片（如 bash、get_task 等）。
                     </p>
+                  </div>
+
+                  {/* 运行环境 (Execution) */}
+                  <div className="space-y-3 border-t border-zinc-100 pt-4">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-1.5">
+                        <Server className="w-4 h-4 text-zinc-600" />
+                        <label className="font-medium text-zinc-700">运行环境 (Execution)</label>
+                      </div>
+                      <span className="text-[11px] text-zinc-400 font-mono">pi-env</span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setTransport('local')}
+                        className={`flex flex-col items-start gap-1 p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                          transport === 'local'
+                            ? 'border-zinc-900 bg-zinc-900 text-white shadow-xs'
+                            : 'border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-700'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 font-medium">
+                          <Terminal className="w-3.5 h-3.5" />
+                          <span>本机环境 (Local)</span>
+                        </div>
+                        <p
+                          className={`text-[10.5px] leading-relaxed ${
+                            transport === 'local' ? 'text-zinc-300' : 'text-zinc-400'
+                          }`}
+                        >
+                          默认模式，直接在本机环境运行工具与 Shell。
+                        </p>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setTransport('ssh')}
+                        className={`flex flex-col items-start gap-1 p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                          transport === 'ssh'
+                            ? 'border-zinc-900 bg-zinc-900 text-white shadow-xs'
+                            : 'border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-700'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 font-medium">
+                          <Server className="w-3.5 h-3.5" />
+                          <span>SSH 远端主机</span>
+                        </div>
+                        <p
+                          className={`text-[10.5px] leading-relaxed ${
+                            transport === 'ssh' ? 'text-zinc-300' : 'text-zinc-400'
+                          }`}
+                        >
+                          透明分流到远程机器，无需在远端安装 Node。
+                        </p>
+                      </button>
+                    </div>
+
+                    {transport === 'ssh' && (
+                      <div className="rounded-xl border border-zinc-200/90 bg-zinc-50/50 p-3.5 space-y-3 animate-in fade-in">
+                        <div className="grid grid-cols-3 gap-2">
+                          <div className="col-span-2">
+                            <label className="block text-[11px] font-medium text-zinc-600 mb-1">
+                              主机地址 (Host) *
+                            </label>
+                            <input
+                              type="text"
+                              value={sshHost}
+                              onChange={(e) => setSshHost(e.target.value)}
+                              placeholder="192.168.1.100 或 example.com"
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-200 bg-white text-xs outline-none focus-visible:border-zinc-400"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-zinc-600 mb-1">
+                              端口 (Port)
+                            </label>
+                            <input
+                              type="number"
+                              value={sshPort}
+                              onChange={(e) => setSshPort(e.target.value)}
+                              placeholder="22"
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-200 bg-white text-xs outline-none focus-visible:border-zinc-400"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] font-medium text-zinc-600 mb-1">
+                              用户名 (User，可选)
+                            </label>
+                            <input
+                              type="text"
+                              value={sshUser}
+                              onChange={(e) => setSshUser(e.target.value)}
+                              placeholder="例如 root 或 ubuntu"
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-200 bg-white text-xs outline-none focus-visible:border-zinc-400"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-zinc-600 mb-1">
+                              私钥路径 (Identity File，可选)
+                            </label>
+                            <input
+                              type="text"
+                              value={sshIdentityFile}
+                              onChange={(e) => setSshIdentityFile(e.target.value)}
+                              placeholder="~/.ssh/id_rsa 或绝对路径"
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-200 bg-white text-xs outline-none focus-visible:border-zinc-400 font-mono text-[11px]"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-medium text-zinc-600 mb-1">
+                            远端工作目录 (Remote CWD) *
+                          </label>
+                          <input
+                            type="text"
+                            value={sshCwd}
+                            onChange={(e) => setSshCwd(e.target.value)}
+                            placeholder="必填远端绝对路径，例如 /root/project"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-zinc-200 bg-white text-xs outline-none focus-visible:border-zinc-400 font-mono text-[11px]"
+                          />
+                          <p className="mt-1 text-[10.5px] text-zinc-400">
+                            Bot 在远端主机执行文件读写、命令运行等操作时的根工作目录。
+                          </p>
+                        </div>
+
+                        {/* SSH 认证与探针操作区 */}
+                        <div className="border-t border-zinc-200/60 pt-2.5 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] font-medium text-zinc-600">远端主机认证与连接</span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={scanLoading || !sshHost.trim()}
+                                onClick={handleScanHostKey}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-200 bg-white text-[11px] text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 cursor-pointer"
+                              >
+                                {scanLoading ? (
+                                  <RefreshCw className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Key className="w-3 h-3 text-zinc-500" />
+                                )}
+                                <span>扫描主机指纹</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={probeLoading || !sshHost.trim()}
+                                onClick={handleProbe}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-200 bg-white text-[11px] text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 cursor-pointer"
+                              >
+                                {probeLoading ? (
+                                  <RefreshCw className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Terminal className="w-3 h-3 text-zinc-500" />
+                                )}
+                                <span>测试连接 (Probe)</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleForgetHostKey}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] text-zinc-400 hover:text-red-600 cursor-pointer"
+                                title="清除已知主机记录"
+                              >
+                                清除指纹
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* 操作反馈消息 */}
+                          {sshOpMessage && (
+                            <div
+                              className={`p-2 rounded-lg text-[11px] flex items-start gap-1.5 leading-snug ${
+                                sshOpMessage.type === 'success'
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80'
+                                  : 'bg-red-50 text-red-700 border border-red-200/80'
+                              }`}
+                            >
+                              {sshOpMessage.type === 'success' ? (
+                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                              ) : (
+                                <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                              )}
+                              <span>{sshOpMessage.text}</span>
+                            </div>
+                          )}
+
+                          {/* 扫描到的指纹卡片 */}
+                          {scannedKeys && (
+                            <div className="p-2.5 rounded-lg border border-amber-200/80 bg-amber-50/60 space-y-2">
+                              <div className="flex items-center justify-between">
+                                <span className="text-[11px] font-medium text-amber-800">
+                                  检测到远端主机公钥指纹：
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={acceptingKey}
+                                  onClick={handleAcceptHostKey}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-700 text-white text-[10.5px] font-medium hover:bg-amber-800 disabled:opacity-50 cursor-pointer"
+                                >
+                                  {acceptingKey ? (
+                                    <RefreshCw className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <ShieldCheck className="w-3 h-3" />
+                                  )}
+                                  <span>信任并接受此指纹</span>
+                                </button>
+                              </div>
+                              <ul className="space-y-1">
+                                {scannedKeys.fingerprints.map((fp, i) => (
+                                  <li
+                                    key={i}
+                                    className="font-mono text-[10px] text-amber-900 bg-white/70 px-2 py-0.5 rounded border border-amber-100 break-all select-all"
+                                  >
+                                    {fp}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+
+                          {/* 探针详细返回 */}
+                          {probeResult && probeResult.ok && (
+                            <div className="p-2.5 rounded-lg border border-emerald-200/80 bg-emerald-50/50 space-y-1 text-[11px] text-emerald-800">
+                              <div className="flex items-center gap-1.5 font-medium">
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                                <span>握手探针成功</span>
+                              </div>
+                              <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[10.5px] text-emerald-700 font-mono">
+                                <div>平台: {probeResult.platform} ({probeResult.arch})</div>
+                                <div>家目录: {probeResult.home}</div>
+                              </div>
+                              {probeResult.warnings && probeResult.warnings.length > 0 && (
+                                <p className="text-[10px] text-amber-600">
+                                  警告: {probeResult.warnings.join('; ')}
+                                </p>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   <section className="space-y-2 border-t border-zinc-100 pt-4" aria-labelledby="edit-bot-skills">

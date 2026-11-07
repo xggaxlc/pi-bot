@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { PATHS, botDir, botHome, botMemoryDir, botSkillsDir, ensureDir } from '../config.js';
 import { ensureFile, readJson, readText, readYaml, writeJson, writeTextAtomic, writeYaml } from '../util/files.js';
@@ -11,7 +12,7 @@ import {
   type BotTemplateSummary,
 } from './templates.js';
 import { DEFAULT_SECURITY } from './security.js';
-import type { BotConfig, BotGroup, BotShape, GlobalChange, ThinkingLevel, WorkspaceConfig } from './types.js';
+import type { BotConfig, BotExecutionConfig, BotGroup, BotShape, GlobalChange, ThinkingLevel, WorkspaceConfig } from './types.js';
 
 /**
  * The user already has a template at this id. Thrown by `saveAsTemplate` instead of overwriting it: the id comes
@@ -33,7 +34,49 @@ export class TemplateNotFoundError extends Error {
   }
 }
 
-const BOT_FIELDS = ['id', 'name', 'title', 'avatar', 'model', 'thinkingLevel', 'group', 'workspace', 'plugins', 'security', 'approvalMode', 'overrides', 'maxDepth', 'createdAt', 'updatedAt'];
+const BOT_FIELDS = ['id', 'name', 'title', 'avatar', 'model', 'thinkingLevel', 'group', 'workspace', 'plugins', 'security', 'approvalMode', 'overrides', 'maxDepth', 'execution', 'createdAt', 'updatedAt'];
+
+export function validateExecutionConfig(execution?: BotExecutionConfig): void {
+  if (!execution) return;
+  if (execution.transport === 'ssh') {
+    if (!execution.ssh) {
+      throw new Error('配置了 SSH 运行环境，但缺少 SSH 连接参数');
+    }
+    const { host, port, cwd, identityFile } = execution.ssh;
+    if (!host || typeof host !== 'string' || !host.trim()) {
+      throw new Error('SSH 主机地址 (host) 不能为空');
+    }
+    if (!cwd || typeof cwd !== 'string' || !cwd.trim()) {
+      throw new Error('远端工作目录 (cwd) 不能为空');
+    }
+    const isAbsolute = cwd.startsWith('/') || /^[a-zA-Z]:[/\\]/.test(cwd);
+    if (!isAbsolute) {
+      throw new Error(`远端工作目录 (cwd) 必须是绝对路径，当前为: ${cwd}`);
+    }
+    if (port !== undefined && port !== null) {
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        throw new Error(`SSH 端口号必须是 1 到 65535 之间的整数，当前为: ${port}`);
+      }
+    }
+    if (identityFile && identityFile.trim()) {
+      const expandedPath = identityFile.startsWith('~/')
+        ? path.join(os.homedir(), identityFile.slice(2))
+        : identityFile;
+      if (!fs.existsSync(expandedPath)) {
+        throw new Error(`私钥文件不存在: ${identityFile}`);
+      }
+      try {
+        const stat = fs.statSync(expandedPath);
+        if (!stat.isFile()) {
+          throw new Error(`私钥路径必须指向普通文件: ${identityFile}`);
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message.includes('私钥路径必须指向普通文件')) throw err;
+        throw new Error(`无法访问私钥文件: ${identityFile}`);
+      }
+    }
+  }
+}
 
 function slug(value: string): string {
   return (
@@ -128,6 +171,7 @@ export class DomainStore {
       approvalMode: raw.approvalMode === 'off' ? 'off' : undefined,
       overrides: raw.overrides,
       maxDepth: raw.maxDepth,
+      execution: raw.execution,
       createdAt: raw.createdAt ?? fs.statSync(file).mtimeMs,
       updatedAt: raw.updatedAt ?? raw.createdAt ?? Date.now(),
     };
@@ -140,6 +184,7 @@ export class DomainStore {
   }
 
   saveBot(bot: BotConfig): BotConfig {
+    validateExecutionConfig(bot.execution);
     ensureDir(botDir(bot.id));
     ensureDir(botMemoryDir(bot.id));
     ensureDir(botSkillsDir(bot.id));

@@ -34,6 +34,17 @@ export interface ModelInfo {
   thinkingLevels: ThinkingLevel[];
 }
 
+export interface BotExecutionConfig {
+  transport?: 'local' | 'ssh';
+  ssh?: {
+    host: string;
+    user?: string;
+    port?: number;
+    identityFile?: string;
+    cwd: string;
+  };
+}
+
 export interface BotConfig {
   id: string;
   name: string;
@@ -41,6 +52,7 @@ export interface BotConfig {
   avatar: BotAvatar;
   model?: ModelRef;
   thinkingLevel?: ThinkingLevel;
+  execution?: BotExecutionConfig;
   group?: string | null;
   workspace?: string | null;
   plugins?: Record<string, unknown>;

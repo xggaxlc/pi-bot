@@ -28,6 +28,18 @@ export interface PluginOverride {
   config?: Record<string, Record<string, unknown>>;
 }
 
+/** Execution environment configuration for a bot (local vs. remote SSH via pi-env). */
+export interface BotExecutionConfig {
+  transport?: 'local' | 'ssh';
+  ssh?: {
+    host: string;
+    user?: string;
+    port?: number;
+    identityFile?: string;
+    cwd: string; // 必填，远端绝对路径，即该 Bot 的工作目录
+  };
+}
+
 export interface BotConfig {
   id: string;
   name: string;
@@ -35,6 +47,7 @@ export interface BotConfig {
   avatar: BotAvatar;
   model?: ModelRef;
   thinkingLevel?: ThinkingLevel;
+  execution?: BotExecutionConfig;
   /**
    * Sidebar folder. A group is only a name: it does not share memory or assign tasks.
    * `null` means the bot sits in no group.

@@ -33,6 +33,7 @@ import type { CreateScheduledTaskInput, UpdateScheduledTaskPatch } from './runti
 import { createLogger } from './log.js';
 import type { MemoryOp, MemoryScope } from './memory/store.js';
 import type { BotConfig, ThinkingLevel } from './domain/types.js';
+import { HostKeyChangedError, HostKeyUnknownError, SshError } from '@earendil-works/pi-env';
 
 const log = createLogger('server');
 const app = new Hono();
@@ -365,12 +366,17 @@ app.patch('/api/bots/:id', async (c) => {
     });
     if (!written.ok) return c.json({ error: written.message }, 400);
   }
-  const next = platform.store.saveBot({
-    ...existing,
-    ...patch,
-    id,
-    model: resolvedModel,
-  });
+  let next: BotConfig;
+  try {
+    next = platform.store.saveBot({
+      ...existing,
+      ...patch,
+      id,
+      model: resolvedModel,
+    });
+  } catch (error) {
+    return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+  }
   if (typeof soul === 'string') platform.store.writeSoul(id, soul);
 
   // A folder move does not change the prompt. Model, thinking, persona, name, and memory do.
@@ -389,9 +395,77 @@ app.patch('/api/bots/:id', async (c) => {
 app.delete('/api/bots/:id', async (c) => {
   const id = c.req.param('id');
   if (!platform.store.getBot(id)) return c.json({ error: 'Bot 不存在' }, 404);
+  platform.closeSshConnection(id);
   await platform.deleteScheduledTasksForBot(id);
   platform.store.deleteBot(id);
   return c.json({ ok: true });
+});
+
+// ------------------------------------------------------------------- execution (SSH / pi-env)
+app.post('/api/bots/:id/execution/scan', async (c) => {
+  const botId = c.req.param('id');
+  if (!platform.store.getBot(botId)) return c.json({ error: 'Bot 不存在' }, 404);
+  try {
+    const result = await platform.scanExecutionHostKey(botId);
+    return c.json(result);
+  } catch (err) {
+    if (err instanceof HostKeyChangedError) {
+      return c.json({ error: '主机密钥已变动，可能存在风险，请清除已知密钥后再重新扫描', code: 'host_key_changed' }, 409);
+    }
+    if (err instanceof SshError) {
+      return c.json({ error: err.message, code: 'ssh_error', stderr: err.stderr }, 400);
+    }
+    return c.json({ error: err instanceof Error ? err.message : String(err), code: 'scan_failed' }, 400);
+  }
+});
+
+app.post('/api/bots/:id/execution/accept', async (c) => {
+  const botId = c.req.param('id');
+  if (!platform.store.getBot(botId)) return c.json({ error: 'Bot 不存在' }, 404);
+  const body = ((await c.req.json().catch(() => ({}))) || {}) as { lines?: string[] };
+  if (!Array.isArray(body.lines) || body.lines.length === 0) {
+    return c.json({ error: '缺少主机密钥行 (lines)', code: 'invalid_lines' }, 400);
+  }
+  try {
+    await platform.acceptExecutionHostKey(botId, body.lines);
+    return c.json({ ok: true });
+  } catch (err) {
+    if (err instanceof HostKeyChangedError) {
+      return c.json({ error: '主机密钥与现有记录冲突，请先清除已知密钥', code: 'host_key_changed' }, 409);
+    }
+    return c.json({ error: err instanceof Error ? err.message : String(err), code: 'accept_failed' }, 400);
+  }
+});
+
+app.post('/api/bots/:id/execution/forget', async (c) => {
+  const botId = c.req.param('id');
+  if (!platform.store.getBot(botId)) return c.json({ error: 'Bot 不存在' }, 404);
+  try {
+    await platform.forgetExecutionHostKey(botId);
+    return c.json({ ok: true });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err), code: 'forget_failed' }, 400);
+  }
+});
+
+app.post('/api/bots/:id/execution/probe', async (c) => {
+  const botId = c.req.param('id');
+  if (!platform.store.getBot(botId)) return c.json({ error: 'Bot 不存在' }, 404);
+  try {
+    const result = await platform.probeExecution(botId);
+    return c.json({ ok: true, ...result });
+  } catch (err) {
+    if (err instanceof HostKeyUnknownError) {
+      return c.json({ error: '主机密钥未受信任，请先扫描并接受主机指纹', code: 'host_key_unknown' }, 409);
+    }
+    if (err instanceof HostKeyChangedError) {
+      return c.json({ error: '主机密钥已变动，可能存在风险，请清除已知密钥后再重新扫描', code: 'host_key_changed' }, 409);
+    }
+    if (err instanceof SshError) {
+      return c.json({ error: err.message, code: 'ssh_error', stderr: err.stderr }, 400);
+    }
+    return c.json({ error: err instanceof Error ? err.message : String(err), code: 'probe_failed' }, 400);
+  }
 });
 
 app.post('/api/bots/:id/clone', async (c) => {
