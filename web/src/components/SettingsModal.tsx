@@ -25,6 +25,7 @@ import {
   triggerSummary,
 } from './settings/SettingControl';
 import { ModelCompactionTable } from './settings/ModelCompactionTable';
+import { ProvidersTab } from './settings/ProvidersTab';
 import { SecurityTab } from './settings/SecurityTab';
 import { SkillsTab } from './settings/SkillsTab';
 import { TemplatesPanel } from './settings/TemplatesPanel';
@@ -45,14 +46,17 @@ interface SettingsModalProps {
   /** 模板列表（`bootstrap.templates`）：由 App 传下来，删/改名后由 `onTemplatesChanged` 重拉。 */
   templates?: BotTemplateSummary[];
   onTemplatesChanged?: () => void | Promise<void>;
+  /** 厂商凭证/模型变动后触发全局刷新模型列表。 */
+  onProvidersChanged?: () => void | Promise<void>;
   /** 「用此模板建 Bot」：关掉设置、打开建 Bot 弹窗并预选模板（上一级负责）。 */
   onUseTemplate?: (template: BotTemplateSummary) => void;
 }
 
-type TabId = 'general' | 'context' | 'limits' | 'security' | 'skills' | 'templates' | 'data' | 'about';
+type TabId = 'general' | 'providers' | 'context' | 'limits' | 'security' | 'skills' | 'templates' | 'data' | 'about';
 
 const TABS: Array<{ id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'general', label: '通用', icon: SlidersHorizontal },
+  { id: 'providers', label: '模型厂商', icon: Cpu },
   { id: 'context', label: '上下文', icon: Gauge },
   { id: 'limits', label: '运行限制', icon: Timer },
   { id: 'security', label: '安全', icon: ShieldAlert },
@@ -75,6 +79,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   allBots,
   templates = [],
   onTemplatesChanged,
+  onProvidersChanged,
   onUseTemplate,
 }) => {
   const [tab, setTab] = useState<TabId>('general');
@@ -418,7 +423,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
 
             <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 py-4 text-xs">
-              {tab === 'skills' ? (
+              {tab === 'providers' ? (
+                <ProvidersTab
+                  onProvidersChanged={async () => {
+                    if (onProvidersChanged) {
+                      await onProvidersChanged();
+                    }
+                    api<Array<{ id: string; provider: string }>>('/api/models')
+                      .then((list) => setModels(Array.isArray(list) ? list : []))
+                      .catch(() => {});
+                  }}
+                />
+              ) : tab === 'skills' ? (
                 <SkillsTab botId={activeBot?.id ?? null} />
               ) : tab === 'templates' ? (
                 // 不依赖 settings payload：模板列表来自 bootstrap，删/改名后整页重拉（D51）。
@@ -549,7 +565,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          {tab !== 'skills' && tab !== 'templates' && (
+          {tab !== 'skills' && tab !== 'templates' && tab !== 'providers' && (
           <div className="px-4 sm:px-6 py-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] border-t border-zinc-100 bg-[#fafafa] flex items-center justify-between gap-3">
             <div className="min-w-0 flex items-center gap-1.5 text-[11px]">
               {error ? (

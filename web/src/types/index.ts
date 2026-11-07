@@ -423,3 +423,48 @@ export interface SecurityPayload {
   presets: Record<SecurityPreset, Record<Capability, Decision>>;
 }
 
+export interface ProviderSummaryModel {
+  id: string;
+  name: string;
+  contextWindow?: number;
+  reasoning?: boolean;
+}
+
+export interface ProviderSummary {
+  id: string;
+  name: string;
+  api?: string;
+  baseUrl?: string;
+  hasKey: boolean;
+  apiKeyEnv?: string;
+  apiKeyMask?: string;
+  headers?: Record<string, string>;
+  models: ProviderSummaryModel[];
+}
+
+export interface ProviderModelInput {
+  id: string;
+  name?: string;
+  contextWindow?: number;
+  maxTokens?: number;
+  reasoning?: boolean;
+  input?: ('text' | 'image')[];
+}
+
+export interface ProviderInput {
+  name?: string;
+  api?: string;
+  baseUrl?: string;
+  apiKey?: string | null;
+  headers?: Record<string, string>;
+  models?: ProviderModelInput[];
+  [key: string]: unknown;
+}
+
+export interface ProviderProbeResult {
+  ok: boolean;
+  status: number;
+  error?: string;
+}
+
+

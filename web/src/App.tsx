@@ -918,6 +918,7 @@ export default function App() {
           onUpdateBot={handleUpdateBot}
           templates={templates}
           onTemplatesChanged={loadBootstrap}
+          onProvidersChanged={loadBootstrap}
           onUseTemplate={(template) => {
             // 关掉设置、带着这个模板打开建 Bot 弹窗：两件事在同一个手势里完成。
             setSettingsOpen(false);

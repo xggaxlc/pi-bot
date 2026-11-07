@@ -1,4 +1,12 @@
-import type { ScheduleKind, ScheduledTask, ScheduledTaskRun, ThreadEntry } from '../types';
+import type {
+  ProviderInput,
+  ProviderProbeResult,
+  ProviderSummary,
+  ScheduleKind,
+  ScheduledTask,
+  ScheduledTaskRun,
+  ThreadEntry,
+} from '../types';
 
 export interface ApiOptions extends Omit<RequestInit, 'body'> {
   body?: any;
@@ -251,3 +259,32 @@ export function deleteMemoryTopic(
     },
   );
 }
+
+// ------------------------------------------------------------- providers
+export function listProviders(): Promise<ProviderSummary[]> {
+  return api<ProviderSummary[]>('/api/providers');
+}
+
+export function updateProvider(id: string, input: ProviderInput): Promise<ProviderSummary> {
+  return api<ProviderSummary>(`/api/providers/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: input,
+  });
+}
+
+export function deleteProvider(id: string): Promise<{ ok: boolean; id: string }> {
+  return api<{ ok: boolean; id: string }>(`/api/providers/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function probeProvider(
+  id: string,
+  draft?: { apiKey?: string; baseUrl?: string; headers?: Record<string, string> },
+): Promise<ProviderProbeResult> {
+  return api<ProviderProbeResult>(`/api/providers/${encodeURIComponent(id)}/probe`, {
+    method: 'POST',
+    body: draft,
+  });
+}
+
