@@ -97,7 +97,8 @@ test('chunks: the FTS index is pruned with the table (no phantom rows, integrity
   assert.equal(match('OLDCHUNKMARKER'), 0, 'a deleted chunk leaves no rowid behind in the index');
   assert.ok(match('KEEPCHUNKMARKER') > 0, 'kept chunks are still searchable');
 
-  // `integrity-check` on an external-content table compares the index against `chunks` and throws on a mismatch.
+  // Kept as a smoke test only: `integrity-check` does NOT detect a rowid left behind in the index (measured — it
+  // still reports ok against a dirty index). The `match()` assertions above are the real check.
   assert.doesNotThrow(() => platform.memoryDb.db.exec("INSERT INTO chunks_fts(chunks_fts) VALUES('integrity-check')"));
 });
 

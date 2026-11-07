@@ -371,8 +371,12 @@ export class MemoryDb {
    * durable entry id as text (numeric), so the cast orders it numerically rather than lexically ('9' < '10').
    *
    * `chunks_fts` is external-content with **no triggers** (writes are manual — see `indexChunk`), so every row
-   * removed from `chunks` has to be deleted from the index too, or the index keeps rowids the content table no
-   * longer has (search returns phantom hits and `integrity-check` fails).
+   * removed from `chunks` has to be deleted from the index too. Forget that and the index keeps a rowid the
+   * content table no longer has: a search then **matches a chunk that does not exist**.
+   *
+   * `INSERT INTO chunks_fts(chunks_fts) VALUES('integrity-check')` does **not** catch that — measured against a
+   * deliberately dirty index (main table 0 rows, one phantom `match()` hit) it still reports ok. So a self-test
+   * has to assert `match()` returns 0 for the deleted text; the integrity check cannot stand in for it.
    */
   pruneChunks(keepPerConversation = CHUNKS_PER_CONVERSATION): { removed: number; conversations: number } {
     if (keepPerConversation < 1) return { removed: 0, conversations: 0 };

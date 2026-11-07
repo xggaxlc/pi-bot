@@ -1864,20 +1864,6 @@ export class Platform {
   }
 
   /**
-   * Startup reconciliation between the board and the harness.
-   *
-   * A phase that throws (target bot deleted, its `home` unreadable) leaves the board row `running` forever, and
-   * `runtime.concurrency` counts those rows — so stale rows silently lock a bot out of new work. Here every
-   * non-terminal row is checked against the harness' live tasks; rows with no live task are marked failed.
-   *
-   * Deliberately conservative:
-   * - rows without `runtimeTaskId` are **skipped**: `assignTask` writes the board first and the runtime id right
-   *   after the create commit, so an empty id cannot be judged from here (a crash inside that window looks the
-   *   same as a row about to be dispatched);
-   * - terminal rows are never touched, so this is idempotent and safe to run on every start;
-   * - any failure (inspect or write) only logs: a reconciliation bug must not keep the platform from starting.
-   */
-  /**
    * Retention (D43). Three tables grow without bound and none of them is a source of truth: `memory.db`'s
    * `chunks` (a derived search index — rebuildable from the transcript), `bot.db`'s `audit` (a log) and its
    * answered `approvals` (history). Trim them once per start.
@@ -1924,6 +1910,20 @@ export class Platform {
     return result;
   }
 
+  /**
+   * Startup reconciliation between the board and the harness.
+   *
+   * A phase that throws (target bot deleted, its `home` unreadable) leaves the board row `running` forever, and
+   * `runtime.concurrency` counts those rows — so stale rows silently lock a bot out of new work. Here every
+   * non-terminal row is checked against the harness' live tasks; rows with no live task are marked failed.
+   *
+   * Deliberately conservative:
+   * - rows without `runtimeTaskId` are **skipped**: `assignTask` writes the board first and the runtime id right
+   *   after the create commit, so an empty id cannot be judged from here (a crash inside that window looks the
+   *   same as a row about to be dispatched);
+   * - terminal rows are never touched, so this is idempotent and safe to run on every start;
+   * - any failure (inspect or write) only logs: a reconciliation bug must not keep the platform from starting.
+   */
   async reconcileBoardTasks(): Promise<{ failed: number; skipped: number }> {
     const result = { failed: 0, skipped: 0 };
     // Before `start()` there is no harness (`this.harness!`), and `inspect` would throw a TypeError that reads
