@@ -16,54 +16,49 @@
 9. #8 定时任务（用户标注非常重要，但不插队）
 10. 其余（#1 #2 #3 #6 #7 #9）按需插入
 
-## 0. Bot 对话的后台 subagent（进行中）
+## 0. Bot 对话的后台 subagent — 已完成（2026-11-07）
 - 目标：Bot 收到消息 → 立即 ack（"正在处理"）→ 实际工作交给 `background: true` 的子会话 → reporter 投回结果。
 - 前置：M1（任务改在 Bot 自己的会话执行）已完成；M2 前端渲染；M3 后台任务。
 - 参考：`docs/prd-bot-messaging.md` §8、§14.4（anchor / worker / reporter 三角色）。
 - 并发上限已可配置：`runtime.concurrency`（默认 2）改成可被 Bot 覆盖，派活守卫读 `resolveSettings(target)`（D55）。
-- 状态：**方向变更已折叠（D55，不做版本号）**：同一任务队列里永远只有最新一条待执行的变更（`change:<id>:<token>`
-  + 先投后撤），token 只存在库里（`tasks.pending_change_id`），模型、工具输出、API、UI 都看不到。
-- 历史：**方向已改（D54）** —— 不再"每个任务都建 worker"，改成 **Bot 自主判断**：`continue_in_background` 把剩余的活
-  搬进属于这个任务自己的 worker，A 等 B **宣布**完成才收回执。已完成的底座：加列与 `executionConversationId` 读路径、
-  `hideLegacy` 只归档无引用的 task 线程、取消语义（含 worker 在子树里一起停）。
-- 本期三步（D54）：
-  1. ✅ **工具 + worker 创建 + 挂起等宣布**（本次）：`continue_in_background`（spec/title/done、立即返回、无任务驱动时拒绝）、
-     `ownership.kind='task'` + `applyThread` + 同一行写 `workerConversationId`、`run` 停在 `awaiting`（durable sleep，15s 轮询）、
-     宣布入口 `announceTask`、三处直读收口、取消钉住、重启对账不判死。
-  2. ✅ **`worker-done` 投回 B**（本次，D57）：worker 每轮结束只叫醒发起方（`followUp`，每轮一个 requestId，重放不双份），
-     不把这一轮当结果；失败轮也投、取消也投（正文区分），不做定时巡检之类的兜底。
-  3. ✅ **多轮复用 + 上限 + `finish_task`**（本次，D57）：同一 worker 复用（`fresh: true` 才另开）、轮次上限 5、
-     `finish_task` 接上 `announceTask`（转后台的任务终于能真正结束，不再只是 180 分钟超时）、attach 顺序修正（submit 成功后才写行）。
-  4. **右侧「执行中」面板**：订阅 worker 并把过程渲染出来（worker 目前不进侧栏）。
-- = **roadmap P1（worker 会话）**，同一件事的两个说法（见 `docs/architecture-roadmap.md` §4 P1、D40）
+- 状态：**已完成（D54–D60，commit `cb431af` 已上线）**
+  1. ✅ **自主转后台与控制权闭环**：`continue_in_background`（自主判定转入后台）、`cancel_worker`（停当前轮保任务行）、`message_worker`（steer 投递带折叠）；
+  2. ✅ **跨 Bot 隔离红线**：跨 Bot 消息一律进执行方 DM（`task.conversationId`），外部严禁直透别人的 worker 会话；
+  3. ✅ **叫醒与宣布机制**：`worker-done` 以 `followUp` 唤醒发起方验收；`finish_task` 为后台任务终结与宣布结果的唯一出口；单任务最多复用 5 轮。
+  4. ✅ **运行时状态投影**：右侧 Inspector 活跃任务抽屉只展示 running/queued 任务，历史归档按需折叠。
 
-## 1. 侧边栏改为不脱离文档流
-- 现状：`Sidebar` 是 `fixed`（移动端抽屉）/ `md:static`，桌面端占位但交互上仍像浮层。
-- 期望：桌面端把它做成**占据内容区域的常驻栏**（不覆盖内容、可一直开着），移动端仍保持抽屉。
-- 涉及：`web/src/components/Sidebar.tsx`（`aside` 的 `fixed inset-y-0` / `md:static`）、`web/src/App.tsx` 布局容器。
-- 状态：`待做`
+## 1. 侧边栏改为不脱离文档流 — 进行中
+- 现状：右侧「检查器 (Inspector)」面板最初为 `fixed` 浮层抽屉，且存在 Tailwind 类名失效导致全屏占满的问题。
+- 期望：桌面端把它做成**占据右侧内容区域的常驻栏**（双栏文档流自适应，展开时聊天区平滑挤压收缩，折叠时聊天区占满），移动端保持带遮罩抽屉且最大宽度不超过 85vw。
+- 涉及：`web/src/components/ChatArea.tsx`（水平双栏 flex 容器闭合层级修正）、`web/src/components/RightTaskPanel.tsx`（`md:static md:w-[360px]`）。
+- 状态：`进行中`（`feat/inspector-sidebar-layout` 开发中）
 
 ## 2. ~~侧边栏的"协作任务"改造成 TODO 面板~~ —— 不做（用户 2026-11-07 决定）
 - 理由：和看板模型重复（`bot.db` 的 tasks 已经是任务列表，`RightTaskPanel` 在展示它），再叠一个独立 todo store 只会出现"两边各一套状态"。
 
-## 3. 思考（thinking）的展示开关
+## 3. 思考（thinking）的展示开关 — 已完成（2026-11-07）
 - 需求：全局设置 + Bot 级设置里，各有一个"是否显示思考过程"与"思考 UI 如何展示"的开关。
-- 依赖：设置分层（`src/domain/settings.ts` SETTINGS 注册表）已就绪，加 spec 即可；thinking 内容目前在 `liveState.partial` / entry 里。
-- 状态：`待做`
+- 实现：
+  1. `SETTINGS` 注册 `ui.showThinking`（布尔型，默认 `true`，可覆盖）；
+  2. `SettingsModal` 通用 Tab 自动提供全局开关；
+  3. `EditBotModal` 提供 Bot 级覆盖选项（跟随全局 / 强制开启 / 强制关闭）；
+  4. `MessageRenderer` 在关闭时彻底剥离 `<think>` 标签，流式中间态优雅回退；
+  5. 扩展至工具调用展示开关 `ui.showTools`（默认关闭）。
+- 状态：**已完成**（commit `e3173f2`，全量测试通过）
 
 ## 4. Chat 显示上下文用量（圆环）—— 已完成
 - 需求：聊天窗口显示当前上下文大小 / 已用比例，用**圆环图**表示，hover 显示文字版百分比与具体 token 数。
 - 数据来源：`pi.usage`（usage/spend）与模型 `contextWindow`（`/api/models` 已暴露 `contextWindow`），当前 compaction 阈值也在设置里。
 - 状态：**已完成**（圆环已上线；D56 之后压缩 gate 也用同一个真实 usage 口径，两边不会再打架）
 
-## 5. 聊天输入框与排队编辑打字卡顿（性能）
+## 5. 聊天输入框与排队编辑打字卡顿（性能）— 部分完成
 - 现象：用户在 chat 主输入框打字明显卡顿，**同时排队消息列表点「编辑」以及在排队编辑框中打字也明显卡顿**（用户 2026-11-07 强调）。
 - 根因：`ChatArea.tsx` 超过 1400 行，主输入框草稿以及排队消息编辑草稿（`editDraft`、`editingQueueId`）全部挂在 `ChatArea` 根组件的 state 上。每次按键或点击编辑，包含几百条历史消息、工具卡片、Radix Hint 的整个 `ChatArea` 全量重渲；且 SSE 每次推增量也会打断输入。
-- 方案：
-  1. 排队消息项编辑拆成自闭环独立组件（如 `QueuedMessageItem`），其 `isEditing` 与 `editDraft` 状态留在组件内部，按键不触发父级 `ChatArea` 重渲，保存时才回调父级；
-  2. 底部主输入框拆成独立组件（`ChatInputBar`），自身维护打字草稿；
-  3. 历史消息列表渲染区用 `React.memo` 隔离，避免输入法按键和状态抖动波及整个时间线。
-- 状态：`待做`
+- 落地进展：
+  1. ✅ **排队消息性能隔离（已完成，commit `ca998c9`）**：排队项独立封装为 `QueuedMessageRow`，编辑态与打字草稿内部自闭环，彻底消灭排队编辑卡顿，并支持排队打断、图片删/看；
+  2. ⏳ **底部主输入框拆分（待做）**：底部输入框拆为独立组件（`ChatInputBar`），自身维护打字草稿；
+  3. ⏳ **历史消息列表 memo 隔离（待做）**：历史时间线容器做 `React.memo`，避免外部重渲波及聊天流。
+- 状态：`进行中`
 
 ## 6. 服务端压缩/裁剪图片
 - 现状：客户端降采样（webp/jpeg 候选、压不小回退原图），服务端仅做 2000px 硬拒绝。
@@ -108,15 +103,13 @@
 
 ---
 
-## 11. 审批策略改成可配置（安全能力按 Bot / 全局设置）
-- 现状：能力决策写死在 `src/domain/security.ts` 的默认表里（如 `fs.read.outside: 'ask'`、`shell: 'ask'`），只有 `bot.yaml` 的 `security.rules` 能逐 Bot 覆盖，界面上没有入口。
-- 实际踩到的问题：无人值守（用户离开/夜里跑任务）时 `ask` 等于"静默挂死" —— 审批卡片没人点，任务等到超时才失败，还可能重复重试。当时只能手工把 tester/dev 的 `fs.read.outside` 改成 `deny` 应急。
-- 需求：把每个能力的决策做成**可配置**：
-  - 全局默认（`settings.yaml` 新设置项，或在「安全」tab 里按能力列出 dropdown：allow / ask / deny）
-  - Bot 级覆盖（`bot.yaml` 的 `security.rules`，界面上可编辑）
-  - 额外需要一个「无人值守模式」开关：打开后所有 `ask` 降级为 `deny`（或按配置批量降级），避免挂死。
-- 相关代码：`src/domain/security.ts`（`CAPABILITIES` / 默认表）、`src/domain/settings.ts`（新增设置项）、`src/components/SettingsModal.tsx`（安全 tab 目前是「即将上线」占位）、`EditBotModal.tsx`（安全规则编辑）。
-- 状态：`待做`
+## 11. 审批策略改成可配置（安全能力按 Bot / 全局设置）— 已完成（2026-11-07）
+- 现状：能力决策原本硬编码在默认表中，无人值守时 `ask` 容易挂死任务。
+- 实现：
+  1. 全局设置「安全」Tab 上线，支持 9 项能力微调、高危命令列表编辑与预设模版；
+  2. `bot.yaml` 支持安全规则覆盖；
+  3. **无人值守模式（`unattended: true`）** 上线：自动将 `ask` 降级为阻断 `deny`，彻底解决夜间任务挂死问题。
+- 状态：**已完成**（commit `f797f13` 已合入 master）
 
 ---
 
