@@ -29,13 +29,14 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
 }) => {
   const [showArchived, setShowArchived] = useState(false);
 
-  // 判定规则：拥有 workerConversationId、任务深度 > 1、或当前 Bot 派生的后台计算线程
+  // 判定规则：必须是当前 Bot 作为执行方（toBotId === activeBot.id），且拥有独立后台 Worker 线程或子任务
+  // 坚决排除：当前 Bot 只是发起/委派方的跨 Bot 任务（属于 CollaborationsSection）
   const subagentTasks = useMemo(() => {
+    if (!activeBot) return [];
     return tasks.filter((t) => {
-      const isSubagent = Boolean(t.workerConversationId) || t.depth > 1 || t.fromBotId === t.toBotId;
-      if (!isSubagent) return false;
-      if (!activeBot) return true;
-      return t.toBotId === activeBot.id || t.fromBotId === activeBot.id;
+      // 绝对排除：不是当前 Bot 执行的任务坚决不属于当前 Bot 的后台子 Agent
+      if (t.toBotId !== activeBot.id) return false;
+      return Boolean(t.workerConversationId) || t.fromBotId === t.toBotId || t.depth > 1;
     });
   }, [tasks, activeBot]);
 

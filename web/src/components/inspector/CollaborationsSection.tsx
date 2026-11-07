@@ -28,12 +28,22 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
 }) => {
   const [showArchived, setShowArchived] = useState(false);
 
-  // 判定规则：跨 Bot 任务（fromBotId !== toBotId），且与当前 Bot 相关
+  // 判定规则：跨 Bot 任务（fromBotId !== toBotId），且当前 Bot 参与（发起或执行）
+  // 消除重复展示：若当前 Bot 作为执行方且该任务已在 SubagentsSection（后台 Worker）中展示，则在此排除
   const collaborationTasks = useMemo(() => {
+    if (!activeBot) return [];
     return tasks.filter((t) => {
       if (t.fromBotId === t.toBotId) return false;
-      if (!activeBot) return true;
-      return t.fromBotId === activeBot.id || t.toBotId === activeBot.id;
+      const isParticipant = t.fromBotId === activeBot.id || t.toBotId === activeBot.id;
+      if (!isParticipant) return false;
+
+      // 若当前 Bot 作为执行方，且该任务已有后台 Worker（已在 SubagentsSection 展示），在此排除
+      const isHandledByMySubagent =
+        t.toBotId === activeBot.id &&
+        (Boolean(t.workerConversationId) || t.depth > 1);
+      if (isHandledByMySubagent) return false;
+
+      return true;
     });
   }, [tasks, activeBot]);
 
