@@ -83,16 +83,16 @@ D25 的话题**不是** UI 临时方案：分段不落库，`pi.reset` 就是边
 | # | 问题 | 证据 | 改动面 | 不做的代价 | 状态（2026-11-07） |
 |---|---|---|---|---|---|
 | 1 | **所有权树和执行树不是同一棵**：assignment 的主人是发起方会话且 `background: true`（`platform.ts:1192`），目标 DM 的 `abort` 碰不到它，真正的 generation 属于目标 DM | 取消 / 打断 / 删 Bot 之后还在烧 token，是同一个错位 | `assignment.ts` 的 submit/abort、`platform.ts` 的 `cancelTask` / `sendUserMessage(interrupt)` | 共享 DM 上任何会话级操作都会误伤或漏掉别人的工作 | **部分修**：`afffef0` 让 cancel 先撤排队派发；根因（执行不归工作所有）留到 P1 |
-| 2 | **看板是第二份状态机，而且写得太早**：`Platform` 与 assignment 的三个 phase 各自 `upsertTask`，启动不对账 | `countRunning`（`db.ts:166`）会把幽灵行算进并发上限 | `db.ts` 的 tasks 表语义、`Platform.start`、assignment 失败路径 | Bot 被自己的脏数据封死（曾实测「墓碑 running 行占满并发」） | **已修**：`72dbf95` 启动对账 + 阶段异常回写（D38）；「投影而非状态机」的语义仍待 P0-1 |
+| 2 | **看板是第二份状态机，而且写得太早**：`Platform` 与 assignment 的三个 phase 各自 `upsertTask`，启动不对账 | `countRunning`（`db.ts:166`）会把幽灵行算进并发上限 | `db.ts` 的 tasks 表语义、`Platform.start`、assignment 失败路径 | Bot 被自己的脏数据封死（曾实测「墓碑 running 行占满并发」） | **已修**：`72dbf95` 启动对账 + 阶段异常回写（D38）；「投影而非状态机」的语义已由 D48 落地（行写入只剩 `work.ts` 一个出口） |
 | 3 | **深度写在 DM 文档上**：`AppThread.depth` 只在创建 DM 时写 0，派活读它 +1 → 恒为 1 | `threads.ts:155-162`（写）、`platform.ts:983`（旧读法） | 只改派活时读的那个数，把 depth 放到看板行 | `runtime.maxDepth` 永远不生效（生产 163 条全 depth 1） | **已修**：`143cc1b` + `d78b412`（D36：沿任务链算 + 终态过滤 + `finally` 清理） |
-| 4 | **`Platform` 是唯一用例对象**：领域规则（能不能派、深度、并发）和 harness I/O、读模型（topics、history）搅在一起 | `assignTask` / `transcript` / `topics` / `subscribe` 同在一个类 | 抽 `WorkService`（assign/message/cancel/对账）与只读的 `ThreadQuery`（transcript/topics/history），`Platform` 只做 `start` + 装配 | 下一次能力（worker 会话、对账、审计）还会堆进同一个类 | **未做**（P0-5） |
+| 4 | **`Platform` 是唯一用例对象**：领域规则（能不能派、深度、并发）和 harness I/O、读模型（topics、history）搅在一起 | `assignTask` / `transcript` / `topics` / `subscribe` 同在一个类 | 抽 `WorkService`（assign/message/cancel/对账）与只读的 `ThreadQuery`（transcript/topics/history），`Platform` 只做 `start` + 装配 | 下一次能力（worker 会话、对账、审计）还会堆进同一个类 | **暂缓**（P0-5）：`WorkService` 已抽走（D48 三步）；`ThreadQuery` 陪 P1 一起做 —— 它会与 P1 的 `messageTask` / `transcriptForTask` 改动撞车，先拆等于搬两次 |
 | 5 | **回执用 `input`，把「送达」和「再跑一轮」绑死** | `assignment.ts:260` 的 report 是 `type:'input'`（忙时 `followUp` 排队，**不插队**） | —— | P1 之前接受发起方多一轮（**≈3.5k–4k input tokens/次**，86% 是工具 schema，与回执正文无关）；这是目前唯一的唤醒机制 | **已撤回**（D41）：改 `write` 会断流，见 §3.1-2 |
 
 ### 2.3 缺的、要补
 
 | # | 缺口 | 证据 / 现状 | 不做的代价 | 状态 |
 |---|---|---|---|---|
-| 1 | **Work 聚合根** | 一条工作今天由四段隐式协议组成：看板 id、`app.assignment`、`assign:<id>`、`report:<id>`；没有一个类型说清「谁在执行 / 提交是否还在队列 / worker 会话是哪个 / 深度多少」 | M3 要存的「工作子会话 id」（PRD §14.4）没有地方可放，只能继续给看板加列 | **未做**（P0-1，D40） |
+| 1 | **Work 聚合根** | 一条工作今天由四段隐式协议组成：看板 id、`app.assignment`、`assign:<id>`、`report:<id>`；没有一个类型说清「谁在执行 / 提交是否还在队列 / worker 会话是哪个 / 深度多少」 | M3 要存的「工作子会话 id」（PRD §14.4）没有地方可放，只能继续给看板加列 | **已做**（D48 三步：抽 `WorkService` → 行写入收敛成转移方法 → requestId 纯函数化） |
 | 2 | **执行与前台分离** | D4 / PRD §14.4 已规定形态（父 DM 短 ack + `background` worker 会话 + reporter），代码停在阶段 ① | 一个 Bot 的用户对话、审批等待（默认 600 秒）、别人的任务共用一个 run | **未做**（P1） |
 | 3 | **启动对账，而不是再写一种迁移** | 一次性 `migrations.ts` 适合删 team；「执行状态 ≠ 看板」每重启都会发生 | 幽灵行长期占并发 | **已做**（`72dbf95`，D38） |
 | 4 | **审计里区分「谁发起」** | audit 只有 bot / conversation / tool；分不清这条 bash 是用户、任务，还是回执下一轮打的 | 出事时无法归因到「谁让它跑的」 | **未做**（P2） |
@@ -160,7 +160,7 @@ D25 的话题**不是** UI 临时方案：分段不落库，`pi.reset` 就是边
 - **成本**：2–4 天。
 - **验收**：A→B→C 的看板 depth 为 1、2、3，第 4 跳被拒；取消一条仍在 inbox 的派发后 `submissions` 里该 `requestId` 不再是 `queued`；杀掉进程再启动不存在「harness 已终态、看板仍 running」；现有 `test/*.test.ts` 仍过。
 - **明确不做**：不把执行挪走、不上容器、不改话题存储、不加会话切换。
-- **当前进度（2026-11-07）**：**2 / 3 / 4 已有实现**（见 §6；④ 是 B 形态 —— 关行 + 通知，不是原 `requestId` 重放，理由见 D42）；**1（Work 聚合）与 5（拆 Platform）未做**。
+- **当前进度（2026-11-07）**：**2 / 3 / 4 已有实现**（见 §6；④ 是 B 形态 —— 关行 + 通知，不是原 `requestId` 重放，理由见 D42）；**1（Work 聚合）已做（D48 三步）**；**5（拆 Platform）暂缓**（`WorkService` 已抽走，`ThreadQuery` 等 P1 定了「任务详情读哪里」再抽，否则搬两次）。
 
 ### P1 — 执行离开前台（把 D4 的阶段 ② 做成结构）
 
@@ -212,13 +212,13 @@ D25 的话题**不是** UI 临时方案：分段不落库，`pi.reset` 就是边
 
 **P0 五项状态**：
 
-- ① **Work 聚合** —— 未做（只有「看板是投影而非第二份状态机」这层语义，D40 定方向）
+- ① **Work 聚合** —— **已实现**（D48 三步：`WorkService` 抽出 → `assignment.ts` 的行写入收敛成 `markRunning` / `markSettled` / `markCancelled` / `markFailed` / `markInterrupted` → requestId 收进 `work-ids.ts`。`workerConversationId` 仍要等 P1 才能落进行里）
 - ② **启动对账** —— **已实现**（`72dbf95`，D38）
 - ③ **取消** —— **已实现**（`afffef0`：`abortSubmission('assign:<id>')` → `abortTask`，D38）
-- ④ **用户打断** —— **已实现（B 形态）**：`sendUserMessage(interrupt)` / `abortThread` 在 abort 之后把被撤回的派发看板行关成 `failed`（`reason === 'aborted'` 才处理）、写 `app.note`、返回 `interruptedTasks`；派发项按 **`requestId` 前缀 `assign:`** 判定，其余排队输入（回执 / 指令 / `send_message` / 用户文本）重新入队（D42）。**原 `requestId` 重放做不到**（底座按 requestId 去重会直接返回死记录），换新 id 重投等于「后台跑完无人收货」，所以选「显式失败 + 让人重派」；等 Work 聚合（①）落地后再改成 Work 级重派
-- ⑤ **拆 `Platform`** —— 未做
+- ④ **用户打断** —— **已实现（B 形态）**：`sendUserMessage(interrupt)` / `abortThread` 在 abort 之后把被撤回的派发看板行关成 `failed`（`reason === 'aborted'` 才处理）、写 `app.note`、返回 `interruptedTasks`；派发项按 **`requestId` 前缀 `assign:`** 判定，其余排队输入（回执 / 指令 / `send_message` / 用户文本）重新入队（D42）。**原 `requestId` 重放做不到**（底座按 requestId 去重会直接返回死记录），换新 id 重投等于「后台跑完无人收货」，所以选「显式失败 + 让人重派」；Work 聚合（①）已落地（D48），「Work 级重派」仍未做
+- ⑤ **拆 `Platform`** —— **暂缓**：`WorkService` 已抽（D48 第 1 步），`ThreadQuery` 会与 P1 的 `messageTask` / `transcriptForTask` 撞车，先拆等于搬两次
 
-即：**2/3/4 已有实现；1（Work 聚合）与 5（拆 Platform）未做。**
+即：**2/3/4 与 1（Work 聚合）已有实现；5（拆 Platform）暂缓。**
 
 ### 评审里「小时级」的顺手项（尚未排期）
 
