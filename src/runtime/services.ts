@@ -8,6 +8,7 @@ import type { Skill, SkillReadResult } from '../domain/skills.js';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
 import type { EventBus } from './events.js';
+import type { EnvironmentsPool } from './environments-pool.js';
 
 /** What a plugin needs from the platform. Implemented by `Platform`; plugins never import it. */
 export interface PluginServices {
@@ -15,6 +16,7 @@ export interface PluginServices {
   readonly db: BotDb;
   readonly memory: MemoryStore;
   readonly events: EventBus;
+  readonly environmentsPool: EnvironmentsPool;
 
   /** Resolve who is speaking for a conversation. */
   whoIs(conversationId: string): Promise<{ bot: BotConfig }>;

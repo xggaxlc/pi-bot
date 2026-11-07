@@ -47,6 +47,15 @@ export const CAPABILITY_CATEGORIES: CapabilityCategory[] = [
     ],
   },
   {
+    id: 'remote-execution',
+    label: '远程机器执行',
+    items: [
+      { names: ['remote_bash'], summary: '在远程服务器执行 shell 命令' },
+      { names: ['remote_read', 'remote_write', 'remote_edit'], summary: '远程文件读写与精确替换' },
+      { names: ['remote_list_dir'], summary: '列出远程目录树' },
+    ],
+  },
+  {
     id: 'memory-and-knowledge',
     label: '记忆与知识',
     items: [

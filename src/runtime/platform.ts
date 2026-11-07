@@ -598,6 +598,7 @@ export class Platform {
       db: this.db,
       memory: this.memory,
       events: this.events,
+      environmentsPool: this.environmentsPool,
       whoIs: (conversationId) => platform.whoIs(conversationId),
       assignTask: (input) => platform.assignTask(input),
       messageTask: (input) => platform.messageTask(input),

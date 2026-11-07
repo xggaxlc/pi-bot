@@ -13,6 +13,7 @@ import type { BotConfig, ModelRef, ThinkingLevel, ThreadKind } from '../domain/t
 import { AppMemory, AppThread, AppThreadIndex } from './docs.js';
 import { conversationIdOf, conversationKey } from './ids.js';
 import { renderCapabilityPrompt } from './capabilities.js';
+import { loadEnvironments, type RemoteEnvironmentConfig } from '../domain/environments.js';
 
 const log = createLogger('threads');
 
@@ -27,6 +28,30 @@ const log = createLogger('threads');
  */
 export const CLOSING_MEMORY_INSTRUCTION =
   '- 收尾时若这次有跨任务可复用的经验（踩过的坑、硬约定、环境事实/命令），先看 `<bot-memory>` 现有条目：同主题优先用 `memory` 工具 **replace** 合并（同模块积累多条细节时归档进 `memory_files` 主题文件并删旧条），确属全新主题再 **add 1 条**；没有就跳过，不要抄交付报告。';
+
+export function renderRemoteEnvironmentsPrompt(environments: Record<string, RemoteEnvironmentConfig>): string {
+  const envList = Object.values(environments);
+  if (envList.length === 0) return '';
+
+  const machineLines = envList.map((env) => {
+    const desc = env.description?.trim() ? `${env.description.trim()} ` : '';
+    return `- ${env.id} (${env.name}): ${desc}(默认工作目录: ${env.cwd})`;
+  });
+
+  return [
+    '<remote-environments>',
+    '## 远程服务器环境（Remote Environments）',
+    '当前系统已接入以下全局远程机器资产。要在指定远程机器上执行操作，必须使用对应的 `remote_*` 工具并传入明确的 `machine` 参数：',
+    ...machineLines,
+    '',
+    '指引准则：',
+    '- 本地工具（bash, read, write, edit, list_dir 等）永远只在本机（macOS 宿主）运行；',
+    '- 当且仅当用户明确指示在某台远程服务器执行操作，或上下文明确要求远端时，使用对应的 remote_* 工具；',
+    '- 调用 remote_* 工具必须提供明确的 machine 标识（例如 machine="dev-vps"）；',
+    '- 若用户指示模糊且未指明具体机器，严禁自行猜测，先向用户提问澄清。',
+    '</remote-environments>',
+  ].join('\n');
+}
 
 export interface ThreadInit {
   botId: string;
@@ -174,6 +199,12 @@ export class ThreadService {
       lines.push(capabilityPrompt);
     }
 
+    const envs = loadEnvironments();
+    const remoteEnvPrompt = renderRemoteEnvironmentsPrompt(envs);
+    if (remoteEnvPrompt) {
+      lines.push(remoteEnvPrompt);
+    }
+
     // 沟通风格：默认建议，写在这里而不是每个前台文案里，Bot 才能自己说出「收到了什么任务、在做什么」。
     lines.push(
       '## 沟通风格',
@@ -246,9 +277,21 @@ export class ThreadService {
       if (!bot) return false;
       const expected = this.maxTurnsFor(bot);
       const current = await this.harness.snapshot(AgentDoc, conversationIdOf(conversationId), this.background);
-      if (current?.maxTurns === expected) return false;
+      const thread = (await this.harness.snapshot(AppThreadIndex, this.background))?.threads[conversationId];
+      const expectedInstructions = this.instructionsFor(bot, {
+        kind: (thread?.kind ?? 'dm') as ThreadKind,
+        title: thread?.title ?? bot.name,
+        depth: thread?.depth ?? 0,
+        taskId: thread?.taskId,
+      });
+      const needsTurns = current?.maxTurns !== expected;
+      const needsInstructions = current?.instructions !== expectedInstructions;
+      if (!needsTurns && !needsInstructions) return false;
       await this.harness.commit(async (tx) => {
-        await configure(tx, conversationIdOf(conversationId), { maxTurns: expected });
+        await configure(tx, conversationIdOf(conversationId), {
+          maxTurns: expected,
+          instructions: expectedInstructions,
+        });
       }, this.background);
       return true;
     } catch (error) {

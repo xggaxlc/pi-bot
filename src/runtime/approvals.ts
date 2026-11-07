@@ -217,12 +217,13 @@ export function createApprovals(deps: ApprovalsDeps) {
       };
     }
 
-    if (SHELL_TOOLS.has(tool)) {
+    if (SHELL_TOOLS.has(tool) || tool === 'remote_bash') {
       const command = typeof args.command === 'string' ? args.command : '';
+      const tag = tool === 'remote_bash' ? `[ssh:${String(args.machine ?? 'unknown')}] ` : '';
       if (isDangerousCommand(command, dangerousPatterns)) {
-        return { capability: 'shell.dangerous', reason: `危险命令：${command.slice(0, 160)}` };
+        return { capability: 'shell.dangerous', reason: `${tag}危险命令：${command.slice(0, 160)}` };
       }
-      return { capability: 'shell', reason: `执行命令：${command.slice(0, 160)}` };
+      return { capability: 'shell', reason: `${tag}执行命令：${command.slice(0, 160)}` };
     }
 
     if (NETWORK_TOOLS.has(tool) || tool.startsWith('mcp__')) {

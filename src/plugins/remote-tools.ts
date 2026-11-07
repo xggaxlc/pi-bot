@@ -1,0 +1,367 @@
+import path from 'node:path';
+import { defineExtension, defineTool } from '@earendil-works/pi-durable';
+import { arr, num, obj, opt, str } from '@earendil-works/pi-schema';
+import { loadEnvironments, type RemoteEnvironmentConfig } from '../domain/environments.js';
+import type { PluginServices } from '../runtime/services.js';
+
+export function resolveRemoteEnvironment(machine: string): RemoteEnvironmentConfig {
+  const envs = loadEnvironments();
+  const env = envs[machine];
+  if (!env) {
+    const candidates = Object.keys(envs);
+    const candidateList = candidates.length > 0 ? candidates.join(', ') : '（暂无已配置的远程机器）';
+    throw new Error(`未找到远程机器环境 "${machine}"。当前已配置的可用候选机器：${candidateList}`);
+  }
+  return env;
+}
+
+export function resolveRemotePath(cwd: string, inputPath: string): string {
+  if (!inputPath || typeof inputPath !== 'string') {
+    throw new Error('文件路径不能为空');
+  }
+  if (inputPath.includes('\0')) {
+    throw new Error('路径包含非法字符');
+  }
+  const isAbs = path.posix.isAbsolute(inputPath);
+  const normalized = isAbs
+    ? path.posix.normalize(inputPath)
+    : path.posix.resolve(cwd, inputPath);
+
+  // 若传入相对路径，必须基于机器的 cwd 解析，禁止任意越权逃逸
+  if (!isAbs) {
+    const rel = path.posix.relative(cwd, normalized);
+    if (rel.startsWith('..') || path.posix.isAbsolute(rel)) {
+      throw new Error(`路径越权逃逸：相对路径 "${inputPath}" 解析后超出机器工作目录 "${cwd}"`);
+    }
+  }
+
+  return normalized;
+}
+
+export function createRemoteTools(services: PluginServices) {
+  const remoteBash = defineTool({
+    name: 'remote_bash',
+    description:
+      'Execute a shell command on a specified remote machine. Returns combined stdout and stderr. Dangerous commands are gated by security. Output never falls back to host macOS.',
+    parameters: obj({
+      machine: str({ description: '目标远程机器 ID（如 dev-vps）' }),
+      command: str({ description: '在远程机器上执行的 Shell 命令' }),
+      timeout: opt(num({ description: '超时时间（秒），可选' })),
+    }),
+    execute: async (rawArgs, api, ctx) => {
+      const args = rawArgs as { machine: string; command: string; timeout?: number };
+      try {
+        const envConfig = resolveRemoteEnvironment(args.machine);
+        const remoteEnv = services.environmentsPool.getRemoteExecutionEnv(envConfig);
+
+        const outputChunks: string[] = [];
+        const execResult = await remoteEnv.exec(
+          args.command,
+          {
+            timeout: args.timeout,
+            onOutput: (chunk) => {
+              outputChunks.push(chunk);
+              api.output(chunk);
+            },
+            window: api.outputWindow,
+          },
+          ctx,
+        );
+
+        const outputText = outputChunks.join('');
+        if (execResult.ok === false) {
+          return {
+            output: [{ type: 'text' as const, text: outputText || `Remote execution error: ${execResult.error.message}` }],
+            isError: true,
+          };
+        }
+
+        if (execResult.value.exitCode !== 0) {
+          return {
+            output: [
+              {
+                type: 'text' as const,
+                text: outputText
+                  ? `${outputText}\n\n[Remote command exited with code ${execResult.value.exitCode}]`
+                  : `Command exited with code ${execResult.value.exitCode}`,
+              },
+            ],
+            isError: true,
+          };
+        }
+
+        return {
+          output: [{ type: 'text' as const, text: outputText }],
+        };
+      } catch (error) {
+        return {
+          output: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }],
+          isError: true,
+        };
+      }
+    },
+  });
+
+  const remoteRead = defineTool({
+    name: 'remote_read',
+    description:
+      'Read the contents of a text file on a specified remote machine. Supports offset and limit for pagination. Never falls back to host macOS.',
+    parameters: obj({
+      machine: str({ description: '目标远程机器 ID' }),
+      path: str({ description: '远程文件路径（相对路径基于机器工作目录 cwd 解析，或绝对路径）' }),
+      offset: opt(num({ description: '起始行号（从 1 开始）' })),
+      limit: opt(num({ description: '最大读取行数' })),
+    }),
+    execute: async (rawArgs, _api, ctx) => {
+      const args = rawArgs as { machine: string; path: string; offset?: number; limit?: number };
+      try {
+        const envConfig = resolveRemoteEnvironment(args.machine);
+        const resolvedPath = resolveRemotePath(envConfig.cwd, args.path);
+        const remoteEnv = services.environmentsPool.getRemoteExecutionEnv(envConfig);
+
+        const result = await remoteEnv.readTextFile(resolvedPath, ctx);
+        if (result.ok === false) {
+          return {
+            output: [{ type: 'text' as const, text: `Remote read failed on "${resolvedPath}": ${result.error.message || result.error.code}` }],
+            isError: true,
+          };
+        }
+
+        const allLines = result.value.split(/\r?\n/);
+        const offset = typeof args.offset === 'number' && args.offset > 0 ? args.offset : 1;
+        const startIndex = offset - 1;
+
+        let selectedLines = allLines.slice(startIndex);
+        let truncated = false;
+        if (typeof args.limit === 'number' && args.limit >= 0) {
+          selectedLines = selectedLines.slice(0, args.limit);
+        } else if (selectedLines.length > 2000) {
+          selectedLines = selectedLines.slice(0, 2000);
+          truncated = true;
+        }
+
+        let content = selectedLines.join('\n');
+        if (truncated) {
+          content += '\n\n[Output truncated at 2000 lines. Use offset to read further.]';
+        }
+
+        return {
+          output: [{ type: 'text' as const, text: content }],
+        };
+      } catch (error) {
+        return {
+          output: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }],
+          isError: true,
+        };
+      }
+    },
+  });
+
+  const remoteWrite = defineTool({
+    name: 'remote_write',
+    description:
+      'Write content to a file on a specified remote machine. Automatically creates parent directories. Overwrites if it exists. Never falls back to host macOS.',
+    parameters: obj({
+      machine: str({ description: '目标远程机器 ID' }),
+      path: str({ description: '远程文件路径（相对路径基于机器工作目录 cwd 解析，或绝对路径）' }),
+      content: str({ description: '写入文件的内容' }),
+    }),
+    execute: async (rawArgs, _api, ctx) => {
+      const args = rawArgs as { machine: string; path: string; content: string };
+      try {
+        const envConfig = resolveRemoteEnvironment(args.machine);
+        const resolvedPath = resolveRemotePath(envConfig.cwd, args.path);
+        const remoteEnv = services.environmentsPool.getRemoteExecutionEnv(envConfig);
+
+        const parentDir = path.posix.dirname(resolvedPath);
+        await remoteEnv.createDir(parentDir, { recursive: true }, ctx);
+
+        const result = await remoteEnv.writeFile(resolvedPath, args.content, ctx);
+        if (result.ok === false) {
+          return {
+            output: [{ type: 'text' as const, text: `Remote write failed on "${resolvedPath}": ${result.error.message || result.error.code}` }],
+            isError: true,
+          };
+        }
+
+        const bytes = Buffer.byteLength(args.content, 'utf-8');
+        return {
+          output: [{ type: 'text' as const, text: `Successfully wrote ${bytes} bytes to ${resolvedPath} on ${args.machine}` }],
+        };
+      } catch (error) {
+        return {
+          output: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }],
+          isError: true,
+        };
+      }
+    },
+  });
+
+  const remoteEdit = defineTool({
+    name: 'remote_edit',
+    description:
+      'Edit a text file on a specified remote machine using exact text replacement. Every edit must match uniquely. Never falls back to host macOS.',
+    parameters: obj({
+      machine: str({ description: '目标远程机器 ID' }),
+      path: str({ description: '远程文件路径（相对路径基于机器工作目录 cwd 解析，或绝对路径）' }),
+      edits: arr(
+        obj({
+          oldText: str({ description: '被替换的唯一匹配原文本' }),
+          newText: str({ description: '替换后的新文本' }),
+        }),
+      ),
+    }),
+    execute: async (rawArgs, _api, ctx) => {
+      const args = rawArgs as { machine: string; path: string; edits: Array<{ oldText: string; newText: string }> };
+      try {
+        if (!Array.isArray(args.edits) || args.edits.length === 0) {
+          return {
+            output: [{ type: 'text' as const, text: 'edits 必须包含至少一个替换项' }],
+            isError: true,
+          };
+        }
+
+        const envConfig = resolveRemoteEnvironment(args.machine);
+        const resolvedPath = resolveRemotePath(envConfig.cwd, args.path);
+        const remoteEnv = services.environmentsPool.getRemoteExecutionEnv(envConfig);
+
+        const readResult = await remoteEnv.readTextFile(resolvedPath, ctx);
+        if (readResult.ok === false) {
+          return {
+            output: [{ type: 'text' as const, text: `Remote read before edit failed on "${resolvedPath}": ${readResult.error.message || readResult.error.code}` }],
+            isError: true,
+          };
+        }
+
+        let content = readResult.value;
+        for (let i = 0; i < args.edits.length; i++) {
+          const { oldText, newText } = args.edits[i];
+          if (!oldText) {
+            return {
+              output: [{ type: 'text' as const, text: `Edit at index ${i}: oldText cannot be empty` }],
+              isError: true,
+            };
+          }
+          const firstIdx = content.indexOf(oldText);
+          if (firstIdx === -1) {
+            return {
+              output: [{ type: 'text' as const, text: `Edit failed: oldText not found in ${resolvedPath} (edit #${i + 1})` }],
+              isError: true,
+            };
+          }
+          const secondIdx = content.indexOf(oldText, firstIdx + oldText.length);
+          if (secondIdx !== -1) {
+            return {
+              output: [{ type: 'text' as const, text: `Edit failed: oldText matches multiple locations in ${resolvedPath} (edit #${i + 1})` }],
+              isError: true,
+            };
+          }
+          content = content.slice(0, firstIdx) + newText + content.slice(firstIdx + oldText.length);
+        }
+
+        const writeResult = await remoteEnv.writeFile(resolvedPath, content, ctx);
+        if (writeResult.ok === false) {
+          return {
+            output: [{ type: 'text' as const, text: `Remote write after edit failed on "${resolvedPath}": ${writeResult.error.message || writeResult.error.code}` }],
+            isError: true,
+          };
+        }
+
+        return {
+          output: [{ type: 'text' as const, text: `Successfully applied ${args.edits.length} edit(s) to ${resolvedPath} on ${args.machine}` }],
+        };
+      } catch (error) {
+        return {
+          output: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }],
+          isError: true,
+        };
+      }
+    },
+  });
+
+  const remoteListDir = defineTool({
+    name: 'remote_list_dir',
+    description:
+      'List files and directories at a path on a specified remote machine, skipping node_modules and .git. depth 1-3 controls recursion. Never falls back to host macOS.',
+    parameters: obj({
+      machine: str({ description: '目标远程机器 ID' }),
+      path: opt(str({ description: '远程目录路径，默认为机器的工作目录 (cwd)' })),
+      depth: opt(str({ description: '遍历深度 1-3，默认为 1' })),
+    }),
+    execute: async (rawArgs, _api, ctx) => {
+      const args = rawArgs as { machine: string; path?: string; depth?: string };
+      try {
+        const envConfig = resolveRemoteEnvironment(args.machine);
+        const target = args.path ? resolveRemotePath(envConfig.cwd, args.path) : envConfig.cwd;
+        const wanted = Math.min(Math.max(Number(args.depth ?? '1') || 1, 1), 3);
+        const remoteEnv = services.environmentsPool.getRemoteExecutionEnv(envConfig);
+
+        const info = await remoteEnv.fileInfo(target, ctx);
+        if (info.ok === false) {
+          return {
+            output: [{ type: 'text' as const, text: `Error on "${target}": ${info.error.code || info.error.message}` }],
+            isError: true,
+          };
+        }
+        if (info.value.kind !== 'directory') {
+          return {
+            output: [{ type: 'text' as const, text: `Error: "${target}" is not a directory` }],
+            isError: true,
+          };
+        }
+
+        const skip = new Set(['node_modules', '.git', 'dist', '.cache', '.next', 'target', '.pi']);
+        const lines: string[] = [];
+        const walk = async (dir: string, prefix: string, level: number): Promise<void> => {
+          const listing = await remoteEnv.listDir(dir, ctx);
+          if (listing.ok === false) return;
+          const entries = [...listing.value]
+            .filter((entry) => !skip.has(entry.name))
+            .sort(
+              (a, b) =>
+                Number(b.kind === 'directory') - Number(a.kind === 'directory') || a.name.localeCompare(b.name),
+            );
+          for (const entry of entries.slice(0, 200)) {
+            lines.push(`${prefix}${entry.name}${entry.kind === 'directory' ? '/' : ''}`);
+            if (entry.kind === 'directory' && level < wanted) {
+              await walk(path.posix.join(dir, entry.name), `${prefix}  `, level + 1);
+            }
+          }
+        };
+        await walk(target, '', 1);
+
+        return {
+          output: [{ type: 'text' as const, text: `Remote directory ${target} on ${args.machine}:\n${lines.length > 0 ? lines.join('\n') : '(empty)'}` }],
+          details: { count: lines.length },
+        };
+      } catch (error) {
+        return {
+          output: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }],
+          isError: true,
+        };
+      }
+    },
+  });
+
+  return {
+    remoteBash,
+    remoteRead,
+    remoteWrite,
+    remoteEdit,
+    remoteListDir,
+  };
+}
+
+export function createRemoteToolsPlugin(services: PluginServices) {
+  const tools = createRemoteTools(services);
+  return defineExtension({
+    name: 'remote-tools',
+    tools: [
+      tools.remoteBash,
+      tools.remoteRead,
+      tools.remoteWrite,
+      tools.remoteEdit,
+      tools.remoteListDir,
+    ],
+  });
+}
