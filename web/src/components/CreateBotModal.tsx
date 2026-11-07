@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { X, Sparkles, Bot, Palette, ChevronDown } from 'lucide-react';
+import { AlertCircle, X, Sparkles, Bot, Palette, ChevronDown } from 'lucide-react';
 import { BotShape, BotAvatar, BotTemplateSummary } from '../types';
 import { draftFromTemplate, groupTemplates } from '../lib/templateGroups';
 
@@ -53,6 +53,8 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
   const [color, setColor] = useState(COLORS[0]);
   const [templateId, setTemplateId] = useState('');
   const [loading, setLoading] = useState(false);
+  /** 提交失败要说出来：模板可能在别的窗口被删了，服务端回 404，静默失败最误导人。 */
+  const [error, setError] = useState('');
 
   const { builtin: builtinTemplates, user: userTemplates } = groupTemplates(templates);
   /** 预填只在「打开」或「外部指定的模板变了」时做一次：`templates` 每次 bootstrap 都是新数组。 */
@@ -84,6 +86,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
     if (!name.trim() || loading) return;
 
     setLoading(true);
+    setError('');
     try {
       await onCreate({
         name: name.trim(),
@@ -93,6 +96,8 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
       });
       onOpenChange(false);
       setName('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '创建失败');
     } finally {
       setLoading(false);
     }
@@ -202,6 +207,13 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
                 ))}
               </div>
             </div>
+
+            {error && (
+              <p className="flex items-start gap-1.5 rounded-xl bg-red-50 px-3 py-2 text-[11.5px] text-red-600">
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
+                <span>{error}</span>
+              </p>
+            )}
 
             <div className="pt-3 flex justify-end gap-2">
               <Dialog.Close asChild>

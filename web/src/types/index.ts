@@ -252,6 +252,17 @@ export interface BotTemplateSummary {
   title: string;
   description: string;
   avatar: BotAvatar;
+  /** 副本没被改过、但仓库里的内容更新了（D49）。只有内置模板会带。 */
+  stale?: boolean;
+  /** 副本与"seeder 当时写的内容"不一致 = 用户改过；永远不会同时标 stale。 */
+  customized?: boolean;
+}
+
+/** `GET /api/templates` 的载荷：两个来源 + 被删掉（tombstone）的内置模板（D49）。 */
+export interface TemplateListPayload {
+  templates: BotTemplateSummary[];
+  /** 被删的内置模板也要列出来，否则用户看得到"没了"却没有路恢复。 */
+  deletedBuiltins: Array<{ id: string; name: string }>;
 }
 
 export interface BootstrapData {

@@ -631,3 +631,33 @@
 - **App 接线**：`loadBootstrap` 现在保存 `templates`（之前丢弃），传给设置与建 Bot 两个弹窗；`SettingsModal` 的 `onTemplatesChanged` = `loadBootstrap`。**全局事件不用额外接线**：`global` 事件的处理函数本来就不按 `what` 分流、一律去抖重拉 bootstrap（D45），模板变更发的是 `settings`，落在这条路径上。
 - **验证强度（诚实说明）**：纯逻辑抽到 `web/src/lib/templateGroups.ts`（`groupTemplates` / `draftFromTemplate` / `avatarDiffers`），用 `node:test` 覆盖 5 条（含「7 条内置落进 builtin 段」「同名两命名空间是两行」「预填复制头像不共享引用」）。UI 交互（点 tab、选模板、删除确认、内联重命名）**没有自动化测试**，强度 = 代码走查 + 两条 typecheck，未做实机点击。
 - **本步明确不做**：模板内容编辑、升级 diff、导出导入、"恢复出厂"、把模板应用到已有 Bot（二期四项，`restoreBuiltinTemplate` 已为"恢复出厂"备好）。
+
+#### D49 追加：内容指纹（revision 2）、`stale` vs `customized`、恢复出厂
+- **解决的问题**：seed「缺失才写」是对的（不覆盖用户改动的副本），但它有一个静默副作用 —— 仓库里的模板更新后，老数据目录**永远**停在旧副本，没有任何地方说"你落后了"。
+- **指纹写在哪**：`<data>/templates/.seed.json` 加 `fingerprints: { "<id>": { "bot.yaml": "sha256:…", "SOUL.md": "sha256:…" } }`，`revision` 1 → 2。指纹是**seeder 当时写下去的内容**的 hash（即当时的仓库内容），不是"仓库现在的内容"。
+- **指纹什么时候更新**：只有两种情况 —— ① 某个文件**第一次**被记录（首次 seed / 升级后新增的模板 / 老 `.seed.json` 没有 `fingerprints` 时的补写）；② `restore`（恢复出厂）。**普通 seed 绝不刷新已有的指纹**：副本可能还是旧的甚至是用户改过的，刷新记录会让"改过的副本"伪装成"没动过"，进而被误报 `stale`。老数据从 revision 1 升上来不需要迁移代码，下一次 seed 补写即可（幂等；但**这次升级之前**用户改过的副本无法辨别，会按"未改"处理 —— 已知的 best effort）。
+- **判定在读取时做**（`builtinStatus()`），因为 seed 不覆盖副本，只有比较才知道落没落后：
+
+| 副本内容 hash | 仓库当前内容 | 结果 | UI |
+|---|---|---|---|
+| == fingerprint | == 副本 | 无标记 | 正常 |
+| == fingerprint | != 副本 | **`stale: true`** | 「有更新」+「恢复出厂」 |
+| != fingerprint | 任意 | **`customized: true`**（**不**标 stale） | 「已自定义」，无操作 |
+
+  - 两个标记**互斥**：`stale` 的前提是"副本没被动过"，所以不会催用户覆盖自己改的东西。
+  - `fingerprints` 缺失（老数据还没 seed 过）→ 两个标记都不给：没有可比对的基准就不下结论。
+  - `customized` 包含一个边缘情况：文件被手删后 seed 从仓库补回（内容和指纹不同）→ 也算 `customized`，符合「没有被 seeder 原样写过就不算 untouched」。
+- **恢复出厂**（`POST /api/templates/:id/restore`）：`restoreBuiltinTemplate` 是**唯一**一处故意覆盖副本的地方 —— 去 tombstone + 写仓库内容 + 把指纹移到刚写的内容 + `notify('settings')`，之后既不是 `stale` 也不是 `customized`。只对 `builtin:` 有效，用户模板 → 400 `template_not_builtin`。
+- **被删的内置模板要能被看见**：`GET /api/templates` 从裸数组改成对象 `{ templates, deletedBuiltins: [{ id, name }] }`。否则 tombstone 掉的内置模板在面板里彻底消失 —— 用户看得到"没了"，却没有任何路恢复。`deletedBuiltins` 只列**仓库仍然发运**的 id（仓库里也删掉的模板无处可恢复）。`bootstrap.templates` 保持裸列表形状不动（D51 之后前端只读 `/api/templates`）。
+- **测试如何模拟升级**：`DomainStore` 的构造函数接受 `{ templateRepoDir }`（默认就是仓库目录）。测试把它指向仓库模板的一份**临时副本**，改副本里的文件 = "升级"，完全不碰工作树。
+- **验收**：`test/templates.test.ts` 的 `stale vs customized…`（同样内容→无标记；改副本→customized 且即使仓库也变了也不 stale；副本还原+仓库更新→stale；restore→无标记且副本等于仓库）+ `test/template-api.test.ts` 的 `deleted built-ins are listed, and restore puts them back`。能红已验：去掉 stale 比较 → 前者红；把 customized 也标 stale → 前者红；不写指纹 → seed 幂等那条红（指纹断言）。
+
+#### D51 追加：模板面板的状态标记与「已删除」区、单一数据源、三条小修
+- **单一数据源**：模板的**唯一**数据源是 `GET /api/templates`（对象形状）。`App.loadBootstrap` 并行拉它，把 `{ templates, deletedBuiltins }` 传给设置里的模板面板与建 Bot 弹窗；`bootstrap.templates` 前端不再读（服务端那份形状保持不动，避免破坏 bootstrap）。两份形状并存正是这一步要避免的。
+- **行上状态**：`stale` → 琥珀色「有更新」徽标 + 行尾「恢复出厂」（调 restore，用仓库内容覆盖）；`customized` → 灰色「已自定义」，**没有任何操作**（不提供"覆盖我的修改"的入口，恢复仍可从 toolbar… 无：只能删了重建，这是有意的克制）。两者都由 `templateBadge()` 归一成一个值（纯函数，见 `web/src/lib/templateGroups.ts`）。
+- **底部「已删除的内置模板」区**：列出 `deletedBuiltins`，每行一个「恢复」按钮 + 一句说明"恢复会用仓库当前内容覆盖这份副本，之前改过的内容不会有保留"。删除是 tombstone 不是删文件，所以这条路才存在。
+- **三条小修**：
+  1. **`CreateBotModal` 提交失败不再静默**：加 `catch` + 行内红字。旧代码就没有这个 catch，本次给了它一个现实的失败源（模板在别的窗口被删 → 404）。
+  2. **焦点抖动**：`SettingsModal` 的 `Dialog.Content` 加 `onCloseAutoFocus`，只在**移交给建 Bot 弹窗**时 `preventDefault`（`handoffRef` 在点「建 Bot」时置位、消费一次）；正常 Esc 关闭保持 Radix 默认的焦点归还。
+  3. **`bot.template` 悬空**（删掉模板后已建的 Bot 仍指向 `builtin:xxx` / `user:xxx`）：**只记文档，不改代码**。D50 已说明该字段没有消费方 —— 它只记录"从哪来"，模板没了就只是个历史字符串。将来若要做"重新应用模板"（二期），届时再决定是置空还是保留。
+- **验证强度**：两条 typecheck + `templateBadge` 的纯函数测试；点按钮、看徽标、焦点行为**没有自动化**（无浏览器测试），强度 = 代码走查。

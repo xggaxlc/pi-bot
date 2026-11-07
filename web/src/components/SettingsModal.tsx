@@ -41,8 +41,10 @@ interface SettingsModalProps {
   compaction?: CompactionPolicy;
   onSaveCompaction?: (policy: CompactionPolicy) => Promise<void>;
   onUpdateBot?: (botId: string, patch: Partial<BotConfig>) => Promise<void>;
-  /** 模板列表（`bootstrap.templates`）：由 App 传下来，删/改名后由 `onTemplatesChanged` 重拉。 */
+  /** 模板列表（`GET /api/templates`）：由 App 传下来，删/改名/恢复后由 `onTemplatesChanged` 重拉。 */
   templates?: BotTemplateSummary[];
+  /** 被删掉（tombstone）的内置模板：面板底部要给出「恢复」入口。 */
+  deletedBuiltins?: Array<{ id: string; name: string }>;
   onTemplatesChanged?: () => void | Promise<void>;
   /** 「用此模板建 Bot」：关掉设置、打开建 Bot 弹窗并预选模板（上一级负责）。 */
   onUseTemplate?: (template: BotTemplateSummary) => void;
@@ -73,10 +75,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   activeBot,
   allBots,
   templates = [],
+  deletedBuiltins = [],
   onTemplatesChanged,
   onUseTemplate,
 }) => {
   const [tab, setTab] = useState<TabId>('context');
+  /**
+   * 从模板面板「建 Bot」会关掉本弹窗、立刻打开建 Bot 弹窗。此时 Radix 默认把焦点还给触发器，会把焦点从新建
+   * 弹窗里抢走 —— 只在这种情况下 preventDefault，正常 Esc 关闭保持默认行为。
+   */
+  const handoffRef = useRef(false);
   const [payload, setPayload] = useState<SettingsPayload | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string | boolean>>({});
   const [overrideDrafts, setOverrideDrafts] = useState<Record<string, string>>({});
@@ -309,7 +317,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 transition-opacity animate-in fade-in duration-150" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[90vw] max-w-[760px] h-[86vh] max-h-[620px] bg-white rounded-2xl shadow-2xl z-50 flex flex-col overflow-hidden border border-zinc-200/90 outline-none animate-in zoom-in-95 duration-150 overscroll-contain">
+        <Dialog.Content
+          // 见 `handoffRef`：只在移交给建 Bot 弹窗时抑制焦点归还。
+          onCloseAutoFocus={(event) => {
+            if (handoffRef.current) {
+              handoffRef.current = false;
+              event.preventDefault();
+            }
+          }}
+          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[90vw] max-w-[760px] h-[86vh] max-h-[620px] bg-white rounded-2xl shadow-2xl z-50 flex flex-col overflow-hidden border border-zinc-200/90 outline-none animate-in zoom-in-95 duration-150 overscroll-contain">
           <div className="flex items-center justify-between px-4 sm:px-6 pt-4 sm:pt-5 pb-3 sm:pb-4 border-b border-zinc-100">
             <div className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-xl bg-zinc-100 flex items-center justify-center text-zinc-700">
@@ -381,7 +397,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 // 不依赖 settings payload：模板列表来自 bootstrap，删/改名后整页重拉（D51）。
                 <TemplatesPanel
                   templates={templates}
-                  onUseTemplate={(template) => onUseTemplate?.(template)}
+                  deletedBuiltins={deletedBuiltins}
+                  onUseTemplate={(template) => {
+                    handoffRef.current = true;
+                    onUseTemplate?.(template);
+                  }}
                   onChanged={() => void onTemplatesChanged?.()}
                 />
               ) : loading && !payload ? (
