@@ -1454,6 +1454,22 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 4. **全局免刷新即时联动**：
    - 保存或删除时自动触发 `onProvidersChanged` 重新拉取 `/api/models`，聊天输入框上方的 `ModelSelector` 与设置弹窗压缩表格即刻呈现最新可用模型。
 
+---
+
+## D77 · 2026-11-08 · 侧边栏检查器归属隔离：子 Agent 仅认执行方，彻底消除协作面板重复
+
+### 背景
+用户反馈：在 PM 的侧边栏检查器中，PM 派给 Dev 2 的任务（`from: pm, to: dev-2`）因 Dev 2 转了后台 Worker，居然同时出现在 PM 的「后台子 Agent」和「智能体协作」两个面板中，同一个任务重复出现两次，严重违背职责归属心智。
+
+### 决定
+1. **`SubagentsSection`（后台子 Agent）严格收敛**：
+   - 过滤条件严格限定为当前 Bot 作为**执行方**（`t.toBotId === activeBot.id`），且拥有独立 Worker 线程（`workerConversationId` 存在、自执行或子任务）；
+   - **绝对排除发起方**：当 `t.toBotId !== activeBot.id` 时（例如当前为 PM，执行者为 Dev 2），该任务坚决不进入发起方的「后台子 Agent」；发起方视角下它只属于「智能体协作」。
+2. **`CollaborationsSection`（智能体协作）互斥排他**：
+   - 跨 Bot 协作任务（`fromBotId !== toBotId`）在当前 Bot 作为执行方且已挂 Worker 时，自动在此处排除，交由子 Agent 面板专职追踪；
+   - 保证任何任务在当前 Bot 的侧栏中绝对只出现在一个 Section，绝不重复两次。
+
+
 
 
 ---
