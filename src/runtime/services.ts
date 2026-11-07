@@ -45,6 +45,8 @@ export interface PluginServices {
     title: string;
     depth: number;
     runtimeTaskId: TaskId;
+    /** Open a new conversation even if this task already owns one (`fresh: true`). */
+    fresh?: boolean;
   }): Promise<{ conversationId: string; created: boolean }>;
 
   assignTask(input: {
@@ -71,6 +73,19 @@ export interface PluginServices {
   markTaskRunning(taskId: string, input: { conversationId: string }): void;
   /** Record the task's own background worker on its row (D54). Never creates a second board row or task. */
   attachTaskWorker(taskId: string, workerConversationId: string): void;
+  /**
+   * The executor declares its own background task finished (D57). The only completion entry for a task that moved into
+   * the background; the suspended assignment turns it into the delegator's `report`.
+   */
+  finishTask(input: {
+    conversationId: string;
+    taskId?: string;
+    summary: string;
+    status: 'completed' | 'failed';
+  }): { ok: boolean; message: string; taskId?: string };
+  /** Background rounds started so far (`continue_in_background`, cap 5) and the next round's number. */
+  workerRounds(taskId: string): number;
+  bumpWorkerRounds(taskId: string): number;
   /** Remember which submission starts the task's current background round (D57). Internal plumbing. */
   setWorkerRound(taskId: string, submissionId: string): void;
   /** The submission of the task's current background round, if it has one. */

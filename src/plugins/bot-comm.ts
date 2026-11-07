@@ -5,6 +5,9 @@ import { conversationKey } from '../runtime/ids.js';
 import type { PluginServices } from '../runtime/services.js';
 import { workerSpecRequestId } from '../runtime/work-ids.js';
 
+/** How many times one task may move its work into the background (D54). */
+const MAX_BACKGROUND_ROUNDS = 5;
+
 /**
  * The replacement for `delegate_task`: tasks are created immediately and report back through the
  * delegator's inbox. Nothing here blocks on another bot.
@@ -87,9 +90,9 @@ export function createBotCommPlugin(services: PluginServices) {
       'Move the rest of the current task into a background worker of its own and return at once. The delegator hears back when the worker is done and this task is announced as finished, not before.\n\n' +
       'Decide like this: finish here when you can answer in this turn, or when you are only asking a question back; move it when finishing would block this conversation (reading and writing a lot of code, running builds or tests, needing several steps before there is a conclusion); move it when you are unsure and it might block.\n\n' +
       'spec must be self-contained — the goal, what is already done, what is left, and the relevant files/paths: the worker cannot see this conversation. After calling it, say one line to the user ("已转到后台，完成后会回来") and stop: do not keep working in the foreground, and do not call more tools.',
-    parameters: obj({ spec: str(), title: opt(str()), done: opt(str()) }),
+    parameters: obj({ spec: str(), title: opt(str()), done: opt(str()), fresh: opt(str()) }),
     execute: async (rawArgs, api, ctx) => {
-      const args = rawArgs as { spec?: string; title?: string; done?: string };
+      const args = rawArgs as { spec?: string; title?: string; done?: string; fresh?: string };
       const spec = (args.spec ?? '').trim();
       if (!spec) {
         return {
@@ -112,43 +115,64 @@ export function createBotCommPlugin(services: PluginServices) {
           isError: true,
         };
       }
-      if (driver.workerConversationId) {
-        return {
-          output: [{ type: 'text' as const, text: `任务 #${driver.id} 已经在后台执行了，不要重复转。` }],
-          isError: true,
-        };
-      }
       if (!driver.runtimeTaskId) {
         return {
           output: [{ type: 'text' as const, text: `任务 #${driver.id} 还没派发出去，暂时不能转后台。` }],
           isError: true,
         };
       }
-
-      // The worker belongs to *this* task: `ownership.taskId` is the harness task id on the row (never the board id),
-      // which is what makes a cancel stop it as part of the task's subtree. Empty conversation, no fork — a fork would
-      // drag this whole dm history into the task.
-      const worker = await services.createTaskWorkerConversation({
-        botId: driver.toBotId,
-        boardTaskId: driver.id,
-        title: (args.title ?? '').trim() || driver.title,
-        depth: driver.depth,
-        runtimeTaskId: Number(driver.runtimeTaskId) as never,
-      });
-      // Same row, not a second one: the board still shows one task, and `conversationId` stays the dm (D1/D53).
-      services.attachTaskWorker(driver.id, worker.conversationId);
+      // Rounds are capped (D54): a task may move work into the background five times, no more. The wall clock does not
+      // restart with a new round — `runtime.taskTimeoutMin` still bounds the whole task.
+      const done = services.workerRounds(driver.id);
+      if (done >= MAX_BACKGROUND_ROUNDS) {
+        return {
+          output: [
+            {
+              type: 'text' as const,
+              text: `任务 #${driver.id} 已经开过 ${MAX_BACKGROUND_ROUNDS} 轮后台执行，不能再开（墙钟不因新开一轮而重置）。要么收尾，要么用 finish_task 宣布结论。`,
+            },
+          ],
+          isError: true,
+        };
+      }
 
       const text = args.done?.trim() ? `${spec}\n\n完成标准：${args.done.trim()}` : spec;
-      const handle = await services.conversationById(worker.conversationId);
-      if (!handle) throw new Error(`后台会话丢失: ${worker.conversationId}`);
+      const round = done + 1;
+
+      // Two shapes of "move it to the background":
+      // - the task already has a worker → reuse it, this is the next round (D54). A second conversation per round would
+      //   throw away everything the worker learned.
+      // - `fresh: true` (or the first time) → a new empty conversation owned by this very task (`ownership.taskId` is
+      //   the harness task id on the row, never the board id, or nothing could abort it). Empty, not a fork: a fork
+      //   would drag this whole dm history into the task.
+      const reuse = driver.workerConversationId && args.fresh !== 'true';
+      const workerConversationId = reuse
+        ? driver.workerConversationId!
+        : (
+            await services.createTaskWorkerConversation({
+              botId: driver.toBotId,
+              boardTaskId: driver.id,
+              title: (args.title ?? '').trim() || driver.title,
+              depth: driver.depth,
+              runtimeTaskId: Number(driver.runtimeTaskId) as never,
+              fresh: args.fresh === 'true',
+            })
+          ).conversationId;
+
+      // Submit **before** writing anything on the row (D57 fix): a submission that fails used to leave
+      // `workerConversationId` behind, so the assignment's `run` saw a worker, parked in `awaiting`, and quietly timed
+      // out 180 minutes later instead of reporting the failure. Now a failed submit writes nothing and the task just
+      // carries on in the foreground.
+      const handle = await services.conversationById(workerConversationId);
+      if (!handle) throw new Error(`后台会话丢失: ${workerConversationId}`);
       const submission = await handle.submit(
         {
           type: 'input',
           content: text,
-          // The worker is fresh, but the same rule as a hand-off: never fail because it happens to be busy.
+          // The worker may still be finishing the previous round: queue behind it rather than failing.
           whenBusy: 'followUp',
-          // Deterministic: the `run` phase finds this hand-off by the same id to wait for the worker's answer.
-          requestId: workerSpecRequestId(driver.id),
+          // Per round: a request id is an idempotency key, so reusing it would silently drop the second spec (D42).
+          requestId: workerSpecRequestId(driver.id, round),
           entry: {
             kind: 'app.bot-message',
             data: {
@@ -163,8 +187,12 @@ export function createBotCommPlugin(services: PluginServices) {
         },
         ctx,
       );
-      // This submission *is* the first background round: the suspended assignment reports it when it ends (D57).
+
+      // Now the row: same row, no second board row, `conversationId` stays the dm (D1/D53). `setWorkerRound` tells the
+      // suspended assignment which round to report when it ends (D57).
+      services.attachTaskWorker(driver.id, workerConversationId);
       services.setWorkerRound(driver.id, String(submission.id));
+      services.bumpWorkerRounds(driver.id);
 
       return {
         output: [
@@ -173,7 +201,37 @@ export function createBotCommPlugin(services: PluginServices) {
             text: `已转到后台（任务 #${driver.id}）。现在收尾：对用户说一句「已转到后台，完成后会回来」，然后停止——不要接着做，也不要再调用工具。结果会由任务回执带回来。`,
           },
         ],
-        details: { taskId: driver.id, worker: worker.conversationId },
+        details: { taskId: driver.id, worker: workerConversationId },
+      };
+    },
+  });
+
+  const finishTask = defineTool({
+    name: 'finish_task',
+    description:
+      'Declare this task finished and send the result to whoever delegated it. This is the only way a task that moved its work into the background can end: without it nothing is reported back.\n\n' +
+      'summary is the receipt the delegator reads — write the conclusion, how it was verified, and what is left. Use status=failed when the work did not succeed.\n\n' +
+      'Do not use it for a task you are still working on in this conversation: that one ends with your turn.',
+    parameters: obj({ summary: str(), status: opt(str()), taskId: opt(str()) }),
+    execute: async (rawArgs, api, _ctx) => {
+      const args = rawArgs as { summary?: string; status?: string; taskId?: string };
+      const summary = (args.summary ?? '').trim();
+      if (!summary) {
+        return {
+          output: [{ type: 'text' as const, text: 'summary 不能为空：写清结论、怎么验证的、还剩什么。' }],
+          isError: true,
+        };
+      }
+      const result = services.finishTask({
+        conversationId: conversationKey(api.conversationId),
+        taskId: (args.taskId ?? '').trim() || undefined,
+        summary,
+        status: args.status === 'failed' ? 'failed' : 'completed',
+      });
+      return {
+        output: [{ type: 'text' as const, text: result.message }],
+        isError: !result.ok,
+        details: { taskId: result.taskId ?? null },
       };
     },
   });
@@ -281,6 +339,7 @@ export function createBotCommPlugin(services: PluginServices) {
       messageTask,
       cancelTask,
       continueInBackground,
+      finishTask,
       listTasks,
       getTask,
       sendMessage,

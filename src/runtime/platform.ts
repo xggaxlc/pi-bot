@@ -482,6 +482,9 @@ export class Platform {
         platform.harness.conversation(conversationIdOf(conversationId), ctx),
       createTaskWorkerConversation: (input) => platform.createTaskWorkerConversation(input),
       attachTaskWorker: (taskId, workerConversationId) => platform.attachTaskWorker(taskId, workerConversationId),
+      finishTask: (input) => platform.finishTask(input),
+      workerRounds: (taskId) => platform.workerRounds(taskId),
+      bumpWorkerRounds: (taskId) => platform.bumpWorkerRounds(taskId),
       setWorkerRound: (taskId, submissionId) => platform.setWorkerRound(taskId, submissionId),
       workerRound: (taskId) => platform.workerRound(taskId),
       taskRoundOutcome: (submissionId) => platform.taskRoundOutcome(submissionId),
@@ -537,16 +540,21 @@ export class Platform {
     title: string;
     depth: number;
     runtimeTaskId: TaskId;
+    /** Open a new conversation even though this task already owns one (`fresh: true`, D54). */
+    fresh?: boolean;
   }): Promise<{ conversationId: string; created: boolean }> {
     if (!(await this.harness.getTask(input.runtimeTaskId, ctx))) {
       throw new Error(`任务 ${String(input.runtimeTaskId)} 不存在：worker 会话的 owner 必须是 harness 任务 id`);
     }
     const bot = this.store.requireBot(input.botId);
 
-    const existing = await this.harness.commit(
-      async (tx) => (await tx.scanConversations({ ownerTaskId: input.runtimeTaskId }, 1)).items[0]?.id,
-      ctx,
-    );
+    // A replay after a crash must find the child it already created; a deliberate `fresh` round must not.
+    const existing = input.fresh
+      ? undefined
+      : await this.harness.commit(
+          async (tx) => (await tx.scanConversations({ ownerTaskId: input.runtimeTaskId }, 1)).items[0]?.id,
+          ctx,
+        );
     if (existing !== undefined) return { conversationId: conversationKey(existing), created: false };
 
     const conversation = await this.harness.createConversation(
@@ -1308,6 +1316,23 @@ export class Platform {
 
   driverTask(conversationId: string): BoardTask | undefined {
     return this.work.driverTask(conversationId);
+  }
+
+  finishTask(input: {
+    conversationId: string;
+    taskId?: string;
+    summary: string;
+    status: 'completed' | 'failed';
+  }): { ok: boolean; message: string; taskId?: string } {
+    return this.work.finishTask(input);
+  }
+
+  workerRounds(taskId: string): number {
+    return this.db.workerRounds(taskId);
+  }
+
+  bumpWorkerRounds(taskId: string): number {
+    return this.db.bumpWorkerRounds(taskId);
   }
 
   setWorkerRound(taskId: string, submissionId: string): void {

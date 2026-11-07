@@ -320,15 +320,24 @@ test('calling it moves the work into a worker on the same row', async () => {
   );
 });
 
-test('the tool refuses to move the same task twice', async () => {
+test('a second round reuses the same worker, and the round cap stops the sixth', async () => {
   const again = await callTool({ spec: 'BG-SPEC-2' });
-  assert.equal(again.isError, true);
-  assert.match(again.output[0]!.text, /已经在后台/);
+  assert.notEqual(again.isError, true, again.output[0]!.text);
   assert.equal(
     platform.db.getTask(backgroundRow)!.workerConversationId,
     backgroundWorker,
-    'the first worker is reused, no second conversation',
+    'the first worker is reused: a second conversation would throw away what it learned',
   );
+
+  // Rounds 3..5 are accepted, the sixth is refused — the cap is per task, and it says so.
+  for (const round of [3, 4, 5]) {
+    const result = await callTool({ spec: `BG-SPEC-${round}` });
+    assert.notEqual(result.isError, true, `round ${round}: ${result.output[0]!.text}`);
+  }
+  const sixth = await callTool({ spec: 'BG-SPEC-6' });
+  assert.equal(sixth.isError, true);
+  assert.match(sixth.output[0]!.text, /已经开过 5 轮后台执行/);
+  assert.equal(platform.db.getTask(backgroundRow)!.workerConversationId, backgroundWorker, 'and nothing was created');
 });
 
 // ---------------------------------------------------------------- 挂起等宣布

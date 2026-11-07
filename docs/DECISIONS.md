@@ -923,3 +923,40 @@ worker 的后续轮都会写它。`awaiting` 拿这条 submission 的终态（`d
 6. 没有任何已结束的轮次 → 不投，继续睡。
 
 能红已验：去掉 requestId → 5 条红；改 `steer` → 4 条红；`awaiting` 不投 → 5 条红；取消不投 → 1 条红。
+
+### D57 补充（同日第二次）：`finish_task` 是唯一完成入口
+`worker-done` 只叫醒，**不给结论**；转过后台的任务如果只能等宣布，就永远没人能宣布 —— `announceTask` 之前只有一条
+`platform.ts` 的转发，**没有生产调用方**，tester 实测的后果是：180 分钟超时 + `result=""` + A 收到
+「（执行方没有产出文本结果）」。
+
+- **`finish_task({ summary, status?, taskId? })`**：执行方 B 自己宣布这个任务做完。它只做一件事 —— 把 summary 写成
+  `announcedStatus/announcedAnswer`（即 `WorkService.announceTask`，现在终于有调用方了），挂起中的 assignment 在
+  `awaiting` 相看到它就走进既有的 `report`：**A 收到的仍是那条 `report:<id>` 回执**，文案格式没变，只是正文是真结论
+  而不是空字符串。`status: 'failed'` 走同一条通道，回执头是「未完成」。
+- **谁能宣布**：只有"这个会话里、还有 worker、还没宣布、还没终态"的任务。`taskId` 是消歧用的（同一会话里可能有两个
+  后台任务在等），不给且候选不唯一时**拒绝并列出候选**，不猜 —— 把结论发给错的派活方比拒绝糟糕得多。
+- **为什么不用 driver 判**：`worker-done` 叫醒 B 时，assignment 的 `run` 相早结束了，`taskDriver` 已经清空。所以判据是
+  行状态（`conversationId` + `workerConversationId` + 非终态 + 未宣布），不是运行期注册表。
+- **`announceTask` 不清账**：宣布只写行；改 `progress`、发回执、落到终态都是 `report` 相的事，一条路。
+
+### D57 补充：多轮与上限
+- **复用**：同一任务再次 `continue_in_background` 复用同一个 worker（再 submit 一轮）。每轮一个 requestId
+  `worker:<taskId>:<round>` —— 复用同一个 id 会被底座当成幂等重放，第二轮的 spec 会被**静默丢弃**（D42）。
+- **`fresh: true`**：另开一条新会话（`createTaskWorkerConversation` 跳过"按 owner 复用"的扫描）。旧会话留着不动
+  （它仍归这个任务所有，取消时一起停）。
+- **上限 5 轮**：第 6 轮拒绝并说明；墙钟**沿用** 180 分钟，不因新开一轮而重置。
+
+### D57 补充：attach 顺序（tester 指出的真问题）
+`attachTaskWorker` 以前在 submit **之前**调用：submit 失败时行上已经写了 `workerConversationId`，assignment 的 `run`
+看到 worker 就进 `awaiting`，最后静默超时 —— 一个"看起来在跑、其实什么都没投递"的任务。
+现在顺序是 **submit → 写行（worker / round / 计数）**：投不进去就一个字都不写，任务留在前台继续跑。
+
+### 端到端实测（不是单测）
+真 assignment 任务（`tx.createTask`，走真实调度器）→ 停在 `awaiting`（durable sleep）→ 调真实 `finish_task` 工具 →
+15s 内调度器自己醒来走 `report`。A 的会话实际收到：
+```
+[任务 #te2e 完成] 后台任务
+
+结论：把 `orders` 表的索引补上了，慢查询从 1.8s 降到 40ms；未做部分：分区方案留待下个迭代。
+```
+（`test/finish-task.test.ts` 的最后一条；`status/timeout` 都是 `completed`，`result` 也含这段结论。）

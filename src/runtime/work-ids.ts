@@ -32,8 +32,14 @@ export const assignRequestId = (taskId: string): string => `${ASSIGN_PREFIX}${ta
 export const reportRequestId = (taskId: string): string => `${REPORT_PREFIX}${taskId}`;
 /** `report-copy:<boardTaskId>` — the symmetric copy of the reply into the executor's dm. */
 export const reportCopyRequestId = (taskId: string): string => `${REPORT_COPY_PREFIX}${taskId}`;
-/** `worker:<boardTaskId>` — the spec handed to a task's background worker. Both ends look it up by this id. */
-export const workerSpecRequestId = (taskId: string): string => `${WORKER_SPEC_PREFIX}${taskId}`;
+/**
+ * `worker:<boardTaskId>:<round>` — the spec handed to a task's background worker for one round.
+ *
+ * The round is part of the id because a request id is an idempotency key: a second round that reused it would be
+ * answered with the first round's submission and never admitted (D42). Round 1 is the first `continue_in_background`.
+ */
+export const workerSpecRequestId = (taskId: string, round: number): string =>
+  `${WORKER_SPEC_PREFIX}${taskId}:${round}`;
 /** `change:<boardTaskId>:<token>` — one direction change. The token is opaque and never shown to a model. */
 export const changeRequestId = (taskId: string, token: string): string => `${CHANGE_PREFIX}${taskId}:${token}`;
 /** `workerdone:<workerConversationId>:<round>` — the wake-up for one finished background round (D57). */

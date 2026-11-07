@@ -584,6 +584,65 @@ export class WorkService {
   }
 
   /**
+   * The executor declares *its own* task finished (D57): the only way a task that moved its work into the background
+   * can end. It writes the announcement on the row; the suspended assignment picks it up (its `awaiting` phase polls)
+   * and walks the existing `report` path, so the delegator gets the usual receipt with this summary.
+   *
+   * Deliberately narrow:
+   * - only a task that is still live and still has a worker (a task that never left this conversation ends when its
+   *   turn ends — its `report` comes from the phase, not from here);
+   * - only a task whose `conversationId` is this conversation, i.e. the executor's own dm;
+   * - `taskId` disambiguates when the executor has more than one background task waiting; without it, exactly one
+   *   candidate must match, otherwise the answer lists them instead of guessing.
+   */
+  finishTask(input: {
+    conversationId: string;
+    taskId?: string;
+    summary: string;
+    status: 'completed' | 'failed';
+  }): { ok: boolean; message: string; taskId?: string } {
+    const candidates = this.deps.db
+      .listTasks({ status: ['queued', 'running'], limit: 500 })
+      .filter(
+        (task) =>
+          task.conversationId === input.conversationId &&
+          Boolean(task.workerConversationId) &&
+          !task.announcedStatus,
+      );
+    const pick = input.taskId
+      ? candidates.find((task) => task.id === input.taskId)
+      : candidates.length === 1
+        ? candidates[0]
+        : undefined;
+    if (!pick) {
+      if (input.taskId) {
+        return { ok: false, message: `任务 #${input.taskId} 不是这个会话里等你宣布的后台任务。` };
+      }
+      if (candidates.length === 0) {
+        return {
+          ok: false,
+          message:
+            '当前没有等你宣布的后台任务。普通任务在这一轮结束时自动回执，不需要 finish_task；要用它，先 continue_in_background 转后台。',
+        };
+      }
+      return {
+        ok: false,
+        message: `这个会话里有 ${candidates.length} 个后台任务在等宣布：${candidates
+          .map((task) => `#${task.id}「${task.title}」`)
+          .join('、')}。用 taskId 指明是哪一个。`,
+      };
+    }
+    if (!this.announceTask(pick.id, { answer: input.summary, status: input.status })) {
+      return { ok: false, message: `任务 #${pick.id} 已经结束（${pick.status}），不能再宣布。` };
+    }
+    return {
+      ok: true,
+      taskId: pick.id,
+      message: `已宣布任务 #${pick.id} ${input.status === 'completed' ? '完成' : '失败'}。发起方会收到这条结论（含你写的正文）。`,
+    };
+  }
+
+  /**
    * The executor announced a finished background task (D54): record it on the row, which is what the suspended
    * assignment task polls for. Until this appears the row stays `running` and the task stays live — on purpose: an
    * assignment that ended while its row is still `running` is what the startup reconciliation reads as a crash.

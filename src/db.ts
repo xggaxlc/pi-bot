@@ -53,6 +53,7 @@ export class BotDb {
         announced_status TEXT,
         pending_change_id TEXT,
         worker_round_submission TEXT,
+        worker_rounds INTEGER NOT NULL DEFAULT 0,
         runtime_task_id TEXT,
         depth INTEGER NOT NULL DEFAULT 0,
         progress TEXT NOT NULL DEFAULT '',
@@ -117,6 +118,7 @@ export class BotDb {
       ['announced_status', 'TEXT'],
       ['pending_change_id', 'TEXT'],
       ['worker_round_submission', 'TEXT'],
+      ['worker_rounds', 'INTEGER NOT NULL DEFAULT 0'],
     ] as const) {
       if (existing.has(name)) continue;
       this.db.exec(`ALTER TABLE tasks ADD COLUMN ${name} ${type}`);
@@ -220,6 +222,23 @@ export class BotDb {
 
   setWorkerRound(taskId: string, submissionId: string | null): void {
     this.db.prepare('UPDATE tasks SET worker_round_submission = ? WHERE id = ?').run(submissionId, taskId);
+  }
+
+  /**
+   * How many background rounds this task has started (D57's cap: 5). Internal, like `workerRound()`: the board and the
+   * tools only ever see what a task's `progress` line says, never this counter.
+   */
+  workerRounds(taskId: string): number {
+    const row = this.db.prepare('SELECT worker_rounds FROM tasks WHERE id = ?').get(taskId) as
+      | { worker_rounds: number | null }
+      | undefined;
+    return row?.worker_rounds === null || row?.worker_rounds === undefined ? 0 : Number(row.worker_rounds);
+  }
+
+  bumpWorkerRounds(taskId: string): number {
+    const next = this.workerRounds(taskId) + 1;
+    this.db.prepare('UPDATE tasks SET worker_rounds = ? WHERE id = ?').run(next, taskId);
+    return next;
   }
 
   getTask(id: string): BoardTask | undefined {

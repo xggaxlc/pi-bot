@@ -32,7 +32,8 @@
      宣布入口 `announceTask`、三处直读收口、取消钉住、重启对账不判死。
   2. ✅ **`worker-done` 投回 B**（本次，D57）：worker 每轮结束只叫醒发起方（`followUp`，每轮一个 requestId，重放不双份），
      不把这一轮当结果；失败轮也投、取消也投（正文区分），不做定时巡检之类的兜底。
-  3. **多轮复用 + 上限**：同一 worker 多轮（`fresh: true` 的边界）、轮次上限 5、`finish_task` 的完整语义（宣布入口接上）。
+  3. ✅ **多轮复用 + 上限 + `finish_task`**（本次，D57）：同一 worker 复用（`fresh: true` 才另开）、轮次上限 5、
+     `finish_task` 接上 `announceTask`（转后台的任务终于能真正结束，不再只是 180 分钟超时）、attach 顺序修正（submit 成功后才写行）。
   4. **右侧「执行中」面板**：订阅 worker 并把过程渲染出来（worker 目前不进侧栏）。
 - = **roadmap P1（worker 会话）**，同一件事的两个说法（见 `docs/architecture-roadmap.md` §4 P1、D40）
 
