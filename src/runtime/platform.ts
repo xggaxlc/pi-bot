@@ -48,6 +48,7 @@ const ctx: Context = BACKGROUND_CONTEXT;
 import type { LiveStateView, ThreadAttachment, ThreadEntry, ThreadListener } from './live-view.js';
 import { createLiveView } from './live-view.js';
 
+
 export type {
   CompactionFailureView,
   CompactionView,
@@ -60,7 +61,8 @@ export type {
 export { cleanCompactionSummary, queuedAttachments } from './live-view.js';
 
 
-
+/** Board rows in these states are history: they must never set a dispatch depth (same four as assignment.ts). */
+const TERMINAL_TASK_STATUSES: readonly BoardTask['status'][] = ['completed', 'failed', 'cancelled', 'timeout'];
 
 /** `transcriptForTask` paging: page size, and a cap so a long dm cannot be scanned without bound. */
 const TRANSCRIPT_PAGE = 200;
@@ -982,8 +984,16 @@ export class Platform {
    */
   dispatchDepth(fromConversationId: string): number {
     const registered = this.taskDriver.get(fromConversationId);
+    const registeredTask = registered ? this.db.getTask(registered) : undefined;
+    // A registration can outlive its task: the run phase clears it in a `finally` now, but a task that ended
+    // *before* that fix (or any path that skipped the clear) would keep this conversation permanently deep —
+    // a chain tail at `runtime.maxDepth` would then refuse every hand-off until a restart. Only a live row counts.
+    const live = registeredTask && !TERMINAL_TASK_STATUSES.includes(registeredTask.status) ? registeredTask : undefined;
     const driver =
-      (registered ? this.db.getTask(registered) : undefined) ??
+      live ??
+      // Fallback: the conversation's newest non-terminal task. `limit: 500` is `listTasks`' page size cap (the
+      // board is a display list, not a scan API): with more than 500 non-terminal rows the oldest are not seen,
+      // so a very busy platform could under-report the depth by one level. Terminal rows never reach this list.
       this.db
         .listTasks({ status: ['queued', 'running'], limit: 500 })
         .filter((task) => task.conversationId === fromConversationId)

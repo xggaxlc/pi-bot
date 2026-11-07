@@ -286,11 +286,11 @@
 - **决定**：
   1. 子任务深度 = **驱动当前 run 的看板任务的 `depth` + 1**（`BoardTask.depth` 是唯一事实来源）。
   2. 解析顺序（`Platform.dispatchDepth`）：① `taskDriver` 登记表（`conversationId → 看板任务 id`）→ ② 该会话里**最近一条非终态**看板任务 → ③ 都没有 → `0`（即用户直接对话，子任务 depth 1）。
-  3. 登记表由 assignment 的 `run` 阶段维护：`handle.submit()` **之前** `markTaskDriver`，停止等待（`submission.wait` 返回或超时）**之后** `clearTaskDriver`；清除只对登记者生效，避免误删后来者的登记。
+  3. 登记表由 assignment 的 `run` 阶段维护：`handle.submit()` **之前** `markTaskDriver`，在 **`finally`** 里 `clearTaskDriver`（覆盖正常返回、超时分支的提前 `return`、`catch` 里的 rethrow 三条路径 —— 只放在正常路径会泄漏登记）；清除只对登记者生效，避免误删后来者的登记。`dispatchDepth` **只采信非终态的登记者**：否则一条 `depth >= maxDepth` 的任务超时/抛错后，该会话的深度被永久抬高，这个 Bot 从此派不出任何活，只能重启恢复。
   4. 超限直接返回 `{ ok: false, message: '协作链深度已达上限 N（当前 depth M）…' }`，**不建看板行、不落任务**。
-  5. `AppThread.depth` 保留字段但不再参与任何计算（DM 恒 0），代码里加注释说明。
+  5. `AppThread.depth` **保留用于提示词展示**（`threads.ts` 的 `instructionsFor` 与 `refreshMemory` 仍读它），**不参与深度计算**（DM 恒 0）。别照着「退出计算」四个字去删字段。
 - **理由**：任务链的真相在看板（`depth` 本来就在写），DM 文档的 `depth` 从来没人维护；从会话文档猜层级只能得到常数。
-- **影响**：`src/runtime/platform.ts`（`dispatchDepth` / `markTaskDriver` / `clearTaskDriver` / `assignTask`）、`src/runtime/services.ts`（两个新方法）、`src/runtime/assignment.ts`（run 阶段登记/清除）、`src/runtime/threads.ts`（注释）、`test/task-depth.test.ts`（6 条）。
+- **影响**：`src/runtime/platform.ts`（`dispatchDepth` / `markTaskDriver` / `clearTaskDriver` / `assignTask`）、`src/runtime/services.ts`（两个新方法）、`src/runtime/assignment.ts`（run 阶段登记 / `finally` 清理）、`src/runtime/threads.ts`（注释）、`test/task-depth.test.ts`（8 条）。
 - **已知限制**：登记表是进程内状态，重启后为空 → 退化到规则 ②；同一 DM 上多个任务排队时，理论上可能低估一层（排队任务尚未成为「最近非终态」中最新的那条）。真实模型驱动的两级链路未在实机跑过（测试用「登记表 + 假任务」覆盖同一代码路径）。
 
 ### D37. 记忆沉淀纪律 + 派活前重冻 `app.memory` 快照

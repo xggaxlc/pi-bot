@@ -110,8 +110,12 @@ export function createAssignmentTask(services: PluginServices) {
       },
 
       run: async (task, runtime, ctx) => {
+        const conversationId = conversationIdOf(task.state.checkpoint.conversationId);
+        // Only clear what this invocation registered, and in `finally`: the timeout branch returns early and the
+        // catch below rethrows, so a clear on the happy path alone leaked the registration — and a leaked
+        // `depth >= maxDepth` registration makes the bot refuse every later hand-off until a restart.
+        let registered = false;
         try {
-          const conversationId = conversationIdOf(task.state.checkpoint.conversationId);
           const handle = await runtime.conversation(conversationId, ctx);
           if (!handle) throw new Error(`任务会话丢失: ${task.state.checkpoint.conversationId}`);
           const targetId = services.getTask(task.input.taskId)?.toBotId ?? '';
@@ -119,6 +123,7 @@ export function createAssignmentTask(services: PluginServices) {
           services.updateTaskProgress(task.input.taskId, '执行中');
           // 登记「谁在驱动这个会话」：派活深度要沿着任务链算（D36），工具调用发生在这次 run 里。
           services.markTaskDriver(String(conversationId), task.input.taskId);
+          registered = true;
           const submission = await handle.submit(
             {
               type: 'input',
@@ -190,9 +195,6 @@ export function createAssignmentTask(services: PluginServices) {
             settled = await submission.wait(ctx);
           }
 
-          // No longer waiting on this hand-off: the conversation is not driven by this task any more.
-          services.clearTaskDriver(String(conversationId), task.input.taskId);
-
           // Read from the dm's raw history rather than `context()`: a reset or a compaction moves the head
           // past the entry, while `entries()` returns it either way.
           let answer = '';
@@ -221,6 +223,10 @@ export function createAssignmentTask(services: PluginServices) {
         } catch (error) {
           failBoard(services, task.input.taskId, 'run', error);
           throw error;
+        } finally {
+          // Every exit — normal, the timeout return above, and the rethrow here — stops driving the conversation.
+          // `clearTaskDriver` still ignores a clear from anything but the task that registered.
+          if (registered) services.clearTaskDriver(String(conversationId), task.input.taskId);
         }
       },
 

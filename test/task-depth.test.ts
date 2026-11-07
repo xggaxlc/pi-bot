@@ -11,6 +11,9 @@ process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
 const { writeGlobalSettings } = await import('../src/domain/settings.js');
+const { createAssignmentTask } = await import('../src/runtime/assignment.js');
+const { conversationKey } = await import('../src/runtime/ids.js');
+const { BACKGROUND_CONTEXT } = await import('@earendil-works/chord/context');
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -144,4 +147,93 @@ test('a hand-off beyond runtime.maxDepth is refused and creates no task', async 
     writeGlobalSettings({ 'runtime.maxDepth': 3 });
     platform.clearTaskDriver(helperDm, parent.id);
   }
+});
+
+test('a registration pointing at a finished task does not raise the depth', () => {
+  // A leaked registration from a task that timed out / threw: the row is history, so it must not count (D36).
+  const stale = boardRow({ depth: 3, status: 'timeout', conversationId: 'conv-stale' });
+  platform.db.upsertTask(stale);
+  platform.markTaskDriver('conv-stale', stale.id);
+
+  assert.equal(platform.dispatchDepth('conv-stale'), 1, 'a timeout row that still holds a registration is ignored');
+
+  // The same id, while the task is genuinely running, does count: the filter is about the status, not the map.
+  platform.db.upsertTask({ ...stale, status: 'running' });
+  assert.equal(platform.dispatchDepth('conv-stale'), 4, 'a live row still sets the depth');
+  platform.db.upsertTask({ ...stale, status: 'failed' });
+  assert.equal(platform.dispatchDepth('conv-stale'), 1, 'failed rows are history too');
+  platform.db.upsertTask({ ...stale, status: 'cancelled' });
+  assert.equal(platform.dispatchDepth('conv-stale'), 1, 'cancelled rows are history too');
+
+  platform.clearTaskDriver('conv-stale', stale.id);
+});
+
+test('a run that times out clears its registration, so the dm can still dispatch', async () => {
+  // A fresh conversation, so only the registration can move its depth — nothing else runs in it.
+  const late = platform.store.createBot({ name: 'DepthLate' });
+  platform.store.saveBot({ ...late, model: noModel });
+  const lateDm = String((await platform.ensureDmThread(late.id)).id);
+
+  const row = boardRow({ depth: 1, status: 'running', conversationId: 'conv-elsewhere' });
+  platform.db.upsertTask(row);
+
+  const rows = new Map<string, ReturnType<typeof boardRow>>([[row.id, row]]);
+  const services = {
+    getTask: (id: string) => rows.get(id),
+    db: {
+      upsertTask: (next: ReturnType<typeof boardRow>) => {
+        rows.set(next.id, next);
+      },
+    },
+    updateTaskProgress: (id: string, progress: string) => {
+      const current = rows.get(id);
+      if (current) rows.set(id, { ...current, progress });
+    },
+    ensureDmThread: async () => {
+      throw new Error('the timeout path never reads the answer');
+    },
+    // The real registration map: this test is about *when* the clear happens, not about a stub of it.
+    markTaskDriver: (conversationId: string, taskId: string) => platform.markTaskDriver(conversationId, taskId),
+    clearTaskDriver: (conversationId: string, taskId: string) => platform.clearTaskDriver(conversationId, taskId),
+  };
+  const { definition } = createAssignmentTask(services as never);
+
+  const task = {
+    input: {
+      taskId: row.id,
+      title: row.title,
+      spec: row.spec,
+      fromBotId: boss.id,
+      fromConversationId: bossDm,
+      toBotId: late.id,
+      timeoutMin: 1,
+      priority: 'normal',
+    },
+    state: { phase: 'run', checkpoint: { conversationId: conversationKey(Number(lateDm)) } },
+  };
+  const runtime = {
+    conversation: async () => ({
+      // Never settles, so the timer below is what ends the wait — the early `return` inside the timeout branch.
+      submit: async () => ({ wait: () => new Promise(() => undefined), abort: async () => 'aborted' }),
+    }),
+    setTimer: (callback: () => void) => {
+      queueMicrotask(callback);
+      return () => undefined;
+    },
+    commit: async () => undefined,
+  };
+
+  const runPhase = definition.phases.run as unknown as (
+    task: unknown,
+    runtime: unknown,
+    ctx: unknown,
+  ) => Promise<void>;
+  await runPhase(task, runtime, BACKGROUND_CONTEXT);
+  assert.equal(rows.get(row.id)?.progress, '超时（1 分钟，已撤回排队中的派发）', 'the timeout branch really ran');
+
+  assert.equal(platform.dispatchDepth(lateDm), 1, 'the registration is cleared on the timeout path too');
+  const dispatched = await assign(lateDm, boss.id);
+  assert.equal(dispatched.ok, true, `a dispatch after a timeout must still work: ${dispatched.message}`);
+  assert.equal(dispatched.task?.depth, 1, 'and it starts a new chain at depth 1');
+  await settle(dispatched.task?.id);
 });
