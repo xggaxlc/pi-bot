@@ -51,6 +51,7 @@ export class BotDb {
         worker_conversation_id TEXT,
         announced_answer TEXT,
         announced_status TEXT,
+        spec_version INTEGER NOT NULL DEFAULT 1,
         runtime_task_id TEXT,
         depth INTEGER NOT NULL DEFAULT 0,
         progress TEXT NOT NULL DEFAULT '',
@@ -113,6 +114,7 @@ export class BotDb {
       ['worker_conversation_id', 'TEXT'],
       ['announced_answer', 'TEXT'],
       ['announced_status', 'TEXT'],
+      ['spec_version', 'INTEGER NOT NULL DEFAULT 1'],
     ] as const) {
       if (existing.has(name)) continue;
       this.db.exec(`ALTER TABLE tasks ADD COLUMN ${name} ${type}`);
@@ -143,13 +145,14 @@ export class BotDb {
     this.db
       .prepare(
         `INSERT INTO tasks (id, title, spec, priority, status, from_bot_id, from_conversation_id, to_bot_id,
-           conversation_id, worker_conversation_id, announced_answer, announced_status, runtime_task_id, depth,
-           progress, result, error, created_at, updated_at, completed_at, turns, cost)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           conversation_id, worker_conversation_id, announced_answer, announced_status, spec_version,
+           runtime_task_id, depth, progress, result, error, created_at, updated_at, completed_at, turns, cost)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET title=excluded.title, spec=excluded.spec, priority=excluded.priority,
            status=excluded.status, conversation_id=excluded.conversation_id,
            worker_conversation_id=excluded.worker_conversation_id,
            announced_answer=excluded.announced_answer, announced_status=excluded.announced_status,
+           spec_version=excluded.spec_version,
            runtime_task_id=excluded.runtime_task_id, depth=excluded.depth, progress=excluded.progress,
            result=excluded.result, error=excluded.error, updated_at=excluded.updated_at,
            completed_at=excluded.completed_at, turns=excluded.turns, cost=excluded.cost`,
@@ -167,6 +170,7 @@ export class BotDb {
         task.workerConversationId ?? null,
         task.announcedAnswer ?? null,
         task.announcedStatus ?? null,
+        task.specVersion ?? 1,
         task.runtimeTaskId,
         task.depth,
         task.progress,
@@ -380,6 +384,8 @@ function toTask(row: Record<string, unknown>): BoardTask {
       row.announced_status === null || row.announced_status === undefined
         ? undefined
         : (String(row.announced_status) as TaskStatus),
+    // A row written before the column existed reads as the first version, which is what it was.
+    specVersion: row.spec_version === null || row.spec_version === undefined ? 1 : Number(row.spec_version),
     runtimeTaskId: row.runtime_task_id === null ? null : String(row.runtime_task_id),
     depth: Number(row.depth),
     progress: String(row.progress),

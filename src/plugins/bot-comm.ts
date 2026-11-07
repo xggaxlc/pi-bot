@@ -212,7 +212,7 @@ export function createBotCommPlugin(services: PluginServices) {
       const text = [
         `#${task.id} ${task.title} [${task.status}]`,
         `发起: ${task.fromBotId} → 执行: ${task.toBotId}`,
-        `优先级: ${task.priority} · 深度: ${task.depth}`,
+        `优先级: ${task.priority} · 深度: ${task.depth} · 规格版本: 第 ${task.specVersion} 版`,
         task.progress ? `进度: ${task.progress}` : '',
         task.result ? `结果:\n${task.result}` : '',
         task.error ? `错误: ${task.error}` : '',

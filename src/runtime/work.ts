@@ -9,7 +9,8 @@ import type { DomainStore } from '../domain/store.js';
 import type { BoardTask, BotConfig, TaskStatus } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import type { AssignmentInput } from './assignment.js';
-import { assignRequestId } from './work-ids.js';
+import { assignRequestId, changeRequestId } from './work-ids.js';
+import { foldChange, type FoldedChange } from './change-fold.js';
 import { executionConversationId } from '../domain/types.js';
 import type { ThreadDoc } from './docs.js';
 import type { EventBus } from './events.js';
@@ -162,6 +163,7 @@ export class WorkService {
       toBotId: target.id,
       conversationId: null,
       runtimeTaskId: null,
+      specVersion: 1,
       depth,
       progress: '排队中',
       result: '',
@@ -249,10 +251,10 @@ export class WorkService {
     // Same reason as `sendUserMessage`: this conversation was opened by id, not handed out by `ensureDmThread`.
     await this.deps.threads.ensureMaxTurns(execConversation);
 
-    // The task runs in the bot's chat dm, which the user and the other bots share, so an interrupt must not
-    // abort it: `Conversation.abort()` withdraws every queued input and would cut off the user's own run.
-    // Withdraw only this task's hand-off while it is still queued. Once placed it cannot be withdrawn, so the
-    // new text steers the run (and queues behind it when a steer is refused between tool rounds).
+    // An interrupt withdraws this task's own hand-off while it is still queued (the spec has not been picked up yet).
+    // It is the *before-start* variant of a change; the rest of the path is the same and folds the same way.
+    let mode: 'steer' | 'followUp' = input.mode === 'followUp' ? 'followUp' : 'steer';
+    let handoff: 'aborted' | 'already_placed' | 'settled' | 'not_found' = 'not_found';
     if (input.mode === 'interrupt') {
       // `submissionByRequest` is a `Tx` read, not a `Harness` method: look the hand-off up in a read-only commit
       // (no writes before it, so no `ReadAfterWrite`), then withdraw it through `Harness.abortSubmission`.
@@ -262,35 +264,82 @@ export class WorkService {
         // Only a queued hand-off is worth withdrawing; a placed one is answered `already_placed` below.
         return record?.status === 'queued' ? record.id : undefined;
       }, ctx);
-      const outcome = handoffId ? await this.deps.harness().abortSubmission(handoffId, ctx, conversationId) : 'not_found';
-      const withdrawn = outcome === 'aborted';
-      const mode = withdrawn ? 'followUp' : 'steer';
-      const { submission, used } = await this.admitTaskMessage(conversation, input, mode, ctx);
-      this.updateTaskProgress(task.id, withdrawn ? '收到改口指令（原派发已撤回）' : '收到改口指令（干预执行中）');
-      return {
-        ok: true,
-        message: withdrawn
-          ? `已撤回任务 #${task.id} 排队中的派发（原指令未执行），新指令已投递（submission ${submission.id}）。注意：该任务会以「未完成」收尾。`
-          : used === 'steer'
-            ? `无法中断已开始的执行，已改为干预：任务 #${task.id} 会在当前工具轮结束后看到新指令（submission ${submission.id}）。`
-            : `无法中断已开始的执行，已改为补充要求：任务 #${task.id} 当前轮次结束后再处理（submission ${submission.id}）。`,
-      };
+      handoff = handoffId
+        ? await this.deps.harness().abortSubmission(handoffId, ctx, conversationId)
+        : 'not_found';
+      mode = handoff === 'aborted' ? 'followUp' : 'steer';
+    } else {
+      await this.deps.refreshBeforeDispatch(execConversation);
     }
 
-    await this.deps.refreshBeforeDispatch(execConversation);
-    const { submission } = await this.admitTaskMessage(
-      conversation,
-      input,
-      input.mode === 'followUp' ? 'followUp' : 'steer',
-      ctx,
-    );
-    this.updateTaskProgress(task.id, input.mode === 'steer' ? '收到改口指令' : '收到补充要求');
+    // One change at a time (D55): the new direction goes in first, then the still-queued previous version is
+    // withdrawn. The base places one steer per tool round, so two queued changes would be executed in order — the
+    // abandoned one first. Version numbers never repeat (a request id is an idempotency key, D42).
+    const version = this.nextSpecVersion(task.id);
+    const change = await this.admitChange(conversation, execConversation, input, version, mode, ctx);
+    this.bumpSpecVersion(task.id, version, `收到改口（第 ${version} 版）`);
+
+    const previous =
+      change.previous === 'aborted'
+        ? `上一版（第 ${version - 1} 版）还排着队，已撤回，不会再执行。`
+        : change.previous === 'already_placed'
+          ? `上一版（第 ${version - 1} 版）已经开跑、撤不回来，最迟本轮工具结束时切换。`
+          : change.previous === 'settled'
+            ? `上一版（第 ${version - 1} 版）已经在上一轮里被执行过了。`
+            : '';
+    const withdrawnHandoff =
+      handoff === 'aborted' ? `已撤回任务 #${task.id} 排队中的派发（原指令未执行）。` : '';
+    const delivery = `已投递到任务 #${task.id}（${change.used}，第 ${version} 版，submission ${change.submission.id}）。`;
+    const when =
+      change.used === 'steer' ? '它会在当前工具轮结束后看到。' : '它会在这一轮结束后被处理。';
     return {
       ok: true,
-      message: `已投递到任务 #${task.id}（${input.mode}，submission ${submission.id}）。${
-        input.mode === 'steer' ? '它会在当前工具轮结束后看到。' : ''
-      }`,
+      message: [delivery, withdrawnHandoff, previous, when].filter(Boolean).join(''),
     };
+  }
+
+  /**
+   * Admit a direction change and fold it onto the previous version (D55): submit first, withdraw the older still-queued
+   * change second. `change-fold.ts` owns the order and the reason; this method only wires the two operations.
+   */
+  private async admitChange(
+    conversation: Conversation,
+    execConversation: string,
+    input: { taskId: string; text: string; fromBotId: string },
+    version: number,
+    mode: 'steer' | 'followUp',
+    context: Context,
+  ): Promise<FoldedChange> {
+    const conversationId = conversationIdOf(execConversation);
+    // Only the immediately previous version can still be queued: every change withdraws the one before it, so at most
+    // one is pending at any time. Looking it up is a `Tx` read (same pattern as `cancelTask`), done before the submit
+    // so the fold itself keeps the order submit → withdraw.
+    // The id is looked up whatever its status: a version that already started must be *reported* as such
+    // (`already_placed`), not silently treated as absent — "cannot withdraw this one" is information the delegator
+    // needs, and pretending there was nothing to withdraw would be a lie.
+    const previousId =
+      version > 1
+        ? await this.deps.harness().commit(async (tx) => {
+            const record = await tx.submissionByRequest(conversationId, changeRequestId(input.taskId, version - 1));
+            return record?.id;
+          }, ctx)
+        : undefined;
+    return foldChange({
+      hasPrevious: previousId !== undefined,
+      submit: () =>
+        this.admitTaskMessage(conversation, input, mode, context, {
+          requestId: changeRequestId(input.taskId, version),
+          // The version leads the text because the executor reads text, not the board row (D55).
+          content: `[变更 #${version}]
+${input.text}`,
+        }),
+      abortPrevious: () => this.deps.harness().abortSubmission(previousId, context, conversationId),
+    });
+  }
+
+  /** The version the executor is about to work from: the row's current one plus one. */
+  private nextSpecVersion(taskId: string): number {
+    return (this.deps.db.getTask(taskId)?.specVersion ?? 1) + 1;
   }
 
   /**
@@ -302,20 +351,23 @@ export class WorkService {
     input: { taskId: string; text: string; fromBotId: string },
     mode: 'steer' | 'followUp',
     context: Context,
+    options: { requestId?: string; content?: string } = {},
   ): Promise<{ submission: Submission; used: 'steer' | 'followUp' }> {
+    const content = options.content ?? input.text;
     const send = (whenBusy: 'steer' | 'followUp') =>
       conversation.submit(
         {
           type: 'input',
-          content: input.text,
+          content,
           whenBusy,
+          ...(options.requestId === undefined ? {} : { requestId: options.requestId }),
           // Structured hand-off so the executor sees the bot-message card, same shape as sendBotMessage.
           entry: {
             kind: 'app.bot-message',
             data: {
               from: input.fromBotId,
               to: this.deps.db.getTask(input.taskId)?.toBotId ?? '',
-              text: input.text,
+              text: content,
               direction: 'request',
               taskId: input.taskId,
               at: Date.now(),
@@ -452,6 +504,17 @@ export class WorkService {
     const board = this.deps.db.getTask(taskId);
     if (!board) return;
     const next = this.deps.db.upsertTask({ ...board, workerConversationId, updatedAt: Date.now() });
+    this.deps.events.publish({ type: 'task', data: next });
+  }
+
+  /**
+   * The executor is now working from `version` of the spec (D55). The row is the only place that answers "is it still
+   * on the old plan?", which `get_task` and the board show; the message text carries the same number for the model.
+   */
+  bumpSpecVersion(taskId: string, version: number, progress: string): void {
+    const board = this.deps.db.getTask(taskId);
+    if (!board || TERMINAL_TASK_STATUSES.includes(board.status)) return;
+    const next = this.deps.db.upsertTask({ ...board, specVersion: version, progress, updatedAt: Date.now() });
     this.deps.events.publish({ type: 'task', data: next });
   }
 

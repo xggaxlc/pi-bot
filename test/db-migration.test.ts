@@ -75,6 +75,8 @@ test('a pre-P1 data dir gains worker_conversation_id on start, and keeps its row
   assert.equal(row.conversationId, '5', 'the dm a task ran in is untouched');
   assert.equal(row.workerConversationId, undefined, 'and the new column is empty, not `null`');
   assert.ok(columnsOf(file).includes('announced_answer'), 'D54 added the announcement answer');
+  assert.equal(row.specVersion, 1, 'D55: an old row is version 1 of its spec');
+  assert.equal(columnsOf(file).filter((column) => column === 'spec_version').length, 1);
   assert.ok(columnsOf(file).includes('announced_status'), 'and its status');
   assert.equal(row.announcedStatus, undefined, 'both empty on an old row');
   db.close();

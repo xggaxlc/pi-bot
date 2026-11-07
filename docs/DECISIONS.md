@@ -770,3 +770,61 @@
 9. 迁移：老 data dir 补上 `announced_answer`/`announced_status`（`PRAGMA table_info` 幂等）。
 
 能红已验：`run` 不挂起 → 5、8 红；`ownership.taskId` 填看板 id → 3 红（建不出所有者不存在的会话）；去掉 driver 门槛 → 2 红；`awaiting` 不读宣布 → 6 红；迁移只补旧列 → 9 红。
+
+---
+
+## D55 · 方向变更折叠：队列里永远只有最新一条（2026-11-07）
+
+### 问题
+PM 改方向时，DEV 可能正卡在一个长工具轮里。`message_task` **默认就是 `steer`**（`work.ts` 的 `admitTaskMessage`），
+被拒（不在工具轮边界）时降级 `followUp` —— 这条保留，它保证变更不会丢。真正的坑有两个：
+
+1. **变更消息没有 requestId**：投完只在返回文案里露一眼 submission id，事后既定位不到也撤不掉。
+2. **多条 queued 变更按到达顺序逐个插入**：底座每个工具轮只放一条 steer（`inbox.js` 的 `pick('steer', steeringMode)`，
+   我们没设 `steeringMode`，默认 `slice(0,1)`）。三条变更会在三个轮边界依次生效，模型按 1→2→3 走，**越走越偏**。
+
+### 决定
+
+**① 每条变更一个确定性 requestId：`change:<boardTaskId>:<version>`**（`work-ids.ts`，与 `assign:`/`report:` 同处）。
+`version` 就是行上的 `specVersion` + 1。**绝不复用**：requestId 是底座的幂等键，同名再提交只会拿回同一条（可能已死的）记录
+（D42 实测过）。这条恰好是重放安全性：崩溃在「投递成功、行还没 bump」之间，重试会算出同一个 version → 拿回同一条提交，
+不会产生第二条变更。
+
+**② 折叠：先投新的，再撤旧的。**
+- 顺序写在 `change-fold.ts` 的 `foldChange()` 里，不是为了好看：**先撤后投**会留一个空窗——旧方向没了、新方向还没进，
+  正好落在这个空窗里的工具轮边界会让 DEV 继续按废弃方案干，而且队列里没有任何东西能纠正它。先投后撤的最坏情况只是
+  两条短暂同时在队列里。
+- 同一个函数的另一半：**新的投不进去（submit 抛错）就绝不动旧的**。
+- 撤的范围：只撤**紧邻的上一条**（`change:<id>:<version-1>`）。因为每次变更都会撤掉它的前一条，任意时刻最多只有一条
+  待执行，所以不需要"按前缀列出 inbox"（底座也没有这个能力）。查 id 走 `tx.submissionByRequest`（Tx 读，和 `cancelTask`
+  同款），撤走 `harness.abortSubmission`。
+- `interrupt` 路径（撤掉还没开跑的 `assign:` 派发）走同一套：也给 version、也折叠，只是多一步先撤派发。
+
+**③ placed 撤不回，就如实说。** `abortSubmission` 对 `placed` 只回 `already_placed`，对已结束的回 `settled`。
+这时新的一条照常投（`steer`，下一轮边界生效），文案照实写：「上一版（第 N-1 版）已经开跑、撤不回来，最迟本轮工具结束时切换」。
+**不允许**假装撤回成功——这正是 D42 那次"界面说已取消、执行方照样跑完"的教训。
+
+**④ `specVersion`：行是"已投递到第几版"，正文是"这是第几版"。**
+- `bot.db.tasks.spec_version`（`INTEGER NOT NULL DEFAULT 1`，`addTaskColumns()` 幂等补列；老行读 1）。
+- 每次变更 +1，走 `WorkService.bumpSpecVersion()`（行写入只出口在 `work.ts`），`progress` 写「收到改口（第 N 版）」。
+- 正文**开头**带 `[变更 #N]`：模型读正文，不读看板行。
+- `get_task` / `GET /api/tasks/:id` 都返回它，PM 不用翻会话就能问"DEV 还在第几版"。
+- 任务线程的提示词加了一句：看到更高的版本号就停旧方向，磁盘上已改的部分自己取舍，别把旧方案做完。
+
+### 边界
+- **我们只保证"同一时刻最多一条待执行"，不代替 PM 收束讨论**。讨论风暴（10 分钟改 5 次方向）仍会在每个工具轮边界切换一次，
+  真正该做的是 PM 想清楚再发。折叠能保证 DEV 不会被"第 2 版"耽误到"第 5 版"之后才看到最新方向。
+- 变更消息仍是 `app.bot-message`（`direction: 'request'`，带 `taskId`），只是正文多了版本前缀；没有新增协议字段，
+  前端零改动。
+- `specVersion` 与 worker（D54）无关：转后台后变更照样打到 `executionConversationId`（worker），版本号继续加。
+
+### 验收（`test/change-fold.test.ts` 6 条）
+1. 上一条 queued → 新变更投递后被撤（`unanswered`），队列里只剩最新；
+2. 上一条 placed → 撤不掉（`already_placed`），新的一条仍投递，文案如实；
+3. `specVersion` 1→2→3→4、正文 `[变更 #N]`、`get_task` 与 API 都能读到；
+4. 同一 version 重放（同 requestId）不产生第二条提交、第二条 entry；
+5. 顺序：`['submit','abort']`，且 submit 抛错时 abort 一次都不调（空窗守卫）；
+6. 首次变更没有可撤的东西，也不写「撤回」。
+
+能红已验：去掉撤旧 → 1/2/5 红；顺序改成先撤后投 → 2/5 红；不 bump `specVersion` → 1/2/3/6 红；变更不带 requestId → 1/4/6 红；
+把 placed 当"没有上一条" → 2 红。

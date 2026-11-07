@@ -20,7 +20,9 @@
 - 目标：Bot 收到消息 → 立即 ack（"正在处理"）→ 实际工作交给 `background: true` 的子会话 → reporter 投回结果。
 - 前置：M1（任务改在 Bot 自己的会话执行）已完成；M2 前端渲染；M3 后台任务。
 - 参考：`docs/prd-bot-messaging.md` §8、§14.4（anchor / worker / reporter 三角色）。
-- 状态：**方向已改（D54）** —— 不再"每个任务都建 worker"，改成 **Bot 自主判断**：`continue_in_background` 把剩余的活
+- 状态：**方向变更已折叠（D55）**：同一任务队列里永远只有最新一条待执行的变更（`change:<id>:<version>` + 先投后撤），
+  行上 `specVersion` 让 PM 用 `get_task` 就能看到 DEV 在按第几版执行。
+- 历史：**方向已改（D54）** —— 不再"每个任务都建 worker"，改成 **Bot 自主判断**：`continue_in_background` 把剩余的活
   搬进属于这个任务自己的 worker，A 等 B **宣布**完成才收回执。已完成的底座：加列与 `executionConversationId` 读路径、
   `hideLegacy` 只归档无引用的 task 线程、取消语义（含 worker 在子树里一起停）。
 - 本期三步（D54）：

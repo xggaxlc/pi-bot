@@ -14,6 +14,12 @@ export const REPORT_PREFIX = 'report:';
 export const REPORT_COPY_PREFIX = 'report-copy:';
 /** Prefix of the spec that moves a task's remaining work into its own background worker (D54). */
 export const WORKER_SPEC_PREFIX = 'worker:';
+/**
+ * Prefix of a direction change (D55). The suffix is the spec version, never a reused slot: the base returns the
+ * submission it already has for a known request id, so a repeated number would hand back a dead record instead of
+ * admitting the new text.
+ */
+export const CHANGE_PREFIX = 'change:';
 
 /** `assign:<boardTaskId>` — the hand-off submission of a task. */
 export const assignRequestId = (taskId: string): string => `${ASSIGN_PREFIX}${taskId}`;
@@ -23,6 +29,8 @@ export const reportRequestId = (taskId: string): string => `${REPORT_PREFIX}${ta
 export const reportCopyRequestId = (taskId: string): string => `${REPORT_COPY_PREFIX}${taskId}`;
 /** `worker:<boardTaskId>` — the spec handed to a task's background worker. Both ends look it up by this id. */
 export const workerSpecRequestId = (taskId: string): string => `${WORKER_SPEC_PREFIX}${taskId}`;
+/** `change:<boardTaskId>:<version>` — one direction change; the version is the task's `specVersion`. */
+export const changeRequestId = (taskId: string, version: number): string => `${CHANGE_PREFIX}${taskId}:${version}`;
 
 /**
  * A task hand-off is the only queued input an interrupt must **not** put back: the work itself is closed by
