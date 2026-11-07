@@ -476,13 +476,13 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
                 aria-checked={enabled}
                 aria-label="立即启用调度"
                 onClick={() => setEnabled((prev) => !prev)}
-                className={`relative inline-flex h-5 w-9 flex-shrink-0 rounded-full transition-colors cursor-pointer ${
+                className={`relative flex-shrink-0 w-9 h-5 rounded-full transition-colors cursor-pointer ${
                   enabled ? 'bg-emerald-600' : 'bg-zinc-300'
                 }`}
               >
                 <span
-                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform mt-0.5 ${
-                    enabled ? 'translate-x-4.5' : 'translate-x-0.5'
+                  className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow-2xs transition-transform ${
+                    enabled ? 'translate-x-4' : 'translate-x-0'
                   }`}
                 />
               </button>
