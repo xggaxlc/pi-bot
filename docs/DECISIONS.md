@@ -466,3 +466,27 @@
 - **覆盖的写路径（15 处）**：`POST /api/bots`、`PATCH /api/bots/:id`、`DELETE /api/bots/:id`、`POST /api/bots/:id/clone`、`POST /api/bots/:id/template`、`PUT /api/bots/:id/settings`、`POST /api/groups`、`PATCH /api/groups/:id`、`DELETE /api/groups/:id`、`PUT /api/settings`、`PUT /api/settings/model-compaction`、`PUT /api/plugins`、`PUT /api/security`、`PUT /api/user-profile`、`POST /api/workspaces`，外加运行时的 `Approvals.rememberAllow`。
 - **验收（`test/global-events.test.ts`，7 条）**：① 建/改/删 Bot 各发一条 `bots` 且 revision 单调；② clone 只发一条 `bots`、存模板发 `settings`；③ Bot overrides 发 `bots`；④ 建群/改名群发 `groups`；⑤ `PUT /api/settings`、`model-compaction`、`user-profile`、`plugins`、`security`、`workspaces` 都发 `settings`；⑥ **`rememberAllow` 不经过路由也发 `bots`**；⑦ `markGlobal` 的 revision 逐次 +1。**能红**：去掉注入、只在 `POST /api/bots` 路由里手写一次 → ①②④⑥ 红（⑤⑦ 仍绿）。
 - **已知边界**：`connected` 补偿依赖服务端每次建流都发 `connected`（现在就在发）；事件是加速路径，权威数据仍在 `/api/bootstrap`，所以丢一条事件不会让状态永久错误（下次刷新/重连即恢复）。
+
+### D46. 收尾记忆纪律写进提示词 + 记忆**读取**也要审计
+- **日期**：2026-11-07
+- **背景（Tester 实测 `#tmw5ufpgnskr`）**：四个 Bot 都拿到了 `memory` 工具，但**架构师 `MEMORY.md` 0 字节、`memory_events` 0 次**；dev 13.6 小时没写新记忆（现存 8 条都是早期写的），期间踩了 SSE / 记忆 / 审批一堆新坑。同时 `searchChunks` / `searchDocs` 不写任何表 —— 「派活前到底查没查记忆」无法验证。
+- **调研结论（提示词拼装路径）**：
+  - `ThreadService.agentChangeFor()` → `instructionsFor(bot, thread)` 产出 `AgentChange.instructions`（L0），写进 agent doc；`<memory-guide>` **不在**这里，它是 `createMemoryPlugin` 注册的 prompt **section**（`plugins/memory.ts` 的 `GUIDE`）。
+  - `extensionsFor(bot)` 只按 Bot 的插件配置解析，**与线程种类无关** → DM 与任务线程都装了 memory 插件，guide 都在。
+  - **但 `kind: 'task'` 分支已经是死代码**：M1 起每条任务都跑在目标 Bot 自己的 DM 里（`ensureDmThread`），启动时 `hideLegacyTaskThreads()` 把历史 task 线程从索引里摘掉。所以「在 task 分支加一句」会写进没人读的字符串。
+  - 架构师一次没调的可能原因（按可信度）：① guide 是通用 section，`收尾最多 1 条` 与「交报告」这个动作不相邻，模型收尾时不会回头翻规则；② 工具参数是结构化的（`action` + `scope` + `content`），比一句自然语言总结贵；③ 没有任何审计，写不写都看不见 → 也就没人发现它没写。
+- **决定 1（最小有效改法，选 A 不选 B）**：在 `instructionsFor` 里、**紧贴「收尾给结论」那条之后**加一行 `CLOSING_MEMORY_INSTRUCTION`（`threads.ts` 导出常量，含「用 `memory` add 1 条；没有就跳过；不要抄交付报告」）。放在 DM 分支所在的公共 `## 沟通风格` 块里，因为真实 run 全部发生在 DM。
+  - **为什么不是 B**（在 `report_to_user` 返回值里加尾注）：那只在 Bot 恰好调用该工具时生效，而收尾可能只是普通回复；且返回值是「工具结果」，模型对它的注意力不如对指令段。
+  - **为什么不做「额外唤醒一轮写记忆」**：D41 已实测一轮回执 3.5k–4k input tokens，为一条记忆再开一轮不划算。
+- **决定 2（读取审计，不改表结构）**：`Platform.searchMemory`（读取的集中点，docs + chunks 都经过它）记一行 `memory_events`：
+  | 列 | 值 | 说明 |
+  |---|---|---|
+  | `op` | `search` | 新增的 op 值，与 add/replace/remove/undo 并列 |
+  | `scope` / `owner` | `bot` / 发起检索的 botId | 一次检索同时查 user 文档与 bot chunks，挑「谁在查」这个最稳定的维度（DB 没有约束枚举） |
+  | `before` / `after` | **空**（永远是空） | 查询串是用户原文，**禁止入库**；空列让「不记原文」这件事可被断言 |
+  | `actor` | botId | 与写入事件的 actor 对齐 |
+  | `source` | `memory_search hits=N docs=N chunks=N scope=<all\|memory\|conversations>` | 表里没有计数字段，又不想改 schema，就把计数放进这个自描述字符串 |
+  | `conversation_id` | 发起检索的会话 | 可回连到哪次 run 查的 |
+- **决定 3（顺带修一个真 bug）**：`MemoryStore.undo` 现在只接受 `add/replace/remove`。搜索行的 `before` 为空，旧实现会把空串写回 `MEMORY.md` —— **撤销一条搜索会把记忆文件清空**。这个守卫是搜索审计落地的前提。
+- **不做**：不新增 `GET /api/memory/events`（`GET /api/memory/:scope` 已经返回 `history`，搜索行会出现在里面）；不改 `memory_events` 表结构；不记查询原文、不记命中内容。
+- **验收（`test/memory-closing-audit.test.ts`，3 条）**：① 真实 `agentChangeFor` 的 instructions 含该常量、位置在「收尾给结论」之后、且 memory 插件在位（`<memory-guide>` 不在 instructions 里，是 section）；② 一次 `searchMemory` 恰好新增一行 `op='search'`，`before`/`after` 为空且整行不含查询词，`source` 带计数；③ 对搜索行调用 `undo` 被拒绝。**能红**：删掉那行指令 → ①红；删掉 `recordEvent` → ②③红。

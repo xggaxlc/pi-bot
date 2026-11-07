@@ -15,6 +15,18 @@ import { conversationIdOf, conversationKey } from './ids.js';
 
 const log = createLogger('threads');
 
+/**
+ * Closing instruction for every run (D46). The `memory-guide` section already says "任务收尾最多写 1 条", but it
+ * is a generic section the model skips: measured on 2026-11-07, the architect wrote 0 entries in its whole life
+ * and dev wrote nothing for 13.6h while hitting new problems. So the rule is repeated here, right next to
+ * "收尾给结论" — one line of prompt, no extra model round (D41: rounds are expensive).
+ *
+ * Deliberately not in the `kind: 'task'` branch: since M1 every task runs in the target bot's own DM
+ * (`ensureDmThread`), so legacy task threads are the only ones that ever see that branch.
+ */
+export const CLOSING_MEMORY_INSTRUCTION =
+  '- 收尾时若这次有可复用的经验（踩过的坑、约定、环境事实/命令），用 `memory` 工具 **add 1 条** 到 bot 作用域；没有就跳过，不要抄交付报告。';
+
 export interface ThreadInit {
   botId: string;
   kind: ThreadKind;
@@ -141,6 +153,7 @@ export class ThreadService {
       '以下为默认建议，若与你的 SOUL 冲突，以 SOUL 为准。',
       '- 开工先说明：接到任务或消息后，建议先用一行（不超过 30 字）说清「我理解的任务 + 第一步做什么」，再开始调用工具。不要用「好的」「收到」「正在处理」「我明白了」这类空话开场。',
       '- 收尾给结论：完成任务时直接给结果与验证方式（改了什么 / 怎么验证 / 剩余风险），不要复述「我收到了 XX 的消息」。',
+      CLOSING_MEMORY_INSTRUCTION,
       '- 给同伴发消息：写结论和依据，不发确认语（「收到」「好的」）；需要对方决策时，把选项和你的推荐写清楚。',
       '- 不要复述请求：用户或同伴已经知道的上下文不必再粘贴一遍。',
       '- 语气：结论先行，少铺垫；不确定就说不确定，别用场面话填空。',

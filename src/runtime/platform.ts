@@ -1782,15 +1782,34 @@ export class Platform {
     if (!query) return '请给出检索关键词。';
     const limit = Math.min(Math.max(input.limit ?? 8, 1), 30);
     const parts: string[] = [];
+    let docHits = 0;
+    let chunkHits = 0;
 
     if (input.scope !== 'conversations') {
       const memoryHits = this.searchMemoryDocs(query, bot, limit, input.since);
+      docHits = memoryHits.length;
       if (memoryHits.length > 0) parts.push(`【记忆文件】\n${memoryHits.join('\n')}`);
     }
     if (input.scope !== 'memory') {
       const hits = this.searchChunks(query, bot, limit, input.since);
+      chunkHits = hits.length;
       if (hits.length > 0) parts.push(`【历史会话】\n${hits.join('\n')}`);
     }
+
+    // Audit (D46): reads were invisible, so "did it check memory before dispatching" could not be answered.
+    // One row per search, in the same table as the writes. The counts ride in `source` and `before`/`after`
+    // stay **empty on purpose**: the query is user text and must never land in the database.
+    this.memoryDb.recordEvent({
+      scope: 'bot',
+      owner: bot.id,
+      op: 'search',
+      before: '',
+      after: '',
+      actor: bot.id,
+      source: `memory_search hits=${docHits + chunkHits} docs=${docHits} chunks=${chunkHits} scope=${input.scope}`,
+      conversationId: input.conversationId,
+    });
+
     return parts.length > 0 ? parts.join('\n\n') : `没有找到与「${query}」相关的记忆。`;
   }
 

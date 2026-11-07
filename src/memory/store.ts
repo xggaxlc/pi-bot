@@ -8,6 +8,9 @@ import type { MemoryProvider } from './provider.js';
 
 export type MemoryScope = 'user' | 'bot';
 
+/** Ops that carry a before/after pair and may be undone. `search` is an audit row (D46), not a change. */
+const UNDOABLE_OPS = new Set(['add', 'replace', 'remove']);
+
 export interface MemoryEvent {
   id: number;
   ts: number;
@@ -257,6 +260,9 @@ export class MemoryStore {
   undo(eventId: number, actor: MemoryActor): { ok: boolean; message: string } {
     const event = this.db.event(eventId);
     if (!event) return { ok: false, message: `没有变更 ${eventId}` };
+    // Only a write can be undone. A read (`op: 'search'`, D46) carries empty before/after by design, so
+    // restoring it would blank the file it points at.
+    if (!UNDOABLE_OPS.has(event.op)) return { ok: false, message: `#${eventId} 是 ${event.op}，不是可撤销的变更` };
     const file = this.scopeFile(event.scope, event.owner);
     if (event.before.length > 0 && !fs.existsSync(file)) return { ok: false, message: '目标文件不存在' };
     writeTextAtomic(file, event.before);
