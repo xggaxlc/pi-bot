@@ -39,7 +39,8 @@ function watchGlobalChanges(): Array<{ what: string }> {
 }
 
 test('GET /api/templates lists both namespaces with composite ids', async () => {
-  const listed = (await json(await app.request('/api/templates'))) as unknown as Array<Record<string, unknown>>;
+  const body = await json(await app.request('/api/templates'));
+  const listed = body.templates as Array<Record<string, unknown>>;
   const ids = listed.map((template) => template.id as string);
   assert.ok(ids.includes('builtin:dev'), 'seeded built-in templates are listed');
   assert.ok(ids.includes('builtin:assistant'));
@@ -222,4 +223,44 @@ test('an explicit template id is slugged, so it stays addressable', async () => 
   const id = store.saveAsTemplate(created.id as string, { id: 'A:B', overwrite: true });
   assert.equal(id, 'user:a-b', 'the id goes through the same slug() as the directory name');
   assert.ok(store.findUserTemplate('a-b'), 'and user:a-b is a template that can be found');
+});
+
+test('deleted built-ins are listed, and restore puts them back', async () => {
+  const idsOf = async (): Promise<string[]> => {
+    const body = await json(await app.request('/api/templates'));
+    return (body.deletedBuiltins as Array<{ id: string }>).map((entry) => entry.id);
+  };
+  const before = await idsOf();
+
+  assert.equal((await app.request('/api/templates/builtin:tester', { method: 'DELETE' })).status, 200);
+  const afterDelete = await json(await app.request('/api/templates'));
+  assert.deepEqual(await idsOf(), [...before, 'builtin:tester'].sort(), 'the tombstone is visible, so it can be undone');
+  assert.deepEqual(
+    (afterDelete.deletedBuiltins as Array<{ id: string; name: string }>).find((entry) => entry.id === 'builtin:tester'),
+    { id: 'builtin:tester', name: 'Tester' },
+    'and it carries a name to show',
+  );
+  assert.equal(
+    (afterDelete.templates as Array<{ id: string }>).some((template) => template.id === 'builtin:tester'),
+    false,
+    'a tombstoned template is not in the live list',
+  );
+
+  const changes = watchGlobalChanges();
+  const restored = await app.request('/api/templates/builtin:tester/restore', { method: 'POST' });
+  assert.equal(restored.status, 200);
+  assert.deepEqual(await json(restored), { ok: true });
+  assert.deepEqual(await idsOf(), before, 'restoring removes it from the deleted list');
+  assert.deepEqual(changes.map((change) => change.what), ['settings'], 'restore is a settings-family change too (D45)');
+
+  const listed = (await json(await app.request('/api/templates'))).templates as Array<Record<string, unknown>>;
+  const tester = listed.find((template) => template.id === 'builtin:tester')!;
+  assert.equal(tester.stale, undefined);
+  assert.equal(tester.customized, undefined);
+
+  // Only built-ins can be restored; a user template is edited or deleted, not "restored".
+  writeUserTemplate('norest', '不可恢复', '人设\n');
+  const refused = await app.request('/api/templates/user:norest/restore', { method: 'POST' });
+  assert.equal(refused.status, 400);
+  assert.equal((await json(refused)).code, 'template_not_builtin');
 });

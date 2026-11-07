@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PATHS, botDir, botHome, botMemoryDir, botSkillsDir, ensureDir } from '../config.js';
@@ -7,7 +8,6 @@ import {
   findBotTemplate,
   parseTemplateId,
   readBotTemplate,
-  repoBuiltinIds,
   REPO_TEMPLATES_DIR,
   SEEDED_TEMPLATES_DIR,
   templateIdsIn,
@@ -17,15 +17,28 @@ import {
 import { DEFAULT_SECURITY } from './security.js';
 import type { BotConfig, BotGroup, BotShape, GlobalChange, ThinkingLevel, WorkspaceConfig } from './types.js';
 
-/** `<data>/templates/.seed.json`: which built-in templates this revision ships, and which the user deleted. */
+/** The two files a template directory carries. */
+const TEMPLATE_FILES = ['bot.yaml', 'SOUL.md'] as const;
+
+/** `sha256:<hex>` over the file's utf-8 bytes. Template files are text, so a string round trip is exact. */
+function fileFingerprint(text: string): string {
+  return `sha256:${createHash('sha256').update(text, 'utf-8').digest('hex')}`;
+}
+
+/**
+ * `<data>/templates/.seed.json`: which built-in templates this revision ships, which the user deleted, and what
+ * the seeder wrote (per file), so an untouched copy can be told apart from an edited one (D49).
+ */
 interface TemplateSeed {
   revision: number;
   ids: string[];
   deleted: string[];
+  /** `{ [templateId]: { 'bot.yaml': 'sha256:…', 'SOUL.md': 'sha256:…' } }` — content the seeder wrote. */
+  fingerprints: Record<string, Record<string, string>>;
 }
 
-/** Bumped only when the seeding rules change; it is not a template content version (D49). */
-const TEMPLATE_SEED_REVISION = 1;
+/** Bumped when the seeding rules change; 2 added `fingerprints`. Not a template content version (D49). */
+const TEMPLATE_SEED_REVISION = 2;
 
 /**
  * The user already has a template at this id. Thrown by `saveAsTemplate` instead of overwriting it: the id comes
@@ -85,7 +98,14 @@ export class DomainStore {
    */
   private onChange?: (what: GlobalChange) => void;
 
-  constructor() {
+  /**
+   * Where the shipped templates live. Almost always the repo directory; tests point it at a copy so they can
+   * simulate an upgrade (the repo file changing between two starts) without touching the working tree.
+   */
+  private readonly templateRepoDir: string;
+
+  constructor(options: { templateRepoDir?: string } = {}) {
+    this.templateRepoDir = options.templateRepoDir ?? REPO_TEMPLATES_DIR;
     // Before `ensureSeeded`: the very first bot is created *from* a template, so the seeded copy has to exist.
     this.syncBuiltinTemplates();
     this.ensureSeeded();
@@ -377,11 +397,17 @@ export class DomainStore {
    * `source` is the same fact as the id prefix; it is returned because the settings UI filters by it and because
    * the prefix is easy to regex wrong (a leading `builtin` in a name, say).
    */
-  listTemplates(): Array<BotTemplate & { source: TemplateSource }> {
+  listTemplates(): Array<BotTemplate & { source: TemplateSource; stale?: boolean; customized?: boolean }> {
     const builtin = this.builtinTemplateIds()
       .map((id) => this.findBotTemplate(id))
       .filter((template) => template !== undefined)
-      .map((template) => ({ ...template!, id: compositeTemplateId('builtin', template!.id), source: 'builtin' as const }));
+      .map((template) => ({
+        ...template!,
+        id: compositeTemplateId('builtin', template!.id),
+        source: 'builtin' as const,
+        // Only built-ins carry these: a user template is by definition the user's content (D49).
+        ...this.builtinStatus(template!.id),
+      }));
     let user: ReturnType<DomainStore['findUserTemplate']>[] = [];
     try {
       const dirs = fs
@@ -576,21 +602,78 @@ export class DomainStore {
   syncBuiltinTemplates(): void {
     const seed = this.readTemplateSeed();
     const deleted = new Set(seed.deleted);
-    const ids = repoBuiltinIds();
+    const ids = templateIdsIn(this.templateRepoDir);
+    const fingerprints: Record<string, Record<string, string>> = { ...seed.fingerprints };
     ensureDir(SEEDED_TEMPLATES_DIR);
     for (const id of ids) {
       if (deleted.has(id)) continue;
-      for (const file of ['bot.yaml', 'SOUL.md']) {
+      const record: Record<string, string> = { ...(fingerprints[id] ?? {}) };
+      for (const file of TEMPLATE_FILES) {
+        const repoText = this.repoText(id, file);
+        if (repoText === undefined) continue;
         const target = path.join(SEEDED_TEMPLATES_DIR, id, file);
         // Never overwrite: the copy on disk may be the user's edited version.
-        if (fs.existsSync(target)) continue;
-        writeTextAtomic(target, readText(path.join(REPO_TEMPLATES_DIR, id, file)));
+        if (!fs.existsSync(target)) writeTextAtomic(target, repoText);
+        // Record a fingerprint **only the first time** we see this file. On a later start the copy may be an
+        // older (or user-edited) version, and overwriting the record would make an edited copy look untouched.
+        if (record[file] === undefined) record[file] = fileFingerprint(repoText);
       }
+      if (Object.keys(record).length > 0) fingerprints[id] = record;
     }
     // Record what this revision ships. `ids` is the shipped set (tombstones included: they are still shipped,
     // the user just does not want them); `deleted` is the user's intent. Writing only on change keeps the file's
     // mtime stable, which makes "seed twice" observably a no-op.
-    this.writeTemplateSeed({ revision: TEMPLATE_SEED_REVISION, ids, deleted: [...deleted].sort() });
+    this.writeTemplateSeed({ revision: TEMPLATE_SEED_REVISION, ids, deleted: [...deleted].sort(), fingerprints });
+  }
+
+  /**
+   * Is an untouched copy out of date with the repo (`stale`), or did the user edit it (`customized`)?
+   *
+   * Compared **at read time**, because the seed never overwrites a copy: after an upgrade the copy still holds the
+   * old content, and only comparing it against the repo can tell. Both flags are absent when the copy matches the
+   * repo, and `stale` is never set on an edited copy — we do not nag someone to overwrite their own persona.
+   */
+  private builtinStatus(id: string): { stale?: boolean; customized?: boolean } {
+    const recorded = this.readTemplateSeed().fingerprints[id];
+    // Seeded before fingerprints existed and not backfilled yet: nothing to compare against, claim nothing.
+    if (!recorded) return {};
+    let untouched = true;
+    let repoMoved = false;
+    for (const file of TEMPLATE_FILES) {
+      const copy = this.copyText(id, file);
+      const expected = recorded[file];
+      if (expected === undefined || copy === undefined || fileFingerprint(copy) !== expected) {
+        untouched = false;
+        continue;
+      }
+      const repo = this.repoText(id, file);
+      if (repo !== undefined && repo !== copy) repoMoved = true;
+    }
+    if (!untouched) return { customized: true };
+    return repoMoved ? { stale: true } : {};
+  }
+
+  /** A file in the repo template directory, or `undefined` when this revision does not ship it. */
+  private repoText(id: string, file: string): string | undefined {
+    const target = path.join(this.templateRepoDir, id, file);
+    return fs.existsSync(target) ? readText(target) : undefined;
+  }
+
+  /** A file in the seeded copy, or `undefined` when it is not there. */
+  private copyText(id: string, file: string): string | undefined {
+    const target = path.join(SEEDED_TEMPLATES_DIR, id, file);
+    return fs.existsSync(target) ? readText(target) : undefined;
+  }
+
+  /** Built-ins the user deleted (tombstoned) that the repo still ships: the "restore factory" list. */
+  deletedBuiltinTemplates(): Array<{ id: string; name: string }> {
+    return this.readTemplateSeed()
+      .deleted.filter((id) => fs.existsSync(path.join(this.templateRepoDir, id, 'bot.yaml')))
+      .map((id) => ({
+        id: compositeTemplateId('builtin', id),
+        name: readBotTemplate(this.templateRepoDir, id)?.name ?? id,
+      }))
+      .sort((left, right) => left.id.localeCompare(right.id));
   }
 
   /** Ids of the built-in templates present in the data dir (a tombstone's directory is gone). */
@@ -618,16 +701,28 @@ export class DomainStore {
     return existed;
   }
 
-  /** Put a deleted built-in template back: drop the tombstone and re-seed that one id. */
+  /**
+   * Restore a built-in template to what the repo ships today: drop the tombstone, **overwrite** the copy (this is
+   * the one place that overwrites on purpose) and move the fingerprint to the content we just wrote, so the copy
+   * is neither `stale` nor `customized` afterwards.
+   */
   restoreBuiltinTemplate(templateId: string): boolean {
+    if (!fs.existsSync(path.join(this.templateRepoDir, templateId, 'bot.yaml'))) return false;
     const seed = this.readTemplateSeed();
-    if (!seed.deleted.includes(templateId)) return false;
-    const source = path.join(REPO_TEMPLATES_DIR, templateId);
-    if (!fs.existsSync(source)) return false;
-    for (const file of ['bot.yaml', 'SOUL.md']) {
-      writeTextAtomic(path.join(SEEDED_TEMPLATES_DIR, templateId, file), readText(path.join(source, file)));
+    const record: Record<string, string> = {};
+    for (const file of TEMPLATE_FILES) {
+      const text = this.repoText(templateId, file);
+      if (text === undefined) continue;
+      writeTextAtomic(path.join(SEEDED_TEMPLATES_DIR, templateId, file), text);
+      record[file] = fileFingerprint(text);
     }
-    this.writeTemplateSeed({ ...seed, deleted: seed.deleted.filter((id) => id !== templateId) });
+    this.writeTemplateSeed({
+      ...seed,
+      deleted: seed.deleted.filter((id) => id !== templateId),
+      fingerprints: { ...seed.fingerprints, [templateId]: record },
+    });
+    // The template list rides in `/api/bootstrap`, so this is a settings-family change (D45).
+    this.notify('settings');
     return true;
   }
 
@@ -637,11 +732,21 @@ export class DomainStore {
       revision: Number(raw.revision ?? TEMPLATE_SEED_REVISION),
       ids: Array.isArray(raw.ids) ? raw.ids.filter((id): id is string => typeof id === 'string') : [],
       deleted: Array.isArray(raw.deleted) ? raw.deleted.filter((id): id is string => typeof id === 'string') : [],
+      // A seed written before revision 2 has no fingerprints: the next `syncBuiltinTemplates` backfills them.
+      fingerprints:
+        raw.fingerprints && typeof raw.fingerprints === 'object'
+          ? (raw.fingerprints as Record<string, Record<string, string>>)
+          : {},
     };
   }
 
   private writeTemplateSeed(seed: TemplateSeed): void {
-    const next = { revision: seed.revision, ids: seed.ids, deleted: seed.deleted };
+    const next = {
+      revision: seed.revision,
+      ids: seed.ids,
+      deleted: seed.deleted,
+      fingerprints: seed.fingerprints,
+    };
     const current = readJson<TemplateSeed | undefined>(PATHS.templateSeed, undefined);
     if (current && JSON.stringify(current) === JSON.stringify(next)) return;
     writeJson(PATHS.templateSeed, next);

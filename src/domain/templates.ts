@@ -97,11 +97,6 @@ export function readBotTemplate(dir: string, id: string): BotTemplate | undefine
   };
 }
 
-/** Ids the repo ships, in seeding order. */
-export function repoBuiltinIds(): string[] {
-  return templateIdsIn(REPO_TEMPLATES_DIR);
-}
-
 /** A built-in template as it exists in the data dir. A tombstoned or deleted id is simply not found. */
 export function findBotTemplate(templateId: string): BotTemplate | undefined {
   return readBotTemplate(SEEDED_TEMPLATES_DIR, templateId);
