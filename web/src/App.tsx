@@ -7,6 +7,7 @@ import { EditBotModal } from './components/EditBotModal';
 import { CreateBotModal } from './components/CreateBotModal';
 import { GroupNameModal } from './components/GroupNameModal';
 import { CloneBotModal } from './components/CloneBotModal';
+import { TopicHistoryDialog } from './components/TopicHistoryDialog';
 import { api, postMessage, renameGroup } from './lib/api';
 import { classifyFile, displayMessage } from './lib/attachments';
 import {
@@ -18,7 +19,10 @@ import {
   ApprovalRequest,
   BootstrapData,
   CompactionPolicy,
+  ModelInfo,
   SendMode,
+  Topic,
+  TopicsPayload,
 } from './types';
 
 function releaseTempMedia(item: ThreadEntry) {
@@ -51,10 +55,15 @@ const DEFAULT_COMPACTION: CompactionPolicy = {
 export default function App() {
   const [bots, setBots] = useState<BotConfig[]>([]);
   const [groups, setGroups] = useState<BotGroup[]>([]);
-  const [availableModels, setAvailableModels] = useState<Array<{ id: string; name: string; provider: string }>>([]);
+  const [availableModels, setAvailableModels] = useState<ModelInfo[]>([]);
   const [botStatuses, setBotStatuses] = useState<Record<string, string>>({});
   const [activeBotId, setActiveBotId] = useState<string | null>(null);
   const [conversationId, setConversationId] = useState<string | null>(null);
+  const [topics, setTopics] = useState<Topic[]>([]);
+  const [topicsTruncated, setTopicsTruncated] = useState(false);
+  const [topicsLoading, setTopicsLoading] = useState(false);
+  const [topicsError, setTopicsError] = useState('');
+  const [openTopic, setOpenTopic] = useState<Topic | null>(null);
   const [entries, setEntries] = useState<ThreadEntry[]>([]);
   const [liveState, setLiveState] = useState<LiveStateView | null>(null);
   const [tasks, setTasks] = useState<BoardTask[]>([]);
@@ -215,7 +224,9 @@ export default function App() {
               }
             }
 
-            return merged.sort((a, b) => a.ts - b.ts);
+            // Order by `seq` (entry id), not `ts`: `ts` is 0 for entries that carry no time, so sorting by
+            // it would reshuffle history after a restart.
+            return merged.sort((a, b) => a.seq - b.seq);
           });
         }
       } catch (err) {
@@ -293,6 +304,9 @@ export default function App() {
         role: 'user',
         text: shown,
         ts: Date.now(),
+        // Optimistic bubble: no real entry id yet, so park it after everything else until the server's
+        // entry arrives and replaces it.
+        seq: Number.MAX_SAFE_INTEGER,
         attachments: (files ?? []).filter((file) => classifyFile(file) === 'image').map((file) => ({
           name: file.name,
           kind: 'image' as const,
@@ -415,6 +429,8 @@ export default function App() {
       });
       setEntries([]);
       setLiveState(null);
+      // reset 开了一个新话题：侧边栏的列表要跟着重拉，否则「当前」还停在旧段上。
+      await loadTopics();
     } catch (err: any) {
       alert(`重置失败: ${err.message || err}`);
     }
@@ -533,6 +549,38 @@ export default function App() {
     }
   };
 
+  /** 话题列表只有 App 拉：Sidebar 渲染它，查看器用同一个对象，避免两处各 fetch 一份。 */
+  const loadTopics = useCallback(async () => {
+    if (!conversationId) {
+      setTopics([]);
+      setTopicsTruncated(false);
+      setTopicsError('');
+      return;
+    }
+    setTopicsLoading(true);
+    setTopicsError('');
+    try {
+      const data = await api<TopicsPayload>(`/api/threads/${encodeURIComponent(conversationId)}/topics`);
+      setTopics(data.topics ?? []);
+      setTopicsTruncated(Boolean(data.truncated));
+    } catch (err) {
+      // 失败要看得见：Sidebar 会显示「话题列表加载失败」+ 重试。
+      setTopics([]);
+      setTopicsError(err instanceof Error ? err.message : '话题列表加载失败');
+    } finally {
+      setTopicsLoading(false);
+    }
+  }, [conversationId]);
+
+  useEffect(() => {
+    setOpenTopic(null); // 换会话后旧话题对象就失效了
+    void loadTopics();
+  }, [loadTopics]);
+
+  const openTopicIndex = openTopic ? topics.findIndex((item) => item.id === openTopic.id) : -1;
+  /** 下一段的段首：读到它就必须停（那段属于更新的话题）。最新一段没有下一段。 */
+  const openTopicNextId = openTopicIndex >= 0 ? topics[openTopicIndex + 1]?.id ?? null : null;
+
   const activeBot = bots.find((b) => b.id === activeBotId) || null;
   // 正在跑任务的 Bot：任务列表在 SSE 的 `task` 事件里重载，所以这里派生出来就是实时的。
   const runningBotIds = useMemo(
@@ -567,6 +615,12 @@ export default function App() {
           onDeleteBot={handleDeleteBot}
           onDeleteGroup={handleDeleteGroup}
           onRenameGroup={handleRenameGroup}
+          topics={topics}
+          topicsTruncated={topicsTruncated}
+          topicsLoading={topicsLoading}
+          topicsError={topicsError}
+          onReloadTopics={() => void loadTopics()}
+          onOpenTopic={(topic) => setOpenTopic(topic)}
         />
 
         {/* 主对话区 */}
@@ -601,6 +655,23 @@ export default function App() {
           compaction={compaction}
           onSaveCompaction={handleSaveCompaction}
           onUpdateBot={handleUpdateBot}
+        />
+
+        {/* 只读历史话题查看器：Sidebar 点话题后打开，自己只拉 entries */}
+        <TopicHistoryDialog
+          open={Boolean(openTopic)}
+          onOpenChange={(next) => {
+            if (!next) setOpenTopic(null);
+          }}
+          conversationId={conversationId}
+          topic={openTopic}
+          nextTopicId={openTopicNextId}
+          allBots={bots}
+          onSelectBot={(botId) => {
+            setOpenTopic(null);
+            setActiveBotId(botId);
+            setMobileMenuOpen(false);
+          }}
         />
 
         <EditBotModal

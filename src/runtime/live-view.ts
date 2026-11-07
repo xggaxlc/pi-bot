@@ -34,7 +34,17 @@ export interface ThreadEntry {
   role: 'user' | 'assistant' | 'tool' | 'note' | 'system' | 'bot-message' | 'task-card' | 'divider';
   text: string;
   toolName?: string;
+  /**
+   * Wall-clock time in ms, or **0 when unknown**. Read from the entry's own `data.at` (what this app writes);
+   * entries written before that field existed, and entries the harness writes itself (`pi.reset`,
+   * `pi.compaction`, assistant output), have no time — it is never invented. Display only: order by `seq`.
+   */
   ts: number;
+  /**
+   * `Number(record.id)`. Entry ids are allocated from a strictly increasing counter, so this is the
+   * durable ordering key: chronological across restarts, unlike `ts`.
+   */
+  seq: number;
   taskId?: string;
   /** `app.bot-message`: sending and receiving bot of the message. */
   from?: string;
@@ -140,6 +150,21 @@ export interface LiveViewDeps {
 }
 
 /**
+ * Time of an entry: what the writer put in `data.at`, else unknown (`0`).
+ *
+ * There is no clock in the storage layer (`entries` has id/head/commit_seq/record), and a process-local
+ * map would restamp every old entry on restart. So a missing `at` stays missing: callers show nothing
+ * rather than a wrong date, and order by `seq` (the entry id) instead.
+ */
+function entryTime(record: EntryRecord): number {
+  const at = (record.data as { at?: unknown } | undefined)?.at;
+  // Reject non-numbers, epochs before 1970 and anything far in the future: a bogus `at` is worse than none.
+  if (typeof at !== 'number' || !Number.isFinite(at) || at <= 0) return 0;
+  if (at > Date.now() + 24 * 60 * 60 * 1000) return 0;
+  return at;
+}
+
+/**
  * Builds the conversation view: entries, the live state the UI follows, and the recall index behind
  * `memory_search`. A factory rather than a class: the four collaborators above plus its own caches are all it
  * needs. Every method body below is moved verbatim from `Platform`.
@@ -157,7 +182,6 @@ export function createLiveView(deps: LiveViewDeps) {
      * dropping the value there would blank the indicator until the next reply.
      */
     lastContextTokens: new Map<string, number>(),
-    entryTimes: new Map<string, number>(),
 
   liveFrom(view: ConversationView): LiveStateView {
     const live = view.docs['pi.live'] as
@@ -309,10 +333,14 @@ export function createLiveView(deps: LiveViewDeps) {
 
   toThreadEntry(record: EntryRecord): ThreadEntry | undefined {
     const id = String(record.id);
-    const key = `${conversationKey(record.conversationId)}:${id}`;
-    if (!this.entryTimes.has(key)) this.entryTimes.set(key, Date.now());
-    const ts = this.entryTimes.get(key) ?? 0;
-    const base = { id, conversationId: conversationKey(record.conversationId), kind: record.kind, ts, taskId: record.byTaskId ? String(record.byTaskId) : undefined };
+    const base = {
+      id,
+      conversationId: conversationKey(record.conversationId),
+      kind: record.kind,
+      ts: entryTime(record),
+      seq: Number(record.id),
+      taskId: record.byTaskId ? String(record.byTaskId) : undefined,
+    };
 
     if (record.kind === 'app.note') {
       const data = (record.data ?? {}) as { text?: string };

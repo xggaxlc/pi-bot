@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { ArrowLeftRight, Loader2, X } from 'lucide-react';
+import { ArrowLeftRight, FileText, Loader2, MessageSquareText, X } from 'lucide-react';
 import { BotConfig, BoardTask, ThreadEntry } from '../types';
 import { BotAvatarIcon } from './BotAvatarIcon';
 import { MessageRenderer } from './MessageRenderer';
@@ -24,6 +24,90 @@ const POLL_INTERVAL_MS = 1500;
 
 /** 任务已经不会再变的状态，到了这些就停轮询。 */
 const TERMINAL_STATUSES: BoardTask['status'][] = ['completed', 'failed', 'cancelled', 'timeout'];
+
+const trimmed = (value?: string | null) => (value ?? '').trim();
+
+/** 失败/取消/超时的标签；正常态由调用方按「有没有名字」决定措辞。 */
+const terminalLabel = (status: BoardTask['status']) =>
+  status === 'failed' ? '执行失败' : status === 'cancelled' ? '任务已取消' : status === 'timeout' ? '执行超时' : status;
+
+export interface HandoffHeadline {
+  /**
+   * cross：两侧都解析到且不是同一个 Bot（真正的 Bot 间往来）
+   * one：只解析到一侧（历史数据缺字段）
+   * record：两侧都没有或就是同一个 Bot —— 本 Bot 自己的工作记录
+   */
+  mode: 'cross' | 'one' | 'record';
+  /** 顶部胶囊文字：`A ⇄ B` / 单侧名字 / `工作记录` */
+  title: string;
+  /** 请求行前缀：`发起：A` / `回复方：B` / null（工作记录不显示） */
+  origin: string | null;
+  /** 状态标签 */
+  status: string;
+}
+
+/**
+ * 名字只能来自真实解析结果（`fromBot`/`toBot` 的 name、任务里的 id）。D2：宁可中性措辞，不许编造。
+ * 所以这里没有 `智能体 A` / `智能体 B` 这类兜底 —— 解析不到就不出现名字，关系也退化成中性表达。
+ */
+export function describeHandoff(
+  task: { status: BoardTask['status']; conversationId?: string | null },
+  names: { from?: string | null; to?: string | null },
+): HandoffHeadline {
+  const from = trimmed(names.from);
+  const to = trimmed(names.to);
+  const status = task.status;
+
+  if (from !== '' && to !== '' && from !== to) {
+    return {
+      mode: 'cross',
+      title: `${from} ⇄ ${to}`,
+      origin: `发起：${from}`,
+      status:
+        status === 'queued'
+          ? `正在发送给 ${to}…`
+          : status === 'running'
+            ? task.conversationId
+              ? `${to} 正在处理…`
+              : `已发送，等待 ${to} 接单…`
+            : status === 'completed'
+              ? `${to} 已回复`
+              : terminalLabel(status),
+    };
+  }
+
+  // 同名（同一个 Bot）不算"跨智能体往来"：落进下面的 record 分支，避免出现「发起：X / X 已回复」。
+  if ((from !== '' || to !== '') && from !== to) {
+    return {
+      mode: 'one',
+      title: from || to,
+      origin: from ? `发起：${from}` : `回复方：${to}`,
+      status:
+        status === 'queued'
+          ? '正在发送…'
+          : status === 'running'
+            ? task.conversationId
+              ? '正在处理…'
+              : '已发送，等待接单…'
+            : status === 'completed'
+              ? '已回复'
+              : terminalLabel(status),
+    };
+  }
+
+  return {
+    mode: 'record',
+    title: '工作记录',
+    // 没有发起/回复关系，「发起：X」这一行不显示。
+    origin: null,
+    status:
+      status === 'completed'
+        ? '已完成'
+        : status === 'queued' || status === 'running'
+          ? '进行中'
+          : terminalLabel(status),
+  };
+}
 
 export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   open,
@@ -91,8 +175,12 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
 
   if (!task || !current) return null;
 
-  const botAName = fromBot?.name || task.fromBotId || '智能体 A';
-  const botBName = toBot?.name || task.toBotId || '智能体 B';
+  // 只认解析得到的东西：`fromBot`/`toBot` 的 name 优先，其次任务里的 id；都没有就是空。
+  const fromName = trimmed(fromBot?.name) || trimmed(task.fromBotId);
+  const toName = trimmed(toBot?.name) || trimmed(task.toBotId);
+  const headline = describeHandoff(current, { from: fromName, to: toName });
+  const crossMode = headline.mode === 'cross';
+  const recordMode = headline.mode === 'record';
 
   // 结构化条目自带 from/to，名字从这里解析，不再按 role==='user' 猜发送方。
   const nameOf = (id?: string) => (id ? allBots.find((bot) => bot.id === id)?.name ?? id : '');
@@ -105,24 +193,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
     entry.direction === 'request' && spec !== '' && entry.text.trim() === spec;
   const visible = entries.filter((entry) => entry.role === 'bot-message' && !isHandoffEcho(entry));
 
-  const statusLabel = (() => {
-    switch (current.status) {
-      case 'queued':
-        return `正在发送给 ${botBName}…`;
-      case 'running':
-        return conversationId ? `${botBName} 正在处理…` : `已发送，等待 ${botBName} 接单…`;
-      case 'completed':
-        return `${botBName} 已回复`;
-      case 'failed':
-        return '执行失败';
-      case 'cancelled':
-        return '任务已取消';
-      case 'timeout':
-        return '执行超时';
-      default:
-        return current.status;
-    }
-  })();
+  const statusLabel = headline.status;
   const statusClass =
     current.status === 'failed'
       ? 'bg-red-50 text-red-600'
@@ -156,19 +227,38 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
           <div className="pt-4 pb-3 px-3 sm:px-6 flex items-center justify-between border-b border-zinc-100 select-none bg-white">
             <div className="w-8"></div>
 
-            {/* 居中双向 Bot 胶囊 */}
+            {/* 居中胶囊：只有两侧都解析到（且不是同一个 Bot）才画 ⇄；否则只显示解析到的一侧，
+                都解析不到就是「工作记录」，绝不出现编造的名字。 */}
             <div className="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-1 sm:py-1.5 rounded-full bg-zinc-100/90 border border-zinc-200/80 shadow-2xs max-w-[calc(100%-48px)]">
-              <div className="flex items-center gap-1.5 font-semibold text-xs text-zinc-800 min-w-0">
-                <BotAvatarIcon avatar={fromBot?.avatar} name={botAName} size="sm" />
-                <span className="truncate max-w-[65px] xs:max-w-[100px] sm:max-w-[140px]">{botAName}</span>
-              </div>
+              {crossMode ? (
+                <>
+                  <div className="flex items-center gap-1.5 font-semibold text-xs text-zinc-800 min-w-0">
+                    <BotAvatarIcon avatar={fromBot?.avatar} name={fromName} size="sm" />
+                    <span className="truncate max-w-[65px] xs:max-w-[100px] sm:max-w-[140px]">{fromName}</span>
+                  </div>
 
-              <ArrowLeftRight className="w-3.5 h-3.5 text-zinc-400 flex-shrink-0" />
+                  <ArrowLeftRight className="w-3.5 h-3.5 text-zinc-400 flex-shrink-0" />
 
-              <div className="flex items-center gap-1.5 font-semibold text-xs text-zinc-800 min-w-0">
-                <BotAvatarIcon avatar={toBot?.avatar} name={botBName} size="sm" />
-                <span className="truncate max-w-[65px] xs:max-w-[100px] sm:max-w-[140px]">{botBName}</span>
-              </div>
+                  <div className="flex items-center gap-1.5 font-semibold text-xs text-zinc-800 min-w-0">
+                    <BotAvatarIcon avatar={toBot?.avatar} name={toName} size="sm" />
+                    <span className="truncate max-w-[65px] xs:max-w-[100px] sm:max-w-[140px]">{toName}</span>
+                  </div>
+                </>
+              ) : recordMode ? (
+                <div className="flex items-center gap-1.5 font-semibold text-xs text-zinc-800 min-w-0">
+                  <FileText className="w-3.5 h-3.5 flex-shrink-0 text-zinc-400" />
+                  <span className="truncate max-w-[140px]">工作记录</span>
+                </div>
+              ) : (
+                <div className="flex items-center gap-1.5 font-semibold text-xs text-zinc-800 min-w-0">
+                  <BotAvatarIcon
+                    avatar={fromName ? fromBot?.avatar : toBot?.avatar}
+                    name={headline.title}
+                    size="sm"
+                  />
+                  <span className="truncate max-w-[65px] xs:max-w-[100px] sm:max-w-[140px]">{headline.title}</span>
+                </div>
+              )}
             </div>
 
             <Dialog.Close asChild>
@@ -187,14 +277,30 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
             {/* 1. 请求：派发那一刻就已确定，不等执行方接单 */}
             <div className="space-y-1">
               <div className="flex items-center gap-2 select-none">
-                <BotAvatarIcon avatar={fromBot?.avatar} name={botAName} size="sm" />
-                <span className="text-[12px] font-medium text-zinc-500">发起：{botAName}</span>
+                {recordMode ? (
+                  <FileText className="w-3.5 h-3.5 flex-shrink-0 text-zinc-400" />
+                ) : (
+                  <BotAvatarIcon
+                    avatar={fromName ? fromBot?.avatar : toBot?.avatar}
+                    name={fromName || toName}
+                    size="sm"
+                  />
+                )}
+                {headline.origin ? (
+                  <span className="text-[12px] font-medium text-zinc-500">{headline.origin}</span>
+                ) : (
+                  <span className="text-[12px] font-medium text-zinc-500">工作记录</span>
+                )}
                 <span className={`ml-auto flex-shrink-0 rounded-full px-1.5 py-0.5 text-[10px] ${statusClass}`}>
                   {statusLabel}
                 </span>
               </div>
 
-              {current.title && <div className="pl-8 text-[11px] text-zinc-400">{current.title}</div>}
+              {recordMode ? (
+                <div className="pl-8 text-[11px] text-zinc-400">该 Bot 的过程记录，不是 Bot 之间的往来</div>
+              ) : current.title ? (
+                <div className="pl-8 text-[11px] text-zinc-400">{current.title}</div>
+              ) : null}
 
               {spec ? (
                 <Hint label="查看任务说明全文">
@@ -215,7 +321,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
 
               <div className="pl-8 flex items-center gap-2 text-[10.5px] text-zinc-400 select-none">
                 <span>{formatTime(current.createdAt)}</span>
-                {onOpenBot && (
+                {onOpenBot && current.toBotId !== '' && toName !== '' && (
                   <button
                     type="button"
                     onClick={() => {
@@ -224,7 +330,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                     }}
                     className="text-emerald-700 hover:text-emerald-800 hover:underline transition-colors"
                   >
-                    查看 {botBName} 的工作过程 →
+                    查看 {toName} 的工作过程 →
                   </button>
                 )}
               </div>
@@ -234,7 +340,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
             {!conversationId && (
               <div className="flex items-center gap-1.5 pl-8 text-[11px] text-zinc-400 select-none">
                 <Loader2 className="w-3 h-3 animate-spin" />
-                等待 {botBName} 开始执行…
+                等待 {toName || '对方'} 开始执行…
               </div>
             )}
 
@@ -245,16 +351,28 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
 
             {visible.map((entry, index) => {
               const key = entry.id || String(index);
-              const fromName = nameOf(entry.from) || '未知 Bot';
-              const toName = nameOf(entry.to) || '未知 Bot';
-              // 方向与发送方都来自条目字段，不猜。
+              const senderName = nameOf(entry.from);
+              const receiverName = nameOf(entry.to);
+              // 方向与发送方都来自条目字段，不猜；解析不到就不写名字，用中性措辞。
               const label =
-                entry.direction === 'reply' ? `回复：${fromName}` : `${fromName} → ${toName}`;
+                entry.direction === 'reply'
+                  ? senderName
+                    ? `回复：${senderName}`
+                    : '回复'
+                  : senderName && receiverName
+                    ? `${senderName} → ${receiverName}`
+                    : senderName
+                      ? `${senderName} 发出`
+                      : '消息';
 
               return (
                 <div key={key} className="space-y-1">
                   <div className="flex items-center gap-2 select-none">
-                    <BotAvatarIcon avatar={avatarOf(entry.from)} name={fromName} size="sm" />
+                    {senderName ? (
+                      <BotAvatarIcon avatar={avatarOf(entry.from)} name={senderName} size="sm" />
+                    ) : (
+                      <MessageSquareText className="w-3.5 h-3.5 flex-shrink-0 text-zinc-400" />
+                    )}
                     <span className="text-[12px] font-medium text-zinc-500">{label}</span>
                     <span className="ml-auto flex-shrink-0 text-[10.5px] text-zinc-400">
                       {formatTime(entry.ts)}

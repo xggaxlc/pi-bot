@@ -67,7 +67,7 @@ export const MessageRenderer: React.FC<MessageRendererProps> = ({
   };
 
   return (
-    <div className="flex flex-col gap-2.5 w-full text-[13.5px] leading-relaxed select-text">
+    <div className="flex flex-col gap-2.5 w-full min-w-0 text-[13.5px] leading-relaxed select-text">
       {/* 思考中折叠卡片 */}
       {thinkingText && (
         <div className="rounded-xl border border-zinc-200/90 bg-zinc-50/80 overflow-hidden shadow-2xs">
@@ -86,16 +86,20 @@ export const MessageRenderer: React.FC<MessageRendererProps> = ({
             </div>
           </button>
           {thinkOpen && (
-            <div className="px-3 pb-2.5 pt-1 text-xs text-zinc-600 bg-white/60 border-t border-zinc-100 whitespace-pre-wrap font-mono max-h-60 overflow-y-auto">
+            <div className="px-3 pb-2.5 pt-1 text-xs text-zinc-600 bg-white/60 border-t border-zinc-100 whitespace-pre-wrap [overflow-wrap:anywhere] font-mono max-h-60 overflow-y-auto">
               {thinkingText}
             </div>
           )}
         </div>
       )}
 
-      {/* 主文本渲染 */}
+      {/* 主文本渲染。overflow-wrap:anywhere 加在这一层：只有盒子没有宽度上限时（flex 子项由 min-content
+          驱动）才和 break-words 分胜负 —— 那时 break-word 不改自身 min-content，路径 / URL 这类无空格串
+          仍会把气泡顶宽、把消息列撑出横滚；有 max-width 的盒子里两者逐值相同。anywhere 更稳，保留。
+          `.prose` 的 max-width 由 index.css 给成 100%，这里不再用 utilities 覆盖（同特异性、后者胜，覆盖只是噪音）。
+          代码块与表格自己内部横滚（CodeBlock / table 的 overflow-x-auto），不受这里影响。 */}
       {mainContent ? (
-        <div className="prose prose-zinc max-w-none text-zinc-800">
+        <div className="prose prose-zinc min-w-0 text-zinc-800 [overflow-wrap:anywhere]">
           <ReactMarkdown
             remarkPlugins={[remarkGfm]}
             components={{
@@ -113,7 +117,7 @@ export const MessageRenderer: React.FC<MessageRendererProps> = ({
                 // 紧凑行内代码
                 return (
                   <code
-                    className="px-1.5 py-0.5 rounded-md bg-zinc-200/60 text-zinc-900 font-mono text-[12px] border border-zinc-300/40"
+                    className="px-1.5 py-0.5 rounded-md bg-zinc-200/60 text-zinc-900 font-mono text-[12px] border border-zinc-300/40 [overflow-wrap:anywhere]"
                     {...props}
                   >
                     {children}
@@ -183,6 +187,18 @@ export const MessageRenderer: React.FC<MessageRendererProps> = ({
                   >
                     {children}
                   </a>
+                );
+              },
+              img({ src, alt }: any) {
+                // 默认 img 没有任何宽度约束，bot 贴一张 1200px 宽的图会直接撑破气泡，
+                // 把整列顶成可横滚。max-w-full + h-auto 把图缩到气泡内，比例不变。
+                return (
+                  <img
+                    src={typeof src === 'string' ? src : undefined}
+                    alt={alt ?? ''}
+                    loading="lazy"
+                    className="my-2 h-auto max-w-full rounded-lg"
+                  />
                 );
               },
               p({ children }) {

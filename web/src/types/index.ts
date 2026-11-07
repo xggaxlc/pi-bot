@@ -20,6 +20,20 @@ export interface ModelRef {
   modelId: string;
 }
 
+/** One catalog entry, as `GET /api/models` (and `bootstrap.models`) returns it. */
+export interface ModelInfo {
+  id: string;
+  name: string;
+  provider: string;
+  reasoning?: boolean;
+  contextWindow?: number;
+  /**
+   * Thinking levels this model really accepts, in the server's order. Required: `GET /api/models` always
+   * sends it (DECISIONS D30) — the picker shows exactly this list and never invents one.
+   */
+  thinkingLevels: ThinkingLevel[];
+}
+
 export interface BotConfig {
   id: string;
   name: string;
@@ -88,7 +102,13 @@ export interface ThreadEntry {
   role: 'user' | 'assistant' | 'tool' | 'note' | 'system' | 'bot-message' | 'task-card' | 'divider';
   text: string;
   toolName?: string;
+  /** Wall-clock ms, or `0` when the entry carries no time (old data, harness-written entries). Display only. */
   ts: number;
+  /**
+   * Ordering key: `Number(entry.id)`, allocated from a strictly increasing counter, so it survives a
+   * restart where `ts` does not. Merge and sort transcripts by `seq`, never by `ts`.
+   */
+  seq: number;
   taskId?: string;
   /** `app.bot-message`: sending / receiving bot id. */
   from?: string;
@@ -218,13 +238,7 @@ export interface BootstrapData {
     avatar: BotAvatar;
     builtin: boolean;
   }>;
-  models: Array<{
-    id: string;
-    name: string;
-    provider: string;
-    reasoning?: boolean;
-    contextWindow?: number;
-  }>;
+  models: ModelInfo[];
   defaultModel: ModelRef;
   plugins: Record<string, unknown>;
   security: Record<string, unknown>;
@@ -232,4 +246,55 @@ export interface BootstrapData {
   settings?: { compaction: CompactionPolicy };
   statuses: Record<string, string>;
   limits: Record<string, unknown>;
+}
+
+/** `GET /api/skills/:botId` 里的一条技能。`hidden` 只在索引里隐藏，仍可按名读取。 */
+export interface SkillEntry {
+  name: string;
+  description: string;
+  source: 'bot' | 'agents';
+  hidden: boolean;
+  /** 技能目录绝对路径（点击复制）。 */
+  dir: string;
+  /** 私有项：覆盖了同名的共享技能。 */
+  overridesShared?: boolean;
+  /** 共享项：被哪个私有技能覆盖。 */
+  overriddenBy?: string;
+}
+
+/** `GET /api/skills/:botId`：两个来源一次给全，两处 UI 各取一半。 */
+export interface SkillCatalog {
+  botId: string;
+  private: SkillEntry[];
+  shared: SkillEntry[];
+  counts: { private: number; shared: number; indexVisible: number };
+  /** 两个来源的根目录，用于展示与复制（即使某个来源为空也能显示路径）。 */
+  roots: { private: string; shared: string };
+}
+
+/** `GET /api/threads/:cid/topics` 里的一段（两次 `pi.reset` 之间）。`id` 是段首 entry id。 */
+export interface Topic {
+  /** 段首 entry id：`pi.reset` 那条，最老一段是它扫到的最旧 entry。可直接当 `?around=` 用。 */
+  id: string;
+  /** 从 1 开始，按时间正序（1 = 最老）。 */
+  index: number;
+  /** 段内最早一条的时间；老数据没有时间戳时为 null（不要编造）。 */
+  startedAt: number | null;
+  entryCount: number;
+  /** 段内第一条非空文本（优先用户消息）的摘要。 */
+  preview: string;
+  isCurrent: boolean;
+}
+
+export interface TopicsPayload {
+  topics: Topic[];
+  /** 扫描到上限就停了：更早的话题没列出来。 */
+  truncated: boolean;
+}
+
+/** `GET /api/threads/:cid/entries`：`entries` 恒按时间正序；`nextCursor` 往旧，`prevCursor` 往新。 */
+export interface HistoryPage {
+  entries: ThreadEntry[];
+  nextCursor: string | null;
+  prevCursor: string | null;
 }

@@ -4,12 +4,14 @@ import type { Context } from 'hono';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { streamSSE } from 'hono/streaming';
+import type { Cursor } from '@earendil-works/pi-durable';
 import { DEFAULTS, PATHS } from './config.js';
 import { AttachmentError, resolveUpload, uploadContentType } from './attachments.js';
 import type { IncomingFile } from './attachments.js';
 import { createHealthRouter } from './health.js';
 import { Platform } from './runtime/platform.js';
 import type { ThreadEntry } from './runtime/platform.js';
+import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX } from './runtime/platform.js';
 import { effectiveCompaction, loadCompactionSettings, parseCompactionOverride, saveCompactionSettings } from './domain/compaction.js';
 import type { CompactionPolicy } from './domain/compaction.js';
 import { loadPluginsFile, savePluginsFile } from './domain/plugins.js';
@@ -310,6 +312,20 @@ app.post('/api/bots/:id/template', (c) => {
   return c.json({ ok: true, templateId });
 });
 
+// ------------------------------------------------------------------- skills
+/**
+ * Read-only skill catalog. One call returns both roots so the two UIs each render their half — the
+ * settings panel shows the shared skills, the bot editor shows that bot's private ones. No writes here:
+ * skills are directories on disk, this endpoint only reads where they are.
+ */
+app.get('/api/skills/:botId', (c) => {
+  const botId = c.req.param('botId');
+  if (!platform.store.getBot(botId)) {
+    return c.json({ error: 'Bot 不存在', code: 'bot_not_found' }, 404);
+  }
+  return c.json({ botId, ...platform.skillCatalog(botId) });
+});
+
 // --------------------------------------------------------- list groups
 app.get('/api/groups', (c) => c.json(platform.store.listGroups()));
 
@@ -372,6 +388,96 @@ app.get('/api/threads/:conversationId', async (c) => {
     platform.listThreads(),
   ]);
   return c.json({ thread: threads.find((thread) => thread.conversationId === conversationId), entries, live });
+});
+
+/**
+ * Storage cursors are opaque JSON objects; base64url keeps them URL-safe and opaque to the caller.
+ * The route never interprets them beyond a shape check — direction rides inside the cursor.
+ */
+const encodeHistoryCursor = (cursor: Cursor | null): string | null =>
+  cursor ? Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url') : null;
+
+/**
+ * Decode a cursor this endpoint handed out. It is user input on the way back, so anything that is not a
+ * JSON object with a numeric `after` (and a known `order`) is rejected here rather than thrown by storage.
+ */
+const decodeHistoryCursor = (raw: string): Cursor | undefined => {
+  try {
+    const value = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as { after?: unknown; order?: unknown };
+    if (typeof value?.after !== 'number' || !Number.isSafeInteger(value.after)) return undefined;
+    if (value.order !== undefined && value.order !== 'ascending' && value.order !== 'descending') return undefined;
+    return value.order === undefined
+      ? { after: value.after }
+      : { after: value.after, order: value.order as 'ascending' | 'descending' };
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Raw history paging (PRD §14.6 M5). `GET /api/threads/:cid` stays the *current* topic (it reads
+ * `context()`, so a reset ends it); this endpoint reads the raw history, so the topics a reset hid are
+ * still readable. Read-back only: what this returns never changes what the model sees.
+ *
+ * `limit` defaults to `HISTORY_PAGE_DEFAULT`, capped at `HISTORY_PAGE_MAX`. `cursor` pages in the
+ * direction it was issued for. `around=<entryId>` returns the page that *starts* at that entry, for
+ * "jump to the beginning of this topic"; an id that is not an entry of this conversation is a 400, never
+ * an empty page.
+ */
+app.get('/api/threads/:conversationId/entries', async (c) => {
+  const conversationId = c.req.param('conversationId');
+  const rawLimit = c.req.query('limit');
+  const parsedLimit = rawLimit === undefined ? HISTORY_PAGE_DEFAULT : Number.parseInt(rawLimit, 10);
+  if (!Number.isSafeInteger(parsedLimit) || parsedLimit < 1) {
+    return c.json({ error: `limit 必须是正整数（上限 ${HISTORY_PAGE_MAX}）`, code: 'invalid_limit' }, 400);
+  }
+  const rawCursor = c.req.query('cursor');
+  const around = c.req.query('around');
+  if (rawCursor && around) {
+    return c.json({ error: 'cursor 与 around 不能同时使用', code: 'invalid_query' }, 400);
+  }
+  let cursor: Cursor | undefined;
+  if (rawCursor) {
+    cursor = decodeHistoryCursor(rawCursor);
+    if (!cursor) return c.json({ error: 'cursor 无法解析', code: 'invalid_cursor' }, 400);
+  }
+
+  const result = await platform.historyPage(conversationId, {
+    limit: Math.min(parsedLimit, HISTORY_PAGE_MAX),
+    cursor,
+    around,
+  });
+  // `ok === false` rather than `!result.ok`: this project compiles with `strict: false`, where the
+  // negated form does not narrow the union (verified with tsc).
+  if (result.ok === false) {
+    return result.reason === 'conversation'
+      ? c.json({ error: `会话不存在: ${conversationId}`, code: 'conversation_not_found' }, 404)
+      : c.json({ error: `条目不存在: ${around}`, code: 'entry_not_found' }, 400);
+  }
+  // `entries` is chronological (oldest first); `nextCursor` walks toward older, `prevCursor` toward newer.
+  return c.json({
+    entries: result.page.entries,
+    nextCursor: encodeHistoryCursor(result.page.nextCursor),
+    prevCursor: encodeHistoryCursor(result.page.prevCursor),
+  });
+});
+
+/**
+ * Topic list for the sidebar (PRD §14.6, D25/D27): the raw history split at `pi.reset` boundaries, same
+ * read-back surface as `/entries`, so the topics a reset hid stay listable. Read-back only — what it
+ * returns never changes what the model sees.
+ *
+ * `truncated: true` means the scan stopped at its cap and older topics may be missing; `topics` is still
+ * chronological and its last item is still `isCurrent`.
+ */
+app.get('/api/threads/:conversationId/topics', async (c) => {
+  const conversationId = c.req.param('conversationId');
+  const result = await platform.topics(conversationId);
+  // `ok === false` rather than `!result.ok`: `strict: false` does not narrow the negated form.
+  if (result.ok === false) {
+    return c.json({ error: `会话不存在: ${conversationId}`, code: 'conversation_not_found' }, 404);
+  }
+  return c.json({ topics: result.topics, truncated: result.truncated });
 });
 
 app.post('/api/threads/:conversationId/abort', async (c) => {
@@ -696,9 +802,15 @@ async function memoryScopeArgs(conversationId: string): Promise<[BotConfig]> {
 }
 
 const port = DEFAULTS.port;
-serve({ fetch: app.fetch, port }, () => {
-  log.info(`listening on http://localhost:${port} (data: ${PATHS.data})`);
-});
+// In-process tests import this module and drive `app.request()` directly; listening would try to bind the
+// live instance's port. Production never sets this.
+if (!process.env.PI_BOT_NO_SERVE) {
+  serve({ fetch: app.fetch, port }, () => {
+    log.info(`listening on http://localhost:${port} (data: ${PATHS.data})`);
+  });
+}
+
+export { app, platform };
 
 const shutdown = async (signal: string) => {
   log.info(`received ${signal}, shutting down`);

@@ -1,21 +1,55 @@
 import React, { useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { ChevronUp, ChevronRight, Check, Sparkles, Cpu, Search, X } from 'lucide-react';
-import { BotConfig, ThinkingLevel } from '../types';
+import { BotConfig, ModelInfo, ThinkingLevel } from '../types';
 
 interface ModelSelectorProps {
   activeBot: BotConfig | null;
-  availableModels: Array<{ id: string; name: string; provider: string }>;
+  availableModels: ModelInfo[];
   onUpdateBot: (botId: string, patch: Partial<BotConfig>) => Promise<void>;
 }
 
-const THINKING_OPTIONS: { id: ThinkingLevel; label: string }[] = [
-  { id: 'off', label: 'Off (关闭推理)' },
-  { id: 'low', label: 'Low (标准)' },
-  { id: 'medium', label: 'Medium (中等)' },
-  { id: 'high', label: 'High (深度思考)' },
-  { id: 'max', label: 'Max (极致推理)' },
-];
+/** Every level, weakest → strongest. Only used when a model does not report its own list. */
+const THINKING_ORDER: ThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+/** id → label. The submenu is driven by what the model supports, this only names the entries. */
+const THINKING_LABELS: Record<ThinkingLevel, string> = {
+  off: 'Off (关闭推理)',
+  minimal: 'Min',
+  low: 'Low (标准)',
+  medium: 'Medium (中等)',
+  high: 'High (深度思考)',
+  xhigh: 'XHigh',
+  max: 'Max (极致推理)',
+};
+
+/**
+ * Levels the model accepts, straight from the catalog (D30: the model is the only source of truth).
+ * The full list is only a fallback for "no model object at all" — never for a model that reports nothing.
+ */
+const thinkingLevelsOf = (model: ModelInfo | undefined): ThinkingLevel[] =>
+  model ? model.thinkingLevels : THINKING_ORDER;
+
+/**
+ * Same rule pi-ai applies server-side (`clampThinkingLevel`): the requested level if supported, else the
+ * nearest *stronger* one, else the nearest weaker one, else the first supported level.
+ */
+const clampToModel = (level: ThinkingLevel, levels: ThinkingLevel[]): ThinkingLevel => {
+  if (levels.includes(level)) return level;
+  const from = THINKING_ORDER.indexOf(level);
+  if (from === -1) return levels[0] ?? 'off';
+  for (let i = from; i < THINKING_ORDER.length; i += 1) {
+    if (levels.includes(THINKING_ORDER[i])) return THINKING_ORDER[i];
+  }
+  for (let i = from - 1; i >= 0; i -= 1) {
+    if (levels.includes(THINKING_ORDER[i])) return THINKING_ORDER[i];
+  }
+  return levels[0] ?? 'off';
+};
+
+/** Default when the bot has no explicit level: the middle of the model's list, mirroring the backend. */
+const middleLevel = (levels: ThinkingLevel[]): ThinkingLevel =>
+  levels[Math.floor((levels.length - 1) / 2)] ?? 'medium';
 
 export const ModelSelector: React.FC<ModelSelectorProps> = ({
   activeBot,
@@ -29,8 +63,13 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   const currentModelId = activeBot.model?.modelId || (availableModels[0]?.id ?? '默认模型');
   const currentModelObj = availableModels.find((m) => m.id === currentModelId);
   const currentModelName = currentModelObj?.name || currentModelId;
-  const currentThinking = activeBot.thinkingLevel || 'low';
+  const currentLevels = thinkingLevelsOf(currentModelObj);
+  // What the model will really run at: `bot.yaml` may hold a level this model does not have.
+  const requestedThinking = activeBot.thinkingLevel;
+  const currentThinking = clampToModel(requestedThinking ?? middleLevel(currentLevels), currentLevels);
+  const thinkingUnsupported = requestedThinking !== undefined && !currentLevels.includes(requestedThinking);
 
+  /** Short form for the trigger and the selected row. `xhigh` used to fall through to "Low". */
   const formatThinkingLabel = (level: ThinkingLevel) => {
     switch (level) {
       case 'off':
@@ -43,10 +82,12 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         return 'Medium';
       case 'high':
         return 'High';
+      case 'xhigh':
+        return 'XHigh';
       case 'max':
         return 'Max';
       default:
-        return 'Low';
+        return level;
     }
   };
 
@@ -179,14 +220,22 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
                           <span>思考深度</span>
                         </div>
 
-                        {THINKING_OPTIONS.map((opt) => {
-                          const isLevelActive = isSelected && currentThinking === opt.id;
+                        {/* 该模型的真实档位；bot.yaml 里存的档位若不支持，明说实际会用哪个 */}
+                        {isSelected && thinkingUnsupported && requestedThinking && (
+                          <div className="mx-1 mb-1 rounded-lg bg-amber-50/80 border border-amber-200/70 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-800">
+                            该模型不支持 {formatThinkingLabel(requestedThinking)}，实际使用{' '}
+                            {formatThinkingLabel(currentThinking)}
+                          </div>
+                        )}
+
+                        {thinkingLevelsOf(model).map((level) => {
+                          const isLevelActive = isSelected && currentThinking === level;
                           return (
                             <DropdownMenu.Item
-                              key={opt.id}
+                              key={level}
                               onClick={() => {
                                 handleSelectModel(model.id);
-                                handleSelectThinking(opt.id);
+                                handleSelectThinking(level);
                               }}
                               className={`flex items-center justify-between px-3 py-1.5 rounded-xl cursor-pointer outline-none transition-colors ${
                                 isLevelActive
@@ -194,7 +243,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
                                   : 'text-zinc-700 hover:bg-zinc-50'
                               }`}
                             >
-                              <span>{opt.label}</span>
+                              <span>{THINKING_LABELS[level] ?? level}</span>
                               {isLevelActive && <Check className="w-3.5 h-3.5 text-zinc-800" />}
                             </DropdownMenu.Item>
                           );

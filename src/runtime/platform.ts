@@ -3,7 +3,7 @@ import path from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context, JsonValue } from '@earendil-works/chord';
 import { ConversationBusy, Harness, createRegistry, InboxDoc } from '@earendil-works/pi-durable';
-import type { Conversation, ConversationId, ConversationView, Cursor, EntryRecord, Extension, Submission, TaskId, Tx } from '@earendil-works/pi-durable';
+import type { Conversation, ConversationId, ConversationView, Cursor, EntryId, EntryRecord, Extension, Submission, TaskId, Tx } from '@earendil-works/pi-durable';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { PATHS, DEFAULTS, botSkillsDir, ensureDir } from '../config.js';
@@ -12,6 +12,14 @@ import type { IncomingFile, UserContent } from '../attachments.js';
 import { BotDb } from '../db.js';
 import type { ApprovalRequest } from '../db.js';
 import { DomainStore } from '../domain/store.js';
+import {
+  discoverSkills,
+  readSkill as readSkillFile,
+  skillCatalog as skillCatalogOf,
+  skillRootPaths,
+  skillRoots,
+} from '../domain/skills.js';
+import type { Skill, SkillCatalog, SkillReadResult } from '../domain/skills.js';
 import { estimateTokens, loadCompactionSettings, reserveFromTrigger } from '../domain/compaction.js';
 import { getSpec, resolveSettings, triggerTokensForModel } from '../domain/settings.js';
 import type { BotConfig, BoardTask } from '../domain/types.js';
@@ -27,7 +35,7 @@ import { createMigrations } from './migrations.js';
 import { AppThread, AppThreadIndex } from './docs.js';
 import type { ThreadDoc } from './docs.js';
 import { EventBus } from './events.js';
-import { conversationIdOf, conversationKey } from './ids.js';
+import { conversationIdOf, conversationKey, entryIdOf } from './ids.js';
 import { ModelManager } from './models.js';
 import type { PluginServices } from './services.js';
 import { ThreadService } from './threads.js';
@@ -57,6 +65,56 @@ export { cleanCompactionSummary, queuedAttachments } from './live-view.js';
 /** `transcriptForTask` paging: page size, and a cap so a long dm cannot be scanned without bound. */
 const TRANSCRIPT_PAGE = 200;
 const TRANSCRIPT_MAX_PAGES = 50;
+
+/** `historyPage` bounds: the read-back view pages in small chunks (PRD §14.6 M5). */
+export const HISTORY_PAGE_DEFAULT = 50;
+export const HISTORY_PAGE_MAX = 200;
+
+/** `topics()` scan bounds: a conversation can hold tens of thousands of entries (D27). */
+export const TOPIC_PAGE = 500;
+export const TOPIC_MAX_RECORDS = 5000;
+
+/** Sidebar preview: one line, at most 40 characters (D27). */
+const clipPreview = (text: string): string => text.replace(/\s+/g, ' ').trim().slice(0, 40);
+
+/** One `pi.reset`-delimited topic, as the sidebar lists it (PRD §14.6, D25). */
+export type Topic = {
+  /** ID of the segment's first entry — stable, and directly usable as `GET /entries?around=`. */
+  id: string;
+  /** 1-based, chronological; the newest topic is the last item, so `isCurrent` marks the tail. */
+  index: number;
+  /**
+   * Time of the segment's first displayable entry that carries one, or `null` when none does.
+   *
+   * `EntryRecord` has no timestamp column, so the time can only come from what the writer put in
+   * `data.at`. Entries written before that field existed — and entries the harness writes itself
+   * (`pi.reset`, `pi.compaction`, assistant output) — have none, and `null` says so instead of inventing
+   * a value. Order by `index` / `id`; never by this.
+   */
+  startedAt: number | null;
+  /** Entries of this segment that survive `toThreadEntry` (i.e. what the viewer will actually show). */
+  entryCount: number;
+  /** First user message, whitespace collapsed, 40 chars at most; dividers never supply one. */
+  preview: string;
+  /** The last segment: everything after the most recent `pi.reset`. */
+  isCurrent: boolean;
+};
+
+export type TopicsResult =
+  | { ok: true; topics: Topic[]; truncated: boolean }
+  | { ok: false; reason: 'conversation' };
+
+/**
+ * One page of the raw history. `entries` is always chronological (oldest first), whatever direction the
+ * underlying scan ran, because the reader prepends older pages above what it already shows.
+ */
+export type HistoryPage = {
+  readonly entries: ThreadEntry[];
+  /** Continue toward **older** entries (`?cursor=`); `null` once the page reaches the first entry. */
+  readonly nextCursor: Cursor | null;
+  /** Continue toward **newer** entries; `null` once the page reaches the latest entry. */
+  readonly prevCursor: Cursor | null;
+};
 
 
 /**
@@ -155,8 +213,16 @@ export class Platform {
     );
     this.harness.resume();
 
-    this.threads = new ThreadService(this.harness, this.store, this.memory, this.extensions, PLUGIN_META, () =>
-      this.models.defaultModelRef(),
+    this.threads = new ThreadService(
+      this.harness,
+      this.store,
+      this.memory,
+      this.extensions,
+      PLUGIN_META,
+      () => this.models.defaultModelRef(),
+      // Model capabilities come from the catalog, and both lookups are pure: `agentChangeFor` stays sync.
+      (ref) => this.models.supportedThinkingLevels(ref),
+      (ref, level) => this.models.clampThinkingLevel(ref, level),
     );
 
     const expired = this.db.expirePendingApprovals();
@@ -422,7 +488,8 @@ export class Platform {
       kind: file.kind,
       url: `/api/bots/${encodeURIComponent(botId)}/uploads/${encodeURIComponent(file.storedName)}`,
     }));
-    const entry: { [key: string]: JsonValue } = { author: 'user', text: built.display };
+    // `at` is the transcript's own clock: storage keeps no timestamp, so the writer has to record one.
+    const entry: { [key: string]: JsonValue } = { author: 'user', text: built.display, at: Date.now() };
     if (attachments.length > 0) {
       entry.attachments = attachments.map((file) => ({ name: file.name, kind: file.kind, url: file.url }));
     }
@@ -556,6 +623,199 @@ export class Platform {
       if (!cursor) break;
     }
     return collected;
+  }
+
+  /**
+   * One page of the **raw** history, for the topic read-back view (PRD §14.6 M5). `transcript()` reads
+   * `context()`, so a reset or a compaction moves the head and hides everything before it; this reads
+   * `conversation.entries()`, which walks the whole committed history, so the entries a reset hid are
+   * still reachable.
+   *
+   * It is a display-only view: what it returns has no bearing on what the model sees, and nothing here
+   * writes. Changed visibility here never changes the active context.
+   *
+   * Scanning: no cursor and no `around` reads backwards from the newest entry (first page); a cursor
+   * continues in the direction it was issued for (`order` rides in the cursor); `around` scans forward
+   * from that entry, so the page starts at it — the reader lands on the first entry of a topic and reads
+   * on, instead of being shown the tail of the topic before it.
+   */
+  async historyPage(
+    conversationId: string,
+    options: { limit: number; cursor?: Cursor; around?: string },
+  ): Promise<{ ok: true; page: HistoryPage } | { ok: false; reason: 'conversation' | 'entry' }> {
+    const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
+    if (!conversation) return { ok: false, reason: 'conversation' };
+
+    const limit = Math.min(Math.max(1, Math.trunc(options.limit) || HISTORY_PAGE_DEFAULT), HISTORY_PAGE_MAX);
+    let anchor: EntryId | undefined;
+    if (options.around !== undefined) {
+      // Ids are numbers, and storage compares them as numbers: a non-numeric `around` cannot name an
+      // entry, so it must be rejected here rather than handed down as NaN.
+      const parsed = Number(options.around);
+      if (!Number.isSafeInteger(parsed) || parsed <= 0) return { ok: false, reason: 'entry' };
+      anchor = entryIdOf(options.around);
+    }
+    // A cursor carries the direction it was issued for, so a continuation never silently flips sides;
+    // an `around` anchor always reads forwards, and a fresh read starts at the newest entry.
+    const order: 'ascending' | 'descending' =
+      anchor !== undefined ? 'ascending' : options.cursor?.order === 'ascending' ? 'ascending' : 'descending';
+    const cursor = anchor === undefined ? options.cursor : undefined;
+
+    const page = await conversation.entries(anchor === undefined ? { order } : { order, minEntryId: anchor }, limit, cursor, ctx);
+    const records = page.items;
+    // Bounds are inclusive, so a real anchor is the first record of such a scan. Anything else means that
+    // id is not an entry of this conversation — including an id past the end, which scans to nothing.
+    if (anchor !== undefined && (records.length === 0 || String(records[0].id) !== options.around)) {
+      return { ok: false, reason: 'entry' };
+    }
+    if (records.length === 0) return { ok: true, page: { entries: [], nextCursor: null, prevCursor: null } };
+
+    const chronological = order === 'descending' ? [...records].reverse() : [...records];
+    const oldest = chronological[0];
+    const newest = chronological[chronological.length - 1];
+    return {
+      ok: true,
+      page: {
+        entries: chronological
+          .map((record) => this.toThreadEntry(record))
+          .filter((entry): entry is ThreadEntry => entry !== undefined),
+        // The scan's own `next` points one way; the other side is derived from a one-entry probe on this
+        // page's boundary, so a cursor is never assembled by hand.
+        nextCursor: order === 'descending' ? page.next ?? null : await this.cursorBeyond(conversation, 'descending', oldest.id),
+        prevCursor: order === 'ascending' ? page.next ?? null : await this.cursorBeyond(conversation, 'ascending', newest.id),
+      },
+    };
+  }
+
+  /**
+   * The cursor that continues `order` **past** `boundary`: a one-entry scan starting at it returns the
+   * boundary itself plus its continuation, so callers never need to know the storage cursor's shape.
+   */
+  private async cursorBeyond(
+    conversation: Conversation,
+    order: 'ascending' | 'descending',
+    boundary: EntryId,
+  ): Promise<Cursor | null> {
+    const probe = await conversation.entries(
+      order === 'ascending' ? { order, minEntryId: boundary } : { order, maxEntryId: boundary },
+      1,
+      undefined,
+      ctx,
+    );
+    return probe.next ?? null;
+  }
+
+  /**
+   * Split the raw history into topics at `pi.reset` boundaries (PRD §14.6 / §14.5 M5, D25/D27).
+   *
+   * Raw history, not `context()`: a reset is exactly what ends a topic, so the view that lists topics has
+   * to see what the context no longer does. Read-only; nothing here changes what the model sees.
+   *
+   * Rules (D27):
+   * - a reset entry **starts** the segment it opens — it is that segment's first entry, never the tail of
+   *   the previous one;
+   * - a segment holding nothing but resets is merged into the newer one it directly precedes, so
+   *   consecutive resets do not produce empty topics;
+   * - the segment before the first reset is returned too (`index` 1);
+   * - the scan reads **newest first** and stops at `TOPIC_MAX_RECORDS`: what falls off is the oldest
+   *   history, never the tail the user is looking at, so `isCurrent` stays correct when `truncated`.
+   */
+  async topics(conversationId: string): Promise<TopicsResult> {
+    const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
+    if (!conversation) return { ok: false, reason: 'conversation' };
+
+    type Draft = {
+      /** First entry of the segment: its reset, or the oldest entry of the open-ended first topic. */
+      firstId: string;
+      /** Oldest entry scanned into this draft so far; only used when no reset closes it. */
+      oldestId?: string;
+      entryCount: number;
+      startedAt: number | null;
+      fromUser?: string;
+      fromAny?: string;
+      /** Anything besides resets: what makes a segment worth returning on its own. */
+      hasContent: boolean;
+    };
+    const drafts: Draft[] = [];
+    let current: Draft | undefined;
+    let truncated = false;
+    let scanned = 0;
+    let cursor: Cursor | undefined;
+
+    for (;;) {
+      const remaining = TOPIC_MAX_RECORDS - scanned;
+      if (remaining <= 0) break;
+      const chunk = await conversation.entries({ order: 'descending' }, Math.min(TOPIC_PAGE, remaining), cursor, ctx);
+      for (const record of chunk.items) {
+        scanned += 1;
+        const id = String(record.id);
+        const entry = this.toThreadEntry(record);
+        if (!current) current = { firstId: id, entryCount: 0, startedAt: null, hasContent: false };
+        if (record.kind === 'pi.reset') {
+          // A reset heads the segment it opens, so going backwards it is the last entry of the segment
+          // being accumulated: that segment is complete right here.
+          current.firstId = id;
+          if (entry) current.entryCount += 1;
+          drafts.push(current);
+          current = undefined;
+          continue;
+        }
+        current.oldestId = id;
+        current.hasContent = true;
+        if (!entry) continue;
+        current.entryCount += 1;
+        // Reading backwards, the last value written is the earliest one — which is what a topic reports.
+        if (entry.ts > 0) current.startedAt = entry.ts;
+        if (entry.role === 'divider') continue;
+        if (entry.text.trim()) {
+          current.fromAny = entry.text;
+          if (entry.role === 'user') current.fromUser = entry.text;
+        }
+      }
+      cursor = chunk.next;
+      if (!cursor) break;
+      if (scanned >= TOPIC_MAX_RECORDS) {
+        truncated = true;
+        log.warn(`topics(${conversationId}): stopped after ${scanned} entries; older topics are missing`);
+        break;
+      }
+    }
+    if (current) {
+      // The oldest topic: no reset above it, so it starts at the oldest entry we saw. Under `truncated`
+      // that is not its real start and `entryCount` only covers the scanned part.
+      current.firstId = current.oldestId ?? current.firstId;
+      drafts.push(current);
+    }
+
+    // An empty (reset-only) segment merges into the newer segment it directly precedes; the merged one
+    // keeps the earliest reset as its head, which is what a viewer jump has to land on.
+    const merged: Draft[] = [];
+    for (const draft of drafts) {
+      const newer = merged[merged.length - 1];
+      if (!draft.hasContent && newer) {
+        newer.entryCount += draft.entryCount;
+        newer.firstId = draft.firstId;
+        newer.startedAt = draft.startedAt ?? newer.startedAt;
+        newer.fromAny = draft.fromAny ?? newer.fromAny;
+        newer.fromUser = draft.fromUser ?? newer.fromUser;
+        continue;
+      }
+      merged.push(draft);
+    }
+
+    merged.reverse();
+    return {
+      ok: true,
+      truncated,
+      topics: merged.map((draft, offset) => ({
+        id: draft.firstId,
+        index: offset + 1,
+        startedAt: draft.startedAt,
+        entryCount: draft.entryCount,
+        preview: clipPreview(draft.fromUser ?? draft.fromAny ?? ''),
+        isCurrent: offset === merged.length - 1,
+      })),
+    };
   }
 
   async liveState(conversationId: string): Promise<LiveStateView> {
@@ -807,6 +1067,7 @@ export class Platform {
             to: target.id,
             title: input.title,
             status: this.db.getTask(taskId)?.status ?? 'queued',
+            at: Date.now(),
           },
         },
       },
@@ -903,6 +1164,7 @@ export class Platform {
               text: input.text,
               direction: 'request',
               taskId: input.taskId,
+              at: Date.now(),
             },
           },
         },
@@ -963,6 +1225,7 @@ export class Platform {
             to: target.id,
             text: input.text,
             direction: 'request',
+            at: Date.now(),
           },
         },
       },
@@ -975,10 +1238,10 @@ export class Platform {
     const bot = this.store.getBot(input.fromBotId);
     if (!bot) return;
     const dm = await this.threads.ensureDmThread(bot.id);
-    await dm.submit({ type: 'write', entry: { kind: 'app.note', data: { text: input.text, level: 'info' } } }, ctx);
+    await dm.submit({ type: 'write', entry: { kind: 'app.note', data: { text: input.text, level: 'info', at: Date.now() } } }, ctx);
     if (conversationKey(dm.id) !== input.conversationId) {
       const current = await this.harness.conversation(conversationIdOf(input.conversationId), ctx);
-      await current?.submit({ type: 'write', entry: { kind: 'app.note', data: { text: input.text, level: 'info' } } }, ctx);
+      await current?.submit({ type: 'write', entry: { kind: 'app.note', data: { text: input.text, level: 'info', at: Date.now() } } }, ctx);
     }
   }
 
@@ -1162,23 +1425,21 @@ export class Platform {
     return slice.map((entry) => `[${entry.role}${entry.toolName ? `:${entry.toolName}` : ''}] ${entry.text.slice(0, 800)}`).join('\n\n');
   }
 
-  listSkills(botId: string): { name: string; description: string }[] {
-    const dir = botSkillsDir(botId);
-    if (!fs.existsSync(dir)) return [];
-    return fs
-      .readdirSync(dir, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .flatMap((entry) => {
-        const file = path.join(dir, entry.name, 'SKILL.md');
-        if (!fs.existsSync(file)) return [];
-        const head = fs.readFileSync(file, 'utf-8').split('\n').slice(0, 15).join(' ');
-        return [{ name: entry.name, description: /description:\s*(.+)/.exec(head)?.[1]?.trim() ?? '' }];
-      });
+  /**
+   * Skills this bot can see: its own directory, then the user-level `~/.agents/skills`. One resolver
+   * (`domain/skills.ts`) feeds the tools and the prompt index, so they cannot disagree.
+   */
+  listSkills(botId: string): Skill[] {
+    return discoverSkills(skillRoots({ botId }));
   }
 
-  readSkill(botId: string, name: string): string {
-    const file = path.join(botSkillsDir(botId), path.basename(name), 'SKILL.md');
-    return fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : '';
+  /** `listSkills` plus the shadowing between the two roots, for the settings panel (`GET /api/skills/:botId`). */
+  skillCatalog(botId: string): SkillCatalog & { roots: { private: string; shared: string } } {
+    return { ...skillCatalogOf(skillRoots({ botId })), roots: skillRootPaths(botId) };
+  }
+
+  readSkill(botId: string, name: string): SkillReadResult {
+    return readSkillFile(this.listSkills(botId), name);
   }
 
   // ---------------------------------------------------------------- status

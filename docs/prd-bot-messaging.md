@@ -200,7 +200,7 @@ Bot 从未有过消息时：一行说明「这是与 X 的对话，还没有消�
 | 任务超时（默认 180 分钟） | abort 会话当前 run，向 A 投递失败 reply，board 置 `timeout` |
 | 用户取消任务 | `cancel_task`；向 A 投递取消 reply |
 | 消息发送方 Bot 被删除 | 名字显示 id；reply 仍投递到原会话（若存在） |
-| `reset` 后 | 模型看不到旧上下文，界面仍显示历史 + `divider`；旧记录通过分页接口读取 |
+| `reset` 后 | 模型看不到旧上下文；聊天窗口只留当前话题（不渲染 reset 分隔线），旧话题从侧边栏「话题」列表点开，在只读视图里看（见 D25） |
 | 同一 Bot 被多个 Bot 同时派活 | 依次排队；② 上线后应变为"快速 ack + 后台并行" |
 
 ## 11. 里程碑与验收
@@ -211,7 +211,7 @@ Bot 从未有过消息时：一行说明「这是与 X 的对话，还没有消�
 | **M2** | 前端渲染规格落地（§9.1） | Tester 在真实浏览器断言四类文案、默认折叠、点击展开、无编造名字 |
 | **M3** | 后台任务 + ack | B 侧 run 时长 P50 < 10s；同时 3 个请求时，ack 全部在 10s 内出现 |
 | **M4** | 子 agent | 长任务（spec > 2k 字 或 命中关键词）自动转后台；结果回投；UI 可展开子会话 |
-| **M5** | 会话历史分页 + 话题分段 | 可加载更早记录；侧边栏按 reset 分段跳转 |
+| **M5** | 话题分段 + 只读历史视图 | 侧边栏按 reset 分段列出话题（时间/条数/首句）；点开进入只读视图（移动端全屏覆盖 + 关闭按钮）；主窗口只显示当前话题 |
 
 ## 12. 待定问题
 
@@ -282,14 +282,14 @@ reporter 任务：等 worker settle → 以 follow-up 投回父会话（report:<
 - **M2**：真实浏览器断言四类文案；`未知智能体`/`协作智能体` 计数为 0；折叠行点击后文本长度增加。
 - **M3**：并发 3 个请求时，3 条 ack 全部在 10s 内出现（N=3，重复 5 次取中位数）；worker 完成时间不计入。
 - **M4**：spec 字数 > 2000 或命中词表 `[重构, 调研, 跑测试, 全量, 端到端]` 时转后台；同一 bot 连续 3 个此类任务应并行而非串行。
-- **M5**：`GET /api/threads/:cid/entries?limit=50&cursor=` 可翻页；顶部「加载更早」可用；侧边栏按 reset 分段可跳转。
+- **M5**：`GET /api/threads/:cid/topics` 返回按 reset 派生的分段；`GET /api/threads/:cid/entries?limit=50&around=` 能定位任一段并读到被 reset 隐藏的 entries；主窗口 `scrollTop` 不需要上滚即可看完全部历史话题；侧边栏点段 → 只读视图打开且内容属于该段。
 
 ### 14.6 新增 API 清单
 
 | 接口 | 用途 |
 |---|---|
-| `GET /api/threads/:cid/entries?limit&cursor&around` | 历史分页（读 `conversation.entries`，含被 reset 隐藏的） |
-| `GET /api/threads/:cid/topics` | 话题分段（由 reset entry 派生） |
+| `GET /api/threads/:cid/entries?limit&cursor&around` | 历史分页（读 `conversation.entries`，含被 reset 隐藏的）；返回 `{ entries, nextCursor, prevCursor }`，`entries` **按 id 序**（旧→新；即 `seq`，跨重启稳定），`nextCursor` 指向更旧、`prevCursor` 指向更新，`limit` 默认 50 上限 200；`around=<entryId>` 以该 entry 为页首向后取一页（不存在 → `400 entry_not_found`）。**只读回看，返回范围不影响模型上下文**（D26） |
+| `GET /api/threads/:cid/topics` | 话题分段（由 reset entry 派生）：返回 `{ topics: Topic[], truncated }`，`Topic = { id, index, startedAt, entryCount, preview, isCurrent }`（D27）。按 `pi.reset` 切段：**reset 属于它开启的新段**；只含 reset 的段并入下一段（连续 reset 不产生空段）；首个 reset 之前的第一段也返回（`index` 从 1 起，最新一段在数组末尾且 `isCurrent: true`）。`id` = 该段第一条 entry 的 id，可直接喂给 `/entries?around=`；`entryCount` = 经 `toThreadEntry` 后可展示条数；`startedAt` = 该段第一条带 `data.at` 的可展示 entry 的时间，**没有就是 `null`**（老数据不补写，前端显示为空，D28）；`preview` = 首条 user 文本去换行截 40 字（divider 不供 preview）。扫描**从最新往回**（页 500），总数超 5000 条时停扫并返回 `truncated: true` —— 丢的是**更旧**的话题，`isCurrent` 永远正确（D29）。**只读，返回范围不影响模型上下文**；会话不存在 → 404 `conversation_not_found` |
 | `GET /api/settings`（改造） | 返回 `{ values, schema }` |
 | `GET/PUT /api/bots/:id/settings` | Bot 覆盖值的读写（`null` = 清除覆盖） |
 

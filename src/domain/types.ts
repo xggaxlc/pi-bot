@@ -114,6 +114,12 @@ export interface ModelInfo {
   provider: string;
   reasoning?: boolean;
   contextWindow?: number;
+  /**
+   * Thinking levels this model really accepts, in pi-ai's order (`getSupportedThinkingLevels`).
+   * A model without `reasoning` supports exactly `['off']`; `xhigh` / `max` only exist when the model
+   * maps them in `thinkingLevelMap`. The UI must render this list, not a fixed one.
+   */
+  thinkingLevels: ThinkingLevel[];
 }
 
 export const THINKING_LEVELS: ThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];

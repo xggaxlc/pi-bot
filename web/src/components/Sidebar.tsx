@@ -2,8 +2,9 @@ import React, { useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { BotAvatarIcon } from './BotAvatarIcon';
 import { ConfirmDialog } from './ConfirmDialog';
+import { SidebarTopics } from './SidebarTopics';
 import { GroupNameModal } from './GroupNameModal';
-import { BotConfig, BotGroup, ApprovalRequest } from '../types';
+import { BotConfig, BotGroup, ApprovalRequest, Topic } from '../types';
 import {
   ChevronDown,
   ChevronRight,
@@ -42,6 +43,13 @@ interface SidebarProps {
   onDeleteBot: (botId: string) => Promise<void>;
   onDeleteGroup?: (groupId: string) => Promise<void>;
   onRenameGroup?: (groupId: string, name: string) => Promise<void>;
+  /** 当前会话的历史话题（App 拉一次，这里只渲染；查看器用同一个对象）。 */
+  topics?: Topic[];
+  topicsTruncated?: boolean;
+  topicsLoading?: boolean;
+  topicsError?: string;
+  onReloadTopics?: () => void;
+  onOpenTopic?: (topic: Topic) => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -64,8 +72,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onDeleteBot,
   onDeleteGroup,
   onRenameGroup,
+  topics = [],
+  topicsTruncated = false,
+  topicsLoading = false,
+  topicsError = '',
+  onReloadTopics,
+  onOpenTopic,
 }) => {
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [topicsOpen, setTopicsOpen] = useState(false);
   const [showHidden, setShowHidden] = useState(false);
   const [botToDelete, setBotToDelete] = useState<BotConfig | null>(null);
   const [groupToDelete, setGroupToDelete] = useState<BotGroup | null>(null);
@@ -112,8 +127,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     ).length;
 
     return (
+      <div key={bot.id} className="space-y-0.5">
       <div
-        key={bot.id}
         onClick={() => {
           onSelectBot(bot.id);
           onCloseMobile?.();
@@ -153,8 +168,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* 操作菜单 ··· */}
         <div className="ml-1 flex-shrink-0" onClick={(e) => e.stopPropagation()}>
           <DropdownMenu.Root>
-            <DropdownMenu.Trigger asChild>
-              <Hint label="更多操作">
+            {/* Hint 在外、菜单 Trigger 在内：asChild 注入的 props/ref 必须落在真实 <button> 上。
+                `Hint` 是普通 FC（不 forwardRef、不透传 props），套在 Trigger 里面会把
+                onClick / ref / aria-expanded 全吃掉，菜单点不开。 */}
+            <Hint label="更多操作">
+              <DropdownMenu.Trigger asChild>
                 <button
                   aria-label="更多操作"
                   type="button"
@@ -162,8 +180,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 >
                   <MoreVertical className="w-3.5 h-3.5" />
                 </button>
-              </Hint>
-            </DropdownMenu.Trigger>
+              </DropdownMenu.Trigger>
+            </Hint>
 
             <DropdownMenu.Portal>
               <DropdownMenu.Content
@@ -239,6 +257,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </DropdownMenu.Portal>
           </DropdownMenu.Root>
         </div>
+      </div>
+        {/* 只在当前 Bot 下展开：话题列表属于「这个 Bot 的这段对话」，不是全局的。 */}
+        {isActive && (
+          <SidebarTopics
+            topics={topics}
+            truncated={topicsTruncated}
+            loading={topicsLoading}
+            error={topicsError}
+            open={topicsOpen}
+            onToggle={() => setTopicsOpen((prev) => !prev)}
+            onReload={onReloadTopics ?? (() => {})}
+            onOpenTopic={(topic) => {
+              // 移动端侧边栏是抽屉：先关抽屉再开查看器，避免两层覆盖叠在一起。
+              onCloseMobile?.();
+              onOpenTopic?.(topic);
+            }}
+          />
+        )}
       </div>
     );
   };
@@ -322,8 +358,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <div className="flex items-center gap-0.5">
                   {(onRenameGroup || onDeleteGroup) && (
                     <DropdownMenu.Root>
-                      <DropdownMenu.Trigger asChild>
-                        <Hint label="分组操作">
+                      {/* 同上：Hint 必须是外层，Trigger 直接包 <button>。 */}
+                      <Hint label="分组操作">
+                        <DropdownMenu.Trigger asChild>
                           <button
                             aria-label="分组操作"
                             type="button"
@@ -331,8 +368,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           >
                             <MoreVertical className="w-3 h-3" />
                           </button>
-                        </Hint>
-                      </DropdownMenu.Trigger>
+                        </DropdownMenu.Trigger>
+                      </Hint>
                       <DropdownMenu.Portal>
                         <DropdownMenu.Content
                           align="end"

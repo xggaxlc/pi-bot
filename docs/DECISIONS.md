@@ -137,3 +137,143 @@
 - **理由**：兼容分支会长期留在热路径上，每加一个概念就要维护 N 个历史版本，后续没法维护。
 - **影响**：`/api/settings` 里过渡的 `compaction` 字段、旧 `PUT` 分支等也应尽快删除，而不是长期保留。
 
+
+### D25. 历史话题 = 侧边栏分段列表 + 只读查看器；主窗口只显示当前话题
+- **日期**：2026-11-07
+- **决定**：
+  1. 一个 Bot 仍只有一个 conversation（D1 不变），`pi.reset` 产生的分割点就是「话题」边界，不新增存储概念。
+  2. 侧边栏在选中的 Bot 下二级列出话题：`话题 N · 时间 · 条数 · 首句摘要`。
+  3. 点开某段 → **只读查看器**：弹窗/抽屉形态，**移动端全屏覆盖 + 显式关闭按钮**，复用 `MessageRenderer`，无输入框、无「新话题」按钮。段内超长时只在查看器内分页。
+  4. 主聊天窗口**只显示当前话题**（最近一次 reset 之后），**不提供「加载更早」、不无限上滚**。
+  5. 主窗口**不再渲染 `pi.reset` 造成的分隔线**（`app.compaction` 的压缩摘要折叠行保留，那是另一种语义）。
+  6. 不做 fork、不做「从旧话题继续聊」。
+- **理由**：把历史和「继续聊」在 UI 上彻底分开。主视图内做历史要处理滚动位置保持、分页拼接、跳转定位、divider 与卡片交错的渲染，复杂且易出错；用户诉求只是「不想一路往上滚就能看到旧内容」。
+- **推翻**：PRD M5 原方案「消息区顶部『加载更早』+ 滚动到顶自动触发」，以及「reset 后界面同时显示旧历史 + divider」（PRD §10 表格已同步改）。
+- **影响**：历史值仍由 `conversation.entries()` 读（含被 reset / compaction 隐藏的，PRD §14.6 接口不变）；`around=<entryId>` 只服务只读查看器的定位；`transcript()`（走 `context()`）继续服务主窗口。
+
+### D26. `GET /api/threads/:cid/entries` 的契约：时序输出、cursor 携带方向、`around` 以锚点为页首
+- **日期**：2026-11-07
+- **决定**：
+  1. 返回 `{ entries, nextCursor, prevCursor }`，`entries` **恒为时间正序**（旧→新），与 `transcript()` 一致；`nextCursor` 指向**更旧**，`prevCursor` 指向**更新**，两者都可能是 `null`。
+  2. cursor 原样透传底座的 `Cursor`（base64url 编码后作为不透明串），**方向（`order`）随 cursor 一起走**：带 cursor 的请求按 cursor 的方向继续，不再接受外部指定方向。底座 `Page` 只给 `next`，另一侧由「以本页边界为锚的单条扫描」派生（不手搓 cursor 结构）。
+  3. `around=<entryId>` **以该 entry 为页首向后（更新方向）取 limit 条**，而不是前后各半。理由：查看器（D25）打开某段话题时要看到该段开头及其后续，前后各半会把上一段话题的尾巴塞进页首；同时这让 `around` 天然幂等。
+  4. `around` 指向不存在的 entry / 非数字 / 不属于该会话 → `400 { code: 'entry_not_found' }`，**绝不静默返回空页**（判断方式：`minEntryId` 边界包含，命中时一定是该扫描的第一条记录）。
+  5. 该接口只读、只服务回看：**返回范围与模型上下文无关**，`transcript()`（走 `context()`）继续只给当前话题。
+- **理由**：前端只读查看器需要「上翻更旧 / 回跳更新」两个方向，底座只提供一个方向；而 cursor 绑定扫描方向，如果由调用方猜，翻页会抛错或跳段。
+- **影响**：`src/server.ts` 增加该路由与 cursor 编解码；`src/runtime/platform.ts` 增加 `historyPage()`；为让测试能进程内 `app.request()`，`src/server.ts` 的 `serve()` 改为 `PI_BOT_NO_SERVE` 未设置时才监听（生产不设置该变量，行为不变）。
+
+### D27. `GET /api/threads/:cid/topics` 的分段边界、空段合并与扫描上限
+- **日期**：2026-11-07
+- **决定**：
+  1. **分段边界**：以 `pi.reset` entry 为界，且 **reset 属于它开启的新段**（它是该段第一条 entry），不作上一段的结尾。
+  2. **空段合并**：一段若除 reset 之外没有任何 entry，则不单独返回，而是并入下一段（首条 id 仍是**最早那个 reset**）。因此连续 reset 不产生空话题，`id` 依旧稳定。
+  3. **第一段**（首个 reset 之前）照常返回，`index` 从 1 起、时间正序；最新一段在数组末尾、`isCurrent: true`。
+  4. **`id` = 该段第一条 raw entry 的 id**（不因不可展示而跳过），保证 `GET /entries?around=<id>` 精确落在该段页首（前端跳转契约，测试断言）。
+  5. **`entryCount`** = 该段经 `toThreadEntry` 后非 `undefined` 的条数（即查看器实际会渲染的条数，含 reset/compaction divider）。**`preview`** = 首条 user 文本（空白折叠后截 40 字）；**divider 从不提供 preview**，否则每个新话题都会显示「上下文已重置」。都没有则为空串。
+  6. **扫描上限**：`entries()` 分页（页 500，`TOPIC_PAGE`），总扫描 ≤ 5000 条（`TOPIC_MAX_RECORDS`）；触顶时 `log.warn` 并返回已扫到的部分 + `truncated: true`（不 OOM、不死循环）。
+     **扫描方向已改为 `descending`（从最新往回，见 D29）**：触顶时缺的是**更旧**的话题，`isCurrent` 永远指向真正的当前话题；`truncated: true` ⇒ 列表不完整，且最旧一段只含已扫描到的部分（其 `entryCount` 偏小，前端应允许继续往更旧翻）。
+  7. ~~**`startedAt` 不可持久**：只能取本进程首次映射该 entry 的时间（`toThreadEntry().ts`），跨重启会变。~~
+     > ⚠️ 已被 D28 取代：写入侧补了 `data.at`，`startedAt` 改为 `number | null`（只用 `data.at`，没有就是 `null`，不编造）；排序改用 `seq`。本条原结论不再成立。
+- **理由**：D25 已定「话题 = reset 分割点 + 只读查看器」，查看器打开某段要看到该段开头，所以段首 id 必须可寻址（`around`）；而连续 reset（用户连点两次「新话题」）若各自成段，侧边栏会塞进一串空话题。
+- **影响**：`src/runtime/platform.ts` 新增 `topics()`；`src/server.ts` 新增路由；`test/topics.test.ts` 覆盖 5 条规则 + 扫描上限；`/entries?around=` **不认识段边界**（它会继续翻进下一段），前端要按 `entryCount` 或下一段 `id` 截断。
+
+### D28. entry 时间戳由写入侧携带（`data.at`），排序改用 `seq`（entry id）
+- **日期**：2026-11-07
+- **决定**：
+  1. **存储层没有时间**：sqlite `entries` 只有 `id/head/commit_seq/record`，`EntryRecord` 也没有时间字段。此前 `live-view.ts` 用进程内 `entryTimes` Map 兜底（`ts = Date.now()` 首次读取时刻）——**整体删除**，不留半套。
+  2. **写入侧**：我方创建的 entry 在 `data` 里带 `at: number`（`Date.now()`）——`app.chat` 用户消息（`prepareUserInput`）、`app.task-card`、`app.bot-message`（派活请求 / 回执 / `sendBotMessage`）、`app.note`（`reportToUser`、任务取消）、`assignment.ts` 的三处。`data` 只给 UI 读，模型读 `content`，加字段不影响上下文。
+  3. **读侧** `toThreadEntry()`：`ts` = `data.at`（有限数、`>0`、不超过 now+24h）→ 否则 `0`。**缺失就是 0，不再编造**；老数据与底座自写的 entry（`pi.reset` / `pi.compaction` / assistant 输出）都没有 `at`。
+  4. **`ThreadEntry.seq = Number(record.id)`**：entry id 由严格递增计数器分配，是唯一跨重启稳定的顺序键。前端合并/排序（`App.tsx` 的 `merged.sort`）改用 `seq`，乐观展示的临时气泡用 `Number.MAX_SAFE_INTEGER` 排在最后。`/entries` 与 `/topics` 的数组顺序同样以 id 序为准。
+  5. **`/topics.startedAt: number | null`**：该段第一条**有 `at`** 的可展示 entry 的时间；都没有 → `null`（老话题时间为空，前端显示为空）。不做补写迁移（D24）。
+- **理由**：`ts` 是 Map 里的假时间，重启即变；`web/App.tsx` 的 `sort((a,b)=>a.ts-b.ts)` 依赖它，重启后顺序会错乱（descending 遍历时甚至整体倒序）。把时间交给写入侧、把顺序交给 id，两个问题一起消失。
+- **影响**：`src/runtime/live-view.ts`（`entryTimes` 删除、`entryTime()` helper、`ThreadEntry.seq`）、`src/runtime/platform.ts` + `src/runtime/assignment.ts`（写 `at`）、`web/src/types/index.ts`（`seq`）、`web/src/App.tsx`（按 `seq` 排序）。
+- **已知后果**：**重启后老消息的 `ts` 为 0**，`ChatArea` 的 `formatTimestamp(0)` 会显示 1970 年日期（`ChatArea` 本次未改，按任务约束；是否改成「时间为 0 就不显示」待定）。`pi.reset` 的时间无法补：底座 `reset(handoff, ctx)` 没有 `data` 入口，所以话题首条若是 reset divider，`startedAt` 会落到其后第一条有 `at` 的 entry。
+
+### D29. `/topics` 改为从最新往回扫（descending），`truncated` 只丢更旧的话题
+- **日期**：2026-11-07
+- **决定**：
+  1. 扫描方向由 `ascending` 改为 **`descending`**：先拿到最新的若干段，返回前按时间正序反转。
+  2. 触顶（`TOPIC_MAX_RECORDS = 5000`）时缺的是**更旧**的话题；`isCurrent` 永远标在真正的最新一段上。`truncated: true` 因此表示「列表不完整，还有更早的话题」。
+  3. 反转后最旧的一段可能只包含扫描到的后半部分：它的 `entryCount` 偏小、`id` 取「已扫描到的最旧一条」。前端对 `truncated` 列表的最后一段应允许继续往上翻，而不是按 `entryCount` 截断。
+  4. 分段逻辑在降序下等价改写：遇到 reset 即**关闭**当前累计中的段（reset 是该段段首）；只含 reset 的空段并入时间上更晚的那段（`firstId` 取更早的那个 reset）。
+- **理由**：升序扫描触顶时丢掉的是**最新**话题，而 `isCurrent` 仍标在「已扫到的最后一段」→ 侧边栏会缺掉用户正在用的那段，并把旧段标成当前，语义错误。降序扫描让「当前话题必须永远在」这条产品要求成为结构性保证。
+- **影响**：`src/runtime/platform.ts` 的 `topics()`；`test/topics.test.ts` 补「6002 条跨两个 reset」用例：`truncated === true`、返回 3 段、最后一段 `isCurrent` 且 `id` 等于最新 reset 的真实 id、各段 `entryCount` 之和恰等于扫描上限。
+
+### D30. 思考档位由模型能力驱动（`/api/models` 下发 `thinkingLevels`），默认档取中位，写 agent doc 前一律 clamp
+- **日期**：2026-11-07
+- **决定**：
+  1. `ModelInfo` 新增 `thinkingLevels: ThinkingLevel[]`（必填），值直接来自 pi-ai 的 `getSupportedThinkingLevels(model)`：`!reasoning` → `['off']`；`minimal/low/medium/high` 默认可用但 `thinkingLevelMap[level] === null` 时禁用；`xhigh/max` 只有该模型真的映射了才出现。
+  2. `ModelManager` 新增两个**同步**方法 `supportedThinkingLevels(ref)` / `clampThinkingLevel(ref, level)`。ref 解析不到时：前者返回全部 7 档（**不返回空数组**，避免把控件抹掉），后者原样返回。解析策略与 `contextWindow()` 一致（精确 → 目录精确 → 前后缀容错 → 裸 id），因为 `bot.yaml` 里的 modelId 常带目录前缀。
+  3. `ThreadService.agentChangeFor` 的默认档不再是硬编码 `'medium'`，而是该模型支持列表的**中间档**（`levels[floor((n-1)/2)]`，有 medium 时自然就是 medium）；无论存的还是默认的，最终值都过 `clampThinkingLevel` 再写进 agent doc —— doc 里记的必须是模型真会用的档。
+  4. 前端 `ModelSelector` 的档位列表由 `currentModelObj.thinkingLevels` 驱动（无该字段时回退全量 7 档）；trigger 与选中标记显示 **clamp 后的实际生效档**；`bot.yaml` 里的档位不受支持时，二级菜单顶部提示「该模型不支持 X，实际使用 Y」，且不把不支持的档渲染成可选项。`formatThinkingLabel` 补上 `xhigh`（此前落到 default 显示成 Low）。
+- **理由**：UI 对所有模型渲染同一套档位，用户选了模型根本不支持的档；Pi CLI 用的是 `thinkingLevelMap` 的真实能力。模型能力是唯一事实来源，前端与默认值都必须跟它对齐。
+- **影响**：`src/domain/types.ts`、`src/runtime/models.ts`、`src/runtime/threads.ts`（新增两个注入的同步依赖）、`src/runtime/platform.ts`（装配）、`web/src/types/index.ts`、`web/src/App.tsx`（`ModelInfo[]`）、`web/src/components/ModelSelector.tsx`；`test/models-thinking.test.ts` 覆盖「每项非空 / 值合法 / 无 reasoning 只有 off / clamp 必落在支持集 / 默认取中位」。
+- **未做**：模板（`domain/templates.ts`）与已有 Bot 的 `thinkingLevel` 不做迁移；它们会在写 agent doc 时被 clamp，`bot.yaml` 保留原值（用户切回支持的模型时原选择还在）。
+
+### D31. `web_search` 用浏览器 UA、反爬显式失败、lite 兜底、进程内 2s 节流
+- **日期**：2026-11-07
+- **决定**：
+  1. 出站 UA 统一为真实 Chrome UA（`BROWSER_UA`），搜索与 `web_fetch` 共用。原来的 `pi-bot/1.0` 被 DuckDuckGo 判定为爬虫：`html/?q=` 返回 **HTTP 202 + anomaly 挑战页**，`result__a` 解析 0 条；换 Chrome UA 同 query 拿到 10~11 条。
+  2. **反爬必须显式失败**：`202` 属于 2xx，旧的 `if (!response.ok) throw` 不触发 → 0 条被当成"没有结果"返回（且不带 `isError`），模型据此对用户说"世界上没有"。现在 `looksLikeChallenge(html, status)`（202 / `anomaly|challenge-form|captcha`）+ 零解析 ⇒ `isError: true` + 「DuckDuckGo 反爬拦截（HTTP 202）」。判定只在**解析为 0 条**时才采信正文标记，避免把「搜索 captcha 的结果页」误判成拦截。
+  3. **lite 兜底**：`html/?q=` 无结果时再试 `lite.duckduckgo.com/lite/?q=`（选择器 `result-link` / `result-snippet`，与 html 端点不同）；两个都无结果才报错。页面明确说"没有结果"（`no-results__message`）时仍返回正常空结果，不当错误。
+  4. **节流**：进程内串行 + 同一端点最小间隔 2s；排队等待超过 6s 的请求直接返回「请求过于频繁」（而不是无限排队）。不做跨进程/持久化冷却。
+  5. 解析逻辑抽成纯函数 `parseDdgHtml` / `parseDdgLite` / `looksLikeChallenge` / `looksLikeEmptyResults`，用 `test/fixtures/*.html` 单测，测试不联网。
+- **理由**：搜索是我们唯一"外部世界"入口，静默空结果比报错危害大（模型会把"被拦"讲成"不存在"）。UA 只是缓解，DDG 仍会按 IP/频率拦；真正的解法是配搜索 API（Brave/Tavily），属后续任务。
+- **影响**：`src/plugins/web.ts`（UA / 解析 / 兜底 / 节流）、`test/web-search-parse.test.ts` + `test/fixtures/`。工具名不变，`approvals.ts` 的 `NETWORK_TOOLS` 仍覆盖，无需改动。
+- **未做**：第三方 provider、设置项、MCP、代理。
+
+### D32. Skill 多来源解析（bot / project / agents / pi）、标准 frontmatter、`hidden`、`skills.shared`
+- **日期**：2026-11-07
+- **决定**：
+  1. **一个解析器**：`src/domain/skills.ts` 的 `skillRoots()` + `discoverSkills()` + `readSkill()` 供 `skill_list`、`skill_read`、提示词索引三处共用（此前索引与 list 各写一套正则，`description: >` 就这样丢的）。
+  2. **优先级**（同名以先者为准）：`bot`（`~/.pi-bot/bots/<id>/skills`，唯一可写）→ `project`（`store.resolveCwd(bot)` 下的 `.agents/skills`）→ `agents`（`~/.agents/skills`）→ `pi`（`~/.pi/agent/skills`）。同一真实路径只扫一次。
+  3. **设置项** `skills.shared`（enum，default `user`）：`none` 只读 bot；`user` 加两个用户级目录；`all` 再加项目级。`overridable: true`，bot 可用 `overrides` 覆盖。
+  4. **frontmatter 用 `yaml` 解析**（不再用正则）：`name` 优先于目录名；`description` 支持 `>`/`|` 折叠后**压成单行**；缺失/非法不报错，退化为「目录名 + 空描述」。
+  5. **索引**：`- <name> (<source>): <description>`，描述截断 120 字加 `…`；**`hidden: true` 的 skill 不进索引**（pi 的语义：不主动推荐，但仍可 `skill_list`/`skill_read`），`skill_list` 用 `(source, hidden)` 标出来便于排障。
+  6. **安全**：`skill_read(name)` 先做名字校验（拒 `/`、`\`、`..`、绝对路径、空），再从**已发现的清单**里查（不用用户输入拼路径），最后对文件做 realpath 校验，要求落在该 skill 目录内 —— 注意：**整个 skill 目录是软链时仍然可用**（用户的实际 `~/.agents/skills` 里有 10 个软链 skill），只有 `SKILL.md` 自身软链到目录外才会被拒。
+- **理由**：用户的技能是标准布局（`~/.agents/skills` 48 个、`~/.pi/agent/skills` 32 个），而系统此前只读一个空目录 → `skill_list` 永远「(没有技能)」。
+- **影响**：`src/domain/skills.ts`（新）、`src/domain/settings.ts`（`skills` 组 + spec）、`src/runtime/platform.ts`（`listSkills`/`readSkill` 改走解析器）、`src/runtime/services.ts`（返回类型）、`src/plugins/skills.ts`、`test/skills.test.ts`。
+- **代价**：每次构建提示词都会重扫（本机 70 个 skill 约 23ms/次）。未加剧缓存；若将来 skill 数量或轮次涨到影响体感，按目录 mtime 做一层缓存即可（未做）。
+- **未做**：祖先目录的 `.agents/skills`（pi 会向上找，本期不做）；SettingsModal 没有 `skills` 分组的渲染（web/ 未动），该设置目前只能通过 `settings.yaml` / `PUT /api/settings` 修改。
+
+> ⚠️ 已被同日收窄取代：只保留 bot 私有 + ~/.agents/skills 两个来源；project / pi / skills.shared 全部删除（用户决定）。
+>
+> 理由：搜索与技能都只走通用标准位置 —— 不读 pi 私有目录（`~/.pi/agent/skills` 不是标准位置），也不做项目级（`<cwd>/.agents/skills`，会随工作目录漂移、且与「一个 Bot 一个技能库」的直觉冲突）。配置面越小越好：来源固定，不给 settings 开关。多行 frontmatter 解析、`hidden`、120 字截断、路径穿越防护、软链目录放行均保留。
+
+### D33. Skill 只读两个来源：bot 私有 + `~/.agents/skills`
+- **日期**：2026-11-07
+- **决定**：撤掉 D32 的多来源与 `skills.shared` 设置。
+  1. 来源固定为两处，顺序即优先级：`bot`（`~/.pi-bot/bots/<botId>/skills`，唯一可写）→ `agents`（`~/.agents/skills`）。同名时 bot 覆盖 agents。
+  2. **不读** `~/.pi/agent/skills`（不是标准位置）与项目级 `<cwd>/.agents/skills`；`SkillSource` 收敛为 `'bot' | 'agents'`。
+  3. **不加任何 settings spec**（`skills.shared`、`skills` 分组一并删除），来源不可配置。
+  4. 保留：`yaml` frontmatter 解析（`>`/`|` 折成单行）、`hidden: true`（索引隐藏但仍可 `skill_list`/`skill_read`）、描述截断 120 字、`skill_read` 名字校验 + 清单查询 + realpath 收敛、目录级软链可用。
+- **理由**：用户只认这两个位置；多来源与开关带来的是配置面而不是能力。去掉后 `skill_list` 的输出也不再出现 `project`/`pi` 来源标注。
+- **影响**：`src/domain/skills.ts`（来源与类型收敛、删 `sharedSkillsSetting`）、`src/domain/settings.ts`（删 spec 与 `skills` 分组）、`src/runtime/platform.ts`（`listSkills` 不再解析 cwd/settings）、`test/skills.test.ts`（删 shared 用例，改为断言 project/pi 位置**不可见**）。本机实测：只剩 48 个（`~/.agents/skills`），此前 70 个（含 `~/.pi/agent/skills` 去重后的 22 个）。
+
+### D34. 技能可见性：一个只读接口 `GET /api/skills/:botId`，两处 UI 各取一半
+- **日期**：2026-11-07
+- **决定**：
+  1. **一个接口，不拆两个**：`GET /api/skills/:botId` 一次返回 `private`（`~/.pi-bot/bots/<id>/skills`）、`shared`（`~/.agents/skills`）、`counts`、`roots`（两处根目录，空列表时前端也要能显示路径）。未知 botId → `404 { error, code: 'bot_not_found' }`。
+  2. **归属划分**：设置面板的「技能」tab 只列**共享**（全局、只读）；Bot 编辑面板列**私有**。同一份数据，各取所需。
+  3. **覆盖关系双向可见**：私有项 `overridesShared: true` → 「覆盖共享同名项」；共享项 `overriddenBy: '<name>'` → 「被私有同名覆盖」+ 整行 `opacity-60`。由 `skillCatalog()` 对同一批 `skillsInRoot()` 结果做同名比对得出，不额外扫描。
+  4. **计数口径分两处**：设置面板 `共享 N · 进提示词 K`，其中 **K = shared 里非 hidden 的数量**（该 tab 只谈共享来源）；接口的 `counts.indexVisible` 是**全局**口径（私有非 hidden + 共享非影藏且未被覆盖），两者不混用。
+  5. 只读：不提供新建/删除/编辑技能，也不往 `bot.yaml` 加字段。技能就是磁盘目录。
+- **理由**：技能属于「文件系统事实」，UI 的价值是**让人知道有什么、在哪、为什么某条没进提示词**（hidden / 被覆盖），而不是在网页里编辑 Markdown。
+- **影响**：`src/domain/skills.ts`（`skillRootPaths` / `skillsInRoot` 抽出、`skillCatalog`）、`src/runtime/platform.ts`（`skillCatalog(botId)`）、`src/server.ts`（路由）、`web/src/components/settings/{SkillsTab,SkillRow}.tsx`（新）、`web/src/components/{SettingsModal,EditBotModal}.tsx`、`web/src/types/index.ts`、`test/skills-api.test.ts`。
+- **未做**：写操作、`skill_read` 全文预览（弹窗里只看描述）、刷新按钮（重新打开弹窗即重取）。
+
+### D35. Radix `asChild` 只能包真实 DOM 元素或 forwardRef 组件 —— `Hint` 必须在外层
+- **日期**：2026-11-07
+- **决定**：`<X.Trigger asChild>` 的子元素**必须是**真实 DOM 标签或 Radix 自己的 `forwardRef` 组件；`Hint`（`Tooltip.tsx` 的普通 FC，不 forwardRef、不透传 props）**只能当外层**，即：
+  ```tsx
+  <Hint label="更多操作">            {/* 外层：Hint 把自己的 tooltip props 交给 Slot */}
+    <DropdownMenu.Trigger asChild>   {/* 内层：Radix 组件，forwardRef + 透传 */}
+      <button …>⋯</button>           {/* 最内层：真实 DOM，props/ref 最终都落在这里 */}
+    </DropdownMenu.Trigger>
+  </Hint>
+  ```
+  反写成 `<DropdownMenu.Trigger asChild><Hint><button/></Hint></DropdownMenu.Trigger>` 时，Radix 注入的 `onPointerDown` / `ref` / `aria-expanded` 全被 `Hint` 丢掉，菜单点不开、键盘不可用、无障碍状态缺失（M5-3 后的 P0 bug，两处：Bot 行 ⋯、分组 ⋯）。
+- **理由**：Radix 用 `Slot` 克隆子元素合并 props；普通 FC 不接收 ref、也不会把未知 props 传给自己的 children，链条到这里就断了。两层 Slot 嵌套（tooltip + dropdown）官方支持，props 会合并到同一个 `<button>`。
+- **验证方式**（无浏览器也能验）：SSR 渲染该组合，用一个 `forwardRef` 探针组件打印收到的 props —— 修复后同时出现 `aria-haspopup` / `aria-expanded`（开=`true`、合=`false`）/ `aria-controls` / `onPointerDown` / `onKeyDown` / `onClick`，以及 tooltip 的 `onPointerMove` / `onPointerLeave` / `onFocus` / `onBlur`；修复前按钮上只剩 `aria-label` 与 tooltip 的 `data-state`。
+- **附带**：tooltip 浮层加 `pointer-events-none`（纯展示，不能吃掉紧随其下的菜单项点击）。
+- **审计**：全仓 23 处 `asChild` 已逐个确认，只有上述两处违规；其余子元素均为 `<button>` / `<div>` / `<a>` / `<span>`，`Tooltip.tsx` 里的 `Trigger asChild` 的子元素是调用方传进来的 DOM 元素。

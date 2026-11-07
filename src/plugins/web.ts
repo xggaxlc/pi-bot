@@ -12,7 +12,15 @@ interface FetchArgs {
   maxChars?: string;
 }
 
-const USER_AGENT = 'Mozilla/5.0 (compatible; pi-bot/1.0; +https://github.com/earendil-works/pi)';
+/**
+ * Outbound UA. Search used to send `pi-bot/1.0`, and DuckDuckGo answers that with a bot challenge
+ * (HTTP 202 + `anomaly` page) — a real browser UA gets the result page. `web_fetch` uses the same string:
+ * documentation sites and CDNs routinely 403 bot UAs, and the SSRF guard below is host-based, so it does
+ * not care what we claim to be. The honest-bot identity is not worth a broken search; if it ever matters,
+ * make it a per-provider setting instead.
+ */
+const BROWSER_UA =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 /** Loopback/link-local/private targets are refused: `web_fetch` must not become an SSRF gadget. */
 export function isPrivateHost(hostname: string): boolean {
@@ -53,6 +61,129 @@ function htmlToText(html: string): string {
     .trim();
 }
 
+// ------------------------------------------------------------------ parsing
+// Everything below is pure: it takes HTML and returns data, so it is unit-tested against fixtures with no
+// network involved.
+
+export interface SearchResult {
+  title: string;
+  url: string;
+  snippet: string;
+}
+
+interface ScannedTag {
+  attrs: string;
+  inner: string;
+}
+
+/** Tags of one name whose `class` **token list** contains `className`. Tolerates attribute order and quoting. */
+function scanTags(html: string, tag: string, className: string): ScannedTag[] {
+  const re = new RegExp(`<${tag}\\b([^>]*)>([\\s\\S]*?)<\\/${tag}>`, 'gi');
+  const found: ScannedTag[] = [];
+  for (const match of html.matchAll(re)) {
+    const attrs = match[1] ?? '';
+    const classAttr = /\bclass\s*=\s*(["'])([\s\S]*?)\1/i.exec(attrs)?.[2] ?? '';
+    if (!classAttr.split(/\s+/).includes(className)) continue;
+    found.push({ attrs, inner: match[2] ?? '' });
+  }
+  return found;
+}
+
+function attrValue(attrs: string, name: string): string | undefined {
+  return new RegExp(`\\b${name}\\s*=\\s*(["'])([\\s\\S]*?)\\1`, 'i').exec(attrs)?.[2];
+}
+
+/**
+ * DDG result links are click-trackers (`//duckduckgo.com/l/?uddg=<encoded target>`); lite sends the target
+ * directly. Go through `URL` rather than string surgery so a second round of encoding cannot smuggle a
+ * non-http scheme in.
+ */
+function resultUrl(href: string | undefined): string | undefined {
+  if (!href) return undefined;
+  try {
+    const link = new URL(decodeEntities(href), 'https://duckduckgo.com/');
+    const target = link.searchParams.get('uddg') ?? link.href;
+    const url = new URL(target);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** `html.duckduckgo.com/html/`: `<a class="result__a">` per result, snippets in `result__snippet` anchors. */
+export function parseDdgHtml(html: string): SearchResult[] {
+  const titles = scanTags(html, 'a', 'result__a');
+  // Snippets are paired by position: DDG emits one snippet anchor per result, and a missing one shifts
+  // the tail rather than corrupting the title/url pair, which is what matters most.
+  const snippets = scanTags(html, 'a', 'result__snippet').map((tag) => htmlToText(tag.inner));
+  const results: SearchResult[] = [];
+  for (const [index, tag] of titles.entries()) {
+    const url = resultUrl(attrValue(tag.attrs, 'href'));
+    const title = htmlToText(tag.inner);
+    if (!url || !title) continue;
+    results.push({ title, url, snippet: snippets[index] ?? '' });
+  }
+  return results;
+}
+
+/** `lite.duckduckgo.com/lite/`: `result-link` anchors, snippets in `result-snippet` cells. */
+export function parseDdgLite(html: string): SearchResult[] {
+  const titles = scanTags(html, 'a', 'result-link');
+  const snippets = scanTags(html, 'td', 'result-snippet').map((tag) => htmlToText(tag.inner));
+  const results: SearchResult[] = [];
+  for (const [index, tag] of titles.entries()) {
+    const url = resultUrl(attrValue(tag.attrs, 'href'));
+    const title = htmlToText(tag.inner);
+    if (!url || !title) continue;
+    results.push({ title, url, snippet: snippets[index] ?? '' });
+  }
+  return results;
+}
+
+/**
+ * DDG answered with a bot challenge instead of results: status 202, or one of the markers DDG uses on the
+ * interruption page. Callers must combine this with "parsed nothing", otherwise a page that merely mentions
+ * "captcha" in a snippet (someone searched for captcha) would look blocked.
+ */
+export function looksLikeChallenge(html: string, status: number): boolean {
+  if (status === 202) return true;
+  return /anomaly|challenge-form|captcha/i.test(html);
+}
+
+/** The page explicitly says there is nothing to find, as opposed to a layout we failed to parse. */
+export function looksLikeEmptyResults(html: string): boolean {
+  return /no-results__message|no results(?: found)?/i.test(html);
+}
+
+// ------------------------------------------------------------------ throttle
+/**
+ * One search endpoint is shared by every bot in the process, and DDG starts challenging after a burst, so
+ * requests are serialized and spaced. A queued caller that would wait longer than `SEARCH_MAX_WAIT_MS` is
+ * rejected with a retry hint instead of piling up — an agent that gets a fast error retries once; one that
+ * blocks for a minute looks broken.
+ */
+const SEARCH_MIN_INTERVAL_MS = 2000;
+const SEARCH_MAX_WAIT_MS = 6000;
+let searchQueue: Promise<unknown> = Promise.resolve();
+let lastSearchStart = Number.NEGATIVE_INFINITY;
+
+async function acquireSearchSlot(): Promise<boolean> {
+  const run = searchQueue.then(async () => {
+    const waitMs = lastSearchStart + SEARCH_MIN_INTERVAL_MS - Date.now();
+    if (waitMs > SEARCH_MAX_WAIT_MS) return false;
+    if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+    lastSearchStart = Date.now();
+    return true;
+  });
+  // The chain itself must never reject, or one failed request would poison every later slot.
+  searchQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+// ------------------------------------------------------------------ tools
 const webSearch = defineTool({
   name: 'web_search',
   description: 'Search the web. Returns titles, URLs and snippets. Follow up with web_fetch to read a page.',
@@ -62,13 +193,18 @@ const webSearch = defineTool({
     const query = (args.query ?? '').trim();
     if (!query) return { output: [{ type: 'text' as const, text: 'Error: empty query' }], isError: true };
     const limit = Math.min(Math.max(Number(args.count ?? '6') || 6, 1), 10);
+    const format = (results: SearchResult[]) =>
+      results
+        .slice(0, limit)
+        .map((result, index) => `${index + 1}. ${result.title}\n   ${result.url}\n   ${result.snippet}`)
+        .join('\n');
 
     // Provider keys win when present; DuckDuckGo's HTML endpoint is the keyless fallback.
     const brave = process.env.BRAVE_API_KEY;
     try {
       if (brave) {
         const response = await fetch(`https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=${limit}`, {
-          headers: { Accept: 'application/json', 'X-Subscription-Token': brave },
+          headers: { Accept: 'application/json', 'User-Agent': BROWSER_UA, 'X-Subscription-Token': brave },
         });
         if (!response.ok) throw new Error(`Brave returned ${response.status}`);
         const payload = (await response.json()) as { web?: { results?: { title: string; url: string; description?: string }[] } };
@@ -82,31 +218,69 @@ const webSearch = defineTool({
         return { output: [{ type: 'text' as const, text }], details: { provider: 'brave', count: results.length } };
       }
 
-      const response = await fetch(`https://duckduckgo.com/html/?q=${encodeURIComponent(query)}`, {
-        headers: { 'User-Agent': USER_AGENT, Accept: 'text/html' },
-      });
-      if (!response.ok) throw new Error(`DuckDuckGo returned ${response.status}`);
-      const html = await response.text();
-      const matches = [...html.matchAll(/<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi)];
-      const snippets = [...html.matchAll(/<a[^>]+class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/a>/gi)];
-      const results = matches.slice(0, limit).map((match, index) => {
-        const url = decodeURIComponent(match[1].replace(/^\/\/duckduckgo\.com\/l\/\?uddg=/, '').split('&rut=')[0]);
+      if (!(await acquireSearchSlot())) {
         return {
-          title: htmlToText(match[2]),
-          url,
-          snippet: htmlToText(snippets[index]?.[1] ?? ''),
-        };
-      });
-      if (results.length === 0) {
-        return {
-          output: [{ type: 'text' as const, text: `搜索「${query}」没有解析到结果（可能是网络或反爬限制）。` }],
-          details: { provider: 'duckduckgo', count: 0 },
+          output: [{ type: 'text' as const, text: '搜索请求过于频繁（同一搜索引擎最小间隔 2 秒），请稍后重试。' }],
+          isError: true,
         };
       }
-      const text = results
-        .map((result, index) => `${index + 1}. ${result.title}\n   ${result.url}\n   ${result.snippet}`)
-        .join('\n');
-      return { output: [{ type: 'text' as const, text }], details: { provider: 'duckduckgo', count: results.length } };
+
+      // Primary endpoint, then the lighter one: they use different markup, so a layout change on one side
+      // does not take search down entirely.
+      const endpoints = [
+        { name: 'html', url: `https://duckduckgo.com/html/?q=${encodeURIComponent(query)}`, parse: parseDdgHtml },
+        { name: 'lite', url: `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(query)}`, parse: parseDdgLite },
+      ] as const;
+
+      const failures: { endpoint: string; status: number; challenge: boolean; empty: boolean }[] = [];
+      for (const endpoint of endpoints) {
+        const response = await fetch(endpoint.url, {
+          headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html' },
+        });
+        const html = await response.text();
+        const results = response.ok ? endpoint.parse(html) : [];
+        if (results.length > 0) {
+          return {
+            output: [{ type: 'text' as const, text: format(results) }],
+            details: { provider: 'duckduckgo', endpoint: endpoint.name, count: results.length },
+          };
+        }
+        failures.push({
+          endpoint: endpoint.name,
+          status: response.status,
+          challenge: looksLikeChallenge(html, response.status),
+          empty: looksLikeEmptyResults(html),
+        });
+      }
+
+      const blocked = failures.find((failure) => failure.challenge);
+      if (blocked) {
+        // Never dress a bot check up as "no results": the model has to know it is being throttled, otherwise
+        // it reports to the user that the thing does not exist.
+        return {
+          output: [
+            {
+              type: 'text' as const,
+              text: `DuckDuckGo 反爬拦截（HTTP ${blocked.status}），请稍后重试或配置搜索 API。`,
+            },
+          ],
+          isError: true,
+          details: { provider: 'duckduckgo', blocked: failures },
+        };
+      }
+      if (failures.every((failure) => failure.empty)) {
+        return { output: [{ type: 'text' as const, text: `没有找到与「${query}」相关的结果。` }] };
+      }
+      return {
+        output: [
+          {
+            type: 'text' as const,
+            text: `搜索「${query}」解析不到结果（HTTP ${failures.map((failure) => `${failure.endpoint}:${failure.status}`).join(', ')}，可能是页面改版或反爬限制）。`,
+          },
+        ],
+        isError: true,
+        details: { provider: 'duckduckgo', failures },
+      };
     } catch (error) {
       return {
         output: [{ type: 'text' as const, text: `搜索失败：${error instanceof Error ? error.message : String(error)}` }],
@@ -140,7 +314,7 @@ const webFetch = defineTool({
       };
     }
     try {
-      const response = await fetch(target, { headers: { 'User-Agent': USER_AGENT, Accept: 'text/html,text/plain,*/*' } });
+      const response = await fetch(target, { headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html,text/plain,*/*' } });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const contentType = response.headers.get('content-type') ?? '';
       const body = await response.text();

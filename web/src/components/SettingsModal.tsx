@@ -10,6 +10,7 @@ import {
   Gauge,
   Timer,
   ShieldAlert,
+  Sparkles,
   Database,
   Info,
 } from 'lucide-react';
@@ -23,6 +24,7 @@ import {
   triggerSummary,
 } from './settings/SettingControl';
 import { ModelCompactionTable } from './settings/ModelCompactionTable';
+import { SkillsTab } from './settings/SkillsTab';
 import { Hint, clipHint } from './Tooltip';
 
 interface SettingsModalProps {
@@ -39,13 +41,14 @@ interface SettingsModalProps {
   onUpdateBot?: (botId: string, patch: Partial<BotConfig>) => Promise<void>;
 }
 
-type TabId = 'general' | 'context' | 'limits' | 'security' | 'data' | 'about';
+type TabId = 'general' | 'context' | 'limits' | 'security' | 'skills' | 'data' | 'about';
 
 const TABS: Array<{ id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'general', label: '通用', icon: SlidersHorizontal },
   { id: 'context', label: '上下文', icon: Gauge },
   { id: 'limits', label: '运行限制', icon: Timer },
   { id: 'security', label: '安全', icon: ShieldAlert },
+  { id: 'skills', label: '技能', icon: Sparkles },
   { id: 'data', label: '数据', icon: Database },
   { id: 'about', label: '关于', icon: Info },
 ];
@@ -361,7 +364,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
 
             <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 py-4 text-xs">
-              {loading && !payload ? (
+              {tab === 'skills' ? (
+                <SkillsTab botId={activeBot?.id ?? null} />
+              ) : loading && !payload ? (
                 <div className="h-full flex items-center justify-center text-zinc-400">读取设置中…</div>
               ) : loadError ? (
                 <div className="h-full flex flex-col items-center justify-center gap-2 text-center">
@@ -469,6 +474,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
+          {tab !== 'skills' && (
           <div className="px-4 sm:px-6 py-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] border-t border-zinc-100 bg-[#fafafa] flex items-center justify-between gap-3">
             <div className="min-w-0 flex items-center gap-1.5 text-[11px]">
               {error ? (
@@ -496,6 +502,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {saving ? '保存中…' : '保存'}
             </button>
           </div>
+          )}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

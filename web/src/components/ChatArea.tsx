@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { BotConfig, ThreadEntry, LiveStateView, BoardTask, ApprovalRequest, SendMode, ThreadAttachment } from '../types';
+import { BotConfig, ModelInfo, ThreadEntry, LiveStateView, BoardTask, ApprovalRequest, SendMode, ThreadAttachment } from '../types';
 import { BotAvatarIcon } from './BotAvatarIcon';
 import { MessageRenderer } from './MessageRenderer';
 import { BotHandoffBanner } from './BotHandoffBanner';
@@ -9,6 +9,7 @@ import { ToolExecutionCard } from './ToolExecutionCard';
 import { ModelSelector } from './ModelSelector';
 import { Composer } from './Composer';
 import { MessageDialog } from './MessageDialog';
+import { ConfirmDialog } from './ConfirmDialog';
 import { ImageLightbox } from './ImageLightbox';
 import { ContextRing } from './ContextRing';
 import { SafetyApprovalCard } from './SafetyApprovalCard';
@@ -53,7 +54,7 @@ const asTaskStatus = (value?: string): BoardTask['status'] =>
 interface ChatAreaProps {
   activeBot: BotConfig | null;
   allBots: BotConfig[];
-  availableModels: Array<{ id: string; name: string; provider: string }>;
+  availableModels: ModelInfo[];
   entries: ThreadEntry[];
   liveState: LiveStateView | null;
   tasks: BoardTask[];
@@ -104,6 +105,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   /** 被手点关掉的那条压缩失败（按 error 文本记住，换一条失败会重新出现）。 */
   const [dismissedCompactionError, setDismissedCompactionError] = useState<string | null>(null);
   const [rightPanelOpen, setRightPanelOpen] = useState(false);
+  // 「新话题」二次确认：手机端按钮只露图标，一跳就把上下文清掉代价太大。
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  /** 重置请求进行中：只驱动 ConfirmDialog 的 loading（转圈 + 按钮 disabled），与弹窗开关无关。 */
+  const [resetting, setResetting] = useState(false);
   // 仅用于“回到底部”按钮的显隐与未读计数；跟随状态本身存在 followingRef 里。
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -361,6 +366,21 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     setExpandedReports((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
+  /**
+   * 真正执行重置。ConfirmDialog 内部会 `await onConfirm()` 再自己 `onOpenChange(false)`，
+   * 所以这里 **不** 手动关弹窗（否则同一次点击会关两次），只负责转圈与复位；
+   * `resetting` 兼作重入锁，避免连点两下发两个 reset 请求。
+   */
+  const handleConfirmReset = async () => {
+    if (resetting) return;
+    setResetting(true);
+    try {
+      await onResetThread();
+    } finally {
+      setResetting(false);
+    }
+  };
+
   /** Peer lookup for structured entries: only ids we can resolve in `allBots`, never an invented label. */
   const botById = (id?: string) => (id ? allBots.find((b) => b.id === id) : undefined);
   const botDisplayName = (id?: string) => botById(id)?.name ?? id ?? '';
@@ -430,17 +450,24 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     if (task) {
       setCurrentHandoffTask(task);
     } else {
+      // 字段来源：结构化 `entry.from` / `entry.to` 优先（写入方给的真相）。
+      // 不要再拿 `activeBot` 当发起方 —— 对一条 note 来说它是作者，不是发起人，
+      // 以前这样填就是「发起：架构师」那个错名的直接来源。
+      const fromBotId = entry.from ?? '';
+      const toBotId = entry.to ?? targetBot?.id ?? '';
+      // 两侧都没有（或就是同一个 Bot）→ 本 Bot 自己的工作记录，不是 Bot 之间的往来。
+      const isRecord = (fromBotId === '' && toBotId === '') || fromBotId === toBotId;
       setCurrentHandoffTask({
         id: 'handoff',
-        title: '跨智能体协作传话',
+        title: isRecord ? '工作记录' : '跨智能体协作传话',
         spec: entry.text,
         result: '',
         priority: 'normal',
         status: 'completed',
-        fromBotId: activeBot?.id ?? '',
+        fromBotId,
         fromConversationId: '',
-        // Never guess a recipient: an empty id makes the dialog fall back to neutral wording.
-        toBotId: targetBot?.id ?? '',
+        // Never guess a recipient: an empty id makes the dialog use neutral wording.
+        toBotId,
         conversationId: null,
         runtimeTaskId: null,
         depth: 1,
@@ -545,10 +572,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           )}
 
           {activeBot && (
-            <Hint label="清空当前会话并开启新话题">
+            <Hint label="清空当前上下文并开启新话题（需确认）">
               <button
                 type="button"
-                onClick={onResetThread}
+                onClick={() => setConfirmResetOpen(true)}
                 className="flex items-center gap-1 px-2 sm:px-2.5 py-1 text-xs text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 rounded-lg transition-colors cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
@@ -602,9 +629,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         {/* 左侧消息主区域 */}
         <div className="flex-1 flex flex-col min-w-0 h-full">
           {/* 消息滚动区（relative 供右下角“回到底部”按钮定位，不遮挡输入框） */}
-          <div className="relative flex-1 min-h-0 flex flex-col">
-          {/* 聊天内容滚动容器 */}
-          <div ref={scrollContainerRef} onScroll={handleScroll} className="flex-1 overflow-y-auto px-3 sm:px-12 py-3 sm:py-6 space-y-3 sm:space-y-4">
+          <div className="relative flex-1 min-w-0 min-h-0 flex flex-col">
+          {/* 聊天内容滚动容器。
+              overflow-x-hidden 是兜底：`overflow-y: auto` 会把 `overflow-x: visible` 计算成 auto，
+              于是任何内部超宽内容（长路径 / URL / 宽图）都会把这一列变成可横滚，滚到中间时气泡左缘被裁。
+              超宽内容一律在自身元素内部消化（break / overflow-x-auto），不要靠这里。 */}
+          <div ref={scrollContainerRef} onScroll={handleScroll} className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden px-3 sm:px-12 py-3 sm:py-6 space-y-3 sm:space-y-4">
         {entries.length === 0 && (!liveState || !liveState.running) ? (
           <div className="h-full flex flex-col items-center justify-center text-center p-8 select-none">
             {activeBot && (
@@ -777,25 +807,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 );
               }
 
-              // `pi.reset`: a new context starts here, so the transcript gets a hairline instead of a bubble.
+              // `pi.reset` 之类的分隔线不再进聊天流（DECISIONS D25）：上下文重置由侧边栏的话题分段表达，
+              // 聊天里再画一条线只是噪音。按 `role === 'divider'` 整体兜住，避免以后新增 divider 又冒出来；
+              // 唯一例外是 `app.compaction`，它带摘要正文、语义不同，已在上面单独处理。
               if (entry.role === 'divider') {
-                return (
-                  <div
-                    key={entry.id || index}
-                    role="separator"
-                    className="flex items-center gap-3 my-2 select-none"
-                  >
-                    <div className="flex-1 h-px bg-zinc-200" />
-                    <Hint label={clipHint(entry.text)}>
-                      <span aria-label={clipHint(entry.text, 60)}
-                        className="min-w-0 text-center break-words text-[11px] text-zinc-400"
-                      >
-                        {entry.text || '上下文已重置'}
-                      </span>
-                    </Hint>
-                    <div className="flex-1 h-px bg-zinc-200" />
-                  </div>
-                );
+                return null;
               }
 
               if (isTaskDispatch) {
@@ -908,7 +924,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               if (entry.role === 'user') {
                 return (
                   <div key={entry.id || index} className="flex flex-col items-end gap-1">
-                    <div className="max-w-[85%] sm:max-w-[70%] bg-[#1a1a1c] text-white px-4 py-2.5 rounded-2xl rounded-tr-xs shadow-xs text-[13.5px] leading-relaxed break-words whitespace-pre-wrap select-text">
+                    <div className="max-w-[85%] sm:max-w-[70%] bg-[#1a1a1c] text-white px-4 py-2.5 rounded-2xl rounded-tr-xs shadow-xs text-[13.5px] leading-relaxed [overflow-wrap:anywhere] whitespace-pre-wrap select-text">
                       {entry.text}
                       {(() => {
                         // 一条消息的全部图片进 Lightbox，缩略图只露前 3 张；下标仍是「全部图片」里的位置。
@@ -925,13 +941,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                                   type="button"
                                   onClick={() => setLightbox({ entryId: entry.id, index: photoIndex })}
                                   aria-label={`查看图片 ${item.name}`}
-                                  className="relative rounded-lg overflow-hidden cursor-zoom-in hover:opacity-90 transition-opacity"
+                                  className="relative max-w-full min-w-0 rounded-lg overflow-hidden cursor-zoom-in hover:opacity-90 transition-opacity"
                                 >
                                   <img
                                     src={item.url}
                                     alt={item.name}
                                     loading="lazy"
-                                    className="h-20 w-auto rounded-lg object-cover"
+                                    className="h-20 w-auto max-w-full rounded-lg object-cover"
                                   />
                                   {hidden > 0 && photoIndex === shown.length - 1 && (
                                     <span className="absolute inset-0 flex items-center justify-center bg-black/50 text-white text-xs font-medium">
@@ -945,9 +961,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                         );
                       })()}
                     </div>
-                    <div className="text-[10px] text-zinc-400 px-1 select-none">
-                      {formatTimestamp(entry.ts)}
-                    </div>
+                    {/* ts=0 表示时间未知（老数据没有 `at`，排序走 seq）：不渲染整块，else 空格子会多占一个 gap。 */}
+                    {entry.ts > 0 && (
+                      <div className="text-[10px] text-zinc-400 px-1 select-none">
+                        {formatTimestamp(entry.ts)}
+                      </div>
+                    )}
                   </div>
                 );
               }
@@ -963,8 +982,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       />
                     </div>
 
-                    <div className="flex-1 max-w-[92%] sm:max-w-[85%] space-y-2">
-                      <div className="bg-[#f4f4f6] text-zinc-900 p-4 rounded-2xl rounded-tl-xs shadow-2xs">
+                    {/* min-w-0：flex 子项默认 min-width:auto，长无空格串会把最小宽度顶到内容宽度之上，
+                        此时 max-w-[92%] 只夹住盒子、文字仍溢出去撑大滚动容器的 scrollWidth。
+                        下面气泡上的 [overflow-wrap:anywhere]：只有盒子没有宽度上限时（这里正是 flex 子项、
+                        由 min-content 驱动）才和 break-words 分胜负；有 max-width 的盒子里两者逐值一致，
+                        anywhere 更稳，保留。 */}
+                    <div className="flex-1 min-w-0 max-w-[92%] sm:max-w-[85%] space-y-2">
+                      <div className="min-w-0 max-w-full bg-[#f4f4f6] text-zinc-900 p-4 rounded-2xl rounded-tl-xs shadow-2xs">
                         <MessageRenderer
                           content={entry.text}
                           allBots={allBots}
@@ -974,7 +998,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     </div>
                   </div>
 
-                  {index === entries.length - 1 && (
+                  {index === entries.length - 1 && entry.ts > 0 && (
                     <div className="text-[10px] text-zinc-400 pl-10 select-none">
                       {formatTimestamp(entry.ts)}
                     </div>
@@ -1043,8 +1067,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   />
                 </div>
 
-                <div className="flex-1 max-w-[92%] sm:max-w-[85%] space-y-2">
-                  <div className="bg-[#f4f4f6] text-zinc-900 p-4 rounded-2xl rounded-tl-xs shadow-2xs">
+                <div className="flex-1 min-w-0 max-w-[92%] sm:max-w-[85%] space-y-2">
+                  <div className="min-w-0 max-w-full bg-[#f4f4f6] text-zinc-900 p-4 rounded-2xl rounded-tl-xs shadow-2xs">
                     <MessageRenderer
                       content={liveState.partial}
                       isStreaming={true}
@@ -1454,6 +1478,24 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         content={previewBotMessage?.text ?? ''}
         allBots={allBots}
         onSelectBot={onSelectBot}
+      />
+      {/* 「新话题」二次确认：不是删数据，是清上下文，所以用 warning 而不是 danger。 */}
+      <ConfirmDialog
+        open={confirmResetOpen}
+        onOpenChange={setConfirmResetOpen}
+        variant="warning"
+        title="开启新话题？"
+        description={
+          <>
+            <span className="block">· 当前上下文会被清空，Bot 不再记得这之前的对话。</span>
+            <span className="block">· 聊天记录不会被删除，之后可在历史话题里回看。</span>
+            <span className="block">· 记忆不受影响。</span>
+          </>
+        }
+        confirmText="开启新话题"
+        cancelText="取消"
+        loading={resetting}
+        onConfirm={handleConfirmReset}
       />
     </div>
   );

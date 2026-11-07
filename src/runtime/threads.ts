@@ -9,7 +9,7 @@ import { resolvePluginIds } from '../domain/plugins.js';
 import { resolveSettings } from '../domain/settings.js';
 import type { PluginMeta } from '../domain/plugins.js';
 import type { MemoryStore } from '../memory/store.js';
-import type { BotConfig, ModelRef, ThreadKind } from '../domain/types.js';
+import type { BotConfig, ModelRef, ThinkingLevel, ThreadKind } from '../domain/types.js';
 import { AppMemory, AppThread, AppThreadIndex } from './docs.js';
 import { conversationIdOf, conversationKey } from './ids.js';
 
@@ -48,6 +48,10 @@ export class ThreadService {
     private readonly known: PluginMeta[],
     /** Fallback when a bot has no model of its own (`bot.yaml` may omit it). */
     private readonly defaultModel: () => ModelRef | undefined,
+    /** Thinking levels the ref's model accepts (all levels when it cannot be resolved). */
+    private readonly supportedThinkingLevels: (ref: ModelRef | string | undefined) => ThinkingLevel[],
+    /** Snap a level onto what the ref's model supports; unchanged when it cannot be resolved. */
+    private readonly clampThinkingLevel: (ref: ModelRef | string | undefined, level: ThinkingLevel) => ThinkingLevel,
   ) {}
 
   /**
@@ -67,15 +71,30 @@ export class ThreadService {
   /** The stored agent choices for one thread. */
   agentChangeFor(bot: BotConfig, thread: { kind: ThreadKind; title: string; depth: number; taskId?: string }): AgentChange {
     const extensions = this.extensionsFor(bot);
+    const model = bot.model ?? this.defaultModel();
     // 所有 Bot 拿到同一套工具：派活/改口/中止对每个 Bot 都一样。
     return {
-      model: bot.model ?? this.defaultModel(),
-      thinkingLevel: bot.thinkingLevel ?? 'medium',
+      model,
+      thinkingLevel: this.effectiveThinkingLevel(bot, model),
       extensions,
       cwd: this.store.resolveCwd(bot),
       maxTurns: this.maxTurnsFor(bot),
       instructions: this.instructionsFor(bot, thread),
     };
+  }
+
+  /**
+   * The thinking level that actually reaches the model.
+   *
+   * A bot with no explicit level used to get a hard-coded `medium`, which models without a `medium` mapping
+   * silently dropped. Now it gets the **middle** of what that model supports (so `medium` whenever it
+   * exists), and every value — stored or defaulted — is clamped, so the agent doc records what the model
+   * will really run at rather than what `bot.yaml` says.
+   */
+  private effectiveThinkingLevel(bot: BotConfig, ref: ModelRef | undefined): ThinkingLevel {
+    const levels = this.supportedThinkingLevels(ref);
+    const middle = levels[Math.floor((levels.length - 1) / 2)] ?? 'medium';
+    return this.clampThinkingLevel(ref, bot.thinkingLevel ?? middle);
   }
 
   /**

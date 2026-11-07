@@ -3,6 +3,7 @@ import type { BotConfig, TaskStatus, BoardTask, ThreadKind } from '../domain/typ
 import type { MemoryScope, MemoryStore, MemoryView } from '../memory/store.js';
 import type { MemoryConfig } from '../memory/config.js';
 import type { Decision } from '../domain/security.js';
+import type { Skill, SkillReadResult } from '../domain/skills.js';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
 import type { EventBus } from './events.js';
@@ -78,8 +79,10 @@ export interface PluginServices {
   }): Promise<string>;
   memoryView(input: { conversationId: string; scope: MemoryScope }): Promise<MemoryView>;
 
-  listSkills(botId: string): { name: string; description: string }[];
-  readSkill(botId: string, name: string): string;
+  /** Skills this bot can see, resolved once in `domain/skills.ts` and shared by the tools and the prompt index. */
+  listSkills(botId: string): Skill[];
+  /** A skill's body; `invalid` means the name was path-like and never touched the filesystem. */
+  readSkill(botId: string, name: string): SkillReadResult;
 
   /** Expand a memory_search hit: a window of a conversation around one entry. */
   sessionRead(input: {

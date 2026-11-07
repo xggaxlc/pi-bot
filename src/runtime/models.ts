@@ -2,7 +2,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import type { ModelInfo, ModelRef } from '../domain/types.js';
+import { clampThinkingLevel as clampToModelThinking, getSupportedThinkingLevels } from '@earendil-works/pi-ai';
+import type { Model } from '@earendil-works/pi-ai';
+import type { Api } from '@earendil-works/pi-ai';
+import { THINKING_LEVELS } from '../domain/types.js';
+import type { ModelInfo, ModelRef, ThinkingLevel } from '../domain/types.js';
 import { readGlobalSettings } from '../domain/settings.js';
 import { createLogger } from '../log.js';
 
@@ -57,6 +61,9 @@ export class ModelManager {
       provider: model.provider,
       reasoning: 'reasoning' in model ? Boolean(model.reasoning) : false,
       contextWindow: 'contextWindow' in model ? Number(model.contextWindow) : undefined,
+      // pi-ai decides from the model's `thinkingLevelMap`: no reasoning → ['off'], and `xhigh`/`max` only
+      // when the model actually maps them. Rendering a fixed list made every model offer levels it lacks.
+      thinkingLevels: getSupportedThinkingLevels(model),
     }));
   }
 
@@ -94,6 +101,49 @@ export class ModelManager {
 
     // Last resort: the id alone, when the provider in the bot config is stale.
     return usable(catalog.find((model) => model.id === ref.modelId));
+  }
+
+  /**
+   * Thinking levels the referenced model actually accepts, in pi-ai's order.
+   *
+   * An unresolvable ref returns **all** levels rather than none: a stale `bot.yaml` must not silently strip
+   * the control down to nothing — the request then fails at the provider, which is the honest outcome.
+   */
+  supportedThinkingLevels(ref: ModelRef | string | undefined): ThinkingLevel[] {
+    const model = this.findModel(ref);
+    if (!model) return [...THINKING_LEVELS];
+    return getSupportedThinkingLevels(model);
+  }
+
+  /** Snap a level onto what the model supports (pi-ai's nearest-level rule). Unresolvable ref: unchanged. */
+  clampThinkingLevel(ref: ModelRef | string | undefined, level: ThinkingLevel): ThinkingLevel {
+    const model = this.findModel(ref);
+    return model ? clampToModelThinking(model, level) : level;
+  }
+
+  /**
+   * Catalog entry behind a model ref, resolved like `contextWindow()` resolves it: direct lookup first, then
+   * exact provider+id in the catalog, then prefix-tolerant (a `bot.yaml` keeps the full catalog id, e.g.
+   * `remote-magpie/opencode-go/…`, while its provider is `magpie`), then the bare id.
+   */
+  private findModel(ref: ModelRef | string | undefined): Model<Api> | undefined {
+    if (!this.runtime || !ref) return undefined;
+    const chat = this.runtime.getModels();
+    if (typeof ref === 'string') {
+      const trimmed = ref.trim();
+      if (!trimmed) return undefined;
+      return chat.find((model) => `${model.provider}/${model.id}` === trimmed || model.id === trimmed);
+    }
+    return (
+      this.runtime.getModel(ref.provider, ref.modelId) ??
+      chat.find((model) => model.provider === ref.provider && model.id === ref.modelId) ??
+      chat.find(
+        (model) =>
+          model.provider === ref.provider &&
+          (model.id.endsWith(`/${ref.modelId}`) || ref.modelId.endsWith(`/${model.id}`)),
+      ) ??
+      chat.find((model) => model.id === ref.modelId)
+    );
   }
 
   /** Provider ids declared in models.json. `null` when that file is absent: the caller shows the full chat catalog. */

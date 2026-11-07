@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Pencil, X } from 'lucide-react';
+import { Pencil, RefreshCw, X } from 'lucide-react';
 import { api } from '../lib/api';
-import type { ApprovalMode, BotConfig, CompactionPolicy, SettingsPayload } from '../types';
+import type { ApprovalMode, BotConfig, CompactionPolicy, SettingsPayload, SkillCatalog } from '../types';
+import { CopyPath, SkillRow } from './settings/SkillRow';
 
 interface BotEditorPayload extends BotConfig {
   soul?: string;
@@ -35,6 +36,11 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
   const [approvalMode, setApprovalMode] = useState<ApprovalMode>('default');
   /** 全局默认模型（`values['model.default']`）；空串表示自动挑选。模型不再在 Bot 里选。 */
   const [globalModel, setGlobalModel] = useState('');
+  /** 只读技能清单：本 Bot 私有那一半。共享的一半在设置面板里看。 */
+  const [skills, setSkills] = useState<SkillCatalog | null>(null);
+  const [skillsLoading, setSkillsLoading] = useState(false);
+  const [skillsError, setSkillsError] = useState('');
+  const [skillsReload, setSkillsReload] = useState(0);
 
   useEffect(() => {
     if (!open || !bot) return;
@@ -68,6 +74,29 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
       cancelled = true;
     };
   }, [open, bot]);
+
+  // 单独取技能：`bot` 对象每次列表轮询都可能换引用，技能清单没必要跟着重读。
+  useEffect(() => {
+    if (!open || !bot?.id) return;
+    let cancelled = false;
+    setSkillsLoading(true);
+    setSkillsError('');
+    api<SkillCatalog>(`/api/skills/${encodeURIComponent(bot.id)}`)
+      .then((catalog) => {
+        if (!cancelled) setSkills(catalog);
+      })
+      .catch((err: Error) => {
+        if (cancelled) return;
+        setSkills(null);
+        setSkillsError(err.message || '读取技能失败');
+      })
+      .finally(() => {
+        if (!cancelled) setSkillsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, bot?.id, skillsReload]);
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -237,6 +266,55 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                       </span>
                     </label>
                   </fieldset>
+
+                  <section className="space-y-2 border-t border-zinc-100 pt-4" aria-labelledby="edit-bot-skills">
+                    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <h3 id="edit-bot-skills" className="font-medium text-zinc-700">技能</h3>
+                        {skills && (
+                          <span className="rounded-full bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-500">
+                            私有 {skills.counts.private}
+                          </span>
+                        )}
+                      </div>
+                      {skills && <CopyPath value={skills.roots.private} />}
+                    </div>
+
+                    {skillsLoading && !skills ? (
+                      <div className="space-y-1.5">
+                        {[0, 1].map((row) => (
+                          <div key={row} className="h-8 rounded-xl bg-zinc-50 animate-pulse" />
+                        ))}
+                      </div>
+                    ) : skillsError ? (
+                      <p className="flex flex-wrap items-center gap-2 text-[11px] text-red-600">
+                        {skillsError}
+                        <button
+                          type="button"
+                          onClick={() => setSkillsReload((n) => n + 1)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 px-2 py-0.5 text-[10.5px] text-zinc-700 hover:bg-zinc-50"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          重试
+                        </button>
+                      </p>
+                    ) : (skills?.private.length ?? 0) === 0 ? (
+                      <p className="rounded-xl border border-dashed border-zinc-200 px-3 py-4 text-center text-[10.5px] leading-relaxed text-zinc-400">
+                        这个 Bot 还没有私有技能。把{' '}
+                        <span className="font-mono break-all">{skills?.roots.private ?? '~/.pi-bot/bots/<id>/skills'}/&lt;name&gt;/SKILL.md</span>{' '}
+                        放进去即可，下次对话自动生效。
+                      </p>
+                    ) : (
+                      <div className="divide-y divide-zinc-100 overflow-hidden rounded-xl border border-zinc-200/90">
+                        {skills?.private.map((skill) => (
+                          <SkillRow key={skill.name} skill={skill} />
+                        ))}
+                      </div>
+                    )}
+                    <p className="text-[10.5px] leading-relaxed text-zinc-400">
+                      只读展示：技能是磁盘上的目录，这里不新建也不删除。同名的会覆盖共享技能。
+                    </p>
+                  </section>
 
                 </>
               )}
