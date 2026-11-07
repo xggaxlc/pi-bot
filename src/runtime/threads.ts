@@ -158,13 +158,16 @@ export class ThreadService {
       } else {
         lines.push(`这是一条任务线程（任务 #${thread.taskId ?? '?'}，标题「${thread.title}」，委派深度 ${thread.depth}）。`);
         lines.push('把这件事做完：改动前先读清楚，完成后给出可验收的结论（改了什么 / 怎么验证 / 剩余风险）。需要更多信息时说明你需要什么，不要凭空假设。');
+        lines.push('后台子 Agent 优先纪律（Background-First Rule）：绝不长时间卡死主对话。凡涉及多步代码修改、运行构建与全量测试套件、深层检索或预期耗时较长的复杂工作，必须第一时间通过 continue_in_background 将剩余工作移入后台独立 worker 运行，并在前台立刻简短告知派活方（如「已转入后台执行…」）后立即结束当前轮次，严禁在前台长循环假死。');
         // 方向变更（D55）：没有版本号，靠"最新那条"和说话人身份判断。
         lines.push('如果收到新的方向变更（发起方改了要求），按最新那条执行：停掉旧方向，磁盘上已经改的部分自己判断保留还是回退，不要把废弃的旧方案做完。');
       }
     } else if (thread.kind === 'dm') {
       lines.push('这是你与用户的直接对话线程。');
       lines.push('所有 Bot 都是平级协作关系：你可以把工作分派给任何 Bot（assign_task）、给进行中的任务追加指示（message_task）、中止任务（cancel_task），也可以随时用 send_message 直接联系对方，用 report_to_user 向用户汇报。');
+      lines.push('快速响应与异步委派：需要真正的工程操作（编写代码、运行命令、执行测试）时，优先通过 assign_task 拆解派发给工程 Bot 异步执行；派活后立刻给用户一个短反馈（任务编号 + 派给了谁 + 在等什么），不要在前台空转等待。');
       lines.push('你可以用 schedule_task 管理属于你自己的定时任务（支持 cron 表达式、固定间隔 every、单次定时 at，以及列表、暂停/恢复、立即执行、修改、删除）。每次定时任务在独立后台会话中运行，结束后都会自动发通知回到当前主对话唤醒你；收到「[定时任务…]」回执后，按任务目标向用户简要汇报关键结果或继续跟进，不要重复触发刚跑完的同一轮任务。');
+      lines.push('后台子 Agent 优先纪律（Background-First Rule）：绝不长时间卡死主对话。凡涉及多步代码修改、运行构建与全量测试套件、深层检索或预期耗时较长的复杂工作，必须第一时间通过 continue_in_background 将剩余工作移入后台独立 worker 运行，并在前台立刻简短告知派活方（如「已转入后台执行…」）后立即结束当前轮次，严禁在前台长循环假死。');
       // 后台执行归执行方自己管（D54/D57/D59）。这些提示住在 dm 这一支，因为 M1 起每个任务都跑在目标 Bot 自己的 dm 里
       // —— 放在 `kind: 'task'` 那一支只有 worker 会话看得见，而 worker 既收不到 worker-done，也不需要宣布结论。
       lines.push('你自己转出去的后台执行（continue_in_background）由你负责验收：收到以「[任务 #… 后台一轮结束]」开头的消息，表示那一轮结束了、不是整个任务完成 —— 满意就 finish_task 把结论发回派活方（summary 就是对方读到的正文），不满意可以继续迭代、用 message_worker 给同一个 worker 补话。转过后台的任务只有 finish_task 会真正收尾。');

@@ -125,8 +125,10 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   const [specOpen, setSpecOpen] = useState(false);
 
   const current = liveTask ?? task;
-  const conversationId = current?.conversationId ?? null;
+  // 会话读取对齐 AGENTS.md §6.4：worker 会话优先，DM 兜底
+  const executionConvId = current?.workerConversationId || current?.conversationId || null;
   const spec = (current?.spec ?? '').trim();
+  const hasWorker = Boolean(current?.workerConversationId);
 
   useEffect(() => {
     if (!open) return;
@@ -134,16 +136,16 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
     setLiveTask(null);
   }, [open, task?.id]);
 
-  // 线程条目只用来补「回复」和「中途消息」。请求本身来自任务板，不依赖会话是否存在。
+  // 线程条目读取执行流数据（包含任务说明、中途思考过程与最终回复）
   useEffect(() => {
-    if (!open || !task || !conversationId) {
+    if (!open || !task || !executionConvId) {
       setEntries([]);
       return;
     }
     let cancelled = false;
     setLoading(true);
     api<{ entries: ThreadEntry[] }>(
-      `/api/threads/${encodeURIComponent(conversationId)}?taskId=${encodeURIComponent(task.id)}`,
+      `/api/threads/${encodeURIComponent(executionConvId)}?taskId=${encodeURIComponent(task.id)}`,
     )
       .then((res) => {
         if (!cancelled) setEntries(res?.entries ?? []);
@@ -157,15 +159,25 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [open, task?.id, conversationId]);
+  }, [open, task?.id, executionConvId]);
 
-  // 只刷新任务状态：进入终态或弹窗关闭就停。
+  // 只刷新任务状态：进入终态或弹窗关闭就停。进行中时同步拉取最新条目
   const status = current?.status;
   useEffect(() => {
     if (!open || !task || (status && TERMINAL_STATUSES.includes(status))) return;
     const timer = setInterval(() => {
       void api<BoardTask>(`/api/tasks/${encodeURIComponent(task.id)}`)
-        .then(setLiveTask)
+        .then((updated) => {
+          setLiveTask(updated);
+          const convId = updated?.workerConversationId || updated?.conversationId;
+          if (convId) {
+            api<{ entries: ThreadEntry[] }>(
+              `/api/threads/${encodeURIComponent(convId)}?taskId=${encodeURIComponent(task.id)}`,
+            )
+              .then((res) => setEntries(res?.entries ?? []))
+              .catch(() => {});
+          }
+        })
         .catch(() => {
           // 轮询失败不打断：下一次 tick 再来。
         });
@@ -186,12 +198,18 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   const nameOf = (id?: string) => (id ? allBots.find((bot) => bot.id === id)?.name ?? id : '');
   const avatarOf = (id?: string) => allBots.find((bot) => bot.id === id)?.avatar;
 
-  // 这里只放「消息往来」：请求与回复。工具调用、助手文本属于执行方自己的对话（PRD：工作输出铺在
-  // 接收方自己的对话流里），任务卡在右栏也有，因此都过滤掉。
   // 派发那条请求由任务板渲染（第 1 块），会话里的同一条按正文去重，免得同一句话出现两次。
   const isHandoffEcho = (entry: ThreadEntry) =>
-    entry.direction === 'request' && spec !== '' && entry.text.trim() === spec;
-  const visible = entries.filter((entry) => entry.role === 'bot-message' && !isHandoffEcho(entry));
+    (entry.direction === 'request' || entry.role === 'user') &&
+    spec !== '' &&
+    entry.text.trim() === spec;
+
+  // 开放执行过程渲染：允许展示 bot-message 与 assistant（包含子 Agent 深度思考与阶段产出）
+  const visible = entries.filter((entry) => {
+    if (isHandoffEcho(entry)) return false;
+    if (!entry.text && (!entry.attachments || entry.attachments.length === 0)) return false;
+    return entry.role === 'bot-message' || entry.role === 'assistant';
+  });
 
   const statusLabel = headline.status;
   const statusClass =
@@ -259,6 +277,12 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                   <span className="truncate max-w-[65px] xs:max-w-[100px] sm:max-w-[140px]">{headline.title}</span>
                 </div>
               )}
+
+              {hasWorker && (
+                <span className="ml-1 px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/80 flex-shrink-0">
+                  子 Agent 后台工作流
+                </span>
+              )}
             </div>
 
             <Dialog.Close asChild>
@@ -290,6 +314,11 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                   <span className="text-[12px] font-medium text-zinc-500">{headline.origin}</span>
                 ) : (
                   <span className="text-[12px] font-medium text-zinc-500">工作记录</span>
+                )}
+                {hasWorker && (
+                  <span className="rounded-full px-1.5 py-0.5 text-[9.5px] font-medium bg-zinc-100 text-zinc-600 border border-zinc-200">
+                    独立 Worker
+                  </span>
                 )}
                 <span className={`ml-auto flex-shrink-0 rounded-full px-1.5 py-0.5 text-[10px] ${statusClass}`}>
                   {statusLabel}
@@ -336,26 +365,58 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
               </div>
             </div>
 
-            {/* 2. 还没接单：请求已经在上面了，这里只提示进度 */}
-            {!conversationId && (
+            {/* 2. 正在执行中进度提示卡片 */}
+            {current.status === 'running' && (
+              <div className="rounded-xl border border-blue-200/80 bg-blue-50/60 p-3 flex items-start gap-2.5">
+                <Loader2 className="w-4 h-4 text-blue-600 animate-spin flex-shrink-0 mt-0.5" />
+                <div className="min-w-0 flex-1 text-xs">
+                  <div className="font-semibold text-blue-900 flex items-center gap-1.5">
+                    <span>{toName || '执行方'} 正在后台工作中…</span>
+                    {hasWorker && (
+                      <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-blue-200/80 text-blue-800 font-medium">
+                        独立 Worker
+                      </span>
+                    )}
+                  </div>
+                  {current.progress ? (
+                    <p className="mt-1 text-blue-700 leading-relaxed font-mono text-[11.5px]">
+                      {current.progress}
+                    </p>
+                  ) : (
+                    <p className="mt-1 text-blue-600/80 leading-relaxed text-[11px]">
+                      子 Agent 正在执行指令、运行工具或组织产出，请稍候…
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* 3. 还没接单：请求已经在上面了，这里只提示进度 */}
+            {!executionConvId && (
               <div className="flex items-center gap-1.5 pl-8 text-[11px] text-zinc-400 select-none">
                 <Loader2 className="w-3 h-3 animate-spin" />
                 等待 {toName || '对方'} 开始执行…
               </div>
             )}
 
-            {/* 3. 回复与中途消息 */}
-            {conversationId && loading && (
-              <div className="pl-8 text-[11px] text-zinc-400 select-none">加载回复中…</div>
+            {/* 4. 回复与中途消息 */}
+            {executionConvId && loading && entries.length === 0 && (
+              <div className="pl-8 text-[11px] text-zinc-400 select-none">加载执行记录中…</div>
             )}
 
             {visible.map((entry, index) => {
               const key = entry.id || String(index);
-              const senderName = nameOf(entry.from);
-              const receiverName = nameOf(entry.to);
-              // 方向与发送方都来自条目字段，不猜；解析不到就不写名字，用中性措辞。
-              const label =
-                entry.direction === 'reply'
+              const isAssistant = entry.role === 'assistant';
+              const senderName = isAssistant ? (toName || '执行智能体') : nameOf(entry.from);
+              const receiverName = isAssistant ? '' : nameOf(entry.to);
+              const avatar = isAssistant ? (toBot?.avatar ?? avatarOf(current.toBotId)) : avatarOf(entry.from);
+
+              // 方向与发送方说明
+              const label = isAssistant
+                ? hasWorker
+                  ? `${senderName} · 子 Agent 思考与产出`
+                  : `${senderName} · 执行输出`
+                : entry.direction === 'reply'
                   ? senderName
                     ? `回复：${senderName}`
                     : '回复'
@@ -366,20 +427,20 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                       : '消息';
 
               return (
-                <div key={key} className="space-y-1">
+                <div key={key} className="space-y-1.5">
                   <div className="flex items-center gap-2 select-none">
                     {senderName ? (
-                      <BotAvatarIcon avatar={avatarOf(entry.from)} name={senderName} size="sm" />
+                      <BotAvatarIcon avatar={avatar} name={senderName} size="sm" />
                     ) : (
                       <MessageSquareText className="w-3.5 h-3.5 flex-shrink-0 text-zinc-400" />
                     )}
-                    <span className="text-[12px] font-medium text-zinc-500">{label}</span>
+                    <span className="text-[12px] font-medium text-zinc-600">{label}</span>
                     <span className="ml-auto flex-shrink-0 text-[10.5px] text-zinc-400">
                       {formatTime(entry.ts)}
                     </span>
                   </div>
                   <div className="pl-8 text-[13px] leading-relaxed text-zinc-800">
-                    <MessageRenderer content={entry.text} allBots={allBots} />
+                    <MessageRenderer content={entry.text} allBots={allBots} showThinking={true} />
                   </div>
                 </div>
               );

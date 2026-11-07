@@ -194,6 +194,7 @@ export interface BoardTask {
   fromConversationId: string;
   toBotId: string;
   conversationId: string | null;
+  workerConversationId?: string;
   runtimeTaskId: string | null;
   depth: number;
   progress: string;

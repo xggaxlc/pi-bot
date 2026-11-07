@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -28,14 +28,22 @@ export const ActiveTasksSection: React.FC<ActiveTasksSectionProps> = ({
 }) => {
   const [showArchived, setShowArchived] = useState(false);
 
+  // 仅保留与当前 Bot 相关的协作任务（发起方 或 接收方）
+  const botTasks = useMemo(() => {
+    if (!activeBot) return tasks;
+    return tasks.filter((t) => t.fromBotId === activeBot.id || t.toBotId === activeBot.id);
+  }, [tasks, activeBot]);
+
   // 1. 过滤进行中的活跃协作任务（排队中 或 执行中）
-  const activeTasks = tasks.filter(
-    (t) => t.status === 'running' || t.status === 'queued',
+  const activeTasks = useMemo(
+    () => botTasks.filter((t) => t.status === 'running' || t.status === 'queued'),
+    [botTasks],
   );
 
   // 2. 归档任务（已完成、已失败、已取消、超时）
-  const archivedTasks = tasks.filter(
-    (t) => t.status !== 'running' && t.status !== 'queued',
+  const archivedTasks = useMemo(
+    () => botTasks.filter((t) => t.status !== 'running' && t.status !== 'queued'),
+    [botTasks],
   );
 
   const getStatusBadge = (status: BoardTask['status']) => {
@@ -139,7 +147,7 @@ export const ActiveTasksSection: React.FC<ActiveTasksSectionProps> = ({
       id="active-tasks"
       icon={Layers}
       title="协作与子任务"
-      subtitle="多 Agent 派活与后台执行"
+      subtitle={activeBot ? `${activeBot.name} 参与的协作与执行` : '多 Agent 派活与后台执行'}
       badge={
         activeTasks.length > 0 ? (
           <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-blue-100 text-blue-800 border border-blue-200">
