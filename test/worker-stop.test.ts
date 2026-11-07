@@ -191,7 +191,7 @@ after(async () => {
 });
 
 // ------------------------------------------------------- the stop itself
-test('stop_background cuts the round off mid-request and leaves the task running', async () => {
+test('cancel_worker cuts the round off mid-request and leaves the task running', async () => {
   const taskId = 'tstop-1';
   const base = probe();
   const { worker, owner } = await backgroundedTask(taskId);
@@ -203,7 +203,7 @@ test('stop_background cuts the round off mid-request and leaves the task running
   await waitForRequests(base.started + 1);
   assert.equal(answered, base.answered, 'the provider is still holding the round open');
 
-  const stopped = await callTool('stop_background', { taskId }, devDm);
+  const stopped = await callTool('cancel_worker', { taskId }, devDm);
   assert.notEqual(stopped.isError, true, stopped.output[0]!.text);
   assert.match(stopped.output[0]!.text, /后台执行已停/);
   assert.match(stopped.output[0]!.text, /仍在进行中/);
@@ -240,7 +240,7 @@ test('after a stop the executor can start a new round — and only then does the
 
   await callTool('message_worker', { taskId, text: '第一轮：先把索引补上' }, devDm);
   await waitForRequests(base.started + 1);
-  const stopped = await callTool('stop_background', { taskId }, devDm);
+  const stopped = await callTool('cancel_worker', { taskId }, devDm);
   assert.notEqual(stopped.isError, true, stopped.output[0]!.text);
   await waitFor(() => cutOff === base.cutOff + 1, 'the aborted request to be closed');
 
@@ -262,7 +262,7 @@ test('a task that never left the foreground has nothing to stop', async () => {
   const taskId = 'tstop-3';
   platform.db.upsertTask(boardRow(taskId));
 
-  const result = await callTool('stop_background', { taskId }, devDm);
+  const result = await callTool('cancel_worker', { taskId }, devDm);
   assert.equal(result.isError, true);
   assert.match(result.output[0]!.text, /不是这个会话里的后台任务/);
 });
@@ -274,13 +274,13 @@ test('a delegator cannot stop another bot’s worker: the task id does not resol
   await callTool('message_worker', { taskId, text: '跑一轮，等着被我停' }, devDm);
   await waitForRequests(base.started + 1);
 
-  const fromPm = await callTool('stop_background', { taskId }, pmDm);
+  const fromPm = await callTool('cancel_worker', { taskId }, pmDm);
   assert.equal(fromPm.isError, true);
   assert.match(fromPm.output[0]!.text, /不是这个会话里的后台任务/);
   assert.equal(answered, base.answered, 'the round PM tried to stop is still the executor’s to stop');
 
   // ...and it is still the executor's to stop.
-  const fromDev = await callTool('stop_background', { taskId }, devDm);
+  const fromDev = await callTool('cancel_worker', { taskId }, devDm);
   assert.notEqual(fromDev.isError, true, fromDev.output[0]!.text);
   await waitFor(() => cutOff === base.cutOff + 1, 'the aborted request to be closed');
   assert.equal(answered, base.answered);

@@ -484,7 +484,7 @@ export class Platform {
       attachTaskWorker: (taskId, workerConversationId) => platform.attachTaskWorker(taskId, workerConversationId),
       finishTask: (input) => platform.finishTask(input),
       messageWorker: (input) => platform.messageWorker(input),
-      stopWorker: (input) => platform.stopWorker(input),
+      cancelWorker: (input) => platform.cancelWorker(input),
       workerRounds: (taskId) => platform.workerRounds(taskId),
       bumpWorkerRounds: (taskId) => platform.bumpWorkerRounds(taskId),
       setWorkerRound: (taskId, submissionId) => platform.setWorkerRound(taskId, submissionId),
@@ -1329,12 +1329,12 @@ export class Platform {
     return this.work.finishTask(input);
   }
 
-  stopWorker(input: { conversationId: string; taskId?: string }): Promise<{
+  cancelWorker(input: { conversationId: string; taskId?: string }): Promise<{
     ok: boolean;
     message: string;
     taskId?: string;
   }> {
-    return this.work.stopWorker(input);
+    return this.work.cancelWorker(input);
   }
 
   messageWorker(input: { conversationId: string; taskId?: string; text: string }): Promise<{

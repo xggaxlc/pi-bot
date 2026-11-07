@@ -230,8 +230,8 @@ export function createBotCommPlugin(services: PluginServices) {
     },
   });
 
-  const stopBackground = defineTool({
-    name: 'stop_background',
+  const cancelWorker = defineTool({
+    name: 'cancel_worker',
     description:
       'Stop the background execution of a task **you are executing yourself**, and only that execution: the worker’s current round ends, anything still queued in that conversation is withdrawn, and the task itself keeps running. ' +
       'It is not `cancel_task`: nothing is cancelled and nobody else is told.\n\n' +
@@ -240,7 +240,7 @@ export function createBotCommPlugin(services: PluginServices) {
     parameters: obj({ taskId: opt(str()) }),
     execute: async (rawArgs, api, _ctx) => {
       const args = rawArgs as { taskId?: string };
-      const result = await services.stopWorker({
+      const result = await services.cancelWorker({
         conversationId: conversationKey(api.conversationId),
         taskId: (args.taskId ?? '').trim() || undefined,
       });
@@ -386,7 +386,7 @@ export function createBotCommPlugin(services: PluginServices) {
       cancelTask,
       continueInBackground,
       messageWorker,
-      stopBackground,
+      cancelWorker,
       finishTask,
       listTasks,
       getTask,

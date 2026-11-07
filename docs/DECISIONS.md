@@ -1007,7 +1007,9 @@ D53 说"要执行会话一律走 `executionConversationId()`"，那条对**看/�
 
 ---
 
-## D59 · 执行方可以停掉自己的后台执行（`stop_background`），但不取消任务（2026-11-07）
+## D59 · 执行方可以停掉自己的后台执行（`cancel_worker`），但不取消任务（2026-11-07）
+
+> 本条最初把工具叫 `stop_background`；D60 按用户给的命名改成了 `cancel_worker`，内容不变。
 
 用户补的需求：Bot 对自己 worker 的三个动作是 **开 / 停 / 补充消息**，前提都是"它自己的"（D58 那条红线的另一面）。
 D58 只补齐了"补消息"，缺"停"。
@@ -1041,13 +1043,13 @@ D58 只补齐了"补消息"，缺"停"。
 `taskId` 一个都匹配不上（不是权限判断，是不存在这一行），回 `任务 #x 不是这个会话里的后台任务。`
 
 ### 提示词
-`threads.ts` 里加了一句「后台方向错了、或没必要让它跑完时：先 `stop_background` 停掉那一轮，再决定下一步；
+`threads.ts` 里加了一句「后台方向错了、或没必要让它跑完时：先 `cancel_worker` 停掉那一轮，再决定下一步；
 不要等它跑完」。顺手修了个错位：D57 那句「收到 [任务 #… 后台一轮结束] 就自己验收 / finish_task 收尾」原本写在
 `thread.kind === 'task'` 支里，而 M1 起每个任务都跑在目标 Bot 自己的 **DM** 里，那一支只有 worker 会话看得见
-—— 也就是说执行方从来没读到过这句。现在挪到 dm 支，并补上 `message_worker` / `stop_background`。
+—— 也就是说执行方从来没读到过这句。现在挪到 dm 支，并补上 `message_worker` / `cancel_worker`。
 
 ### 验收（`test/worker-stop.test.ts` 4 条，探针是本地 fake provider）
-1. 一轮在飞（provider 扣着 1.5s 不回）→ `stop_background`：请求被切断（started 1 / answered 0 / closed 1）、
+1. 一轮在飞（provider 扣着 1.5s 不回）→ `cancel_worker`：请求被切断（started 1 / answered 0 / closed 1）、
    转写里没有 `FAKE-ANSWER`、那轮 `{status:'unanswered',reason:'aborted'}`、**行仍 `running`**、
    `workerConversationId` 还在、**owner 任务没有变终态**（说明 abort 没有沿所有权向上打）；
 2. 停完用 `continue_in_background` 能开新一轮（provider 第二次被调用），`workerRounds` 计数 +1、仍用同一 worker 会话；
@@ -1060,4 +1062,56 @@ D58 只补齐了"补消息"，缺"停"。
 
 ### 剩余
 - 停不掉"模型已经跑完、只是还没落盘"的那几毫秒（abort 是抢占式的，不保证零输出）；
-- `stop_background` 不给 `reason`、不写行 progress：行状态不变是契约的一部分，想让派活方知道原因得靠 `finish_task`。
+- `cancel_worker` 不给 `reason`、不写行 progress：行状态不变是契约的一部分，想让派活方知道原因得靠 `finish_task`。
+
+---
+
+## D60 · 执行方独占自己 worker 的三个动作：开 / 停 / 补充消息（2026-11-07）
+
+D58 立了红线（跨 Bot 的消息只到 DM），D59 补了"停"。这一条把它们合成一条契约，并补齐两处缺口：
+**追加要求要写明"请转达"**、**执行方给 worker 的连续指令要折叠**。
+
+### 契约
+| 谁 | 能对 worker 做什么 | 怎么保证 |
+|---|---|---|
+| 任何别的 Bot（含派活方） | **只能**给执行方的 DM 发追加要求 | `message_task` 打 `task.conversationId`（DM），参数里没有指向会话/worker 的字段 |
+| 执行方自己 | 开（`continue_in_background`）/ 停（`cancel_worker`）/ 补话（`message_worker`） | 三个工具同一条判据：行 live + 有 `workerConversationId` + 行的 `conversationId` **就是**当前会话 |
+| 任何人 | `cancel_task` 停的是**任务**（worker 随子树停） | 唯一合法的跨 Bot 写路径，因为它不是"指挥别人的 subagent" |
+
+四个工具的行为细节：
+- **`message_task`**（派活方 → 执行方）：打执行方 DM；任务已转后台时，正文前加一段
+  `这是任务 #x「标题」的追加要求（该任务的后台执行正在进行，请用 message_worker 转达给你的后台执行，不要在这个会话里重做一遍）`。
+  这段字是给执行方模型的指令，不是装饰：没有它，执行方常把追加当成新指令在前台重做一遍。
+- **`message_worker`**（执行方 → 自己的 worker）：`steer` 优先、`ConversationBusy` 时退 `followUp`；连续两条**折叠**成最新一条
+  （复用 D55 的 `foldChange`：先投后撤，只撤紧邻上一条还没被取走的），request id `wmsg:<taskId>:<token>`；token 存
+  `tasks.worker_message_id`（内部列，不进 `BoardTask`）。
+- **`cancel_worker`**（执行方停自己的后台执行）：见 D59 —— 停的是**那一轮**，行状态不动，会收到一条 `worker-done`。
+- **`finish_task`**（执行方收尾）：唯一的"任务完成"入口（D57）。
+
+### 轮次的记账（易错点，写清楚）
+`message_worker` **不总是**把轮次改成自己这一条：提交前先看 worker 会话有没有在跑的 run
+（`snapshot(LiveDoc).run`）。
+- 有 → 这条消息是**补进当前轮**的，`workerRound` 不动（否则挂起的 assignment 会在消息被消费时就宣布"这一轮结束"，
+  而真正那一轮还在跑，且之后再也不会有回执）；
+- 没有 → 这条消息**开了**一轮，`workerRound` 改成它，这一轮结束时照常 `worker-done`。
+竞态（提交前那一瞬刚好开跑）最坏是多一次或少一次叫醒，不会漏掉真正的结束 —— 因为真正的轮次始终是"那条开跑的提交"。
+
+### 三条动作之外，什么都没开放
+没有 `target: 'worker'`、没有"管理员 Bot"、没有 `force`。加新工具时先回答一句：**这是在指挥别人的 subagent 吗？**
+是 → 不许加。
+
+### 验收（`test/worker-command` 5 + `test/worker-relay` 3 + `test/worker-stop` 4）
+1. 派活方对已转后台的任务调 `message_task` → 执行方 DM 收到、**worker 一个字都没收到**；
+2. 同一动作把执行方**叫醒**了（fake provider 收到新请求、它答出来了），而**行仍是 `running`**、assignment 仍 park；
+   相级测试：`awaiting` 在没宣布时**重新挂起**（不是走 `report`）；
+3. 执行方连续两条 `message_worker` → 第一条 `unanswered`（被撤回），第二条 `queued`，回执明说"上一条还排着队，已撤回"；
+4. `cancel_worker` → 那一轮的请求被掐断（started/answered/cutOff 三计数）；行仍 `running`；owner 任务没变终态；能再开一轮；
+5. 无 worker → 两个工具都拒绝；6. 别的 Bot 的任务 id → 四个工具都匹配不上。
+
+能红已验：`message_task` 打回 `executionConversationId` → 1/2 红；`awaiting` 无宣布也走 `report` → 2 的相级测试红；
+去掉折叠的 `abortPrevious` → 3 红；`message_worker` 用 `followUp` → 3 红（steer 的差别是"这一轮里就能看到"）；
+删 `abort()` → 4 红；去掉会话判据 → 6 红。
+
+### 与 D58/D59 的关系
+D58 = 红线与 `message_worker` 的诞生；D59 = `cancel_worker`（当时叫 `stop_background`，按用户命名改成了
+`cancel_worker`）；本条是二者合起来的**契约版本**，并补了两处缺口（追加要求的措辞、worker 指令的折叠）。

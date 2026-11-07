@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Context } from '@earendil-works/chord';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { ConversationBusy } from '@earendil-works/pi-durable';
+import { LiveDoc } from '@earendil-works/pi-durable';
 import type { Conversation, Harness, Submission, TaskId } from '@earendil-works/pi-durable';
 import { DEFAULTS } from '../config.js';
 import type { BotDb } from '../db.js';
@@ -10,7 +11,7 @@ import type { DomainStore } from '../domain/store.js';
 import type { BoardTask, BotConfig, TaskStatus } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import type { AssignmentInput } from './assignment.js';
-import { assignRequestId, changeRequestId, workerDoneRequestId } from './work-ids.js';
+import { assignRequestId, changeRequestId, workerDoneRequestId, workerMessageRequestId } from './work-ids.js';
 import { foldChange, type FoldedChange } from './change-fold.js';
 import { executionConversationId } from '../domain/types.js';
 import type { ThreadDoc } from './docs.js';
@@ -256,6 +257,12 @@ export class WorkService {
     if (!conversation) return { ok: false, message: '任务会话不存在' };
     // Same reason as `sendUserMessage`: this conversation was opened by id, not handed out by `ensureDmThread`.
     await this.deps.threads.ensureMaxTurns(execConversation);
+    // A backgrounded task's addendum is addressed to the *executor*, not to its worker (D60): say so in the text, because
+    // the executor is the one that has to relay it (`message_worker`). Without this line the executor tends to treat a
+    // delegator's addendum as a fresh instruction and does the work again in the foreground.
+    const text = task.workerConversationId
+      ? `这是任务 #${task.id}「${task.title}」的追加要求（该任务的后台执行正在进行，请用 message_worker 转达给你的后台执行，不要在这个会话里重做一遍）：\n\n${input.text}`
+      : input.text;
 
     // An interrupt withdraws this task's own hand-off while it is still queued (the spec has not been picked up yet).
     // It is the *before-start* variant of a change; the rest of the path is the same and folds the same way.
@@ -284,7 +291,7 @@ export class WorkService {
     // The base places one steer per tool round, so two queued changes would be executed in order — the abandoned one
     // first. The token is opaque and internal (never shown); it is only how the next change finds this one again.
     const token = randomUUID();
-    const change = await this.admitChange(conversation, execConversation, input, token, mode, ctx);
+    const change = await this.admitChange(conversation, execConversation, { ...input, text }, token, mode, ctx);
     this.recordPendingChange(task.id, token);
     // Nothing here touches the worker's round bookkeeping: this message went to the executor's dm, and a background
     // round is only started by `messageWorker` (D58). Marking this submission as a round would make the suspended
@@ -300,7 +307,10 @@ export class WorkService {
             : '';
     const withdrawnHandoff =
       handoff === 'aborted' ? `已撤回任务 #${task.id} 排队中的派发（原指令未执行）。` : '';
-    const delivery = `已投递到任务 #${task.id}（${change.used}）。`;
+    const relay = task.workerConversationId
+      ? '该任务的后台执行正在进行，已要求执行方用 message_worker 转达给它，它不会在这个会话里重做。'
+      : '';
+    const delivery = `已投递到任务 #${task.id}（${change.used}）。${relay}`;
     const when = change.used === 'steer' ? '它会在当前工具轮结束后看到。' : '它会在这一轮结束后被处理。';
     return {
       ok: true,
@@ -628,34 +638,84 @@ export class WorkService {
     const workerConversationId = pick.workerConversationId!;
     const conversation = await this.deps.harness().conversation(conversationIdOf(workerConversationId), ctx);
     if (!conversation) return { ok: false, message: '后台会话不存在' };
-    const submission = await conversation.submit(
-      {
-        type: 'input',
-        content: input.text,
-        // The worker may still be finishing its round: queue behind it instead of failing.
-        whenBusy: 'followUp',
-        entry: {
-          kind: 'app.bot-message',
-          data: {
-            from: pick.toBotId,
-            to: pick.toBotId,
-            text: input.text,
-            direction: 'request',
-            taskId: pick.id,
-            at: Date.now(),
-          },
-        },
-      },
-      ctx,
-    );
-    // A new instruction starts a new round: the suspended assignment reports it when it ends (D57).
-    this.deps.db.setWorkerRound(pick.id, String(submission.id));
-    return { ok: true, taskId: pick.id, message: `已投给任务 #${pick.id} 的后台会话（第 ${submission.id} 条）。` };
+
+    // One instruction at a time, folded exactly like a direction change (D55): admit the new one, then withdraw the
+    // previous one **if it is still queued**. A worker places one steer per tool round, so two queued instructions
+    // would be executed in order — the abandoned one first.
+    const token = randomUUID();
+    const workerKey = conversationIdOf(workerConversationId);
+    const previousToken = this.deps.db.workerMessage(pick.id);
+    const previousId = previousToken
+      ? await this.deps.harness().commit(async (tx) => {
+          const record = await tx.submissionByRequest(workerKey, workerMessageRequestId(pick.id, previousToken));
+          return record?.id;
+        }, ctx)
+      : undefined;
+    // Read before submitting: an instruction that lands in a round already running belongs to that round, an
+    // instruction that starts a round *is* the round. Getting this wrong either reports a round the worker is still
+    // running (a wake-up that says "finished" too early) or never reports the round this message started.
+    const before = await this.deps.harness().snapshot(LiveDoc, workerKey, ctx);
+    const roundInFlight = Boolean((before as { run?: unknown } | undefined)?.run);
+    const folded = await foldChange({
+      hasPrevious: previousId !== undefined,
+      submit: () => this.admitWorkerMessage(conversation, pick, input.text, token, ctx),
+      abortPrevious: () => this.deps.harness().abortSubmission(previousId, ctx, workerKey),
+    });
+    this.deps.db.setWorkerMessage(pick.id, token);
+    if (!roundInFlight) this.deps.db.setWorkerRound(pick.id, String(folded.submission.id));
+
+    const previous =
+      folded.previous === 'aborted'
+        ? '上一条还排着队，已撤回，后台不会再执行它。'
+        : folded.previous === 'already_placed'
+          ? '上一条后台已经取走、撤不回来，它和这一条都会被处理。'
+          : folded.previous === 'settled'
+            ? '上一条已经在这一轮里被执行过了。'
+            : '';
+    const when = folded.used === 'steer' ? '后台会在当前工具轮结束后看到它。' : '后台会在这一轮结束后处理它。';
+    return {
+      ok: true,
+      taskId: pick.id,
+      message: `已投给任务 #${pick.id} 的后台执行（第 ${folded.submission.id} 条）。${previous}${when}`,
+    };
   }
 
   /**
-   * The executor stops the **background execution of its own task** and nothing else (D59): the worker's current round
-   * ends, anything still queued in that conversation is withdrawn, and the board row is left untouched — still
+   * Admit one instruction into the worker conversation, preferring `steer` (a worker inserted mid-round is worth more
+   * than one queued behind a long round) and falling back to `followUp` when the run is not at a tool boundary.
+   */
+  private async admitWorkerMessage(
+    conversation: Conversation,
+    task: BoardTask,
+    text: string,
+    token: string,
+    context: Context,
+  ): Promise<{ submission: Submission; used: 'steer' | 'followUp' }> {
+    const send = (whenBusy: 'steer' | 'followUp') =>
+      conversation.submit(
+        {
+          type: 'input',
+          content: text,
+          whenBusy,
+          requestId: workerMessageRequestId(task.id, token),
+          entry: {
+            kind: 'app.bot-message',
+            data: { from: task.toBotId, to: task.toBotId, text, direction: 'request', taskId: task.id, at: Date.now() },
+          },
+        },
+        context,
+      );
+    try {
+      return { submission: await send('steer'), used: 'steer' };
+    } catch (error) {
+      if (!(error instanceof ConversationBusy)) throw error;
+      return { submission: await send('followUp'), used: 'followUp' };
+    }
+  }
+
+  /**
+   * The executor stops the **background execution of its own task** and nothing else (D59/D60): the worker's current
+   * round ends, anything still queued in that conversation is withdrawn, and the board row is left untouched — still
    * `running`, because the task itself is still alive and the executor decides what happens next.
    *
    * Same ownership gate as `messageWorker`: the task must be live, must have a worker, and its `conversationId` must be
@@ -663,7 +723,7 @@ export class WorkService {
    * conversation only: ownership edges point down, so the assignment that owns the worker keeps running and still
    * reports the round's ending through `worker-done` (D57).
    */
-  async stopWorker(input: {
+  async cancelWorker(input: {
     conversationId: string;
     taskId?: string;
   }): Promise<{ ok: boolean; message: string; taskId?: string }> {

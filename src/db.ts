@@ -52,6 +52,7 @@ export class BotDb {
         announced_answer TEXT,
         announced_status TEXT,
         pending_change_id TEXT,
+        worker_message_id TEXT,
         worker_round_submission TEXT,
         worker_rounds INTEGER NOT NULL DEFAULT 0,
         runtime_task_id TEXT,
@@ -117,6 +118,7 @@ export class BotDb {
       ['announced_answer', 'TEXT'],
       ['announced_status', 'TEXT'],
       ['pending_change_id', 'TEXT'],
+      ['worker_message_id', 'TEXT'],
       ['worker_round_submission', 'TEXT'],
       ['worker_rounds', 'INTEGER NOT NULL DEFAULT 0'],
     ] as const) {
@@ -204,6 +206,23 @@ export class BotDb {
 
   setPendingChange(taskId: string, token: string | null): void {
     this.db.prepare('UPDATE tasks SET pending_change_id = ? WHERE id = ?').run(token, taskId);
+  }
+
+  /**
+   * The token of the instruction the executor last sent into its own worker (D60), used to withdraw the previous one
+   * while it is still queued. Same rule as `pendingChange()`: internal plumbing, never part of `BoardTask`, never
+   * serialized to the UI or read by a tool result.
+   */
+  workerMessage(taskId: string): string | undefined {
+    const row = this.db.prepare('SELECT worker_message_id FROM tasks WHERE id = ?').get(taskId) as
+      | { worker_message_id: string | null }
+      | undefined;
+    const token = row?.worker_message_id;
+    return token === null || token === undefined ? undefined : String(token);
+  }
+
+  setWorkerMessage(taskId: string, token: string | null): void {
+    this.db.prepare('UPDATE tasks SET worker_message_id = ? WHERE id = ?').run(token, taskId);
   }
 
   /**

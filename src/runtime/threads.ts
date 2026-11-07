@@ -156,7 +156,9 @@ export class ThreadService {
       // 后台执行归执行方自己管（D54/D57/D59）。这些提示住在 dm 这一支，因为 M1 起每个任务都跑在目标 Bot 自己的 dm 里
       // —— 放在 `kind: 'task'` 那一支只有 worker 会话看得见，而 worker 既收不到 worker-done，也不需要宣布结论。
       lines.push('你自己转出去的后台执行（continue_in_background）由你负责验收：收到以「[任务 #… 后台一轮结束]」开头的消息，表示那一轮结束了、不是整个任务完成 —— 满意就 finish_task 把结论发回派活方（summary 就是对方读到的正文），不满意可以继续迭代、用 message_worker 给同一个 worker 补话。转过后台的任务只有 finish_task 会真正收尾。');
-      lines.push('后台方向错了、或没必要让它跑完时：先 stop_background 停掉那一轮（任务本身不停，也不通知别人），再决定下一步 —— 换方案重开一轮、回到前台自己做、或者 finish_task 宣布失败。不要等它跑完再说。');
+      // 转达（D60）：派活方的追加只到你的 dm，转给后台是你的事，不是重做一遍。
+      lines.push('收到针对某个后台任务的追加要求（「任务 #x 的追加要求」那段话、或 message_task 的 bot 卡片）时：用 message_worker 把它转给那个任务的后台执行（连续两条只会留最新一条），不要在这个会话里把活重做一遍；只有当你自己就能结论、不需要后台继续时，才直接 finish_task。');
+      lines.push('后台方向错了、或没必要让它跑完时：先 cancel_worker 停掉那一轮（任务本身不停，也不通知别人），再决定下一步 —— 换方案重开一轮、回到前台自己做、或者 finish_task 宣布失败。不要等它跑完再说。');
     }
     // 沟通风格：默认建议，写在这里而不是每个前台文案里，Bot 才能自己说出「收到了什么任务、在做什么」。
     lines.push(

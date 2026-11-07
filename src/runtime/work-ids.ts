@@ -25,6 +25,11 @@ export const CHANGE_PREFIX = 'change:';
  * a request id.
  */
 export const WORKER_DONE_PREFIX = 'workerdone:';
+/**
+ * Prefix of a message the executor sends into its own worker (D60). The suffix is an opaque token: it exists so the
+ * *next* instruction can find this one and withdraw it while it is still queued (same fold as `change:`, D55).
+ */
+export const WORKER_MESSAGE_PREFIX = 'wmsg:';
 
 /** `assign:<boardTaskId>` — the hand-off submission of a task. */
 export const assignRequestId = (taskId: string): string => `${ASSIGN_PREFIX}${taskId}`;
@@ -42,6 +47,9 @@ export const workerSpecRequestId = (taskId: string, round: number): string =>
   `${WORKER_SPEC_PREFIX}${taskId}:${round}`;
 /** `change:<boardTaskId>:<token>` — one direction change. The token is opaque and never shown to a model. */
 export const changeRequestId = (taskId: string, token: string): string => `${CHANGE_PREFIX}${taskId}:${token}`;
+/** `wmsg:<boardTaskId>:<token>` — one instruction to the task's own worker. The token is opaque and never shown. */
+export const workerMessageRequestId = (taskId: string, token: string): string =>
+  `${WORKER_MESSAGE_PREFIX}${taskId}:${token}`;
 /** `workerdone:<workerConversationId>:<round>` — the wake-up for one finished background round (D57). */
 export const workerDoneRequestId = (workerConversationId: string, round: string): string =>
   `${WORKER_DONE_PREFIX}${workerConversationId}:${round}`;
