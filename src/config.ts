@@ -35,6 +35,8 @@ export const PATHS = {
   security: path.join(DATA_DIR, 'security.yaml'),
   /** Global runtime settings. Compaction lives here; bots may override it in `bot.yaml`. */
   settings: path.join(DATA_DIR, 'settings.yaml'),
+  /** Global remote environments pool. */
+  environments: path.join(DATA_DIR, 'environments.yaml'),
   bots: path.join(DATA_DIR, 'bots'),
   /** Named bot-list folders: a sidebar grouping only. */
   groups: path.join(DATA_DIR, 'groups.yaml'),

@@ -33,6 +33,14 @@ import type { CreateScheduledTaskInput, UpdateScheduledTaskPatch } from './runti
 import { createLogger } from './log.js';
 import type { MemoryOp, MemoryScope } from './memory/store.js';
 import type { BotConfig, ThinkingLevel } from './domain/types.js';
+import {
+  deleteEnvironment,
+  getEnvironment,
+  listEnvironments,
+  upsertEnvironment,
+  validateEnvironmentConfig,
+  type RemoteEnvironmentConfig,
+} from './domain/environments.js';
 import { HostKeyChangedError, HostKeyUnknownError, SshError } from '@earendil-works/pi-env';
 
 const log = createLogger('server');
@@ -395,18 +403,62 @@ app.patch('/api/bots/:id', async (c) => {
 app.delete('/api/bots/:id', async (c) => {
   const id = c.req.param('id');
   if (!platform.store.getBot(id)) return c.json({ error: 'Bot 不存在' }, 404);
-  platform.closeSshConnection(id);
   await platform.deleteScheduledTasksForBot(id);
   platform.store.deleteBot(id);
   return c.json({ ok: true });
 });
 
-// ------------------------------------------------------------------- execution (SSH / pi-env)
-app.post('/api/bots/:id/execution/scan', async (c) => {
-  const botId = c.req.param('id');
-  if (!platform.store.getBot(botId)) return c.json({ error: 'Bot 不存在' }, 404);
+// ----------------------------------------------------------- environments (SSH / pi-env)
+function maskEnvironment(env: RemoteEnvironmentConfig) {
+  return {
+    id: env.id,
+    name: env.name,
+    description: env.description,
+    host: env.host,
+    port: env.port,
+    user: env.user,
+    cwd: env.cwd,
+    hasIdentityFile: Boolean(env.identityFile),
+  };
+}
+
+app.get('/api/environments', (c) => {
+  return c.json(listEnvironments().map(maskEnvironment));
+});
+
+app.put('/api/environments/:id', async (c) => {
+  const id = c.req.param('id');
+  const body = ((await c.req.json().catch(() => ({}))) || {}) as Partial<RemoteEnvironmentConfig>;
+  const candidate = {
+    ...body,
+    id,
+  };
   try {
-    const result = await platform.scanExecutionHostKey(botId);
+    validateEnvironmentConfig(candidate);
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+  platform.closeEnvironmentConnection(id);
+  const saved = upsertEnvironment(candidate);
+  return c.json(maskEnvironment(saved));
+});
+
+app.delete('/api/environments/:id', (c) => {
+  const id = c.req.param('id');
+  const existing = getEnvironment(id);
+  if (!existing) {
+    return c.json({ error: '运行环境不存在' }, 404);
+  }
+  platform.closeEnvironmentConnection(id);
+  deleteEnvironment(id);
+  return c.json({ ok: true });
+});
+
+app.post('/api/environments/:id/scan', async (c) => {
+  const id = c.req.param('id');
+  if (!getEnvironment(id)) return c.json({ error: '运行环境不存在' }, 404);
+  try {
+    const result = await platform.scanEnvironmentHostKey(id);
     return c.json(result);
   } catch (err) {
     if (err instanceof HostKeyChangedError) {
@@ -419,15 +471,15 @@ app.post('/api/bots/:id/execution/scan', async (c) => {
   }
 });
 
-app.post('/api/bots/:id/execution/accept', async (c) => {
-  const botId = c.req.param('id');
-  if (!platform.store.getBot(botId)) return c.json({ error: 'Bot 不存在' }, 404);
+app.post('/api/environments/:id/accept', async (c) => {
+  const id = c.req.param('id');
+  if (!getEnvironment(id)) return c.json({ error: '运行环境不存在' }, 404);
   const body = ((await c.req.json().catch(() => ({}))) || {}) as { lines?: string[] };
   if (!Array.isArray(body.lines) || body.lines.length === 0) {
     return c.json({ error: '缺少主机密钥行 (lines)', code: 'invalid_lines' }, 400);
   }
   try {
-    await platform.acceptExecutionHostKey(botId, body.lines);
+    await platform.acceptEnvironmentHostKey(id, body.lines);
     return c.json({ ok: true });
   } catch (err) {
     if (err instanceof HostKeyChangedError) {
@@ -437,22 +489,22 @@ app.post('/api/bots/:id/execution/accept', async (c) => {
   }
 });
 
-app.post('/api/bots/:id/execution/forget', async (c) => {
-  const botId = c.req.param('id');
-  if (!platform.store.getBot(botId)) return c.json({ error: 'Bot 不存在' }, 404);
+app.post('/api/environments/:id/forget', async (c) => {
+  const id = c.req.param('id');
+  if (!getEnvironment(id)) return c.json({ error: '运行环境不存在' }, 404);
   try {
-    await platform.forgetExecutionHostKey(botId);
+    await platform.forgetEnvironmentHostKey(id);
     return c.json({ ok: true });
   } catch (err) {
     return c.json({ error: err instanceof Error ? err.message : String(err), code: 'forget_failed' }, 400);
   }
 });
 
-app.post('/api/bots/:id/execution/probe', async (c) => {
-  const botId = c.req.param('id');
-  if (!platform.store.getBot(botId)) return c.json({ error: 'Bot 不存在' }, 404);
+app.post('/api/environments/:id/probe', async (c) => {
+  const id = c.req.param('id');
+  if (!getEnvironment(id)) return c.json({ error: '运行环境不存在' }, 404);
   try {
-    const result = await platform.probeExecution(botId);
+    const result = await platform.probeEnvironment(id);
     return c.json({ ok: true, ...result });
   } catch (err) {
     if (err instanceof HostKeyUnknownError) {

@@ -5,15 +5,6 @@ import type { Context, JsonValue } from '@earendil-works/chord';
 import { Harness, createRegistry, InboxDoc } from '@earendil-works/pi-durable';
 import type { Conversation, ConversationId, ConversationView, Cursor, EntryId, EntryRecord, Extension, SubmissionId, TaskId, Tx } from '@earendil-works/pi-durable';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
-import {
-  RemoteExecutionEnv,
-  acceptHostKey,
-  connectSsh,
-  forgetHostKey,
-  scanHostKey,
-  sshConnection,
-  type SshTarget,
-} from '@earendil-works/pi-env';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { PATHS, ensureDir } from '../config.js';
 import { ATTACHMENT_GUIDE_TEXT, ATTACHMENT_NOTE_MARK, displayMessage, modelContent, storeAttachments } from '../attachments.js';
@@ -36,6 +27,7 @@ import { savePluginsFile } from '../domain/plugins.js';
 import type { PluginsFile } from '../domain/plugins.js';
 import { saveSecurityPolicy } from '../domain/security.js';
 import type { SecurityPolicy } from '../domain/security.js';
+import { getEnvironment } from '../domain/environments.js';
 import type { BotConfig, BoardTask, GlobalChange, ScheduledTask, ScheduledTaskRun, TaskStatus } from '../domain/types.js';
 import { executionConversationId } from '../domain/types.js';
 import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
@@ -52,6 +44,7 @@ import { AppThread, AppThreadIndex } from './docs.js';
 import type { ThreadDoc } from './docs.js';
 import { EventBus } from './events.js';
 import { SchedulerService, type CreateScheduledTaskInput, type UpdateScheduledTaskPatch } from './scheduler.js';
+import { EnvironmentsPool } from './environments-pool.js';
 import { createSelfRunTask, WorkService } from './work.js';
 import { conversationIdOf, conversationKey, entryIdOf } from './ids.js';
 import { ModelManager } from './models.js';
@@ -196,88 +189,30 @@ export class Platform {
   private readonly work: WorkService;
   /** Per-bot scheduled tasks & durable worker runner (`scheduler.ts`). */
   readonly scheduler: SchedulerService;
+  readonly environmentsPool = new EnvironmentsPool(PATHS.data);
   private readonly migrations: ReturnType<typeof createMigrations>;
   private readonly approvals: ReturnType<typeof createApprovals>;
   private services!: PluginServices;
-  private sshConnections = new Map<
-    string,
-    {
-      handle: ReturnType<typeof sshConnection>;
-      key: string;
-    }
-  >();
 
-  buildSshTarget(bot: BotConfig): SshTarget {
-    const ssh = bot.execution?.ssh;
-    if (!ssh) throw new Error(`Bot ${bot.id} 未配置 SSH 参数`);
-    const knownHostsFile = path.join(PATHS.data, 'ssh', 'known_hosts');
-    ensureDir(path.dirname(knownHostsFile));
-    return {
-      host: ssh.host,
-      user: ssh.user || undefined,
-      port: ssh.port || undefined,
-      identityFile: ssh.identityFile
-        ? ssh.identityFile.startsWith('~/')
-          ? path.join(os.homedir(), ssh.identityFile.slice(2))
-          : ssh.identityFile
-        : undefined,
-      knownHostsFile,
-      hostKeyAlias: `pi-env-${bot.id}`,
-    };
+  async scanEnvironmentHostKey(envId: string): Promise<{ lines: string[]; fingerprints: string[] }> {
+    const env = getEnvironment(envId);
+    if (!env) throw new Error(`运行环境不存在: ${envId}`);
+    return await this.environmentsPool.scanHostKey(env);
   }
 
-  getOrCreateSshConnection(bot: BotConfig): ReturnType<typeof sshConnection> {
-    const target = this.buildSshTarget(bot);
-    const key = JSON.stringify(target);
-    const existing = this.sshConnections.get(bot.id);
-    if (existing && existing.key === key) {
-      return existing.handle;
-    }
-    if (existing) {
-      try {
-        existing.handle.connection.close();
-      } catch {
-        // ignore
-      }
-      this.sshConnections.delete(bot.id);
-    }
-    const handle = sshConnection(target);
-    this.sshConnections.set(bot.id, { handle, key });
-    return handle;
+  async acceptEnvironmentHostKey(envId: string, lines: readonly string[]): Promise<void> {
+    const env = getEnvironment(envId);
+    if (!env) throw new Error(`运行环境不存在: ${envId}`);
+    await this.environmentsPool.acceptHostKey(env, lines);
   }
 
-  closeSshConnection(botId: string): void {
-    const existing = this.sshConnections.get(botId);
-    if (existing) {
-      try {
-        existing.handle.connection.close();
-      } catch {
-        // ignore
-      }
-      this.sshConnections.delete(botId);
-    }
+  async forgetEnvironmentHostKey(envId: string): Promise<void> {
+    const env = getEnvironment(envId);
+    if (!env) throw new Error(`运行环境不存在: ${envId}`);
+    await this.environmentsPool.forgetHostKey(env);
   }
 
-  async scanExecutionHostKey(botId: string): Promise<{ lines: string[]; fingerprints: string[] }> {
-    const bot = this.store.requireBot(botId);
-    const target = this.buildSshTarget(bot);
-    return await scanHostKey(target);
-  }
-
-  async acceptExecutionHostKey(botId: string, lines: readonly string[]): Promise<void> {
-    const bot = this.store.requireBot(botId);
-    const target = this.buildSshTarget(bot);
-    await acceptHostKey(target, lines);
-  }
-
-  async forgetExecutionHostKey(botId: string): Promise<void> {
-    const bot = this.store.requireBot(botId);
-    const target = this.buildSshTarget(bot);
-    this.closeSshConnection(botId);
-    await forgetHostKey(target);
-  }
-
-  async probeExecution(botId: string): Promise<{
+  async probeEnvironment(envId: string): Promise<{
     platform: string;
     arch: string;
     home: string;
@@ -288,27 +223,13 @@ export class Platform {
       cwd: string;
     };
   }> {
-    const bot = this.store.requireBot(botId);
-    const target = this.buildSshTarget(bot);
-    const { connection, remote } = await connectSsh(target);
-    let daemonInfo: { version: string; pid: number; cwd: string } | undefined;
-    try {
-      const info = await connection.info();
-      daemonInfo = {
-        version: info.version,
-        pid: info.pid,
-        cwd: info.cwd,
-      };
-    } catch {
-      // ignore
-    }
-    return {
-      platform: remote.platform,
-      arch: remote.arch,
-      home: remote.home,
-      warnings: remote.warnings ?? [],
-      daemonInfo,
-    };
+    const env = getEnvironment(envId);
+    if (!env) throw new Error(`运行环境不存在: ${envId}`);
+    return await this.environmentsPool.probe(env);
+  }
+
+  closeEnvironmentConnection(envId: string): void {
+    this.environmentsPool.closeConnection(envId);
   }
 
   constructor() {
@@ -504,18 +425,6 @@ export class Platform {
               // ignore
             }
           }
-          const bot = botId ? this.store.getBot(botId) : undefined;
-          if (bot?.execution?.transport === 'ssh') {
-            if (!bot.execution.ssh) {
-              throw new Error(`Bot ${bot.id} 配置了 transport=ssh 但缺少 ssh 连接参数`);
-            }
-            const handle = this.getOrCreateSshConnection(bot);
-            return new RemoteExecutionEnv({
-              connection: handle.connection,
-              id: `pi-env:${bot.id}`,
-              cwd: bot.execution.ssh.cwd,
-            });
-          }
           return new NodeExecutionEnv({ cwd: target.cwd ?? process.cwd() });
         },
         settings: () => ({
@@ -635,14 +544,7 @@ export class Platform {
   }
 
   async stop(): Promise<void> {
-    for (const item of this.sshConnections.values()) {
-      try {
-        item.handle.connection.close();
-      } catch {
-        // ignore
-      }
-    }
-    this.sshConnections.clear();
+    this.environmentsPool.closeAll();
     this.scheduler.stop();
     for (const subscription of this.subscriptions.values()) subscription.stop();
     this.subscriptions.clear();
