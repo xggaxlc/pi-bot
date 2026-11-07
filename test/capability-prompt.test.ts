@@ -1,0 +1,208 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after } from 'node:test';
+import type { Extension } from '@earendil-works/pi-durable';
+import {
+  extractToolSummary,
+  renderCapabilityPrompt,
+} from '../src/runtime/capabilities.js';
+import { createCodingPlugin } from '../src/plugins/coding.js';
+import { createShellPlugin } from '../src/plugins/shell.js';
+import { createWebPlugin } from '../src/plugins/web.js';
+import { createTodoPlugin } from '../src/plugins/todo.js';
+
+// -----------------------------------------------------------------------------
+// 1. Pure unit tests for capabilities formatting & dynamic generation
+// -----------------------------------------------------------------------------
+
+test('extractToolSummary extracts clean first sentence within length limit', () => {
+  assert.equal(extractToolSummary(''), '');
+  assert.equal(extractToolSummary('   '), '');
+  assert.equal(
+    extractToolSummary('Query internal SQL database. Extra documentation below.\nMore lines.'),
+    'Query internal SQL database',
+  );
+  assert.equal(
+    extractToolSummary('执行自定义容器命令；请注意只读环境。'),
+    '执行自定义容器命令',
+  );
+  assert.equal(
+    extractToolSummary('A very long description that exceeds fifty characters without any punctuation marks in the sentence'),
+    'A very long description that exceeds fifty char…',
+  );
+});
+
+test('renderCapabilityPrompt returns empty string when no tools are present', () => {
+  const emptyExt: Extension = { name: 'empty' };
+  const extWithNoTools: Extension = { name: 'no-tools', tools: [] };
+  assert.equal(renderCapabilityPrompt([]), '');
+  assert.equal(renderCapabilityPrompt([emptyExt, extWithNoTools]), '');
+});
+
+test('renderCapabilityPrompt dynamically renders single and grouped tools', () => {
+  // Test with coding + shell + web + todo plugins
+  const coding = createCodingPlugin();
+  const shell = createShellPlugin();
+  const web = createWebPlugin();
+  const todo = createTodoPlugin();
+
+  const prompt = renderCapabilityPrompt([coding, shell, web, todo]);
+
+  assert.ok(prompt.startsWith('## 当前可用能力与工具'));
+  // Code & engineering category
+  assert.ok(prompt.includes('- 代码与工程：bash（执行 shell 命令）、read/write/edit（文件读写与精确替换）、list_dir（列出目录树）'));
+  // Web search category
+  assert.ok(prompt.includes('- 联网与检索：web_search（联网搜索）、web_fetch（抓取网页纯文本内容）'));
+  // Todo category
+  assert.ok(prompt.includes('- 待办管理：todo_write/todo_read（查看与更新会话待办事项）'));
+  // Other categories whose plugins are absent must not appear
+  assert.ok(!prompt.includes('任务协作'));
+  assert.ok(!prompt.includes('后台自主执行'));
+  assert.ok(!prompt.includes('记忆与知识'));
+  assert.ok(!prompt.includes('技能扩展'));
+});
+
+test('renderCapabilityPrompt handles partial grouped tools cleanly', () => {
+  // Only 'read' and 'edit' available (missing 'write')
+  const partialCoding: Extension = {
+    name: 'partial-coding',
+    tools: [
+      { name: 'read', description: 'Read file' } as never,
+      { name: 'edit', description: 'Edit file' } as never,
+    ],
+  };
+
+  const prompt = renderCapabilityPrompt([partialCoding]);
+  assert.ok(prompt.includes('- 代码与工程：read/edit（文件读写与精确替换）'));
+  assert.ok(!prompt.includes('write'));
+  assert.ok(!prompt.includes('bash'));
+  assert.ok(!prompt.includes('list_dir'));
+});
+
+test('renderCapabilityPrompt captures unrecognized tools in extension category', () => {
+  const customExt: Extension = {
+    name: 'custom-pack',
+    tools: [
+      {
+        name: 'custom_inspect',
+        description: 'Inspect cluster health status and node metrics. More docs here.',
+      } as never,
+      {
+        name: 'custom_deploy',
+        description: 'Trigger deployment pipeline',
+      } as never,
+    ],
+  };
+
+  const prompt = renderCapabilityPrompt([customExt]);
+  assert.ok(prompt.includes('## 当前可用能力与工具'));
+  assert.ok(
+    prompt.includes('- 扩展工具：custom_inspect（Inspect cluster health status and node metrics）、custom_deploy（Trigger deployment pipeline）'),
+  );
+});
+
+// -----------------------------------------------------------------------------
+// 2. Integration tests with platform, thread service & bot configs
+// -----------------------------------------------------------------------------
+
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-cap-test-'));
+process.env.PI_BOT_DATA = dataDir;
+process.env.PI_BOT_NO_SERVE = '1';
+
+const { platform } = await import('../src/server.js');
+
+after(async () => {
+  await platform.stop();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+test('full bot instructions include capability section before communication guidelines', () => {
+  const bot = platform.store.createBot({ name: 'CapBot' });
+  const change = platform.threadService.agentChangeFor(platform.store.getBot(bot.id)!, {
+    kind: 'dm',
+    title: 'CapBot',
+    depth: 0,
+  });
+
+  const instructions = String(change.instructions);
+
+  // Must contain capability section header
+  assert.ok(instructions.includes('## 当前可用能力与工具'), 'instructions contain capability header');
+
+  // Verify standard categories exist for default full-permission bot
+  assert.ok(instructions.includes('- 任务协作：'), 'includes task collaboration');
+  assert.ok(instructions.includes('assign_task（派发异步子任务给同伴）'));
+  assert.ok(instructions.includes('message_task（向进行中的任务补话或打断转向）'));
+  assert.ok(instructions.includes('cancel_task（中止任务）'));
+
+  assert.ok(instructions.includes('- 后台自主执行：'), 'includes background execution');
+  assert.ok(instructions.includes('continue_in_background（将耗时工作移入后台子 agent 执行）'));
+  assert.ok(instructions.includes('message_worker（向自己的后台 worker 补充指示）'));
+  assert.ok(instructions.includes('cancel_worker（中止当前后台轮次）'));
+  assert.ok(instructions.includes('finish_task（验收并宣布后台任务完成）'));
+
+  assert.ok(instructions.includes('- 代码与工程：'), 'includes code & engineering');
+  assert.ok(instructions.includes('bash（执行 shell 命令）'));
+  assert.ok(instructions.includes('read/write/edit（文件读写与精确替换）'));
+  assert.ok(instructions.includes('list_dir（列出目录树）'));
+
+  assert.ok(instructions.includes('- 记忆与知识：'), 'includes memory & knowledge');
+  assert.ok(instructions.includes('memory（读写当前 Bot 长期记忆事实）'));
+  assert.ok(instructions.includes('memory_search（语义与全文检索历史对话及记忆文件）'));
+
+  assert.ok(instructions.includes('- 任务看板与协作：'), 'includes task board & comm');
+  assert.ok(instructions.includes('get_task/list_tasks（查看任务状态与进度）'));
+  assert.ok(instructions.includes('send_message（发送普通即时消息给同伴）'));
+  assert.ok(instructions.includes('report_to_user（向用户推送进度简报）'));
+
+  assert.ok(instructions.includes('- 技能扩展：'), 'includes skills');
+  assert.ok(instructions.includes('skill_list/skill_read（查看与加载特定技能说明）'));
+
+  // Section order: capability prompt must come before ## 沟通风格
+  const capIndex = instructions.indexOf('## 当前可用能力与工具');
+  const styleIndex = instructions.indexOf('## 沟通风格');
+  assert.ok(capIndex > 0, 'capability header exists');
+  assert.ok(styleIndex > 0, 'style header exists');
+  assert.ok(capIndex < styleIndex, 'capability prompt sits before style guidelines');
+
+  // Neutrality contract: no hard-coded job titles in capabilities prompt
+  const capSection = instructions.slice(capIndex, styleIndex);
+  assert.ok(!capSection.includes('你是程序员'), 'neutral contract: no job title');
+  assert.ok(!capSection.includes('你是架构师'), 'neutral contract: no job title');
+  assert.ok(!capSection.includes('你是 PM'), 'neutral contract: no job title');
+});
+
+test('bot with stripped plugins dynamically drops corresponding capabilities', () => {
+  // Create a bot and strip coding and shell plugins
+  const created = platform.store.createBot({ name: 'RestrictedBot' });
+  const restrictedBot = platform.store.saveBot({
+    ...created,
+    plugins: {
+      remove: ['coding', 'shell', 'web'],
+    },
+  });
+
+  const change = platform.threadService.agentChangeFor(platform.store.getBot(restrictedBot.id)!, {
+    kind: 'dm',
+    title: 'RestrictedBot',
+    depth: 0,
+  });
+
+  const instructions = String(change.instructions);
+  assert.ok(instructions.includes('## 当前可用能力与工具'));
+
+  // Code & engineering must NOT appear since both coding and shell were removed
+  assert.ok(!instructions.includes('代码与工程'), 'code & engineering omitted when coding and shell removed');
+  assert.ok(!instructions.includes('bash（执行 shell 命令）'));
+  assert.ok(!instructions.includes('read/write/edit'));
+
+  // Web search must NOT appear
+  assert.ok(!instructions.includes('联网与检索'), 'web omitted when web plugin removed');
+  assert.ok(!instructions.includes('web_search'));
+
+  // But bot-comm and memory should still be present
+  assert.ok(instructions.includes('任务协作'));
+  assert.ok(instructions.includes('记忆与知识'));
+});

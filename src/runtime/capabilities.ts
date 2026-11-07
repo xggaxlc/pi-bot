@@ -1,0 +1,155 @@
+import type { Extension, ToolRegistration } from '@earendil-works/pi-durable';
+
+export interface ToolCapabilityItem {
+  /** Single tool name or multiple tool names grouped together (e.g. ['read', 'write', 'edit']) */
+  names: string[];
+  /** Short concise summary of what this tool or tool group does */
+  summary: string;
+}
+
+export interface CapabilityCategory {
+  id: string;
+  label: string;
+  items: ToolCapabilityItem[];
+}
+
+/**
+ * Predefined capability categories and their standard tool groupings.
+ * Ordered to provide a logical, consistent overview of capabilities.
+ */
+export const CAPABILITY_CATEGORIES: CapabilityCategory[] = [
+  {
+    id: 'task-collaboration',
+    label: '任务协作',
+    items: [
+      { names: ['assign_task'], summary: '派发异步子任务给同伴' },
+      { names: ['message_task'], summary: '向进行中的任务补话或打断转向' },
+      { names: ['cancel_task'], summary: '中止任务' },
+    ],
+  },
+  {
+    id: 'background-execution',
+    label: '后台自主执行',
+    items: [
+      { names: ['continue_in_background'], summary: '将耗时工作移入后台子 agent 执行' },
+      { names: ['message_worker'], summary: '向自己的后台 worker 补充指示' },
+      { names: ['cancel_worker'], summary: '中止当前后台轮次' },
+      { names: ['finish_task'], summary: '验收并宣布后台任务完成' },
+    ],
+  },
+  {
+    id: 'code-and-engineering',
+    label: '代码与工程',
+    items: [
+      { names: ['bash'], summary: '执行 shell 命令' },
+      { names: ['read', 'write', 'edit'], summary: '文件读写与精确替换' },
+      { names: ['list_dir'], summary: '列出目录树' },
+    ],
+  },
+  {
+    id: 'memory-and-knowledge',
+    label: '记忆与知识',
+    items: [
+      { names: ['memory'], summary: '读写当前 Bot 长期记忆事实' },
+      { names: ['memory_files'], summary: '读写主题记忆文件' },
+      { names: ['memory_search'], summary: '语义与全文检索历史对话及记忆文件' },
+      { names: ['session_read'], summary: '翻阅会话历史细节' },
+    ],
+  },
+  {
+    id: 'task-board-and-comm',
+    label: '任务看板与协作',
+    items: [
+      { names: ['get_task', 'list_tasks'], summary: '查看任务状态与进度' },
+      { names: ['send_message'], summary: '发送普通即时消息给同伴' },
+      { names: ['report_to_user'], summary: '向用户推送进度简报' },
+      { names: ['list_bots'], summary: '查看可协作的 Bot 列表' },
+    ],
+  },
+  {
+    id: 'skills',
+    label: '技能扩展',
+    items: [
+      { names: ['skill_list', 'skill_read'], summary: '查看与加载特定技能说明' },
+    ],
+  },
+  {
+    id: 'web',
+    label: '联网与检索',
+    items: [
+      { names: ['web_search'], summary: '联网搜索' },
+      { names: ['web_fetch'], summary: '抓取网页纯文本内容' },
+    ],
+  },
+  {
+    id: 'todo',
+    label: '待办管理',
+    items: [
+      { names: ['todo_write', 'todo_read'], summary: '查看与更新会话待办事项' },
+    ],
+  },
+];
+
+/**
+ * Extract a concise summary from an unknown tool's description.
+ */
+export function extractToolSummary(description?: string): string {
+  if (!description) return '';
+  const firstLine = description.split('\n')[0]?.trim() ?? '';
+  if (!firstLine) return '';
+  // Split on Chinese or English sentence boundary if present
+  const match = firstLine.match(/^([^。；;.]+)/);
+  let summary = (match ? match[1] : firstLine).trim();
+  if (summary.length > 50) {
+    summary = `${summary.slice(0, 47)}…`;
+  }
+  return summary;
+}
+
+/**
+ * Generate structured capability prompt lines based on available extensions and tools.
+ * Neutral, objective, and automatically updates as extensions/tools change.
+ */
+export function renderCapabilityPrompt(extensions: readonly Extension[]): string {
+  const toolMap = new Map<string, ToolRegistration>();
+  for (const ext of extensions) {
+    for (const tool of ext.tools ?? []) {
+      if (tool && tool.name) {
+        toolMap.set(tool.name, tool as ToolRegistration);
+      }
+    }
+  }
+
+  if (toolMap.size === 0) return '';
+
+  const coveredTools = new Set<string>();
+  const categoryLines: string[] = [];
+
+  for (const category of CAPABILITY_CATEGORIES) {
+    const renderedItems: string[] = [];
+    for (const item of category.items) {
+      const available = item.names.filter((name) => toolMap.has(name));
+      if (available.length > 0) {
+        for (const name of available) coveredTools.add(name);
+        renderedItems.push(`${available.join('/')}（${item.summary}）`);
+      }
+    }
+    if (renderedItems.length > 0) {
+      categoryLines.push(`- ${category.label}：${renderedItems.join('、')}`);
+    }
+  }
+
+  // Fallback for tools from custom or newly added plugins not yet in preconfigured categories
+  const remainingTools = [...toolMap.entries()].filter(([name]) => !coveredTools.has(name));
+  if (remainingTools.length > 0) {
+    const extraItems = remainingTools.map(([name, tool]) => {
+      const summary = extractToolSummary(tool.description);
+      return summary ? `${name}（${summary}）` : name;
+    });
+    categoryLines.push(`- 扩展工具：${extraItems.join('、')}`);
+  }
+
+  if (categoryLines.length === 0) return '';
+
+  return ['## 当前可用能力与工具', ...categoryLines].join('\n');
+}

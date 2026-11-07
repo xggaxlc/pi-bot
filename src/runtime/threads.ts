@@ -12,6 +12,7 @@ import type { MemoryStore } from '../memory/store.js';
 import type { BotConfig, ModelRef, ThinkingLevel, ThreadKind } from '../domain/types.js';
 import { AppMemory, AppThread, AppThreadIndex } from './docs.js';
 import { conversationIdOf, conversationKey } from './ids.js';
+import { renderCapabilityPrompt } from './capabilities.js';
 
 const log = createLogger('threads');
 
@@ -96,7 +97,7 @@ export class ThreadService {
       extensions,
       cwd: this.store.resolveCwd(bot),
       maxTurns: this.maxTurnsFor(bot),
-      instructions: this.instructionsFor(bot, thread),
+      instructions: this.instructionsFor(bot, thread, extensions),
     };
   }
 
@@ -132,7 +133,12 @@ export class ThreadService {
    * Prompt facts: who this bot is, who else exists, where it works, and what this thread is. Identity and
    * tone come from SOUL. Every bot is a peer of every other bot (see DECISIONS D21/D22).
    */
-  private instructionsFor(bot: BotConfig, thread: { kind: ThreadKind; title: string; depth: number; taskId?: string }): string {
+  instructionsFor(
+    bot: BotConfig,
+    thread: { kind: ThreadKind; title: string; depth: number; taskId?: string },
+    extensions?: readonly Extension[],
+  ): string {
+    const exts = extensions ?? this.extensionsFor(bot);
     // 名单是全部 Bot，不按归属过滤 —— 任意两个 Bot 之间都能直接派活/发消息，列出来才看得见对方。
     const peers = this.store
       .listBots()
@@ -166,6 +172,11 @@ export class ThreadService {
       lines.push('收到针对某个后台任务的追加要求（「任务 #x 的追加要求」那段话、或 message_task 的 bot 卡片）时：用 message_worker 把它转给那个任务的后台执行（连续两条只会留最新一条），不要在这个会话里把活重做一遍；只有当你自己就能结论、不需要后台继续时，才直接 finish_task。');
       lines.push('后台方向错了、或没必要让它跑完时：先 cancel_worker 停掉那一轮（任务本身不停，也不通知别人），再决定下一步 —— 换方案重开一轮、回到前台自己做、或者 finish_task 宣布失败。不要等它跑完再说。');
     }
+    const capabilityPrompt = renderCapabilityPrompt(exts);
+    if (capabilityPrompt) {
+      lines.push(capabilityPrompt);
+    }
+
     // 沟通风格：默认建议，写在这里而不是每个前台文案里，Bot 才能自己说出「收到了什么任务、在做什么」。
     lines.push(
       '## 沟通风格',
