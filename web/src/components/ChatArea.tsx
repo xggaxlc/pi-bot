@@ -15,7 +15,7 @@ import { ContextRing } from './ContextRing';
 import { SafetyApprovalCard } from './SafetyApprovalCard';
 import { RightTaskPanel } from './RightTaskPanel';
 import type { TopicsPanelData } from './TopicList';
-import { collapsesIntoDispatchCard } from '../lib/dispatchCollapse';
+import { collapsesIntoDispatchCard, isDispatchToolEntry } from '../lib/dispatchCollapse';
 import {
   Send,
   RotateCcw,
@@ -655,10 +655,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               </div>
             )}
             <h3 className="font-semibold text-zinc-800 text-sm mb-1">
-              向 {activeBot?.name || '智能体'} 发起对话
+              {allBots.length === 0 ? '还没有 Bot' : `向 ${activeBot?.name || '智能体'} 发起对话`}
             </h3>
             <p className="text-xs text-zinc-400 max-w-sm leading-relaxed">
-              这是与 {activeBot?.name || '智能体'} 的对话，还没有消息。它执行的协作任务会记录在下方。
+              {allBots.length === 0
+                ? '先在左侧创建一个 Bot，再开始对话。'
+                : `这是与 ${activeBot?.name || '智能体'} 的对话，还没有消息。它执行的协作任务会记录在下方。`}
             </p>
             {/* DM 线程是懒创建的、本身 0 条消息，产出都在 task 线程里；
                 这里把该 Bot 最近的任务列出来，避免看起来像坏了。无任务时整块不渲染。 */}
@@ -709,8 +711,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               const isNote = entry.role === 'note';
               const isTaskReport =
                 entry.role === 'user' && entry.text.trim().startsWith('[任务 #');
-              const isDispatchTool =
-                isTool && (entry.toolName === 'assign_task' || entry.toolName === 'delegate_task');
+              // 派发工具名单只有一处定义（`lib/dispatchCollapse.ts`）：这里手写会与折叠逻辑漂移。
+              const isDispatchTool = isDispatchToolEntry(entry);
               const isTaskDispatch = isNote || isDispatchTool;
 
               // Structured bot-to-bot message: peer and direction come from the entry fields. The row stays a

@@ -520,8 +520,19 @@ export default function App() {
       });
       const remaining = bots.filter((b) => b.id !== botId);
       setBots(remaining);
-      if (activeBotId === botId && remaining.length > 0) {
-        setActiveBotId(remaining[0].id);
+      if (activeBotId === botId) {
+        if (remaining.length > 0) {
+          setActiveBotId(remaining[0].id);
+        } else {
+          // 最后一个 Bot 被删掉：这些消息已经没有主人了。留着它们会让界面继续显示已删 Bot 的旧正文，
+          // 而且 `activeBot` 为空时没有任何入口能发消息。（切 Bot 的 effect 在 activeBotId 为 null 时直接 return，
+          // 不会替我们清。）
+          setActiveBotId(null);
+          setConversationId(null);
+          setEntries([]);
+          setTranscriptTruncated(false);
+          setLiveState(null);
+        }
       }
       await loadBootstrap();
     } catch (err: any) {

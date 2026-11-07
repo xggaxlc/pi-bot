@@ -459,10 +459,13 @@ export class Platform {
       const live = await this.liveState(conversationId);
       // Snapshot whatever is queued; which items were actually dropped is read back after the abort, per item.
       const queued = await this.snapshotQueuedInputs(conversationId);
+      // Which hand-offs are only *queued* has to be recorded before the abort: afterwards a withdrawn queued
+      // hand-off and an aborted in-flight one both read `unanswered` / `aborted`.
+      const pendingHandoffs = await this.queuedHandoffs(conversationId);
       const stopping = live.running ? conversation.abort(ctx) : Promise.resolve();
       if (live.running) this.releaseApprovals(conversationId);
       await stopping;
-      const interrupted = await this.markInterruptedHandoffs(conversationId);
+      const interrupted = await this.markInterruptedHandoffs(pendingHandoffs);
       const submission = await conversation.submit(
         {
           type: 'input',
@@ -573,9 +576,10 @@ export class Platform {
   async abortThread(conversationId: string): Promise<void> {
     const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
     if (!conversation) return;
-    await conversation.abort(ctx);
     // The stop button drops queued hand-offs for the same reason the interrupt does; close them too (D42).
-    await this.noteInterruptedHandoffs(conversation, await this.markInterruptedHandoffs(conversationId), ctx);
+    const pendingHandoffs = await this.queuedHandoffs(conversationId);
+    await conversation.abort(ctx);
+    await this.noteInterruptedHandoffs(conversation, await this.markInterruptedHandoffs(pendingHandoffs), ctx);
   }
 
   /**
@@ -1423,12 +1427,26 @@ export class Platform {
    * `queued`/`running` rows only: a `cancelled` row is `cancel_task`'s business, and a placed hand-off is
    * executing (its reason is not `aborted`), so it is left alone.
    */
-  private async markInterruptedHandoffs(conversationId: string): Promise<BoardTask[]> {
+  private async queuedHandoffs(conversationId: string): Promise<Array<{ row: BoardTask; submissionId: number }>> {
     const cid = conversationIdOf(conversationId);
-    const marked: BoardTask[] = [];
+    const queued: Array<{ row: BoardTask; submissionId: number }> = [];
     for (const row of this.db.listTasks({ status: ['queued', 'running'], limit: 500 })) {
       if (row.conversationId !== conversationId) continue;
       const submission = await this.harness.commit(async (tx) => tx.submissionByRequest(cid, `assign:${row.id}`), ctx);
+      // Only a delivery that never entered the transcript can be dropped: `placed` means the target dm took the
+      // hand-off and started answering it, so aborting the run leaves work that really ran (and its normal
+      // "unfinished" report applies). Recorded **before** the abort, because afterwards both look `unanswered`.
+      if (!submission || submission.type !== 'input' || submission.status !== 'queued') continue;
+      queued.push({ row, submissionId: Number(submission.id) });
+    }
+    return queued;
+  }
+
+  private async markInterruptedHandoffs(pending: Array<{ row: BoardTask; submissionId: number }>): Promise<BoardTask[]> {
+    const marked: BoardTask[] = [];
+    for (const { row, submissionId } of pending) {
+      const handle = await this.harness.submission(submissionId as SubmissionId, ctx);
+      const submission = await handle?.status(ctx);
       if (!submission || submission.type !== 'input') continue;
       if (submission.status !== 'unanswered' || submission.reason !== 'aborted') continue;
       const next: BoardTask = {
@@ -1443,7 +1461,7 @@ export class Platform {
       this.events.publish({ type: 'task', data: next });
       marked.push(next);
     }
-    if (marked.length > 0) log.warn(`interrupt withdrew ${marked.length} hand-off(s) in ${conversationId}`);
+    if (marked.length > 0) log.warn(`interrupt withdrew ${marked.length} hand-off(s): ${marked.map((row) => row.id).join(', ')}`);
     return marked;
   }
 
