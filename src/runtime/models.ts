@@ -8,6 +8,7 @@ import type { Api } from '@earendil-works/pi-ai';
 import { THINKING_LEVELS } from '../domain/types.js';
 import type { ModelInfo, ModelRef, ThinkingLevel } from '../domain/types.js';
 import { readGlobalSettings } from '../domain/settings.js';
+import { resolveModelsJsonPath } from '../domain/providers.js';
 import { createLogger } from '../log.js';
 
 const log = createLogger('models');
@@ -23,7 +24,7 @@ export class ModelManager {
 
   async init(): Promise<void> {
     if (this.initialized) return;
-    const modelsPath = path.join(os.homedir(), '.pi', 'agent', 'models.json');
+    const modelsPath = resolveModelsJsonPath();
     try {
       this.runtime = await ModelRuntime.create({
         modelsPath: fs.existsSync(modelsPath) ? modelsPath : undefined,
@@ -38,6 +39,19 @@ export class ModelManager {
       }
     }
     this.initialized = true;
+  }
+
+  /**
+   * Recreates the ModelRuntime instance from models.json and hot-reloads the catalog
+   * without needing to restart the server.
+   */
+  async reload(): Promise<void> {
+    const modelsPath = resolveModelsJsonPath();
+    const newRuntime = await ModelRuntime.create({
+      modelsPath: fs.existsSync(modelsPath) ? modelsPath : undefined,
+    } as never);
+    this.runtime = newRuntime;
+    log.info(`hot-reloaded ${this.list().length} models`);
   }
 
   get models(): ModelRuntime {
@@ -148,7 +162,7 @@ export class ModelManager {
 
   /** Provider ids declared in models.json. `null` when that file is absent: the caller shows the full chat catalog. */
   private configuredProviderIds(): Set<string> | null {
-    const modelsPath = path.join(os.homedir(), '.pi', 'agent', 'models.json');
+    const modelsPath = resolveModelsJsonPath();
     if (!fs.existsSync(modelsPath)) return null;
     try {
       const raw = JSON.parse(fs.readFileSync(modelsPath, 'utf8')) as { providers?: Record<string, unknown> };

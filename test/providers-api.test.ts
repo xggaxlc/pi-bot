@@ -1,0 +1,311 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after } from 'node:test';
+
+// 1. Strictly isolated test directories
+const testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-providers-test-'));
+const data = path.join(testDir, 'data');
+fs.mkdirSync(data, { recursive: true, mode: 0o700 });
+
+const modelsJsonPath = path.join(testDir, 'models.json');
+process.env.PI_BOT_DATA = data;
+process.env.PI_BOT_NO_SERVE = '1';
+process.env.PI_MODELS_PATH = modelsJsonPath;
+
+// Seed initial models.json with magpie configuration
+const initialMagpieConfig = {
+  $schema: 'https://pi.agent/models.json',
+  providers: {
+    magpie: {
+      name: 'Magpie Proxy',
+      api: 'openai-completions',
+      apiKey: 'magpie-secret-test-key-9999',
+      baseUrl: 'http://127.0.0.1:3425/v1',
+      compat: {
+        sendSessionAffinityHeaders: true,
+      },
+      models: [
+        {
+          id: 'remote-magpie/opencode-go/deepseek-v4.1-flash',
+          name: 'DeepSeek V4.1 Flash · Remote magpie',
+          contextWindow: 1000000,
+          reasoning: true,
+        },
+      ],
+    },
+  },
+};
+fs.writeFileSync(modelsJsonPath, JSON.stringify(initialMagpieConfig, null, 2), { mode: 0o600 });
+
+// 2. Mock HTTP server for probe endpoint testing
+let mockProbeStatus = 200;
+let lastProbeRequestHeaders: Record<string, string | string[] | undefined> = {};
+let lastProbeUrl = '';
+
+const mockServer = http.createServer((req, res) => {
+  lastProbeUrl = req.url || '';
+  lastProbeRequestHeaders = req.headers;
+  res.writeHead(mockProbeStatus, { 'content-type': 'application/json' });
+  if (mockProbeStatus === 200) {
+    res.end(JSON.stringify({ object: 'list', data: [{ id: 'mock-model' }] }));
+  } else {
+    res.end(JSON.stringify({ error: { message: 'Invalid API Key' } }));
+  }
+});
+
+await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+const mockServerAddress = mockServer.address() as { port: number };
+const mockBaseUrl = `http://127.0.0.1:${mockServerAddress.port}/v1`;
+
+const { app, platform } = await import('../src/server.js');
+const { readModelsJson } = await import('../src/domain/providers.js');
+
+after(async () => {
+  await platform.stop();
+  mockServer.close();
+  fs.rmSync(testDir, { recursive: true, force: true });
+});
+
+test('GET /api/providers returns configured providers without leaking raw apiKey', async () => {
+  const res = await app.request('/api/providers');
+  assert.equal(res.status, 200);
+
+  const providers = (await res.json()) as any[];
+  assert.ok(Array.isArray(providers));
+  assert.equal(providers.length, 1);
+
+  const magpie = providers.find((p) => p.id === 'magpie');
+  assert.ok(magpie);
+  assert.equal(magpie.name, 'Magpie Proxy');
+  assert.equal(magpie.api, 'openai-completions');
+  assert.equal(magpie.baseUrl, 'http://127.0.0.1:3425/v1');
+  assert.equal(magpie.hasKey, true);
+
+  // CRITICAL: Raw apiKey MUST NOT be leaked in the response
+  assert.equal(magpie.apiKey, undefined);
+  assert.ok(magpie.apiKeyMask);
+  assert.ok(magpie.apiKeyMask.includes('...') || magpie.apiKeyMask.includes('•'));
+  assert.equal(magpie.apiKeyEnv, undefined);
+
+  // Models summary
+  assert.ok(Array.isArray(magpie.models));
+  assert.equal(magpie.models.length, 1);
+  assert.equal(magpie.models[0].id, 'remote-magpie/opencode-go/deepseek-v4.1-flash');
+  assert.equal(magpie.models[0].contextWindow, 1000000);
+  assert.equal(magpie.models[0].reasoning, true);
+});
+
+test('PUT /api/providers/:id validates parameters properly', async () => {
+  // 1. Invalid provider id
+  const resInvalidId = await app.request('/api/providers/invalid%2Fid', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'test' }),
+  });
+  assert.equal(resInvalidId.status, 400);
+
+  // 2. Unsupported API protocol
+  const resInvalidApi = await app.request('/api/providers/test-bad-api', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ api: 'unsupported-proto', models: [{ id: 'm1' }] }),
+  });
+  assert.equal(resInvalidApi.status, 400);
+  const errJson = (await resInvalidApi.json()) as { error: string };
+  assert.match(errJson.error, /不支持的 API 协议类型/);
+
+  // 3. Custom provider with empty models array is rejected
+  const resEmptyModels = await app.request('/api/providers/custom-unregistered', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Custom',
+      api: 'openai-completions',
+      models: [],
+    }),
+  });
+  assert.equal(resEmptyModels.status, 400);
+  const errModelsJson = (await resEmptyModels.json()) as { error: string };
+  assert.match(errModelsJson.error, /自定义模型厂商必须提供至少一个模型配置/);
+});
+
+test('PUT /api/providers/:id adds a known provider with $ENV_VAR key, preserving existing providers and hot-reloads', async () => {
+  // Add deepseek (a known built-in provider in pi-ai) with $ENV_NAME
+  const res = await app.request('/api/providers/deepseek', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: 'DeepSeek Official',
+      apiKey: '$DEEPSEEK_API_KEY',
+    }),
+  });
+
+  assert.equal(res.status, 200);
+  const updated = (await res.json()) as any;
+  assert.equal(updated.id, 'deepseek');
+  assert.equal(updated.name, 'DeepSeek Official');
+  assert.equal(updated.hasKey, true);
+  assert.equal(updated.apiKeyEnv, '$DEEPSEEK_API_KEY');
+  assert.equal(updated.apiKeyMask, '$DEEPSEEK_API_KEY');
+  assert.equal(updated.apiKey, undefined);
+
+  // Verify atomic persistence in models.json on disk: magpie MUST still be intact!
+  const onDisk = readModelsJson(modelsJsonPath);
+  assert.ok(onDisk.providers?.magpie, 'existing magpie provider must be preserved intact');
+  assert.ok(
+    (onDisk.providers?.magpie as any).apiKey,
+    'magpie apiKey must not be corrupted or lost',
+  );
+  assert.ok(onDisk.providers?.deepseek);
+  assert.equal((onDisk.providers?.deepseek as any).apiKey, '$DEEPSEEK_API_KEY');
+
+  // Verify file mode on disk is restricted (0o600)
+  const stat = fs.statSync(modelsJsonPath);
+  assert.equal(stat.mode & 0o777, 0o600, 'models.json must have secure 0o600 permissions');
+
+  // Verify hot-reload: platform.models.list() now includes deepseek models immediately
+  const models = platform.models.list();
+  const deepseekModels = models.filter((m) => m.provider === 'deepseek');
+  assert.ok(deepseekModels.length > 0, 'hot-reloaded models must include deepseek built-in models');
+  assert.ok(deepseekModels.some((m) => m.id === 'deepseek-flash' || m.id.includes('deepseek')));
+});
+
+test('PUT /api/providers/:id creates a custom provider with models, and preserves key on subsequent update', async () => {
+  // 1. Create custom provider with custom models
+  const resCreate = await app.request('/api/providers/custom-company-llm', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Company Internal LLM',
+      api: 'openai-completions',
+      baseUrl: 'http://127.0.0.1:8080/v1',
+      apiKey: 'sk-internal-secret-token-abcdef',
+      models: [
+        {
+          id: 'company-fast-v1',
+          name: 'Company Fast V1',
+          contextWindow: 64000,
+          reasoning: true,
+        },
+      ],
+    }),
+  });
+  assert.equal(resCreate.status, 200);
+  const created = (await resCreate.json()) as any;
+  assert.equal(created.id, 'custom-company-llm');
+  assert.equal(created.hasKey, true);
+  assert.equal(created.apiKeyMask, 'sk-...cdef');
+  assert.equal(created.apiKey, undefined);
+
+  // Verify hot-reload includes custom-fast-v1
+  const modelsAfterAdd = platform.models.list();
+  assert.ok(modelsAfterAdd.some((m) => m.provider === 'custom-company-llm' && m.id === 'company-fast-v1'));
+
+  // 2. Update provider without sending apiKey (or sending the mask string)
+  const resUpdate = await app.request('/api/providers/custom-company-llm', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Company Internal LLM (Renamed)',
+      apiKey: created.apiKeyMask, // User didn't change the masked key
+      models: [
+        {
+          id: 'company-fast-v1',
+          name: 'Company Fast V1 Updated',
+          contextWindow: 128000,
+          reasoning: true,
+        },
+      ],
+    }),
+  });
+  assert.equal(resUpdate.status, 200);
+
+  // Check on disk: the real secret key was NOT overwritten with the mask string!
+  const onDisk = readModelsJson(modelsJsonPath);
+  assert.equal(
+    (onDisk.providers?.['custom-company-llm'] as any).apiKey,
+    'sk-internal-secret-token-abcdef',
+    'omitted/masked key submission must preserve existing raw secret',
+  );
+  assert.equal((onDisk.providers?.['custom-company-llm'] as any).name, 'Company Internal LLM (Renamed)');
+});
+
+test('POST /api/providers/:id/probe verifies connectivity without mutating configuration', async () => {
+  // 1. Success probe against mock server
+  mockProbeStatus = 200;
+  const resOk = await app.request('/api/providers/custom-company-llm/probe', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      baseUrl: mockBaseUrl,
+      apiKey: 'test-key-123',
+    }),
+  });
+  assert.equal(resOk.status, 200);
+  const jsonOk = (await resOk.json()) as any;
+  assert.equal(jsonOk.ok, true);
+  assert.equal(jsonOk.status, 200);
+  assert.equal(lastProbeUrl, '/v1/models');
+  assert.ok(String(lastProbeRequestHeaders['authorization']).startsWith('Bearer '));
+
+  // 2. Auth error probe
+  mockProbeStatus = 401;
+  const resAuthErr = await app.request('/api/providers/custom-company-llm/probe', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      baseUrl: mockBaseUrl,
+      apiKey: 'bad-key',
+    }),
+  });
+  assert.equal(resAuthErr.status, 200);
+  const jsonAuthErr = (await resAuthErr.json()) as any;
+  assert.equal(jsonAuthErr.ok, false);
+  assert.equal(jsonAuthErr.status, 401);
+  assert.match(jsonAuthErr.error, /HTTP 401/);
+
+  // 3. Network connection refused probe (non-existent port)
+  const resNetErr = await app.request('/api/providers/custom-company-llm/probe', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      baseUrl: 'http://127.0.0.1:49999/v1',
+    }),
+  });
+  assert.equal(resNetErr.status, 200);
+  const jsonNetErr = (await resNetErr.json()) as any;
+  assert.equal(jsonNetErr.ok, false);
+  assert.equal(jsonNetErr.status, 0);
+  assert.ok(jsonNetErr.error);
+
+  // Ensure probe never changed models.json on disk
+  const onDisk = readModelsJson(modelsJsonPath);
+  assert.equal((onDisk.providers?.['custom-company-llm'] as any).baseUrl, 'http://127.0.0.1:8080/v1');
+});
+
+test('DELETE /api/providers/:id removes provider and hot-reloads catalog', async () => {
+  const res = await app.request('/api/providers/custom-company-llm', {
+    method: 'DELETE',
+  });
+  assert.equal(res.status, 200);
+  const json = (await res.json()) as any;
+  assert.equal(json.ok, true);
+  assert.equal(json.id, 'custom-company-llm');
+
+  // Verify removed from models.json on disk
+  const onDisk = readModelsJson(modelsJsonPath);
+  assert.equal(onDisk.providers?.['custom-company-llm'], undefined);
+  assert.ok(onDisk.providers?.magpie, 'magpie must still remain');
+  assert.ok(onDisk.providers?.deepseek, 'deepseek must still remain');
+
+  // Verify hot-reload removes models from platform.models.list()
+  const models = platform.models.list();
+  assert.equal(
+    models.some((m) => m.provider === 'custom-company-llm'),
+    false,
+    'deleted provider models must no longer appear in catalog',
+  );
+});

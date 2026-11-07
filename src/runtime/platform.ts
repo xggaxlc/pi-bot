@@ -483,6 +483,11 @@ export class Platform {
     log.info('platform ready');
   }
 
+  /** Reloads the model catalog from models.json in-memory without service restart. */
+  async reloadModels(): Promise<void> {
+    await this.models.reload();
+  }
+
   async stop(): Promise<void> {
     this.scheduler.stop();
     for (const subscription of this.subscriptions.values()) subscription.stop();

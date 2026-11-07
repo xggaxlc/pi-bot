@@ -1,0 +1,469 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createLogger } from '../log.js';
+
+const log = createLogger('providers');
+
+export const KNOWN_APIS = new Set([
+  'openai-completions',
+  'openai-responses',
+  'openai-codex-responses',
+  'azure-openai-responses',
+  'anthropic-messages',
+  'google-generative-ai',
+  'google-vertex',
+  'bedrock-converse-stream',
+  'mistral-conversations',
+  'pi-messages',
+]);
+
+export const KNOWN_PROVIDERS = new Set([
+  'amazon-bedrock',
+  'ant-ling',
+  'anthropic',
+  'google',
+  'google-vertex',
+  'openai',
+  'azure',
+  'openai-codex',
+  'radius',
+  'typesafe',
+  'nvidia',
+  'deepseek',
+  'github-copilot',
+  'xai',
+  'groq',
+  'cerebras',
+  'openrouter',
+  'vercel-ai-gateway',
+  'zai',
+  'zai-coding-cn',
+  'mistral',
+  'minimax',
+  'minimax-cn',
+  'moonshotai',
+  'moonshotai-cn',
+  'huggingface',
+  'fireworks',
+  'together',
+  'baseten',
+  'opencode',
+  'opencode-go',
+  'kimi-coding',
+  'meta',
+  'cloudflare-workers-ai',
+  'cloudflare-ai-gateway',
+  'qwen-token-plan',
+  'qwen-token-plan-cn',
+  'qwen-token-plan-individual',
+  'xiaomi',
+  'xiaomi-token-plan-cn',
+  'xiaomi-token-plan-ams',
+  'xiaomi-token-plan-sgp',
+]);
+
+export interface ProviderModelInput {
+  id: string;
+  name?: string;
+  contextWindow?: number;
+  maxTokens?: number;
+  reasoning?: boolean;
+  input?: ('text' | 'image')[];
+  cost?: {
+    input?: number;
+    output?: number;
+    cacheRead?: number;
+    cacheWrite?: number;
+  };
+  compat?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface ProviderInput {
+  name?: string;
+  api?: string;
+  baseUrl?: string;
+  apiKey?: string | null;
+  headers?: Record<string, string>;
+  compat?: Record<string, unknown>;
+  models?: ProviderModelInput[];
+  [key: string]: unknown;
+}
+
+export interface ProviderSummaryModel {
+  id: string;
+  name: string;
+  contextWindow?: number;
+  reasoning?: boolean;
+}
+
+export interface ProviderSummary {
+  id: string;
+  name: string;
+  api?: string;
+  baseUrl?: string;
+  hasKey: boolean;
+  apiKeyEnv?: string;
+  apiKeyMask?: string;
+  headers?: Record<string, string>;
+  models: ProviderSummaryModel[];
+}
+
+export interface ModelsJsonFile {
+  $schema?: string;
+  providers?: Record<string, Record<string, unknown>>;
+  [key: string]: unknown;
+}
+
+/** Resolves the path to models.json, respecting PI_MODELS_PATH override. */
+export function resolveModelsJsonPath(): string {
+  if (process.env.PI_MODELS_PATH) {
+    return path.resolve(process.env.PI_MODELS_PATH);
+  }
+  return path.join(os.homedir(), '.pi', 'agent', 'models.json');
+}
+
+/** Read and parse models.json. Returns empty providers object if missing or corrupt. */
+export function readModelsJson(customPath?: string): ModelsJsonFile {
+  const filePath = customPath || resolveModelsJsonPath();
+  if (!fs.existsSync(filePath)) {
+    return { providers: {} };
+  }
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null) {
+      return { providers: {} };
+    }
+    return parsed as ModelsJsonFile;
+  } catch (error) {
+    log.warn(`reading models.json from ${filePath} failed:`, error);
+    return { providers: {} };
+  }
+}
+
+/**
+ * Atomically writes models.json using a temp file and fs.rename,
+ * ensuring secure permissions (0o600) and atomic file replacement.
+ */
+export function writeModelsJson(data: ModelsJsonFile, customPath?: string): void {
+  const filePath = customPath || resolveModelsJsonPath();
+  const dir = path.dirname(filePath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+
+  const content = JSON.stringify(data, null, 2) + '\n';
+  const tmpPath = `${filePath}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+
+  try {
+    fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
+    fs.chmodSync(tmpPath, 0o600);
+    fs.renameSync(tmpPath, filePath);
+  } catch (error) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore
+    }
+    throw error;
+  }
+}
+
+/** Masks an API key for safe display to the client. */
+export function maskApiKey(apiKey: string | undefined): {
+  hasKey: boolean;
+  apiKeyEnv?: string;
+  apiKeyMask?: string;
+} {
+  if (!apiKey || typeof apiKey !== 'string' || !apiKey.trim()) {
+    return { hasKey: false };
+  }
+  const trimmed = apiKey.trim();
+  if (trimmed.startsWith('$')) {
+    return {
+      hasKey: true,
+      apiKeyEnv: trimmed,
+      apiKeyMask: trimmed,
+    };
+  }
+  if (trimmed.length <= 8) {
+    return {
+      hasKey: true,
+      apiKeyMask: '••••••••',
+    };
+  }
+  const prefix = trimmed.slice(0, 3);
+  const suffix = trimmed.slice(-4);
+  return {
+    hasKey: true,
+    apiKeyMask: `${prefix}...${suffix}`,
+  };
+}
+
+/**
+ * Transforms a raw provider dictionary entry into a sanitized summary for frontend use.
+ * Never includes raw plaintext secrets.
+ */
+export function toProviderSummary(
+  id: string,
+  raw: Record<string, unknown>,
+  modelManager?: { models?: { getModels(p?: string): readonly any[] } },
+): ProviderSummary {
+  const apiKey = typeof raw.apiKey === 'string' ? raw.apiKey : undefined;
+  const masked = maskApiKey(apiKey);
+
+  let models: ProviderSummaryModel[] = [];
+  if (Array.isArray(raw.models)) {
+    models = raw.models
+      .filter((m) => m && typeof m === 'object' && typeof m.id === 'string')
+      .map((m: any) => ({
+        id: m.id,
+        name: m.name ?? m.id,
+        contextWindow: typeof m.contextWindow === 'number' ? m.contextWindow : undefined,
+        reasoning: typeof m.reasoning === 'boolean' ? m.reasoning : undefined,
+      }));
+  } else if (modelManager?.models) {
+    try {
+      const runtimeModels = modelManager.models.getModels(id);
+      if (Array.isArray(runtimeModels) && runtimeModels.length > 0) {
+        models = runtimeModels.map((m) => ({
+          id: m.id,
+          name: m.name ?? m.id,
+          contextWindow: typeof m.contextWindow === 'number' ? m.contextWindow : undefined,
+          reasoning: typeof m.reasoning === 'boolean' ? m.reasoning : undefined,
+        }));
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return {
+    id,
+    name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : id,
+    api: typeof raw.api === 'string' && raw.api.trim() ? raw.api.trim() : undefined,
+    baseUrl: typeof raw.baseUrl === 'string' && raw.baseUrl.trim() ? raw.baseUrl.trim() : undefined,
+    hasKey: masked.hasKey,
+    apiKeyEnv: masked.apiKeyEnv,
+    apiKeyMask: masked.apiKeyMask,
+    headers: raw.headers && typeof raw.headers === 'object' ? (raw.headers as Record<string, string>) : undefined,
+    models,
+  };
+}
+
+/** Lists all providers configured in models.json with masked keys and model summaries. */
+export function listProviders(
+  customPath?: string,
+  modelManager?: { models?: { getModels(p?: string): readonly any[] } },
+): ProviderSummary[] {
+  const data = readModelsJson(customPath);
+  const providers = data.providers || {};
+  const results: ProviderSummary[] = [];
+
+  for (const [id, raw] of Object.entries(providers)) {
+    if (!raw || typeof raw !== 'object') continue;
+    results.push(toProviderSummary(id, raw, modelManager));
+  }
+  return results;
+}
+
+/** Gets a single provider summary by id. */
+export function getProviderSummary(
+  providerId: string,
+  customPath?: string,
+  modelManager?: { models?: { getModels(p?: string): readonly any[] } },
+): ProviderSummary | undefined {
+  const data = readModelsJson(customPath);
+  const raw = data.providers?.[providerId];
+  if (!raw || typeof raw !== 'object') return undefined;
+  return toProviderSummary(providerId, raw, modelManager);
+}
+
+/**
+ * Saves (creates or updates) a provider in models.json.
+ * Preserves all other configured providers.
+ * If apiKey is omitted or matches the mask, keeps the existing apiKey.
+ */
+export function saveProvider(
+  providerId: string,
+  input: ProviderInput,
+  customPath?: string,
+): void {
+  const data = readModelsJson(customPath);
+  if (!data.providers || typeof data.providers !== 'object') {
+    data.providers = {};
+  }
+
+  const existing = data.providers[providerId] || {};
+  const existingApiKey = typeof existing.apiKey === 'string' ? existing.apiKey : undefined;
+
+  let nextApiKey: string | undefined = existingApiKey;
+  if (input.apiKey === null) {
+    nextApiKey = undefined;
+  } else if (typeof input.apiKey === 'string') {
+    const trimmed = input.apiKey.trim();
+    const existingMask = maskApiKey(existingApiKey).apiKeyMask;
+    // Update if non-empty and not matching the mask
+    if (trimmed && trimmed !== existingMask) {
+      nextApiKey = trimmed;
+    }
+  }
+
+  const updated: Record<string, unknown> = {
+    ...existing,
+  };
+
+  if (input.name !== undefined) updated.name = input.name.trim();
+  if (input.api !== undefined) updated.api = input.api.trim();
+  if (input.baseUrl !== undefined) updated.baseUrl = input.baseUrl.trim();
+  if (input.headers !== undefined) updated.headers = input.headers;
+  if (input.compat !== undefined) updated.compat = input.compat;
+  if (input.models !== undefined) updated.models = input.models;
+
+  if (nextApiKey !== undefined) {
+    updated.apiKey = nextApiKey;
+  } else {
+    delete updated.apiKey;
+  }
+
+  data.providers[providerId] = updated;
+  writeModelsJson(data, customPath);
+}
+
+/** Removes a provider from models.json. */
+export function deleteProvider(providerId: string, customPath?: string): boolean {
+  const data = readModelsJson(customPath);
+  if (!data.providers || !data.providers[providerId]) {
+    return false;
+  }
+  delete data.providers[providerId];
+  writeModelsJson(data, customPath);
+  return true;
+}
+
+export interface ProviderProbeInput {
+  baseUrl?: string;
+  apiKey?: string;
+  api?: string;
+  headers?: Record<string, string>;
+}
+
+export interface ProbeResult {
+  ok: boolean;
+  status: number;
+  error?: string;
+}
+
+/**
+ * Lightweight connectivity probe for a provider.
+ * Does not modify any configuration files.
+ */
+export async function probeProvider(
+  providerId: string,
+  draft?: ProviderProbeInput,
+  customPath?: string,
+): Promise<ProbeResult> {
+  const data = readModelsJson(customPath);
+  const saved = (data.providers?.[providerId] || {}) as Record<string, unknown>;
+
+  const savedApiKey = typeof saved.apiKey === 'string' ? saved.apiKey : undefined;
+  const savedMask = maskApiKey(savedApiKey).apiKeyMask;
+
+  let apiKey: string | undefined = savedApiKey;
+  if (draft?.apiKey && draft.apiKey !== savedMask) {
+    apiKey = draft.apiKey;
+  }
+
+  let resolvedKey = apiKey;
+  if (resolvedKey?.startsWith('$')) {
+    const envVar = resolvedKey.slice(1);
+    resolvedKey = process.env[envVar] || '';
+  }
+
+  const api = draft?.api || (typeof saved.api === 'string' ? saved.api : 'openai-completions');
+  const baseUrl =
+    (draft?.baseUrl || (typeof saved.baseUrl === 'string' ? saved.baseUrl : '')) ||
+    defaultBaseUrl(providerId);
+
+  if (!baseUrl) {
+    return {
+      ok: false,
+      status: 400,
+      error: `未配置 baseUrl，且无法识别厂商 ${providerId} 的默认地址`,
+    };
+  }
+
+  const cleanBase = baseUrl.trim().replace(/\/+$/, '');
+  const customHeaders: Record<string, string> = {
+    ...((saved.headers && typeof saved.headers === 'object' ? saved.headers : {}) as Record<string, string>),
+    ...(draft?.headers || {}),
+  };
+
+  let probeUrl: string;
+  const requestHeaders: Record<string, string> = { ...customHeaders };
+
+  if (api === 'anthropic-messages') {
+    probeUrl = `${cleanBase}/v1/models`;
+    if (resolvedKey) requestHeaders['x-api-key'] = resolvedKey;
+    requestHeaders['anthropic-version'] = '2023-06-01';
+  } else if (api === 'google-generative-ai') {
+    probeUrl = `${cleanBase}/v1beta/models${resolvedKey ? `?key=${encodeURIComponent(resolvedKey)}` : ''}`;
+  } else {
+    // OpenAI completions / responses / default
+    probeUrl = cleanBase.endsWith('/models') ? cleanBase : `${cleanBase}/models`;
+    if (resolvedKey) {
+      requestHeaders['authorization'] = `Bearer ${resolvedKey}`;
+    }
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('探测请求超时（5 秒）')), 5000);
+
+  try {
+    const res = await fetch(probeUrl, {
+      method: 'GET',
+      headers: requestHeaders,
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    if (res.ok) {
+      return { ok: true, status: res.status };
+    }
+    const text = await res.text().catch(() => '');
+    const snippet = text.slice(0, 200).trim();
+    return {
+      ok: false,
+      status: res.status,
+      error: `HTTP ${res.status}: ${res.statusText || snippet || '请求失败'}`,
+    };
+  } catch (err: any) {
+    clearTimeout(timer);
+    return {
+      ok: false,
+      status: 0,
+      error: err?.message || String(err),
+    };
+  }
+}
+
+function defaultBaseUrl(providerId: string): string {
+  switch (providerId) {
+    case 'openai':
+      return 'https://api.openai.com/v1';
+    case 'anthropic':
+      return 'https://api.anthropic.com';
+    case 'deepseek':
+      return 'https://api.deepseek.com';
+    case 'groq':
+      return 'https://api.groq.com/openai/v1';
+    case 'openrouter':
+      return 'https://openrouter.ai/api/v1';
+    case 'mistral':
+      return 'https://api.mistral.ai/v1';
+    default:
+      return '';
+  }
+}

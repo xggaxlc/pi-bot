@@ -19,6 +19,16 @@ import { TemplateExistsError, TemplateNotFoundError } from './domain/store.js';
 import { readModelCompaction, resolveSettings, SETTINGS } from './domain/settings.js';
 import { resolveDefaultTimezone } from './domain/cron.js';
 import { effectiveRules, loadSecurityPolicy, SECURITY_PRESETS } from './domain/security.js';
+import {
+  deleteProvider,
+  KNOWN_APIS,
+  KNOWN_PROVIDERS,
+  listProviders,
+  probeProvider,
+  readModelsJson,
+  saveProvider,
+  toProviderSummary,
+} from './domain/providers.js';
 import type { CreateScheduledTaskInput, UpdateScheduledTaskPatch } from './runtime/scheduler.js';
 import { createLogger } from './log.js';
 import type { MemoryOp, MemoryScope } from './memory/store.js';
@@ -60,6 +70,87 @@ app.get('/api/bootstrap', async (c) => {
 });
 
 app.get('/api/models', (c) => c.json(platform.models.list()));
+
+// ---------------------------------------------------------------- providers
+app.get('/api/providers', (c) => {
+  const providers = listProviders(undefined, platform.models);
+  return c.json(providers);
+});
+
+app.put('/api/providers/:id', async (c) => {
+  const rawId = c.req.param('id');
+  const id = decodeURIComponent(rawId || '').trim();
+  if (!id || !/^[a-zA-Z0-9_\-]+$/.test(id)) {
+    return c.json({ error: '无效的厂商 ID，只允许英文字母、数字、下划线与连字符' }, 400);
+  }
+
+  let body: any;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: '请求体必须是有效的 JSON' }, 400);
+  }
+
+  if (body.api && !KNOWN_APIS.has(body.api)) {
+    return c.json(
+      { error: `不支持的 API 协议类型: ${body.api}。可选类型: ${Array.from(KNOWN_APIS).join(', ')}` },
+      400,
+    );
+  }
+
+  if (!KNOWN_PROVIDERS.has(id)) {
+    if (!Array.isArray(body.models) || body.models.length === 0) {
+      return c.json(
+        { error: '自定义模型厂商必须提供至少一个模型配置（models 列表不能为空）' },
+        400,
+      );
+    }
+    for (const m of body.models) {
+      if (!m || typeof m !== 'object' || !m.id || typeof m.id !== 'string' || !m.id.trim()) {
+        return c.json({ error: '每个模型配置必须包含有效的 id' }, 400);
+      }
+    }
+  }
+
+  try {
+    saveProvider(id, body);
+    await platform.reloadModels();
+    const summary = toProviderSummary(id, readModelsJson().providers?.[id] || {}, platform.models);
+    return c.json(summary);
+  } catch (error) {
+    return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+  }
+});
+
+app.delete('/api/providers/:id', async (c) => {
+  const rawId = c.req.param('id');
+  const id = decodeURIComponent(rawId || '').trim();
+  if (!id) return c.json({ error: '厂商 ID 不能为空' }, 400);
+
+  try {
+    deleteProvider(id);
+    await platform.reloadModels();
+    return c.json({ ok: true, id });
+  } catch (error) {
+    return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+  }
+});
+
+app.post('/api/providers/:id/probe', async (c) => {
+  const rawId = c.req.param('id');
+  const id = decodeURIComponent(rawId || '').trim();
+  if (!id) return c.json({ ok: false, status: 400, error: '厂商 ID 不能为空' }, 400);
+
+  let body: any = {};
+  try {
+    body = await c.req.json();
+  } catch {
+    // Body is optional
+  }
+
+  const result = await probeProvider(id, body);
+  return c.json(result);
+});
 
 /**
  * Settings screen payload: the registry that describes every key, the resolved values and which layer won
