@@ -19,7 +19,7 @@ import type { TopicsPanelData } from './TopicList';
 import { collapsesIntoDispatchCard, isDispatchFailure, isDispatchToolEntry } from '../lib/dispatchCollapse';
 import {
   Send,
-  RotateCcw,
+  MessageSquarePlus,
   CheckCircle2,
   ArrowDown,
   ChevronDown,
@@ -249,7 +249,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
     // 贴底跟随：切换后分批到达的历史仍瞬移（避免滑动动画），其余平滑贴底即可。
     scrollToBottom(Date.now() < instantUntilRef.current);
-  }, [entries, liveState?.partial, activeBot?.id]);
+  }, [entries, liveState?.partial, liveState?.running, liveState?.tools, activeBot?.id]);
 
   const addFiles = async (list: File[]) => {
     if (list.length === 0) return;
@@ -319,6 +319,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const handleSendText = async (text: string, forcedMode?: SendMode) => {
     const files = pendingFiles.map((item) => item.file);
     if ((!text && files.length === 0) || sending || !activeBot) return;
+
+    followingRef.current = true;
+    scrollToBottom(true);
 
     const snapshot = pendingFiles;
     setPendingFiles([]);
@@ -591,10 +594,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             <Hint label="清空当前上下文并开启新话题（需确认）">
               <button
                 type="button"
+                aria-label="清空当前上下文并开启新话题（需确认）"
                 onClick={() => setConfirmResetOpen(true)}
                 className="flex items-center gap-1 px-2 sm:px-2.5 py-1 text-xs text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 rounded-lg transition-colors cursor-pointer"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
+                <MessageSquarePlus className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">新话题</span>
               </button>
             </Hint>
