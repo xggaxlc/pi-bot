@@ -32,6 +32,8 @@ import { Hint } from './Tooltip';
 import {
   ArrowDown,
   CalendarClock,
+  ChevronDown,
+  ChevronUp,
   Menu,
   MessageSquarePlus,
   PanelRight,
@@ -111,6 +113,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   showTools = false,
 }) => {
   const [previewQueueId, setPreviewQueueId] = useState<string | null>(null);
+  const [queueExpanded, setQueueExpanded] = useState(false);
   const [lightbox, setLightbox] = useState<{ entryId?: string; images?: ThreadAttachment[]; index: number } | null>(null);
   const [previewBotMessage, setPreviewBotMessage] = useState<ThreadEntry | null>(null);
   const [previewCompaction, setPreviewCompaction] = useState<ThreadEntry | null>(null);
@@ -570,23 +573,70 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
           {/* 底部输入框。还没发出去的消息钉在输入框上方，不进对话流。 */}
           <div className="p-2.5 sm:px-12 pb-[calc(0.625rem_+_env(safe-area-inset-bottom,0px))] bg-gradient-to-t from-[#fbfbfb] via-[#fbfbfb] to-transparent">
-            {liveState?.queue && liveState.queue.length > 0 && (
-              <div className="mb-2 space-y-1.5">
-                {liveState.queue.map((item) => (
-                  <QueuedMessageRow
-                    key={item.id}
-                    item={item}
-                    allBots={allBots}
-                    onSteerQueue={onSteerQueue}
-                    onInterruptQueue={onInterruptQueue}
-                    onCancelQueue={onCancelQueue}
-                    onSaveEdit={onEditQueue}
-                    onOpenLightbox={(images, index) => setLightbox({ images, index })}
-                    onPreviewFullText={(queueItem) => setPreviewQueueId(queueItem.id)}
-                  />
-                ))}
-              </div>
-            )}
+            {liveState?.queue && liveState.queue.length > 0 && (() => {
+              const queue = liveState.queue;
+              const hasMultiQueue = queue.length > 2;
+              const displayedQueue = hasMultiQueue && !queueExpanded ? queue.slice(-2) : queue;
+              const hiddenCount = queue.length - 2;
+
+              return (
+                <div className="mb-2 space-y-1.5">
+                  {hasMultiQueue && queueExpanded && (
+                    <div className="flex items-center justify-between px-1 text-[11px] text-zinc-500 font-medium select-none">
+                      <span className="flex items-center gap-1.5">
+                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+                        <span>待处理队列（共 {queue.length} 条）</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setQueueExpanded(false)}
+                        className="inline-flex items-center gap-1 text-[11px] text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 px-2 py-0.5 rounded-md transition-colors cursor-pointer"
+                      >
+                        <span>收起</span>
+                        <ChevronUp className="w-3 h-3" />
+                      </button>
+                    </div>
+                  )}
+
+                  {hasMultiQueue && !queueExpanded && (
+                    <button
+                      type="button"
+                      onClick={() => setQueueExpanded(true)}
+                      className="w-full py-1 px-2.5 rounded-xl bg-zinc-100/90 hover:bg-zinc-200/80 text-zinc-600 border border-zinc-200/60 text-[11px] font-medium flex items-center justify-between transition-colors cursor-pointer shadow-2xs select-none"
+                    >
+                      <span className="flex items-center gap-1.5">
+                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+                        <span>↑ 还有 {hiddenCount} 条排队中</span>
+                      </span>
+                      <span className="inline-flex items-center gap-0.5 text-zinc-500 hover:text-zinc-800">
+                        <span>点击展开</span>
+                        <ChevronDown className="w-3 h-3" />
+                      </span>
+                    </button>
+                  )}
+
+                  <div
+                    className={`space-y-1.5 overscroll-contain ${
+                      queueExpanded ? 'max-h-36 sm:max-h-48 overflow-y-auto pr-0.5' : ''
+                    }`}
+                  >
+                    {displayedQueue.map((item) => (
+                      <QueuedMessageRow
+                        key={item.id}
+                        item={item}
+                        allBots={allBots}
+                        onSteerQueue={onSteerQueue}
+                        onInterruptQueue={onInterruptQueue}
+                        onCancelQueue={onCancelQueue}
+                        onSaveEdit={onEditQueue}
+                        onOpenLightbox={(images, index) => setLightbox({ images, index })}
+                        onPreviewFullText={(queueItem) => setPreviewQueueId(queueItem.id)}
+                      />
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
 
             <ChatInputBar
               activeBot={activeBot}

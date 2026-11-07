@@ -91,7 +91,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
 
   if (isEditing) {
     return (
-      <div className="rounded-2xl border border-zinc-200 bg-white px-3 py-2 shadow-2xs space-y-2">
+      <div className="rounded-xl border border-zinc-200 bg-white px-2.5 py-1.5 shadow-2xs space-y-1.5">
         {draftImages.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 pt-0.5">
             {draftImages.map((image, index) => (
@@ -107,7 +107,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
                       src={image.url}
                       alt={image.name}
                       loading="lazy"
-                      className="w-8 h-8 rounded-md object-cover border border-zinc-200 hover:opacity-90 transition-opacity"
+                      className="w-7 h-7 rounded-md object-cover border border-zinc-200 hover:opacity-90 transition-opacity"
                     />
                   </button>
                 </Hint>
@@ -136,14 +136,14 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
           onChange={(e) => setEditDraft(e.target.value)}
           onKeyDown={handleKeyDown}
           rows={2}
-          className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-2.5 py-1.5 text-[13px] text-zinc-800 outline-none resize-y"
+          className="w-full bg-zinc-50 border border-zinc-200 rounded-lg px-2.5 py-1.5 text-xs text-zinc-800 outline-none resize-y"
         />
         <div className="flex justify-end gap-1.5">
           <button
             type="button"
             onClick={handleCancelEdit}
             disabled={saving}
-            className="px-2 py-1 text-[11px] text-zinc-500 hover:bg-zinc-100 rounded-full"
+            className="px-2 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-100 rounded-full"
           >
             取消编辑
           </button>
@@ -151,7 +151,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
             type="button"
             onClick={() => void handleSave()}
             disabled={!editDraft.trim() || saving}
-            className="px-2.5 py-1 text-[11px] bg-zinc-900 text-white rounded-full disabled:bg-zinc-200 disabled:text-zinc-400"
+            className="px-2.5 py-0.5 text-[11px] bg-zinc-900 text-white rounded-full disabled:bg-zinc-200 disabled:text-zinc-400"
           >
             {saving ? '保存中...' : '保存'}
           </button>
@@ -177,7 +177,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
   const extraImageCount = queueImages.length - shownImages.length;
 
   return (
-    <div className="rounded-2xl border border-zinc-200 bg-white px-3 py-2 shadow-2xs flex items-center gap-2">
+    <div className="rounded-xl border border-zinc-200/80 bg-white px-2.5 py-1.5 shadow-2xs flex items-center gap-2 text-xs">
       {shownImages.length > 0 && (
         <div className="flex items-center gap-1 flex-shrink-0">
           {shownImages.map((image, imageIndex) => (
@@ -192,7 +192,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
                   src={image.url}
                   alt={image.name}
                   loading="lazy"
-                  className="w-7 h-7 rounded-md object-cover"
+                  className="w-6 h-6 rounded-md object-cover"
                 />
               </button>
             </Hint>
@@ -203,7 +203,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
                 type="button"
                 onClick={() => onOpenLightbox?.(queueImages, shownImages.length)}
                 aria-label={`查看其余 ${extraImageCount} 张图片`}
-                className="w-7 h-7 rounded-md bg-zinc-100 text-zinc-500 text-[10px] flex items-center justify-center flex-shrink-0 cursor-zoom-in hover:bg-zinc-200 transition-colors"
+                className="w-6 h-6 rounded-md bg-zinc-100 text-zinc-500 text-[10px] flex items-center justify-center flex-shrink-0 cursor-zoom-in hover:bg-zinc-200 transition-colors"
               >
                 +{extraImageCount}
               </button>
@@ -219,7 +219,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
       )}
 
       {origin === 'system' ? (
-        <div className="flex-1 min-w-0 px-1 py-0.5 text-[13px] text-zinc-800 leading-relaxed truncate">
+        <div className="flex-1 min-w-0 px-1 py-0.5 text-xs text-zinc-800 leading-relaxed truncate">
           {item.text}
         </div>
       ) : (
@@ -228,7 +228,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
             aria-label="查看完整内容"
             type="button"
             onClick={() => onPreviewFullText?.(item)}
-            className="flex-1 min-w-0 -mx-1 px-1 py-0.5 rounded-lg text-left text-[13px] text-zinc-800 leading-relaxed truncate cursor-pointer hover:bg-zinc-50 transition-colors"
+            className="flex-1 min-w-0 -mx-1 px-1 py-0.5 rounded-md text-left text-xs text-zinc-800 leading-relaxed truncate cursor-pointer hover:bg-zinc-50 transition-colors"
           >
             {item.text}
           </button>
