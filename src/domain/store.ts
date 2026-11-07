@@ -598,7 +598,7 @@ export class DomainStore {
     ensureFile(PATHS.user, DEFAULT_USER);
     ensureFile(
       PATHS.security,
-      `preset: ${DEFAULT_SECURITY.preset}\nrules:\n  fs.read.outside: ask\n  fs.write.outside: deny\n  shell.dangerous: ask\ndangerousPatterns:\n${DEFAULT_SECURITY.dangerousPatterns.map((pattern) => `  - "${pattern}"`).join('\n')}\naskTimeoutSec: ${DEFAULT_SECURITY.askTimeoutSec}\n`,
+      `preset: ${DEFAULT_SECURITY.preset}\n`,
     );
     if (!fs.existsSync(PATHS.plugins)) {
       fs.writeFileSync(PATHS.plugins, `${JSON.stringify(DEFAULT_PLUGINS, null, 2)}\n`, 'utf-8');

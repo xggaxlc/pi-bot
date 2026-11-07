@@ -102,7 +102,7 @@ sequenceDiagram
   - `cancel_run`：中止当前正在运行的实例
   - `delete`：删除定时任务
   - `runs`：查询某个定时任务最近 10 次运行结果与主对话通知状态
-- **免审批直通**：`schedule_task` 仅操作当前 Bot 自己的计划表（与 `todo_write` 同级），不产生外部副作用审批弹窗；而定时任务真正执行时在 worker 会话里调用的 `shell` / `fs` / `web` 工具，仍完整遵循该 Bot 的安全策略与 `unattended` 规则。
+- **免审批直通**：`schedule_task` 仅操作当前 Bot 自己的计划表（与 `todo_write` 同级），不产生外部副作用审批弹窗；而定时任务真正执行时在 worker 会话里调用的 `shell` / `fs` / `web` 工具，仍完整遵循当前的安全策略。
 
 ---
 

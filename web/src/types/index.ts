@@ -410,10 +410,6 @@ export type SecurityPreset = 'strict' | 'standard' | 'open';
 
 export interface SecurityPolicy {
   preset: SecurityPreset;
-  rules: Partial<Record<Capability, Decision>>;
-  dangerousPatterns: string[];
-  askTimeoutSec: number;
-  unattended?: boolean;
 }
 
 export interface SecurityPayload {
@@ -422,7 +418,6 @@ export interface SecurityPayload {
     preset: SecurityPreset;
     rules: Record<Capability, Decision>;
     dangerousPatterns: string[];
-    unattended?: boolean;
   };
   presets: Record<SecurityPreset, Record<Capability, Decision>>;
 }

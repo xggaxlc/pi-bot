@@ -15,8 +15,10 @@ const {
   saveSecurityPolicy,
   effectiveRules,
   DEFAULT_SECURITY,
+  SECURITY_PRESETS,
+  isDangerousCommand,
+  PROBLEMATIC,
 } = await import('../src/domain/security.js');
-const { createSecurityPlugin } = await import('../src/plugins/security.js');
 
 after(async () => {
   await platform.stop();
@@ -31,108 +33,114 @@ async function call(method: 'GET' | 'PUT', path: string, body?: unknown) {
   });
 }
 
-test('loadSecurityPolicy defaults unattended to false', () => {
+test('loadSecurityPolicy defaults to standard preset', () => {
   const policy = loadSecurityPolicy();
-  assert.equal(policy.unattended, false);
+  assert.equal(policy.preset, 'standard');
   const effective = effectiveRules(policy);
-  assert.equal(effective.unattended, false);
+  assert.equal(effective.preset, 'standard');
+  assert.deepEqual(effective.rules, SECURITY_PRESETS.standard);
+  assert.deepEqual(effective.dangerousPatterns, PROBLEMATIC);
 });
 
-test('saveSecurityPolicy persists unattended flag', () => {
+test('saveSecurityPolicy persists strict, standard, and open presets', () => {
   const original = loadSecurityPolicy();
-  saveSecurityPolicy({ ...original, unattended: true });
 
-  const updated = loadSecurityPolicy();
-  assert.equal(updated.unattended, true);
-  const effective = effectiveRules(updated);
-  assert.equal(effective.unattended, true);
+  saveSecurityPolicy({ preset: 'strict' });
+  let current = loadSecurityPolicy();
+  assert.equal(current.preset, 'strict');
+  assert.deepEqual(effectiveRules(current).rules, SECURITY_PRESETS.strict);
 
-  // Restore for subsequent tests.
-  saveSecurityPolicy({ ...original, unattended: false });
+  saveSecurityPolicy({ preset: 'open' });
+  current = loadSecurityPolicy();
+  assert.equal(current.preset, 'open');
+  assert.deepEqual(effectiveRules(current).rules, SECURITY_PRESETS.open);
+
+  saveSecurityPolicy({ preset: 'standard' });
+  current = loadSecurityPolicy();
+  assert.equal(current.preset, 'standard');
+  assert.deepEqual(effectiveRules(current).rules, SECURITY_PRESETS.standard);
+
+  // Restore original
+  saveSecurityPolicy(original);
 });
 
-test('evaluateCall downgrades ask to deny and blocks pending approval when unattended is true', async () => {
+test('effectiveRules derives correct rules for each preset and respects bot override', () => {
+  const standardPolicy = { preset: 'standard' as const };
+  const strictOverride = { preset: 'strict' as const };
+
+  const res1 = effectiveRules(standardPolicy);
+  assert.equal(res1.preset, 'standard');
+  assert.equal(res1.rules['shell.dangerous'], 'ask');
+  assert.equal(res1.rules['fs.write.outside'], 'deny');
+
+  const res2 = effectiveRules(standardPolicy, strictOverride);
+  assert.equal(res2.preset, 'strict');
+  assert.equal(res2.rules['shell.dangerous'], 'deny');
+  assert.equal(res2.rules['shell'], 'ask');
+
+  const openOverride = { preset: 'open' as const };
+  const res3 = effectiveRules(standardPolicy, openOverride);
+  assert.equal(res3.preset, 'open');
+  assert.equal(res3.rules['shell'], 'allow');
+  assert.equal(res3.rules['fs.write.outside'], 'allow');
+});
+
+test('HTTP GET and PUT /api/security round-trips preset', async () => {
+  const getRes = await call('GET', '/api/security');
+  assert.equal(getRes.status, 200);
+  const getBody = (await getRes.json()) as { policy: { preset: string }; effective: { preset: string } };
+  assert.equal(getBody.policy.preset, 'standard');
+  assert.equal(getBody.effective.preset, 'standard');
+
+  const putRes = await call('PUT', '/api/security', { preset: 'strict' });
+  assert.equal(putRes.status, 200);
+  const putBody = (await putRes.json()) as { preset: string };
+  assert.equal(putBody.preset, 'strict');
+
+  const getRes2 = await call('GET', '/api/security');
+  const getBody2 = (await getRes2.json()) as { policy: { preset: string }; effective: { preset: string } };
+  assert.equal(getBody2.policy.preset, 'strict');
+  assert.equal(getBody2.effective.preset, 'strict');
+
+  // Reset back to standard.
+  await call('PUT', '/api/security', { preset: 'standard' });
+});
+
+test('dangerous commands are flagged and evaluated under strict and standard presets', async () => {
   const bot = platform.store.createBot({ name: 'SecBot' });
   const conversation = await platform.ensureDmThread(bot.id);
   const conversationId = conversation.id;
 
-  // 1. In standard attended mode (unattended: false), dangerous command evaluates to 'ask'.
-  saveSecurityPolicy({ ...loadSecurityPolicy(), unattended: false });
-  const attendedVerdict = await platform.evaluateCall({
+  // 1. In standard preset: dangerous command evaluates to 'ask'.
+  saveSecurityPolicy({ preset: 'standard' });
+  const standardVerdict = await platform.evaluateCall({
     conversationId,
-    taskId: 'task-1',
+    taskId: 'task-std',
     tool: 'bash',
     args: { command: 'rm -rf /some/dir' },
   });
-  assert.equal(attendedVerdict.capability, 'shell.dangerous');
-  assert.equal(attendedVerdict.decision, 'ask');
-  assert.notEqual(attendedVerdict.reason, '无人值守模式自动拒绝，避免任务挂死');
+  assert.equal(standardVerdict.capability, 'shell.dangerous');
+  assert.equal(standardVerdict.decision, 'ask');
 
-  // 2. Switch to unattended mode: same operation downgrades to 'deny'.
-  saveSecurityPolicy({ ...loadSecurityPolicy(), unattended: true });
-  const unattendedVerdict = await platform.evaluateCall({
+  // 2. In strict preset: dangerous command evaluates to 'deny'.
+  saveSecurityPolicy({ preset: 'strict' });
+  const strictVerdict = await platform.evaluateCall({
     conversationId,
-    taskId: 'task-2',
+    taskId: 'task-strict',
     tool: 'bash',
-    args: { command: 'rm -rf /some/dir' },
+    args: { command: 'sudo rm file' },
   });
-  assert.equal(unattendedVerdict.capability, 'shell.dangerous');
-  assert.equal(unattendedVerdict.decision, 'deny');
-  assert.equal(unattendedVerdict.reason, '无人值守模式自动拒绝，避免任务挂死');
+  assert.equal(strictVerdict.capability, 'shell.dangerous');
+  assert.equal(strictVerdict.decision, 'deny');
 
-  // No pending approval should exist in DB.
-  const pending = platform.approvals.listApprovals('pending');
-  assert.equal(pending.length, 0, 'unattended mode must not generate pending approval requests');
-
-  // 3. Security plugin beforeTool should block directly without calling requestApproval.
-  const plugin = createSecurityPlugin(platform.services);
-  const beforeTool = plugin.hooks?.[0]?.handlers?.beforeTool;
-  assert.ok(beforeTool, 'security plugin beforeTool hook must be present');
-
-  const blockResult = await beforeTool(
-    { name: 'bash', arguments: { command: 'rm -rf /some/dir' } },
-    { conversationId, taskId: 'task-3' } as any,
-  );
-  assert.ok(blockResult && 'block' in blockResult, 'must block execution');
-  assert.match(blockResult.block, /无人值守模式自动拒绝，避免任务挂死/);
-  assert.equal(platform.approvals.listApprovals('pending').length, 0);
-
-  // 4. Direct requestApproval defense also denies without pending records.
-  const directResult = await platform.approvals.requestApproval({
+  // 3. Regular command in standard is allowed
+  saveSecurityPolicy({ preset: 'standard' });
+  const regularVerdict = await platform.evaluateCall({
     conversationId,
-    taskId: 'task-4',
+    taskId: 'task-reg',
     tool: 'bash',
-    capability: 'shell.dangerous',
-    args: { command: 'rm -rf /some/dir' },
-    reason: '危险命令',
+    args: { command: 'ls -la' },
   });
-  assert.equal(directResult, false);
-  assert.equal(platform.approvals.listApprovals('pending').length, 0);
-
-  // Restore policy.
-  saveSecurityPolicy({ ...loadSecurityPolicy(), unattended: false });
-});
-
-test('HTTP GET and PUT /api/security round-trip unattended field', async () => {
-  const getRes = await call('GET', '/api/security');
-  assert.equal(getRes.status, 200);
-  const getBody = (await getRes.json()) as { policy: { unattended?: boolean }; effective: { unattended?: boolean } };
-  assert.equal(getBody.policy.unattended, false);
-  assert.equal(getBody.effective.unattended, false);
-
-  const putRes = await call('PUT', '/api/security', {
-    ...getBody.policy,
-    unattended: true,
-  });
-  assert.equal(putRes.status, 200);
-  const putBody = (await putRes.json()) as { unattended?: boolean };
-  assert.equal(putBody.unattended, true);
-
-  const getRes2 = await call('GET', '/api/security');
-  const getBody2 = (await getRes2.json()) as { policy: { unattended?: boolean }; effective: { unattended?: boolean } };
-  assert.equal(getBody2.policy.unattended, true);
-  assert.equal(getBody2.effective.unattended, true);
-
-  // Reset back.
-  await call('PUT', '/api/security', { ...getBody.policy, unattended: false });
+  assert.equal(regularVerdict.capability, 'shell');
+  assert.equal(regularVerdict.decision, 'allow');
 });

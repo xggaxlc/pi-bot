@@ -32,7 +32,7 @@ export type Decision = 'allow' | 'ask' | 'deny';
 
 export type SecurityPreset = 'strict' | 'standard' | 'open';
 
-/** The three presets from the architecture review; individual rules override them. */
+/** The three presets from the architecture review. */
 export const SECURITY_PRESETS: Record<SecurityPreset, Record<Capability, Decision>> = {
   strict: {
     'fs.read.inside': 'allow',
@@ -71,29 +71,27 @@ export const SECURITY_PRESETS: Record<SecurityPreset, Record<Capability, Decisio
 
 export interface SecurityPolicy {
   preset: SecurityPreset;
-  rules: Partial<Record<Capability, Decision>>;
-  /** Commands matching these are `shell.dangerous` regardless of the rest. */
-  dangerousPatterns: string[];
-  askTimeoutSec: number;
-  /** When true, any decision that evaluates to `ask` is automatically downgraded to `deny`. */
-  unattended?: boolean;
 }
 
-/** A bot's own override: extra rules and extra dangerous patterns, everything else inherited. */
+/** A bot's own override: preset override, everything else inherited. */
 export interface SecurityOverride {
-  rules?: Partial<Record<Capability, Decision>>;
-  dangerousPatterns?: string[];
   preset?: SecurityPreset;
 }
 
-const PROBLEMATIC = ['rm -rf', 'sudo ', 'git push --force', 'git push -f', 'docker rm', 'mkfs', 'shutdown', 'reboot', 'dd if='];
+export const PROBLEMATIC = [
+  'rm -rf',
+  'sudo ',
+  'git push --force',
+  'git push -f',
+  'docker rm',
+  'mkfs',
+  'shutdown',
+  'reboot',
+  'dd if=',
+];
 
 export const DEFAULT_SECURITY: SecurityPolicy = {
   preset: 'standard',
-  rules: { 'fs.read.outside': 'ask', 'fs.write.outside': 'deny', 'shell.dangerous': 'ask' },
-  dangerousPatterns: PROBLEMATIC,
-  askTimeoutSec: 600,
-  unattended: false,
 };
 
 /** Global policy, read fresh so a hand edit of `data/security.yaml` takes effect without a restart. */
@@ -101,41 +99,28 @@ export function loadSecurityPolicy(): SecurityPolicy {
   const raw = readYaml<Partial<SecurityPolicy>>(PATHS.security, {});
   return {
     preset: (raw.preset as SecurityPreset) ?? DEFAULT_SECURITY.preset,
-    rules: { ...DEFAULT_SECURITY.rules, ...(raw.rules ?? {}) },
-    dangerousPatterns: raw.dangerousPatterns ?? DEFAULT_SECURITY.dangerousPatterns,
-    askTimeoutSec: raw.askTimeoutSec ?? DEFAULT_SECURITY.askTimeoutSec,
-    unattended: raw.unattended ?? DEFAULT_SECURITY.unattended ?? false,
   };
 }
 
 export function saveSecurityPolicy(policy: SecurityPolicy): void {
+  const preset: SecurityPreset = (['strict', 'standard', 'open'] as const).includes(policy.preset)
+    ? policy.preset
+    : DEFAULT_SECURITY.preset;
   writeYaml(PATHS.security, {
-    preset: policy.preset,
-    rules: policy.rules,
-    dangerousPatterns: policy.dangerousPatterns,
-    askTimeoutSec: policy.askTimeoutSec,
-    unattended: Boolean(policy.unattended),
+    preset,
   });
 }
 
-/** Global policy, then the bot's override. Later wins; unset capabilities inherit. */
+/** Global policy, then the bot's override. */
 export function effectiveRules(
   policy: SecurityPolicy,
   override?: SecurityOverride,
-): { preset: SecurityPreset; rules: Record<Capability, Decision>; dangerousPatterns: string[]; unattended: boolean } {
+): { preset: SecurityPreset; rules: Record<Capability, Decision>; dangerousPatterns: string[] } {
   const preset = override?.preset ?? policy.preset;
-  const base = { ...SECURITY_PRESETS[preset] };
-  for (const [capability, decision] of Object.entries(policy.rules) as [Capability, Decision][]) {
-    if (decision) base[capability] = decision;
-  }
-  for (const [capability, decision] of Object.entries(override?.rules ?? {}) as [Capability, Decision][]) {
-    if (decision) base[capability] = decision;
-  }
   return {
     preset,
-    rules: base,
-    dangerousPatterns: [...policy.dangerousPatterns, ...(override?.dangerousPatterns ?? [])],
-    unattended: Boolean(policy.unattended),
+    rules: { ...SECURITY_PRESETS[preset] },
+    dangerousPatterns: PROBLEMATIC,
   };
 }
 

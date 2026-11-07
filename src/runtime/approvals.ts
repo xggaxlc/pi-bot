@@ -63,20 +63,6 @@ export function createApprovals(deps: ApprovalsDeps) {
     const rememberKey = `${bot.id}:${input.capability}`;
     if (this.alwaysAllow.has(rememberKey)) return true;
 
-    const policy = loadSecurityPolicy();
-    if (policy.unattended) {
-      this.db.audit({
-        botId: bot.id,
-        conversationId: input.conversationId,
-        taskId: input.taskId,
-        tool: input.tool,
-        capability: input.capability,
-        decision: 'denied',
-        detail: '无人值守模式自动拒绝，避免任务挂死',
-      });
-      return false;
-    }
-
     const id = `ap${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
     const approval: ApprovalRequest = {
       id,
@@ -100,7 +86,7 @@ export function createApprovals(deps: ApprovalsDeps) {
           this.events.publish({ type: 'approval_resolved', data: { id, status: 'expired' } });
           resolve(false);
         }
-      }, Math.max(policy.askTimeoutSec, 5) * 1000);
+      }, 600 * 1000);
       this.pendingApprovals.set(id, (value) => {
         clearTimeout(timer);
         this.pendingApprovals.delete(id);
@@ -172,12 +158,6 @@ export function createApprovals(deps: ApprovalsDeps) {
     let decision = rules[capability] ?? 'ask';
     if (bot.approvalMode === 'off' && decision === 'ask') decision = 'allow';
 
-    let finalReason = reason;
-    if (policy.unattended && decision === 'ask') {
-      decision = 'deny';
-      finalReason = '无人值守模式自动拒绝，避免任务挂死';
-    }
-
     if (decision !== 'allow') {
       this.db.audit({
         botId: bot.id,
@@ -186,10 +166,10 @@ export function createApprovals(deps: ApprovalsDeps) {
         tool: input.tool,
         capability,
         decision,
-        detail: finalReason,
+        detail: reason,
       });
     }
-    return { decision, capability, reason: finalReason || capability };
+    return { decision, capability, reason: reason || capability };
   },
 
   capabilityOf(

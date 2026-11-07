@@ -11,15 +11,4 @@ plugins:
   remove:
     - web
 security:
-  rules:
-    fs.read.inside: allow
-    fs.write.inside: ask
-    fs.write.outside: deny
-    shell: allow
-    shell.dangerous: ask
-    network: allow
-  dangerousPatterns:
-    - git push --force
-    - git reset --hard
-    - rm -rf
-    - "sudo "
+  preset: standard
