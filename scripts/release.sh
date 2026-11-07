@@ -2,21 +2,57 @@
 #
 # release.sh — publish the current branch to the live instance and restart it via launchd.
 #
-# Order: preflight -> typecheck -> build:web -> fast-forward ../pi-bot-live -> copy frontend ->
+# Order: preflight -> typecheck -> build:web -> fast-forward the live worktree -> copy frontend ->
 #        health gate -> launchctl kickstart -> poll health for 30s.
 #
-# Nothing here kills a process: the restart goes through launchd's kickstart, and if the agent is
+# Nothing here stops a process: the restart goes through launchd's kickstart, and if the agent is
 # not loaded the script stops and prints the exact command for you to run. A failed step exits
 # immediately and nothing is restarted.
 #
-# Usage: bash scripts/release.sh
+# Usage:
+#   bash scripts/release.sh              # full release
+#   bash scripts/release.sh --dry-run    # print every step, change nothing, exit 0
+#   bash scripts/release.sh --help       # this text
+#
+# Live directory: `PI_BOT_LIVE_DIR` overrides it; the default is `<parent of this repo>/pi-bot-master-run`
+# (the stable worktree created by scripts/setup-live-worktree.sh). The launchd agent writes its
+# ProgramArguments from the same variable, so both scripts must agree on it.
 #
 set -euo pipefail
+
+DRY_RUN=0
+usage() {
+  cat <<'USAGE'
+release.sh — publish the current branch to the live instance and restart it via launchd.
+
+Usage:
+  bash scripts/release.sh              full release (typecheck -> build -> ff -> copy -> kickstart)
+  bash scripts/release.sh --dry-run    print every step, change nothing, exit 0
+  bash scripts/release.sh --help       this text
+
+Env:
+  PI_BOT_LIVE_DIR   live worktree (default: <parent of this repo>/pi-bot-master-run)
+  PI_BOT_BRANCH     branch to release (default: the current branch)
+  SKIP_PREFLIGHT_HEALTH=1   continue even if :3210 is not answering before the restart
+
+This script never stops a process: the restart is `launchctl kickstart`, and if the agent is not
+loaded it stops and prints the command for you to run yourself.
+USAGE
+}
+
+for arg in "$@"; do
+  case "$arg" in
+    --dry-run) DRY_RUN=1 ;;
+    -h|--help) usage; exit 0 ;;
+    *) printf 'unknown argument: %s\n\n' "$arg" >&2; usage >&2; exit 2 ;;
+  esac
+done
 
 # `pwd -P` (physical path): git resolves symlinks in `worktree list` output, so a logical path
 # (e.g. /tmp vs /private/tmp) would never compare equal below.
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-LIVE_DIR="$(cd "$REPO_ROOT/.." && pwd -P)/pi-bot-live"
+# The live instance is its own worktree, checked out detached and parked on a released commit.
+LIVE_DIR="${PI_BOT_LIVE_DIR:-$(cd "$REPO_ROOT/.." && pwd -P)/pi-bot-master-run}"
 LABEL="com.pibot.live"
 PORT=3210
 LOG_PATH="$HOME/Library/Logs/pibot-live.log"
@@ -25,6 +61,7 @@ HEALTH_TIMEOUT=30
 step() { printf '\n==> %s\n' "$*"; }
 info() { printf '    %s\n' "$*"; }
 die() { printf '\nFAILED: %s\n' "$*" >&2; exit 1; }
+plan() { printf '    [dry-run] %s\n' "$*"; }
 
 HEALTH_PATH=""
 
@@ -43,6 +80,7 @@ probe_health() {
 }
 
 # ---------------------------------------------------------------- preflight (before any build)
+# Everything below is read-only, so it runs for --dry-run too.
 BRANCH="${PI_BOT_BRANCH:-$(git -C "$REPO_ROOT" symbolic-ref --short -q HEAD || true)}"
 [ -n "$BRANCH" ] || die "detached HEAD in $REPO_ROOT; check out the branch to release"
 git -C "$REPO_ROOT" rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null \
@@ -50,15 +88,72 @@ git -C "$REPO_ROOT" rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null \
 
 WORKTREES="$(git -C "$REPO_ROOT" worktree list --porcelain)"
 grep -qxF "worktree $LIVE_DIR" <<<"$WORKTREES" \
-  || die "live worktree missing: $LIVE_DIR — run scripts/setup-live-worktree.sh first"
+  || die "live worktree missing: $LIVE_DIR
+  - create it once with:  bash scripts/setup-live-worktree.sh
+  - live elsewhere? point both scripts at it:  PI_BOT_LIVE_DIR=/path/to/live bash scripts/release.sh"
 
 [ -d "$REPO_ROOT/web/node_modules" ] \
   || die "web dependencies missing: (cd $REPO_ROOT/web && npm install)"
 
-dirty="$(git -C "$LIVE_DIR" status --porcelain)"
+# The live worktree may carry `public` as a symlink to this repo's build output (a manual shortcut used
+# before release.sh copied the build). The ignore rules name `public/assets/` and `public/index.html`,
+# not the directory itself, so git reports the symlink as untracked. Recognise that exact line instead
+# of failing the release on it — and never delete anything through the link (see the copy step).
+PUBLIC_LINK=0
+PUBLIC_TARGET=""
+if [ -L "$LIVE_DIR/public" ]; then
+  PUBLIC_LINK=1
+  PUBLIC_TARGET="$(cd "$LIVE_DIR/public" 2>/dev/null && pwd -P || printf 'broken symlink')"
+fi
+
+dirty="$(git -C "$LIVE_DIR" status --porcelain | { if [ "$PUBLIC_LINK" = 1 ]; then grep -vxF '?? public' || true; else cat; fi; })"
 if [ -n "$dirty" ]; then
   printf '%s\n' "$dirty" >&2
   die "live worktree has local changes; commit or move them before releasing"
+fi
+
+# ---------------------------------------------------------------- dry run (prints, changes nothing)
+if [ "$DRY_RUN" = 1 ]; then
+  step "dry run: $BRANCH -> $LIVE_DIR"
+  info "repo:        $REPO_ROOT"
+  info "branch:      $BRANCH @ $(git -C "$REPO_ROOT" rev-parse --short "$BRANCH")"
+  info "live HEAD:   $(git -C "$LIVE_DIR" rev-parse --short HEAD) (detached)"
+
+  if git -C "$LIVE_DIR" merge-base --is-ancestor HEAD "$BRANCH" 2>/dev/null; then
+    AHEAD="$(git -C "$LIVE_DIR" rev-list --count "HEAD..$BRANCH")"
+    plan "fast-forward $LIVE_DIR to $(git -C "$REPO_ROOT" rev-parse --short "$BRANCH") ($AHEAD commit(s) ahead, no divergence)"
+  else
+    plan "fast-forward would be REFUSED: live HEAD is not an ancestor of $BRANCH (diverged — resolve by hand)"
+  fi
+
+  step "dry run: steps that would run"
+  plan "1. (cd $REPO_ROOT && npm run typecheck)"
+  plan "2. (cd $REPO_ROOT && npm run build:web)  -> writes $REPO_ROOT/public/"
+  plan "3. git -C $LIVE_DIR merge --ff-only $BRANCH"
+  if [ "$PUBLIC_LINK" = 1 ]; then
+    plan "4. live public is a symlink -> $PUBLIC_TARGET; nothing to copy (step 2 builds into it directly)"
+  elif [ -f "$REPO_ROOT/public/index.html" ] && [ -d "$REPO_ROOT/public/assets" ]; then
+    plan "4. rm -rf $LIVE_DIR/public/assets && cp -R $REPO_ROOT/public/{index.html,assets} -> $LIVE_DIR/public/ ($(find "$REPO_ROOT/public/assets" -type f | wc -l | tr -d ' ') asset file(s) present now)"
+  else
+    plan "4. rm -rf $LIVE_DIR/public/assets && copy $REPO_ROOT/public/{index.html,assets} -> $LIVE_DIR/public/ (source not built yet; step 2 creates it)"
+  fi
+
+  step "dry run: current state"
+  if probe_health; then
+    info ":$PORT healthy via $HEALTH_PATH"
+  else
+    info ":$PORT not answering on /api/health, /health or /healthz"
+  fi
+  UID_NUM="$(id -u)"
+  if launchctl print "gui/${UID_NUM}/${LABEL}" >/dev/null 2>&1; then
+    plan "5. launchctl kickstart -k gui/${UID_NUM}/${LABEL} (agent is loaded)"
+  else
+    plan "5. WOULD WARN: launchd agent $LABEL is not loaded — nothing would be restarted"
+    plan "   load it yourself: launchctl bootstrap gui/${UID_NUM} ~/Library/LaunchAgents/${LABEL}.plist"
+  fi
+
+  printf '\nDry run finished: nothing was built, merged, copied or restarted.\n'
+  exit 0
 fi
 
 # ---------------------------------------------------------------- 1. typecheck
@@ -76,13 +171,28 @@ git -C "$LIVE_DIR" merge --ff-only "$BRANCH" \
 info "live HEAD: $(git -C "$LIVE_DIR" rev-parse --short HEAD)"
 
 # web/ is a separate npm package and public/ is gitignored, so a fast-forward never carries the
-# frontend into the live worktree — copy the build we just produced. vite runs with
-# emptyOutDir:false, so add the new hashed assets rather than wiping the directory.
+# frontend into the live worktree — copy the build we just produced. The main checkout builds with
+# `emptyOutDir: true` (web/vite.config.ts), so `public/assets` is a complete set every time: clear
+# the live copy first, otherwise assets from older builds pile up there with stale hashes.
 [ -f "$REPO_ROOT/public/index.html" ] || die "missing $REPO_ROOT/public/index.html after build:web"
-mkdir -p "$LIVE_DIR/public/assets"
-cp -f "$REPO_ROOT/public/index.html" "$LIVE_DIR/public/index.html"
-cp -R "$REPO_ROOT/public/assets/." "$LIVE_DIR/public/assets/"
-info "frontend copied into $LIVE_DIR/public"
+[ -d "$REPO_ROOT/public/assets" ] || die "missing $REPO_ROOT/public/assets after build:web"
+if [ "$PUBLIC_LINK" = 1 ]; then
+  # Copying would be pointless and destructive: `public` points at the directory we just built into, and
+  # `rm -rf $LIVE_DIR/public/assets` would walk the symlink and delete the build itself. The live server
+  # resolves `./public` relative to the live worktree, so it serves the fresh build through the link.
+  info "live public is a symlink -> $PUBLIC_TARGET; serving the fresh build directly (nothing copied)"
+  [ "$PUBLIC_TARGET" = "$REPO_ROOT/public" ] \
+    || info "NOTE: that link is not $REPO_ROOT/public — live may not serve what this release just built"
+else
+  # The main checkout builds with `emptyOutDir: true` (web/vite.config.ts), so `public/assets` is a
+  # complete set every time: clear the live copy first, otherwise assets from older builds pile up there
+  # with stale hashes and `index.html` can reference a mix.
+  rm -rf "$LIVE_DIR/public/assets"
+  mkdir -p "$LIVE_DIR/public/assets"
+  cp -f "$REPO_ROOT/public/index.html" "$LIVE_DIR/public/index.html"
+  cp -R "$REPO_ROOT/public/assets/." "$LIVE_DIR/public/assets/"
+  info "frontend copied into $LIVE_DIR/public (assets replaced, $(find "$LIVE_DIR/public/assets" -type f | wc -l | tr -d ' ') file(s))"
+fi
 
 # ---------------------------------------------------------------- 4. health gate
 step "4/5 pre-restart health check on :$PORT"
@@ -104,7 +214,7 @@ else
   printf '\nWARN: launchd agent %s is not loaded — nothing was restarted.\n' "$LABEL" >&2
   printf 'The worktree is at %s but the running process is still the OLD code.\n' \
     "$(git -C "$LIVE_DIR" rev-parse --short HEAD)" >&2
-  printf 'Run one of these yourself (this script never pkills):\n' >&2
+  printf 'Run one of these yourself (this script never stops a process):\n' >&2
   printf '  launchctl bootstrap gui/%s ~/Library/LaunchAgents/%s.plist\n' "$UID_NUM" "$LABEL" >&2
   printf '  launchctl kickstart -k gui/%s/%s    # if it is already bootstrapped\n' "$UID_NUM" "$LABEL" >&2
   exit 0
