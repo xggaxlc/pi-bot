@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { SendMode } from '../types';
 import { FILE_ACCEPT, PASTE_FILE_CHARS, pasteFileName } from '../lib/attachments';
-import { Plus, Send } from 'lucide-react';
+import { Plus, Send, Square } from 'lucide-react';
 import { Hint } from './Tooltip';
 
 // 与旧实现一致：单行 36px，最多长到 180px。
@@ -22,8 +22,10 @@ interface ComposerProps {
   onFiles: (files: File[]) => void;
   /** 附件错误提示（上层状态，只读）。 */
   attachError?: string;
-  /** 正在生成：决定是否显示排队文案。 */
+  /** 正在生成：决定是否显示停止生成按钮。 */
   running?: boolean;
+  /** 停止生成回调。 */
+  onAbort?: () => Promise<void> | void;
   /** 待发附件列表与模型选择器由 ChatArea 渲染后插进来：它们的状态不搬进本组件，输入时也就不会重渲染。 */
   attachments?: React.ReactNode;
   modelSelector?: React.ReactNode;
@@ -42,6 +44,7 @@ export const Composer: React.FC<ComposerProps> = ({
   onFiles,
   attachError,
   running = false,
+  onAbort,
   attachments,
   modelSelector,
 }) => {
@@ -203,21 +206,35 @@ export const Composer: React.FC<ComposerProps> = ({
         <div className="flex items-center gap-2 min-w-0">{modelSelector}</div>
 
         <div className="flex items-center gap-1.5 flex-shrink-0">
-          <Hint label={running ? '加入排队' : '发送'}>
-            <button
-              type="button"
-              onClick={() => void submit()}
-              disabled={!hasContent || sending}
-              className={`w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all ${
-                hasContent && !sending
-                  ? 'bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white shadow-xs cursor-pointer'
-                  : 'bg-zinc-100 text-zinc-300 cursor-not-allowed'
-              }`}
-            >
-              <Send className="w-3.5 h-3.5" />
-              <span className="sr-only">{running ? '加入排队' : '发送'}</span>
-            </button>
-          </Hint>
+          {running ? (
+            <Hint label="停止生成">
+              <button
+                type="button"
+                onClick={() => void onAbort?.()}
+                aria-label="停止生成"
+                className="w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all bg-zinc-800 hover:bg-zinc-900 active:bg-black text-white shadow-xs cursor-pointer"
+              >
+                <Square className="w-3 h-3 fill-current" />
+                <span className="sr-only">停止生成</span>
+              </button>
+            </Hint>
+          ) : (
+            <Hint label="发送">
+              <button
+                type="button"
+                onClick={() => void submit()}
+                disabled={!hasContent || sending}
+                className={`w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all ${
+                  hasContent && !sending
+                    ? 'bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white shadow-xs cursor-pointer'
+                    : 'bg-zinc-100 text-zinc-300 cursor-not-allowed'
+                }`}
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span className="sr-only">发送</span>
+              </button>
+            </Hint>
+          )}
         </div>
       </div>
       {attachError && (

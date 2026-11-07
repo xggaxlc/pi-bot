@@ -565,6 +565,17 @@ export default function App() {
     }
   };
 
+  const handleAbortThread = async () => {
+    if (!conversationId) return;
+    try {
+      await api(`/api/threads/${encodeURIComponent(conversationId)}/abort`, {
+        method: 'POST',
+      });
+    } catch (err: any) {
+      console.error('Abort thread failed:', err);
+    }
+  };
+
   // 创建 Bot
   const handleCreateBot = async (params: {
     name: string;
@@ -877,6 +888,7 @@ export default function App() {
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onSendMessage={handleSendMessage}
           onResetThread={handleResetThread}
+          onAbortThread={handleAbortThread}
           onSelectBot={(botId) => {
             setActiveBotId(botId);
             setMobileMenuOpen(false);
