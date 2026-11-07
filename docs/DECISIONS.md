@@ -544,7 +544,15 @@
 - **事务边界（本步真正的危险点）**：结论是「**四处转移本来就在 `runtime.commit` 之外**」，所以不需要 `tx` 参数。核对顺序：`failBoard`（catch 里）、`open`（在 commit 之后）、`report`（在 commit 之前）、`abort`（在 commit 之前）。
   - 另一条保险：**转移方法自己不碰 harness**（不调 `deps.harness()`、不 `commit()`），所以即使将来有人在 commit 里调它，它也不会去等那条被事务占住的 SQLite 连接。
   - 两条都用静态断言锁住（`test/work-transitions.test.ts`）：① 用括号平衡扫描取出 `assignment.ts` 里**每一个** `runtime.commit(…)` 的实参文本，断言里面没有 `services.markTask*` / `services.updateTaskProgress`；② 取出 `work.ts` 的转移方法块，剥掉注释后断言不含 `deps.harness` / `harness(` / `.commit(` / `runtime.`。
-- **仍未收敛的一处（有意留下）**：`Platform.markInterruptedHandoffs`（D42 用户打断路径）仍直接 `upsertTask` 写 `failed` + 中断文案。它属于用户 DM 的 abort 流程（不在本次 5 处内，且顺序要求「标记必须在 abort 之前」），等 `abortThread` 那一摊再动。
+- ~~**仍未收敛的一处（有意留下）**：`Platform.markInterruptedHandoffs`（D42 用户打断路径）仍直接 `upsertTask` 写 `failed` + 中断文案。~~ **已于同一批收掉（见下条）**：`WorkService.markInterrupted(taskId)` 接管这一处，形状照 `updateTaskProgress`（写前重读 → `upsertTask` → publish `task` 事件 → 返回新行）；`status` / `progress`（「用户打断：派发已被撤回，任务未执行」）/ `error`（含「重新派发」）/ `updatedAt` / `completedAt` / 事件 payload 逐项不变，`queuedHandoffs` 的「标记必须在 abort 之前」顺序也不变。`test/interrupt-handoff.test.ts` 7 条全绿（把 `progress` 改错会红 2 条）。
+- **收官：行写入只剩一个出口（可 grep 的事实）**：`markInterrupted` 收编之后，`src/` 里调 `db.upsertTask` 的地方**只有 `work.ts`**。
+  - 验收命令：`grep -rn "upsertTask({" src | grep -v work.ts` → 空；`grep -rn "upsertTask(" src | grep -v work.ts` → 只剩 `src/db.ts` 的**方法定义**（定义当然得留）。
+  - 所以 D48 的「行是产品状态的权威」从一句约定变成了机器可查的事实。
+- **⚠️ 语义改进（别当成回归）**：转移方法在**写入时重读**行，旧代码用的是**阶段开头**的快照。
+  - 旧 `open`：开头 `getTask` 拿快照 → `await ensureDmThread()` → `await runtime.commit()` → `upsertTask({...快照, conversationId})`。两个 await 之间若有人把行标成 `cancelled`（`cancelTask`），旧写会把**旧 `status` 写回去**（行被复活）。
+  - 新 `markRunning`：写前重读 → 展开的是最新的行，`cancelled` 保留下来。`report` / `abort` / `failBoard` / `markInterrupted` 同理，读→写的窗口从「跨若干 await」缩到「方法体内两句」。
+  - 边界副作用（有意接受）：若行**已被删掉**（删光 Bot 清看板），旧代码会拿快照把它 `upsert` 回来（复活一个已删的行），新代码 `getTask` 取不到就**不写**。少一次复活是想要的语义。
+  - 这些都不改可见行为的主体（谁在什么时候被标成什么），只是把竞态窗口关小；因此并入本步而不单开一步。
 - **验收**：`assignment.ts` 里 `upsertTask` / `services.db` 出现次数为 0；`test/work-transitions.test.ts` 3 条（行写入收敛 / 四个转移方法的字段完整性 / 事务边界），能红已验（换回直写、去掉 `completedAt`、把转移塞进 `commit` 各自变红）；`npm test` 124/124（原 121 条**一条未删**，`test/board-abort-progress.test.ts` 的 stub services 补了 `markTaskCancelled` 并改为跑真实 `WorkService`）；两条 typecheck 全绿。
 
 ### D47 之后的两条边界补记（同批）

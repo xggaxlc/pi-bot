@@ -391,6 +391,26 @@ export class WorkService {
     this.deps.events.publish({ type: 'task', data: next });
   }
 
+  /**
+   * An interrupt withdrew `taskId`'s hand-off before it ever ran, so nothing will ever collect its result: close
+   * the row (D42). Same shape as `updateTaskProgress` — write, then publish — because a `failed` row has to reach
+   * the board without waiting for the next poll.
+   */
+  markInterrupted(taskId: string): BoardTask | undefined {
+    const task = this.deps.db.getTask(taskId);
+    if (!task) return undefined;
+    const next = this.deps.db.upsertTask({
+      ...task,
+      status: 'failed',
+      progress: '用户打断：派发已被撤回，任务未执行',
+      error: '用户打断：排队中的派发被撤回，任务没有执行；需要的话请重新派发。',
+      updatedAt: Date.now(),
+      completedAt: Date.now(),
+    });
+    this.deps.events.publish({ type: 'task', data: next });
+    return next;
+  }
+
   // ------------------------------------------------------- board-row transitions
   /**
    * The row's state transitions (D48 step 2). `assignment.ts` no longer writes the board itself: each phase calls

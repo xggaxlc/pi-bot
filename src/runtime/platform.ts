@@ -1306,16 +1306,10 @@ export class Platform {
       const submission = await handle?.status(ctx);
       if (!submission || submission.type !== 'input') continue;
       if (submission.status !== 'unanswered' || submission.reason !== 'aborted') continue;
-      const next: BoardTask = {
-        ...row,
-        status: 'failed',
-        progress: '用户打断：派发已被撤回，任务未执行',
-        error: '用户打断：排队中的派发被撤回，任务没有执行；需要的话请重新派发。',
-        updatedAt: Date.now(),
-        completedAt: Date.now(),
-      };
-      this.db.upsertTask(next);
-      this.events.publish({ type: 'task', data: next });
+      // The row write (status, both interrupt lines, and the `task` event) is Work's: `markInterrupted` is the
+      // single exit for board writes now, this path included (D48 step 2 closing item).
+      const next = this.work.markInterrupted(row.id);
+      if (!next) continue;
       marked.push(next);
     }
     if (marked.length > 0) log.warn(`interrupt withdrew ${marked.length} hand-off(s): ${marked.map((row) => row.id).join(', ')}`);
