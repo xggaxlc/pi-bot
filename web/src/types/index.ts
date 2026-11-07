@@ -246,21 +246,25 @@ export interface BotSettingsPayload {
   defaults?: Record<string, number | boolean | string>;
   sources: Record<string, 'default' | 'global' | 'bot'>;
 }
-
-/** Which namespace a template lives in. The same value is the prefix of its composite id (D50). */
-export type TemplateSource = 'builtin' | 'user';
-
 /**
- * A template as the API lists it. `id` is **always** composite (`builtin:dev` / `user:dev`): the two namespaces may
- * hold the same name, so a bare id is ambiguous (D50).
+ * A bot template as the API lists it (`GET /api/templates` / `bootstrap.templates`).
  */
 export interface BotTemplateSummary {
   id: string;
-  source: TemplateSource;
   name: string;
   title: string;
   description: string;
   avatar: BotAvatar;
+}
+
+/**
+ * Full template detail as returned by `GET /api/templates/:id` and saved via `PUT`.
+ */
+export interface BotTemplateDetail extends BotTemplateSummary {
+  thinkingLevel?: ThinkingLevel;
+  plugins?: Record<string, unknown>;
+  security?: Record<string, unknown>;
+  soul: string;
 }
 
 export interface BootstrapData {

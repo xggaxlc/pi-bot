@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { AlertCircle, X, Sparkles, Bot, Palette, ChevronDown } from 'lucide-react';
 import { BotShape, BotAvatar, BotTemplateSummary } from '../types';
-import { draftFromTemplate, groupTemplates } from '../lib/templateGroups';
 
 interface CreateBotModalProps {
   open: boolean;
@@ -16,7 +15,7 @@ interface CreateBotModalProps {
     name: string;
     avatar: BotAvatar;
     group?: string;
-    /** 复合 id（`builtin:dev` / `user:dev`）：服务端从模板复制 title / plugins / security / 人设（D50）。 */
+    /** 模板 ID：服务端从模板复制 title / plugins / security / 人设。 */
     template?: string;
   }) => Promise<void>;
 }
@@ -56,17 +55,20 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
   /** 提交失败要说出来：模板可能在别的窗口被删了，服务端回 404，静默失败最误导人。 */
   const [error, setError] = useState('');
 
-  const { builtin: builtinTemplates, user: userTemplates } = groupTemplates(templates);
-  /** 预填只在「打开」或「外部指定的模板变了」时做一次：`templates` 每次 bootstrap 都是新数组。 */
   const appliedKey = useRef<string | null>(null);
 
   const applyTemplate = (id: string) => {
-    const template = templates.find((candidate) => candidate.id === id) ?? null;
-    const draft = draftFromTemplate(template, { shape: 'squircle', color: COLORS[0] });
+    const template = templates.find((candidate) => candidate.id === id);
     setTemplateId(id);
-    setName(draft.name);
-    setShape(draft.avatar.shape);
-    setColor(draft.avatar.color);
+    if (template) {
+      setName(template.name);
+      setShape(template.avatar.shape);
+      setColor(template.avatar.color);
+    } else {
+      setName('');
+      setShape('squircle');
+      setColor(COLORS[0]);
+    }
   };
 
   useEffect(() => {
@@ -133,24 +135,11 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
                   className="w-full appearance-none px-3 py-2 pr-9 rounded-xl border border-zinc-200 bg-zinc-50 focus:bg-white focus:border-zinc-400 outline-none text-zinc-800 cursor-pointer shadow-2xs"
                 >
                   <option value="">空白 Bot</option>
-                  {builtinTemplates.length > 0 && (
-                    <optgroup label="内置模板">
-                      {builtinTemplates.map((template) => (
-                        <option key={template.id} value={template.id}>
-                          {template.name}（{template.title || template.id.split(':')[1]}）
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                  {userTemplates.length > 0 && (
-                    <optgroup label="我的模板">
-                      {userTemplates.map((template) => (
-                        <option key={template.id} value={template.id}>
-                          {template.name}（{template.title || template.id.split(':')[1]}）
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
+                  {templates.map((template) => (
+                    <option key={template.id} value={template.id}>
+                      {template.name}（{template.title || template.id}）
+                    </option>
+                  ))}
                 </select>
                 <ChevronDown className="w-4 h-4 text-zinc-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               </div>

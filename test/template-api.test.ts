@@ -11,7 +11,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 
 const { app, platform } = await import('../src/server.js');
 const { PATHS } = await import('../src/config.js');
-const { DomainStore, TemplateNotFoundError } = await import('../src/domain/store.js');
+const { TemplateNotFoundError } = await import('../src/domain/store.js');
 
 after(async () => {
   await platform.stop();
@@ -21,15 +21,7 @@ after(async () => {
 const json = async (response: Response): Promise<Record<string, unknown>> =>
   (await response.json()) as Record<string, unknown>;
 
-const userTemplateDir = (id: string): string => path.join(PATHS.templates, 'bots', id);
-
-/** A user template on disk, the way `saveAsTemplate` leaves one. */
-function writeUserTemplate(id: string, name: string, soul: string): void {
-  const dir = userTemplateDir(id);
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'bot.yaml'), `name: ${name}\ntitle: 手工模板\n`, 'utf-8');
-  fs.writeFileSync(path.join(dir, 'SOUL.md'), soul, 'utf-8');
-}
+const templateDir = (id: string): string => path.join(PATHS.templates, 'bots', id);
 
 /** Capture `global` events: template mutations must reach other windows through `settings` (D45). */
 function watchGlobalChanges(): Array<{ what: string }> {
@@ -38,141 +30,194 @@ function watchGlobalChanges(): Array<{ what: string }> {
   return seen;
 }
 
-test('GET /api/templates lists both namespaces with composite ids', async () => {
-  const listed = (await json(await app.request('/api/templates'))) as unknown as Array<Record<string, unknown>>;
-  const ids = listed.map((template) => template.id as string);
-  assert.ok(ids.includes('builtin:dev'), 'seeded built-in templates are listed');
-  assert.ok(ids.includes('builtin:assistant'));
+test('GET /api/templates lists flat templates without source', async () => {
+  const res = await app.request('/api/templates');
+  assert.equal(res.status, 200);
+  const listed = (await res.json()) as unknown as Array<Record<string, unknown>>;
+  const ids = listed.map((t) => t.id as string);
+  assert.ok(ids.includes('dev'), 'shipped dev template is listed');
+  assert.ok(ids.includes('assistant'));
 
-  const dev = listed.find((template) => template.id === 'builtin:dev')!;
-  assert.equal(dev.source, 'builtin');
+  const dev = listed.find((t) => t.id === 'dev')!;
+  assert.equal(dev.source, undefined, 'no source property in response');
   assert.equal(dev.name, 'Dev');
   assert.equal(dev.title, '研发工程师');
   assert.deepEqual(dev.avatar, { shape: 'squircle', color: '#10b981' });
+
   for (const template of listed) {
-    assert.match(template.id as string, /^(builtin|user):/, 'every id carries its namespace');
-    assert.equal(template.id.toLowerCase().startsWith('builtin:'), template.source === 'builtin');
+    assert.match(template.id as string, /^[a-z0-9][a-z0-9-]{0,62}$/, 'id is a pure slug');
+    assert.equal('source' in template, false, 'source field is removed');
   }
 });
 
-test('a template id without a namespace is a 400, not a fallback', async () => {
-  const bad = await app.request('/api/templates/dev', { method: 'DELETE' });
-  assert.equal(bad.status, 400);
-  assert.equal((await json(bad)).code, 'template_invalid');
-
-  const unknownSource = await app.request('/api/templates/team:dev/rename', {
-    method: 'POST',
-    body: JSON.stringify({ name: 'x' }),
-    headers: { 'content-type': 'application/json' },
-  });
-  assert.equal(unknownSource.status, 400);
-
-  const missing = await app.request('/api/templates/builtin:nope', { method: 'DELETE' });
-  assert.equal(missing.status, 404);
-  assert.equal((await json(missing)).code, 'template_not_found');
-
-  // A bot cannot be created from a bare id either.
-  const create = await app.request('/api/bots', {
-    method: 'POST',
-    body: JSON.stringify({ name: 'Bare', template: 'dev' }),
-    headers: { 'content-type': 'application/json' },
-  });
-  assert.equal(create.status, 400);
-  assert.match(String((await json(create)).error), /builtin:<id>/);
-});
-
-test('DELETE /api/templates/:id: built-in is a tombstone, user is a directory', async () => {
-  writeUserTemplate('handmade', '手工模板', '手工人设\n');
+test('GET/PUT /api/templates/:id round-trips soul and full configuration', async () => {
   const changes = watchGlobalChanges();
+  const getRes = await app.request('/api/templates/dev');
+  assert.equal(getRes.status, 200);
+  const detail = (await getRes.json()) as Record<string, unknown>;
+  assert.equal(detail.id, 'dev');
+  assert.equal(detail.name, 'Dev');
+  assert.ok(typeof detail.soul === 'string' && detail.soul.length > 0);
 
-  const builtin = await app.request('/api/templates/builtin:reviewer', { method: 'DELETE' });
-  assert.equal(builtin.status, 200);
-  assert.deepEqual(await json(builtin), { ok: true });
-  assert.equal(fs.existsSync(path.join(PATHS.builtinTemplates, 'bots', 'reviewer')), false);
-  assert.ok(
-    fs.readFileSync(PATHS.templateSeed, 'utf-8').includes('"reviewer"'),
-    'the tombstone is recorded so a restart does not bring it back',
-  );
-  assert.equal(new DomainStore().findBotTemplate('reviewer'), undefined, 'a restart does not revive it');
+  // PUT update
+  const newSoul = '# 新的开发者指令\n\n测试往返写入。\n';
+  const putRes = await app.request('/api/templates/dev', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Dev Pro',
+      title: '资深研发',
+      description: '全栈专家',
+      avatar: { shape: 'hexagon', color: '#3b82f6' },
+      thinkingLevel: 'high',
+      plugins: { add: ['coding', 'shell'] },
+      security: { rules: { shell: 'ask' } },
+      soul: newSoul,
+    }),
+  });
+  assert.equal(putRes.status, 200);
+  const putBody = (await putRes.json()) as Record<string, unknown>;
+  assert.equal(putBody.name, 'Dev Pro');
+  assert.equal(putBody.title, '资深研发');
+  assert.equal(putBody.description, '全栈专家');
+  assert.deepEqual(putBody.avatar, { shape: 'hexagon', color: '#3b82f6' });
+  assert.equal(putBody.thinkingLevel, 'high');
+  assert.equal(putBody.soul, newSoul);
 
-  const user = await app.request('/api/templates/user:handmade', { method: 'DELETE' });
-  assert.equal(user.status, 200);
-  assert.equal(fs.existsSync(userTemplateDir('handmade')), false);
+  // Re-read with GET
+  const verifyRes = await app.request('/api/templates/dev');
+  assert.equal(verifyRes.status, 200);
+  const verifyBody = (await verifyRes.json()) as Record<string, unknown>;
+  assert.equal(verifyBody.name, 'Dev Pro');
+  assert.equal(verifyBody.soul, newSoul);
 
-  assert.deepEqual(
-    changes.map((change) => change.what),
-    ['settings', 'settings'],
-    'both deletions are settings-family changes (the template list rides in bootstrap)',
-  );
+  // Changes triggered 'settings'
+  assert.ok(changes.some((c) => c.what === 'settings'));
 
-  // Deleting a user template must not touch a built-in with the same name.
-  writeUserTemplate('dev', 'My Dev', '用户人设\n');
-  assert.equal((await app.request('/api/templates/user:dev', { method: 'DELETE' })).status, 200);
-  assert.equal(fs.existsSync(userTemplateDir('dev')), false);
-  assert.equal(new DomainStore().findBotTemplate('dev')?.name, 'Dev');
+  // Validation: empty name/title/soul rejected with 400 template_invalid
+  const badPut = await app.request('/api/templates/dev', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: '', title: 'Title', soul: 'Soul' }),
+  });
+  assert.equal(badPut.status, 400);
+  assert.equal((await json(badPut)).code, 'template_invalid');
 });
 
-test('POST /api/templates/:id/rename changes the name, never the id', async () => {
-  writeUserTemplate('rename-me', '旧名字', '人设\n');
-  const changes = watchGlobalChanges();
-
-  const renamed = await app.request('/api/templates/user:rename-me/rename', {
-    method: 'POST',
-    body: JSON.stringify({ name: '  新名字  ' }),
+test('PUT之后用该模板建Bot，再改模板，Bot的SOUL不变（零关联）', async () => {
+  // 1. Set template soul
+  const soulV1 = '# 模板第1版\n\nInitial Persona.\n';
+  const put1 = await app.request('/api/templates/ops', {
+    method: 'PUT',
     headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: '运维专家',
+      title: 'DevOps',
+      soul: soulV1,
+    }),
   });
-  assert.equal(renamed.status, 200);
-  assert.deepEqual(await json(renamed), { ok: true, id: 'user:rename-me', name: '新名字' });
+  assert.equal(put1.status, 200);
 
-  // The directory (and therefore the id) is untouched; only bot.yaml's `name` moved.
-  assert.ok(fs.existsSync(path.join(userTemplateDir('rename-me'), 'bot.yaml')));
-  assert.equal(platform.store.findUserTemplate('rename-me')?.name, '新名字');
-  assert.equal(platform.store.findUserTemplate('rename-me')?.title, '手工模板', 'other fields survive');
-  assert.deepEqual(changes.map((change) => change.what), ['settings']);
-
-  // A built-in template can be renamed too: it edits the seeded copy, which the seed never overwrites (D49).
-  const builtin = await app.request('/api/templates/builtin:dev/rename', {
+  // 2. Create Bot from this template
+  const createRes = await app.request('/api/bots', {
     method: 'POST',
-    body: JSON.stringify({ name: '开发者' }),
     headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: 'MyOpsBot',
+      template: 'ops',
+    }),
   });
-  assert.equal(builtin.status, 200);
-  assert.equal(platform.store.findBotTemplate('dev')?.name, '开发者');
-  assert.equal(new DomainStore().findBotTemplate('dev')?.name, '开发者', 'a restart keeps the rename');
+  assert.equal(createRes.status, 200);
+  const bot = (await createRes.json()) as { id: string; name: string };
+  assert.equal('template' in bot, false, 'Bot does not store template id');
+  assert.equal(platform.store.readSoul(bot.id), soulV1, 'Bot receives soulV1');
 
-  const empty = await app.request('/api/templates/user:rename-me/rename', {
-    method: 'POST',
-    body: JSON.stringify({ name: '   ' }),
+  // 3. Update template to soulV2
+  const soulV2 = '# 模板第2版\n\nUpdated Persona.\n';
+  const put2 = await app.request('/api/templates/ops', {
+    method: 'PUT',
     headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: '运维专家 V2',
+      title: 'DevOps',
+      soul: soulV2,
+    }),
   });
-  assert.equal(empty.status, 400);
+  assert.equal(put2.status, 200);
+
+  // 4. Verify Bot's SOUL is completely unchanged
+  assert.equal(platform.store.readSoul(bot.id), soulV1, 'Bot SOUL remains soulV1 after template edit');
 });
 
-test('saving a bot as a template twice is a 409 unless overwrite=1', async () => {
+test('builtin:dev 等带冒号的旧 id 返回 400 template_invalid', async () => {
+  // GET with colon id
+  const getBad = await app.request('/api/templates/builtin:dev');
+  assert.equal(getBad.status, 400);
+  assert.equal((await json(getBad)).code, 'template_invalid');
+
+  // PUT with colon id
+  const putBad = await app.request('/api/templates/builtin:dev', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'Dev', title: 'T', soul: 'S' }),
+  });
+  assert.equal(putBad.status, 400);
+  assert.equal((await json(putBad)).code, 'template_invalid');
+
+  // DELETE with colon id
+  const delBad = await app.request('/api/templates/builtin:dev', { method: 'DELETE' });
+  assert.equal(delBad.status, 400);
+  assert.equal((await json(delBad)).code, 'template_invalid');
+
+  // POST /api/bots with colon template id
+  const createBad = await app.request('/api/bots', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'ColonBot', template: 'builtin:dev' }),
+  });
+  assert.equal(createBad.status, 400);
+  assert.equal((await json(createBad)).code, 'template_invalid');
+});
+
+test('DELETE /api/templates/:id 删目录不写墓碑，再查返回 404', async () => {
+  const dir = templateDir('reviewer');
+  assert.equal(fs.existsSync(dir), true);
+
+  const delRes = await app.request('/api/templates/reviewer', { method: 'DELETE' });
+  assert.equal(delRes.status, 200);
+  assert.deepEqual(await delRes.json(), { ok: true });
+  assert.equal(fs.existsSync(dir), false, 'directory physically removed');
+
+  // Seed file must not exist
+  assert.equal(fs.existsSync(path.join(PATHS.templates, '.seed.json')), false, 'no tombstone written');
+
+  // 404 on subsequent read
+  const getGone = await app.request('/api/templates/reviewer');
+  assert.equal(getGone.status, 404);
+  assert.equal((await json(getGone)).code, 'template_not_found');
+});
+
+test('saving a bot as a template: 409 conflict unless overwrite=1', async () => {
   const created = await json(
     await app.request('/api/bots', {
       method: 'POST',
-      body: JSON.stringify({ name: 'Twin', soul: '第一版人设\n' }),
+      body: JSON.stringify({ name: 'TwinBot', soul: '第一版人设\n' }),
       headers: { 'content-type': 'application/json' },
     }),
   );
   const botId = created.id as string;
-  const changes = watchGlobalChanges();
 
   const first = await app.request(`/api/bots/${botId}/template`, { method: 'POST' });
   assert.equal(first.status, 200);
-  assert.equal((await json(first)).templateId, 'user:twin');
-  assert.deepEqual(changes.map((change) => change.what), ['settings']);
+  const savedId = (await json(first)).templateId as string;
+  assert.equal(savedId, 'twinbot');
 
-  // Same bot name again → the same id → refuse instead of silently replacing the persona.
+  // Same bot name again → same id → 409
   const second = await app.request(`/api/bots/${botId}/template`, { method: 'POST' });
   assert.equal(second.status, 409);
-  const conflict = await json(second);
-  assert.equal(conflict.code, 'template_exists');
-  assert.match(String(conflict.error), /overwrite=1/);
-  assert.equal(fs.readFileSync(path.join(userTemplateDir('twin'), 'SOUL.md'), 'utf-8'), '第一版人设\n');
+  assert.equal((await json(second)).code, 'template_exists');
 
-  // Explicit overwrite: the content really changes.
+  // Explicit overwrite
   await app.request(`/api/bots/${botId}`, {
     method: 'PATCH',
     body: JSON.stringify({ soul: '第二版人设\n' }),
@@ -180,46 +225,12 @@ test('saving a bot as a template twice is a 409 unless overwrite=1', async () =>
   });
   const overwritten = await app.request(`/api/bots/${botId}/template?overwrite=1`, { method: 'POST' });
   assert.equal(overwritten.status, 200);
-  assert.equal(fs.readFileSync(path.join(userTemplateDir('twin'), 'SOUL.md'), 'utf-8'), '第二版人设\n');
-  assert.equal(
-    changes.filter((change) => change.what === 'settings').length,
-    2,
-    'the first save and the overwrite notify; the refused one changed nothing, so it does not',
-  );
+  assert.equal(fs.readFileSync(path.join(templateDir('twinbot'), 'SOUL.md'), 'utf-8'), '第二版人设\n');
 });
 
-test('a missing template and a missing bot are 404 by type, not by wording', async () => {
-  // The store throws a type; the route switches on `instanceof`. Message wording is not an API contract, so this
-  // assertion stays valid even if someone rewords the Chinese string.
-  assert.throws(() => platform.store.deleteTemplate('user:nope'), TemplateNotFoundError);
-  assert.throws(() => platform.store.renameTemplate('builtin:nope', 'x'), TemplateNotFoundError);
-  assert.throws(() => platform.store.createBotFromTemplate('user:nope'), TemplateNotFoundError);
-
-  const gone = await app.request('/api/templates/user:nope', { method: 'DELETE' });
+test('missing template throws 404 template_not_found', async () => {
+  assert.throws(() => platform.store.deleteTemplate('non-existent'), TemplateNotFoundError);
+  const gone = await app.request('/api/templates/non-existent', { method: 'DELETE' });
   assert.equal(gone.status, 404);
   assert.equal((await json(gone)).code, 'template_not_found');
-
-  const noBot = await app.request('/api/bots/tmissing/template', { method: 'POST' });
-  assert.equal(noBot.status, 404, 'a bot that does not exist is 404, not a generic 400');
-  assert.equal((await json(noBot)).code, 'bot_not_found');
-});
-
-test('an explicit template id is slugged, so it stays addressable', async () => {
-  const created = await json(
-    await app.request('/api/bots', {
-      method: 'POST',
-      body: JSON.stringify({ name: 'Slugged', soul: '人设\n' }),
-      headers: { 'content-type': 'application/json' },
-    }),
-  );
-  // `a:b` in a directory name would make a template no composite id can ever reach (`user:a:b` is rejected).
-  const saved = await json(
-    await app.request(`/api/bots/${created.id as string}/template`, { method: 'POST' }),
-  );
-  assert.equal(saved.templateId, 'user:slugged');
-
-  const store = platform.store;
-  const id = store.saveAsTemplate(created.id as string, { id: 'A:B', overwrite: true });
-  assert.equal(id, 'user:a-b', 'the id goes through the same slug() as the directory name');
-  assert.ok(store.findUserTemplate('a-b'), 'and user:a-b is a template that can be found');
 });

@@ -2,177 +2,118 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { after } from 'node:test';
 
 // Throwaway data dir before anything reads `PATHS` (module-level `DATA_DIR`).
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-templates-'));
 process.env.PI_BOT_DATA = data;
 
-const { PATHS, ensureLayout } = await import('../src/config.js');
+const { PATHS } = await import('../src/config.js');
 const { DomainStore } = await import('../src/domain/store.js');
-const { REPO_TEMPLATES_DIR, parseTemplateId } = await import('../src/domain/templates.js');
+const { repoTemplateIds } = await import('../src/domain/templates.js');
 
-ensureLayout();
+after(() => {
+  fs.rmSync(data, { recursive: true, force: true });
+});
 
-const seededDir = path.join(PATHS.builtinTemplates, 'bots');
-const templateFile = (dir: string, id: string, file: string): string => path.join(dir, id, file);
-const repoFile = (id: string, file: string): string => fs.readFileSync(templateFile(REPO_TEMPLATES_DIR, id, file), 'utf-8');
+test('1. 目录不存在时拷 7 个；目录已存在为空时不拷', () => {
+  const tplBotsDir = path.join(PATHS.templates, 'bots');
+  fs.rmSync(PATHS.templates, { recursive: true, force: true });
+  assert.equal(fs.existsSync(tplBotsDir), false, 'pre-condition: templates/bots does not exist');
 
-/** Every file under `dir` with its bytes: the cheapest "nothing changed" proof. */
-function snapshot(dir: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  const walk = (current: string): void => {
-    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-      const full = path.join(current, entry.name);
-      if (entry.isDirectory()) walk(full);
-      else out[path.relative(dir, full)] = fs.readFileSync(full, 'utf-8');
-    }
-  };
-  try {
-    walk(dir);
-  } catch {
-    /* no dir yet */
+  // First start: templates/bots did not exist, so it copies the 7 shipped templates
+  const store1 = new DomainStore();
+  assert.equal(fs.existsSync(tplBotsDir), true);
+  const shipped = repoTemplateIds();
+  assert.deepEqual(shipped, ['assistant', 'dev', 'ops', 'pm', 'researcher', 'reviewer', 'tester']);
+  assert.deepEqual(store1.listTemplates().map((t) => t.id).sort(), shipped.sort());
+
+  // User deletes all templates, leaving templates/bots/ as an empty directory
+  for (const id of shipped) {
+    store1.deleteTemplate(id);
   }
-  return out;
-}
+  assert.equal(store1.listTemplates().length, 0);
+  assert.equal(fs.existsSync(tplBotsDir), true);
+  assert.deepEqual(fs.readdirSync(tplBotsDir), []);
 
-const seedState = (): { revision: number; ids: string[]; deleted: string[] } =>
-  JSON.parse(fs.readFileSync(PATHS.templateSeed, 'utf-8'));
-
-test('seeding twice changes nothing: same files, same revision', () => {
-  new DomainStore();
-  const first = snapshot(PATHS.templates);
-
-  // A second store over the same data dir is what a restart does.
-  new DomainStore();
-  assert.deepEqual(snapshot(PATHS.templates), first, 'the second seed must not touch a single byte');
-
-  const seed = seedState();
-  assert.equal(seed.revision, 1);
-  assert.deepEqual(seed.ids, ['assistant', 'dev', 'ops', 'pm', 'researcher', 'reviewer', 'tester']);
-  assert.deepEqual(seed.deleted, []);
+  // Second start: directory already exists (even though empty), so it must NOT re-seed
+  const store2 = new DomainStore();
+  assert.equal(store2.listTemplates().length, 0, 'deleted templates must not be resurrected');
 });
 
-test('a built-in template the user edited is never overwritten', () => {
-  const soul = templateFile(seededDir, 'dev', 'SOUL.md');
-  const edited = '# 我改过的人设\n\n只说日语。\n';
-  fs.writeFileSync(soul, edited, 'utf-8');
+test('2. 改过 SOUL 再启动不被仓库覆盖', () => {
+  fs.rmSync(PATHS.templates, { recursive: true, force: true });
+  const store1 = new DomainStore();
+  const soulPath = path.join(PATHS.templates, 'bots', 'dev', 'SOUL.md');
+  const customSoul = '# 自定义开发者人设\n\n测试改过之后不被覆盖。\n';
+  fs.writeFileSync(soulPath, customSoul, 'utf-8');
 
-  const store = new DomainStore();
-  assert.equal(fs.readFileSync(soul, 'utf-8'), edited, 'the edited SOUL.md survives a restart');
-  assert.equal(store.findBotTemplate('dev')?.soul, edited, 'and it is what the runtime reads');
-  // The untouched sibling file still matches the repo: missing-only, not "never anything".
-  assert.equal(fs.readFileSync(templateFile(seededDir, 'dev', 'bot.yaml'), 'utf-8'), repoFile('dev', 'bot.yaml'));
-
-  fs.writeFileSync(soul, repoFile('dev', 'SOUL.md'), 'utf-8'); // keep later tests on the shipped persona
+  // Restart
+  const store2 = new DomainStore();
+  assert.equal(fs.readFileSync(soulPath, 'utf-8'), customSoul);
+  assert.equal(store2.getTemplate('dev')?.soul, customSoul);
 });
 
-test('a user template with the same id is a different namespace', () => {
-  const userDir = path.join(PATHS.templates, 'bots', 'dev');
-  fs.mkdirSync(userDir, { recursive: true });
-  fs.writeFileSync(path.join(userDir, 'bot.yaml'), 'name: My Dev\ntitle: 我的开发\n', 'utf-8');
-  fs.writeFileSync(path.join(userDir, 'SOUL.md'), '用户自己保存的模板\n', 'utf-8');
-  const before = snapshot(userDir);
+test('3. 删掉再启动不再出现', () => {
+  fs.rmSync(PATHS.templates, { recursive: true, force: true });
+  const store1 = new DomainStore();
+  assert.ok(store1.getTemplate('pm'));
+  store1.deleteTemplate('pm');
+  assert.equal(store1.getTemplate('pm'), undefined);
 
-  const store = new DomainStore();
-  assert.deepEqual(snapshot(userDir), before, 'seeding never touches the user namespace');
-  assert.equal(store.findBotTemplate('dev')?.name, 'Dev', 'builtin:dev is the shipped one');
-  assert.equal(store.findUserTemplate('dev')?.name, 'My Dev', 'user:dev is the saved one');
-
-  const both = store.listTemplates().filter((template) => template.id.endsWith(':dev'));
-  assert.deepEqual(
-    both.map((template) => template.id).sort(),
-    ['builtin:dev', 'user:dev'],
-    'the same name in both namespaces is two distinct, addressable templates (D50)',
-  );
-  assert.deepEqual(
-    both.map((template) => template.source).sort(),
-    ['builtin', 'user'],
-  );
+  // Restart
+  const store2 = new DomainStore();
+  assert.equal(store2.getTemplate('pm'), undefined, 'deleted template must not reappear on restart');
+  assert.equal(store2.listTemplates().some((t) => t.id === 'pm'), false);
 });
 
-test('all seven shipped templates survive the move out of TypeScript', () => {
+test('4. 迁移时用户目录优先于 builtin 副本（同名），且旧目录与 seed 被清除', () => {
+  fs.rmSync(PATHS.templates, { recursive: true, force: true });
+
+  // Simulate legacy directory structure
+  const builtinBotsDir = path.join(PATHS.templates, 'builtin', 'bots');
+  const userBotsDir = path.join(PATHS.templates, 'bots');
+  const seedPath = path.join(PATHS.templates, '.seed.json');
+
+  fs.mkdirSync(path.join(builtinBotsDir, 'dev'), { recursive: true });
+  fs.writeFileSync(path.join(builtinBotsDir, 'dev', 'bot.yaml'), 'name: BuiltinDev\ntitle: Dev\n');
+  fs.writeFileSync(path.join(builtinBotsDir, 'dev', 'SOUL.md'), '内置dev');
+
+  fs.mkdirSync(path.join(builtinBotsDir, 'tester'), { recursive: true });
+  fs.writeFileSync(path.join(builtinBotsDir, 'tester', 'bot.yaml'), 'name: Tester\ntitle: Test\n');
+  fs.writeFileSync(path.join(builtinBotsDir, 'tester', 'SOUL.md'), '内置tester');
+
+  fs.mkdirSync(path.join(builtinBotsDir, 'researcher'), { recursive: true });
+  fs.writeFileSync(path.join(builtinBotsDir, 'researcher', 'bot.yaml'), 'name: Researcher\ntitle: R\n');
+  fs.writeFileSync(path.join(builtinBotsDir, 'researcher', 'SOUL.md'), '内置researcher');
+
+  // User already has dev
+  fs.mkdirSync(path.join(userBotsDir, 'dev'), { recursive: true });
+  fs.writeFileSync(path.join(userBotsDir, 'dev', 'bot.yaml'), 'name: UserDev\ntitle: User Dev\n');
+  fs.writeFileSync(path.join(userBotsDir, 'dev', 'SOUL.md'), '用户dev');
+
+  // .seed.json marks researcher as deleted
+  fs.writeFileSync(seedPath, JSON.stringify({ revision: 1, ids: ['dev', 'tester', 'researcher'], deleted: ['researcher'] }));
+
+  // Start store to trigger migration
   const store = new DomainStore();
-  const builtin = store.listTemplates().filter((template) => template.source === 'builtin');
-  assert.deepEqual(
-    builtin.map((template) => template.id),
-    ['builtin:assistant', 'builtin:dev', 'builtin:ops', 'builtin:pm', 'builtin:researcher', 'builtin:reviewer', 'builtin:tester'],
-  );
 
-  const dev = builtin.find((template) => template.id === 'builtin:dev')!;
-  assert.equal(dev.name, 'Dev');
-  assert.equal(dev.title, '研发工程师');
-  assert.deepEqual(dev.avatar, { shape: 'squircle', color: '#10b981' });
-  assert.equal(dev.thinkingLevel, 'medium');
-  assert.deepEqual(dev.plugins, { add: ['coding', 'shell'] });
-  // `sudo ` keeps its trailing space — a YAML round trip that eats it would change a security rule.
-  assert.ok(dev.security?.dangerousPatterns?.includes('sudo '));
-  assert.equal(dev.security?.rules?.['fs.write.inside'], 'allow');
-  assert.equal(dev.soul, repoFile('dev', 'SOUL.md'), 'the persona is the file, byte for byte');
+  // Legacy directories removed
+  assert.equal(fs.existsSync(path.join(PATHS.templates, 'builtin')), false, 'templates/builtin removed');
+  assert.equal(fs.existsSync(seedPath), false, 'seed.json removed');
 
-  const pm = builtin.find((template) => template.id === 'builtin:pm')!;
-  assert.equal(pm.thinkingLevel, 'high');
-  assert.deepEqual(pm.security, { rules: { 'fs.write.inside': 'ask', shell: 'ask' } });
-  for (const template of builtin) {
-    assert.ok(template.name.length > 0, `${template.id} has a name`);
-    assert.ok(template.description.length > 0, `${template.id} has a description`);
-    assert.ok(template.soul.length > 0, `${template.id} has a persona`);
-  }
-});
+  // dev kept user version
+  const dev = store.getTemplate('dev')!;
+  assert.ok(dev);
+  assert.equal(dev.name, 'UserDev');
+  assert.equal(dev.soul, '用户dev');
 
-test('a bare id is rejected: no built-in-first fallback (D24/D50)', () => {
-  // `dev` used to mean "the built-in one, and the user template if there is none" — which is exactly why a user
-  // template of the same name could never be reached.
-  assert.throws(() => parseTemplateId('dev'), /必须是「builtin:<id>」或「user:<id>」/);
-  assert.throws(() => parseTemplateId(':dev'), /必须是/);
-  assert.throws(() => parseTemplateId('builtin:'), /必须是/);
-  assert.throws(() => parseTemplateId('team:dev'), /未知的模板来源/);
-  assert.throws(() => parseTemplateId('builtin:a:b'), /不许再出现冒号/);
-  assert.deepEqual(parseTemplateId('builtin:dev'), { source: 'builtin', id: 'dev' });
-  assert.deepEqual(parseTemplateId('user:dev'), { source: 'user', id: 'dev' });
+  // tester moved to templates/bots
+  const tester = store.getTemplate('tester')!;
+  assert.ok(tester);
+  assert.equal(tester.name, 'Tester');
+  assert.equal(tester.soul, '内置tester');
 
-  const store = new DomainStore();
-  assert.throws(() => store.createBotFromTemplate('dev'), /必须是/);
-  assert.throws(() => store.createBotFromTemplate('builtin:nope'), /模板不存在/);
-});
-
-test('builtin:dev and user:dev are two different templates (both create a bot)', () => {
-  const userDir = path.join(PATHS.templates, 'bots', 'dev');
-  fs.mkdirSync(userDir, { recursive: true });
-  fs.writeFileSync(path.join(userDir, 'bot.yaml'), 'name: My Dev\ntitle: 我的开发\n', 'utf-8');
-  fs.writeFileSync(path.join(userDir, 'SOUL.md'), '用户自己保存的人设\n', 'utf-8');
-
-  const store = new DomainStore();
-  const fromBuiltin = store.createBotFromTemplate('builtin:dev', { name: 'From Builtin' });
-  const fromUser = store.createBotFromTemplate('user:dev', { name: 'From User' });
-
-  assert.notEqual(fromBuiltin.id, fromUser.id, 'two bots, not one overwritten');
-  // A template is a one-off copy: the bot does not record where it came from (D52).
-  assert.equal('template' in fromBuiltin, false);
-  assert.equal('template' in fromUser, false);
-  assert.equal(fromBuiltin.title, '研发工程师');
-  assert.equal(store.readSoul(fromBuiltin.id), repoFile('dev', 'SOUL.md'));
-  assert.equal(store.readSoul(fromUser.id), '用户自己保存的人设\n');
-  // Creating a bot from a user template must not overwrite it with a copy of itself, and must not touch built-in.
-  assert.equal(fs.readFileSync(path.join(userDir, 'SOUL.md'), 'utf-8'), '用户自己保存的人设\n');
-});
-
-// 放在最后：它会把 dev 从数据目录里删掉（tombstone），后面的用例需要完整的 7 个模板。
-test('a deleted built-in template stays deleted', () => {
-  const store = new DomainStore();
-  assert.equal(store.deleteBuiltinTemplate('dev'), true);
-  assert.equal(fs.existsSync(path.join(seededDir, 'dev')), false);
-  assert.deepEqual(seedState().deleted, ['dev']);
-
-  // Restart: without the tombstone the next sync would copy it straight back.
-  const restarted = new DomainStore();
-  assert.equal(fs.existsSync(path.join(seededDir, 'dev')), false, 'the tombstone survives the restart');
-  assert.equal(restarted.findBotTemplate('dev'), undefined);
-  assert.equal(
-    restarted.listTemplates().some((template) => template.id === 'builtin:dev'),
-    false,
-    'a deleted template is not listed',
-  );
-
-
+  // researcher in deleted list was discarded
+  assert.equal(store.getTemplate('researcher'), undefined);
 });

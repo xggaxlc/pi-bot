@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { Sidebar } from './components/Sidebar';
 import { ChatArea } from './components/ChatArea';
 import { mergeEntries, orderEntries } from './lib/entryOrder';
-import { avatarDiffers } from './lib/templateGroups';
+import { avatarDiffers } from './lib/avatar';
 import { SettingsModal } from './components/SettingsModal';
 import { TooltipProvider } from './components/Tooltip';
 import { EditBotModal } from './components/EditBotModal';
