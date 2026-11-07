@@ -116,6 +116,7 @@
 3. **重启后历史条目 `ts` 全部变成"现在"**
    - 成因：底座 `EntryRecord` 无时间戳，`entryTimes` 记的是"本进程首次看到"的时间 → 重启后 `memory_search` 的 `since` 与 `chunks.ts` 时间衰减失真。
    - 选项：A 用 `commitSeq`/会话 createdAt 估算｜B 忽略（接受失真）｜C 自己维护落库时间。
+   - 状态：**已决（2026-11-07）** —— 选 C 的变体（`DECISIONS.md` D28）：时间取写入侧 `data.at`，缺失即 0、不再记"本进程首次看到"；排序改用 `seq = Number(entry.id)`。它长出的一个回归（`memory_search` 的 `since` 会把无 `data.at` 的 assistant/tool chunk 全部过滤掉）已同轮修复：chunk 的 `ts` 改为**入索引时间**，回归测试 `test/memory-since.test.ts`。
 
 4. **是否引入最小测试体系**
    - 现状：全仓 0 个测试文件。本轮"审批落库必然抛错"（`createApproval` 占位符不匹配）只能靠人肉发现。

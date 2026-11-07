@@ -187,7 +187,8 @@
   5. **`/topics.startedAt: number | null`**：该段第一条**有 `at`** 的可展示 entry 的时间；都没有 → `null`（老话题时间为空，前端显示为空）。不做补写迁移（D24）。
 - **理由**：`ts` 是 Map 里的假时间，重启即变；`web/App.tsx` 的 `sort((a,b)=>a.ts-b.ts)` 依赖它，重启后顺序会错乱（descending 遍历时甚至整体倒序）。把时间交给写入侧、把顺序交给 id，两个问题一起消失。
 - **影响**：`src/runtime/live-view.ts`（`entryTimes` 删除、`entryTime()` helper、`ThreadEntry.seq`）、`src/runtime/platform.ts` + `src/runtime/assignment.ts`（写 `at`）、`web/src/types/index.ts`（`seq`）、`web/src/App.tsx`（按 `seq` 排序）。
-- **已知后果**：**重启后老消息的 `ts` 为 0**，`ChatArea` 的 `formatTimestamp(0)` 会显示 1970 年日期（`ChatArea` 本次未改，按任务约束；是否改成「时间为 0 就不显示」待定）。`pi.reset` 的时间无法补：底座 `reset(handoff, ctx)` 没有 `data` 入口，所以话题首条若是 reset divider，`startedAt` 会落到其后第一条有 `at` 的 entry。
+- **已知后果**：**没有 `data.at` 的条目 `ts` 为 0**（assistant 输出、工具结果由底座写入，以及所有老数据）。前端按 `entry.ts > 0` 才渲染时间戳，所以这些条目**不显示时间**（不是显示 1970，M5-3a 已改）。`pi.reset` 的时间无法补：底座 `reset(handoff, ctx)` 没有 `data` 入口，所以话题首条若是 reset divider，`startedAt` 会落到其后第一条有 `at` 的 entry。
+- **连带回归（已修）**：`memory_search` 的 chunk 曾直接沿用 `entry.ts`，于是没有 `data.at` 的 assistant / 工具输出 `ts = 0` —— 带 `since` 检索时被 `AND c.ts >= ?` 全部过滤，不带 `since` 也因降序排在最后、`limit` 小时被挤掉。现在 chunk 的 `ts` 语义是**入索引时间**（`entry.ts || Date.now()`，只服务过滤/排序、不用于渲染），写入侧 `MemoryDb.indexChunk` 本来就是幂等的（同一 `(conversation_id, entry_id)` 直接返回），所以重新索引不会刷新这个时间。回归测试：`test/memory-since.test.ts`。
 
 ### D29. `/topics` 改为从最新往回扫（descending），`truncated` 只丢更旧的话题
 - **日期**：2026-11-07
@@ -214,9 +215,10 @@
 - **日期**：2026-11-07
 - **决定**：
   1. 出站 UA 统一为真实 Chrome UA（`BROWSER_UA`），搜索与 `web_fetch` 共用。原来的 `pi-bot/1.0` 被 DuckDuckGo 判定为爬虫：`html/?q=` 返回 **HTTP 202 + anomaly 挑战页**，`result__a` 解析 0 条；换 Chrome UA 同 query 拿到 10~11 条。
-  2. **反爬必须显式失败**：`202` 属于 2xx，旧的 `if (!response.ok) throw` 不触发 → 0 条被当成"没有结果"返回（且不带 `isError`），模型据此对用户说"世界上没有"。现在 `looksLikeChallenge(html, status)`（202 / `anomaly|challenge-form|captcha`）+ 零解析 ⇒ `isError: true` + 「DuckDuckGo 反爬拦截（HTTP 202）」。判定只在**解析为 0 条**时才采信正文标记，避免把「搜索 captcha 的结果页」误判成拦截。
+  2. **反爬必须显式失败**：`202` 属于 2xx，旧的 `if (!response.ok) throw` 不触发 → 0 条被当成"没有结果"返回（且不带 `isError`），模型据此对用户说"世界上没有"。现在 `looksLikeChallenge(html, status)`（202 / `anomaly|challenge-form|captcha`）+ 零解析 ⇒ `isError: true` + 「DuckDuckGo 反爬拦截（HTTP 202）」。判定只在**解析为 0 条**、且页面**没有明确说「没有结果」**时才采信正文标记，避免把「搜索 captcha 的空结果页」误判成拦截（`202` 例外：它是真实的挑战响应，永远优先判拦截）；判定顺序收在纯函数 `classifySearchFailures` 里，见 `test/web-search-parse.test.ts`。
   3. **lite 兜底**：`html/?q=` 无结果时再试 `lite.duckduckgo.com/lite/?q=`（选择器 `result-link` / `result-snippet`，与 html 端点不同）；两个都无结果才报错。页面明确说"没有结果"（`no-results__message`）时仍返回正常空结果，不当错误。
-  4. **节流**：进程内串行 + 同一端点最小间隔 2s；排队等待超过 6s 的请求直接返回「请求过于频繁」（而不是无限排队）。不做跨进程/持久化冷却。
+  4. **节流**：进程内**全局**串行 —— 所有 Bot、两个端点共用一条队列（不是「同一端点各自 2s」），两次请求的**起始**时间最小间隔 2s；`lite` 兜底紧跟 `html` 端点发出，不额外等待（它们是同一次搜索的两次请求）。不做跨进程/持久化冷却。
+     - 实测（Tester）：`waitMs = lastSearchStart + 2000 - now` 恒 ≤ 2s，所以「排队等待超过 `SEARCH_MAX_WAIT_MS`(6s) 直接拒绝」这条判定**不可达**（5 个并发实测：各次等待 0/2/4/6/8s，拒绝 0 次；累积延迟会涨，但单次 `waitMs` 不会）。判定保留作防御，不当作行为承诺。
   5. 解析逻辑抽成纯函数 `parseDdgHtml` / `parseDdgLite` / `looksLikeChallenge` / `looksLikeEmptyResults`，用 `test/fixtures/*.html` 单测，测试不联网。
 - **理由**：搜索是我们唯一"外部世界"入口，静默空结果比报错危害大（模型会把"被拦"讲成"不存在"）。UA 只是缓解，DDG 仍会按 IP/频率拦；真正的解法是配搜索 API（Brave/Tavily），属后续任务。
 - **影响**：`src/plugins/web.ts`（UA / 解析 / 兜底 / 节流）、`test/web-search-parse.test.ts` + `test/fixtures/`。工具名不变，`approvals.ts` 的 `NETWORK_TOOLS` 仍覆盖，无需改动。

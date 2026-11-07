@@ -428,7 +428,11 @@ export function createLiveView(deps: LiveViewDeps) {
       entryId: String(record.id),
       botId,
       kind,
-      ts: entry.ts,
+      // chunk 的 `ts` = **入索引时间**，只服务 `since` 过滤与排序，不用于渲染。
+      // entry 自己的 `ts` 缺失即 0（D28：assistant 输出与工具结果由底座写入，没有 `data.at`），
+      // 直接拿它入索引会让这些 chunk 永远排在最后、并被 `AND c.ts >= ?` 过滤掉 —— 检索等于只看得到用户消息。
+      // 幂等：`MemoryDb.indexChunk` 对同一 (conversation_id, entry_id) 直接返回，重复索引不会刷新这个时间。
+      ts: entry.ts || Date.now(),
       text,
     });
     this.flushIndexQueue();

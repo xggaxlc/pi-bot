@@ -155,6 +155,35 @@ export function looksLikeEmptyResults(html: string): boolean {
   return /no-results__message|no results(?: found)?/i.test(html);
 }
 
+export interface SearchFailure {
+  /** 显式索引签名：这个对象要能直接塞进工具结果的 `details`（JsonValue）。 */
+  [key: string]: string | number | boolean;
+  endpoint: string;
+  status: number;
+  challenge: boolean;
+  empty: boolean;
+}
+
+export type SearchVerdict =
+  | { kind: 'blocked'; failure: SearchFailure }
+  | { kind: 'empty' }
+  | { kind: 'unknown' };
+
+/**
+ * 两个失败信号同时命中时的优先级（回归：搜索词本身就是 `captcha` 时，正常空结果页会把查询词回显出来，
+ * 于是被判成"反爬拦截"，模型据此告诉用户"被拦了"）。
+ *
+ * 1. `202` 一定是拦截 —— DDG 的挑战响应就是 202，页面内容再多也不能当空结果。
+ * 2. 正文里的 captcha/anomaly 只有在页面**没有**明确说"没有结果"时才算拦截。
+ * 3. 两端都明确说没有结果 → 真·空结果。
+ */
+export function classifySearchFailures(failures: SearchFailure[]): SearchVerdict {
+  const blocked = failures.find((failure) => failure.status === 202 || (failure.challenge && !failure.empty));
+  if (blocked) return { kind: 'blocked', failure: blocked };
+  if (failures.length > 0 && failures.every((failure) => failure.empty)) return { kind: 'empty' };
+  return { kind: 'unknown' };
+}
+
 // ------------------------------------------------------------------ throttle
 /**
  * One search endpoint is shared by every bot in the process, and DDG starts challenging after a burst, so
@@ -232,7 +261,7 @@ const webSearch = defineTool({
         { name: 'lite', url: `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(query)}`, parse: parseDdgLite },
       ] as const;
 
-      const failures: { endpoint: string; status: number; challenge: boolean; empty: boolean }[] = [];
+      const failures: SearchFailure[] = [];
       for (const endpoint of endpoints) {
         const response = await fetch(endpoint.url, {
           headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html' },
@@ -253,22 +282,22 @@ const webSearch = defineTool({
         });
       }
 
-      const blocked = failures.find((failure) => failure.challenge);
-      if (blocked) {
+      const verdict = classifySearchFailures(failures);
+      if (verdict.kind === 'blocked') {
         // Never dress a bot check up as "no results": the model has to know it is being throttled, otherwise
         // it reports to the user that the thing does not exist.
         return {
           output: [
             {
               type: 'text' as const,
-              text: `DuckDuckGo 反爬拦截（HTTP ${blocked.status}），请稍后重试或配置搜索 API。`,
+              text: `DuckDuckGo 反爬拦截（HTTP ${verdict.failure.status}），请稍后重试或配置搜索 API。`,
             },
           ],
           isError: true,
           details: { provider: 'duckduckgo', blocked: failures },
         };
       }
-      if (failures.every((failure) => failure.empty)) {
+      if (verdict.kind === 'empty') {
         return { output: [{ type: 'text' as const, text: `没有找到与「${query}」相关的结果。` }] };
       }
       return {

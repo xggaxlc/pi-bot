@@ -3,9 +3,8 @@ import fs from 'node:fs';
 import test, { after } from 'node:test';
 
 // Pure parsing + one tool-level pass with a stubbed `fetch`: no test here touches the network.
-const { createWebPlugin, looksLikeChallenge, looksLikeEmptyResults, parseDdgHtml, parseDdgLite } = await import(
-  '../src/plugins/web.js'
-);
+const { classifySearchFailures, createWebPlugin, looksLikeChallenge, looksLikeEmptyResults, parseDdgHtml, parseDdgLite } =
+  await import('../src/plugins/web.js');
 
 const fixture = (name: string) => fs.readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
 const resultsPage = fixture('ddg-html-results.html');
@@ -103,4 +102,31 @@ test('a genuinely empty result set stays a normal, non-error answer', async () =
   const result = await runSearch('xyzzy plugh');
   assert.equal(result.isError, undefined);
   assert.match(textOf(result), /没有找到与「xyzzy plugh」相关的结果/);
+});
+
+test('a query that itself says "captcha" plus an empty page is "no results", not a block', async () => {
+  // 查询词会被页面回显，于是 `captcha` 这个标记必然命中挑战判定；但只要页面明确说"没有结果"，就不该报反爬。
+  const pageWithQuery = emptyPage.replace('</body>', '<div class="serp__query">captcha</div></body>');
+  assert.equal(looksLikeChallenge(pageWithQuery, 200), true, 'the marker really is on the page');
+  assert.equal(looksLikeEmptyResults(pageWithQuery), true);
+
+  stubFetch([
+    { match: 'duckduckgo.com/html', status: 200, body: pageWithQuery },
+    { match: 'lite.duckduckgo.com', status: 200, body: pageWithQuery },
+  ]);
+  const result = await runSearch('captcha detection');
+  assert.equal(result.isError, undefined, 'an empty page must not be reported as a bot check');
+  assert.match(textOf(result), /没有找到与「captcha detection」相关的结果/);
+});
+
+test('a 202 challenge still blocks even when the page looks empty', async () => {
+  // 202 是 DDG 真实的挑战响应：优先于"没有结果"。这条保证上面的放宽不会把被拦说成空结果。
+  assert.deepEqual(classifySearchFailures([{ endpoint: 'html', status: 202, challenge: true, empty: true }]), {
+    kind: 'blocked',
+    failure: { endpoint: 'html', status: 202, challenge: true, empty: true },
+  });
+  // 只有挑战标记、页面没说空 → 仍是拦截。
+  assert.equal(classifySearchFailures([{ endpoint: 'html', status: 200, challenge: true, empty: false }]).kind, 'blocked');
+  // 解析不到、也没有任何标记 → unknown（走"可能改版或反爬"那条错误）。
+  assert.equal(classifySearchFailures([{ endpoint: 'html', status: 200, challenge: false, empty: false }]).kind, 'unknown');
 });

@@ -83,7 +83,7 @@ export const SkillRow: React.FC<{ skill: SkillEntry }> = ({ skill }) => {
         </span>
       </span>
       <span
-        className={`mt-0.5 ml-[18px] block break-words text-[11px] leading-relaxed text-zinc-500 ${
+        className={`mt-0.5 ml-[18px] break-words text-[11px] leading-relaxed text-zinc-500 ${
           expanded ? 'line-clamp-none' : 'line-clamp-1'
         }`}
       >
