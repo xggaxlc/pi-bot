@@ -6,9 +6,27 @@ import path from 'node:path';
  * Every path the platform touches. The whole runtime state lives in the data directory, except
  * the pi-durable session database (`runtime.db`) which pi-durable owns exclusively.
  */
-export const DATA_DIR = process.env.PI_BOT_DATA
-  ? path.resolve(process.env.PI_BOT_DATA)
-  : path.join(os.homedir(), '.pi-bot');
+function resolveDataDir(): string {
+  const prodDataDir = path.resolve(path.join(os.homedir(), '.pi-bot'));
+  const rawDataEnv = process.env.PI_BOT_DATA?.trim();
+
+  if (process.env.PI_BOT_TEST === '1') {
+    if (!rawDataEnv) {
+      throw new Error('[FATAL] 测试运行严禁指向生产目录 ~/.pi-bot！必须配置独立 mktemp 目录。');
+    }
+    const resolved = path.resolve(rawDataEnv);
+    const relative = path.relative(prodDataDir, resolved);
+    const isInsideOrEqual = !relative.startsWith('..') && !path.isAbsolute(relative);
+    if (resolved === prodDataDir || isInsideOrEqual) {
+      throw new Error('[FATAL] 测试运行严禁指向生产目录 ~/.pi-bot！必须配置独立 mktemp 目录。');
+    }
+    return resolved;
+  }
+
+  return rawDataEnv ? path.resolve(rawDataEnv) : prodDataDir;
+}
+
+export const DATA_DIR = resolveDataDir();
 
 export const PATHS = {
   data: DATA_DIR,

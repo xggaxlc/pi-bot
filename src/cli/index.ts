@@ -1,0 +1,187 @@
+import os from 'node:os';
+import path from 'node:path';
+import { runDoctor } from './doctor.js';
+import { checkHttpHealth, formatUptime, getRuntimeLock } from './status.js';
+import { restartDaemon, startDaemon, stopDaemon } from './daemon.js';
+import { locateLogFile, tailLogs } from './logs.js';
+
+export const CLI_VERSION = '1.0.0';
+
+export function printHelp(): void {
+  console.log(`
+pi-bot CLI - 生产运维与多平台守护管理工具 (v${CLI_VERSION})
+
+用法:
+  pi-bot <command> [options]
+
+命令:
+  status               查看当前服务运行状态、进程锁与健康检查结果
+  doctor               自检 Node 引擎版本、sharp 库、数据目录权限与核心数据库
+  logs [options]       查看运行日志
+                       选项:
+                         -f, --follow     实时跟踪新增日志
+                         -n <number>      显示末尾行数 (默认: 50)
+  start                通过平台守护启动服务 (macOS launchctl / Linux systemd)
+  stop                 停止服务并等待运行时锁优雅释放
+  restart              优雅重启服务
+
+全局选项:
+  -h, --help           显示此帮助信息
+  -v, --version        查看 CLI 版本
+`);
+}
+
+export async function main(args: string[]): Promise<void> {
+  const cmd = args[0] || 'status';
+
+  if (cmd === '-h' || cmd === '--help' || cmd === 'help') {
+    printHelp();
+    return;
+  }
+
+  if (cmd === '-v' || cmd === '--version' || cmd === 'version') {
+    console.log(`pi-bot v${CLI_VERSION}`);
+    return;
+  }
+
+  const dataDir = process.env.PI_BOT_DATA ?? path.join(os.homedir(), '.pi-bot');
+  const port = Number(process.env.PI_BOT_PORT ?? 3210);
+
+  switch (cmd) {
+    case 'status': {
+      console.log('--- pi-bot 运行状态 ---');
+      const lock = getRuntimeLock(dataDir);
+      if (lock.running) {
+        console.log(`[运行时锁] 🟢 运行中 (PID: ${lock.pid})`);
+      } else if (lock.exists) {
+        console.log(`[运行时锁] 🟡 异常锁文件 (${lock.message})`);
+      } else {
+        console.log(`[运行时锁] ⚪ 未运行 (未找到 .runtime.lock)`);
+      }
+
+      console.log(`[数据目录] ${path.resolve(dataDir)}`);
+
+      const health = await checkHttpHealth(port, 1500);
+      if (health.ok) {
+        const uptimeStr = health.uptime !== undefined ? formatUptime(health.uptime) : '未知';
+        console.log(`[HTTP探活] 🟢 正常运行 (端口: ${port}, 运行时间: ${uptimeStr}, 版本: v${health.version || 'unknown'})`);
+      } else {
+        console.log(`[HTTP探活] 🔴 未响应 (端口: ${port}, 原因: ${health.error || '连接拒绝'})`);
+      }
+      break;
+    }
+
+    case 'doctor': {
+      console.log('--- pi-bot 系统自检 (Doctor) ---\n');
+      const result = await runDoctor({ dataDir, port });
+
+      // Node version
+      if (result.node.ok) {
+        console.log(`✅ [Node.js] ${result.node.message}`);
+      } else {
+        console.error(`❌ [Node.js] ${result.node.message}`);
+      }
+
+      // sharp native
+      if (result.sharp.ok) {
+        console.log(`✅ [Sharp]   ${result.sharp.message}`);
+      } else {
+        console.error(`❌ [Sharp]   ${result.sharp.message}`);
+      }
+
+      // Data directory & databases
+      if (result.dataDir.ok) {
+        console.log(`✅ [数据目录] ${result.dataDir.message}`);
+        for (const [db, info] of Object.entries(result.dataDir.databases)) {
+          if (info.exists) {
+            const kb = info.sizeBytes !== undefined ? `${(info.sizeBytes / 1024).toFixed(1)} KB` : '已存在';
+            console.log(`   - ${db}: 正常 (${kb})`);
+          } else {
+            console.log(`   - ${db}: 尚未创建 (将在初次运行建立)`);
+          }
+        }
+      } else {
+        console.error(`❌ [数据目录] ${result.dataDir.message}`);
+      }
+
+      // Port
+      if (result.port.ok) {
+        console.log(`ℹ️  [网络端口] ${result.port.message}`);
+      } else {
+        console.error(`❌ [网络端口] ${result.port.message}`);
+      }
+
+      console.log('');
+      if (result.allOk) {
+        console.log('🎉 恭喜！当前环境全部自检项通过，可稳定运行 pi-bot。');
+      } else {
+        console.warn('⚠️  发现部分配置或环境项存在隐患，请根据上述提示处理。');
+      }
+      break;
+    }
+
+    case 'logs': {
+      let lines = 50;
+      let follow = false;
+
+      for (let i = 1; i < args.length; i++) {
+        if (args[i] === '-f' || args[i] === '--follow') {
+          follow = true;
+        } else if (args[i] === '-n' && args[i + 1]) {
+          const n = parseInt(args[i + 1], 10);
+          if (!Number.isNaN(n)) lines = n;
+          i++;
+        }
+      }
+
+      const logPath = locateLogFile();
+      console.log(`--- pi-bot 日志追踪 [${logPath ?? '未指定'}] ---`);
+      await tailLogs({ lines, follow });
+      if (follow) {
+        // Keep process alive for tail
+        await new Promise(() => {});
+      }
+      break;
+    }
+
+    case 'start': {
+      console.log('正在启动 pi-bot 服务...');
+      const res = await startDaemon();
+      if (res.ok) {
+        console.log(`✅ ${res.message}`);
+      } else {
+        console.error(`❌ ${res.message}`);
+        process.exitCode = 1;
+      }
+      break;
+    }
+
+    case 'stop': {
+      console.log('正在优雅停止 pi-bot 服务 (等待运行时锁释放)...');
+      const res = await stopDaemon();
+      if (res.ok) {
+        console.log(`✅ ${res.message}`);
+      } else {
+        console.error(`❌ ${res.message}`);
+        process.exitCode = 1;
+      }
+      break;
+    }
+
+    case 'restart': {
+      console.log('正在重启 pi-bot 服务...');
+      const res = await restartDaemon();
+      if (res.ok) {
+        console.log(`✅ ${res.message}`);
+      } else {
+        console.error(`❌ ${res.message}`);
+        process.exitCode = 1;
+      }
+      break;
+    }
+
+    default:
+      console.error(`未知命令: "${cmd}"。输入 "pi-bot --help" 查看支持的命令。`);
+      process.exitCode = 1;
+  }
+}
