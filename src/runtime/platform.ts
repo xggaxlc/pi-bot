@@ -46,6 +46,7 @@ import { ModelManager } from './models.js';
 import type { PluginServices } from './services.js';
 import { ThreadService } from './threads.js';
 import { createAssignmentTask } from './assignment.js';
+import { assignRequestId, isHandoffRequest } from './work-ids.js';
 
 const log = createLogger('platform');
 const ctx: Context = BACKGROUND_CONTEXT;
@@ -65,17 +66,6 @@ export type {
 } from './live-view.js';
 export { cleanCompactionSummary, queuedAttachments } from './live-view.js';
 
-
-/**
- * A task hand-off is the only queued input an interrupt must **not** put back: the work itself is closed by
- * `markInterruptedHandoffs`, so replaying it would run the target bot with nobody collecting the result.
- *
- * The discriminator is the request id, not the entry kind: `app.bot-message` is also how a task's reply, a
- * `message_task` instruction and a `send_message` arrive, and those must still be delivered (D42).
- */
-export function isHandoffRequest(requestId: string | undefined): boolean {
-  return requestId !== undefined && requestId.startsWith('assign:');
-}
 
 /** Board rows in these states are history: they must never set a dispatch depth (same four as assignment.ts). */
 
@@ -1289,7 +1279,10 @@ export class Platform {
     const queued: Array<{ row: BoardTask; submissionId: number }> = [];
     for (const row of this.db.listTasks({ status: ['queued', 'running'], limit: 500 })) {
       if (row.conversationId !== conversationId) continue;
-      const submission = await this.harness.commit(async (tx) => tx.submissionByRequest(cid, `assign:${row.id}`), ctx);
+      const submission = await this.harness.commit(
+        async (tx) => tx.submissionByRequest(cid, assignRequestId(row.id)),
+        ctx,
+      );
       // Only a delivery that never entered the transcript can be dropped: `placed` means the target dm took the
       // hand-off and started answering it, so aborting the run leaves work that really ran (and its normal
       // "unfinished" report applies). Recorded **before** the abort, because afterwards both look `unanswered`.

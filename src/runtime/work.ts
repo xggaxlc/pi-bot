@@ -9,6 +9,7 @@ import type { DomainStore } from '../domain/store.js';
 import type { BoardTask, BotConfig, TaskStatus } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import type { AssignmentInput } from './assignment.js';
+import { assignRequestId } from './work-ids.js';
 import type { ThreadDoc } from './docs.js';
 import type { EventBus } from './events.js';
 import { conversationIdOf } from './ids.js';
@@ -252,7 +253,7 @@ export class WorkService {
       // (no writes before it, so no `ReadAfterWrite`), then withdraw it through `Harness.abortSubmission`.
       const conversationId = conversationIdOf(task.conversationId);
       const handoffId = await this.deps.harness().commit(async (tx) => {
-        const record = await tx.submissionByRequest(conversationId, `assign:${task.id}`);
+        const record = await tx.submissionByRequest(conversationId, assignRequestId(task.id));
         // Only a queued hand-off is worth withdrawing; a placed one is answered `already_placed` below.
         return record?.status === 'queued' ? record.id : undefined;
       }, ctx);
@@ -347,7 +348,7 @@ export class WorkService {
     if (task.conversationId) {
       const conversationId = conversationIdOf(task.conversationId);
       const handoffId = await this.deps.harness().commit(async (tx) => {
-        const record = await tx.submissionByRequest(conversationId, `assign:${task.id}`);
+        const record = await tx.submissionByRequest(conversationId, assignRequestId(task.id));
         return record?.id;
       }, ctx);
       // `aborted` = the queued input is withdrawn; `already_placed` = the run took it and this round cannot be

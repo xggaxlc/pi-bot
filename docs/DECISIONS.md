@@ -555,5 +555,28 @@
   - 这些都不改可见行为的主体（谁在什么时候被标成什么），只是把竞态窗口关小；因此并入本步而不单开一步。
 - **验收**：`assignment.ts` 里 `upsertTask` / `services.db` 出现次数为 0；`test/work-transitions.test.ts` 3 条（行写入收敛 / 四个转移方法的字段完整性 / 事务边界），能红已验（换回直写、去掉 `completedAt`、把转移塞进 `commit` 各自变红）；`npm test` 124/124（原 121 条**一条未删**，`test/board-abort-progress.test.ts` 的 stub services 补了 `markTaskCancelled` 并改为跑真实 `WorkService`）；两条 typecheck 全绿。
 
+#### D48 第 3 步：requestId 收成纯函数（2026-11-07）
+
+- **背景**：`assign:` / `report:` / `report-copy:` 原来散在 5 处手工拼模板串（`assignment.ts` 3 处、`work.ts` 2 处 `submissionByRequest` 查找、`platform.ts` 1 处打断查找），`isHandoffRequest` 还自己写了一份 `'assign:'` 字面量。前缀一个字符都不能错（**底座幂等键**：同名 requestId 再提交只会拿回那条死记录，D42 实测），散着写迟早漂。
+- **唯一出处**：`src/runtime/work-ids.ts` —— 三个前缀常量 + `assignRequestId` / `reportRequestId` / `reportCopyRequestId` + `isHandoffRequest`。放独立文件而不是 `work.ts`：`assignment.ts` 也要用，放 `work.ts` 会让 `assignment → work → assignment`（`work.ts` 为了 `AssignmentInput` 类型已经反向引用 assignment）成环。
+- **替换清单**（前缀字符串本身一字未改）：
+
+| 位置 | 旧 | 新 |
+|---|---|---|
+| `assignment.ts` `run` 的派发 submit | `` `assign:${task.input.taskId}` `` | `assignRequestId(...)` |
+| `assignment.ts` `report` 的回复 submit | `` `report:${task.input.taskId}` `` | `reportRequestId(...)` |
+| `assignment.ts` `report` 的对称副本 | `` `report-copy:${task.input.taskId}` `` | `reportCopyRequestId(...)` |
+| `work.ts` `cancelTask` 查派发记录 | `` tx.submissionByRequest(cid, `assign:${task.id}`) `` | `assignRequestId(task.id)` |
+| `work.ts` `admitTaskMessage` 查派发记录 | 同上 | 同上 |
+| `platform.ts` `queuedHandoffs` 查派发记录 | `` tx.submissionByRequest(cid, `assign:${row.id}`) `` | `assignRequestId(row.id)` |
+| `platform.ts` `isHandoffRequest` | `requestId.startsWith('assign:')` | 函数搬进 `work-ids.ts`，用 `ASSIGN_PREFIX` |
+
+- **取消 / 打断 / 对账三条路径的现状**：`cancelTask`、`reconcileBoardTasks` 都在 `WorkService` 内部，行写入经 `db.upsertTask`（唯一出口）；打断路径的 lookup 走 `assignRequestId`，行写入走 `markInterrupted`；三者都不再自己拼 id，也不再直写行。
+- **测试**（`test/work-ids.test.ts`，3 条）：
+  1. 三个函数的输出与旧字面量**逐字相同**（含三个常量本身）；
+  2. **静态扫描**「只许一处定义」：递归剥注释后扫 `src/**/*.ts`，除 `work-ids.ts` 外不得出现 `` `assign: `` / `` `report: `` / `` `report-copy: `` 或带引号的同款前缀；
+  3. `isHandoffRequest` 真值表：`assign:` 为真，`report:` / `report-copy:` / `undefined` / 裸 `assign` 全部为假（D42 核心不变量：回复必须被重放，不能被当成派发吞掉）。
+- **能红已验**：`report-copy:` 改成 `report-copy_` → 第 1 条红；`isHandoffRequest` 改成 `startsWith('report')` → 第 3 条红，且 `test/interrupt-handoff.test.ts` 里「only hand-offs are dropped…」「a queued task reply survives…」两条一起红（说明该不变量在真实打断路径上也被覆盖）；在 `assignment.ts` 手工拼回一个 `assign:${…}` → 第 2 条红。
+
 ### D47 之后的两条边界补记（同批）
 - **`PUT /api/user-profile` 必须重冻**：`<user-profile>` 渲染的是 `app.memory.user` 的冻结值，D47 去掉了「每条用户消息重冻」之后，用户改档案若不重冻就永远到不了任何会话 —— 所以 `Platform.saveUserProfile` 改成 async，写完对所有会话各刷一次（与 `PATCH /api/bots/:id` 同一套循环），失败只 warn。

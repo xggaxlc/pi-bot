@@ -3,6 +3,7 @@ import type { ConversationId, Cursor, EntryId, EntryRecord, SettledSubmissionRec
 import type { PluginServices } from './services.js';
 import type { TaskStatus } from '../domain/types.js';
 import { conversationIdOf, conversationKey } from './ids.js';
+import { assignRequestId, reportCopyRequestId, reportRequestId } from './work-ids.js';
 import { createLogger } from '../log.js';
 
 const log = createLogger('assignment');
@@ -117,7 +118,7 @@ export function createAssignmentTask(services: PluginServices) {
               content: task.input.spec,
               // The chat may be mid-run on another message: queue the task instead of failing the hand-off.
               whenBusy: 'followUp',
-              requestId: `assign:${task.input.taskId}`,
+              requestId: assignRequestId(task.input.taskId),
               entry: {
                 kind: 'app.bot-message',
                 data: {
@@ -245,7 +246,7 @@ export function createAssignmentTask(services: PluginServices) {
               // display-only `write` would drop the round and leave the workflow stuck). Pinned to `followUp` on
               // purpose: `steer` would cut into the delegator's current turn, and `reject` would fail when busy.
               whenBusy: 'followUp',
-              requestId: `report:${task.input.taskId}`,
+              requestId: reportRequestId(task.input.taskId),
               // The same entry, structurally: the UI shows a reply from the executor instead of
               // parsing the header line for a peer name.
               entry: {
@@ -275,7 +276,7 @@ export function createAssignmentTask(services: PluginServices) {
                 {
                   type: 'write',
                   // Idempotent across a report replay: the same request id never writes a second copy.
-                  requestId: `report-copy:${task.input.taskId}`,
+                  requestId: reportCopyRequestId(task.input.taskId),
                   entry: {
                     kind: 'app.bot-message',
                     data: {
