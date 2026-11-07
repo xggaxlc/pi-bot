@@ -44,6 +44,28 @@ const KNOWN_TASK_STATUSES: BoardTask['status'][] = [
   'cancelled',
   'timeout',
 ];
+
+/**
+ * 剥离历史遗留由 displayMessage 追加在末尾的「图片：xxx」或「文件：xxx」行
+ */
+export function cleanDisplayMessage(text: string): string {
+  if (!text) return '';
+  const lines = text.split(/\r?\n/);
+  let i = lines.length - 1;
+  while (i >= 0) {
+    const line = lines[i].trim();
+    if (line === '') {
+      i--;
+      continue;
+    }
+    if (/^(?:图片|文件)：/.test(line)) {
+      i--;
+      continue;
+    }
+    break;
+  }
+  return lines.slice(0, i + 1).join('\n').trim();
+}
 const asTaskStatus = (value?: string): BoardTask['status'] =>
   KNOWN_TASK_STATUSES.includes(value as BoardTask['status'])
     ? (value as BoardTask['status'])
@@ -130,8 +152,12 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
   };
 
   const formatTimestamp = (ts: number) => {
+    if (!ts || ts <= 0) return '';
     const date = new Date(ts);
     const now = new Date();
+    const diffMs = now.getTime() - date.getTime();
+    // 只有真正 60 秒以内发出的消息才显示「刚刚」
+    if (diffMs >= 0 && diffMs < 60_000) return '刚刚';
     const isToday =
       date.getDate() === now.getDate() &&
       date.getMonth() === now.getMonth() &&
@@ -592,6 +618,19 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
         }
 
         const isUser = entry.role === 'user';
+        const displayTs = (() => {
+          if (entry.ts && entry.ts > 0) return entry.ts;
+          // 向前追溯同轮次或最近一条带有有效时间的条目（Bot 回复紧随用户消息之后）
+          for (let i = index - 1; i >= 0; i--) {
+            const prev = entries[i];
+            if (prev?.ts && prev.ts > 0) return prev.ts;
+          }
+          for (let i = index + 1; i < entries.length; i++) {
+            const next = entries[i];
+            if (next?.ts && next.ts > 0) return next.ts;
+          }
+          return 0;
+        })();
 
         return (
           <div
@@ -627,7 +666,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
                 </span>
                 <span className="text-[10px]">·</span>
                 <span className="tabular-nums">
-                  {entry.ts ? formatTimestamp(entry.ts) : '刚刚'}
+                  {displayTs > 0 ? formatTimestamp(displayTs) : '刚刚'}
                 </span>
               </div>
 
@@ -684,36 +723,40 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
                 </ul>
               )}
 
-              {entry.text && (
-                <div className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
-                  <div
-                    className={`min-w-0 max-w-full p-4 rounded-2xl ${
-                      isUser
-                        ? 'bg-zinc-900 text-white rounded-tr-xs shadow-2xs whitespace-pre-wrap text-sm leading-relaxed break-words font-sans'
-                        : 'bg-[#f4f4f6] text-zinc-900 rounded-tl-xs shadow-2xs'
-                    }`}
-                  >
-                    {isUser ? (
-                      entry.text
-                    ) : (
-                      <MessageRenderer
-                        content={entry.text}
-                        allBots={allBots}
-                        onSelectBot={onSelectBot}
-                        showThinking={showThinking}
-                      />
-                    )}
-                  </div>
+              {(() => {
+                const displayText = isUser ? cleanDisplayMessage(entry.text) : entry.text;
+                if (!displayText) return null;
+                return (
+                  <div className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
+                    <div
+                      className={`min-w-0 max-w-full p-4 rounded-2xl ${
+                        isUser
+                          ? 'bg-zinc-900 text-white rounded-tr-xs shadow-2xs whitespace-pre-wrap text-sm leading-relaxed break-words font-sans select-text selection:bg-blue-600/50 selection:text-white'
+                          : 'bg-[#f4f4f6] text-zinc-900 rounded-tl-xs shadow-2xs'
+                      }`}
+                    >
+                      {isUser ? (
+                        displayText
+                      ) : (
+                        <MessageRenderer
+                          content={entry.text}
+                          allBots={allBots}
+                          onSelectBot={onSelectBot}
+                          showThinking={showThinking}
+                        />
+                      )}
+                    </div>
 
-                  <div
-                    className={`flex items-center pt-0.5 px-0.5 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity ${
-                      isUser ? 'justify-end' : 'justify-start'
-                    }`}
-                  >
-                    <MessageCopyButton text={entry.text} isBot={!isUser} />
+                    <div
+                      className={`flex items-center pt-0.5 px-0.5 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity ${
+                        isUser ? 'justify-end' : 'justify-start'
+                      }`}
+                    >
+                      <MessageCopyButton text={displayText} isBot={!isUser} />
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
             </div>
           </div>
         );

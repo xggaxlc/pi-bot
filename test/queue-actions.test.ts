@@ -116,7 +116,7 @@ test('editQueueItem removes specified image and updates text and attachments', a
   assert.equal(itemAfter.entry.data.attachments.length, 1);
   assert.equal(itemAfter.entry.data.attachments[0].name, 'photo2.png');
   assert.match(itemAfter.entry.data.text, /修改后的文本：只看第二张/);
-  assert.match(itemAfter.entry.data.text, /图片：photo2\.png/);
+  assert.equal(itemAfter.entry.data.text.includes('图片：'), false);
   assert.equal(itemAfter.entry.data.text.includes('photo1.png'), false);
 
   await drainQueue();
@@ -193,8 +193,9 @@ test('editQueueItem removes specified image via removeImageUrls option', async (
   const attsAfter = queuedAttachments(bot.id, itemAfter);
   assert.equal(attsAfter?.length, 1);
   assert.equal(attsAfter[0]?.name, 'pic_b.png');
+  assert.equal(itemAfter.entry.data.text, '已移除 pic_a');
   assert.equal(itemAfter.entry.data.text.includes('pic_a.png'), false);
-  assert.match(itemAfter.entry.data.text, /pic_b\.png/);
+  assert.equal(itemAfter.entry.data.text.includes('pic_b.png'), false);
 
   await drainQueue();
   await clearRunning();

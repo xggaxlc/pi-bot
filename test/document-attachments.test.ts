@@ -37,7 +37,8 @@ test('PDF attachment is accepted, stored on disk, and guided in prompt', async (
   assert.deepEqual(fs.readFileSync(item.path), pdfBytes);
 
   const { display, content } = modelContent('请分析该报告', saved);
-  assert.ok(display.includes('文件：quarterly-report.pdf'));
+  assert.equal(display, '请分析该报告');
+  assert.equal(display.includes('文件：quarterly-report.pdf'), false);
 
   const promptText = typeof content === 'string' ? content : content[0]?.type === 'text' ? content[0].text : '';
   assert.ok(promptText.includes('PDF/PPT/Word/Excel 等各类文档在磁盘上，可使用 bash 工具配合 python3'));

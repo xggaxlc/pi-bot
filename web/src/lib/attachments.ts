@@ -64,14 +64,8 @@ export function attachmentError(file: File, kind: AttachmentKind | null): string
 }
 
 /** What the user sees in the bubble. The server stores the same text. */
-export function displayMessage(text: string, files: Array<{ name: string; kind: AttachmentKind }>): string {
-  const parts: string[] = [];
-  const body = text.trim();
-  if (body) parts.push(body);
-  if (files.length > 0) {
-    parts.push(files.map((file) => `${file.kind === 'image' ? '图片' : '文件'}：${file.name}`).join('\n'));
-  }
-  return parts.join('\n\n');
+export function displayMessage(text: string, _files?: Array<{ name: string; kind: AttachmentKind }>): string {
+  return text.trim();
 }
 
 export function pasteFileName(date = new Date()): string {

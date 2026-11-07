@@ -98,14 +98,8 @@ export interface SavedAttachment {
 
 export type UserContent = string | Array<TextContent | ImageContent>;
 
-export function displayMessage(text: string, files: Array<{ name: string; kind: 'image' | 'text' | 'file' }>): string {
-  const parts: string[] = [];
-  const body = text.trim();
-  if (body) parts.push(body);
-  if (files.length > 0) {
-    parts.push(files.map((file) => `${file.kind === 'image' ? '图片' : '文件'}：${file.name}`).join('\n'));
-  }
-  return parts.join('\n\n');
+export function displayMessage(text: string, _files?: Array<{ name: string; kind: 'image' | 'text' | 'file' }>): string {
+  return text.trim();
 }
 
 /**
