@@ -317,3 +317,37 @@ export interface HistoryPage {
   nextCursor: string | null;
   prevCursor: string | null;
 }
+
+export type Capability =
+  | 'fs.read.inside'
+  | 'fs.read.outside'
+  | 'fs.write.inside'
+  | 'fs.write.outside'
+  | 'shell'
+  | 'shell.dangerous'
+  | 'network'
+  | 'bot.message'
+  | 'memory.write.user';
+
+export type Decision = 'allow' | 'ask' | 'deny';
+export type SecurityPreset = 'strict' | 'standard' | 'open';
+
+export interface SecurityPolicy {
+  preset: SecurityPreset;
+  rules: Partial<Record<Capability, Decision>>;
+  dangerousPatterns: string[];
+  askTimeoutSec: number;
+  unattended?: boolean;
+}
+
+export interface SecurityPayload {
+  policy: SecurityPolicy;
+  effective: {
+    preset: SecurityPreset;
+    rules: Record<Capability, Decision>;
+    dangerousPatterns: string[];
+    unattended?: boolean;
+  };
+  presets: Record<SecurityPreset, Record<Capability, Decision>>;
+}
+

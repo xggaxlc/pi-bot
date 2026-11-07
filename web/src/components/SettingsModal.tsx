@@ -16,7 +16,7 @@ import {
   Info,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import type { BotConfig, BotTemplateSummary, CompactionPolicy, SettingSpec, SettingsPayload } from '../types';
+import type { BotConfig, BotTemplateSummary, CompactionPolicy, SecurityPayload, SecurityPolicy, SettingSpec, SettingsPayload } from '../types';
 import {
   SettingControl,
   displayValue,
@@ -25,6 +25,7 @@ import {
   triggerSummary,
 } from './settings/SettingControl';
 import { ModelCompactionTable } from './settings/ModelCompactionTable';
+import { SecurityTab } from './settings/SecurityTab';
 import { SkillsTab } from './settings/SkillsTab';
 import { TemplatesPanel } from './settings/TemplatesPanel';
 import { Hint, clipHint } from './Tooltip';
@@ -85,6 +86,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [payload, setPayload] = useState<SettingsPayload | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string | boolean>>({});
   const [overrideDrafts, setOverrideDrafts] = useState<Record<string, string>>({});
+  const [securityPayload, setSecurityPayload] = useState<SecurityPayload | null>(null);
+  const [securityDraft, setSecurityDraft] = useState<SecurityPolicy | null>(null);
+  const [securityLoading, setSecurityLoading] = useState(false);
+  const [securityError, setSecurityError] = useState('');
   const [bots, setBots] = useState<BotConfig[]>([]);
   const [modelWindows, setModelWindows] = useState<Record<string, number>>({});
   /** `/api/models` 的原始列表：通用 tab 的默认模型下拉用它拼 `"<provider>/<id>"`。 */
@@ -123,12 +128,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   }, []);
 
+  const loadSecurity = useCallback(async () => {
+    setSecurityLoading(true);
+    setSecurityError('');
+    try {
+      const sec = await api<SecurityPayload>('/api/security');
+      setSecurityPayload(sec);
+      setSecurityDraft(sec.policy);
+    } catch (err) {
+      setSecurityError(err instanceof Error ? err.message : '读取安全设置失败');
+      setSecurityPayload(null);
+      setSecurityDraft(null);
+    } finally {
+      setSecurityLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (!open) return;
     setTab('context');
     setError('');
     setSaved(false);
     void load();
+    void loadSecurity();
     // 两个旁路数据各自失败都不该挡住设置页：Bot 列表退回到 props，模型窗口未知就只显示阈值。
     void api<BotConfig[]>('/api/bots')
       .then(setBots)
@@ -246,6 +268,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       }
       if (Object.keys(modelPatch).length > 0) {
         await api('/api/settings/model-compaction', { method: 'PUT', body: { modelCompaction: modelPatch } });
+      }
+      if (securityDraft && securityPayload) {
+        const isSecurityChanged = JSON.stringify(securityDraft) !== JSON.stringify(securityPayload.policy);
+        if (isSecurityChanged) {
+          const updated = await api<SecurityPolicy>('/api/security', { method: 'PUT', body: securityDraft });
+          setSecurityPayload((prev) => (prev ? { ...prev, policy: updated } : null));
+          setSecurityDraft(updated);
+        }
       }
       if (Object.keys(values).length > 0 || Object.keys(modelPatch).length > 0) await load();
       setSaved(true);
@@ -499,7 +529,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   )}
                 </div>
               ) : tab === 'security' ? (
-                placeholderTab('安全设置')
+                <SecurityTab
+                  policy={securityDraft}
+                  presets={securityPayload?.presets ?? null}
+                  loading={securityLoading}
+                  error={securityError}
+                  disabled={saving}
+                  onChange={(next) => {
+                    setSaved(false);
+                    setSecurityDraft(next);
+                  }}
+                  onRetry={() => void loadSecurity()}
+                />
               ) : tab === 'data' ? (
                 placeholderTab('数据管理')
               ) : (
@@ -530,7 +571,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <button
               type="button"
               onClick={() => void handleSave()}
-              disabled={saving || loading || Boolean(loadError)}
+              disabled={
+                saving ||
+                (tab === 'security'
+                  ? securityLoading || Boolean(securityError)
+                  : loading || Boolean(loadError))
+              }
               className="px-4 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 disabled:bg-zinc-300 text-white text-xs font-medium transition-colors shadow-2xs cursor-pointer disabled:cursor-not-allowed"
             >
               {saving ? '保存中…' : '保存'}
