@@ -349,3 +349,26 @@
   常量：`TRANSCRIPT_LIMIT = 500`（默认窗口）、`TRANSCRIPT_PAGE = 200`、`TRANSCRIPT_MAX_PAGES = 50`。
 - **基准**（mktemp + 进程内，同一台机器，5000 条 entry 的话题、默认 limit=500、各跑 5 次取中位）：改前正向全扫 **6.4 ms**（min 6.1）→ 改后反向 3 页 **1.2 ms**（min 0.9），约 **5×**。差距随话题长度增长（正向恒扫满话题，反向只读 `ceil(limit/200)+1` 页）；`GET /api/threads/:id` 与 SSE snapshot 每次连接都走这条路径。
 - **影响（补充）**：`src/runtime/live-view.ts`（`ThreadEntry.anchorSeq`、`pi.compaction` 分支）、`src/runtime/platform.ts`（`orderEntries`、反向扫描、`countDisplayable`）、`web/src/types/index.ts`、`web/src/lib/entryOrder.ts`（新）、`web/src/App.tsx`（顺序化 + 合并）、`test/transcript-anchor.test.ts`（4 条）、`test/entry-merge.test.ts`（5 条）。
+
+### D40. 工作（Work）是聚合根，执行与前台分离是方向
+- **日期**：2026-11-07
+- **状态**：**方向已定，P0 未开始**（`WorkService` 与 `Work` 类型都还不存在）。评审原文见 `scratch/arch-review-raw.md`，整理稿见 `docs/architecture-roadmap.md`。
+- **决定**：
+  1. **「一段工作」是一个聚合（Work），看板行只是它的投影**，不是第二份状态机。看板今天由 `Platform.assignTask` 与 assignment 的 open/run/report **各自** `upsertTask`，这是双写的根源；以后状态流转只允许 Work 一处决定，看板跟着写。
+  2. **`depth` 属于 Work**（D36 已把读取来源挪到看板行，语义上归 Work）：父 Work 的 depth + 1，没有父则 1；改造时保留「终态任务不算数」与「只允许登记者清理」两条约束（D36 补充）。
+  3. **取消只认 Work**：取消 = 撤回该 Work 的排队派发（`assign:<id>`）→ 中止它的任务包装（`abortTask`）→ 写终态。**不许** `Conversation.abort()`（DM 是共享会话，D38）。
+  4. **P1 的执行形态**：worker 会话用 `createConversation({ ownership: { kind: 'task', taskId: <assignment/Work id> } })`，`background: true` 落在**会话的主人任务**上；父 DM 只留 ack 与结果（PRD §14.4 三角色）。`message_task` 的 steer 打到 `workerConversationId`，任务详情读 worker 的 `entries()`。
+- **这不是推翻 D1 / D3 / D25**：
+  - D1 说的是**用户侧**只有一个可见 DM —— 仍然成立；worker 是底座里 task 拥有的**子会话**，**不暴露成可切换会话**，侧边栏不列出，PRD 非目标已写「不把 task 会话暴露成窗口」。
+  - D3 是当前阶段的产品形状（用户仍在这个 Bot 的对话里看到接单和结果）—— P0 不动它，P1 才把执行挪走。
+  - D25 的话题仍是 `pi.reset` 的视图 —— worker 转录是**任务详情**，不是第三种话题；不要把 `/topics` 扩成工作列表。
+- **理由**：今天一条工作由四段隐式协议组成（看板 id、`app.assignment`、`assign:<id>`、`report:<id>`），没有任何类型能回答「谁在执行 / 派发是否还在队列 / worker 会话是哪个 / 深度多少」；M3 要存的「工作子会话 id」无处可放，只能继续给看板加列。所有权树（assignment 属发起方、`background: true`）与执行树（generation 属目标 DM）也不是同一棵，这是「取消/删 Bot 之后还在烧 token」的根因。
+- **影响（计划）**：`src/runtime/platform.ts`（`WorkService` / `ThreadQuery` 抽取）、`src/runtime/assignment.ts`、`src/db.ts`（tasks 表语义）、`docs/architecture-roadmap.md`。**本条不产生代码改动。**
+
+### D41. 提案：任务回执默认 `write` 而非 `input`
+- **日期**：2026-11-07
+- **状态**：**待用户拍板，未生效**。**D41 通过之前，P0 不得改 `report` 的 submission 类型。**
+- **提案**：assignment 的 `report` 阶段目前用 `submit({ type: 'input' })`（`src/runtime/assignment.ts:260`，`requestId: report:<id>`），因此**每条回执都会在发起方 DM 上开一轮模型**。改为默认 `type: 'write'`（只写 entry、不唤醒），仅当该 Work 显式标记 `narrate: true` **且**父会话 idle 时，再补一条短 `input` 叙述。
+- **理由**：底座明确把 `write`（不唤醒）与 `input`（唤醒下一轮）分开 —— 取消备注早已是 `write`（`assignment.ts` 的 abort 阶段）。现在每条回执都占用发起方一轮，用户自己的对话被回执插队，与「派活不阻塞」的目标直接冲突。改成 `write` 后，「结果送达」与「再跑一轮」解耦，`narrate` 让需要被叫醒的流程自己声明。
+- **与既有决策的关系**：这是对 **PRD §7**（「reply 是 `input`，会唤醒 A」）的**局部修订**；**不改 D2** 的 entry 形状（仍是 `app.bot-message{direction:'reply'}`），也不改回执的投递目标（仍是发起方 DM）。
+- **未决**：`narrate` 默认 false 是否会让 PM 类 Bot 漏看结果（需要 `report_to_user` 显式提醒）；已 `write` 的回执是否要在前端做角标。拍板前不改代码。

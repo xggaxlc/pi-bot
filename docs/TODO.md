@@ -17,6 +17,7 @@
 - 前置：M1（任务改在 Bot 自己的会话执行）已完成；M2 前端渲染；M3 后台任务。
 - 参考：`docs/prd-bot-messaging.md` §8、§14.4（anchor / worker / reporter 三角色）。
 - 状态：`进行中`
+- = **roadmap P1（worker 会话）**，同一件事的两个说法（见 `docs/architecture-roadmap.md` §4 P1、D40）
 
 ## 1. 侧边栏改为不脱离文档流
 - 现状：`Sidebar` 是 `fixed`（移动端抽屉）/ `md:static`，桌面端占位但交互上仍像浮层。
@@ -98,6 +99,43 @@
 - 状态：`待做`
 
 ---
+
+## 架构路线（来自 2026-11-07 第二轮评审）
+
+来源：`scratch/arch-review-raw.md`（原文）→ `docs/architecture-roadmap.md`（整理稿）→ `DECISIONS.md` D40 / D41。
+**P0 里 ②启动对账（`72dbf95`）、③取消（`afffef0`）已落地；①④⑤ 见下。**
+
+### P0（剩下两项，2–4 天）
+
+1. **Work 聚合**（`work` 是聚合根，看板行只是投影）
+   - 做什么：先建 Work（复用看板表补语义：`depth` 来自父 Work +1、`runtimeTaskId` 在 `createTask` 成功时写、`conversationId` 仍是执行 DM）；状态流转只由 Work 一处决定。
+   - 依赖：无（其它 P0 项都已落地，不会被它挡住）。
+   - 成本：1–2 天。风险：`assignTask` 的写入顺序（先建 Work 再 submit）。
+   - 验收：看板 `depth` 由 Work 决定；第 4 跳被拒；无新增「harness 已终态、看板仍 running」。
+2. **拆 `Platform` 为 `WorkService` + `ThreadQuery`**（行为不变）
+   - 做什么：`WorkService`（assign / message / cancel / 对账）、`ThreadQuery`（transcript / topics / history）；`Platform` 只留 `start` + 装配；`server.ts` 路由签名不变。
+   - 依赖：与 1 可同时做，但**不要和取消路径并行改同一函数**。
+   - 成本：1–2 天。验收：现有 `test/*.test.ts` 全绿 + 两条 typecheck。
+
+### P1（1–2 周）
+
+3. **worker 会话（执行离开前台）** = 本文 §0 那一节
+   - 做什么：`createConversation({ ownership: { kind:'task', taskId } })` + `background` 落在主人任务上；父 DM 只留 ack 与结果；`message_task` steer 到 `workerConversationId`；任务详情读 worker `entries()`；回执默认 `write` + `narrate`。
+   - 依赖：**P0-1（Work 字段）必须先有**，`workerConversationId` 才有地方写；D41 需先拍板。
+   - 成本：1–2 周。验收：3 个长任务下父 DM ack 中位数 < 10 秒（N=3）、三个 worker 并行、父 DM `context()` 里没有工具输出、`report:<id>` 重放不产生第二条回执。
+
+### P2（1 周，不含容器）
+
+4. **audit 的 `initiator`**：`evaluateCall` 增加 `initiator: 'user' | 'work' | 'report'`（从当前 submission 的 entry.kind / requestId 前缀推导），写入 audit 一列；不改允许/询问/拒绝默认值。成本 1 天。
+5. **shell 环境白名单 + worker `cwd` 锁定**在该 Bot 的 home（不继承整个 `process.env`）。成本 2–3 天。
+6. **usage 按 Work 汇总**到看板已有的 `turns` / `cost` 列。成本 1–2 天。
+   - 依赖：P1（否则隔离/归因的是整段 DM，分不清用户命令与任务命令）。容器 / gVisor 只在白名单不够时再开。
+
+### 评审里「小时级」的三项（未排期）
+
+- 记忆刷新点：用户消息不重冻，只在 `reset` / compaction / `PUT /memory` 重冻（Hermes 对照，§3.2）。
+- chunks 保留上限，并接上已有的 `forgetConversation`（`src/memory/db.ts:363`）。
+- 回执改 `write` + `narrate`（D41，**待拍板**）。
 
 ## 待决问题（需用户拍板）
 
