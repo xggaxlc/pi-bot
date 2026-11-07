@@ -95,7 +95,7 @@ Hermes 的问题是 **"每个 Bot 一个串行 FIFO 队列 + 消息只在当前�
 |---|---|
 | `assign_task(to, title, spec, priority?)` | 创建任务 + 在目标 Bot 名下开任务线程，立即返回 taskId |
 | `message_task(taskId, text, mode=steer\|followUp)` | 对进行中的任务改口/补充 |
-| `cancel_task(taskId, reason)` | 立即中止 |
+| `cancel_task(taskId, reason)` | 撤回排队中的派发；已 `placed` 的那一轮无法撤回（任务标记为 cancelled，文案说明当前轮会跑完） |
 | `list_tasks(filter)` / `get_task(taskId)` | 看板查询（含最近日志、进度） |
 | `send_message(botId, text, mode)` | 非任务类的 Bot 间沟通 |
 | `report_to_user(text, level)` | PM 主动汇报（可配推送通道） |

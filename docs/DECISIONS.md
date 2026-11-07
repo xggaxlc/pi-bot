@@ -301,3 +301,18 @@
   2. **沉淀纪律写进 `GUIDE`**（`src/plugins/memory.ts`）：任务收尾最多 1 条、无可复用就 0 条；禁止写文件清单/任务编号/交付报告/一次性进度；超过 80% 容量（bot 2000/2500、user 1200/1500）只许 `replace` 或先删再写；**通用坑**在报告里写「应进入 AGENTS §7」，由 PM 改文档，Bot 不自己加作用域。
 - **理由**：机制（工具能写）早就有，缺的是「写完能立刻被下一个 run 读到」和「什么时候该写」。
 - **影响**：`src/plugins/memory.ts`（GUIDE）、`src/runtime/platform.ts`（`refreshBeforeDispatch` + 三处调用）、`test/memory-snapshot-dispatch.test.ts`（3 条，覆盖三条投递路径）。
+
+### D38. 两条隐含不变量：启动对账跳过「派发窗口」行；`cancel` 的文案所有权归 `cancelTask`
+- **日期**：2026-11-07
+- **背景**：D24（撤兼容层）与 §3 的「不留兼容层」让很多边界只能靠实现细节撑着；两处最容易在重构里被悄悄改坏的点，落成文字。
+- **决定 ①（启动对账的跳过规则）**：`reconcileBoardTasks()` 只处理**有 `runtimeTaskId`** 的非终态行；`runtimeTaskId` 为空一律 `skipped`，**不判死**。理由：`assignTask` 是「先写看板行（queued）→ 再把 harness task id 回写」，中间那段窗口里行看起来「没有对应的运行时任务」，但它完全健康。跳过它只是延后对账，判死它会把正在派发的任务变成 failed。另外 `start()` 之前没有 harness（`this.harness!`），方法第一件事是 `if (!this.harness) return { failed: 0, skipped: 0 }` —— **未启动不是失败**，不许在日志里出现 `board reconciliation failed TypeError`。
+- **决定 ②（cancel 的 progress 所有权）**：`cancelTask` 会先 `abortSubmission`，拿到四种结果之一，然后写**具体文案**；assignment 的 `abort` 阶段**不得覆盖**已 `cancelled` 行的 `progress`（只补 `updatedAt` / `completedAt`，状态仍 `cancelled`）。两种顺序都必须保住具体文案：底座 `abortTask` 是「先标中止、再调度 abort 调用」，`cancelTask` 的写入可能早于也可能晚于 abort 阶段。四种结果 →
+  | 情形 | 语义 | `progress` | 返回文案 |
+  |---|---|---|---|
+  | 无 `runtimeTaskId` | 还没派出去，只有看板行 | `已取消（未启动）` | 「已在排队阶段取消」 |
+  | `abortSubmission` = `aborted` | 排队中的派发被撤回，模型不会再跑 | `已取消（排队中的派发已撤回）` | 说明派发已撤回、不会再被执行 |
+  | `abortSubmission` = `already_placed` | 输入已进 transcript、有 run 拥有它，撤不掉 | `已取消（该任务已在执行，无法撤回当前这一轮）` | 明说当前轮无法撤回、执行方仍可能跑完、结果不会被收集 |
+  | `settled` / `not_found` | 没有可撤的派发（已跑过，或从没派出去） | 有 reason 时 `已取消：<reason>`，否则 `已取消` | 「已中止」 |
+  `already_placed` **仍然**把任务记成 `cancelled`（任务包装确实被中止），但文案不许暗示工作已停。绝不 `Conversation.abort()`：DM 是共享会话，会连带撤掉用户和其他 Bot 的排队输入。
+- **理由**：这两条都不是「实现细节」，而是**语义**：一个决定任务生死判定的窗口，一个决定「取消」这句话说得多准确。写进决策日志，后续重构才有对照。
+- **影响**：`src/runtime/platform.ts`（`reconcileBoardTasks` 的守卫与跳过分支）、`src/runtime/assignment.ts`（abort 阶段的 `progress` 保留逻辑）、`test/board-abort-progress.test.ts`（4 条）、`docs/architecture_review.md` §3.3。

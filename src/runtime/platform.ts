@@ -1568,6 +1568,9 @@ export class Platform {
    */
   async reconcileBoardTasks(): Promise<{ failed: number; skipped: number }> {
     const result = { failed: 0, skipped: 0 };
+    // Before `start()` there is no harness (`this.harness!`), and `inspect` would throw a TypeError that reads
+    // like a failed reconciliation. Not started is not a failure: there is nothing to reconcile yet.
+    if (!this.harness) return result;
     try {
       const inspection = await this.harness.inspect(ctx);
       // `inspection.tasks` is the point-in-time set of *unfinished* harness tasks.

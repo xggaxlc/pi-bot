@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after } from 'node:test';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+
+// In-process server + throwaway data dir; no listener, no network, no model call.
+const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-abort-progress-'));
+process.env.PI_BOT_DATA = data;
+process.env.PI_BOT_NO_SERVE = '1';
+
+const { platform } = await import('../src/server.js');
+const { createAssignmentTask } = await import('../src/runtime/assignment.js');
+
+after(async () => {
+  await platform.stop();
+  fs.rmSync(data, { recursive: true, force: true });
+});
+
+type Row = Parameters<typeof platform.db.upsertTask>[0];
+
+/**
+ * Run the assignment task's `abort` phase against a stub board, with no harness task behind it.
+ *
+ * The real ordering (harness marks first, then schedules the abort invocation, while `cancelTask` writes its
+ * message after awaiting `abortTask`) cannot be produced without a live model run: a task only stays live while
+ * its conversation is generating. Calling the phase directly is the same code path, deterministically.
+ */
+async function runAbort(row: Row): Promise<Row> {
+  const rows = new Map<string, Row>([[row.id, row]]);
+  const services = {
+    getTask: (id: string) => rows.get(id),
+    db: {
+      upsertTask: (next: Row) => {
+        rows.set(next.id, next);
+      },
+    },
+  };
+  const { definition } = createAssignmentTask(services as never);
+  const task = {
+    input: { taskId: row.id, title: row.title, spec: row.spec, fromBotId: row.fromBotId, fromConversationId: '1', priority: 'normal' },
+    state: { phase: 'run' },
+  };
+  const runtime = { conversation: async () => undefined, commit: async () => undefined };
+  await definition.abort(task as never, runtime as never, BACKGROUND_CONTEXT);
+  return rows.get(row.id)!;
+}
+
+const boardRow = (overrides: Partial<Row> = {}): Row =>
+  ({
+    id: `tabort-${Math.random().toString(36).slice(2, 8)}`,
+    title: 'abort progress',
+    spec: 'spec',
+    priority: 'normal',
+    status: 'running',
+    fromBotId: 'boss',
+    fromConversationId: '1',
+    toBotId: 'worker',
+    conversationId: '2',
+    runtimeTaskId: null,
+    depth: 1,
+    progress: '执行中',
+    result: '',
+    error: '',
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    completedAt: null,
+    ...overrides,
+  }) as Row;
+
+test("the abort phase does not flatten cancel_task's specific progress", async () => {
+  // What `cancelTask` leaves behind once it knows the queued hand-off was withdrawn.
+  const row = boardRow({ status: 'cancelled', progress: '已取消（排队中的派发已撤回）' });
+  const after = await runAbort(row);
+
+  assert.equal(after.status, 'cancelled');
+  assert.equal(after.progress, '已取消（排队中的派发已撤回）', 'the line that says *whether* the hand-off was withdrawn survives');
+  assert.ok(after.completedAt && after.completedAt > 0, 'completedAt is still stamped');
+
+  const placed = await runAbort(boardRow({ status: 'cancelled', progress: '已取消（该任务已在执行，无法撤回当前这一轮）' }));
+  assert.match(placed.progress, /无法撤回当前这一轮/, 'the other specific line survives too');
+});
+
+test('an abort without a prior cancel still writes 已取消', async () => {
+  const after = await runAbort(boardRow({ status: 'running', progress: '执行中' }));
+  assert.equal(after.status, 'cancelled');
+  assert.equal(after.progress, '已取消', 'a plain abort has no specific line to preserve');
+});
+
+test('a cancelled row with no progress is filled in', async () => {
+  const after = await runAbort(boardRow({ status: 'cancelled', progress: '   ' }));
+  assert.equal(after.progress, '已取消');
+});
+
+test('reconciling before start() is a no-op, not a TypeError', async () => {
+  // `start()` assigns the harness; calling the reconcile before it used to warn
+  // `Cannot read properties of undefined (reading 'inspect')` and report a bogus failure.
+  const instance = platform as unknown as { harness?: unknown; reconcileBoardTasks: () => Promise<{ failed: number; skipped: number }> };
+  const saved = instance.harness;
+  instance.harness = undefined;
+
+  // The bug was visible as a log line, not as a return value: the catch below it swallows the TypeError into
+  // `WARN board reconciliation failed TypeError: Cannot read properties of undefined (reading 'inspect')`.
+  const captured: string[] = [];
+  const stderr = process.stderr as unknown as { write: (chunk: unknown) => boolean };
+  const original = stderr.write.bind(process.stderr);
+  stderr.write = (chunk: unknown) => {
+    captured.push(String(chunk));
+    return true;
+  };
+  try {
+    const result = await instance.reconcileBoardTasks();
+    assert.deepEqual(result, { failed: 0, skipped: 0 }, 'nothing to reconcile before the runtime exists');
+  } finally {
+    stderr.write = original;
+    instance.harness = saved;
+  }
+
+  const logged = captured.join('');
+  assert.doesNotMatch(logged, /board reconciliation failed/, 'a platform that never started has nothing to report');
+  assert.doesNotMatch(logged, /Cannot read properties of undefined/, 'no TypeError leaks into the log');
+});

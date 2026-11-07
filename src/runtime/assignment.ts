@@ -282,10 +282,15 @@ export function createAssignmentTask(services: PluginServices) {
     abort: async (task, runtime, ctx) => {
       const board = services.getTask(task.input.taskId);
       if (board) {
+        // `cancelTask` writes the specific line («排队中的派发已撤回» / «已在执行，无法撤回当前这一轮») *after* it
+        // awaits `abortTask`, while the harness marks first and schedules this invocation afterwards — so this
+        // phase may land after that write. Keep a cancelled row's progress: flattening it back to 「已取消」 loses
+        // the only place that says whether the queued hand-off was actually withdrawn.
+        const specific = board.status === 'cancelled' && board.progress.trim() !== '';
         services.db.upsertTask({
           ...board,
           status: 'cancelled',
-          progress: '已取消',
+          progress: specific ? board.progress : '已取消',
           updatedAt: Date.now(),
           completedAt: Date.now(),
         });
