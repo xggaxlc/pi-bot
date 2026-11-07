@@ -508,7 +508,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           <button
             type="button"
             onClick={() => onSelectBot(otherPendingApprovals[0].botId)}
-            className="text-amber-800 font-semibold hover:underline flex items-center gap-1 cursor-pointer text-xs flex-shrink-0"
+            className="text-amber-800 font-semibold hover:underline flex items-center gap-1 cursor-pointer text-xs shrink-0 whitespace-nowrap"
           >
             处理 →
           </button>
@@ -590,10 +590,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       <button
                         type="button"
                         onClick={() => setQueueExpanded(false)}
-                        className="inline-flex items-center gap-1 text-[11px] text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 px-2 py-0.5 rounded-md transition-colors cursor-pointer"
+                        className="inline-flex items-center gap-1 text-[11px] text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 px-2 py-0.5 rounded-md transition-colors cursor-pointer shrink-0 whitespace-nowrap"
                       >
                         <span>收起</span>
-                        <ChevronUp className="w-3 h-3" />
+                        <ChevronUp className="w-3 h-3 shrink-0" />
                       </button>
                     </div>
                   )}
@@ -604,13 +604,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       onClick={() => setQueueExpanded(true)}
                       className="w-full py-1 px-2.5 rounded-xl bg-zinc-100/90 hover:bg-zinc-200/80 text-zinc-600 border border-zinc-200/60 text-[11px] font-medium flex items-center justify-between transition-colors cursor-pointer shadow-2xs select-none"
                     >
-                      <span className="flex items-center gap-1.5">
-                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+                      <span className="flex items-center gap-1.5 whitespace-nowrap shrink-0">
+                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse shrink-0" />
                         <span>↑ 还有 {hiddenCount} 条排队中</span>
                       </span>
-                      <span className="inline-flex items-center gap-0.5 text-zinc-500 hover:text-zinc-800">
+                      <span className="inline-flex items-center gap-0.5 text-zinc-500 hover:text-zinc-800 whitespace-nowrap shrink-0">
                         <span>点击展开</span>
-                        <ChevronDown className="w-3 h-3" />
+                        <ChevronDown className="w-3 h-3 shrink-0" />
                       </span>
                     </button>
                   )}

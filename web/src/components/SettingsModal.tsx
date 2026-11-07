@@ -392,7 +392,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   key={item.id}
                   type="button"
                   onClick={() => setTab(item.id)}
-                  className={`flex-shrink-0 px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium transition-colors ${
+                  className={`shrink-0 whitespace-nowrap px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium transition-colors ${
                     tab === item.id ? 'bg-zinc-900 text-white' : 'text-zinc-500 hover:bg-zinc-100'
                   }`}
                 >
@@ -455,7 +455,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <button
                     type="button"
                     onClick={() => void load()}
-                    className="px-3 py-1.5 rounded-xl border border-zinc-200 text-[11.5px] text-zinc-700 hover:bg-zinc-50"
+                    className="px-3 py-1.5 rounded-xl border border-zinc-200 text-[11.5px] text-zinc-700 hover:bg-zinc-50 whitespace-nowrap shrink-0"
                   >
                     重新读取
                   </button>
@@ -593,7 +593,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   ? securityLoading || Boolean(securityError)
                   : loading || Boolean(loadError))
               }
-              className="px-4 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 disabled:bg-zinc-300 text-white text-xs font-medium transition-colors shadow-2xs cursor-pointer disabled:cursor-not-allowed"
+              className="px-4 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 disabled:bg-zinc-300 text-white text-xs font-medium transition-colors shadow-2xs cursor-pointer disabled:cursor-not-allowed whitespace-nowrap shrink-0"
             >
               {saving ? '保存中…' : '保存'}
             </button>

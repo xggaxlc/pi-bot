@@ -55,36 +55,36 @@ function runStatusBadge(status: ScheduledRunStatus) {
   switch (status) {
     case 'running':
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-blue-50 text-blue-700 border border-blue-200/70">
-          <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse" />
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-blue-50 text-blue-700 border border-blue-200/70 whitespace-nowrap shrink-0">
+          <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse shrink-0" />
           <span>执行中</span>
         </span>
       );
     case 'completed':
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/70">
-          <CheckCircle2 className="w-3 h-3" />
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/70 whitespace-nowrap shrink-0">
+          <CheckCircle2 className="w-3 h-3 shrink-0" />
           <span>已完成</span>
         </span>
       );
     case 'timeout':
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-amber-50 text-amber-700 border border-amber-200/70">
-          <Clock className="w-3 h-3" />
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-amber-50 text-amber-700 border border-amber-200/70 whitespace-nowrap shrink-0">
+          <Clock className="w-3 h-3 shrink-0" />
           <span>执行超时</span>
         </span>
       );
     case 'cancelled':
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-zinc-100 text-zinc-600">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-zinc-100 text-zinc-600 whitespace-nowrap shrink-0">
           <span>已取消</span>
         </span>
       );
     case 'failed':
     default:
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-rose-50 text-rose-700 border border-rose-200/70">
-          <AlertCircle className="w-3 h-3" />
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-rose-50 text-rose-700 border border-rose-200/70 whitespace-nowrap shrink-0">
+          <AlertCircle className="w-3 h-3 shrink-0" />
           <span>执行失败</span>
         </span>
       );
@@ -186,15 +186,15 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 flex-shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
               {schedule && onRunNow && !schedule.runningRunId && (
                 <button
                   type="button"
                   disabled={triggering}
                   onClick={() => void handleRunNow()}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 text-white hover:bg-zinc-800 transition-colors cursor-pointer disabled:opacity-60"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 text-white hover:bg-zinc-800 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
                 >
-                  <Play className="w-3 h-3" />
+                  <Play className="w-3 h-3 shrink-0" />
                   <span>立即运行</span>
                 </button>
               )}
@@ -284,12 +284,12 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
                         ) : null}
                       </div>
                       {selectedRun.notifiedAt ? (
-                        <span className="inline-flex items-center gap-1 text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-200/70 px-2 py-0.5 rounded-full tabular-nums">
-                          <BellRing className="w-3 h-3" />
+                        <span className="inline-flex items-center gap-1 text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-200/70 px-2 py-0.5 rounded-full tabular-nums whitespace-nowrap shrink-0">
+                          <BellRing className="w-3 h-3 shrink-0" />
                           <span>已于 {formatDateTime(selectedRun.notifiedAt)} 通知主对话</span>
                         </span>
                       ) : (
-                        <span className="text-[11px] text-zinc-400">
+                        <span className="text-[11px] text-zinc-400 whitespace-nowrap shrink-0">
                           {selectedRun.status === 'running' ? '完成后将自动通知主对话' : '未发送通知'}
                         </span>
                       )}

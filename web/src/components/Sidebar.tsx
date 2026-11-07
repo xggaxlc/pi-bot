@@ -155,8 +155,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </span>
               )}
               {pendingApprovalsCount > 0 && (
-                <span className="flex flex-shrink-0 items-center gap-1 px-1.5 py-0.2 rounded-full bg-amber-100 text-amber-800 text-[10px] font-semibold border border-amber-200/80 animate-pulse">
-                  <ShieldAlert className="w-2.5 h-2.5 text-amber-600" />
+                <span className="flex shrink-0 whitespace-nowrap items-center gap-1 px-1.5 py-0.2 rounded-full bg-amber-100 text-amber-800 text-[10px] font-semibold border border-amber-200/80 animate-pulse">
+                  <ShieldAlert className="w-2.5 h-2.5 text-amber-600 shrink-0" />
                   <span>待审批</span>
                 </span>
               )}
@@ -171,7 +171,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       onOpenSchedulesForBot?.(bot.id);
                       onCloseMobile?.();
                     }}
-                    className={`flex flex-shrink-0 items-center gap-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-medium border tabular-nums cursor-pointer transition-colors ${
+                    className={`flex shrink-0 whitespace-nowrap items-center gap-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-medium border tabular-nums cursor-pointer transition-colors ${
                       runningSchedulesCount > 0
                         ? 'bg-blue-100 text-blue-800 border-blue-200'
                         : 'bg-white/80 text-zinc-600 border-zinc-200/90 hover:border-zinc-300'
@@ -349,7 +349,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       onOpenSchedulesForBot?.(activeBot.id);
                       onCloseMobile?.();
                     }}
-                    className={`mt-0.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] border tabular-nums transition-colors cursor-pointer ${
+                    className={`mt-0.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] border tabular-nums transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
                       runCnt > 0
                         ? 'bg-blue-50 text-blue-700 border-blue-200/80 font-medium'
                         : enCnt > 0

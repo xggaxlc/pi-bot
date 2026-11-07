@@ -110,11 +110,11 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-zinc-100">
         <div>
           <div className="flex items-center gap-2">
-            <h3 className="text-sm font-semibold text-zinc-900 tracking-tight flex items-center gap-1.5">
-              <Cpu className="w-4 h-4 text-zinc-700" />
+            <h3 className="text-sm font-semibold text-zinc-900 tracking-tight flex items-center gap-1.5 whitespace-nowrap shrink-0">
+              <Cpu className="w-4 h-4 text-zinc-700 shrink-0" />
               <span>模型厂商 (Model Providers)</span>
             </h3>
-            <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-zinc-100 text-zinc-700">
+            <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-zinc-100 text-zinc-700 whitespace-nowrap shrink-0">
               {providers.length} 个已配置
             </span>
           </div>
@@ -123,15 +123,15 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
           </p>
         </div>
 
-        <div className="flex items-center gap-2 self-start sm:self-center flex-shrink-0">
+        <div className="flex items-center gap-2 self-start sm:self-center shrink-0">
           <button
             type="button"
             onClick={() => loadAllProviders(true)}
             disabled={loading || refreshing}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-zinc-200 bg-white text-xs font-medium text-zinc-600 hover:text-zinc-900 hover:bg-zinc-50 transition-colors cursor-pointer disabled:opacity-40"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-zinc-200 bg-white text-xs font-medium text-zinc-600 hover:text-zinc-900 hover:bg-zinc-50 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap shrink-0"
             title="刷新厂商列表"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${refreshing ? 'animate-spin' : ''}`} />
             <span>刷新</span>
           </button>
 
@@ -141,9 +141,9 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
               setEditingProvider(null);
               setModalOpen(true);
             }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 transition-colors shadow-2xs cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 transition-colors shadow-2xs cursor-pointer whitespace-nowrap shrink-0"
           >
-            <Plus className="w-3.5 h-3.5" />
+            <Plus className="w-3.5 h-3.5 shrink-0" />
             <span>+ 添加厂商</span>
           </button>
         </div>
@@ -178,9 +178,9 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
                 setEditingProvider(null);
                 setModalOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 transition-all shadow-2xs cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 transition-all shadow-2xs cursor-pointer whitespace-nowrap shrink-0"
             >
-              <Plus className="w-4 h-4" />
+              <Plus className="w-4 h-4 shrink-0" />
               <span>+ 添加第一个模型厂商</span>
             </button>
           </div>
@@ -202,35 +202,35 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
                 {/* 厂商核心信息 */}
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-semibold text-zinc-900 text-xs sm:text-sm">
+                    <span className="font-semibold text-zinc-900 text-xs sm:text-sm whitespace-nowrap">
                       {p.name || presetMeta?.name || p.id}
                     </span>
-                    <span className="px-1.5 py-0.5 rounded text-[10px] bg-zinc-100 text-zinc-600 font-mono">
+                    <span className="px-1.5 py-0.5 rounded text-[10px] bg-zinc-100 text-zinc-600 font-mono whitespace-nowrap shrink-0">
                       {p.id}
                     </span>
                     {presetMeta ? (
-                      <span className="px-1.5 py-0.5 rounded text-[10px] bg-sky-50 text-sky-700 font-medium border border-sky-100">
+                      <span className="px-1.5 py-0.5 rounded text-[10px] bg-sky-50 text-sky-700 font-medium border border-sky-100 whitespace-nowrap shrink-0">
                         {presetMeta.tag}
                       </span>
                     ) : (
-                      <span className="px-1.5 py-0.5 rounded text-[10px] bg-purple-50 text-purple-700 font-medium border border-purple-100">
+                      <span className="px-1.5 py-0.5 rounded text-[10px] bg-purple-50 text-purple-700 font-medium border border-purple-100 whitespace-nowrap shrink-0">
                         自定义端点
                       </span>
                     )}
 
                     {/* 协议徽标 */}
-                    <span className="px-1.5 py-0.5 rounded text-[10px] bg-zinc-100 text-zinc-600 font-mono">
+                    <span className="px-1.5 py-0.5 rounded text-[10px] bg-zinc-100 text-zinc-600 font-mono whitespace-nowrap shrink-0">
                       {p.api || presetMeta?.apiProtocol || 'openai-completions'}
                     </span>
 
                     {/* 凭证状态 */}
                     {p.hasKey ? (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/60">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                        {p.apiKeyEnv ? `环境变量 $${p.apiKeyEnv}` : `凭据 ${p.apiKeyMask || '已配置'}`}
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/60 whitespace-nowrap shrink-0">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                        <span>{p.apiKeyEnv ? `环境变量 $${p.apiKeyEnv}` : `凭据 ${p.apiKeyMask || '已配置'}`}</span>
                       </span>
                     ) : (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-zinc-100 text-zinc-500 border border-zinc-200/60">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-zinc-100 text-zinc-500 border border-zinc-200/60 whitespace-nowrap shrink-0">
                         免密钥
                       </span>
                     )}
@@ -246,21 +246,21 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
                   {/* 模型标签简览 */}
                   {modelsCount > 0 && (
                     <div className="mt-2 flex items-center gap-1.5 flex-wrap">
-                      <span className="text-[10.5px] text-zinc-400">模型 ({modelsCount}):</span>
+                      <span className="text-[10.5px] text-zinc-400 whitespace-nowrap shrink-0">模型 ({modelsCount}):</span>
                       {p.models.slice(0, 4).map((m) => (
                         <span
                           key={m.id}
-                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-700 text-[10px] font-mono"
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-700 text-[10px] font-mono whitespace-nowrap shrink-0"
                           title={`上下文: ${m.contextWindow || '默认'}, 思考: ${m.reasoning ? '支持' : '不支持'}`}
                         >
                           <span>{m.id}</span>
                           {m.reasoning && (
-                            <Sparkles className="w-2.5 h-2.5 text-amber-500" />
+                            <Sparkles className="w-2.5 h-2.5 text-amber-500 shrink-0" />
                           )}
                         </span>
                       ))}
                       {modelsCount > 4 && (
-                        <span className="text-[10px] text-zinc-400 font-mono">
+                        <span className="text-[10px] text-zinc-400 font-mono whitespace-nowrap shrink-0">
                           +{modelsCount - 4} 个模型
                         </span>
                       )}
@@ -271,14 +271,14 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
                   {probeRes && (
                     <div className="mt-1.5 text-[11px]">
                       {probeRes.ok ? (
-                        <span className="text-emerald-600 inline-flex items-center gap-1">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          连通正常 (HTTP {probeRes.status})
+                        <span className="text-emerald-600 inline-flex items-center gap-1 whitespace-nowrap shrink-0">
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>连通正常 (HTTP {probeRes.status})</span>
                         </span>
                       ) : (
-                        <span className="text-red-600 inline-flex items-center gap-1">
-                          <AlertCircle className="w-3.5 h-3.5" />
-                          连接受阻: {probeRes.error || `HTTP ${probeRes.status}`}
+                        <span className="text-red-600 inline-flex items-center gap-1 whitespace-nowrap shrink-0">
+                          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                          <span>连接受阻: {probeRes.error || `HTTP ${probeRes.status}`}</span>
                         </span>
                       )}
                     </div>
@@ -286,18 +286,18 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
                 </div>
 
                 {/* 行操作按钮 */}
-                <div className="flex items-center gap-1.5 flex-shrink-0 self-end sm:self-center">
+                <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
                   <button
                     type="button"
                     onClick={() => handleProbeRow(p)}
                     disabled={isProbing}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-200 bg-white text-xs font-medium text-zinc-700 hover:bg-zinc-50 cursor-pointer transition-colors disabled:opacity-40"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-200 bg-white text-xs font-medium text-zinc-700 hover:bg-zinc-50 cursor-pointer transition-colors disabled:opacity-40 whitespace-nowrap shrink-0"
                     title="测试与厂商端点的连通性"
                   >
                     {isProbing ? (
-                      <Loader2 className="w-3 h-3 animate-spin text-zinc-500" />
+                      <Loader2 className="w-3 h-3 animate-spin text-zinc-500 shrink-0" />
                     ) : (
-                      <Radio className="w-3 h-3 text-zinc-500" />
+                      <Radio className="w-3 h-3 text-zinc-500 shrink-0" />
                     )}
                     <span>测试</span>
                   </button>
@@ -308,10 +308,10 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
                       setEditingProvider(p);
                       setModalOpen(true);
                     }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-200 bg-white text-xs font-medium text-zinc-700 hover:bg-zinc-50 cursor-pointer transition-colors"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-200 bg-white text-xs font-medium text-zinc-700 hover:bg-zinc-50 cursor-pointer transition-colors whitespace-nowrap shrink-0"
                     title="编辑此厂商"
                   >
-                    <Pencil className="w-3 h-3 text-zinc-500" />
+                    <Pencil className="w-3 h-3 text-zinc-500 shrink-0" />
                     <span>编辑</span>
                   </button>
 
@@ -321,7 +321,7 @@ export const ProvidersTab: React.FC<ProvidersTabProps> = ({ onProvidersChanged }
                       setDeletingId(p.id);
                       setDeletingName(p.name || p.id);
                     }}
-                    className="p-1.5 rounded-lg text-zinc-400 hover:text-red-600 hover:bg-red-50 cursor-pointer transition-colors"
+                    className="p-1.5 rounded-lg text-zinc-400 hover:text-red-600 hover:bg-red-50 cursor-pointer transition-colors shrink-0"
                     title="删除厂商配置"
                   >
                     <Trash2 className="w-3.5 h-3.5" />

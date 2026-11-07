@@ -111,7 +111,7 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
         title="记忆与能力"
         subtitle="长期记忆 · 技能工具"
         badge={
-          <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-zinc-100 text-zinc-600 tabular-nums">
+          <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-zinc-100 text-zinc-600 tabular-nums whitespace-nowrap shrink-0">
             {totalSkills} 技能
           </span>
         }

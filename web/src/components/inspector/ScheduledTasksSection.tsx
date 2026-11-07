@@ -170,16 +170,16 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
         }
         badge={
           runningCount > 0 ? (
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-blue-100 text-blue-800 border border-blue-200 tabular-nums">
-              <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse" />
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-blue-100 text-blue-800 border border-blue-200 tabular-nums whitespace-nowrap shrink-0">
+              <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse shrink-0" />
               <span>{runningCount} 执行中</span>
             </span>
           ) : enabledCount > 0 ? (
-            <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/80 tabular-nums">
+            <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/80 tabular-nums whitespace-nowrap shrink-0">
               {enabledCount}/{botSchedules.length} 启用
             </span>
           ) : (
-            <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-zinc-100 text-zinc-500 tabular-nums">
+            <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-zinc-100 text-zinc-500 tabular-nums whitespace-nowrap shrink-0">
               {botSchedules.length}
             </span>
           )
@@ -199,9 +199,9 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
               <button
                 type="button"
                 onClick={onCreateClick}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium bg-zinc-900 text-white hover:bg-zinc-800 transition-colors flex-shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium bg-zinc-900 text-white hover:bg-zinc-800 transition-colors shrink-0 whitespace-nowrap cursor-pointer"
               >
-                <Plus className="w-3 h-3" />
+                <Plus className="w-3 h-3 shrink-0" />
                 <span>新建</span>
               </button>
             )}
@@ -251,19 +251,19 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                         </div>
                       </div>
 
-                      <div className="flex-shrink-0">
+                      <div className="shrink-0">
                         {isRunning ? (
-                          <span className="inline-flex items-center gap-1 text-[10px] text-blue-700 bg-blue-50 border border-blue-200/80 px-1.5 py-0.5 rounded-full font-medium">
-                            <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse" />
+                          <span className="inline-flex items-center gap-1 text-[10px] text-blue-700 bg-blue-50 border border-blue-200/80 px-1.5 py-0.5 rounded-full font-medium whitespace-nowrap shrink-0">
+                            <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse shrink-0" />
                             <span>执行中</span>
                           </span>
                         ) : schedule.enabled ? (
-                          <span className="inline-flex items-center gap-1 text-[10px] text-emerald-700 bg-emerald-50 border border-emerald-200/70 px-1.5 py-0.5 rounded-full font-medium">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                          <span className="inline-flex items-center gap-1 text-[10px] text-emerald-700 bg-emerald-50 border border-emerald-200/70 px-1.5 py-0.5 rounded-full font-medium whitespace-nowrap shrink-0">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
                             <span>启用中</span>
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 text-[10px] text-zinc-500 bg-zinc-100 px-1.5 py-0.5 rounded-full font-medium">
+                          <span className="inline-flex items-center gap-1 text-[10px] text-zinc-500 bg-zinc-100 px-1.5 py-0.5 rounded-full font-medium whitespace-nowrap shrink-0">
                             {isFinishedOneShot ? '单次已执行' : '已暂停'}
                           </span>
                         )}
@@ -329,9 +329,9 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                               disabled={isBusy}
                               aria-label="停止本次运行"
                               onClick={() => void runAction(schedule.id, () => onCancelRun(schedule.id))}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-medium text-rose-600 bg-rose-50 hover:bg-rose-100 transition-colors cursor-pointer disabled:opacity-50"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-medium text-rose-600 bg-rose-50 hover:bg-rose-100 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
                             >
-                              <Square className="w-2.5 h-2.5 fill-current" />
+                              <Square className="w-2.5 h-2.5 fill-current shrink-0" />
                               <span>停止</span>
                             </button>
                           </Hint>
@@ -342,9 +342,9 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                               disabled={isBusy}
                               aria-label="立即运行"
                               onClick={() => void runAction(schedule.id, () => onRunNow(schedule.id))}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-medium text-zinc-700 bg-zinc-100 hover:bg-zinc-200/80 transition-colors cursor-pointer disabled:opacity-50"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-medium text-zinc-700 bg-zinc-100 hover:bg-zinc-200/80 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
                             >
-                              <Play className="w-2.5 h-2.5" />
+                              <Play className="w-2.5 h-2.5 shrink-0" />
                               <span>运行</span>
                             </button>
                           </Hint>
@@ -356,9 +356,9 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                             disabled={isBusy}
                             aria-label={schedule.enabled ? '暂停任务' : '启用任务'}
                             onClick={() => handleToggle(schedule)}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 transition-colors cursor-pointer disabled:opacity-50"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
                           >
-                            <Pause className="w-2.5 h-2.5" />
+                            <Pause className="w-2.5 h-2.5 shrink-0" />
                             <span>{schedule.enabled ? '暂停' : '启用'}</span>
                           </button>
                         </Hint>

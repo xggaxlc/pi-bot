@@ -438,25 +438,25 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
                       handleSelectPreset(def);
                     }
                   }}
-                  className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-medium transition-all flex items-center justify-center gap-1.5 ${
+                  className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-medium transition-all flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                     mode === 'preset'
                       ? 'bg-white text-zinc-900 shadow-2xs'
                       : 'text-zinc-600 hover:text-zinc-900'
                   }`}
                 >
-                  <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+                  <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                   <span>主流官方厂商</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => handleSwitchToCustom()}
-                  className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-medium transition-all flex items-center justify-center gap-1.5 ${
+                  className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-medium transition-all flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                     mode === 'custom'
                       ? 'bg-white text-zinc-900 shadow-2xs'
                       : 'text-zinc-600 hover:text-zinc-900'
                   }`}
                 >
-                  <Server className="w-3.5 h-3.5 text-purple-500" />
+                  <Server className="w-3.5 h-3.5 text-purple-500 shrink-0" />
                   <span>自定义端点 / Ollama</span>
                 </button>
               </div>
@@ -506,16 +506,16 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
                             <span className="font-semibold text-zinc-900 text-xs truncate">
                               {preset.name}
                             </span>
-                            <span className="px-1 py-0.2 rounded text-[9.5px] bg-zinc-100 text-zinc-600 font-mono flex-shrink-0">
+                            <span className="px-1 py-0.2 rounded text-[9.5px] bg-zinc-100 text-zinc-600 font-mono shrink-0 whitespace-nowrap">
                               {preset.id}
                             </span>
                           </div>
                           <div className="flex items-center justify-between gap-1 mt-1 w-full">
-                            <span className="text-[10.5px] text-zinc-500 truncate">
+                            <span className="text-[10.5px] text-zinc-500 truncate whitespace-nowrap">
                               {preset.tag}
                             </span>
                             {isSelected && (
-                              <span className="w-3.5 h-3.5 rounded-full bg-zinc-900 text-white flex items-center justify-center flex-shrink-0">
+                              <span className="w-3.5 h-3.5 rounded-full bg-zinc-900 text-white flex items-center justify-center shrink-0">
                                 <Check className="w-2.5 h-2.5" />
                               </span>
                             )}
@@ -533,9 +533,9 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
                     <button
                       type="button"
                       onClick={() => handleSwitchToCustom(searchQuery)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 transition-colors shadow-2xs"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 transition-colors shadow-2xs whitespace-nowrap shrink-0 cursor-pointer"
                     >
-                      <Plus className="w-3.5 h-3.5" />
+                      <Plus className="w-3.5 h-3.5 shrink-0" />
                       <span>切换为「自定义端点 / Ollama」接入</span>
                     </button>
                   </div>
@@ -546,10 +546,10 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
                   <div className="px-3 py-2 rounded-xl bg-zinc-50 border border-zinc-200/80 flex items-center justify-between gap-2">
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
-                        <span className="font-semibold text-zinc-900 text-xs">
+                        <span className="font-semibold text-zinc-900 text-xs whitespace-nowrap">
                           已选厂商：{selectedPreset.name}
                         </span>
-                        <span className="px-1.5 py-0.2 rounded text-[10px] bg-sky-50 text-sky-700 border border-sky-100 font-medium">
+                        <span className="px-1.5 py-0.2 rounded text-[10px] bg-sky-50 text-sky-700 border border-sky-100 font-medium whitespace-nowrap shrink-0">
                           {selectedPreset.tag}
                         </span>
                       </div>
@@ -572,7 +572,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
                       API Key 密钥 <span className="text-red-500">*</span>
                     </label>
                     {provider?.hasKey && (
-                      <span className="text-[10.5px] text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200/60 font-medium">
+                      <span className="text-[10.5px] text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200/60 font-medium whitespace-nowrap shrink-0">
                         {provider.apiKeyEnv ? `来自环境变量 $${provider.apiKeyEnv}` : `已配置: ${provider.apiKeyMask}`}
                       </span>
                     )}
@@ -717,7 +717,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
                       API Key 密钥 (可选)
                     </label>
                     {provider?.hasKey && (
-                      <span className="text-[10px] text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200/60 font-medium">
+                      <span className="text-[10px] text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200/60 font-medium whitespace-nowrap shrink-0">
                         {provider.apiKeyEnv ? `来自环境变量 $${provider.apiKeyEnv}` : `已配置: ${provider.apiKeyMask}`}
                       </span>
                     )}
@@ -870,22 +870,22 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
             )}
 
             {/* Footer */}
-            <div className="pt-2.5 border-t border-zinc-100 flex items-center justify-between gap-2 flex-shrink-0">
+            <div className="pt-2.5 border-t border-zinc-100 flex items-center justify-between gap-2 shrink-0">
               <button
                 type="button"
                 onClick={handleProbe}
                 disabled={probing || saving || !id.trim()}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-zinc-200 bg-white text-xs font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-zinc-200 bg-white text-xs font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 title="测试与该厂商端点的连通性"
               >
                 {probing ? (
                   <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-zinc-500" />
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-zinc-500 shrink-0" />
                     <span>握手测试中...</span>
                   </>
                 ) : (
                   <>
-                    <Radio className="w-3.5 h-3.5 text-zinc-500" />
+                    <Radio className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
                     <span>测试连接</span>
                   </>
                 )}
@@ -895,16 +895,16 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenChange(false)}
-                  className="px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-600 hover:bg-zinc-100 transition-colors"
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-600 hover:bg-zinc-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   取消
                 </button>
                 <button
                   type="submit"
                   disabled={saving || probing}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 disabled:opacity-50 transition-colors shadow-2xs"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 disabled:opacity-50 transition-colors shadow-2xs whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  {saving && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
                   <span>{isCreate ? '添加厂商' : '保存设置'}</span>
                 </button>
               </div>

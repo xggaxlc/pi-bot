@@ -378,9 +378,9 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
                         </span>
                       </div>
                       <span
-                        className={`flex items-center gap-1 flex-shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${badge.tone}`}
+                        className={`flex items-center gap-1 shrink-0 whitespace-nowrap rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${badge.tone}`}
                       >
-                        <span className={`w-1.5 h-1.5 rounded-full ${badge.dot}`} />
+                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${badge.dot}`} />
                         <span>{badge.label}</span>
                       </span>
                     </div>
@@ -444,7 +444,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
                     <span className="font-medium text-zinc-900 truncate">
                       定时任务：{entry.title || '未命名计划'}
                     </span>
-                    <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-medium border flex-shrink-0 ${statusBadge.cls}`}>
+                    <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-medium border shrink-0 whitespace-nowrap ${statusBadge.cls}`}>
                       {statusBadge.label}
                     </span>
                     {entry.scheduleSummary && (

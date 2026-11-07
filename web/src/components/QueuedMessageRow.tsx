@@ -143,7 +143,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
             type="button"
             onClick={handleCancelEdit}
             disabled={saving}
-            className="px-2 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-100 rounded-full"
+            className="px-2 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-100 rounded-full whitespace-nowrap shrink-0 cursor-pointer"
           >
             取消编辑
           </button>
@@ -151,7 +151,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
             type="button"
             onClick={() => void handleSave()}
             disabled={!editDraft.trim() || saving}
-            className="px-2.5 py-0.5 text-[11px] bg-zinc-900 text-white rounded-full disabled:bg-zinc-200 disabled:text-zinc-400"
+            className="px-2.5 py-0.5 text-[11px] bg-zinc-900 text-white rounded-full disabled:bg-zinc-200 disabled:text-zinc-400 whitespace-nowrap shrink-0 cursor-pointer"
           >
             {saving ? '保存中...' : '保存'}
           </button>
@@ -213,7 +213,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
       )}
 
       {origin === 'bot' && (
-        <span className="shrink-0 text-[11px] text-zinc-400">
+        <span className="shrink-0 text-[11px] text-zinc-400 whitespace-nowrap">
           收到 {fromName} 的消息{isSteerMode ? '' : '（排队中）'}
         </span>
       )}
@@ -235,30 +235,30 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
         </Hint>
       )}
 
-      <div className="flex items-center gap-1 flex-shrink-0">
+      <div className="flex items-center gap-1 shrink-0">
         {readOnly ? (
           isSteerMode ? (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-50 text-amber-700 border border-amber-200/80 rounded-full text-[11px]">
-              <Zap className="w-3 h-3" />
-              干预中
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-50 text-amber-700 border border-amber-200/80 rounded-full text-[11px] whitespace-nowrap shrink-0">
+              <Zap className="w-3 h-3 shrink-0" />
+              <span>干预中</span>
             </span>
           ) : origin === 'system' ? (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-zinc-100 text-zinc-600 rounded-full text-[11px]">
-              <Clock className="w-3 h-3" />
-              排队中
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-zinc-100 text-zinc-600 rounded-full text-[11px] whitespace-nowrap shrink-0">
+              <Clock className="w-3 h-3 shrink-0" />
+              <span>排队中</span>
             </span>
           ) : null
         ) : (
           <>
             {isSteerMode ? (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-50 text-amber-700 border border-amber-200/80 rounded-full text-[11px]">
-                <Zap className="w-3 h-3" />
-                干预中
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-50 text-amber-700 border border-amber-200/80 rounded-full text-[11px] whitespace-nowrap shrink-0">
+                <Zap className="w-3 h-3 shrink-0" />
+                <span>干预中</span>
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-zinc-100 text-zinc-600 rounded-full text-[11px]">
-                <Clock className="w-3 h-3" />
-                排队中
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-zinc-100 text-zinc-600 rounded-full text-[11px] whitespace-nowrap shrink-0">
+                <Clock className="w-3 h-3 shrink-0" />
+                <span>排队中</span>
               </span>
             )}
 
@@ -267,10 +267,10 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
                 type="button"
                 disabled={pending || !onSaveEdit}
                 onClick={handleStartEdit}
-                className="inline-flex items-center gap-0.5 px-2 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-100 rounded-full disabled:opacity-40"
+                className="inline-flex items-center gap-0.5 px-2 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-100 rounded-full disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Pencil className="w-3 h-3" />
-                编辑
+                <Pencil className="w-3 h-3 shrink-0" />
+                <span>编辑</span>
               </button>
             </Hint>
 
@@ -280,7 +280,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
                   type="button"
                   disabled={pending}
                   onClick={() => onSteerQueue(item.id)}
-                  className="px-2 py-0.5 text-[11px] text-amber-700 hover:bg-amber-50 rounded-full disabled:opacity-40"
+                  className="px-2 py-0.5 text-[11px] text-amber-700 hover:bg-amber-50 rounded-full disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   干预
                 </button>
@@ -293,7 +293,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
                   type="button"
                   disabled={pending}
                   onClick={() => onInterruptQueue(item.id)}
-                  className="px-2 py-0.5 text-[11px] text-amber-800 hover:bg-amber-50 rounded-full disabled:opacity-40 font-medium"
+                  className="px-2 py-0.5 text-[11px] text-amber-800 hover:bg-amber-50 rounded-full disabled:opacity-40 font-medium whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   打断
                 </button>
@@ -306,9 +306,9 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
                   type="button"
                   disabled={pending}
                   onClick={() => onCancelQueue(item.id)}
-                  className="inline-flex items-center px-1.5 py-0.5 text-[11px] text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 rounded-full disabled:opacity-40"
+                  className="inline-flex items-center px-1.5 py-0.5 text-[11px] text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 rounded-full disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <X className="w-3 h-3" />
+                  <X className="w-3 h-3 shrink-0" />
                   <span className="sr-only">取消</span>
                 </button>
               </Hint>

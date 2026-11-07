@@ -67,12 +67,12 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
       defaultOpen={false}
       badge={
         isRunning ? (
-          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-blue-50 text-blue-700 border border-blue-200/60">
-            <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse" />
-            运行中
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-blue-50 text-blue-700 border border-blue-200/60 whitespace-nowrap shrink-0">
+            <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse shrink-0" />
+            <span>运行中</span>
           </span>
         ) : (
-          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-zinc-100 text-zinc-500">
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-zinc-100 text-zinc-500 whitespace-nowrap shrink-0">
             就绪
           </span>
         )
@@ -155,7 +155,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
             </span>
 
             <span
-              className={`text-[10px] px-2 py-0.5 rounded-md font-medium flex-shrink-0 ${
+              className={`text-[10px] px-2 py-0.5 rounded-md font-medium shrink-0 whitespace-nowrap ${
                 thinkingLevel !== 'off'
                   ? 'bg-purple-100 text-purple-800 border border-purple-200/60'
                   : 'bg-zinc-200/70 text-zinc-600'

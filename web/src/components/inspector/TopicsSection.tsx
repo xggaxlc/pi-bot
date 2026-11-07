@@ -31,7 +31,7 @@ export const TopicsSection: React.FC<TopicsSectionProps> = ({
       title="历史话题"
       subtitle="按 /reset 分段归档"
       badge={
-        <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-zinc-100 text-zinc-600 font-mono">
+        <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-zinc-100 text-zinc-600 font-mono whitespace-nowrap shrink-0">
           {topics.length}
         </span>
       }
@@ -86,7 +86,7 @@ export const TopicsSection: React.FC<TopicsSectionProps> = ({
                         #{topic.index}
                       </span>
                       {topic.isCurrent && (
-                        <span className="rounded-full bg-emerald-100 px-1.5 py-0.2 text-[9.5px] font-medium text-emerald-800">
+                        <span className="rounded-full bg-emerald-100 px-1.5 py-0.2 text-[9.5px] font-medium text-emerald-800 whitespace-nowrap shrink-0">
                           当前话题
                         </span>
                       )}
