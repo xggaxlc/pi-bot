@@ -100,6 +100,12 @@
 
 ---
 
+## 全局变更实时刷新 —— 已做（D45）
+
+- 服务端：`global` 事件（`{what, revision}`）+ 注入式发布点（store 的 `onChange` + settings 的 platform 包装），复用现有 `/api/events`（无参即全局流），未加 endpoint / 未加第二条连接。
+- 前端：现有 SSE 连接上监听 `global`（250ms 去抖 → `loadBootstrap()`）与 `connected`（重连补偿，首条跳过）。
+- 不做：按连接过滤、多标签页去重、弹窗冲突合并、skills/models/memory 的磁盘热同步（理由见 D45）。
+
 ## 架构路线（来自 2026-11-07 第二轮评审）
 
 来源：`docs/research/arch-review-raw.md`（原文）→ `docs/architecture-roadmap.md`（整理稿）→ `DECISIONS.md` D40 / D41。

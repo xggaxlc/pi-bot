@@ -12,18 +12,11 @@ import { createHealthRouter } from './health.js';
 import { Platform } from './runtime/platform.js';
 import type { ThreadEntry } from './runtime/platform.js';
 import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX } from './runtime/platform.js';
-import { effectiveCompaction, loadCompactionSettings, parseCompactionOverride, saveCompactionSettings } from './domain/compaction.js';
+import { effectiveCompaction, loadCompactionSettings, parseCompactionOverride } from './domain/compaction.js';
 import type { CompactionPolicy } from './domain/compaction.js';
-import { loadPluginsFile, savePluginsFile } from './domain/plugins.js';
-import {
-  readModelCompaction,
-  resolveSettings,
-  SETTINGS,
-  writeBotOverrides,
-  writeGlobalSettings,
-  writeModelCompaction,
-} from './domain/settings.js';
-import { effectiveRules, loadSecurityPolicy, saveSecurityPolicy, SECURITY_PRESETS } from './domain/security.js';
+import { loadPluginsFile } from './domain/plugins.js';
+import { readModelCompaction, resolveSettings, SETTINGS } from './domain/settings.js';
+import { effectiveRules, loadSecurityPolicy, SECURITY_PRESETS } from './domain/security.js';
 import { createLogger } from './log.js';
 import type { BotConfig } from './domain/types.js';
 
@@ -101,14 +94,14 @@ app.put('/api/settings', async (c) => {
     if (body.compaction !== undefined && body.values === undefined) {
       const current = loadCompactionSettings();
       const override = parseCompactionOverride(body.compaction);
-      const saved = saveCompactionSettings(effectiveCompaction(current, override));
+      const saved = platform.saveCompactionSettings(effectiveCompaction(current, override));
       return c.json({ ...settingsPayload(), compaction: saved });
     }
     if (body.values !== undefined) {
       if (typeof body.values !== 'object' || body.values === null || Array.isArray(body.values)) {
         return c.json({ error: 'values 必须是对象' }, 400);
       }
-      writeGlobalSettings(body.values);
+      platform.saveGlobalSettings(body.values);
     }
     return c.json(globalSettingsPayload());
   } catch (error) {
@@ -123,7 +116,7 @@ app.put('/api/settings/model-compaction', async (c) => {
     if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) {
       return c.json({ error: 'modelCompaction 必须是对象（值为 null 表示删除该模型）' }, 400);
     }
-    return c.json({ modelCompaction: writeModelCompaction(patch) });
+    return c.json({ modelCompaction: platform.saveModelCompaction(patch) });
   } catch (error) {
     return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
   }
@@ -144,7 +137,7 @@ app.put('/api/bots/:id/settings', async (c) => {
       return c.json({ error: 'overrides 必须是对象（空对象表示清空全部覆盖）' }, 400);
     }
     // A `null` value clears that one key; `{}` clears them all. Both are `writeBotOverrides`' own rules.
-    writeBotOverrides(botId, body.overrides);
+    platform.saveBotOverrides(botId, body.overrides);
     return c.json(botSettingsPayload(botId));
   } catch (error) {
     return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
@@ -697,7 +690,7 @@ app.get('/api/memory-search', async (c) => {
 app.get('/api/plugins', (c) => c.json(loadPluginsFile()));
 app.put('/api/plugins', async (c) => {
   const body = (await c.req.json()) as Record<string, unknown>;
-  savePluginsFile(body as never);
+  platform.savePlugins(body as never);
   return c.json(loadPluginsFile());
 });
 
@@ -710,14 +703,14 @@ app.get('/api/security', (c) => {
 
 app.put('/api/security', async (c) => {
   const body = (await c.req.json()) as Record<string, unknown>;
-  saveSecurityPolicy(body as never);
+  platform.saveSecurity(body as never);
   return c.json(loadSecurityPolicy());
 });
 
 app.get('/api/user-profile', (c) => c.json({ text: platform.store.readUserProfile() }));
 app.put('/api/user-profile', async (c) => {
   const body = (await c.req.json()) as { text?: string };
-  platform.store.writeUserProfile(body.text ?? '');
+  platform.saveUserProfile(body.text ?? '');
   return c.json({ ok: true });
 });
 
@@ -751,7 +744,8 @@ app.get('/api/events', async (c) => {
       : undefined;
 
     const unsubscribeEvents = platform.events.subscribe((event) => {
-      if (event.type === 'entry') return;
+      // Global events go to every subscriber: one connection per tab carries this conversation *and* the
+      // rest-of-app facts, so a page never needs a second EventSource (D45).
       if (botId && 'botId' in event.data && event.data.botId !== botId) return;
       void send(event.type, event.data);
     });

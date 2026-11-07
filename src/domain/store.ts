@@ -4,7 +4,7 @@ import { PATHS, botDir, botHome, botMemoryDir, botSkillsDir, ensureDir } from '.
 import { ensureFile, readText, readYaml, writeTextAtomic, writeYaml } from '../util/files.js';
 import { BUILTIN_BOTS, findBotTemplate } from './templates.js';
 import { DEFAULT_SECURITY } from './security.js';
-import type { BotConfig, BotGroup, BotShape, ThinkingLevel, WorkspaceConfig } from './types.js';
+import type { BotConfig, BotGroup, BotShape, GlobalChange, ThinkingLevel, WorkspaceConfig } from './types.js';
 
 const BOT_FIELDS = ['id', 'name', 'title', 'avatar', 'model', 'thinkingLevel', 'group', 'workspace', 'plugins', 'security', 'approvalMode', 'overrides', 'concurrency', 'maxDepth', 'createdAt', 'updatedAt', 'template'];
 
@@ -37,9 +37,29 @@ function uniqueId(base: string, taken: Set<string>): string {
  * Nothing is cached, so a hand edit is picked up without a restart.
  */
 export class DomainStore {
+  /**
+   * Called after every write another window should see (D45). Injected by `Platform`, and the notification
+   * lives **inside** the store on purpose: the HTTP routes are not the only writers — `Approvals.rememberAllow`
+   * calls `saveBot` straight from the runtime, and `deleteGroup` rewrites every member bot.
+   */
+  private onChange?: (what: GlobalChange) => void;
+
   constructor() {
     this.ensureSeeded();
     this.ensureGroups();
+  }
+
+  setChangeListener(listener: (what: GlobalChange) => void): void {
+    this.onChange = listener;
+  }
+
+  /** Never throws: a listener failure must not fail the write it was told about. */
+  private notify(what: GlobalChange): void {
+    try {
+      this.onChange?.(what);
+    } catch {
+      /* best effort — the write already happened */
+    }
   }
 
   // ------------------------------------------------------------------ bots
@@ -109,6 +129,9 @@ export class DomainStore {
     persisted.group = next.group ?? null;
     persisted.workspace = next.workspace ?? null;
     writeYaml(path.join(botDir(bot.id), 'bot.yaml'), persisted);
+    // Every bot write lands here — create, clone, template, rename, model change, security rules — so one hook
+    // covers them all (D45).
+    this.notify('bots');
     return next;
   }
 
@@ -124,6 +147,7 @@ export class DomainStore {
     const bot = this.getBot(botId);
     if (!bot) return;
     fs.rmSync(botDir(botId), { recursive: true, force: true });
+    this.notify('bots');
   }
 
   createBot(input: {
@@ -234,6 +258,8 @@ export class DomainStore {
       security: bot.security,
     });
     writeTextAtomic(path.join(dir, 'SOUL.md'), this.readSoul(botId));
+    // The template list rides in `/api/bootstrap`, so this is a settings-family change (D45).
+    this.notify('settings');
     return id;
   }
 
@@ -356,6 +382,7 @@ export class DomainStore {
   }
 
   private writeGroups(groups: BotGroup[]): void {
+    // create / rename / delete all end up here, so a group change is announced once per write.
     writeYaml(
       PATHS.groups,
       groups.map((group) => ({
@@ -365,6 +392,7 @@ export class DomainStore {
         updatedAt: group.updatedAt,
       })),
     );
+    this.notify('groups');
   }
 
   private ensureGroups(): void {
@@ -391,6 +419,8 @@ export class DomainStore {
 
   saveWorkspace(workspace: WorkspaceConfig): WorkspaceConfig {
     writeYaml(path.join(PATHS.workspaces, `${workspace.id}.yaml`), workspace);
+    // Workspaces ride in `/api/bootstrap`, so they are a "settings" change for other windows (D45).
+    this.notify('settings');
     return workspace;
   }
 
@@ -423,6 +453,7 @@ export class DomainStore {
 
   writeUserProfile(text: string): void {
     writeTextAtomic(PATHS.user, text);
+    this.notify('settings');
   }
 
   // ------------------------------------------------------------------ seed

@@ -20,9 +20,14 @@ import {
   skillRoots,
 } from '../domain/skills.js';
 import type { Skill, SkillCatalog, SkillReadResult } from '../domain/skills.js';
-import { estimateTokens, loadCompactionSettings, reserveFromTrigger } from '../domain/compaction.js';
-import { getSpec, resolveSettings, triggerTokensForModel } from '../domain/settings.js';
-import type { BotConfig, BoardTask } from '../domain/types.js';
+import { estimateTokens, loadCompactionSettings, reserveFromTrigger, saveCompactionSettings } from '../domain/compaction.js';
+import type { CompactionPolicy } from '../domain/compaction.js';
+import { getSpec, resolveSettings, triggerTokensForModel, writeBotOverrides, writeGlobalSettings, writeModelCompaction } from '../domain/settings.js';
+import { savePluginsFile } from '../domain/plugins.js';
+import type { PluginsFile } from '../domain/plugins.js';
+import { saveSecurityPolicy } from '../domain/security.js';
+import type { SecurityPolicy } from '../domain/security.js';
+import type { BotConfig, BoardTask, GlobalChange } from '../domain/types.js';
 import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
 import { MemoryStore } from '../memory/store.js';
 import { resolveMemoryConfig } from '../memory/config.js';
@@ -181,6 +186,9 @@ export class Platform {
 
   constructor() {
     this.store = new DomainStore();
+    // Injected here rather than called from the routes: the store is the one place every writer goes through
+    // (routes, `Approvals.rememberAllow`, `deleteGroup`'s member rewrite), so nothing can silently skip it (D45).
+    this.store.setChangeListener((what) => this.markGlobal(what));
     this.db = new BotDb();
     this.memoryDb = new MemoryDb();
     this.memory = new MemoryStore(this.memoryDb, null, (bot) => resolveMemoryConfig(bot).limits);
@@ -197,6 +205,70 @@ export class Platform {
       memoryDb: this.memoryDb,
       threads: { botIdOf: (conversationId) => this.threads.botIdOf(conversationId) },
     });
+  }
+
+  // -------------------------------------------------------------- global events
+  /**
+   * Monotonic counter for `global` events (D45). It only exists so a client can tell two identical-looking
+   * refreshes apart; nothing on the server compares revisions.
+   */
+  private globalRevision = 0;
+
+  /**
+   * Tell every connected window that something **app-wide** changed. The payload is deliberately coarse: the
+   * client just refetches `/api/bootstrap`, so a fine-grained diff would only add a schema to maintain.
+   *
+   * Per-conversation facts do not come through here — see the note in `events.ts`.
+   */
+  markGlobal(what: GlobalChange): void {
+    this.globalRevision += 1;
+    this.events.publish({ type: 'global', data: { what, revision: this.globalRevision } });
+  }
+
+  /**
+   * Global settings live in yaml files written by free functions, so — unlike bots and groups — the store
+   * cannot announce them. These wrappers are the write path the API uses, which keeps the notification at the
+   * boundary instead of sprinkling `markGlobal` over the routes (D45).
+   */
+  saveGlobalSettings(values: Record<string, unknown>): void {
+    writeGlobalSettings(values);
+    this.markGlobal('settings');
+  }
+
+  saveCompactionSettings(policy: CompactionPolicy): CompactionPolicy {
+    const saved = saveCompactionSettings(policy);
+    this.markGlobal('settings');
+    return saved;
+  }
+
+  saveModelCompaction(patch: Record<string, number | null>): Record<string, number> {
+    const saved = writeModelCompaction(patch);
+    this.markGlobal('settings');
+    return saved;
+  }
+
+  savePlugins(file: PluginsFile): PluginsFile {
+    savePluginsFile(file);
+    this.markGlobal('settings');
+    return file;
+  }
+
+  saveSecurity(policy: SecurityPolicy): void {
+    saveSecurityPolicy(policy);
+    this.markGlobal('settings');
+  }
+
+  saveUserProfile(text: string): void {
+    // `writeUserProfile` already notifies ('settings') from inside the store; this wrapper only exists so the
+    // route has one obvious write path.
+    this.store.writeUserProfile(text);
+  }
+
+  saveBotOverrides(botId: string, patch: Record<string, unknown>): Record<string, unknown> {
+    const saved = writeBotOverrides(botId, patch);
+    // Overrides ride on the bot, so other windows see them as a bot change.
+    this.markGlobal('bots');
+    return saved;
   }
 
   // ------------------------------------------------------------------ boot

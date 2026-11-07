@@ -1,16 +1,21 @@
 import { EventEmitter } from 'node:events';
 import type { ApprovalRequest } from '../db.js';
-import type { BoardTask } from '../domain/types.js';
+import type { BoardTask, GlobalChange } from '../domain/types.js';
 
+/**
+ * The bus carries **global** facts only. Per-conversation entries / live state do not ride here: they go through
+ * `Platform.subscribe(conversationId)` and reach the client on the same SSE stream (D45).
+ *
+ * Every member must have a publisher — a variant nobody publishes is a promise nobody keeps, so the four dead
+ * ones (`thread`, `entry`, `live`, `bot_status`) were removed.
+ */
 export type PlatformEvent =
-  | { type: 'thread'; data: { conversationId: string; botId: string; kind: string } }
-  | { type: 'entry'; data: { conversationId: string; entryId: string; kind: string; text: string; role: string; ts: number } }
-  | { type: 'live'; data: { conversationId: string; running: boolean; partial: string; tool: string | null } }
   | { type: 'task'; data: BoardTask }
   | { type: 'approval'; data: ApprovalRequest }
   | { type: 'approval_resolved'; data: { id: string; status: string } }
-  | { type: 'bot_status'; data: { botId: string; status: 'idle' | 'busy' } }
-  | { type: 'notice'; data: { level: 'info' | 'warn' | 'error'; message: string } };
+  | { type: 'notice'; data: { level: 'info' | 'warn' | 'error'; message: string } }
+  /** Something a *different* window must refresh; `revision` is monotonic so a client can order/ignore dupes. */
+  | { type: 'global'; data: { what: GlobalChange; revision: number } };
 
 /** Fan-out for SSE. Nothing here is durable: the transcript is, events are just the fast path. */
 export class EventBus {

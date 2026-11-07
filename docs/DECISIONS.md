@@ -438,3 +438,31 @@
 - **为什么不是「等 `tasks` 到了再渲染」**：那样每次派发都会先闪一下空白再出现卡片；且 `tasks` 可能一直不到（SSE 断线、面板过滤），卡片就永远不出现 —— 用「缺失」表达「失败」是这个 bug 的同一类错误。
 - **对历史数据的效果**：`isError` 与 `details.taskId` 本来就存在 `runtime.db` 的 entry record 里，所以旧条目重新渲染后**也会**变成 banner（红色误判不会残留），只是旧条目没有 `to`/`title`（显示中性文案）。
 - **验收（`test/tool-entry.test.ts`，4 条）**：① `isError:false` 的 `assign_task` → `failed:false` + `taskId`/`to`/`title` 结构化；② `isError:true` → `failed:true` 且无 `taskId`；③ 非派发工具（`bash`）同样按 `isError` 且**不**借用 `byTaskId`；④ 纯函数 `isDispatchFailure(entry, task)`：`failed:false` + `task=null` **不得**返回 error，`failed:true` 才返回 error。**能红**：把判据退回 `!task` → ④ 红（①②③ 仍绿）。
+
+### D45. 全局变更实时化：复用 `/api/events`，注入式发布点 + 前端去抖
+- **日期**：2026-11-07
+- **背景**：Bot 列表、群组、全局设置的变更只对**本页**生效（各 handler 手动 `loadBootstrap()`），别的窗口/设备要手动刷新才看得见。调研结论见 `docs/research/` 之外的对话记录，实施范围以本条为准。
+- **现状事实（实施前实测）**：`/api/events` **不带 `conversationId` 也是一条完整的全局流** —— `server.ts` 对每个连接都 `platform.events.subscribe(...)`，只过滤 `entry` 与可选 `botId`；带 `conversationId` 时另外先发一条 `snapshot` 并订阅该会话的 entries/live。也就是说：**传输层本来就能用，缺的只是"没有事件可发"**（建 Bot / 建群组 / 改设置时 bus 上一条事件都没有）。
+- **决定**：
+  1. **不新增 endpoint、不加第二条连接**：全局事件走同一条 `/api/events`，事件名 `global`，载荷 `{ what: 'bots' | 'groups' | 'settings', revision: number }`。`revision` 单调自增，只用于让客户端区分两次刷新，服务端不比较。
+  2. **发布点注入在 store 里，不在路由里散写**：`DomainStore.setChangeListener(cb)`，`Platform` 构造时注入 `markGlobal`。挂点：
+     - `saveBot` → `bots`（一次覆盖 create / clone / template **使用** / 改名 / 改模型 / 安全规则 / `deleteGroup` 解绑成员）
+     - `deleteBot` → `bots`
+     - `writeGroups`（私有，create / rename / delete 共用）→ `groups`
+     - `saveAsTemplate` → `settings`（模板列表在 bootstrap 里）
+     - `saveWorkspace`、`writeUserProfile` → `settings`
+     - **理由**：路由不是唯一写者 —— `Approvals.rememberAllow`（"始终允许"）直接 `store.saveBot`，不经 HTTP。只在路由里补，会漏掉这条（有测试钉住）。
+  3. **全局设置的写路径是自由函数**（`settings.yaml` / `plugins.json` / `security.yaml`），store 管不到，所以在 `Platform` 上加薄包装（`saveGlobalSettings` / `saveCompactionSettings` / `saveModelCompaction` / `savePlugins` / `saveSecurity` / `saveUserProfile` / `saveBotOverrides`），路由改为调用它们。
+  4. **清理死事件**：`PlatformEvent` 里声明但**从未发布**的 `thread` / `entry` / `live` / `bot_status` 删除（`entry` 在 `server.ts` 的过滤也一并删掉）。每一条 union 成员都必须有发布者，否则就是个没人兑现的承诺。
+  5. **前端**：现有 SSE effect 里加 `global`（**250ms 去抖** → `loadBootstrap()`）与 `connected`（**第一条跳过**，之后的每一条都意味着断线重连期间可能漏了事件 → 重拉一次 bootstrap）。去抖是必要的：删一个群组会给每个成员 Bot 各写一次 `saveBot`。`loadBootstrap` 用 ref 取最新实现，**不放进 SSE effect 的依赖** —— 否则每次切 Bot 都会重连。
+  6. **不碰打开中的 `SettingsModal`**：它自己"打开时加载"，自动刷新会把用户正在改的草稿重置掉（`SettingsModal.tsx` 里已有这条教训）。
+- **明确不做（及理由）**：
+  - 独立 `/api/global-events`：无参 `/api/events` 已经就是它。
+  - 第二条 SSE 连接：会把每标签页连接数从 1 抬到 2，还要处理两条流的时序。
+  - 按连接过滤「我关心哪些」：全局变更低频（一次一条小 JSON），过滤只是把状态搬到服务端。
+  - 多标签页去重（BroadcastChannel）：收益是少 N-1 次 bootstrap，成本是跨标签页协调。
+  - 弹窗冲突合并提示：遇到真正的并行编辑再做。
+  - skills / models / memory 的文件级热同步：源是磁盘文件不是 API，另一个议题。
+- **覆盖的写路径（15 处）**：`POST /api/bots`、`PATCH /api/bots/:id`、`DELETE /api/bots/:id`、`POST /api/bots/:id/clone`、`POST /api/bots/:id/template`、`PUT /api/bots/:id/settings`、`POST /api/groups`、`PATCH /api/groups/:id`、`DELETE /api/groups/:id`、`PUT /api/settings`、`PUT /api/settings/model-compaction`、`PUT /api/plugins`、`PUT /api/security`、`PUT /api/user-profile`、`POST /api/workspaces`，外加运行时的 `Approvals.rememberAllow`。
+- **验收（`test/global-events.test.ts`，7 条）**：① 建/改/删 Bot 各发一条 `bots` 且 revision 单调；② clone 只发一条 `bots`、存模板发 `settings`；③ Bot overrides 发 `bots`；④ 建群/改名群发 `groups`；⑤ `PUT /api/settings`、`model-compaction`、`user-profile`、`plugins`、`security`、`workspaces` 都发 `settings`；⑥ **`rememberAllow` 不经过路由也发 `bots`**；⑦ `markGlobal` 的 revision 逐次 +1。**能红**：去掉注入、只在 `POST /api/bots` 路由里手写一次 → ①②④⑥ 红（⑤⑦ 仍绿）。
+- **已知边界**：`connected` 补偿依赖服务端每次建流都发 `connected`（现在就在发）；事件是加速路径，权威数据仍在 `/api/bootstrap`，所以丢一条事件不会让状态永久错误（下次刷新/重连即恢复）。

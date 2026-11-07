@@ -110,6 +110,13 @@ export default function App() {
     }
   }, [activeBotId]);
 
+  // `loadBootstrap` 的身份随 `activeBotId` 变化。若把它放进 SSE effect 的依赖，每次切 Bot 都会重新连一遍
+  // SSE；用 ref 取最新实现，连接就只跟着 `conversationId` 走。
+  const loadBootstrapRef = useRef(loadBootstrap);
+  useEffect(() => {
+    loadBootstrapRef.current = loadBootstrap;
+  }, [loadBootstrap]);
+
   // 加载任务和待审批列表
   const loadTasksAndApprovals = useCallback(async () => {
     try {
@@ -280,7 +287,33 @@ export default function App() {
       loadTasksAndApprovals();
     });
 
+    // 全局变更（D45）：别的窗口改了 Bot / 群组 / 全局设置，服务端在同一条连接上发一条 `global`。
+    // 250ms 去抖：一次操作可能连着几个写（删群组会给每个成员 Bot 各写一次），只需要重拉一次 bootstrap。
+    let bootstrapTimer: ReturnType<typeof setTimeout> | undefined;
+    es.addEventListener('global', () => {
+      if (bootstrapTimer) clearTimeout(bootstrapTimer);
+      bootstrapTimer = setTimeout(() => {
+        bootstrapTimer = undefined;
+        // 不用按 `what` 分流：bootstrap 一次带回 bots / groups / statuses / settings.compaction，
+        // 比按类别维护「哪条事件刷新哪块状态」的映射更不容易漏（settings 也在这里面）。
+        void loadBootstrapRef.current();
+      }, 250);
+    });
+
+    // 断线重连补偿：EventSource 会自己重连，但**不补发**错过的全局事件（手机切后台、服务重启、切 Bot）。
+    // 每次（重）连上服务端都会发一条 `connected`；第一条是本次连接的握手（页面刚 bootstrap 过，跳过），
+    // 之后的每一条都意味着「中间漏过东西」，值得重拉一次。
+    let sawConnected = false;
+    es.addEventListener('connected', () => {
+      if (!sawConnected) {
+        sawConnected = true;
+        return;
+      }
+      void loadBootstrapRef.current();
+    });
+
     return () => {
+      if (bootstrapTimer) clearTimeout(bootstrapTimer);
       es.close();
       eventSourceRef.current = null;
     };
