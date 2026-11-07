@@ -1435,6 +1435,26 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
    - `DELETE /api/providers/:id`：安全移除；
    - `POST /api/providers/:id/probe`：非破坏性轻量连通性握手探针（5 秒超时，支持捕获 200/401/403/网络异常并回传耗时）。
 
+---
+
+## D76 · 2026-11-08 · 平台设置「模型厂商 (Providers)」可视化面板与生态同源联动
+
+### 背景
+用户需要自由管理各大 AI 提供商（预设官方与自建代理），此前虽然底层支持 `models.json`，但缺少可视化配置、连通性探测以及保存后无需刷新的前端全局联动。
+
+### 决定
+1. **设置面板新增「模型厂商 (Providers)」Tab（第 2 位）**：
+   - 挂载专属 `Cpu` 处理器图标，紧随「通用」之后，统领全局模型基础设施；
+2. **7 大预设主流厂商快捷卡片（Preset Providers）**：
+   - 预置 **DeepSeek、Anthropic、OpenAI、Google Gemini、Groq、Mistral、OpenRouter**；
+   - 动态识别 `$ENV_NAME` 或掩码凭证，提供明密文切换与连通性探针（毫秒级回显延迟）；
+3. **自定义厂商与自建代理（Custom Providers）**：
+   - 独立呈现自定义端点（包括已有的 `magpie` 以及新增的本地 Ollama、OneAPI 等）；
+   - 提供 `+ 添加自定义厂商` 弹窗（`EditProviderModal.tsx`），支持协议下拉（`openai-completions` 等）、动态增减模型行与上下文窗口配置；
+4. **全局免刷新即时联动**：
+   - 保存或删除时自动触发 `onProvidersChanged` 重新拉取 `/api/models`，聊天输入框上方的 `ModelSelector` 与设置弹窗压缩表格即刻呈现最新可用模型。
+
+
 
 ---
 
