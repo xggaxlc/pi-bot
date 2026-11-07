@@ -10,7 +10,7 @@ process.env.PI_BOT_DATA = data;
 
 const { PATHS, ensureLayout } = await import('../src/config.js');
 const { DomainStore } = await import('../src/domain/store.js');
-const { REPO_TEMPLATES_DIR } = await import('../src/domain/templates.js');
+const { REPO_TEMPLATES_DIR, parseTemplateId } = await import('../src/domain/templates.js');
 
 ensureLayout();
 
@@ -78,7 +78,7 @@ test('a deleted built-in template stays deleted, and can be restored', () => {
   assert.equal(fs.existsSync(path.join(seededDir, 'dev')), false, 'the tombstone survives the restart');
   assert.equal(restarted.findBotTemplate('dev'), undefined);
   assert.equal(
-    restarted.listTemplates().some((template) => template.builtin && template.id === 'dev'),
+    restarted.listTemplates().some((template) => template.id === 'builtin:dev'),
     false,
     'a deleted template is not listed',
   );
@@ -100,23 +100,27 @@ test('a user template with the same id is a different namespace', () => {
   assert.equal(store.findBotTemplate('dev')?.name, 'Dev', 'builtin:dev is the shipped one');
   assert.equal(store.findUserTemplate('dev')?.name, 'My Dev', 'user:dev is the saved one');
 
-  const both = store.listTemplates().filter((template) => template.id === 'dev');
-  assert.equal(both.length, 2, 'both are listed (the composite id is the next step)');
+  const both = store.listTemplates().filter((template) => template.id.endsWith(':dev'));
   assert.deepEqual(
-    both.map((template) => template.builtin).sort(),
-    [false, true],
+    both.map((template) => template.id).sort(),
+    ['builtin:dev', 'user:dev'],
+    'the same name in both namespaces is two distinct, addressable templates (D50)',
+  );
+  assert.deepEqual(
+    both.map((template) => template.source).sort(),
+    ['builtin', 'user'],
   );
 });
 
 test('all seven shipped templates survive the move out of TypeScript', () => {
   const store = new DomainStore();
-  const builtin = store.listTemplates().filter((template) => template.builtin);
+  const builtin = store.listTemplates().filter((template) => template.source === 'builtin');
   assert.deepEqual(
     builtin.map((template) => template.id),
-    ['assistant', 'dev', 'ops', 'pm', 'researcher', 'reviewer', 'tester'],
+    ['builtin:assistant', 'builtin:dev', 'builtin:ops', 'builtin:pm', 'builtin:researcher', 'builtin:reviewer', 'builtin:tester'],
   );
 
-  const dev = builtin.find((template) => template.id === 'dev')!;
+  const dev = builtin.find((template) => template.id === 'builtin:dev')!;
   assert.equal(dev.name, 'Dev');
   assert.equal(dev.title, '研发工程师');
   assert.deepEqual(dev.avatar, { shape: 'squircle', color: '#10b981' });
@@ -127,7 +131,7 @@ test('all seven shipped templates survive the move out of TypeScript', () => {
   assert.equal(dev.security?.rules?.['fs.write.inside'], 'allow');
   assert.equal(dev.soul, repoFile('dev', 'SOUL.md'), 'the persona is the file, byte for byte');
 
-  const pm = builtin.find((template) => template.id === 'pm')!;
+  const pm = builtin.find((template) => template.id === 'builtin:pm')!;
   assert.equal(pm.thinkingLevel, 'high');
   assert.deepEqual(pm.security, { rules: { 'fs.write.inside': 'ask', shell: 'ask' } });
   for (const template of builtin) {
@@ -135,4 +139,40 @@ test('all seven shipped templates survive the move out of TypeScript', () => {
     assert.ok(template.description.length > 0, `${template.id} has a description`);
     assert.ok(template.soul.length > 0, `${template.id} has a persona`);
   }
+});
+
+test('a bare id is rejected: no built-in-first fallback (D24/D50)', () => {
+  // `dev` used to mean "the built-in one, and the user template if there is none" — which is exactly why a user
+  // template of the same name could never be reached.
+  assert.throws(() => parseTemplateId('dev'), /必须是「builtin:<id>」或「user:<id>」/);
+  assert.throws(() => parseTemplateId(':dev'), /必须是/);
+  assert.throws(() => parseTemplateId('builtin:'), /必须是/);
+  assert.throws(() => parseTemplateId('team:dev'), /未知的模板来源/);
+  assert.throws(() => parseTemplateId('builtin:a:b'), /不许再出现冒号/);
+  assert.deepEqual(parseTemplateId('builtin:dev'), { source: 'builtin', id: 'dev' });
+  assert.deepEqual(parseTemplateId('user:dev'), { source: 'user', id: 'dev' });
+
+  const store = new DomainStore();
+  assert.throws(() => store.createBotFromTemplate('dev'), /必须是/);
+  assert.throws(() => store.createBotFromTemplate('builtin:nope'), /模板不存在/);
+});
+
+test('builtin:dev and user:dev are two different templates (both create a bot)', () => {
+  const userDir = path.join(PATHS.templates, 'bots', 'dev');
+  fs.mkdirSync(userDir, { recursive: true });
+  fs.writeFileSync(path.join(userDir, 'bot.yaml'), 'name: My Dev\ntitle: 我的开发\n', 'utf-8');
+  fs.writeFileSync(path.join(userDir, 'SOUL.md'), '用户自己保存的人设\n', 'utf-8');
+
+  const store = new DomainStore();
+  const fromBuiltin = store.createBotFromTemplate('builtin:dev', { name: 'From Builtin' });
+  const fromUser = store.createBotFromTemplate('user:dev', { name: 'From User' });
+
+  assert.notEqual(fromBuiltin.id, fromUser.id, 'two bots, not one overwritten');
+  assert.equal(fromBuiltin.template, 'builtin:dev');
+  assert.equal(fromUser.template, 'user:dev');
+  assert.equal(fromBuiltin.title, '研发工程师');
+  assert.equal(store.readSoul(fromBuiltin.id), repoFile('dev', 'SOUL.md'));
+  assert.equal(store.readSoul(fromUser.id), '用户自己保存的人设\n');
+  // Creating a bot from a user template must not overwrite it with a copy of itself, and must not touch built-in.
+  assert.equal(fs.readFileSync(path.join(userDir, 'SOUL.md'), 'utf-8'), '用户自己保存的人设\n');
 });

@@ -598,3 +598,20 @@
 - **验收**：`test/templates.test.ts` 5 条 —— ① seed 幂等（再建一个 `DomainStore` 后 `templates/` 全目录字节不变、`revision` 仍 1）；② 用户改过 `dev/SOUL.md` 后重启**不覆盖**，且未改的 `bot.yaml` 仍与仓库一致；③ `deleteBuiltinTemplate('dev')` → 重启**不复活**、`deleted` 里有 `dev`、`listTemplates` 不再列出，`restoreBuiltinTemplate` 能放回；④ 用户模板 `dev` 与内置 `dev` 互不影响（seed 不碰用户目录、两条都被列出、`builtin` 标记一真一假）；⑤ 7 个模板全部落盘且字段完好（含 `sudo ` 的尾空格 —— YAML 往返吃掉空格会改安全规则）。
 - **能红已验**：把"缺失才写"改成"总是写" → ②红；删掉 `deleted` 检查 → ③红。
 - **本步明确不做**：不动前端、不动 API 路由、不改 `listTemplates` 返回形状；不做升级 diff / 恢复出厂 / 导出导入（二期）。
+
+### D50. 模板一律用复合 id（`builtin:` / `user:`）+ 四个 API，修「静默覆盖」与「用户模板不可达」
+- **背景**：两个现存 bug 同一个根因 —— 模板 id 在 API 里是**裸字符串**。① `saveAsTemplate` 的 id = `slug(bot.name)`，同名 Bot 互相覆盖，无提示；② `createBotFromTemplate('dev')` 走 `findBotTemplate ?? findUserTemplate`，内置永远赢，用户模板 `dev` **永远不可达**，UI 还会列出两个 `dev`。
+- **语法与解析规则**（`src/domain/templates.ts` 的 `parseTemplateId` / `compositeTemplateId`）：
+  - 形态 `builtin:<id>` / `user:<id>`；按**第一个**冒号切分；前缀必须在 `builtin|user` 白名单内；id 非空且**不许再含冒号**。
+  - 四条错误都是**抛**，不回落：缺冒号 / 空 id → `模板 id 必须是「builtin:<id>」或「user:<id>」：…`；未知前缀 → `未知的模板来源「…」`；多余冒号 → `模板 id 里不许再出现冒号`。
+  - **裸 id 直接报错**（D24 不留兼容层）。理由不只是"少一个分支"：裸 id 的语义**只能**是 built-in-first 或 user-first，两者都会让同名的一方不可达 —— 这正是要修的 bug。收紧后调用方一次性改完：`ensureSeeded` 的 `'assistant'` → `'builtin:assistant'`（唯一的生产调用方）、`POST /api/bots` 的 `template` 字段、以及测试。`saveUserTemplateCopy` 不再靠「探测内置里有没有」来分流，改用 `source` 判断。
+  - 磁盘仍是**两个命名空间**（D49 不变）：`<data>/templates/builtin/bots/<id>` 与 `<data>/templates/bots/<id>`。复合 id 只是 API 层的统一寻址。
+- **`listTemplates()` / `bootstrap.templates`**：每条 `{ id, source, name, title, description, avatar }`，`id` 是复合 id，`source` 与 id 前缀是同义信息 —— **仍返回 `source`**，因为 UI 要按来源分段，而从字符串里 regex 前缀是这类代码最容易错的地方。`bot.template` 也记复合 id（`user:dev` ≠ `builtin:dev`）。用户模板列表顺手改成按 id 排序（之前是 `readdir` 的机器顺序）。
+- **四个 API**（错误映射统一：坏 id → 400 `template_invalid`，不存在 → 404 `template_not_found`，冲突 → 409 `template_exists`）：
+  1. `GET /api/templates` —— 两个命名空间，形状同上。
+  2. `DELETE /api/templates/:id` —— 内置走 `deleteBuiltinTemplate`（写 tombstone，D49，重启不复活）；用户走删目录。都回 `{ ok: true }`。
+  3. `POST /api/templates/:id/rename { name }` —— **只改 `bot.yaml` 的 `name`**，目录 id 不动：id 是不透明句柄，改名等于让所有已持有该 id 的窗口失效；内置模板改的是 seed 后的副本，`seed` 只缺失才写，所以重启不会把名字改回去。空名 → 400。
+  4. `POST /api/bots/:id/template?overwrite=1` —— 同名用户模板已存在时 **409 + `code:'template_exists'` + 提示带 `overwrite=1`**；显式覆盖才写。这是 bug ① 的修法：覆盖不是不行，是**不许静默**。
+- **事件**：模板列表随 `/api/bootstrap` 下发，所以保模板 / 删 / 改名都是 `notify('settings')`（D45）；被 409 拒绝的那次**不发**（什么都没变）。
+- **验收**：`test/templates.test.ts` 7 条 + `test/template-api.test.ts` 5 条 —— 复合 id 解析与四条错误、裸 id 被拒、`builtin:dev` 与 `user:dev` 各建出一个 Bot（soul/title/`template` 字段都不同）、`GET` 的 id 都带前缀且 `source` 与之前缀一致、DELETE 内置=墓碑（重启不复活）/DELETE 用户=目录消失且同名内置不受影响、rename 不动目录且其它字段存活（内置改名跨重启保留）、同名保模板 409 / `overwrite=1` 真覆盖、三次 `settings` 事件计数。能红已验：去掉 409 判断 → 第 4 条红；`listTemplates` 返回裸 id → 命名空间那条 + `GET /api/templates` 红。
+- **本步明确不做**：前端 UI（设置里的第 8 个 tab、`CreateBotModal` 的模板下拉）是第 3 步；模板的导入导出、升级 diff 仍留二期。

@@ -2,7 +2,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PATHS, botDir, botHome, botMemoryDir, botSkillsDir, ensureDir } from '../config.js';
 import { ensureFile, readJson, readText, readYaml, writeJson, writeTextAtomic, writeYaml } from '../util/files.js';
-import { findBotTemplate, readBotTemplate, repoBuiltinIds, REPO_TEMPLATES_DIR, SEEDED_TEMPLATES_DIR, templateIdsIn } from './templates.js';
+import {
+  compositeTemplateId,
+  findBotTemplate,
+  parseTemplateId,
+  readBotTemplate,
+  repoBuiltinIds,
+  REPO_TEMPLATES_DIR,
+  SEEDED_TEMPLATES_DIR,
+  templateIdsIn,
+  type BotTemplate,
+  type TemplateSource,
+} from './templates.js';
 import { DEFAULT_SECURITY } from './security.js';
 import type { BotConfig, BotGroup, BotShape, GlobalChange, ThinkingLevel, WorkspaceConfig } from './types.js';
 
@@ -15,6 +26,18 @@ interface TemplateSeed {
 
 /** Bumped only when the seeding rules change; it is not a template content version (D49). */
 const TEMPLATE_SEED_REVISION = 1;
+
+/**
+ * The user already has a template at this id. Thrown by `saveAsTemplate` instead of overwriting it: the id comes
+ * from `slug(bot.name)`, so two bots with the same name collide, and losing a persona silently is worse than an
+ * error (D50).
+ */
+export class TemplateExistsError extends Error {
+  constructor(readonly templateRef: string) {
+    super(`同名用户模板已存在：${templateRef}（带 overwrite=1 才覆盖）`);
+    this.name = 'TemplateExistsError';
+  }
+}
 
 const BOT_FIELDS = ['id', 'name', 'title', 'avatar', 'model', 'thinkingLevel', 'group', 'workspace', 'plugins', 'security', 'approvalMode', 'overrides', 'concurrency', 'maxDepth', 'createdAt', 'updatedAt', 'template'];
 
@@ -194,10 +217,19 @@ export class DomainStore {
     return saved;
   }
 
-  /** Create a bot from a shipped template (read-only, versioned with the code). */
-  createBotFromTemplate(templateId: string, options: { name?: string; group?: string | null; workspace?: string | null } = {}): BotConfig {
-    const template = findBotTemplate(templateId) ?? this.findUserTemplate(templateId);
-    if (!template) throw new Error(`未知模板: ${templateId}`);
+  /**
+   * Create a bot from a template, addressed by its **composite id** (`builtin:dev` / `user:dev`).
+   *
+   * The id must carry its namespace (D50): resolving a bare id built-in-first is what made a user template
+   * unreachable whenever a built-in of the same name existed.
+   */
+  createBotFromTemplate(
+    templateRef: string,
+    options: { name?: string; group?: string | null; workspace?: string | null } = {},
+  ): BotConfig {
+    const { source, id: templateId } = parseTemplateId(templateRef);
+    const template = source === 'builtin' ? findBotTemplate(templateId) : this.findUserTemplate(templateId);
+    if (!template) throw new Error(`模板不存在：${templateRef}`);
     const taken = new Set(this.readBotIds());
     const id = uniqueId(slug(options.name ?? template.id), taken);
     const bot: BotConfig = {
@@ -212,12 +244,13 @@ export class DomainStore {
       security: template.security,
       createdAt: Date.now(),
       updatedAt: Date.now(),
-      template: template.id,
+      // Composite on purpose: the bot records *which* namespace it came from (`user:dev` ≠ `builtin:dev`).
+      template: compositeTemplateId(source, templateId),
     };
     const saved = this.saveBot(bot);
-    // `template.soul` is already the seeded copy: `findBotTemplate` reads `<data>/templates/builtin/bots/<id>`.
+    // `template.soul` is already the copy on disk (seeded for built-ins, saved for user templates).
     writeTextAtomic(path.join(botDir(id), 'SOUL.md'), template.soul);
-    this.saveUserTemplateCopy(template);
+    this.saveUserTemplateCopy(source, template);
     return saved;
   }
 
@@ -255,10 +288,18 @@ export class DomainStore {
     return bot;
   }
 
-  saveAsTemplate(botId: string, templateId?: string): string {
+  /**
+   * Save a bot as a user template. Refuses to overwrite a template that already exists unless the caller says
+   * `overwrite: true`: the id is derived from the bot's name, so a second bot with the same name would otherwise
+   * replace the first persona without a word (D50).
+   */
+  saveAsTemplate(botId: string, options: { id?: string; overwrite?: boolean } = {}): string {
     const bot = this.requireBot(botId);
-    const id = templateId ?? slug(bot.name);
+    const id = options.id ?? slug(bot.name);
     const dir = path.join(PATHS.templates, 'bots', id);
+    if (!options.overwrite && fs.existsSync(path.join(dir, 'bot.yaml'))) {
+      throw new TemplateExistsError(compositeTemplateId('user', id));
+    }
     ensureDir(dir);
     writeYaml(path.join(dir, 'bot.yaml'), {
       name: bot.name,
@@ -271,7 +312,7 @@ export class DomainStore {
     writeTextAtomic(path.join(dir, 'SOUL.md'), this.readSoul(botId));
     // The template list rides in `/api/bootstrap`, so this is a settings-family change (D45).
     this.notify('settings');
-    return id;
+    return compositeTemplateId('user', id);
   }
 
   findUserTemplate(templateId: string) {
@@ -292,7 +333,7 @@ export class DomainStore {
     };
   }
 
-  private saveUserTemplateCopy(template: {
+  private saveUserTemplateCopy(source: TemplateSource, template: {
     id: string;
     name: string;
     title: string;
@@ -304,7 +345,7 @@ export class DomainStore {
     soul?: string;
   }): void {
     // Built-in templates are shipped with the code; a copy on disk is only needed for user templates.
-    if (findBotTemplate(template.id)) return;
+    if (source === 'builtin') return;
     const dir = path.join(PATHS.templates, 'bots', template.id);
     if (fs.existsSync(path.join(dir, 'bot.yaml'))) return;
     ensureDir(dir);
@@ -320,22 +361,64 @@ export class DomainStore {
     if (template.soul) writeTextAtomic(path.join(dir, 'SOUL.md'), template.soul);
   }
 
-  listTemplates() {
+  /**
+   * Both namespaces, each entry addressed by its composite id (`builtin:dev` / `user:dev`, D50).
+   *
+   * `source` is the same fact as the id prefix; it is returned because the settings UI filters by it and because
+   * the prefix is easy to regex wrong (a leading `builtin` in a name, say).
+   */
+  listTemplates(): Array<BotTemplate & { source: TemplateSource }> {
     const builtin = this.builtinTemplateIds()
       .map((id) => this.findBotTemplate(id))
       .filter((template) => template !== undefined)
-      .map((template) => ({ ...template!, builtin: true }));
+      .map((template) => ({ ...template!, id: compositeTemplateId('builtin', template!.id), source: 'builtin' as const }));
     let user: ReturnType<DomainStore['findUserTemplate']>[] = [];
     try {
       const dirs = fs
         .readdirSync(path.join(PATHS.templates, 'bots'), { withFileTypes: true })
         .filter((entry) => entry.isDirectory())
-        .map((entry) => entry.name);
+        .map((entry) => entry.name)
+        .sort();
       user = dirs.map((id) => this.findUserTemplate(id));
     } catch {
       user = [];
     }
-    return [...builtin, ...user.filter((template) => template !== undefined).map((template) => ({ ...template, builtin: false }))];
+    return [
+      ...builtin,
+      ...user
+        .filter((template) => template !== undefined)
+        .map((template) => ({ ...template!, id: compositeTemplateId('user', template!.id), source: 'user' as const })),
+    ];
+  }
+
+  /** Delete a template in either namespace: built-in becomes a tombstone (D49), user is a directory removal. */
+  deleteTemplate(templateRef: string): void {
+    const { source, id } = parseTemplateId(templateRef);
+    if (source === 'builtin') {
+      if (!this.deleteBuiltinTemplate(id)) throw new Error(`模板不存在：${templateRef}`);
+    } else {
+      const dir = path.join(PATHS.templates, 'bots', id);
+      if (!fs.existsSync(dir)) throw new Error(`模板不存在：${templateRef}`);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    this.notify('settings');
+  }
+
+  /**
+   * Rename a template's **display name** only. The directory id does not move: it is the handle the API takes, and
+   * renaming a file on disk would break every `builtin:`/`user:` id a window already holds.
+   */
+  renameTemplate(templateRef: string, name: string): string {
+    const trimmed = name.trim();
+    if (!trimmed) throw new Error('模板名不能为空');
+    const { source, id } = parseTemplateId(templateRef);
+    const dir = source === 'builtin' ? path.join(SEEDED_TEMPLATES_DIR, id) : path.join(PATHS.templates, 'bots', id);
+    const file = path.join(dir, 'bot.yaml');
+    if (!fs.existsSync(file)) throw new Error(`模板不存在：${templateRef}`);
+    const raw = readYaml<Record<string, unknown>>(file, {});
+    writeYaml(file, { ...raw, name: trimmed });
+    this.notify('settings');
+    return trimmed;
   }
 
   // ---------------------------------------------------------------- groups
@@ -566,7 +649,7 @@ export class DomainStore {
     if (this.readBotIds().length > 0) return;
 
     // First run: a single assistant. Workspaces and further bots are opt-in.
-    this.createBotFromTemplate('assistant', { name: '助理' });
+    this.createBotFromTemplate('builtin:assistant', { name: '助理' });
   }
 }
 

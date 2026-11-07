@@ -15,6 +15,7 @@ import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX } from './runtime/platform.js';
 import { effectiveCompaction, loadCompactionSettings, parseCompactionOverride } from './domain/compaction.js';
 import type { CompactionPolicy } from './domain/compaction.js';
 import { loadPluginsFile } from './domain/plugins.js';
+import { TemplateExistsError } from './domain/store.js';
 import { readModelCompaction, resolveSettings, SETTINGS } from './domain/settings.js';
 import { effectiveRules, loadSecurityPolicy, SECURITY_PRESETS } from './domain/security.js';
 import { createLogger } from './log.js';
@@ -33,12 +34,13 @@ app.get('/api/bootstrap', async (c) => {
     groups: platform.store.listGroups(),
     workspaces: platform.store.listWorkspaces(),
     templates: platform.store.listTemplates().map((template) => ({
+      // Composite id (`builtin:dev` / `user:dev`): the two namespaces may hold the same name (D50).
       id: template.id,
+      source: template.source,
       name: template.name,
       title: template.title,
       description: template.description,
       avatar: template.avatar,
-      builtin: (template as { builtin?: boolean }).builtin ?? true,
     })),
     models: platform.models.list(),
     defaultModel: platform.models.defaultModelRef(),
@@ -300,9 +302,67 @@ app.post('/api/bots/:id/clone', async (c) => {
   }
 });
 
+/**
+ * Save a bot as a user template.
+ *
+ * The id is derived from the bot's name, so a second bot with the same name would silently replace the first
+ * persona. That now needs `?overwrite=1`; without it the answer is 409 (D50).
+ */
 app.post('/api/bots/:id/template', (c) => {
-  const templateId = platform.store.saveAsTemplate(c.req.param('id'));
-  return c.json({ ok: true, templateId });
+  const overwrite = c.req.query('overwrite') === '1';
+  try {
+    return c.json({ ok: true, templateId: platform.store.saveAsTemplate(c.req.param('id'), { overwrite }) });
+  } catch (error) {
+    if (error instanceof TemplateExistsError) return templateFailure(c, error);
+    return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+  }
+});
+
+/**
+ * Template routes share one error mapping. A bad id is the caller's mistake (400), a missing template is 404, and
+ * a collision is 409 — the three cases the UI has to tell apart.
+ */
+function templateFailure(c: Context, error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  if (error instanceof TemplateExistsError) return c.json({ error: message, code: 'template_exists' as const }, 409);
+  if (message.startsWith('模板不存在')) return c.json({ error: message, code: 'template_not_found' as const }, 404);
+  return c.json({ error: message, code: 'template_invalid' as const }, 400);
+}
+
+/** `GET /api/templates` — both namespaces, composite ids. Same list as `bootstrap.templates`. */
+app.get('/api/templates', (c) =>
+  c.json(
+    platform.store.listTemplates().map((template) => ({
+      id: template.id,
+      source: template.source,
+      name: template.name,
+      title: template.title,
+      description: template.description,
+      avatar: template.avatar,
+    })),
+  ),
+);
+
+/** `DELETE /api/templates/:id` — built-in becomes a tombstone, user is a directory removal (D49/D50). */
+app.delete('/api/templates/:id', (c) => {
+  try {
+    platform.store.deleteTemplate(c.req.param('id'));
+    return c.json({ ok: true });
+  } catch (error) {
+    return templateFailure(c, error);
+  }
+});
+
+/** `POST /api/templates/:id/rename` — display name only; the directory (and therefore the id) stays put. */
+app.post('/api/templates/:id/rename', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { name?: string };
+  if (!body.name?.trim()) return c.json({ error: 'name 必填' }, 400);
+  try {
+    const name = platform.store.renameTemplate(c.req.param('id'), body.name);
+    return c.json({ ok: true, id: c.req.param('id'), name });
+  } catch (error) {
+    return templateFailure(c, error);
+  }
 });
 
 // ------------------------------------------------------------------- skills
