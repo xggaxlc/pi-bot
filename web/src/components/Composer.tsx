@@ -22,7 +22,7 @@ interface ComposerProps {
   onFiles: (files: File[]) => void;
   /** 附件错误提示（上层状态，只读）。 */
   attachError?: string;
-  /** 正在生成：决定是否显示「打断」按钮与排队文案。 */
+  /** 正在生成：决定是否显示排队文案。 */
   running?: boolean;
   /** 待发附件列表与模型选择器由 ChatArea 渲染后插进来：它们的状态不搬进本组件，输入时也就不会重渲染。 */
   attachments?: React.ReactNode;
