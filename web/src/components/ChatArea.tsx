@@ -14,6 +14,7 @@ import { ImageLightbox } from './ImageLightbox';
 import { ContextRing } from './ContextRing';
 import { SafetyApprovalCard } from './SafetyApprovalCard';
 import { RightTaskPanel } from './RightTaskPanel';
+import type { TopicsPanelData } from './TopicList';
 import {
   Send,
   RotateCcw,
@@ -68,6 +69,8 @@ interface ChatAreaProps {
   onCancelQueue?: (submissionId: string) => Promise<void>;
   onEditQueue?: (submissionId: string, text: string) => Promise<void>;
   onDecideApproval?: (id: string, decision: 'allow' | 'deny' | 'always') => Promise<void>;
+  /** 右栏「历史话题」的数据与回调；不传则整个区块不渲染。 */
+  topicsPanel?: TopicsPanelData;
 }
 
 export const ChatArea: React.FC<ChatAreaProps> = ({
@@ -87,6 +90,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onCancelQueue,
   onEditQueue,
   onDecideApproval,
+  topicsPanel,
 }) => {
   const [pendingFiles, setPendingFiles] = useState<Array<{ id: string; file: File; kind: AttachmentKind; previewUrl?: string; shrunk?: boolean }>>([]);
   const [attachError, setAttachError] = useState('');
@@ -1414,6 +1418,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         setCurrentHandoffTask(task);
         setHandoffOpen(true);
       }}
+      topicsPanel={topicsPanel}
     />
   </div>
 

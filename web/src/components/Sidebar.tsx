@@ -2,9 +2,8 @@ import React, { useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { BotAvatarIcon } from './BotAvatarIcon';
 import { ConfirmDialog } from './ConfirmDialog';
-import { SidebarTopics } from './SidebarTopics';
 import { GroupNameModal } from './GroupNameModal';
-import { BotConfig, BotGroup, ApprovalRequest, Topic } from '../types';
+import { BotConfig, BotGroup, ApprovalRequest } from '../types';
 import {
   ChevronDown,
   ChevronRight,
@@ -43,13 +42,6 @@ interface SidebarProps {
   onDeleteBot: (botId: string) => Promise<void>;
   onDeleteGroup?: (groupId: string) => Promise<void>;
   onRenameGroup?: (groupId: string, name: string) => Promise<void>;
-  /** 当前会话的历史话题（App 拉一次，这里只渲染；查看器用同一个对象）。 */
-  topics?: Topic[];
-  topicsTruncated?: boolean;
-  topicsLoading?: boolean;
-  topicsError?: string;
-  onReloadTopics?: () => void;
-  onOpenTopic?: (topic: Topic) => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -72,15 +64,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onDeleteBot,
   onDeleteGroup,
   onRenameGroup,
-  topics = [],
-  topicsTruncated = false,
-  topicsLoading = false,
-  topicsError = '',
-  onReloadTopics,
-  onOpenTopic,
 }) => {
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
-  const [topicsOpen, setTopicsOpen] = useState(false);
   const [showHidden, setShowHidden] = useState(false);
   const [botToDelete, setBotToDelete] = useState<BotConfig | null>(null);
   const [groupToDelete, setGroupToDelete] = useState<BotGroup | null>(null);
@@ -127,8 +112,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     ).length;
 
     return (
-      <div key={bot.id} className="space-y-0.5">
       <div
+        key={bot.id}
         onClick={() => {
           onSelectBot(bot.id);
           onCloseMobile?.();
@@ -142,16 +127,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="flex items-center gap-2.5 min-w-0 flex-1">
           <BotAvatarIcon avatar={bot.avatar} name={bot.name} size="md" />
           <div className="flex-1 min-w-0">
-            <div className="text-xs font-medium truncate flex items-center gap-1.5">
-              <span>{bot.name}</span>
+            <div className="text-xs font-medium flex min-w-0 items-center gap-1.5">
+              <span className="min-w-0 truncate">{bot.name}</span>
               {running && (
-                <span className="relative flex h-2 w-2">
+                <span className="relative flex h-2 w-2 flex-shrink-0">
                   <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
                   <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
                 </span>
               )}
               {pendingApprovalsCount > 0 && (
-                <span className="flex items-center gap-1 px-1.5 py-0.2 rounded-full bg-amber-100 text-amber-800 text-[10px] font-semibold border border-amber-200/80 animate-pulse">
+                <span className="flex flex-shrink-0 items-center gap-1 px-1.5 py-0.2 rounded-full bg-amber-100 text-amber-800 text-[10px] font-semibold border border-amber-200/80 animate-pulse">
                   <ShieldAlert className="w-2.5 h-2.5 text-amber-600" />
                   <span>待审批</span>
                 </span>
@@ -257,24 +242,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </DropdownMenu.Portal>
           </DropdownMenu.Root>
         </div>
-      </div>
-        {/* 只在当前 Bot 下展开：话题列表属于「这个 Bot 的这段对话」，不是全局的。 */}
-        {isActive && (
-          <SidebarTopics
-            topics={topics}
-            truncated={topicsTruncated}
-            loading={topicsLoading}
-            error={topicsError}
-            open={topicsOpen}
-            onToggle={() => setTopicsOpen((prev) => !prev)}
-            onReload={onReloadTopics ?? (() => {})}
-            onOpenTopic={(topic) => {
-              // 移动端侧边栏是抽屉：先关抽屉再开查看器，避免两层覆盖叠在一起。
-              onCloseMobile?.();
-              onOpenTopic?.(topic);
-            }}
-          />
-        )}
       </div>
     );
   };

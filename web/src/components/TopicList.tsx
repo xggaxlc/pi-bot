@@ -2,16 +2,19 @@ import React, { useState } from 'react';
 import { AlertCircle, ChevronDown, History, RefreshCw } from 'lucide-react';
 import type { Topic } from '../types';
 
-interface SidebarTopicsProps {
+export interface TopicsPanelData {
   topics: Topic[];
   /** 服务端扫到上限就停了：更早的话题根本没返回。 */
   truncated: boolean;
   loading: boolean;
   error: string;
-  open: boolean;
-  onToggle: () => void;
   onReload: () => void;
   onOpenTopic: (topic: Topic) => void;
+}
+
+interface TopicListProps extends TopicsPanelData {
+  /** 折叠状态由内部持有：面板和侧边栏都不需要关心。 */
+  defaultOpen?: boolean;
 }
 
 /** 先渲染 20 条，剩下的点「显示更多」；话题数一般远小于这个量级。 */
@@ -26,33 +29,33 @@ const stampOf = (ts: number | null): string | null => {
 };
 
 /**
- * 「历史话题」：主窗口不再画 reset 分隔线（M5-3a），话题分段只能从这里进。只读，
- * 点非当前话题打开只读查看器；当前话题点了没有意义，直接禁用。
+ * 「历史话题」列表。与位置无关的展示组件：数据只有一个来源（App 拉一次），
+ * 主窗口不再画 reset 分隔线（M5-3a），话题分段只能从这里进。只读，点非当前话题打开只读查看器。
  */
-export const SidebarTopics: React.FC<SidebarTopicsProps> = ({
+export const TopicList: React.FC<TopicListProps> = ({
   topics,
   truncated,
   loading,
   error,
-  open,
-  onToggle,
   onReload,
   onOpenTopic,
+  defaultOpen = false,
 }) => {
+  const [open, setOpen] = useState(defaultOpen);
   const [rowLimit, setRowLimit] = useState(INITIAL_ROWS);
   const shown = topics.slice(0, rowLimit);
 
   return (
-    <div className="mt-1 overflow-hidden rounded-xl border border-zinc-200/70 bg-white/60">
+    <div className="min-w-0 overflow-hidden rounded-xl border border-zinc-200/70 bg-white">
       <button
         type="button"
-        onClick={onToggle}
+        onClick={() => setOpen((prev) => !prev)}
         aria-expanded={open}
-        className="flex w-full min-w-0 items-center gap-1.5 px-2 py-1.5 text-[11px] text-zinc-500 transition-colors hover:bg-zinc-200/40"
+        className="flex w-full min-w-0 items-center gap-1.5 px-2.5 py-2 text-[11px] text-zinc-500 transition-colors hover:bg-zinc-50"
       >
         <History className="h-3 w-3 flex-shrink-0 text-zinc-400" />
-        <span className="min-w-0 flex-1 truncate text-left">历史话题</span>
-        <span className="flex-shrink-0 rounded-full bg-zinc-200/80 px-1.5 py-0.5 text-[10px] tabular-nums text-zinc-600">
+        <span className="min-w-0 flex-1 truncate text-left font-medium">历史话题</span>
+        <span className="flex-shrink-0 rounded-full bg-zinc-100 px-1.5 py-0.5 text-[10px] tabular-nums text-zinc-600">
           {topics.length}
         </span>
         <ChevronDown
@@ -61,16 +64,16 @@ export const SidebarTopics: React.FC<SidebarTopicsProps> = ({
       </button>
 
       {open && (
-        <div className="space-y-0.5 border-t border-zinc-200/70 px-1 py-1">
+        <div className="space-y-0.5 border-t border-zinc-100 px-1 py-1">
           {loading && topics.length === 0 ? (
             <div className="space-y-1 px-1 py-1">
               {[0, 1, 2].map((row) => (
-                <div key={row} className="h-7 animate-pulse rounded-lg bg-zinc-100" />
+                <div key={row} className="h-8 animate-pulse rounded-lg bg-zinc-100" />
               ))}
             </div>
           ) : error ? (
-            <div className="flex flex-col items-start gap-1 px-1.5 py-1.5 text-[10.5px] text-red-600">
-              <span className="inline-flex items-center gap-1">
+            <div className="flex min-w-0 flex-col items-start gap-1 px-1.5 py-1.5 text-[10.5px] text-red-600">
+              <span className="inline-flex min-w-0 items-center gap-1">
                 <AlertCircle className="h-3 w-3 flex-shrink-0" />
                 话题列表加载失败
               </span>
@@ -101,10 +104,10 @@ export const SidebarTopics: React.FC<SidebarTopicsProps> = ({
                     className={`flex w-full min-w-0 flex-col gap-0.5 rounded-lg px-1.5 py-1 text-left text-[11px] transition-colors ${
                       topic.isCurrent
                         ? 'cursor-default bg-emerald-50/60 text-zinc-500'
-                        : 'text-zinc-600 hover:bg-zinc-200/50 cursor-pointer'
+                        : 'cursor-pointer text-zinc-600 hover:bg-zinc-50'
                     }`}
                   >
-                    <span className="flex w-full min-w-0 items-center gap-1.5">
+                    <span className="flex w-full min-w-0 items-center gap-1">
                       <span className="flex-shrink-0 font-mono text-[10px] tabular-nums text-zinc-400">
                         #{topic.index}
                       </span>
@@ -131,15 +134,13 @@ export const SidebarTopics: React.FC<SidebarTopicsProps> = ({
                 <button
                   type="button"
                   onClick={() => setRowLimit(topics.length)}
-                  className="w-full rounded-lg px-1.5 py-1 text-left text-[10.5px] text-zinc-500 hover:bg-zinc-200/50"
+                  className="w-full rounded-lg px-1.5 py-1 text-left text-[10.5px] text-zinc-500 hover:bg-zinc-50"
                 >
                   显示更多（还有 {topics.length - rowLimit} 条）
                 </button>
               )}
 
-              {truncated && (
-                <p className="px-1.5 py-1 text-[10px] text-zinc-400">更早的话题未列出</p>
-              )}
+              {truncated && <p className="px-1.5 py-1 text-[10px] text-zinc-400">更早的话题未列出</p>}
             </>
           )}
         </div>

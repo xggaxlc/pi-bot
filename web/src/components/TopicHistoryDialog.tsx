@@ -242,8 +242,10 @@ const HistoryEntry: React.FC<{
   if (entry.role === 'user') {
     return (
       <div className="flex flex-col items-end gap-1">
-        <div className="max-w-[85%] min-w-0 rounded-2xl rounded-tr-xs bg-[#1a1a1c] px-3.5 py-2.5 text-[13px] leading-relaxed text-white [overflow-wrap:anywhere] sm:max-w-[75%]">
-          <MessageRenderer content={entry.text} allBots={allBots} onSelectBot={onSelectBot} />
+        {/* 用户消息用纯文本，与主窗口一致（ChatArea 的 user 气泡）：`MessageRenderer` 的 `.prose`
+            会把文字颜色写死成 zinc-800，套在深色气泡上就是黑底黑字。 */}
+        <div className="max-w-[85%] min-w-0 select-text whitespace-pre-wrap rounded-2xl rounded-tr-xs bg-[#1a1a1c] px-3.5 py-2.5 text-[13px] leading-relaxed text-white [overflow-wrap:anywhere] sm:max-w-[75%]">
+          {entry.text}
         </div>
         {stamp && <span className="px-1 text-[10px] text-zinc-400 tabular-nums">{stamp}</span>}
       </div>

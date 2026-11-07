@@ -11,6 +11,8 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { Hint } from './Tooltip';
+import { TopicList } from './TopicList';
+import type { TopicsPanelData } from './TopicList';
 
 interface RightTaskPanelProps {
   open: boolean;
@@ -19,6 +21,8 @@ interface RightTaskPanelProps {
   allBots: BotConfig[];
   activeBot: BotConfig | null;
   onSelectTask: (task: BoardTask) => void;
+  /** 「历史话题」区块的数据与回调（App 拉一次，查看器共用同一份对象）。 */
+  topicsPanel?: TopicsPanelData;
 }
 
 export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
@@ -28,6 +32,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
   allBots,
   activeBot,
   onSelectTask,
+  topicsPanel,
 }) => {
   const [filter, setFilter] = useState<'all' | 'current' | 'running'>('all');
 
@@ -151,8 +156,19 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
         </button>
       </div>
 
-      {/* 任务列表区域 */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-2.5 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))]">
+      {/* 任务列表区域（历史话题放在同一滚动容器顶部：话题多时和任务一起滚，不会挤压任务区） */}
+      <div className="flex-1 overflow-y-auto overflow-x-hidden p-3 space-y-2.5 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))]">
+        {topicsPanel && (
+          <TopicList
+            {...topicsPanel}
+            defaultOpen
+            onOpenTopic={(topic) => {
+              // 移动端这块是抽屉：先关面板再开查看器，避免两层覆盖叠在一起。
+              onClose();
+              topicsPanel.onOpenTopic(topic);
+            }}
+          />
+        )}
         {filteredTasks.length === 0 ? (
           <div className="h-48 flex flex-col items-center justify-center text-center p-4">
             <Clock className="w-7 h-7 text-zinc-300 mb-2 stroke-[1.5]" />

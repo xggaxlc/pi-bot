@@ -615,12 +615,6 @@ export default function App() {
           onDeleteBot={handleDeleteBot}
           onDeleteGroup={handleDeleteGroup}
           onRenameGroup={handleRenameGroup}
-          topics={topics}
-          topicsTruncated={topicsTruncated}
-          topicsLoading={topicsLoading}
-          topicsError={topicsError}
-          onReloadTopics={() => void loadTopics()}
-          onOpenTopic={(topic) => setOpenTopic(topic)}
         />
 
         {/* 主对话区 */}
@@ -644,6 +638,14 @@ export default function App() {
           onCancelQueue={handleCancelQueue}
           onEditQueue={handleEditQueue}
           onDecideApproval={handleDecideApproval}
+          topicsPanel={{
+            topics,
+            truncated: topicsTruncated,
+            loading: topicsLoading,
+            error: topicsError,
+            onReload: () => void loadTopics(),
+            onOpenTopic: (topic) => setOpenTopic(topic),
+          }}
         />
 
         <SettingsModal
