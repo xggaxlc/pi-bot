@@ -19,6 +19,12 @@ const GUIDE = `<memory-guide>
 
 一条一个事实，短而具体。接近上限时先合并或删除旧条目，细节放进主题文件（memory_files）。
 写完就用工具返回里的用量数字判断是否该整理。
+
+沉淀纪律：
+- 任务收尾最多写 1 条；没有"下一单还能直接用"的坑就写 0 条。
+- 禁止写入：本次改动的文件清单、任务编号、交付报告内容、一次性进度。
+- 超过 80% 容量（bot 2000/2500、user 1200/1500）时只允许 replace 已有条目或先 remove 再 add。
+- 若这条坑对所有 Bot 都成立，在报告里写一句「应进入 AGENTS §7」，由 PM 改文档；不要自己新增作用域。
 </memory-guide>`;
 
 const SCOPES = new Set<MemoryScope>(['user', 'bot']);

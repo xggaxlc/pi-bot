@@ -101,6 +101,9 @@ npm run dev                       # watch 模式（会成为 live 实例，慎�
 | 构建产物残留 | `public/assets` 堆积旧 hash | `emptyOutDir: true` 已处理 |
 | **老会话缺 `app.thread` 文档** | 早于 `conversationCreated` 钩子的会话没有该 doc → `liveFrom()` 取不到 `botId` → `contextWindow` 为 `undefined` → 前端上下文圆环整块不渲染 | 已有两层防护：`ThreadService.botIdOf()` 同步兜底（缓存由 `threads()` 填）+ 启动时 `backfillThreadDocs()` 幂等补写。**以后再加会话级文档，必须同时给同步兜底与启动补写**，否则老会话会静默缺字段 |
 | **team 概念已移除** | 代码里没有 `TeamConfig` / `bot.team` / `teamId`；老数据在启动时一次性清理（`groups.yaml` 的 `teams` 段、`bot.yaml` 的 `team` 键、`plugins.json` 的 `team-comm` 键 → 备份后删除/改名；`tasks`/`approvals` 的 `team_id` 列 DROP；`app.thread` 老文档的 `teamId` 忽略不读） | 新代码**不得再引入 team**；别为老字段写 fallback（见 §9、D22–D24） |
+| **Radix `asChild` 里包了普通 FC** | 菜单点不开、键盘不可用、`aria-expanded` / `ref` 全丢（`Hint` 不会透传） | 子元素必须是真实 DOM 或 `forwardRef` 组件；`Hint` 只能放**外层**（见 D35） |
+| **出站搜索不带浏览器 UA** | DDG 直接回 202 空页，搜索看起来「没结果」 | 一律带浏览器 UA；`202` 优先按拦截处理，别当成「没有结果」 |
+| **消息没有 `data.at` 时用读取时刻补 `ts`** | 时间线乱序、翻页抖动、同一会话两次读取顺序不同 | 缺 `at` → `ts = 0`；排序与游标一律用 `seq`，**不许**用 `Date.now()` 回填 |
 
 ## 8. 提交节奏
 

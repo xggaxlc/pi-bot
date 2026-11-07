@@ -152,6 +152,7 @@ export class ThreadService {
   async applyThread(tx: Tx, conversationId: ConversationId, init: ThreadInit): Promise<void> {
     const bot = this.store.requireBot(init.botId);
     const snapshot = this.memory.snapshot(bot);
+    // 历史字段：派活深度现在由看板任务链算（D36），DM 的文档深度恒为 0，不再参与任何计算。
     const depth = init.depth ?? 0;
 
     const doc = await tx.doc(AppThread, conversationId);

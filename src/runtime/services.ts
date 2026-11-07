@@ -93,6 +93,9 @@ export interface PluginServices {
   }): Promise<string>;
   /** Re-freeze the memory snapshot: after a compaction or a reset, where the prompt changes anyway. */
   refreshThreadMemory(conversationId: string): Promise<void>;
+  /** Register / clear the board task driving a conversation's current run (depth accounting, D36). */
+  markTaskDriver(conversationId: string, taskId: string): void;
+  clearTaskDriver(conversationId: string, taskId: string): void;
   /**
    * Whether this bot's own compaction line has been crossed. The harness fires at the earliest
    * line of any bot; a bot under its own line declines so the others are not pulled along.

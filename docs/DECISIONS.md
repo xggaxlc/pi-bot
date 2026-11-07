@@ -279,3 +279,25 @@
 - **验证方式**（无浏览器也能验）：SSR 渲染该组合，用一个 `forwardRef` 探针组件打印收到的 props —— 修复后同时出现 `aria-haspopup` / `aria-expanded`（开=`true`、合=`false`）/ `aria-controls` / `onPointerDown` / `onKeyDown` / `onClick`，以及 tooltip 的 `onPointerMove` / `onPointerLeave` / `onFocus` / `onBlur`；修复前按钮上只剩 `aria-label` 与 tooltip 的 `data-state`。
 - **附带**：tooltip 浮层加 `pointer-events-none`（纯展示，不能吃掉紧随其下的菜单项点击）。
 - **审计**：全仓 23 处 `asChild` 已逐个确认，只有上述两处违规；其余子元素均为 `<button>` / `<div>` / `<a>` / `<span>`，`Tooltip.tsx` 里的 `Trigger asChild` 的子元素是调用方传进来的 DOM 元素。
+
+### D36. 派活深度沿**看板任务链**算，`AppThread.depth` 退出计算
+- **日期**：2026-11-07
+- **背景**：`assignTask` 用发起方 DM 的 `AppThread.depth + 1` 作为子任务深度，而 DM 文档的 `depth` 在创建时写死 `0`、之后永不更新（`threads.ts` 只写不读）。于是**任何**从 DM 派出的任务都是 depth 1，`runtime.maxDepth`（默认 3）永远不会触发 —— 生产 163 条任务的 depth 全是 1，多级协作链根本没有护栏。
+- **决定**：
+  1. 子任务深度 = **驱动当前 run 的看板任务的 `depth` + 1**（`BoardTask.depth` 是唯一事实来源）。
+  2. 解析顺序（`Platform.dispatchDepth`）：① `taskDriver` 登记表（`conversationId → 看板任务 id`）→ ② 该会话里**最近一条非终态**看板任务 → ③ 都没有 → `0`（即用户直接对话，子任务 depth 1）。
+  3. 登记表由 assignment 的 `run` 阶段维护：`handle.submit()` **之前** `markTaskDriver`，停止等待（`submission.wait` 返回或超时）**之后** `clearTaskDriver`；清除只对登记者生效，避免误删后来者的登记。
+  4. 超限直接返回 `{ ok: false, message: '协作链深度已达上限 N（当前 depth M）…' }`，**不建看板行、不落任务**。
+  5. `AppThread.depth` 保留字段但不再参与任何计算（DM 恒 0），代码里加注释说明。
+- **理由**：任务链的真相在看板（`depth` 本来就在写），DM 文档的 `depth` 从来没人维护；从会话文档猜层级只能得到常数。
+- **影响**：`src/runtime/platform.ts`（`dispatchDepth` / `markTaskDriver` / `clearTaskDriver` / `assignTask`）、`src/runtime/services.ts`（两个新方法）、`src/runtime/assignment.ts`（run 阶段登记/清除）、`src/runtime/threads.ts`（注释）、`test/task-depth.test.ts`（6 条）。
+- **已知限制**：登记表是进程内状态，重启后为空 → 退化到规则 ②；同一 DM 上多个任务排队时，理论上可能低估一层（排队任务尚未成为「最近非终态」中最新的那条）。真实模型驱动的两级链路未在实机跑过（测试用「登记表 + 假任务」覆盖同一代码路径）。
+
+### D37. 记忆沉淀纪律 + 派活前重冻 `app.memory` 快照
+- **日期**：2026-11-07
+- **问题**：`memory` 工具只改磁盘上的 `MEMORY.md`，而 `app.memory` 文档（系统提示里那段）只在**建会话 / 用户发言 / 改设置 / reset / 压缩**时重冻。派活、`message_task`、`send_message` 都不经过这些路径 —— 长驻 DM 里的 Bot 永远看不到刚写下的坑，记忆写了也没用。
+- **决定**：
+  1. **重冻时机前移到投递之前**：`assignTask`（`ensureDmThread` 之后、`createTask` 之前）、`messageTask`（`admitTaskMessage` 之前）、`sendBotMessage`（`submit` 之前）各调一次 `refreshBeforeDispatch()`；失败只 `log.warn`，**绝不阻断派活**（旧快照是新鲜度问题，不是正确性问题）。
+  2. **沉淀纪律写进 `GUIDE`**（`src/plugins/memory.ts`）：任务收尾最多 1 条、无可复用就 0 条；禁止写文件清单/任务编号/交付报告/一次性进度；超过 80% 容量（bot 2000/2500、user 1200/1500）只许 `replace` 或先删再写；**通用坑**在报告里写「应进入 AGENTS §7」，由 PM 改文档，Bot 不自己加作用域。
+- **理由**：机制（工具能写）早就有，缺的是「写完能立刻被下一个 run 读到」和「什么时候该写」。
+- **影响**：`src/plugins/memory.ts`（GUIDE）、`src/runtime/platform.ts`（`refreshBeforeDispatch` + 三处调用）、`test/memory-snapshot-dispatch.test.ts`（3 条，覆盖三条投递路径）。

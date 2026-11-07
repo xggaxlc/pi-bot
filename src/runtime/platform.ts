@@ -329,6 +329,8 @@ export class Platform {
       readSkill: (botId, name) => platform.readSkill(botId, name),
       sessionRead: (input) => platform.sessionRead(input),
       refreshThreadMemory: (conversationId) => platform.refreshMemory(conversationId),
+      markTaskDriver: (conversationId, taskId) => platform.markTaskDriver(conversationId, taskId),
+      clearTaskDriver: (conversationId, taskId) => platform.clearTaskDriver(conversationId, taskId),
       allowThresholdCompaction: (conversationId) => platform.allowThresholdCompaction(conversationId),
       memoryConfig: (bot) => resolveMemoryConfig(bot),
       initThread: (tx, conversationId, init) => platform.initThread(tx, conversationId, init),
@@ -955,6 +957,40 @@ export class Platform {
   }
 
   // ------------------------------------------------------------------ tasks
+  /** conversationId → 正在驱动它的看板任务 id（由 assignment 的 run 阶段登记，见 `markTaskDriver`）。 */
+  private readonly taskDriver = new Map<string, string>();
+
+  /**
+   * The board task driving the current run of a conversation, if there is one. The assignment's run phase
+   * registers itself before it submits the hand-off and clears it when it stops waiting, so a tool called from
+   * inside that run can tell which task it is working on.
+   */
+  markTaskDriver(conversationId: string, taskId: string): void {
+    this.taskDriver.set(conversationId, taskId);
+  }
+
+  clearTaskDriver(conversationId: string, taskId: string): void {
+    // Only the task that registered may clear it: a later task may already own the conversation.
+    if (this.taskDriver.get(conversationId) === taskId) this.taskDriver.delete(conversationId);
+  }
+
+  /**
+   * 1 + the depth of the task driving `fromConversationId` — the number a child hand-off gets.
+   *
+   * Resolution order (D36): the registered driver task → the newest non-terminal board task that runs in this
+   * conversation (covers a restart, where the map is empty) → 0, i.e. depth 1 for a user-driven conversation.
+   */
+  dispatchDepth(fromConversationId: string): number {
+    const registered = this.taskDriver.get(fromConversationId);
+    const driver =
+      (registered ? this.db.getTask(registered) : undefined) ??
+      this.db
+        .listTasks({ status: ['queued', 'running'], limit: 500 })
+        .filter((task) => task.conversationId === fromConversationId)
+        .sort((a, b) => b.createdAt - a.createdAt)[0];
+    return (driver?.depth ?? 0) + 1;
+  }
+
   async assignTask(input: {
     fromConversationId: string;
     toBotId: string;
@@ -984,8 +1020,9 @@ export class Platform {
       const value = Number(settings[key]);
       return Number.isFinite(value) && value >= min ? Math.floor(value) : fallback;
     };
-    const thread = await this.harness.snapshot(AppThread, conversationIdOf(input.fromConversationId), ctx);
-    const depth = (thread?.depth ?? 0) + 1;
+    // 委派深度 = 驱动本次 run 的**看板任务**的 depth + 1（D36）。以前读的是发起方 DM 的 `AppThread.depth`，
+    // 而 DM 文档写死 0、永不更新 → 从 DM 派活永远是 1，`runtime.maxDepth` 成了死代码（生产 163 条全 1）。
+    const depth = this.dispatchDepth(input.fromConversationId);
     // `runtime.maxDepth` / `runtime.concurrency` are global-only settings (`overridable: false`), so the setting
     // wins and the per-bot fields are only a fallback for a value the settings layer cannot read.
     const maxDepth = configured(
@@ -994,8 +1031,18 @@ export class Platform {
       1,
     );
     if (depth > maxDepth) {
-      return { ok: false, message: `委派层数超过上限（${maxDepth}）。请自己完成，或把任务拆小后派给其他 Bot。` };
+      // 拒绝在这里就返回：不建 board 行、不落任何任务。
+      return { ok: false, message: `协作链深度已达上限 ${maxDepth}（当前 depth ${depth}）。请自己完成，或把任务拆小。` };
     }
+    // 记忆工具只改磁盘；`app.memory` 快照是在会话创建/用户发言/改设置/reset/压缩时才重冻的，派活不经过那些
+    // 路径（D37）。这里在投递前重冻一次，目标 Bot 才能看见刚写下的坑。失败只 warn：不阻断派活。
+    try {
+      const targetDm = await this.ensureDmThread(target.id);
+      await this.refreshBeforeDispatch(String(targetDm.id));
+    } catch (error) {
+      log.warn(`refreshing ${target.id}'s memory before dispatch failed`, error);
+    }
+
     const running = this.db.countRunning(target.id);
     const limit = configured('runtime.concurrency', target.concurrency ?? DEFAULTS.concurrency, 1);
     if (running >= limit) {
@@ -1127,6 +1174,7 @@ export class Platform {
       };
     }
 
+    await this.refreshBeforeDispatch(task.conversationId);
     const { submission } = await this.admitTaskMessage(
       conversation,
       input,
@@ -1178,6 +1226,16 @@ export class Platform {
     } catch (error) {
       if (mode !== 'steer' || !(error instanceof ConversationBusy)) throw error;
       return { submission: await send('followUp'), used: 'followUp' };
+    }
+  }
+
+  /** Re-freeze `app.memory` for a conversation: a write to the memory files must reach the next prompt. */
+  private async refreshBeforeDispatch(conversationId: string): Promise<void> {
+    try {
+      await this.threads.refreshMemory(conversationId);
+    } catch (error) {
+      // A stale snapshot costs freshness, not correctness: never block a dispatch on it.
+      log.warn(`refreshing memory for ${conversationId} before dispatch failed`, error);
     }
   }
 
@@ -1251,6 +1309,7 @@ export class Platform {
     if (!target) return { ok: false, message: `未知 Bot「${input.toBotId}」` };
     if (!input.text.trim()) return { ok: false, message: '内容不能为空' };
     const conversation = await this.threads.ensureDmThread(target.id);
+    await this.refreshBeforeDispatch(String(conversation.id));
     await conversation.submit(
       {
         type: 'input',

@@ -117,6 +117,8 @@ export function createAssignmentTask(services: PluginServices) {
           const targetId = services.getTask(task.input.taskId)?.toBotId ?? '';
 
           services.updateTaskProgress(task.input.taskId, '执行中');
+          // 登记「谁在驱动这个会话」：派活深度要沿着任务链算（D36），工具调用发生在这次 run 里。
+          services.markTaskDriver(String(conversationId), task.input.taskId);
           const submission = await handle.submit(
             {
               type: 'input',
@@ -187,6 +189,9 @@ export function createAssignmentTask(services: PluginServices) {
             // Settled in the same instant the timer fired: keep the result instead of reporting a timeout.
             settled = await submission.wait(ctx);
           }
+
+          // No longer waiting on this hand-off: the conversation is not driven by this task any more.
+          services.clearTaskDriver(String(conversationId), task.input.taskId);
 
           // Read from the dm's raw history rather than `context()`: a reset or a compaction moves the head
           // past the entry, while `entries()` returns it either way.

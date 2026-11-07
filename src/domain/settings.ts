@@ -62,11 +62,11 @@ export const SETTINGS: SettingSpec[] = [
   { key: 'runtime.taskTimeoutMin', group: 'limits', label: '单任务墙钟上限', hint: '慢模型可能跑很久，默认 180 分钟', type: 'int', unit: 'min', default: 180, overridable: true, min: 1, max: 1440 },
   { key: 'runtime.concurrency', group: 'limits', label: '单 Bot 并发任务数', type: 'int', default: 2, overridable: false, min: 1, max: 16 },
   { key: 'runtime.maxDepth', group: 'limits', label: '协作链最大深度', type: 'int', default: 3, overridable: false, min: 1, max: 10 },
-  { key: 'compaction.enabled', group: 'context', label: '自动压缩', type: 'boolean', default: true, overridable: true },
+  { key: 'compaction.enabled', group: 'context', label: '自动压缩', type: 'boolean', default: true, overridable: false },
   // Stored as raw tokens; the UI shows k tokens because of `unit: 'k'`.
-  { key: 'compaction.triggerTokens', group: 'context', label: '启动压缩阈值', hint: '默认 400k；上下文累计到这个值就压缩，超过模型窗口 90% 时会被自动限制到 90%', type: 'int', unit: 'k', default: 400000, overridable: true, min: 8192, max: 2_000_000 },
-  { key: 'compaction.keepRecentTokens', group: 'context', label: '压缩后保留近期原文', hint: '留空则自动派生为阈值的 1/4（上限 20000）', type: 'int', default: 20000, overridable: true, min: 1000, max: 500_000 },
-  { key: 'compaction.backgroundTokens', group: 'context', label: '后台提前量', hint: '比阈值更早这么多就开始后台压缩；0 关闭', type: 'int', default: 16384, overridable: true, min: 0, max: 500_000 },
+  { key: 'compaction.triggerTokens', group: 'context', label: '启动压缩阈值', hint: '默认 400k；上下文累计到这个值就压缩，超过模型窗口 90% 时会被自动限制到 90%', type: 'int', unit: 'k', default: 400000, overridable: false, min: 8192, max: 2_000_000 },
+  { key: 'compaction.keepRecentTokens', group: 'context', label: '压缩后保留近期原文', hint: '留空则自动派生为阈值的 1/4（上限 20000）', type: 'int', default: 20000, overridable: false, min: 1000, max: 500_000 },
+  { key: 'compaction.backgroundTokens', group: 'context', label: '后台提前量', hint: '比阈值更早这么多就开始后台压缩；0 关闭', type: 'int', default: 16384, overridable: false, min: 0, max: 500_000 },
 ];
 
 const SPEC_BY_KEY = new Map(SETTINGS.map((spec) => [spec.key, spec]));
