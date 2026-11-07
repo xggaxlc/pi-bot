@@ -103,10 +103,7 @@ export function createBotCommPlugin(services: PluginServices) {
         };
       }
       const conversationId = conversationKey(api.conversationId);
-      // Only a task that owns this turn may be moved: a plain chat with the user has nobody to report to, so a
-      // background worker there would be work nobody collects (D54).
-      const driver = services.driverTask(conversationId);
-      if (!driver) {
+      if (services.isTerminalDriver(conversationId)) {
         return {
           output: [
             {
@@ -115,6 +112,31 @@ export function createBotCommPlugin(services: PluginServices) {
             },
           ],
           isError: true,
+        };
+      }
+      const driver = services.driverTask(conversationId);
+      if (!driver) {
+        // 主对话 DM 分支：Bot 自主创建后台子 Agent
+        const result = await services.startDmSelfRun({
+          conversationId,
+          spec,
+          title: args.title,
+          done: args.done,
+        });
+        if (!result.ok) {
+          return {
+            output: [{ type: 'text' as const, text: result.message }],
+            isError: true,
+          };
+        }
+        return {
+          output: [
+            {
+              type: 'text' as const,
+              text: result.message,
+            },
+          ],
+          details: { taskId: result.taskId },
         };
       }
       if (!driver.runtimeTaskId) {

@@ -48,6 +48,7 @@ import { ModelManager } from './models.js';
 import type { PluginServices } from './services.js';
 import { ThreadService } from './threads.js';
 import { createAssignmentTask } from './assignment.js';
+import { createSelfRunTask } from './self-run.js';
 import { assignRequestId, isHandoffRequest } from './work-ids.js';
 import { acquireRuntimeLock, isStorageFailure, markSelfRestart, recentSelfRestart } from './runtime-lock.js';
 import type { RuntimeLock } from './runtime-lock.js';
@@ -171,6 +172,7 @@ export class Platform {
   private extensions!: Map<string, Extension>;
   private threads!: ThreadService;
   private assignmentTask!: ReturnType<typeof createAssignmentTask>;
+  private selfRunTask!: ReturnType<typeof createSelfRunTask>;
   private memoryDistillTask!: ReturnType<typeof createMemoryDistillTask>;
   private storage!: Awaited<ReturnType<typeof openNodeSqliteStorage>>;
   /** Pid file guarding `runtime.db` against a second owner still draining a shutdown (see `runtime-lock.ts`). */
@@ -222,6 +224,7 @@ export class Platform {
       },
       harness: () => this.harness,
       assignmentTask: () => this.assignmentTask,
+      selfRunTask: () => this.selfRunTask,
       whoIs: (conversationId) => this.whoIs(conversationId),
       ensureDmThread: (botId) => this.ensureDmThread(botId),
       refreshBeforeDispatch: (conversationId) => this.refreshBeforeDispatch(conversationId),
@@ -347,6 +350,7 @@ export class Platform {
     }
 
     this.assignmentTask = createAssignmentTask(this.services);
+    this.selfRunTask = createSelfRunTask(this.services);
     this.memoryDistillTask = createMemoryDistillTask({
       db: this.db,
       store: this.store,
@@ -358,7 +362,7 @@ export class Platform {
     // SAFETY: an extension with only `tasks` is a valid Extension; the cast only satisfies the tool generic.
     const assignmentExtension = {
       name: 'assignments',
-      tasks: [this.assignmentTask, this.memoryDistillTask, this.scheduler.runTask],
+      tasks: [this.assignmentTask, this.selfRunTask, this.memoryDistillTask, this.scheduler.runTask],
     } as unknown as Extension;
     this.registry.install(assignmentExtension);
 
@@ -545,6 +549,7 @@ export class Platform {
       markTaskSettled: (taskId, input) => platform.work.markSettled(taskId, input),
       markTaskCancelled: (taskId) => platform.work.markCancelled(taskId),
       markTaskFailed: (taskId, phase, error) => platform.work.markFailed(taskId, phase, error),
+      startDmSelfRun: (input) => platform.work.startDmSelfRun(input),
       sendBotMessage: (input) => platform.sendBotMessage(input),
       reportToUser: (input) => platform.reportToUser(input),
       evaluateCall: (input) => platform.evaluateCall(input),
@@ -575,6 +580,7 @@ export class Platform {
       taskRoundOutcome: (submissionId) => platform.taskRoundOutcome(submissionId),
       postWorkerDone: (input) => platform.postWorkerDone(input),
       driverTask: (conversationId) => platform.driverTask(conversationId),
+      isTerminalDriver: (conversationId) => platform.work.isTerminalDriver(conversationId),
       announceTask: (taskId, input) => platform.announceTask(taskId, input),
       scheduleTaskMemoryDistill: (taskId) => platform.scheduleTaskMemoryDistill(taskId),
       listScheduledTasks: (botId) => platform.listScheduledTasks(botId),

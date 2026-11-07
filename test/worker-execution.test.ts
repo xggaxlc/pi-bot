@@ -104,8 +104,8 @@ const tool = (() => {
 const conversationHandle = async (conversationId: string) =>
   platform.harnessInstance.conversation(conversationIdOf(conversationId), ctx);
 
-const callTool = (args: Record<string, unknown>) =>
-  tool.execute(args, { conversationId: conversationIdOf(executorDm) }, ctx);
+const callTool = (args: Record<string, unknown>, apiOverrides: Record<string, unknown> = {}) =>
+  tool.execute(args, { conversationId: conversationIdOf(executorDm), ...apiOverrides } as never, ctx);
 
 /** A submission written straight into harness storage: the state a hand-off sits in while the conversation is busy. */
 function insertSubmission(
@@ -237,12 +237,23 @@ test('a task that never calls the tool behaves exactly as before', async () => {
 });
 
 // ---------------------------------------------------------------- 工具门槛
-test('the tool refuses when no task owns this turn', async () => {
+test('the tool refuses when called from a non-dm conversation without a task', async () => {
+  const ownerId = await liveOwner('dummy');
+  const nonDm = await platform.createTaskWorkerConversation({
+    botId: executor.id,
+    boardTaskId: 'tdummy',
+    title: 'dummy',
+    depth: 1,
+    runtimeTaskId: ownerId as never,
+  });
   const threadsBefore = await platform.listThreads();
-  const result = await callTool({ spec: 'NOTHING-TO-DO' });
+  const result = await callTool(
+    { spec: 'NOTHING-TO-DO' },
+    { conversationId: conversationIdOf(nonDm.conversationId) },
+  );
 
   assert.equal(result.isError, true);
-  assert.match(result.output[0]!.text, /没有正在执行的任务/);
+  assert.match(result.output[0]!.text, /只有 Bot 的主对话（DM）支持直接自建后台子 Agent/);
   assert.equal((await platform.listThreads()).length, threadsBefore.length, 'no conversation was created');
 });
 

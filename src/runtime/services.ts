@@ -123,6 +123,7 @@ export interface PluginServices {
   }): Promise<boolean>;
   /** The live task driving this conversation, or undefined (the gate of `continue_in_background`). */
   driverTask(conversationId: string): BoardTask | undefined;
+  isTerminalDriver(conversationId: string): boolean;
   /**
    * Record the executor's announcement of a finished background task (D54). The suspended assignment task polls this
    * row field; false for an unknown or terminal row.
@@ -131,6 +132,14 @@ export interface PluginServices {
   markTaskSettled(taskId: string, input: { status: TaskStatus; answer: string; runtimeTaskId: string }): void;
   markTaskCancelled(taskId: string): void;
   markTaskFailed(taskId: string, phase: 'open' | 'run' | 'awaiting', error: unknown): void;
+
+  /** Autonomous sub-agent creation in bot's DM conversation (without an active delegating task). */
+  startDmSelfRun(input: {
+    conversationId: string;
+    spec: string;
+    title?: string;
+    done?: string;
+  }): Promise<{ ok: boolean; message: string; taskId?: string }>;
 
   sendBotMessage(input: {
     fromBotId: string;

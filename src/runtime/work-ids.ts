@@ -14,6 +14,10 @@ export const REPORT_PREFIX = 'report:';
 export const REPORT_COPY_PREFIX = 'report-copy:';
 /** Prefix of the spec that moves a task's remaining work into its own background worker (D54). */
 export const WORKER_SPEC_PREFIX = 'worker:';
+/** Prefix of the spec submitted to a self-run task's background worker. */
+export const SELF_EXEC_PREFIX = 'self-exec:';
+/** Prefix of the report submitted back to the DM when a self-run task finishes. */
+export const SELF_REPORT_PREFIX = 'self-report:';
 /**
  * Prefix of a direction change (D55). The suffix is an opaque token, never reused: the base returns the submission it
  * already has for a known request id, so a repeated token would hand back a dead record instead of admitting the text.
@@ -45,6 +49,10 @@ export const reportCopyRequestId = (taskId: string): string => `${REPORT_COPY_PR
  */
 export const workerSpecRequestId = (taskId: string, round: number): string =>
   `${WORKER_SPEC_PREFIX}${taskId}:${round}`;
+/** `self-exec:<boardTaskId>` — the spec submitted to a self-run task's background worker. */
+export const selfExecRequestId = (taskId: string): string => `${SELF_EXEC_PREFIX}${taskId}`;
+/** `self-report:<boardTaskId>` — the result report delivered back to the DM for a self-run task. */
+export const selfReportRequestId = (taskId: string): string => `${SELF_REPORT_PREFIX}${taskId}`;
 /** `change:<boardTaskId>:<token>` — one direction change. The token is opaque and never shown to a model. */
 export const changeRequestId = (taskId: string, token: string): string => `${CHANGE_PREFIX}${taskId}:${token}`;
 /** `wmsg:<boardTaskId>:<token>` — one instruction to the task's own worker. The token is opaque and never shown. */

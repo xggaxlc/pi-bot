@@ -1351,3 +1351,32 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 1. `SECURITY_PRESETS.open` 中将包括 `'shell.dangerous'` 在内的所有 10 项 capabilities 全部设为 `'allow'`。
 2. 在开放模式下，`evaluateCall` 永远返回 `allow`，`beforeTool` 安全钩子 100% 直通放行，彻底消灭任何审批弹窗，满足用户对全自动 YOLO 挂机模式的诉求。
 
+---
+
+---
+
+## D71 · 2026-11-07 · Bot 主对话（DM）原生支持自建后台子 Agent（continue_in_background）
+
+### 背景
+此前 `continue_in_background`（D54）仅被设计用于响应跨 Bot 派活（`assign_task`）的执行会话中（即存在 `driverTask`），若用户在任何 Bot 的主对话（DM）里直接要求复杂工程任务，Bot 调用 `continue_in_background` 会被拦截报错「当前这段对话没有正在执行的任务，不能转后台」。用户不得不手动先向一个 Bot 发消息让其通过 `assign_task` 派给另一个 Bot，或者 Bot 假装给同伴派活才能转后台。
+
+### 决定
+1. **新增 `app.self_run` 任务定义（`src/runtime/self-run.ts`）**
+   - 专用于主对话 Bot 自主派生子 Agent，与跨 Bot 协作任务 `app.assignment` 分离；
+   - 所有权归 DM 会话持有：`ownership: { kind: 'conversation', conversationId: dmConversationId }, background: true`；用户在 DM 点停止（`abortThread`）不会杀掉后台运行，`cancel_task` 则会沿任务子树同时终止 task 与 worker 会话；
+   - 阶段模型：`open`（创建 worker 会话并回写 `workerConversationId`）、`run`（向 worker 投递任务指令并等待结束）、`report`（更新看板状态，将最终结果通过 `requestId: self-report:<taskId>` 投递回 DM 会话唤醒 Bot 向用户交付）、`abort`（标记已取消并向 DM 投递警告提示）；
+   - 执行期间注册 `markTaskDriver(workerId, taskId)`，在 `finally` 中清掉，确保子 Agent 内部继续派发任务时的深度正常累加。
+2. **改造 `continue_in_background` 工具（`src/plugins/bot-comm.ts` 与 `src/runtime/work.ts`）**
+   - 若当前会话存在 live `driverTask`：继续走既有的任务内转后台逻辑（5 轮上限与 `finish_task` 回执机制保持原样）；
+   - 若不存在 `driverTask`（主对话 DM 分支）：
+     - 校验当前调用会话必须为当前 Bot 的主对话（DM）；
+     - 检查 Bot 并发配额 `countRunning(bot.id) < runtime.concurrency`，超限时友好阻断并提示让其在前台做完或等待；
+     - 写入看板行：`fromBotId === toBotId === bot.id`，`conversationId === dmConversationId`，`depth: 1`，`status: 'running'`；
+     - 启动 `app.self_run` 并回写 `runtimeTaskId`；
+     - 工具立刻返回「已转到后台，完成后直接在这个对话里汇报。请不要再调用其他工具，说一句话向用户确认即可。」，Bot 立即结束前台轮次，DM 保持非阻塞。
+3. **系统提示词更新（`src/runtime/threads.ts`）**
+   - 强化 DM 提示词：多步改代码、运行测试、构建或深层检索等耗时任务，在第一轮必须直接调用 `continue_in_background` 转入后台子 Agent 执行（主对话已完全支持直接转后台），不要先在前台连续读取大量代码文件，也不要为了能转后台而把本 Bot 能做的活派给同伴。
+4. **废除旧限制**
+   - 废除 D54 中「主对话没有 driverTask 禁止转后台」的旧约束，主对话中直接调用 `continue_in_background` 成为一级公民支持的能力。
+
+> ⚠️ 已被 2026-11-07 D66 取代：原 D54 中「主对话因无任务驱动禁止调用 continue_in_background」的限制已废除，主对话全面支持原生自建后台子 Agent。

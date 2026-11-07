@@ -281,6 +281,13 @@ reporter 任务：等 worker settle → 以 follow-up 投回父会话（report:<
 - **代价**：`message_task` 的 steer/followUp 不能打到父会话（会开新 run 而非送给 worker），必须打到 **worker 子会话**，因此 board 需存"工作子会话 id"，与 `conversationId`（父会话）区分。
 - **与 §5.2 的矛盾**：②上线后，B 的 dm 里只能看到 ack 与最终结果，中间过程在子会话里。UI 需要能展开子会话（M4 的嵌套展示），否则用户会觉得"看不到它干活"。
 
+### 14.4.1 主对话自建后台子 Agent（D66）
+
+用户在 Bot 主对话（DM）中给出的多步重任务，Bot 可直接调用 `continue_in_background`，由运行时自动创建 `app.self_run` 任务与独立 worker 会话：
+- **看板行**：`fromBotId === toBotId === bot.id`，`conversationId === dmId`，`depth: 1`，`status: 'running'`；
+- **所有权**：挂在 DM 上且 `background: true`，用户在 DM 打断（`abortThread`）不会杀掉后台执行；`cancel_task` 沿子树连同 worker 一起中止；
+- **交付回执**：worker 执行完毕后，以 `requestId: self-report:<taskId>` 作为 follow-up 输入送达主对话唤醒 Bot 向用户交代结论，中间执行细节与思考卡片停留在 worker 会话中，不污染主对话上下文。
+
 ### 14.5 里程碑判据（可测化，替代 §11 的笼统描述）
 
 - **M1**：B 的 dm 中恰有 1 条 `app.bot-message{taskId}`；其后 ≥1 条 `byTaskId == runtimeTaskId` 的 assistant entry；board 状态 `queued → running → completed`；`result` 等于该区间最后一条 assistant 文本；A 的 dm 恰有 1 条 reply；任务重放后不产生重复 reply。

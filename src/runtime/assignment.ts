@@ -474,7 +474,7 @@ export type ReadEntries = (
 ) => Promise<EntryPage>;
 
 /** `Conversation.entries()` page size, and a cap so a dm with no following hand-off cannot page forever. */
-const ENTRY_PAGE = 100;
+export const ENTRY_PAGE = 100;
 /**
  * How often a suspended task re-checks the board row for the executor's announcement (D54).
  *

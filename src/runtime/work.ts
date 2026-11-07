@@ -11,6 +11,7 @@ import type { DomainStore } from '../domain/store.js';
 import type { BoardTask, BotConfig, TaskStatus } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import type { AssignmentInput } from './assignment.js';
+import type { SelfRunInput } from './self-run.js';
 import { assignRequestId, changeRequestId, workerDoneRequestId, workerMessageRequestId } from './work-ids.js';
 import { foldChange, type FoldedChange } from './change-fold.js';
 import { executionConversationId } from '../domain/types.js';
@@ -32,6 +33,7 @@ const TERMINAL_TASK_STATUSES: readonly BoardTask['status'][] = ['completed', 'fa
  * Not here on purpose: the user's DM path (`sendUserMessage` / `abortThread` / the queued-input actions), bot
  * messaging, approvals, skills, settings, and the read models — `Platform` keeps those.
  */
+export { createSelfRunTask, type SelfRunInput, type SelfRunState, type SelfRunResult } from './self-run.js';
 export interface WorkDeps {
   db: BotDb;
   store: DomainStore;
@@ -41,6 +43,7 @@ export interface WorkDeps {
   harness(): Harness;
   /** Same reason: the assignment task is created in `start()`. */
   assignmentTask(): ReturnType<typeof import('./assignment.js').createAssignmentTask>;
+  selfRunTask(): ReturnType<typeof import('./self-run.js').createSelfRunTask>;
   whoIs(conversationId: string): Promise<{ bot: BotConfig; thread: ThreadDoc | undefined }>;
   ensureDmThread(botId: string): Promise<Conversation>;
   /** D37's re-freeze hook, owned by `Platform` (it also serves bot messages). */
@@ -863,6 +866,117 @@ export class WorkService {
       if (row && !TERMINAL_TASK_STATUSES.includes(row.status)) return row;
     }
     return undefined;
+  }
+
+  isTerminalDriver(conversationId: string): boolean {
+    const registered = this.taskDriver.get(conversationId);
+    if (registered) {
+      const row = this.deps.db.getTask(registered);
+      if (row && TERMINAL_TASK_STATUSES.includes(row.status)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Autonomous sub-agent creation in bot's DM conversation (without an active delegating task).
+   *
+   * A bot in its direct chat with the user can move heavy work into an isolated background worker thread:
+   * - Validates that the conversation is the bot's own DM;
+   * - Respects the bot's concurrency limit (`runtime.concurrency`);
+   * - Inserts a `BoardTask` where fromBotId === toBotId === bot.id, depth: 1, status: 'running';
+   * - Creates `app.self_run` task owned by the DM with `background: true`, so user stop in DM does not kill it;
+   * - Returns feedback guiding the bot to conclude its turn with a short confirmation to the user.
+   */
+  async startDmSelfRun(input: {
+    conversationId: string;
+    spec: string;
+    title?: string;
+    done?: string;
+  }): Promise<{ ok: boolean; message: string; taskId?: string }> {
+    const { bot, thread } = await this.deps.whoIs(input.conversationId);
+    if (!thread || thread.kind !== 'dm' || thread.botId !== bot.id) {
+      return { ok: false, message: '只有 Bot 的主对话（DM）支持直接自建后台子 Agent。' };
+    }
+
+    const running = this.deps.db.countRunning(bot.id);
+    const settings = resolveSettings(bot.id).values;
+    const configured = (key: string, fallback: number, min: number): number => {
+      const value = Number(settings[key]);
+      return Number.isFinite(value) && value >= min ? Math.floor(value) : fallback;
+    };
+    const limit = configured('runtime.concurrency', 2, 1);
+    if (running >= limit) {
+      return {
+        ok: false,
+        message: `${bot.name || bot.id} 当前已有 ${running} 个任务在后台运行（并发上限 ${limit}）。请在前台完成本次任务，或等待后台任务结束后再试。`,
+      };
+    }
+
+    const taskId = `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+    const text = input.done?.trim() ? `${input.spec}\n\n完成标准：${input.done.trim()}` : input.spec;
+    const title = (input.title ?? '').trim() || input.spec.slice(0, 40).replace(/\s+/g, ' ');
+
+    const board: BoardTask = {
+      id: taskId,
+      title,
+      spec: text,
+      priority: 'normal',
+      status: 'running',
+      fromBotId: bot.id,
+      toBotId: bot.id,
+      fromConversationId: input.conversationId,
+      conversationId: input.conversationId,
+      runtimeTaskId: null,
+      depth: 1,
+      progress: '已启动后台执行',
+      result: '',
+      error: '',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      completedAt: null,
+    };
+    this.deps.db.upsertTask(board);
+    this.deps.events.publish({ type: 'task', data: board });
+
+    const timeoutMin = configured('runtime.taskTimeoutMin', DEFAULTS.taskTimeoutMin, 1);
+    const selfRunInput: SelfRunInput = {
+      taskId,
+      title,
+      spec: text,
+      botId: bot.id,
+      dmConversationId: input.conversationId,
+      timeoutMin,
+    };
+
+    try {
+      const runtimeTaskId = await this.deps.harness().commit(async (tx) => {
+        const id = await tx.createTask(this.deps.selfRunTask(), selfRunInput, {
+          ownership: { kind: 'conversation' },
+          conversationId: conversationIdOf(input.conversationId),
+          background: true,
+        });
+        return String(id);
+      }, ctx);
+      this.deps.db.upsertTask({ ...board, runtimeTaskId, updatedAt: Date.now() });
+      this.deps.events.publish({ type: 'task', data: this.deps.db.getTask(taskId)! });
+    } catch (error) {
+      this.deps.db.upsertTask({
+        ...board,
+        status: 'failed',
+        progress: '启动失败',
+        error: error instanceof Error ? error.message : String(error),
+        updatedAt: Date.now(),
+        completedAt: Date.now(),
+      });
+      this.deps.events.publish({ type: 'task', data: this.deps.db.getTask(taskId)! });
+      return { ok: false, message: `启动后台子 Agent 失败：${error instanceof Error ? error.message : String(error)}` };
+    }
+
+    return {
+      ok: true,
+      taskId,
+      message: '已转到后台，完成后直接在这个对话里汇报。请不要再调用其他工具，说一句话向用户确认即可。',
+    };
   }
 
   /** `report` settled the task: status, answer and the harness task id all land together. */
