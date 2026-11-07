@@ -335,3 +335,17 @@
   | `transcriptForTask()` | 不动（一直读 raw entries 并锚定任务区间） |
 - **影响**：`src/runtime/platform.ts`（`transcript` / `transcriptWindow` / `TRANSCRIPT_LIMIT`）、`src/server.ts`（两个出口 + `truncated`）、`web/src/App.tsx`（`transcriptTruncated` 状态，detail 与 snapshot 两处赋值）、`web/src/components/ChatArea.tsx`（顶部提示）、`test/transcript-compaction.test.ts`（3 条）、`docs/prd-bot-messaging.md` §10。
 - **未做**：没有「加载更早消息」的按钮/游标 —— 只有提示；需要看更早的当前话题内容时，`/api/threads/:id/entries` 分页接口已存在，但前端没接。
+
+#### D39 补充（同日）：`anchorSeq` 与反向扫描
+- **`anchorSeq` 的语义**：`pi.compaction` 记录是**追加在尾部**的，`head` = 首个被保留的 entry id。`toThreadEntry` 把它折成 `Number(head)` 写进 `ThreadEntry.anchorSeq`（`seq` 就是 `Number(entry.id)`，所以边界定位不需要额外查表）。前端排序键 `anchorSeq ?? seq`，于是分隔线画在**它压缩掉的那段之后、第一条保留消息之前**——视觉边界，不是对话末尾。
+- **tie-break**：键相等时**带 `anchorSeq` 的那条（divider）在前**。不用小数/偏移（`seq + 0.5` 那类会随 id 增长丢精度）；显式比较 `anchorSeq === undefined` 分先后。`Array.prototype.sort` 在 V8 里稳定，等键的普通 entry 保持原相对顺序。
+- **找不到时的退化**：后端只在 `head` 指向的 entry **也在返回窗口里**时才保留 `anchorSeq`；否则（老数据没有 `head`、head 被截断掉、head 早于 reset）**删掉该字段**，divider 退回自己的位置（尾部）。不报错、不丢条目。
+- **不变量：SSE 增量不得改变 divider 位置**。后端 `transcriptWindow` 返回的就是**展示序**（同一套比较器），客户端合并增量时再排一次（`web/src/lib/entryOrder.ts` 的 `entryOrder` / `orderEntries` / `mergeEntries`），两边规则必须一致；`test/entry-merge.test.ts` 锁住「snapshot 之后再推 3 条，divider 下标不变」与「同一批合并两次结果不变」。
+- **反向扫描**：`transcriptWindow` 从**最新**一页往回翻（`order:'descending'`，每页 `TRANSCRIPT_PAGE = 200`）：
+  ① 某页里出现 `pi.reset` → 就取该页 reset 及更新的一条，停（reset 属于它开启的新话题）；
+  ② 攒够 `limit` 条可展示 entry 还没遇到 reset → 提前停，`truncated: true`（更旧的反正会被截掉，不影响结果）；
+  ③ 翻到没有 `next` → 到底了，`truncated` 只取决于 `entries.length > limit`；
+  ④ `TRANSCRIPT_MAX_PAGES = 50`（50 × 200 = 10,000 条）只是防极端情况的硬上限，**只有当「当前话题超过 1 万条」时才会生效**；正常话题（哪怕 5000 条）在①或②就停了。
+  常量：`TRANSCRIPT_LIMIT = 500`（默认窗口）、`TRANSCRIPT_PAGE = 200`、`TRANSCRIPT_MAX_PAGES = 50`。
+- **基准**（mktemp + 进程内，同一台机器，5000 条 entry 的话题、默认 limit=500、各跑 5 次取中位）：改前正向全扫 **6.4 ms**（min 6.1）→ 改后反向 3 页 **1.2 ms**（min 0.9），约 **5×**。差距随话题长度增长（正向恒扫满话题，反向只读 `ceil(limit/200)+1` 页）；`GET /api/threads/:id` 与 SSE snapshot 每次连接都走这条路径。
+- **影响（补充）**：`src/runtime/live-view.ts`（`ThreadEntry.anchorSeq`、`pi.compaction` 分支）、`src/runtime/platform.ts`（`orderEntries`、反向扫描、`countDisplayable`）、`web/src/types/index.ts`、`web/src/lib/entryOrder.ts`（新）、`web/src/App.tsx`（顺序化 + 合并）、`test/transcript-anchor.test.ts`（4 条）、`test/entry-merge.test.ts`（5 条）。

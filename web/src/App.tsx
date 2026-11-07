@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { ChatArea } from './components/ChatArea';
+import { mergeEntries, orderEntries } from './lib/entryOrder';
 import { SettingsModal } from './components/SettingsModal';
 import { TooltipProvider } from './components/Tooltip';
 import { EditBotModal } from './components/EditBotModal';
@@ -152,7 +153,7 @@ export default function App() {
           // 主动获取全量历史消息，保证秒切瞬间有历史记录
           const detail = await api<{ entries: ThreadEntry[]; truncated?: boolean; live: LiveStateView }>(`/api/threads/${encodeURIComponent(cid)}`).catch(() => null);
           if (isMounted && detail?.entries) {
-            setEntries(detail.entries);
+            setEntries(orderEntries(detail.entries));
             setTranscriptTruncated(Boolean(detail.truncated));
             if (detail.live) setLiveState(detail.live);
           }
@@ -191,7 +192,7 @@ export default function App() {
       try {
         const data = JSON.parse(e.data);
         if (data && data.conversationId === conversationId) {
-          setEntries(data.entries || []);
+          setEntries(orderEntries(data.entries || []));
           setTranscriptTruncated(Boolean(data.truncated));
           setLiveState(data.live || null);
         }
@@ -208,17 +209,12 @@ export default function App() {
           if (incoming.length === 0) return;
 
           setEntries((prev) => {
-            const map = new Map<string, ThreadEntry>();
-            for (const item of prev) {
-              if (!item.id.startsWith('temp-')) {
-                map.set(item.id, item);
-              }
-            }
-            for (const item of incoming) {
-              map.set(item.id, item);
-            }
-
-            const merged = Array.from(map.values());
+            // Merge by entry id and order for display: `anchorSeq` keeps a compaction divider at its boundary
+            // when later entries arrive (see `lib/entryOrder.ts` — same rule as the backend, D39).
+            const merged = mergeEntries(
+              prev.filter((item) => !item.id.startsWith('temp-')),
+              incoming,
+            );
             const now = Date.now();
             for (const item of prev) {
               if (item.id.startsWith('temp-')) {
@@ -229,9 +225,8 @@ export default function App() {
               }
             }
 
-            // Order by `seq` (entry id), not `ts`: `ts` is 0 for entries that carry no time, so sorting by
-            // it would reshuffle history after a restart.
-            return merged.sort((a, b) => a.seq - b.seq);
+            // `mergeEntries` already ordered by `seq` (never `ts`: it is 0 for entries that carry no time).
+            return merged;
           });
         }
       } catch (err) {

@@ -46,6 +46,13 @@ export interface ThreadEntry {
    */
   seq: number;
   taskId?: string;
+  /**
+   * `app.compaction` only: the `seq` of the first entry the compaction **kept** (`record.head`). A compaction
+   * summary is appended at the tail but describes a boundary further up, so the UI sorts it by this key to draw
+   * the hairline where the context was actually cut (D39). Absent when the head is unknown or outside the window
+   * (old data, truncated topic): the divider then keeps its own place, which is the tail.
+   */
+  anchorSeq?: number;
   /** `app.bot-message`: sending and receiving bot of the message. */
   from?: string;
   to?: string;
@@ -382,7 +389,9 @@ export function createLiveView(deps: LiveViewDeps) {
       // bubble (it used to, with tens of thousands of characters of raw markdown). The UI shows a hairline
       // that opens the summary on demand; the body stays out of the transcript.
       const summary = cleanCompactionSummary(extractText(record.model?.[0]?.content));
-      return { ...base, role: 'divider', kind: 'app.compaction', text: summary };
+      // `head` is the first entry the compaction kept, and `seq` is the entry id, so the boundary costs no lookup.
+      const anchorSeq = record.head !== undefined ? Number(record.head) : undefined;
+      return { ...base, role: 'divider', kind: 'app.compaction', text: summary, anchorSeq };
     }
     if (record.kind === 'pi.reset') {
       // A reset starts a new context; the handoff text, when there is one, rides in its user message.

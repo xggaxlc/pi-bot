@@ -109,6 +109,11 @@ export interface ThreadEntry {
    * restart where `ts` does not. Merge and sort transcripts by `seq`, never by `ts`.
    */
   seq: number;
+  /**
+   * `app.compaction` only: the `seq` of the first entry the compaction kept. The summary is appended at the
+   * tail, so the UI draws it at this key instead — see `lib/entryOrder.ts` and D39.
+   */
+  anchorSeq?: number;
   taskId?: string;
   /** `app.bot-message`: sending / receiving bot id. */
   from?: string;

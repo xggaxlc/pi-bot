@@ -83,12 +83,13 @@ test('a compaction does not hide the messages before it', async () => {
   assert.ok(divider, 'the compaction entry is still part of the transcript');
   assert.equal(divider?.role, 'divider');
   assert.equal(divider?.text, '早期对话的摘要', 'the summary still rides on the divider (it opens in a dialog)');
+  // Display order: the divider goes in front of the entry it kept (`anchorSeq`, D39), not after it.
   const index = entries.findIndex((entry) => entry.kind === 'app.compaction');
-  assert.equal(index, entries.length - 1, 'the divider renders where its entry sits (the compaction is appended last)');
+  assert.equal(entries[index + 1]?.id, kept, 'the divider sits immediately before the first entry it kept');
 
-  // Sorting is by `seq` (entry id), never by `ts`.
-  const seqs = entries.map((entry) => Number(entry.seq));
-  assert.deepEqual(seqs, [...seqs].sort((a, b) => a - b), 'entries come back in id order');
+  // Everything except the divider is in `seq` order (never `ts`); the divider is the documented exception.
+  const seqs = entries.filter((entry) => entry.role !== 'divider').map((entry) => Number(entry.seq));
+  assert.deepEqual(seqs, [...seqs].sort((a, b) => a - b), 'messages come back in id order');
 });
 
 test('a reset still starts a new topic: nothing before it is returned', async () => {
