@@ -1,12 +1,24 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { ArrowLeftRight, FileText, Loader2, MessageSquareText, X } from 'lucide-react';
-import { BotConfig, BoardTask, ThreadEntry } from '../types';
+import {
+  X,
+  Loader2,
+  CheckCircle2,
+  AlertCircle,
+  Clock,
+  Square,
+  Send,
+  Target,
+  Sparkles,
+  ChevronDown,
+  ChevronRight,
+  StopCircle,
+} from 'lucide-react';
+import { BotConfig, BoardTask, ThreadEntry, TaskStatus } from '../types';
 import { BotAvatarIcon } from './BotAvatarIcon';
 import { MessageRenderer } from './MessageRenderer';
-import { MessageDialog } from './MessageDialog';
+import { ToolExecutionCard } from './ToolExecutionCard';
 import { api } from '../lib/api';
-import { Hint } from './Tooltip';
 
 interface BotHandoffDialogProps {
   open: boolean;
@@ -19,37 +31,49 @@ interface BotHandoffDialogProps {
   onOpenBot?: (botId: string) => void;
 }
 
-/** 任务状态刷新间隔：只用来更新状态标签，不决定内容能不能看。 */
+/** 任务状态刷新间隔：只用来更新状态标签与执行条目。 */
 const POLL_INTERVAL_MS = 1500;
 
 /** 任务已经不会再变的状态，到了这些就停轮询。 */
-const TERMINAL_STATUSES: BoardTask['status'][] = ['completed', 'failed', 'cancelled', 'timeout'];
+const TERMINAL_STATUSES: TaskStatus[] = ['completed', 'failed', 'cancelled', 'timeout'];
 
 const trimmed = (value?: string | null) => (value ?? '').trim();
 
-/** 失败/取消/超时的标签；正常态由调用方按「有没有名字」决定措辞。 */
-const terminalLabel = (status: BoardTask['status']) =>
-  status === 'failed' ? '执行失败' : status === 'cancelled' ? '任务已取消' : status === 'timeout' ? '执行超时' : status;
+/** 格式化时间戳 */
+const formatTime = (ts?: number) => {
+  if (!ts) return '';
+  const date = new Date(ts);
+  const now = new Date();
+  const hours = date.getHours().toString().padStart(2, '0');
+  const minutes = date.getMinutes().toString().padStart(2, '0');
+  const sameDay =
+    date.getDate() === now.getDate() &&
+    date.getMonth() === now.getMonth() &&
+    date.getFullYear() === now.getFullYear();
+  return sameDay ? `今天 ${hours}:${minutes}` : `${date.getMonth() + 1}月${date.getDate()}日 ${hours}:${minutes}`;
+};
 
+/** 计算执行耗时 */
+const formatDuration = (start?: number, end?: number | null) => {
+  if (!start) return '';
+  const finish = end || Date.now();
+  const elapsedSec = Math.max(0, Math.floor((finish - start) / 1000));
+  if (elapsedSec < 60) return `${elapsedSec}秒`;
+  const minutes = Math.floor(elapsedSec / 60);
+  const remainingSec = elapsedSec % 60;
+  return `${minutes}分${remainingSec}秒`;
+};
+
+/**
+ * 历史辅助函数兼容保留（对外导出，保持旧引用稳健不破裂）
+ */
 export interface HandoffHeadline {
-  /**
-   * cross：两侧都解析到且不是同一个 Bot（真正的 Bot 间往来）
-   * one：只解析到一侧（历史数据缺字段）
-   * record：两侧都没有或就是同一个 Bot —— 本 Bot 自己的工作记录
-   */
   mode: 'cross' | 'one' | 'record';
-  /** 顶部胶囊文字：`A ⇄ B` / 单侧名字 / `工作记录` */
   title: string;
-  /** 请求行前缀：`发起：A` / `回复方：B` / null（工作记录不显示） */
   origin: string | null;
-  /** 状态标签 */
   status: string;
 }
 
-/**
- * 名字只能来自真实解析结果（`fromBot`/`toBot` 的 name、任务里的 id）。D2：宁可中性措辞，不许编造。
- * 所以这里没有 `智能体 A` / `智能体 B` 这类兜底 —— 解析不到就不出现名字，关系也退化成中性表达。
- */
 export function describeHandoff(
   task: { status: BoardTask['status']; conversationId?: string | null },
   names: { from?: string | null; to?: string | null },
@@ -57,58 +81,86 @@ export function describeHandoff(
   const from = trimmed(names.from);
   const to = trimmed(names.to);
   const status = task.status;
-
-  if (from !== '' && to !== '' && from !== to) {
-    return {
-      mode: 'cross',
-      title: `${from} ⇄ ${to}`,
-      origin: `发起：${from}`,
-      status:
-        status === 'queued'
-          ? `正在发送给 ${to}…`
-          : status === 'running'
-            ? task.conversationId
-              ? `${to} 正在处理…`
-              : `已发送，等待 ${to} 接单…`
-            : status === 'completed'
-              ? `${to} 已回复`
-              : terminalLabel(status),
-    };
-  }
-
-  // 同名（同一个 Bot）不算"跨智能体往来"：落进下面的 record 分支，避免出现「发起：X / X 已回复」。
-  if ((from !== '' || to !== '') && from !== to) {
-    return {
-      mode: 'one',
-      title: from || to,
-      origin: from ? `发起：${from}` : `回复方：${to}`,
-      status:
-        status === 'queued'
-          ? '正在发送…'
-          : status === 'running'
-            ? task.conversationId
-              ? '正在处理…'
-              : '已发送，等待接单…'
-            : status === 'completed'
-              ? '已回复'
-              : terminalLabel(status),
-    };
-  }
+  const targetName = to || from || '后台子 Agent';
 
   return {
     mode: 'record',
-    title: '工作记录',
-    // 没有发起/回复关系，「发起：X」这一行不显示。
+    title: `${targetName} · 后台子 Agent`,
     origin: null,
     status:
       status === 'completed'
         ? '已完成'
-        : status === 'queued' || status === 'running'
-          ? '进行中'
-          : terminalLabel(status),
+        : status === 'running'
+          ? '执行中'
+          : status === 'queued'
+            ? '排队中'
+            : status === 'failed'
+              ? '执行失败'
+              : status === 'cancelled'
+                ? '已中止'
+                : status === 'timeout'
+                  ? '执行超时'
+                  : status,
   };
 }
 
+/** 状态徽标渲染组件 */
+const StatusBadge: React.FC<{ status: TaskStatus }> = ({ status }) => {
+  switch (status) {
+    case 'running':
+      return (
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-blue-50 text-blue-700 border border-blue-200/70 shadow-2xs">
+          <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse" />
+          <span>执行中</span>
+        </span>
+      );
+    case 'queued':
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-amber-50 text-amber-700 border border-amber-200/70 shadow-2xs">
+          <Clock className="w-3 h-3 text-amber-500" />
+          <span>排队中</span>
+        </span>
+      );
+    case 'completed':
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/70 shadow-2xs">
+          <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+          <span>已完成</span>
+        </span>
+      );
+    case 'cancelled':
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-zinc-100 text-zinc-600 border border-zinc-200/80 shadow-2xs">
+          <StopCircle className="w-3 h-3 text-zinc-400" />
+          <span>已中止</span>
+        </span>
+      );
+    case 'failed':
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-rose-50 text-rose-700 border border-rose-200/70 shadow-2xs">
+          <AlertCircle className="w-3 h-3 text-rose-600" />
+          <span>执行失败</span>
+        </span>
+      );
+    case 'timeout':
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-amber-50 text-amber-700 border border-amber-200/70 shadow-2xs">
+          <Clock className="w-3 h-3 text-amber-600" />
+          <span>执行超时</span>
+        </span>
+      );
+    default:
+      return (
+        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-zinc-100 text-zinc-600">
+          {status}
+        </span>
+      );
+  }
+};
+
+/**
+ * 子 Agent 独立控制台（原 BotHandoffDialog 全面升级）
+ */
 export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   open,
   onOpenChange,
@@ -120,23 +172,59 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
 }) => {
   const [entries, setEntries] = useState<ThreadEntry[]>([]);
   const [loading, setLoading] = useState(false);
-  /** 轮询拿到的最新任务：状态、progress 与 `conversationId` 都从它来。 */
   const [liveTask, setLiveTask] = useState<BoardTask | null>(null);
-  const [specOpen, setSpecOpen] = useState(false);
+
+  // 追加控制输入状态
+  const [instructionText, setInstructionText] = useState('');
+  const [sending, setSending] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [localInstructions, setLocalInstructions] = useState<Array<{ id: string; text: string; ts: number }>>([]);
+  const [specExpanded, setSpecExpanded] = useState(false);
+
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const current = liveTask ?? task;
   // 会话读取对齐 AGENTS.md §6.4：worker 会话优先，DM 兜底
   const executionConvId = current?.workerConversationId || current?.conversationId || null;
   const spec = (current?.spec ?? '').trim();
-  const hasWorker = Boolean(current?.workerConversationId);
+  const isActive = current?.status === 'running' || current?.status === 'queued';
 
+  // 解析从属单实体主体（执行主体）
+  const executorBot =
+    allBots.find((b) => b.id === current?.toBotId) ||
+    toBot ||
+    allBots.find((b) => b.id === current?.fromBotId) ||
+    fromBot;
+  const executorName = executorBot?.name || current?.toBotId || current?.fromBotId || '智能体';
+
+  // 打开时重置或初始化状态
   useEffect(() => {
     if (!open) return;
     setEntries([]);
     setLiveTask(null);
+    setInstructionText('');
+    setActionError(null);
+    setLocalInstructions([]);
+    setSpecExpanded(false);
   }, [open, task?.id]);
 
-  // 线程条目读取执行流数据（包含任务说明、中途思考过程与最终回复）
+  // 拉取条目数据
+  const fetchEntries = useCallback(async (convId: string, taskId: string) => {
+    try {
+      const res = await api<{ entries: ThreadEntry[] }>(
+        `/api/threads/${encodeURIComponent(convId)}?taskId=${encodeURIComponent(taskId)}`,
+      );
+      if (res?.entries) {
+        setEntries(res.entries);
+      }
+    } catch {
+      // 容错忽略
+    }
+  }, []);
+
+  // 初始加载执行流数据
   useEffect(() => {
     if (!open || !task || !executionConvId) {
       setEntries([]);
@@ -161,7 +249,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
     };
   }, [open, task?.id, executionConvId]);
 
-  // 只刷新任务状态：进入终态或弹窗关闭就停。进行中时同步拉取最新条目
+  // 轮询刷新任务状态与条目
   const status = current?.status;
   useEffect(() => {
     if (!open || !task || (status && TERMINAL_STATUSES.includes(status))) return;
@@ -171,305 +259,469 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
           setLiveTask(updated);
           const convId = updated?.workerConversationId || updated?.conversationId;
           if (convId) {
-            api<{ entries: ThreadEntry[] }>(
-              `/api/threads/${encodeURIComponent(convId)}?taskId=${encodeURIComponent(task.id)}`,
-            )
-              .then((res) => setEntries(res?.entries ?? []))
-              .catch(() => {});
+            void fetchEntries(convId, task.id);
           }
         })
-        .catch(() => {
-          // 轮询失败不打断：下一次 tick 再来。
-        });
+        .catch(() => {});
     }, POLL_INTERVAL_MS);
     return () => clearInterval(timer);
-  }, [open, task?.id, status]);
+  }, [open, task?.id, status, fetchEntries]);
+
+  // 发送追加指示
+  const handleSendInstruction = async () => {
+    const text = instructionText.trim();
+    if (!text || sending || !isActive || !current) return;
+    setSending(true);
+    setActionError(null);
+    try {
+      await api<{ ok: boolean; message: string }>(`/api/tasks/${encodeURIComponent(current.id)}/message`, {
+        method: 'POST',
+        body: { text, mode: 'steer' },
+      });
+      setInstructionText('');
+      setLocalInstructions((prev) => [...prev, { id: `local-${Date.now()}`, text, ts: Date.now() }]);
+      if (executionConvId) {
+        await fetchEntries(executionConvId, current.id);
+      }
+      // 滚动到底部
+      setTimeout(() => {
+        if (scrollContainerRef.current) {
+          scrollContainerRef.current.scrollTo({
+            top: scrollContainerRef.current.scrollHeight,
+            behavior: 'smooth',
+          });
+        }
+      }, 100);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setActionError(msg || '追加指示发送失败');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  // 立即中止任务
+  const handleCancelTask = async () => {
+    if (cancelling || !isActive || !current) return;
+    setCancelling(true);
+    setActionError(null);
+    try {
+      await api<{ ok: boolean; message: string }>(`/api/tasks/${encodeURIComponent(current.id)}/cancel`, {
+        method: 'POST',
+        body: { reason: '操作者手动中止' },
+      });
+      setLiveTask((prev) => (prev ? { ...prev, status: 'cancelled' } : null));
+      if (executionConvId) {
+        await fetchEntries(executionConvId, current.id);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setActionError(msg || '中止任务失败');
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  // 键盘快捷键响应：Enter 发送，Shift+Enter 换行
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      void handleSendInstruction();
+    }
+  };
 
   if (!task || !current) return null;
 
-  // 只认解析得到的东西：`fromBot`/`toBot` 的 name 优先，其次任务里的 id；都没有就是空。
-  const fromName = trimmed(fromBot?.name) || trimmed(task.fromBotId);
-  const toName = trimmed(toBot?.name) || trimmed(task.toBotId);
-  const headline = describeHandoff(current, { from: fromName, to: toName });
-  const crossMode = headline.mode === 'cross';
-  const recordMode = headline.mode === 'record';
-
-  // 结构化条目自带 from/to，名字从这里解析，不再按 role==='user' 猜发送方。
-  const nameOf = (id?: string) => (id ? allBots.find((bot) => bot.id === id)?.name ?? id : '');
-  const avatarOf = (id?: string) => allBots.find((bot) => bot.id === id)?.avatar;
-
-  // 派发那条请求由任务板渲染（第 1 块），会话里的同一条按正文去重，免得同一句话出现两次。
+  // 过滤初始派发回显（初始 spec 已单独在顶部目标卡片渲染，避免重复）
   const isHandoffEcho = (entry: ThreadEntry) =>
     (entry.direction === 'request' || entry.role === 'user') &&
     spec !== '' &&
     entry.text.trim() === spec;
 
-  // 开放执行过程渲染：允许展示 bot-message 与 assistant（包含子 Agent 深度思考与阶段产出）
-  const visible = entries.filter((entry) => {
+  // 提炼执行流有效条目
+  const visibleEntries = entries.filter((entry) => {
     if (isHandoffEcho(entry)) return false;
-    if (!entry.text && (!entry.attachments || entry.attachments.length === 0)) return false;
-    return entry.role === 'bot-message' || entry.role === 'assistant';
+    if (entry.role === 'tool') return true;
+    if (entry.role === 'assistant') {
+      return Boolean(entry.text?.trim() || (entry.attachments && entry.attachments.length > 0));
+    }
+    if (entry.role === 'bot-message') {
+      return Boolean(entry.text?.trim() || (entry.attachments && entry.attachments.length > 0));
+    }
+    if (entry.role === 'user') {
+      return Boolean(entry.text?.trim());
+    }
+    return false;
   });
-
-  const statusLabel = headline.status;
-  const statusClass =
-    current.status === 'failed'
-      ? 'bg-red-50 text-red-600'
-      : current.status === 'cancelled'
-        ? 'bg-zinc-100 text-zinc-500'
-        : current.status === 'timeout'
-          ? 'bg-amber-50 text-amber-700'
-          : current.status === 'completed'
-            ? 'bg-emerald-50 text-emerald-700'
-            : 'bg-zinc-100 text-zinc-500';
-
-  const formatTime = (ts?: number) => {
-    if (!ts) return '';
-    const date = new Date(ts);
-    const now = new Date();
-    const hours = date.getHours().toString().padStart(2, '0');
-    const minutes = date.getMinutes().toString().padStart(2, '0');
-    const sameDay =
-      date.getDate() === now.getDate() &&
-      date.getMonth() === now.getMonth() &&
-      date.getFullYear() === now.getFullYear();
-    return sameDay ? `今天 ${hours}:${minutes}` : `${date.getMonth() + 1}月${date.getDate()}日 ${hours}:${minutes}`;
-  };
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 animate-in fade-in transition-opacity" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] max-w-[620px] h-[88vh] h-[88dvh] max-h-[720px] bg-white rounded-3xl shadow-2xl z-50 flex flex-col overflow-hidden border border-zinc-200 outline-none animate-in zoom-in-95">
-          {/* 顶部胶囊导航 */}
-          <div className="pt-4 pb-3 px-3 sm:px-6 flex items-center justify-between border-b border-zinc-100 select-none bg-white">
-            <div className="w-8"></div>
+        <Dialog.Overlay className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 animate-in fade-in transition-opacity" />
+        <Dialog.Content
+          aria-describedby={undefined}
+          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] max-w-[720px] h-[88vh] h-[88dvh] max-h-[760px] bg-white rounded-3xl shadow-2xl z-50 flex flex-col overflow-hidden border border-zinc-200 outline-none animate-in zoom-in-95"
+        >
+          {/* 对话框标题（满足无障碍要求同时作为控制台 Header） */}
+          <Dialog.Title className="sr-only">
+            {`${executorName} · 子 Agent 独立控制台`}
+          </Dialog.Title>
 
-            {/* 居中胶囊：只有两侧都解析到（且不是同一个 Bot）才画 ⇄；否则只显示解析到的一侧，
-                都解析不到就是「工作记录」，绝不出现编造的名字。 */}
-            <div className="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-1 sm:py-1.5 rounded-full bg-zinc-100/90 border border-zinc-200/80 shadow-2xs max-w-[calc(100%-48px)]">
-              {crossMode ? (
-                <>
-                  <div className="flex items-center gap-1.5 font-semibold text-xs text-zinc-800 min-w-0">
-                    <BotAvatarIcon avatar={fromBot?.avatar} name={fromName} size="sm" />
-                    <span className="truncate max-w-[65px] xs:max-w-[100px] sm:max-w-[140px]">{fromName}</span>
-                  </div>
-
-                  <ArrowLeftRight className="w-3.5 h-3.5 text-zinc-400 flex-shrink-0" />
-
-                  <div className="flex items-center gap-1.5 font-semibold text-xs text-zinc-800 min-w-0">
-                    <BotAvatarIcon avatar={toBot?.avatar} name={toName} size="sm" />
-                    <span className="truncate max-w-[65px] xs:max-w-[100px] sm:max-w-[140px]">{toName}</span>
-                  </div>
-                </>
-              ) : recordMode ? (
-                <div className="flex items-center gap-1.5 font-semibold text-xs text-zinc-800 min-w-0">
-                  <FileText className="w-3.5 h-3.5 flex-shrink-0 text-zinc-400" />
-                  <span className="truncate max-w-[140px]">工作记录</span>
+          {/* 顶部 Header：清晰的从属单实体结构 [Avatar] Dev 2 · 后台子 Agent + 状态徽标，坚决无对冲头像与对传箭头 */}
+          <div className="pt-4 pb-3.5 px-4 sm:px-6 flex items-center justify-between border-b border-zinc-100 select-none bg-white">
+            <div className="flex items-center gap-3 min-w-0">
+              <BotAvatarIcon avatar={executorBot?.avatar} name={executorName} size="md" />
+              <div className="flex flex-col min-w-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="font-bold text-sm text-zinc-900 truncate">
+                    {executorName} · 后台子 Agent
+                  </span>
+                  <StatusBadge status={current.status} />
                 </div>
-              ) : (
-                <div className="flex items-center gap-1.5 font-semibold text-xs text-zinc-800 min-w-0">
-                  <BotAvatarIcon
-                    avatar={fromName ? fromBot?.avatar : toBot?.avatar}
-                    name={headline.title}
-                    size="sm"
-                  />
-                  <span className="truncate max-w-[65px] xs:max-w-[100px] sm:max-w-[140px]">{headline.title}</span>
+                <div className="text-[11px] text-zinc-400 truncate">
+                  任务 #{current.id.slice(0, 12)}
+                  {current.title ? ` · ${current.title}` : ''}
                 </div>
-              )}
-
-              {hasWorker && (
-                <span className="ml-1 px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/80 flex-shrink-0">
-                  子 Agent 后台工作流
-                </span>
-              )}
+              </div>
             </div>
 
+            {/* 右上角标准 ✕ 关闭按钮 */}
             <Dialog.Close asChild>
               <button
                 type="button"
-                className="w-8 h-8 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors flex-shrink-0"
-                aria-label="关闭"
+                className="w-8 h-8 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors shrink-0 cursor-pointer"
+                aria-label="关闭控制台"
               >
                 <X className="w-4 h-4" />
               </button>
             </Dialog.Close>
           </div>
 
-          {/* 消息往来：请求来自任务板（立刻可见），回复来自会话条目 */}
-          <div className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 sm:py-5 space-y-4 sm:space-y-6 bg-white">
-            {/* 1. 请求：派发那一刻就已确定，不等执行方接单 */}
-            <div className="space-y-1">
-              <div className="flex items-center gap-2 select-none">
-                {recordMode ? (
-                  <FileText className="w-3.5 h-3.5 flex-shrink-0 text-zinc-400" />
-                ) : (
-                  <BotAvatarIcon
-                    avatar={fromName ? fromBot?.avatar : toBot?.avatar}
-                    name={fromName || toName}
-                    size="sm"
-                  />
-                )}
-                {headline.origin ? (
-                  <span className="text-[12px] font-medium text-zinc-500">{headline.origin}</span>
-                ) : (
-                  <span className="text-[12px] font-medium text-zinc-500">工作记录</span>
-                )}
-                {hasWorker && (
-                  <span className="rounded-full px-1.5 py-0.5 text-[9.5px] font-medium bg-zinc-100 text-zinc-600 border border-zinc-200">
-                    独立 Worker
-                  </span>
-                )}
-                <span className={`ml-auto flex-shrink-0 rounded-full px-1.5 py-0.5 text-[10px] ${statusClass}`}>
-                  {statusLabel}
-                </span>
+          {/* 工作流内容透视区：初始 Spec -> 思考过程 -> 工具折叠轨迹 -> 中途追加 -> 最终结论 */}
+          <div
+            ref={scrollContainerRef}
+            className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-4 bg-zinc-50/40"
+          >
+            {/* 1. 初始执行目标卡片 (Spec) —— 绝不强行展示 PM 原始文本，只展示实际下发给该 Worker 的整理后 Spec */}
+            <div className="rounded-2xl border border-zinc-200/90 bg-white p-4 shadow-2xs space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <div className="flex items-center gap-1.5 font-semibold text-zinc-700">
+                  <Target className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>执行目标 (Spec)</span>
+                </div>
+                <span className="text-[10.5px] text-zinc-400">{formatTime(current.createdAt)}</span>
               </div>
-
-              {recordMode ? (
-                <div className="pl-8 text-[11px] text-zinc-400">该 Bot 的过程记录，不是 Bot 之间的往来</div>
-              ) : current.title ? (
-                <div className="pl-8 text-[11px] text-zinc-400">{current.title}</div>
-              ) : null}
 
               {spec ? (
-                <Hint label="查看任务说明全文">
-                  <button
-                    aria-label="查看任务说明全文"
-                    type="button"
-                    onClick={() => setSpecOpen(true)}
-                    className="block w-full text-left pl-8 pr-2 py-1 rounded-lg text-[13px] leading-relaxed text-zinc-800 hover:bg-zinc-50 transition-colors cursor-pointer"
+                <div className="space-y-1">
+                  <div
+                    className={`text-xs text-zinc-700 leading-relaxed transition-all ${
+                      specExpanded ? '' : 'line-clamp-6'
+                    }`}
                   >
-                    <div className="line-clamp-6">
-                      <MessageRenderer content={spec} allBots={allBots} />
-                    </div>
-                  </button>
-                </Hint>
+                    <MessageRenderer content={spec} allBots={allBots} onSelectBot={onOpenBot} />
+                  </div>
+                  {spec.length > 280 && (
+                    <button
+                      type="button"
+                      onClick={() => setSpecExpanded(!specExpanded)}
+                      className="text-[11px] font-medium text-emerald-700 hover:text-emerald-800 hover:underline transition-colors cursor-pointer pt-0.5 inline-flex items-center gap-0.5"
+                    >
+                      <span>{specExpanded ? '收起目标说明' : '展开查看完整目标'}</span>
+                      {specExpanded ? (
+                        <ChevronDown className="w-3 h-3 rotate-180 transition-transform" />
+                      ) : (
+                        <ChevronDown className="w-3 h-3 transition-transform" />
+                      )}
+                    </button>
+                  )}
+                </div>
               ) : (
-                <div className="pl-8 text-[13px] text-zinc-400">（任务说明为空）</div>
+                <div className="text-xs text-zinc-400 py-1">（执行目标内容为空）</div>
               )}
-
-              <div className="pl-8 flex items-center gap-2 text-[10.5px] text-zinc-400 select-none">
-                <span>{formatTime(current.createdAt)}</span>
-                {onOpenBot && current.toBotId !== '' && toName !== '' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onOpenChange(false);
-                      onOpenBot(current.toBotId);
-                    }}
-                    className="text-emerald-700 hover:text-emerald-800 hover:underline transition-colors"
-                  >
-                    查看 {toName} 的工作过程 →
-                  </button>
-                )}
-              </div>
             </div>
 
-            {/* 2. 正在执行中进度提示卡片 */}
-            {current.status === 'running' && (
-              <div className="rounded-xl border border-blue-200/80 bg-blue-50/60 p-3 flex items-start gap-2.5">
-                <Loader2 className="w-4 h-4 text-blue-600 animate-spin flex-shrink-0 mt-0.5" />
-                <div className="min-w-0 flex-1 text-xs">
-                  <div className="font-semibold text-blue-900 flex items-center gap-1.5">
-                    <span>{toName || '执行方'} 正在后台工作中…</span>
-                    {hasWorker && (
-                      <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-blue-200/80 text-blue-800 font-medium">
-                        独立 Worker
+            {/* 2. 正在执行中等待接单状态卡片 */}
+            {!executionConvId && current.status === 'queued' && (
+              <div className="rounded-xl border border-amber-200/70 bg-amber-50/50 p-3 flex items-center gap-2.5 text-xs text-amber-800">
+                <Loader2 className="w-4 h-4 text-amber-600 animate-spin shrink-0" />
+                <span>等待子 Agent 开始执行调度…</span>
+              </div>
+            )}
+
+            {/* 加载条目中提示 */}
+            {executionConvId && loading && visibleEntries.length === 0 && (
+              <div className="py-6 text-center text-xs text-zinc-400 flex items-center justify-center gap-2">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-zinc-400" />
+                <span>正在加载执行流轨迹…</span>
+              </div>
+            )}
+
+            {/* 3. 执行轨迹流：工具调用轨迹、思考折叠、中间回复与中途追加 */}
+            {visibleEntries.map((entry, index) => {
+              const key = entry.id || `entry-${index}`;
+
+              // A. 工具调用步骤折叠轨迹
+              if (entry.role === 'tool') {
+                return (
+                  <div key={key} className="space-y-1">
+                    <ToolExecutionCard
+                      toolName={entry.toolName}
+                      text={entry.text}
+                      status={entry.failed ? 'error' : 'success'}
+                    />
+                  </div>
+                );
+              }
+
+              // B. 中途追加的指示历史 (User 指令或追加的 request)
+              const isAddendumInstruction =
+                entry.role === 'user' ||
+                (entry.role === 'bot-message' && entry.direction === 'request');
+
+              if (isAddendumInstruction) {
+                return (
+                  <div
+                    key={key}
+                    className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-950 space-y-1 shadow-2xs"
+                  >
+                    <div className="flex items-center justify-between font-semibold text-[11px] text-amber-800 select-none">
+                      <div className="flex items-center gap-1.5">
+                        <Send className="w-3 h-3 text-amber-600" />
+                        <span>中途追加 / 纠偏指示</span>
+                      </div>
+                      <span className="text-[10px] text-amber-600/80 font-normal">
+                        {formatTime(entry.ts)}
                       </span>
-                    )}
+                    </div>
+                    <div className="whitespace-pre-wrap leading-relaxed text-amber-900 pt-0.5">
+                      {entry.text}
+                    </div>
+                  </div>
+                );
+              }
+
+              // C. 阶段输出与深度思考 (Assistant)
+              const isAssistant = entry.role === 'assistant';
+              return (
+                <div key={key} className="space-y-1.5">
+                  <div className="flex items-center gap-2 select-none">
+                    <BotAvatarIcon avatar={executorBot?.avatar} name={executorName} size="xs" />
+                    <span className="text-[11.5px] font-medium text-zinc-600">
+                      {isAssistant ? '执行阶段产出' : '反馈消息'}
+                    </span>
+                    <span className="ml-auto text-[10px] text-zinc-400">{formatTime(entry.ts)}</span>
+                  </div>
+                  <div className="rounded-2xl border border-zinc-200/80 bg-white p-3.5 shadow-2xs text-xs text-zinc-800 leading-relaxed">
+                    <MessageRenderer
+                      content={entry.text}
+                      allBots={allBots}
+                      showThinking={true}
+                      onSelectBot={onOpenBot}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+
+            {/* 本地乐观展示已发送的追加指示 */}
+            {localInstructions.map((item) => (
+              <div
+                key={item.id}
+                className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-950 space-y-1 shadow-2xs animate-in fade-in"
+              >
+                <div className="flex items-center justify-between font-semibold text-[11px] text-amber-800 select-none">
+                  <div className="flex items-center gap-1.5">
+                    <Send className="w-3 h-3 text-amber-600" />
+                    <span>中途追加指示 (已投递)</span>
+                  </div>
+                  <span className="text-[10px] text-amber-600/80 font-normal">
+                    {formatTime(item.ts)}
+                  </span>
+                </div>
+                <div className="whitespace-pre-wrap leading-relaxed text-amber-900 pt-0.5">
+                  {item.text}
+                </div>
+              </div>
+            ))}
+
+            {/* 4. 实时执行中状态提示卡片 */}
+            {current.status === 'running' && (
+              <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3.5 flex items-start gap-3 shadow-2xs">
+                <Loader2 className="w-4 h-4 text-blue-600 animate-spin shrink-0 mt-0.5" />
+                <div className="min-w-0 flex-1 text-xs">
+                  <div className="font-semibold text-blue-900 flex items-center gap-2">
+                    <span>子 Agent 正在自主执行中…</span>
                   </div>
                   {current.progress ? (
-                    <p className="mt-1 text-blue-700 leading-relaxed font-mono text-[11.5px]">
+                    <div className="mt-1 font-mono text-[11px] text-blue-800 bg-blue-100/60 rounded px-2 py-1 leading-relaxed break-all">
                       {current.progress}
-                    </p>
+                    </div>
                   ) : (
-                    <p className="mt-1 text-blue-600/80 leading-relaxed text-[11px]">
-                      子 Agent 正在执行指令、运行工具或组织产出，请稍候…
+                    <p className="mt-0.5 text-blue-700/80 leading-relaxed text-[11px]">
+                      正在调用工具、分析代码或组织任务产出…
                     </p>
                   )}
                 </div>
               </div>
             )}
 
-            {/* 3. 还没接单：请求已经在上面了，这里只提示进度 */}
-            {!executionConvId && (
-              <div className="flex items-center gap-1.5 pl-8 text-[11px] text-zinc-400 select-none">
-                <Loader2 className="w-3 h-3 animate-spin" />
-                等待 {toName || '对方'} 开始执行…
+            {/* 5. 最终执行结论卡片 */}
+            {current.status === 'completed' && (
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-2 shadow-2xs">
+                <div className="flex items-center justify-between text-xs">
+                  <div className="flex items-center gap-1.5 font-bold text-emerald-800">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>任务执行结论</span>
+                  </div>
+                  <div className="flex items-center gap-2 text-[10.5px] text-emerald-700">
+                    {formatDuration(current.createdAt, current.completedAt) && (
+                      <span>耗时 {formatDuration(current.createdAt, current.completedAt)}</span>
+                    )}
+                    <span>{formatTime(current.completedAt || undefined)}</span>
+                  </div>
+                </div>
+                {current.result ? (
+                  <div className="text-xs text-emerald-950 leading-relaxed bg-white/70 rounded-xl p-3 border border-emerald-100">
+                    <MessageRenderer
+                      content={current.result}
+                      allBots={allBots}
+                      showThinking={false}
+                      onSelectBot={onOpenBot}
+                    />
+                  </div>
+                ) : (
+                  <div className="text-xs text-emerald-800 leading-relaxed">
+                    子 Agent 已顺利交付目标产物，执行过程全部顺利完成。
+                  </div>
+                )}
               </div>
             )}
 
-            {/* 4. 回复与中途消息 */}
-            {executionConvId && loading && entries.length === 0 && (
-              <div className="pl-8 text-[11px] text-zinc-400 select-none">加载执行记录中…</div>
+            {current.status === 'failed' && (
+              <div className="rounded-2xl border border-rose-200 bg-rose-50/70 p-4 space-y-2 shadow-2xs">
+                <div className="flex items-center justify-between text-xs">
+                  <div className="flex items-center gap-1.5 font-bold text-rose-800">
+                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                    <span>执行失败</span>
+                  </div>
+                  <span className="text-[10.5px] text-rose-700">
+                    {formatTime(current.completedAt || undefined)}
+                  </span>
+                </div>
+                <div className="text-xs text-rose-900 leading-relaxed bg-white/70 rounded-xl p-3 border border-rose-100 font-mono">
+                  {current.error || '执行遇到错误中断'}
+                </div>
+              </div>
             )}
 
-            {visible.map((entry, index) => {
-              const key = entry.id || String(index);
-              const isAssistant = entry.role === 'assistant';
-              const senderName = isAssistant ? (toName || '执行智能体') : nameOf(entry.from);
-              const receiverName = isAssistant ? '' : nameOf(entry.to);
-              const avatar = isAssistant ? (toBot?.avatar ?? avatarOf(current.toBotId)) : avatarOf(entry.from);
-
-              // 方向与发送方说明
-              const label = isAssistant
-                ? hasWorker
-                  ? `${senderName} · 子 Agent 思考与产出`
-                  : `${senderName} · 执行输出`
-                : entry.direction === 'reply'
-                  ? senderName
-                    ? `回复：${senderName}`
-                    : '回复'
-                  : senderName && receiverName
-                    ? `${senderName} → ${receiverName}`
-                    : senderName
-                      ? `${senderName} 发出`
-                      : '消息';
-
-              return (
-                <div key={key} className="space-y-1.5">
-                  <div className="flex items-center gap-2 select-none">
-                    {senderName ? (
-                      <BotAvatarIcon avatar={avatar} name={senderName} size="sm" />
-                    ) : (
-                      <MessageSquareText className="w-3.5 h-3.5 flex-shrink-0 text-zinc-400" />
-                    )}
-                    <span className="text-[12px] font-medium text-zinc-600">{label}</span>
-                    <span className="ml-auto flex-shrink-0 text-[10.5px] text-zinc-400">
-                      {formatTime(entry.ts)}
-                    </span>
+            {current.status === 'cancelled' && (
+              <div className="rounded-2xl border border-zinc-200 bg-zinc-100/80 p-4 space-y-1.5 shadow-2xs">
+                <div className="flex items-center justify-between text-xs">
+                  <div className="flex items-center gap-1.5 font-bold text-zinc-700">
+                    <StopCircle className="w-4 h-4 text-zinc-500 shrink-0" />
+                    <span>任务已中止</span>
                   </div>
-                  <div className="pl-8 text-[13px] leading-relaxed text-zinc-800">
-                    <MessageRenderer content={entry.text} allBots={allBots} showThinking={true} />
-                  </div>
+                  <span className="text-[10.5px] text-zinc-500">
+                    {formatTime(current.completedAt || undefined)}
+                  </span>
                 </div>
-              );
-            })}
+                <p className="text-xs text-zinc-600 leading-relaxed">
+                  当前 Worker 的后台执行已手动中止，执行流已停止。
+                </p>
+              </div>
+            )}
+
+            {current.status === 'timeout' && (
+              <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 space-y-1.5 shadow-2xs">
+                <div className="flex items-center justify-between text-xs">
+                  <div className="flex items-center gap-1.5 font-bold text-amber-800">
+                    <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span>执行超时</span>
+                  </div>
+                  <span className="text-[10.5px] text-amber-700">
+                    {formatTime(current.completedAt || undefined)}
+                  </span>
+                </div>
+                <p className="text-xs text-amber-900 leading-relaxed">
+                  后台执行超出指定时限，已被调度系统自动停止。
+                </p>
+              </div>
+            )}
           </div>
 
-          {/* 任务说明全文（请求行点开） */}
-          <MessageDialog
-            open={specOpen}
-            onOpenChange={setSpecOpen}
-            title={current.title ? `任务说明：${current.title}` : '任务说明'}
-            content={spec}
-            allBots={allBots}
-            onSelectBot={onOpenBot}
-          />
+          {/* 底部常驻控制与追加输入栏：包含立即中止按钮、追加指示输入框与发送按钮 */}
+          <div className="border-t border-zinc-200/80 bg-white/95 backdrop-blur-xs p-3 sm:p-4 select-none">
+            <div className="flex items-end gap-2">
+              {/* 立即中止按钮 */}
+              {isActive ? (
+                <button
+                  type="button"
+                  disabled={cancelling}
+                  onClick={() => void handleCancelTask()}
+                  className="h-10 px-3.5 rounded-xl border border-rose-200/80 bg-rose-50 hover:bg-rose-100 text-rose-600 hover:text-rose-700 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+                  title="立即中止当前后台 Worker / 任务"
+                >
+                  {cancelling ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Square className="w-3.5 h-3.5 fill-current" />
+                  )}
+                  <span>立即中止</span>
+                </button>
+              ) : (
+                <div className="h-10 px-3 rounded-xl border border-zinc-200/70 bg-zinc-50 text-zinc-400 text-xs font-medium flex items-center gap-1.5 shrink-0">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>任务已完结</span>
+                </div>
+              )}
 
-          {/* 底部按钮栏 */}
-          <div className="p-4 border-t border-zinc-100 flex items-center justify-center bg-white select-none">
-            <Dialog.Close asChild>
+              {/* 追加输入框 */}
+              <div className="flex-1 relative min-w-0">
+                <textarea
+                  ref={textareaRef}
+                  rows={1}
+                  disabled={!isActive || sending}
+                  value={instructionText}
+                  onChange={(e) => setInstructionText(e.target.value)}
+                  onKeyDown={handleKeyDown}
+                  placeholder={
+                    isActive
+                      ? '追加补充要求或纠偏指示 (Enter 发送, Shift+Enter 换行)…'
+                      : '当前任务已完结，不可再追加指示'
+                  }
+                  className="w-full resize-none rounded-xl border border-zinc-200 bg-white px-3.5 py-2.5 text-xs text-zinc-800 placeholder-zinc-400 focus:border-zinc-400 focus:outline-none focus:ring-1 focus:ring-zinc-400 disabled:bg-zinc-50 disabled:text-zinc-400 transition-all max-h-24 overflow-y-auto"
+                />
+              </div>
+
+              {/* 发送追加按钮 */}
               <button
                 type="button"
-                className="px-6 py-2 rounded-full bg-zinc-100 hover:bg-zinc-200 text-xs font-semibold text-zinc-800 transition-colors shadow-2xs"
+                disabled={!isActive || sending || !instructionText.trim()}
+                onClick={() => void handleSendInstruction()}
+                className="h-10 px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:bg-zinc-200 disabled:text-zinc-400 disabled:cursor-not-allowed shrink-0"
               >
-                关闭
+                {sending ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Send className="w-3.5 h-3.5" />
+                )}
+                <span>发送追加</span>
               </button>
-            </Dialog.Close>
+            </div>
+
+            {actionError && (
+              <p className="mt-1.5 text-[11px] text-rose-500 flex items-center gap-1">
+                <AlertCircle className="w-3 h-3 shrink-0" />
+                <span>{actionError}</span>
+              </p>
+            )}
           </div>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
   );
 };
+
+/** 别名导出，方便未来全站语义升级 */
+export const SubagentConsoleDialog = BotHandoffDialog;
