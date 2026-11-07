@@ -277,3 +277,64 @@ test('missing template throws 404 template_not_found', async () => {
   assert.equal(gone.status, 404);
   assert.equal((await json(gone)).code, 'template_not_found');
 });
+
+test('POST /api/templates creates new template with auto-generated unique id and files on disk', async () => {
+  const events = watchGlobalChanges();
+
+  // 1. Parameter validation
+  const emptyName = await app.request('/api/templates', {
+    method: 'POST',
+    body: JSON.stringify({ name: '   ', soul: 'some soul' }),
+    headers: { 'content-type': 'application/json' },
+  });
+  assert.equal(emptyName.status, 400);
+  assert.equal((await json(emptyName)).code, 'template_invalid');
+
+  const emptySoul = await app.request('/api/templates', {
+    method: 'POST',
+    body: JSON.stringify({ name: 'ValidName', soul: '   ' }),
+    headers: { 'content-type': 'application/json' },
+  });
+  assert.equal(emptySoul.status, 400);
+  assert.equal((await json(emptySoul)).code, 'template_invalid');
+
+  // 2. Successful creation
+  const res1 = await app.request('/api/templates', {
+    method: 'POST',
+    body: JSON.stringify({ name: 'CustomAssistant', soul: '# Custom Soul 1\n' }),
+    headers: { 'content-type': 'application/json' },
+  });
+  assert.equal(res1.status, 201);
+  const tpl1 = (await json(res1)) as unknown as { id: string; name: string; soul: string };
+  assert.ok(tpl1.id);
+  assert.match(tpl1.id, /^tpl_[a-z0-9]+_[a-z0-9]+$/);
+  assert.equal(tpl1.name, 'CustomAssistant');
+  assert.equal(tpl1.soul, '# Custom Soul 1\n');
+
+  // Verify files on disk
+  const dir1 = templateDir(tpl1.id);
+  assert.ok(fs.existsSync(dir1), 'Template directory must exist on disk');
+  assert.ok(fs.existsSync(path.join(dir1, 'bot.yaml')), 'bot.yaml must exist');
+  assert.equal(fs.readFileSync(path.join(dir1, 'SOUL.md'), 'utf-8'), '# Custom Soul 1\n');
+
+  // Verify global event announcement
+  assert.ok(events.some((e) => e.what === 'settings'));
+
+  // 3. Create another template with same name → gets different unique ID, no collision
+  const res2 = await app.request('/api/templates', {
+    method: 'POST',
+    body: JSON.stringify({ name: 'CustomAssistant', soul: '# Custom Soul 2\n' }),
+    headers: { 'content-type': 'application/json' },
+  });
+  assert.equal(res2.status, 201);
+  const tpl2 = (await json(res2)) as unknown as { id: string; name: string; soul: string };
+  assert.notEqual(tpl1.id, tpl2.id, 'IDs must be uniquely generated and never collide');
+  assert.ok(fs.existsSync(templateDir(tpl2.id)));
+  assert.equal(fs.readFileSync(path.join(templateDir(tpl2.id), 'SOUL.md'), 'utf-8'), '# Custom Soul 2\n');
+
+  // 4. Appears in GET /api/templates
+  const listRes = await app.request('/api/templates');
+  const listed = (await listRes.json()) as Array<{ id: string; name: string }>;
+  assert.ok(listed.some((t) => t.id === tpl1.id));
+  assert.ok(listed.some((t) => t.id === tpl2.id));
+});

@@ -117,3 +117,26 @@ test('4. 迁移时用户目录优先于 builtin 副本（同名），且旧目�
   // researcher in deleted list was discarded
   assert.equal(store.getTemplate('researcher'), undefined);
 });
+
+test('5. createTemplate creates a new template directory with auto-generated unique ID', () => {
+  const store = new DomainStore();
+  const tpl = store.createTemplate({
+    name: 'NewTemplate',
+    title: 'Custom Title',
+    soul: '# Custom Template Soul\n',
+  });
+  assert.ok(tpl.id);
+  assert.match(tpl.id, /^tpl_[a-z0-9]+_[a-z0-9]+$/);
+  assert.equal(tpl.name, 'NewTemplate');
+  assert.equal(tpl.title, 'Custom Title');
+  assert.equal(tpl.soul, '# Custom Template Soul\n');
+
+  const dir = path.join(PATHS.templates, 'bots', tpl.id);
+  assert.ok(fs.existsSync(dir));
+  assert.ok(fs.existsSync(path.join(dir, 'bot.yaml')));
+  assert.equal(fs.readFileSync(path.join(dir, 'SOUL.md'), 'utf-8'), '# Custom Template Soul\n');
+
+  const found = store.getTemplate(tpl.id);
+  assert.ok(found);
+  assert.equal(found.name, 'NewTemplate');
+});

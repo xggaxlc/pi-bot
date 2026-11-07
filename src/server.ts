@@ -363,6 +363,41 @@ app.get('/api/templates', (c) =>
   ),
 );
 
+/** `POST /api/templates` — create a new template with an auto-generated unique ID. */
+app.post('/api/templates', async (c) => {
+  const body = ((await c.req.json().catch(() => ({}))) || {}) as {
+    name?: string;
+    title?: string;
+    description?: string;
+    avatar?: BotConfig['avatar'];
+    thinkingLevel?: ThinkingLevel;
+    plugins?: BotConfig['plugins'];
+    security?: BotConfig['security'];
+    soul?: string;
+  };
+  if (!body.name || typeof body.name !== 'string' || !body.name.trim()) {
+    return c.json({ error: '模板名称不能为空', code: 'template_invalid' }, 400);
+  }
+  if (typeof body.soul !== 'string' || !body.soul.trim()) {
+    return c.json({ error: '模板人设（SOUL）不能为空', code: 'template_invalid' }, 400);
+  }
+  try {
+    const created = platform.store.createTemplate({
+      name: body.name.trim(),
+      title: typeof body.title === 'string' && body.title.trim() ? body.title.trim() : undefined,
+      description: typeof body.description === 'string' ? body.description : undefined,
+      avatar: body.avatar,
+      thinkingLevel: body.thinkingLevel,
+      plugins: body.plugins,
+      security: body.security,
+      soul: body.soul,
+    });
+    return c.json(created, 201);
+  } catch (error) {
+    return templateFailure(c, error);
+  }
+});
+
 /** `GET /api/templates/:id` — get full template detail including soul, plugins and security. */
 app.get('/api/templates/:id', (c) => {
   try {

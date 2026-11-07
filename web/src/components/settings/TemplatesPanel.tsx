@@ -27,9 +27,6 @@ const TemplateRow: React.FC<TemplateRowProps> = ({ template, onUse, onEdit, onDe
     <div className="min-w-0 flex-1">
       <div className="flex items-center gap-2">
         <span className="truncate font-semibold text-zinc-900 text-xs">{template.name}</span>
-        <span className="truncate font-mono text-[10px] text-zinc-400 bg-zinc-100 px-1.5 py-0.5 rounded-md">
-          {template.id}
-        </span>
       </div>
       {template.title && (
         <p className="mt-0.5 truncate text-[11px] text-zinc-500">
@@ -78,6 +75,7 @@ const TemplateRow: React.FC<TemplateRowProps> = ({ template, onUse, onEdit, onDe
  * does not affect any existing Bots.
  */
 export const TemplatesPanel: React.FC<TemplatesPanelProps> = ({ templates, onUseTemplate, onChanged }) => {
+  const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<BotTemplateSummary | null>(null);
   const [busy, setBusy] = useState(false);
@@ -107,13 +105,26 @@ export const TemplatesPanel: React.FC<TemplatesPanelProps> = ({ templates, onUse
         </div>
       )}
 
-      <div>
-        <h3 className="font-medium text-zinc-800 text-xs">
-          全部模板 <span className="text-[11px] font-normal text-zinc-400">（{templates.length}）</span>
-        </h3>
-        <p className="mt-0.5 text-[11px] leading-relaxed text-zinc-400">
-          模板作为新建智能体时的预填属性。修改或删除模板不会影响已创建的 Bot。
-        </p>
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <h3 className="font-medium text-zinc-800 text-xs">
+            全部模板 <span className="text-[11px] font-normal text-zinc-400">（{templates.length}）</span>
+          </h3>
+          <p className="mt-0.5 text-[11px] leading-relaxed text-zinc-400">
+            模板作为新建智能体时的预填属性。修改或删除模板不会影响已创建的 Bot。
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setEditingId(null);
+            setModalOpen(true);
+          }}
+          className="flex-shrink-0 flex items-center gap-1.5 rounded-xl bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 transition-colors shadow-2xs cursor-pointer"
+        >
+          <Plus className="h-3.5 w-3.5" />
+          <span>新建模板</span>
+        </button>
       </div>
 
       {templates.length === 0 ? (
@@ -127,7 +138,10 @@ export const TemplatesPanel: React.FC<TemplatesPanelProps> = ({ templates, onUse
               key={template.id}
               template={template}
               onUse={() => onUseTemplate(template)}
-              onEdit={() => setEditingId(template.id)}
+              onEdit={() => {
+                setEditingId(template.id);
+                setModalOpen(true);
+              }}
               onDelete={() => setDeleting(template)}
             />
           ))}
@@ -136,8 +150,9 @@ export const TemplatesPanel: React.FC<TemplatesPanelProps> = ({ templates, onUse
 
       <EditTemplateModal
         templateId={editingId}
-        open={Boolean(editingId)}
+        open={modalOpen}
         onOpenChange={(open) => {
+          setModalOpen(open);
           if (!open) setEditingId(null);
         }}
         onSaved={onChanged}

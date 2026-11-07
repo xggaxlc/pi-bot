@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Pencil, X } from 'lucide-react';
+import { Pencil, Plus, X } from 'lucide-react';
 import { api } from '../../lib/api';
 import type { BotTemplateDetail } from '../../types';
 
@@ -17,6 +17,7 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
   onOpenChange,
   onSaved,
 }) => {
+  const isCreate = !templateId;
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -25,7 +26,15 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
   const [soul, setSoul] = useState('');
 
   useEffect(() => {
-    if (!open || !templateId) return;
+    if (!open) return;
+    if (!templateId) {
+      setName('');
+      setSoul('');
+      setLoading(false);
+      setError('');
+      return;
+    }
+
     let cancelled = false;
     setLoading(true);
     setError('');
@@ -50,28 +59,43 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!templateId || saving || loading) return;
+    if (saving || loading) return;
 
     const trimmedName = name.trim();
     if (!trimmedName) {
       setError('模板名称不能为空');
       return;
     }
+    const trimmedSoul = soul.trim();
+    if (!trimmedSoul) {
+      setError('模板人设不能为空');
+      return;
+    }
 
     setSaving(true);
     setError('');
     try {
-      await api(`/api/templates/${encodeURIComponent(templateId)}`, {
-        method: 'PUT',
-        body: {
-          name: trimmedName,
-          soul,
-        },
-      });
+      if (isCreate) {
+        await api('/api/templates', {
+          method: 'POST',
+          body: {
+            name: trimmedName,
+            soul,
+          },
+        });
+      } else {
+        await api(`/api/templates/${encodeURIComponent(templateId!)}`, {
+          method: 'PUT',
+          body: {
+            name: trimmedName,
+            soul,
+          },
+        });
+      }
       await onSaved();
       onOpenChange(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存失败');
+      setError(err instanceof Error ? err.message : isCreate ? '创建失败' : '保存失败');
     } finally {
       setSaving(false);
     }
@@ -88,14 +112,16 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
           <div className="flex items-center justify-between px-4 sm:px-6 pt-4 sm:pt-5 pb-3 sm:pb-4 border-b border-zinc-100">
             <div className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-xl bg-zinc-100 flex items-center justify-center text-zinc-700">
-                <Pencil className="w-4 h-4" />
+                {isCreate ? <Plus className="w-4 h-4" /> : <Pencil className="w-4 h-4" />}
               </div>
               <div>
                 <Dialog.Title className="text-sm font-semibold text-zinc-900 tracking-tight leading-none">
-                  编辑模板
+                  {isCreate ? '新建模板' : '编辑模板'}
                 </Dialog.Title>
                 <Dialog.Description id="edit-template-description" className="text-[11px] text-zinc-400 mt-1">
-                  修改模板名称与人设。基于该模板已创建的 Bot 不受影响。
+                  {isCreate
+                    ? '创建自定义模板，作为新建智能体时的预填属性。'
+                    : '修改模板名称与人设。基于该模板已创建的 Bot 不受影响。'}
                 </Dialog.Description>
               </div>
             </div>
@@ -116,19 +142,6 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
                 <p className="py-8 text-center text-zinc-400">正在读取…</p>
               ) : (
                 <>
-                  <div>
-                    <label htmlFor="edit-template-id" className="block font-medium text-zinc-700 mb-1">
-                      模板 ID（目录名，不可修改）
-                    </label>
-                    <input
-                      id="edit-template-id"
-                      value={templateId ?? ''}
-                      readOnly
-                      spellCheck={false}
-                      className="w-full px-3 py-2 rounded-xl border border-zinc-200 bg-zinc-100 text-xs font-mono text-zinc-500"
-                    />
-                  </div>
-
                   <div>
                     <label htmlFor="edit-template-name" className="block font-medium text-zinc-700 mb-1">
                       名称
@@ -182,7 +195,7 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
                 disabled={loading || saving}
                 className="px-4 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 disabled:bg-zinc-300 text-white text-xs font-medium cursor-pointer"
               >
-                {saving ? '保存中…' : '保存'}
+                {saving ? (isCreate ? '创建中…' : '保存中…') : isCreate ? '创建' : '保存'}
               </button>
             </div>
           </form>

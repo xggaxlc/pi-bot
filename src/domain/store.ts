@@ -315,6 +315,52 @@ export class DomainStore {
   }
 
   /**
+   * Create a new template in `<data>/templates/bots/<id>/` with an auto-generated unique ID.
+   */
+  createTemplate(data: {
+    name: string;
+    title?: string;
+    description?: string;
+    avatar?: BotConfig['avatar'];
+    thinkingLevel?: ThinkingLevel;
+    plugins?: BotConfig['plugins'];
+    security?: BotConfig['security'];
+    soul: string;
+  }): BotTemplate {
+    const botsDir = path.join(PATHS.templates, 'bots');
+    ensureDir(botsDir);
+
+    let id = '';
+    let dir = '';
+    for (let i = 0; i < 100; i++) {
+      id = `tpl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      dir = path.join(botsDir, id);
+      if (!fs.existsSync(dir)) break;
+    }
+    if (!id || fs.existsSync(dir)) {
+      throw new Error('生成模板唯一 ID 失败，请重试');
+    }
+
+    ensureDir(dir);
+    const avatar: BotConfig['avatar'] = data.avatar ?? { shape: 'squircle', color: '#6366f1' };
+    writeYaml(path.join(dir, 'bot.yaml'), {
+      name: data.name,
+      title: data.title,
+      description: data.description,
+      avatar,
+      thinkingLevel: data.thinkingLevel,
+      plugins: data.plugins,
+      security: data.security,
+    });
+    writeTextAtomic(path.join(dir, 'SOUL.md'), data.soul);
+    this.notify('settings');
+
+    const created = this.getTemplate(id);
+    if (!created) throw new Error('创建模板后读取失败');
+    return created;
+  }
+
+  /**
    * Update an existing template in `<data>/templates/bots/<id>/`.
    */
   saveTemplate(

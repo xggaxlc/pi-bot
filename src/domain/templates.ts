@@ -31,12 +31,12 @@ export type BotTemplateSummary = Pick<BotTemplate, 'id' | 'name' | 'title' | 'de
  */
 export const REPO_TEMPLATES_DIR = path.resolve(import.meta.dirname, '..', '..', 'templates', 'bots');
 
-/** Template id must be a lowercase slug: 1-63 chars, starts with a-z0-9, alphanumeric and hyphen. */
-const TEMPLATE_ID_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
+/** Template id must be a lowercase slug: 1-63 chars, starts with a-z0-9, alphanumeric, underscore and hyphen. */
+const TEMPLATE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 
 export function validateTemplateId(raw: string): string {
   if (!raw || !TEMPLATE_ID_RE.test(raw)) {
-    throw new Error(`模板 ID 无效：${raw}（必须是 1-63 位小写字母、数字或连字符，且以字母或数字开头）`);
+    throw new Error(`模板 ID 无效：${raw}（必须是 1-63 位小写字母、数字、下划线或连字符，且以字母或数字开头）`);
   }
   return raw;
 }
