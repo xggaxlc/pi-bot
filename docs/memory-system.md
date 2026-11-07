@@ -1,6 +1,6 @@
 # pi-bot 记忆系统实现详解
 
-> 本文描述 `pi-bot` **当前已落地运行**的记忆系统完整实现（截至 D61）。
+> 本文描述 `pi-bot` **当前已落地运行**的记忆系统完整实现（截至 D64）。
 > 早期方案探索见 [memory_design.md](memory_design.md)，早期补丁差异记录见 [memory_implementation_notes.md](memory_implementation_notes.md)；若与本文冲突，以本文和当前源码为准。
 
 ---
@@ -15,14 +15,14 @@
    - `bot`（`bots/<id>/memory/MEMORY.md`）：单个 Bot 的工作经验、踩坑根因、架构约定与决策，仅该 Bot 自身可见与可搜（`team` 作用域与提议队列已在 D22/D23 移除）。
 3. **分层加载，控制常驻上下文体积**
    - **L0（身份与工作区规则）**：`SOUL.md` + 工作区 `AGENTS.md` / `CLAUDE.md`，常驻系统提示最前部。
-   - **L1（核心长期记忆）**：`USER.md`（默认上限 `1500` 字符）+ `MEMORY.md`（默认上限 `2500` 字符），常驻系统提示但受硬字符上限约束，写满必须合并或下沉，拒绝静默截断。
+   - **L1（核心长期记忆）**：`USER.md`（默认上限 `2500` 字符）+ `MEMORY.md`（默认上限 `4500` 字符，见 D64），常驻系统提示但受硬字符上限约束，写满必须合并或下沉至 L3 主题文件，拒绝静默截断。
    - **L2（历史会话召回）**：所有对话消息、工具输出（截断 2000 字）与压缩摘要自动进入 `chunks` FTS5 索引，按需通过 `memory_search` + `session_read` 检索展开。
-   - **L3（主题知识文件）**：每个作用域下的 `topics/*.md`（单篇默认上限 `8000` 字符，最多 `50` 篇），`MEMORY.md` 末尾自动维护标题索引，正文按需通过 `memory_files` 读取。
+   - **L3（主题知识文件）**：每个作用域下的 `topics/*.md`（单篇默认上限 `8000` 字符，最多 `50` 篇），`MEMORY.md` 末尾自动维护零 L1 配额开销的 `<!-- topics -->` 标题索引，正文按需通过 `memory_files` 或 `memory_search` 读取。
 4. **默认冻结快照（`frozen`），保护 Prompt Prefix Cache**
    - 会话运行期间系统提示渲染的是会话文档 `AppMemory`（`app.memory`）中的冻结快照，**普通用户消息和后台提炼绝不重冻快照**（D47 / D61），保证系统提示字节级一致、持续命中模型提供商的前缀缓存；仅在派活投递前（D37）、`reset`、`compaction` 或用户主动改记忆/人设时重冻。
-5. **前景自觉 + 后台提炼双轨沉淀**
-   - 前景：系统提示收尾指令提醒模型在确有可复用经验时调 `memory` 写 1 条（D46）。
-   - 后台：任务 `completed` 汇报后由平台异步运行无工具短调用 `app.memory.distill`（Hermes 学习循环，D61），自动提炼踩坑经验并强制同主题合并替换。
+5. **前景自觉 + 后台提炼与自动下沉归档闭环**
+   - 前景：系统提示收尾指令引导模型先看现有条目，同主题优先 `replace` 合并、多条细节归档进 `memory_files`，仅全新主题 `add 1 条`（D46 / D64）。
+   - 后台：任务 `completed` 汇报后由平台异步运行无工具短调用 `app.memory.distill`（Hermes 学习循环，D61 / D64），自动提炼踩坑经验，支持单条同主题 `replace` 合并，以及多条同模块经验 `archive_to_topic` 自动下沉归档至 `topics/*.md` 释放 L1 空间。
 
 ---
 
@@ -96,7 +96,7 @@ flowchart TD
 核心记忆文件由两部分拼装而成（`src/memory/store.ts`）：
 
 1. **正文条目区**：多条独立记忆之间以 `\n§\n`（独立一行的 `§`）分隔。
-   - **容量计费口径**：`bodyLength(text)` **只计算正文条目区字符数**；超限写入直接报错返回（如 `超过上限：当前 2410/2500，这次会变成 2560`），迫使调用方合并或删旧，绝不静默截断。
+   - **容量计费口径**：`bodyLength(text)` **只计算正文条目区字符数（完全剔除末尾 `<!-- topics -->` 索引段）**；超限写入直接报错返回（如 `超过上限：当前 4410/4500，这次会变成 4560`），迫使调用方合并或下沉至 L3 主题文件，绝不静默截断。
    - **分隔符防注入**：任何写入在落盘前都会将内容中夹带的 `\n+§\n+` 归一化为普通换行，防止单次 `add`/`replace` 偷渡多条记录。
 2. **主题文件自动索引区（`<!-- topics -->`）**：当 `topics/` 下存在 `.md` 文件时，`MemoryStore.syncTopicIndex()` 自动在文件末尾维护索引段（不计入 L1 字符配额）：
 
@@ -193,24 +193,25 @@ sequenceDiagram
   alt 任一门控命中
     Distill-->>Distill: 写入 index_state(distilled:taskId) 并跳过（0 模型请求）
   else 通过门控
-    Distill->>LLM: 发送紧凑工具轨迹（优先保留报错步骤）+ 编号条目 [1]..[N]（不带任何工具 schema）
-    LLM-->>Distill: 单一 JSON：none / add / replace(index)
-    Distill->>Distill: 后置硬校验（>=80% 禁 add、<=300 字、禁含 #t... 任务号、禁跨出 bot 作用域）
-    Distill->>Store: apply('bot', add | replace(snapshotEntries[index-1]))
-    Note over Store: 落盘 MEMORY.md + FTS + memory_events(source='review')<br/>不调 refreshMemory()，保持 AppMemory 快照稳定
+    Distill->>LLM: 发送紧凑工具轨迹 + 编号条目 [1]..[N] + 现有 L3 主题索引（不带任何工具 schema）
+    LLM-->>Distill: 单一 JSON：none / add / replace(index) / archive_to_topic(indices)
+    Distill->>Distill: 后置硬校验（>=80% 禁 add、禁含 #t... 任务号、禁跨出 bot 作用域、防覆盖已有主题笔记）
+    Distill->>Store: apply('bot', add | replace) 或 writeTopic + remove(indices) [+ summary]
+    Note over Store: 落盘 MEMORY.md / topics/*.md + FTS + memory_events(source='review')<br/>不调 refreshMemory()，保持 AppMemory 快照稳定
   end
 ```
 
 关键防膨胀机制：
-1. **无实质工具调用不提炼**：剔除 `continue_in_background`、`finish_task`、`message_worker`、`cancel_worker`、`report_to_user`、`memory` 等纯编排/记忆工具后，实质工具调用为 `0` 的简单问答任务直接跳过。
+1. **无实质工具调用不提炼**：剔除 `continue_in_background`、`finish_task`、`message_worker`、`cancel_worker`、`report_to_user`、`memory`、`memory_files` 等纯编排/记忆工具后，实质工具调用为 `0` 的简单问答任务直接跳过。
 2. **完整覆盖后台 Worker 轨迹**：同时扫描执行方 DM 的任务所属区间（支持穿插用户对话后经 `worker-done` 恢复的多段区间）以及该任务拥有的全部后台 worker 会话（含多轮与 `fresh: true` 新开 worker）。
-3. **同主题强制合并（`replace`）**：现有记忆按 `[1]..[N]` 编号送审，提示词要求同一模块/机制/文件域的经验必须输出 `{"action":"replace","index":k,"content":"..."}` 浓缩合并；代码侧将 `k` 映射回快照原文做精确匹配，即便并发修改导致下标漂移也不会误覆盖其他条目。
-4. **容量 80% 闸门与格式护栏**：当 `used >= floor(limit * 0.8)` 时，提示词与代码双层禁止 `add`（只许 `replace` 或 `none`）；单条超 `300` 字符或含 `[任务 #...]` / `#t...` 交付流水账的一律拦截丢弃。
+3. **单条同主题合并（`replace`）**：现有记忆按 `[1]..[N]` 编号送审，同一模块单条经验输出 `{"action":"replace","index":k,"content":"..."}` 浓缩合并；代码侧将 `k` 映射回快照原文做精确匹配，即便并发修改导致下标漂移也不会误覆盖其他条目。
+4. **多条同模块自动下沉至 L3 主题文件（`archive_to_topic`，D64）**：当现有条目中已有 ≥ 2 条属于同一子系统/专题（或容量 ≥ 80% 时某专题细节过多），提炼器可输出 `archive_to_topic` 将多条细碎经验连同新发现整合写入 `topics/<slug>.md`（若同名文件已存在则保留旧文追加 `---` 新章节，绝不盲目覆盖未读原文），随后移除被归档的 L1 条目（可选保留一句 ≤180 字高频摘要），利用零配额开销的 `<!-- topics -->` 索引自动为 L1 腾出空间。
+5. **容量 80% 闸门与格式护栏**：当 `used >= floor(limit * 0.8)` 时，提示词与代码双层禁止 `add`（只许 `replace`、`archive_to_topic` 或 `none`）；单条 L1 超 `300` 字符或含 `[任务 #...]` / `#t...` 交付流水账的一律拦截丢弃。
 
-### 5.4 路径三：UI / HTTP 整篇编辑与 `undo` 撤销（`source = 'ui'`）
+### 5.4 路径三：UI 可视化管理与 `undo` 撤销（`source = 'ui'`，D64）
 
-- `PUT /api/memory/:scope` 调用 `MemoryStore.replaceAll()` 整篇保存并立即刷新该会话快照。
-- `POST /api/memory/undo` 按 `eventId` 将目标文件回滚到该事件的 `before` 文本，同时追加一条 `op = 'undo'` 的新审计事件（注：`op = 'search'` 等只读审计行不在 `UNDOABLE_OPS` 白名单内，拒绝撤销，防止误把记忆清空，见 D47）。
+- `POST /api/memory/:scope/op` 支持在界面对单条 L1 记忆执行结构化 `add | replace | remove`，`PUT /api/memory/:scope` 支持整篇保存；`GET / PUT / DELETE /api/memory/:scope/topics/:name` 支持在界面直接读写删 L3 `topics/*.md` 专题文件；所有修改完成后立即重冻对应会话快照（`user` 作用域广播重冻所有会话）。
+- `POST /api/memory/undo` 按 `eventId` 将目标 L1 文件或 L3 `topics/*.md` 文件回滚到该事件的 `before` 状态并自动同步 `<!-- topics -->` 索引，同时追加一条 `op = 'undo'` 的新审计事件（注：`op = 'search'` 等只读审计行拒绝撤销，防止误把记忆清空，见 D47）。
 
 ---
 
@@ -255,8 +256,8 @@ SQLite FTS5 `trigram` 分词器天然支持中英文子串匹配，但**对少�
     "config": {
       "injection": "frozen",
       "limits": {
-        "user": 1500,
-        "bot": 2500,
+        "user": 2500,
+        "bot": 4500,
         "topicFile": 8000,
         "maxTopics": 50
       },
@@ -286,13 +287,16 @@ SQLite FTS5 `trigram` 分词器天然支持中英文子串匹配，但**对少�
 
 | 接口 / 组件 | 说明 |
 |---|---|
-| `GET /api/memory/:scope?conversationId=...` | 读取指定会话视角下的 `user` 或 `bot` 记忆详情、用量与最近变更历史 `history` |
-| `PUT /api/memory/:scope` | UI 整篇编辑保存（`source = 'ui'`），立即重冻该会话 `AppMemory` 快照 |
-| `POST /api/memory/undo` | 按 `eventId` 撤销一次记忆写入，并重冻传入会话的快照 |
+| `GET /api/memory/:scope?conversationId=...` | 读取指定会话视角下的 `user` 或 `bot` 记忆详情、用量、主题文件列表与最近变更历史 `history` |
+| `POST /api/memory/:scope/op` | UI 对单条 L1 记忆执行结构化 `add \| replace \| remove`（`source = 'ui'`），立即重冻对应会话快照 |
+| `PUT /api/memory/:scope` | UI 整篇编辑保存（`source = 'ui'`），自动同步 `<!-- topics -->` 索引并重冻快照 |
+| `GET / PUT / DELETE /api/memory/:scope/topics/:name` | UI 读取、创建/修改、删除 L3 `topics/*.md` 主题文件，同步 FTS 与 `<!-- topics -->` 索引 |
+| `POST /api/memory/undo` | 按 `eventId` 撤销一次 L1 或 L3 主题文件变更，并重冻会话快照 |
 | `GET /api/memory-search?conversationId=...&query=...` | 前端触发检索（审计标记 `via=http`） |
 | `GET / PUT /api/user-profile` | 读写全局 `USER.md`，保存后遍历重冻所有 Bot 会话快照 |
 | `POST /api/threads/:id/refresh-memory` | 手动强制重冻单个会话的 `AppMemory` 快照 |
-| `web/src/components/inspector/CapabilitiesSection.tsx` | 右侧检查器「记忆与能力」折叠面板，实时展示当前 Bot 的 L1 记忆字符用量进度条与条目数 |
+| `web/src/components/inspector/CapabilitiesSection.tsx` | 右侧检查器「记忆与能力」面板，实时展示当前 Bot 的 L1 记忆字符进度条、条目数与 L3 主题数，点击打开管理弹窗 |
+| `web/src/components/MemoryManagerModal.tsx` | 长期记忆可视化管理弹窗：支持 `Bot 记忆 / 用户档案` 切换、L1 卡片增删改与整篇编辑、L3 `topics/*.md` 编辑管理、变更历史一键回滚 |
 
 ---
 
@@ -302,15 +306,16 @@ SQLite FTS5 `trigram` 分词器天然支持中英文子串匹配，但**对少�
 
 | 文件 | 职责 |
 |---|---|
-| `src/memory/store.ts` | `MemoryStore`：L1/L3 读写唯一入口、精确/子串匹配、容量硬校验、密钥扫描、审计与 `undo`、重建索引 |
-| `src/memory/db.ts` | `MemoryDb`：`memory.db` schema 迁移、`trigram` FTS5 + `LIKE` 检索、会话分片写入与 2000 条淘汰、`index_state` |
+| `src/memory/store.ts` | `MemoryStore`：L1/L3 读写唯一入口、精确/子串匹配、零配额 `<!-- topics -->` 索引、容量与密钥校验、审计与 `undo` |
+| `src/memory/db.ts` | `MemoryDb`：`memory.db` schema 迁移、`trigram` FTS5 + `LIKE` 检索与文档清理、会话分片写入与 2000 条淘汰、`index_state` |
 | `src/memory/config.ts` | `resolveMemoryConfig`：按 `plugins.json → bot.yaml` 实时解析记忆配置 |
-| `src/memory/distill.ts` | `app.memory.distill`：任务完成后的 Hermes 记忆自动提炼（门控、轨迹抽取、Prompt、同主题合并与容量护栏） |
+| `src/memory/distill.ts` | `app.memory.distill`：任务完成后的 Hermes 记忆自动提炼（门控、轨迹抽取、`replace` 合并、`archive_to_topic` L3 归档与容量护栏） |
 | `src/memory/provider.ts` | 外部记忆扩展接口 `MemoryProvider` 类型定义 |
 | `src/plugins/memory.ts` | 4 个记忆工具、3 个系统提示 Section、压缩前重冻快照 Hook |
 | `src/runtime/live-view.ts` | `indexEntry` / `flushIndexQueue` / `flushIndexNow`：对话流异步增量写入 `chunks` |
 | `src/runtime/platform.ts` | `searchMemory`、`sessionRead`、`refreshBeforeDispatch`、`scheduleTaskMemoryDistill`、`applyRetention` |
 | `test/memory-distill.test.ts` | 任务后自动提炼的 8 条单测与端到端 fake SSE 集成测试 |
+| `test/memory-capacity.test.ts` | D64 扩容迁移、零配额主题索引与密钥/FTS 清理、`archive_to_topic` 下沉防覆盖、UI 记忆路由回归测试 |
 | `test/memory-snapshot-dispatch.test.ts` | 跨 Bot 派活/发消息/追发指令前重冻快照回归测试 |
 | `test/memory-closing-audit.test.ts` | 收尾提醒、`memory_search` 读取审计与 `undo` 保护回归测试 |
 

@@ -2,7 +2,7 @@ import { CompactionTask, defineExtension, defineTool, hook, section } from '@ear
 import { obj, opt, str } from '@earendil-works/pi-schema';
 import { AppMemory, AppThread } from '../runtime/docs.js';
 import type { PluginServices } from '../runtime/services.js';
-import { renderUsage } from '../memory/store.js';
+import { bodyLength, renderUsage } from '../memory/store.js';
 import type { MemoryOp, MemoryScope } from '../memory/store.js';
 import type { MemoryConfig } from '../memory/config.js';
 import { conversationKey } from '../runtime/ids.js';
@@ -17,13 +17,14 @@ const GUIDE = `<memory-guide>
 该记：用户纠正过你的事、稳定的偏好、环境事实（路径/命令/版本）、你自己的决定及其原因、反复出现的问题的解法。
 不该记：一次性任务进度（用 todo）、能从代码或文档直接查到的内容、**任何密钥/令牌/密码**、未经确认的猜测。
 
-一条一个事实，短而具体。接近上限时先合并或删除旧条目，细节放进主题文件（memory_files）。
+一条一个事实，短而具体。接近上限时先合并或删除旧条目，专题细节放进主题文件（memory_files，其 <!-- topics --> 索引不占 L1 容量）。
 写完就用工具返回里的用量数字判断是否该整理。
 
 沉淀纪律：
 - 任务收尾最多写 1 条；没有"下一单还能直接用"的坑就写 0 条。
+- 同主题优先用 replace 合并更新，不要盲目 add 平行条目；同一模块积累多条细节时，整理进 memory_files（topics/*.md）并 remove 细碎旧条。
 - 禁止写入：本次改动的文件清单、任务编号、交付报告内容、一次性进度。
-- 超过 80% 容量（bot 2000/2500、user 1200/1500）时只允许 replace 已有条目或先 remove 再 add。
+- 超过 80% 容量时禁止直接 add：只能 replace 合并已有条目，或归档进 memory_files 后再 remove 旧条目。
 - 若这条坑对所有 Bot 都成立，在报告里写一句「应进入 AGENTS §7」，由 PM 改文档；不要自己新增作用域。
 </memory-guide>`;
 
@@ -224,7 +225,7 @@ export function createMemoryPlugin(services: PluginServices) {
       const text = doc?.[scope];
       if (!text?.trim()) return undefined;
       const limit = config.limits[scope];
-      return `${text.trim()}\n\n(${text.length}/${limit} 字符)`;
+      return `${text.trim()}\n\n(${bodyLength(text)}/${limit} 字符)`;
     });
 
   const userProfile = memorySection('user');

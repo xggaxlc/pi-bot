@@ -132,3 +132,122 @@ export function getScheduleRunEntries(id: string, runId: string): Promise<{ entr
     `/api/schedules/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/entries`,
   );
 }
+
+// ------------------------------------------------------------------ memory
+export type MemoryScope = 'bot' | 'user';
+
+export interface MemoryEventItem {
+  id: number;
+  ts: number;
+  scope: MemoryScope;
+  owner: string;
+  op: string;
+  before: string;
+  after: string;
+  actor: string;
+  source: string;
+  conversationId: string | null;
+}
+
+export interface MemoryScopePayload {
+  scope: MemoryScope;
+  owner: string;
+  file: string;
+  text: string;
+  entries: string[];
+  used: number;
+  limit: number;
+  rev: number;
+  topics: string[];
+  topicFileLimit?: number;
+  maxTopics?: number;
+  history: MemoryEventItem[];
+}
+
+export interface MemoryMutationResponse {
+  ok: boolean;
+  message: string;
+  view: Omit<MemoryScopePayload, 'history'>;
+  history?: MemoryEventItem[];
+}
+
+export function getMemoryScope(scope: MemoryScope, conversationId: string): Promise<MemoryScopePayload> {
+  return api<MemoryScopePayload>(
+    `/api/memory/${encodeURIComponent(scope)}?conversationId=${encodeURIComponent(conversationId)}`,
+  );
+}
+
+export function saveMemoryRaw(
+  scope: MemoryScope,
+  conversationId: string,
+  text: string,
+): Promise<MemoryMutationResponse> {
+  return api<MemoryMutationResponse>(`/api/memory/${encodeURIComponent(scope)}`, {
+    method: 'PUT',
+    body: { conversationId, text },
+  });
+}
+
+export function applyMemoryOp(
+  scope: MemoryScope,
+  payload: {
+    conversationId: string;
+    action: 'add' | 'replace' | 'remove';
+    content?: string;
+    oldText?: string;
+  },
+): Promise<MemoryMutationResponse> {
+  return api<MemoryMutationResponse>(`/api/memory/${encodeURIComponent(scope)}/op`, {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export function undoMemoryEvent(
+  eventId: number,
+  conversationId: string,
+  scope: MemoryScope,
+): Promise<{ ok: boolean; message: string }> {
+  return api<{ ok: boolean; message: string }>('/api/memory/undo', {
+    method: 'POST',
+    body: { eventId, conversationId, scope },
+  });
+}
+
+export function getMemoryTopic(
+  scope: MemoryScope,
+  name: string,
+  conversationId: string,
+): Promise<{ name: string; text: string; used: number; limit: number }> {
+  return api(
+    `/api/memory/${encodeURIComponent(scope)}/topics/${encodeURIComponent(name)}?conversationId=${encodeURIComponent(conversationId)}`,
+  );
+}
+
+export function saveMemoryTopic(
+  scope: MemoryScope,
+  name: string,
+  conversationId: string,
+  text: string,
+): Promise<MemoryMutationResponse> {
+  return api<MemoryMutationResponse>(
+    `/api/memory/${encodeURIComponent(scope)}/topics/${encodeURIComponent(name)}`,
+    {
+      method: 'PUT',
+      body: { conversationId, text },
+    },
+  );
+}
+
+export function deleteMemoryTopic(
+  scope: MemoryScope,
+  name: string,
+  conversationId: string,
+): Promise<MemoryMutationResponse> {
+  return api<MemoryMutationResponse>(
+    `/api/memory/${encodeURIComponent(scope)}/topics/${encodeURIComponent(name)}?conversationId=${encodeURIComponent(conversationId)}`,
+    {
+      method: 'DELETE',
+    },
+  );
+}

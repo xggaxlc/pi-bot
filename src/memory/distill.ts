@@ -14,6 +14,7 @@ import { conversationIdOf, conversationKey } from '../runtime/ids.js';
 import type { ModelManager } from '../runtime/models.js';
 import { resolveMemoryConfig } from './config.js';
 import type { MemoryDb } from './db.js';
+import { extractTopicsSection } from './store.js';
 import type { MemoryStore, MemoryView } from './store.js';
 
 const log = createLogger('memory-distill');
@@ -23,10 +24,16 @@ export const DISTILL_TASK_NAME = 'app.memory.distill';
 /** Hard ceiling on a single distilled entry so background review never dumps bloated prose into `MEMORY.md`. */
 export const MAX_DISTILLED_ENTRY_CHARS = 300;
 
-/** Once `MEMORY.md` reaches 80% of its character limit, distillation may only `replace` (consolidate) or skip. */
+/** Optional 1-line summary left in `MEMORY.md` when archiving multiple entries into `topics/*.md`. */
+export const MAX_DISTILLED_SUMMARY_CHARS = 180;
+
+/** Ceiling on one distilled L3 topic body chunk (`MemoryStore.writeTopic` further enforces `limits.topicFile`). */
+export const MAX_DISTILLED_TOPIC_CHARS = 4000;
+
+/** Once `MEMORY.md` reaches 80% of its character limit, distillation may only `replace`, `archive_to_topic`, or skip. */
 export const CAPACITY_REPLACE_ONLY_RATIO = 0.8;
 
-const DISTILL_MAX_OUTPUT_TOKENS = 1024;
+const DISTILL_MAX_OUTPUT_TOKENS = 1536;
 const ENTRY_PAGE_SIZE = 200;
 const MAX_DM_SCAN_PAGES = 8;
 const MAX_WORKER_SCAN_PAGES = 6;
@@ -46,6 +53,7 @@ const NON_SUBSTANTIVE_TOOLS = new Set([
   'cancel_worker',
   'report_to_user',
   'memory',
+  'memory_files',
 ]);
 
 /** Delivery-receipt patterns that belong on the task board, never in durable `MEMORY.md`. */
@@ -69,11 +77,19 @@ export interface ExtractedTaskTrace {
 export type DistillDecision =
   | { action: 'none' }
   | { action: 'add'; content: string }
-  | { action: 'replace'; index: number; content: string };
+  | { action: 'replace'; index: number; content: string }
+  | {
+      action: 'archive_to_topic';
+      topic: string;
+      title: string;
+      indices: number[];
+      content: string;
+      summary?: string;
+    };
 
 export type DistillOutcome = {
   status: 'applied' | 'none' | 'skipped';
-  action?: 'add' | 'replace';
+  action?: 'add' | 'replace' | 'archive_to_topic';
   reason?: string;
 };
 
@@ -278,14 +294,16 @@ const DISTILL_SYSTEM_PROMPT = [
   '- 现有条目 `[1]..[N]` 已经覆盖的事实。',
   '- 任务交付流水账（「完成了 X」「修改了 A/B 文件」「任务 #t... 已解决」）、待办事项、用户个人偏好（属于 `user` 作用域，严禁写入）、任何密钥/Token。',
   '',
-  '## 同主题必须合并（严禁盲目追加）',
-  '- 先逐条比对现有条目 `[1]..[N]`。只要新经验与某条 `[k]` 属于**同一模块、同一机制、同一文件域或同一类约定**，**必须**输出 `{"action":"replace","index":k,"content":"..."}`，把 `[k]` 中仍有效的核心事实与新发现浓缩合并为一条，绝不新增重复或平行条目。',
-  '- 当当前容量 ≥ 80% 时，禁止 `add`：只能输出 `none`，或用 `replace` 合并同类项 / 替换最陈旧低价值的一条。',
+  '## 防膨胀与分层归档（严禁盲目追加）',
+  '- **单条同主题合并（`replace`）**：先逐条比对现有条目 `[1]..[N]`。若新经验与某单条 `[k]` 属于同一模块/机制/文件域，输出 `{"action":"replace","index":k,"content":"..."}` 将有效事实与新发现浓缩合并为一条。',
+  '- **多条同模块下沉至 L3 主题文件（`archive_to_topic`）**：当现有条目中已有 **≥ 2 条**属于同一模块/子系统/专题（或容量 ≥ 80% 时某专题细节过多），优先输出 `archive_to_topic`，将这些条目 `indices: [i, j, ...]` 连同本次新经验整合为结构化 Markdown 存入 `topics/<topic>.md`（系统会自动在 `MEMORY.md` 末尾维护零配额开销的 `<!-- topics -->` 索引并支持 `memory_search` 全文检索），同时从 L1 移除这些细碎条目以释放容量。若现有主题索引里已有对应文件名，直接复用该 `topic`（系统会安全保留旧文并追加）。',
+  '- **容量硬红线（≥ 80%）**：禁止输出 `add`；只能输出 `none`、`replace` 合并，或 `archive_to_topic` 将多条同主题条目归档至 L3 主题文件。',
   '',
   '## 输出格式（不要输出 Markdown 代码块或任何解释文字）',
   '- 不写：`{"action":"none"}`',
   '- 新增：`{"action":"add","content":"单段精炼结论（<=220字，含现象/根因/做法与关键文件路径，禁含任务号#t...）"}`',
   '- 合并替换：`{"action":"replace","index":1,"content":"合并后的单段精炼结论（<=220字，禁含任务号#t...）"}`',
+  '- 归档至主题文件：`{"action":"archive_to_topic","topic":"scheduler","title":"定时任务调度与通知约束","indices":[2,5],"content":"- 要点1...\\n- 要点2...（结构化 Markdown 正文，不含一级标题，禁含任务号#t...）","summary":"可选：确需留在 L1 的一句高频红线摘要（<=120字）；不需要则省略"}`',
 ].join('\n');
 
 export function buildDistillMessages(input: {
@@ -309,9 +327,18 @@ export function buildDistillMessages(input: {
       ? '（当前为空）'
       : snapshotEntries.map((entry, idx) => `[${idx + 1}] ${entry}`).join('\n\n');
 
+  const rawTopicsIndex = extractTopicsSection(input.memoryView.text)
+    .replace(/^<!--\s*topics\s*-->\s*/i, '')
+    .trim();
+  const topicsSection = rawTopicsIndex
+    ? rawTopicsIndex
+    : input.memoryView.topics.length > 0
+      ? input.memoryView.topics.map((name) => `- ${name}`).join('\n')
+      : '（当前尚无主题文件）';
+
   const capacityNotice = nearCap
-    ? `⚠️ 容量已达 ${input.memoryView.used}/${limit} 字符（${pct}% >= 80%）：禁止输出 action="add"，仅允许 "none" 或 "replace"。`
-    : `当前容量：${input.memoryView.used}/${limit} 字符（${pct}%）。如有同主题条目请优先用 "replace" 合并。`;
+    ? `⚠️ 容量已达 ${input.memoryView.used}/${limit} 字符（${pct}% >= 80%）：禁止输出 action="add"，仅允许 "none"、"replace" 或 "archive_to_topic"（推荐将同模块多条归档至主题文件释放 L1 空间）。`
+    : `当前容量：${input.memoryView.used}/${limit} 字符（${pct}%）。同主题单条请用 "replace" 合并；同模块积累 ≥2 条细节可优先用 "archive_to_topic" 下沉至主题文件。`;
 
   const errorCount = input.substantiveSteps.filter((step) => step.isError).length;
   const userPrompt = [
@@ -328,7 +355,10 @@ export function buildDistillMessages(input: {
     capacityNotice,
     existingSection,
     '',
-    '请仅输出一个 JSON 对象（none / add / replace）：',
+    `--- 现有 L3 主题文件索引（topics/*.md，不占 L1 容量）---`,
+    topicsSection,
+    '',
+    '请仅输出一个 JSON 对象（none / add / replace / archive_to_topic）：',
   ].join('\n');
 
   const messages: Message[] = [
@@ -366,7 +396,15 @@ export function parseDistillDecision(
     return { action: 'invalid', reason: 'not_object' };
   }
 
-  const record = parsed as { action?: unknown; index?: unknown; content?: unknown };
+  const record = parsed as {
+    action?: unknown;
+    index?: unknown;
+    indices?: unknown;
+    topic?: unknown;
+    title?: unknown;
+    content?: unknown;
+    summary?: unknown;
+  };
   const action = typeof record.action === 'string' ? record.action.trim().toLowerCase() : '';
   if (action === 'none') return { action: 'none' };
 
@@ -384,7 +422,50 @@ export function parseDistillDecision(
     return { action: 'replace', index, content };
   }
 
+  if (action === 'archive_to_topic') {
+    const topic = typeof record.topic === 'string' ? normalizeTopicSlug(record.topic) : '';
+    if (!topic) return { action: 'invalid', reason: 'bad_topic' };
+    const title = typeof record.title === 'string' ? collapseOneLine(record.title.replace(/^#+\s*/, ''), 80) : '';
+    if (!title) return { action: 'invalid', reason: 'empty_title' };
+    if (!Array.isArray(record.indices) || record.indices.length === 0) {
+      return { action: 'invalid', reason: 'bad_indices' };
+    }
+    const indices: number[] = [];
+    for (const rawIdx of record.indices) {
+      const idx = Number(rawIdx);
+      if (!Number.isInteger(idx) || idx < 1) return { action: 'invalid', reason: 'bad_indices' };
+      if (!indices.includes(idx)) indices.push(idx);
+    }
+    const content = typeof record.content === 'string' ? normalizeEntryText(record.content) : '';
+    if (!content) return { action: 'invalid', reason: 'empty_content' };
+    const summaryRaw = typeof record.summary === 'string' ? normalizeEntryText(record.summary) : '';
+    return {
+      action: 'archive_to_topic',
+      topic,
+      title,
+      indices,
+      content,
+      ...(summaryRaw ? { summary: summaryRaw } : {}),
+    };
+  }
+
   return { action: 'invalid', reason: `unknown_action:${action || 'missing'}` };
+}
+
+function normalizeTopicSlug(raw: string): string {
+  const base = raw
+    .trim()
+    .replace(/^topics[/\\]+/i, '')
+    .replace(/\.md$/i, '')
+    .replace(/[^A-Za-z0-9\u4e00-\u9fa5._-]/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^[._-]+|[._-]+$/g, '');
+  if (!base || !/[A-Za-z0-9\u4e00-\u9fa5]/.test(base)) return '';
+  return `${base}.md`;
+}
+
+function stripLeadingH1(markdown: string): string {
+  return markdown.replace(/^#\s+[^\n]+\n+/, '').trim();
 }
 
 function extractJsonObject(text: string): string | null {
@@ -401,8 +482,8 @@ function normalizeEntryText(text: string): string {
 
 /**
  * Enforce hard post-LLM invariants (capacity ≥ 80% blocks `add`, entry length ceiling, no task-receipt IDs,
- * `bot`-only scope, exact target entry resolution) and persist via `MemoryStore.apply` without re-freezing
- * any conversation's `AppMemory` snapshot.
+ * `bot`-only scope, exact target entry resolution, non-destructive L3 topic merging) and persist via `MemoryStore`
+ * without re-freezing any conversation's `AppMemory` snapshot.
  */
 export function validateAndApplyDistillDecision(input: {
   decision: DistillDecision | { action: 'invalid'; reason: string };
@@ -420,18 +501,79 @@ export function validateAndApplyDistillDecision(input: {
     return { status: 'none' };
   }
 
+  const actor = {
+    botId: input.bot.id,
+    conversationId: input.conversationId,
+    source: 'review' as const,
+  };
+
+  if (decision.action === 'archive_to_topic') {
+    if (decision.content.length > MAX_DISTILLED_TOPIC_CHARS) {
+      return { status: 'skipped', reason: 'topic_too_long' };
+    }
+    if (
+      TASK_RECEIPT_POLLUTION.test(decision.content) ||
+      TASK_RECEIPT_POLLUTION.test(decision.title) ||
+      (decision.summary && TASK_RECEIPT_POLLUTION.test(decision.summary))
+    ) {
+      return { status: 'skipped', reason: 'task_receipt_pollution' };
+    }
+    if (decision.summary && decision.summary.length > MAX_DISTILLED_SUMMARY_CHARS) {
+      return { status: 'skipped', reason: 'summary_too_long' };
+    }
+
+    const targetEntries: string[] = [];
+    for (const idx of decision.indices) {
+      const target = input.snapshotEntries[idx - 1];
+      if (!target) return { status: 'skipped', reason: 'index_out_of_range' };
+      targetEntries.push(target);
+    }
+
+    if (input.nearCap && decision.summary) {
+      const removedChars =
+        targetEntries.reduce((sum, entry) => sum + entry.length, 0) + Math.max(0, targetEntries.length - 1) * 3;
+      if (decision.summary.length > removedChars) {
+        return { status: 'skipped', reason: 'over_capacity_archive_grew_l1' };
+      }
+    }
+
+    const cleanBody = stripLeadingH1(decision.content);
+    if (!cleanBody) {
+      return { status: 'skipped', reason: 'empty_content' };
+    }
+    const existingTopic = input.memory.readTopic('bot', decision.topic, input.bot);
+    const nextTopicText = !existingTopic.trim()
+      ? `# ${decision.title}\n\n${cleanBody}\n`
+      : existingTopic.includes(cleanBody)
+        ? existingTopic
+        : `${existingTopic.trimEnd()}\n\n---\n\n${cleanBody}\n`;
+
+    const topicWrite = input.memory.writeTopic('bot', decision.topic, nextTopicText, input.bot, actor);
+    if (!topicWrite.ok) {
+      return { status: 'skipped', reason: `store_rejected:${topicWrite.message}` };
+    }
+
+    let removedCount = 0;
+    for (const oldText of targetEntries) {
+      const rm = input.memory.apply('bot', { action: 'remove', oldText }, input.bot, actor);
+      if (rm.ok) removedCount += 1;
+    }
+    if (removedCount === 0) {
+      return { status: 'skipped', reason: 'archive_targets_missing' };
+    }
+
+    if (decision.summary) {
+      input.memory.apply('bot', { action: 'add', content: decision.summary }, input.bot, actor);
+    }
+    return { status: 'applied', action: 'archive_to_topic' };
+  }
+
   if (decision.content.length > MAX_DISTILLED_ENTRY_CHARS) {
     return { status: 'skipped', reason: 'entry_too_long' };
   }
   if (TASK_RECEIPT_POLLUTION.test(decision.content)) {
     return { status: 'skipped', reason: 'task_receipt_pollution' };
   }
-
-  const actor = {
-    botId: input.bot.id,
-    conversationId: input.conversationId,
-    source: 'review' as const,
-  };
 
   if (decision.action === 'add') {
     if (input.nearCap && input.snapshotEntries.length > 0) {
