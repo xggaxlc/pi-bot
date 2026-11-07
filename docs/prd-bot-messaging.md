@@ -140,7 +140,9 @@ A.assign_task(B, spec)
           │            等待 settle（受任务墙钟约束）
           └─ report: board 写 runtimeTaskId / result / completedAt
                      向 A 的 dm 提交 app.bot-message{reply, from=B, to=A, taskId}
-                     （注意：reply 是 **input**，会唤醒 A 跑一轮）
+                     + 向 B 自己的 dm 写一条同样的 app.bot-message{reply}，用 `write`（只记账：
+                       不唤醒模型、不进 context）—— **报告的 reply entry 双方各写一条**
+                     （注意：A 侧仍是 **input**，会唤醒 A 跑一轮；D41 未通过前不动发起方的 input）
 ```
 
 **状态与失败语义**：

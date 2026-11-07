@@ -15,6 +15,7 @@ import { ContextRing } from './ContextRing';
 import { SafetyApprovalCard } from './SafetyApprovalCard';
 import { RightTaskPanel } from './RightTaskPanel';
 import type { TopicsPanelData } from './TopicList';
+import { collapsesIntoDispatchCard } from '../lib/dispatchCollapse';
 import {
   Send,
   RotateCcw,
@@ -829,14 +830,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
               if (isTaskDispatch) {
                 const prev = entries[index - 1];
-                const prevWasDispatch =
-                  prev &&
-                  (prev.role === 'note' ||
-                    (prev.role === 'tool' &&
-                      (prev.toolName === 'assign_task' || prev.toolName === 'delegate_task')));
-                // One dispatch must render one card: the note written by a successful hand-off and
-                // the tool result right after it collapse into a single banner (failures dedupe too).
-                if (prevWasDispatch) {
+                // One dispatch must render one card: the note written by a successful hand-off collapses into
+                // the tool result right above it. Only a **note** may collapse — two adjacent dispatch tool
+                // results are two different hand-offs (a parallel tool round emits them back to back) and each
+                // keeps its banner (`lib/dispatchCollapse.ts`).
+                if (collapsesIntoDispatchCard(entry, prev)) {
                   return null;
                 }
 

@@ -276,6 +276,38 @@ export function createAssignmentTask(services: PluginServices) {
             },
             ctx,
           );
+
+          // The executor's own dm kept no trace of the answer it sent back, so a reader of that bot's
+          // conversation could not tell where the result went. Mirror the same reply there as a **write**: it
+          // records the hand-back in the transcript without waking anyone and without entering the model
+          // context (a display-only write has no `model`/`head`/`edits`, so it contributes no messages).
+          // Bookkeeping only — a failure here must not change the task's outcome or the board.
+          try {
+            const worker = await runtime.conversation(conversationIdOf(task.state.checkpoint.conversationId), ctx);
+            if (worker) {
+              await worker.submit(
+                {
+                  type: 'write',
+                  // Idempotent across a report replay: the same request id never writes a second copy.
+                  requestId: `report-copy:${task.input.taskId}`,
+                  entry: {
+                    kind: 'app.bot-message',
+                    data: {
+                      from: existing?.toBotId ?? '',
+                      to: task.input.fromBotId,
+                      text: `${header}\n\n${body}`,
+                      direction: 'reply',
+                      taskId: task.input.taskId,
+                      at: Date.now(),
+                    },
+                  },
+                },
+                ctx,
+              );
+            }
+          } catch (error) {
+            log.warn(`writing the reply into task ${task.input.taskId}'s own conversation failed`, error);
+          }
         }
 
         await runtime.commit(
