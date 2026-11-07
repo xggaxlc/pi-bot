@@ -1,10 +1,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { PATHS, botDir, botHome, botMemoryDir, botSkillsDir, ensureDir } from '../config.js';
-import { ensureFile, readText, readYaml, writeTextAtomic, writeYaml } from '../util/files.js';
-import { BUILTIN_BOTS, findBotTemplate } from './templates.js';
+import { ensureFile, readJson, readText, readYaml, writeJson, writeTextAtomic, writeYaml } from '../util/files.js';
+import { findBotTemplate, readBotTemplate, repoBuiltinIds, REPO_TEMPLATES_DIR, SEEDED_TEMPLATES_DIR, templateIdsIn } from './templates.js';
 import { DEFAULT_SECURITY } from './security.js';
 import type { BotConfig, BotGroup, BotShape, GlobalChange, ThinkingLevel, WorkspaceConfig } from './types.js';
+
+/** `<data>/templates/.seed.json`: which built-in templates this revision ships, and which the user deleted. */
+interface TemplateSeed {
+  revision: number;
+  ids: string[];
+  deleted: string[];
+}
+
+/** Bumped only when the seeding rules change; it is not a template content version (D49). */
+const TEMPLATE_SEED_REVISION = 1;
 
 const BOT_FIELDS = ['id', 'name', 'title', 'avatar', 'model', 'thinkingLevel', 'group', 'workspace', 'plugins', 'security', 'approvalMode', 'overrides', 'concurrency', 'maxDepth', 'createdAt', 'updatedAt', 'template'];
 
@@ -45,6 +55,8 @@ export class DomainStore {
   private onChange?: (what: GlobalChange) => void;
 
   constructor() {
+    // Before `ensureSeeded`: the very first bot is created *from* a template, so the seeded copy has to exist.
+    this.syncBuiltinTemplates();
     this.ensureSeeded();
     this.ensureGroups();
   }
@@ -203,9 +215,8 @@ export class DomainStore {
       template: template.id,
     };
     const saved = this.saveBot(bot);
-    const soulFile = path.join(PATHS.builtinTemplates, 'bots', template.id, 'SOUL.md');
-    const soul = fs.existsSync(soulFile) ? readText(soulFile) : template.soul;
-    writeTextAtomic(path.join(botDir(id), 'SOUL.md'), soul);
+    // `template.soul` is already the seeded copy: `findBotTemplate` reads `<data>/templates/builtin/bots/<id>`.
+    writeTextAtomic(path.join(botDir(id), 'SOUL.md'), template.soul);
     this.saveUserTemplateCopy(template);
     return saved;
   }
@@ -310,7 +321,10 @@ export class DomainStore {
   }
 
   listTemplates() {
-    const builtin = BUILTIN_BOTS.map((template) => ({ ...template, builtin: true }));
+    const builtin = this.builtinTemplateIds()
+      .map((id) => this.findBotTemplate(id))
+      .filter((template) => template !== undefined)
+      .map((template) => ({ ...template!, builtin: true }));
     let user: ReturnType<DomainStore['findUserTemplate']>[] = [];
     try {
       const dirs = fs
@@ -457,6 +471,89 @@ export class DomainStore {
   }
 
   // ------------------------------------------------------------------ seed
+  // -------------------------------------------------------------- templates
+  /**
+   * Copy the shipped templates into `<data>/templates/builtin/bots/<id>/` — **missing files only** (D49).
+   *
+   * The repo directory is the source of truth, the data dir is the working copy: a user may edit a built-in
+   * template (persona, avatar) and must keep that edit across restarts and upgrades, so an existing file is never
+   * rewritten. Ids in the seed's `deleted` list are skipped: deleting a built-in template is a tombstone, not a
+   * one-off cleanup — otherwise every restart would bring it back.
+   */
+  syncBuiltinTemplates(): void {
+    const seed = this.readTemplateSeed();
+    const deleted = new Set(seed.deleted);
+    const ids = repoBuiltinIds();
+    ensureDir(SEEDED_TEMPLATES_DIR);
+    for (const id of ids) {
+      if (deleted.has(id)) continue;
+      for (const file of ['bot.yaml', 'SOUL.md']) {
+        const target = path.join(SEEDED_TEMPLATES_DIR, id, file);
+        // Never overwrite: the copy on disk may be the user's edited version.
+        if (fs.existsSync(target)) continue;
+        writeTextAtomic(target, readText(path.join(REPO_TEMPLATES_DIR, id, file)));
+      }
+    }
+    // Record what this revision ships. `ids` is the shipped set (tombstones included: they are still shipped,
+    // the user just does not want them); `deleted` is the user's intent. Writing only on change keeps the file's
+    // mtime stable, which makes "seed twice" observably a no-op.
+    this.writeTemplateSeed({ revision: TEMPLATE_SEED_REVISION, ids, deleted: [...deleted].sort() });
+  }
+
+  /** Ids of the built-in templates present in the data dir (a tombstone's directory is gone). */
+  builtinTemplateIds(): string[] {
+    return templateIdsIn(SEEDED_TEMPLATES_DIR);
+  }
+
+  /** One built-in template from the data dir, or `undefined` when it was deleted or removed from the repo. */
+  findBotTemplate(templateId: string): ReturnType<typeof readBotTemplate> {
+    return readBotTemplate(SEEDED_TEMPLATES_DIR, templateId);
+  }
+
+  /**
+   * Delete a built-in template for this data dir and remember it (`deleted` in `.seed.json`), so a restart does
+   * not bring it back. Returns whether there was anything to delete.
+   */
+  deleteBuiltinTemplate(templateId: string): boolean {
+    const seed = this.readTemplateSeed();
+    const deleted = new Set(seed.deleted);
+    deleted.add(templateId);
+    const dir = path.join(SEEDED_TEMPLATES_DIR, templateId);
+    const existed = fs.existsSync(dir);
+    fs.rmSync(dir, { recursive: true, force: true });
+    this.writeTemplateSeed({ ...seed, deleted: [...deleted].sort() });
+    return existed;
+  }
+
+  /** Put a deleted built-in template back: drop the tombstone and re-seed that one id. */
+  restoreBuiltinTemplate(templateId: string): boolean {
+    const seed = this.readTemplateSeed();
+    if (!seed.deleted.includes(templateId)) return false;
+    const source = path.join(REPO_TEMPLATES_DIR, templateId);
+    if (!fs.existsSync(source)) return false;
+    for (const file of ['bot.yaml', 'SOUL.md']) {
+      writeTextAtomic(path.join(SEEDED_TEMPLATES_DIR, templateId, file), readText(path.join(source, file)));
+    }
+    this.writeTemplateSeed({ ...seed, deleted: seed.deleted.filter((id) => id !== templateId) });
+    return true;
+  }
+
+  private readTemplateSeed(): TemplateSeed {
+    const raw = readJson<Partial<TemplateSeed>>(PATHS.templateSeed, {});
+    return {
+      revision: Number(raw.revision ?? TEMPLATE_SEED_REVISION),
+      ids: Array.isArray(raw.ids) ? raw.ids.filter((id): id is string => typeof id === 'string') : [],
+      deleted: Array.isArray(raw.deleted) ? raw.deleted.filter((id): id is string => typeof id === 'string') : [],
+    };
+  }
+
+  private writeTemplateSeed(seed: TemplateSeed): void {
+    const next = { revision: seed.revision, ids: seed.ids, deleted: seed.deleted };
+    const current = readJson<TemplateSeed | undefined>(PATHS.templateSeed, undefined);
+    if (current && JSON.stringify(current) === JSON.stringify(next)) return;
+    writeJson(PATHS.templateSeed, next);
+  }
+
   private ensureSeeded(): void {
     ensureFile(PATHS.user, DEFAULT_USER);
     ensureFile(

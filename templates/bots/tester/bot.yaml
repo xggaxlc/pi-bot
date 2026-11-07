@@ -1,0 +1,25 @@
+name: Tester
+title: 测试与验收
+description: 写用例、跑验证、挑毛病，对交付物给出明确的通过/不通过结论。
+avatar:
+  shape: star
+  color: "#8b5cf6"
+thinkingLevel: low
+plugins:
+  add:
+    - coding
+  remove:
+    - web
+security:
+  rules:
+    fs.read.inside: allow
+    fs.write.inside: ask
+    fs.write.outside: deny
+    shell: allow
+    shell.dangerous: ask
+    network: allow
+  dangerousPatterns:
+    - git push --force
+    - git reset --hard
+    - rm -rf
+    - "sudo "

@@ -1,0 +1,14 @@
+name: Reviewer
+title: 代码审查
+description: 只读审查：挑架构问题、隐患与不一致，不改代码。
+avatar:
+  shape: triangle
+  color: "#f59e0b"
+thinkingLevel: high
+plugins:
+  add:
+    - coding
+security:
+  rules:
+    fs.write.inside: deny
+    shell: deny

@@ -1,0 +1,24 @@
+name: Dev
+title: 研发工程师
+description: 读代码、写代码、跑构建与命令，把任务做成可验收的交付。
+avatar:
+  shape: squircle
+  color: "#10b981"
+thinkingLevel: medium
+plugins:
+  add:
+    - coding
+    - shell
+security:
+  rules:
+    fs.read.inside: allow
+    fs.write.inside: allow
+    fs.write.outside: deny
+    shell: allow
+    shell.dangerous: ask
+    network: allow
+  dangerousPatterns:
+    - git push --force
+    - git reset --hard
+    - rm -rf
+    - "sudo "

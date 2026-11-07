@@ -23,6 +23,8 @@ export const PATHS = {
   workspaces: path.join(DATA_DIR, 'workspaces'),
   templates: path.join(DATA_DIR, 'templates'),
   builtinTemplates: path.join(DATA_DIR, 'templates', 'builtin'),
+  /** What the built-in template seed wrote last time: `{ revision, ids, deleted }` (D49). */
+  templateSeed: path.join(DATA_DIR, 'templates', '.seed.json'),
   /** pi-durable conversations, tasks, inboxes. One process owns this file. */
   runtimeDb: path.join(DATA_DIR, 'runtime.db'),
   /** Our own tables: task board, approvals, audit log. */

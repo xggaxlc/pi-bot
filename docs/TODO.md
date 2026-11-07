@@ -261,13 +261,13 @@
 2. **id 冲突导致用户模板不可达**：内置 `dev` + 用户模板 `dev` 并存时 `findBotTemplate ?? findUserTemplate` 永远先命中内置 → 用户模板建不出来，且 UI 会出现两个 `dev`。
 
 **本期 7 项**
-1. 7 个内置模板搬成仓库目录 `templates/bots/<id>/{bot.yaml,SOUL.md}`。
-2. `syncBuiltinTemplates()` + `<data>/templates/.seed.json`：**只在缺失时写**、跳过 `deleted`（tombstone，删内置模板后重启不复活）、**不自动覆盖**用户改过的副本。
+1. ~~7 个内置模板搬成仓库目录~~ **已完成（D49）**：`templates/bots/<id>/{bot.yaml,SOUL.md}`，`BUILTIN_BOTS` 已删。
+2. ~~`syncBuiltinTemplates()` + `<data>/templates/.seed.json`~~ **已完成（D49）**：只在缺失时写、跳过 `deleted`（tombstone）、不覆盖用户改过的副本；`deleteBuiltinTemplate` / `restoreBuiltinTemplate` 已在 store 上，5 条测试绿（`test/templates.test.ts`）。
 3. `listTemplates()` 读盘 + **复合 id** `builtin:dev` / `user:dev`（解决 id 冲突；磁盘仍是两个命名空间）。
 4. API：`GET /api/templates`、`DELETE /api/templates/:id`、`POST /api/templates/:id/rename`、`POST /api/bots/:id/template?overwrite=1`；模板变更要 `notify('settings')`（D45：模板列表在 bootstrap 里）。
 5. 设置弹窗第 8 个 tab `templates`：内置 / 我的两段列表，行尾「用此模板建 Bot」/ 重命名 / 删除。
 6. `CreateBotModal` 加「从模板开始」下拉（默认「空白 Bot」），选模板后预填 name/avatar，提交带 `template: 'builtin:dev'`。
-7. 5 条测试（seed 幂等 / tombstone / 复合 id / 复制字段 / 覆盖需 confirm）+ 新增 **D46**。
+7. 5 条测试（seed 幂等 / tombstone / 复合 id / 复制字段 / 覆盖需 confirm）+ 新增 **D49**（D46 已被记忆审计占用；本步落地的是 seed 两条 + tombstone + 命名空间 + 字段完好）。
 
 **复制字段（从模板建 Bot）**：复制 `title / avatar / thinkingLevel / plugins / security / soul`，`name` 由用户填，`template` 记来源。**不复制** `model`（provider/凭据相关）、`overrides`、`concurrency` / `maxDepth`（走 `DEFAULTS`）、`approvalMode`、memory / skills / home（要复制请用**克隆**，`CloneBotModal` 已有）。`group` / `workspace` 由表单选，模板不带。
 
