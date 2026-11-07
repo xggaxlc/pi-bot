@@ -479,7 +479,10 @@ export class WorkService {
     // Same lookup as `messageTask`'s interrupt branch: `submissionByRequest` is a `Tx` read, so it runs in a
     // read-only commit (no writes before it, so no `ReadAfterWrite`).
     let handoff: 'aborted' | 'already_placed' | 'settled' | 'not_found' = 'not_found';
-    const execConversation = executionConversationId(task);
+    // The hand-off carrying the spec is submitted by `run` into the **dm** (`checkpoint.conversationId`), even for a
+    // backgrounded task — D58 made `message_task` follow the same rule. Reading `executionConversationId()` here would
+    // look for `assign:<id>` in the worker, where it never was (D60).
+    const execConversation = task.conversationId;
     // P1: a worker conversation is owned by this task, so `abortTask` below stops its round. Before P1 the run was in a
     // shared dm that no task-level abort could touch — the "it may still finish" wording was true then, not now.
     const ownsRun = Boolean(task.workerConversationId);
