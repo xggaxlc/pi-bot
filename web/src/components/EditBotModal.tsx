@@ -42,6 +42,10 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
   const [globalShowThinking, setGlobalShowThinking] = useState(true);
   /** 当前 Bot 的思考过程展示覆盖草稿：'inherit' | 'show' | 'hide'。 */
   const [showThinkingDraft, setShowThinkingDraft] = useState<'inherit' | 'show' | 'hide'>('inherit');
+  /** 全局工具调用展示设置（用于 placeholder 提示）。 */
+  const [globalShowTools, setGlobalShowTools] = useState(false);
+  /** 当前 Bot 的工具调用展示覆盖草稿：'inherit' | 'show' | 'hide'。 */
+  const [showToolsDraft, setShowToolsDraft] = useState<'inherit' | 'show' | 'hide'>('inherit');
   /** 全局默认模型（`values['model.default']`）；空串表示自动挑选。模型不再在 Bot 里选。 */
   const [globalModel, setGlobalModel] = useState('');
   /** 只读技能清单：本 Bot 私有那一半。共享的一半在设置面板里看。 */
@@ -101,6 +105,16 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
         } else {
           setShowThinkingDraft('inherit');
         }
+
+        const fallbackTools = settings.schema?.find((s) => s.key === 'ui.showTools')?.default === true;
+        const globalTools = (settings.defaults?.['ui.showTools'] ?? fallbackTools) === true;
+        setGlobalShowTools(globalTools);
+        const toolsOverride = settings.overrides?.['ui.showTools'];
+        if (typeof toolsOverride === 'boolean') {
+          setShowToolsDraft(toolsOverride ? 'show' : 'hide');
+        } else {
+          setShowToolsDraft('inherit');
+        }
       })
       .catch(() => {
         if (!cancelled) {
@@ -108,6 +122,8 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
           setConcurrencyDraft('');
           setGlobalShowThinking(true);
           setShowThinkingDraft('inherit');
+          setGlobalShowTools(false);
+          setShowToolsDraft('inherit');
         }
       });
 
@@ -189,6 +205,10 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                 showThinkingDraft === 'inherit'
                   ? null
                   : showThinkingDraft === 'show',
+              'ui.showTools':
+                showToolsDraft === 'inherit'
+                  ? null
+                  : showToolsDraft === 'show',
             },
           },
         }),
@@ -400,6 +420,36 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                     </select>
                     <p className="mt-1 text-[11px] text-zinc-400 leading-relaxed">
                       是否在聊天中展示该 Bot 的深度思考折叠卡片。
+                    </p>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label htmlFor="edit-bot-show-tools" className="font-medium text-zinc-700">
+                        工具调用展示
+                      </label>
+                      {showToolsDraft !== 'inherit' && (
+                        <button
+                          type="button"
+                          onClick={() => setShowToolsDraft('inherit')}
+                          className="text-[11px] text-zinc-500 hover:text-zinc-700 hover:underline cursor-pointer"
+                        >
+                          重置为跟随全局（默认 {globalShowTools ? '展示' : '隐藏'}）
+                        </button>
+                      )}
+                    </div>
+                    <select
+                      id="edit-bot-show-tools"
+                      value={showToolsDraft}
+                      onChange={(e) => setShowToolsDraft(e.target.value as 'inherit' | 'show' | 'hide')}
+                      className="w-full px-3 py-2 rounded-xl border border-zinc-200 bg-zinc-50/60 text-xs outline-none focus-visible:border-zinc-400 focus-visible:ring-2 focus-visible:ring-zinc-100 cursor-pointer"
+                    >
+                      <option value="inherit">跟随全局设置（当前默认：{globalShowTools ? '展示' : '隐藏'}）</option>
+                      <option value="show">强制展示工具调用</option>
+                      <option value="hide">强制隐藏工具调用</option>
+                    </select>
+                    <p className="mt-1 text-[11px] text-zinc-400 leading-relaxed">
+                      是否在聊天中展示该 Bot 的工具调用卡片（如 bash、get_task 等）。
                     </p>
                   </div>
 

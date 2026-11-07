@@ -710,6 +710,15 @@ export default function App() {
     return true;
   }, [activeBot, globalSettingsValues]);
 
+  // 计算当前 Bot 的「展示工具调用」有效值：Bot override 优先，其次全局，默认 false。
+  const activeShowTools = useMemo(() => {
+    const botOverride = activeBot?.overrides?.['ui.showTools'];
+    if (typeof botOverride === 'boolean') return botOverride;
+    const globalVal = globalSettingsValues['ui.showTools'];
+    if (typeof globalVal === 'boolean') return globalVal;
+    return false;
+  }, [activeBot, globalSettingsValues]);
+
   return (
     <TooltipProvider delayDuration={120} skipDelayDuration={300}>
       <div className="flex h-full h-[100dvh] w-full overflow-hidden bg-white text-zinc-900 font-sans relative">
@@ -750,6 +759,7 @@ export default function App() {
           tasks={tasks}
           approvals={approvals}
           showThinking={activeShowThinking}
+          showTools={activeShowTools}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onSendMessage={handleSendMessage}
           onResetThread={handleResetThread}

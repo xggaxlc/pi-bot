@@ -75,71 +75,70 @@ export const SettingControl: React.FC<SettingControlProps> = ({
   const max = spec.max !== undefined ? (spec.unit === 'k' ? spec.max / 1000 : spec.max) : undefined;
 
   return (
-    <div className="space-y-1.5">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
+    <div className="flex items-start justify-between gap-3 py-0.5">
+      <div className="min-w-0 flex-1 pr-2">
+        <div className="flex items-center gap-1.5 flex-wrap">
           <label htmlFor={id} className="font-medium text-zinc-700">
             {spec.label}
           </label>
           {overridden && (
-            <span className="ml-1.5 rounded bg-zinc-100 px-1 text-[10px] text-zinc-500 align-middle">已改过</span>
+            <span className="rounded bg-zinc-100 px-1 text-[10px] text-zinc-500 align-middle">已改过</span>
           )}
         </div>
-
-        {spec.type === 'boolean' ? (
-          <button
-            id={id}
-            type="button"
-            role="switch"
-            aria-checked={draft === true}
-            disabled={disabled}
-            onClick={() => onChange(draft !== true)}
-            className={`relative flex-shrink-0 w-9 h-5 rounded-full transition-colors cursor-pointer disabled:cursor-not-allowed ${
-              draft === true ? 'bg-emerald-500' : 'bg-zinc-300'
-            }`}
-          >
-            <span
-              className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow-2xs transition-transform ${
-                draft === true ? 'translate-x-4' : ''
-              }`}
-            />
-          </button>
-        ) : isText ? (
-          <input
-            id={id}
-            type="text"
-            value={String(draft ?? '')}
-            disabled={disabled}
-            onChange={(e) => onChange(e.target.value)}
-            className="w-44 flex-shrink-0 px-2.5 py-1.5 rounded-xl border border-zinc-200 bg-white text-xs text-zinc-800 outline-none transition-colors focus:border-zinc-400 disabled:bg-zinc-50"
-          />
-        ) : (
-          <div className="relative flex-shrink-0">
-            <input
-              id={id}
-              type="number"
-              inputMode="numeric"
-              value={String(draft ?? '')}
-              min={min}
-              max={max}
-              step={1}
-              disabled={disabled}
-              onChange={(e) => onChange(e.target.value)}
-              className={`w-28 px-2.5 py-1.5 rounded-xl border border-zinc-200 bg-white text-xs text-zinc-800 outline-none text-right tabular-nums transition-colors focus:border-zinc-400 disabled:bg-zinc-50 ${
-                spec.unit ? 'pr-8' : ''
-              }`}
-            />
-            {spec.unit && (
-              <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10.5px] text-zinc-400 pointer-events-none select-none">
-                {spec.unit}
-              </span>
-            )}
-          </div>
-        )}
+        {spec.hint && <p className="mt-0.5 text-[11px] text-zinc-400 leading-snug">{spec.hint}</p>}
+        {!spec.overridable && <p className="mt-0.5 text-[10.5px] text-zinc-400">不可按 Bot 覆盖</p>}
       </div>
 
-      {spec.hint && <p className="text-[11px] text-zinc-400 leading-relaxed">{spec.hint}</p>}
-      {!spec.overridable && <p className="text-[10.5px] text-zinc-400">不可按 Bot 覆盖</p>}
+      {spec.type === 'boolean' ? (
+        <button
+          id={id}
+          type="button"
+          role="switch"
+          aria-checked={draft === true}
+          disabled={disabled}
+          onClick={() => onChange(draft !== true)}
+          className={`relative flex-shrink-0 w-9 h-5 rounded-full transition-colors cursor-pointer disabled:cursor-not-allowed mt-0.5 ${
+            draft === true ? 'bg-emerald-500' : 'bg-zinc-300'
+          }`}
+        >
+          <span
+            className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow-2xs transition-transform ${
+              draft === true ? 'translate-x-4' : ''
+            }`}
+          />
+        </button>
+      ) : isText ? (
+        <input
+          id={id}
+          type="text"
+          value={String(draft ?? '')}
+          disabled={disabled}
+          onChange={(e) => onChange(e.target.value)}
+          className="w-44 flex-shrink-0 px-2.5 py-1.5 rounded-xl border border-zinc-200 bg-white text-xs text-zinc-800 outline-none transition-colors focus:border-zinc-400 disabled:bg-zinc-50"
+        />
+      ) : (
+        <div className="relative flex-shrink-0">
+          <input
+            id={id}
+            type="number"
+            inputMode="numeric"
+            value={String(draft ?? '')}
+            min={min}
+            max={max}
+            step={1}
+            disabled={disabled}
+            onChange={(e) => onChange(e.target.value)}
+            className={`w-28 px-2.5 py-1.5 rounded-xl border border-zinc-200 bg-white text-xs text-zinc-800 outline-none text-right tabular-nums transition-colors focus:border-zinc-400 disabled:bg-zinc-50 ${
+              spec.unit ? 'pr-8' : ''
+            }`}
+          />
+          {spec.unit && (
+            <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10.5px] text-zinc-400 pointer-events-none select-none">
+              {spec.unit}
+            </span>
+          )}
+        </div>
+      )}
     </div>
   );
 };

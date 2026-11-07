@@ -82,6 +82,8 @@ interface ChatAreaProps {
   topicsPanel?: TopicsPanelData;
   /** 是否展示思考过程折叠卡片（全局与 Bot 覆盖计算后的结果，默认 true）。 */
   showThinking?: boolean;
+  /** 是否展示普通工具调用卡片（全局与 Bot 覆盖计算后的结果，默认 false）。 */
+  showTools?: boolean;
 }
 
 export const ChatArea: React.FC<ChatAreaProps> = ({
@@ -105,6 +107,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onDecideApproval,
   topicsPanel,
   showThinking = true,
+  showTools = false,
 }) => {
   const [pendingFiles, setPendingFiles] = useState<Array<{ id: string; file: File; kind: AttachmentKind; previewUrl?: string; shrunk?: boolean }>>([]);
   const [attachError, setAttachError] = useState('');
@@ -884,6 +887,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               }
 
               if (isTool) {
+                if (!showTools) {
+                  return null;
+                }
                 return (
                   <div key={entry.id || index} className="pl-10 flex justify-start">
                     <ToolExecutionCard
@@ -1112,7 +1118,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       showThinking={showThinking}
                     />
 
-                    {liveState.tools && liveState.tools.length > 0 && (
+                    {showTools && liveState.tools && liveState.tools.length > 0 && (
                       <div className="mt-2 space-y-1">
                         {liveState.tools.map((t) => (
                           <ToolExecutionCard
