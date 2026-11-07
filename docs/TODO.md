@@ -20,8 +20,9 @@
 - 目标：Bot 收到消息 → 立即 ack（"正在处理"）→ 实际工作交给 `background: true` 的子会话 → reporter 投回结果。
 - 前置：M1（任务改在 Bot 自己的会话执行）已完成；M2 前端渲染；M3 后台任务。
 - 参考：`docs/prd-bot-messaging.md` §8、§14.4（anchor / worker / reporter 三角色）。
-- 状态：`进行中` —— **第 1 步（加列 + 读路径回退）与第 2 步（hideLegacy 只归档无引用的 task 线程）已完成（D53）**；
-  剩第 3 步：`open` 建 worker 会话、写 `workerConversationId`、spec 提交进 worker。
+- 状态：**第 1、2、3 步已完成（D53）** —— 加列与读路径、`hideLegacy` 只归档无引用的 task 线程、`open` 建 worker 会话
+  （`ownership.kind='task'`，走 `applyThread`）、spec/steer/abort 全在 worker、取消语义与文案订正。
+  **剩第 4 步**：右侧「执行中」面板（订阅 worker 并把过程渲染出来）。
 - = **roadmap P1（worker 会话）**，同一件事的两个说法（见 `docs/architecture-roadmap.md` §4 P1、D40）
 
 ## 1. 侧边栏改为不脱离文档流

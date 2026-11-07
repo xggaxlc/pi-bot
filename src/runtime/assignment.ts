@@ -2,6 +2,7 @@ import { defineTask } from '@earendil-works/pi-durable';
 import type { ConversationId, Cursor, EntryId, EntryRecord, SettledSubmissionRecord, TaskId } from '@earendil-works/pi-durable';
 import type { PluginServices } from './services.js';
 import type { TaskStatus } from '../domain/types.js';
+import { executionConversationId } from '../domain/types.js';
 import { conversationIdOf, conversationKey } from './ids.js';
 import { assignRequestId, reportCopyRequestId, reportRequestId } from './work-ids.js';
 import { createLogger } from '../log.js';
@@ -73,11 +74,29 @@ export function createAssignmentTask(services: PluginServices) {
           const target = services.store.getBot(boardTask?.toBotId ?? '');
           if (!target) throw new Error(`任务目标 Bot 不存在: ${task.input.taskId}`);
 
-          // The task runs in the target bot's own chat, so the UI shows a real conversation. `ensureDmThread`
-          // commits on its own, so it stays outside the commit below: a nested commit would queue on that line.
+          // The dm stays the *product* surface for this task: it is what the UI opens and where the report copy goes.
+          // `ensureDmThread` commits on its own, so it stays outside the commit below: a nested commit would queue on
+          // that line.
           const dm = await services.ensureDmThread(target.id);
           const targetConvId = conversationKey(dm.id);
 
+          // P1 (D53): the work itself runs in the task's own worker conversation, owned by this harness task. The row
+          // is checked first because `open` reruns after a crash — an existing worker must be reused, never re-created
+          // (`createTaskWorkerConversation` also looks the child up by owner, so a crash between create and row write
+          // does not leak a second one).
+          const worker = boardTask?.workerConversationId
+            ? { conversationId: boardTask.workerConversationId, created: false }
+            : await services.createTaskWorkerConversation({
+                botId: target.id,
+                boardTaskId: task.input.taskId,
+                // The board id is what the prompt renders as 「任务 #x」; the harness id is the owner edge only.
+                title: task.input.title,
+                depth: boardTask?.depth ?? 1,
+                runtimeTaskId: runtime.taskId,
+              });
+
+          // The checkpoint keeps the **dm**: the `report` phase mirrors the reply into it, and pointing it at the worker
+          // would put the reply where the user cannot see it (D53).
           await runtime.commit(
             () => ({
               status: 'running',
@@ -87,8 +106,10 @@ export function createAssignmentTask(services: PluginServices) {
           );
 
           if (boardTask) {
-            // Same position, same fields: the row write is now Work's transition (D48 step 2).
-            services.markTaskRunning(task.input.taskId, { conversationId: targetConvId });
+            services.markTaskRunning(task.input.taskId, {
+              conversationId: targetConvId,
+              workerConversationId: worker.conversationId,
+            });
           }
         } catch (error) {
           failBoard(services, task.input.taskId, 'open', error);
@@ -97,14 +118,18 @@ export function createAssignmentTask(services: PluginServices) {
       },
 
       run: async (task, runtime, ctx) => {
-        const conversationId = conversationIdOf(task.state.checkpoint.conversationId);
+        // Where the work actually happens (D53): the worker when this task has one, else the dm (legacy rows, whose
+        // checkpoint still is the dm). Nothing is submitted into the dm any more — the spec, the steering and the
+        // abort all target the worker.
+        const execConversation = executionConversationId(services.getTask(task.input.taskId) ?? {});
+        const conversationId = conversationIdOf(execConversation ?? task.state.checkpoint.conversationId);
         // Only clear what this invocation registered, and in `finally`: the timeout branch returns early and the
         // catch below rethrows, so a clear on the happy path alone leaked the registration — and a leaked
         // `depth >= maxDepth` registration makes the bot refuse every later hand-off until a restart.
         let registered = false;
         try {
           const handle = await runtime.conversation(conversationId, ctx);
-          if (!handle) throw new Error(`任务会话丢失: ${task.state.checkpoint.conversationId}`);
+          if (!handle) throw new Error(`任务会话丢失: ${execConversation ?? task.state.checkpoint.conversationId}`);
           const targetId = services.getTask(task.input.taskId)?.toBotId ?? '';
 
           services.updateTaskProgress(task.input.taskId, '执行中');
@@ -186,11 +211,9 @@ export function createAssignmentTask(services: PluginServices) {
           // past the entry, while `entries()` returns it either way.
           let answer = '';
           if (settled?.status === 'done' && targetId) {
-            // The answer lives where the task actually ran (D53): the worker thread once P1 writes one, else the dm
-            // exactly as before. Reading it does not move execution — that is P1 step 3.
-            const workerId = services.getTask(task.input.taskId)?.workerConversationId;
-            const conversation = workerId
-              ? await services.conversationById(workerId)
+            // The answer lives where the task actually ran (D53) — the same conversation the spec went into.
+            const conversation = execConversation
+              ? await services.conversationById(execConversation)
               : await services.ensureDmThread(targetId);
             answer = await answerFrom(settled, task.input.taskId, (query, cursor) =>
               conversation?.entries(query, ENTRY_PAGE, cursor, ctx),

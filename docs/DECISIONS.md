@@ -674,3 +674,25 @@
   2. `platform.ts` 的 `queuedHandoffs`：`if (row.conversationId !== conversationId) continue;`。用户在 DM 上点停止时，派发其实排在 worker 里 → 撤不到那条排队输入，行也不会被关成 `failed`。
   3. `platform.ts` 的 `whoIs` 第三兜底：`listTasks().find((t) => t.conversationId === conversationId)`。对 worker 会话永不命中 → 兜底形同虚设（前两层是 `app.thread` 文档与索引，worker 只要写全就轮不到第三层，但别指望它）。
 - **`checkpoint.conversationId` 不能改成 worker**：`report` 阶段把回执的镜像副本写进它（`assignment.ts` 的 `report-copy:`）。若 checkpoint 存 worker，回执就会被写进 worker、**DM 里看不到结果** —— 用户可见回归。所以：**checkpoint 继续存 DM，worker 只落在 `bot.db` 行上**，两处各管一件事（这也是第 1 步把读路径收进 `executionConversationId()`、却不动 checkpoint 的原因）。
+
+#### D53 第 3 步：worker 会话落地（唯一改变用户可见行为的一步）
+- **创建方式**（`Platform.createTaskWorkerConversation`，由 `assignment` 的 `open` 调用）：
+  ```ts
+  this.harness.createConversation({
+    ownership: { kind: 'task', taskId: runtime.taskId },
+    init: (tx, id) => this.threads.applyThread(tx, id, { botId, kind: 'task', title, taskId: 看板id, depth }),
+  })
+  ```
+  - **`ownership.taskId` 只能是 harness 的 `TaskId`**（`runtime.taskId`）。它是 ownership 树的边：`abortTask`、子树 abort、idle 等待都沿它走。写成看板 id 或 `Number(board.runtimeTaskId)` 会建出一个**所有者不存在的会话** —— 取消停不到它、级联找不到它，而且永远不会报错。
+  - 所以创建前先断言 `harness.getTask(runtime.taskId)` 存在（错 id 当场抛错，**不留下孤儿会话**）；底座自己也会拒绝"owner 已终态"的创建（`Conversation owner task N is terminal`），这条是在它之前的一道门。
+  - **必须走 `applyThread`**：它一次写 `app.thread` doc + 索引 + agent 配置 + 冻结记忆快照。只建会话不写这些，就复现 AGENTS §7 那条老账（`botIdOf` 取不到 bot → `contextWindow` 为空 → 前端圆环不渲染）。
+  - `app.thread.taskId` 用**看板 id**：提示词里「这是任务线程（任务 #x）」读的是它。
+- **重放安全**：`open` 先读行里的 `workerConversationId` 复用；没有则让 `createTaskWorkerConversation` 按 `ownerTaskId` 扫描（创建与行写入之间崩溃时兜住）；两者都空才真的创建。测试：连调两次 → 第二次 `created: false` 且同一个会话。
+- **`checkpoint.conversationId` 不变**（仍是 DM）：`report` 把回执的镜像副本写进它。改成 worker 就等于"回执进了 worker、DM 里看不到"，用户可见回归 —— `report-entry.test.ts` 的「执行方 DM 保留一份对称回执」正是这条的守卫。
+- **`run` 的执行会话 = worker**（`executionConversationId(row)`，旧行无 worker 时回落到 DM）：spec 提交、steer、abort、`markTaskDriver` 全部按 worker。
+- **DM 点停止不撤 worker 的排队派发**（产品决定）：`queuedHandoffs` 改成按 `executionConversationId(row)` 匹配，于是 DM 的 abort 只看得到 DM 里的派发。worker 里排队的东西由 **`cancelTask`** 负责（它先 `abortSubmission('assign:<id>')`，再 `abortTask`）。
+- **取消语义订正**（`ownsRun = Boolean(task.workerConversationId)`）：P1 之后 worker 归任务所有，`abortTask` 能真的停下当前一轮 —— 所以有 worker 的任务文案改成「已取消（执行线程已中止）」/「它自己的执行线程已中止（不会再产生产出）」，不再说"无法撤回"。**没有 worker 的老任务保留原文案**，因为那时确实停不了（`cancel-queued.test.ts` 仍然钉着老文案）。
+- **已知影响（记录，不修）**：
+  1. 启动时 `reindexThreads()` 给索引里每条线程订阅（worker 也在内）→ 订阅数随历史任务线性增长。**SSE 不受影响**：客户端只按 URL 里自己的会话订阅，worker 的 entries 不会推到别的窗口。
+  2. worker 的条目也会进 chunk 索引，按 bot 作用域可被记忆检索命中 —— "任务过程属于这个 Bot"的自然结果，不是泄漏。
+- **验收**：`test/worker-execution.test.ts` 7 条（新任务的执行会话是 worker / spec 只在 worker / DM 只有回执副本没有工具输出 / 详情读 worker / `message_task` 进 worker / 重放不建第二个 / owner 必须是 harness 任务 / 取消停 worker 且不动 DM 队列 / 深度沿 worker 链）+ 既有 155 条（含 `report-entry` 的对称回执、`cancel-queued` 的老文案）。能红已验：`open` 不建 worker → 前两条红；`dispatchDepth` 只看 `conversationId` → 深度红；去掉 owner 断言 → owner 红；去掉 `ownerTaskId` 复用 → 重放红；取消文案不看 `ownsRun` → 取消红。

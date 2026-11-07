@@ -480,6 +480,7 @@ export class Platform {
       ensureDmThread: (botId) => platform.ensureDmThread(botId),
       conversationById: async (conversationId) =>
         platform.harness.conversation(conversationIdOf(conversationId), ctx),
+      createTaskWorkerConversation: (input) => platform.createTaskWorkerConversation(input),
     };
   }
 
@@ -494,7 +495,9 @@ export class Platform {
         botId = indexed.botId;
       } else {
         const allTasks = this.db.listTasks({ limit: 100 });
-        const matching = allTasks.find((t) => t.conversationId === conversationId);
+        const matching = allTasks.find(
+          (t) => t.conversationId === conversationId || t.workerConversationId === conversationId,
+        );
         if (matching?.toBotId) botId = matching.toBotId;
       }
     }
@@ -509,6 +512,52 @@ export class Platform {
 
   async ensureDmThread(botId: string): Promise<Conversation> {
     return this.threads.ensureDmThread(botId);
+  }
+
+  /**
+   * The conversation a task runs in (P1, D53): owned by the harness task, created through `applyThread` so the doc,
+   * the index, the agent config and the memory snapshot arrive together.
+   *
+   * Two safeguards, both about the owner edge being the one thing that cannot be repaired later:
+   * - the harness task must exist before the conversation is created (an owner that does not exist makes a
+   *   conversation nothing can abort, wait on or find again);
+   * - a replay finds the existing child by `ownerTaskId` instead of creating a second one — `open` may rerun after a
+   *   crash at any point.
+   */
+  async createTaskWorkerConversation(input: {
+    botId: string;
+    boardTaskId: string;
+    title: string;
+    depth: number;
+    runtimeTaskId: TaskId;
+  }): Promise<{ conversationId: string; created: boolean }> {
+    if (!(await this.harness.getTask(input.runtimeTaskId, ctx))) {
+      throw new Error(`任务 ${String(input.runtimeTaskId)} 不存在：worker 会话的 owner 必须是 harness 任务 id`);
+    }
+    const bot = this.store.requireBot(input.botId);
+
+    const existing = await this.harness.commit(
+      async (tx) => (await tx.scanConversations({ ownerTaskId: input.runtimeTaskId }, 1)).items[0]?.id,
+      ctx,
+    );
+    if (existing !== undefined) return { conversationId: conversationKey(existing), created: false };
+
+    const conversation = await this.harness.createConversation(
+      {
+        ownership: { kind: 'task', taskId: input.runtimeTaskId },
+        init: (tx, id) =>
+          this.threads.applyThread(tx, id, {
+            botId: bot.id,
+            kind: 'task',
+            title: input.title,
+            // The board id, not the harness id: this is what the prompt renders as 「任务 #x」.
+            taskId: input.boardTaskId,
+            depth: input.depth,
+          }),
+      },
+      ctx,
+    );
+    return { conversationId: conversationKey(conversation.id), created: true };
   }
 
   /**
@@ -1298,7 +1347,9 @@ export class Platform {
     const cid = conversationIdOf(conversationId);
     const queued: Array<{ row: BoardTask; submissionId: number }> = [];
     for (const row of this.db.listTasks({ status: ['queued', 'running'], limit: 500 })) {
-      if (row.conversationId !== conversationId) continue;
+      // The hand-off lives in the conversation the task actually runs in (D53): a P1 task's is in its worker, so
+      // stopping the *dm* must not withdraw it — `cancel_task` owns that (product decision, D53).
+      if (executionConversationId(row) !== conversationId) continue;
       const submission = await this.harness.commit(
         async (tx) => tx.submissionByRequest(cid, assignRequestId(row.id)),
         ctx,

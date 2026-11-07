@@ -1,4 +1,4 @@
-import type { Conversation, ConversationId, Tx } from '@earendil-works/pi-durable';
+import type { Conversation, ConversationId, TaskId, Tx } from '@earendil-works/pi-durable';
 import type { BotConfig, TaskStatus, BoardTask, ThreadKind } from '../domain/types.js';
 import type { MemoryScope, MemoryStore, MemoryView } from '../memory/store.js';
 import type { MemoryConfig } from '../memory/config.js';
@@ -31,6 +31,21 @@ export interface PluginServices {
    * ran in (P1: the worker thread, else the dm — D53). Undefined when the conversation is gone.
    */
   conversationById(conversationId: string): Promise<Conversation | undefined>;
+  /**
+   * Create — or, on a replay after a crash, **find** — the task's own worker conversation (P1/D53).
+   *
+   * `runtimeTaskId` must be the harness task id (`runtime.taskId`), never the board id: it becomes the conversation's
+   * owner edge, which is what `abortTask()` and subtree idle waits walk. A board id would create a conversation whose
+   * owner does not exist.
+   */
+  createTaskWorkerConversation(input: {
+    botId: string;
+    /** Board id, used for the AppThread doc and the "任务 #" line in the prompt. */
+    boardTaskId: string;
+    title: string;
+    depth: number;
+    runtimeTaskId: TaskId;
+  }): Promise<{ conversationId: string; created: boolean }>;
 
   assignTask(input: {
     fromConversationId: string;
@@ -53,7 +68,7 @@ export interface PluginServices {
    * Board-row transitions (D48 step 2). The assignment phases call these instead of writing the row: the row is
    * the product state's authority and its writes live in one place. None of them touches the harness.
    */
-  markTaskRunning(taskId: string, input: { conversationId: string }): void;
+  markTaskRunning(taskId: string, input: { conversationId: string; workerConversationId?: string }): void;
   markTaskSettled(taskId: string, input: { status: TaskStatus; answer: string; runtimeTaskId: string }): void;
   markTaskCancelled(taskId: string): void;
   markTaskFailed(taskId: string, phase: 'open' | 'run', error: unknown): void;

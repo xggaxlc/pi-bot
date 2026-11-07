@@ -84,7 +84,9 @@ export class WorkService {
       // so a very busy platform could under-report the depth by one level. Terminal rows never reach this list.
       this.deps.db
         .listTasks({ status: ['queued', 'running'], limit: 500 })
-        .filter((task) => task.conversationId === fromConversationId)
+        // The conversation a task runs in may be its worker (D53): matching on `conversationId` alone made every
+        // worker-driven hand-off look like depth 1, silently disabling `maxDepth` (D36).
+        .filter((task) => executionConversationId(task) === fromConversationId)
         .sort((a, b) => b.createdAt - a.createdAt)[0];
     return (driver?.depth ?? 0) + 1;
   }
@@ -341,14 +343,18 @@ export class WorkService {
       this.deps.db.upsertTask({ ...task, status: 'cancelled', progress: '已取消（未启动）', updatedAt: Date.now(), completedAt: Date.now() });
       return { ok: true, message: `任务 #${task.id} 已在排队阶段取消。` };
     }
-    // The hand-off that carries the spec is a *conversation submission*, and `abortTask` below only aborts the
-    // task wrapper: a queued submission used to run anyway, so a "cancelled" task still cost a full model run
-    // and produced a result (measured). Withdraw it first, by request id, before touching the task.
-    // `Conversation.abort()` is not an option: the dm is shared, it would drop the user's own queued input too.
+    // The hand-off that carries the spec is a *conversation submission*: a queued one used to run anyway, so a
+    // "cancelled" task still cost a full model run and produced a result (measured). Withdraw it first, by request id,
+    // before touching the task. Since P1 it lives in the task's own worker conversation, so a task-level abort reaches
+    // the run that already started (D53); the withdrawal still comes first, because an abort cannot recall a queued
+    // input — `Conversation.abort()` on the worker would work too, but it would also drop anything else queued there.
     // Same lookup as `messageTask`'s interrupt branch: `submissionByRequest` is a `Tx` read, so it runs in a
     // read-only commit (no writes before it, so no `ReadAfterWrite`).
     let handoff: 'aborted' | 'already_placed' | 'settled' | 'not_found' = 'not_found';
     const execConversation = executionConversationId(task);
+    // P1: a worker conversation is owned by this task, so `abortTask` below stops its round. Before P1 the run was in a
+    // shared dm that no task-level abort could touch — the "it may still finish" wording was true then, not now.
+    const ownsRun = Boolean(task.workerConversationId);
     if (execConversation) {
       const conversationId = conversationIdOf(execConversation);
       const handoffId = await this.deps.harness().commit(async (tx) => {
@@ -368,7 +374,9 @@ export class WorkService {
         handoff === 'aborted'
           ? '已取消（排队中的派发已撤回）'
           : handoff === 'already_placed'
-            ? '已取消（该任务已在执行，无法撤回当前这一轮）'
+            ? ownsRun
+              ? '已取消（执行线程已中止）'
+              : '已取消（该任务已在执行，无法撤回当前这一轮）'
             : input.reason
               ? `已取消：${input.reason}`
               : '已取消',
@@ -380,10 +388,13 @@ export class WorkService {
       return { ok: true, message: `任务 #${task.id} 已取消，排队中的派发已撤回（不会再被执行）。` };
     }
     if (handoff === 'already_placed') {
-      // Do not pretend the work stopped: the wrapper is aborted, but the round already running keeps going.
+      // With a worker the abort above really stops the round; without one it does not, and saying otherwise would be a
+      // lie. Legacy tasks (no `workerConversationId`) keep the honest warning.
       return {
         ok: true,
-        message: `任务 #${task.id} 已取消，但它已经在执行：当前这一轮无法撤回，执行方仍可能跑完（结果不会被收集）。`,
+        message: ownsRun
+          ? `任务 #${task.id} 已取消，它自己的执行线程已中止（不会再产生产出）。`
+          : `任务 #${task.id} 已取消，但它已经在执行：当前这一轮无法撤回，执行方仍可能跑完（结果不会被收集）。`,
       };
     }
     return { ok: true, message: `任务 #${task.id} 已中止。` };
@@ -424,11 +435,20 @@ export class WorkService {
    * rules). Nothing here touches the harness, so a row write can never be waiting on a `runtime.commit`.
    */
 
-  /** `open` finished: the task now runs in `conversationId`. The row is the only place that records it. */
-  markRunning(taskId: string, input: { conversationId: string }): void {
+  /**
+   * `open` finished: the task's dm is `conversationId` and its own worker is `workerConversationId` (P1/D53). The row
+   * is the only place that records where the work runs; re-reading it here means a concurrent writer is not clobbered
+   * by a stale spread.
+   */
+  markRunning(taskId: string, input: { conversationId: string; workerConversationId?: string }): void {
     const board = this.deps.db.getTask(taskId);
     if (!board) return;
-    this.deps.db.upsertTask({ ...board, conversationId: input.conversationId, updatedAt: Date.now() });
+    this.deps.db.upsertTask({
+      ...board,
+      conversationId: input.conversationId,
+      ...(input.workerConversationId ? { workerConversationId: input.workerConversationId } : {}),
+      updatedAt: Date.now(),
+    });
   }
 
   /** `report` settled the task: status, answer and the harness task id all land together. */
