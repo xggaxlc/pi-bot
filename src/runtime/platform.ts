@@ -64,6 +64,9 @@ export { cleanCompactionSummary, queuedAttachments } from './live-view.js';
 /** Board rows in these states are history: they must never set a dispatch depth (same four as assignment.ts). */
 const TERMINAL_TASK_STATUSES: readonly BoardTask['status'][] = ['completed', 'failed', 'cancelled', 'timeout'];
 
+/** The chat window: how many of a topic's newest entries a `transcript()` call returns by default. */
+export const TRANSCRIPT_LIMIT = 500;
+
 /** `transcriptForTask` paging: page size, and a cap so a long dm cannot be scanned without bound. */
 const TRANSCRIPT_PAGE = 200;
 const TRANSCRIPT_MAX_PAGES = 50;
@@ -576,14 +579,58 @@ export class Platform {
    * The active context only. A reset or a compaction moves the head, so earlier entries stay in
    * storage and in the recall index, but they are not this topic anymore.
    */
-  async transcript(conversationId: string, limit = 200): Promise<ThreadEntry[]> {
+  async transcript(conversationId: string, limit = TRANSCRIPT_LIMIT): Promise<ThreadEntry[]> {
+    return (await this.transcriptWindow(conversationId, limit)).entries;
+  }
+
+  /**
+   * The **current topic's** messages, for the chat window.
+   *
+   * Reads the raw history (`entries()`), not `context()`: `context()` is the segment the *model* sees, so a
+   * compaction would make everything before it disappear from the screen. Compaction is not a topic boundary
+   * — the user still wants to read what they and the bot said (D39); only `pi.reset` starts a new topic, so
+   * the window begins at the last reset entry and includes it (it renders as the divider).
+   *
+   * `truncated` says the topic is longer than `limit`: the newest `limit` entries are returned and the caller
+   * must tell the user that the older ones are not shown (never truncate silently). This limit does not
+   * contradict D25's "no scrolling across topics": topics are still separate, only long ones are windowed.
+   */
+  async transcriptWindow(
+    conversationId: string,
+    limit = TRANSCRIPT_LIMIT,
+  ): Promise<{ entries: ThreadEntry[]; truncated: boolean }> {
     const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
-    if (!conversation) return [];
-    const view = await conversation.context(ctx);
-    return view.entries
-      .slice(-limit)
+    if (!conversation) return { entries: [], truncated: false };
+
+    // Ascending pages, bounded like `transcriptForTask`: a dm can be very long, and the last reset can be
+    // anywhere, so the whole (capped) history has to be seen to know where this topic starts.
+    const records: EntryRecord[] = [];
+    let cursor: Cursor | undefined;
+    for (let page = 0; page < TRANSCRIPT_MAX_PAGES; page += 1) {
+      const chunk = await conversation.entries({ order: 'ascending' }, TRANSCRIPT_PAGE, cursor, ctx);
+      records.push(...chunk.items);
+      cursor = chunk.next;
+      if (!cursor) break;
+    }
+
+    let start = 0;
+    for (let i = records.length - 1; i >= 0; i -= 1) {
+      if (records[i].kind === 'pi.reset') {
+        start = i;
+        break;
+      }
+    }
+
+    // Plain `seq` order, which is what the chat window merges and sorts by: the compaction divider therefore
+    // renders where its entry sits (the compaction is appended at the tail, with `head` = the first kept
+    // entry), and stays there when live entries arrive. Reordering it in front of its head here would be
+    // undone by the client's `seq` sort on the next message.
+    const entries = records
+      .slice(start)
       .map((record) => this.toThreadEntry(record))
       .filter((entry): entry is ThreadEntry => entry !== undefined);
+    const truncated = entries.length > limit;
+    return { entries: truncated ? entries.slice(-limit) : entries, truncated };
   }
 
   /**

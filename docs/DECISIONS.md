@@ -316,3 +316,22 @@
   `already_placed` **仍然**把任务记成 `cancelled`（任务包装确实被中止），但文案不许暗示工作已停。绝不 `Conversation.abort()`：DM 是共享会话，会连带撤掉用户和其他 Bot 的排队输入。
 - **理由**：这两条都不是「实现细节」，而是**语义**：一个决定任务生死判定的窗口，一个决定「取消」这句话说得多准确。写进决策日志，后续重构才有对照。
 - **影响**：`src/runtime/platform.ts`（`reconcileBoardTasks` 的守卫与跳过分支）、`src/runtime/assignment.ts`（abort 阶段的 `progress` 保留逻辑）、`test/board-abort-progress.test.ts`（4 条）、`docs/architecture_review.md` §3.3。
+
+### D39. 压缩不是话题边界：主窗口读 `entries()`，只有 `reset` 切话题
+- **日期**：2026-11-07
+- **背景**：`Platform.transcript()` 走 `conversation.context()` —— 那是「按 head 派生的**模型可见**段」。一次压缩之后，主聊天窗口只剩一条「上下文已压缩 · 查看摘要」加压缩后的内容，用户以为自己丢了历史。数据层一直是够的：`entries()` 能读到全部记录，`live-view.ts` 早已把 `pi.compaction` / `pi.reset` 映射成分隔线。
+- **决定**：
+  1. **压缩 ≠ 话题边界**。压缩只缩短模型上下文；聊天记录继续可见。只有 `pi.reset` 开新话题（D25 不变）。
+  2. `transcript()` 改读 `conversation.entries()`（升序），**从最后一次 `pi.reset` 起返回（含该条；它 `role:'divider'`，而主窗口只渲染 `app.compaction` 的 divider，所以 reset 那条不画线）**；没有 reset → 从头返回。压缩条目不参与截断，照旧映射成 `role:'divider'` / `kind:'app.compaction'`。
+  3. **窗口上限 `TRANSCRIPT_LIMIT = 500`**（SSE snapshot 一次带过去的量，不能把一个 5000 条的话题整个塞给前端）：超出时返回**最近** `limit` 条，并给出 `truncated: true`；前端在消息区顶部显示「更早的消息未加载（只显示当前话题最近的消息）」，**不静默截断**。这个上限与 D25 的「主窗口不上滚」不冲突：D25 说的是不跨话题上滚。
+  4. 真实实现在新方法 `transcriptWindow()`（返回 `{ entries, truncated }`），`transcript()` 退化成 `.entries`（纯列表，给模型侧的 `sessionRead` 用）。
+  5. **顺序**：保持纯 `seq` 序，不在后端重排 compaction 分隔线。理由：前端 `entries` 事件按 `seq` 合并排序，后端重排会在下一条消息到达时被打回，出现「加载时在边界、来消息后跳走」。代价：分隔线渲染在它的 entry 位置（压缩条目追加在尾部，`head` 指向首个保留条目），而不是视觉上的压缩边界。
+- **调用方语义**：
+  | 调用方 | 变化 |
+  |---|---|
+  | `GET /api/threads/:id`（`server.ts:386`） | 改调 `transcriptWindow()`，响应新增 `truncated`；带 `?taskId=` 时走 `transcriptForTask()`（本就读 raw entries，恒 `truncated:false`） |
+  | SSE `snapshot`（`server.ts:731`） | 同上，`{ conversationId, entries, truncated, live }` |
+  | `sessionRead()`（`platform.ts:1527`，模型展开搜索命中） | 仍用 `transcript()`；语义随之变为「当前话题的全部 entries」，能看到压缩前的内容（模型读得到自己的历史是好事），仍不跨 reset |
+  | `transcriptForTask()` | 不动（一直读 raw entries 并锚定任务区间） |
+- **影响**：`src/runtime/platform.ts`（`transcript` / `transcriptWindow` / `TRANSCRIPT_LIMIT`）、`src/server.ts`（两个出口 + `truncated`）、`web/src/App.tsx`（`transcriptTruncated` 状态，detail 与 snapshot 两处赋值）、`web/src/components/ChatArea.tsx`（顶部提示）、`test/transcript-compaction.test.ts`（3 条）、`docs/prd-bot-messaging.md` §10。
+- **未做**：没有「加载更早消息」的按钮/游标 —— 只有提示；需要看更早的当前话题内容时，`/api/threads/:id/entries` 分页接口已存在，但前端没接。

@@ -65,6 +65,8 @@ export default function App() {
   const [topicsError, setTopicsError] = useState('');
   const [openTopic, setOpenTopic] = useState<Topic | null>(null);
   const [entries, setEntries] = useState<ThreadEntry[]>([]);
+  // 当前话题比一轮返回的上限长：主窗口只显示最近 N 条，顶部要说明「更早的未加载」（不静默截断）。
+  const [transcriptTruncated, setTranscriptTruncated] = useState(false);
   const [liveState, setLiveState] = useState<LiveStateView | null>(null);
   const [tasks, setTasks] = useState<BoardTask[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
@@ -148,14 +150,16 @@ export default function App() {
           setConversationId(cid);
 
           // 主动获取全量历史消息，保证秒切瞬间有历史记录
-          const detail = await api<{ entries: ThreadEntry[]; live: LiveStateView }>(`/api/threads/${encodeURIComponent(cid)}`).catch(() => null);
+          const detail = await api<{ entries: ThreadEntry[]; truncated?: boolean; live: LiveStateView }>(`/api/threads/${encodeURIComponent(cid)}`).catch(() => null);
           if (isMounted && detail?.entries) {
             setEntries(detail.entries);
+            setTranscriptTruncated(Boolean(detail.truncated));
             if (detail.live) setLiveState(detail.live);
           }
         } else {
           setConversationId(null);
           setEntries([]);
+          setTranscriptTruncated(false);
           setLiveState(null);
         }
       } catch (err) {
@@ -188,6 +192,7 @@ export default function App() {
         const data = JSON.parse(e.data);
         if (data && data.conversationId === conversationId) {
           setEntries(data.entries || []);
+          setTranscriptTruncated(Boolean(data.truncated));
           setLiveState(data.live || null);
         }
       } catch (err) {
@@ -623,6 +628,7 @@ export default function App() {
           allBots={bots}
           availableModels={availableModels}
           entries={entries}
+          transcriptTruncated={transcriptTruncated}
           liveState={liveState}
           tasks={tasks}
           approvals={approvals}

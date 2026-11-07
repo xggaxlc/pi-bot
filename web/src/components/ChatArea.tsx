@@ -57,6 +57,8 @@ interface ChatAreaProps {
   allBots: BotConfig[];
   availableModels: ModelInfo[];
   entries: ThreadEntry[];
+  /** 当前话题比一次返回的上限长：顶部提示「更早的消息未加载」。 */
+  transcriptTruncated?: boolean;
   liveState: LiveStateView | null;
   tasks: BoardTask[];
   approvals?: ApprovalRequest[];
@@ -78,6 +80,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   allBots,
   availableModels,
   entries,
+  transcriptTruncated = false,
   liveState,
   tasks,
   approvals = [],
@@ -694,6 +697,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           </div>
         ) : (
           <>
+            {/* 压缩不是话题边界，但话题可能很长：只显示最近 N 条时明确告诉用户上方还有内容（不静默截断）。 */}
+            {transcriptTruncated && (
+              <div className="text-center text-[11px] text-zinc-400 select-none" role="note">
+                更早的消息未加载（只显示当前话题最近的消息）
+              </div>
+            )}
             {entries.map((entry, index) => {
               const isTool = entry.role === 'tool';
               const isNote = entry.role === 'note';

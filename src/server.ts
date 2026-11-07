@@ -382,12 +382,20 @@ app.get('/api/threads/:conversationId', async (c) => {
   // `?taskId=` narrows the read to one board task's interval: tasks run inside the bot's own dm, so the
   // plain transcript is the whole chat and a task-detail view built on it shows unrelated history.
   const taskId = c.req.query('taskId');
-  const [entries, live, threads] = await Promise.all([
-    taskId ? platform.transcriptForTask(conversationId, taskId) : platform.transcript(conversationId),
+  const [transcript, live, threads] = await Promise.all([
+    // A task's interval is already bounded by the task itself, so it is never truncated; the chat window is.
+    taskId
+      ? platform.transcriptForTask(conversationId, taskId).then((entries) => ({ entries, truncated: false }))
+      : platform.transcriptWindow(conversationId),
     platform.liveState(conversationId),
     platform.listThreads(),
   ]);
-  return c.json({ thread: threads.find((thread) => thread.conversationId === conversationId), entries, live });
+  return c.json({
+    thread: threads.find((thread) => thread.conversationId === conversationId),
+    entries: transcript.entries,
+    truncated: transcript.truncated,
+    live,
+  });
 });
 
 /**
@@ -728,8 +736,11 @@ app.get('/api/events', async (c) => {
     };
 
     if (conversationId) {
-      const [entries, live] = await Promise.all([platform.transcript(conversationId), platform.liveState(conversationId)]);
-      await send('snapshot', { conversationId, entries, live });
+      const [transcript, live] = await Promise.all([
+        platform.transcriptWindow(conversationId),
+        platform.liveState(conversationId),
+      ]);
+      await send('snapshot', { conversationId, entries: transcript.entries, truncated: transcript.truncated, live });
     }
 
     const unsubscribeThread = conversationId
