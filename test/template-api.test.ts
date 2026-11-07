@@ -11,7 +11,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 
 const { app, platform } = await import('../src/server.js');
 const { PATHS } = await import('../src/config.js');
-const { DomainStore } = await import('../src/domain/store.js');
+const { DomainStore, TemplateNotFoundError } = await import('../src/domain/store.js');
 
 after(async () => {
   await platform.stop();
@@ -186,4 +186,40 @@ test('saving a bot as a template twice is a 409 unless overwrite=1', async () =>
     2,
     'the first save and the overwrite notify; the refused one changed nothing, so it does not',
   );
+});
+
+test('a missing template and a missing bot are 404 by type, not by wording', async () => {
+  // The store throws a type; the route switches on `instanceof`. Message wording is not an API contract, so this
+  // assertion stays valid even if someone rewords the Chinese string.
+  assert.throws(() => platform.store.deleteTemplate('user:nope'), TemplateNotFoundError);
+  assert.throws(() => platform.store.renameTemplate('builtin:nope', 'x'), TemplateNotFoundError);
+  assert.throws(() => platform.store.createBotFromTemplate('user:nope'), TemplateNotFoundError);
+
+  const gone = await app.request('/api/templates/user:nope', { method: 'DELETE' });
+  assert.equal(gone.status, 404);
+  assert.equal((await json(gone)).code, 'template_not_found');
+
+  const noBot = await app.request('/api/bots/tmissing/template', { method: 'POST' });
+  assert.equal(noBot.status, 404, 'a bot that does not exist is 404, not a generic 400');
+  assert.equal((await json(noBot)).code, 'bot_not_found');
+});
+
+test('an explicit template id is slugged, so it stays addressable', async () => {
+  const created = await json(
+    await app.request('/api/bots', {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Slugged', soul: '人设\n' }),
+      headers: { 'content-type': 'application/json' },
+    }),
+  );
+  // `a:b` in a directory name would make a template no composite id can ever reach (`user:a:b` is rejected).
+  const saved = await json(
+    await app.request(`/api/bots/${created.id as string}/template`, { method: 'POST' }),
+  );
+  assert.equal(saved.templateId, 'user:slugged');
+
+  const store = platform.store;
+  const id = store.saveAsTemplate(created.id as string, { id: 'A:B', overwrite: true });
+  assert.equal(id, 'user:a-b', 'the id goes through the same slug() as the directory name');
+  assert.ok(store.findUserTemplate('a-b'), 'and user:a-b is a template that can be found');
 });

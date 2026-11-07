@@ -15,7 +15,7 @@ import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX } from './runtime/platform.js';
 import { effectiveCompaction, loadCompactionSettings, parseCompactionOverride } from './domain/compaction.js';
 import type { CompactionPolicy } from './domain/compaction.js';
 import { loadPluginsFile } from './domain/plugins.js';
-import { TemplateExistsError } from './domain/store.js';
+import { TemplateExistsError, TemplateNotFoundError } from './domain/store.js';
 import { readModelCompaction, resolveSettings, SETTINGS } from './domain/settings.js';
 import { effectiveRules, loadSecurityPolicy, SECURITY_PRESETS } from './domain/security.js';
 import { createLogger } from './log.js';
@@ -309,9 +309,12 @@ app.post('/api/bots/:id/clone', async (c) => {
  * persona. That now needs `?overwrite=1`; without it the answer is 409 (D50).
  */
 app.post('/api/bots/:id/template', (c) => {
+  const botId = c.req.param('id');
+  // Same shape as `GET /api/skills/:botId`: a missing bot is 404, not a generic 400 from `requireBot`.
+  if (!platform.store.getBot(botId)) return c.json({ error: 'Bot 不存在', code: 'bot_not_found' as const }, 404);
   const overwrite = c.req.query('overwrite') === '1';
   try {
-    return c.json({ ok: true, templateId: platform.store.saveAsTemplate(c.req.param('id'), { overwrite }) });
+    return c.json({ ok: true, templateId: platform.store.saveAsTemplate(botId, { overwrite }) });
   } catch (error) {
     if (error instanceof TemplateExistsError) return templateFailure(c, error);
     return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
@@ -325,7 +328,8 @@ app.post('/api/bots/:id/template', (c) => {
 function templateFailure(c: Context, error: unknown) {
   const message = error instanceof Error ? error.message : String(error);
   if (error instanceof TemplateExistsError) return c.json({ error: message, code: 'template_exists' as const }, 409);
-  if (message.startsWith('模板不存在')) return c.json({ error: message, code: 'template_not_found' as const }, 404);
+  // By type, not by message: the wording is not an API contract (D51).
+  if (error instanceof TemplateNotFoundError) return c.json({ error: message, code: 'template_not_found' as const }, 404);
   return c.json({ error: message, code: 'template_invalid' as const }, 400);
 }
 

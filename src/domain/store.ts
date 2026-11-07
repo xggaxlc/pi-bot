@@ -39,6 +39,14 @@ export class TemplateExistsError extends Error {
   }
 }
 
+/** No template at that composite id (deleted, tombstoned, or never shipped). Routes map it to 404 by type. */
+export class TemplateNotFoundError extends Error {
+  constructor(readonly templateRef: string) {
+    super(`模板不存在：${templateRef}`);
+    this.name = 'TemplateNotFoundError';
+  }
+}
+
 const BOT_FIELDS = ['id', 'name', 'title', 'avatar', 'model', 'thinkingLevel', 'group', 'workspace', 'plugins', 'security', 'approvalMode', 'overrides', 'concurrency', 'maxDepth', 'createdAt', 'updatedAt', 'template'];
 
 function slug(value: string): string {
@@ -229,7 +237,7 @@ export class DomainStore {
   ): BotConfig {
     const { source, id: templateId } = parseTemplateId(templateRef);
     const template = source === 'builtin' ? findBotTemplate(templateId) : this.findUserTemplate(templateId);
-    if (!template) throw new Error(`模板不存在：${templateRef}`);
+    if (!template) throw new TemplateNotFoundError(templateRef);
     const taken = new Set(this.readBotIds());
     const id = uniqueId(slug(options.name ?? template.id), taken);
     const bot: BotConfig = {
@@ -295,7 +303,9 @@ export class DomainStore {
    */
   saveAsTemplate(botId: string, options: { id?: string; overwrite?: boolean } = {}): string {
     const bot = this.requireBot(botId);
-    const id = options.id ?? slug(bot.name);
+    // `id` is a slug-space handle: an explicit id goes through the same normaliser, otherwise a caller could write
+    // `a:b` into the directory name — a template no composite id can ever address (D51).
+    const id = slug(options.id ?? bot.name);
     const dir = path.join(PATHS.templates, 'bots', id);
     if (!options.overwrite && fs.existsSync(path.join(dir, 'bot.yaml'))) {
       throw new TemplateExistsError(compositeTemplateId('user', id));
@@ -395,10 +405,10 @@ export class DomainStore {
   deleteTemplate(templateRef: string): void {
     const { source, id } = parseTemplateId(templateRef);
     if (source === 'builtin') {
-      if (!this.deleteBuiltinTemplate(id)) throw new Error(`模板不存在：${templateRef}`);
+      if (!this.deleteBuiltinTemplate(id)) throw new TemplateNotFoundError(templateRef);
     } else {
       const dir = path.join(PATHS.templates, 'bots', id);
-      if (!fs.existsSync(dir)) throw new Error(`模板不存在：${templateRef}`);
+      if (!fs.existsSync(dir)) throw new TemplateNotFoundError(templateRef);
       fs.rmSync(dir, { recursive: true, force: true });
     }
     this.notify('settings');
@@ -414,7 +424,7 @@ export class DomainStore {
     const { source, id } = parseTemplateId(templateRef);
     const dir = source === 'builtin' ? path.join(SEEDED_TEMPLATES_DIR, id) : path.join(PATHS.templates, 'bots', id);
     const file = path.join(dir, 'bot.yaml');
-    if (!fs.existsSync(file)) throw new Error(`模板不存在：${templateRef}`);
+    if (!fs.existsSync(file)) throw new TemplateNotFoundError(templateRef);
     const raw = readYaml<Record<string, unknown>>(file, {});
     writeYaml(file, { ...raw, name: trimmed });
     this.notify('settings');
