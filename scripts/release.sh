@@ -251,11 +251,11 @@ fi
 step "5/5 restart via launchd"
 UID_NUM="$(id -u)"
 
-# Remember the listeners before the restart. `kickstart -k` sends SIGTERM first, and the old process
-# keeps committing until it is gone: if the new process reads `durable_metadata.next_id` in that
-# window, it starts with an id the old process is about to consume. Nothing re-reads the row later,
-# so every following write dies with `ID <n> already belongs to <type>` and the whole session turns
-# unusable (`/api/threads` 500, every bot looks empty). Wait the old listeners out before probing.
+# Remember the listeners before the restart. `kickstart -k` starts the replacement right away, and the
+# SIGTERMed process may keep answering for a while; probing :PORT without this would report the *old*
+# instance as healthy. Mutual exclusion over `runtime.db` is the starting process's job, not the
+# script's (`src/runtime/runtime-lock.ts`) — launchd owns both sides of the restart, so no script can
+# keep the two from overlapping.
 OLD_PIDS="$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true)"
 wait_for_old_listeners() {
   local waited=0 pid alive

@@ -1262,3 +1262,30 @@ D46 在系统提示收尾加了一句提醒（让模型自己用 `memory` 工具
 
 > ⚠️ 已被 2026-11-07 D65 取代：原无人值守模式（`unattended`）、各能力项自定义微调与前端高危词标签编辑器彻底废除，不留 fallback 分支。
 
+
+---
+
+## D65 · 2026-11-07 · `runtime.db` 单写者由 pid 锁保证；storage 失败自杀重启
+
+### 背景
+D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `42271`（entry）。查日志：21:43:41 收到 SIGTERM 重启，**21:43:42.9 新进程已经启动**（launchd 在 `kickstart -k` 里 kill 与 start 几乎同时发生），旧进程当时正卡在一次模型调用里，**22:00:47 才把 entry 42271 提交落库** —— 新进程 open 时读到的 `next_id` 早已落后，第一次写入就炸，harness 进入 `SessionFailed`，`/api/threads` 全 500。
+
+结论：**D63 里改 release.sh 是无效的**。脚本管不到 launchd 的 kill/start 时序，新进程照样在旧进程之前起来。
+
+### 决定
+1. **`src/runtime/runtime-lock.ts`**：`~/.pi-bot/.runtime.lock` 存持有者 pid，`platform.start()` 在 `openNodeSqliteStorage` **之前** 取锁。
+   - `writeFileSync(..., { flag: 'wx' })` 原子创建；`EEXIST` 时读 pid，用 `process.kill(pid, 0)` 判活（`EPERM` 也算活）。
+   - 持有者存活 → 每秒轮询等待，每 15s 打一条 warn；**上限 10 分钟**后仍然接管（服务可用性优先于彻底正确）。
+   - 持有者已死 / 文件为空 / 读不出 → 视为陈旧锁，直接删除重取（崩溃与 SIGKILL 的路径）。
+   - `platform.stop()` 里释放，且只删「内容还是自己 pid」的文件。
+2. **`recoverFromStorageFailure`**：`harness.closed` 是 `failed` 且错误是 storage 失败时，进程 `exit(1)`，交给 launchd 的 `KeepAlive` 在几秒内拉起 —— `SessionFailed` 让所有读接口永久 500，进程内又没有 reopen API，等人工重启是最坏的选择。用 `~/.pi-bot/.runtime-restart` 记录上次自杀时间，**3 分钟内再次失败就不退**，避免数据层面的永久故障变成重启风暴。
+3. `scripts/release.sh` 里 D63 加的等待**保留但降级**：注释与用途改为「避免探活打到旧进程」，互斥责任移交 `runtime-lock`。
+
+### 已知残余风险
+- 旧进程超过 10 分钟不退出时仍会重叠（锁会接管）；此时仍有 id 冲突可能，靠第 2 条的自动重启兜底。
+- pid 复用（旧 pid 被无关进程占用）会让等待变成误判，10 分钟上限保证不会永久卡死。
+
+### 验证
+- `test/runtime-lock.test.ts`：空闲取锁/释放、陈旧 pid 接管、活锁等待后接管、release 不删别人的文件、`isStorageFailure` 判定、自重启守卫窗口 —— 6 条全过。
+- 双实例实机验证：同 `PI_BOT_DATA` 起两个实例（端口 3411/3412），第二个输出 `waiting 0s for pid …`，在第一个被 kill 后 1s 内接管并 `listening`，锁文件 pid 随之更换。
+- `npm test`：282 条，277 pass / 5 fail —— 与 stash 掉本次改动的 baseline **完全一致**（5 条失败为既有的 capability/skills 用例，与本次无关）。

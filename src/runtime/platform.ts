@@ -1,12 +1,11 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context, JsonValue } from '@earendil-works/chord';
 import { Harness, createRegistry, InboxDoc } from '@earendil-works/pi-durable';
-import type { Conversation, ConversationId, ConversationView, Cursor, EntryId, EntryRecord, Extension, Submission, SubmissionId, TaskId, Tx } from '@earendil-works/pi-durable';
+import type { Conversation, ConversationId, ConversationView, Cursor, EntryId, EntryRecord, Extension, SubmissionId, TaskId, Tx } from '@earendil-works/pi-durable';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
-import { PATHS, DEFAULTS, botSkillsDir, ensureDir } from '../config.js';
+import { PATHS, ensureDir } from '../config.js';
 import { ATTACHMENT_GUIDE_TEXT, ATTACHMENT_NOTE_MARK, displayMessage, modelContent, storeAttachments } from '../attachments.js';
 import type { IncomingFile, UserContent } from '../attachments.js';
 import { BotDb } from '../db.js';
@@ -50,12 +49,19 @@ import type { PluginServices } from './services.js';
 import { ThreadService } from './threads.js';
 import { createAssignmentTask } from './assignment.js';
 import { assignRequestId, isHandoffRequest } from './work-ids.js';
+import { acquireRuntimeLock, isStorageFailure, markSelfRestart, recentSelfRestart } from './runtime-lock.js';
+import type { RuntimeLock } from './runtime-lock.js';
 
 const log = createLogger('platform');
 const ctx: Context = BACKGROUND_CONTEXT;
 
+/** Pid file for the single owner of `runtime.db` (see `runtime-lock.ts`). */
+const RUNTIME_LOCK = path.join(PATHS.data, '.runtime.lock');
+/** Timestamp of the last self-restart, so a permanently failing storage does not become a restart storm. */
+const RESTART_GUARD = path.join(PATHS.data, '.runtime-restart');
+
 import type { LiveStateView, ThreadAttachment, ThreadEntry, ThreadListener } from './live-view.js';
-import { contextTokensOfEntries, createLiveView, QUEUED_FILE_LINE, storedNameOf } from './live-view.js';
+import { contextTokensOfEntries, createLiveView, QUEUED_FILE_LINE } from './live-view.js';
 
 
 export type {
@@ -167,6 +173,8 @@ export class Platform {
   private assignmentTask!: ReturnType<typeof createAssignmentTask>;
   private memoryDistillTask!: ReturnType<typeof createMemoryDistillTask>;
   private storage!: Awaited<ReturnType<typeof openNodeSqliteStorage>>;
+  /** Pid file guarding `runtime.db` against a second owner still draining a shutdown (see `runtime-lock.ts`). */
+  private runtimeLock?: RuntimeLock;
   private readonly subscriptions = new Map<string, { listeners: Set<ThreadListener>; seen: Set<string>; stop: () => void }>();
   /**
    * The conversation view (entries, live state, recall index). Built in the constructor because it reads the
@@ -318,6 +326,16 @@ export class Platform {
 
   // ------------------------------------------------------------------ boot
   async start(): Promise<void> {
+    // Before anything opens `runtime.db`: a SIGTERMed predecessor can still be inside a model call and commit
+    // minutes later, and pi-durable would never notice the id space moved under it (D63, D65).
+    this.runtimeLock = await acquireRuntimeLock({
+      file: RUNTIME_LOCK,
+      onWait: (owner, waitedMs) => {
+        if (Math.floor(waitedMs / 1000) % 15 === 0) {
+          log.warn(`waiting ${Math.round(waitedMs / 1000)}s for pid ${owner} to release runtime.db`);
+        }
+      },
+    });
     await this.models.init();
     this.extensions = buildExtensions(this.buildServices());
     this.services = this.buildServices();
@@ -455,7 +473,9 @@ export class Platform {
     this.scheduler.start();
 
     this.harness.closed.then((end) => {
-      if (end.kind === 'failed') log.error('harness failed', end.error);
+      if (end.kind !== 'failed') return;
+      log.error('harness failed', end.error);
+      this.recoverFromStorageFailure(end.error);
     });
     log.info('platform ready');
   }
@@ -480,6 +500,27 @@ export class Platform {
     }
     this.db.close();
     this.memoryDb.close();
+    this.runtimeLock?.release();
+  }
+
+  /**
+   * A storage failure leaves every session unusable: `snapshot()` throws, so `/api/threads` answers 500 and
+   * the whole workspace looks empty until the process restarts. pi-durable has no reopen on a harness, so
+   * the restart is the recovery — hand it to launchd's `KeepAlive` instead of waiting for someone to notice.
+   *
+   * Guarded against a restart storm: a failure that comes back within the window means the data itself is
+   * refusing writes, and exiting again would only loop. The second failure is logged and left in place.
+   */
+  private recoverFromStorageFailure(error: unknown): void {
+    if (!isStorageFailure(error)) return;
+    if (recentSelfRestart(RESTART_GUARD)) {
+      log.error('storage failed again within the restart window; staying up instead of restarting in a loop');
+      return;
+    }
+    markSelfRestart(RESTART_GUARD);
+    log.error('storage failed; exiting so launchd restarts the process with a fresh storage handle');
+    // Let the log line and the guard file reach disk before the process goes away.
+    setTimeout(() => process.exit(1), 50);
   }
 
   get threadService(): ThreadService {
