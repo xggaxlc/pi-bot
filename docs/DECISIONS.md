@@ -1175,3 +1175,30 @@ D46 在系统提示收尾加了一句提醒（让模型自己用 `memory` 工具
 - 后端：`src/domain/cron.ts`、`src/domain/types.ts`、`src/db.ts`、`src/runtime/scheduler.ts`、`src/plugins/schedule.ts`、`src/runtime/live-view.ts`、`src/runtime/platform.ts`、`src/server.ts`
 - 前端：`web/src/components/inspector/ScheduledTasksSection.tsx`、`web/src/components/ScheduleTaskModal.tsx`、`web/src/components/ScheduleRunsDialog.tsx`、`web/src/components/RightTaskPanel.tsx`、`web/src/components/ChatArea.tsx`、`web/src/components/Sidebar.tsx`、`web/src/App.tsx`
 - 测试：`test/cron.test.ts`（7 条单测）+ `test/scheduler.test.ts`（6 条端到端集成测试）。
+
+---
+
+## D63 · 2026-11-07 · release 重启必须等旧进程退出：`durable_metadata.next_id` 漂移会让全部会话失效
+
+### 背景
+2026-11-07 18:43 release `7c334f2` 之后，18:55 起**所有 bot 的聊天记录在前端消失**，发消息报 `Session failed after a storage error; close and reopen it`。实际数据完好（`runtime.db` 里 62 conversations / 17369 entries，`quick_check ok`）。
+
+### 根因
+1. pi-durable 的 `SqliteStorage` 在实例内维护内存 `nextId`（`mintId()` 自增）。`commit()` 只做单向同步：写回 `durable_metadata.next_id = max(库值, 本批最大 id + 1)`，但**不把库里的值吸收回内存**（`dist/storage/sqlite/storage.js` 中 `this.nextId = Math.max(this.nextId, candidateNextId)`）。
+2. `launchctl kickstart -k` 先发 SIGTERM，旧进程仍可能继续提交。本次旧进程在 18:55 才落库 conversation `35432` + document `35433..35447`，并把 `next_id` 推到 `35448`。
+3. 新进程 18:43:44 已经读到旧值 `35432`，内存 `nextId` 从此落后；18:55:15 第一次写入就撞 `ID 35432 already belongs to conversation`。
+4. 该错误把 harness 标成 `SessionFailed`（永久不健康），`snapshot()` 抛错 → `GET /api/threads` 500 → 前端所有 bot 的会话列表变空，看起来像"聊天记录都没了"。
+
+### 决定
+1. `scripts/release.sh` 第 5 步：kickstart 前记录 `lsof -tiTCP:$PORT -sTCP:LISTEN` 的 PID，kickstart 后**等这些 PID 全部消失**再轮询健康（上限 30s，超时只 WARN）。新旧进程不得同时持有 `runtime.db`。
+2. 恢复路径固定为「备份 `runtime.db` → `launchctl kickstart -k`」：storage 已经 close，只能重开进程；重开后 `next_id` 从库里正确读回（本次为 `35448`），**不需要改数据**。
+3. 不做兼容式补丁：不去 patch `node_modules` 的内存 `nextId`，也不写"打开后检测漂移再改库"（storage 在 open 时就把值读进内存，之后改库无效）。
+
+### 已知残余风险
+- 旧进程超过 30s 不退（长任务不响应 SIGTERM）时重叠窗口依然存在，脚本只告警。
+- storage failed 后进程无法自愈（harness 没有 reopen API），必须重启；后续可考虑在该错误上 `process.exit(1)`，交给 launchd `KeepAlive` 拉起。
+
+### 验证
+- `bash -n scripts/release.sh`、`bash scripts/release.sh --dry-run` 均通过。
+- 备份 `~/.pi-bot/backup/runtime-20261107-191401.db`（`pragma quick_check` = ok）。
+- 19:14:06 kickstart 后 `/api/threads` 200，`observing 10 thread(s)`；`/api/threads/2` 返回 500 条历史消息（窗口上限）。

@@ -250,9 +250,36 @@ fi
 # ---------------------------------------------------------------- 5. restart + verify
 step "5/5 restart via launchd"
 UID_NUM="$(id -u)"
+
+# Remember the listeners before the restart. `kickstart -k` sends SIGTERM first, and the old process
+# keeps committing until it is gone: if the new process reads `durable_metadata.next_id` in that
+# window, it starts with an id the old process is about to consume. Nothing re-reads the row later,
+# so every following write dies with `ID <n> already belongs to <type>` and the whole session turns
+# unusable (`/api/threads` 500, every bot looks empty). Wait the old listeners out before probing.
+OLD_PIDS="$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true)"
+wait_for_old_listeners() {
+  local waited=0 pid alive
+  while [ "$waited" -lt 30 ]; do
+    alive=""
+    for pid in $OLD_PIDS; do
+      kill -0 "$pid" 2>/dev/null && alive=1
+    done
+    [ -z "$alive" ] && return 0
+    sleep 1
+    waited=$((waited + 1))
+  done
+  printf 'WARN: old listener pid(s) %s still alive after 30s; the restart may overlap it\n' \
+    "$(echo $OLD_PIDS | tr ' ' ',')" >&2
+  return 0
+}
+
 if launchctl print "gui/${UID_NUM}/${LABEL}" >/dev/null 2>&1; then
   launchctl kickstart -k "gui/${UID_NUM}/${LABEL}" || die "launchctl kickstart failed"
   info "kickstarted gui/${UID_NUM}/${LABEL}"
+  if [ -n "$OLD_PIDS" ]; then
+    wait_for_old_listeners
+    info "old listener exited; the new process owns :$PORT alone"
+  fi
 else
   printf '\nWARN: launchd agent %s is not loaded — nothing was restarted.\n' "$LABEL" >&2
   printf 'The worktree is at %s but the running process is still the OLD code.\n' \
