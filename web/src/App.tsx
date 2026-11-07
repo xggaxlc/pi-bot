@@ -126,6 +126,10 @@ export default function App() {
   useEffect(() => {
     if (!activeBotId) return;
 
+    // 切 Bot：上一个话题的「更早的消息未加载」不能挂到新会话上（detail 回来之前也不许闪）。
+    // 只清这个标记、不清 entries：正文明沿用旧会话直到 detail 到达，避免切换瞬间闪空。
+    setTranscriptTruncated(false);
+
     let isMounted = true;
 
     async function initConversation() {
@@ -428,6 +432,8 @@ export default function App() {
         body: {},
       });
       setEntries([]);
+      // 新话题从空开始：上一个话题被截断过，「更早的消息未加载」不能留在空窗口上。
+      setTranscriptTruncated(false);
       setLiveState(null);
       // reset 开了一个新话题：侧边栏的列表要跟着重拉，否则「当前」还停在旧段上。
       await loadTopics();
