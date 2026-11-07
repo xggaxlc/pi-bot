@@ -45,7 +45,10 @@ app.get('/api/bootstrap', async (c) => {
     plugins: loadPluginsFile(),
     security: loadSecurityPolicy(),
     securityPresets: SECURITY_PRESETS,
-    settings: { compaction: loadCompactionSettings() },
+    settings: {
+      compaction: loadCompactionSettings(),
+      values: resolveSettings().values,
+    },
     statuses: platform.botStatuses(),
     limits: DEFAULTS,
   });

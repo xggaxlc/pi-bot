@@ -78,6 +78,7 @@ export default function App() {
   // 弹窗状态
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [compaction, setCompaction] = useState<CompactionPolicy>(DEFAULT_COMPACTION);
+  const [globalSettingsValues, setGlobalSettingsValues] = useState<Record<string, unknown>>({});
   const [editingBot, setEditingBot] = useState<BotConfig | null>(null);
   const [createBotOpen, setCreateBotOpen] = useState(false);
   /** 模板列表：来自 bootstrap，删/改名后重拉（另一个窗口靠 `settings` 全局事件，D45）。 */
@@ -107,6 +108,7 @@ export default function App() {
       setAvailableModels(data.models || []);
       setBotStatuses(data.statuses || {});
       if (data.settings?.compaction) setCompaction(data.settings.compaction);
+      if (data.settings?.values) setGlobalSettingsValues(data.settings.values);
 
       // 默认选中第一个活跃 Bot
       if (!activeBotId && data.bots && data.bots.length > 0) {
@@ -699,6 +701,15 @@ export default function App() {
     [tasks],
   );
 
+  // 计算当前 Bot 的「展示思考过程」有效值：Bot override 优先，其次全局，默认 true。
+  const activeShowThinking = useMemo(() => {
+    const botOverride = activeBot?.overrides?.['ui.showThinking'];
+    if (typeof botOverride === 'boolean') return botOverride;
+    const globalVal = globalSettingsValues['ui.showThinking'];
+    if (typeof globalVal === 'boolean') return globalVal;
+    return true;
+  }, [activeBot, globalSettingsValues]);
+
   return (
     <TooltipProvider delayDuration={120} skipDelayDuration={300}>
       <div className="flex h-full h-[100dvh] w-full overflow-hidden bg-white text-zinc-900 font-sans relative">
@@ -738,6 +749,7 @@ export default function App() {
           liveState={liveState}
           tasks={tasks}
           approvals={approvals}
+          showThinking={activeShowThinking}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onSendMessage={handleSendMessage}
           onResetThread={handleResetThread}

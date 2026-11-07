@@ -80,6 +80,8 @@ interface ChatAreaProps {
   onDecideApproval?: (id: string, decision: 'allow' | 'deny' | 'always') => Promise<void>;
   /** 右栏「历史话题」的数据与回调；不传则整个区块不渲染。 */
   topicsPanel?: TopicsPanelData;
+  /** 是否展示思考过程折叠卡片（全局与 Bot 覆盖计算后的结果，默认 true）。 */
+  showThinking?: boolean;
 }
 
 export const ChatArea: React.FC<ChatAreaProps> = ({
@@ -102,6 +104,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onEditQueue,
   onDecideApproval,
   topicsPanel,
+  showThinking = true,
 }) => {
   const [pendingFiles, setPendingFiles] = useState<Array<{ id: string; file: File; kind: AttachmentKind; previewUrl?: string; shrunk?: boolean }>>([]);
   const [attachError, setAttachError] = useState('');
@@ -939,7 +942,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
                       {isExpanded && (
                         <div className="p-3 bg-white border-t border-zinc-100 text-zinc-700 text-xs max-h-60 overflow-y-auto">
-                          <MessageRenderer content={entry.text} allBots={allBots} onSelectBot={onSelectBot} />
+                          <MessageRenderer
+                            content={entry.text}
+                            allBots={allBots}
+                            onSelectBot={onSelectBot}
+                            showThinking={showThinking}
+                          />
                         </div>
                       )}
                     </div>
@@ -1019,6 +1027,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                           content={entry.text}
                           allBots={allBots}
                           onSelectBot={onSelectBot}
+                          showThinking={showThinking}
                         />
                       </div>
                     </div>
@@ -1100,6 +1109,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       isStreaming={true}
                       allBots={allBots}
                       onSelectBot={onSelectBot}
+                      showThinking={showThinking}
                     />
 
                     {liveState.tools && liveState.tools.length > 0 && (

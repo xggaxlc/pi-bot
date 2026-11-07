@@ -38,6 +38,10 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
   const [concurrencyDraft, setConcurrencyDraft] = useState('');
   /** 全局并发上限（用于提示文本与 placeholder）。 */
   const [globalConcurrency, setGlobalConcurrency] = useState(2);
+  /** 全局思考过程展示设置（用于 placeholder 提示）。 */
+  const [globalShowThinking, setGlobalShowThinking] = useState(true);
+  /** 当前 Bot 的思考过程展示覆盖草稿：'inherit' | 'show' | 'hide'。 */
+  const [showThinkingDraft, setShowThinkingDraft] = useState<'inherit' | 'show' | 'hide'>('inherit');
   /** 全局默认模型（`values['model.default']`）；空串表示自动挑选。模型不再在 Bot 里选。 */
   const [globalModel, setGlobalModel] = useState('');
   /** 只读技能清单：本 Bot 私有那一半。共享的一半在设置面板里看。 */
@@ -87,11 +91,23 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
         } else {
           setConcurrencyDraft('');
         }
+
+        const fallbackThinking = settings.schema?.find((s) => s.key === 'ui.showThinking')?.default !== false;
+        const globalThinking = (settings.defaults?.['ui.showThinking'] ?? fallbackThinking) !== false;
+        setGlobalShowThinking(globalThinking);
+        const thinkingOverride = settings.overrides?.['ui.showThinking'];
+        if (typeof thinkingOverride === 'boolean') {
+          setShowThinkingDraft(thinkingOverride ? 'show' : 'hide');
+        } else {
+          setShowThinkingDraft('inherit');
+        }
       })
       .catch(() => {
         if (!cancelled) {
           setGlobalConcurrency(2);
           setConcurrencyDraft('');
+          setGlobalShowThinking(true);
+          setShowThinkingDraft('inherit');
         }
       });
 
@@ -169,6 +185,10 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
           body: {
             overrides: {
               'runtime.concurrency': concurrencyValue,
+              'ui.showThinking':
+                showThinkingDraft === 'inherit'
+                  ? null
+                  : showThinkingDraft === 'show',
             },
           },
         }),
@@ -350,6 +370,36 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                     />
                     <p className="mt-1 text-[11px] text-zinc-400 leading-relaxed">
                       该 Bot 同时执行的任务上限（范围 1–10）。留空则跟随全局设置（当前：{globalConcurrency}）。
+                    </p>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label htmlFor="edit-bot-show-thinking" className="font-medium text-zinc-700">
+                        思考过程展示
+                      </label>
+                      {showThinkingDraft !== 'inherit' && (
+                        <button
+                          type="button"
+                          onClick={() => setShowThinkingDraft('inherit')}
+                          className="text-[11px] text-zinc-500 hover:text-zinc-700 hover:underline cursor-pointer"
+                        >
+                          重置为跟随全局（默认 {globalShowThinking ? '展示' : '隐藏'}）
+                        </button>
+                      )}
+                    </div>
+                    <select
+                      id="edit-bot-show-thinking"
+                      value={showThinkingDraft}
+                      onChange={(e) => setShowThinkingDraft(e.target.value as 'inherit' | 'show' | 'hide')}
+                      className="w-full px-3 py-2 rounded-xl border border-zinc-200 bg-zinc-50/60 text-xs outline-none focus-visible:border-zinc-400 focus-visible:ring-2 focus-visible:ring-zinc-100 cursor-pointer"
+                    >
+                      <option value="inherit">跟随全局设置（当前默认：{globalShowThinking ? '展示' : '隐藏'}）</option>
+                      <option value="show">强制展示思考过程</option>
+                      <option value="hide">强制隐藏思考过程</option>
+                    </select>
+                    <p className="mt-1 text-[11px] text-zinc-400 leading-relaxed">
+                      是否在聊天中展示该 Bot 的深度思考折叠卡片。
                     </p>
                   </div>
 
