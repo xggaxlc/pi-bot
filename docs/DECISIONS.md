@@ -513,3 +513,19 @@
   - **为什么必填而不是默认 `tool`**：这张表存在的目的就是回答「这个 Bot 派活前自己查没查」，默认值会让 UI 的搜索被静默记成 Bot 的行为——审计数据一旦错标就再也分不清了。新增调用方必须显式选择。
 - **决定 4（`edit` 撤销回归）**：`UNDOABLE_OPS` 恢复为 `{add, replace, remove, edit}`；`search` 仍拒绝（它的 `before`/`after` 永远为空，撤销会把记忆文件清空）。
 - **验收（`test/memory-closing-audit.test.ts`，7 条）**：① 提示词含收尾记忆指令且在交付要求之后；② 一次检索恰好一行 `op='search'`、`before`/`after` 空、整行不含查询词；③ 搜索行不可撤销；④ `via=tool` 与 `via=http` 各写一行且可区分；⑤ 2500 条 → 裁剪 → 搜被裁文本得提示、搜保留文本无提示；⑥ `edit` 撤销后文件回到保存前；⑦ **用户消息不重冻、`reset` 仍重冻**。**能红**：把 `refreshMemory` 加回 `sendUserMessage` → ⑦红；删掉窗口提示 → ⑤红；`edit` 移出白名单 → ⑥红；`source` 去掉 `via` → ②④红。
+
+### D48. Work 聚合的最小形态：先抽 `WorkService`（第 1 步，纯移动）
+- **日期**：2026-11-07
+- **背景**：D40 定了「Work 是聚合根、看板是投影」，但一步做到位要动写入顺序、任务会话、深度来源，风险大。这里只做**第 1 步**：把看板任务这一摊从 `Platform` 里搬出去，行为逐项不变（用户可见为零）。
+- **最小形态（不新建表）**：`Work` 仍然是**已有的 `bot.db.tasks` 行**，四段隐式协议（看板 id / `app.assignment` / `assign:<id>` / `report:<id>`）**原样保留**为"从行推导"的事实，不落成新字段。理由：今天没有第二个消费者需要这几段协议，先抽边界；真正的原因（写入顺序、worker 会话、深度）留到第 2 步。
+- **权威划分（写死的规则，不看代码猜）**：
+  - **行是产品状态的权威**：`queued/running/completed/failed/cancelled/timeout` 与 `progress` 文案只由 `WorkService` 写；
+  - **harness 是运行状态的权威**：`inspect()` / `abortTask()` / `submissionByRequest()` 的结果不抄进行里（除了 `runtimeTaskId` 这个指针）；启动对账 `reconcileBoardTasks` 就是把两者对齐的那一次。
+  - **不把 phase 或 submission 状态抄进行里**：`assignment.ts` 的 phase 与 submission 的 `queued/placed/unanswered` 是运行期事实，落到行上会变成第二份需要同步的状态（这正是 D38「progress 所有权」那条坑的根源）。
+- **本次范围（`src/runtime/work.ts`）**：`markTaskDriver` / `clearTaskDriver` / `dispatchDepth` / `assignTask` / `messageTask`（含私有 `admitTaskMessage`）/ `cancelTask` / `updateTaskProgress` / `reconcileBoardTasks` / `tasks`。实现**原样搬**，只把接收者从 `this.*` 换成 `this.deps.*`（`harness` / `assignmentTask` 用 getter，因为它们 `start()` 之后才存在）。`Platform` 保留同名方法，方法体是一行委托。
+- **不迁（留给 Platform）**：`subscribe`（连 harness watch + SSE）、`sendUserMessage` / `abortThread` / 队列项 steer·edit·cancel（用户 DM 路径）、`ensureDmThread` / `resetThread` / `refreshMemory`、审批 / 技能 / 设置 / Bot 存取、`sendBotMessage` / `reportToUser`（不是 Work）。
+- **ThreadQuery 这次不建**：`transcript*` / `topics` / `liveState` / `sessionRead` 是读模型，而 P1 会决定「任务详情读哪里」（worker 会话 vs DM），现在抽出来大概率要返工。等 P1 定形态再抽。
+- **验收**：`npm test` 121/121（与搬迁前逐条相同）；两条 typecheck 全绿；`platform.ts` 2031 → 1713 行，`work.ts` 432 行。
+
+### D47 之后的两条边界补记（同批）
+- **`PUT /api/user-profile` 必须重冻**：`<user-profile>` 渲染的是 `app.memory.user` 的冻结值，D47 去掉了「每条用户消息重冻」之后，用户改档案若不重冻就永远到不了任何会话 —— 所以 `Platform.saveUserProfile` 改成 async，写完对所有会话各刷一次（与 `PATCH /api/bots/:id` 同一套循环），失败只 warn。

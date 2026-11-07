@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context, JsonValue } from '@earendil-works/chord';
-import { ConversationBusy, Harness, createRegistry, InboxDoc } from '@earendil-works/pi-durable';
+import { Harness, createRegistry, InboxDoc } from '@earendil-works/pi-durable';
 import type { Conversation, ConversationId, ConversationView, Cursor, EntryId, EntryRecord, Extension, Submission, SubmissionId, TaskId, Tx } from '@earendil-works/pi-durable';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
@@ -22,7 +22,7 @@ import {
 import type { Skill, SkillCatalog, SkillReadResult } from '../domain/skills.js';
 import { estimateTokens, loadCompactionSettings, reserveFromTrigger, saveCompactionSettings } from '../domain/compaction.js';
 import type { CompactionPolicy } from '../domain/compaction.js';
-import { getSpec, resolveSettings, triggerTokensForModel, writeBotOverrides, writeGlobalSettings, writeModelCompaction } from '../domain/settings.js';
+import { getSpec, triggerTokensForModel, writeBotOverrides, writeGlobalSettings, writeModelCompaction } from '../domain/settings.js';
 import { savePluginsFile } from '../domain/plugins.js';
 import type { PluginsFile } from '../domain/plugins.js';
 import { saveSecurityPolicy } from '../domain/security.js';
@@ -40,6 +40,7 @@ import { createMigrations } from './migrations.js';
 import { AppThread, AppThreadIndex } from './docs.js';
 import type { ThreadDoc } from './docs.js';
 import { EventBus } from './events.js';
+import { WorkService } from './work.js';
 import { conversationIdOf, conversationKey, entryIdOf } from './ids.js';
 import { ModelManager } from './models.js';
 import type { PluginServices } from './services.js';
@@ -78,7 +79,6 @@ export function isHandoffRequest(requestId: string | undefined): boolean {
 }
 
 /** Board rows in these states are history: they must never set a dispatch depth (same four as assignment.ts). */
-const TERMINAL_TASK_STATUSES: readonly BoardTask['status'][] = ['completed', 'failed', 'cancelled', 'timeout'];
 
 /**
  * Display order for the chat window: `anchorSeq ?? seq`, and on a tie the divider (the one carrying
@@ -180,6 +180,8 @@ export class Platform {
    * stores created there; the few points where `Platform` feeds or clears its caches stay explicit.
    */
   private readonly live: ReturnType<typeof createLiveView>;
+  /** Board + harness-task domain (D48, step 1): the logic lives in `work.ts`, `Platform` only delegates. */
+  private readonly work: WorkService;
   private readonly migrations: ReturnType<typeof createMigrations>;
   private readonly approvals: ReturnType<typeof createApprovals>;
   private services!: PluginServices;
@@ -204,6 +206,22 @@ export class Platform {
       models: this.models,
       memoryDb: this.memoryDb,
       threads: { botIdOf: (conversationId) => this.threads.botIdOf(conversationId) },
+    });
+    const self = this;
+    this.work = new WorkService({
+      db: this.db,
+      store: this.store,
+      events: this.events,
+      // `threads`, the harness and the assignment task only exist once `start()` has run, so both are reached
+      // through getters rather than captured here.
+      get threads() {
+        return self.threads;
+      },
+      harness: () => this.harness,
+      assignmentTask: () => this.assignmentTask,
+      whoIs: (conversationId) => this.whoIs(conversationId),
+      ensureDmThread: (botId) => this.ensureDmThread(botId),
+      refreshBeforeDispatch: (conversationId) => this.refreshBeforeDispatch(conversationId),
     });
   }
 
@@ -1213,46 +1231,18 @@ export class Platform {
   }
 
   // ------------------------------------------------------------------ tasks
-  /** conversationId → 正在驱动它的看板任务 id（由 assignment 的 run 阶段登记，见 `markTaskDriver`）。 */
-  private readonly taskDriver = new Map<string, string>();
-
-  /**
-   * The board task driving the current run of a conversation, if there is one. The assignment's run phase
-   * registers itself before it submits the hand-off and clears it when it stops waiting, so a tool called from
-   * inside that run can tell which task it is working on.
-   */
+  // Board rows and harness tasks are `WorkService`'s business (D48). These one-line delegations keep every call
+  // site — routes, plugin services, the assignment task — byte-identical to before the extraction.
   markTaskDriver(conversationId: string, taskId: string): void {
-    this.taskDriver.set(conversationId, taskId);
+    this.work.markTaskDriver(conversationId, taskId);
   }
 
   clearTaskDriver(conversationId: string, taskId: string): void {
-    // Only the task that registered may clear it: a later task may already own the conversation.
-    if (this.taskDriver.get(conversationId) === taskId) this.taskDriver.delete(conversationId);
+    this.work.clearTaskDriver(conversationId, taskId);
   }
 
-  /**
-   * 1 + the depth of the task driving `fromConversationId` — the number a child hand-off gets.
-   *
-   * Resolution order (D36): the registered driver task → the newest non-terminal board task that runs in this
-   * conversation (covers a restart, where the map is empty) → 0, i.e. depth 1 for a user-driven conversation.
-   */
   dispatchDepth(fromConversationId: string): number {
-    const registered = this.taskDriver.get(fromConversationId);
-    const registeredTask = registered ? this.db.getTask(registered) : undefined;
-    // A registration can outlive its task: the run phase clears it in a `finally` now, but a task that ended
-    // *before* that fix (or any path that skipped the clear) would keep this conversation permanently deep —
-    // a chain tail at `runtime.maxDepth` would then refuse every hand-off until a restart. Only a live row counts.
-    const live = registeredTask && !TERMINAL_TASK_STATUSES.includes(registeredTask.status) ? registeredTask : undefined;
-    const driver =
-      live ??
-      // Fallback: the conversation's newest non-terminal task. `limit: 500` is `listTasks`' page size cap (the
-      // board is a display list, not a scan API): with more than 500 non-terminal rows the oldest are not seen,
-      // so a very busy platform could under-report the depth by one level. Terminal rows never reach this list.
-      this.db
-        .listTasks({ status: ['queued', 'running'], limit: 500 })
-        .filter((task) => task.conversationId === fromConversationId)
-        .sort((a, b) => b.createdAt - a.createdAt)[0];
-    return (driver?.depth ?? 0) + 1;
+    return this.work.dispatchDepth(fromConversationId);
   }
 
   async assignTask(input: {
@@ -1262,236 +1252,16 @@ export class Platform {
     spec: string;
     priority?: BoardTask['priority'];
   }): Promise<{ ok: boolean; message: string; task?: BoardTask }> {
-    // 平级协作：任何 Bot 都能给任何 Bot 派活，没有权限层级。
-    const { bot: fromBot } = await this.whoIs(input.fromConversationId);
-    const target = this.store.getBot(input.toBotId);
-    if (!target) {
-      const candidates = this.store.listBots().map((bot) => bot.id);
-      return { ok: false, message: `未知 Bot「${input.toBotId}」。可用：${candidates.join(', ')}` };
-    }
-    // 护栏只有两条：不能派给自己、不能超过 runtime.maxDepth。
-    if (target.id === fromBot.id) {
-      return { ok: false, message: '不能把任务派给自己。' };
-    }
-    if (!input.title.trim() || !input.spec.trim()) {
-      return { ok: false, message: 'title 和 spec 不能为空。' };
-    }
-
-    // One settings read for the whole dispatch: the guard rails below and the timeout further down share it, so
-    // wiring them costs no extra yaml read (and needs no cache to invalidate after a save).
-    const settings = resolveSettings(target.id).values;
-    const configured = (key: string, fallback: number, min: number): number => {
-      const value = Number(settings[key]);
-      return Number.isFinite(value) && value >= min ? Math.floor(value) : fallback;
-    };
-    // 委派深度 = 驱动本次 run 的**看板任务**的 depth + 1（D36）。以前读的是发起方 DM 的 `AppThread.depth`，
-    // 而 DM 文档写死 0、永不更新 → 从 DM 派活永远是 1，`runtime.maxDepth` 成了死代码（生产 163 条全 1）。
-    const depth = this.dispatchDepth(input.fromConversationId);
-    // `runtime.maxDepth` / `runtime.concurrency` are global-only settings (`overridable: false`), so the setting
-    // wins and the per-bot fields are only a fallback for a value the settings layer cannot read.
-    const maxDepth = configured(
-      'runtime.maxDepth',
-      Math.min(fromBot.maxDepth ?? DEFAULTS.maxDepth, target.maxDepth ?? DEFAULTS.maxDepth),
-      1,
-    );
-    if (depth > maxDepth) {
-      // 拒绝在这里就返回：不建 board 行、不落任何任务。
-      return { ok: false, message: `协作链深度已达上限 ${maxDepth}（当前 depth ${depth}）。请自己完成，或把任务拆小。` };
-    }
-    // 记忆工具只改磁盘，`app.memory` 是**冻结**的快照；重冻只发生在提示词本来就要变的时刻（reset / 压缩 /
-    // 改设置或人设 / 用户改记忆，见 D47），派活不经过那些路径（D37）。这里在投递前重冻一次，目标 Bot 才能
-    // 看见刚写下的坑。失败只 warn：不阻断派活。
-    try {
-      const targetDm = await this.ensureDmThread(target.id);
-      await this.refreshBeforeDispatch(String(targetDm.id));
-    } catch (error) {
-      log.warn(`refreshing ${target.id}'s memory before dispatch failed`, error);
-    }
-
-    const running = this.db.countRunning(target.id);
-    const limit = configured('runtime.concurrency', target.concurrency ?? DEFAULTS.concurrency, 1);
-    if (running >= limit) {
-      return { ok: false, message: `${target.id} 已经有 ${running} 个任务在跑（并发上限 ${limit}）。稍后再派，或先取消一个。` };
-    }
-
-    const taskId = `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
-    const board: BoardTask = {
-      id: taskId,
-      title: input.title,
-      spec: input.spec,
-      priority: input.priority ?? 'normal',
-      status: 'queued',
-      fromBotId: fromBot.id,
-      fromConversationId: input.fromConversationId,
-      toBotId: target.id,
-      conversationId: null,
-      runtimeTaskId: null,
-      depth,
-      progress: '排队中',
-      result: '',
-      error: '',
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-      completedAt: null,
-    };
-    this.db.upsertTask(board);
-    this.events.publish({ type: 'task', data: board });
-
-    // The wall clock is the executor's working budget, so it follows the executor's settings
-    // (`runtime.taskTimeoutMin`), not whoever dispatched the task.
-    const assignedTimeout = Number(settings['runtime.taskTimeoutMin']);
-    const assignmentInput: AssignmentInput = {
-      taskId,
-      title: input.title,
-      spec: input.spec,
-      fromBotId: fromBot.id,
-      fromConversationId: input.fromConversationId,
-      timeoutMin: Number.isFinite(assignedTimeout) && assignedTimeout > 0 ? assignedTimeout : DEFAULTS.taskTimeoutMin,
-    };
-
-    try {
-      const runtimeTaskId = await this.harness.commit(async (tx) => {
-        const id = await tx.createTask(this.assignmentTask, assignmentInput, {
-          ownership: { kind: 'conversation' },
-          conversationId: conversationIdOf(input.fromConversationId),
-          background: true,
-        });
-        return String(id);
-      }, ctx);
-      this.db.upsertTask({ ...board, runtimeTaskId, status: 'running', progress: '已派发，等待接单', updatedAt: Date.now() });
-    } catch (error) {
-      this.db.upsertTask({
-        ...board,
-        status: 'failed',
-        error: error instanceof Error ? error.message : String(error),
-        updatedAt: Date.now(),
-      });
-      return { ok: false, message: `派发失败：${error instanceof Error ? error.message : String(error)}` };
-    }
-
-    // A task card in the delegator's thread so the hand-off is visible in the transcript. The
-    // executor needs no card of its own: it runs on the spec as its user message.
-    const delegator = await this.harness.conversation(conversationIdOf(input.fromConversationId), ctx);
-    await delegator?.submit(
-      {
-        type: 'write',
-        entry: {
-          kind: 'app.task-card',
-          data: {
-            taskId,
-            to: target.id,
-            title: input.title,
-            status: this.db.getTask(taskId)?.status ?? 'queued',
-            at: Date.now(),
-          },
-        },
-      },
-      ctx,
-    );
-
-    return {
-      ok: true,
-      message: `任务 #${taskId} 已派给 ${target.id}（「${input.title}」）。完成或失败时会自动回到这个会话，你可以继续做别的事。`,
-      task: this.db.getTask(taskId),
-    };
+    return this.work.assignTask(input);
   }
 
-  async messageTask(input: { taskId: string; text: string; mode: 'steer' | 'followUp' | 'interrupt'; fromBotId: string }): Promise<{ ok: boolean; message: string }> {
-    const task = this.db.getTask(input.taskId);
-    if (!task) return { ok: false, message: `没有任务 ${input.taskId}` };
-    if (!input.text.trim()) return { ok: false, message: '内容不能为空' };
-    if (task.status === 'completed' || task.status === 'cancelled' || task.status === 'failed') {
-      return { ok: false, message: `任务 #${task.id} 已结束（${task.status}），如需继续请新建任务。` };
-    }
-    if (!task.conversationId) {
-      return { ok: false, message: `任务 #${task.id} 还没开始执行，稍后再试。` };
-    }
-    const conversation = await this.harness.conversation(conversationIdOf(task.conversationId), ctx);
-    if (!conversation) return { ok: false, message: '任务会话不存在' };
-    // Same reason as `sendUserMessage`: this conversation was opened by id, not handed out by `ensureDmThread`.
-    await this.threads.ensureMaxTurns(task.conversationId);
-
-    // The task runs in the bot's chat dm, which the user and the other bots share, so an interrupt must not
-    // abort it: `Conversation.abort()` withdraws every queued input and would cut off the user's own run.
-    // Withdraw only this task's hand-off while it is still queued. Once placed it cannot be withdrawn, so the
-    // new text steers the run (and queues behind it when a steer is refused between tool rounds).
-    if (input.mode === 'interrupt') {
-      // `submissionByRequest` is a `Tx` read, not a `Harness` method: look the hand-off up in a read-only commit
-      // (no writes before it, so no `ReadAfterWrite`), then withdraw it through `Harness.abortSubmission`.
-      const conversationId = conversationIdOf(task.conversationId);
-      const handoffId = await this.harness.commit(async (tx) => {
-        const record = await tx.submissionByRequest(conversationId, `assign:${task.id}`);
-        // Only a queued hand-off is worth withdrawing; a placed one is answered `already_placed` below.
-        return record?.status === 'queued' ? record.id : undefined;
-      }, ctx);
-      const outcome = handoffId ? await this.harness.abortSubmission(handoffId, ctx, conversationId) : 'not_found';
-      const withdrawn = outcome === 'aborted';
-      const mode = withdrawn ? 'followUp' : 'steer';
-      const { submission, used } = await this.admitTaskMessage(conversation, input, mode, ctx);
-      this.updateTaskProgress(task.id, withdrawn ? '收到改口指令（原派发已撤回）' : '收到改口指令（干预执行中）');
-      return {
-        ok: true,
-        message: withdrawn
-          ? `已撤回任务 #${task.id} 排队中的派发（原指令未执行），新指令已投递（submission ${submission.id}）。注意：该任务会以「未完成」收尾。`
-          : used === 'steer'
-            ? `无法中断已开始的执行，已改为干预：任务 #${task.id} 会在当前工具轮结束后看到新指令（submission ${submission.id}）。`
-            : `无法中断已开始的执行，已改为补充要求：任务 #${task.id} 当前轮次结束后再处理（submission ${submission.id}）。`,
-      };
-    }
-
-    await this.refreshBeforeDispatch(task.conversationId);
-    const { submission } = await this.admitTaskMessage(
-      conversation,
-      input,
-      input.mode === 'followUp' ? 'followUp' : 'steer',
-      ctx,
-    );
-    this.updateTaskProgress(task.id, input.mode === 'steer' ? '收到改口指令' : '收到补充要求');
-    return {
-      ok: true,
-      message: `已投递到任务 #${task.id}（${input.mode}，submission ${submission.id}）。${
-        input.mode === 'steer' ? '它会在当前工具轮结束后看到。' : ''
-      }`,
-    };
-  }
-
-  /**
-   * Admit one instruction into the task's dm, preferring `mode` and falling back to `followUp` when a steer
-   * is refused (a run that is not at a tool boundary cannot be steered). Never aborts the conversation.
-   */
-  private async admitTaskMessage(
-    conversation: Conversation,
-    input: { taskId: string; text: string; fromBotId: string },
-    mode: 'steer' | 'followUp',
-    context: Context,
-  ): Promise<{ submission: Submission; used: 'steer' | 'followUp' }> {
-    const send = (whenBusy: 'steer' | 'followUp') =>
-      conversation.submit(
-        {
-          type: 'input',
-          content: input.text,
-          whenBusy,
-          // Structured hand-off so the executor sees the bot-message card, same shape as sendBotMessage.
-          entry: {
-            kind: 'app.bot-message',
-            data: {
-              from: input.fromBotId,
-              to: this.db.getTask(input.taskId)?.toBotId ?? '',
-              text: input.text,
-              direction: 'request',
-              taskId: input.taskId,
-              at: Date.now(),
-            },
-          },
-        },
-        context,
-      );
-    try {
-      return { submission: await send(mode), used: mode };
-    } catch (error) {
-      if (mode !== 'steer' || !(error instanceof ConversationBusy)) throw error;
-      return { submission: await send('followUp'), used: 'followUp' };
-    }
+  async messageTask(input: {
+    taskId: string;
+    text: string;
+    mode: 'steer' | 'followUp' | 'interrupt';
+    fromBotId: string;
+  }): Promise<{ ok: boolean; message: string }> {
+    return this.work.messageTask(input);
   }
 
   /**
@@ -1560,68 +1330,11 @@ export class Platform {
   }
 
   async cancelTask(input: { taskId: string; reason: string; fromBotId: string }): Promise<{ ok: boolean; message: string }> {
-    const task = this.db.getTask(input.taskId);
-    if (!task) return { ok: false, message: `没有任务 ${input.taskId}` };
-    // A finished task is history: cancelling it again must not overwrite its result or final status.
-    if (task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled' || task.status === 'timeout') {
-      return { ok: false, message: `任务 #${task.id} 已结束（${task.status}），不能再取消。` };
-    }
-    if (!task.runtimeTaskId) {
-      this.db.upsertTask({ ...task, status: 'cancelled', progress: '已取消（未启动）', updatedAt: Date.now(), completedAt: Date.now() });
-      return { ok: true, message: `任务 #${task.id} 已在排队阶段取消。` };
-    }
-    // The hand-off that carries the spec is a *conversation submission*, and `abortTask` below only aborts the
-    // task wrapper: a queued submission used to run anyway, so a "cancelled" task still cost a full model run
-    // and produced a result (measured). Withdraw it first, by request id, before touching the task.
-    // `Conversation.abort()` is not an option: the dm is shared, it would drop the user's own queued input too.
-    // Same lookup as `messageTask`'s interrupt branch: `submissionByRequest` is a `Tx` read, so it runs in a
-    // read-only commit (no writes before it, so no `ReadAfterWrite`).
-    let handoff: 'aborted' | 'already_placed' | 'settled' | 'not_found' = 'not_found';
-    if (task.conversationId) {
-      const conversationId = conversationIdOf(task.conversationId);
-      const handoffId = await this.harness.commit(async (tx) => {
-        const record = await tx.submissionByRequest(conversationId, `assign:${task.id}`);
-        return record?.id;
-      }, ctx);
-      // `aborted` = the queued input is withdrawn; `already_placed` = the run took it and this round cannot be
-      // stopped; `settled`/`not_found` = nothing left to withdraw (already ran, or never dispatched).
-      if (handoffId !== undefined) handoff = await this.harness.abortSubmission(handoffId, ctx, conversationId);
-    }
-
-    await this.harness.abortTask(Number(task.runtimeTaskId) as TaskId, ctx);
-    this.db.upsertTask({
-      ...task,
-      status: 'cancelled',
-      progress:
-        handoff === 'aborted'
-          ? '已取消（排队中的派发已撤回）'
-          : handoff === 'already_placed'
-            ? '已取消（该任务已在执行，无法撤回当前这一轮）'
-            : input.reason
-              ? `已取消：${input.reason}`
-              : '已取消',
-      updatedAt: Date.now(),
-      completedAt: Date.now(),
-    });
-    this.events.publish({ type: 'task', data: this.db.getTask(task.id)! });
-    if (handoff === 'aborted') {
-      return { ok: true, message: `任务 #${task.id} 已取消，排队中的派发已撤回（不会再被执行）。` };
-    }
-    if (handoff === 'already_placed') {
-      // Do not pretend the work stopped: the wrapper is aborted, but the round already running keeps going.
-      return {
-        ok: true,
-        message: `任务 #${task.id} 已取消，但它已经在执行：当前这一轮无法撤回，执行方仍可能跑完（结果不会被收集）。`,
-      };
-    }
-    return { ok: true, message: `任务 #${task.id} 已中止。` };
+    return this.work.cancelTask(input);
   }
 
   updateTaskProgress(taskId: string, progress: string): void {
-    const task = this.db.getTask(taskId);
-    if (!task) return;
-    const next = this.db.upsertTask({ ...task, progress, updatedAt: Date.now() });
-    this.events.publish({ type: 'task', data: next });
+    this.work.updateTaskProgress(taskId, progress);
   }
 
   async sendBotMessage(input: { fromBotId: string; toBotId: string; text: string; mode: 'steer' | 'followUp' }): Promise<{ ok: boolean; message: string }> {
@@ -1972,42 +1685,11 @@ export class Platform {
    * - any failure (inspect or write) only logs: a reconciliation bug must not keep the platform from starting.
    */
   async reconcileBoardTasks(): Promise<{ failed: number; skipped: number }> {
-    const result = { failed: 0, skipped: 0 };
-    // Before `start()` there is no harness (`this.harness!`), and `inspect` would throw a TypeError that reads
-    // like a failed reconciliation. Not started is not a failure: there is nothing to reconcile yet.
-    if (!this.harness) return result;
-    try {
-      const inspection = await this.harness.inspect(ctx);
-      // `inspection.tasks` is the point-in-time set of *unfinished* harness tasks.
-      const live = new Set(inspection.tasks.map((task) => String(task.record.id)));
-      for (const row of this.db.listTasks({ status: ['queued', 'running'], limit: 500 })) {
-        if (!row.runtimeTaskId) {
-          result.skipped += 1;
-          continue;
-        }
-        if (live.has(row.runtimeTaskId)) continue;
-        this.db.upsertTask({
-          ...row,
-          status: 'failed',
-          progress: '失败（启动对账）',
-          error: '启动对账：任务在运行时侧已不存在',
-          updatedAt: Date.now(),
-          completedAt: Date.now(),
-        });
-        result.failed += 1;
-        log.warn(`reconciled board task ${row.id}: no live harness task ${row.runtimeTaskId}`);
-      }
-      if (result.skipped > 0) {
-        log.warn(`${result.skipped} non-terminal board row(s) have no runtime task id; left untouched`);
-      }
-    } catch (error) {
-      log.warn('board reconciliation failed', error);
-    }
-    return result;
+    return this.work.reconcileBoardTasks();
   }
 
   async tasks(): Promise<BoardTask[]> {
-    return this.db.listTasks({ limit: 500 });
+    return this.work.tasks();
   }
 
   ensureHome(botId: string): string {
