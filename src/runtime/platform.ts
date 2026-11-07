@@ -421,7 +421,7 @@ export class Platform {
     mode?: 'steer' | 'followUp' | 'interrupt';
     threadId?: string;
     files?: IncomingFile[];
-  }): Promise<{ conversationId: string; submissionId: string }> {
+  }): Promise<{ conversationId: string; submissionId: string; interruptedTasks: number }> {
     const conversation = input.threadId
       ? await this.harness.conversation(conversationIdOf(input.threadId), ctx)
       : await this.threads.ensureDmThread(input.botId);
@@ -446,10 +446,16 @@ export class Platform {
 
     if (input.mode === 'interrupt') {
       const live = await this.liveState(conversationId);
-      const queued = live.running ? await this.snapshotQueuedInputs(conversationId) : [];
+      // Queued user text is withdrawn by the abort and put back below. Queued **task hand-offs** are different:
+      // the assignment that would collect their result is bound to the withdrawn submission, so replaying them
+      // would run the work unattended. They are closed by `markInterruptedHandoffs` instead (D42).
+      const queued = live.running
+        ? (await this.snapshotQueuedInputs(conversationId)).filter((item) => !item.handoff)
+        : [];
       const stopping = live.running ? conversation.abort(ctx) : Promise.resolve();
       if (live.running) this.releaseApprovals(conversationId);
       await stopping;
+      const interrupted = await this.markInterruptedHandoffs(conversationId);
       const submission = await conversation.submit(
         {
           type: 'input',
@@ -474,7 +480,8 @@ export class Platform {
           ctx,
         );
       }
-      return { conversationId, submissionId: String(submission.id) };
+      await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
+      return { conversationId, submissionId: String(submission.id), interruptedTasks: interrupted.length };
     }
 
     const submission = await conversation.submit(
@@ -486,11 +493,13 @@ export class Platform {
       },
       ctx,
     );
-    return { conversationId, submissionId: String(submission.id) };
+    return { conversationId, submissionId: String(submission.id), interruptedTasks: 0 };
   }
 
   /** The queued inputs abort is about to drop, including image parts a text-only copy would lose. */
-  private async snapshotQueuedInputs(conversationId: string): Promise<Array<{ mode: 'steer' | 'followUp'; content: UserContent; entry?: { kind: string; data?: unknown } }>> {
+  private async snapshotQueuedInputs(
+    conversationId: string,
+  ): Promise<Array<{ mode: 'steer' | 'followUp'; content: UserContent; entry?: { kind: string; data?: unknown }; handoff: boolean }>> {
     const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
     if (!conversation) return [];
     const watch = await conversation.watch(ctx);
@@ -502,6 +511,9 @@ export class Platform {
           mode: item.mode === 'steer' ? 'steer' as const : 'followUp' as const,
           content: item.content as UserContent,
           entry: item.entry,
+          // A task hand-off is not user text: replaying it would run the work with nobody collecting the result
+          // (the assignment waiting on the original submission is settled by the same abort). See D42.
+          handoff: item.entry?.kind === 'app.bot-message',
         }));
     } finally {
       await watch.stop();
@@ -526,7 +538,38 @@ export class Platform {
 
   async abortThread(conversationId: string): Promise<void> {
     const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
-    await conversation?.abort(ctx);
+    if (!conversation) return;
+    await conversation.abort(ctx);
+    // The stop button drops queued hand-offs for the same reason the interrupt does; close them too (D42).
+    await this.noteInterruptedHandoffs(conversation, await this.markInterruptedHandoffs(conversationId), ctx);
+  }
+
+  /**
+   * Say in the conversation itself that an abort dropped queued hand-offs — visible where the user is looking,
+   * and to the model on its next turn. An interrupt must never remove work silently.
+   */
+  private async noteInterruptedHandoffs(
+    conversation: Conversation,
+    interrupted: BoardTask[],
+    context: Context,
+  ): Promise<void> {
+    if (interrupted.length === 0) return;
+    await conversation.submit(
+      {
+        type: 'write',
+        entry: {
+          kind: 'app.note',
+          data: {
+            text: `用户打断：${interrupted.length} 个排队中的派发已被撤回，任务未执行（需要的话请重新派发）：${interrupted
+              .map((task) => `#${task.id}「${task.title}」`)
+              .join('、')}`,
+            level: 'warn',
+            at: Date.now(),
+          },
+        },
+      },
+      context,
+    );
   }
 
   async steerQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
@@ -1327,6 +1370,43 @@ export class Platform {
       if (mode !== 'steer' || !(error instanceof ConversationBusy)) throw error;
       return { submission: await send('followUp'), used: 'followUp' };
     }
+  }
+
+  /**
+   * Close the board rows whose hand-off an interrupt just withdrew.
+   *
+   * `conversation.abort()` withdraws queued inputs — including this app's task hand-offs (`assign:<id>`) — and
+   * settles them `unanswered` with reason `aborted`. The assignment task that would have collected the result is
+   * bound to that submission and is settled by the same abort, so the work is gone. Replaying the input is not
+   * an option: the base dedupes by `requestId` (a second submit returns the dead submission) and a fresh
+   * `requestId` would run the work with nobody collecting it. So the row is closed explicitly — the delegator
+   * re-dispatches on purpose — and never left saying `running` (D42).
+   *
+   * `queued`/`running` rows only: a `cancelled` row is `cancel_task`'s business, and a placed hand-off is
+   * executing (its reason is not `aborted`), so it is left alone.
+   */
+  private async markInterruptedHandoffs(conversationId: string): Promise<BoardTask[]> {
+    const cid = conversationIdOf(conversationId);
+    const marked: BoardTask[] = [];
+    for (const row of this.db.listTasks({ status: ['queued', 'running'], limit: 500 })) {
+      if (row.conversationId !== conversationId) continue;
+      const submission = await this.harness.commit(async (tx) => tx.submissionByRequest(cid, `assign:${row.id}`), ctx);
+      if (!submission || submission.type !== 'input') continue;
+      if (submission.status !== 'unanswered' || submission.reason !== 'aborted') continue;
+      const next: BoardTask = {
+        ...row,
+        status: 'failed',
+        progress: '用户打断：派发已被撤回，任务未执行',
+        error: '用户打断：排队中的派发被撤回，任务没有执行；需要的话请重新派发。',
+        updatedAt: Date.now(),
+        completedAt: Date.now(),
+      };
+      this.db.upsertTask(next);
+      this.events.publish({ type: 'task', data: next });
+      marked.push(next);
+    }
+    if (marked.length > 0) log.warn(`interrupt withdrew ${marked.length} hand-off(s) in ${conversationId}`);
+    return marked;
   }
 
   /** Re-freeze `app.memory` for a conversation: a write to the memory files must reach the next prompt. */

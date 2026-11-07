@@ -160,7 +160,7 @@ D25 的话题**不是** UI 临时方案：分段不落库，`pi.reset` 就是边
 - **成本**：2–4 天。
 - **验收**：A→B→C 的看板 depth 为 1、2、3，第 4 跳被拒；取消一条仍在 inbox 的派发后 `submissions` 里该 `requestId` 不再是 `queued`；杀掉进程再启动不存在「harness 已终态、看板仍 running」；现有 `test/*.test.ts` 仍过。
 - **明确不做**：不把执行挪走、不上容器、不改话题存储、不加会话切换。
-- **当前进度（2026-11-07）**：**2 / 3 已有实现**（见 §6）；**4（用户打断后按原 `requestId` 重放）未实现** —— `sendUserMessage(mode:'interrupt')` 目前只调 `conversation.abort(ctx)`，没有重放逻辑；**1（Work 聚合）与 5（拆 Platform）未做**。
+- **当前进度（2026-11-07）**：**2 / 3 / 4 已有实现**（见 §6；④ 是 B 形态 —— 关行 + 通知，不是原 `requestId` 重放，理由见 D42）；**1（Work 聚合）与 5（拆 Platform）未做**。
 
 ### P1 — 执行离开前台（把 D4 的阶段 ② 做成结构）
 
@@ -214,10 +214,10 @@ D25 的话题**不是** UI 临时方案：分段不落库，`pi.reset` 就是边
 - ① **Work 聚合** —— 未做（只有「看板是投影而非第二份状态机」这层语义，D40 定方向）
 - ② **启动对账** —— **已实现**（`72dbf95`，D38）
 - ③ **取消** —— **已实现**（`afffef0`：`abortSubmission('assign:<id>')` → `abortTask`，D38）
-- ④ **用户打断** —— **未实现**。`sendUserMessage(mode:'interrupt')` 只 `conversation.abort(ctx)`；没有「把 inbox 里带 `taskId` 的派发按原 `requestId` 重放」的逻辑，所以被撤掉的派发只能靠调用方重派（新 `requestId`，可能重复执行）
+- ④ **用户打断** —— **已实现（B 形态）**：`sendUserMessage(interrupt)` / `abortThread` 在 abort 之后把被撤回的派发看板行关成 `failed`（`reason === 'aborted'` 才处理）、写 `app.note`、返回 `interruptedTasks`（D42）。**原 `requestId` 重放做不到**（底座按 requestId 去重会直接返回死记录），换新 id 重投等于「后台跑完无人收货」，所以选「显式失败 + 让人重派」；等 Work 聚合（①）落地后再改成 Work 级重派
 - ⑤ **拆 `Platform`** —— 未做
 
-即：**2/3 已有实现；1（Work 聚合）、4（打断重放）、5（拆 Platform）未做。**
+即：**2/3/4 已有实现；1（Work 聚合）与 5（拆 Platform）未做。**
 
 ### 评审里「小时级」的顺手项（尚未排期）
 
