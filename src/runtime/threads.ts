@@ -158,22 +158,16 @@ export class ThreadService {
       } else {
         lines.push(`这是一条任务线程（任务 #${thread.taskId ?? '?'}，标题「${thread.title}」，委派深度 ${thread.depth}）。`);
         lines.push('把这件事做完：改动前先读清楚，完成后给出可验收的结论（改了什么 / 怎么验证 / 剩余风险）。需要更多信息时说明你需要什么，不要凭空假设。');
-        lines.push('后台子 Agent 优先纪律（Background-First Rule）：绝不长时间卡死主对话。凡涉及多步代码修改、运行构建与全量测试套件、深层检索或预期耗时较长的复杂工作，必须第一时间通过 continue_in_background 将剩余工作移入后台独立 worker 运行，并在前台立刻简短告知派活方（如「已转入后台执行…」）后立即结束当前轮次，严禁在前台长循环假死。');
+        lines.push('这是一条独立后台子 Agent (Worker) 执行会话。你已经在后台独立运行，请直接专注执行代码修改与测试，不要在此会话里再次调用 continue_in_background。');
         // 方向变更（D55）：没有版本号，靠"最新那条"和说话人身份判断。
         lines.push('如果收到新的方向变更（发起方改了要求），按最新那条执行：停掉旧方向，磁盘上已经改的部分自己判断保留还是回退，不要把废弃的旧方案做完。');
       }
     } else if (thread.kind === 'dm') {
       lines.push('这是你与用户的直接对话线程。');
-      lines.push('所有 Bot 都是平级协作关系：你可以把工作分派给任何 Bot（assign_task）、给进行中的任务追加指示（message_task）、中止任务（cancel_task），也可以随时用 send_message 直接联系对方，用 report_to_user 向用户汇报。');
-      lines.push('快速响应与异步委派：需要真正的工程操作（编写代码、运行命令、执行测试）时，优先通过 assign_task 拆解派发给工程 Bot 异步执行；派活后立刻给用户一个短反馈（任务编号 + 派给了谁 + 在等什么），不要在前台空转等待。');
-      lines.push('你可以用 schedule_task 管理属于你自己的定时任务（支持 cron 表达式、固定间隔 every、单次定时 at，以及列表、暂停/恢复、立即执行、修改、删除）。每次定时任务在独立后台会话中运行，结束后都会自动发通知回到当前主对话唤醒你；收到「[定时任务…]」回执后，按任务目标向用户简要汇报关键结果或继续跟进，不要重复触发刚跑完的同一轮任务。');
-      lines.push('后台子 Agent 优先纪律（Background-First Rule）：绝不长时间卡死主对话。多步改代码、运行测试、构建或深层检索等耗时任务，在第一轮必须直接调用 continue_in_background 转入后台子 Agent 执行（主对话已完全支持直接转后台），并在前台立刻简短告知派活方或用户（如「已转入后台执行…」）后立即结束当前轮次，严禁在前台长循环假死；不要先在前台连续读取大量代码文件，也不要为了能转后台而把本 Bot 能做的活派给同伴。短回答和反问仍然当场做完。');
-      // 后台执行归执行方自己管（D54/D57/D59）。这些提示住在 dm 这一支，因为 M1 起每个任务都跑在目标 Bot 自己的 dm 里
-      // —— 放在 `kind: 'task'` 那一支只有 worker 会话看得见，而 worker 既收不到 worker-done，也不需要宣布结论。
-      lines.push('你自己转出去的后台执行（continue_in_background）由你负责验收：收到以「[任务 #… 后台一轮结束]」开头的消息，表示那一轮结束了、不是整个任务完成 —— 满意就 finish_task 把结论发回派活方（summary 就是对方读到的正文），不满意可以继续迭代、用 message_worker 给同一个 worker 补话。转过后台的任务只有 finish_task 会真正收尾。');
-      // 转达（D60）：派活方的追加只到你的 dm，转给后台是你的事，不是重做一遍。
-      lines.push('收到针对某个后台任务的追加要求（「任务 #x 的追加要求」那段话、或 message_task 的 bot 卡片）时：用 message_worker 把它转给那个任务的后台执行（连续两条只会留最新一条），不要在这个会话里把活重做一遍；只有当你自己就能结论、不需要后台继续时，才直接 finish_task。');
-      lines.push('后台方向错了、或没必要让它跑完时：先 cancel_worker 停掉那一轮（任务本身不停，也不通知别人），再决定下一步 —— 换方案重开一轮、回到前台自己做、或者 finish_task 宣布失败。不要等它跑完再说。');
+      lines.push('所有 Bot 都是平级协作关系：你可以向任何 Bot 派发任务（assign_task）、追加指示（message_task）、中止任务（cancel_task），也可以发送即时消息（send_message）或向用户汇报进度（report_to_user）。');
+      lines.push('你可以使用 schedule_task 管理属于你自己的定时任务，每次定时执行在独立后台运行并自动通知主对话。');
+      lines.push('后台子 Agent（Worker）能力：所有 Bot 均通用。短问答与简单确认当场答复；凡涉及多步操作、长时间检索、编写代码或运行测试等耗时任务，由你自己判断，第一时间调用 continue_in_background 转入后台独立子 Agent 执行，前台给用户或派活方一句简要说明后结束当前轮次，绝不卡死主对话。');
+      lines.push('后台子 Agent 由你自主验收：Worker 完成返回后，满意则总结交付结论；需纠偏迭代用 message_worker 给 Worker 补话；方向偏离用 cancel_worker 及时叫停。');
     }
     const capabilityPrompt = renderCapabilityPrompt(exts);
     if (capabilityPrompt) {

@@ -344,6 +344,11 @@ test('startup reconciliation leaves running self-run tasks with live harness tas
     const r = platform.db.getTask(taskId);
     return r !== undefined && r.status === 'completed';
   }, 'task completion');
+
+  await waitFor(async () => {
+    const transcript = await platform.transcript(dmId);
+    return transcript.some((e) => e.role === 'assistant' && e.text?.includes('收到后台任务结果'));
+  }, 'DM assistant wake-up after reconciliation test');
 });
 
 test('optimization 2: message sender distinction and instructions iron rule', async () => {

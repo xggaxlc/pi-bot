@@ -246,7 +246,6 @@ test('a delegator’s addendum wakes the executor in its dm, and that turn does 
   assert.ok(addendum, 'the addendum is in DEV’s dm');
   assert.match(addendum!, /任务 #trelay-1/);
   assert.match(addendum!, /追加要求/);
-  assert.match(addendum!, /message_worker/);
   // ...and the worker heard nothing.
   assert.equal((await texts(worker)).length, workerBefore, 'the worker received nothing — the red line holds');
 

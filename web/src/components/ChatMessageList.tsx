@@ -349,20 +349,41 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
         if (entry.role === 'task-card') {
           const cardKey = entry.id || String(index);
           const task = findTaskForEntry(entry);
+          const taskId = entry.taskId || task?.id;
           const targetBot = task ? botById(task.toBotId) : botById(entry.to);
           const targetName = targetBot?.name || entry.to || '智能体';
-          const title = entry.title || task?.title || '未命名任务';
+          const title = entry.title || entry.text || task?.title || '未命名任务';
           const badge = compactTaskStatus(task?.status ?? asTaskStatus(entry.status));
 
           return (
             <div key={cardKey} className="my-2 pl-10 flex justify-start">
               <div className="border border-zinc-200 bg-white shadow-2xs overflow-hidden max-w-xl rounded-2xl w-full">
-                <Hint label={task ? `查看协作任务 #${task.id}` : '查看协作任务详情'}>
+                <Hint label={taskId ? `查看协作任务 #${taskId}` : '查看协作任务详情'}>
                   <button
                     type="button"
                     onClick={() => {
                       if (task) {
                         onSelectTask?.(task);
+                      } else if (taskId) {
+                        onSelectTask?.({
+                          id: taskId,
+                          title,
+                          spec: '',
+                          priority: 'normal',
+                          status: asTaskStatus(entry.status),
+                          fromBotId: entry.from || '',
+                          fromConversationId: entry.conversationId,
+                          toBotId: entry.to || targetBot?.id || '',
+                          conversationId: null,
+                          runtimeTaskId: null,
+                          depth: 0,
+                          progress: '',
+                          result: '',
+                          error: '',
+                          createdAt: entry.ts || Date.now(),
+                          updatedAt: entry.ts || Date.now(),
+                          completedAt: null,
+                        });
                       } else {
                         onOpenHandoff?.(entry, targetBot);
                       }
@@ -391,7 +412,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
 
                     <div className="flex items-center justify-between text-[11px] text-zinc-400">
                       <span className="truncate">
-                        {task?.id ? `#${task.id}` : ''}
+                        {taskId ? `#${taskId}` : ''}
                       </span>
                       <span className="text-zinc-300 group-hover:text-zinc-500 transition-colors flex-shrink-0">
                         打开详情 →

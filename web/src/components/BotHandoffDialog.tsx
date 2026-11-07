@@ -253,7 +253,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   const status = current?.status;
   useEffect(() => {
     if (!open || !task || (status && TERMINAL_STATUSES.includes(status))) return;
-    const timer = setInterval(() => {
+    const fetchLatest = () => {
       void api<BoardTask>(`/api/tasks/${encodeURIComponent(task.id)}`)
         .then((updated) => {
           setLiveTask(updated);
@@ -263,7 +263,9 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
           }
         })
         .catch(() => {});
-    }, POLL_INTERVAL_MS);
+    };
+    void fetchLatest();
+    const timer = setInterval(fetchLatest, POLL_INTERVAL_MS);
     return () => clearInterval(timer);
   }, [open, task?.id, status, fetchEntries]);
 
@@ -652,32 +654,9 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
 
           {/* 底部常驻控制与追加输入栏：包含立即中止按钮、追加指示输入框与发送按钮 */}
           <div className="border-t border-zinc-200/80 bg-white/95 backdrop-blur-xs p-3 sm:p-4 select-none">
-            <div className="flex items-end gap-2">
-              {/* 立即中止按钮 */}
-              {isActive ? (
-                <button
-                  type="button"
-                  disabled={cancelling}
-                  onClick={() => void handleCancelTask()}
-                  className="h-10 px-3.5 rounded-xl border border-rose-200/80 bg-rose-50 hover:bg-rose-100 text-rose-600 hover:text-rose-700 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 disabled:opacity-50"
-                  title="立即中止当前后台 Worker / 任务"
-                >
-                  {cancelling ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Square className="w-3.5 h-3.5 fill-current" />
-                  )}
-                  <span>立即中止</span>
-                </button>
-              ) : (
-                <div className="h-10 px-3 rounded-xl border border-zinc-200/70 bg-zinc-50 text-zinc-400 text-xs font-medium flex items-center gap-1.5 shrink-0">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>任务已完结</span>
-                </div>
-              )}
-
-              {/* 追加输入框 */}
-              <div className="flex-1 relative min-w-0">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              {/* 追加输入框：移动端排在上方独占整行，桌面端位于中间 flex-1 */}
+              <div className="order-1 sm:order-2 flex-1 relative min-w-0 w-full">
                 <textarea
                   ref={textareaRef}
                   rows={1}
@@ -694,20 +673,46 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                 />
               </div>
 
-              {/* 发送追加按钮 */}
-              <button
-                type="button"
-                disabled={!isActive || sending || !instructionText.trim()}
-                onClick={() => void handleSendInstruction()}
-                className="h-10 px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:bg-zinc-200 disabled:text-zinc-400 disabled:cursor-not-allowed shrink-0"
-              >
-                {sending ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              {/* 操作按钮区：移动端排在下方左右两端（justify-between），桌面端展平为单行（sm:contents） */}
+              <div className="order-2 flex items-center justify-between gap-2 w-full sm:contents">
+                {/* 立即中止按钮 */}
+                {isActive ? (
+                  <button
+                    type="button"
+                    disabled={cancelling}
+                    onClick={() => void handleCancelTask()}
+                    className="h-10 px-3.5 rounded-xl border border-rose-200/80 bg-rose-50 hover:bg-rose-100 text-rose-600 hover:text-rose-700 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 disabled:opacity-50 sm:order-1"
+                    title="立即中止当前后台 Worker / 任务"
+                  >
+                    {cancelling ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Square className="w-3.5 h-3.5 fill-current" />
+                    )}
+                    <span>立即中止</span>
+                  </button>
                 ) : (
-                  <Send className="w-3.5 h-3.5" />
+                  <div className="h-10 px-3 rounded-xl border border-zinc-200/70 bg-zinc-50 text-zinc-400 text-xs font-medium flex items-center gap-1.5 shrink-0 sm:order-1">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>任务已完结</span>
+                  </div>
                 )}
-                <span>发送追加</span>
-              </button>
+
+                {/* 发送追加按钮 */}
+                <button
+                  type="button"
+                  disabled={!isActive || sending || !instructionText.trim()}
+                  onClick={() => void handleSendInstruction()}
+                  className="h-10 px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:bg-zinc-200 disabled:text-zinc-400 disabled:cursor-not-allowed shrink-0 sm:order-3"
+                >
+                  {sending ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5" />
+                  )}
+                  <span>发送追加</span>
+                </button>
+              </div>
             </div>
 
             {actionError && (

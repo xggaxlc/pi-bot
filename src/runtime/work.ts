@@ -489,6 +489,7 @@ export class WorkService {
           kind: 'app.task-card',
           data: {
             taskId,
+            from: fromBot.id,
             to: target.id,
             title: input.title,
             status: this.deps.db.getTask(taskId)?.status ?? 'queued',
@@ -525,12 +526,7 @@ export class WorkService {
     if (!conversation) return { ok: false, message: '任务会话不存在' };
     // Same reason as `sendUserMessage`: this conversation was opened by id, not handed out by `ensureDmThread`.
     await this.deps.threads.ensureMaxTurns(execConversation);
-    // A backgrounded task's addendum is addressed to the *executor*, not to its worker (D60): say so in the text, because
-    // the executor is the one that has to relay it (`message_worker`). Without this line the executor tends to treat a
-    // delegator's addendum as a fresh instruction and does the work again in the foreground.
-    const text = task.workerConversationId
-      ? `这是任务 #${task.id}「${task.title}」的追加要求（该任务的后台执行正在进行，请用 message_worker 转达给你的后台执行，不要在这个会话里重做一遍）：\n\n${input.text}`
-      : input.text;
+    const text = `[任务 #${task.id} 追加要求]：\n\n${input.text}`;
 
     // An interrupt withdraws this task's own hand-off while it is still queued (the spec has not been picked up yet).
     // It is the *before-start* variant of a change; the rest of the path is the same and folds the same way.

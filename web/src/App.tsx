@@ -235,9 +235,13 @@ export default function App() {
       try {
         const data = JSON.parse(e.data);
         if (data && data.conversationId === conversationId) {
-          setEntries(orderEntries(data.entries || []));
+          const incoming: ThreadEntry[] = data.entries || [];
+          setEntries(orderEntries(incoming));
           setTranscriptTruncated(Boolean(data.truncated));
           setLiveState(data.live || null);
+          if (incoming.some((item) => item.kind === 'app.task-card' || item.role === 'task-card')) {
+            loadTasksAndApprovals();
+          }
         }
       } catch (err) {
         console.error('Error parsing snapshot:', err);
@@ -250,6 +254,10 @@ export default function App() {
         if (data && data.conversationId === conversationId) {
           const incoming: ThreadEntry[] = data.entries || [];
           if (incoming.length === 0) return;
+
+          if (incoming.some((item) => item.kind === 'app.task-card' || item.role === 'task-card')) {
+            loadTasksAndApprovals();
+          }
 
           setEntries((prev) => {
             // Merge by entry id and order for display: `anchorSeq` keeps a compaction divider at its boundary

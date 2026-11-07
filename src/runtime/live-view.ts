@@ -402,13 +402,21 @@ export function createLiveView(deps: LiveViewDeps) {
       };
     }
     if (record.kind === 'app.task-card') {
-      const data = (record.data ?? {}) as { taskId?: string; to?: string; title?: string; status?: string };
+      const data = (record.data ?? {}) as {
+        taskId?: string;
+        to?: string;
+        from?: string;
+        title?: string;
+        status?: string;
+      };
       return {
         ...base,
         role: 'task-card',
         text: data.title ?? '',
+        title: typeof data.title === 'string' ? data.title : '',
         taskId: data.taskId ?? base.taskId,
         to: data.to,
+        from: data.from,
         status: data.status,
       };
     }
