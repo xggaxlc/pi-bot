@@ -86,6 +86,9 @@ test('executionConversationId prefers the worker and falls back to the dm', () =
   assert.equal(executionConversationId({ workerConversationId: 'w' }), 'w');
   assert.equal(executionConversationId({ conversationId: null }), null);
   assert.equal(executionConversationId({}), null);
+  // An empty string is not an id: it must fall through, not be handed to `conversationIdOf('')` (NaN).
+  assert.equal(executionConversationId({ workerConversationId: '', conversationId: 'dm-1' }), 'dm-1');
+  assert.equal(executionConversationId({ workerConversationId: '', conversationId: '' }), null);
 });
 
 test('transcriptForTask reads the conversation the task actually ran in', async () => {

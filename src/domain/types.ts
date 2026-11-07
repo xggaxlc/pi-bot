@@ -142,5 +142,7 @@ export function executionConversationId(task: {
   workerConversationId?: string;
   conversationId?: string | null;
 }): string | null {
-  return task.workerConversationId ?? task.conversationId ?? null;
+  // `||`, not `??`: an empty string is not an id (they start at 1), and it must fall through to the dm instead of
+  // being handed to `conversationIdOf('')` → NaN.
+  return task.workerConversationId || task.conversationId || null;
 }

@@ -667,3 +667,10 @@
 - **`listThreads` 收紧到 `kind === 'dm'`**：被引用的 worker 要留在索引里（任务详情读它、`botIdOf` 走它），但**绝不能**变成侧栏的一个窗口（D1：一个 Bot 一个窗口）。
 - **当下行为等价**：今天没有任何代码写 `workerConversationId`，M1 之后也没有代码新建 `kind: 'task'` 线程，所以线上跑起来与之前完全一样（无引用的照旧全部归档）。这次改的是「第 3 步建出来的线程不会被自己人误删」。
 - **验收**：`test/legacy-task-threads.test.ts` 3 条 —— 引用保留（`conversationId` 与 `workerConversationId` 两种引用都算）/ 无引用归档；侧栏每个 Bot 仍只有一条 DM；幂等，且引用消失后再跑会归档。能红已验：去掉引用判断 → 第 1、3 条红；去掉 dm 过滤 → 第 2 条红。
+
+#### D53 第 3 步前的两条硬约束（不写进文档就会踩）
+- **还有 3 处在直读旧字段，第 3 步必须一起改**（改了 worker 就必须改它们，否则是"静默失效"而不是报错）：
+  1. `work.ts` 的 `dispatchDepth` 兜底：`.filter((task) => task.conversationId === fromConversationId)`。worker 里跑的工具调用拿到的 conversation id 是 worker，行的 `conversationId` 是 DM → 匹配不上 → 深度恒 1，`maxDepth` 护栏**静默失效**（第 4 跳不再被拒，D36 白做）。
+  2. `platform.ts` 的 `queuedHandoffs`：`if (row.conversationId !== conversationId) continue;`。用户在 DM 上点停止时，派发其实排在 worker 里 → 撤不到那条排队输入，行也不会被关成 `failed`。
+  3. `platform.ts` 的 `whoIs` 第三兜底：`listTasks().find((t) => t.conversationId === conversationId)`。对 worker 会话永不命中 → 兜底形同虚设（前两层是 `app.thread` 文档与索引，worker 只要写全就轮不到第三层，但别指望它）。
+- **`checkpoint.conversationId` 不能改成 worker**：`report` 阶段把回执的镜像副本写进它（`assignment.ts` 的 `report-copy:`）。若 checkpoint 存 worker，回执就会被写进 worker、**DM 里看不到结果** —— 用户可见回归。所以：**checkpoint 继续存 DM，worker 只落在 `bot.db` 行上**，两处各管一件事（这也是第 1 步把读路径收进 `executionConversationId()`、却不动 checkpoint 的原因）。

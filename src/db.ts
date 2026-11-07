@@ -307,10 +307,6 @@ export class BotDb {
       ts: Number(row.ts),
       botId: String(row.bot_id),
       conversationId: row.conversation_id === null ? null : String(row.conversation_id),
-    workerConversationId:
-      row.worker_conversation_id === null || row.worker_conversation_id === undefined
-        ? undefined
-        : String(row.worker_conversation_id),
       taskId: row.task_id === null ? null : String(row.task_id),
       tool: String(row.tool),
       capability: String(row.capability),
@@ -318,7 +314,6 @@ export class BotDb {
       detail: String(row.detail),
     }));
   }
-
 }
 
 export interface ApprovalRequest {

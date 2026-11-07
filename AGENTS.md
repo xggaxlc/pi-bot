@@ -88,6 +88,17 @@ npm run dev                       # watch 模式（会成为 live 实例，慎�
 - 图片：客户端降采样到 2000px 内；**压完不比原图小就回退原图**；GIF 超限阻断不静默丢帧；服务端 sharp 兜底尚未实现。
 - 历史兼容：`findTaskForEntry` 里的 `#<id>` 正则为历史 `[任务 #x]` 消息保留，不要删。
 
+### 6.4 任务行（`BoardTask`）：要"执行会话"就走 `executionConversationId()`
+
+- 一行任务有两个会话字段，含义不同（D53）：
+  - `conversationId: string | null` —— 执行方的 **DM**。UI 用它开主窗口（D1）。**永远不要**把它指向别处。
+  - `workerConversationId?: string` —— 这个任务自己的 worker 线程（P1）。
+- **凡是要"拿执行会话"的地方一律走 `executionConversationId(task)`（`src/domain/types.ts`），不许直读 `conversationId`。** 它做 `workerConversationId || conversationId || null`，空串也会回退。
+- 两种表示并存是这条约定存在的原因，也最容易出事：
+  - 同一张表里 `conversationId` 是 `string | null`，新字段是 `?: string`（SQL 的 `NULL` 读成 `undefined`，不是 `null`）；
+  - `tsconfig` 的 `strictNullChecks` 是关的，`row.workerConversationId === null` **编译器不会报错**，但永远为假 —— 判断"有没有 worker"只能写 `if (!x)` 或 `=== undefined`。
+- 还剩下的直读点（P1 第 3 步要一起改）：`work.ts` 的 `dispatchDepth` 兜底、`platform.ts` 的 `queuedHandoffs`（用户打断时按 id 匹配行）、`whoIs` 的第三兜底（按 `conversationId` 反查 Bot）。
+
 ## 7. 已知坑
 
 | 坑 | 现象 | 处理 |
