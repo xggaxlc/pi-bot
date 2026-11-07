@@ -22,23 +22,27 @@ interface TemplateRowProps {
 }
 
 const TemplateRow: React.FC<TemplateRowProps> = ({ template, onUse, onEdit, onDelete }) => (
-  <div className="flex items-center gap-3 rounded-xl border border-zinc-200 bg-white px-3 py-2.5">
+  <div className="flex items-center gap-3 rounded-xl border border-zinc-200 bg-white px-3.5 py-3 shadow-2xs hover:border-zinc-300 transition-colors">
     <BotAvatarIcon avatar={template.avatar} name={template.name} size="md" />
     <div className="min-w-0 flex-1">
-      <div className="flex items-baseline gap-1.5">
-        <span className="truncate font-medium text-zinc-800">{template.name}</span>
-        {template.title && <span className="truncate text-[11px] text-zinc-400">{template.title}</span>}
+      <div className="flex items-center gap-2">
+        <span className="truncate font-semibold text-zinc-900 text-xs">{template.name}</span>
+        <span className="truncate font-mono text-[10px] text-zinc-400 bg-zinc-100 px-1.5 py-0.5 rounded-md">
+          {template.id}
+        </span>
       </div>
-      <p className="mt-0.5 truncate text-[11px] text-zinc-500" title={template.description}>
-        {template.description || '（没有描述）'}
-      </p>
+      {template.title && (
+        <p className="mt-0.5 truncate text-[11px] text-zinc-500">
+          {template.title}
+        </p>
+      )}
     </div>
     <div className="flex flex-shrink-0 items-center gap-1.5">
       <button
         type="button"
         onClick={onUse}
-        className="flex items-center gap-1 rounded-lg border border-zinc-200 px-2 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 cursor-pointer"
-        title="用此模板建 Bot"
+        className="flex items-center gap-1 rounded-lg border border-zinc-200 bg-zinc-50/80 px-2.5 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 hover:text-zinc-900 cursor-pointer transition-colors"
+        title="用此模板新建 Bot"
       >
         <Plus className="h-3 w-3" />
         建 Bot
@@ -46,7 +50,7 @@ const TemplateRow: React.FC<TemplateRowProps> = ({ template, onUse, onEdit, onDe
       <button
         type="button"
         onClick={onEdit}
-        className="flex items-center gap-1 rounded-lg border border-zinc-200 px-2 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 cursor-pointer"
+        className="flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 cursor-pointer transition-colors"
         title="编辑模板"
         aria-label={`编辑 ${template.name}`}
       >
@@ -104,11 +108,11 @@ export const TemplatesPanel: React.FC<TemplatesPanelProps> = ({ templates, onUse
       )}
 
       <div>
-        <h3 className="font-medium text-zinc-800">
+        <h3 className="font-medium text-zinc-800 text-xs">
           全部模板 <span className="text-[11px] font-normal text-zinc-400">（{templates.length}）</span>
         </h3>
         <p className="mt-0.5 text-[11px] leading-relaxed text-zinc-400">
-          模板是创建 Bot 时的蓝图。修改或删除模板不会影响已创建的 Bot。
+          模板作为新建智能体时的预填属性。修改或删除模板不会影响已创建的 Bot。
         </p>
       </div>
 

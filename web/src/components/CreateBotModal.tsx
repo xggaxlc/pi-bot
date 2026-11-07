@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { AlertCircle, X, Sparkles, Bot, Palette, ChevronDown } from 'lucide-react';
-import { BotShape, BotAvatar, BotTemplateSummary } from '../types';
+import { AlertCircle, X, Bot, Palette, ChevronDown } from 'lucide-react';
+import { BotShape, BotAvatar, BotTemplateSummary, BotTemplateDetail } from '../types';
+import { api } from '../lib/api';
+import { BotAvatarIcon } from './BotAvatarIcon';
 
 interface CreateBotModalProps {
   open: boolean;
@@ -15,7 +17,7 @@ interface CreateBotModalProps {
     name: string;
     avatar: BotAvatar;
     group?: string;
-    /** 模板 ID：服务端从模板复制 title / plugins / security / 人设。 */
+    soul?: string;
     template?: string;
   }) => Promise<void>;
 }
@@ -29,7 +31,7 @@ const SHAPES: { id: BotShape; label: string }[] = [
 ];
 
 const COLORS = [
-  '#10b981', // 翡翠绿（截图中的代表色）
+  '#10b981', // 翡翠绿
   '#f59e0b', // 琥珀橙
   '#ec4899', // 玫红
   '#3b82f6', // 经典蓝
@@ -46,28 +48,51 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
   initialTemplateId,
   onCreate,
 }) => {
+  const [templateId, setTemplateId] = useState('');
   const [name, setName] = useState('');
   const [group, setGroup] = useState(groups[0]?.id || '');
   const [shape, setShape] = useState<BotShape>('squircle');
   const [color, setColor] = useState(COLORS[0]);
-  const [templateId, setTemplateId] = useState('');
+  const [soul, setSoul] = useState('');
   const [loading, setLoading] = useState(false);
-  /** 提交失败要说出来：模板可能在别的窗口被删了，服务端回 404，静默失败最误导人。 */
   const [error, setError] = useState('');
 
+  /** 记录上一次由模板预填的名字，用于判断用户是否修改过名字 */
+  const lastFilledTemplateName = useRef('');
   const appliedKey = useRef<string | null>(null);
 
-  const applyTemplate = (id: string) => {
-    const template = templates.find((candidate) => candidate.id === id);
-    setTemplateId(id);
-    if (template) {
-      setName(template.name);
-      setShape(template.avatar.shape);
-      setColor(template.avatar.color);
-    } else {
-      setName('');
+  const handleSelectTemplate = async (selectedId: string) => {
+    setTemplateId(selectedId);
+    if (!selectedId) {
+      if (name === lastFilledTemplateName.current) {
+        setName('');
+      }
+      lastFilledTemplateName.current = '';
+      setSoul('');
       setShape('squircle');
       setColor(COLORS[0]);
+      return;
+    }
+
+    try {
+      const detail = await api<BotTemplateDetail>(`/api/templates/${encodeURIComponent(selectedId)}`);
+      if (!name.trim() || name === lastFilledTemplateName.current) {
+        setName(detail.name);
+        lastFilledTemplateName.current = detail.name;
+      }
+      if (detail.avatar?.shape) setShape(detail.avatar.shape);
+      if (detail.avatar?.color) setColor(detail.avatar.color);
+      setSoul(detail.soul ?? '');
+    } catch {
+      const summary = templates.find((t) => t.id === selectedId);
+      if (summary) {
+        if (!name.trim() || name === lastFilledTemplateName.current) {
+          setName(summary.name);
+          lastFilledTemplateName.current = summary.name;
+        }
+        if (summary.avatar?.shape) setShape(summary.avatar.shape);
+        if (summary.avatar?.color) setColor(summary.avatar.color);
+      }
     }
   };
 
@@ -79,9 +104,9 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
     const key = initialTemplateId ?? '';
     if (appliedKey.current === key) return;
     appliedKey.current = key;
-    applyTemplate(key);
+    void handleSelectTemplate(key);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, initialTemplateId, templates]);
+  }, [open, initialTemplateId]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -94,10 +119,14 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
         name: name.trim(),
         avatar: { shape, color },
         group: group || undefined,
+        soul: soul.trim() || undefined,
         template: templateId || undefined,
       });
       onOpenChange(false);
       setName('');
+      setSoul('');
+      setTemplateId('');
+      lastFilledTemplateName.current = '';
     } catch (err) {
       setError(err instanceof Error ? err.message : '创建失败');
     } finally {
@@ -109,7 +138,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 animate-in fade-in" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[90vw] max-w-[440px] max-h-[90vh] max-h-[90dvh] overflow-y-auto bg-white rounded-2xl shadow-xl z-50 p-4 sm:p-6 border border-zinc-200 outline-none overscroll-contain">
+        <Dialog.Content className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[90vw] max-w-[480px] max-h-[90vh] max-h-[90dvh] overflow-y-auto bg-white rounded-2xl shadow-xl z-50 p-4 sm:p-6 border border-zinc-200 outline-none overscroll-contain">
           <div className="flex items-center justify-between pb-4 border-b border-zinc-100">
             <Dialog.Title className="text-base font-bold text-zinc-900 flex items-center gap-2">
               <Bot className="w-5 h-5 text-emerald-600" />
@@ -131,7 +160,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
               <div className="relative">
                 <select
                   value={templateId}
-                  onChange={(e) => applyTemplate(e.target.value)}
+                  onChange={(e) => void handleSelectTemplate(e.target.value)}
                   className="w-full appearance-none px-3 py-2 pr-9 rounded-xl border border-zinc-200 bg-zinc-50 focus:bg-white focus:border-zinc-400 outline-none text-zinc-800 cursor-pointer shadow-2xs"
                 >
                   <option value="">空白 Bot</option>
@@ -144,7 +173,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
                 <ChevronDown className="w-4 h-4 text-zinc-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               </div>
               <p className="mt-1 text-[10.5px] leading-relaxed text-zinc-400">
-                选模板会预填名字与头像；title / 插件 / 安全规则 / 人设由模板决定。
+                选择模板会自动预填名称、头像与人设，你可以在创建前任意修改。
               </p>
             </div>
 
@@ -179,22 +208,59 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
               </div>
             </div>
 
-            {/* 头像颜色与外观 */}
+            {/* 头像与主题色 */}
             <div>
-              <label className="block font-semibold text-zinc-700 mb-1.5">选择主题色</label>
-              <div className="flex items-center gap-2">
-                {COLORS.map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    onClick={() => setColor(c)}
-                    className={`w-7 h-7 rounded-full transition-transform ${
-                      color === c ? 'scale-115 ring-2 ring-zinc-800 ring-offset-2' : 'hover:scale-105'
-                    }`}
-                    style={{ backgroundColor: c }}
-                  />
-                ))}
+              <label className="block font-semibold text-zinc-700 mb-1.5 flex items-center gap-1.5">
+                <Palette className="w-3.5 h-3.5 text-zinc-500" />
+                <span>头像与主题色</span>
+              </label>
+              <div className="flex items-center gap-4 p-3 rounded-xl border border-zinc-200 bg-zinc-50/60">
+                <BotAvatarIcon avatar={{ shape, color }} name={name || 'Bot'} size="lg" />
+                <div className="space-y-2 flex-1">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {SHAPES.map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => setShape(s.id)}
+                        className={`px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer ${
+                          shape === s.id
+                            ? 'bg-zinc-900 text-white border-zinc-900'
+                            : 'bg-white text-zinc-600 border-zinc-200 hover:bg-zinc-100'
+                        }`}
+                      >
+                        {s.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {COLORS.map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => setColor(c)}
+                        className={`w-5 h-5 rounded-full cursor-pointer transition-transform ${
+                          color === c ? 'scale-125 ring-2 ring-offset-1 ring-zinc-400' : 'hover:scale-110'
+                        }`}
+                        style={{ backgroundColor: c }}
+                        aria-label={c}
+                      />
+                    ))}
+                  </div>
+                </div>
               </div>
+            </div>
+
+            {/* 人设编辑 */}
+            <div>
+              <label className="block font-semibold text-zinc-700 mb-1">人设（SOUL.md）</label>
+              <textarea
+                value={soul}
+                onChange={(e) => setSoul(e.target.value)}
+                rows={4}
+                placeholder="定义 Bot 的人设、目标与行为准则（留空则生成默认介绍）"
+                className="w-full px-3 py-2 rounded-xl border border-zinc-200 bg-zinc-50 focus:bg-white focus:border-zinc-400 outline-none text-zinc-800 resize-y min-h-[96px] max-h-56 leading-relaxed"
+              />
             </div>
 
             {error && (
@@ -216,7 +282,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
               <button
                 type="submit"
                 disabled={loading || !name.trim()}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition-colors disabled:opacity-50"
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition-colors disabled:opacity-50 cursor-pointer"
               >
                 {loading ? '创建中…' : '立即创建'}
               </button>

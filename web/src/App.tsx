@@ -528,7 +528,7 @@ export default function App() {
     name: string;
     avatar: { shape: any; color: string };
     group?: string;
-    /** 复合 id：服务端从模板复制 title / 插件 / 安全规则 / 人设（D50）。 */
+    soul?: string;
     template?: string;
   }) => {
     const newBot = await api<BotConfig>('/api/bots', {

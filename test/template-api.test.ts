@@ -179,6 +179,49 @@ test('builtin:dev 等带冒号的旧 id 返回 400 template_invalid', async () =
   assert.equal((await json(createBad)).code, 'template_invalid');
 });
 
+test('PUT /api/templates/:id allows updating only name and soul, preserving other fields', async () => {
+  // Read existing template to observe original title and avatar
+  const orig = (await json(await app.request('/api/templates/assistant'))) as Record<string, unknown>;
+  const origTitle = orig.title;
+  const origAvatar = orig.avatar;
+
+  // PUT with only name and soul
+  const putRes = await app.request('/api/templates/assistant', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: '极简小助理',
+      soul: '# 极简小助理人设\n',
+    }),
+  });
+  assert.equal(putRes.status, 200);
+  const putBody = (await putRes.json()) as Record<string, unknown>;
+  assert.equal(putBody.name, '极简小助理');
+  assert.equal(putBody.soul, '# 极简小助理人设\n');
+  assert.equal(putBody.title, origTitle, 'preserved existing title');
+  assert.deepEqual(putBody.avatar, origAvatar, 'preserved existing avatar');
+});
+
+test('POST /api/bots with template respects custom avatar and soul if provided (prefill & override)', async () => {
+  const customAvatar = { shape: 'triangle', color: '#8b5cf6' };
+  const customSoul = '# 用户在新建时自定义的人设\n';
+
+  const res = await app.request('/api/bots', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: 'CustomizedBot',
+      template: 'dev',
+      avatar: customAvatar,
+      soul: customSoul,
+    }),
+  });
+  assert.equal(res.status, 200);
+  const bot = (await res.json()) as { id: string; name: string; avatar: unknown };
+  assert.deepEqual(bot.avatar, customAvatar, 'bot uses customized avatar instead of template default');
+  assert.equal(platform.store.readSoul(bot.id), customSoul, 'bot uses customized soul instead of template default');
+});
+
 test('DELETE /api/templates/:id 删目录不写墓碑，再查返回 404', async () => {
   const dir = templateDir('reviewer');
   assert.equal(fs.existsSync(dir), true);

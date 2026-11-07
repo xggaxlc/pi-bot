@@ -216,7 +216,13 @@ export class DomainStore {
    */
   createBotFromTemplate(
     templateId: string,
-    options: { name?: string; group?: string | null; workspace?: string | null } = {},
+    options: {
+      name?: string;
+      group?: string | null;
+      workspace?: string | null;
+      avatar?: BotConfig['avatar'];
+      soul?: string;
+    } = {},
   ): BotConfig {
     validateTemplateId(templateId);
     const template = this.getTemplate(templateId);
@@ -227,7 +233,7 @@ export class DomainStore {
       id,
       name: options.name ?? template.name,
       title: template.title,
-      avatar: template.avatar,
+      avatar: options.avatar ?? template.avatar,
       thinkingLevel: template.thinkingLevel,
       group: options.group ?? null,
       workspace: options.workspace ?? null,
@@ -237,7 +243,7 @@ export class DomainStore {
       updatedAt: Date.now(),
     };
     const saved = this.saveBot(bot);
-    writeTextAtomic(path.join(botDir(id), 'SOUL.md'), template.soul);
+    writeTextAtomic(path.join(botDir(id), 'SOUL.md'), options.soul !== undefined ? options.soul : template.soul);
     return saved;
   }
 
@@ -315,9 +321,9 @@ export class DomainStore {
     templateId: string,
     data: {
       name: string;
-      title: string;
+      title?: string;
       description?: string;
-      avatar: BotConfig['avatar'];
+      avatar?: BotConfig['avatar'];
       thinkingLevel?: ThinkingLevel;
       plugins?: BotConfig['plugins'];
       security?: BotConfig['security'];
@@ -331,12 +337,12 @@ export class DomainStore {
     ensureDir(dir);
     writeYaml(path.join(dir, 'bot.yaml'), {
       name: data.name,
-      title: data.title,
-      description: data.description ?? '',
-      avatar: data.avatar,
-      thinkingLevel: data.thinkingLevel,
-      plugins: data.plugins,
-      security: data.security,
+      title: data.title !== undefined ? data.title : existing.title,
+      description: data.description !== undefined ? data.description : existing.description,
+      avatar: data.avatar !== undefined ? data.avatar : existing.avatar,
+      thinkingLevel: data.thinkingLevel !== undefined ? data.thinkingLevel : existing.thinkingLevel,
+      plugins: data.plugins !== undefined ? data.plugins : existing.plugins,
+      security: data.security !== undefined ? data.security : existing.security,
     });
     writeTextAtomic(path.join(dir, 'SOUL.md'), data.soul);
     this.notify('settings');

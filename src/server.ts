@@ -208,6 +208,8 @@ app.post('/api/bots', async (c) => {
     const bot = body.template
       ? platform.store.createBotFromTemplate(body.template, {
           name: body.name,
+          avatar: body.avatar,
+          soul: body.soul,
           group: body.group ?? null,
           workspace: body.workspace ?? null,
         })
@@ -382,18 +384,15 @@ app.put('/api/templates/:id', async (c) => {
   if (!body.name || typeof body.name !== 'string' || !body.name.trim()) {
     return c.json({ error: '模板名称不能为空', code: 'template_invalid' }, 400);
   }
-  if (!body.title || typeof body.title !== 'string' || !body.title.trim()) {
-    return c.json({ error: '模板标题不能为空', code: 'template_invalid' }, 400);
-  }
   if (typeof body.soul !== 'string') {
     return c.json({ error: '模板人设（SOUL）不能为空', code: 'template_invalid' }, 400);
   }
   try {
     const saved = platform.store.saveTemplate(id, {
       name: body.name.trim(),
-      title: body.title.trim(),
-      description: typeof body.description === 'string' ? body.description : '',
-      avatar: body.avatar ?? { shape: 'squircle', color: '#10b981' },
+      title: typeof body.title === 'string' && body.title.trim() ? body.title.trim() : undefined,
+      description: typeof body.description === 'string' ? body.description : undefined,
+      avatar: body.avatar,
       thinkingLevel: body.thinkingLevel,
       plugins: body.plugins,
       security: body.security,
