@@ -15,10 +15,13 @@
 
 ```bash
 npm run typecheck                 # 只覆盖 src/，不覆盖 web/
-npm test                          # 最小单测（node:test，5 条关键路径，不做 E2E）
+npm test                          # 全量单测（自动带 PI_BOT_TEST=1 物理隔离防护）
 cd web && npx tsc --noEmit        # 前端必须单独跑
 npm run build:web                 # 构建前端到 public/（运行中的服务刷新页面即生效，无需重启）
 npm run dev                       # watch 模式（会成为 live 实例，慎用）
+node bin/pi-bot.mjs status        # 查看运行时 PID 锁状态与探活
+node bin/pi-bot.mjs doctor        # 系统诊断（Node版本/sharp原生包/三库/端口占用）
+node bin/pi-bot.mjs logs -f       # 追踪服务日志
 ```
 
 **交付前必须两条 typecheck 都过。**
@@ -29,9 +32,10 @@ npm run dev                       # watch 模式（会成为 live 实例，慎�
    让改动生效的方式：提交 + push → 在 live 目录 `git pull` → `npm run build:web` → 重启 live。
 
 1. **不要碰正在运行的 `localhost:3210` 实例**：不 kill、不重启、不改它的数据目录。
-2. 需要起实例验证时：`PI_BOT_DATA=$(mktemp -d)` + `PI_BOT_PORT` 用 **3400 以上**空闲端口；结束时只 kill 自己记录的 PID，**不要 pkill**。
-3. **不要读工作区外的文件**（尤其 `/tmp` 下的截图）：会触发 `fs.read.outside` 审批，超时即 expired 并导致死循环重试。临时文件放仓库内 `scratch/`，或只输出数字不回读图片。
+2. 需要起实例验证时：`PI_BOT_DATA=$(mktemp -d)` + `PI_BOT_PORT` 用 **3400 以上**空闲端口；结束时只 kill 自己记录的 PID，**不要 pkill**。测试严禁使用生产目录（`PI_BOT_TEST=1` 会触发刚性代码阻断直接 crash 退出）。
+3. **不要读工作区外的文件**（尤其 `/tmp` 下的截图）：在开放模式下虽已彻底免审批放行，但在非开放模式下会触发 `fs.read.outside` 审批，超时即 expired。临时文件放仓库内 `scratch/`，或只输出数字不回读图片。
 4. 不要 `git push --force`、不要 `git reset --hard`、不要 `git clean -fd`（会删掉别人的临时文件）。
+
 
 ## 4. 任务颗粒度
 
