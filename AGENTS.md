@@ -94,6 +94,7 @@ npm run dev                       # watch 模式（会成为 live 实例，慎�
   - `conversationId: string | null` —— 执行方的 **DM**。UI 用它开主窗口（D1）。**永远不要**把它指向别处。
   - `workerConversationId?: string` —— 这个任务自己的 worker 线程（P1）。
 - **凡是要"拿执行会话"的地方一律走 `executionConversationId(task)`（`src/domain/types.ts`），不许直读 `conversationId`。** 它做 `workerConversationId || conversationId || null`，空串也会回退。
+- **例外，而且是红线（D58）：跨 Bot 的消息永远打执行方的 DM。** `messageTask` 用的是 `task.conversationId`，**不是** `executionConversationId()` —— 谁的 worker 只能由谁控制，别的 Bot 连入口都没有。往 worker 投消息只有执行方自己的 `message_worker`（它按"任务的 `conversationId` 就是当前会话"匹配，别的 Bot 从自己的 DM 调永远匹配不上）。`cancel_task` 是唯一的跨 Bot 例外：它停的是**任务**（worker 随子树一起停），不是"指挥别人的 subagent"。新增任何跨 Bot 的写路径，先问一句"这是在指挥别人的 subagent 吗"。
 - 两种表示并存是这条约定存在的原因，也最容易出事：
   - 同一张表里 `conversationId` 是 `string | null`，新字段是 `?: string`（SQL 的 `NULL` 读成 `undefined`，不是 `null`）；
   - `tsconfig` 的 `strictNullChecks` 是关的，`row.workerConversationId === null` **编译器不会报错**，但永远为假 —— 判断"有没有 worker"只能写 `if (!x)` 或 `=== undefined`。

@@ -40,6 +40,22 @@ function calls(source: string, name: string): string[] {
   }
 }
 
+/** The body of one method of `WorkService`: from its signature to the brace that closes it. */
+function methodBody(source: string, name: string): string {
+  const at = source.search(new RegExp(`\\n  (?:async )?${name}\\(`));
+  if (at < 0) return '';
+  const open = source.indexOf('{', at);
+  let depth = 0;
+  for (let i = open; i < source.length; i += 1) {
+    if (source[i] === '{') depth += 1;
+    else if (source[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return source.slice(at, i + 1);
+    }
+  }
+  return '';
+}
+
 type Row = Parameters<typeof platform.db.upsertTask>[0];
 
 const boardRow = (overrides: Partial<Row> = {}): Row => ({
@@ -208,14 +224,17 @@ test('row writes never happen inside a harness commit (the two-connection deadlo
     assert.doesNotMatch(commit, /services\.markTask/, 'a transition is never called inside a runtime.commit block');
     assert.doesNotMatch(commit, /services\.updateTaskProgress/, 'and neither is updateTaskProgress');
   }
-  // The other half of the rule: the transitions themselves cannot reach the harness, so even a future call from
-  // inside a commit cannot wait on the storage lock the commit holds.
+  // The other half of the rule: a *transition* cannot reach the harness, so even a future call from inside a commit
+  // cannot wait on the storage lock the commit holds. Only the row writers are checked — the methods that do talk to
+  // the harness (`messageTask`, `messageWorker`, `finishTask`, `postWorkerDone`, `cancelTask`) are not transitions and
+  // are never called from inside a commit.
   const work = read('src/runtime/work.ts');
-  const start = work.indexOf('markRunning(taskId: string');
-  const end = work.indexOf('async reconcileBoardTasks(');
-  assert.ok(start > 0 && end > start, 'the transition block is where this test expects it');
-  const transitions = stripComments(work.slice(start, end));
-  for (const forbidden of ['deps.harness', 'harness(', '.commit(', 'runtime.']) {
-    assert.ok(!transitions.includes(forbidden), `the transitions never reference ${forbidden}`);
+  const transitions = ['updateTaskProgress', 'markInterrupted', 'markRunning', 'attachTaskWorker', 'announceTask', 'markSettled', 'markCancelled', 'markFailed'];
+  for (const name of transitions) {
+    const body = stripComments(methodBody(work, name));
+    assert.ok(body.length > 0, `${name} is where this test expects it`);
+    for (const forbidden of ['deps.harness', 'harness(', '.commit(', 'runtime.']) {
+      assert.ok(!body.includes(forbidden), `${name} never references ${forbidden}`);
+    }
   }
 });

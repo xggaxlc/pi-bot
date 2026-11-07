@@ -244,8 +244,11 @@ export class WorkService {
     if (task.status === 'completed' || task.status === 'cancelled' || task.status === 'failed') {
       return { ok: false, message: `任务 #${task.id} 已结束（${task.status}），如需继续请新建任务。` };
     }
-    // The conversation the task actually runs in (D53): its worker thread once P1 writes one, else the dm.
-    const execConversation = executionConversationId(task);
+    // **The executor's dm, never its worker** (D58 red line). A cross-bot message is an instruction to a *bot*; the
+    // bot decides what its own background work does. Reaching into `workerConversationId` here would let any delegator
+    // drive another bot's subagent directly, which is exactly what a bot's autonomy is made of. `conversationId` is the
+    // dm (D1: never repurposed), so this is also the conversation the board opens.
+    const execConversation = task.conversationId;
     if (!execConversation) {
       return { ok: false, message: `任务 #${task.id} 还没开始执行，稍后再试。` };
     }
@@ -260,7 +263,9 @@ export class WorkService {
     let handoff: 'aborted' | 'already_placed' | 'settled' | 'not_found' = 'not_found';
     if (input.mode === 'interrupt') {
       // `submissionByRequest` is a `Tx` read, not a `Harness` method: look the hand-off up in a read-only commit
-      // (no writes before it, so no `ReadAfterWrite`), then withdraw it through `Harness.abortSubmission`.
+      // (no writes before it, so no `ReadAfterWrite`), then withdraw it through `Harness.abortSubmission`. The hand-off
+      // lives in this same dm — after D58 `execConversation` is the dm even for a background task, which is also where
+      // `run` submits the spec.
       const conversationId = conversationIdOf(execConversation);
       const handoffId = await this.deps.harness().commit(async (tx) => {
         const record = await tx.submissionByRequest(conversationId, assignRequestId(task.id));
@@ -281,9 +286,9 @@ export class WorkService {
     const token = randomUUID();
     const change = await this.admitChange(conversation, execConversation, input, token, mode, ctx);
     this.recordPendingChange(task.id, token);
-    // A change that lands in the task's *worker* starts the next background round: remember which submission it is, so
-    // the suspended assignment knows what to report when that round ends (D57).
-    if (task.workerConversationId) this.deps.db.setWorkerRound(task.id, String(change.submission.id));
+    // Nothing here touches the worker's round bookkeeping: this message went to the executor's dm, and a background
+    // round is only started by `messageWorker` (D58). Marking this submission as a round would make the suspended
+    // assignment report the dm's turn as if it were the worker's.
 
     const previous =
       change.previous === 'aborted'
@@ -581,6 +586,71 @@ export class WorkService {
     if (!board) return;
     const next = this.deps.db.upsertTask({ ...board, workerConversationId, updatedAt: Date.now() });
     this.deps.events.publish({ type: 'task', data: next });
+  }
+
+  /**
+   * The **executor** sends a message to its own task's worker (D58). The only way anything reaches a worker after it was
+   * created: no other bot has a route to it, by construction (see `messageTask`, which always addresses the dm).
+   *
+   * Gated exactly like `finishTask`: the task must be live, must have a worker, and must belong to this conversation
+   * (`conversationId` is the executor's dm). A delegator calling it from its own dm matches no task and is refused.
+   */
+  async messageWorker(input: {
+    conversationId: string;
+    taskId?: string;
+    text: string;
+  }): Promise<{ ok: boolean; message: string; taskId?: string }> {
+    if (!input.text.trim()) return { ok: false, message: '内容不能为空' };
+    const candidates = this.deps.db
+      .listTasks({ status: ['queued', 'running'], limit: 500 })
+      .filter(
+        (task) => task.conversationId === input.conversationId && Boolean(task.workerConversationId),
+      );
+    const pick = input.taskId
+      ? candidates.find((task) => task.id === input.taskId)
+      : candidates.length === 1
+        ? candidates[0]
+        : undefined;
+    if (!pick) {
+      if (input.taskId) {
+        return { ok: false, message: `任务 #${input.taskId} 不是这个会话里的后台任务。` };
+      }
+      return {
+        ok: false,
+        message:
+          candidates.length === 0
+            ? '这个会话里没有正在跑的后台任务。只有执行方、且只有这个任务已经转后台时，才能往它自己的 worker 投消息。'
+            : `这个会话里有 ${candidates.length} 个后台任务在跑：${candidates
+                .map((task) => `#${task.id}「${task.title}」`)
+                .join('、')}。用 taskId 指明是哪一个。`,
+      };
+    }
+    const workerConversationId = pick.workerConversationId!;
+    const conversation = await this.deps.harness().conversation(conversationIdOf(workerConversationId), ctx);
+    if (!conversation) return { ok: false, message: '后台会话不存在' };
+    const submission = await conversation.submit(
+      {
+        type: 'input',
+        content: input.text,
+        // The worker may still be finishing its round: queue behind it instead of failing.
+        whenBusy: 'followUp',
+        entry: {
+          kind: 'app.bot-message',
+          data: {
+            from: pick.toBotId,
+            to: pick.toBotId,
+            text: input.text,
+            direction: 'request',
+            taskId: pick.id,
+            at: Date.now(),
+          },
+        },
+      },
+      ctx,
+    );
+    // A new instruction starts a new round: the suspended assignment reports it when it ends (D57).
+    this.deps.db.setWorkerRound(pick.id, String(submission.id));
+    return { ok: true, taskId: pick.id, message: `已投给任务 #${pick.id} 的后台会话（第 ${submission.id} 条）。` };
   }
 
   /**

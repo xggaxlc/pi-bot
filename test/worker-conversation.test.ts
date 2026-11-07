@@ -116,20 +116,25 @@ test('transcriptForTask reads the conversation the task actually ran in', async 
   );
 });
 
-test('messageTask steers into the worker conversation, not the dm', async () => {
-  // The dm exists and would happily accept a submission — so a failure here means the worker id was used.
-  const row = boardRow({ workerConversationId: 'conv-does-not-exist' });
+test('messageTask addresses the executor’s dm, never its worker (D58)', async () => {
+  // Any second real conversation stands in for the worker: the assertion is about *which* one receives the message,
+  // and using a conversation that would happily accept it means a pass cannot come from a failure elsewhere.
+  const workerConversation = String(worker.id);
+  const row = boardRow({ workerConversationId: workerConversation });
   platform.db.upsertTask(row);
+  const before = (await platform.transcript(workerConversation)).length;
 
-  const result = await platform.messageTask({ taskId: row.id, text: '改一下', mode: 'steer', fromBotId: 'boss' });
-  assert.equal(result.ok, false);
-  assert.equal(result.message, '任务会话不存在');
-  // Nothing was written to the dm behind its back.
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  const submissions = await platform.harnessInstance.commit(
-    async (tx) => tx.submissionByRequest(dm.id, 'nothing-of-ours'),
-    BACKGROUND_CONTEXT,
+  const result = await platform.messageTask({ taskId: row.id, text: 'PM 改方向了', mode: 'steer', fromBotId: 'boss' });
+  assert.equal(result.ok, true, result.message);
+
+  const inDm = await platform.transcript(String(dm.id));
+  assert.ok(
+    inDm.some((entry) => entry.text.includes('PM 改方向了')),
+    'a cross-bot instruction lands in the executor’s own conversation',
   );
-  assert.equal(submissions, undefined, 'no stray submission was created');
-  assert.equal(platform.db.getTask(row.id)?.progress, '执行中', 'a failed steer does not touch the row');
+  assert.equal(
+    (await platform.transcript(workerConversation)).length,
+    before,
+    'the worker received nothing: no other bot can reach it',
+  );
 });

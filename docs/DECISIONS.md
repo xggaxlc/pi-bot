@@ -895,8 +895,8 @@ PM 改方向时，DEV 可能正卡在一个长工具轮里。`message_task` **�
 
 ### 怎么知道"一轮结束了"
 不看模型输出、不数 entry：`tasks.worker_round_submission`（内部列，`BotDb.workerRound()/setWorkerRound()`，
-**不进 `BoardTask`**）记着"这一轮是由哪条提交发起的"——`continue_in_background` 的首轮、以及 `messageTask` 投进
-worker 的后续轮都会写它。`awaiting` 拿这条 submission 的终态（`done` / `unanswered` + `reason`）判断：
+**不进 `BoardTask`**）记着"这一轮是由哪条提交发起的"——写它的只有两条路：`continue_in_background`（新开一轮）与
+`message_worker`（执行方给同一轮追加东西）。`messageTask` **不写**：它打的是执行方的 DM，不是 worker（D58）。`awaiting` 拿这条 submission 的终态（`done` / `unanswered` + `reason`）判断：
 未终结 → 还在跑；`done` → 完成一轮；`unanswered` → 失败一轮（正文带上原因，比如 `model_error`）。
 
 ### requestId：`workerdone:<workerConversationId>:<round>`
@@ -960,3 +960,47 @@ worker 的后续轮都会写它。`awaiting` 拿这条 submission 的终态（`d
 结论：把 `orders` 表的索引补上了，慢查询从 1.8s 降到 40ms；未做部分：分区方案留待下个迭代。
 ```
 （`test/finish-task.test.ts` 的最后一条；`status/timeout` 都是 `completed`，`result` 也含这段结论。）
+
+---
+
+## D58 · 红线：谁的 worker 只能由谁控制（2026-11-07）
+
+> 用户定的一条硬约束。**PM 不能跨 Bot 指挥其他 Bot 自己的 subagent。**
+
+### 具体到实现
+1. **禁止**把跨 Bot 的消息投进别人的 worker。`messageTask` 打的是**执行方的 DM**（`task.conversationId`），
+   不是 `executionConversationId()`。转后台之后那个值是 worker，用它就等于让派活方直接指挥别人家的子 agent。
+2. 只有**执行方自己**能往 worker 投消息：新工具 `message_worker`，而且只在"这个任务有 worker、并且这个任务的
+   `conversationId` 就是当前会话"时可用。
+3. 执行方对**别的 Bot** 的 worker 没有任何入口 —— 工具层面不可达，**不留后门参数**（没有 `target: 'worker'`、
+   没有 `conversation` 之类的字段；`message_task` 的参数就是 `taskId` / `text` / `mode` 三个）。
+4. `cancel_task` 是例外且合理：它停的是**任务**（worker 作为子工作随任务一起停），不是"指挥别人的 subagent"。
+5. `finish_task` 同理（D57）：按"这个任务是这个会话的"匹配，别的 Bot 调不到。
+
+### 这条是怎么被保证的（明确写清，因为两种做法的可信度差远了）
+**是"接口层拒绝" + "工具不可达"两层，而且以工具不可达为主**：
+- `message_task` 的**参数里根本没有指向会话/worker 的字段** —— 模型无论怎么编参数都改不了投递目标；投递目标是
+  `task.conversationId`，由服务端决定。想走后门得先改 schema（有测试钉住字段集合只有 `taskId/text/mode`）。
+- `message_worker` 的存在本身是执行方的工具，但它的准入是"**行上的 `conversationId` 必须等于当前会话**"：PM 在自己
+  的 DM 里调用时，候选集恒为空（没有任何任务的 dm 是 PM 的 dm），所以它在 PM 手里永远是"没有正在跑的后台任务"。
+  这不是权限判断，是**匹配不上**。
+- 没有"管理员 Bot"或 `force` 之类的旁路；`driverTask` 那条运行期注册表也没被用来放宽任何东西。
+
+### 为什么不能靠"投进 DM 后让执行方自己转发"
+那样多一次模型往返，而且执行方可能把这条消息当成普通对话内容忽略掉。红线要的是**结构性不可达**，
+不是"约定上不该"。
+
+### 与 D53 的关系
+D53 说"要执行会话一律走 `executionConversationId()`"，那条对**看/读**（`transcriptForTask`、`dispatchDepth` 兜底、
+`whoIs` 第三兜底、`queuedHandoffs`）仍然成立；**写路径里 `messageTask` 是例外**，已写进 AGENTS §6.4。
+
+### 验收（`test/worker-command.test.ts` 5 条 + 反转的旧断言）
+1. PM 对已转后台的任务调 `message_task` → DEV 的 DM 收到，**worker 一个字都没收到**；
+2. `message_worker`：PM 在自己的 DM 调 → 拒绝且 worker 无变化；DEV 在自己的 DM 调 → worker 收到；
+3. 用 `target: 'worker'` / `conversation` / `to` / `worker: true` 各种姿势调 `message_task` → 全都不进 worker，
+   并且 schema 的字段集合就是 `['mode','taskId','text']`；
+4. `cancel_task` → 任务的 owner 任务变终态（worker 随子树停）、行 `cancelled`、会话仍在；
+5. 没有 worker 的任务：`message_worker` 两边都拒绝，`message_task` 照常工作。
+
+能红已验：`messageTask` 改回 `executionConversationId()` → 1、3 红（外加旧 D53 断言）；
+`message_worker` 去掉"会话必须是任务的 dm" → 2 红；给 `message_task` 加回 `target` 参数 → 3 红。

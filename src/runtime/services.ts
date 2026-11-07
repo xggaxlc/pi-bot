@@ -83,6 +83,15 @@ export interface PluginServices {
     summary: string;
     status: 'completed' | 'failed';
   }): { ok: boolean; message: string; taskId?: string };
+  /**
+   * The executor sends a message to **its own** task's worker (D58). No other bot has a route to a worker: `messageTask`
+   * always addresses the executor's dm, and this tool matches only tasks whose dm *is* this conversation.
+   */
+  messageWorker(input: { conversationId: string; taskId?: string; text: string }): Promise<{
+    ok: boolean;
+    message: string;
+    taskId?: string;
+  }>;
   /** Background rounds started so far (`continue_in_background`, cap 5) and the next round's number. */
   workerRounds(taskId: string): number;
   bumpWorkerRounds(taskId: string): number;

@@ -483,6 +483,7 @@ export class Platform {
       createTaskWorkerConversation: (input) => platform.createTaskWorkerConversation(input),
       attachTaskWorker: (taskId, workerConversationId) => platform.attachTaskWorker(taskId, workerConversationId),
       finishTask: (input) => platform.finishTask(input),
+      messageWorker: (input) => platform.messageWorker(input),
       workerRounds: (taskId) => platform.workerRounds(taskId),
       bumpWorkerRounds: (taskId) => platform.bumpWorkerRounds(taskId),
       setWorkerRound: (taskId, submissionId) => platform.setWorkerRound(taskId, submissionId),
@@ -1325,6 +1326,14 @@ export class Platform {
     status: 'completed' | 'failed';
   }): { ok: boolean; message: string; taskId?: string } {
     return this.work.finishTask(input);
+  }
+
+  messageWorker(input: { conversationId: string; taskId?: string; text: string }): Promise<{
+    ok: boolean;
+    message: string;
+    taskId?: string;
+  }> {
+    return this.work.messageWorker(input);
   }
 
   workerRounds(taskId: string): number {

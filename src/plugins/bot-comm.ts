@@ -49,6 +49,8 @@ export function createBotCommPlugin(services: PluginServices) {
   const messageTask = defineTool({
     name: 'message_task',
     description:
+      'Send a follow-up instruction to a running task **through the executing bot’s own conversation** — never into its background worker. The executor decides what its background work does; from here you cannot reach it.' +
+      '\n\n' +
       'Send a follow-up instruction to a running task. mode=steer interrupts the current tool round ("change of plan"), mode=followUp waits until the run ends, mode=interrupt withdraws the still-queued hand-off and sends the new text instead (a task that is already executing cannot be interrupted mid-round: the new text steers that run, and the task then ends as unfinished).',
     parameters: obj({ taskId: str(), text: str(), mode: opt(str()) }),
     execute: async (rawArgs, api, _ctx) => {
@@ -206,6 +208,28 @@ export function createBotCommPlugin(services: PluginServices) {
     },
   });
 
+  const messageWorker = defineTool({
+    name: 'message_worker',
+    description:
+      'Send a message to the background worker of a task **you are executing yourself** (the conversation must be that task’s dm). This is the only route into a worker: no other bot can reach it, and `message_task` never lands here. ' +
+      'Use it when you have read a round and want to push it further without waiting for the delegator.\n\n' +
+      'It needs a task that already went to the background with `continue_in_background`; before that there is nothing to message.',
+    parameters: obj({ text: str(), taskId: opt(str()) }),
+    execute: async (rawArgs, api, _ctx) => {
+      const args = rawArgs as { text?: string; taskId?: string };
+      const result = await services.messageWorker({
+        conversationId: conversationKey(api.conversationId),
+        taskId: (args.taskId ?? '').trim() || undefined,
+        text: (args.text ?? '').trim(),
+      });
+      return {
+        output: [{ type: 'text' as const, text: result.message }],
+        isError: !result.ok,
+        details: { taskId: result.taskId ?? null },
+      };
+    },
+  });
+
   const finishTask = defineTool({
     name: 'finish_task',
     description:
@@ -339,6 +363,7 @@ export function createBotCommPlugin(services: PluginServices) {
       messageTask,
       cancelTask,
       continueInBackground,
+      messageWorker,
       finishTask,
       listTasks,
       getTask,
