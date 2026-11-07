@@ -47,6 +47,7 @@ export interface BotConfig {
   security?: Record<string, unknown>;
   /** `off` skips approval prompts. Unset means follow the security policy. */
   approvalMode?: ApprovalMode;
+  overrides?: Record<string, unknown>;
   maxDepth?: number;
   createdAt: number;
   updatedAt: number;
@@ -209,6 +210,8 @@ export interface ApprovalRequest {
   createdAt: number;
 }
 
+export type SettingValue = number | boolean | string;
+
 /** 设置注册表的一项，与 `src/domain/settings.ts` 的 SETTINGS 同形（服务端返回的 `schema`）。 */
 export interface SettingSpec {
   key: string;
@@ -219,7 +222,7 @@ export interface SettingSpec {
   type: 'int' | 'boolean' | 'string' | 'enum';
   /** 显示单位：`k` 表示输入框显示千 token，存储仍是原始 token。 */
   unit?: 'k' | 'min' | 'count' | '';
-  default: number | boolean | string;
+  default: SettingValue;
   overridable: boolean;
   min?: number;
   max?: number;
@@ -230,26 +233,40 @@ export interface SettingSpec {
 /** `GET /api/settings` / `PUT /api/settings` 的响应。 */
 export interface SettingsPayload {
   schema: SettingSpec[];
-  values: Record<string, number | boolean | string>;
+  values: Record<string, SettingValue>;
+  defaults?: Record<string, SettingValue>;
   sources: Record<string, 'default' | 'global'>;
   /** 按模型覆盖的压缩阈值，key 是 `<provider>/<modelId>`，值是 token 数。 */
   modelCompaction: Record<string, number>;
 }
 
-/** Which namespace a template lives in. The same value is the prefix of its composite id (D50). */
-export type TemplateSource = 'builtin' | 'user';
-
+/** `GET /api/bots/:id/settings` / `PUT /api/bots/:id/settings` 的响应。 */
+export interface BotSettingsPayload {
+  schema: SettingSpec[];
+  values: Record<string, SettingValue>;
+  overrides: Record<string, number | boolean | string>;
+  defaults?: Record<string, number | boolean | string>;
+  sources: Record<string, 'default' | 'global' | 'bot'>;
+}
 /**
- * A template as the API lists it. `id` is **always** composite (`builtin:dev` / `user:dev`): the two namespaces may
- * hold the same name, so a bare id is ambiguous (D50).
+ * A bot template as the API lists it (`GET /api/templates` / `bootstrap.templates`).
  */
 export interface BotTemplateSummary {
   id: string;
-  source: TemplateSource;
   name: string;
   title: string;
   description: string;
   avatar: BotAvatar;
+}
+
+/**
+ * Full template detail as returned by `GET /api/templates/:id` and saved via `PUT`.
+ */
+export interface BotTemplateDetail extends BotTemplateSummary {
+  thinkingLevel?: ThinkingLevel;
+  plugins?: Record<string, unknown>;
+  security?: Record<string, unknown>;
+  soul: string;
 }
 
 export interface BootstrapData {
@@ -262,7 +279,10 @@ export interface BootstrapData {
   plugins: Record<string, unknown>;
   security: Record<string, unknown>;
   securityPresets: Record<string, unknown>;
-  settings?: { compaction: CompactionPolicy };
+  settings?: {
+    compaction?: CompactionPolicy;
+    values?: Record<string, SettingValue>;
+  };
   statuses: Record<string, string>;
   limits: Record<string, unknown>;
 }
@@ -317,3 +337,37 @@ export interface HistoryPage {
   nextCursor: string | null;
   prevCursor: string | null;
 }
+
+export type Capability =
+  | 'fs.read.inside'
+  | 'fs.read.outside'
+  | 'fs.write.inside'
+  | 'fs.write.outside'
+  | 'shell'
+  | 'shell.dangerous'
+  | 'network'
+  | 'bot.message'
+  | 'memory.write.user';
+
+export type Decision = 'allow' | 'ask' | 'deny';
+export type SecurityPreset = 'strict' | 'standard' | 'open';
+
+export interface SecurityPolicy {
+  preset: SecurityPreset;
+  rules: Partial<Record<Capability, Decision>>;
+  dangerousPatterns: string[];
+  askTimeoutSec: number;
+  unattended?: boolean;
+}
+
+export interface SecurityPayload {
+  policy: SecurityPolicy;
+  effective: {
+    preset: SecurityPreset;
+    rules: Record<Capability, Decision>;
+    dangerousPatterns: string[];
+    unattended?: boolean;
+  };
+  presets: Record<SecurityPreset, Record<Capability, Decision>>;
+}
+

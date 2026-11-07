@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { Sidebar } from './components/Sidebar';
 import { ChatArea } from './components/ChatArea';
 import { mergeEntries, orderEntries } from './lib/entryOrder';
-import { avatarDiffers } from './lib/templateGroups';
+import { avatarDiffers } from './lib/avatar';
 import { SettingsModal } from './components/SettingsModal';
 import { TooltipProvider } from './components/Tooltip';
 import { EditBotModal } from './components/EditBotModal';
@@ -78,6 +78,7 @@ export default function App() {
   // 弹窗状态
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [compaction, setCompaction] = useState<CompactionPolicy>(DEFAULT_COMPACTION);
+  const [globalSettingsValues, setGlobalSettingsValues] = useState<Record<string, unknown>>({});
   const [editingBot, setEditingBot] = useState<BotConfig | null>(null);
   const [createBotOpen, setCreateBotOpen] = useState(false);
   /** 模板列表：来自 bootstrap，删/改名后重拉（另一个窗口靠 `settings` 全局事件，D45）。 */
@@ -107,6 +108,7 @@ export default function App() {
       setAvailableModels(data.models || []);
       setBotStatuses(data.statuses || {});
       if (data.settings?.compaction) setCompaction(data.settings.compaction);
+      if (data.settings?.values) setGlobalSettingsValues(data.settings.values);
 
       // 默认选中第一个活跃 Bot
       if (!activeBotId && data.bots && data.bots.length > 0) {
@@ -442,7 +444,11 @@ export default function App() {
     }
   };
 
-  const handleEditQueue = async (submissionId: string, text: string) => {
+  const handleEditQueue = async (
+    submissionId: string,
+    text: string,
+    options?: { keepImageUrls?: string[]; removeImageNames?: string[] },
+  ) => {
     if (!conversationId) return;
     const next = text.trim();
     if (!next) return;
@@ -450,16 +456,42 @@ export default function App() {
       if (!prev?.queue) return prev;
       return {
         ...prev,
-        queue: prev.queue.map((item) => (item.id === submissionId ? { ...item, text: next } : item)),
+        queue: prev.queue.map((item) => {
+          if (item.id !== submissionId) return item;
+          let attachments = item.attachments;
+          if (options?.keepImageUrls && attachments) {
+            attachments = attachments.filter((att) => options.keepImageUrls!.includes(att.url));
+          } else if (options?.removeImageNames && attachments) {
+            attachments = attachments.filter((att) => !options.removeImageNames!.includes(att.name));
+          }
+          return { ...item, text: next, attachments };
+        }),
       };
     });
     try {
       await api(`/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}`, {
         method: 'PATCH',
-        body: { text: next },
+        body: {
+          text: next,
+          keepImageUrls: options?.keepImageUrls,
+          removeImageNames: options?.removeImageNames,
+        },
       });
     } catch (err: any) {
       alert(`修改排队消息失败: ${err.message || err}`);
+      throw err;
+    }
+  };
+
+  const handleInterruptQueue = async (submissionId: string) => {
+    if (!conversationId) return;
+    try {
+      await api(
+        `/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}/interrupt`,
+        { method: 'POST' },
+      );
+    } catch (err: any) {
+      alert(`打断排队消息失败: ${err.message || err}`);
       throw err;
     }
   };
@@ -669,6 +701,15 @@ export default function App() {
     [tasks],
   );
 
+  // 计算当前 Bot 的「展示思考过程」有效值：Bot override 优先，其次全局，默认 true。
+  const activeShowThinking = useMemo(() => {
+    const botOverride = activeBot?.overrides?.['ui.showThinking'];
+    if (typeof botOverride === 'boolean') return botOverride;
+    const globalVal = globalSettingsValues['ui.showThinking'];
+    if (typeof globalVal === 'boolean') return globalVal;
+    return true;
+  }, [activeBot, globalSettingsValues]);
+
   return (
     <TooltipProvider delayDuration={120} skipDelayDuration={300}>
       <div className="flex h-full h-[100dvh] w-full overflow-hidden bg-white text-zinc-900 font-sans relative">
@@ -708,6 +749,7 @@ export default function App() {
           liveState={liveState}
           tasks={tasks}
           approvals={approvals}
+          showThinking={activeShowThinking}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onSendMessage={handleSendMessage}
           onResetThread={handleResetThread}
@@ -717,6 +759,7 @@ export default function App() {
           }}
           onUpdateBot={handleUpdateBot}
           onSteerQueue={handleSteerQueue}
+          onInterruptQueue={handleInterruptQueue}
           onCancelQueue={handleCancelQueue}
           onEditQueue={handleEditQueue}
           onDecideApproval={handleDecideApproval}

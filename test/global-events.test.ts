@@ -76,11 +76,20 @@ test('clone and template creation are covered too (store hooks, not the route)',
     assert.deepEqual(events.map((event) => event.what), ['bots'], 'clone announces exactly one bot change');
 
     events.length = 0;
-    await call('POST', `/api/bots/${source}/template`);
+    const tplRes = await call('POST', `/api/bots/${source}/template`);
+    const templateId = ((await tplRes.json()) as { templateId: string }).templateId;
     assert.deepEqual(
       events.map((event) => event.what),
       ['settings'],
       'a saved template changes the template list in bootstrap, not a bot',
+    );
+
+    events.length = 0;
+    await call('PUT', `/api/templates/${templateId}`, { name: 'UpdatedName', title: 'UpdatedTitle', soul: 'UpdatedSoul' });
+    assert.deepEqual(
+      events.map((event) => event.what),
+      ['settings'],
+      'updating a template announces settings',
     );
   } finally {
     stop();

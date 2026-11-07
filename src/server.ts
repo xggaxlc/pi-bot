@@ -19,7 +19,7 @@ import { TemplateExistsError, TemplateNotFoundError } from './domain/store.js';
 import { readModelCompaction, resolveSettings, SETTINGS } from './domain/settings.js';
 import { effectiveRules, loadSecurityPolicy, SECURITY_PRESETS } from './domain/security.js';
 import { createLogger } from './log.js';
-import type { BotConfig } from './domain/types.js';
+import type { BotConfig, ThinkingLevel } from './domain/types.js';
 
 const log = createLogger('server');
 const app = new Hono();
@@ -34,9 +34,7 @@ app.get('/api/bootstrap', async (c) => {
     groups: platform.store.listGroups(),
     workspaces: platform.store.listWorkspaces(),
     templates: platform.store.listTemplates().map((template) => ({
-      // Composite id (`builtin:dev` / `user:dev`): the two namespaces may hold the same name (D50).
       id: template.id,
-      source: template.source,
       name: template.name,
       title: template.title,
       description: template.description,
@@ -47,7 +45,10 @@ app.get('/api/bootstrap', async (c) => {
     plugins: loadPluginsFile(),
     security: loadSecurityPolicy(),
     securityPresets: SECURITY_PRESETS,
-    settings: { compaction: loadCompactionSettings() },
+    settings: {
+      compaction: loadCompactionSettings(),
+      values: resolveSettings().values,
+    },
     statuses: platform.botStatuses(),
     limits: DEFAULTS,
   });
@@ -64,6 +65,7 @@ function settingsPayload(botId?: string) {
   return {
     schema: SETTINGS,
     values: resolved.values,
+    defaults: resolved.defaults,
     sources: resolved.sources,
   };
 }
@@ -80,7 +82,13 @@ function globalSettingsPayload() {
 /** Bot settings: what this bot resolves to, and which of those values are its own overrides. */
 function botSettingsPayload(botId: string) {
   const resolved = resolveSettings(botId);
-  return { schema: SETTINGS, values: resolved.values, overrides: resolved.overrides, sources: resolved.sources };
+  return {
+    schema: SETTINGS,
+    values: resolved.values,
+    overrides: resolved.overrides,
+    defaults: resolved.defaults,
+    sources: resolved.sources,
+  };
 }
 
 app.get('/api/settings', (c) => c.json(globalSettingsPayload()));
@@ -215,6 +223,7 @@ app.post('/api/bots', async (c) => {
         });
     return c.json(bot);
   } catch (error) {
+    if (body.template) return templateFailure(c, error);
     return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
   }
 });
@@ -333,12 +342,11 @@ function templateFailure(c: Context, error: unknown) {
   return c.json({ error: message, code: 'template_invalid' as const }, 400);
 }
 
-/** `GET /api/templates` — both namespaces, composite ids. Same list as `bootstrap.templates`. */
+/** `GET /api/templates` — list all templates. Same list as `bootstrap.templates`. */
 app.get('/api/templates', (c) =>
   c.json(
     platform.store.listTemplates().map((template) => ({
       id: template.id,
-      source: template.source,
       name: template.name,
       title: template.title,
       description: template.description,
@@ -347,23 +355,61 @@ app.get('/api/templates', (c) =>
   ),
 );
 
-/** `DELETE /api/templates/:id` — built-in becomes a tombstone, user is a directory removal (D49/D50). */
-app.delete('/api/templates/:id', (c) => {
+/** `GET /api/templates/:id` — get full template detail including soul, plugins and security. */
+app.get('/api/templates/:id', (c) => {
   try {
-    platform.store.deleteTemplate(c.req.param('id'));
-    return c.json({ ok: true });
+    const template = platform.store.getTemplate(c.req.param('id'));
+    if (!template) return templateFailure(c, new TemplateNotFoundError(c.req.param('id')));
+    return c.json(template);
   } catch (error) {
     return templateFailure(c, error);
   }
 });
 
-/** `POST /api/templates/:id/rename` — display name only; the directory (and therefore the id) stays put. */
-app.post('/api/templates/:id/rename', async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as { name?: string };
-  if (!body.name?.trim()) return c.json({ error: 'name 必填' }, 400);
+/** `PUT /api/templates/:id` — update an existing template. id is immutable. */
+app.put('/api/templates/:id', async (c) => {
+  const id = c.req.param('id');
+  const body = ((await c.req.json().catch(() => ({}))) || {}) as {
+    name?: string;
+    title?: string;
+    description?: string;
+    avatar?: BotConfig['avatar'];
+    thinkingLevel?: ThinkingLevel;
+    plugins?: BotConfig['plugins'];
+    security?: BotConfig['security'];
+    soul?: string;
+  };
+  if (!body.name || typeof body.name !== 'string' || !body.name.trim()) {
+    return c.json({ error: '模板名称不能为空', code: 'template_invalid' }, 400);
+  }
+  if (!body.title || typeof body.title !== 'string' || !body.title.trim()) {
+    return c.json({ error: '模板标题不能为空', code: 'template_invalid' }, 400);
+  }
+  if (typeof body.soul !== 'string') {
+    return c.json({ error: '模板人设（SOUL）不能为空', code: 'template_invalid' }, 400);
+  }
   try {
-    const name = platform.store.renameTemplate(c.req.param('id'), body.name);
-    return c.json({ ok: true, id: c.req.param('id'), name });
+    const saved = platform.store.saveTemplate(id, {
+      name: body.name.trim(),
+      title: body.title.trim(),
+      description: typeof body.description === 'string' ? body.description : '',
+      avatar: body.avatar ?? { shape: 'squircle', color: '#10b981' },
+      thinkingLevel: body.thinkingLevel,
+      plugins: body.plugins,
+      security: body.security,
+      soul: body.soul,
+    });
+    return c.json(saved);
+  } catch (error) {
+    return templateFailure(c, error);
+  }
+});
+
+/** `DELETE /api/templates/:id` — delete template directory. */
+app.delete('/api/templates/:id', (c) => {
+  try {
+    platform.store.deleteTemplate(c.req.param('id'));
+    return c.json({ ok: true });
   } catch (error) {
     return templateFailure(c, error);
   }
@@ -557,10 +603,31 @@ app.post('/api/threads/:conversationId/queue/:submissionId/steer', async (c) => 
   return c.json({ ok: success });
 });
 
+app.post('/api/threads/:conversationId/queue/:submissionId/interrupt', async (c) => {
+  const conversationId = c.req.param('conversationId');
+  const submissionId = c.req.param('submissionId');
+  const success = await platform.interruptQueueItem(conversationId, submissionId);
+  return c.json({ ok: success });
+});
+
 app.patch('/api/threads/:conversationId/queue/:submissionId', async (c) => {
-  const body = (await c.req.json()) as { text?: string };
+  const body = (await c.req.json()) as {
+    text?: string;
+    removeImageNames?: string[];
+    removeImageUrls?: string[];
+    keepImageUrls?: string[];
+  };
   if (!body.text?.trim()) return c.json({ error: 'text 不能为空' }, 400);
-  const success = await platform.editQueueItem(c.req.param('conversationId'), c.req.param('submissionId'), body.text);
+  const success = await platform.editQueueItem(
+    c.req.param('conversationId'),
+    c.req.param('submissionId'),
+    body.text,
+    {
+      removeImageNames: body.removeImageNames,
+      removeImageUrls: body.removeImageUrls,
+      keepImageUrls: body.keepImageUrls,
+    },
+  );
   return c.json({ ok: success });
 });
 

@@ -63,6 +63,20 @@ export function createApprovals(deps: ApprovalsDeps) {
     const rememberKey = `${bot.id}:${input.capability}`;
     if (this.alwaysAllow.has(rememberKey)) return true;
 
+    const policy = loadSecurityPolicy();
+    if (policy.unattended) {
+      this.db.audit({
+        botId: bot.id,
+        conversationId: input.conversationId,
+        taskId: input.taskId,
+        tool: input.tool,
+        capability: input.capability,
+        decision: 'denied',
+        detail: '无人值守模式自动拒绝，避免任务挂死',
+      });
+      return false;
+    }
+
     const id = `ap${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
     const approval: ApprovalRequest = {
       id,
@@ -79,7 +93,6 @@ export function createApprovals(deps: ApprovalsDeps) {
     this.db.createApproval(approval);
     this.events.publish({ type: 'approval', data: approval });
 
-    const policy = loadSecurityPolicy();
     const approved = await new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {
         if (this.pendingApprovals.delete(id)) {
@@ -156,8 +169,15 @@ export function createApprovals(deps: ApprovalsDeps) {
     if (!capability) return { decision: 'allow', capability: 'none', reason: '' };
 
     // Bot-level "不审批": skip the ask, keep an explicit deny.
-    let decision = rules[capability];
+    let decision = rules[capability] ?? 'ask';
     if (bot.approvalMode === 'off' && decision === 'ask') decision = 'allow';
+
+    let finalReason = reason;
+    if (policy.unattended && decision === 'ask') {
+      decision = 'deny';
+      finalReason = '无人值守模式自动拒绝，避免任务挂死';
+    }
+
     if (decision !== 'allow') {
       this.db.audit({
         botId: bot.id,
@@ -166,10 +186,10 @@ export function createApprovals(deps: ApprovalsDeps) {
         tool: input.tool,
         capability,
         decision,
-        detail: reason,
+        detail: finalReason,
       });
     }
-    return { decision: decision ?? 'ask', capability, reason: reason || capability };
+    return { decision, capability, reason: finalReason || capability };
   },
 
   capabilityOf(
