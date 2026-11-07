@@ -7,6 +7,33 @@ import { createLogger } from '../log.js';
 
 const log = createLogger('assignment');
 
+/** Board statuses that are final: a later failure must not rewrite them. */
+const TERMINAL_BOARD_STATUSES: readonly TaskStatus[] = ['completed', 'failed', 'cancelled', 'timeout'];
+
+/**
+ * A phase threw. The harness marks the task faulted, but nothing else ever writes the board row — it used to
+ * stay `running` forever, and `runtime.concurrency` counts those rows, so two tombstones could lock a bot out
+ * of new work. Write `failed` (idempotently: terminal rows are left alone) and rethrow, so the fault stays
+ * visible to the harness.
+ */
+function failBoard(services: PluginServices, taskId: string, phase: 'open' | 'run', error: unknown): void {
+  try {
+    const board = services.getTask(taskId);
+    if (!board || TERMINAL_BOARD_STATUSES.includes(board.status)) return;
+    services.db.upsertTask({
+      ...board,
+      status: 'failed',
+      progress: `失败（${phase} 阶段）`,
+      error: error instanceof Error ? error.message : String(error),
+      updatedAt: Date.now(),
+      completedAt: Date.now(),
+    });
+  } catch (writeError) {
+    // Never let bookkeeping hide the original failure.
+    log.warn(`writing the board for ${taskId} after a failed ${phase} phase failed too`, writeError);
+  }
+}
+
 export interface AssignmentInput {
   taskId: string;
   title: string;
@@ -51,135 +78,145 @@ export function createAssignmentTask(services: PluginServices) {
     initial: () => ({ phase: 'open' }),
     phases: {
       open: async (task, runtime, ctx) => {
-        const boardTask = services.getTask(task.input.taskId);
-        const target = services.store.getBot(boardTask?.toBotId ?? '');
-        if (!target) throw new Error(`任务目标 Bot 不存在: ${task.input.taskId}`);
+        try {
+          const boardTask = services.getTask(task.input.taskId);
+          const target = services.store.getBot(boardTask?.toBotId ?? '');
+          if (!target) throw new Error(`任务目标 Bot 不存在: ${task.input.taskId}`);
 
-        // The task runs in the target bot's own chat, so the UI shows a real conversation. `ensureDmThread`
-        // commits on its own, so it stays outside the commit below: a nested commit would queue on that line.
-        const dm = await services.ensureDmThread(target.id);
-        const targetConvId = conversationKey(dm.id);
+          // The task runs in the target bot's own chat, so the UI shows a real conversation. `ensureDmThread`
+          // commits on its own, so it stays outside the commit below: a nested commit would queue on that line.
+          const dm = await services.ensureDmThread(target.id);
+          const targetConvId = conversationKey(dm.id);
 
-        await runtime.commit(
-          () => ({
-            status: 'running',
-            checkpoint: { phase: 'run', conversationId: targetConvId, startedAt: Date.now() } as const,
-          }),
-          ctx,
-        );
+          await runtime.commit(
+            () => ({
+              status: 'running',
+              checkpoint: { phase: 'run', conversationId: targetConvId, startedAt: Date.now() } as const,
+            }),
+            ctx,
+          );
 
-        if (boardTask) {
-          services.db.upsertTask({
-            ...boardTask,
-            conversationId: targetConvId,
-            updatedAt: Date.now(),
-          });
+          if (boardTask) {
+            services.db.upsertTask({
+              ...boardTask,
+              conversationId: targetConvId,
+              updatedAt: Date.now(),
+            });
+          }
+        } catch (error) {
+          failBoard(services, task.input.taskId, 'open', error);
+          throw error;
         }
       },
 
       run: async (task, runtime, ctx) => {
-        const conversationId = conversationIdOf(task.state.checkpoint.conversationId);
-        const handle = await runtime.conversation(conversationId, ctx);
-        if (!handle) throw new Error(`任务会话丢失: ${task.state.checkpoint.conversationId}`);
-        const targetId = services.getTask(task.input.taskId)?.toBotId ?? '';
+        try {
+          const conversationId = conversationIdOf(task.state.checkpoint.conversationId);
+          const handle = await runtime.conversation(conversationId, ctx);
+          if (!handle) throw new Error(`任务会话丢失: ${task.state.checkpoint.conversationId}`);
+          const targetId = services.getTask(task.input.taskId)?.toBotId ?? '';
 
-        services.updateTaskProgress(task.input.taskId, '执行中');
-        const submission = await handle.submit(
-          {
-            type: 'input',
-            // The model still reads the bare spec; the entry is only what the transcript shows.
-            content: task.input.spec,
-            // The chat may be mid-run on another message: queue the task instead of failing the hand-off.
-            whenBusy: 'followUp',
-            requestId: `assign:${task.input.taskId}`,
-            entry: {
-              kind: 'app.bot-message',
-              data: {
-                from: task.input.fromBotId,
-                to: targetId,
-                text: task.input.spec,
-                direction: 'request',
-                taskId: task.input.taskId,
-                at: Date.now(),
+          services.updateTaskProgress(task.input.taskId, '执行中');
+          const submission = await handle.submit(
+            {
+              type: 'input',
+              // The model still reads the bare spec; the entry is only what the transcript shows.
+              content: task.input.spec,
+              // The chat may be mid-run on another message: queue the task instead of failing the hand-off.
+              whenBusy: 'followUp',
+              requestId: `assign:${task.input.taskId}`,
+              entry: {
+                kind: 'app.bot-message',
+                data: {
+                  from: task.input.fromBotId,
+                  to: targetId,
+                  text: task.input.spec,
+                  direction: 'request',
+                  taskId: task.input.taskId,
+                  at: Date.now(),
+                },
               },
             },
-          },
-          ctx,
-        );
-
-        const timeoutMs = Math.max(task.input.timeoutMin, 1) * 60_000;
-        let settled: Awaited<ReturnType<typeof submission.wait>> | undefined;
-        const timedOut = await new Promise<boolean>((resolve) => {
-          const disarm = runtime.setTimer(() => resolve(true), timeoutMs);
-          submission
-            .wait(ctx)
-            .then((record) => {
-              settled = record;
-              disarm();
-              resolve(false);
-            })
-            .catch(() => {
-              disarm();
-              resolve(false);
-            });
-        });
-
-        if (timedOut) {
-          // Submission-level stop: a still-queued hand-off is withdrawn, so nothing of ours ever runs.
-          // A placed one cannot be withdrawn ('already_placed'), and we do NOT downgrade to a conversation
-          // abort: that would kill the user's own run and withdraw every other bot's queued input in this
-          // shared dm. The run finishes with nobody collecting its answer, and the board says so.
-          const outcome = await submission.abort(ctx);
-          if (outcome !== 'settled') {
-            services.updateTaskProgress(
-              task.input.taskId,
-              outcome === 'aborted'
-                ? `超时（${task.input.timeoutMin} 分钟，已撤回排队中的派发）`
-                : `超时（${task.input.timeoutMin} 分钟，任务仍可能在后台跑完）`,
-            );
-            await runtime.commit(
-              () => ({
-                status: 'running',
-                checkpoint: {
-                  phase: 'report',
-                  conversationId: task.state.checkpoint.conversationId,
-                  answer: '',
-                  status: 'timeout' as TaskStatus,
-                },
-              }),
-              ctx,
-            );
-            return;
-          }
-          // Settled in the same instant the timer fired: keep the result instead of reporting a timeout.
-          settled = await submission.wait(ctx);
-        }
-
-        // Read from the dm's raw history rather than `context()`: a reset or a compaction moves the head
-        // past the entry, while `entries()` returns it either way.
-        let answer = '';
-        if (settled?.status === 'done' && targetId) {
-          const dm = await services.ensureDmThread(targetId);
-          answer = await answerFrom(settled, task.input.taskId, (query, cursor) =>
-            dm.entries(query, ENTRY_PAGE, cursor, ctx),
+            ctx,
           );
+
+          const timeoutMs = Math.max(task.input.timeoutMin, 1) * 60_000;
+          let settled: Awaited<ReturnType<typeof submission.wait>> | undefined;
+          const timedOut = await new Promise<boolean>((resolve) => {
+            const disarm = runtime.setTimer(() => resolve(true), timeoutMs);
+            submission
+              .wait(ctx)
+              .then((record) => {
+                settled = record;
+                disarm();
+                resolve(false);
+              })
+              .catch(() => {
+                disarm();
+                resolve(false);
+              });
+          });
+
+          if (timedOut) {
+            // Submission-level stop: a still-queued hand-off is withdrawn, so nothing of ours ever runs.
+            // A placed one cannot be withdrawn ('already_placed'), and we do NOT downgrade to a conversation
+            // abort: that would kill the user's own run and withdraw every other bot's queued input in this
+            // shared dm. The run finishes with nobody collecting its answer, and the board says so.
+            const outcome = await submission.abort(ctx);
+            if (outcome !== 'settled') {
+              services.updateTaskProgress(
+                task.input.taskId,
+                outcome === 'aborted'
+                  ? `超时（${task.input.timeoutMin} 分钟，已撤回排队中的派发）`
+                  : `超时（${task.input.timeoutMin} 分钟，任务仍可能在后台跑完）`,
+              );
+              await runtime.commit(
+                () => ({
+                  status: 'running',
+                  checkpoint: {
+                    phase: 'report',
+                    conversationId: task.state.checkpoint.conversationId,
+                    answer: '',
+                    status: 'timeout' as TaskStatus,
+                  },
+                }),
+                ctx,
+              );
+              return;
+            }
+            // Settled in the same instant the timer fired: keep the result instead of reporting a timeout.
+            settled = await submission.wait(ctx);
+          }
+
+          // Read from the dm's raw history rather than `context()`: a reset or a compaction moves the head
+          // past the entry, while `entries()` returns it either way.
+          let answer = '';
+          if (settled?.status === 'done' && targetId) {
+            const dm = await services.ensureDmThread(targetId);
+            answer = await answerFrom(settled, task.input.taskId, (query, cursor) =>
+              dm.entries(query, ENTRY_PAGE, cursor, ctx),
+            );
+          }
+          const status: TaskStatus = settled?.status === 'done' ? 'completed' : 'failed';
+          if (status === 'failed' && settled && 'reason' in settled) {
+            services.updateTaskProgress(task.input.taskId, `未完成: ${String(settled.reason)}`);
+          }
+          await runtime.commit(
+            () => ({
+              status: 'running',
+              checkpoint: {
+                phase: 'report',
+                conversationId: task.state.checkpoint.conversationId,
+                answer,
+                status,
+              },
+            }),
+            ctx,
+          );
+        } catch (error) {
+          failBoard(services, task.input.taskId, 'run', error);
+          throw error;
         }
-        const status: TaskStatus = settled?.status === 'done' ? 'completed' : 'failed';
-        if (status === 'failed' && settled && 'reason' in settled) {
-          services.updateTaskProgress(task.input.taskId, `未完成: ${String(settled.reason)}`);
-        }
-        await runtime.commit(
-          () => ({
-            status: 'running',
-            checkpoint: {
-              phase: 'report',
-              conversationId: task.state.checkpoint.conversationId,
-              answer,
-              status,
-            },
-          }),
-          ctx,
-        );
       },
 
       report: async (task, runtime, ctx) => {

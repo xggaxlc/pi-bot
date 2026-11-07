@@ -270,6 +270,9 @@ export class Platform {
     this.memory.reindex();
     this.memoryDb.rebuildIndexes();
     this.reindexThreads();
+    // A board row must never outlive the harness task behind it: two stale `running` rows already fill
+    // `runtime.concurrency` and lock the bot out of new work. Idempotent; a failure here only warns.
+    await this.reconcileBoardTasks();
 
     this.harness.closed.then((end) => {
       if (end.kind === 'failed') log.error('harness failed', end.error);
@@ -1453,6 +1456,52 @@ export class Platform {
 
   get harnessInstance(): Harness {
     return this.harness;
+  }
+
+  /**
+   * Startup reconciliation between the board and the harness.
+   *
+   * A phase that throws (target bot deleted, its `home` unreadable) leaves the board row `running` forever, and
+   * `runtime.concurrency` counts those rows — so stale rows silently lock a bot out of new work. Here every
+   * non-terminal row is checked against the harness' live tasks; rows with no live task are marked failed.
+   *
+   * Deliberately conservative:
+   * - rows without `runtimeTaskId` are **skipped**: `assignTask` writes the board first and the runtime id right
+   *   after the create commit, so an empty id cannot be judged from here (a crash inside that window looks the
+   *   same as a row about to be dispatched);
+   * - terminal rows are never touched, so this is idempotent and safe to run on every start;
+   * - any failure (inspect or write) only logs: a reconciliation bug must not keep the platform from starting.
+   */
+  async reconcileBoardTasks(): Promise<{ failed: number; skipped: number }> {
+    const result = { failed: 0, skipped: 0 };
+    try {
+      const inspection = await this.harness.inspect(ctx);
+      // `inspection.tasks` is the point-in-time set of *unfinished* harness tasks.
+      const live = new Set(inspection.tasks.map((task) => String(task.record.id)));
+      for (const row of this.db.listTasks({ status: ['queued', 'running'], limit: 500 })) {
+        if (!row.runtimeTaskId) {
+          result.skipped += 1;
+          continue;
+        }
+        if (live.has(row.runtimeTaskId)) continue;
+        this.db.upsertTask({
+          ...row,
+          status: 'failed',
+          progress: '失败（启动对账）',
+          error: '启动对账：任务在运行时侧已不存在',
+          updatedAt: Date.now(),
+          completedAt: Date.now(),
+        });
+        result.failed += 1;
+        log.warn(`reconciled board task ${row.id}: no live harness task ${row.runtimeTaskId}`);
+      }
+      if (result.skipped > 0) {
+        log.warn(`${result.skipped} non-terminal board row(s) have no runtime task id; left untouched`);
+      }
+    } catch (error) {
+      log.warn('board reconciliation failed', error);
+    }
+    return result;
   }
 
   async tasks(): Promise<BoardTask[]> {

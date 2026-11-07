@@ -1,0 +1,119 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after } from 'node:test';
+
+// In-process server + throwaway data dir; no listener, no network (same harness as `topics.test.ts`).
+const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-assign-reconcile-'));
+process.env.PI_BOT_DATA = data;
+process.env.PI_BOT_NO_SERVE = '1';
+
+const { app, platform } = await import('../src/server.js');
+const { botHome, ensureDir } = await import('../src/config.js');
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const boss = platform.store.createBot({ name: 'Boss' });
+
+const boardRow = (overrides: Partial<Parameters<typeof platform.db.upsertTask>[0]> = {}) => ({
+  id: `t${Math.random().toString(36).slice(2, 10)}`,
+  title: 'reconcile fixture',
+  spec: 'spec',
+  priority: 'normal' as const,
+  status: 'running' as const,
+  fromBotId: boss.id,
+  fromConversationId: '1',
+  toBotId: 'ghost',
+  conversationId: null,
+  runtimeTaskId: '424242',
+  depth: 1,
+  progress: '执行中',
+  result: '',
+  error: '',
+  createdAt: Date.now(),
+  updatedAt: Date.now(),
+  completedAt: null,
+  ...overrides,
+});
+
+after(async () => {
+  await platform.stop();
+  fs.rmSync(data, { recursive: true, force: true });
+});
+
+test('a board row whose harness task is gone is marked failed', async () => {
+  const row = boardRow({ id: 'tstale1', runtimeTaskId: '999999999' });
+  platform.db.upsertTask(row);
+
+  const result = await platform.reconcileBoardTasks();
+  const after = platform.db.getTask(row.id)!;
+  assert.equal(after.status, 'failed', 'a row without a live harness task must not stay running');
+  assert.ok(after.error.length > 0, 'the failure carries a reason');
+  assert.match(after.error, /运行时侧已不存在/);
+  assert.ok(after.completedAt && after.completedAt > 0, 'completedAt is stamped');
+  assert.ok(result.failed >= 1);
+});
+
+test('a genuinely running task is left alone', async () => {
+  // The harness inspection is the only external input, so it is stubbed: a live task with id 777.
+  const harness = platform.harnessInstance;
+  const original = harness.inspect;
+  (harness as unknown as { inspect: unknown }).inspect = async () => ({
+    scheduling: 'running',
+    tasks: [{ record: { id: 777 }, state: { kind: 'running' } }],
+    submissions: [],
+  });
+  try {
+    const row = boardRow({ id: 'tlive1', runtimeTaskId: '777' });
+    platform.db.upsertTask(row);
+
+    const result = await platform.reconcileBoardTasks();
+    const after = platform.db.getTask(row.id)!;
+    assert.equal(after.status, 'running', 'a live task must not be reconciled away');
+    assert.equal(after.error, '');
+    assert.equal(result.failed, 0, 'nothing else was running at this point');
+  } finally {
+    (harness as unknown as { inspect: unknown }).inspect = original;
+  }
+});
+
+test('a row without a runtime task id is skipped (dispatch window)', async () => {
+  const row = boardRow({ id: 'tmid1', status: 'queued', runtimeTaskId: '', conversationId: '42' });
+  platform.db.upsertTask(row);
+
+  const result = await platform.reconcileBoardTasks();
+  const after = platform.db.getTask(row.id)!;
+  assert.equal(after.status, 'queued', 'cannot judge a row that has not been dispatched yet');
+  assert.ok(result.skipped >= 1);
+});
+
+test('an open-phase throw writes failed to the board instead of leaving it running', async () => {
+  const broken = platform.store.createBot({ name: 'Broken' });
+  // Let the bot exist (bot.yaml intact) but make its working directory unusable: `ensureDmThread` →
+  // `resolveCwd` → `ensureDir(botHome)` throws ENOTDIR during the `open` phase.
+  const home = botHome(broken.id);
+  ensureDir(path.dirname(home));
+  fs.rmSync(home, { recursive: true, force: true });
+  fs.writeFileSync(home, 'not a directory');
+
+  const res = await app.request('/api/tasks', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ fromBotId: boss.id, toBotId: broken.id, title: 'open 阶段失败', spec: '不会真的执行。' }),
+  });
+  const body = (await res.json()) as { ok: boolean; task?: { id: string } };
+  assert.equal(res.status, 200);
+  const taskId = body.task!.id;
+
+  let board = platform.db.getTask(taskId)!;
+  for (let attempt = 0; attempt < 60 && board.status === 'running'; attempt += 1) {
+    await sleep(100);
+    board = platform.db.getTask(taskId)!;
+  }
+
+  assert.equal(board.status, 'failed', 'the board must not be left at running when open throws');
+  assert.ok(board.error.length > 0, 'the original error is kept');
+  assert.match(board.progress, /open 阶段/);
+  assert.ok(board.completedAt && board.completedAt > 0);
+});
