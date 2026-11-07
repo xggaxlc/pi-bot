@@ -162,6 +162,7 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
         id="scheduled-tasks"
         icon={CalendarClock}
         title="定时任务"
+        defaultOpen={true}
         subtitle={
           activeBot
             ? `${activeBot.name} 专属计划 · 完成自动通知主对话`
@@ -183,7 +184,6 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
             </span>
           )
         }
-        defaultOpen
       >
         <div className="space-y-2.5">
           {/* 顶栏：最近触发提示 + 新建按钮 */}

@@ -35,7 +35,7 @@ export const TopicsSection: React.FC<TopicsSectionProps> = ({
           {topics.length}
         </span>
       }
-      defaultOpen
+      defaultOpen={false}
     >
       <div className="space-y-1">
         {loading && topics.length === 0 ? (

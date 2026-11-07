@@ -22,7 +22,7 @@ export const InspectorSection: React.FC<InspectorSectionProps> = ({
   children,
   className = '',
 }) => {
-  const storageKey = `pi-inspector-section-${id}`;
+  const storageKey = `pi-inspector-section-v2-${id}`;
   const [open, setOpen] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem(storageKey);

@@ -64,6 +64,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
       icon={Activity}
       title="底座运行监控"
       subtitle="上下文 · 轮次 · 思考深度"
+      defaultOpen={false}
       badge={
         isRunning ? (
           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-blue-50 text-blue-700 border border-blue-200/60">
@@ -76,7 +77,6 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
           </span>
         )
       }
-      defaultOpen
     >
       <div className="space-y-3">
         {/* 1. 上下文窗口用量 */}

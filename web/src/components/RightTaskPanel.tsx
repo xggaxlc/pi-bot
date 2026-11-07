@@ -77,7 +77,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
                 检查器 (Inspector)
               </h3>
               <span className="text-[10px] text-zinc-400 mt-0.5 block">
-                底座状态 · 定时任务 · 协作 · 历史
+                协作 · 定时任务 · 运行监控 · 归档与能力
               </span>
             </div>
           </div>
@@ -96,14 +96,15 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
 
         {/* 垂直折叠模块容器 */}
         <div className="flex-1 overflow-y-auto overflow-x-hidden p-3 space-y-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))]">
-          {/* 模块 C：底座运行与上下文监控 */}
-          <RuntimeSection
-            liveState={liveState}
+          {/* 第 1 位：ActiveTasksSection（协作与子任务 / 协作记录） */}
+          <ActiveTasksSection
+            tasks={tasks}
+            allBots={allBots}
             activeBot={activeBot}
-            availableModels={availableModels}
+            onSelectTask={onSelectTask}
           />
 
-          {/* 模块 S：当前 Bot 的专属定时任务 */}
+          {/* 第 2 位：ScheduledTasksSection（当前 Bot 的专属定时任务，保留外层 id="inspector-scheduled-tasks" 锚点） */}
           <div id="inspector-scheduled-tasks">
             <ScheduledTasksSection
               schedules={schedules}
@@ -126,15 +127,14 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
             />
           </div>
 
-          {/* 模块 B：执行中协作与子 Agent */}
-          <ActiveTasksSection
-            tasks={tasks}
-            allBots={allBots}
+          {/* 第 3 位：RuntimeSection（底座运行与上下文监控） */}
+          <RuntimeSection
+            liveState={liveState}
             activeBot={activeBot}
-            onSelectTask={onSelectTask}
+            availableModels={availableModels}
           />
 
-          {/* 模块 A：历史话题（保留并优化） */}
+          {/* 第 4 位：TopicsSection（历史话题） */}
           {topicsPanel && (
             <TopicsSection
               topicsPanel={topicsPanel}
@@ -146,7 +146,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
             />
           )}
 
-          {/* 模块 D：记忆与能力概览 */}
+          {/* 第 5 位：CapabilitiesSection（记忆与能力概览） */}
           <CapabilitiesSection
             activeBot={activeBot}
             conversationId={conversationId || liveState?.conversationId}

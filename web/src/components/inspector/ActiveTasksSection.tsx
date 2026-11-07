@@ -151,7 +151,7 @@ export const ActiveTasksSection: React.FC<ActiveTasksSectionProps> = ({
           </span>
         )
       }
-      defaultOpen
+      defaultOpen={true}
     >
       <div className="space-y-2.5">
         {/* 活跃任务列表 */}

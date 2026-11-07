@@ -115,7 +115,7 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
             {totalSkills} 技能
           </span>
         }
-        defaultOpen
+        defaultOpen={false}
       >
         <div className="space-y-3.5">
           {/* 1. 当前 Bot 记忆用量（点击打开记忆管理弹窗） */}
