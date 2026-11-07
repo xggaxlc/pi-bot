@@ -9,7 +9,6 @@ import { EditBotModal } from './components/EditBotModal';
 import { CreateBotModal } from './components/CreateBotModal';
 import { GroupNameModal } from './components/GroupNameModal';
 import { CloneBotModal } from './components/CloneBotModal';
-import { TopicHistoryDialog } from './components/TopicHistoryDialog';
 import {
   api,
   cancelScheduleRun,
@@ -77,7 +76,6 @@ export default function App() {
   const [topicsTruncated, setTopicsTruncated] = useState(false);
   const [topicsLoading, setTopicsLoading] = useState(false);
   const [topicsError, setTopicsError] = useState('');
-  const [openTopic, setOpenTopic] = useState<Topic | null>(null);
   const [entries, setEntries] = useState<ThreadEntry[]>([]);
   // 当前话题比一轮返回的上限长：主窗口只显示最近 N 条，顶部要说明「更早的未加载」（不静默截断）。
   const [transcriptTruncated, setTranscriptTruncated] = useState(false);
@@ -800,13 +798,8 @@ export default function App() {
   }, [conversationId]);
 
   useEffect(() => {
-    setOpenTopic(null); // 换会话后旧话题对象就失效了
     void loadTopics();
   }, [loadTopics]);
-
-  const openTopicIndex = openTopic ? topics.findIndex((item) => item.id === openTopic.id) : -1;
-  /** 下一段的段首：读到它就必须停（那段属于更新的话题）。最新一段没有下一段。 */
-  const openTopicNextId = openTopicIndex >= 0 ? topics[openTopicIndex + 1]?.id ?? null : null;
 
   const activeBot = bots.find((b) => b.id === activeBotId) || null;
   // 正在跑任务的 Bot：任务列表在 SSE 的 `task` 事件里重载，定时任务运行状态也实时推送。
@@ -910,7 +903,7 @@ export default function App() {
             loading: topicsLoading,
             error: topicsError,
             onReload: () => void loadTopics(),
-            onOpenTopic: (topic) => setOpenTopic(topic),
+            onOpenTopic: () => {},
           }}
         />
 
@@ -930,23 +923,6 @@ export default function App() {
             setSettingsOpen(false);
             setCreateBotTemplateId(template.id);
             setCreateBotOpen(true);
-          }}
-        />
-
-        {/* 只读历史话题查看器：Sidebar 点话题后打开，自己只拉 entries */}
-        <TopicHistoryDialog
-          open={Boolean(openTopic)}
-          onOpenChange={(next) => {
-            if (!next) setOpenTopic(null);
-          }}
-          conversationId={conversationId}
-          topic={openTopic}
-          nextTopicId={openTopicNextId}
-          allBots={bots}
-          onSelectBot={(botId) => {
-            setOpenTopic(null);
-            setActiveBotId(botId);
-            setMobileMenuOpen(false);
           }}
         />
 

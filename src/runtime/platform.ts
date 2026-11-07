@@ -109,7 +109,7 @@ export const HISTORY_PAGE_MAX = 200;
 
 /** `topics()` scan bounds: a conversation can hold tens of thousands of entries (D27). */
 export const TOPIC_PAGE = 500;
-export const TOPIC_MAX_RECORDS = 5000;
+export const TOPIC_MAX_RECORDS = 50000;
 
 /** Sidebar preview: one line, at most 40 characters (D27). */
 const clipPreview = (text: string): string => text.replace(/\s+/g, ' ').trim().slice(0, 40);
@@ -1399,7 +1399,7 @@ export class Platform {
    * - the scan reads **newest first** and stops at `TOPIC_MAX_RECORDS`: what falls off is the oldest
    *   history, never the tail the user is looking at, so `isCurrent` stays correct when `truncated`.
    */
-  async topics(conversationId: string): Promise<TopicsResult> {
+  async topics(conversationId: string, maxRecords = TOPIC_MAX_RECORDS): Promise<TopicsResult> {
     const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
     if (!conversation) return { ok: false, reason: 'conversation' };
 
@@ -1422,7 +1422,7 @@ export class Platform {
     let cursor: Cursor | undefined;
 
     for (;;) {
-      const remaining = TOPIC_MAX_RECORDS - scanned;
+      const remaining = maxRecords - scanned;
       if (remaining <= 0) break;
       const chunk = await conversation.entries({ order: 'descending' }, Math.min(TOPIC_PAGE, remaining), cursor, ctx);
       for (const record of chunk.items) {
@@ -1453,7 +1453,7 @@ export class Platform {
       }
       cursor = chunk.next;
       if (!cursor) break;
-      if (scanned >= TOPIC_MAX_RECORDS) {
+      if (scanned >= maxRecords) {
         truncated = true;
         log.warn(`topics(${conversationId}): stopped after ${scanned} entries; older topics are missing`);
         break;

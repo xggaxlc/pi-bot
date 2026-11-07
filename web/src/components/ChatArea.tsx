@@ -9,6 +9,7 @@ import {
   SendMode,
   ThreadAttachment,
   ThreadEntry,
+  Topic,
 } from '../types';
 import type { ScheduleDraftPayload } from '../lib/api';
 import { api } from '../lib/api';
@@ -18,6 +19,7 @@ import { TextPreviewDialog } from './TextPreviewDialog';
 import { MessageDialog } from './MessageDialog';
 import { ConfirmDialog } from './ConfirmDialog';
 import { ImageLightbox } from './ImageLightbox';
+import { TopicHistoryDialog } from './TopicHistoryDialog';
 import { ContextRing } from './ContextRing';
 import { RightTaskPanel } from './RightTaskPanel';
 import { ScheduleTaskModal } from './ScheduleTaskModal';
@@ -160,6 +162,27 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [currentHandoffTask, setCurrentHandoffTask] = useState<BoardTask | null>(null);
+
+  const [openTopic, setOpenTopic] = useState<Topic | null>(null);
+  const openTopicIndex =
+    openTopic && topicsPanel?.topics
+      ? topicsPanel.topics.findIndex((item) => item.id === openTopic.id)
+      : -1;
+  const openTopicNextId =
+    openTopicIndex >= 0 && topicsPanel?.topics
+      ? topicsPanel.topics[openTopicIndex + 1]?.id ?? null
+      : null;
+
+  const effectiveTopicsPanel = useMemo(() => {
+    if (!topicsPanel) return undefined;
+    return {
+      ...topicsPanel,
+      onOpenTopic: (topic: Topic) => {
+        setOpenTopic(topic);
+        topicsPanel.onOpenTopic?.(topic);
+      },
+    };
+  }, [topicsPanel]);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -611,7 +634,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           onRunScheduleNow={onRunScheduleNow}
           onCancelScheduleRun={onCancelScheduleRun}
           onDeleteSchedule={onDeleteSchedule}
-          topicsPanel={topicsPanel}
+          topicsPanel={effectiveTopicsPanel}
         />
       </div>
 
@@ -624,6 +647,20 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         toBot={allBots.find((b) => b.id === currentHandoffTask?.toBotId) || null}
         allBots={allBots}
         onOpenBot={onSelectBot}
+      />
+      {/* 历史话题详情查看器 */}
+      <TopicHistoryDialog
+        open={Boolean(openTopic)}
+        onOpenChange={(next) => {
+          if (!next) setOpenTopic(null);
+        }}
+        conversationId={liveState?.conversationId || entries[0]?.conversationId || null}
+        topic={openTopic}
+        nextTopicId={openTopicNextId}
+        allBots={allBots}
+        showTools={showTools}
+        showThinking={showThinking}
+        onSelectBot={onSelectBot}
       />
       {/* 队列消息全文预览弹窗 */}
       <TextPreviewDialog

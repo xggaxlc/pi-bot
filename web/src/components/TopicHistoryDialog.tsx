@@ -14,6 +14,8 @@ interface TopicHistoryDialogProps {
   /** 下一段的段首 id：读到它就说明已经跨出本段，停。`undefined` = 这是最新一段。 */
   nextTopicId?: string | null;
   allBots: BotConfig[];
+  showTools?: boolean;
+  showThinking?: boolean;
   onSelectBot?: (botId: string) => void;
 }
 
@@ -39,6 +41,8 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
   topic,
   nextTopicId = null,
   allBots,
+  showTools = false,
+  showThinking = true,
   onSelectBot,
 }) => {
   const [entries, setEntries] = useState<ThreadEntry[]>([]);
@@ -126,7 +130,16 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
     }
   };
 
-  const visible = useMemo(() => entries.filter((entry) => entry.role !== 'divider'), [entries]);
+  const visible = useMemo(
+    () =>
+      entries.filter((entry) => {
+        if (entry.role === 'divider') return false;
+        // 当 !showTools 时，彻底过滤/不渲染工具调用条目
+        if (!showTools && entry.role === 'tool') return false;
+        return true;
+      }),
+    [entries, showTools],
+  );
   const startedAt = stampOf(topic?.startedAt);
 
   return (
@@ -186,7 +199,15 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
             ) : visible.length === 0 ? (
               <p className="py-12 text-center text-[11.5px] text-zinc-400">该话题没有可显示的内容</p>
             ) : (
-              visible.map((entry) => <HistoryEntry key={entry.id || entry.seq} entry={entry} allBots={allBots} onSelectBot={onSelectBot} />)
+              visible.map((entry) => (
+                <HistoryEntry
+                  key={entry.id || entry.seq}
+                  entry={entry}
+                  allBots={allBots}
+                  onSelectBot={onSelectBot}
+                  showThinking={showThinking}
+                />
+              ))
             )}
           </div>
 
@@ -239,7 +260,8 @@ const HistoryEntry: React.FC<{
   entry: ThreadEntry;
   allBots: BotConfig[];
   onSelectBot?: (botId: string) => void;
-}> = ({ entry, allBots, onSelectBot }) => {
+  showThinking?: boolean;
+}> = ({ entry, allBots, onSelectBot, showThinking = true }) => {
   const stamp = stampOf(entry.ts);
 
   if (entry.role === 'user') {
@@ -247,7 +269,7 @@ const HistoryEntry: React.FC<{
       <div className="flex flex-col items-end gap-1">
         {/* 用户消息用纯文本，与主窗口一致（ChatArea 的 user 气泡）：`MessageRenderer` 的 `.prose`
             会把文字颜色写死成 zinc-800，套在深色气泡上就是黑底黑字。 */}
-        <div className="max-w-[85%] min-w-0 select-text whitespace-pre-wrap rounded-2xl rounded-tr-xs bg-[#1a1a1c] px-3.5 py-2.5 text-[13px] leading-relaxed text-white [overflow-wrap:anywhere] sm:max-w-[75%]">
+        <div className="max-w-[85%] sm:max-w-[75%] min-w-0 select-text whitespace-pre-wrap rounded-2xl rounded-tr-xs bg-zinc-900 px-4 py-3 text-sm leading-relaxed text-white break-words shadow-2xs font-sans">
           {entry.text}
         </div>
         {stamp && <span className="px-1 text-[10px] text-zinc-400 tabular-nums">{stamp}</span>}
@@ -258,8 +280,13 @@ const HistoryEntry: React.FC<{
   if (entry.role === 'assistant') {
     return (
       <div className="flex flex-col items-start gap-1">
-        <div className="max-w-[92%] min-w-0 rounded-2xl rounded-tl-xs bg-[#f4f4f6] px-3.5 py-2.5 text-[13px] leading-relaxed text-zinc-900 [overflow-wrap:anywhere] sm:max-w-[85%]">
-          <MessageRenderer content={entry.text} allBots={allBots} onSelectBot={onSelectBot} />
+        <div className="max-w-[92%] sm:max-w-[85%] min-w-0 rounded-2xl rounded-tl-xs bg-[#f4f4f6] px-4 py-3 text-sm leading-relaxed text-zinc-900 break-words shadow-2xs">
+          <MessageRenderer
+            content={entry.text}
+            allBots={allBots}
+            onSelectBot={onSelectBot}
+            showThinking={showThinking}
+          />
         </div>
         {stamp && <span className="px-1 text-[10px] text-zinc-400 tabular-nums">{stamp}</span>}
       </div>

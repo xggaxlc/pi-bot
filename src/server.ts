@@ -588,7 +588,12 @@ app.get('/api/threads/:conversationId/entries', async (c) => {
  */
 app.get('/api/threads/:conversationId/topics', async (c) => {
   const conversationId = c.req.param('conversationId');
-  const result = await platform.topics(conversationId);
+  const maxParam = c.req.query('maxRecords');
+  const maxRecords = maxParam ? Number(maxParam) : undefined;
+  const result = await platform.topics(
+    conversationId,
+    Number.isFinite(maxRecords) && maxRecords > 0 ? maxRecords : undefined,
+  );
   // `ok === false` rather than `!result.ok`: `strict: false` does not narrow the negated form.
   if (result.ok === false) {
     return c.json({ error: `会话不存在: ${conversationId}`, code: 'conversation_not_found' }, 404);

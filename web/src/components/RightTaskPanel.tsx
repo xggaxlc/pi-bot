@@ -147,11 +147,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
           {topicsPanel && (
             <TopicsSection
               topicsPanel={topicsPanel}
-              onOpenTopic={(topic) => {
-                // 移动端先关面板再开查看器
-                onClose();
-                topicsPanel.onOpenTopic(topic);
-              }}
+              onOpenTopic={topicsPanel.onOpenTopic}
             />
           )}
 

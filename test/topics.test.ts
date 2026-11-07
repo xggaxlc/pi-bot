@@ -53,8 +53,9 @@ async function thread(name: string) {
     });
     assert.equal(response.status, 200, 'POST /reset');
   };
-  const topics = async (): Promise<{ topics: Topic[]; truncated: boolean }> => {
-    const response = await app.request(`/api/threads/${id}/topics`);
+  const topics = async (maxRecords?: number): Promise<{ topics: Topic[]; truncated: boolean }> => {
+    const query = maxRecords !== undefined ? `?maxRecords=${maxRecords}` : '';
+    const response = await app.request(`/api/threads/${id}/topics${query}`);
     assert.equal(response.status, 200, 'GET /topics');
     return (await response.json()) as { topics: Topic[]; truncated: boolean };
   };
@@ -214,7 +215,10 @@ test('the scan caps the oldest history, never the newest topic', async () => {
   const newestReset = await newestEntryId();
   await bulk(4000, 6000); // 6002 entries in total: the cap must bite inside the oldest topic
 
-  const { topics, truncated } = await t4.topics();
+  assert.equal(TOPIC_MAX_RECORDS, 50000, 'default TOPIC_MAX_RECORDS is expanded to 50000');
+
+  // Request with maxRecords=5000 to verify scan cap behaviour without populating 50k entries
+  const { topics, truncated } = await t4.topics(5000);
   assert.equal(truncated, true, 'the scan reports that it stopped early');
   assert.equal(topics.length, 3, 'two resets split the history into three topics');
   assert.deepEqual(topics.map((topic) => topic.isCurrent), [false, false, true]);
@@ -223,7 +227,7 @@ test('the scan caps the oldest history, never the newest topic', async () => {
   assert.equal(current.entryCount, 2001, 'the newest topic is fully scanned (2000 entries + its reset divider)');
   assert.equal(
     topics.reduce((total, topic) => total + topic.entryCount, 0),
-    TOPIC_MAX_RECORDS,
+    5000,
     'every scanned record is accounted for in exactly one topic',
   );
 });
