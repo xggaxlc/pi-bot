@@ -20,5 +20,7 @@ data/
 /scratch/qa/
 /scratch/*/chrome-profile/
 .scratch/
+.worktrees/
+worktrees/
 *.pid
 .tmp-*/
