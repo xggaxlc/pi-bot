@@ -1192,15 +1192,50 @@ export class Platform {
       this.db.upsertTask({ ...task, status: 'cancelled', progress: '已取消（未启动）', updatedAt: Date.now(), completedAt: Date.now() });
       return { ok: true, message: `任务 #${task.id} 已在排队阶段取消。` };
     }
+    // The hand-off that carries the spec is a *conversation submission*, and `abortTask` below only aborts the
+    // task wrapper: a queued submission used to run anyway, so a "cancelled" task still cost a full model run
+    // and produced a result (measured). Withdraw it first, by request id, before touching the task.
+    // `Conversation.abort()` is not an option: the dm is shared, it would drop the user's own queued input too.
+    // Same lookup as `messageTask`'s interrupt branch: `submissionByRequest` is a `Tx` read, so it runs in a
+    // read-only commit (no writes before it, so no `ReadAfterWrite`).
+    let handoff: 'aborted' | 'already_placed' | 'settled' | 'not_found' = 'not_found';
+    if (task.conversationId) {
+      const conversationId = conversationIdOf(task.conversationId);
+      const handoffId = await this.harness.commit(async (tx) => {
+        const record = await tx.submissionByRequest(conversationId, `assign:${task.id}`);
+        return record?.id;
+      }, ctx);
+      // `aborted` = the queued input is withdrawn; `already_placed` = the run took it and this round cannot be
+      // stopped; `settled`/`not_found` = nothing left to withdraw (already ran, or never dispatched).
+      if (handoffId !== undefined) handoff = await this.harness.abortSubmission(handoffId, ctx, conversationId);
+    }
+
     await this.harness.abortTask(Number(task.runtimeTaskId) as TaskId, ctx);
     this.db.upsertTask({
       ...task,
       status: 'cancelled',
-      progress: input.reason ? `已取消：${input.reason}` : '已取消',
+      progress:
+        handoff === 'aborted'
+          ? '已取消（排队中的派发已撤回）'
+          : handoff === 'already_placed'
+            ? '已取消（该任务已在执行，无法撤回当前这一轮）'
+            : input.reason
+              ? `已取消：${input.reason}`
+              : '已取消',
       updatedAt: Date.now(),
       completedAt: Date.now(),
     });
     this.events.publish({ type: 'task', data: this.db.getTask(task.id)! });
+    if (handoff === 'aborted') {
+      return { ok: true, message: `任务 #${task.id} 已取消，排队中的派发已撤回（不会再被执行）。` };
+    }
+    if (handoff === 'already_placed') {
+      // Do not pretend the work stopped: the wrapper is aborted, but the round already running keeps going.
+      return {
+        ok: true,
+        message: `任务 #${task.id} 已取消，但它已经在执行：当前这一轮无法撤回，执行方仍可能跑完（结果不会被收集）。`,
+      };
+    }
     return { ok: true, message: `任务 #${task.id} 已中止。` };
   }
 

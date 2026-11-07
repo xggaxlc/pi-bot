@@ -39,7 +39,7 @@ export function createBotCommPlugin(services: PluginServices) {
   const messageTask = defineTool({
     name: 'message_task',
     description:
-      'Send a follow-up instruction to a running task. mode=steer interrupts the current tool round ("change of plan"), mode=followUp waits until the run ends, mode=interrupt aborts and restarts with the new text.',
+      'Send a follow-up instruction to a running task. mode=steer interrupts the current tool round ("change of plan"), mode=followUp waits until the run ends, mode=interrupt withdraws the still-queued hand-off and sends the new text instead (a task that is already executing cannot be interrupted mid-round: the new text steers that run, and the task then ends as unfinished).',
     parameters: obj({ taskId: str(), text: str(), mode: opt(str()) }),
     execute: async (rawArgs, api, _ctx) => {
       const args = rawArgs as { taskId?: string; text?: string; mode?: string };
@@ -57,7 +57,10 @@ export function createBotCommPlugin(services: PluginServices) {
 
   const cancelTask = defineTool({
     name: 'cancel_task',
-    description: 'Abort a task immediately. The worker stops at its next checkpoint; nothing already written is undone.',
+    // 说清它到底做了什么：撤得掉的是「排队中的派发」，撤不掉的是已经开跑的那一轮（实测过：以前界面说
+    // 已取消，执行方照样跑完并产出结果）。
+    description:
+      'Cancel a task. A hand-off that is still queued is withdrawn and will not run; a task that is already executing cannot be stopped mid-round — the worker may finish the current round (its result is no longer collected). Nothing already written is undone.',
     parameters: obj({ taskId: str(), reason: opt(str()) }),
     execute: async (rawArgs, api, _ctx) => {
       const args = rawArgs as { taskId?: string; reason?: string };
