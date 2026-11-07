@@ -12,6 +12,8 @@ export const ASSIGN_PREFIX = 'assign:';
 export const REPORT_PREFIX = 'report:';
 /** Prefix of the same reply delivered to the executor's own dm (a symmetric copy, D-reply). */
 export const REPORT_COPY_PREFIX = 'report-copy:';
+/** Prefix of the spec that moves a task's remaining work into its own background worker (D54). */
+export const WORKER_SPEC_PREFIX = 'worker:';
 
 /** `assign:<boardTaskId>` — the hand-off submission of a task. */
 export const assignRequestId = (taskId: string): string => `${ASSIGN_PREFIX}${taskId}`;
@@ -19,6 +21,8 @@ export const assignRequestId = (taskId: string): string => `${ASSIGN_PREFIX}${ta
 export const reportRequestId = (taskId: string): string => `${REPORT_PREFIX}${taskId}`;
 /** `report-copy:<boardTaskId>` — the symmetric copy of the reply into the executor's dm. */
 export const reportCopyRequestId = (taskId: string): string => `${REPORT_COPY_PREFIX}${taskId}`;
+/** `worker:<boardTaskId>` — the spec handed to a task's background worker. Both ends look it up by this id. */
+export const workerSpecRequestId = (taskId: string): string => `${WORKER_SPEC_PREFIX}${taskId}`;
 
 /**
  * A task hand-off is the only queued input an interrupt must **not** put back: the work itself is closed by

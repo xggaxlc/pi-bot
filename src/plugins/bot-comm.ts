@@ -3,6 +3,7 @@ import { obj, opt, str } from '@earendil-works/pi-schema';
 import { AppThread } from '../runtime/docs.js';
 import { conversationKey } from '../runtime/ids.js';
 import type { PluginServices } from '../runtime/services.js';
+import { workerSpecRequestId } from '../runtime/work-ids.js';
 
 /**
  * The replacement for `delegate_task`: tasks are created immediately and report back through the
@@ -77,6 +78,101 @@ export function createBotCommPlugin(services: PluginServices) {
         fromBotId: thread.bot.id,
       });
       return { output: [{ type: 'text' as const, text: result.message }], isError: !result.ok };
+    },
+  });
+
+  const continueInBackground = defineTool({
+    name: 'continue_in_background',
+    description:
+      'Move the rest of the current task into a background worker of its own and return at once. The delegator hears back when the worker is done and this task is announced as finished, not before.\n\n' +
+      'Decide like this: finish here when you can answer in this turn, or when you are only asking a question back; move it when finishing would block this conversation (reading and writing a lot of code, running builds or tests, needing several steps before there is a conclusion); move it when you are unsure and it might block.\n\n' +
+      'spec must be self-contained — the goal, what is already done, what is left, and the relevant files/paths: the worker cannot see this conversation. After calling it, say one line to the user ("已转到后台，完成后会回来") and stop: do not keep working in the foreground, and do not call more tools.',
+    parameters: obj({ spec: str(), title: opt(str()), done: opt(str()) }),
+    execute: async (rawArgs, api, ctx) => {
+      const args = rawArgs as { spec?: string; title?: string; done?: string };
+      const spec = (args.spec ?? '').trim();
+      if (!spec) {
+        return {
+          output: [{ type: 'text' as const, text: 'spec 不能为空：写清目标、已经做了什么、还剩什么、相关文件路径。' }],
+          isError: true,
+        };
+      }
+      const conversationId = conversationKey(api.conversationId);
+      // Only a task that owns this turn may be moved: a plain chat with the user has nobody to report to, so a
+      // background worker there would be work nobody collects (D54).
+      const driver = services.driverTask(conversationId);
+      if (!driver) {
+        return {
+          output: [
+            {
+              type: 'text' as const,
+              text: '当前这段对话没有正在执行的任务，不能转后台（后台执行总是挂在一个任务上）。这一轮直接做完，或先用 assign_task 派给某个 Bot。',
+            },
+          ],
+          isError: true,
+        };
+      }
+      if (driver.workerConversationId) {
+        return {
+          output: [{ type: 'text' as const, text: `任务 #${driver.id} 已经在后台执行了，不要重复转。` }],
+          isError: true,
+        };
+      }
+      if (!driver.runtimeTaskId) {
+        return {
+          output: [{ type: 'text' as const, text: `任务 #${driver.id} 还没派发出去，暂时不能转后台。` }],
+          isError: true,
+        };
+      }
+
+      // The worker belongs to *this* task: `ownership.taskId` is the harness task id on the row (never the board id),
+      // which is what makes a cancel stop it as part of the task's subtree. Empty conversation, no fork — a fork would
+      // drag this whole dm history into the task.
+      const worker = await services.createTaskWorkerConversation({
+        botId: driver.toBotId,
+        boardTaskId: driver.id,
+        title: (args.title ?? '').trim() || driver.title,
+        depth: driver.depth,
+        runtimeTaskId: Number(driver.runtimeTaskId) as never,
+      });
+      // Same row, not a second one: the board still shows one task, and `conversationId` stays the dm (D1/D53).
+      services.attachTaskWorker(driver.id, worker.conversationId);
+
+      const text = args.done?.trim() ? `${spec}\n\n完成标准：${args.done.trim()}` : spec;
+      const handle = await services.conversationById(worker.conversationId);
+      if (!handle) throw new Error(`后台会话丢失: ${worker.conversationId}`);
+      await handle.submit(
+        {
+          type: 'input',
+          content: text,
+          // The worker is fresh, but the same rule as a hand-off: never fail because it happens to be busy.
+          whenBusy: 'followUp',
+          // Deterministic: the `run` phase finds this hand-off by the same id to wait for the worker's answer.
+          requestId: workerSpecRequestId(driver.id),
+          entry: {
+            kind: 'app.bot-message',
+            data: {
+              from: driver.fromBotId,
+              to: driver.toBotId,
+              text,
+              direction: 'request',
+              taskId: driver.id,
+              at: Date.now(),
+            },
+          },
+        },
+        ctx,
+      );
+
+      return {
+        output: [
+          {
+            type: 'text' as const,
+            text: `已转到后台（任务 #${driver.id}）。现在收尾：对用户说一句「已转到后台，完成后会回来」，然后停止——不要接着做，也不要再调用工具。结果会由任务回执带回来。`,
+          },
+        ],
+        details: { taskId: driver.id, worker: worker.conversationId },
+      };
     },
   });
 
@@ -178,7 +274,17 @@ export function createBotCommPlugin(services: PluginServices) {
 
   return defineExtension({
     name: 'bot-comm',
-    tools: [assignTask, messageTask, cancelTask, listTasks, getTask, sendMessage, reportToUser, roster],
+    tools: [
+      assignTask,
+      messageTask,
+      cancelTask,
+      continueInBackground,
+      listTasks,
+      getTask,
+      sendMessage,
+      reportToUser,
+      roster,
+    ],
   });
 }
 

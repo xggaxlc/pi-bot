@@ -2,7 +2,6 @@ import { defineTask } from '@earendil-works/pi-durable';
 import type { ConversationId, Cursor, EntryId, EntryRecord, SettledSubmissionRecord, TaskId } from '@earendil-works/pi-durable';
 import type { PluginServices } from './services.js';
 import type { TaskStatus } from '../domain/types.js';
-import { executionConversationId } from '../domain/types.js';
 import { conversationIdOf, conversationKey } from './ids.js';
 import { assignRequestId, reportCopyRequestId, reportRequestId } from './work-ids.js';
 import { createLogger } from '../log.js';
@@ -15,7 +14,12 @@ const log = createLogger('assignment');
  * of new work. Write `failed` (idempotently: terminal rows are left alone) and rethrow, so the fault stays
  * visible to the harness.
  */
-function failBoard(services: PluginServices, taskId: string, phase: 'open' | 'run', error: unknown): void {
+function failBoard(
+  services: PluginServices,
+  taskId: string,
+  phase: 'open' | 'run' | 'awaiting',
+  error: unknown,
+): void {
   try {
     // The write itself (terminal-row guard included) is `WorkService.markFailed` (D48 step 2).
     services.markTaskFailed(taskId, phase, error);
@@ -37,6 +41,12 @@ export interface AssignmentInput {
 export type AssignmentState =
   | { phase: 'open' }
   | { phase: 'run'; conversationId: string; startedAt: number }
+  /**
+   * Parked until the executor announces the background worker's result (D54). The task stays **live** and the board
+   * stays `running` the whole time: an assignment that ended here would leave a `running` row with no live task, which
+   * the startup reconciliation fails on the next restart.
+   */
+  | { phase: 'awaiting'; conversationId: string; workerConversationId: string; startedAt: number }
   | { phase: 'report'; conversationId: string; answer: string; status: TaskStatus };
 
 export interface AssignmentResult {
@@ -80,23 +90,9 @@ export function createAssignmentTask(services: PluginServices) {
           const dm = await services.ensureDmThread(target.id);
           const targetConvId = conversationKey(dm.id);
 
-          // P1 (D53): the work itself runs in the task's own worker conversation, owned by this harness task. The row
-          // is checked first because `open` reruns after a crash — an existing worker must be reused, never re-created
-          // (`createTaskWorkerConversation` also looks the child up by owner, so a crash between create and row write
-          // does not leak a second one).
-          const worker = boardTask?.workerConversationId
-            ? { conversationId: boardTask.workerConversationId, created: false }
-            : await services.createTaskWorkerConversation({
-                botId: target.id,
-                boardTaskId: task.input.taskId,
-                // The board id is what the prompt renders as 「任务 #x」; the harness id is the owner edge only.
-                title: task.input.title,
-                depth: boardTask?.depth ?? 1,
-                runtimeTaskId: runtime.taskId,
-              });
-
-          // The checkpoint keeps the **dm**: the `report` phase mirrors the reply into it, and pointing it at the worker
-          // would put the reply where the user cannot see it (D53).
+          // No worker here (D54): the task starts in the executor's dm exactly as before, and only the executor can
+          // move its own remaining work into a background worker, by calling `continue_in_background`. Creating one
+          // up front made every task pay for a second conversation and left the dm with nothing but a card.
           await runtime.commit(
             () => ({
               status: 'running',
@@ -106,10 +102,8 @@ export function createAssignmentTask(services: PluginServices) {
           );
 
           if (boardTask) {
-            services.markTaskRunning(task.input.taskId, {
-              conversationId: targetConvId,
-              workerConversationId: worker.conversationId,
-            });
+            // Same position, same fields: the row write is Work's transition (D48 step 2).
+            services.markTaskRunning(task.input.taskId, { conversationId: targetConvId });
           }
         } catch (error) {
           failBoard(services, task.input.taskId, 'open', error);
@@ -118,18 +112,17 @@ export function createAssignmentTask(services: PluginServices) {
       },
 
       run: async (task, runtime, ctx) => {
-        // Where the work actually happens (D53): the worker when this task has one, else the dm (legacy rows, whose
-        // checkpoint still is the dm). Nothing is submitted into the dm any more — the spec, the steering and the
-        // abort all target the worker.
-        const execConversation = executionConversationId(services.getTask(task.input.taskId) ?? {});
-        const conversationId = conversationIdOf(execConversation ?? task.state.checkpoint.conversationId);
+        // The spec always goes to the checkpoint dm: that is where this task's turn runs, and where the executor's
+        // tool call happens. A worker, if the executor moves the remaining work into one (D54), is *not* where the
+        // request is handed over — it is where the answer will come from (see the wait below).
+        const conversationId = conversationIdOf(task.state.checkpoint.conversationId);
         // Only clear what this invocation registered, and in `finally`: the timeout branch returns early and the
         // catch below rethrows, so a clear on the happy path alone leaked the registration — and a leaked
         // `depth >= maxDepth` registration makes the bot refuse every later hand-off until a restart.
         let registered = false;
         try {
           const handle = await runtime.conversation(conversationId, ctx);
-          if (!handle) throw new Error(`任务会话丢失: ${execConversation ?? task.state.checkpoint.conversationId}`);
+          if (!handle) throw new Error(`任务会话丢失: ${task.state.checkpoint.conversationId}`);
           const targetId = services.getTask(task.input.taskId)?.toBotId ?? '';
 
           services.updateTaskProgress(task.input.taskId, '执行中');
@@ -207,14 +200,32 @@ export function createAssignmentTask(services: PluginServices) {
             settled = await submission.wait(ctx);
           }
 
-          // Read from the dm's raw history rather than `context()`: a reset or a compaction moves the head
-          // past the entry, while `entries()` returns it either way.
+          // D54: the executor moved the rest of the work into its own background worker. Do **not** report now — the
+          // foreground text is only a "moved to the background" line, and the result comes later. Park the task
+          // durably instead of ending it: an assignment that ends with the row still `running` is exactly what the
+          // startup reconciliation fails (`running` + no live harness task), i.e. one restart would kill a task that
+          // is still being worked on. The sleep is stored, so a restart resumes *here* rather than re-running the task.
+          const workerConversationId = services.getTask(task.input.taskId)?.workerConversationId;
+          if (workerConversationId) {
+            await runtime.sleepUntil(
+              runtime.now() + ANNOUNCE_POLL_MS,
+              {
+                phase: 'awaiting',
+                conversationId: task.state.checkpoint.conversationId,
+                workerConversationId,
+                startedAt: Date.now(),
+              },
+              ctx,
+            );
+            return;
+          }
+
+          // Read from the raw history rather than `context()`: a reset or a compaction moves the head past the
+          // entry, while `entries()` returns it either way. A task that moved into the background never reaches this
+          // point — it parks in `awaiting`, and its answer arrives through the announcement (D54).
           let answer = '';
           if (settled?.status === 'done' && targetId) {
-            // The answer lives where the task actually ran (D53) — the same conversation the spec went into.
-            const conversation = execConversation
-              ? await services.conversationById(execConversation)
-              : await services.ensureDmThread(targetId);
+            const conversation = await services.conversationById(String(conversationId));
             answer = await answerFrom(settled, task.input.taskId, (query, cursor) =>
               conversation?.entries(query, ENTRY_PAGE, cursor, ctx),
             );
@@ -242,6 +253,59 @@ export function createAssignmentTask(services: PluginServices) {
           // Every exit — normal, the timeout return above, and the rethrow here — stops driving the conversation.
           // `clearTaskDriver` still ignores a clear from anything but the task that registered.
           if (registered) services.clearTaskDriver(String(conversationId), task.input.taskId);
+        }
+      },
+
+      awaiting: async (task, runtime, ctx) => {
+        const checkpoint = task.state.checkpoint;
+        try {
+          const row = services.getTask(task.input.taskId);
+          if (row?.announcedStatus) {
+            // The executor said it is done: the answer comes from the announcement, which the worker produced — the
+            // foreground round's own text is not a result (it was written before the work happened).
+            await runtime.commit(
+              () => ({
+                status: 'running',
+                checkpoint: {
+                  phase: 'report',
+                  conversationId: checkpoint.conversationId,
+                  answer: row.announcedAnswer ?? '',
+                  status: row.announcedStatus,
+                },
+              }),
+              ctx,
+            );
+            return;
+          }
+
+          // 第 2 步在这个位置接：worker 一轮结束时给发起方投 `worker-done:<id>`（只叫醒它，不把这一轮当结果）。
+          const timeoutMs = Math.max(task.input.timeoutMin, 1) * 60_000;
+          if (Date.now() - checkpoint.startedAt >= timeoutMs) {
+            services.updateTaskProgress(
+              task.input.taskId,
+              `超时（${task.input.timeoutMin} 分钟，后台仍在执行）`,
+            );
+            await runtime.commit(
+              () => ({
+                status: 'running',
+                checkpoint: {
+                  phase: 'report',
+                  conversationId: checkpoint.conversationId,
+                  answer: '',
+                  status: 'timeout' as TaskStatus,
+                },
+              }),
+              ctx,
+            );
+            return;
+          }
+
+          // Still waiting: park again (a stored sleep — the task keeps no invocation and survives a restart). The board
+          // stays `running`, which is correct: the work really is still going on.
+          await runtime.sleepUntil(runtime.now() + ANNOUNCE_POLL_MS, checkpoint, ctx);
+        } catch (error) {
+          failBoard(services, task.input.taskId, 'awaiting', error);
+          throw error;
         }
       },
 
@@ -369,6 +433,15 @@ export type ReadEntries = (
 
 /** `Conversation.entries()` page size, and a cap so a dm with no following hand-off cannot page forever. */
 const ENTRY_PAGE = 100;
+/**
+ * How often a suspended task re-checks the board row for the executor's announcement (D54).
+ *
+ * It is a poll, not a wake-up: the announcement is a row field written by another task, and the only durable way to
+ * wait for one is to sleep between checks (an in-memory promise would vanish on restart and a `waiting` state has to
+ * name child tasks). Anything between a few seconds and a minute is invisible to the user, who learns about the result
+ * from the report that follows. The wall clock (`taskTimeoutMin`) is what bounds the wait.
+ */
+const ANNOUNCE_POLL_MS = 15_000;
 const MAX_PAGES = 20;
 
 /**

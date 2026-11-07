@@ -68,10 +68,19 @@ export interface PluginServices {
    * Board-row transitions (D48 step 2). The assignment phases call these instead of writing the row: the row is
    * the product state's authority and its writes live in one place. None of them touches the harness.
    */
-  markTaskRunning(taskId: string, input: { conversationId: string; workerConversationId?: string }): void;
+  markTaskRunning(taskId: string, input: { conversationId: string }): void;
+  /** Record the task's own background worker on its row (D54). Never creates a second board row or task. */
+  attachTaskWorker(taskId: string, workerConversationId: string): void;
+  /** The live task driving this conversation, or undefined (the gate of `continue_in_background`). */
+  driverTask(conversationId: string): BoardTask | undefined;
+  /**
+   * Record the executor's announcement of a finished background task (D54). The suspended assignment task polls this
+   * row field; false for an unknown or terminal row.
+   */
+  announceTask(taskId: string, input: { answer: string; status: TaskStatus }): boolean;
   markTaskSettled(taskId: string, input: { status: TaskStatus; answer: string; runtimeTaskId: string }): void;
   markTaskCancelled(taskId: string): void;
-  markTaskFailed(taskId: string, phase: 'open' | 'run', error: unknown): void;
+  markTaskFailed(taskId: string, phase: 'open' | 'run' | 'awaiting', error: unknown): void;
 
   sendBotMessage(input: {
     fromBotId: string;

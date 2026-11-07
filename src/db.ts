@@ -49,6 +49,8 @@ export class BotDb {
         to_bot_id TEXT NOT NULL,
         conversation_id TEXT,
         worker_conversation_id TEXT,
+        announced_answer TEXT,
+        announced_status TEXT,
         runtime_task_id TEXT,
         depth INTEGER NOT NULL DEFAULT 0,
         progress TEXT NOT NULL DEFAULT '',
@@ -99,14 +101,23 @@ export class BotDb {
   }
 
   /**
-   * `worker_conversation_id` arrived in P1 (D53). `CREATE TABLE IF NOT EXISTS` does not touch an existing table, so
-   * existing data dirs get it here. Idempotent: the column is added only when `PRAGMA table_info` does not list it.
+   * Columns that arrived after `tasks` existed: `worker_conversation_id` (D53) and the announcement pair (D54).
+   * `CREATE TABLE IF NOT EXISTS` does not touch an existing table, so existing data dirs get them here. Idempotent: a
+   * column is added only when `PRAGMA table_info` does not list it.
    */
   private addTaskColumns(): void {
-    const columns = this.db.prepare('PRAGMA table_info(tasks)').all() as { name: string }[];
-    if (columns.some((column) => column.name === 'worker_conversation_id')) return;
-    this.db.exec('ALTER TABLE tasks ADD COLUMN worker_conversation_id TEXT');
-    log.info('added tasks.worker_conversation_id');
+    const existing = new Set(
+      (this.db.prepare('PRAGMA table_info(tasks)').all() as { name: string }[]).map((column) => column.name),
+    );
+    for (const [name, type] of [
+      ['worker_conversation_id', 'TEXT'],
+      ['announced_answer', 'TEXT'],
+      ['announced_status', 'TEXT'],
+    ] as const) {
+      if (existing.has(name)) continue;
+      this.db.exec(`ALTER TABLE tasks ADD COLUMN ${name} ${type}`);
+      log.info(`added tasks.${name}`);
+    }
   }
 
   /**
@@ -132,12 +143,13 @@ export class BotDb {
     this.db
       .prepare(
         `INSERT INTO tasks (id, title, spec, priority, status, from_bot_id, from_conversation_id, to_bot_id,
-           conversation_id, worker_conversation_id, runtime_task_id, depth, progress, result, error, created_at,
-           updated_at, completed_at, turns, cost)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           conversation_id, worker_conversation_id, announced_answer, announced_status, runtime_task_id, depth,
+           progress, result, error, created_at, updated_at, completed_at, turns, cost)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET title=excluded.title, spec=excluded.spec, priority=excluded.priority,
            status=excluded.status, conversation_id=excluded.conversation_id,
            worker_conversation_id=excluded.worker_conversation_id,
+           announced_answer=excluded.announced_answer, announced_status=excluded.announced_status,
            runtime_task_id=excluded.runtime_task_id, depth=excluded.depth, progress=excluded.progress,
            result=excluded.result, error=excluded.error, updated_at=excluded.updated_at,
            completed_at=excluded.completed_at, turns=excluded.turns, cost=excluded.cost`,
@@ -153,6 +165,8 @@ export class BotDb {
         task.toBotId,
         task.conversationId,
         task.workerConversationId ?? null,
+        task.announcedAnswer ?? null,
+        task.announcedStatus ?? null,
         task.runtimeTaskId,
         task.depth,
         task.progress,
@@ -358,6 +372,14 @@ function toTask(row: Record<string, unknown>): BoardTask {
       row.worker_conversation_id === null || row.worker_conversation_id === undefined
         ? undefined
         : String(row.worker_conversation_id),
+    announcedAnswer:
+      row.announced_answer === null || row.announced_answer === undefined
+        ? undefined
+        : String(row.announced_answer),
+    announcedStatus:
+      row.announced_status === null || row.announced_status === undefined
+        ? undefined
+        : (String(row.announced_status) as TaskStatus),
     runtimeTaskId: row.runtime_task_id === null ? null : String(row.runtime_task_id),
     depth: Number(row.depth),
     progress: String(row.progress),

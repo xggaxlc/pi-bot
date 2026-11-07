@@ -20,9 +20,16 @@
 - 目标：Bot 收到消息 → 立即 ack（"正在处理"）→ 实际工作交给 `background: true` 的子会话 → reporter 投回结果。
 - 前置：M1（任务改在 Bot 自己的会话执行）已完成；M2 前端渲染；M3 后台任务。
 - 参考：`docs/prd-bot-messaging.md` §8、§14.4（anchor / worker / reporter 三角色）。
-- 状态：**第 1、2、3 步已完成（D53）** —— 加列与读路径、`hideLegacy` 只归档无引用的 task 线程、`open` 建 worker 会话
-  （`ownership.kind='task'`，走 `applyThread`）、spec/steer/abort 全在 worker、取消语义与文案订正。
-  **剩第 4 步**：右侧「执行中」面板（订阅 worker 并把过程渲染出来）。
+- 状态：**方向已改（D54）** —— 不再"每个任务都建 worker"，改成 **Bot 自主判断**：`continue_in_background` 把剩余的活
+  搬进属于这个任务自己的 worker，A 等 B **宣布**完成才收回执。已完成的底座：加列与 `executionConversationId` 读路径、
+  `hideLegacy` 只归档无引用的 task 线程、取消语义（含 worker 在子树里一起停）。
+- 本期三步（D54）：
+  1. ✅ **工具 + worker 创建 + 挂起等宣布**（本次）：`continue_in_background`（spec/title/done、立即返回、无任务驱动时拒绝）、
+     `ownership.kind='task'` + `applyThread` + 同一行写 `workerConversationId`、`run` 停在 `awaiting`（durable sleep，15s 轮询）、
+     宣布入口 `announceTask`、三处直读收口、取消钉住、重启对账不判死。
+  2. **`worker-done` 投回 B**：worker 每轮结束只叫醒发起方（`followUp`，独立 requestId，重放不双份），不把这一轮当结果。
+  3. **多轮复用 + 上限**：同一 worker 多轮（`fresh: true` 的边界）、轮次上限 5、`finish_task` 的完整语义（宣布入口接上）。
+  4. **右侧「执行中」面板**：订阅 worker 并把过程渲染出来（worker 目前不进侧栏）。
 - = **roadmap P1（worker 会话）**，同一件事的两个说法（见 `docs/architecture-roadmap.md` §4 P1、D40）
 
 ## 1. 侧边栏改为不脱离文档流

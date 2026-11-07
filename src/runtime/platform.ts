@@ -27,7 +27,7 @@ import { savePluginsFile } from '../domain/plugins.js';
 import type { PluginsFile } from '../domain/plugins.js';
 import { saveSecurityPolicy } from '../domain/security.js';
 import type { SecurityPolicy } from '../domain/security.js';
-import type { BotConfig, BoardTask, GlobalChange } from '../domain/types.js';
+import type { BotConfig, BoardTask, GlobalChange, TaskStatus } from '../domain/types.js';
 import { executionConversationId } from '../domain/types.js';
 import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
 import { MemoryStore } from '../memory/store.js';
@@ -481,6 +481,9 @@ export class Platform {
       conversationById: async (conversationId) =>
         platform.harness.conversation(conversationIdOf(conversationId), ctx),
       createTaskWorkerConversation: (input) => platform.createTaskWorkerConversation(input),
+      attachTaskWorker: (taskId, workerConversationId) => platform.attachTaskWorker(taskId, workerConversationId),
+      driverTask: (conversationId) => platform.driverTask(conversationId),
+      announceTask: (taskId, input) => platform.announceTask(taskId, input),
     };
   }
 
@@ -1295,6 +1298,18 @@ export class Platform {
   // ------------------------------------------------------------------ tasks
   // Board rows and harness tasks are `WorkService`'s business (D48). These one-line delegations keep every call
   // site — routes, plugin services, the assignment task — byte-identical to before the extraction.
+  attachTaskWorker(taskId: string, workerConversationId: string): void {
+    this.work.attachTaskWorker(taskId, workerConversationId);
+  }
+
+  driverTask(conversationId: string): BoardTask | undefined {
+    return this.work.driverTask(conversationId);
+  }
+
+  announceTask(taskId: string, input: { answer: string; status: TaskStatus }): boolean {
+    return this.work.announceTask(taskId, input);
+  }
+
   markTaskDriver(conversationId: string, taskId: string): void {
     this.work.markTaskDriver(conversationId, taskId);
   }

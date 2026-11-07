@@ -675,6 +675,9 @@
   3. `platform.ts` 的 `whoIs` 第三兜底：`listTasks().find((t) => t.conversationId === conversationId)`。对 worker 会话永不命中 → 兜底形同虚设（前两层是 `app.thread` 文档与索引，worker 只要写全就轮不到第三层，但别指望它）。
 - **`checkpoint.conversationId` 不能改成 worker**：`report` 阶段把回执的镜像副本写进它（`assignment.ts` 的 `report-copy:`）。若 checkpoint 存 worker，回执就会被写进 worker、**DM 里看不到结果** —— 用户可见回归。所以：**checkpoint 继续存 DM，worker 只落在 `bot.db` 行上**，两处各管一件事（这也是第 1 步把读路径收进 `executionConversationId()`、却不动 checkpoint 的原因）。
 
+> ⚠️ 已被 D54 取代（2026-11-07）：worker **不再**由 `open` 无条件创建。任务从 DM 起跑，只有执行方自己判断"这段会挡住对话"
+> 时才用 `continue_in_background` 把剩余的活搬进 worker；`open` 建 worker 的那段代码已删除。下面保留原文，作历史记录。
+
 #### D53 第 3 步：worker 会话落地（唯一改变用户可见行为的一步）
 - **创建方式**（`Platform.createTaskWorkerConversation`，由 `assignment` 的 `open` 调用）：
   ```ts
@@ -696,3 +699,74 @@
   1. 启动时 `reindexThreads()` 给索引里每条线程订阅（worker 也在内）→ 订阅数随历史任务线性增长。**SSE 不受影响**：客户端只按 URL 里自己的会话订阅，worker 的 entries 不会推到别的窗口。
   2. worker 的条目也会进 chunk 索引，按 bot 作用域可被记忆检索命中 —— "任务过程属于这个 Bot"的自然结果，不是泄漏。
 - **验收**：`test/worker-execution.test.ts` 7 条（新任务的执行会话是 worker / spec 只在 worker / DM 只有回执副本没有工具输出 / 详情读 worker / `message_task` 进 worker / 重放不建第二个 / owner 必须是 harness 任务 / 取消停 worker 且不动 DM 队列 / 深度沿 worker 链）+ 既有 155 条（含 `report-entry` 的对称回执、`cancel-queued` 的老文案）。能红已验：`open` 不建 worker → 前两条红；`dispatchDepth` 只看 `conversationId` → 深度红；去掉 owner 断言 → owner 红；去掉 `ownerTaskId` 复用 → 重放红；取消文案不看 `ownsRun` → 取消红。
+
+---
+
+## D54 · Bot 自主判断是否转后台（`continue_in_background`，2026-11-07）
+
+### 一句话
+任务仍从执行方的 DM 起跑；**执行方自己判断**"这段会不会挡住对话"，会挡就调 `continue_in_background` 把剩余的活搬进一条**属于这个任务**的空会话（worker），立刻返回、一句话收尾；**A 只有等 B 宣布完成才收到回执**，在此之前 assignment 任务一直活着（挂起），看板一直是 `running`。
+
+### 为什么不是"open 一律建 worker"（D53 第 3 步作废的原因）
+每个任务都付一条额外会话，而绝大多数任务（答一句、查一下）根本不需要：DM 里只剩一张卡，过程反而看不见了。判断权在**当事人**手里——它知道这活要不要连续读写代码、跑构建、多步才有结论。
+
+### 为什么不是"B 这一轮结束就把回执发给 A"
+- 启动对账（`reconcileBoardTasks`）的规则是：**看板 `running` 但 `runtimeTaskId` 不在未完成的 harness 任务里 → 判失败**。
+- 若 B 前台这一轮结束就让 assignment 结束（report 完了），看板还 `running`（后台还在干活），那么**一次重启就会把正在迭代的任务判死**。
+- 所以挂起这一相必须和 assignment **同生共死**：用 `runtime.sleepUntil()` 提交检查点 `{phase:'awaiting'}` 并停在这一相，不用内存 Promise（重启后内存没了，检查点还在 → 重放回到「等宣布」，不会再执行一遍 spec）。
+- 代价是 15s 轮询（`ANNOUNCE_POLL_MS`）：宣布是**另一条任务写在行上的字段**，底座能等的东西只有"子任务"和"时间"，写一个专门的闸门任务来做唤醒是把简单事做复杂。
+
+### 工具：`continue_in_background`
+参数：
+- `spec`（必填，自包含）：目标是什么、已经做了什么、还剩什么、相关文件/路径 —— **后台会话看不到这段对话**。
+- `title`（可选）：缺省用原任务标题。
+- `done`（可选）：怎样算做完（拼成「完成标准：…」附在 spec 后）。
+
+返回：立刻。文案要求模型**一句话收尾并停止**（「已转到后台，完成后会回来」），不要在前台接着做，也不要再调工具。
+
+说明口径（**统一，不分 Bot 类型**）：
+- 这一轮能答完、或只是反问对方一句 → 前台做完，不调用；
+- 会挡住这段对话的（连续读写代码、跑构建/测试、要多步才有结论）→ 转；
+- 拿不准、而且它可能挡住 → 转；
+- 调用后对用户说一句「已转到后台，完成后会回来」。
+
+**可用条件**：当前 DM 上有一条活着的看板任务在驱动（`WorkService.driverTask()`，即 `taskDriver` 有值且行非终态）。没有就拒绝——用户当面交给 B 的长聊天没有"回执对象"，转出去就是没人收的活（本期不做，见"明确不做"）。同一行已经有 worker 时也拒绝（`已经在后台执行了，不要重复转`）。
+
+### worker 的所有权与位置
+- `createConversation({ ownership: { kind: 'task', taskId: <这条 assignment 的 harness task id> } })`：`taskId` 取行上的 `runtimeTaskId`（`runtime.taskId` / `task.id`），**绝不是看板 id**——写错会建出"所有者不存在"的会话，取消、级联、idle 等待全都找不到它，而且永远不报错。创建前断言 `getTask()` 存在（底座也拒绝"owner 已终态"）。
+- 必须走 `applyThread`（doc + 索引 + agent 配置 + 记忆快照），否则 `botIdOf`/`whoIs`/上下文窗口全缺。
+- **空会话，不从 DM fork**：fork 会把 B 的整段历史拖进任务。
+- **同一行**写 `workerConversationId`（`WorkService.attachTaskWorker`）：不新增看板行，不升 `app.assignment` 的 version（升 version 会让底座把在跑任务当老版本重放/拒绝），`conversationId` 仍是 DM（回执副本写它，D53）。
+- 深度**不 +1**：这是一条任务内部搬位置，不是下一层协作。
+- 三处直读按执行会话收口（`dispatchDepth` 兜底、`queuedHandoffs`、`whoIs` 第三兜底）；DM 点停止不撤 worker 的排队派发，worker 的由 `cancelTask` 负责。
+
+### 挂起 / 宣布 / 回执
+- `run` 发现本行已有 `workerConversationId` → 提交检查点 `{phase:'awaiting'}` 并 `sleepUntil(now + 15s)`，**不 report、不结束**；看板保持 `running`。
+- `awaiting`：行上有 `announcedStatus` → 走现有 `report`（正文 = `announcedAnswer`，即 worker 的摘要）；超过 `taskTimeoutMin`（180 分钟）→ 报超时（「后台仍在执行」）；否则继续睡。
+- 宣布入口（本步只留接口）：`WorkService.announceTask(taskId, {answer, status})`，终态行拒绝。第 3 步的 `finish_task` 就是它的调用者，不在本期。
+- **第 2 步（未做，设计定了）**：worker 每轮结束只叫醒 B —— 投 `worker-done:<id>`（`whenBusy: 'followUp'`，与 `report:<id>` 各自独立的 requestId，重放不双份），提示里写明「发起方已经收到回执，不要再 `report_to_user`，除非用户就在这个 DM 里等你」；B 宣布完成才发 `report:<id>`。
+- **轮次上限 5、`fresh: true`、多轮复用同一 worker**：第 3 步。
+- **墙钟沿用 180 分钟**（`runtime.taskTimeoutMin`）；A 侧想主动查，靠 `list_tasks`/`get_task` + 提示词。
+- **定时任务是后续独立项**，不塞进这一套。
+
+### 取消
+`cancelTask` → `abortTask(runtimeTaskId)` → worker 在**子树**里一起停（`ownership.kind='task'` 的用处就在这里）；DM 与 worker 会话都还在（会话不删，只是没人再跑它）。测试钉住：owner 任务变终态、两个会话仍在、行 `cancelled`。
+
+### 明确不做
+1. **放开设派给自己**（self-delegation 不解决"这段对话被挡住"，只是把同样的活挪到另一条会话再回来）。
+2. **自派看板行**：不新增行，`workerConversationId` 就写在原行上。
+3. **按 Bot 类型分流**：口径统一，所有 Bot 用同一段说明。
+4. **右侧「执行中」面板**（第 4 步）：worker 目前不进侧栏（`listThreads` 只要 `dm`），过程靠 `transcriptForTask` 读。
+
+### 验收（`test/worker-execution.test.ts` 9 条 + 迁移 1 条）
+1. 没调工具的短任务：行为与今天一致（no worker、spec 进 DM、A 收回执）；
+2. 无 driver / 行已终态 → 工具拒绝，且不建会话；
+3. 调用后：`workerConversationId` 在**原行**、`conversationId` 仍是 DM、无新行、深度不变、spec+完成标准只在 worker、DM 无工具输出、调用返回时 DM 已 idle、owner = harness task（不是看板 id）、worker 不进侧栏；
+4. 重复调用被拒且不建第二个会话；
+5. `run` 挂起：提交 `sleeping` + `{phase:'awaiting'}`，A 什么都收不到，行仍 `running`；
+6. 宣布后：`awaiting` 走进 `report`，A 收到一条含 worker 摘要的回执，**重放不产生第二条**；
+7. 取消：owner 任务变终态、worker 与 DM 仍在、行 `cancelled`；
+8. 重启对账：真 assignment 挂起中 → `reconcileBoardTasks()` **不判失败**，行仍 `running`，检查点仍是 `awaiting`（重放不会再执行一遍）；
+9. 迁移：老 data dir 补上 `announced_answer`/`announced_status`（`PRAGMA table_info` 幂等）。
+
+能红已验：`run` 不挂起 → 5、8 红；`ownership.taskId` 填看板 id → 3 红（建不出所有者不存在的会话）；去掉 driver 门槛 → 2 红；`awaiting` 不读宣布 → 6 红；迁移只补旧列 → 9 红。

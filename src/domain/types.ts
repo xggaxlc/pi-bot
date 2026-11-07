@@ -96,11 +96,18 @@ export interface BoardTask {
   /** The executor's **dm** — the conversation the UI opens its main window with (D1). Never point this elsewhere. */
   conversationId: string | null;
   /**
-   * The task's own worker conversation (P1). Unset everywhere today: P1 step 1 only added the column and made the
-   * read paths prefer it; step 3 is what writes it. Everything that needs "where does this task actually run" must
-   * go through `executionConversationId()`.
+   * The task's own worker conversation, written only when the executor moves its remaining work into the background
+   * (D54, `continue_in_background`). Everything that needs "where does this task actually run" must go through
+   * `executionConversationId()`.
    */
   workerConversationId?: string;
+  /**
+   * Set only when the executor announced a finished background task (D54). Until it appears the assignment task stays
+   * live (suspended, board `running`): an assignment that ended while its row is still `running` is exactly what the
+   * startup reconciliation reads as a crash.
+   */
+  announcedAnswer?: string;
+  announcedStatus?: TaskStatus;
   /** pi-durable task id of the worker state machine. */
   runtimeTaskId: string | null;
   depth: number;

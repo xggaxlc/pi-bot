@@ -435,20 +435,60 @@ export class WorkService {
    * rules). Nothing here touches the harness, so a row write can never be waiting on a `runtime.commit`.
    */
 
-  /**
-   * `open` finished: the task's dm is `conversationId` and its own worker is `workerConversationId` (P1/D53). The row
-   * is the only place that records where the work runs; re-reading it here means a concurrent writer is not clobbered
-   * by a stale spread.
-   */
-  markRunning(taskId: string, input: { conversationId: string; workerConversationId?: string }): void {
+  /** `open` finished: the task runs in `conversationId` (the executor's dm). The row is the only place that records it. */
+  markRunning(taskId: string, input: { conversationId: string }): void {
     const board = this.deps.db.getTask(taskId);
     if (!board) return;
-    this.deps.db.upsertTask({
+    this.deps.db.upsertTask({ ...board, conversationId: input.conversationId, updatedAt: Date.now() });
+  }
+
+  /**
+   * The task moved its remaining work into its own background worker (D54): record where that is, on the **same row**.
+   *
+   * `conversationId` is untouched on purpose — it stays the executor's dm, which is what the UI opens and where the
+   * reply copy goes (D1/D53). Re-reading the row keeps a concurrent writer from being clobbered by a stale spread.
+   */
+  attachTaskWorker(taskId: string, workerConversationId: string): void {
+    const board = this.deps.db.getTask(taskId);
+    if (!board) return;
+    const next = this.deps.db.upsertTask({ ...board, workerConversationId, updatedAt: Date.now() });
+    this.deps.events.publish({ type: 'task', data: next });
+  }
+
+  /**
+   * The executor announced a finished background task (D54): record it on the row, which is what the suspended
+   * assignment task polls for. Until this appears the row stays `running` and the task stays live — on purpose: an
+   * assignment that ended while its row is still `running` is what the startup reconciliation reads as a crash.
+   *
+   * Returns false for an unknown or already terminal row, so a late announcement cannot reopen a cancelled task.
+   */
+  announceTask(taskId: string, input: { answer: string; status: TaskStatus }): boolean {
+    const board = this.deps.db.getTask(taskId);
+    if (!board || TERMINAL_TASK_STATUSES.includes(board.status)) return false;
+    const next = this.deps.db.upsertTask({
       ...board,
-      conversationId: input.conversationId,
-      ...(input.workerConversationId ? { workerConversationId: input.workerConversationId } : {}),
+      announcedAnswer: input.answer,
+      announcedStatus: input.status,
       updatedAt: Date.now(),
     });
+    this.deps.events.publish({ type: 'task', data: next });
+    return true;
+  }
+
+  /**
+   * The live board task driving `conversationId`, or `undefined`.
+   *
+   * This is what makes `continue_in_background` (D54) honest: the tool is only offered when a task owns this turn, so a
+   * plain chat with the user cannot silently grow a detached task behind it. Same freshness rule as `dispatchDepth`:
+   * a terminal row never counts, or a finished task's registration would keep the door open.
+   */
+  driverTask(conversationId: string): BoardTask | undefined {
+    const registered = this.taskDriver.get(conversationId);
+    if (registered) {
+      const row = this.deps.db.getTask(registered);
+      if (row && !TERMINAL_TASK_STATUSES.includes(row.status)) return row;
+    }
+    return undefined;
   }
 
   /** `report` settled the task: status, answer and the harness task id all land together. */
@@ -489,7 +529,7 @@ export class WorkService {
    * A phase threw. The harness marks the task faulted, but nothing else would write the board row — it used to
    * stay `running` forever, and `runtime.concurrency` counts those rows. Terminal rows are left alone.
    */
-  markFailed(taskId: string, phase: 'open' | 'run', error: unknown): void {
+  markFailed(taskId: string, phase: 'open' | 'run' | 'awaiting', error: unknown): void {
     const board = this.deps.db.getTask(taskId);
     if (!board || TERMINAL_TASK_STATUSES.includes(board.status)) return;
     this.deps.db.upsertTask({

@@ -13,30 +13,33 @@ process.env.PI_BOT_NO_SERVE = '1';
 
 const { defineTask } = await import('@earendil-works/pi-durable');
 const { app, platform } = await import('../src/server.js');
-const { botHome, ensureDir } = await import('../src/config.js');
+const { createAssignmentTask } = await import('../src/runtime/assignment.js');
 const { conversationIdOf } = await import('../src/runtime/ids.js');
+const { botHome, ensureDir } = await import('../src/config.js');
 
+const ctx = BACKGROUND_CONTEXT;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const noModel = { provider: 'nope', modelId: 'nope' };
 
-const boss = platform.store.createBot({ name: 'Boss', model: noModel });
-const worker = platform.store.createBot({ name: 'Worker', model: noModel });
-const bossDm = String((await platform.ensureDmThread(boss.id)).id);
-const workerDm = String((await platform.ensureDmThread(worker.id)).id);
+const delegator = platform.store.createBot({ name: 'A', model: noModel });
+const executor = platform.store.createBot({ name: 'B', model: noModel });
+const delegatorDm = String((await platform.ensureDmThread(delegator.id)).id);
+const executorDm = String((await platform.ensureDmThread(executor.id)).id);
 
 /**
- * A harness task that stays **live** for the whole file: the harness refuses to create a conversation owned by a
+ * A harness task that stays **live** for the whole file. The harness refuses to create a conversation owned by a
  * terminal task, and producing a live one through `assignTask` would need a model. Its phase parks on the abort signal
- * so `stop()` (and `abortTask`) can settle it.
+ * (or on a stored sleep) so `stop()` can settle it.
  */
 const Hanging = defineTask<{ tag: string }, { phase: 'wait' }, void, object>({
   name: 'test.hanging',
   version: 1,
   initial: () => ({ phase: 'wait' }),
   phases: {
-    wait: async (_task, _runtime, context) => {
-      if (context.signal.aborted) return;
-      await new Promise<void>((resolve) => context.signal.addEventListener('abort', () => resolve(), { once: true }));
+    wait: async (_task, runtime, context) => {
+      if (runtime.signal.aborted) return;
+      await new Promise<void>((resolve) => runtime.signal.addEventListener('abort', () => resolve(), { once: true }));
+      void context;
     },
   },
 });
@@ -51,55 +54,27 @@ async function liveOwner(tag: string): Promise<number> {
         Hanging,
         { tag },
         // `conversationId` is the delegator the task belongs to; any dm will do, nothing is ever reported.
-        { ownership: { kind: 'conversation' }, conversationId: conversationIdOf(bossDm), background: true },
+        { ownership: { kind: 'conversation' }, conversationId: conversationIdOf(delegatorDm), background: true },
       ),
-    BACKGROUND_CONTEXT,
+    ctx,
   );
   liveOwners.push(Number(id));
   return Number(id);
 }
 
-const liveRuntimeTaskId = await liveOwner('worker-fixture');
-
-/**
- * A harness task id that already settled, for the paths that only need the row to *look* dispatched.
- */
-const broken = platform.store.createBot({ name: 'Broken', model: noModel });
-const brokenHome = botHome(broken.id);
-ensureDir(path.dirname(brokenHome));
-fs.rmSync(brokenHome, { recursive: true, force: true });
-fs.writeFileSync(brokenHome, 'not a directory');
-
-const failedDispatch = await app.request('/api/tasks', {
-  method: 'POST',
-  headers: { 'content-type': 'application/json' },
-  body: JSON.stringify({ fromBotId: boss.id, toBotId: broken.id, title: 'harness task fixture', spec: '不会真的执行。' }),
-});
-const failedBoardId = ((await failedDispatch.json()) as { task: { id: string } }).task.id;
-let terminalRuntimeTaskId = '';
-for (let attempt = 0; attempt < 60; attempt += 1) {
-  const row = platform.db.getTask(failedBoardId)!;
-  if (row.status === 'failed' && row.runtimeTaskId) {
-    terminalRuntimeTaskId = row.runtimeTaskId;
-    break;
-  }
-  await sleep(100);
-}
-assert.ok(terminalRuntimeTaskId, 'a harness task id is needed as the worker owner');
-
 type Row = Parameters<typeof platform.db.upsertTask>[0];
 
 const boardRow = (taskId: string, overrides: Partial<Row> = {}): Row => ({
   id: taskId,
-  title: 'worker 执行',
+  title: '后台任务',
   spec: 'spec',
   priority: 'normal',
   status: 'running',
-  fromBotId: boss.id,
+  fromBotId: delegator.id,
   fromConversationId: '1',
-  toBotId: worker.id,
-  conversationId: workerDm,
-  runtimeTaskId: terminalRuntimeTaskId,
+  toBotId: executor.id,
+  conversationId: executorDm,
+  runtimeTaskId: null,
   depth: 1,
   progress: '已派发，等待接单',
   result: '',
@@ -110,244 +85,35 @@ const boardRow = (taskId: string, overrides: Partial<Row> = {}): Row => ({
   ...overrides,
 });
 
-/** Run one real hand-off to its terminal state (the model is `nope`, so it fails fast — the entries still land). */
-async function runTask(title: string, spec: string): Promise<{ row: Row; id: string }> {
-  const result = await platform.assignTask({
-    fromConversationId: bossDm,
-    toBotId: worker.id,
-    title,
-    spec,
-    priority: 'normal',
-  });
-  assert.equal(result.ok, true, result.message);
-  const id = result.task!.id;
-  for (let attempt = 0; attempt < 200; attempt += 1) {
-    const row = platform.db.getTask(id)!;
-    if (['completed', 'failed', 'cancelled', 'timeout'].includes(row.status)) return { row, id };
-    await sleep(50);
-  }
-  throw new Error(`task ${id} never settled`);
-}
+/** The tool exactly as the model gets it, reached through the extension the platform installed. */
+const tool = (() => {
+  const extensions = (platform as unknown as { extensions: Map<string, { tools?: { name: string }[] }> }).extensions;
+  const botComm = extensions.get('bot-comm');
+  const found = (botComm?.tools ?? []).find((candidate) => candidate.name === 'continue_in_background');
+  assert.ok(found, 'continue_in_background must be offered to every bot (D54)');
+  return found as unknown as {
+    execute: (
+      args: unknown,
+      api: unknown,
+      context: unknown,
+    ) => Promise<{ output: { text: string }[]; isError?: boolean; details?: unknown }>;
+  };
+})();
 
-let workerExecuted: { row: Row; id: string };
+/** A conversation by id: `undefined` when it is gone. */
+const conversationHandle = async (conversationId: string) =>
+  platform.harnessInstance.conversation(conversationIdOf(conversationId), ctx);
 
-test('a new task runs in its own worker conversation, not in the executor dm', async () => {
-  workerExecuted = await runTask('worker 执行', 'SPEC-IN-WORKER');
-  const { row } = workerExecuted;
-
-  assert.equal(row.conversationId, workerDm, 'the dm is still on the row (the UI opens it, D1)');
-  assert.ok(row.workerConversationId, 'and the worker is recorded next to it');
-  assert.notEqual(row.workerConversationId, workerDm);
-
-  const inWorker = await platform.transcript(String(row.workerConversationId));
-  assert.ok(
-    inWorker.some((entry) => entry.role === 'bot-message' && entry.text === 'SPEC-IN-WORKER'),
-    'the spec was submitted into the worker',
-  );
-
-  const inDm = await platform.transcript(workerDm);
-  assert.equal(
-    inDm.some((entry) => entry.text === 'SPEC-IN-WORKER'),
-    false,
-    'the executor dm never sees the spec',
-  );
-  assert.equal(
-    inDm.some((entry) => entry.role === 'bot-message' && entry.direction === 'request'),
-    false,
-    'and it holds no hand-off entry at all',
-  );
-
-  // 验收 2：执行方 DM 里只有回执副本，没有任何工具输出（那是 worker 的过程）。
-  assert.equal(inDm.some((entry) => entry.role === 'tool'), false, 'no tool output leaked into the dm');
-  assert.equal(
-    inDm.some((entry) => entry.kind === 'app.task-card'),
-    false,
-    'the card belongs to the delegator, not to the executor',
-  );
-  assert.ok(
-    inDm.some((entry) => entry.role === 'bot-message' && entry.direction === 'reply'),
-    'the symmetric reply copy still lands in the dm (D53: checkpoint stays the dm)',
-  );
-
-  // The delegator's dm still shows exactly one card for the task, and nothing of the run itself.
-  const cards = (await platform.transcript(bossDm)).filter(
-    (entry) => entry.kind === 'app.task-card' && entry.taskId === workerExecuted.id,
-  );
-  assert.equal(cards.length, 1, 'one card in the delegator dm');
-
-  // 验收 8：owner 边真的是 harness 任务 id（不是看板 id）。
-  const owner = await platform.harnessInstance.commit(
-    async (tx) => (await tx.conversation(conversationIdOf(String(row.workerConversationId))))?.owner,
-    BACKGROUND_CONTEXT,
-  );
-  assert.equal(Number(owner?.taskId), Number(row.runtimeTaskId), 'the worker is owned by the harness task');
-  assert.notEqual(Number(owner?.taskId), Number(workerExecuted.id), 'and not by the board id');
-});
-
-test('the task detail reads the worker, not the dm', async () => {
-  const { row, id } = workerExecuted;
-  const entries = await platform.transcriptForTask(workerDm, id);
-  assert.ok(
-    entries.some((entry) => entry.text === 'SPEC-IN-WORKER'),
-    'transcriptForTask follows the worker even though the caller named the dm',
-  );
-  assert.equal(
-    entries.some((entry) => entry.role === 'bot-message' && entry.direction === 'reply'),
-    false,
-    'the dm reply copy is not part of the task interval',
-  );
-  assert.ok(row.workerConversationId);
-});
-
-test('message_task delivers into the worker, not into the dm', async () => {
-  const created = await platform.createTaskWorkerConversation({
-    botId: worker.id,
-    boardTaskId: 'tmsg-task',
-    title: 'message fixture',
-    depth: 1,
-    runtimeTaskId: liveRuntimeTaskId as never,
-  });
-  platform.db.upsertTask(boardRow('tmsg-task', { workerConversationId: created.conversationId }));
-
-  const result = await platform.messageTask({
-    taskId: 'tmsg-task',
-    text: 'STEER-IN-WORKER',
-    mode: 'steer',
-    fromBotId: boss.id,
-  });
-  assert.equal(result.ok, true, result.message);
-
-  const inWorker = await platform.transcript(created.conversationId);
-  assert.ok(
-    inWorker.some((entry) => entry.text.includes('STEER-IN-WORKER')),
-    'the steering text landed in the worker',
-  );
-  const inDm = await platform.transcript(workerDm);
-  assert.equal(
-    inDm.some((entry) => entry.text.includes('STEER-IN-WORKER')),
-    false,
-    'the executor dm stays out of it',
-  );
-});
-
-test('a replayed open reuses the worker instead of creating a second one', async () => {
-  const owner = await liveOwner('replay');
-  const first = await platform.createTaskWorkerConversation({
-    botId: worker.id,
-    boardTaskId: 'treplay',
-    title: 'replay',
-    depth: 1,
-    runtimeTaskId: owner as never,
-  });
-  const second = await platform.createTaskWorkerConversation({
-    botId: worker.id,
-    boardTaskId: 'treplay',
-    title: 'replay',
-    depth: 1,
-    runtimeTaskId: owner as never,
-  });
-  assert.equal(first.created, true);
-  assert.equal(second.created, false, 'the owner edge is found again, nothing is created');
-  assert.equal(second.conversationId, first.conversationId);
-
-  assert.equal(
-    (await platform.listThreads()).some((thread) => thread.conversationId === first.conversationId),
-    false,
-    'a worker is never a sidebar window',
-  );
-  const threads = (platform as unknown as { threads: import('../src/runtime/threads.js').ThreadService }).threads;
-  assert.equal(
-    (await threads.threads()).filter((thread) => thread.conversationId === first.conversationId).length,
-    1,
-    'exactly one index entry — the replay found it instead of adding another',
-  );
-});
-
-test('the owner must be a harness task: a wrong id is refused before anything is created', async () => {
-  await assert.rejects(
-    () =>
-      platform.createTaskWorkerConversation({
-        botId: worker.id,
-        boardTaskId: 'tbad',
-        title: 'bad owner',
-        depth: 1,
-        runtimeTaskId: 987654321 as never,
-      }),
-    /不存在/,
-  );
-});
-
-test('cancel stops the task-owned round, and leaves the dm alone', async () => {
-  const created = await platform.createTaskWorkerConversation({
-    botId: worker.id,
-    boardTaskId: 'tcancel-worker',
-    title: 'cancel fixture',
-    depth: 1,
-    runtimeTaskId: liveRuntimeTaskId as never,
-  });
-  platform.db.upsertTask(boardRow('tcancel-worker', { workerConversationId: created.conversationId }));
-
-  // A placed hand-off inside the worker (the round already took it) and a queued user message in the dm.
-  const placedHandoff = insertSubmission(created.conversationId, 'placed', 'assign:tcancel-worker');
-  const dmQueued = insertSubmission(workerDm, 'queued', null);
-
-  const response = await app.request('/api/tasks/tcancel-worker/cancel', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ reason: '测试取消' }),
-  });
-  const body = (await response.json()) as { ok: boolean; message: string };
-  assert.equal(response.status, 200);
-  assert.match(body.message, /执行线程已中止/, 'the wording matches what the abort now really does');
-  assert.equal(body.message.includes('无法撤回'), false, 'no more "cannot withdraw this round" for a worker task');
-
-  const row = platform.db.getTask('tcancel-worker')!;
-  assert.equal(row.status, 'cancelled');
-  assert.equal(row.progress, '已取消（执行线程已中止）');
-
-  assert.equal(submissionStatus(placedHandoff), 'placed', 'a placed hand-off is still in the worker transcript');
-  assert.equal(submissionStatus(dmQueued), 'queued', "the dm's own queue is untouched (no Conversation.abort)");
-});
-
-test('depth follows the task chain through the worker, registration or not', async () => {
-  const { row } = workerExecuted;
-  const workerConv = String(row.workerConversationId);
-
-  // Registered driver (the normal case while the run is live). The row has to be live: a terminal row never sets a
-  // depth (D36's tombstone guard).
-  platform.db.upsertTask(boardRow('tdepth-live', { workerConversationId: workerConv, depth: 1, status: 'running' }));
-  platform.markTaskDriver(workerConv, 'tdepth-live');
-  try {
-    assert.equal(platform.dispatchDepth(workerConv), 2, 'a hand-off made inside the worker counts one level below its task');
-  } finally {
-    platform.clearTaskDriver(workerConv, 'tdepth-live');
-  }
-
-  // After a restart the registration map is empty: the row itself has to carry the chain, and it does so through
-  // `workerConversationId` (D53). Without that, every worker-driven hand-off falls back to depth 1 and `maxDepth`
-  // silently stops working (D36).
-  const owner = await liveOwner('depth');
-  const created = await platform.createTaskWorkerConversation({
-    botId: worker.id,
-    boardTaskId: 'tdepth-restart',
-    title: 'depth fixture',
-    depth: 3,
-    runtimeTaskId: owner as never,
-  });
-  platform.db.upsertTask(
-    boardRow('tdepth-restart', { workerConversationId: created.conversationId, depth: 3, status: 'running' }),
-  );
-  assert.equal(platform.dispatchDepth(created.conversationId), 4, 'a cold start still sees the parent through the worker id');
-});
-
-
-after(async () => {
-  await platform.stop();
-  fs.rmSync(data, { recursive: true, force: true });
-});
+const callTool = (args: Record<string, unknown>) =>
+  tool.execute(args, { conversationId: conversationIdOf(executorDm) }, ctx);
 
 /** A submission written straight into harness storage: the state a hand-off sits in while the conversation is busy. */
-function insertSubmission(conversationId: string, status: 'queued' | 'placed', requestId: string | null): number {
+function insertSubmission(
+  conversationId: string,
+  status: 'queued' | 'placed' | 'done' | 'unanswered',
+  requestId: string | null,
+  extra: Record<string, unknown> = {},
+): number {
   const db = new DatabaseSync(path.join(data, 'runtime.db'));
   try {
     const nextId = (db.prepare('SELECT COALESCE(MAX(id), 0) + 1 AS n FROM submissions').get() as { n: number }).n;
@@ -362,7 +128,8 @@ function insertSubmission(conversationId: string, status: 'queued' | 'placed', r
         ...(requestId === null ? {} : { requestId }),
         type: 'input',
         status,
-        ...(status === 'placed' ? { entry: 1 } : {}),
+        ...(status === 'done' ? { entry: 1 } : {}),
+        ...extra,
       }),
     );
     return nextId;
@@ -371,11 +138,373 @@ function insertSubmission(conversationId: string, status: 'queued' | 'placed', r
   }
 }
 
-function submissionStatus(id: number): string {
+const submissionStatus = (id: number): string => {
   const db = new DatabaseSync(path.join(data, 'runtime.db'));
   try {
     return (db.prepare('SELECT status FROM submissions WHERE id = ?').get(id) as { status: string }).status;
   } finally {
     db.close();
   }
+};
+
+/** The board row (not the harness task) for a task, waiting until it settles. */
+async function runForegroundTask(title: string, spec: string): Promise<{ row: Row; id: string }> {
+  const result = await platform.assignTask({
+    fromConversationId: delegatorDm,
+    toBotId: executor.id,
+    title,
+    spec,
+    priority: 'normal',
+  });
+  assert.equal(result.ok, true, result.message);
+  const id = result.task!.id;
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const row = platform.db.getTask(id)!;
+    if (['completed', 'failed', 'cancelled', 'timeout'].includes(row.status)) return { row, id };
+    await sleep(50);
+  }
+  throw new Error(`task ${id} never settled`);
 }
+
+/** The assignment phases, driven by hand: no model, no scheduler, but the real services and durable writes. */
+const services = (platform as unknown as { services: never }).services;
+const phases = createAssignmentTask(services as never).definition.phases;
+
+type Captured = { state?: unknown };
+
+/** A `TaskRuntime` stand-in: records what the phase committed and never runs anything itself. */
+function fakeRuntime(runtimeTaskId: number) {
+  const captured: Captured = {};
+  return {
+    captured,
+    runtime: {
+      taskId: runtimeTaskId,
+      now: () => Date.now(),
+      signal: new AbortController().signal,
+      commit: async (change: () => unknown) => {
+        captured.state = await change();
+      },
+      sleepUntil: async (until: number, checkpoint: unknown) => {
+        captured.state = { status: 'sleeping', until, checkpoint };
+      },
+      setTimer: (callback: () => void, delayMs: number) => {
+        const handle = setTimeout(callback, delayMs);
+        return () => clearTimeout(handle);
+      },
+      conversation: async (id: number) => platform.harnessInstance.conversation(id as never, ctx),
+    },
+  };
+}
+
+const assignmentInput = (taskId: string, title: string) => ({
+  taskId,
+  title,
+  spec: 'FOREGROUND-SPEC',
+  fromBotId: delegator.id,
+  fromConversationId: delegatorDm,
+  timeoutMin: 180,
+});
+
+after(async () => {
+  for (const id of liveOwners) {
+    try {
+      await platform.harnessInstance.abortTask(id as never, ctx);
+    } catch {
+      // already terminal
+    }
+  }
+  await platform.stop();
+  fs.rmSync(data, { recursive: true, force: true });
+});
+
+// ---------------------------------------------------------------- 验收 1
+test('a task that never calls the tool behaves exactly as before', async () => {
+  const { row } = await runForegroundTask('短任务', 'SHORT-SPEC');
+
+  assert.equal(row.workerConversationId, undefined, 'no worker was created');
+  assert.equal(row.conversationId, executorDm, 'the task still runs in the executor dm');
+  assert.equal(row.announcedStatus, undefined, 'nothing to announce');
+
+  const inDm = await platform.transcript(executorDm);
+  assert.ok(
+    inDm.some((entry) => entry.text === 'SHORT-SPEC'),
+    'the spec goes to the dm, exactly like before',
+  );
+  const reply = (await platform.transcript(delegatorDm)).find(
+    (entry) => entry.kind === 'app.bot-message' && entry.direction === 'reply' && entry.taskId === row.id,
+  );
+  assert.ok(reply, 'and the delegator still gets its reply');
+});
+
+// ---------------------------------------------------------------- 工具门槛
+test('the tool refuses when no task owns this turn', async () => {
+  const threadsBefore = await platform.listThreads();
+  const result = await callTool({ spec: 'NOTHING-TO-DO' });
+
+  assert.equal(result.isError, true);
+  assert.match(result.output[0]!.text, /没有正在执行的任务/);
+  assert.equal((await platform.listThreads()).length, threadsBefore.length, 'no conversation was created');
+});
+
+test('the tool refuses a task that is already terminal', async () => {
+  platform.db.upsertTask(boardRow('tdone-gate', { status: 'cancelled' }));
+  platform.markTaskDriver(executorDm, 'tdone-gate');
+  try {
+    const result = await callTool({ spec: 'NOTHING-TO-DO' });
+    assert.equal(result.isError, true);
+    assert.match(result.output[0]!.text, /没有正在执行的任务/);
+  } finally {
+    platform.clearTaskDriver(executorDm, 'tdone-gate');
+  }
+});
+
+// ---------------------------------------------------------------- 验收 2 / 6 / 7
+let backgroundRow = '';
+let backgroundWorker = '';
+
+test('calling it moves the work into a worker on the same row', async () => {
+  const owner = await liveOwner('tool');
+  backgroundRow = 'tbg-tool';
+  platform.db.upsertTask(boardRow(backgroundRow, { runtimeTaskId: String(owner) }));
+  platform.markTaskDriver(executorDm, backgroundRow);
+
+  const rowsBefore = platform.db.listTasks({}).length;
+  const depthBefore = platform.dispatchDepth(executorDm);
+
+  const result = await callTool({ spec: 'BG-SPEC', done: '测试通过' });
+  assert.notEqual(result.isError, true, result.output[0]!.text);
+
+  const row = platform.db.getTask(backgroundRow)!;
+  backgroundWorker = String(row.workerConversationId);
+  assert.ok(backgroundWorker, 'the worker is written on the row');
+  assert.equal(row.conversationId, executorDm, 'the dm stays the conversation the UI opens');
+  assert.equal(platform.db.listTasks({}).length, rowsBefore, 'no second board row');
+  assert.equal(platform.dispatchDepth(executorDm), depthBefore, 'the depth does not grow: it is not a new level');
+
+  const inWorker = await platform.transcript(backgroundWorker);
+  assert.ok(
+    inWorker.some((entry) => entry.text.includes('BG-SPEC') && entry.text.includes('完成标准：测试通过')),
+    'spec and completion criterion went into the worker',
+  );
+  const inDm = await platform.transcript(executorDm);
+  assert.equal(inDm.some((entry) => entry.text.includes('BG-SPEC')), false, 'and never into the dm');
+  assert.equal(inDm.some((entry) => entry.role === 'tool'), false, 'the dm holds no tool output of the worker');
+
+  // The dm is idle once the call returns: the tool never waits for the worker.
+  await Promise.race([
+    (await conversationHandle(executorDm)).waitForIdle(ctx),
+    sleep(2_000).then(() => assert.fail('the dm must be idle after the call')),
+  ]);
+
+  // 验收 6: the owner edge is the harness task on the row, never the board id.
+  const ownerRecord = await platform.harnessInstance.commit(
+    async (tx) => (await tx.conversation(conversationIdOf(backgroundWorker)))?.owner,
+    ctx,
+  );
+  assert.equal(Number(ownerRecord?.taskId), Number(row.runtimeTaskId), 'owned by this task’s harness id');
+  assert.ok(
+    await platform.harnessInstance.getTask(Number(row.runtimeTaskId) as never, ctx),
+    'and that task really exists',
+  );
+  assert.equal(
+    await platform.harnessInstance.getTask(backgroundRow as never, ctx),
+    undefined,
+    'the board id is not a task: using it would create an owner that does not exist',
+  );
+
+  // A worker is a place work happens, not a window the user browses.
+  assert.equal(
+    (await platform.listThreads()).some((thread) => thread.conversationId === backgroundWorker),
+    false,
+    'the worker is not a sidebar thread',
+  );
+});
+
+test('the tool refuses to move the same task twice', async () => {
+  const again = await callTool({ spec: 'BG-SPEC-2' });
+  assert.equal(again.isError, true);
+  assert.match(again.output[0]!.text, /已经在后台/);
+  assert.equal(
+    platform.db.getTask(backgroundRow)!.workerConversationId,
+    backgroundWorker,
+    'the first worker is reused, no second conversation',
+  );
+});
+
+// ---------------------------------------------------------------- 挂起等宣布
+test('the assignment parks on the worker instead of reporting the foreground line', async () => {
+  const rowId = 'tbg-suspend';
+  const owner = await liveOwner('suspend');
+  const created = await platform.createTaskWorkerConversation({
+    botId: executor.id,
+    boardTaskId: rowId,
+    title: '挂起',
+    depth: 1,
+    runtimeTaskId: owner as never,
+  });
+  platform.db.upsertTask(boardRow(rowId, { runtimeTaskId: String(owner), workerConversationId: created.conversationId }));
+  // The foreground hand-off is already settled (its own record), so the phase reaches the worker check at once.
+  insertSubmission(executorDm, 'done', `assign:${rowId}`);
+
+  const { runtime, captured } = fakeRuntime(owner);
+  await phases.run({ input: assignmentInput(rowId, '挂起'), state: { status: 'running', checkpoint: { phase: 'run', conversationId: executorDm, startedAt: Date.now() } } } as never, runtime as never, ctx);
+
+  const state = captured.state as { status?: string; until?: number; checkpoint?: { phase?: string; workerConversationId?: string } };
+  assert.equal(state.status, 'sleeping', 'the task parks durably: a stored sleep, not an in-memory promise');
+  assert.equal(state.checkpoint?.phase, 'awaiting');
+  assert.equal(state.checkpoint?.workerConversationId, created.conversationId);
+  assert.ok((state.until ?? 0) > Date.now(), 'and it is armed for a future wake-up');
+
+  // 验收: A hears nothing while B has not announced.
+  assert.equal(
+    (await platform.transcript(delegatorDm)).some(
+      (entry) => entry.kind === 'app.bot-message' && entry.direction === 'reply' && entry.taskId === rowId,
+    ),
+    false,
+    'no report before the announcement',
+  );
+  assert.equal(platform.db.getTask(rowId)!.status, 'running', 'the board stays running: the work is still going on');
+  assert.equal(platform.db.getTask(rowId)!.announcedStatus, undefined);
+});
+
+test('the announcement advances the parked phase to the existing report', async () => {
+  const rowId = 'tbg-suspend';
+  const row = platform.db.getTask(rowId)!;
+
+  // One poll without an announcement: it parks again and reports nothing.
+  const parked = fakeRuntime(Number(row.runtimeTaskId));
+  await phases.awaiting(
+    { input: assignmentInput(rowId, '挂起'), state: { status: 'sleeping', checkpoint: { phase: 'awaiting', conversationId: executorDm, workerConversationId: String(row.workerConversationId), startedAt: Date.now() } } } as never,
+    parked.runtime as never,
+    ctx,
+  );
+  assert.equal((parked.captured.state as { status?: string }).status, 'sleeping', 'still waiting');
+  assert.equal(
+    (await platform.transcript(delegatorDm)).some((entry) => entry.taskId === rowId && entry.direction === 'reply'),
+    false,
+    'and still no report',
+  );
+
+  // The executor announces (step 3 will do this from `finish_task`; the seam is `announceTask`).
+  assert.equal(platform.announceTask(rowId, { answer: 'WORKER-SUMMARY', status: 'completed' }), true);
+
+  const advanced = fakeRuntime(Number(row.runtimeTaskId));
+  await phases.awaiting(
+    { input: assignmentInput(rowId, '挂起'), state: { status: 'sleeping', checkpoint: { phase: 'awaiting', conversationId: executorDm, workerConversationId: String(row.workerConversationId), startedAt: Date.now() } } } as never,
+    advanced.runtime as never,
+    ctx,
+  );
+  const checkpoint = (advanced.captured.state as { checkpoint?: { phase: string; answer: string; status: string } })
+    .checkpoint;
+  assert.equal(checkpoint?.phase, 'report', 'it walks into the report phase that already exists');
+  assert.equal(checkpoint?.answer, 'WORKER-SUMMARY', 'with the announced answer, not the foreground text');
+  assert.equal(checkpoint?.status, 'completed');
+
+  // The report itself: A gets it once, with the worker's summary.
+  const report = fakeRuntime(Number(row.runtimeTaskId));
+  const reportTask = {
+    input: assignmentInput(rowId, '挂起'),
+    state: { status: 'running', checkpoint: { phase: 'report', conversationId: executorDm, answer: 'WORKER-SUMMARY', status: 'completed' } },
+  };
+  await phases.report(reportTask as never, report.runtime as never, ctx);
+  const replies = (await platform.transcript(delegatorDm)).filter(
+    (entry) => entry.kind === 'app.bot-message' && entry.direction === 'reply' && entry.taskId === rowId,
+  );
+  assert.equal(replies.length, 1, 'exactly one reply');
+  assert.match(replies[0]!.text, /WORKER-SUMMARY/, 'carrying the worker summary');
+  assert.equal(platform.db.getTask(rowId)!.status, 'completed');
+
+  // Replaying the report (a crash after the commit) must not send a second one.
+  await phases.report(reportTask as never, report.runtime as never, ctx);
+  assert.equal(
+    (await platform.transcript(delegatorDm)).filter(
+      (entry) => entry.kind === 'app.bot-message' && entry.direction === 'reply' && entry.taskId === rowId,
+    ).length,
+    1,
+    'the request id keeps a replay from doubling the reply',
+  );
+});
+
+// ---------------------------------------------------------------- 验收 5：取消
+test('cancelling the task stops the worker too, and leaves both dms alive', async () => {
+  const rowId = 'tbg-cancel';
+  const owner = await liveOwner('cancel');
+  const created = await platform.createTaskWorkerConversation({
+    botId: executor.id,
+    boardTaskId: rowId,
+    title: '取消',
+    depth: 1,
+    runtimeTaskId: owner as never,
+  });
+  platform.db.upsertTask(boardRow(rowId, { runtimeTaskId: String(owner), workerConversationId: created.conversationId }));
+
+  const result = await platform.cancelTask({ taskId: rowId, reason: '测试取消', fromBotId: delegator.id });
+  assert.equal(result.ok, true, result.message);
+
+  const harnessTask = await platform.harnessInstance.getTask(owner as never, ctx);
+  const status = (harnessTask?.state as { status?: string } | undefined)?.status;
+  assert.ok(
+    status === undefined || ['completing', 'terminal'].includes(status),
+    `the task that owns the worker is settled, got ${String(status)}`,
+  );
+  assert.ok(await conversationHandle(created.conversationId), 'the worker conversation still exists');
+  assert.ok(await conversationHandle(executorDm), 'and so does the dm');
+  assert.equal(platform.db.getTask(rowId)!.status, 'cancelled');
+});
+
+// ---------------------------------------------------------------- 验收补充：重启对账
+test('a parked assignment is live, so the startup reconciliation leaves its row running', async () => {
+  const rowId = 'tbg-restart';
+  const owner = await liveOwner('restart');
+  const created = await platform.createTaskWorkerConversation({
+    botId: executor.id,
+    boardTaskId: rowId,
+    title: '重启',
+    depth: 1,
+    runtimeTaskId: owner as never,
+  });
+  platform.db.upsertTask(
+    boardRow(rowId, { runtimeTaskId: null, workerConversationId: created.conversationId, progress: '已派发，等待接单' }),
+  );
+
+  // A real assignment task, dispatched exactly like `assignTask` does, with the worker already on the row: `open`
+  // finds it, `run` submits the foreground spec and then parks in `awaiting` — the state a restart has to survive.
+  const runtimeTaskId = await platform.harnessInstance.commit(
+    async (tx) =>
+      tx.createTask(assignmentTaskForTest(), assignmentInput(rowId, '重启'), {
+        ownership: { kind: 'conversation' },
+        conversationId: conversationIdOf(delegatorDm),
+        background: true,
+      }),
+    ctx,
+  );
+  platform.db.upsertTask({ ...platform.db.getTask(rowId)!, runtimeTaskId: String(runtimeTaskId) });
+
+  let parked = false;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const record = await platform.harnessInstance.getTask(runtimeTaskId, ctx);
+    if ((record?.state as { status?: string } | undefined)?.status === 'sleeping') {
+      parked = true;
+      break;
+    }
+    await sleep(50);
+  }
+  assert.ok(parked, 'the assignment parked itself instead of finishing');
+
+  const record = await platform.harnessInstance.getTask(runtimeTaskId, ctx);
+  const checkpoint = (record?.state as { checkpoint?: { phase?: string } } | undefined)?.checkpoint;
+  assert.equal(checkpoint?.phase, 'awaiting', 'the checkpoint is durable: a restart resumes waiting, it does not re-run');
+
+  const reconciled = await platform.reconcileBoardTasks();
+  assert.equal(reconciled.failed, 0, 'a parked assignment must not be failed by the reconciliation');
+  assert.equal(platform.db.getTask(rowId)!.status, 'running', 'the row is still running');
+});
+
+/** The assignment definition with the real phases; the test file drives it through the harness, so it needs a token. */
+function assignmentTaskForTest() {
+  return createAssignmentTask(services as never);
+}
+
+void app;
+void botHome;
+void ensureDir;
