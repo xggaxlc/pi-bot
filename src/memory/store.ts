@@ -8,8 +8,12 @@ import type { MemoryProvider } from './provider.js';
 
 export type MemoryScope = 'user' | 'bot';
 
-/** Ops that carry a before/after pair and may be undone. `search` is an audit row (D46), not a change. */
-const UNDOABLE_OPS = new Set(['add', 'replace', 'remove']);
+/**
+ * Ops that carry a before/after pair and may be undone. `edit` is the whole-file save (`replaceAll`, what
+ * `PUT /memory` and the UI write); `search` is an audit row (D46) with empty before/after, so undoing it would
+ * blank the file it points at (D47 keeps it out).
+ */
+const UNDOABLE_OPS = new Set(['add', 'replace', 'remove', 'edit']);
 
 export interface MemoryEvent {
   id: number;

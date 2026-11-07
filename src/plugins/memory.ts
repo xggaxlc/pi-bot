@@ -175,6 +175,7 @@ export function createMemoryPlugin(services: PluginServices) {
         scope,
         limit: Number(args.limit ?? '8') || 8,
         since,
+        via: 'tool',
       });
       return { output: [{ type: 'text' as const, text }] };
     },
@@ -200,8 +201,10 @@ export function createMemoryPlugin(services: PluginServices) {
   // ------------------------------------------------------------- sections
   /**
    * One L1 section. Two injection modes (design §4.1):
-   * - `frozen` (default): render `app.memory.snapshot`, frozen when the thread was created. The
-   *   prompt stays byte-identical for the whole conversation, so provider prompt caches keep hitting.
+   * - `frozen` (default): render `app.memory.snapshot`. It is **not** frozen for the whole conversation —
+   *   it is re-frozen when the prompt changes anyway (reset, compaction, a settings/persona change, the
+   *   user editing memory) and before a dispatch (D37), and **never** on an ordinary user message (D47).
+   *   Between those moments the text is byte-identical, which is what lets the provider prompt cache hit.
    * - `live`: read the files on every request. A write is visible on the very next turn, but the
    *   system section changes whenever memory changes, which invalidates the prompt cache.
    * The limit in the label comes from the bot's own plugin config, not from a constant.

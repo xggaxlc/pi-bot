@@ -490,3 +490,26 @@
 - **决定 3（顺带修一个真 bug）**：`MemoryStore.undo` 现在只接受 `add/replace/remove`。搜索行的 `before` 为空，旧实现会把空串写回 `MEMORY.md` —— **撤销一条搜索会把记忆文件清空**。这个守卫是搜索审计落地的前提。
 - **不做**：不新增 `GET /api/memory/events`（`GET /api/memory/:scope` 已经返回 `history`，搜索行会出现在里面）；不改 `memory_events` 表结构；不记查询原文、不记命中内容。
 - **验收（`test/memory-closing-audit.test.ts`，3 条）**：① 真实 `agentChangeFor` 的 instructions 含该常量、位置在「收尾给结论」之后、且 memory 插件在位（`<memory-guide>` 不在 instructions 里，是 section）；② 一次 `searchMemory` 恰好新增一行 `op='search'`，`before`/`after` 为空且整行不含查询词，`source` 带计数；③ 对搜索行调用 `undo` 被拒绝。**能红**：删掉那行指令 → ①红；删掉 `recordEvent` → ②③红。
+
+### D47. 记忆快照的重冻时机、检索窗口提示、`search` 审计的来源标记
+- **日期**：2026-11-07
+- **背景**：D46 之后，Tester 复审发现三处遗留：① `plugins/memory.ts` 的注释写「frozen … byte-identical for the whole conversation」，而 `sendUserMessage` 每条用户消息都 `refreshMemory`（D37 之前就有的行为），两者互相矛盾，前缀缓存实际上一句话就废一次；② D43 把 `chunks` 裁到每会话 2000 条后，`memory_search` 搜不到更早的东西，Bot 无法区分「没说过」和「被裁了」；③ `247f0ef` 把 `undo` 收窄到 `{add,replace,remove}` 时，顺手把 `edit`（整篇保存 MEMORY.md）的撤销能力也去掉了。
+- **决定 1（重冻只发生在这些时刻）**：
+
+  | 调用点 | 场景 | 归类 |
+  |---|---|---|
+  | `platform.sendUserMessage` | 每条用户消息 | **移除**（主项） |
+  | `platform.refreshBeforeDispatch` | 派活 / `message_task` / `send_message` 投递前（D37） | 保留 |
+  | `platform.resetThread` | 新话题 | 保留 |
+  | `plugins/memory.ts` 的 `snapshotAfterCompaction.beforeCompact` | 压缩 | 保留 |
+  | `server.ts:272`（`PATCH /api/bots/:id`，非 group 字段） | 改模型 / 人设 / 名字 | 保留（D19：设置在 run 前重配） |
+  | `server.ts` `PUT /api/memory/:scope`、`POST /api/memory/undo` | 用户手改 / 撤销记忆 | 保留 |
+  | `server.ts` `POST /api/threads/:id/refresh-memory` | 显式手动刷新 | 保留 |
+
+  **理由**：重冻的作用是「让下一次请求看到新记忆」，但它同时会改写系统提示、打掉 provider 的前缀缓存。因此只在**提示词本来就要变**的时刻重冻（reset / 压缩 / 改设置或人设 / 用户改记忆），加上派活前这一次（D37：跨会话把刚写下的坑带到下一次投递）。**用户消息不在其中** —— 本回合刚写的记忆，模型从 `memory` 工具的返回值里已经看到了（工具返回里带 `used/limit` 用量）。
+- **决定 2（检索窗口提示）**：`MemoryDb.conversationsAtChunkLimit(botId)` 统计该 Bot 有多少会话的 chunk 数达到保留上限（D43 的 2000）。`memory_search` **只在命中为空**时追加一句「这个 Bot 有 N 个会话的历史已到检索窗口上限……更早的内容搜不到，需要时用 session_read 读原始记录」。命中非空时不提（避免每条结果都挂免责声明）。
+  - **语义是近似、不是断言**：一个会话在「刚好 2000 条但从未裁剪」时也会被算成到上限，于是空结果会多一句提示。这句话是**提醒**（"可能是窗口，不是没有"），不是"一定有内容"。
+- **决定 3（`via` 来源标记）**：`Platform.searchMemory` 增加**必填**参数 `via: 'tool' | 'http'`，写进 `source`（`memory_search via=tool hits=… docs=… chunks=… scope=…`）。工具侧传 `tool`，`GET /api/memory-search` 传 `http`。
+  - **为什么必填而不是默认 `tool`**：这张表存在的目的就是回答「这个 Bot 派活前自己查没查」，默认值会让 UI 的搜索被静默记成 Bot 的行为——审计数据一旦错标就再也分不清了。新增调用方必须显式选择。
+- **决定 4（`edit` 撤销回归）**：`UNDOABLE_OPS` 恢复为 `{add, replace, remove, edit}`；`search` 仍拒绝（它的 `before`/`after` 永远为空，撤销会把记忆文件清空）。
+- **验收（`test/memory-closing-audit.test.ts`，7 条）**：① 提示词含收尾记忆指令且在交付要求之后；② 一次检索恰好一行 `op='search'`、`before`/`after` 空、整行不含查询词；③ 搜索行不可撤销；④ `via=tool` 与 `via=http` 各写一行且可区分；⑤ 2500 条 → 裁剪 → 搜被裁文本得提示、搜保留文本无提示；⑥ `edit` 撤销后文件回到保存前；⑦ **用户消息不重冻、`reset` 仍重冻**。**能红**：把 `refreshMemory` 加回 `sendUserMessage` → ⑦红；删掉窗口提示 → ⑤红；`edit` 移出白名单 → ⑥红；`source` 去掉 `via` → ②④红。

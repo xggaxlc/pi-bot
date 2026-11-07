@@ -682,7 +682,7 @@ app.get('/api/memory-search', async (c) => {
   const conversationId = c.req.query('conversationId');
   const query = c.req.query('query');
   if (!conversationId || !query) return c.json({ error: 'conversationId 和 query 必填' }, 400);
-  const text = await platform.searchMemory({ conversationId, query, scope: 'all' });
+  const text = await platform.searchMemory({ conversationId, query, scope: 'all', via: 'http' });
   return c.json({ text });
 });
 

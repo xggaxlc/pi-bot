@@ -410,6 +410,23 @@ export class MemoryDb {
     return { removed: victims.length, conversations: new Set(victims.map((row) => row.conversationId)).size };
   }
 
+  /**
+   * How many of this bot's conversations sit at the retention cap (D43): their older chunks were pruned, so a
+   * miss there may be a **window** miss rather than "nothing was ever said" (D47). Approximate by design — a
+   * conversation that reached the cap without ever being pruned counts too; the hint it triggers is a caveat,
+   * not a claim.
+   */
+  conversationsAtChunkLimit(botId: string, keep = CHUNKS_PER_CONVERSATION): number {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM (
+           SELECT conversation_id FROM chunks WHERE bot_id = ? GROUP BY conversation_id HAVING COUNT(*) >= ?
+         )`,
+      )
+      .get(botId, keep) as { n: number } | undefined;
+    return Number(row?.n ?? 0);
+  }
+
   forgetConversation(conversationId: string): void {
     const rows = this.db
       .prepare('SELECT id, text FROM chunks WHERE conversation_id = ?')

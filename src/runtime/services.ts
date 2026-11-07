@@ -76,6 +76,8 @@ export interface PluginServices {
     limit?: number;
     /** Lower bound on hit time (epoch ms), from `memory_search`'s `since`. */
     since?: number;
+    /** Audit provenance: the tool or the UI route (D47). */
+    via: 'tool' | 'http';
   }): Promise<string>;
   memoryView(input: { conversationId: string; scope: MemoryScope }): Promise<MemoryView>;
 

@@ -31,7 +31,7 @@ import type { BotConfig, BoardTask, GlobalChange } from '../domain/types.js';
 import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
 import { MemoryStore } from '../memory/store.js';
 import { resolveMemoryConfig } from '../memory/config.js';
-import { MemoryDb } from '../memory/db.js';
+import { CHUNKS_PER_CONVERSATION, MemoryDb } from '../memory/db.js';
 import type { MemoryScope } from '../memory/store.js';
 import { createLogger } from '../log.js';
 import { createApprovals } from './approvals.js';
@@ -516,14 +516,10 @@ export class Platform {
     this.subscribe(conversationId);
     // A dm handed out by `ensureDmThread` already synced; a thread opened by id did not.
     if (input.threadId) await this.threads.ensureMaxTurns(conversationId);
-    // The chat bar used to ask for this by hand. Memory is already written as the bot works;
-    // the next message just picks up the latest snapshot. A failure here must not block the send:
-    // the previous snapshot is still valid.
-    try {
-      await this.refreshMemory(conversationId);
-    } catch (error) {
-      log.warn('refresh memory before send failed', error);
-    }
+    // No memory refresh here on purpose (D47). The snapshot is what the provider's prompt cache keys on, so
+    // re-freezing it on every user message threw that cache away for nothing: a memory the bot just wrote is
+    // already visible to it in the tool result. Re-freezing happens at the moments the prompt changes anyway
+    // (reset, compaction, a settings/persona change, the user editing memory) and before a dispatch (D37).
 
     // Interrupt stops the current run, then sends this text as a normal follow-up. Abort also
     // drops anything still queued, so those items are put back behind the new message.
@@ -1776,6 +1772,12 @@ export class Platform {
     limit?: number;
     /** Only hits newer than this (epoch ms), from `memory_search`'s `since`. */
     since?: number;
+    /**
+     * Who asked: the `memory_search` tool or the UI's `/api/memory-search`. Recorded in the audit row, because
+     * "did the bot check memory before dispatching" is only answerable if a bot's own search is distinguishable
+     * from a user poking the search box (D47). Required — a default would mislabel one of the two callers.
+     */
+    via: 'tool' | 'http';
   }): Promise<string> {
     const { bot } = await this.whoIs(input.conversationId);
     const query = input.query.trim();
@@ -1806,11 +1808,24 @@ export class Platform {
       before: '',
       after: '',
       actor: bot.id,
-      source: `memory_search hits=${docHits + chunkHits} docs=${docHits} chunks=${chunkHits} scope=${input.scope}`,
+      source: `memory_search via=${input.via} hits=${docHits + chunkHits} docs=${docHits} chunks=${chunkHits} scope=${input.scope}`,
       conversationId: input.conversationId,
     });
 
-    return parts.length > 0 ? parts.join('\n\n') : `没有找到与「${query}」相关的记忆。`;
+    if (parts.length > 0) return parts.join('\n\n');
+
+    // Nothing found: say so *and* say when the window is a possible reason (D47). Retention keeps the newest
+    // 2000 chunks per conversation (D43), so an old decision really can be unsearchable — without this line the
+    // bot cannot tell "we never talked about it" from "it fell out of the index".
+    const atLimit = this.memoryDb.conversationsAtChunkLimit(bot.id);
+    if (atLimit > 0) {
+      return (
+        `没有找到与「${query}」相关的记忆。\n` +
+        `（注意：这个 Bot 有 ${atLimit} 个会话的历史已到检索窗口上限——每会话只保留最近 ${CHUNKS_PER_CONVERSATION} 条，` +
+        `更早的内容搜不到；需要时用 session_read 读原始记录。）`
+      );
+    }
+    return `没有找到与「${query}」相关的记忆。`;
   }
 
   private searchMemoryDocs(query: string, bot: BotConfig, limit: number, since?: number): string[] {

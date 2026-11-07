@@ -434,7 +434,10 @@ export class ThreadService {
     await this.refreshMemory(conversationId);
   }
 
-  /** Refresh the frozen memory snapshot, so the next request sees newer memory. */
+  /**
+   * Re-freeze the memory snapshot. Called only from the moments the prompt changes anyway (reset, compaction,
+   * a settings/persona change, a user memory edit) plus just before a dispatch (D37) — never per user message (D47).
+   */
   async refreshMemory(conversationId: string): Promise<void> {
     const index = await this.harness.snapshot(AppThreadIndex, this.background);
     const entry = index?.threads[conversationId];
