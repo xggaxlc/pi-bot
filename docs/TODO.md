@@ -81,11 +81,11 @@
 - 注意：与后台 subagent（#0）共用任务基础设施；重启后必须恢复调度。
 - 状态：`外部承接`（用户拆出给别的 agent 执行，本组不派发，用户定 2026-11-07）
 
-## 9. 插件系统 / MCP
+## 9. 插件系统 / MCP — 外部承接
 - 需求：按需安装插件给 Bot 增加能力（如 web 搜索）。
 - 现状：已有 `src/plugins/*`（coding / shell / web / memory / skills / todo / bot-comm / identity / security），插件清单见 `docs/plugins.json` 与 `src/domain/plugins.ts`。
 - 方向：插件声明式加载 + 能力开关（全局/Bot 级），后续考虑兼容 MCP server。
-- 状态：`待做`
+- 状态：`外部承接`（用户定 2026-11-07，可能交给外部 agent 处理，本组不派发）
 
 ## 10. Bot 的记忆自动提炼（任务结束后）
 - 现状：Bot **不会**自动把任务中学到的东西写进记忆 —— 记忆只在它主动调用 memory 工具时才落盘。上下文（entries）在 reset 后消失，仅靠 compaction 摘要保留。
