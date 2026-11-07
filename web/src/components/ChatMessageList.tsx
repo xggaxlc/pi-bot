@@ -13,6 +13,7 @@ import { BotHandoffBanner } from './BotHandoffBanner';
 import { ToolExecutionCard } from './ToolExecutionCard';
 import { SafetyApprovalCard } from './SafetyApprovalCard';
 import { MessageRenderer } from './MessageRenderer';
+import { MessageCopyButton } from './MessageCopyButton';
 import { Hint, clipHint } from './Tooltip';
 import {
   collapsesIntoDispatchCard,
@@ -595,7 +596,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
         return (
           <div
             key={entry.id || index}
-            className={`flex items-start gap-3 ${isUser ? 'flex-row-reverse' : 'flex-row'}`}
+            className={`group flex items-start gap-3 ${isUser ? 'flex-row-reverse' : 'flex-row'}`}
           >
             <div className="mt-1 select-none">
               {isUser ? (
@@ -684,7 +685,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
               )}
 
               {entry.text && (
-                <div className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
+                <div className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
                   <div
                     className={`min-w-0 max-w-full p-4 rounded-2xl ${
                       isUser
@@ -702,6 +703,14 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
                         showThinking={showThinking}
                       />
                     )}
+                  </div>
+
+                  <div
+                    className={`flex items-center pt-0.5 px-0.5 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity ${
+                      isUser ? 'justify-end' : 'justify-start'
+                    }`}
+                  >
+                    <MessageCopyButton text={entry.text} isBot={!isUser} />
                   </div>
                 </div>
               )}

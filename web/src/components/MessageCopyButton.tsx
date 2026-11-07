@@ -1,0 +1,72 @@
+import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { Copy, Check } from 'lucide-react';
+import { Hint } from './Tooltip';
+import { cleanMessageText } from '../lib/messageText';
+
+export interface MessageCopyButtonProps {
+  text: string;
+  isBot?: boolean;
+}
+
+export const MessageCopyButton: React.FC<MessageCopyButtonProps> = React.memo(({
+  text,
+  isBot = false,
+}) => {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopy = useCallback(async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const content = cleanMessageText(text, isBot);
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(content);
+      } else {
+        const textarea = document.createElement('textarea');
+        textarea.value = content;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand('copy');
+        document.body.removeChild(textarea);
+      }
+
+      setCopied(true);
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+      timerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        timerRef.current = null;
+      }, 2000);
+    } catch (err) {
+      console.error('Failed to copy text:', err);
+    }
+  }, [text, isBot]);
+
+  return (
+    <Hint label={copied ? '已复制' : '复制全文'}>
+      <button
+        type="button"
+        onClick={handleCopy}
+        aria-label={copied ? '已复制' : '复制全文'}
+        className="text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 rounded-md p-1 transition-colors cursor-pointer flex items-center justify-center"
+      >
+        {copied ? (
+          <Check className="w-3.5 h-3.5 text-emerald-600" />
+        ) : (
+          <Copy className="w-3.5 h-3.5" />
+        )}
+      </button>
+    </Hint>
+  );
+});
