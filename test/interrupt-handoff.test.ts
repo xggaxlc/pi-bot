@@ -5,6 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test, { after } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+const { InboxDoc, LiveDoc } = await import('@earendil-works/pi-durable');
 
 // In-process server + throwaway data dir; no listener, no network, no model call (same harness as
 // `cancel-queued.test.ts`: the queued hand-off is written straight into harness storage, because producing one
@@ -97,6 +98,70 @@ after(async () => {
   fs.rmSync(data, { recursive: true, force: true });
 });
 
+type QueuedItem = { id: string; text: string; kind: string; data: Record<string, unknown> };
+
+/**
+ * Queue one input the way a busy dm does: a `queued` submission plus its `pi.inbox` item. The inbox item itself
+ * carries no request id, so this is also what proves the id is resolved through the submission.
+ */
+async function queueInput(requestId: string | null, text: string, kind = 'app.chat', data: Record<string, unknown> = {}): Promise<QueuedItem> {
+  const id = await insertSubmission('queue-fixture', 'queued', requestId);
+  const payload = { kind, data: { text, at: Date.now(), ...data } };
+  await platform.harnessInstance.commit(async (tx) => {
+    const inbox = await tx.doc(InboxDoc, bossConversationId);
+    inbox.items = [
+      ...inbox.items,
+      { id: id as never, mode: 'followUp', content: [{ type: 'text', text }], entry: payload as never },
+    ];
+  }, BACKGROUND_CONTEXT);
+  return { id: String(id), text, kind, data: payload.data };
+}
+
+/**
+ * Pretend a run is in flight so the interrupt takes its real path (`conversation.abort()` → withdraws the queued
+ * inputs → they are replayed). Producing a real run needs a model; the abort only reads `pi.live`, and a phantom
+ * run aborts cleanly (no such task is marked, nothing runs).
+ */
+const fakeRunning = async (): Promise<void> => {
+  await platform.harnessInstance.commit(async (tx) => {
+    const live = await tx.doc(LiveDoc, bossConversationId);
+    (live as never as { run?: unknown }).run = { taskId: 999_999, inputs: [], turns: 0 };
+  }, BACKGROUND_CONTEXT);
+  assert.equal((await platform.liveState(bossDmKey)).running, true, 'the dm now looks busy');
+};
+
+const clearRunning = async (): Promise<void> => {
+  await platform.harnessInstance.commit(async (tx) => {
+    const live = await tx.doc(LiveDoc, bossConversationId);
+    delete (live as never as { run?: unknown }).run;
+  }, BACKGROUND_CONTEXT);
+};
+
+/** What is queued in the dm right now, as the entry text of each item. */
+async function inboxTexts(): Promise<string[]> {
+  const conversation = await platform.harnessInstance.conversation(bossConversationId, BACKGROUND_CONTEXT);
+  const watch = await conversation!.watch(BACKGROUND_CONTEXT);
+  try {
+    const inbox = watch.value.docs['pi.inbox'] as { items?: Array<{ entry?: { data?: { text?: string } } }> } | undefined;
+    return (inbox?.items ?? []).map((item) => String(item?.entry?.data?.text ?? ''));
+  } finally {
+    await watch.stop();
+  }
+}
+
+const transcriptTexts = async () => (await platform.transcript(bossDmKey)).map((entry) => entry.text);
+
+/** Replayed inputs queue behind the interrupt's own message, so their entries land a beat later. */
+async function waitForText(needle: string, timeoutMs = 8000): Promise<boolean> {
+  const started = Date.now();
+  for (;;) {
+    if ((await transcriptTexts()).some((text) => text.includes(needle))) return true;
+    if (Date.now() - started > timeoutMs) return false;
+    await sleep(50);
+  }
+}
+
+
 test('an interrupt closes the board row of a withdrawn hand-off instead of leaving it running', async () => {
   const taskId = 'tinterrupt1';
   platform.db.upsertTask(boardRow(taskId));
@@ -165,6 +230,53 @@ test('the note is only written when something was actually withdrawn', async () 
   // One per test that actually withdrew something (the interrupt and the stop button); the interrupts with
   // nothing withdrawn added none.
   assert.equal(notes.length, 2, 'no note for an interrupt that withdrew nothing');
+});
+
+test('only hand-offs are dropped: a reply, a message_task instruction and a send_message all come back', async () => {
+  const taskId = 'tmatrix-assign';
+  platform.db.upsertTask(boardRow(taskId));
+
+  await queueInput(`assign:${taskId}`, 'HANDOFF-MARK 派发正文', 'app.bot-message', {
+    from: boss.id, to: worker.id, direction: 'request', taskId,
+  });
+  await queueInput('report:tsome-task', 'REPLY-MARK 任务 #tsome-task 完成', 'app.bot-message', {
+    from: worker.id, to: boss.id, direction: 'reply', taskId: 'tsome-task',
+  });
+  // `message_task` submits without a request id (only `assign:` and `report:` carry one).
+  await queueInput(null, 'INSTRUCTION-MARK 再检查一下日志', 'app.bot-message', {
+    from: boss.id, to: worker.id, direction: 'request', taskId: 'tother-task',
+  });
+  await queueInput(null, 'SEND-MARK 随便聊聊', 'app.bot-message', { from: boss.id, to: worker.id, direction: 'request' });
+  await queueInput(null, 'USER-MARK 用户排队的那句', 'app.chat', { author: 'user' });
+
+  await fakeRunning();
+  const result = await interrupt('打断-矩阵').finally(clearRunning);
+
+  // The hand-off is closed and counted; every other queued input is put back in the queue.
+  assert.equal(result.interruptedTasks, 1, 'exactly one hand-off was dropped');
+  assert.equal(platform.db.getTask(taskId)!.status, 'failed', 'the hand-off row is closed');
+
+  const queued = await inboxTexts();
+  for (const marker of ['REPLY-MARK', 'INSTRUCTION-MARK', 'SEND-MARK', 'USER-MARK']) {
+    assert.ok(queued.some((text) => text.includes(marker)), `${marker} must be re-queued, not swallowed`);
+  }
+  assert.equal(queued.some((text) => text.includes('HANDOFF-MARK')), false, 'a hand-off is never replayed as plain text');
+});
+
+test('a queued task reply survives an interrupt on its own', async () => {
+  await queueInput('report:tsecond-task', 'REPLY2-MARK 任务 #tsecond-task 完成', 'app.bot-message', {
+    from: worker.id, to: boss.id, direction: 'reply', taskId: 'tsecond-task',
+  });
+
+  await fakeRunning();
+  const result = await interrupt('打断-回执').finally(clearRunning);
+  assert.equal(result.interruptedTasks, 0, 'a reply is not a hand-off');
+
+  const queued = await inboxTexts();
+  assert.ok(
+    queued.some((text) => text.includes('REPLY2-MARK')),
+    'the delegator still learns that the task finished',
+  );
 });
 
 test('the interrupt itself still reaches the conversation', async () => {

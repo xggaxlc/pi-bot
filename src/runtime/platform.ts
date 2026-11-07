@@ -3,7 +3,7 @@ import path from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context, JsonValue } from '@earendil-works/chord';
 import { ConversationBusy, Harness, createRegistry, InboxDoc } from '@earendil-works/pi-durable';
-import type { Conversation, ConversationId, ConversationView, Cursor, EntryId, EntryRecord, Extension, Submission, TaskId, Tx } from '@earendil-works/pi-durable';
+import type { Conversation, ConversationId, ConversationView, Cursor, EntryId, EntryRecord, Extension, Submission, SubmissionId, TaskId, Tx } from '@earendil-works/pi-durable';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { PATHS, DEFAULTS, botSkillsDir, ensureDir } from '../config.js';
@@ -60,6 +60,17 @@ export type {
 } from './live-view.js';
 export { cleanCompactionSummary, queuedAttachments } from './live-view.js';
 
+
+/**
+ * A task hand-off is the only queued input an interrupt must **not** put back: the work itself is closed by
+ * `markInterruptedHandoffs`, so replaying it would run the target bot with nobody collecting the result.
+ *
+ * The discriminator is the request id, not the entry kind: `app.bot-message` is also how a task's reply, a
+ * `message_task` instruction and a `send_message` arrive, and those must still be delivered (D42).
+ */
+export function isHandoffRequest(requestId: string | undefined): boolean {
+  return requestId !== undefined && requestId.startsWith('assign:');
+}
 
 /** Board rows in these states are history: they must never set a dispatch depth (same four as assignment.ts). */
 const TERMINAL_TASK_STATUSES: readonly BoardTask['status'][] = ['completed', 'failed', 'cancelled', 'timeout'];
@@ -446,12 +457,8 @@ export class Platform {
 
     if (input.mode === 'interrupt') {
       const live = await this.liveState(conversationId);
-      // Queued user text is withdrawn by the abort and put back below. Queued **task hand-offs** are different:
-      // the assignment that would collect their result is bound to the withdrawn submission, so replaying them
-      // would run the work unattended. They are closed by `markInterruptedHandoffs` instead (D42).
-      const queued = live.running
-        ? (await this.snapshotQueuedInputs(conversationId)).filter((item) => !item.handoff)
-        : [];
+      // Snapshot whatever is queued; which items were actually dropped is read back after the abort, per item.
+      const queued = await this.snapshotQueuedInputs(conversationId);
       const stopping = live.running ? conversation.abort(ctx) : Promise.resolve();
       if (live.running) this.releaseApprovals(conversationId);
       await stopping;
@@ -465,7 +472,11 @@ export class Platform {
         },
         ctx,
       );
-      for (const item of queued) {
+      for (const item of await this.withdrawnQueuedItems(queued)) {
+        // A hand-off is closed by `markInterruptedHandoffs` (its board row turns failed). Everything else is a
+        // message that still has to arrive — a finished task's reply, a `message_task` instruction, a
+        // `send_message`, the user's own text — so it goes back in the queue.
+        if (isHandoffRequest(item.requestId)) continue;
         if (isEmptyContent(item.content)) continue;
         await conversation.submit(
           {
@@ -497,27 +508,50 @@ export class Platform {
   }
 
   /** The queued inputs abort is about to drop, including image parts a text-only copy would lose. */
-  private async snapshotQueuedInputs(
-    conversationId: string,
-  ): Promise<Array<{ mode: 'steer' | 'followUp'; content: UserContent; entry?: { kind: string; data?: unknown }; handoff: boolean }>> {
+  private async snapshotQueuedInputs(conversationId: string): Promise<
+    Array<{ id: string; mode: 'steer' | 'followUp'; content: UserContent; entry?: { kind: string; data?: unknown }; requestId?: string }>
+  > {
     const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
     if (!conversation) return [];
     const watch = await conversation.watch(ctx);
+    let items: Array<{ id?: number; mode?: string; content?: UserContent; entry?: { kind: string; data?: unknown } }>;
     try {
-      const inbox = watch.value.docs['pi.inbox'] as { items?: Array<{ mode?: string; content?: UserContent; entry?: { kind: string; data?: unknown } }> } | undefined;
-      return (inbox?.items ?? [])
-        .filter((item) => item && item.content !== undefined)
-        .map((item) => ({
-          mode: item.mode === 'steer' ? 'steer' as const : 'followUp' as const,
-          content: item.content as UserContent,
-          entry: item.entry,
-          // A task hand-off is not user text: replaying it would run the work with nobody collecting the result
-          // (the assignment waiting on the original submission is settled by the same abort). See D42.
-          handoff: item.entry?.kind === 'app.bot-message',
-        }));
+      const inbox = watch.value.docs['pi.inbox'] as { items?: typeof items } | undefined;
+      items = inbox?.items ?? [];
     } finally {
       await watch.stop();
     }
+    // The request id lives on the submission, not on the inbox item (an inbox item is `{ id, mode, content,
+    // entry }`), so one inspection maps every queued item. Only the caller decides what it means.
+    const inspection = await this.harness.inspect(ctx);
+    const requestIdOf = new Map(inspection.submissions.map((submission) => [String(submission.id), submission.requestId]));
+    return items
+      .filter((item) => item && item.content !== undefined && item.id !== undefined)
+      .map((item) => ({
+        id: String(item.id),
+        mode: item.mode === 'steer' ? 'steer' as const : 'followUp' as const,
+        content: item.content as UserContent,
+        entry: item.entry,
+        requestId: requestIdOf.get(String(item.id)),
+      }));
+  }
+
+  /**
+   * Which of the snapshotted items the abort actually dropped: `unanswered` with reason `aborted`.
+   *
+   * Ground truth per item instead of a `live.running` guess, so nothing is replayed twice: an item still `queued`
+   * was never withdrawn and must stay where it is.
+   */
+  private async withdrawnQueuedItems<T extends { id: string }>(items: T[]): Promise<T[]> {
+    const dropped: T[] = [];
+    for (const item of items) {
+      // `Harness.submission(id)` hands back an awaitable handle (`Tx` has no by-id read; it only has the
+      // request-key lookup). A conversation's inbox is short, so one call per item is fine.
+      const handle = await this.harness.submission(Number(item.id) as SubmissionId, ctx);
+      const record = await handle?.status(ctx);
+      if (record?.type === 'input' && record.status === 'unanswered' && record.reason === 'aborted') dropped.push(item);
+    }
+    return dropped;
   }
 
   private prepareUserInput(botId: string, text: string, files: IncomingFile[]): { content: UserContent; entry: JsonValue } {
@@ -1381,6 +1415,10 @@ export class Platform {
    * an option: the base dedupes by `requestId` (a second submit returns the dead submission) and a fresh
    * `requestId` would run the work with nobody collecting it. So the row is closed explicitly — the delegator
    * re-dispatches on purpose — and never left saying `running` (D42).
+   *
+   * A hand-off is identified by its **request id** (`assign:<boardTaskId>`), never by the entry kind: the same
+   * `app.bot-message` kind is also how a task's reply, a `message_task` instruction and a `send_message` arrive,
+   * and those are messages that must be replayed, not work to close (D42).
    *
    * `queued`/`running` rows only: a `cancelled` row is `cancel_task`'s business, and a placed hand-off is
    * executing (its reason is not `aborted`), so it is left alone.

@@ -153,7 +153,7 @@ D25 的话题**不是** UI 临时方案：分段不落库，`pi.reset` 就是边
   1. **Work 聚合**：看板行是投影。字段先用现表补语义：`depth` = 父 Work（没有父则 0）+1；`runtimeTaskId` 在 `createTask` 成功时写入；`conversationId` 仍是执行 DM。
   2. **启动对账**：harness 里 `app.assignment` 已终态或缺失、而看板仍是 `queued|running` → 收成 `failed` 并写明原因。
   3. **取消**：abort assignment；若 `assign:<id>` 仍是 `queued`，再 `abortSubmission`；**不** `conversation.abort`。
-  4. **用户打断**：DM `abort` 前，若 inbox 里有带 `taskId` 的 `app.bot-message`，重放必须带原 `requestId`。
+  4. **用户打断**：abort 会撤掉排队输入；`requestId` 以 `assign:` 开头的是派发（关行、不重放），其余（任务回执 / `message_task` / `send_message` / 用户文本）照旧重新入队。原 `requestId` 重放不可行（底座按 requestId 去重会返回死记录），见 D42。
   5. **拆 `Platform`**：`WorkService`（assign / message / cancel / 对账）+ `ThreadQuery`（transcript / topics / history）；`server.ts` 路由签名不变。
 - **依赖**：1 在 2/3/4 之前；5 可与 1 同时做，但**不要和 3 并行改同一函数**。
 - **改动面**：`platform.ts`、`assignment.ts`、`db.ts`；`threads.ts` 不改 DM 模型。
@@ -214,7 +214,7 @@ D25 的话题**不是** UI 临时方案：分段不落库，`pi.reset` 就是边
 - ① **Work 聚合** —— 未做（只有「看板是投影而非第二份状态机」这层语义，D40 定方向）
 - ② **启动对账** —— **已实现**（`72dbf95`，D38）
 - ③ **取消** —— **已实现**（`afffef0`：`abortSubmission('assign:<id>')` → `abortTask`，D38）
-- ④ **用户打断** —— **已实现（B 形态）**：`sendUserMessage(interrupt)` / `abortThread` 在 abort 之后把被撤回的派发看板行关成 `failed`（`reason === 'aborted'` 才处理）、写 `app.note`、返回 `interruptedTasks`（D42）。**原 `requestId` 重放做不到**（底座按 requestId 去重会直接返回死记录），换新 id 重投等于「后台跑完无人收货」，所以选「显式失败 + 让人重派」；等 Work 聚合（①）落地后再改成 Work 级重派
+- ④ **用户打断** —— **已实现（B 形态）**：`sendUserMessage(interrupt)` / `abortThread` 在 abort 之后把被撤回的派发看板行关成 `failed`（`reason === 'aborted'` 才处理）、写 `app.note`、返回 `interruptedTasks`；派发项按 **`requestId` 前缀 `assign:`** 判定，其余排队输入（回执 / 指令 / `send_message` / 用户文本）重新入队（D42）。**原 `requestId` 重放做不到**（底座按 requestId 去重会直接返回死记录），换新 id 重投等于「后台跑完无人收货」，所以选「显式失败 + 让人重派」；等 Work 聚合（①）落地后再改成 Work 级重派
 - ⑤ **拆 `Platform`** —— 未做
 
 即：**2/3/4 已有实现；1（Work 聚合）与 5（拆 Platform）未做。**

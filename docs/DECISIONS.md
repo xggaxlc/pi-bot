@@ -386,9 +386,10 @@
 - **决定**：
   1. `sendUserMessage(mode:'interrupt')` 在 `abort` 之后调用 `markInterruptedHandoffs(conversationId)`：遍历本会话 `queued|running` 的看板行，读它的 `assign:<id>` submission，只有 `status === 'unanswered'` 且 **`reason === 'aborted'`** 才处理（`reason` 过滤掉 timeout / reset / no_model 等别的终态，避免误判）。
   2. 命中的行写成 `failed`，`progress: '用户打断：派发已被撤回，任务未执行'`，`error` 明说「需要的话请重新派发」——**不写 cancelled**（cancelled 是 `cancel_task` 的语义，D38）。
-  3. 同时在会话里写一条 `app.note`（`level: 'warn'`）：`用户打断：N 个排队中的派发已被撤回，任务未执行（需要的话请重新派发）：#id「title」…`；`sendUserMessage` 的返回值新增 `interruptedTasks: N`（`POST /api/messages` 原样透出）。
-  4. **排队的用户文本照旧重放**（既有行为）；但**派发项不再当用户文本重放**：`snapshotQueuedInputs` 给每条标 `handoff`（`entry.kind === 'app.bot-message'`），interrupt 分支过滤掉它们 —— 否则 abort 之后它们会被当作普通 input 再投一次，后台跑完没人收货。
-  5. 同一个 `abort` 语义的第二个入口 `abortThread`（`POST /api/threads/:id/abort`，停止按钮）走同一套处理。
+  3. 同时在会话里写一条 `app.note`（`level: 'warn'`）：`用户打断：N 个排队中的派发已被撤回，任务未执行（需要的话请重新派发）：#id「title」…`；`sendUserMessage` 的返回值新增 `interruptedTasks: N`（`POST /api/bots/:id/messages`，`server.ts:558`，原样透出）。
+  4. **派发项不再当用户文本重放，其余排队输入照旧重放**。判定只看 **`requestId` 是否以 `assign:` 开头**（`isHandoffRequest`）——**不能**看 `entry.kind === 'app.bot-message'`：`app.bot-message` 有四个生产者（派发 `assign:`、任务回执 `report:`、`message_task`、`send_message`），按 kind 过滤会把「任务完成回执」和别人的指令一起吞掉，发起方永远不知道子任务结束了（与「不静默」直接冲突）。requestId 不在 inbox item 上（item 只有 `{id, mode, content, entry}`），由一次 `Harness.inspect(ctx).submissions` 映射 `id → requestId`。
+  5. **重放的是「真被撤掉的那些」**：abort 之后逐条读 `Harness.submission(id).status()`，只有 `status === 'unanswered'` 且 `reason === 'aborted'` 的条目才重放（仍 `queued` 的没被动过，重放会变成两份）。重放不带原 `requestId`（带了会被底座去重成那条死记录）。
+  6. 同一个 `abort` 语义的第二个入口 `abortThread`（`POST /api/threads/:id/abort`，停止按钮）走同一套处理。
 - **与 D38 的关系**：D38 记的是 `cancel_task` 的 **四条 abortSubmission 结果 → progress/文案**表；本条是「用户打断」路径，共享同一批底座语义（`queued → unanswered/aborted`、`placed` 撤不掉），但**不共用文案**：cancel 的 progress 归 `cancelTask`，打断的 progress 归 `markInterruptedHandoffs`。
-- **验收（`test/interrupt-handoff.test.ts`，5 条）**：① 被撤回 → 看板 `failed` + 文案 + `interruptedTasks: 1` + note 里有任务号；② 不误伤（`placed` 的一轮、仍 `queued` 的派发、用户自己的排队文本都不动）；③ 停止按钮同样处理；④ 没有撤回就不写 note；⑤ 打断本身的用户消息照常进入会话。去掉 `markInterruptedHandoffs` 调用 → ①②④ 变红。
+- **验收（`test/interrupt-handoff.test.ts`，7 条）**：① 被撤回 → 看板 `failed` + 文案 + `interruptedTasks: 1` + note 里有任务号；② 不误伤（`placed` 的一轮、仍 `queued` 的派发、用户自己的排队文本都不动）；③ 停止按钮同样处理；④ 没有撤回就不写 note；⑤ 打断本身的用户消息照常进入会话；⑥ **行为矩阵**：五类排队项（派发 / 任务回执 / `message_task` / `send_message` / 用户文本）各一条，打断后派发被关行且不重放，其余四类重新入队；⑦ 单独的「排队回执不被吞」。去掉 `markInterruptedHandoffs` 调用 → ①②④ 变红；把判定改回 `entry.kind === 'app.bot-message'` → ⑥⑦ 变红。
 - **已知边界**：`reset` 打到一半时任务也会被结算（`reason: 'reset'`），本条**不**处理那条路径（reset 是「新话题」，不是打断，语义另议）；`Work` 聚合（D40）落地后，这里应该由 Work 直接重新派发，而不是关行 + 让人重派。
