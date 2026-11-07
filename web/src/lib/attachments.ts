@@ -79,12 +79,4 @@ export function pasteFileName(date = new Date()): string {
   return `paste-${date.getFullYear()}${p(date.getMonth() + 1)}${p(date.getDate())}-${p(date.getHours())}${p(date.getMinutes())}${p(date.getSeconds())}-${String(date.getMilliseconds()).padStart(3, '0')}.txt`;
 }
 
-export const FILE_ACCEPT = [
-  'image/png',
-  'image/jpeg',
-  'image/gif',
-  'image/webp',
-  'text/*',
-  ...Array.from(TEXT_EXT).map((ext) => `.${ext}`),
-  ...Array.from(DOCUMENT_EXT).map((ext) => `.${ext}`),
-].join(',');
+export const FILE_ACCEPT = '*/*';

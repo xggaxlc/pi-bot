@@ -175,12 +175,12 @@ export const Composer: React.FC<ComposerProps> = ({
             event.target.value = '';
           }}
         />
-        <Hint label="添加图片或文本文件">
+        <Hint label="添加图片、文档或文件">
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
             className="w-7 h-7 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors flex-shrink-0 mt-1"
-            aria-label="添加图片或文本文件"
+            aria-label="添加图片、文档或文件"
           >
             <Plus className="w-4 h-4" />
           </button>
