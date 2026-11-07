@@ -25,15 +25,22 @@ export const MessageRenderer: React.FC<MessageRendererProps> = ({
   showThinking = true,
 }) => {
   // 1. 检查思考过程 <think>...</think>
-  const thinkMatch = content.match(/<think>([\s\S]*?)<\/think>/);
+  // 真实的模型思考过程必然且仅在消息最起始处（^\s*<think>）
+  const thinkMatch = content.match(/^\s*<think>([\s\S]*?)<\/think>/);
   let thinkingText: string | null = null;
   let mainContent = content;
 
   if (thinkMatch) {
-    thinkingText = thinkMatch[1].trim();
-    mainContent = content.replace(/<think>[\s\S]*?<\/think>/, '').trim();
-  } else if (content.startsWith('<think>')) {
-    thinkingText = content.replace('<think>', '').trim();
+    const rawThinking = thinkMatch[1].trim();
+    if (rawThinking.length > 0 && rawThinking !== '...' && rawThinking !== '……') {
+      thinkingText = rawThinking;
+    }
+    mainContent = content.slice(thinkMatch[0].length).trim();
+  } else if (content.trim().startsWith('<think>')) {
+    const rawThinking = content.trim().replace(/^<think>/, '').trim();
+    if (rawThinking.length > 0 && rawThinking !== '...' && rawThinking !== '……') {
+      thinkingText = rawThinking;
+    }
     mainContent = '';
   }
 

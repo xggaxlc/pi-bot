@@ -8,14 +8,19 @@ test('cleanMessageText preserves raw text for user messages', () => {
   assert.equal(cleanMessageText(userText, false), userText);
 });
 
-test('cleanMessageText strips <think>...</think> blocks from bot messages', () => {
+test('cleanMessageText strips leading <think>...</think> blocks from bot messages', () => {
   const botText = '<think>\nAnalyzing request...\nAll good.\n</think>\nHere is the answer to your question.';
   assert.equal(cleanMessageText(botText, true), 'Here is the answer to your question.');
 });
 
-test('cleanMessageText strips multiple <think>...</think> blocks from bot messages', () => {
-  const botText = '<think>First thought</think>Part 1\n<think>Second thought</think>Part 2';
-  assert.equal(cleanMessageText(botText, true), 'Part 1\nPart 2');
+test('cleanMessageText preserves <think> tags mentioned in message body', () => {
+  const botText = '这里我们修改了 `<think>...</think>` 解析逻辑。';
+  assert.equal(cleanMessageText(botText, true), botText);
+});
+
+test('cleanMessageText strips leading <think> while preserving in-body tags', () => {
+  const botText = '<think>my thoughts</think>Here is the fix for `<think>tag</think>`.';
+  assert.equal(cleanMessageText(botText, true), 'Here is the fix for `<think>tag</think>`.');
 });
 
 test('cleanMessageText handles bot message without any think tags', () => {

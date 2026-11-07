@@ -96,23 +96,58 @@ test('GET /api/bootstrap provides settings.values with ui.showThinking', async (
 });
 
 test('thinking content extraction and stripping logic (MessageRenderer parity)', () => {
-  // Scenario 1: Completed response with <think>...</think>
+  const parseThinking = (content: string) => {
+    const thinkMatch = content.match(/^\s*<think>([\s\S]*?)<\/think>/);
+    let thinkingText: string | null = null;
+    let mainContent = content;
+
+    if (thinkMatch) {
+      const rawThinking = thinkMatch[1].trim();
+      if (rawThinking.length > 0 && rawThinking !== '...' && rawThinking !== '……') {
+        thinkingText = rawThinking;
+      }
+      mainContent = content.slice(thinkMatch[0].length).trim();
+    } else if (content.trim().startsWith('<think>')) {
+      const rawThinking = content.trim().replace(/^<think>/, '').trim();
+      if (rawThinking.length > 0 && rawThinking !== '...' && rawThinking !== '……') {
+        thinkingText = rawThinking;
+      }
+      mainContent = '';
+    }
+    return { thinkingText, mainContent };
+  };
+
+  // Scenario 1: Completed response with leading <think>...</think>
   const fullText = '<think>\nAnalyzing problem...\nDone.\n</think>\nHere is the answer.';
-  const thinkMatch = fullText.match(/<think>([\s\S]*?)<\/think>/);
-  assert.ok(thinkMatch);
-  const thinkingText = thinkMatch[1].trim();
-  const mainContent = fullText.replace(/<think>[\s\S]*?<\/think>/, '').trim();
+  const res1 = parseThinking(fullText);
+  assert.equal(res1.thinkingText, 'Analyzing problem...\nDone.');
+  assert.equal(res1.mainContent, 'Here is the answer.');
 
-  assert.equal(thinkingText, 'Analyzing problem...\nDone.');
-  assert.equal(mainContent, 'Here is the answer.');
-
-  // Scenario 2: In-flight streaming response with only opening <think>
+  // Scenario 2: In-flight streaming response with opening <think>
   const streamText = '<think>\nCurrently analyzing step 1...';
-  const streamMatch = streamText.match(/<think>([\s\S]*?)<\/think>/);
-  assert.equal(streamMatch, null);
-  assert.ok(streamText.startsWith('<think>'));
-  const streamingThinking = streamText.replace('<think>', '').trim();
-  const streamingMain = '';
-  assert.equal(streamingThinking, 'Currently analyzing step 1...');
-  assert.equal(streamingMain, '');
+  const res2 = parseThinking(streamText);
+  assert.equal(res2.thinkingText, 'Currently analyzing step 1...');
+  assert.equal(res2.mainContent, '');
+
+  // Scenario 3: Text containing <think>...</think> tags in markdown body (e.g., bot discussing code)
+  const bodyWithTag = '这里我们优化了 `<think>...</think>` 逻辑，不会误触思考卡片。';
+  const res3 = parseThinking(bodyWithTag);
+  assert.equal(res3.thinkingText, null, 'In-body think tag must NOT be parsed as thinking card');
+  assert.equal(res3.mainContent, bodyWithTag, 'Body content must remain completely intact');
+
+  // Scenario 4: Empty think block or placeholder "..." must NOT generate a thinking card
+  const emptyThink = '<think></think>\nAnswer here.';
+  const res4 = parseThinking(emptyThink);
+  assert.equal(res4.thinkingText, null, 'Empty think tag must not produce thinking card');
+  assert.equal(res4.mainContent, 'Answer here.');
+
+  const dotsThink = '<think>...</think>\nAnswer here.';
+  const res5 = parseThinking(dotsThink);
+  assert.equal(res5.thinkingText, null, '"..." think tag must not produce thinking card');
+  assert.equal(res5.mainContent, 'Answer here.');
+
+  const chineseDotsThink = '<think>……</think>\nAnswer here.';
+  const res6 = parseThinking(chineseDotsThink);
+  assert.equal(res6.thinkingText, null, '"……" think tag must not produce thinking card');
+  assert.equal(res6.mainContent, 'Answer here.');
 });
