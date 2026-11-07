@@ -837,3 +837,37 @@ PM 改方向时，DEV 可能正卡在一个长工具轮里。`message_task` **�
 5. 并发：全局 3 → 接 3 个；某 Bot 用 API 覆盖成 1 → 只接 1 个，别的 Bot 仍按全局；同一路由拒绝非 overridable 的键。
 
 能红已验：去掉撤旧 → 1/2/4 红；并发守卫写回常量 → 5 红；把 token 塞进工具返回 → 1 红。
+
+---
+
+## D56 · 压缩 gate 用真实 usage（2026-11-07）
+
+### 口径统一
+`Platform.allowThresholdCompaction()` 以前用 `estimateTokens(view.messages)` = `JSON.stringify(messages).length / 4`，
+**看不到系统提示与工具 schema**，而且 `/4` 对中文严重低估。于是出现"面板圆环显示 414k（已过 400k 阈值），gate 却认为
+还没到、压缩被推迟"。
+
+现在改成读**真实 usage**：`contextTokensOfEntries(view.entries)`（`live-view.ts` 导出）= 最新 assistant entry 的
+`usage.input + cacheRead + cacheWrite`，**和 UI 圆环同一个来源、同一个数**。这个数含系统提示、工具 schema 和全部消息。
+读不到（新会话还没有过 assistant 响应）→ **fail open**（返回 `true`，允许压）——不因为"读不出"把压缩挡住。
+
+其余一律不变：`capped = min(triggerTokensForModel(model), floor(window * 0.9))`；`backgroundTokens` 提前量仍然
+拿同一个真实 usage 比较；模型窗口读不到时照样 fail open。`estimateTokens` 已删除（没有别的调用者，D24）。
+
+### 副作用（必须知道）
+同样的 400k 阈值下，**可用的对话容量变小了**：系统提示与工具 schema 现在算在里面的那部分，以前被估算漏掉了。
+换句话说压缩会比以前更早触发、更频繁一点——这是"和圆环一致"的必然代价，而不是新引入的 bug。要保住原来的对话长度，
+就把阈值相应调大（或给模型配 `modelCompaction`）。
+
+### 测试（`test/compaction-gate.test.ts` 4 条）
+1. 真实 usage 450k、阈值 400k、消息体很小 → `true`；阈值抬到 500k → `false`（证明它在读，而不是恒 `true`）；
+2. `backgroundTokens = 32768`：300k < 367232 → `false`，380k > 367232 → `true`；
+3. 没有任何 assistant usage → `true`（fail open；把"读不到"当 0 就会红）；
+4. 窗口 400k、阈值 400k → capped 360k，usage 370k → `true`。
+
+能红已验：回退到消息体估算 → 4 条全红；去掉 fail-open → 3 红；去掉 90% 封顶 → 4 红；提前量改成不同口径 → 2 红。
+
+### 顺带记录（未改）
+阈值 `compaction.triggerTokens` 读设置注册表（`keys:`，可按模型覆盖），而 `backgroundTokens`
+读的是 `settings.yaml` 顶层老的 `compaction:` 段（`loadCompactionSettings()`），两者不在同一层——本次没动，
+测试里按各自的真实来源设置。

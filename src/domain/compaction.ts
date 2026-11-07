@@ -110,13 +110,3 @@ export function reserveFromTrigger(triggerTokens: number, contextWindow: number)
   const capped = Math.min(Math.max(triggerTokens, 8192), Math.floor(contextWindow * 0.9));
   return Math.max(contextWindow - capped, Math.floor(contextWindow * 0.1));
 }
-
-/** Rough size of a model context. Used only to decide whether this bot's own line has been crossed. */
-export function estimateTokens(value: unknown): number {
-  try {
-    const text = typeof value === 'string' ? value : JSON.stringify(value ?? '');
-    return Math.ceil(text.length / 4);
-  } catch {
-    return 0;
-  }
-}

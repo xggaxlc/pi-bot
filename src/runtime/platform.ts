@@ -20,7 +20,7 @@ import {
   skillRoots,
 } from '../domain/skills.js';
 import type { Skill, SkillCatalog, SkillReadResult } from '../domain/skills.js';
-import { estimateTokens, loadCompactionSettings, reserveFromTrigger, saveCompactionSettings } from '../domain/compaction.js';
+import { loadCompactionSettings, reserveFromTrigger, saveCompactionSettings } from '../domain/compaction.js';
 import type { CompactionPolicy } from '../domain/compaction.js';
 import { getSpec, triggerTokensForModel, writeBotOverrides, writeGlobalSettings, writeModelCompaction } from '../domain/settings.js';
 import { savePluginsFile } from '../domain/plugins.js';
@@ -53,7 +53,7 @@ const log = createLogger('platform');
 const ctx: Context = BACKGROUND_CONTEXT;
 
 import type { LiveStateView, ThreadAttachment, ThreadEntry, ThreadListener } from './live-view.js';
-import { createLiveView } from './live-view.js';
+import { contextTokensOfEntries, createLiveView } from './live-view.js';
 
 
 export type {
@@ -1546,8 +1546,12 @@ export class Platform {
       const modelRef = bot.model ?? this.models.defaultModelRef();
       const window = this.models.contextWindow(modelRef);
       if (!window) return true;
-      const tokens = estimateTokens(view.messages);
-      if (tokens <= 0) return true;
+      // The real number, not an estimate: the same provider-reported prompt tokens (input + cacheRead + cacheWrite)
+      // the UI's context ring shows, read from the newest assistant entry. That includes the system prompt and the
+      // tool schemas, which `JSON.stringify(messages).length / 4` never saw — the panel could show 414k against a
+      // 400k trigger while this gate still believed it was below the line. Anything unreadable fails open.
+      const tokens = contextTokensOfEntries(view.entries);
+      if (tokens === undefined) return true;
       // Same line the harness used to decide: the current model's own threshold, capped at 90% of its window.
       const trigger = modelRef ? triggerTokensForModel(`${modelRef.provider}/${modelRef.modelId}`) : this.compactionTriggerDefault();
       const capped = Math.min(trigger, Math.floor(window * 0.9));

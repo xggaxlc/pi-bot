@@ -148,6 +148,31 @@ function promptTokensOf(usage: UsageLike | undefined): number {
   );
 }
 
+/**
+ * Usage of the newest assistant message among `entries` (oldest → newest). Order matters, and so does skipping: a
+ * reset and a compaction summary carry no assistant message, so they are looked through rather than trusted by kind.
+ */
+export function lastEntryUsage(entries: readonly EntryRecord[]): UsageLike | undefined {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const record = entries[i];
+    if (record.kind === 'pi.compaction' || record.kind === 'pi.reset') continue;
+    const message = record.model?.[0] as { role?: string; usage?: UsageLike } | undefined;
+    if (message?.role !== 'assistant' || !message.usage) continue;
+    return message.usage;
+  }
+  return undefined;
+}
+
+/**
+ * Prompt tokens of the newest assistant message in `entries` — **the same number the UI's context ring shows**:
+ * provider-reported `input + cacheRead + cacheWrite`, i.e. system prompt, tool schemas and every message. `undefined`
+ * when the conversation has no assistant response yet (nothing to read, not "zero tokens").
+ */
+export function contextTokensOfEntries(entries: readonly EntryRecord[]): number | undefined {
+  const total = promptTokensOf(lastEntryUsage(entries));
+  return total > 0 ? total : undefined;
+}
+
 /** `lastContextTokens` cap: conversations are few, this only guards against unbounded growth. */
 const CONTEXT_TOKEN_CACHE_MAX = 256;
 
@@ -329,20 +354,9 @@ export function createLiveView(deps: LiveViewDeps) {
     return this.lastContextTokens.get(conversationId);
   },
 
-  /**
-   * Usage of the newest assistant message in a context window. `view.entries` is the window (newest ~50),
-   * which always contains the reply that just finished, so no full-history scan is needed.
-   */
+  /** Usage of the newest assistant message in a context window (see `lastEntryUsage`). */
   lastEntryUsage(entries: readonly EntryRecord[]): UsageLike | undefined {
-    for (let i = entries.length - 1; i >= 0; i -= 1) {
-      const record = entries[i];
-      // Neither a reset nor a compaction summary carries an assistant message; skip rather than trust kind.
-      if (record.kind === 'pi.compaction' || record.kind === 'pi.reset') continue;
-      const message = record.model?.[0] as { role?: string; usage?: UsageLike } | undefined;
-      if (message?.role !== 'assistant' || !message.usage) continue;
-      return message.usage;
-    }
-    return undefined;
+    return lastEntryUsage(entries);
   },
 
   toThreadEntry(record: EntryRecord): ThreadEntry | undefined {
