@@ -1379,4 +1379,39 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 4. **废除旧限制**
    - 废除 D54 中「主对话没有 driverTask 禁止转后台」的旧约束，主对话中直接调用 `continue_in_background` 成为一级公民支持的能力。
 
-> ⚠️ 已被 2026-11-07 D66 取代：原 D54 中「主对话因无任务驱动禁止调用 continue_in_background」的限制已废除，主对话全面支持原生自建后台子 Agent。
+> ⚠️ 已被 2026-11-07 D71 取代：原 D54 中「主对话因无任务驱动禁止调用 continue_in_background」的限制已废除，主对话全面支持原生自建后台子 Agent。
+
+---
+
+## D72 · 2026-11-07 · 模板管理支持新建、前端彻底隐藏模板 ID 与系统自动生成高熵 ID
+
+### 背景
+用户反馈模板列表与编辑弹窗中暴露了技术性的 `id` 目录名（如 `researcher`、`dev`），无法新建全新模板，且缺乏不可重复的目录分配机制。
+
+### 决定
+1. **新建模板接口（`POST /api/templates` 与 `createTemplate`）**：
+   系统自动生成高熵不可重复的唯一 ID：`tpl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`；检查文件系统防碰撞；原子化写入 `bot.yaml` 和 `SOUL.md` 并广播 `settings` 刷新事件。
+2. **前端彻底隐藏模板 ID**：
+   - 彻底删除 `TemplatesPanel` 卡片中的 `{template.id}` 胶囊徽标；
+   - 彻底删除 `EditTemplateModal` 中的「模板 ID（目录名，不可修改）」输入框与整块 DOM；
+   - 列表右上角新增「+ 新建模板」按钮，弹窗仅呈现「名称」与「人设」，纯粹聚焦业务配置。
+
+---
+
+## D73 · 2026-11-07 · 聊天体验全面优化：消除气泡图片文件名、支持鼠标划选复制与时间戳邻接继承
+
+### 背景
+1. 发送图片时，气泡正文下方重复出现 `图片：image.png` 丑陋纯文本；
+2. 用户消息气泡缺失 `select-text` 与选区高亮，导致鼠标拖选文本无法高亮且无法 Ctrl+C / Cmd+C 复制；
+3. 底座 Assistant 消息未持久化 `data.at`（`ts: 0`），前端 falsy 回退导致所有 Bot 消息头部荒谬地全部显示为「刚刚」。
+
+### 决定
+1. **彻底消除气泡图片文本**：
+   - `src/attachments.ts` 与 `web/src/lib/attachments.ts` 的 `displayMessage()` 不再追加 `图片：xxx` 文本行；
+   - 前端 `cleanDisplayMessage()` 正则剥离历史老消息末尾的冗余纯文本文件名，纯发图时隐藏空文本气泡框。
+2. **用户气泡开启划选复制**：
+   用户消息气泡显式加入 `select-text selection:bg-blue-600/50 selection:text-white`，支持鼠标拖选半透明蓝色高亮框并快捷键复制。
+3. **时间戳邻接继承与严格 60s「刚刚」**：
+   - 当 Bot 回复缺失 `entry.ts` 时，通过上下文前后邻接追溯继承同轮次用户提问时间戳；
+   - `formatTimestamp` 增加严格的 60 秒窗口判定（`0 <= diffMs < 60_000` 才是刚刚），历史消息恢复真实的 `今天 HH:mm` / `M月D日 HH:mm`。
+
