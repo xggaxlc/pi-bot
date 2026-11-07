@@ -8,6 +8,13 @@ import type { TaskStatus, BoardTask } from './domain/types.js';
 const log = createLogger('db');
 
 /**
+ * Retention (D43). `audit` is an append-only log and answered approvals are history: both grow forever, and
+ * neither is the source of anything. Pending approvals are *never* trimmed here (they expire at start instead).
+ */
+export const AUDIT_ROWS = 2000;
+export const TERMINAL_APPROVALS = 500;
+
+/**
  * Our own tables, kept out of `runtime.db` because pi-durable requires one exclusive owner of its
  * storage and because the recall index must be rebuildable on its own.
  */
@@ -210,6 +217,23 @@ export class BotDb {
     return rows.map(toApproval);
   }
 
+  /**
+   * Retention (D43): answered approvals are history. `pending` rows are left alone — a pending approval is live
+   * work for this process, not a record (leftovers from a previous process were already expired at start).
+   * Ordered by `created_at`, not by id: approval ids are opaque strings.
+   */
+  pruneTerminalApprovals(keep = TERMINAL_APPROVALS): number {
+    if (keep < 0) return 0;
+    const result = this.db
+      .prepare(
+        `DELETE FROM approvals WHERE status <> 'pending' AND id NOT IN (
+           SELECT id FROM approvals WHERE status <> 'pending' ORDER BY created_at DESC, id DESC LIMIT ?
+         )`,
+      )
+      .run(keep);
+    return Number(result.changes ?? 0);
+  }
+
   /** Approvals left pending by a restart can never be answered: the waiting hook is gone. */
   expirePendingApprovals(): number {
     const result = this.db
@@ -242,6 +266,23 @@ export class BotDb {
         entry.decision,
         entry.detail ?? '',
       );
+  }
+
+  /**
+   * Retention (D43): keep the newest `keep` audit rows. Ordered by `id`, not by `ts`: `id` is the AUTOINCREMENT
+   * primary key, so it is monotonic even when two rows share a millisecond.
+   */
+  pruneAudit(keep = AUDIT_ROWS): number {
+    if (keep < 0) return 0;
+    // `OFFSET keep` (0-based) is the (keep+1)-th newest row: the first one that does **not** survive. Delete it and
+    // everything older, leaving exactly `keep` rows. Fewer rows than `keep` yields no boundary, and `id <= NULL`
+    // matches nothing.
+    const boundary = this.db.prepare('SELECT id FROM audit ORDER BY id DESC LIMIT 1 OFFSET ?').get(keep) as
+      | { id: number }
+      | undefined;
+    if (!boundary) return 0;
+    const result = this.db.prepare('DELETE FROM audit WHERE id <= ?').run(boundary.id);
+    return Number(result.changes ?? 0);
   }
 
   listAudit(limit = 200): AuditEntry[] {

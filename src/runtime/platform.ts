@@ -307,6 +307,9 @@ export class Platform {
     // A board row must never outlive the harness task behind it: two stale `running` rows already fill
     // `runtime.concurrency` and lock the bot out of new work. Idempotent; a failure here only warns.
     await this.reconcileBoardTasks();
+    // Housekeeping, not readiness: `applyRetention` never throws (it warns per step), so a full disk or a
+    // locked table cannot keep the platform from starting — the same rule the reconciliation above follows.
+    await this.applyRetention();
 
     this.harness.closed.then((end) => {
       if (end.kind === 'failed') log.error('harness failed', end.error);
@@ -1802,6 +1805,53 @@ export class Platform {
    * - terminal rows are never touched, so this is idempotent and safe to run on every start;
    * - any failure (inspect or write) only logs: a reconciliation bug must not keep the platform from starting.
    */
+  /**
+   * Retention (D43). Three tables grow without bound and none of them is a source of truth: `memory.db`'s
+   * `chunks` (a derived search index — rebuildable from the transcript), `bot.db`'s `audit` (a log) and its
+   * answered `approvals` (history). Trim them once per start.
+   *
+   * Each step is isolated: a failing prune only warns and never aborts the start, and one bad table does not
+   * skip the others. `runtime.db` is deliberately absent — it belongs to the harness, which has no GC contract.
+   */
+  async applyRetention(): Promise<{
+    ok: boolean;
+    chunks: number;
+    audit: number;
+    approvals: number;
+    failures: string[];
+  }> {
+    const result = { ok: true, chunks: 0, audit: 0, approvals: 0, failures: [] as string[] };
+    const step = (label: string, run: () => void) => {
+      try {
+        run();
+      } catch (error) {
+        result.ok = false;
+        const message = error instanceof Error ? error.message : String(error);
+        result.failures.push(`${label}: ${message}`);
+        log.warn(`retention: pruning ${label} failed`, error);
+      }
+    };
+    let conversations = 0;
+    step('chunks', () => {
+      const pruned = this.memoryDb.pruneChunks();
+      result.chunks = pruned.removed;
+      conversations = pruned.conversations;
+    });
+    step('audit', () => {
+      result.audit = this.db.pruneAudit();
+    });
+    step('approvals', () => {
+      result.approvals = this.db.pruneTerminalApprovals();
+    });
+    if (result.chunks || result.audit || result.approvals) {
+      log.info(
+        `retention: pruned ${result.chunks} chunk(s) across ${conversations} conversation(s), ` +
+          `${result.audit} audit row(s), ${result.approvals} approval(s)`,
+      );
+    }
+    return result;
+  }
+
   async reconcileBoardTasks(): Promise<{ failed: number; skipped: number }> {
     const result = { failed: 0, skipped: 0 };
     // Before `start()` there is no harness (`this.harness!`), and `inspect` would throw a TypeError that reads

@@ -134,7 +134,8 @@
 ### 评审里「小时级」的三项（未排期）
 
 - 记忆刷新点：用户消息不重冻，只在 `reset` / compaction / `PUT /memory` 重冻（Hermes 对照，§3.2）。
-- chunks 保留上限，并接上已有的 `forgetConversation`（`src/memory/db.ts:363`）。
+- ~~chunks 保留上限，并接上已有的 `forgetConversation`~~ —— **已做（D43）**：`chunks` 每会话保留 `entry_id` 最大的 2000 条（`MemoryDb.pruneChunks`，FTS 同步删除），`bot.db` 的 `audit` 留 2000、终态 `approvals` 留 500（`pruneAudit` / `pruneTerminalApprovals`），统一在 `Platform.start()` 的 `applyRetention()` 里跑、失败只 warn；`runtime.db` 不裁（D43）。「接 `forgetConversation`」这一半作废：裁剪是"删最老的一批"，不是"删会话"。
+- **待做**：`listTasks` 改成只读需要的窗口 —— 现在多处是"全表读再内存截断"（`limit: 500`）。
 - ~~回执改 `write` + `narrate`~~ —— **D41 已撤回**（`write` 不唤醒，编排者会断流）。
 
 ## 合并回执（低成本，未排期）

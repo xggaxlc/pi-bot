@@ -6,6 +6,9 @@ import type { MemoryEvent, MemoryScope } from './store.js';
 
 const log = createLogger('memory-db');
 
+/** Retention (D43): a conversation keeps this many of its newest chunks; older ones are derived data. */
+export const CHUNKS_PER_CONVERSATION = 2000;
+
 /**
  * The memory index lives in its own SQLite file, separate from pi-durable's `runtime.db` (which the
  * Harness owns exclusively) and from `bot.db` (task board, approvals). It can be deleted and rebuilt
@@ -358,6 +361,49 @@ export class MemoryDb {
       entry_id: string;
     }[];
     return new Set(rows.map((row) => String(row.entry_id)));
+  }
+
+  /**
+   * Retention (D43): keep only the newest `keepPerConversation` chunks **of each conversation**.
+   *
+   * Ordered by `entry_id`, never by `ts`: `ts` is the *indexing* time, so reindexing an old conversation would
+   * stamp it as new and time-based trimming would delete entries that are actually recent. `entry_id` is the
+   * durable entry id as text (numeric), so the cast orders it numerically rather than lexically ('9' < '10').
+   *
+   * `chunks_fts` is external-content with **no triggers** (writes are manual — see `indexChunk`), so every row
+   * removed from `chunks` has to be deleted from the index too, or the index keeps rowids the content table no
+   * longer has (search returns phantom hits and `integrity-check` fails).
+   */
+  pruneChunks(keepPerConversation = CHUNKS_PER_CONVERSATION): { removed: number; conversations: number } {
+    if (keepPerConversation < 1) return { removed: 0, conversations: 0 };
+    const victims = this.db
+      .prepare(
+        `SELECT id, text, conversation_id AS conversationId FROM (
+           SELECT id, text, conversation_id,
+                  ROW_NUMBER() OVER (
+                    PARTITION BY conversation_id
+                    ORDER BY CAST(entry_id AS INTEGER) DESC, entry_id DESC
+                  ) AS rank
+           FROM chunks
+         ) WHERE rank > ?`,
+      )
+      .all(keepPerConversation) as { id: number; text: string; conversationId: string }[];
+    if (victims.length === 0) return { removed: 0, conversations: 0 };
+
+    const dropIndex = this.db.prepare("INSERT INTO chunks_fts (chunks_fts, rowid, text) VALUES ('delete', ?, ?)");
+    const dropRow = this.db.prepare('DELETE FROM chunks WHERE id = ?');
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const row of victims) {
+        dropIndex.run(row.id, row.text);
+        dropRow.run(row.id);
+      }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+    return { removed: victims.length, conversations: new Set(victims.map((row) => row.conversationId)).size };
   }
 
   forgetConversation(conversationId: string): void {

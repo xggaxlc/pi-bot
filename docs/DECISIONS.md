@@ -403,3 +403,23 @@
 - **与 D38 的关系**：D38 记的是 `cancel_task` 的 **四条 abortSubmission 结果 → progress/文案**表；本条是「用户打断」路径，共享同一批底座语义（`queued → unanswered/aborted`、`placed` 撤不掉），但**不共用文案**：cancel 的 progress 归 `cancelTask`，打断的 progress 归 `markInterruptedHandoffs`。
 - **验收（`test/interrupt-handoff.test.ts`，5 条）**：① 被撤回 → 看板 `failed` + 文案 + `interruptedTasks: 1` + note 里有任务号；② 不误伤（`placed` 的一轮、仍 `queued` 的派发、用户自己的排队文本都不动）；③ 停止按钮同样处理；④ 已在执行的派发不被误标（abort 前记录 queued 集合）；⑤ **行为矩阵**：五类排队项（派发 / 任务回执 / `message_task` / `send_message` / 用户文本）各一条，打断后派发被关行且不重放，其余四类重新入队；⑥ 单独的「排队回执不被吞」。去掉 `markInterruptedHandoffs` 调用 → ①③ 变红；把判定改回 `entry.kind === 'app.bot-message'` → ⑤⑥ 变红；去掉 abort 前的 queued 判断 → ④ 变红。
 - **已知边界**：`reset` 打到一半时任务也会被结算（`reason: 'reset'`），本条**不**处理那条路径（reset 是「新话题」，不是打断，语义另议）；`Work` 聚合（D40）落地后，这里应该由 Work 直接重新派发，而不是关行 + 让人重派。
+
+### D43. 三库保留上限：只裁派生索引与审计（chunks 每会话 2000 / audit 2000 / 终态 approvals 500）
+- **日期**：2026-11-07
+- **背景**：三张表只增不减。`memory.db` 的 `chunks` 是召回索引（每次重索引/新消息都追加）；`bot.db` 的 `audit` 是审计日志、`approvals` 是审批记录（每次决策一条）。库会无限长下去，而它们都**不是任何东西的真源**。
+- **三库定性**：
+  | 库 | 性质 | 能不能裁 | 次数 |
+  |---|---|---|---|
+  | `runtime.db` | 底座（pi-durable）独占的**真源**：conversations / entries / tasks / submissions / documents | ❌ **不动** | 底座没有 GC 契约，删一条等于破坏会话与提交语义 |
+  | `memory.db` | **派生索引**（`chunks` 从 transcript 重建；`memory_docs` 才是用户手写的真源） | ✅ 只裁 `chunks` | `pruneChunks` |
+  | `bot.db` | 配置的真源 + **审计/历史**（`bots/groups` 不动；`audit`、终态 `approvals` 是历史） | ✅ 裁历史 | `pruneAudit` / `pruneTerminalApprovals` |
+- **决定**：
+  1. `chunks`：**按会话**保留 `entry_id` 最大的 **2000** 条（`CHUNKS_PER_CONVERSATION`）。**不按 `ts`** —— `ts` 是**入索引时间**，全库重索引会给旧 entry 盖上"今天"的戳，按时间裁会误伤刚聊过的那段历史。`entry_id` 是 durable 的数值 id 存成文本，`CAST(... AS INTEGER)` 排序才正确（按文本排 `'9' > '10'`）。
+  2. `audit`：按 `id`（AUTOINCREMENT，单调）保留最新 **2000**。不用 `ts`：同毫秒会并列。
+  3. `approvals`：**`pending` 一律不动**（进行中的审批是本进程的活，不是记录；上次进程遗留的 pending 启动时已被 `expirePendingApprovals()` 转成终态）；只在终态（allowed/denied/expired）里按 `created_at DESC` 留 **500**。
+  4. **FTS 同步**：`chunks_fts` 是 external-content 且**没有触发器**（写入是手动的，见 `indexChunk`），所以裁剪必须对每条被删的行执行 `INSERT INTO chunks_fts(chunks_fts, rowid, text) VALUES('delete', ?, ?)`，再 `DELETE FROM chunks`，整体一个事务。**禁止**只删主表。
+  5. **时机**：`Platform.start()` 里 `reconcileBoardTasks()` **之后**跑一次 `applyRetention()`；每一步各自 try/catch，**失败只 `log.warn`**，绝不阻断启动（与对账同一策略）。
+  6. `runtime.db` **不做**保留策略（见上方定性）。
+- **理由**：保留策略只该作用在「可重建 or 只读历史」上。裁剪真源会丢用户数据且违反底座的独占语义；裁剪派生索引的代价只是「老消息搜不到」，且 `rebuildIndexes()` 随时能重建。
+- **风险与边界**：老会话超过 2000 条 entry 后，更早的消息不再可召回（`searchChunks` 搜不到）；这是有意的取舍，不是 bug —— 会话正文本身完整保留在 `runtime.db`。裁剪只在启动跑一次，长跑进程期间库仍会增长到下次重启。
+- **验收（`test/retention.test.ts`，5 条）**：① 单会话 2500 条 → 剩 2000，边界为 `entry_id` 501..2500（全部 `ts` 相同，按时间裁会任意）；② 多会话 A=2500 / B=300 → A=2000、B=300（不跨会话合并计数）；③ FTS 一致：被删文本 `MATCH` 为 0、保留文本命中、`INSERT INTO chunks_fts(chunks_fts) VALUES('integrity-check')` 不抛；④ audit 2500→2000、终态 approvals 600→500 且 3 条 `pending` 一条不少；⑤ 让 `pruneChunks` 抛错 → `applyRetention()` resolve 且 `ok:false`。**能红**：保留窗口放到 200 万 → ①②③ 红；删掉 FTS delete → ③ 红；去掉 `PARTITION BY conversation_id` → ② 红；500→600 或 2000→2500 → ④ 红。

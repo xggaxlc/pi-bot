@@ -529,6 +529,9 @@ export default function App() {
       });
       const remaining = bots.filter((b) => b.id !== botId);
       setBots(remaining);
+      // Mirror the new list into the ref immediately: a response that was already in flight must not see the
+      // pre-delete list (the ref does not affect rendering, so this is not a second render).
+      botsRef.current = remaining;
       if (activeBotId === botId) {
         if (remaining.length > 0) {
           setActiveBotId(remaining[0].id);
