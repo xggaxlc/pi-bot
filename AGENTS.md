@@ -35,6 +35,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 2. 需要起实例验证时：`PI_BOT_DATA=$(mktemp -d)` + `PI_BOT_PORT` 用 **3400 以上**空闲端口；结束时只 kill 自己记录的 PID，**不要 pkill**。测试严禁使用生产目录（`PI_BOT_TEST=1` 会触发刚性代码阻断直接 crash 退出）。
 3. **不要读工作区外的文件**（尤其 `/tmp` 下的截图）：在开放模式下虽已彻底免审批放行，但在非开放模式下会触发 `fs.read.outside` 审批，超时即 expired。临时文件放仓库内 `scratch/`，或只输出数字不回读图片。
 4. 不要 `git push --force`、不要 `git reset --hard`、不要 `git clean -fd`（会删掉别人的临时文件）。
+5. **绝对禁止私自连接用户 `~/.ssh/config` 里的任何主机**：用户的 SSH 配置包含线上真实生产服务器，千万不要碰！自动化测试与研发一律采用本地 Mock、离线参数校验与 known_hosts 隔离测试，严禁向外部主机发起未授权的真实 SSH 连接。
 
 
 ## 4. 任务颗粒度
