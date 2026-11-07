@@ -102,7 +102,7 @@
 
 ## 架构路线（来自 2026-11-07 第二轮评审）
 
-来源：`scratch/arch-review-raw.md`（原文）→ `docs/architecture-roadmap.md`（整理稿）→ `DECISIONS.md` D40 / D41。
+来源：`docs/research/arch-review-raw.md`（原文）→ `docs/architecture-roadmap.md`（整理稿）→ `DECISIONS.md` D40 / D41。
 **P0 里 ②启动对账（`72dbf95`）、③取消（`afffef0`）已落地；①④⑤ 见下。**
 
 ### P0（剩下两项，2–4 天）

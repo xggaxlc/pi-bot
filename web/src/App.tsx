@@ -84,6 +84,13 @@ export default function App() {
   // SSE EventSource ref
   const eventSourceRef = useRef<EventSource | null>(null);
 
+  // 看板/审批的加载函数是 `useCallback([])`，读不到最新的 `bots`；用一个 ref 让「已经没有 Bot 了」这件事
+  // 对在途请求可见（否则删除前发出、删除后才落地的响应会把旧行写回来）。
+  const botsRef = useRef<BotConfig[]>([]);
+  useEffect(() => {
+    botsRef.current = bots;
+  }, [bots]);
+
   // 1. 初始化平台元数据
   const loadBootstrap = useCallback(async () => {
     try {
@@ -110,6 +117,8 @@ export default function App() {
         api<BoardTask[]>('/api/tasks').catch(() => []),
         api<ApprovalRequest[]>('/api/approvals').catch(() => []),
       ]);
+      // 删光 Bot 之后，在途请求的响应不再写回（状态已被 handleDeleteBot 清空）。
+      if (botsRef.current.length === 0) return;
       setTasks(tasksRes);
       setApprovals(approvalsRes);
     } catch (err) {
@@ -532,6 +541,10 @@ export default function App() {
           setEntries([]);
           setTranscriptTruncated(false);
           setLiveState(null);
+          // 右侧看板/待审批列表也一起清：它们来自全局接口（`/api/tasks`、`/api/approvals`），不会随 Bot 删除
+          // 自动消失；而 SSE 断开之后 `task` / `approval` 事件也不会再来刷新它们。
+          setTasks([]);
+          setApprovals([]);
         }
       }
       await loadBootstrap();

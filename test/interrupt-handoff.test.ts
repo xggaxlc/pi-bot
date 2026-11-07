@@ -101,6 +101,9 @@ async function queueInput(
 /** Force a queued submission into `placed` (the state a live round has) without touching its id. */
 function markPlaced(submissionId: string): void {
   const db = new DatabaseSync(path.join(data, 'runtime.db'));
+  // `node:sqlite` defaults to `busy_timeout = 0`: a write landing while the platform is committing would fail with
+  // `database is locked` (the old `insertSubmission` had 20 retries; this direct UPDATE has none). Wait instead.
+  db.exec('PRAGMA busy_timeout = 5000');
   try {
     const row = db.prepare('SELECT record FROM submissions WHERE id = ?').get(Number(submissionId)) as { record: string };
     const record = { ...JSON.parse(row.record), status: 'placed', entry: 1 };

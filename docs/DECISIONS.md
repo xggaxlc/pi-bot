@@ -352,7 +352,7 @@
 
 ### D40. 工作（Work）是聚合根，执行与前台分离是方向
 - **日期**：2026-11-07
-- **状态**：**方向已定，P0 未开始**（`WorkService` 与 `Work` 类型都还不存在）。评审原文见 `scratch/arch-review-raw.md`，整理稿见 `docs/architecture-roadmap.md`。
+- **状态**：**方向已定，P0 未开始**（`WorkService` 与 `Work` 类型都还不存在）。评审原文见 `docs/research/arch-review-raw.md`，整理稿见 `docs/architecture-roadmap.md`。
 - **决定**：
   1. **「一段工作」是一个聚合（Work），看板行只是它的投影**，不是第二份状态机。看板今天由 `Platform.assignTask` 与 assignment 的 open/run/report **各自** `upsertTask`，这是双写的根源；以后状态流转只允许 Work 一处决定，看板跟着写。
   2. **`depth` 属于 Work**（D36 已把读取来源挪到看板行，语义上归 Work）：父 Work 的 depth + 1，没有父则 1；改造时保留「终态任务不算数」与「只允许登记者清理」两条约束（D36 补充）。
@@ -367,7 +367,7 @@
 
 ### D41. ~~提案：任务回执默认 `write` 而非 `input`~~ 已撤回
 - **日期**：2026-11-07
-- **状态**：**已撤回（2026-11-07，架构师 + Tester 双向确认）**。原提案作废，`report` 保持 `type: 'input'`。决策依据的实测书面版见 `scratch/d41-report-input-vs-write.md`。
+- **状态**：**已撤回（2026-11-07，架构师 + Tester 双向确认）**。原提案作废，`report` 保持 `type: 'input'`。决策依据的实测书面版见 `docs/research/d41-report-input-vs-write.md`。
 - **原提案**：assignment 的 `report` 阶段把 `submit({ type:'input' })` 改成默认 `type:'write'`，只有显式 `narrate: true` 才补一条 `input`，理由是「每条回执都占发起方一轮，用户对话被回执插队」。
 - **撤回理由（两点，都来自实测）**：
   1. **前提被推翻**：回执**不插队**。`admitSubmission` 里 `whenBusy` 缺省即 `followUp`，忙时进 `pi.inbox` 排队，只在**最终 boundary** 被 place —— 它抢占的是**本轮结束后的下一轮**，不会插进当前轮。
