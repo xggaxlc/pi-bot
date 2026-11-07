@@ -98,7 +98,14 @@ test('the audit row says whether the tool or the UI asked', async () => {
   const conversationId = String((await platform.ensureDmThread(bot.id)).id);
   const before = searchEvents().length;
 
-  await platform.searchMemory({ conversationId, query: 'tool 路径', scope: 'all', via: 'tool' });
+  // Go through the **plugin tool**, not `platform.searchMemory` directly: deleting `via: 'tool'` inside
+  // `plugins/memory.ts` must redden this test at runtime, not just fail `tsc`.
+  const { createMemoryPlugin } = await import('../src/plugins/memory.js');
+  const memoryExtension = createMemoryPlugin((platform as unknown as { services: never }).services);
+  const searchTool = (memoryExtension as unknown as { tools: { name: string; execute: Function }[] }).tools.find(
+    (tool) => tool.name === 'memory_search',
+  )!;
+  await searchTool.execute({ query: 'tool 路径' }, { conversationId }, BACKGROUND_CONTEXT);
   // The UI path: the route is what the search box calls, and it must be distinguishable from the bot's own use.
   const response = await app.request(
     `/api/memory-search?conversationId=${encodeURIComponent(conversationId)}&query=${encodeURIComponent('http 路径')}`,
@@ -182,4 +189,21 @@ test('an ordinary user message does not re-freeze the memory snapshot (D47)', as
   // The re-freeze points still work — `reset` is one of them (and the D37 dispatch paths have their own test).
   await platform.resetThread(String(conversation.id));
   assert.match(await snapshotOf(), /发送后不该被重冻的一条记忆/, 'a reset still re-freezes');
+});
+
+test('editing the user profile re-freezes the snapshot, because nothing else would (D47 follow-up)', async () => {
+  const conversation = await platform.ensureDmThread(bot.id);
+  const userSnapshot = async (): Promise<string> => {
+    const doc = (await platform.harnessInstance.snapshot(AppMemory, conversation.id, BACKGROUND_CONTEXT)) as
+      | { user?: string }
+      | undefined;
+    return doc?.user ?? '';
+  };
+
+  const before = await userSnapshot();
+  await platform.saveUserProfile('新的用户档案 PROFILEMARKER');
+  const after = await userSnapshot();
+
+  assert.notEqual(after, before, 'the frozen <user-profile> text changed');
+  assert.match(after, /PROFILEMARKER/, 'the edit reached the thread that renders it');
 });

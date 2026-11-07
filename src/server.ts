@@ -710,7 +710,7 @@ app.put('/api/security', async (c) => {
 app.get('/api/user-profile', (c) => c.json({ text: platform.store.readUserProfile() }));
 app.put('/api/user-profile', async (c) => {
   const body = (await c.req.json()) as { text?: string };
-  platform.saveUserProfile(body.text ?? '');
+  await platform.saveUserProfile(body.text ?? '');
   return c.json({ ok: true });
 });
 

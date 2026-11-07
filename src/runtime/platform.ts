@@ -258,10 +258,22 @@ export class Platform {
     this.markGlobal('settings');
   }
 
-  saveUserProfile(text: string): void {
-    // `writeUserProfile` already notifies ('settings') from inside the store; this wrapper only exists so the
-    // route has one obvious write path.
+  async saveUserProfile(text: string): Promise<void> {
+    // `writeUserProfile` already notifies ('settings') from inside the store; this wrapper is the write path the
+    // route calls, and it also pushes the change into the prompt.
     this.store.writeUserProfile(text);
+    // `<user-profile>` renders `app.memory.user`, a **frozen** snapshot. Before D47 every user message re-froze
+    // it, so an edit reached the next turn by accident; now nothing would. Same loop as a bot change
+    // (`PATCH /api/bots/:id`): re-freeze every thread, warn and carry on when one fails.
+    for (const bot of this.store.listBots()) {
+      for (const thread of await this.listThreads(bot.id)) {
+        try {
+          await this.refreshMemory(thread.conversationId);
+        } catch (error) {
+          log.warn(`refreshing ${thread.conversationId} after a user-profile edit failed`, error);
+        }
+      }
+    }
   }
 
   saveBotOverrides(botId: string, patch: Record<string, unknown>): Record<string, unknown> {
@@ -1286,8 +1298,9 @@ export class Platform {
       // 拒绝在这里就返回：不建 board 行、不落任何任务。
       return { ok: false, message: `协作链深度已达上限 ${maxDepth}（当前 depth ${depth}）。请自己完成，或把任务拆小。` };
     }
-    // 记忆工具只改磁盘；`app.memory` 快照是在会话创建/用户发言/改设置/reset/压缩时才重冻的，派活不经过那些
-    // 路径（D37）。这里在投递前重冻一次，目标 Bot 才能看见刚写下的坑。失败只 warn：不阻断派活。
+    // 记忆工具只改磁盘，`app.memory` 是**冻结**的快照；重冻只发生在提示词本来就要变的时刻（reset / 压缩 /
+    // 改设置或人设 / 用户改记忆，见 D47），派活不经过那些路径（D37）。这里在投递前重冻一次，目标 Bot 才能
+    // 看见刚写下的坑。失败只 warn：不阻断派活。
     try {
       const targetDm = await this.ensureDmThread(target.id);
       await this.refreshBeforeDispatch(String(targetDm.id));

@@ -429,11 +429,6 @@ export class ThreadService {
     return { hidden };
   }
 
-  /** Re-apply the agent (model, plugins, cwd, caps) and the memory snapshot to an existing thread. */
-  async refresh(conversationId: string): Promise<void> {
-    await this.refreshMemory(conversationId);
-  }
-
   /**
    * Re-freeze the memory snapshot. Called only from the moments the prompt changes anyway (reset, compaction,
    * a settings/persona change, a user memory edit) plus just before a dispatch (D37) — never per user message (D47).
