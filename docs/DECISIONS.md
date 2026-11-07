@@ -1232,3 +1232,33 @@ D46 在系统提示收尾加了一句提醒（让模型自己用 `memory` 工具
 ### 影响与关联测试
 - 代码：`src/memory/store.ts`、`src/memory/db.ts`、`src/memory/distill.ts`、`src/runtime/migrations.ts`、`src/runtime/threads.ts`、`src/plugins/memory.ts`、`src/server.ts`、`web/src/lib/api.ts`、`web/src/components/MemoryManagerModal.tsx`、`web/src/components/inspector/CapabilitiesSection.tsx`
 - 测试：`test/memory-capacity.test.ts`（4 组端到端与单测覆盖扩容迁移、零配额索引与密钥/FTS 同步、`archive_to_topic` 归档防覆盖、UI REST 路由）。
+
+---
+
+## D65 · 2026-11-07 · 安全设置极致简化：三档预设（严格 / 标准 / 开放），彻底移除无人值守模式与微调项（零兼容包袱）
+
+### 背景
+设置面板「安全 (Security)」Tab 此前将底层权限引擎全量暴露给前端用户：
+1. 包含 9 项底层能力（`fs.read.inside`, `fs.read.outside`, `fs.write.inside`, `fs.write.outside`, `shell`, `shell.dangerous`, `network`, `bot.message`, `memory.write.user`）的单独下拉选单（allow / ask / deny）；
+2. 包含自定义高危命令词（`dangerousPatterns`）的输入与标签增删；
+3. 包含审批等待超时（`askTimeoutSec`）秒数配置；
+4. 包含「无人值守模式 (Unattended Mode)」开关。
+
+在实际使用与移动端真机实测中，上述大平铺不仅带来极高的认知负荷与视觉杂乱（在手机屏幕上形成长条拖拽下拉框），而且 99% 的场景用户只需要决定「当前安全基准是严格、标准还是开放」。用户明确指示：**不要做低版本兼容，在快速迭代阶段消除所有包袱，安全设置收拢为干净的「严格 / 标准 / 开放」三档，无人值守模式一并删掉**。
+
+### 决定
+1. **安全设置极简为三档预设（`strict` / `standard` / `open`）**
+   - **严格（Strict）**：工作区外写与高危命令禁止，Shell 与网络均需人工审批；
+   - **标准（Standard，默认）**：常规开发放行，工作区外写拒绝，高危命令需人工审批（推荐基准）；
+   - **开放（Open）**：常规命令全面放行，仅极度危险命令（如 `rm -rf`、`sudo`、`force push` 等）保留审批。
+2. **彻底移除底层微调与历史冗余（零兼容包袱）**
+   - 彻底删除「无人值守模式（`unattended`）」字段、开关及 approvals 自动拒绝降级逻辑；
+   - 彻底删除前端 9 项能力的单项下拉选择列表；
+   - 彻底删除高危命令词增删输入框，后端统一内置标准高危词表（`PROBLEMATIC`）；
+   - 彻底删除审批超时秒数配置（保持内置 600s 默认超时）；
+   - `SecurityPolicy` 仅保留 `preset: SecurityPreset`（其余属性从常量派生）。
+3. **前端 UI（`SecurityTab.tsx`）极致收敛**
+   - 界面仅保留顶部标题说明与「严格 / 标准 / 开放」三张可视化大卡片，点击一键选择切换，手机端与桌面端自适应单屏展示。
+
+> ⚠️ 已被 2026-11-07 D65 取代：原无人值守模式（`unattended`）、各能力项自定义微调与前端高危词标签编辑器彻底废除，不留 fallback 分支。
+
