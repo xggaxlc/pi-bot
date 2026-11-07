@@ -17,7 +17,9 @@ import type { CompactionPolicy } from './domain/compaction.js';
 import { loadPluginsFile } from './domain/plugins.js';
 import { TemplateExistsError, TemplateNotFoundError } from './domain/store.js';
 import { readModelCompaction, resolveSettings, SETTINGS } from './domain/settings.js';
+import { resolveDefaultTimezone } from './domain/cron.js';
 import { effectiveRules, loadSecurityPolicy, SECURITY_PRESETS } from './domain/security.js';
+import type { CreateScheduledTaskInput, UpdateScheduledTaskPatch } from './runtime/scheduler.js';
 import { createLogger } from './log.js';
 import type { BotConfig, ThinkingLevel } from './domain/types.js';
 
@@ -50,6 +52,8 @@ app.get('/api/bootstrap', async (c) => {
       values: resolveSettings().values,
     },
     statuses: platform.botStatuses(),
+    schedules: platform.listScheduledTasks(),
+    defaultTimezone: resolveDefaultTimezone(),
     limits: DEFAULTS,
   });
 });
@@ -290,9 +294,10 @@ app.patch('/api/bots/:id', async (c) => {
   return c.json(botPayload(saved));
 });
 
-app.delete('/api/bots/:id', (c) => {
+app.delete('/api/bots/:id', async (c) => {
   const id = c.req.param('id');
   if (!platform.store.getBot(id)) return c.json({ error: 'Bot 不存在' }, 404);
+  await platform.deleteScheduledTasksForBot(id);
   platform.store.deleteBot(id);
   return c.json({ ok: true });
 });
@@ -753,6 +758,90 @@ app.post('/api/tasks/:id/cancel', async (c) => {
   if (!task) return c.json({ error: '任务不存在' }, 404);
   const result = await platform.cancelTask({ taskId: task.id, reason: body.reason ?? '用户取消', fromBotId: task.fromBotId });
   return c.json(result);
+});
+
+// --------------------------------------------------------- scheduled tasks
+app.get('/api/schedules', (c) => {
+  const botId = c.req.query('botId');
+  return c.json(platform.listScheduledTasks(botId || undefined));
+});
+
+app.get('/api/schedules/:id', (c) => {
+  const schedule = platform.getScheduledTask(c.req.param('id'));
+  if (!schedule) return c.json({ error: '定时任务不存在' }, 404);
+  return c.json(schedule);
+});
+
+app.post('/api/schedules', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as Partial<CreateScheduledTaskInput>;
+  if (!body.botId?.trim()) return c.json({ error: 'botId 必填' }, 400);
+  const result = platform.createScheduledTask({
+    botId: body.botId.trim(),
+    title: body.title ?? '',
+    prompt: body.prompt ?? '',
+    kind: body.kind,
+    cronExpr: body.cronExpr,
+    every: body.every,
+    everyMs: body.everyMs,
+    at: body.at,
+    atMs: body.atMs,
+    timezone: body.timezone,
+    enabled: body.enabled,
+    deleteAfterRun: body.deleteAfterRun,
+    createdBy: 'user',
+  });
+  if (result.ok === false) return c.json({ error: result.message }, 400);
+  return c.json(result.schedule);
+});
+
+app.patch('/api/schedules/:id', async (c) => {
+  const id = c.req.param('id');
+  if (!platform.getScheduledTask(id)) return c.json({ error: '定时任务不存在' }, 404);
+  const body = (await c.req.json().catch(() => ({}))) as UpdateScheduledTaskPatch;
+  const result = platform.updateScheduledTask(id, body);
+  if (result.ok === false) return c.json({ error: result.message }, 400);
+  return c.json(result.schedule);
+});
+
+app.post('/api/schedules/:id/run', async (c) => {
+  const id = c.req.param('id');
+  if (!platform.getScheduledTask(id)) return c.json({ error: '定时任务不存在' }, 404);
+  const result = await platform.triggerScheduledTaskNow(id);
+  if (result.ok === false) return c.json({ error: result.message }, 400);
+  return c.json(result);
+});
+
+app.post('/api/schedules/:id/cancel', async (c) => {
+  const id = c.req.param('id');
+  if (!platform.getScheduledTask(id)) return c.json({ error: '定时任务不存在' }, 404);
+  const result = await platform.cancelScheduledTaskRun(id);
+  if (result.ok === false) return c.json({ error: result.message }, 400);
+  return c.json(result);
+});
+
+app.delete('/api/schedules/:id', async (c) => {
+  const id = c.req.param('id');
+  if (!platform.getScheduledTask(id)) return c.json({ error: '定时任务不存在' }, 404);
+  const result = await platform.deleteScheduledTask(id);
+  if (result.ok === false) return c.json({ error: result.message }, 400);
+  return c.json({ ok: true });
+});
+
+app.get('/api/schedules/:id/runs', (c) => {
+  const id = c.req.param('id');
+  if (!platform.getScheduledTask(id)) return c.json({ error: '定时任务不存在' }, 404);
+  const limit = Math.min(Math.max(Number(c.req.query('limit') ?? 30), 1), 100);
+  return c.json(platform.listScheduledTaskRuns(id, limit));
+});
+
+app.get('/api/schedules/:id/runs/:runId/entries', async (c) => {
+  const schedule = platform.getScheduledTask(c.req.param('id'));
+  if (!schedule) return c.json({ error: '定时任务不存在' }, 404);
+  const run = platform.getScheduledTaskRun(c.req.param('runId'));
+  if (!run || run.scheduleId !== schedule.id) return c.json({ error: '运行记录不存在' }, 404);
+  if (!run.workerConversationId) return c.json({ entries: [] });
+  const entries = await platform.transcript(run.workerConversationId, 300);
+  return c.json({ entries });
 });
 
 // ---------------------------------------------------------------- approvals

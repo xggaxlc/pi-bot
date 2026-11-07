@@ -3,8 +3,9 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { BotAvatarIcon } from './BotAvatarIcon';
 import { ConfirmDialog } from './ConfirmDialog';
 import { GroupNameModal } from './GroupNameModal';
-import { BotConfig, BotGroup, ApprovalRequest } from '../types';
+import { BotConfig, BotGroup, ApprovalRequest, ScheduledTask } from '../types';
 import {
+  CalendarClock,
   ChevronDown,
   ChevronRight,
   Plus,
@@ -30,9 +31,11 @@ interface SidebarProps {
   runningBotIds?: Set<string>;
   isLiveRunning?: boolean;
   approvals?: ApprovalRequest[];
+  schedules?: ScheduledTask[];
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
   onSelectBot: (botId: string) => void;
+  onOpenSchedulesForBot?: (botId: string) => void;
   onOpenSettings: () => void;
   onCreateBot: () => void;
   onCreateGroup: () => void;
@@ -52,9 +55,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   runningBotIds = new Set<string>(),
   isLiveRunning = false,
   approvals = [],
+  schedules = [],
   mobileOpen = false,
   onCloseMobile,
   onSelectBot,
+  onOpenSchedulesForBot,
   onOpenSettings,
   onCreateBot,
   onCreateGroup,
@@ -111,6 +116,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
       (a) => a.botId === bot.id && a.status === 'pending'
     ).length;
 
+    const botSchedules = schedules.filter((s) => s.botId === bot.id);
+    const runningSchedulesCount = botSchedules.filter((s) => Boolean(s.runningRunId)).length;
+    const enabledSchedulesCount = botSchedules.filter((s) => s.enabled).length;
+    const scheduleTooltip =
+      botSchedules.length > 0
+        ? botSchedules
+            .slice(0, 4)
+            .map(
+              (s) =>
+                `${s.runningRunId ? '● 执行中' : s.enabled ? '✓ 启用' : '⏸ 暂停'} · ${s.title}（${s.scheduleSummary}）`,
+            )
+            .join('\n')
+        : '';
+
     return (
       <div
         key={bot.id}
@@ -140,6 +159,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <ShieldAlert className="w-2.5 h-2.5 text-amber-600" />
                   <span>待审批</span>
                 </span>
+              )}
+              {(runningSchedulesCount > 0 || enabledSchedulesCount > 0) && (
+                <Hint label={scheduleTooltip}>
+                  <button
+                    type="button"
+                    aria-label={`${bot.name} 的定时任务`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectBot(bot.id);
+                      onOpenSchedulesForBot?.(bot.id);
+                      onCloseMobile?.();
+                    }}
+                    className={`flex flex-shrink-0 items-center gap-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-medium border tabular-nums cursor-pointer transition-colors ${
+                      runningSchedulesCount > 0
+                        ? 'bg-blue-100 text-blue-800 border-blue-200'
+                        : 'bg-white/80 text-zinc-600 border-zinc-200/90 hover:border-zinc-300'
+                    }`}
+                  >
+                    <CalendarClock className="w-2.5 h-2.5 flex-shrink-0" />
+                    <span>{runningSchedulesCount > 0 ? `${runningSchedulesCount}运行` : enabledSchedulesCount}</span>
+                  </button>
+                </Hint>
               )}
             </div>
             {running && (
@@ -295,6 +336,38 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
                 )}
               </div>
+              {(() => {
+                const activeScheds = schedules.filter((s) => s.botId === activeBot.id);
+                const runCnt = activeScheds.filter((s) => Boolean(s.runningRunId)).length;
+                const enCnt = activeScheds.filter((s) => s.enabled).length;
+                if (activeScheds.length === 0) return null;
+                return (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenSchedulesForBot?.(activeBot.id);
+                      onCloseMobile?.();
+                    }}
+                    className={`mt-0.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] border tabular-nums transition-colors cursor-pointer ${
+                      runCnt > 0
+                        ? 'bg-blue-50 text-blue-700 border-blue-200/80 font-medium'
+                        : enCnt > 0
+                          ? 'bg-emerald-50/80 text-emerald-700 border-emerald-200/70 hover:bg-emerald-50 font-medium'
+                          : 'bg-white/80 text-zinc-500 border-zinc-200/80 hover:text-zinc-700'
+                    }`}
+                  >
+                    <CalendarClock className="w-2.5 h-2.5" />
+                    <span>
+                      {runCnt > 0
+                        ? `定时任务 · ${runCnt} 执行中`
+                        : enCnt > 0
+                          ? `定时任务 · ${enCnt} 启用`
+                          : `定时任务 · ${activeScheds.length} 已暂停`}
+                    </span>
+                  </button>
+                );
+              })()}
             </div>
           ) : (
             <div className="text-xs text-zinc-400 py-4">暂无智能体</div>

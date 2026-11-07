@@ -27,7 +27,7 @@ import { savePluginsFile } from '../domain/plugins.js';
 import type { PluginsFile } from '../domain/plugins.js';
 import { saveSecurityPolicy } from '../domain/security.js';
 import type { SecurityPolicy } from '../domain/security.js';
-import type { BotConfig, BoardTask, GlobalChange, TaskStatus } from '../domain/types.js';
+import type { BotConfig, BoardTask, GlobalChange, ScheduledTask, ScheduledTaskRun, TaskStatus } from '../domain/types.js';
 import { executionConversationId } from '../domain/types.js';
 import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
 import { MemoryStore } from '../memory/store.js';
@@ -42,6 +42,7 @@ import { createMigrations } from './migrations.js';
 import { AppThread, AppThreadIndex } from './docs.js';
 import type { ThreadDoc } from './docs.js';
 import { EventBus } from './events.js';
+import { SchedulerService, type CreateScheduledTaskInput, type UpdateScheduledTaskPatch } from './scheduler.js';
 import { WorkService } from './work.js';
 import { conversationIdOf, conversationKey, entryIdOf } from './ids.js';
 import { ModelManager } from './models.js';
@@ -174,6 +175,8 @@ export class Platform {
   private readonly live: ReturnType<typeof createLiveView>;
   /** Board + harness-task domain (D48, step 1): the logic lives in `work.ts`, `Platform` only delegates. */
   private readonly work: WorkService;
+  /** Per-bot scheduled tasks & durable worker runner (`scheduler.ts`). */
+  readonly scheduler: SchedulerService;
   private readonly migrations: ReturnType<typeof createMigrations>;
   private readonly approvals: ReturnType<typeof createApprovals>;
   private services!: PluginServices;
@@ -214,6 +217,26 @@ export class Platform {
       whoIs: (conversationId) => this.whoIs(conversationId),
       ensureDmThread: (botId) => this.ensureDmThread(botId),
       refreshBeforeDispatch: (conversationId) => this.refreshBeforeDispatch(conversationId),
+    });
+    this.scheduler = new SchedulerService({
+      db: this.db,
+      store: this.store,
+      events: this.events,
+      harness: () => this.harness,
+      ensureDmThread: (botId) => this.ensureDmThread(botId),
+      ensureHome: (botId) => this.ensureHome(botId),
+      subscribe: (conversationId) => this.subscribe(conversationId),
+      archiveThread: (conversationId, archived) => this.archiveThread(conversationId, archived),
+      refreshBeforeDispatch: (conversationId) => this.refreshBeforeDispatch(conversationId),
+      liveFailure: async (conversationId) => (await this.liveState(conversationId)).failure,
+      createTaskWorkerConversation: (input) => this.createTaskWorkerConversation(input),
+      abortConversation: async (conversationId) => {
+        const conv = await this.harness.conversation(conversationIdOf(conversationId), ctx);
+        if (conv) {
+          this.releaseApprovals(conversationId);
+          await conv.abort(ctx, { background: true });
+        }
+      },
     });
   }
 
@@ -317,7 +340,7 @@ export class Platform {
     // SAFETY: an extension with only `tasks` is a valid Extension; the cast only satisfies the tool generic.
     const assignmentExtension = {
       name: 'assignments',
-      tasks: [this.assignmentTask, this.memoryDistillTask],
+      tasks: [this.assignmentTask, this.memoryDistillTask, this.scheduler.runTask],
     } as unknown as Extension;
     this.registry.install(assignmentExtension);
 
@@ -369,6 +392,9 @@ export class Platform {
         for (const task of this.db.listTasks({ limit: 100_000 })) {
           if (task.conversationId) live.add(task.conversationId);
           if (task.workerConversationId) live.add(task.workerConversationId);
+        }
+        for (const run of this.db.listScheduledTaskRuns({ limit: 5_000 })) {
+          if (run.workerConversationId) live.add(run.workerConversationId);
         }
         return live;
       },
@@ -422,9 +448,11 @@ export class Platform {
     // A board row must never outlive the harness task behind it: two stale `running` rows already fill
     // `runtime.concurrency` and lock the bot out of new work. Idempotent; a failure here only warns.
     await this.reconcileBoardTasks();
+    await this.scheduler.reconcileScheduledTasks();
     // Housekeeping, not readiness: `applyRetention` never throws (it warns per step), so a full disk or a
     // locked table cannot keep the platform from starting — the same rule the reconciliation above follows.
     await this.applyRetention();
+    this.scheduler.start();
 
     this.harness.closed.then((end) => {
       if (end.kind === 'failed') log.error('harness failed', end.error);
@@ -433,6 +461,7 @@ export class Platform {
   }
 
   async stop(): Promise<void> {
+    this.scheduler.stop();
     for (const subscription of this.subscriptions.values()) subscription.stop();
     this.subscriptions.clear();
     this.live.clearContextTokens();
@@ -507,6 +536,15 @@ export class Platform {
       driverTask: (conversationId) => platform.driverTask(conversationId),
       announceTask: (taskId, input) => platform.announceTask(taskId, input),
       scheduleTaskMemoryDistill: (taskId) => platform.scheduleTaskMemoryDistill(taskId),
+      listScheduledTasks: (botId) => platform.listScheduledTasks(botId),
+      listScheduledTaskRuns: (scheduleId, limit) => platform.listScheduledTaskRuns(scheduleId, limit),
+      createScheduledTask: (input) => platform.createScheduledTask(input),
+      updateScheduledTask: (id, patch, actorBotId) => platform.updateScheduledTask(id, patch, actorBotId),
+      pauseScheduledTask: (id, actorBotId) => platform.pauseScheduledTask(id, actorBotId),
+      resumeScheduledTask: (id, actorBotId) => platform.resumeScheduledTask(id, actorBotId),
+      triggerScheduledTaskNow: (id, actorBotId) => platform.triggerScheduledTaskNow(id, actorBotId),
+      cancelScheduledTaskRun: (id, actorBotId) => platform.cancelScheduledTaskRun(id, actorBotId),
+      deleteScheduledTask: (id, actorBotId) => platform.deleteScheduledTask(id, actorBotId),
     };
   }
 
@@ -554,7 +592,14 @@ export class Platform {
         const matching = allTasks.find(
           (t) => t.conversationId === conversationId || t.workerConversationId === conversationId,
         );
-        if (matching?.toBotId) botId = matching.toBotId;
+        if (matching?.toBotId) {
+          botId = matching.toBotId;
+        } else {
+          const matchingRun = this.db
+            .listScheduledTaskRuns({ limit: 100 })
+            .find((r) => r.workerConversationId === conversationId);
+          if (matchingRun?.botId) botId = matchingRun.botId;
+        }
       }
     }
     const bot = this.store.getBot(botId);
@@ -2004,9 +2049,80 @@ export class Platform {
   botStatuses(): Record<string, 'idle' | 'busy'> {
     const statuses: Record<string, 'idle' | 'busy'> = {};
     for (const bot of this.store.listBots()) {
-      statuses[bot.id] = this.db.countRunning(bot.id) > 0 ? 'busy' : 'idle';
+      statuses[bot.id] =
+        this.db.countRunning(bot.id) > 0 || this.db.countRunningSchedules(bot.id) > 0 ? 'busy' : 'idle';
     }
     return statuses;
+  }
+
+  // --------------------------------------------------------- scheduled tasks
+  listScheduledTasks(botId?: string): ScheduledTask[] {
+    return this.scheduler.list(botId);
+  }
+
+  getScheduledTask(id: string): ScheduledTask | undefined {
+    return this.scheduler.get(id);
+  }
+
+  listScheduledTaskRuns(scheduleId: string, limit = 30): ScheduledTaskRun[] {
+    return this.scheduler.listRuns(scheduleId, limit);
+  }
+
+  getScheduledTaskRun(runId: string): ScheduledTaskRun | undefined {
+    return this.scheduler.getRun(runId);
+  }
+
+  createScheduledTask(
+    input: CreateScheduledTaskInput,
+  ): { ok: true; schedule: ScheduledTask } | { ok: false; message: string } {
+    return this.scheduler.create(input);
+  }
+
+  updateScheduledTask(
+    id: string,
+    patch: UpdateScheduledTaskPatch,
+    actorBotId?: string,
+  ): { ok: true; schedule: ScheduledTask } | { ok: false; message: string } {
+    return this.scheduler.update(id, patch, actorBotId);
+  }
+
+  pauseScheduledTask(
+    id: string,
+    actorBotId?: string,
+  ): Promise<{ ok: true; schedule: ScheduledTask } | { ok: false; message: string }> {
+    return this.scheduler.pause(id, actorBotId);
+  }
+
+  resumeScheduledTask(
+    id: string,
+    actorBotId?: string,
+  ): Promise<{ ok: true; schedule: ScheduledTask } | { ok: false; message: string }> {
+    return this.scheduler.resume(id, actorBotId);
+  }
+
+  triggerScheduledTaskNow(
+    id: string,
+    actorBotId?: string,
+  ): Promise<{ ok: true; schedule: ScheduledTask; run: ScheduledTaskRun } | { ok: false; message: string }> {
+    return this.scheduler.triggerNow(id, actorBotId);
+  }
+
+  cancelScheduledTaskRun(
+    id: string,
+    actorBotId?: string,
+  ): Promise<{ ok: true; schedule: ScheduledTask; message: string } | { ok: false; message: string }> {
+    return this.scheduler.cancelCurrentRun(id, actorBotId);
+  }
+
+  deleteScheduledTask(
+    id: string,
+    actorBotId?: string,
+  ): Promise<{ ok: true; message: string } | { ok: false; message: string }> {
+    return this.scheduler.delete(id, actorBotId);
+  }
+
+  deleteScheduledTasksForBot(botId: string): Promise<number> {
+    return this.scheduler.deleteForBot(botId);
   }
 
   get harnessInstance(): Harness {
@@ -2051,10 +2167,14 @@ export class Platform {
     step('approvals', () => {
       result.approvals = this.db.pruneTerminalApprovals();
     });
-    if (result.chunks || result.audit || result.approvals) {
+    let scheduleRuns = 0;
+    step('scheduleRuns', () => {
+      scheduleRuns = this.db.pruneScheduledTaskRuns();
+    });
+    if (result.chunks || result.audit || result.approvals || scheduleRuns) {
       log.info(
         `retention: pruned ${result.chunks} chunk(s) across ${conversations} conversation(s), ` +
-          `${result.audit} audit row(s), ${result.approvals} approval(s)`,
+          `${result.audit} audit row(s), ${result.approvals} approval(s), ${scheduleRuns} scheduled run(s)`,
       );
     }
     return result;

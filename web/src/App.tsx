@@ -10,7 +10,17 @@ import { CreateBotModal } from './components/CreateBotModal';
 import { GroupNameModal } from './components/GroupNameModal';
 import { CloneBotModal } from './components/CloneBotModal';
 import { TopicHistoryDialog } from './components/TopicHistoryDialog';
-import { api, postMessage, renameGroup } from './lib/api';
+import {
+  api,
+  cancelScheduleRun,
+  createSchedule,
+  deleteSchedule,
+  postMessage,
+  renameGroup,
+  runScheduleNow,
+  updateSchedule,
+  type ScheduleDraftPayload,
+} from './lib/api';
 import { classifyFile, displayMessage } from './lib/attachments';
 import {
   BotConfig,
@@ -18,6 +28,7 @@ import {
   ThreadEntry,
   LiveStateView,
   BoardTask,
+  ScheduledTask,
   ApprovalRequest,
   BootstrapData,
   BotTemplateSummary,
@@ -72,6 +83,9 @@ export default function App() {
   const [transcriptTruncated, setTranscriptTruncated] = useState(false);
   const [liveState, setLiveState] = useState<LiveStateView | null>(null);
   const [tasks, setTasks] = useState<BoardTask[]>([]);
+  const [schedules, setSchedules] = useState<ScheduledTask[]>([]);
+  const [defaultTimezone, setDefaultTimezone] = useState<string>('');
+  const [focusSchedulesSeq, setFocusSchedulesSeq] = useState(0);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   
@@ -107,6 +121,8 @@ export default function App() {
       setTemplates(data.templates || []);
       setAvailableModels(data.models || []);
       setBotStatuses(data.statuses || {});
+      if (Array.isArray(data.schedules)) setSchedules(data.schedules);
+      if (data.defaultTimezone) setDefaultTimezone(data.defaultTimezone);
       if (data.settings?.compaction) setCompaction(data.settings.compaction);
       if (data.settings?.values) setGlobalSettingsValues(data.settings.values);
 
@@ -294,6 +310,32 @@ export default function App() {
 
     es.addEventListener('approval', () => {
       loadTasksAndApprovals();
+    });
+
+    es.addEventListener('schedule', (e: MessageEvent) => {
+      try {
+        const data = JSON.parse(e.data) as {
+          botId?: string;
+          schedule?: ScheduledTask;
+          deletedId?: string;
+        };
+        if (data.deletedId) {
+          setSchedules((prev) => prev.filter((item) => item.id !== data.deletedId));
+          return;
+        }
+        if (data.schedule) {
+          const next = data.schedule;
+          setSchedules((prev) => {
+            const idx = prev.findIndex((item) => item.id === next.id);
+            if (idx === -1) return [next, ...prev];
+            const copy = [...prev];
+            copy[idx] = next;
+            return copy;
+          });
+        }
+      } catch (err) {
+        console.error('Error parsing schedule event:', err);
+      }
     });
 
     // 全局变更（D45）：别的窗口改了 Bot / 群组 / 全局设置，服务端在同一条连接上发一条 `global`。
@@ -609,6 +651,7 @@ export default function App() {
       });
       const remaining = bots.filter((b) => b.id !== botId);
       setBots(remaining);
+      setSchedules((prev) => prev.filter((s) => s.botId !== botId));
       // Mirror the new list into the ref immediately: a response that was already in flight must not see the
       // pre-delete list (the ref does not affect rendering, so this is not a second render).
       botsRef.current = remaining;
@@ -627,6 +670,7 @@ export default function App() {
           // 右侧看板/待审批列表也一起清：它们来自全局接口（`/api/tasks`、`/api/approvals`），不会随 Bot 删除
           // 自动消失；而 SSE 断开之后 `task` / `approval` 事件也不会再来刷新它们。
           setTasks([]);
+          setSchedules([]);
           setApprovals([]);
         }
       }
@@ -662,6 +706,65 @@ export default function App() {
     }
   };
 
+  // 定时任务操作
+  const upsertLocalSchedule = useCallback((item: ScheduledTask) => {
+    setSchedules((prev) => {
+      const idx = prev.findIndex((s) => s.id === item.id);
+      if (idx === -1) return [item, ...prev];
+      const copy = [...prev];
+      copy[idx] = item;
+      return copy;
+    });
+  }, []);
+
+  const handleSaveSchedule = useCallback(
+    async (payload: ScheduleDraftPayload, existingId?: string) => {
+      if (existingId) {
+        const saved = await updateSchedule(existingId, payload);
+        upsertLocalSchedule(saved);
+        return;
+      }
+      if (!payload.botId || !payload.title || !payload.prompt) return;
+      const created = await createSchedule({
+        ...payload,
+        botId: payload.botId,
+        title: payload.title,
+        prompt: payload.prompt,
+      });
+      upsertLocalSchedule(created);
+    },
+    [upsertLocalSchedule],
+  );
+
+  const handleToggleScheduleEnabled = useCallback(
+    async (schedule: ScheduledTask, enabled: boolean) => {
+      const saved = await updateSchedule(schedule.id, { enabled });
+      upsertLocalSchedule(saved);
+    },
+    [upsertLocalSchedule],
+  );
+
+  const handleRunScheduleNow = useCallback(
+    async (scheduleId: string) => {
+      const res = await runScheduleNow(scheduleId);
+      if (res.schedule) upsertLocalSchedule(res.schedule);
+    },
+    [upsertLocalSchedule],
+  );
+
+  const handleCancelScheduleRun = useCallback(
+    async (scheduleId: string) => {
+      const res = await cancelScheduleRun(scheduleId);
+      if (res.schedule) upsertLocalSchedule(res.schedule);
+    },
+    [upsertLocalSchedule],
+  );
+
+  const handleDeleteSchedule = useCallback(async (scheduleId: string) => {
+    await deleteSchedule(scheduleId);
+    setSchedules((prev) => prev.filter((s) => s.id !== scheduleId));
+  }, []);
+
   /** 话题列表只有 App 拉：Sidebar 渲染它，查看器用同一个对象，避免两处各 fetch 一份。 */
   const loadTopics = useCallback(async () => {
     if (!conversationId) {
@@ -695,11 +798,14 @@ export default function App() {
   const openTopicNextId = openTopicIndex >= 0 ? topics[openTopicIndex + 1]?.id ?? null : null;
 
   const activeBot = bots.find((b) => b.id === activeBotId) || null;
-  // 正在跑任务的 Bot：任务列表在 SSE 的 `task` 事件里重载，所以这里派生出来就是实时的。
-  const runningBotIds = useMemo(
-    () => new Set(tasks.filter((t) => t.status === 'running').map((t) => t.toBotId)),
-    [tasks],
-  );
+  // 正在跑任务的 Bot：任务列表在 SSE 的 `task` 事件里重载，定时任务运行状态也实时推送。
+  const runningBotIds = useMemo(() => {
+    const ids = new Set(tasks.filter((t) => t.status === 'running').map((t) => t.toBotId));
+    for (const s of schedules) {
+      if (s.runningRunId) ids.add(s.botId);
+    }
+    return ids;
+  }, [tasks, schedules]);
 
   // 计算当前 Bot 的「展示思考过程」有效值：Bot override 优先，其次全局，默认 true。
   const activeShowThinking = useMemo(() => {
@@ -731,11 +837,16 @@ export default function App() {
           runningBotIds={runningBotIds}
           isLiveRunning={Boolean(liveState?.running)}
           approvals={approvals}
+          schedules={schedules}
           mobileOpen={mobileMenuOpen}
           onCloseMobile={() => setMobileMenuOpen(false)}
           onSelectBot={(botId) => {
             setActiveBotId(botId);
             setMobileMenuOpen(false);
+          }}
+          onOpenSchedulesForBot={(botId) => {
+            setActiveBotId(botId);
+            setFocusSchedulesSeq((n) => n + 1);
           }}
           onOpenSettings={() => setSettingsOpen(true)}
           onCreateBot={() => setCreateBotOpen(true)}
@@ -757,6 +868,9 @@ export default function App() {
           transcriptTruncated={transcriptTruncated}
           liveState={liveState}
           tasks={tasks}
+          schedules={schedules}
+          defaultTimezone={defaultTimezone}
+          focusSchedulesSeq={focusSchedulesSeq}
           approvals={approvals}
           showThinking={activeShowThinking}
           showTools={activeShowTools}
@@ -768,6 +882,11 @@ export default function App() {
             setMobileMenuOpen(false);
           }}
           onUpdateBot={handleUpdateBot}
+          onSaveSchedule={handleSaveSchedule}
+          onToggleScheduleEnabled={handleToggleScheduleEnabled}
+          onRunScheduleNow={handleRunScheduleNow}
+          onCancelScheduleRun={handleCancelScheduleRun}
+          onDeleteSchedule={handleDeleteSchedule}
           onSteerQueue={handleSteerQueue}
           onInterruptQueue={handleInterruptQueue}
           onCancelQueue={handleCancelQueue}

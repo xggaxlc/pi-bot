@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { AlertCircle, ChevronDown, ListChecks, MessageSquareText, RefreshCw, StickyNote, Wrench, X } from 'lucide-react';
+import { AlertCircle, CalendarClock, ChevronDown, ListChecks, MessageSquareText, RefreshCw, StickyNote, Wrench, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { MessageRenderer } from './MessageRenderer';
 import type { BotConfig, HistoryPage, ThreadEntry, Topic } from '../types';
@@ -227,6 +227,9 @@ const summaryOf = (entry: ThreadEntry): { icon: React.ComponentType<{ className?
   }
   if (entry.role === 'task-card') {
     return { icon: ListChecks, text: entry.text || entry.taskId || '任务' };
+  }
+  if (entry.role === 'scheduled-report') {
+    return { icon: CalendarClock, text: `定时任务「${entry.title || '计划'}」· ${entry.text}` };
   }
   return { icon: StickyNote, text: entry.text };
 };

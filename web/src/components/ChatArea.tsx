@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { BotConfig, ModelInfo, ThreadEntry, LiveStateView, BoardTask, ApprovalRequest, SendMode, ThreadAttachment } from '../types';
+import { BotConfig, ModelInfo, ThreadEntry, LiveStateView, BoardTask, ApprovalRequest, SendMode, ThreadAttachment, ScheduledTask } from '../types';
+import type { ScheduleDraftPayload } from '../lib/api';
 import { BotAvatarIcon } from './BotAvatarIcon';
 import { MessageRenderer } from './MessageRenderer';
 import { BotHandoffBanner } from './BotHandoffBanner';
@@ -15,12 +16,16 @@ import { ImageLightbox } from './ImageLightbox';
 import { ContextRing } from './ContextRing';
 import { SafetyApprovalCard } from './SafetyApprovalCard';
 import { RightTaskPanel } from './RightTaskPanel';
+import { ScheduleTaskModal } from './ScheduleTaskModal';
+import { ScheduleRunsDialog } from './ScheduleRunsDialog';
 import type { TopicsPanelData } from './TopicList';
 import { collapsesIntoDispatchCard, isDispatchFailure, isDispatchToolEntry } from '../lib/dispatchCollapse';
 import {
   Send,
   MessageSquarePlus,
   CheckCircle2,
+  AlertCircle,
+  CalendarClock,
   ArrowDown,
   ChevronDown,
   ChevronRight,
@@ -63,12 +68,21 @@ interface ChatAreaProps {
   transcriptTruncated?: boolean;
   liveState: LiveStateView | null;
   tasks: BoardTask[];
+  schedules?: ScheduledTask[];
+  defaultTimezone?: string;
+  /** 外部（如左侧栏点击定时任务徽章）请求展开右侧定时任务面板的自增信号。 */
+  focusSchedulesSeq?: number;
   approvals?: ApprovalRequest[];
   onOpenMobileMenu?: () => void;
   onSendMessage: (text: string, mode?: SendMode, files?: File[]) => Promise<void>;
   onResetThread: () => Promise<void>;
   onSelectBot: (botId: string) => void;
   onUpdateBot: (botId: string, patch: Partial<BotConfig>) => Promise<void>;
+  onSaveSchedule?: (payload: ScheduleDraftPayload, existingId?: string) => Promise<void>;
+  onToggleScheduleEnabled?: (schedule: ScheduledTask, enabled: boolean) => Promise<void>;
+  onRunScheduleNow?: (scheduleId: string) => Promise<void>;
+  onCancelScheduleRun?: (scheduleId: string) => Promise<void>;
+  onDeleteSchedule?: (scheduleId: string) => Promise<void>;
   onSteerQueue?: (submissionId: string) => Promise<void>;
   onInterruptQueue?: (submissionId: string) => Promise<void>;
   onCancelQueue?: (submissionId: string) => Promise<void>;
@@ -94,12 +108,20 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   transcriptTruncated = false,
   liveState,
   tasks,
+  schedules = [],
+  defaultTimezone,
+  focusSchedulesSeq = 0,
   approvals = [],
   onOpenMobileMenu,
   onSendMessage,
   onResetThread,
   onSelectBot,
   onUpdateBot,
+  onSaveSchedule,
+  onToggleScheduleEnabled,
+  onRunScheduleNow,
+  onCancelScheduleRun,
+  onDeleteSchedule,
   onSteerQueue,
   onInterruptQueue,
   onCancelQueue,
@@ -123,7 +145,44 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [previewCompaction, setPreviewCompaction] = useState<ThreadEntry | null>(null);
   /** 被手点关掉的那条压缩失败（按 error 文本记住，换一条失败会重新出现）。 */
   const [dismissedCompactionError, setDismissedCompactionError] = useState<string | null>(null);
-  const [rightPanelOpen, setRightPanelOpen] = useState(false);
+  const [rightPanelOpen, setRightPanelOpen] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('pi-right-inspector-open');
+      if (saved !== null) return saved === 'true';
+    } catch {
+      // ignore
+    }
+    return typeof window !== 'undefined' && window.innerWidth >= 1100;
+  });
+  const updateRightPanelOpen = (next: boolean) => {
+    setRightPanelOpen(next);
+    try {
+      localStorage.setItem('pi-right-inspector-open', String(next));
+    } catch {
+      // ignore
+    }
+  };
+  const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
+  const [editingSchedule, setEditingSchedule] = useState<ScheduledTask | null>(null);
+  const [runsDialogTarget, setRunsDialogTarget] = useState<{ scheduleId: string; runId?: string | null } | null>(null);
+
+  const openSchedulesInspector = () => {
+    try {
+      localStorage.setItem('pi-inspector-section-scheduled-tasks', 'true');
+    } catch {
+      // ignore
+    }
+    updateRightPanelOpen(true);
+    setTimeout(() => {
+      document.getElementById('inspector-scheduled-tasks')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 60);
+  };
+
+  useEffect(() => {
+    if (focusSchedulesSeq > 0) {
+      openSchedulesInspector();
+    }
+  }, [focusSchedulesSeq]);
   // 「新话题」二次确认：手机端按钮只露图标，一跳就把上下文清掉代价太大。
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   /** 重置请求进行中：只驱动 ConfirmDialog 的 loading（转圈 + 按钮 disabled），与弹窗开关无关。 */
@@ -189,6 +248,16 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         .sort((a, b) => b.createdAt - a.createdAt)
         .slice(0, 5)
     : [];
+
+  const activeBotSchedules = useMemo(
+    () => (activeBot ? schedules.filter((s) => s.botId === activeBot.id) : []),
+    [schedules, activeBot],
+  );
+  const enabledBotSchedulesCount = activeBotSchedules.filter((s) => s.enabled).length;
+  const runningBotSchedulesCount = activeBotSchedules.filter((s) => Boolean(s.runningRunId)).length;
+  const runsDialogSchedule = runsDialogTarget
+    ? schedules.find((s) => s.id === runsDialogTarget.scheduleId) ?? null
+    : null;
 
   const distanceToBottom = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight;
 
@@ -597,6 +666,42 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           )}
 
           {activeBot && (
+            <Hint
+              label={
+                runningBotSchedulesCount > 0
+                  ? `${runningBotSchedulesCount} 个定时任务正在后台执行 · 点击在侧边栏查看`
+                  : enabledBotSchedulesCount > 0
+                    ? `当前启用 ${enabledBotSchedulesCount} 个定时任务 · 点击在侧边栏查看与管理`
+                    : '查看或新建当前 Bot 的定时任务'
+              }
+            >
+              <button
+                type="button"
+                aria-label="查看当前 Bot 的定时任务"
+                onClick={openSchedulesInspector}
+                className={`flex items-center gap-1 px-2 sm:px-2.5 py-1 text-xs rounded-lg transition-colors cursor-pointer tabular-nums ${
+                  runningBotSchedulesCount > 0
+                    ? 'bg-blue-50 text-blue-700 border border-blue-200/80'
+                    : enabledBotSchedulesCount > 0
+                      ? 'bg-emerald-50/80 text-emerald-700 border border-emerald-200/70 hover:bg-emerald-50'
+                      : 'text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100'
+                }`}
+              >
+                <CalendarClock className="w-3.5 h-3.5 flex-shrink-0" />
+                <span className="hidden sm:inline">定时</span>
+                {(enabledBotSchedulesCount > 0 || runningBotSchedulesCount > 0) && (
+                  <span className="font-semibold">
+                    {runningBotSchedulesCount > 0 ? `${runningBotSchedulesCount} 运行` : enabledBotSchedulesCount}
+                  </span>
+                )}
+                {runningBotSchedulesCount > 0 && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse" />
+                )}
+              </button>
+            </Hint>
+          )}
+
+          {activeBot && (
             <Hint label="清空当前上下文并开启新话题（需确认）">
               <button
                 type="button"
@@ -615,7 +720,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             <button
               aria-label={rightPanelOpen ? '折叠检查器面板' : '展开检查器面板'}
               type="button"
-              onClick={() => setRightPanelOpen(!rightPanelOpen)}
+              onClick={() => updateRightPanelOpen(!rightPanelOpen)}
               className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer relative ${
                 rightPanelOpen
                   ? 'bg-zinc-200/90 text-zinc-900 shadow-2xs'
@@ -623,7 +728,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               }`}
             >
               <PanelRight className="w-4 h-4" />
-              {tasks.filter((t) => t.status === 'running').length > 0 && (
+              {(tasks.filter((t) => t.status === 'running').length > 0 || runningBotSchedulesCount > 0) && (
                 <span className="w-1.5 h-1.5 rounded-full bg-blue-500 absolute top-1 right-1" />
               )}
             </button>
@@ -816,6 +921,93 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                           </span>
                         </button>
                       </Hint>
+                    </div>
+                  </div>
+                );
+              }
+
+              // Structured scheduled task completion notification (`app.scheduled-report`):
+              // rendered strictly from structured fields without any text regex.
+              if (entry.role === 'scheduled-report') {
+                const reportKey = entry.id || String(index);
+                const isExpanded = expandedReports[reportKey] ?? false;
+                const isFailed = entry.status === 'failed' || entry.status === 'timeout';
+                const statusBadge =
+                  entry.status === 'completed'
+                    ? { label: '已完成', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200/80' }
+                    : entry.status === 'timeout'
+                      ? { label: '执行超时', cls: 'bg-amber-50 text-amber-700 border-amber-200/80' }
+                      : entry.status === 'cancelled'
+                        ? { label: '已取消', cls: 'bg-zinc-100 text-zinc-600 border-zinc-200' }
+                        : { label: '执行失败', cls: 'bg-rose-50 text-rose-700 border-rose-200/80' };
+                const linkedSchedule = entry.scheduleId
+                  ? schedules.find((s) => s.id === entry.scheduleId)
+                  : undefined;
+
+                return (
+                  <div key={reportKey} className="my-2 pl-10 max-w-xl">
+                    <div
+                      className={`rounded-xl border overflow-hidden text-xs shadow-2xs ${
+                        isFailed
+                          ? 'border-rose-200/80 bg-rose-50/40'
+                          : 'border-zinc-200/90 bg-white'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 px-3 py-2">
+                        <button
+                          type="button"
+                          onClick={() => toggleReport(reportKey)}
+                          className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                        >
+                          {isFailed ? (
+                            <AlertCircle className="w-3.5 h-3.5 text-rose-600 flex-shrink-0" />
+                          ) : (
+                            <CalendarClock className="w-3.5 h-3.5 text-emerald-600 flex-shrink-0" />
+                          )}
+                          <span className="font-medium text-zinc-900 truncate">
+                            定时任务：{entry.title || '未命名计划'}
+                          </span>
+                          <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-medium border flex-shrink-0 ${statusBadge.cls}`}>
+                            {statusBadge.label}
+                          </span>
+                          {entry.scheduleSummary && (
+                            <span className="hidden sm:inline text-[10.5px] text-zinc-400 truncate">
+                              · {entry.scheduleSummary}
+                            </span>
+                          )}
+                        </button>
+
+                        <div className="flex items-center gap-2 text-[11px] text-zinc-400 flex-shrink-0">
+                          {linkedSchedule && (
+                            <button
+                              type="button"
+                              onClick={() => setRunsDialogTarget({ scheduleId: linkedSchedule.id, runId: entry.runId })}
+                              className="text-zinc-600 hover:text-zinc-900 hover:underline font-medium cursor-pointer"
+                            >
+                              执行记录
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => toggleReport(reportKey)}
+                            className="flex items-center gap-0.5 hover:text-zinc-700 cursor-pointer"
+                          >
+                            <span>{isExpanded ? '收起' : '展开'}</span>
+                            {isExpanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                          </button>
+                        </div>
+                      </div>
+
+                      {isExpanded && (
+                        <div className="p-3 bg-zinc-50/60 border-t border-zinc-100 text-zinc-800 text-xs max-h-64 overflow-y-auto">
+                          <MessageRenderer
+                            content={entry.text}
+                            allBots={allBots}
+                            onSelectBot={onSelectBot}
+                            showThinking={showThinking}
+                          />
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -1279,11 +1471,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       </div>
     </div>
 
-    {/* 右侧折叠面板 (Inspector: 底座监控、活跃任务、历史话题、记忆与能力) */}
+    {/* 右侧折叠面板 (Inspector: 底座监控、定时任务、活跃任务、历史话题、记忆与能力) */}
     <RightTaskPanel
       open={rightPanelOpen}
-      onClose={() => setRightPanelOpen(false)}
+      onClose={() => updateRightPanelOpen(false)}
       tasks={tasks}
+      schedules={schedules}
       allBots={allBots}
       activeBot={activeBot}
       liveState={liveState}
@@ -1293,9 +1486,49 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         setCurrentHandoffTask(task);
         setHandoffOpen(true);
       }}
+      onCreateSchedule={() => {
+        setEditingSchedule(null);
+        setScheduleModalOpen(true);
+      }}
+      onEditSchedule={(schedule) => {
+        setEditingSchedule(schedule);
+        setScheduleModalOpen(true);
+      }}
+      onOpenScheduleRuns={(schedule) => {
+        setRunsDialogTarget({ scheduleId: schedule.id, runId: null });
+      }}
+      onToggleScheduleEnabled={onToggleScheduleEnabled}
+      onRunScheduleNow={onRunScheduleNow}
+      onCancelScheduleRun={onCancelScheduleRun}
+      onDeleteSchedule={onDeleteSchedule}
       topicsPanel={topicsPanel}
     />
   </div>
+
+  {/* 新建 / 编辑定时任务弹窗 */}
+      <ScheduleTaskModal
+        open={scheduleModalOpen}
+        onOpenChange={setScheduleModalOpen}
+        bot={activeBot}
+        editingSchedule={editingSchedule}
+        defaultTimezone={defaultTimezone}
+        onSave={async (payload, existingId) => {
+          await onSaveSchedule?.(payload, existingId);
+        }}
+      />
+
+      {/* 定时任务历史运行记录与后台日志弹窗 */}
+      <ScheduleRunsDialog
+        open={runsDialogSchedule !== null}
+        onOpenChange={(next) => {
+          if (!next) setRunsDialogTarget(null);
+        }}
+        schedule={runsDialogSchedule}
+        initialRunId={runsDialogTarget?.runId ?? null}
+        allBots={allBots}
+        onSelectBot={onSelectBot}
+        onRunNow={onRunScheduleNow}
+      />
 
   {/* 跨智能体消息往来弹窗 */}
       <BotHandoffDialog
