@@ -5,7 +5,8 @@ import { Hint } from './Tooltip';
 import type { TopicsPanelData } from './TopicList';
 import { RuntimeSection } from './inspector/RuntimeSection';
 import { ScheduledTasksSection } from './inspector/ScheduledTasksSection';
-import { ActiveTasksSection } from './inspector/ActiveTasksSection';
+import { SubagentsSection } from './inspector/SubagentsSection';
+import { CollaborationsSection } from './inspector/CollaborationsSection';
 import { TopicsSection } from './inspector/TopicsSection';
 import { CapabilitiesSection } from './inspector/CapabilitiesSection';
 
@@ -77,7 +78,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
                 检查器 (Inspector)
               </h3>
               <span className="text-[10px] text-zinc-400 mt-0.5 block">
-                协作 · 定时任务 · 运行监控 · 归档与能力
+                子 Agent · 协作 · 定时任务 · 监控与能力
               </span>
             </div>
           </div>
@@ -96,15 +97,23 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
 
         {/* 垂直折叠模块容器 */}
         <div className="flex-1 overflow-y-auto overflow-x-hidden p-3 space-y-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))]">
-          {/* 第 1 位：ActiveTasksSection（协作与子任务 / 协作记录） */}
-          <ActiveTasksSection
+          {/* 第 1 位：SubagentsSection（后台子 Agent / 独立 Worker 线程） */}
+          <SubagentsSection
             tasks={tasks}
             allBots={allBots}
             activeBot={activeBot}
             onSelectTask={onSelectTask}
           />
 
-          {/* 第 2 位：ScheduledTasksSection（当前 Bot 的专属定时任务，保留外层 id="inspector-scheduled-tasks" 锚点） */}
+          {/* 第 2 位：CollaborationsSection（智能体协作 / 跨 Bot 派发） */}
+          <CollaborationsSection
+            tasks={tasks}
+            allBots={allBots}
+            activeBot={activeBot}
+            onSelectTask={onSelectTask}
+          />
+
+          {/* 第 3 位：ScheduledTasksSection（当前 Bot 的专属定时任务，保留外层 id="inspector-scheduled-tasks" 锚点） */}
           <div id="inspector-scheduled-tasks">
             <ScheduledTasksSection
               schedules={schedules}
@@ -127,14 +136,14 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
             />
           </div>
 
-          {/* 第 3 位：RuntimeSection（底座运行与上下文监控） */}
+          {/* 第 4 位：RuntimeSection（底座运行与上下文监控） */}
           <RuntimeSection
             liveState={liveState}
             activeBot={activeBot}
             availableModels={availableModels}
           />
 
-          {/* 第 4 位：TopicsSection（历史话题） */}
+          {/* 第 5 位：TopicsSection（历史话题） */}
           {topicsPanel && (
             <TopicsSection
               topicsPanel={topicsPanel}
@@ -146,7 +155,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
             />
           )}
 
-          {/* 第 5 位：CapabilitiesSection（记忆与能力概览） */}
+          {/* 第 6 位：CapabilitiesSection（记忆与能力概览） */}
           <CapabilitiesSection
             activeBot={activeBot}
             conversationId={conversationId || liveState?.conversationId}

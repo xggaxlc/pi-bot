@@ -1,26 +1,26 @@
 import React, { useState, useMemo } from 'react';
 import {
   AlertCircle,
+  ArrowLeftRight,
   ArrowRight,
   CheckCircle2,
   ChevronDown,
   Clock,
   ExternalLink,
-  Layers,
   Sparkles,
 } from 'lucide-react';
 import type { BoardTask, BotConfig } from '../../types';
 import { BotAvatarIcon } from '../BotAvatarIcon';
 import { InspectorSection } from './InspectorSection';
 
-interface ActiveTasksSectionProps {
+export interface CollaborationsSectionProps {
   tasks: BoardTask[];
   allBots: BotConfig[];
   activeBot: BotConfig | null;
   onSelectTask: (task: BoardTask) => void;
 }
 
-export const ActiveTasksSection: React.FC<ActiveTasksSectionProps> = ({
+export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
   tasks,
   allBots,
   activeBot,
@@ -28,22 +28,25 @@ export const ActiveTasksSection: React.FC<ActiveTasksSectionProps> = ({
 }) => {
   const [showArchived, setShowArchived] = useState(false);
 
-  // 仅保留与当前 Bot 相关的协作任务（发起方 或 接收方）
-  const botTasks = useMemo(() => {
-    if (!activeBot) return tasks;
-    return tasks.filter((t) => t.fromBotId === activeBot.id || t.toBotId === activeBot.id);
+  // 判定规则：跨 Bot 任务（fromBotId !== toBotId），且与当前 Bot 相关
+  const collaborationTasks = useMemo(() => {
+    return tasks.filter((t) => {
+      if (t.fromBotId === t.toBotId) return false;
+      if (!activeBot) return true;
+      return t.fromBotId === activeBot.id || t.toBotId === activeBot.id;
+    });
   }, [tasks, activeBot]);
 
-  // 1. 过滤进行中的活跃协作任务（排队中 或 执行中）
+  // 1. 进行中的跨 Bot 协作任务（排队中 或 执行中）
   const activeTasks = useMemo(
-    () => botTasks.filter((t) => t.status === 'running' || t.status === 'queued'),
-    [botTasks],
+    () => collaborationTasks.filter((t) => t.status === 'running' || t.status === 'queued'),
+    [collaborationTasks],
   );
 
-  // 2. 归档任务（已完成、已失败、已取消、超时）
+  // 2. 归档的跨 Bot 协作任务（已完成、已失败、已取消、超时）
   const archivedTasks = useMemo(
-    () => botTasks.filter((t) => t.status !== 'running' && t.status !== 'queued'),
-    [botTasks],
+    () => collaborationTasks.filter((t) => t.status !== 'running' && t.status !== 'queued'),
+    [collaborationTasks],
   );
 
   const getStatusBadge = (status: BoardTask['status']) => {
@@ -87,7 +90,16 @@ export const ActiveTasksSection: React.FC<ActiveTasksSectionProps> = ({
     }
   };
 
-  const renderTaskCard = (task: BoardTask, isArchive = false) => {
+  const formatRelativeTime = (ts?: number) => {
+    if (!ts) return '';
+    const diffSec = Math.floor((Date.now() - ts) / 1000);
+    if (diffSec < 60) return '刚刚';
+    if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
+    return new Date(ts).toLocaleDateString([], { month: 'numeric', day: 'numeric' });
+  };
+
+  const renderCollabCard = (task: BoardTask, isArchive = false) => {
     const fromBot = allBots.find((b) => b.id === task.fromBotId);
     const toBot = allBots.find((b) => b.id === task.toBotId);
 
@@ -101,6 +113,7 @@ export const ActiveTasksSection: React.FC<ActiveTasksSectionProps> = ({
             : 'bg-white border-zinc-200 hover:border-zinc-300 shadow-2xs hover:shadow-xs'
         }`}
       >
+        {/* 顶部标题与完成状态 */}
         <div className="flex items-start justify-between gap-1.5">
           <h5 className="text-xs font-medium text-zinc-900 leading-snug line-clamp-2 group-hover:text-emerald-700 transition-colors">
             {task.title}
@@ -108,7 +121,7 @@ export const ActiveTasksSection: React.FC<ActiveTasksSectionProps> = ({
           <div className="flex-shrink-0">{getStatusBadge(task.status)}</div>
         </div>
 
-        {/* 智能体流向关系 */}
+        {/* 智能体协作流向 (A ➔ B) */}
         <div className="flex items-center gap-1.5 text-[10.5px] text-zinc-500">
           <div className="flex items-center gap-1 font-medium text-zinc-700 truncate max-w-[90px]">
             <BotAvatarIcon avatar={fromBot?.avatar} name={fromBot?.name || task.fromBotId} size="xs" />
@@ -122,20 +135,23 @@ export const ActiveTasksSection: React.FC<ActiveTasksSectionProps> = ({
             <span className="truncate">{toBot?.name || task.toBotId}</span>
           </div>
 
-          <span className="text-zinc-300 ml-auto font-mono text-[9.5px]">#{task.id.slice(-4)}</span>
+          <span className="text-zinc-400 ml-auto font-mono text-[9.5px]">#{task.id.slice(-4)}</span>
         </div>
 
-        {/* 任务进展 */}
+        {/* 进展信息 */}
         {task.progress && (
           <div className="text-[10.5px] text-zinc-500 line-clamp-1 bg-zinc-50 px-2 py-0.5 rounded border border-zinc-100">
             {task.progress}
           </div>
         )}
 
-        {/* 底部查看提示 */}
-        <div className="flex items-center justify-end text-[10px] text-zinc-400 group-hover:text-emerald-600 transition-colors">
-          <span className="inline-flex items-center gap-0.5">
-            详情 <ExternalLink className="w-2.5 h-2.5" />
+        {/* 底部查看提示与更新时间 */}
+        <div className="flex items-center justify-between text-[10px] text-zinc-400 group-hover:text-emerald-600 transition-colors pt-0.5">
+          <span className="text-[9.5px] text-zinc-400">
+            {formatRelativeTime(task.updatedAt || task.createdAt)}
+          </span>
+          <span className="inline-flex items-center gap-0.5 font-medium">
+            查看详情 <ExternalLink className="w-2.5 h-2.5" />
           </span>
         </div>
       </div>
@@ -144,10 +160,10 @@ export const ActiveTasksSection: React.FC<ActiveTasksSectionProps> = ({
 
   return (
     <InspectorSection
-      id="active-tasks"
-      icon={Layers}
-      title="协作与子任务"
-      subtitle={activeBot ? `${activeBot.name} 参与的协作与执行` : '多 Agent 派活与后台执行'}
+      id="collaborations"
+      icon={ArrowLeftRight}
+      title="智能体协作 (Collaborations)"
+      subtitle={`${activeBot ? activeBot.name + ' 参与的' : ''}跨 Bot 派发与流转`}
       badge={
         activeTasks.length > 0 ? (
           <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-blue-100 text-blue-800 border border-blue-200">
@@ -162,17 +178,17 @@ export const ActiveTasksSection: React.FC<ActiveTasksSectionProps> = ({
       defaultOpen={true}
     >
       <div className="space-y-2.5">
-        {/* 活跃任务列表 */}
+        {/* 活跃协作任务列表 */}
         {activeTasks.length > 0 ? (
           <div className="space-y-2">
-            {activeTasks.map((task) => renderTaskCard(task, false))}
+            {activeTasks.map((task) => renderCollabCard(task, false))}
           </div>
         ) : (
           <div className="py-4 px-2 flex flex-col items-center justify-center text-center rounded-xl bg-zinc-50/50 border border-dashed border-zinc-200/70">
             <Sparkles className="w-5 h-5 text-zinc-300 mb-1" />
-            <p className="text-xs text-zinc-500 font-medium">当前无进行中的后台协作</p>
-            <p className="text-[10.5px] text-zinc-400 mt-0.5 max-w-[200px]">
-              当智能体之间互相派发任务时，实时卡片将在此追踪。
+            <p className="text-xs text-zinc-500 font-medium">当前无进行中的跨 Bot 协作</p>
+            <p className="text-[10.5px] text-zinc-400 mt-0.5 max-w-[210px]">
+              当智能体之间互相派发任务时，流转与协同卡片将在此处追踪。
             </p>
           </div>
         )}
@@ -186,7 +202,7 @@ export const ActiveTasksSection: React.FC<ActiveTasksSectionProps> = ({
               className="flex items-center justify-between w-full text-[11px] text-zinc-500 hover:text-zinc-800 py-1 transition-colors cursor-pointer select-none"
             >
               <span className="flex items-center gap-1 font-medium">
-                查看历史归档
+                查看历史协作
                 <span className="text-zinc-400 font-normal">({archivedTasks.length} 条)</span>
               </span>
               <ChevronDown
@@ -198,7 +214,7 @@ export const ActiveTasksSection: React.FC<ActiveTasksSectionProps> = ({
 
             {showArchived && (
               <div className="mt-2 space-y-2 max-h-64 overflow-y-auto pr-1 animate-in fade-in duration-150">
-                {archivedTasks.map((task) => renderTaskCard(task, true))}
+                {archivedTasks.map((task) => renderCollabCard(task, true))}
               </div>
             )}
           </div>
