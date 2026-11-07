@@ -601,9 +601,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           )}
 
           {/* 右侧面板折叠开关 */}
-          <Hint label={rightPanelOpen ? '折叠协作任务面板' : '展开协作任务面板'}>
+          <Hint label={rightPanelOpen ? '折叠检查器面板' : '展开检查器面板'}>
             <button
-              aria-label={rightPanelOpen ? '折叠协作任务面板' : '展开协作任务面板'}
+              aria-label={rightPanelOpen ? '折叠检查器面板' : '展开检查器面板'}
               type="button"
               onClick={() => setRightPanelOpen(!rightPanelOpen)}
               className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer relative ${
@@ -1259,13 +1259,16 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       </div>
     </div>
 
-    {/* 右侧折叠面板 (协作任务与后续扩展板块) */}
+    {/* 右侧折叠面板 (Inspector: 底座监控、活跃任务、历史话题、记忆与能力) */}
     <RightTaskPanel
       open={rightPanelOpen}
       onClose={() => setRightPanelOpen(false)}
       tasks={tasks}
       allBots={allBots}
       activeBot={activeBot}
+      liveState={liveState}
+      availableModels={availableModels}
+      conversationId={liveState?.conversationId || entries[0]?.conversationId || null}
       onSelectTask={(task) => {
         setCurrentHandoffTask(task);
         setHandoffOpen(true);
