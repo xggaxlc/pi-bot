@@ -8,9 +8,13 @@
 2. **#4 上下文用量圆环**（用户要求提前，改动小、可见）
 3. 设置接线（schema → API → tab UI → 压缩简化 → 模型收敛）
 4. ✅ 已完成的清理项：原「team 删除 P1–P5」——team 概念已整体删除（后端 + 前端，见 `DECISIONS.md` D22–D24）
-5. #0 后台 subagent（串行 → 后台 → 自主判定）
-6. #8 定时任务（用户标注非常重要，但不插队）
-7. 其余（#1 #2 #3 #6 #7 #9）按需插入
+5. **架构 P0-① Work 聚合**（`docs/architecture-roadmap.md` §4；阻塞 P1，先做）
+6. **记忆增强（按 Hermes 对齐）+ Bot 间通信的记忆核查**（见下文两节）
+   - 排在 P0-① 之后：等 Tester `#tmw5ufpgnskr` 的实测数据，且改动落在 `sendUserMessage` / `refreshMemory` 原位 —— 趁 P0-②「拆 `Platform`」**之前**做，比拆完再回头改新结构少改一遍。
+7. **Bot 模板系统**（见下文，3–4 天）：纯产品功能，不阻塞架构演进，所以排在 Work 聚合之后；排在记忆增强之后是因为记忆那条更短、且实测数据快回来了（模板是自包含的 UI 活，随时可插）。
+8. #0 后台 subagent（串行 → 后台 → 自主判定）
+9. #8 定时任务（用户标注非常重要，但不插队）
+10. 其余（#1 #2 #3 #6 #7 #9）按需插入
 
 ## 0. Bot 对话的后台 subagent（进行中）
 - 目标：Bot 收到消息 → 立即 ack（"正在处理"）→ 实际工作交给 `background: true` 的子会话 → reporter 投回结果。
@@ -139,7 +143,7 @@
 
 ### 评审里「小时级」的三项（未排期）
 
-- 记忆刷新点：用户消息不重冻，只在 `reset` / compaction / `PUT /memory` 重冻（Hermes 对照，§3.2）。
+- 记忆刷新点：用户消息不重冻，只在 `reset` / compaction / `PUT /memory` 重冻（Hermes 对照，§3.2）。→ **已并入下文「记忆增强（按 Hermes 对齐）」差距 b**，在这里不再单列。
 - ~~chunks 保留上限，并接上已有的 `forgetConversation`~~ —— **已做（D43）**：`chunks` 每会话保留 `entry_id` 最大的 2000 条（`MemoryDb.pruneChunks`，FTS 同步删除），`bot.db` 的 `audit` 留 2000、终态 `approvals` 留 500（`pruneAudit` / `pruneTerminalApprovals`），统一在 `Platform.start()` 的 `applyRetention()` 里跑、失败只 warn；`runtime.db` 不裁（D43）。「接 `forgetConversation`」这一半作废：裁剪是"删最老的一批"，不是"删会话"。
 - **待做**：`listTasks` 改成只读需要的窗口 —— 现在多处是"全表读再内存截断"（`limit: 500`）。
 - ~~回执改 `write` + `narrate`~~ —— **D41 已撤回**（`write` 不唤醒，编排者会断流）。
@@ -152,6 +156,113 @@
 - **不改 PRD**：PRD §7 的「reply 是 `input`，会唤醒 A」不变；合并只是把同一窗口内的多条合成一条，投递机制仍是一个 `input`。
 - **依赖**：窗口/flush 需要一点调度（dirty timer 或看板扫描），最好和 **Work 聚合**（D40）一起做——回执天然属于 Work。
 - **验收草案**：同一发起方 3 个任务在窗口内完成 → 只开 1 轮、收到 1 条含 3 个任务号的回执；窗口外的任务不受影响；`report:<id>` 幂等性不变。
+
+## 记忆增强（按 Hermes 对齐）— 待做（2026-11-07）
+
+> 用户 2026-11-07：「记忆那块按 hermes 增强」。依据：`docs/research/arch-review-raw.md` §3.2、`docs/memory_design.md`、D23（user 记忆全 Bot 共享）/ D37（派活前重冻）/ D43（chunks 每会话 2000）。
+> **框架条目**：其中 a、b 两条的证据要等 Tester 实测 `#tmw5ufpgnskr`（三层记忆可见性 × 跨任务/跨压缩/跨 Bot）回来再定稿。
+
+| | Hermes | 我们已有 | 差距 |
+|---|---|---|---|
+| L1 记忆 | 两份**有上限**的文件（MEMORY 2200 / USER 1375），会话开始**冻进提示词**（为前缀缓存），写超**报错**逼模型自己合并 | `MEMORY_LIMITS`（user 1500 / bot 2500，`src/memory/store.ts:63`）+ 冻结快照 `app.memory`（`plugins/memory.ts:203` 的 `frozen` 模式）+ D37 派活前重冻 | 见 b、d |
+| L2 跨会话 | 靠 **session search**，不把旧转录塞进提示词 | `memory_search` → `chunks` + `chunks_fts`（FTS5 trigram） | 见 c |
+| 学习循环 | 会话结束时才转 | 只在 Bot 主动调 `memory` 工具时落盘（TODO §10） | 见 e |
+
+### a. `MEMORY.md` 可能根本没内容（**待 #tmw5ufpgnskr 数据补充**）
+
+- **目标**：任务跑完后，Bot 的 `MEMORY.md` 里真的留下可复用的经验（而不是永远空的）。
+- **现状**：D37 把「收尾最多写 1 条、无可复用就 0 条」写进了 `GUIDE`（`src/plugins/memory.ts`），但**没有任何机制验证模型照做**。
+- **差距**：纪律是提示词级的，没有事后检查；如果模型从不写，D37 的重冻机制就是给一个空文件保鲜。
+- **核查方法**：看实测里各 Bot 的 `MEMORY.md` 字节数与条目数；再抽查 3 个已完成任务的报告，对照是否该沉淀。
+- **触发条件**：实测显示 `MEMORY.md` 为空或近乎为空。
+- **预估成本**：若只是"提醒不够"，把沉淀动作做成任务收尾的**平台侧步骤**（比提示词可靠，参考 TODO §10）—— 1 天。
+
+### b. 写入时机：每条用户消息都重冻，与「整个会话冻结」的设计矛盾
+
+- **目标**：快照冻结的目的（prompt 前缀缓存）不被自己的重冻打掉；同时"刚写的记忆下一句能看见"仍有明确答案。
+- **现状**：`plugins/memory.ts:203` 注释写 *frozen when the thread was created … prompt stays byte-identical for the whole conversation*；但 `sendUserMessage` 每条都在 `platform.ts:518-527` 调 `refreshMemory`。两者互相矛盾。
+- **差距**：每次用户发言 → 快照可能变化 → 系统提示变化 → 前缀缓存失效；而"冻结"的语义也变得不可描述（到底是会话级还是消息级）。
+- **方案（候选，待拍板）**：用户消息**不**重冻；只在 `reset` / compaction / `PUT /memory` / **派活前（D37）** 重冻。本回合刚写的记忆靠工具返回值告诉模型（Hermes 也这么做）。
+- **触发条件**：实测里能观察到"写了记忆但同一会话内看不见"或"每轮系统提示都变"。
+- **预估成本**：小时级（删一处调用 + 改注释 + 1 条测试）。
+
+### c. 检索窗口：超过 2000 条之后的老消息不可召回
+
+- **目标**：长会话的早期内容"搜得到但不进提示词"这一条承诺在 D43 之后仍然成立。
+- **现状**：D43 把 `chunks` 裁到每会话 2000 条（按 `entry_id`），更早的消息**搜不到**（正文仍在 `runtime.db`，只是没索引）。
+- **差距**：超过 2000 条 entry 的会话，用户问"我们最开始怎么定的"时检索会静默落空 —— 现在没有任何提示。
+- **核查方法**：实测里造一个 > 2000 条 entry 的会话，对第 1 条的内容做 `memory_search`。
+- **触发条件**：有真实会话触到上限（或实测确认可达）。
+- **预估成本**：两级 —— ①（0.5 天）检索无结果时在返回里说明"该会话较早内容未索引"；②（2 天）按需回填：命中空结果时临时扫描 `runtime.db` 的 entries 并补索引最近 N 条。
+
+### d. 前缀缓存：没有度量
+
+- **目标**：知道"冻结"到底省了多少（否则上面 b 的取舍只能靠推理）。
+- **现状**：没有任何 `cache_read_tokens` / 命中率统计；`usage` 只按 Work 汇总到看板（还要等 P2-6）。
+- **差距**：无法回答"重冻一次损失多少 token"。
+- **核查方法**：底座 `usage` 里若有缓存字段，先落一列到 audit/看板；否则先用「系统提示字节数 × 请求次数」估。
+- **触发条件**：与 b 一起做（没有度量就无法验证 b 的效果）。
+- **预估成本**：1 天（取决于底座给不给缓存字段）。
+
+### e. 是否引入 Hermes 式的「会话结束学习循环」
+
+- **目标**：Bot 不靠"记得写"，而是在一段工作收尾时**自动**沉淀。
+- **现状**：无。与 TODO §10「任务结束后自动提炼一条记忆」是同一件事，本条是它的 Hermes 依据来源。
+- **差距**：现在完全依赖模型自觉。
+- **触发条件**：a 的实测若证明"模型经常不写"，就做这个。
+- **预估成本**：1–2 天（提炼 prompt + 去重/合并 + 上限保护）。**与 §10 合并做，不要分两次。**
+
+---
+
+## Bot 间通信的记忆核查 — 待做（2026-11-07）
+
+> 用户 2026-11-07：「各个 bot 通信的时候记忆核查优化」。目标：能回答"PM 发消息给别的 Bot 之后，双方各自记得什么、在哪个层看得见"。
+> **待 #tmw5ufpgnskr 数据补充**：下面第 1、2 条的"现象"目前是代码推断，等实测数字确认。
+
+| # | 条目 | 现象（代码推断） | 期望 | 核查方法 | 成本 |
+|---|---|---|---|---|---|
+| 1 | **接收方看得见** | 派发/消息写成目标 Bot DM 里的 entry（`bot_id = 目标`）→ 上下文层（`context()`）可见；`chunks` 按 `bot_id` 索引 → 检索层可搜 | 两层都成立；压缩后上下文里只剩摘要，**检索层仍在** | 目标 Bot 任务结束后：① 同会话 `memory_search` 搜派发原文；② 对比压缩前后 `context()` | 实测（只读） |
+| 2 | **发送方记得自己说过什么** | PM 发出的内容写在**对方的** conversation 里，`chunks.bot_id = 对方` → PM 自己的 `memory_search` 按 `bot_id` 过滤，**可能搜不到自己发的话** | 需要明确：这是有意隔离，还是漏洞？（若 PM 需要，应让它写 bot 作用域记忆，而不是靠检索对方 DM） | PM 侧执行 `memory_search` 搜自己 30 分钟前发出的派发正文 | 0.5 天（设计决定 + 文档） |
+| 3 | **派活前重冻（D37）三处是否都在** | `refreshBeforeDispatch` 在 `assignTask`(:1297) / `messageTask`(:1433) / `sendBotMessage`(:1623) 各一次，内部 `try/catch` 失败只 warn | 三条投递路径都覆盖；失败不阻断 | 单测已有（`test/memory-snapshot-dispatch.test.ts`，3 条）；再确认新增投递路径没有漏 | 已基本完成 |
+| 4 | **跨 Bot 隔离** | `searchChunks` 带 `bot_id = ?` 过滤（`memory/db.ts:319/325/348`）；`memory` 工具的 scope 只到 `user` / `bot` | 一个 Bot 检索不到另一个 Bot 的 chunks | 双 Bot 实测：A 写入 → B 搜同一关键词 → 应为 0 命中 | 实测（只读） |
+| 5 | **跨压缩 / 跨 reset** | compaction 后 `pi.compaction` entry 是摘要（进上下文），原 entry 仍在 `runtime.db` 且仍在 `chunks`（未裁） | 压缩只影响"提示词里有什么"，不影响"搜得到什么" | 实测量压缩前后同一个查询的命中数 | 实测（只读） |
+
+**优化项（取决于上面的结论）**：
+- 若第 2 条确认为"漏洞"：给派发方写一条 bot 作用域的短记忆（"我把 X 派给了 Y，任务 #id"），走现有 `memory` 工具路径，不新开机制。
+- 若第 5 条显示压缩后检索也丢：检查 `chunks` 是否在 compaction 时被 `forgetConversation` 之类误删（当前没有）。
+
+---
+
+## Bot 模板系统 — 待做（2026-11-07，本期 3–4 天）
+
+> 用户 2026-11-07：「bot 模板这块记到 todo」。调研结论见对话记录（`#tmw5ua0v99sy`），此处只留可执行口径。
+
+**现状（实测）**
+- 内置模板**硬编码**在 `src/domain/templates.ts`（`BUILTIN_BOTS` 7 个：pm/dev/tester/reviewer/ops/researcher/assistant）。
+- `PATHS.builtinTemplates`（`<data>/templates/builtin`）目录**存在但从未被写入**（`createBotFromTemplate` 还会先去那里找 SOUL，说明本来就打算让它有内容）。
+- `saveAsTemplate` 写 `<data>/templates/bots/<id>/{bot.yaml,SOUL.md}`；`createBotFromTemplate` / `bootstrap.templates` 后端都在。
+- **前端零使用**：`grep templates web/src` 只命中类型定义（`web/src/types/index.ts:245`）；`CreateBotModal` 只有 name/avatar/group；设置弹窗 7 个 tab 里没有模板。
+
+**两个现存 bug（本期一起修）**
+1. **静默覆盖**：`saveAsTemplate` 的 id = `slug(bot.name)`，同名 Bot 互相覆盖，无提示无备份（实测：连续两次 → 同一目录、SOUL 被替换）。
+2. **id 冲突导致用户模板不可达**：内置 `dev` + 用户模板 `dev` 并存时 `findBotTemplate ?? findUserTemplate` 永远先命中内置 → 用户模板建不出来，且 UI 会出现两个 `dev`。
+
+**本期 7 项**
+1. 7 个内置模板搬成仓库目录 `templates/bots/<id>/{bot.yaml,SOUL.md}`。
+2. `syncBuiltinTemplates()` + `<data>/templates/.seed.json`：**只在缺失时写**、跳过 `deleted`（tombstone，删内置模板后重启不复活）、**不自动覆盖**用户改过的副本。
+3. `listTemplates()` 读盘 + **复合 id** `builtin:dev` / `user:dev`（解决 id 冲突；磁盘仍是两个命名空间）。
+4. API：`GET /api/templates`、`DELETE /api/templates/:id`、`POST /api/templates/:id/rename`、`POST /api/bots/:id/template?overwrite=1`；模板变更要 `notify('settings')`（D45：模板列表在 bootstrap 里）。
+5. 设置弹窗第 8 个 tab `templates`：内置 / 我的两段列表，行尾「用此模板建 Bot」/ 重命名 / 删除。
+6. `CreateBotModal` 加「从模板开始」下拉（默认「空白 Bot」），选模板后预填 name/avatar，提交带 `template: 'builtin:dev'`。
+7. 5 条测试（seed 幂等 / tombstone / 复合 id / 复制字段 / 覆盖需 confirm）+ 新增 **D46**。
+
+**复制字段（从模板建 Bot）**：复制 `title / avatar / thinkingLevel / plugins / security / soul`，`name` 由用户填，`template` 记来源。**不复制** `model`（provider/凭据相关）、`overrides`、`concurrency` / `maxDepth`（走 `DEFAULTS`）、`approvalMode`、memory / skills / home（要复制请用**克隆**，`CloneBotModal` 已有）。`group` / `workspace` 由表单选，模板不带。
+
+**二期**：内置模板「恢复出厂」+ 升级 diff 预览；「重新应用模板到已有 Bot」（显式覆盖 + 字段勾选，**不自动跟随**）；导出/导入；模板 `description` 可编辑。
+
+**明确不做**：自动跟随模板更新（会静默改人设）；模板带 `model` / `group`；模板拷 memory / skills；本期做导出/导入；独立模板页面。
+
+**与既有决策**：D22（无 team）——模板不带 group/team；D33/D34（技能是目录）——模板只带 plugins 白名单，**不**引用技能目录；D43（保留策略）——模板是文件，不进三个库；D45（全局事件）——模板变更走 `settings` 事件。
 
 ## 待决问题（需用户拍板）
 
