@@ -1115,3 +1115,32 @@ D58 立了红线（跨 Bot 的消息只到 DM），D59 补了"停"。这一条�
 ### 与 D58/D59 的关系
 D58 = 红线与 `message_worker` 的诞生；D59 = `cancel_worker`（当时叫 `stop_background`，按用户命名改成了
 `cancel_worker`）；本条是二者合起来的**契约版本**，并补了两处缺口（追加要求的措辞、worker 指令的折叠）。
+
+---
+
+## D61 · 2026-11-07 · 任务结束后的 Hermes 式记忆自动提炼（`app.memory.distill`）
+
+### 背景
+D46 在系统提示收尾加了一句提醒（让模型自己用 `memory` 工具记一条），但仍完全依赖模型自觉：长任务或复杂排障收尾时模型往往只顾写回执，踩过的坑在 `reset`/压缩后流失，下一次同类任务从零重踩（TODO #10 + 记忆增强 §e）。
+
+### 决定
+对齐 `NousResearch/hermes-agent` 的后台学习循环，在 `assignment` 的 `report` 阶段（仅 `status === 'completed'`）由平台异步调度一条无工具 schema 的轻量 durable 后台任务 `app.memory.distill`（`src/memory/distill.ts`）：
+
+1. **前置零成本门控（全部在调模型前拦截）**
+   - **幂等**：以 `memory.db` 的 `index_state`（`distilled:<taskId>`）+ 进程内 `inFlightDistills` 双重防重，`report` 重放不会二次调用或重复落盘。
+   - **配置与插件门控**：执行方未启用 `memory` 插件，或 `MemoryConfig.autoReview` 不为 `'review' | 'both'` 时直接跳过。
+   - **主动写入去重**：若本任务执行轨迹中 Bot 已成功调用过 `memory` 工具（`scope='bot'`，`action` 为 `add|replace|remove`），视为已自觉沉淀，跳过自动提炼（与 D46 互补不撞车）。
+   - **无实质工具调用跳过**：采集执行方 DM 任务区间与全部所属后台 worker 会话（含多轮及 `fresh: true` 子会话）的工具轨迹；剔除纯编排交接工具（`continue_in_background` / `finish_task` / `message_worker` / `cancel_worker` / `report_to_user` / `memory`）后若实质工具调用数为 `0`，直接跳过。
+
+2. **单次短调用与防膨胀硬约束**
+   - **不挂任何工具声明**：走 `ModelRuntime.completeSimple`（优先取 `MemoryConfig.reviewModel`，否则回退执行方模型），输入仅含紧凑轨迹摘要（优先保留 `isError: true` 的踩坑步骤、关键路径与结论）和编号后的现有 `MEMORY.md` 条目 `[1]..[N]`。
+   - **只写 `bot` 作用域**：固定走 `MemoryStore.apply('bot', op, bot, { source: 'review', ... })`，严禁触碰 `USER.md`（`user` 作用域），写入走同一套密钥扫描、长度上限与 `memory_events` 审计（支持 `undo`）。
+   - **同主题强制 `replace`（绝不盲目追加）**：提示词要求先比对 `[1]..[N]`，同一模块/机制/文件域的新经验必须输出 `{"action":"replace","index":k,"content":"..."}` 合并旧新事实；代码侧把 `index` 映射回快照时的原文精确匹配（`MemoryStore` 新增全条精确匹配优先于子串匹配，避免短条目是长条目子串时误报歧义，同时防止并发改动按旧下标误伤其他条目）。
+   - **≥ 80% 容量闸门与污染拦截**：当 `used >= floor(limit * 0.8)` 时提示词与代码双层禁止 `add`（仅允许 `replace` 合并或 `none`）；单条硬上限 `300` 字符；拦截含 `[任务 #...]` / `#t...` 的交付流水账与内嵌 `\n§\n` 分隔符。
+
+3. **不重冻快照（保 Prompt Cache，对齐 D37/D47）**
+   - 提炼落盘后**不调用** `refreshMemory()`，当前会话的 `AppMemory` 快照保持字节级稳定、不打断前缀缓存；新记忆在下一次派活/跨 Bot 投递（`refreshBeforeDispatch`）、`reset` 或 `compaction` 时自然进入系统提示。
+
+### 影响与关联测试
+- `src/memory/distill.ts`、`src/memory/store.ts`、`src/runtime/models.ts`、`src/runtime/assignment.ts`、`src/runtime/platform.ts`、`src/runtime/services.ts`
+- `test/memory-distill.test.ts`（8 条单测 + 端到端集成测试：0 工具跳过、`bot` 专属写入且不重冻快照、同主题 `replace` 合并、Bot 已主动写 `memory` 时去重跳过、后台 worker 轨迹提炼、`>=80%` 容量禁 `add` / 精确条目替换 / 流水账拦截、`autoReview='off'` 与失败任务跳过）。

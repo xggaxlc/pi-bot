@@ -101,10 +101,10 @@
   - 提炼内容：任务结论 + 踩过的坑 + 关键文件路径；限制字数，避免记忆膨胀。
   - 存储：`~/.pi-bot/bots/<id>/memory/`，走现有 memory store；写入后按需刷新快照（注意快照是冻结的，下一次 reset/压缩才进 prompt）。
   - 去重：同一主题的旧记忆要合并/覆盖，不能每次任务追加一条。
-- 相关代码：`src/memory/store.ts`、`src/runtime/assignment.ts`、`docs/memory_design.md`
+- 相关代码：`src/memory/distill.ts`、`src/memory/store.ts`、`src/runtime/assignment.ts`、`src/runtime/platform.ts`、`test/memory-distill.test.ts`、`docs/memory_design.md`
 - **设计参考**：先读 `NousResearch/hermes-agent` 的记忆机制（何时写、写什么、如何防膨胀、何时生效），按其思路设计，
   **不要做成每次追加一条**。架构师已出调研报告（任务 report 后短调用、只写 bot 作用域、同主题 replace、无工具调用跳过、不重冻快照）。
-- 状态：`外部承接`（用户拆出给别的 agent 执行，本组不派发，用户定 2026-11-07）
+- 状态：`已完成`（D61，`app.memory.distill`：任务 `report` 成功收尾后异步无工具短调用；0 实质工具/失败任务/Bot 已主动写 `memory`/`autoReview=off` 前置跳过；只写 `bot` 作用域；同主题按编号映射原文精确 `replace` 合并、≥80% 容量禁 `add`、单条 ≤300 字并拦截交付流水账；不重冻 `AppMemory` 快照，下次派活/`reset`/压缩生效；8 条单测与端到端测试通过）
 
 ---
 
@@ -238,7 +238,7 @@
 - **差距**：现在完全依赖模型自觉。
 - **触发条件**：a 的实测若证明"模型经常不写"，就做这个。
 - **预估成本**：1–2 天（提炼 prompt + 去重/合并 + 上限保护）。**与 §10 合并做，不要分两次。**
-- **状态**：唯一还没动的项（D46 的提示词只是"让模型自己记得写"，学习循环仍是空的）。
+- **状态**：`已完成`（D61，与 §10 合并落地：`src/memory/distill.ts` + `test/memory-distill.test.ts`）。
 
 ---
 

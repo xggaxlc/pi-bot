@@ -191,6 +191,11 @@ export interface PluginServices {
   allowThresholdCompaction(conversationId: string): Promise<boolean>;
   /** One bot's memory plugin config (limits / injection / autoReview / reviewModel). */
   memoryConfig(bot: BotConfig): MemoryConfig;
+  /**
+   * Schedule post-task memory distillation (`app.memory.distill`) after a completed task reports (D61).
+   * Optional so unit-test stubs of `PluginServices` that exercise unrelated phases need not implement it.
+   */
+  scheduleTaskMemoryDistill?(taskId: string): Promise<void>;
 }
 
 /** Everything a thread needs at creation time. */

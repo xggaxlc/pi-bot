@@ -421,6 +421,16 @@ export function createAssignmentTask(services: PluginServices) {
           }
         }
 
+        // Post-task Hermes learning loop (D61): short background review after a completed task, never blocking or
+        // failing the delegator receipt, and never re-freezing any conversation's memory snapshot.
+        if (status === 'completed') {
+          try {
+            await services.scheduleTaskMemoryDistill?.(task.input.taskId);
+          } catch (error) {
+            log.warn(`scheduling memory distillation for task ${task.input.taskId} failed`, error);
+          }
+        }
+
         await runtime.commit(
           () => ({ status: 'terminal', outcome: { status: 'completed', result: { answer, status } } }),
           ctx,
