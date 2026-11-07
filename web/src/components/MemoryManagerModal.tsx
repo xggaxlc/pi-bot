@@ -378,31 +378,46 @@ export const MemoryManagerModal: React.FC<MemoryManagerModalProps> = ({
       <Dialog.Root open={open} onOpenChange={onOpenChange}>
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 overscroll-contain animate-in fade-in duration-150" />
-          <Dialog.Content className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[95vw] max-w-3xl h-[84dvh] bg-white rounded-2xl shadow-2xl border border-zinc-200/90 z-50 flex flex-col overflow-hidden overscroll-contain animate-in zoom-in-95 duration-150 focus:outline-none">
+          <Dialog.Content className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[96vw] sm:w-[95vw] max-w-3xl h-[90dvh] sm:h-[84dvh] bg-white rounded-2xl shadow-2xl border border-zinc-200/90 z-50 flex flex-col overflow-hidden overscroll-contain animate-in zoom-in-95 duration-150 focus:outline-none">
             {/* Header */}
-            <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-zinc-100 shrink-0">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="size-8 rounded-xl bg-zinc-100 text-zinc-700 flex items-center justify-center shrink-0">
-                  <Brain className="size-4" />
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3 px-3.5 sm:px-5 py-3 sm:py-3.5 border-b border-zinc-100 shrink-0">
+              {/* Row 1 on mobile: Icon + Title + Mobile Close; Left block on desktop */}
+              <div className="flex items-center justify-between sm:justify-start gap-2.5 min-w-0">
+                <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
+                  <div className="size-7 sm:size-8 rounded-xl bg-zinc-100 text-zinc-700 flex items-center justify-center shrink-0">
+                    <Brain className="size-3.5 sm:size-4" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <Dialog.Title className="text-sm font-semibold text-zinc-900 truncate">
+                      长期记忆管理 · {activeBot.name}
+                    </Dialog.Title>
+                    <Dialog.Description className="hidden sm:block text-[11px] text-zinc-500 truncate mt-0.5">
+                      L1 常驻系统提示（冻结快照保缓存）；专题细节放进 L3 主题文件，索引不占 L1 配额
+                    </Dialog.Description>
+                  </div>
                 </div>
-                <div className="min-w-0">
-                  <Dialog.Title className="text-sm font-semibold text-zinc-900 truncate text-balance">
-                    长期记忆管理 · {activeBot.name}
-                  </Dialog.Title>
-                  <Dialog.Description className="text-[11px] text-zinc-500 truncate mt-0.5 text-pretty">
-                    L1 常驻系统提示（冻结快照保缓存）；专题细节放进 L3 主题文件，索引不占 L1 配额
-                  </Dialog.Description>
-                </div>
+
+                {/* Mobile-only Close button in Row 1 */}
+                <Dialog.Close asChild>
+                  <button
+                    type="button"
+                    aria-label="关闭"
+                    className="sm:hidden size-7 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors cursor-pointer shrink-0"
+                  >
+                    <X className="size-4" />
+                  </button>
+                </Dialog.Close>
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
+              {/* Row 2 on mobile: Scope switcher + Refresh; Right block on desktop: Scope + Refresh + Close */}
+              <div className="flex items-center justify-between sm:justify-end gap-1.5 shrink-0">
                 {/* Scope switcher */}
                 <div className="flex items-center rounded-xl bg-zinc-100 p-0.5 text-xs">
                   <button
                     type="button"
                     onClick={() => setScope('bot')}
                     className={cn(
-                      'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-medium transition-colors cursor-pointer',
+                      'inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-lg font-medium transition-colors cursor-pointer',
                       scope === 'bot' ? 'bg-white text-zinc-900 shadow-2xs' : 'text-zinc-500 hover:text-zinc-800',
                     )}
                   >
@@ -413,7 +428,7 @@ export const MemoryManagerModal: React.FC<MemoryManagerModalProps> = ({
                     type="button"
                     onClick={() => setScope('user')}
                     className={cn(
-                      'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-medium transition-colors cursor-pointer',
+                      'inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-lg font-medium transition-colors cursor-pointer',
                       scope === 'user' ? 'bg-white text-zinc-900 shadow-2xs' : 'text-zinc-500 hover:text-zinc-800',
                     )}
                   >
@@ -422,31 +437,34 @@ export const MemoryManagerModal: React.FC<MemoryManagerModalProps> = ({
                   </button>
                 </div>
 
-                <button
-                  type="button"
-                  aria-label="刷新记忆数据"
-                  onClick={() => void loadData()}
-                  className="size-7 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 transition-colors cursor-pointer"
-                >
-                  <RefreshCw className={cn('size-3.5', loading && 'animate-spin')} />
-                </button>
-                <Dialog.Close asChild>
+                <div className="flex items-center gap-1">
                   <button
                     type="button"
-                    aria-label="关闭"
-                    className="size-7 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors cursor-pointer"
+                    aria-label="刷新记忆数据"
+                    onClick={() => void loadData()}
+                    className="size-7 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 transition-colors cursor-pointer"
                   >
-                    <X className="size-4" />
+                    <RefreshCw className={cn('size-3.5', loading && 'animate-spin')} />
                   </button>
-                </Dialog.Close>
+                  {/* Desktop-only Close button */}
+                  <Dialog.Close asChild>
+                    <button
+                      type="button"
+                      aria-label="关闭"
+                      className="hidden sm:flex size-7 rounded-lg items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors cursor-pointer"
+                    >
+                      <X className="size-4" />
+                    </button>
+                  </Dialog.Close>
+                </div>
               </div>
             </div>
 
             {/* Capacity Strip & Sub-tabs */}
-            <div className="px-5 pt-3 pb-0 border-b border-zinc-100 bg-zinc-50/50 space-y-2.5 shrink-0">
+            <div className="px-3.5 sm:px-5 pt-3 pb-0 border-b border-zinc-100 bg-zinc-50/50 space-y-2.5 shrink-0">
               <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                     <span className="font-medium text-zinc-700">
                       {scope === 'bot' ? `MEMORY.md（${activeBot.name} 独享）` : 'USER.md（全部 Bot 共享）'}
                     </span>
@@ -476,13 +494,13 @@ export const MemoryManagerModal: React.FC<MemoryManagerModalProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-2">
+                <div className="flex items-center gap-1 overflow-x-auto no-scrollbar -mx-3.5 px-3.5 sm:mx-0 sm:px-0">
                   <button
                     type="button"
                     onClick={() => setTab('entries')}
                     className={cn(
-                      'inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition-colors cursor-pointer tabular-nums',
+                      'inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium border-b-2 transition-colors cursor-pointer tabular-nums whitespace-nowrap shrink-0',
                       tab === 'entries'
                         ? 'border-zinc-900 text-zinc-900'
                         : 'border-transparent text-zinc-500 hover:text-zinc-800',
@@ -495,7 +513,7 @@ export const MemoryManagerModal: React.FC<MemoryManagerModalProps> = ({
                     type="button"
                     onClick={() => setTab('topics')}
                     className={cn(
-                      'inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition-colors cursor-pointer tabular-nums',
+                      'inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium border-b-2 transition-colors cursor-pointer tabular-nums whitespace-nowrap shrink-0',
                       tab === 'topics'
                         ? 'border-zinc-900 text-zinc-900'
                         : 'border-transparent text-zinc-500 hover:text-zinc-800',
@@ -508,7 +526,7 @@ export const MemoryManagerModal: React.FC<MemoryManagerModalProps> = ({
                     type="button"
                     onClick={() => setTab('history')}
                     className={cn(
-                      'inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition-colors cursor-pointer tabular-nums',
+                      'inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium border-b-2 transition-colors cursor-pointer tabular-nums whitespace-nowrap shrink-0',
                       tab === 'history'
                         ? 'border-zinc-900 text-zinc-900'
                         : 'border-transparent text-zinc-500 hover:text-zinc-800',
@@ -520,7 +538,7 @@ export const MemoryManagerModal: React.FC<MemoryManagerModalProps> = ({
                 </div>
 
                 {tab === 'entries' && (
-                  <div className="flex items-center gap-1.5 pb-1.5">
+                  <div className="flex items-center justify-end gap-1.5 pb-2 sm:pb-1.5 shrink-0">
                     <button
                       type="button"
                       onClick={() => (rawMode ? setRawMode(false) : enterRawMode())}
@@ -560,7 +578,7 @@ export const MemoryManagerModal: React.FC<MemoryManagerModalProps> = ({
                 <span>{loadError}</span>
               </div>
             ) : tab === 'entries' ? (
-              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-5 space-y-3">
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 sm:p-5 space-y-3">
                 {deleteError && (
                   <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
                     {deleteError}
@@ -570,7 +588,7 @@ export const MemoryManagerModal: React.FC<MemoryManagerModalProps> = ({
                 {rawMode ? (
                   <div className="space-y-3">
                     <div className="flex items-center justify-between text-xs text-zinc-500">
-                      <span className="text-pretty">
+                      <span>
                         条目之间以单独一行 <code className="px-1 py-0.5 rounded bg-zinc-100 text-zinc-800">§</code> 分隔；末尾{' '}
                         <code className="px-1 py-0.5 rounded bg-zinc-100 text-zinc-800">&lt;!-- topics --&gt;</code> 索引会在保存后自动同步。
                       </span>
@@ -665,7 +683,7 @@ export const MemoryManagerModal: React.FC<MemoryManagerModalProps> = ({
 
                     {entries.length === 0 && !adding ? (
                       <div className="py-14 text-center space-y-3 rounded-2xl border border-dashed border-zinc-200 bg-zinc-50/40">
-                        <p className="text-xs text-zinc-500 text-pretty">
+                        <p className="text-xs text-zinc-500">
                           当前还没有记录任何 {scope === 'bot' ? 'Bot 专属' : '全局用户'} 长期记忆条目。
                         </p>
                         <button
@@ -765,7 +783,7 @@ export const MemoryManagerModal: React.FC<MemoryManagerModalProps> = ({
                                 </div>
                               </div>
                             ) : (
-                              <p className="text-xs text-zinc-800 whitespace-pre-wrap leading-relaxed text-pretty">
+                              <p className="text-xs text-zinc-800 whitespace-pre-wrap leading-relaxed">
                                 {entry}
                               </p>
                             )}
@@ -790,7 +808,7 @@ export const MemoryManagerModal: React.FC<MemoryManagerModalProps> = ({
                   </button>
 
                   {topics.length === 0 && !creatingTopic ? (
-                    <div className="py-6 text-center text-[11px] text-zinc-400 px-2 text-pretty">
+                    <div className="py-6 text-center text-[11px] text-zinc-400 px-2">
                       暂无主题文件。可将同一模块的细碎坑点归档至此，释放 L1 容量。
                     </div>
                   ) : (
@@ -825,7 +843,7 @@ export const MemoryManagerModal: React.FC<MemoryManagerModalProps> = ({
                 <div className="flex-1 min-w-0 overflow-y-auto overscroll-contain p-4 flex flex-col gap-3">
                   {!creatingTopic && !selectedTopic ? (
                     <div className="flex-1 flex flex-col items-center justify-center text-center gap-3 py-12">
-                      <p className="text-xs text-zinc-500 max-w-sm text-pretty">
+                      <p className="text-xs text-zinc-500 max-w-sm">
                         L3 主题文件存放在 <code className="px-1 py-0.5 rounded bg-zinc-100">topics/*.md</code>，首行{' '}
                         <code className="px-1 py-0.5 rounded bg-zinc-100"># 标题</code> 会自动生成到 L1 索引且不占 L1 字符上限。
                       </p>
@@ -921,7 +939,7 @@ export const MemoryManagerModal: React.FC<MemoryManagerModalProps> = ({
               </div>
             ) : (
               /* History tab */
-              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-5 space-y-2.5">
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 sm:p-5 space-y-2.5">
                 {historyError && (
                   <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
                     {historyError}
