@@ -429,6 +429,7 @@ export function writeBotOverrides(botId: string, patch: Record<string, unknown>)
 export function resolveSettings(botId?: string): {
   values: Record<string, SettingValue>;
   overrides: Record<string, SettingValue>;
+  defaults: Record<string, SettingValue>;
   sources: Record<string, SettingSource>;
 } {
   const global = readGlobalState();
@@ -447,5 +448,5 @@ export function resolveSettings(botId?: string): {
       sources[spec.key] = 'default';
     }
   }
-  return { values, overrides, sources };
+  return { values, overrides, defaults: global.values, sources };
 }

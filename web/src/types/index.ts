@@ -47,6 +47,7 @@ export interface BotConfig {
   security?: Record<string, unknown>;
   /** `off` skips approval prompts. Unset means follow the security policy. */
   approvalMode?: ApprovalMode;
+  overrides?: Record<string, unknown>;
   maxDepth?: number;
   createdAt: number;
   updatedAt: number;
@@ -231,9 +232,19 @@ export interface SettingSpec {
 export interface SettingsPayload {
   schema: SettingSpec[];
   values: Record<string, number | boolean | string>;
+  defaults?: Record<string, number | boolean | string>;
   sources: Record<string, 'default' | 'global'>;
   /** 按模型覆盖的压缩阈值，key 是 `<provider>/<modelId>`，值是 token 数。 */
   modelCompaction: Record<string, number>;
+}
+
+/** `GET /api/bots/:id/settings` / `PUT /api/bots/:id/settings` 的响应。 */
+export interface BotSettingsPayload {
+  schema: SettingSpec[];
+  values: Record<string, number | boolean | string>;
+  overrides: Record<string, number | boolean | string>;
+  defaults?: Record<string, number | boolean | string>;
+  sources: Record<string, 'default' | 'global' | 'bot'>;
 }
 
 /** Which namespace a template lives in. The same value is the prefix of its composite id (D50). */
