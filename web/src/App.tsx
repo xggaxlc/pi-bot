@@ -442,7 +442,11 @@ export default function App() {
     }
   };
 
-  const handleEditQueue = async (submissionId: string, text: string) => {
+  const handleEditQueue = async (
+    submissionId: string,
+    text: string,
+    options?: { keepImageUrls?: string[]; removeImageNames?: string[] },
+  ) => {
     if (!conversationId) return;
     const next = text.trim();
     if (!next) return;
@@ -450,16 +454,42 @@ export default function App() {
       if (!prev?.queue) return prev;
       return {
         ...prev,
-        queue: prev.queue.map((item) => (item.id === submissionId ? { ...item, text: next } : item)),
+        queue: prev.queue.map((item) => {
+          if (item.id !== submissionId) return item;
+          let attachments = item.attachments;
+          if (options?.keepImageUrls && attachments) {
+            attachments = attachments.filter((att) => options.keepImageUrls!.includes(att.url));
+          } else if (options?.removeImageNames && attachments) {
+            attachments = attachments.filter((att) => !options.removeImageNames!.includes(att.name));
+          }
+          return { ...item, text: next, attachments };
+        }),
       };
     });
     try {
       await api(`/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}`, {
         method: 'PATCH',
-        body: { text: next },
+        body: {
+          text: next,
+          keepImageUrls: options?.keepImageUrls,
+          removeImageNames: options?.removeImageNames,
+        },
       });
     } catch (err: any) {
       alert(`修改排队消息失败: ${err.message || err}`);
+      throw err;
+    }
+  };
+
+  const handleInterruptQueue = async (submissionId: string) => {
+    if (!conversationId) return;
+    try {
+      await api(
+        `/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}/interrupt`,
+        { method: 'POST' },
+      );
+    } catch (err: any) {
+      alert(`打断排队消息失败: ${err.message || err}`);
       throw err;
     }
   };
@@ -717,6 +747,7 @@ export default function App() {
           }}
           onUpdateBot={handleUpdateBot}
           onSteerQueue={handleSteerQueue}
+          onInterruptQueue={handleInterruptQueue}
           onCancelQueue={handleCancelQueue}
           onEditQueue={handleEditQueue}
           onDecideApproval={handleDecideApproval}

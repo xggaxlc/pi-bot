@@ -107,9 +107,7 @@ export const Composer: React.FC<ComposerProps> = ({
     e.preventDefault();
     // 中文等输入法用 Enter 确认选词，这时不能把半截文字发出去。
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-    if (modifier && e.shiftKey) void submit('interrupt');
-    else if (modifier) void submit('steer');
-    else void submit();
+    void submit();
   };
 
   const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -205,22 +203,6 @@ export const Composer: React.FC<ComposerProps> = ({
         <div className="flex items-center gap-2 min-w-0">{modelSelector}</div>
 
         <div className="flex items-center gap-1.5 flex-shrink-0">
-          {running && (
-            <Hint label="停掉当前回复，马上发送这条。已经排队的消息会排到它后面。">
-              <button
-                type="button"
-                onClick={() => void submit('interrupt')}
-                disabled={!hasContent || sending}
-                className={`px-2.5 h-7 rounded-full text-[11px] font-medium transition-colors ${
-                  hasContent && !sending
-                    ? 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 active:bg-amber-200 cursor-pointer'
-                    : 'bg-zinc-100 text-zinc-300 cursor-not-allowed'
-                }`}
-              >
-                打断
-              </button>
-            </Hint>
-          )}
           <Hint label={running ? '加入排队' : '发送'}>
             <button
               type="button"

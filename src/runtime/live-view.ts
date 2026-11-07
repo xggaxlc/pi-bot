@@ -573,10 +573,10 @@ function queuedText(item: { content?: unknown; entry?: { data?: { text?: unknown
 }
 
 /** One listing line `modelContent` appends per saved attachment: `- 图片 name（mime，size）：path`. */
-const QUEUED_FILE_LINE = /^-\s*(图片|文件)\s+(.+?)（([^，]+)，([^）]+)）：(.+)$/;
+export const QUEUED_FILE_LINE = /^-\s*(图片|文件)\s+(.+?)（([^，]+)，([^）]+)）：(.+)$/;
 
 /** Basename only, same rule as `resolveUpload`: no separators, no `.`/`..`, nothing escaping the uploads dir. */
-function storedNameOf(filePath: string): string | undefined {
+export function storedNameOf(filePath: string): string | undefined {
   const name = path.basename(filePath.trim());
   if (!name || name === '.' || name.includes('/') || name.includes('\\') || name.includes('..')) return undefined;
   return name;

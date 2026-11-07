@@ -7,7 +7,7 @@ import type { Conversation, ConversationId, ConversationView, Cursor, EntryId, E
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { PATHS, DEFAULTS, botSkillsDir, ensureDir } from '../config.js';
-import { ATTACHMENT_NOTE_MARK, modelContent, storeAttachments } from '../attachments.js';
+import { ATTACHMENT_NOTE_MARK, displayMessage, modelContent, storeAttachments } from '../attachments.js';
 import type { IncomingFile, UserContent } from '../attachments.js';
 import { BotDb } from '../db.js';
 import type { ApprovalRequest } from '../db.js';
@@ -53,7 +53,7 @@ const log = createLogger('platform');
 const ctx: Context = BACKGROUND_CONTEXT;
 
 import type { LiveStateView, ThreadAttachment, ThreadEntry, ThreadListener } from './live-view.js';
-import { contextTokensOfEntries, createLiveView } from './live-view.js';
+import { contextTokensOfEntries, createLiveView, QUEUED_FILE_LINE, storedNameOf } from './live-view.js';
 
 
 export type {
@@ -802,8 +802,95 @@ export class Platform {
     );
   }
 
+  /**
+   * Interrupt the current in-flight run and move this queued item to be executed immediately,
+   * keeping all other queued inputs in their original order behind it.
+   */
+  async interruptQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
+    const cid = conversationIdOf(conversationId);
+    const conversation = await this.harness.conversation(cid, ctx);
+    if (!conversation) return false;
+
+    const live = await this.liveState(conversationId);
+    const queued = await this.snapshotQueuedInputs(conversationId);
+    const target = queued.find((item) => String(item.id) === String(submissionId));
+    if (!target) return false;
+
+    const pendingHandoffs = await this.queuedHandoffs(conversationId);
+    const stopping = live.running ? conversation.abort(ctx) : conversation.abort(ctx);
+    if (live.running) this.releaseApprovals(conversationId);
+    await stopping;
+
+    const interrupted = await this.markInterruptedHandoffs(pendingHandoffs);
+    const withdrawn = await this.withdrawnQueuedItems(queued);
+
+    const targetWithdrawn = withdrawn.find((item) => String(item.id) === String(submissionId));
+    if (!targetWithdrawn) {
+      // Target was not withdrawn (e.g. already placed or completed): restore others
+      for (const item of withdrawn) {
+        if (isHandoffRequest(item.requestId)) continue;
+        if (isEmptyContent(item.content)) continue;
+        await conversation.submit(
+          {
+            type: 'input',
+            content: item.content,
+            whenBusy: item.mode,
+            entry: {
+              kind: item.entry?.kind ?? 'app.chat',
+              data: (item.entry?.data ?? { author: 'user' }) as JsonValue,
+            },
+          },
+          ctx,
+        );
+      }
+      await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
+      return false;
+    }
+
+    // Submit target item first so it executes immediately as a followUp
+    await conversation.submit(
+      {
+        type: 'input',
+        content: targetWithdrawn.content,
+        whenBusy: 'followUp',
+        entry: {
+          kind: targetWithdrawn.entry?.kind ?? 'app.chat',
+          data: (targetWithdrawn.entry?.data ?? { author: 'user' }) as JsonValue,
+        },
+      },
+      ctx,
+    );
+
+    // Replay remaining withdrawn items behind the target
+    for (const item of withdrawn) {
+      if (String(item.id) === String(submissionId)) continue;
+      if (isHandoffRequest(item.requestId)) continue;
+      if (isEmptyContent(item.content)) continue;
+      await conversation.submit(
+        {
+          type: 'input',
+          content: item.content,
+          whenBusy: item.mode,
+          entry: {
+            kind: item.entry?.kind ?? 'app.chat',
+            data: (item.entry?.data ?? { author: 'user' }) as JsonValue,
+          },
+        },
+        ctx,
+      );
+    }
+
+    await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
+    return true;
+  }
+
   /** Rewrite a queued input that has not been placed yet. Placed entries stay immutable. */
-  async editQueueItem(conversationId: string, submissionId: string, text: string): Promise<boolean> {
+  async editQueueItem(
+    conversationId: string,
+    submissionId: string,
+    text: string,
+    options?: { removeImageNames?: string[]; removeImageUrls?: string[]; keepImageUrls?: string[] },
+  ): Promise<boolean> {
     const next = text.trim();
     if (!next) return false;
     const cid = conversationIdOf(conversationId);
@@ -812,6 +899,34 @@ export class Platform {
         const inbox = await tx.doc(InboxDoc, cid);
         const item = inbox.items.find((entry: { id: unknown }) => String(entry.id) === String(submissionId));
         if (!item || !('content' in item)) return false;
+
+        const shouldKeep = (name: string, storedName: string, url?: string): boolean => {
+          if (options?.removeImageNames && options.removeImageNames.includes(name)) {
+            return false;
+          }
+          if (options?.removeImageUrls) {
+            const match = options.removeImageUrls.some(
+              (u) =>
+                (url && u === url) ||
+                (storedName && (u.includes(encodeURIComponent(storedName)) || u.includes(storedName))),
+            );
+            if (match) return false;
+          }
+          if (options?.keepImageUrls) {
+            const match = options.keepImageUrls.some(
+              (u) =>
+                (url && u === url) ||
+                (storedName && (u.includes(encodeURIComponent(storedName)) || u.includes(storedName))),
+            );
+            if (!match) return false;
+          }
+          return true;
+        };
+
+        const data = (item.entry?.data ?? undefined) as
+          | { text?: string; attachments?: ThreadAttachment[] }
+          | undefined;
+
         if (Array.isArray(item.content)) {
           let current = '';
           for (const part of item.content) {
@@ -820,16 +935,92 @@ export class Platform {
               break;
             }
           }
-          const rewritten = keepAttachmentNote(current, next);
-          const rest = item.content.filter((part: { type?: string }) => part?.type !== 'text');
-          item.content = rest.length > 0 ? [{ type: 'text', text: rewritten }, ...rest] : rewritten;
+          const imageParts = item.content.filter(
+            (part: any) => part?.type === 'image',
+          ) as Array<{ type: 'image'; data: string; mimeType: string }>;
+
+          const at = current.indexOf(ATTACHMENT_NOTE_MARK);
+          if (at >= 0) {
+            const noteSection = current.slice(at);
+            const lines = noteSection.split('\n');
+            const keptLines: string[] = [];
+            const keptImageParts: Array<{ type: 'image'; data: string; mimeType: string }> = [];
+            const remainingFiles: Array<{ name: string; kind: 'image' | 'text' }> = [];
+            let imgIdx = 0;
+
+            for (const line of lines) {
+              const match = QUEUED_FILE_LINE.exec(line.trim());
+              if (!match) continue;
+              const kind = match[1];
+              const name = (match[2] ?? '').trim();
+              const filePath = (match[5] ?? '').trim();
+              const storedName = path.basename(filePath);
+
+              if (kind === '图片') {
+                const imgPart = imageParts[imgIdx++];
+                if (shouldKeep(name, storedName)) {
+                  keptLines.push(line);
+                  if (imgPart) keptImageParts.push(imgPart);
+                  remainingFiles.push({ name, kind: 'image' });
+                }
+              } else {
+                keptLines.push(line);
+                remainingFiles.push({ name, kind: 'text' });
+              }
+            }
+
+            if (remainingFiles.length > 0) {
+              const display = displayMessage(next, remainingFiles);
+              const rewritten = `${display}${ATTACHMENT_NOTE_MARK}文本用 read 按路径读取需要的部分。图片可以直接看。\n${keptLines.join('\n')}`;
+              item.content = keptImageParts.length > 0 ? [{ type: 'text', text: rewritten }, ...keptImageParts] : rewritten;
+              if (data && typeof data === 'object') {
+                data.text = display;
+                if (data.attachments) {
+                  data.attachments = data.attachments.filter((att) => {
+                    if (att.kind !== 'image') return true;
+                    const stored = path.basename(att.url);
+                    return shouldKeep(att.name, stored, att.url);
+                  });
+                  if (data.attachments.length === 0) delete data.attachments;
+                }
+              }
+            } else {
+              item.content = next;
+              if (data && typeof data === 'object') {
+                data.text = next;
+                if (data.attachments) delete data.attachments;
+              }
+            }
+          } else {
+            let imgIdx = 0;
+            const keptImageParts: Array<{ type: 'image'; data: string; mimeType: string }> = [];
+            for (const imgPart of imageParts) {
+              const att = data?.attachments?.[imgIdx++];
+              const name = att?.name ?? '';
+              const stored = att?.url ? path.basename(att.url) : '';
+              if (shouldKeep(name, stored, att?.url)) {
+                keptImageParts.push(imgPart);
+              }
+            }
+            item.content = keptImageParts.length > 0 ? [{ type: 'text', text: next }, ...keptImageParts] : next;
+            if (data && typeof data === 'object') {
+              data.text = next;
+              if (data.attachments) {
+                data.attachments = data.attachments.filter((att) => {
+                  if (att.kind !== 'image') return true;
+                  const stored = path.basename(att.url);
+                  return shouldKeep(att.name, stored, att.url);
+                });
+                if (data.attachments.length === 0) delete data.attachments;
+              }
+            }
+          }
         } else if (typeof item.content === 'string') {
           item.content = keepAttachmentNote(item.content, next);
+          if (data && typeof data === 'object') data.text = next;
         } else {
           return false;
         }
-        const data = (item.entry?.data ?? undefined) as { text?: string } | undefined;
-        if (data && typeof data === 'object') data.text = next;
         return true;
       }, ctx)) ?? false
     );

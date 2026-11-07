@@ -1,0 +1,321 @@
+import React, { useState } from 'react';
+import type { BotConfig, QueuedSubmission, ThreadAttachment } from '../types';
+import { Clock, Pencil, X, Zap } from 'lucide-react';
+import { Hint } from './Tooltip';
+
+export interface QueuedMessageRowProps {
+  item: QueuedSubmission;
+  allBots: BotConfig[];
+  onSteerQueue?: (submissionId: string) => Promise<void> | void;
+  onInterruptQueue?: (submissionId: string) => Promise<void> | void;
+  onCancelQueue?: (submissionId: string) => Promise<void> | void;
+  onSaveEdit?: (
+    submissionId: string,
+    text: string,
+    options?: { keepImageUrls?: string[]; removeImageUrls?: string[]; removeImageNames?: string[] },
+  ) => Promise<void>;
+  onPreviewFullText?: (item: QueuedSubmission) => void;
+  onOpenLightbox?: (images: ThreadAttachment[], index: number) => void;
+}
+
+/**
+ * 独立排队消息项（性能隔离）：
+ * isEditing、editDraft、待删图片状态收敛在组件内部。
+ * 打字、点击编辑只在该组件内部重渲，绝不触发整个 ChatArea 1400 行全量重跑。
+ */
+export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
+  item,
+  allBots,
+  onSteerQueue,
+  onInterruptQueue,
+  onCancelQueue,
+  onSaveEdit,
+  onPreviewFullText,
+  onOpenLightbox,
+}) => {
+  const [isEditing, setIsEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState(item.text);
+  const [draftImages, setDraftImages] = useState<ThreadAttachment[]>([]);
+  const [saving, setSaving] = useState(false);
+
+  React.useEffect(() => {
+    if (!isEditing) {
+      setEditDraft(item.text);
+      setDraftImages((item.attachments ?? []).filter((a) => a.kind === 'image' && Boolean(a.url)));
+    }
+  }, [item.text, item.attachments, isEditing]);
+
+  const handleStartEdit = () => {
+    setEditDraft(item.text);
+    setDraftImages((item.attachments ?? []).filter((a) => a.kind === 'image' && Boolean(a.url)));
+    setIsEditing(true);
+  };
+
+  const handleCancelEdit = () => {
+    setIsEditing(false);
+    setEditDraft(item.text);
+    setDraftImages((item.attachments ?? []).filter((a) => a.kind === 'image' && Boolean(a.url)));
+  };
+
+  const handleRemoveDraftImage = (url: string) => {
+    setDraftImages((prev) => prev.filter((img) => img.url !== url));
+  };
+
+  const handleSave = async () => {
+    const trimmed = editDraft.trim();
+    if (!trimmed || !onSaveEdit || saving) return;
+    setSaving(true);
+    try {
+      const keepImageUrls = draftImages.map((img) => img.url);
+      const removedUrls = (item.attachments ?? [])
+        .filter((a) => a.kind === 'image' && a.url && !keepImageUrls.includes(a.url))
+        .map((a) => a.url);
+      await onSaveEdit(item.id, trimmed, {
+        keepImageUrls,
+        removeImageUrls: removedUrls.length > 0 ? removedUrls : undefined,
+      });
+      setIsEditing(false);
+    } catch {
+      // 失败保留编辑态供重试
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key !== 'Enter' || e.shiftKey) return;
+    e.preventDefault();
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    void handleSave();
+  };
+
+  if (isEditing) {
+    return (
+      <div className="rounded-2xl border border-zinc-200 bg-white px-3 py-2 shadow-2xs space-y-2">
+        {draftImages.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            {draftImages.map((image, index) => (
+              <div key={image.url} className="relative group/thumb flex-shrink-0">
+                <Hint label="点击查看大图">
+                  <button
+                    type="button"
+                    onClick={() => onOpenLightbox?.(draftImages, index)}
+                    className="cursor-zoom-in block"
+                    aria-label={`放大预览 ${image.name}`}
+                  >
+                    <img
+                      src={image.url}
+                      alt={image.name}
+                      loading="lazy"
+                      className="w-8 h-8 rounded-md object-cover border border-zinc-200 hover:opacity-90 transition-opacity"
+                    />
+                  </button>
+                </Hint>
+                <Hint label={`移除图片 ${image.name}`}>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleRemoveDraftImage(image.url);
+                    }}
+                    className="absolute -top-1.5 -right-1.5 w-4 h-4 bg-zinc-600 hover:bg-zinc-800 text-white rounded-full flex items-center justify-center shadow-xs transition-colors"
+                    aria-label={`移除图片 ${image.name}`}
+                  >
+                    <X className="w-2.5 h-2.5" />
+                  </button>
+                </Hint>
+              </div>
+            ))}
+            <span className="text-[11px] text-zinc-400">点击查看大图，右上角可移除</span>
+          </div>
+        )}
+        <label htmlFor={`queue-edit-${item.id}`} className="sr-only">编辑排队消息</label>
+        <textarea
+          id={`queue-edit-${item.id}`}
+          value={editDraft}
+          onChange={(e) => setEditDraft(e.target.value)}
+          onKeyDown={handleKeyDown}
+          rows={2}
+          className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-2.5 py-1.5 text-[13px] text-zinc-800 outline-none resize-y"
+        />
+        <div className="flex justify-end gap-1.5">
+          <button
+            type="button"
+            onClick={handleCancelEdit}
+            disabled={saving}
+            className="px-2 py-1 text-[11px] text-zinc-500 hover:bg-zinc-100 rounded-full"
+          >
+            取消编辑
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleSave()}
+            disabled={!editDraft.trim() || saving}
+            className="px-2.5 py-1 text-[11px] bg-zinc-900 text-white rounded-full disabled:bg-zinc-200 disabled:text-zinc-400"
+          >
+            {saving ? '保存中...' : '保存'}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const pending = item.id.startsWith('temp-queue-');
+  const isSteerMode = item.mode === 'steer';
+  const origin = item.origin ?? 'user';
+  const readOnly = origin !== 'user';
+  const fromName =
+    origin === 'bot'
+      ? item.from
+        ? allBots.find((bot) => bot.id === item.from)?.name ?? item.from
+        : '未知发送方'
+      : '';
+  const queueImages = (item.attachments ?? []).filter(
+    (attachment) => attachment.kind === 'image' && attachment.url,
+  );
+  const shownImages = queueImages.slice(0, 3);
+  const extraImageCount = queueImages.length - shownImages.length;
+
+  return (
+    <div className="rounded-2xl border border-zinc-200 bg-white px-3 py-2 shadow-2xs flex items-center gap-2">
+      {shownImages.length > 0 && (
+        <div className="flex items-center gap-1 flex-shrink-0">
+          {shownImages.map((image, imageIndex) => (
+            <Hint key={image.url} label="查看大图">
+              <button
+                type="button"
+                onClick={() => onOpenLightbox?.(queueImages, imageIndex)}
+                aria-label={`查看图片 ${image.name}`}
+                className="cursor-zoom-in hover:opacity-90 transition-opacity flex-shrink-0"
+              >
+                <img
+                  src={image.url}
+                  alt={image.name}
+                  loading="lazy"
+                  className="w-7 h-7 rounded-md object-cover"
+                />
+              </button>
+            </Hint>
+          ))}
+          {extraImageCount > 0 && (
+            <Hint label="查看全部图片">
+              <button
+                type="button"
+                onClick={() => onOpenLightbox?.(queueImages, shownImages.length)}
+                aria-label={`查看其余 ${extraImageCount} 张图片`}
+                className="w-7 h-7 rounded-md bg-zinc-100 text-zinc-500 text-[10px] flex items-center justify-center flex-shrink-0 cursor-zoom-in hover:bg-zinc-200 transition-colors"
+              >
+                +{extraImageCount}
+              </button>
+            </Hint>
+          )}
+        </div>
+      )}
+
+      {origin === 'bot' && (
+        <span className="shrink-0 text-[11px] text-zinc-400">
+          收到 {fromName} 的消息{isSteerMode ? '' : '（排队中）'}
+        </span>
+      )}
+
+      {origin === 'system' ? (
+        <div className="flex-1 min-w-0 px-1 py-0.5 text-[13px] text-zinc-800 leading-relaxed truncate">
+          {item.text}
+        </div>
+      ) : (
+        <Hint label="查看完整内容">
+          <button
+            aria-label="查看完整内容"
+            type="button"
+            onClick={() => onPreviewFullText?.(item)}
+            className="flex-1 min-w-0 -mx-1 px-1 py-0.5 rounded-lg text-left text-[13px] text-zinc-800 leading-relaxed truncate cursor-pointer hover:bg-zinc-50 transition-colors"
+          >
+            {item.text}
+          </button>
+        </Hint>
+      )}
+
+      <div className="flex items-center gap-1 flex-shrink-0">
+        {readOnly ? (
+          isSteerMode ? (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-50 text-amber-700 border border-amber-200/80 rounded-full text-[11px]">
+              <Zap className="w-3 h-3" />
+              干预中
+            </span>
+          ) : origin === 'system' ? (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-zinc-100 text-zinc-600 rounded-full text-[11px]">
+              <Clock className="w-3 h-3" />
+              排队中
+            </span>
+          ) : null
+        ) : (
+          <>
+            {isSteerMode ? (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-50 text-amber-700 border border-amber-200/80 rounded-full text-[11px]">
+                <Zap className="w-3 h-3" />
+                干预中
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-zinc-100 text-zinc-600 rounded-full text-[11px]">
+                <Clock className="w-3 h-3" />
+                排队中
+              </span>
+            )}
+
+            <Hint label={pending ? '同步后可编辑' : '编辑这条还没发出去的消息'}>
+              <button
+                type="button"
+                disabled={pending || !onSaveEdit}
+                onClick={handleStartEdit}
+                className="inline-flex items-center gap-0.5 px-2 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-100 rounded-full disabled:opacity-40"
+              >
+                <Pencil className="w-3 h-3" />
+                编辑
+              </button>
+            </Hint>
+
+            {!isSteerMode && onSteerQueue && (
+              <Hint label="当前轮工具调用结束后立即处理这条消息">
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={() => onSteerQueue(item.id)}
+                  className="px-2 py-0.5 text-[11px] text-amber-700 hover:bg-amber-50 rounded-full disabled:opacity-40"
+                >
+                  干预
+                </button>
+              </Hint>
+            )}
+
+            {onInterruptQueue && (
+              <Hint label="停掉当前回复，马上执行这条排队消息">
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={() => onInterruptQueue(item.id)}
+                  className="px-2 py-0.5 text-[11px] text-amber-800 hover:bg-amber-50 rounded-full disabled:opacity-40 font-medium"
+                >
+                  打断
+                </button>
+              </Hint>
+            )}
+
+            {onCancelQueue && (
+              <Hint label="取消这条消息">
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={() => onCancelQueue(item.id)}
+                  className="inline-flex items-center px-1.5 py-0.5 text-[11px] text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 rounded-full disabled:opacity-40"
+                >
+                  <X className="w-3 h-3" />
+                  <span className="sr-only">取消</span>
+                </button>
+              </Hint>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+});

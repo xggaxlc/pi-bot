@@ -8,6 +8,7 @@ import { TextPreviewDialog } from './TextPreviewDialog';
 import { ToolExecutionCard } from './ToolExecutionCard';
 import { ModelSelector } from './ModelSelector';
 import { Composer } from './Composer';
+import { QueuedMessageRow } from './QueuedMessageRow';
 import { MessageDialog } from './MessageDialog';
 import { ConfirmDialog } from './ConfirmDialog';
 import { ImageLightbox } from './ImageLightbox';
@@ -69,8 +70,13 @@ interface ChatAreaProps {
   onSelectBot: (botId: string) => void;
   onUpdateBot: (botId: string, patch: Partial<BotConfig>) => Promise<void>;
   onSteerQueue?: (submissionId: string) => Promise<void>;
+  onInterruptQueue?: (submissionId: string) => Promise<void>;
   onCancelQueue?: (submissionId: string) => Promise<void>;
-  onEditQueue?: (submissionId: string, text: string) => Promise<void>;
+  onEditQueue?: (
+    submissionId: string,
+    text: string,
+    options?: { keepImageUrls?: string[]; removeImageUrls?: string[]; removeImageNames?: string[] },
+  ) => Promise<void>;
   onDecideApproval?: (id: string, decision: 'allow' | 'deny' | 'always') => Promise<void>;
   /** 右栏「历史话题」的数据与回调；不传则整个区块不渲染。 */
   topicsPanel?: TopicsPanelData;
@@ -91,6 +97,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onSelectBot,
   onUpdateBot,
   onSteerQueue,
+  onInterruptQueue,
   onCancelQueue,
   onEditQueue,
   onDecideApproval,
@@ -99,12 +106,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [pendingFiles, setPendingFiles] = useState<Array<{ id: string; file: File; kind: AttachmentKind; previewUrl?: string; shrunk?: boolean }>>([]);
   const [attachError, setAttachError] = useState('');
   const [sending, setSending] = useState(false);
-  const [editingQueueId, setEditingQueueId] = useState<string | null>(null);
-  const [editDraft, setEditDraft] = useState('');
   // 点击队列摘要后展示全文的弹窗（存 id，队列项被移除时弹窗自动关闭）
   const [previewQueueId, setPreviewQueueId] = useState<string | null>(null);
-  // 大图查看：entryId（用户消息用 entry.id，队列项用 item.id）+ 该条消息里全部图片的下标。
-  const [lightbox, setLightbox] = useState<{ entryId: string; index: number } | null>(null);
+  // 大图查看：直接指定 images，或 entryId（用户消息用 entry.id，队列项用 item.id）+ 该条消息里全部图片的下标。
+  const [lightbox, setLightbox] = useState<{ entryId?: string; images?: ThreadAttachment[]; index: number } | null>(null);
   const [expandedReports, setExpandedReports] = useState<Record<string, boolean>>({});
   // Bot 间消息不在行内展开：点击折叠行直接开弹窗看全文（消息体可能是整份任务书）。
   const [previewBotMessage, setPreviewBotMessage] = useState<ThreadEntry | null>(null);
@@ -149,16 +154,26 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const previewQueueItem = previewQueueId
     ? liveState?.queue?.find((item) => item.id === previewQueueId) ?? null
     : null;
-  // Lightbox 的图片源：先当 entry id 找，找不到再当队列项 id 找（队列项还没进 entries）。
+  // Lightbox 的图片源：先当直接传入的 images，找不到再当 pending / entry id / 队列项找。
   const lightboxImages = useMemo(() => {
     if (!lightbox) return [];
+    if (lightbox.images) return lightbox.images;
     const pick = (attachments?: ThreadAttachment[]) =>
       (attachments ?? []).filter((item) => item.kind === 'image' && item.url);
+    if (lightbox.entryId === 'pending') {
+      return pendingFiles
+        .filter((item) => item.kind === 'image' && item.previewUrl)
+        .map((item) => ({
+          name: item.file.name,
+          kind: 'image' as const,
+          url: item.previewUrl!,
+        }));
+    }
     const fromEntry = entries.find((entry) => entry.id === lightbox.entryId);
     if (fromEntry) return pick(fromEntry.attachments);
     const fromQueue = liveState?.queue?.find((item) => item.id === lightbox.entryId);
     return pick(fromQueue?.attachments);
-  }, [lightbox, entries, liveState?.queue]);
+  }, [lightbox, entries, liveState?.queue, pendingFiles]);
 
   // 空对话时展示的「最近协作任务」：只取派给当前 Bot 的任务，createdAt 倒序，最多 5 条。
   // filter 已返回新数组，sort 不会就地改动 tasks prop。
@@ -321,20 +336,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     } finally {
       setSending(false);
     }
-  };
-
-  const saveQueueEdit = async (submissionId: string) => {
-    const next = editDraft.trim();
-    if (!next || !onEditQueue) return;
-    await onEditQueue(submissionId, next);
-    setEditingQueueId(null);
-  };
-
-  const handleQueueEditKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>, submissionId: string) => {
-    if (e.key !== 'Enter' || e.shiftKey) return;
-    e.preventDefault();
-    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-    void saveQueueEdit(submissionId);
   };
 
   // 空态任务行的紧凑状态徽标：配色对齐 RightTaskPanel，但只留圆点 + 文字，行高更省。
@@ -1154,202 +1155,19 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       <div className="p-2.5 sm:px-12 pb-[calc(0.625rem_+_env(safe-area-inset-bottom,0px))] bg-gradient-to-t from-[#fbfbfb] via-[#fbfbfb] to-transparent">
         {liveState?.queue && liveState.queue.length > 0 && (
           <div className="mb-2 space-y-1.5">
-            {liveState.queue.map((item) => {
-              const pending = item.id.startsWith('temp-queue-');
-              const isSteerMode = item.mode === 'steer';
-              // 只有用户自己打的字可以编辑 / 干预 / 取消。Bot 间消息（回执、传话）与系统写入本来就不是用
-              // 输入框发的，给它们「编辑/干预/×」会让人误以为能改。
-              const origin = item.origin ?? 'user';
-              const readOnly = origin !== 'user';
-              const editing = !readOnly && editingQueueId === item.id;
-              const fromName =
-                origin === 'bot'
-                  ? item.from
-                    ? allBots.find((bot) => bot.id === item.from)?.name ?? item.from
-                    : '未知发送方'
-                  : '';
-              // 只有图片带可用的 url；队列行最多露 3 张，其余计入 +N 徽标。
-              const queueImages = (item.attachments ?? []).filter((attachment) => attachment.kind === 'image' && attachment.url);
-              const shownImages = queueImages.slice(0, 3);
-              const extraImageCount = queueImages.length - shownImages.length;
-              return (
-                <div key={item.id} className="rounded-2xl border border-zinc-200 bg-white px-3 py-2 shadow-2xs">
-                  {editing ? (
-                    <div className="space-y-1.5">
-                      {queueImages.length > 0 && (
-                        <div className="flex items-center gap-1.5">
-                          <div className="flex items-center gap-1 flex-shrink-0">
-                            {shownImages.map((image) => (
-                              <img
-                                key={image.url}
-                                src={image.url}
-                                alt={image.name}
-                                loading="lazy"
-                                className="w-7 h-7 rounded-md object-cover flex-shrink-0"
-                              />
-                            ))}
-                            {extraImageCount > 0 && (
-                              <span className="w-7 h-7 rounded-md bg-zinc-100 text-zinc-500 text-[10px] flex items-center justify-center flex-shrink-0">
-                                +{extraImageCount}
-                              </span>
-                            )}
-                          </div>
-                          <span className="text-[11px] text-zinc-500 truncate">图片会随消息一起发送</span>
-                        </div>
-                      )}
-                      <label htmlFor={`queue-edit-${item.id}`} className="sr-only">编辑排队消息</label>
-                      <textarea
-                        id={`queue-edit-${item.id}`}
-                        value={editDraft}
-                        onChange={(e) => setEditDraft(e.target.value)}
-                        onKeyDown={(e) => handleQueueEditKeyDown(e, item.id)}
-                        rows={2}
-                        className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-2.5 py-1.5 text-[13px] text-zinc-800 outline-none resize-y"
-                      />
-                      <div className="flex justify-end gap-1.5">
-                        <button type="button" onClick={() => setEditingQueueId(null)} className="px-2 py-1 text-[11px] text-zinc-500 hover:bg-zinc-100 rounded-full">
-                          取消编辑
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void saveQueueEdit(item.id)}
-                          disabled={!editDraft.trim()}
-                          className="px-2.5 py-1 text-[11px] bg-zinc-900 text-white rounded-full disabled:bg-zinc-200 disabled:text-zinc-400"
-                        >
-                          保存
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="flex items-center gap-2">
-                      {/* 缩略图可点开大图；文本全文仍走右侧按钮。 */}
-                      {shownImages.length > 0 && (
-                        <div className="flex items-center gap-1 flex-shrink-0">
-                          {shownImages.map((image, imageIndex) => (
-                            <Hint label="查看大图">
-                              <button
-                                key={image.url}
-                                type="button"
-                                onClick={() => setLightbox({ entryId: item.id, index: imageIndex })}
-                                aria-label={`查看图片 ${image.name}`}
-                                className="cursor-zoom-in hover:opacity-90 transition-opacity flex-shrink-0"
-                              >
-                                <img
-                                  src={image.url}
-                                  alt={image.name}
-                                  loading="lazy"
-                                  className="w-7 h-7 rounded-md object-cover"
-                                />
-                              </button>
-                            </Hint>
-                          ))}
-                          {extraImageCount > 0 && (
-                            <Hint label="查看全部图片">
-                              <button
-                                type="button"
-                                onClick={() => setLightbox({ entryId: item.id, index: shownImages.length })}
-                                aria-label={`查看其余 ${extraImageCount} 张图片`}
-                                className="w-7 h-7 rounded-md bg-zinc-100 text-zinc-500 text-[10px] flex items-center justify-center flex-shrink-0 cursor-zoom-in hover:bg-zinc-200 transition-colors"
-                              >
-                                +{extraImageCount}
-                              </button>
-                            </Hint>
-                          )}
-                        </div>
-                      )}
-                      {origin === 'bot' && (
-                        <span className="shrink-0 text-[11px] text-zinc-400">
-                          收到 {fromName} 的消息{isSteerMode ? '' : '（排队中）'}
-                        </span>
-                      )}
-                      {/* 摘要固定单行：truncate 自带省略号。Bot 消息可点开全文，系统写入是纯展示。 */}
-                      {origin === 'system' ? (
-                        <div className="flex-1 min-w-0 px-1 py-0.5 text-[13px] text-zinc-800 leading-relaxed truncate">
-                          {item.text}
-                        </div>
-                      ) : (
-                        <Hint label="查看完整内容">
-                          <button
-                            aria-label="查看完整内容"
-                            type="button"
-                            onClick={() => setPreviewQueueId(item.id)}
-                            className="flex-1 min-w-0 -mx-1 px-1 py-0.5 rounded-lg text-left text-[13px] text-zinc-800 leading-relaxed truncate cursor-pointer hover:bg-zinc-50 transition-colors"
-                          >
-                            {item.text}
-                          </button>
-                        </Hint>
-                      )}
-                      <div className="flex items-center gap-1 flex-shrink-0">
-                        {readOnly ? (
-                          isSteerMode ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-50 text-amber-700 border border-amber-200/80 rounded-full text-[11px]">
-                              <Zap className="w-3 h-3" />
-                              干预中
-                            </span>
-                          ) : origin === 'system' ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-zinc-100 text-zinc-600 rounded-full text-[11px]">
-                              <Clock className="w-3 h-3" />
-                              排队中
-                            </span>
-                          ) : null
-                        ) : (
-                          <>
-                            {isSteerMode ? (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-50 text-amber-700 border border-amber-200/80 rounded-full text-[11px]">
-                                <Zap className="w-3 h-3" />
-                                干预中
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-zinc-100 text-zinc-600 rounded-full text-[11px]">
-                                <Clock className="w-3 h-3" />
-                                排队中
-                              </span>
-                            )}
-                            <Hint label={pending ? '同步后可编辑' : '编辑这条还没发出去的消息'}>
-                              <button
-                                type="button"
-                                disabled={pending || !onEditQueue}
-                                onClick={() => {
-                                  setEditingQueueId(item.id);
-                                  setEditDraft(item.text);
-                                }}
-                                className="inline-flex items-center gap-0.5 px-2 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-100 rounded-full disabled:opacity-40"
-                              >
-                                <Pencil className="w-3 h-3" />
-                                编辑
-                              </button>
-                            </Hint>
-                            {!isSteerMode && onSteerQueue && (
-                              <button
-                                type="button"
-                                disabled={pending}
-                                onClick={() => onSteerQueue(item.id)}
-                                className="px-2 py-0.5 text-[11px] text-amber-700 hover:bg-amber-50 rounded-full disabled:opacity-40"
-                              >
-                                干预
-                              </button>
-                            )}
-                            {onCancelQueue && (
-                              <Hint label="取消这条消息">
-                                <button
-                                  type="button"
-                                  disabled={pending}
-                                  onClick={() => onCancelQueue(item.id)}
-                                  className="inline-flex items-center px-1.5 py-0.5 text-[11px] text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 rounded-full disabled:opacity-40"
-                                >
-                                  <X className="w-3 h-3" />
-                                  <span className="sr-only">取消</span>
-                                </button>
-                              </Hint>
-                            )}
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+            {liveState.queue.map((item) => (
+              <QueuedMessageRow
+                key={item.id}
+                item={item}
+                allBots={allBots}
+                onSteerQueue={onSteerQueue}
+                onInterruptQueue={onInterruptQueue}
+                onCancelQueue={onCancelQueue}
+                onSaveEdit={onEditQueue}
+                onPreviewFullText={(it) => setPreviewQueueId(it.id)}
+                onOpenLightbox={(images, idx) => setLightbox({ images, index: idx })}
+              />
+            ))}
           </div>
         )}
 
@@ -1361,7 +1179,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           attachError={attachError}
           placeholder={
             liveState?.running
-              ? `给 ${activeBot?.name || '智能体'} 发消息。Enter 排队，也可以直接打断`
+              ? `给 ${activeBot?.name || '智能体'} 发消息（排队）`
               : `给 ${activeBot?.name || '智能体'} 发消息`
           }
           onSend={handleSendText}
@@ -1369,10 +1187,26 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           attachments={
             pendingFiles.length > 0 ? (
               <ul className="flex flex-wrap gap-1.5 px-1 pb-2">
-              {pendingFiles.map((item) => (
+              {pendingFiles.map((item) => {
+                const imagePendingFiles = pendingFiles.filter((f) => f.kind === 'image' && f.previewUrl);
+                const imageIndex = imagePendingFiles.findIndex((f) => f.id === item.id);
+                return (
                 <li key={item.id} className="flex items-center gap-1.5 max-w-full rounded-xl border border-zinc-200 bg-zinc-50 pl-1 pr-1 py-1">
                   {item.previewUrl ? (
-                    <img src={item.previewUrl} alt="" className="w-8 h-8 rounded-lg object-cover" />
+                    <Hint label="点击查看大图">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (imageIndex >= 0) {
+                            setLightbox({ entryId: 'pending', index: imageIndex });
+                          }
+                        }}
+                        className="cursor-zoom-in block flex-shrink-0"
+                        aria-label={`查看图片 ${item.file.name}`}
+                      >
+                        <img src={item.previewUrl} alt="" className="w-8 h-8 rounded-lg object-cover hover:opacity-90 transition-opacity" />
+                      </button>
+                    </Hint>
                   ) : (
                     <span className="w-8 h-8 rounded-lg bg-zinc-200 text-zinc-500 flex items-center justify-center">
                       <FileText className="w-3.5 h-3.5" />
@@ -1397,7 +1231,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     <X className="w-3 h-3" />
                   </button>
                 </li>
-              ))}
+              );
+            })}
             </ul>
             ) : null
           }
@@ -1414,7 +1249,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           <span>
             <span className="hidden sm:inline">
               {liveState?.running
-                ? 'Enter 排队，Ctrl/⌘Enter 干预，Ctrl/⌘⇧Enter 直接打断，Shift+Enter 换行'
+                ? 'Enter 排队，Shift+Enter 换行'
                 : 'Enter 发送，Shift+Enter 换行'}
               <span className="mx-1.5">·</span>
             </span>
@@ -1460,17 +1295,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         images={(previewQueueItem?.attachments ?? [])
           .filter((item) => item.kind === 'image' && item.url)
           .map((item) => ({ name: item.name, url: item.url }))}
-        onEdit={
-          previewQueueItem &&
-          (previewQueueItem.origin ?? 'user') === 'user' &&
-          onEditQueue &&
-          !previewQueueItem.id.startsWith('temp-queue-')
-            ? () => {
-                setEditingQueueId(previewQueueItem.id);
-                setEditDraft(previewQueueItem.text);
-              }
-            : undefined
-        }
       />
       {/* 图片大图：用户消息与队列缩略图共用，index 是「该条消息全部图片」里的下标 */}
       <ImageLightbox

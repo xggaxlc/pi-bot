@@ -564,10 +564,31 @@ app.post('/api/threads/:conversationId/queue/:submissionId/steer', async (c) => 
   return c.json({ ok: success });
 });
 
+app.post('/api/threads/:conversationId/queue/:submissionId/interrupt', async (c) => {
+  const conversationId = c.req.param('conversationId');
+  const submissionId = c.req.param('submissionId');
+  const success = await platform.interruptQueueItem(conversationId, submissionId);
+  return c.json({ ok: success });
+});
+
 app.patch('/api/threads/:conversationId/queue/:submissionId', async (c) => {
-  const body = (await c.req.json()) as { text?: string };
+  const body = (await c.req.json()) as {
+    text?: string;
+    removeImageNames?: string[];
+    removeImageUrls?: string[];
+    keepImageUrls?: string[];
+  };
   if (!body.text?.trim()) return c.json({ error: 'text 不能为空' }, 400);
-  const success = await platform.editQueueItem(c.req.param('conversationId'), c.req.param('submissionId'), body.text);
+  const success = await platform.editQueueItem(
+    c.req.param('conversationId'),
+    c.req.param('submissionId'),
+    body.text,
+    {
+      removeImageNames: body.removeImageNames,
+      removeImageUrls: body.removeImageUrls,
+      keepImageUrls: body.keepImageUrls,
+    },
+  );
   return c.json({ ok: success });
 });
 
