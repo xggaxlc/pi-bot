@@ -1289,3 +1289,65 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - `test/runtime-lock.test.ts`：空闲取锁/释放、陈旧 pid 接管、活锁等待后接管、release 不删别人的文件、`isStorageFailure` 判定、自重启守卫窗口 —— 6 条全过。
 - 双实例实机验证：同 `PI_BOT_DATA` 起两个实例（端口 3411/3412），第二个输出 `waiting 0s for pid …`，在第一个被 kill 后 1s 内接管并 `listening`，锁文件 pid 随之更换。
 - `npm test`：282 条，277 pass / 5 fail —— 与 stash 掉本次改动的 baseline **完全一致**（5 条失败为既有的 capability/skills 用例，与本次无关）。
+
+---
+
+## D66 · 2026-11-07 · 历史话题 50k 扫描扩容、查看器侧栏常驻与 showTools 过滤对齐
+
+### 背景
+用户反馈历史话题从原先的 5 个锐减至 2 个；点击历史话题详情时侧边检查器自动关闭；且话题查看器弹窗中强制输出了工具调用，忽略了设置中已关闭的 `ui.showTools`。
+- **根因**：`platform.ts` 硬编码了 `TOPIC_MAX_RECORDS = 5000`。当前会话已积累 5347 条记录，逆向扫描在 5000 条处发生截断（`truncated = true`），抛弃了更早期的 4 个 `pi.reset`；`RightTaskPanel.tsx` 的 `onOpenTopic` 硬编码调用了 `onClose()`；`TopicHistoryDialog` 未传入或读取 `showTools` 开关。
+
+### 决定
+1. 将 `TOPIC_MAX_RECORDS` 从 5,000 扩大至 50,000，所有历史话题全量恢复（`truncated: false`）。
+2. 移除 `onOpenTopic` 的 `onClose()`，点击查看历史话题时侧边检查器保持常驻。
+3. `TopicHistoryDialog` 下沉由 `ChatArea` 挂载，透传当前会话的 `showTools`；当 `!showTools` 时彻底过滤 `entry.role === 'tool'`，排版对齐主聊天精致气泡。
+
+---
+
+## D67 · 2026-11-07 · 检查器侧栏任务解耦为「后台子 Agent」与「智能体协作」双面板
+
+### 背景
+原先「协作与子任务」混合展示了跨 Bot 派发任务与 Bot 自派生的后台 Worker 线程，且未对当前激活 Bot 进行过滤，导致全库 300+ 条历史归档混杂堆叠。
+
+### 决定
+1. 彻底拆分为两个独立 Section：
+   - 🥇 **`SubagentsSection`（后台子 Agent，第 1 位）**：仅展示当前 Bot 的后台独立 Worker 进程（`workerConversationId` 存在、`depth > 1` 或自执行）；
+   - 🥈 **`CollaborationsSection`（智能体协作，第 2 位）**：仅展示跨 Bot 派发（`fromBotId !== toBotId`）且当前 Bot 参与的任务。
+2. 彻底删除原 `ActiveTasksSection.tsx`，零兼容层残留。
+
+---
+
+## D68 · 2026-11-07 · 输入框排队消息队列高度约束与智能折叠
+
+### 背景
+后台多个 Bot 并发汇报或用户连续发送消息时，输入框上方排队消息（`liveState.queue`）无限向上叠加，8 条消息吃掉大半屏幕，完全挤占主对话区。
+
+### 决定
+1. 外层容器施加硬性高度限制 `max-h-36 sm:max-h-48 overflow-y-auto` 与 `overscroll-contain`，最多只占约 2 条卡片高度，绝不向上侵占聊天流。
+2. 当 `queue.length > 2` 时默认折叠，只展示最新 2 条，上方附带小胶囊 `[↑ 还有 N 条排队中（点击展开）]`；点击可展开完整滚动列表；≤2 条时保持平铺。
+
+---
+
+## D69 · 2026-11-07 · 跨平台管理 CLI（`pi-bot`）与测试物理级数据隔离守卫
+
+### 背景
+自己使用自己开发（Dogfooding）时，单测若未完全隔离会把测试 Bot 写进生产数据目录 `~/.pi-bot`；且现有启动运维过度依赖本地目录和 macOS launchd，缺乏现代化 CLI。
+
+### 决定
+1. **物理级数据隔离守卫（`src/config.ts`）**：
+   当 `PI_BOT_TEST=1` 时，强制校验 `PI_BOT_DATA`。若未设置独立临时目录或指向生产 `~/.pi-bot`，直接抛出 `[FATAL]` 错误终止进程，从代码底层物理锁死测试泄漏。
+2. **跨平台统一 CLI（`bin/pi-bot.mjs`）**：
+   提供 `status`、`doctor`（Node >= 22.19、sharp 架构、端口与数据库自检）、`logs`、`start`、`stop`、`restart`；自动适配 macOS launchd 与 Linux (Ubuntu x86/ARM) `systemd --user`。
+
+---
+
+## D70 · 2026-11-07 · 开放模式（Open）彻底免审批直通放行（YOLO 模式）
+
+### 背景
+用户在安全面板选择「开放 (Open)」后，执行高危命令或写外部目录依然会弹出审批卡片，与“完全放开”的心智模型冲突。
+
+### 决定
+1. `SECURITY_PRESETS.open` 中将包括 `'shell.dangerous'` 在内的所有 10 项 capabilities 全部设为 `'allow'`。
+2. 在开放模式下，`evaluateCall` 永远返回 `allow`，`beforeTool` 安全钩子 100% 直通放行，彻底消灭任何审批弹窗，满足用户对全自动 YOLO 挂机模式的诉求。
+
