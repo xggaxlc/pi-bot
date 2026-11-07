@@ -19,6 +19,7 @@ export function createSecurityPlugin(services: PluginServices) {
             args: (call.arguments ?? {}) as Record<string, unknown>,
           });
 
+          // In open mode or any allowed decision, pass through directly with zero prompts.
           if (verdict.decision === 'allow') return undefined;
           if (verdict.decision === 'deny') {
             return { block: `策略禁止该操作（${verdict.capability}）：${verdict.reason}` };

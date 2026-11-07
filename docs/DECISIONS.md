@@ -1495,31 +1495,25 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 ---
 
-## D78 · 2026-11-08 · 子 Agent 透视弹窗全面升级为「子 Agent 独立控制台」
+## D79 · 2026-11-08 · 全局开放 (YOLO / Open) 安全策略具备绝对最高直通效力
 
 ### 背景
-旧版透视弹窗（`BotHandoffDialog`）存在以下核心痛点：
-1. 会话头部的「对冲传话」模式（如 `Dev 2 ⇆ Dev 2`）心智混乱，用户误以为是两个同名实体在互相传话；
-2. 弹窗内过度受上游消息干扰，未能体现「智能体结合自身专业拆解下发 Spec」的自主定位；
-3. 缺少中途控制手段，操作者无法在中途补充指示或纠偏，也无法随时一键中止失控或耗时的 Worker；
-4. 过滤掉了 `role === 'tool'` 和思考折叠，执行过程沦为空洞文字，缺少工具调用轨迹。
+当系统全局安全策略设置为「开放 (Open / YOLO)」免审批模式时，部分特定 Bot（如 Reviewer、PM、Tester 或局部显式配置了 `security.preset` / `security.rules` / 局部审批模式的 Bot）在执行危险命令或工作区外文件读写时，依然会弹出权限审批弹窗或被阻断。
+根因分析：
+1. `effectiveRules` 过去采用 `override?.preset ?? policy.preset`，局部 Bot 配置的 strict/standard preset 会直接覆盖全局 open 策略；
+2. `approvals.evaluateCall` 在未命中已知 rules 时回退到 ask，且依赖局部 `bot.approvalMode`，未能对全局 open 模式做最高直通裁决；
+3. `approvals.requestApproval` 缺乏全局 open 模式短路机制，极端调用下仍可能创建 pending 审批并广播审批事件。
 
 ### 决定
-1. **智能体不是传话筒**：
-   - 弹窗内容彻底与上游 PM 的原始闲聊解耦，仅将当前 Worker 下发的实际执行目标（Spec）置顶展示在「🎯 执行目标 (Spec)」卡片中；
-2. **彻底消灭 `Dev 2 ⇆ Dev 2` 对冲传话**：
-   - 顶部 Header 改为清晰的从属单实体结构：`[Avatar] {BotName} · 后台子 Agent`，并配以微动效状态徽标（执行中/已完成/已中止/执行失败/排队中/超时）；
-   - 彻底移除对传头像与对冲箭头；
-3. **底部常驻控制与追加输入栏**：
-   - 右上角提供标准优雅的 `✕` 关闭按钮，底部不再用单纯的「关闭」按钮占屏；
-   - 提供「立即中止 (Stop)」按钮，活跃状态下一键通过 `POST /api/tasks/:id/cancel` 中止后台 Worker；
-   - 提供多行追加输入框与「发送追加」按钮（支持 Enter 发送，Shift+Enter 换行），通过 `POST /api/tasks/:id/message` 下发纠偏与补充指示；
-4. **工作流全景透视**：
-   - 初始 Spec 卡片支持 Markdown 渲染与折叠展开；
-   - 思考过程卡片（`<think>`）自动收拢在 MessageRenderer 中可折叠查看；
-   - 工具调用步骤使用 `ToolExecutionCard` 展开/折叠查看命令、入参及产出；
-   - 中途追加的历史记录以专属琥珀色气泡呈现；
-   - 最终执行结论根据终态（完成/失败/中止/超时）展示总结、耗时与产出物。
+1. **全局 Open 绝对最高直通效力**：
+   - 当全局策略 preset 为 `'open'` 时，具有绝对最高优先级，任何 Bot 的局部 security 覆盖（`preset` 或 `rules`）、历史 `approvalMode` 字段或其他局部配置，绝对不得覆盖全局 open 模式；
+2. **`effectiveRules` 强制直通**：
+   - 若 `policy.preset === 'open'`，忽略任何 override，恒定返回 `preset: 'open'` 且全部 capability 均为 `'allow'`；
+3. **`evaluateCall` 恒定 allow**：
+   - 若全局为 open 模式，所有工具调用（无论高危命令、越界文件读写还是未识别工具）一律恒定返回 `decision: 'allow'`，绝不阻断，绝不生成 approval 审批弹窗；
+4. **`requestApproval` 哨兵直通**：
+   - 若全局为 open 模式，`requestApproval` 立即直通返回 `true`，绝不落库、绝不广播审批事件。
+
 
 
 

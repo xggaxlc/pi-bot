@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { botUploadsDir } from '../config.js';
 import type { ApprovalRequest, BotDb } from '../db.js';
-import { CAPABILITIES, effectiveRules, isDangerousCommand, isInside, loadSecurityPolicy } from '../domain/security.js';
+import { CAPABILITIES, effectiveRules, isDangerousCommand, isInside, loadSecurityPolicy, PROBLEMATIC } from '../domain/security.js';
 import type { Capability } from '../domain/security.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
@@ -59,6 +59,9 @@ export function createApprovals(deps: ApprovalsDeps) {
     args: Record<string, unknown>;
     reason: string;
   }): Promise<boolean> {
+    const policy = loadSecurityPolicy();
+    if (policy.preset === 'open') return true;
+
     const { bot } = await this.whoIs(input.conversationId);
     const rememberKey = `${bot.id}:${input.capability}`;
     if (this.alwaysAllow.has(rememberKey)) return true;
@@ -148,6 +151,26 @@ export function createApprovals(deps: ApprovalsDeps) {
   }): Promise<Decision> {
     const { bot } = await this.whoIs(input.conversationId);
     const policy = loadSecurityPolicy();
+
+    // 当全局策略 preset 为 'open' 时，具有绝对最高直通效力！
+    // 任何 Bot 的局部 security 覆盖、历史 approvalMode 字段或其他局部配置，绝对不得覆盖全局 open 模式。
+    // 所有的工具调用（无论是 bash、高危命令、越界文件读写还是未识别工具）一律恒定返回 'allow'，绝不生成 approval 审批弹窗。
+    if (policy.preset === 'open') {
+      const root = this.store.resolveCwd(bot);
+      const { capability, reason } = this.capabilityOf(
+        input.tool,
+        input.args,
+        root,
+        botUploadsDir(bot.id),
+        PROBLEMATIC,
+      );
+      return {
+        decision: 'allow',
+        capability: capability ?? 'none',
+        reason: reason || (capability ?? ''),
+      };
+    }
+
     const { rules, dangerousPatterns } = effectiveRules(policy, bot.security);
     const root = this.store.resolveCwd(bot);
 

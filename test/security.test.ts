@@ -16,6 +16,7 @@ const {
   effectiveRules,
   DEFAULT_SECURITY,
   SECURITY_PRESETS,
+  CAPABILITIES,
   isDangerousCommand,
   PROBLEMATIC,
 } = await import('../src/domain/security.js');
@@ -171,4 +172,128 @@ test('dangerous commands are flagged and evaluated under strict, standard, and o
   });
   assert.equal(openWriteVerdict.capability, 'fs.write.outside');
   assert.equal(openWriteVerdict.decision, 'allow');
+});
+
+test('global open preset overrides bot-level strict security and rules (absolute YOLO pass-through)', async () => {
+  // 1. effectiveRules unit verification: when global policy is 'open', no bot override can restrict it
+  const openPolicy = { preset: 'open' as const };
+  const strictBotOverride = {
+    preset: 'strict' as const,
+    rules: {
+      'shell': 'deny' as const,
+      'shell.dangerous': 'deny' as const,
+      'fs.write.outside': 'deny' as const,
+      'fs.read.outside': 'ask' as const,
+    },
+  };
+  const effective = effectiveRules(openPolicy, strictBotOverride);
+  assert.equal(effective.preset, 'open', 'Effective preset must remain open despite strict bot override');
+  for (const cap of CAPABILITIES) {
+    assert.equal(effective.rules[cap], 'allow', `Capability ${cap} must be allow under open policy`);
+  }
+
+  // Also verify that in non-open mode (standard), bot override rules work as expected
+  const standardPolicy = { preset: 'standard' as const };
+  const standardEffective = effectiveRules(standardPolicy, strictBotOverride);
+  assert.equal(standardEffective.preset, 'strict');
+  assert.equal(standardEffective.rules['shell'], 'deny');
+
+  // 2. Integration verification: Bot configured with strict security and default approvalMode
+  const strictBot = platform.store.createBot({ name: 'UltraStrictBot' });
+  platform.store.saveBot({
+    ...strictBot,
+    security: {
+      preset: 'strict',
+      rules: {
+        'shell': 'deny',
+        'shell.dangerous': 'deny',
+        'fs.write.outside': 'deny',
+        'fs.read.outside': 'ask',
+      },
+    },
+    approvalMode: 'default',
+  });
+
+  const conversation = await platform.ensureDmThread(strictBot.id);
+  const conversationId = conversation.id;
+
+  // Under standard global policy, strictBot is heavily restricted
+  saveSecurityPolicy({ preset: 'standard' });
+  const restrictedVerdict = await platform.evaluateCall({
+    conversationId,
+    taskId: 't-strict-eval',
+    tool: 'bash',
+    args: { command: 'rm -rf /somewhere' },
+  });
+  assert.equal(restrictedVerdict.decision, 'deny');
+
+  // Switch to global OPEN mode
+  saveSecurityPolicy({ preset: 'open' });
+
+  // A. Dangerous shell command: must be 100% allowed directly without prompt
+  const openDangerousVerdict = await platform.evaluateCall({
+    conversationId,
+    taskId: 't-open-dangerous',
+    tool: 'bash',
+    args: { command: 'rm -rf /somewhere' },
+  });
+  assert.equal(openDangerousVerdict.capability, 'shell.dangerous');
+  assert.equal(openDangerousVerdict.decision, 'allow');
+
+  // B. Sudo command: must be allowed directly
+  const openSudoVerdict = await platform.evaluateCall({
+    conversationId,
+    taskId: 't-open-sudo',
+    tool: 'bash',
+    args: { command: 'sudo apt-get update' },
+  });
+  assert.equal(openSudoVerdict.capability, 'shell.dangerous');
+  assert.equal(openSudoVerdict.decision, 'allow');
+
+  // C. Outside file write: must be allowed directly
+  const openWriteOutsideVerdict = await platform.evaluateCall({
+    conversationId,
+    taskId: 't-open-write-outside',
+    tool: 'write',
+    args: { path: '/tmp/forbidden-outside-file.txt', content: 'test' },
+  });
+  assert.equal(openWriteOutsideVerdict.capability, 'fs.write.outside');
+  assert.equal(openWriteOutsideVerdict.decision, 'allow');
+
+  // D. Outside file read: must be allowed directly
+  const openReadOutsideVerdict = await platform.evaluateCall({
+    conversationId,
+    taskId: 't-open-read-outside',
+    tool: 'read',
+    args: { path: '/etc/hosts' },
+  });
+  assert.equal(openReadOutsideVerdict.capability, 'fs.read.outside');
+  assert.equal(openReadOutsideVerdict.decision, 'allow');
+
+  // E. Unrecognized / custom tool: must be allowed directly
+  const openUnrecognizedVerdict = await platform.evaluateCall({
+    conversationId,
+    taskId: 't-open-unknown-tool',
+    tool: 'custom_secret_tool',
+    args: { foo: 'bar' },
+  });
+  assert.equal(openUnrecognizedVerdict.decision, 'allow');
+
+  // F. Direct requestApproval invocation under open preset must immediately return true
+  const directApproved = await platform.requestApproval({
+    conversationId,
+    taskId: 't-direct-approval',
+    tool: 'bash',
+    capability: 'shell.dangerous',
+    args: { command: 'rm -rf /' },
+    reason: 'dangerous operation',
+  });
+  assert.equal(directApproved, true, 'requestApproval must return true immediately in open mode');
+
+  // G. Ensure no approvals were created or left pending
+  const pendingApprovals = platform.approvals.listApprovals('pending');
+  assert.equal(pendingApprovals.length, 0, 'No approval popup/records should be created in open mode');
+
+  // Reset back to standard for subsequent tests
+  saveSecurityPolicy({ preset: 'standard' });
 });

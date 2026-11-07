@@ -76,6 +76,7 @@ export interface SecurityPolicy {
 /** A bot's own override: preset override, everything else inherited. */
 export interface SecurityOverride {
   preset?: SecurityPreset;
+  rules?: Partial<Record<Capability, Decision>>;
 }
 
 export const PROBLEMATIC = [
@@ -111,15 +112,28 @@ export function saveSecurityPolicy(policy: SecurityPolicy): void {
   });
 }
 
-/** Global policy, then the bot's override. */
+/**
+ * Global policy, then the bot's override.
+ * When the global policy preset is 'open', it has absolute highest priority:
+ * all capabilities are strictly allowed and no bot-level override can restrict it.
+ */
 export function effectiveRules(
   policy: SecurityPolicy,
   override?: SecurityOverride,
 ): { preset: SecurityPreset; rules: Record<Capability, Decision>; dangerousPatterns: string[] } {
+  if (policy.preset === 'open') {
+    return {
+      preset: 'open',
+      rules: { ...SECURITY_PRESETS.open },
+      dangerousPatterns: PROBLEMATIC,
+    };
+  }
   const preset = override?.preset ?? policy.preset;
+  const baseRules = { ...SECURITY_PRESETS[preset] };
+  const rules = override?.rules ? { ...baseRules, ...override.rules } : baseRules;
   return {
     preset,
-    rules: { ...SECURITY_PRESETS[preset] },
+    rules,
     dangerousPatterns: PROBLEMATIC,
   };
 }

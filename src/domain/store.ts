@@ -167,6 +167,8 @@ export class DomainStore {
       group: raw.group ?? null,
       workspace: raw.workspace ?? null,
       plugins: raw.plugins,
+      // Bot-level security override and approval mode. Note that when the global security policy
+      // is set to 'open' (YOLO mode), the global policy takes absolute precedence and completely overrides these.
       security: raw.security,
       approvalMode: raw.approvalMode === 'off' ? 'off' : undefined,
       overrides: raw.overrides,
