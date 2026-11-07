@@ -246,12 +246,12 @@
 
 ---
 
-## Bot 模板系统 — 待做（2026-11-07，本期 3–4 天）
+## Bot 模板系统 — 已完成（2026-11-07）
 
-> 用户 2026-11-07：「bot 模板这块记到 todo」。调研结论见对话记录（`#tmw5ua0v99sy`），此处只留可执行口径。
+> 用户 2026-11-07：「bot 模板这块记到 todo」；同日又明确：「**模板只是方便用户不每次从头建，没有什么同步上游、覆盖之类的**」「从模板建 Bot 就等于复制副本，根本不需要记录上游」（→ D52 回滚了那套过度设计）。
 
-**现状（实测）**
-- 内置模板**硬编码**在 `src/domain/templates.ts`（`BUILTIN_BOTS` 7 个：pm/dev/tester/reviewer/ops/researcher/assistant）。
+**现状（调研时，2026-11-07 早些时候；已全部被下面 7 项改掉）**
+- ~~内置模板**硬编码**在 `src/domain/templates.ts`（`BUILTIN_BOTS` 7 个：pm/dev/tester/reviewer/ops/researcher/assistant）~~ → 已搬成 `templates/bots/<id>/`。
 - `PATHS.builtinTemplates`（`<data>/templates/builtin`）目录**存在但从未被写入**（`createBotFromTemplate` 还会先去那里找 SOUL，说明本来就打算让它有内容）。
 - `saveAsTemplate` 写 `<data>/templates/bots/<id>/{bot.yaml,SOUL.md}`；`createBotFromTemplate` / `bootstrap.templates` 后端都在。
 - **前端零使用**：`grep templates web/src` 只命中类型定义（`web/src/types/index.ts:245`）；`CreateBotModal` 只有 name/avatar/group；设置弹窗 7 个 tab 里没有模板。
@@ -262,14 +262,14 @@
 
 **本期 7 项**
 1. ~~7 个内置模板搬成仓库目录~~ **已完成（D49）**：`templates/bots/<id>/{bot.yaml,SOUL.md}`，`BUILTIN_BOTS` 已删。
-2. ~~`syncBuiltinTemplates()` + `<data>/templates/.seed.json`~~ **已完成（D49）**：只在缺失时写、跳过 `deleted`（tombstone）、不覆盖用户改过的副本；`deleteBuiltinTemplate` / `restoreBuiltinTemplate` 已在 store 上，5 条测试绿（`test/templates.test.ts`）。
+2. ~~`syncBuiltinTemplates()` + `<data>/templates/.seed.json`~~ **已完成（D49）**：只在缺失时写、跳过 `deleted`（tombstone）、不覆盖用户改过的副本；`deleteBuiltinTemplate` 在 store 上，5 条测试绿（`test/templates.test.ts`）。
 3. ~~`listTemplates()` 读盘 + **复合 id**~~ **已完成（D50）**：`parseTemplateId` / `compositeTemplateId`，裸 id 一律报错（`ensureSeeded` 已改 `builtin:assistant`），返回 `{ id, source, … }`。
 4. ~~API~~ **已完成（D50）**：四个路由都在，错误映射 400/404/409，`notify('settings')` 已接（409 那次不发）；同名保模板不再静默覆盖。
 5. ~~设置弹窗第 8 个 tab~~ **已完成（D51）**：`TemplatesPanel` 两段列表，行尾「建 Bot」+ 重命名（仅用户）/ 删除（含 tombstone 说明与二次确认）。
 6. ~~`CreateBotModal` 加模板下拉~~ **已完成（D51）**：默认「空白 Bot」，按 `builtin:`/`user:` 分组，预填 name/avatar，提交带复合 id；头像改过则建完补一次 PATCH。
 7. ~~5 条测试~~ **已完成**：seed / tombstone / 命名空间 / 字段完好（D49，5 条）+ 复合 id 与四个 API（D50，7 条）+ 模板 UI 的纯函数（D51，5 条）；三条后端订正见 D51。
 
-**复制字段（从模板建 Bot）**：复制 `title / avatar / thinkingLevel / plugins / security / soul`，`name` 由用户填，`template` 记来源。**不复制** `model`（provider/凭据相关）、`overrides`、`concurrency` / `maxDepth`（走 `DEFAULTS`）、`approvalMode`、memory / skills / home（要复制请用**克隆**，`CloneBotModal` 已有）。`group` / `workspace` 由表单选，模板不带。
+**复制字段（从模板建 Bot）**：复制 `title / avatar / thinkingLevel / plugins / security / soul`，`name` 由用户填。**不记录来源**（`BotConfig.template` 已删，D52）。**不复制** `model`（provider/凭据相关）、`overrides`、`concurrency` / `maxDepth`（走 `DEFAULTS`）、`approvalMode`、memory / skills / home（要复制请用**克隆**，`CloneBotModal` 已有）。`group` / `workspace` 由表单选，模板不带。
 
 **二期（已划掉，不是待办）**：~~恢复出厂~~ ~~升级 diff 预览~~ ~~重新应用模板到已有 Bot~~ ~~导出/导入~~ ~~模板 `description` 可编辑~~。
 **用户明确（2026-11-07）**：模板只做「建 Bot 的起点」，不做上游同步 / 覆盖提示 / 升级 diff，不要自己加需求（见 D52）。

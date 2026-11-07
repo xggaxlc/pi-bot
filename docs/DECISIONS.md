@@ -586,16 +586,18 @@
 ## 2026-11-07
 
 ### D49. Bot 模板：仓库目录是唯一来源，数据目录是"缺失才写"的副本（tombstone 记在 `.seed.json`）
+
+> ⚠️ **部分已被 D52 回滚**：本条里「升级 diff / 恢复出厂 / 重新应用 / 导出导入」这类上游同步设想**全部不做**（用户口径：模板只做建 Bot 的起点）。下面正文保留当时的推理，只作历史记录；与 D52 冲突处以 D52 为准。
 - **决定**：内置模板从 `src/domain/templates.ts` 的 `BUILTIN_BOTS` 数组搬成仓库目录 `templates/bots/<id>/{bot.yaml,SOUL.md}`（7 个：pm / dev / tester / reviewer / ops / researcher / assistant）。`DomainStore.syncBuiltinTemplates()` 在构造时（**先于 `ensureSeeded`**，因为第一个 Bot 就是从一个模板建出来的）把它们拷到 `<data>/templates/builtin/bots/<id>/`；运行时**只读数据目录那份**（`findBotTemplate` 现在就是读盘）。
 - **为什么不保留 TS 数组**（D24 不留兼容层）：数组和目录会变成两份真源，改一个忘另一个；模板本身是需要被用户看见、改写、分享、diff 的文本（人设是 markdown，配置是 yaml），塞在字符串模板里既不能整体替换也不能被 `git diff` 看清。搬走之后 `BUILTIN_BOTS` **直接删掉**，没有 fallback：找不到文件就是没有这个模板。
 - **seed 策略**（这是本条的核心）：
   - **只在缺失时写**（逐文件判断，`bot.yaml` / `SOUL.md` 各自）：用户可能改过副本（改人设、换头像），重启与升级**绝不静默覆盖**。
   - **tombstone**：`deleteBuiltinTemplate(id)` = 删目录 + 把 id 记进 `.seed.json` 的 `deleted`；`syncBuiltinTemplates` 跳过 `deleted` 里的 id，否则每次重启都会把它拷回来。**不提供反向操作**（取消 tombstone / 「恢复出厂」）：模板只是建 Bot 的起点，不做上游同步那一套，见 D52。
   - **`.seed.json`**（`<data>/templates/.seed.json`）：`{ revision, ids, deleted }`。`revision` **固定 1**：它描述的是"放置规则"的版本，不是模板内容的版本；`ids` 是**这个 revision 发运的 id 全集**（tombstone 也在里面 —— 它仍然发运，只是用户不要），`deleted` 是用户意图。只有在内容变化时才写盘，所以"seed 两次"在文件层面是可观察的 no-op。
-  - **不自动合并升级**：仓库里的模板改了，已存在的副本**不会**跟着变。想做"升级 diff / 重新应用"必须显式操作（二期），因为自动跟随等于静默改人设。
+  - **不自动合并升级**：仓库里的模板改了，已存在的副本**不会**跟着变。~~想做"升级 diff / 重新应用"必须显式操作（二期）~~ → **不做**：连"提示有更新"也不做，模板只是建 Bot 的起点（D52）。
 - **两个命名空间**：内置是 `<data>/templates/builtin/bots/<id>`（seed 的），用户模板是 `<data>/templates/bots/<id>`（`saveAsTemplate`）。同 id 并存互不影响；**复合 id**（`builtin:dev` / `user:dev`）与 `listTemplates` 的返回形状是下一步，本步刻意不动。
 - **顺序变化（已知、无人依赖）**：`listTemplates()` 的内置部分从手写顺序（pm / dev / tester / …）变成 **id 字典序**（目录读盘的自然结果）。当前前端零使用（`grep templates web/src` 只有类型定义），模板 UI 在下一步，届时在 UI 层排序。
-- **验收**：`test/templates.test.ts` 5 条 —— ① seed 幂等（再建一个 `DomainStore` 后 `templates/` 全目录字节不变、`revision` 仍 1）；② 用户改过 `dev/SOUL.md` 后重启**不覆盖**，且未改的 `bot.yaml` 仍与仓库一致；③ `deleteBuiltinTemplate('dev')` → 重启**不复活**、`deleted` 里有 `dev`、`listTemplates` 不再列出，`restoreBuiltinTemplate` 能放回；④ 用户模板 `dev` 与内置 `dev` 互不影响（seed 不碰用户目录、两条都被列出、`builtin` 标记一真一假）；⑤ 7 个模板全部落盘且字段完好（含 `sudo ` 的尾空格 —— YAML 往返吃掉空格会改安全规则）。
+- **验收**：`test/templates.test.ts` 5 条 —— ① seed 幂等（再建一个 `DomainStore` 后 `templates/` 全目录字节不变、`revision` 仍 1）；② 用户改过 `dev/SOUL.md` 后重启**不覆盖**，且未改的 `bot.yaml` 仍与仓库一致；③ `deleteBuiltinTemplate('dev')` → 重启**不复活**、`deleted` 里有 `dev`、`listTemplates` 不再列出（**不提供反向操作**，D52）；④ 用户模板 `dev` 与内置 `dev` 互不影响（seed 不碰用户目录、两条都被列出、复合 id 不同）；⑤ 7 个模板全部落盘且字段完好（含 `sudo ` 的尾空格 —— YAML 往返吃掉空格会改安全规则）。
 - **能红已验**：把"缺失才写"改成"总是写" → ②红；删掉 `deleted` 检查 → ③红。
 - **本步明确不做**：不动前端、不动 API 路由、不改 `listTemplates` 返回形状。升级 diff / 恢复出厂 / 导出导入 / 重新应用**不是待办**，是决定不做（D52）。
 
@@ -614,7 +616,7 @@
   4. `POST /api/bots/:id/template?overwrite=1` —— 同名用户模板已存在时 **409 + `code:'template_exists'` + 提示带 `overwrite=1`**；显式覆盖才写。这是 bug ① 的修法：覆盖不是不行，是**不许静默**。
 - **事件**：模板列表随 `/api/bootstrap` 下发，所以保模板 / 删 / 改名都是 `notify('settings')`（D45）；被 409 拒绝的那次**不发**（什么都没变）。
 - **验收**：`test/templates.test.ts` 7 条 + `test/template-api.test.ts` 5 条 —— 复合 id 解析与四条错误、裸 id 被拒、`builtin:dev` 与 `user:dev` 各建出一个 Bot（soul/title/`template` 字段都不同）、`GET` 的 id 都带前缀且 `source` 与之前缀一致、DELETE 内置=墓碑（重启不复活）/DELETE 用户=目录消失且同名内置不受影响、rename 不动目录且其它字段存活（内置改名跨重启保留）、同名保模板 409 / `overwrite=1` 真覆盖、三次 `settings` 事件计数。能红已验：去掉 409 判断 → 第 4 条红；`listTemplates` 返回裸 id → 命名空间那条 + `GET /api/templates` 红。
-- **本步明确不做**：前端 UI（设置里的第 8 个 tab、`CreateBotModal` 的模板下拉）是第 3 步；模板的导入导出、升级 diff 仍留二期。
+- **本步明确不做**：前端 UI（设置里的第 8 个 tab、`CreateBotModal` 的模板下拉）是第 3 步；~~模板的导入导出、升级 diff 仍留二期~~ → **不做**（D52）。
 
 ### D51. 模板 UI（设置第 8 个 tab + 建 Bot 下拉）+ Tester 三条后端订正
 - **Tester 的三条（都在模板 API 上）**：
