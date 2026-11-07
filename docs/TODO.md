@@ -56,10 +56,13 @@
 - 数据来源：`pi.usage`（usage/spend）与模型 `contextWindow`（`/api/models` 已暴露 `contextWindow`），当前 compaction 阈值也在设置里。
 - 状态：**已完成**（圆环已上线；D56 之后压缩 gate 也用同一个真实 usage 口径，两边不会再打架）
 
-## 5. 聊天输入框打字卡顿（性能）
-- 现象：用户在 chat 输入框打字明显卡顿。
-- 排查方向：`ChatArea` 输入框受 `entries` / `liveState` 高频更新影响而重渲染（每次 SSE 增量都重渲整棵树）；`handleTextareaChange` 每次改 `height` 触发重排；长会话下 `entries.map` 无虚拟化。
-- 初步方案：输入框拆成独立组件 + `React.memo`；textarea 高度调整改 `requestAnimationFrame`；长列表虚拟化或分段渲染。
+## 5. 聊天输入框与排队编辑打字卡顿（性能）
+- 现象：用户在 chat 主输入框打字明显卡顿，**同时排队消息列表点「编辑」以及在排队编辑框中打字也明显卡顿**（用户 2026-11-07 强调）。
+- 根因：`ChatArea.tsx` 超过 1400 行，主输入框草稿以及排队消息编辑草稿（`editDraft`、`editingQueueId`）全部挂在 `ChatArea` 根组件的 state 上。每次按键或点击编辑，包含几百条历史消息、工具卡片、Radix Hint 的整个 `ChatArea` 全量重渲；且 SSE 每次推增量也会打断输入。
+- 方案：
+  1. 排队消息项编辑拆成自闭环独立组件（如 `QueuedMessageItem`），其 `isEditing` 与 `editDraft` 状态留在组件内部，按键不触发父级 `ChatArea` 重渲，保存时才回调父级；
+  2. 底部主输入框拆成独立组件（`ChatInputBar`），自身维护打字草稿；
+  3. 历史消息列表渲染区用 `React.memo` 隔离，避免输入法按键和状态抖动波及整个时间线。
 - 状态：`待做`
 
 ## 6. 服务端压缩/裁剪图片
