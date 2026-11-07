@@ -93,8 +93,14 @@ export interface BoardTask {
   fromBotId: string;
   fromConversationId: string;
   toBotId: string;
-  /** Conversation the task runs in, once the worker opened it. */
+  /** The executor's **dm** — the conversation the UI opens its main window with (D1). Never point this elsewhere. */
   conversationId: string | null;
+  /**
+   * The task's own worker conversation (P1). Unset everywhere today: P1 step 1 only added the column and made the
+   * read paths prefer it; step 3 is what writes it. Everything that needs "where does this task actually run" must
+   * go through `executionConversationId()`.
+   */
+  workerConversationId?: string;
   /** pi-durable task id of the worker state machine. */
   runtimeTaskId: string | null;
   depth: number;
@@ -124,3 +130,17 @@ export interface ModelInfo {
 }
 
 export const THINKING_LEVELS: ThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+/**
+ * The conversation a task actually **runs in**: its worker thread once P1 writes one, else the executor's dm.
+ *
+ * Two different questions share this row (D53): `conversationId` answers "which chat does the user see for this
+ * bot" (the UI opens it, D1 — never repurpose it), `workerConversationId` answers "where did the work happen".
+ * Read paths ask the second question, so they go through here.
+ */
+export function executionConversationId(task: {
+  workerConversationId?: string;
+  conversationId?: string | null;
+}): string | null {
+  return task.workerConversationId ?? task.conversationId ?? null;
+}

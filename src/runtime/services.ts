@@ -26,6 +26,11 @@ export interface PluginServices {
 
   /** The bot's chat conversation: reuse its non-archived dm, create one when missing. */
   ensureDmThread(botId: string): Promise<Conversation>;
+  /**
+   * Read one conversation by id. The assignment reads a finished task's answer from the conversation it actually
+   * ran in (P1: the worker thread, else the dm — D53). Undefined when the conversation is gone.
+   */
+  conversationById(conversationId: string): Promise<Conversation | undefined>;
 
   assignTask(input: {
     fromConversationId: string;

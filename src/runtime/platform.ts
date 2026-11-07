@@ -28,6 +28,7 @@ import type { PluginsFile } from '../domain/plugins.js';
 import { saveSecurityPolicy } from '../domain/security.js';
 import type { SecurityPolicy } from '../domain/security.js';
 import type { BotConfig, BoardTask, GlobalChange } from '../domain/types.js';
+import { executionConversationId } from '../domain/types.js';
 import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
 import { MemoryStore } from '../memory/store.js';
 import { resolveMemoryConfig } from '../memory/config.js';
@@ -467,6 +468,8 @@ export class Platform {
       memoryConfig: (bot) => resolveMemoryConfig(bot),
       initThread: (tx, conversationId, init) => platform.initThread(tx, conversationId, init),
       ensureDmThread: (botId) => platform.ensureDmThread(botId),
+      conversationById: async (conversationId) =>
+        platform.harness.conversation(conversationIdOf(conversationId), ctx),
     };
   }
 
@@ -861,7 +864,10 @@ export class Platform {
   async transcriptForTask(conversationId: string, boardTaskId: string, limit = 200): Promise<ThreadEntry[]> {
     const board = this.db.getTask(boardTaskId);
     if (!board?.runtimeTaskId) return [];
-    const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
+    // Where the task actually ran (D53): the worker thread once P1 writes one. The argument stays the dm the caller
+    // asked about, so an old caller keeps working unchanged.
+    const target = executionConversationId(board) ?? conversationId;
+    const conversation = await this.harness.conversation(conversationIdOf(target), ctx);
     if (!conversation) return [];
 
     const runtimeTaskId = String(board.runtimeTaskId);

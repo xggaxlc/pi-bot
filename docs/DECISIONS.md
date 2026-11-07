@@ -644,3 +644,19 @@
   - 设置里的「模板」tab（列表 + 用此模板建 Bot + 用户模板改名 / 删除，D51）、建 Bot 弹窗的「从模板开始」。
 - **`BotConfig.template` 删除**（D24 不留兼容层）：`createBotFromTemplate` 不再写它，字段从类型、`BOT_FIELDS`、`readBot` / `createBot` / `cloneBot` 一并删掉。复制的是 title / avatar / thinkingLevel / plugins / security / soul，**复制完两者无关**，没有"跟随"或"重新应用"可言。老 `bot.yaml` 里的 `template:` 键**读到即忽略**，下一次 `saveBot` 自然不再写它（不写迁移）。
 - **明确不做**（是决定，不是待办）：上游同步、升级 diff、恢复出厂、重新应用模板到已有 Bot、导出导入、模板内容编辑。
+
+## 2026-11-07（P1 开工）
+
+### D53. P1 三步走：`workerConversationId` 与 `conversationId` 各管一件事
+- **P1 计划**（每步都要求用户无感）：
+  1. **加列 + 读路径回退**（本次）：`bot.db.tasks` 加 `worker_conversation_id`，所有"这个任务到底在哪个会话里跑"的读路径改成 `workerConversationId ?? conversationId`；**写路径不写新列**。
+  2. **`hideLegacyTaskThreads` 不再归档被看板行引用的 task 线程**（本次）：否则第一步重启就会把要用的 worker 线程从索引里摘掉，`botIdOf` 重启后为空。
+  3. **执行搬家**（下一次）：`open` 用 `createConversation({ ownership: { kind:'task' } })` 建 worker，写 `workerConversationId`，spec 提交进 worker；父 DM 只留 ack 与回执。**这一步才会真正改变谁在跑**。
+- **两个字段的分工（写死，别混）**：
+  - `conversationId` = 执行方的 **DM**。UI 用它开主窗口（D1）。**永远不要**把它指向别处。
+  - `workerConversationId` = 这个任务自己的 worker 线程（P1 才有值）。"工作在哪发生"问这个字段。
+  - 所有读路径必须走 `executionConversationId(task)`（`src/domain/types.ts`），不要各写各的 `??`。
+- **不升 version**：`app.assignment` 的 `version` 保持 1。这一步只改"读哪个会话"和"多一列"，没有引入新的 phase / state 形状；升 version 会让底座把在跑的任务当成老版本处理（重放/拒绝），而本步要求用户无感。
+- **回执仍然是 `input`**（D41 已撤回 `write`）：P1 只保证 worker 的过程不进父上下文，不换唤醒机制。
+- **`anchor` 为什么用 `write`**：worker 的「查看执行过程」是**读**视图，不是消息通道；本步的 ack/回执两条写路径一条都不改，所以这里没有 `write` 的选择题 —— 真正需要 `write` 的地方是"过程事件"，P1 三步都不做。
+- **验收（第 1 步）**：旧行行为逐项不变、146+4 条测试全绿；新列存在且为空（`toTask` 对 `NULL` 返回 `undefined`，不返回 `null`，避免"有空值"这种第三态）。

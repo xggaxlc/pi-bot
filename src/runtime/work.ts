@@ -10,6 +10,7 @@ import type { BoardTask, BotConfig, TaskStatus } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import type { AssignmentInput } from './assignment.js';
 import { assignRequestId } from './work-ids.js';
+import { executionConversationId } from '../domain/types.js';
 import type { ThreadDoc } from './docs.js';
 import type { EventBus } from './events.js';
 import { conversationIdOf } from './ids.js';
@@ -236,13 +237,15 @@ export class WorkService {
     if (task.status === 'completed' || task.status === 'cancelled' || task.status === 'failed') {
       return { ok: false, message: `任务 #${task.id} 已结束（${task.status}），如需继续请新建任务。` };
     }
-    if (!task.conversationId) {
+    // The conversation the task actually runs in (D53): its worker thread once P1 writes one, else the dm.
+    const execConversation = executionConversationId(task);
+    if (!execConversation) {
       return { ok: false, message: `任务 #${task.id} 还没开始执行，稍后再试。` };
     }
-    const conversation = await this.deps.harness().conversation(conversationIdOf(task.conversationId), ctx);
+    const conversation = await this.deps.harness().conversation(conversationIdOf(execConversation), ctx);
     if (!conversation) return { ok: false, message: '任务会话不存在' };
     // Same reason as `sendUserMessage`: this conversation was opened by id, not handed out by `ensureDmThread`.
-    await this.deps.threads.ensureMaxTurns(task.conversationId);
+    await this.deps.threads.ensureMaxTurns(execConversation);
 
     // The task runs in the bot's chat dm, which the user and the other bots share, so an interrupt must not
     // abort it: `Conversation.abort()` withdraws every queued input and would cut off the user's own run.
@@ -251,7 +254,7 @@ export class WorkService {
     if (input.mode === 'interrupt') {
       // `submissionByRequest` is a `Tx` read, not a `Harness` method: look the hand-off up in a read-only commit
       // (no writes before it, so no `ReadAfterWrite`), then withdraw it through `Harness.abortSubmission`.
-      const conversationId = conversationIdOf(task.conversationId);
+      const conversationId = conversationIdOf(execConversation);
       const handoffId = await this.deps.harness().commit(async (tx) => {
         const record = await tx.submissionByRequest(conversationId, assignRequestId(task.id));
         // Only a queued hand-off is worth withdrawing; a placed one is answered `already_placed` below.
@@ -272,7 +275,7 @@ export class WorkService {
       };
     }
 
-    await this.deps.refreshBeforeDispatch(task.conversationId);
+    await this.deps.refreshBeforeDispatch(execConversation);
     const { submission } = await this.admitTaskMessage(
       conversation,
       input,
@@ -345,8 +348,9 @@ export class WorkService {
     // Same lookup as `messageTask`'s interrupt branch: `submissionByRequest` is a `Tx` read, so it runs in a
     // read-only commit (no writes before it, so no `ReadAfterWrite`).
     let handoff: 'aborted' | 'already_placed' | 'settled' | 'not_found' = 'not_found';
-    if (task.conversationId) {
-      const conversationId = conversationIdOf(task.conversationId);
+    const execConversation = executionConversationId(task);
+    if (execConversation) {
+      const conversationId = conversationIdOf(execConversation);
       const handoffId = await this.deps.harness().commit(async (tx) => {
         const record = await tx.submissionByRequest(conversationId, assignRequestId(task.id));
         return record?.id;

@@ -48,6 +48,7 @@ export class BotDb {
         from_conversation_id TEXT NOT NULL,
         to_bot_id TEXT NOT NULL,
         conversation_id TEXT,
+        worker_conversation_id TEXT,
         runtime_task_id TEXT,
         depth INTEGER NOT NULL DEFAULT 0,
         progress TEXT NOT NULL DEFAULT '',
@@ -94,6 +95,18 @@ export class BotDb {
     `);
 
     this.dropTeamColumns();
+    this.addTaskColumns();
+  }
+
+  /**
+   * `worker_conversation_id` arrived in P1 (D53). `CREATE TABLE IF NOT EXISTS` does not touch an existing table, so
+   * existing data dirs get it here. Idempotent: the column is added only when `PRAGMA table_info` does not list it.
+   */
+  private addTaskColumns(): void {
+    const columns = this.db.prepare('PRAGMA table_info(tasks)').all() as { name: string }[];
+    if (columns.some((column) => column.name === 'worker_conversation_id')) return;
+    this.db.exec('ALTER TABLE tasks ADD COLUMN worker_conversation_id TEXT');
+    log.info('added tasks.worker_conversation_id');
   }
 
   /**
@@ -119,11 +132,12 @@ export class BotDb {
     this.db
       .prepare(
         `INSERT INTO tasks (id, title, spec, priority, status, from_bot_id, from_conversation_id, to_bot_id,
-           conversation_id, runtime_task_id, depth, progress, result, error, created_at, updated_at,
-           completed_at, turns, cost)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           conversation_id, worker_conversation_id, runtime_task_id, depth, progress, result, error, created_at,
+           updated_at, completed_at, turns, cost)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET title=excluded.title, spec=excluded.spec, priority=excluded.priority,
            status=excluded.status, conversation_id=excluded.conversation_id,
+           worker_conversation_id=excluded.worker_conversation_id,
            runtime_task_id=excluded.runtime_task_id, depth=excluded.depth, progress=excluded.progress,
            result=excluded.result, error=excluded.error, updated_at=excluded.updated_at,
            completed_at=excluded.completed_at, turns=excluded.turns, cost=excluded.cost`,
@@ -138,6 +152,7 @@ export class BotDb {
         task.fromConversationId,
         task.toBotId,
         task.conversationId,
+        task.workerConversationId ?? null,
         task.runtimeTaskId,
         task.depth,
         task.progress,
@@ -292,6 +307,10 @@ export class BotDb {
       ts: Number(row.ts),
       botId: String(row.bot_id),
       conversationId: row.conversation_id === null ? null : String(row.conversation_id),
+    workerConversationId:
+      row.worker_conversation_id === null || row.worker_conversation_id === undefined
+        ? undefined
+        : String(row.worker_conversation_id),
       taskId: row.task_id === null ? null : String(row.task_id),
       tool: String(row.tool),
       capability: String(row.capability),
@@ -340,6 +359,10 @@ function toTask(row: Record<string, unknown>): BoardTask {
     fromConversationId: String(row.from_conversation_id),
     toBotId: String(row.to_bot_id),
     conversationId: row.conversation_id === null ? null : String(row.conversation_id),
+    workerConversationId:
+      row.worker_conversation_id === null || row.worker_conversation_id === undefined
+        ? undefined
+        : String(row.worker_conversation_id),
     runtimeTaskId: row.runtime_task_id === null ? null : String(row.runtime_task_id),
     depth: Number(row.depth),
     progress: String(row.progress),

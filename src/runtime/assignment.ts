@@ -186,9 +186,14 @@ export function createAssignmentTask(services: PluginServices) {
           // past the entry, while `entries()` returns it either way.
           let answer = '';
           if (settled?.status === 'done' && targetId) {
-            const dm = await services.ensureDmThread(targetId);
+            // The answer lives where the task actually ran (D53): the worker thread once P1 writes one, else the dm
+            // exactly as before. Reading it does not move execution — that is P1 step 3.
+            const workerId = services.getTask(task.input.taskId)?.workerConversationId;
+            const conversation = workerId
+              ? await services.conversationById(workerId)
+              : await services.ensureDmThread(targetId);
             answer = await answerFrom(settled, task.input.taskId, (query, cursor) =>
-              dm.entries(query, ENTRY_PAGE, cursor, ctx),
+              conversation?.entries(query, ENTRY_PAGE, cursor, ctx),
             );
           }
           const status: TaskStatus = settled?.status === 'done' ? 'completed' : 'failed';
