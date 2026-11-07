@@ -1,16 +1,23 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { X, Sparkles, Bot, Palette, ChevronDown } from 'lucide-react';
-import { BotShape, BotAvatar } from '../types';
+import { BotShape, BotAvatar, BotTemplateSummary } from '../types';
+import { draftFromTemplate, groupTemplates } from '../lib/templateGroups';
 
 interface CreateBotModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   groups: Array<{ id: string; name: string }>;
+  /** 模板列表（`bootstrap.templates`）；空则只有「空白 Bot」一个选项。 */
+  templates?: BotTemplateSummary[];
+  /** 打开时预选的模板 id（从设置里的模板面板点「建 Bot」进来）。 */
+  initialTemplateId?: string | null;
   onCreate: (params: {
     name: string;
     avatar: BotAvatar;
     group?: string;
+    /** 复合 id（`builtin:dev` / `user:dev`）：服务端从模板复制 title / plugins / security / 人设（D50）。 */
+    template?: string;
   }) => Promise<void>;
 }
 
@@ -36,13 +43,41 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
   open,
   onOpenChange,
   groups,
+  templates = [],
+  initialTemplateId,
   onCreate,
 }) => {
   const [name, setName] = useState('');
   const [group, setGroup] = useState(groups[0]?.id || '');
   const [shape, setShape] = useState<BotShape>('squircle');
   const [color, setColor] = useState(COLORS[0]);
+  const [templateId, setTemplateId] = useState('');
   const [loading, setLoading] = useState(false);
+
+  const { builtin: builtinTemplates, user: userTemplates } = groupTemplates(templates);
+  /** 预填只在「打开」或「外部指定的模板变了」时做一次：`templates` 每次 bootstrap 都是新数组。 */
+  const appliedKey = useRef<string | null>(null);
+
+  const applyTemplate = (id: string) => {
+    const template = templates.find((candidate) => candidate.id === id) ?? null;
+    const draft = draftFromTemplate(template, { shape: 'squircle', color: COLORS[0] });
+    setTemplateId(id);
+    setName(draft.name);
+    setShape(draft.avatar.shape);
+    setColor(draft.avatar.color);
+  };
+
+  useEffect(() => {
+    if (!open) {
+      appliedKey.current = null;
+      return;
+    }
+    const key = initialTemplateId ?? '';
+    if (appliedKey.current === key) return;
+    appliedKey.current = key;
+    applyTemplate(key);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialTemplateId, templates]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -54,6 +89,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
         name: name.trim(),
         avatar: { shape, color },
         group: group || undefined,
+        template: templateId || undefined,
       });
       onOpenChange(false);
       setName('');
@@ -83,6 +119,41 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
           </div>
 
           <form onSubmit={handleSubmit} className="mt-4 space-y-4 text-xs">
+            <div>
+              <label className="block font-semibold text-zinc-700 mb-1">从模板开始</label>
+              <div className="relative">
+                <select
+                  value={templateId}
+                  onChange={(e) => applyTemplate(e.target.value)}
+                  className="w-full appearance-none px-3 py-2 pr-9 rounded-xl border border-zinc-200 bg-zinc-50 focus:bg-white focus:border-zinc-400 outline-none text-zinc-800 cursor-pointer shadow-2xs"
+                >
+                  <option value="">空白 Bot</option>
+                  {builtinTemplates.length > 0 && (
+                    <optgroup label="内置模板">
+                      {builtinTemplates.map((template) => (
+                        <option key={template.id} value={template.id}>
+                          {template.name}（{template.title || template.id.split(':')[1]}）
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {userTemplates.length > 0 && (
+                    <optgroup label="我的模板">
+                      {userTemplates.map((template) => (
+                        <option key={template.id} value={template.id}>
+                          {template.name}（{template.title || template.id.split(':')[1]}）
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+                <ChevronDown className="w-4 h-4 text-zinc-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              </div>
+              <p className="mt-1 text-[10.5px] leading-relaxed text-zinc-400">
+                选模板会预填名字与头像；title / 插件 / 安全规则 / 人设由模板决定。
+              </p>
+            </div>
+
             <div>
               <label className="block font-semibold text-zinc-700 mb-1">Bot 名字</label>
               <input

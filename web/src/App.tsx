@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { Sidebar } from './components/Sidebar';
 import { ChatArea } from './components/ChatArea';
 import { mergeEntries, orderEntries } from './lib/entryOrder';
+import { avatarDiffers } from './lib/templateGroups';
 import { SettingsModal } from './components/SettingsModal';
 import { TooltipProvider } from './components/Tooltip';
 import { EditBotModal } from './components/EditBotModal';
@@ -19,6 +20,7 @@ import {
   BoardTask,
   ApprovalRequest,
   BootstrapData,
+  BotTemplateSummary,
   CompactionPolicy,
   ModelInfo,
   SendMode,
@@ -78,6 +80,10 @@ export default function App() {
   const [compaction, setCompaction] = useState<CompactionPolicy>(DEFAULT_COMPACTION);
   const [editingBot, setEditingBot] = useState<BotConfig | null>(null);
   const [createBotOpen, setCreateBotOpen] = useState(false);
+  /** 模板列表：来自 bootstrap，删/改名后重拉（另一个窗口靠 `settings` 全局事件，D45）。 */
+  const [templates, setTemplates] = useState<BotTemplateSummary[]>([]);
+  /** 从模板面板点「建 Bot」时预选的模板 id（复合 id，D50）。 */
+  const [createBotTemplateId, setCreateBotTemplateId] = useState<string | null>(null);
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
   const [cloningBot, setCloningBot] = useState<BotConfig | null>(null);
 
@@ -97,6 +103,7 @@ export default function App() {
       const data = await api<BootstrapData>('/api/bootstrap');
       setBots(data.bots || []);
       setGroups(data.groups || []);
+      setTemplates(data.templates || []);
       setAvailableModels(data.models || []);
       setBotStatuses(data.statuses || {});
       if (data.settings?.compaction) setCompaction(data.settings.compaction);
@@ -489,13 +496,21 @@ export default function App() {
     name: string;
     avatar: { shape: any; color: string };
     group?: string;
+    /** 复合 id：服务端从模板复制 title / 插件 / 安全规则 / 人设（D50）。 */
+    template?: string;
   }) => {
     const newBot = await api<BotConfig>('/api/bots', {
       method: 'POST',
       body: params,
     });
+    // `POST /api/bots` 从模板建 Bot 时忽略 body.avatar（头像是模板的一部分），但弹窗允许改色 ——
+    // 改了才补一次 PATCH，没改就不多发一个请求。
+    if (params.template && avatarDiffers(params.avatar, newBot.avatar)) {
+      await api(`/api/bots/${newBot.id}`, { method: 'PATCH', body: { avatar: params.avatar } });
+    }
     await loadBootstrap();
     setActiveBotId(newBot.id);
+    setCreateBotTemplateId(null);
   };
 
   // 新建文件夹/分组（错误交给弹窗内联展示）
@@ -724,6 +739,14 @@ export default function App() {
           compaction={compaction}
           onSaveCompaction={handleSaveCompaction}
           onUpdateBot={handleUpdateBot}
+          templates={templates}
+          onTemplatesChanged={loadBootstrap}
+          onUseTemplate={(template) => {
+            // 关掉设置、带着这个模板打开建 Bot 弹窗：两件事在同一个手势里完成。
+            setSettingsOpen(false);
+            setCreateBotTemplateId(template.id);
+            setCreateBotOpen(true);
+          }}
         />
 
         {/* 只读历史话题查看器：Sidebar 点话题后打开，自己只拉 entries */}
@@ -754,8 +777,13 @@ export default function App() {
         {/* 新建 Bot 对话框 */}
         <CreateBotModal
           open={createBotOpen}
-          onOpenChange={setCreateBotOpen}
+          onOpenChange={(next) => {
+            setCreateBotOpen(next);
+            if (!next) setCreateBotTemplateId(null);
+          }}
           groups={groups}
+          templates={templates}
+          initialTemplateId={createBotTemplateId}
           onCreate={handleCreateBot}
         />
 

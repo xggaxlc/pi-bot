@@ -11,11 +11,12 @@ import {
   Timer,
   ShieldAlert,
   Sparkles,
+  LayoutTemplate,
   Database,
   Info,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import type { BotConfig, CompactionPolicy, SettingSpec, SettingsPayload } from '../types';
+import type { BotConfig, BotTemplateSummary, CompactionPolicy, SettingSpec, SettingsPayload } from '../types';
 import {
   SettingControl,
   displayValue,
@@ -25,6 +26,7 @@ import {
 } from './settings/SettingControl';
 import { ModelCompactionTable } from './settings/ModelCompactionTable';
 import { SkillsTab } from './settings/SkillsTab';
+import { TemplatesPanel } from './settings/TemplatesPanel';
 import { Hint, clipHint } from './Tooltip';
 
 interface SettingsModalProps {
@@ -39,9 +41,14 @@ interface SettingsModalProps {
   compaction?: CompactionPolicy;
   onSaveCompaction?: (policy: CompactionPolicy) => Promise<void>;
   onUpdateBot?: (botId: string, patch: Partial<BotConfig>) => Promise<void>;
+  /** 模板列表（`bootstrap.templates`）：由 App 传下来，删/改名后由 `onTemplatesChanged` 重拉。 */
+  templates?: BotTemplateSummary[];
+  onTemplatesChanged?: () => void | Promise<void>;
+  /** 「用此模板建 Bot」：关掉设置、打开建 Bot 弹窗并预选模板（上一级负责）。 */
+  onUseTemplate?: (template: BotTemplateSummary) => void;
 }
 
-type TabId = 'general' | 'context' | 'limits' | 'security' | 'skills' | 'data' | 'about';
+type TabId = 'general' | 'context' | 'limits' | 'security' | 'skills' | 'templates' | 'data' | 'about';
 
 const TABS: Array<{ id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'general', label: '通用', icon: SlidersHorizontal },
@@ -49,6 +56,7 @@ const TABS: Array<{ id: TabId; label: string; icon: React.ComponentType<{ classN
   { id: 'limits', label: '运行限制', icon: Timer },
   { id: 'security', label: '安全', icon: ShieldAlert },
   { id: 'skills', label: '技能', icon: Sparkles },
+  { id: 'templates', label: '模板', icon: LayoutTemplate },
   { id: 'data', label: '数据', icon: Database },
   { id: 'about', label: '关于', icon: Info },
 ];
@@ -64,6 +72,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onOpenChange,
   activeBot,
   allBots,
+  templates = [],
+  onTemplatesChanged,
+  onUseTemplate,
 }) => {
   const [tab, setTab] = useState<TabId>('context');
   const [payload, setPayload] = useState<SettingsPayload | null>(null);
@@ -366,6 +377,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 py-4 text-xs">
               {tab === 'skills' ? (
                 <SkillsTab botId={activeBot?.id ?? null} />
+              ) : tab === 'templates' ? (
+                // 不依赖 settings payload：模板列表来自 bootstrap，删/改名后整页重拉（D51）。
+                <TemplatesPanel
+                  templates={templates}
+                  onUseTemplate={(template) => onUseTemplate?.(template)}
+                  onChanged={() => void onTemplatesChanged?.()}
+                />
               ) : loading && !payload ? (
                 <div className="h-full flex items-center justify-center text-zinc-400">读取设置中…</div>
               ) : loadError ? (
@@ -474,7 +492,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          {tab !== 'skills' && (
+          {tab !== 'skills' && tab !== 'templates' && (
           <div className="px-4 sm:px-6 py-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] border-t border-zinc-100 bg-[#fafafa] flex items-center justify-between gap-3">
             <div className="min-w-0 flex items-center gap-1.5 text-[11px]">
               {error ? (

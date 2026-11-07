@@ -265,9 +265,9 @@
 2. ~~`syncBuiltinTemplates()` + `<data>/templates/.seed.json`~~ **已完成（D49）**：只在缺失时写、跳过 `deleted`（tombstone）、不覆盖用户改过的副本；`deleteBuiltinTemplate` / `restoreBuiltinTemplate` 已在 store 上，5 条测试绿（`test/templates.test.ts`）。
 3. ~~`listTemplates()` 读盘 + **复合 id**~~ **已完成（D50）**：`parseTemplateId` / `compositeTemplateId`，裸 id 一律报错（`ensureSeeded` 已改 `builtin:assistant`），返回 `{ id, source, … }`。
 4. ~~API~~ **已完成（D50）**：四个路由都在，错误映射 400/404/409，`notify('settings')` 已接（409 那次不发）；同名保模板不再静默覆盖。
-5. 设置弹窗第 8 个 tab `templates`：内置 / 我的两段列表，行尾「用此模板建 Bot」/ 重命名 / 删除。
-6. `CreateBotModal` 加「从模板开始」下拉（默认「空白 Bot」），选模板后预填 name/avatar，提交带 `template: 'builtin:dev'`。
-7. 5 条测试（seed 幂等 / tombstone / 复合 id / 复制字段 / 覆盖需 confirm）+ 新增 **D49**（D46 已被记忆审计占用；本步落地的是 seed 两条 + tombstone + 命名空间 + 字段完好）。
+5. ~~设置弹窗第 8 个 tab~~ **已完成（D51）**：`TemplatesPanel` 两段列表，行尾「建 Bot」+ 重命名（仅用户）/ 删除（含 tombstone 说明与二次确认）。
+6. ~~`CreateBotModal` 加模板下拉~~ **已完成（D51）**：默认「空白 Bot」，按 `builtin:`/`user:` 分组，预填 name/avatar，提交带复合 id；头像改过则建完补一次 PATCH。
+7. ~~5 条测试~~ **已完成**：seed / tombstone / 命名空间 / 字段完好（D49，5 条）+ 复合 id 与四个 API（D50，7 条）+ 模板 UI 的纯函数（D51，5 条）；三条后端订正见 D51。
 
 **复制字段（从模板建 Bot）**：复制 `title / avatar / thinkingLevel / plugins / security / soul`，`name` 由用户填，`template` 记来源。**不复制** `model`（provider/凭据相关）、`overrides`、`concurrency` / `maxDepth`（走 `DEFAULTS`）、`approvalMode`、memory / skills / home（要复制请用**克隆**，`CloneBotModal` 已有）。`group` / `workspace` 由表单选，模板不带。
 

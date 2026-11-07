@@ -238,18 +238,27 @@ export interface SettingsPayload {
   modelCompaction: Record<string, number>;
 }
 
+/** Which namespace a template lives in. The same value is the prefix of its composite id (D50). */
+export type TemplateSource = 'builtin' | 'user';
+
+/**
+ * A template as the API lists it. `id` is **always** composite (`builtin:dev` / `user:dev`): the two namespaces may
+ * hold the same name, so a bare id is ambiguous (D50).
+ */
+export interface BotTemplateSummary {
+  id: string;
+  source: TemplateSource;
+  name: string;
+  title: string;
+  description: string;
+  avatar: BotAvatar;
+}
+
 export interface BootstrapData {
   bots: BotConfig[];
   groups: BotGroup[];
   workspaces: WorkspaceConfig[];
-  templates: Array<{
-    id: string;
-    name: string;
-    title: string;
-    description: string;
-    avatar: BotAvatar;
-    builtin: boolean;
-  }>;
+  templates: BotTemplateSummary[];
   models: ModelInfo[];
   defaultModel: ModelRef;
   plugins: Record<string, unknown>;

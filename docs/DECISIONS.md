@@ -615,3 +615,19 @@
 - **事件**：模板列表随 `/api/bootstrap` 下发，所以保模板 / 删 / 改名都是 `notify('settings')`（D45）；被 409 拒绝的那次**不发**（什么都没变）。
 - **验收**：`test/templates.test.ts` 7 条 + `test/template-api.test.ts` 5 条 —— 复合 id 解析与四条错误、裸 id 被拒、`builtin:dev` 与 `user:dev` 各建出一个 Bot（soul/title/`template` 字段都不同）、`GET` 的 id 都带前缀且 `source` 与之前缀一致、DELETE 内置=墓碑（重启不复活）/DELETE 用户=目录消失且同名内置不受影响、rename 不动目录且其它字段存活（内置改名跨重启保留）、同名保模板 409 / `overwrite=1` 真覆盖、三次 `settings` 事件计数。能红已验：去掉 409 判断 → 第 4 条红；`listTemplates` 返回裸 id → 命名空间那条 + `GET /api/templates` 红。
 - **本步明确不做**：前端 UI（设置里的第 8 个 tab、`CreateBotModal` 的模板下拉）是第 3 步；模板的导入导出、升级 diff 仍留二期。
+
+### D51. 模板 UI（设置第 8 个 tab + 建 Bot 下拉）+ Tester 三条后端订正
+- **Tester 的三条（都在模板 API 上）**：
+  1. **404 不再看文案**：`templateFailure` 原来用 `message.startsWith('模板不存在')` 判 404 —— 改一句中文就把 404 降级成 400。现在有 `TemplateNotFoundError`（与 `TemplateExistsError` 并列，都在 `store.ts`），路由按 `instanceof` 判。**验证方式**：把 store 里的文案改成「模板找不到：」而保留错误类型 → 全部测试仍绿（旧写法下会红）。文案不是 API 契约。
+  2. **`POST /api/bots/:id/template` 对不存在的 Bot 返回 404**（原来是 `requireBot` 抛错落到通用 400），带 `code: 'bot_not_found'`，与 `GET /api/skills/:botId` 同一形状。
+  3. **`saveAsTemplate` 的可选 `{ id }` 也过 `slug()`**：否则将来传 `a:b` 会写出一个任何复合 id 都寻址不到的目录（`user:a:b` 会被 `parseTemplateId` 拒绝）。目前没有 API 暴露这个参数，属于提前上锁。
+- **类型先改**：`web/src/types/index.ts` 的 `BootstrapData.templates` 从 `{ id, …, builtin: boolean }` 改成 `BotTemplateSummary { id, source: 'builtin'|'user', name, title, description, avatar }`。`id` 是复合 id（D50），`source` 与 id 前缀同义但 UI 按它分组 —— 从字符串 regex 前缀是这类代码最容易错的地方。
+- **UI 位置**：设置弹窗第 8 个 tab「模板」，排在**技能之后、数据之前**（都属"这个平台有什么零件"这一组，且模板不依赖 settings payload，可以在 payload 还没到时先渲染）。保存条在这个 tab 不出现（没有可保存的设置）。
+- **两段列表**：内置（`source==='builtin'`）/ 我的（`user`），每行 = 头像（复用 `BotAvatarIcon`，按 `avatar.shape/color` 画）+ `name` + `title` + `description`。行尾：两段都有「建 Bot」，用户模板另有「重命名」「删除」，内置只有「删除」（内置是仓库发运物的副本，改名只会让仓库与数据目录不一致 —— 要改就改仓库文件）。删除走 `ConfirmDialog` 二次确认，并**分别说明后果**：内置 = tombstone（重启不复活、仓库文件不动），用户 = 删目录且无法恢复。
+- **只做重命名，不做内容编辑**：`renameTemplate` 走 `readYaml + writeYaml`，**会丢 `bot.yaml` 里的注释**（Tester 实测）。所以 UI 只改显示名，并在面板底部明写"模板内容不在这里编辑，改内容请直接编辑数据目录里的文件"。将来若要做内容编辑，必须走**原样文本保存**（或明确告知"保存会重写文件"），不能用 YAML 编解码。
+- **建 Bot 弹窗**：顶部加「从模板开始」下拉 —— 「空白 Bot」+ 两个 `optgroup`（内置模板 / 我的模板，值就是复合 id）。选中后预填 `name` 与 `avatar`（**预填只在"打开"或"外部指定的模板变了"时做一次**：`templates` 每次 bootstrap 都是新数组，否则用户正在输入的内容会被重拉覆盖），提交带 `template: 'builtin:dev'`。
+  - **头像仍可改**：`POST /api/bots` 从模板建 Bot 时忽略 `body.avatar`（头像是模板的一部分），所以前端在建完之后**仅当头像与模板不同**才补一次 `PATCH /api/bots/:id { avatar }`（`avatarDiffers`）。
+  - 从模板面板点「建 Bot」→ 关设置 + 带着这个模板打开建 Bot 弹窗（同一个手势里完成）。
+- **App 接线**：`loadBootstrap` 现在保存 `templates`（之前丢弃），传给设置与建 Bot 两个弹窗；`SettingsModal` 的 `onTemplatesChanged` = `loadBootstrap`。**全局事件不用额外接线**：`global` 事件的处理函数本来就不按 `what` 分流、一律去抖重拉 bootstrap（D45），模板变更发的是 `settings`，落在这条路径上。
+- **验证强度（诚实说明）**：纯逻辑抽到 `web/src/lib/templateGroups.ts`（`groupTemplates` / `draftFromTemplate` / `avatarDiffers`），用 `node:test` 覆盖 5 条（含「7 条内置落进 builtin 段」「同名两命名空间是两行」「预填复制头像不共享引用」）。UI 交互（点 tab、选模板、删除确认、内联重命名）**没有自动化测试**，强度 = 代码走查 + 两条 typecheck，未做实机点击。
+- **本步明确不做**：模板内容编辑、升级 diff、导出导入、"恢复出厂"、把模板应用到已有 Bot（二期四项，`restoreBuiltinTemplate` 已为"恢复出厂"备好）。
