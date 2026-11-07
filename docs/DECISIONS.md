@@ -1004,3 +1004,60 @@ D53 说"要执行会话一律走 `executionConversationId()`"，那条对**看/�
 
 能红已验：`messageTask` 改回 `executionConversationId()` → 1、3 红（外加旧 D53 断言）；
 `message_worker` 去掉"会话必须是任务的 dm" → 2 红；给 `message_task` 加回 `target` 参数 → 3 红。
+
+---
+
+## D59 · 执行方可以停掉自己的后台执行（`stop_background`），但不取消任务（2026-11-07）
+
+用户补的需求：Bot 对自己 worker 的三个动作是 **开 / 停 / 补充消息**，前提都是"它自己的"（D58 那条红线的另一面）。
+D58 只补齐了"补消息"，缺"停"。
+
+### 停到什么粒度：**worker 的那一轮，不是整个 worker 会话，更不是任务**
+实现就是一句 `conversation.abort(ctx, { background: true })`（worker 会话上），它的语义正好是我们要的：
+- **撤掉**这个会话里所有还在排队的输入（包括 `continue_in_background` 刚排上、还没被取走的 spec）；
+- **停下**正在跑的那一轮（实测：fake provider 那边的 HTTP 请求被切断 —— started 1 / answered 0 / closed 1，
+  不是"标记了字段但请求还在跑"）；
+- **不发**任何消息、**不动**任务行。
+
+为什么不删 worker 会话、不重置 `workerConversationId`：会话是执行方攒下来的上下文，停一轮不等于忘掉之前学的东西；
+下一轮原地复用（`continue_in_background` 不带 `fresh`），想换干净上下文再 `fresh: true`（D54 已有的语义）。
+
+为什么不用 `cancel_task` 或 `abortTask`：它们停的是**任务**（行变终态、派活方立刻收到回执、worker 随子树一起停）。
+"这一轮方向错了"和"这个任务不做了"是两件事，把前者做成后者等于替执行方做了决定，还会惊动派活方。
+
+### 行状态不变（`running`）是硬约束
+停完这一轮以后走哪条路，只有执行方知道：换方案重开一轮、回到前台自己做、或者 `finish_task` 宣布失败。
+行状态一旦被工具改掉，这三条路都会被 assignment 的相判据挡掉（`finishTask`/`stopWorker` 都要求行是 live）。
+所以工具**只碰 worker 会话**，`db` 一个字段都不写 —— 这也是测试里唯一能钉死的"没越权"证据。
+
+### 停完的回执要讲清"接下来是你的决定"
+返回值：`后台执行已停（第 N 轮），任务 #x 仍在进行中。这一轮会以「未完成」收场，所以你还会收到一条 worker-done
+回执；后台会话保留，接下来由你决定：continue_in_background 再开一轮（fresh: true 换新会话）/ 回到前台 / finish_task。`
+被停的那一轮**照常**触发 `worker-done`（D57 的判据是"轮次结束了"，aborted 也是一种结束，`outcome.reason = aborted`）：
+不清 `workerRound`、不加特例。执行方看到"这一轮没产出"才知道自己停的是哪一轮。
+
+### 权限：和 `message_worker` 同一条判据，工具不可达
+候选集 = `conversationId === 当前会话 && workerConversationId 非空 && 非终态`。别的 Bot 从自己的 DM 调，
+`taskId` 一个都匹配不上（不是权限判断，是不存在这一行），回 `任务 #x 不是这个会话里的后台任务。`
+
+### 提示词
+`threads.ts` 里加了一句「后台方向错了、或没必要让它跑完时：先 `stop_background` 停掉那一轮，再决定下一步；
+不要等它跑完」。顺手修了个错位：D57 那句「收到 [任务 #… 后台一轮结束] 就自己验收 / finish_task 收尾」原本写在
+`thread.kind === 'task'` 支里，而 M1 起每个任务都跑在目标 Bot 自己的 **DM** 里，那一支只有 worker 会话看得见
+—— 也就是说执行方从来没读到过这句。现在挪到 dm 支，并补上 `message_worker` / `stop_background`。
+
+### 验收（`test/worker-stop.test.ts` 4 条，探针是本地 fake provider）
+1. 一轮在飞（provider 扣着 1.5s 不回）→ `stop_background`：请求被切断（started 1 / answered 0 / closed 1）、
+   转写里没有 `FAKE-ANSWER`、那轮 `{status:'unanswered',reason:'aborted'}`、**行仍 `running`**、
+   `workerConversationId` 还在、**owner 任务没有变终态**（说明 abort 没有沿所有权向上打）；
+2. 停完用 `continue_in_background` 能开新一轮（provider 第二次被调用），`workerRounds` 计数 +1、仍用同一 worker 会话；
+3. 没有 worker 的任务 → 拒绝；
+4. 派活方拿执行方的任务 id 调 → 拒绝，且那一轮还在跑（只有执行方自己能停）。
+
+能红已验：删掉 `abort()` → 1/2/4 红；去掉"会话必须是任务的 dm" → 4 红。
+（`{ background: true }` 这一项**单独去掉不会红**：当前 worker 里的那一轮本来就是前台任务，普通 `abort()` 也能停。
+保留它是为了连 worker 自己开的后台子任务一起停 —— 这在 DM 上实测过会漏，属于防御而非唯一机制。）
+
+### 剩余
+- 停不掉"模型已经跑完、只是还没落盘"的那几毫秒（abort 是抢占式的，不保证零输出）；
+- `stop_background` 不给 `reason`、不写行 progress：行状态不变是契约的一部分，想让派活方知道原因得靠 `finish_task`。

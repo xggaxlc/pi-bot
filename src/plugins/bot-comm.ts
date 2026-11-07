@@ -230,6 +230,28 @@ export function createBotCommPlugin(services: PluginServices) {
     },
   });
 
+  const stopBackground = defineTool({
+    name: 'stop_background',
+    description:
+      'Stop the background execution of a task **you are executing yourself**, and only that execution: the worker’s current round ends, anything still queued in that conversation is withdrawn, and the task itself keeps running. ' +
+      'It is not `cancel_task`: nothing is cancelled and nobody else is told.\n\n' +
+      'Use it the moment a background round is going the wrong way or no longer worth finishing — stop it first, then decide what happens next (start a new round with `continue_in_background`, take the work back into this conversation, or `finish_task` with status=failed). Letting it run to the end costs minutes and produces an answer you already know you do not want.\n\n' +
+      'The stopped round ends as unfinished: you get one `worker-done` receipt for it, and the worker conversation stays usable.',
+    parameters: obj({ taskId: opt(str()) }),
+    execute: async (rawArgs, api, _ctx) => {
+      const args = rawArgs as { taskId?: string };
+      const result = await services.stopWorker({
+        conversationId: conversationKey(api.conversationId),
+        taskId: (args.taskId ?? '').trim() || undefined,
+      });
+      return {
+        output: [{ type: 'text' as const, text: result.message }],
+        isError: !result.ok,
+        details: { taskId: result.taskId ?? null },
+      };
+    },
+  });
+
   const finishTask = defineTool({
     name: 'finish_task',
     description:
@@ -364,6 +386,7 @@ export function createBotCommPlugin(services: PluginServices) {
       cancelTask,
       continueInBackground,
       messageWorker,
+      stopBackground,
       finishTask,
       listTasks,
       getTask,

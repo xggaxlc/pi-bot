@@ -92,6 +92,15 @@ export interface PluginServices {
     message: string;
     taskId?: string;
   }>;
+  /**
+   * The executor stops the background execution of **its own** task (D59): the worker's current round ends and the row
+   * is left alone. Same ownership gate as `messageWorker`; delegators cannot reach it.
+   */
+  stopWorker(input: { conversationId: string; taskId?: string }): Promise<{
+    ok: boolean;
+    message: string;
+    taskId?: string;
+  }>;
   /** Background rounds started so far (`continue_in_background`, cap 5) and the next round's number. */
   workerRounds(taskId: string): number;
   bumpWorkerRounds(taskId: string): number;

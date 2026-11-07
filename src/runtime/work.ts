@@ -654,6 +654,60 @@ export class WorkService {
   }
 
   /**
+   * The executor stops the **background execution of its own task** and nothing else (D59): the worker's current round
+   * ends, anything still queued in that conversation is withdrawn, and the board row is left untouched — still
+   * `running`, because the task itself is still alive and the executor decides what happens next.
+   *
+   * Same ownership gate as `messageWorker`: the task must be live, must have a worker, and its `conversationId` must be
+   * this conversation, so a delegator calling it from its own dm matches nothing. The abort is issued on the worker
+   * conversation only: ownership edges point down, so the assignment that owns the worker keeps running and still
+   * reports the round's ending through `worker-done` (D57).
+   */
+  async stopWorker(input: {
+    conversationId: string;
+    taskId?: string;
+  }): Promise<{ ok: boolean; message: string; taskId?: string }> {
+    const candidates = this.deps.db
+      .listTasks({ status: ['queued', 'running'], limit: 500 })
+      .filter((task) => task.conversationId === input.conversationId && Boolean(task.workerConversationId));
+    const pick = input.taskId
+      ? candidates.find((task) => task.id === input.taskId)
+      : candidates.length === 1
+        ? candidates[0]
+        : undefined;
+    if (!pick) {
+      if (input.taskId) {
+        return { ok: false, message: `任务 #${input.taskId} 不是这个会话里的后台任务。` };
+      }
+      return {
+        ok: false,
+        message:
+          candidates.length === 0
+            ? '这个会话里没有正在跑的后台任务，没有可停的。只有执行方、且只有任务已经转后台时，才能停它自己的后台执行。'
+            : `这个会话里有 ${candidates.length} 个后台任务在跑：${candidates
+                .map((task) => `#${task.id}「${task.title}」`)
+                .join('、')}。用 taskId 指明是哪一个。`,
+      };
+    }
+    const workerConversationId = pick.workerConversationId!;
+    const conversation = await this.deps.harness().conversation(conversationIdOf(workerConversationId), ctx);
+    if (!conversation) return { ok: false, message: '后台会话不存在' };
+    const round = this.deps.db.workerRound(pick.id);
+    // `background: true` also reaches work the worker admitted as background (its own subagents, and a round admitted
+    // with `background` — one of those survived a plain `abort()` in a probe). Ownership edges point down, so the abort
+    // stops what the worker owns and never the assignment above it (asserted below in `worker-stop.test.ts`).
+    await conversation.abort(ctx, { background: true });
+    return {
+      ok: true,
+      taskId: pick.id,
+      message:
+        `后台执行已停${round ? `（第 ${round} 轮）` : ''}，任务 #${pick.id} 仍在进行中。` +
+        '这一轮会以「未完成」收场，所以你还会收到一条 worker-done 回执；后台会话保留，接下来由你决定：' +
+        '用 continue_in_background 在同一会话里开新一轮（fresh: true 换一个新会话），或者回到前台自己做，或者 finish_task 宣布结论。',
+    };
+  }
+
+  /**
    * The executor declares *its own* task finished (D57): the only way a task that moved its work into the background
    * can end. It writes the announcement on the row; the suspended assignment picks it up (its `awaiting` phase polls)
    * and walks the existing `report` path, so the delegator gets the usual receipt with this summary.
