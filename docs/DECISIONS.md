@@ -1417,6 +1417,27 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 ---
 
+## D75 · 2026-11-08 · 多模型 Provider 配置中心：同源 models.json 读写、密钥脱敏与免重启热重载
+
+### 背景
+用户需要自由接入除默认 magpie 外的各大官方厂商（OpenAI, Anthropic, DeepSeek, Google, Groq, Mistral 等）及私有端点（Ollama, OneAPI, NewAPI 等）。底座 `@earendil-works/pi-ai` 与 `pi` 官方生态共用 `~/.pi/agent/models.json`，此前缺乏标准管理服务与热重载通道。
+
+### 决定
+1. **同源原子合并落盘（`src/domain/providers.ts`）**：
+   - 保持读写 `~/.pi/agent/models.json`（支持 `PI_MODELS_PATH` 环境变量做测试物理隔离）；
+   - 增量合并策略：更新单个 provider 时，其他已配置厂商（包括当前在用的 magpie）100% 完整保留；
+   - 临时文件写入 + `0o600` 权限安全防护 + `fs.rename` 原子替换。
+2. **密钥严格脱敏（Secret Masking）**：
+   - 区分 `$ENV_NAME` 环境变量与真实 Key；`GET /api/providers` 严禁输出明文密钥，只暴露安全掩码（`apiKeyMask`）或环境变量名；回传掩码或留空自动保留原 Key。
+3. **四个标准 REST API 与免重启热重载**：
+   - `GET /api/providers`：已配置厂商清单与脱敏凭证；
+   - `PUT /api/providers/:id`：保存厂商配置，自动调用 `ModelRuntime.create()` 重建模型目录并即刻刷新 `list()`，无需重启服务即可立即生效；
+   - `DELETE /api/providers/:id`：安全移除；
+   - `POST /api/providers/:id/probe`：非破坏性轻量连通性握手探针（5 秒超时，支持捕获 200/401/403/网络异常并回传耗时）。
+
+
+---
+
 ## D74 · 2026-11-07 · 彻底解决「Bot 分不清是用户还是 PM」的身份混淆问题与 app.self_run 架构下沉
 
 ### 背景
