@@ -180,21 +180,28 @@ export class MemoryStore {
 
     let entries = [...current.entries];
     if (op.action === 'add') {
-      const next = content.trim();
+      const next = sanitizeEntryContent(content);
       if (!next) return { ok: false, message: '内容为空', view: current };
       if (entries.includes(next)) return { ok: true, message: '这条记忆已存在，未重复写入。', view: current };
       entries.push(next);
     } else if (op.action === 'replace') {
-      const matches = entries.filter((entry) => entry.includes(op.oldText));
+      const next = sanitizeEntryContent(content);
+      if (!next) return { ok: false, message: '内容为空', view: current };
+      const matches = matchEntries(entries, op.oldText);
       if (matches.length === 0) {
         return { ok: false, message: `没有找到包含「${op.oldText}」的条目。现有条目：\n${entries.map((entry, i) => `${i + 1}. ${entry}`).join('\n')}`, view: current };
       }
       if (matches.length > 1) {
         return { ok: false, message: `「${op.oldText}」匹配到 ${matches.length} 条，请给更长的唯一片段：\n${matches.map((entry) => `- ${entry}`).join('\n')}`, view: current };
       }
-      entries = entries.map((entry) => (entry === matches[0] ? content.trim() : entry));
+      if (matches[0] === next) {
+        return { ok: true, message: '这条记忆内容未变化，未重复写入。', view: current };
+      }
+      entries = entries
+        .map((entry) => (entry === matches[0] ? next : entry))
+        .filter((entry, index, list) => list.indexOf(entry) === index);
     } else {
-      const matches = entries.filter((entry) => entry.includes(op.oldText));
+      const matches = matchEntries(entries, op.oldText);
       if (matches.length !== 1) {
         return {
           ok: false,
@@ -416,6 +423,26 @@ export class MemoryStore {
 }
 
 // --------------------------------------------------------------------- utils
+function sanitizeEntryContent(text: string): string {
+  return text.replace(/\n+§\n+/g, '\n').trim();
+}
+
+/**
+ * Exact full-entry match wins over substring `includes`: when an existing entry happens to be a substring of a
+ * longer entry, passing its verbatim text (e.g. mapped from a 1-based review index) still targets it uniquely.
+ */
+function matchEntries(entries: readonly string[], oldText: string): string[] {
+  const needle = oldText.trim();
+  if (!needle) return [];
+  const exact = entries.filter((entry) => entry === oldText || entry === needle);
+  if (exact.length === 1) return exact;
+  return entries.filter((entry) => entry.includes(opNeedle(oldText, needle)));
+}
+
+function opNeedle(raw: string, trimmed: string): string {
+  return raw.length > 0 ? raw : trimmed;
+}
+
 export function splitEntries(text: string): string[] {
   return text
     .replace(/\n*<!-- topics -->[\s\S]*$/, '')

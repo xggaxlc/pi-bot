@@ -32,6 +32,7 @@ import { executionConversationId } from '../domain/types.js';
 import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
 import { MemoryStore } from '../memory/store.js';
 import { resolveMemoryConfig } from '../memory/config.js';
+import { createMemoryDistillTask, distillStateKey } from '../memory/distill.js';
 import { CHUNKS_PER_CONVERSATION, MemoryDb } from '../memory/db.js';
 import type { MemoryScope } from '../memory/store.js';
 import { createLogger } from '../log.js';
@@ -163,6 +164,7 @@ export class Platform {
   private extensions!: Map<string, Extension>;
   private threads!: ThreadService;
   private assignmentTask!: ReturnType<typeof createAssignmentTask>;
+  private memoryDistillTask!: ReturnType<typeof createMemoryDistillTask>;
   private storage!: Awaited<ReturnType<typeof openNodeSqliteStorage>>;
   private readonly subscriptions = new Map<string, { listeners: Set<ThreadListener>; seen: Set<string>; stop: () => void }>();
   /**
@@ -304,8 +306,19 @@ export class Platform {
     }
 
     this.assignmentTask = createAssignmentTask(this.services);
+    this.memoryDistillTask = createMemoryDistillTask({
+      db: this.db,
+      store: this.store,
+      memory: this.memory,
+      memoryDb: this.memoryDb,
+      models: this.models,
+      harness: () => this.harness,
+    });
     // SAFETY: an extension with only `tasks` is a valid Extension; the cast only satisfies the tool generic.
-    const assignmentExtension = { name: 'assignments', tasks: [this.assignmentTask] } as unknown as Extension;
+    const assignmentExtension = {
+      name: 'assignments',
+      tasks: [this.assignmentTask, this.memoryDistillTask],
+    } as unknown as Extension;
     this.registry.install(assignmentExtension);
 
     this.storage = await openNodeSqliteStorage(PATHS.runtimeDb);
@@ -493,7 +506,38 @@ export class Platform {
       postWorkerDone: (input) => platform.postWorkerDone(input),
       driverTask: (conversationId) => platform.driverTask(conversationId),
       announceTask: (taskId, input) => platform.announceTask(taskId, input),
+      scheduleTaskMemoryDistill: (taskId) => platform.scheduleTaskMemoryDistill(taskId),
     };
+  }
+
+  /**
+   * Enqueue background post-task memory distillation (`app.memory.distill`) owned by the executor's DM (D61).
+   * Non-blocking (`background: true`) and never marks the DM `running: true`; skipped immediately when already
+   * distilled or when the board row did not settle as `completed`.
+   */
+  async scheduleTaskMemoryDistill(taskId: string): Promise<void> {
+    if (this.memoryDb.state(distillStateKey(taskId))) return;
+    const board = this.db.getTask(taskId);
+    if (!board || board.status !== 'completed' || !board.conversationId) return;
+    const ownerDm = board.conversationId;
+    try {
+      await this.harness.commit(
+        async (tx) => {
+          await tx.createTask(
+            this.memoryDistillTask,
+            { taskId },
+            {
+              ownership: { kind: 'conversation' },
+              conversationId: conversationIdOf(ownerDm),
+              background: true,
+            },
+          );
+        },
+        ctx,
+      );
+    } catch (error) {
+      log.warn(`scheduling memory distillation for task ${taskId} failed`, error);
+    }
   }
 
   // --------------------------------------------------------------- threads

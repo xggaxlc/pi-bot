@@ -22,6 +22,8 @@
 
 ## 3. 未实现 / 有意为之
 
+> ⚠️ 已被 D61（2026-11-07）部分取代：任务收尾后的后台提炼任务 `app.memory.distill`（`src/memory/distill.ts`）已实现，消费 `autoReview`（`'review' | 'both'` 启用）与 `reviewModel`；仅压缩前 `MemoryFlushTask` 与普通聊天按轮次计数的 `reviewEvery` 仍未接线。
+
 - **§5.3 两个后台任务（`MemoryReviewTask` / `MemoryFlushTask`）未实现**。`autoReview` / `reviewEvery` / `reviewModel` 已能解析并暴露（`MemoryConfig`），但没有任何代码消费它们——目前设置为任何值都不会产生行为差异。这是设计里的 M3 阶段，属于已知未完成项，不是"半成品"。
 - **`provider` 字段未接线**：`MemoryProvider` 接口（§8）已定死，`MemoryStore.setProvider()` 已存在，但没有注册入口，也没有 `prefetch`/`sync` 挂载点。
 - **快照刷新时机是 `beforeCompact` 而不是"压缩完成后"**：pi-durable 的 `CompactionHooks` 只有 `beforeCompact`，没有 after 钩子。在压缩前刷新等价于"压缩后的第一个请求看到新快照"（压缩后必然是新请求），因此行为上满足 §4.1 的意图，但严格说时机在摘要之前。

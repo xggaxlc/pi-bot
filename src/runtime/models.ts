@@ -126,7 +126,7 @@ export class ModelManager {
    * exact provider+id in the catalog, then prefix-tolerant (a `bot.yaml` keeps the full catalog id, e.g.
    * `remote-magpie/opencode-go/…`, while its provider is `magpie`), then the bare id.
    */
-  private findModel(ref: ModelRef | string | undefined): Model<Api> | undefined {
+  findModel(ref: ModelRef | string | undefined): Model<Api> | undefined {
     if (!this.runtime || !ref) return undefined;
     const chat = this.runtime.getModels();
     if (typeof ref === 'string') {
