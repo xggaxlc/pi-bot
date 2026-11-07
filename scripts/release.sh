@@ -11,6 +11,10 @@
 #
 # Usage:
 #   bash scripts/release.sh              # full release
+#   bash scripts/release.sh --detach     # full release, in a new session (REQUIRED when a bot runs
+#                                        # this from inside the live instance: the last step restarts the
+#                                        # launchd job, which kills everything in that process tree —
+#                                        # including this script and its caller)
 #   bash scripts/release.sh --dry-run    # print every step, change nothing, exit 0
 #   bash scripts/release.sh --help       # this text
 #
@@ -21,12 +25,16 @@
 set -euo pipefail
 
 DRY_RUN=0
+DETACH=0
 usage() {
   cat <<'USAGE'
 release.sh — publish the current branch to the live instance and restart it via launchd.
 
 Usage:
   bash scripts/release.sh              full release (typecheck -> build -> ff -> copy -> kickstart)
+  bash scripts/release.sh --detach     same, but in a new session; use this whenever the caller lives
+                                       in the live process tree (a bot inside the live instance), because
+                                       `launchctl kickstart -k` kills that whole tree mid-release
   bash scripts/release.sh --dry-run    print every step, change nothing, exit 0
   bash scripts/release.sh --help       this text
 
@@ -43,14 +51,49 @@ USAGE
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
+    --detach) DETACH=1 ;;
+    # Internal: set by --detach on the re-exec. Never pass it by hand — it would skip the session split
+    # and put the release back in the caller's process group.
+    --foreground) ;;
     -h|--help) usage; exit 0 ;;
     *) printf 'unknown argument: %s\n\n' "$arg" >&2; usage >&2; exit 2 ;;
   esac
 done
 
+if [ "$DRY_RUN" = 1 ] && [ "$DETACH" = 1 ]; then
+  printf 'FAILED: --detach and --dry-run are mutually exclusive (a dry run changes nothing, so it never\n' >&2
+  printf 'needs to leave the process group of its caller).\n' >&2
+  exit 2
+fi
+
 # `pwd -P` (physical path): git resolves symlinks in `worktree list` output, so a logical path
 # (e.g. /tmp vs /private/tmp) would never compare equal below.
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+
+# ---------------------------------------------------------------- detach (before any work)
+# When a bot calls this from inside the live instance, the release runs inside the launchd job's process
+# tree: `launchctl kickstart -k` at the end kills that tree, which takes the script and its caller with it.
+# Re-exec in a **new session** (setsid) so the child has its own process group and survives the restart,
+# and return immediately with the log path. macOS ships no setsid(1), hence python3.
+if [ "$DETACH" = 1 ]; then
+  mkdir -p "$REPO_ROOT/scratch"
+  DETACH_LOG="$REPO_ROOT/scratch/release-$(date +%Y%m%d-%H%M%S).log"
+  printf 'release.sh: detached release of %s\nstarted: %s\n' \
+    "$REPO_ROOT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$DETACH_LOG"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
+      bash "${BASH_SOURCE[0]}" --foreground >>"$DETACH_LOG" 2>&1 &
+  else
+    # No python3: `nohup` still survives the SIGHUP of a dying session, but it stays in the same process
+    # group, so a `kickstart -k` may still take it down. Better than nothing; say so out loud.
+    printf 'WARN: python3 not found; falling back to nohup (same process group — a kickstart may still take it down)\n' >&2
+    nohup bash "${BASH_SOURCE[0]}" --foreground >>"$DETACH_LOG" 2>&1 &
+  fi
+  printf 'detached (pid %s). Follow the log; the release keeps running after this shell dies:\n  tail -f %s\n' \
+    "$!" "$DETACH_LOG"
+  exit 0
+fi
+
 # The live instance is its own worktree, checked out detached and parked on a released commit.
 LIVE_DIR="${PI_BOT_LIVE_DIR:-$(cd "$REPO_ROOT/.." && pwd -P)/pi-bot-master-run}"
 LABEL="com.pibot.live"
