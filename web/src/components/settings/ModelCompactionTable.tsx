@@ -43,7 +43,7 @@ export const ModelCompactionTable: React.FC<ModelCompactionTableProps> = ({
           <tr>
             <th className="px-2.5 py-1.5 text-left font-medium">模型</th>
             <th className="px-2.5 py-1.5 text-right font-medium w-24">阈值(k)</th>
-            <th className="px-2.5 py-1.5 w-14" />
+            <th className="px-2.5 py-1.5 w-[84px] text-right" />
           </tr>
         </thead>
         <tbody>
@@ -73,13 +73,13 @@ export const ModelCompactionTable: React.FC<ModelCompactionTableProps> = ({
                     className="w-20 px-2 py-1 rounded-lg border border-zinc-200 bg-white text-right text-[11.5px] tabular-nums text-zinc-800 outline-none transition-colors focus:border-zinc-400 disabled:bg-zinc-50"
                   />
                 </td>
-                <td className="px-2.5 py-1.5 text-right">
+                <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
                   <Hint label="清除该模型的覆盖">
                     <button
                       type="button"
                       disabled={disabled || (draft === '' && !overridden)}
                       onClick={() => onChange(modelKey, '')}
-                      className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[10.5px] text-zinc-500 hover:text-red-600 hover:bg-red-50 disabled:text-zinc-300 disabled:hover:bg-transparent disabled:cursor-not-allowed transition-colors"
+                      className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[10.5px] text-zinc-500 hover:text-red-600 hover:bg-red-50 disabled:text-zinc-300 disabled:hover:bg-transparent disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
                     >
                       <Trash2 className="w-3 h-3" />
                       清除

@@ -77,7 +77,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onTemplatesChanged,
   onUseTemplate,
 }) => {
-  const [tab, setTab] = useState<TabId>('context');
+  const [tab, setTab] = useState<TabId>('general');
   /**
    * 从模板面板「建 Bot」会关掉本弹窗、立刻打开建 Bot 弹窗。此时 Radix 默认把焦点还给触发器，会把焦点从新建
    * 弹窗里抢走 —— 只在这种情况下 preventDefault，正常 Esc 关闭保持默认行为。
@@ -146,7 +146,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   useEffect(() => {
     if (!open) return;
-    setTab('context');
+    setTab('general');
     setError('');
     setSaved(false);
     void load();
