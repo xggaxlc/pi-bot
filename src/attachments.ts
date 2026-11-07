@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import sharp, { type Metadata } from 'sharp';
 import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
 import { botUploadsDir, ensureDir } from './config.js';
 
@@ -74,14 +75,16 @@ export function displayMessage(text: string, files: Array<{ name: string; kind: 
 
 /**
  * Save attachments under the bot's uploads directory and build the model message.
- * Images are also inlined. Text is only a path, so a long paste does not stay in context.
+ * Images are downsampled/compressed via sharp if needed and inlined. Text is only a path, so a long paste does not stay in context.
  */
-export function storeAttachments(botId: string, files: IncomingFile[]): SavedAttachment[] {
+export async function storeAttachments(botId: string, files: IncomingFile[]): Promise<SavedAttachment[]> {
   if (files.length > MAX_ATTACHMENTS) {
     throw new AttachmentError(`一次最多 ${MAX_ATTACHMENTS} 个文件。`);
   }
   const dir = ensureDir(botUploadsDir(botId));
-  return files.map((file) => {
+  const saved: SavedAttachment[] = [];
+
+  for (const file of files) {
     if (isPdf(file)) {
       throw new AttachmentError(`不支持「${file.name || 'PDF'}」。PDF 还读不了，可以先把文字存成文本文件。`);
     }
@@ -90,28 +93,47 @@ export function storeAttachments(botId: string, files: IncomingFile[]): SavedAtt
       throw new AttachmentError(`不支持「${file.name || '未命名文件'}」。可以添加图片（png、jpeg、gif、webp）和文本文件。`);
     }
     if (file.bytes.length === 0) throw new AttachmentError(`「${file.name}」是空的。`);
-    const limit = kind.kind === 'image' ? MAX_IMAGE_BYTES : MAX_TEXT_BYTES;
-    if (file.bytes.length > limit) {
-      const mb = Math.round((limit / (1024 * 1024)) * 10) / 10;
-      throw new AttachmentError(`「${file.name}」超过 ${mb}MB，请缩小后再发。`);
+
+    let finalBytes = file.bytes;
+    let finalMime = kind.mime;
+
+    if (kind.kind === 'text') {
+      if (file.bytes.length > MAX_TEXT_BYTES) {
+        const mb = Math.round((MAX_TEXT_BYTES / (1024 * 1024)) * 10) / 10;
+        throw new AttachmentError(`「${file.name}」超过 ${mb}MB，请缩小后再发。`);
+      }
+      if (!isUtf8Text(file.bytes)) {
+        throw new AttachmentError(`「${file.name}」不是文本文件。`);
+      }
+    } else if (kind.kind === 'image') {
+      if (file.bytes.length > MAX_TEXT_BYTES) {
+        const mb = Math.round((MAX_TEXT_BYTES / (1024 * 1024)) * 10) / 10;
+        throw new AttachmentError(`「${file.name}」超过 ${mb}MB，请缩小后再发。`);
+      }
+      const processed = await processImage(file.name, kind.mime, file.bytes);
+      finalBytes = processed.bytes;
+      finalMime = processed.mime;
+      if (finalBytes.length > MAX_IMAGE_BYTES) {
+        const mb = Math.round((MAX_IMAGE_BYTES / (1024 * 1024)) * 10) / 10;
+        throw new AttachmentError(`「${file.name}」压缩后仍超过 ${mb}MB，请缩小后再发。`);
+      }
     }
-    if (kind.kind === 'text' && !isUtf8Text(file.bytes)) {
-      throw new AttachmentError(`「${file.name}」不是文本文件。`);
-    }
-    if (kind.kind === 'image') assertImage(file.name, kind.mime, file.bytes);
-    const storedName = uniqueName(dir, imageFileName(file.name, kind), kind.ext);
+
+    const storedName = uniqueName(dir, imageFileName(file.name, { ...kind, mime: finalMime }), kind.ext);
     const full = path.join(dir, storedName);
-    fs.writeFileSync(full, file.bytes);
-    return {
+    fs.writeFileSync(full, finalBytes);
+    saved.push({
       name: file.name || storedName,
       storedName,
       kind: kind.kind,
-      mime: kind.mime,
-      bytes: file.bytes.length,
+      mime: finalMime,
+      bytes: finalBytes.length,
       path: full,
-      data: kind.kind === 'image' ? file.bytes.toString('base64') : undefined,
-    };
-  });
+      data: kind.kind === 'image' ? finalBytes.toString('base64') : undefined,
+    });
+  }
+
+  return saved;
 }
 
 /** Basename only. `..` and nested paths are refused. */
@@ -210,11 +232,73 @@ function imageFileName(name: string, kind: { kind: 'image' | 'text'; mime: strin
   return `${stem}${extForMime(kind.mime)}`;
 }
 
-function assertImage(name: string, mime: string, bytes: Buffer): void {
-  const size = imageEdges(bytes, mime);
-  if (!size) throw new AttachmentError(`「${name}」不是一张有效的图片。`);
-  if (size.width > MAX_IMAGE_EDGE || size.height > MAX_IMAGE_EDGE) {
-    throw new AttachmentError(`「${name}」尺寸超过 ${MAX_IMAGE_EDGE}×${MAX_IMAGE_EDGE}，请缩小后再发。`);
+async function processImage(
+  name: string,
+  mime: string,
+  bytes: Buffer,
+): Promise<{ bytes: Buffer; mime: string }> {
+  // 1. GIF 动图：D10 规定「GIF 超限明确阻断不静默丢帧」
+  if (mime === 'image/gif') {
+    const size = imageEdges(bytes, mime);
+    if (!size) throw new AttachmentError(`「${name}」不是一张有效的图片。`);
+    if (size.width > MAX_IMAGE_EDGE || size.height > MAX_IMAGE_EDGE) {
+      throw new AttachmentError(`「${name}」尺寸超过 ${MAX_IMAGE_EDGE}×${MAX_IMAGE_EDGE}，请缩小后再发。`);
+    }
+    return { bytes, mime };
+  }
+
+  // 2. 静态图片：sharp 读取元数据校验有效性
+  let metadata: Metadata;
+  try {
+    metadata = await sharp(bytes).metadata();
+  } catch {
+    throw new AttachmentError(`「${name}」不是一张有效的图片。`);
+  }
+
+  const width = metadata.width;
+  const height = metadata.height;
+  if (!width || !height) {
+    throw new AttachmentError(`「${name}」不是一张有效的图片。`);
+  }
+
+  // 考虑 EXIF 旋转后的有效显示边长（orientation 5..8 会交换宽高）
+  const orientation = metadata.orientation ?? 1;
+  const isRotated90 = orientation >= 5 && orientation <= 8;
+  const effectiveWidth = isRotated90 ? height : width;
+  const effectiveHeight = isRotated90 ? width : height;
+  const needsResize = effectiveWidth > MAX_IMAGE_EDGE || effectiveHeight > MAX_IMAGE_EDGE;
+
+  try {
+    let pipeline = sharp(bytes).rotate(); // 自动按 EXIF 纠偏方向并剥离敏感 EXIF 元数据
+
+    if (needsResize) {
+      pipeline = pipeline.resize({
+        width: MAX_IMAGE_EDGE,
+        height: MAX_IMAGE_EDGE,
+        fit: 'inside',
+        withoutEnlargement: true,
+      });
+    }
+
+    if (mime === 'image/jpeg') {
+      pipeline = pipeline.jpeg({ quality: 85 });
+    } else if (mime === 'image/png') {
+      pipeline = pipeline.png({ compressionLevel: 8 });
+    } else if (mime === 'image/webp') {
+      pipeline = pipeline.webp({ quality: 85 });
+    }
+
+    const processed = await pipeline.toBuffer();
+
+    // D10 规则：若尺寸本就在 2000px 盒内，且压缩后体积不小于原图，回退原图
+    if (!needsResize && processed.length >= bytes.length) {
+      return { bytes, mime };
+    }
+
+    return { bytes: processed, mime };
+  } catch (err) {
+    if (err instanceof AttachmentError) throw err;
+    throw new AttachmentError(`处理「${name}」失败: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 

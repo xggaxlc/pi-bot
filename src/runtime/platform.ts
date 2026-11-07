@@ -719,7 +719,7 @@ export class Platform {
     // Interrupt stops the current run, then sends this text as a normal follow-up. Abort also
     // drops anything still queued, so those items are put back behind the new message.
     // A tool waiting on approval never goes idle, so those prompts are declined as abort starts.
-    const prepared = this.prepareUserInput(input.botId, input.text, input.files ?? []);
+    const prepared = await this.prepareUserInput(input.botId, input.text, input.files ?? []);
 
     if (input.mode === 'interrupt') {
       const live = await this.liveState(conversationId);
@@ -823,8 +823,8 @@ export class Platform {
     return dropped;
   }
 
-  private prepareUserInput(botId: string, text: string, files: IncomingFile[]): { content: UserContent; entry: JsonValue } {
-    const saved = storeAttachments(botId, files);
+  private async prepareUserInput(botId: string, text: string, files: IncomingFile[]): Promise<{ content: UserContent; entry: JsonValue }> {
+    const saved = await storeAttachments(botId, files);
     const built = modelContent(text, saved);
     const attachments: ThreadAttachment[] = saved.map((file) => ({
       name: file.name,
