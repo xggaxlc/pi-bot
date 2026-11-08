@@ -33,6 +33,19 @@ export interface McpConfigFile {
   [key: string]: unknown;
 }
 
+export interface McpServerStatus {
+  name: string;
+  type: 'stdio' | 'sse';
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
+  connected: boolean;
+  error?: string;
+  tools: Array<{ name: string; description?: string }>;
+}
+
 /** Resolves path to mcp.json, respecting PI_MCP_CONFIG_PATH override. */
 export function resolveMcpConfigPath(): string {
   if (process.env.PI_MCP_CONFIG_PATH) {
@@ -159,6 +172,10 @@ export function mcpToolToDurableTool(
  */
 export class McpClientManager {
   private readonly clients = new Map<string, McpClient>();
+  private readonly serverInfo = new Map<
+    string,
+    { tools: Array<{ name: string; description?: string }>; error?: string }
+  >();
 
   register(serverName: string, client: McpClient): void {
     this.clients.set(serverName, client);
@@ -172,10 +189,47 @@ export class McpClientManager {
     return Array.from(this.clients.entries()).map(([name, client]) => ({ name, client }));
   }
 
+  getServerTools(serverName: string): Array<{ name: string; description?: string }> {
+    return this.serverInfo.get(serverName)?.tools ?? [];
+  }
+
+  getServerError(serverName: string): string | undefined {
+    return this.serverInfo.get(serverName)?.error;
+  }
+
+  setServerInfo(
+    serverName: string,
+    info: { tools: Array<{ name: string; description?: string }>; error?: string },
+  ): void {
+    this.serverInfo.set(serverName, info);
+  }
+
+  async disconnectServer(serverName: string): Promise<void> {
+    const client = this.clients.get(serverName);
+    if (client) {
+      try {
+        await client.close();
+      } catch (err) {
+        log.warn(`Error disconnecting client for "${serverName}":`, err);
+      }
+      this.clients.delete(serverName);
+    }
+    this.serverInfo.delete(serverName);
+  }
+
   async connectServer(serverName: string, config: McpServerConfig): Promise<McpClient> {
     const existing = this.clients.get(serverName);
     if (existing && existing.connectionState === 'connected') {
       return existing;
+    }
+
+    if (existing) {
+      try {
+        await existing.close();
+      } catch {
+        // ignore
+      }
+      this.clients.delete(serverName);
     }
 
     let transport;
@@ -192,7 +246,9 @@ export class McpClientManager {
         headers: config.headers,
       });
     } else {
-      throw new Error(`MCP server "${serverName}" configuration must include "command" or "url"`);
+      const err = new Error(`MCP server "${serverName}" configuration must include "command" or "url"`);
+      this.serverInfo.set(serverName, { tools: [], error: err.message });
+      throw err;
     }
 
     const client = new McpClient({
@@ -200,14 +256,21 @@ export class McpClientManager {
       version: '1.0.0',
     });
 
-    await client.connect(transport);
-    this.clients.set(serverName, client);
-    return client;
+    try {
+      await client.connect(transport);
+      this.clients.set(serverName, client);
+      return client;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.serverInfo.set(serverName, { tools: [], error: message });
+      throw err;
+    }
   }
 
   async closeAll(): Promise<void> {
     const entries = Array.from(this.clients.entries());
     this.clients.clear();
+    this.serverInfo.clear();
     await Promise.allSettled(
       entries.map(async ([name, client]) => {
         try {
@@ -252,6 +315,163 @@ export interface CreateMcpPluginOptions {
 /** Shared dynamic tools array for the MCP extension */
 export const mcpTools: ToolRegistration[] = [];
 
+/** Removes all registered tools for a given server from mcpTools */
+export function removeToolsForServer(serverName: string): void {
+  const prefix = sanitizeMcpToolName(serverName, '');
+  for (let i = mcpTools.length - 1; i >= 0; i--) {
+    if (mcpTools[i].name.startsWith(prefix)) {
+      mcpTools.splice(i, 1);
+    }
+  }
+}
+
+/**
+ * Lists the connection and tool status of all configured MCP servers.
+ */
+export function listMcpServersStatus(customPath?: string): McpServerStatus[] {
+  const config = loadMcpConfig(customPath);
+  const servers = config.mcpServers ?? {};
+  const result: McpServerStatus[] = [];
+
+  for (const [name, serverConfig] of Object.entries(servers)) {
+    if (!serverConfig || typeof serverConfig !== 'object') continue;
+    const client = globalMcpManager.getClient(name);
+    const connected = Boolean(client && client.connectionState === 'connected');
+    const type: 'stdio' | 'sse' = 'command' in serverConfig ? 'stdio' : 'sse';
+
+    const stdio = type === 'stdio' ? (serverConfig as McpStdioServerConfig) : undefined;
+    const sse = type === 'sse' ? (serverConfig as McpHttpServerConfig) : undefined;
+
+    result.push({
+      name,
+      type,
+      command: stdio?.command,
+      args: stdio?.args,
+      env: stdio?.env,
+      url: sse?.url,
+      headers: sse?.headers,
+      connected,
+      error: globalMcpManager.getServerError(name),
+      tools: globalMcpManager.getServerTools(name),
+    });
+  }
+
+  return result;
+}
+
+/**
+ * Atomically adds or updates an MCP server configuration in mcp.json,
+ * establishes connection, and mounts its tools into mcpTools.
+ */
+export async function upsertMcpServer(
+  name: string,
+  serverConfig: McpServerConfig,
+  customPath?: string,
+): Promise<McpServerStatus> {
+  const config = loadMcpConfig(customPath);
+  if (!config.mcpServers || typeof config.mcpServers !== 'object') {
+    config.mcpServers = {};
+  }
+  config.mcpServers[name] = serverConfig;
+  saveMcpConfig(config, customPath);
+
+  // Disconnect existing client and drop existing tools
+  await globalMcpManager.disconnectServer(name);
+  removeToolsForServer(name);
+
+  // Connect and discover tools
+  try {
+    const client = await globalMcpManager.connectServer(name, serverConfig);
+    const serverTools = await client.listTools();
+    globalMcpManager.setServerInfo(name, {
+      tools: serverTools.map((t) => ({ name: t.name, description: t.description })),
+      error: undefined,
+    });
+    for (const tool of serverTools) {
+      mcpTools.push(mcpToolToDurableTool(name, tool, client));
+    }
+    log.info(`MCP server "${name}" upserted and connected with ${serverTools.length} tool(s)`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    log.warn(`MCP server "${name}" upserted but connection failed:`, error);
+    globalMcpManager.setServerInfo(name, { tools: [], error: message });
+  }
+
+  const all = listMcpServersStatus(customPath);
+  const found = all.find((s) => s.name === name);
+  if (found) return found;
+
+  const type: 'stdio' | 'sse' = 'command' in serverConfig ? 'stdio' : 'sse';
+  return {
+    name,
+    type,
+    connected: false,
+    tools: [],
+  };
+}
+
+/**
+ * Removes an MCP server from mcp.json, disconnects its client and unmounts its tools.
+ */
+export async function removeMcpServer(name: string, customPath?: string): Promise<boolean> {
+  const config = loadMcpConfig(customPath);
+  if (!config.mcpServers || !config.mcpServers[name]) {
+    return false;
+  }
+  delete config.mcpServers[name];
+  saveMcpConfig(config, customPath);
+
+  await globalMcpManager.disconnectServer(name);
+  removeToolsForServer(name);
+  log.info(`MCP server "${name}" removed`);
+  return true;
+}
+
+/**
+ * Re-tests and refreshes the connection to an MCP server.
+ */
+export async function testMcpServer(
+  name: string,
+  customPath?: string,
+): Promise<{ ok: boolean; status: McpServerStatus; error?: string }> {
+  const config = loadMcpConfig(customPath);
+  const serverConfig = config.mcpServers?.[name];
+  if (!serverConfig) {
+    const notFoundStatus: McpServerStatus = {
+      name,
+      type: 'stdio',
+      connected: false,
+      tools: [],
+      error: `MCP server "${name}" 未在配置中找到`,
+    };
+    return { ok: false, status: notFoundStatus, error: `MCP server "${name}" 未在配置中找到` };
+  }
+
+  await globalMcpManager.disconnectServer(name);
+  removeToolsForServer(name);
+
+  try {
+    const client = await globalMcpManager.connectServer(name, serverConfig);
+    const serverTools = await client.listTools();
+    globalMcpManager.setServerInfo(name, {
+      tools: serverTools.map((t) => ({ name: t.name, description: t.description })),
+      error: undefined,
+    });
+    for (const tool of serverTools) {
+      mcpTools.push(mcpToolToDurableTool(name, tool, client));
+    }
+    const all = listMcpServersStatus(customPath);
+    const status = all.find((s) => s.name === name)!;
+    return { ok: true, status };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    globalMcpManager.setServerInfo(name, { tools: [], error: message });
+    const all = listMcpServersStatus(customPath);
+    const status = all.find((s) => s.name === name)!;
+    return { ok: false, status, error: message };
+  }
+}
+
 /**
  * Synchronously creates the MCP Extension referencing the dynamic tools array.
  */
@@ -277,11 +497,17 @@ export async function initMcp(options?: CreateMcpPluginOptions): Promise<ToolReg
     try {
       const client = await manager.connectServer(serverName, serverConfig);
       const serverTools = await client.listTools();
+      manager.setServerInfo(serverName, {
+        tools: serverTools.map((t) => ({ name: t.name, description: t.description })),
+        error: undefined,
+      });
       for (const tool of serverTools) {
         mcpTools.push(mcpToolToDurableTool(serverName, tool, client));
       }
       log.info(`MCP server "${serverName}" connected with ${serverTools.length} tool(s)`);
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      manager.setServerInfo(serverName, { tools: [], error: message });
       log.warn(`Failed to initialize MCP server "${serverName}":`, error);
     }
   }

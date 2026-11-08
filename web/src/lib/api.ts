@@ -1,6 +1,8 @@
 import type {
   EnvironmentProbeResult,
   EnvironmentScanResult,
+  McpServerInput,
+  McpServerStatus,
   ProviderInput,
   ProviderProbeResult,
   ProviderSummary,
@@ -364,6 +366,29 @@ export async function probeEnvironment(
     ok: true,
     ...data,
   };
+}
+
+export function listMcpServers(): Promise<McpServerStatus[]> {
+  return api<McpServerStatus[]>('/api/mcp');
+}
+
+export function upsertMcpServer(id: string, input: McpServerInput): Promise<McpServerStatus> {
+  return api<McpServerStatus>(`/api/mcp/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: input,
+  });
+}
+
+export function deleteMcpServer(id: string): Promise<{ ok: boolean; id: string }> {
+  return api<{ ok: boolean; id: string }>(`/api/mcp/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function testMcpServer(id: string): Promise<{ ok: boolean; status?: McpServerStatus; error?: string }> {
+  return api<{ ok: boolean; status?: McpServerStatus; error?: string }>(`/api/mcp/${encodeURIComponent(id)}/test`, {
+    method: 'POST',
+  });
 }
 
 

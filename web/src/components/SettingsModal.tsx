@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog';
 import {
   Cpu,
+  Boxes,
   X,
   ChevronDown,
   AlertCircle,
@@ -27,6 +28,7 @@ import {
 } from './settings/SettingControl';
 import { ModelCompactionTable } from './settings/ModelCompactionTable';
 import { EnvironmentsTab } from './settings/EnvironmentsTab';
+import { McpTab } from './settings/McpTab';
 import { ProvidersTab } from './settings/ProvidersTab';
 import { SecurityTab } from './settings/SecurityTab';
 import { SkillsTab } from './settings/SkillsTab';
@@ -54,12 +56,13 @@ interface SettingsModalProps {
   onUseTemplate?: (template: BotTemplateSummary) => void;
 }
 
-type TabId = 'general' | 'providers' | 'environments' | 'context' | 'limits' | 'security' | 'skills' | 'templates' | 'data' | 'about';
+type TabId = 'general' | 'providers' | 'environments' | 'mcp' | 'context' | 'limits' | 'security' | 'skills' | 'templates' | 'data' | 'about';
 
 const TABS: Array<{ id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'general', label: '通用', icon: SlidersHorizontal },
   { id: 'providers', label: '模型厂商', icon: Cpu },
   { id: 'environments', label: '远程机器', icon: Server },
+  { id: 'mcp', label: 'MCP 服务', icon: Boxes },
   { id: 'context', label: '上下文', icon: Gauge },
   { id: 'limits', label: '运行限制', icon: Timer },
   { id: 'security', label: '安全', icon: ShieldAlert },
@@ -439,6 +442,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 />
               ) : tab === 'environments' ? (
                 <EnvironmentsTab />
+              ) : tab === 'mcp' ? (
+                <McpTab />
               ) : tab === 'skills' ? (
                 <SkillsTab botId={activeBot?.id ?? null} />
               ) : tab === 'templates' ? (

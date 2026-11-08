@@ -115,6 +115,71 @@ rl.on('line', (line) => {
 `;
 fs.writeFileSync(mockServerScriptPath, mockServerCode);
 
+// 2b. Second mock MCP Server script for dynamic upsert testing
+const mockServer2ScriptPath = path.join(testDir, 'mock-mcp-server-2.mjs');
+const mockServer2Code = `
+import readline from 'node:readline';
+
+const rl = readline.createInterface({
+  input: process.stdin,
+  output: process.stdout,
+  terminal: false,
+});
+
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  let msg;
+  try {
+    msg = JSON.parse(line);
+  } catch {
+    return;
+  }
+
+  if (msg.method === 'initialize') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        protocolVersion: '2024-11-05',
+        capabilities: { tools: {} },
+        serverInfo: { name: 'mock-db-server', version: '1.0.0' }
+      }
+    }) + '\\n');
+  } else if (msg.method === 'notifications/initialized') {
+    // Notification
+  } else if (msg.method === 'tools/list') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        tools: [
+          {
+            name: 'query_db',
+            description: 'Executes a database query',
+            inputSchema: {
+              type: 'object',
+              properties: {
+                query: { type: 'string' }
+              },
+              required: ['query']
+            }
+          }
+        ]
+      }
+    }) + '\\n');
+  } else if (msg.method === 'tools/call') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        content: [{ type: 'text', text: 'Result rows: []' }]
+      }
+    }) + '\\n');
+  }
+});
+`;
+fs.writeFileSync(mockServer2ScriptPath, mockServer2Code);
+
 // Seed mcp.json in the test directory
 const mcpJsonPath = path.join(data, 'mcp.json');
 const initialMcpConfig = {
@@ -136,9 +201,15 @@ const {
   createMcpPlugin,
   createMcpPluginAsync,
   closeAllMcpClients,
+  listMcpServersStatus,
+  upsertMcpServer,
+  removeMcpServer,
+  testMcpServer,
+  mcpTools,
 } = await import('../src/plugins/mcp.js');
 
-const { Platform } = await import('../src/runtime/platform.js');
+const { renderMcpEnvironmentsPrompt } = await import('../src/runtime/threads.js');
+const { app, platform } = await import('../src/server.js');
 
 after(async () => {
   await closeAllMcpClients();
@@ -263,27 +334,164 @@ test('createMcpPlugin loads mcp.json and builds Extension with tools', async () 
 });
 
 test('Platform initializes MCP plugin and registers MCP tools for Bots end-to-end', async () => {
-  const platform = new Platform();
-  await platform.start();
+  const bot = platform.store.createBot({ name: 'CalcBot' });
+  const dm = await platform.ensureDmThread(bot.id);
+  assert.ok(dm);
 
-  try {
-    const bot = platform.store.createBot({ name: 'CalcBot' });
-    const dm = await platform.ensureDmThread(bot.id);
-    assert.ok(dm);
+  // Verify capability prompt includes MCP tools
+  const threadService = (platform as any).threads;
+  const instructions = threadService.instructionsFor(bot, {
+    kind: 'dm',
+    title: 'CalcBot Chat',
+    depth: 0,
+  });
 
-    // Verify capability prompt includes MCP tools
-    const threadService = (platform as any).threads;
-    const instructions = threadService.instructionsFor(bot, {
-      kind: 'dm',
-      title: 'CalcBot Chat',
-      depth: 0,
-    });
+  assert.ok(
+    instructions.includes('mcp_calc_add_numbers'),
+    'Bot capability prompt should dynamically include MCP tools',
+  );
+  assert.ok(
+    instructions.includes('<mcp-environments>'),
+    'Bot system prompt should inject <mcp-environments> block',
+  );
+  assert.ok(
+    instructions.includes('calc (stdio, 已连接)'),
+    'MCP prompt should state calc connection status',
+  );
+});
 
-    assert.ok(
-      instructions.includes('mcp_calc_add_numbers'),
-      'Bot capability prompt should dynamically include MCP tools',
-    );
-  } finally {
-    await platform.stop();
-  }
+test('MCP server management: listMcpServersStatus, upsertMcpServer, testMcpServer, removeMcpServer', async () => {
+  // 1. Initial list should show calc
+  const initialList = listMcpServersStatus(mcpJsonPath);
+  assert.equal(initialList.length, 1);
+  assert.equal(initialList[0].name, 'calc');
+  assert.equal(initialList[0].type, 'stdio');
+
+  // 2. Test server
+  const testRes = await testMcpServer('calc', mcpJsonPath);
+  assert.equal(testRes.ok, true);
+  assert.equal(testRes.status.connected, true);
+  assert.equal(testRes.status.tools.length, 3);
+
+  // 3. Upsert a new db server
+  const dbStatus = await upsertMcpServer(
+    'db',
+    {
+      command: 'node',
+      args: [mockServer2ScriptPath],
+    },
+    mcpJsonPath,
+  );
+  assert.equal(dbStatus.name, 'db');
+  assert.equal(dbStatus.connected, true);
+  assert.equal(dbStatus.tools.length, 1);
+  assert.equal(dbStatus.tools[0].name, 'query_db');
+
+  // Verify mcpTools dynamically contains query_db
+  assert.ok(mcpTools.some((t) => t.name === 'mcp_db_query_db'));
+
+  // List should now have 2 servers
+  const listAfterUpsert = listMcpServersStatus(mcpJsonPath);
+  assert.equal(listAfterUpsert.length, 2);
+
+  // 4. Remove db server
+  const removed = await removeMcpServer('db', mcpJsonPath);
+  assert.equal(removed, true);
+  assert.ok(!mcpTools.some((t) => t.name === 'mcp_db_query_db'));
+
+  const listAfterRemove = listMcpServersStatus(mcpJsonPath);
+  assert.equal(listAfterRemove.length, 1);
+
+  // Non-existent remove returns false
+  const notFoundRemove = await removeMcpServer('ghost', mcpJsonPath);
+  assert.equal(notFoundRemove, false);
+});
+
+test('renderMcpEnvironmentsPrompt renders structured markdown and respects empty state', () => {
+  const emptyPrompt = renderMcpEnvironmentsPrompt([]);
+  assert.equal(emptyPrompt, '');
+
+  const rendered = renderMcpEnvironmentsPrompt([
+    {
+      name: 'calc',
+      type: 'stdio',
+      connected: true,
+      tools: [{ name: 'add_numbers' }, { name: 'get_sample_image' }],
+    },
+    {
+      name: 'remote_api',
+      type: 'sse',
+      connected: false,
+      error: 'Connection refused',
+      tools: [],
+    },
+  ]);
+
+  assert.ok(rendered.includes('<mcp-environments>'));
+  assert.ok(rendered.includes('calc (stdio, 已连接): 包含工具 mcp_calc_add_numbers, mcp_calc_get_sample_image'));
+  assert.ok(rendered.includes('remote_api (sse, 连接失败: Connection refused): 包含工具 无可用工具'));
+  assert.ok(rendered.includes('</mcp-environments>'));
+});
+
+test('REST API: /api/mcp routes perform query, upsert, test, and delete', async () => {
+  // 1. GET /api/mcp
+  const listRes = await app.request('/api/mcp');
+  assert.equal(listRes.status, 200);
+  const listBody = (await listRes.json()) as any[];
+  assert.ok(Array.isArray(listBody));
+  assert.ok(listBody.some((s) => s.name === 'calc'));
+
+  // 2. PUT /api/mcp/:id invalid cases
+  const badIdRes = await app.request('/api/mcp/invalid%20name!', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ command: 'node' }),
+  });
+  assert.equal(badIdRes.status, 400);
+
+  const missingConfigRes = await app.request('/api/mcp/bad_server', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+  assert.equal(missingConfigRes.status, 400);
+
+  // 3. PUT /api/mcp/api_test_server
+  const createRes = await app.request('/api/mcp/api_test_server', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      command: 'node',
+      args: [mockServer2ScriptPath],
+    }),
+  });
+  assert.equal(createRes.status, 200);
+  const createdBody = (await createRes.json()) as any;
+  assert.equal(createdBody.name, 'api_test_server');
+  assert.equal(createdBody.connected, true);
+  assert.equal(createdBody.tools.length, 1);
+
+  // 4. POST /api/mcp/api_test_server/test
+  const testRes = await app.request('/api/mcp/api_test_server/test', {
+    method: 'POST',
+  });
+  assert.equal(testRes.status, 200);
+  const testBody = (await testRes.json()) as any;
+  assert.equal(testBody.ok, true);
+  assert.equal(testBody.status.connected, true);
+
+  // 5. DELETE /api/mcp/api_test_server
+  const deleteRes = await app.request('/api/mcp/api_test_server', {
+    method: 'DELETE',
+  });
+  assert.equal(deleteRes.status, 200);
+  const deleteBody = (await deleteRes.json()) as any;
+  assert.equal(deleteBody.ok, true);
+  assert.equal(deleteBody.id, 'api_test_server');
+
+  // Repeat delete gives 404
+  const repeatDelete = await app.request('/api/mcp/api_test_server', {
+    method: 'DELETE',
+  });
+  assert.equal(repeatDelete.status, 404);
 });

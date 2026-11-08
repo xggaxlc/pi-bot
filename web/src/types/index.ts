@@ -524,5 +524,26 @@ export interface EnvironmentScanResult {
   fingerprints: string[];
 }
 
+export interface McpServerStatus {
+  name: string;
+  type: 'stdio' | 'sse';
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
+  connected: boolean;
+  error?: string;
+  tools: Array<{ name: string; description?: string }>;
+}
+
+export interface McpServerInput {
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
+}
+
 
 

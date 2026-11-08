@@ -14,6 +14,7 @@ import { AppMemory, AppThread, AppThreadIndex } from './docs.js';
 import { conversationIdOf, conversationKey } from './ids.js';
 import { renderCapabilityPrompt } from './capabilities.js';
 import { loadEnvironments, type RemoteEnvironmentConfig } from '../domain/environments.js';
+import { listMcpServersStatus, sanitizeMcpToolName, type McpServerStatus } from '../plugins/mcp.js';
 
 const log = createLogger('threads');
 
@@ -50,6 +51,37 @@ export function renderRemoteEnvironmentsPrompt(environments: Record<string, Remo
     '- 调用 remote_* 工具必须提供明确的 machine 标识（例如 machine="dev-vps"）；',
     '- 若用户指示模糊且未指明具体机器，严禁自行猜测，先向用户提问澄清。',
     '</remote-environments>',
+  ].join('\n');
+}
+
+export function renderMcpEnvironmentsPrompt(servers?: McpServerStatus[]): string {
+  const list = servers ?? listMcpServersStatus();
+  if (list.length === 0) return '';
+
+  const serverLines = list.map((server) => {
+    const toolList =
+      server.tools.length > 0
+        ? server.tools.map((t) => sanitizeMcpToolName(server.name, t.name)).join(', ')
+        : '无可用工具';
+    const statusNote = server.connected
+      ? '已连接'
+      : server.error
+        ? `连接失败: ${server.error}`
+        : '未连接';
+    return `- ${server.name} (${server.type}, ${statusNote}): 包含工具 ${toolList}`;
+  });
+
+  return [
+    '<mcp-environments>',
+    '## 模型上下文协议（MCP 环境与工具）',
+    '当前系统支持 Model Context Protocol (MCP)。配置文件为 `~/.pi-bot/mcp.json`，或在平台设置「MCP 服务」中图形化管理。',
+    '',
+    '当前可用 MCP 服务与挂载工具：',
+    ...serverLines,
+    '',
+    '代配与维护指引：',
+    '- 当用户希望接入新的 MCP 服务时，你可以直接通过读取/编辑 `~/.pi-bot/mcp.json` 协助添加，或指导用户在设置界面配置标准 command/args 或 url。',
+    '</mcp-environments>',
   ].join('\n');
 }
 
@@ -203,6 +235,11 @@ export class ThreadService {
     const remoteEnvPrompt = renderRemoteEnvironmentsPrompt(envs);
     if (remoteEnvPrompt) {
       lines.push(remoteEnvPrompt);
+    }
+
+    const mcpPrompt = renderMcpEnvironmentsPrompt();
+    if (mcpPrompt) {
+      lines.push(mcpPrompt);
     }
 
     // 沟通风格：默认建议，写在这里而不是每个前台文案里，Bot 才能自己说出「收到了什么任务、在做什么」。
