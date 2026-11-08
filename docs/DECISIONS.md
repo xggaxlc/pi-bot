@@ -1731,10 +1731,21 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 ---
 
-## D93 · 2026-11-08 · 发布稳定演进版本 v0.1.1
+## D94 · 2026-11-08 · 浏览器端 Node 全局变量消除与前端 ErrorBoundary 隔离防线
+
+### 背景
+用户在 Web 端点击进入「关于」Tab 时发生瞬间全白屏。经排查根因为 `AboutTab.tsx` 中读取 Node.js 版本时使用了 `process.version` 兜底，在浏览器端触发 `ReferenceError: process is not defined` 未捕获异常；且在非 HTTPS 局域网环境下直接调用 `navigator.clipboard` 也会受阻；整个应用缺乏错误边界防线，单点渲染崩溃穿透至全局。
 
 ### 决定
-合入 PR #7（弹窗设置联动）、PR #8（沙箱安全攻防）、PR #9（运行时调度加固）、PR #10（前端性能优化）、PR #11（服务端防泄漏与死代码清理）、PR #12（CLI全自动更新与Web端关于面板），正式在 GitHub 打 Tag 并发布版本 `v0.1.1`。
+1. **浏览器环境兼容性根除**：
+   - 彻底移除 `AboutTab.tsx` 中的 `process.version` 读取，替换为安全浏览器纯文本回退；
+   - 建立全仓静态扫描规则，杜绝浏览器端代码调用 Node.js 专有变量（`process` / `Buffer`）；
+2. **局域网剪贴板向下兼容**：
+   - 加固 `copyToClipboard`：优先使用 `navigator.clipboard?.writeText`，若遭遇权限或安全上下文阻断自动平滑 fallback 至隐藏 textarea + `document.execCommand('copy')`；
+3. **前端通用 ErrorBoundary 防线**：
+   - 落地 `web/src/components/ErrorBoundary.tsx`，在发生未捕获渲染错误时呈现优雅提示卡片与重试恢复按钮；
+   - 在 `SettingsModal.tsx` 中用 `<ErrorBoundary key={tab}>` 隔离子 Tab 内容渲染区，彻底防止局部错误导致全局白屏。
+
 
 
 
