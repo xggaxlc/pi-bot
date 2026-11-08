@@ -42,7 +42,7 @@ test('GET /api/templates lists flat templates without source', async () => {
   assert.equal(dev.source, undefined, 'no source property in response');
   assert.equal(dev.name, 'Dev');
   assert.equal(dev.title, '研发工程师');
-  assert.deepEqual(dev.avatar, { shape: 'squircle', color: '#10b981' });
+  assert.deepEqual(dev.avatar, { icon: 'code', color: '#10b981', shape: 'squircle' });
 
   for (const template of listed) {
     assert.match(template.id as string, /^[a-z0-9][a-z0-9-]{0,62}$/, 'id is a pure slug');

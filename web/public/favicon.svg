@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none">
+  <defs>
+    <linearGradient id="pibot-fav-grad" x1="10" y1="10" x2="90" y2="90" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <linearGradient id="pibot-fav-bg" x1="0" y1="0" x2="100" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#18181b"/>
+      <stop offset="100%" stop-color="#09090b"/>
+    </linearGradient>
+  </defs>
+  <!-- Background -->
+  <rect width="100" height="100" rx="22" fill="url(#pibot-fav-bg)"/>
+  
+  <!-- Robot Antenna -->
+  <line x1="50" y1="14" x2="50" y2="24" stroke="#34d399" stroke-width="6" stroke-linecap="round"/>
+  <circle cx="50" cy="12" r="6" fill="#34d399"/>
+
+  <!-- Left Pi Leg -->
+  <path d="M 36 34 L 36 67 C 36 74 30 78 24 78 C 20 78 18 76 17 73" stroke="url(#pibot-fav-grad)" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  
+  <!-- Right Pi Leg -->
+  <path d="M 64 34 L 64 76" stroke="url(#pibot-fav-grad)" stroke-width="12" stroke-linecap="round" fill="none"/>
+
+  <!-- Pi Top Bar -->
+  <path d="M 20 33 C 20 27 26 23 34 23 L 70 23 C 78 23 82 27 82 33 C 82 38 78 40 70 40 L 32 40 C 24 40 20 37 20 33 Z" fill="url(#pibot-fav-grad)"/>
+
+  <!-- High-contrast Visor Eyes -->
+  <circle cx="36" cy="50" r="6" fill="#ffffff"/>
+  <circle cx="64" cy="50" r="6" fill="#ffffff"/>
+  <circle cx="37" cy="49" r="2.5" fill="#047857"/>
+  <circle cx="65" cy="49" r="2.5" fill="#047857"/>
+</svg>

@@ -9,7 +9,8 @@ export type BotShape = 'squircle' | 'hexagon' | 'circle' | 'cloud' | 'triangle' 
 export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 export interface BotAvatar {
-  shape: BotShape;
+  shape?: BotShape;
+  icon?: string;
   color: string;
 }
 

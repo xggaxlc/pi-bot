@@ -2,8 +2,9 @@ name: PM
 title: 架构与协调
 description: 拆解需求、做架构决策、把实现分派给其他 Bot，并统一向你汇报。
 avatar:
-  shape: hexagon
+  icon: chart
   color: "#0d9488"
+  shape: squircle
 thinkingLevel: high
 security:
   rules:

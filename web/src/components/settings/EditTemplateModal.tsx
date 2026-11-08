@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Pencil, Plus, X } from 'lucide-react';
+import { Palette, Pencil, Plus, X } from 'lucide-react';
 import { api } from '../../lib/api';
 import type { BotTemplateDetail } from '../../types';
+import { AvatarColorPicker } from '../AvatarColorPicker';
+import { DEFAULT_BOT_COLOR, DEFAULT_BOT_ICON } from '../../lib/botIcons';
 
 interface EditTemplateModalProps {
   templateId: string | null;
@@ -23,12 +25,16 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
   const [error, setError] = useState('');
 
   const [name, setName] = useState('');
+  const [icon, setIcon] = useState(DEFAULT_BOT_ICON);
+  const [color, setColor] = useState(DEFAULT_BOT_COLOR);
   const [soul, setSoul] = useState('');
 
   useEffect(() => {
     if (!open) return;
     if (!templateId) {
       setName('');
+      setIcon(DEFAULT_BOT_ICON);
+      setColor(DEFAULT_BOT_COLOR);
       setSoul('');
       setLoading(false);
       setError('');
@@ -43,6 +49,8 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
       .then((detail) => {
         if (cancelled) return;
         setName(detail.name ?? '');
+        if (detail.avatar?.icon) setIcon(detail.avatar.icon);
+        if (detail.avatar?.color) setColor(detail.avatar.color);
         setSoul(detail.soul ?? '');
       })
       .catch((err: Error) => {
@@ -80,6 +88,7 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
           method: 'POST',
           body: {
             name: trimmedName,
+            avatar: { icon, color, shape: 'squircle' },
             soul,
           },
         });
@@ -88,6 +97,7 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
           method: 'PUT',
           body: {
             name: trimmedName,
+            avatar: { icon, color, shape: 'squircle' },
             soul,
           },
         });
@@ -154,6 +164,21 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
                       autoFocus
                       placeholder="例如：助理、开发工程师、VPS 助手…"
                       className="w-full px-3 py-2 rounded-xl border border-zinc-200 bg-zinc-50/60 text-xs outline-none focus-visible:border-zinc-400 focus-visible:ring-2 focus-visible:ring-zinc-100"
+                    />
+                  </div>
+
+                  {/* 头像与主题色 */}
+                  <div>
+                    <label className="block font-medium text-zinc-700 mb-1 flex items-center gap-1.5">
+                      <Palette className="w-3.5 h-3.5 text-zinc-500" />
+                      <span>头像与主题色</span>
+                    </label>
+                    <AvatarColorPicker
+                      icon={icon}
+                      color={color}
+                      botName={name}
+                      onChangeIcon={setIcon}
+                      onChangeColor={setColor}
                     />
                   </div>
 

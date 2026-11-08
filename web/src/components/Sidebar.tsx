@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { BotAvatarIcon } from './BotAvatarIcon';
+import { PiBotLogo } from './PiBotLogo';
 import { ConfirmDialog } from './ConfirmDialog';
 import { GroupNameModal } from './GroupNameModal';
 import { BotConfig, BotGroup, ApprovalRequest, ScheduledTask } from '../types';
@@ -303,18 +304,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
           mobileOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
         }`}
       >
-        {/* 顶部主 Bot 焦点区 */}
-        <div className="relative p-4 pt-[calc(1rem_+_env(safe-area-inset-top,0px))] flex flex-col items-center justify-center border-b border-zinc-200/60 bg-gradient-to-b from-[#fafafa] to-[#f5f5f7]">
+        {/* 顶部品牌栏 */}
+        <div className="px-3.5 pt-[calc(0.75rem_+_env(safe-area-inset-top,0px))] pb-2.5 flex items-center justify-between border-b border-zinc-200/60 bg-white/70">
+          <div className="flex items-center gap-2">
+            <PiBotLogo size={22} className="flex-shrink-0" />
+            <span className="font-bold text-sm tracking-tight text-zinc-900">Pi-bot</span>
+            <span className="text-xs text-zinc-400 font-normal ml-0.5">{visibleBots.length}</span>
+          </div>
           {onCloseMobile && (
             <button
               type="button"
               onClick={onCloseMobile}
-              className="md:hidden absolute top-3 right-3 p-1.5 rounded-lg text-zinc-400 hover:text-zinc-700 hover:bg-zinc-200/60 transition-colors"
+              className="md:hidden p-1 rounded-lg text-zinc-400 hover:text-zinc-700 hover:bg-zinc-200/60 transition-colors"
               aria-label="关闭侧边栏"
             >
               <X className="w-4 h-4" />
             </button>
           )}
+        </div>
+
+        {/* 顶部主 Bot 焦点区 */}
+        <div className="relative p-3.5 flex flex-col items-center justify-center border-b border-zinc-200/60 bg-gradient-to-b from-[#fafafa] to-[#f5f5f7]">
           {activeBot ? (
             <div
               className="flex flex-col items-center gap-1.5 cursor-pointer group"
@@ -506,7 +516,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="p-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] border-t border-zinc-200/70 bg-[#fafafa]/90 flex items-center justify-between">
         <div className="flex items-center gap-2 text-zinc-600 text-xs">
           <span className="w-2 h-2 rounded-full bg-emerald-500 shadow-xs"></span>
-          <span className="font-medium text-[11.5px] text-zinc-700">Pi-Bot 平台</span>
+          <span className="font-medium text-[11.5px] text-zinc-700">平台就绪</span>
         </div>
 
         <div className="flex items-center gap-1 text-zinc-400">
