@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import {
+  Activity,
   AlertCircle,
   ArrowLeftRight,
   ArrowRight,
@@ -109,6 +110,71 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
     return new Date(ts).toLocaleDateString([], { month: 'numeric', day: 'numeric' });
   };
 
+  const renderProgressContent = (task: BoardTask) => {
+    // 失败与超时：渲染浅红卡片，严禁渲染蓝色 Activity 或“后台执行中”
+    if (task.status === 'failed' || task.status === 'timeout') {
+      const errorMsg =
+        task.error ||
+        (task.progress && task.progress !== '后台执行中' ? task.progress : '') ||
+        '执行中断或失败';
+      return (
+        <div className="text-[11px] text-rose-700 line-clamp-2 bg-rose-50/70 p-1.5 rounded-lg border border-rose-200/60 font-mono flex items-start gap-1.5">
+          <AlertCircle className="w-3 h-3 text-rose-500 shrink-0 mt-0.5" />
+          <span className="min-w-0 flex-1 break-words">{errorMsg}</span>
+        </div>
+      );
+    }
+
+    // 已完成：若展示进度，渲染浅绿卡片
+    if (task.status === 'completed' && task.progress && task.progress !== '后台执行中') {
+      return (
+        <div className="text-[11px] text-emerald-700 line-clamp-2 bg-emerald-50/70 p-1.5 rounded-lg border border-emerald-200/60 font-mono flex items-start gap-1.5">
+          <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0 mt-0.5" />
+          <span className="min-w-0 flex-1 break-words">{task.progress}</span>
+        </div>
+      );
+    }
+
+    // 运行中：若有 progress，渲染带有蓝色 Activity 心跳的执行中步骤
+    if (task.status === 'running') {
+      if (task.progress) {
+        return (
+          <div className="text-[11px] text-zinc-600 line-clamp-2 bg-zinc-50 p-1.5 rounded-lg border border-zinc-100 font-mono flex items-start gap-1.5">
+            <Activity className="w-3 h-3 text-blue-500 shrink-0 mt-0.5 animate-pulse" />
+            <span className="min-w-0 flex-1 break-words">{task.progress}</span>
+          </div>
+        );
+      }
+      return (
+        <div className="text-[10.5px] text-zinc-400 italic bg-zinc-50/50 p-1.5 rounded-lg border border-zinc-100 flex items-center gap-1.5">
+          <Activity className="w-3 h-3 text-blue-500 shrink-0 animate-pulse" />
+          <span className="min-w-0 flex-1 break-words">智能体协同执行中…</span>
+        </div>
+      );
+    }
+
+    // 排队中
+    if (task.status === 'queued') {
+      return (
+        <div className="text-[11px] text-amber-700 line-clamp-2 bg-amber-50/60 p-1.5 rounded-lg border border-amber-200/60 font-mono flex items-start gap-1.5">
+          <Clock className="w-3 h-3 text-amber-500 shrink-0 mt-0.5" />
+          <span className="min-w-0 flex-1 break-words">{task.progress || '排队等待协同执行…'}</span>
+        </div>
+      );
+    }
+
+    // 已取消或其它非运行态
+    if (task.progress) {
+      return (
+        <div className="text-[11px] text-zinc-500 line-clamp-2 bg-zinc-50 p-1.5 rounded-lg border border-zinc-100 font-mono flex items-start gap-1.5">
+          <span className="min-w-0 flex-1 break-words">{task.progress}</span>
+        </div>
+      );
+    }
+
+    return null;
+  };
+
   const renderCollabCard = (task: BoardTask, isArchive = false) => {
     const fromBot = allBots.find((b) => b.id === task.fromBotId);
     const toBot = allBots.find((b) => b.id === task.toBotId);
@@ -148,12 +214,8 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
           <span className="text-zinc-400 ml-auto font-mono text-[9.5px] whitespace-nowrap shrink-0">#{task.id.slice(-4)}</span>
         </div>
 
-        {/* 进展信息 */}
-        {task.progress && (
-          <div className="text-[10.5px] text-zinc-500 line-clamp-1 bg-zinc-50 px-2 py-0.5 rounded border border-zinc-100">
-            {task.progress}
-          </div>
-        )}
+        {/* 当前执行步骤或进展 */}
+        {renderProgressContent(task)}
 
         {/* 底部查看提示与更新时间 */}
         <div className="flex items-center justify-between text-[10px] text-zinc-400 group-hover:text-emerald-600 transition-colors pt-0.5">

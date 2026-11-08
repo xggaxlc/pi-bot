@@ -4,8 +4,8 @@ import { FILE_ACCEPT, PASTE_FILE_CHARS, pasteFileName } from '../lib/attachments
 import { Plus, Send, Square } from 'lucide-react';
 import { Hint } from './Tooltip';
 
-// 与旧实现一致：单行 36px，最多长到 180px。
-const MIN_HEIGHT = 36;
+// 与旧实现一致：单行 38px，最多长到 180px。
+const MIN_HEIGHT = 38;
 const MAX_HEIGHT = 180;
 
 interface ComposerProps {
@@ -139,10 +139,10 @@ export const Composer: React.FC<ComposerProps> = ({
 
   return (
     <div
-      className={`relative flex flex-col bg-white rounded-3xl border shadow-sm transition-all p-2.5 ${
+      className={`relative flex flex-col bg-white rounded-3xl border shadow-xs transition-all p-2.5 ${
         dragging
           ? 'border-emerald-400 ring-2 ring-emerald-100'
-          : 'border-zinc-200/90 focus-within:border-zinc-400 focus-within:ring-2 focus-within:ring-zinc-100'
+          : 'border-zinc-200/90 focus-within:border-zinc-300 focus-within:shadow-sm'
       }`}
       onDragOver={(event) => {
         if (!event.dataTransfer?.types.includes('Files')) return;
@@ -162,30 +162,7 @@ export const Composer: React.FC<ComposerProps> = ({
     >
       {attachments}
 
-      <div className="flex items-start gap-2">
-        <input
-          ref={fileInputRef}
-          type="file"
-          multiple
-          accept={FILE_ACCEPT}
-          tabIndex={-1}
-          className="sr-only"
-          onChange={(event) => {
-            onFiles(Array.from(event.target.files ?? []));
-            event.target.value = '';
-          }}
-        />
-        <Hint label="添加图片、文档或文件">
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="w-7 h-7 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors flex-shrink-0 mt-1"
-            aria-label="添加图片、文档或文件"
-          >
-            <Plus className="w-4 h-4" />
-          </button>
-        </Hint>
-
+      <div className="w-full">
         <label htmlFor="chat-input" className="sr-only">
           {placeholder ?? '发消息'}
         </label>
@@ -198,12 +175,36 @@ export const Composer: React.FC<ComposerProps> = ({
           onPaste={handlePaste}
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
-          className="flex-1 bg-transparent border-0 outline-none text-[16px] sm:text-[13.5px] text-zinc-800 placeholder:text-zinc-400 px-1 py-1.5 resize-y min-h-[36px] max-h-[180px] leading-relaxed"
+          className="w-full bg-transparent border-0 outline-none text-[15px] sm:text-[13.5px] text-zinc-800 placeholder:text-zinc-400 px-3 py-2 resize-none min-h-[38px] max-h-[180px] leading-relaxed"
         />
       </div>
 
       <div className="flex items-center justify-between pt-1 border-t border-zinc-100/80 mt-1 pl-1 gap-2">
-        <div className="flex items-center gap-2 min-w-0">{modelSelector}</div>
+        <div className="flex items-center gap-1.5 min-w-0">
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept={FILE_ACCEPT}
+            tabIndex={-1}
+            className="sr-only"
+            onChange={(event) => {
+              onFiles(Array.from(event.target.files ?? []));
+              event.target.value = '';
+            }}
+          />
+          <Hint label="添加图片、文档或文件">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="w-7 h-7 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors flex-shrink-0 cursor-pointer"
+              aria-label="添加图片、文档或文件"
+            >
+              <Plus className="w-4 h-4" />
+            </button>
+          </Hint>
+          {modelSelector}
+        </div>
 
         <div className="flex items-center gap-1.5 flex-shrink-0">
           {running ? (

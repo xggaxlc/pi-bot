@@ -197,8 +197,8 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
   }, [pendingFiles, imagePendingFiles, onOpenLightbox, removePending]);
 
   const placeholder = running
-    ? `给 ${activeBot?.name || '智能体'} 发消息。Enter 排队，Shift+Enter 换行`
-    : `给 ${activeBot?.name || '智能体'} 发消息`;
+    ? `给 ${activeBot?.name || '智能体'} 发消息（生成中）...`
+    : `给 ${activeBot?.name || '智能体'} 发消息...`;
 
   return (
     <div>
