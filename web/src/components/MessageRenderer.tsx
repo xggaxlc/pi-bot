@@ -22,17 +22,17 @@ interface MessageRendererProps {
   thinking?: string;
 }
 
-export const MessageRenderer: React.FC<MessageRendererProps> = ({
-  content,
-  isStreaming = false,
-  allBots = [],
-  onSelectBot,
-  showThinking = true,
-  thinking,
-}) => {
-  // 1. 历史兼容路径：正文里的 `<think>...</think>` 标签。
-  // 真实的模型思考过程必然且仅在消息最起始处（^\s*<think>）。剥离无条件执行，
-  // 因为 showThinking=false 时也不能把思考当正文展示。
+/**
+ * 历史兼容与结构化思考内容解析
+ */
+export function parseMessageContent(
+  content: string,
+  thinking?: string,
+): {
+  tagThinking: string | null;
+  mainContent: string;
+  reasoningText: string | null;
+} {
   const thinkMatch = content.match(/^\s*<think>([\s\S]*?)<\/think>/);
   let tagThinking: string | null = null;
   let mainContent = content;
@@ -51,8 +51,59 @@ export const MessageRenderer: React.FC<MessageRendererProps> = ({
     mainContent = '';
   }
 
-  // 2. 结构化思考优先于标签解析：新消息的推理文本根本不在 `content` 里，只在这条 prop 上。
-  const reasoningText = (typeof thinking === 'string' ? thinking.trim() : '') || tagThinking;
+  const structuredThinking = typeof thinking === 'string' ? thinking.trim() : '';
+  const reasoningText = (structuredThinking || tagThinking) ? (structuredThinking || tagThinking) : null;
+
+  return { tagThinking, mainContent, reasoningText };
+}
+
+/**
+ * 计算流式与思考状态，单一出口消灭双重“回复中”提示
+ */
+export function resolveMessageStreamingState(params: {
+  content: string;
+  thinking?: string;
+  isStreaming?: boolean;
+  showThinking?: boolean;
+}): {
+  mainContent: string;
+  reasoningText: string | null;
+  showThinkingCard: boolean;
+  showStreamingIndicator: boolean;
+} {
+  const { isStreaming = false, showThinking = true } = params;
+  const { mainContent, reasoningText } = parseMessageContent(params.content, params.thinking);
+  const showThinkingCard = Boolean(showThinking && reasoningText);
+  // 当 !mainContent && isStreaming 时：若展示了思考卡片，则不展示呼吸指示器；否则展示唯一呼吸指示器
+  const showStreamingIndicator = !mainContent && isStreaming && !showThinkingCard;
+
+  return {
+    mainContent,
+    reasoningText,
+    showThinkingCard,
+    showStreamingIndicator,
+  };
+}
+
+export const MessageRenderer: React.FC<MessageRendererProps> = ({
+  content,
+  isStreaming = false,
+  allBots = [],
+  onSelectBot,
+  showThinking = true,
+  thinking,
+}) => {
+  const {
+    mainContent,
+    reasoningText,
+    showThinkingCard,
+    showStreamingIndicator,
+  } = resolveMessageStreamingState({
+    content,
+    thinking,
+    isStreaming,
+    showThinking,
+  });
 
   const [thinkOpen, setThinkOpen] = useState(false);
 
@@ -89,7 +140,7 @@ export const MessageRenderer: React.FC<MessageRendererProps> = ({
   return (
     <div className="flex flex-col gap-2.5 w-full min-w-0 text-[13.5px] leading-relaxed select-text">
       {/* 思考中折叠卡片（当开启思考过程展示时渲染） */}
-      {showThinking && reasoningText && (
+      {showThinkingCard && reasoningText && (
         <div className="rounded-xl border border-zinc-200/90 bg-zinc-50/80 overflow-hidden shadow-2xs">
           <button
             type="button"
@@ -113,11 +164,11 @@ export const MessageRenderer: React.FC<MessageRendererProps> = ({
         </div>
       )}
 
-      {/* 当关闭思考过程展示，且流式中尚未产生正文回复时，优雅提示 */}
-      {!showThinking && isStreaming && !mainContent && (
+      {/* 当关闭思考过程展示，或流式中尚未产生思考正文时，展示唯一呼吸等待指示器 */}
+      {showStreamingIndicator && (
         <div className="flex items-center gap-2 text-xs text-zinc-400 py-1">
-          <span className="w-1.5 h-1.5 rounded-full bg-zinc-400 animate-pulse" />
-          <span>正在回复中…</span>
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+          <span>正在生成回复…</span>
         </div>
       )}
 
@@ -242,11 +293,6 @@ export const MessageRenderer: React.FC<MessageRendererProps> = ({
           >
             {mainContent}
           </ReactMarkdown>
-        </div>
-      ) : isStreaming ? (
-        <div className="flex items-center gap-1.5 text-zinc-400 text-xs py-1">
-          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping"></span>
-          <span>生成回复中…</span>
         </div>
       ) : null}
     </div>

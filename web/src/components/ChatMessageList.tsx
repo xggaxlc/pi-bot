@@ -94,6 +94,24 @@ export function cleanDisplayMessage(text: string): string {
   }
   return lines.slice(0, i + 1).join('\n').trim();
 }
+
+/**
+ * 校验消息条目是否应当在外层渲染消息行。
+ * 若无文本、无可见思考、无附件、无错误，则直接返回 false，彻底避免外层孤立渲染头像与时间戳。
+ */
+export function shouldRenderChatEntry(
+  entry: ThreadEntry,
+  options: { showThinking?: boolean } = {},
+): boolean {
+  const isUser = entry.role === 'user';
+  const isAssistantError = !isUser && Boolean(entry.error);
+  const displayText = isUser ? cleanDisplayMessage(entry.text) : (entry.text ?? '');
+  const hasThinking = !isUser && Boolean(options.showThinking && entry.thinking);
+  const hasAttachments = Boolean(entry.attachments && entry.attachments.length > 0);
+  const hasError = isAssistantError;
+
+  return Boolean(displayText || hasThinking || hasAttachments || hasError);
+}
 const asTaskStatus = (value?: string): BoardTask['status'] =>
   KNOWN_TASK_STATUSES.includes(value as BoardTask['status'])
     ? (value as BoardTask['status'])
@@ -657,6 +675,10 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
               </div>
             </div>
           );
+        }
+
+        if (!shouldRenderChatEntry(entry, { showThinking })) {
+          return null;
         }
 
         const isUser = entry.role === 'user';

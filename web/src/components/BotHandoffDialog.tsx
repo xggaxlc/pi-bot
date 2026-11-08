@@ -349,13 +349,17 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
     if (isHandoffEcho(entry)) return false;
     if (entry.role === 'tool') return true;
     if (entry.role === 'assistant') {
-      return Boolean(entry.text?.trim() || (entry.attachments && entry.attachments.length > 0));
+      const hasText = Boolean(entry.text?.trim());
+      const hasThinking = Boolean(showThinking && entry.thinking?.trim());
+      const hasAttachments = Boolean(entry.attachments && entry.attachments.length > 0);
+      const hasError = Boolean(entry.error);
+      return hasText || hasThinking || hasAttachments || hasError;
     }
     if (entry.role === 'bot-message') {
       return Boolean(entry.text?.trim() || (entry.attachments && entry.attachments.length > 0));
     }
     if (entry.role === 'user') {
-      return Boolean(entry.text?.trim());
+      return Boolean(entry.text?.trim() || (entry.attachments && entry.attachments.length > 0));
     }
     return false;
   });
@@ -511,6 +515,14 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
 
               // C. 阶段输出与深度思考 (Assistant)
               const isAssistant = entry.role === 'assistant';
+              const hasText = Boolean(entry.text?.trim());
+              const hasThinking = Boolean(showThinking && entry.thinking?.trim());
+              const hasAttachments = Boolean(entry.attachments && entry.attachments.length > 0);
+              const hasError = Boolean(entry.error);
+              if (!hasText && !hasThinking && !hasAttachments && !hasError) {
+                return null;
+              }
+
               return (
                 <div key={key} className="space-y-1.5 min-w-0">
                   <div className="flex items-center gap-2 select-none min-w-0">

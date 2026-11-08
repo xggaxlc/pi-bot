@@ -26,8 +26,11 @@ const {
 const { probeEnvironment } = await import('../web/src/lib/api.js');
 
 // 5. Bot Message Capsule & Modal Title Helpers
-const { describeBotMessage } = await import('../web/src/components/ChatMessageList.js');
+const { describeBotMessage, shouldRenderChatEntry } = await import('../web/src/components/ChatMessageList.js');
 const { describeBotMessageTitle } = await import('../web/src/components/ChatArea.js');
+
+// 6. Message Renderer Streaming & Thinking Helpers
+const { resolveMessageStreamingState, parseMessageContent } = await import('../web/src/components/MessageRenderer.js');
 
 test('modelThinking: extreme edge cases and defensive fallbacks', () => {
   // Case A: 0 levels reported (empty array)
@@ -309,6 +312,200 @@ test('describeBotMessage & describeBotMessageTitle: Subagent reply precision and
   };
   assert.equal(describeBotMessageTitle(unknownPeerEntry, null), 'Subagent 已回复');
   assert.equal(describeBotMessageTitle({ ...unknownPeerEntry, taskId: undefined }, null), '收到的消息');
+});
+
+test('ChatMessageList shouldRenderChatEntry: defensive filtering of ghost empty messages', () => {
+  // 1. Ghost assistant entry with empty text and no thinking
+  const ghostEmptyAssistant: any = {
+    id: 'e-empty',
+    role: 'assistant',
+    text: '',
+  };
+  assert.equal(
+    shouldRenderChatEntry(ghostEmptyAssistant, { showThinking: true }),
+    false,
+    'Empty assistant message must not be rendered',
+  );
+  assert.equal(
+    shouldRenderChatEntry(ghostEmptyAssistant, { showThinking: false }),
+    false,
+    'Empty assistant message must not be rendered when showThinking is false',
+  );
+
+  // 2. Assistant entry with only thinking:
+  const thinkingOnlyAssistant: any = {
+    id: 'e-thinking-only',
+    role: 'assistant',
+    text: '',
+    thinking: '正在思考架构...',
+  };
+  assert.equal(
+    shouldRenderChatEntry(thinkingOnlyAssistant, { showThinking: true }),
+    true,
+    'Assistant with thinking must be rendered when showThinking is true',
+  );
+  assert.equal(
+    shouldRenderChatEntry(thinkingOnlyAssistant, { showThinking: false }),
+    false,
+    'Assistant with only thinking MUST BE FILTERED OUT (return false) when showThinking is false',
+  );
+
+  // 3. Assistant entry with error
+  const errorAssistant: any = {
+    id: 'e-error',
+    role: 'assistant',
+    text: '',
+    error: 'Model generation timeout',
+  };
+  assert.equal(
+    shouldRenderChatEntry(errorAssistant, { showThinking: false }),
+    true,
+    'Assistant error must always be rendered',
+  );
+
+  // 4. Assistant entry with normal text
+  const normalAssistant: any = {
+    id: 'e-normal',
+    role: 'assistant',
+    text: '你好，我是智能体。',
+    thinking: '思考过程...',
+  };
+  assert.equal(
+    shouldRenderChatEntry(normalAssistant, { showThinking: false }),
+    true,
+    'Assistant with normal text must be rendered even when showThinking is false',
+  );
+
+  // 5. Entry with only image attachments (no text)
+  const imageAttachmentEntry: any = {
+    id: 'e-image-only',
+    role: 'assistant',
+    text: '',
+    attachments: [{ kind: 'image', url: 'data:image/png;base64,...', name: 'demo.png' }],
+  };
+  assert.equal(
+    shouldRenderChatEntry(imageAttachmentEntry, { showThinking: false }),
+    true,
+    'Entry with attachments must be rendered',
+  );
+
+  // 6. User entry with only cleanable trailer and no attachments
+  const userEmptyCleaned: any = {
+    id: 'e-user-trailer',
+    role: 'user',
+    text: '图片：pic.jpg',
+  };
+  assert.equal(
+    shouldRenderChatEntry(userEmptyCleaned, { showThinking: false }),
+    false,
+    'User entry that cleans down to empty string must be filtered out if no attachments',
+  );
+
+  // 7. Normal user entry
+  const normalUser: any = {
+    id: 'e-user',
+    role: 'user',
+    text: '请帮我写一段代码',
+  };
+  assert.equal(
+    shouldRenderChatEntry(normalUser, { showThinking: false }),
+    true,
+    'Normal user entry must be rendered',
+  );
+});
+
+test('MessageRenderer resolveMessageStreamingState: single streaming indicator & no dual prompts', () => {
+  // Case A: showThinking is false, isStreaming is true, no mainContent (e.g. streaming with thinking turned off)
+  const stateNoThinkingStreaming = resolveMessageStreamingState({
+    content: '',
+    thinking: '深度思考中...',
+    isStreaming: true,
+    showThinking: false,
+  });
+  assert.equal(stateNoThinkingStreaming.showThinkingCard, false, 'Thinking card must be hidden');
+  assert.equal(stateNoThinkingStreaming.showStreamingIndicator, true, 'Sole breathing indicator must be shown');
+
+  // Case B: showThinking is true, isStreaming is true, has thinking but no mainContent
+  const stateThinkingStreaming = resolveMessageStreamingState({
+    content: '',
+    thinking: '正在深入分析依赖关系...',
+    isStreaming: true,
+    showThinking: true,
+  });
+  assert.equal(stateThinkingStreaming.showThinkingCard, true, 'Thinking card must be shown');
+  assert.equal(
+    stateThinkingStreaming.showStreamingIndicator,
+    false,
+    'Streaming indicator MUST NOT be shown when thinking card is active (prevents dual prompt)',
+  );
+
+  // Case C: showThinking is true, isStreaming is true, but no thinking yet (first token awaiting)
+  const stateAwaitingFirstToken = resolveMessageStreamingState({
+    content: '',
+    thinking: '',
+    isStreaming: true,
+    showThinking: true,
+  });
+  assert.equal(stateAwaitingFirstToken.showThinkingCard, false);
+  assert.equal(stateAwaitingFirstToken.showStreamingIndicator, true, 'Shows sole indicator while waiting');
+
+  // Case D: mainContent has arrived during streaming (typing effect active)
+  const stateStreamingWithContent = resolveMessageStreamingState({
+    content: '开始输出代码：',
+    thinking: '深度思考完成',
+    isStreaming: true,
+    showThinking: true,
+  });
+  assert.equal(stateStreamingWithContent.mainContent, '开始输出代码：');
+  assert.equal(stateStreamingWithContent.showThinkingCard, true);
+  assert.equal(
+    stateStreamingWithContent.showStreamingIndicator,
+    false,
+    'Streaming indicator must not be shown when mainContent is present',
+  );
+
+  // Case E: not streaming (completed message) with thinking and content
+  const stateCompleted = resolveMessageStreamingState({
+    content: '全部任务已完成。',
+    thinking: '推理过程',
+    isStreaming: false,
+    showThinking: true,
+  });
+  assert.equal(stateCompleted.showThinkingCard, true);
+  assert.equal(stateCompleted.showStreamingIndicator, false, 'Completed message has no streaming indicator');
+
+  // Case F: content has embedded <think> tag (legacy format)
+  const legacyThinkContent = '<think>历史遗留思考标签</think>\n已处理完毕。';
+  const stateLegacy = resolveMessageStreamingState({
+    content: legacyThinkContent,
+    isStreaming: false,
+    showThinking: true,
+  });
+  assert.equal(stateLegacy.reasoningText, '历史遗留思考标签');
+  assert.equal(stateLegacy.mainContent, '已处理完毕。');
+  assert.equal(stateLegacy.showThinkingCard, true);
+  assert.equal(stateLegacy.showStreamingIndicator, false);
+
+  // Case G: content has legacy <think> tag while streaming without closing tag
+  const streamingLegacyThink = '<think>正在思考中还没有结束';
+  const stateStreamingLegacy = resolveMessageStreamingState({
+    content: streamingLegacyThink,
+    isStreaming: true,
+    showThinking: true,
+  });
+  assert.equal(stateStreamingLegacy.reasoningText, '正在思考中还没有结束');
+  assert.equal(stateStreamingLegacy.mainContent, '');
+  assert.equal(stateStreamingLegacy.showThinkingCard, true);
+  assert.equal(stateStreamingLegacy.showStreamingIndicator, false, 'No dual prompt on legacy streaming');
+
+  // Case H: content has legacy <think> tag while streaming with showThinking = false
+  const stateStreamingLegacyHidden = resolveMessageStreamingState({
+    content: streamingLegacyThink,
+    isStreaming: true,
+    showThinking: false,
+  });
+  assert.equal(stateStreamingLegacyHidden.showThinkingCard, false);
+  assert.equal(stateStreamingLegacyHidden.showStreamingIndicator, true, 'Sole breathing indicator when hidden');
 });
 
 

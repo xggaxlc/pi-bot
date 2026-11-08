@@ -136,9 +136,19 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
         if (entry.role === 'divider') return false;
         // 当 !showTools 时，彻底过滤/不渲染工具调用条目
         if (!showTools && entry.role === 'tool') return false;
+        if (entry.role === 'assistant') {
+          const hasText = Boolean(entry.text?.trim());
+          const hasThinking = Boolean(showThinking && entry.thinking?.trim());
+          const hasAttachments = Boolean(entry.attachments && entry.attachments.length > 0);
+          const hasError = Boolean(entry.error);
+          return hasText || hasThinking || hasAttachments || hasError;
+        }
+        if (entry.role === 'user') {
+          return Boolean(entry.text?.trim() || (entry.attachments && entry.attachments.length > 0));
+        }
         return true;
       }),
-    [entries, showTools],
+    [entries, showTools, showThinking],
   );
   const startedAt = stampOf(topic?.startedAt);
 
@@ -265,6 +275,9 @@ const HistoryEntry: React.FC<{
   const stamp = stampOf(entry.ts);
 
   if (entry.role === 'user') {
+    if (!entry.text?.trim() && (!entry.attachments || entry.attachments.length === 0)) {
+      return null;
+    }
     return (
       <div className="flex flex-col items-end gap-1">
         {/* 用户消息用纯文本，与主窗口一致（ChatArea 的 user 气泡）：`MessageRenderer` 的 `.prose`
@@ -278,6 +291,14 @@ const HistoryEntry: React.FC<{
   }
 
   if (entry.role === 'assistant') {
+    const hasText = Boolean(entry.text?.trim());
+    const hasThinking = Boolean(showThinking && entry.thinking?.trim());
+    const hasAttachments = Boolean(entry.attachments && entry.attachments.length > 0);
+    const hasError = Boolean(entry.error);
+    if (!hasText && !hasThinking && !hasAttachments && !hasError) {
+      return null;
+    }
+
     return (
       <div className="flex flex-col items-start gap-1">
         <div className="max-w-[92%] sm:max-w-[85%] min-w-0 rounded-2xl rounded-tl-xs bg-[#f4f4f6] px-4 py-3 text-sm leading-relaxed text-zinc-900 break-words shadow-2xs">
