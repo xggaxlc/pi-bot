@@ -158,7 +158,7 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
           </div>
         ) : task.status === 'running' ? (
           <div className="text-[10.5px] text-zinc-400 italic bg-zinc-50/50 p-1 rounded border border-zinc-100">
-            子 Agent 正在执行指令与工具调用…
+            正在执行指令与工具调用…
           </div>
         ) : null}
 

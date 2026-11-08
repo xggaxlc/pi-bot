@@ -81,11 +81,11 @@ export function describeHandoff(
   const from = trimmed(names.from);
   const to = trimmed(names.to);
   const status = task.status;
-  const targetName = to || from || '后台子 Agent';
+  const targetName = to || from || '任务执行';
 
   return {
     mode: 'record',
-    title: `${targetName} · 后台子 Agent`,
+    title: `${targetName} · 任务执行`,
     origin: null,
     status:
       status === 'completed'
@@ -366,17 +366,17 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
         >
           {/* 对话框标题（满足无障碍要求同时作为控制台 Header） */}
           <Dialog.Title className="sr-only">
-            {`${executorName} · 子 Agent 独立控制台`}
+            {`${executorName} · 任务执行`}
           </Dialog.Title>
 
-          {/* 顶部 Header：清晰的从属单实体结构 [Avatar] Dev 2 · 后台子 Agent + 状态徽标，坚决无对冲头像与对传箭头 */}
+          {/* 顶部 Header：清晰的从属单实体结构 [Avatar] Dev 2 · 任务执行 + 状态徽标，坚决无对冲头像与对传箭头 */}
           <div className="pt-4 pb-3.5 px-4 sm:px-6 flex items-center justify-between border-b border-zinc-100 select-none bg-white">
             <div className="flex items-center gap-3 min-w-0">
               <BotAvatarIcon avatar={executorBot?.avatar} name={executorName} size="md" />
               <div className="flex flex-col min-w-0">
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="font-bold text-sm text-zinc-900 truncate">
-                    {executorName} · 后台子 Agent
+                    {executorName} · 任务执行
                   </span>
                   <StatusBadge status={current.status} />
                 </div>
@@ -447,7 +447,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
             {!executionConvId && current.status === 'queued' && (
               <div className="rounded-xl border border-amber-200/70 bg-amber-50/50 p-3 flex items-center gap-2.5 text-xs text-amber-800">
                 <Loader2 className="w-4 h-4 text-amber-600 animate-spin shrink-0" />
-                <span>等待子 Agent 开始执行调度…</span>
+                <span>等待开始执行调度…</span>
               </div>
             )}
 
@@ -553,7 +553,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                 <Loader2 className="w-4 h-4 text-blue-600 animate-spin shrink-0 mt-0.5" />
                 <div className="min-w-0 flex-1 text-xs">
                   <div className="font-semibold text-blue-900 flex items-center gap-2">
-                    <span>子 Agent 正在自主执行中…</span>
+                    <span>正在执行中…</span>
                   </div>
                   {current.progress ? (
                     <div className="mt-1 font-mono text-[11px] text-blue-800 bg-blue-100/60 rounded px-2 py-1 leading-relaxed break-all">
@@ -594,7 +594,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                   </div>
                 ) : (
                   <div className="text-xs text-emerald-800 leading-relaxed">
-                    子 Agent 已顺利交付目标产物，执行过程全部顺利完成。
+                    已顺利交付目标产物，执行过程全部顺利完成。
                   </div>
                 )}
               </div>

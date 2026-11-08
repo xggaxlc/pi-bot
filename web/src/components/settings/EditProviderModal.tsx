@@ -587,7 +587,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
                           ? '留空保持原有密钥不变，输入新密钥以覆盖'
                           : `输入 ${selectedPreset?.name || id} 的 API Key 或 $${selectedPreset?.envKeyHint || 'ENV_KEY'}`
                       }
-                      className="w-full h-8 pl-2.5 pr-8 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-400 focus:ring-1 focus:ring-zinc-200 transition-all font-mono"
+                      className="w-full h-8 pl-2.5 pr-8 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 placeholder:font-sans placeholder:text-[11px] focus:outline-none focus:border-zinc-400 focus:ring-1 focus:ring-zinc-200 transition-all font-mono"
                     />
                     <button
                       type="button"
@@ -631,7 +631,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
                         value={baseUrl}
                         onChange={(e) => setBaseUrl(e.target.value)}
                         placeholder={selectedPreset?.defaultBaseUrl || 'https://...'}
-                        className="w-full h-8 px-2.5 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-400 font-mono"
+                        className="w-full h-8 px-2.5 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 placeholder:font-sans placeholder:text-[11px] focus:outline-none focus:border-zinc-400 font-mono"
                       />
                     </div>
                   )}
@@ -654,7 +654,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
                       disabled={!isCreate}
                       onChange={(e) => setId(e.target.value.toLowerCase().replace(/[^a-z0-9_\-]/g, ''))}
                       placeholder="例如：my-vllm、ollama"
-                      className="w-full h-8 px-2.5 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-400 disabled:bg-zinc-50 disabled:text-zinc-500 font-mono"
+                      className="w-full h-8 px-2.5 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 placeholder:font-sans placeholder:text-[11px] focus:outline-none focus:border-zinc-400 disabled:bg-zinc-50 disabled:text-zinc-500 font-mono"
                     />
                     <p className="text-[10px] text-zinc-400 mt-0.5">小写字母、数字、下划线及连字符</p>
                   </div>
@@ -705,7 +705,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
                       value={baseUrl}
                       onChange={(e) => setBaseUrl(e.target.value)}
                       placeholder="例如：http://localhost:11434/v1"
-                      className="w-full h-8 px-2.5 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-400 font-mono"
+                      className="w-full h-8 px-2.5 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 placeholder:font-sans placeholder:text-[11px] focus:outline-none focus:border-zinc-400 font-mono"
                     />
                   </div>
                 </div>
@@ -732,7 +732,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
                           ? '留空保持原有密钥不变，输入新密钥覆盖'
                           : '自建免认证端点可留空，或输入认证 Token'
                       }
-                      className="w-full h-8 pl-2.5 pr-8 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-400 font-mono"
+                      className="w-full h-8 pl-2.5 pr-8 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 placeholder:font-sans placeholder:text-[11px] focus:outline-none focus:border-zinc-400 font-mono"
                     />
                     <button
                       type="button"
@@ -792,7 +792,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
                             value={model.id}
                             onChange={(e) => handleModelChange(idx, 'id', e.target.value)}
                             placeholder="模型 ID (如 qwen2.5-72b)"
-                            className="w-full h-7 px-2 rounded border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-400 font-mono"
+                            className="w-full h-7 px-2 rounded border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 placeholder:font-sans placeholder:text-[11px] focus:outline-none focus:border-zinc-400 font-mono"
                           />
                           <input
                             type="text"
