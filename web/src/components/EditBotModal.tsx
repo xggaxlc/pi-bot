@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { ChevronDown, Palette, Pencil, RefreshCw, X } from 'lucide-react';
 import { api } from '../lib/api';
-import type { ApprovalMode, BotConfig, BotSettingsPayload, CompactionPolicy, SettingsPayload, SkillCatalog } from '../types';
+import type { ApprovalMode, BotConfig, BotSettingsPayload, SettingsPayload, SkillCatalog } from '../types';
 import { AvatarColorPicker } from './AvatarColorPicker';
 import { DEFAULT_BOT_COLOR, DEFAULT_BOT_ICON } from '../lib/botIcons';
 import { CopyPath, SkillRow } from './settings/SkillRow';
@@ -10,15 +10,12 @@ import { CopyPath, SkillRow } from './settings/SkillRow';
 interface BotEditorPayload extends BotConfig {
   soul?: string;
   memory?: { text: string; used: number; limit: number };
-  effectiveCompaction?: CompactionPolicy;
 }
 
 interface EditBotModalProps {
   bot: BotConfig | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** 过渡期保留：压缩已没有 Bot 级（DECISIONS D14），`App` 仍在传，等它一起清理。 */
-  globalCompaction?: CompactionPolicy;
   onSaved: () => Promise<void> | void;
 }
 

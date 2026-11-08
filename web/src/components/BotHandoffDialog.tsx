@@ -9,9 +9,7 @@ import {
   Square,
   Send,
   Target,
-  Sparkles,
   ChevronDown,
-  ChevronRight,
   StopCircle,
 } from 'lucide-react';
 import { BotConfig, BoardTask, ThreadEntry, TaskStatus } from '../types';

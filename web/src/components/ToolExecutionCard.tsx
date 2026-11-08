@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Terminal, FileText, Globe, Wrench, CheckCircle2, AlertCircle, ChevronDown, ChevronRight } from 'lucide-react';
+import { Terminal, FileText, Globe, Wrench, ChevronDown, ChevronRight } from 'lucide-react';
 
 interface ToolExecutionCardProps {
   toolName?: string;

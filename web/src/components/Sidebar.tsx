@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { BotAvatarIcon } from './BotAvatarIcon';
 import { PiBotLogo } from './PiBotLogo';
@@ -16,7 +16,6 @@ import {
   FolderInput,
   Copy,
   Trash2,
-  Sparkles,
   ShieldAlert,
   Pencil,
   X,
@@ -108,16 +107,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return runningBotIds.has(botId) || status === 'busy' || status === 'running' || status === 'active';
   };
 
+  const pendingApprovalsByBotId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const a of approvals) {
+      if (a.status === 'pending') {
+        map.set(a.botId, (map.get(a.botId) ?? 0) + 1);
+      }
+    }
+    return map;
+  }, [approvals]);
+
+  const schedulesByBotId = useMemo(() => {
+    const map = new Map<string, ScheduledTask[]>();
+    for (const s of schedules) {
+      const list = map.get(s.botId);
+      if (list) list.push(s);
+      else map.set(s.botId, [s]);
+    }
+    return map;
+  }, [schedules]);
+
   // 渲染单个 Bot 项
   const renderBotItem = (bot: BotConfig) => {
     const isActive = bot.id === activeBotId;
     const running = isBotActive(bot.id);
 
-    const pendingApprovalsCount = approvals.filter(
-      (a) => a.botId === bot.id && a.status === 'pending'
-    ).length;
-
-    const botSchedules = schedules.filter((s) => s.botId === bot.id);
+    const pendingApprovalsCount = pendingApprovalsByBotId.get(bot.id) ?? 0;
+    const botSchedules = schedulesByBotId.get(bot.id) ?? [];
     const runningSchedulesCount = botSchedules.filter((s) => Boolean(s.runningRunId)).length;
     const enabledSchedulesCount = botSchedules.filter((s) => s.enabled).length;
     const scheduleTooltip =
@@ -195,20 +211,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* 操作菜单 ··· */}
         <div className="ml-1 flex-shrink-0" onClick={(e) => e.stopPropagation()}>
           <DropdownMenu.Root>
-            {/* Hint 在外、菜单 Trigger 在内：asChild 注入的 props/ref 必须落在真实 <button> 上。
-                `Hint` 是普通 FC（不 forwardRef、不透传 props），套在 Trigger 里面会把
-                onClick / ref / aria-expanded 全吃掉，菜单点不开。 */}
-            <Hint label="更多操作">
-              <DropdownMenu.Trigger asChild>
-                <button
-                  aria-label="更多操作"
-                  type="button"
-                  className="w-6 h-6 rounded-md flex items-center justify-center opacity-70 md:opacity-30 md:group-hover:opacity-100 hover:bg-zinc-300/60 text-zinc-500 hover:text-zinc-800 transition-all cursor-pointer"
-                >
-                  <MoreVertical className="w-3.5 h-3.5" />
-                </button>
-              </DropdownMenu.Trigger>
-            </Hint>
+            {/* 解耦双重 asChild：DropdownMenu.Trigger asChild 直接包裹真实 <button> 节点，消除 ref 竞争与合成事件覆盖 */}
+            <DropdownMenu.Trigger asChild>
+              <button
+                aria-label="更多操作"
+                title="更多操作"
+                type="button"
+                className="w-6 h-6 rounded-md flex items-center justify-center opacity-70 md:opacity-30 md:group-hover:opacity-100 hover:bg-zinc-300/60 text-zinc-500 hover:text-zinc-800 transition-all cursor-pointer"
+              >
+                <MoreVertical className="w-3.5 h-3.5" />
+              </button>
+            </DropdownMenu.Trigger>
 
             <DropdownMenu.Portal>
               <DropdownMenu.Content
@@ -296,6 +309,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           mobileOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
         onClick={onCloseMobile}
+        onTouchMove={(e) => e.preventDefault()}
         aria-hidden="true"
       />
 
@@ -408,18 +422,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <div className="flex items-center gap-0.5">
                   {(onRenameGroup || onDeleteGroup) && (
                     <DropdownMenu.Root>
-                      {/* 同上：Hint 必须是外层，Trigger 直接包 <button>。 */}
-                      <Hint label="分组操作">
-                        <DropdownMenu.Trigger asChild>
-                          <button
-                            aria-label="分组操作"
-                            type="button"
-                            className="w-5 h-5 rounded-md flex items-center justify-center opacity-0 group-hover:opacity-100 hover:bg-zinc-200/80 text-zinc-400 hover:text-zinc-700 transition-all cursor-pointer"
-                          >
-                            <MoreVertical className="w-3 h-3" />
-                          </button>
-                        </DropdownMenu.Trigger>
-                      </Hint>
+                      {/* 同上：DropdownMenu.Trigger asChild 直接包裹真实 <button> 节点 */}
+                      <DropdownMenu.Trigger asChild>
+                        <button
+                          aria-label="分组操作"
+                          title="分组操作"
+                          type="button"
+                          className="w-5 h-5 rounded-md flex items-center justify-center opacity-0 group-hover:opacity-100 hover:bg-zinc-200/80 text-zinc-400 hover:text-zinc-700 transition-all cursor-pointer"
+                        >
+                          <MoreVertical className="w-3 h-3" />
+                        </button>
+                      </DropdownMenu.Trigger>
                       <DropdownMenu.Portal>
                         <DropdownMenu.Content
                           align="end"

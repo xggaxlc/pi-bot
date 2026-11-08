@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ApprovalRequest,
   BoardTask,
@@ -29,9 +29,7 @@ import {
   FileText,
   Maximize2,
   MessageSquareText,
-  Pencil,
   Send,
-  ShieldAlert,
   X,
   Zap,
 } from 'lucide-react';
@@ -122,16 +120,20 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
     setExpandedReports((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
+  const botMap = useMemo(() => new Map(allBots.map((b) => [b.id, b])), [allBots]);
+  const taskMap = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
+
   const activeBotPendingApprovals = approvals.filter(
     (a) => a.botId === activeBot?.id && a.status === 'pending'
   );
 
-  const recentBotTasks = activeBot
-    ? tasks
-        .filter((t) => t.toBotId === activeBot.id)
-        .sort((a, b) => b.createdAt - a.createdAt)
-        .slice(0, 5)
-    : [];
+  const recentBotTasks = useMemo(() => {
+    if (!activeBot || entries.length > 0) return [];
+    return tasks
+      .filter((t) => t.toBotId === activeBot.id)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, 5);
+  }, [activeBot, entries.length, tasks]);
 
   const compactTaskStatus = (status: BoardTask['status']) => {
     switch (status) {
@@ -169,7 +171,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
     return isToday ? `今天 ${hours}:${minutes}` : `${date.getMonth() + 1}月${date.getDate()}日 ${hours}:${minutes}`;
   };
 
-  const botById = (id?: string) => (id ? allBots.find((b) => b.id === id) : undefined);
+  const botById = (id?: string) => (id ? botMap.get(id) : undefined);
 
   const describeBotMessage = (entry: ThreadEntry) => {
     const isOutgoing = Boolean(activeBot && entry.from === activeBot.id);
@@ -188,13 +190,13 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
 
   const findTaskForEntry = (entry: ThreadEntry): BoardTask | undefined => {
     if (entry.taskId) {
-      const direct = tasks.find((t) => t.id === entry.taskId);
+      const direct = taskMap.get(entry.taskId);
       if (direct) return direct;
     }
     const match = entry.text.match(/^\[任务 #([a-zA-Z0-9_-]+)\]/);
     const taskId = match ? match[1] : null;
     if (!taskId) return undefined;
-    return tasks.find((t) => t.id === taskId);
+    return taskMap.get(taskId);
   };
 
   const resolveHandoffTarget = (entry: ThreadEntry, task?: BoardTask | null) => {

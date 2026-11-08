@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -32,6 +32,14 @@ export const EnvironmentsTab: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const probeTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+
+  useEffect(() => {
+    return () => {
+      probeTimersRef.current.forEach(clearTimeout);
+      probeTimersRef.current.clear();
+    };
+  }, []);
 
   // 添加/编辑弹窗
   const [editModalOpen, setEditModalOpen] = useState(false);
@@ -118,22 +126,32 @@ export const EnvironmentsTab: React.FC = () => {
     setProbingId(env.id);
     setProbeStepMap((prev) => ({ ...prev, [env.id]: 1 }));
 
-    // 动态步进计时器
-    const timer1 = setTimeout(() => {
-      setProbeStepMap((prev) => ({ ...prev, [env.id]: 2 }));
-    }, 350);
-    const timer2 = setTimeout(() => {
-      setProbeStepMap((prev) => ({ ...prev, [env.id]: 3 }));
-    }, 850);
-    const timer3 = setTimeout(() => {
-      setProbeStepMap((prev) => ({ ...prev, [env.id]: 4 }));
-    }, 1350);
+    const registerStepTimer = (step: number, delay: number) => {
+      const timer = setTimeout(() => {
+        probeTimersRef.current.delete(timer);
+        setProbeStepMap((prev) => ({ ...prev, [env.id]: step }));
+      }, delay);
+      probeTimersRef.current.add(timer);
+      return timer;
+    };
 
-    try {
-      const res = await probeEnvironment(env.id);
+    // 动态步进计时器
+    const timer1 = registerStepTimer(2, 350);
+    const timer2 = registerStepTimer(3, 850);
+    const timer3 = registerStepTimer(4, 1350);
+
+    const clearTimers = () => {
       clearTimeout(timer1);
       clearTimeout(timer2);
       clearTimeout(timer3);
+      probeTimersRef.current.delete(timer1);
+      probeTimersRef.current.delete(timer2);
+      probeTimersRef.current.delete(timer3);
+    };
+
+    try {
+      const res = await probeEnvironment(env.id);
+      clearTimers();
 
       if (res.ok) {
         setProbeStepMap((prev) => ({ ...prev, [env.id]: 4 }));
@@ -148,9 +166,7 @@ export const EnvironmentsTab: React.FC = () => {
       }
       setProbeResults((prev) => ({ ...prev, [env.id]: res }));
     } catch (err) {
-      clearTimeout(timer1);
-      clearTimeout(timer2);
-      clearTimeout(timer3);
+      clearTimers();
 
       const msg = err instanceof Error ? err.message : '探测连接失败';
       setProbeStepMap((prev) => ({ ...prev, [env.id]: 2 }));

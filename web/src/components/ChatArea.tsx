@@ -139,6 +139,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
   const [editingSchedule, setEditingSchedule] = useState<ScheduledTask | null>(null);
   const [runsDialogTarget, setRunsDialogTarget] = useState<{ scheduleId: string; runId?: string | null } | null>(null);
+  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+    };
+  }, []);
 
   const openSchedulesInspector = () => {
     try {
@@ -147,8 +154,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       // ignore
     }
     updateRightPanelOpen(true);
-    setTimeout(() => {
+    if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+    scrollTimerRef.current = setTimeout(() => {
       document.getElementById('inspector-scheduled-tasks')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      scrollTimerRef.current = null;
     }, 60);
   };
 
