@@ -128,7 +128,9 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
               placeholder="搜索模型 (如 claude, gemini, nova)..."
               className="w-full bg-zinc-50 border border-zinc-200 rounded-xl pl-8 pr-7 py-1.5 text-xs text-zinc-800 placeholder:text-zinc-400 outline-none focus:bg-white focus:border-zinc-300 transition-colors"
               onClick={(e) => e.stopPropagation()}
-              onKeyDown={(e) => e.stopPropagation()}
+              onKeyDown={(e) => {
+                if (e.key !== 'Escape') e.stopPropagation();
+              }}
             />
             {searchQuery && (
               <button

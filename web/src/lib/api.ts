@@ -81,7 +81,15 @@ export async function api<T>(endpoint: string, options?: ApiOptions): Promise<T>
     throw new Error(errMessage);
   }
 
-  return res.json() as Promise<T>;
+  const text = await res.text();
+  if (!text || !text.trim()) {
+    return {} as T;
+  }
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return text as unknown as T;
+  }
 }
 
 export interface ScheduleDraftPayload {

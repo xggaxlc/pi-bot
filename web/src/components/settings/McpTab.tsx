@@ -298,7 +298,7 @@ export const McpTab: React.FC = () => {
                     </button>
 
                     {isToolsExpanded && (
-                      <div className="flex flex-wrap gap-1.5 p-2 bg-zinc-50 rounded-xl border border-zinc-100 text-[11px]">
+                      <div className="flex flex-wrap gap-1.5 p-2 bg-zinc-50 rounded-xl border border-zinc-100 text-[11px] max-h-56 overflow-y-auto overscroll-contain">
                         {tools.map((t) => (
                           <div
                             key={t.name}

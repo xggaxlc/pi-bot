@@ -23,7 +23,7 @@ interface EditMcpModalProps {
 
 const ID_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
 
-function parseEnvString(str: string): Record<string, string> {
+export function parseEnvString(str: string): Record<string, string> {
   const result: Record<string, string> = {};
   const lines = str.split('\n');
   for (const line of lines) {
@@ -39,14 +39,14 @@ function parseEnvString(str: string): Record<string, string> {
   return result;
 }
 
-function stringifyEnv(env?: Record<string, string>): string {
+export function stringifyEnv(env?: Record<string, string>): string {
   if (!env) return '';
   return Object.entries(env)
     .map(([k, v]) => `${k}=${v}`)
     .join('\n');
 }
 
-function parseHeadersString(str: string): Record<string, string> {
+export function parseHeadersString(str: string): Record<string, string> {
   const result: Record<string, string> = {};
   const lines = str.split('\n');
   for (const line of lines) {
@@ -62,7 +62,7 @@ function parseHeadersString(str: string): Record<string, string> {
   return result;
 }
 
-function stringifyHeaders(headers?: Record<string, string>): string {
+export function stringifyHeaders(headers?: Record<string, string>): string {
   if (!headers) return '';
   return Object.entries(headers)
     .map(([k, v]) => `${k}: ${v}`)
