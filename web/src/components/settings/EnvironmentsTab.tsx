@@ -1,10 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
-  AlertTriangle,
-  Check,
-  CheckCircle2,
-  Cpu,
   Folder,
   Loader2,
   Pencil,
@@ -12,10 +8,8 @@ import {
   Radio,
   RefreshCw,
   Server,
-  ShieldCheck,
   Terminal,
   Trash2,
-  Wrench,
 } from 'lucide-react';
 import {
   deleteEnvironment,
@@ -32,12 +26,32 @@ export const EnvironmentsTab: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const probeTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+
+  // 维护每台机器正在执行探测的 AbortController
+  const probeControllersRef = useRef<Map<string, AbortController>>(new Map());
+
+  // 取消并彻底清理指定机器的探活请求与状态
+  const cancelProbeFor = useCallback((envId: string) => {
+    const controller = probeControllersRef.current.get(envId);
+    if (controller) {
+      controller.abort();
+      probeControllersRef.current.delete(envId);
+    }
+    setProbeResults((prev) => {
+      if (!(envId in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[envId];
+      return copy;
+    });
+    setProbingId((curr) => (curr === envId ? null : curr));
+  }, []);
 
   useEffect(() => {
     return () => {
-      probeTimersRef.current.forEach(clearTimeout);
-      probeTimersRef.current.clear();
+      probeControllersRef.current.forEach((controller) => {
+        controller.abort();
+      });
+      probeControllersRef.current.clear();
     };
   }, []);
 
@@ -56,9 +70,8 @@ export const EnvironmentsTab: React.FC = () => {
     loading: false,
   });
 
-  // 测试连接结果字典、进行中 ID 与当前步进 (1..4)
+  // 测试连接结果字典与进行中 ID
   const [probingId, setProbingId] = useState<string | null>(null);
-  const [probeStepMap, setProbeStepMap] = useState<Record<string, number>>({});
   const [probeResults, setProbeResults] = useState<Record<string, EnvironmentProbeResult>>({});
 
   // 机器开关切换中 ID
@@ -78,14 +91,22 @@ export const EnvironmentsTab: React.FC = () => {
       if (enabledEnvs.length > 0) {
         void Promise.allSettled(
           enabledEnvs.map(async (env) => {
+            const controller = new AbortController();
+            probeControllersRef.current.set(env.id, controller);
             try {
-              const res = await probeEnvironment(env.id);
+              const res = await probeEnvironment(env.id, { signal: controller.signal });
+              if (controller.signal.aborted) return;
               setProbeResults((prev) => ({ ...prev, [env.id]: res }));
             } catch (err) {
+              if (controller.signal.aborted) return;
               setProbeResults((prev) => ({
                 ...prev,
                 [env.id]: { ok: false, error: err instanceof Error ? err.message : '探活失败' },
               }));
+            } finally {
+              if (probeControllersRef.current.get(env.id) === controller) {
+                probeControllersRef.current.delete(env.id);
+              }
             }
           }),
         );
@@ -107,6 +128,12 @@ export const EnvironmentsTab: React.FC = () => {
     if (togglingId === env.id) return;
     setTogglingId(env.id);
     const nextEnabled = !env.enabled;
+
+    if (!nextEnabled) {
+      // 停用机器时立即彻底中止握手并重置残留状态
+      cancelProbeFor(env.id);
+    }
+
     try {
       const updated = await upsertEnvironment(env.id, {
         name: env.name,
@@ -121,11 +148,7 @@ export const EnvironmentsTab: React.FC = () => {
         prev.map((item) => (item.id === env.id ? { ...item, enabled: updated.enabled } : item)),
       );
       if (!nextEnabled) {
-        setProbeResults((prev) => {
-          const copy = { ...prev };
-          delete copy[env.id];
-          return copy;
-        });
+        cancelProbeFor(env.id);
       }
     } catch (err) {
       alert(err instanceof Error ? err.message : '切换机器启用状态失败');
@@ -134,66 +157,37 @@ export const EnvironmentsTab: React.FC = () => {
     }
   };
 
-  // 触发测试连接 (带 4 阶段进度推进)
+  // 触发测试连接
   const handleProbe = async (env: RemoteEnvironment) => {
     if (!env.enabled) {
       alert('该机器处于停用状态，请先开启机器再测试连接');
       return;
     }
 
+    cancelProbeFor(env.id);
+
+    const controller = new AbortController();
+    probeControllersRef.current.set(env.id, controller);
     setProbingId(env.id);
-    setProbeStepMap((prev) => ({ ...prev, [env.id]: 1 }));
-
-    const registerStepTimer = (step: number, delay: number) => {
-      const timer = setTimeout(() => {
-        probeTimersRef.current.delete(timer);
-        setProbeStepMap((prev) => ({ ...prev, [env.id]: step }));
-      }, delay);
-      probeTimersRef.current.add(timer);
-      return timer;
-    };
-
-    // 动态步进计时器
-    const timer1 = registerStepTimer(2, 350);
-    const timer2 = registerStepTimer(3, 850);
-    const timer3 = registerStepTimer(4, 1350);
-
-    const clearTimers = () => {
-      clearTimeout(timer1);
-      clearTimeout(timer2);
-      clearTimeout(timer3);
-      probeTimersRef.current.delete(timer1);
-      probeTimersRef.current.delete(timer2);
-      probeTimersRef.current.delete(timer3);
-    };
 
     try {
-      const res = await probeEnvironment(env.id);
-      clearTimers();
-
-      if (res.ok) {
-        setProbeStepMap((prev) => ({ ...prev, [env.id]: 4 }));
-      } else {
-        let failStep = 2;
-        if (res.code === 'host_key_unknown' || res.code === 'host_key_changed') {
-          failStep = 1;
-        } else if (res.error?.includes('daemon') || res.error?.includes('守护')) {
-          failStep = 3;
-        }
-        setProbeStepMap((prev) => ({ ...prev, [env.id]: failStep }));
-      }
+      const res = await probeEnvironment(env.id, { signal: controller.signal });
+      if (controller.signal.aborted) return;
       setProbeResults((prev) => ({ ...prev, [env.id]: res }));
     } catch (err) {
-      clearTimers();
-
+      if (controller.signal.aborted) return;
       const msg = err instanceof Error ? err.message : '探测连接失败';
-      setProbeStepMap((prev) => ({ ...prev, [env.id]: 2 }));
       setProbeResults((prev) => ({
         ...prev,
         [env.id]: { ok: false, error: msg },
       }));
     } finally {
-      setProbingId(null);
+      if (!controller.signal.aborted) {
+        if (probeControllersRef.current.get(env.id) === controller) {
+          probeControllersRef.current.delete(env.id);
+        }
+        setProbingId((curr) => (curr === env.id ? null : curr));
+      }
     }
   };
 
@@ -218,14 +212,11 @@ export const EnvironmentsTab: React.FC = () => {
     const { env } = confirmState;
     if (!env) return;
 
+    cancelProbeFor(env.id);
     setConfirmState((prev) => ({ ...prev, loading: true }));
     try {
       await deleteEnvironment(env.id);
-      setProbeResults((prev) => {
-        const copy = { ...prev };
-        delete copy[env.id];
-        return copy;
-      });
+      cancelProbeFor(env.id);
       await loadEnvironmentsList(true);
       setConfirmState({ open: false, env: null, loading: false });
     } catch (err) {
@@ -322,8 +313,7 @@ export const EnvironmentsTab: React.FC = () => {
         <div className="space-y-3">
           {environments.map((env) => {
             const probeRes = probeResults[env.id];
-            const isProbing = probingId === env.id;
-            const currentStep = probeStepMap[env.id] || 0;
+            const isProbing = env.enabled && probingId === env.id;
             const isToggling = togglingId === env.id;
 
             return (
@@ -341,57 +331,34 @@ export const EnvironmentsTab: React.FC = () => {
                     <span className="font-semibold text-zinc-900 text-sm whitespace-nowrap">
                       {env.name}
                     </span>
-                    {probeRes?.ok && (probeRes.platform || probeRes.arch) && (
+
+                    {/* 在线状态极简圆点指示 */}
+                    {isProbing ? (
+                      <span
+                        className="w-2.5 h-2.5 rounded-full bg-blue-500 animate-pulse shrink-0"
+                        title="探测中..."
+                      />
+                    ) : env.enabled && probeRes?.ok ? (
+                      <span
+                        className="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0"
+                        title="在线"
+                      />
+                    ) : (
+                      <span
+                        className="w-2.5 h-2.5 rounded-full bg-zinc-300 dark:bg-zinc-600 shrink-0"
+                        title={env.enabled ? '离线' : '已停用'}
+                      />
+                    )}
+
+                    {/* 平台架构 Tag */}
+                    {env.enabled && probeRes?.ok && (probeRes.platform || probeRes.arch) && (
                       <span className="px-1.5 py-0.5 rounded text-[10px] bg-zinc-100 text-zinc-600 font-mono whitespace-nowrap shrink-0">
                         {[probeRes.platform, probeRes.arch].filter(Boolean).join(' / ')}
                       </span>
                     )}
-
-                    {/* 在线状态指示 (对标 Hermes 极简工业体验) */}
-                    <div className="inline-flex items-center gap-1.5 shrink-0">
-                      {!env.enabled ? (
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-zinc-100 text-zinc-500 border border-zinc-200/70 whitespace-nowrap">
-                          <span className="w-2 h-2 rounded-full bg-zinc-400 shrink-0" />
-                          <span>已停用 (Off)</span>
-                        </span>
-                      ) : isProbing ? (
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-blue-50 text-blue-700 border border-blue-200/70 whitespace-nowrap">
-                          <Loader2 className="w-3 h-3 animate-spin text-blue-600 shrink-0" />
-                          <span>探测握手中...</span>
-                        </span>
-                      ) : probeRes?.ok ? (
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/70 whitespace-nowrap">
-                          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-                          <span>在线 (Signed in as {env.user})</span>
-                        </span>
-                      ) : probeRes && !probeRes.ok ? (
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-rose-50 text-rose-700 border border-rose-200/70 whitespace-nowrap">
-                          <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
-                          <span>连接失败</span>
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-zinc-100/80 text-zinc-600 border border-zinc-200/60 whitespace-nowrap">
-                          <span className="w-2 h-2 rounded-full bg-zinc-400 shrink-0" />
-                          <span>就绪 (待测试连接)</span>
-                        </span>
-                      )}
-                    </div>
-
-                    {/* 私钥状态徽标 */}
-                    {env.hasIdentityFile ? (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-zinc-100 text-zinc-600 border border-zinc-200/60 whitespace-nowrap shrink-0">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
-                        <span>已配置私钥</span>
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-zinc-100 text-zinc-500 border border-zinc-200/60 whitespace-nowrap shrink-0">
-                        <span className="w-1.5 h-1.5 rounded-full bg-zinc-400 shrink-0" />
-                        <span>默认凭据</span>
-                      </span>
-                    )}
                   </div>
 
-                  {/* 右上极致优雅三键操作栏 + 开关 (Enabled Switch) */}
+                  {/* 右上三键操作栏 + 开关 (Enabled Switch) */}
                   <div className="flex items-center gap-2 flex-wrap self-start sm:self-center shrink-0">
                     {/* 1. 测试连接 (Probe) */}
                     <button
@@ -401,7 +368,7 @@ export const EnvironmentsTab: React.FC = () => {
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-zinc-200 bg-white text-xs font-medium text-zinc-700 hover:text-zinc-900 hover:bg-zinc-50 transition-colors disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
                       title={env.enabled ? '探测机器连通性与运行时状态' : '机器已停用'}
                     >
-                      {isProbing ? (
+                      {env.enabled && isProbing ? (
                         <>
                           <Loader2 className="w-3.5 h-3.5 animate-spin text-zinc-500 shrink-0" />
                           <span>握手中...</span>
@@ -484,166 +451,11 @@ export const EnvironmentsTab: React.FC = () => {
                   </div>
                 </div>
 
-                {/* 优雅的握手步骤进度卡片 (对标 pi-env 握手部署过程) */}
-                {(isProbing || probeRes) && (
-                  <div className="mt-1 pt-3 border-t border-zinc-100">
-                    {/* 4 阶段步骤流水线 */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-2.5">
-                      {/* Step 1: 扫描主机指纹 */}
-                      <div
-                        className={`p-2 rounded-xl border transition-all text-xs flex items-center gap-2 ${
-                          currentStep >= 1 && (probeRes?.ok || (isProbing && currentStep > 1))
-                            ? 'bg-emerald-50/60 border-emerald-200 text-emerald-800'
-                            : isProbing && currentStep === 1
-                              ? 'bg-blue-50/80 border-blue-200 text-blue-900 animate-pulse'
-                              : probeRes && !probeRes.ok && (probeRes.code === 'host_key_unknown' || probeRes.code === 'host_key_changed')
-                                ? 'bg-rose-50 border-rose-200 text-rose-800'
-                                : 'bg-zinc-50 border-zinc-200/70 text-zinc-500'
-                        }`}
-                      >
-                        {isProbing && currentStep === 1 ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 shrink-0" />
-                        ) : currentStep >= 1 && (probeRes?.ok || currentStep > 1) ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                        ) : (
-                          <ShieldCheck className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                        )}
-                        <div className="min-w-0">
-                          <div className="font-medium text-[11px] truncate">1. 扫描主机指纹</div>
-                          <div className="text-[10px] text-zinc-400 truncate">Known Hosts 校验</div>
-                        </div>
-                      </div>
-
-                      {/* Step 2: SSH 认证握手 */}
-                      <div
-                        className={`p-2 rounded-xl border transition-all text-xs flex items-center gap-2 ${
-                          currentStep >= 2 && (probeRes?.ok || (isProbing && currentStep > 2))
-                            ? 'bg-emerald-50/60 border-emerald-200 text-emerald-800'
-                            : isProbing && currentStep === 2
-                              ? 'bg-blue-50/80 border-blue-200 text-blue-900 animate-pulse'
-                              : probeRes && !probeRes.ok && currentStep === 2
-                                ? 'bg-rose-50 border-rose-200 text-rose-800'
-                                : 'bg-zinc-50 border-zinc-200/70 text-zinc-500'
-                        }`}
-                      >
-                        {isProbing && currentStep === 2 ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 shrink-0" />
-                        ) : currentStep >= 2 && (probeRes?.ok || currentStep > 2) ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                        ) : (
-                          <Terminal className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                        )}
-                        <div className="min-w-0">
-                          <div className="font-medium text-[11px] truncate">2. SSH 认证握手</div>
-                          <div className="text-[10px] text-zinc-400 truncate">密钥 / Agent 协商</div>
-                        </div>
-                      </div>
-
-                      {/* Step 3: 部署执行守护环境 */}
-                      <div
-                        className={`p-2 rounded-xl border transition-all text-xs flex items-center gap-2 ${
-                          currentStep >= 3 && (probeRes?.ok || (isProbing && currentStep > 3))
-                            ? 'bg-emerald-50/60 border-emerald-200 text-emerald-800'
-                            : isProbing && currentStep === 3
-                              ? 'bg-blue-50/80 border-blue-200 text-blue-900 animate-pulse'
-                              : probeRes && !probeRes.ok && currentStep === 3
-                                ? 'bg-rose-50 border-rose-200 text-rose-800'
-                                : 'bg-zinc-50 border-zinc-200/70 text-zinc-500'
-                        }`}
-                      >
-                        {isProbing && currentStep === 3 ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 shrink-0" />
-                        ) : currentStep >= 3 && (probeRes?.ok || currentStep > 3) ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                        ) : (
-                          <Wrench className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                        )}
-                        <div className="min-w-0">
-                          <div className="font-medium text-[11px] truncate">3. 部署守护环境</div>
-                          <div className="text-[10px] text-zinc-400 truncate">~/.pi/mobile/tools</div>
-                        </div>
-                      </div>
-
-                      {/* Step 4: 平台架构就绪 */}
-                      <div
-                        className={`p-2 rounded-xl border transition-all text-xs flex items-center gap-2 ${
-                          probeRes?.ok
-                            ? 'bg-emerald-50/60 border-emerald-200 text-emerald-800'
-                            : isProbing && currentStep === 4
-                              ? 'bg-blue-50/80 border-blue-200 text-blue-900 animate-pulse'
-                              : probeRes && !probeRes.ok && currentStep === 4
-                                ? 'bg-rose-50 border-rose-200 text-rose-800'
-                                : 'bg-zinc-50 border-zinc-200/70 text-zinc-500'
-                        }`}
-                      >
-                        {isProbing && currentStep === 4 ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 shrink-0" />
-                        ) : probeRes?.ok ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                        ) : (
-                          <Cpu className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                        )}
-                        <div className="min-w-0">
-                          <div className="font-medium text-[11px] truncate">4. 平台架构就绪</div>
-                          <div className="text-[10px] text-zinc-400 truncate">远端运行时就绪</div>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* 握手完成详情反馈 */}
-                    {probeRes && !isProbing && (
-                      <div>
-                        {probeRes.ok ? (
-                          /* 探测成功 */
-                          <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200/80 text-emerald-900 space-y-1.5 animate-in fade-in duration-150">
-                            <div className="flex items-center justify-between gap-2 flex-wrap">
-                              <div className="flex items-center gap-1.5 font-medium text-xs">
-                                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                                <span>探测握手成功，远端守护进程运行正常</span>
-                              </div>
-                              <span className="text-[10px] text-emerald-700 font-mono px-2 py-0.5 rounded-full bg-emerald-100/70">
-                                {probeRes.platform} / {probeRes.arch}
-                              </span>
-                            </div>
-
-                            <div className="flex items-center gap-3 text-[11px] text-emerald-800 flex-wrap">
-                              <span>家目录：<span className="font-mono">{probeRes.home}</span></span>
-                              {probeRes.daemonInfo && (
-                                <span className="px-1.5 py-0.5 rounded bg-emerald-100/70 text-emerald-800 text-[10px] font-mono">
-                                  pi-env daemon v{probeRes.daemonInfo.version} (PID {probeRes.daemonInfo.pid})
-                                </span>
-                              )}
-                            </div>
-
-                            {probeRes.warnings && probeRes.warnings.length > 0 && (
-                              <div className="text-[10.5px] text-amber-800 bg-amber-50/80 p-1.5 rounded-lg border border-amber-200/60">
-                                提示: {probeRes.warnings.join('; ')}
-                              </div>
-                            )}
-                          </div>
-                        ) : probeRes.code === 'host_key_changed' ? (
-                          /* 主机密钥变动风险 (409 冲突报警) */
-                          <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 flex items-start gap-2 animate-in fade-in duration-150">
-                            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                            <div className="flex-1 leading-snug">
-                              <span className="font-medium text-xs">主机密钥变动风险（409 冲突）：</span>
-                              <span className="text-[11px] text-rose-700 ml-1">
-                                检测到远端主机指纹与已知记录冲突，可能存在中间人劫持或密钥被篡改。如确认服务器已重装，请删除该机器后重新添加。
-                              </span>
-                            </div>
-                          </div>
-                        ) : (
-                          /* 一般连接错误 */
-                          <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 flex items-start gap-2 animate-in fade-in duration-150">
-                            <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                            <div className="flex-1 leading-snug">
-                              <span className="font-medium">探测连接失败：</span>
-                              <span className="font-mono">{probeRes.error || '未知网络或认证错误'}</span>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    )}
+                {/* 失败信息极简呈现 */}
+                {probeRes && !probeRes.ok && env.enabled && (
+                  <div className="text-[11px] text-rose-600 flex items-center gap-1 pt-1">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{probeRes.error || '连接失败'}</span>
                   </div>
                 )}
               </div>

@@ -386,12 +386,14 @@ export async function forgetEnvironment(id: string): Promise<{ ok: boolean }> {
 
 export async function probeEnvironment(
   id: string,
-  options?: { autoAccept?: boolean },
+  options?: { autoAccept?: boolean; signal?: AbortSignal },
 ): Promise<EnvironmentProbeResult> {
+  const { signal, ...bodyOptions } = options ?? {};
   const res = await fetch(`/api/environments/${encodeURIComponent(id)}/probe`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(options ?? {}),
+    body: JSON.stringify(bodyOptions),
+    signal,
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {

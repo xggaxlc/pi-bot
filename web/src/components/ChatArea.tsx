@@ -80,6 +80,28 @@ interface ChatAreaProps {
   showTools?: boolean;
 }
 
+export function describeBotMessageTitle(
+  entry: ThreadEntry,
+  activeBotId?: string | null,
+  getBot?: (id?: string) => BotConfig | undefined,
+): string {
+  const isOutgoing = Boolean(activeBotId && entry.from === activeBotId);
+  const peerId = isOutgoing ? entry.to : entry.from;
+  const isSubagentReply = Boolean(entry.taskId) && entry.direction === 'reply';
+  const peerBot = getBot ? getBot(peerId) : undefined;
+  const peerName = peerBot?.name ?? peerId ?? '';
+
+  if (isSubagentReply) {
+    return isOutgoing
+      ? (peerName ? `交付给 ${peerName} 的 Subagent 成果` : '交付的 Subagent 成果')
+      : (peerName ? `Subagent ${peerName} 已回复` : 'Subagent 已回复');
+  }
+
+  return isOutgoing
+    ? (peerName ? `发给 ${peerName} 的消息` : '发出的消息')
+    : (peerName ? `来自 ${peerName} 的消息` : '收到的消息');
+}
+
 export const ChatArea: React.FC<ChatAreaProps> = ({
   activeBot,
   allBots,
@@ -311,17 +333,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   };
 
   const botById = useCallback((id?: string) => (id ? allBots.find((b) => b.id === id) : undefined), [allBots]);
-
-  const describeBotMessageTitle = useCallback((entry: ThreadEntry) => {
-    const isOutgoing = Boolean(activeBot && entry.from === activeBot.id);
-    const peerId = isOutgoing ? entry.to : entry.from;
-    const isReply = entry.direction === 'reply';
-    const peerBot = botById(peerId);
-    const peerName = peerBot?.name ?? peerId ?? '';
-    const lead = isOutgoing ? (isReply ? '已回复' : '已发消息给') : '收到';
-    const tail = isOutgoing ? '' : isReply ? '的回复' : '的消息';
-    return [lead, peerName, tail].filter(Boolean).join(' ');
-  }, [activeBot, botById]);
 
   const findTaskForEntry = useCallback((entry: ThreadEntry) => {
     if (entry.taskId) {
@@ -738,7 +749,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         onOpenChange={(open) => {
           if (!open) setPreviewBotMessage(null);
         }}
-        title={previewBotMessage ? describeBotMessageTitle(previewBotMessage) : 'Bot 消息'}
+        title={previewBotMessage ? describeBotMessageTitle(previewBotMessage, activeBot?.id, botById) : 'Bot 消息'}
         content={previewBotMessage?.text ?? ''}
         allBots={allBots}
         onSelectBot={onSelectBot}

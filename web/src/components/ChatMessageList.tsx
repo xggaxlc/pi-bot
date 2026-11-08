@@ -34,6 +34,36 @@ import {
   Zap,
 } from 'lucide-react';
 
+export function describeBotMessage(
+  entry: ThreadEntry,
+  activeBotId?: string | null,
+  getBot?: (id?: string) => BotConfig | undefined,
+) {
+  const isOutgoing = Boolean(activeBotId && entry.from === activeBotId);
+  const peerId = isOutgoing ? entry.to : entry.from;
+  const isSubagentReply = Boolean(entry.taskId) && entry.direction === 'reply';
+  const peerBot = getBot ? getBot(peerId) : undefined;
+  const peerName = peerBot?.name ?? peerId ?? '';
+
+  if (isSubagentReply) {
+    return {
+      isOutgoing,
+      peerBot,
+      peerName,
+      lead: isOutgoing ? 'Subagent 成果已交付给' : 'Subagent',
+      tail: isOutgoing ? '' : '已回复',
+    };
+  }
+
+  return {
+    isOutgoing,
+    peerBot,
+    peerName,
+    lead: isOutgoing ? '已发消息给' : '收到来自',
+    tail: isOutgoing ? '' : '的消息',
+  };
+}
+
 const KNOWN_TASK_STATUSES: BoardTask['status'][] = [
   'queued',
   'running',
@@ -173,21 +203,6 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
 
   const botById = (id?: string) => (id ? botMap.get(id) : undefined);
 
-  const describeBotMessage = (entry: ThreadEntry) => {
-    const isOutgoing = Boolean(activeBot && entry.from === activeBot.id);
-    const peerId = isOutgoing ? entry.to : entry.from;
-    const isReply = entry.direction === 'reply';
-    const peerBot = botById(peerId);
-
-    return {
-      isOutgoing,
-      peerBot,
-      peerName: peerBot?.name ?? peerId ?? '',
-      lead: isOutgoing ? (isReply ? '已回复' : '已发消息给') : '收到',
-      tail: isOutgoing ? '' : isReply ? '的回复' : '的消息',
-    };
-  };
-
   const findTaskForEntry = (entry: ThreadEntry): BoardTask | undefined => {
     if (entry.taskId) {
       const direct = taskMap.get(entry.taskId);
@@ -305,7 +320,11 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
 
         if (entry.role === 'bot-message') {
           const messageKey = entry.id || String(index);
-          const { isOutgoing, peerBot, peerName, lead, tail } = describeBotMessage(entry);
+          const { isOutgoing, peerBot, peerName, lead, tail } = describeBotMessage(
+            entry,
+            activeBot?.id,
+            botById,
+          );
 
           return (
             <div key={messageKey} className="my-2 pl-10 flex justify-start">

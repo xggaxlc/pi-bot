@@ -25,6 +25,10 @@ const {
 // 4. API Client
 const { probeEnvironment } = await import('../web/src/lib/api.js');
 
+// 5. Bot Message Capsule & Modal Title Helpers
+const { describeBotMessage } = await import('../web/src/components/ChatMessageList.js');
+const { describeBotMessageTitle } = await import('../web/src/components/ChatArea.js');
+
 test('modelThinking: extreme edge cases and defensive fallbacks', () => {
   // Case A: 0 levels reported (empty array)
   assert.equal(clampToModel('high', []), 'off', 'Empty levels array must fall back to "off"');
@@ -186,6 +190,22 @@ test('probeEnvironment: network and 409 conflict error handling resilience', asy
       },
       /ECONNREFUSED/,
     );
+
+    // E. Simulate AbortSignal cancellation
+    globalThis.fetch = async (_url, options?: any) => {
+      if (options?.signal?.aborted) {
+        throw new DOMException('The user aborted a request.', 'AbortError');
+      }
+      return new Response(JSON.stringify({ ok: true }));
+    };
+    const abortCtrl = new AbortController();
+    abortCtrl.abort();
+    await assert.rejects(
+      async () => {
+        await probeEnvironment('aborted-box', { signal: abortCtrl.signal });
+      },
+      (err: any) => err.name === 'AbortError',
+    );
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -208,4 +228,87 @@ test('BotHandoffDialog: filterEntries respects showTools and showThinking settin
   assert.equal(withoutTools.length, 2);
   assert.deepEqual(withoutTools.map((e) => e.id), ['e1', 'e4']);
 });
+
+test('describeBotMessage & describeBotMessageTitle: Subagent reply precision and normal message wording', () => {
+  const botsMap = new Map([
+    ['pm', { id: 'pm', name: 'PM' }],
+    ['dev-2', { id: 'dev-2', name: 'Dev 2' }],
+  ]);
+  const getBot = (id?: string) => (id ? (botsMap.get(id) as any) : undefined);
+
+  // --- Case 1: Subagent Task Reply (taskId exists, direction: 'reply') ---
+  const subagentReplyEntry: any = {
+    id: 'msg-1',
+    role: 'bot-message',
+    from: 'dev-2',
+    to: 'pm',
+    text: '任务执行完毕，结果如下...',
+    taskId: 'task-123',
+    direction: 'reply',
+  };
+
+  // 1.1 Receiver perspective (PM viewing DM: !isOutgoing)
+  const pillReceiver = describeBotMessage(subagentReplyEntry, 'pm', getBot);
+  assert.equal(pillReceiver.isOutgoing, false);
+  assert.equal(pillReceiver.peerName, 'Dev 2');
+  assert.equal(pillReceiver.lead, 'Subagent');
+  assert.equal(pillReceiver.tail, '已回复');
+
+  const titleReceiver = describeBotMessageTitle(subagentReplyEntry, 'pm', getBot);
+  assert.equal(titleReceiver, 'Subagent Dev 2 已回复');
+
+  // 1.2 Sender perspective (Dev 2 viewing DM: isOutgoing)
+  const pillSender = describeBotMessage(subagentReplyEntry, 'dev-2', getBot);
+  assert.equal(pillSender.isOutgoing, true);
+  assert.equal(pillSender.peerName, 'PM');
+  assert.equal(pillSender.lead, 'Subagent 成果已交付给');
+  assert.equal(pillSender.tail, '');
+
+  const titleSender = describeBotMessageTitle(subagentReplyEntry, 'dev-2', getBot);
+  assert.equal(titleSender, '交付给 PM 的 Subagent 成果');
+
+  // --- Case 2: Normal Direct Bot Message (no taskId) ---
+  const normalChatEntry: any = {
+    id: 'msg-2',
+    role: 'bot-message',
+    from: 'dev-2',
+    to: 'pm',
+    text: '你好，请问关于需求的一点疑问...',
+    direction: 'request',
+  };
+
+  // 2.1 Receiver perspective (PM viewing DM: !isOutgoing)
+  const normalPillReceiver = describeBotMessage(normalChatEntry, 'pm', getBot);
+  assert.equal(normalPillReceiver.isOutgoing, false);
+  assert.equal(normalPillReceiver.peerName, 'Dev 2');
+  assert.equal(normalPillReceiver.lead, '收到来自');
+  assert.equal(normalPillReceiver.tail, '的消息');
+
+  const normalTitleReceiver = describeBotMessageTitle(normalChatEntry, 'pm', getBot);
+  assert.equal(normalTitleReceiver, '来自 Dev 2 的消息');
+
+  // 2.2 Sender perspective (Dev 2 viewing DM: isOutgoing)
+  const normalPillSender = describeBotMessage(normalChatEntry, 'dev-2', getBot);
+  assert.equal(normalPillSender.isOutgoing, true);
+  assert.equal(normalPillSender.peerName, 'PM');
+  assert.equal(normalPillSender.lead, '已发消息给');
+  assert.equal(normalPillSender.tail, '');
+
+  const normalTitleSender = describeBotMessageTitle(normalChatEntry, 'dev-2', getBot);
+  assert.equal(normalTitleSender, '发给 PM 的消息');
+
+  // --- Case 3: Fallback when peerName is empty / unknown ---
+  const unknownPeerEntry: any = {
+    id: 'msg-3',
+    role: 'bot-message',
+    from: '',
+    to: '',
+    text: '匿名消息',
+    taskId: 'task-999',
+    direction: 'reply',
+  };
+  assert.equal(describeBotMessageTitle(unknownPeerEntry, null), 'Subagent 已回复');
+  assert.equal(describeBotMessageTitle({ ...unknownPeerEntry, taskId: undefined }, null), '收到的消息');
+});
+
 
