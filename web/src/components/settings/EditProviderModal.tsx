@@ -17,7 +17,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { probeProvider, updateProvider } from '../../lib/api';
+import { fetchProviderModels, probeProvider, updateProvider } from '../../lib/api';
 import type {
   ProviderInput,
   ProviderModelInput,
@@ -56,6 +56,23 @@ const COMMON_APIS = [
   { value: 'google-vertex', label: 'Google Vertex 兼容 (google-vertex)' },
 ];
 
+const CONTEXT_PILLS = [32768, 65536, 131072, 1048576];
+
+function formatContextPillLabel(tokens: number): string {
+  if (tokens >= 1048576) {
+    const m = Math.round(tokens / 1048576);
+    return `${m}M`;
+  }
+  if (tokens >= 1000000) {
+    return `${Math.round(tokens / 1000000)}M`;
+  }
+  if (tokens >= 1024) {
+    const k = Math.round(tokens / 1024);
+    return `${k}k`;
+  }
+  return `${tokens}`;
+}
+
 export const EditProviderModal: React.FC<EditProviderModalProps> = ({
   open,
   onOpenChange,
@@ -90,6 +107,9 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [probing, setProbing] = useState(false);
   const [probeResult, setProbeResult] = useState<ProviderProbeResult | null>(null);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [fetchSuccess, setFetchSuccess] = useState<string | null>(null);
 
   // 当弹窗打开或 provider 变化时初始化
   useEffect(() => {
@@ -100,6 +120,9 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
       setSearchQuery('');
       setShowApiKey(false);
       setShowAdvancedUrl(false);
+      setFetchingModels(false);
+      setFetchError(null);
+      setFetchSuccess(null);
       return;
     }
 
@@ -123,6 +146,9 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
       setShowAdvancedUrl(Boolean(provider.baseUrl));
       setError(null);
       setProbeResult(null);
+      setFetchingModels(false);
+      setFetchError(null);
+      setFetchSuccess(null);
 
       if (provider.models && provider.models.length > 0) {
         setModels(
@@ -152,6 +178,9 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
       setSearchQuery('');
       setError(null);
       setProbeResult(null);
+      setFetchingModels(false);
+      setFetchError(null);
+      setFetchSuccess(null);
       setModels([]);
     }
   }, [open, provider]);
@@ -251,6 +280,52 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
       copy[index] = { ...copy[index], [field]: value };
       return copy;
     });
+  };
+
+  // 从远端接口拉取模型列表
+  const handleFetchModelsFromApi = async () => {
+    const targetBase = baseUrl.trim();
+    if (!targetBase && !id.trim()) {
+      setFetchError('请先填写 Base URL 端点地址');
+      return;
+    }
+    setFetchingModels(true);
+    setFetchError(null);
+    setFetchSuccess(null);
+    try {
+      const res = await fetchProviderModels({
+        providerId: id.trim() || undefined,
+        baseUrl: targetBase || undefined,
+        apiKey: apiKey.trim() || undefined,
+        api: apiProtocol || undefined,
+      });
+
+      if (!res.ok) {
+        setFetchError(res.error || '从接口拉取模型失败');
+        return;
+      }
+
+      if (!res.models || res.models.length === 0) {
+        setFetchError('接口响应成功，但未解析到可用模型');
+        return;
+      }
+
+      const imported = res.models.map((m, idx) => ({
+        key: `fetched-${m.id}-${idx}-${Date.now()}`,
+        id: m.id,
+        name: m.name || m.id,
+        contextWindow: m.contextWindow ? String(m.contextWindow) : '131072',
+        reasoning: Boolean(m.reasoning),
+      }));
+
+      setModels(imported);
+      setFetchSuccess(`已成功从接口同步导入 ${imported.length} 个模型`);
+      setTimeout(() => setFetchSuccess(null), 4000);
+    } catch (err: any) {
+      setFetchError(err?.message || '拉取模型异常');
+    } finally {
+      setFetchingModels(false);
+    }
   };
 
   // 探测连接握手
@@ -743,41 +818,67 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
 
                 {/* 自定义模型列表 */}
                 <div className="pt-1">
-                  <div className="flex items-center justify-between mb-1.5">
+                  <div className="flex items-center justify-between mb-2">
                     <div>
                       <h4 className="text-xs font-semibold text-zinc-800">模型列表配置</h4>
-                      <p className="text-[10.5px] text-zinc-400">
-                        自定义厂商需至少提供一个可用模型定义
+                      <p className="text-[11px] text-zinc-400">
+                        自定义厂商需至少提供一个可用模型定义，支持从端点一键同步
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={handleAddModel}
-                      className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-zinc-700 bg-zinc-100 hover:bg-zinc-200 rounded-lg transition-colors cursor-pointer"
-                    >
-                      <Plus className="w-3 h-3" />
-                      添加模型
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={fetchingModels}
+                        onClick={handleFetchModelsFromApi}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200/60 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                        title="向上游 Base URL 请求 /models 自动提取模型、上下文与深度思考能力"
+                      >
+                        <Sparkles className={`w-3 h-3 ${fetchingModels ? 'animate-spin' : ''}`} />
+                        <span>{fetchingModels ? '拉取中...' : '从接口拉取模型'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleAddModel}
+                        className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-zinc-700 bg-zinc-100 hover:bg-zinc-200 rounded-lg transition-colors cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        添加模型
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="space-y-2 max-h-48 overflow-y-auto pr-0.5">
+                  {fetchSuccess && (
+                    <div className="mb-2 p-2 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-1.5 animate-in fade-in">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span>{fetchSuccess}</span>
+                    </div>
+                  )}
+
+                  {fetchError && (
+                    <div className="mb-2 p-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs flex items-center gap-1.5 animate-in fade-in">
+                      <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span className="break-all">{fetchError}</span>
+                    </div>
+                  )}
+
+                  <div className="space-y-2">
                     {models.map((model, idx) => (
                       <div
                         key={model.key}
                         className="p-2.5 rounded-lg border border-zinc-200 bg-zinc-50/50 space-y-2"
                       >
                         <div className="flex items-center justify-between">
-                          <span className="text-[10.5px] font-semibold text-zinc-500">
+                          <span className="text-[11px] font-semibold text-zinc-500">
                             模型 #{idx + 1}
                           </span>
                           {models.length > 1 && (
                             <button
                               type="button"
                               onClick={() => handleRemoveModel(idx)}
-                              className="text-zinc-400 hover:text-red-600 p-0.5 rounded transition-colors"
+                              className="text-zinc-400 hover:text-red-600 p-0.5 rounded transition-colors cursor-pointer"
                               title="删除此模型"
                             >
-                              <Trash2 className="w-3 h-3" />
+                              <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           )}
                         </div>
@@ -788,49 +889,50 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
                             value={model.id}
                             onChange={(e) => handleModelChange(idx, 'id', e.target.value)}
                             placeholder="模型 ID (如 qwen2.5-72b)"
-                            className="w-full h-7 px-2 rounded border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 placeholder:font-sans placeholder:text-[11px] focus:outline-none focus:border-zinc-400 font-mono"
+                            className="w-full h-8 px-2.5 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 placeholder:font-sans focus:outline-none focus:border-zinc-400 font-mono"
                           />
                           <input
                             type="text"
                             value={model.name}
                             onChange={(e) => handleModelChange(idx, 'name', e.target.value)}
                             placeholder="显示名称 (如 Qwen 2.5 72B)"
-                            className="w-full h-7 px-2 rounded border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-400"
+                            className="w-full h-8 px-2.5 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-400"
                           />
                         </div>
 
-                        <div className="flex items-center justify-between gap-2 pt-0.5">
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-[10.5px] text-zinc-500">上下文:</span>
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-xs font-medium text-zinc-500 whitespace-nowrap shrink-0">上下文:</span>
                             <input
                               type="number"
                               value={model.contextWindow}
                               onChange={(e) => handleModelChange(idx, 'contextWindow', e.target.value)}
                               placeholder="131072"
-                              className="w-20 h-6 px-1.5 rounded border border-zinc-200 bg-white text-[11px] text-zinc-800 font-mono focus:outline-none focus:border-zinc-400"
+                              className="w-20 h-7 px-2 rounded border border-zinc-200 bg-white text-xs text-zinc-800 font-mono focus:outline-none focus:border-zinc-400"
                             />
                             <div className="flex items-center gap-1">
-                              {[32768, 131072].map((t) => (
+                              {CONTEXT_PILLS.map((t) => (
                                 <button
                                   key={t}
                                   type="button"
                                   onClick={() => handleModelChange(idx, 'contextWindow', String(t))}
-                                  className="px-1 py-0.2 text-[9.5px] bg-zinc-200/70 hover:bg-zinc-200 text-zinc-600 rounded transition-colors"
+                                  className="px-1.5 py-0.5 text-[10px] font-mono bg-zinc-200/70 hover:bg-zinc-200 text-zinc-700 rounded transition-colors cursor-pointer"
+                                  title={`${t} tokens`}
                                 >
-                                  {t >= 1000 ? `${t / 1000}k` : t}
+                                  {formatContextPillLabel(t)}
                                 </button>
                               ))}
                             </div>
                           </div>
 
-                          <label className="flex items-center gap-1 cursor-pointer">
+                          <label className="flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 select-none">
                             <input
                               type="checkbox"
                               checked={model.reasoning}
                               onChange={(e) => handleModelChange(idx, 'reasoning', e.target.checked)}
-                              className="rounded border-zinc-300 text-zinc-900 focus:ring-zinc-400 h-3 w-3"
+                              className="rounded border-zinc-300 text-zinc-900 focus:ring-zinc-400 h-3.5 w-3.5 cursor-pointer"
                             />
-                            <span className="text-[10.5px] text-zinc-600 font-medium">深度思考模型</span>
+                            <span className="text-xs font-medium text-zinc-700">深度思考模型</span>
                           </label>
                         </div>
                       </div>
@@ -843,7 +945,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
             {/* Probe Feedback status */}
             {probeResult && (
               <div
-                className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium animate-in fade-in ${
+                className={`flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium animate-in fade-in ${
                   probeResult.ok
                     ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                     : 'bg-red-50 text-red-800 border border-red-200'
@@ -861,7 +963,21 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
                       : `连接受阻: ${probeResult.error || `HTTP ${probeResult.status}`}`}
                   </span>
                 </div>
-                {probeResult.ok && <span className="text-[10px] text-emerald-600 flex-shrink-0">探测通过</span>}
+                {probeResult.ok && (
+                  <div className="flex items-center gap-2 flex-shrink-0">
+                    <span className="text-[11px] text-emerald-700">探测通过</span>
+                    {(mode === 'custom' || !isPresetProvider(id)) && (
+                      <button
+                        type="button"
+                        onClick={handleFetchModelsFromApi}
+                        disabled={fetchingModels}
+                        className="underline text-[11px] text-emerald-800 hover:text-emerald-950 font-medium cursor-pointer"
+                      >
+                        一键拉取模型列表
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 

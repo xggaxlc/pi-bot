@@ -472,3 +472,185 @@ function defaultBaseUrl(providerId: string): string {
       return '';
   }
 }
+
+export interface FetchedModel {
+  id: string;
+  name: string;
+  contextWindow?: number;
+  reasoning: boolean;
+  thinkingLevels?: string[];
+}
+
+export interface FetchModelsInput extends ProviderProbeInput {
+  providerId?: string;
+  api?: string;
+}
+
+export interface FetchModelsResult {
+  ok: boolean;
+  models?: FetchedModel[];
+  error?: string;
+}
+
+export function extractModelsFromResponse(raw: unknown): FetchedModel[] {
+  if (!raw || typeof raw !== 'object') return [];
+  const anyRaw = raw as Record<string, unknown>;
+  const list: unknown[] = Array.isArray(raw)
+    ? raw
+    : Array.isArray(anyRaw.data)
+    ? anyRaw.data
+    : Array.isArray(anyRaw.models)
+    ? anyRaw.models
+    : [];
+
+  const results: FetchedModel[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const m = item as Record<string, unknown>;
+    const rawId = m.id ?? m.name;
+    if (typeof rawId !== 'string' || !rawId.trim()) continue;
+    const id = rawId.trim().replace(/^models\//, '');
+    const nameStr =
+      typeof m.display_name === 'string' && m.display_name.trim()
+        ? m.display_name.trim()
+        : typeof m.displayName === 'string' && m.displayName.trim()
+        ? m.displayName.trim()
+        : typeof m.name === 'string' && m.name.trim()
+        ? m.name.trim().replace(/^models\//, '')
+        : id;
+    const name = nameStr || id;
+
+    // context window
+    const cwRaw = m.context_window ?? m.context_length ?? m.max_context_length ?? m.inputTokenLimit ?? m.max_tokens;
+    let contextWindow: number | undefined;
+    if (typeof cwRaw === 'number' && Number.isFinite(cwRaw) && cwRaw > 0) {
+      contextWindow = Math.round(cwRaw);
+    } else if (typeof cwRaw === 'string' && /^\d+$/.test(cwRaw.trim())) {
+      contextWindow = parseInt(cwRaw.trim(), 10);
+    }
+
+    // reasoning
+    const reasoningLevels = Array.isArray(m.reasoning_levels)
+      ? (m.reasoning_levels as unknown[]).filter((x): x is string => typeof x === 'string')
+      : [];
+    const supportedParams = Array.isArray(m.supported_parameters)
+      ? (m.supported_parameters as unknown[]).filter((x): x is string => typeof x === 'string')
+      : [];
+    const features = Array.isArray(m.features)
+      ? (m.features as unknown[]).filter((x): x is string => typeof x === 'string')
+      : [];
+    const reasoning =
+      m.reasoning === true ||
+      reasoningLevels.length > 0 ||
+      supportedParams.includes('reasoning') ||
+      features.includes('reasoning');
+
+    results.push({
+      id,
+      name,
+      contextWindow,
+      reasoning,
+      ...(reasoningLevels.length > 0 ? { thinkingLevels: reasoningLevels } : {}),
+    });
+  }
+  return results;
+}
+
+export async function fetchProviderModels(
+  input: FetchModelsInput,
+  customPath?: string,
+): Promise<FetchModelsResult> {
+  const providerId = input.providerId || '';
+  const data = readModelsJson(customPath);
+  const saved = (providerId ? data.providers?.[providerId] || {} : {}) as Record<string, unknown>;
+
+  const savedApiKey = typeof saved.apiKey === 'string' ? saved.apiKey : undefined;
+  const savedMask = maskApiKey(savedApiKey).apiKeyMask;
+
+  let apiKey: string | undefined = savedApiKey;
+  if (input.apiKey && input.apiKey !== savedMask) {
+    apiKey = input.apiKey;
+  }
+
+  let resolvedKey = apiKey;
+  if (resolvedKey?.startsWith('$')) {
+    const envVar = resolvedKey.slice(1);
+    resolvedKey = process.env[envVar] || '';
+  }
+
+  const api = input.api || (typeof saved.api === 'string' ? saved.api : 'openai-completions');
+  const baseUrl =
+    (input.baseUrl || (typeof saved.baseUrl === 'string' ? saved.baseUrl : '')) ||
+    defaultBaseUrl(providerId);
+
+  if (!baseUrl) {
+    return {
+      ok: false,
+      error: `未配置 baseUrl，无法请求模型列表`,
+    };
+  }
+
+  const cleanBase = baseUrl.trim().replace(/\/+$/, '');
+  const customHeaders: Record<string, string> = {
+    ...((saved.headers && typeof saved.headers === 'object' ? saved.headers : {}) as Record<string, string>),
+    ...(input.headers || {}),
+  };
+
+  let url: string;
+  const requestHeaders: Record<string, string> = { ...customHeaders };
+
+  if (api === 'anthropic-messages') {
+    url = `${cleanBase}/v1/models`;
+    if (resolvedKey) requestHeaders['x-api-key'] = resolvedKey;
+    requestHeaders['anthropic-version'] = '2023-06-01';
+  } else if (api === 'google-generative-ai') {
+    url = `${cleanBase}/v1beta/models${resolvedKey ? `?key=${encodeURIComponent(resolvedKey)}` : ''}`;
+  } else {
+    // OpenAI completions / responses / default
+    url = cleanBase.endsWith('/models') ? cleanBase : `${cleanBase}/models`;
+    if (resolvedKey) {
+      requestHeaders['authorization'] = `Bearer ${resolvedKey}`;
+    }
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('请求超时（10 秒）')), 10000);
+
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: requestHeaders,
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      const snippet = text.slice(0, 200).trim();
+      return {
+        ok: false,
+        error: `HTTP ${res.status}: ${res.statusText || snippet || '拉取模型列表失败'}`,
+      };
+    }
+
+    const json = await res.json().catch(() => null);
+    if (!json) {
+      return {
+        ok: false,
+        error: '上游接口未返回有效的 JSON 数据',
+      };
+    }
+
+    const models = extractModelsFromResponse(json);
+    return {
+      ok: true,
+      models,
+    };
+  } catch (err: any) {
+    clearTimeout(timer);
+    return {
+      ok: false,
+      error: err?.message || String(err),
+    };
+  }
+}

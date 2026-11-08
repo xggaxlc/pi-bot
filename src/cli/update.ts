@@ -23,6 +23,7 @@ export interface UpdateCheckResult {
   hasUpdate: boolean;
   commitsBehind: number;
   changelog: string[];
+  isGitRepo?: boolean;
   error?: string;
 }
 
@@ -51,11 +52,24 @@ export function findRepoRoot(startDir?: string): string {
   if (startDir && fs.existsSync(startDir)) {
     return path.resolve(startDir);
   }
+  if (process.env.PI_BOT_REPO_ROOT && fs.existsSync(process.env.PI_BOT_REPO_ROOT)) {
+    return path.resolve(process.env.PI_BOT_REPO_ROOT);
+  }
   try {
     const currentFile = fileURLToPath(import.meta.url);
-    const resolved = path.resolve(path.dirname(currentFile), '../../');
-    if (fs.existsSync(path.join(resolved, 'package.json'))) {
-      return resolved;
+    let dir = path.dirname(currentFile);
+    while (dir && dir !== path.dirname(dir)) {
+      if (fs.existsSync(path.join(dir, '.git'))) {
+        return dir;
+      }
+      dir = path.dirname(dir);
+    }
+    dir = path.dirname(currentFile);
+    while (dir && dir !== path.dirname(dir)) {
+      if (fs.existsSync(path.join(dir, 'package.json'))) {
+        return dir;
+      }
+      dir = path.dirname(dir);
     }
   } catch {
     // fallback to cwd
@@ -111,6 +125,24 @@ export async function checkUpdate(options: CheckUpdateOptions = {}): Promise<Upd
     // ignore
   }
 
+  // 1.1 Check git repository presence
+  const isGitRepo = fs.existsSync(path.join(targetDir, '.git'));
+  if (!isGitRepo) {
+    return {
+      currentVersion,
+      currentCommit: 'unknown',
+      currentCommitMessage: '',
+      latestVersion: currentVersion,
+      latestCommit: 'unknown',
+      latestCommitMessage: '',
+      hasUpdate: false,
+      commitsBehind: 0,
+      changelog: [],
+      isGitRepo: false,
+      error: '当前运行环境非 Git 仓库，无法通过 Git 进行增量更新',
+    };
+  }
+
   // 2. Local commit hash and log
   const headRev = execGit(['rev-parse', '--short', 'HEAD'], { cwd: targetDir });
   const currentCommit = headRev.code === 0 && headRev.stdout ? headRev.stdout : 'unknown';
@@ -130,6 +162,7 @@ export async function checkUpdate(options: CheckUpdateOptions = {}): Promise<Upd
       hasUpdate: false,
       commitsBehind: 0,
       changelog: [],
+      isGitRepo: true,
       error: `检查更新失败: 无法连接远程更新源 (${fetchRes.stderr || '网络超时或连接失败'})`,
     };
   }
@@ -178,6 +211,7 @@ export async function checkUpdate(options: CheckUpdateOptions = {}): Promise<Upd
     hasUpdate,
     commitsBehind,
     changelog,
+    isGitRepo: true,
   };
 }
 

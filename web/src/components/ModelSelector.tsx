@@ -31,10 +31,11 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   const currentModelObj = availableModels.find((m) => m.id === currentModelId);
   const currentModelName = currentModelObj?.name || currentModelId;
   const currentLevels = thinkingLevelsOf(currentModelObj);
+  const currentHasThinking = currentLevels.length > 1;
   // What the model will really run at: `bot.yaml` may hold a level this model does not have.
   const requestedThinking = activeBot.thinkingLevel;
   const currentThinking = clampToModel(requestedThinking ?? middleLevel(currentLevels), currentLevels);
-  const thinkingUnsupported = requestedThinking !== undefined && !currentLevels.includes(requestedThinking);
+  const thinkingUnsupported = currentHasThinking && requestedThinking !== undefined && !currentLevels.includes(requestedThinking);
 
   const handleSelectModel = (modelId: string) => {
     const modelObj = availableModels.find((m) => m.id === modelId);
@@ -61,19 +62,29 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   const handleOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen);
     if (nextOpen) {
-      // 打开弹窗时，默认纵向展开当前选中的模型
-      setExpandedModelId(currentModelId);
+      // 打开弹窗时，如果当前选中的模型支持思考，默认纵向展开当前选中的模型；普通模型不展开
+      setExpandedModelId(currentHasThinking ? currentModelId : null);
     } else {
       setSearchQuery('');
     }
   };
 
   const handleModelClick = (modelId: string) => {
+    const modelObj = availableModels.find((m) => m.id === modelId);
+    const levels = thinkingLevelsOf(modelObj);
+    const hasThinking = levels.length > 1;
+
     if (modelId !== currentModelId) {
       handleSelectModel(modelId);
-      setExpandedModelId(modelId);
+      // 普通模型点击直接选中，不展开；思考模型选中并展开
+      setExpandedModelId(hasThinking ? modelId : null);
     } else {
-      setExpandedModelId((prev) => (prev === modelId ? null : modelId));
+      // 点击已选中的模型：如果是思考模型则切换展开/折叠，普通模型不展开
+      if (hasThinking) {
+        setExpandedModelId((prev) => (prev === modelId ? null : modelId));
+      } else {
+        setExpandedModelId(null);
+      }
     }
   };
 
@@ -104,9 +115,11 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
           <span className="font-semibold text-zinc-800 truncate max-w-[110px] xs:max-w-[150px] sm:max-w-[200px]">
             {currentModelName}
           </span>
-          <span className="text-[11px] text-zinc-400 font-normal shrink-0">
-            {formatThinkingLabel(currentThinking)}
-          </span>
+          {currentHasThinking && (
+            <span className="text-[11px] text-zinc-400 font-normal shrink-0">
+              {formatThinkingLabel(currentThinking)}
+            </span>
+          )}
           <ChevronUp className="w-3 h-3 text-zinc-400 group-hover:text-zinc-600 shrink-0" />
         </button>
       </DropdownMenu.Trigger>
@@ -173,7 +186,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
                 const isSelected = model.id === currentModelId;
                 const isExpanded = expandedModelId === model.id;
                 const modelLevels = thinkingLevelsOf(model);
-                const hasThinking = modelLevels.length > 0;
+                const hasThinking = modelLevels.length > 1;
                 const activeLevel = isSelected
                   ? currentThinking
                   : clampToModel(requestedThinking ?? middleLevel(modelLevels), modelLevels);
@@ -202,7 +215,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
                         >
                           {model.name}
                         </span>
-                        {isSelected && (
+                        {isSelected && hasThinking && (
                           <span className="text-[10px] px-1.5 py-0.2 rounded bg-zinc-200/70 text-zinc-700 font-medium whitespace-nowrap shrink-0">
                             {formatThinkingLabel(currentThinking)}
                           </span>
@@ -229,7 +242,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
                     </div>
 
                     {/* 内联折叠展开区：思考深度选项 */}
-                    {isExpanded && (
+                    {hasThinking && isExpanded && (
                       <div className="px-2.5 pt-1.5 pb-2.5 border-t border-zinc-200/60 bg-white/60 animate-in fade-in-50 duration-150">
                         {/* 提示：若所请求的思考等级不被支持 */}
                         {isSelected && thinkingUnsupported && requestedThinking && (
@@ -253,35 +266,29 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
                         </div>
 
                         {/* 胶囊药丸组 Pill Group */}
-                        {hasThinking ? (
-                          <div className="flex flex-wrap gap-1.5">
-                            {modelLevels.map((level) => {
-                              const isLevelActive = isSelected && activeLevel === level;
-                              return (
-                                <button
-                                  key={level}
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleSelectModelAndThinking(model.id, level);
-                                  }}
-                                  title={THINKING_LABELS[level] ?? level}
-                                  className={`px-2.5 py-1 rounded-lg text-[11px] whitespace-nowrap shrink-0 cursor-pointer transition-all duration-150 ${
-                                    isLevelActive
-                                      ? 'bg-zinc-900 text-white shadow-xs font-semibold'
-                                      : 'bg-white text-zinc-600 border border-zinc-200 hover:bg-zinc-100 hover:text-zinc-900 active:bg-zinc-200'
-                                  }`}
-                                >
-                                  {formatThinkingLabel(level)}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        ) : (
-                          <div className="text-[11px] text-zinc-400 py-1">
-                            该模型不支持调节思考深度
-                          </div>
-                        )}
+                        <div className="flex flex-wrap gap-1.5">
+                          {modelLevels.map((level) => {
+                            const isLevelActive = isSelected && activeLevel === level;
+                            return (
+                              <button
+                                key={level}
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleSelectModelAndThinking(model.id, level);
+                                }}
+                                title={THINKING_LABELS[level] ?? level}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] whitespace-nowrap shrink-0 cursor-pointer transition-all duration-150 ${
+                                  isLevelActive
+                                    ? 'bg-zinc-900 text-white shadow-xs font-semibold'
+                                    : 'bg-white text-zinc-600 border border-zinc-200 hover:bg-zinc-100 hover:text-zinc-900 active:bg-zinc-200'
+                                }`}
+                              >
+                                {formatThinkingLabel(level)}
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
                     )}
                   </div>

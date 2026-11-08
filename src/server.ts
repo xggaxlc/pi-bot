@@ -13,7 +13,7 @@ import { DEFAULTS, PATHS } from './config.js';
 import { AttachmentError, resolveUpload, uploadContentType } from './attachments.js';
 import type { IncomingFile } from './attachments.js';
 import { createHealthRouter, getHealthStatus } from './health.js';
-import { checkUpdate, runUpgrade } from './cli/update.js';
+import { checkUpdate, findRepoRoot, runUpgrade } from './cli/update.js';
 import { formatUptime } from './cli/status.js';
 import { Platform } from './runtime/platform.js';
 import type { ThreadEntry } from './runtime/platform.js';
@@ -27,6 +27,7 @@ import { resolveDefaultTimezone } from './domain/cron.js';
 import { effectiveRules, loadSecurityPolicy, SECURITY_PRESETS } from './domain/security.js';
 import {
   deleteProvider,
+  fetchProviderModels,
   KNOWN_APIS,
   KNOWN_PROVIDERS,
   listProviders,
@@ -128,18 +129,32 @@ app.get('/api/system/version', (c) => {
   const port = Number(process.env.PI_BOT_PORT ?? 3210);
   const health = getHealthStatus();
 
-  let commit = 'unknown';
-  try {
-    const out = child_process.spawnSync('git', ['rev-parse', '--short', 'HEAD'], {
-      cwd: process.cwd(),
-      encoding: 'utf8',
-      timeout: 2000,
-    });
-    if (out.status === 0 && out.stdout.trim()) {
-      commit = out.stdout.trim();
+  const repoRoot = findRepoRoot();
+  let commit = process.env.PI_BOT_COMMIT || process.env.GIT_COMMIT || process.env.COMMIT_SHA || 'unknown';
+  if (commit === 'unknown') {
+    try {
+      const out = child_process.spawnSync('git', ['rev-parse', '--short', 'HEAD'], {
+        cwd: repoRoot,
+        encoding: 'utf8',
+        timeout: 2000,
+      });
+      if (out.status === 0 && out.stdout.trim()) {
+        commit = out.stdout.trim();
+      }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
+  }
+  if (commit === 'unknown') {
+    try {
+      const commitFile = path.join(repoRoot, '.commit');
+      if (fs.existsSync(commitFile)) {
+        const text = fs.readFileSync(commitFile, 'utf8').trim();
+        if (text) commit = text.slice(0, 7);
+      }
+    } catch {
+      // ignore
+    }
   }
 
   return c.json({
@@ -235,6 +250,20 @@ app.post('/api/providers/:id/probe', async (c) => {
 
   const body = await parseJsonBody(c, {});
   const result = await probeProvider(id, body);
+  return c.json(result);
+});
+
+app.post('/api/providers/fetch-models', async (c) => {
+  const body = (await parseJsonBody(c, {})) as any;
+  const result = await fetchProviderModels(body);
+  return c.json(result);
+});
+
+app.post('/api/providers/:id/fetch-models', async (c) => {
+  const rawId = c.req.param('id');
+  const id = decodeURIComponent(rawId || '').trim();
+  const body = (await parseJsonBody(c, {})) as any;
+  const result = await fetchProviderModels({ ...body, providerId: id || undefined });
   return c.json(result);
 });
 

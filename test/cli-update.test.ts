@@ -167,3 +167,20 @@ test('runUpgrade: detach 模式启动后台脱钩进程并记录日志', async (
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
+
+test('checkUpdate: 非 Git 仓库时返回 isGitRepo: false 并给出清晰提示', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-non-git-'));
+  try {
+    fs.writeFileSync(
+      path.join(tempDir, 'package.json'),
+      JSON.stringify({ name: 'mock-bot', version: '0.9.0' }),
+      'utf8',
+    );
+    const result = await checkUpdate({ targetDir: tempDir });
+    assert.equal(result.isGitRepo, false);
+    assert.equal(result.hasUpdate, false);
+    assert.ok(result.error && result.error.includes('非 Git 仓库'));
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});

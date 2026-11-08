@@ -171,7 +171,14 @@ export const AboutTab: React.FC = () => {
     ? (versionInfo.version.startsWith('v') ? versionInfo.version : `v${versionInfo.version}`)
     : 'v0.1.0';
 
-  const isUpToDate = updateResult ? !updateResult.hasUpdate && !updateResult.error : true;
+  type UpdateStatusKind = 'error' | 'non-git' | 'has-update' | 'up-to-date';
+
+  const statusKind: UpdateStatusKind = (() => {
+    if (updateResult?.isGitRepo === false) return 'non-git';
+    if (updateResult?.error) return 'error';
+    if (updateResult?.hasUpdate) return 'has-update';
+    return 'up-to-date';
+  })();
 
   const PIPELINE_STEPS = [
     { num: 1, title: '类型与质量检查', desc: '验证后端与插件 TypeScript 类型契约' },
@@ -226,53 +233,124 @@ export const AboutTab: React.FC = () => {
           </div>
         </div>
 
-        {/* 版本状态卡片 */}
-        <div className="flex items-center justify-between p-3.5 rounded-xl bg-zinc-50/80 border border-zinc-200/60">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-white border border-zinc-200 shadow-2xs">
-              {isUpToDate ? (
-                <CheckCircle2 className="w-5 h-5 text-emerald-600" />
-              ) : (
-                <ArrowUpCircle className="w-5 h-5 text-blue-600 animate-pulse" />
-              )}
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-medium text-zinc-800">
-                  {isUpToDate ? '当前代码已是最新' : '发现可升级的新版本'}
-                </span>
-                <span
-                  className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
-                    isUpToDate
-                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                      : 'bg-blue-50 text-blue-700 border border-blue-200'
-                  }`}
-                >
-                  {isUpToDate ? '已是最新' : `新提交: ${updateResult?.latestCommit || '最新'}`}
-                </span>
+        {/* 版本状态卡片 - 4 种互斥状态 */}
+        {statusKind === 'error' && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-amber-50/70 border border-amber-200/80">
+            <div className="flex items-start sm:items-center gap-3">
+              <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-white border border-amber-200 shadow-2xs shrink-0 text-amber-600">
+                <AlertCircle className="w-5 h-5" />
               </div>
-              <p className="text-[11px] text-zinc-400 mt-0.5">
-                {isUpToDate
-                  ? `当前已部署最新提交 (${versionInfo?.commit || '本地'})`
-                  : `落后远程 master ${updateResult?.commitsBehind ?? 0} 个提交`}
-              </p>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-xs font-semibold text-amber-900">
+                    检查更新失败
+                  </span>
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
+                    检查异常
+                  </span>
+                </div>
+                <p className="text-[11px] text-amber-700 mt-0.5 break-all">
+                  {updateResult?.error || '无法获取远端更新信息'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
+              <button
+                type="button"
+                disabled={checkingUpdate || upgrading}
+                onClick={() => void handleCheckUpdate()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-amber-900 bg-amber-100 hover:bg-amber-200/80 transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                <span>重新检查</span>
+              </button>
             </div>
           </div>
+        )}
 
-          {!upgrading && updateResult?.hasUpdate && (
-            <button
-              type="button"
-              onClick={() => void handleStartUpgrade()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 shadow-xs transition-colors cursor-pointer"
-            >
-              <ArrowUpCircle className="w-4 h-4" />
-              立即一键平滑升级
-            </button>
-          )}
-        </div>
+        {statusKind === 'non-git' && (
+          <div className="flex items-center justify-between p-3.5 rounded-xl bg-zinc-50/80 border border-zinc-200/60">
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-white border border-zinc-200 shadow-2xs shrink-0 text-zinc-500">
+                <Layers className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-xs font-medium text-zinc-800">
+                    独立运行环境（非 Git 源码仓库）
+                  </span>
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-zinc-100 text-zinc-600 border border-zinc-200">
+                    单包环境
+                  </span>
+                </div>
+                <p className="text-[11px] text-zinc-400 mt-0.5">
+                  当前运行环境无 Git 仓库元数据，建议通过 npm、包管理器或镜像升级。
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {statusKind === 'has-update' && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-blue-50/60 border border-blue-200/70">
+            <div className="flex items-start sm:items-center gap-3">
+              <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-white border border-blue-200 shadow-2xs shrink-0 text-blue-600">
+                <ArrowUpCircle className="w-5 h-5 animate-pulse" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-xs font-semibold text-blue-900">
+                    发现可升级的新版本
+                  </span>
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 border border-blue-200">
+                    新提交: {updateResult?.latestCommit || '最新'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-blue-700 mt-0.5">
+                  落后远程 master {updateResult?.commitsBehind ?? 0} 个提交
+                </p>
+              </div>
+            </div>
+
+            {!upgrading && (
+              <button
+                type="button"
+                onClick={() => void handleStartUpgrade()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 shadow-xs transition-colors cursor-pointer shrink-0 self-end sm:self-auto"
+              >
+                <ArrowUpCircle className="w-4 h-4" />
+                立即一键平滑升级
+              </button>
+            )}
+          </div>
+        )}
+
+        {statusKind === 'up-to-date' && (
+          <div className="flex items-center justify-between p-3.5 rounded-xl bg-zinc-50/80 border border-zinc-200/60">
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-white border border-zinc-200 shadow-2xs shrink-0 text-emerald-600">
+                <CheckCircle2 className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-xs font-medium text-zinc-800">
+                    当前代码已是最新
+                  </span>
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    已是最新
+                  </span>
+                </div>
+                <p className="text-[11px] text-zinc-400 mt-0.5">
+                  当前已部署最新提交 ({versionInfo?.commit || '本地'})
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* 更新日志卡片 */}
-        {Array.isArray(updateResult?.changelog) && updateResult.changelog.length > 0 && (
+        {statusKind === 'has-update' && Array.isArray(updateResult?.changelog) && updateResult.changelog.length > 0 && (
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs font-medium text-zinc-700">
               <span className="flex items-center gap-1.5">

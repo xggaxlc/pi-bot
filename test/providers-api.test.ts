@@ -50,7 +50,26 @@ const mockServer = http.createServer((req, res) => {
   lastProbeRequestHeaders = req.headers;
   res.writeHead(mockProbeStatus, { 'content-type': 'application/json' });
   if (mockProbeStatus === 200) {
-    res.end(JSON.stringify({ object: 'list', data: [{ id: 'mock-model' }] }));
+    res.end(
+      JSON.stringify({
+        object: 'list',
+        data: [
+          {
+            id: 'mock-model',
+            display_name: 'Mock Model Display',
+            context_window: 1000000,
+            reasoning: true,
+            reasoning_levels: ['low', 'high', 'max'],
+          },
+          {
+            id: 'mock-simple',
+            name: 'Mock Simple',
+            context_length: 32768,
+            reasoning: false,
+          },
+        ],
+      }),
+    );
   } else {
     res.end(JSON.stringify({ error: { message: 'Invalid API Key' } }));
   }
@@ -308,4 +327,30 @@ test('DELETE /api/providers/:id removes provider and hot-reloads catalog', async
     false,
     'deleted provider models must no longer appear in catalog',
   );
+});
+
+test('POST /api/providers/fetch-models pulls models and metadata correctly', async () => {
+  mockProbeStatus = 200;
+  const res = await app.request('/api/providers/fetch-models', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      baseUrl: mockBaseUrl,
+      apiKey: 'test-key',
+    }),
+  });
+  assert.equal(res.status, 200);
+  const json = (await res.json()) as any;
+  assert.equal(json.ok, true);
+  assert.equal(json.models.length, 2);
+  assert.equal(json.models[0].id, 'mock-model');
+  assert.equal(json.models[0].name, 'Mock Model Display');
+  assert.equal(json.models[0].contextWindow, 1000000);
+  assert.equal(json.models[0].reasoning, true);
+  assert.deepEqual(json.models[0].thinkingLevels, ['low', 'high', 'max']);
+
+  assert.equal(json.models[1].id, 'mock-simple');
+  assert.equal(json.models[1].name, 'Mock Simple');
+  assert.equal(json.models[1].contextWindow, 32768);
+  assert.equal(json.models[1].reasoning, false);
 });

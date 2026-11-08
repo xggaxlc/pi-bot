@@ -542,6 +542,7 @@ export interface UpdateCheckResult {
   hasUpdate: boolean;
   commitsBehind: number;
   changelog: string[];
+  isGitRepo?: boolean;
   error?: string;
 }
 

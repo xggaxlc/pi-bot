@@ -301,6 +301,38 @@ export function probeProvider(
   });
 }
 
+export interface FetchProviderModelsInput {
+  providerId?: string;
+  baseUrl?: string;
+  apiKey?: string;
+  api?: string;
+  headers?: Record<string, string>;
+}
+
+export interface FetchProviderModelsResult {
+  ok: boolean;
+  models?: Array<{
+    id: string;
+    name: string;
+    contextWindow?: number;
+    reasoning: boolean;
+    thinkingLevels?: string[];
+  }>;
+  error?: string;
+}
+
+export function fetchProviderModels(
+  input: FetchProviderModelsInput,
+): Promise<FetchProviderModelsResult> {
+  const url = input.providerId
+    ? `/api/providers/${encodeURIComponent(input.providerId)}/fetch-models`
+    : '/api/providers/fetch-models';
+  return api<FetchProviderModelsResult>(url, {
+    method: 'POST',
+    body: input,
+  });
+}
+
 // ----------------------------------------------------------- Remote Environments (SSH / pi-env)
 
 export function listEnvironments(): Promise<RemoteEnvironment[]> {
