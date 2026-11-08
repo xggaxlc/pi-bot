@@ -1731,20 +1731,31 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 ---
 
-## D94 · 2026-11-08 · 浏览器端 Node 全局变量消除与前端 ErrorBoundary 隔离防线
+## D95 · 2026-11-08 · 系统 Commit 根目录智能锚定、关于状态机解耦、厂商模型接口自动探测与移动端排版重构
 
 ### 背景
-用户在 Web 端点击进入「关于」Tab 时发生瞬间全白屏。经排查根因为 `AboutTab.tsx` 中读取 Node.js 版本时使用了 `process.version` 兜底，在浏览器端触发 `ReferenceError: process is not defined` 未捕获异常；且在非 HTTPS 局域网环境下直接调用 `navigator.clipboard` 也会受阻；整个应用缺乏错误边界防线，单点渲染崩溃穿透至全局。
+用户在远程机器 `dw-mini`（非源码 Git 目录或从 HOME 目录启动）上发现：
+1. 关于页面 Commit 显示为 `unknown`，且当更新失败时界面被反向计算成「发现可升级的新版本（新提交: unknown，落后 0 个提交）」；
+2. 模型选择器给所有普通模型错误地渲染了向下的折叠展开箭头，点开后误报黄色「不支持 Low」警告且只显示单个 `[Off]` 药丸；
+3. 自定义模型配置（如 Magpie）需要手动填写上下文大小与勾选深度思考模型；
+4. 移动端厂商编辑弹窗存在 `max-h-56` 狭窄内嵌滚动、标签断行单字竖排与畸形小数 `32.768k` 等排版缺陷。
 
 ### 决定
-1. **浏览器环境兼容性根除**：
-   - 彻底移除 `AboutTab.tsx` 中的 `process.version` 读取，替换为安全浏览器纯文本回退；
-   - 建立全仓静态扫描规则，杜绝浏览器端代码调用 Node.js 专有变量（`process` / `Buffer`）；
-2. **局域网剪贴板向下兼容**：
-   - 加固 `copyToClipboard`：优先使用 `navigator.clipboard?.writeText`，若遭遇权限或安全上下文阻断自动平滑 fallback 至隐藏 textarea + `document.execCommand('copy')`；
-3. **前端通用 ErrorBoundary 防线**：
-   - 落地 `web/src/components/ErrorBoundary.tsx`，在发生未捕获渲染错误时呈现优雅提示卡片与重试恢复按钮；
-   - 在 `SettingsModal.tsx` 中用 `<ErrorBoundary key={tab}>` 隔离子 Tab 内容渲染区，彻底防止局部错误导致全局白屏。
+1. **Commit 智能定位与多层回退**：
+   - `src/server.ts` 弃用不可靠的 `process.cwd()`，改用基于当前模块路径向上寻找真实仓库根目录的 `findRepoRoot()`，提供四级回退链路（环境变量 ➔ Git 解析 ➔ .commit 静态文件 ➔ 兜底）；
+   - `checkUpdate()` 引入 `.git` 物理检查，非 Git 环境规范返回 `isGitRepo: false`；
+2. **关于页面四态联合状态机解耦**：
+   - 彻底废除 `isUpToDate` 简单布尔值，解耦为 `error` | `non-git` | `has-update` | `up-to-date` 四态。报错时真实直出错误原因与重试入口，严禁颠倒误报；
+3. **模型思考能力判定纯粹化**：
+   - 坚决杜绝根据模型名称猜测特征的黑魔法；
+   - 前端改为 `hasThinking = modelLevels.length > 1;`。普通模型彻底不画展开箭头，点击直接选中，彻底移除误导性黄色不支持警告；
+4. **厂商接口模型一键探测同步（`POST /api/providers/fetch-models`）**：
+   - 后端打通对上游 `/v1/models` 端点的探测能力，自动提取模型 ID、展示名、准确上下文窗口（如 1,000,000）与思考能力及等级；
+   - 弹窗新增「从接口拉取模型」按钮，彻底免去用户手工计算和填写的负担；
+5. **移动端交互与排版全面重构**：
+   - 移除 `max-h-56` 嵌套滚动陷阱，由弹窗统一承载滚动；
+   - 修复「上下文:」窄屏断行单字竖排；将 `32.768k` 规范为清晰整数（`32k` / `64k` / `128k` / `1M`）；统合字号层级规范。
+
 
 
 
