@@ -342,6 +342,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     );
   };
 
+  /** `bot.primary` 是 Bot 引用而不是自由文本：下拉里用 bot.id，空串 = 自动。 */
+  const renderPrimaryBot = (spec: SettingSpec) => {
+    const value = String(drafts[spec.key] ?? '');
+    const botList = allBots ?? [];
+    return (
+      <div key={spec.key} className="space-y-1.5">
+        <label htmlFor="setting-bot-primary" className="text-xs font-medium text-zinc-700">
+          {spec.label}
+        </label>
+        <div className="relative">
+          <select
+            id="setting-bot-primary"
+            value={value}
+            disabled={saving || loading}
+            onChange={(e) => setDraft(spec.key, e.target.value)}
+            className="w-full h-8 appearance-none px-2.5 py-1.5 pr-8 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 outline-none focus:border-zinc-400 cursor-pointer hover:border-zinc-300 transition-colors disabled:bg-zinc-50"
+          >
+            <option value="">自动（默认 PM 或首位智能体）</option>
+            {botList.map((bot) => (
+              <option key={bot.id} value={bot.id}>
+                {bot.name} ({bot.id})
+              </option>
+            ))}
+          </select>
+          <ChevronDown className="w-3.5 h-3.5 text-zinc-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+        </div>
+        {spec.hint && <p className="text-[11px] text-zinc-400 leading-relaxed">{spec.hint}</p>}
+      </div>
+    );
+  };
+
   const renderSetting = (spec: SettingSpec) => (
     <SettingControl
       key={spec.key}
@@ -557,9 +588,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </p>
                   </div>
                   <div className="space-y-4">
-                    {generalSpecs.map((spec) =>
-                      spec.key === 'model.default' ? renderModelDefault(spec) : renderSetting(spec),
-                    )}
+                    {generalSpecs.map((spec) => {
+                      if (spec.key === 'model.default') return renderModelDefault(spec);
+                      if (spec.key === 'bot.primary') return renderPrimaryBot(spec);
+                      return renderSetting(spec);
+                    })}
                   </div>
                   {generalSpecs.length === 0 && (
                     <p className="text-[11px] text-zinc-400">服务端没有 `general` 分组的设置项。</p>

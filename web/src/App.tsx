@@ -742,6 +742,23 @@ export default function App() {
     }
   };
 
+  // 保存全局设置（如设置主 Bot）
+  const handleSaveGlobalSettings = async (values: Record<string, unknown>) => {
+    setGlobalSettingsValues((prev) => ({ ...prev, ...values }));
+    try {
+      const res = await api<{ values?: Record<string, unknown> }>('/api/settings', {
+        method: 'PUT',
+        body: { values },
+      });
+      if (res?.values) {
+        setGlobalSettingsValues(res.values);
+      }
+    } catch (err: any) {
+      console.error('保存全局设置失败:', err);
+      void loadBootstrap();
+    }
+  };
+
   // 克隆 Bot
   const handleCloneBot = async (botId: string, name: string) => {
     try {
@@ -944,6 +961,8 @@ export default function App() {
           bots={bots}
           groups={groups}
           activeBotId={activeBotId}
+          globalSettings={globalSettingsValues}
+          onSaveGlobalSettings={handleSaveGlobalSettings}
           botStatuses={botStatuses}
           runningBotIds={runningBotIds}
           isLiveRunning={Boolean(liveState?.running)}
