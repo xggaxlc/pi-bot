@@ -1848,6 +1848,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 ### 决定
 1. **Subagent 任务回执消歧（`ChatMessageList.tsx` / `ChatArea.tsx`）**：
+   > ⚠️ 已被 D105 (2026-11-08) 取代：彻底剔除平级 Bot 间消息胶囊与弹窗标题的 Subagent 文案，还原平级成果交付回执心智模型。
    - 提取并纯化 `describeBotMessage` 与 `describeBotMessageTitle`；
    - 当 `Boolean(entry.taskId) && entry.direction === 'reply'` 时，精准识别为 Subagent 子任务交付回执：
      - 发起方接收视角显示：`Subagent [Dev 2] 已回复 查看 →`；
@@ -1916,6 +1917,35 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 5. **远程机器与关于面板排版重构**：
    - 彻底删除「未设置用途描述」；消除 `+ +` 双加号；Tag 改为展示探测到的操作系统与架构（如 `linux / x64`）；进入页面自动对启用机器静默并发 Ping 探活；
    - 关于面板删除 `(PI_BOT_DATA)` 后缀，加入防换行与对齐样式，彻底消灭单字断词折行。
+
+---
+
+## D105 · 2026-11-08 · 彻底剔除消息胶囊与弹窗标题 Subagent 歧义文案
+
+### 背景
+之前在实现含 `taskId` 的任务回复胶囊与弹窗标题时（D99），盲目将文案定为 `Subagent [Dev] 已回复` / `Subagent 成果已交付给` / `交付给 [PM] 的 Subagent 成果`。这导致了严重的心智模型混淆：
+平级 Bot（如 Dev 向 PM 交付任务结果）被错误降格为了"子 agent"（Subagent）。在系统的协作心智模型中，Bot 间是一等公民平级协作（主 DM 对话），只有 Bot 自主派发并跑在后台隔离会话里的独立 Worker 才是 Subagent。将平级 Bot 成果交接误称作 Subagent 成果极大地破坏了 Bot 协作模型的一致性。
+
+### 决定
+1. **重构 `describeBotMessage`（消息胶囊文案）**：
+   - 移除 `isSubagentReply`，重命名为 `isTaskReply`（`Boolean(entry.taskId) && entry.direction === 'reply'`）；
+   - 接收方视角（`!isOutgoing`，如 PM 收到 Dev 的任务回执）：
+     `lead: '收到来自'`, `tail: '的任务回执'`（渲染展示为：`收到来自 [Dev] 的任务回执 查看 →`）；
+   - 发送方视角（`isOutgoing`，如 Dev 向 PM 交付成果）：
+     `lead: '已向'`, `tail: '交付任务成果'`（渲染展示为：`已向 [PM] 交付任务成果 查看 →`）；
+   - 普通消息（非任务 reply）：
+     - 接收方：`收到来自 [Bot] 的消息 查看 →`；
+     - 发送方：`已发消息给 [Bot] 查看 →`；
+2. **重构 `describeBotMessageTitle`（弹窗标题文案）**：
+   - 当 `isTaskReply` 时：
+     - 接收方：`来自 ${peerName} 的任务成果回执`（兜底：`任务成果回执`）；
+     - 发送方：`交付给 ${peerName} 的任务成果`（兜底：`交付的任务成果`）；
+   - 普通消息：
+     - 接收方：`来自 ${peerName} 的消息`（兜底：`收到的消息`）；
+     - 发送方：`发给 ${peerName} 的消息`（兜底：`发出的消息`）；
+3. **彻底剔除所有平级 Bot 间消息中的 Subagent 字符**：
+   - 还原一等公民 Bot 成果交付的心智模型，保留平级交互的自然语气。
+
 
 
 

@@ -232,15 +232,15 @@ test('BotHandoffDialog: filterEntries respects showTools and showThinking settin
   assert.deepEqual(withoutTools.map((e) => e.id), ['e1', 'e4']);
 });
 
-test('describeBotMessage & describeBotMessageTitle: Subagent reply precision and normal message wording', () => {
+test('describeBotMessage & describeBotMessageTitle: Task receipt precision and normal message wording without Subagent confusion', () => {
   const botsMap = new Map([
     ['pm', { id: 'pm', name: 'PM' }],
     ['dev-2', { id: 'dev-2', name: 'Dev 2' }],
   ]);
   const getBot = (id?: string) => (id ? (botsMap.get(id) as any) : undefined);
 
-  // --- Case 1: Subagent Task Reply (taskId exists, direction: 'reply') ---
-  const subagentReplyEntry: any = {
+  // --- Case 1: Task Reply (taskId exists, direction: 'reply') ---
+  const taskReplyEntry: any = {
     id: 'msg-1',
     role: 'bot-message',
     from: 'dev-2',
@@ -251,24 +251,24 @@ test('describeBotMessage & describeBotMessageTitle: Subagent reply precision and
   };
 
   // 1.1 Receiver perspective (PM viewing DM: !isOutgoing)
-  const pillReceiver = describeBotMessage(subagentReplyEntry, 'pm', getBot);
+  const pillReceiver = describeBotMessage(taskReplyEntry, 'pm', getBot);
   assert.equal(pillReceiver.isOutgoing, false);
   assert.equal(pillReceiver.peerName, 'Dev 2');
-  assert.equal(pillReceiver.lead, 'Subagent');
-  assert.equal(pillReceiver.tail, '已回复');
+  assert.equal(pillReceiver.lead, '收到来自');
+  assert.equal(pillReceiver.tail, '的任务回执');
 
-  const titleReceiver = describeBotMessageTitle(subagentReplyEntry, 'pm', getBot);
-  assert.equal(titleReceiver, 'Subagent Dev 2 已回复');
+  const titleReceiver = describeBotMessageTitle(taskReplyEntry, 'pm', getBot);
+  assert.equal(titleReceiver, '来自 Dev 2 的任务成果回执');
 
   // 1.2 Sender perspective (Dev 2 viewing DM: isOutgoing)
-  const pillSender = describeBotMessage(subagentReplyEntry, 'dev-2', getBot);
+  const pillSender = describeBotMessage(taskReplyEntry, 'dev-2', getBot);
   assert.equal(pillSender.isOutgoing, true);
   assert.equal(pillSender.peerName, 'PM');
-  assert.equal(pillSender.lead, 'Subagent 成果已交付给');
-  assert.equal(pillSender.tail, '');
+  assert.equal(pillSender.lead, '已向');
+  assert.equal(pillSender.tail, '交付任务成果');
 
-  const titleSender = describeBotMessageTitle(subagentReplyEntry, 'dev-2', getBot);
-  assert.equal(titleSender, '交付给 PM 的 Subagent 成果');
+  const titleSender = describeBotMessageTitle(taskReplyEntry, 'dev-2', getBot);
+  assert.equal(titleSender, '交付给 PM 的任务成果');
 
   // --- Case 2: Normal Direct Bot Message (no taskId) ---
   const normalChatEntry: any = {
@@ -310,7 +310,7 @@ test('describeBotMessage & describeBotMessageTitle: Subagent reply precision and
     taskId: 'task-999',
     direction: 'reply',
   };
-  assert.equal(describeBotMessageTitle(unknownPeerEntry, null), 'Subagent 已回复');
+  assert.equal(describeBotMessageTitle(unknownPeerEntry, null), '任务成果回执');
   assert.equal(describeBotMessageTitle({ ...unknownPeerEntry, taskId: undefined }, null), '收到的消息');
 });
 

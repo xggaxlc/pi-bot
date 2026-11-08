@@ -41,17 +41,17 @@ export function describeBotMessage(
 ) {
   const isOutgoing = Boolean(activeBotId && entry.from === activeBotId);
   const peerId = isOutgoing ? entry.to : entry.from;
-  const isSubagentReply = Boolean(entry.taskId) && entry.direction === 'reply';
+  const isTaskReply = Boolean(entry.taskId) && entry.direction === 'reply';
   const peerBot = getBot ? getBot(peerId) : undefined;
   const peerName = peerBot?.name ?? peerId ?? '';
 
-  if (isSubagentReply) {
+  if (isTaskReply) {
     return {
       isOutgoing,
       peerBot,
       peerName,
-      lead: isOutgoing ? 'Subagent 成果已交付给' : 'Subagent',
-      tail: isOutgoing ? '' : '已回复',
+      lead: isOutgoing ? '已向' : '收到来自',
+      tail: isOutgoing ? '交付任务成果' : '的任务回执',
     };
   }
 

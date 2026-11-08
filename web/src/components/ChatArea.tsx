@@ -87,14 +87,14 @@ export function describeBotMessageTitle(
 ): string {
   const isOutgoing = Boolean(activeBotId && entry.from === activeBotId);
   const peerId = isOutgoing ? entry.to : entry.from;
-  const isSubagentReply = Boolean(entry.taskId) && entry.direction === 'reply';
+  const isTaskReply = Boolean(entry.taskId) && entry.direction === 'reply';
   const peerBot = getBot ? getBot(peerId) : undefined;
   const peerName = peerBot?.name ?? peerId ?? '';
 
-  if (isSubagentReply) {
+  if (isTaskReply) {
     return isOutgoing
-      ? (peerName ? `交付给 ${peerName} 的 Subagent 成果` : '交付的 Subagent 成果')
-      : (peerName ? `Subagent ${peerName} 已回复` : 'Subagent 已回复');
+      ? (peerName ? `交付给 ${peerName} 的任务成果` : '交付的任务成果')
+      : (peerName ? `来自 ${peerName} 的任务成果回执` : '任务成果回执');
   }
 
   return isOutgoing
