@@ -32,6 +32,9 @@ export interface RunUpgradeOptions {
   liveDir?: string;
   port?: number;
   targetDir?: string;
+  skipPull?: boolean;
+  remote?: string;
+  branch?: string;
   skipTypecheck?: boolean;
   skipBuild?: boolean;
   skipRestart?: boolean;
@@ -260,11 +263,30 @@ function copyDirSync(src: string, dest: string): void {
 }
 
 /**
+ * Check if systemd-run is available on Linux systems.
+ */
+export function hasSystemdRun(): boolean {
+  if (process.platform !== 'linux') return false;
+  try {
+    const res = child_process.spawnSync('systemd-run', ['--version'], {
+      encoding: 'utf8',
+      timeout: 2000,
+    });
+    return res.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Run smooth automated upgrade pipeline.
  */
 export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<UpgradeResult> {
   const targetDir = findRepoRoot(options.targetDir);
-  const liveDir = options.liveDir ?? process.env.PI_BOT_LIVE_DIR ?? path.resolve(targetDir, '../pi-bot-master-run');
+  // 仅当 options.liveDir 显式传入或 process.env.PI_BOT_LIVE_DIR 显式设置，且该目录真实存在时，才视为独立 live worktree
+  const explicitLiveDir = options.liveDir ?? (process.env.PI_BOT_LIVE_DIR ? path.resolve(process.env.PI_BOT_LIVE_DIR) : undefined);
+  const isSingleDir = !explicitLiveDir || !fs.existsSync(explicitLiveDir) || path.resolve(explicitLiveDir) === path.resolve(targetDir);
+  const liveDir = isSingleDir ? targetDir : path.resolve(explicitLiveDir!);
   const port = options.port ?? Number(process.env.PI_BOT_PORT ?? 3210);
   const notify = options.onProgress ?? (() => {});
 
@@ -279,27 +301,66 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
       const logFd = fs.openSync(logFile, 'a');
       const binScript = path.join(targetDir, 'bin/pi-bot.mjs');
 
-      const child = child_process.spawn(
-        process.execPath,
-        [binScript, 'upgrade', '--foreground'],
-        {
-          cwd: targetDir,
-          detached: true,
-          stdio: ['ignore', logFd, logFd],
-          env: {
-            ...process.env,
-            PI_BOT_LIVE_DIR: liveDir,
-            PI_BOT_PORT: String(port),
+      let child: child_process.ChildProcess;
+      let usedSystemdScope = false;
+
+      // Linux systemd cgroup 逃逸隔离：
+      // 在 Linux 下如果检测到 systemd-run，使用 transient scope 逃逸隔离 pi-bot.service 的 cgroup
+      if (hasSystemdRun()) {
+        try {
+          const unitName = `pibot-upgrade-${Date.now()}`;
+          child = child_process.spawn(
+            'systemd-run',
+            [
+              '--user',
+              '--scope',
+              `--unit=${unitName}`,
+              process.execPath,
+              binScript,
+              'upgrade',
+              '--foreground',
+            ],
+            {
+              cwd: targetDir,
+              detached: true,
+              stdio: ['ignore', logFd, logFd],
+              env: {
+                ...process.env,
+                ...(isSingleDir ? {} : { PI_BOT_LIVE_DIR: liveDir }),
+                PI_BOT_PORT: String(port),
+              },
+            },
+          );
+          usedSystemdScope = true;
+        } catch {
+          // fallback to regular detached spawn
+        }
+      }
+
+      if (!usedSystemdScope) {
+        child = child_process.spawn(
+          process.execPath,
+          [binScript, 'upgrade', '--foreground'],
+          {
+            cwd: targetDir,
+            detached: true,
+            stdio: ['ignore', logFd, logFd],
+            env: {
+              ...process.env,
+              ...(isSingleDir ? {} : { PI_BOT_LIVE_DIR: liveDir }),
+              PI_BOT_PORT: String(port),
+            },
           },
-        },
-      );
+        );
+      }
 
       child.unref();
       fs.closeSync(logFd);
 
+      const scopeInfo = usedSystemdScope ? ' (systemd transient scope)' : '';
       return {
         ok: true,
-        message: `平滑升级任务已脱钩在后台启动 (PID: ${child.pid})，日志路径: ${logFile}`,
+        message: `平滑升级任务已脱钩在后台启动 (PID: ${child.pid}${scopeInfo})，日志路径: ${logFile}`,
       };
     } catch (err: any) {
       return {
@@ -309,10 +370,45 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
     }
   }
 
+  const totalSteps = 6;
+
+  // ----------------------------------------------------------------
+  // 步骤 0: 代码快进拉取 (git pull)
+  // ----------------------------------------------------------------
+  notify(1, totalSteps, '拉取最新代码 (git fetch & merge --ff-only)...');
+  if (!options.skipPull) {
+    const isGitRepo = fs.existsSync(path.join(targetDir, '.git'));
+    if (!isGitRepo) {
+      return {
+        ok: false,
+        message: '步骤 0 代码快进拉取失败: 当前运行环境非 Git 仓库，无法执行 git pull',
+      };
+    }
+
+    const remote = options.remote || 'origin';
+    const branch = options.branch || 'master';
+
+    const fetchRes = execGit(['fetch', remote, branch], { cwd: targetDir, timeout: 30000 });
+    if (fetchRes.code !== 0) {
+      return {
+        ok: false,
+        message: `步骤 0 代码拉取失败: git fetch ${remote} ${branch} 未能成功\n${fetchRes.stderr || fetchRes.stdout}`,
+      };
+    }
+
+    const mergeRes = execGit(['merge', '--ff-only', 'FETCH_HEAD'], { cwd: targetDir });
+    if (mergeRes.code !== 0) {
+      return {
+        ok: false,
+        message: `步骤 0 代码快进合并失败: git merge --ff-only FETCH_HEAD 未能快进合并\n${mergeRes.stderr || mergeRes.stdout}`,
+      };
+    }
+  }
+
   // ----------------------------------------------------------------
   // 步骤 1: 质量门禁检查 npm run typecheck
   // ----------------------------------------------------------------
-  notify(1, 5, '执行 TypeScript 质量门禁检查 (npm run typecheck)...');
+  notify(2, totalSteps, '执行 TypeScript 质量门禁检查 (npm run typecheck)...');
   if (!options.skipTypecheck) {
     const typecheckRes = await runCommand('npm', ['run', 'typecheck'], targetDir);
     if (typecheckRes.code !== 0) {
@@ -326,7 +422,7 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   // ----------------------------------------------------------------
   // 步骤 2: 编译生产前端静态资源 npm run build:web
   // ----------------------------------------------------------------
-  notify(2, 5, '编译生产前端静态资源 (npm run build:web)...');
+  notify(3, totalSteps, '编译生产前端静态资源 (npm run build:web)...');
   if (!options.skipBuild) {
     const buildRes = await runCommand('npm', ['run', 'build:web'], targetDir);
     if (buildRes.code !== 0) {
@@ -345,10 +441,12 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   }
 
   // ----------------------------------------------------------------
-  // 步骤 3: 代码同步，将 live 生产目录 fast-forward 到 master
+  // 步骤 3: 代码同步与生产目录适配
   // ----------------------------------------------------------------
-  notify(3, 5, `代码同步，更新生产目录 (${liveDir})...`);
-  if (fs.existsSync(liveDir)) {
+  if (isSingleDir) {
+    notify(4, totalSteps, `单目录生产环境 (${targetDir})，代码与静态资源已就地就绪，跳过外部目录同步...`);
+  } else {
+    notify(4, totalSteps, `代码同步，更新生产目录 (${liveDir})...`);
     // Merge master ff-only if possible
     const ffRes = execGit(['merge', '--ff-only', 'master'], { cwd: liveDir });
     if (ffRes.code !== 0) {
@@ -384,7 +482,7 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   // ----------------------------------------------------------------
   // 步骤 4: 平滑重启服务
   // ----------------------------------------------------------------
-  notify(4, 5, '执行脱钩平滑重启...');
+  notify(5, totalSteps, '执行脱钩平滑重启...');
   if (!options.skipRestart) {
     const dataDir = process.env.PI_BOT_DATA ?? path.join(os.homedir(), '.pi-bot');
     const restartRes = await restartDaemon({ dataDir });
@@ -399,7 +497,7 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   // ----------------------------------------------------------------
   // 步骤 5: 探活核验 (轮询指定端口 /health，最多等待 30 秒)
   // ----------------------------------------------------------------
-  notify(5, 5, `探活核验 (端口 ${port} /health，最多等待 30 秒)...`);
+  notify(6, totalSteps, `探活核验 (端口 ${port} /health，最多等待 30 秒)...`);
   if (!options.skipHealthProbe) {
     const startTime = Date.now();
     const timeoutMs = 30000;

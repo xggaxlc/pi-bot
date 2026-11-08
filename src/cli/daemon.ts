@@ -163,6 +163,23 @@ export async function restartDaemon(
   config = getDefaultDaemonConfig(),
   timeoutMs = 10000,
 ): Promise<{ ok: boolean; message: string }> {
+  const platform = process.platform;
+
+  // On Linux: if managed by systemd user service, use atomic native restart
+  if (platform === 'linux') {
+    const serviceName = config.serviceNameLinux || 'pi-bot';
+    if (isSystemdManaged(serviceName)) {
+      const res = execCommand('systemctl', ['--user', 'restart', serviceName]);
+      if (res.code === 0) {
+        return {
+          ok: true,
+          message: `已通过 systemctl --user restart 原子化重启服务: ${serviceName}`,
+        };
+      }
+      // If native atomic restart returned error, fall back to stop & start
+    }
+  }
+
   const stopResult = await stopDaemon(config, timeoutMs);
   if (!stopResult.ok) {
     return {
@@ -174,4 +191,15 @@ export async function restartDaemon(
   // Brief pause before starting up
   await new Promise((r) => setTimeout(r, 500));
   return startDaemon(config);
+}
+
+/**
+ * Check if the specified service is managed by systemd user daemon (Linux only).
+ */
+export function isSystemdManaged(serviceName = 'pi-bot'): boolean {
+  if (process.platform !== 'linux') return false;
+  const activeRes = execCommand('systemctl', ['--user', 'is-active', serviceName]);
+  if (activeRes.code === 0) return true;
+  const enabledRes = execCommand('systemctl', ['--user', 'is-enabled', serviceName]);
+  return enabledRes.code === 0;
 }

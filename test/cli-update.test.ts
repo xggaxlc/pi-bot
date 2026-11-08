@@ -120,6 +120,7 @@ test('runUpgrade: 端到端流程各步骤与同步逻辑测试', async () => {
     const res = await runUpgrade({
       targetDir,
       liveDir,
+      skipPull: true,
       skipTypecheck: true,
       skipBuild: true,
       skipRestart: true,
@@ -130,7 +131,7 @@ test('runUpgrade: 端到端流程各步骤与同步逻辑测试', async () => {
     });
 
     assert.equal(res.ok, true);
-    assert.equal(stepsReported.length, 5);
+    assert.equal(stepsReported.length, 6);
 
     // 验证 live 目录中的 public 资源已正确同步覆盖
     const liveIndex = fs.readFileSync(path.join(liveDir, 'public/index.html'), 'utf8');
@@ -182,5 +183,118 @@ test('checkUpdate: 非 Git 仓库时返回 isGitRepo: false 并给出清晰提�
     assert.ok(result.error && result.error.includes('非 Git 仓库'));
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('runUpgrade: 步骤 0 自动执行 git fetch 与 git merge --ff-only 快进更新本地代码', async () => {
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-upgrade-pull-test-'));
+  const remoteDir = path.join(baseDir, 'remote.git');
+  const cloneDir = path.join(baseDir, 'clone');
+  const seedDir = path.join(baseDir, 'seed');
+
+  try {
+    // 1. 初始化 bare remote
+    child_process.execSync(`git init --bare "${remoteDir}"`, { stdio: 'ignore' });
+
+    // 2. 初始化 seed 仓库并推送到 bare remote
+    fs.mkdirSync(seedDir);
+    child_process.execSync('git init', { cwd: seedDir, stdio: 'ignore' });
+    child_process.execSync('git config user.email "test@example.com"', { cwd: seedDir, stdio: 'ignore' });
+    child_process.execSync('git config user.name "Test Runner"', { cwd: seedDir, stdio: 'ignore' });
+    fs.writeFileSync(path.join(seedDir, 'package.json'), JSON.stringify({ version: '1.0.0' }), 'utf8');
+    child_process.execSync('git add . && git commit -m "v1.0.0"', { cwd: seedDir, stdio: 'ignore' });
+    child_process.execSync(`git remote add origin "${remoteDir}"`, { cwd: seedDir, stdio: 'ignore' });
+    child_process.execSync('git push origin master', { cwd: seedDir, stdio: 'ignore' });
+
+    // 3. 克隆到 cloneDir (作为单目录生产部署环境)
+    child_process.execSync(`git clone "${remoteDir}" "${cloneDir}"`, { stdio: 'ignore' });
+    child_process.execSync('git config user.email "test@example.com"', { cwd: cloneDir, stdio: 'ignore' });
+    child_process.execSync('git config user.name "Test Runner"', { cwd: cloneDir, stdio: 'ignore' });
+
+    // 4. 在 seed 中提交新代码并推送
+    fs.writeFileSync(path.join(seedDir, 'new_file.txt'), 'updated upstream content', 'utf8');
+    child_process.execSync('git add . && git commit -m "feat: upstream change"', { cwd: seedDir, stdio: 'ignore' });
+    child_process.execSync('git push origin master', { cwd: seedDir, stdio: 'ignore' });
+
+    // 此时 cloneDir 尚未更新，new_file.txt 不存在
+    assert.equal(fs.existsSync(path.join(cloneDir, 'new_file.txt')), false);
+
+    // 5. 执行 runUpgrade，未传 skipPull，应自动快进拉取最新代码
+    const steps: string[] = [];
+    const res = await runUpgrade({
+      targetDir: cloneDir,
+      skipTypecheck: true,
+      skipBuild: true,
+      skipRestart: true,
+      skipHealthProbe: true,
+      onProgress: (step, total, msg) => {
+        steps.push(`[${step}/${total}] ${msg}`);
+      },
+    });
+
+    assert.equal(res.ok, true, `runUpgrade 应成功: ${res.message}`);
+    // 验证 new_file.txt 已被拉取
+    assert.equal(fs.existsSync(path.join(cloneDir, 'new_file.txt')), true);
+    assert.equal(fs.readFileSync(path.join(cloneDir, 'new_file.txt'), 'utf8'), 'updated upstream content');
+    // 验证步骤中包含步骤 0 拉取以及单目录提示
+    assert.ok(steps[0].includes('拉取最新代码'));
+    assert.ok(steps.some((s) => s.includes('单目录生产环境')));
+  } finally {
+    fs.rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+test('runUpgrade: 非 Git 仓库未 skipPull 时返回优雅错误提示', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-non-git-upgrade-'));
+  try {
+    fs.writeFileSync(
+      path.join(tempDir, 'package.json'),
+      JSON.stringify({ name: 'mock-bot', version: '1.0.0' }),
+      'utf8',
+    );
+    const res = await runUpgrade({
+      targetDir: tempDir,
+      skipTypecheck: true,
+      skipBuild: true,
+      skipRestart: true,
+      skipHealthProbe: true,
+    });
+    assert.equal(res.ok, false);
+    assert.ok(res.message.includes('当前运行环境非 Git 仓库，无法执行 git pull'));
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('runUpgrade: 单目录生产环境优雅回退（无外部 liveDir）', async () => {
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-single-dir-test-'));
+  try {
+    // 创建一个包含 git 的单目录
+    child_process.execSync('git init', { cwd: baseDir, stdio: 'ignore' });
+    child_process.execSync('git config user.email "test@example.com"', { cwd: baseDir, stdio: 'ignore' });
+    child_process.execSync('git config user.name "Test Runner"', { cwd: baseDir, stdio: 'ignore' });
+    fs.writeFileSync(path.join(baseDir, 'package.json'), JSON.stringify({ version: '1.0.0' }), 'utf8');
+    child_process.execSync('git add . && git commit -m "init"', { cwd: baseDir, stdio: 'ignore' });
+
+    const steps: string[] = [];
+    const res = await runUpgrade({
+      targetDir: baseDir,
+      skipPull: true,
+      skipTypecheck: true,
+      skipBuild: true,
+      skipRestart: true,
+      skipHealthProbe: true,
+      onProgress: (step, total, msg) => {
+        steps.push(`[${step}/${total}] ${msg}`);
+      },
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(steps.length, 6);
+    // 必须识别为单目录环境并跳过外部目录同步
+    assert.ok(steps[3].includes('单目录生产环境'));
+    assert.ok(steps[3].includes('跳过外部目录同步'));
+  } finally {
+    fs.rmSync(baseDir, { recursive: true, force: true });
   }
 });
