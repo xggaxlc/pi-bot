@@ -1958,3 +1958,25 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 
 
+
+---
+
+## D106 · 2026-11-08 · 侧边栏未读：服务端只出序号，已读水线只存浏览器
+
+### 背景
+侧边栏看不出「哪些 Bot 有新消息」。SSE 是 per-conversation（`/api/events?conversationId=…` 且按 `data.conversationId` 过滤），`/api/threads` 只有线程索引、`botStatuses()` 只有 `idle|busy`，都推不出未读；纯前端因此不可能知道别的 Bot 有没有新消息。
+
+### 决定
+1. 后端新增**只读**聚合接口 `GET /api/unread`：`Platform.dmActivities()` 遍历未归档的 DM，用 `conversation.entries({order:'descending'}, 30)` 取最近 30 个 entry 的 id，返回 `{ botId, conversationId, latestSeq, recentSeqs }`。单个会话读失败只 `warn` 跳过，不拖垮整个接口。
+2. **服务端不持久化任何已读状态**。已读水线（该 Bot 在本窗口已看到的最大 seq）存在浏览器 `localStorage` 的 `pibot:last_read_watermarks`，实现见 `web/src/lib/unread.ts`（纯函数，零 React/DOM 依赖）。
+3. 计数是「最近 30 个 entry 里大于水线的个数」，上限 30，UI 显示 `30+`；`latestSeq > 水线` 但窗口内全部已读时兜底返回 1 —— 保证「有新消息一定有标记」。
+4. 拉取节奏：前端 15 秒轮询（`document.visibilityState === 'visible'` 时才拉）+ SSE 的 `task` / `global` 事件 800ms 去抖补拉；当前打开的 Bot 恒为 0，切 Bot / 会话就绪时立刻把它的水线推到最新，不等下一轮。
+
+### 理由
+「已读」是每窗口本地事实（多标签页、多设备各不相同），服务端记账要么写库、要么按连接维护状态，成本远高于收益；用户的要求是「至少有标记」，精确计数是加分项。只读最近 30 条把单次请求压成常数级，不扫历史。
+
+### 已知不精确（接受）
+计数单位是 **entry**，不是「用户可见气泡」：一次回答、一次工具调用、一次内部 run 都是 entry，所以条数会偏大；未读判定只在打开该 Bot 的那个窗口推进水线，其它窗口/设备会各自显示自己的未读。
+
+### 推翻
+无（新增能力）。会话级 SSE 无法跨 Bot 判定未读这一前提被固定下来，以后不要试图在前端「猜」别的 Bot 有没有新消息。

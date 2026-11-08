@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { Hint } from './Tooltip';
+import { UNREAD_COUNT_CAP } from '../lib/unread';
 
 interface SidebarProps {
   version?: string;
@@ -31,6 +32,8 @@ interface SidebarProps {
   /** 有 `running` 任务的 Bot（从任务列表派生，比 `botStatuses` 快照更实时）。 */
   runningBotIds?: Set<string>;
   isLiveRunning?: boolean;
+  /** 每个 Bot 的未读条数；当前打开的 Bot 恒为 0。缺失即视为无未读。 */
+  unreadByBot?: Record<string, number>;
   approvals?: ApprovalRequest[];
   schedules?: ScheduledTask[];
   mobileOpen?: boolean;
@@ -56,6 +59,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   botStatuses = {},
   runningBotIds = new Set<string>(),
   isLiveRunning = false,
+  unreadByBot = {},
   approvals = [],
   schedules = [],
   mobileOpen = false,
@@ -133,6 +137,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const renderBotItem = (bot: BotConfig) => {
     const isActive = bot.id === activeBotId;
     const running = isBotActive(bot.id);
+    const unread = isActive ? 0 : Math.max(0, Math.floor(unreadByBot[bot.id] ?? 0));
+    const unreadLabel = `${unread >= UNREAD_COUNT_CAP ? `${UNREAD_COUNT_CAP}+` : unread} 条未读`;
 
     const pendingApprovalsCount = pendingApprovalsByBotId.get(bot.id) ?? 0;
     const botSchedules = schedulesByBotId.get(bot.id) ?? [];
@@ -167,6 +173,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="flex-1 min-w-0">
             <div className="text-xs font-medium flex min-w-0 items-center gap-1.5">
               <span className="min-w-0 truncate">{bot.name}</span>
+              {unread > 0 && (
+                // 只靠颜色不行：`aria-label` 把条数说出来，读到红色也读得到数字。
+                <span
+                  role="status"
+                  aria-label={unreadLabel}
+                  title={unreadLabel}
+                  className="min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] font-semibold leading-4 text-center tabular-nums shrink-0"
+                >
+                  {unread >= UNREAD_COUNT_CAP ? `${UNREAD_COUNT_CAP}+` : unread}
+                </span>
+              )}
               {running && (
                 <span className="relative flex h-2 w-2 flex-shrink-0">
                   <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>

@@ -21,6 +21,7 @@ import {
   type ScheduleDraftPayload,
 } from './lib/api';
 import { classifyFile, displayMessage } from './lib/attachments';
+import { markWatermark, readWatermarks, unreadCount, writeWatermarks } from './lib/unread';
 import {
   BotAvatar,
   BotConfig,
@@ -66,6 +67,14 @@ const DEFAULT_COMPACTION: CompactionPolicy = {
   backgroundTokens: 32768,
 };
 
+/** `/api/unread` 的一行：某个 Bot 的 DM 最近 30 条 entry 的 seq（倒序）。 */
+type UnreadActivity = { botId: string; conversationId: string; latestSeq: number; recentSeqs: number[] };
+
+/** 侧边栏未读数轮询间隔：15 秒够快，也不会让 10 个 Bot 的窗口各打一堆请求。 */
+const UNREAD_POLL_MS = 15_000;
+/** SSE 的 `task` / `global` 事件后补拉未读的去抖延迟（一次操作常连着几条事件）。 */
+const UNREAD_SSE_DEBOUNCE_MS = 800;
+
 export default function App() {
   const [bots, setBots] = useState<BotConfig[]>([]);
   const [groups, setGroups] = useState<BotGroup[]>([]);
@@ -87,6 +96,8 @@ export default function App() {
   const [focusSchedulesSeq, setFocusSchedulesSeq] = useState(0);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  /** 侧边栏每个 Bot 的未读条数（当前打开的 Bot 恒为 0）。 */
+  const [unreadByBot, setUnreadByBot] = useState<Record<string, number>>({});
   
   // 弹窗状态
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -112,6 +123,74 @@ export default function App() {
   useEffect(() => {
     botsRef.current = bots;
   }, [bots]);
+
+  // ---------------------------------------------------------------- unread
+  // 侧边栏未读：服务端只给「每个 Bot 的 DM 最近 entry seq」（`/api/unread`），已读水线只存在浏览器本地。
+  // 当前打开的 Bot 的消息就在眼前，所以它恒为 0，每次拉取顺手把它的水线推到最新。
+  const activeBotIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    activeBotIdRef.current = activeBotId;
+  }, [activeBotId]);
+
+  /** 最近一次拿到的活动数据。切 Bot 时用它立刻推水线，不用等下一轮轮询。 */
+  const activitiesRef = useRef<Record<string, UnreadActivity>>({});
+
+  const refreshUnread = useCallback(async () => {
+    try {
+      const data = await api<{ bots: UnreadActivity[] }>('/api/unread');
+      const list = data?.bots ?? [];
+      const activities: Record<string, UnreadActivity> = {};
+      for (const item of list) activities[item.botId] = item;
+      activitiesRef.current = activities;
+
+      // 本窗口第一次见到某个 Bot（还没有它的水线）就把现有历史当已读：否则换一个浏览器打开，
+      // 每个没打开过的 Bot 都挂一个「30+」，这个标记就没意义了。
+      const marks = readWatermarks();
+      let seeded = false;
+      for (const item of list) {
+        if (!(item.botId in marks)) {
+          marks[item.botId] = item.latestSeq;
+          seeded = true;
+        }
+      }
+      if (seeded) writeWatermarks(marks);
+
+      const current = activeBotIdRef.current;
+      const next: Record<string, number> = {};
+      for (const item of list) {
+        if (item.botId === current) {
+          markWatermark(item.botId, item.latestSeq);
+          next[item.botId] = 0;
+          continue;
+        }
+        next[item.botId] = unreadCount(item, marks[item.botId]);
+      }
+      setUnreadByBot(next);
+    } catch (err) {
+      // 未读只是提示：拉不到就保持上一次的数字，不打扰用户。
+      console.error('Failed to load unread badges:', err);
+    }
+  }, []);
+
+  // 轮询：页面可见时才拉（切后台不浪费请求），卸载时清掉 interval。
+  useEffect(() => {
+    const tick = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      void refreshUnread();
+    };
+    tick();
+    const timer = setInterval(tick, UNREAD_POLL_MS);
+    return () => clearInterval(timer);
+  }, [refreshUnread]);
+
+  // 切 Bot / 会话就绪：立刻把该 Bot 的水线推到它当前的最新 seq 并清零徽标。
+  // 红点要毫秒级消退，不能等下一轮 15 秒的轮询。
+  useEffect(() => {
+    if (!activeBotId || !conversationId) return;
+    const activity = activitiesRef.current[activeBotId];
+    if (activity && activity.latestSeq > 0) markWatermark(activeBotId, activity.latestSeq);
+    setUnreadByBot((prev) => (prev[activeBotId] ? { ...prev, [activeBotId]: 0 } : prev));
+  }, [activeBotId, conversationId]);
 
   // 1. 初始化平台元数据
   const loadBootstrap = useCallback(async () => {
@@ -314,8 +393,20 @@ export default function App() {
       }
     });
 
+    // 别的 Bot 的新消息不会从这条 per-conversation 的 SSE 里来 —— 它只带当前会话。所以事件只能当"有东西变了"
+    // 的提示，去补拉一次未读聚合；去抖，避免一次操作连着几条事件打爆接口。
+    let unreadTimer: ReturnType<typeof setTimeout> | undefined;
+    const refreshUnreadSoon = () => {
+      if (unreadTimer) return;
+      unreadTimer = setTimeout(() => {
+        unreadTimer = undefined;
+        void refreshUnread();
+      }, UNREAD_SSE_DEBOUNCE_MS);
+    };
+
     es.addEventListener('task', () => {
       loadTasksAndApprovals();
+      refreshUnreadSoon();
     });
 
     es.addEventListener('approval', () => {
@@ -358,6 +449,8 @@ export default function App() {
         // 不用按 `what` 分流：bootstrap 一次带回 bots / groups / statuses / settings.compaction，
         // 比按类别维护「哪条事件刷新哪块状态」的映射更不容易漏（settings 也在这里面）。
         void loadBootstrapRef.current();
+        // 别的窗口改了 Bot / 群组：未读表也跟着重算（新 Bot 的首次水线、删掉的 Bot 的残留键）。
+        refreshUnreadSoon();
       }, 250);
     });
 
@@ -375,10 +468,11 @@ export default function App() {
 
     return () => {
       if (bootstrapTimer) clearTimeout(bootstrapTimer);
+      if (unreadTimer) clearTimeout(unreadTimer);
       es.close();
       eventSourceRef.current = null;
     };
-  }, [conversationId, loadTasksAndApprovals]);
+  }, [conversationId, loadTasksAndApprovals, refreshUnread]);
 
   // 发送消息
   const handleSendMessage = async (text: string, mode?: SendMode, files?: File[]) => {
@@ -853,6 +947,7 @@ export default function App() {
           botStatuses={botStatuses}
           runningBotIds={runningBotIds}
           isLiveRunning={Boolean(liveState?.running)}
+          unreadByBot={unreadByBot}
           approvals={approvals}
           schedules={schedules}
           mobileOpen={mobileMenuOpen}

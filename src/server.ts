@@ -918,6 +918,13 @@ app.get('/api/threads', async (c) => {
   return c.json(threads);
 });
 
+/**
+ * Sidebar unread badges: the newest entry seq of every bot's DM. The watermark that turns these numbers into a count
+ * lives in the browser (localStorage) — the server keeps no read state, which is what makes this endpoint a pure
+ * read. Polled from the sidebar alone; the per-conversation SSE cannot tell a window about other bots' messages.
+ */
+app.get('/api/unread', async (c) => c.json({ bots: await platform.dmActivities() }));
+
 app.get('/api/threads/:conversationId', async (c) => {
   const conversationId = c.req.param('conversationId');
   // `?taskId=` narrows the read to one board task's interval: tasks run inside the bot's own dm, so the

@@ -801,6 +801,38 @@ export class Platform {
     return botId ? threads.filter((thread) => thread.botId === botId) : threads;
   }
 
+  /**
+   * Entry seqs a sidebar unread badge needs, per bot: the newest `limit` entry ids of its DM conversation, newest
+   * first. The watermark lives in the browser (localStorage) and this reads nothing but entry ids, so the call is
+   * read-only and cheap — no history scan, no per-bot state.
+   *
+   * `latestSeq` is what the badge's "anything new?" test compares against the watermark, and `recentSeqs` is what
+   * the count comes from. They can disagree (all recent entries are older than the watermark while an even newer one
+   * exists outside the window), which is why the caller falls back to 1 instead of hiding the badge.
+   */
+  async dmActivities(
+    limit = 30,
+  ): Promise<Array<{ botId: string; conversationId: string; latestSeq: number; recentSeqs: number[] }>> {
+    const threads = (await this.listThreads()).filter((thread) => !thread.archived);
+    const results = await Promise.all(
+      threads.map(async (thread) => {
+        const activity = { botId: thread.botId, conversationId: thread.conversationId, latestSeq: 0, recentSeqs: [] as number[] };
+        try {
+          const conversation = await this.harness.conversation(conversationIdOf(thread.conversationId), ctx);
+          if (!conversation) return activity;
+          const page = await conversation.entries({ order: 'descending' }, limit, undefined, ctx);
+          activity.recentSeqs = page.items.map((record) => Number(record.id));
+          activity.latestSeq = activity.recentSeqs[0] ?? 0;
+        } catch (error) {
+          // One unreadable conversation must not take the whole sidebar down: the others still get badges.
+          log.warn(`reading recent entries of ${thread.conversationId} for unread badges failed`, error);
+        }
+        return activity;
+      }),
+    );
+    return results;
+  }
+
   async archiveThread(conversationId: string, archived: boolean): Promise<void> {
     await this.threads.markArchived(conversationId, archived);
   }
