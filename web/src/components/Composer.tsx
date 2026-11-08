@@ -8,6 +8,73 @@ import { Hint } from './Tooltip';
 const MIN_HEIGHT = 38;
 const MAX_HEIGHT = 180;
 
+/**
+ * 检测当前运行环境是否为触摸设备（如移动端手机、平板）。
+ * 依据标准 Web API：
+ * 1. window 中存在 ontouchstart
+ * 2. navigator.maxTouchPoints > 0
+ * 3. 匹配媒体查询 (pointer: coarse)
+ */
+export function isTouchDevice(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  return (
+    'ontouchstart' in window ||
+    (typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 0) ||
+    (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches)
+  );
+}
+
+export type ComposerActionState =
+  | 'idle'
+  | 'running-empty'
+  | 'running-with-content';
+
+/**
+ * 操作区三态状态机：
+ * - idle: Bot 空闲（状态 A）
+ * - running-empty: Bot 运行中且输入框无内容（状态 B）
+ * - running-with-content: Bot 运行中且输入框有内容（状态 C）
+ */
+export function getComposerActionState(
+  running: boolean,
+  hasContent: boolean,
+): ComposerActionState {
+  if (!running) return 'idle';
+  return hasContent ? 'running-with-content' : 'running-empty';
+}
+
+export interface EnterKeyDecisionParams {
+  isTouch: boolean;
+  shiftKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  isComposing: boolean;
+  keyCode?: number;
+}
+
+export type EnterKeyAction = 'send' | 'newline' | 'ignore';
+
+/**
+ * Enter 按键行为决策：
+ * - 触摸/移动设备放行默认换行（newline），依靠发送按钮发送
+ * - 桌面端 Shift+Enter 换行（newline）
+ * - 桌面端 IME 选词中忽略（ignore）
+ * - 桌面端 Enter / Ctrl+Enter / Cmd+Enter 发送（send）
+ */
+export function decideEnterKeyAction(params: EnterKeyDecisionParams): EnterKeyAction {
+  // 触摸设备（手机、平板等）放行 Enter 默认行为插入换行，依靠右下角按钮发送
+  if (params.isTouch) return 'newline';
+
+  const modifier = params.metaKey || params.ctrlKey;
+  // 桌面端 Shift+Enter 换行。带 Ctrl/Cmd 的组合键仍是发送。
+  if (params.shiftKey && !modifier) return 'newline';
+
+  // 中文等输入法用 Enter 确认选词，这时不能把半截文字发出去。
+  if (params.isComposing || params.keyCode === 229) return 'ignore';
+
+  return 'send';
+}
+
 interface ComposerProps {
   /** 没有 activeBot 时：发送按钮不生效（输入框仍可打字，与旧实现一致）。 */
   disabled?: boolean;
@@ -104,13 +171,19 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key !== 'Enter') return;
-    const modifier = e.metaKey || e.ctrlKey;
-    // Shift+Enter 换行。带 Ctrl/Cmd 的组合键仍是发送。
-    if (e.shiftKey && !modifier) return;
+    const action = decideEnterKeyAction({
+      isTouch: isTouchDevice(),
+      shiftKey: e.shiftKey,
+      ctrlKey: e.ctrlKey,
+      metaKey: e.metaKey,
+      isComposing: e.nativeEvent.isComposing,
+      keyCode: e.keyCode,
+    });
+    if (action === 'newline') return;
     e.preventDefault();
-    // 中文等输入法用 Enter 确认选词，这时不能把半截文字发出去。
-    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-    void submit();
+    if (action === 'send') {
+      void submit(running ? 'followUp' : undefined);
+    }
   };
 
   const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -207,7 +280,26 @@ export const Composer: React.FC<ComposerProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 flex-shrink-0">
-          {running ? (
+          {!running ? (
+            /* 状态 A：Bot 空闲（!running）：单一发送按钮（有文本时绿色高亮，空时灰色不可点） */
+            <Hint label="发送">
+              <button
+                type="button"
+                onClick={() => void submit()}
+                disabled={!hasContent || sending}
+                aria-label="发送"
+                className={`w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all ${
+                  hasContent && !sending
+                    ? 'bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white shadow-xs cursor-pointer'
+                    : 'bg-zinc-100 text-zinc-300 cursor-not-allowed'
+                }`}
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span className="sr-only">发送</span>
+              </button>
+            </Hint>
+          ) : !hasContent ? (
+            /* 状态 B：Bot 运行中且输入框无内容（running && !hasContent）：单一【停止生成】按钮（黑色/深灰底色圆形，居右，点击终止当前轮次） */
             <Hint label="停止生成">
               <button
                 type="button"
@@ -220,21 +312,38 @@ export const Composer: React.FC<ComposerProps> = ({
               </button>
             </Hint>
           ) : (
-            <Hint label="发送">
-              <button
-                type="button"
-                onClick={() => void submit()}
-                disabled={!hasContent || sending}
-                className={`w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all ${
-                  hasContent && !sending
-                    ? 'bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white shadow-xs cursor-pointer'
-                    : 'bg-zinc-100 text-zinc-300 cursor-not-allowed'
-                }`}
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span className="sr-only">发送</span>
-              </button>
-            </Hint>
+            /* 状态 C：Bot 运行中且用户输入了内容（running && hasContent）：双按钮并存，权责分明 */
+            <>
+              {/* 辅助按钮：【停止生成】（中性浅灰，随时可叫停） */}
+              <Hint label="停止生成">
+                <button
+                  type="button"
+                  onClick={() => void onAbort?.()}
+                  aria-label="停止生成"
+                  className="w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all bg-zinc-100 hover:bg-zinc-200 active:bg-zinc-300 text-zinc-700 cursor-pointer"
+                >
+                  <Square className="w-3 h-3 fill-current" />
+                  <span className="sr-only">停止生成</span>
+                </button>
+              </Hint>
+              {/* 主操作按钮：【排队发送】（醒目琥珀色，带提示“加入排队”，点击入队绝不掐死当前 Bot） */}
+              <Hint label="加入排队">
+                <button
+                  type="button"
+                  onClick={() => void submit('followUp')}
+                  disabled={sending}
+                  aria-label="加入排队"
+                  className={`w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all ${
+                    sending
+                      ? 'bg-amber-300 text-white cursor-not-allowed'
+                      : 'bg-amber-500 hover:bg-amber-600 active:bg-amber-700 text-white shadow-xs cursor-pointer'
+                  }`}
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span className="sr-only">加入排队</span>
+                </button>
+              </Hint>
+            </>
           )}
         </div>
       </div>
