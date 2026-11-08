@@ -495,3 +495,123 @@ test('REST API: /api/mcp routes perform query, upsert, test, and delete', async 
   });
   assert.equal(repeatDelete.status, 404);
 });
+
+test('MCP resilience: handles large payloads, process crash/SIGKILL, and clean recovery', async () => {
+  // 1. Create a specialized mock MCP server for resilience & edge testing
+  const crashServerPath = path.join(testDir, 'mock-mcp-server-crash.mjs');
+  const crashServerCode = `
+import readline from "node:readline";
+
+const rl = readline.createInterface({
+  input: process.stdin,
+  output: process.stdout,
+  terminal: false,
+});
+
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  let msg;
+  try {
+    msg = JSON.parse(line);
+  } catch {
+    return;
+  }
+
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: "2024-11-05",
+        capabilities: { tools: {} },
+        serverInfo: { name: "mock-resilience-server", version: "1.0.0" }
+      }
+    }) + "\\n");
+  } else if (msg.method === "tools/list") {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        tools: [
+          {
+            name: "echo_large",
+            description: "Returns large text payload",
+            inputSchema: {
+              type: "object",
+              properties: {
+                kb: { type: "number", description: "Payload size in KB" }
+              }
+            }
+          },
+          {
+            name: "self_crash",
+            description: "Intentionally exits process with code 42",
+            inputSchema: { type: "object", properties: {} }
+          }
+        ]
+      }
+    }) + "\\n");
+  } else if (msg.method === "tools/call") {
+    const { name, arguments: args } = msg.params;
+    if (name === "echo_large") {
+      const kb = Number(args?.kb) || 512;
+      const bigText = "X".repeat(kb * 1024);
+      process.stdout.write(JSON.stringify({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: {
+          content: [{ type: "text", text: bigText }]
+        }
+      }) + "\\n");
+    } else if (name === "self_crash") {
+      // Intentionally terminate the process mid-call
+      process.exit(42);
+    }
+  }
+});
+`;
+  fs.writeFileSync(crashServerPath, crashServerCode);
+
+  // 2. Upsert the resilience server
+  const upsertStatus = await upsertMcpServer('resilience_srv', {
+    command: 'node',
+    args: [crashServerPath],
+  });
+  assert.equal(upsertStatus.connected, true);
+  assert.equal(upsertStatus.tools.length, 2);
+
+  // 3. Test 1MB large payload transfer
+  const largeTool = mcpTools.find((t) => t.name === 'mcp_resilience_srv_echo_large');
+  assert.ok(largeTool);
+  const largeRes = await (largeTool as any).execute({ kb: 1024 });
+  assert.equal(largeRes.isError, false);
+  assert.ok(largeRes.output && largeRes.output[0].text);
+  assert.equal(largeRes.output[0].text.length, 1024 * 1024);
+
+  // 4. Test intentional process crash mid-tool execution
+  const crashTool = mcpTools.find((t) => t.name === 'mcp_resilience_srv_self_crash');
+  assert.ok(crashTool);
+  const crashRes = await (crashTool as any).execute({});
+  assert.equal(crashRes.isError, true);
+  assert.ok(crashRes.output[0].text.includes('MCP tool error'));
+
+  // 5. Recovery test: testMcpServer reconnects and restarts the process automatically
+  const recoveryRes = await testMcpServer('resilience_srv');
+  assert.equal(recoveryRes.ok, true);
+  assert.equal(recoveryRes.status.connected, true);
+  assert.equal(recoveryRes.status.tools.length, 2);
+
+  // 6. Test invalid crashing command does not cause uncaught crash
+  const failingCmdStatus = await upsertMcpServer('failing_srv', {
+    command: 'node',
+    args: ['-e', 'process.exit(1)'],
+  });
+  assert.equal(failingCmdStatus.connected, false);
+  assert.ok(failingCmdStatus.error);
+
+  // 7. Cleanup both test servers cleanly
+  await removeMcpServer('resilience_srv');
+  await removeMcpServer('failing_srv');
+  assert.equal(mcpTools.some((t) => t.name.startsWith('mcp_resilience_srv_')), false);
+  assert.equal(mcpTools.some((t) => t.name.startsWith('mcp_failing_srv_')), false);
+});
