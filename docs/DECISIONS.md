@@ -1758,6 +1758,24 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 ---
 
+## D104 · 2026-11-08 · 模型多模态 Vision 字段自动识别、深度合并与纯图片气泡脱敏
+
+### 背景
+1. 底座 pi-ai 的 `downgradeUnsupportedImages()` 严格依赖 `model.input` 是否包含 `'image'`；原 `extractModelsFromResponse` 从未解析上游多模态字段，导致导入的模型全部丢失视觉能力并被降级为文本占位符 `(image omitted: model does not support images)`；且 `saveProvider` 采用全量覆盖，每次 UI 保存都会抹去手动配置的 `input`；
+2. 当用户单发图片未输入正文时，`live-view.ts` 错误触发回退读取 `message.content`，导致注入给 LLM 的系统指引和磁盘路径（`[来自系统真实用户本人]：这些文件已经在磁盘上...`）泄漏并渲染到了前端黑底用户气泡中。
+
+### 决定
+1. **多模态 input 字段自动化挖掘与回显（`src/domain/providers.ts`）**：
+   - 识别上游 `architecture.input_modalities`、`capabilities.vision`、`modalities` 等字段，命中时自动注入 `input: ['text', 'image']`；
+   - 前端 `EditProviderModal` 增加“支持图片/视觉 (Vision)”开关，自动回显并支持手动自由配置；
+2. **Provider 模型保存增量深度合并**：
+   - `saveProvider` 按模型 `id` 增量合并，严格保留未提交的 `input`、`cost`、`compat`，彻底杜绝 UI 保存抹平已有配置；
+3. **纯图片消息气泡脱敏**：
+   - `live-view.ts` 与 `ChatMessageList.tsx` 引入 `cleanUserMessageText`，彻底剥离 `[来自系统真实用户本人]：` 与 `ATTACHMENT_NOTE_MARK`；
+   - 单发图片时 `text` 清洗为 `""`，前端仅渲染图片卡片，绝不渲染黑底幽灵空文字气泡。
+
+---
+
 ## D103 · 2026-11-08 · 彻底消除关闭思考时的幽灵空行与流式双重回复提示
 
 ### 背景
