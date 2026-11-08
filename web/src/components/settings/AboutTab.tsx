@@ -451,47 +451,50 @@ export const AboutTab: React.FC = () => {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
           {/* 端口与 PID */}
-          <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/60 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-zinc-500 shrink-0 whitespace-nowrap">
-              <Network className="w-4 h-4 shrink-0" />
-              <span>监听端口 / PID</span>
+          <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/60 space-y-1">
+            <div className="flex items-center justify-between text-[11px] text-zinc-500 font-medium">
+              <span className="flex items-center gap-1.5">
+                <Network className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                监听端口 / PID
+              </span>
             </div>
-            <div className="font-mono font-medium text-zinc-800 whitespace-nowrap text-right">
+            <div className="font-mono text-xs font-semibold text-zinc-900 tracking-tight break-all select-all">
               :{versionInfo?.port ?? 3210} / PID {versionInfo?.pid ?? '-'}
             </div>
           </div>
 
           {/* 运行时间 */}
-          <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/60 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-zinc-500 shrink-0 whitespace-nowrap">
-              <Clock className="w-4 h-4 shrink-0" />
-              <span>运行时间</span>
+          <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/60 space-y-1">
+            <div className="flex items-center justify-between text-[11px] text-zinc-500 font-medium">
+              <span className="flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                运行时间
+              </span>
             </div>
-            <div className="font-medium text-zinc-800 whitespace-nowrap text-right">
+            <div className="font-mono text-xs font-semibold text-zinc-900 tracking-tight break-all select-all">
               {versionInfo?.uptimeFormatted || '刚刚启动'}
             </div>
           </div>
 
-          {/* Node 引擎 */}
-          <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/60 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-zinc-500 shrink-0 whitespace-nowrap">
-              <Cpu className="w-4 h-4 shrink-0" />
-              <span>Node.js 环境</span>
+          {/* Node.js 运行时 */}
+          <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/60 space-y-1">
+            <div className="flex items-center justify-between text-[11px] text-zinc-500 font-medium">
+              <span className="flex items-center gap-1.5">
+                <Cpu className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                Node.js 运行时
+              </span>
             </div>
-            <div className="font-mono font-medium text-zinc-800 whitespace-nowrap text-right">
+            <div className="font-mono text-xs font-semibold text-zinc-900 tracking-tight break-all select-all">
               {versionInfo?.nodeVersion || '-'} ({versionInfo?.platform ?? '-'}-{versionInfo?.arch ?? '-'})
             </div>
           </div>
 
-          {/* Git Commit */}
-          <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/60 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-zinc-500 shrink-0 whitespace-nowrap">
-              <GitCommit className="w-4 h-4 shrink-0" />
-              <span>当前提交 (Commit)</span>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap text-right">
-              <span className="font-mono font-medium text-zinc-800 whitespace-nowrap">
-                {versionInfo?.commit ?? 'unknown'}
+          {/* 当前提交 (Commit) */}
+          <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/60 space-y-1">
+            <div className="flex items-center justify-between text-[11px] text-zinc-500 font-medium">
+              <span className="flex items-center gap-1.5">
+                <GitCommit className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                当前提交 (Commit)
               </span>
               {versionInfo?.commit && (
                 <button
@@ -504,17 +507,17 @@ export const AboutTab: React.FC = () => {
                 </button>
               )}
             </div>
+            <div className="font-mono text-xs font-semibold text-zinc-900 tracking-tight break-all select-all">
+              {versionInfo?.commit ?? 'unknown'}
+            </div>
           </div>
 
-          {/* 数据目录 (跨 2 列) */}
-          <div className="sm:col-span-2 p-3 rounded-xl bg-zinc-50 border border-zinc-200/60 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-zinc-500 shrink-0 whitespace-nowrap">
-              <HardDrive className="w-4 h-4 shrink-0" />
-              <span>数据持久化目录</span>
-            </div>
-            <div className="flex items-center gap-1.5 min-w-0 max-w-[60%] justify-end">
-              <span className="font-mono text-[11px] text-zinc-700 truncate" title={versionInfo?.dataDir}>
-                {versionInfo?.dataDir || '~/.pi-bot'}
+          {/* 数据持久化目录 (跨 2 列) */}
+          <div className="sm:col-span-2 p-3 rounded-xl bg-zinc-50 border border-zinc-200/60 space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] text-zinc-500 font-medium">
+              <span className="flex items-center gap-1.5">
+                <HardDrive className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                数据持久化目录 (PI_BOT_DATA)
               </span>
               {versionInfo?.dataDir && (
                 <button
@@ -526,6 +529,9 @@ export const AboutTab: React.FC = () => {
                   {copiedKey === 'dataDir' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
                 </button>
               )}
+            </div>
+            <div className="bg-white px-2.5 py-1.5 rounded-lg border border-zinc-200/60 font-mono text-xs text-zinc-800 break-all select-all">
+              {versionInfo?.dataDir || '~/.pi-bot'}
             </div>
           </div>
         </div>
