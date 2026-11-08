@@ -12,6 +12,9 @@ export function resolveRemoteEnvironment(machine: string): RemoteEnvironmentConf
     const candidateList = candidates.length > 0 ? candidates.join(', ') : '（暂无已配置的远程机器）';
     throw new Error(`未找到远程机器环境 "${machine}"。当前已配置的可用候选机器：${candidateList}`);
   }
+  if (env.enabled === false) {
+    throw new Error(`远程机器环境 "${machine}" 已停用`);
+  }
   return env;
 }
 

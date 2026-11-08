@@ -19,8 +19,12 @@ const {
   deleteEnvironment,
   listEnvironments,
   expandHome,
+  detectDefaultIdentityFile,
+  parseLocalSshConfig,
 } = await import('../src/domain/environments.js');
 const { EnvironmentsPool } = await import('../src/runtime/environments-pool.js');
+const { renderRemoteEnvironmentsPrompt } = await import('../src/runtime/threads.js');
+const { resolveRemoteEnvironment } = await import('../src/plugins/remote-tools.js');
 
 after(async () => {
   await platform.stop();
@@ -416,4 +420,222 @@ test('HTTP Routes: scan, accept, forget, and probe endpoints handle errors and 4
   assert.ok(probeRes.status === 400 || probeRes.status === 409);
   const probeData = await probeRes.json();
   assert.ok(probeData.error);
+});
+
+test('parseLocalSshConfig: parses various ssh config formats and filters wildcards', () => {
+  const tempConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-ssh-config-test-'));
+  const configPath = path.join(tempConfigDir, 'config');
+
+  try {
+    // 1. Non-existent file returns [] safely
+    const emptyResult = parseLocalSshConfig(path.join(tempConfigDir, 'does-not-exist'));
+    assert.deepEqual(emptyResult, []);
+
+    // 2. Complex realistic SSH config with comments, tabs, case-insensitivity, quotes, wildcards
+    const configContent = `
+# Global configuration comment
+ServerAliveInterval 60
+
+Host dev-box
+    HostName 10.0.0.1
+    User ubuntu
+    Port 2222
+    IdentityFile ~/.ssh/custom_id_rsa
+
+# Wildcard block should be completely ignored
+Host *
+    ForwardAgent no
+    ServerAliveCountMax 3
+
+Host *.internal-cloud.lan
+    User devops
+
+Host node-tab
+\tHostName\t10.0.0.2
+\tUSER\tadmin
+\tPORT\t2202
+
+Host my-quoted-box
+    HostName "192.168.1.100"
+    IdentityFile "~/.ssh/id_ed25519"
+    # Multiple identity files: first wins
+    IdentityFile ~/.ssh/second_key
+
+Host fallback-alias-box
+    # No HostName, should fallback to alias
+    # No User, should fallback to root
+    # No Port, should default to 22
+
+Host multi-alias-1 multi-alias-2 *.skip-this
+    HostName cluster.local
+    User clusteruser
+    Port 8022
+`;
+    fs.writeFileSync(configPath, configContent, 'utf-8');
+
+    const hosts = parseLocalSshConfig(configPath);
+    assert.ok(Array.isArray(hosts));
+    assert.equal(hosts.length, 6);
+
+    // dev-box
+    const devBox = hosts.find((h) => h.alias === 'dev-box');
+    assert.ok(devBox);
+    assert.equal(devBox.host, '10.0.0.1');
+    assert.equal(devBox.user, 'ubuntu');
+    assert.equal(devBox.port, 2222);
+    assert.equal(devBox.identityFile, '~/.ssh/custom_id_rsa');
+
+    // node-tab
+    const nodeTab = hosts.find((h) => h.alias === 'node-tab');
+    assert.ok(nodeTab);
+    assert.equal(nodeTab.host, '10.0.0.2');
+    assert.equal(nodeTab.user, 'admin');
+    assert.equal(nodeTab.port, 2202);
+
+    // my-quoted-box
+    const quotedBox = hosts.find((h) => h.alias === 'my-quoted-box');
+    assert.ok(quotedBox);
+    assert.equal(quotedBox.host, '192.168.1.100');
+    assert.equal(quotedBox.identityFile, '~/.ssh/id_ed25519');
+
+    // fallback-alias-box
+    const fallbackBox = hosts.find((h) => h.alias === 'fallback-alias-box');
+    assert.ok(fallbackBox);
+    assert.equal(fallbackBox.host, 'fallback-alias-box');
+    assert.equal(fallbackBox.user, 'root');
+    assert.equal(fallbackBox.port, 22);
+
+    // multi-alias
+    const multi1 = hosts.find((h) => h.alias === 'multi-alias-1');
+    const multi2 = hosts.find((h) => h.alias === 'multi-alias-2');
+    assert.ok(multi1);
+    assert.ok(multi2);
+    assert.equal(multi1.host, 'cluster.local');
+    assert.equal(multi2.host, 'cluster.local');
+    assert.equal(multi1.port, 8022);
+
+    // Wildcards should not exist
+    assert.equal(hosts.find((h) => h.alias === '*'), undefined);
+    assert.equal(hosts.find((h) => h.alias.includes('*')), undefined);
+  } finally {
+    fs.rmSync(tempConfigDir, { recursive: true, force: true });
+  }
+});
+
+test('detectDefaultIdentityFile: detects default keys with ed25519 -> rsa -> ecdsa priority', () => {
+  const tempSshDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-ssh-key-test-'));
+
+  try {
+    // 1. Empty directory -> undefined
+    assert.equal(detectDefaultIdentityFile(tempSshDir), undefined);
+
+    // 2. Only id_ecdsa exists
+    fs.writeFileSync(path.join(tempSshDir, 'id_ecdsa'), 'mock-ecdsa-key');
+    assert.equal(detectDefaultIdentityFile(tempSshDir), '~/.ssh/id_ecdsa');
+
+    // 3. id_rsa added -> id_rsa has higher priority than id_ecdsa
+    fs.writeFileSync(path.join(tempSshDir, 'id_rsa'), 'mock-rsa-key');
+    assert.equal(detectDefaultIdentityFile(tempSshDir), '~/.ssh/id_rsa');
+
+    // 4. id_ed25519 added -> highest priority
+    fs.writeFileSync(path.join(tempSshDir, 'id_ed25519'), 'mock-ed25519-key');
+    assert.equal(detectDefaultIdentityFile(tempSshDir), '~/.ssh/id_ed25519');
+
+    // 5. If it is a directory instead of file, it should be ignored
+    const subDir = path.join(tempSshDir, 'sub-test');
+    fs.mkdirSync(subDir);
+    fs.mkdirSync(path.join(subDir, 'id_ed25519'));
+    assert.equal(detectDefaultIdentityFile(subDir), undefined);
+  } finally {
+    fs.rmSync(tempSshDir, { recursive: true, force: true });
+  }
+});
+
+test('RemoteEnvironment enabled status: defaults to true, validates, filters prompt, blocks execution and probe', async () => {
+  // 1. Validation of enabled field
+  assert.throws(
+    () =>
+      validateEnvironmentConfig({
+        id: 'bad-enabled',
+        name: 'Bad Enabled',
+        host: '1.2.3.4',
+        user: 'root',
+        cwd: '/root',
+        enabled: 'not-a-boolean' as any,
+      }),
+    /机器启用状态 \(enabled\) 必须是布尔值/,
+  );
+
+  // 2. Upsert defaults enabled to true
+  const enabledEnv = upsertEnvironment({
+    id: 'active-machine',
+    name: 'Active Machine',
+    description: 'Running tasks',
+    host: '10.0.0.10',
+    port: 22,
+    user: 'ubuntu',
+    cwd: '/home/ubuntu',
+  });
+  assert.equal(enabledEnv.enabled, true);
+
+  // 3. Upsert with enabled: false
+  const disabledEnv = upsertEnvironment({
+    id: 'dormant-machine',
+    name: 'Dormant Machine',
+    description: 'Powered off standby machine',
+    host: '10.0.0.20',
+    port: 22,
+    user: 'root',
+    cwd: '/root',
+    enabled: false,
+  });
+  assert.equal(disabledEnv.enabled, false);
+
+  // 4. renderRemoteEnvironmentsPrompt filters out dormant machine
+  const prompt = renderRemoteEnvironmentsPrompt({
+    'active-machine': enabledEnv,
+    'dormant-machine': disabledEnv,
+  });
+  assert.match(prompt, /active-machine/);
+  assert.doesNotMatch(prompt, /dormant-machine/);
+
+  // If all are disabled, prompt returns empty string
+  const promptAllDisabled = renderRemoteEnvironmentsPrompt({
+    'dormant-machine': disabledEnv,
+  });
+  assert.equal(promptAllDisabled, '');
+
+  // 5. Execution refusal: resolveRemoteEnvironment throws when disabled
+  assert.throws(
+    () => resolveRemoteEnvironment('dormant-machine'),
+    /远程机器环境 "dormant-machine" 已停用/,
+  );
+
+  // 6. Pool getOrCreateConnection throws when disabled
+  const pool = new EnvironmentsPool(data);
+  assert.throws(
+    () => pool.getOrCreateConnection(disabledEnv),
+    /远程机器环境 "dormant-machine" 已停用/,
+  );
+
+  // 7. HTTP Probe refusal on disabled machine returns 400 environment_disabled
+  const disabledProbeRes = await app.request('/api/environments/dormant-machine/probe', {
+    method: 'POST',
+  });
+  assert.equal(disabledProbeRes.status, 400);
+  const disabledProbeData = await disabledProbeRes.json();
+  assert.equal(disabledProbeData.code, 'environment_disabled');
+  assert.match(disabledProbeData.error, /已停用/);
+});
+
+test('HTTP Routes: GET /api/environments/ssh-config returns host list and default key', async () => {
+  const res = await app.request('/api/environments/ssh-config');
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.ok(Array.isArray(data.hosts));
+  // defaultIdentityFile can be string or undefined
+  if (data.defaultIdentityFile !== undefined) {
+    assert.equal(typeof data.defaultIdentityFile, 'string');
+    assert.ok(data.defaultIdentityFile.startsWith('~/.ssh/'));
+  }
 });

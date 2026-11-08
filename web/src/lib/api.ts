@@ -9,6 +9,7 @@ import type {
   ScheduleKind,
   ScheduledTask,
   ScheduledTaskRun,
+  SshConfigResponse,
   ThreadEntry,
 } from '../types';
 
@@ -296,6 +297,10 @@ export function probeProvider(
 
 export function listEnvironments(): Promise<RemoteEnvironment[]> {
   return api<RemoteEnvironment[]>('/api/environments');
+}
+
+export function getSshConfig(): Promise<SshConfigResponse> {
+  return api<SshConfigResponse>('/api/environments/ssh-config');
 }
 
 export function upsertEnvironment(id: string, input: RemoteEnvironmentInput): Promise<RemoteEnvironment> {

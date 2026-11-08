@@ -35,8 +35,10 @@ import type { MemoryOp, MemoryScope } from './memory/store.js';
 import type { BotConfig, ThinkingLevel } from './domain/types.js';
 import {
   deleteEnvironment,
+  detectDefaultIdentityFile,
   getEnvironment,
   listEnvironments,
+  parseLocalSshConfig,
   upsertEnvironment,
   validateEnvironmentConfig,
   type RemoteEnvironmentConfig,
@@ -419,11 +421,18 @@ function maskEnvironment(env: RemoteEnvironmentConfig) {
     user: env.user,
     cwd: env.cwd,
     hasIdentityFile: Boolean(env.identityFile),
+    enabled: env.enabled !== false,
   };
 }
 
 app.get('/api/environments', (c) => {
   return c.json(listEnvironments().map(maskEnvironment));
+});
+
+app.get('/api/environments/ssh-config', (c) => {
+  const hosts = parseLocalSshConfig();
+  const defaultIdentityFile = detectDefaultIdentityFile();
+  return c.json({ hosts, defaultIdentityFile });
 });
 
 app.put('/api/environments/:id', async (c) => {
@@ -504,7 +513,11 @@ app.post('/api/environments/:id/forget', async (c) => {
 
 app.post('/api/environments/:id/probe', async (c) => {
   const id = c.req.param('id');
-  if (!getEnvironment(id)) return c.json({ error: '运行环境不存在' }, 404);
+  const existing = getEnvironment(id);
+  if (!existing) return c.json({ error: '运行环境不存在' }, 404);
+  if (existing.enabled === false) {
+    return c.json({ error: '远程机器已停用', code: 'environment_disabled' }, 400);
+  }
   try {
     const result = await platform.probeEnvironment(id);
     return c.json({ ok: true, ...result });

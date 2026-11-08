@@ -477,6 +477,7 @@ export interface RemoteEnvironment {
   user: string;
   cwd: string;
   hasIdentityFile: boolean;
+  enabled: boolean;
 }
 
 export interface RemoteEnvironmentInput {
@@ -487,6 +488,20 @@ export interface RemoteEnvironmentInput {
   user: string;
   cwd: string;
   identityFile?: string;
+  enabled?: boolean;
+}
+
+export interface SshConfigHost {
+  alias: string;
+  host: string;
+  port: number;
+  user: string;
+  identityFile?: string;
+}
+
+export interface SshConfigResponse {
+  hosts: SshConfigHost[];
+  defaultIdentityFile?: string;
 }
 
 export interface EnvironmentProbeResult {

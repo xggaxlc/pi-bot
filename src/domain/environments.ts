@@ -14,6 +14,15 @@ export interface RemoteEnvironmentConfig {
   user: string;
   identityFile?: string;
   cwd: string;
+  enabled?: boolean;
+}
+
+export interface SshConfigHost {
+  alias: string;
+  host: string;
+  port: number;
+  user: string;
+  identityFile?: string;
 }
 
 export const ID_REGEX = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -90,6 +99,11 @@ export function validateEnvironmentConfig(config: unknown): asserts config is Re
   if (c.description !== undefined && c.description !== null && typeof c.description !== 'string') {
     throw new Error('环境描述 (description) 必须是字符串');
   }
+
+  // enabled
+  if (c.enabled !== undefined && c.enabled !== null && typeof c.enabled !== 'boolean') {
+    throw new Error('机器启用状态 (enabled) 必须是布尔值');
+  }
 }
 
 export function loadEnvironments(): Record<string, RemoteEnvironmentConfig> {
@@ -136,6 +150,7 @@ function normalizeEnvironment(item: unknown): RemoteEnvironmentConfig {
     user: item.user.trim(),
     cwd: item.cwd,
     identityFile: item.identityFile ? String(item.identityFile) : undefined,
+    enabled: item.enabled !== false,
   };
 }
 
@@ -179,6 +194,7 @@ export function upsertEnvironment(config: RemoteEnvironmentConfig): RemoteEnviro
     user: config.user.trim(),
     cwd: config.cwd,
     identityFile: config.identityFile ? String(config.identityFile) : undefined,
+    enabled: config.enabled !== false,
   };
   all[normalized.id] = normalized;
   saveEnvironments(all);
@@ -193,4 +209,123 @@ export function deleteEnvironment(id: string): boolean {
   delete all[id];
   saveEnvironments(all);
   return true;
+}
+
+/**
+ * 探测本机 ~/.ssh 目录中的默认私钥文件。
+ * 按优先级探测：id_ed25519 -> id_rsa -> id_ecdsa。
+ * 若找到存在且为普通文件，返回 '~/.ssh/<keyName>'，否则返回 undefined。
+ */
+export function detectDefaultIdentityFile(customSshDir?: string): string | undefined {
+  const sshDir = customSshDir || path.join(os.homedir(), '.ssh');
+  const candidates = ['id_ed25519', 'id_rsa', 'id_ecdsa'];
+  for (const name of candidates) {
+    const filePath = path.join(sshDir, name);
+    try {
+      if (fs.existsSync(filePath)) {
+        const stat = fs.statSync(filePath);
+        if (stat.isFile()) {
+          return `~/.ssh/${name}`;
+        }
+      }
+    } catch {
+      // 忽略文件读取与权限异常
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 解析本机 ~/.ssh/config 配置文件。
+ * 忽略包含通配符的块（Host * 或包含 ? / *）。
+ * 提取 HostName（无则回退 alias）、User（无则回退 root）、Port（默认 22）、IdentityFile（提取首条，保留 ~ 路径）。
+ * 文件不存在或读取受限时安全返回 []。
+ */
+export function parseLocalSshConfig(customConfigPath?: string): SshConfigHost[] {
+  const configPath = customConfigPath || path.join(os.homedir(), '.ssh', 'config');
+  let content = '';
+  try {
+    if (!fs.existsSync(configPath)) {
+      return [];
+    }
+    content = fs.readFileSync(configPath, 'utf-8');
+  } catch {
+    return [];
+  }
+
+  const lines = content.split(/\r?\n/);
+  const results: SshConfigHost[] = [];
+
+  interface CurrentHostBlock {
+    aliases: string[];
+    hostName?: string;
+    port?: number;
+    user?: string;
+    identityFile?: string;
+  }
+
+  let current: CurrentHostBlock | null = null;
+
+  const flush = () => {
+    if (!current || current.aliases.length === 0) return;
+    for (const alias of current.aliases) {
+      results.push({
+        alias,
+        host: current.hostName || alias,
+        port:
+          current.port !== undefined && Number.isInteger(current.port) && current.port >= 1 && current.port <= 65535
+            ? current.port
+            : 22,
+        user: current.user || 'root',
+        ...(current.identityFile ? { identityFile: current.identityFile } : {}),
+      });
+    }
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+
+    // 分隔 key 和 value：支持空格、Tab 或等号
+    const match = trimmed.match(/^([^\s=]+)[\s=]+(.*)$/);
+    if (!match) continue;
+
+    const key = match[1].trim().toLowerCase();
+    let val = match[2].trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1).trim();
+    }
+
+    if (key === 'host') {
+      flush();
+      const rawAliases = val.split(/\s+/).filter(Boolean);
+      const validAliases = rawAliases.filter((a) => !a.includes('*') && !a.includes('?'));
+      if (validAliases.length > 0) {
+        current = { aliases: validAliases };
+      } else {
+        current = null;
+      }
+    } else if (key === 'match') {
+      flush();
+      current = null;
+    } else if (current) {
+      if (key === 'hostname') {
+        if (!current.hostName) current.hostName = val;
+      } else if (key === 'user') {
+        if (!current.user) current.user = val;
+      } else if (key === 'port') {
+        if (current.port === undefined) {
+          const parsed = parseInt(val, 10);
+          if (!isNaN(parsed)) current.port = parsed;
+        }
+      } else if (key === 'identityfile') {
+        if (!current.identityFile) {
+          current.identityFile = val;
+        }
+      }
+    }
+  }
+
+  flush();
+  return results;
 }

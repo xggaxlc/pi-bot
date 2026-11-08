@@ -39,6 +39,9 @@ export class EnvironmentsPool {
   }
 
   getOrCreateConnection(env: RemoteEnvironmentConfig): ReturnType<typeof sshConnection> {
+    if (env.enabled === false) {
+      throw new Error(`远程机器环境 "${env.id}" 已停用`);
+    }
     const target = this.buildSshTarget(env);
     const key = JSON.stringify(target);
     const existing = this.connections.get(env.id);
@@ -117,6 +120,9 @@ export class EnvironmentsPool {
       cwd: string;
     };
   }> {
+    if (env.enabled === false) {
+      throw new Error(`远程机器环境 "${env.id}" 已停用`);
+    }
     const target = this.buildSshTarget(env);
     const { connection, remote } = await connectSsh(target);
     let daemonInfo: { version: string; pid: number; cwd: string } | undefined;
