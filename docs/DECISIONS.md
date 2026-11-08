@@ -1544,6 +1544,46 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
    - 废除会话级环境切换或给原生 `bash` 加参数的方案（防止底座 parallel 并行乱序与切换遗忘误操作生产机）；
    - 提供独立专用远程工具：`remote_bash(machine, command)`、`remote_read`、`remote_write`、`remote_edit`、`remote_list_dir`，显式指定目标机器，与本机工具完全物理隔离。
 
+---
+
+## D82 · 2026-11-08 · 专用远程执行工具族（remote_*）实现与提示词环境感知
+
+### 背景
+按照 D81 架构，底座已建立全局机器池模型与 SSH 连接池。需要将专用远程工具插件注入系统，并在提示词中动态呈现机器资产。
+
+### 决定
+1. **5 个独立专用远程工具（`src/plugins/remote-tools.ts`）**：
+   - `remote_bash(machine, command, timeout?)`
+   - `remote_read(machine, path, offset?, limit?)`
+   - `remote_write(machine, path, content)`
+   - `remote_edit(machine, path, edits: [{ oldText, newText }])`
+   - `remote_list_dir(machine, path?, depth?)`
+2. **安全隔离与零回退**：
+   - 必须显式传 `machine` ID，不存在时返回当前所有机器候选列表；
+   - 目标路径限制在远端 `cwd` 范围内（严防越权逃逸）；
+   - `remote_bash` 接入安全审计，打标为 `[ssh:<machine>]`；
+   - 远端失败时返回真实 SSH 报错，绝对不静默回退本机。
+3. **提示词环境感知（`src/runtime/threads.ts`）**：
+   - 动态读取配置，有机器时注入 `<remote-environments>` 清单与使用准则；无机器时不生成。
+4. **测试最高红线**：
+   - 全量单测采用纯 Mock 与离线参数校验，严禁连接用户本地 `~/.ssh/config` 任何主机。
+
+---
+
+## D83 · 2026-11-08 · 移动端 Placeholder 规格锁定与任务弹窗技术标签清理
+
+### 背景
+1. 移动端全局样式为了防 iOS Safari 聚焦放大强制将输入框设为 16px，导致 `::placeholder` 也被拉大到 16px，叠加 `font-mono` 下 Android 等宽中文字形巨大且突兀；
+2. 任务执行弹窗（`BotHandoffDialog`）生硬硬编码了「后台子 Agent」与「子 Agent 正在自主执行中…」，即使用户未开子 Agent 也被冠上子 Agent 标签。
+
+### 决定
+1. **全局 CSS 锁定 Placeholder（`web/src/index.css`）**：
+   - `input::placeholder, textarea::placeholder` 强制设为 `font-size: 11px !important; font-family: sans-serif !important;`，无论输入框字号与字体族为何，占位符永远精致纤巧；
+2. **任务弹窗文案去技术标签化（`BotHandoffDialog.tsx`）**：
+   - 彻底删除「子 Agent 正在自主执行中…」，统一归纳为自然的「正在执行中…」；
+   - 头部标题去除生硬的「后台子 Agent」，统一为「[Avatar] Bot · 任务执行」，只表达任务生命周期与真实状态。
+
+
 
 
 
