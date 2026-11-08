@@ -181,3 +181,78 @@ test('group pin sorting and default collapse logic', () => {
   // user explicitly expanded g2: expanded overrides default collapsed
   assert.equal(isGroupCollapsed('g2', pinnedGroupIds, 'g4', { g2: false }), false);
 });
+
+test('visibleBots excludes primaryBot and dedups from grouped/ungrouped lists', () => {
+  interface MockBot {
+    id: string;
+    name: string;
+    group?: string;
+    hidden?: boolean;
+  }
+
+  const bots: MockBot[] = [
+    { id: 'pm', name: 'PM Bot', group: 'core' },
+    { id: 'dev', name: 'Dev Bot', group: 'core' },
+    { id: 'architect', name: 'Architect Bot', group: 'core' },
+    { id: 'solo', name: 'Solo Bot' },
+    { id: 'hidden-bot', name: 'Secret Bot', hidden: true },
+  ];
+
+  const filterVisibleBots = (allBots: MockBot[], primaryId?: string) => {
+    return allBots.filter((b) => !b.hidden && b.id !== primaryId);
+  };
+
+  // 1. 当 primaryBot 是 'pm' 时：
+  // visibleBots 不应包含 'pm'，也不应包含 hidden-bot
+  const visibleWithPm = filterVisibleBots(bots, 'pm');
+  assert.equal(visibleWithPm.some((b) => b.id === 'pm'), false, 'pm should be excluded from visibleBots');
+  assert.equal(visibleWithPm.some((b) => b.id === 'hidden-bot'), false, 'hidden-bot should be excluded');
+  assert.deepEqual(
+    visibleWithPm.map((b) => b.id),
+    ['dev', 'architect', 'solo'],
+  );
+
+  // 验证 groupMap 和 ungroupedBots 逻辑
+  const groupMap = new Map<string, MockBot[]>();
+  const ungrouped: MockBot[] = [];
+  for (const b of visibleWithPm) {
+    if (b.group) {
+      const list = groupMap.get(b.group) || [];
+      list.push(b);
+      groupMap.set(b.group, list);
+    } else {
+      ungrouped.push(b);
+    }
+  }
+  assert.equal(groupMap.get('core')?.some((b) => b.id === 'pm'), false);
+  assert.deepEqual(groupMap.get('core')?.map((b) => b.id), ['dev', 'architect']);
+  assert.deepEqual(ungrouped.map((b) => b.id), ['solo']);
+
+  // 2. 切换主 Bot 到 'dev'：
+  // 原主 Bot 'pm' 自动回归 visibleBots 与 core 分组，新主 Bot 'dev' 被排除
+  const visibleWithDev = filterVisibleBots(bots, 'dev');
+  assert.equal(visibleWithDev.some((b) => b.id === 'dev'), false, 'dev should be excluded as primary');
+  assert.equal(visibleWithDev.some((b) => b.id === 'pm'), true, 'pm should return to visibleBots');
+  assert.deepEqual(
+    visibleWithDev.map((b) => b.id),
+    ['pm', 'architect', 'solo'],
+  );
+
+  const groupMapAfterSwitch = new Map<string, MockBot[]>();
+  for (const b of visibleWithDev) {
+    if (b.group) {
+      const list = groupMapAfterSwitch.get(b.group) || [];
+      list.push(b);
+      groupMapAfterSwitch.set(b.group, list);
+    }
+  }
+  assert.deepEqual(groupMapAfterSwitch.get('core')?.map((b) => b.id), ['pm', 'architect']);
+
+  // 3. 边界情况：primaryId 为空或不存在，不排除任何可见 bot
+  const visibleWithEmpty = filterVisibleBots(bots, undefined);
+  assert.deepEqual(
+    visibleWithEmpty.map((b) => b.id),
+    ['pm', 'dev', 'architect', 'solo'],
+  );
+});
+

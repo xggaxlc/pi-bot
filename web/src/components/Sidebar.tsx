@@ -180,7 +180,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }, [groups, pinnedGroupIds]);
 
   const hiddenBots = bots.filter((b) => b.hidden);
-  const visibleBots = bots.filter((b) => !b.hidden);
+  const visibleBots = bots.filter((b) => !b.hidden && b.id !== primaryBot?.id);
 
   const groupMap = new Map<string, BotConfig[]>();
   const ungroupedBots: BotConfig[] = [];
@@ -265,11 +265,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="flex-1 min-w-0">
             <div className="text-xs font-medium flex min-w-0 items-center gap-1.5">
               <span className="min-w-0 truncate">{bot.name}</span>
-              {isPrimary && (
-                <span className="px-1 text-[9.5px] rounded bg-amber-50 text-amber-700 border border-amber-200/60 font-medium shrink-0">
-                  主 Bot
-                </span>
-              )}
               {unread > 0 && (
                 // 只靠颜色不行：`aria-label` 把条数说出来，读到红色也读得到数字。
                 <span
@@ -458,7 +453,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="flex items-center gap-2">
             <PiBotLogo size={22} className="flex-shrink-0" />
             <span className="font-bold text-sm tracking-tight text-zinc-900">Pi-bot</span>
-            <span className="text-xs text-zinc-400 font-normal ml-0.5">{visibleBots.length}</span>
+            <span className="text-xs text-zinc-400 font-normal ml-0.5">{bots.filter((b) => !b.hidden).length}</span>
           </div>
           {onCloseMobile && (
             <button
@@ -473,25 +468,36 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
 
         {/* 顶部主 Bot 焦点区（恒定常驻锁定主 Bot，不随下方切换改变） */}
-        <div className="relative p-3.5 flex flex-col items-center justify-center border-b border-zinc-200/60 bg-gradient-to-b from-[#fafafa] to-[#f5f5f7]">
+        <div className="relative p-2.5 border-b border-zinc-200/60">
           {primaryBot ? (
             <div
-              className="flex flex-col items-center gap-1.5 cursor-pointer group"
+              className={`w-full flex flex-col items-center gap-1.5 p-3 rounded-2xl cursor-pointer group transition-all ${
+                activeBotId === primaryBot.id
+                  ? 'bg-zinc-200/60 ring-1 ring-zinc-300 shadow-2xs'
+                  : 'hover:bg-zinc-200/40'
+              }`}
               onClick={() => {
                 onSelectBot(primaryBot.id);
                 onCloseMobile?.();
               }}
             >
-              <BotAvatarIcon
-                avatar={primaryBot.avatar}
-                name={primaryBot.name}
-                size="xl"
-                badge={isBotActive(primaryBot.id) ? '⚡' : undefined}
-                className="group-hover:scale-105 transition-transform"
-              />
+              <div className="relative shrink-0">
+                <BotAvatarIcon
+                  avatar={primaryBot.avatar}
+                  name={primaryBot.name}
+                  size="xl"
+                  badge={isBotActive(primaryBot.id) ? '⚡' : undefined}
+                  className="group-hover:scale-105 transition-transform"
+                />
+                <div
+                  className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-amber-500 border-2 border-white dark:border-zinc-900 flex items-center justify-center shadow-xs"
+                  title="主智能体"
+                >
+                  <Star className="w-2.5 h-2.5 text-white fill-white" />
+                </div>
+              </div>
               <div className="font-semibold text-xs text-zinc-900 tracking-tight flex items-center gap-1.5 mt-0.5">
                 <span>{primaryBot.name}</span>
-                <span className="px-1 text-[9.5px] rounded bg-amber-50 text-amber-700 border border-amber-200/60 font-medium shrink-0">主 Bot</span>
                 {isBotActive(primaryBot.id) && (
                   <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
                 )}
@@ -531,7 +537,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               })()}
             </div>
           ) : (
-            <div className="text-xs text-zinc-400 py-4">暂无智能体</div>
+            <div className="text-xs text-zinc-400 py-4 text-center">暂无智能体</div>
           )}
         </div>
 
