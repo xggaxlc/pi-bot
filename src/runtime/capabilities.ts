@@ -19,6 +19,13 @@ export interface CapabilityCategory {
  */
 export const CAPABILITY_CATEGORIES: CapabilityCategory[] = [
   {
+    id: 'platform-management',
+    label: '平台管理',
+    items: [
+      { names: ['platform'], summary: '平台配置与管理（Bot、分组与模型）' },
+    ],
+  },
+  {
     id: 'task-collaboration',
     label: '任务协作',
     items: [
@@ -35,6 +42,13 @@ export const CAPABILITY_CATEGORIES: CapabilityCategory[] = [
       { names: ['message_worker'], summary: '向自己的后台 worker 补充指示' },
       { names: ['cancel_worker'], summary: '中止当前后台轮次' },
       { names: ['finish_task'], summary: '验收并宣布后台任务完成' },
+    ],
+  },
+  {
+    id: 'scheduled-tasks',
+    label: '定时任务',
+    items: [
+      { names: ['schedule_task'], summary: '管理属于你自己的定时任务' },
     ],
   },
   {
@@ -114,6 +128,9 @@ export function extractToolSummary(description?: string): string {
   }
   return summary;
 }
+
+export const RIGID_BEHAVIOR_GUIDELINES =
+  '平台所有合法能力均通过上述工具提供。遇到建 Bot 或分组调用 platform，遇到定时任务调用 schedule_task。严禁使用 bash 或 read 翻读系统源码、严禁私自修改系统数据目录，没有工具的能力向用户如实说明。';
 
 /**
  * Generate structured capability prompt lines based on available extensions and tools.

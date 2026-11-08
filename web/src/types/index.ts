@@ -390,7 +390,8 @@ export type Capability =
   | 'shell.dangerous'
   | 'network'
   | 'bot.message'
-  | 'memory.write.user';
+  | 'memory.write.user'
+  | 'platform.write';
 
 export type Decision = 'allow' | 'ask' | 'deny';
 export type SecurityPreset = 'strict' | 'standard' | 'open';

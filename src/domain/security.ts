@@ -14,7 +14,8 @@ export type Capability =
   | 'shell.dangerous'
   | 'network'
   | 'bot.message'
-  | 'memory.write.user';
+  | 'memory.write.user'
+  | 'platform.write';
 
 export const CAPABILITIES: Capability[] = [
   'fs.read.inside',
@@ -26,6 +27,7 @@ export const CAPABILITIES: Capability[] = [
   'network',
   'bot.message',
   'memory.write.user',
+  'platform.write',
 ];
 
 export type Decision = 'allow' | 'ask' | 'deny';
@@ -44,6 +46,7 @@ export const SECURITY_PRESETS: Record<SecurityPreset, Record<Capability, Decisio
     network: 'ask',
     'bot.message': 'allow',
     'memory.write.user': 'allow',
+    'platform.write': 'deny',
   },
   standard: {
     'fs.read.inside': 'allow',
@@ -55,6 +58,7 @@ export const SECURITY_PRESETS: Record<SecurityPreset, Record<Capability, Decisio
     network: 'allow',
     'bot.message': 'allow',
     'memory.write.user': 'allow',
+    'platform.write': 'ask',
   },
   open: {
     'fs.read.inside': 'allow',
@@ -66,6 +70,7 @@ export const SECURITY_PRESETS: Record<SecurityPreset, Record<Capability, Decisio
     network: 'allow',
     'bot.message': 'allow',
     'memory.write.user': 'allow',
+    'platform.write': 'allow',
   },
 };
 

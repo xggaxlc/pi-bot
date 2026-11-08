@@ -10,6 +10,7 @@ import { createMemoryPlugin } from './memory.js';
 import { createSkillsPlugin } from './skills.js';
 import { createBotCommPlugin } from './bot-comm.js';
 import { createSchedulePlugin } from './schedule.js';
+import { createPlatformPlugin } from './platform.js';
 import { createSecurityPlugin } from './security.js';
 import { createRemoteToolsPlugin } from './remote-tools.js';
 import { createMcpPlugin } from './mcp.js';
@@ -35,6 +36,7 @@ export const PLUGIN_META: PluginMeta[] = [
   { id: 'identity', alwaysOn: true },
   { id: 'memory' },
   { id: 'security', alwaysOn: true },
+  { id: 'platform', alwaysOn: true },
   { id: 'coding' },
   { id: 'shell' },
   { id: 'remote-tools', alwaysOn: true },
@@ -54,6 +56,7 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
   add(createIdentityPlugin(services));
   add(createMemoryPlugin(services));
   add(createSecurityPlugin(services));
+  add(createPlatformPlugin(services));
   add(createCodingPlugin());
   add(createShellPlugin());
   add(createRemoteToolsPlugin(services));

@@ -12,7 +12,7 @@ import type { MemoryStore } from '../memory/store.js';
 import type { BotConfig, ModelRef, ThinkingLevel, ThreadKind } from '../domain/types.js';
 import { AppMemory, AppThread, AppThreadIndex } from './docs.js';
 import { conversationIdOf, conversationKey } from './ids.js';
-import { renderCapabilityPrompt } from './capabilities.js';
+import { renderCapabilityPrompt, RIGID_BEHAVIOR_GUIDELINES } from './capabilities.js';
 import { loadEnvironments, type RemoteEnvironmentConfig } from '../domain/environments.js';
 import { listMcpServersStatus, sanitizeMcpToolName, type McpServerStatus } from '../plugins/mcp.js';
 
@@ -221,14 +221,14 @@ export class ThreadService {
       }
     } else if (thread.kind === 'dm') {
       lines.push('这是你与用户的直接对话线程。');
-      lines.push('所有 Bot 都是平级协作关系：你可以向任何 Bot 派发任务（assign_task）、追加指示（message_task）、中止任务（cancel_task），也可以发送即时消息（send_message）或向用户汇报进度（report_to_user）。');
-      lines.push('你可以使用 schedule_task 管理属于你自己的定时任务，每次定时执行在独立后台运行并自动通知主对话。');
+      lines.push('所有 Bot 都是平级协作关系。');
       lines.push('后台子 Agent（Worker）能力：所有 Bot 均通用。短问答与简单确认当场答复；凡涉及多步操作、长时间检索、编写代码或运行测试等耗时任务，由你自己判断，第一时间调用 continue_in_background 转入后台独立子 Agent 执行，前台给用户或派活方一句简要说明后结束当前轮次，绝不卡死主对话。');
       lines.push('后台子 Agent 由你自主验收：Worker 完成返回后，满意则总结交付结论；需纠偏迭代用 message_worker 给 Worker 补话；方向偏离用 cancel_worker 及时叫停。');
     }
     const capabilityPrompt = renderCapabilityPrompt(exts);
     if (capabilityPrompt) {
       lines.push(capabilityPrompt);
+      lines.push(RIGID_BEHAVIOR_GUIDELINES);
     }
 
     const envs = loadEnvironments();

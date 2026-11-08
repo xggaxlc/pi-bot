@@ -1,5 +1,5 @@
 import type { Conversation, ConversationId, TaskId, Tx } from '@earendil-works/pi-durable';
-import type { BotConfig, TaskStatus, BoardTask, ThreadKind, ScheduledTask, ScheduledTaskRun } from '../domain/types.js';
+import type { BotConfig, TaskStatus, BoardTask, ThreadKind, ScheduledTask, ScheduledTaskRun, ModelInfo, ModelRef } from '../domain/types.js';
 import type { CreateScheduledTaskInput, UpdateScheduledTaskPatch } from './scheduler.js';
 import type { MemoryScope, MemoryStore, MemoryView } from '../memory/store.js';
 import type { MemoryConfig } from '../memory/config.js';
@@ -240,6 +240,11 @@ export interface PluginServices {
     id: string,
     actorBotId: string,
   ): Promise<{ ok: true; message: string } | { ok: false; message: string }>;
+
+  // ----------------------------------------------------------------- models & bots
+  listModels(): ModelInfo[];
+  defaultModelRef(): ModelRef | undefined;
+  refreshBotThreads(botId: string): Promise<void>;
 }
 
 /** Everything a thread needs at creation time. */

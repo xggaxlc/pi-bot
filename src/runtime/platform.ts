@@ -659,6 +659,18 @@ export class Platform {
       triggerScheduledTaskNow: (id, actorBotId) => platform.triggerScheduledTaskNow(id, actorBotId),
       cancelScheduledTaskRun: (id, actorBotId) => platform.cancelScheduledTaskRun(id, actorBotId),
       deleteScheduledTask: (id, actorBotId) => platform.deleteScheduledTask(id, actorBotId),
+      listModels: () => platform.models.list(),
+      defaultModelRef: () => platform.models.defaultModelRef(),
+      refreshBotThreads: async (botId: string) => {
+        const threads = await platform.listThreads(botId);
+        for (const thread of threads) {
+          try {
+            await platform.refreshMemory(thread.conversationId);
+          } catch (e) {
+            log.warn(`refreshing memory for ${thread.conversationId} failed`, e);
+          }
+        }
+      },
     };
   }
 

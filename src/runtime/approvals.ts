@@ -240,6 +240,15 @@ export function createApprovals(deps: ApprovalsDeps) {
       return { capability: 'memory.write.user', reason: '写入全局 USER.md' };
     }
 
+    if (tool === 'platform') {
+      const action = String(args.action ?? '').trim();
+      const writeActions = new Set(['bots.create', 'bots.update', 'groups.create']);
+      if (writeActions.has(action)) {
+        return { capability: 'platform.write', reason: `平台写入操作：${action}` };
+      }
+      return { capability: undefined, reason: '' };
+    }
+
     return { capability: undefined, reason: '' };
   },
   };
