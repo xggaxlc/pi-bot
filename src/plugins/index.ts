@@ -12,6 +12,7 @@ import { createBotCommPlugin } from './bot-comm.js';
 import { createSchedulePlugin } from './schedule.js';
 import { createSecurityPlugin } from './security.js';
 import { createRemoteToolsPlugin } from './remote-tools.js';
+import { createMcpPlugin } from './mcp.js';
 
 /**
  * Order is significant three times over:
@@ -42,6 +43,7 @@ export const PLUGIN_META: PluginMeta[] = [
   { id: 'skills' },
   { id: 'bot-comm' },
   { id: 'schedule', alwaysOn: true },
+  { id: 'mcp', alwaysOn: true },
 ];
 
 export function buildExtensions(services: PluginServices): Map<string, Extension> {
@@ -60,6 +62,7 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
   add(createSkillsPlugin(services));
   add(createBotCommPlugin(services));
   add(createSchedulePlugin(services));
+  add(createMcpPlugin());
 
   return extensions;
 }

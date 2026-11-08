@@ -31,6 +31,7 @@ import { getEnvironment } from '../domain/environments.js';
 import type { BotConfig, BoardTask, GlobalChange, ScheduledTask, ScheduledTaskRun, TaskStatus } from '../domain/types.js';
 import { executionConversationId } from '../domain/types.js';
 import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
+import { closeAllMcpClients, initMcp } from '../plugins/mcp.js';
 import { MemoryStore } from '../memory/store.js';
 import { resolveMemoryConfig } from '../memory/config.js';
 import { createMemoryDistillTask, distillStateKey } from '../memory/distill.js';
@@ -383,6 +384,7 @@ export class Platform {
     await this.models.init();
     this.extensions = buildExtensions(this.buildServices());
     this.services = this.buildServices();
+    await initMcp();
 
     this.registry = createRegistry();
     for (const meta of PLUGIN_META) {
@@ -564,6 +566,7 @@ export class Platform {
     }
     this.db.close();
     this.memoryDb.close();
+    await closeAllMcpClients();
     this.runtimeLock?.release();
   }
 

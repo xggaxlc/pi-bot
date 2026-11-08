@@ -32,6 +32,7 @@ export const PATHS = {
   data: DATA_DIR,
   user: path.join(DATA_DIR, 'USER.md'),
   plugins: path.join(DATA_DIR, 'plugins.json'),
+  mcp: path.join(DATA_DIR, 'mcp.json'),
   security: path.join(DATA_DIR, 'security.yaml'),
   /** Global runtime settings. Compaction lives here; bots may override it in `bot.yaml`. */
   settings: path.join(DATA_DIR, 'settings.yaml'),
