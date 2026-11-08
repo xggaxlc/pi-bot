@@ -696,6 +696,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         fromBot={allBots.find((b) => b.id === currentHandoffTask?.fromBotId) || null}
         toBot={allBots.find((b) => b.id === currentHandoffTask?.toBotId) || null}
         allBots={allBots}
+        showTools={showTools}
+        showThinking={showThinking}
         onOpenBot={onSelectBot}
       />
       {/* 历史话题详情查看器 */}
