@@ -2,10 +2,17 @@ import React, { useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { ChevronDown, Palette, Pencil, RefreshCw, X } from 'lucide-react';
 import { api } from '../lib/api';
-import type { ApprovalMode, BotConfig, BotSettingsPayload, SettingsPayload, SkillCatalog } from '../types';
+import type { BotConfig, BotSettingsPayload, SecurityPayload, SecurityPreset, SettingsPayload, SkillCatalog } from '../types';
 import { AvatarColorPicker } from './AvatarColorPicker';
 import { DEFAULT_BOT_COLOR, DEFAULT_BOT_ICON } from '../lib/botIcons';
 import { CopyPath, SkillRow } from './settings/SkillRow';
+
+/** 全局安全策略的中文名：Bot 编辑面板要告诉用户「跟随全局」到底跟随的是什么。 */
+const SECURITY_PRESET_LABELS: Record<SecurityPreset, string> = {
+  open: '开放 - 免审批',
+  standard: '标准',
+  strict: '严格',
+};
 
 interface BotEditorPayload extends BotConfig {
   soul?: string;
@@ -34,7 +41,15 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
   const [soul, setSoul] = useState('');
   const [memory, setMemory] = useState('');
   const [memoryLimit, setMemoryLimit] = useState(0);
-  const [approvalMode, setApprovalMode] = useState<ApprovalMode>('default');
+  /**
+   * `inherit` 不写 `approvalMode`（完全跟随全局安全策略）；`off` 是 Bot 级强制放行。
+   * 没有第三个「强制审批」档：全局 preset 为 `open` 时引擎直通（`domain/security.ts` 的
+   * `effectiveRules` 与 `approvals.requestApproval`），Bot 级既不能收紧也不会生效，做一个
+   * 点了没有效果的开关只会制造新的困惑。
+   */
+  const [approvalMode, setApprovalMode] = useState<'inherit' | 'off'>('inherit');
+  /** 全局安全策略 preset，只用于「跟随全局（当前：…）」这类只读提示；读不到时为 null。 */
+  const [globalSecurityPreset, setGlobalSecurityPreset] = useState<SecurityPreset | null>(null);
   /** 当前 Bot 的并发任务上限（输入框草稿：数字字符串，留空表示跟随全局）。 */
   const [concurrencyDraft, setConcurrencyDraft] = useState('');
   /** 全局并发上限（用于提示文本与 placeholder）。 */
@@ -66,6 +81,15 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
     setConcurrencyDraft('');
     setGlobalConcurrency(2);
 
+    // 只读提示用：全局安全策略。用户需要看到「跟随全局」到底跟随的是什么。
+    api<SecurityPayload>('/api/security')
+      .then((payload) => {
+        if (!cancelled) setGlobalSecurityPreset(payload.policy?.preset ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) setGlobalSecurityPreset(null);
+      });
+
     // 只读提示用：全局默认模型。读不到就只说「跟随全局」，不影响保存。
     api<SettingsPayload>('/api/settings')
       .then((settings) => {
@@ -84,7 +108,8 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
         setSoul(detail.soul ?? '');
         setMemory(detail.memory?.text ?? '');
         setMemoryLimit(detail.memory?.limit ?? 0);
-        setApprovalMode(detail.approvalMode === 'off' ? 'off' : 'default');
+        // 老 bot.yaml 里可能存着 `approvalMode: default`，读入时后端已归一化成 undefined（跟随全局）。
+        setApprovalMode(detail.approvalMode === 'off' ? 'off' : 'inherit');
       });
 
     const loadBotSettings = api<BotSettingsPayload>(`/api/bots/${encodeURIComponent(bot.id)}/settings`)
@@ -200,7 +225,9 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
             avatar: { icon, color, shape: 'squircle' },
             soul,
             memory,
-            approvalMode,
+            // 传 `null` 而不是 `undefined`：JSON 会丢掉 undefined，后端 PATCH 就会保留旧的 `off`，
+            // 用户选了「跟随全局」却清不掉覆盖。`null` 落到 saveBot 里被跳过，等于删掉该字段。
+            approvalMode: approvalMode === 'off' ? 'off' : null,
           },
         }),
         api(`/api/bots/${encodeURIComponent(bot.id)}/settings`, {
@@ -357,14 +384,28 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                       <input
                         type="radio"
                         name="approvalMode"
-                        value="default"
+                        value="inherit"
                         className="mt-0.5 accent-emerald-600"
-                        checked={approvalMode === 'default'}
-                        onChange={() => setApprovalMode('default')}
+                        checked={approvalMode === 'inherit'}
+                        onChange={() => setApprovalMode('inherit')}
                       />
-                      <span>
-                        <span className="block font-medium text-zinc-800">默认审批</span>
-                        <span className="block text-[11px] text-zinc-400">按安全策略询问。明确拒绝的操作仍然拒绝。</span>
+                      <span className="min-w-0">
+                        <span className="block font-medium text-zinc-800">
+                          跟随全局
+                          {globalSecurityPreset && (
+                            <span className="ml-1 font-normal text-zinc-500">
+                              （当前：{SECURITY_PRESET_LABELS[globalSecurityPreset]}）
+                            </span>
+                          )}
+                        </span>
+                        <span className="block text-[11px] text-zinc-400">
+                          不覆盖这个 Bot 的审批行为，完全按全局安全策略执行。
+                        </span>
+                        {globalSecurityPreset === 'open' && (
+                          <span className="mt-0.5 block text-[11px] text-emerald-600 font-medium">
+                            当前全局已开启全量免审批，所有工具操作直接放行，无需在此单独设置。
+                          </span>
+                        )}
                       </span>
                     </label>
                     <label className="flex items-start gap-2">
@@ -376,9 +417,16 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                         checked={approvalMode === 'off'}
                         onChange={() => setApprovalMode('off')}
                       />
-                      <span>
-                        <span className="block font-medium text-zinc-800">不审批</span>
-                        <span className="block text-[11px] text-zinc-400">需要询问的操作直接放行。明确拒绝的仍然拒绝。</span>
+                      <span className="min-w-0">
+                        <span className="block font-medium text-zinc-800">强制不审批（直接放行）</span>
+                        <span className="block text-[11px] text-zinc-400">
+                          需要询问的操作直接放行；明确拒绝的操作仍然拒绝。
+                        </span>
+                        {globalSecurityPreset === 'open' && (
+                          <span className="mt-0.5 block text-[11px] text-zinc-400">
+                            全局已经是开放模式，这个选项和「跟随全局」效果相同。
+                          </span>
+                        )}
                       </span>
                     </label>
                   </fieldset>
