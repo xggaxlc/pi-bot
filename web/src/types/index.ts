@@ -27,6 +27,7 @@ export interface ModelInfo {
   name: string;
   provider: string;
   reasoning?: boolean;
+  input?: ('text' | 'image')[];
   contextWindow?: number;
   /**
    * Thinking levels this model really accepts, in the server's order. Required: `GET /api/models` always
@@ -413,6 +414,7 @@ export interface ProviderSummaryModel {
   name: string;
   contextWindow?: number;
   reasoning?: boolean;
+  input?: ('text' | 'image')[];
   thinkingLevels?: string[];
   thinkingLevelMap?: Record<string, string | null>;
 }

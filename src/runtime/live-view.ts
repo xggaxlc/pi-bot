@@ -21,6 +21,26 @@ export function cleanCompactionSummary(raw: string): string {
   return cleaned || raw.trim();
 }
 
+/**
+ * Strips internal system prompt prefixes and attachment guide text injected for the LLM
+ * from user messages, so UI and indexes only see the clean text the user actually wrote.
+ * If the user only sent attachments with no text, returns empty string `""`.
+ */
+export function cleanUserMessageText(rawText: string): string {
+  if (!rawText) return '';
+  let text = rawText.replace(/^\[来自系统真实用户本人\]：\s*/, '');
+  const markIdx = text.indexOf(ATTACHMENT_NOTE_MARK);
+  if (markIdx !== -1) {
+    text = text.slice(0, markIdx);
+  } else {
+    const rawGuideIdx = text.indexOf('这些文件已经在磁盘上。');
+    if (rawGuideIdx !== -1) {
+      text = text.slice(0, rawGuideIdx);
+    }
+  }
+  return text.trim();
+}
+
 export interface ThreadAttachment {
   name: string;
   kind: 'image' | 'text' | 'file';
@@ -483,7 +503,8 @@ export function createLiveView(deps: LiveViewDeps) {
     if (message.role === 'user') {
       const data = (record.data ?? {}) as { text?: string; attachments?: ThreadAttachment[] };
       const attachments = Array.isArray(data.attachments) ? data.attachments : undefined;
-      const text = typeof data.text === 'string' && data.text.length > 0 ? data.text : extractText(message.content);
+      const rawText = typeof data.text === 'string' && data.text.length > 0 ? data.text : extractText(message.content);
+      const text = cleanUserMessageText(rawText);
       return { ...base, role: 'user', text, attachments };
     }
     if (message.role === 'assistant') {
@@ -646,10 +667,9 @@ export function createLiveView(deps: LiveViewDeps) {
 
 function queuedText(item: { content?: unknown; entry?: { data?: { text?: unknown } } }): string {
   const shown = item.entry?.data?.text;
-  if (typeof shown === 'string' && shown.trim()) return shown;
+  if (typeof shown === 'string' && shown.trim()) return cleanUserMessageText(shown);
   const full = extractText(item.content);
-  const at = full.indexOf(ATTACHMENT_NOTE_MARK);
-  return at >= 0 ? full.slice(0, at) : full;
+  return cleanUserMessageText(full);
 }
 
 /** One listing line `modelContent` appends per saved attachment: `- 图片 name（mime，size）：path`. */

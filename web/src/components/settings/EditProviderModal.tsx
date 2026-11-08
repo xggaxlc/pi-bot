@@ -45,6 +45,7 @@ interface ModelDraftRow {
   name: string;
   contextWindow: string;
   reasoning: boolean;
+  vision: boolean;
   thinkingLevels?: string[];
   thinkingLevelMap?: Record<string, string | null>;
 }
@@ -160,6 +161,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
             name: m.name || '',
             contextWindow: m.contextWindow ? String(m.contextWindow) : '',
             reasoning: Boolean(m.reasoning),
+            vision: Array.isArray(m.input) ? m.input.includes('image') : false,
             thinkingLevels: m.thinkingLevels,
             thinkingLevelMap: m.thinkingLevelMap,
           })),
@@ -207,6 +209,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
           name: '',
           contextWindow: '131072',
           reasoning: false,
+          vision: false,
         },
       ]);
       return;
@@ -244,6 +247,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
         name: '',
         contextWindow: '131072',
         reasoning: false,
+        vision: false,
       },
     ]);
   };
@@ -263,6 +267,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
         name: '',
         contextWindow: '131072',
         reasoning: false,
+        vision: false,
       },
     ]);
   };
@@ -320,6 +325,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
         name: m.name || m.id,
         contextWindow: m.contextWindow ? String(m.contextWindow) : '131072',
         reasoning: Boolean(m.reasoning),
+        vision: Array.isArray(m.input) ? m.input.includes('image') : false,
         thinkingLevels: m.thinkingLevels,
         thinkingLevelMap: m.thinkingLevelMap,
       }));
@@ -414,6 +420,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
           name: m.name.trim() || undefined,
           contextWindow: parsedContext,
           reasoning: m.reasoning || undefined,
+          input: m.vision ? ['text', 'image'] : ['text'],
           thinkingLevels: m.thinkingLevels && m.thinkingLevels.length > 0 ? m.thinkingLevels : undefined,
           thinkingLevelMap: m.thinkingLevelMap && Object.keys(m.thinkingLevelMap).length > 0 ? m.thinkingLevelMap : undefined,
         });
@@ -933,15 +940,27 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
                             </div>
                           </div>
 
-                          <label className="flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 select-none">
-                            <input
-                              type="checkbox"
-                              checked={model.reasoning}
-                              onChange={(e) => handleModelChange(idx, 'reasoning', e.target.checked)}
-                              className="rounded border-zinc-300 text-zinc-900 focus:ring-zinc-400 h-3.5 w-3.5 cursor-pointer"
-                            />
-                            <span className="text-xs font-medium text-zinc-700">深度思考模型</span>
-                          </label>
+                          <div className="flex items-center gap-3">
+                            <label className="flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 select-none">
+                              <input
+                                type="checkbox"
+                                checked={model.vision}
+                                onChange={(e) => handleModelChange(idx, 'vision', e.target.checked)}
+                                className="rounded border-zinc-300 text-zinc-900 focus:ring-zinc-400 h-3.5 w-3.5 cursor-pointer"
+                              />
+                              <span className="text-xs font-medium text-zinc-700">支持图片/视觉 (Vision)</span>
+                            </label>
+
+                            <label className="flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 select-none">
+                              <input
+                                type="checkbox"
+                                checked={model.reasoning}
+                                onChange={(e) => handleModelChange(idx, 'reasoning', e.target.checked)}
+                                className="rounded border-zinc-300 text-zinc-900 focus:ring-zinc-400 h-3.5 w-3.5 cursor-pointer"
+                              />
+                              <span className="text-xs font-medium text-zinc-700">深度思考模型</span>
+                            </label>
+                          </div>
                         </div>
 
                         {model.thinkingLevels && model.thinkingLevels.length > 0 && (

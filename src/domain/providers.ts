@@ -127,6 +127,7 @@ export interface ProviderSummaryModel {
   name: string;
   contextWindow?: number;
   reasoning?: boolean;
+  input?: ('text' | 'image')[];
   thinkingLevels?: string[];
   thinkingLevelMap?: Record<string, string | null>;
 }
@@ -256,6 +257,7 @@ export function toProviderSummary(
         name: m.name ?? m.id,
         contextWindow: typeof m.contextWindow === 'number' ? m.contextWindow : undefined,
         reasoning: typeof m.reasoning === 'boolean' ? m.reasoning : undefined,
+        input: Array.isArray(m.input) ? (m.input as ('text' | 'image')[]) : ['text'],
         thinkingLevels: Array.isArray(m.thinkingLevels) ? m.thinkingLevels : undefined,
         thinkingLevelMap: m.thinkingLevelMap && typeof m.thinkingLevelMap === 'object' ? m.thinkingLevelMap : undefined,
       }));
@@ -263,11 +265,12 @@ export function toProviderSummary(
     try {
       const runtimeModels = modelManager.models.getModels(id);
       if (Array.isArray(runtimeModels) && runtimeModels.length > 0) {
-        models = runtimeModels.map((m) => ({
+        models = runtimeModels.map((m: any) => ({
           id: m.id,
           name: m.name ?? m.id,
           contextWindow: typeof m.contextWindow === 'number' ? m.contextWindow : undefined,
           reasoning: typeof m.reasoning === 'boolean' ? m.reasoning : undefined,
+          input: Array.isArray(m.input) ? (m.input as ('text' | 'image')[]) : ['text'],
         }));
       }
     } catch {
@@ -363,8 +366,41 @@ export function saveProvider(
   if (input.headers !== undefined) updated.headers = input.headers;
   if (input.compat !== undefined) updated.compat = input.compat;
   if (input.models !== undefined) {
+    const existingModelsMap = new Map<string, Record<string, unknown>>();
+    if (Array.isArray(existing.models)) {
+      for (const em of existing.models) {
+        if (em && typeof em === 'object' && typeof (em as any).id === 'string') {
+          existingModelsMap.set((em as any).id, em as Record<string, unknown>);
+        }
+      }
+    }
+
     updated.models = input.models.map((m) => {
-      const modelObj: Record<string, unknown> = { ...m };
+      const prev = existingModelsMap.get(m.id) || {};
+      const modelObj: Record<string, unknown> = {
+        ...prev,
+        ...m,
+      };
+
+      // 深度合并保留未显式传入的 input、cost 与 compat
+      if (m.input !== undefined) {
+        modelObj.input = m.input;
+      } else if (prev.input !== undefined) {
+        modelObj.input = prev.input;
+      }
+
+      if (m.cost !== undefined) {
+        modelObj.cost = m.cost;
+      } else if (prev.cost !== undefined) {
+        modelObj.cost = prev.cost;
+      }
+
+      if (m.compat !== undefined) {
+        modelObj.compat = m.compat;
+      } else if (prev.compat !== undefined) {
+        modelObj.compat = prev.compat;
+      }
+
       if (Array.isArray(m.thinkingLevels) && m.thinkingLevels.length > 0) {
         modelObj.thinkingLevels = m.thinkingLevels;
         if (!m.thinkingLevelMap) {
@@ -525,6 +561,7 @@ export interface FetchedModel {
   name: string;
   contextWindow?: number;
   reasoning: boolean;
+  input?: ('text' | 'image')[];
   thinkingLevels?: string[];
   thinkingLevelMap?: Record<string, string | null>;
 }
@@ -595,11 +632,27 @@ export function extractModelsFromResponse(raw: unknown): FetchedModel[] {
 
     const thinkingLevelMap = reasoningLevels.length > 0 ? buildThinkingLevelMap(reasoningLevels) : undefined;
 
+    // 多模态 input 解析强化
+    const arch = m.architecture && typeof m.architecture === 'object' ? (m.architecture as Record<string, unknown>) : undefined;
+    const caps = m.capabilities && typeof m.capabilities === 'object' ? (m.capabilities as Record<string, unknown>) : undefined;
+    const hasVision =
+      (Array.isArray(m.input) && m.input.some((x) => typeof x === 'string' && x.toLowerCase() === 'image')) ||
+      (Array.isArray(arch?.input_modalities) && arch.input_modalities.some((x: unknown) => typeof x === 'string' && x.toLowerCase() === 'image')) ||
+      (typeof arch?.modality === 'string' && arch.modality.toLowerCase().includes('image')) ||
+      (Array.isArray(m.input_modalities) && m.input_modalities.some((x: unknown) => typeof x === 'string' && x.toLowerCase() === 'image')) ||
+      (Array.isArray(m.modalities) && m.modalities.some((x: unknown) => typeof x === 'string' && x.toLowerCase() === 'image')) ||
+      caps?.vision === true ||
+      m.vision === true ||
+      m.vision === 1;
+
+    const input: ('text' | 'image')[] = hasVision ? ['text', 'image'] : ['text'];
+
     results.push({
       id,
       name,
       contextWindow,
       reasoning,
+      input,
       ...(reasoningLevels.length > 0 ? { thinkingLevels: reasoningLevels, thinkingLevelMap } : {}),
     });
   }

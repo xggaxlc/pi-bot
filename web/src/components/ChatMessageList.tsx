@@ -74,11 +74,21 @@ const KNOWN_TASK_STATUSES: BoardTask['status'][] = [
 ];
 
 /**
- * 剥离历史遗留由 displayMessage 追加在末尾的「图片：xxx」或「文件：xxx」行
+ * 剥离用户消息中的系统提示词前缀、附件引导词以及历史遗留追加的「图片：xxx」行
  */
 export function cleanDisplayMessage(text: string): string {
   if (!text) return '';
-  const lines = text.split(/\r?\n/);
+  let cleaned = text.replace(/^\[来自系统真实用户本人\]：\s*/, '');
+  const markIdx = cleaned.indexOf('\n\n这些文件已经在磁盘上。');
+  if (markIdx !== -1) {
+    cleaned = cleaned.slice(0, markIdx);
+  } else {
+    const rawGuideIdx = cleaned.indexOf('这些文件已经在磁盘上。');
+    if (rawGuideIdx !== -1) {
+      cleaned = cleaned.slice(0, rawGuideIdx);
+    }
+  }
+  const lines = cleaned.split(/\r?\n/);
   let i = lines.length - 1;
   while (i >= 0) {
     const line = lines[i].trim();

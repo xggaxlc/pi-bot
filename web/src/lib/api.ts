@@ -316,6 +316,7 @@ export interface FetchProviderModelsResult {
     name: string;
     contextWindow?: number;
     reasoning: boolean;
+    input?: ('text' | 'image')[];
     thinkingLevels?: string[];
     thinkingLevelMap?: Record<string, string | null>;
   }>;
