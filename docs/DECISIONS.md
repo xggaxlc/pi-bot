@@ -1758,6 +1758,20 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 ---
 
+## D101 · 2026-11-08 · Web 平滑升级 Step 0 代码拉取、Linux systemd 逃逸与单目录就地适配
+
+### 背景
+1. 原 Web 升级流水线未调用 `git pull`，导致用户点击升级后始终停留在旧版本代码；
+2. Linux 平台使用 `systemd --user` 托管服务时，Web 触发的脱钩子进程由于仍处在服务相同的 cgroup 中，执行 `systemctl stop` 会被 systemd 连坐杀死，导致服务陷入假死；
+3. 原流程强假设存在外部 `../pi-bot-master-run` worktree，而外部部署机器 100% 为单一代码目录，导致同步与重启行为脱节。
+
+### 决定
+1. **步骤 0 自动代码快进拉取**：在门禁检查前增加 `git fetch origin` 与 `git merge --ff-only FETCH_HEAD`，严格快进合并；
+2. **Linux systemd cgroup 隔离逃逸与原子重启**：在 Linux 下使用 `systemd-run --user --scope` 启动脱钩升级进程，彻底脱离服务 cgroup；在 `restartDaemon` 中直接调用 `systemctl --user restart` 原生原子化重启，消除服务断裂缝隙；
+3. **单目录就地升级回退**：仅在显式声明且存在 `PI_BOT_LIVE_DIR` 时才多目录分流，外部机器 100% 走单目录就地 pull、编译与探活。
+
+---
+
 ## D100 · 2026-11-08 · Chat 框排版全宽重构与协同进度槽视觉统一
 
 ### 背景
