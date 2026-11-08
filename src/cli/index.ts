@@ -6,7 +6,7 @@ import { restartDaemon, startDaemon, stopDaemon } from './daemon.js';
 import { locateLogFile, tailLogs } from './logs.js';
 import { checkUpdate, runUpgrade } from './update.js';
 
-export const CLI_VERSION = '1.0.0';
+export const CLI_VERSION = '0.1.1';
 
 export function printHelp(): void {
   console.log(`
