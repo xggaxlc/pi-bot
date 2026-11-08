@@ -1,11 +1,25 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after } from 'node:test';
+
+// The watermark logic is pure, but the counting rule is defined on the same `ThreadEntry` the UI renders, so this
+// file also imports `live-view.ts` — and that pulls in `config.ts`, which refuses to boot under `PI_BOT_TEST=1`
+// unless `PI_BOT_DATA` is a throwaway directory. Set it before the dynamic imports below.
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-unread-'));
+process.env.PI_BOT_DATA = dataDir;
 
 // The sidebar's unread watermark is pure logic in `web/src/lib/unread.ts`; the root test runner can import it
 // directly (only type positions mention `Storage`, so nothing needs a DOM). See test/entry-merge.test.ts for the
 // same pattern.
 const { UNREAD_STORAGE_KEY, UNREAD_COUNT_CAP, readWatermarks, writeWatermarks, markWatermark, unreadCount } =
   await import('../web/src/lib/unread.js');
+const { countsAsUnread, createLiveView } = await import('../src/runtime/live-view.js');
+
+after(() => {
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
 
 /** 最少够用的 `Storage`：只在内存里，且可以模拟隐私模式 / 配额写失败。 */
 class FakeStorage {
@@ -142,4 +156,104 @@ test('both helpers are no-ops without a storage (no window, e.g. the server)', (
   // No storage argument and no `window` in the Node test runner: nothing is read, nothing throws.
   assert.deepEqual(readWatermarks(), {});
   assert.doesNotThrow(() => writeWatermarks({ dev: 1 }));
+});
+
+// ------------------------------------------------- which entries count as an unread reply
+
+/** Only the collaborators `toThreadEntry` touches; no store, no model catalog, no network. */
+const view = createLiveView({
+  store: { getBot: () => undefined },
+  models: { contextWindow: () => undefined, defaultModelRef: () => 'none/none' },
+  threads: { botIdOf: () => undefined },
+  memoryDb: { indexChunk: () => {} },
+} as unknown as Parameters<typeof createLiveView>[0]);
+
+/** An `entries` row as the harness writes it: `model[0]` is the pi-ai message. */
+const recordOf = (message: unknown, kind = 'app.chat', data: Record<string, unknown> = {}) =>
+  ({ id: 1, conversationId: 1, kind, model: [message], data }) as never;
+
+const counts = (message: unknown, kind?: string, data?: Record<string, unknown>) =>
+  countsAsUnread(view.toThreadEntry(recordOf(message, kind, data)));
+
+test('a real assistant reply counts as unread', () => {
+  assert.equal(counts({ role: 'assistant', content: [{ type: 'text', text: '跑完了，结果如下。' }] }), true);
+});
+
+test('a thinking-only turn does not count: reasoning is not a reply', () => {
+  assert.equal(counts({ role: 'assistant', content: [{ type: 'thinking', thinking: '先看看文件。' }] }), false);
+});
+
+test('a reply that also reasoned and called tools still counts exactly once', () => {
+  const entry = view.toThreadEntry(
+    recordOf({
+      role: 'assistant',
+      content: [
+        { type: 'thinking', thinking: '先看看文件。' },
+        { type: 'toolCall', id: 'c1', name: 'bash', arguments: {} },
+        { type: 'thinking', thinking: '改这个文件。' },
+        { type: 'text', text: '改好了。' },
+      ],
+    }),
+  );
+  assert.equal(countsAsUnread(entry), true);
+});
+
+test('a user message never counts as unread', () => {
+  assert.equal(counts({ role: 'user', content: [{ type: 'text', text: '帮我看看' }] }), false);
+});
+
+test('tool results and tool-only assistant turns do not count', () => {
+  assert.equal(counts({ role: 'toolResult', toolName: 'bash', content: [{ type: 'text', text: 'ok' }] }), false);
+  assert.equal(
+    counts({ role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: {} }] }),
+    false,
+  );
+});
+
+test('a cross-bot message counts, a task card does not', () => {
+  assert.equal(
+    counts({ role: 'user', content: [] }, 'app.bot-message', {
+      from: 'pm',
+      to: 'dev-2',
+      text: '任务：修一下',
+      direction: 'request',
+    }),
+    true,
+  );
+  assert.equal(
+    counts({ role: 'user', content: [] }, 'app.task-card', { taskId: 't1', to: 'dev-2', title: '修一下', status: 'running' }),
+    false,
+  );
+});
+
+test('a scheduled-task report counts', () => {
+  assert.equal(
+    counts({ role: 'assistant', content: [] }, 'app.scheduled-report', {
+      scheduleId: 's1',
+      runId: 'r1',
+      title: '巡检',
+      status: 'completed',
+      text: '一切正常',
+    }),
+    true,
+  );
+});
+
+test('context resets and compaction summaries do not count', () => {
+  const reset = { id: 1, conversationId: 1, kind: 'pi.reset', model: [{ role: 'user', content: [] }], data: {} };
+  assert.equal(countsAsUnread(view.toThreadEntry(reset as never)), false);
+  const compaction = { id: 2, conversationId: 1, kind: 'pi.compaction', model: [{ role: 'user', content: [] }], data: {} };
+  assert.equal(countsAsUnread(view.toThreadEntry(compaction as never)), false);
+});
+
+test('a tool-heavy answer adds exactly one unread instead of one per entry', () => {
+  const messages = [
+    { role: 'assistant', content: [{ type: 'thinking', thinking: '想' }, { type: 'toolCall', id: 'c1', name: 'bash', arguments: {} }] },
+    { role: 'toolResult', toolName: 'bash', content: [{ type: 'text', text: 'out' }] },
+    { role: 'assistant', content: [{ type: 'thinking', thinking: '再想' }, { type: 'toolCall', id: 'c2', name: 'bash', arguments: {} }] },
+    { role: 'toolResult', toolName: 'bash', content: [{ type: 'text', text: 'out2' }] },
+    { role: 'assistant', content: [{ type: 'text', text: '完成了。' }] },
+  ];
+  const counted = messages.filter((message) => countsAsUnread(view.toThreadEntry(recordOf(message))));
+  assert.equal(counted.length, 1);
 });

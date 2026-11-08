@@ -106,6 +106,20 @@ export interface ThreadEntry {
   thinking?: string;
 }
 
+/**
+ * 侧边栏未读只数「用户真正能看到的 Bot 回复」：有正文的 assistant 输出、跳 Bot 消息、定时任务汇报。
+ *
+ * 用户自己发的消息、工具调用/结果、只有思考没有正文的轮次、任务卡、上下文重置与压缩摘要都不算 ——
+ * 按原始 entry 数计数时，一次工具密集的回答会留下几十条 thinking/tool 记录，未读数直接飘到 30+。
+ * 判定放在这里而不是 platform：它和 UI 用的是同一份 `ThreadEntry` 口径（`toThreadEntry`）。
+ */
+export function countsAsUnread(entry: ThreadEntry | undefined): boolean {
+  if (!entry) return false;
+  // assistant 必须真的有正文：只有思考或只有 toolCall 的中间轮次不是回复。
+  if (entry.role === 'assistant') return entry.text.trim().length > 0;
+  return entry.role === 'bot-message' || entry.role === 'scheduled-report';
+}
+
 export interface QueuedSubmission {
   id: string;
   text: string;

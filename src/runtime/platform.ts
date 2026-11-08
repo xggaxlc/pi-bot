@@ -65,7 +65,7 @@ const RUNTIME_LOCK = path.join(PATHS.data, '.runtime.lock');
 const RESTART_GUARD = path.join(PATHS.data, '.runtime-restart');
 
 import type { LiveStateView, ThreadAttachment, ThreadEntry, ThreadListener } from './live-view.js';
-import { contextTokensOfEntries, createLiveView, QUEUED_FILE_LINE } from './live-view.js';
+import { contextTokensOfEntries, countsAsUnread, createLiveView, QUEUED_FILE_LINE } from './live-view.js';
 
 
 export type {
@@ -105,6 +105,9 @@ export const TRANSCRIPT_LIMIT = 500;
 /** `transcriptForTask` paging: page size, and a cap so a long dm cannot be scanned without bound. */
 const TRANSCRIPT_PAGE = 200;
 const TRANSCRIPT_MAX_PAGES = 50;
+/** 未读徽标的扫描粒度与页数上限：新到旧翻页，凑够 `limit` 条「有效回复」就停（见 `dmActivities`）。 */
+const UNREAD_SCAN_PAGE = 100;
+const UNREAD_SCAN_PAGES = 2;
 
 /** `historyPage` bounds: the read-back view pages in small chunks (PRD §14.6 M5). */
 export const HISTORY_PAGE_DEFAULT = 50;
@@ -802,13 +805,16 @@ export class Platform {
   }
 
   /**
-   * Entry seqs a sidebar unread badge needs, per bot: the newest `limit` entry ids of its DM conversation, newest
-   * first. The watermark lives in the browser (localStorage) and this reads nothing but entry ids, so the call is
-   * read-only and cheap — no history scan, no per-bot state.
+   * Entry seqs a sidebar unread badge needs, per bot: the newest `limit` entries a reader would actually see as a
+   * Bot reply, newest first. The watermark lives in the browser (localStorage), so this stays a pure read.
    *
-   * `latestSeq` is what the badge's "anything new?" test compares against the watermark, and `recentSeqs` is what
-   * the count comes from. They can disagree (all recent entries are older than the watermark while an even newer one
-   * exists outside the window), which is why the caller falls back to 1 instead of hiding the badge.
+   * Only `countsAsUnread()` qualifies — an assistant turn with real text, a cross-bot message, a scheduled-task
+   * report. User messages, tool calls/results, thinking-only turns, task cards and reset/compaction dividers are
+   * skipped: counting raw entries made one tool-heavy answer look like thirty unread messages.
+   *
+   * The scan runs newest-first and keeps paging past the tool noise (up to `UNREAD_SCAN_PAGES`) until it has
+   * `limit` replies. A single answer can leave dozens of thinking/tool entries in its wake, so a fixed
+   * "newest N entries" window would count almost nothing.
    */
   async dmActivities(
     limit = 30,
@@ -820,9 +826,20 @@ export class Platform {
         try {
           const conversation = await this.harness.conversation(conversationIdOf(thread.conversationId), ctx);
           if (!conversation) return activity;
-          const page = await conversation.entries({ order: 'descending' }, limit, undefined, ctx);
-          activity.recentSeqs = page.items.map((record) => Number(record.id));
-          activity.latestSeq = activity.recentSeqs[0] ?? 0;
+          const seqs: number[] = [];
+          let cursor: Cursor | undefined;
+          for (let page = 0; page < UNREAD_SCAN_PAGES && seqs.length < limit; page += 1) {
+            const chunk = await conversation.entries({ order: 'descending' }, UNREAD_SCAN_PAGE, cursor, ctx);
+            for (const record of chunk.items) {
+              if (!countsAsUnread(this.toThreadEntry(record))) continue;
+              seqs.push(Number(record.id));
+              if (seqs.length >= limit) break;
+            }
+            cursor = chunk.next;
+            if (!cursor) break;
+          }
+          activity.recentSeqs = seqs;
+          activity.latestSeq = seqs[0] ?? 0;
         } catch (error) {
           // One unreadable conversation must not take the whole sidebar down: the others still get badges.
           log.warn(`reading recent entries of ${thread.conversationId} for unread badges failed`, error);
