@@ -1,0 +1,106 @@
+import React, { Component, type ErrorInfo, type ReactNode } from 'react';
+import { AlertCircle, ChevronDown, RefreshCw } from 'lucide-react';
+
+export interface ErrorBoundaryProps {
+  children?: ReactNode;
+  fallback?: ReactNode | ((error: Error, reset: () => void) => ReactNode);
+  onReset?: () => void;
+  title?: string;
+  className?: string;
+}
+
+interface ErrorBoundaryState {
+  hasError: boolean;
+  error: Error | null;
+  showDetails: boolean;
+}
+
+export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
+  public state: ErrorBoundaryState = {
+    hasError: false,
+    error: null,
+    showDetails: false,
+  };
+
+  public static getDerivedStateFromError(error: Error): Partial<ErrorBoundaryState> {
+    return { hasError: true, error };
+  }
+
+  public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
+    console.error('[ErrorBoundary caught error]:', error, errorInfo);
+  }
+
+  public reset = () => {
+    this.setState({ hasError: false, error: null, showDetails: false });
+    this.props.onReset?.();
+  };
+
+  public render() {
+    if (this.state.hasError) {
+      if (typeof this.props.fallback === 'function') {
+        return this.props.fallback(this.state.error ?? new Error('未知错误'), this.reset);
+      }
+      if (this.props.fallback) {
+        return this.props.fallback;
+      }
+
+      const errorMessage = this.state.error?.message || '未知渲染错误';
+      const errorStack = this.state.error?.stack;
+
+      return (
+        <div
+          className={`h-full min-h-[220px] flex flex-col items-center justify-center p-6 text-center ${
+            this.props.className ?? ''
+          }`}
+        >
+          <div className="w-full max-w-md p-5 rounded-2xl border border-red-200/80 bg-red-50/40 text-left space-y-3 shadow-2xs">
+            <div className="flex items-center gap-2.5 text-red-700">
+              <div className="w-8 h-8 rounded-xl bg-red-100 flex items-center justify-center flex-shrink-0 text-red-600">
+                <AlertCircle className="w-4 h-4" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h4 className="text-xs font-semibold text-zinc-900 tracking-tight">
+                  {this.props.title || '模块加载异常'}
+                </h4>
+                <p className="text-[11px] text-zinc-500 mt-0.5">该区域在渲染时发生未捕获的错误，已自动安全拦截</p>
+              </div>
+            </div>
+
+            <div className="p-3 bg-white/90 rounded-xl border border-red-200 text-[11px] font-mono text-red-800 break-all leading-relaxed shadow-2xs">
+              {errorMessage}
+            </div>
+
+            {errorStack && (
+              <details
+                className="group text-[10.5px] text-zinc-500"
+                open={this.state.showDetails}
+                onToggle={(e) => this.setState({ showDetails: e.currentTarget.open })}
+              >
+                <summary className="cursor-pointer select-none text-zinc-400 hover:text-zinc-600 flex items-center gap-1">
+                  <ChevronDown className="w-3 h-3 transition-transform group-open:rotate-180" />
+                  <span>错误调用栈详情</span>
+                </summary>
+                <pre className="mt-2 p-2 bg-zinc-900 text-zinc-300 rounded-lg overflow-x-auto text-[10px] leading-relaxed max-h-36">
+                  {errorStack}
+                </pre>
+              </details>
+            )}
+
+            <div className="pt-1 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={this.reset}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-zinc-700 bg-white hover:bg-zinc-100 border border-zinc-200 shadow-2xs transition-colors cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>重试加载</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    return this.props.children;
+  }
+}

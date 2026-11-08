@@ -69,12 +69,37 @@ export const AboutTab: React.FC = () => {
     };
   }, []);
 
-  const copyToClipboard = (text: string, key: string) => {
-    void navigator.clipboard.writeText(text);
-    setCopiedKey(key);
-    setTimeout(() => {
-      setCopiedKey((curr) => (curr === key ? null : curr));
-    }, 1800);
+  const copyToClipboard = async (text: string, key: string) => {
+    let copied = false;
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      } catch {
+        // Fallback to execCommand below
+      }
+    }
+    if (!copied && typeof document !== 'undefined') {
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = text;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        textarea.style.pointerEvents = 'none';
+        document.body.appendChild(textarea);
+        textarea.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(textarea);
+      } catch {
+        // Ignore fallback failure
+      }
+    }
+    if (copied) {
+      setCopiedKey(key);
+      setTimeout(() => {
+        setCopiedKey((curr) => (curr === key ? null : curr));
+      }, 1800);
+    }
   };
 
   const handleStartUpgrade = async () => {
@@ -247,7 +272,7 @@ export const AboutTab: React.FC = () => {
         </div>
 
         {/* 更新日志卡片 */}
-        {updateResult && updateResult.changelog.length > 0 && (
+        {Array.isArray(updateResult?.changelog) && updateResult.changelog.length > 0 && (
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs font-medium text-zinc-700">
               <span className="flex items-center gap-1.5">
@@ -259,7 +284,7 @@ export const AboutTab: React.FC = () => {
               {updateResult.changelog.map((line, idx) => (
                 <div key={idx} className="flex items-start gap-2 leading-relaxed">
                   <span className="text-emerald-400 select-none">›</span>
-                  <span className="break-all">{line}</span>
+                  <span className="break-all">{typeof line === 'string' ? line : String(line)}</span>
                 </div>
               ))}
             </div>
@@ -376,7 +401,7 @@ export const AboutTab: React.FC = () => {
               <span>Node.js / 架构</span>
             </div>
             <div className="font-mono font-medium text-zinc-800">
-              {versionInfo?.nodeVersion ?? process.version} ({versionInfo?.platform ?? '-'}-{versionInfo?.arch ?? '-'})
+              {versionInfo?.nodeVersion || '-'} ({versionInfo?.platform ?? '-'}-{versionInfo?.arch ?? '-'})
             </div>
           </div>
 

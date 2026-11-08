@@ -34,6 +34,7 @@ import { SecurityTab } from './settings/SecurityTab';
 import { SkillsTab } from './settings/SkillsTab';
 import { TemplatesPanel } from './settings/TemplatesPanel';
 import { AboutTab } from './settings/AboutTab';
+import { ErrorBoundary } from './ErrorBoundary';
 import { Hint, clipHint } from './Tooltip';
 
 interface SettingsModalProps {
@@ -438,7 +439,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
 
             <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 py-4 text-xs">
-              {tab === 'providers' ? (
+              <ErrorBoundary key={tab} title={`${TABS.find((t) => t.id === tab)?.label || '设置'}模块加载异常`}>
+                {tab === 'providers' ? (
                 <ProvidersTab
                   onProvidersChanged={async () => {
                     if (onProvidersChanged) {
@@ -581,6 +583,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               ) : (
                 <AboutTab />
               )}
+              </ErrorBoundary>
             </div>
           </div>
 
