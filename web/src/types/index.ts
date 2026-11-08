@@ -467,4 +467,46 @@ export interface ProviderProbeResult {
   error?: string;
 }
 
+export interface RemoteEnvironment {
+  id: string;
+  name: string;
+  description?: string;
+  host: string;
+  port: number;
+  user: string;
+  cwd: string;
+  hasIdentityFile: boolean;
+}
+
+export interface RemoteEnvironmentInput {
+  name: string;
+  description?: string;
+  host: string;
+  port: number;
+  user: string;
+  cwd: string;
+  identityFile?: string;
+}
+
+export interface EnvironmentProbeResult {
+  ok: boolean;
+  platform?: string;
+  arch?: string;
+  home?: string;
+  warnings?: string[];
+  daemonInfo?: {
+    version: string;
+    pid: number;
+    cwd: string;
+  };
+  error?: string;
+  code?: string;
+}
+
+export interface EnvironmentScanResult {
+  lines: string[];
+  fingerprints: string[];
+}
+
+
 

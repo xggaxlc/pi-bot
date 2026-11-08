@@ -429,7 +429,9 @@ app.get('/api/environments', (c) => {
 app.put('/api/environments/:id', async (c) => {
   const id = c.req.param('id');
   const body = ((await c.req.json().catch(() => ({}))) || {}) as Partial<RemoteEnvironmentConfig>;
+  const existing = getEnvironment(id);
   const candidate = {
+    ...(existing?.identityFile ? { identityFile: existing.identityFile } : {}),
     ...body,
     id,
   };

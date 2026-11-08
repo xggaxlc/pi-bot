@@ -14,6 +14,7 @@ import {
   LayoutTemplate,
   Database,
   Info,
+  Server,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import type { BotConfig, BotTemplateSummary, CompactionPolicy, SecurityPayload, SecurityPolicy, SettingSpec, SettingsPayload } from '../types';
@@ -25,6 +26,7 @@ import {
   triggerSummary,
 } from './settings/SettingControl';
 import { ModelCompactionTable } from './settings/ModelCompactionTable';
+import { EnvironmentsTab } from './settings/EnvironmentsTab';
 import { ProvidersTab } from './settings/ProvidersTab';
 import { SecurityTab } from './settings/SecurityTab';
 import { SkillsTab } from './settings/SkillsTab';
@@ -52,11 +54,12 @@ interface SettingsModalProps {
   onUseTemplate?: (template: BotTemplateSummary) => void;
 }
 
-type TabId = 'general' | 'providers' | 'context' | 'limits' | 'security' | 'skills' | 'templates' | 'data' | 'about';
+type TabId = 'general' | 'providers' | 'environments' | 'context' | 'limits' | 'security' | 'skills' | 'templates' | 'data' | 'about';
 
 const TABS: Array<{ id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'general', label: '通用', icon: SlidersHorizontal },
   { id: 'providers', label: '模型厂商', icon: Cpu },
+  { id: 'environments', label: '远程机器', icon: Server },
   { id: 'context', label: '上下文', icon: Gauge },
   { id: 'limits', label: '运行限制', icon: Timer },
   { id: 'security', label: '安全', icon: ShieldAlert },
@@ -434,6 +437,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       .catch(() => {});
                   }}
                 />
+              ) : tab === 'environments' ? (
+                <EnvironmentsTab />
               ) : tab === 'skills' ? (
                 <SkillsTab botId={activeBot?.id ?? null} />
               ) : tab === 'templates' ? (
@@ -565,7 +570,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          {tab !== 'skills' && tab !== 'templates' && tab !== 'providers' && (
+          {tab !== 'skills' && tab !== 'templates' && tab !== 'providers' && tab !== 'environments' && (
           <div className="px-4 sm:px-6 py-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] border-t border-zinc-100 bg-[#fafafa] flex items-center justify-between gap-3">
             <div className="min-w-0 flex items-center gap-1.5 text-[11px]">
               {error ? (
