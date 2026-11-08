@@ -39,6 +39,7 @@ import {
   getEnvironment,
   listEnvironments,
   parseLocalSshConfig,
+  sanitizeSshError,
   upsertEnvironment,
   validateEnvironmentConfig,
   type RemoteEnvironmentConfig,
@@ -475,10 +476,11 @@ app.post('/api/environments/:id/scan', async (c) => {
     if (err instanceof HostKeyChangedError) {
       return c.json({ error: '主机密钥已变动，可能存在风险，请清除已知密钥后再重新扫描', code: 'host_key_changed' }, 409);
     }
+    const sanitized = sanitizeSshError(err);
     if (err instanceof SshError) {
-      return c.json({ error: err.message, code: 'ssh_error', stderr: err.stderr }, 400);
+      return c.json({ error: sanitized.message, code: 'ssh_error', ...(sanitized.stderr ? { stderr: sanitized.stderr } : {}) }, 400);
     }
-    return c.json({ error: err instanceof Error ? err.message : String(err), code: 'scan_failed' }, 400);
+    return c.json({ error: sanitized.message, code: 'scan_failed' }, 400);
   }
 });
 
@@ -518,8 +520,11 @@ app.post('/api/environments/:id/probe', async (c) => {
   if (existing.enabled === false) {
     return c.json({ error: '远程机器已停用', code: 'environment_disabled' }, 400);
   }
+  const body = ((await c.req.json().catch(() => ({}))) || {}) as { autoAccept?: boolean };
   try {
-    const result = await platform.probeEnvironment(id);
+    const result = await platform.probeEnvironment(id, {
+      autoAccept: body.autoAccept !== false,
+    });
     return c.json({ ok: true, ...result });
   } catch (err) {
     if (err instanceof HostKeyUnknownError) {
@@ -528,10 +533,11 @@ app.post('/api/environments/:id/probe', async (c) => {
     if (err instanceof HostKeyChangedError) {
       return c.json({ error: '主机密钥已变动，可能存在风险，请清除已知密钥后再重新扫描', code: 'host_key_changed' }, 409);
     }
+    const sanitized = sanitizeSshError(err);
     if (err instanceof SshError) {
-      return c.json({ error: err.message, code: 'ssh_error', stderr: err.stderr }, 400);
+      return c.json({ error: sanitized.message, code: 'ssh_error', ...(sanitized.stderr ? { stderr: sanitized.stderr } : {}) }, 400);
     }
-    return c.json({ error: err instanceof Error ? err.message : String(err), code: 'probe_failed' }, 400);
+    return c.json({ error: sanitized.message, code: 'probe_failed' }, 400);
   }
 });
 

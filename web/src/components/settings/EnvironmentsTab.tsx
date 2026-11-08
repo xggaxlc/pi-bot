@@ -5,7 +5,6 @@ import {
   Check,
   CheckCircle2,
   Cpu,
-  Fingerprint,
   Folder,
   Loader2,
   Pencil,
@@ -13,16 +12,13 @@ import {
   Radio,
   RefreshCw,
   Server,
-  ShieldAlert,
   ShieldCheck,
-  ShieldOff,
   Terminal,
   Trash2,
   Wrench,
 } from 'lucide-react';
 import {
   deleteEnvironment,
-  forgetEnvironment,
   listEnvironments,
   probeEnvironment,
   upsertEnvironment,
@@ -30,7 +26,6 @@ import {
 import type { EnvironmentProbeResult, RemoteEnvironment } from '../../types';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { EditEnvironmentModal } from './EditEnvironmentModal';
-import { ScanFingerprintModal } from './ScanFingerprintModal';
 
 export const EnvironmentsTab: React.FC = () => {
   const [environments, setEnvironments] = useState<RemoteEnvironment[]>([]);
@@ -42,19 +37,13 @@ export const EnvironmentsTab: React.FC = () => {
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [editingEnv, setEditingEnv] = useState<RemoteEnvironment | null>(null);
 
-  // 扫描指纹弹窗
-  const [scanModalOpen, setScanModalOpen] = useState(false);
-  const [scanningEnv, setScanningEnv] = useState<RemoteEnvironment | null>(null);
-
-  // 确认对话框（删除 / 清除信任）
+  // 删除确认对话框
   const [confirmState, setConfirmState] = useState<{
     open: boolean;
-    type: 'delete' | 'forget';
     env: RemoteEnvironment | null;
     loading: boolean;
   }>({
     open: false,
-    type: 'delete',
     env: null,
     loading: false,
   });
@@ -66,9 +55,6 @@ export const EnvironmentsTab: React.FC = () => {
 
   // 机器开关切换中 ID
   const [togglingId, setTogglingId] = useState<string | null>(null);
-
-  // 提示信息（例如清除信任成功）
-  const [notice, setNotice] = useState<string | null>(null);
 
   const loadEnvironmentsList = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
@@ -130,7 +116,6 @@ export const EnvironmentsTab: React.FC = () => {
     }
 
     setProbingId(env.id);
-    setNotice(null);
     setProbeStepMap((prev) => ({ ...prev, [env.id]: 1 }));
 
     // 动态步进计时器
@@ -149,7 +134,18 @@ export const EnvironmentsTab: React.FC = () => {
       clearTimeout(timer1);
       clearTimeout(timer2);
       clearTimeout(timer3);
-      setProbeStepMap((prev) => ({ ...prev, [env.id]: 4 }));
+
+      if (res.ok) {
+        setProbeStepMap((prev) => ({ ...prev, [env.id]: 4 }));
+      } else {
+        let failStep = 2;
+        if (res.code === 'host_key_unknown' || res.code === 'host_key_changed') {
+          failStep = 1;
+        } else if (res.error?.includes('daemon') || res.error?.includes('守护')) {
+          failStep = 3;
+        }
+        setProbeStepMap((prev) => ({ ...prev, [env.id]: failStep }));
+      }
       setProbeResults((prev) => ({ ...prev, [env.id]: res }));
     } catch (err) {
       clearTimeout(timer1);
@@ -157,62 +153,47 @@ export const EnvironmentsTab: React.FC = () => {
       clearTimeout(timer3);
 
       const msg = err instanceof Error ? err.message : '探测连接失败';
-      const anyErr = err as { code?: string };
-      let failStep = 2;
-      if (anyErr?.code === 'host_key_unknown' || anyErr?.code === 'host_key_changed') {
-        failStep = 1;
-      } else if (msg.includes('daemon') || msg.includes('守护')) {
-        failStep = 3;
-      }
-      setProbeStepMap((prev) => ({ ...prev, [env.id]: failStep }));
+      setProbeStepMap((prev) => ({ ...prev, [env.id]: 2 }));
       setProbeResults((prev) => ({
         ...prev,
-        [env.id]: { ok: false, error: msg, code: anyErr?.code },
+        [env.id]: { ok: false, error: msg },
       }));
     } finally {
       setProbingId(null);
     }
   };
 
-  // 打开扫描弹窗
-  const handleOpenScan = (env: RemoteEnvironment) => {
-    setScanningEnv(env);
-    setScanModalOpen(true);
-  };
-
-  // 接受指纹后的回调：重新发起一次 probe
-  const handleFingerprintAccepted = async () => {
-    if (scanningEnv) {
-      await handleProbe(scanningEnv);
+  // 保存成功回调（自动刷新并触发探测）
+  const handleSaved = async (savedEnvId?: string) => {
+    try {
+      const list = await listEnvironments();
+      setEnvironments(list);
+      if (savedEnvId) {
+        const target = list.find((e) => e.id === savedEnvId);
+        if (target && target.enabled) {
+          void handleProbe(target);
+        }
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '刷新机器列表失败');
     }
   };
 
-  // 触发二次确认执行
-  const handleConfirmAction = async () => {
-    const { type, env } = confirmState;
+  // 触发二次确认删除执行
+  const handleConfirmDelete = async () => {
+    const { env } = confirmState;
     if (!env) return;
 
     setConfirmState((prev) => ({ ...prev, loading: true }));
     try {
-      if (type === 'delete') {
-        await deleteEnvironment(env.id);
-        setProbeResults((prev) => {
-          const copy = { ...prev };
-          delete copy[env.id];
-          return copy;
-        });
-        await loadEnvironmentsList(true);
-      } else if (type === 'forget') {
-        await forgetEnvironment(env.id);
-        setProbeResults((prev) => {
-          const copy = { ...prev };
-          delete copy[env.id];
-          return copy;
-        });
-        setNotice(`已清除远程机器「${env.name}」的已知主机指纹`);
-        setTimeout(() => setNotice(null), 3500);
-      }
-      setConfirmState({ open: false, type: 'delete', env: null, loading: false });
+      await deleteEnvironment(env.id);
+      setProbeResults((prev) => {
+        const copy = { ...prev };
+        delete copy[env.id];
+        return copy;
+      });
+      await loadEnvironmentsList(true);
+      setConfirmState({ open: false, env: null, loading: false });
     } catch (err) {
       alert(err instanceof Error ? err.message : '操作失败');
       setConfirmState((prev) => ({ ...prev, loading: false }));
@@ -263,14 +244,6 @@ export const EnvironmentsTab: React.FC = () => {
           </button>
         </div>
       </div>
-
-      {/* 提示消息 */}
-      {notice && (
-        <div className="flex items-center gap-2 p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs animate-in fade-in duration-150">
-          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-          <div className="flex-1">{notice}</div>
-        </div>
-      )}
 
       {/* 错误提示 */}
       {error && (
@@ -338,7 +311,7 @@ export const EnvironmentsTab: React.FC = () => {
                       {env.id}
                     </span>
 
-                    {/* 在线状态指示 (对标 Hermes Instances 体验) */}
+                    {/* 在线状态指示 (对标 Hermes 极简工业体验) */}
                     <div className="inline-flex items-center gap-1.5 shrink-0">
                       {!env.enabled ? (
                         <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-zinc-100 text-zinc-500 border border-zinc-200/70 whitespace-nowrap">
@@ -382,9 +355,9 @@ export const EnvironmentsTab: React.FC = () => {
                     )}
                   </div>
 
-                  {/* 右上操作栏与开关 (Enabled Switch) */}
+                  {/* 右上极致优雅三键操作栏 + 开关 (Enabled Switch) */}
                   <div className="flex items-center gap-2 flex-wrap self-start sm:self-center shrink-0">
-                    {/* 测试连接 (Probe) */}
+                    {/* 1. 测试连接 (Probe) */}
                     <button
                       type="button"
                       onClick={() => void handleProbe(env)}
@@ -405,37 +378,7 @@ export const EnvironmentsTab: React.FC = () => {
                       )}
                     </button>
 
-                    {/* 扫描指纹 (Scan) */}
-                    <button
-                      type="button"
-                      onClick={() => handleOpenScan(env)}
-                      disabled={!env.enabled}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-zinc-200 bg-white text-xs font-medium text-zinc-700 hover:text-zinc-900 hover:bg-zinc-50 transition-colors disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
-                      title="扫描主机 SSH 公钥指纹"
-                    >
-                      <Fingerprint className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-                      <span>扫描指纹</span>
-                    </button>
-
-                    {/* 清除信任 (Forget) */}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setConfirmState({
-                          open: true,
-                          type: 'forget',
-                          env,
-                          loading: false,
-                        })
-                      }
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-zinc-200 bg-white text-xs font-medium text-zinc-500 hover:text-amber-700 hover:bg-amber-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                      title="清除已知主机指纹"
-                    >
-                      <ShieldOff className="w-3.5 h-3.5 shrink-0" />
-                      <span>清除信任</span>
-                    </button>
-
-                    {/* 编辑 */}
+                    {/* 2. 编辑 */}
                     <button
                       type="button"
                       onClick={() => {
@@ -449,13 +392,12 @@ export const EnvironmentsTab: React.FC = () => {
                       <span>编辑</span>
                     </button>
 
-                    {/* 删除 */}
+                    {/* 3. 删除 */}
                     <button
                       type="button"
                       onClick={() =>
                         setConfirmState({
                           open: true,
-                          type: 'delete',
                           env,
                           loading: false,
                         })
@@ -530,7 +472,7 @@ export const EnvironmentsTab: React.FC = () => {
                             : isProbing && currentStep === 1
                               ? 'bg-blue-50/80 border-blue-200 text-blue-900 animate-pulse'
                               : probeRes && !probeRes.ok && (probeRes.code === 'host_key_unknown' || probeRes.code === 'host_key_changed')
-                                ? 'bg-amber-50 border-amber-200 text-amber-800'
+                                ? 'bg-rose-50 border-rose-200 text-rose-800'
                                 : 'bg-zinc-50 border-zinc-200/70 text-zinc-500'
                         }`}
                       >
@@ -654,54 +596,16 @@ export const EnvironmentsTab: React.FC = () => {
                               </div>
                             )}
                           </div>
-                        ) : probeRes.code === 'host_key_unknown' ? (
-                          /* 指纹未受信任 (409) */
-                          <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2 animate-in fade-in duration-150">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
-                              <div className="leading-snug">
-                                <span className="font-medium text-xs">主机密钥未受信任</span>
-                                <span className="text-[11px] text-amber-700 ml-1.5">
-                                  首次连接需扫描并核对主机指纹后方可安全执行。
-                                </span>
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => handleOpenScan(env)}
-                              className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 shadow-2xs self-start sm:self-center cursor-pointer"
-                            >
-                              <Fingerprint className="w-3.5 h-3.5 shrink-0" />
-                              <span>一键扫描指纹</span>
-                            </button>
-                          </div>
                         ) : probeRes.code === 'host_key_changed' ? (
-                          /* 主机密钥变动风险 (409) */
-                          <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2 animate-in fade-in duration-150">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-                              <div className="leading-snug">
-                                <span className="font-medium text-xs">主机密钥发生变动！</span>
-                                <span className="text-[11px] text-rose-700 ml-1.5">
-                                  与已知主机名单记录不一致，可能存在中间人风险。
-                                </span>
-                              </div>
+                          /* 主机密钥变动风险 (409 冲突报警) */
+                          <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 flex items-start gap-2 animate-in fade-in duration-150">
+                            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                            <div className="flex-1 leading-snug">
+                              <span className="font-medium text-xs">主机密钥变动风险（409 冲突）：</span>
+                              <span className="text-[11px] text-rose-700 ml-1">
+                                检测到远端主机指纹与已知记录冲突，可能存在中间人劫持或密钥被篡改。如确认服务器已重装，请删除该机器后重新添加。
+                              </span>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setConfirmState({
-                                  open: true,
-                                  type: 'forget',
-                                  env,
-                                  loading: false,
-                                })
-                              }
-                              className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 shadow-2xs self-start sm:self-center cursor-pointer"
-                            >
-                              <ShieldOff className="w-3.5 h-3.5 shrink-0" />
-                              <span>清除信任并重新配置</span>
-                            </button>
                           </div>
                         ) : (
                           /* 一般连接错误 */
@@ -728,20 +632,10 @@ export const EnvironmentsTab: React.FC = () => {
         open={editModalOpen}
         onOpenChange={setEditModalOpen}
         environment={editingEnv}
-        onSaved={async () => {
-          await loadEnvironmentsList(true);
-        }}
+        onSaved={handleSaved}
       />
 
-      {/* 扫描公钥指纹弹窗 */}
-      <ScanFingerprintModal
-        open={scanModalOpen}
-        onOpenChange={setScanModalOpen}
-        environment={scanningEnv}
-        onAccepted={handleFingerprintAccepted}
-      />
-
-      {/* 删除 / 清除信任二次确认 */}
+      {/* 删除二次确认 */}
       <ConfirmDialog
         open={confirmState.open}
         onOpenChange={(open) => {
@@ -749,16 +643,12 @@ export const EnvironmentsTab: React.FC = () => {
             setConfirmState((prev) => ({ ...prev, open: false, loading: false }));
           }
         }}
-        title={confirmState.type === 'delete' ? '删除远程机器' : '清除已知主机指纹'}
-        description={
-          confirmState.type === 'delete'
-            ? `确定要删除远程机器「${confirmState.env?.name || ''} (${confirmState.env?.id || ''})」吗？删除后所有 Bot 将无法再向该机器派发远程任务。`
-            : `确定要清除远程机器「${confirmState.env?.name || ''}」的主机指纹信任记录吗？清除后下次连接将需要重新核对公钥指纹。`
-        }
-        confirmText={confirmState.type === 'delete' ? '确认删除' : '确认清除'}
-        variant={confirmState.type === 'delete' ? 'danger' : 'warning'}
+        title="删除远程机器"
+        description={`确定要删除远程机器「${confirmState.env?.name || ''} (${confirmState.env?.id || ''})」吗？删除后所有 Bot 将无法再向该机器派发远程任务。`}
+        confirmText="确认删除"
+        variant="danger"
         loading={confirmState.loading}
-        onConfirm={handleConfirmAction}
+        onConfirm={handleConfirmDelete}
       />
     </div>
   );

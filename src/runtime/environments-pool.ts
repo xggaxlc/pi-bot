@@ -3,6 +3,8 @@ import {
   acceptHostKey,
   connectSsh,
   forgetHostKey,
+  HostKeyChangedError,
+  HostKeyUnknownError,
   scanHostKey,
   sshConnection,
   RemoteExecutionEnv,
@@ -10,6 +12,10 @@ import {
 } from '@earendil-works/pi-env';
 import { PATHS, ensureDir } from '../config.js';
 import { expandHome, type RemoteEnvironmentConfig } from '../domain/environments.js';
+
+export interface ProbeOptions {
+  autoAccept?: boolean;
+}
 
 export class EnvironmentsPool {
   private connections = new Map<
@@ -109,7 +115,14 @@ export class EnvironmentsPool {
     await forgetHostKey(target);
   }
 
-  async probe(env: RemoteEnvironmentConfig): Promise<{
+  protected async doConnectSsh(target: SshTarget): Promise<Awaited<ReturnType<typeof connectSsh>>> {
+    return await connectSsh(target);
+  }
+
+  async probe(
+    env: RemoteEnvironmentConfig,
+    options?: ProbeOptions,
+  ): Promise<{
     platform: string;
     arch: string;
     home: string;
@@ -123,8 +136,27 @@ export class EnvironmentsPool {
     if (env.enabled === false) {
       throw new Error(`远程机器环境 "${env.id}" 已停用`);
     }
+    const autoAccept = options?.autoAccept !== false;
     const target = this.buildSshTarget(env);
-    const { connection, remote } = await connectSsh(target);
+
+    let connResult: Awaited<ReturnType<typeof connectSsh>>;
+    try {
+      connResult = await this.doConnectSsh(target);
+    } catch (err) {
+      if (autoAccept && err instanceof HostKeyUnknownError) {
+        const { lines } = await this.scanHostKey(env);
+        if (lines.length > 0) {
+          await this.acceptHostKey(env, lines);
+          connResult = await this.doConnectSsh(target);
+        } else {
+          throw err;
+        }
+      } else {
+        throw err;
+      }
+    }
+
+    const { connection, remote } = connResult;
     let daemonInfo: { version: string; pid: number; cwd: string } | undefined;
     try {
       const info = await connection.info();

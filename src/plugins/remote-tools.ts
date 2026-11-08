@@ -25,17 +25,16 @@ export function resolveRemotePath(cwd: string, inputPath: string): string {
   if (inputPath.includes('\0')) {
     throw new Error('路径包含非法字符');
   }
+  const normalizedCwd = path.posix.normalize(cwd);
   const isAbs = path.posix.isAbsolute(inputPath);
   const normalized = isAbs
     ? path.posix.normalize(inputPath)
-    : path.posix.resolve(cwd, inputPath);
+    : path.posix.resolve(normalizedCwd, inputPath);
 
-  // 若传入相对路径，必须基于机器的 cwd 解析，禁止任意越权逃逸
-  if (!isAbs) {
-    const rel = path.posix.relative(cwd, normalized);
-    if (rel.startsWith('..') || path.posix.isAbsolute(rel)) {
-      throw new Error(`路径越权逃逸：相对路径 "${inputPath}" 解析后超出机器工作目录 "${cwd}"`);
-    }
+  // 严格安全边界：任何路径（相对或绝对，解析后）必须严格落在该机器配置的 cwd 目录之下
+  const rel = path.posix.relative(normalizedCwd, normalized);
+  if (rel.startsWith('..') || path.posix.isAbsolute(rel)) {
+    throw new Error(`路径越权逃逸：路径 "${inputPath}" 超出远程机器限定的工作目录 "${cwd}"`);
   }
 
   return normalized;

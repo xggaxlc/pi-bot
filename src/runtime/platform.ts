@@ -213,7 +213,10 @@ export class Platform {
     await this.environmentsPool.forgetHostKey(env);
   }
 
-  async probeEnvironment(envId: string): Promise<{
+  async probeEnvironment(
+    envId: string,
+    options?: { autoAccept?: boolean },
+  ): Promise<{
     platform: string;
     arch: string;
     home: string;
@@ -226,7 +229,7 @@ export class Platform {
   }> {
     const env = getEnvironment(envId);
     if (!env) throw new Error(`运行环境不存在: ${envId}`);
-    return await this.environmentsPool.probe(env);
+    return await this.environmentsPool.probe(env, options);
   }
 
   closeEnvironmentConnection(envId: string): void {

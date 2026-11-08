@@ -343,10 +343,14 @@ export async function forgetEnvironment(id: string): Promise<{ ok: boolean }> {
   });
 }
 
-export async function probeEnvironment(id: string): Promise<EnvironmentProbeResult> {
+export async function probeEnvironment(
+  id: string,
+  options?: { autoAccept?: boolean },
+): Promise<EnvironmentProbeResult> {
   const res = await fetch(`/api/environments/${encodeURIComponent(id)}/probe`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(options ?? {}),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {

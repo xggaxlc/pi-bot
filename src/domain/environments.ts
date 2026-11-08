@@ -329,3 +329,44 @@ export function parseLocalSshConfig(customConfigPath?: string): SshConfigHost[] 
   flush();
   return results;
 }
+
+export function sanitizeSshError(err: unknown): { message: string; stderr?: string } {
+  const rawMsg = err instanceof Error ? err.message : String(err);
+  const rawStderr =
+    err && typeof err === 'object' && 'stderr' in err && typeof (err as { stderr: unknown }).stderr === 'string'
+      ? (err as { stderr: string }).stderr
+      : '';
+
+  const clean = (text: string) => {
+    return text
+      // 将绝对路径（如 /Users/xxx, /home/xxx, /var/folders/xxx 等）脱敏为安全占位符
+      .replace(/(?:\/[a-zA-Z0-9._-]+){2,}/g, (p) => {
+        if (p.includes('known_hosts')) return '<known_hosts>';
+        if (p.includes('id_') || p.includes('.ssh') || p.includes('key')) return '<identity-file>';
+        return '<path>';
+      })
+      // Windows 盘符路径脱敏
+      .replace(/[a-zA-Z]:\\[^\s]+/g, '<path>')
+      .trim();
+  };
+
+  const combined = `${rawMsg} ${rawStderr}`;
+  let userFriendly = '';
+
+  if (/Permission denied/i.test(combined)) {
+    userFriendly = 'SSH 认证失败：公钥凭据未被远端接受 (Permission denied)';
+  } else if (/Connection refused/i.test(combined)) {
+    userFriendly = 'SSH 连接被拒绝：目标端口未开放或服务未运行 (Connection refused)';
+  } else if (/Could not resolve hostname/i.test(combined)) {
+    userFriendly = '无法解析远程主机名或网络不可达 (Could not resolve hostname)';
+  } else if (/timed out|did not finish within/i.test(combined)) {
+    userFriendly = 'SSH 连接超时：网络不通或防火墙阻断 (Connection timed out)';
+  } else if (/No route to host/i.test(combined)) {
+    userFriendly = '网络不可达 (No route to host)';
+  } else {
+    userFriendly = clean(rawMsg) || 'SSH 连接执行失败';
+  }
+
+  const cleanedStderr = rawStderr ? clean(rawStderr) : undefined;
+  return { message: userFriendly, stderr: cleanedStderr };
+}

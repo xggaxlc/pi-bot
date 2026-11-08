@@ -147,18 +147,32 @@ test('resolveRemotePath: validates and normalizes paths strictly without escapin
   // 3. 相对路径试图越权逃逸跳出 cwd
   assert.throws(
     () => resolveRemotePath(cwd, '../escape.txt'),
-    /路径越权逃逸：相对路径 "\.\.\/escape\.txt" 解析后超出机器工作目录/,
+    /路径越权逃逸：路径 "\.\.\/escape\.txt" 超出远程机器限定的工作目录/,
   );
   assert.throws(
     () => resolveRemotePath(cwd, '../../etc/passwd'),
-    /路径越权逃逸：相对路径 "\.\.\/\.\.\/etc\/passwd" 解析后超出机器工作目录/,
+    /路径越权逃逸：路径 "\.\.\/\.\.\/etc\/passwd" 超出远程机器限定的工作目录/,
   );
 
-  // 4. 合法绝对路径规范化
-  assert.equal(resolveRemotePath(cwd, '/var/log/syslog'), '/var/log/syslog');
+  // 4. 绝对路径在 cwd 范围内的规范化
   assert.equal(resolveRemotePath(cwd, '/var/www/app/src/../test.js'), '/var/www/app/test.js');
+  assert.equal(resolveRemotePath(cwd, '/var/www/app/nested/file.txt'), '/var/www/app/nested/file.txt');
 
-  // 5. 空路径与非法字符
+  // 5. 绝对路径试图越权逃出 cwd（如读取系统文件、/root/.ssh 等敏感目录）一律阻断
+  assert.throws(
+    () => resolveRemotePath(cwd, '/var/log/syslog'),
+    /路径越权逃逸：路径 "\/var\/log\/syslog" 超出远程机器限定的工作目录/,
+  );
+  assert.throws(
+    () => resolveRemotePath(cwd, '/root/.ssh/id_rsa'),
+    /路径越权逃逸：路径 "\/root\/\.ssh\/id_rsa" 超出远程机器限定的工作目录/,
+  );
+  assert.throws(
+    () => resolveRemotePath(cwd, '/etc/passwd'),
+    /路径越权逃逸：路径 "\/etc\/passwd" 超出远程机器限定的工作目录/,
+  );
+
+  // 6. 空路径与非法字符
   assert.throws(() => resolveRemotePath(cwd, ''), /文件路径不能为空/);
   assert.throws(() => resolveRemotePath(cwd, 'test\0.txt'), /路径包含非法字符/);
 });

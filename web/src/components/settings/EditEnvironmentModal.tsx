@@ -26,7 +26,7 @@ interface EditEnvironmentModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   environment?: RemoteEnvironment | null;
-  onSaved: () => void | Promise<void>;
+  onSaved: (envId?: string) => void | Promise<void>;
 }
 
 const ID_REGEX = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -236,7 +236,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
 
     try {
       await upsertEnvironment(trimmedId, payload);
-      await onSaved();
+      await onSaved(trimmedId);
       onOpenChange(false);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -601,7 +601,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                   className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 disabled:opacity-50 transition-colors shadow-2xs whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {saving && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
-                  <span>{isCreate ? '添加机器' : '保存设置'}</span>
+                  <span>{isCreate ? '保存并添加' : '保存设置'}</span>
                 </button>
               </div>
             </form>

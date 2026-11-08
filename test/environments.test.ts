@@ -21,8 +21,10 @@ const {
   expandHome,
   detectDefaultIdentityFile,
   parseLocalSshConfig,
+  sanitizeSshError,
 } = await import('../src/domain/environments.js');
 const { EnvironmentsPool } = await import('../src/runtime/environments-pool.js');
+const { HostKeyUnknownError, HostKeyChangedError } = await import('@earendil-works/pi-env');
 const { renderRemoteEnvironmentsPrompt } = await import('../src/runtime/threads.js');
 const { resolveRemoteEnvironment } = await import('../src/plugins/remote-tools.js');
 
@@ -638,4 +640,218 @@ test('HTTP Routes: GET /api/environments/ssh-config returns host list and defaul
     assert.equal(typeof data.defaultIdentityFile, 'string');
     assert.ok(data.defaultIdentityFile.startsWith('~/.ssh/'));
   }
+});
+
+test('EnvironmentsPool auto-trust: automatically scans and accepts host fingerprint on first probe', async () => {
+  const pool = new EnvironmentsPool(data);
+  const mockEnv = {
+    id: 'auto-trust-box',
+    name: 'Auto Trust Box',
+    description: 'Test auto trust fingerprint flow',
+    host: 'mock-auto-trust.internal',
+    port: 22,
+    user: 'ubuntu',
+    cwd: '/home/ubuntu',
+  };
+
+  let connectCount = 0;
+  const mockKeyLine = `pi-env-auto-trust-box ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEXAMPLEAUTO1234567890abcdefghijklmnopqrst`;
+
+  // Mock scanHostKey: 纯静态模拟远端返回的公钥行，无需发起任何网络连接
+  pool.scanHostKey = async () => ({
+    lines: [mockKeyLine],
+    fingerprints: ['256 SHA256:example mock-fingerprint (ED25519)'],
+  });
+
+  // Mock doConnectSsh: 第一次抛出 HostKeyUnknownError（模拟未信任主机指纹），
+  // 第二次连接成功（在 acceptHostKey 写入后）
+  pool['doConnectSsh'] = async () => {
+    connectCount++;
+    if (connectCount === 1) {
+      throw new HostKeyUnknownError(`The host key of ${mockEnv.host} is not trusted yet`);
+    }
+    return {
+      connection: {
+        info: async () => ({ version: '0.1.0', pid: 1234, cwd: '/home/ubuntu' }),
+        close: () => {},
+      } as any,
+      remote: {
+        platform: 'linux' as const,
+        arch: 'arm64' as const,
+        home: '/home/ubuntu',
+        warnings: [],
+      },
+    };
+  };
+
+  // 1. 调用 probe（默认 autoAccept: true）
+  const result = await pool.probe(mockEnv);
+
+  assert.equal(connectCount, 2);
+  assert.equal(result.platform, 'linux');
+  assert.equal(result.arch, 'arm64');
+  assert.equal(result.daemonInfo?.version, '0.1.0');
+
+  // 验证真实写入了 isolated known_hosts 文件
+  const knownHostsPath = path.join(data, 'ssh', 'known_hosts');
+  assert.ok(fs.existsSync(knownHostsPath));
+  const knownHostsContent = fs.readFileSync(knownHostsPath, 'utf8');
+  assert.ok(knownHostsContent.includes(mockKeyLine));
+});
+
+test('EnvironmentsPool auto-trust: intercepts and throws HostKeyChangedError on key mismatch (409)', async () => {
+  const pool = new EnvironmentsPool(data);
+  const mockEnv = {
+    id: 'conflict-box',
+    name: 'Conflict Box',
+    description: 'Test host key conflict',
+    host: 'conflict.internal',
+    port: 22,
+    user: 'ubuntu',
+    cwd: '/home/ubuntu',
+  };
+
+  // 先在 isolated known_hosts 中写入一个旧 key
+  const oldKeyLine = `pi-env-conflict-box ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOLDKEY00000000000000000000000000000000000000000`;
+  await pool.acceptHostKey(mockEnv, [oldKeyLine]);
+
+  // 现在扫描到一个新 key（发生冲突）
+  const newKeyLine = `pi-env-conflict-box ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINEWKEY99999999999999999999999999999999999999999`;
+  pool.scanHostKey = async () => ({
+    lines: [newKeyLine],
+    fingerprints: ['256 SHA256:different-key (ED25519)'],
+  });
+
+  pool['doConnectSsh'] = async () => {
+    throw new HostKeyUnknownError(`The host key of ${mockEnv.host} is not trusted yet`);
+  };
+
+  // 必须抛出 HostKeyChangedError，绝不静默覆盖
+  await assert.rejects(
+    async () => await pool.probe(mockEnv),
+    (err: any) => {
+      assert.ok(err instanceof HostKeyChangedError);
+      return true;
+    },
+  );
+});
+
+test('HTTP Routes: POST /api/environments/:id/probe auto-trusts on first probe and returns 409 on conflict', async () => {
+  upsertEnvironment({
+    id: 'api-trust-box',
+    name: 'API Trust Box',
+    description: 'HTTP auto trust test',
+    host: 'api-trust.internal',
+    port: 22,
+    user: 'deploy',
+    cwd: '/home/deploy',
+  });
+
+  const pool = platform.environmentsPool;
+  let connectAttempts = 0;
+  const mockKeyLine = `pi-env-api-trust-box ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAPIAUTOKEY1234567890abcdefghijklmnopqrst`;
+
+  const origScan = pool.scanHostKey.bind(pool);
+  const origConnect = pool['doConnectSsh'].bind(pool);
+
+  try {
+    pool.scanHostKey = async () => ({
+      lines: [mockKeyLine],
+      fingerprints: ['256 SHA256:api-fingerprint (ED25519)'],
+    });
+
+    pool['doConnectSsh'] = async () => {
+      connectAttempts++;
+      if (connectAttempts === 1) {
+        throw new HostKeyUnknownError('host key not trusted yet');
+      }
+      return {
+        connection: {
+          info: async () => ({ version: '1.0.0', pid: 4567, cwd: '/home/deploy' }),
+          close: () => {},
+        } as any,
+        remote: {
+          platform: 'linux' as const,
+          arch: 'x64' as const,
+          home: '/home/deploy',
+          warnings: [],
+        },
+      };
+    };
+
+    // 1. 首次发起 probe 请求，后端自动信任并返回 200 ok
+    const res = await app.request('/api/environments/api-trust-box/probe', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.equal(data.ok, true);
+    assert.equal(data.platform, 'linux');
+    assert.equal(data.daemonInfo?.version, '1.0.0');
+
+    // 2. 当显式传递 autoAccept: false 时，遇 HostKeyUnknownError 抛出 409 host_key_unknown
+    pool['doConnectSsh'] = async () => {
+      throw new HostKeyUnknownError('host key not trusted');
+    };
+    const noAutoRes = await app.request('/api/environments/api-trust-box/probe', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ autoAccept: false }),
+    });
+    assert.equal(noAutoRes.status, 409);
+    const noAutoData = await noAutoRes.json();
+    assert.equal(noAutoData.code, 'host_key_unknown');
+
+    // 3. 遇到 HostKeyChangedError 时拦截返回 409 host_key_changed
+    pool['doConnectSsh'] = async () => {
+      throw new HostKeyChangedError('remote host key changed');
+    };
+    const conflictRes = await app.request('/api/environments/api-trust-box/probe', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(conflictRes.status, 409);
+    const conflictData = await conflictRes.json();
+    assert.equal(conflictData.code, 'host_key_changed');
+    assert.match(conflictData.error, /主机密钥已变动/);
+  } finally {
+    pool.scanHostKey = origScan;
+    pool['doConnectSsh'] = origConnect;
+  }
+});
+
+test('sanitizeSshError: strips physical paths, home directories and provides friendly summaries', () => {
+  // 1. 本地私钥物理路径与家目录脱敏
+  const leakErr = new Error('Load key "/Users/duwei/.ssh/id_rsa": invalid format');
+  const sanitized1 = sanitizeSshError(leakErr);
+  assert.doesNotMatch(sanitized1.message, /\/Users\/duwei/);
+  assert.match(sanitized1.message, /<identity-file>/);
+
+  // 2. 常见已知连接失败原因清洗为友好提示
+  const permDenied = new Error('Permission denied (publickey,gssapi-keyex)');
+  assert.equal(
+    sanitizeSshError(permDenied).message,
+    'SSH 认证失败：公钥凭据未被远端接受 (Permission denied)',
+  );
+
+  const connRefused = new Error('connect to host 10.0.0.1 port 22: Connection refused');
+  assert.equal(
+    sanitizeSshError(connRefused).message,
+    'SSH 连接被拒绝：目标端口未开放或服务未运行 (Connection refused)',
+  );
+
+  const dnsErr = new Error('ssh: Could not resolve hostname bad-host: nodename nor servname provided');
+  assert.equal(
+    sanitizeSshError(dnsErr).message,
+    '无法解析远程主机名或网络不可达 (Could not resolve hostname)',
+  );
+
+  const timeoutErr = new Error('ssh connection did not finish within 10 s: Connection timed out');
+  assert.equal(
+    sanitizeSshError(timeoutErr).message,
+    'SSH 连接超时：网络不通或防火墙阻断 (Connection timed out)',
+  );
 });
