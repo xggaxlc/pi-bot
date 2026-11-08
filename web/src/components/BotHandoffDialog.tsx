@@ -523,6 +523,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                   <div className="rounded-2xl border border-zinc-200/80 bg-white p-3.5 shadow-2xs text-xs text-zinc-800 leading-relaxed min-w-0 break-words overflow-hidden">
                     <MessageRenderer
                       content={entry.text}
+                      thinking={entry.thinking}
                       allBots={allBots}
                       showThinking={showThinking}
                       onSelectBot={onOpenBot}

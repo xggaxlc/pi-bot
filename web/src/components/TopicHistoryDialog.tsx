@@ -283,6 +283,7 @@ const HistoryEntry: React.FC<{
         <div className="max-w-[92%] sm:max-w-[85%] min-w-0 rounded-2xl rounded-tl-xs bg-[#f4f4f6] px-4 py-3 text-sm leading-relaxed text-zinc-900 break-words shadow-2xs">
           <MessageRenderer
             content={entry.text}
+            thinking={entry.thinking}
             allBots={allBots}
             onSelectBot={onSelectBot}
             showThinking={showThinking}
