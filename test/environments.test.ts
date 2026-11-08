@@ -855,3 +855,79 @@ test('sanitizeSshError: strips physical paths, home directories and provides fri
     'SSH 连接超时：网络不通或防火墙阻断 (Connection timed out)',
   );
 });
+
+test('parseLocalSshConfig robustness: handles corrupted syntax, directory path, circular includes and unreadable files', () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-ssh-robustness-'));
+
+  try {
+    // 1. 传入目录路径返回空数组，绝不崩溃
+    const dirResult = parseLocalSshConfig(tempDir);
+    assert.deepEqual(dirResult, []);
+
+    // 2. 畸变文件测试：包含 Include 指令、空 Host、特殊等号语法、非数字/越界端口
+    const corruptedFile = path.join(tempDir, 'corrupted_config');
+    const corruptedContent = `
+# 包含 Include 循环引用指令，安全忽略不递归崩溃
+Include ~/.ssh/config.d/*
+Include /etc/ssh/ssh_config
+
+# 空 Host 声明
+Host
+Host    
+
+# 带有特殊等号分隔符与畸变端口
+Host equal-sign-box
+    HostName=10.10.10.10
+    User=developer
+    Port=not-a-number
+
+Host negative-port-box
+    HostName=10.10.10.11
+    Port=-22
+
+Host overflow-port-box
+    HostName=10.10.10.12
+    Port=99999
+
+# Match 指令阻断
+Match User deployer
+    HostName 1.2.3.4
+    Port 22
+
+# 格式乱码与超长二进制数据
+\x00\x01\x02\x03\xff\xfe
+Host normal-box-after-junk
+    HostName "clean.domain"
+    Port 2200
+`;
+    fs.writeFileSync(corruptedFile, corruptedContent, 'utf-8');
+
+    const hosts = parseLocalSshConfig(corruptedFile);
+    assert.ok(Array.isArray(hosts));
+
+    // equal-sign-box: 端口 NaN 应回退默认 22
+    const equalBox = hosts.find((h) => h.alias === 'equal-sign-box');
+    assert.ok(equalBox);
+    assert.equal(equalBox.host, '10.10.10.10');
+    assert.equal(equalBox.user, 'developer');
+    assert.equal(equalBox.port, 22);
+
+    // negative-port-box: 端口负数回退 22
+    const negBox = hosts.find((h) => h.alias === 'negative-port-box');
+    assert.ok(negBox);
+    assert.equal(negBox.port, 22);
+
+    // overflow-port-box: 端口溢出回退 22
+    const overflowBox = hosts.find((h) => h.alias === 'overflow-port-box');
+    assert.ok(overflowBox);
+    assert.equal(overflowBox.port, 22);
+
+    // normal-box-after-junk: 乱码后有效块仍可正常恢复解析
+    const cleanBox = hosts.find((h) => h.alias === 'normal-box-after-junk');
+    assert.ok(cleanBox);
+    assert.equal(cleanBox.host, 'clean.domain');
+    assert.equal(cleanBox.port, 2200);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});

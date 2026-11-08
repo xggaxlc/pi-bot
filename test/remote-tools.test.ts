@@ -172,9 +172,38 @@ test('resolveRemotePath: validates and normalizes paths strictly without escapin
     /路径越权逃逸：路径 "\/etc\/passwd" 超出远程机器限定的工作目录/,
   );
 
-  // 6. 空路径与非法字符
+  // 6. 空路径、全空白与非法字符
   assert.throws(() => resolveRemotePath(cwd, ''), /文件路径不能为空/);
+  assert.throws(() => resolveRemotePath(cwd, '   \t  \n '), /文件路径不能为空/);
   assert.throws(() => resolveRemotePath(cwd, 'test\0.txt'), /路径包含非法字符/);
+
+  // 7. 极端畸变攻防测试：Windows 风格反斜杠与混合反斜杠越权试图绕过沙箱
+  assert.throws(
+    () => resolveRemotePath(cwd, '..\\..\\etc\\passwd'),
+    /路径越权逃逸：路径/,
+  );
+  assert.throws(
+    () => resolveRemotePath(cwd, 'sub\\..\\..\\..\\etc\\shadow'),
+    /路径越权逃逸：路径/,
+  );
+  assert.throws(
+    () => resolveRemotePath(cwd, 'nested/..\\..\\etc\\hosts'),
+    /路径越权逃逸：路径/,
+  );
+  assert.throws(
+    () => resolveRemotePath(cwd, 'C:\\Windows\\System32\\cmd.exe'),
+    /路径越权逃逸：路径/,
+  );
+
+  // 8. 内部反斜杠合法相对子路径正常解析在 cwd 内
+  assert.equal(
+    resolveRemotePath(cwd, 'sub\\folder\\file.txt'),
+    '/var/www/app/sub/folder/file.txt',
+  );
+  assert.equal(
+    resolveRemotePath(cwd, '.\\config\\local.json'),
+    '/var/www/app/config/local.json',
+  );
 });
 
 test('resolveRemoteEnvironment: unknown machine throws error listing all candidates', () => {

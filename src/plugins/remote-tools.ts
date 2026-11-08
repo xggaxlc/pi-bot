@@ -22,18 +22,34 @@ export function resolveRemotePath(cwd: string, inputPath: string): string {
   if (!inputPath || typeof inputPath !== 'string') {
     throw new Error('文件路径不能为空');
   }
-  if (inputPath.includes('\0')) {
+  const trimmed = inputPath.trim();
+  if (!trimmed) {
+    throw new Error('文件路径不能为空');
+  }
+  if (trimmed.includes('\0')) {
     throw new Error('路径包含非法字符');
   }
   const normalizedCwd = path.posix.normalize(cwd);
-  const isAbs = path.posix.isAbsolute(inputPath);
+  // 统一转换为正斜杠，防止 Windows 风格反斜杠在 POSIX 解析中被当作普通文件名字符导致沙箱绕过
+  const sanitizedInput = trimmed.replace(/\\/g, '/');
+
+  // 如果输入带有 Windows 盘符（如 C: 或 D:/）
+  if (/^[a-zA-Z]:/.test(sanitizedInput)) {
+    const cwdDriveMatch = normalizedCwd.match(/^([a-zA-Z]:)/);
+    const inputDriveMatch = sanitizedInput.match(/^([a-zA-Z]:)/);
+    if (!cwdDriveMatch || cwdDriveMatch[1].toLowerCase() !== inputDriveMatch![1].toLowerCase()) {
+      throw new Error(`路径越权逃逸：路径 "${inputPath}" 超出远程机器限定的工作目录 "${cwd}"`);
+    }
+  }
+
+  const isAbs = path.posix.isAbsolute(sanitizedInput) || /^[a-zA-Z]:/.test(sanitizedInput);
   const normalized = isAbs
-    ? path.posix.normalize(inputPath)
-    : path.posix.resolve(normalizedCwd, inputPath);
+    ? path.posix.normalize(sanitizedInput)
+    : path.posix.resolve(normalizedCwd, sanitizedInput);
 
   // 严格安全边界：任何路径（相对或绝对，解析后）必须严格落在该机器配置的 cwd 目录之下
   const rel = path.posix.relative(normalizedCwd, normalized);
-  if (rel.startsWith('..') || path.posix.isAbsolute(rel)) {
+  if (rel.startsWith('..') || path.posix.isAbsolute(rel) || /^[a-zA-Z]:/.test(rel)) {
     throw new Error(`路径越权逃逸：路径 "${inputPath}" 超出远程机器限定的工作目录 "${cwd}"`);
   }
 
