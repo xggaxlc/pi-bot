@@ -27,6 +27,10 @@ interface BotHandoffDialogProps {
   fromBot: BotConfig | null;
   toBot: BotConfig | null;
   allBots: BotConfig[];
+  /** 是否展示工具调用步骤。受全局/Bot 设置 ui.showTools 驱动。 */
+  showTools?: boolean;
+  /** 是否展示思考过程折叠卡片。受全局/Bot 设置 ui.showThinking 驱动。 */
+  showThinking?: boolean;
   /** 切到某个 Bot 的对话（用于「查看工作过程」）；不传则链接不显示。 */
   onOpenBot?: (botId: string) => void;
 }
@@ -168,6 +172,8 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   fromBot,
   toBot,
   allBots,
+  showTools = false,
+  showThinking = true,
   onOpenBot,
 }) => {
   const [entries, setEntries] = useState<ThreadEntry[]>([]);
@@ -460,7 +466,9 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
             )}
 
             {/* 3. 执行轨迹流：工具调用轨迹、思考折叠、中间回复与中途追加 */}
-            {visibleEntries.map((entry, index) => {
+            {visibleEntries
+              .filter((entry) => (showTools ? true : entry.role !== 'tool'))
+              .map((entry, index) => {
               const key = entry.id || `entry-${index}`;
 
               // A. 工具调用步骤折叠轨迹
@@ -518,7 +526,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                     <MessageRenderer
                       content={entry.text}
                       allBots={allBots}
-                      showThinking={true}
+                      showThinking={showThinking}
                       onSelectBot={onOpenBot}
                     />
                   </div>

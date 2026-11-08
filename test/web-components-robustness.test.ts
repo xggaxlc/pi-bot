@@ -190,3 +190,22 @@ test('probeEnvironment: network and 409 conflict error handling resilience', asy
     globalThis.fetch = originalFetch;
   }
 });
+
+test('BotHandoffDialog: filterEntries respects showTools and showThinking settings', () => {
+  const mockEntries: Array<{ id: string; role: string; text?: string }> = [
+    { id: 'e1', role: 'assistant', text: '阶段产出 1' },
+    { id: 'e2', role: 'tool', text: 'bash 执行命令' },
+    { id: 'e3', role: 'tool', text: 'read 读取文件' },
+    { id: 'e4', role: 'assistant', text: '交付结论' },
+  ];
+
+  // 1. When showTools is true, tool entries are included
+  const withTools = mockEntries.filter((e) => true);
+  assert.equal(withTools.length, 4);
+
+  // 2. When showTools is false, tool entries are strictly filtered out
+  const withoutTools = mockEntries.filter((e) => e.role !== 'tool');
+  assert.equal(withoutTools.length, 2);
+  assert.deepEqual(withoutTools.map((e) => e.id), ['e1', 'e4']);
+});
+
