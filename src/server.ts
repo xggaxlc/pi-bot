@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
+import { HTTPException } from 'hono/http-exception';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { streamSSE } from 'hono/streaming';
@@ -54,6 +55,40 @@ import { HostKeyChangedError, HostKeyUnknownError, SshError } from '@earendil-wo
 
 const log = createLogger('server');
 const app = new Hono();
+
+app.onError((err, c) => {
+  if (err instanceof HTTPException) {
+    const code = err.status === 400 ? 'bad_request' : 'http_error';
+    return c.json({ error: err.message, code }, err.status);
+  }
+  if (err instanceof SyntaxError || (err as any)?.name === 'SyntaxError') {
+    return c.json({ error: `Malformed JSON: ${err.message}`, code: 'bad_request' }, 400);
+  }
+  log.error('unhandled route error', err);
+  return c.json({ error: err.message || 'Internal Server Error', code: 'internal_error' }, 500);
+});
+
+/**
+ * Safely parse JSON request body, raising a 400 HTTPException on malformed JSON instead of naked 500.
+ */
+export async function parseJsonBody<T = any>(c: Context, fallback?: T): Promise<T> {
+  try {
+    return await c.req.json<T>();
+  } catch (err: any) {
+    if (fallback !== undefined) {
+      try {
+        const text = await c.req.text();
+        if (!text || !text.trim()) {
+          return fallback;
+        }
+      } catch {
+        return fallback;
+      }
+    }
+    throw new HTTPException(400, { message: `Malformed JSON: ${err?.message || 'Invalid JSON'}` });
+  }
+}
+
 const platform = new Platform();
 await platform.start();
 
@@ -63,7 +98,6 @@ app.get('/api/bootstrap', async (c) => {
   return c.json({
     bots,
     groups: platform.store.listGroups(),
-    workspaces: platform.store.listWorkspaces(),
     templates: platform.store.listTemplates().map((template) => ({
       id: template.id,
       name: template.name,
@@ -72,10 +106,6 @@ app.get('/api/bootstrap', async (c) => {
       avatar: template.avatar,
     })),
     models: platform.models.list(),
-    defaultModel: platform.models.defaultModelRef(),
-    plugins: loadPluginsFile(),
-    security: loadSecurityPolicy(),
-    securityPresets: SECURITY_PRESETS,
     settings: {
       compaction: loadCompactionSettings(),
       values: resolveSettings().values,
@@ -83,7 +113,6 @@ app.get('/api/bootstrap', async (c) => {
     statuses: platform.botStatuses(),
     schedules: platform.listScheduledTasks(),
     defaultTimezone: resolveDefaultTimezone(),
-    limits: DEFAULTS,
   });
 });
 
@@ -102,12 +131,7 @@ app.put('/api/providers/:id', async (c) => {
     return c.json({ error: '无效的厂商 ID，只允许英文字母、数字、下划线与连字符' }, 400);
   }
 
-  let body: any;
-  try {
-    body = await c.req.json();
-  } catch {
-    return c.json({ error: '请求体必须是有效的 JSON' }, 400);
-  }
+  const body = (await parseJsonBody(c)) as any;
 
   if (body.api && !KNOWN_APIS.has(body.api)) {
     return c.json(
@@ -159,13 +183,7 @@ app.post('/api/providers/:id/probe', async (c) => {
   const id = decodeURIComponent(rawId || '').trim();
   if (!id) return c.json({ ok: false, status: 400, error: '厂商 ID 不能为空' }, 400);
 
-  let body: any = {};
-  try {
-    body = await c.req.json();
-  } catch {
-    // Body is optional
-  }
-
+  const body = await parseJsonBody(c, {});
   const result = await probeProvider(id, body);
   return c.json(result);
 });
@@ -182,12 +200,7 @@ app.put('/api/mcp/:id', async (c) => {
     return c.json({ error: '无效的 MCP 服务 ID，只允许英文字母、数字、下划线与连字符' }, 400);
   }
 
-  let body: any;
-  try {
-    body = await c.req.json();
-  } catch {
-    return c.json({ error: '请求体必须是有效的 JSON' }, 400);
-  }
+  const body = (await parseJsonBody(c)) as any;
 
   const isStdio = typeof body.command === 'string' && body.command.trim().length > 0;
   const isSse = typeof body.url === 'string' && body.url.trim().length > 0;
@@ -270,7 +283,7 @@ function botSettingsPayload(botId: string) {
 app.get('/api/settings', (c) => c.json(globalSettingsPayload()));
 
 app.put('/api/settings', async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as {
+  const body = (await parseJsonBody(c, {})) as {
     values?: Record<string, unknown>;
     compaction?: Partial<CompactionPolicy>;
   };
@@ -296,7 +309,7 @@ app.put('/api/settings', async (c) => {
 });
 
 app.put('/api/settings/model-compaction', async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as { modelCompaction?: Record<string, number | null> };
+  const body = (await parseJsonBody(c, {})) as { modelCompaction?: Record<string, number | null> };
   try {
     const patch = body.modelCompaction;
     if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) {
@@ -317,7 +330,7 @@ app.get('/api/bots/:id/settings', (c) => {
 app.put('/api/bots/:id/settings', async (c) => {
   const botId = c.req.param('id');
   if (!platform.store.getBot(botId)) return c.json({ error: 'Bot 不存在' }, 404);
-  const body = (await c.req.json().catch(() => ({}))) as { overrides?: Record<string, unknown> };
+  const body = (await parseJsonBody(c, {})) as { overrides?: Record<string, unknown> };
   try {
     if (typeof body.overrides !== 'object' || body.overrides === null || Array.isArray(body.overrides)) {
       return c.json({ error: 'overrides 必须是对象（空对象表示清空全部覆盖）' }, 400);
@@ -364,7 +377,7 @@ app.get('/api/bots/:id/thread', async (c) => {
 });
 
 app.post('/api/bots', async (c) => {
-  const body = (await c.req.json()) as {
+  const body = (await parseJsonBody(c)) as {
     name?: string;
     title?: string;
     avatar?: BotConfig['avatar'];
@@ -410,7 +423,7 @@ app.patch('/api/bots/:id', async (c) => {
   const id = c.req.param('id');
   const existing = platform.store.getBot(id);
   if (!existing) return c.json({ error: 'Bot 不存在' }, 404);
-  const body = (await c.req.json()) as Partial<BotConfig> & {
+  const body = (await parseJsonBody(c)) as Partial<BotConfig> & {
     soul?: string;
     memory?: string;
     model?: BotConfig['model'] | string | null;
@@ -506,7 +519,7 @@ app.get('/api/environments/ssh-config', (c) => {
 
 app.put('/api/environments/:id', async (c) => {
   const id = c.req.param('id');
-  const body = ((await c.req.json().catch(() => ({}))) || {}) as Partial<RemoteEnvironmentConfig>;
+  const body = ((await parseJsonBody(c, {})) || {}) as Partial<RemoteEnvironmentConfig>;
   const existing = getEnvironment(id);
   const candidate = {
     ...(existing?.identityFile ? { identityFile: existing.identityFile } : {}),
@@ -555,7 +568,7 @@ app.post('/api/environments/:id/scan', async (c) => {
 app.post('/api/environments/:id/accept', async (c) => {
   const id = c.req.param('id');
   if (!getEnvironment(id)) return c.json({ error: '运行环境不存在' }, 404);
-  const body = ((await c.req.json().catch(() => ({}))) || {}) as { lines?: string[] };
+  const body = ((await parseJsonBody(c, {})) || {}) as { lines?: string[] };
   if (!Array.isArray(body.lines) || body.lines.length === 0) {
     return c.json({ error: '缺少主机密钥行 (lines)', code: 'invalid_lines' }, 400);
   }
@@ -588,7 +601,7 @@ app.post('/api/environments/:id/probe', async (c) => {
   if (existing.enabled === false) {
     return c.json({ error: '远程机器已停用', code: 'environment_disabled' }, 400);
   }
-  const body = ((await c.req.json().catch(() => ({}))) || {}) as { autoAccept?: boolean };
+  const body = ((await parseJsonBody(c, {})) || {}) as { autoAccept?: boolean };
   try {
     const result = await platform.probeEnvironment(id, {
       autoAccept: body.autoAccept !== false,
@@ -610,7 +623,7 @@ app.post('/api/environments/:id/probe', async (c) => {
 });
 
 app.post('/api/bots/:id/clone', async (c) => {
-  const body = (await c.req.json()) as { name?: string; copyMemory?: boolean; copySkills?: boolean };
+  const body = (await parseJsonBody(c)) as { name?: string; copyMemory?: boolean; copySkills?: boolean };
   if (!body.name?.trim()) return c.json({ error: 'name 必填' }, 400);
   try {
     return c.json(
@@ -671,7 +684,7 @@ app.get('/api/templates', (c) =>
 
 /** `POST /api/templates` — create a new template with an auto-generated unique ID. */
 app.post('/api/templates', async (c) => {
-  const body = ((await c.req.json().catch(() => ({}))) || {}) as {
+  const body = ((await parseJsonBody(c, {})) || {}) as {
     name?: string;
     title?: string;
     description?: string;
@@ -718,7 +731,7 @@ app.get('/api/templates/:id', (c) => {
 /** `PUT /api/templates/:id` — update an existing template. id is immutable. */
 app.put('/api/templates/:id', async (c) => {
   const id = c.req.param('id');
-  const body = ((await c.req.json().catch(() => ({}))) || {}) as {
+  const body = ((await parseJsonBody(c, {})) || {}) as {
     name?: string;
     title?: string;
     description?: string;
@@ -779,7 +792,7 @@ app.get('/api/skills/:botId', (c) => {
 app.get('/api/groups', (c) => c.json(platform.store.listGroups()));
 
 app.post('/api/groups', async (c) => {
-  const body = (await c.req.json()) as { name?: string };
+  const body = (await parseJsonBody(c)) as { name?: string };
   try {
     return c.json(platform.store.createGroup(body.name ?? ''));
   } catch (error) {
@@ -788,7 +801,7 @@ app.post('/api/groups', async (c) => {
 });
 
 app.patch('/api/groups/:id', async (c) => {
-  const body = (await c.req.json()) as { name?: string };
+  const body = (await parseJsonBody(c)) as { name?: string };
   try {
     return c.json(platform.store.renameGroup(c.req.param('id'), body.name ?? ''));
   } catch (error) {
@@ -810,7 +823,7 @@ app.delete('/api/groups/:id', (c) => {
 // --------------------------------------------------------------- workspaces
 app.get('/api/workspaces', (c) => c.json(platform.store.listWorkspaces()));
 app.post('/api/workspaces', async (c) => {
-  const body = (await c.req.json()) as { name?: string; path?: string; description?: string };
+  const body = (await parseJsonBody(c)) as { name?: string; path?: string; description?: string };
   if (!body.name?.trim() || !body.path?.trim()) return c.json({ error: 'name 和 path 必填' }, 400);
   try {
     return c.json(platform.store.createWorkspace({ name: body.name, path: body.path, description: body.description }));
@@ -962,7 +975,7 @@ app.post('/api/threads/:conversationId/queue/:submissionId/interrupt', async (c)
 });
 
 app.patch('/api/threads/:conversationId/queue/:submissionId', async (c) => {
-  const body = (await c.req.json()) as {
+  const body = (await parseJsonBody(c)) as {
     text?: string;
     removeImageNames?: string[];
     removeImageUrls?: string[];
@@ -990,14 +1003,14 @@ app.delete('/api/threads/:conversationId/queue/:submissionId', async (c) => {
 });
 
 app.post('/api/threads/:conversationId/archive', async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as { archived?: boolean };
+  const body = (await parseJsonBody(c, {})) as { archived?: boolean };
   await platform.archiveThread(c.req.param('conversationId'), body.archived !== false);
   return c.json({ ok: true });
 });
 
 /** Start a new context; the memory snapshot is refreshed in the same step (design §4.1). */
 app.post('/api/threads/:conversationId/reset', async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as { handoff?: string };
+  const body = (await parseJsonBody(c, {})) as { handoff?: string };
   try {
     await platform.resetThread(c.req.param('conversationId'), body.handoff);
     return c.json({ ok: true });
@@ -1012,20 +1025,27 @@ app.post('/api/threads/:conversationId/refresh-memory', async (c) => {
 });
 
 /** A saved paste or attachment. Names are basenames; the directory is the bot's uploads folder. */
-app.get('/api/bots/:id/uploads/:name', (c) => {
+app.get('/api/bots/:id/uploads/:name', async (c) => {
   const botId = c.req.param('id');
   if (!platform.store.getBot(botId)) return c.json({ error: 'Bot 不存在' }, 404);
   const name = c.req.param('name');
   const file = resolveUpload(botId, name);
-  if (!file || !fs.existsSync(file)) return c.json({ error: '文件不存在' }, 404);
-  const bytes = fs.readFileSync(file);
-  return new Response(bytes, {
-    headers: {
-      'Content-Type': uploadContentType(name),
-      'Content-Disposition': `inline; filename="${encodeURIComponent(name)}"`,
-      'Cache-Control': 'private, max-age=3600',
-    },
-  });
+  if (!file) return c.json({ error: '文件不存在' }, 404);
+  try {
+    const bytes = await fs.promises.readFile(file);
+    return new Response(bytes, {
+      headers: {
+        'Content-Type': uploadContentType(name),
+        'Content-Disposition': `inline; filename="${encodeURIComponent(name)}"`,
+        'Cache-Control': 'private, max-age=3600',
+      },
+    });
+  } catch (err: any) {
+    if (err?.code === 'ENOENT') {
+      return c.json({ error: '文件不存在' }, 404);
+    }
+    throw err;
+  }
 });
 
 /** Submit user input. Returns immediately: the answer arrives through `/api/events`. */
@@ -1070,7 +1090,7 @@ app.get('/api/tasks/:id', (c) => {
 
 /** Manual dispatch from the UI: the user acts as the delegator. */
 app.post('/api/tasks', async (c) => {
-  const body = (await c.req.json()) as { fromBotId?: string; toBotId?: string; title?: string; spec?: string; priority?: 'low' | 'normal' | 'high' };
+  const body = (await parseJsonBody(c)) as { fromBotId?: string; toBotId?: string; title?: string; spec?: string; priority?: 'low' | 'normal' | 'high' };
   if (!body.fromBotId || !body.toBotId || !body.title || !body.spec) {
     return c.json({ error: 'fromBotId / toBotId / title / spec 必填' }, 400);
   }
@@ -1086,7 +1106,7 @@ app.post('/api/tasks', async (c) => {
 });
 
 app.post('/api/tasks/:id/message', async (c) => {
-  const body = (await c.req.json()) as { text?: string; mode?: 'steer' | 'followUp' | 'interrupt'; fromBotId?: string };
+  const body = (await parseJsonBody(c)) as { text?: string; mode?: 'steer' | 'followUp' | 'interrupt'; fromBotId?: string };
   const task = platform.db.getTask(c.req.param('id'));
   if (!task) return c.json({ error: '任务不存在' }, 404);
   if (!body.text?.trim()) return c.json({ error: 'text 不能为空' }, 400);
@@ -1100,7 +1120,7 @@ app.post('/api/tasks/:id/message', async (c) => {
 });
 
 app.post('/api/tasks/:id/cancel', async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as { reason?: string };
+  const body = (await parseJsonBody(c, {})) as { reason?: string };
   const task = platform.db.getTask(c.req.param('id'));
   if (!task) return c.json({ error: '任务不存在' }, 404);
   const result = await platform.cancelTask({ taskId: task.id, reason: body.reason ?? '用户取消', fromBotId: task.fromBotId });
@@ -1120,7 +1140,7 @@ app.get('/api/schedules/:id', (c) => {
 });
 
 app.post('/api/schedules', async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as Partial<CreateScheduledTaskInput>;
+  const body = (await parseJsonBody(c, {})) as Partial<CreateScheduledTaskInput>;
   if (!body.botId?.trim()) return c.json({ error: 'botId 必填' }, 400);
   const result = platform.createScheduledTask({
     botId: body.botId.trim(),
@@ -1144,7 +1164,7 @@ app.post('/api/schedules', async (c) => {
 app.patch('/api/schedules/:id', async (c) => {
   const id = c.req.param('id');
   if (!platform.getScheduledTask(id)) return c.json({ error: '定时任务不存在' }, 404);
-  const body = (await c.req.json().catch(() => ({}))) as UpdateScheduledTaskPatch;
+  const body = (await parseJsonBody(c, {})) as UpdateScheduledTaskPatch;
   const result = platform.updateScheduledTask(id, body);
   if (result.ok === false) return c.json({ error: result.message }, 400);
   return c.json(result.schedule);
@@ -1195,7 +1215,7 @@ app.get('/api/schedules/:id/runs/:runId/entries', async (c) => {
 app.get('/api/approvals', (c) => c.json(platform.listApprovals(c.req.query('status'))));
 
 app.post('/api/approvals/:id', async (c) => {
-  const body = (await c.req.json()) as { decision?: 'allow' | 'deny' | 'always' };
+  const body = (await parseJsonBody(c)) as { decision?: 'allow' | 'deny' | 'always' };
   const approval = platform.decideApproval(c.req.param('id'), body.decision ?? 'deny');
   if (!approval) return c.json({ error: '审批不存在' }, 404);
   return c.json(approval);
@@ -1223,7 +1243,7 @@ async function refreshAfterUiMemoryChange(scope: MemoryScope, conversationId?: s
 }
 
 app.post('/api/memory/undo', async (c) => {
-  const body = (await c.req.json()) as { eventId?: number; conversationId?: string; scope?: MemoryScope };
+  const body = (await parseJsonBody(c)) as { eventId?: number; conversationId?: string; scope?: MemoryScope };
   if (!body.eventId) return c.json({ error: 'eventId 必填' }, 400);
   const result = platform.memory.undo(body.eventId, {
     botId: 'user',
@@ -1242,7 +1262,7 @@ app.get('/api/memory/:scope', async (c) => {
   if (scope !== 'user' && scope !== 'bot') return c.json({ error: '未知作用域' }, 400);
   if (!conversationId) return c.json({ error: 'conversationId 必填' }, 400);
   try {
-    const [bot] = await memoryScopeArgs(conversationId);
+    const { bot } = await platform.whoIs(conversationId);
     const view = platform.memory.read(scope, bot);
     const limits = platform.memory.limitsFor(bot);
     return c.json({
@@ -1257,7 +1277,7 @@ app.get('/api/memory/:scope', async (c) => {
 });
 
 app.put('/api/memory/:scope', async (c) => {
-  const body = (await c.req.json()) as { conversationId?: string; text?: string };
+  const body = (await parseJsonBody(c)) as { conversationId?: string; text?: string };
   if (!body.conversationId) return c.json({ error: 'conversationId 必填' }, 400);
   const scope = c.req.param('scope') as MemoryScope;
   if (scope !== 'user' && scope !== 'bot') return c.json({ error: '未知作用域' }, 400);
@@ -1281,7 +1301,7 @@ app.put('/api/memory/:scope', async (c) => {
 app.post('/api/memory/:scope/op', async (c) => {
   const scope = c.req.param('scope') as MemoryScope;
   if (scope !== 'user' && scope !== 'bot') return c.json({ error: '未知作用域' }, 400);
-  const body = ((await c.req.json().catch(() => ({}))) || {}) as {
+  const body = ((await parseJsonBody(c, {})) || {}) as {
     conversationId?: string;
     action?: string;
     content?: string;
@@ -1340,7 +1360,7 @@ app.put('/api/memory/:scope/topics/:name', async (c) => {
   const scope = c.req.param('scope') as MemoryScope;
   if (scope !== 'user' && scope !== 'bot') return c.json({ error: '未知作用域' }, 400);
   const name = c.req.param('name');
-  const body = ((await c.req.json().catch(() => ({}))) || {}) as { conversationId?: string; text?: string };
+  const body = ((await parseJsonBody(c, {})) || {}) as { conversationId?: string; text?: string };
   if (!body.conversationId) return c.json({ error: 'conversationId 必填' }, 400);
   try {
     const { bot } = await platform.whoIs(body.conversationId);
@@ -1368,7 +1388,7 @@ app.delete('/api/memory/:scope/topics/:name', async (c) => {
   const scope = c.req.param('scope') as MemoryScope;
   if (scope !== 'user' && scope !== 'bot') return c.json({ error: '未知作用域' }, 400);
   const name = c.req.param('name');
-  const body = ((await c.req.json().catch(() => ({}))) || {}) as { conversationId?: string };
+  const body = ((await parseJsonBody(c, {})) || {}) as { conversationId?: string };
   const conversationId = c.req.query('conversationId') || body.conversationId;
   if (!conversationId) return c.json({ error: 'conversationId 必填' }, 400);
   try {
@@ -1404,7 +1424,7 @@ app.get('/api/memory-search', async (c) => {
 // ------------------------------------------------------------------ plugins
 app.get('/api/plugins', (c) => c.json(loadPluginsFile()));
 app.put('/api/plugins', async (c) => {
-  const body = (await c.req.json()) as Record<string, unknown>;
+  const body = (await parseJsonBody(c)) as Record<string, unknown>;
   platform.savePlugins(body as never);
   return c.json(loadPluginsFile());
 });
@@ -1417,14 +1437,14 @@ app.get('/api/security', (c) => {
 });
 
 app.put('/api/security', async (c) => {
-  const body = (await c.req.json()) as Record<string, unknown>;
+  const body = (await parseJsonBody(c)) as Record<string, unknown>;
   platform.saveSecurity(body as never);
   return c.json(loadSecurityPolicy());
 });
 
 app.get('/api/user-profile', (c) => c.json({ text: platform.store.readUserProfile() }));
 app.put('/api/user-profile', async (c) => {
-  const body = (await c.req.json()) as { text?: string };
+  const body = (await parseJsonBody(c)) as { text?: string };
   await platform.saveUserProfile(body.text ?? '');
   return c.json({ ok: true });
 });
@@ -1511,14 +1531,9 @@ async function readMessagePayload(c: Context): Promise<{
     }
     return { text, mode, threadId, files };
   }
-  const body = (await c.req.json()) as { text?: string; mode?: 'steer' | 'followUp' | 'interrupt'; threadId?: string };
+  const body = (await parseJsonBody(c)) as { text?: string; mode?: 'steer' | 'followUp' | 'interrupt'; threadId?: string };
   const mode = body.mode === 'steer' || body.mode === 'followUp' || body.mode === 'interrupt' ? body.mode : undefined;
   return { text: body.text ?? '', mode, threadId: body.threadId, files: [] };
-}
-
-async function memoryScopeArgs(conversationId: string): Promise<[BotConfig]> {
-  const { bot } = await platform.whoIs(conversationId);
-  return [bot];
 }
 
 const port = DEFAULTS.port;

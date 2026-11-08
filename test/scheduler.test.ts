@@ -229,6 +229,7 @@ test('scheduled run executes in an isolated worker AND notifies the owning Bot D
   assert.equal(updatedSchedule.runningRunId, null);
   assert.equal(updatedSchedule.lastStatus, 'completed');
   assert.equal(updatedSchedule.runCount, 1);
+  assert.equal((platform as any).subscriptions.has(run.workerConversationId), false, 'worker conversation must be unsubscribed after run completes');
 
   // Worker transcript endpoint returns the isolated run's entries.
   const entriesRes = await app.request(`/api/schedules/${schedule.id}/runs/${run.id}/entries`);

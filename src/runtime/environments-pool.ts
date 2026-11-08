@@ -139,41 +139,51 @@ export class EnvironmentsPool {
     const autoAccept = options?.autoAccept !== false;
     const target = this.buildSshTarget(env);
 
-    let connResult: Awaited<ReturnType<typeof connectSsh>>;
+    let connResult: Awaited<ReturnType<typeof connectSsh>> | undefined;
     try {
-      connResult = await this.doConnectSsh(target);
-    } catch (err) {
-      if (autoAccept && err instanceof HostKeyUnknownError) {
-        const { lines } = await this.scanHostKey(env);
-        if (lines.length > 0) {
-          await this.acceptHostKey(env, lines);
-          connResult = await this.doConnectSsh(target);
+      try {
+        connResult = await this.doConnectSsh(target);
+      } catch (err) {
+        if (autoAccept && err instanceof HostKeyUnknownError) {
+          const { lines } = await this.scanHostKey(env);
+          if (lines.length > 0) {
+            await this.acceptHostKey(env, lines);
+            connResult = await this.doConnectSsh(target);
+          } else {
+            throw err;
+          }
         } else {
           throw err;
         }
-      } else {
-        throw err;
+      }
+
+      const { connection, remote } = connResult;
+      let daemonInfo: { version: string; pid: number; cwd: string } | undefined;
+      try {
+        const info = await connection.info();
+        daemonInfo = {
+          version: info.version,
+          pid: info.pid,
+          cwd: info.cwd,
+        };
+      } catch {
+        // ignore
+      }
+      return {
+        platform: remote.platform,
+        arch: remote.arch,
+        home: remote.home,
+        warnings: remote.warnings ?? [],
+        daemonInfo,
+      };
+    } finally {
+      if (connResult?.connection) {
+        try {
+          await connResult.connection.close();
+        } catch {
+          // ignore
+        }
       }
     }
-
-    const { connection, remote } = connResult;
-    let daemonInfo: { version: string; pid: number; cwd: string } | undefined;
-    try {
-      const info = await connection.info();
-      daemonInfo = {
-        version: info.version,
-        pid: info.pid,
-        cwd: info.cwd,
-      };
-    } catch {
-      // ignore
-    }
-    return {
-      platform: remote.platform,
-      arch: remote.arch,
-      home: remote.home,
-      warnings: remote.warnings ?? [],
-      daemonInfo,
-    };
   }
 }

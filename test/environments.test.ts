@@ -931,3 +931,38 @@ Host normal-box-after-junk
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
+
+test('EnvironmentsPool.probe() safely closes connection in finally block to prevent sshd and fd leaks', async () => {
+  const pool = new EnvironmentsPool(data);
+  const mockEnv = {
+    id: 'leak-check-box',
+    name: 'Leak Check Box',
+    description: 'Test connection close in probe',
+    host: 'leak-check.internal',
+    port: 22,
+    user: 'ubuntu',
+    cwd: '/home/ubuntu',
+  };
+
+  let closed = false;
+  pool['doConnectSsh'] = async () => {
+    return {
+      connection: {
+        info: async () => ({ version: '0.1.0', pid: 9999, cwd: '/home/ubuntu' }),
+        close: () => {
+          closed = true;
+        },
+      } as any,
+      remote: {
+        platform: 'linux' as const,
+        arch: 'arm64' as const,
+        home: '/home/ubuntu',
+        warnings: [],
+      },
+    };
+  };
+
+  const result = await pool.probe(mockEnv);
+  assert.equal(result.platform, 'linux');
+  assert.equal(closed, true, 'connection must be closed after probe completes');
+});

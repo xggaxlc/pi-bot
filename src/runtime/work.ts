@@ -289,7 +289,6 @@ export function createSelfRunTask(services: PluginServices) {
   });
 }
 
-export const SelfRunTask = createSelfRunTask;
 
 /**
  * Everything one **board task** needs: dispatch it, steer it, cancel it, and keep the row honest about what the
