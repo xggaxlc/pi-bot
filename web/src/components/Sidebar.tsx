@@ -23,6 +23,7 @@ import {
 import { Hint } from './Tooltip';
 
 interface SidebarProps {
+  version?: string;
   bots: BotConfig[];
   groups: BotGroup[];
   activeBotId: string | null;
@@ -36,7 +37,7 @@ interface SidebarProps {
   onCloseMobile?: () => void;
   onSelectBot: (botId: string) => void;
   onOpenSchedulesForBot?: (botId: string) => void;
-  onOpenSettings: () => void;
+  onOpenSettings: (tab?: string) => void;
   onCreateBot: () => void;
   onCreateGroup: () => void;
   onMoveBot: (botId: string, targetGroupId: string | null) => Promise<void>;
@@ -48,6 +49,7 @@ interface SidebarProps {
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
+  version,
   bots,
   groups,
   activeBotId,
@@ -527,10 +529,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* 底部真实系统状态与操作栏 */}
       <div className="p-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] border-t border-zinc-200/70 bg-[#fafafa]/90 flex items-center justify-between">
-        <div className="flex items-center gap-2 text-zinc-600 text-xs">
-          <span className="w-2 h-2 rounded-full bg-emerald-500 shadow-xs"></span>
-          <span className="font-medium text-[11.5px] text-zinc-700">平台就绪</span>
-        </div>
+        <Hint label="点击查看平台关于与平滑升级">
+          <button
+            type="button"
+            onClick={() => {
+              onOpenSettings('about');
+              onCloseMobile?.();
+            }}
+            className="flex items-center gap-2 px-1.5 py-1 -ml-1 rounded-lg hover:bg-zinc-200/60 transition-colors text-left group cursor-pointer"
+          >
+            <span className="w-2 h-2 rounded-full bg-emerald-500 shadow-xs flex-shrink-0"></span>
+            <span className="font-mono text-[11.5px] font-medium text-zinc-600 group-hover:text-zinc-900 transition-colors">
+              {version ? (version.startsWith('v') ? version : `v${version}`) : 'v0.1.0'}
+            </span>
+          </button>
+        </Hint>
 
         <div className="flex items-center gap-1 text-zinc-400">
           <Hint label="新建文件夹/分组">

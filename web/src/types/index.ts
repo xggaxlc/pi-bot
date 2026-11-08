@@ -305,6 +305,7 @@ export interface ScheduledTaskRun {
 }
 
 export interface BootstrapData {
+  version?: string;
   bots: BotConfig[];
   groups: BotGroup[];
   templates: BotTemplateSummary[];
@@ -517,6 +518,39 @@ export interface McpServerInput {
   url?: string;
   headers?: Record<string, string>;
 }
+
+export interface SystemVersionInfo {
+  version: string;
+  commit: string;
+  nodeVersion: string;
+  uptime: number;
+  uptimeFormatted: string;
+  dataDir: string;
+  platform: string;
+  arch: string;
+  pid: number;
+  port: number;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  currentCommit: string;
+  currentCommitMessage?: string;
+  latestVersion: string;
+  latestCommit: string;
+  latestCommitMessage?: string;
+  hasUpdate: boolean;
+  commitsBehind: number;
+  changelog: string[];
+  error?: string;
+}
+
+export interface UpgradeResult {
+  ok: boolean;
+  message: string;
+  version?: string;
+}
+
 
 
 

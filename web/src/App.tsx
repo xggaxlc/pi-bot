@@ -90,6 +90,8 @@ export default function App() {
   
   // 弹窗状态
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<'general' | 'providers' | 'environments' | 'mcp' | 'context' | 'limits' | 'security' | 'skills' | 'templates' | 'data' | 'about'>('general');
+  const [systemVersion, setSystemVersion] = useState<string>('0.1.0');
   const [compaction, setCompaction] = useState<CompactionPolicy>(DEFAULT_COMPACTION);
   const [globalSettingsValues, setGlobalSettingsValues] = useState<Record<string, unknown>>({});
   const [editingBot, setEditingBot] = useState<BotConfig | null>(null);
@@ -115,6 +117,7 @@ export default function App() {
   const loadBootstrap = useCallback(async () => {
     try {
       const data = await api<BootstrapData>('/api/bootstrap');
+      if (data.version) setSystemVersion(data.version);
       setBots(data.bots || []);
       setGroups(data.groups || []);
       setTemplates(data.templates || []);
@@ -843,6 +846,7 @@ export default function App() {
       <div className="flex h-full h-[100dvh] w-full overflow-hidden bg-white text-zinc-900 font-sans relative">
         {/* 左侧边栏 */}
         <Sidebar
+          version={systemVersion}
           bots={bots}
           groups={groups}
           activeBotId={activeBotId}
@@ -861,7 +865,10 @@ export default function App() {
             setActiveBotId(botId);
             setFocusSchedulesSeq((n) => n + 1);
           }}
-          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenSettings={(tab) => {
+            if (tab) setSettingsTab(tab as any);
+            setSettingsOpen(true);
+          }}
           onCreateBot={() => setCreateBotOpen(true)}
           onCreateGroup={() => setCreateGroupOpen(true)}
           onMoveBot={handleMoveBot}
@@ -919,6 +926,7 @@ export default function App() {
         <SettingsModal
           open={settingsOpen}
           onOpenChange={setSettingsOpen}
+          initialTab={settingsTab}
           activeBot={activeBot}
           allBots={bots}
           availableModels={availableModels}

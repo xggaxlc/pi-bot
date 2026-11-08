@@ -1,4 +1,7 @@
+import child_process from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
@@ -9,7 +12,9 @@ import type { Cursor } from '@earendil-works/pi-durable';
 import { DEFAULTS, PATHS } from './config.js';
 import { AttachmentError, resolveUpload, uploadContentType } from './attachments.js';
 import type { IncomingFile } from './attachments.js';
-import { createHealthRouter } from './health.js';
+import { createHealthRouter, getHealthStatus } from './health.js';
+import { checkUpdate, runUpgrade } from './cli/update.js';
+import { formatUptime } from './cli/status.js';
 import { Platform } from './runtime/platform.js';
 import type { ThreadEntry } from './runtime/platform.js';
 import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX } from './runtime/platform.js';
@@ -96,6 +101,7 @@ await platform.start();
 app.get('/api/bootstrap', async (c) => {
   const bots = platform.store.listBots();
   return c.json({
+    version: getHealthStatus().version,
     bots,
     groups: platform.store.listGroups(),
     templates: platform.store.listTemplates().map((template) => ({
@@ -114,6 +120,50 @@ app.get('/api/bootstrap', async (c) => {
     schedules: platform.listScheduledTasks(),
     defaultTimezone: resolveDefaultTimezone(),
   });
+});
+
+// ---------------------------------------------------------------- system
+app.get('/api/system/version', (c) => {
+  const dataDir = process.env.PI_BOT_DATA ?? path.join(os.homedir(), '.pi-bot');
+  const port = Number(process.env.PI_BOT_PORT ?? 3210);
+  const health = getHealthStatus();
+
+  let commit = 'unknown';
+  try {
+    const out = child_process.spawnSync('git', ['rev-parse', '--short', 'HEAD'], {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+      timeout: 2000,
+    });
+    if (out.status === 0 && out.stdout.trim()) {
+      commit = out.stdout.trim();
+    }
+  } catch {
+    // ignore
+  }
+
+  return c.json({
+    version: health.version,
+    commit,
+    nodeVersion: process.version,
+    uptime: health.uptime,
+    uptimeFormatted: formatUptime(health.uptime),
+    dataDir: path.resolve(dataDir),
+    platform: process.platform,
+    arch: process.arch,
+    pid: process.pid,
+    port,
+  });
+});
+
+app.get('/api/system/update-status', async (c) => {
+  const result = await checkUpdate();
+  return c.json(result);
+});
+
+app.post('/api/system/upgrade', async (c) => {
+  const result = await runUpgrade({ detach: true });
+  return c.json(result);
 });
 
 app.get('/api/models', (c) => c.json(platform.models.list()));
