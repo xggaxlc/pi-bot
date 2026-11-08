@@ -451,53 +451,53 @@ export const AboutTab: React.FC = () => {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
           {/* 端口与 PID */}
-          <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/60 flex items-center justify-between">
-            <div className="flex items-center gap-2 text-zinc-500">
-              <Network className="w-4 h-4" />
-              <span>监听端口 / 进程 PID</span>
+          <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/60 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-zinc-500 shrink-0 whitespace-nowrap">
+              <Network className="w-4 h-4 shrink-0" />
+              <span>监听端口 / PID</span>
             </div>
-            <div className="font-mono font-medium text-zinc-800">
+            <div className="font-mono font-medium text-zinc-800 whitespace-nowrap text-right">
               :{versionInfo?.port ?? 3210} / PID {versionInfo?.pid ?? '-'}
             </div>
           </div>
 
           {/* 运行时间 */}
-          <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/60 flex items-center justify-between">
-            <div className="flex items-center gap-2 text-zinc-500">
-              <Clock className="w-4 h-4" />
-              <span>运行时间 (Uptime)</span>
+          <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/60 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-zinc-500 shrink-0 whitespace-nowrap">
+              <Clock className="w-4 h-4 shrink-0" />
+              <span>运行时间</span>
             </div>
-            <div className="font-medium text-zinc-800">
+            <div className="font-medium text-zinc-800 whitespace-nowrap text-right">
               {versionInfo?.uptimeFormatted || '刚刚启动'}
             </div>
           </div>
 
           {/* Node 引擎 */}
-          <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/60 flex items-center justify-between">
-            <div className="flex items-center gap-2 text-zinc-500">
-              <Cpu className="w-4 h-4" />
-              <span>Node.js / 架构</span>
+          <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/60 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-zinc-500 shrink-0 whitespace-nowrap">
+              <Cpu className="w-4 h-4 shrink-0" />
+              <span>Node.js 环境</span>
             </div>
-            <div className="font-mono font-medium text-zinc-800">
+            <div className="font-mono font-medium text-zinc-800 whitespace-nowrap text-right">
               {versionInfo?.nodeVersion || '-'} ({versionInfo?.platform ?? '-'}-{versionInfo?.arch ?? '-'})
             </div>
           </div>
 
           {/* Git Commit */}
-          <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/60 flex items-center justify-between">
-            <div className="flex items-center gap-2 text-zinc-500">
-              <GitCommit className="w-4 h-4" />
-              <span>当前提交 Commit</span>
+          <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/60 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-zinc-500 shrink-0 whitespace-nowrap">
+              <GitCommit className="w-4 h-4 shrink-0" />
+              <span>当前提交 (Commit)</span>
             </div>
-            <div className="flex items-center gap-1.5">
-              <span className="font-mono font-medium text-zinc-800">
+            <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap text-right">
+              <span className="font-mono font-medium text-zinc-800 whitespace-nowrap">
                 {versionInfo?.commit ?? 'unknown'}
               </span>
               {versionInfo?.commit && (
                 <button
                   type="button"
                   onClick={() => copyToClipboard(versionInfo.commit, 'commit')}
-                  className="p-1 text-zinc-400 hover:text-zinc-600 rounded transition-colors cursor-pointer"
+                  className="p-1 text-zinc-400 hover:text-zinc-600 rounded transition-colors cursor-pointer shrink-0"
                   title="复制 Commit Hash"
                 >
                   {copiedKey === 'commit' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
@@ -507,12 +507,12 @@ export const AboutTab: React.FC = () => {
           </div>
 
           {/* 数据目录 (跨 2 列) */}
-          <div className="sm:col-span-2 p-3 rounded-xl bg-zinc-50 border border-zinc-200/60 flex items-center justify-between">
-            <div className="flex items-center gap-2 text-zinc-500">
-              <HardDrive className="w-4 h-4" />
-              <span>数据持久化目录 (PI_BOT_DATA)</span>
+          <div className="sm:col-span-2 p-3 rounded-xl bg-zinc-50 border border-zinc-200/60 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-zinc-500 shrink-0 whitespace-nowrap">
+              <HardDrive className="w-4 h-4 shrink-0" />
+              <span>数据持久化目录</span>
             </div>
-            <div className="flex items-center gap-1.5 max-w-[60%]">
+            <div className="flex items-center gap-1.5 min-w-0 max-w-[60%] justify-end">
               <span className="font-mono text-[11px] text-zinc-700 truncate" title={versionInfo?.dataDir}>
                 {versionInfo?.dataDir || '~/.pi-bot'}
               </span>

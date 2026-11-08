@@ -747,6 +747,26 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
               )}
 
               {(() => {
+                const isAssistantError = !isUser && Boolean(entry.error);
+                if (isAssistantError) {
+                  return (
+                    <div className="flex flex-col items-start w-full">
+                      <div className="min-w-0 max-w-full p-3.5 rounded-2xl bg-rose-50/90 border border-rose-200/80 text-rose-950 rounded-tl-xs shadow-2xs space-y-2">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-rose-800">
+                          <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
+                          <span>模型调用失败</span>
+                        </div>
+                        <div className="text-xs text-rose-700/90 font-mono whitespace-pre-wrap break-words bg-rose-100/50 p-2.5 rounded-xl border border-rose-200/50">
+                          {entry.error || entry.text || '模型响应异常，未返回有效输出'}
+                        </div>
+                      </div>
+                      <div className="flex items-center pt-0.5 px-0.5 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity justify-start">
+                        <MessageCopyButton text={entry.error || entry.text} isBot={true} />
+                      </div>
+                    </div>
+                  );
+                }
+
                 const displayText = isUser ? cleanDisplayMessage(entry.text) : entry.text;
                 if (!displayText) return null;
                 return (

@@ -470,6 +470,24 @@ export function createLiveView(deps: LiveViewDeps) {
     }
     if (message.role === 'assistant') {
       const text = extractText(message.content);
+      const anyMsg = message as { errorMessage?: unknown; stopReason?: unknown };
+      const errorMessage =
+        typeof anyMsg.errorMessage === 'string' && anyMsg.errorMessage.trim()
+          ? anyMsg.errorMessage.trim()
+          : typeof (record.data as any)?.error === 'string' && (record.data as any).error.trim()
+          ? (record.data as any).error.trim()
+          : undefined;
+      const isError = anyMsg.stopReason === 'error' || Boolean(errorMessage);
+
+      if (isError) {
+        return {
+          ...base,
+          role: 'assistant',
+          text: text.trim() || `[调用失败: ${errorMessage || '模型调用异常'}]`,
+          error: errorMessage || '模型调用异常',
+        };
+      }
+
       if (!text.trim()) return undefined;
       return { ...base, role: 'assistant', text };
     }

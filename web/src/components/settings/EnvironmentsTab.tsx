@@ -72,6 +72,24 @@ export const EnvironmentsTab: React.FC = () => {
     try {
       const list = await listEnvironments();
       setEnvironments(list);
+
+      // 首次加载或刷新时，自动对所有启用的机器发起后台探活更新在线圆点与状态
+      const enabledEnvs = list.filter((e) => e.enabled);
+      if (enabledEnvs.length > 0) {
+        void Promise.allSettled(
+          enabledEnvs.map(async (env) => {
+            try {
+              const res = await probeEnvironment(env.id);
+              setProbeResults((prev) => ({ ...prev, [env.id]: res }));
+            } catch (err) {
+              setProbeResults((prev) => ({
+                ...prev,
+                [env.id]: { ok: false, error: err instanceof Error ? err.message : '探活失败' },
+              }));
+            }
+          }),
+        );
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : '加载远程机器列表失败');
     } finally {
@@ -256,7 +274,7 @@ export const EnvironmentsTab: React.FC = () => {
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 transition-colors shadow-2xs cursor-pointer whitespace-nowrap shrink-0"
           >
             <Plus className="w-3.5 h-3.5 shrink-0" />
-            <span>+ 添加远程机器</span>
+            <span>添加远程机器</span>
           </button>
         </div>
       </div>
@@ -295,7 +313,7 @@ export const EnvironmentsTab: React.FC = () => {
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 transition-all shadow-2xs cursor-pointer whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4 shrink-0" />
-              <span>+ 添加首台远程机器</span>
+              <span>添加首台远程机器</span>
             </button>
           </div>
         </div>
@@ -323,9 +341,11 @@ export const EnvironmentsTab: React.FC = () => {
                     <span className="font-semibold text-zinc-900 text-sm whitespace-nowrap">
                       {env.name}
                     </span>
-                    <span className="px-1.5 py-0.5 rounded text-[10px] bg-zinc-100 text-zinc-600 font-mono whitespace-nowrap shrink-0">
-                      {env.id}
-                    </span>
+                    {probeRes?.ok && (probeRes.platform || probeRes.arch) && (
+                      <span className="px-1.5 py-0.5 rounded text-[10px] bg-zinc-100 text-zinc-600 font-mono whitespace-nowrap shrink-0">
+                        {[probeRes.platform, probeRes.arch].filter(Boolean).join(' / ')}
+                      </span>
+                    )}
 
                     {/* 在线状态指示 (对标 Hermes 极简工业体验) */}
                     <div className="inline-flex items-center gap-1.5 shrink-0">
@@ -449,29 +469,18 @@ export const EnvironmentsTab: React.FC = () => {
                   </div>
                 </div>
 
-                {/* 信息区 */}
-                <div className="space-y-1.5">
-                  <div className="text-zinc-600 leading-relaxed">
-                    {env.description?.trim() ? (
-                      <span>{env.description}</span>
-                    ) : (
-                      <span className="text-zinc-400 italic">未设置用途描述</span>
-                    )}
+                {/* 连接信息与工作目录 */}
+                <div className="flex items-center gap-4 flex-wrap text-[11px] text-zinc-500">
+                  <div className="flex items-center gap-1.5 whitespace-nowrap shrink-0">
+                    <Terminal className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                    <span className="font-mono text-zinc-700">
+                      {env.user}@{env.host}:{env.port}
+                    </span>
                   </div>
 
-                  {/* 连接信息与工作目录 */}
-                  <div className="flex items-center gap-4 flex-wrap pt-0.5 text-[11px] text-zinc-500">
-                    <div className="flex items-center gap-1.5 whitespace-nowrap shrink-0">
-                      <Terminal className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                      <span className="font-mono text-zinc-700">
-                        {env.user}@{env.host}:{env.port}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 whitespace-nowrap shrink-0">
-                      <Folder className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                      <span className="font-mono text-zinc-700">{env.cwd}</span>
-                    </div>
+                  <div className="flex items-center gap-1.5 whitespace-nowrap shrink-0">
+                    <Folder className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                    <span className="font-mono text-zinc-700">{env.cwd}</span>
                   </div>
                 </div>
 

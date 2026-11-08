@@ -403,6 +403,8 @@ export interface ProviderSummaryModel {
   name: string;
   contextWindow?: number;
   reasoning?: boolean;
+  thinkingLevels?: string[];
+  thinkingLevelMap?: Record<string, string | null>;
 }
 
 export interface ProviderSummary {
@@ -424,6 +426,8 @@ export interface ProviderModelInput {
   maxTokens?: number;
   reasoning?: boolean;
   input?: ('text' | 'image')[];
+  thinkingLevels?: string[];
+  thinkingLevelMap?: Record<string, string | null>;
 }
 
 export interface ProviderInput {

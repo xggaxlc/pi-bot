@@ -36,15 +36,27 @@ export class TemplateNotFoundError extends Error {
 
 const BOT_FIELDS = ['id', 'name', 'title', 'avatar', 'model', 'thinkingLevel', 'group', 'workspace', 'plugins', 'security', 'approvalMode', 'overrides', 'maxDepth', 'createdAt', 'updatedAt'];
 
-function slug(value: string): string {
-  return (
-    value
+function slug(value: string, prefix = 'bot'): string {
+  const cleaned = value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+
+  if (cleaned) {
+    return cleaned.slice(0, 40);
+  }
+
+  // 纯中文或过滤后为空：自动生成基于短指纹的纯英数规范 ID（如 bot-k8x2 或基于模板如 dev-7a3b）
+  const safePrefix =
+    prefix
       .trim()
       .toLowerCase()
-      .replace(/[^a-z0-9\u4e00-\u9fa5-]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 40) || `bot-${Date.now().toString(36)}`
-  );
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'bot';
+
+  const fingerprint = Math.random().toString(36).slice(2, 6);
+  return `${safePrefix}-${fingerprint}`;
 }
 
 function uniqueId(base: string, taken: Set<string>): string {
@@ -192,7 +204,8 @@ export class DomainStore {
     id?: string;
   }): BotConfig {
     const taken = new Set(this.readBotIds());
-    const id = uniqueId(input.id ?? slug(input.name), taken);
+    const base = input.id ? slug(input.id, 'bot') : slug(input.name, 'bot');
+    const id = uniqueId(base, taken);
     const bot: BotConfig = {
       id,
       name: input.name,
@@ -231,7 +244,9 @@ export class DomainStore {
     const template = this.getTemplate(templateId);
     if (!template) throw new TemplateNotFoundError(templateId);
     const taken = new Set(this.readBotIds());
-    const id = uniqueId(slug(options.name ?? template.id), taken);
+    const prefix = slug(template.id, 'bot');
+    const base = options.name ? slug(options.name, prefix) : prefix;
+    const id = uniqueId(base, taken);
     const bot: BotConfig = {
       id,
       name: options.name ?? template.name,

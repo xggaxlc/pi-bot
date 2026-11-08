@@ -317,6 +317,7 @@ export interface FetchProviderModelsResult {
     contextWindow?: number;
     reasoning: boolean;
     thinkingLevels?: string[];
+    thinkingLevelMap?: Record<string, string | null>;
   }>;
   error?: string;
 }

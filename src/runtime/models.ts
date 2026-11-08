@@ -75,9 +75,7 @@ export class ModelManager {
       provider: model.provider,
       reasoning: 'reasoning' in model ? Boolean(model.reasoning) : false,
       contextWindow: 'contextWindow' in model ? Number(model.contextWindow) : undefined,
-      // pi-ai decides from the model's `thinkingLevelMap`: no reasoning → ['off'], and `xhigh`/`max` only
-      // when the model actually maps them. Rendering a fixed list made every model offer levels it lacks.
-      thinkingLevels: getSupportedThinkingLevels(model),
+      thinkingLevels: this.resolveThinkingLevels(model),
     }));
   }
 
@@ -126,13 +124,73 @@ export class ModelManager {
   supportedThinkingLevels(ref: ModelRef | string | undefined): ThinkingLevel[] {
     const model = this.findModel(ref);
     if (!model) return [...THINKING_LEVELS];
-    return getSupportedThinkingLevels(model);
+    return this.resolveThinkingLevels(model);
   }
 
   /** Snap a level onto what the model supports (pi-ai's nearest-level rule). Unresolvable ref: unchanged. */
   clampThinkingLevel(ref: ModelRef | string | undefined, level: ThinkingLevel): ThinkingLevel {
     const model = this.findModel(ref);
-    return model ? clampToModelThinking(model, level) : level;
+    if (!model) return level;
+    const supported = this.supportedThinkingLevels(ref);
+    if (supported.includes(level)) return level;
+    const clamped = clampToModelThinking(model, level) as ThinkingLevel;
+    if (supported.includes(clamped)) return clamped;
+    const order: ThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+    const idx = order.indexOf(level);
+    if (idx === -1) return supported[0] ?? 'off';
+    for (let i = idx; i < order.length; i++) {
+      if (supported.includes(order[i])) return order[i];
+    }
+    for (let i = idx - 1; i >= 0; i--) {
+      if (supported.includes(order[i])) return order[i];
+    }
+    return supported[0] ?? 'off';
+  }
+
+  private resolveThinkingLevels(model: Model<Api>): ThinkingLevel[] {
+    const isReasoning = 'reasoning' in model ? Boolean(model.reasoning) : false;
+    if (!isReasoning) {
+      return ['off'];
+    }
+    const customLevels = (model as any).thinkingLevels;
+    if (Array.isArray(customLevels) && customLevels.length > 0) {
+      return [
+        'off',
+        ...customLevels.filter((l: string) => l.toLowerCase() !== 'off'),
+      ] as ThinkingLevel[];
+    }
+    const configured =
+      this.configuredModelsThinkingLevels().get(`${model.provider}/${model.id}`) ??
+      this.configuredModelsThinkingLevels().get(model.id);
+    if (Array.isArray(configured) && configured.length > 0) {
+      return [
+        'off',
+        ...configured.filter((l: string) => l.toLowerCase() !== 'off'),
+      ] as ThinkingLevel[];
+    }
+    return getSupportedThinkingLevels(model) as ThinkingLevel[];
+  }
+
+  private configuredModelsThinkingLevels(): Map<string, string[]> {
+    const modelsPath = resolveModelsJsonPath();
+    if (!fs.existsSync(modelsPath)) return new Map();
+    try {
+      const raw = JSON.parse(fs.readFileSync(modelsPath, 'utf8')) as {
+        providers?: Record<string, { models?: Array<{ id: string; thinkingLevels?: string[] }> }>;
+      };
+      const map = new Map<string, string[]>();
+      for (const [providerId, provider] of Object.entries(raw.providers ?? {})) {
+        for (const m of provider?.models ?? []) {
+          if (m?.id && Array.isArray(m.thinkingLevels)) {
+            map.set(`${providerId}/${m.id}`, m.thinkingLevels);
+            map.set(m.id, m.thinkingLevels);
+          }
+        }
+      }
+      return map;
+    } catch {
+      return new Map();
+    }
   }
 
   /**

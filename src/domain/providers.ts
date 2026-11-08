@@ -68,6 +68,30 @@ export const KNOWN_PROVIDERS = new Set([
   'cohere',
 ]);
 
+export const STANDARD_THINKING_LEVELS = [
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+] as const;
+
+/**
+ * Builds a thinkingLevelMap from upstream reasoning levels.
+ * Standard levels: minimal, low, medium, high, xhigh, max.
+ * Case-insensitively matched levels are set to their standard level name,
+ * unhit levels are explicitly set to null.
+ */
+export function buildThinkingLevelMap(levels: string[]): Record<string, string | null> {
+  const normalized = new Set(levels.map((l) => l.trim().toLowerCase()));
+  const map: Record<string, string | null> = {};
+  for (const level of STANDARD_THINKING_LEVELS) {
+    map[level] = normalized.has(level) ? level : null;
+  }
+  return map;
+}
+
 export interface ProviderModelInput {
   id: string;
   name?: string;
@@ -82,6 +106,8 @@ export interface ProviderModelInput {
     cacheWrite?: number;
   };
   compat?: Record<string, unknown>;
+  thinkingLevels?: string[];
+  thinkingLevelMap?: Record<string, string | null>;
   [key: string]: unknown;
 }
 
@@ -101,6 +127,8 @@ export interface ProviderSummaryModel {
   name: string;
   contextWindow?: number;
   reasoning?: boolean;
+  thinkingLevels?: string[];
+  thinkingLevelMap?: Record<string, string | null>;
 }
 
 export interface ProviderSummary {
@@ -228,6 +256,8 @@ export function toProviderSummary(
         name: m.name ?? m.id,
         contextWindow: typeof m.contextWindow === 'number' ? m.contextWindow : undefined,
         reasoning: typeof m.reasoning === 'boolean' ? m.reasoning : undefined,
+        thinkingLevels: Array.isArray(m.thinkingLevels) ? m.thinkingLevels : undefined,
+        thinkingLevelMap: m.thinkingLevelMap && typeof m.thinkingLevelMap === 'object' ? m.thinkingLevelMap : undefined,
       }));
   } else if (modelManager?.models) {
     try {
@@ -316,6 +346,13 @@ export function saveProvider(
     }
   }
 
+  // 自建免密 Provider 保护：若未提供有效 apiKey（针对自建本地免密端点），默认持久化为 'dummy'
+  // （符合底座 pi-coding-agent 约定：“The dummy key makes the model available to Pi”），
+  // 杜绝因缺少 key 导致底座抛出 `Provider is not configured: xxx` 的无响应故障。
+  if (!nextApiKey || !nextApiKey.trim()) {
+    nextApiKey = 'dummy';
+  }
+
   const updated: Record<string, unknown> = {
     ...existing,
   };
@@ -325,13 +362,23 @@ export function saveProvider(
   if (input.baseUrl !== undefined) updated.baseUrl = input.baseUrl.trim();
   if (input.headers !== undefined) updated.headers = input.headers;
   if (input.compat !== undefined) updated.compat = input.compat;
-  if (input.models !== undefined) updated.models = input.models;
-
-  if (nextApiKey !== undefined) {
-    updated.apiKey = nextApiKey;
-  } else {
-    delete updated.apiKey;
+  if (input.models !== undefined) {
+    updated.models = input.models.map((m) => {
+      const modelObj: Record<string, unknown> = { ...m };
+      if (Array.isArray(m.thinkingLevels) && m.thinkingLevels.length > 0) {
+        modelObj.thinkingLevels = m.thinkingLevels;
+        if (!m.thinkingLevelMap) {
+          modelObj.thinkingLevelMap = buildThinkingLevelMap(m.thinkingLevels);
+        }
+      }
+      if (m.thinkingLevelMap && typeof m.thinkingLevelMap === 'object') {
+        modelObj.thinkingLevelMap = m.thinkingLevelMap;
+      }
+      return modelObj;
+    });
   }
+
+  updated.apiKey = nextApiKey;
 
   data.providers[providerId] = updated;
   writeModelsJson(data, customPath);
@@ -479,6 +526,7 @@ export interface FetchedModel {
   contextWindow?: number;
   reasoning: boolean;
   thinkingLevels?: string[];
+  thinkingLevelMap?: Record<string, string | null>;
 }
 
 export interface FetchModelsInput extends ProviderProbeInput {
@@ -545,12 +593,14 @@ export function extractModelsFromResponse(raw: unknown): FetchedModel[] {
       supportedParams.includes('reasoning') ||
       features.includes('reasoning');
 
+    const thinkingLevelMap = reasoningLevels.length > 0 ? buildThinkingLevelMap(reasoningLevels) : undefined;
+
     results.push({
       id,
       name,
       contextWindow,
       reasoning,
-      ...(reasoningLevels.length > 0 ? { thinkingLevels: reasoningLevels } : {}),
+      ...(reasoningLevels.length > 0 ? { thinkingLevels: reasoningLevels, thinkingLevelMap } : {}),
     });
   }
   return results;

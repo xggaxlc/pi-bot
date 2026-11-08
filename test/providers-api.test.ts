@@ -348,6 +348,14 @@ test('POST /api/providers/fetch-models pulls models and metadata correctly', asy
   assert.equal(json.models[0].contextWindow, 1000000);
   assert.equal(json.models[0].reasoning, true);
   assert.deepEqual(json.models[0].thinkingLevels, ['low', 'high', 'max']);
+  assert.deepEqual(json.models[0].thinkingLevelMap, {
+    minimal: null,
+    low: 'low',
+    medium: null,
+    high: 'high',
+    xhigh: null,
+    max: 'max',
+  });
 
   assert.equal(json.models[1].id, 'mock-simple');
   assert.equal(json.models[1].name, 'Mock Simple');

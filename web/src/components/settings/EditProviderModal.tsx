@@ -45,6 +45,8 @@ interface ModelDraftRow {
   name: string;
   contextWindow: string;
   reasoning: boolean;
+  thinkingLevels?: string[];
+  thinkingLevelMap?: Record<string, string | null>;
 }
 
 const COMMON_APIS = [
@@ -158,6 +160,8 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
             name: m.name || '',
             contextWindow: m.contextWindow ? String(m.contextWindow) : '',
             reasoning: Boolean(m.reasoning),
+            thinkingLevels: m.thinkingLevels,
+            thinkingLevelMap: m.thinkingLevelMap,
           })),
         );
       } else {
@@ -310,12 +314,14 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
         return;
       }
 
-      const imported = res.models.map((m, idx) => ({
+      const imported: ModelDraftRow[] = res.models.map((m, idx) => ({
         key: `fetched-${m.id}-${idx}-${Date.now()}`,
         id: m.id,
         name: m.name || m.id,
         contextWindow: m.contextWindow ? String(m.contextWindow) : '131072',
         reasoning: Boolean(m.reasoning),
+        thinkingLevels: m.thinkingLevels,
+        thinkingLevelMap: m.thinkingLevelMap,
       }));
 
       setModels(imported);
@@ -408,6 +414,8 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
           name: m.name.trim() || undefined,
           contextWindow: parsedContext,
           reasoning: m.reasoning || undefined,
+          thinkingLevels: m.thinkingLevels && m.thinkingLevels.length > 0 ? m.thinkingLevels : undefined,
+          thinkingLevelMap: m.thinkingLevelMap && Object.keys(m.thinkingLevelMap).length > 0 ? m.thinkingLevelMap : undefined,
         });
       }
 
@@ -935,6 +943,14 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
                             <span className="text-xs font-medium text-zinc-700">深度思考模型</span>
                           </label>
                         </div>
+
+                        {model.thinkingLevels && model.thinkingLevels.length > 0 && (
+                          <div className="flex items-center gap-1.5 pt-0.5">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-zinc-100 text-zinc-600 border border-zinc-200">
+                              支持档位: {model.thinkingLevels.join(', ')}
+                            </span>
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>
