@@ -402,22 +402,22 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
           {/* 工作流内容透视区：初始 Spec -> 思考过程 -> 工具折叠轨迹 -> 中途追加 -> 最终结论 */}
           <div
             ref={scrollContainerRef}
-            className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-4 bg-zinc-50/40"
+            className="flex-1 overflow-y-auto overflow-x-hidden min-w-0 px-3.5 sm:px-6 py-4 space-y-4 bg-zinc-50/40"
           >
             {/* 1. 初始执行目标卡片 (Spec) —— 绝不强行展示 PM 原始文本，只展示实际下发给该 Worker 的整理后 Spec */}
-            <div className="rounded-2xl border border-zinc-200/90 bg-white p-4 shadow-2xs space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <div className="flex items-center gap-1.5 font-semibold text-zinc-700">
+            <div className="rounded-2xl border border-zinc-200/90 bg-white p-4 shadow-2xs space-y-2 min-w-0 break-words">
+              <div className="flex items-center justify-between text-xs min-w-0">
+                <div className="flex items-center gap-1.5 font-semibold text-zinc-700 min-w-0">
                   <Target className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>执行目标 (Spec)</span>
+                  <span className="truncate">执行目标 (Spec)</span>
                 </div>
-                <span className="text-[10.5px] text-zinc-400">{formatTime(current.createdAt)}</span>
+                <span className="text-[10.5px] text-zinc-400 shrink-0">{formatTime(current.createdAt)}</span>
               </div>
 
               {spec ? (
-                <div className="space-y-1">
+                <div className="space-y-1 min-w-0">
                   <div
-                    className={`text-xs text-zinc-700 leading-relaxed transition-all ${
+                    className={`text-xs text-zinc-700 leading-relaxed transition-all min-w-0 break-words overflow-hidden ${
                       specExpanded ? '' : 'line-clamp-6'
                     }`}
                   >
@@ -445,16 +445,16 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
 
             {/* 2. 正在执行中等待接单状态卡片 */}
             {!executionConvId && current.status === 'queued' && (
-              <div className="rounded-xl border border-amber-200/70 bg-amber-50/50 p-3 flex items-center gap-2.5 text-xs text-amber-800">
+              <div className="rounded-xl border border-amber-200/70 bg-amber-50/50 p-3 flex items-center gap-2.5 text-xs text-amber-800 min-w-0 break-words">
                 <Loader2 className="w-4 h-4 text-amber-600 animate-spin shrink-0" />
-                <span>等待开始执行调度…</span>
+                <span className="min-w-0 break-words">等待开始执行调度…</span>
               </div>
             )}
 
             {/* 加载条目中提示 */}
             {executionConvId && loading && visibleEntries.length === 0 && (
               <div className="py-6 text-center text-xs text-zinc-400 flex items-center justify-center gap-2">
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-zinc-400" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-zinc-400 shrink-0" />
                 <span>正在加载执行流轨迹…</span>
               </div>
             )}
@@ -466,7 +466,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
               // A. 工具调用步骤折叠轨迹
               if (entry.role === 'tool') {
                 return (
-                  <div key={key} className="space-y-1">
+                  <div key={key} className="space-y-1 min-w-0">
                     <ToolExecutionCard
                       toolName={entry.toolName}
                       text={entry.text}
@@ -485,18 +485,18 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                 return (
                   <div
                     key={key}
-                    className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-950 space-y-1 shadow-2xs"
+                    className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-950 space-y-1 shadow-2xs min-w-0 break-words"
                   >
-                    <div className="flex items-center justify-between font-semibold text-[11px] text-amber-800 select-none">
-                      <div className="flex items-center gap-1.5">
-                        <Send className="w-3 h-3 text-amber-600" />
-                        <span>中途追加 / 纠偏指示</span>
+                    <div className="flex items-center justify-between font-semibold text-[11px] text-amber-800 select-none min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <Send className="w-3 h-3 text-amber-600 shrink-0" />
+                        <span className="truncate">中途追加 / 纠偏指示</span>
                       </div>
-                      <span className="text-[10px] text-amber-600/80 font-normal">
+                      <span className="text-[10px] text-amber-600/80 font-normal shrink-0">
                         {formatTime(entry.ts)}
                       </span>
                     </div>
-                    <div className="whitespace-pre-wrap leading-relaxed text-amber-900 pt-0.5">
+                    <div className="whitespace-pre-wrap break-words min-w-0 leading-relaxed text-amber-900 pt-0.5">
                       {entry.text}
                     </div>
                   </div>
@@ -506,15 +506,15 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
               // C. 阶段输出与深度思考 (Assistant)
               const isAssistant = entry.role === 'assistant';
               return (
-                <div key={key} className="space-y-1.5">
-                  <div className="flex items-center gap-2 select-none">
+                <div key={key} className="space-y-1.5 min-w-0">
+                  <div className="flex items-center gap-2 select-none min-w-0">
                     <BotAvatarIcon avatar={executorBot?.avatar} name={executorName} size="xs" />
-                    <span className="text-[11.5px] font-medium text-zinc-600">
+                    <span className="text-[11.5px] font-medium text-zinc-600 truncate">
                       {isAssistant ? '执行阶段产出' : '反馈消息'}
                     </span>
-                    <span className="ml-auto text-[10px] text-zinc-400">{formatTime(entry.ts)}</span>
+                    <span className="ml-auto text-[10px] text-zinc-400 shrink-0">{formatTime(entry.ts)}</span>
                   </div>
-                  <div className="rounded-2xl border border-zinc-200/80 bg-white p-3.5 shadow-2xs text-xs text-zinc-800 leading-relaxed">
+                  <div className="rounded-2xl border border-zinc-200/80 bg-white p-3.5 shadow-2xs text-xs text-zinc-800 leading-relaxed min-w-0 break-words overflow-hidden">
                     <MessageRenderer
                       content={entry.text}
                       allBots={allBots}
@@ -530,18 +530,18 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
             {localInstructions.map((item) => (
               <div
                 key={item.id}
-                className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-950 space-y-1 shadow-2xs animate-in fade-in"
+                className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-950 space-y-1 shadow-2xs animate-in fade-in min-w-0 break-words"
               >
-                <div className="flex items-center justify-between font-semibold text-[11px] text-amber-800 select-none">
-                  <div className="flex items-center gap-1.5">
-                    <Send className="w-3 h-3 text-amber-600" />
-                    <span>中途追加指示 (已投递)</span>
+                <div className="flex items-center justify-between font-semibold text-[11px] text-amber-800 select-none min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Send className="w-3 h-3 text-amber-600 shrink-0" />
+                    <span className="truncate">中途追加指示 (已投递)</span>
                   </div>
-                  <span className="text-[10px] text-amber-600/80 font-normal">
+                  <span className="text-[10px] text-amber-600/80 font-normal shrink-0">
                     {formatTime(item.ts)}
                   </span>
                 </div>
-                <div className="whitespace-pre-wrap leading-relaxed text-amber-900 pt-0.5">
+                <div className="whitespace-pre-wrap break-words min-w-0 leading-relaxed text-amber-900 pt-0.5">
                   {item.text}
                 </div>
               </div>
@@ -549,7 +549,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
 
             {/* 4. 实时执行中状态提示卡片 */}
             {current.status === 'running' && (
-              <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3.5 flex items-start gap-3 shadow-2xs">
+              <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3.5 flex items-start gap-3 shadow-2xs min-w-0 break-words">
                 <Loader2 className="w-4 h-4 text-blue-600 animate-spin shrink-0 mt-0.5" />
                 <div className="min-w-0 flex-1 text-xs">
                   <div className="font-semibold text-blue-900 flex items-center gap-2">
@@ -570,13 +570,13 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
 
             {/* 5. 最终执行结论卡片 */}
             {current.status === 'completed' && (
-              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-2 shadow-2xs">
-                <div className="flex items-center justify-between text-xs">
-                  <div className="flex items-center gap-1.5 font-bold text-emerald-800">
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-2 shadow-2xs min-w-0 break-words">
+                <div className="flex items-center justify-between text-xs min-w-0">
+                  <div className="flex items-center gap-1.5 font-bold text-emerald-800 min-w-0">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>任务执行结论</span>
+                    <span className="truncate">任务执行结论</span>
                   </div>
-                  <div className="flex items-center gap-2 text-[10.5px] text-emerald-700">
+                  <div className="flex items-center gap-2 text-[10.5px] text-emerald-700 shrink-0">
                     {formatDuration(current.createdAt, current.completedAt) && (
                       <span>耗时 {formatDuration(current.createdAt, current.completedAt)}</span>
                     )}
@@ -584,7 +584,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                   </div>
                 </div>
                 {current.result ? (
-                  <div className="text-xs text-emerald-950 leading-relaxed bg-white/70 rounded-xl p-3 border border-emerald-100">
+                  <div className="text-xs text-emerald-950 leading-relaxed bg-white/70 rounded-xl p-3 border border-emerald-100 min-w-0 break-words overflow-hidden">
                     <MessageRenderer
                       content={current.result}
                       allBots={allBots}
@@ -593,7 +593,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                     />
                   </div>
                 ) : (
-                  <div className="text-xs text-emerald-800 leading-relaxed">
+                  <div className="text-xs text-emerald-800 leading-relaxed min-w-0 break-words">
                     已顺利交付目标产物，执行过程全部顺利完成。
                   </div>
                 )}
@@ -601,51 +601,51 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
             )}
 
             {current.status === 'failed' && (
-              <div className="rounded-2xl border border-rose-200 bg-rose-50/70 p-4 space-y-2 shadow-2xs">
-                <div className="flex items-center justify-between text-xs">
-                  <div className="flex items-center gap-1.5 font-bold text-rose-800">
+              <div className="rounded-2xl border border-rose-200 bg-rose-50/70 p-4 space-y-2 shadow-2xs min-w-0 break-words">
+                <div className="flex items-center justify-between text-xs min-w-0">
+                  <div className="flex items-center gap-1.5 font-bold text-rose-800 min-w-0">
                     <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                    <span>执行失败</span>
+                    <span className="truncate">执行失败</span>
                   </div>
-                  <span className="text-[10.5px] text-rose-700">
+                  <span className="text-[10.5px] text-rose-700 shrink-0">
                     {formatTime(current.completedAt || undefined)}
                   </span>
                 </div>
-                <div className="text-xs text-rose-900 leading-relaxed bg-white/70 rounded-xl p-3 border border-rose-100 font-mono">
+                <div className="text-xs text-rose-900 leading-relaxed bg-white/70 rounded-xl p-3 border border-rose-100 font-mono min-w-0 break-words [overflow-wrap:anywhere]">
                   {current.error || '执行遇到错误中断'}
                 </div>
               </div>
             )}
 
             {current.status === 'cancelled' && (
-              <div className="rounded-2xl border border-zinc-200 bg-zinc-100/80 p-4 space-y-1.5 shadow-2xs">
-                <div className="flex items-center justify-between text-xs">
-                  <div className="flex items-center gap-1.5 font-bold text-zinc-700">
+              <div className="rounded-2xl border border-zinc-200 bg-zinc-100/80 p-4 space-y-1.5 shadow-2xs min-w-0 break-words">
+                <div className="flex items-center justify-between text-xs min-w-0">
+                  <div className="flex items-center gap-1.5 font-bold text-zinc-700 min-w-0">
                     <StopCircle className="w-4 h-4 text-zinc-500 shrink-0" />
-                    <span>任务已中止</span>
+                    <span className="truncate">任务已中止</span>
                   </div>
-                  <span className="text-[10.5px] text-zinc-500">
+                  <span className="text-[10.5px] text-zinc-500 shrink-0">
                     {formatTime(current.completedAt || undefined)}
                   </span>
                 </div>
-                <p className="text-xs text-zinc-600 leading-relaxed">
+                <p className="text-xs text-zinc-600 leading-relaxed min-w-0 break-words">
                   当前 Worker 的后台执行已手动中止，执行流已停止。
                 </p>
               </div>
             )}
 
             {current.status === 'timeout' && (
-              <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 space-y-1.5 shadow-2xs">
-                <div className="flex items-center justify-between text-xs">
-                  <div className="flex items-center gap-1.5 font-bold text-amber-800">
+              <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 space-y-1.5 shadow-2xs min-w-0 break-words">
+                <div className="flex items-center justify-between text-xs min-w-0">
+                  <div className="flex items-center gap-1.5 font-bold text-amber-800 min-w-0">
                     <Clock className="w-4 h-4 text-amber-600 shrink-0" />
-                    <span>执行超时</span>
+                    <span className="truncate">执行超时</span>
                   </div>
-                  <span className="text-[10.5px] text-amber-700">
+                  <span className="text-[10.5px] text-amber-700 shrink-0">
                     {formatTime(current.completedAt || undefined)}
                   </span>
                 </div>
-                <p className="text-xs text-amber-900 leading-relaxed">
+                <p className="text-xs text-amber-900 leading-relaxed min-w-0 break-words">
                   后台执行超出指定时限，已被调度系统自动停止。
                 </p>
               </div>

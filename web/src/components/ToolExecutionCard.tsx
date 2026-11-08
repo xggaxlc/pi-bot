@@ -56,8 +56,8 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
   };
 
   return (
-    <div className="my-1.5 w-full max-w-xl text-xs select-none">
-      <div className="rounded-lg border border-zinc-200/90 bg-zinc-50/90 overflow-hidden shadow-2xs">
+    <div className="my-1.5 w-full max-w-xl min-w-0 text-xs select-none">
+      <div className="rounded-lg border border-zinc-200/90 bg-zinc-50/90 overflow-hidden shadow-2xs min-w-0">
         <button
           type="button"
           onClick={() => setOpen(!open)}
