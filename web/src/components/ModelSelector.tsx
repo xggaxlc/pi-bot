@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
-import { ChevronUp, ChevronRight, Check, Sparkles, Cpu, Search, X } from 'lucide-react';
+import { ChevronUp, ChevronDown, Check, Sparkles, Cpu, Search, X } from 'lucide-react';
 import { BotConfig, ModelInfo, ThinkingLevel } from '../types';
 import {
   clampToModel,
@@ -21,7 +21,9 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   availableModels = [],
   onUpdateBot,
 }) => {
+  const [open, setOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [expandedModelId, setExpandedModelId] = useState<string | null>(null);
 
   if (!activeBot) return null;
 
@@ -37,15 +39,47 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   const handleSelectModel = (modelId: string) => {
     const modelObj = availableModels.find((m) => m.id === modelId);
     if (!modelObj) return;
-    onUpdateBot(activeBot.id, {
+    void onUpdateBot(activeBot.id, {
       model: { provider: modelObj.provider, modelId: modelObj.id },
     });
   };
 
-  const handleSelectThinking = (level: ThinkingLevel) => {
-    onUpdateBot(activeBot.id, {
-      thinkingLevel: level,
-    });
+  const handleSelectModelAndThinking = (modelId: string, level: ThinkingLevel) => {
+    const modelObj = availableModels.find((m) => m.id === modelId);
+    if (!modelObj) return;
+    setExpandedModelId(modelId);
+    if (modelId === currentModelId) {
+      void onUpdateBot(activeBot.id, { thinkingLevel: level });
+    } else {
+      void onUpdateBot(activeBot.id, {
+        model: { provider: modelObj.provider, modelId: modelObj.id },
+        thinkingLevel: level,
+      });
+    }
+  };
+
+  const handleOpenChange = (nextOpen: boolean) => {
+    setOpen(nextOpen);
+    if (nextOpen) {
+      // 打开弹窗时，默认纵向展开当前选中的模型
+      setExpandedModelId(currentModelId);
+    } else {
+      setSearchQuery('');
+    }
+  };
+
+  const handleModelClick = (modelId: string) => {
+    if (modelId !== currentModelId) {
+      handleSelectModel(modelId);
+      setExpandedModelId(modelId);
+    } else {
+      setExpandedModelId((prev) => (prev === modelId ? null : modelId));
+    }
+  };
+
+  const handleToggleExpand = (e: React.MouseEvent, modelId: string) => {
+    e.stopPropagation();
+    setExpandedModelId((prev) => (prev === modelId ? null : modelId));
   };
 
   // 搜索过滤模型
@@ -60,20 +94,20 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   });
 
   return (
-    <DropdownMenu.Root onOpenChange={(open) => { if (!open) setSearchQuery(''); }}>
+    <DropdownMenu.Root open={open} onOpenChange={handleOpenChange}>
       <DropdownMenu.Trigger asChild>
         <button
           type="button"
           className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 transition-colors select-none outline-none group cursor-pointer max-w-full"
         >
-          <Cpu className="w-3.5 h-3.5 text-zinc-400 group-hover:text-zinc-600 flex-shrink-0" />
+          <Cpu className="w-3.5 h-3.5 text-zinc-400 group-hover:text-zinc-600 shrink-0" />
           <span className="font-semibold text-zinc-800 truncate max-w-[110px] xs:max-w-[150px] sm:max-w-[200px]">
             {currentModelName}
           </span>
-          <span className="text-[11px] text-zinc-400 font-normal flex-shrink-0">
+          <span className="text-[11px] text-zinc-400 font-normal shrink-0">
             {formatThinkingLabel(currentThinking)}
           </span>
-          <ChevronUp className="w-3 h-3 text-zinc-400 group-hover:text-zinc-600 flex-shrink-0" />
+          <ChevronUp className="w-3 h-3 text-zinc-400 group-hover:text-zinc-600 shrink-0" />
         </button>
       </DropdownMenu.Trigger>
 
@@ -82,17 +116,17 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
           align="start"
           sideOffset={8}
           collisionPadding={12}
-          className="w-76 max-w-[calc(100vw-24px)] bg-white rounded-2xl shadow-xl border border-zinc-200 p-2 z-50 text-xs animate-in fade-in-50 zoom-in-95 outline-none select-none"
+          className="w-80 max-w-[calc(100vw-24px)] bg-white rounded-2xl shadow-xl border border-zinc-200 p-2 z-50 text-xs animate-in fade-in-50 zoom-in-95 outline-none select-none flex flex-col"
         >
           {/* 搜索框 */}
-          <div className="relative mb-2">
-            <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+          <div className="relative mb-2 shrink-0">
+            <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2 shrink-0 pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="搜索模型 (如 claude, gemini, nova)..."
-              className="w-full bg-zinc-50 border border-zinc-200 rounded-xl pl-8 pr-7 py-1.5 text-xs text-zinc-800 placeholder:text-zinc-400 outline-none focus:bg-white focus:border-zinc-300"
+              className="w-full bg-zinc-50 border border-zinc-200 rounded-xl pl-8 pr-7 py-1.5 text-xs text-zinc-800 placeholder:text-zinc-400 outline-none focus:bg-white focus:border-zinc-300 transition-colors"
               onClick={(e) => e.stopPropagation()}
               onKeyDown={(e) => e.stopPropagation()}
             />
@@ -100,7 +134,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 p-0.5"
               >
                 <X className="w-3 h-3" />
               </button>
@@ -108,100 +142,147 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
           </div>
 
           {/* 标题 */}
-          <div className="px-2 py-1 text-[11px] font-semibold text-zinc-400 uppercase tracking-wider flex items-center justify-between">
-            <span>Model</span>
-            {searchQuery && (
-              <span className="font-normal lowercase text-[10px] text-zinc-400">
-                找到 {filteredModels.length} 个
-              </span>
-            )}
+          <div className="px-2 py-1 text-[11px] font-semibold text-zinc-400 uppercase tracking-wider flex items-center justify-between shrink-0 select-none">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="truncate">模型与思考深度</span>
+              {searchQuery && (
+                <span className="font-normal lowercase text-[10px] text-zinc-400 shrink-0">
+                  ({filteredModels.length})
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => handleOpenChange(false)}
+              className="text-[11px] text-zinc-500 hover:text-zinc-800 font-medium normal-case tracking-normal cursor-pointer py-0.5 px-1.5 rounded hover:bg-zinc-100 transition-colors shrink-0 whitespace-nowrap"
+            >
+              完成
+            </button>
           </div>
 
           {/* 模型列表 */}
-          <div className="space-y-0.5 max-h-64 overflow-y-auto">
+          <div className="space-y-1 max-h-[min(380px,calc(100vh-180px))] overflow-y-auto overscroll-contain pr-0.5 mt-1">
             {filteredModels.length === 0 ? (
-              <div className="px-3 py-4 text-center text-zinc-400 text-xs">
+              <div className="px-3 py-6 text-center text-zinc-400 text-xs">
                 未找到匹配的模型
               </div>
             ) : (
               filteredModels.map((model) => {
                 const isSelected = model.id === currentModelId;
+                const isExpanded = expandedModelId === model.id;
+                const modelLevels = thinkingLevelsOf(model);
+                const hasThinking = modelLevels.length > 0;
+                const activeLevel = isSelected
+                  ? currentThinking
+                  : clampToModel(requestedThinking ?? middleLevel(modelLevels), modelLevels);
 
                 return (
-                  <DropdownMenu.Sub key={model.id}>
-                    <DropdownMenu.SubTrigger
-                      className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-left cursor-pointer outline-none transition-colors ${
-                        isSelected
-                          ? 'bg-zinc-100 text-zinc-900 font-semibold'
-                          : 'text-zinc-700 hover:bg-zinc-50'
-                      }`}
+                  <div
+                    key={model.id}
+                    className={`rounded-xl border transition-all duration-150 overflow-hidden ${
+                      isSelected
+                        ? 'bg-zinc-50/90 border-zinc-200/90'
+                        : isExpanded
+                        ? 'bg-zinc-50/40 border-zinc-200/60'
+                        : 'bg-transparent border-transparent hover:bg-zinc-50 hover:border-zinc-100'
+                    }`}
+                  >
+                    {/* 卡片头部行：模型名称与展开箭头 */}
+                    <div
+                      className="flex items-center justify-between w-full px-2.5 py-2 cursor-pointer select-none group"
+                      onClick={() => handleModelClick(model.id)}
                     >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="truncate">{model.name}</span>
+                      <div className="flex items-center gap-2 min-w-0 flex-1 mr-1">
+                        <span
+                          className={`truncate text-xs ${
+                            isSelected ? 'font-semibold text-zinc-900' : 'text-zinc-700'
+                          }`}
+                        >
+                          {model.name}
+                        </span>
                         {isSelected && (
-                          <span className="text-[11px] text-zinc-400 font-normal">
+                          <span className="text-[10px] px-1.5 py-0.2 rounded bg-zinc-200/70 text-zinc-700 font-medium whitespace-nowrap shrink-0">
                             {formatThinkingLabel(currentThinking)}
                           </span>
                         )}
                       </div>
 
-                      <div className="flex items-center gap-1.5 text-zinc-400">
-                        {isSelected && <Check className="w-3.5 h-3.5 text-zinc-800" />}
-                        <ChevronRight className="w-3.5 h-3.5" />
+                      <div className="flex items-center gap-1 shrink-0 whitespace-nowrap">
+                        {isSelected && <Check className="w-3.5 h-3.5 text-zinc-900 shrink-0 mr-0.5" />}
+                        {hasThinking && (
+                          <button
+                            type="button"
+                            onClick={(e) => handleToggleExpand(e, model.id)}
+                            className="p-1 rounded-lg text-zinc-400 hover:text-zinc-700 hover:bg-zinc-200/60 transition-colors cursor-pointer"
+                            title={isExpanded ? '收起思考深度' : '展开思考深度'}
+                          >
+                            <ChevronDown
+                              className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
+                                isExpanded ? 'rotate-180 text-zinc-700' : ''
+                              }`}
+                            />
+                          </button>
+                        )}
                       </div>
-                    </DropdownMenu.SubTrigger>
+                    </div>
 
-                    {/* 二级菜单：选择思考深度 */}
-                    <DropdownMenu.Portal>
-                      <DropdownMenu.SubContent
-                        sideOffset={6}
-                        className="w-52 max-w-[calc(100vw-24px)] bg-white rounded-2xl shadow-xl border border-zinc-200 p-1.5 z-50 text-xs animate-in fade-in-50 zoom-in-95 outline-none select-none"
-                      >
-                        <DropdownMenu.Item
-                          onClick={() => handleSelectModel(model.id)}
-                          className="flex items-center justify-between px-3 py-1.5 rounded-xl cursor-pointer outline-none transition-colors text-zinc-700 hover:bg-zinc-50 font-medium"
-                        >
-                          <span>使用此模型（当前思考等级）</span>
-                        </DropdownMenu.Item>
-
-                        <div className="my-1 border-t border-zinc-100" />
-
-                        <div className="px-3 py-1.5 text-[11px] font-semibold text-zinc-400 uppercase tracking-wider flex items-center gap-1">
-                          <Sparkles className="w-3 h-3 text-amber-500" />
-                          <span>思考深度</span>
-                        </div>
-
-                        {/* 该模型的真实档位；bot.yaml 里存的档位若不支持，明说实际会用哪个 */}
+                    {/* 内联折叠展开区：思考深度选项 */}
+                    {isExpanded && (
+                      <div className="px-2.5 pt-1.5 pb-2.5 border-t border-zinc-200/60 bg-white/60 animate-in fade-in-50 duration-150">
+                        {/* 提示：若所请求的思考等级不被支持 */}
                         {isSelected && thinkingUnsupported && requestedThinking && (
-                          <div className="mx-1 mb-1 rounded-lg bg-amber-50/80 border border-amber-200/70 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-800">
-                            该模型不支持 {formatThinkingLabel(requestedThinking)}，实际使用{' '}
-                            {formatThinkingLabel(currentThinking)}
+                          <div className="mb-2 rounded-lg bg-amber-50/90 border border-amber-200/70 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-800">
+                            当前模型不支持 <span className="font-semibold">{formatThinkingLabel(requestedThinking)}</span>，实际使用{' '}
+                            <span className="font-semibold">{formatThinkingLabel(currentThinking)}</span>
                           </div>
                         )}
 
-                        {thinkingLevelsOf(model).map((level) => {
-                          const isLevelActive = isSelected && currentThinking === level;
-                          return (
-                            <DropdownMenu.Item
-                              key={level}
-                              onClick={() => {
-                                handleSelectModel(model.id);
-                                handleSelectThinking(level);
-                              }}
-                              className={`flex items-center justify-between px-3 py-1.5 rounded-xl cursor-pointer outline-none transition-colors ${
-                                isLevelActive
-                                  ? 'bg-zinc-100 text-zinc-900 font-semibold'
-                                  : 'text-zinc-700 hover:bg-zinc-50'
-                              }`}
-                            >
-                              <span>{THINKING_LABELS[level] ?? level}</span>
-                              {isLevelActive && <Check className="w-3.5 h-3.5 text-zinc-800" />}
-                            </DropdownMenu.Item>
-                          );
-                        })}
-                      </DropdownMenu.SubContent>
-                    </DropdownMenu.Portal>
-                  </DropdownMenu.Sub>
+                        {/* 标题说明 */}
+                        <div className="flex items-center justify-between text-[11px] font-medium text-zinc-500 mb-1.5 select-none">
+                          <div className="flex items-center gap-1">
+                            <Sparkles className="w-3 h-3 text-amber-500 shrink-0" />
+                            <span className="whitespace-nowrap shrink-0">思考深度</span>
+                          </div>
+                          {isSelected && (
+                            <span className="text-[10.5px] text-zinc-400 whitespace-nowrap shrink-0">
+                              {THINKING_LABELS[currentThinking] ?? currentThinking}
+                            </span>
+                          )}
+                        </div>
+
+                        {/* 胶囊药丸组 Pill Group */}
+                        {hasThinking ? (
+                          <div className="flex flex-wrap gap-1.5">
+                            {modelLevels.map((level) => {
+                              const isLevelActive = isSelected && activeLevel === level;
+                              return (
+                                <button
+                                  key={level}
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleSelectModelAndThinking(model.id, level);
+                                  }}
+                                  title={THINKING_LABELS[level] ?? level}
+                                  className={`px-2.5 py-1 rounded-lg text-[11px] whitespace-nowrap shrink-0 cursor-pointer transition-all duration-150 ${
+                                    isLevelActive
+                                      ? 'bg-zinc-900 text-white shadow-xs font-semibold'
+                                      : 'bg-white text-zinc-600 border border-zinc-200 hover:bg-zinc-100 hover:text-zinc-900 active:bg-zinc-200'
+                                  }`}
+                                >
+                                  {formatThinkingLabel(level)}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <div className="text-[11px] text-zinc-400 py-1">
+                            该模型不支持调节思考深度
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 );
               })
             )}
