@@ -33,11 +33,13 @@ import { ProvidersTab } from './settings/ProvidersTab';
 import { SecurityTab } from './settings/SecurityTab';
 import { SkillsTab } from './settings/SkillsTab';
 import { TemplatesPanel } from './settings/TemplatesPanel';
+import { AboutTab } from './settings/AboutTab';
 import { Hint, clipHint } from './Tooltip';
 
 interface SettingsModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  initialTab?: TabId;
   /** 用来给「模型窗口」提示挑一个模型；缺省则只显示阈值本身。 */
   activeBot?: BotConfig | null;
   /** 过渡期保留：只在 `/api/bots` 取不到时兜底。`compaction`/`onSaveCompaction`/`availableModels`/
@@ -81,6 +83,7 @@ const modelKeyOf = (ref?: { provider: string; modelId: string } | null): string 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   onOpenChange,
+  initialTab,
   activeBot,
   allBots,
   templates = [],
@@ -88,7 +91,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onProvidersChanged,
   onUseTemplate,
 }) => {
-  const [tab, setTab] = useState<TabId>('general');
+  const [tab, setTab] = useState<TabId>(initialTab ?? 'general');
+
+  useEffect(() => {
+    if (open && initialTab) {
+      setTab(initialTab);
+    }
+  }, [open, initialTab]);
   /**
    * 从模板面板「建 Bot」会关掉本弹窗、立刻打开建 Bot 弹窗。此时 Radix 默认把焦点还给触发器，会把焦点从新建
    * 弹窗里抢走 —— 只在这种情况下 preventDefault，正常 Esc 关闭保持默认行为。
@@ -570,12 +579,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               ) : tab === 'data' ? (
                 placeholderTab('数据管理')
               ) : (
-                placeholderTab('关于')
+                <AboutTab />
               )}
             </div>
           </div>
 
-          {tab !== 'skills' && tab !== 'templates' && tab !== 'providers' && tab !== 'environments' && (
+          {tab !== 'skills' && tab !== 'templates' && tab !== 'providers' && tab !== 'environments' && tab !== 'about' && (
           <div className="px-4 sm:px-6 py-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] border-t border-zinc-100 bg-[#fafafa] flex items-center justify-between gap-3">
             <div className="min-w-0 flex items-center gap-1.5 text-[11px]">
               {error ? (

@@ -4,6 +4,7 @@ import { runDoctor } from './doctor.js';
 import { checkHttpHealth, formatUptime, getRuntimeLock } from './status.js';
 import { restartDaemon, startDaemon, stopDaemon } from './daemon.js';
 import { locateLogFile, tailLogs } from './logs.js';
+import { checkUpdate, runUpgrade } from './update.js';
 
 export const CLI_VERSION = '1.0.0';
 
@@ -24,6 +25,12 @@ pi-bot CLI - 生产运维与多平台守护管理工具 (v${CLI_VERSION})
   start                通过平台守护启动服务 (macOS launchctl / Linux systemd)
   stop                 停止服务并等待运行时锁优雅释放
   restart              优雅重启服务
+  update [options]     检查远程代码更新与提交日志
+                       选项:
+                         --check          仅检查是否有新版本
+  upgrade [options]    执行原生全自动平滑升级流水线
+                       选项:
+                         --detach         脱钩在后台执行升级（不阻塞当前进程）
 
 全局选项:
   -h, --help           显示此帮助信息
@@ -175,6 +182,63 @@ export async function main(args: string[]): Promise<void> {
         console.log(`✅ ${res.message}`);
       } else {
         console.error(`❌ ${res.message}`);
+        process.exitCode = 1;
+      }
+      break;
+    }
+
+    case 'update': {
+      console.log('--- pi-bot 检查更新 ---');
+      const update = await checkUpdate();
+      console.log(`当前版本: v${update.currentVersion} (${update.currentCommit})`);
+      if (update.error) {
+        console.warn(`⚠️  ${update.error}`);
+        break;
+      }
+      console.log(`远程最新: v${update.latestVersion} (${update.latestCommit})`);
+      if (update.hasUpdate) {
+        console.log(`\n🎉 发现新版本！落后远程 ${update.commitsBehind} 个提交:`);
+        for (const logLine of update.changelog) {
+          console.log(`   - ${logLine}`);
+        }
+        console.log('\n运行 "pi-bot upgrade" 或在 Web 端【关于】面板点击一键平滑升级。');
+      } else {
+        console.log('🟢 当前运行代码已是最新版本。');
+      }
+      break;
+    }
+
+    case 'upgrade': {
+      const isDetach = args.includes('--detach');
+      const isForeground = args.includes('--foreground');
+
+      if (isDetach && !isForeground) {
+        console.log('--- pi-bot 脱钩平滑升级 ---');
+        const res = await runUpgrade({ detach: true });
+        if (res.ok) {
+          console.log(`✅ ${res.message}`);
+        } else {
+          console.error(`❌ ${res.message}`);
+          process.exitCode = 1;
+        }
+        break;
+      }
+
+      console.log('--- pi-bot 原生全自动平滑升级 ---');
+      const res = await runUpgrade({
+        detach: false,
+        onProgress: (step, total, msg) => {
+          console.log(`[${step}/${total}] ${msg}`);
+        },
+      });
+
+      if (res.ok) {
+        console.log(`\n🎉 ${res.message}`);
+        if (res.version) {
+          console.log(`当前运行版本: v${res.version}`);
+        }
+      } else {
+        console.error(`\n❌ 升级失败: ${res.message}`);
         process.exitCode = 1;
       }
       break;

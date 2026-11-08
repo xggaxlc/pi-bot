@@ -12,7 +12,10 @@ import type {
   ScheduledTask,
   ScheduledTaskRun,
   SshConfigResponse,
+  SystemVersionInfo,
   ThreadEntry,
+  UpdateCheckResult,
+  UpgradeResult,
 } from '../types';
 
 export interface ApiOptions extends Omit<RequestInit, 'body'> {
@@ -393,5 +396,20 @@ export function testMcpServer(id: string): Promise<{ ok: boolean; status?: McpSe
     method: 'POST',
   });
 }
+
+export function getSystemVersion(): Promise<SystemVersionInfo> {
+  return api<SystemVersionInfo>('/api/system/version');
+}
+
+export function getUpdateStatus(): Promise<UpdateCheckResult> {
+  return api<UpdateCheckResult>('/api/system/update-status');
+}
+
+export function triggerUpgrade(): Promise<UpgradeResult> {
+  return api<UpgradeResult>('/api/system/upgrade', {
+    method: 'POST',
+  });
+}
+
 
 
