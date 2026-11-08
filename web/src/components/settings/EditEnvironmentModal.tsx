@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
   AlertCircle,
-  Check,
   CheckCircle2,
   ChevronRight,
   Folder,

@@ -107,11 +107,6 @@ export interface ScheduleDraftPayload {
   deleteAfterRun?: boolean;
 }
 
-export function listSchedules(botId?: string): Promise<ScheduledTask[]> {
-  const qs = botId ? `?botId=${encodeURIComponent(botId)}` : '';
-  return api<ScheduledTask[]>(`/api/schedules${qs}`);
-}
-
 export function createSchedule(payload: ScheduleDraftPayload & { botId: string; title: string; prompt: string }): Promise<ScheduledTask> {
   return api<ScheduledTask>('/api/schedules', {
     method: 'POST',

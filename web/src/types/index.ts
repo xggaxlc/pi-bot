@@ -62,27 +62,6 @@ export interface BotGroup {
   updatedAt: number;
 }
 
-export interface WorkspaceConfig {
-  id: string;
-  name: string;
-  path: string;
-  description: string;
-  createdAt: number;
-}
-
-export interface ThreadMeta {
-  conversationId: string;
-  botId: string;
-  kind: 'dm' | 'task' | 'group';
-  taskId: string | null;
-  title: string;
-  depth: number;
-  userMemory: string;
-  botMemory: string;
-  createdAt: number;
-  archived?: boolean;
-}
-
 export interface ThreadAttachment {
   name: string;
   kind: 'image' | 'text' | 'file';
@@ -328,7 +307,6 @@ export interface ScheduledTaskRun {
 export interface BootstrapData {
   bots: BotConfig[];
   groups: BotGroup[];
-  workspaces: WorkspaceConfig[];
   templates: BotTemplateSummary[];
   models: ModelInfo[];
   defaultModel: ModelRef;

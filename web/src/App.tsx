@@ -940,7 +940,6 @@ export default function App() {
           bot={editingBot}
           open={Boolean(editingBot)}
           onOpenChange={(open) => { if (!open) setEditingBot(null); }}
-          globalCompaction={compaction}
           onSaved={loadBootstrap}
         />
 

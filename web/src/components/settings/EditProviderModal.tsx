@@ -5,11 +5,8 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
-  ChevronRight,
-  Cpu,
   Eye,
   EyeOff,
-  Globe,
   Loader2,
   Pencil,
   Plus,
@@ -19,7 +16,6 @@ import {
   Sparkles,
   Trash2,
   X,
-  Zap,
 } from 'lucide-react';
 import { probeProvider, updateProvider } from '../../lib/api';
 import type {

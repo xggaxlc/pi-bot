@@ -1,20 +1,16 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
   Cpu,
   Globe,
-  Key,
-  Layers,
   Loader2,
   Pencil,
   Plus,
   Radio,
   RefreshCw,
-  Server,
   Sparkles,
   Trash2,
-  Zap,
 } from 'lucide-react';
 import { deleteProvider, listProviders, probeProvider } from '../../lib/api';
 import type { ProviderProbeResult, ProviderSummary } from '../../types';
