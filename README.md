@@ -67,46 +67,103 @@ pi-bot/                               # 核心源码仓
 
 ---
 
-## 🚀 快速启动
+## 📦 安装与首次部署（Installation）
 
-### 1. 安装依赖
+### 1. 系统要求
+- **操作系统**：macOS（推荐）或 Linux（x64 / arm64）；
+- **Node.js**：`>= 20.0.0`（推荐 `22.x` 或 `24.x`）；
+- **Git**：用于版本同步与代码追踪。
+
+### 2. 克隆与依赖安装
 ```bash
+git clone https://github.com/xggaxlc/pi-bot.git
+cd pi-bot
+
+# 安装后端依赖
 npm install
-npm --prefix web install              # 前端是独立 package
+
+# 安装前端依赖（web 为独立工程）
+npm --prefix web install
+
+# 将 pi-bot 注册为全局命令行工具（可选但强烈推荐）
+npm link
 ```
 
-### 2. 构建前端
+### 3. 构建前端产物
 ```bash
-npm run build:web                     # 构建产物输出到 public/
+npm run build:web                     # 构建静态产物输出到 public/（首次启动必做）
 ```
 
-### 3. 运行环境诊断
+### 4. 运行环境诊断
 ```bash
-node bin/pi-bot.mjs doctor            # 检查 Node 版本、sharp 原生库、核心依赖与端口占用
+pi-bot doctor                         # 或 node bin/pi-bot.mjs doctor
+# 自动检测 Node 版本、sharp 原生图像库、数据目录权限、数据库与端口可用性
 ```
 
-### 4. 启动服务
-```bash
-npm start                             # 启动服务（默认端口 3210）
-# 或者使用开发模式（带文件 watch）：
-npm run dev
-```
+### 5. 启动服务
 
-打开浏览器访问：`http://localhost:3210`
+- **方式 A：前台直接启动（适合调试与体验）**
+  ```bash
+  npm start                           # 启动服务（默认监听端口 3210）
+  # 或开发 watch 模式：npm run dev
+  ```
+
+- **方式 B：系统级守护常驻启动（推荐生产与自托管）**
+  ```bash
+  pi-bot start                        # 自动注册并启动平台守护（macOS launchctl / Linux systemd）
+  pi-bot status                       # 查看运行状态、PID 锁与探活
+  pi-bot logs -f                      # 实时追踪运行日志
+  ```
+
+打开浏览器访问：`http://localhost:3210`（局域网手机访问：`http://<电脑局域网IP>:3210`）。
 
 ---
 
-## 🛠️ 常用命令
+## 🔄 如何更新（How to Update）
+
+Pi-Bot 支持**零停机、无感知的平滑热重载更新**，前端构建产物具备 Hash 内容寻址，服务端更新无需中断历史数据。
+
+### 方式一：Web 网页端一键更新（最推荐，纯小白友好）
+1. 在浏览器打开 Pi-Bot；
+2. 点击侧边栏左下角常驻的 **`v0.1.x` 版本号**，或点击左侧导航「平台设置」➔ 选择 **【关于】** 面板；
+3. 点击 **「检查更新」** 按钮：系统将自动与 GitHub 远程比对当前版本与最新 Commit 日志；
+4. 若有新版本，点击高亮的 **「立即一键平滑升级」**：
+   - 系统在后台全自动拉取最新代码、执行编译、平滑热重载并重连探活；
+   - 升级完毕后，浏览器页面将自动倒计时无缝刷新，立即可用！
+
+### 方式二：CLI 命令行全自动更新（开发者与自托管常用）
+如果你有终端权限，可以使用原生 CLI 工具一键完成全流程升级：
+```bash
+# 1. 检查是否有新版本或未合并提交
+pi-bot update --check
+
+# 2. 执行全自动平滑更新流水线（门禁检查 -> 前端编译 -> 生产同步 -> 独立会话热重载 -> 探活确认）
+pi-bot update
+```
+
+### 方式三：手动分步更新
+```bash
+git pull origin master
+npm run build:web                     # 编译最新前端
+pi-bot restart                        # 重启服务进程
+```
+
+---
+
+## 🛠️ 常用运维命令
+
 
 | 命令 | 用途 | 说明 |
 |---|---|---|
+| `pi-bot update` | 全自动平滑更新 | 自动执行类型门禁、前端构建、代码同步与无缝热重载 |
+| `pi-bot status` | 探活与状态检测 | 查看运行时 PID 锁状态、端口占用与运行时间 |
+| `pi-bot doctor` | 系统依赖自检 | 自动检测 Node、sharp 原生库、核心数据库与环境权限 |
+| `pi-bot logs -f` | 实时日志追踪 | 实时追踪后台服务日志流 |
+| `pi-bot restart` | 优雅重启服务 | 自动向系统守护发送平滑重启信号 |
+| `npm test` | 全量自动化测试 | 自动带 `PI_BOT_TEST=1` 物理防护隔离生产目录 |
 | `npm run typecheck` | 后端类型检查 | 覆盖 `src/` 与测试代码 |
 | `cd web && npx tsc --noEmit` | 前端类型检查 | 前端独立 TypeScript 检查 |
-| `npm test` | 全量自动化测试 | 自动带 `PI_BOT_TEST=1` 物理防护隔离生产目录 |
 | `npm run build:web` | 前端生产构建 | 编译产物写入 `public/`，热更新 Live 实例刷新即生效 |
-| `node bin/pi-bot.mjs status` | 探活与状态检测 | 查看运行时 PID 锁状态、端口占用与运行时间 |
-| `node bin/pi-bot.mjs logs -f` | 实时日志追踪 | 实时查看运行时日志流 |
-| `bash scripts/release.sh --detach` | 生产平滑热发布 | 自动执行双端校验、构建、Fast-Forward 合入并 Kickstart Live 守护进程 |
 
 ---
 
