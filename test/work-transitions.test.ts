@@ -129,7 +129,7 @@ test('each transition writes exactly its own fields — nothing more, nothing le
   const pending = boardRow({ status: 'queued', progress: '已派发，等待接单' });
   type Services = {
     markTaskRunning: (id: string, i: { conversationId: string }) => void;
-    markTaskSettled: (id: string, i: { status: string; answer: string; runtimeTaskId: string }) => void;
+    markTaskSettled: (id: string, i: { status: string; answer: string; runtimeTaskId: string; error?: string }) => void;
     markTaskCancelled: (id: string) => void;
     markTaskFailed: (id: string, phase: 'open' | 'run', error: unknown) => void;
   };
@@ -158,10 +158,10 @@ test('each transition writes exactly its own fields — nothing more, nothing le
     }),
   );
 
-  // A failed settle keeps the progress it had and fills the default error.
+  // A failed settle updates progress to error/default message and fills default error, never leaving running progress.
   const failedSettle = via(
     (s) => s.markTaskSettled(running.id, { status: 'failed', answer: '', runtimeTaskId: '4243' }),
-    { ...running, status: 'running', progress: '执行中', error: '' },
+    { ...running, status: 'running', progress: '后台执行中', error: '' },
   );
   assert.deepEqual(
     normalize(failedSettle),
@@ -169,10 +169,64 @@ test('each transition writes exactly its own fields — nothing more, nothing le
       ...running,
       status: 'failed',
       result: '',
-      progress: '执行中',
+      progress: '执行中断或失败',
       error: '运行未产出结果',
       completedAt: Date.now(),
       runtimeTaskId: '4243',
+    }),
+  );
+
+  // A failed settle with existing error uses that error for progress.
+  const failedSettleWithExistingError = via(
+    (s) => s.markTaskSettled(running.id, { status: 'failed', answer: '', runtimeTaskId: '4244' }),
+    { ...running, status: 'running', progress: '后台执行中', error: '模型调用超限' },
+  );
+  assert.deepEqual(
+    normalize(failedSettleWithExistingError),
+    normalize({
+      ...running,
+      status: 'failed',
+      result: '',
+      progress: '模型调用超限',
+      error: '模型调用超限',
+      completedAt: Date.now(),
+      runtimeTaskId: '4244',
+    }),
+  );
+
+  // A failed settle with input error uses input.error.
+  const failedSettleWithInputError = via(
+    (s) => s.markTaskSettled(running.id, { status: 'failed', answer: '', runtimeTaskId: '4245', error: '指定失败原因' }),
+    { ...running, status: 'running', progress: '后台执行中', error: '' },
+  );
+  assert.deepEqual(
+    normalize(failedSettleWithInputError),
+    normalize({
+      ...running,
+      status: 'failed',
+      result: '',
+      progress: '指定失败原因',
+      error: '指定失败原因',
+      completedAt: Date.now(),
+      runtimeTaskId: '4245',
+    }),
+  );
+
+  // A timeout settle updates progress and fills default error.
+  const timeoutSettle = via(
+    (s) => s.markTaskSettled(running.id, { status: 'timeout', answer: '', runtimeTaskId: '4246' }),
+    { ...running, status: 'running', progress: '后台执行中', error: '' },
+  );
+  assert.deepEqual(
+    normalize(timeoutSettle),
+    normalize({
+      ...running,
+      status: 'timeout',
+      result: '',
+      progress: '执行超时',
+      error: '任务执行超时',
+      completedAt: Date.now(),
+      runtimeTaskId: '4246',
     }),
   );
 

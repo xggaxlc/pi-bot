@@ -1240,19 +1240,37 @@ export class WorkService {
   }
 
   /** `report` settled the task: status, answer and the harness task id all land together. */
-  markSettled(taskId: string, input: { status: TaskStatus; answer: string; runtimeTaskId: string }): void {
+  markSettled(
+    taskId: string,
+    input: { status: TaskStatus; answer: string; runtimeTaskId: string; error?: string },
+  ): void {
     const existing = this.deps.db.getTask(taskId);
     if (!existing) return;
-    this.deps.db.upsertTask({
+    const progress =
+      input.status === 'completed'
+        ? '已完成'
+        : input.status === 'failed'
+          ? input.error || existing.error || '执行中断或失败'
+          : input.status === 'timeout'
+            ? input.error || existing.error || '执行超时'
+            : existing.progress;
+    const error =
+      input.status === 'failed'
+        ? input.error || existing.error || '运行未产出结果'
+        : input.status === 'timeout'
+          ? input.error || existing.error || '任务执行超时'
+          : existing.error;
+    const next = this.deps.db.upsertTask({
       ...existing,
       status: input.status,
       result: input.answer,
-      progress: input.status === 'completed' ? '已完成' : existing.progress,
-      error: input.status === 'failed' ? existing.error || '运行未产出结果' : existing.error,
+      progress,
+      error,
       completedAt: Date.now(),
       updatedAt: Date.now(),
       runtimeTaskId: input.runtimeTaskId,
     });
+    this.deps.events.publish({ type: 'task', data: next });
   }
 
   /** The `abort` phase. A row `cancelTask` already annotated keeps its progress (D38). */
@@ -1264,13 +1282,14 @@ export class WorkService {
     // after that write. Keep a cancelled row's progress: flattening it back to 「已取消」 loses the only place that
     // says whether the queued hand-off was actually withdrawn.
     const specific = board.status === 'cancelled' && board.progress.trim() !== '';
-    this.deps.db.upsertTask({
+    const next = this.deps.db.upsertTask({
       ...board,
       status: 'cancelled',
       progress: specific ? board.progress : '已取消',
       updatedAt: Date.now(),
       completedAt: Date.now(),
     });
+    this.deps.events.publish({ type: 'task', data: next });
   }
 
   /**
@@ -1280,7 +1299,7 @@ export class WorkService {
   markFailed(taskId: string, phase: 'open' | 'run' | 'awaiting', error: unknown): void {
     const board = this.deps.db.getTask(taskId);
     if (!board || TERMINAL_TASK_STATUSES.includes(board.status)) return;
-    this.deps.db.upsertTask({
+    const next = this.deps.db.upsertTask({
       ...board,
       status: 'failed',
       progress: `失败（${phase} 阶段）`,
@@ -1288,6 +1307,7 @@ export class WorkService {
       updatedAt: Date.now(),
       completedAt: Date.now(),
     });
+    this.deps.events.publish({ type: 'task', data: next });
   }
 
   async reconcileBoardTasks(): Promise<{ failed: number; skipped: number }> {

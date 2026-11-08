@@ -131,7 +131,7 @@ export interface PluginServices {
    * row field; false for an unknown or terminal row.
    */
   announceTask(taskId: string, input: { answer: string; status: TaskStatus }): boolean;
-  markTaskSettled(taskId: string, input: { status: TaskStatus; answer: string; runtimeTaskId: string }): void;
+  markTaskSettled(taskId: string, input: { status: TaskStatus; answer: string; runtimeTaskId: string; error?: string }): void;
   markTaskCancelled(taskId: string): void;
   markTaskFailed(taskId: string, phase: 'open' | 'run' | 'awaiting', error: unknown): void;
 
