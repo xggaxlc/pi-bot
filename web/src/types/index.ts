@@ -116,6 +116,11 @@ export interface ThreadEntry {
   workerConversationId?: string;
   error?: string;
   attachments?: ThreadAttachment[];
+  /**
+   * `assistant` only：模型返回的结构化思考（pi-ai `type: 'thinking'` block，按出现顺序拼接）。
+   * 与 `text` 分开传输，不与正文混淆；`redacted` 的 block 已被后端跳过，签名也不下发。
+   */
+  thinking?: string;
 }
 
 export interface QueuedSubmission {
@@ -138,6 +143,11 @@ export interface LiveStateView {
   conversationId: string;
   running: boolean;
   partial: string;
+  /**
+   * 本次流式回复的结构化思考（与 `ThreadEntry.thinking` 同一条提取规则）；正文还没开始时靠它显示思考卡片。
+   * 无思考或未运行时为空/缺省。
+   */
+  partialThinking?: string;
   failure?: string;
   tools: { callId: string; name: string; status: string; output?: string }[];
   queue?: QueuedSubmission[];

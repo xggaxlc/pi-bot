@@ -1576,7 +1576,7 @@ export class Platform {
   async liveState(conversationId: string): Promise<LiveStateView> {
     const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
     if (!conversation) {
-      return { conversationId, running: false, partial: '', tools: [], compactions: [], compactionFailure: null };
+      return { conversationId, running: false, partial: '', partialThinking: '', tools: [], compactions: [], compactionFailure: null };
     }
     const watch = await conversation.watch(ctx);
     const state = this.liveFrom(watch.value);

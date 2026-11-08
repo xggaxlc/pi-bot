@@ -768,7 +768,10 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
                 }
 
                 const displayText = isUser ? cleanDisplayMessage(entry.text) : entry.text;
-                if (!displayText) return null;
+                // 只推理、正文为空（或只有 toolCall）的 assistant 条目也要出气泡：否则思考卡片没处渲染，
+                // 这正是结构化 thinking 在 UI 里完全消失的原因。showThinking=false 时不为此破例。
+                const hasThinking = !isUser && showThinking && Boolean(entry.thinking);
+                if (!displayText && !hasThinking) return null;
                 return (
                   <div className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
                     <div
@@ -783,6 +786,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
                       ) : (
                         <MessageRenderer
                           content={entry.text}
+                          thinking={entry.thinking}
                           allBots={allBots}
                           onSelectBot={onSelectBot}
                           showThinking={showThinking}
@@ -790,13 +794,15 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
                       )}
                     </div>
 
-                    <div
-                      className={`flex items-center pt-0.5 px-0.5 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity ${
-                        isUser ? 'justify-end' : 'justify-start'
-                      }`}
-                    >
-                      <MessageCopyButton text={displayText} isBot={!isUser} />
-                    </div>
+                    {displayText && (
+                      <div
+                        className={`flex items-center pt-0.5 px-0.5 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity ${
+                          isUser ? 'justify-end' : 'justify-start'
+                        }`}
+                      >
+                        <MessageCopyButton text={displayText} isBot={!isUser} />
+                      </div>
+                    )}
                   </div>
                 );
               })()}
@@ -859,6 +865,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
             <div className="min-w-0 max-w-full bg-[#f4f4f6] text-zinc-900 p-4 rounded-2xl rounded-tl-xs shadow-2xs">
               <MessageRenderer
                 content={liveState.partial}
+                thinking={liveState.partialThinking}
                 isStreaming={true}
                 allBots={allBots}
                 onSelectBot={onSelectBot}

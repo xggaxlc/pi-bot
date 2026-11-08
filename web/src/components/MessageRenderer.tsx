@@ -15,6 +15,11 @@ interface MessageRendererProps {
   onSelectBot?: (botId: string) => void;
   /** 是否展示思考过程折叠卡片。为 false 时剥离 <think> 并隐藏卡片。 */
   showThinking?: boolean;
+  /**
+   * 结构化思考（后端 `ThreadEntry.thinking` / `LiveStateView.partialThinking`，来自模型的 thinking block）。
+   * 优先于正文里的 `<think>` 标签；历史消息只有标签，所以两条路径都留着。
+   */
+  thinking?: string;
 }
 
 export const MessageRenderer: React.FC<MessageRendererProps> = ({
@@ -23,30 +28,35 @@ export const MessageRenderer: React.FC<MessageRendererProps> = ({
   allBots = [],
   onSelectBot,
   showThinking = true,
+  thinking,
 }) => {
-  // 1. 检查思考过程 <think>...</think>
-  // 真实的模型思考过程必然且仅在消息最起始处（^\s*<think>）
+  // 1. 历史兼容路径：正文里的 `<think>...</think>` 标签。
+  // 真实的模型思考过程必然且仅在消息最起始处（^\s*<think>）。剥离无条件执行，
+  // 因为 showThinking=false 时也不能把思考当正文展示。
   const thinkMatch = content.match(/^\s*<think>([\s\S]*?)<\/think>/);
-  let thinkingText: string | null = null;
+  let tagThinking: string | null = null;
   let mainContent = content;
 
   if (thinkMatch) {
     const rawThinking = thinkMatch[1].trim();
     if (rawThinking.length > 0 && rawThinking !== '...' && rawThinking !== '……') {
-      thinkingText = rawThinking;
+      tagThinking = rawThinking;
     }
     mainContent = content.slice(thinkMatch[0].length).trim();
   } else if (content.trim().startsWith('<think>')) {
     const rawThinking = content.trim().replace(/^<think>/, '').trim();
     if (rawThinking.length > 0 && rawThinking !== '...' && rawThinking !== '……') {
-      thinkingText = rawThinking;
+      tagThinking = rawThinking;
     }
     mainContent = '';
   }
 
+  // 2. 结构化思考优先于标签解析：新消息的推理文本根本不在 `content` 里，只在这条 prop 上。
+  const reasoningText = (typeof thinking === 'string' ? thinking.trim() : '') || tagThinking;
+
   const [thinkOpen, setThinkOpen] = useState(false);
 
-  // 2. 检测文本中是否包含类似截图 1 中的结构化卡片前缀，如 "[B] 标题..." 或 "B 深度整理：..."
+  // 3. 检测文本中是否包含类似截图 1 中的结构化卡片前缀，如 "[B] 标题..." 或 "B 深度整理：..."
   const renderStructuredPrefix = (text: string) => {
     // 匹配类似 "B 深度整理：" 或 "[B] 深度整理："
     const badgeMatch = text.match(/^(\[?[A-Z]\]?)\s+([^\n]+)/);
@@ -69,7 +79,7 @@ export const MessageRenderer: React.FC<MessageRendererProps> = ({
     return null;
   };
 
-  // 3. 增强文本中的 @Bot 提及
+  // 4. 增强文本中的 @Bot 提及
   const enhanceBotMentions = (text: string) => {
     if (!allBots.length || typeof text !== 'string') return text;
     // 如果文本包含 @Bot 或已知 Bot 名字，可以通过 react-markdown 自定义处理或预替换
@@ -79,7 +89,7 @@ export const MessageRenderer: React.FC<MessageRendererProps> = ({
   return (
     <div className="flex flex-col gap-2.5 w-full min-w-0 text-[13.5px] leading-relaxed select-text">
       {/* 思考中折叠卡片（当开启思考过程展示时渲染） */}
-      {showThinking && thinkingText && (
+      {showThinking && reasoningText && (
         <div className="rounded-xl border border-zinc-200/90 bg-zinc-50/80 overflow-hidden shadow-2xs">
           <button
             type="button"
@@ -97,7 +107,7 @@ export const MessageRenderer: React.FC<MessageRendererProps> = ({
           </button>
           {thinkOpen && (
             <div className="px-3 pb-2.5 pt-1 text-xs text-zinc-600 bg-white/60 border-t border-zinc-100 whitespace-pre-wrap [overflow-wrap:anywhere] font-mono max-h-60 overflow-y-auto">
-              {thinkingText}
+              {reasoningText}
             </div>
           )}
         </div>

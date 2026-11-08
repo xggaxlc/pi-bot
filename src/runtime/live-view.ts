@@ -74,6 +74,16 @@ export interface ThreadEntry {
   workerConversationId?: string;
   error?: string;
   attachments?: ThreadAttachment[];
+  /**
+   * `assistant` only: the model's structured reasoning, taken from the response's `type: 'thinking'` blocks
+   * (pi-ai `ThinkingContent`) in the order the model produced them. Never mixed into `text`, never indexed
+   * into memory (`indexEntry`) — the UI renders it as a collapsible card of its own.
+   *
+   * Redacted blocks (`redacted === true`) are skipped, and `thinkingSignature` is never forwarded: it is an
+   * opaque provider payload, and for a redacted block it *is* the encrypted reasoning. Absent when the
+   * response reasoned about nothing.
+   */
+  thinking?: string;
 }
 
 export interface QueuedSubmission {
@@ -117,6 +127,11 @@ export interface LiveStateView {
   conversationId: string;
   running: boolean;
   partial: string;
+  /**
+   * Reasoning blocks of the in-flight generation, same extraction and same redaction rule as
+   * `ThreadEntry.thinking`. Empty when the run is not reasoning (or does not expose it).
+   */
+  partialThinking?: string;
   failure?: string;
   tools: { callId: string; name: string; status: string; output?: string }[];
   queue?: QueuedSubmission[];
@@ -246,6 +261,7 @@ export function createLiveView(deps: LiveViewDeps) {
         }
       | undefined;
     const failure = (live as { runFailure?: { reason: string; detail?: string } } | undefined)?.runFailure;
+    const partialContent = live?.generation?.message?.content;
     // `pi.live.run.turns` counts the tool rounds of the run in flight; `pi.agent.maxTurns` is its cap
     // (unset there means no limit). Both are read straight from the docs so no extra bookkeeping is kept.
     const turns = (live?.run as { turns?: unknown } | undefined)?.turns;
@@ -304,7 +320,9 @@ export function createLiveView(deps: LiveViewDeps) {
       conversationId: conversationKey(view.conversation.id),
       running: live?.run !== undefined,
       failure: failure ? `${failure.reason}${failure.detail ? `: ${failure.detail}` : ''}` : undefined,
-      partial: extractText(live?.generation?.message?.content),
+      partial: extractText(partialContent),
+      // Reasoning arrives before the body: without this the card has nothing to show while the model thinks.
+      partialThinking: extractThinking(partialContent),
       tools: (live?.tools ?? []).map((tool) => ({
         callId: tool.callId,
         name: tool.name,
@@ -470,6 +488,7 @@ export function createLiveView(deps: LiveViewDeps) {
     }
     if (message.role === 'assistant') {
       const text = extractText(message.content);
+      const thinking = extractThinking(message.content);
       const anyMsg = message as { errorMessage?: unknown; stopReason?: unknown };
       const errorMessage =
         typeof anyMsg.errorMessage === 'string' && anyMsg.errorMessage.trim()
@@ -488,8 +507,10 @@ export function createLiveView(deps: LiveViewDeps) {
         };
       }
 
-      if (!text.trim()) return undefined;
-      return { ...base, role: 'assistant', text };
+      // A turn that only reasoned and then called a tool still carries that reasoning. Dropping it here used to
+      // make the whole entry disappear from the transcript, so the reasoning had nowhere to render.
+      if (!text.trim() && !thinking) return undefined;
+      return { ...base, role: 'assistant', text, thinking: thinking || undefined };
     }
     if (message.role === 'toolResult') {
       // A tool result carries its own verdict (`isError`, pi-ai `ToolResultMessage`), so the UI never has to
@@ -679,6 +700,24 @@ export function queuedAttachments(botId: string, item: { content?: unknown }): T
     });
   }
   return found.length > 0 ? found : undefined;
+}
+
+/**
+ * The model's structured reasoning: every `type: 'thinking'` part that was not redacted, in order, joined with a
+ * blank line so two blocks do not run together. Signatures are never passed on (see `ThreadEntry.thinking`).
+ * `''` when there is nothing to show — the caller then omits the field instead of sending an empty one.
+ */
+function extractThinking(content: unknown): string {
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter(
+      (part): part is { type?: unknown; thinking?: unknown; redacted?: unknown } =>
+        typeof part === 'object' && part !== null,
+    )
+    .filter((part) => part.type === 'thinking' && part.redacted !== true && typeof part.thinking === 'string')
+    .map((part) => (part.thinking as string).trim())
+    .filter((text) => text.length > 0)
+    .join('\n\n');
 }
 
 function extractText(content: unknown): string {
