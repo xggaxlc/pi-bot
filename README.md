@@ -79,28 +79,30 @@ pi-bot/                               # 核心源码仓
 git clone https://github.com/xggaxlc/pi-bot.git
 cd pi-bot
 
-# 安装后端依赖
+# 1. 安装后端与核心依赖
 npm install
 
-# 安装前端依赖（web 为独立工程）
+# 2. 安装前端独立依赖
 npm --prefix web install
 
-# 将 pi-bot 注册为全局命令行工具（可选但强烈推荐）
-npm link
+# 3. 构建 Web 静态产物（首次启动必做）
+npm run build:web
 ```
 
-### 3. 构建前端产物
+> 💡 **CLI 命令行使用方式（遵循业界最佳实践）**：
+> - **免全局安装（推荐，零污染）**：在仓库目录下直接通过 `npm run bot <command>` 或 `./bin/pi-bot.mjs <command>` 运行；
+> - **安装为全局命令**：如需在系统任意路径执行 `pi-bot`，在仓库根目录执行 `npm install -g .`（通过 npm 规范打包生成全局可执行程序，非脆弱的本地软链）；
+> - **私有仓库一键全局安装**：配置好 GitHub SSH 权限后，可在任意机器直接运行：
+>   ```bash
+>   npm install -g git+ssh://git@github.com/xggaxlc/pi-bot.git
+>   ```
+
+### 3. 运行环境诊断
 ```bash
-npm run build:web                     # 构建静态产物输出到 public/（首次启动必做）
+npm run bot doctor                    # 自动检测 Node、sharp 原生库、核心数据库与环境权限
 ```
 
-### 4. 运行环境诊断
-```bash
-pi-bot doctor                         # 或 node bin/pi-bot.mjs doctor
-# 自动检测 Node 版本、sharp 原生图像库、数据目录权限、数据库与端口可用性
-```
-
-### 5. 启动服务
+### 4. 启动服务
 
 - **方式 A：前台直接启动（适合调试与体验）**
   ```bash
@@ -110,9 +112,9 @@ pi-bot doctor                         # 或 node bin/pi-bot.mjs doctor
 
 - **方式 B：系统级守护常驻启动（推荐生产与自托管）**
   ```bash
-  pi-bot start                        # 自动注册并启动平台守护（macOS launchctl / Linux systemd）
-  pi-bot status                       # 查看运行状态、PID 锁与探活
-  pi-bot logs -f                      # 实时追踪运行日志
+  npm run bot start                   # 或已全局安装时直接执行: pi-bot start
+  npm run bot status                  # 查看运行状态、PID 锁与探活
+  npm run bot logs -f                 # 实时追踪运行日志
   ```
 
 打开浏览器访问：`http://localhost:3210`（局域网手机访问：`http://<电脑局域网IP>:3210`）。
