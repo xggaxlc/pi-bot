@@ -1,108 +1,125 @@
-# Pi-Bot (Team Edition)
+# Pi-Bot
 
-> 📚 **文档索引**：协作约定见 [AGENTS.md](AGENTS.md)；Bot 间消息与会话模型见 [docs/prd-bot-messaging.md](docs/prd-bot-messaging.md)；设计与实现决策见 [docs/DECISIONS.md](docs/DECISIONS.md)。
-> 本 README 描述产品愿景，若与 PRD 冲突以 PRD 为准。
+> 📚 **文档索引**：协作约定见 [AGENTS.md](AGENTS.md)；Bot 间消息与会话模型见 [docs/prd-bot-messaging.md](docs/prd-bot-messaging.md)；系统设计与决策见 [docs/DECISIONS.md](docs/DECISIONS.md)；定时任务设计见 [docs/scheduled-tasks.md](docs/scheduled-tasks.md)。
 
-基于 **Pi 智能体生态（`@earendil-works/pi-*`）** 与 **Hono** 构建的多项目、多角色智能体协同平台。
+基于 **Pi 智能体生态（`@earendil-works/pi-*`）**、**pi-durable 持久化运行时** 与 **Hono** 构建的高性能个人智能体协作平台。
 
-专为开发者打造：**本地运行 + 多项目隔离 + 专属 Bot 团队（PM / Dev / Tester）+ 异步非阻塞委派 + 类 Pi TUI 极客 Web 界面**。
-
----
-
-## 🌟 核心特性与解决的痛点
-
-1. **彻底解决 Agent 阻塞与卡死排队（Non-blocking Delegation）**：
-   - 传统多 Agent 框架在 PM 调 Dev 写代码时，主线程或会话会同步等待几分钟，用户想继续说话全在排队转圈。
-   - **Pi-Bot 方案**：PM、Dev、Tester 拥有独立的会话与任务状态机。PM 在分析拆解后调用 `delegate_task`，任务以后台 Worker 独立运行，PM 立即秒回用户汇报进度，用户无需等待，可随时继续与 PM 交流。
-2. **多项目独立隔离（Workspace & CWD Isolation）**：
-   - 支持同时维护并快速切换多个本地项目。
-   - Dev 与 Tester 的文件读写（`read_file`, `write_file`, `edit_file`）和命令行执行（`run_command`）被**严格锁定在当前项目物理工作区内**，互不干扰，安全可靠。
-3. **原生无缝接入 Pi 生态（Pi AI & Durable Harness）**：
-   - 自动发现并加载本地已配置的模型网关（如 `magpie`、OpenAI、DeepSeek、Gemini、Claude 等）。
-   - 沿用 Pi 的 Tool / Extension 扩展机制，未来可随时加载各类社区插件。
-4. **精美暗色极客 Web 端（Pi TUI 质感）**：
-   - 三栏布局：左侧多项目列表与团队概况、中间多角色对话与工具调用追踪、右侧异步任务实时看板。
-   - 支持 SSE（Server-Sent Events）毫秒级实时流式推流、思考流折叠与工具执行日志展开。
+**Bot 是一等公民 · 多 Bot 组队自主协作 · 全局远程执行环境池 · MCP 插件生态 · 极致移动端工业体验**
 
 ---
 
-## 👥 专属 Bot 团队分工
+## 🌟 核心特性（v0.1.0）
 
-| 角色 | 核心职责 | 默认挂载工具 | 运行模式 |
-| :--- | :--- | :--- | :--- |
-| 👔 **PM (产品经理/架构师)** | 需求澄清、系统架构设计、任务拆解与全局调度 | `delegate_task`, `read_file`, `list_dir`, `web_search` | 前台与用户直接交流，秒级响应 |
-| 💻 **Dev (研发工程师)** | 代码阅读、文件读写、指令执行与 Bug 修复 | `read_file`, `write_file`, `edit_file`, `list_dir`, `run_command` | 支持后台异步消费任务，或前台直连 |
-| 🧪 **Tester (测试工程师)** | 自动化测试套件执行、代码静态检查、质量验收 | `run_command`, `read_file`, `list_dir` | 验证交付成果，确保 0 缺陷 |
+1. **多智能体异步非阻塞协作（Non-blocking Delegation & Subagents）**：
+   - 彻底告别主会话转圈卡死。PM、Dev、Tester 各自拥有独立的执行会话与后台 Worker（`continue_in_background`）。
+   - 派发任务后主会话秒回反馈，后台任务在独立会话中并行执行代码、构建、测试与推理，完成后自动汇报闭环。
+2. **全局远程执行环境池（Remote Environments Pool）**：
+   - 机器资产集中管理于 `~/.pi-bot/environments.yaml`，多 Bot 动态环境感知。
+   - 专属远程执行工具族（`remote_bash`, `remote_read`, `remote_write`, `remote_edit`, `remote_list_dir`），支持严格的沙箱工作目录（`cwd`）越界刚性拦截。
+   - **极简极速导入**：一键安全解析本机 `~/.ssh/config`，点选 Host 别名自动回填参数并智能探测默认私钥（`id_ed25519` / `id_rsa`）。
+   - **Hermes 风格实例管理**：卡片即时开关（Switch）、在线状态指示（🟢 在线 / ⚪ 停用 / 🔴 异常）、首次添加全自动指纹信任写入与 4 阶段部署就绪流水线。
+3. **Model Context Protocol (MCP) 客户端生态与可视化管理**：
+   - 原生支持本地子进程（`Stdio`，如 `npx` / `uvx` / `docker`）与远程端点（`HTTP / SSE`）双协议。
+   - 平台设置可视化面板：卡片化查看服务连接状态、一键展开挂载的原生动态工具芯片（`mcp_<server>_<tool>`）。
+   - 支持表单填写与 Claude Desktop / Cursor 格式 JSON 快捷粘贴导入。
+   - Bot 系统提示词动态感知活跃 MCP 环境，支持会话内协助代配。
+4. **品牌识别与统一 Squircle 头像体系**：
+   - 专属矢量 Pi-Bot LOGO、Favicon 与 PWA 移动端图标。
+   - 全站统一 Squircle（圆角方）头像容器，提供 20 款职能矢量图标与 10 款主题色，新建与编辑完全打通。
+5. **极致移动端工业美感（Mobile-First Refinement）**：
+   - 彻底消除横向滚动条，卡片胶囊与按钮全面锁死防折行（D80）；
+   - 全站下拉选择框 Select 字号严格收敛至 12px 紧凑工业美感（D84）；
+   - 弹窗多行输入框（SOUL / Memory）标准三段式弹性布局与防切字加固（D86）；
+   - 模型思考深度选择器纵向内联手风琴折叠展开（Inline Accordion），根除向右悬浮溢出（D88）。
+6. **三层记忆与语义检索体系（AppMemory）**：
+   - L1 短记忆事实（`memory` 工具，`user` / `bot` 作用域）；
+   - L2 会话历史持久化检索（SQLite FTS5 全文索引）；
+   - L3 专题记忆文件（`memory_files`，`topics/*.md`）。
+
+---
+
+## 🏗️ 架构概览
+
+```
+pi-bot/                               # 核心源码仓
+├── public/                           # Web 静态产物目录（由 npm run build:web 生成，不入库）
+├── web/                              # 前端源码（React 19 + Vite + Tailwind + Radix UI）
+│   ├── src/components/               # 聊天视窗、任务看板、侧边栏、检查器、统一设置面板
+│   │   └── settings/                 # 模型厂商、远程机器、MCP服务、通用、安全、上下文等
+│   └── src/lib/                      # API 客户端、模型思考深度映射、Bot 图标库
+├── src/                              # 后端服务源码
+│   ├── domain/                       # 核心业务模型与存储（store, environments, settings, types）
+│   ├── runtime/                      # 持久化运行时（platform, threads, assignment, work, environments-pool）
+│   ├── plugins/                      # 扩展能力插件（remote-tools, mcp, memory, skills, schedule, security）
+│   ├── memory/                       # 记忆引擎与 SQLite FTS5 数据库
+│   └── server.ts                     # Hono HTTP API + SSE 事件流推流服务
+├── test/                             # 自动化测试套件（335+ 项全绿单元测试）
+└── scripts/                          # 发布与运维脚本（release.sh 零宕机热重载）
+
+~/.pi-bot/                            # 运行时数据目录（与代码仓物理隔离，支持 PI_BOT_DATA 自定义）
+├── bot.db / runtime.db / memory.db   # 智能体元数据、Durable 运行时状态、记忆与检索数据库
+├── environments.yaml                 # 全局远程机器资产池（0o600 权限保护）
+├── mcp.json                          # MCP 服务客户端配置（标准生态格式）
+├── settings.yaml / groups.yaml       # 全局设置与 Bot 团队分组
+├── ssh/known_hosts                   # 隔离的主机指纹信任库（独立于宿主 ~/.ssh）
+└── bots/{id}/                        # Bot 私有人设 SOUL.md、bot.yaml、私有技能与记忆
+```
 
 ---
 
 ## 🚀 快速启动
 
-### 1. 安装依赖（已就绪）
+### 1. 安装依赖
 ```bash
 npm install
-npm --prefix web install   # 前端是独立 package，需单独安装
+npm --prefix web install              # 前端是独立 package
 ```
 
-### 2. 构建前端（首次运行必做）
+### 2. 构建前端
 ```bash
-npm run build:web
-# 产物输出到 public/（assets/ + index.html），该目录不入库
-# 跳过这步直接启动会导致页面 404
+npm run build:web                     # 构建产物输出到 public/
 ```
 
-### 3. 启动服务
+### 3. 运行环境诊断
 ```bash
-npm start
-# 或者开发热重载模式：
+node bin/pi-bot.mjs doctor            # 检查 Node 版本、sharp 原生库、核心依赖与端口占用
+```
+
+### 4. 启动服务
+```bash
+npm start                             # 启动服务（默认端口 3210）
+# 或者使用开发模式（带文件 watch）：
 npm run dev
 ```
 
-### 4. 打开浏览器访问
-```
-http://localhost:3210
-```
-
-> 运行时状态（用户档案、Bot/团队/工作区、记忆、SQLite）默认放在 `~/.pi-bot`，与代码仓彻底分离；
-> 可用 `PI_BOT_DATA` 指向其他目录。首次启动只创建一个「助理」Bot，团队与工作区按需自建。
+打开浏览器访问：`http://localhost:3210`
 
 ---
 
-## 📁 目录结构
+## 🛠️ 常用命令
 
-```
-pi-bot/                         # 代码仓（与运行时状态完全分离）
-├── public/                    # Web 前端静态目录（构建产物，不入库，由 npm run build:web 生成）
-│   └── index.html             # Vite 构建入口页（引用 assets/ 下带 hash 的资源）
-├── web/                       # 前端源码（React + Vite + Tailwind）
-├── src/                       # 后端核心源码
-│   ├── types.ts               # 核心数据结构与接口定义
-│   ├── storage.ts             # 项目与任务持久化引擎
-│   ├── model-runtime.ts       # Pi-AI 模型网关加载与角色分配
-│   ├── agent-team.ts          # PM/Dev/Tester 状态机与异步委派协调器
-│   ├── tools/                 # 安全工具集（读写、编辑、命令执行、任务委派）
-│   │   └── index.ts
-│   ├── health.ts              # 健康检查模块（由 Dev Bot 自动编写交付）
-│   └── server.ts              # Hono HTTP API 与 SSE 事件推流服务
-├── package.json
-└── tsconfig.json
-
-~/.pi-bot/                      # 运行时状态（用户目录，不入库，首次启动自动生成）
-├── USER.md                     # 全局用户档案
-├── bots/{id}/                  # Bot 配置 bot.yaml + 人格 SOUL.md + 记忆 + 技能 + 上传件
-├── teams/{id}/                 # 团队 TEAM.md、team.yaml 与团队记忆
-├── workspaces/                 # 已注册项目工作区
-├── *.yaml / plugins.json       # 全局设置、安全策略、Bot 分组、插件开关
-└── *.db                        # 会话 / 任务 / 记忆索引（SQLite）
-                                # 换位置用环境变量 PI_BOT_DATA 指向其他目录
-```
+| 命令 | 用途 | 说明 |
+|---|---|---|
+| `npm run typecheck` | 后端类型检查 | 覆盖 `src/` 与测试代码 |
+| `cd web && npx tsc --noEmit` | 前端类型检查 | 前端独立 TypeScript 检查 |
+| `npm test` | 全量自动化测试 | 自动带 `PI_BOT_TEST=1` 物理防护隔离生产目录 |
+| `npm run build:web` | 前端生产构建 | 编译产物写入 `public/`，热更新 Live 实例刷新即生效 |
+| `node bin/pi-bot.mjs status` | 探活与状态检测 | 查看运行时 PID 锁状态、端口占用与运行时间 |
+| `node bin/pi-bot.mjs logs -f` | 实时日志追踪 | 实时查看运行时日志流 |
+| `bash scripts/release.sh --detach` | 生产平滑热发布 | 自动执行双端校验、构建、Fast-Forward 合入并 Kickstart Live 守护进程 |
 
 ---
 
-## ⚡ 异步非阻塞工作流演示
+## 🔒 安全与隔离规范
 
-1. 用户在 Web 界面向 **PM** 提出需求：“*请创建一个健康检查模块 src/health.ts 并集成到服务中*”。
-2. **PM** 理解需求并调用 `delegate_task` 委派给 **Dev**。
-3. **PM 立即向用户汇报**：“*任务已成功派发给 Dev，Dev 正在后台编写与执行代码，您可以继续与我交流其他事项*”（耗时仅 2 秒）。
-4. **Dev 在后台独立接单**：自动读取目录、检查项目结构、编写代码并运行 `npm run typecheck`。
-5. **右侧任务看板与聊天流实时更新**：Dev 完成后自动向团队广播交付报告，展示完整的修改日志与验收测试结果。
+1. **生产实例物理隔离**：Live 生产实例运行于专用目录 `/Users/duwei/MyProject/pi-bot-master-run`，端口 `3210`，由 `launchd`（`com.pibot.live`）常驻守护；日常开发在工作区分支执行，禁止在主工作区直接启动生产服务。
+2. **最高安全红线 5（真实主机保护）**：开发与自动化测试严禁向用户 `~/.ssh/config` 中的真实生产主机发起未授权网络连接，研发与测试一律采用本地纯 Mock 夹具。
+3. **远端沙箱越权拦截**：专用远程工具（`remote_*`）执行路径被物理锁死在配置的 `cwd` 目录之下，任何绝对或相对越界访问直接抛错阻断。
+4. **密钥防泄漏与脱敏**：私钥明文绝不写入配置、绝不注入模型提示词；所有 SSH 错误回显与日志均自动清洗物理文件路径。
+5. **代码协作规范**：全员遵循「分支提 PR -> 独立代码审查与自动化单测（双通道 Typecheck + npm test）-> 合并 master -> 阶段发布 Release」规范。
+
+---
+
+## 📄 许可证
+
+ISC

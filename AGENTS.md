@@ -124,9 +124,24 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 | **出站搜索不带浏览器 UA** | DDG 直接回 202 空页，搜索看起来「没结果」 | 一律带浏览器 UA；`202` 优先按拦截处理，别当成「没有结果」 |
 | **消息没有 `data.at` 时用读取时刻补 `ts`** | 时间线乱序、翻页抖动、同一会话两次读取顺序不同 | 缺 `at` → `ts = 0`；排序与游标一律用 `seq`，**不许**用 `Date.now()` 回填 |
 
-## 8. 提交节奏
+## 8. 工作流与提交节奏（v0.1.0 起全面升级为 PR 驱动）
 
-**开发阶段：每个改动做完 + 验过就立即提交并 push，不必攒批、不必每次询问。** push 前两条 typecheck 必须通过。
+从 `v0.1.0` 创世版本起，团队研发工作流全面升级为 **GitHub PR 驱动的工程协作规范**（保持 Private 私有仓库）：
+
+1. **分支开发**：
+   - 所有新需求、功能演进或 Bug 修复，一律在独立特性分支 `feat/<name>` 或 `fix/<name>` 上开发；
+   - 必须在独立隔离的 worktree 中执行（如 `.worktrees/<name>`），严禁直接在 `master` 工作区修改代码。
+2. **提 PR 与 Review 验收**：
+   - Dev 完成改动后，在本地通过双通道 typecheck（`npm run typecheck` 与 `cd web && npx tsc --noEmit`），提交 commit 并 push 到 GitHub；
+   - 创建 Pull Request（PR）；
+   - 由 Tester 针对 PR 的提交冻结快照进行独立代码审查与全量自动化测试（`npm test`）；
+3. **合并入主线（谁写谁不自己合并）**：
+   - 验收通过后，由 PM 或代码负责人执行合并入 `master`（Squash / Rebase / Fast-Forward）；
+   - 合并后通过 `scripts/release.sh --detach` 平滑热重载更新生产 Live 实例（端口 `:3210`）。
+4. **阶段发版（GitHub Release）**：
+   - 日常 bug 修复与体验优化记录在 commit 中，不频繁打 tag；
+   - 当完成一个完整模块或阶段性里程碑时，在 GitHub 私有仓库打 Tag（如 `v0.1.1`、`v0.2.0`）并发布正式 Release Notes。
+
 
 ## 9. 开发原则：不留兼容层
 
