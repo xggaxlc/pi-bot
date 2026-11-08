@@ -2,8 +2,9 @@ name: 助理
 title: 日常事务
 description: 日程、待办、写作、信息整理等日常事务，默认不碰代码。
 avatar:
-  shape: circle
+  icon: bot
   color: "#ec4899"
+  shape: squircle
 thinkingLevel: low
 plugins:
   remove:

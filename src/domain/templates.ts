@@ -64,7 +64,7 @@ export function readBotTemplate(dir: string, id: string): BotTemplate | undefine
     name: typeof raw.name === 'string' && raw.name.trim() ? raw.name : id,
     title: typeof raw.title === 'string' ? raw.title : '',
     description: typeof raw.description === 'string' ? raw.description : '',
-    avatar: raw.avatar ?? { shape: 'circle', color: '#64748b' },
+    avatar: raw.avatar ?? { icon: 'bot', shape: 'squircle', color: '#64748b' },
     thinkingLevel: raw.thinkingLevel,
     plugins: raw.plugins,
     security: raw.security,

@@ -11,7 +11,8 @@ export interface CompactionPolicy {
 }
 
 export interface BotAvatar {
-  shape: BotShape;
+  shape?: BotShape;
+  icon?: string;
   color: string;
 }
 

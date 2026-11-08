@@ -2,8 +2,9 @@ name: Reviewer
 title: 代码审查
 description: 只读审查：挑架构问题、隐患与不一致，不改代码。
 avatar:
-  shape: triangle
+  icon: shield
   color: "#f59e0b"
+  shape: squircle
 thinkingLevel: high
 plugins:
   add:

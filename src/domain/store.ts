@@ -119,7 +119,7 @@ export class DomainStore {
       id: botId,
       name: raw.name ?? botId,
       title: raw.title ?? '',
-      avatar: raw.avatar ?? { shape: 'squircle' as BotShape, color: '#10b981' },
+      avatar: raw.avatar ?? { icon: 'bot', color: '#10b981', shape: 'squircle' as BotShape },
       model: raw.model,
       thinkingLevel: raw.thinkingLevel,
       group: raw.group ?? null,
@@ -197,7 +197,7 @@ export class DomainStore {
       id,
       name: input.name,
       title: input.title ?? '',
-      avatar: input.avatar ?? { shape: 'squircle', color: '#10b981' },
+      avatar: input.avatar ?? { icon: 'bot', color: '#10b981', shape: 'squircle' },
       model: input.model,
       thinkingLevel: input.thinkingLevel,
       group: input.group ?? null,
@@ -345,7 +345,7 @@ export class DomainStore {
     }
 
     ensureDir(dir);
-    const avatar: BotConfig['avatar'] = data.avatar ?? { shape: 'squircle', color: '#6366f1' };
+    const avatar: BotConfig['avatar'] = data.avatar ?? { icon: 'bot', color: '#6366f1', shape: 'squircle' };
     writeYaml(path.join(dir, 'bot.yaml'), {
       name: data.name,
       title: data.title,

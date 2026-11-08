@@ -2,8 +2,9 @@ name: 运维
 title: 基础设施与服务器
 description: Linux / Docker / 网络与服务状态，危险操作会先征求你的同意。
 avatar:
-  shape: hexagon
+  icon: terminal
   color: "#0ea5e9"
+  shape: squircle
 thinkingLevel: low
 plugins:
   add:

@@ -22,6 +22,7 @@ import {
 } from './lib/api';
 import { classifyFile, displayMessage } from './lib/attachments';
 import {
+  BotAvatar,
   BotConfig,
   BotGroup,
   ThreadEntry,
@@ -585,7 +586,7 @@ export default function App() {
   // 创建 Bot
   const handleCreateBot = async (params: {
     name: string;
-    avatar: { shape: any; color: string };
+    avatar: BotAvatar;
     group?: string;
     soul?: string;
     template?: string;

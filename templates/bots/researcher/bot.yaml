@@ -2,8 +2,9 @@ name: 研究员
 title: 资料检索与综述
 description: 查资料、读文档、给出带来源的结论。
 avatar:
-  shape: cloud
+  icon: search
   color: "#8b5cf6"
+  shape: squircle
 thinkingLevel: medium
 plugins:
   add:

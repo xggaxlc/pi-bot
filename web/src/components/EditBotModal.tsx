@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Pencil, RefreshCw, X } from 'lucide-react';
+import { Palette, Pencil, RefreshCw, X } from 'lucide-react';
 import { api } from '../lib/api';
 import type { ApprovalMode, BotConfig, BotSettingsPayload, CompactionPolicy, SettingsPayload, SkillCatalog } from '../types';
+import { AvatarColorPicker } from './AvatarColorPicker';
+import { DEFAULT_BOT_COLOR, DEFAULT_BOT_ICON } from '../lib/botIcons';
 import { CopyPath, SkillRow } from './settings/SkillRow';
 
 interface BotEditorPayload extends BotConfig {
@@ -30,6 +32,8 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [name, setName] = useState('');
+  const [icon, setIcon] = useState(DEFAULT_BOT_ICON);
+  const [color, setColor] = useState(DEFAULT_BOT_COLOR);
   const [soul, setSoul] = useState('');
   const [memory, setMemory] = useState('');
   const [memoryLimit, setMemoryLimit] = useState(0);
@@ -59,6 +63,9 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
     let cancelled = false;
     setLoading(true);
     setError('');
+    setName(bot.name ?? '');
+    setIcon(bot.avatar?.icon || DEFAULT_BOT_ICON);
+    setColor(bot.avatar?.color || DEFAULT_BOT_COLOR);
     setConcurrencyDraft('');
     setGlobalConcurrency(2);
 
@@ -75,6 +82,8 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
       .then((detail) => {
         if (cancelled) return;
         setName(detail.name ?? '');
+        if (detail.avatar?.icon) setIcon(detail.avatar.icon);
+        if (detail.avatar?.color) setColor(detail.avatar.color);
         setSoul(detail.soul ?? '');
         setMemory(detail.memory?.text ?? '');
         setMemoryLimit(detail.memory?.limit ?? 0);
@@ -191,6 +200,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
           method: 'PATCH',
           body: {
             name: trimmedName,
+            avatar: { icon, color, shape: 'squircle' },
             soul,
             memory,
             approvalMode,
@@ -240,7 +250,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                   编辑智能体
                 </Dialog.Title>
                 <Dialog.Description id="edit-bot-description" className="text-[11px] text-zinc-400 mt-1">
-                  名称、人设和记忆。ID 不能改。
+                  名称、头像、人设和记忆。ID 不能改。
                 </Dialog.Description>
               </div>
             </div>
@@ -269,6 +279,21 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                       autoFocus
                       autoComplete="off"
                       className="w-full px-3 py-2 rounded-xl border border-zinc-200 bg-zinc-50/60 text-xs outline-none focus-visible:border-zinc-400 focus-visible:ring-2 focus-visible:ring-zinc-100"
+                    />
+                  </div>
+
+                  {/* 头像与主题色 */}
+                  <div>
+                    <label className="block font-medium text-zinc-700 mb-1 flex items-center gap-1.5">
+                      <Palette className="w-3.5 h-3.5 text-zinc-500" />
+                      <span>头像与主题色</span>
+                    </label>
+                    <AvatarColorPicker
+                      icon={icon}
+                      color={color}
+                      botName={name}
+                      onChangeIcon={setIcon}
+                      onChangeColor={setColor}
                     />
                   </div>
 

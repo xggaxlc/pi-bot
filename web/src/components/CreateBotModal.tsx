@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { AlertCircle, X, Bot, Palette, ChevronDown } from 'lucide-react';
-import { BotShape, BotAvatar, BotTemplateSummary, BotTemplateDetail } from '../types';
+import { BotAvatar, BotTemplateSummary, BotTemplateDetail } from '../types';
 import { api } from '../lib/api';
-import { BotAvatarIcon } from './BotAvatarIcon';
+import { AvatarColorPicker } from './AvatarColorPicker';
+import { DEFAULT_BOT_COLOR, DEFAULT_BOT_ICON } from '../lib/botIcons';
 
 interface CreateBotModalProps {
   open: boolean;
@@ -22,24 +23,6 @@ interface CreateBotModalProps {
   }) => Promise<void>;
 }
 
-const SHAPES: { id: BotShape; label: string }[] = [
-  { id: 'squircle', label: '圆角方' },
-  { id: 'circle', label: '圆形' },
-  { id: 'hexagon', label: '六边形' },
-  { id: 'cloud', label: '云朵' },
-  { id: 'triangle', label: '三角' },
-];
-
-const COLORS = [
-  '#10b981', // 翡翠绿
-  '#f59e0b', // 琥珀橙
-  '#ec4899', // 玫红
-  '#3b82f6', // 经典蓝
-  '#8b5cf6', // 紫罗兰
-  '#14b8a6', // 青色
-  '#18181b', // 极夜黑
-];
-
 export const CreateBotModal: React.FC<CreateBotModalProps> = ({
   open,
   onOpenChange,
@@ -51,8 +34,8 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
   const [templateId, setTemplateId] = useState('');
   const [name, setName] = useState('');
   const [group, setGroup] = useState(groups[0]?.id || '');
-  const [shape, setShape] = useState<BotShape>('squircle');
-  const [color, setColor] = useState(COLORS[0]);
+  const [icon, setIcon] = useState(DEFAULT_BOT_ICON);
+  const [color, setColor] = useState(DEFAULT_BOT_COLOR);
   const [soul, setSoul] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -69,8 +52,8 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
       }
       lastFilledTemplateName.current = '';
       setSoul('');
-      setShape('squircle');
-      setColor(COLORS[0]);
+      setIcon(DEFAULT_BOT_ICON);
+      setColor(DEFAULT_BOT_COLOR);
       return;
     }
 
@@ -80,7 +63,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
         setName(detail.name);
         lastFilledTemplateName.current = detail.name;
       }
-      if (detail.avatar?.shape) setShape(detail.avatar.shape);
+      if (detail.avatar?.icon) setIcon(detail.avatar.icon);
       if (detail.avatar?.color) setColor(detail.avatar.color);
       setSoul(detail.soul ?? '');
     } catch {
@@ -90,7 +73,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
           setName(summary.name);
           lastFilledTemplateName.current = summary.name;
         }
-        if (summary.avatar?.shape) setShape(summary.avatar.shape);
+        if (summary.avatar?.icon) setIcon(summary.avatar.icon);
         if (summary.avatar?.color) setColor(summary.avatar.color);
       }
     }
@@ -117,7 +100,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
     try {
       await onCreate({
         name: name.trim(),
-        avatar: { shape, color },
+        avatar: { icon, color, shape: 'squircle' },
         group: group || undefined,
         soul: soul.trim() || undefined,
         template: templateId || undefined,
@@ -214,41 +197,13 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
                 <Palette className="w-3.5 h-3.5 text-zinc-500" />
                 <span>头像与主题色</span>
               </label>
-              <div className="flex items-center gap-4 p-3 rounded-xl border border-zinc-200 bg-zinc-50/60">
-                <BotAvatarIcon avatar={{ shape, color }} name={name || 'Bot'} size="lg" />
-                <div className="space-y-2 flex-1">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    {SHAPES.map((s) => (
-                      <button
-                        key={s.id}
-                        type="button"
-                        onClick={() => setShape(s.id)}
-                        className={`px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer ${
-                          shape === s.id
-                            ? 'bg-zinc-900 text-white border-zinc-900'
-                            : 'bg-white text-zinc-600 border-zinc-200 hover:bg-zinc-100'
-                        }`}
-                      >
-                        {s.label}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    {COLORS.map((c) => (
-                      <button
-                        key={c}
-                        type="button"
-                        onClick={() => setColor(c)}
-                        className={`w-5 h-5 rounded-full cursor-pointer transition-transform ${
-                          color === c ? 'scale-125 ring-2 ring-offset-1 ring-zinc-400' : 'hover:scale-110'
-                        }`}
-                        style={{ backgroundColor: c }}
-                        aria-label={c}
-                      />
-                    ))}
-                  </div>
-                </div>
-              </div>
+              <AvatarColorPicker
+                icon={icon}
+                color={color}
+                botName={name}
+                onChangeIcon={setIcon}
+                onChangeColor={setColor}
+              />
             </div>
 
             {/* 人设编辑 */}
