@@ -161,7 +161,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
                 <select
                   value={templateId}
                   onChange={(e) => void handleSelectTemplate(e.target.value)}
-                  className="w-full appearance-none px-3 py-2 pr-9 rounded-xl border border-zinc-200 bg-zinc-50 focus:bg-white focus:border-zinc-400 outline-none text-zinc-800 cursor-pointer shadow-2xs"
+                  className="w-full h-8 appearance-none px-2.5 py-1.5 pr-8 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 outline-none focus:border-zinc-400 cursor-pointer hover:border-zinc-300 transition-colors"
                 >
                   <option value="">空白 Bot</option>
                   {templates.map((template) => (
@@ -170,7 +170,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
                     </option>
                   ))}
                 </select>
-                <ChevronDown className="w-4 h-4 text-zinc-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <ChevronDown className="w-3.5 h-3.5 text-zinc-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               </div>
               <p className="mt-1 text-[10.5px] leading-relaxed text-zinc-400">
                 选择模板会自动预填名称、头像与人设，你可以在创建前任意修改。
@@ -195,7 +195,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
                 <select
                   value={group}
                   onChange={(e) => setGroup(e.target.value)}
-                  className="w-full appearance-none px-3 py-2 pr-9 rounded-xl border border-zinc-200 bg-zinc-50 focus:bg-white focus:border-zinc-400 outline-none text-zinc-800 cursor-pointer shadow-2xs"
+                  className="w-full h-8 appearance-none px-2.5 py-1.5 pr-8 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 outline-none focus:border-zinc-400 cursor-pointer hover:border-zinc-300 transition-colors"
                 >
                   <option value="">未分组</option>
                   {groups.map((g) => (
@@ -204,7 +204,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
                     </option>
                   ))}
                 </select>
-                <ChevronDown className="w-4 h-4 text-zinc-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <ChevronDown className="w-3.5 h-3.5 text-zinc-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               </div>
             </div>
 

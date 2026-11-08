@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Pencil, RefreshCw, X } from 'lucide-react';
+import { ChevronDown, Pencil, RefreshCw, X } from 'lucide-react';
 import { api } from '../lib/api';
 import type { ApprovalMode, BotConfig, BotSettingsPayload, CompactionPolicy, SettingsPayload, SkillCatalog } from '../types';
 import { CopyPath, SkillRow } from './settings/SkillRow';
@@ -408,16 +408,19 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                         </button>
                       )}
                     </div>
-                    <select
-                      id="edit-bot-show-thinking"
-                      value={showThinkingDraft}
-                      onChange={(e) => setShowThinkingDraft(e.target.value as 'inherit' | 'show' | 'hide')}
-                      className="w-full px-3 py-2 rounded-xl border border-zinc-200 bg-zinc-50/60 text-xs outline-none focus-visible:border-zinc-400 focus-visible:ring-2 focus-visible:ring-zinc-100 cursor-pointer"
-                    >
-                      <option value="inherit">跟随全局设置（当前默认：{globalShowThinking ? '展示' : '隐藏'}）</option>
-                      <option value="show">强制展示思考过程</option>
-                      <option value="hide">强制隐藏思考过程</option>
-                    </select>
+                    <div className="relative">
+                      <select
+                        id="edit-bot-show-thinking"
+                        value={showThinkingDraft}
+                        onChange={(e) => setShowThinkingDraft(e.target.value as 'inherit' | 'show' | 'hide')}
+                        className="w-full h-8 appearance-none px-2.5 py-1.5 pr-8 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 outline-none focus-visible:border-zinc-400 focus-visible:ring-2 focus-visible:ring-zinc-100 cursor-pointer hover:border-zinc-300 transition-colors"
+                      >
+                        <option value="inherit">跟随全局设置（当前默认：{globalShowThinking ? '展示' : '隐藏'}）</option>
+                        <option value="show">强制展示思考过程</option>
+                        <option value="hide">强制隐藏思考过程</option>
+                      </select>
+                      <ChevronDown className="w-3.5 h-3.5 text-zinc-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    </div>
                     <p className="mt-1 text-[11px] text-zinc-400 leading-relaxed">
                       是否在聊天中展示该 Bot 的深度思考折叠卡片。
                     </p>
@@ -438,16 +441,19 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                         </button>
                       )}
                     </div>
-                    <select
-                      id="edit-bot-show-tools"
-                      value={showToolsDraft}
-                      onChange={(e) => setShowToolsDraft(e.target.value as 'inherit' | 'show' | 'hide')}
-                      className="w-full px-3 py-2 rounded-xl border border-zinc-200 bg-zinc-50/60 text-xs outline-none focus-visible:border-zinc-400 focus-visible:ring-2 focus-visible:ring-zinc-100 cursor-pointer"
-                    >
-                      <option value="inherit">跟随全局设置（当前默认：{globalShowTools ? '展示' : '隐藏'}）</option>
-                      <option value="show">强制展示工具调用</option>
-                      <option value="hide">强制隐藏工具调用</option>
-                    </select>
+                    <div className="relative">
+                      <select
+                        id="edit-bot-show-tools"
+                        value={showToolsDraft}
+                        onChange={(e) => setShowToolsDraft(e.target.value as 'inherit' | 'show' | 'hide')}
+                        className="w-full h-8 appearance-none px-2.5 py-1.5 pr-8 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 outline-none focus-visible:border-zinc-400 focus-visible:ring-2 focus-visible:ring-zinc-100 cursor-pointer hover:border-zinc-300 transition-colors"
+                      >
+                        <option value="inherit">跟随全局设置（当前默认：{globalShowTools ? '展示' : '隐藏'}）</option>
+                        <option value="show">强制展示工具调用</option>
+                        <option value="hide">强制隐藏工具调用</option>
+                      </select>
+                      <ChevronDown className="w-3.5 h-3.5 text-zinc-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    </div>
                     <p className="mt-1 text-[11px] text-zinc-400 leading-relaxed">
                       是否在聊天中展示该 Bot 的工具调用卡片（如 bash、get_task 等）。
                     </p>

@@ -309,7 +309,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             value={value}
             disabled={saving || loading}
             onChange={(e) => setDraft(spec.key, e.target.value)}
-            className="w-full h-8 appearance-none px-2.5 py-1.5 pr-8 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 outline-none cursor-pointer hover:border-zinc-300 transition-colors disabled:bg-zinc-50"
+            className="w-full h-8 appearance-none px-2.5 py-1.5 pr-8 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 outline-none focus:border-zinc-400 cursor-pointer hover:border-zinc-300 transition-colors disabled:bg-zinc-50"
           >
             <option value="">自动（跟随模型目录挑选）</option>
             {models.map((model) => (

@@ -101,10 +101,17 @@ html, body, #root {
 /* Prevent unwanted zoom on focus in iOS Safari when inputs are smaller than 16px */
 @media screen and (max-width: 640px) {
   input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
-  textarea,
-  select {
+  textarea {
     font-size: 16px !important;
   }
+}
+
+/* Lock select and option font style globally to ensure 12px compact design across platforms */
+select,
+select option {
+  font-size: 0.75rem !important; /* 12px / text-xs */
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important;
+  line-height: normal;
 }
 
 /* Lock placeholder font style globally to prevent font-mono or mobile 16px distortion */

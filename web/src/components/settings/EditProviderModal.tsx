@@ -684,7 +684,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
                       <select
                         value={apiProtocol}
                         onChange={(e) => setApiProtocol(e.target.value)}
-                        className="w-full h-8 px-2.5 pr-7 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 focus:outline-none focus:border-zinc-400 appearance-none cursor-pointer"
+                        className="w-full h-8 appearance-none px-2.5 py-1.5 pr-8 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 outline-none focus:border-zinc-400 cursor-pointer hover:border-zinc-300 transition-colors"
                       >
                         {COMMON_APIS.map((item) => (
                           <option key={item.value} value={item.value}>
@@ -692,7 +692,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
                           </option>
                         ))}
                       </select>
-                      <ChevronDown className="w-3.5 h-3.5 text-zinc-400 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <ChevronDown className="w-3.5 h-3.5 text-zinc-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     </div>
                   </div>
 
