@@ -240,7 +240,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
           className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[90vw] max-w-[560px] max-h-[90vh] max-h-[90dvh] bg-white rounded-2xl shadow-2xl z-50 flex flex-col overflow-hidden border border-zinc-200/90 outline-none overscroll-contain"
           aria-describedby="edit-bot-description"
         >
-          <div className="flex items-center justify-between px-4 sm:px-6 pt-4 sm:pt-5 pb-3 sm:pb-4 border-b border-zinc-100">
+          <div className="flex items-center justify-between px-4 sm:px-6 pt-4 sm:pt-5 pb-3 sm:pb-4 border-b border-zinc-100 flex-shrink-0">
             <div className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-xl bg-zinc-100 flex items-center justify-center text-zinc-700">
                 <Pencil className="w-4 h-4" />
@@ -261,8 +261,8 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
             </Dialog.Close>
           </div>
 
-          <form onSubmit={handleSubmit} className="flex flex-col min-h-0">
-            <div className="px-4 sm:px-6 py-4 space-y-4 text-xs overflow-y-auto overscroll-contain">
+          <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col overflow-hidden">
+            <div className="flex-1 min-h-0 px-4 sm:px-6 pt-4 pb-12 space-y-4 text-xs overflow-y-auto overscroll-contain">
               {loading ? (
                 <p className="py-8 text-center text-zinc-400">正在读取…</p>
               ) : (
@@ -329,7 +329,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                       value={soul}
                       onChange={(e) => setSoul(e.target.value)}
                       rows={5}
-                      className="w-full px-3 py-2 rounded-xl border border-zinc-200 bg-zinc-50/60 text-xs leading-relaxed outline-none resize-y min-h-[96px] max-h-60 focus-visible:border-zinc-400 focus-visible:ring-2 focus-visible:ring-zinc-100"
+                      className="box-border w-full p-3 pb-6 rounded-xl border border-zinc-200 bg-zinc-50/60 text-xs leading-relaxed outline-none h-44 sm:h-52 resize-none focus-visible:border-zinc-400 focus-visible:ring-2 focus-visible:ring-zinc-100"
                     />
                   </div>
 
@@ -347,7 +347,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                       onChange={(e) => setMemory(e.target.value)}
                       rows={6}
                       aria-describedby="edit-bot-memory-hint"
-                      className="w-full px-3 py-2 rounded-xl border border-zinc-200 bg-zinc-50/60 text-xs leading-relaxed outline-none resize-y min-h-[120px] max-h-72 focus-visible:border-zinc-400 focus-visible:ring-2 focus-visible:ring-zinc-100"
+                      className="box-border w-full p-3 pb-6 rounded-xl border border-zinc-200 bg-zinc-50/60 text-xs leading-relaxed outline-none h-44 sm:h-52 resize-none focus-visible:border-zinc-400 focus-visible:ring-2 focus-visible:ring-zinc-100"
                     />
                     <p id="edit-bot-memory-hint" className="mt-1 text-[11px] text-zinc-400 leading-relaxed">
                       这是这个 Bot 的记忆文件。保存会按你写的内容整份替换。清空再保存，等于删掉这些记忆。新话题和压缩不会删记忆。
@@ -543,7 +543,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
               )}
             </div>
 
-            <div className="px-4 sm:px-6 py-3 sm:py-3.5 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] border-t border-zinc-100 bg-[#fafafa] flex items-center justify-end gap-2">
+            <div className="flex-shrink-0 px-4 sm:px-6 py-3 sm:py-3.5 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] border-t border-zinc-100 bg-[#fafafa] flex items-center justify-end gap-2">
               <Dialog.Close asChild>
                 <button type="button" className="px-3 py-1.5 rounded-xl text-xs text-zinc-600 hover:bg-zinc-100 cursor-pointer">
                   取消

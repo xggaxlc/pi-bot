@@ -121,8 +121,8 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 animate-in fade-in" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[90vw] max-w-[480px] max-h-[90vh] max-h-[90dvh] overflow-y-auto bg-white rounded-2xl shadow-xl z-50 p-4 sm:p-6 border border-zinc-200 outline-none overscroll-contain">
-          <div className="flex items-center justify-between pb-4 border-b border-zinc-100">
+        <Dialog.Content className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[90vw] max-w-[480px] max-h-[90vh] max-h-[90dvh] bg-white rounded-2xl shadow-xl z-50 flex flex-col overflow-hidden border border-zinc-200 outline-none overscroll-contain">
+          <div className="flex items-center justify-between px-4 sm:px-6 pt-4 sm:pt-5 pb-3 sm:pb-4 border-b border-zinc-100 flex-shrink-0">
             <Dialog.Title className="text-base font-bold text-zinc-900 flex items-center gap-2">
               <Bot className="w-5 h-5 text-emerald-600" />
               <span>新建智能体 (Bot)</span>
@@ -130,14 +130,16 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
             <Dialog.Close asChild>
               <button
                 type="button"
-                className="p-1 rounded-full text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors"
+                className="rounded-full p-1.5 text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors"
+                aria-label="关闭"
               >
                 <X className="w-4 h-4" />
               </button>
             </Dialog.Close>
           </div>
 
-          <form onSubmit={handleSubmit} className="mt-4 space-y-4 text-xs">
+          <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col overflow-hidden">
+            <div className="flex-1 min-h-0 px-4 sm:px-6 pt-4 pb-12 space-y-4 text-xs overflow-y-auto overscroll-contain">
             <div>
               <label className="block font-semibold text-zinc-700 mb-1">从模板开始</label>
               <div className="relative">
@@ -212,9 +214,9 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
               <textarea
                 value={soul}
                 onChange={(e) => setSoul(e.target.value)}
-                rows={4}
+                rows={5}
                 placeholder="定义 Bot 的人设、目标与行为准则（留空则生成默认介绍）"
-                className="w-full px-3 py-2 rounded-xl border border-zinc-200 bg-zinc-50 focus:bg-white focus:border-zinc-400 outline-none text-zinc-800 resize-y min-h-[96px] max-h-56 leading-relaxed"
+                className="box-border w-full p-3 pb-6 rounded-xl border border-zinc-200 bg-zinc-50 focus:bg-white focus:border-zinc-400 outline-none text-zinc-800 text-xs leading-relaxed h-44 sm:h-52 resize-none"
               />
             </div>
 
@@ -224,12 +226,13 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
                 <span>{error}</span>
               </p>
             )}
+            </div>
 
-            <div className="pt-3 flex justify-end gap-2">
+            <div className="flex-shrink-0 px-4 sm:px-6 py-3 sm:py-3.5 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] border-t border-zinc-100 bg-[#fafafa] flex items-center justify-end gap-2">
               <Dialog.Close asChild>
                 <button
                   type="button"
-                  className="px-4 py-2 rounded-xl border border-zinc-200 text-zinc-600 hover:bg-zinc-50 font-medium"
+                  className="px-4 py-2 rounded-xl border border-zinc-200 text-zinc-600 hover:bg-zinc-100 text-xs font-medium cursor-pointer"
                 >
                   取消
                 </button>
@@ -237,7 +240,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
               <button
                 type="submit"
                 disabled={loading || !name.trim()}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition-colors disabled:opacity-50 cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors disabled:opacity-50 cursor-pointer"
               >
                 {loading ? '创建中…' : '立即创建'}
               </button>
