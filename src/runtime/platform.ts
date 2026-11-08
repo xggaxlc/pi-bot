@@ -77,7 +77,6 @@ export type {
   ThreadEntry,
   ThreadListener,
 } from './live-view.js';
-export { cleanCompactionSummary, queuedAttachments } from './live-view.js';
 
 
 /** Board rows in these states are history: they must never set a dispatch depth (same four as assignment.ts). */
@@ -282,6 +281,7 @@ export class Platform {
       ensureDmThread: (botId) => this.ensureDmThread(botId),
       ensureHome: (botId) => this.ensureHome(botId),
       subscribe: (conversationId) => this.subscribe(conversationId),
+      unsubscribe: (conversationId) => this.unsubscribe(conversationId),
       archiveThread: (conversationId, archived) => this.archiveThread(conversationId, archived),
       refreshBeforeDispatch: (conversationId) => this.refreshBeforeDispatch(conversationId),
       liveFailure: async (conversationId) => (await this.liveState(conversationId)).failure,
@@ -1582,6 +1582,14 @@ export class Platform {
     const state = this.liveFrom(watch.value);
     await watch.stop();
     return state;
+  }
+
+  /** Detach from a conversation's view, stopping its watch and clearing subscriptions. */
+  unsubscribe(conversationId: string): void {
+    const existing = this.subscriptions.get(conversationId);
+    if (existing) {
+      existing.stop();
+    }
   }
 
   /** Attach to a conversation's view: entry appends, live state, and the recall index. */

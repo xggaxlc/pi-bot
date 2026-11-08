@@ -80,6 +80,7 @@ export interface SchedulerDeps {
   ensureDmThread: (botId: string) => Promise<Conversation>;
   ensureHome: (botId: string) => string;
   subscribe: (conversationId: string) => () => void;
+  unsubscribe?: (conversationId: string) => void;
   archiveThread: (conversationId: string, archived: boolean) => Promise<void>;
   refreshBeforeDispatch: (conversationId: string) => Promise<void>;
   liveFailure: (conversationId: string) => Promise<string | undefined>;
@@ -934,6 +935,11 @@ export class SchedulerService {
         await this.deps.archiveThread(info.workerConversationId, true);
       } catch (error) {
         log.warn(`archiving scheduled worker conversation ${info.workerConversationId} failed`, error);
+      }
+      try {
+        this.deps.unsubscribe?.(info.workerConversationId);
+      } catch (error) {
+        log.warn(`unsubscribing scheduled worker conversation ${info.workerConversationId} failed`, error);
       }
     }
 

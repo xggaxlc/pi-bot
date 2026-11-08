@@ -55,3 +55,17 @@ test('a real subscription receives appended entries', async () => {
   assert.deepEqual(texts, ['订阅测试消息']);
   assert.equal(unhandled.length, 0);
 });
+
+test('platform.unsubscribe(conversationId) stops watch and drops subscription', async () => {
+  platform.store.createBot({ name: 'Unsub' });
+  const bot = platform.store.listBots().find((entry) => entry.name === 'Unsub')!;
+  const conversation = await platform.ensureDmThread(bot.id);
+  const conversationId = String(conversation.id);
+
+  platform.subscribe(conversationId);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(subscriptions().has(conversationId), true);
+
+  platform.unsubscribe(conversationId);
+  assert.equal(subscriptions().has(conversationId), false, 'subscription must be removed after unsubscribe');
+});

@@ -309,16 +309,11 @@ export interface BootstrapData {
   groups: BotGroup[];
   templates: BotTemplateSummary[];
   models: ModelInfo[];
-  defaultModel: ModelRef;
-  plugins: Record<string, unknown>;
-  security: Record<string, unknown>;
-  securityPresets: Record<string, unknown>;
   settings?: {
     compaction?: CompactionPolicy;
     values?: Record<string, SettingValue>;
   };
   statuses: Record<string, string>;
-  limits: Record<string, unknown>;
   schedules?: ScheduledTask[];
   defaultTimezone?: string;
 }
