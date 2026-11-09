@@ -317,6 +317,24 @@ export function createLiveView(deps: LiveViewDeps) {
     },
 
     /**
+     * Learn every deletion a batch carries **before** the batch is mapped (D115).
+     *
+     * A tombstone is appended after the entry it removes, so a cold process that maps entries in display order
+     * filters nothing: the delivery is drawn before its tombstone is read, and only the *next* read hides it —
+     * which is exactly what a restart produces (the file is still on disk when another message references it).
+     * Reads therefore call this first: same pass, just in the order the facts are needed.
+     */
+    warmAttachmentTombstones(records: readonly EntryRecord[]): void {
+      for (const record of records) {
+        if (record.kind !== BOT_FILE_REMOVED_KIND) continue;
+        const removed = parseBotFileRemoved(record.data);
+        if (removed) {
+          this.markAttachmentHidden(conversationKey(record.conversationId), removed.targetEntryId, removed.index);
+        }
+      }
+    },
+
+    /**
      * What a reader is allowed to see of one entry's attachments:
      *
      * 1. indices a tombstone removed are dropped first — by **original** index, so a later attachment never

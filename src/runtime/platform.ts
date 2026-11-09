@@ -1420,6 +1420,10 @@ export class Platform {
       if (this.countDisplayable(newestFirst) >= limit) break;
     }
 
+    // Warm the deletion index **before** mapping (D115): a tombstone (`app.bot-file-removed`) is appended after the
+    // entry it removes, so mapping in display order on a cold process would render the deleted attachment once
+    // before the tombstone was ever read. Two passes over an in-memory array, no extra IO.
+    this.live.warmAttachmentTombstones(newestFirst);
     const entries = newestFirst
       .reverse()
       .map((record) => this.toThreadEntry(record))
@@ -1472,6 +1476,9 @@ export class Platform {
     // the next request belongs to this task. A dm can be long, so pages are capped rather than unbounded.
     for (let page = 0; page < TRANSCRIPT_MAX_PAGES; page += 1) {
       const chunk = await conversation.entries({ order: 'ascending' }, TRANSCRIPT_PAGE, cursor, ctx);
+      // A deletion lands later in the same interval: warm it before mapping, or a cold process shows the
+      // deleted attachment for this read (see `warmAttachmentTombstones`).
+      this.live.warmAttachmentTombstones(chunk.items);
       for (const record of chunk.items) {
         const data = (record.data ?? {}) as { taskId?: string; direction?: string; author?: string };
         const isRequest = record.kind === 'app.bot-message' && data.direction === 'request';
@@ -1545,6 +1552,7 @@ export class Platform {
     const chronological = order === 'descending' ? [...records].reverse() : [...records];
     const oldest = chronological[0];
     const newest = chronological[chronological.length - 1];
+    this.live.warmAttachmentTombstones(records);
     return {
       ok: true,
       page: {

@@ -2122,7 +2122,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **理由**：tombstone 让"删除"成为一条可审计的、可重放的事实，而不是一次状态破坏；引用扫描让"共享文件"不会被误删；幂等让重试从"要小心"变成"随便点"。
 - **推翻了什么**：推翻"删除就是改 entry 的 data.attachments"这个最直觉的实现（做不到，也不该做）；明确否定"删引用就一定要删文件"。
 - **回滚方式**：`git revert` 本 PR 即可 —— 新 entry kind 只是被忽略的未知 kind（`toThreadEntry` 返回 undefined），旧版本读起来就是"多了一条不显示的记录"；已经被删掉的文件不会回来，但接口消失后不再产生新的 tombstone。
-- **已知取舍**：用户上传（`kind: 'user'` 的 entry）的附件**不能**删（后端只接受 `app.bot-file`；前端在这类 entry 上不给入口）。转发场景依赖同会话内同 URL；跨 Bot 转发的附件是另一次复制、另一次 `send_file`。tombstone 的渲染过滤是**进程内缓存**（`hiddenAttachments`：读到 tombstone 时登记，删除接口自己也会立刻登记），冷启动后如果只翻到"被删的那条"而没翻到"tombstone 那条"，那一条仍会显示一次 —— 单引用场景由"文件已不存在"兜住，只有"同一文件被多条 entry 引用 + 冷启动 + 只读老分页"这一组合会短暂显示。
+- **已知取舍**：用户上传（`kind: 'user'` 的 entry）的附件**不能**删（后端只接受 `app.bot-file`；前端在这类 entry 上不给入口）。转发场景依赖同会话内同 URL；跨 Bot 转发的附件是另一次复制、另一次 `send_file`。tombstone 的渲染过滤是**进程内缓存**（`hiddenAttachments`：读到 tombstone 时登记，删除接口自己也会立刻登记）。因为 tombstone 追加在被删 entry **之后**，读者若按展示顺序边映射边过滤，冷进程会先画出被删的那条、等第二次读才隐藏 —— 所以 `transcriptWindow` / `transcriptForTask` / 历史分页在映射前先跑一遍 `warmAttachmentTombstones(records)`（同一批内存数组的第二遍遍历，无额外 IO），让「重启后的第一次读」也已经正确。**剩余的唯一窗口**：tombstone 落在本次分页窗口之外（极长会话、只读了被删那条所在的老分页），此时那一条仍会显示一次 —— 单引用场景由「文件已不存在」兜住，只有「同一文件被多条 entry 引用 + 只读到不含 tombstone 的分页」这一组合才会短暂显示，翻到新分页即恢复。
 
 ### D116. uploads 的保留期与配额：全局设置 + 每日 sweep + 读时过滤（历史不改）
 

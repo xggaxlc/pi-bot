@@ -69,6 +69,12 @@ async function attachmentsOf(entryId: string): Promise<Array<{ name: string; url
   return entries.find((entry) => entry.id === entryId)?.attachments;
 }
 
+/** Drop the in-memory "this attachment was deleted" index — what a process restart leaves behind (D115). */
+function forgetAttachmentIndexCache(): void {
+  const live = (platform as unknown as { live: { hiddenAttachments: Map<string, Map<string, Set<number>>> } }).live;
+  live.hiddenAttachments.clear();
+}
+
 test('删除单个附件：消息里不再显示，磁盘文件一并删除', async () => {
   const delivery = await deliver('single.png');
   assert.equal(fileExists(owner.id, delivery.storedName), true, 'the copy exists before the delete');
@@ -113,6 +119,28 @@ test('被转发时只移除这条引用，磁盘文件保留（另一条消息�
 
   assert.equal(await attachmentsOf(delivery.entryId), undefined, 'the deleted one stops rendering');
   assert.equal((await attachmentsOf(forwardedId))?.length, 1, 'the forwarded one keeps showing');
+});
+
+test('重启后的第一次读也不显示已删除的附件（文件还在，只靠墓碑判定）', async () => {
+  const delivery = await deliver('restart.png');
+  // Second reference keeps the file on disk, so presence alone cannot hide the deleted slot: only the tombstone can.
+  await platform.harnessInstance.commit(async (tx) => {
+    await tx.appendEntry(
+      Number(conversationId) as never,
+      {
+        kind: 'app.bot-file',
+        data: { attachments: [{ name: 'restart.png', kind: 'image', url: delivery.url, bytes: PNG.length }], at: Date.now() },
+      } as never,
+    );
+  }, BACKGROUND_CONTEXT);
+  assert.equal((await deleteAttachment(conversationId, delivery.entryId, 0)).status, 200);
+  assert.equal(fileExists(owner.id, delivery.storedName), true);
+
+  // A fresh process has never read this conversation: the deletion index starts empty. The tombstone sits *after*
+  // the entry it removes, so the very first read must already hide it — otherwise a restart resurrects the file.
+  forgetAttachmentIndexCache();
+  assert.equal(await attachmentsOf(delivery.entryId), undefined, 'the first read after a restart must hide it');
+  assert.equal(await attachmentsOf(delivery.entryId), undefined, 'and every later read too');
 });
 
 test('重复删除同一个附件：幂等成功，不 500，不重复写记录', async () => {
