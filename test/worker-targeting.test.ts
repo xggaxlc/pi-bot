@@ -82,7 +82,7 @@ fs.writeFileSync(
 const { defineTask } = await import('@earendil-works/pi-durable');
 const { platform } = await import('../src/server.js');
 const { conversationIdOf } = await import('../src/runtime/ids.js');
-const { workerSpecRequestId } = await import('../src/runtime/work-ids.js');
+const { workerSpecRequestId, workerMessageRequestId } = await import('../src/runtime/work-ids.js');
 
 const ctx = BACKGROUND_CONTEXT;
 const noModel = { provider: 'nope', modelId: 'nope' };
@@ -233,6 +233,47 @@ const callTool = (name: string, args: Record<string, unknown>, conversationId: s
 
 const texts = async (conversationId: string) => (await platform.transcript(conversationId)).map((entry) => entry.text);
 
+/**
+ * The instruction as the worker conversation really holds it. `texts()` proves *some* entry carries the text; this
+ * proves it is the executor's own instruction to this worker (kind, direction, task, peer). Covers the "only asserted
+ * `not throws` + the answer text mentioned an id" gap: the worker side has to actually receive it.
+ */
+async function instructionIn(worker: string, taskId: string, text: string): Promise<void> {
+  const conversation = await platform.harnessInstance.conversation(conversationIdOf(worker), ctx);
+  assert.ok(conversation, `worker conversation ${worker} exists`);
+  const page = await conversation.entries({ order: 'descending' }, 200, undefined, ctx);
+  const found = page.items.filter(
+    (record) => record.kind === 'app.bot-message' && (record.data as { text?: string } | undefined)?.text === text,
+  );
+  assert.equal(found.length, 1, `the worker holds exactly one entry for “${text}”`);
+  const data = found[0]!.data as { from?: string; to?: string; direction?: string; taskId?: string };
+  assert.equal(data.direction, 'request', 'an instruction is a request, not a reply');
+  assert.equal(data.taskId, taskId, 'it belongs to this task');
+  assert.equal(data.from, dev.id, 'it comes from the executor itself');
+  assert.equal(data.to, dev.id);
+}
+
+/**
+ * The instruction went through admission: `message_worker` submits with a `wmsg:` request id, so a durable submission
+ * keyed by the latest token is the proof that the text was *delivered*, not appended by hand to the transcript.
+ * (Only the newest instruction's token is kept on the row, so call this for the latest one of a task.)
+ */
+async function admittedTo(worker: string, taskId: string): Promise<void> {
+  const token = platform.db.workerMessage(taskId);
+  assert.ok(token, `the row remembers the token of its latest instruction`);
+  const record = await platform.harnessInstance.commit(
+    async (tx) => tx.submissionByRequest(conversationIdOf(worker), workerMessageRequestId(taskId, token!)),
+    ctx,
+  );
+  assert.ok(record, `the instruction was admitted as a submission (${workerMessageRequestId(taskId, token!)})`);
+  assert.equal(record!.type, 'input');
+  assert.notEqual(
+    record!.status === 'unanswered' && (record as { reason?: string }).reason === 'aborted',
+    true,
+    'and it was not withdrawn afterwards',
+  );
+}
+
 async function waitFor(predicate: () => boolean, what: string, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!predicate()) {
@@ -297,6 +338,9 @@ test('只有一个 worker 时不传 worker，照旧打给它（向后兼容）',
     (await texts(worker)).some((text) => text.includes('继续，只要结论')),
     'the single worker received it',
   );
+  // ...and it really arrived: the entry shape, plus the admitted submission behind it.
+  await instructionIn(worker, taskId, '继续，只要结论');
+  await admittedTo(worker, taskId);
 });
 
 // ---------------------------------------------------------------- several workers: refuse, never guess
@@ -344,6 +388,9 @@ test('多个 worker + 会话 id：只投给指定的那个，另一个收不到'
 
   assert.ok((await texts(second)).some((text) => text.includes('只改 A 不改 B')), 'the named worker got it');
   assert.equal((await texts(first)).length, 0, 'the other worker got nothing');
+  // The named worker really received it — entry shape and admission, not just "the answer text mentioned the id".
+  await instructionIn(second, taskId, '只改 A 不改 B');
+  await admittedTo(second, taskId);
 });
 
 test('多个 worker + 序号：1/2 与按 id 的结果一致', async () => {
@@ -362,6 +409,12 @@ test('多个 worker + 序号：1/2 与按 id 的结果一致', async () => {
   assert.ok(!(await texts(first)).some((text) => text.includes('第二号：只改 B')), 'no cross-delivery');
   assert.ok((await texts(second)).some((text) => text.includes('第二号：只改 B')));
   assert.ok(!(await texts(second)).some((text) => text.includes('第一号：只改 A')));
+
+  // Both deliveries are real entries in the right conversation, with the right shape; the latest one is also an
+  // admitted submission (the row only keeps the newest token, so that check belongs to the second delivery).
+  await instructionIn(first, taskId, '第一号：只改 A');
+  await instructionIn(second, taskId, '第二号：只改 B');
+  await admittedTo(second, taskId);
 });
 
 test('序号越界（0 / 99）与不属于该任务的 id 都被拒绝', async () => {

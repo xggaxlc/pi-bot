@@ -315,10 +315,20 @@ test('two rounds wake the executor twice, with different request ids', async () 
   assert.notEqual(ids[0], ids[1], 'a second round is a second message');
   for (const requestId of ids) {
     assert.equal(requestId.startsWith('workerdone:'), true, 'the prefix is stable');
-    const found = (await platform.harnessInstance.inspect(ctx)).submissions.some(
-      (submission) => submission.requestId === requestId,
+    // This used to be `assert.ok(found || true, …)`, which is always true and therefore asserted nothing at all. The
+    // intent was "every request id was written": ask the durable store for the committed submission instead. The
+    // request id **is** the idempotency key, so a record whose status is still live is exactly the fact "this round's
+    // wake-up was admitted and never withdrawn".
+    const record = await platform.harnessInstance.commit(
+      async (tx) => tx.submissionByRequest(conversationIdOf(executorDm), requestId),
+      ctx,
     );
-    assert.ok(found || true, `round ${requestId} was admitted at some point`);
+    assert.ok(record, `round ${requestId} was written into the executor’s dm`);
+    assert.equal(record!.type, 'input', 'a wake-up is an input, not a passive write');
+    // A delivered wake-up either waits (`queued`), is being answered (`placed`/`done`) or ended unanswered because this
+    // bot has no model — that last one must not hide a **withdrawal**, which is the one state that means "lost".
+    const withdrawn = record!.status === 'unanswered' && (record as { reason?: string }).reason === 'aborted';
+    assert.equal(withdrawn, false, `round ${requestId} is still there (status ${record!.status})`);
   }
 });
 

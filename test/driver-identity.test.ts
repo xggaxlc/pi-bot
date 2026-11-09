@@ -26,6 +26,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 const { defineTask, LiveDoc } = await import('@earendil-works/pi-durable');
 const { platform } = await import('../src/server.js');
 const { conversationIdOf } = await import('../src/runtime/ids.js');
+const { AppThread } = await import('../src/runtime/docs.js');
 
 const ctx = BACKGROUND_CONTEXT;
 const noModel = { provider: 'nope', modelId: 'nope' };
@@ -278,11 +279,102 @@ test('同一轮里两张派发单无法区分时拒绝，不猜', async () => {
   const before = platform.db.listTasks({}).length;
   const result = await callContinue({ spec: '不知道是哪一个' }, devDm, toolId);
   assert.equal(result.isError, true, result.output[0]?.text);
-  assert.match(result.output[0]!.text, /任务丙/);
-  assert.match(result.output[0]!.text, /任务丁/);
+  // The refusal has to name both candidates with **id and title**: the model only has this text to retry with.
+  assert.ok(result.output[0]!.text.includes(`#${idP}「任务丙」`), result.output[0]!.text);
+  assert.ok(result.output[0]!.text.includes(`#${idQ}「任务丁」`), result.output[0]!.text);
   assert.equal(platform.db.listTasks({}).length, before);
   assert.equal(platform.db.getTask(idP)!.workerConversationId, undefined);
   assert.equal(platform.db.getTask(idQ)!.workerConversationId, undefined);
+  assert.equal(platform.db.workerRounds(idP), 0, 'no round was claimed for the refused call');
+  assert.equal(platform.db.workerRounds(idQ), 0);
+});
+
+test('已终态的任务（完成 / 失败 / 超时）调用都报错，且不新建任务、不占轮次', async () => {
+  const cases = [
+    ['completed', '已完成'],
+    ['failed', '已失败'],
+    ['timeout', '已超时'],
+  ] as const;
+  for (const [status, phrase] of cases) {
+    const id = `dident-terminal-${status}`;
+    const title = `已经${phrase.slice(1)}的`;
+    const runtime = await hang(devDm, `runtime-${status}`);
+    const root = await hang(devDm, `run-${status}`);
+    const toolId = await hang(devDm, `tool-${status}`, root);
+    platform.db.upsertTask(
+      boardRow(id, { title, status, runtimeTaskId: String(runtime), completedAt: Date.now() }),
+    );
+    // Registered, then cleared — the state a run's `finally` leaves. The harness task id has to be what resolves it.
+    platform.work.markTaskDriver(devDm, id);
+    platform.work.clearTaskDriver(devDm, id);
+    await pinRun(devDm, root, id);
+    const before = platform.db.listTasks({}).length;
+
+    const result = await callContinue({ spec: '终态之后还想转后台' }, devDm, toolId);
+    assert.equal(result.isError, true, `${status}: a terminal task cannot move work into the background`);
+    assert.match(result.output[0]!.text, new RegExp(`#${id}「${title}」`), `the refusal names the task: ${result.output[0]!.text}`);
+    assert.ok(result.output[0]!.text.includes(phrase), `and says which terminal state it is in (${phrase})`);
+    assert.match(result.output[0]!.text, /不能转后台/);
+    assert.equal(platform.db.listTasks({}).length, before, 'no new board row (the DM self-run fallback must not fire)');
+    assert.equal(platform.db.getTask(id)!.status, status, 'the row is not resurrected');
+    assert.equal(platform.db.getTask(id)!.workerConversationId, undefined);
+    assert.equal(platform.db.workerRounds(id), 0, 'no round number was spent on the refusal');
+    assert.equal(result.details?.taskId, undefined);
+  }
+});
+
+test('交错 A→B→A：每次调用落回自己那行，worker 的 depth 各沿自己的链算', async () => {
+  const idA = 'dident-inter-a';
+  const idB = 'dident-inter-b';
+  const runtimeA = await hang(devDm, 'inter-runtime-a');
+  const runtimeB = await hang(devDm, 'inter-runtime-b');
+  const rootA = await hang(devDm, 'inter-run-a');
+  const rootB = await hang(devDm, 'inter-run-b');
+  const toolA1 = await hang(devDm, 'inter-tool-a1', rootA);
+  const toolB = await hang(devDm, 'inter-tool-b', rootB);
+  const toolA2 = await hang(devDm, 'inter-tool-a2', rootA);
+  platform.db.upsertTask(boardRow(idA, { title: '浅层任务', depth: 1, runtimeTaskId: String(runtimeA) }));
+  platform.db.upsertTask(boardRow(idB, { title: '深层任务', depth: 3, runtimeTaskId: String(runtimeB) }));
+
+  const workerOf = (taskId: string) => platform.db.getTask(taskId)!.workerConversationId;
+  const depthOf = async (worker: string) =>
+    (await platform.harnessInstance.snapshot(AppThread, conversationIdOf(worker), ctx))?.depth;
+
+  // 1) A's run is executing while the slot says B.
+  platform.work.markTaskDriver(devDm, idB);
+  await pinRun(devDm, rootA, idA);
+  const a1 = await callContinue({ spec: '甲的第一轮', fresh: 'true' }, devDm, toolA1);
+  assert.notEqual(a1.isError, true, a1.output[0]?.text);
+  assert.equal(a1.details?.taskId, idA);
+  assert.equal(platform.db.workerRounds(idA), 1);
+  assert.equal(platform.db.workerRounds(idB), 0);
+  const workerA1 = workerOf(idA)!;
+  assert.equal(await depthOf(workerA1), 1, 'A’s worker runs at A’s depth (1), not the slot’s (3)');
+
+  // 2) Then B's run takes the turn — the slot is flipped back to A first.
+  platform.work.markTaskDriver(devDm, idA);
+  await pinRun(devDm, rootB, idB);
+  const b1 = await callContinue({ spec: '乙的第一轮', fresh: 'true' }, devDm, toolB);
+  assert.notEqual(b1.isError, true, b1.output[0]?.text);
+  assert.equal(b1.details?.taskId, idB);
+  assert.equal(platform.db.workerRounds(idB), 1);
+  assert.equal(platform.db.workerRounds(idA), 1, 'B’s round did not land on A');
+  const workerB = workerOf(idB)!;
+  assert.equal(await depthOf(workerB), 3, 'B’s worker carries B’s depth (3): depth follows the task, not the dm');
+  assert.notEqual(platform.db.workerRound(idA), platform.db.workerRound(idB), 'each row remembers its own round');
+  assert.equal(workerOf(idA), workerA1, 'A’s worker pointer is untouched by B’s round');
+
+  // 3) Back to A for a second round: the counter is per task, so A is at 2 and B stays at 1.
+  platform.work.markTaskDriver(devDm, idB);
+  await pinRun(devDm, rootA, idA);
+  const a2 = await callContinue({ spec: '甲的第二轮', fresh: 'true' }, devDm, toolA2);
+  assert.notEqual(a2.isError, true, a2.output[0]?.text);
+  assert.equal(a2.details?.taskId, idA);
+  assert.equal(platform.db.workerRounds(idA), 2, 'A counted its own two rounds');
+  assert.equal(platform.db.workerRounds(idB), 1, 'and B is still on its own single round');
+  assert.notEqual(workerOf(idA), workerA1, 'fresh: true opened a new worker for the second round');
+  assert.equal(await depthOf(workerOf(idA)!), 1, 'the second worker of A is depth 1 as well');
+  assert.equal(workerOf(idB), workerB, 'B’s worker pointer is untouched by A’s second round');
 });
 
 test('worker 会话的 owner 边优先于登记槽和手写 entry', async () => {
