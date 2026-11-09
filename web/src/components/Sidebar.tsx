@@ -5,6 +5,7 @@ import { PiBotLogo } from './PiBotLogo';
 import { ConfirmDialog } from './ConfirmDialog';
 import { GroupNameModal } from './GroupNameModal';
 import { BotConfig, BotGroup, ApprovalRequest, ScheduledTask } from '../types';
+import { UpdateBadgeDot, useUpdateBadge } from './UpdateBadge';
 import {
   CalendarClock,
   ChevronDown,
@@ -110,6 +111,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [botToDelete, setBotToDelete] = useState<BotConfig | null>(null);
   const [groupToDelete, setGroupToDelete] = useState<BotGroup | null>(null);
   const [groupToRename, setGroupToRename] = useState<BotGroup | null>(null);
+
+  // 有没有新版本（只是提示，不触发升级）；节奏与缓存策略见 `lib/updateBadge.ts`。
+  const hasUpdate = useUpdateBadge();
 
   const activeBot = bots.find((b) => b.id === activeBotId) || bots[0];
 
@@ -608,7 +612,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* 底部真实系统状态与操作栏 */}
       <div className="p-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] border-t border-zinc-200/70 bg-[#fafafa]/90 flex items-center justify-between">
-        <Hint label="点击查看平台关于与平滑升级">
+        <Hint label={hasUpdate ? '有新版本可更新 · 点此查看平台关于与平滑升级' : '点击查看平台关于与平滑升级'}>
           <button
             type="button"
             onClick={() => {
@@ -621,6 +625,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span className="font-mono text-[11.5px] font-medium text-zinc-600 group-hover:text-zinc-900 transition-colors">
               {version ? (version.startsWith('v') ? version : `v${version}`) : 'v0.1.0'}
             </span>
+            {/* 角标只是提示，点击行为与版本号一致（进入关于页由用户自己决定升不升）。 */}
+            {hasUpdate && <UpdateBadgeDot />}
           </button>
         </Hint>
 

@@ -13,8 +13,9 @@ import { DEFAULTS, PATHS } from './config.js';
 import { AttachmentError, resolveUpload, uploadContentType } from './attachments.js';
 import type { IncomingFile } from './attachments.js';
 import { createHealthRouter, getHealthStatus } from './health.js';
-import { checkUpdate, findRepoRoot, runUpgrade } from './cli/update.js';
+import { findRepoRoot, runUpgrade } from './cli/update.js';
 import { formatUptime } from './cli/status.js';
+import { createUpdateStatusHandler, updateStatusCache } from './runtime/update-status.js';
 import { Platform } from './runtime/platform.js';
 import type { ThreadEntry } from './runtime/platform.js';
 import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX } from './runtime/platform.js';
@@ -172,10 +173,9 @@ app.get('/api/system/version', (c) => {
   });
 });
 
-app.get('/api/system/update-status', async (c) => {
-  const result = await checkUpdate();
-  return c.json(result);
-});
+// 走进程内缓存（成功 10min / 失败 60s）：这个接口每次回源都要 git fetch，见 `runtime/update-status.ts`。
+// `?force=1`（或 `?refresh=1`）绕过缓存，只给关于页的「检查更新」按钮用。
+app.get('/api/system/update-status', createUpdateStatusHandler(updateStatusCache));
 
 app.post('/api/system/upgrade', async (c) => {
   const result = await runUpgrade({ detach: true });

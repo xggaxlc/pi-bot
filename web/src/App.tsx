@@ -1013,7 +1013,8 @@ export default function App() {
             setFocusSchedulesSeq((n) => n + 1);
           }}
           onOpenSettings={(tab) => {
-            if (tab) setSettingsTab(tab as any);
+            // 不传 tab（例如侧栏齿轮）就回到默认的「通用」；传了就听调用方的（版本号/更新角标 → 'about'）。
+            setSettingsTab((tab ?? 'general') as any);
             setSettingsOpen(true);
           }}
           onCreateBot={() => setCreateBotOpen(true)}
