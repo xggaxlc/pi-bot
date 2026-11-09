@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
   X,
@@ -26,6 +26,7 @@ import {
   type OptimisticInstruction,
 } from '../lib/taskExecutionView';
 import { api } from '../lib/api';
+import { SPEC_COLLAPSED_MAX_PX, specToggleVisible } from '../lib/specCollapse';
 
 interface BotHandoffDialogProps {
   open: boolean;
@@ -195,9 +196,40 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   const [actionError, setActionError] = useState<string | null>(null);
   const [localInstructions, setLocalInstructions] = useState<OptimisticInstruction[]>([]);
   const [specExpanded, setSpecExpanded] = useState(false);
+  /**
+   * Whether the collapsed Spec body actually hides something (`scrollHeight` > the clamped `clientHeight`).
+   * `null` = not measured yet, see `specToggleVisible`.
+   */
+  const [specOverflows, setSpecOverflows] = useState<boolean | null>(null);
+  const specBodyRef = useRef<HTMLDivElement | null>(null);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  // Measure the collapsed Spec body so the toggle only appears when it really reveals something (D124).
+  //
+  // The previous rule was `spec.length > 280` — a character count has nothing to do with rendered height, which is how
+  // the user ended up with a toggle that only changed its own label. `line-clamp-6` was the other half of the bug: it
+  // never applies to markdown (block content), so collapsed and expanded rendered at the same height.
+  //
+  // It lives **below the refs and above any early return**: `BotHandoffDialog` bails out with `return null` while no
+  // task is selected, so a hook declared after that guard renders a different number of hooks between renders
+  // (React #310, caught in the browser pass). `entries` is the dep that changes when the spec does — `view.spec` is
+  // derived from it, and depending on the derived string here would mean referencing `view` before it exists.
+  //
+  // Measured only while collapsed: once expanded the body is unclamped, and re-measuring there would flip
+  // `specOverflows` to false and make the「收起目标说明」button disappear mid-interaction.
+  useLayoutEffect(() => {
+    if (specExpanded) return;
+    const element = specBodyRef.current;
+    if (!element) return;
+    const measure = () => setSpecOverflows(element.scrollHeight > element.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [open, specExpanded, entries]);
 
   const current = liveTask ?? task;
   // 执行会话：有 worker 会话就读 worker 自己的线程，否则读 `conversationId` —— 那是**执行方**的 dm
@@ -420,14 +452,24 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
 
               {specPanel === 'spec' ? (
                 <div className="space-y-1 min-w-0">
-                  <div
-                    className={`text-xs text-zinc-700 leading-relaxed transition-all min-w-0 break-words overflow-hidden ${
-                      specExpanded ? '' : 'line-clamp-6'
-                    }`}
-                  >
-                    <MessageRenderer content={view.spec} allBots={allBots} onSelectBot={onOpenBot} />
+                  <div className="relative min-w-0">
+                    <div
+                      ref={specBodyRef}
+                      className="text-xs text-zinc-700 leading-relaxed transition-all min-w-0 break-words overflow-hidden"
+                      // A real height limit: `line-clamp` cannot clamp markdown's block content (D124).
+                      style={specExpanded ? undefined : { maxHeight: SPEC_COLLAPSED_MAX_PX }}
+                    >
+                      <MessageRenderer content={view.spec} allBots={allBots} onSelectBot={onOpenBot} />
+                    </div>
+                    {/* 底部渐变：告诉读者“下面还有”，且不挡住点击（pointer-events-none） */}
+                    {!specExpanded && specOverflows && (
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-white via-white/70 to-transparent rounded-b-xl"
+                      />
+                    )}
                   </div>
-                  {view.spec.length > 280 && (
+                  {specToggleVisible(specOverflows) && (
                     <button
                       type="button"
                       onClick={() => setSpecExpanded(!specExpanded)}
