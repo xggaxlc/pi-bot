@@ -25,6 +25,29 @@ import {
 import { Hint } from './Tooltip';
 import { UNREAD_COUNT_CAP } from '../lib/unread';
 
+/**
+ * 未读条数的显示文本：超过上限显示 `N+`。Bot 行徽标与分组标题徽标共用，避免两处上限口径漂移。
+ */
+export const formatUnreadCount = (count: number): string =>
+  count >= UNREAD_COUNT_CAP ? `${UNREAD_COUNT_CAP}+` : String(count);
+
+/** 单个 Bot 的未读数：当前打开的 Bot 恒为 0，缺失即视为无未读，负数与脏数据归一为 0。 */
+export const unreadOfBot = (
+  botId: string,
+  unreadByBot: Record<string, number>,
+  activeBotId: string | null,
+): number => (botId === activeBotId ? 0 : Math.max(0, Math.floor(unreadByBot[botId] ?? 0)));
+
+/**
+ * 分组标题的未读汇总：只累加传进来的 Bot 列表（即该组当前可见、未被置顶移出的 Bot），
+ * 返回 0 表示该组不渲染徽标。
+ */
+export const sumUnread = (
+  bots: Array<{ id: string }>,
+  unreadByBot: Record<string, number>,
+  activeBotId: string | null,
+): number => bots.reduce((total, bot) => total + unreadOfBot(bot.id, unreadByBot, activeBotId), 0);
+
 interface SidebarProps {
   version?: string;
   bots: BotConfig[];
@@ -171,8 +194,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const renderBotItem = (bot: BotConfig) => {
     const isActive = bot.id === activeBotId;
     const running = isBotActive(bot.id);
-    const unread = isActive ? 0 : Math.max(0, Math.floor(unreadByBot[bot.id] ?? 0));
-    const unreadLabel = `${unread >= UNREAD_COUNT_CAP ? `${UNREAD_COUNT_CAP}+` : unread} 条未读`;
+    const unread = unreadOfBot(bot.id, unreadByBot, activeBotId);
+    const unreadLabel = `${formatUnreadCount(unread)} 条未读`;
 
     const pendingApprovalsCount = pendingApprovalsByBotId.get(bot.id) ?? 0;
     const botSchedules = schedulesByBotId.get(bot.id) ?? [];
@@ -215,7 +238,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   title={unreadLabel}
                   className="min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] font-semibold leading-4 text-center tabular-nums shrink-0"
                 >
-                  {unread >= UNREAD_COUNT_CAP ? `${UNREAD_COUNT_CAP}+` : unread}
+                  {formatUnreadCount(unread)}
                 </span>
               )}
               {running && (
@@ -430,6 +453,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {sortedGroups.map((group) => {
           const groupBots = groupMap.get(group.id) || groupMap.get(group.name) || [];
           const isCollapsed = isGroupCollapsed(group.id);
+          // 组内未读汇总：`groupBots` 已排除隐藏 Bot 与被置顶移出的 Bot，所以不会与置顶区重复统计。
+          // 折叠与展开都渲染，折叠后也能看到组里还有多少未读。
+          const groupUnread = sumUnread(groupBots, unreadByBot, activeBotId);
+          const groupUnreadLabel = `${group.name} 分组内 ${formatUnreadCount(groupUnread)} 条未读`;
 
           return (
             <div key={group.id} className="space-y-1">
@@ -443,6 +470,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <Pin className="w-3.5 h-3.5 text-amber-500 fill-amber-500 shrink-0" />
                   )}
                   <span className="truncate">{group.name}</span>
+                  {groupUnread > 0 && (
+                    // 与 Bot 行徽标同款（rose 底白字圆角），字号/高度适配标题行；aria-label + title 兜底读屏与长按提示。
+                    <span
+                      role="status"
+                      aria-label={groupUnreadLabel}
+                      title={groupUnreadLabel}
+                      className="min-w-[14px] h-[15px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-semibold leading-[15px] text-center tabular-nums shrink-0"
+                    >
+                      {formatUnreadCount(groupUnread)}
+                    </span>
+                  )}
                   <span className="text-[10px] text-zinc-400 font-normal">
                     {groupBots.length}
                   </span>
