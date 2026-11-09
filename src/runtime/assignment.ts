@@ -269,6 +269,27 @@ export function createAssignmentTask(services: PluginServices) {
           if (row?.announcedStatus) {
             // The executor said it is done: the answer comes from the announcement, which the worker produced — the
             // foreground round's own text is not a result (it was written before the work happened).
+            //
+            // D112: the round receipts come **first**. A task can be announced while a round of it is still
+            // unannounced (a lost `workerdone:`), and leaving that round silent because the row already has an
+            // announcement would make the loss permanent: the report ends the phase, so nothing would ever look again.
+            for (const round of await services.unannouncedWorkerRounds({
+              taskId: task.input.taskId,
+              runtimeTaskId: Number(runtime.taskId),
+              extraWorkerConversationIds: [checkpoint.workerConversationId, row.workerConversationId],
+            })) {
+              const posted = await services.postWorkerDone({
+                taskId: task.input.taskId,
+                workerConversationId: round.workerConversationId,
+                round: round.round,
+                outcome: round.outcome,
+                backfill: true,
+              });
+              log.warn(
+                `任务 #${task.input.taskId} 的后台轮 ${round.round} 回执丢失（已有 announcedStatus=${String(row.announcedStatus)}），` +
+                  `${posted ? '已补发' : '补发失败，下一拍重试'}：worker=${round.workerConversationId} 终态=${round.outcome.status} 已等待 ${Math.round(round.ageMs / 1000)}s`,
+              );
+            }
             await runtime.commit(
               () => ({
                 status: 'running',
@@ -290,24 +311,59 @@ export function createAssignmentTask(services: PluginServices) {
           // never coming. Nothing here decides the task's outcome; `announcedStatus` (above) and the timeout (below)
           // do that.
           const roundId = services.workerRound(task.input.taskId);
-          if (roundId && roundId !== checkpoint.reportedRound) {
-            const outcome = await services.taskRoundOutcome(roundId);
+          const reportedRoundId = roundId && roundId !== checkpoint.reportedRound ? roundId : undefined;
+          if (reportedRoundId) {
+            const outcome = await services.taskRoundOutcome(reportedRoundId);
             if (outcome) {
-              await services.postWorkerDone({
+              // D112: `postWorkerDone` returning false means the wake-up was **not** written (no board row, or its
+              // conversation is gone). Recording the round as reported made that loss permanent: the next poll saw
+              // `reportedRound` and never looked again. Only a delivered wake-up advances the checkpoint.
+              const posted = await services.postWorkerDone({
                 taskId: task.input.taskId,
                 workerConversationId: checkpoint.workerConversationId,
-                round: roundId,
+                round: reportedRoundId,
                 outcome,
               });
-              await runtime.commit(
-                () => ({
-                  status: 'running',
-                  checkpoint: { ...checkpoint, reportedRound: roundId },
-                }),
-                ctx,
+              if (posted) {
+                await runtime.commit(
+                  () => ({
+                    status: 'running',
+                    checkpoint: { ...checkpoint, reportedRound: reportedRoundId },
+                  }),
+                  ctx,
+                );
+                return;
+              }
+              log.warn(
+                `任务 #${task.input.taskId} 的后台轮 ${reportedRoundId} 回执没有写入（会话 ${checkpoint.workerConversationId}）：不记账，下一拍重试`,
               );
-              return;
             }
+          }
+
+          // D112: repair **other** lost receipts. The row only remembers the last background round
+          // (`worker_round_submission`), so once two parallel `continue_in_background` calls opened two worker
+          // conversations, the first one's ending never produced a `workerdone:` event at all and the executor sat on
+          // 「进行中」 forever. This walks every round the task actually started; a backfill is marked as one, and it
+          // never becomes a `finish_task` — the conclusion stays the executor's own call. Same request id as the
+          // normal path, so a wake-up that did land is never sent twice.
+          for (const round of await services.unannouncedWorkerRounds({
+            taskId: task.input.taskId,
+            runtimeTaskId: Number(runtime.taskId),
+            extraWorkerConversationIds: [checkpoint.workerConversationId, row?.workerConversationId],
+          })) {
+            // The round above owns the one the row points at: it gives that one the normal wording and the checkpoint.
+            if (round.round === reportedRoundId) continue;
+            const posted = await services.postWorkerDone({
+              taskId: task.input.taskId,
+              workerConversationId: round.workerConversationId,
+              round: round.round,
+              outcome: round.outcome,
+              backfill: true,
+            });
+            log.warn(
+              `任务 #${task.input.taskId} 的后台轮 ${round.round} 回执丢失，${posted ? '已补发' : '补发失败，下一拍重试'}：` +
+                `worker=${round.workerConversationId} 终态=${round.outcome.status} 已等待 ${Math.round(round.ageMs / 1000)}s`,
+            );
           }
 
           const timeoutMs = Math.max(task.input.timeoutMin, 1) * 60_000;

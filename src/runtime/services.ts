@@ -1,6 +1,7 @@
 import type { Conversation, ConversationId, TaskId, Tx } from '@earendil-works/pi-durable';
 import type { BotConfig, TaskStatus, BoardTask, ThreadKind, ScheduledTask, ScheduledTaskRun, ModelInfo, ModelRef } from '../domain/types.js';
 import type { CreateScheduledTaskInput, UpdateScheduledTaskPatch } from './scheduler.js';
+import type { UnannouncedRound } from './work.js';
 import type { MemoryScope, MemoryStore, MemoryView } from '../memory/store.js';
 import type { MemoryConfig } from '../memory/config.js';
 import type { Decision } from '../domain/security.js';
@@ -107,6 +108,22 @@ export interface PluginServices {
   /** Background rounds started so far (`continue_in_background`, cap 5) and the next round's number. */
   workerRounds(taskId: string): number;
   bumpWorkerRounds(taskId: string): number;
+  /**
+   * Claim the next background round number in one atomic statement (D112), `undefined` at the cap. Two parallel
+   * `continue_in_background` calls must never share a number, and the number is the request id's suffix.
+   */
+  claimWorkerRound(taskId: string, max: number): number | undefined;
+  /** Give back a claimed round number whose spec was never admitted. */
+  releaseWorkerRound(taskId: string, round: number): void;
+  /**
+   * Every background round of this task that ended and was never announced (D112): the audit that makes a lost
+   * `workerdone:` receipt repairable instead of permanent.
+   */
+  unannouncedWorkerRounds(input: {
+    taskId: string;
+    runtimeTaskId: number;
+    extraWorkerConversationIds?: readonly (string | undefined)[];
+  }): Promise<UnannouncedRound[]>;
   /** Remember which submission starts the task's current background round (D57). Internal plumbing. */
   setWorkerRound(taskId: string, submissionId: string): void;
   /** The submission of the task's current background round, if it has one. */
@@ -122,6 +139,8 @@ export interface PluginServices {
     workerConversationId: string;
     round: string;
     outcome: { status: 'done' | 'unanswered'; reason?: string } | 'cancelled';
+    /** The wake-up repairs a receipt that was never written (D112), and says so in its body. */
+    backfill?: boolean;
   }): Promise<boolean>;
   /** The live task driving this conversation, or undefined (the gate of `continue_in_background`). */
   driverTask(conversationId: string): BoardTask | undefined;

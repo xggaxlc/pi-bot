@@ -1,12 +1,10 @@
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
+import type { Submission } from '@earendil-works/pi-durable';
 import { obj, opt, str } from '@earendil-works/pi-schema';
 import { AppThread } from '../runtime/docs.js';
 import { conversationKey } from '../runtime/ids.js';
 import type { PluginServices } from '../runtime/services.js';
-import { workerSpecRequestId } from '../runtime/work-ids.js';
-
-/** How many times one task may move its work into the background (D54). */
-const MAX_BACKGROUND_ROUNDS = 5;
+import { MAX_BACKGROUND_ROUNDS, workerSpecRequestId } from '../runtime/work-ids.js';
 
 /**
  * The replacement for `delegate_task`: tasks are created immediately and report back through the
@@ -147,8 +145,14 @@ export function createBotCommPlugin(services: PluginServices) {
       }
       // Rounds are capped (D54): a task may move work into the background five times, no more. The wall clock does not
       // restart with a new round — `runtime.taskTimeoutMin` still bounds the whole task.
-      const done = services.workerRounds(driver.id);
-      if (done >= MAX_BACKGROUND_ROUNDS) {
+      //
+      // The number is **claimed atomically** (D112). `workerRounds() + 1` was a read and then a write: two
+      // `continue_in_background` calls in the same turn (a legitimate double review, not a mistake to refuse) both read
+      // the same counter and both used round 1. One round number for two worker conversations meant the row could only
+      // remember one of them, and the other one's ending never produced a `workerdone:` event. The claim is also the
+      // cap, in the same statement.
+      const round = services.claimWorkerRound(driver.id, MAX_BACKGROUND_ROUNDS);
+      if (round === undefined) {
         return {
           output: [
             {
@@ -161,7 +165,6 @@ export function createBotCommPlugin(services: PluginServices) {
       }
 
       const text = args.done?.trim() ? `${spec}\n\n完成标准：${args.done.trim()}` : spec;
-      const round = done + 1;
 
       // Two shapes of "move it to the background":
       // - the task already has a worker → reuse it, this is the next round (D54). A second conversation per round would
@@ -169,54 +172,62 @@ export function createBotCommPlugin(services: PluginServices) {
       // - `fresh: true` (or the first time) → a new empty conversation owned by this very task (`ownership.taskId` is
       //   the harness task id on the row, never the board id, or nothing could abort it). Empty, not a fork: a fork
       //   would drag this whole dm history into the task.
-      const reuse = driver.workerConversationId && args.fresh !== 'true';
-      const workerConversationId = reuse
-        ? driver.workerConversationId!
-        : (
-            await services.createTaskWorkerConversation({
-              botId: driver.toBotId,
-              boardTaskId: driver.id,
-              title: (args.title ?? '').trim() || driver.title,
-              depth: driver.depth,
-              runtimeTaskId: Number(driver.runtimeTaskId) as never,
-              fresh: args.fresh === 'true',
-            })
-          ).conversationId;
+      let workerConversationId: string;
+      let submission: Submission;
+      try {
+        const reuse = driver.workerConversationId && args.fresh !== 'true';
+        workerConversationId = reuse
+          ? driver.workerConversationId!
+          : (
+              await services.createTaskWorkerConversation({
+                botId: driver.toBotId,
+                boardTaskId: driver.id,
+                title: (args.title ?? '').trim() || driver.title,
+                depth: driver.depth,
+                runtimeTaskId: Number(driver.runtimeTaskId) as never,
+                fresh: args.fresh === 'true',
+              })
+            ).conversationId;
 
-      // Submit **before** writing anything on the row (D57 fix): a submission that fails used to leave
-      // `workerConversationId` behind, so the assignment's `run` saw a worker, parked in `awaiting`, and quietly timed
-      // out 180 minutes later instead of reporting the failure. Now a failed submit writes nothing and the task just
-      // carries on in the foreground.
-      const handle = await services.conversationById(workerConversationId);
-      if (!handle) throw new Error(`后台会话丢失: ${workerConversationId}`);
-      const submission = await handle.submit(
-        {
-          type: 'input',
-          content: text,
-          // The worker may still be finishing the previous round: queue behind it rather than failing.
-          whenBusy: 'followUp',
-          // Per round: a request id is an idempotency key, so reusing it would silently drop the second spec (D42).
-          requestId: workerSpecRequestId(driver.id, round),
-          entry: {
-            kind: 'app.bot-message',
-            data: {
-              from: driver.fromBotId,
-              to: driver.toBotId,
-              text,
-              direction: 'request',
-              taskId: driver.id,
-              at: Date.now(),
+        // Submit **before** writing anything on the row (D57 fix): a submission that fails used to leave
+        // `workerConversationId` behind, so the assignment's `run` saw a worker, parked in `awaiting`, and quietly timed
+        // out 180 minutes later instead of reporting the failure. Now a failed submit writes nothing and the task just
+        // carries on in the foreground.
+        const handle = await services.conversationById(workerConversationId);
+        if (!handle) throw new Error(`后台会话丢失: ${workerConversationId}`);
+        submission = await handle.submit(
+          {
+            type: 'input',
+            content: text,
+            // The worker may still be finishing the previous round: queue behind it rather than failing.
+            whenBusy: 'followUp',
+            // Per round: a request id is an idempotency key, so reusing it would silently drop the second spec (D42).
+            requestId: workerSpecRequestId(driver.id, round),
+            entry: {
+              kind: 'app.bot-message',
+              data: {
+                from: driver.fromBotId,
+                to: driver.toBotId,
+                text,
+                direction: 'request',
+                taskId: driver.id,
+                at: Date.now(),
+              },
             },
           },
-        },
-        ctx,
-      );
+          ctx,
+        );
+      } catch (error) {
+        // The round never started: give the number back, so the counter keeps meaning "rounds this task really
+        // started" (the cap and `workerRounds()` counts depend on that).
+        services.releaseWorkerRound(driver.id, round);
+        throw error;
+      }
 
       // Now the row: same row, no second board row, `conversationId` stays the dm (D1/D53). `setWorkerRound` tells the
       // suspended assignment which round to report when it ends (D57).
       services.attachTaskWorker(driver.id, workerConversationId);
       services.setWorkerRound(driver.id, String(submission.id));
-      services.bumpWorkerRounds(driver.id);
 
       return {
         output: [

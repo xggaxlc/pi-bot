@@ -42,13 +42,20 @@ export const reportRequestId = (taskId: string): string => `${REPORT_PREFIX}${ta
 /** `report-copy:<boardTaskId>` — the symmetric copy of the reply into the executor's dm. */
 export const reportCopyRequestId = (taskId: string): string => `${REPORT_COPY_PREFIX}${taskId}`;
 /**
+ * How many times one task may move its work into the background (D54). It is also the number of round spec ids that
+ * can exist per (task, worker conversation), which is what makes an audit of a task's rounds bounded (D112).
+ */
+export const MAX_BACKGROUND_ROUNDS = 5;
+/** `worker:<boardTaskId>:` — every round of one task, the prefix an audit tells its own rounds apart by (D112). */
+export const workerSpecPrefix = (taskId: string): string => `${WORKER_SPEC_PREFIX}${taskId}:`;
+/**
  * `worker:<boardTaskId>:<round>` — the spec handed to a task's background worker for one round.
  *
  * The round is part of the id because a request id is an idempotency key: a second round that reused it would be
  * answered with the first round's submission and never admitted (D42). Round 1 is the first `continue_in_background`.
  */
 export const workerSpecRequestId = (taskId: string, round: number): string =>
-  `${WORKER_SPEC_PREFIX}${taskId}:${round}`;
+  `${workerSpecPrefix(taskId)}${round}`;
 /** `self-exec:<boardTaskId>` — the spec submitted to a self-run task's background worker. */
 export const selfExecRequestId = (taskId: string): string => `${SELF_EXEC_PREFIX}${taskId}`;
 /** `self-report:<boardTaskId>` — the result report delivered back to the DM for a self-run task. */

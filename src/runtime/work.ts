@@ -11,7 +11,7 @@ import type { DomainStore } from '../domain/store.js';
 import type { BoardTask, BotConfig, TaskStatus } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { answerFrom, ENTRY_PAGE, type AssignmentInput } from './assignment.js';
-import { assignRequestId, changeRequestId, selfExecRequestId, selfReportRequestId, workerDoneRequestId, workerMessageRequestId } from './work-ids.js';
+import { assignRequestId, changeRequestId, MAX_BACKGROUND_ROUNDS, selfExecRequestId, selfReportRequestId, workerDoneRequestId, workerMessageRequestId, workerSpecRequestId } from './work-ids.js';
 import { foldChange, type FoldedChange } from './change-fold.js';
 import { executionConversationId } from '../domain/types.js';
 import type { ThreadDoc } from './docs.js';
@@ -23,6 +23,26 @@ import type { PluginServices } from './services.js';
 const log = createLogger('work');
 const selfRunLog = createLogger('self-run');
 const ctx: Context = BACKGROUND_CONTEXT;
+
+/** How this one round ended: what `worker-done` reports (D57). */
+type RoundOutcome = { status: 'done' | 'unanswered'; reason?: string };
+
+/**
+ * One background round that ended and whose `workerdone:` wake-up was never written (D112).
+ *
+ * `round` is the round's submission id, which is also the suffix of its wake-up request id — the same key
+ * `postWorkerDone` uses, so posting a backfill is idempotent against a wake-up that did land after all.
+ */
+export interface UnannouncedRound {
+  workerConversationId: string;
+  round: string;
+  outcome: RoundOutcome;
+  /** How long this platform has known the round is unannounced (a restart resets it; it only feeds the warning). */
+  ageMs: number;
+}
+
+/** A round that ended this long ago and still has no wake-up is a lost receipt, not a slow one (D112). */
+const UNANNOUNCED_WARN_MS = 120_000;
 
 const TERMINAL_TASK_STATUSES: readonly BoardTask['status'][] = ['completed', 'failed', 'cancelled', 'timeout'];
 
@@ -316,6 +336,13 @@ export interface WorkDeps {
 
 export class WorkService {
   constructor(private readonly deps: WorkDeps) {}
+
+  /**
+   * Rounds this process has seen terminal without a wake-up, keyed by `<worker>:<round>`, valued by the moment it was
+   * first seen (D112). In-memory on purpose: it only measures how long the *audit* has been failing to repair a lost
+   * receipt, it is not state anything else reads, and losing it in a restart costs one warning.
+   */
+  private readonly unannouncedSince = new Map<string, number>();
 
   /** conversationId → 正在驱动它的看板任务 id（由 assignment 的 run 阶段登记，见 `markTaskDriver`）。 */
   private readonly taskDriver = new Map<string, string>();
@@ -633,6 +660,11 @@ export class WorkService {
     /** The round's submission id, or `cancelled` when the whole task was cancelled. */
     round: string;
     outcome: { status: 'done' | 'unanswered'; reason?: string } | 'cancelled';
+    /**
+     * This wake-up repairs a receipt that was never written (D112). The body says so, so neither the executor nor a
+     * reader of the transcript mistakes it for a round that ended just now.
+     */
+    backfill?: boolean;
   }): Promise<boolean> {
     const task = this.deps.db.getTask(input.taskId);
     if (!task) return false;
@@ -645,7 +677,8 @@ export class WorkService {
         : input.outcome.status === 'done'
           ? '这一轮：已完成。'
           : `这一轮：未完成${input.outcome.reason ? `（${input.outcome.reason}）` : ''}。`;
-    const text = `${header}\n${body}\n这不是整个任务的结果：你自己验收。满意就回复派活方（发起这个任务的人）；不满意就继续迭代，或用 message_task 给同一任务再开一轮。`;
+    const marker = input.backfill ? '（回执丢失，补发）' : '';
+    const text = `${header}${marker}\n${body}\n这不是整个任务的结果：你自己验收。满意就回复派活方（发起这个任务的人）；不满意就继续迭代，或用 message_task 给同一任务再开一轮。`;
     await conversation.submit(
       {
         type: 'input',
@@ -671,9 +704,82 @@ export class WorkService {
   }
 
   /**
-   * Remember which change is currently waiting to be executed (D55). Internal plumbing between two `message_task`
-   * calls: no text, tool result or UI reads it.
+   * Background rounds of `taskId` that ended and whose wake-up was never written (D112).
+   *
+   * The `awaiting` phase used to look at **one** cell — `worker_round_submission`, i.e. the *last* round the row was
+   * told about. Two `continue_in_background` calls in the same turn used to race the round counter, open two worker
+   * conversations and both use round 1; the row could only remember the second, so the first conversation's ending
+   * never produced a `workerdone:` event and the executor waited forever. This walks what actually exists instead:
+   * every worker conversation the harness task owns, every round spec admitted into it (`worker:<task>:<round>`, bounded
+   * by the round cap), and whether the matching `workerdone:` request id is already in the executor's dm. The request
+   * id stays the idempotency key, so "already announced" is the base's own answer — no new column, no migration.
+   *
+   * A round this platform has known about unannounced for {@link UNANNOUNCED_WARN_MS} is logged as a lost receipt:
+   * that is the alarm for "nobody was ever going to tell the executor", and it is why the age is measured rather than
+   * assumed. The clock starts when this process first saw the round (nothing durable records when a submission
+   * settled), so a restart resets it; the backfill below is what actually repairs the loss.
    */
+  async unannouncedWorkerRounds(input: {
+    taskId: string;
+    /** The harness task id: the owner edge that names this task's worker conversations. */
+    runtimeTaskId: number;
+    /** Workers named by the row/checkpoint, in case the owner edge is gone (a legacy or re-created row). */
+    extraWorkerConversationIds?: readonly (string | undefined)[];
+  }): Promise<UnannouncedRound[]> {
+    const task = this.deps.db.getTask(input.taskId);
+    if (!task || TERMINAL_TASK_STATUSES.includes(task.status)) return [];
+    const execConversation = conversationIdOf(task.conversationId ?? '');
+    const owned = await this.deps.harness().commit(
+      async (tx) =>
+        (await tx.scanConversations({ ownerTaskId: input.runtimeTaskId as never }, 50)).items.map((record) =>
+          String(record.id),
+        ),
+      ctx,
+    );
+    const workers = [
+      ...new Set([...owned, ...(input.extraWorkerConversationIds ?? []).filter((id): id is string => Boolean(id))]),
+    ];
+    const found = await this.deps.harness().commit(async (tx) => {
+      const rounds: { workerConversationId: string; round: string; outcome: RoundOutcome }[] = [];
+      for (const worker of workers) {
+        const workerKey = conversationIdOf(worker);
+        for (let round = 1; round <= MAX_BACKGROUND_ROUNDS; round += 1) {
+          const submission = await tx.submissionByRequest(workerKey, workerSpecRequestId(input.taskId, round));
+          if (!submission || submission.type !== 'input') continue;
+          if (submission.status !== 'done' && submission.status !== 'unanswered') continue;
+          const roundId = String(submission.id);
+          const announced = await tx.submissionByRequest(execConversation, workerDoneRequestId(worker, roundId));
+          if (announced) continue;
+          rounds.push({
+            workerConversationId: worker,
+            round: roundId,
+            outcome:
+              submission.status === 'done'
+                ? { status: 'done' }
+                : { status: 'unanswered', reason: submission.reason },
+          });
+        }
+      }
+      return rounds;
+    }, ctx);
+
+    const now = Date.now();
+    const missed = found.map((entry) => {
+      const key = `${entry.workerConversationId}:${entry.round}`;
+      const since = this.unannouncedSince.get(key) ?? now;
+      this.unannouncedSince.set(key, since);
+      return { ...entry, ageMs: now - since };
+    });
+    for (const round of missed) {
+      if (round.ageMs < UNANNOUNCED_WARN_MS) continue;
+      log.warn(
+        `任务 #${input.taskId} 的后台轮 ${round.round} 已终态（${round.outcome.status}）仍有 ${Math.round(round.ageMs / 1000)}s 没有 workerdone 事件：` +
+          `worker=${round.workerConversationId}`,
+      );
+    }
+    return missed;
+  }
+
   private recordPendingChange(taskId: string, token: string): void {
     const board = this.deps.db.getTask(taskId);
     if (!board || TERMINAL_TASK_STATUSES.includes(board.status)) return;

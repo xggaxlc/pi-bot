@@ -47,6 +47,7 @@ import { EventBus } from './events.js';
 import { SchedulerService, type CreateScheduledTaskInput, type UpdateScheduledTaskPatch } from './scheduler.js';
 import { EnvironmentsPool } from './environments-pool.js';
 import { createSelfRunTask, WorkService } from './work.js';
+import type { UnannouncedRound } from './work.js';
 import { conversationIdOf, conversationKey, entryIdOf } from './ids.js';
 import { ModelManager } from './models.js';
 import type { PluginServices } from './services.js';
@@ -645,6 +646,9 @@ export class Platform {
       cancelWorker: (input) => platform.cancelWorker(input),
       workerRounds: (taskId) => platform.workerRounds(taskId),
       bumpWorkerRounds: (taskId) => platform.bumpWorkerRounds(taskId),
+      claimWorkerRound: (taskId, max) => platform.db.claimWorkerRound(taskId, max),
+      releaseWorkerRound: (taskId, round) => platform.db.releaseWorkerRound(taskId, round),
+      unannouncedWorkerRounds: (input) => platform.unannouncedWorkerRounds(input),
       setWorkerRound: (taskId, submissionId) => platform.setWorkerRound(taskId, submissionId),
       workerRound: (taskId) => platform.workerRound(taskId),
       taskRoundOutcome: (submissionId) => platform.taskRoundOutcome(submissionId),
@@ -1827,6 +1831,15 @@ export class Platform {
     return this.db.workerRound(taskId);
   }
 
+  /** Background rounds that ended without a wake-up ever being written (D112). `WorkService` owns the audit. */
+  unannouncedWorkerRounds(input: {
+    taskId: string;
+    runtimeTaskId: number;
+    extraWorkerConversationIds?: readonly (string | undefined)[];
+  }): Promise<UnannouncedRound[]> {
+    return this.work.unannouncedWorkerRounds(input);
+  }
+
   /** How one submission ended — the fact `worker-done` reports (D57). */
   async taskRoundOutcome(submissionId: string): Promise<{ status: 'done' | 'unanswered'; reason?: string } | undefined> {
     const submission = await this.harness.submission(Number(submissionId) as never, ctx);
@@ -1843,6 +1856,7 @@ export class Platform {
     workerConversationId: string;
     round: string;
     outcome: { status: 'done' | 'unanswered'; reason?: string } | 'cancelled';
+    backfill?: boolean;
   }): Promise<boolean> {
     return this.work.postWorkerDone(input);
   }
