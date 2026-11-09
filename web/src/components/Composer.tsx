@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { SendMode } from '../types';
 import { FILE_ACCEPT, PASTE_FILE_CHARS, pasteFileName } from '../lib/attachments';
+import { draftStorageKey, readDraft, writeDraft } from '../lib/drafts';
 import { Plus, Send, Square } from 'lucide-react';
 import { Hint } from './Tooltip';
 
@@ -96,6 +97,11 @@ interface ComposerProps {
   /** 待发附件列表与模型选择器由 ChatArea 渲染后插进来：它们的状态不搬进本组件，输入时也就不会重渲染。 */
   attachments?: React.ReactNode;
   modelSelector?: React.ReactNode;
+  /**
+   * 当前 Bot 的 id。草稿按它分开存（`pibot:draft:<botId>`），切换 Bot 不会把上一个 Bot 的草稿带过去。
+   * 没有 activeBot 时为空：文字只留在内存里，发送按钮不可用，行为与旧实现一致。
+   */
+  draftKey?: string;
 }
 
 /**
@@ -114,8 +120,15 @@ export const Composer: React.FC<ComposerProps> = ({
   onAbort,
   attachments,
   modelSelector,
+  draftKey,
 }) => {
-  const [text, setText] = useState('');
+  const [text, setText] = useState(() => readDraft(draftKey));
+  // 记住当前 `text` 属于哪个 Bot。ChatInputBar 不会随 Bot 切换卸载，所以草稿必须显式换手。
+  const currentKeyRef = useRef<string | undefined>(draftKey);
+  const textRef = useRef(text);
+  textRef.current = text;
+  // 切换草稿 / 首次挂载后要按内容重算一次高度（长草稿不能显示成单行，空草稿不能撑高）。
+  const measureAfterSwapRef = useRef(true);
   const [dragging, setDragging] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -137,6 +150,39 @@ export const Composer: React.FC<ComposerProps> = ({
     if (textareaRef.current) textareaRef.current.style.height = `${MIN_HEIGHT}px`;
   };
 
+  /** 同步量一次高度（切换草稿时用：不能等下一帧，否则新草稿会先以单行高度闪一下）。 */
+  const measureHeightNow = () => {
+    if (frameRef.current !== null) {
+      cancelAnimationFrame(frameRef.current);
+      frameRef.current = null;
+    }
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(Math.max(el.scrollHeight, MIN_HEIGHT), MAX_HEIGHT)}px`;
+  };
+
+  // 换了 Bot：先把当前文字落到旧 key，再载入新 key 的草稿。layout effect 在绘制前跑，界面上不会闪旧草稿。
+  useLayoutEffect(() => {
+    const previous = currentKeyRef.current;
+    if (previous === draftKey) return;
+    currentKeyRef.current = draftKey;
+    const pending = textRef.current;
+    writeDraft(previous, pending);
+    const restored = readDraft(draftKey);
+    // 无 activeBot 时打的字没有 key 可存：切到有 Bot 的输入框时别把它吞掉（新 Bot 无草稿才沿用）。
+    const previousHadStorage = draftStorageKey(previous) !== null;
+    measureAfterSwapRef.current = true;
+    setText(!previousHadStorage && restored === '' ? pending : restored);
+  }, [draftKey]);
+
+  // 只在「换过草稿 / 首挂载」时同步量一次高度；平常按键走 adjustHeight 的 rAF 合并，这里直接返回。
+  useLayoutEffect(() => {
+    if (!measureAfterSwapRef.current) return;
+    measureAfterSwapRef.current = false;
+    measureHeightNow();
+  }, [text]);
+
   const adjustHeight = () => {
     if (frameRef.current !== null) return;
     frameRef.current = requestAnimationFrame(() => {
@@ -150,7 +196,10 @@ export const Composer: React.FC<ComposerProps> = ({
   };
 
   const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    setText(e.target.value);
+    const value = e.target.value;
+    setText(value);
+    // 边打边存：草稿要能扛住刷新，不能只在切 Bot 时才落盘。
+    writeDraft(draftKey, value);
     adjustHeight();
   };
 
@@ -159,11 +208,17 @@ export const Composer: React.FC<ComposerProps> = ({
   const submit = async (mode?: SendMode) => {
     const trimmed = text.trim();
     if ((!trimmed && pendingCount === 0) || sending || disabled) return;
+    // 记住这条消息属于哪个 Bot：发送期间用户可能已经切走。
+    const submittedKey = draftKey;
     try {
       await onSend(trimmed, mode);
-      // 只有发出去了才清空；失败时文本留着，用户直接重试即可。
-      setText('');
-      resetHeight();
+      // 发出去了就把该 Bot 的草稿删掉，刷新后不会再冒出来。失败时文本留着，用户直接重试即可。
+      writeDraft(submittedKey, '');
+      // 已经切到别的 Bot 时输入框里是新 Bot 的文字/草稿，不能顺手清掉。
+      if (currentKeyRef.current === submittedKey) {
+        setText('');
+        resetHeight();
+      }
     } catch {
       // 上层已把附件恢复回来，这里只需保住文本。
     }
