@@ -53,8 +53,8 @@ pi-bot/                               # 核心源码仓
 │   ├── plugins/                      # 扩展能力插件（remote-tools, mcp, memory, skills, schedule, security）
 │   ├── memory/                       # 记忆引擎与 SQLite FTS5 数据库
 │   └── server.ts                     # Hono HTTP API + SSE 事件流推流服务
-├── test/                             # 自动化测试套件（335+ 项全绿单元测试）
-└── scripts/                          # 发布与运维脚本（release.sh 零宕机热重载）
+├── test/                             # 自动化测试套件（440+ 项全绿单元测试）
+└── scripts/                          # 运维脚本（dev-env.sh / setup-live-worktree.sh；release.sh 是 macOS launchd 遗留，Linux 生产用 `pi-bot update`）
 
 ~/.pi-bot/                            # 运行时数据目录（与代码仓物理隔离，支持 PI_BOT_DATA 自定义）
 ├── bot.db / runtime.db / memory.db   # 智能体元数据、Durable 运行时状态、记忆与检索数据库
@@ -171,7 +171,7 @@ pi-bot restart                        # 重启服务进程
 
 ## 🔒 安全与隔离规范
 
-1. **生产实例物理隔离**：Live 生产实例运行于专用目录 `/Users/duwei/MyProject/pi-bot-master-run`，端口 `3210`，由 `launchd`（`com.pibot.live`）常驻守护；日常开发在工作区分支执行，禁止在主工作区直接启动生产服务。
+1. **生产实例与开发环境物理隔离**：生产实例运行于独立代码目录（如 `/home/duwei/pi-bot`），端口 `3210`，Linux 下由 systemd 用户级 `pi-bot.service` 托管（macOS 下为 launchd `com.pibot.live`），数据目录 `~/.pi-bot`。**生产目录只读**：日常开发在独立机器/工作区进行（当前为 jp-arm 的 `~/pi-bot-dev`，见 `docs/dev-workflow.md`），禁止在生产目录改代码、跑构建或启动服务；发布只走 `pi-bot update`（ff-only 拉取 → typecheck → build:web → 重启 → `/health` 探活 30s）。
 2. **最高安全红线 5（真实主机保护）**：开发与自动化测试严禁向用户 `~/.ssh/config` 中的真实生产主机发起未授权网络连接，研发与测试一律采用本地纯 Mock 夹具。
 3. **远端沙箱越权拦截**：专用远程工具（`remote_*`）执行路径被物理锁死在配置的 `cwd` 目录之下，任何绝对或相对越界访问直接抛错阻断。
 4. **密钥防泄漏与脱敏**：私钥明文绝不写入配置、绝不注入模型提示词；所有 SSH 错误回显与日志均自动清洗物理文件路径。

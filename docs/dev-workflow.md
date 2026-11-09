@@ -87,6 +87,32 @@ gh pr merge <num> --squash --delete-branch
 7. 不要在 PR 里顺手改无关代码。
 8. **依赖安装一律用 `npm ci`，不要用 `npm install`**：npm 11 的 `npm install` 会把 `package-lock.json` 顶层的 `"version"` 从 `1.0.0` 刷成 `package.json` 的版本号（两个 lock 都是），工作区因此变脏；`npm ci` 实测不会改动 lock。只有新增/升级依赖时才用 `npm install <pkg>`，并把它改动的 lock 一起提交。bump 版本时顺手把两个 lock 的 `"version"` 字段对齐（`package.json` 的版本），一次做对，避免之后每次安装都产生噪音。
 
+## 3.2 并行开发：一个任务一个 worktree
+
+**默认每个任务开一个独立 worktree**，不要共用 `/home/ubuntu/pi-bot-dev`。共用工作区会互相踩分支、`npm ci` 会打断别人正在跑的测试、切分支会把别人的改动一起带走。
+
+```bash
+cd /home/ubuntu/pi-bot-dev && git fetch --all --prune
+git worktree add /home/ubuntu/pi-bot-wt/<slug> -b feat/<slug> origin/master
+cd /home/ubuntu/pi-bot-wt/<slug> && npm ci && (cd web && npm ci)
+```
+
+同一台机上资源必须唯一，开工前先确认：
+
+| 用途 | 代码路径 | 数据目录 | 端口 |
+| --- | --- | --- | --- |
+| 生产 | 生产机 `/home/duwei/pi-bot` | `~/.pi-bot` | `3210` |
+| 常驻 dev 实例 | `/home/ubuntu/pi-bot-dev` | `/home/ubuntu/pi-bot-dev-data` | `3211` |
+| QA 验收 | `/home/ubuntu/pi-bot-verify` | `/home/ubuntu/pi-bot-verify-data` | `3212` |
+| 并行开发任务 | `/home/ubuntu/pi-bot-wt/<slug>` | `/home/ubuntu/pi-bot-wt-data/<slug>` | `3213` 起递增，先 `ss -ltn` 确认空闲 |
+
+约定：
+
+- 一个 worktree 只服务一个分支/一个任务；分支合并后 `git worktree remove /home/ubuntu/pi-bot-wt/<slug>`（先确认里面没有未提交改动）。
+- 开工回执里写清**分支名 / worktree 路径 / 数据目录 / 端口**，避免两条线撞车。
+- 同时在跑的任务超过 4 条先跟 PM 报一声（jp-arm 是 4 核 / 23G，全量测试单条就占满一核 2 分钟）。
+- 收工必须 kill 掉自己起的实例、释放端口；数据目录可以留，但不要在里面存唯一副本。
+
 ## 3.5 PR 验收套路（Tester 与 PM 都按这个来）
 
 验收**不看 master、不在 dev 工作区切分支**，用独立 worktree + 独立数据 + 独立端口：

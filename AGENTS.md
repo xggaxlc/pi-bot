@@ -134,7 +134,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 1. **分支开发**：
    - 所有新需求、功能演进或 Bug 修复，一律在独立特性分支 `feat/<name>` 或 `fix/<name>` 上开发；
-   - 必须在独立分支上开发（`git checkout -b feat/<name> origin/master`），严禁直接在 `master` 上修改；需要并行多条线时在 jp-arm 上用 `git worktree add` 开隔离目录，不要在同一工作区切来切去。
+   - **默认一个任务一个 worktree**：`git worktree add /home/ubuntu/pi-bot-wt/<slug> -b feat/<name> origin/master`，各自 `npm ci`、独立数据目录、独立端口（分配表见 `docs/dev-workflow.md` §3.2）。严禁在 `master` 上直接改；也不要在共用工作区 `/home/ubuntu/pi-bot-dev` 里切来切去——那是常驻 dev 实例的地方，只用来跑当前主线或做快速验证。
 2. **提 PR 与 Review 验收**：
    - Dev 完成改动后，在本地通过双通道 typecheck（`npm run typecheck` 与 `cd web && npx tsc --noEmit`），提交 commit 并 push 到 GitHub；
    - 创建 Pull Request（PR）；
