@@ -2281,3 +2281,26 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **`BotHandoffBanner` 不属这一类**：它只为 `role: 'note'` 和 `assign_task`/`delegate_task` 的 tool entry 渲染（`DISPATCH_TOOLS`），worker-round 回执是 `role: 'bot-message'`，在更早的分支就返回了，走不到它。而它在语义上始终是「我把活派给了另一个 Bot」——`assignTask` 明确拒绝派给自己（`不能把任务派给自己`，有既有用例），所以它的「已发消息给」永远指向别人，不需要改。
 - **测试**：`test/receipt-wording.test.ts` 断**判别函数的返回值**（`classifyBotMessage` → kind、`describeBotMessage` → lead/tail/peerName、`describeBotMessageTitle` → 标题字符串），并钉住「同样的正文、没有 `notice` → 按普通消息处理」（证明没有回退成文案匹配）。`test/worker-done.test.ts` 新增/补充断言：真实 `postWorkerDone` 写出的回执经 `platform.transcript` 读回后带 `notice: 'worker-round'`、`roundStatus`（done / unanswered / cancelled），且 `direction: 'request'`、`taskId`、`from === to === 执行方` 不变。
 - **回滚**：revert 本 PR。旧回执（无 `notice`）按普通消息渲染，即用户报告的歧义文案。
+
+### D124. Spec 折叠不是「排版不好看」而是从来没生效：`line-clamp` 对 Markdown 的块级内容无效，改用 `max-height`
+
+- **日期**：2026-11-09
+- **现象**：「任务执行」弹窗的 Spec（执行目标）区有「展开查看完整目标 ∨」，点下去只有按钮文字变成「收起目标说明」，正文高度一动不动。
+- **实测（真浏览器，CDP 量，先证伪再改）**：jp-arm `/usr/bin/google-chrome` headless，打开 3233 上的真实例、点侧边栏 SpecCaller、点任务卡 `tmw9fszw02ut`（spec 586 字符，含代码块）：
+  - 收起态：外层盒子 `height 541.3px`、`scrollHeight 541`、`clientHeight 541`（**没有裁掉任何东西**）、`computed display: flow-root`、`-webkit-line-clamp: 6`、`max-height: none`。
+  - 点「展开查看完整目标」后：`height 541.3px`、`-webkit-line-clamp: none`。**差值 0px**。
+  - 也就是说 Tailwind 的 `.line-clamp-6 { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:6 }` 规则确实匹配上了元素（`document.styleSheets` 里能查到、无更高优先级覆盖），但主体是 Markdown 渲染的**块级**内容（`div.prose` / `p` / `pre`），`-webkit-line-clamp` 只数**行盒**：Chromium 把这种盒子 blockify 成 `flow-root`，钳位彻底失效。病根不是"参数调小了"，是这条 CSS 在这个 DOM 结构下**永远不会生效**。
+  - 附带发现：按钮的显示条件是 `view.spec.length > 280`（字符数），与渲染高度毫无关系——所以即便钳位生效，也会出现"按钮在、点了没变化"或"内容截断了却没有按钮"。
+- **修法**：
+  - 折叠用真实的 `max-height`（`SPEC_COLLAPSED_MAX_PX = 160`，约 8 行 `text-xs`）＋ `overflow-hidden`：`style={specExpanded ? undefined : { maxHeight: SPEC_COLLAPSED_MAX_PX }}`。高度限制与内容是行内还是块级无关。
+  - 折叠时叠一层底部渐变（`pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-white …`）暗示"下面还有"，且不挡点击。
+  - 按钮判据改成**测出来的溢出**：`element.scrollHeight > element.clientHeight + 1`，用 `useLayoutEffect` + `ResizeObserver` 在收起态量（展开态不量，否则 `specOverflows` 翻 false 会把「收起」按钮当场弄没）。测不到（首帧 / 无 `ResizeObserver`）时 `specOverflows === null` → **显示**按钮：多一次点击比"内容被藏起来且没有控件"轻。删掉 `spec.length > 280` 粗筛——长度不是高度。
+  - 逻辑抽成 `web/src/lib/specCollapse.ts`（`SPEC_COLLAPSED_MAX_PX` + `specToggleVisible(overflows)`），组件只做测量和渲染。
+- **有意义的坑（浏览器复验抓到我自己写的 bug）**：第一版把 `useLayoutEffect` 放在 `if (!task || !current) return null;` **之后**，于是弹窗未选中任务时 hook 数量不同 → React #310（`Rendered more hooks than during the previous render`），整个弹窗白屏。现已挪到早退之前（deps 用 `entries`，`view.spec` 由它派生），并在用例里钉住「hook 必须在早退之前」。这类问题 typecheck 和纯函数用例都不会响，只有真渲染才炸。
+- **验证**：
+  - 改后同样路径复量：收起态 `body height 160px / scrollHeight 541 / clientHeight 160 / maxHeight 160px`、渐变在 → 点展开 → `body height 541.3px / maxHeight none`、渐变消失。**差值 381.3px**，可感知；控制台无 error。
+  - 短 spec 反例（另一条 39 字符的任务 `tmw9g2ado0gy`）：`hasToggle: false`，正文 21.9px、无渐变——不溢出就不给按钮。
+  - `test/spec-collapse.test.ts`：纯函数三态 + 源码不变量（`className` 里不得再出现 `line-clamp`、必须用 inline `maxHeight`、判据必须是 `specToggleVisible(specOverflows)` 而不是 `view.spec.length`、测量式 `scrollHeight > clientHeight + 1`、hook 在早退之前、渐变带 `pointer-events-none`）。反向验证：把组件改回 `line-clamp-6` + `spec.length > 280`，该用例立刻红。
+  - 门禁：`npm run typecheck`、`cd web && npx tsc --noEmit`、`npm test`（640 pass，基线 637）、`vite build --outDir /tmp/spec-collapse-build --emptyOutDir`。
+- **为什么不能纯函数测「高度确实被限制」**：`max-height` 是否生效取决于真实布局（字体、宽度、Markdown 结构），jsdom 不跑排版，量出来恒为 0。所以纯函数只测判据与不变量，钳位本身靠上面 CDP 的实测数字背书。
+- **回滚**：revert 本 PR，回到 `line-clamp` + 字符数判据，即用户报告的"点了没变化"。
