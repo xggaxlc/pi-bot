@@ -84,7 +84,37 @@ gh pr merge <num> --squash --delete-branch
 
 5. CI（`.github/workflows/ci.yml`）在 PR 与 master push 上跑：`npm ci`（根 + web）→ `npm run typecheck` → `npm test`，runner 是 `ubuntu-latest`(x86_64)，同分支新提交会取消旧运行，单次超时 15 分钟。
 6. 谁写的代码谁不自己合并：由 PM / 代码负责人合并，Tester 的验收结论贴在 PR 上。
-7. 不要在 PR 里顺手改无关代码；不要提交 lockfile 的无关抖动（`version` 字段之类）。
+7. 不要在 PR 里顺手改无关代码。
+8. **依赖安装一律用 `npm ci`，不要用 `npm install`**：npm 11 的 `npm install` 会把 `package-lock.json` 顶层的 `"version"` 从 `1.0.0` 刷成 `package.json` 的版本号（两个 lock 都是），工作区因此变脏；`npm ci` 实测不会改动 lock。只有新增/升级依赖时才用 `npm install <pkg>`，并把它改动的 lock 一起提交。bump 版本时顺手把两个 lock 的 `"version"` 字段对齐（`package.json` 的版本），一次做对，避免之后每次安装都产生噪音。
+
+## 3.5 PR 验收套路（Tester 与 PM 都按这个来）
+
+验收**不看 master、不在 dev 工作区切分支**，用独立 worktree + 独立数据 + 独立端口：
+
+```bash
+# 1. 从最新 master 建验收 worktree（只读用途，不要在里面开发）
+cd /home/ubuntu/pi-bot-dev
+git fetch --all --prune
+git worktree add /home/ubuntu/pi-bot-verify origin/<pr-branch>
+
+# 2. 装依赖（npm ci，不写 lock）
+cd /home/ubuntu/pi-bot-verify && npm ci && (cd web && npm ci)
+
+# 3. 起隔离实例：独立数据 + 3212 端口（避开 dev 的 3211 和生产 3210）
+PI_BOT_PORT=3212 PI_BOT_DATA=/home/ubuntu/pi-bot-verify-data npm run dev
+
+# 4. 跑门禁（三条都跑）
+npm run typecheck && (cd web && npx tsc --noEmit) && npm test
+
+# 5. 探活与收尾
+curl -s http://localhost:3212/health   # 期望 {"status":"ok",...}
+# 验收完 kill 进程、释放端口；worktree 可保留，但不要在里面积累改动
+```
+
+要点：
+- 数据目录必须是独立的 `pi-bot-verify-data`，需要造脏数据/老形态数据时复制副本再改，**不动** `pi-bot-dev-data` 原件。
+- 兼容性验收用 `md5sum` 记录 yaml 前后指纹，确认「只读不写回」：除用户实际操作过的 bot/分组外，文件不得变化。
+- 验收结论（PASS/FAIL + 命令与输出证据）贴在 PR 上，不写在别处。
 
 ## 4. Release 规范
 
@@ -105,4 +135,4 @@ gh pr merge <num> --squash --delete-branch
 4. 重启守护进程
 5. 轮询 `:3210/health` 最多 30 秒做探活
 
-失败即中止，不会留下半更新状态；探活失败就回滚到上一个 tag 再排查。开发机上**不要**执行任何一条生产发布动作。
+失败即中止，不会留下半更新状态。**注意：`pi-bot update` 不做自动回滚**——探活失败时进程保持在新代码上（或已由 systemd 拉起），需要人工判断：`git log --oneline -5` 定位、`git reset --hard <上一个 tag>` 回到已知良好提交、再跑一次 `pi-bot update`（或直接重启服务）并复核 `/health`。开发机上**不要**执行任何一条生产发布动作。

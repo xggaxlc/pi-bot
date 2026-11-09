@@ -28,7 +28,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 ## 3. 红线（违反会直接让用户失联）
 
-0. **live 实例从独立目录运行**：`/Users/duwei/MyProject/pi-bot-master-run`（只跑已提交的 commit），端口 3210，数据 `~/.pi-bot`。**不要在工作区 `/Users/duwei/MyProject/pi-bot` 里启动服务** —— 工作区经常有未提交的半成品，曾因一个编译错误把 live 打挂、用户失联。
+0. **生产目录只读**：生产实例跑在本机 Linux 的 `/home/duwei/pi-bot`，由 systemd 用户级 `pi-bot.service` 托管（`node --import tsx src/server.ts`，**无 watch**），端口 3210，数据 `PI_BOT_DATA=/home/duwei/.pi-bot`。**不要在生产目录改代码、跑 `build:web`、`npm install`、git commit** —— 它必须保持 `git status` 干净，否则 `pi-bot update` 的 `merge --ff-only` 会失败、发布通道被堵死。开发一律在 jp-arm 的 `/home/ubuntu/pi-bot-dev`（见 `docs/dev-workflow.md`）。
    让改动生效的方式：提交 + push → 在 live 目录 `git pull` → `npm run build:web` → 重启 live。
 
 1. **不要碰正在运行的 `localhost:3210` 实例**：不 kill、不重启、不改它的数据目录。
@@ -112,18 +112,21 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 | 坑 | 现象 | 处理 |
 |---|---|---|
-| `tsx watch` 会随 `src/**` 变化重启 live | 打断正在跑的任务、对话断线 | live 应改为无 watch 或独立 worktree；改动先提交再重启 |
+| 在开发机上把实例指到生产 | 改动/脏数据直抵用户，或 `npm run dev`（tsx watch）反复重载打断对话 | 开发实例必须显式指定 `PI_BOT_PORT`（3211/3212）与独立 `PI_BOT_DATA`，前端 dev 必须 `VITE_API_TARGET` 指到自己的端口 |
 | 移动端 `/tmp` 图片审批 | 12 次 expired 死循环 | 见 §3.3 |
 | 撞 `turn_limit` | 任务"未产出结果"但代码已改完 | 用 continue 续跑，别重派 |
 | 前端 typecheck 盲区 | 根 `typecheck` 不覆盖 `web/` | 两条都跑 |
 | **猜底座 API** | 写了 `harness.submissionByRequest`（不存在）→ 编译失败 → live 崩溃、用户失联 | 涉及 pi-durable 的 API，**先读 `node_modules/@earendil-works/pi-durable/dist/**/*.d.ts` 确认签名**，再写代码 |
-| 在工作区启动服务 | 未提交半成品被打挂 | 见 §3.0：live 只从 `pi-bot-master-run` 跑已提交 commit |
+| 在生产目录里跑构建或起服务 | `build:web` 的 `emptyOutDir` 清空 `public/` → 用户刷新白屏；脏工作区堵死 ff-only 发布 | 构建验证一律 `--outDir /tmp/...`；生产目录只读，服务只由 systemd 托管 |
 | 构建产物残留 | `public/assets` 堆积旧 hash | `emptyOutDir: true` 已处理 |
 | **老会话缺 `app.thread` 文档** | 早于 `conversationCreated` 钩子的会话没有该 doc → `liveFrom()` 取不到 `botId` → `contextWindow` 为 `undefined` → 前端上下文圆环整块不渲染 | 已有两层防护：`ThreadService.botIdOf()` 同步兜底（缓存由 `threads()` 填）+ 启动时 `backfillThreadDocs()` 幂等补写。**以后再加会话级文档，必须同时给同步兜底与启动补写**，否则老会话会静默缺字段 |
 | **team 概念已移除** | 代码里没有 `TeamConfig` / `bot.team` / `teamId`；老数据在启动时一次性清理（`groups.yaml` 的 `teams` 段、`bot.yaml` 的 `team` 键、`plugins.json` 的 `team-comm` 键 → 备份后删除/改名；`tasks`/`approvals` 的 `team_id` 列 DROP；`app.thread` 老文档的 `teamId` 忽略不读） | 新代码**不得再引入 team**；别为老字段写 fallback（见 §9、D22–D24） |
 | **Radix `asChild` 里包了普通 FC** | 菜单点不开、键盘不可用、`aria-expanded` / `ref` 全丢（`Hint` 不会透传） | 子元素必须是真实 DOM 或 `forwardRef` 组件；`Hint` 只能放**外层**（见 D35） |
 | **出站搜索不带浏览器 UA** | DDG 直接回 202 空页，搜索看起来「没结果」 | 一律带浏览器 UA；`202` 优先按拦截处理，别当成「没有结果」 |
 | **消息没有 `data.at` 时用读取时刻补 `ts`** | 时间线乱序、翻页抖动、同一会话两次读取顺序不同 | 缺 `at` → `ts = 0`；排序与游标一律用 `seq`，**不许**用 `Date.now()` 回填 |
+| **`npm install` 刷脏 lockfile** | npm 11 把两个 `package-lock.json` 顶层的 `"version"` 从 `1.0.0` 刷成 `package.json` 的版本号 → 工作区变脏 → 生产目录 `pi-bot update` 的 `merge --ff-only` 直接失败 | 装依赖一律 `npm ci`（实测不改 lock）；只有增删依赖才用 `npm install <pkg>` 并提交 lock；bump 版本时顺手对齐两个 lock 的 `"version"` |
+| **共用工作区里跑依赖安装** | `npm ci` 会删/重建整个 `node_modules`，同一台机上正在跑的 `npm test` 立刻 `Cannot find module` 批量全红（实际踩过：jp-arm 上 444 tests 跑到一半被打断） | 装依赖前先确认没人在这台机的工作区跑测试；能开 worktree 就在自己 worktree 里装。被干扰的中断不计 FAIL，但必须避开窗口重跑确认 |
+| **在生产目录里开发** | 生产目录出现未提交改动 → `pi-bot update` 的 ff-only merge 失败、发布通道被堵 | 开发只在 jp-arm 的 `/home/ubuntu/pi-bot-dev` 做；生产目录 `/home/duwei/pi-bot` 只读，`git status` 必须干净 |
 
 ## 8. 工作流与提交节奏（v0.1.0 起全面升级为 PR 驱动）
 
@@ -131,14 +134,14 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 1. **分支开发**：
    - 所有新需求、功能演进或 Bug 修复，一律在独立特性分支 `feat/<name>` 或 `fix/<name>` 上开发；
-   - 必须在独立隔离的 worktree 中执行（如 `.worktrees/<name>`），严禁直接在 `master` 工作区修改代码。
+   - 必须在独立分支上开发（`git checkout -b feat/<name> origin/master`），严禁直接在 `master` 上修改；需要并行多条线时在 jp-arm 上用 `git worktree add` 开隔离目录，不要在同一工作区切来切去。
 2. **提 PR 与 Review 验收**：
    - Dev 完成改动后，在本地通过双通道 typecheck（`npm run typecheck` 与 `cd web && npx tsc --noEmit`），提交 commit 并 push 到 GitHub；
    - 创建 Pull Request（PR）；
    - 由 Tester 针对 PR 的提交冻结快照进行独立代码审查与全量自动化测试（`npm test`）；
 3. **合并入主线（谁写谁不自己合并）**：
    - 验收通过后，由 PM 或代码负责人执行合并入 `master`（Squash / Rebase / Fast-Forward）；
-   - 合并后通过 `scripts/release.sh --detach` 平滑热重载更新生产 Live 实例（端口 `:3210`）。
+   - 合并后由 PM 在**生产机**上执行 `pi-bot update` 平滑升级（ff-only 拉 master → typecheck → build:web → 重启守护进程 → `:3210/health` 探活 30s）；`scripts/release.sh` 是 macOS/launchd 时代的遗留脚本（`launchctl kickstart` + `pi-bot-master-run` live worktree），**Linux + systemd 生产不适用**，不要在生产机上跑它。
 4. **阶段发版（GitHub Release）**：
    - 日常 bug 修复与体验优化记录在 commit 中，不频繁打 tag；
    - 当完成一个完整模块或阶段性里程碑时，在 GitHub 私有仓库打 Tag（如 `v0.1.1`、`v0.2.0`）并发布正式 Release Notes。
@@ -147,3 +150,5 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 ## 9. 开发原则：不留兼容层
 
 开发阶段（用户明确）：**旧字段直接删、旧数据一次性迁移（迁移前备份），不要为「旧 bundle / 旧数据还能跑」写 fallback。** 提交前 grep 确认没有遗留的兼容分支（见 DECISIONS D24）。
+
+边界澄清：本节约束的是**代码**——不为旧数据写兼容分支。它**不**要求主动删除用户数据。功能下线后残留的旧数据（例如 `settings.yaml` 里已废弃的 key）按需求方口径处理：本次 `bot.primary` 的口径是「静默忽略、不迁移、不删除、不写回、不告警」，且不得因保存其他设置而被动抹掉。是否清理老数据由需求方决定，不由开发自行加清理逻辑。
