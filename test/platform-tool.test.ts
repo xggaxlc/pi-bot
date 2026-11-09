@@ -213,6 +213,7 @@ test('capability auto-reflection and rigid behavior guidelines in instructions',
 
   // 3. Injected rigid behavior guidelines
   assert.ok(instructions.includes(RIGID_BEHAVIOR_GUIDELINES));
-  assert.ok(instructions.includes('严禁使用 bash 或 read 翻读系统源码'));
+  assert.ok(instructions.includes('可以读平台源码来搞清楚行为'));
+  assert.ok(instructions.includes('不要私自修改系统数据目录'));
   assert.ok(instructions.includes('遇到建 Bot 或分组调用 platform'));
 });

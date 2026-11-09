@@ -345,7 +345,8 @@ export function createBotCommPlugin(services: PluginServices) {
     name: 'finish_task',
     description:
       'Declare this task finished and send the result to whoever delegated it. This is the only way a task that moved its work into the background can end: without it nothing is reported back.\n\n' +
-      'summary is the receipt the delegator reads — write the conclusion, how it was verified, and what is left. Use status=failed when the work did not succeed.\n\n' +
+      'summary is the receipt the delegator reads — write the conclusion, what you actually ran and what it showed, and what is left. Use status=failed when the work did not succeed.\n\n' +
+      'Do not re-run the whole gate just to "accept" your own work: the tester bot owns independent acceptance. Report the evidence you already have, do not vouch for it on its behalf.\n\n' +
       'Do not use it for a task you are still working on in this conversation: that one ends with your turn.',
     parameters: obj({ summary: str(), status: opt(str()), taskId: opt(str()) }),
     execute: async (rawArgs, api, _ctx) => {

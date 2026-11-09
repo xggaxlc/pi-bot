@@ -28,7 +28,7 @@ const searchEvents = (): { op: string; owner: string; before: string; after: str
     .prepare('SELECT op, owner, before, after, source FROM memory_events WHERE op = ? ORDER BY id')
     .all('search') as { op: string; owner: string; before: string; after: string; source: string }[];
 
-test('the prompt every run gets carries the closing memory instruction, right after the delivery rule', () => {
+test('the prompt does not duplicate the memory guide that the plugin section already provides', () => {
   // This is the exact object `threads.applyThread` writes into the agent doc; the system prompt is built from
   // it, so asserting here asserts what the model reads (a task runs in the target bot's DM — the `kind: 'task'`
   // branch is legacy only).
@@ -39,11 +39,8 @@ test('the prompt every run gets carries the closing memory instruction, right af
   });
   const instructions = String(change.instructions);
 
-  assert.ok(instructions.includes(CLOSING_MEMORY_INSTRUCTION), 'the closing memory line is in the prompt');
-  const closingAt = instructions.indexOf('收尾给结论');
-  const memoryAt = instructions.indexOf(CLOSING_MEMORY_INSTRUCTION);
-  assert.ok(closingAt >= 0, 'the delivery rule is still there');
-  assert.ok(memoryAt > closingAt, 'the memory line sits right after the delivery rule');
+  // 记忆沉淀指引只由 memory 插件的 <memory-guide> section 提供；instructions 里不再抄一份（会白白吃 context）。
+  assert.ok(!instructions.includes(CLOSING_MEMORY_INSTRUCTION), 'the closing memory line is not duplicated into instructions');
   // The generic `<memory-guide>` section is not part of `instructions` — it is a plugin section. Both reach the
   // model only if the memory plugin is installed for this thread, so pin that too.
   assert.ok(!instructions.includes('<memory-guide>'), 'the guide is a section, not part of instructions');

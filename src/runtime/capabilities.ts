@@ -41,7 +41,7 @@ export const CAPABILITY_CATEGORIES: CapabilityCategory[] = [
       { names: ['continue_in_background'], summary: '将耗时工作移入后台子 agent 执行' },
       { names: ['message_worker'], summary: '向自己的后台 worker 补充指示；多 worker 时用 worker 参数指定是哪一个' },
       { names: ['cancel_worker'], summary: '中止当前后台轮次；多 worker 时用 worker 参数指定是哪一个' },
-      { names: ['finish_task'], summary: '验收并宣布后台任务完成' },
+      { names: ['finish_task'], summary: '宣布后台任务完成，结论交委派方与测试独立验收' },
     ],
   },
   {
@@ -131,7 +131,7 @@ export function extractToolSummary(description?: string): string {
 }
 
 export const RIGID_BEHAVIOR_GUIDELINES =
-  '平台所有合法能力均通过上述工具提供。遇到建 Bot 或分组调用 platform，遇到定时任务调用 schedule_task。严禁使用 bash 或 read 翻读系统源码、严禁私自修改系统数据目录，没有工具的能力向用户如实说明。';
+  '平台所有合法能力均通过上述工具提供。遇到建 Bot 或分组调用 platform，遇到定时任务调用 schedule_task。可以读平台源码来搞清楚行为（read / grep / bash 都行），但不要私自修改系统数据目录（`~/.pi-bot` 下的 Bot 配置、记忆、runtime 数据库），除非用户明确要求；没有对应工具的能力，向用户如实说明。';
 
 /**
  * Generate structured capability prompt lines based on available extensions and tools.

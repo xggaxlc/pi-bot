@@ -18,6 +18,12 @@ import { listMcpServersStatus, sanitizeMcpToolName, type McpServerStatus } from 
 
 const log = createLogger('threads');
 
+/** 提示词里描述「本机」时用真实平台，不要写死某个 OS：pi-bot 在 macOS / Linux 上都跑。 */
+function platformLabel(): string {
+  const map: Record<string, string> = { darwin: 'macOS', linux: 'Linux', win32: 'Windows' };
+  return map[process.platform] ?? process.platform;
+}
+
 /**
  * Closing instruction for every run (D46). The `memory-guide` section already says "任务收尾最多写 1 条", but it
  * is a generic section the model skips: measured on 2026-11-07, the architect wrote 0 entries in its whole life
@@ -46,7 +52,7 @@ export function renderRemoteEnvironmentsPrompt(environments: Record<string, Remo
     ...machineLines,
     '',
     '指引准则：',
-    '- 本地工具（bash, read, write, edit, list_dir 等）永远只在本机（macOS 宿主）运行；',
+    `- 本地工具（bash, read, write, edit, list_dir 等）只在 pi-bot 服务所在的本机运行（当前平台：${platformLabel()}），不是远程机；要操作远程机器必须用 remote_* 工具；`,
     '- 当且仅当用户明确指示在某台远程服务器执行操作，或上下文明确要求远端时，使用对应的 remote_* 工具；',
     '- 调用 remote_* 工具必须提供明确的 machine 标识（例如 machine="dev-vps"）；',
     '- 若用户指示模糊且未指明具体机器，严禁自行猜测，先向用户提问澄清。',
@@ -214,16 +220,12 @@ export class ThreadService {
         lines.push('请独立完成任务指令，并在最终回复中给出清晰、完整的结果摘要 —— 你的最终回复会自动送达主对话并唤醒你自己，不要在此会话里套娃创建或触发新的定时任务。');
       } else {
         lines.push(`这是一条任务线程（任务 #${thread.taskId ?? '?'}，标题「${thread.title}」，委派深度 ${thread.depth}）。`);
-        lines.push('把这件事做完：改动前先读清楚，完成后给出可验收的结论（改了什么 / 怎么验证 / 剩余风险）。需要更多信息时说明你需要什么，不要凭空假设。');
-        lines.push('这是一条独立后台子 Agent (Worker) 执行会话。你已经在后台独立运行，请直接专注执行代码修改与测试，不要在此会话里再次调用 continue_in_background。');
-        // 方向变更（D55）：没有版本号，靠"最新那条"和说话人身份判断。
-        lines.push('如果收到新的方向变更（发起方改了要求），按最新那条执行：停掉旧方向，磁盘上已经改的部分自己判断保留还是回退，不要把废弃的旧方案做完。');
+        lines.push('这是一条独立后台子 Agent (Worker) 执行会话。你已经在后台独立运行，不要在此会话里再次调用 continue_in_background。');
       }
     } else if (thread.kind === 'dm') {
       lines.push('这是你与用户的直接对话线程。');
       lines.push('所有 Bot 都是平级协作关系。');
       lines.push('后台子 Agent（Worker）能力：所有 Bot 均通用。短问答与简单确认当场答复；凡涉及多步操作、长时间检索、编写代码或运行测试等耗时任务，由你自己判断，第一时间调用 continue_in_background 转入后台独立子 Agent 执行，前台给用户或派活方一句简要说明后结束当前轮次，绝不卡死主对话。');
-      lines.push('后台子 Agent 由你自主验收：Worker 完成返回后，满意则总结交付结论；需纠偏迭代用 message_worker 给 Worker 补话；方向偏离用 cancel_worker 及时叫停。');
       // 并行双审（两个 continue_in_background）是合法用法，任务因此可能同时有多个 worker（D114）。单指针已经不够用，
       // 所以把“用 worker 参数精确点名”写进提示，而不是等它报错后再学。
       lines.push('同一任务可能有多个并行 worker（两次 continue_in_background 就会有两个）：用 message_worker / cancel_worker 补话或叫停时，用 worker 参数（会话 id，或序号 1/2 按创建顺序）指定是哪一个；不指定会被拒绝并返回候选列表。worker 会话 id 就在 continue_in_background 的结果里。');
@@ -255,15 +257,9 @@ export class ThreadService {
 
     // 沟通风格：默认建议，写在这里而不是每个前台文案里，Bot 才能自己说出「收到了什么任务、在做什么」。
     lines.push(
-      '## 沟通风格',
-      '以下为默认建议，若与你的 SOUL 冲突，以 SOUL 为准。',
-      '- 明确对话主体：当消息带有 `[来自系统真实用户本人]` 时，对话对象是用户本人，直接向用户交差交流，严禁对用户说“请向用户汇报”；只有收到 `[来自同伴智能体 XX 的委派任务]` 时，才作为子任务协作者输出供其向用户汇报的技术回执。',
-      '- 开工先说明：接到任务或消息后，建议先用一行（不超过 30 字）说清「我理解的任务 + 第一步做什么」，再开始调用工具。不要用「好的」「收到」「正在处理」「我明白了」这类空话开场。',
-      '- 收尾给结论：完成任务时直接给结果与验证方式（改了什么 / 怎么验证 / 剩余风险），不要复述「我收到了 XX 的消息」。',
-      CLOSING_MEMORY_INSTRUCTION,
-      '- 给同伴发消息：写结论和依据，不发确认语（「收到」「好的」）；需要对方决策时，把选项和你的推荐写清楚。',
-      '- 不要复述请求：用户或同伴已经知道的上下文不必再粘贴一遍。',
-      '- 语气：结论先行，少铺垫；不确定就说不确定，别用场面话填空。',
+      '## 对话对象',
+      '- 消息带 `[来自系统真实用户本人]` = 用户本人在跟你说话，直接向他交差；带 `[来自同伴智能体 XX 的委派任务]` = 同伴派的活，输出可供其转述的技术回执。',
+      '说话方式、汇报格式、工作流程都由 SOUL 决定，这里不预设。',
     );
     return lines.join('\n');
   }
