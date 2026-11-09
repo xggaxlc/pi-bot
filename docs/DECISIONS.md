@@ -2091,3 +2091,18 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **理由**：出站和入站是两个方向，共用一条代码路径必有一边错（入站要 base64 进上下文，出站绝不能）；随机文件名不是洁癖而是无鉴权下载接口下的必要措施；「只有图片可预览」把渲染面收敛到一个可控的类型集合。
 - **推翻了什么**：推翻「Bot 只能把文件路径写在回复里」这一现状；明确否定「复用 `storeAttachments` + `uniqueName`」这条看起来更省事的做法。
 - **已知取舍**：不支持 `docx` / `xlsx` / `pptx`（zip 容器，魔数校验通过但用户按扩展名会误解，且入站方向已能用 python 解析同类文件）；出站文件不压缩不缩放（不是入站那条「给模型看」的链路）；`send_file` 只认识本地文件系统，远程机上的产物要先落到工作区。
+
+### D114. `message_worker` / `cancel_worker` 可指定 worker：多 worker 不指定就拒绝并列出候选，id 优先、序号兜底
+
+- **背景**：并行双审是用户的真实用法（同一轮里两次 `continue_in_background`）。D112 修好了轮次号与回执补发，两个 worker 都能收到完成回执；但 `attachTaskWorker` 把 `worker_conversation_id` **覆盖**成后建的那个，`message_worker` / `cancel_worker` 又只认这个单指针。结果双审时补话和叫停**全部落到后建的那个 worker**：用户以为纠正了 A，实际改的是 B，A 继续按错的方向跑完。
+- **决定**：
+  1. 两个工具各加一个可选参数 `worker`：`message_worker(text, taskId?, worker?)`、`cancel_worker(taskId?, worker?, reason?)`。不新增表、不新增列、无迁移。
+  2. **worker 从 owner 边枚举，不从行指针读**：`scanConversations({ ownerTaskId })`（与 D112 的 `unannouncedWorkerRounds` 同一套枚举），按会话 id 升序 = 创建顺序映射成 1 起序号；行上的 `workerConversationId` 只作为 owner 边缺失时的兜底追加。这样"一个任务有几个 worker"是**事实**（谁挂在它下面），不是需要额外记账的状态。
+  3. **不指定 `worker` 时**：只有一个 worker → 照旧打给它（向后兼容，单 worker 行为逐字不变）；**多个 → 拒绝执行**，错误里列出全部候选（会话 id + 序号 + 该 worker 自己最近一轮的状态：进行中 / 已终态·完成 / 已终态·未完成 / 未见轮次），让 Bot 挑一个再调。
+  4. **id 优先、序号兜底**：`worker` 先按会话 id 精确匹配；匹配不到且是纯数字才按 1 起序号解释；两者都不是（或序号越界、或该会话不属于这个任务）→ 拒绝 + 同一份候选列表。会话 id 本身就是数字串，所以顺序必须是"id 先查、序号后解释"，否则 `worker: "68"` 会在有 68 个候选之前就被当成越界序号。
+  5. **权限门槛一个字没放宽**：`message_worker` 仍只允许当前 dm 是该任务 driver 的执行方，`cancel_worker` 仍只能停自己的后台轮次；`worker` 只在这两条现有 gate **内部**选目标，跨 Bot 照旧进不来（有测试守着）。
+  6. **可观测**：指定了不存在 / 不属于该任务的 worker → `log.warn` 带 botId、任务 id、请求的 worker、候选数量与候选 id 列表，不静默；`cancel_worker` 给了 `reason` → `log.info` 记一行（停一轮本来什么痕迹都不留）。
+  7. **让 Bot 知道这个能力**：两个工具的 `description` 写明"多 worker 时必须指定，否则拒绝并返回候选" + 一条调用示例；`capabilities.ts` summary 补一句；`threads.ts` 的 dm 提示加一行"同一任务可能有多个并行 worker，用 `worker` 精确定位"；`continue_in_background` 的**输出文本**里带上 worker 会话 id（原来只在 `details` 里，模型记不住就不会用）。
+- **理由（为什么拒绝而不是猜）**：猜一个（比如"总是打最新的"）在双审场景里是**静默错误**——工具返回成功，Bot 以为纠偏完成，用户也被告知已纠正，实际另一个 worker 继续跑偏，要等回执对不上才会发现。一次多余往返（几秒）与"以为改了 A 其实改了 B"（一轮白跑 + 结论不可信）不是一个量级的代价。而候选列表把重试变成确定动作：id 是精确的，序号是最短路径，两者都在错误文本里。
+- **推翻 / 修正了什么**：修正 D54/D58/D59 里"任务只有一个 worker"的隐含假设（`worker_conversation_id` 单指针只够描述"最近一次转后台的目标"）；不改 D112 的 `unannouncedWorkerRounds` 行为，`assignment.ts` 的 `awaiting` 核心逻辑一行未动。
+- **已知取舍**：`worker_message_token` / `worker_round_submission` 仍是**每任务单槽**。指定非行指针的 worker 投话时，折叠上一条排队指令、以及"这一轮结束后回执"仍按单槽记账：极端情况下回执里的 worker 标签可能是行指针那个，需要 D112 的补发兜底来补齐另一封。彻底做对需要按 worker 存这两格（表结构变更），不在这一版范围内。

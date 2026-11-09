@@ -229,11 +229,14 @@ export function createBotCommPlugin(services: PluginServices) {
       services.attachTaskWorker(driver.id, workerConversationId);
       services.setWorkerRound(driver.id, String(submission.id));
 
+      // The worker id goes into the **text**, not only into `details` (D114): a later `message_worker` / `cancel_worker`
+      // takes it as `worker`, and a model only reliably keeps what it read in the answer. A task can end up with two
+      // parallel workers (two `continue_in_background` calls); without the id there is nothing to name them by.
       return {
         output: [
           {
             type: 'text' as const,
-            text: `已转到后台（任务 #${driver.id}）。现在收尾：对用户说一句「已转到后台，完成后会回来」，然后停止——不要接着做，也不要再调用工具。结果会由任务回执带回来。`,
+            text: `已转到后台（任务 #${driver.id}，worker 会话 ${workerConversationId}）。现在收尾：对用户说一句「已转到后台，完成后会回来」，然后停止——不要接着做，也不要再调用工具。结果会由任务回执带回来。`,
           },
         ],
         details: { taskId: driver.id, worker: workerConversationId },
@@ -246,14 +249,16 @@ export function createBotCommPlugin(services: PluginServices) {
     description:
       'Send a message to the background worker of a task **you are executing yourself** (the conversation must be that task’s dm). This is the only route into a worker: no other bot can reach it, and `message_task` never lands here. ' +
       'Use it when you have read a round and want to push it further without waiting for the delegator.\n\n' +
-      'It needs a task that already went to the background with `continue_in_background`; before that there is nothing to message.',
-    parameters: obj({ text: str(), taskId: opt(str()) }),
+      'It needs a task that already went to the background with `continue_in_background`; before that there is nothing to message.\n\n' +
+      '**More than one worker**: two `continue_in_background` calls on the same task open two workers that run in parallel, so a task can have several. Then `worker` is **required** — without it the call is refused and the answer lists every worker (conversation id, ordinal, and whether that round is still running or already ended); pick one and call again. `worker` is the conversation id `continue_in_background` returned, or the worker\'s 1-based ordinal in creation order (an id wins if a number could be either). Example: `message_worker({ text: "只改 A，不要动 B", worker: "41" })`, or `worker: "2"` for the second worker.',
+    parameters: obj({ text: str(), taskId: opt(str()), worker: opt(str()) }),
     execute: async (rawArgs, api, _ctx) => {
-      const args = rawArgs as { text?: string; taskId?: string };
+      const args = rawArgs as { text?: string; taskId?: string; worker?: string };
       const result = await services.messageWorker({
         conversationId: conversationKey(api.conversationId),
         taskId: (args.taskId ?? '').trim() || undefined,
         text: (args.text ?? '').trim(),
+        worker: args.worker === undefined || args.worker === null ? undefined : String(args.worker),
       });
       return {
         output: [{ type: 'text' as const, text: result.message }],
@@ -269,13 +274,16 @@ export function createBotCommPlugin(services: PluginServices) {
       'Stop the background execution of a task **you are executing yourself**, and only that execution: the worker’s current round ends, anything still queued in that conversation is withdrawn, and the task itself keeps running. ' +
       'It is not `cancel_task`: nothing is cancelled and nobody else is told.\n\n' +
       'Use it the moment a background round is going the wrong way or no longer worth finishing — stop it first, then decide what happens next (start a new round with `continue_in_background`, take the work back into this conversation, or `finish_task` with status=failed). Letting it run to the end costs minutes and produces an answer you already know you do not want.\n\n' +
+      '**More than one worker**: with two parallel workers (two `continue_in_background` calls) `worker` is **required** — without it the call is refused and the answer lists every worker (conversation id, ordinal, running or already ended). `worker` is the conversation id, or the worker\'s 1-based ordinal in creation order; the id wins when a number could be either. Example: `cancel_worker({ worker: "41", reason: "方向错了" })`. Only the named worker stops — the other one keeps running, which is the point.\n\n' +
       'The stopped round ends as unfinished: you get one `worker-done` receipt for it, and the worker conversation stays usable.',
-    parameters: obj({ taskId: opt(str()) }),
+    parameters: obj({ taskId: opt(str()), worker: opt(str()), reason: opt(str()) }),
     execute: async (rawArgs, api, _ctx) => {
-      const args = rawArgs as { taskId?: string };
+      const args = rawArgs as { taskId?: string; worker?: string; reason?: string };
       const result = await services.cancelWorker({
         conversationId: conversationKey(api.conversationId),
         taskId: (args.taskId ?? '').trim() || undefined,
+        worker: args.worker === undefined || args.worker === null ? undefined : String(args.worker),
+        reason: (args.reason ?? '').trim() || undefined,
       });
       return {
         output: [{ type: 'text' as const, text: result.message }],
