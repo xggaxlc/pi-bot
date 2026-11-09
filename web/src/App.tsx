@@ -3,6 +3,7 @@ import { Sidebar } from './components/Sidebar';
 import { ChatArea } from './components/ChatArea';
 import { mergeEntries, orderEntries } from './lib/entryOrder';
 import {
+  beginTranscriptSwitch,
   INITIAL_TRANSCRIPT_STATE,
   loadTranscript,
   nextTranscriptState,
@@ -276,12 +277,16 @@ export default function App() {
           `/api/threads/${encodeURIComponent(cid)}`,
         ),
       onStart: () => {
-        setTranscript((prev) => nextTranscriptState(prev, { type: 'switch' }));
-        setEntries([]);
-        setTranscriptTruncated(false);
-        setLiveState(null);
+        // 「进入加载态要把哪些字段写成什么」只在 `beginTranscriptSwitch` 里定义一次，这里只负责 set。
+        // （原先这里是五句手写 setState，而 `onIdle` / `onError` 里也有同样的清空，
+        // 删掉这里那一句只有读源码才看得出来。）
+        const started = beginTranscriptSwitch();
+        setTranscript(started.state);
+        setEntries(started.entries);
+        setTranscriptTruncated(started.truncated);
+        setLiveState(started.live);
         // 断开上一个 Bot 的 SSE：它的 snapshot/entries 事件不能写进新窗口。
-        setConversationId(null);
+        setConversationId(started.conversationId);
       },
       onLoaded: (result) => {
         setConversationId(result.conversationId);

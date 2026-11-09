@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import test from 'node:test';
 import {
   ASSIGN_PREFIX,
@@ -12,21 +10,10 @@ import {
   reportRequestId,
 } from '../src/runtime/work-ids.js';
 
-const ROOT = path.resolve(import.meta.dirname, '..');
-
-/** Comments talk about `assign:`; only code counts for the single-definition rule. */
-const stripComments = (source: string): string =>
-  source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
-
-function sourceFiles(dir: string): string[] {
-  const out: string[] = [];
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...sourceFiles(full));
-    else if (entry.name.endsWith('.ts')) out.push(full);
-  }
-  return out;
-}
+// （已删掉一条：「扫 `src/` 里有没有手写 `assign:` / `report:` 前缀」。它不是行为断言而是全仓文本 lint：
+//  只要換一种拼法（`${ASSIGN_PREFIX}${id}`、`'assign' + ':'`、拼在变量里）就绕过了，而 id 的真正契约 ——
+//  字面值不能动、只有 `assign:` 算交接 —— 由下面两条直接断死；同一 request id 只能跑一次的代伷已在
+//  `test/change-fold.test.ts` 用真 submission 行验过。这类规则该进 lint/CI grep，不该占一个绿色用例。)
 
 test('the three request ids are the literals the base already stores', () => {
   // These strings are idempotency keys in the base: a second submit with the same id returns the first (dead)
@@ -37,19 +24,6 @@ test('the three request ids are the literals the base already stores', () => {
   assert.equal(ASSIGN_PREFIX, 'assign:');
   assert.equal(REPORT_PREFIX, 'report:');
   assert.equal(REPORT_COPY_PREFIX, 'report-copy:');
-});
-
-test('nothing else in src/ builds them by hand', () => {
-  const offenders: string[] = [];
-  for (const file of sourceFiles(path.join(ROOT, 'src'))) {
-    if (file.endsWith(path.join('runtime', 'work-ids.ts'))) continue; // the one definition
-    const code = stripComments(fs.readFileSync(file, 'utf8'));
-    // A hand-built id is either a template (`assign:${id}`) or a quoted prefix; the helpers are neither.
-    if (/[`'"]assign:|[`'"]report:|[`'"]report-copy:/.test(code)) {
-      offenders.push(path.relative(ROOT, file));
-    }
-  }
-  assert.deepEqual(offenders, [], 'request ids are built only in work-ids.ts');
 });
 
 test('only a hand-off is a hand-off: report: and report-copy: must never match', () => {

@@ -140,10 +140,15 @@ test('readWatermarks never throws when the storage itself throws', () => {
   assert.deepEqual(readWatermarks(store as unknown as Storage), {});
 });
 
-test('writeWatermarks swallows a failing setItem (private mode / quota)', () => {
+test('writeWatermarks swallows a failing setItem (private mode / quota) and leaves the old table intact', () => {
   const store = storage() as unknown as FakeStorage;
+  writeWatermarks({ dev: 7 }, store as unknown as Storage);
   store.throwOnWrite = true;
-  assert.doesNotThrow(() => writeWatermarks({ dev: 1 }, store as unknown as Storage));
+  // Throws are swallowed...
+  writeWatermarks({ dev: 1, pm: 2 }, store as unknown as Storage);
+  // ...and that is all: the stored table is what it was before the failed write (no half-written table, no
+  // silent wipe — otherwise a quota error would clear the whole sidebar and everything would look unread).
+  assert.deepEqual(readWatermarks(store as unknown as Storage), { dev: 7 });
 });
 
 test('writeWatermarks round-trips through readWatermarks', () => {
@@ -153,9 +158,14 @@ test('writeWatermarks round-trips through readWatermarks', () => {
 });
 
 test('both helpers are no-ops without a storage (no window, e.g. the server)', () => {
-  // No storage argument and no `window` in the Node test runner: nothing is read, nothing throws.
+  // No storage argument and no `window` in the Node test runner: nothing is read and the write goes nowhere.
+  assert.equal((globalThis as { window?: unknown }).window, undefined, 'premise: no window here');
   assert.deepEqual(readWatermarks(), {});
-  assert.doesNotThrow(() => writeWatermarks({ dev: 1 }));
+  // The write must be a real no-op, not "threw after half a job": nothing lands anywhere, so reading back (with
+  // the same missing storage, and with a fresh one) still yields an empty table.
+  assert.equal(writeWatermarks({ dev: 1 }), undefined, 'a no-op write returns nothing and throws nothing');
+  assert.deepEqual(readWatermarks(), {}, 'still nothing to read back');
+  assert.deepEqual(readWatermarks(storage()), {}, 'nothing leaked into a storage that appears later');
 });
 
 // ------------------------------------------------- which entries count as an unread reply

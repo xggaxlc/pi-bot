@@ -26,7 +26,7 @@ import { ScheduleTaskModal } from './ScheduleTaskModal';
 import { ScheduleRunsDialog } from './ScheduleRunsDialog';
 import { QueuedMessageRow } from './QueuedMessageRow';
 import { ChatMessageList } from './ChatMessageList';
-import { resolveTranscriptPane, TRANSCRIPT_LOAD_ERROR } from '../lib/transcriptLoad';
+import { resolveTranscriptView } from '../lib/transcriptLoad';
 import { ChatInputBar } from './ChatInputBar';
 import type { TopicsPanelData } from './TopicList';
 import { Hint } from './Tooltip';
@@ -468,7 +468,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     ? schedules.find((s) => s.id === runsDialogTarget.scheduleId) ?? null
     : null;
 
-  const transcriptPane = resolveTranscriptPane({
+  // 「这块区域该渲染什么」只在 `resolveTranscriptView` 里判断一次，JSX 不自己拼条件（否则那两个分支
+  // 死掉也看不出来）。
+  const transcriptView = resolveTranscriptView({
     loading: transcriptLoading,
     error: transcriptError,
     hasEntries: entries.length > 0,
@@ -624,13 +626,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               onScroll={handleScroll}
               className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden px-3 sm:px-12 py-3 sm:py-6 space-y-3 sm:space-y-4"
             >
-              {transcriptPane === 'loading' ? (
+              {transcriptView.kind === 'loading' ? (
                 <TranscriptLoadingState />
-              ) : transcriptPane === 'error' ? (
-                <TranscriptErrorState
-                  message={transcriptError ?? TRANSCRIPT_LOAD_ERROR}
-                  onRetry={onRetryTranscript}
-                />
+              ) : transcriptView.kind === 'error' ? (
+                <TranscriptErrorState message={transcriptView.message} onRetry={onRetryTranscript} />
               ) : (
                 <ChatMessageList
                   entries={entries}

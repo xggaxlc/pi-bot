@@ -32,46 +32,6 @@ after(async () => {
   fs.rmSync(data, { recursive: true, force: true });
 });
 
-const ROOT = path.resolve(import.meta.dirname, '..');
-const read = (relative: string): string => fs.readFileSync(path.join(ROOT, relative), 'utf8');
-
-/** The text of every call to `name(` in `source`, with its parentheses balanced. */
-function calls(source: string, name: string): string[] {
-  const found: string[] = [];
-  let from = 0;
-  for (;;) {
-    const at = source.indexOf(name, from);
-    if (at < 0) return found;
-    let depth = 0;
-    let end = at + name.length - 1; // on the '('
-    for (; end < source.length; end += 1) {
-      if (source[end] === '(') depth += 1;
-      else if (source[end] === ')') {
-        depth -= 1;
-        if (depth === 0) break;
-      }
-    }
-    found.push(source.slice(at, end + 1));
-    from = end + 1;
-  }
-}
-
-/** The body of one method of `WorkService`: from its signature to the brace that closes it. */
-function methodBody(source: string, name: string): string {
-  const at = source.search(new RegExp(`\\n  (?:async )?${name}\\(`));
-  if (at < 0) return '';
-  const open = source.indexOf('{', at);
-  let depth = 0;
-  for (let i = open; i < source.length; i += 1) {
-    if (source[i] === '{') depth += 1;
-    else if (source[i] === '}') {
-      depth -= 1;
-      if (depth === 0) return source.slice(at, i + 1);
-    }
-  }
-  return '';
-}
-
 type Row = Parameters<typeof platform.db.upsertTask>[0];
 
 const boardRow = (overrides: Partial<Row> = {}): Row => ({
@@ -176,10 +136,6 @@ function normalize(row: Row): Record<string, unknown> {
   return out;
 }
 
-/** Comments mention the harness; only code references matter. */
-const stripComments = (source: string): string =>
-  source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
-
 /** Run one transition and return the row it left behind (and how many times it wrote). */
 function transition(call: (services: unknown) => void, row: Row, expectWrites = 1): Row {
   platform.db.upsertTask(row);
@@ -199,22 +155,16 @@ function transition(call: (services: unknown) => void, row: Row, expectWrites = 
   return writes[0] ?? row;
 }
 
-test('assignment.ts no longer writes the board row itself (D48 step 2)', () => {
-  const assignment = read('src/runtime/assignment.ts');
-  // Shape guard only (`work-transitions` behaviour tests below are what pin the consequences): the convergence this
-  // step is about is that the phases call transitions and never touch the row directly.
-  assert.doesNotMatch(assignment, /upsertTask/, 'no direct row write is left in assignment.ts');
-  assert.doesNotMatch(assignment, /services\.db\b/, 'and no raw db handle either');
-  // ...but they must still go through the transitions, one per phase.
-  for (const call of ['markTaskRunning(', 'markTaskSettled(', 'markTaskCancelled(', 'markTaskFailed(']) {
-    assert.ok(assignment.includes(`services.${call}`), `assignment.ts calls services.${call}…)`);
-  }
-});
+// （已删掉一条源码形状守卫：「assignment.ts 里不许出现 upsertTask / services.db，且四个迁移的名字要以
+//  `services.markTaskXxx(` 的字样出现」。它只能证明源码长得像这么回事：任何等价写法 —— 解构后改名
+//  `const { markTaskSettled } = services`、`services.db['upsertTask']`、把写入抽进一个 helper —— 都能
+//  绕过它而行为一点没变。这条规则真正可观测的后果由下面三条真跑 phase 的用例守住：行写入恰好一次、
+//  board 通过事件听见、字段 exactly 是那个迁移写的（多一个少一个都红）。留着文本扫描只会让人以为
+//  「改名就安全了」，比没有更糟。)
 
 // ---------------------------------------------------------------- the behaviour behind D48 step 2
-// The source-text checks above only say "the code looks like this". These three drive the **real** phases against the
-// real `PluginServices` and assert what the convergence actually buys: a row write the board hears about, and the
-// transitions' own guards applying to a phase's write.
+// These three drive the **real** phases against the real `PluginServices` and assert what the convergence actually
+// buys: a row write the board hears about, and the transitions' own guards applying to a phase's write.
 
 test('report 阶段的行写入走 Work 迁移：字段、板子事件、派单方回执三处一致', async () => {
   const row = boardRow({
@@ -500,25 +450,69 @@ test('each transition writes exactly its own fields — nothing more, nothing le
   assert.deepEqual(untouched, { ...running, status: 'completed' });
 });
 
-test('row writes never happen inside a harness commit (the two-connection deadlock rule)', () => {
-  const assignment = read('src/runtime/assignment.ts');
-  const commits = calls(assignment, 'runtime.commit(');
-  assert.ok(commits.length >= 3, `assignment.ts still commits checkpoints (found ${commits.length})`);
-  for (const commit of commits) {
-    assert.doesNotMatch(commit, /services\.markTask/, 'a transition is never called inside a runtime.commit block');
-    assert.doesNotMatch(commit, /services\.updateTaskProgress/, 'and neither is updateTaskProgress');
+test('行写入只碰 db：迁移方法不 commit 也不读会话（两连接死锁规则的运行时一半）', () => {
+  // 原先是扫 `work.ts` 的源码文本（每条迁移方法里不许出现 `.commit(` / `deps.harness` / `runtime.`）。
+  // 这半条能改成行为：把真 harness 的 commit/snapshot 包一层计数器，然后真的调每一个行写入方法。
+  // 迁移一旦开始碰 harness（在别人持锁时 commit = 自锁，或者顺手读一下会话），记录就不再为空。
+  // 「assignment.ts 的 runtime.commit 块里不许调迁移」那半条仍只是文本扫描，已删（见上一条注释）：
+  // 它的后果（真锁冲突）由真跑 phase + 真 harness 的用例（worker-execution / dialog-batch3 系列）覆盖。
+  const harness = platform.harnessInstance as unknown as {
+    commit: (...args: unknown[]) => unknown;
+    snapshot: (...args: unknown[]) => unknown;
+  };
+  const originalCommit = harness.commit;
+  const originalSnapshot = harness.snapshot;
+  const harnessCalls: string[] = [];
+  harness.commit = (...args: unknown[]) => {
+    harnessCalls.push('commit');
+    return originalCommit.apply(harness, args);
+  };
+  harness.snapshot = (...args: unknown[]) => {
+    harnessCalls.push('snapshot');
+    return originalSnapshot.apply(harness, args);
+  };
+
+  const s = services as unknown as Record<string, (...args: never[]) => unknown>;
+  const fresh = (overrides: Partial<Row> = {}): Row => {
+    const row = boardRow({ status: 'queued', progress: '已派发，等待接单', ...overrides });
+    platform.db.upsertTask(row);
+    return row;
+  };
+  try {
+    // 每一个行写入方法各跑一次，并且断它真的落到了行上（不是空跑）：
+    const running = fresh();
+    s.markTaskRunning(running.id as never, { conversationId: '99' } as never);
+    assert.equal(platform.db.getTask(running.id)!.conversationId, '99');
+
+    const progressed = fresh();
+    s.updateTaskProgress(progressed.id as never, '68%' as never);
+    assert.equal(platform.db.getTask(progressed.id)!.progress, '68%');
+
+    const attached = fresh();
+    s.attachTaskWorker(attached.id as never, '77' as never);
+    assert.equal(platform.db.getTask(attached.id)!.workerConversationId, '77');
+
+    const announced = fresh({ status: 'running' });
+    assert.equal(s.announceTask(announced.id as never, { answer: '结论', status: 'completed' } as never), true);
+    // `announceTask` 只记「宣布了什么」，不改行状态（状态由 settle 负责）—— 这里两边都断上。
+    const announcedRow = platform.db.getTask(announced.id)!;
+    assert.equal(announcedRow.announcedAnswer, '结论');
+    assert.equal(announcedRow.announcedStatus, 'completed');
+
+    const settled = fresh({ status: 'running' });
+    s.markTaskSettled(settled.id as never, { status: 'completed', answer: '结论', runtimeTaskId: '1' } as never);
+    assert.equal(platform.db.getTask(settled.id)!.status, 'completed');
+
+    const cancelled = fresh({ status: 'running' });
+    s.markTaskCancelled(cancelled.id as never);
+    assert.equal(platform.db.getTask(cancelled.id)!.status, 'cancelled');
+
+    const failed = fresh({ status: 'running' });
+    s.markTaskFailed(failed.id as never, 'run' as never, new Error('boom') as never);
+    assert.equal(platform.db.getTask(failed.id)!.status, 'failed');
+  } finally {
+    harness.commit = originalCommit;
+    harness.snapshot = originalSnapshot;
   }
-  // The other half of the rule: a *transition* cannot reach the harness, so even a future call from inside a commit
-  // cannot wait on the storage lock the commit holds. Only the row writers are checked — the methods that do talk to
-  // the harness (`messageTask`, `messageWorker`, `finishTask`, `postWorkerDone`, `cancelTask`) are not transitions and
-  // are never called from inside a commit.
-  const work = read('src/runtime/work.ts');
-  const transitions = ['updateTaskProgress', 'markInterrupted', 'markRunning', 'attachTaskWorker', 'announceTask', 'markSettled', 'markCancelled', 'markFailed'];
-  for (const name of transitions) {
-    const body = stripComments(methodBody(work, name));
-    assert.ok(body.length > 0, `${name} is where this test expects it`);
-    for (const forbidden of ['deps.harness', 'harness(', '.commit(', 'runtime.']) {
-      assert.ok(!body.includes(forbidden), `${name} never references ${forbidden}`);
-    }
-  }
+  assert.deepEqual(harnessCalls, [], '迁移只写 db：不 commit（持锁时会自锁），也不读会话');
 });

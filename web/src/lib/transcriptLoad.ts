@@ -49,6 +49,41 @@ export function nextTranscriptState(state: TranscriptState, event: TranscriptEve
   }
 }
 
+/**
+ * 切 Bot 那一刻消息区要变成的样子：上一个 Bot 的正文、截断标记、运行指示、会话 id 全部作废。
+ *
+ * 为什么要有这个函数：这套「先清空」原先是在 `App.tsx` 的 `onStart` 里手写的一串 `setState`。规则埋在
+ * 组件里就只能靠手点验证，而且 `onIdle` / `onError` 里也有同样的清空调用，所以「删掉 onStart 那一句」
+ * 用文本正则根本抓不到（窗口里还有别的同名调用）。整包字段做成一个纯函数的返回值，调用点只负责 set，
+ * 清空逻辑就只有一个定义处，测它等于测那一次切换。
+ */
+export interface TranscriptSwitchStart {
+  /** 新的一次加载开始：loading，且上一个 Bot 的错误不能留在新窗口上。 */
+  state: TranscriptState;
+  /** 旧 Bot 的消息：一律清空，否则用户看到的是别人家的对话（像串号）。 */
+  entries: ThreadEntry[];
+  /** 上一个 Bot 的截断标记。 */
+  truncated: boolean;
+  /** 上一个 Bot 的运行指示（在生成中 / 工具轮次 / 队列）。 */
+  live: LiveStateView | null;
+  /** 断开上一个 Bot 的 SSE：它的 snapshot/entries 事件不能写进新窗口。 */
+  conversationId: string | null;
+}
+
+/**
+ * 进入加载态要做的事。`state` 入参只是为了把「切换会清掉旧错误」这条说清（迁移本身忽略旧状态），
+ * 调用点可以不传 —— 传或不传结果一样。
+ */
+export function beginTranscriptSwitch(state: TranscriptState = INITIAL_TRANSCRIPT_STATE): TranscriptSwitchStart {
+  return {
+    state: nextTranscriptState(state, { type: 'switch' }),
+    entries: [],
+    truncated: false,
+    live: null,
+    conversationId: null,
+  };
+}
+
 /** 消息区当前该渲染哪一种形态（加载中 ≠ 空，失败 ≠ 空）。 */
 export type TranscriptPane = 'loading' | 'error' | 'empty' | 'chat';
 
@@ -65,6 +100,38 @@ export function resolveTranscriptPane(input: TranscriptPaneInput): TranscriptPan
   if (input.error) return 'error';
   if (!input.hasEntries && !input.running) return 'empty';
   return 'chat';
+}
+
+/**
+ * 消息区该渲染哪一块：加载态 / 错误态（带文案 + 重试）/ 消息列表。
+ *
+ * `ChatArea.tsx` 原先在 JSX 里用 `transcriptPane === 'loading' ? … : transcriptPane === 'error' ? …` 三目
+ * 决定渲染谁，而测试只能读源码文本 —— 把 loading/error 两个分支改成死代码，正则照样匹配，等于没测。
+ * 三目的条件抽成这个函数后，「loading 时渲染什么、error 时渲染什么、有数据时渲染什么」是可直接断言的
+ * 返回值；空态不在这里分叉（和原来一样交给 `ChatMessageList`）。
+ */
+export type TranscriptView = { kind: 'loading' } | { kind: 'error'; message: string } | { kind: 'chat' };
+
+export interface TranscriptViewInput {
+  /** 正在拉这个 Bot 的记录。 */
+  loading: boolean;
+  /** 上一次失败的可读文案（`undefined` / `null` 都算没有）。 */
+  error?: string | null;
+  hasEntries: boolean;
+  running?: boolean;
+}
+
+export function resolveTranscriptView(input: TranscriptViewInput): TranscriptView {
+  const pane = resolveTranscriptPane({
+    loading: input.loading,
+    error: input.error ?? null,
+    hasEntries: input.hasEntries,
+    running: input.running,
+  });
+  if (pane === 'loading') return { kind: 'loading' };
+  // `pane === 'error'` 说明 `error` 非空；`||` 只是为了给类型一个兜底，不改变结果。
+  if (pane === 'error') return { kind: 'error', message: input.error || TRANSCRIPT_LOAD_ERROR };
+  return { kind: 'chat' };
 }
 
 export interface TranscriptThreadSummary {
