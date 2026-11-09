@@ -355,25 +355,25 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
           );
 
           return (
-            <div key={messageKey} className="my-2 pl-10 flex justify-start">
-              <div className="border border-zinc-200 bg-white shadow-2xs overflow-hidden max-w-xl rounded-full">
+            <div key={messageKey} className="my-2 pl-10 flex justify-start max-w-full min-w-0">
+              <div className="border border-zinc-200 bg-white shadow-2xs overflow-hidden max-w-xl max-w-full min-w-0 rounded-2xl">
                 <Hint label="查看消息全文">
                   <button
                     type="button"
                     onClick={() => onOpenBotMessage?.(entry)}
                     aria-haspopup="dialog"
-                    className="group w-full flex items-center gap-1.5 px-3.5 py-1 text-xs text-zinc-500 hover:bg-zinc-50 transition-colors select-none cursor-pointer"
+                    className="group w-full flex flex-wrap items-center gap-x-1.5 gap-y-1 px-3.5 py-1.5 text-xs text-zinc-500 hover:bg-zinc-50 transition-colors select-none cursor-pointer text-left"
                   >
                     {isOutgoing ? (
-                      <Send className="w-3 h-3 text-zinc-400 group-hover:text-zinc-600 transition-colors flex-shrink-0" />
+                      <Send className="w-3 h-3 text-zinc-400 group-hover:text-zinc-600 transition-colors shrink-0" />
                     ) : (
-                      <MessageSquareText className="w-3 h-3 text-zinc-400 group-hover:text-zinc-600 transition-colors flex-shrink-0" />
+                      <MessageSquareText className="w-3 h-3 text-zinc-400 group-hover:text-zinc-600 transition-colors shrink-0" />
                     )}
 
-                    <span className="font-normal text-[11.5px] text-zinc-400">{lead}</span>
+                    <span className="font-normal text-[11.5px] text-zinc-400 whitespace-nowrap">{lead}</span>
 
                     {peerName && (
-                      <span className="inline-flex items-center gap-1 font-medium text-zinc-700 text-xs">
+                      <span className="inline-flex items-center gap-1 font-medium text-zinc-700 text-xs shrink-0 whitespace-nowrap">
                         <BotAvatarIcon
                           avatar={peerBot?.avatar}
                           name={peerName}
@@ -383,9 +383,9 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
                       </span>
                     )}
 
-                    {tail && <span className="font-normal text-[11.5px] text-zinc-400">{tail}</span>}
+                    {tail && <span className="font-normal text-[11.5px] text-zinc-400 whitespace-nowrap">{tail}</span>}
 
-                    <span className="ml-1 text-[11px] text-zinc-300 group-hover:text-zinc-500 transition-colors">
+                    <span className="ml-1 text-[11px] text-zinc-400 group-hover:text-zinc-600 transition-colors whitespace-nowrap shrink-0">
                       查看 →
                     </span>
                   </button>
@@ -405,8 +405,8 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
           const badge = compactTaskStatus(task?.status ?? asTaskStatus(entry.status));
 
           return (
-            <div key={cardKey} className="my-2 pl-10 flex justify-start">
-              <div className="border border-zinc-200 bg-white shadow-2xs overflow-hidden max-w-xl rounded-2xl w-full">
+            <div key={cardKey} className="my-2 pl-10 flex justify-start max-w-full min-w-0">
+              <div className="border border-zinc-200 bg-white shadow-2xs overflow-hidden max-w-xl max-w-full min-w-0 rounded-2xl w-full">
                 <Hint label={taskId ? `查看协作任务 #${taskId}` : '查看协作任务详情'}>
                   <button
                     type="button"
