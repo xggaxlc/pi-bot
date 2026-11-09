@@ -2,6 +2,12 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { Sidebar } from './components/Sidebar';
 import { ChatArea } from './components/ChatArea';
 import { mergeEntries, orderEntries } from './lib/entryOrder';
+import {
+  INITIAL_TRANSCRIPT_STATE,
+  loadTranscript,
+  nextTranscriptState,
+  type TranscriptState,
+} from './lib/transcriptLoad';
 import { avatarDiffers } from './lib/avatar';
 import { SettingsModal } from './components/SettingsModal';
 import { TooltipProvider } from './components/Tooltip';
@@ -89,6 +95,8 @@ export default function App() {
   const [entries, setEntries] = useState<ThreadEntry[]>([]);
   // 当前话题比一轮返回的上限长：主窗口只显示最近 N 条，顶部要说明「更早的未加载」（不静默截断）。
   const [transcriptTruncated, setTranscriptTruncated] = useState(false);
+  // 切 Bot 时这段正文本的加载态：加载中不能显示上一个 Bot 的记录，也不能显示「还没有消息」空态。
+  const [transcript, setTranscript] = useState<TranscriptState>(INITIAL_TRANSCRIPT_STATE);
   const [liveState, setLiveState] = useState<LiveStateView | null>(null);
   const [tasks, setTasks] = useState<BoardTask[]>([]);
   const [schedules, setSchedules] = useState<ScheduledTask[]>([]);
@@ -245,61 +253,72 @@ export default function App() {
   }, [loadBootstrap, loadTasksAndApprovals]);
 
   // 2. 当 activeBotId 改变时，查询或建立对应 conversation
+  //
+  // 切 Bot 的每一步都要「先清空再说」：等待期里界面上绝不能还挂着上一个 Bot 的正文/截断标记/运行指示，
+  // 否则用户看到的是别人家的对话（像串号）。加载失败要报错 + 给重试入口，不能静默吞掉。
+  const transcriptSeqRef = useRef(0);
+
+  const loadConversation = useCallback(async (botId: string) => {
+    // 请求序号：每次加载递增，回填前校验它仍是最新一次。快速 A→B→A 时旧响应必须被丢弃。
+    const seq = ++transcriptSeqRef.current;
+    const isCurrent = () => seq === transcriptSeqRef.current && activeBotIdRef.current === botId;
+
+    await loadTranscript({
+      botId,
+      isCurrent,
+      listThreads: (id) =>
+        api<Array<{ conversationId: string; kind: string; archived?: boolean }>>(
+          `/api/threads?botId=${encodeURIComponent(id)}`,
+        ),
+      ensureThread: (id) => api<{ conversationId: string }>(`/api/bots/${encodeURIComponent(id)}/thread`),
+      fetchDetail: (cid) =>
+        api<{ entries: ThreadEntry[]; truncated?: boolean; live: LiveStateView }>(
+          `/api/threads/${encodeURIComponent(cid)}`,
+        ),
+      onStart: () => {
+        setTranscript((prev) => nextTranscriptState(prev, { type: 'switch' }));
+        setEntries([]);
+        setTranscriptTruncated(false);
+        setLiveState(null);
+        // 断开上一个 Bot 的 SSE：它的 snapshot/entries 事件不能写进新窗口。
+        setConversationId(null);
+      },
+      onLoaded: (result) => {
+        setConversationId(result.conversationId);
+        setEntries(orderEntries(result.entries));
+        setTranscriptTruncated(result.truncated);
+        setLiveState(result.live);
+        setTranscript((prev) => nextTranscriptState(prev, { type: 'success' }));
+      },
+      onIdle: () => {
+        // 这个 Bot 还没有 DM 线程：没有内容可显示，但不是加载失败。
+        setConversationId(null);
+        setEntries([]);
+        setTranscriptTruncated(false);
+        setLiveState(null);
+        setTranscript((prev) => nextTranscriptState(prev, { type: 'success' }));
+      },
+      onError: (message, cause) => {
+        console.error('Failed to load conversation transcript:', cause ?? message);
+        setEntries([]);
+        setTranscriptTruncated(false);
+        setLiveState(null);
+        setTranscript((prev) => nextTranscriptState(prev, { type: 'failure', error: message }));
+      },
+    });
+  }, []);
+
   useEffect(() => {
     if (!activeBotId) return;
+    void loadConversation(activeBotId);
+  }, [activeBotId, loadConversation]);
 
-    // 切 Bot：上一个话题的「更早的消息未加载」不能挂到新会话上（detail 回来之前也不许闪）。
-    // 只清这个标记、不清 entries：正文明沿用旧会话直到 detail 到达，避免切换瞬间闪空。
-    setTranscriptTruncated(false);
-
-    let isMounted = true;
-
-    async function initConversation() {
-      try {
-        // 一个 Bot 只有一个对话：永远是它的 DM 主线程。任务线程（kind: 'task'）是内部执行
-        // 上下文，不能拿来当聊天窗口，否则派任务会把用户从主对话挤走。
-        const threads = await api<Array<{ conversationId: string; kind: string; archived?: boolean }>>(
-          `/api/threads?botId=${encodeURIComponent(activeBotId!)}`,
-        );
-        if (!isMounted) return;
-
-        const dm = threads?.find((thread) => thread.kind === 'dm' && !thread.archived);
-        let cid = dm?.conversationId ?? null;
-        if (!cid) {
-          // 还没有 DM 线程（例如这个 Bot 只被派过任务）：让后端 ensureDmThread 建一个，
-          // 前端不自己造 id。
-          const ensured = await api<{ conversationId: string }>(`/api/bots/${encodeURIComponent(activeBotId!)}/thread`).catch(() => null);
-          if (!isMounted) return;
-          cid = ensured?.conversationId ?? null;
-        }
-
-        if (cid) {
-          setConversationId(cid);
-
-          // 主动获取全量历史消息，保证秒切瞬间有历史记录
-          const detail = await api<{ entries: ThreadEntry[]; truncated?: boolean; live: LiveStateView }>(`/api/threads/${encodeURIComponent(cid)}`).catch(() => null);
-          if (isMounted && detail?.entries) {
-            setEntries(orderEntries(detail.entries));
-            setTranscriptTruncated(Boolean(detail.truncated));
-            if (detail.live) setLiveState(detail.live);
-          }
-        } else {
-          setConversationId(null);
-          setEntries([]);
-          setTranscriptTruncated(false);
-          setLiveState(null);
-        }
-      } catch (err) {
-        console.error('Error fetching threads:', err);
-      }
-    }
-
-    initConversation();
-
-    return () => {
-      isMounted = false;
-    };
-  }, [activeBotId]);
+  /** 错误态里的「重试」：重新走一遍同一个加载流程（共用 `loadConversation`，不另写一份）。 */
+  const handleRetryTranscript = useCallback(() => {
+    const botId = activeBotIdRef.current;
+    if (!botId) return;
+    void loadConversation(botId);
+  }, [loadConversation]);
 
   // 3. 建立 SSE 连接监听实时事件
   useEffect(() => {
@@ -1009,6 +1028,9 @@ export default function App() {
           availableModels={availableModels}
           entries={entries}
           transcriptTruncated={transcriptTruncated}
+          transcriptLoading={transcript.loading}
+          transcriptError={transcript.error}
+          onRetryTranscript={handleRetryTranscript}
           liveState={liveState}
           tasks={tasks}
           schedules={schedules}

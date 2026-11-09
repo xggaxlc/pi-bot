@@ -2013,3 +2013,17 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   5. 纯函数放 `web/src/lib/drafts.ts`（`Storage` 可注入），单测 `test/drafts.test.ts`。
 - **理由**：草稿是每设备本地事实，与 D106 的已读水线同类；把状态从「一份」改成「按 key 分开」比按 Bot 重挂整棵输入区更小、不影响发送/队列/附件链路。
 - **已知未修**：待发附件（`ChatInputBar` 的 `pendingFiles`）仍在组件状态里，切 Bot 会跟着走（实测 `a-note.txt` 在切到 B 后仍在），同属一类 bug，另行处理。
+
+### D109. 切 Bot 立即清空旧对话：加载态 + 失败重试 + 请求序号竞态保护
+
+- **背景**：`web/src/App.tsx` 的 `initConversation()` 串行两跳（`GET /api/threads?botId=` → 找不到再 `GET /api/bots/:id/thread` → `GET /api/threads/:cid`），三处毛病：成功才 `setEntries`，等待期界面还挂着上一个 Bot 的正文（看着像串号）；等待期没有任何 loading 提示；两处 `.catch(() => null)` 把网络错误吞成「没有消息」，用户既不知道失败也没有重试入口。
+- **决定**：
+  1. **切 Bot 先清空**：`activeBotId` 变化时立刻 `entries = []`、重置 `transcriptTruncated` / `liveState`、`conversationId = null`，然后进入 loading。宁可闪一下加载态，也不许在新数据到达前显示上一个 Bot 的记录。
+  2. **`conversationId` 立即置空**是这条规则的必要条件：SSE 是按会话的，留着旧 id 等于让上一个 Bot 的 `snapshot` / `entries` 事件继续往新窗口里写。
+  3. **失败可见可重试**：非 2xx / 超时 / 解析失败 / detail 为空统一进 `transcriptError`（文案「聊天记录加载失败，请检查网络后重试」），消息区显示错误态 + 「重试」按钮；`onRetryTranscript` 与切 Bot 共用同一个 `loadConversation(botId)`，不另写一份加载逻辑。
+  4. **竞态**：`transcriptSeqRef` 递增序号 + `activeBotIdRef` 双重校验，每个 `await` 之后确认「这次请求仍是最新」，过期响应（含过期失败）一律丢弃，不回填、不写错误态。
+  5. **状态机抽成纯函数**：`web/src/lib/transcriptLoad.ts` 里 `nextTranscriptState` / `resolveTranscriptPane` / `loadTranscript`（依赖注入），`App.tsx` 只做接线。理由：这类「切换瞬间必须清空」的规则埋在组件里只能靠手点验证。
+  6. **加载中 ≠ 空**：`ChatArea` 用 `resolveTranscriptPane` 决定渲染加载骨架 / 错误态 / `ChatMessageList`，真·空态仍由 `ChatMessageList` 在「加载完成且无消息」时给出。
+- **理由**：串号的观感错误比一次加载动画严重得多；失败静默是更糟的「看起来正常」。
+- **已知取舍**：切 Bot 期间 SSE 会断开再重连（多一个 `connected` 事件与一次 snapshot），话题列表也会短暂清空；重试按钮只在错误态出现，不提供自动重试。
+- **评估但未做**：两跳可以合并成一次 `GET /api/bots/:id/thread`（服务端 `openDmThread` 用与前端相同的 `kind === 'dm' && !archived` 过滤，无需后端改动），省一个 RTT；但该 GET 有写副作用（建线程 + `ensureMaxTurns`），把它变成切 Bot 的唯一入口属于语义变更，另行开单。
