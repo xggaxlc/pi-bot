@@ -8,11 +8,12 @@
 
 ---
 
-## 🌟 核心特性（v0.1.0）
+## 🌟 核心特性（v0.1.13）
 
 1. **多智能体异步非阻塞协作（Non-blocking Delegation & Subagents）**：
    - 彻底告别主会话转圈卡死。PM、Dev、Tester 各自拥有独立的执行会话与后台 Worker（`continue_in_background`）。
    - 派发任务后主会话秒回反馈，后台任务在独立会话中并行执行代码、构建、测试与推理，完成后自动汇报闭环。
+   - **回执可靠**：后台轮次号以单条 SQL 原子领取，同一轮并行开多个 Worker 也各有一条回执；审计发现「子任务已终态但唤醒事件未写入」会自动补发（标注「回执丢失，补发」），不再出现子任务干完了却一直显示「进行中」。
 2. **全局远程执行环境池（Remote Environments Pool）**：
    - 机器资产集中管理于 `~/.pi-bot/environments.yaml`，多 Bot 动态环境感知。
    - 专属远程执行工具族（`remote_bash`, `remote_read`, `remote_write`, `remote_edit`, `remote_list_dir`），支持严格的沙箱工作目录（`cwd`）越界刚性拦截。
@@ -28,13 +29,20 @@
    - 全站统一 Squircle（圆角方）头像容器，提供 20 款职能矢量图标与 10 款主题色，新建与编辑完全打通。
 5. **极致移动端工业美感（Mobile-First Refinement）**：
    - 彻底消除横向滚动条，卡片胶囊与按钮全面锁死防折行（D80）；
-   - 全站下拉选择框 Select 字号严格收敛至 12px 紧凑工业美感（D84）；
+   - 表单控件字号按平台分层：桌面 12–13px 紧凑工业风，移动端统一 **13px** 与表单标签协调；仅 iOS 通过 `@supports (-webkit-touch-callout: none)` 保留 16px，避免聚焦时页面自动缩放；
    - 弹窗多行输入框（SOUL / Memory）标准三段式弹性布局与防切字加固（D86）；
-   - 模型思考深度选择器纵向内联手风琴折叠展开（Inline Accordion），根除向右悬浮溢出（D88）。
+   - 模型思考深度选择器纵向内联手风琴折叠展开（Inline Accordion），根除向右悬浮溢出（D88）；
+   - **切换 Bot 的加载态**：切换瞬间清空旧记录并显示骨架屏，弱网下不再误显示上一个 Bot 的对话；加载失败给出错误文案与重试入口；
+   - **输入草稿与待发附件按 Bot 独立**：切换 Bot 不串草稿、不串附件，草稿刷新后仍在（仅本设备）。
 6. **三层记忆与语义检索体系（AppMemory）**：
    - L1 短记忆事实（`memory` 工具，`user` / `bot` 作用域）；
    - L2 会话历史持久化检索（SQLite FTS5 全文索引）；
    - L3 专题记忆文件（`memory_files`，`topics/*.md`）。
+7. **Bot 主动投递文件（`send_file`）**：
+   - Bot 可把工作区内的文件投递到当前会话：**图片**内联预览 + 灯箱；**markdown / pdf / zip / 文本与常见源码**统一为文件卡片（图标 + 文件名 + 大小 + 下载）；
+   - 安全边界：路径只能落在 Bot 工作区根内（`realpath` 判定 + 拒绝软链接 + `O_NOFOLLOW` 读取，无 check-then-copy 窗口），扩展名必须与文件头魔数一致；拒绝 svg / html（XSS）、office 文档、tar·gz·7z、脚本与可执行文件、`.env`/`.pem`/`.key` 等密钥文件、空文件；
+   - 限额：图片 15MB、文本 8MB、zip·pdf 30MB，单轮最多 8 个、合计 40MB；
+   - 出站副本使用 32 位随机文件名（展示名只存在于消息里，下载时由浏览器还原），且**不写入模型上下文**——发图不会消耗 token。
 
 ---
 
@@ -53,7 +61,8 @@ pi-bot/                               # 核心源码仓
 │   ├── plugins/                      # 扩展能力插件（remote-tools, mcp, memory, skills, schedule, security）
 │   ├── memory/                       # 记忆引擎与 SQLite FTS5 数据库
 │   └── server.ts                     # Hono HTTP API + SSE 事件流推流服务
-├── test/                             # 自动化测试套件（440+ 项全绿单元测试）
+├── .github/workflows/                # GitHub Actions CI（ubuntu-latest + Node 24：npm ci → typecheck → npm test）
+├── test/                             # 自动化测试套件（535+ 项全绿单元测试）
 └── scripts/                          # 运维脚本（dev-env.sh / setup-live-worktree.sh；release.sh 是 macOS launchd 遗留，Linux 生产用 `pi-bot update`）
 
 ~/.pi-bot/                            # 运行时数据目录（与代码仓物理隔离，支持 PI_BOT_DATA 自定义）
@@ -79,11 +88,11 @@ pi-bot/                               # 核心源码仓
 git clone https://github.com/xggaxlc/pi-bot.git
 cd pi-bot
 
-# 1. 安装后端与核心依赖
-npm install
+# 1. 安装后端与核心依赖（有 lockfile 时用 ci，保证与 CI / 生产一致）
+npm ci
 
 # 2. 安装前端独立依赖
-npm --prefix web install
+npm --prefix web ci
 
 # 3. 构建 Web 静态产物（首次启动必做）
 npm run build:web
@@ -124,6 +133,8 @@ npm run bot doctor                    # 自动检测 Node、sharp 原生库、�
 ## 🔄 如何更新（How to Update）
 
 Pi-Bot 支持**零停机、无感知的平滑热重载更新**，前端构建产物具备 Hash 内容寻址，服务端更新无需中断历史数据。
+
+升级后浏览器**不需要手动清缓存**：`index.html` 返回 `Cache-Control: no-cache`（每次回源校验，命中走 304），`/assets/*` 因文件名带内容 hash 走一年长缓存；`/api/*` 与 `/health` 不注入缓存头。
 
 ### 方式一：Web 网页端一键更新（最推荐，纯小白友好）
 1. 在浏览器打开 Pi-Bot；
@@ -166,6 +177,24 @@ pi-bot restart                        # 重启服务进程
 | `npm run typecheck` | 后端类型检查 | 覆盖 `src/` 与测试代码 |
 | `cd web && npx tsc --noEmit` | 前端类型检查 | 前端独立 TypeScript 检查 |
 | `npm run build:web` | 前端生产构建 | 编译产物写入 `public/`，热更新 Live 实例刷新即生效 |
+| `gh release create vX.Y.Z` | 发布 GitHub Release | 打 tag 后必须同步创建 Release，仓库 Releases 页是用户直接查看的入口 |
+
+---
+
+## 🧪 持续集成（CI）
+
+`.github/workflows/ci.yml` 在**每个 PR 与 master push** 上运行，runner 为 `ubuntu-latest`（x86_64，正好补 arm64 开发机的架构盲区），Node 24，一次约 7 分钟：
+
+```bash
+npm ci                     # 根依赖
+cd web && npm ci           # 前端依赖
+npm run typecheck          # 后端类型检查
+npm test                   # 全量测试（自带 PI_BOT_TEST 数据隔离）
+```
+
+check 名为 `typecheck-and-test`。
+
+> ⚠️ **限制**：GitHub Free 计划的**私有仓库不支持分支保护 / ruleset**（API 返回 403）。在升级 GitHub Pro 或仓库转公开之前，CI 状态不具强制力，合并前需人工确认其为绿。
 
 ---
 
@@ -175,7 +204,7 @@ pi-bot restart                        # 重启服务进程
 2. **最高安全红线 5（真实主机保护）**：开发与自动化测试严禁向用户 `~/.ssh/config` 中的真实生产主机发起未授权网络连接，研发与测试一律采用本地纯 Mock 夹具。
 3. **远端沙箱越权拦截**：专用远程工具（`remote_*`）执行路径被物理锁死在配置的 `cwd` 目录之下，任何绝对或相对越界访问直接抛错阻断。
 4. **密钥防泄漏与脱敏**：私钥明文绝不写入配置、绝不注入模型提示词；所有 SSH 错误回显与日志均自动清洗物理文件路径。
-5. **代码协作规范**：全员遵循「分支提 PR -> 独立代码审查与自动化单测（双通道 Typecheck + npm test）-> 合并 master -> 阶段发布 Release」规范。
+5. **代码协作规范**：全员遵循「独立 worktree 开分支 → PR（CI 自动跑 `typecheck-and-test`）→ 合并 master → bump 版本 + 打 tag + 创建 GitHub Release」流程。开发不自行合并 PR、不 bump 版本、不打 tag；发布由 PM 执行。
 
 ---
 
