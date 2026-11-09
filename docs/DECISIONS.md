@@ -2191,3 +2191,33 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **成本与取舍**：`withdrawnQueuedItems` 对每个排队项各查一次 `harness.submission(id)`（`Tx` 没有按 id 读的接口）。队列长度是个位数，停止是低频人工动作，这个代价可以接受；换成批量查询要改底座。停止按钮现在会额外调 `releaseApprovals`（原先只有发送路径调），这是修正：等审批的工具在 abort 后不会自己空闲。
 - **回滚**：revert 本 PR。无表结构、无配置、无新 entry kind；`abortWithQueueRecovery` / `requeueWithdrawn` 是纯内部方法，回滚后行为退回「停止按钮吞掉排队消息」。
 - **测试**：`test/interrupt-handoff.test.ts` 新增 4 例（停止按钮矩阵 / 只有排队消息时不写 note / 空闲停止不清队列 / 停止按钮的 note 点名任务），既有 interrupt 矩阵与队列动作用例保持绿（同一文件 10 例 + `queue-actions` / `cancel-queued` / `board-abort-progress` 共 22 例）。
+
+### D119. 删除 Bot 时收敛它名下未完成的任务：`failed` + 告知派单方，并对账兜底孤儿行
+
+- **日期**：2026-11-09
+- **背景**：真实进程夹具（`test/dialog-batch2-race.test.ts` 的 R6）抓到：A 给 B 派两单、各开一个后台 worker、两个模型请求同时挂在空中时 `DELETE /api/bots/:id` 返回 200，两分钟后两条看板行**仍是 `running`**。执行方 Bot 已经不存在，没有人能 `finish_task`，任务只能等 `runtime.taskTimeoutMin`（默认 180 分钟）超时；这段时间 `tasks.running` 一直把它们算进 `runtime.concurrency`，用同 id 重建 B 之后派活被拒（`已经有 2 个任务在跑（并发上限 2）`）。`reconcileBoardTasks()` 也修不了：它的判据是"harness 任务还活着吗"，而这种任务是活着的（park 在 `awaiting`）。唯一的出路是委托方手工 cancel。
+- **决定**：
+  1. **删除端点先收敛再看板**：`DELETE /api/bots/:id` 在删目录/删定时任务**之前**调 `Platform.settleTasksOfDeletedBot({ botId, botName })`，`WorkService` 里逐条处理 `toBotId === 被删 Bot` 且状态为 `queued | running` 的行（上限 500，与其它列表一致）。
+  2. **终态选 `failed`，不是 `cancelled`**：`cancelled` 的产品含义是「有人决定不做了」（D38 的 `cancelTask` 会写「排队中的派发已撤回」这类具体进度），而这里没有人做决定 —— 工作做不下去了，派单方很可能要换个 Bot 重派。`failed` 与「跑挂了」同一类，`progress = 失败（执行方已删除）`、`error = 执行方 Bot「X」已被删除，任务无法继续，已标记失败。`，`completedAt` 一并打上。
+  3. **先停机器再写行**：每行先 `abortTask(runtimeTaskId)`（停掉这一轮的 run、`awaiting` 的存储式 sleep，以及它**拥有的 worker 会话**——那是 D53 的 owner 边），再写看板行。abort 失败只 warn，不阻止收敛：行是产品状态，执行方没了就没人能推进它。
+  4. **派单方会话里必须看懂**：往 `fromConversationId` 投一条 `app.bot-message`（`direction: 'reply'`，`whenBusy: 'followUp'`，不切进对方当前回合）：`[任务 #id 未完成] 标题 / 执行方 Bot「X」已被删除，任务无法继续，已标记失败。需要的话请派给别的 Bot。` **request id 用 `report:<taskId>`**——和 report 阶段同一个键，所以万一那个 assignment 之后还能报告，底座按 request id 去重，派单方不会收到两份相反的结论。
+  5. **对账兜底**：`reconcileBoardTasks()` 在原来的「runtime 任务还活着吗」判据**之前**加一条「执行方还在吗」（`store.getBot(row.toBotId)`）。这样服务重启、或者这次修复之前就已经留下的孤儿行，也能被收敛（`progress = 失败（执行方已删除）`、`error = 启动对账：执行方 Bot 已不存在，任务无法继续`），并顺手 `abortTask`。
+  6. **终态行不再被改写**：`markCancelled` / `markSettled` 对已经是终态（且不是 `cancelled`）的行直接返回。删除时 `abortTask` 会触发 assignment 的 `abort` 阶段 `markCancelled`，它是异步落地的，实测会把已经写成 `failed` 的行改成 `cancelled`、把原因冲掉；同理迟到的 report 不该把「执行方已删除」翻成「已完成」。这条与 D38 的「取消后不会被改回已完成」是同一条规则的另一半。
+- **理由**：删除一个 Bot 是用户的明确动作，它必须**当场**把后果结算干净：行有明确终态、派单方收到解释、并发配额立刻可用。指望 180 分钟超时或者手工 cancel，都是把系统的问题转嫁给用户。
+- **成本与取舍**：删除时最多扫 500 行、每行一次 `abortTask` + 一次 `submit`（低频人工动作）。删除**不**处理「被删 Bot 是派单方」的任务（`fromBotId === 被删 Bot`）：那些任务的执行方还活着，会照常 report；只是收件会话属于一个不存在的 Bot，`whoIs` 失败但 `submit` 仍然写得进去（会话本身还在）。这一条写在这里是为了说明边界，不是因为它是理想行为。
+- **没清的东西（明确记录）**：被删 Bot 的会话（dm / worker）与它们队列里的 submission 留在 harness 库里（目录删了、UI 里也不可达，但没有物理删除）；`upload` 目录随 Bot 目录一起删；定时任务照旧先删；审批提示在删除时对它的每个会话 `releaseApprovals`（执行方没了，没人会回答）。要做「删会话」得先有底座 API，不在本单。
+- **回滚**：revert 本 PR。无表结构、无配置、无新 entry kind；删除端点回到只删定时任务 + 目录（孤儿行的老问题随之回来）。
+- **测试**：`test/dialog-batch2-race.test.ts` R6 由「钉住 bug」翻成「钉住正确行为」（删后当场 `failed` + 配额 0 + 派单方收到通知 + 同 id 重建能派活 + 迟到的 cancel 被拒）；`test/assignment-reconcile.test.ts` 新增「执行方不存在的行即使 runtime 任务还活着也要收敛」。
+
+### D120. 后台轮次回执的归属只有一个来源：那条轮次真正所在的 worker 会话
+
+- **日期**：2026-11-09
+- **背景**：真实进程夹具（`worker-replacement-rounds`，三轮、`fresh: true` 换过一次 worker）抓到 4 条回执：`workerdone:28:37`、`workerdone:49:58`、`workerdone:28:65`、`workerdone:49:65`。第三轮的 submission 65 属于会话 49，正确回执 `49:65` 有，但**同一轮**又冒出一条 `28:65`（旧会话），于是这一轮被唤醒两次，其中一次的 id 指向一个从没跑过这轮的 worker。根因：`awaiting` 的 checkpoint 在 park 时冻结了 `workerConversationId`（`assignment.ts` 的 `sleepUntil`），上报时却配的是「行上当前轮次」（`worker_round_submission`），幂等键 `workerdone:<会话>:<submission>` 里那个会话来自冻结值；补发路径按 owner 边枚举、用的是轮次自己的会话 —— 两套来源，同一轮两个键。
+- **决定**：
+  1. **唯一来源 = owner 边**：`postWorkerDone` 自己解析「这一轮的 submission 属于哪个 worker 会话」——`WorkService.workerRoundConversation()` 先 `scanConversations({ ownerTaskId })` 拿到这个 harness 任务拥有的会话，再在这些会话里按 `worker:<task>:<n>` 找 submission id，命中者的会话就是归属。
+  2. **调用方不再传"我认为的会话"**：`workerConversationId` 参数降级为**兜底**（owner 边查不到时用，比如 harness 任务已终态、legacy 行）。`cancelled` 那条任务级回执不做这个解析（它不属于任何一轮）。
+  3. **一处拼键**：`workerDoneRequestId()` 仍然只在 `postWorkerDone` 里调用一次，所以正常路径、D112 的补发路径、`cancel_task` 的取消回执都拿同一个会话，重复上报被底座按 request id 去重。
+- **理由**：checkpoint 是「任务 park 那一刻的快照」，它天然会过期；owner 边是底座的**结构事实**（这个 harness 任务拥有哪些会话），`fresh: true` 换 worker 时它会多一条边，但旧边不会撒谎：轮次的 spec 落在哪个会话里，就是哪个会话跑的这一轮。用结构事实当幂等键的输入，才不会出现"同一件事两个名字"。
+- **成本与取舍**：每次 `postWorkerDone` 多一次 `scanConversations`（上限 50）+ 最多 `MAX_BACKGROUND_ROUNDS × 会话数` 次 `submissionByRequest` 读；回执是低频事件（一轮一次），可以接受。备选方案「让 checkpoint 跟着 `fresh` 更新」需要在每次 attach worker 时改一颗已 park 的 task 的 checkpoint，跨任务写别人的状态，比读一次 owner 边风险大。
+- **回滚**：revert 本 PR。回执回到「用调用方给的会话」，`fresh` 之后每轮多一条错会话的回执。
+- **测试**：`test/dialog-batch2-race.test.ts` 的 worker 替换用例从「钉住多余回执」翻成 `strayReceipts === []` 且「三轮三回执，不多不少」；R4 的两个 worker 同拍用例继续要求"每轮一条、键各自不同、指向自己那一轮"。

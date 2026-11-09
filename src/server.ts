@@ -599,7 +599,11 @@ app.patch('/api/bots/:id', async (c) => {
 
 app.delete('/api/bots/:id', async (c) => {
   const id = c.req.param('id');
-  if (!platform.store.getBot(id)) return c.json({ error: 'Bot 不存在' }, 404);
+  const bot = platform.store.getBot(id);
+  if (!bot) return c.json({ error: 'Bot 不存在' }, 404);
+  // D119: a deleted executor can never call `finish_task`, so its unfinished tasks must be settled here — before the
+  // bot is gone (the notice names it), and so the concurrency quota is clean if the same id is re-created.
+  await platform.settleTasksOfDeletedBot({ botId: id, botName: bot.name });
   await platform.deleteScheduledTasksForBot(id);
   platform.store.deleteBot(id);
   return c.json({ ok: true });

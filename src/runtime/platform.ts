@@ -2043,6 +2043,21 @@ export class Platform {
     return this.work.cancelTask(input);
   }
 
+  /**
+   * Settle the unfinished tasks of a bot that is about to be deleted (D119). Called by `DELETE /api/bots/:id`
+   * **before** the bot is removed: the notice names it, and the rows must stop holding the concurrency quota the
+   * moment the executor no longer exists.
+   */
+  async settleTasksOfDeletedBot(input: { botId: string; botName: string }): Promise<{ settled: number }> {
+    const settled = await this.work.settleTasksOfDeletedBot(input);
+    // Its conversations may have a tool waiting on an approval prompt. The executor is gone, so nobody will ever
+    // answer it: decline instead of leaving the prompt until some timeout.
+    for (const thread of await this.listThreads(input.botId).catch(() => [])) {
+      this.approvals.releaseApprovals(thread.conversationId);
+    }
+    return settled;
+  }
+
   updateTaskProgress(taskId: string, progress: string): void {
     this.work.updateTaskProgress(taskId, progress);
   }

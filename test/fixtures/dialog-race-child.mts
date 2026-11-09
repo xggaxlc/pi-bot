@@ -446,15 +446,32 @@ try {
     const deleted = await app.request(`/api/bots/${deletedBotId}`, { method: 'DELETE' });
     const deleteBody = await deleted.text();
     const afterDelete = [rowOf(firstTask), rowOf(secondTask)];
+    const runningRightAfterDelete = platform.db.countRunning(deletedBotId);
     // Let both in-flight rounds finish, then give the assignment its full poll cycle (15s) plus slack.
     releaseHeld(['alpha', 'beta'], (key) => ({ kind: 'answer', text: `${key} 这一轮做完了` }));
     await sleep(20_000);
+    // The delegator's own conversation must carry the news. The notice is a `followUp`, so it is only placed once the
+    // delegator's own turn is over — read it after that turn, and wait for both tasks instead of racing the queue.
+    const delegatorTexts = async () =>
+      (await platform.transcript(delegatorDm, 500))
+        .filter((entry) => entry.text.includes(firstTask) || entry.text.includes(secondTask))
+        .map((entry) => entry.text.slice(0, 400));
+    const seenDelegator = await (async () => {
+      for (let attempt = 0; attempt < 30; attempt += 1) {
+        const texts = await delegatorTexts();
+        if ([firstTask, secondTask].every((id) => texts.some((text) => text.includes(id) && text.includes('已被删除')))) {
+          return texts;
+        }
+        await sleep(1000);
+      }
+      return delegatorTexts();
+    })();
     const settled = [rowOf(firstTask), rowOf(secondTask)];
     const runningAfter = platform.db.countRunning(deletedBotId);
-    // A restart's reconciliation is the documented repair for stuck rows; it must be given its chance here.
+    // A restart's reconciliation is the documented repair for stuck rows; it must agree that there is nothing left.
     const reconciled = await platform.reconcileBoardTasks();
     const afterReconcile = [rowOf(firstTask), rowOf(secondTask)];
-    // Quota: the rows of a deleted bot still count. Re-create the same id and try to dispatch.
+    // Quota: re-create the same id and dispatch — no manual cancel in between.
     const recreated = platform.store.createBot({
       name: 'B again',
       id: deletedBotId,
@@ -471,24 +488,13 @@ try {
         (result) => ({ ok: result.ok, message: result.message, taskId: result.task?.id ?? null }),
         (error: Error) => ({ ok: false, message: `threw: ${error.message}`, taskId: null }),
       );
-    // The only way out of the stuck rows today: the delegator cancels them by hand. Doing exactly that also proves
-    // the quota really was held by them (countRunning drops back to 0 and the dispatch goes through).
+    // The rows are terminal now, so a late cancel is refused *because they already ended* — the escape hatch the
+    // defect used to need is gone, not merely unused.
     const cancels = [];
     for (const id of [firstTask, secondTask]) {
       cancels.push(await platform.cancelTask({ taskId: id, reason: '收尾清理', fromBotId: bots.delegator.id }));
     }
     const runningAfterCancel = platform.db.countRunning(deletedBotId);
-    const redispatchAfterCancel = await platform
-      .assignTask({
-        fromConversationId: delegatorDm,
-        toBotId: deletedBotId,
-        title: '取消后派活',
-        spec: 'ASSIGN-SPEC 取消之后还能不能派活',
-      })
-      .then(
-        (result) => ({ ok: result.ok, message: result.message, taskId: result.task?.id ?? null }),
-        (error: Error) => ({ ok: false, message: `threw: ${error.message}`, taskId: null }),
-      );
     finish({
       taskIds: [firstTask, secondTask],
       deletedBotId,
@@ -497,6 +503,8 @@ try {
       deleteStatus: deleted.status,
       deleteBody,
       afterDelete,
+      runningRightAfterDelete,
+      delegatorAfterDelete: seenDelegator,
       settled,
       runningAfter,
       reconciled,
@@ -505,7 +513,6 @@ try {
       redispatch,
       cancels,
       runningAfterCancel,
-      redispatchAfterCancel,
       workerdone: submissions('%workerdone:%'),
       workerRounds: submissions('%worker:%'),
       counters: [...counters],

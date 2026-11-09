@@ -193,45 +193,67 @@ test('R5 先 announce 再 cancel：最终行与用户看到的回执不矛盾', 
   assert.equal(r.receipts.filter((text) => text.includes('这一轮不会再有结果')).length, 1);
 });
 
-test('R6 Bot 删除时任务在跑：行不收敛、配额被孤儿行占死（真 bug，见回执）', async () => {
+test('R6 Bot 删除时任务在跑：行当场收敛为失败，配额不被孤儿行占死', async () => {
   const r = await runScenario('bot-deleted-with-running-task');
   const deletedBotId = r.deletedBotId as string;
 
+  // The window the defect lived in: two tasks genuinely running, both rows non-terminal, both counted by the quota.
   assert.deepEqual(
     (r.beforeDelete as { status: string }[]).map((row) => row.status),
     ['running', 'running'],
   );
-  assert.equal(r.runningBefore, 2);
+  assert.equal(r.runningBefore, 2, '两条 running 行确实占着并发配额（这条因果链是删后配额干净的对照）');
+
   assert.equal(r.deleteStatus, 200, '删除走的是真实 /api/bots/:id');
   assert.deepEqual(JSON.parse(String(r.deleteBody)), { ok: true });
 
-  // Actual behaviour, measured (20s after the deleted bot's rounds finished): both rows are still `running`.
-  // BUG: nothing converges them — the executor is gone, so nobody can `finish_task`, and the task only ends at
-  // `runtime.taskTimeoutMin` (default 180 min). See the PR receipt for the reproduction.
+  // D119: the delete settles them itself — a deleted executor can never call `finish_task`.
+  assert.deepEqual(
+    (r.afterDelete as { status: string; progress: string }[]).map((row) => row.status),
+    ['failed', 'failed'],
+    '删除当场把执行方未完成的任务收敛成明确终态',
+  );
+  for (const row of r.afterDelete as { progress: string; error: string; completedAt: number | null }[]) {
+    assert.match(row.progress, /执行方已删除/);
+    assert.match(row.error, /已被删除/);
+    assert.ok(row.completedAt, '终态行必须有结束时间');
+  }
+  assert.equal(r.runningRightAfterDelete, 0, '配额在删除返回时就已经释放，不需要手工取消');
+
+  // The delegator is told in its own conversation: who, which task, and why it ended.
+  const delegatorTexts = r.delegatorAfterDelete as string[];
+  for (const taskId of r.taskIds as string[]) {
+    assert.ok(
+      delegatorTexts.some((text) => text.includes(taskId) && text.includes('已被删除')),
+      `派单方会话里必须能看懂任务 #${taskId} 因为执行方被删而结束`,
+    );
+  }
+
+  // Nothing is left to converge 20s later either: the rounds that were in flight finishing changes nothing.
   assert.deepEqual(
     (r.settled as { status: string }[]).map((row) => row.status),
-    ['running', 'running'],
+    ['failed', 'failed'],
   );
-  // The startup reconciliation is the documented repair for stuck rows; it does not repair these (the harness task is
-  // still alive, parked in `awaiting`), so a restart does not help either.
+  // The startup reconciliation agrees there is nothing to repair — and it would catch an orphan if there were one.
   assert.deepEqual(r.reconciled, { failed: 0, skipped: 0 });
   assert.deepEqual(
     (r.afterReconcile as { status: string }[]).map((row) => row.status),
-    ['running', 'running'],
+    ['failed', 'failed'],
   );
-  // The quota really is held by the orphan rows: a bot re-created with the same id cannot be given work.
-  assert.equal(r.runningAfter, 2);
-  assert.equal(r.redispatch.ok, false, 'BUG: 孤儿行占着并发配额，重建同 id 的 Bot 派不出去');
-  assert.match(String(r.redispatch.message), /已经有 2 个任务在跑/);
-  // The only escape today: the delegator cancels by hand — which frees the quota, proving it was the rows' doing.
-  assert.deepEqual(
-    (r.cancels as { ok: boolean }[]).map((entry) => entry.ok),
-    [true, true],
-  );
-  assert.equal(r.runningAfterCancel, 0);
-  assert.equal(r.redispatchAfterCancel.ok, true, '手工取消之后配额释放，派活恢复正常');
-  assert.equal(typeof r.redispatchAfterCancel.taskId, 'string');
+  assert.equal(r.runningAfter, 0);
+
+  // The quota is clean for a bot re-created under the same id: dispatch goes through with no manual cancel.
+  assert.equal(r.redispatch.ok, true, `重建同 id 后必须能派活，实际：${String(r.redispatch.message)}`);
+  assert.equal(typeof r.redispatch.taskId, 'string');
   assert.equal(typeof deletedBotId, 'string');
+  // A late cancel is refused *because the rows already ended* — the old escape hatch is gone, not merely unused.
+  assert.deepEqual(
+    (r.cancels as { ok: boolean; message: string }[]).map((entry) => entry.ok),
+    [false, false],
+  );
+  for (const entry of r.cancels as { message: string }[]) assert.match(entry.message, /已结束/);
+  // The only row left is the one dispatched above — the two orphans never come back.
+  assert.equal(r.runningAfterCancel, 1, '剩下在跑的只有删后新派的那一单');
 });
 
 test('worker 替换：fresh 开新 worker 不串记录，轮次号连续且各自回执', async () => {
@@ -273,14 +295,14 @@ test('worker 替换：fresh 开新 worker 不串记录，轮次号连续且各�
     );
   }
 
-  // KNOWN BUG (reported, not fixed): after a `fresh: true` replacement the *first* worker conversation also gets a
-  // receipt for the *third* round — one round ends up with two wake-ups, one of them naming the wrong worker. The
-  // assertion below pins today's behaviour so the defect is visible in CI; when the fix lands this line turns red
-  // and has to be updated to `assert.deepEqual(strayReceipts, [])`.
+  // D120: every round has exactly one receipt, and it names the worker that actually ran that round. Before the fix
+  // a `fresh: true` replacement left a second receipt for round 3 filed under the *first* worker conversation — a
+  // duplicate wake-up whose id pointed at a conversation that never ran the round.
   const strayReceipts = requestIds(done).filter(
     (requestId) => requestId.startsWith(`workerdone:${round1.conversation_id}:`) && !requestId.endsWith(`:${round1.id}`),
   );
-  assert.deepEqual(strayReceipts, [`workerdone:${round1.conversation_id}:${round3.id}`]);
+  assert.deepEqual(strayReceipts, [], '每轮只能有一条回执，且必须挂在真正执行它的 worker 上');
+  assert.equal(done.length, rounds.length, '三轮三回执，不多不少');
 });
 
 test('顺手验：目标忙时 send_message 的真实行为（排队送达，不抛错也不丢）', async () => {

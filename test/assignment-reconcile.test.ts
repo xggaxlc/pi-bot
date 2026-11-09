@@ -15,6 +15,9 @@ const { botHome, ensureDir } = await import('../src/config.js');
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const boss = platform.store.createBot({ name: 'Boss' });
+// The row's executor has to exist: reconciliation now treats a row whose executor is missing as unfinishable (D119),
+// which has its own test below.
+const executor = platform.store.createBot({ name: 'Executor' });
 
 const boardRow = (overrides: Partial<Parameters<typeof platform.db.upsertTask>[0]> = {}) => ({
   id: `t${Math.random().toString(36).slice(2, 10)}`,
@@ -24,7 +27,7 @@ const boardRow = (overrides: Partial<Parameters<typeof platform.db.upsertTask>[0
   status: 'running' as const,
   fromBotId: boss.id,
   fromConversationId: '1',
-  toBotId: 'ghost',
+  toBotId: executor.id,
   conversationId: null,
   runtimeTaskId: '424242',
   depth: 1,
@@ -73,6 +76,31 @@ test('a genuinely running task is left alone', async () => {
     assert.equal(after.status, 'running', 'a live task must not be reconciled away');
     assert.equal(after.error, '');
     assert.equal(result.failed, 0, 'nothing else was running at this point');
+  } finally {
+    (harness as unknown as { inspect: unknown }).inspect = original;
+  }
+});
+
+test('a row whose executor no longer exists is failed even when its runtime task is alive', async () => {
+  // The live-task check cannot see this one: the harness task is still alive — parked, waiting for a bot that was
+  // deleted. Nothing will ever finish it, and a restart must repair it (D119).
+  const harness = platform.harnessInstance;
+  const original = harness.inspect;
+  (harness as unknown as { inspect: unknown }).inspect = async () => ({
+    scheduling: 'running',
+    tasks: [{ record: { id: 888 }, state: { kind: 'running' } }],
+    submissions: [],
+  });
+  try {
+    const row = boardRow({ id: 'torphan1', runtimeTaskId: '888', toBotId: 'ghost-executor' });
+    platform.db.upsertTask(row);
+
+    const result = await platform.reconcileBoardTasks();
+    const after = platform.db.getTask(row.id)!;
+    assert.equal(after.status, 'failed', 'an executor that does not exist can never settle the row');
+    assert.match(after.progress, /执行方已删除/);
+    assert.match(after.error, /执行方 Bot 已不存在/);
+    assert.ok(result.failed >= 1);
   } finally {
     (harness as unknown as { inspect: unknown }).inspect = original;
   }
