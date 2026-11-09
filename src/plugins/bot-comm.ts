@@ -1,10 +1,19 @@
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import type { Submission } from '@earendil-works/pi-durable';
 import { obj, opt, str } from '@earendil-works/pi-schema';
+import type { BoardTask, TaskStatus } from '../domain/types.js';
 import { AppThread } from '../runtime/docs.js';
 import { conversationKey } from '../runtime/ids.js';
 import type { PluginServices } from '../runtime/services.js';
 import { MAX_BACKGROUND_ROUNDS, workerSpecRequestId } from '../runtime/work-ids.js';
+
+function terminalPhrase(status: TaskStatus): string {
+  if (status === 'cancelled') return '已取消';
+  if (status === 'failed') return '已失败';
+  if (status === 'timeout') return '已超时';
+  if (status === 'completed') return '已完成';
+  return '已结束';
+}
 
 /**
  * The replacement for `delegate_task`: tasks are created immediately and report back through the
@@ -101,20 +110,8 @@ export function createBotCommPlugin(services: PluginServices) {
         };
       }
       const conversationId = conversationKey(api.conversationId);
-      if (services.isTerminalDriver(conversationId)) {
-        return {
-          output: [
-            {
-              type: 'text' as const,
-              text: '当前这段对话没有正在执行的任务，不能转后台（后台执行总是挂在一个任务上）。这一轮直接做完，或先用 assign_task 派给某个 Bot。',
-            },
-          ],
-          isError: true,
-        };
-      }
-      const driver = services.driverTask(conversationId);
-      if (!driver) {
-        // 主对话 DM 分支：Bot 自主创建后台子 Agent
+      const selfRun = async () => {
+        // 主对话 DM 分支：调用栈不在任何 assignment 里，Bot 自主创建后台子 Agent。
         const result = await services.startDmSelfRun({
           conversationId,
           spec,
@@ -124,17 +121,68 @@ export function createBotCommPlugin(services: PluginServices) {
         if (!result.ok) {
           return {
             output: [{ type: 'text' as const, text: result.message }],
+            isError: true as const,
+          };
+        }
+        return {
+          output: [{ type: 'text' as const, text: result.message }],
+          details: { taskId: result.taskId },
+        };
+      };
+      // Identity is the harness task (D115), not the conversation's single driver slot. Calls with no harness
+      // task id — direct invocations, not a model tool call — keep the old slot.
+      const resolved = await services.resolveContinueDriver(
+        conversationId,
+        api.taskId == null ? undefined : Number(api.taskId),
+        ctx,
+      );
+      let driver: BoardTask | undefined;
+      if (resolved.kind === 'absent') {
+        if (services.isTerminalDriver(conversationId)) {
+          return {
+            output: [
+              {
+                type: 'text' as const,
+                text: '当前这段对话没有正在执行的任务，不能转后台（后台执行总是挂在一个任务上）。这一轮直接做完，或先用 assign_task 派给某个 Bot。',
+              },
+            ],
             isError: true,
           };
         }
+        driver = services.driverTask(conversationId);
+        if (!driver) return selfRun();
+      } else if (resolved.kind === 'terminal') {
+        const task = resolved.task;
         return {
           output: [
             {
               type: 'text' as const,
-              text: result.message,
+              text: `任务 #${task.id}「${task.title}」${terminalPhrase(task.status)}，不能转后台。`,
             },
           ],
-          details: { taskId: result.taskId },
+          isError: true,
+        };
+      } else if (resolved.kind === 'ambiguous') {
+        return {
+          output: [
+            {
+              type: 'text' as const,
+              text: `这一轮里有多个任务（${resolved.tasks
+                .map((task) => `#${task.id}「${task.title}」`)
+                .join('、')}），不能确定该转后台哪一个。`,
+            },
+          ],
+          isError: true,
+        };
+      } else if (resolved.kind === 'none') {
+        return selfRun();
+      } else {
+        driver = resolved.task;
+      }
+      if (!driver) {
+        return {
+          output: [{ type: 'text' as const, text: '无法确定当前任务，不能转后台。' }],
+          isError: true,
         };
       }
       if (!driver.runtimeTaskId) {
@@ -236,7 +284,7 @@ export function createBotCommPlugin(services: PluginServices) {
         output: [
           {
             type: 'text' as const,
-            text: `已转到后台（任务 #${driver.id}，worker 会话 ${workerConversationId}）。现在收尾：对用户说一句「已转到后台，完成后会回来」，然后停止——不要接着做，也不要再调用工具。结果会由任务回执带回来。`,
+            text: `已转到后台（任务 #${driver.id}「${driver.title}」，worker 会话 ${workerConversationId}）。现在收尾：对用户说一句「已转到后台，完成后会回来」，然后停止——不要接着做，也不要再调用工具。结果会由任务回执带回来。`,
           },
         ],
         details: { taskId: driver.id, worker: workerConversationId },
@@ -467,4 +515,3 @@ export function createBotCommPlugin(services: PluginServices) {
     ],
   });
 }
-

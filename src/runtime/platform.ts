@@ -707,6 +707,8 @@ export class Platform {
       postWorkerDone: (input) => platform.postWorkerDone(input),
       driverTask: (conversationId) => platform.driverTask(conversationId),
       isTerminalDriver: (conversationId) => platform.work.isTerminalDriver(conversationId),
+      resolveContinueDriver: (conversationId, harnessTaskId, context) =>
+        platform.work.resolveContinueDriver(conversationId, harnessTaskId, context),
       announceTask: (taskId, input) => platform.announceTask(taskId, input),
       scheduleTaskMemoryDistill: (taskId) => platform.scheduleTaskMemoryDistill(taskId),
       listScheduledTasks: (botId) => platform.listScheduledTasks(botId),
