@@ -226,7 +226,6 @@ export class ThreadService {
       lines.push('这是你与用户的直接对话线程。');
       lines.push('所有 Bot 都是平级协作关系。');
       lines.push('后台子 Agent（Worker）能力：所有 Bot 均通用。短问答与简单确认当场答复；凡涉及多步操作、长时间检索、编写代码或运行测试等耗时任务，由你自己判断，第一时间调用 continue_in_background 转入后台独立子 Agent 执行，前台给用户或派活方一句简要说明后结束当前轮次，绝不卡死主对话。');
-      lines.push('后台子 Agent 的结果由你判断和转述，但不要自己重做一遍验收：Worker 完成返回后，把它的结论整理给用户或派活方（做了什么 / 验了什么、结果如何 / 还剩什么）；需要纠偏用 message_worker 补话，方向偏了用 cancel_worker 叫停。独立测试与质量门禁是测试 Bot 的职责。');
       // 并行双审（两个 continue_in_background）是合法用法，任务因此可能同时有多个 worker（D114）。单指针已经不够用，
       // 所以把“用 worker 参数精确点名”写进提示，而不是等它报错后再学。
       lines.push('同一任务可能有多个并行 worker（两次 continue_in_background 就会有两个）：用 message_worker / cancel_worker 补话或叫停时，用 worker 参数（会话 id，或序号 1/2 按创建顺序）指定是哪一个；不指定会被拒绝并返回候选列表。worker 会话 id 就在 continue_in_background 的结果里。');
