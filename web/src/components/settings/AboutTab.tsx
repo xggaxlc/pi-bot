@@ -52,7 +52,8 @@ export const AboutTab: React.FC = () => {
   const handleCheckUpdate = async () => {
     setCheckingUpdate(true);
     try {
-      const res = await getUpdateStatus();
+      // 用户主动点了「检查更新」：绕过服务端缓存（`?force=1`），否则 10 分钟内只会回放缓存结果。
+      const res = await getUpdateStatus({ force: true });
       setUpdateResult(res);
     } catch {
       // ignore

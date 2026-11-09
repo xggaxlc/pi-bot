@@ -134,6 +134,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   // 只在打开时取一次兜底名单：把这个依赖放进 effect 会让 App 的轮询把用户正在改的草稿重置掉。
   const allBotsRef = useRef(allBots);
   allBotsRef.current = allBots;
+  /** 打开时要落在哪个 tab。用 ref 读：把它放进「打开时」effect 的依赖里会连带重跑 `load()`。 */
+  const initialTabRef = useRef(initialTab);
+  initialTabRef.current = initialTab;
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -189,7 +192,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   useEffect(() => {
     if (!open) return;
-    setTab('general');
+    // 必须尊重调用方指定的 tab：「点击版本号看更新」给的就是 'about'。
+    // 这里曾经是无条件 `setTab('general')`，而且声明在上面那个 initialTab effect 之后——
+    // effect 按声明顺序跑，于是它总是把刚设好的 'about' 盖回 'general'（侧栏版本号按钮从来没真的打开过关于页）。
+    setTab(initialTabRef.current ?? 'general');
     setError('');
     setSaved(false);
     void load();

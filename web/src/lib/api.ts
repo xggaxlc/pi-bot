@@ -438,9 +438,11 @@ export function getSystemVersion(): Promise<SystemVersionInfo> {
   return api<SystemVersionInfo>('/api/system/version', { cache: 'no-store' });
 }
 
-export function getUpdateStatus(): Promise<UpdateCheckResult> {
-  // 同上：这个请求会去远端取最新提交，缓存一次就会让「检查更新」变成看历史。
-  return api<UpdateCheckResult>('/api/system/update-status', { cache: 'no-store' });
+export function getUpdateStatus(options: { force?: boolean } = {}): Promise<UpdateCheckResult> {
+  // 默认走服务端缓存（成功 10min / 失败 60s）：这个请求会去远端取最新提交，每次回源都是一次 git fetch。
+  // `force` 只给关于页的「检查更新」按钮用——用户主动点的时候必须看到真实结果。
+  const query = options.force ? '?force=1' : '';
+  return api<UpdateCheckResult>(`/api/system/update-status${query}`, { cache: 'no-store' });
 }
 
 export function triggerUpgrade(): Promise<UpgradeResult> {
