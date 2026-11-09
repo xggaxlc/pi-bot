@@ -112,6 +112,35 @@ export interface UpdateScheduledTaskPatch extends ScheduleDraft {
   deleteAfterRun?: boolean;
 }
 
+/**
+ * The explicit "nothing to report" marker a scheduled run may emit as its whole answer (C3/D122).
+ *
+ * Before this existed, the only way for a run to say "nothing happened" was to *write something* — a model can't
+ * produce an empty reply through the chat interface, so it wrote 「（无内容——按约定静默）」, the platform took that
+ * as the result and posted it as the notification. The marker gives silence a first-class spelling; the wording is
+ * in `executionPrompt` so the model knows it is allowed to say nothing at all.
+ */
+export const SILENT_MARKER = '[SILENT]';
+
+/**
+ * Does this run's result deserve a message in the owning bot's DM? (C3/D122)
+ *
+ * - **Failures always report**: a timeout or a crash is exactly what a schedule exists to surface.
+ * - **Empty/blank result on success = silent**: nothing worth waking the bot for, no entry, no wake-up round. The run
+ *   record still lands in the schedule's history (`status`, `result: ''`), so the execution is auditable.
+ * - **`[SILENT]` as the whole answer = silent**, case-insensitively: the documented marker, tolerated in lower case
+ *   because models do not reliably preserve it.
+ *
+ * Anything else is delivered verbatim — including a short "all good" line, which the user asked for by writing a
+ * prompt that wants it.
+ */
+export function shouldDeliverRunResult(status: ScheduledRunStatus, result: string): boolean {
+  if (status !== 'completed') return true;
+  const text = (result ?? '').trim();
+  if (text.length === 0) return false;
+  return text.toUpperCase() !== SILENT_MARKER;
+}
+
 function statusLabel(status: ScheduledRunStatus): string {
   switch (status) {
     case 'completed':
@@ -803,8 +832,11 @@ export class SchedulerService {
       await this.deps.refreshBeforeDispatch(dmId);
 
       const label = statusLabel(info.status);
+      // No fallback prose: an empty body means "nothing to report", and inventing 「（未返回正文）」 was exactly what
+      // turned a silent run into a message (C3/D122). `finalizeRun` does not call us at all in that case; this stays
+      // honest for any future caller.
       const bodyText = info.status === 'completed'
-        ? (info.result || '（定时任务执行完成，未返回正文）')
+        ? info.result
         : (info.error ? `${info.error}${info.result ? `\n\n部分输出：\n${info.result}` : ''}` : '（执行未成功）');
 
       const promptForBot = [
@@ -927,8 +959,14 @@ export class SchedulerService {
       }
     }
 
-    // Mandatory notification to the owning Bot's main DM thread.
-    await this.notifyOwningBot(info, ctx);
+    // Notification to the owning Bot's main DM thread — **unless the run asked to stay silent** (C3/D122). The run
+    // record above is written either way, and `notifiedAt` stays null because nothing was notified: that is the truth
+    // of this run, not a gap to paper over.
+    if (shouldDeliverRunResult(info.status, info.result)) {
+      await this.notifyOwningBot(info, ctx);
+    } else {
+      log.info(`scheduled run ${info.runId} finished with nothing to report (empty result); nothing delivered to the bot dm`);
+    }
 
     if (info.workerConversationId) {
       try {
@@ -1048,7 +1086,13 @@ export class SchedulerService {
             `任务内容：`,
             task.input.prompt,
             ``,
-            `请独立完成上述任务，并在最终回复中给出清晰、完整的结果摘要（你的最终回复将自动通知到你的主对话）。`,
+            `请独立完成上述任务。`,
+            ``,
+            `关于结果如何汇报（重要）：`,
+            `- 一切正常、没有需要人处理的事：**不要输出任何内容**，直接结束本轮。空回复就是“静默”，平台不会向你的主对话投递任何消息。`,
+            `- 一定要显式声明本次无需汇报：整条回复只写 \`[SILENT]\`（不要写字、不要写解释）。`,
+            `- 有结论、有异常、有需要用户知道的变化：写清楚完整摘要，它会自动通知到你的主对话。`,
+            `- 不要写“（无内容）”“（无异常，按约定静默）”这类占位文字——需要说话时就说清楚，不需要就空着。`,
           ].join('\n');
 
           const submission = await worker.submit(

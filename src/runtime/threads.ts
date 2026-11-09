@@ -217,7 +217,9 @@ export class ThreadService {
     if (thread.kind === 'task') {
       if (thread.taskId?.startsWith('sched:')) {
         lines.push(`这是一条定时任务的独立后台执行会话（${thread.taskId}，标题「${thread.title}」）。`);
-        lines.push('请独立完成任务指令，并在最终回复中给出清晰、完整的结果摘要 —— 你的最终回复会自动送达主对话并唤醒你自己，不要在此会话里套娃创建或触发新的定时任务。');
+        lines.push('请独立完成任务指令；需要汇报时把结论写进最终回复——它会自动送达主对话并唤醒你自己。不要在此会话里套娃创建或触发新的定时任务。');
+        // 静默语义（C3/D122）：以前模型只能用占位文字表达“没事”，平台又把占位文字当正文投递出去。
+        lines.push('结果汇报约定：没有需要人处理的事、一切正常时，**不要输出任何内容**（空回复即静默，平台不会投递任何消息）；一定要显式声明时，整条回复只写 `[SILENT]`。不要写“（无内容）”“按约定静默”这类占位文字。');
       } else {
         lines.push(`这是一条任务线程（任务 #${thread.taskId ?? '?'}，标题「${thread.title}」，委派深度 ${thread.depth}）。`);
         lines.push('这是一条独立后台子 Agent (Worker) 执行会话。你已经在后台独立运行，不要在此会话里再次调用 continue_in_background。');

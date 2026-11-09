@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { ChevronUp, ChevronDown, Check, Sparkles, Cpu, Search, X } from 'lucide-react';
 import { BotConfig, ModelInfo, ThinkingLevel } from '../types';
+import { modelKey, modelLabel } from '../lib/modelIdentity';
 import {
   clampToModel,
   formatThinkingLabel,
@@ -23,13 +24,17 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [expandedModelId, setExpandedModelId] = useState<string | null>(null);
+  const [expandedModelKey, setExpandedModelKey] = useState<string | null>(null);
 
   if (!activeBot) return null;
 
-  const currentModelId = activeBot.model?.modelId || (availableModels[0]?.id ?? '默认模型');
-  const currentModelObj = availableModels.find((m) => m.id === currentModelId);
-  const currentModelName = currentModelObj?.name || currentModelId;
+  // Identity is the (provider, id) pair, not the bare id (C2/D122): two providers may declare the same id, and
+  // `bot.yaml` stores the pair — matching on `id` alone saved the first provider no matter which option was clicked.
+  const currentModelKey = activeBot.model
+    ? modelKey({ provider: activeBot.model.provider, id: activeBot.model.modelId })
+    : modelKey(availableModels[0]);
+  const currentModelObj = availableModels.find((m) => modelKey(m) === currentModelKey);
+  const currentModelName = currentModelObj ? modelLabel(currentModelObj) : activeBot.model?.modelId || '默认模型';
   const currentLevels = thinkingLevelsOf(currentModelObj);
   const currentHasThinking = currentLevels.length > 1;
   // What the model will really run at: `bot.yaml` may hold a level this model does not have.
@@ -37,60 +42,58 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   const currentThinking = clampToModel(requestedThinking ?? middleLevel(currentLevels), currentLevels);
   const thinkingUnsupported = currentHasThinking && requestedThinking !== undefined && !currentLevels.includes(requestedThinking);
 
-  const handleSelectModel = (modelId: string) => {
-    const modelObj = availableModels.find((m) => m.id === modelId);
-    if (!modelObj) return;
+  const handleSelectModel = (model: ModelInfo) => {
     void onUpdateBot(activeBot.id, {
-      model: { provider: modelObj.provider, modelId: modelObj.id },
+      model: { provider: model.provider, modelId: model.id },
     });
   };
 
-  const handleSelectModelAndThinking = (modelId: string, level: ThinkingLevel) => {
-    const modelObj = availableModels.find((m) => m.id === modelId);
-    if (!modelObj) return;
-    setExpandedModelId(modelId);
-    if (modelId === currentModelId) {
+  const handleSelectModelAndThinking = (model: ModelInfo, level: ThinkingLevel) => {
+    const key = modelKey(model);
+    setExpandedModelKey(key);
+    if (key === currentModelKey) {
       void onUpdateBot(activeBot.id, { thinkingLevel: level });
     } else {
       void onUpdateBot(activeBot.id, {
-        model: { provider: modelObj.provider, modelId: modelObj.id },
+        model: { provider: model.provider, modelId: model.id },
         thinkingLevel: level,
       });
     }
   };
 
   const handleOpenChange = (nextOpen: boolean) => {
-    setOpen(nextOpen);
     if (nextOpen) {
       // 打开弹窗时，如果当前选中的模型支持思考，默认纵向展开当前选中的模型；普通模型不展开
-      setExpandedModelId(currentHasThinking ? currentModelId : null);
+      setExpandedModelKey(currentHasThinking ? currentModelKey : null);
     } else {
       setSearchQuery('');
     }
+    setOpen(nextOpen);
   };
 
-  const handleModelClick = (modelId: string) => {
-    const modelObj = availableModels.find((m) => m.id === modelId);
-    const levels = thinkingLevelsOf(modelObj);
+  const handleModelClick = (model: ModelInfo) => {
+    const key = modelKey(model);
+    const levels = thinkingLevelsOf(model);
     const hasThinking = levels.length > 1;
 
-    if (modelId !== currentModelId) {
-      handleSelectModel(modelId);
+    if (key !== currentModelKey) {
+      handleSelectModel(model);
       // 普通模型点击直接选中，不展开；思考模型选中并展开
-      setExpandedModelId(hasThinking ? modelId : null);
+      setExpandedModelKey(hasThinking ? key : null);
     } else {
       // 点击已选中的模型：如果是思考模型则切换展开/折叠，普通模型不展开
       if (hasThinking) {
-        setExpandedModelId((prev) => (prev === modelId ? null : modelId));
+        setExpandedModelKey((prev) => (prev === key ? null : key));
       } else {
-        setExpandedModelId(null);
+        setExpandedModelKey(null);
       }
     }
   };
 
-  const handleToggleExpand = (e: React.MouseEvent, modelId: string) => {
+  const handleToggleExpand = (e: React.MouseEvent, model: ModelInfo) => {
     e.stopPropagation();
-    setExpandedModelId((prev) => (prev === modelId ? null : modelId));
+    const key = modelKey(model);
+    setExpandedModelKey((prev) => (prev === key ? null : key));
   };
 
   // 搜索过滤模型
@@ -183,8 +186,9 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
               </div>
             ) : (
               filteredModels.map((model) => {
-                const isSelected = model.id === currentModelId;
-                const isExpanded = expandedModelId === model.id;
+                const key = modelKey(model);
+                const isSelected = key === currentModelKey;
+                const isExpanded = expandedModelKey === key;
                 const modelLevels = thinkingLevelsOf(model);
                 const hasThinking = modelLevels.length > 1;
                 const activeLevel = isSelected
@@ -193,7 +197,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
 
                 return (
                   <div
-                    key={model.id}
+                    key={key}
                     className={`rounded-xl border transition-all duration-150 overflow-hidden ${
                       isSelected
                         ? 'bg-zinc-50/90 border-zinc-200/90'
@@ -205,16 +209,20 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
                     {/* 卡片头部行：模型名称与展开箭头 */}
                     <div
                       className="flex items-center justify-between w-full px-2.5 py-2 cursor-pointer select-none group"
-                      onClick={() => handleModelClick(model.id)}
+                      onClick={() => handleModelClick(model)}
                     >
                       <div className="flex items-center gap-2 min-w-0 flex-1 mr-1">
-                        <span
-                          className={`truncate text-xs ${
-                            isSelected ? 'font-semibold text-zinc-900' : 'text-zinc-700'
-                          }`}
-                        >
-                          {model.name}
-                        </span>
+                          <span
+                            className={`truncate text-xs ${
+                              isSelected ? 'font-semibold text-zinc-900' : 'text-zinc-700'
+                            }`}
+                            // Two providers may expose the same model name; the id's provider prefix is what tells
+                            // them apart (`Grok 4.7（cpa）` vs `Grok 4.7（grok）`). The `provider` field cannot do it:
+                            // it is `magpie-local` for both in the reported data (C2/D122).
+                            title={model.id}
+                          >
+                            {modelLabel(model)}
+                          </span>
                         {isSelected && hasThinking && (
                           <span className="text-[10px] px-1.5 py-0.2 rounded bg-zinc-200/70 text-zinc-700 font-medium whitespace-nowrap shrink-0">
                             {formatThinkingLabel(currentThinking)}
@@ -227,7 +235,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
                         {hasThinking && (
                           <button
                             type="button"
-                            onClick={(e) => handleToggleExpand(e, model.id)}
+                            onClick={(e) => handleToggleExpand(e, model)}
                             className="p-1 rounded-lg text-zinc-400 hover:text-zinc-700 hover:bg-zinc-200/60 transition-colors cursor-pointer"
                             title={isExpanded ? '收起思考深度' : '展开思考深度'}
                           >
@@ -275,7 +283,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  handleSelectModelAndThinking(model.id, level);
+                                  handleSelectModelAndThinking(model, level);
                                 }}
                                 title={THINKING_LABELS[level] ?? level}
                                 className={`px-2.5 py-1 rounded-lg text-[11px] whitespace-nowrap shrink-0 cursor-pointer transition-all duration-150 ${

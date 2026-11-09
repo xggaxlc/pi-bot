@@ -1,5 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
+import type { Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { vscDarkPlus } from 'react-syntax-highlighter/dist/esm/styles/prism';
@@ -107,6 +108,24 @@ export const MessageRenderer: React.FC<MessageRendererProps> = ({
 
   const [thinkOpen, setThinkOpen] = useState(false);
 
+  // The markdown element map must be **identity stable** across renders (C1/D122) — see `buildMarkdownComponents`.
+  //
+  // Keyed on `botsSignature` rather than the `allBots` identity: a polling parent hands down a freshly parsed array
+  // every 1.5s with identical content, and identity-keying would rebuild the map — i.e. re-create the element types
+  // and remount every code block — exactly the bug this replaced. The click handler goes through a ref so a new
+  // closure neither invalidates the map nor gets lost (no stale handler, no forgotten dependency).
+  const onSelectBotRef = useRef(onSelectBot);
+  useEffect(() => {
+    onSelectBotRef.current = onSelectBot;
+  }, [onSelectBot]);
+  const botsKey = botsSignature(allBots);
+  const components = useMemo(
+    () => buildMarkdownComponents(allBots, (botId: string) => onSelectBotRef.current?.(botId)),
+    // `allBots` is intentionally absent: `botsKey` is its content, and the array identity is unstable by design.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [botsKey],
+  );
+
   // 3. 检测文本中是否包含类似截图 1 中的结构化卡片前缀，如 "[B] 标题..." 或 "B 深度整理：..."
   const renderStructuredPrefix = (text: string) => {
     // 匹配类似 "B 深度整理：" 或 "[B] 深度整理："
@@ -181,115 +200,7 @@ export const MessageRenderer: React.FC<MessageRendererProps> = ({
         <div className="prose prose-zinc min-w-0 text-zinc-800 [overflow-wrap:anywhere]">
           <ReactMarkdown
             remarkPlugins={[remarkGfm]}
-            components={{
-              // 代码块高亮与一键复制
-              code({ node, inline, className, children, ...props }: any) {
-                const match = /language-(\w+)/.exec(className || '');
-                const codeString = String(children).replace(/\n$/, '');
-                const hasMultipleLines = codeString.includes('\n');
-
-                // 只有明确指定语言或者有多行时才渲染全宽代码块，否则作为轻量紧凑代码块
-                if (!inline && (match || hasMultipleLines)) {
-                  return <CodeBlock language={match ? match[1] : 'text'} value={codeString} />;
-                }
-
-                // 紧凑行内代码
-                return (
-                  <code
-                    className="px-1.5 py-0.5 rounded-md bg-zinc-200/60 text-zinc-900 font-mono text-[12px] border border-zinc-300/40 [overflow-wrap:anywhere]"
-                    {...props}
-                  >
-                    {children}
-                  </code>
-                );
-              },
-              // 文本节点如果匹配到已知 Bot（如 @VPS），渲染为小药丸
-              text({ children }) {
-                const str = String(children);
-                for (const bot of allBots) {
-                  const pattern = new RegExp(`(@?${bot.name})`, 'gi');
-                  if (pattern.test(str)) {
-                    const parts = str.split(pattern);
-                    return (
-                      <>
-                        {parts.map((part, i) => {
-                          if (part.toLowerCase() === bot.name.toLowerCase() || part.toLowerCase() === `@${bot.name.toLowerCase()}`) {
-                            return (
-                              <button
-                                key={i}
-                                type="button"
-                                onClick={() => onSelectBot?.(bot.id)}
-                                className="inline-flex items-center gap-1 mx-1 px-1.5 py-0.2 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition-colors font-medium text-xs align-baseline"
-                              >
-                                <BotAvatarIcon avatar={bot.avatar} name={bot.name} size="sm" className="w-3.5 h-3.5 text-[8px]" />
-                                <span>{bot.name}</span>
-                              </button>
-                            );
-                          }
-                          return part;
-                        })}
-                      </>
-                    );
-                  }
-                }
-                return <>{str}</>;
-              },
-              blockquote({ children }) {
-                return (
-                  <blockquote className="border-l-3 border-emerald-500 pl-3 my-2 text-zinc-600 bg-emerald-50/40 py-1 rounded-r-lg">
-                    {children}
-                  </blockquote>
-                );
-              },
-              table({ children }) {
-                return (
-                  <div className="my-3 overflow-x-auto rounded-lg border border-zinc-200">
-                    <table className="w-full text-left text-xs border-collapse">
-                      {children}
-                    </table>
-                  </div>
-                );
-              },
-              th({ children }) {
-                return <th className="bg-zinc-100 px-3 py-2 font-semibold text-zinc-700 border-b border-zinc-200">{children}</th>;
-              },
-              td({ children }) {
-                return <td className="px-3 py-2 border-b border-zinc-100 text-zinc-700">{children}</td>;
-              },
-              a({ href, children }) {
-                return (
-                  <a
-                    href={href}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-blue-600 hover:underline font-medium"
-                  >
-                    {children}
-                  </a>
-                );
-              },
-              img({ src, alt }: any) {
-                // 默认 img 没有任何宽度约束，bot 贴一张 1200px 宽的图会直接撑破气泡，
-                // 把整列顶成可横滚。max-w-full + h-auto 把图缩到气泡内，比例不变。
-                return (
-                  <img
-                    src={typeof src === 'string' ? src : undefined}
-                    alt={alt ?? ''}
-                    loading="lazy"
-                    className="my-2 h-auto max-w-full rounded-lg"
-                  />
-                );
-              },
-              p({ children }) {
-                return <p className="mb-2 last:mb-0 leading-relaxed">{children}</p>;
-              },
-              ul({ children }) {
-                return <ul className="list-disc pl-4 mb-2 space-y-1">{children}</ul>;
-              },
-              ol({ children }) {
-                return <ol className="list-decimal pl-4 mb-2 space-y-1">{children}</ol>;
-              },
-            }}
+            components={components}
           >
             {mainContent}
           </ReactMarkdown>
@@ -371,3 +282,139 @@ const CodeBlock: React.FC<{ language: string; value: string }> = ({ language, va
     </div>
   );
 };
+
+/**
+ * The markdown element map for {@link MessageRenderer} — built **once per bots signature**, never inline (C1/D122).
+ *
+ * `react-markdown` treats every entry of this map as an **element type**. An object literal in the render body makes
+ * `code` (and `text`) a new function identity on every render, so React sees a different type for each code block and
+ * unmounts + remounts it: `CodeBlock` re-mounts, `SyntaxHighlighter` re-tokenizes the whole snippet, one blank frame
+ * per poll (1.5s in the task dialog), and the `copied` flag resets on the way. The map must therefore be identity
+ * stable; content still flows through props.
+ *
+ * `onSelectBot` is read through a live ref by the caller, so a fresh closure never invalidates the map and the
+ * handler is never stale.
+ */
+function buildMarkdownComponents(allBots: BotConfig[], onSelectBot?: (botId: string) => void): Components {
+  return {
+    // 代码块高亮与一键复制
+    code({ node, inline, className, children, ...props }: any) {
+      const match = /language-(\w+)/.exec(className || '');
+      const codeString = String(children).replace(/\n$/, '');
+      const hasMultipleLines = codeString.includes('\n');
+
+      // 只有明确指定语言或者有多行时才渲染全宽代码块，否则作为轻量紧凑代码块
+      if (!inline && (match || hasMultipleLines)) {
+        return <CodeBlock language={match ? match[1] : 'text'} value={codeString} />;
+      }
+
+      // 紧凑行内代码
+      return (
+        <code
+          className="px-1.5 py-0.5 rounded-md bg-zinc-200/60 text-zinc-900 font-mono text-[12px] border border-zinc-300/40 [overflow-wrap:anywhere]"
+          {...props}
+        >
+          {children}
+        </code>
+      );
+    },
+    // 文本节点如果匹配到已知 Bot（如 @VPS），渲染为小药丸
+    text({ children }) {
+      const str = String(children);
+      for (const bot of allBots) {
+        const pattern = new RegExp(`(@?${bot.name})`, 'gi');
+        if (pattern.test(str)) {
+          const parts = str.split(pattern);
+          return (
+            <>
+              {parts.map((part, i) => {
+                if (part.toLowerCase() === bot.name.toLowerCase() || part.toLowerCase() === `@${bot.name.toLowerCase()}`) {
+                  return (
+                    <button
+                      key={i}
+                      type="button"
+                      onClick={() => onSelectBot?.(bot.id)}
+                      className="inline-flex items-center gap-1 mx-1 px-1.5 py-0.2 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition-colors font-medium text-xs align-baseline"
+                    >
+                      <BotAvatarIcon avatar={bot.avatar} name={bot.name} size="sm" className="w-3.5 h-3.5 text-[8px]" />
+                      <span>{bot.name}</span>
+                    </button>
+                  );
+                }
+                return part;
+              })}
+            </>
+          );
+        }
+      }
+      return <>{str}</>;
+    },
+    blockquote({ children }) {
+      return (
+        <blockquote className="border-l-3 border-emerald-500 pl-3 my-2 text-zinc-600 bg-emerald-50/40 py-1 rounded-r-lg">
+          {children}
+        </blockquote>
+      );
+    },
+    table({ children }) {
+      return (
+        <div className="my-3 overflow-x-auto rounded-lg border border-zinc-200">
+          <table className="w-full text-left text-xs border-collapse">
+            {children}
+          </table>
+        </div>
+      );
+    },
+    th({ children }) {
+      return <th className="bg-zinc-100 px-3 py-2 font-semibold text-zinc-700 border-b border-zinc-200">{children}</th>;
+    },
+    td({ children }) {
+      return <td className="px-3 py-2 border-b border-zinc-100 text-zinc-700">{children}</td>;
+    },
+    a({ href, children }) {
+      return (
+        <a
+          href={href}
+          target="_blank"
+          rel="noreferrer"
+          className="text-blue-600 hover:underline font-medium"
+        >
+          {children}
+        </a>
+      );
+    },
+    img({ src, alt }: any) {
+      // 默认 img 没有任何宽度约束，bot 贴一张 1200px 宽的图会直接撑破气泡，
+      // 把整列顶成可横滚。max-w-full + h-auto 把图缩到气泡内，比例不变。
+      return (
+        <img
+          src={typeof src === 'string' ? src : undefined}
+          alt={alt ?? ''}
+          loading="lazy"
+          className="my-2 h-auto max-w-full rounded-lg"
+        />
+      );
+    },
+    p({ children }) {
+      return <p className="mb-2 last:mb-0 leading-relaxed">{children}</p>;
+    },
+    ul({ children }) {
+      return <ul className="list-disc pl-4 mb-2 space-y-1">{children}</ul>;
+    },
+    ol({ children }) {
+      return <ol className="list-decimal pl-4 mb-2 space-y-1">{children}</ol>;
+    },
+  };
+}
+
+/**
+ * Memo key for {@link buildMarkdownComponents}: the **content** of `allBots`, not its array identity.
+ *
+ * Callers hand `allBots` down from a polled response (`setLiveTask(updated)`), so a parent may rebuild the array on
+ * every tick with identical content. Keying the memo on identity would churn the element types exactly like the old
+ * inline literal did; keying it on this signature does not.
+ */
+export function botsSignature(allBots: readonly BotConfig[] | undefined): string {
+  if (!allBots?.length) return '';
+  return allBots.map((bot) => `${bot.id}\u0000${bot.name}`).join('\u0001');
+}
