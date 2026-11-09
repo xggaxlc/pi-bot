@@ -100,74 +100,39 @@ html, body, #root {
 
 /* ---------------- 表单控件与文字排版分层 ---------------- */
 
-/* 1. 桌面端 (≥641px)：保持现有紧凑 12px 极简设计风格 */
-@media screen and (min-width: 641px) {
-  select,
-  select option {
-    font-size: 0.75rem; /* 12px / text-xs */
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-    line-height: normal;
-  }
+/* 1. 默认（包括 Android 手机及桌面）：
+ * - input / textarea / select 字号收敛回 13px，与表单标签（12-13px）协调；
+ * - 移除强制加高（h-8 保持自然约 32px 紧凑高度，不再强行加高到 36px）；
+ * - 占位符 placeholder 设为 12px；
+ * - 同一表单内 input 与 select 严格同档（均为 13px）；
+ * - 移除上一轮过度覆盖的全局 label/p/span 放大规则，避免整页文字失控。
+ */
+input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+textarea,
+select,
+select option {
+  font-size: 13px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  line-height: normal;
 }
 
-/* 占位符基础字体定义 */
 input::placeholder,
 textarea::placeholder {
+  font-size: 12px;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   line-height: normal;
   letter-spacing: normal;
 }
 
-@media screen and (min-width: 641px) {
-  input::placeholder,
-  textarea::placeholder {
-    font-size: 11px;
-  }
-}
-
-/* 2. 移动端 (≤640px) 响应式体验重构：
- * - 统一 input / textarea / select / option 为 16px，彻底消除 iOS Safari 聚焦缩放并保证同表单无字号错配；
- * - 控件高度自适应扩充（h-8 提升至 36px/h-9），避免 16px 文字上下局促拥挤；
- * - 标签字号提到 13px，提示辅助说明提到 11.5px，占位符提到 13px，视觉层级清晰舒适。
+/* 2. 仅 iOS 平台防聚焦缩放：
+ * 利用 CSS 特性查询 @supports (-webkit-touch-callout: none)（精准命中 iOS Safari / iOS Chrome）：
+ * 仅在 iOS 触摸环境下，将 input, textarea, select 覆盖为 16px !important。
  */
-@media screen and (max-width: 640px) {
+@supports (-webkit-touch-callout: none) {
   input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
   textarea,
-  select,
-  select option {
+  select {
     font-size: 16px !important;
-  }
-
-  /* 移动端控件高度适配 16px 字号 */
-  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]).h-8,
-  select.h-8 {
-    min-height: 2.25rem !important; /* 36px / h-9 */
-  }
-
-  /* 移动端表单标签字号层级提升至 13px */
-  label.text-xs,
-  label.text-\[11px\],
-  label.text-\[10px\],
-  .form-label {
-    font-size: 13px !important;
-    line-height: 1.25rem !important;
-  }
-
-  /* 提示说明文本提升至约 11.5px，在 16px 输入框下保持清晰可读 */
-  p.text-\[10px\],
-  span.text-\[10px\],
-  p.text-\[10\.5px\],
-  span.text-\[10\.5px\],
-  p.text-\[11px\],
-  span.text-\[11px\] {
-    font-size: 11.5px !important;
-    line-height: 1.35 !important;
-  }
-
-  /* 移动端占位符字号与 16px 输入框协调 */
-  input::placeholder,
-  textarea::placeholder {
-    font-size: 13px !important;
   }
 }
 

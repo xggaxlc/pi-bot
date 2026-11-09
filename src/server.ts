@@ -1623,6 +1623,21 @@ app.get('/api/events', async (c) => {
 });
 
 app.route('/', createHealthRouter());
+app.route('/api', createHealthRouter());
+
+app.use('/*', async (c, next) => {
+  await next();
+  const path = c.req.path;
+  if (path.startsWith('/api/') || path === '/api' || path === '/health' || path === '/healthz') return;
+
+  if (c.res && c.res.status < 400) {
+    if (path.startsWith('/assets/')) {
+      c.res.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+    } else {
+      c.res.headers.set('Cache-Control', 'no-cache');
+    }
+  }
+});
 app.use('/*', serveStatic({ root: './public' }));
 
 async function readMessagePayload(c: Context): Promise<{
