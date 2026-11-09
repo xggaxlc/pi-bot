@@ -352,6 +352,9 @@ test('a round that failed is reported too, with the failure in the body', async 
   assert.equal(entries.length, 1, 'a failed round still wakes the executor, or it would wait forever');
   assert.match(entries[0]!.text, /这一轮：未完成/);
   assert.match(entries[0]!.text, /model_error/);
+  // D123: the outcome rides on a structured field too, so the banner's tail never parses the body.
+  assert.equal(entries[0]!.roundStatus, 'unanswered');
+  assert.equal(entries[0]!.notice, 'worker-round');
 });
 
 // ---------------------------------------------------------------- 验收 5
@@ -373,6 +376,8 @@ test('cancelling the task tells the executor its background round is gone', asyn
   const entries = await wakeUps(taskId);
   assert.equal(entries.length, 1, 'the assignment is gone, so the cancel path is the only one that can say it');
   assert.match(entries[0]!.text, /已被取消/);
+  assert.equal(entries[0]!.roundStatus, 'cancelled');
+  assert.equal(entries[0]!.notice, 'worker-round');
   assert.equal(platform.db.getTask(taskId)!.status, 'cancelled');
 
   // Replaying the cancel (its own request id) does not post a second one.
@@ -401,4 +406,37 @@ test('a round still running is not reported at all', async () => {
   const state = await poll(taskId, created.conversationId);
   assert.equal((await wakeUps(taskId)).length, 0);
   assert.equal((state as { status?: string }).status, 'sleeping', 'and it goes back to sleep');
+});
+
+// ---------------------------------------------------------------- D123：回执的结构化标识
+test('the round-end receipt is a structured notice the UI can classify without reading its wording', async () => {
+  const taskId = 'tdone-9';
+  const owner = await liveOwner('done-9');
+  const created = await platform.createTaskWorkerConversation({
+    botId: executor.id,
+    boardTaskId: taskId,
+    title: '后台任务',
+    depth: 1,
+    runtimeTaskId: owner as never,
+  });
+  platform.db.upsertTask(boardRow(taskId, { workerConversationId: created.conversationId }));
+  const roundId = settledSubmission('done');
+  platform.db.setWorkerRound(taskId, String(roundId));
+
+  await poll(taskId, created.conversationId);
+  const [entry] = await wakeUps(taskId);
+  assert.ok(entry, 'the round was reported');
+
+  // What the banner keys on (never the `[任务 #x 后台一轮结束]` prefix — that is copy, and copy changes).
+  assert.equal(entry.notice, 'worker-round');
+  assert.equal(entry.roundStatus, 'done');
+
+  // …and what the rest of the system keys on, unchanged: `assignment.ts` delimits a task's answer interval with
+  // `direction === 'request' && taskId`. Turning this entry into a `reply` would make it look like the task result.
+  assert.equal(entry.direction, 'request', 'answer extraction still anchors on request + taskId');
+  assert.equal(entry.taskId, taskId);
+
+  // Why the old wording was nonsense: this notice is addressed by the bot to itself.
+  assert.equal(entry.from, executor.id);
+  assert.equal(entry.to, executor.id, 'from === to: nobody sent anything, so 「已发消息给 <自己>」 was wrong twice over');
 });

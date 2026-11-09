@@ -780,6 +780,14 @@ export class WorkService {
             from: task.toBotId,
             to: task.toBotId,
             text,
+            // `direction: 'request'` and `taskId` are load-bearing, not decorative: `assignment.ts`
+            // (`endsInterval` / the answer fallback scan) uses `direction === 'request' && taskId` to delimit which
+            // assistant turn belongs to this task. A round-end notice is task-scoped in exactly that sense, so it keeps
+            // both fields. `notice` is the **classification** marker the UI reads instead of matching the text prefix
+            // (D123): this entry is neither a hand-off nor a result, it is a self-addressed "a round ended" notice.
+            notice: 'worker-round',
+            // The round outcome, so the banner can say 「· 已完成 / · 未完成 / · 已取消」 without reading the body.
+            roundStatus: input.outcome === 'cancelled' ? 'cancelled' : input.outcome.status,
             direction: 'request',
             taskId: task.id,
             at: Date.now(),

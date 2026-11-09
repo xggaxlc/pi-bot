@@ -2266,3 +2266,18 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **为什么不做前端过滤**：「不投递」＝没有 entry，空气泡自然不存在。前端再过滤一遍等于给同一件事两处真相，还会把"真的空白但应该看到"的其它会话一起吃掉。`live-view.ts` 的空白丢弃规则不动。
 - **测试**：`shouldDeliverRunResult` 的纯函数用例（空/空白/undefined/标记/大小写/部分匹配/失败态）；`scheduler.test.ts` 新增两条端到端（空正文 run：记录写、run 锁释放、DM 无卡片、上游**没有收到唤醒请求**；`[SILENT]` 同理）；一条提示词审计（旧文案消失、新约定在场）。反向验证：去掉 `finalizeRun` 的判断，两条端到端立刻红。
 - **实测**（端口 3233、独立数据目录、真 `node --import tsx src/server.ts` + 假上游）：触发空正文 run → `run.status=completed result="" notifiedAt=null turns=1`，schedule `lastStatus=completed runCount=1 runningRunId=null`，DM entry 数 1→1（无新增、无 scheduled-report 卡片），上游 `[定时任务` 请求增量 0。
+
+### D123. 后台回合结束回执的文案：用结构化 `notice` 判别，不再按“跨 Bot 消息”渲染
+
+- **日期**：2026-11-09
+- **现象**：worker 的一轮跑完后，平台往执行方自己的 DM 投一条 `app.bot-message` 回执，UI 渲染成「已发消息给 豆见·测试」+「查看 →」。两层歧义：① 读起来像有人主动发了条消息，实际是系统回执；② 目标就是它自己（`from = to`），逻辑上讲不通。
+- **为什么没走 `isTaskReply`**：`isTaskReply = Boolean(entry.taskId) && entry.direction === 'reply'`。这条回执的两个字段是 `taskId: task.id` + **`direction: 'request'`**——`postWorkerDone` 从来就写 `request`（它是任务作用域的“去干活”指令，不是结果）。`reply` 只给 `report:<id>`（任务结果）用。所以不是字段丢了，是**这条回执本来就没有自己的类别**：既不是 hand-off，也不是 result，第三种东西只能穿 suspenders 走通用分支。
+- **为什么不能只改前端**：能区分它的只有正文前缀（`[任务 #x 后台一轮结束]`，禁止匹配——文案会变）和 `from === to`（不是契约，而且没有状态位）。要表达「这一轮已完成/未完成/已取消」也必须有个结构化字段。因此后端在投递时补两个字段：`notice: 'worker-round'` + `roundStatus: 'done' | 'unanswered' | 'cancelled'`，由 `live-view` 映射为 `ThreadEntry.notice` / `.roundStatus`。
+- **`direction: 'request'` 与 `taskId` 不动**：`assignment.ts` 用 `direction === 'request' && taskId` 划定「这条任务的答案区间」（`endsInterval` 与答案回扫）。把这条回执改成 `reply` 会被当成任务结果（正是 D123 要避免的混淆），去掉 `request` 会破坏答案提取。测试里把这条不变量钉住了。
+- **文案**（`web/src/lib/botMessageKind.ts` 统一判别，行与弹窗标题共用）：
+  - `notice: 'worker-round'` → lead `后台回合结束`，tail `· 已完成` / `· 未完成` / `· 已取消`（无 `roundStatus` 时 tail 为空，不编状态），**不显示对端名字**（没有对端），图标换成 `Bot`（既不是发件也不是收件）。
+  - 普通 Bot 消息仍是「已发消息给 / 收到来自」；任务结果仍是「已向 / 收到来自 … 交付任务成果 / 的任务回执」。
+  - `describeBotMessageTitle`（消息弹窗标题）同样按这个判别走，不再把回执说成「发给 <自己> 的消息」。
+- **`BotHandoffBanner` 不属这一类**：它只为 `role: 'note'` 和 `assign_task`/`delegate_task` 的 tool entry 渲染（`DISPATCH_TOOLS`），worker-round 回执是 `role: 'bot-message'`，在更早的分支就返回了，走不到它。而它在语义上始终是「我把活派给了另一个 Bot」——`assignTask` 明确拒绝派给自己（`不能把任务派给自己`，有既有用例），所以它的「已发消息给」永远指向别人，不需要改。
+- **测试**：`test/receipt-wording.test.ts` 断**判别函数的返回值**（`classifyBotMessage` → kind、`describeBotMessage` → lead/tail/peerName、`describeBotMessageTitle` → 标题字符串），并钉住「同样的正文、没有 `notice` → 按普通消息处理」（证明没有回退成文案匹配）。`test/worker-done.test.ts` 新增/补充断言：真实 `postWorkerDone` 写出的回执经 `platform.transcript` 读回后带 `notice: 'worker-round'`、`roundStatus`（done / unanswered / cancelled），且 `direction: 'request'`、`taskId`、`from === to === 执行方` 不变。
+- **回滚**：revert 本 PR。旧回执（无 `notice`）按普通消息渲染，即用户报告的歧义文案。

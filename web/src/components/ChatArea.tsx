@@ -27,6 +27,7 @@ import { ScheduleRunsDialog } from './ScheduleRunsDialog';
 import { QueuedMessageRow } from './QueuedMessageRow';
 import { ChatMessageList } from './ChatMessageList';
 import { resolveTranscriptView } from '../lib/transcriptLoad';
+import { classifyBotMessage, WORKER_ROUND_LEAD, workerRoundOutcomeLabel } from '../lib/botMessageKind';
 import { ChatInputBar } from './ChatInputBar';
 import type { TopicsPanelData } from './TopicList';
 import { Hint } from './Tooltip';
@@ -94,11 +95,18 @@ export function describeBotMessageTitle(
 ): string {
   const isOutgoing = Boolean(activeBotId && entry.from === activeBotId);
   const peerId = isOutgoing ? entry.to : entry.from;
-  const isTaskReply = Boolean(entry.taskId) && entry.direction === 'reply';
+  const kind = classifyBotMessage(entry);
   const peerBot = getBot ? getBot(peerId) : undefined;
   const peerName = peerBot?.name ?? peerId ?? '';
 
-  if (isTaskReply) {
+  // Same classification as the transcript row (D123): the dialog title must not call a self-addressed round-end
+  // notice 「发给 <自己> 的消息」 either.
+  if (kind === 'worker-round') {
+    const outcome = workerRoundOutcomeLabel(entry.roundStatus);
+    return outcome ? `${WORKER_ROUND_LEAD} · ${outcome}` : WORKER_ROUND_LEAD;
+  }
+
+  if (kind === 'task-reply') {
     return isOutgoing
       ? (peerName ? `交付给 ${peerName} 的任务成果` : '交付的任务成果')
       : (peerName ? `来自 ${peerName} 的任务成果回执` : '任务成果回执');

@@ -22,8 +22,14 @@ import {
   isDispatchToolEntry,
 } from '../lib/dispatchCollapse';
 import {
+  classifyBotMessage,
+  WORKER_ROUND_LEAD,
+  workerRoundOutcomeLabel,
+} from '../lib/botMessageKind';
+import {
   AlertCircle,
   AlertTriangle,
+  Bot,
   CalendarClock,
   ChevronDown,
   ChevronRight,
@@ -41,12 +47,28 @@ export function describeBotMessage(
 ) {
   const isOutgoing = Boolean(activeBotId && entry.from === activeBotId);
   const peerId = isOutgoing ? entry.to : entry.from;
-  const isTaskReply = Boolean(entry.taskId) && entry.direction === 'reply';
+  const kind = classifyBotMessage(entry);
   const peerBot = getBot ? getBot(peerId) : undefined;
   const peerName = peerBot?.name ?? peerId ?? '';
 
-  if (isTaskReply) {
+  // A background-round wake-up is **self-addressed** (from = to = the executor) and it is not a message anyone sent:
+  // the platform is telling the bot that its own round ended. 「已发消息给 <自己>」 read as if someone had actively
+  // written to it, and named the same bot on both ends (D123). No peer, and the tail carries the round outcome.
+  if (kind === 'worker-round') {
+    const outcome = workerRoundOutcomeLabel(entry.roundStatus);
     return {
+      kind,
+      isOutgoing: false,
+      peerBot: undefined,
+      peerName: '',
+      lead: WORKER_ROUND_LEAD,
+      tail: outcome ? ` · ${outcome}` : '',
+    };
+  }
+
+  if (kind === 'task-reply') {
+    return {
+      kind,
       isOutgoing,
       peerBot,
       peerName,
@@ -56,6 +78,7 @@ export function describeBotMessage(
   }
 
   return {
+    kind,
     isOutgoing,
     peerBot,
     peerName,
@@ -348,7 +371,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
 
         if (entry.role === 'bot-message') {
           const messageKey = entry.id || String(index);
-          const { isOutgoing, peerBot, peerName, lead, tail } = describeBotMessage(
+          const { kind, isOutgoing, peerBot, peerName, lead, tail } = describeBotMessage(
             entry,
             activeBot?.id,
             botById,
@@ -357,14 +380,17 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
           return (
             <div key={messageKey} className="my-2 pl-10 flex justify-start max-w-full min-w-0">
               <div className="border border-zinc-200 bg-white shadow-2xs overflow-hidden max-w-xl max-w-full min-w-0 rounded-2xl">
-                <Hint label="查看消息全文">
+                <Hint label={kind === 'worker-round' ? '查看这一轮的回执' : '查看消息全文'}>
                   <button
                     type="button"
                     onClick={() => onOpenBotMessage?.(entry)}
                     aria-haspopup="dialog"
                     className="group w-full flex flex-wrap items-center gap-x-1.5 gap-y-1 px-3.5 py-1.5 text-xs text-zinc-500 hover:bg-zinc-50 transition-colors select-none cursor-pointer text-left"
                   >
-                    {isOutgoing ? (
+                    {kind === 'worker-round' ? (
+                      // A system notice about the bot's own round: neither a send nor an incoming message.
+                      <Bot className="w-3 h-3 text-zinc-400 group-hover:text-zinc-600 transition-colors shrink-0" />
+                    ) : isOutgoing ? (
                       <Send className="w-3 h-3 text-zinc-400 group-hover:text-zinc-600 transition-colors shrink-0" />
                     ) : (
                       <MessageSquareText className="w-3 h-3 text-zinc-400 group-hover:text-zinc-600 transition-colors shrink-0" />

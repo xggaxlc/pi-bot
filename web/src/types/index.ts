@@ -112,6 +112,15 @@ export interface ThreadEntry {
   to?: string;
   /** `app.bot-message`: 'request' = a task hand-off, 'reply' = the executor's result coming back. */
   direction?: 'request' | 'reply';
+  /**
+   * `app.bot-message` only: a platform notice rather than a message between two bots.
+   *
+   * `'worker-round'` = 「后台回合结束」 wake-up (`postWorkerDone`), addressed to the executor itself. Classify on this
+   * field, never on the text prefix (D123).
+   */
+  notice?: 'worker-round';
+  /** `app.bot-message` + `notice: 'worker-round'`: how that round ended. */
+  roundStatus?: 'done' | 'unanswered' | 'cancelled';
   /** `app.task-card` / `app.scheduled-report`: status at write time or run outcome. */
   status?: string;
   /** `app.scheduled-report`: structured metadata for scheduled task completion notifications. */
