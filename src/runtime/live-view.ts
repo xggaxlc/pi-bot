@@ -88,6 +88,16 @@ export interface ThreadEntry {
   from?: string;
   to?: string;
   direction?: 'request' | 'reply';
+  /**
+   * `app.bot-message` only: what kind of message this is, when it is not an ordinary bot-to-bot message.
+   *
+   * `'worker-round'` = the platform's self-addressed wake-up「后台回合结束」(`WorkService.postWorkerDone`). It is
+   * deliberately not `direction: 'reply'` (that is the task *result*, `report:<id>`) and not a hand-off either, so the
+   * UI needs a marker of its own — matching the text prefix would break the moment the wording changes (D123).
+   */
+  notice?: 'worker-round';
+  /** `app.bot-message` + `notice: 'worker-round'`: how that round ended. */
+  roundStatus?: 'done' | 'unanswered' | 'cancelled';
   /** `app.task-card` / `app.scheduled-report`: task status at write time or run outcome. */
   status?: string;
   /** `app.scheduled-report`: structured metadata for scheduled task completion notifications. */
@@ -539,6 +549,8 @@ export function createLiveView(deps: LiveViewDeps) {
         text?: string;
         direction?: string;
         taskId?: string;
+        notice?: string;
+        roundStatus?: string;
       };
       return {
         ...base,
@@ -548,6 +560,13 @@ export function createLiveView(deps: LiveViewDeps) {
         to: data.to,
         direction: data.direction === 'reply' ? 'reply' : data.direction === 'request' ? 'request' : undefined,
         taskId: data.taskId ?? base.taskId,
+        // Structured classification for the platform's own wake-up notices (D123): the transcript renderer must never
+        // have to match 「[任务 #x 后台一轮结束]」 to know what it is looking at.
+        notice: data.notice === 'worker-round' ? 'worker-round' : undefined,
+        roundStatus:
+          data.roundStatus === 'done' || data.roundStatus === 'unanswered' || data.roundStatus === 'cancelled'
+            ? data.roundStatus
+            : undefined,
       };
     }
     if (record.kind === 'app.task-card') {

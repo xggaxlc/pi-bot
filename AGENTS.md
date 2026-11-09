@@ -72,7 +72,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 |---|---|---|
 | `app.chat` | `user` | 用户消息（含附件） |
 | `app.note` | `note` | 系统通知 / 历史遗留的派活记录 |
-| `app.bot-message` | `bot-message` | Bot 间消息：`{ from, to, text, direction: 'request'\|'reply', taskId? }` |
+| `app.bot-message` | `bot-message` | Bot 间消息，以及平台自己的回合通知：`{ from, to, text, direction: 'request'\|'reply', taskId?, notice?: 'worker-round', roundStatus?: 'done'\|'unanswered'\|'cancelled' }`。`notice: 'worker-round'` 是「后台一轮结束」回执（`from = to` = 执行方自己），UI 只按这个字段判别文案，绝不去匹配正文前缀（D123） |
 | `app.task-card` | `task-card` | 任务派发卡片：`{ taskId, to, title, status }` |
 | `app.scheduled-report` | `scheduled-report` | 定时任务执行结果通知：`{ scheduleId, runId, title, scheduleSummary, status, trigger, workerConversationId, text, error }` |
 | `app.bot-file` | `bot-file` | Bot 主动投递的文件：`{ text?, attachments: [{ name, kind: 'image'\|'file', url, bytes }], at }`。**只显示**：`type:'write'` 且不带 `model`/`head`，不进模型上下文（D113） |
