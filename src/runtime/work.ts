@@ -11,7 +11,7 @@ import type { DomainStore } from '../domain/store.js';
 import type { BoardTask, BotConfig, TaskStatus } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { answerFrom, ENTRY_PAGE, type AssignmentInput } from './assignment.js';
-import { assignRequestId, changeRequestId, MAX_BACKGROUND_ROUNDS, selfExecRequestId, selfReportRequestId, workerDoneRequestId, workerMessageRequestId, workerSpecRequestId } from './work-ids.js';
+import { assignRequestId, changeRequestId, MAX_BACKGROUND_ROUNDS, reportRequestId, selfExecRequestId, selfReportRequestId, workerDoneRequestId, workerMessageRequestId, workerSpecRequestId } from './work-ids.js';
 import { foldChange, type FoldedChange } from './change-fold.js';
 import { executionConversationId } from '../domain/types.js';
 import type { ThreadDoc } from './docs.js';
@@ -718,6 +718,18 @@ export class WorkService {
     if (!task) return false;
     const conversation = await this.deps.harness().conversation(conversationIdOf(task.conversationId ?? ''), ctx);
     if (!conversation) return false;
+    // D120: the receipt is keyed by the worker that **actually ran this round**, not by whatever worker the caller
+    // (or a checkpoint frozen when the task parked) named. `fresh: true` replaces the worker while the same task
+    // waits, and keying by the old one filed one round twice — one receipt under a conversation that never ran it.
+    const workerConversationId =
+      input.round === 'cancelled'
+        ? input.workerConversationId
+        : (await this.workerRoundConversation({
+            taskId: input.taskId,
+            runtimeTaskId: task.runtimeTaskId ? Number(task.runtimeTaskId) : undefined,
+            round: input.round,
+            extraWorkerConversationIds: [input.workerConversationId, task.workerConversationId],
+          })) ?? input.workerConversationId;
     const header = `[任务 #${task.id} 后台一轮结束] ${task.title}`;
     const body =
       input.outcome === 'cancelled'
@@ -733,7 +745,7 @@ export class WorkService {
         content: text,
         // Never cut in: the executor may be talking to someone right now.
         whenBusy: 'followUp',
-        requestId: workerDoneRequestId(input.workerConversationId, input.round),
+        requestId: workerDoneRequestId(workerConversationId, input.round),
         entry: {
           kind: 'app.bot-message',
           data: {
@@ -749,6 +761,54 @@ export class WorkService {
       ctx,
     );
     return true;
+  }
+
+  /**
+   * Which worker conversation actually ran one background round (D120).
+   *
+   * A round's submission id says nothing about its conversation, and the `awaiting` checkpoint froze the worker that
+   * existed when the task parked — `fresh: true` replaces that worker while the same task waits, so a receipt built
+   * from the frozen id names a conversation that never ran the round (and, being a different idempotency key, adds a
+   * second wake-up for a round that was already announced). The owner edge is what says it: round `n`'s spec
+   * (`worker:<task>:<n>`) is admitted into exactly one conversation, and that is the conversation the receipt must name.
+   *
+   * `undefined` when the round is not found (the owner edge is gone, a legacy row, or the harness task is finished);
+   * the caller falls back to the id it was given, which is what the pre-D120 code used unconditionally.
+   */
+  async workerRoundConversation(input: {
+    taskId: string;
+    /** The harness task id (the owner edge). `undefined` skips the owned-conversation scan. */
+    runtimeTaskId: number | undefined;
+    /** The round's submission id, as recorded in `worker_round_submission`. */
+    round: string;
+    extraWorkerConversationIds?: readonly (string | undefined)[];
+  }): Promise<string | undefined> {
+    const owned = input.runtimeTaskId
+      ? await this.deps.harness().commit(
+          async (tx) =>
+            (
+              await tx.scanConversations(
+                { ownerTaskId: input.runtimeTaskId as never, order: 'ascending' },
+                50,
+              )
+            ).items.map((record) => String(record.id)),
+          ctx,
+        )
+      : [];
+    const workers = [
+      ...new Set([...owned, ...(input.extraWorkerConversationIds ?? []).filter((id): id is string => Boolean(id))]),
+    ];
+    if (workers.length === 0) return undefined;
+    return this.deps.harness().commit(async (tx) => {
+      for (const worker of workers) {
+        const workerKey = conversationIdOf(worker);
+        for (let round = 1; round <= MAX_BACKGROUND_ROUNDS; round += 1) {
+          const submission = await tx.submissionByRequest(workerKey, workerSpecRequestId(input.taskId, round));
+          if (submission && String(submission.id) === input.round) return worker;
+        }
+      }
+      return undefined;
+    }, ctx);
   }
 
   /**
@@ -1687,6 +1747,10 @@ export class WorkService {
   ): void {
     const existing = this.deps.db.getTask(taskId);
     if (!existing) return;
+    // Terminal rows stay terminal (D119): a row settled by the delete of its executor (`failed`) or cancelled by hand
+    // must not be flipped to `completed` by a report that arrives afterwards — the executor is gone, so there is no one
+    // left to have verified that answer, and a late write would make the row disagree with what the delegator was told.
+    if (TERMINAL_TASK_STATUSES.includes(existing.status)) return;
     const progress =
       input.status === 'completed'
         ? '已完成'
@@ -1718,6 +1782,10 @@ export class WorkService {
   markCancelled(taskId: string): void {
     const board = this.deps.db.getTask(taskId);
     if (!board) return;
+    // Terminal rows stay terminal (D119): the abort of a task whose executor was deleted arrives after the delete
+    // settled the row as `failed`, and flipping it to `cancelled` would rewrite the reason the delegator was told.
+    // A row `cancelTask` already wrote is `cancelled` already, so this early exit keeps its specific progress too.
+    if (TERMINAL_TASK_STATUSES.includes(board.status) && board.status !== 'cancelled') return;
     // `cancelTask` writes the specific line («排队中的派发已撤回» / «已在执行，无法撤回当前这一轮») *after* it awaits
     // `abortTask`, while the harness marks first and schedules this invocation afterwards — so this phase may land
     // after that write. Keep a cancelled row's progress: flattening it back to 「已取消」 loses the only place that
@@ -1751,6 +1819,92 @@ export class WorkService {
     this.deps.events.publish({ type: 'task', data: next });
   }
 
+  /**
+   * Settle every unfinished task whose **executor** is a bot that is about to be deleted (D119).
+   *
+   * A deleted executor can never call `finish_task`, so its `running` rows are orphaned: nobody can settle them, the
+   * task only ends at `runtime.taskTimeoutMin` (180 min by default), and until it does `tasks.running` still counts
+   * them — re-creating the bot with the same id is then refused with «已经有 N 个任务在跑» (the quota is held by rows
+   * whose executor does not exist). Cancelling by hand was the only escape; this is that, done by the delete.
+   *
+   * What it does per row, in this order: stop the harness task (the run and every conversation it owns, i.e. the
+   * background workers), settle the row as `failed` with a reason that names the deleted bot, then tell the delegator
+   * in its own conversation — with the **same request id the report phase would use**, so a task that somehow still
+   * reports can never produce a second copy of the same news. `failed`, not `cancelled`: nobody decided to stop this
+   * work (D119); it could not be completed, and the delegator may want to re-dispatch it elsewhere.
+   */
+  async settleTasksOfDeletedBot(input: { botId: string; botName: string }): Promise<{ settled: number }> {
+    const rows = this.deps.db.listTasks({ botId: input.botId, status: ['queued', 'running'], limit: 500 });
+    let settled = 0;
+    for (const row of rows) {
+      // Stop the machinery first: the assignment is parked in `awaiting` (or running), and an abort is what stops its
+      // sleep, its run and the worker conversations it owns. A failure here must not keep the row alive — the row is
+      // the product state and an executor that no longer exists cannot finish it either way.
+      if (row.runtimeTaskId) {
+        try {
+          await this.deps.harness().abortTask(Number(row.runtimeTaskId) as TaskId, ctx);
+        } catch (error) {
+          log.warn(`aborting the harness task of the deleted bot ${input.botId} (task ${row.id}) failed`, error);
+        }
+      }
+      const next = this.deps.db.upsertTask({
+        ...row,
+        status: 'failed',
+        progress: `失败（执行方已删除）`,
+        error: `执行方 Bot「${input.botName}」已被删除，任务无法继续，已标记失败。`,
+        updatedAt: Date.now(),
+        completedAt: Date.now(),
+      });
+      this.deps.events.publish({ type: 'task', data: next });
+      settled += 1;
+      await this.notifyDelegatorExecutorGone(next, input.botName);
+    }
+    if (settled > 0) {
+      log.warn(`settled ${settled} unfinished task(s) of the deleted bot ${input.botId}`);
+    }
+    return { settled };
+  }
+
+  /**
+   * The delegator learns in its own conversation that the executor is gone — a task must not end silently.
+   * Bookkeeping only: a failure here cannot be allowed to change the row's fate or the delete itself.
+   */
+  private async notifyDelegatorExecutorGone(task: BoardTask, botName: string): Promise<void> {
+    const conversationId = task.fromConversationId;
+    if (!conversationId) return;
+    const header = `[任务 #${task.id} 未完成] ${task.title}`;
+    const body = `执行方 Bot「${botName}」已被删除，任务无法继续，已标记失败。需要的话请派给别的 Bot。`;
+    try {
+      const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
+      if (!conversation) return;
+      await conversation.submit(
+        {
+          type: 'input',
+          content: `${header}\n\n${body}`,
+          // Never cut into whatever the delegator is doing; a task ending is news, not an instruction.
+          whenBusy: 'followUp',
+          // The report phase's own key: this **is** the task's outcome receipt, so a replay (or a late report from an
+          // assignment that somehow survived the abort) dedupes against it instead of delivering the news twice.
+          requestId: reportRequestId(task.id),
+          entry: {
+            kind: 'app.bot-message',
+            data: {
+              from: task.toBotId,
+              to: task.fromBotId,
+              text: `${header}\n\n${body}`,
+              direction: 'reply',
+              taskId: task.id,
+              at: Date.now(),
+            },
+          },
+        },
+        ctx,
+      );
+    } catch (error) {
+      log.warn(`notifying ${conversationId} about the deleted executor of task ${task.id} failed`, error);
+    }
+  }
+
   async reconcileBoardTasks(): Promise<{ failed: number; skipped: number }> {
     const result = { failed: 0, skipped: 0 };
     // Before `start()` there is no harness (`this.deps.harness()!`), and `inspect` would throw a TypeError that reads
@@ -1761,6 +1915,31 @@ export class WorkService {
       // `inspection.tasks` is the point-in-time set of *unfinished* harness tasks.
       const live = new Set(inspection.tasks.map((task) => String(task.record.id)));
       for (const row of this.deps.db.listTasks({ status: ['queued', 'running'], limit: 500 })) {
+        // D119: the executor may have been deleted while this row was parked. The harness task is still alive, so
+        // the check below ("is the runtime task gone?") cannot see it — only "does the executor exist?" can, and it
+        // is the one fact that makes the row unfinishable. Reconcile it here so a restart repairs it too, including
+        // rows orphaned by a delete that predates this fix.
+        if (!this.deps.store.getBot(row.toBotId)) {
+          const next = this.deps.db.upsertTask({
+            ...row,
+            status: 'failed',
+            progress: '失败（执行方已删除）',
+            error: '启动对账：执行方 Bot 已不存在，任务无法继续',
+            updatedAt: Date.now(),
+            completedAt: Date.now(),
+          });
+          this.deps.events.publish({ type: 'task', data: next });
+          result.failed += 1;
+          log.warn(`reconciled board task ${row.id}: its executor ${row.toBotId} does not exist`);
+          if (row.runtimeTaskId) {
+            try {
+              await this.deps.harness().abortTask(Number(row.runtimeTaskId) as TaskId, ctx);
+            } catch (error) {
+              log.warn(`aborting the harness task of the missing executor (task ${row.id}) failed`, error);
+            }
+          }
+          continue;
+        }
         if (!row.runtimeTaskId) {
           result.skipped += 1;
           continue;
