@@ -321,6 +321,12 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   }, [open, task?.id, status, fetchEntries]);
 
   // 发送追加指示
+  //
+  // `audience` 说的是「这条指示发给谁」（D125）：这个弹窗渲染的是**执行会话**，有 worker 会话时读的就是 worker 自己的
+  // 线程（`resolveExecutionTarget`），操作者在这里发的话就该落到那个线程里，而不是绕回执行方的 dm。目标不是 worker
+  // 会话时显式传 `'bot'`，与不传一致（后端默认值），卡片里的指令才会出现在它自己的 dm 中。
+  // 这是**显式参数**，不靠调用方身份推断：POST 的 `fromBotId` 默认等于 `task.fromBotId`，人和 delegator 无法区分。
+  const instructionAudience = target.source === 'worker' ? 'worker' : 'bot';
   const handleSendInstruction = async () => {
     const text = instructionText.trim();
     if (!text || sending || !isActive || !current) return;
@@ -329,7 +335,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
     try {
       await api<{ ok: boolean; message: string }>(`/api/tasks/${encodeURIComponent(current.id)}/message`, {
         method: 'POST',
-        body: { text, mode: 'steer' },
+        body: { text, mode: 'steer', audience: instructionAudience },
       });
       setInstructionText('');
       setLocalInstructions((prev) => [...prev, { id: `local-${Date.now()}`, text, ts: Date.now() }]);

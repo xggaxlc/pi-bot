@@ -43,7 +43,7 @@ import type { PluginsFile } from '../domain/plugins.js';
 import { saveSecurityPolicy } from '../domain/security.js';
 import type { SecurityPolicy } from '../domain/security.js';
 import { getEnvironment } from '../domain/environments.js';
-import type { BotConfig, BoardTask, GlobalChange, ScheduledTask, ScheduledTaskRun, TaskStatus } from '../domain/types.js';
+import type { BotConfig, BoardTask, GlobalChange, ScheduledTask, ScheduledTaskRun, TaskAudience, TaskStatus } from '../domain/types.js';
 import { executionConversationId } from '../domain/types.js';
 import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
 import { closeAllMcpClients, initMcp } from '../plugins/mcp.js';
@@ -1971,6 +1971,8 @@ export class Platform {
     text: string;
     mode: 'steer' | 'followUp' | 'interrupt';
     fromBotId: string;
+    /** The conversation this follow-up goes to (D125): the executor's dm by default, its worker when `'worker'`. */
+    audience?: TaskAudience;
   }): Promise<{ ok: boolean; message: string }> {
     return this.work.messageTask(input);
   }

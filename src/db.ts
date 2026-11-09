@@ -4,7 +4,7 @@ import { PATHS, ensureDir } from './config.js';
 import { createLogger } from './log.js';
 import { describeSchedule } from './domain/cron.js';
 import type { Decision } from './domain/security.js';
-import type { TaskStatus, BoardTask, ScheduleKind, ScheduledRunStatus, ScheduledTask, ScheduledTaskRun } from './domain/types.js';
+import type { TaskStatus, BoardTask, ScheduleKind, ScheduledRunStatus, ScheduledTask, ScheduledTaskRun, TaskAudience } from './domain/types.js';
 
 const log = createLogger('db');
 
@@ -244,17 +244,46 @@ export class BotDb {
    * It is **not** part of `BoardTask` on purpose: the row is serialized to the UI (REST + SSE) and read by tools, and
    * this token must never reach either. Keeping it behind its own accessor makes the leak impossible by construction
    * rather than a rule someone has to remember.
+   *
+   * Since D125 there are **two** channels a change can go to (the executor's dm and its worker conversation), so the
+   * slot is per audience. One shared slot would let a message to the worker overwrite the dm's token: the dm's still
+   * queued change would then never be found again and would run *after* the change that superseded it — the exact
+   * order D55 exists to prevent. Old rows hold a bare token; that token was always a dm change, so it is read as `bot`.
    */
-  pendingChange(taskId: string): string | undefined {
+  pendingChange(taskId: string, audience: TaskAudience = 'bot'): string | undefined {
+    return this.pendingChanges(taskId)[audience];
+  }
+
+  setPendingChange(taskId: string, token: string | null, audience: TaskAudience = 'bot'): void {
+    const tokens = this.pendingChanges(taskId);
+    if (token === null) delete tokens[audience];
+    else tokens[audience] = token;
+    const empty = tokens.bot === undefined && tokens.worker === undefined;
+    this.db
+      .prepare('UPDATE tasks SET pending_change_id = ? WHERE id = ?')
+      .run(empty ? null : JSON.stringify(tokens), taskId);
+  }
+
+  /** Both channels' pending tokens, read defensively (a pre-D125 bare token is the dm's). */
+  private pendingChanges(taskId: string): { bot?: string; worker?: string } {
     const row = this.db.prepare('SELECT pending_change_id FROM tasks WHERE id = ?').get(taskId) as
       | { pending_change_id: string | null }
       | undefined;
-    const token = row?.pending_change_id;
-    return token === null || token === undefined ? undefined : String(token);
-  }
-
-  setPendingChange(taskId: string, token: string | null): void {
-    this.db.prepare('UPDATE tasks SET pending_change_id = ? WHERE id = ?').run(token, taskId);
+    const raw = row?.pending_change_id;
+    if (raw === null || raw === undefined || raw === '') return {};
+    const text = String(raw);
+    if (text.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(text) as Record<string, unknown>;
+        return {
+          ...(typeof parsed.bot === 'string' ? { bot: parsed.bot } : {}),
+          ...(typeof parsed.worker === 'string' ? { worker: parsed.worker } : {}),
+        };
+      } catch {
+        // Not JSON after all: fall through and read it as the bare token it is.
+      }
+    }
+    return { bot: text };
   }
 
   /**

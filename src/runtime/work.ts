@@ -8,12 +8,12 @@ import { DEFAULTS } from '../config.js';
 import type { BotDb } from '../db.js';
 import { resolveSettings } from '../domain/settings.js';
 import type { DomainStore } from '../domain/store.js';
-import type { BoardTask, BotConfig, TaskStatus } from '../domain/types.js';
+import type { BoardTask, BotConfig, TaskAudience, TaskStatus } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { answerFrom, ENTRY_PAGE, type AssignmentInput } from './assignment.js';
 import { assignRequestId, changeRequestId, MAX_BACKGROUND_ROUNDS, reportRequestId, selfExecRequestId, selfReportRequestId, workerDoneRequestId, workerMessageRequestId, workerSpecRequestId } from './work-ids.js';
 import { foldChange, type FoldedChange } from './change-fold.js';
-import { executionConversationId } from '../domain/types.js';
+import { executionConversationId, taskAudience } from '../domain/types.js';
 import type { ThreadDoc } from './docs.js';
 import type { EventBus } from './events.js';
 import { conversationIdOf } from './ids.js';
@@ -609,18 +609,49 @@ export class WorkService {
     };
   }
 
-  async messageTask(input: { taskId: string; text: string; mode: 'steer' | 'followUp' | 'interrupt'; fromBotId: string }): Promise<{ ok: boolean; message: string }> {
+  async messageTask(input: {
+    taskId: string;
+    text: string;
+    mode: 'steer' | 'followUp' | 'interrupt';
+    fromBotId: string;
+    /** Which conversation this follow-up goes to (D125). Missing/unknown means `'bot'` — see `taskAudience`. */
+    audience?: TaskAudience;
+  }): Promise<{ ok: boolean; message: string }> {
     const task = this.deps.db.getTask(input.taskId);
     if (!task) return { ok: false, message: `没有任务 ${input.taskId}` };
     if (!input.text.trim()) return { ok: false, message: '内容不能为空' };
     if (task.status === 'completed' || task.status === 'cancelled' || task.status === 'failed') {
       return { ok: false, message: `任务 #${task.id} 已结束（${task.status}），如需继续请新建任务。` };
     }
-    // **The executor's dm, never its worker** (D58 red line). A cross-bot message is an instruction to a *bot*; the
-    // bot decides what its own background work does. Reaching into `workerConversationId` here would let any delegator
-    // drive another bot's subagent directly, which is exactly what a bot's autonomy is made of. `conversationId` is the
-    // dm (D1: never repurposed), so this is also the conversation the board opens.
-    const execConversation = task.conversationId;
+    // **The executor's dm, never its worker** (D58 red line) — for the `'bot'` audience, which stays the only thing a
+    // bot can reach. A cross-bot message is an instruction to a *bot*; the bot decides what its own background work
+    // does. Reaching into `workerConversationId` there would let any delegator drive another bot's subagent directly,
+    // which is exactly what a bot's autonomy is made of. `conversationId` is the dm (D1: never repurposed), so this is
+    // also the conversation the board opens.
+    //
+    // D125 adds the other side of that line: the **human operator** of the task console is not a delegator, so an
+    // instruction they type there can go straight into the worker conversation they are looking at. The audience is an
+    // explicit argument and never inferred from the caller — `fromBotId` defaults to `task.fromBotId`, so identity
+    // cannot tell an operator from the delegator (and defaulting to `'worker'` would break every caller that has not
+    // been updated).
+    const audience = taskAudience(input.audience);
+    if (audience === 'worker' && !task.workerConversationId) {
+      // Never quietly fall back to the dm: the operator asked for the background thread, and delivering to the dm
+      // instead looks like success while the worker never sees it.
+      return {
+        ok: false,
+        message: `任务 #${task.id} 还没有 worker 会话（可能未开始或已归档），无法直接给 worker 发消息。`,
+      };
+    }
+    if (audience === 'worker' && input.mode === 'interrupt') {
+      // The interrupt branch withdraws `assign:<id>`, which `run` submits into the **dm** (D60) — pointed at the worker
+      // it would look for a hand-off that was never there and answer `not_found`, i.e. report success for nothing.
+      return {
+        ok: false,
+        message: `任务 #${task.id} 的追加要求发给 worker 会话时不支持 interrupt（撤回排队中的派发是 dm 的事），请用 steer 或 followUp。`,
+      };
+    }
+    const execConversation = audience === 'worker' ? task.workerConversationId : task.conversationId;
     if (!execConversation) {
       return { ok: false, message: `任务 #${task.id} 还没开始执行，稍后再试。` };
     }
@@ -631,7 +662,9 @@ export class WorkService {
     const text = `[任务 #${task.id} 追加要求]：\n\n${input.text}`;
 
     // An interrupt withdraws this task's own hand-off while it is still queued (the spec has not been picked up yet).
-    // It is the *before-start* variant of a change; the rest of the path is the same and folds the same way.
+    // It is the *before-start* variant of a change; the rest of the path is the same and folds the same way. Only the
+    // dm can do it: `audience: 'worker'` + `interrupt` was refused above, because the hand-off was never submitted
+    // there (D125).
     let mode: 'steer' | 'followUp' = input.mode === 'followUp' ? 'followUp' : 'steer';
     let handoff: 'aborted' | 'already_placed' | 'settled' | 'not_found' = 'not_found';
     if (input.mode === 'interrupt') {
@@ -657,11 +690,11 @@ export class WorkService {
     // The base places one steer per tool round, so two queued changes would be executed in order — the abandoned one
     // first. The token is opaque and internal (never shown); it is only how the next change finds this one again.
     const token = randomUUID();
-    const change = await this.admitChange(conversation, execConversation, { ...input, text }, token, mode, ctx);
-    this.recordPendingChange(task.id, token);
-    // Nothing here touches the worker's round bookkeeping: this message went to the executor's dm, and a background
-    // round is only started by `messageWorker` (D58). Marking this submission as a round would make the suspended
-    // assignment report the dm's turn as if it were the worker's.
+    const change = await this.admitChange(conversation, execConversation, { ...input, text }, token, mode, ctx, audience);
+    this.recordPendingChange(task.id, token, audience);
+    // Nothing here touches the worker's round bookkeeping: a background round is only started by `messageWorker`
+    // (D58), and an operator's instruction is an *input* for the next round, not a round of its own. Marking it a
+    // round would make the suspended assignment report this turn as if it were the worker's.
 
     const previous =
       change.previous === 'aborted'
@@ -676,7 +709,12 @@ export class WorkService {
     const relay = task.workerConversationId
       ? '该任务的后台执行正在进行，已要求执行方用 message_worker 转达给它，它不会在这个会话里重做。'
       : '';
-    const delivery = `已投递到任务 #${task.id}（${change.used}）。${relay}`;
+    // An operator's instruction went straight into the thread they are reading, so there is nothing to relay: the
+    // 「已要求执行方转达」 sentence describes the dm path only (D125).
+    const delivery =
+      audience === 'worker'
+        ? `已直接投递到任务 #${task.id} 的后台执行（${change.used}）。`
+        : `已投递到任务 #${task.id}（${change.used}）。${relay}`;
     const when = change.used === 'steer' ? '它会在当前工具轮结束后看到。' : '它会在这一轮结束后被处理。';
     return {
       ok: true,
@@ -698,6 +736,7 @@ export class WorkService {
     token: string,
     mode: 'steer' | 'followUp',
     context: Context,
+    audience: TaskAudience,
   ): Promise<FoldedChange> {
     const conversationId = conversationIdOf(execConversation);
     // Only the immediately previous change can still be queued: every change withdraws the one before it, so at most
@@ -705,7 +744,7 @@ export class WorkService {
     // so the fold itself keeps the order submit → withdraw. The id is looked up whatever its status: a change that
     // already started must be *reported* as such (`already_placed`), not silently treated as absent — "cannot
     // withdraw this one" is information the delegator needs, and pretending there was nothing to withdraw is a lie.
-    const previousToken = this.deps.db.pendingChange(input.taskId);
+    const previousToken = this.deps.db.pendingChange(input.taskId, audience);
     const previousId = previousToken
       ? await this.deps.harness().commit(async (tx) => {
           const record = await tx.submissionByRequest(conversationId, changeRequestId(input.taskId, previousToken));
@@ -933,10 +972,10 @@ export class WorkService {
    * Remember which change is currently waiting to be executed (D55). Internal plumbing between two `message_task`
    * calls: no text, tool result or UI reads it.
    */
-  private recordPendingChange(taskId: string, token: string): void {
+  private recordPendingChange(taskId: string, token: string, audience: TaskAudience): void {
     const board = this.deps.db.getTask(taskId);
     if (!board || TERMINAL_TASK_STATUSES.includes(board.status)) return;
-    this.deps.db.setPendingChange(taskId, token);
+    this.deps.db.setPendingChange(taskId, token, audience);
     this.deps.events.publish({ type: 'task', data: board });
   }
 

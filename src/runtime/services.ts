@@ -1,6 +1,6 @@
 import type { Context } from '@earendil-works/chord';
 import type { Conversation, ConversationId, TaskId, Tx } from '@earendil-works/pi-durable';
-import type { BotConfig, TaskStatus, BoardTask, ThreadKind, ScheduledTask, ScheduledTaskRun, ModelInfo, ModelRef } from '../domain/types.js';
+import type { BotConfig, TaskStatus, BoardTask, ThreadKind, ScheduledTask, ScheduledTaskRun, ModelInfo, ModelRef, TaskAudience } from '../domain/types.js';
 import type { CreateScheduledTaskInput, UpdateScheduledTaskPatch } from './scheduler.js';
 import type { ContinueDriver, UnannouncedRound } from './work.js';
 import type { MemoryScope, MemoryStore, MemoryView } from '../memory/store.js';
@@ -67,6 +67,11 @@ export interface PluginServices {
     text: string;
     mode: 'steer' | 'followUp' | 'interrupt';
     fromBotId: string;
+    /**
+     * Which conversation the follow-up goes to (D125). Omitted means `'bot'` — the executor's dm — which is the only
+     * thing a bot's `message_task` may ever reach (D58).
+     */
+    audience?: TaskAudience;
   }): Promise<{ ok: boolean; message: string }>;
   cancelTask(input: { taskId: string; reason: string; fromBotId: string }): Promise<{ ok: boolean; message: string }>;
   getTask(taskId: string): BoardTask | undefined;
