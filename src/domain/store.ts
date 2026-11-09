@@ -546,10 +546,6 @@ export class DomainStore {
     return this.updateGroup(groupId, { name });
   }
 
-  setGroupPinned(groupId: string, pinned: boolean): BotGroup {
-    return this.updateGroup(groupId, { pinned });
-  }
-
   /**
    * Remove the folder only. Bots that were in it become ungrouped; nothing else is deleted,
    * including the group it may still belong to.
