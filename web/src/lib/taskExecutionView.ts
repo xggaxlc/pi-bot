@@ -13,11 +13,15 @@ import type { ThreadEntry } from '../types';
 
 /** Where the console's conversation comes from. */
 export type ExecutionSource =
-  /** The task's own worker conversation (`workerConversationId`, D54). */
+  /** The task's own worker conversation (`workerConversationId`, D54) — the executor moved its work to a worker. */
   | 'worker'
-  /** A task thread (`kind === 'task'`) that is itself the execution conversation (`assign_task` shape). */
-  | 'task-thread'
-  /** No executing conversation yet: nothing to read, nothing to show. */
+  /**
+   * The executor's own dm (`conversationId`): where a direct `assign_task` runs before any worker exists (D111 修订).
+   * Safe to read because every request is narrowed by `?taskId=`, i.e. `transcriptForTask` gives back this task's
+   * interval only — the one that starts at the hand-off the executor received.
+   */
+  | 'executor-dm'
+  /** Neither id is set: the task really has not started, nothing to read, nothing to show. */
   | 'not-started';
 
 export interface ExecutionTarget {
@@ -31,25 +35,24 @@ const idOf = (value?: string | null): string => (value ?? '').trim();
 /**
  * Which conversation this task's console may read.
  *
- * `workerConversationId` is the worker's own thread — the only surface a worker-perspective view may show. The
- * fallback to `conversationId` is deliberately narrow: that field is the executor's **dm** (D1/D53), a chat the user
- * and other bots talk in, so reading it would put the delegator's original work order (and unrelated conversation) on
- * screen. It is only accepted when the server reports the thread's kind as `task`, i.e. the task really does run in a
- * task thread. A missing / `dm` kind is "not started", which the console renders as an empty state.
+ * `workerConversationId` is the worker's own thread, so it wins whenever it exists. Otherwise fall back to
+ * `conversationId` — the **executor's** dm, not the delegator's: `assignment.ts` opens a task with
+ * `ensureDmThread(boardTask.toBotId)`, and the delegator writes its hand-off into that dm as an `app.bot-message` with
+ * `direction: 'request'`. Reading it therefore shows exactly what the executor was told.
  *
- * Current server behaviour (verified, see the PR): `platform.listThreads()` filters `kind === 'dm'` because worker
- * threads must not appear in the sidebar (D53), and `/api/threads/:cid` looks the thread up in that list. So a worker
- * conversation answers `thread: undefined` and a dm answers `kind: 'dm'` — the `task` branch is inert today and only
- * keeps the rule honest if the endpoint ever exposes task threads.
+ * It cannot leak unrelated history (D111 修订): every read from this dialog carries `?taskId=`, and
+ * `platform.transcriptForTask` anchors on that task's hand-off and stops at the next task's request or the next user
+ * turn. The interval starts *at* the instruction, so a dm the user and other bots talk in never reaches the screen.
+ *
+ * Both ids empty means the task really has not started — the console renders the 「等待执行启动」 empty state.
  */
 export function resolveExecutionTarget(
   task: { workerConversationId?: string | null; conversationId?: string | null } | null | undefined,
-  threadKind?: string | null,
 ): ExecutionTarget {
   const worker = idOf(task?.workerConversationId);
   if (worker) return { conversationId: worker, source: 'worker' };
   const conversation = idOf(task?.conversationId);
-  if (conversation && threadKind === 'task') return { conversationId: conversation, source: 'task-thread' };
+  if (conversation) return { conversationId: conversation, source: 'executor-dm' };
   return { conversationId: null, source: 'not-started' };
 }
 
@@ -131,9 +134,9 @@ export type SpecPanelState = 'waiting' | 'loading' | 'spec' | 'missing';
 /**
  * Spec card state machine.
  *
- * `not-started` wins over everything: with no worker conversation there is no instruction to show, and the dialog must
- * not borrow the delegator's `spec` to look populated. `loading` keeps the existing spinner line instead of flashing an
- * empty card while `entries` are still in flight.
+ * `not-started` wins over everything: with no conversation at all there is no instruction to show, and the dialog must
+ * not borrow the delegator's board-row `spec` to look populated. `loading` keeps the existing spinner line instead of
+ * flashing an empty card while `entries` are still in flight.
  */
 export function describeSpecPanel(input: {
   source: ExecutionSource;

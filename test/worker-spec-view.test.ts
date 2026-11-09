@@ -126,35 +126,47 @@ test('hand-off is excluded by position, not by text', () => {
   );
 });
 
-test('worker not started: waiting empty state, upstream spec never shown', () => {
-  // `assign_task` writes the executor's dm into `conversationId` and leaves `workerConversationId` empty until the
-  // executor backgrounds its work. A dm is the shared chat, not a worker console — so: nothing to show.
+test('direct assign_task falls back to the executor dm, and its first entry is the instruction', () => {
+  // `assign_task` opens the task in the **executor's** dm (`ensureDmThread(boardTask.toBotId)`) and leaves
+  // `workerConversationId` empty until the executor backgrounds its work. Every read carries `?taskId=`, so the
+  // server hands back only that task's interval — which starts at the hand-off the executor received (D111, revised).
   const task = { conversationId: '2448', workerConversationId: null, spec: UPSTREAM_SPEC };
+  const target = resolveExecutionTarget(task);
+  assert.deepEqual(target, { conversationId: '2448', source: 'executor-dm' });
 
-  const dmTarget = resolveExecutionTarget(task, 'dm');
-  assert.deepEqual(dmTarget, { conversationId: null, source: 'not-started' });
-  assert.equal(describeSpecPanel({ source: dmTarget.source, loading: false, spec: '' }), 'waiting');
-  // A transcript that never loaded cannot smuggle the upstream spec into the card either.
-  assert.equal(
-    describeSpecPanel({ source: dmTarget.source, loading: false, spec: UPSTREAM_SPEC }),
-    'waiting',
-    'not-started wins over any spec text',
-  );
+  // The interval's first entry is the dispatch message, so the Spec card shows what the executor was told and the
+  // trace starts after it — same shape a worker conversation produces.
+  const view = selectExecutionView(transcript());
+  assert.equal(view.spec, WORKER_SPEC);
+  assert.equal(view.handoffId, '8306-1');
+  assert.equal(view.trace[0].id, '8306-2');
+  assert.equal(describeSpecPanel({ source: target.source, loading: false, spec: view.spec }), 'spec');
+});
 
-  // Unknown / absent kind behaves the same (`/api/threads/:cid` answers `thread: undefined` for worker threads).
-  assert.equal(resolveExecutionTarget(task, undefined).source, 'not-started');
-  assert.equal(resolveExecutionTarget(task, null).source, 'not-started');
-  assert.equal(resolveExecutionTarget({ conversationId: '', workerConversationId: '' }, 'task').source, 'not-started');
-
-  // A real task thread is the execution conversation (the `assign_task`-in-a-task-thread shape).
-  assert.deepEqual(resolveExecutionTarget(task, 'task'), { conversationId: '2448', source: 'task-thread' });
+test('nothing started: no worker and no conversation means the waiting empty state', () => {
+  for (const task of [
+    { conversationId: '', workerConversationId: '' },
+    { conversationId: null, workerConversationId: null },
+    {},
+    null,
+    undefined,
+  ]) {
+    const target = resolveExecutionTarget(task as never);
+    assert.deepEqual(target, { conversationId: null, source: 'not-started' });
+    assert.equal(describeSpecPanel({ source: target.source, loading: false, spec: '' }), 'waiting');
+    // A transcript cannot smuggle the upstream spec into the card either.
+    assert.equal(
+      describeSpecPanel({ source: target.source, loading: false, spec: UPSTREAM_SPEC }),
+      'waiting',
+      'not-started wins over any spec text',
+    );
+    // Not even while entries load: waiting beats loading.
+    assert.equal(describeSpecPanel({ source: target.source, loading: true, spec: WORKER_SPEC }), 'waiting');
+  }
 });
 
 test('worker conversation wins over conversationId', () => {
-  const target = resolveExecutionTarget(
-    { conversationId: '2191', workerConversationId: '8306', spec: UPSTREAM_SPEC },
-    'dm',
-  );
+  const target = resolveExecutionTarget({ conversationId: '2191', workerConversationId: '8306', spec: UPSTREAM_SPEC });
   assert.deepEqual(target, { conversationId: '8306', source: 'worker' });
 });
 
@@ -164,7 +176,7 @@ test('spec panel: loading is not an empty state', () => {
   // Loaded but the transcript holds no instruction at all (truncated / legacy run).
   assert.equal(describeSpecPanel({ source: 'worker', loading: false, spec: '   ' }), 'missing');
   // A task thread behaves like a worker once its entries are loaded.
-  assert.equal(describeSpecPanel({ source: 'task-thread', loading: false, spec: WORKER_SPEC }), 'spec');
+  assert.equal(describeSpecPanel({ source: 'executor-dm', loading: false, spec: WORKER_SPEC }), 'spec');
 });
 
 test('trace keeps the existing display filters', () => {
