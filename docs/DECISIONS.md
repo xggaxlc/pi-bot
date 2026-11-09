@@ -2002,7 +2002,19 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **已知取舍**：老用户浏览器里已有的分组置顶会静默消失（用户接受）；`GET /` 在无构建产物时恒 404 并打一条 `serveStatic` warn（dev 预期形态，不判失败）；单协作者仓库无法强制「1 人 approve」，CI 是唯一硬门禁；CI 落地前靠人工门禁替代。
 - **推翻了什么**：取代 `AGENTS.md` §8 里 `scripts/release.sh --detach` 的发布口径（改 `pi-bot update`）。D106 的「已读水线只存浏览器」不变——未读是每窗口本地事实，pin 不是。
 
-### D108. 切 Bot 立即清空旧对话：加载态 + 失败重试 + 请求序号竞态保护
+### D108. 输入框草稿按 Bot 分开存浏览器 `localStorage`（`pibot:draft:<botId>`）
+
+- **背景**：`Composer` 里的 `text` 是单份组件状态，而 `Composer` 由 `ChatInputBar` 渲染、切 Bot 时不卸载（`App` 没有给 `ChatArea` 加 `key`），所以在 A 打的半句话会跟着用户跑到 B 的输入框里。
+- **决定**：
+  1. `Composer` 新增 `draftKey` prop（上层传 `activeBot?.id`）。`draftKey` 变化时先把当前文字落到旧 key，再载入新 key 的草稿；切换在 `useLayoutEffect` 里做，界面上不会闪旧草稿。
+  2. 草稿边打边写 `localStorage`，key 为 `pibot:draft:<botId>`；文字变空（含纯空白）就 `removeItem`，不留空草稿；发送成功后删该 Bot 的 key。发送期间若用户切走，只删发出那条消息所属 Bot 的 key，不清新 Bot 正在打的内容。
+  3. **只存本设备**：草稿是「这台设备上当前还没发出去的文字」，不是会话内容，不做跨设备同步、不进服务端。读写全部 try/catch，隐私模式 / 配额满最差退化成「这次没记住草稿」。
+  4. 无 `activeBot` 时 `draftKey` 为空：照旧可打字、发送无效，文字只留在内存（不写 `pibot:draft:undefined`）；从「无 Bot」切到某个 Bot 且那个 Bot 没有草稿时，刚打的字沿用过去而不是吞掉。
+  5. 纯函数放 `web/src/lib/drafts.ts`（`Storage` 可注入），单测 `test/drafts.test.ts`。
+- **理由**：草稿是每设备本地事实，与 D106 的已读水线同类；把状态从「一份」改成「按 key 分开」比按 Bot 重挂整棵输入区更小、不影响发送/队列/附件链路。
+- **已知未修**：待发附件（`ChatInputBar` 的 `pendingFiles`）仍在组件状态里，切 Bot 会跟着走（实测 `a-note.txt` 在切到 B 后仍在），同属一类 bug，另行处理。
+
+### D109. 切 Bot 立即清空旧对话：加载态 + 失败重试 + 请求序号竞态保护
 
 - **背景**：`web/src/App.tsx` 的 `initConversation()` 串行两跳（`GET /api/threads?botId=` → 找不到再 `GET /api/bots/:id/thread` → `GET /api/threads/:cid`），三处毛病：成功才 `setEntries`，等待期界面还挂着上一个 Bot 的正文（看着像串号）；等待期没有任何 loading 提示；两处 `.catch(() => null)` 把网络错误吞成「没有消息」，用户既不知道失败也没有重试入口。
 - **决定**：

@@ -204,6 +204,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     <div>
       <Composer
         disabled={!activeBot}
+        draftKey={activeBot?.id}
         sending={sending}
         pendingCount={pendingFiles.length}
         running={running}
