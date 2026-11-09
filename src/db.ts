@@ -303,10 +303,32 @@ export class BotDb {
     return row?.worker_rounds === null || row?.worker_rounds === undefined ? 0 : Number(row.worker_rounds);
   }
 
-  bumpWorkerRounds(taskId: string): number {
-    const next = this.workerRounds(taskId) + 1;
-    this.db.prepare('UPDATE tasks SET worker_rounds = ? WHERE id = ?').run(next, taskId);
-    return next;
+  /**
+   * Claim the next background round number for a task (D112).
+   *
+   * `workerRounds() + 1` is a read and then a write, so two `continue_in_background` calls in the same turn (a
+   * legitimate double review) both read 0 and both used round 1: one round number for two worker conversations, and
+   * the row could only remember one of them. `RETURNING` makes claim-and-cap one atomic statement, so two calls — in
+   * this process or another — always get different numbers. `undefined` means the cap is already reached.
+   *
+   * A claim is not a started round: `releaseWorkerRound` gives the number back when the spec was never admitted (the
+   * counter keeps meaning "rounds this task really started").
+   */
+  claimWorkerRound(taskId: string, max: number): number | undefined {
+    const row = this.db
+      .prepare('UPDATE tasks SET worker_rounds = worker_rounds + 1 WHERE id = ? AND worker_rounds < ? RETURNING worker_rounds')
+      .get(taskId, max) as { worker_rounds: number } | undefined;
+    return row === undefined ? undefined : Number(row.worker_rounds);
+  }
+
+  /**
+   * Undo a claim whose round never started. Only releases while nothing else claimed after it: another round's number
+   * is never handed out twice, which is the whole point of `claimWorkerRound`.
+   */
+  releaseWorkerRound(taskId: string, round: number): void {
+    this.db
+      .prepare('UPDATE tasks SET worker_rounds = worker_rounds - 1 WHERE id = ? AND worker_rounds = ?')
+      .run(taskId, round);
   }
 
   getTask(id: string): BoardTask | undefined {

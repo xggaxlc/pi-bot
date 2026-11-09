@@ -128,6 +128,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 | **`npm install` 刷脏 lockfile** | npm 11 把两个 `package-lock.json` 顶层的 `"version"` 从 `1.0.0` 刷成 `package.json` 的版本号 → 工作区变脏 → 生产目录 `pi-bot update` 的 `merge --ff-only` 直接失败 | 装依赖一律 `npm ci`（实测不改 lock）；只有增删依赖才用 `npm install <pkg>` 并提交 lock；bump 版本时顺手对齐两个 lock 的 `"version"` |
 | **共用工作区里跑依赖安装** | `npm ci` 会删/重建整个 `node_modules`，同一台机上正在跑的 `npm test` 立刻 `Cannot find module` 批量全红（实际踩过：jp-arm 上 444 tests 跑到一半被打断） | 装依赖前先确认没人在这台机的工作区跑测试；能开 worktree 就在自己 worktree 里装。被干扰的中断不计 FAIL，但必须避开窗口重跑确认 |
 | **在生产目录里开发** | 生产目录出现未提交改动 → `pi-bot update` 的 ff-only merge 失败、发布通道被堵 | 开发只在 jp-arm 的 `/home/ubuntu/pi-bot-dev` 做；生产目录 `/home/duwei/pi-bot` 只读，`git status` 必须干净 |
+| **后台轮次号「先读后写」** | 同一助手消息里并行两次 `continue_in_background` → 两次都算第 1 轮 → 两个 worker 会话、`worker_conversation_id` 只记后一个 → 先建的那个终态后永远没有 `workerdone:` 事件，启动方会话一直「进行中」（生产实证：`tmw8nxrrl5vb` 的 10367/10384，D112） | 轮次号必须走 `db.claimWorkerRound()`（`UPDATE … RETURNING` 原子领取），**不要**写 `workerRounds() + 1`；`awaiting` 靠 `unannouncedWorkerRounds()` 按 `workerdone:` 幂等键审计+补发，不只看 `worker_round_submission` 一格；`postWorkerDone` 返回 false 时**不**记账（否则这次丢失永久化） |
 
 ## 8. 工作流与提交节奏（v0.1.0 起全面升级为 PR 驱动）
 
