@@ -157,6 +157,29 @@ export function executionConversationId(task: {
   return task.workerConversationId || task.conversationId || null;
 }
 
+/**
+ * Who a task follow-up is addressed to (D125).
+ *
+ * - `bot` — the executor's **dm** (D58): a message to a bot, which decides itself what its own background work does.
+ *   This is the historical behaviour and the default for every caller that does not say otherwise.
+ * - `worker` — the task's own worker conversation (D53): the human operator typing into the task console is not a
+ *   delegator, so an instruction they send belongs in the thread they are looking at.
+ */
+export type TaskAudience = 'worker' | 'bot';
+
+/**
+ * Read an untrusted `audience` value: **only** the exact string `'worker'` selects the worker, everything else
+ * (missing, `null`, a typo, an old client) means `'bot'`.
+ *
+ * It is deliberately a literal comparison and not a heuristic: the identity of the caller cannot stand in for it
+ * (`messageTask`'s `fromBotId` defaults to `task.fromBotId`, so a human operator and the delegator look identical), and
+ * defaulting to the worker would break every caller that has not been updated — `message_task`, scripts, an old web
+ * bundle — with an error about a worker conversation that does not exist.
+ */
+export function taskAudience(value: unknown): TaskAudience {
+  return value === 'worker' ? 'worker' : 'bot';
+}
+
 export type ScheduleKind = 'cron' | 'every' | 'at';
 
 export type ScheduledRunStatus = 'running' | 'completed' | 'failed' | 'timeout' | 'cancelled';

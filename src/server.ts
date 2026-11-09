@@ -46,6 +46,7 @@ import type { CreateScheduledTaskInput, UpdateScheduledTaskPatch } from './runti
 import { createLogger } from './log.js';
 import type { MemoryOp, MemoryScope } from './memory/store.js';
 import type { BotConfig, ThinkingLevel } from './domain/types.js';
+import { taskAudience } from './domain/types.js';
 import {
   deleteEnvironment,
   detectDefaultIdentityFile,
@@ -1288,7 +1289,17 @@ app.post('/api/tasks', async (c) => {
 });
 
 app.post('/api/tasks/:id/message', async (c) => {
-  const body = (await parseJsonBody(c)) as { text?: string; mode?: 'steer' | 'followUp' | 'interrupt'; fromBotId?: string };
+  const body = (await parseJsonBody(c)) as {
+    text?: string;
+    mode?: 'steer' | 'followUp' | 'interrupt';
+    fromBotId?: string;
+    /**
+     * Which conversation this follow-up is for (D125). `'worker'` is the task console's own view of the work, `'bot'`
+     * is the executor's dm. Read through `taskAudience`: anything that is not exactly `'worker'` is `'bot'`, so an old
+     * web bundle, a script or a malformed body keeps the previous behaviour instead of erroring.
+     */
+    audience?: string;
+  };
   const task = platform.db.getTask(c.req.param('id'));
   if (!task) return c.json({ error: '任务不存在' }, 404);
   if (!body.text?.trim()) return c.json({ error: 'text 不能为空' }, 400);
@@ -1297,6 +1308,7 @@ app.post('/api/tasks/:id/message', async (c) => {
     text: body.text,
     mode: body.mode ?? 'steer',
     fromBotId: body.fromBotId ?? task.fromBotId,
+    audience: taskAudience(body.audience),
   });
   return c.json(result, result.ok ? 200 : 400);
 });

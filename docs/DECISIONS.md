@@ -2304,3 +2304,27 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - 门禁：`npm run typecheck`、`cd web && npx tsc --noEmit`、`npm test`（640 pass，基线 637）、`vite build --outDir /tmp/spec-collapse-build --emptyOutDir`。
 - **为什么不能纯函数测「高度确实被限制」**：`max-height` 是否生效取决于真实布局（字体、宽度、Markdown 结构），jsdom 不跑排版，量出来恒为 0。所以纯函数只测判据与不变量，钳位本身靠上面 CDP 的实测数字背书。
 - **回滚**：revert 本 PR，回到 `line-clamp` + 字符数判据，即用户报告的"点了没变化"。
+
+### D125. 人类操作者的追加指示进 worker 会话，Bot 的 `message_task` 仍进 dm：显式 `audience` 参数，默认 `bot`
+
+- **日期**：2026-11-09
+- **现象**：在「任务执行」弹窗里追加指示，输入落在执行方的 **dm**（`task.conversationId`）。可弹窗渲染的是 **worker 会话**（`resolveExecutionTarget` 有 `workerConversationId` 就读它，D111 修订）。于是操作者对着 worker 的实时输出打字，消息却写进了它看不见的 dm：弹窗里刷不出同一条，worker 的下一轮也读不到，得靠执行方自己 `message_worker` 转达——而那条转达是否发生、什么时候发生，操作者无从知道。
+- **决定**：`/api/tasks/:id/message` 新增**显式**参数 `audience: 'worker' | 'bot'`，默认 `'bot'`；`WorkService.messageTask` 按它选目标会话。
+  1. **D58 的红线不动，但它管的是 Bot**。D58 保护的是「一个 Bot 不能直接驱动另一个 Bot 的 subagent」——`message_task` 是**派活方 Bot** 对**执行方 Bot** 说话，执行方自己决定它的后台工作做什么，所以 `'bot'` 路径一字未改（仍是 `task.conversationId`，即 dm）。人类操作者不是 delegator：他打开这个弹窗就是在看这个任务的后台执行，这条指示的主语是「这个任务的 worker」，所以 `'worker'` 路径可以把话直接放进 `task.workerConversationId`。`message_task` 工具、`sendBotMessage`、`cancel_task` 的语义全部不变。
+  2. **判别方式必须是显式参数，不能从调用方身份推断**。`server.ts` 的 `fromBotId` 默认值就是 `task.fromBotId`，人类操作者和派活方 Bot 在数据上完全同形——任何 `fromBotId === task.fromBotId` 之类的推断都会把每一次调用判成「人类」，也就是永远判错。参数走的是唯一能区分两者的东西：调用方**自己声明**的意图。
+  3. **默认值必须是 `'bot'`**。`taskAudience()` 只认字面量 `'worker'`，其余（未传、`null`、大小写写错、旧前端 bundle、脚本）一律 `'bot'`：没有更新过的调用方行为不变，也不会收到「还没有 worker 会话」的报错。反过来默认 `'worker'` 会让所有老调用方立刻坏掉。
+- **interrupt 在 worker 目标下的处理：直接拒绝**。`mode: 'interrupt'` 的全部意义是撤回**排队中的派发**，而那个 hand-off（`assign:<id>`）是 `run` 提交进 **dm** 的（D60，连后台任务也一样）。指向 worker 去查 `assign:<id>` 只会得到 `not_found`，而 `not_found` 在现有代码里是「没东西可撤」的正常回答——等于对操作者报告成功、实际什么都没做。所以 `audience: 'worker'` + `mode: 'interrupt'` 在提交前就返回 `ok: false`（「…不支持 interrupt（撤回排队中的派发是 dm 的事），请用 steer 或 followUp」）。不改用「去 dm 里找 hand-off」：那会在操作者以为自己在动 worker 的时候去动 dm 的派发，比拒绝更糟。
+- **错误路径不静默降级**：`audience: 'worker'` 但任务还没有 `workerConversationId`（未开始 / 已归档）→ `ok: false` + 明确文案（「任务 #x 还没有 worker 会话（可能未开始或已归档），无法直接给 worker 发消息」），**不回退到 dm**。静默回退是最坏的形态：接口返回成功、弹窗照常显示「已投递」，而 worker 下一轮根本看不到这条指示，操作者直到发现结果没变才知道丢了。
+- **D55 的变更折叠改成按通道各记一份 token**：`tasks.pending_change_id` 原本一个任务一个槽。追加指示现在有两个目的地，共用一个槽会互相覆盖——worker 通道的指示会把 dm 通道的 token 冲掉，那条仍在排队的 dm 变更从此再也找不到、不会被新变更撤回，于是「被放弃的那条先执行」，正是 D55 要防的顺序。现在槽里存一个以通道为键的小对象（`bot` / `worker` 各一份），旧数据是裸 token、一律读作 `bot` 槽（那时只可能是 dm 的变更），所以不需要迁移；`pendingChange(taskId)` 不传通道仍是 dm，既有调用与用例不变。
+- **`BotHandoffDialog` 只在目标真是 worker 时才传 `'worker'`**：判据是 `resolveExecutionTarget(current).source === 'worker'`，其它情况显式传 `'bot'`（与不传等价）。弹窗渲染什么，指示就发给什么；没有 worker 会话的任务（`source: 'executor-dm'` / `'not-started'`）仍然进 dm，不会因为这次改动变成报错。
+- **没有「已发送给 XX」横幅可去掉**：操作者反馈的「多余提示」在任务弹窗里不存在。`handleSendInstruction` 成功后只清空输入框、把一条乐观卡片塞进本地的 `localInstructions`（「中途追加指示 (已投递)」）、重拉条目并把列表滚到底，**不消费接口返回的 `message`、也没有任何成功 toast**；弹窗里唯一的横幅是失败用的 `actionError`。仓库里 `已发送给` 这个字符串只出现在 `src/runtime/platform.ts` 的 `sendBotMessage`（Bot 间消息工具的返回值，不是本弹窗的链路），`web/src` 里 `git log -S` 从来没有过它。真正会显示「已发消息给 X」的是聊天窗口对 `app.bot-message` entry 的渲染（`BotHandoffBanner` / `ChatMessageList`，D123 已按 `notice` 分流），与这条追加指示无关。因此本次不动前端提示：没有可删的东西，删掉乐观卡片反而会让操作者看不见自己刚发的那句。
+- **测试**（`test/message-audience.test.ts`，真进程夹具，每个用例独立 Bot/dm 以免共用 dm 串状态）：
+  - `audience=worker`：worker 会话**空闲**，提交即落盘（`placed`），断 worker 的 transcript 里出现 `[任务 #x 追加要求]：` + 正文的 `app.bot-message`（`direction: 'request'`、`taskId` 一致），dm 的 transcript 与 inbox 都没有它，返回文案里不含「已要求执行方用 message_worker 转达」。
+  - `audience='bot'` 与**完全不传**：分别用两条任务发，两条都出现在 dm 的 transcript（前缀形状不变），各自 worker 会话的 transcript 与队列都没有。
+  - `audience=worker` 且任务没有 worker 会话：`ok: false`、文案含 `worker` 和任务号，dm 的 transcript / 队列一个字节都没多。
+  - `audience=worker` + `interrupt`：`ok: false`、文案含 `interrupt` 与 `steer|followUp`，两侧都没有提交。
+  - `POST /api/tasks/:id/message` 的解析：只有字符串 `'worker'` 走 worker；`'WORKER'`、`'worker '`、`''`、`42`、`null` 逐个验证都落 dm（每个值都确认 dm 队列里恰好是它，fold 按 D55 撤掉上一条）。
+  - 两个通道的 token 互不覆盖：先 worker 再 dm，dm 的 token 出现且 worker 的 token 不变；再来一条 worker 变更，撤掉上一条 worker 变更（队列里只剩最新），dm 的 token 仍不动。
+  - 前端唯一调用点：源码级断言（仓库没有 DOM 夹具，沿用 `spec-collapse.test.ts` 的做法）——`/message` 只有一处请求、body 里带 `audience: instructionAudience`、`instructionAudience` 由 `target.source === 'worker'` 决定，且不带 audience 的旧 body 不复存在。
+  - **反向验证（真跑）**：① 把 `const audience = taskAudience(input.audience)` 改成恒 `'bot'`（等于忽略参数）→ 5 条红（4 条 worker 用例全红 + token 用例红），dm 用例仍绿；② 把 `taskAudience` 的默认改成 `'worker'`（只认 `'bot'`）→ 3 条红（默认值用例、HTTP 路由用例、token 用例）。两次变异都先跑出红的输出再还原。
+- **回滚**：revert 本 PR。追加指示回到 dm。`pending_change_id` 里残留的对象会被旧的裸 token 读取路径当成一个普通 token（查不到对应 submission，等价于「没有排队中的变更」），不会崩；保险起见回滚时顺手清空该列。
