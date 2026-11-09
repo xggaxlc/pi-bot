@@ -5,10 +5,8 @@ import { PiBotLogo } from './PiBotLogo';
 import { ConfirmDialog } from './ConfirmDialog';
 import { GroupNameModal } from './GroupNameModal';
 import { BotConfig, BotGroup, ApprovalRequest, ScheduledTask } from '../types';
-import { api } from '../lib/api';
 import {
   CalendarClock,
-  Check,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -21,34 +19,11 @@ import {
   Plus,
   Settings,
   ShieldAlert,
-  Star,
   Trash2,
   X,
 } from 'lucide-react';
 import { Hint } from './Tooltip';
 import { UNREAD_COUNT_CAP } from '../lib/unread';
-
-const PINNED_GROUPS_STORAGE_KEY = 'pibot:pinned_group_ids';
-
-const loadPinnedGroupIds = (): Set<string> => {
-  if (typeof window === 'undefined') return new Set();
-  try {
-    const raw = localStorage.getItem(PINNED_GROUPS_STORAGE_KEY);
-    if (!raw) return new Set();
-    const arr = JSON.parse(raw);
-    return Array.isArray(arr) ? new Set(arr.filter((x): x is string => typeof x === 'string')) : new Set();
-  } catch {
-    return new Set();
-  }
-};
-
-const savePinnedGroupIds = (ids: Set<string>) => {
-  try {
-    localStorage.setItem(PINNED_GROUPS_STORAGE_KEY, JSON.stringify(Array.from(ids)));
-  } catch {
-    // 忽略存储异常
-  }
-};
 
 interface SidebarProps {
   version?: string;
@@ -76,10 +51,8 @@ interface SidebarProps {
   onDeleteBot: (botId: string) => Promise<void>;
   onDeleteGroup?: (groupId: string) => Promise<void>;
   onRenameGroup?: (groupId: string, name: string) => Promise<void>;
-  /** 全局设置（用于解析 bot.primary 等） */
-  globalSettings?: Record<string, unknown>;
-  /** 保存全局设置 */
-  onSaveGlobalSettings?: (values: Record<string, unknown>) => Promise<void>;
+  onToggleBotPin: (botId: string, pinned: boolean) => Promise<void> | void;
+  onToggleGroupPin: (groupId: string, pinned: boolean) => Promise<void> | void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -106,10 +79,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onDeleteBot,
   onDeleteGroup,
   onRenameGroup,
-  globalSettings,
-  onSaveGlobalSettings,
+  onToggleBotPin,
+  onToggleGroupPin,
 }) => {
-  const [pinnedGroupIds, setPinnedGroupIds] = useState<Set<string>>(() => loadPinnedGroupIds());
   const [userToggledGroups, setUserToggledGroups] = useState<Record<string, boolean>>({});
   const [showHidden, setShowHidden] = useState(false);
   const [botToDelete, setBotToDelete] = useState<BotConfig | null>(null);
@@ -118,44 +90,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const activeBot = bots.find((b) => b.id === activeBotId) || bots[0];
 
-  // 解析主 Bot：优先全局设置 bot.primary，回退 'pm'，再回退列表首个 Bot
-  const primaryBotId = (globalSettings?.['bot.primary'] as string | undefined) || 'pm';
-  const primaryBot = bots.find((b) => b.id === primaryBotId) || bots[0];
-
-  const handleSetPrimaryBot = async (botId: string) => {
-    try {
-      if (onSaveGlobalSettings) {
-        await onSaveGlobalSettings({ 'bot.primary': botId });
-      } else {
-        await api('/api/settings', {
-          method: 'PUT',
-          body: { values: { 'bot.primary': botId } },
-        });
-      }
-    } catch (err) {
-      console.error('设为主 Bot 失败:', err);
-    }
-  };
-
-  const togglePinGroup = (groupId: string) => {
-    setPinnedGroupIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(groupId)) {
-        next.delete(groupId);
-      } else {
-        next.add(groupId);
-      }
-      savePinnedGroupIds(next);
-      return next;
-    });
-  };
-
   const isGroupCollapsed = (groupId: string): boolean => {
     if (userToggledGroups[groupId] !== undefined) {
       return userToggledGroups[groupId];
     }
     // 默认折叠：只有当前激活 Bot 所在分组、或置顶分组才展开；未激活且未置顶的分组默认折叠
-    const isPinned = pinnedGroupIds.has(groupId);
+    const group = groups.find((g) => g.id === groupId);
+    const isPinned = Boolean(group?.pinned);
     const isActiveBotGroup = activeBot?.group === groupId;
     return !(isPinned || isActiveBotGroup);
   };
@@ -170,22 +111,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const pinned: BotGroup[] = [];
     const unpinned: BotGroup[] = [];
     for (const group of groups) {
-      if (pinnedGroupIds.has(group.id)) {
+      if (group.pinned) {
         pinned.push(group);
       } else {
         unpinned.push(group);
       }
     }
     return [...pinned, ...unpinned];
-  }, [groups, pinnedGroupIds]);
+  }, [groups]);
 
   const hiddenBots = bots.filter((b) => b.hidden);
-  const visibleBots = bots.filter((b) => !b.hidden && b.id !== primaryBot?.id);
+  const allVisibleBots = useMemo(() => bots.filter((b) => !b.hidden), [bots]);
+  const pinnedBots = useMemo(() => allVisibleBots.filter((b) => b.pinned), [allVisibleBots]);
+  const unpinnedBots = useMemo(() => allVisibleBots.filter((b) => !b.pinned), [allVisibleBots]);
 
   const groupMap = new Map<string, BotConfig[]>();
   const ungroupedBots: BotConfig[] = [];
 
-  for (const bot of visibleBots) {
+  for (const bot of unpinnedBots) {
     if (bot.group) {
       const list = groupMap.get(bot.group) || [];
       list.push(bot);
@@ -227,7 +170,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // 渲染单个 Bot 项
   const renderBotItem = (bot: BotConfig) => {
     const isActive = bot.id === activeBotId;
-    const isPrimary = primaryBot && bot.id === primaryBot.id;
     const running = isBotActive(bot.id);
     const unread = isActive ? 0 : Math.max(0, Math.floor(unreadByBot[bot.id] ?? 0));
     const unreadLabel = `${unread >= UNREAD_COUNT_CAP ? `${UNREAD_COUNT_CAP}+` : unread} 条未读`;
@@ -340,24 +282,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 sideOffset={4}
                 className="w-48 bg-white rounded-2xl shadow-xl border border-zinc-200 p-1.5 z-50 text-xs animate-in fade-in-50 zoom-in-95 outline-none select-none"
               >
-                {/* 设为主 Bot / 当前主 Bot */}
-                {isPrimary ? (
-                  <DropdownMenu.Item
-                    disabled
-                    className="w-full flex items-center gap-2 px-3 py-1.5 rounded-xl opacity-60 cursor-default text-zinc-400 outline-none"
-                  >
-                    <Check className="w-3.5 h-3.5 text-amber-500" />
-                    <span>当前主 Bot</span>
-                  </DropdownMenu.Item>
-                ) : (
-                  <DropdownMenu.Item
-                    onClick={() => void handleSetPrimaryBot(bot.id)}
-                    className="w-full flex items-center gap-2 px-3 py-1.5 rounded-xl cursor-pointer hover:bg-amber-50/60 text-zinc-700 hover:text-amber-800 outline-none"
-                  >
-                    <Star className="w-3.5 h-3.5 text-amber-500" />
-                    <span>设为主 Bot</span>
-                  </DropdownMenu.Item>
-                )}
+                {/* 置顶 / 取消置顶 */}
+                <DropdownMenu.Item
+                  onClick={() => void onToggleBotPin(bot.id, !bot.pinned)}
+                  className="w-full flex items-center gap-2 px-3 py-1.5 rounded-xl cursor-pointer hover:bg-zinc-50 text-zinc-700 outline-none"
+                >
+                  {bot.pinned ? (
+                    <>
+                      <PinOff className="w-3.5 h-3.5 text-amber-500" />
+                      <span>取消置顶</span>
+                    </>
+                  ) : (
+                    <>
+                      <Pin className="w-3.5 h-3.5 text-zinc-400" />
+                      <span>置顶</span>
+                    </>
+                  )}
+                </DropdownMenu.Item>
 
                 <DropdownMenu.Item
                   onClick={() => onEditBot(bot)}
@@ -453,7 +394,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="flex items-center gap-2">
             <PiBotLogo size={22} className="flex-shrink-0" />
             <span className="font-bold text-sm tracking-tight text-zinc-900">Pi-bot</span>
-            <span className="text-xs text-zinc-400 font-normal ml-0.5">{bots.filter((b) => !b.hidden).length}</span>
+            <span className="text-xs text-zinc-400 font-normal ml-0.5">{allVisibleBots.length}</span>
           </div>
           {onCloseMobile && (
             <button
@@ -467,82 +408,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
 
-        {/* 顶部主 Bot 焦点区（恒定常驻锁定主 Bot，不随下方切换改变） */}
-        <div className="relative p-2.5 border-b border-zinc-200/60">
-          {primaryBot ? (
-            <div
-              className={`w-full flex flex-col items-center gap-1.5 p-3 rounded-2xl cursor-pointer group transition-all ${
-                activeBotId === primaryBot.id
-                  ? 'bg-zinc-200/60 ring-1 ring-zinc-300 shadow-2xs'
-                  : 'hover:bg-zinc-200/40'
-              }`}
-              onClick={() => {
-                onSelectBot(primaryBot.id);
-                onCloseMobile?.();
-              }}
-            >
-              <div className="relative shrink-0">
-                <BotAvatarIcon
-                  avatar={primaryBot.avatar}
-                  name={primaryBot.name}
-                  size="xl"
-                  badge={isBotActive(primaryBot.id) ? '⚡' : undefined}
-                  className="group-hover:scale-105 transition-transform"
-                />
-                <div
-                  className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-amber-500 border-2 border-white dark:border-zinc-900 flex items-center justify-center shadow-xs"
-                  title="主智能体"
-                >
-                  <Star className="w-2.5 h-2.5 text-white fill-white" />
-                </div>
-              </div>
-              <div className="font-semibold text-xs text-zinc-900 tracking-tight flex items-center gap-1.5 mt-0.5">
-                <span>{primaryBot.name}</span>
-                {isBotActive(primaryBot.id) && (
-                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                )}
-              </div>
-              {(() => {
-                const primaryScheds = schedules.filter((s) => s.botId === primaryBot.id);
-                const runCnt = primaryScheds.filter((s) => Boolean(s.runningRunId)).length;
-                const enCnt = primaryScheds.filter((s) => s.enabled).length;
-                if (primaryScheds.length === 0) return null;
-                return (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onSelectBot(primaryBot.id);
-                      onOpenSchedulesForBot?.(primaryBot.id);
-                      onCloseMobile?.();
-                    }}
-                    className={`mt-0.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] border tabular-nums transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
-                      runCnt > 0
-                        ? 'bg-blue-50 text-blue-700 border-blue-200/80 font-medium'
-                        : enCnt > 0
-                          ? 'bg-emerald-50/80 text-emerald-700 border-emerald-200/70 hover:bg-emerald-50 font-medium'
-                          : 'bg-white/80 text-zinc-500 border-zinc-200/80 hover:text-zinc-700'
-                    }`}
-                  >
-                    <CalendarClock className="w-2.5 h-2.5" />
-                    <span>
-                      {runCnt > 0
-                        ? `定时任务 · ${runCnt} 执行中`
-                        : enCnt > 0
-                          ? `定时任务 · ${enCnt} 启用`
-                          : `定时任务 · ${primaryScheds.length} 已暂停`}
-                    </span>
-                  </button>
-                );
-              })()}
-            </div>
-          ) : (
-            <div className="text-xs text-zinc-400 py-4 text-center">暂无智能体</div>
-          )}
-        </div>
-
       {/* 智能体列表滚动区 */}
       <div className="flex-1 overflow-y-auto px-2 py-3 space-y-4">
+        {/* 置顶智能体 */}
+        {pinnedBots.length > 0 && (
+          <div className="space-y-1">
+            <div className="px-2.5 py-1 text-[11px] font-semibold text-zinc-400 uppercase tracking-wider flex items-center justify-between">
+              <span className="flex items-center gap-1.5">
+                <Pin className="w-3 h-3 text-amber-500 fill-amber-500" />
+                <span>置顶</span>
+              </span>
+              <span className="text-[10px] font-normal">{pinnedBots.length}</span>
+            </div>
+            <div className="space-y-0.5">
+              {pinnedBots.map((bot) => renderBotItem(bot))}
+            </div>
+          </div>
+        )}
+
         {/* 分组列表 */}
         {sortedGroups.map((group) => {
           const groupBots = groupMap.get(group.id) || groupMap.get(group.name) || [];
@@ -556,7 +439,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   onClick={() => toggleGroup(group.id)}
                   className="flex items-center gap-1.5 flex-1 min-w-0 text-left cursor-pointer"
                 >
-                  {pinnedGroupIds.has(group.id) && (
+                  {group.pinned && (
                     <Pin className="w-3.5 h-3.5 text-amber-500 fill-amber-500 shrink-0" />
                   )}
                   <span className="truncate">{group.name}</span>
@@ -584,10 +467,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         className="w-36 bg-white rounded-xl shadow-xl border border-zinc-200 p-1 z-50 text-xs animate-in fade-in-50 zoom-in-95 outline-none select-none"
                       >
                         <DropdownMenu.Item
-                          onClick={() => togglePinGroup(group.id)}
+                          onClick={() => void onToggleGroupPin(group.id, !group.pinned)}
                           className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg cursor-pointer hover:bg-zinc-50 text-zinc-700 outline-none"
                         >
-                          {pinnedGroupIds.has(group.id) ? (
+                          {group.pinned ? (
                             <>
                               <PinOff className="w-3.5 h-3.5 text-amber-500" />
                               <span>取消置顶</span>

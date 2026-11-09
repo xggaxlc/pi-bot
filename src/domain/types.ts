@@ -57,6 +57,7 @@ export interface BotConfig {
   overrides?: Record<string, unknown>;
   // 并发上限已经收进设置层（`runtime.concurrency`，Bot 可覆盖）；老 bot.yaml 里的 `concurrency:` 读到即忽略（D24）。
   maxDepth?: number;
+  pinned?: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -68,6 +69,7 @@ export type GlobalChange = 'bots' | 'groups' | 'settings';
 export interface BotGroup {
   id: string;
   name: string;
+  pinned?: boolean;
   createdAt: number;
   updatedAt: number;
 }

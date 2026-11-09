@@ -518,6 +518,11 @@ app.patch('/api/bots/:id', async (c) => {
   }
   if ('title' in patch && typeof patch.title === 'string') patch.title = patch.title.trim().slice(0, 80);
   if ('approvalMode' in patch && patch.approvalMode !== 'off') patch.approvalMode = undefined;
+  let targetPinned = existing.pinned;
+  if ('pinned' in patch) {
+    targetPinned = patch.pinned === true ? true : undefined;
+    delete patch.pinned;
+  }
   if ('group' in patch) {
     const group = typeof patch.group === 'string' ? patch.group.trim() : '';
     if (!group) patch.group = null;
@@ -543,6 +548,7 @@ app.patch('/api/bots/:id', async (c) => {
       ...existing,
       ...patch,
       id,
+      pinned: targetPinned,
       model: resolvedModel,
     });
   } catch (error) {
@@ -550,9 +556,9 @@ app.patch('/api/bots/:id', async (c) => {
   }
   if (typeof soul === 'string') platform.store.writeSoul(id, soul);
 
-  // A folder move does not change the prompt. Model, thinking, persona, name, and memory do.
-  const onlyGroup = Object.keys(body).every((key) => key === 'group');
-  if (!onlyGroup) {
+  // A folder move or pin change does not change the prompt. Model, thinking, persona, name, and memory do.
+  const onlyGroupOrPin = Object.keys(body).every((key) => key === 'group' || key === 'pinned');
+  if (!onlyGroupOrPin) {
     const threads = await platform.listThreads(id);
     for (const thread of threads) {
       await platform.refreshMemory(thread.conversationId);
@@ -880,9 +886,23 @@ app.post('/api/groups', async (c) => {
 });
 
 app.patch('/api/groups/:id', async (c) => {
-  const body = (await parseJsonBody(c)) as { name?: string };
+  const body = (await parseJsonBody(c)) as { name?: string; pinned?: unknown };
+  if (!('name' in body) && !('pinned' in body)) {
+    return c.json({ error: '必须提供 name 或 pinned' }, 400);
+  }
+  const id = c.req.param('id');
   try {
-    return c.json(platform.store.renameGroup(c.req.param('id'), body.name ?? ''));
+    const patch: { name?: string; pinned?: boolean } = {};
+    if ('name' in body) {
+      if (typeof body.name !== 'string' || !body.name.trim()) {
+        return c.json({ error: '组名不能为空' }, 400);
+      }
+      patch.name = body.name.trim().slice(0, 40);
+    }
+    if ('pinned' in body) {
+      patch.pinned = body.pinned === true;
+    }
+    return c.json(platform.store.updateGroup(id, patch));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return c.json({ error: message }, message === '组不存在' ? 404 : 400);

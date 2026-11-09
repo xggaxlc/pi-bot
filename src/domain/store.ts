@@ -34,7 +34,7 @@ export class TemplateNotFoundError extends Error {
   }
 }
 
-const BOT_FIELDS = ['id', 'name', 'title', 'avatar', 'model', 'thinkingLevel', 'group', 'workspace', 'plugins', 'security', 'approvalMode', 'overrides', 'maxDepth', 'createdAt', 'updatedAt'];
+const BOT_FIELDS = ['id', 'name', 'title', 'avatar', 'model', 'thinkingLevel', 'group', 'workspace', 'plugins', 'security', 'approvalMode', 'overrides', 'maxDepth', 'pinned', 'createdAt', 'updatedAt'];
 
 function slug(value: string, prefix = 'bot'): string {
   const cleaned = value
@@ -143,6 +143,7 @@ export class DomainStore {
       approvalMode: raw.approvalMode === 'off' ? 'off' : undefined,
       overrides: raw.overrides,
       maxDepth: raw.maxDepth,
+      pinned: raw.pinned === true ? true : undefined,
       createdAt: raw.createdAt ?? fs.statSync(file).mtimeMs,
       updatedAt: raw.updatedAt ?? raw.createdAt ?? Date.now(),
     };
@@ -160,7 +161,11 @@ export class DomainStore {
     ensureDir(botSkillsDir(bot.id));
     ensureDir(botHome(bot.id));
     ensureFile(path.join(botMemoryDir(bot.id), 'MEMORY.md'), '');
-    const next: BotConfig = { ...bot, updatedAt: Date.now() };
+    const next: BotConfig = {
+      ...bot,
+      pinned: bot.pinned === true ? true : undefined,
+      updatedAt: Date.now(),
+    };
     const persisted: Record<string, unknown> = {};
     for (const field of BOT_FIELDS) {
       // SAFETY: BOT_FIELDS is a hand-maintained list of BotConfig keys, so every read yields a field of `next`.
@@ -459,6 +464,7 @@ export class DomainStore {
       .map((item) => ({
         id: String(item.id ?? ''),
         name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : String(item.id ?? ''),
+        pinned: item.pinned === true ? true : undefined,
         createdAt: Number(item.createdAt ?? 0),
         updatedAt: Number(item.updatedAt ?? item.createdAt ?? 0),
       }))
@@ -482,16 +488,28 @@ export class DomainStore {
     return group;
   }
 
-  renameGroup(groupId: string, name: string): BotGroup {
-    const trimmed = name.trim();
-    if (!trimmed) throw new Error('组名不能为空');
-    if (trimmed.length > 40) throw new Error('组名最多 40 个字');
+  updateGroup(groupId: string, patch: { name?: string; pinned?: boolean }): BotGroup {
+    const trimmed = patch.name !== undefined ? patch.name.trim() : undefined;
+    if (trimmed !== undefined) {
+      if (!trimmed) throw new Error('组名不能为空');
+      if (trimmed.length > 40) throw new Error('组名最多 40 个字');
+    }
     const groups = this.listGroups();
     const current = groups.find((group) => group.id === groupId);
     if (!current) throw new Error('组不存在');
-    const next = { ...current, name: trimmed, updatedAt: Date.now() };
+    const name = trimmed !== undefined ? trimmed : current.name;
+    const pinned = patch.pinned !== undefined ? (patch.pinned === true ? true : undefined) : current.pinned;
+    const next: BotGroup = { ...current, name, pinned, updatedAt: Date.now() };
     this.writeGroups(groups.map((group) => (group.id === groupId ? next : group)));
     return next;
+  }
+
+  renameGroup(groupId: string, name: string): BotGroup {
+    return this.updateGroup(groupId, { name });
+  }
+
+  setGroupPinned(groupId: string, pinned: boolean): BotGroup {
+    return this.updateGroup(groupId, { pinned });
   }
 
   /**
@@ -510,12 +528,16 @@ export class DomainStore {
     // create / rename / delete all end up here, so a group change is announced once per write.
     writeYaml(
       PATHS.groups,
-      groups.map((group) => ({
-        id: group.id,
-        name: group.name,
-        createdAt: group.createdAt,
-        updatedAt: group.updatedAt,
-      })),
+      groups.map((group) => {
+        const item: Record<string, unknown> = {
+          id: group.id,
+          name: group.name,
+          createdAt: group.createdAt,
+          updatedAt: group.updatedAt,
+        };
+        if (group.pinned === true) item.pinned = true;
+        return item;
+      }),
     );
     this.notify('groups');
   }

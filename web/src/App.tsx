@@ -742,20 +742,29 @@ export default function App() {
     }
   };
 
-  // 保存全局设置（如设置主 Bot）
-  const handleSaveGlobalSettings = async (values: Record<string, unknown>) => {
-    setGlobalSettingsValues((prev) => ({ ...prev, ...values }));
+  // 切换 Bot 置顶
+  const handleToggleBotPin = async (botId: string, pinned: boolean) => {
     try {
-      const res = await api<{ values?: Record<string, unknown> }>('/api/settings', {
-        method: 'PUT',
-        body: { values },
+      await api(`/api/bots/${encodeURIComponent(botId)}`, {
+        method: 'PATCH',
+        body: { pinned },
       });
-      if (res?.values) {
-        setGlobalSettingsValues(res.values);
-      }
+      await loadBootstrap();
     } catch (err: any) {
-      console.error('保存全局设置失败:', err);
-      void loadBootstrap();
+      console.error('切换 Bot 置顶失败:', err);
+    }
+  };
+
+  // 切换分组置顶
+  const handleToggleGroupPin = async (groupId: string, pinned: boolean) => {
+    try {
+      await api(`/api/groups/${encodeURIComponent(groupId)}`, {
+        method: 'PATCH',
+        body: { pinned },
+      });
+      await loadBootstrap();
+    } catch (err: any) {
+      console.error('切换分组置顶失败:', err);
     }
   };
 
@@ -961,8 +970,8 @@ export default function App() {
           bots={bots}
           groups={groups}
           activeBotId={activeBotId}
-          globalSettings={globalSettingsValues}
-          onSaveGlobalSettings={handleSaveGlobalSettings}
+          onToggleBotPin={handleToggleBotPin}
+          onToggleGroupPin={handleToggleGroupPin}
           botStatuses={botStatuses}
           runningBotIds={runningBotIds}
           isLiveRunning={Boolean(liveState?.running)}
