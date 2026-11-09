@@ -2146,3 +2146,28 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **推翻 / 修正了什么**：修正 D113 里"限额写死在代码里、不进 settings.yaml"的范围 —— 那是**单文件/单轮**限额（防一次调用出错），保留期与总配额是**运维预算**，必须可配。明确否定"删文件顺手把 entry 上的引用也删掉"。
 - **回滚方式**：`git revert` 本 PR；`uploads.yaml`（settings.yaml）里多出的两个 key 会被旧代码当作未知 key 忽略；GC 停止后已删文件不会回来，但也不会再删新的。
 - **已知取舍**：配额是**全局**的，单个 Bot 仍可能吃掉全部额度（没有 per-bot 配额，那是另一个维度的策略）；GC 与"正在下载该文件"的请求天然会竞争（unlink 后正在传输的句柄在 Linux 上仍可完成，下一次请求 404）；tombstone 过滤是进程内缓存，冷启动后"同一文件被多条 entry 引用 + 只翻老分页"这一组合会短暂显示（见 D115 已知取舍）。
+### D117. `continue_in_background` 的任务身份不再看会话号
+
+- **日期**：2026-11-09
+- **背景**：同一个 Bot 的多张看板任务 `conversation_id` 都是它的 DM。`WorkService.taskDriver` 是 `Map<conversationId, boardTaskId>` 单槽：后一个 assignment 的 `markTaskDriver` 覆盖前一个，前一个 run 里的 `continue_in_background` 读到别人的 id，worker 和 `worker_round_submission` 写到别人的行，原任务的 `awaiting` 等不到自己的 worker（一直 running）。覆盖发生之后，前一个任务 `finally` 里的 `clearTaskDriver` 因为「只清自己登记的那个」清不掉错误登记。登记被清掉或指空、而这一轮其实还在某个已经终态的 assignment 里时，`driverTask()` 对终态返回 undefined，工具走进 `startDmSelfRun`，凭空插入一行 `worker_rounds = 0` 的新任务。上游看着回执里的错误 id 还会取消别人的任务（人因，不改 cancel 权限）。
+- **决定**：
+  1. **会话号不能代表任务身份。** DM 是 Bot 的产品面（D1/D3），多张任务本来就要共用它；身份若绑在会话上，交错是必然的，不是竞态碰巧。
+  2. **这次不改成「每任务一个执行会话」（方案 C）。** 那是把 D3 推翻：执行方 DM 不再跑任务，派发模型、UI 打开的会话、`finish_task` / `message_task` 的「执行方 dm」门槛、深度计算全都要重做。修串号不需要换执行模型。
+  3. **方案 A 的公开读法成立一半，owner 链到不了 `app.assignment`。** `ToolExecutionApi` 有 `taskId` 和 `getTask`（`dist/harness/types.d.ts` 的 `ToolExecutionApi.getTask`，与 `Harness.getTask` 是同一次 Session 读），`TaskRecord.owner` + `TaskRecord.kind` 可以沿父任务往上走。实测工具任务的链是 `pi.tool` → `pi.generation`，而 `createGeneration` 用 `ownership: { kind: 'conversation' }`（`node_modules/@earendil-works/pi-durable/dist/harness/generation.js` 的 `createGeneration`），`owner` 在这里为空。`app.assignment` 挂在**派发方**会话上，不是执行方这一轮的祖先。所以「沿 owner 找到 `app.assignment` 再对 `runtime_task_id`」在 DM 这条热路径上走不通。不为此新造一张按会话索引的身份表（方案 B 的单槽/数组仍然会被后写覆盖，而且祖先链里根本没有 assignment 的 runtime id，对不上）。
+  4. **身份用 pi-durable 已经有的三条边，按这个顺序：**
+     - 祖先里如果真有 `app.assignment` / `app.self_run`，用它 `input.taskId`（看板 id）。其它 kind 只有在 harness id **恰好**是某行的 `runtime_task_id` 时才算。
+     - 否则看会话记录的 `owner.taskId`（`Tx.conversation` → `ConversationRecord.owner`）。worker 会话是 `createTaskWorkerConversation` 用 assignment / self-run 的 harness id 建的，这条边就是看板行的 `runtime_task_id`。
+     - 否则看 `LiveDoc.run`（`ToolExecutionApi.snapshot` / `Harness.snapshot`）。当前调用的祖先必须是这个 run 的 `taskId`（生产里就是 `pi.generation`）。看板 id 在这次 run 的派发 entry 上：`app.bot-message` + `direction: 'request'` + `data.taskId`，assignment 提交时已经写了，排队后再放置也还在。从 `run.first` 往后读到第一条 assistant / `app.chat` 为止。恰好一个看板行就用它（终态也认，用来拒绝）；多个则拒绝并列出 id 和标题，不猜。
+  5. **终态拒绝，禁止 `startDmSelfRun`。** 文案带看板 id、标题、状态（已取消 / 已完成 / 已失败 / 已超时）和「不能转后台」。不插入新行。
+  6. **调用栈不在任何 assignment 里**（用户在 DM 里让 Bot 转后台：run 对得上，但没有派发 entry）仍走 `startDmSelfRun`。有 harness task id 时**不**回退到单槽，否则过期登记会把用户自跑绑回已结束的任务。
+  7. **没有 harness task id**（不是模型工具调用，现有单测直接 `execute`）才继续读单槽。这不是热路径。
+  8. 单槽留下给 `dispatchDepth`（D36）和上面第 7 条。`clearTaskDriver` 仍是「只清自己登记的那个」：后登记的不会被先登记的 clear 清掉。它不再被 `continue_in_background` 当成身份。
+  9. 成功回执的正文同时带**看板 id 和标题**，以及原来的 worker 会话 id（D114）。不改 cancel。
+- **理由**：串号是「读到了别人的 id」，不是 worker 记账本身坏了。把身份放回 harness 已经持久化的边上，重启之后仍然对（单槽是内存的，重启即丢，还会在丢了之后走 DM 自跑）。方案 B 再做一个会话 → 数组，工具仍得有办法从 `api.taskId` 挑出那一项；祖先对不上 runtime id，数组只是把覆盖从「一个」变成「一堆」，还是平行身份。
+- **次生问题**：
+  - 「回执挂到别人的任务、原任务一直 running」是同一根因：worker 和 `worker_round_submission` 写到了错误的看板行，原任务的 `awaiting` 等不到自己的 worker。身份修好之后写到正确的行；测试锁的是这两格落在**自己的**行上。同一任务里并行两个 worker 的单槽是 D112/D114，本单不改。
+  - 「终态时新建 `worker_rounds = 0` 的任务」是同一根因的另一端（槽空或指空 → `driverTask()` 为 undefined → `startDmSelfRun`）。本单改为终态报错。
+  - 误取消是人看错 id。回执带 id + 标题，不改权限。
+- **后续（不在本单）**：`dispatchDepth` 仍读这张单槽。两个 assignment 交错时，从这条 DM 再 `assign_task` 可能用到被覆盖的 depth。热路径已经不是 `continue_in_background`。要修的话得让深度也走 D117 的解析，而不是把单槽换成数组。
+- **推翻了什么**：推翻「`driverTask(conversationId)` 是 `continue_in_background` 的身份」。没有推翻 D1/D3（任务仍在执行方 DM 里跑），没有推翻 D54/D112/D114 的 worker 轮次和多 worker 参数。
+- **回滚**：revert 本 PR。无配置、无表结构变更，不需要数据回滚。`tasks.runtime_task_id` 的查询是只读新代码，旧行照旧。

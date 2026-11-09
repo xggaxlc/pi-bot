@@ -3,7 +3,7 @@ import type { Context } from '@earendil-works/chord';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { ConversationBusy, defineTask } from '@earendil-works/pi-durable';
 import { LiveDoc } from '@earendil-works/pi-durable';
-import type { Conversation, Harness, Submission, TaskId } from '@earendil-works/pi-durable';
+import type { Conversation, EntryId, EntryRecord, Harness, Submission, TaskId } from '@earendil-works/pi-durable';
 import { DEFAULTS } from '../config.js';
 import type { BotDb } from '../db.js';
 import { resolveSettings } from '../domain/settings.js';
@@ -67,6 +67,28 @@ const WORKER_STATE_LABEL: Record<WorkerSession['state'], string> = {
 };
 
 const TERMINAL_TASK_STATUSES: readonly BoardTask['status'][] = ['completed', 'failed', 'cancelled', 'timeout'];
+
+/** How far to walk `TaskRecord.owner`. A tool call is a handful of hops (`pi.tool` → `pi.generation`). */
+const OWNER_HOPS = 16;
+/** Hand-off entries read from the active run, up to the first assistant message. */
+const RUN_ENTRY_LIMIT = 40;
+
+/**
+ * Which board task `continue_in_background` may move (D115).
+ *
+ * `absent`: the call has no harness task id, so it is not a model tool call. The single-slot map still answers those.
+ * `none`: the call is a real tool call and it is not inside a board task — the DM self-run path.
+ */
+export type ContinueDriver =
+  | { kind: 'absent' }
+  | { kind: 'none' }
+  | { kind: 'live'; task: BoardTask }
+  | { kind: 'terminal'; task: BoardTask }
+  | { kind: 'ambiguous'; tasks: BoardTask[] };
+
+function entryHasAssistant(entry: EntryRecord): boolean {
+  return (entry.model ?? []).some((message) => message.role === 'assistant');
+}
 
 export interface SelfRunInput {
   taskId: string;
@@ -366,13 +388,17 @@ export class WorkService {
    */
   private readonly unannouncedSince = new Map<string, number>();
 
-  /** conversationId → 正在驱动它的看板任务 id（由 assignment 的 run 阶段登记，见 `markTaskDriver`）。 */
+  /**
+   * conversationId → board task id, one slot (D36 depth, and tool calls that have no harness task id).
+   *
+   * Not an identity. Several board tasks share one DM, and the later `markTaskDriver` overwrites the earlier one.
+   * `continue_in_background` does not read this when the call carries a harness task id (D115).
+   */
   private readonly taskDriver = new Map<string, string>();
 
   /**
-   * The board task driving the current run of a conversation, if there is one. The assignment's run phase
-   * registers itself before it submits the hand-off and clears it when it stops waiting, so a tool called from
-   * inside that run can tell which task it is working on.
+   * Register the board task whose run is currently submitted into this conversation.
+   * Depth accounting (D36) still reads it. A model tool call does not: see `resolveContinueDriver`.
    */
   markTaskDriver(conversationId: string, taskId: string): void {
     this.taskDriver.set(conversationId, taskId);
@@ -1376,11 +1402,11 @@ export class WorkService {
   }
 
   /**
-   * The live board task driving `conversationId`, or `undefined`.
+   * The live board task registered against `conversationId`, or `undefined`.
    *
-   * This is what makes `continue_in_background` (D54) honest: the tool is only offered when a task owns this turn, so a
-   * plain chat with the user cannot silently grow a detached task behind it. Same freshness rule as `dispatchDepth`:
-   * a terminal row never counts, or a finished task's registration would keep the door open.
+   * Only tool calls that have **no** harness task id still use this (D115). A terminal row never counts, or a finished
+   * task's registration would keep the door open. `continue_in_background` from a real model turn uses
+   * `resolveContinueDriver` instead — this slot is overwritten whenever two assignments share the DM.
    */
   driverTask(conversationId: string): BoardTask | undefined {
     const registered = this.taskDriver.get(conversationId);
@@ -1398,6 +1424,158 @@ export class WorkService {
       if (row && TERMINAL_TASK_STATUSES.includes(row.status)) return true;
     }
     return false;
+  }
+
+  /**
+   * Which board task a `continue_in_background` call belongs to (D115).
+   *
+   * The conversation id is not an identity: several board tasks share one DM, and `taskDriver` keeps one of them.
+   * A model tool call carries `ToolExecutionApi.taskId`. The reads are the public ones that API already exposes
+   * (`Harness.getTask` is the same Session read as `ToolExecutionApi.getTask`, plus `LiveDoc` via `snapshot`,
+   * `Tx.conversation`, and `Conversation.entries`):
+   *
+   * 1. Walk `TaskRecord.owner`. `pi.generation` is conversation-owned, so a DM tool call's chain stops there and
+   *    does **not** reach `app.assignment`. When an ancestor *is* `app.assignment` / `app.self_run`, its `input.taskId`
+   *    is the board id; a harness task id that is exactly one row's `runtime_task_id` matches too.
+   * 2. Otherwise the conversation's `owner.taskId`. A worker conversation is owned by the assignment / self-run
+   *    harness task (`createTaskWorkerConversation`), which is the board row's `runtime_task_id`.
+   * 3. Otherwise the active `pi.live.run`, when this call's ancestor is that run. The board id is already on the
+   *    hand-off entry (`app.bot-message`, `direction: 'request'`, `data.taskId`) — the same entry the assignment
+   *    submits. No second identity map.
+   *
+   * No harness task id → `absent`. The caller keeps the single-slot map for those invocations only.
+   */
+  async resolveContinueDriver(
+    conversationId: string,
+    harnessTaskId: number | undefined,
+    context: Context,
+  ): Promise<ContinueDriver> {
+    if (harnessTaskId == null || !Number.isFinite(harnessTaskId)) return { kind: 'absent' };
+    const harness = this.deps.harness();
+    const chain = await this.ownerChain(harness, harnessTaskId, context);
+    for (const record of chain) {
+      const matched = this.matchHarnessTask(record);
+      if (matched) return this.noteMapMismatch(conversationId, matched);
+    }
+    const ownerTaskId = await harness.commit(
+      async (tx) => (await tx.conversation(conversationIdOf(conversationId)))?.owner?.taskId,
+      context,
+    );
+    if (ownerTaskId != null) {
+      const owner = await harness.getTask(ownerTaskId, context);
+      const matched = this.matchHarnessTask(owner ?? { id: ownerTaskId, kind: '', input: undefined });
+      if (matched) return this.noteMapMismatch(conversationId, matched);
+    }
+    const live = await harness.snapshot(LiveDoc, conversationIdOf(conversationId), context);
+    const run = live?.run;
+    const inRun = run != null && chain.some((record) => String(record.id) === String(run.taskId));
+    if (!inRun) {
+      if (run) {
+        log.info(
+          `continue_in_background harness 任务 ${harnessTaskId} 不在当前 run ${String(run.taskId)} 上，不当作看板任务`,
+        );
+      }
+      return { kind: 'none' };
+    }
+    const boards = await this.boardsInRun(conversationId, run.first, context);
+    return this.noteMapMismatch(conversationId, this.classifyBoards(boards));
+  }
+
+  private async ownerChain(
+    harness: Harness,
+    harnessTaskId: number,
+    context: Context,
+  ): Promise<{ id: TaskId; kind: string; input: unknown }[]> {
+    const chain: { id: TaskId; kind: string; input: unknown }[] = [];
+    let current: TaskId | undefined = harnessTaskId as TaskId;
+    const seen = new Set<string>();
+    for (let hop = 0; hop < OWNER_HOPS && current != null; hop += 1) {
+      const key = String(current);
+      if (seen.has(key)) break;
+      seen.add(key);
+      const record = await harness.getTask(current, context);
+      if (!record) break;
+      chain.push({ id: record.id, kind: record.kind, input: record.input });
+      current = record.owner;
+    }
+    return chain;
+  }
+
+  /**
+   * The board row a harness task *is*, when it is one.
+   * `app.assignment` / `app.self_run` carry the board id on `input`. Any other kind matches only when its id is
+   * some row's `runtime_task_id` (the worker's owner edge).
+   */
+  private matchHarnessTask(record: { id: TaskId | number; kind: string; input: unknown }): ContinueDriver | undefined {
+    if (record.kind === 'app.assignment' || record.kind === 'app.self_run') {
+      const boardId = (record.input as { taskId?: unknown } | null)?.taskId;
+      if (typeof boardId === 'string' && boardId) {
+        const row = this.deps.db.getTask(boardId);
+        if (row) return this.classifyBoard(row);
+      }
+    }
+    const rows = this.deps.db.tasksByRuntimeId(String(record.id));
+    if (rows.length === 0) return undefined;
+    if (rows.length === 1) return this.classifyBoard(rows[0]!);
+    const live = rows.filter((row) => !TERMINAL_TASK_STATUSES.includes(row.status));
+    if (live.length === 1) return this.classifyBoard(live[0]!);
+    return { kind: 'ambiguous', tasks: live.length > 0 ? live : rows };
+  }
+
+  private async boardsInRun(conversationId: string, first: EntryId | undefined, context: Context): Promise<BoardTask[]> {
+    if (first == null) return [];
+    const handle = await this.deps.harness().conversation(conversationIdOf(conversationId), context);
+    if (!handle) return [];
+    const page = await handle.entries({ minEntryId: first, order: 'ascending' }, RUN_ENTRY_LIMIT, undefined, context);
+    const found: BoardTask[] = [];
+    const seen = new Set<string>();
+    const add = (task: BoardTask | undefined) => {
+      if (!task || seen.has(task.id)) return;
+      seen.add(task.id);
+      found.push(task);
+    };
+    for (const entry of page.items) {
+      if (entry.id !== first) {
+        if (entry.kind === 'app.chat') break;
+        if (entryHasAssistant(entry)) break;
+      }
+      if (entry.kind !== 'app.bot-message') continue;
+      const data = entry.data as { taskId?: unknown; direction?: unknown } | undefined;
+      if (data?.direction === 'request' && typeof data.taskId === 'string') add(this.deps.db.getTask(data.taskId));
+      if (entry.byTaskId != null) {
+        const rows = this.deps.db.tasksByRuntimeId(String(entry.byTaskId));
+        if (rows.length === 1) add(rows[0]);
+      }
+    }
+    return found;
+  }
+
+  private classifyBoard(task: BoardTask): ContinueDriver {
+    return TERMINAL_TASK_STATUSES.includes(task.status) ? { kind: 'terminal', task } : { kind: 'live', task };
+  }
+
+  private classifyBoards(tasks: BoardTask[]): ContinueDriver {
+    if (tasks.length === 0) return { kind: 'none' };
+    if (tasks.length === 1) return this.classifyBoard(tasks[0]!);
+    return { kind: 'ambiguous', tasks };
+  }
+
+  /** The map is not the answer. Say so when it would have named a different task, once per call. */
+  private noteMapMismatch(conversationId: string, resolved: ContinueDriver): ContinueDriver {
+    const registered = this.taskDriver.get(conversationId);
+    if (!registered) return resolved;
+    const resolvedId =
+      resolved.kind === 'live' || resolved.kind === 'terminal'
+        ? resolved.task.id
+        : resolved.kind === 'ambiguous'
+          ? resolved.tasks.map((task) => task.id).join(',')
+          : undefined;
+    if (resolvedId !== registered) {
+      log.info(
+        `continue_in_background 不采用会话 ${conversationId} 的登记 #${registered}，harness 解析为 ${resolvedId ?? '无看板任务'}`,
+      );
+    }
+    return resolved;
   }
 
   /**

@@ -1,7 +1,8 @@
+import type { Context } from '@earendil-works/chord';
 import type { Conversation, ConversationId, TaskId, Tx } from '@earendil-works/pi-durable';
 import type { BotConfig, TaskStatus, BoardTask, ThreadKind, ScheduledTask, ScheduledTaskRun, ModelInfo, ModelRef } from '../domain/types.js';
 import type { CreateScheduledTaskInput, UpdateScheduledTaskPatch } from './scheduler.js';
-import type { UnannouncedRound } from './work.js';
+import type { ContinueDriver, UnannouncedRound } from './work.js';
 import type { MemoryScope, MemoryStore, MemoryView } from '../memory/store.js';
 import type { MemoryConfig } from '../memory/config.js';
 import type { Decision } from '../domain/security.js';
@@ -140,9 +141,18 @@ export interface PluginServices {
     /** The wake-up repairs a receipt that was never written (D112), and says so in its body. */
     backfill?: boolean;
   }): Promise<boolean>;
-  /** The live task driving this conversation, or undefined (the gate of `continue_in_background`). */
+  /** The live task registered against this conversation. Not the identity of a model tool call (D115). */
   driverTask(conversationId: string): BoardTask | undefined;
   isTerminalDriver(conversationId: string): boolean;
+  /**
+   * Board task a `continue_in_background` call belongs to. `harnessTaskId` is `ToolExecutionApi.taskId`;
+   * omit it only when the invocation is not a harness tool call.
+   */
+  resolveContinueDriver(
+    conversationId: string,
+    harnessTaskId: number | undefined,
+    context: Context,
+  ): Promise<ContinueDriver>;
   /**
    * Record the executor's announcement of a finished background task (D54). The suspended assignment task polls this
    * row field; false for an unknown or terminal row.

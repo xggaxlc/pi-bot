@@ -336,6 +336,14 @@ export class BotDb {
     return row ? toTask(row) : undefined;
   }
 
+  /** Board rows whose harness task id is `runtimeTaskId`. No migration: the column already exists. */
+  tasksByRuntimeId(runtimeTaskId: string): BoardTask[] {
+    const rows = this.db
+      .prepare('SELECT * FROM tasks WHERE runtime_task_id = ? ORDER BY created_at DESC')
+      .all(runtimeTaskId) as Record<string, unknown>[];
+    return rows.map(toTask);
+  }
+
   listTasks(filter: { botId?: string; status?: TaskStatus | TaskStatus[]; fromBotId?: string; limit?: number } = {}): BoardTask[] {
     // Filtering happens in JS: the board is small, and no SQL predicate is ever assembled from input.
     const rows = this.db.prepare('SELECT * FROM tasks ORDER BY created_at DESC').all() as Record<string, unknown>[];
