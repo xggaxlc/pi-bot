@@ -12,7 +12,7 @@ process.env.HOME = home;
 process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
-let requestMode: 'normal' | 'fail_worker' | 'hold' = 'normal';
+let requestMode: 'normal' | 'fail_worker' | 'hold' | 'silent_empty' | 'silent_marker' = 'normal';
 let releaseHold: (() => void) | null = null;
 const seenPrompts: string[] = [];
 
@@ -49,6 +49,16 @@ const provider = http.createServer((req, res) => {
 
     if (requestMode === 'hold' && !isDmReport) {
       releaseHold = () => respondOk('HELD-OUTPUT');
+      return;
+    }
+
+    // C3/D122: a run with nothing to report answers with an empty body — or with the explicit marker.
+    if (requestMode === 'silent_empty' && !isDmReport) {
+      respondOk('');
+      return;
+    }
+    if (requestMode === 'silent_marker' && !isDmReport) {
+      respondOk('[SILENT]');
       return;
     }
 
@@ -445,4 +455,183 @@ test('startup reconciliation recovers stale runs with DM notification, skips anc
   const delBotRes = await app.request(`/api/bots/${beta.id}`, { method: 'DELETE' });
   assert.equal(delBotRes.status, 200);
   assert.equal(platform.db.listScheduledTasks({ botId: beta.id }).length, 0);
+});
+
+// ------------------------------------------------------------------ C3/D122 silence semantics
+
+test('shouldDeliverRunResult: empty or [SILENT] success stays silent, everything else is delivered', async () => {
+  const { shouldDeliverRunResult, SILENT_MARKER } = await import('../src/runtime/scheduler.js');
+
+  // Failures always report — a schedule exists to surface them.
+  assert.equal(shouldDeliverRunResult('failed', ''), true, 'a failed run with no output still reports');
+  assert.equal(shouldDeliverRunResult('timeout', ''), true);
+  assert.equal(shouldDeliverRunResult('cancelled', ''), true);
+
+  // Empty/blank success = silent.
+  assert.equal(shouldDeliverRunResult('completed', ''), false);
+  assert.equal(shouldDeliverRunResult('completed', '   \n\t '), false);
+  assert.equal(shouldDeliverRunResult('completed', undefined as unknown as string), false);
+
+  // Explicit marker = silent, tolerating case because models do not preserve it reliably.
+  assert.equal(SILENT_MARKER, '[SILENT]');
+  assert.equal(shouldDeliverRunResult('completed', '[SILENT]'), false);
+  assert.equal(shouldDeliverRunResult('completed', '  [silent]\n'), false);
+
+  // Anything else is delivered verbatim, including a one-liner "all good".
+  assert.equal(shouldDeliverRunResult('completed', '所有服务健康'), true);
+  assert.equal(shouldDeliverRunResult('completed', '[SILENT] 但顺便发现了异常'), true, 'only the whole body counts');
+});
+
+test('empty result on success: the run is recorded but nothing is delivered to the DM', async () => {
+  // A bot of its own: the reconciliation case above leaves a late crash-recovery card in `alpha`'s DM, and this
+  // test counts cards per DM.
+  const delta = platform.store.createBot({ name: 'Delta', model: fakeModel });
+  const deltaDm = String((await platform.ensureDmThread(delta.id)).id);
+  const createRes = await app.request('/api/schedules', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      botId: delta.id,
+      title: '静默巡检（空正文）',
+      prompt: '巡检一下，一切正常就什么都别说',
+      kind: 'every',
+      every: '5m',
+      enabled: false,
+    }),
+  });
+  assert.equal(createRes.status, 200);
+  const schedule = (await createRes.json()) as { id: string };
+  assert.equal(createRes.status, 200, `silent schedule create failed: ${JSON.stringify(schedule)}`);
+
+  const reportsBefore = (await platform.transcript(deltaDm)).filter((entry) => entry.role === 'scheduled-report').length;
+  const promptsBefore = seenPrompts.length;
+  requestMode = 'silent_empty';
+  try {
+    const triggerRes = await app.request(`/api/schedules/${schedule.id}/run`, { method: 'POST' });
+    assert.equal(triggerRes.status, 200);
+
+    await waitFor(
+      () => platform.db.listScheduledTaskRuns({ scheduleId: schedule.id }).some((run) => run.status === 'completed'),
+      'silent run settles',
+    );
+  } finally {
+    requestMode = 'normal';
+  }
+
+  const run = platform.db.listScheduledTaskRuns({ scheduleId: schedule.id })[0]!;
+  // The execution is auditable: the run exists, it completed, and its (empty) result is stored.
+  assert.equal(run.status, 'completed');
+  assert.equal(run.result, '');
+  assert.equal(run.completedAt !== null, true);
+  // Nothing was notified, and that is the truth of this run — not a gap waiting to be replayed.
+  assert.equal(run.notifiedAt, null, 'a silent run never claims to have notified the bot');
+
+  const scheduleAfter = platform.db.getScheduledTask(schedule.id)!;
+  assert.equal(scheduleAfter.lastStatus, 'completed');
+  assert.equal(scheduleAfter.runCount, 1);
+  assert.equal(scheduleAfter.runningRunId, null, 'the lock is released even when nothing is delivered');
+
+  // Give any (wrong) delivery a chance to land, then assert nothing was delivered **for this run**:
+  // no card, and — the causal proof — no wake-up model round was ever requested.
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  const dmEntries = await platform.transcript(deltaDm);
+  assert.equal(
+    dmEntries.filter((entry) => entry.role === 'scheduled-report' && (entry as { runId?: string }).runId === run.id).length,
+    0,
+    'no scheduled-report card for a silent run',
+  );
+  assert.equal(
+    dmEntries.filter((entry) => entry.role === 'scheduled-report').length,
+    reportsBefore,
+    'no new scheduled-report card at all',
+  );
+  // Only this run's *notification* counts. The worker execution prompt also carries the schedule id (the thread title
+  // is `sched:<id>`), so the discriminator is the notification header `[定时任务…]`; other schedules in this file
+  // recover late and would pollute a global count.
+  const newPrompts = seenPrompts
+    .slice(promptsBefore)
+    .filter((body) => body.includes('[定时任务') && body.includes(schedule.id));
+  assert.deepEqual(newPrompts, [], 'a silent run must not wake the bot (no dm notification prompt was built)');
+});
+
+test('[SILENT] as the whole answer behaves exactly like an empty one', async () => {
+  // A bot of its own: earlier cases in this file delete `beta` (delete-cleanup) and would 404 the create call.
+  const gamma = platform.store.createBot({ name: 'Gamma', model: fakeModel });
+  const gammaDm = String((await platform.ensureDmThread(gamma.id)).id);
+  const createRes = await app.request('/api/schedules', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      botId: gamma.id,
+      title: '静默巡检（标记）',
+      prompt: '巡检一下，没异常就回 [SILENT]',
+      kind: 'every',
+      every: '5m',
+      enabled: false,
+    }),
+  });
+  const schedule = (await createRes.json()) as { id: string };
+  assert.equal(createRes.status, 200, `marker schedule create failed: ${JSON.stringify(schedule)}`);
+
+  const reportsBefore = (await platform.transcript(gammaDm)).filter((entry) => entry.role === 'scheduled-report').length;
+  const promptsBefore = seenPrompts.length;
+  requestMode = 'silent_marker';
+  try {
+    await app.request(`/api/schedules/${schedule.id}/run`, { method: 'POST' });
+    await waitFor(
+      () => platform.db.listScheduledTaskRuns({ scheduleId: schedule.id }).some((run) => run.status === 'completed'),
+      'marker run settles',
+    );
+  } finally {
+    requestMode = 'normal';
+  }
+
+  const run = platform.db.listScheduledTaskRuns({ scheduleId: schedule.id })[0]!;
+  assert.equal(run.status, 'completed');
+  assert.equal(run.result, '[SILENT]');
+  assert.equal(run.notifiedAt, null);
+
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  const dmEntries = await platform.transcript(gammaDm);
+  assert.equal(
+    dmEntries.filter((entry) => entry.role === 'scheduled-report').length,
+    reportsBefore,
+    'the marker is swallowed, not posted as a message',
+  );
+  assert.equal(
+    seenPrompts
+      .slice(promptsBefore)
+      .filter((body) => body.includes('[定时任务') && body.includes(schedule.id)).length,
+    0,
+    'no wake-up round for a marker-only run',
+  );
+});
+
+test('the run prompt teaches the silence contract instead of asking for a summary', async () => {
+  const createRes = await app.request('/api/schedules', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      botId: alpha.id,
+      title: '提示词审计',
+      prompt: '随便看看',
+      kind: 'every',
+      every: '5m',
+      enabled: false,
+    }),
+  });
+  const schedule = (await createRes.json()) as { id: string };
+
+  seenPrompts.length = 0;
+  await app.request(`/api/schedules/${schedule.id}/run`, { method: 'POST' });
+  await waitFor(
+    () => platform.db.listScheduledTaskRuns({ scheduleId: schedule.id }).some((run) => run.completedAt !== null),
+    'prompt audit run settles',
+  );
+
+  const execPrompt = seenPrompts.find((body) => body.includes('定时任务触发'));
+  assert.ok(execPrompt, 'the run prompt reaches the provider');
+  assert.match(execPrompt!, /不要输出任何内容/, 'the model is told that an empty reply means silence');
+  assert.match(execPrompt!, /\[SILENT\]/, 'and that the marker is the explicit spelling');
+  assert.doesNotMatch(execPrompt!, /给出清晰、完整的结果摘要/, 'the old "always summarise" instruction is gone');
 });

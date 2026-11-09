@@ -2236,3 +2236,33 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **回滚**：revert 本 PR。cron 派活的回执回到那个已被归档的 worker 会话（也就是又收不到了）。
 - **测试**：R7.1 由「钉住回执落在归档会话」翻成「回执落在 DM、能唤醒 Bot、worker 会话不再收到」；R7.3（同一 schedule 连续两次触发）同步改成「两行都登记 DM、两条回执各一条、两个归档 worker 都不收」。反向验证过：把 `receiptConversation` 改回原样，R7.1 立刻红（`the receipt is addressed to the owning bot DM…`）。
 - **附带记录（不在本单修）**：跨进程并发写 `bot.db` 时 `BotDb` 只设了 `journal_mode=WAL`，没有 `busy_timeout`，对手持写锁会直接抛 `database is locked`。当前生产是单进程 + runtime 锁禁止多进程共用数据目录，影响面有限；将来做多进程必须先补 `busy_timeout`。
+
+### D122. 三处「看起来没事、其实一直在错」的修法：代码块闪烁 / 同名模型 / 定时任务的静默
+
+- **日期**：2026-11-09
+- 来源：测试第 4 批的根因定位（`/home/ubuntu/quality-audit-report.md` C1/C2/C3）。三处都定到 file:line，都有实测；这里是落地时定的语义与取舍。
+
+#### C1 代码块每 1.5s 闪一次：元素类型身份，不是 key
+
+- **真因**：`MessageRenderer` 把 `components={{ code() {}, text() {} , … }}` 写在 JSX 里。`react-markdown` 把这份 map 的每一项当**元素类型**用，内联对象里的 `code` 每次渲染都是新函数 → React 认为类型变了 → 每个 `CodeBlock` **unmount + remount**，`SyntaxHighlighter` 整段重新 tokenize，一帧空白；`copied` 状态每次被重置。触发源是任务弹窗的 1.5s 轮询（`BotHandoffDialog`），放大器是这份内联 map。
+- **改法**：`buildMarkdownComponents(allBots, onSelectBot)` 提到渲染体外，`useMemo` 一次；`onSelectBot` 走 `onSelectBotRef`（effect 更新），**不进依赖**——既不会因为父组件每轮新建闭包而重建 map，也不会拿到过期 handler（这正是"漏掉 onSelectBot 导致点 Bot 名失效"的反面）。
+- **为什么 memo key 是 `botsSignature` 而不是 `allBots`**：父组件从轮询响应里拿 `allBots`，每 1.5s 一个新数组（内容相同）。按数组身份 memo 等于没 memo。所以 key 取**内容签名**（`id`+`name` 顺序拼接），内容不变就不重建。
+- **为什么不只上 `React.memo`**：memo 只是少几次渲染，父组件每轮确实传了新 props（`content` 是同一个字符串，但 `allBots`/回调是新引用），且**真正的病是元素类型不稳定**，改 memo 治不了 remount。
+- **测试**：`test/web-render-stability.test.ts` 断 `botsSignature` 的稳定性（内容相同→同 key；改名/增删/换序→变），并做源码级断言（`components={{` 不许出现、必须走 `buildMarkdownComponents` + `botsSignature` + ref）。反向验证：把内联字面量写回去，用例立刻红。
+
+#### C2 同名模型分不清：显示补 id 前缀，身份改成 (provider, id)
+
+- **显示**：用 `model.id` 里**最后一个 `/` 之前**的部分做后缀 —— `cpa/grok-4.7` → `Grok 4.7（cpa）`，`grok/grok-4.7` → `Grok 4.7（grok）`；多级 id 保留整段前缀（`a/b/model` → `a/b`）；**没有 `/` 就不显示括号**。
+- **为什么不补 `provider` 字段**：用户那份数据里两条的 `provider` 都是 `magpie-local`（中转站的 provider 名），补了等于没补；能区分的只有 id 前缀。
+- **顺带修潜伏的数据 bug**：选择器的 key 与选中判断原本只用 `model.id`。两个 provider 声明**同一个裸 id** 时，点第二个会静默存成第一个的 `{provider, modelId}`（错的 baseUrl/apiKey，用户只看到 401）。现在身份统一为 `(provider, id)`（`modelKey()`），`key`、`isSelected`、展开态、`handleSelectModel*` 全走这个 key。
+- **测试**：`modelKey` / `modelPathPrefix` / `modelLabel` 的纯函数用例覆盖无 `/`、多级、首字符 `/`、结尾 `/`、空串；源码断言 `key={key}`、`modelKey({provider: activeBot.model.provider, …})`、`find(m => m.id === …)` 已消失。真浏览器（jp-arm + CDP）实测：下拉显示 `Grok 4.7（cpa）` / `Grok 4.7（grok）`，点后者 `bot.yaml` 存 `{provider:'grok', modelId:'grok/grok-4.7'}`。
+
+#### C3 定时任务的「静默」：空正文 / `[SILENT]` 就不投递
+
+- **语义**：`completed && result.trim() === ''` → **不投递**；整条正文（trim 后）等于 `[SILENT]`（大小写不敏感）→ 同样不投递；**失败/超时/取消一律投递**（定时任务存在的意义就是让异常被看见）。任何其它正文原样投递。
+- **记录不变**：run 行照常写 `status='completed'`、`result: ''`、`completedAt`；`notifiedAt` 保持 `null` —— "没有通知过"就是这轮的事实，不是待补的坑（崩溃恢复只重投 `failed` 的 run，因此不会被反复重投）。
+- **删掉兜底文案**：`notifyOwningBot` 原本把空正文替换成「（定时任务执行完成，未返回正文）」再投递。空就是空，不编文字。
+- **提示词里写清楚**：cron 注入的执行提示（`scheduler.ts`）与会话身份提示（`threads.ts`）都改成「没异常就**不要输出任何内容**；一定要显式声明就整条只写 `[SILENT]`；有结论/异常才写摘要；不要写『（无内容）』这类占位文字」。
+- **为什么不做前端过滤**：「不投递」＝没有 entry，空气泡自然不存在。前端再过滤一遍等于给同一件事两处真相，还会把"真的空白但应该看到"的其它会话一起吃掉。`live-view.ts` 的空白丢弃规则不动。
+- **测试**：`shouldDeliverRunResult` 的纯函数用例（空/空白/undefined/标记/大小写/部分匹配/失败态）；`scheduler.test.ts` 新增两条端到端（空正文 run：记录写、run 锁释放、DM 无卡片、上游**没有收到唤醒请求**；`[SILENT]` 同理）；一条提示词审计（旧文案消失、新约定在场）。反向验证：去掉 `finalizeRun` 的判断，两条端到端立刻红。
+- **实测**（端口 3233、独立数据目录、真 `node --import tsx src/server.ts` + 假上游）：触发空正文 run → `run.status=completed result="" notifiedAt=null turns=1`，schedule `lastStatus=completed runCount=1 runningRunId=null`，DM entry 数 1→1（无新增、无 scheduled-report 卡片），上游 `[定时任务` 请求增量 0。

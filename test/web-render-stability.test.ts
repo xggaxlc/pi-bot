@@ -1,0 +1,128 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+
+// Pure helpers only — jp-arm has no jsdom and this repo does not carry a React renderer in tests (C1/D122 §Testing).
+const { botsSignature } = await import('../web/src/components/MessageRenderer.js');
+const { modelKey, modelPathPrefix, modelLabel } = await import('../web/src/lib/modelIdentity.js');
+
+const webSrc = (relative: string): string => fs.readFileSync(path.join(process.cwd(), 'web/src', relative), 'utf8');
+
+// ------------------------------------------------------------------ C1: markdown components must not churn
+test('botsSignature keys the markdown component map on content, not on array identity', () => {
+  const poll1 = [
+    { id: 'bot-a', name: '豆见' },
+    { id: 'bot-b', name: 'AI对话采集' },
+  ];
+  // The task dialog hands `allBots` down from a polled response: same content, brand-new objects and array.
+  const poll2 = poll1.map((bot) => ({ ...bot }));
+
+  assert.notEqual(poll1, poll2, 'the poll really does produce a new array');
+  assert.notEqual(poll1[0], poll2[0], '…and new element objects');
+  assert.equal(
+    botsSignature(poll1),
+    botsSignature(poll2),
+    'a content-identical poll must not change the memo key — otherwise every code block remounts every 1.5s',
+  );
+
+  // The key is not a constant: anything that really changes the rendered pills must invalidate the map.
+  assert.notEqual(botsSignature(poll1), botsSignature([{ id: 'bot-a', name: '豆见' }]), 'a removed bot changes the key');
+  assert.notEqual(botsSignature(poll1), botsSignature([poll1[0]!, { id: 'bot-b', name: 'AI 采集' }]), 'a renamed bot changes the key');
+  assert.notEqual(botsSignature(poll1), botsSignature([poll1[1]!, poll1[0]!]), 'order is part of the rendered output');
+
+  // Defensive: no bots at all is a single stable key (the prop default `[]` is a fresh array on every render too).
+  assert.equal(botsSignature(undefined), '');
+  assert.equal(botsSignature([]), '');
+  assert.equal(botsSignature(undefined), botsSignature([]));
+});
+
+test('MessageRenderer never passes an inline `components` literal to ReactMarkdown', () => {
+  const source = webSrc('components/MessageRenderer.tsx');
+
+  // The bug: `components={{ code() {} }}` inside JSX made every entry a new element *type* on every render, so React
+  // unmounted + remounted each `CodeBlock` (and SyntaxHighlighter re-tokenized the snippet) once per poll.
+  assert.doesNotMatch(source, /components=\{\{/, 'an inline components literal is the C1 bug — it must stay out of the render body');
+  assert.match(source, /components=\{components\}/, 'the render must consume the memoized map');
+
+  // …and the memo must be keyed on content, not on the `allBots` array identity (which a polling parent churns).
+  assert.match(source, /botsSignature\(allBots\)/, 'the memo key comes from botsSignature');
+  assert.match(
+    source,
+    /useMemo\(\s*\(\)\s*=>\s*buildMarkdownComponents\(/,
+    'the map is built through buildMarkdownComponents inside useMemo',
+  );
+
+  // The click handler is read through a ref, so a new closure neither rebuilds the map nor goes stale.
+  assert.match(source, /onSelectBotRef/, 'onSelectBot must be reached through a live ref');
+  assert.doesNotMatch(
+    source,
+    /\[botsKey,\s*allBots[^\]]*onSelectBot[^\]]*\]/,
+    'depending on the closure identity would rebuild the map on every parent render',
+  );
+});
+
+// ------------------------------------------------------------------ C2: (provider, id) identity and labels
+test('modelKey identifies a model by provider AND id', () => {
+  // The trap: two providers declaring the same bare id. Keying on `id` alone made the second option save the first
+  // provider's credentials, and React warned about the duplicate key.
+  const cpa = { provider: 'cpa', id: 'grok-4.7' };
+  const grok = { provider: 'grok', id: 'grok-4.7' };
+
+  assert.notEqual(modelKey(cpa), modelKey(grok), 'same id under two providers must be two identities');
+  assert.equal(modelKey(cpa), modelKey({ ...cpa }), 'the key is stable for equal values');
+  assert.equal(modelKey(cpa), modelKey({ provider: 'cpa', id: 'grok-4.7' }));
+  assert.notEqual(modelKey(cpa), modelKey({ provider: 'cpa', id: 'grok-4.8' }));
+
+  // Defensive: a nullish model has no identity, and it must not collide with a real one.
+  assert.equal(modelKey(undefined), '');
+  assert.equal(modelKey(null), '');
+  assert.notEqual(modelKey({ provider: '', id: '' }), modelKey({ provider: 'cpa', id: 'grok-4.7' }));
+});
+
+test('modelPathPrefix takes everything before the LAST slash, and shows nothing when there is none', () => {
+  // The reported data: both options carry provider 'magpie-local', so the id prefix is the only distinguishable part.
+  assert.equal(modelPathPrefix('cpa/grok-4.7'), 'cpa');
+  assert.equal(modelPathPrefix('grok/grok-4.7'), 'grok');
+
+  // Multi-level ids keep the whole prefix.
+  assert.equal(modelPathPrefix('a/b/model'), 'a/b');
+  assert.equal(modelPathPrefix('openrouter/anthropic/claude-4'), 'openrouter/anthropic');
+
+  // No slash → no prefix, and never an empty parenthesis.
+  assert.equal(modelPathPrefix('grok-4.7'), null);
+  assert.equal(modelPathPrefix('/grok-4.7'), null, 'an empty first segment is not a prefix');
+  assert.equal(modelPathPrefix(''), null);
+
+  // Odd but legal: a trailing slash still has a non-empty prefix.
+  assert.equal(modelPathPrefix('cpa/'), 'cpa');
+});
+
+test('modelLabel appends the id prefix, and only when there is one', () => {
+  assert.equal(modelLabel({ id: 'cpa/grok-4.7', name: 'Grok 4.7' }), 'Grok 4.7（cpa）');
+  assert.equal(modelLabel({ id: 'grok/grok-4.7', name: 'Grok 4.7' }), 'Grok 4.7（grok）');
+  assert.equal(modelLabel({ id: 'a/b/model', name: 'Model' }), 'Model（a/b）');
+
+  // Bare ids are left alone — no `（）` with nothing inside.
+  assert.equal(modelLabel({ id: 'grok-4.7', name: 'Grok 4.7' }), 'Grok 4.7');
+
+  // Missing name falls back to the id itself, prefix included once.
+  assert.equal(modelLabel({ id: 'cpa/grok-4.7', name: '' }), 'cpa/grok-4.7（cpa）');
+  assert.equal(modelLabel(undefined), '');
+});
+
+test('ModelSelector keys and matches on the (provider, id) pair, never on the bare id', () => {
+  const source = webSrc('components/ModelSelector.tsx');
+
+  // Identity for React and for selection.
+  assert.match(source, /key=\{key\}/, 'the list key is the model identity');
+  assert.match(source, /const key = modelKey\(model\)/, 'selection compares identity keys');
+  assert.match(source, /modelKey\(\{ provider: activeBot\.model\.provider, id: activeBot\.model\.modelId \}\)/, 'the current model is an identity too');
+
+  // The old `find((m) => m.id === modelId)` selected the first provider that declared that id.
+  assert.doesNotMatch(source, /find\(\(m\)\s*=>\s*m\.id\s*===/, 'matching on id alone is the C2 data bug');
+
+  // Display goes through modelLabel (id prefix), not the bare name and not the provider field.
+  assert.match(source, /\{modelLabel\(model\)\}/, 'each option is labelled with its id prefix');
+  assert.match(source, /modelLabel\(currentModelObj\)/, 'the trigger shows the same label');
+});
