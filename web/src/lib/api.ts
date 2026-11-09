@@ -434,11 +434,13 @@ export function testMcpServer(id: string): Promise<{ ok: boolean; status?: McpSe
 }
 
 export function getSystemVersion(): Promise<SystemVersionInfo> {
-  return api<SystemVersionInfo>('/api/system/version');
+  // 版本/更新状态必须每次回源：关于页每次打开都要看到真实情况，不能被中间层缓存成旧的。
+  return api<SystemVersionInfo>('/api/system/version', { cache: 'no-store' });
 }
 
 export function getUpdateStatus(): Promise<UpdateCheckResult> {
-  return api<UpdateCheckResult>('/api/system/update-status');
+  // 同上：这个请求会去远端取最新提交，缓存一次就会让「检查更新」变成看历史。
+  return api<UpdateCheckResult>('/api/system/update-status', { cache: 'no-store' });
 }
 
 export function triggerUpgrade(): Promise<UpgradeResult> {

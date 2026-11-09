@@ -167,16 +167,23 @@ export const AboutTab: React.FC = () => {
     }
   };
 
+  // 拿不到版本号时不能假装是 v0.1.0：加载中显示占位、失败显示「未知」。
+  // （旧前端缓存时接口拿不到数据，一个假版本号会让人以为装的还是初版。）
   const currentVer = versionInfo?.version
     ? (versionInfo.version.startsWith('v') ? versionInfo.version : `v${versionInfo.version}`)
-    : 'v0.1.0';
+    : loading
+      ? '加载中…'
+      : '版本未知';
 
-  type UpdateStatusKind = 'error' | 'non-git' | 'has-update' | 'up-to-date';
+  type UpdateStatusKind = 'loading' | 'error' | 'non-git' | 'has-update' | 'up-to-date';
 
   const statusKind: UpdateStatusKind = (() => {
-    if (updateResult?.isGitRepo === false) return 'non-git';
-    if (updateResult?.error) return 'error';
-    if (updateResult?.hasUpdate) return 'has-update';
+    // 还没拿到结果时必须显示「检查中」，不能落进 up-to-date——否则页面会谎称「已是最新」。
+    if (loading) return 'loading';
+    if (!updateResult) return 'error';
+    if (updateResult.isGitRepo === false) return 'non-git';
+    if (updateResult.error) return 'error';
+    if (updateResult.hasUpdate) return 'has-update';
     return 'up-to-date';
   })();
 
@@ -233,7 +240,21 @@ export const AboutTab: React.FC = () => {
           </div>
         </div>
 
-        {/* 版本状态卡片 - 4 种互斥状态 */}
+        {/* 版本状态卡片 - 5 种互斥状态 */}
+        {statusKind === 'loading' && (
+          <div className="flex items-center gap-3 p-3.5 rounded-xl bg-zinc-50/80 border border-zinc-200/60">
+            <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-white border border-zinc-200 shadow-2xs shrink-0 text-zinc-500">
+              <RefreshCw className="w-4 h-4 animate-spin" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-zinc-800">正在检查最新版本…</div>
+              <p className="text-[11px] text-zinc-500 mt-0.5 break-words">
+                正在从远端获取最新提交信息
+              </p>
+            </div>
+          </div>
+        )}
+
         {statusKind === 'error' && (
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-amber-50/70 border border-amber-200/80">
             <div className="flex items-start sm:items-center gap-3">
