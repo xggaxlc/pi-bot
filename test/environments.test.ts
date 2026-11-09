@@ -825,7 +825,7 @@ test('HTTP Routes: POST /api/environments/:id/probe auto-trusts on first probe a
 
 test('sanitizeSshError: strips physical paths, home directories and provides friendly summaries', () => {
   // 1. 本地私钥物理路径与家目录脱敏
-  const leakErr = new Error('Load key "/Users/duwei/.ssh/id_rsa": invalid format');
+  const leakErr = new Error('Load key "/home/dev/.ssh/id_rsa": invalid format');
   const sanitized1 = sanitizeSshError(leakErr);
   assert.doesNotMatch(sanitized1.message, /\/Users\/duwei/);
   assert.match(sanitized1.message, /<identity-file>/);

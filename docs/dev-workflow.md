@@ -4,7 +4,7 @@
 
 ## 1. 开发环境位置
 
-正式开发环境在 **jp-arm**（Ubuntu 24.04 aarch64，4 核 / 23G，Node 24.x）上，与生产机完全隔离：
+正式开发环境在 **开发机**（Ubuntu 24.04 aarch64，4 核 / 23G，Node 24.x）上，与生产机完全隔离：
 
 | 用途 | 路径 |
 | --- | --- |
@@ -101,7 +101,7 @@ cd /home/ubuntu/pi-bot-wt/<slug> && npm ci && (cd web && npm ci)
 
 | 用途 | 代码路径 | 数据目录 | 端口 |
 | --- | --- | --- | --- |
-| 生产 | 生产机 `/home/duwei/pi-bot` | `~/.pi-bot` | `3210` |
+| 生产 | 生产机 `~/pi-bot` | `~/.pi-bot` | `3210` |
 | 常驻 dev 实例 | `/home/ubuntu/pi-bot-dev` | `/home/ubuntu/pi-bot-dev-data` | `3211` |
 | QA 验收 | `/home/ubuntu/pi-bot-verify` | `/home/ubuntu/pi-bot-verify-data` | `3212` |
 | 并行开发任务 | `/home/ubuntu/pi-bot-wt/<slug>` | `/home/ubuntu/pi-bot-wt-data/<slug>` | `3213` 起递增，先 `ss -ltn` 确认空闲 |
@@ -110,7 +110,7 @@ cd /home/ubuntu/pi-bot-wt/<slug> && npm ci && (cd web && npm ci)
 
 - 一个 worktree 只服务一个分支/一个任务；分支合并后 `git worktree remove /home/ubuntu/pi-bot-wt/<slug>`（先确认里面没有未提交改动）。
 - 开工回执里写清**分支名 / worktree 路径 / 数据目录 / 端口**，避免两条线撞车。
-- 同时在跑的任务超过 4 条先跟 PM 报一声（jp-arm 是 4 核 / 23G，全量测试单条就占满一核 2 分钟）。
+- 同时在跑的任务超过 4 条先跟 PM 报一声（开发机是 4 核 / 23G，全量测试单条就占满一核 2 分钟）。
 - 收工必须 kill 掉自己起的实例、释放端口；数据目录可以留，但不要在里面存唯一副本。
 
 ## 3.5 PR 验收套路（Tester 与 PM 都按这个来）

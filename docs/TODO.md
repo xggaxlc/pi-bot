@@ -330,8 +330,8 @@
 
 ## 运维现状（重要）
 
-- **live 实例**：`/Users/duwei/MyProject/pi-bot-master-run`（commit `89659f9`），端口 **3210**，数据 `~/.pi-bot`。
-- **开发工作区**：`/Users/duwei/MyProject/pi-bot`（本仓库），改动完成并 push 后，需要在 live 目录 `git pull` + `npm run build:web` + 重启才能生效。
+- **live 实例**：`~/pi-bot-live`（commit `89659f9`），端口 **3210**，数据 `~/.pi-bot`。
+- **开发工作区**：`~/pi-bot`（本仓库），改动完成并 push 后，需要在 live 目录 `git pull` + `npm run build:web` + 重启才能生效。
 - 教训：**未提交的半成品代码曾把 live 打挂**（`platform.ts` 用了不存在的 `harness.submissionByRequest`）。今后：改动先在本地 `npm run typecheck` 通过再提交；live 只从已提交的 commit 启动。
 
 ## 看板 TODO / DOING / DONE + `waitingOn`（**暂缓**，用户 2026-11-07 决定先不做）
