@@ -107,7 +107,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
   - 同一张表里 `conversationId` 是 `string | null`，新字段是 `?: string`（SQL 的 `NULL` 读成 `undefined`，不是 `null`）；
   - `tsconfig` 的 `strictNullChecks` 是关的，`row.workerConversationId === null` **编译器不会报错**，但永远为假 —— 判断"有没有 worker"只能写 `if (!x)` 或 `=== undefined`。
 - 还剩下的直读点（P1 第 3 步要一起改）：`work.ts` 的 `dispatchDepth` 兜底、`platform.ts` 的 `queuedHandoffs`（用户打断时按 id 匹配行）、`whoIs` 的第三兜底（按 `conversationId` 反查 Bot）。
-- **前端读路径的例外（D111）：任务执行弹窗是 worker 视角，不用 `executionConversationId()`。** 它只读 `workerConversationId`；`conversationId` 仅当 `/api/threads/:cid` 报告 `thread.kind === 'task'` 时才当执行会话，`dm` 一律按「worker 未启动」处理（dm 是执行方和用户、别的 Bot 共用的聊天，读了就会把上级原始工单摆进 worker 窗口）。这是**展示**口径的例外，写路径与后端判定仍然走 `executionConversationId()`。
+- **前端读路径的例外（D111）：任务执行弹窗是 worker 视角，不用 `executionConversationId()`。** 它优先读 `workerConversationId`；为空时读 `conversationId`（执行方自己的 dm，`assignment.ts` 用 `ensureDmThread(boardTask.toBotId)` 开的），因为弹窗每次读取都带 `?taskId=`、服务端 `transcriptForTask` 只返回该任务区间（起点就是执行方收到的派发指令）。两者都为空才是「未启动」空态。不读 `task.spec`；写路径与后端判定仍然走 `executionConversationId()`。
 
 ## 7. 已知坑
 

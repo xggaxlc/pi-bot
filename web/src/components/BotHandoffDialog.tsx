@@ -194,19 +194,15 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   const [actionError, setActionError] = useState<string | null>(null);
   const [localInstructions, setLocalInstructions] = useState<OptimisticInstruction[]>([]);
   const [specExpanded, setSpecExpanded] = useState(false);
-  /**
-   * worker 会话还没创建时，`conversationId` 的 thread kind 探针结果。`undefined` = 还没探到。
-   * 只有 `kind === 'task'`（任务线程）才算执行会话；`dm` 是执行 Bot 的主对话，不能读。
-   */
-  const [fallbackThreadKind, setFallbackThreadKind] = useState<string | null | undefined>(undefined);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const current = liveTask ?? task;
-  // 执行会话只看 worker 自己的会话（D54/D111）：`task.spec` 是上级工单，`conversationId` 是执行 Bot 的 dm，
-  // 两者都不是 worker 视角的素材，所以这里不再回落（见 resolveExecutionTarget）。
-  const target = resolveExecutionTarget(current, fallbackThreadKind);
+  // 执行会话：有 worker 会话就读 worker 自己的线程，否则读 `conversationId` —— 那是**执行方**的 dm
+  //（`assignment.ts` 用 `ensureDmThread(boardTask.toBotId)` 开的），且所有读取都带 `?taskId=`，服务端只返回
+  // 该任务的区间，起点就是执行方收到的那条派发指令（D111 修订）。`task.spec` 仍然一次都不读。
+  const target = resolveExecutionTarget(current);
   const executionConvId = target.conversationId;
   const isActive = current?.status === 'running' || current?.status === 'queued';
 
@@ -227,32 +223,8 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
     setActionError(null);
     setLocalInstructions([]);
     setSpecExpanded(false);
-    setFallbackThreadKind(undefined);
     setLoading(false);
   }, [open, task?.id]);
-
-  // worker 未创建时探一次 `conversationId` 的 thread kind：`/api/threads/:cid` 的 `thread.kind` 是唯一
-  // 能区分「任务线程」与「执行 Bot 主 dm」的信息。也不为此多发请求：dm 直接当作未启动。
-  useEffect(() => {
-    if (!open || !current) return;
-    if ((current.workerConversationId ?? '').trim()) {
-      setFallbackThreadKind(null);
-      return;
-    }
-    const conversationId = (current.conversationId ?? '').trim();
-    if (!conversationId) return;
-    let cancelled = false;
-    api<{ thread?: { kind?: string } }>(`/api/threads/${encodeURIComponent(conversationId)}`)
-      .then((res) => {
-        if (!cancelled) setFallbackThreadKind(res?.thread?.kind ?? null);
-      })
-      .catch(() => {
-        if (!cancelled) setFallbackThreadKind(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [open, current?.id, current?.workerConversationId, current?.conversationId]);
 
   // 拉取条目数据
   const fetchEntries = useCallback(async (convId: string, taskId: string) => {
@@ -303,7 +275,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
       void api<BoardTask>(`/api/tasks/${encodeURIComponent(task.id)}`)
         .then((updated) => {
           setLiveTask(updated);
-          const convId = resolveExecutionTarget(updated, fallbackThreadKind).conversationId;
+          const convId = resolveExecutionTarget(updated).conversationId;
           if (convId) {
             void fetchEntries(convId, task.id);
           }
@@ -313,7 +285,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
     void fetchLatest();
     const timer = setInterval(fetchLatest, POLL_INTERVAL_MS);
     return () => clearInterval(timer);
-  }, [open, task?.id, status, fetchEntries, fallbackThreadKind]);
+  }, [open, task?.id, status, fetchEntries]);
 
   // 发送追加指示
   const handleSendInstruction = async () => {
