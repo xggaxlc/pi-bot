@@ -8,9 +8,11 @@ import test from 'node:test';
 const {
   INITIAL_TRANSCRIPT_STATE,
   TRANSCRIPT_LOAD_ERROR,
+  beginTranscriptSwitch,
   loadTranscript,
   nextTranscriptState,
   resolveTranscriptPane,
+  resolveTranscriptView,
 } = await import('../web/src/lib/transcriptLoad.js');
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -212,8 +214,10 @@ test('这个 Bot 连 DM 线程都建不出来：算「没有内容」，不是�
 });
 
 test('竞态：A→B→A 快速切换时，旧请求返回必须被丢弃', async () => {
-  // 旧请求（bot A 第一次）在第一跳之后被判为过期，即便 detail 回来了也不能回填。
+  // 旧请求（bot A 第一次）在第一跳之后被判为过期：即便 detail 回来了也不能回填。
+  // 断言用「各回调被调了几次」而不是「回调里抛异常」—— 后者零个顶层断言，看一眼不知道在测什么。
   let current = true;
+  const calls: string[] = [];
   const stale = {
     botId: 'bot-a',
     isCurrent: () => current,
@@ -223,22 +227,31 @@ test('竞态：A→B→A 快速切换时，旧请求返回必须被丢弃', asyn
     },
     ensureThread: async () => null,
     fetchDetail: async () => ({ entries: [{ id: 'stale' }] }),
-    onStart: () => {},
-    onLoaded: () => {
-      throw new Error('过期请求不允许回填 entries');
-    },
-    onIdle: () => {
-      throw new Error('过期请求不允许更新状态');
-    },
-    onError: () => {
-      throw new Error('过期请求不允许写错误态');
-    },
+    onStart: () => calls.push('start'),
+    onLoaded: (result: { conversationId: string }) => calls.push(`loaded:${result.conversationId}`),
+    onIdle: () => calls.push('idle'),
+    onError: () => calls.push('error'),
   };
   await loadTranscript(stale as any);
+  // 同步的 onStart 跑过，但过期请求一次回填/错误/空态都不该触发。
+  assert.deepEqual(calls, ['start'], '过期请求不允许回填 entries / 写错误态 / 落空态');
+
+  // 正向对照：同一套依赖，只要 isCurrent 一直为真就必须走到 onLoaded —— 证明上面的「没调用」
+  // 是「被丢弃」，而不是「流程根本没跑起来」。
+  const fresh = {
+    ...stale,
+    isCurrent: () => true,
+    listThreads: async () => [{ conversationId: 'c-a', kind: 'dm' }],
+    onStart: () => calls.push('start'),
+  };
+  calls.length = 0;
+  await loadTranscript(fresh as any);
+  assert.deepEqual(calls, ['start', 'loaded:c-a'], '没被切走时同样的依赖会回填');
 });
 
 test('竞态：过期请求的失败也不能覆盖新请求的 loading 状态', async () => {
   let current = true;
+  const calls: string[] = [];
   const stale = {
     botId: 'bot-a',
     isCurrent: () => current,
@@ -248,30 +261,64 @@ test('竞态：过期请求的失败也不能覆盖新请求的 loading 状态',
     },
     ensureThread: async () => null,
     fetchDetail: async () => ({ entries: [] }),
-    onStart: () => {},
-    onLoaded: () => {
-      throw new Error('过期请求不允许回填');
-    },
-    onIdle: () => {},
-    onError: () => {
-      throw new Error('过期请求不允许写错误态');
-    },
+    onStart: () => calls.push('start'),
+    onLoaded: () => calls.push('loaded'),
+    onIdle: () => calls.push('idle'),
+    onError: (message: string) => calls.push(`error:${message}`),
   };
   await loadTranscript(stale as any);
+  assert.deepEqual(calls, ['start'], '过期的失败不能进错误态（新请求还在 loading）');
+
+  // 正向对照：同样的失败，只要它仍是当前请求就必须进错误态，且文案是给用户看的那句。
+  const fresh = {
+    ...stale,
+    isCurrent: () => true,
+    listThreads: async () => {
+      throw new Error('boom');
+    },
+    onStart: () => calls.push('start'),
+  };
+  calls.length = 0;
+  await loadTranscript(fresh as any);
+  assert.deepEqual(calls, ['start', `error:${TRANSCRIPT_LOAD_ERROR}`], '当前请求的失败必须报错，不能静默吞掉');
+});
+
+test('切 Bot 进入加载态：旧记录 / 截断标记 / 运行指示 / 会话 id 一起清空，并进入 loading', () => {
+  // 上一个 Bot 还在界面上：有自己的消息、截断提示、生成中状态，SSE 会话 id 还连着，还留着一个报错。
+  // 切换那一刻必须把这些全部作废，否则用户看到的是「别人家的对话」。
+  const started = beginTranscriptSwitch({ loading: false, error: '上一个 Bot 加载失败' });
+
+  assert.deepEqual(started.entries, [], '旧 Bot 的消息必须清空 —— 否则界面上挂着上一个 Bot 的对话');
+  assert.equal(started.truncated, false, '上一个 Bot 的截断提示不能留在新窗口');
+  assert.equal(started.live, null, '上一个 Bot 的「正在生成 / 工具轮次 / 队列」不能留在新窗口');
+  assert.equal(started.conversationId, null, 'SSE 会话 id 要断掉，否则旧事件写进新窗口');
+  assert.deepEqual(started.state, { loading: true, error: null }, '进入 loading，并把上一个 Bot 的报错清掉');
+
+  // 不传旧状态结果一样：`switch` 的迁移是常量（这就证明了上面那句「旧错误被清掉」不是偶然）。
+  assert.deepEqual(beginTranscriptSwitch(), started);
 });
 
 // ------------------------------------------------------------------ 组件接线（源码级守卫）
 
-test('App.tsx 的切 Bot 加载：先清空、有 loading/error 状态、不再静默吞异常', () => {
+test('App.tsx 的切 Bot 加载：清空逻辑只有一处（beginTranscriptSwitch）、有 loading/error 状态、不再静默吞异常', () => {
   const source = readFileSync(path.join(ROOT, 'web/src/App.tsx'), 'utf8');
   const start = source.indexOf('const loadConversation = useCallback');
   assert.ok(start > 0, 'App.tsx 里应有可复用的 loadConversation');
   const body = source.slice(start, start + 4000);
 
-  // 清空发生在 onStart 里，且 onStart 一定在首个 await 之前被调用（由 transcriptLoad 保证顺序）
-  assert.match(body, /onStart: \(\) => \{[\s\S]*?setEntries\(\[\]\)/);
-  assert.match(body, /nextTranscriptState\(prev, \{ type: 'switch' \}\)/);
-  // 失败要进错误态
+  // 行为断在上面 `beginTranscriptSwitch` 的用例里（清空 / 置 loading / 断开 SSE）。这里只断接线，
+  // 而且断的是「清空只在一个地方定义」：`onStart` 必须把这件事交给那个函数，不许又手写一遍
+  // `setEntries([])`。这正是原用例的假绿来源 —— 4000 字符窗口里 `onIdle` 还有一条同样的清空，
+  // 删掉 `onStart` 那一句只有改写后的正则才看得出来。所以下面只看 `onStart` 自己那一段。
+  const onStartAt = body.indexOf('onStart: () => {');
+  const onLoadedAt = body.indexOf('onLoaded:', onStartAt);
+  assert.ok(onStartAt > 0 && onLoadedAt > onStartAt, 'App.tsx 的 onStart / onLoaded 应相邻');
+  const onStartBlock = body.slice(onStartAt, onLoadedAt);
+  // 只数代码：注释里提到旧的写法不算接线错误。
+  const onStartCode = onStartBlock.replace(/\/\/[^\n]*/g, '');
+  assert.match(onStartCode, /beginTranscriptSwitch\(/, 'onStart 把「进入加载态」交给那个函数');
+  assert.doesNotMatch(onStartCode, /setEntries\(\[\]\)/, '清空不许再手写在 onStart 里');
+  // 失败要进错误态（迁移本身的行为由上面的状态机用例断死，这里只断 App 把它接上了）
   assert.match(body, /onError:[\s\S]*?nextTranscriptState\(prev, \{ type: 'failure'/);
   // 旧实现的两处 .catch(() => null) 必须消失，否则失败又被吞成「没有消息」
   assert.doesNotMatch(body, /\.catch\(\(\) => null\)/);
@@ -280,16 +327,37 @@ test('App.tsx 的切 Bot 加载：先清空、有 loading/error 状态、不再�
   assert.match(source, /onRetryTranscript=\{handleRetryTranscript\}/);
 });
 
-test('ChatArea.tsx：加载态/失败态渲染，且加载与失败都不会落到空态分支', () => {
+test('ChatArea.tsx：加载 / 失败 / 有数据三态的渲染由 resolveTranscriptView 决定，不会被写成死代码', () => {
+  // 1) 加载中：只渲染加载态（不能落空态，也不能先闪一屏「还没有消息」）
+  assert.deepEqual(resolveTranscriptView({ loading: true, error: null, hasEntries: false }), { kind: 'loading' });
+  // 加载中即使带着上一个 Bot 的失败文案，也仍然是加载态
+  assert.deepEqual(resolveTranscriptView({ loading: true, error: 'boom', hasEntries: true }), { kind: 'loading' });
+  // 2) 失败：给出可读文案（重试按钮就挂在这个分支上），一条消息都没有也不能当空态
+  assert.deepEqual(resolveTranscriptView({ loading: false, error: 'boom', hasEntries: false }), {
+    kind: 'error',
+    message: 'boom',
+  });
+  // 3) 有数据：渲消息列表
+  assert.deepEqual(resolveTranscriptView({ loading: false, error: null, hasEntries: true }), { kind: 'chat' });
+  // 4) 生成中但还没有条目：仍是消息列表（沿用原来 running 的口径），不是加载态
+  assert.equal(resolveTranscriptView({ loading: false, error: null, hasEntries: false, running: true }).kind, 'chat');
+  // 5) 真的没内容：交给 ChatMessageList 的空态，这里不分叉
+  assert.equal(resolveTranscriptView({ loading: false, error: null, hasEntries: false }).kind, 'chat');
+  // 6) `error` 传 undefined 与 null 等价（ChatArea 的 props 可选）
+  assert.equal(resolveTranscriptView({ loading: false, error: undefined, hasEntries: true }).kind, 'chat');
+
+  // 接线：两个状态组件必须真的挂在这个函数的结论上，而不是挂在另一份自己算的条件上。
   const source = readFileSync(path.join(ROOT, 'web/src/components/ChatArea.tsx'), 'utf8');
-  assert.match(source, /transcriptLoading\?: boolean/);
-  assert.match(source, /transcriptError\?: string \| null/);
-  assert.match(source, /onRetryTranscript\?: \(\) => void/);
-  assert.match(source, /resolveTranscriptPane\(/);
-  assert.match(source, /transcriptPane === 'loading'/);
-  assert.match(source, /transcriptPane === 'error'/);
-  assert.match(source, /正在加载聊天记录…/);
-  assert.match(source, /onClick=\{onRetry\}/);
-  // 空态只由 ChatMessageList 在「加载完成且无消息」时给出
-  assert.match(source, /transcriptPane === 'error' \? \([\s\S]*?\) : \(\s*<ChatMessageList/);
+  assert.match(source, /const transcriptView = resolveTranscriptView\(\{/);
+  assert.match(
+    source,
+    /transcriptView\.kind === 'loading' \? \(\s*<TranscriptLoadingState \/>/,
+    'loading 分支渲染加载态',
+  );
+  assert.match(
+    source,
+    /transcriptView\.kind === 'error' \? \(\s*<TranscriptErrorState message=\{transcriptView\.message\} onRetry=\{onRetryTranscript\} \/>/,
+    'error 分支渲染错误态并带上文案/重试',
+  );
+  assert.doesNotMatch(source, /resolveTranscriptPane\(/, '「渲染哪一块」只在一个地方决定');
 });

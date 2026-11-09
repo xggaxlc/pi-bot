@@ -81,8 +81,13 @@ test('a `..` escape out of the root is refused', () => {
   writeFile(sandbox, 'secret-outside.txt', 'top secret');
   rejects(() => resolveOutboundSource(root, path.relative(root, path.join(sandbox, 'secret-outside.txt'))), 'outside_root');
   // Also the plain `..` spelling from a nested directory.
-  rejects(() => resolveOutboundSource(path.join(root, 'case-1'), '../../secret-outside.txt'), 'outside_root');
-  assert.ok(dir);
+  rejects(() => resolveOutboundSource(dir, path.relative(dir, path.join(sandbox, 'secret-outside.txt'))), 'outside_root');
+  rejects(() => resolveOutboundSource(dir, '../../secret-outside.txt'), 'outside_root');
+  // Control group: under the same relative-path rules, a file **inside** the base must still resolve. Without it
+  // the two rejections above could equally be "refuses everything" (the old `assert.ok(dir)` here proved nothing).
+  const inside = writeFile(dir, 'inside.txt', 'ok');
+  assert.equal(resolveOutboundSource(dir, 'inside.txt').path, inside);
+  assert.equal(resolveOutboundSource(root, path.relative(root, inside)).path, inside);
 });
 
 test('an absolute path outside the root is refused, an absolute path inside it is fine', () => {
