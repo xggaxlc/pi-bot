@@ -141,7 +141,7 @@ test('full bot instructions include capability section before communication guid
   assert.ok(instructions.includes('continue_in_background（将耗时工作移入后台子 agent 执行）'));
   assert.ok(instructions.includes('message_worker（向自己的后台 worker 补充指示；多 worker 时用 worker 参数指定是哪一个）'));
   assert.ok(instructions.includes('cancel_worker（中止当前后台轮次；多 worker 时用 worker 参数指定是哪一个）'));
-  assert.ok(instructions.includes('finish_task（验收并宣布后台任务完成）'));
+  assert.ok(instructions.includes('finish_task（宣布后台任务完成，结论交委派方与测试独立验收）'));
 
   assert.ok(instructions.includes('- 代码与工程：'), 'includes code & engineering');
   assert.ok(instructions.includes('bash（执行 shell 命令）'));
@@ -160,11 +160,11 @@ test('full bot instructions include capability section before communication guid
   assert.ok(instructions.includes('- 技能扩展：'), 'includes skills');
   assert.ok(instructions.includes('skill_list/skill_read（查看与加载特定技能说明）'));
 
-  // Section order: capability prompt must come before ## 沟通风格
+  // Section order: capability prompt must come before the audience section
   const capIndex = instructions.indexOf('## 当前可用能力与工具');
-  const styleIndex = instructions.indexOf('## 沟通风格');
+  const styleIndex = instructions.indexOf('## 对话对象');
   assert.ok(capIndex > 0, 'capability header exists');
-  assert.ok(styleIndex > 0, 'style header exists');
+  assert.ok(styleIndex > 0, 'audience header exists');
   assert.ok(capIndex < styleIndex, 'capability prompt sits before style guidelines');
 
   // Neutrality contract: no hard-coded job titles in capabilities prompt

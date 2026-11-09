@@ -360,7 +360,7 @@ test('optimization 2: message sender distinction and instructions iron rule', as
   });
   assert.ok(
     instructions.includes(
-      '明确对话主体：当消息带有 `[来自系统真实用户本人]` 时，对话对象是用户本人，直接向用户交差交流，严禁对用户说“请向用户汇报”；只有收到 `[来自同伴智能体 XX 的委派任务]` 时，才作为子任务协作者输出供其向用户汇报的技术回执。',
+      '- 消息带 `[来自系统真实用户本人]` = 用户本人在跟你说话，直接向他交差；带 `[来自同伴智能体 XX 的委派任务]` = 同伴派的活，输出可供其转述的技术回执。',
     ),
     'instructions must contain audience distinction iron rule',
   );
