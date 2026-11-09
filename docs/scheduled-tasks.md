@@ -63,6 +63,18 @@ sequenceDiagram
 
 ---
 
+### 2.2 在 cron 里派活（`assign_task`）：回执回到 DM，而不是这次 run 的 worker 会话
+
+定时任务的执行会话是**每轮新建、跑完即归档**的 `task` 会话（`sched:<scheduleId>`，`listThreads` 只列 dm），所以它不能当“派单方”：回执发过去没有读者。D121 起，cron 里调用 `assign_task` 时，看板行与 report 目标登记的是**该 Bot 的 DM**（`WorkService.receiptConversation`）：
+
+- 子任务完成 → `[任务 #id 完成]` 投进 DM → 真正唤醒 Bot 主线程 → Bot 能看到结果并决定下一步；用户在 DM 里也看得到「自己派出去的任务回来了」。
+- run 自己的执行不被扰动：它的 prompt、模型请求、会话仍是它自己的 worker 会话。
+- **看板任务的** worker 会话不受影响：它属于一个活着的任务，往里面投输入会起该 worker 的下一轮（D54/D58），回执有人看。
+- 反查取舍：cron 派出的行不再能靠 `fromConversationId` 区分是哪次 run 的，要追溯得看时间窗。这是有意的——run 的会话结束后没有读者，把它当归属只会制造僵尸收件人。
+- `continue_in_background` 在 cron 执行会话里不可用（自建后台要求 `thread.kind === 'dm'`），工具 description 已写明；请在本轮做完，或用 `assign_task` 派出去。
+
+---
+
 ## 3. 数据模型与核心模块
 
 ### 3.1 SQLite 表结构（`src/db.ts`）

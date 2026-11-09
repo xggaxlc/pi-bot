@@ -2221,3 +2221,18 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **成本与取舍**：每次 `postWorkerDone` 多一次 `scanConversations`（上限 50）+ 最多 `MAX_BACKGROUND_ROUNDS × 会话数` 次 `submissionByRequest` 读；回执是低频事件（一轮一次），可以接受。备选方案「让 checkpoint 跟着 `fresh` 更新」需要在每次 attach worker 时改一颗已 park 的 task 的 checkpoint，跨任务写别人的状态，比读一次 owner 边风险大。
 - **回滚**：revert 本 PR。回执回到「用调用方给的会话」，`fresh` 之后每轮多一条错会话的回执。
 - **测试**：`test/dialog-batch2-race.test.ts` 的 worker 替换用例从「钉住多余回执」翻成 `strayReceipts === []` 且「三轮三回执，不多不少」；R4 的两个 worker 同拍用例继续要求"每轮一条、键各自不同、指向自己那一轮"。
+
+### D121. cron 派活的回执归属：登记 Bot 的 DM，不是那次 run 的 worker 会话
+
+- **日期**：2026-11-09
+- **背景**：真夹具（`test/dialog-batch3-cron.test.ts` R7.1）抓到：定时任务的 worker 调 `assign_task` 能派出去（`depth = 1`，`fromConversationId` = 该 run 的 worker 会话），子任务完成后回执投给这个会话 —— 但 `finalizeRun` 在 run 结束的那一刻已经把它 `archiveThread(true)`，而它的 thread `kind = 'task'`（`listThreads` 只列 `dm`）。结果是**没有任何人、任何 Bot 被唤醒**：DM 里只有 run 结束时的定时任务卡片，子任务的结果凭空消失。这不是功能缺口而是 bug：用户很自然会写「每天检查 X，有问题就派给开发修」，工具下发得出去、结果收不回来，等于派了个假活。
+- **决定**：
+  1. **cron run 派活时登记 Bot 的 DM 作为派单方**：`WorkService.assignTask` 在解析出 `whoIs(fromConversationId)` 之后跑一次 `receiptConversation()`——若该会话的 thread 是 `kind: 'task'` 且 `taskId` 以 **`sched:`** 开头（`createTaskWorkerConversation` 传的是 `boardTaskId = sched:<scheduleId>`），就把 `fromConversationId` 换成 `ensureDmThread(botId)`。看板行的 `fromConversationId`、`AssignmentInput.fromConversationId`（report 阶段的目标）、assignment 任务的 ownership 会话、以及派活卡片全部用解析后的值。
+  2. **run 自己的执行上下文不动**：这一轮的模型请求、提示词、会话仍然是它自己的 worker 会话；变的只是"它派出去的活，结果回哪儿"。
+  3. **只搬 cron，不搬 board task 的 worker**：一个**看板任务**的 worker 会话属于一个活着的任务，往它里面投输入会起该 worker 的下一轮（D54/D58），回执有人看见。只有 `sched:` 前缀的 worker 是「run 一结束就被归档、再也不会有人读」的那种。
+  4. **`continue_in_background` 在 cron 里保留但标明不可用**：它要求 `thread.kind === 'dm'`，cron 的执行会话永远不满足，工具照旧下发只会让模型试一次、失败、再换招（白烧一轮）。选**改 description** 而不是把它从 cron 的工具集里摘掉：摘掉需要在工具注册层按会话类型过滤（每个 capability 的可用性都要重新定义一遍，且 `continue_in_background` 目前是 `bot.message` 能力的一部分），而 description 是模型真正读的那一行，写清楚就不会试。拒绝消息也补了一句同样的提示，万一还是调用了，模型能立刻改道（做完 / `assign_task`）。
+- **为什么不是「让 worker 会话别归档」或「把回执也镜像一份到 DM」**：不归档会让每次 cron 运行都在 index 里留下一个永久 `task` 会话（用户看不到、但存储和索引都在长），而且 `listThreads` 仍然只列 dm，回执还是没人看；镜像一份等于同一件事两条记录、两份真相。把**派单方**登记成 DM 是唯一一处改动就能让「谁派的活、结果回哪儿」都成立的做法，也和用户直觉一致（他在 DM 里看到自己 Bot 派出去的任务回来了）。
+- **成本与取舍**：`receiptConversation` 只多一次 `whoIs` 的 thread 读（本来就要读）+ 一次 `ensureDmThread`（有缓存/已存在即返回）。取舍：从 cron 派出的任务，其看板行不再能反查「是哪个 run 派的」（`fromConversationId` 都是 DM）；要追溯得看 `createdAt` 与 run 时间窗。这是有意的：run 的会话一结束就没有读者，把它当归属只会制造僵尸收件人。
+- **回滚**：revert 本 PR。cron 派活的回执回到那个已被归档的 worker 会话（也就是又收不到了）。
+- **测试**：R7.1 由「钉住回执落在归档会话」翻成「回执落在 DM、能唤醒 Bot、worker 会话不再收到」；R7.3（同一 schedule 连续两次触发）同步改成「两行都登记 DM、两条回执各一条、两个归档 worker 都不收」。反向验证过：把 `receiptConversation` 改回原样，R7.1 立刻红（`the receipt is addressed to the owning bot DM…`）。
+- **附带记录（不在本单修）**：跨进程并发写 `bot.db` 时 `BotDb` 只设了 `journal_mode=WAL`，没有 `busy_timeout`，对手持写锁会直接抛 `database is locked`。当前生产是单进程 + runtime 锁禁止多进程共用数据目录，影响面有限；将来做多进程必须先补 `busy_timeout`。
