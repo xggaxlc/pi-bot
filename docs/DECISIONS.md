@@ -2028,6 +2028,20 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **已知取舍**：切 Bot 期间 SSE 会断开再重连（多一个 `connected` 事件与一次 snapshot），话题列表也会短暂清空；重试按钮只在错误态出现，不提供自动重试。
 - **评估但未做**：两跳可以合并成一次 `GET /api/bots/:id/thread`（服务端 `openDmThread` 用与前端相同的 `kind === 'dm' && !archived` 过滤，无需后端改动），省一个 RTT；但该 GET 有写副作用（建线程 + `ensureMaxTurns`），把它变成切 Bot 的唯一入口属于语义变更，另行开单。
 
+### D110. 待发附件按 Bot 分开存内存（`Map<botId, PendingAttachment[]>`），Object URL 归组件管
+
+- **背景**：D108 只修了文字草稿，附件这层还是 `ChatInputBar` 里的单份 `useState<PendingAttachment[]>`；`ChatInputBar` 切 Bot 不卸载，所以在 A 拖入/粘贴/选中的附件会跟着跑到 B 的输入框上（D108 的「已知未修」）。
+- **决定**：
+  1. 附件按 `botId` 分桶存内存 `Map<botId, PendingAttachment[]>`，`pendingFiles` 只是「当前 Bot 那个桶」的视图；切 Bot 在 `useLayoutEffect` 里换手（与 D108 同一条路：绘制前换，不闪上一个 Bot 的附件）。
+  2. **不写 `localStorage`**：`File` 不可序列化，附件也不该被另一台设备看到。刷新丢失是正确行为 —— 文件句柄的授权本来只活在本次页面生命周期里。
+  3. **发送/移除/切换的归属按「动作发生那一刻」的 Bot 定**：发送途中用户切走，失败回包只放回原 Bot 的桶（不落到当前 Bot 头上）；加附件途中 `await shrinkImage` 时切走，附件记在拖进来时的 Bot 名下并放弃渲染。
+  4. 空列表删 key（`writeAttachments(…, [])` 即 delete），不留 `botId → []` 的垃圾；无 `activeBot` 落 `NO_BOT_BUCKET`（NUL 前缀兜底 key，不会与真 botId 撞），不崩、也不影响任何真 Bot。
+  5. **Object URL 生命周期**：只有「用户手动移除单个附件 / 发送成功 / 组件卸载」三处 `revokeObjectURL`。切 Bot 一律**不** revoke（切回来预览还得能用）；发送失败不 revoke（附件原样放回）。卸载时遍历所有桶回收，因为组件没了就没有任何地方还能显示这些 blob。
+  6. 纯函数（`attachmentBucketKey` / `readAttachments` / `writeAttachments` / `takeAttachments` / `removeAttachment`）放 `web/src/lib/pendingAttachments.ts`，单测 `test/pending-attachments.test.ts`；Object URL 的创建与回收留在组件里（谁建谁收）。
+- **理由**：与 D108 同构，但附件不能落盘，所以「按 Bot 分桶」的载体从 `localStorage` 换成内存 Map；规则抽成纯函数才能把「切 Bot 不串、发送只清当前、删空不留 key」这些条件写进测试。
+- **实测**（无头 Chrome + CDP，`DOM.setFileInputFiles` 走文件选择入口）：A 加 `att-a.png` → 切 B 看不到且 A 的 blob URL 仍可取 → 切回 A 预览仍是同一 `blob:` 且能解码 → A 发送后 A 清空、blob 失效、B 的附件不受影响 → B 手动移除后其 blob 失效；失败路径（拦截发送请求 700ms 后失败、期间切到 B）附件回到 A 而不是 B。
+- **已知取舍**：`attachError`（一次最多 N 个 / 不支持的类型）仍是单份状态，切 Bot 时清空而不是按 Bot 保留；刷新页面会丢所有未发出的附件（有意）。卸载回收不覆盖「发送在途时组件卸载」这一种极端时序：已在途的附件会被发送失败的恢复逻辑放回已清空的桶里，此后无人回收（一次页面生命周期最多一个 blob 批次）。
+
 ### D111. 任务执行弹窗按 worker 视角展示：Spec = worker 实际收到的首条指令，不再回落读取执行方 dm
 
 - **背景**：`BotHandoffDialog` 把任务行的 `spec`（上级 Bot 的原始工单）当成 worker 的执行目标，同时用文本完全相等（`entry.text.trim() === spec`）去重首条指令。执行方派活前几乎总会重写 spec，所以这个相等判断永不命中：worker 实际收到的首条指令（任务 `#tmw8n5wxtq3x` 的 2038 字）被渲染成「中途追加」，而上游那份原始工单（1377 字）占了 Spec 卡片 —— 看起来像「派了一次又追加一次」，且把更上一级的需求泄漏进子 Agent 的执行窗口。
