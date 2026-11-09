@@ -303,12 +303,6 @@ export class BotDb {
     return row?.worker_rounds === null || row?.worker_rounds === undefined ? 0 : Number(row.worker_rounds);
   }
 
-  bumpWorkerRounds(taskId: string): number {
-    const next = this.workerRounds(taskId) + 1;
-    this.db.prepare('UPDATE tasks SET worker_rounds = ? WHERE id = ?').run(next, taskId);
-    return next;
-  }
-
   /**
    * Claim the next background round number for a task (D112).
    *

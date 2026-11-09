@@ -644,8 +644,6 @@ export class Platform {
       finishTask: (input) => platform.finishTask(input),
       messageWorker: (input) => platform.messageWorker(input),
       cancelWorker: (input) => platform.cancelWorker(input),
-      workerRounds: (taskId) => platform.workerRounds(taskId),
-      bumpWorkerRounds: (taskId) => platform.bumpWorkerRounds(taskId),
       claimWorkerRound: (taskId, max) => platform.db.claimWorkerRound(taskId, max),
       releaseWorkerRound: (taskId, round) => platform.db.releaseWorkerRound(taskId, round),
       unannouncedWorkerRounds: (input) => platform.unannouncedWorkerRounds(input),
@@ -1815,12 +1813,9 @@ export class Platform {
     return this.work.messageWorker(input);
   }
 
+  /** Background rounds started so far — a reader, the writer is `claimWorkerRound` (D112). */
   workerRounds(taskId: string): number {
     return this.db.workerRounds(taskId);
-  }
-
-  bumpWorkerRounds(taskId: string): number {
-    return this.db.bumpWorkerRounds(taskId);
   }
 
   setWorkerRound(taskId: string, submissionId: string): void {

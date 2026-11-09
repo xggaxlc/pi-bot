@@ -764,12 +764,17 @@ export class WorkService {
     }, ctx);
 
     const now = Date.now();
+    const seen = new Set<string>();
     const missed = found.map((entry) => {
       const key = `${entry.workerConversationId}:${entry.round}`;
+      seen.add(key);
       const since = this.unannouncedSince.get(key) ?? now;
       this.unannouncedSince.set(key, since);
       return { ...entry, ageMs: now - since };
     });
+    // A round that is no longer missing (announced after all, or the task ended) drops its clock: this map lives as long
+    // as the process, and an entry nobody asks about again is just a leak.
+    for (const key of this.unannouncedSince.keys()) if (!seen.has(key)) this.unannouncedSince.delete(key);
     for (const round of missed) {
       if (round.ageMs < UNANNOUNCED_WARN_MS) continue;
       log.warn(
@@ -780,6 +785,10 @@ export class WorkService {
     return missed;
   }
 
+  /**
+   * Remember which change is currently waiting to be executed (D55). Internal plumbing between two `message_task`
+   * calls: no text, tool result or UI reads it.
+   */
   private recordPendingChange(taskId: string, token: string): void {
     const board = this.deps.db.getTask(taskId);
     if (!board || TERMINAL_TASK_STATUSES.includes(board.status)) return;

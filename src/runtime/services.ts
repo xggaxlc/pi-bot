@@ -105,9 +105,6 @@ export interface PluginServices {
     message: string;
     taskId?: string;
   }>;
-  /** Background rounds started so far (`continue_in_background`, cap 5) and the next round's number. */
-  workerRounds(taskId: string): number;
-  bumpWorkerRounds(taskId: string): number;
   /**
    * Claim the next background round number in one atomic statement (D112), `undefined` at the cap. Two parallel
    * `continue_in_background` calls must never share a number, and the number is the request id's suffix.
