@@ -380,6 +380,35 @@ export function createBotCommPlugin(services: PluginServices) {
     },
   });
 
+  const sendFile = defineTool({
+    name: 'send_file',
+    description:
+      'Deliver **one** file from your workspace into the conversation you are running in (the user dm, or a task / scheduled-run worker conversation) so the user can actually see it. ' +
+      'Images are shown inline with a lightbox; every other allowed type becomes a download card. The file is copied to the bot’s uploads directory and a display-only entry is written — the bytes do **not** go into the model context, and you do not get the file’s content back.\n\n' +
+      'path: relative to your working directory, or an absolute path inside it. Symlinks, directories, empty files, secrets (.env/.pem/.key/…), executables and scripts are refused, and the content has to match the extension. ' +
+      'Limits: images 15MB, text 8MB, pdf/zip 30MB; at most 8 files and 40MB per round.\n\n' +
+      'caption: optional short line shown above the file (max 500 chars).\n\n' +
+      'Only say “上图 / 附件 / 截图见上” after this tool returned success — a delivery that failed wrote nothing and the user would be looking at an empty chat.',
+    parameters: obj({ path: str(), caption: opt(str()) }),
+    execute: async (rawArgs, api, ctx) => {
+      const args = rawArgs as { path?: string; caption?: string };
+      // The tool writes into the conversation it is running in — never into the user dm on behalf of a worker
+      // thread, and never into another bot's thread (D53: a task's worker conversation is where its work happens).
+      const thread = await api.snapshot(AppThread, api.conversationId, ctx);
+      if (!thread?.botId) {
+        return { output: [{ type: 'text' as const, text: '无法确定当前 Bot，投递失败。' }], isError: true };
+      }
+      const conversationId = conversationKey(api.conversationId);
+      const result = await services.sendFile({
+        botId: thread.botId,
+        conversationId,
+        rawPath: (args.path ?? '').trim(),
+        caption: args.caption,
+      });
+      return { output: [{ type: 'text' as const, text: result.message }], isError: !result.ok };
+    },
+  });
+
   const reportToUser = defineTool({
     name: 'report_to_user',
     description: 'Push a short progress note to the user without ending your turn. Use it for long work.',
@@ -424,6 +453,7 @@ export function createBotCommPlugin(services: PluginServices) {
       listTasks,
       getTask,
       sendMessage,
+      sendFile,
       reportToUser,
       roster,
     ],

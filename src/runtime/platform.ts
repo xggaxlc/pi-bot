@@ -9,6 +9,16 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import { PATHS, ensureDir } from '../config.js';
 import { ATTACHMENT_GUIDE_TEXT, ATTACHMENT_NOTE_MARK, displayMessage, modelContent, storeAttachments } from '../attachments.js';
 import type { IncomingFile, UserContent } from '../attachments.js';
+import {
+  OutboundFileError,
+  auditDetail,
+  botFileSubmission,
+  describeDelivery,
+  prepareOutboundFile,
+  removeQuietly,
+  roundUsage,
+} from '../outbound-files.js';
+import type { OutboundCode, OutboundDelivery, RoundUsage } from '../outbound-files.js';
 import { BotDb } from '../db.js';
 import type { ApprovalRequest } from '../db.js';
 import { DomainStore } from '../domain/store.js';
@@ -109,6 +119,9 @@ const TRANSCRIPT_MAX_PAGES = 50;
 /** 未读徽标的扫描粒度与页数上限：新到旧翻页，凑够 `limit` 条「有效回复」就停（见 `dmActivities`）。 */
 const UNREAD_SCAN_PAGE = 100;
 const UNREAD_SCAN_PAGES = 2;
+/** `send_file` 的单轮配额扫描：新到旧翻页，遇到本轮开头的用户输入就停（见 `currentRoundUsage`）。 */
+const SEND_FILE_ROUND_SCAN_PAGE = 100;
+const SEND_FILE_ROUND_SCAN_PAGES = 5;
 
 /** `historyPage` bounds: the read-back view pages in small chunks (PRD §14.6 M5). */
 export const HISTORY_PAGE_DEFAULT = 50;
@@ -623,6 +636,7 @@ export class Platform {
       startDmSelfRun: (input) => platform.work.startDmSelfRun(input),
       sendBotMessage: (input) => platform.sendBotMessage(input),
       reportToUser: (input) => platform.reportToUser(input),
+      sendFile: (input) => platform.sendFile(input),
       evaluateCall: (input) => platform.evaluateCall(input),
       requestApproval: (input) => platform.requestApproval(input),
       searchMemory: (input) => platform.searchMemory(input),
@@ -1999,6 +2013,126 @@ export class Platform {
       const current = await this.harness.conversation(conversationIdOf(input.conversationId), ctx);
       await current?.submit({ type: 'write', entry: { kind: 'app.note', data: { text: input.text, level: 'info', at: Date.now() } } }, ctx);
     }
+  }
+
+  /**
+   * Deliver one file into the conversation the tool is running in (`send_file`).
+   *
+   * The interesting part is what it does **not** do: nothing here goes through `storeAttachments` / `modelContent`
+   * (that is the inbound direction, and would put the bytes into the model context as base64), and the entry it
+   * writes is display-only — `isDisplayOnly` in pi-durable settles such a write straight to `done` without
+   * appending a user message, so the delivery never re-runs the conversation and never edits the assistant message
+   * that is still being written.
+   *
+   * Every failure happens **before** the entry is written, so a refused call leaves the transcript exactly as it
+   * was and the model gets a Chinese reason it can act on. A copy that cannot be accompanied by an entry is rolled
+   * back; a rollback that fails leaves an orphan and is logged, and still writes no entry.
+   */
+  async sendFile(input: {
+    botId: string;
+    conversationId: string;
+    rawPath: string;
+    caption?: string;
+  }): Promise<{ ok: boolean; code: OutboundCode; message: string }> {
+    const bot = this.store.getBot(input.botId);
+    const conversation = await this.harness.conversation(conversationIdOf(input.conversationId), ctx);
+    if (!bot || !conversation) {
+      return { ok: false, code: 'not_found', message: '会话或 Bot 不存在，无法投递文件。' };
+    }
+    const thread = await this.harness.snapshot(AppThread, conversationIdOf(input.conversationId), ctx);
+
+    let delivery: OutboundDelivery;
+    try {
+      delivery = prepareOutboundFile({
+        botId: bot.id,
+        root: this.store.resolveCwd(bot),
+        rawPath: input.rawPath,
+        archived: thread?.archived === true,
+        round: await this.currentRoundUsage(conversation),
+      });
+    } catch (error) {
+      const failure =
+        error instanceof OutboundFileError
+          ? error
+          : new OutboundFileError('disk_error', `投递文件失败：${error instanceof Error ? error.message : String(error)}`);
+      this.auditSendFile(input, 'denied', failure.code);
+      log.warn(`send_file refused bot=${bot.id} conversation=${input.conversationId} ${auditDetail({ code: failure.code })}`);
+      return { ok: false, code: failure.code, message: failure.message };
+    }
+
+    try {
+      await conversation.submit(
+        botFileSubmission({ caption: input.caption, delivery, at: Date.now() }),
+        ctx,
+      );
+    } catch (error) {
+      // The copy exists but no entry will ever point at it: drop it instead of leaving an orphan.
+      if (!removeQuietly(delivery.path)) {
+        log.error(
+          `send_file orphan copy bot=${bot.id} conversation=${input.conversationId} stored=${delivery.storedName}: the conversation write failed and the copy could not be removed`,
+        );
+      }
+      this.auditSendFile(input, 'denied', 'conversation_error', delivery);
+      log.warn(
+        `send_file conversation write failed bot=${bot.id} conversation=${input.conversationId} ${auditDetail({ code: 'conversation_error', ext: delivery.ext, bytes: delivery.bytes, displayName: delivery.displayName })}`,
+      );
+      return {
+        ok: false,
+        code: 'conversation_error',
+        message: `文件已复制但写入会话失败，没有投递成功（${error instanceof Error ? error.message : String(error)}）。`,
+      };
+    }
+
+    this.auditSendFile(input, 'allowed', 'ok', delivery);
+    log.info(
+      `send_file bot=${bot.id} conversation=${input.conversationId} ${auditDetail({ code: 'ok', ext: delivery.ext, bytes: delivery.bytes, displayName: delivery.displayName })}`,
+    );
+    return { ok: true, code: 'ok', message: describeDelivery(delivery) };
+  }
+
+  /** One audit row per attempt, in the existing table and without the absolute path. */
+  private auditSendFile(
+    input: { botId: string; conversationId: string },
+    decision: 'allowed' | 'denied',
+    code: OutboundCode,
+    delivery?: OutboundDelivery,
+  ): void {
+    this.db.audit({
+      botId: input.botId,
+      conversationId: input.conversationId,
+      // No board lookup on purpose: the delivery is written to the *current* conversation, which may be a dm or a
+      // worker thread, and guessing the task from it would put a wrong id in the log.
+      taskId: null,
+      tool: 'send_file',
+      capability: 'bot.message',
+      decision,
+      detail: auditDetail({
+        code,
+        ext: delivery?.ext,
+        bytes: delivery?.bytes,
+        displayName: delivery?.displayName,
+      }),
+    });
+  }
+
+  /**
+   * How much this round has already delivered: walk newest → oldest until the entry that started the round (a
+   * model-facing user message) and count the `app.bot-file` entries in between. Paging is capped, so a long
+   * conversation without a single user message cannot make this scan unbounded.
+   */
+  private async currentRoundUsage(conversation: Conversation): Promise<RoundUsage> {
+    const usage: RoundUsage = { count: 0, bytes: 0 };
+    let cursor: Cursor | undefined;
+    for (let page = 0; page < SEND_FILE_ROUND_SCAN_PAGES; page += 1) {
+      const chunk = await conversation.entries({ order: 'descending' }, SEND_FILE_ROUND_SCAN_PAGE, cursor, ctx);
+      const scanned = roundUsage(chunk.items);
+      usage.count += scanned.count;
+      usage.bytes += scanned.bytes;
+      if (scanned.stopped) break;
+      cursor = chunk.next;
+      if (!cursor) break;
+    }
+    return usage;
   }
 
 

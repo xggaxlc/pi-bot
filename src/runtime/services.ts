@@ -9,6 +9,7 @@ import type { Skill, SkillReadResult } from '../domain/skills.js';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
 import type { EventBus } from './events.js';
+import type { OutboundCode } from '../outbound-files.js';
 import type { EnvironmentsPool } from './environments-pool.js';
 
 /** What a plugin needs from the platform. Implemented by `Platform`; plugins never import it. */
@@ -166,6 +167,16 @@ export interface PluginServices {
     mode: 'steer' | 'followUp';
   }): Promise<{ ok: boolean; message: string }>;
   reportToUser(input: { fromBotId: string; conversationId: string; text: string }): Promise<void>;
+  /**
+   * Deliver one file into a conversation (`send_file`): display-only entry, bytes on disk, nothing in the model
+   * context. Failures happen before the entry is written and come back as a code + a Chinese reason.
+   */
+  sendFile(input: {
+    botId: string;
+    conversationId: string;
+    rawPath: string;
+    caption?: string;
+  }): Promise<{ ok: boolean; code: OutboundCode; message: string }>;
 
   /** Security: decide a call, asking the user when the policy says `ask`. */
   evaluateCall(input: {

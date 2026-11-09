@@ -230,6 +230,14 @@ export class ThreadService {
       lines.push(capabilityPrompt);
       lines.push(RIGID_BEHAVIOR_GUIDELINES);
     }
+    // Only shown when the tool is actually registered: a bot without `bot-comm` must not be told to use it.
+    if (exts.some((ext) => (ext.tools ?? []).some((tool) => tool?.name === 'send_file'))) {
+      lines.push(
+        '## 投递文件',
+        '- 要让用户看到图或文件（截图、生成的报告、日志、压缩包），用 send_file 投递；一次一个，只写进当前会话（用户 DM 或任务 / 定时任务的 worker 会话）。',
+        '- 投递成功后才能在回复里说「上图 / 附件 / 截图见上」；工具报错就是没发出去（会话里什么都没有），先解决原因或如实告诉用户，不要说已经发了。',
+      );
+    }
 
     const envs = loadEnvironments();
     const remoteEnvPrompt = renderRemoteEnvironmentsPrompt(envs);

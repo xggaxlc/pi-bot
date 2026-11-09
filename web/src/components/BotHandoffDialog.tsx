@@ -15,6 +15,7 @@ import {
 import { BotConfig, BoardTask, ThreadEntry, TaskStatus } from '../types';
 import { BotAvatarIcon } from './BotAvatarIcon';
 import { MessageRenderer } from './MessageRenderer';
+import { AttachmentList } from './AttachmentList';
 import { ToolExecutionCard } from './ToolExecutionCard';
 import {
   describeSpecPanel,
@@ -520,18 +521,23 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                   <div className="flex items-center gap-2 select-none min-w-0">
                     <BotAvatarIcon avatar={executorBot?.avatar} name={executorName} size="xs" />
                     <span className="text-[11.5px] font-medium text-zinc-600 truncate">
-                      {isAssistant ? '执行阶段产出' : '反馈消息'}
+                      {entry.role === 'bot-file' ? '投递文件' : isAssistant ? '执行阶段产出' : '反馈消息'}
                     </span>
                     <span className="ml-auto text-[10px] text-zinc-400 shrink-0">{formatTime(entry.ts)}</span>
                   </div>
-                  <div className="rounded-2xl border border-zinc-200/80 bg-white p-3.5 shadow-2xs text-xs text-zinc-800 leading-relaxed min-w-0 break-words overflow-hidden">
-                    <MessageRenderer
-                      content={entry.text}
-                      thinking={entry.thinking}
-                      allBots={allBots}
-                      showThinking={showThinking}
-                      onSelectBot={onOpenBot}
-                    />
+                  <div className="rounded-2xl border border-zinc-200/80 bg-white p-3.5 shadow-2xs text-xs text-zinc-800 leading-relaxed min-w-0 break-words overflow-hidden space-y-2">
+                    {entry.attachments && entry.attachments.length > 0 && (
+                      <AttachmentList attachments={entry.attachments} entryId={entry.id} />
+                    )}
+                    {hasText && (
+                      <MessageRenderer
+                        content={entry.text}
+                        thinking={entry.thinking}
+                        allBots={allBots}
+                        showThinking={showThinking}
+                        onSelectBot={onOpenBot}
+                      />
+                    )}
                   </div>
                 </div>
               );

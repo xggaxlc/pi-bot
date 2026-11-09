@@ -70,6 +70,8 @@ export interface ThreadAttachment {
   name: string;
   kind: 'image' | 'text' | 'file';
   url: string;
+  /** 字节数（`send_file` 写入；用户上传的历史条目没有）。只用于显示可读大小。 */
+  bytes?: number;
 }
 
 export interface ThreadEntry {
@@ -82,7 +84,7 @@ export interface ThreadEntry {
    * their own role instead of being re-parsed from text. `divider` + `kind === 'app.compaction'` is the
    * collapsible compaction summary line.
    */
-  role: 'user' | 'assistant' | 'tool' | 'note' | 'system' | 'bot-message' | 'task-card' | 'scheduled-report' | 'divider';
+  role: 'user' | 'assistant' | 'tool' | 'note' | 'system' | 'bot-message' | 'task-card' | 'scheduled-report' | 'divider' | 'bot-file';
   text: string;
   toolName?: string;
   /** Wall-clock ms, or `0` when the entry carries no time (old data, harness-written entries). Display only. */

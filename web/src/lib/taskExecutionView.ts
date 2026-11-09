@@ -83,6 +83,8 @@ export function isTraceEntry(entry: ThreadEntry, options: TraceOptions = {}): bo
     return hasText || hasThinking || hasAttachments || Boolean(entry.error);
   }
   if (entry.role === 'bot-message' || entry.role === 'user') return hasText || hasAttachments;
+  // Bot 主动投递的文件（`send_file`）：图 / 文件卡本身就是内容，没有 caption 也要显示。
+  if (entry.role === 'bot-file') return hasText || hasAttachments;
   return false;
 }
 

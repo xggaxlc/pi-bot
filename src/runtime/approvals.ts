@@ -231,7 +231,13 @@ export function createApprovals(deps: ApprovalsDeps) {
     }
 
     if (BOT_TOOLS.has(tool)) {
-      return { capability: 'bot.message', reason: `${tool} → ${String(args.to ?? args.taskId ?? '')}` };
+      // `send_file` names a file, not a peer. Its reason shows the basename only: the approval prompt and the audit
+      // row both get this string, and the absolute path has no business in either of them.
+      const target =
+        tool === 'send_file'
+          ? path.basename(String(args.path ?? '')) || '?'
+          : String(args.to ?? args.taskId ?? '');
+      return { capability: 'bot.message', reason: `${tool} → ${target}` };
     }
 
     if ((tool === 'memory' || tool === 'memory_files') && (args.scope ?? 'bot') === 'user') {
@@ -260,7 +266,7 @@ const FS_READ_TOOLS = new Set(['read', 'list_dir']);
 const FS_WRITE_TOOLS = new Set(['write', 'edit']);
 const SHELL_TOOLS = new Set(['bash', 'powershell']);
 const NETWORK_TOOLS = new Set(['web_search', 'web_fetch']);
-const BOT_TOOLS = new Set(['assign_task', 'message_task', 'cancel_task', 'send_message', 'report_to_user']);
+const BOT_TOOLS = new Set(['assign_task', 'message_task', 'cancel_task', 'send_message', 'report_to_user', 'send_file']);
 
 function realpathOf(target: string): string | undefined {
   try {

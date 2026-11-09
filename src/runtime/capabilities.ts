@@ -85,6 +85,7 @@ export const CAPABILITY_CATEGORIES: CapabilityCategory[] = [
     items: [
       { names: ['get_task', 'list_tasks'], summary: '查看任务状态与进度' },
       { names: ['send_message'], summary: '发送普通即时消息给同伴' },
+      { names: ['send_file'], summary: '向当前会话投递一个文件（图片可预览，其它可下载）' },
       { names: ['report_to_user'], summary: '向用户推送进度简报' },
       { names: ['list_bots'], summary: '查看可协作的 Bot 列表' },
     ],
