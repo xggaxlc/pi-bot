@@ -57,7 +57,7 @@ import { EventBus } from './events.js';
 import { SchedulerService, type CreateScheduledTaskInput, type UpdateScheduledTaskPatch } from './scheduler.js';
 import { EnvironmentsPool } from './environments-pool.js';
 import { createSelfRunTask, WorkService } from './work.js';
-import type { UnannouncedRound } from './work.js';
+import type { UnannouncedRound, WorkerSession } from './work.js';
 import { conversationIdOf, conversationKey, entryIdOf } from './ids.js';
 import { ModelManager } from './models.js';
 import type { PluginServices } from './services.js';
@@ -1811,7 +1811,7 @@ export class Platform {
     return this.work.finishTask(input);
   }
 
-  cancelWorker(input: { conversationId: string; taskId?: string }): Promise<{
+  cancelWorker(input: { conversationId: string; taskId?: string; worker?: string; reason?: string }): Promise<{
     ok: boolean;
     message: string;
     taskId?: string;
@@ -1819,12 +1819,18 @@ export class Platform {
     return this.work.cancelWorker(input);
   }
 
-  messageWorker(input: { conversationId: string; taskId?: string; text: string }): Promise<{
+  messageWorker(input: { conversationId: string; taskId?: string; text: string; worker?: string }): Promise<{
     ok: boolean;
     message: string;
     taskId?: string;
   }> {
     return this.work.messageWorker(input);
+  }
+
+  /** Every worker conversation a task owns, oldest first (D114): the list `message_worker` / `cancel_worker` pick from. */
+  workerSessions(taskId: string): Promise<WorkerSession[]> {
+    const task = this.db.getTask(taskId);
+    return task ? this.work.workerSessions(task) : Promise.resolve([]);
   }
 
   /** Background rounds started so far — a reader, the writer is `claimWorkerRound` (D112). */

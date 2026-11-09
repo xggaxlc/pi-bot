@@ -92,7 +92,7 @@ export interface PluginServices {
    * The executor sends a message to **its own** task's worker (D58). No other bot has a route to a worker: `messageTask`
    * always addresses the executor's dm, and this tool matches only tasks whose dm *is* this conversation.
    */
-  messageWorker(input: { conversationId: string; taskId?: string; text: string }): Promise<{
+  messageWorker(input: { conversationId: string; taskId?: string; text: string; worker?: string }): Promise<{
     ok: boolean;
     message: string;
     taskId?: string;
@@ -101,7 +101,7 @@ export interface PluginServices {
    * The executor stops the background execution of **its own** task (D59): the worker's current round ends and the row
    * is left alone. Same ownership gate as `messageWorker`; delegators cannot reach it.
    */
-  cancelWorker(input: { conversationId: string; taskId?: string }): Promise<{
+  cancelWorker(input: { conversationId: string; taskId?: string; worker?: string; reason?: string }): Promise<{
     ok: boolean;
     message: string;
     taskId?: string;

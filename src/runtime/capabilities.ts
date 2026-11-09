@@ -39,8 +39,8 @@ export const CAPABILITY_CATEGORIES: CapabilityCategory[] = [
     label: '后台自主执行',
     items: [
       { names: ['continue_in_background'], summary: '将耗时工作移入后台子 agent 执行' },
-      { names: ['message_worker'], summary: '向自己的后台 worker 补充指示' },
-      { names: ['cancel_worker'], summary: '中止当前后台轮次' },
+      { names: ['message_worker'], summary: '向自己的后台 worker 补充指示；多 worker 时用 worker 参数指定是哪一个' },
+      { names: ['cancel_worker'], summary: '中止当前后台轮次；多 worker 时用 worker 参数指定是哪一个' },
       { names: ['finish_task'], summary: '验收并宣布后台任务完成' },
     ],
   },

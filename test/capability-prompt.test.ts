@@ -139,8 +139,8 @@ test('full bot instructions include capability section before communication guid
 
   assert.ok(instructions.includes('- 后台自主执行：'), 'includes background execution');
   assert.ok(instructions.includes('continue_in_background（将耗时工作移入后台子 agent 执行）'));
-  assert.ok(instructions.includes('message_worker（向自己的后台 worker 补充指示）'));
-  assert.ok(instructions.includes('cancel_worker（中止当前后台轮次）'));
+  assert.ok(instructions.includes('message_worker（向自己的后台 worker 补充指示；多 worker 时用 worker 参数指定是哪一个）'));
+  assert.ok(instructions.includes('cancel_worker（中止当前后台轮次；多 worker 时用 worker 参数指定是哪一个）'));
   assert.ok(instructions.includes('finish_task（验收并宣布后台任务完成）'));
 
   assert.ok(instructions.includes('- 代码与工程：'), 'includes code & engineering');

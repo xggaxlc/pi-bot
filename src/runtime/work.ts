@@ -44,6 +44,28 @@ export interface UnannouncedRound {
 /** A round that ended this long ago and still has no wake-up is a lost receipt, not a slow one (D112). */
 const UNANNOUNCED_WARN_MS = 120_000;
 
+/**
+ * One worker conversation of a task, as the `worker:` parameter of `message_worker` / `cancel_worker` sees it (D114).
+ *
+ * Two spellings, one list: `conversationId` is exact but long, `ordinal` is short but positional — creation order, the
+ * order the scan already returns. The error text hands the executor both, so a retry never has to guess.
+ */
+export interface WorkerSession {
+  /** The worker conversation id — what `worker:` accepts verbatim. */
+  conversationId: string;
+  /** 1-based, creation order: the fallback spelling when the id is unknown. */
+  ordinal: number;
+  /** How this worker's newest background round stands, read from its own durable records. */
+  state: 'running' | 'done' | 'unanswered' | 'idle';
+}
+
+const WORKER_STATE_LABEL: Record<WorkerSession['state'], string> = {
+  running: '进行中',
+  done: '已终态·完成',
+  unanswered: '已终态·未完成',
+  idle: '未见轮次',
+};
+
 const TERMINAL_TASK_STATUSES: readonly BoardTask['status'][] = ['completed', 'failed', 'cancelled', 'timeout'];
 
 export interface SelfRunInput {
@@ -980,16 +1002,128 @@ export class WorkService {
   }
 
   /**
+   * Every worker conversation of `task`, oldest first (D114).
+   *
+   * Enumerated exactly the way the lost-receipt repair enumerates them (D112): `scanConversations({ ownerTaskId })`,
+   * because the owner edge is what names a task's workers. That is why a second worker needed no column and no
+   * migration — the row's single `workerConversationId` is only a pointer, not the list. The row pointer is appended as
+   * a fallback for a legacy row whose owner edge is gone (it is what the single-pointer tools used to address).
+   *
+   * `state` comes from each worker's own round submissions (`worker:<task>:<round>`, bounded by the cap) so the executor
+   * can tell "this one is still running" from "that one already answered" when picking one to steer.
+   */
+  async workerSessions(task: BoardTask): Promise<WorkerSession[]> {
+    const owned = task.runtimeTaskId
+      ? await this.deps.harness().commit(
+          async (tx) =>
+            (await tx.scanConversations({ ownerTaskId: Number(task.runtimeTaskId) as never, order: 'ascending' }, 50)).items.map(
+              (record) => String(record.id),
+            ),
+          ctx,
+        )
+      : [];
+    // Numeric ids are minted in creation order, so sorting by id *is* sorting by creation — and it also puts the row
+    // pointer (when the scan missed it) in the position it was actually created in.
+    const ids = [...new Set([...owned, ...(task.workerConversationId ? [task.workerConversationId] : [])])].sort(
+      (left, right) => conversationIdOf(left) - conversationIdOf(right),
+    );
+    const states = await this.deps.harness().commit(async (tx) => {
+      const found: WorkerSession['state'][] = [];
+      for (const id of ids) {
+        const workerKey = conversationIdOf(id);
+        let state: WorkerSession['state'] = 'idle';
+        for (let round = 1; round <= MAX_BACKGROUND_ROUNDS; round += 1) {
+          const submission = await tx.submissionByRequest(workerKey, workerSpecRequestId(task.id, round));
+          if (!submission) continue;
+          state =
+            submission.status === 'done'
+              ? 'done'
+              : submission.status === 'unanswered'
+                ? 'unanswered'
+                : 'running';
+        }
+        found.push(state);
+      }
+      return found;
+    }, ctx);
+    return ids.map((conversationId, index) => ({
+      conversationId,
+      ordinal: index + 1,
+      state: states[index] ?? 'idle',
+    }));
+  }
+
+  /**
+   * Resolve the `worker:` argument of `message_worker` / `cancel_worker` (D114). Never guesses.
+   *
+   * - no `worker`: one worker means that one (the old behaviour); several means **refuse and list them**, because a
+   *   wrong guess is silent — the executor believes it corrected worker A while B kept going off course, and it only
+   *   finds out after reading a receipt for the wrong round. One extra round trip is cheaper than that.
+   * - `worker`: an exact conversation id wins (a numeric string may be either), then a 1-based ordinal in creation
+   *   order. Anything else — out of range, or a worker of another task — is refused with the same list.
+   */
+  private async pickWorker(
+    task: BoardTask,
+    requested: string | undefined,
+    action: 'message' | 'cancel',
+  ): Promise<{ session: WorkerSession } | { refusal: string }> {
+    const sessions = await this.workerSessions(task);
+    const verb = action === 'message' ? '投给' : '停';
+    const list = sessions
+      .map((session) => `  ${session.ordinal}. worker 会话 ${session.conversationId}（${WORKER_STATE_LABEL[session.state]}）`)
+      .join('\n');
+    const how = `用 worker 参数指定：会话 id（如 "${sessions[0]?.conversationId ?? ''}"）或序号（1..${sessions.length}，按创建顺序）。`;
+    const wanted = (requested ?? '').trim();
+
+    if (!wanted) {
+      if (sessions.length === 1) return { session: sessions[0]! };
+      if (sessions.length === 0) {
+        return { refusal: `任务 #${task.id} 现在没有后台 worker，没有可${verb}的。` };
+      }
+      return {
+        refusal:
+          `任务 #${task.id} 有 ${sessions.length} 个后台 worker 并行在跑，不指定 worker 不知道该${verb}哪一个：\n${list}\n` +
+          `${how}猜一个会把纠偏发错对象，所以这里不猜。`,
+      };
+    }
+
+    const byId = sessions.find((session) => session.conversationId === wanted);
+    if (byId) return { session: byId };
+
+    const ordinal = /^\d+$/.test(wanted) ? Number(wanted) : undefined;
+    if (ordinal !== undefined) {
+      const byOrdinal = ordinal >= 1 ? sessions[ordinal - 1] : undefined;
+      if (byOrdinal) return { session: byOrdinal };
+    }
+
+    log.warn(
+      `${task.toBotId} 请求的 worker「${wanted}」不属于任务 #${task.id}（候选 ${sessions.length} 个：${sessions
+        .map((session) => session.conversationId)
+        .join(', ') || '无'}），已拒绝${action === 'message' ? '投递' : '停止'}`,
+    );
+    return {
+      refusal:
+        `worker「${wanted}」不是任务 #${task.id} 的后台 worker，不能${verb}它。` +
+        (ordinal !== undefined ? `序号 ${ordinal} 超出范围（任务只有 ${sessions.length} 个 worker）。` : '') +
+        `\n任务 #${task.id} 现在的后台 worker：\n${list || '  （没有）'}\n${how}`,
+    };
+  }
+
+  /**
    * The **executor** sends a message to its own task's worker (D58). The only way anything reaches a worker after it was
    * created: no other bot has a route to it, by construction (see `messageTask`, which always addresses the dm).
    *
    * Gated exactly like `finishTask`: the task must be live, must have a worker, and must belong to this conversation
    * (`conversationId` is the executor's dm). A delegator calling it from its own dm matches no task and is refused.
+   *
+   * `worker` (D114) picks **which** worker of the task: the gate above is unchanged, it only chooses the target inside it.
    */
   async messageWorker(input: {
     conversationId: string;
     taskId?: string;
     text: string;
+    /** Worker conversation id or 1-based ordinal (D114); required once a task has more than one worker. */
+    worker?: string;
   }): Promise<{ ok: boolean; message: string; taskId?: string }> {
     if (!input.text.trim()) return { ok: false, message: '内容不能为空' };
     const candidates = this.deps.db
@@ -1016,7 +1150,9 @@ export class WorkService {
                 .join('、')}。用 taskId 指明是哪一个。`,
       };
     }
-    const workerConversationId = pick.workerConversationId!;
+    const chosen = await this.pickWorker(pick, input.worker, 'message');
+    if ('refusal' in chosen) return { ok: false, message: chosen.refusal, taskId: pick.id };
+    const workerConversationId = chosen.session.conversationId;
     const conversation = await this.deps.harness().conversation(conversationIdOf(workerConversationId), ctx);
     if (!conversation) return { ok: false, message: '后台会话不存在' };
 
@@ -1057,7 +1193,7 @@ export class WorkService {
     return {
       ok: true,
       taskId: pick.id,
-      message: `已投给任务 #${pick.id} 的后台执行（第 ${folded.submission.id} 条）。${previous}${when}`,
+      message: `已投给任务 #${pick.id} 的后台执行（worker 会话 ${workerConversationId}，第 ${folded.submission.id} 条）。${previous}${when}`,
     };
   }
 
@@ -1103,10 +1239,17 @@ export class WorkService {
    * this conversation, so a delegator calling it from its own dm matches nothing. The abort is issued on the worker
    * conversation only: ownership edges point down, so the assignment that owns the worker keeps running and still
    * reports the round's ending through `worker-done` (D57).
+   *
+   * `worker` (D114) picks **which** worker of the task — the point of stopping one of two parallel workers; the gate
+   * above is unchanged, and only the named conversation is aborted.
    */
   async cancelWorker(input: {
     conversationId: string;
     taskId?: string;
+    /** Worker conversation id or 1-based ordinal (D114); required once a task has more than one worker. */
+    worker?: string;
+    /** Why the round is being stopped — recorded in the log, since a stop leaves nothing else behind. */
+    reason?: string;
   }): Promise<{ ok: boolean; message: string; taskId?: string }> {
     const candidates = this.deps.db
       .listTasks({ status: ['queued', 'running'], limit: 500 })
@@ -1130,10 +1273,15 @@ export class WorkService {
                 .join('、')}。用 taskId 指明是哪一个。`,
       };
     }
-    const workerConversationId = pick.workerConversationId!;
+    const chosen = await this.pickWorker(pick, input.worker, 'cancel');
+    if ('refusal' in chosen) return { ok: false, message: chosen.refusal, taskId: pick.id };
+    const workerConversationId = chosen.session.conversationId;
     const conversation = await this.deps.harness().conversation(conversationIdOf(workerConversationId), ctx);
     if (!conversation) return { ok: false, message: '后台会话不存在' };
     const round = this.deps.db.workerRound(pick.id);
+    if (input.reason?.trim()) {
+      log.info(`任务 #${pick.id} 的后台 worker ${workerConversationId} 被停止：${input.reason.trim()}`);
+    }
     // `background: true` also reaches work the worker admitted as background (its own subagents, and a round admitted
     // with `background` — one of those survived a plain `abort()` in a probe). Ownership edges point down, so the abort
     // stops what the worker owns and never the assignment above it (asserted below in `worker-stop.test.ts`).
@@ -1142,7 +1290,7 @@ export class WorkService {
       ok: true,
       taskId: pick.id,
       message:
-        `后台执行已停${round ? `（第 ${round} 轮）` : ''}，任务 #${pick.id} 仍在进行中。` +
+        `后台执行已停${round ? `（第 ${round} 轮）` : ''}：worker 会话 ${workerConversationId}，任务 #${pick.id} 仍在进行中。` +
         '这一轮会以「未完成」收场，所以你还会收到一条 worker-done 回执；后台会话保留，接下来由你决定：' +
         '用 continue_in_background 在同一会话里开新一轮（fresh: true 换一个新会话），或者回到前台自己做，或者 finish_task 宣布结论。',
     };
