@@ -21,7 +21,7 @@ import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX } from './runtime/platform.js';
 import { effectiveCompaction, loadCompactionSettings, parseCompactionOverride } from './domain/compaction.js';
 import type { CompactionPolicy } from './domain/compaction.js';
 import { loadPluginsFile } from './domain/plugins.js';
-import { TemplateExistsError, TemplateNotFoundError } from './domain/store.js';
+import { BotIdExistsError, BotIdInvalidError, TemplateExistsError, TemplateNotFoundError } from './domain/store.js';
 import { readModelCompaction, resolveSettings, SETTINGS } from './domain/settings.js';
 import { resolveDefaultTimezone } from './domain/cron.js';
 import { effectiveRules, loadSecurityPolicy, SECURITY_PRESETS } from './domain/security.js';
@@ -458,6 +458,7 @@ app.get('/api/bots/:id/thread', async (c) => {
 app.post('/api/bots', async (c) => {
   const body = (await parseJsonBody(c)) as {
     name?: string;
+    id?: string;
     title?: string;
     avatar?: BotConfig['avatar'];
     soul?: string;
@@ -469,6 +470,10 @@ app.post('/api/bots', async (c) => {
   };
   if (!body.name?.trim()) return c.json({ error: 'name 必填' }, 400);
   if (body.group && !platform.store.getGroup(body.group)) return c.json({ error: '组不存在' }, 400);
+  if (body.id !== undefined && typeof body.id !== 'string') {
+    return c.json({ error: 'id 必须是字符串' }, 400);
+  }
+  const id = typeof body.id === 'string' ? (body.id.trim() || body.id) : undefined;
   try {
     const resolvedModel = body.model
       ? (typeof body.model === 'string' ? platform.models.resolve(body.model) : body.model)
@@ -476,6 +481,7 @@ app.post('/api/bots', async (c) => {
     const bot = body.template
       ? platform.store.createBotFromTemplate(body.template, {
           name: body.name,
+          id,
           avatar: body.avatar,
           soul: body.soul,
           group: body.group ?? null,
@@ -483,6 +489,7 @@ app.post('/api/bots', async (c) => {
         })
       : platform.store.createBot({
           name: body.name,
+          id,
           title: body.title,
           avatar: body.avatar,
           soul: body.soul,
@@ -493,6 +500,12 @@ app.post('/api/bots', async (c) => {
         });
     return c.json(bot);
   } catch (error) {
+    if (error instanceof BotIdExistsError) {
+      return c.json({ error: error.message }, 409);
+    }
+    if (error instanceof BotIdInvalidError) {
+      return c.json({ error: error.message }, 400);
+    }
     if (body.template) return templateFailure(c, error);
     return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
   }
