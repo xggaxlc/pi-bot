@@ -137,6 +137,18 @@ const SEND_FILE_ROUND_SCAN_PAGES = 5;
 const ATTACHMENT_SCAN_PAGE = 200;
 const ATTACHMENT_SCAN_PAGES = 50;
 
+/**
+ * One input waiting in a conversation's queue, snapshotted before an abort so it can be put back afterwards
+ * (D118). `requestId` is what tells a hand-off (closed by the abort) from a message (replayed).
+ */
+interface QueuedInput {
+  id: string;
+  mode: 'steer' | 'followUp';
+  content: UserContent;
+  entry?: { kind: string; data?: unknown };
+  requestId?: string;
+}
+
 /** Why a delete of one attachment ended. `ok: false` always carries a Chinese `message` for the UI. */
 export interface DeleteAttachmentResult {
   ok: boolean;
@@ -955,16 +967,9 @@ export class Platform {
     const prepared = await this.prepareUserInput(input.botId, input.text, input.files ?? []);
 
     if (input.mode === 'interrupt') {
-      const live = await this.liveState(conversationId);
-      // Snapshot whatever is queued; which items were actually dropped is read back after the abort, per item.
-      const queued = await this.snapshotQueuedInputs(conversationId);
-      // Which hand-offs are only *queued* has to be recorded before the abort: afterwards a withdrawn queued
-      // hand-off and an aborted in-flight one both read `unanswered` / `aborted`.
-      const pendingHandoffs = await this.queuedHandoffs(conversationId);
-      const stopping = live.running ? conversation.abort(ctx) : Promise.resolve();
-      if (live.running) this.releaseApprovals(conversationId);
-      await stopping;
-      const interrupted = await this.markInterruptedHandoffs(pendingHandoffs);
+      // Stop the run and recover whatever the abort dropped (D118). The new text goes first, the recovered
+      // items behind it, in their original order.
+      const { interrupted, withdrawn } = await this.abortWithQueueRecovery(conversation, conversationId);
       const submission = await conversation.submit(
         {
           type: 'input',
@@ -974,25 +979,7 @@ export class Platform {
         },
         ctx,
       );
-      for (const item of await this.withdrawnQueuedItems(queued)) {
-        // A hand-off is closed by `markInterruptedHandoffs` (its board row turns failed). Everything else is a
-        // message that still has to arrive — a finished task's reply, a `message_task` instruction, a
-        // `send_message`, the user's own text — so it goes back in the queue.
-        if (isHandoffRequest(item.requestId)) continue;
-        if (isEmptyContent(item.content)) continue;
-        await conversation.submit(
-          {
-            type: 'input',
-            content: item.content,
-            whenBusy: item.mode,
-            entry: {
-              kind: item.entry?.kind ?? 'app.chat',
-              data: (item.entry?.data ?? { author: 'user' }) as JsonValue,
-            },
-          },
-          ctx,
-        );
-      }
+      await this.requeueWithdrawn(conversation, withdrawn, ctx);
       await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
       return { conversationId, submissionId: String(submission.id), interruptedTasks: interrupted.length };
     }
@@ -1010,9 +997,7 @@ export class Platform {
   }
 
   /** The queued inputs abort is about to drop, including image parts a text-only copy would lose. */
-  private async snapshotQueuedInputs(conversationId: string): Promise<
-    Array<{ id: string; mode: 'steer' | 'followUp'; content: UserContent; entry?: { kind: string; data?: unknown }; requestId?: string }>
-  > {
+  private async snapshotQueuedInputs(conversationId: string): Promise<QueuedInput[]> {
     const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
     if (!conversation) return [];
     const watch = await conversation.watch(ctx);
@@ -1075,13 +1060,74 @@ export class Platform {
     return { content: built.content, entry };
   }
 
+  /**
+   * Stop the conversation and put back everything the abort dropped that still has to arrive (D118).
+   *
+   * `Conversation.abort()` withdraws **every** queued input, not just the running round, so an abort that only
+   * calls it silently eats queued messages — a finished task's reply, a `message_task` instruction, a
+   * `send_message`, the user's own text. Both abort entry points (`sendUserMessage` interrupt mode and the stop
+   * button's `abortThread`) go through here, and each replays the result with `requeueWithdrawn`. A queued
+   * hand-off is the one exception: it is closed by `markInterruptedHandoffs` (D42), never replayed as text.
+   *
+   * Nothing is dropped when the conversation is idle: a stop button pressed on an idle dm must not withdraw
+   * whatever the queue happens to hold.
+   *
+   * @returns `withdrawn` in queue order, so the caller decides what goes back first (the interrupting text does).
+   */
+  private async abortWithQueueRecovery(
+    conversation: Conversation,
+    conversationId: string,
+    options: { queued?: QueuedInput[] } = {},
+  ): Promise<{ interrupted: BoardTask[]; withdrawn: QueuedInput[] }> {
+    const live = await this.liveState(conversationId);
+    // Snapshot whatever is queued; which items were actually dropped is read back after the abort, per item.
+    const queued = options.queued ?? (await this.snapshotQueuedInputs(conversationId));
+    // Which hand-offs are only *queued* has to be recorded before the abort: afterwards a withdrawn queued
+    // hand-off and an aborted in-flight one both read `unanswered` / `aborted`.
+    const pendingHandoffs = await this.queuedHandoffs(conversationId);
+    const stopping = live.running ? conversation.abort(ctx) : Promise.resolve();
+    // A tool waiting on approval never goes idle, so those prompts are declined as the abort starts.
+    if (live.running) this.releaseApprovals(conversationId);
+    await stopping;
+    const interrupted = await this.markInterruptedHandoffs(pendingHandoffs);
+    return { interrupted, withdrawn: await this.withdrawnQueuedItems(queued) };
+  }
+
+  /**
+   * Put withdrawn queued inputs back in the order given, keeping images, mode and the entry that carries their
+   * author/text. Hand-offs are skipped by design: their board row already says "撤回，任务未执行" (D42).
+   */
+  private async requeueWithdrawn(
+    conversation: Conversation,
+    items: QueuedInput[],
+    context: Context,
+  ): Promise<void> {
+    for (const item of items) {
+      if (isHandoffRequest(item.requestId)) continue;
+      if (isEmptyContent(item.content)) continue;
+      await conversation.submit(
+        {
+          type: 'input',
+          content: item.content,
+          whenBusy: item.mode,
+          entry: {
+            kind: item.entry?.kind ?? 'app.chat',
+            data: (item.entry?.data ?? { author: 'user' }) as JsonValue,
+          },
+        },
+        context,
+      );
+    }
+  }
+
   async abortThread(conversationId: string): Promise<void> {
     const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
     if (!conversation) return;
-    // The stop button drops queued hand-offs for the same reason the interrupt does; close them too (D42).
-    const pendingHandoffs = await this.queuedHandoffs(conversationId);
-    await conversation.abort(ctx);
-    await this.noteInterruptedHandoffs(conversation, await this.markInterruptedHandoffs(pendingHandoffs), ctx);
+    // The stop button stops the current round only. Queued hand-offs are closed (D42) and every other queued
+    // message is put back — a stop must not swallow a reply the user is waiting for (D118).
+    const { interrupted, withdrawn } = await this.abortWithQueueRecovery(conversation, conversationId);
+    await this.requeueWithdrawn(conversation, withdrawn, ctx);
+    await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
   }
 
   /**
@@ -1136,38 +1182,18 @@ export class Platform {
     const conversation = await this.harness.conversation(cid, ctx);
     if (!conversation) return false;
 
-    const live = await this.liveState(conversationId);
     const queued = await this.snapshotQueuedInputs(conversationId);
     const target = queued.find((item) => String(item.id) === String(submissionId));
     if (!target) return false;
 
-    const pendingHandoffs = await this.queuedHandoffs(conversationId);
-    const stopping = live.running ? conversation.abort(ctx) : conversation.abort(ctx);
-    if (live.running) this.releaseApprovals(conversationId);
-    await stopping;
-
-    const interrupted = await this.markInterruptedHandoffs(pendingHandoffs);
-    const withdrawn = await this.withdrawnQueuedItems(queued);
+    // Same abort + recovery as every other stop path (D118): the queue snapshot above is reused so the target
+    // is found in the same id space that gets withdrawn.
+    const { interrupted, withdrawn } = await this.abortWithQueueRecovery(conversation, conversationId, { queued });
 
     const targetWithdrawn = withdrawn.find((item) => String(item.id) === String(submissionId));
     if (!targetWithdrawn) {
-      // Target was not withdrawn (e.g. already placed or completed): restore others
-      for (const item of withdrawn) {
-        if (isHandoffRequest(item.requestId)) continue;
-        if (isEmptyContent(item.content)) continue;
-        await conversation.submit(
-          {
-            type: 'input',
-            content: item.content,
-            whenBusy: item.mode,
-            entry: {
-              kind: item.entry?.kind ?? 'app.chat',
-              data: (item.entry?.data ?? { author: 'user' }) as JsonValue,
-            },
-          },
-          ctx,
-        );
-      }
+      // Target was not withdrawn (e.g. already placed or completed): put the others back where they were.
+      await this.requeueWithdrawn(conversation, withdrawn, ctx);
       await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
       return false;
     }
@@ -1187,23 +1213,11 @@ export class Platform {
     );
 
     // Replay remaining withdrawn items behind the target
-    for (const item of withdrawn) {
-      if (String(item.id) === String(submissionId)) continue;
-      if (isHandoffRequest(item.requestId)) continue;
-      if (isEmptyContent(item.content)) continue;
-      await conversation.submit(
-        {
-          type: 'input',
-          content: item.content,
-          whenBusy: item.mode,
-          entry: {
-            kind: item.entry?.kind ?? 'app.chat',
-            data: (item.entry?.data ?? { author: 'user' }) as JsonValue,
-          },
-        },
-        ctx,
-      );
-    }
+    await this.requeueWithdrawn(
+      conversation,
+      withdrawn.filter((item) => String(item.id) !== String(submissionId)),
+      ctx,
+    );
 
     await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
     return true;

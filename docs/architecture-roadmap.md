@@ -215,7 +215,7 @@ D25 的话题**不是** UI 临时方案：分段不落库，`pi.reset` 就是边
 - ① **Work 聚合** —— **已实现**（D48 三步：`WorkService` 抽出 → `assignment.ts` 的行写入收敛成 `markRunning` / `markSettled` / `markCancelled` / `markFailed` / `markInterrupted` → requestId 收进 `work-ids.ts`。`workerConversationId` 仍要等 P1 才能落进行里）
 - ② **启动对账** —— **已实现**（`72dbf95`，D38）
 - ③ **取消** —— **已实现**（`afffef0`：`abortSubmission('assign:<id>')` → `abortTask`，D38）
-- ④ **用户打断** —— **已实现（B 形态）**：`sendUserMessage(interrupt)` / `abortThread` 在 abort 之后把被撤回的派发看板行关成 `failed`（`reason === 'aborted'` 才处理）、写 `app.note`、返回 `interruptedTasks`；派发项按 **`requestId` 前缀 `assign:`** 判定，其余排队输入（回执 / 指令 / `send_message` / 用户文本）重新入队（D42）。**原 `requestId` 重放做不到**（底座按 requestId 去重会直接返回死记录），换新 id 重投等于「后台跑完无人收货」，所以选「显式失败 + 让人重派」；Work 聚合（①）已落地（D48），「Work 级重派」仍未做
+- ④ **用户打断** —— **已实现（B 形态）**：`sendUserMessage(interrupt)` / `abortThread` 在 abort 之后把被撤回的派发看板行关成 `failed`（`reason === 'aborted'` 才处理）、写 `app.note`、返回 `interruptedTasks`；派发项按 **`requestId` 前缀 `assign:`** 判定，其余排队输入（回执 / 指令 / `send_message` / 用户文本）重新入队（D42）。两条入口自 D118 起共用 `Platform.abortWithQueueRecovery` + `requeueWithdrawn`（原先停止按钮那条漏了重投，会吞掉排队消息），`interruptQueueItem` 也收敛到同一套。**原 `requestId` 重放做不到**（底座按 requestId 去重会直接返回死记录），换新 id 重投等于「后台跑完无人收货」，所以选「显式失败 + 让人重派」；Work 聚合（①）已落地（D48），「Work 级重派」仍未做
 - ⑤ **拆 `Platform`** —— **暂缓**：`WorkService` 已抽（D48 第 1 步），`ThreadQuery` 会与 P1 的 `messageTask` / `transcriptForTask` 撞车，先拆等于搬两次
 
 即：**2/3/4 与 1（Work 聚合）已有实现；5（拆 Platform）暂缓。**
