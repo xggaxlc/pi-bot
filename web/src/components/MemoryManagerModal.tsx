@@ -860,7 +860,7 @@ export const MemoryManagerModal: React.FC<MemoryManagerModalProps> = ({
                     <>
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         {creatingTopic ? (
-                          <div className="flex items-center gap-2 flex-1 min-w-0">
+                          <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 flex-1 min-w-0">
                             <input
                               type="text"
                               value={newTopicName}
@@ -869,7 +869,7 @@ export const MemoryManagerModal: React.FC<MemoryManagerModalProps> = ({
                               autoFocus
                               className="w-60 max-w-full rounded-lg border border-zinc-200 px-2.5 py-1 text-xs font-mono text-zinc-800 focus:outline-none focus:border-zinc-400"
                             />
-                            <span className="text-[11px] text-zinc-400">首行 `# 标题` 将作为索引摘要</span>
+                            <span className="text-[11px] text-zinc-400 shrink-0">首行 `# 标题` 将作为索引摘要</span>
                           </div>
                         ) : (
                           <div className="flex items-center gap-2 min-w-0">

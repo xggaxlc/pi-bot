@@ -653,7 +653,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
               <div className="space-y-3 pt-1">
                 {/* API Key */}
                 <div>
-                  <div className="flex items-center justify-between mb-1">
+                  <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
                     <label className="text-xs font-medium text-zinc-700">
                       API Key 密钥 <span className="text-red-500">*</span>
                     </label>
@@ -833,31 +833,31 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
 
                 {/* 自定义模型列表 */}
                 <div className="pt-1">
-                  <div className="flex items-center justify-between mb-2">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
                     <div>
                       <h4 className="text-xs font-semibold text-zinc-800">模型列表配置</h4>
                       <p className="text-[11px] text-zinc-400">
                         自定义厂商需至少提供一个可用模型定义，支持从端点一键同步
                       </p>
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 shrink-0 self-start sm:self-auto">
                       <button
                         type="button"
                         disabled={fetchingModels}
                         onClick={handleFetchModelsFromApi}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200/60 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200/60 rounded-lg transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
                         title="向上游 Base URL 请求 /models 自动提取模型、上下文与深度思考能力"
                       >
-                        <Sparkles className={`w-3 h-3 ${fetchingModels ? 'animate-spin' : ''}`} />
+                        <Sparkles className={`w-3 h-3 ${fetchingModels ? 'animate-spin' : ''} shrink-0`} />
                         <span>{fetchingModels ? '拉取中...' : '从接口拉取模型'}</span>
                       </button>
                       <button
                         type="button"
                         onClick={handleAddModel}
-                        className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-zinc-700 bg-zinc-100 hover:bg-zinc-200 rounded-lg transition-colors cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-zinc-700 bg-zinc-100 hover:bg-zinc-200 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
                       >
-                        <Plus className="w-3 h-3" />
-                        添加模型
+                        <Plus className="w-3 h-3 shrink-0" />
+                        <span>添加模型</span>
                       </button>
                     </div>
                   </div>
@@ -999,14 +999,14 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
                   </span>
                 </div>
                 {probeResult.ok && (
-                  <div className="flex items-center gap-2 flex-shrink-0">
-                    <span className="text-[11px] text-emerald-700">探测通过</span>
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                    <span className="text-[11px] text-emerald-700 whitespace-nowrap">探测通过</span>
                     {(mode === 'custom' || !isPresetProvider(id)) && (
                       <button
                         type="button"
                         onClick={handleFetchModelsFromApi}
                         disabled={fetchingModels}
-                        className="underline text-[11px] text-emerald-800 hover:text-emerald-950 font-medium cursor-pointer"
+                        className="underline text-[11px] text-emerald-800 hover:text-emerald-950 font-medium cursor-pointer whitespace-nowrap shrink-0"
                       >
                         一键拉取模型列表
                       </button>
