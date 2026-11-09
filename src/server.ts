@@ -1623,7 +1623,6 @@ app.get('/api/events', async (c) => {
 });
 
 app.route('/', createHealthRouter());
-app.route('/api', createHealthRouter());
 
 app.use('/*', async (c, next) => {
   await next();

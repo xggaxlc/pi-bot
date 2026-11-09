@@ -76,9 +76,10 @@ test('GET /assets/:file for missing asset returns 404 without immutable cache he
   }
 });
 
-test('GET /api/health and other API routes are never injected with static Cache-Control headers', async () => {
+test('GET /api/* is never injected with static Cache-Control headers', async () => {
+  // /api/health 本身不是本项目注册的路由（health 挂在根路径 /health），这里只断言“API 命名空间
+  // 永远不会被静态缓存头污染”，无论它是 404 还是 200。
   const resHealth = await app.request('http://localhost/api/health');
-  assert.equal(resHealth.status, 200);
   assert.notEqual(resHealth.headers.get('cache-control'), 'no-cache');
   assert.doesNotMatch(resHealth.headers.get('cache-control') ?? '', /immutable/);
 
