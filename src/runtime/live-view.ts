@@ -1,6 +1,8 @@
 import path from 'node:path';
 import type { ConversationView, EntryRecord } from '@earendil-works/pi-durable';
 import { ATTACHMENT_NOTE_MARK } from '../attachments.js';
+import { BOT_FILE_REMOVED_KIND, parseBotFileRemoved } from '../outbound-files.js';
+import { isAttachmentPresent, visibleAttachments } from '../uploads-gc.js';
 import type { DomainStore } from '../domain/store.js';
 import { createLogger } from '../log.js';
 import type { ThreadDoc } from './docs.js';
@@ -236,6 +238,9 @@ export function contextTokensOfEntries(entries: readonly EntryRecord[]): number 
 /** `lastContextTokens` cap: conversations are few, this only guards against unbounded growth. */
 const CONTEXT_TOKEN_CACHE_MAX = 256;
 
+/** Cap for the per-conversation "attachment was deleted" map: this is a cache, not state. */
+const HIDDEN_CACHE_MAX = 512;
+
 
 /** What the view builder reads from the rest of the app; nothing else is passed in. */
 export interface LiveViewDeps {
@@ -281,6 +286,56 @@ export function createLiveView(deps: LiveViewDeps) {
      * dropping the value there would blank the indicator until the next reply.
      */
     lastContextTokens: new Map<string, number>(),
+
+    /**
+     * `conversationId → entryId → removed attachment indices`, learned from the `app.bot-file-removed` tombstones
+     * this view has already read (D115). It is a cache of what the transcript says, never the source of truth: a
+     * cold process simply has not seen a tombstone yet, and the file being gone is the other half of the rule.
+     */
+    hiddenAttachments: new Map<string, Map<string, Set<number>>>(),
+
+    /** Remember one deletion (called when a tombstone is read, and by the delete endpoint itself). */
+    markAttachmentHidden(conversationId: string, entryId: string, index: number): void {
+      if (!conversationId || !entryId || !Number.isSafeInteger(index) || index < 0) return;
+      let entries = this.hiddenAttachments.get(conversationId);
+      if (!entries) {
+        entries = new Map<string, Set<number>>();
+        if (this.hiddenAttachments.size >= HIDDEN_CACHE_MAX) {
+          const oldest = this.hiddenAttachments.keys().next().value;
+          if (oldest !== undefined) this.hiddenAttachments.delete(oldest);
+        }
+        this.hiddenAttachments.set(conversationId, entries);
+      }
+      const indices = entries.get(entryId) ?? new Set<number>();
+      indices.add(index);
+      entries.set(entryId, indices);
+    },
+
+    /** Has this exact attachment been deleted? Used for the delete endpoint's idempotency too. */
+    isAttachmentHidden(conversationId: string, entryId: string, index: number): boolean {
+      return this.hiddenAttachments.get(conversationId)?.get(entryId)?.has(index) === true;
+    },
+
+    /**
+     * What a reader is allowed to see of one entry's attachments:
+     *
+     * 1. indices a tombstone removed are dropped first — by **original** index, so a later attachment never
+     *    shifts into the deleted slot;
+     * 2. then anything whose file is no longer on disk (expired by the GC, or deleted). A URL this app does not
+     *    own is never dropped: unknown is not the same as gone.
+     */
+    attachmentsFor(
+      conversationId: string,
+      entryId: string,
+      raw: unknown,
+    ): ThreadAttachment[] | undefined {
+      if (!Array.isArray(raw) || raw.length === 0) return undefined;
+      const hidden = this.hiddenAttachments.get(conversationId)?.get(entryId);
+      const kept = (raw as ThreadAttachment[]).filter(
+        (attachment, index) => !(hidden?.has(index) === true) && isAttachmentPresent(attachment),
+      );
+      return kept.length > 0 ? kept : undefined;
+    },
 
   liveFrom(view: ConversationView): LiveStateView {
     const live = view.docs['pi.live'] as
@@ -436,13 +491,22 @@ export function createLiveView(deps: LiveViewDeps) {
     if (record.kind === 'app.bot-file') {
       // Display-only delivery (`send_file`): no model message, so it must be read from `data` before the
       // "no model → nothing to render" bail-out below. The attachment list is what the UI draws.
-      const data = (record.data ?? {}) as { text?: string; attachments?: ThreadAttachment[] };
-      return {
-        ...base,
-        role: 'bot-file',
-        text: typeof data.text === 'string' ? data.text : '',
-        attachments: Array.isArray(data.attachments) ? data.attachments : undefined,
-      };
+      const data = (record.data ?? {}) as { text?: string; attachments?: unknown };
+      const conversationId = base.conversationId;
+      const attachments = this.attachmentsFor(conversationId, id, data.attachments);
+      const text = typeof data.text === 'string' ? data.text : '';
+      // Everything it carried is gone (deleted, or expired by the GC) and there is no caption left: the bubble
+      // would be empty, so the whole delivery stops showing instead of leaving a blank card behind (D116).
+      if (!attachments && !text.trim()) return undefined;
+      return { ...base, role: 'bot-file', text, attachments };
+    }
+    if (record.kind === BOT_FILE_REMOVED_KIND) {
+      // Not a message: it records that one attachment of an earlier delivery was deleted by the user. Reading it
+      // here (instead of pre-scanning every conversation) is what makes the filter self-warming — every tail read
+      // teaches the view which attachments are gone.
+      const removed = parseBotFileRemoved(record.data);
+      if (removed) this.markAttachmentHidden(base.conversationId, removed.targetEntryId, removed.index);
+      return undefined;
     }
     if (record.kind === 'app.note') {
       const data = (record.data ?? {}) as { text?: string };
@@ -530,8 +594,10 @@ export function createLiveView(deps: LiveViewDeps) {
     const message = record.model?.[0] as { role: string; content?: unknown; toolName?: string } | undefined;
     if (!message) return undefined;
     if (message.role === 'user') {
-      const data = (record.data ?? {}) as { text?: string; attachments?: ThreadAttachment[] };
-      const attachments = Array.isArray(data.attachments) ? data.attachments : undefined;
+      const data = (record.data ?? {}) as { text?: string; attachments?: unknown };
+      // User uploads live in the same directory and expire the same way, so they are filtered by the same rule
+      // (the model side is untouched: `data.attachments` is what the UI reads, `model` is what the model saw).
+      const attachments = this.attachmentsFor(base.conversationId, id, data.attachments);
       const rawText = typeof data.text === 'string' && data.text.length > 0 ? data.text : extractText(message.content);
       const text = cleanUserMessageText(rawText);
       return { ...base, role: 'user', text, attachments };
@@ -748,7 +814,8 @@ export function queuedAttachments(botId: string, item: { content?: unknown }): T
       url: `/api/bots/${encodeURIComponent(botId)}/uploads/${encodeURIComponent(storedName)}`,
     });
   }
-  return found.length > 0 ? found : undefined;
+  // A queued thumbnail whose file the GC took away must not render as a broken image.
+  return visibleAttachments(found);
 }
 
 /**

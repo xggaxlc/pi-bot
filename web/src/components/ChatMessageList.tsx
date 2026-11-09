@@ -749,6 +749,8 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
                   attachments={entry.attachments}
                   align={isUser ? 'end' : 'start'}
                   entryId={entry.id}
+                  conversationId={entry.conversationId}
+                  deletable={entry.role === 'bot-file'}
                   onOpenLightbox={onOpenLightbox}
                   className="mb-1.5"
                 />

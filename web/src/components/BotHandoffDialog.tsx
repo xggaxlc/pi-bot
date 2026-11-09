@@ -527,7 +527,12 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                   </div>
                   <div className="rounded-2xl border border-zinc-200/80 bg-white p-3.5 shadow-2xs text-xs text-zinc-800 leading-relaxed min-w-0 break-words overflow-hidden space-y-2">
                     {entry.attachments && entry.attachments.length > 0 && (
-                      <AttachmentList attachments={entry.attachments} entryId={entry.id} />
+                      <AttachmentList
+                        attachments={entry.attachments}
+                        entryId={entry.id}
+                        conversationId={entry.conversationId}
+                        deletable={entry.role === 'bot-file'}
+                      />
                     )}
                     {hasText && (
                       <MessageRenderer

@@ -18,7 +18,7 @@ import {
   Server,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import type { BotConfig, BotTemplateSummary, CompactionPolicy, SecurityPayload, SecurityPolicy, SettingSpec, SettingsPayload } from '../types';
+import type { BotConfig, BotTemplateSummary, CompactionPolicy, SecurityPayload, SecurityPolicy, SettingSpec, SettingsPayload, UploadsUsagePayload } from '../types';
 import {
   SettingControl,
   displayValue,
@@ -78,6 +78,15 @@ const TABS: Array<{ id: TabId; label: string; icon: React.ComponentType<{ classN
 /** 上下文 tab 里单独摆放的两个键，其余同组项进「高级」。 */
 const PINNED_CONTEXT_KEYS = ['compaction.enabled', 'compaction.triggerTokens'];
 
+/** 占用展示（数据 tab）：与后端 `formatBytes` 同一个口径，只用来给人看。 */
+const formatUsageBytes = (bytes: number): string => {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 102.4) / 10} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${Math.round(bytes / (1024 * 102.4)) / 10} MB`;
+  return `${Math.round(bytes / (1024 * 1024 * 102.4)) / 10} GB`;
+};
+
 const modelKeyOf = (ref?: { provider: string; modelId: string } | null): string =>
   ref ? `${ref.provider}/${ref.modelId}` : '';
 
@@ -118,6 +127,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [uploadsUsage, setUploadsUsage] = useState<UploadsUsagePayload | null>(null);
+  const [uploadsUsageError, setUploadsUsageError] = useState('');
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
   // 只在打开时取一次兜底名单：把这个依赖放进 effect 会让 App 的轮询把用户正在改的草稿重置掉。
@@ -149,6 +160,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   }, []);
 
+  /** 数据 tab 的占用统计：只读，失败不影响设置本身能不能改。 */
+  const loadUploadsUsage = useCallback(async () => {
+    setUploadsUsageError('');
+    try {
+      setUploadsUsage(await api<UploadsUsagePayload>('/api/uploads/usage'));
+    } catch (err) {
+      setUploadsUsage(null);
+      setUploadsUsageError(err instanceof Error ? err.message : '读取附件占用失败');
+    }
+  }, []);
+
   const loadSecurity = useCallback(async () => {
     setSecurityLoading(true);
     setSecurityError('');
@@ -172,6 +194,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setSaved(false);
     void load();
     void loadSecurity();
+    void loadUploadsUsage();
     // 两个旁路数据各自失败都不该挡住设置页：Bot 列表退回到 props，模型窗口未知就只显示阈值。
     void api<BotConfig[]>('/api/bots')
       .then(setBots)
@@ -205,6 +228,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   );
   const limitSpecs = useMemo(() => (payload?.schema ?? []).filter((spec) => spec.group === 'limits'), [payload]);
   const generalSpecs = useMemo(() => (payload?.schema ?? []).filter((spec) => spec.group === 'general'), [payload]);
+  const dataSpecs = useMemo(() => (payload?.schema ?? []).filter((spec) => spec.group === 'data'), [payload]);
   const advancedContextSpecs = contextSpecs.filter((spec) => !PINNED_CONTEXT_KEYS.includes(spec.key));
 
   /** 表里出现的模型：已有覆盖的 + 各 Bot 正在用的，去重排序。 */
@@ -353,11 +377,48 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     />
   );
 
-  const placeholderTab = (label: string) => (
-    <div className="h-full min-h-[180px] flex flex-col items-center justify-center gap-1 text-center text-zinc-400 select-none">
-      <Info className="w-4 h-4" />
-      <span className="text-xs">{label}</span>
-      <span className="text-[11px]">即将上线</span>
+  /** 数据 tab：`uploads/` 的保留策略 + 当前占用（D116）。两个键都由服务端 schema 驱动，控件随 spec 来。 */
+  const renderDataTab = () => (
+    <div className="space-y-4">
+      <div>
+        <h3 className="font-medium text-zinc-800">附件存储</h3>
+        <p className="mt-1 text-[11px] text-zinc-400 leading-relaxed">
+          Bot 投递的文件和用户上传的附件都落在各自 Bot 的 uploads 目录。超过保留期、或总量超过配额的会被自动清理；
+          清理只删磁盘文件，聊天记录不改，只是不再显示已经不存在的附件。
+        </p>
+      </div>
+      <div className="space-y-4">{dataSpecs.map(renderSetting)}</div>
+      {dataSpecs.length === 0 && (
+        <p className="text-[11px] text-zinc-400">服务端没有 `data` 分组的设置项。</p>
+      )}
+      <div className="rounded-xl border border-zinc-200/80 bg-[#fafafa] px-3 py-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs text-zinc-600">当前占用</span>
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-medium text-zinc-800 tabular-nums" aria-label="uploads 当前占用">
+              {uploadsUsage ? formatUsageBytes(uploadsUsage.totalBytes) : uploadsUsageError ? '读取失败' : '读取中…'}
+            </span>
+            <button
+              type="button"
+              onClick={() => void loadUploadsUsage()}
+              className="text-[11px] text-zinc-500 hover:text-zinc-800 underline decoration-dotted"
+            >
+              刷新
+            </button>
+          </div>
+        </div>
+        {uploadsUsage && (
+          <p className="mt-1 text-[10.5px] text-zinc-400 leading-relaxed">
+            {uploadsUsage.totalFiles} 个文件 · 上限 {formatUsageBytes(uploadsUsage.quotaBytes)}（{uploadsUsage.quotaMb} MB）· 保留{' '}
+            {uploadsUsage.retentionDays} 天
+          </p>
+        )}
+        {uploadsUsageError && (
+          <p role="alert" className="mt-1 text-[11px] text-rose-600 leading-relaxed">
+            {uploadsUsageError}
+          </p>
+        )}
+      </div>
     </div>
   );
 
@@ -580,7 +641,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onRetry={() => void loadSecurity()}
                 />
               ) : tab === 'data' ? (
-                placeholderTab('数据管理')
+                renderDataTab()
               ) : (
                 <AboutTab />
               )}

@@ -97,6 +97,9 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 - 图片：客户端降采样到 2000px 内；**压完不比原图小就回退原图**；GIF 超限阻断不静默丢帧；服务端 sharp 兜底自动降采样至 2000px 盒内并剥离 EXIF 元数据。
 - 历史兼容：`findTaskForEntry` 里的 `#<id>` 正则为历史 `[任务 #x]` 消息保留，不要删。
 - **出站（Bot → 用户）投递文件走 `send_file`**（D113）：一次一个，只写当前会话，entry 是 `app.bot-file` 的**只显示** write。不要用 `storeAttachments` / `modelContent` 做出站（那是入站方向，图片会 base64 进上下文）；不要把原名当 storedName（`/api/bots/:id/uploads/:name` 无鉴权）；不要给非图片加预览。实现集中在 `src/outbound-files.ts`，新增类型先改那里的白名单与限额。
+- **`bots/<id>/uploads/` 只由三个地方动**（D115/D116）：`send_file` / 入站上传往里**写**、`DELETE /api/threads/:cid/entries/:eid/attachments/:idx` 按用户意图**删一个**（且只在该文件无人引用时删磁盘文件）、`UploadsGc`（`src/uploads-gc.ts`，启动后 2 分钟首次、之后每 24 小时）按保留期与配额**清理**。其他代码不要 unlink 这个目录里的东西，也不要把它当缓存目录。
+- **历史 entry 不可改写**：删除附件靠追加 `app.bot-file-removed` tombstone，过期清理靠"文件已不在"，两者都在**读取时**过滤（`live-view.ts` 的 `attachmentsFor`）。不要为了"让界面消失"去改 `data.attachments` —— durable 日志只追加，修改等于破坏重放。
+- **附件相关的渲染/判存走 `src/uploads-gc.ts` 的 `isStoredUploadPresent`（live-view 里由 `attachmentsFor` 统一调用）**：它按 Bot 缓存 uploads 目录（30s TTL，未命中才 `stat`）。删文件后必须 `invalidateUploadsIndex()`，否则界面会把已删的文件当成还在。
 
 ### 6.4 任务行（`BoardTask`）：要"执行会话"就走 `executionConversationId()`
 
@@ -134,6 +137,9 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 | **后台轮次号「先读后写」** | 同一助手消息里并行两次 `continue_in_background` → 两次都算第 1 轮 → 两个 worker 会话、`worker_conversation_id` 只记后一个 → 先建的那个终态后永远没有 `workerdone:` 事件，启动方会话一直「进行中」（生产实证：`tmw8nxrrl5vb` 的 10367/10384，D112） | 轮次号必须走 `db.claimWorkerRound()`（`UPDATE … RETURNING` 原子领取），**不要**写 `workerRounds() + 1`；`awaiting` 靠 `unannouncedWorkerRounds()` 按 `workerdone:` 幂等键审计+补发，不只看 `worker_round_submission` 一格；`postWorkerDone` 返回 false 时**不**记账（否则这次丢失永久化） |
 | **把 uploads 的文件名当成可信输入** | `/api/bots/:id/uploads/:name` **无鉴权**：把用户/模型提供的原文件名当 storedName，等于「知道 botId 就能猜 URL 下载工作区里的文件」 | 写向 uploads 的文件名一律随机（`src/outbound-files.ts` 的 `randomStoredName`）；非图片响应 `Content-Disposition: attachment` + `nosniff` |
 | **出站走 `storeAttachments`** | 图片被 base64 塞进模型上下文，一轮下来上下文爆掉，且 `uniqueName` 沿用原名 | 出站只用 `send_file`（`app.bot-file` 的只显示 write）；`modelContent` 仅用于入站 |
+| **删附件时直接改写 entry 的 `data.attachments`** | durable 的 `EntryRecord` 不可变、`submit()` 只追加，没有编辑 API；硬改 sqlite 会破坏重放，「历史可审计」这条底线没了 | 删除 = 追加 `app.bot-file-removed` tombstone；渲染侧过滤（D115）。GC 同理：只 unlink 文件，不改历史（D116） |
+| **删引用就顺手 unlink** | 同一个 storedName 可能被多条 entry（转发）或排队中的 InboxDoc 条目引用，删了另一条消息的图就坏了 | 删前扫一遍会话 + inbox 数引用（`scanAttachmentReferences`），只有 0 引用才 unlink；命中扫描上限按「有人引用」处理 |
+| **把 uploads 的大小当成无上限** | `send_file` + 入站上传只增不删：30 天记录 + 几张截图就能吃掉几 GB，用户不知道该清哪里 | 保留期 / 配额在全局设置（`uploads.retentionDays` / `uploads.quotaMb`，`group: 'data'`）；`UploadsGc` 每日跑一次；新增写 uploads 的路径不需要自己清理，但**不要**假设文件会永久存在（渲染必须过存在性检查） |
 
 
 ## 8. 工作流与提交节奏（v0.1.0 起全面升级为 PR 驱动）

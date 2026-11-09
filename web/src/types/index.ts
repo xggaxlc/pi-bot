@@ -244,8 +244,17 @@ export interface SettingsPayload {
   modelCompaction: Record<string, number>;
 }
 
-/** `GET /api/bots/:id/settings` / `PUT /api/bots/:id/settings` 的响应。 */
-export interface BotSettingsPayload {
+/** `GET /api/uploads/usage`：`bots/<id>/uploads` 的只读占用统（D116）。 */
+export interface UploadsUsagePayload {
+  bots: Array<{ botId: string; files: number; bytes: number }>;
+  totalFiles: number;
+  totalBytes: number;
+  quotaMb: number;
+  quotaBytes: number;
+  retentionDays: number;
+}
+
+/** `GET /api/bots/:id/settings` / `PUT /api/bots/:id/settings` 的响应。 */export interface BotSettingsPayload {
   schema: SettingSpec[];
   values: Record<string, SettingValue>;
   overrides: Record<string, number | boolean | string>;
