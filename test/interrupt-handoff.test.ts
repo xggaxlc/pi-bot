@@ -211,7 +211,82 @@ test('the stop button (abortThread) closes a withdrawn hand-off the same way', a
   const board = platform.db.getTask(taskId)!;
   assert.equal(board.status, 'failed', 'the other abort entry point must not leave it running either');
   assert.equal(board.progress, '用户打断：派发已被撤回，任务未执行');
+  // D42 visibility applies to both entry points: the stop button says what it dropped.
+  const notes = (await transcript()).filter((entry) => entry.kind === 'app.note' && entry.text.includes('用户打断'));
+  assert.ok(notes.length > 0, 'the stop button is visible in the chat, not silent');
+  assert.ok(
+    notes.some((entry) => entry.text.includes(`#${taskId}`)),
+    `the note names the task it dropped, got: ${notes.map((entry) => entry.text).join(' | ')}`,
+  );
   await clearRunning();
+});
+
+test('the stop button keeps the queued messages it never meant to stop (D118)', async () => {
+  const taskId = 'tstop-matrix';
+  platform.db.upsertTask(boardRow(taskId));
+
+  await fakeRunning();
+  await queueInput(`assign:${taskId}`, 'STOPHANDOFF-MARK 派发正文', 'app.bot-message', {
+    from: boss.id, to: worker.id, direction: 'request', taskId,
+  });
+  // The three that must survive: a finished task's reply, a `message_task` instruction, the user's own text.
+  await queueInput('report:tstop-reply', 'STOPREPLY-MARK 任务 #tstop-reply 完成', 'app.bot-message', {
+    from: worker.id, to: boss.id, direction: 'reply', taskId: 'tstop-reply',
+  });
+  await queueInput(null, 'STOPINSTRUCTION-MARK 再看一眼日志', 'app.bot-message', {
+    from: boss.id, to: worker.id, direction: 'request', taskId: 'tstop-other',
+  });
+  await queueInput(null, 'STOPUSER-MARK 用户排队的那句', 'app.chat', { author: 'user' });
+
+  await platform.abortThread(bossDmKey);
+
+  assert.equal(platform.db.getTask(taskId)!.status, 'failed', 'the hand-off is closed, not replayed');
+  const queued = await inboxTexts();
+  for (const marker of ['STOPREPLY-MARK', 'STOPINSTRUCTION-MARK', 'STOPUSER-MARK']) {
+    assert.ok(queued.some((text) => text.includes(marker)), `${marker} must survive the stop button`);
+  }
+  assert.equal(
+    queued.some((text) => text.includes('STOPHANDOFF-MARK')),
+    false,
+    'a hand-off is never replayed as plain text',
+  );
+  await clearRunning();
+});
+
+test('the stop button with nothing queued but a message never writes a note', async () => {
+  const notes = async () =>
+    (await transcript()).filter((entry) => entry.kind === 'app.note' && entry.text.includes('用户打断')).length;
+  const before = await notes();
+
+  await fakeRunning();
+  await queueInput('report:tstop-only', 'STOPONLY-MARK 只有一条回执', 'app.bot-message', {
+    from: worker.id, to: boss.id, direction: 'reply', taskId: 'tstop-only',
+  });
+  await platform.abortThread(bossDmKey);
+
+  assert.ok(
+    (await inboxTexts()).some((text) => text.includes('STOPONLY-MARK')),
+    'a queued reply is not a reason to claim anything was withdrawn',
+  );
+  assert.equal(await notes(), before, 'no note when no hand-off was withdrawn');
+  await clearRunning();
+});
+
+test('an idle stop button withdraws nothing at all', async () => {
+  // Queued while a run existed, then the run ends: the dm is idle with items still waiting. A stop pressed now
+  // must not act as an excuse to empty the queue (`Conversation.abort()` withdraws every queued input).
+  await fakeRunning();
+  await queueInput(null, 'IDLEKEEP-MARK 用户排队的文本', 'app.chat', { author: 'user' });
+  await clearRunning();
+  assert.equal((await platform.liveState(bossDmKey)).running, false, 'the dm is idle now');
+
+  await platform.abortThread(bossDmKey);
+
+  assert.ok(
+    (await inboxTexts()).some((text) => text.includes('IDLEKEEP-MARK')),
+    'an idle stop must not swallow what was queued',
+  );
+  await drainQueue();
 });
 
 test('only hand-offs are dropped: a reply, a message_task instruction and a send_message all come back', async () => {

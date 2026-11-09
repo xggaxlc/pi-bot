@@ -2171,3 +2171,23 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **后续（不在本单）**：`dispatchDepth` 仍读这张单槽。两个 assignment 交错时，从这条 DM 再 `assign_task` 可能用到被覆盖的 depth。热路径已经不是 `continue_in_background`。要修的话得让深度也走 D117 的解析，而不是把单槽换成数组。
 - **推翻了什么**：推翻「`driverTask(conversationId)` 是 `continue_in_background` 的身份」。没有推翻 D1/D3（任务仍在执行方 DM 里跑），没有推翻 D54/D112/D114 的 worker 轮次和多 worker 参数。
 - **回滚**：revert 本 PR。无配置、无表结构变更，不需要数据回滚。`tasks.runtime_task_id` 的查询是只读新代码，旧行照旧。
+
+### D118. 停止按钮只停当前回合：排队中的消息必须保活
+
+- **日期**：2026-11-09
+- **背景**：用户点聊天输入框的「停止生成」，把排队中的**一条同伴 Bot 完成回执**一起吞掉了（实测）。根因是 `abortThread`（停止按钮的唯一入口）直接调了底座的 `Conversation.abort()`，而它的语义是「**撤掉所有排队输入**，中止普通归属作用域，等它空闲」——不只是停当前回合。同一个文件里的 `sendUserMessage`（打断模式）早就补了「记下排队项 → abort → 把非派发项重投回去」，停止按钮这条路径当时漏了，于是排队消息（任务完成回执、`message_task` 指令、`send_message`、用户自己打的字）被静默丢弃，会话里连一句提示都没有。
+- **决定**：
+  1. **把恢复逻辑抽成一个方法**：`Platform.abortWithQueueRecovery(conversation, conversationId, { queued? })` → `{ interrupted, withdrawn }`。内部顺序固定：`liveState` 取「是否在跑」→ 快照队列 → 记录「只是排队中」的派发（`queuedHandoffs`）→ **只在真在跑时**才 `conversation.abort()` 并 `releaseApprovals`（等审批的工具永远不会空闲，撤回审批就是停它）→ `markInterruptedHandoffs` 把派发行的看板行标失败 → 逐项读回「确实被撤掉」的 submission。重投本身也抽成 `requeueWithdrawn(conversation, items, ctx)`：跳过派发（由看板行说明「撤回，任务未执行」），跳过空内容（只有图片的项已经在 `content` 里），其余按原 `mode`/`entry` 原样 `submit`。
+  2. **两条入口都走它**：`sendUserMessage`（打断）与 `abortThread`（停止按钮）。`interruptQueueItem`（队列里「立刻执行这一条」）原本是第三份复制，同样收敛到这两个方法，顺带修掉它那句 `live.running ? conversation.abort(ctx) : conversation.abort(ctx)`（两个分支完全一样，条件写死等于没条件）。
+  3. **队列顺序由调用方决定**：`sendUserMessage` 先提交新的打断文本、再把撤回项排在它后面（保持「用户最新的话先被处理」）；`abortThread` 只重投，没有新文本。`interruptQueueItem` 先把目标项提交为 `followUp`，其余跟在后面。
+  4. **空闲时不 abort**：`live.running` 为假就跳过 `abort()`（`Promise.resolve()`）。停止按钮在空闲的 DM 上按下去，不该成为「清空队列」的借口。
+  5. **与 D42 的关系**：D42 说的是「打断不能静默撤掉派发」——被撤的派发必须在会话里留一条 `app.note`（`noteInterruptedHandoffs`），看板行标 `failed` + 「用户打断：派发已被撤回，任务未执行」。D118 不推翻它，只补上 D42 没管的那一半：**除派发以外的排队项不是「该被撤回的东西」，它们只是排在后面**，必须重投。两条入口都保留 note。
+- **理由**：`Conversation.abort()` 是「清队列」级别的操作，但产品语义里「停止生成」是「当前这一轮别答了」。把两者的差集显式补回来，比给底座加一个「只停当前回合」的新 API 更小、更可控（不碰 `node_modules`、不影响别的调用点）。
+- **排查过、确认没漏的路径**（都已在代码注释里写明原因）：
+  - `cancel_task`：用 `abortSubmission`（按 request id 撤那一条派发）+ `abortTask`（任务级），**不用** `Conversation.abort()`。
+  - `message_task` 的 `interrupt` 模式：同样只 `abortSubmission` 撤自己那一条派发。
+  - assignment 超时：`submission.abort()`，只撤自己那条；注释明确写了「不要降级成会话级 abort，否则会杀掉用户自己的回合、撤掉共享 DM 里别的 Bot 的排队输入」。
+  - `interruptQueueItem`：本次已收敛（见 2）。
+- **成本与取舍**：`withdrawnQueuedItems` 对每个排队项各查一次 `harness.submission(id)`（`Tx` 没有按 id 读的接口）。队列长度是个位数，停止是低频人工动作，这个代价可以接受；换成批量查询要改底座。停止按钮现在会额外调 `releaseApprovals`（原先只有发送路径调），这是修正：等审批的工具在 abort 后不会自己空闲。
+- **回滚**：revert 本 PR。无表结构、无配置、无新 entry kind；`abortWithQueueRecovery` / `requeueWithdrawn` 是纯内部方法，回滚后行为退回「停止按钮吞掉排队消息」。
+- **测试**：`test/interrupt-handoff.test.ts` 新增 4 例（停止按钮矩阵 / 只有排队消息时不写 note / 空闲停止不清队列 / 停止按钮的 note 点名任务），既有 interrupt 矩阵与队列动作用例保持绿（同一文件 10 例 + `queue-actions` / `cancel-queued` / `board-abort-progress` 共 22 例）。
