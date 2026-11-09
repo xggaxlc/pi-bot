@@ -2347,6 +2347,6 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - **反向验证（真跑）**：把 `get()` 的缓存判断短路成 `false`（等于每次都 `check()`）→ 用例 ① 红（13 例里 6 红）；把 `errorTtlMs` 用成 `ttlMs` → 用例 ⑤ 红（13 例里 2 红）。还原后 30 例全绿。
   - **真实例实测（端口 3235，独立数据 `/home/ubuntu/pi-bot-wt-data/update-badge`，cwd 是 worktree，`git fetch` 真的跑）**：冷启动第一次 `0.735s`（`git rev-parse`+`fetch`+`log`），紧接着第二次 `0.001331s`（缓存），`?force=1` `0.654s`，`?refresh=1` `0.656s`，之后普通请求 `0.001149s`。**冷/热差 ≈ 550 倍**。
   - **真浏览器（jp-arm `/usr/bin/google-chrome` headless + CDP，用 `Fetch.fulfillRequest` 伪造接口响应）**：`hasUpdate:true` → 角标出现（6×6、`rgb(245,158,11)`、位于版本号按钮内）、点击后设置弹窗落在「关于」且出现「检查更新 / 发现可升级的新版本 / 落后远程 master 3 个提交」；`hasUpdate:false`、带 `error`、网络层直接失败三种情况角标都不出现，页面里也没有「已是最新」这类噪音文案；点关于页「检查更新」发出的请求是 `?force=1`；全程 0 次 alert/confirm。
-  - 门禁：`npm run typecheck`、`cd web && npx tsc --noEmit`、`npm test`（673 pass，基线 647）、`vite build --outDir /tmp/update-badge-build --emptyOutDir`。
+  - 门禁：`npm run typecheck`、`cd web && npx tsc --noEmit`、`npm test`（678 pass，基线 647，+31 新用例）、`vite build --outDir /tmp/update-badge-build --emptyOutDir`。
 - **别的调用方**：`/api/system/update-status` 只有前端两处在用（关于页首次加载 + 角标轮询），没有脚本/第三方依赖「无缓存」语义；CLI 的 `pi-bot update` 走 `src/cli/index.ts` 直接 `checkUpdate()`，不经过这个路由，因此不受影响（每次都真查）。升级入口 `POST /api/system/upgrade` 与缓存无关。
 - **回滚**：revert 本 PR，回到「每次请求都 `checkUpdate()`」＋「无角标」；`SettingsModal`/`App` 的 tab 修复一并回退（回退后版本号按钮又会打开通用 tab）。缓存只在内存里，没有需要清理的落盘状态。
