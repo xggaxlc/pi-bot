@@ -16,6 +16,14 @@ import { BotConfig, BoardTask, ThreadEntry, TaskStatus } from '../types';
 import { BotAvatarIcon } from './BotAvatarIcon';
 import { MessageRenderer } from './MessageRenderer';
 import { ToolExecutionCard } from './ToolExecutionCard';
+import {
+  describeSpecPanel,
+  describeTraceKind,
+  reconcileOptimistic,
+  resolveExecutionTarget,
+  selectExecutionView,
+  type OptimisticInstruction,
+} from '../lib/taskExecutionView';
 import { api } from '../lib/api';
 
 interface BotHandoffDialogProps {
@@ -161,7 +169,8 @@ const StatusBadge: React.FC<{ status: TaskStatus }> = ({ status }) => {
 };
 
 /**
- * 子 Agent 独立控制台（原 BotHandoffDialog 全面升级）
+ * 子 Agent 执行控制台：站在 **worker 视角** —— 只展示该执行 Bot 自己收到的首条指令（Spec）与其后的执行轨迹。
+ * 上级 Bot 的原始工单（`task.spec`）不在此窗口出现，也不会被当作空态填充物。
  */
 export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   open,
@@ -183,16 +192,22 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   const [sending, setSending] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [localInstructions, setLocalInstructions] = useState<Array<{ id: string; text: string; ts: number }>>([]);
+  const [localInstructions, setLocalInstructions] = useState<OptimisticInstruction[]>([]);
   const [specExpanded, setSpecExpanded] = useState(false);
+  /**
+   * worker 会话还没创建时，`conversationId` 的 thread kind 探针结果。`undefined` = 还没探到。
+   * 只有 `kind === 'task'`（任务线程）才算执行会话；`dm` 是执行 Bot 的主对话，不能读。
+   */
+  const [fallbackThreadKind, setFallbackThreadKind] = useState<string | null | undefined>(undefined);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const current = liveTask ?? task;
-  // 会话读取对齐 AGENTS.md §6.4：worker 会话优先，DM 兜底
-  const executionConvId = current?.workerConversationId || current?.conversationId || null;
-  const spec = (current?.spec ?? '').trim();
+  // 执行会话只看 worker 自己的会话（D54/D111）：`task.spec` 是上级工单，`conversationId` 是执行 Bot 的 dm，
+  // 两者都不是 worker 视角的素材，所以这里不再回落（见 resolveExecutionTarget）。
+  const target = resolveExecutionTarget(current, fallbackThreadKind);
+  const executionConvId = target.conversationId;
   const isActive = current?.status === 'running' || current?.status === 'queued';
 
   // 解析从属单实体主体（执行主体）
@@ -212,7 +227,32 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
     setActionError(null);
     setLocalInstructions([]);
     setSpecExpanded(false);
+    setFallbackThreadKind(undefined);
+    setLoading(false);
   }, [open, task?.id]);
+
+  // worker 未创建时探一次 `conversationId` 的 thread kind：`/api/threads/:cid` 的 `thread.kind` 是唯一
+  // 能区分「任务线程」与「执行 Bot 主 dm」的信息。也不为此多发请求：dm 直接当作未启动。
+  useEffect(() => {
+    if (!open || !current) return;
+    if ((current.workerConversationId ?? '').trim()) {
+      setFallbackThreadKind(null);
+      return;
+    }
+    const conversationId = (current.conversationId ?? '').trim();
+    if (!conversationId) return;
+    let cancelled = false;
+    api<{ thread?: { kind?: string } }>(`/api/threads/${encodeURIComponent(conversationId)}`)
+      .then((res) => {
+        if (!cancelled) setFallbackThreadKind(res?.thread?.kind ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) setFallbackThreadKind(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, current?.id, current?.workerConversationId, current?.conversationId]);
 
   // 拉取条目数据
   const fetchEntries = useCallback(async (convId: string, taskId: string) => {
@@ -222,6 +262,8 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
       );
       if (res?.entries) {
         setEntries(res.entries);
+        // 真实 entry 已到：撤掉对应的乐观卡片，别让同一条指示显示两遍。
+        setLocalInstructions((prev) => reconcileOptimistic(prev, res.entries));
       }
     } catch {
       // 容错忽略
@@ -261,7 +303,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
       void api<BoardTask>(`/api/tasks/${encodeURIComponent(task.id)}`)
         .then((updated) => {
           setLiveTask(updated);
-          const convId = updated?.workerConversationId || updated?.conversationId;
+          const convId = resolveExecutionTarget(updated, fallbackThreadKind).conversationId;
           if (convId) {
             void fetchEntries(convId, task.id);
           }
@@ -271,7 +313,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
     void fetchLatest();
     const timer = setInterval(fetchLatest, POLL_INTERVAL_MS);
     return () => clearInterval(timer);
-  }, [open, task?.id, status, fetchEntries]);
+  }, [open, task?.id, status, fetchEntries, fallbackThreadKind]);
 
   // 发送追加指示
   const handleSendInstruction = async () => {
@@ -338,31 +380,9 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
 
   if (!task || !current) return null;
 
-  // 过滤初始派发回显（初始 spec 已单独在顶部目标卡片渲染，避免重复）
-  const isHandoffEcho = (entry: ThreadEntry) =>
-    (entry.direction === 'request' || entry.role === 'user') &&
-    spec !== '' &&
-    entry.text.trim() === spec;
-
-  // 提炼执行流有效条目
-  const visibleEntries = entries.filter((entry) => {
-    if (isHandoffEcho(entry)) return false;
-    if (entry.role === 'tool') return true;
-    if (entry.role === 'assistant') {
-      const hasText = Boolean(entry.text?.trim());
-      const hasThinking = Boolean(showThinking && entry.thinking?.trim());
-      const hasAttachments = Boolean(entry.attachments && entry.attachments.length > 0);
-      const hasError = Boolean(entry.error);
-      return hasText || hasThinking || hasAttachments || hasError;
-    }
-    if (entry.role === 'bot-message') {
-      return Boolean(entry.text?.trim() || (entry.attachments && entry.attachments.length > 0));
-    }
-    if (entry.role === 'user') {
-      return Boolean(entry.text?.trim() || (entry.attachments && entry.attachments.length > 0));
-    }
-    return false;
-  });
+  // worker 视角切片：Spec = 实际收到的首条指令，轨迹从它之后开始（按位置排除，不做文本比较）。
+  const view = selectExecutionView(entries, { showThinking, showTools });
+  const specPanel = describeSpecPanel({ source: target.source, loading, spec: view.spec });
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -412,26 +432,29 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
             ref={scrollContainerRef}
             className="flex-1 overflow-y-auto overflow-x-hidden min-w-0 px-3.5 sm:px-6 py-4 space-y-4 bg-zinc-50/40"
           >
-            {/* 1. 初始执行目标卡片 (Spec) —— 绝不强行展示 PM 原始文本，只展示实际下发给该 Worker 的整理后 Spec */}
+            {/* 1. 初始执行目标卡片 (Spec) —— 内容就是该 worker 实际收到的首条指令；worker 没启动就只给空态，
+                   绝不拿上级 Bot 的原始工单填充（那会把上一级需求搬到 worker 视角里） */}
             <div className="rounded-2xl border border-zinc-200/90 bg-white p-4 shadow-2xs space-y-2 min-w-0 break-words">
               <div className="flex items-center justify-between text-xs min-w-0">
                 <div className="flex items-center gap-1.5 font-semibold text-zinc-700 min-w-0">
                   <Target className="w-4 h-4 text-emerald-600 shrink-0" />
                   <span className="truncate">执行目标 (Spec)</span>
                 </div>
-                <span className="text-[10.5px] text-zinc-400 shrink-0">{formatTime(current.createdAt)}</span>
+                {specPanel === 'spec' && (
+                  <span className="text-[10.5px] text-zinc-400 shrink-0">{formatTime(current.createdAt)}</span>
+                )}
               </div>
 
-              {spec ? (
+              {specPanel === 'spec' ? (
                 <div className="space-y-1 min-w-0">
                   <div
                     className={`text-xs text-zinc-700 leading-relaxed transition-all min-w-0 break-words overflow-hidden ${
                       specExpanded ? '' : 'line-clamp-6'
                     }`}
                   >
-                    <MessageRenderer content={spec} allBots={allBots} onSelectBot={onOpenBot} />
+                    <MessageRenderer content={view.spec} allBots={allBots} onSelectBot={onOpenBot} />
                   </div>
-                  {spec.length > 280 && (
+                  {view.spec.length > 280 && (
                     <button
                       type="button"
                       onClick={() => setSpecExpanded(!specExpanded)}
@@ -446,35 +469,36 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                     </button>
                   )}
                 </div>
+              ) : specPanel === 'waiting' ? (
+                <div className="flex items-center gap-2 py-1 text-xs text-zinc-400 min-w-0">
+                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                  <span className="min-w-0 break-words">等待执行启动</span>
+                </div>
+              ) : specPanel === 'loading' ? (
+                <div className="flex items-center gap-2 py-1 text-xs text-zinc-400 min-w-0">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  <span className="min-w-0 break-words">正在加载执行流轨迹…</span>
+                </div>
               ) : (
-                <div className="text-xs text-zinc-400 py-1">（执行目标内容为空）</div>
+                <div className="text-xs text-zinc-400 py-1">（本次执行未记录首条指令）</div>
               )}
             </div>
 
-            {/* 2. 正在执行中等待接单状态卡片 */}
-            {!executionConvId && current.status === 'queued' && (
+            {/* 2. 正在执行中等待接单状态卡片（worker 会话已存在、任务还在排队） */}
+            {executionConvId && current.status === 'queued' && (
               <div className="rounded-xl border border-amber-200/70 bg-amber-50/50 p-3 flex items-center gap-2.5 text-xs text-amber-800 min-w-0 break-words">
                 <Loader2 className="w-4 h-4 text-amber-600 animate-spin shrink-0" />
                 <span className="min-w-0 break-words">等待开始执行调度…</span>
               </div>
             )}
 
-            {/* 加载条目中提示 */}
-            {executionConvId && loading && visibleEntries.length === 0 && (
-              <div className="py-6 text-center text-xs text-zinc-400 flex items-center justify-center gap-2">
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-zinc-400 shrink-0" />
-                <span>正在加载执行流轨迹…</span>
-              </div>
-            )}
-
             {/* 3. 执行轨迹流：工具调用轨迹、思考折叠、中间回复与中途追加 */}
-            {visibleEntries
-              .filter((entry) => (showTools ? true : entry.role !== 'tool'))
-              .map((entry, index) => {
+            {view.trace.map((entry, index) => {
               const key = entry.id || `entry-${index}`;
+              const traceKind = describeTraceKind(entry);
 
               // A. 工具调用步骤折叠轨迹
-              if (entry.role === 'tool') {
+              if (traceKind === 'tool') {
                 return (
                   <div key={key} className="space-y-1 min-w-0">
                     <ToolExecutionCard
@@ -486,12 +510,8 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                 );
               }
 
-              // B. 中途追加的指示历史 (User 指令或追加的 request)
-              const isAddendumInstruction =
-                entry.role === 'user' ||
-                (entry.role === 'bot-message' && entry.direction === 'request');
-
-              if (isAddendumInstruction) {
+              // B. 中途追加的指示历史（首条指令已在 Spec 卡片，这里只剩第 2 条及之后的 request / 用户纠偏）
+              if (traceKind === 'addendum') {
                 return (
                   <div
                     key={key}

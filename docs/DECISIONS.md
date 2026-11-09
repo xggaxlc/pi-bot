@@ -2027,3 +2027,17 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **理由**：串号的观感错误比一次加载动画严重得多；失败静默是更糟的「看起来正常」。
 - **已知取舍**：切 Bot 期间 SSE 会断开再重连（多一个 `connected` 事件与一次 snapshot），话题列表也会短暂清空；重试按钮只在错误态出现，不提供自动重试。
 - **评估但未做**：两跳可以合并成一次 `GET /api/bots/:id/thread`（服务端 `openDmThread` 用与前端相同的 `kind === 'dm' && !archived` 过滤，无需后端改动），省一个 RTT；但该 GET 有写副作用（建线程 + `ensureMaxTurns`），把它变成切 Bot 的唯一入口属于语义变更，另行开单。
+
+### D111. 任务执行弹窗按 worker 视角展示：Spec = worker 实际收到的首条指令，不再回落读取执行方 dm
+
+- **背景**：`BotHandoffDialog` 把任务行的 `spec`（上级 Bot 的原始工单）当成 worker 的执行目标，同时用文本完全相等（`entry.text.trim() === spec`）去重首条指令。执行方派活前几乎总会重写 spec，所以这个相等判断永不命中：worker 实际收到的首条指令（任务 `#tmw8n5wxtq3x` 的 2038 字）被渲染成「中途追加」，而上游那份原始工单（1377 字）占了 Spec 卡片 —— 看起来像「派了一次又追加一次」，且把更上一级的需求泄漏进子 Agent 的执行窗口。
+- **决定**：
+  1. 弹窗口径固定为 **worker 执行窗口**：子 Agent 只知道「我的上级 Bot 给了我这些要求」。Spec 卡片 = 已加载 entries 里**第一条** `role === 'user'` 或 `role === 'bot-message' && direction === 'request'` 的 `text`；加载中沿用「正在加载执行流轨迹…」提示，不闪空态。
+  2. **删掉 `isHandoffEcho`**：首条指令按**位置**（transcript 顺序里第一个 instruction entry）排除，不再比较文本。第 2 条及之后的 request / user 输入照常渲染为「中途追加 / 纠偏指示」。
+  3. `task.spec` 在该弹窗里**不再出现**（含空态填充）。
+  4. **worker 未启动 = 空态**：`workerConversationId` 为空时不回落读 `conversationId`（那是执行方 dm，D1/D53），Spec 区显示「等待执行启动」，轨迹为空。`conversationId` 只在 `/api/threads/:cid` 报告 `thread.kind === 'task'`（任务线程）时才被当作执行会话。
+  5. 追加指示的乐观卡片改为**到货即撤**（`reconcileOptimistic`）：真实 entry 出现后按「已投递的同一段文本」删掉本地卡片。这里的文本比较是安全的 —— 比较的是操作者刚发出去的原文，不是被重写过的 spec。
+  6. 纯函数抽到 `web/src/lib/taskExecutionView.ts`（`resolveExecutionTarget` / `isInstructionEntry` / `selectExecutionView` / `describeSpecPanel` / `describeTraceKind` / `reconcileOptimistic`），单测 `test/worker-spec-view.test.ts`。
+- **理由**：worker 视角要求「看到的必须是它自己收到的」；文本相等既不可靠（spec 必被重写）又把责任放在内容上，位置判断是结构性的，内容怎么改写都不影响。
+- **已知取舍**：`assign_task` 直派任务用的是执行方 dm（`assignment.ts` 的 `open` 走 `ensureDmThread`），`workerConversationId` 为空 —— 这类任务在弹窗里会一直是「等待执行启动」，看不到 db 里那部分执行轨迹（生产 27 行任务里 6 行属于此类）。同时 `/api/threads/:cid` 的 `thread` 来自 `platform.listThreads()`，而它只筛 `kind === 'dm'`（D53：worker 线程不进侧边栏），所以 worker 会话在该接口恒为 `thread: undefined`、dm 恒为 `kind: 'dm'` —— `kind === 'task'` 这一支当前是惰性的，只为以后接口放开时仍然正确。真要覆盖直派任务，需要另立决策（dm 里按 `taskId` 收窄的区间其实只含该任务的收发），本次按「dm 不行」的口径不做。
+- **推翻了什么**：推翻「弹窗 Spec 卡片显示 `BoardTask.spec`」与「用文本比较过滤派发回显」两条旧实现；`AGENTS.md` §6.4 补一条前端**展示**例外（写路径与后端判定仍走 `executionConversationId()`）。
