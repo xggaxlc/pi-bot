@@ -16,7 +16,7 @@ export function createPlatformPlugin(services: PluginServices) {
     name: 'platform',
     description:
       'Platform management tool. Manage bots, groups, and inspect available models. Actions: ' +
-      '`bots.create` (create a new bot, optionally from template or with custom soul/group), ' +
+      '`bots.create` (create a new bot, optionally with explicit id [auto-generated if omitted], from template or with custom soul/group), ' +
       '`bots.update` (update an existing bot config, soul, or group with live reload), ' +
       '`groups.list` (list all bot groups), ' +
       '`groups.create` (create a new bot group), ' +
@@ -59,17 +59,21 @@ export function createPlatformPlugin(services: PluginServices) {
           };
         }
 
+        const id = args.id?.trim() || undefined;
+
         let bot;
         try {
           if (template) {
             bot = services.store.createBotFromTemplate(template, {
               name,
+              id,
               group: group ?? null,
               soul: args.soul,
             });
           } else {
             bot = services.store.createBot({
               name,
+              id,
               group: group ?? null,
               soul: args.soul,
             });
@@ -244,7 +248,7 @@ export function createPlatformPlugin(services: PluginServices) {
             type: 'text' as const,
             text:
               `未知操作 \`${args.action || '(空)'}\`。可用 actions:\n` +
-              `- \`bots.create\`: 创建智能体 (name, template?, soul?, group?)\n` +
+              `- \`bots.create\`: 创建智能体 (name, id?, template?, soul?, group?)\n` +
               `- \`bots.update\`: 更新智能体 (id, name?, soul?, group?)\n` +
               `- \`groups.list\`: 列出分组\n` +
               `- \`groups.create\`: 创建分组 (name)\n` +

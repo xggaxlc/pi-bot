@@ -34,6 +34,31 @@ export class TemplateNotFoundError extends Error {
   }
 }
 
+export class BotIdInvalidError extends Error {
+  constructor(readonly botId: string) {
+    super(`Bot ID「${botId}」不合法：只允许小写字母、数字、连字符，且以字母或数字开头，长度 1-40 字符`);
+    this.name = 'BotIdInvalidError';
+  }
+}
+
+export class BotIdExistsError extends Error {
+  constructor(readonly botId: string) {
+    super(`Bot ID「${botId}」已被占用`);
+    this.name = 'BotIdExistsError';
+  }
+}
+
+const BOT_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+
+export function assertBotIdAvailable(id: string, taken: Set<string>): void {
+  if (!BOT_ID_RE.test(id)) {
+    throw new BotIdInvalidError(id);
+  }
+  if (taken.has(id) || fs.existsSync(botDir(id))) {
+    throw new BotIdExistsError(id);
+  }
+}
+
 const BOT_FIELDS = ['id', 'name', 'title', 'avatar', 'model', 'thinkingLevel', 'group', 'workspace', 'plugins', 'security', 'approvalMode', 'overrides', 'maxDepth', 'pinned', 'createdAt', 'updatedAt'];
 
 function slug(value: string, prefix = 'bot'): string {
@@ -209,8 +234,14 @@ export class DomainStore {
     id?: string;
   }): BotConfig {
     const taken = new Set(this.readBotIds());
-    const base = input.id ? slug(input.id, 'bot') : slug(input.name, 'bot');
-    const id = uniqueId(base, taken);
+    let id: string;
+    if (input.id !== undefined) {
+      assertBotIdAvailable(input.id, taken);
+      id = input.id;
+    } else {
+      const base = slug(input.name, 'bot');
+      id = uniqueId(base, taken);
+    }
     const bot: BotConfig = {
       id,
       name: input.name,
@@ -243,15 +274,22 @@ export class DomainStore {
       workspace?: string | null;
       avatar?: BotConfig['avatar'];
       soul?: string;
+      id?: string;
     } = {},
   ): BotConfig {
     validateTemplateId(templateId);
     const template = this.getTemplate(templateId);
     if (!template) throw new TemplateNotFoundError(templateId);
     const taken = new Set(this.readBotIds());
-    const prefix = slug(template.id, 'bot');
-    const base = options.name ? slug(options.name, prefix) : prefix;
-    const id = uniqueId(base, taken);
+    let id: string;
+    if (options.id !== undefined) {
+      assertBotIdAvailable(options.id, taken);
+      id = options.id;
+    } else {
+      const prefix = slug(template.id, 'bot');
+      const base = options.name ? slug(options.name, prefix) : prefix;
+      id = uniqueId(base, taken);
+    }
     const bot: BotConfig = {
       id,
       name: options.name ?? template.name,
