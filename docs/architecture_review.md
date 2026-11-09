@@ -26,17 +26,17 @@
 
 | # | 问题 | 位置 | 影响 |
 |---|---|---|---|
-| P0 | 同一个 Bot 的用户对话和后台任务**共用一个 session**，Bot 忙时再 `prompt()` 会直接抛错（pi 文档：*throws if streaming and no streamingBehavior*） | [agent-team.ts:L113-L121](file:///Users/duwei/MyProject/pi-bot/src/agent-team.ts#L113-L121), [L290](file:///Users/duwei/MyProject/pi-bot/src/agent-team.ts#L290), [L420](file:///Users/duwei/MyProject/pi-bot/src/agent-team.ts#L420) | PM 连派两个任务给 Dev、或你在 Dev 干活时找它说话 → 报错/错乱 |
-| P0 | 任务完成报告只存进 `messages.json` 和推给前端，**没有投递进 PM 的会话** | [agent-team.ts:L434-L458](file:///Users/duwei/MyProject/pi-bot/src/agent-team.ts#L434-L458) | PM 根本不知道 Dev 干完了，"统筹汇报"无从谈起 |
-| P0 | 没有 `cancel / steer / update` 能力；任务开始后只能等它跑完 | [tools/index.ts:L224-L259](file:///Users/duwei/MyProject/pi-bot/src/tools/index.ts#L224-L259) | 正是你吐槽 Hermes 的那个体验 |
-| P1 | `delegate_task` 目标被硬编码成 `dev`/`tester` 二选一 | [tools/index.ts:L242](file:///Users/duwei/MyProject/pi-bot/src/tools/index.ts#L242) | VPS、小主机、安全审计员永远收不到任务 |
-| P1 | sessionKey 包含 `modelId + thinkingLevel`，换模型 = 新会话 | [agent-team.ts:L113](file:///Users/duwei/MyProject/pi-bot/src/agent-team.ts#L113) | 临时切模型后上下文"失忆" |
-| P1 | HTTP `POST /messages` 同步 `await` 整个 Agent 运行 | [server.ts:L144](file:///Users/duwei/MyProject/pi-bot/src/server.ts#L144) | 长任务时请求挂几分钟，超时/重复提交 |
-| P1 | 任务状态在内存 `runningTasks` 里，重启即丢；JSON 整文件重写 | [agent-team.ts:L27](file:///Users/duwei/MyProject/pi-bot/src/agent-team.ts#L27), `storage.ts` | 不可恢复、并发写有风险 |
-| P2 | 工具是 if 链硬编码，没有插件概念 | [agent-team.ts:L126-L161](file:///Users/duwei/MyProject/pi-bot/src/agent-team.ts#L126-L161) | 加一个工具要改 coordinator |
-| P2 | `resolveSafePath` 实际不限制（绝对路径、`..` 都放行），README 却宣称"严格锁定" | [tools/index.ts:L10-L12](file:///Users/duwei/MyProject/pi-bot/src/tools/index.ts#L10-L12) | 文档与实现不符，安全错觉 |
-| P2 | `web_search` 是假数据桩 | [tools/index.ts:L201-L222](file:///Users/duwei/MyProject/pi-bot/src/tools/index.ts#L201-L222) | Bot 会基于假结果胡说 |
-| P2 | 模型选择里写死了 magpie/deepseek/GLM 启发式 | [model-runtime.ts:L58-L95](file:///Users/duwei/MyProject/pi-bot/src/model-runtime.ts#L58-L95) | 换环境就失效 |
+| P0 | 同一个 Bot 的用户对话和后台任务**共用一个 session**，Bot 忙时再 `prompt()` 会直接抛错（pi 文档：*throws if streaming and no streamingBehavior*） | agent-team.ts:L113-L121, L290, L420 | PM 连派两个任务给 Dev、或你在 Dev 干活时找它说话 → 报错/错乱 |
+| P0 | 任务完成报告只存进 `messages.json` 和推给前端，**没有投递进 PM 的会话** | agent-team.ts:L434-L458 | PM 根本不知道 Dev 干完了，"统筹汇报"无从谈起 |
+| P0 | 没有 `cancel / steer / update` 能力；任务开始后只能等它跑完 | tools/index.ts:L224-L259 | 正是你吐槽 Hermes 的那个体验 |
+| P1 | `delegate_task` 目标被硬编码成 `dev`/`tester` 二选一 | tools/index.ts:L242 | VPS、小主机、安全审计员永远收不到任务 |
+| P1 | sessionKey 包含 `modelId + thinkingLevel`，换模型 = 新会话 | agent-team.ts:L113 | 临时切模型后上下文"失忆" |
+| P1 | HTTP `POST /messages` 同步 `await` 整个 Agent 运行 | server.ts:L144 | 长任务时请求挂几分钟，超时/重复提交 |
+| P1 | 任务状态在内存 `runningTasks` 里，重启即丢；JSON 整文件重写 | agent-team.ts:L27, `storage.ts` | 不可恢复、并发写有风险 |
+| P2 | 工具是 if 链硬编码，没有插件概念 | agent-team.ts:L126-L161 | 加一个工具要改 coordinator |
+| P2 | `resolveSafePath` 实际不限制（绝对路径、`..` 都放行），README 却宣称"严格锁定" | tools/index.ts:L10-L12 | 文档与实现不符，安全错觉 |
+| P2 | `web_search` 是假数据桩 | tools/index.ts:L201-L222 | Bot 会基于假结果胡说 |
+| P2 | 模型选择里写死了 magpie/deepseek/GLM 启发式 | model-runtime.ts:L58-L95 | 换环境就失效 |
 
 ---
 

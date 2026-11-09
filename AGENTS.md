@@ -28,7 +28,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 ## 3. 红线（违反会直接让用户失联）
 
-0. **生产目录只读**：生产实例跑在本机 Linux 的 `/home/duwei/pi-bot`，由 systemd 用户级 `pi-bot.service` 托管（`node --import tsx src/server.ts`，**无 watch**），端口 3210，数据 `PI_BOT_DATA=/home/duwei/.pi-bot`。**不要在生产目录改代码、跑 `build:web`、`npm install`、git commit** —— 它必须保持 `git status` 干净，否则 `pi-bot update` 的 `merge --ff-only` 会失败、发布通道被堵死。开发一律在 jp-arm 的 `/home/ubuntu/pi-bot-dev`（见 `docs/dev-workflow.md`）。
+0. **生产目录只读**：生产实例跑在本机 Linux 的 `~/pi-bot`，由 systemd 用户级 `pi-bot.service` 托管（`node --import tsx src/server.ts`，**无 watch**），端口 3210，数据 `PI_BOT_DATA=$HOME/.pi-bot`。**不要在生产目录改代码、跑 `build:web`、`npm install`、git commit** —— 它必须保持 `git status` 干净，否则 `pi-bot update` 的 `merge --ff-only` 会失败、发布通道被堵死。开发一律在开发机的 `/home/ubuntu/pi-bot-dev`（见 `docs/dev-workflow.md`）。
    让改动生效的方式：提交 + push → 在 live 目录 `git pull` → `npm run build:web` → 重启 live。
 
 1. **不要碰正在运行的 `localhost:3210` 实例**：不 kill、不重启、不改它的数据目录。
@@ -36,7 +36,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 3. **不要读工作区外的文件**（尤其 `/tmp` 下的截图）：在开放模式下虽已彻底免审批放行，但在非开放模式下会触发 `fs.read.outside` 审批，超时即 expired。临时文件放仓库内 `scratch/`，或只输出数字不回读图片。
 4. 不要 `git push --force`、不要 `git reset --hard`、不要 `git clean -fd`（会删掉别人的临时文件）。
 5. **绝对禁止私自连接用户 `~/.ssh/config` 里的任何主机**：用户的 SSH 配置包含线上真实生产服务器，千万不要碰！自动化测试与研发一律采用本地 Mock、离线参数校验与 known_hosts 隔离测试，严禁向外部主机发起未授权的真实 SSH 连接。
-6. **绝对禁止私自或主动更新/重启远程机器（如 dw-mini 等）上的代码与服务**：远端机器部署有用户正在执行关键业务与日常作业的真实 Bot。用户明确规定：远端机器（如 dw-mini）的代码与服务更新由用户自己在远端手动点击更新，除非用户在会话中明确给出指令要求更新该机器，否则任何情况下智能体都绝对禁止擅自执行 `git pull`、`npm run build`、`systemctl restart` 等更新或重启操作。
+6. **绝对禁止私自或主动更新/重启远程机器（如生产机等）上的代码与服务**：远端机器部署有用户正在执行关键业务与日常作业的真实 Bot。用户明确规定：远端机器（如生产机）的代码与服务更新由用户自己在远端手动点击更新，除非用户在会话中明确给出指令要求更新该机器，否则任何情况下智能体都绝对禁止擅自执行 `git pull`、`npm run build`、`systemctl restart` 等更新或重启操作。
 
 
 ## 4. 任务颗粒度
@@ -129,8 +129,8 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 | **出站搜索不带浏览器 UA** | DDG 直接回 202 空页，搜索看起来「没结果」 | 一律带浏览器 UA；`202` 优先按拦截处理，别当成「没有结果」 |
 | **消息没有 `data.at` 时用读取时刻补 `ts`** | 时间线乱序、翻页抖动、同一会话两次读取顺序不同 | 缺 `at` → `ts = 0`；排序与游标一律用 `seq`，**不许**用 `Date.now()` 回填 |
 | **`npm install` 刷脏 lockfile** | npm 11 把两个 `package-lock.json` 顶层的 `"version"` 从 `1.0.0` 刷成 `package.json` 的版本号 → 工作区变脏 → 生产目录 `pi-bot update` 的 `merge --ff-only` 直接失败 | 装依赖一律 `npm ci`（实测不改 lock）；只有增删依赖才用 `npm install <pkg>` 并提交 lock；bump 版本时顺手对齐两个 lock 的 `"version"` |
-| **共用工作区里跑依赖安装** | `npm ci` 会删/重建整个 `node_modules`，同一台机上正在跑的 `npm test` 立刻 `Cannot find module` 批量全红（实际踩过：jp-arm 上 444 tests 跑到一半被打断） | 装依赖前先确认没人在这台机的工作区跑测试；能开 worktree 就在自己 worktree 里装。被干扰的中断不计 FAIL，但必须避开窗口重跑确认 |
-| **在生产目录里开发** | 生产目录出现未提交改动 → `pi-bot update` 的 ff-only merge 失败、发布通道被堵 | 开发只在 jp-arm 的 `/home/ubuntu/pi-bot-dev` 做；生产目录 `/home/duwei/pi-bot` 只读，`git status` 必须干净 |
+| **共用工作区里跑依赖安装** | `npm ci` 会删/重建整个 `node_modules`，同一台机上正在跑的 `npm test` 立刻 `Cannot find module` 批量全红（实际踩过：开发机上 444 tests 跑到一半被打断） | 装依赖前先确认没人在这台机的工作区跑测试；能开 worktree 就在自己 worktree 里装。被干扰的中断不计 FAIL，但必须避开窗口重跑确认 |
+| **在生产目录里开发** | 生产目录出现未提交改动 → `pi-bot update` 的 ff-only merge 失败、发布通道被堵 | 开发只在开发机的 `/home/ubuntu/pi-bot-dev` 做；生产目录 `~/pi-bot` 只读，`git status` 必须干净 |
 | **后台轮次号「先读后写」** | 同一助手消息里并行两次 `continue_in_background` → 两次都算第 1 轮 → 两个 worker 会话、`worker_conversation_id` 只记后一个 → 先建的那个终态后永远没有 `workerdone:` 事件，启动方会话一直「进行中」（生产实证：`tmw8nxrrl5vb` 的 10367/10384，D112） | 轮次号必须走 `db.claimWorkerRound()`（`UPDATE … RETURNING` 原子领取），**不要**写 `workerRounds() + 1`；`awaiting` 靠 `unannouncedWorkerRounds()` 按 `workerdone:` 幂等键审计+补发，不只看 `worker_round_submission` 一格；`postWorkerDone` 返回 false 时**不**记账（否则这次丢失永久化） |
 | **把 uploads 的文件名当成可信输入** | `/api/bots/:id/uploads/:name` **无鉴权**：把用户/模型提供的原文件名当 storedName，等于「知道 botId 就能猜 URL 下载工作区里的文件」 | 写向 uploads 的文件名一律随机（`src/outbound-files.ts` 的 `randomStoredName`）；非图片响应 `Content-Disposition: attachment` + `nosniff` |
 | **出站走 `storeAttachments`** | 图片被 base64 塞进模型上下文，一轮下来上下文爆掉，且 `uniqueName` 沿用原名 | 出站只用 `send_file`（`app.bot-file` 的只显示 write）；`modelContent` 仅用于入站 |

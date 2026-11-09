@@ -1734,7 +1734,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 ## D95 · 2026-11-08 · 系统 Commit 根目录智能锚定、关于状态机解耦、厂商模型接口自动探测与移动端排版重构
 
 ### 背景
-用户在远程机器 `dw-mini`（非源码 Git 目录或从 HOME 目录启动）上发现：
+用户在远程机器 `生产机`（非源码 Git 目录或从 HOME 目录启动）上发现：
 1. 关于页面 Commit 显示为 `unknown`，且当更新失败时界面被反向计算成「发现可升级的新版本（新提交: unknown，落后 0 个提交）」；
 2. 模型选择器给所有普通模型错误地渲染了向下的折叠展开箭头，点开后误报黄色「不支持 Low」警告且只显示单个 `[Off]` 药丸；
 3. 自定义模型配置（如 Magpie）需要手动填写上下文大小与勾选深度思考模型；
@@ -1985,17 +1985,17 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 ## 2026-11-09
 
-### D107. 删除主 Bot 功能；置顶改存服务端；开发与发布流程迁到 jp-arm + `pi-bot update`
+### D107. 删除主 Bot 功能；置顶改存服务端；开发与发布流程迁到开发机+ `pi-bot update`
 
 - **背景**：
   1. 用户判断侧边栏「设置为主 Bot」（`bot.primary` + 顶部星标焦点区）没有实际价值，要求移除。
   2. 现有 pin 只覆盖「分组」，且只存浏览器 `localStorage`（`pibot:pinned_group_ids`），换浏览器/换设备即丢；用户要求未分组 Bot 也能 pin，且状态必须跨端一致。
-  3. 开发此前直接在生产目录 `/home/duwei/pi-bot` 进行：改代码不影响运行中进程（无 watch），但会弄脏工作区，使 `pi-bot update` 的 `git merge --ff-only` 失败、堵死发布通道；在生产目录跑 `npm run build:web` 会因 `emptyOutDir` 清空 `public/`，用户刷新即白屏。
+  3. 开发此前直接在生产目录 `~/pi-bot` 进行：改代码不影响运行中进程（无 watch），但会弄脏工作区，使 `pi-bot update` 的 `git merge --ff-only` 失败、堵死发布通道；在生产目录跑 `npm run build:web` 会因 `emptyOutDir` 清空 `public/`，用户刷新即白屏。
 - **决定**：
   1. **删除主 Bot 功能**：删 `SETTINGS` 里的 `bot.primary`、侧边栏顶部焦点区与菜单项、设置页渲染分支，以及 `test/primary-bot.test.ts`。老 `settings.yaml` 残留的 `bot.primary` 静默忽略——不迁移、不删除、不写回、不告警；`writeGlobalSettings` 遇未知 key 跳过而不是抛错（老前端页面仍可能提交该字段）。
   2. **置顶持久化到服务端**：`BotConfig` / `BotGroup` 增加 `pinned?: boolean`，分别落 `bot.yaml` / `groups.yaml`；`PATCH /api/bots/:id`、`PATCH /api/groups/:id` 接受 `pinned`；读取严格 `=== true`，脏值（`"true"`、`1`）视为未置顶且不抛错；只写 `true`，取消置顶删除字段而不是写 `false`。侧边栏最顶层新增「置顶」区，所有 Bot（含未分组）都可置顶，原位置不重复显示。
   3. **`localStorage` 里的旧 pin 直接放弃**：`pibot:pinned_group_ids` 的读写代码整体删除，不迁移、不兜底（用户明确「前端存的没读就行了」）。
-  4. **开发工作区迁到 jp-arm**（`/home/ubuntu/pi-bot-dev`，独立数据 `/home/ubuntu/pi-bot-dev-data`，端口 3211），生产目录降级为只读；构建验证一律 `--outDir /tmp/...`。
+  4. **开发工作区迁到 开发机**（`/home/ubuntu/pi-bot-dev`，独立数据 `/home/ubuntu/pi-bot-dev-data`，端口 3211），生产目录降级为只读；构建验证一律 `--outDir /tmp/...`。
   5. **发布只走 `pi-bot update`**（ff-only → typecheck → build:web → 重启 → `/health` 探活 30s，不自动回滚）；`scripts/release.sh` 是 macOS launchd 时代脚本（`launchctl kickstart` + `pi-bot-master-run` worktree），Linux + systemd 生产不适用。
   6. **依赖安装一律 `npm ci`**：npm 11 的 `npm install` 会把两个 `package-lock.json` 顶层 `version` 从 `1.0.0` 刷成 `package.json` 版本，弄脏工作区进而堵死 ff-only 发布；`npm ci` 实测不改 lock。bump 版本时顺手对齐两个 lock 的 `version`。
 - **理由**：主 Bot 的「常驻顶部」价值可以完全由用户自选的置顶替代，且少一个全局单值设置；pin 是用户偏好，跨设备一致性比「零后端改动」更重要，而 `bot.yaml` / `groups.yaml` 本来就在服务端；开发与生产同目录的风险（白屏、发布通道堵死）远大于便利。

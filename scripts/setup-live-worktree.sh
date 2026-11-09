@@ -36,7 +36,7 @@ LOG_PATH="$HOME/Library/Logs/pibot-live.log"
 LIVE_PORT=3210
 # launchd gives agents a minimal PATH. node_modules/.bin/tsx is a `#!/usr/bin/env node` shebang
 # script, so node must be resolvable — keep the asdf shim dir (asdf-managed node) first.
-LAUNCHD_PATH="/Users/duwei/.asdf/shims:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+LAUNCHD_PATH="$HOME/.asdf/shims:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 info() { printf '    %s\n' "$*"; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
