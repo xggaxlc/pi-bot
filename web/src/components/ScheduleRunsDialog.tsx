@@ -375,7 +375,12 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
                                 className="rounded-xl border border-zinc-200 bg-white p-3 text-xs text-zinc-900 shadow-2xs space-y-2"
                               >
                                 <div className="text-[10px] font-medium text-zinc-400">投递文件</div>
-                                <AttachmentList attachments={entry.attachments ?? []} entryId={entry.id} />
+                                <AttachmentList
+                                  attachments={entry.attachments ?? []}
+                                  entryId={entry.id}
+                                  conversationId={entry.conversationId}
+                                  deletable={entry.role === 'bot-file'}
+                                />
                                 {entry.text?.trim() && (
                                   <div className="whitespace-pre-wrap break-words leading-relaxed text-zinc-700">
                                     {entry.text}

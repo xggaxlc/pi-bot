@@ -7,18 +7,23 @@ import type { Conversation, ConversationId, ConversationView, Cursor, EntryId, E
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { PATHS, ensureDir } from '../config.js';
-import { ATTACHMENT_GUIDE_TEXT, ATTACHMENT_NOTE_MARK, displayMessage, modelContent, storeAttachments } from '../attachments.js';
+import { ATTACHMENT_GUIDE_TEXT, ATTACHMENT_NOTE_MARK, displayMessage, modelContent, resolveUpload, storeAttachments } from '../attachments.js';
 import type { IncomingFile, UserContent } from '../attachments.js';
 import {
+  BOT_FILE_REMOVED_KIND,
   OutboundFileError,
   auditDetail,
+  botFileRemovedSubmission,
   botFileSubmission,
   describeDelivery,
+  parseBotFileRemoved,
   prepareOutboundFile,
   removeQuietly,
   roundUsage,
 } from '../outbound-files.js';
 import type { OutboundCode, OutboundDelivery, RoundUsage } from '../outbound-files.js';
+import { UploadsGc, invalidateUploadsIndex, parseUploadUrl, uploadsUsage } from '../uploads-gc.js';
+import type { UploadsGcResult, UploadsUsage } from '../uploads-gc.js';
 import { BotDb } from '../db.js';
 import type { ApprovalRequest } from '../db.js';
 import { DomainStore } from '../domain/store.js';
@@ -123,6 +128,35 @@ const UNREAD_SCAN_PAGES = 2;
 const SEND_FILE_ROUND_SCAN_PAGE = 100;
 const SEND_FILE_ROUND_SCAN_PAGES = 5;
 
+/**
+ * Deletion's reference scan (D115): a page of entries at a time, newest first, capped like every other unbounded
+ * scan in this file. 50 × 200 = 10,000 entries is far above the longest real conversation and still a few
+ * hundred milliseconds of sqlite reading; a conversation longer than that loses *only* the ability to prove a
+ * file is unreferenced, i.e. it keeps the file (the safe direction).
+ */
+const ATTACHMENT_SCAN_PAGE = 200;
+const ATTACHMENT_SCAN_PAGES = 50;
+
+/** Why a delete of one attachment ended. `ok: false` always carries a Chinese `message` for the UI. */
+export interface DeleteAttachmentResult {
+  ok: boolean;
+  code?:
+    | 'conversation_not_found'
+    | 'entry_not_found'
+    | 'not_a_bot_file'
+    | 'no_attachments'
+    | 'index_out_of_range'
+    | 'foreign_attachment'
+    | 'write_failed';
+  message?: string;
+  /** This exact attachment had already been removed (repeat delete, stale UI): success, nothing written. */
+  alreadyRemoved?: boolean;
+  /** The stored file itself was unlinked. `false` when another entry/queued input still references it. */
+  fileDeleted?: boolean;
+  /** How many other references kept a shared file alive. */
+  otherReferences?: number;
+}
+
 /** `historyPage` bounds: the read-back view pages in small chunks (PRD §14.6 M5). */
 export const HISTORY_PAGE_DEFAULT = 50;
 export const HISTORY_PAGE_MAX = 200;
@@ -210,6 +244,8 @@ export class Platform {
   private readonly migrations: ReturnType<typeof createMigrations>;
   private readonly approvals: ReturnType<typeof createApprovals>;
   private services!: PluginServices;
+  /** Retention + quota sweep over `bots/<id>/uploads/` (D116). Started last, stopped first. */
+  private uploadsGc: UploadsGc | null = null;
 
   async scanEnvironmentHostKey(envId: string): Promise<{ lines: string[]; fingerprints: string[] }> {
     const env = getEnvironment(envId);
@@ -551,6 +587,9 @@ export class Platform {
     // locked table cannot keep the platform from starting — the same rule the reconciliation above follows.
     await this.applyRetention();
     this.scheduler.start();
+    // Housekeeping again, but on a clock instead of once per boot: a long-running server would otherwise
+    // never expire anything. `UploadsGc.runOnce` never throws, so this cannot take the service down.
+    this.startUploadsGc();
 
     this.harness.closed.then((end) => {
       if (end.kind !== 'failed') return;
@@ -568,6 +607,7 @@ export class Platform {
   async stop(): Promise<void> {
     this.environmentsPool.closeAll();
     this.scheduler.stop();
+    this.uploadsGc?.stop();
     for (const subscription of this.subscriptions.values()) subscription.stop();
     this.subscriptions.clear();
     this.live.clearContextTokens();
@@ -1380,6 +1420,10 @@ export class Platform {
       if (this.countDisplayable(newestFirst) >= limit) break;
     }
 
+    // Warm the deletion index **before** mapping (D115): a tombstone (`app.bot-file-removed`) is appended after the
+    // entry it removes, so mapping in display order on a cold process would render the deleted attachment once
+    // before the tombstone was ever read. Two passes over an in-memory array, no extra IO.
+    this.live.warmAttachmentTombstones(newestFirst);
     const entries = newestFirst
       .reverse()
       .map((record) => this.toThreadEntry(record))
@@ -1432,6 +1476,9 @@ export class Platform {
     // the next request belongs to this task. A dm can be long, so pages are capped rather than unbounded.
     for (let page = 0; page < TRANSCRIPT_MAX_PAGES; page += 1) {
       const chunk = await conversation.entries({ order: 'ascending' }, TRANSCRIPT_PAGE, cursor, ctx);
+      // A deletion lands later in the same interval: warm it before mapping, or a cold process shows the
+      // deleted attachment for this read (see `warmAttachmentTombstones`).
+      this.live.warmAttachmentTombstones(chunk.items);
       for (const record of chunk.items) {
         const data = (record.data ?? {}) as { taskId?: string; direction?: string; author?: string };
         const isRequest = record.kind === 'app.bot-message' && data.direction === 'request';
@@ -1505,6 +1552,7 @@ export class Platform {
     const chronological = order === 'descending' ? [...records].reverse() : [...records];
     const oldest = chronological[0];
     const newest = chronological[chronological.length - 1];
+    this.live.warmAttachmentTombstones(records);
     return {
       ok: true,
       page: {
@@ -2094,6 +2142,216 @@ export class Platform {
       `send_file bot=${bot.id} conversation=${input.conversationId} ${auditDetail({ code: 'ok', ext: delivery.ext, bytes: delivery.bytes, displayName: delivery.displayName })}`,
     );
     return { ok: true, code: 'ok', message: describeDelivery(delivery) };
+  }
+
+  /**
+   * Delete one attachment of one `send_file` delivery (D115).
+   *
+   * The transcript is append-only, so "delete" is two facts: a tombstone entry (`app.bot-file-removed`) that
+   * readers filter on, and — when nothing else points at it — the physical file going away. The delivery entry
+   * itself is never edited: readers consult the tombstone, and replaying the log rebuilds the same view.
+   *
+   * Ordering matters:
+   * 1. validate everything (conversation, bot ownership, entry kind, index, URL) before writing anything;
+   * 2. scan the conversation once to learn both "already removed?" and "who else references this file?";
+   * 3. append the tombstone (the durable half);
+   * 4. unlink only when the scan found no other reference — a forwarded message keeps its copy.
+   *
+   * The scan is the expensive part and it is bounded; see `ATTACHMENT_SCAN_PAGES`.
+   */
+  async deleteAttachment(input: {
+    conversationId: string;
+    entryId: string;
+    index: number;
+  }): Promise<DeleteAttachmentResult> {
+    const conversationId = String(conversationIdOf(input.conversationId));
+    const cid = conversationIdOf(conversationId);
+    const conversation = await this.harness.conversation(cid, ctx);
+    if (!conversation) {
+      return { ok: false, code: 'conversation_not_found', message: `会话不存在：${conversationId}` };
+    }
+    // Ownership, the same way every other route decides it: the conversation belongs to a bot, and an attachment
+    // of *that* bot's uploads dir is the only thing deletable from it.
+    const botId =
+      this.threads.botIdOf(conversationId) ?? (await this.threads.thread(conversationId))?.botId ?? undefined;
+    if (!botId) {
+      return { ok: false, code: 'conversation_not_found', message: `会话没有归属的 Bot，不能删除附件：${conversationId}` };
+    }
+
+    const target = await this.entryOf(conversation, input.entryId);
+    if (!target) return { ok: false, code: 'entry_not_found', message: `条目不存在：${input.entryId}` };
+    if (target.kind !== 'app.bot-file') {
+      return {
+        ok: false,
+        code: 'not_a_bot_file',
+        message: `只有 Bot 投递的文件可以删除附件（这条是 ${target.kind}）`,
+      };
+    }
+    const attachments = Array.isArray((target.data as { attachments?: unknown } | undefined)?.attachments)
+      ? ((target.data as { attachments: unknown[] }).attachments as Array<{ name?: string; url?: string }>)
+      : [];
+    if (attachments.length === 0) {
+      return { ok: false, code: 'no_attachments', message: '这条消息没有附件' };
+    }
+    if (!Number.isSafeInteger(input.index) || input.index < 0 || input.index >= attachments.length) {
+      return {
+        ok: false,
+        code: 'index_out_of_range',
+        message: `附件序号越界：这条消息有 ${attachments.length} 个附件`,
+      };
+    }
+    const attachment = attachments[input.index] as { name?: string; url?: string };
+    const parsed = parseUploadUrl(attachment?.url);
+    if (!parsed || parsed.botId !== botId) {
+      return { ok: false, code: 'foreign_attachment', message: '这个附件不属于当前 Bot，不能删除' };
+    }
+    const name = typeof attachment.name === 'string' && attachment.name ? attachment.name : parsed.storedName;
+
+    const scan = await this.scanAttachmentReferences(conversation, {
+      conversationId,
+      entryId: input.entryId,
+      index: input.index,
+      storedName: parsed.storedName,
+    });
+    if (scan.hidden) {
+      // Repeat delete (a double click, a stale tab). Idempotent success: nothing is written, nothing is unlinked.
+      this.live.markAttachmentHidden(conversationId, input.entryId, input.index);
+      return { ok: true, alreadyRemoved: true, fileDeleted: false, otherReferences: scan.otherReferences };
+    }
+
+    try {
+      await conversation.submit(
+        botFileRemovedSubmission({
+          targetEntryId: input.entryId,
+          index: input.index,
+          name,
+          storedName: parsed.storedName,
+          at: Date.now(),
+        }),
+        ctx,
+      );
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'write_failed',
+        message: `删除记录写入会话失败，附件未删除：${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+
+    // From here the removal is visible to every reader in this process; the file is only its storage half.
+    this.live.markAttachmentHidden(conversationId, input.entryId, input.index);
+    let fileDeleted = false;
+    if (scan.otherReferences === 0) {
+      const file = resolveUpload(botId, parsed.storedName);
+      // A file that is already gone counts as deleted: the goal state, reached by someone else (a GC run, a
+      // repeated request that raced this one).
+      fileDeleted = file ? removeQuietly(file) : false;
+      if (!fileDeleted) {
+        log.warn(`delete_attachment bot=${botId} conversation=${conversationId} could not remove the stored copy`);
+      }
+    }
+    invalidateUploadsIndex(botId);
+
+    this.db.audit({
+      botId,
+      conversationId,
+      taskId: null,
+      tool: 'delete_attachment',
+      capability: 'bot.message',
+      decision: 'allowed',
+      detail: `entry=${input.entryId} index=${input.index} name=${name} fileDeleted=${fileDeleted} otherRefs=${scan.otherReferences}`,
+    });
+    log.info(
+      `delete_attachment bot=${botId} conversation=${conversationId} entry=${input.entryId} index=${input.index} ` +
+        `fileDeleted=${fileDeleted} otherRefs=${scan.otherReferences}`,
+    );
+    return { ok: true, fileDeleted, otherReferences: scan.otherReferences };
+  }
+
+  /** One entry of one conversation, or `undefined` when that id is not an entry of it. */
+  private async entryOf(conversation: Conversation, entryId: string): Promise<EntryRecord | undefined> {
+    const numeric = Number(entryId);
+    if (!Number.isSafeInteger(numeric) || numeric <= 0) return undefined;
+    const page = await conversation.entries({ order: 'ascending', minEntryId: entryIdOf(entryId) }, 1, undefined, ctx);
+    const first = page.items[0];
+    return first && String(first.id) === String(entryId) ? first : undefined;
+  }
+
+  /**
+   * One pass over the conversation (newest first, bounded) answering two questions at once: was this exact
+   * attachment already removed, and does any *other* entry or queued input still point at the same stored file?
+   *
+   * Both answers live in the transcript, so no index has to be maintained and nothing can drift: the cost is one
+   * scan of one conversation per delete, and a delete is a rare, user-initiated action — not a hot path.
+   */
+  private async scanAttachmentReferences(
+    conversation: Conversation,
+    target: { conversationId: string; entryId: string; index: number; storedName: string },
+  ): Promise<{ hidden: boolean; otherReferences: number }> {
+    let hidden = false;
+    let otherReferences = 0;
+    let cursor: Cursor | undefined;
+    for (let page = 0; page < ATTACHMENT_SCAN_PAGES; page += 1) {
+      const chunk = await conversation.entries({ order: 'descending' }, ATTACHMENT_SCAN_PAGE, cursor, ctx);
+      for (const record of chunk.items) {
+        if (record.kind === BOT_FILE_REMOVED_KIND) {
+          const removed = parseBotFileRemoved(record.data);
+          if (removed && removed.targetEntryId === String(target.entryId) && removed.index === target.index) {
+            hidden = true;
+          }
+          continue;
+        }
+        const list = (record.data as { attachments?: unknown } | undefined)?.attachments;
+        if (!Array.isArray(list)) continue;
+        list.forEach((item: unknown, index: number) => {
+          const parsed = parseUploadUrl((item as { url?: unknown } | undefined)?.url);
+          if (!parsed || parsed.storedName !== target.storedName) return;
+          // The slot being deleted does not count as a reference to itself.
+          if (String(record.id) === String(target.entryId) && index === target.index) return;
+          otherReferences += 1;
+        });
+      }
+      cursor = chunk.next;
+      if (!cursor) break;
+    }
+
+    // Queued inputs are not entries yet, but their thumbnails point at the same files: a queued message must not
+    // lose its image because an older delivery was deleted.
+    try {
+      const inbox = await this.harness.snapshot(InboxDoc, conversationIdOf(target.conversationId), ctx);
+      for (const item of (inbox?.items ?? []) as Array<{ entry?: { data?: { attachments?: unknown } } }>) {
+        const list = item?.entry?.data?.attachments;
+        if (!Array.isArray(list)) continue;
+        for (const attachment of list) {
+          const parsed = parseUploadUrl((attachment as { url?: unknown } | undefined)?.url);
+          if (parsed && parsed.storedName === target.storedName) otherReferences += 1;
+        }
+      }
+    } catch (error) {
+      // A missing inbox is not a reason to refuse the delete; it is a reason to keep the file (the safe side).
+      otherReferences += 1;
+      log.warn(`delete_attachment: reading the inbox of ${target.conversationId} failed; keeping the file`, error);
+    }
+
+    return { hidden, otherReferences };
+  }
+
+  /** Read-only view of `bots/<id>/uploads` for the settings screen (D116). */
+  uploadsUsage(): UploadsUsage {
+    return uploadsUsage(this.store.listBots().map((bot) => bot.id));
+  }
+
+  /** Start the uploads sweep: first run after a short delay, then once a day (`uploads-gc.ts`). */
+  startUploadsGc(firstDelayMs?: number, intervalMs?: number): void {
+    if (this.uploadsGc) return;
+    this.uploadsGc = new UploadsGc({ botIds: () => this.store.listBots().map((bot) => bot.id) });
+    this.uploadsGc.start(firstDelayMs, intervalMs);
+  }
+
+  /** Run one sweep now (the scheduled one, or a test driving it directly). Never throws. */
+  runUploadsGcNow(): UploadsGcResult {
+    const gc = this.uploadsGc ?? new UploadsGc({ botIds: () => this.store.listBots().map((bot) => bot.id) });
+    return gc.runOnce();
   }
 
   /** One audit row per attempt, in the existing table and without the absolute path. */

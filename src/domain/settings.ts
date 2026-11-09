@@ -52,6 +52,12 @@ export interface SettingSpec {
   max?: number;
   /** Allowed values when `type === 'enum'`. */
   options?: Array<{ value: string; label: string }>;
+  /**
+   * What an int outside `min`/`max` means. Default `'clamp'` (the historical behaviour: a value that is close
+   * is rounded into range). `'reject'` makes the API answer 400 instead — used where a silent correction would
+   * hide a real mistake (an operator asking for a negative retention is not asking for "1 day").
+   */
+  outOfRange?: 'clamp' | 'reject';
 }
 
 /** The registry. Add a spec here and the global file, the bot overrides and the UI all know it. */
@@ -69,6 +75,10 @@ export const SETTINGS: SettingSpec[] = [
   { key: 'compaction.triggerTokens', group: 'context', label: '启动压缩阈值', hint: '默认 400k；上下文累计到这个值就压缩，超过模型窗口 90% 时会被自动限制到 90%', type: 'int', unit: 'k', default: 400000, overridable: false, min: 8192, max: 2_000_000 },
   { key: 'compaction.keepRecentTokens', group: 'context', label: '压缩后保留近期原文', hint: '留空则自动派生为阈值的 1/4（上限 20000）', type: 'int', default: 20000, overridable: false, min: 1000, max: 500_000 },
   { key: 'compaction.backgroundTokens', group: 'context', label: '后台提前量', hint: '比阈值更早这么多就开始后台压缩；0 关闭', type: 'int', default: 16384, overridable: false, min: 0, max: 500_000 },
+  // `uploads/` lifecycle (D115/D116). Global only: the directory is per bot but the ceiling is a disk budget,
+  // and a per-bot override would make "how much room do I have" depend on which bot you asked.
+  { key: 'uploads.retentionDays', group: 'data', label: '附件保留天数', hint: 'Bot 投递与用户上传的文件超过这个天数会被自动清理：磁盘文件删除，历史消息里不再显示该附件（1–365 天）', type: 'int', unit: 'count', default: 30, overridable: false, min: 1, max: 365, outOfRange: 'reject' },
+  { key: 'uploads.quotaMb', group: 'data', label: '附件总配额', hint: '所有 Bot 的 uploads 目录合计上限（MB）；超了从最旧的文件开始删到配额以下（100–102400 MB）', type: 'int', unit: 'count', default: 2048, overridable: false, min: 100, max: 102400, outOfRange: 'reject' },
 ];
 
 const SPEC_BY_KEY = new Map(SETTINGS.map((spec) => [spec.key, spec]));
@@ -126,9 +136,9 @@ export function fromDisplayValue(spec: SettingSpec, display: number): number {
 }
 
 /**
- * Validate one value against its spec. Ints are rounded and clamped into `min`/`max`, booleans must
- * be real booleans, enums must be one of `options`. Anything unusable throws a message the API can
- * show as-is.
+ * Validate one value against its spec. Ints are rounded and clamped into `min`/`max` (a spec may ask for a
+ * rejection instead, `outOfRange: 'reject'`), booleans must be real booleans, enums must be one of `options`.
+ * Anything unusable throws a message the API can show as-is.
  */
 function coerceValue(spec: SettingSpec, raw: unknown): SettingValue {
   switch (spec.type) {
@@ -138,6 +148,9 @@ function coerceValue(spec: SettingSpec, raw: unknown): SettingValue {
       if (!Number.isFinite(num)) throw new Error(`${spec.label}（${spec.key}）需要是整数`);
       const min = spec.min ?? Number.NEGATIVE_INFINITY;
       const max = spec.max ?? Number.POSITIVE_INFINITY;
+      if (spec.outOfRange === 'reject' && (num < min || num > max)) {
+        throw new Error(`${spec.label}（${spec.key}）需要是 ${spec.min ?? ''} 到 ${spec.max ?? ''} 之间的整数：收到 ${num}`);
+      }
       return Math.min(max, Math.max(min, Math.round(num)));
     }
     case 'boolean': {

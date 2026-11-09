@@ -2106,3 +2106,43 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **理由（为什么拒绝而不是猜）**：猜一个（比如"总是打最新的"）在双审场景里是**静默错误**——工具返回成功，Bot 以为纠偏完成，用户也被告知已纠正，实际另一个 worker 继续跑偏，要等回执对不上才会发现。一次多余往返（几秒）与"以为改了 A 其实改了 B"（一轮白跑 + 结论不可信）不是一个量级的代价。而候选列表把重试变成确定动作：id 是精确的，序号是最短路径，两者都在错误文本里。
 - **推翻 / 修正了什么**：修正 D54/D58/D59 里"任务只有一个 worker"的隐含假设（`worker_conversation_id` 单指针只够描述"最近一次转后台的目标"）；不改 D112 的 `unannouncedWorkerRounds` 行为，`assignment.ts` 的 `awaiting` 核心逻辑一行未动。
 - **已知取舍**：`worker_message_token` / `worker_round_submission` 仍是**每任务单槽**。指定非行指针的 worker 投话时，折叠上一条排队指令、以及"这一轮结束后回执"仍按单槽记账：极端情况下回执里的 worker 标签可能是行指针那个，需要 D112 的补发兜底来补齐另一封。彻底做对需要按 worker 存这两格（表结构变更），不在这一版范围内。
+
+### D115. 附件删除：追加 tombstone entry + 只在无人引用时删磁盘文件，历史 entry 一律不改写
+
+- **背景**：`send_file`（D113）上线后 `uploads/` 只增不删。用户发错文件（贴了不该给的内容、发错 Bot）撤不掉，模型也只能道歉。要能"撤回一个附件"，同时不能把 durable 历史变成可改写的东西。
+- **决定**：
+  1. **接口**：`DELETE /api/threads/:conversationId/entries/:entryId/attachments/:index`（`src/server.ts`）。选子资源而不是"在消息接口上加字段"，因为被点名的是**某条 entry 的某一个附件**；`index` 是该 entry **自己** `data.attachments` 里的位置（entry 不会重编号，所以它稳定），客户端不需要（也不允许）传 storedName —— 传错的 index 只会 400，不会命中别的文件。错误码：会话/条目不存在 404，附件不属于当前 Bot 403，越界/不是 bot-file/没有附件/参数非法 400，写会话失败 500。
+  2. **"删除"= 追加一条 tombstone，不改历史**：新 entry kind `app.bot-file-removed`，`data = { targetEntryId, index, name, storedName, at }`，同样是**只显示 write**（只有 `kind` + `data`，不进模型上下文、不重跑会话）。**改写原 entry 不是一个可选项**：pi-durable 的 `EntryRecord` 不可变、`submit()` 只追加，没有"编辑某条 entry"的 API；硬改 sqlite 会破坏重放语义。所以"消息里不再显示"由读者过滤实现（`src/runtime/live-view.ts` 的 `attachmentsFor`）。
+  3. **物理文件只在"无人引用"时删**：删前扫一遍会话（`scanAttachmentReferences`，newest→oldest，200/页 × 最多 50 页 = 10,000 条上限），同时回答两件事：这条附件是否已被删过（幂等）、同一个 storedName 是否被**别的** entry 或**排队中**的 InboxDoc 条目引用。有引用 → 只摘这一条引用，文件留下（转发/排队场景另一条消息还能下载）；无引用 → `unlink`。命中扫描上限时按"有人引用"处理（**保守方向：留文件**）。
+  4. **幂等**：同一个 (entryId, index) 重复删除 → 200 + `alreadyRemoved: true`，不写第二条 tombstone、不动磁盘、不报 500（双击、旧标签页、重试都安全）。
+  5. **权限**：沿用现有归属口径 —— 先从会话解析 botId，附件 URL（`/api/bots/:id/uploads/:name`）里的 botId 必须等于它，否则 403。整个应用没有登录体系（本机单用户），所以"权限"在这里就是"这条附件属于这个会话的 Bot"。
+  6. **成本与取舍**：删除要扫一遍该会话的 entry（10,000 条上限、单页 200）。删除是**用户手动、低频**动作，扫一遍的代价（几十毫秒级 sqlite 顺序读）远小于"文件被删而别的消息还引用它"的代价；不做引用索引，是因为那需要"每写一个附件就更新一张表"，而附件写入路径（`send_file`、入站上传、转发、队列编辑）有四五处，漏一处就是静默的数据损坏。取舍：极端长会话（>10,000 条）里，删除可能"只摘引用不删文件"，留下一个孤儿文件，等 GC 按保留期收走。
+  7. **可观测**：每次删除一行 audit（`tool: 'delete_attachment'`、capability `bot.message`、detail 带 entry/index/name/fileDeleted/otherRefs），并 `log.info` 同内容（不含绝对路径）。
+  8. **前端**：`web/src/components/AttachmentList.tsx` 是共用组件（四处接入），删除入口放在每个图片/文件卡右上角（`hover` 出现，移动端常驻），点击弹 `ConfirmDialog` 并写明文件名；`deletable` 只在 `entry.role === 'bot-file'` 时打开（后端也只接受这一种），并且必须知道 `conversationId`（拿不到就不显示入口，不做"点了报错"）。删除成功后就地移除该附件（按原始 index），失败把后端的中文 message 显示在列表下方（`role="alert"`），不静默。
+- **理由**：tombstone 让"删除"成为一条可审计的、可重放的事实，而不是一次状态破坏；引用扫描让"共享文件"不会被误删；幂等让重试从"要小心"变成"随便点"。
+- **推翻了什么**：推翻"删除就是改 entry 的 data.attachments"这个最直觉的实现（做不到，也不该做）；明确否定"删引用就一定要删文件"。
+- **回滚方式**：`git revert` 本 PR 即可 —— 新 entry kind 只是被忽略的未知 kind（`toThreadEntry` 返回 undefined），旧版本读起来就是"多了一条不显示的记录"；已经被删掉的文件不会回来，但接口消失后不再产生新的 tombstone。
+- **已知取舍**：用户上传（`kind: 'user'` 的 entry）的附件**不能**删（后端只接受 `app.bot-file`；前端在这类 entry 上不给入口）。转发场景依赖同会话内同 URL；跨 Bot 转发的附件是另一次复制、另一次 `send_file`。tombstone 的渲染过滤是**进程内缓存**（`hiddenAttachments`：读到 tombstone 时登记，删除接口自己也会立刻登记）。因为 tombstone 追加在被删 entry **之后**，读者若按展示顺序边映射边过滤，冷进程会先画出被删的那条、等第二次读才隐藏 —— 所以 `transcriptWindow` / `transcriptForTask` / 历史分页在映射前先跑一遍 `warmAttachmentTombstones(records)`（同一批内存数组的第二遍遍历，无额外 IO），让「重启后的第一次读」也已经正确。**剩余的唯一窗口**：tombstone 落在本次分页窗口之外（极长会话、只读了被删那条所在的老分页），此时那一条仍会显示一次 —— 单引用场景由「文件已不存在」兜住，只有「同一文件被多条 entry 引用 + 只读到不含 tombstone 的分页」这一组合才会短暂显示，翻到新分页即恢复。
+
+### D116. uploads 的保留期与配额：全局设置 + 每日 sweep + 读时过滤（历史不改）
+
+- **背景**：D113 把文件写进 `bots/<id>/uploads/`，但没有上限。30 天的聊天记录 + 若干截图就能吃掉几 GB，而用户不知道去哪清。要一个"默认安全、可调、不打断服务"的策略。
+- **决定**：
+  1. **两个全局设置项**（`src/domain/settings.ts`，`group: 'data'`，`overridable: false` —— 这是磁盘预算，不该按 Bot 各说一套）：
+     | key | 类型 | 默认 | 范围 | 说明 |
+     | --- | --- | --- | --- | --- |
+     | `uploads.retentionDays` | int | 30 | 1–365 | 附件保留天数：超过就删磁盘文件，历史消息里不再显示该附件 |
+     | `uploads.quotaMb` | int | 2048 | 100–102400 | 所有 Bot 的 uploads 合计上限（MB），超了从最旧开始删到配额以下 |
+     默认值来自"个人机器上一眼看得懂的尺度"：一个月前的临时截图基本没人再要；2GB 是这类附件目录不清理也不会撑爆磁盘的量级。老 `settings.yaml` 缺这两个 key → 用默认（`readGlobalState` 本就有这条容错），未知 key 依旧被忽略。
+  2. **越界就是 400，不静默夹紧**：给 `SettingSpec` 加 `outOfRange: 'clamp' | 'reject'`（默认仍是 `clamp`，既有设置项行为逐字不变），这两个键取 `reject`：`PUT /api/settings` 收到 0 / 366 / `'abc'` 一律 400 + 中文 message，且**不落盘**。理由：填成负数不是"想要 1 天"，是填错了；手写 `settings.yaml` 里的坏值仍然会被 `readGlobalState` 兜成默认（读路径不容错就会一启动就崩）。
+  3. **触发**：`UploadsGc`（`src/uploads-gc.ts`）在 `platform.start()` 末尾启动：启动后 **2 分钟**跑第一次，之后**每 24 小时**一次；链式 `setTimeout` + `unref()`（不用 `setInterval`：一次扫得久不该把下一次堆在身后；也不该拖住进程退出），`platform.stop()` 里 `stop()`。策略每次运行时**重读设置**，改完不用重启。
+  4. **规则（顺序固定）**：先删 `now - mtime > retentionDays` 的全部文件；若剩余总量仍 > `quotaMb`，按 **mtime 从旧到新**删到配额以下（突增的截图先挤掉最老的，而不是拒绝新文件）。计划用纯函数 `planUploadsCleanup()` 算（`byAge` / `byQuota` / `freedBytes` / `keptBytes`），落盘只是执行计划 —— 于是"删谁"可以单测，不用造真实目录。
+  5. **只动 `bots/<id>/uploads/`**：`listBotUploads` 只 readdir 这个目录、只认普通文件（跳过符号链接与目录）。`memory/`、`skills/`、工作区、`runtime.db` 都不在范围内（有测试守着）。
+  6. **历史 entry 不改，改成读时过滤**：GC 只 unlink 文件。渲染侧 `live-view` 的 `attachmentsFor()` 丢两类附件：(a) tombstone 点名删掉的 index；(b) 文件已不存在的（`isStoredUploadPresent`）。`app.bot-file` 条目在"附件全没了且没有 caption"时整条不渲染（不留空气泡），用户上传的附件同理不显示坏图/坏链。**为什么**：durable 历史是审计与重放的依据，GC 是"磁盘预算"这种运维事实，让它去改聊天记录等于让清理动作拥有改写历史的权力；读时过滤让同一份历史在不同时间显示不同，但这本来就是"文件不在了"的诚实表达。
+  7. **存在性检查的成本**：每个 Bot 的 uploads 目录**一次 `readdir` 缓存 30s**（`INDEX_TTL_MS`，上限 64 个 Bot），命中 O(1)；未命中再 `stat` 一次（覆盖"刚写完还没进缓存"的新文件），并把结果补进缓存。相比"每条消息每个附件 stat 一次"，一个 200 条的窗口从几百次 syscall 降到 0～1 次；删除与 GC 都会 `invalidateUploadsIndex()` 主动失效，所以不会把删掉的文件当成还在。
+  8. **日志与失败**：一次运行一条 `log.info`：删了几个、释放多少字节、其中多少因超期、多少因配额、留下多少；无删除也记一行（便于确认它真的在跑）。单个文件 unlink 失败（非 ENOENT）→ 计数 + `warn` 继续；规划阶段抛错 → `warn` + 返回 `ok:false`，**不抛出**（housekeeping 不能把服务带下去）。
+  9. **设置界面**：全局设置的「数据」tab（原来是占位）现在是"附件存储"：两个数字控件由服务端 schema 驱动（`min`/`max` 直接来自 spec）+ 当前占用。占用来自新开的**只读** `GET /api/uploads/usage`（返回 `totalFiles` / `totalBytes` / 每 Bot 明细 / `quotaMb` / `retentionDays`，只有数字没有文件名）。
+- **理由**：默认值决定"用户什么都不配也不会出事"；每日一次而不是每次上传都算，让上传路径保持零额外开销；读时过滤让"历史不可变"这条底线不必为清理让步。
+- **推翻 / 修正了什么**：修正 D113 里"限额写死在代码里、不进 settings.yaml"的范围 —— 那是**单文件/单轮**限额（防一次调用出错），保留期与总配额是**运维预算**，必须可配。明确否定"删文件顺手把 entry 上的引用也删掉"。
+- **回滚方式**：`git revert` 本 PR；`uploads.yaml`（settings.yaml）里多出的两个 key 会被旧代码当作未知 key 忽略；GC 停止后已删文件不会回来，但也不会再删新的。
+- **已知取舍**：配额是**全局**的，单个 Bot 仍可能吃掉全部额度（没有 per-bot 配额，那是另一个维度的策略）；GC 与"正在下载该文件"的请求天然会竞争（unlink 后正在传输的句柄在 Linux 上仍可完成，下一次请求 404）；tombstone 过滤是进程内缓存，冷启动后"同一文件被多条 entry 引用 + 只翻老分页"这一组合会短暂显示（见 D115 已知取舍）。

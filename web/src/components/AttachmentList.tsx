@@ -1,6 +1,8 @@
-import React from 'react';
-import { Download, File, FileArchive, FileCode2, FileText } from 'lucide-react';
+import React, { useState } from 'react';
+import { Download, File, FileArchive, FileCode2, FileText, Trash2 } from 'lucide-react';
 import type { ThreadAttachment } from '../types';
+import { api } from '../lib/api';
+import { ConfirmDialog } from './ConfirmDialog';
 import { Hint } from './Tooltip';
 
 /**
@@ -9,6 +11,9 @@ import { Hint } from './Tooltip';
  * - `kind === 'image'` 且有 url → 内联缩略图，点击开灯箱（灯箱状态由外层持有，这里只回调）。
  * - 其他 → 文件卡片：类型图标 + 文件名 + 可读大小 + 下载入口。**不做预览**（D113：只有图片预览，
  *   不引入 markdown / pdf.js / rehype-raw，非图片一律下载）。
+ *
+ * 删除（D115）：后端只接受「会话 + 条目 + 附件序号」，所以只有知道 `conversationId` 且条目是 `app.bot-file`
+ * （`deletable`）时才给入口 —— 拿不到定位信息就一律不显示，失败时给出后端的中文原因，绝不静默。
  *
  * 后端仍然决定什么能上传 / 投递；这里只负责显示，所以未知类型退化成通用文件图标。
  */
@@ -50,6 +55,12 @@ export interface AttachmentListProps {
   entryId?: string;
   onOpenLightbox?: (options: { entryId?: string; images?: ThreadAttachment[]; index: number }) => void;
   className?: string;
+  /** 这条附件所属的会话；没有它就无法定位要删哪一个，删除入口也不显示。 */
+  conversationId?: string | null;
+  /** 只有 `app.bot-file` 条目允许删除（后端同样只接受这一种）。 */
+  deletable?: boolean;
+  /** 删除成功后的回调，父级可以据此刷新或收起空条目。 */
+  onDeleted?: (entryId: string, index: number) => void;
 }
 
 export const AttachmentList: React.FC<AttachmentListProps> = ({
@@ -58,68 +69,150 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
   entryId,
   onOpenLightbox,
   className = '',
+  conversationId,
+  deletable = false,
+  onDeleted,
 }) => {
-  if (!attachments || attachments.length === 0) return null;
-  const imageAttachments = attachments.filter((item) => item.kind === 'image' && item.url);
+  /** 本地记下已删除的**原始序号**：服务端已经把附件摘掉，重取会话时也看不到它。 */
+  const [removed, setRemoved] = useState<Record<number, true>>({});
+  const [target, setTarget] = useState<{ index: number; name: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const canDelete = Boolean(deletable && conversationId && entryId);
+  const rows = (attachments ?? [])
+    .map((att, index) => ({ att, index }))
+    .filter(({ index }) => !removed[index]);
+  const imageRows = rows.filter(({ att }) => att.kind === 'image' && att.url);
+
+  const confirm = async () => {
+    if (!target || !conversationId || !entryId) return;
+    const index = target.index;
+    setBusy(true);
+    setError('');
+    try {
+      await api(
+        `/api/threads/${encodeURIComponent(conversationId)}/entries/${encodeURIComponent(entryId)}/attachments/${index}`,
+        { method: 'DELETE' },
+      );
+      setRemoved((prev) => ({ ...prev, [index]: true }));
+      onDeleted?.(entryId, index);
+    } catch (err) {
+      // 后端的 message 是中文的（越界 / 不属于当前 Bot / 写入失败…），直接给用户看，不要吞掉。
+      setError(err instanceof Error ? err.message : '删除附件失败');
+    } finally {
+      setBusy(false);
+      setTarget(null);
+    }
+  };
+
+  const deleteButton = (index: number, name: string) => (
+    <Hint label={`删除附件 ${name}`}>
+      <button
+        type="button"
+        data-attachment-delete={index}
+        aria-label={`删除附件 ${name}`}
+        onClick={(event) => {
+          event.stopPropagation();
+          event.preventDefault();
+          setTarget({ index, name });
+        }}
+        className="flex h-6 w-6 items-center justify-center rounded-full bg-white/95 text-zinc-500 border border-zinc-200 shadow-2xs hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 transition-colors cursor-pointer sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
+      >
+        <Trash2 className="w-3 h-3" />
+      </button>
+    </Hint>
+  );
+
+  if (rows.length === 0 && !error) return null;
 
   return (
-    <ul
-      className={`flex flex-wrap gap-2 ${align === 'end' ? 'justify-end' : 'justify-start'} ${className}`}
-      data-attachment-list={attachments.length}
-    >
-      {attachments.map((att, attIdx) => {
-        const isImage = att.kind === 'image' && Boolean(att.url);
-        if (isImage) {
-          const imageIndex = imageAttachments.findIndex((item) => item === att);
+    <div className={className}>
+      <ul
+        className={`flex flex-wrap gap-2 ${align === 'end' ? 'justify-end' : 'justify-start'}`}
+        data-attachment-list={rows.length}
+      >
+        {rows.map(({ att, index }) => {
+          const isImage = att.kind === 'image' && Boolean(att.url);
+          if (isImage) {
+            const imageIndex = imageRows.findIndex((row) => row.index === index);
+            return (
+              <li key={`${att.url}-${index}`} className="group relative max-w-[280px]">
+                <Hint label="点击查看大图">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (imageIndex >= 0 && onOpenLightbox) {
+                        onOpenLightbox({ entryId, images: imageRows.map((row) => row.att), index: imageIndex });
+                      }
+                    }}
+                    className="cursor-zoom-in block"
+                    aria-label={`查看图片 ${att.name}`}
+                  >
+                    <img
+                      src={att.url!}
+                      alt={att.name}
+                      className="max-h-48 max-w-full rounded-xl border border-zinc-200/80 object-cover shadow-2xs hover:opacity-95 transition-opacity"
+                      loading="lazy"
+                    />
+                  </button>
+                </Hint>
+                {canDelete && (
+                  <span className="absolute right-1.5 top-1.5">{deleteButton(index, att.name)}</span>
+                )}
+              </li>
+            );
+          }
+
+          const Icon = iconFor(att.name);
+          const size = formatAttachmentSize(att.bytes);
+          // 非图片：卡片 + 下载。`download` 让浏览器用原名保存（接口的 Content-Disposition 是 attachment）。
           return (
-            <li key={`${att.url}-${attIdx}`} className="max-w-[280px]">
-              <Hint label="点击查看大图">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (imageIndex >= 0 && onOpenLightbox) {
-                      onOpenLightbox({ entryId, images: imageAttachments, index: imageIndex });
-                    }
-                  }}
-                  className="cursor-zoom-in block"
-                  aria-label={`查看图片 ${att.name}`}
-                >
-                  <img
-                    src={att.url}
-                    alt={att.name}
-                    className="max-h-48 max-w-full rounded-xl border border-zinc-200/80 object-cover shadow-2xs hover:opacity-95 transition-opacity"
-                    loading="lazy"
-                  />
-                </button>
-              </Hint>
+            <li key={`${att.url}-${index}`} className="group relative max-w-[280px]">
+              <a
+                href={att.url}
+                download={att.name}
+                data-attachment-file={att.name}
+                className="flex items-center gap-2.5 rounded-xl border border-zinc-200/80 bg-white/90 px-2.5 py-2 text-xs text-zinc-700 shadow-2xs hover:border-zinc-300 hover:bg-white transition-colors"
+                title={`下载 ${att.name}`}
+              >
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-zinc-100 text-zinc-500">
+                  <Icon className="w-4 h-4" />
+                </span>
+                <span className="min-w-0 flex flex-col leading-tight">
+                  <span className="truncate font-medium text-zinc-800">{att.name}</span>
+                  <span className="text-[10px] text-zinc-400 tabular-nums">{size ? `${size} · 下载` : '下载'}</span>
+                </span>
+                <Download className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
+              </a>
+              {canDelete && <span className="absolute right-1 top-1">{deleteButton(index, att.name)}</span>}
             </li>
           );
-        }
+        })}
+      </ul>
 
-        const Icon = iconFor(att.name);
-        const size = formatAttachmentSize(att.bytes);
-        // 非图片：卡片 + 下载。`download` 让浏览器用原名保存（接口的 Content-Disposition 是 attachment）。
-        return (
-          <li key={`${att.url}-${attIdx}`} className="max-w-[280px]">
-            <a
-              href={att.url}
-              download={att.name}
-              data-attachment-file={att.name}
-              className="flex items-center gap-2.5 rounded-xl border border-zinc-200/80 bg-white/90 px-2.5 py-2 text-xs text-zinc-700 shadow-2xs hover:border-zinc-300 hover:bg-white transition-colors"
-              title={`下载 ${att.name}`}
-            >
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-zinc-100 text-zinc-500">
-                <Icon className="w-4 h-4" />
-              </span>
-              <span className="min-w-0 flex flex-col leading-tight">
-                <span className="truncate font-medium text-zinc-800">{att.name}</span>
-                <span className="text-[10px] text-zinc-400 tabular-nums">{size ? `${size} · 下载` : '下载'}</span>
-              </span>
-              <Download className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
-            </a>
-          </li>
-        );
-      })}
-    </ul>
+      {error && (
+        <p role="alert" className="mt-1 text-[11px] text-rose-600 leading-relaxed">
+          {error}
+        </p>
+      )}
+
+      <ConfirmDialog
+        open={target !== null}
+        onOpenChange={(open) => {
+          if (!open && !busy) setTarget(null);
+        }}
+        title="删除这个附件？"
+        description={
+          <>
+            将删除「<span className="font-medium text-zinc-700">{target?.name}</span>」。
+            这条消息里不再显示它，磁盘上的文件也一并删除；历史记录不能恢复。
+          </>
+        }
+        confirmText={busy ? '删除中…' : '删除'}
+        loading={busy}
+        onConfirm={confirm}
+      />
+    </div>
   );
 };

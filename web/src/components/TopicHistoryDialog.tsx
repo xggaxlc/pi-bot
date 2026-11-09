@@ -308,7 +308,12 @@ const HistoryEntry: React.FC<{
       <div className="flex flex-col items-start gap-1">
         <div className="max-w-[92%] sm:max-w-[85%] min-w-0 rounded-2xl rounded-tl-xs bg-[#f4f4f6] px-4 py-3 text-sm leading-relaxed text-zinc-900 break-words shadow-2xs">
           {hasAttachments && (
-            <AttachmentList attachments={entry.attachments ?? []} entryId={entry.id} className="mb-2" />
+            <AttachmentList
+              attachments={entry.attachments ?? []}
+              entryId={entry.id}
+              conversationId={entry.conversationId}
+              className="mb-2"
+            />
           )}
           <MessageRenderer
             content={entry.text}
@@ -330,7 +335,12 @@ const HistoryEntry: React.FC<{
       <div className="flex flex-col items-start gap-1">
         <div className="max-w-[92%] sm:max-w-[85%] min-w-0 rounded-2xl rounded-tl-xs bg-[#f4f4f6] px-4 py-3 text-sm leading-relaxed text-zinc-900 break-words shadow-2xs space-y-2">
           {entry.attachments && entry.attachments.length > 0 && (
-            <AttachmentList attachments={entry.attachments} entryId={entry.id} />
+            <AttachmentList
+              attachments={entry.attachments}
+              entryId={entry.id}
+              conversationId={entry.conversationId}
+              deletable={entry.role === 'bot-file'}
+            />
           )}
           {entry.text?.trim() && <div className="whitespace-pre-wrap break-words">{entry.text}</div>}
         </div>

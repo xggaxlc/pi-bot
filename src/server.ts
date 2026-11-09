@@ -361,6 +361,21 @@ function botSettingsPayload(botId: string) {
 
 app.get('/api/settings', (c) => c.json(globalSettingsPayload()));
 
+/**
+ * Read-only size report of every bot's `uploads/` directory (D116). No writes, no auth beyond being able to reach
+ * the app: it reports numbers, never file names.
+ */
+app.get('/api/uploads/usage', (c) => {
+  const values = resolveSettings().values;
+  const usage = platform.uploadsUsage();
+  return c.json({
+    ...usage,
+    quotaMb: Number(values['uploads.quotaMb']) || 2048,
+    retentionDays: Number(values['uploads.retentionDays']) || 30,
+    quotaBytes: (Number(values['uploads.quotaMb']) || 2048) * 1024 * 1024,
+  });
+});
+
 app.put('/api/settings', async (c) => {
   const body = (await parseJsonBody(c, {})) as {
     values?: Record<string, unknown>;
@@ -1119,6 +1134,42 @@ app.delete('/api/threads/:conversationId/queue/:submissionId', async (c) => {
   const submissionId = c.req.param('submissionId');
   const success = await platform.cancelQueueItem(conversationId, submissionId);
   return c.json({ ok: success });
+});
+
+/**
+ * Delete one attachment of one `send_file` delivery (D115).
+ *
+ * A sub-resource of an entry rather than a field on the message endpoint: the thing being named is exactly one
+ * attachment of one immutable entry, and `DELETE` on that path says so without a body. The index is the position
+ * in the entry's **own** `data.attachments` (stable — entries never renumber), so a client never has to send the
+ * stored name, and a stale index can only ever be refused (400), never hit a different file.
+ */
+app.delete('/api/threads/:conversationId/entries/:entryId/attachments/:index', async (c) => {
+  const conversationId = c.req.param('conversationId');
+  const entryId = c.req.param('entryId');
+  const rawIndex = c.req.param('index');
+  const index = Number(rawIndex);
+  if (!Number.isSafeInteger(Number(conversationId)) || Number(conversationId) <= 0) {
+    return c.json({ error: `会话 id 必须是正整数：${conversationId}`, code: 'invalid_conversation' }, 400);
+  }
+  if (!Number.isSafeInteger(Number(entryId)) || Number(entryId) <= 0) {
+    return c.json({ error: `条目 id 必须是正整数：${entryId}`, code: 'invalid_entry' }, 400);
+  }
+  if (!Number.isSafeInteger(index) || index < 0) {
+    return c.json({ error: `附件序号必须是非负整数：${rawIndex}`, code: 'invalid_index' }, 400);
+  }
+  const result = await platform.deleteAttachment({ conversationId, entryId, index });
+  if (result.ok) return c.json(result);
+  // 4xx for anything the caller can fix, 5xx only when the transcript write itself failed.
+  const status =
+    result.code === 'conversation_not_found' || result.code === 'entry_not_found'
+      ? 404
+      : result.code === 'foreign_attachment'
+        ? 403
+        : result.code === 'write_failed'
+          ? 500
+          : 400;
+  return c.json({ error: result.message, code: result.code }, status);
 });
 
 app.post('/api/threads/:conversationId/archive', async (c) => {

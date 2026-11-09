@@ -241,6 +241,12 @@ test('cleanUserMessageText strips system prefix and attachment note guide text',
 });
 
 test('liveView.toThreadEntry cleans user prompt and produces empty text for pure images', () => {
+  // D116: an attachment whose stored file is gone no longer renders, so the fixture file has to exist on disk
+  // (this used to lean on the URL alone).
+  const uploads = path.join(testDir, 'bots', 'dev', 'uploads');
+  fs.mkdirSync(uploads, { recursive: true });
+  fs.writeFileSync(path.join(uploads, 'screenshot.png'), 'not really a png');
+
   const pureImageEntryRecord = {
     id: 1001,
     kind: 'app.chat',
