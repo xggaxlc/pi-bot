@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useMemo } from 'react';
+import React, { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { BotConfig, ModelInfo, SendMode, ThreadAttachment } from '../types';
 import { Composer } from './Composer';
 import { ModelSelector } from './ModelSelector';
@@ -6,6 +6,14 @@ import { Hint } from './Tooltip';
 import { FileText, X } from 'lucide-react';
 import { attachmentError, classifyFile, MAX_ATTACHMENTS, type AttachmentKind } from '../lib/attachments';
 import { MAX_IMAGE_EDGE, shrinkImage } from '../lib/imageShrink';
+import {
+  EMPTY_ATTACHMENTS,
+  readAttachments,
+  removeAttachment,
+  takeAttachments,
+  writeAttachments,
+  type AttachmentBuckets,
+} from '../lib/pendingAttachments';
 
 interface PendingAttachment {
   id: string;
@@ -36,12 +44,46 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
   onOpenLightbox,
   onBeforeSend,
 }) => {
-  const [pendingFiles, setPendingFiles] = useState<PendingAttachment[]>([]);
+  /**
+   * 待发附件按 Bot 分开存（`Map<botId, 附件[]>`），见 `lib/pendingAttachments.ts`。
+   * `ChatInputBar` 切换 Bot 时不会卸载，所以放组件单份 `useState` 会让 A 里拖进来的文件跑到 B 上。
+   * 只存内存、不写 `localStorage`：`File` 不可序列化，刷新后丢是正确行为。
+   * 桶是唯一真相，`pendingFiles` 只是「当前 Bot 那个桶」的视图。
+   */
+  const bucketsRef = useRef<AttachmentBuckets<PendingAttachment>>(new Map());
+  const [pendingFiles, setPendingFiles] = useState<readonly PendingAttachment[]>(EMPTY_ATTACHMENTS);
+  /** 当前 `pendingFiles` 是谁的。切换时靠它判断要不要换手。 */
+  const currentBotIdRef = useRef<string | undefined>(activeBot?.id);
   const [attachError, setAttachError] = useState('');
   const [sending, setSending] = useState(false);
 
+  // 换了 Bot：当前那份列表在每次改动时就已经写回它自己的 key 了，这里只负责载入新 Bot 的列表。
+  // layout effect 在绘制前跑，界面上不会先闪一下上一个 Bot 的附件（与 Composer 的草稿换手一致）。
+  useLayoutEffect(() => {
+    const previous = currentBotIdRef.current;
+    if (previous === activeBot?.id) return;
+    currentBotIdRef.current = activeBot?.id;
+    setAttachError('');
+    setPendingFiles(readAttachments(bucketsRef.current, activeBot?.id));
+  }, [activeBot?.id]);
+
+  // 卸载才回收：切走时**不能** revoke（切回来预览还得能用），但组件都没了就没处显示，
+  // 留着只会泄漏 blob。老实现完全没有这一步，等于每次切会话/退出都漏一批 Object URL。
+  useEffect(() => () => {
+    for (const items of bucketsRef.current.values()) {
+      for (const item of items) {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      }
+    }
+    bucketsRef.current.clear();
+  }, []);
+
   const addFiles = useCallback(async (list: File[]) => {
     if (list.length === 0) return;
+    // 附件记在「拖进来那一刻」正在看的 Bot 名下：下面要 await 压缩图片，期间用户可能已经切走，
+    // 不能让别的 Bot 的输入框长出这批附件来。
+    const botId = activeBot?.id;
+    const isCurrent = () => currentBotIdRef.current === botId;
     setAttachError('');
     const notices: string[] = [];
     const prepared: Array<{ file: File; kind: AttachmentKind; shrunk: boolean }> = [];
@@ -69,45 +111,52 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
       prepared.push({ file, kind, shrunk });
     }
     if (prepared.length === 0) {
-      setAttachError(notices.join(' '));
+      if (isCurrent()) setAttachError(notices.join(' '));
       return;
     }
-    setPendingFiles((current) => {
-      const next = [...current];
-      for (const item of prepared) {
-        if (next.length >= MAX_ATTACHMENTS) {
-          setAttachError(`一次最多 ${MAX_ATTACHMENTS} 个文件。`);
-          break;
-        }
-        next.push({
-          id: `${Date.now()}-${next.length}-${item.file.name}`,
-          file: item.file,
-          kind: item.kind,
-          shrunk: item.shrunk,
-          previewUrl: item.kind === 'image' ? URL.createObjectURL(item.file) : undefined,
-        });
+    // 上限按**该 Bot 自己的**列表算；两个 Bot 各带 8 个互不影响。
+    const next = [...readAttachments(bucketsRef.current, botId)];
+    for (const item of prepared) {
+      if (next.length >= MAX_ATTACHMENTS) {
+        if (isCurrent()) setAttachError(`一次最多 ${MAX_ATTACHMENTS} 个文件。`);
+        break;
       }
-      return next;
-    });
-    if (notices.length > 0) setAttachError(notices.join(' '));
-  }, []);
+      next.push({
+        id: `${Date.now()}-${next.length}-${item.file.name}`,
+        file: item.file,
+        kind: item.kind,
+        shrunk: item.shrunk,
+        previewUrl: item.kind === 'image' ? URL.createObjectURL(item.file) : undefined,
+      });
+    }
+    bucketsRef.current = writeAttachments(bucketsRef.current, botId, next);
+    if (isCurrent()) setPendingFiles(next);
+    if (notices.length > 0 && isCurrent()) setAttachError(notices.join(' '));
+  }, [activeBot?.id]);
 
   const removePending = useCallback((id: string) => {
-    setPendingFiles((current) => {
-      const found = current.find((item) => item.id === id);
-      if (found?.previewUrl) URL.revokeObjectURL(found.previewUrl);
-      return current.filter((item) => item.id !== id);
-    });
+    const botId = currentBotIdRef.current;
+    const { buckets, removed, items } = removeAttachment(bucketsRef.current, botId, id);
+    bucketsRef.current = buckets;
+    // 只有这里（用户显式移除）和「发送成功」「组件卸载」回收 Object URL。去重：从桶里摘掉后
+    // 它就再也不会被 revoke 第二次，别在这里之外再对同一份 previewUrl 调 revoke。
+    if (removed?.previewUrl) URL.revokeObjectURL(removed.previewUrl);
+    if (currentBotIdRef.current === botId) setPendingFiles(items);
   }, []);
 
   const handleSendText = useCallback(async (text: string, forcedMode?: SendMode) => {
+    // 发送目标在按下 Enter 那一刻定死：await 期间用户可能已经切到别的 Bot。
+    const botId = activeBot?.id;
     const files = pendingFiles.map((item) => item.file);
     if ((!text && files.length === 0) || sending || !activeBot) return;
 
     onBeforeSend?.();
 
-    const snapshot = pendingFiles;
-    setPendingFiles([]);
+    // 先把这个 Bot 的列表从桶里摘出来：成功就回收，失败原样放回**这个** Bot（不落到别人头上）。
+    const taken = takeAttachments(bucketsRef.current, botId);
+    bucketsRef.current = taken.buckets;
+    const snapshot = taken.taken;
+    if (currentBotIdRef.current === botId) setPendingFiles([]);
     setAttachError('');
 
     setSending(true);
@@ -117,7 +166,8 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
         if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
       }
     } catch (error) {
-      setPendingFiles(snapshot);
+      bucketsRef.current = writeAttachments(bucketsRef.current, botId, snapshot);
+      if (currentBotIdRef.current === botId) setPendingFiles(snapshot);
       throw error;
     } finally {
       setSending(false);
