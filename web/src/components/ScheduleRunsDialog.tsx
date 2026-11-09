@@ -15,6 +15,7 @@ import type { BotConfig, ScheduledRunStatus, ScheduledTask, ScheduledTaskRun, Th
 import { getScheduleRunEntries, listScheduleRuns } from '../lib/api';
 import { MessageRenderer } from './MessageRenderer';
 import { ToolExecutionCard } from './ToolExecutionCard';
+import { AttachmentList } from './AttachmentList';
 
 interface ScheduleRunsDialogProps {
   open: boolean;
@@ -362,6 +363,24 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
                                   allBots={allBots}
                                   onSelectBot={onSelectBot}
                                 />
+                              </div>
+                            );
+                          }
+                          // Bot 在这次运行里主动投递的文件（`send_file`）：以前这种角色会直接落到
+                          // 下面的 `return null`，用户什么都看不到。
+                          if (entry.role === 'bot-file') {
+                            return (
+                              <div
+                                key={entry.id}
+                                className="rounded-xl border border-zinc-200 bg-white p-3 text-xs text-zinc-900 shadow-2xs space-y-2"
+                              >
+                                <div className="text-[10px] font-medium text-zinc-400">投递文件</div>
+                                <AttachmentList attachments={entry.attachments ?? []} entryId={entry.id} />
+                                {entry.text?.trim() && (
+                                  <div className="whitespace-pre-wrap break-words leading-relaxed text-zinc-700">
+                                    {entry.text}
+                                  </div>
+                                )}
                               </div>
                             );
                           }

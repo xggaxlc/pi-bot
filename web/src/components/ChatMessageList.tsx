@@ -13,6 +13,7 @@ import { BotHandoffBanner } from './BotHandoffBanner';
 import { ToolExecutionCard } from './ToolExecutionCard';
 import { SafetyApprovalCard } from './SafetyApprovalCard';
 import { MessageRenderer } from './MessageRenderer';
+import { AttachmentList } from './AttachmentList';
 import { MessageCopyButton } from './MessageCopyButton';
 import { Hint, clipHint } from './Tooltip';
 import {
@@ -26,7 +27,6 @@ import {
   CalendarClock,
   ChevronDown,
   ChevronRight,
-  FileText,
   Maximize2,
   MessageSquareText,
   Send,
@@ -745,56 +745,13 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
               </div>
 
               {entry.attachments && entry.attachments.length > 0 && (
-                <ul
-                  className={`flex flex-wrap gap-2 mb-1.5 ${
-                    isUser ? 'justify-end' : 'justify-start'
-                  }`}
-                >
-                  {entry.attachments.map((att, attIdx) => {
-                    const isImg = att.kind === 'image' && att.url;
-                    const imageAttachments = (entry.attachments ?? []).filter(
-                      (item) => item.kind === 'image' && item.url
-                    );
-                    const imageIndex = isImg
-                      ? imageAttachments.findIndex((item) => item === att)
-                      : -1;
-
-                    return (
-                      <li key={attIdx} className="max-w-[280px]">
-                        {isImg ? (
-                          <Hint label="点击查看大图">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (imageIndex >= 0 && onOpenLightbox) {
-                                  onOpenLightbox({
-                                    entryId: entry.id,
-                                    images: imageAttachments,
-                                    index: imageIndex,
-                                  });
-                                }
-                              }}
-                              className="cursor-zoom-in block"
-                              aria-label={`查看图片 ${att.name}`}
-                            >
-                              <img
-                                src={att.url}
-                                alt={att.name}
-                                className="max-h-48 max-w-full rounded-xl border border-zinc-200/80 object-cover shadow-2xs hover:opacity-95 transition-opacity"
-                                loading="lazy"
-                              />
-                            </button>
-                          </Hint>
-                        ) : (
-                          <div className="flex items-center gap-1.5 rounded-xl border border-zinc-200/80 bg-white/90 px-2.5 py-1 text-xs text-zinc-700 shadow-2xs">
-                            <FileText className="w-3.5 h-3.5 text-zinc-400 flex-shrink-0" />
-                            <span className="truncate">{att.name}</span>
-                          </div>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
+                <AttachmentList
+                  attachments={entry.attachments}
+                  align={isUser ? 'end' : 'start'}
+                  entryId={entry.id}
+                  onOpenLightbox={onOpenLightbox}
+                  className="mb-1.5"
+                />
               )}
 
               {(() => {

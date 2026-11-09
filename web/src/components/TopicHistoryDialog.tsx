@@ -3,6 +3,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { AlertCircle, CalendarClock, ChevronDown, ListChecks, MessageSquareText, RefreshCw, StickyNote, Wrench, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { MessageRenderer } from './MessageRenderer';
+import { AttachmentList } from './AttachmentList';
 import type { BotConfig, HistoryPage, ThreadEntry, Topic } from '../types';
 
 interface TopicHistoryDialogProps {
@@ -144,6 +145,10 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
           return hasText || hasThinking || hasAttachments || hasError;
         }
         if (entry.role === 'user') {
+          return Boolean(entry.text?.trim() || (entry.attachments && entry.attachments.length > 0));
+        }
+        // Bot 主动投递的文件：历史里也要看得到，不能当空条目过滤掉。
+        if (entry.role === 'bot-file') {
           return Boolean(entry.text?.trim() || (entry.attachments && entry.attachments.length > 0));
         }
         return true;
@@ -302,6 +307,9 @@ const HistoryEntry: React.FC<{
     return (
       <div className="flex flex-col items-start gap-1">
         <div className="max-w-[92%] sm:max-w-[85%] min-w-0 rounded-2xl rounded-tl-xs bg-[#f4f4f6] px-4 py-3 text-sm leading-relaxed text-zinc-900 break-words shadow-2xs">
+          {hasAttachments && (
+            <AttachmentList attachments={entry.attachments ?? []} entryId={entry.id} className="mb-2" />
+          )}
           <MessageRenderer
             content={entry.text}
             thinking={entry.thinking}
@@ -309,6 +317,22 @@ const HistoryEntry: React.FC<{
             onSelectBot={onSelectBot}
             showThinking={showThinking}
           />
+        </div>
+        {stamp && <span className="px-1 text-[10px] text-zinc-400 tabular-nums">{stamp}</span>}
+      </div>
+    );
+  }
+
+  // Bot 主动投递的文件（`send_file`）：以 Bot 气泡的形式展示图片 / 文件卡，不做“一行摘要”。
+  if (entry.role === 'bot-file') {
+    if (!entry.text?.trim() && (!entry.attachments || entry.attachments.length === 0)) return null;
+    return (
+      <div className="flex flex-col items-start gap-1">
+        <div className="max-w-[92%] sm:max-w-[85%] min-w-0 rounded-2xl rounded-tl-xs bg-[#f4f4f6] px-4 py-3 text-sm leading-relaxed text-zinc-900 break-words shadow-2xs space-y-2">
+          {entry.attachments && entry.attachments.length > 0 && (
+            <AttachmentList attachments={entry.attachments} entryId={entry.id} />
+          )}
+          {entry.text?.trim() && <div className="whitespace-pre-wrap break-words">{entry.text}</div>}
         </div>
         {stamp && <span className="px-1 text-[10px] text-zinc-400 tabular-nums">{stamp}</span>}
       </div>

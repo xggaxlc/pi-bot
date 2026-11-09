@@ -45,13 +45,15 @@ export interface ThreadAttachment {
   name: string;
   kind: 'image' | 'text' | 'file';
   url: string;
+  /** Size in bytes when the writer recorded one (`send_file` does; user uploads predate it). Display only. */
+  bytes?: number;
 }
 
 export interface ThreadEntry {
   id: string;
   conversationId: string;
   kind: string;
-  role: 'user' | 'assistant' | 'tool' | 'note' | 'system' | 'bot-message' | 'task-card' | 'scheduled-report' | 'divider';
+  role: 'user' | 'assistant' | 'tool' | 'note' | 'system' | 'bot-message' | 'task-card' | 'scheduled-report' | 'divider' | 'bot-file';
   text: string;
   toolName?: string;
   /**
@@ -107,7 +109,8 @@ export interface ThreadEntry {
 }
 
 /**
- * 侧边栏未读只数「用户真正能看到的 Bot 回复」：有正文的 assistant 输出、跳 Bot 消息、定时任务汇报。
+ * 侧边栏未读只数「用户真正能看到的 Bot 回复」：有正文的 assistant 输出、跳 Bot 消息、定时任务汇报、
+ * Bot 主动投递的文件。
  *
  * 用户自己发的消息、工具调用/结果、只有思考没有正文的轮次、任务卡、上下文重置与压缩摘要都不算 ——
  * 按原始 entry 数计数时，一次工具密集的回答会留下几十条 thinking/tool 记录，未读数直接飘到 30+。
@@ -117,7 +120,8 @@ export function countsAsUnread(entry: ThreadEntry | undefined): boolean {
   if (!entry) return false;
   // assistant 必须真的有正文：只有思考或只有 toolCall 的中间轮次不是回复。
   if (entry.role === 'assistant') return entry.text.trim().length > 0;
-  return entry.role === 'bot-message' || entry.role === 'scheduled-report';
+  // `bot-file` 是 Bot 主动发过来的东西（图 / 文件卡），哪怕没有 caption 也是要看的回复。
+  return entry.role === 'bot-message' || entry.role === 'scheduled-report' || entry.role === 'bot-file';
 }
 
 export interface QueuedSubmission {
@@ -429,6 +433,17 @@ export function createLiveView(deps: LiveViewDeps) {
       taskId: record.byTaskId ? String(record.byTaskId) : undefined,
     };
 
+    if (record.kind === 'app.bot-file') {
+      // Display-only delivery (`send_file`): no model message, so it must be read from `data` before the
+      // "no model → nothing to render" bail-out below. The attachment list is what the UI draws.
+      const data = (record.data ?? {}) as { text?: string; attachments?: ThreadAttachment[] };
+      return {
+        ...base,
+        role: 'bot-file',
+        text: typeof data.text === 'string' ? data.text : '',
+        attachments: Array.isArray(data.attachments) ? data.attachments : undefined,
+      };
+    }
     if (record.kind === 'app.note') {
       const data = (record.data ?? {}) as { text?: string };
       return { ...base, role: 'note', text: data.text ?? '' };

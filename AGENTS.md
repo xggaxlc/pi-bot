@@ -75,6 +75,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 | `app.bot-message` | `bot-message` | Bot 间消息：`{ from, to, text, direction: 'request'\|'reply', taskId? }` |
 | `app.task-card` | `task-card` | 任务派发卡片：`{ taskId, to, title, status }` |
 | `app.scheduled-report` | `scheduled-report` | 定时任务执行结果通知：`{ scheduleId, runId, title, scheduleSummary, status, trigger, workerConversationId, text, error }` |
+| `app.bot-file` | `bot-file` | Bot 主动投递的文件：`{ text?, attachments: [{ name, kind: 'image'\|'file', url, bytes }], at }`。**只显示**：`type:'write'` 且不带 `model`/`head`，不进模型上下文（D113） |
 | `pi.reset` | `divider` | 上下文重置分隔线 |
 | `pi.compaction` | `divider`（`kind:'app.compaction'`） | 压缩摘要：前端折叠成一行，点开在 `MessageDialog` 看 markdown |
 
@@ -95,6 +96,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 - 安全区 padding：`.pt-safe` / `.pb-safe` 会覆盖同名方向 padding。与 `p-*` 共用时写成 `pt-[calc(1rem_+_env(safe-area-inset-top,0px))]`（`calc` 里 `+` 两侧必须有空格，Tailwind 用下划线转义）。
 - 图片：客户端降采样到 2000px 内；**压完不比原图小就回退原图**；GIF 超限阻断不静默丢帧；服务端 sharp 兜底自动降采样至 2000px 盒内并剥离 EXIF 元数据。
 - 历史兼容：`findTaskForEntry` 里的 `#<id>` 正则为历史 `[任务 #x]` 消息保留，不要删。
+- **出站（Bot → 用户）投递文件走 `send_file`**（D113）：一次一个，只写当前会话，entry 是 `app.bot-file` 的**只显示** write。不要用 `storeAttachments` / `modelContent` 做出站（那是入站方向，图片会 base64 进上下文）；不要把原名当 storedName（`/api/bots/:id/uploads/:name` 无鉴权）；不要给非图片加预览。实现集中在 `src/outbound-files.ts`，新增类型先改那里的白名单与限额。
 
 ### 6.4 任务行（`BoardTask`）：要"执行会话"就走 `executionConversationId()`
 
@@ -129,6 +131,9 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 | **共用工作区里跑依赖安装** | `npm ci` 会删/重建整个 `node_modules`，同一台机上正在跑的 `npm test` 立刻 `Cannot find module` 批量全红（实际踩过：jp-arm 上 444 tests 跑到一半被打断） | 装依赖前先确认没人在这台机的工作区跑测试；能开 worktree 就在自己 worktree 里装。被干扰的中断不计 FAIL，但必须避开窗口重跑确认 |
 | **在生产目录里开发** | 生产目录出现未提交改动 → `pi-bot update` 的 ff-only merge 失败、发布通道被堵 | 开发只在 jp-arm 的 `/home/ubuntu/pi-bot-dev` 做；生产目录 `/home/duwei/pi-bot` 只读，`git status` 必须干净 |
 | **后台轮次号「先读后写」** | 同一助手消息里并行两次 `continue_in_background` → 两次都算第 1 轮 → 两个 worker 会话、`worker_conversation_id` 只记后一个 → 先建的那个终态后永远没有 `workerdone:` 事件，启动方会话一直「进行中」（生产实证：`tmw8nxrrl5vb` 的 10367/10384，D112） | 轮次号必须走 `db.claimWorkerRound()`（`UPDATE … RETURNING` 原子领取），**不要**写 `workerRounds() + 1`；`awaiting` 靠 `unannouncedWorkerRounds()` 按 `workerdone:` 幂等键审计+补发，不只看 `worker_round_submission` 一格；`postWorkerDone` 返回 false 时**不**记账（否则这次丢失永久化） |
+| **把 uploads 的文件名当成可信输入** | `/api/bots/:id/uploads/:name` **无鉴权**：把用户/模型提供的原文件名当 storedName，等于「知道 botId 就能猜 URL 下载工作区里的文件」 | 写向 uploads 的文件名一律随机（`src/outbound-files.ts` 的 `randomStoredName`）；非图片响应 `Content-Disposition: attachment` + `nosniff` |
+| **出站走 `storeAttachments`** | 图片被 base64 塞进模型上下文，一轮下来上下文爆掉，且 `uniqueName` 沿用原名 | 出站只用 `send_file`（`app.bot-file` 的只显示 write）；`modelContent` 仅用于入站 |
+
 
 ## 8. 工作流与提交节奏（v0.1.0 起全面升级为 PR 驱动）
 

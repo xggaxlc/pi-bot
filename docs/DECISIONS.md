@@ -2071,3 +2071,23 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **理由**：回执的幂等键**本来就存在**（`workerdone:<会话>:<submission>`），所以「有没有送达」是可以从库里直接回答的事实，不需要新状态：把「只看一格」换成「按事实审计」，丢失就从永久变成最多晚一个 15 秒的 poll。轮次号改为原子领取后，同一条消息里的并行双审各自拿到自己的号、自己的会话、自己的回执 —— 双审是合法用法，必须都通知。
 - **回滚**：三处都可独立回滚，无数据迁移。①`claimWorkerRound` → 回退 `workerRounds()+1`+`bumpWorkerRounds`（`worker_rounds` 列语义未变，老代码直接可读）；②审计/补发 → 删掉 `awaiting` 里的补发段即回到「只看一格」（新代码写的只是普通的 `workerdone:` 事件，老代码照样认）；③`postWorkerDone` 返回值处理 → 恢复「无条件记账」。`unannouncedSince` 是纯内存 Map，删代码即消失。
 - **已知取舍**：`attachTaskWorker` 仍然会把看板上的 `worker_conversation_id` 覆盖成后一个并行 worker（本单不改行语义，`message_worker`/`cancel_worker` 的落点仍是「最后一个」）；并行双审时两个 worker 的轮次号可能不连续（谁先领取谁拿小号）。2 分钟告警是进程内计时，重启后重新计时。
+
+### D113. Bot 主动投递文件：`send_file` 工具 + 只显示 entry + 随机 storedName
+
+- **背景**：用户踩过「Bot 说『上面这张截图』但什么都没发出来」。平台只有**入站**方向（用户上传 → `storeAttachments` / `modelContent`，图片以 base64 进模型上下文），没有任何出站入口：Bot 生成了截图 / 报告 / 日志，只能把绝对路径写进回复，用户在 UI 上点不开。前端其实早就能渲染 `entry.attachments`（图片走灯箱），缺的只是有人往会话里写这种 entry。
+- **决定**：
+  1. 新工具 `send_file(path, caption?)`（`src/plugins/bot-comm.ts`），**一次只投一个文件**，只写**工具正在运行的当前会话**（用户 DM，或任务 / 定时任务的 worker 会话）。不加 `machine` 参数，不做跨机器投递。
+  2. 落库形状固定：`submit({ type: 'write', entry: { kind: 'app.bot-file', data: { text?: caption.slice(0,500), attachments: [{ name, kind, url, bytes }], at } } })`。`type:'write'` + 只有 `kind`/`data` 的 entry 命中 pi-durable 的 `isDisplayOnly`：立即落库并 settle `done`，**不追加 user message、不重跑会话**。对象上**不能**有 `model` / `head` / `edits` —— 任一存在就变成上下文条目（测试里按 key 白名单卡死）。
+  3. **出站禁止走 `storeAttachments` / `modelContent`**：那是入站方向，图片会被 base64 塞进模型上下文。出站只复制字节到磁盘 + 写一条只显示的 entry。
+  4. **再渲染口径**：图片（png/jpg/jpeg/gif/webp）内联缩略图 + 灯箱；**其他一律文件卡片 + 下载**，不做 markdown 预览、不引 pdf.js、不引 `rehype-raw`。理由：预览是一整条渲染链（信任边界 + 依赖 + XSS 面）的成本，而用户要的是「拿得到文件」。svg / html 恰好因此天然被挡在允许清单外。
+  5. **出站文件名必须随机**：`randomBytes(16).toString('hex') + 原扩展名`，展示名保留原名。`uniqueName`（原名 + `-2/-3`）不能复用：`GET /api/bots/:id/uploads/:name` **没有鉴权**，沿用原名就把「能读工作区」变成「知道 botId 就能猜 URL 下载」。同一接口非图片改 `Content-Disposition: attachment`（图片保持 `inline`，否则 `<img>` 坏），并补 `X-Content-Type-Options: nosniff`。
+  6. **类型白名单 + 魔数**：图片 / pdf / zip 必须扩展名与魔数一致；文本类必须 UTF-8 且无 NUL，并拒绝 ELF / Mach-O / PE 魔数（防二进制伪装 `.txt`）。调用方不给 MIME，一律不信 MIME。
+  7. **路径安全（唯一根）**：根 = `resolveCwd`（有 workspace 就是它，否则 `bots/<id>/home`）。相对路径按根解析，绝对路径必须在根内；内聚判定走 `isInside`（realpath），**不用字符串禁 `..`**；`lstat` 拒绝符号链接、目录、设备、空文件；从 `O_NOFOLLOW` fd 读字节再写副本，避免 check-then-copy 被换链接。明确不含 uploads / memory / skills / `/tmp` / 其他 Bot 目录。
+  8. **限额写死在代码里，不进 `settings.yaml`**：图片 15MB / 文本 8MB / zip·pdf 30MB；同一轮最多 8 个、合计 40MB（轮次边界 = 从会话尾部向前遇到上一条带 model 的用户输入即停）。超限**拒绝且不写 entry**。
+  9. **失败语义**：所有失败都发生在写 entry **之前**，会话里什么都不多，模型收到中文原因可重试（不存在 / 根外·`..`·软链接 / 非普通文件 / 类型不允许 / 魔数不符 / 超单文件或单轮限额 / 空文件 / 已归档 / 磁盘满）。复制成功但写会话失败 → 删副本再报错；删除也失败 → 留孤儿 + `log.error`（记 storedName，不记绝对路径），仍不写 entry。失败**不写** note（否则主会话会多出一条假的「协作任务」横幅）。成功不做去重：连发两次就是两个气泡，故意的。
+  10. **可观测**：每次尝试一行 audit（不改表结构）：工具名 `send_file`、capability `bot.message`、允许/拒绝、detail = `code=/ext=/bytes=/name=`。日志只记 botId、会话、结果码、扩展名、字节数、展示名 —— 不记绝对路径、不记内容。
+  11. **审批**：`send_file` 并入 `approvals.ts` 的 `BOT_TOOLS` → capability `bot.message`。**不新开 capability 键**：未知键会落 `rules[key] ?? 'ask'`，等于每发一个文件弹一次审批。reason 只显示 basename。
+  12. 工具层实现在 `src/outbound-files.ts`（纯函数 + 复制），平台只做 IO 编排（`Platform.sendFile`），单测 `test/outbound-files.test.ts` 不起真实实例。
+- **理由**：出站和入站是两个方向，共用一条代码路径必有一边错（入站要 base64 进上下文，出站绝不能）；随机文件名不是洁癖而是无鉴权下载接口下的必要措施；「只有图片可预览」把渲染面收敛到一个可控的类型集合。
+- **推翻了什么**：推翻「Bot 只能把文件路径写在回复里」这一现状；明确否定「复用 `storeAttachments` + `uniqueName`」这条看起来更省事的做法。
+- **已知取舍**：不支持 `docx` / `xlsx` / `pptx`（zip 容器，魔数校验通过但用户按扩展名会误解，且入站方向已能用 python 解析同类文件）；出站文件不压缩不缩放（不是入站那条「给模型看」的链路）；`send_file` 只认识本地文件系统，远程机上的产物要先落到工作区。
