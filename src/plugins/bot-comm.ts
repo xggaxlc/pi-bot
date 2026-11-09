@@ -98,7 +98,8 @@ export function createBotCommPlugin(services: PluginServices) {
     description:
       'Move the rest of the current task into a background worker of its own and return at once. The delegator hears back when the worker is done and this task is announced as finished, not before.\n\n' +
       'Decide like this: finish here when you can answer in this turn, or when you are only asking a question back; move it when finishing would block this conversation (reading and writing a lot of code, running builds or tests, needing several steps before there is a conclusion); move it when you are unsure and it might block.\n\n' +
-      'spec must be self-contained — the goal, what is already done, what is left, and the relevant files/paths: the worker cannot see this conversation. After calling it, say one line to the user ("已转到后台，完成后会回来") and stop: do not keep working in the foreground, and do not call more tools.',
+      'spec must be self-contained — the goal, what is already done, what is left, and the relevant files/paths: the worker cannot see this conversation. After calling it, say one line to the user ("已转到后台，完成后会回来") and stop: do not keep working in the foreground, and do not call more tools.\n\n' +
+      '不可用：定时任务（cron）的执行会话里没有主对话，自建后台会被拒。那里请在本轮直接做完，或用 assign_task 把工作派给别的 Bot（回执会回到你的 DM）。',
     parameters: obj({ spec: str(), title: opt(str()), done: opt(str()), fresh: opt(str()) }),
     execute: async (rawArgs, api, ctx) => {
       const args = rawArgs as { spec?: string; title?: string; done?: string; fresh?: string };

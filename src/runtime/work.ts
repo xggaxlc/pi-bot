@@ -436,6 +436,29 @@ export class WorkService {
     return (driver?.depth ?? 0) + 1;
   }
 
+  /**
+   * Where a dispatched task's result must be delivered (D121).
+   *
+   * A **cron run** executes in its own worker conversation (`taskId = sched:<scheduleId>`), and `finalizeRun`
+   * archives that conversation the moment the run ends. A receipt addressed there wakes nobody — the thread is
+   * `task` (never listed as a window) and archived on top — so a scheduled task could dispatch work and never learn
+   * the answer. Dispatch therefore registers the bot's **DM** as the delegator: same bot, same depth rules, same
+   * guard rails, but the answer lands where the bot (and the user) can act on it. The run's own execution context is
+   * untouched: its model round still happens in the worker conversation.
+   *
+   * A **board task's** worker conversation is a different case and is left alone: it belongs to a live task, its owner
+   * is the running assignment, and an input submitted there starts that worker's next round — the receipt is seen.
+   */
+  private async receiptConversation(
+    conversationId: string,
+    thread: ThreadDoc | undefined,
+    botId: string,
+  ): Promise<string> {
+    if (!thread || thread.kind !== 'task' || !thread.taskId.startsWith('sched:')) return conversationId;
+    const dm = await this.deps.ensureDmThread(botId);
+    return String(dm.id);
+  }
+
   async assignTask(input: {
     fromConversationId: string;
     toBotId: string;
@@ -444,7 +467,7 @@ export class WorkService {
     priority?: BoardTask['priority'];
   }): Promise<{ ok: boolean; message: string; task?: BoardTask }> {
     // 平级协作：任何 Bot 都能给任何 Bot 派活，没有权限层级。
-    const { bot: fromBot } = await this.deps.whoIs(input.fromConversationId);
+    const { bot: fromBot, thread: fromThread } = await this.deps.whoIs(input.fromConversationId);
     const target = this.deps.store.getBot(input.toBotId);
     if (!target) {
       const candidates = this.deps.store.listBots().map((bot) => bot.id);
@@ -498,6 +521,11 @@ export class WorkService {
       return { ok: false, message: `${target.id} 已经有 ${running} 个任务在跑（并发上限 ${limit}）。稍后再派，或先取消一个。` };
     }
 
+    // D121: a cron run executes in its own worker conversation, which `finalizeRun` archives as the run ends. A
+    // receipt addressed there wakes nobody (the thread is `task`, never listed, and archived on top), so the
+    // dispatch would be a fake: the work happens and its answer is never seen. Report to the bot's DM instead.
+    const fromConversationId = await this.receiptConversation(input.fromConversationId, fromThread, fromBot.id);
+
     const taskId = `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
     const board: BoardTask = {
       id: taskId,
@@ -506,7 +534,7 @@ export class WorkService {
       priority: input.priority ?? 'normal',
       status: 'queued',
       fromBotId: fromBot.id,
-      fromConversationId: input.fromConversationId,
+      fromConversationId,
       toBotId: target.id,
       conversationId: null,
       runtimeTaskId: null,
@@ -529,7 +557,7 @@ export class WorkService {
       title: input.title,
       spec: input.spec,
       fromBotId: fromBot.id,
-      fromConversationId: input.fromConversationId,
+      fromConversationId,
       timeoutMin: Number.isFinite(assignedTimeout) && assignedTimeout > 0 ? assignedTimeout : DEFAULTS.taskTimeoutMin,
     };
 
@@ -537,7 +565,7 @@ export class WorkService {
       const runtimeTaskId = await this.deps.harness().commit(async (tx) => {
         const id = await tx.createTask(this.deps.assignmentTask(), assignmentInput, {
           ownership: { kind: 'conversation' },
-          conversationId: conversationIdOf(input.fromConversationId),
+          conversationId: conversationIdOf(fromConversationId),
           background: true,
         });
         return String(id);
@@ -555,7 +583,7 @@ export class WorkService {
 
     // A task card in the delegator's thread so the hand-off is visible in the transcript. The
     // executor needs no card of its own: it runs on the spec as its user message.
-    const delegator = await this.deps.harness().conversation(conversationIdOf(input.fromConversationId), ctx);
+    const delegator = await this.deps.harness().conversation(conversationIdOf(fromConversationId), ctx);
     await delegator?.submit(
       {
         type: 'write',
@@ -1656,7 +1684,7 @@ export class WorkService {
   }): Promise<{ ok: boolean; message: string; taskId?: string }> {
     const { bot, thread } = await this.deps.whoIs(input.conversationId);
     if (!thread || thread.kind !== 'dm' || thread.botId !== bot.id) {
-      return { ok: false, message: '只有 Bot 的主对话（DM）支持直接自建后台子 Agent。' };
+      return { ok: false, message: '只有 Bot 的主对话（DM）支持直接自建后台子 Agent（定时任务执行会话里不可用：请在本轮做完，或用 assign_task 派出去）。' };
     }
 
     const running = this.deps.db.countRunning(bot.id);

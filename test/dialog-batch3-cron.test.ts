@@ -256,7 +256,7 @@ after(async () => {
 });
 
 // ------------------------------------------------------------------ R7.1 depth + receipt ownership
-test('cron worker 调 assign_task：派得出去、深度按看板链算、回执落进已被归档的 cron 会话', async () => {
+test('cron worker 调 assign_task：派得出去、深度按看板链算、回执落进 Bot 的 DM', async () => {
   // `runtime.maxDepth` is global-only (`overridable: false`), so the ceiling is set on the global layer.
   writeGlobalSettings({ 'runtime.maxDepth': 1 });
   try {
@@ -310,10 +310,12 @@ test('cron worker 调 assign_task：派得出去、深度按看板链算、回�
     assert.equal(childRow.depth, 1, 'a cron run contributes no board depth, so its first hop is depth 1');
     assert.equal(childRow.fromBotId, owner.id);
     assert.equal(childRow.toBotId, child.id);
+    // D121: the delegator is the bot's DM, not the run's worker conversation — that one is archived when the run
+    // ends, so a receipt sent there would wake nobody and a scheduled task could never learn the result.
     assert.equal(
       childRow.fromConversationId,
-      workerCid,
-      'the receipt is addressed to the cron worker conversation, not to the owning bot DM',
+      ownerDm,
+      'the receipt is addressed to the owning bot DM, not to the archived cron worker conversation',
     );
     assert.equal(rows.filter((row) => row.title === 'BATCH3 孙任务').length, 0, 'depth 2 > maxDepth 1 must not create a row');
 
@@ -334,25 +336,31 @@ test('cron worker 调 assign_task：派得出去、深度按看板链算、回�
     await waitFor('child task settled', () => platform.db.getTask(childRow.id)?.status === 'completed');
     await sleep(1500);
 
-    // --- where the receipt actually went
-    const workerTexts = await textsOf(workerCid);
-    const receipt = workerTexts.find((text) => text.startsWith(`[任务 #${childRow.id} 完成]`));
+    // --- where the receipt actually went: the bot's DM, so the bot is woken and the user sees the answer
+    await waitFor(
+      'child receipt in the owning DM',
+      async () => (await entriesOf(ownerDm)).some((entry) => entry.text.startsWith(`[任务 #${childRow.id} 完成]`)),
+    );
+    const ownerDmEntries = await entriesOf(ownerDm);
+    const receipt = ownerDmEntries.find((entry) => entry.text.startsWith(`[任务 #${childRow.id} 完成]`));
     assert.ok(
       receipt,
-      `the child's receipt must land in the cron worker conversation: ${JSON.stringify(workerTexts.slice(-6))}`,
+      `the child's receipt must wake the owning bot in its DM: ${JSON.stringify(ownerDmEntries.slice(-6).map((entry) => entry.text.slice(0, 80)))}`,
     );
-    assert.match(receipt!, /子任务做完了/);
-
-    // The DM of the owning bot only receives the scheduled-report card, never the child's receipt.
-    const ownerDmEntries = await entriesOf(ownerDm);
-    assert.equal(
-      ownerDmEntries.filter((entry) => entry.text.includes(`[任务 #${childRow.id} 完成]`)).length,
-      0,
-      'the owning bot DM must not receive the child receipt — only the scheduled-report card',
-    );
+    assert.match(receipt!.text, /子任务做完了/);
+    // The structured scheduled-report card is still there: both arrive in the same window.
     assert.ok(
       ownerDmEntries.some((entry) => entry.role === 'scheduled-report' && entry.runId === run.id),
-      'the DM gets the structured scheduled-report entry instead',
+      'the DM gets the structured scheduled-report entry too',
+    );
+
+    // ...and the archived cron worker conversation never receives it (nobody is there to read it).
+    await sleep(1500);
+    const workerTexts = await textsOf(workerCid);
+    assert.equal(
+      workerTexts.filter((text) => text.startsWith(`[任务 #${childRow.id} 完成]`)).length,
+      0,
+      `the archived cron worker conversation must not receive the receipt: ${JSON.stringify(workerTexts.slice(-6))}`,
     );
 
     // The cron worker conversation is a `task` thread, so it never shows up as a sidebar window.
@@ -455,15 +463,24 @@ test('同一 schedule 连续两次触发：run / worker 会话 / 回执各自独
   assert.equal(schedule.runningRunId, null);
   assert.equal(schedule.consecutiveFailures, 0);
 
-  // Two board rows, each addressed to its own run's worker conversation. Both hand-offs target the **same** executor
-  // dm, so the second one is queued behind the first (`whenBusy: 'followUp'`) — one model request in flight at a time.
+  // Two board rows, each addressed to the **owning bot's DM** (D121: the run's worker conversation is archived when
+  // the run ends, so a receipt there wakes nobody). Both hand-offs target the same executor dm, so the second one is
+  // queued behind the first (`whenBusy: 'followUp'`) — one model request in flight at a time.
+  const ownerDm = String((await platform.ensureDmThread(owner.id)).id);
   const childRows = () =>
-    platform.db.listTasks({ limit: 500 }).filter((row) => row.title === 'BATCH3 连续子任务');
+    platform.db
+      .listTasks({ limit: 500 })
+      .filter((row) => row.title === 'BATCH3 连续子任务')
+      // `listTasks` is newest-first; dispatch order is the run order, which is what the two rows mean here.
+      .sort((left, right) => left.createdAt - right.createdAt);
   const rows = childRows();
   assert.equal(rows.length, 2, 'each trigger dispatches its own child task');
-  // Each row is tied to its run by `fromConversationId`; no ordering assumption on `createdAt`.
-  const firstRow = rows.find((row) => row.fromConversationId === firstRun.workerConversationId)!;
-  const secondRow = rows.find((row) => row.fromConversationId === secondRun.workerConversationId)!;
+  // Both runs dispatch as the same bot, so ownership cannot be read from the conversation any more — it is asserted
+  // directly, and the rows stay distinguishable by identity and by the receipt each one produces.
+  for (const row of rows) {
+    assert.equal(row.fromConversationId, ownerDm, 'both rows report to the owning bot DM, not to the per-run workers');
+  }
+  const [firstRow, secondRow] = rows;
   assert.ok(firstRow, 'run 1 dispatched its own row');
   assert.ok(secondRow, 'run 2 dispatched its own row');
   assert.notEqual(firstRow.id, secondRow.id);
@@ -481,20 +498,28 @@ test('同一 schedule 连续两次触发：run / worker 会话 / 回执各自独
   await waitFor('both child rows settled', () => childRows().every((row) => row.status === 'completed'));
   await sleep(1500);
 
-  const firstTexts = await textsOf(firstRun.workerConversationId!);
-  const secondTexts = await textsOf(secondRun.workerConversationId!);
-  assert.ok(firstTexts.some((text) => text.startsWith(`[任务 #${firstRow.id} 完成]`)));
-  assert.ok(secondTexts.some((text) => text.startsWith(`[任务 #${secondRow.id} 完成]`)));
+  // Each child's receipt — and only its own — lands in the DM; neither archived worker conversation receives one.
+  const dmTexts = await textsOf(ownerDm);
+  for (const row of [firstRow, secondRow]) {
+    assert.equal(
+      dmTexts.filter((text) => text.startsWith(`[任务 #${row.id} 完成]`)).length,
+      1,
+      `task #${row.id} reports to the DM exactly once`,
+    );
+  }
   assert.equal(
-    firstTexts.filter((text) => text.includes(`[任务 #${secondRow.id} 完成]`)).length,
-    0,
-    'run 1 must never receive run 2\'s receipt',
+    dmTexts.filter((text) => /\[任务 #t[^\]]+ 完成\]/.test(text)).length,
+    2,
+    'two child tasks, two receipts in the DM — no cross-chaining, no duplicates',
   );
-  assert.equal(
-    secondTexts.filter((text) => text.includes(`[任务 #${firstRow.id} 完成]`)).length,
-    0,
-    'run 2 must never receive run 1\'s receipt',
-  );
+  for (const cid of [firstRun.workerConversationId!, secondRun.workerConversationId!]) {
+    const texts = await textsOf(cid);
+    assert.equal(
+      texts.filter((text) => text.includes('完成]')).length,
+      0,
+      `archived cron worker ${cid} must not receive a child receipt`,
+    );
+  }
 
   // Each run's worker conversation holds exactly its own execution prompt.
   const executionPrompts = async (cid: string) =>
