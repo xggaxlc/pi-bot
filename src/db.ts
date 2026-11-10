@@ -1,4 +1,5 @@
-import type { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { PATHS } from './config.js';
 import { createLogger } from './log.js';
 import { describeSchedule } from './domain/cron.js';
@@ -27,6 +28,25 @@ export const BOARD_PAGE = 200;
  * is invisible in the tables themselves (they exist either way).
  */
 export const BOT_DB_SCHEMA_VERSION = 1;
+
+/**
+ * `busy_timeout` of the connection `/health` probes with (G-34), in ms.
+ *
+ * Small on purpose: the app's own connections wait up to `BUSY_TIMEOUT_MS` (5000 ms) for a write lock, which is
+ * right for real writes and wrong for a health check — one outside writer used to make `/health` answer in 5028 ms.
+ * 250 ms still rides out a short in-process transaction and keeps a *held* lock well inside the 1500 ms budget
+ * `pi-bot update` gives one health attempt.
+ */
+export const HEALTH_PROBE_BUSY_TIMEOUT_MS = 250;
+
+/**
+ * Upper bound for one `/health` database probe (G-34), in ms.
+ *
+ * `node:sqlite` is synchronous, so "bounding" the probe means never entering an operation that could wait long:
+ * the write-lock step is given whatever is left of this budget as its `busy_timeout` (`0` if the reads already
+ * ate it), and a probe that still ends up slower is reported as `busy` instead of as healthy.
+ */
+export const HEALTH_PROBE_BUDGET_MS = 300;
 
 /** One SQL value bound into a prepared statement. Values are never interpolated into SQL. */
 type SqlValue = string | number;
@@ -203,8 +223,11 @@ export const SCHEDULED_RUN_BY_WORKER_SQL =
  */
 export class BotDb {
   readonly db: DatabaseSync;
+  /** The path the store was opened on; `/health` probes a second connection to it (G-34). */
+  private readonly file: string;
 
   constructor(file: string = PATHS.botDb, options: OpenDbOptions = {}) {
+    this.file = file;
     this.db = openDb(file, options);
     this.migrate();
   }
@@ -365,53 +388,84 @@ export class BotDb {
   /**
    * A cheap "is this database usable *and* writable" answer for `/health` (G-6, D152).
    *
+   * **It uses a connection of its own with its own tiny `busy_timeout`** (G-34). It used to borrow the app's
+   * connection, whose `busy_timeout` is 5000 ms: one outside writer holding `bot.db` then made `/health` wait the
+   * whole five seconds (measured 5028 ms) and — `node:sqlite` being synchronous — froze the event loop for that
+   * long, well past the 1500 ms one-attempt budget `pi-bot update` allows before it starts calling the process
+   * unhealthy. The probe connection now waits at most `HEALTH_PROBE_BUSY_TIMEOUT_MS` (250 ms) for the write lock
+   * and the whole probe is kept inside `HEALTH_PROBE_BUDGET_MS` (300 ms); a held lock comes back as `busy` at once.
+   *
    * Reads one row (`SELECT 1`) and then takes the write lock in a transaction it immediately rolls back. That
    * proves the file and its WAL are writable without changing a byte of data and without scanning any table —
    * the two things `/health` must never do. It cannot detect a disk that is exactly full at the next page write;
-   * `SQLITE_BUSY` is reported as `busy` (the app is mid-write, not a fault) and everything else as `ok: false`.
+   * `SQLITE_BUSY` is reported as `busy` (someone else is mid-write, not a fault) and everything else as `ok: false`.
    *
    * Never throws and never returns SQLite's message: a raw message can carry the database path, and `/health` is
-   * not authenticated. `issue` is a category.
+   * not authenticated. `issue` is a category (`missing` / `readonly` / `busy` / `io` / `closed` / `unknown`).
    */
   probeHealth(): { ok: boolean; writable: boolean; ms: number; issue?: string; schemaVersion: number } {
     const started = performance.now();
     const elapsed = () => Math.round((performance.now() - started) * 10) / 10;
+    // A closed store connection means *this process* cannot serve, whatever the file looks like. Report it
+    // without opening anything: an outside connection would happily answer `ok` for a dead app.
+    if (!this.db.isOpen) {
+      return { ok: false, writable: false, ms: elapsed(), issue: 'closed', schemaVersion: 0 };
+    }
+    // `new DatabaseSync()` creates a missing file, and creating `bot.db` from a health check would be a lie the
+    // rest of the platform believes. `file:` URIs cannot be stat'ed; they are never what a live server uses.
+    if (!this.file.startsWith('file:') && !fs.existsSync(this.file)) {
+      log.warn('bot.db 健康检查失败（missing）：文件不存在');
+      return { ok: false, writable: false, ms: elapsed(), issue: 'missing', schemaVersion: 0 };
+    }
+    let probe: DatabaseSync | null = null;
     let schemaVersion = 0;
     try {
-      const row = this.db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined;
+      // Read-write on purpose: `BEGIN IMMEDIATE` is what proves the WAL is writable, and a read-only connection
+      // would refuse it with "attempt to write a readonly database" — a `readonly` verdict for a healthy file.
+      probe = new DatabaseSync(this.file);
+      probe.exec(`PRAGMA busy_timeout = ${HEALTH_PROBE_BUSY_TIMEOUT_MS}`);
+      const row = probe.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined;
       schemaVersion = Number(row?.user_version ?? 0);
-    } catch {
-      /* reported below, by the same probe */
-    }
-    try {
-      this.db.prepare('SELECT 1 AS ok').get();
-      this.db.exec('BEGIN IMMEDIATE');
+      probe.prepare('SELECT 1 AS ok').get();
+      // Whatever is left of the budget is what the write lock may cost. Never the app's five seconds.
+      const remaining = Math.max(0, Math.floor(HEALTH_PROBE_BUDGET_MS - (performance.now() - started)));
+      probe.exec(`PRAGMA busy_timeout = ${Math.min(HEALTH_PROBE_BUSY_TIMEOUT_MS, remaining)}`);
+      probe.exec('BEGIN IMMEDIATE');
       try {
-        this.db.exec('ROLLBACK');
+        probe.exec('ROLLBACK');
       } catch {
         /* nothing was written; a failed rollback has nothing to undo */
+      }
+      if (elapsed() > HEALTH_PROBE_BUDGET_MS) {
+        // It got through, but past the budget: `/health` is asked for an answer, not for a stall.
+        log.warn(`bot.db 健康检查超出预算（${elapsed()}ms > ${HEALTH_PROBE_BUDGET_MS}ms）`);
+        return { ok: false, writable: false, ms: elapsed(), issue: 'busy', schemaVersion };
       }
       return { ok: true, writable: true, ms: elapsed(), schemaVersion };
     } catch (error) {
       try {
-        this.db.exec('ROLLBACK');
+        probe?.exec('ROLLBACK');
       } catch {
         /* no transaction was open */
       }
       const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-      const issue = !this.db.isOpen
-        ? 'closed'
-        : /SQLITE_BUSY|database is locked|database table is locked/i.test(message)
-          ? 'busy'
-          : /readonly|read-only/i.test(message)
-            ? 'readonly'
-            : /SQLITE_IOERR|disk I\/O|database or disk is full|ENOSPC/i.test(message)
-              ? 'io'
-              : /unable to open|no such table|NOENT|not a database/i.test(message)
-                ? 'missing'
-                : 'unknown';
+      const issue = /SQLITE_BUSY|database is locked|database table is locked/i.test(message)
+        ? 'busy'
+        : /readonly|read-only/i.test(message)
+          ? 'readonly'
+          : /SQLITE_IOERR|disk I\/O|database or disk is full|ENOSPC/i.test(message)
+            ? 'io'
+            : /unable to open|no such table|NOENT|not a database/i.test(message)
+              ? 'missing'
+              : 'unknown';
       log.warn(`bot.db 健康检查失败（${issue}）：${message}`);
       return { ok: false, writable: false, ms: elapsed(), issue, schemaVersion };
+    } finally {
+      try {
+        probe?.close();
+      } catch (error) {
+        log.warn('健康检查连接关闭失败', error);
+      }
     }
   }
 

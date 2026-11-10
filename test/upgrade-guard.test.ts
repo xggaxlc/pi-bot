@@ -462,7 +462,7 @@ test('b 备份: 两份库都经 VACUUM INTO 落盘、能打开、integrity_check
   });
   const stampMs = Date.parse('2026-11-11T10:20:30.123Z');
 
-  const report = backupDatabases({ dataDir, now: () => stampMs });
+  const report = await backupDatabases({ dataDir, now: () => stampMs });
 
   assert.equal(report.files.length, 2, 'bot.db 与 runtime.db 都要备份');
   assert.deepEqual(
@@ -503,7 +503,8 @@ test('b 保留策略: 超过 keepBackups 的旧备份按时间清理，最新一
   const dataDir = await makeDataDir({ markers: ['第一份'] });
   const stamps = [1_700_000_000_000, 1_700_000_100_000, 1_700_000_200_000, 1_700_000_300_000];
 
-  const reports = stamps.map((stamp) => backupDatabases({ dataDir, keep: 2, now: () => stamp }));
+  const reports = [];
+  for (const stamp of stamps) reports.push(await backupDatabases({ dataDir, keep: 2, now: () => stamp }));
 
   // 第一、二份：还没超；第三份：清掉第一份；第四份：清掉第二份。
   assert.equal(reports[0]!.removed.length, 0);

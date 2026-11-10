@@ -63,7 +63,11 @@ export interface HealthProbes {
   inFlight?: () => number;
   backup?: () => HealthBackupState | null;
   migrations?: () => HealthMigrationState;
-  /** Called at most once per `dbProbeTtlMs`; may take a few ms (it opens a transaction). */
+  /**
+   * Called at most once per `dbProbeTtlMs`. Must be bounded: `BotDb.probeHealth()` opens its own connection with a
+   * 250 ms `busy_timeout` and a 300 ms budget (G-34), because `node:sqlite` is synchronous and this runs on the
+   * request path — borrowing the app's 5000 ms connection made one outside writer stretch `/health` to 5028 ms.
+   */
   db?: () => HealthDbCheck;
   scheduler?: () => 'up' | 'down';
 }

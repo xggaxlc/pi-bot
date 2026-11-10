@@ -541,7 +541,7 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
     } else {
       let backup: BackupReport | undefined;
       try {
-        backup = backupDatabases({
+        backup = await backupDatabases({
           dataDir,
           keep: options.keepBackups,
           now,
