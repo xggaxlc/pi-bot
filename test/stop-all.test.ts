@@ -223,6 +223,10 @@ test('work created during the stop is cancelled by the rescan; work created duri
 
 test('a running scheduled run is kept: its row, its runtime task and its run stay where they are', async () => {
   resetFixtures();
+  // NOTE (G-26): this case only pins the *listing* shape — a hand-written `scheduled_runs` row with a stubbed
+  // `harness.abortTask`, so no real background task is running and it would stay green even if `stopAllWork`
+  // killed the run. The real gate for D147 (a live scheduled run must survive) is `stop-all-scheduled.test.ts`,
+  // which runs one against a scripted SSE provider and checks the provider connection is still open afterwards.
   const now = Date.now();
   platform.db.upsertScheduledTask({
     id: 'st-stop-all',
