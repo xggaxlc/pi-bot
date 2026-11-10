@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -144,6 +144,8 @@ export interface BackupOptions {
    * which must not pay for a spawn per database.
    */
   vacuum?: (source: string, target: string) => Promise<VacuumCopy>;
+  /** Same seam for `backupDatabasesSync`. Defaults to `vacuumIntoInChildSync`. */
+  vacuumSync?: (source: string, target: string) => VacuumCopy;
   /**
    * Remove the files this run already wrote when it aborts.
    *
@@ -625,6 +627,115 @@ export function vacuumIntoInChild(source: string, target: string): Promise<Vacuu
 }
 
 /**
+ * Everything one backup round needs before it touches a file. Shared by the async (server) and sync (CLI) walks.
+ */
+interface BackupRound {
+  dataDir: string;
+  dir: string;
+  stamp: string;
+  targets: readonly string[];
+  keep: number;
+  verify?: (file: string) => { ok: boolean; error?: string };
+  cleanupOnFailure: boolean;
+}
+
+function planBackupRound(options: BackupOptions): BackupRound {
+  const dataDir = resolveDataDir(options.dataDir);
+  const now = options.now ?? Date.now;
+  return {
+    dataDir,
+    dir: options.dir ?? path.join(dataDir, 'backups'),
+    stamp: backupStamp(now()),
+    targets: options.targets ?? BACKUP_TARGETS,
+    keep: Math.max(1, options.keep ?? BACKUP_KEEP),
+    verify: options.verify,
+    cleanupOnFailure: options.cleanupOnFailure === true,
+  };
+}
+
+/** Where one database's copy goes. Creates the backup directory on first use. */
+function allocateBackupFile(round: BackupRound, target: string): string {
+  fs.mkdirSync(round.dir, { recursive: true });
+  const base = target.replace(/\.db$/, '');
+  let file = path.join(round.dir, `${base}-${round.stamp}.db`);
+  // `VACUUM INTO` refuses an existing target. Two upgrades inside one millisecond is not a real
+  // scenario, but a leftover file from a crashed run is: pick the next free suffix instead of failing.
+  for (let suffix = 1; fs.existsSync(file); suffix += 1) {
+    file = path.join(round.dir, `${base}-${round.stamp}-${suffix}.db`);
+  }
+  return file;
+}
+
+/** Record a finished copy, after checking what the child said about it (and what a test hook says). */
+function recordCopy(round: BackupRound, files: BackupFile[], target: string, file: string, copy: VacuumCopy): void {
+  // Recorded before verification so the failure path can remove a file that failed `integrity_check`.
+  files.push({ target, file, bytes: copy.bytes });
+  if (copy.integrity !== undefined && copy.integrity !== 'ok') {
+    throw new Error(`备份校验失败: ${file} 无法通过 integrity_check（${copy.integrity || '空'}）`);
+  }
+  if (round.verify) {
+    const verdict = round.verify(file);
+    if (!verdict.ok) {
+      throw new Error(`备份校验失败: ${file} 无法通过 integrity_check（${verdict.error ?? '原因未知'}）`);
+    }
+  }
+}
+
+/** A finished round: retention by count runs here, exactly as it always has. */
+function finishBackupRound(round: BackupRound, files: BackupFile[]): BackupReport {
+  if (files.length === 0) {
+    throw new Error(`没有可备份的数据库（${round.targets.join(' / ')} 都不在 ${round.dataDir}）`);
+  }
+  const removed = pruneBackups(round.dir, round.keep);
+  return { dir: round.dir, stamp: round.stamp, files, removed, kept: round.keep };
+}
+
+/** Clean up after a failed round (opt-in) and rethrow. See `cleanupOnFailure`. */
+function failBackupRound(round: BackupRound, files: BackupFile[], error: unknown): never {
+  // A file that failed `integrity_check` is worse than no file at all in a directory whose retention counts
+  // files, because it looks restorable.
+  if (round.cleanupOnFailure) {
+    for (const file of files) {
+      try {
+        fs.rmSync(file.file, { force: true });
+      } catch (cleanupError) {
+        log.warn(`removing the failed backup ${file.file} failed`, cleanupError);
+      }
+    }
+  }
+  throw error;
+}
+
+/**
+ * The same child, waited for. For `backupDatabasesSync`: a short-lived CLI has nothing to keep responsive, and
+ * blocking it on the child is exactly as expensive as doing the work in-process — but there is still only one
+ * implementation of the copy + `integrity_check`.
+ */
+export function vacuumIntoInChildSync(source: string, target: string): VacuumCopy {
+  const result = spawnSync(process.execPath, ['-e', VACUUM_CHILD_SOURCE, source, target], {
+    encoding: 'utf8',
+    maxBuffer: 4 * 1024 * 1024,
+    windowsHide: true,
+  });
+  if (result.error) {
+    throw new Error(`备份子进程启动失败：${result.error.message}`);
+  }
+  if (result.status !== 0) {
+    throw new Error(
+      `VACUUM INTO 子进程失败（退出码 ${result.status ?? 'unknown'}）：${(result.stderr ?? '').trim() || '没有输出'}`,
+    );
+  }
+  let parsed: VacuumCopy;
+  try {
+    parsed = JSON.parse(result.stdout) as VacuumCopy;
+  } catch {
+    throw new Error(`VACUUM INTO 子进程输出无法解析：${(result.stdout ?? '').slice(0, 200) || '空'}`);
+  }
+  if (typeof parsed.bytes !== 'number') throw new Error('VACUUM INTO 子进程输出无法解析：缺 bytes');
+  return parsed;
+}
+
+/**
  * Copy live databases through SQLite itself, not with `copyFileSync`.
  *
  * `copyFileSync` on a WAL database copies the main file without the `-wal`, i.e. everything committed
@@ -634,67 +745,53 @@ export function vacuumIntoInChild(source: string, target: string): Promise<Vacuu
  *
  * **The copy runs in a child process** (G-36). See `vacuumIntoInChild`; `options.vacuum` exists so tests can
  * replace it. Making this function `async` is the price: nothing here was ever CPU-bounded on purpose.
+ * Short-lived CLIs use `backupDatabasesSync` (same child, same checks) so their synchronous code stays synchronous.
  */
 export async function backupDatabases(options: BackupOptions): Promise<BackupReport> {
-  const dataDir = resolveDataDir(options.dataDir);
-  const now = options.now ?? Date.now;
-  const keep = Math.max(1, options.keep ?? BACKUP_KEEP);
-  const targets = options.targets ?? BACKUP_TARGETS;
-  const verify = options.verify;
+  const round = planBackupRound(options);
   const vacuum = options.vacuum ?? vacuumIntoInChild;
-  const dir = options.dir ?? path.join(dataDir, 'backups');
-  const stamp = backupStamp(now());
-
-  fs.mkdirSync(dir, { recursive: true });
   const files: BackupFile[] = [];
   try {
-    for (const target of targets) {
-      const source = path.join(dataDir, target);
+    for (const target of round.targets) {
+      const source = path.join(round.dataDir, target);
       if (!fs.existsSync(source)) {
         log.warn(`skipping backup of ${target}: ${source} does not exist`);
         continue;
       }
-      const base = target.replace(/\.db$/, '');
-      let file = path.join(dir, `${base}-${stamp}.db`);
-      // `VACUUM INTO` refuses an existing target. Two upgrades inside one millisecond is not a real
-      // scenario, but a leftover file from a crashed run is: pick the next free suffix instead of failing.
-      for (let suffix = 1; fs.existsSync(file); suffix += 1) {
-        file = path.join(dir, `${base}-${stamp}-${suffix}.db`);
-      }
-      const copy = await vacuum(source, file);
-      // Recorded before verification so the catch below can remove a file that failed `integrity_check`.
-      files.push({ target, file, bytes: copy.bytes });
-      if (copy.integrity !== undefined && copy.integrity !== 'ok') {
-        throw new Error(`备份校验失败: ${file} 无法通过 integrity_check（${copy.integrity || '空'}）`);
-      }
-      if (verify) {
-        const verdict = verify(file);
-        if (!verdict.ok) {
-          throw new Error(`备份校验失败: ${file} 无法通过 integrity_check（${verdict.error ?? '原因未知'}）`);
-        }
-      }
+      const file = allocateBackupFile(round, target);
+      recordCopy(round, files, target, file, await vacuum(source, file));
     }
-
-    if (files.length === 0) {
-      throw new Error(`没有可备份的数据库（${targets.join(' / ')} 都不在 ${dataDir}）`);
-    }
+    return finishBackupRound(round, files);
   } catch (error) {
-    // Opt-in: see `cleanupOnFailure`. A file that failed `integrity_check` is worse than no file at all in a
-    // directory whose retention counts files, because it looks restorable.
-    if (options.cleanupOnFailure) {
-      for (const file of files) {
-        try {
-          fs.rmSync(file.file, { force: true });
-        } catch (cleanupError) {
-          log.warn(`removing the failed backup ${file.file} failed`, cleanupError);
-        }
-      }
-    }
-    throw error;
+    throw failBackupRound(round, files, error);
   }
+}
 
-  const removed = pruneBackups(dir, keep);
-  return { dir, stamp, files, removed, kept: keep };
+/**
+ * The same round for **synchronous callers** — `pi-bot`'s migration CLI (`runMigrate`) is a short-lived,
+ * single-threaded process with nothing to keep responsive, and making it async would ripple through its design.
+ *
+ * It still runs `VACUUM INTO` in a child (blocking this process while it waits, exactly like an in-process call
+ * would), so both flavours share one implementation of the copy + `integrity_check` and one set of checks.
+ */
+export function backupDatabasesSync(options: BackupOptions): BackupReport {
+  const round = planBackupRound(options);
+  const vacuum = options.vacuumSync ?? vacuumIntoInChildSync;
+  const files: BackupFile[] = [];
+  try {
+    for (const target of round.targets) {
+      const source = path.join(round.dataDir, target);
+      if (!fs.existsSync(source)) {
+        log.warn(`skipping backup of ${target}: ${source} does not exist`);
+        continue;
+      }
+      const file = allocateBackupFile(round, target);
+      recordCopy(round, files, target, file, vacuum(source, file));
+    }
+    return finishBackupRound(round, files);
+  } catch (error) {
+    throw failBackupRound(round, files, error);
+  }
 }
 
 /** Delete backup sets beyond the newest `keep`; a set is every file sharing one timestamp tag. */

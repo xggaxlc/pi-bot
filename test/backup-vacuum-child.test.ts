@@ -18,7 +18,9 @@ const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-vacuum-child-'));
 process.env.PI_BOT_DATA = ROOT;
 process.env.PI_BOT_NO_SERVE = '1';
 
-const { backupDatabases, verifyBackupFile, vacuumIntoInChild } = await import('../src/cli/upgrade-guard.js');
+const { backupDatabases, backupDatabasesSync, verifyBackupFile, vacuumIntoInChild } = await import(
+  '../src/cli/upgrade-guard.js'
+);
 
 after(() => fs.rmSync(ROOT, { recursive: true, force: true }));
 
@@ -134,6 +136,18 @@ test('G-36：同一份库，子进程版在主线程留下的停顿远小于同�
   );
   // 绝对值的兜底：真跑回主线程时这里是几百毫秒，宽松上限也能抓住。
   assert.ok(child.maxGap <= 150, `子进程版仍停顿了 ${child.maxGap}ms（同步版 ${inProcess.maxGap}ms）`);
+});
+
+test('backupDatabasesSync：同步调用方（迁移 CLI）拿到同一份产物', async () => {
+  const dataDir = path.join(ROOT, 'sync-cli');
+  makeDb(path.join(dataDir, 'bot.db'), 20);
+
+  const report = backupDatabasesSync({ dataDir, now: () => Date.parse('2026-11-11T10:20:30.123Z') });
+
+  assert.equal(report.stamp, '2026-11-11T10-20-30-123Z');
+  assert.equal(report.files.length, 1);
+  assert.equal(countRows(report.files[0]!.file), 20);
+  assert.deepEqual(verifyBackupFile(report.files[0]!.file), { ok: true });
 });
 
 test('G-36：备份产物仍能过 integrity_check 且与源库行数一致（默认路径端到端）', async () => {
