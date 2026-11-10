@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Hono } from 'hono';
+import { compress } from 'hono/compress';
 import { HTTPException } from 'hono/http-exception';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
@@ -54,6 +55,11 @@ app.onError((err, c) => {
 
 // 写请求闸门（G-1，D132）：必须在所有路由之前注册。跨站 Origin → 403，非 JSON 请求体 → 415；GET / SSE 不受影响。
 app.use('*', writeGuard({ allowedOrigins: parseAllowedOrigins(process.env.PI_BOT_ALLOWED_ORIGINS) }));
+
+// /api/* 的 JSON 走 gzip（Hono 的默认过滤正则对 `text/event-stream` 有负向前瞻，SSE 既不会被压缩也不会被缓冲；
+// 小于 1KB 的响应、206、已带 Content-Encoding 的响应也都会跳过）。静态资源不经过这里：它们由文件末尾的
+// serveStatic 直接发磁盘上的预压缩文件（web/scripts/precompress.mjs 生成），再压一次是白烧 CPU。
+app.use('/api/*', compress());
 
 // 实现已搬进 `src/routes/http.ts`（D129）；保留同名导出，`import { parseJsonBody } from './server.js'` 不变。
 export { parseJsonBody } from './routes/http.js';
@@ -262,7 +268,10 @@ app.use('/*', async (c, next) => {
     }
   }
 });
-app.use('/*', serveStatic({ root: './public' }));
+// 预压缩文件（`.gz` / `.br`）由 `web/scripts/precompress.mjs` 在 `vite build` 之后生成并校验，构建缺了就失败。
+// 注意：这里找不到对应的预压缩文件时**静默回退到未压缩的原文件**、不报错（@hono/node-server 2.1.6
+// dist/serve-static.mjs:100-113），按 Accept-Encoding 优先 br、其次 zstd、最后 gzip，命中时带 `Vary: Accept-Encoding`。
+app.use('/*', serveStatic({ root: './public', precompressed: true }));
 
 const port = DEFAULTS.port;
 // In-process tests import this module and drive `app.request()` directly; listening would try to bind the
