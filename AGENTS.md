@@ -79,6 +79,7 @@ npm run prompt:snapshot
 | 懒加载弹窗只测接线（`typeof === 'function'`） | 本体在 SSR 下是空字符串（Radix `Dialog.Portal` 没落点）；测本体要 `installSsrDialogPortal()` + `role="dialog"`。见 `pitfalls.md` |
 | 「全部停止」的「不停定时运行」用 stub 验 | 没有真 background task 就造不出「在跑」，误杀也照样绿。见 `test/stop-all-scheduled.test.ts` |
 | 「全部停止」写成整树 `abort({background:true})` | 会连带停定时运行，且看板/分身行停在「进行中」；逐项走 `cancelTask`/`cancelSubagent`（D147） |
+| 「全部停止」的按钮数字 / 工具文案与事实不符 | 按钮数字只数**本 Bot 自己发起的**工单（别人派来的 inbound 不算，分身也不进数字），口径照搬 `listInitiated` 的任务一半（`web/src/lib/stoppableCount.ts`），别再写回 `toBotId === 本 Bot \|\| fromBotId === 本 Bot`（G-24）；「停没停对话回合」只读平台**动手前**的 `StopAllResult.turn`，不能用「一项都没停所以肯定停了这一轮」反推（G-25） |
 | `bash` 未传 `timeout` | 默认 600s（D136）。长任务显式传秒数，别改全局 |
 | 消息没有 `data.at` | `ts = 0`；排序用 `seq`，禁止 `Date.now()` 回填 |
 | 改技能索引 | 必须同步改 `rootSignature`，否则缓存不失效 |

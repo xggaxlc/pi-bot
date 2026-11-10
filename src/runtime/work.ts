@@ -116,6 +116,13 @@ export interface StopAllLeft {
 /** `POST /api/bots/:id/stop-all`. */
 export interface StopAllResult {
   ok: true;
+  /**
+   * 动手**之前**这一轮回答在跑（`preview.turn` 的同一口径），所以它确实被这个 stop 停了。
+   *
+   * `false` = 它没停任何对话回合：`stop_all_work` 不能再说「已停止这一轮回答」，否则用户在空闲时点一下会收到
+   * 一句没发生过的结果（G-25）。
+   */
+  turn: boolean;
   stopped: {
     tasks: StopAllTask[];
     subagents: StopAllSubagent[];

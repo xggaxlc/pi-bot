@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { importWeb } from './helpers/web.js';
 const { LiveDoc } = await import('@earendil-works/pi-durable');
 
 /**
@@ -19,6 +20,28 @@ process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { app, platform } = await import('../src/server.js');
+
+/**
+ * 按钮上的数字（G-24）与「会停什么」必须是同一套口径。这里直接用**后端列举出来的真行**跑前端的纯函数：
+ * 两边对不上就是用户看到 2、实际停 1 的那个 bug。
+ */
+const { stoppableTaskCount } = await importWeb<{
+  stoppableTaskCount: (input: { botId: string; conversationId: string; tasks: readonly any[] }) => number;
+}>('lib/stoppableCount');
+
+/** 真的那个 `stop_all_work` 工具：用户（经模型）读到的就是它的输出。 */
+type StopAllToolResult = { output: { text: string }[]; isError?: boolean; details?: Record<string, unknown> };
+const stopAllTool = (() => {
+  const extensions = (platform as unknown as { extensions: Map<string, { tools?: { name: string }[] }> }).extensions;
+  const found = (extensions.get('bot-comm')?.tools ?? []).find((tool) => tool.name === 'stop_all_work');
+  assert.ok(found, 'stop_all_work is offered');
+  return found as unknown as {
+    execute: (args: unknown, api: unknown, context: unknown) => Promise<StopAllToolResult>;
+  };
+})();
+
+const callStopAllTool = (conversationId: string): Promise<StopAllToolResult> =>
+  stopAllTool.execute({ reason: '用户点了全部停止' }, { conversationId: Number(conversationId) }, BACKGROUND_CONTEXT);
 
 const noModel = { provider: 'nope', modelId: 'nope' };
 const alpha = platform.store.createBot({ name: 'ALPHA', model: noModel });
@@ -304,6 +327,7 @@ test('the preview changes nothing, and the ids it promises are the ids the stop 
   assert.deepEqual(preview.willStop.subagents.map((run) => run.id), ['sa-preview']);
 
   const { result } = await abortIds(() => stopAll(alpha.id, alphaDm));
+  assert.equal(result.turn, false, '空闲的 dm：没停任何对话回合（G-25）');
   const promised = [...preview.willStop.tasks.map((task) => task.id), ...preview.willStop.subagents.map((run) => run.id)].sort();
   const stopped = [...result.stopped.tasks.map((task) => task.id), ...result.stopped.subagents.map((run) => run.id)].sort();
   assert.deepEqual(stopped, promised);
@@ -540,6 +564,89 @@ test('the route runs the same orchestration as the button and reports the counte
   assert.equal(body.requeuedUserMessages, 0);
   assert.equal(body.requeueFailed, false);
   assert.match(platform.db.getTask('t-http')!.progress, /已取消：用户点了全部停止/);
+});
+
+test('an inbound work order is neither on the button nor stopped — and the number drops to 0', async () => {
+  resetFixtures();
+  await drainQueue();
+  const S_MINE = '9501';
+  platform.db.upsertTask(
+    boardRow('t-mine', { toBotId: beta.id, conversationId: betaDm, taskConversationId: S_MINE, runtimeTaskId: '4901' }),
+  );
+  platform.db.upsertTask(
+    boardRow('t-inbound-here', {
+      fromBotId: beta.id,
+      fromConversationId: betaDm,
+      toBotId: alpha.id,
+      conversationId: alphaDm,
+      runtimeTaskId: '4902',
+    }),
+  );
+
+  const buttonCount = () =>
+    stoppableTaskCount({ botId: alpha.id, conversationId: alphaDm, tasks: platform.db.listTasks({ limit: 1000 }) });
+  assert.equal(buttonCount(), 1, '1 张自己的 + 1 张别人派来的 = 1，不是 2');
+  // 改之前按钮数的是这一句（`toBotId || fromBotId`），所以它显示 2：这就是 G-24 本身。留着当对照。
+  const legacyCount = platform.db
+    .listTasks({ limit: 1000 })
+    .filter((task) => task.toBotId === alpha.id || task.fromBotId === alpha.id)
+    .filter((task) => task.status === 'queued' || task.status === 'running').length;
+  assert.equal(legacyCount, 2, '旧口径把 inbound 也数进去');
+
+  const preview = (await (
+    await app.request(`/api/bots/${alpha.id}/stop-all/preview?conversationId=${alphaDm}`)
+  ).json()) as { willStop: { tasks: Array<{ id: string }> }; kept: { inbound: Array<{ id: string }> } };
+  assert.deepEqual(preview.willStop.tasks.map((task) => task.id), ['t-mine'], 'inbound 只在「不会停」里');
+  assert.deepEqual(preview.kept.inbound.map((task) => task.id), ['t-inbound-here']);
+
+  const { result } = await abortIds(() =>
+    app
+      .request(`/api/bots/${alpha.id}/stop-all`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ conversationId: alphaDm }),
+      })
+      .then(async (response) => {
+        assert.equal(response.status, 200);
+        return (await response.json()) as {
+          turn: boolean;
+          stopped: { tasks: Array<{ id: string }>; subagents: Array<{ id: string }> };
+          kept: { inbound: Array<{ id: string }> };
+        };
+      }),
+  );
+  assert.equal(result.turn, false);
+  assert.deepEqual(result.stopped.tasks.map((task) => task.id), ['t-mine']);
+  assert.deepEqual(result.stopped.subagents, []);
+  assert.deepEqual(result.kept.inbound.map((task) => task.id), ['t-inbound-here']);
+  assert.equal(platform.db.getTask('t-inbound-here')!.status, 'running', '别人派来的那张不动');
+  assert.equal(buttonCount(), 0, '停完变 0');
+});
+
+test('the stop_all_work tool says what actually happened — three shapes, never 「已停止这一轮回答」 on an idle dm', async () => {
+  resetFixtures();
+  await drainQueue();
+
+  // 1) 什么都没停：不能再回「已停止这一轮回答」（G-25）。
+  const idle = await callStopAllTool(alphaDm);
+  assert.equal(idle.output[0]!.text, '没有在跑的工作。');
+  assert.equal((idle.details as { turn?: boolean }).turn, false);
+
+  // 2) 停了工单、没停回合：开工单那句话，turn 是 false。
+  platform.db.upsertTask(boardRow('t-tool', { runtimeTaskId: '4951' }));
+  const workOrder = await abortIds(() => callStopAllTool(alphaDm));
+  assert.equal(workOrder.result.output[0]!.text, '已停止：1 个任务、0 个后台任务。定时任务没有停。');
+  assert.equal((workOrder.result.details as { turn?: boolean }).turn, false);
+
+  // 3) 只有这一轮在跑：只说这一轮，不编出「0 个任务」。
+  await setPhantomRun(true);
+  try {
+    const turnOnly = await callStopAllTool(alphaDm);
+    assert.equal(turnOnly.output[0]!.text, '已停止这一轮回答。定时任务没有停。');
+    assert.equal((turnOnly.details as { turn?: boolean }).turn, true);
+  } finally {
+    await setPhantomRun(false);
+  }
 });
 
 // ----------------------------------------------------------------- helpers
