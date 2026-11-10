@@ -1,6 +1,6 @@
 # 每日备份与回收站（G-5）
 
-`<data>/backups/daily/` 与 `<data>/trash/` 两个目录，和它们的保留规则。决策见 D152，实现见
+`<data>/backups/daily/` 与 `<data>/trash/` 两个目录，和它们的保留规则。决策见 D152 / D156，实现见
 `src/runtime/maintenance.ts`、`src/domain/trash.ts`。
 
 ## 为什么不是 `cp`
@@ -9,6 +9,12 @@
 **看起来合法**的坏文件。备份一律走 SQLite 自己：`backupDatabases()`（`src/cli/upgrade-guard.ts`）用
 `VACUUM INTO` 生成一份去碎片、自洽的副本，再用 `PRAGMA integrity_check` 验一遍。`runtime.db` 属于
 pi-durable，用只读连接读，不写。
+
+**这两步都在子进程里跑**（G-36 / D156）：`VACUUM INTO` 是同步的，164MB 的库在主线程上会停 **899ms**
+（改之前 QA 测的 156.6MB 是 748.7ms），每日备份又跑在服务进程里，停的就是所有聊天请求 / SSE / `/health`。
+现在是一次性的 `node -e` 子进程（同一个 `process.execPath`、`node:sqlite` 内置）做完 VACUUM + 校验 +
+`stat`，只回传一行 `{ bytes, integrity }`，主线程停 13.6ms。`integrity_check` 一起搬走是必须的：
+留在父进程等于从另一扇门把停顿放回来。所以 `backupDatabases()` 是 `async` 的。
 
 ## 目录与保留
 
@@ -24,7 +30,10 @@ pi-durable，用只读连接读，不写。
 
 - `bot-<stamp>.db`、`memory-<stamp>.db`、`runtime-<stamp>.db` —— 三个库。`memory.db` 不在升级备份的
   `BACKUP_TARGETS` 里（它能重建），但每日归档还要回答「上周删掉的那条记忆」，所以带上。
-- `bots-<stamp>.tar` —— 整个 `bots/`（人设、`home/`、`memory/`、`skills/`、`uploads/`）。
+- `bots-<stamp>.tar` —— 整个 `bots/`（人设、`home/`、`memory/`、`skills/`、`uploads/`）。**先写
+  `bots-<stamp>.tar.tmp`，`tar -tf` 自检通过后 `rename` 成最终名**：同目录内 `rename` 是原子的，所以最终
+  文件名只指向完整归档。tar 中途失败时 tmp 与最终名都删掉，进程被杀留下的 `*.tar.tmp` 由下一轮清（mtime
+  超过 1 小时才动，避免断正在写的那份）。G-35 修的就是“失败留下 5,242,880 字节半成品”。
 - `last.json` —— `{ at, ok, attemptAt, note, includesUploads }`。`at` 是最后一次**成功**的时间（毫秒），
   `ok` 是最近一次尝试的结果，`note` 是一句人话（超配额 / 失败原因）。**不写路径。**
 
@@ -56,6 +65,10 @@ stamp 下的所有文件算一「份」：删就整份删，只删一半会留�
 
 失败路径的取舍：`backupDatabases({ cleanupOnFailure: true })` 只用在每日路径 —— 校验不过的新文件删掉，
 否则它按 stamp 占掉一个保留名额。升级路径**保留**坏文件给人看（`upgrade-guard.test.ts` 钉的），两者不同是有意的。
+
+失败的一轮**不留下任何东西**（G-35）：它已经写下的库副本也删掉（没有归档的一套不算备份），然后一样跑
+`pruneDailyDir` + `pruneTrash` + 清 `.tar.tmp`。保留清理不再只跟在成功后面 —— 否则一个一直失败的目录
+永远不会缩小，而每小时重试攒下的半成品会把最后几份**完整**的旧集挤出 7 份保留位。
 
 ## 回收站
 

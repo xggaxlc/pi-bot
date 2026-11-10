@@ -30,7 +30,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
-  backupDatabases,
+  backupDatabasesSync,
   checkInFlightWork,
   formatInFlightReport,
   resolveDataDir,
@@ -159,7 +159,9 @@ export function ensureBackup(dataDir: string, now: () => number, reuse: boolean)
     const existing = newestVerifiedBackupSet(dir);
     if (existing != null) return { dir, files: existing, reused: true };
   }
-  const report = backupDatabases({ dataDir, now });
+  // `backupDatabasesSync`（G-36 / D156）：迁移 CLI 是短命的单线程进程，没有事件循环要保；异步版会把
+  // `runMigrate` 的同步外形一路改到调用方。两个版本走同一个子进程拷贝与 `integrity_check`。
+  const report = backupDatabasesSync({ dataDir, now });
   return { dir: report.dir, files: report.files.map((file) => ({ file: file.file, bytes: file.bytes })), reused: false };
 }
 

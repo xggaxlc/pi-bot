@@ -2842,7 +2842,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   3. **`/health` 默认永远 200**：`pi-bot update` 的 `waitForHealth` 只打这个 URL，深检查失败不能让升级把活进程回滚。检查失败只体现为 `status: 'degraded'` 与 `checks.db.ok=false`。
   4. **`?deep=1`（`/healthz` 同样）**：同样的正文，任一检查失败 → HTTP 503，给运维 / 监控看。
   5. **五个字段**（工单口径）：`version` / `uptime`（原有四个字段一个不改、含义不变）+ `tasks.inFlight`（看板 + 分身 + 定时运行的 `COUNT(*)`，走索引列、不取行）+ `checks.db`（`SELECT 1` + `BEGIN IMMEDIATE`/`ROLLBACK`，证明文件与 WAL 可写且不改一个字节）+ `checks.scheduler`（调度器的 `running` 标志，**禁止**用「最近 N 秒有心跳」）+ `backup`（每日备份的 `at/ok/note`）+ `migrations`（`bot.db` 的 `PRAGMA user_version` + 启动迁移的 pending / failed）。另有 `probeMs`，让「/health 是不是还很快」不用靠猜。
-  6. **DB 探针按 5 秒缓存**（`HEALTH_DB_PROBE_TTL_MS`，缓存在路由层，`getHealthStatus()` 保持纯函数）：探活端点不能每个请求开一次事务。探针用应用已持有的可写连接，`busy_timeout` 之外不加等待；`SQLITE_BUSY` 归成 `busy`（应用正在写，不是故障），其余归类 `readonly` / `io` / `missing` / `closed` / `unknown`。**只给分类，不给 SQLite 原文**：原文里可能有数据库路径，而 `/health` 无鉴权。
+  6. **DB 探针按 5 秒缓存**（`HEALTH_DB_PROBE_TTL_MS`，缓存在路由层，`getHealthStatus()` 保持纯函数）：探活端点不能每个请求开一次事务。~~探针用应用已持有的可写连接，`busy_timeout` 之外不加等待~~ **G-34 / D155 修订（2026-11-11）**：那条口径实测等于「写锁被占时 `/health` 等满 5028ms、事件循环一起冻住」，已废止。探针改为**自己的短连接 + `busy_timeout` 250ms + 整次预算 300ms**，超了直接归 `busy`。`SQLITE_BUSY` 归成 `busy`（别人正在写，不是故障），其余归类 `readonly` / `io` / `missing` / `closed` / `unknown`。**只给分类，不给 SQLite 原文**：原文里可能有数据库路径，而 `/health` 无鉴权。
   7. **`bot.db` 写 `PRAGMA user_version = 1`**（`BOT_DB_SCHEMA_VERSION`，`migrate()` 末尾）作为迁移状态的可读数字；启动迁移在 `migrations.ts` 里跑完即 `recordMigration(name)`，失败记 error。
   8. **不加 unit 文件**（D-a / D-b）：`Restart=on-failure` 的部署建议写进 `docs/ops/README.md`，用占位符。`pi-bot doctor` 不加 systemctl 检查（worktree / 容器里会误报）。
 - **不做**：不做模型连通性检查；不抄 `/api/system/version`（那里有 `dataDir` / `pid` / `port`）；不在默认响应里塞路径、pid、端口、模型名、厂商报错原文。
@@ -2883,3 +2883,18 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：不进启动路径（`listen` 之前没有任何代码调它，步骤 7 只由人显式跑）；不加 `--force` / `--skip-inflight` / `--skip-verify`；不改源表（一行 UPDATE 都没有）；不搬 `scripts/rehearse-work-ledger.ts`（规格 §6 的一次性脚本，本单未含，runbook 里仍标未实现）；不做 C1-f2 的启动接线。
 - **验证**：新增 `test/workitems-cli.test.ts` 9 例（默认只报告且 `bot.db` sha256 不变 / `--apply` 落库且脚本进程真退出 0 / 在途 3 / 缺库与 0 字节都 3 / 对账不符 4 且不提交 / 生产·dev·演练目录 2 且不碰文件 / cleanup 新行闸 6 与 `--allow-newer-source` 放行 / cleanup 成功与二次幂等且保留 `scheduled_tasks`·`approvals`·`audit` / 补插 2 行且已有行 `updated_at` 不动、`migrated_at` 刷新后 cleanup 放行）。临时库上逐条跑过真实退出码 0/2/3/4/5/6。门禁 `npm run typecheck && npm test` 全绿（master 905 → **931** 例）。改了一条既有断言（`workitems-write.test.ts` 的 `migrated_at`，口径见决定 3）。
 - **风险与回滚**：① 补插让「`backfilled` 之后再 apply」不再是纯只读——但写层的 `ON CONFLICT DO NOTHING` 保证已有行不动，且只在 `inserted > 0` 时刷新 meta；要退回规格字面（只重跑步骤 5），删掉 CLI 里那句 `refreshMeta: true` 并把 `phase` 判断加回去即可。② 退出码被 C 系列判据引用，改语义要同时改脚本头注释、runbook 表与 `MIGRATE_EXIT`。③ 新行闸按「时间水线」判，源表若被写入但时间戳被手工改小就看不出来——那是人为篡改，不在防御范围。**回滚**：`git revert` 本 PR；脚本不在启动路径、不写 `runtime.db`、不改源表，已提交的 `work_items` / `work_ledger_meta` 与旧三表并存，旧代码不认识它们。
+
+### D156. 探活不被慢库拖死 + 归档不留半成品 + `VACUUM INTO` 出主线程（Phase 1 · G-34 / G-35 / G-36）
+
+- **日期**：2026-11-11
+- **状态**：已落地
+- **PR**：[#155](https://github.com/xggaxlc/pi-bot/pull/155)（待评审合并；依据 `docs/refactor/09-gaps.md` §2d 的 QA 验收；基於 `origin/master` @ `3e8597a`，合入 #154 后本单顺延为 D156）
+- **背景**：QA 对 PR #149 的 97 条断言里 4 条失败，三条集中在这条线上：`/health` 等满 5028ms（G-34，P1）、tar 失败留 5,252,120 字节半成品（G-35）、`VACUUM INTO` 主线程停顿 748.7ms（G-36）。
+- **决定**：
+  1. **`/health` 的 DB 探针用自己的短连接**（G-34）：`busy_timeout = 250ms`，整次探针预算 300ms；写锁那一步的忙等取「预算剩下的时间」（`min(250, remaining)`），超预算直接归 `busy`。不借应用连接（那是 5000ms）——`node:sqlite` 是同步的，借它就等于把整个事件循环抵押给一把写锁。`SQLITE_BUSY` / `SQLITE_LOCKED` 立刻是 `busy`，HTTP 仍 200 + `checks.db.ok=false`；`?deep=1` 语义不变。探针**不会**把缺失的 `bot.db` 建出来（报 `missing`）；应用连接已关闭仍报 `closed`。
+  2. **归档先写 `.tar.tmp` 再 `rename`**（G-35）：同目录内 `rename` 是原子的，最终文件名只指向完整归档；`catch` 里两个名字都删；失败路径也跑 `pruneDailyDir` + `pruneTrash`，并清掉被杀的进程留下的 `*.tar.tmp`（mtime 超过 1 小时才动，不留断一个正在写的）。**失败的一轮把它已写下的库副本也删掉**：不完整的一套不算备份，否则「每小时重试一次」的循环会逐份把最后几份**完整**集挤出 7 份保留位。
+  3. **`VACUUM INTO` + `integrity_check` 进子进程**（G-36）：一次性 `node -e`（同一个 `process.execPath`，`node:sqlite` 内置），路径走 argv 不经过 shell，结果一行 JSON 回传（`{ bytes, integrity }`）。`integrity_check` 一起搬走——留在父进程等于从另一扇门把停顿放回来。`backupDatabases()` 因此变 `async`（两个服务侧调用点本来就在 async 里：`runUpgrade()`、`MaintenanceService.runOnce()`）；同步调用方（迁移 CLI 的 `ensureBackup()`，`runMigrate()` 是纯同步外形）用 `backupDatabasesSync()`——同一个子进程、同一套检查，只是它等在那里，不把 `runMigrate` 的同步外形改成 async。**没有**选「只改文档」：实测可行，且“一天一次卡 900ms”在 SSE / 聊天请求上是真实代价。
+- **实测（jp-arm，同一套脚本对比 `origin/master`）**：① 写锁被占：`/health` 5025.6ms → **262.9ms**，并发 `/api/bots` 4980.9ms → **220.7ms**；无锁不变（1.4ms / 6.7ms）。② tar 中途失败后的 daily 目录：8,413,317 字节（含 5,242,880 字节半成品 tar）→ **129 字节**（只剩 `last.json`），失败路径 prune 从 0 条 → 4 条。③ 164,851,712 字节 `bot.db` 一轮备份：主线程停顿 899.4ms → **13.6ms**，一轮备份进行中 `/health` 最大 842.8ms → **9.7ms**，产物字节数完全一致（167,077,888）。
+- **不做**：不改应用连接的 `BUSY_TIMEOUT_MS`（5000ms 对真写入是对的）；不给子进程加内存调优参数；不把每日备份换成队列服务。
+- **验证**：新增 12 例（`test/health-probe-busy.test.ts` 5、`test/daily-backup.test.ts` +2、`test/backup-vacuum-child.test.ts` 5，含「子进程版停顿 ×3 < 同步版」的相对断言、`backupDatabasesSync` 与“tar 写入期间目录里只有 `.tmp`”的原子性断言）。门禁 `npm run typecheck && npm run check:web && npm test` 全绿：合并 `origin/master`（#154）后全量 **948** pass / 0 fail；本单落地的 12 例在 3e8597a 的 910 基线上算到 921。`npm run test:empty-home` 同样全绿。
+- **风险与回滚**：① 别人持写锁时探针会报 `degraded`/`busy` 约 250ms（这正是 `/health` 要显示的）；② 子进程需要一个真 node 的 `process.execPath`，SEA / 单文件打包部署跑不了会**失败并有日志**，不静默降级成主线程同步 VACUUM；③ 失败的一轮会删除本轮库副本（见决定 2 的理由）。**回滚 = revert**：无表、无列、无配置，子进程只是一次性的 `node -e`，没有常驻进程或临时文件需要清。

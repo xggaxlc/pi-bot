@@ -42,6 +42,12 @@ export const MAINTENANCE_FIRST_DELAY_MS = 30_000;
  */
 export const UPLOADS_ARCHIVE_MAX_RATIO = 0.8;
 
+/**
+ * An unfinished `*.tar.tmp` older than this is certainly abandoned (G-35), not a `tar` that is still writing.
+ * One hour is also the retry interval, so a killed round is cleaned by the next one.
+ */
+export const STALE_ARCHIVE_TMP_MS = HOUR;
+
 /** `<data>/backups/daily` — deliberately not `<data>/backups`, where the upgrade backups are pruned by count. */
 export const DAILY_BACKUP_DIR = path.join('backups', 'daily');
 
@@ -371,7 +377,10 @@ export class MaintenanceService {
     }
     this.running = true;
     try {
-      const backup = (this.deps.backup ?? backupDatabases)({
+      // A `*.tar.tmp` left by a killed process is never a usable artifact; drop it before this round adds its own
+      // (G-35). Recorded in `removed` so "what was deleted and why" stays auditable on both outcomes.
+      result.removed.push(...this.sweepArchiveTemps());
+      const backup = await (this.deps.backup ?? backupDatabases)({
         dataDir: this.dataDir,
         dir: this.dir,
         targets: DAILY_BACKUP_TARGETS,
@@ -418,6 +427,41 @@ export class MaintenanceService {
       result.error = `${message}${stderr}`;
       result.durationMs = Math.round(performance.now() - started);
       log.error(`每日备份：失败 — ${result.error}；${Math.round(DAILY_RETRY_MS / 60000)} 分钟后重试`, error);
+      // A round that failed produced **no usable set**, so it leaves nothing behind (G-35): the database copies
+      // this round already wrote are deleted here (the tar half used to survive, and a retry loop — every hour —
+      // then kept them all). The same reason `cleanupOnFailure` exists: an incomplete set must not occupy a
+      // retention slot, otherwise a failing tar would slowly push the last *complete* sets out of the directory.
+      const orphaned = result.databases.length;
+      for (const written of result.databases) {
+        try {
+          fs.rmSync(written.file, { force: true });
+        } catch (cleanupError) {
+          log.warn(`每日备份：删除本轮未完成的副本 ${written.file} 失败，下次再试`, cleanupError);
+        }
+      }
+      result.databases = [];
+      // Retention no longer waits for a successful round to run (G-35): a directory whose rounds keep failing still
+      // has to shrink, and every file removed says why.
+      try {
+        const pruned = pruneDailyDir({
+          dir: this.dir,
+          keep: DAILY_KEEP,
+          keepDays: DAILY_KEEP_DAYS,
+          now: () => now,
+        });
+        result.removed.push(...pruned.removed);
+        result.removed.push(...this.sweepArchiveTemps());
+        result.trashRemoved = pruneTrash({
+          dataDir: this.dataDir,
+          now: () => now,
+          retentionDays: TRASH_RETENTION_DAYS,
+        }).removed;
+      } catch (cleanupError) {
+        log.warn('每日备份：失败后清理旧文件也失败了，下次再试', cleanupError);
+      }
+      if (orphaned > 0) {
+        log.warn(`每日备份：删掉本轮已写的 ${orphaned} 个库副本（没有归档的不算一份备份）`);
+      }
       // Keep `at` (the last success) so the 24h rule and `/health` still describe the real state.
       this.writeState({
         at: state?.at ?? null,
@@ -431,6 +475,37 @@ export class MaintenanceService {
       this.running = false;
       this.lastResult = result;
     }
+  }
+
+  /**
+   * Delete leftover `*.tar.tmp` files: an archive that never got its `rename` (G-35).
+   *
+   * A failed `tar` deletes its own temp file, so what is left here is from a process that was killed mid-archive.
+   * Nothing can use such a file (the name says it is unfinished) and a retry loop would collect one per hour.
+   * Files younger than `STALE_ARCHIVE_TMP_MS` are left alone so a slow archive in another process is not cut off.
+   */
+  private sweepArchiveTemps(): Array<{ file: string; reason: string }> {
+    const removed: Array<{ file: string; reason: string }> = [];
+    let names: string[];
+    try {
+      names = fs.readdirSync(this.dir);
+    } catch {
+      return removed;
+    }
+    const cutoff = this.clock() - STALE_ARCHIVE_TMP_MS;
+    for (const name of names) {
+      if (!name.endsWith('.tar.tmp')) continue;
+      const full = path.join(this.dir, name);
+      try {
+        if (fs.statSync(full).mtimeMs > cutoff) continue;
+        fs.rmSync(full, { force: true });
+        removed.push({ file: name, reason: '未完成的归档（tar 中途失败或进程被杀）' });
+        log.info(`每日备份：删除 ${name}（未完成的归档）`);
+      } catch (error) {
+        log.warn(`每日备份：删除 ${name} 失败，下次再试`, error);
+      }
+    }
+    return removed;
   }
 
   /**
@@ -453,14 +528,33 @@ export class MaintenanceService {
     ensureDir(this.dir);
     const name = `bots-${stamp}.tar`;
     const file = path.join(this.dir, name);
-    const args = ['-cf', file];
+    // **Write `*.tar.tmp`, then `rename`** (G-35): a `tar` that dies half-way used to leave
+    // `bots-<stamp>.tar` behind (5,252,120 bytes measured), which looks like a backup to everything that lists
+    // the directory and which the retention pass can only remove as part of a whole set. `rename` inside one
+    // directory is atomic, so the final name only ever points at a complete archive.
+    const tmp = path.join(this.dir, `${name}.tmp`);
+    const args = ['-cf', tmp];
     if (!includesUploads) args.push('--exclude=bots/*/uploads', '--exclude=bots/*/uploads/*');
     args.push('-C', this.dataDir, 'bots');
-    await (this.deps.tar ?? runTar)(args);
-    const members = await listTar(file);
-    if (!includesUploads && members.some((member) => /^bots\/[^/]+\/uploads(\/|$)/.test(member))) {
-      // A tar whose `--exclude` silently did not apply would be large, not corrupt — still not what we promised.
-      throw new Error(`bots 归档应当不含 uploads，但里面仍然有（tar 的 --exclude 没有生效？）：${name}`);
+    try {
+      await (this.deps.tar ?? runTar)(args);
+      const members = await listTar(tmp);
+      if (!includesUploads && members.some((member) => /^bots\/[^/]+\/uploads(\/|$)/.test(member))) {
+        // A tar whose `--exclude` silently did not apply would be large, not corrupt — still not what we promised.
+        throw new Error(`bots 归档应当不含 uploads，但里面仍然有（tar 的 --exclude 没有生效？）：${name}`);
+      }
+      fs.renameSync(tmp, file);
+    } catch (error) {
+      // Delete both names: the half-written temp and anything an older run left under the final name. A retry
+      // once an hour must not add one more dead archive every hour.
+      for (const leftover of [tmp, file]) {
+        try {
+          fs.rmSync(leftover, { force: true });
+        } catch (cleanupError) {
+          log.warn(`每日备份：删除未完成的归档 ${leftover} 失败，下次再试`, cleanupError);
+        }
+      }
+      throw error;
     }
     const bytes = fs.statSync(file).size;
     const reason = overQuota

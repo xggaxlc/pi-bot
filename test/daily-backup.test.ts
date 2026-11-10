@@ -216,7 +216,7 @@ test('失败路径（权限）：目录不可写时失败可见，且不会留�
   }
 });
 
-test('校验失败时（每日路径）backupDatabases 删掉这一轮的坏文件再抛（坏文件不占保留名额）', () => {
+test('校验失败时（每日路径）backupDatabases 删掉这一轮的坏文件然后再抛（坏文件不占保留名额）', async () => {
   const dataDir = makeDataDir('verify-fail');
   const dir = path.join(dataDir, 'backups', 'daily');
   // 先放一份好文件，证明失败不会连累它。
@@ -224,7 +224,7 @@ test('校验失败时（每日路径）backupDatabases 删掉这一轮的坏文�
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(keepMe, 'not really a db, but nothing verifies this one');
 
-  assert.throws(
+  await assert.rejects(
     () =>
       backupDatabases({
         dataDir,
@@ -277,4 +277,96 @@ test('每日任务同一轮顺带清回收站：超过保留期的删掉，新�
   assert.equal(fs.existsSync(path.join(trash, `old--${expired}`)), false);
   assert.equal(fs.existsSync(path.join(trash, `new--${fresh}`, 'SOUL.md')), true);
   assert.equal(DAILY_KEEP_DAYS, 7);
+});
+
+// ---------------------------------------------------------------- G-35 tar 失败不留半成品
+
+test('G-35：tar 中途失败 → 目录里没有 .tar / .tar.tmp，本轮写的库副本也收掉，保留清理照跑', async () => {
+  const dataDir = makeDataDir('tar-fail');
+  const dir = dailyDir(dataDir);
+  const now = Date.now();
+  fs.mkdirSync(dir, { recursive: true });
+  // 一个 8 天前的完整集：失败路径也要跑一轮保留清理（旧代码只在成功路径 prune）。
+  const oldStamp = backupStamp(now - 8 * DAY);
+  for (const base of ['bot', 'memory', 'runtime']) fs.writeFileSync(path.join(dir, `${base}-${oldStamp}.db`), 'x');
+  fs.writeFileSync(path.join(dir, `bots-${oldStamp}.tar`), 'x');
+  // 一个被杀的进程留下的半成品（mtime 两小时前，越过 Stale 阀值）。
+  const staleTmp = path.join(dir, `bots-${backupStamp(now - 2 * 60 * 60 * 1000)}.tar.tmp`);
+  fs.writeFileSync(staleTmp, 'half');
+  const twoHoursAgo = (now - 2 * 60 * 60 * 1000) / 1000;
+  fs.utimesSync(staleTmp, twoHoursAgo, twoHoursAgo);
+
+  const service = new MaintenanceService({
+    dataDir,
+    botIds: () => ['b1'],
+    quotaMb: () => 2048,
+    // QA 实测的那种失败：tar 写到一半就死，留下一个看起来像归档的文件。
+    tar: async (args) => {
+      const target = args[args.indexOf('-cf') + 1]!;
+      fs.writeFileSync(target, Buffer.alloc(4096, 7));
+      throw new Error('tar 退出码 2（模拟中途失败）');
+    },
+  });
+  const result = await service.runOnce({ force: true });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.outcome, 'failed');
+  assert.match(result.error ?? '', /模拟中途失败/);
+
+  const left = fs.readdirSync(dir).sort();
+  assert.deepEqual(
+    left.filter((name) => name.endsWith('.tar') || name.endsWith('.tar.tmp')),
+    [],
+    `留下了归档半成品: ${left.join(',')}`,
+  );
+  assert.deepEqual(
+    left.filter((name) => /^(bot|memory|runtime)-/.test(name)),
+    [],
+    `失败的一轮留下了库副本（不完整的一套不算备份）: ${left.join(',')}`,
+  );
+  // 失败路径也跑了保留清理：8 天前的旧集按“保留天数”删掉，留下来的半成品按“未完成”删掉，两者都写了原因。
+  assert.ok(
+    result.removed.some((entry) => entry.file.includes(oldStamp) && entry.reason.includes('保留天数')),
+    `失败路径没有 prune: ${JSON.stringify(result.removed)}`,
+  );
+  assert.ok(
+    result.removed.some((entry) => entry.file.endsWith('.tar.tmp')),
+    `中断留下的 .tar.tmp 没被清掉: ${JSON.stringify(result.removed)}`,
+  );
+  assert.equal(fs.existsSync(path.join(dir, `bot-${oldStamp}.db`)), false);
+  // last.json 里仍然记着这次失败（面板不能显示上一次的 ok:true）。
+  const state = JSON.parse(fs.readFileSync(path.join(dir, 'last.json'), 'utf8'));
+  assert.equal(state.ok, false);
+  assert.match(state.note ?? '', /备份失败/);
+});
+
+test('G-35：archiveBots 只在完整写完时才用最终文件名（rename 原子）', async () => {
+  const dataDir = makeDataDir('tar-rename');
+  const dir = dailyDir(dataDir);
+  const seen: string[][] = [];
+  const service = new MaintenanceService({
+    dataDir,
+    botIds: () => ['b1'],
+    quotaMb: () => 2048,
+    // 在 tar “正在写” 的那一刻看一眼目录：最终文件名必须还不存在。
+    tar: async (args) => {
+      seen.push(fs.readdirSync(dir).filter((name) => name.startsWith('bots-')));
+      const { spawnSync } = await import('node:child_process');
+      const out = spawnSync('tar', args, { encoding: 'utf8' });
+      if (out.status !== 0) throw new Error(`tar 失败: ${out.stderr}`);
+    },
+  });
+  const result = await service.runOnce({ force: true });
+
+  assert.equal(result.ok, true, result.error);
+  assert.equal(seen.length, 1);
+  for (const name of seen[0]!) {
+    assert.ok(name.endsWith('.tar.tmp'), `tar 写入期间就出现了最终名: ${name}`);
+  }
+  assert.deepEqual(
+    fs.readdirSync(dir).filter((name) => name.endsWith('.tmp')),
+    [],
+    '完成后还留着 .tmp',
+  );
+  assert.ok(fs.existsSync(path.join(dir, `bots-${result.stamp}.tar`)));
 });

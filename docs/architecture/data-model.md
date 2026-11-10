@@ -24,7 +24,9 @@
 
 两个 `backups` 目录**不能合并**：`pruneBackups()` 按 stamp 扫它拿到的整个目录，写在一起两边会互相删。`trash/` 里的 Bot 就不是 Bot 了：`listBots()` 不读它，搬回来（`POST /api/trash/<dirname>/restore`）才重新出现；未完成工单和定时任务行在删除时已经结算 / 删掉，搬不回来。
 
-**打开方式（M-a / D135）。** `openDb()` 统一设 `journal_mode=WAL`、`busy_timeout=5000`（`BUSY_TIMEOUT_MS`）、`foreign_keys=ON`。只读调用传 `readOnly: true` 或 `file:...?mode=ro`，那种连接不碰 `journal_mode`、不建目录。测试要缩短忙等就传 `openDb(file, { busyTimeoutMs: 300 })`。**备份不能 `copyFileSync`**（WAL 下还要 `-wal`/`-shm`，拷一半是一个看起来合法的坏文件），用 `VACUUM INTO` 或 sqlite 的 backup。`runtime.db` 例外：pi-durable 自己打开，升级备份同样不能按普通文件拷。
+**打开方式（M-a / D135）。** `openDb()` 统一设 `journal_mode=WAL`、`busy_timeout=5000`（`BUSY_TIMEOUT_MS`）、`foreign_keys=ON`。只读调用传 `readOnly: true` 或 `file:...?mode=ro`，那种连接不碰 `journal_mode`、不建目录。测试要缩短忙等就传 `openDb(file, { busyTimeoutMs: 300 })`。**备份不能 `copyFileSync`**（WAL 下还要 `-wal`/`-shm`，拷一半是一个看起来合法的坏文件），用 `VACUUM INTO` 或 sqlite 的 backup；`VACUUM INTO` + `integrity_check` 在**子进程**里跑（G-36 / D156，否则 164MB 的库会把主线程停 899ms）。`runtime.db` 例外：pi-durable 自己打开，升级备份同样不能按普通文件拷。
+
+**`/health` 的探针不借应用连接**（G-34 / D156）：`BotDb.probeHealth()` 自己开一条短连接，`busy_timeout = 250ms`、整次预算 300ms，超了归 `busy`。借应用连接就是 5000ms 的忙等，`node:sqlite` 又是同步的 —— 实测写锁被占时 `/health` 要 5028ms，事件循环一起冻住。
 
 ## `bot.db` 表
 
