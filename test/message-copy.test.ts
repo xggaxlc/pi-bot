@@ -7,7 +7,7 @@ import test from 'node:test';
 process.env.PI_BOT_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-test-copy-'));
 
 const { cleanMessageText } = await import('../web/src/lib/messageText.js');
-const { cleanDisplayMessage } = await import('../web/src/components/ChatMessageList.js');
+const { cleanUserMessageText } = await import('../src/runtime/live-view.js');
 const { displayMessage: serverDisplayMessage } = await import('../src/attachments.js');
 const { displayMessage: webDisplayMessage } = await import('../web/src/lib/attachments.js');
 
@@ -58,20 +58,22 @@ test('displayMessage only returns clean user text without appending attachment f
   assert.equal(webDisplayMessage('', files), '');
 });
 
-test('cleanDisplayMessage strips legacy appended attachment file lines from bubble text', () => {
+test('cleanUserMessageText strips the legacy appended attachment file lines from bubble text', () => {
+  // 旧版本往用户消息末尾追加过「图片：xxx」/「文件：xxx」（`displayMessage` 已经不追加，但旧记录还在库里）。
+  // 这组断言在 W-w 之前钉的是前端 `cleanDisplayMessage`；现在只剩服务端这份（07-spec-web-batch2 §3）。
   // Legacy single image
-  assert.equal(cleanDisplayMessage('请看图\n\n图片：screenshot.png'), '请看图');
+  assert.equal(cleanUserMessageText('请看图\n\n图片：screenshot.png'), '请看图');
   // Legacy multiple mixed attachments
-  assert.equal(cleanDisplayMessage('分析文件\n\n图片：chart.png\n文件：data.xlsx'), '分析文件');
+  assert.equal(cleanUserMessageText('分析文件\n\n图片：chart.png\n文件：data.xlsx'), '分析文件');
   // Legacy image-only message
-  assert.equal(cleanDisplayMessage('图片：photo.jpg'), '');
-  assert.equal(cleanDisplayMessage('图片：p1.png\n图片：p2.png\n\n'), '');
-  // Mention in body is preserved
+  assert.equal(cleanUserMessageText('图片：photo.jpg'), '');
+  assert.equal(cleanUserMessageText('图片：p1.png\n图片：p2.png\n\n'), '');
+  // Mention in body is preserved（不在行尾、不是整行 → 不当成附加文件名）
   assert.equal(
-    cleanDisplayMessage('我说的不是图片：不是行首\n\n图片：actual.png'),
+    cleanUserMessageText('我说的不是图片：不是行首\n\n图片：actual.png'),
     '我说的不是图片：不是行首',
   );
   // Normal message untouched
-  assert.equal(cleanDisplayMessage('普通纯文本消息'), '普通纯文本消息');
-  assert.equal(cleanDisplayMessage(''), '');
+  assert.equal(cleanUserMessageText('普通纯文本消息'), '普通纯文本消息');
+  assert.equal(cleanUserMessageText(''), '');
 });

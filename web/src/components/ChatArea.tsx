@@ -455,19 +455,14 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     [activeBot, stopAllConversationId, tasks, liveState?.running],
   );
 
-  const findTaskForEntry = useCallback((entry: ThreadEntry) => {
-    if (entry.taskId) {
-      const found = tasks.find((t) => t.id === entry.taskId);
-      if (found) return found;
-    }
-    const match = entry.text.match(/#([a-zA-Z0-9_-]+)/);
-    if (match) {
-      const taskId = match[1];
-      const found = tasks.find((t) => t.id === taskId);
-      if (found) return found;
-    }
-    return null;
-  }, [tasks]);
+  const findTaskForEntry = useCallback(
+    (entry: ThreadEntry) => {
+      // 只认结构化字段（W-w）：以前是 `/#([a-zA-Z0-9_-]+)/`，正文里随便一个 `#` 都会被当任务号。
+      if (!entry.taskId) return null;
+      return tasks.find((t) => t.id === entry.taskId) ?? null;
+    },
+    [tasks],
+  );
 
   const handleOpenHandoff = useCallback((entry: ThreadEntry, targetBot?: BotConfig) => {
     const task = findTaskForEntry(entry);

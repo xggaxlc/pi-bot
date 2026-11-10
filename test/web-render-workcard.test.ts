@@ -62,12 +62,13 @@ const list = (entries: any[], extra: Record<string, unknown> = {}): any =>
 const countCards = (html: string): number => (html.match(/data-work-card=/g) ?? []).length;
 const countStages = (html: string): number => (html.match(/data-work-stage=/g) ?? []).length;
 
-/** 派单工具结果（`assign_task`），视图模型带 `taskId` / `to` / `title`。 */
+/** 派单工具结果（`assign_task`），视图模型带 `taskId` / `to` / `title` / `isDispatch`。 */
 const dispatchTool = (taskId = 't1') =>
   entry({
     kind: 'pi.tool-result',
     role: 'tool',
     toolName: 'assign_task',
+    isDispatch: true,
     taskId,
     to: PEER.id,
     title: '写周报',
@@ -198,6 +199,7 @@ test('没有 taskId 的老数据不被聚合，仍按旧方式渲染（C7-14）'
           kind: 'pi.tool-result',
           role: 'tool',
           toolName: 'assign_task',
+          isDispatch: true,
           to: PEER.id,
           text: '[任务 #t9 已派给 AI对话采集] 干活',
           failed: false,

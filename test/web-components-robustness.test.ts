@@ -389,16 +389,16 @@ test('ChatMessageList shouldRenderChatEntry: defensive filtering of ghost empty 
     'Entry with attachments must be rendered',
   );
 
-  // 6. User entry with only cleanable trailer and no attachments
+  // 6. User entry with no text after the view layer's cleaning (W-w: the front end no longer strips it itself)
   const userEmptyCleaned: any = {
     id: 'e-user-trailer',
     role: 'user',
-    text: '图片：pic.jpg',
+    text: '',
   };
   assert.equal(
     shouldRenderChatEntry(userEmptyCleaned, { showThinking: false }),
     false,
-    'User entry that cleans down to empty string must be filtered out if no attachments',
+    'A user entry whose text the view layer already cleaned down to an empty string must be filtered out',
   );
 
   // 7. Normal user entry

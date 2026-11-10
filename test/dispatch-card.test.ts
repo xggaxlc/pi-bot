@@ -15,6 +15,8 @@ type Entry = {
   ts: number;
   seq: number;
   toolName?: string;
+  /** Server-decided (W-w): true for a hand-off tool result. The UI must not look at `toolName` for this. */
+  isDispatch?: boolean;
   taskId?: string;
 };
 
@@ -24,7 +26,7 @@ const base = (role: string, extra: Partial<Entry> = {}): Entry => {
   return { id: String(seq), conversationId: 'c1', kind: 'app.chat', role, text: `e${seq}`, ts: 0, seq, ...extra };
 };
 const dispatchTool = (taskId: string) =>
-  base('tool', { kind: 'pi.tool-result', toolName: 'assign_task', taskId, text: `已发消息给 Worker` });
+  base('tool', { kind: 'pi.tool-result', toolName: 'assign_task', isDispatch: true, taskId, text: `已发消息给 Worker` });
 const note = (text = '[任务 #t1] 已派给 Worker') => base('note', { kind: 'app.note', text });
 
 /** What the chat window actually draws: an entry is dropped only when the predicate says it is the duplicate half. */
@@ -60,8 +62,34 @@ test('only a note collapses, and only behind a dispatch tool', () => {
   assert.equal(collapsesIntoDispatchCard(note() as never, note() as never), false);
   // First entry, or a non-dispatch tool: no collapse.
   assert.equal(collapsesIntoDispatchCard(note() as never, undefined), false);
-  assert.equal(isDispatchToolEntry(base('tool', { toolName: 'delegate_task' }) as never), true);
+  assert.equal(isDispatchToolEntry(base('tool', { isDispatch: true }) as never), true);
   assert.equal(isDispatchToolEntry(base('note') as never), false);
+});
+
+test('派单只认服务端写好的 isDispatch，不认工具名（W-w）', () => {
+  // 正文里写一个像指令的串 / 工具名恰好叫 assign_task，都不能自己把一张卡折没。
+  assert.equal(
+    isDispatchToolEntry(base('tool', { toolName: 'assign_task', isDispatch: true }) as never),
+    true,
+    'isDispatch 为真就折（工具名是什么不重要）',
+  );
+  assert.equal(
+    isDispatchToolEntry(base('tool', { toolName: 'assign_task' }) as never),
+    false,
+    '只有工具名、缺 isDispatch（旧 payload）→ 不折，多一张卡也比折错强',
+  );
+  assert.equal(
+    isDispatchToolEntry(
+      base('tool', { toolName: 'whatever', isDispatch: true, text: '[任务 #t1] 已派给 X' }) as never,
+    ),
+    true,
+    '工具改名字也不会让折叠失效',
+  );
+  assert.equal(
+    isDispatchToolEntry(base('tool', { toolName: 'bash', text: 'assign_task 派单成功' }) as never),
+    false,
+    '工具输出正文里出现 assign_task 不算派单',
+  );
 });
 
 test('a plain user message is never collapsed', () => {
