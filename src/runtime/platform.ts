@@ -94,38 +94,14 @@ export type {
   ThreadListener,
 } from './live-view.js';
 
-import { ThreadQuery, TOPIC_MAX_RECORDS } from './thread-query.js';
+import { ThreadQuery, TOPIC_MAX_RECORDS, TRANSCRIPT_LIMIT, TRANSCRIPT_MAX_PAGES, TRANSCRIPT_PAGE } from './thread-query.js';
 import type { HistoryPage, TopicsResult } from './thread-query.js';
-export { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX, TOPIC_PAGE, TOPIC_MAX_RECORDS } from './thread-query.js';
+export { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX, TOPIC_PAGE, TOPIC_MAX_RECORDS, TRANSCRIPT_LIMIT } from './thread-query.js';
 export type { HistoryPage, Topic, TopicsResult } from './thread-query.js';
 
 
 /** Board rows in these states are history: they must never set a dispatch depth (same four as assignment.ts). */
 
-/**
- * Display order for the chat window: `anchorSeq ?? seq`, and on a tie the divider (the one carrying
- * `anchorSeq`) comes first, so a compaction hairline lands **above** the first entry it kept.
- *
- * `web/src/lib/entryOrder.ts` implements the same rule for the client, which re-sorts when live entries
- * arrive; keep the two in sync (a tie-break mismatch makes the divider jump on the next message, D39).
- */
-function orderEntries(entries: ThreadEntry[]): ThreadEntry[] {
-  return [...entries].sort((a, b) => {
-    const left = a.anchorSeq ?? a.seq;
-    const right = b.anchorSeq ?? b.seq;
-    if (left !== right) return left - right;
-    const leftDivider = a.anchorSeq === undefined ? 1 : 0;
-    const rightDivider = b.anchorSeq === undefined ? 1 : 0;
-    return leftDivider - rightDivider;
-  });
-}
-
-/** The chat window: how many of a topic's newest entries a `transcript()` call returns by default. */
-export const TRANSCRIPT_LIMIT = 500;
-
-/** `transcriptForTask` paging: page size, and a cap so a long dm cannot be scanned without bound. */
-const TRANSCRIPT_PAGE = 200;
-const TRANSCRIPT_MAX_PAGES = 50;
 /** 未读徽标的扫描粒度与页数上限：新到旧翻页，凑够 `limit` 条「有效回复」就停（见 `dmActivities`）。 */
 const UNREAD_SCAN_PAGE = 100;
 const UNREAD_SCAN_PAGES = 2;
@@ -1345,7 +1321,7 @@ export class Platform {
    * storage and in the recall index, but they are not this topic anymore.
    */
   async transcript(conversationId: string, limit = TRANSCRIPT_LIMIT): Promise<ThreadEntry[]> {
-    return (await this.transcriptWindow(conversationId, limit)).entries;
+    return this.threadQuery.transcript(conversationId, limit);
   }
 
   /**
@@ -1364,67 +1340,12 @@ export class Platform {
     conversationId: string,
     limit = TRANSCRIPT_LIMIT,
   ): Promise<{ entries: ThreadEntry[]; truncated: boolean }> {
-    const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
-    if (!conversation) return { entries: [], truncated: false };
-
-    // Scan **newest first**: the window is the current topic, so the newest page either contains the last reset
-    // (topic found, stop) or is entirely inside the topic. Reading from the head instead would walk the whole
-    // 5,000-entry topic on every call, and both `GET /api/threads/:id` and the SSE snapshot call this.
-    const newestFirst: EntryRecord[] = [];
-    let cursor: Cursor | undefined;
-    let boundaryFound = false;
-    let reachedStart = false;
-    // Hard cap: 50 pages × 200 = 10,000 records. Only a topic longer than that is cut by it; nothing older
-    // than the topic boundary is scanned anyway, because the scan stops as soon as the reset is seen.
-    for (let page = 0; page < TRANSCRIPT_MAX_PAGES; page += 1) {
-      const chunk = await conversation.entries({ order: 'descending' }, TRANSCRIPT_PAGE, cursor, ctx);
-      const resetAt = chunk.items.findIndex((record) => record.kind === 'pi.reset');
-      if (resetAt >= 0) {
-        // The reset starts this topic and belongs to it; everything older is another topic.
-        newestFirst.push(...chunk.items.slice(0, resetAt + 1));
-        boundaryFound = true;
-        break;
-      }
-      newestFirst.push(...chunk.items);
-      cursor = chunk.next;
-      if (!cursor) {
-        reachedStart = true;
-        break;
-      }
-      // Enough to fill the window and no boundary in sight: everything older would be cut anyway, so stop.
-      if (this.countDisplayable(newestFirst) >= limit) break;
-    }
-
-    // Warm the deletion index **before** mapping (D115): a tombstone (`app.bot-file-removed`) is appended after the
-    // entry it removes, so mapping in display order on a cold process would render the deleted attachment once
-    // before the tombstone was ever read. Two passes over an in-memory array, no extra IO.
-    this.live.warmAttachmentTombstones(newestFirst);
-    const entries = newestFirst
-      .reverse()
-      .map((record) => this.toThreadEntry(record))
-      .filter((entry): entry is ThreadEntry => entry !== undefined);
-
-    // `anchorSeq` only means something when the entry it points at is in the same window. An old compaction
-    // (head truncated away, or a head that predates the topic) keeps its own position instead.
-    const shown = new Set(entries.map((entry) => entry.id));
-    for (const entry of entries) {
-      if (entry.anchorSeq !== undefined && !shown.has(String(entry.anchorSeq))) entry.anchorSeq = undefined;
-    }
-
-    // Return **display order**, not raw id order: a compaction divider goes in front of the entry it compressed
-    // (`anchorSeq`), which is where the context was actually cut. The client applies the same comparator when it
-    // merges live entries, so the position is stable across the snapshot and every later `entries` event (D39).
-    const ordered = orderEntries(entries);
-
-    const truncated = ordered.length > limit || (!boundaryFound && !reachedStart);
-    return { entries: truncated ? ordered.slice(-limit) : ordered, truncated };
+    return this.threadQuery.transcriptWindow(conversationId, limit);
   }
 
   /** How many of these records would survive `toThreadEntry` — the count `limit` is compared against. */
   private countDisplayable(records: readonly EntryRecord[]): number {
-    let count = 0;
-    for (const record of records) if (this.toThreadEntry(record) !== undefined) count += 1;
-    return count;
+    return this.threadQuery.countDisplayable(records);
   }
 
   /**
