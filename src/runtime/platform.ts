@@ -1343,11 +1343,6 @@ export class Platform {
     return this.threadQuery.transcriptWindow(conversationId, limit);
   }
 
-  /** How many of these records would survive `toThreadEntry` — the count `limit` is compared against. */
-  private countDisplayable(records: readonly EntryRecord[]): number {
-    return this.threadQuery.countDisplayable(records);
-  }
-
   /**
    * Entries produced by one board task inside a shared session: from its request entry up to the next
    * task's request. M1 runs every task in the target bot's own chat dm, so `transcript()` would hand back
@@ -1419,18 +1414,6 @@ export class Platform {
     options: { limit: number; cursor?: Cursor; around?: string },
   ): Promise<{ ok: true; page: HistoryPage } | { ok: false; reason: 'conversation' | 'entry' }> {
     return this.threadQuery.historyPage(conversationId, options);
-  }
-
-  /**
-   * The cursor that continues `order` **past** `boundary`: a one-entry scan starting at it returns the
-   * boundary itself plus its continuation, so callers never need to know the storage cursor's shape.
-   */
-  private async cursorBeyond(
-    conversation: Conversation,
-    order: 'ascending' | 'descending',
-    boundary: EntryId,
-  ): Promise<Cursor | null> {
-    return this.threadQuery.cursorBeyond(conversation, order, boundary);
   }
 
   /**

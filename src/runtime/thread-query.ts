@@ -193,7 +193,7 @@ export class ThreadQuery {
   }
 
   /** How many of these records would survive `toThreadEntry` — the count `limit` is compared against. */
-  countDisplayable(records: readonly EntryRecord[]): number {
+  private countDisplayable(records: readonly EntryRecord[]): number {
     let count = 0;
     for (const record of records) if (this.live.toThreadEntry(record) !== undefined) count += 1;
     return count;
@@ -266,7 +266,7 @@ export class ThreadQuery {
    * The cursor that continues `order` **past** `boundary`: a one-entry scan starting at it returns the
    * boundary itself plus its continuation, so callers never need to know the storage cursor's shape.
    */
-  async cursorBeyond(
+  private async cursorBeyond(
     conversation: Conversation,
     order: 'ascending' | 'descending',
     boundary: EntryId,
