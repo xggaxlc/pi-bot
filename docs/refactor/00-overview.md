@@ -231,7 +231,7 @@ flowchart TB
 - [04 · Skill 系统](04-skills.md)
 - [05 · 远程机器系统（pi-env）](05-remote-env.md)
 - [06 · 文档与 AGENTS.md 治理](06-docs-governance.md)
-- [07 · 前端 Web（入口）](07-web.md)：[UI/UX](07-web-ux.md) · [文案](07-web-copy.md) · [性能](07-web-perf.md)
+- [07 · 前端 Web（入口）](07-web.md)：[UI/UX](07-web-ux.md) · [交互稿（Phase 1）](07-web-interaction-draft.md) · [文案](07-web-copy.md) · [性能](07-web-perf.md)
 - [08 · 提示词维护与重构](08-prompts.md)
 - [09 · 方案外的缺口](09-gaps.md)
 - [Review 回应 r1](review-response-r1.md)：PR #91 第一轮 review 的逐条核实与结论
