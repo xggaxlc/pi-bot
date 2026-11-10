@@ -2600,3 +2600,14 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **已知缺口**：① 指纹读不出来（scan 失败）时仍回 409，但 `hostKey.fingerprints` 为空，UI 退化到普通错误文案（提示重试）；② `host_key_changed` 在 UI 里仍只有文字提示，没有「清除已知密钥」按钮，需要走 `POST /api/environments/:id/forget` —— 这是本次改动**之前**就有的状态，没有变差，留给 W-r1 的后续美化。
 - **验证**：新增 `test/environments-hostkey.test.ts` 8 例——指纹换算（known_hosts 行 / ssh-keygen 输出 / 无法解析的行跳过）、未知主机 probe 不写 `known_hosts`（池层 + 路由层逐字比对文件内容）、accept 后写入 known_hosts 且再 probe 成功并落盘指纹 + 时间、已信任主机不扫描、密钥变化仍 409、显式 `autoAccept: true` 仍可自动信任并留审计、指纹读取失败仍回 `host_key_unknown`。旧测试改了三处「默认自动信任」的假定（`test/environments.test.ts`）。门禁：`npm run typecheck`、`npm run check:web`、`npm test` 全绿。前端：在独立实例（3220）上用 CDP 拦 `/api/environments*` 造假 409，实测确认块出现、指纹与算法可见、确认前不出现「在线」，点确认后重连成功并显示「指纹已核对」——全程未连任何真实远程机。
 - **回滚**：revert 本 PR（`domain/environments.ts` 的指纹工具与 `hostKey` 字段、`environments-pool.ts` 的 probe 分支、`routes/environments.ts` 两处、前端 3 个文件、一个新测试文件 + 三处旧测试调整）。无数据迁移：`environments.yaml` 里多出的 `hostKey` 被回滚后的代码当未知字段忽略，`known_hosts` 不动（回滚后行为回到自动信任，已接受的记录继续有效）。
+
+### D140. 工作卡的两个交互取舍：回执行渲染时派生不入库；失败卡不放「重试」
+
+- **日期**：2026-11-10
+- **状态**：已定方向（Phase 1 前端 W-g…W-n 按此实现；交互稿见 `docs/refactor/07-web-interaction-draft.md`）
+- **背景**：交互稿（PR #105）在写「一项工作一张卡」时提出两个要拍板的点：① 时间线末尾那行「✓ …已完成 · 查看」是入库的持久 entry，还是渲染时派生；② 失败卡要不要给「重试」按钮。
+- **决定**：
+  1. **回执行渲染时派生，不入库。** 条件：该项工作 `attention` 非空，且锚点不在视口底部附近。点它滚到锚点并展开；锚点进入视口或用户点回执行后前端调 `POST /api/work/:id/attention/ack`，行消失。多条同时完成按 C1-h 合并成一行。理由是持久 entry 还要再定「回答之后怎么抵消」，且与 `attention` 状态会双写。
+  2. **失败卡不放「重试」。** 失败卡只显示原因与「查看」；可续用的走「继续交代」（C1-e / D133）。不做「二次确认后用同一标题新开一项」——平台不替用户重开工作，也不复用已失败的会话。
+- **不做**：不新增持久 entry kind；不做自动重试 / 自动重开。
+- **回滚**：改交互稿与前端实现即可，无数据变化。
