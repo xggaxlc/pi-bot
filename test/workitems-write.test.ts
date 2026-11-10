@@ -187,13 +187,14 @@ test('① 干净库回填：条目数对得上、六态分布对、meta / 索引
     timeout: 1,
   });
 
-  // meta：phase 是迁移版本，三个 *_n 是源库指纹，migrated_at 是时间。
+  // meta：phase 是迁移版本，三个 *_n 是源库指纹，migrated_at 是「时钟与最新源行取大」——
+  // `--cleanup` 的新行闸拿它当水线，所以它必须盖过**已经迁进去**的那些行（行比时钟新时取行）。
   const meta = metaRow(db.db);
   assert.equal(meta.phase, 'backfilled');
   assert.equal(meta.tasks_n, 4);
   assert.equal(meta.subagent_n, 2);
   assert.equal(meta.routine_n, 2);
-  assert.equal(meta.migrated_at, T0 + 999);
+  assert.equal(meta.migrated_at, T0 + 60_000, 'max(T0 + 999, 最新源行 updated_at)');
   assert.equal(result.meta.written, true);
 
   // 路线 B：等于 DM 的执行会话写 NULL，DM 另存。
@@ -241,7 +242,7 @@ test('② 第二遍幂等：0 变更，updated_at 与 migrated_at 都不动', ()
   assert.equal(second.inserted, 0, 'ON CONFLICT(id) DO NOTHING');
   assert.equal(second.unchanged, 4);
   assert.equal(second.meta.written, false, 'meta 行已存在，不覆盖');
-  assert.equal(metaRow(db.db).migrated_at, T0 + 1);
+  assert.equal(metaRow(db.db).migrated_at, T0 + 60_000, 'max(时钟, 最新源行)');
   assert.deepEqual(rows(db.db, 'SELECT id, updated_at, parent_work_id FROM work_items ORDER BY id'), snapshot);
   assert.deepEqual(second.counts, first.counts);
   assert.equal(countWorkItems(db.db), 4);
