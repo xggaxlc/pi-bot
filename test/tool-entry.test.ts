@@ -5,6 +5,8 @@ import path from 'node:path';
 import test, { after } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 
+import { importWeb } from './helpers/web.js';
+
 // In-process server + throwaway data dir; no listener, no network (same harness as `topics.test.ts`).
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-tool-entry-'));
 process.env.PI_BOT_DATA = data;
@@ -12,7 +14,10 @@ process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
 // The chat window calls the real predicate (type-only imports are erased), so this is the shipping condition.
-const { isDispatchFailure } = await import('../web/src/lib/dispatchCollapse.js');
+// 前端模块路径走 `helpers/web`（W-c0）：W-f 重排 `web/src` 时只改那一个文件。
+const { isDispatchFailure } = await importWeb<{
+  isDispatchFailure: (entry: any, task: unknown) => boolean;
+}>('lib/dispatchCollapse');
 
 after(async () => {
   await platform.stop();

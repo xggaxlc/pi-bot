@@ -58,6 +58,14 @@ npm test                                           # PI_BOT_TEST=1 tsx --test te
 
 单文件跑测试：`PI_BOT_TEST=1 npx tsx --test test/<name>.test.ts`
 
+**前端组件测试**（要断言真实渲染，不是源码字符串）走 `test/helpers/web.ts`：
+
+- `renderUi(element)`：`react-dom/server` 的 `renderToStaticMarkup` 渲染组件树（已包 `TooltipProvider`）——**零新依赖**，不需要 jsdom / 浏览器 / 起服务 / 联网，单文件 3 秒内跑完。只做静态渲染：不跑 effect、不处理点击，所以折叠态内容（点开才渲染的）断言不到。
+- `h(type, props, ...children)`：`React.createElement`。测试文件是 `.ts`（`npm test` 的 glob 是 `test/*.test.ts`，根 node_modules 没有 `react/jsx-runtime`），不要为写 JSX 去改包或加依赖。
+- `importWeb('lib/xxx')` / `readWebSource('components/X.tsx')`：**统一解析 `web/src/**` 路径**，从仓库根算、扩展名可省。新测试**不要**再硬编码 `../web/src/...` 或 `fs.readFileSync(path.join(process.cwd(), 'web/src', …))`：W-f 重排目录时只改 `test/helpers/web.ts` 一处（还剩 17 个测试文件要迁，清单见 W-c0 的 PR）。
+
+样例：`test/web-render.test.ts`（工具卡 / `app.task-card` / 报告块 / `report_to_user` 的 `app.note` / MessageRenderer）。
+
 ### 2.1 pre-push 钩子（本地门禁）
 
 仓库带一个 `.githooks/pre-push`：push 前跑 `npm run check:web`，失败即阻断 push（约 20 秒）。**每个 clone / worktree 各配一次**：
