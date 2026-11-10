@@ -2,6 +2,8 @@
 
 给在本仓库工作的智能体（PM / Dev / Tester）看的约定。**动手前先读这份**；改完代码顺手更新相关文档。
 
+> **若仓库根存在 `AGENTS.local.md`，必须先读它。** 它记录本部署的具体环境（生产在哪、代码/数据目录、端口、服务名、升级方式、禁止连接的主机）；事实以它为准，红线以本文为准。模板见 `AGENTS.local.example.md`（复制为 `AGENTS.local.md` 后填写，该文件不入库）。
+
 ---
 
 ## 1. 项目速览
@@ -29,10 +31,9 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 ## 3. 红线（违反会直接让用户失联）
 
-0. **生产目录只读**：生产实例跑在本机 Linux 的 `~/pi-bot`，由 systemd 用户级 `pi-bot.service` 托管（`node --import tsx src/server.ts`，**无 watch**），端口 3210，数据 `PI_BOT_DATA=$HOME/.pi-bot`。**不要在生产目录改代码、跑 `build:web`、`npm install`、git commit** —— 它必须保持 `git status` 干净，否则 `pi-bot update` 的 `merge --ff-only` 会失败、发布通道被堵死。开发一律在开发机的 `/home/ubuntu/pi-bot-dev`（见 `docs/dev-workflow.md`）。
-   让改动生效的方式：提交 + push → 在 live 目录 `git pull` → `npm run build:web` → 重启 live。
+0. **生产实例只读，位置见 `AGENTS.local.md`**：不在生产代码目录改代码、跑 `build:web`、`npm install`、git commit。生产目录必须保持 `git status` 干净，否则 `pi-bot update` 的 `merge --ff-only` 会失败、发布通道被堵死。开发在 `AGENTS.local.md` 标明的开发工作区进行（见 `docs/dev-workflow.md`）。生产进程不是 watch 模式；**Agent 不得自行升级或重启生产**，让改动生效的方式以 `AGENTS.local.md` 的「升级方式」为准。
 
-1. **不要碰正在运行的 `localhost:3210` 实例**：不 kill、不重启、不改它的数据目录。
+1. **不要碰生产实例**（机器、端口、数据目录见 `AGENTS.local.md`）：不 kill、不重启、不改它的数据目录。
 2. 需要起实例验证时：`PI_BOT_DATA=$(mktemp -d)` + `PI_BOT_PORT` 用 **3400 以上**空闲端口；结束时只 kill 自己记录的 PID，**不要 pkill**。测试严禁使用生产目录（`PI_BOT_TEST=1` 会触发刚性代码阻断直接 crash 退出）。
 3. **不要读工作区外的文件**（尤其 `/tmp` 下的截图）：在开放模式下虽已彻底免审批放行，但在非开放模式下会触发 `fs.read.outside` 审批，超时即 expired。临时文件放仓库内 `scratch/`，或只输出数字不回读图片。
 4. 不要 `git push --force`、不要 `git reset --hard`、不要 `git clean -fd`（会删掉别人的临时文件）。
@@ -134,12 +135,12 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 | 坑 | 现象 | 处理 |
 |---|---|---|
-| 在开发机上把实例指到生产 | 改动/脏数据直抵用户，或 `npm run dev`（tsx watch）反复重载打断对话 | 开发实例必须显式指定 `PI_BOT_PORT`（3211/3212）与独立 `PI_BOT_DATA`，前端 dev 必须 `VITE_API_TARGET` 指到自己的端口 |
+| 在开发机上把实例指到生产 | 改动/脏数据直抵用户，或 `npm run dev`（tsx watch）反复重载打断对话 | 开发实例必须显式指定与生产不同的 `PI_BOT_PORT` 和独立 `PI_BOT_DATA`（分配见 `AGENTS.local.md`），前端 dev 必须 `VITE_API_TARGET` 指到自己的端口 |
 | 移动端 `/tmp` 图片审批 | 12 次 expired 死循环 | 见 §3.3 |
 | 撞 `turn_limit` | 任务"未产出结果"但代码已改完 | 用 continue 续跑，别重派 |
 | 前端 typecheck 盲区 | 根 `typecheck` 不覆盖 `web/` | 改前端跑 `npm run check:web`（本地 pre-push 也会跑） |
 | **猜底座 API** | 写了 `harness.submissionByRequest`（不存在）→ 编译失败 → live 崩溃、用户失联 | 涉及 pi-durable 的 API，**先读 `node_modules/@earendil-works/pi-durable/dist/**/*.d.ts` 确认签名**，再写代码 |
-| 在生产目录里跑构建或起服务 | `build:web` 的 `emptyOutDir` 清空 `public/` → 用户刷新白屏；脏工作区堵死 ff-only 发布 | 构建验证一律 `--outDir /tmp/...`；生产目录只读，服务只由 systemd 托管 |
+| 在生产目录里跑构建或起服务 | `build:web` 的 `emptyOutDir` 清空 `public/` → 用户刷新白屏；脏工作区堵死 ff-only 发布 | 验证构建用 `npm run check:web`（产物在 `/tmp/pi-bot-web-check`，不写 `public/`）。不要用 `npm run build:web` 当检查。生产目录只读，服务只由 `AGENTS.local.md` 写明的进程托管拉起 |
 | 构建产物残留 | `public/assets` 堆积旧 hash | `emptyOutDir: true` 已处理 |
 | **长命令被默认超时杀掉**（D136） | `bash` / `remote_bash` 未传 `timeout` 时用 `tools.bashTimeoutSec`（默认 600s）→ 长编译 / `npm ci` / 数据处理会批量报「超时 600s，已终止进程组」 | 长任务在调用里显式传 `timeout`（秒）；某个 Bot 长期需要更长的值就在它自己的设置里覆盖，别改全局。 |
 | **老会话缺 `app.thread` 文档** | 早于 `conversationCreated` 钩子的会话没有该 doc → `liveFrom()` 取不到 `botId` → `contextWindow` 为 `undefined` → 前端上下文圆环整块不渲染 | 已有两层防护：`ThreadService.botIdOf()` 同步兜底（缓存由 `threads()` 填）+ 启动时 `backfillThreadDocs()` 幂等补写。**以后再加会话级文档，必须同时给同步兜底与启动补写**，否则老会话会静默缺字段 |
@@ -149,7 +150,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 | **消息没有 `data.at` 时用读取时刻补 `ts`** | 时间线乱序、翻页抖动、同一会话两次读取顺序不同 | 缺 `at` → `ts = 0`；排序与游标一律用 `seq`，**不许**用 `Date.now()` 回填 |
 | **`npm install` 刷脏 lockfile** | npm 11 把两个 `package-lock.json` 顶层的 `"version"` 从 `1.0.0` 刷成 `package.json` 的版本号 → 工作区变脏 → 生产目录 `pi-bot update` 的 `merge --ff-only` 直接失败 | 装依赖一律 `npm ci`（实测不改 lock）；只有增删依赖才用 `npm install <pkg>` 并提交 lock；bump 版本时顺手对齐两个 lock 的 `"version"` |
 | **共用工作区里跑依赖安装** | `npm ci` 会删/重建整个 `node_modules`，同一台机上正在跑的 `npm test` 立刻 `Cannot find module` 批量全红（实际踩过：开发机上 444 tests 跑到一半被打断） | 装依赖前先确认没人在这台机的工作区跑测试；能开 worktree 就在自己 worktree 里装。被干扰的中断不计 FAIL，但必须避开窗口重跑确认 |
-| **在生产目录里开发** | 生产目录出现未提交改动 → `pi-bot update` 的 ff-only merge 失败、发布通道被堵 | 开发只在开发机的 `/home/ubuntu/pi-bot-dev` 做；生产目录 `~/pi-bot` 只读，`git status` 必须干净 |
+| **在生产目录里开发** | 生产目录出现未提交改动 → `pi-bot update` 的 ff-only merge 失败、发布通道被堵 | 开发只在 `AGENTS.local.md` 标明的开发工作区做；生产目录只读，`git status` 必须干净 |
 | **一个工单多个 worker（已废除，D112）** | 旧模型里并行两次 `continue_in_background` 会丢回执，启动方一直「进行中」 | 已被 2026-11-10 D131 废除。不要恢复 `claimWorkerRound`、`awaiting`、`worker-done`、`finish_task`。一个工单只有 `taskConversationId`；私有并行用 `spawn_subagent` |
 | **把 uploads 的文件名当成可信输入** | `/api/bots/:id/uploads/:name` **无鉴权**：把用户/模型提供的原文件名当 storedName，等于「知道 botId 就能猜 URL 下载工作区里的文件」 | 写向 uploads 的文件名一律随机（`src/outbound-files.ts` 的 `randomStoredName`）；非图片响应 `Content-Disposition: attachment` + `nosniff` |
 | **出站走 `storeAttachments`** | 图片被 base64 塞进模型上下文，一轮下来上下文爆掉，且 `uniqueName` 沿用原名 | 出站只用 `send_file`（`app.bot-file` 的只显示 write）；`modelContent` 仅用于入站 |
@@ -164,14 +165,14 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 1. **分支开发**：
    - 所有新需求、功能演进或 Bug 修复，一律在独立特性分支 `feat/<name>` 或 `fix/<name>` 上开发；
-   - **默认一个任务一个 worktree**：`git worktree add /home/ubuntu/pi-bot-wt/<slug> -b feat/<name> origin/master`，各自 `npm ci`、独立数据目录、独立端口（分配表见 `docs/dev-workflow.md` §3.2）。严禁在 `master` 上直接改；也不要在共用工作区 `/home/ubuntu/pi-bot-dev` 里切来切去——那是常驻 dev 实例的地方，只用来跑当前主线或做快速验证。
+   - **默认一个任务一个 worktree**：`git worktree add <worktree-root>/<slug> -b feat/<name> origin/master`（`<worktree-root>` 与共用工作区见 `AGENTS.local.md`），各自 `npm ci`、独立数据目录、独立端口（分配见 `AGENTS.local.md`，步骤见 `docs/dev-workflow.md` §3.2）。严禁在 `master` 上直接改；也不要在共用开发工作区里切来切去——那是常驻 dev 实例的地方，只用来跑当前主线或做快速验证。
 2. **提 PR 与 Review 验收**：
    - Dev 完成改动后，在本地跑 `npm run check`（`typecheck` + `check:web` + `test`）全绿，提交 commit 并 push 到 GitHub；
    - 创建 Pull Request（PR）；
    - 由 Tester 针对 PR 的提交冻结快照进行独立代码审查与全量自动化测试（`npm test`）；
 3. **合并入主线（谁写谁不自己合并）**：
    - 验收通过后，由 PM 或代码负责人执行合并入 `master`（Squash / Rebase / Fast-Forward）；
-   - 合并后由 PM 在**生产机**上执行 `pi-bot update` 平滑升级（ff-only 拉 master → typecheck → build:web → 重启守护进程 → `:3210/health` 探活 30s）；`scripts/release.sh` 是 macOS/launchd 时代的遗留脚本（`launchctl kickstart` + `pi-bot-master-run` live worktree），**Linux + systemd 生产不适用**，不要在生产机上跑它。
+   - 合并后的生产升级由运维者按 `AGENTS.local.md` 执行（通常是网页「关于」或 `pi-bot update`：ff-only 拉 master → typecheck → `build:web` → 重启 → `/health` 探活）。**Agent 不得在生产机上执行升级或重启。** `scripts/release.sh` 是 macOS/launchd 时代的遗留脚本，未在 `AGENTS.local.md` 写明适用时不要跑。
 4. **阶段发版（GitHub Release）**：
    - 日常 bug 修复与体验优化记录在 commit 中，不频繁打 tag；
    - 当完成一个完整模块或阶段性里程碑时，在 GitHub 私有仓库打 Tag（如 `v0.1.1`、`v0.2.0`）并发布正式 Release Notes。

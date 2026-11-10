@@ -2271,7 +2271,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **显示**：用 `model.id` 里**最后一个 `/` 之前**的部分做后缀 —— `cpa/grok-4.7` → `Grok 4.7（cpa）`，`grok/grok-4.7` → `Grok 4.7（grok）`；多级 id 保留整段前缀（`a/b/model` → `a/b`）；**没有 `/` 就不显示括号**。
 - **为什么不补 `provider` 字段**：用户那份数据里两条的 `provider` 都是 `magpie-local`（中转站的 provider 名），补了等于没补；能区分的只有 id 前缀。
 - **顺带修潜伏的数据 bug**：选择器的 key 与选中判断原本只用 `model.id`。两个 provider 声明**同一个裸 id** 时，点第二个会静默存成第一个的 `{provider, modelId}`（错的 baseUrl/apiKey，用户只看到 401）。现在身份统一为 `(provider, id)`（`modelKey()`），`key`、`isSelected`、展开态、`handleSelectModel*` 全走这个 key。
-- **测试**：`modelKey` / `modelPathPrefix` / `modelLabel` 的纯函数用例覆盖无 `/`、多级、首字符 `/`、结尾 `/`、空串；源码断言 `key={key}`、`modelKey({provider: activeBot.model.provider, …})`、`find(m => m.id === …)` 已消失。真浏览器（jp-arm + CDP）实测：下拉显示 `Grok 4.7（cpa）` / `Grok 4.7（grok）`，点后者 `bot.yaml` 存 `{provider:'grok', modelId:'grok/grok-4.7'}`。
+- **测试**：`modelKey` / `modelPathPrefix` / `modelLabel` 的纯函数用例覆盖无 `/`、多级、首字符 `/`、结尾 `/`、空串；源码断言 `key={key}`、`modelKey({provider: activeBot.model.provider, …})`、`find(m => m.id === …)` 已消失。真浏览器（开发机 + CDP）实测：下拉显示 `Grok 4.7（cpa）` / `Grok 4.7（grok）`，点后者 `bot.yaml` 存 `{provider:'grok', modelId:'grok/grok-4.7'}`。
 
 #### C3 定时任务的「静默」：空正文 / `[SILENT]` 就不投递
 
@@ -2302,7 +2302,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 - **日期**：2026-11-09
 - **现象**：「任务执行」弹窗的 Spec（执行目标）区有「展开查看完整目标 ∨」，点下去只有按钮文字变成「收起目标说明」，正文高度一动不动。
-- **实测（真浏览器，CDP 量，先证伪再改）**：jp-arm `/usr/bin/google-chrome` headless，打开 3233 上的真实例、点侧边栏 SpecCaller、点任务卡 `tmw9fszw02ut`（spec 586 字符，含代码块）：
+- **实测（真浏览器，CDP 量，先证伪再改）**：开发机 `/usr/bin/google-chrome` headless，打开 3233 上的真实例、点侧边栏 SpecCaller、点任务卡 `tmw9fszw02ut`（spec 586 字符，含代码块）：
   - 收起态：外层盒子 `height 541.3px`、`scrollHeight 541`、`clientHeight 541`（**没有裁掉任何东西**）、`computed display: flow-root`、`-webkit-line-clamp: 6`、`max-height: none`。
   - 点「展开查看完整目标」后：`height 541.3px`、`-webkit-line-clamp: none`。**差值 0px**。
   - 也就是说 Tailwind 的 `.line-clamp-6 { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:6 }` 规则确实匹配上了元素（`document.styleSheets` 里能查到、无更高优先级覆盖），但主体是 Markdown 渲染的**块级**内容（`div.prose` / `p` / `pre`），`-webkit-line-clamp` 只数**行盒**：Chromium 把这种盒子 blockify 成 `flow-root`，钳位彻底失效。病根不是"参数调小了"，是这条 CSS 在这个 DOM 结构下**永远不会生效**。
@@ -2364,7 +2364,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - 前端（`test/update-badge.test.ts` 18 例）：有更新→显示 / 无更新→不显示 / 带 `error`→不显示（含 `hasUpdate:true` 但带 error）/ `null`/`undefined`/脏值→不显示；`shouldPollUpdate` 首次该查、`hidden` 不查、未到 TTL 不查、到点该查、TTL 可覆盖、`NaN`/`Infinity` 当没查过；源码级接线（角标在版本号按钮内 → 同一个 `onOpenSettings('about')`；组件与侧栏都不碰 upgrade；轮询只在可见时、`visibilitychange` 补齐、catch 里不改状态不弹错；关于页只有按钮那一处 `force`；设置弹窗打开时必须尊重 `initialTab`）。
   - **反向验证（真跑）**：把 `get()` 的缓存判断短路成 `false`（等于每次都 `check()`）→ 用例 ① 红（13 例里 6 红）；把 `errorTtlMs` 用成 `ttlMs` → 用例 ⑤ 红（13 例里 2 红）。还原后 30 例全绿。
   - **真实例实测（端口 3235，独立数据 `/home/ubuntu/pi-bot-wt-data/update-badge`，cwd 是 worktree，`git fetch` 真的跑）**：冷启动第一次 `0.735s`（`git rev-parse`+`fetch`+`log`），紧接着第二次 `0.001331s`（缓存），`?force=1` `0.654s`，`?refresh=1` `0.656s`，之后普通请求 `0.001149s`。**冷/热差 ≈ 550 倍**。
-  - **真浏览器（jp-arm `/usr/bin/google-chrome` headless + CDP，用 `Fetch.fulfillRequest` 伪造接口响应）**：`hasUpdate:true` → 角标出现（6×6、`rgb(245,158,11)`、位于版本号按钮内）、点击后设置弹窗落在「关于」且出现「检查更新 / 发现可升级的新版本 / 落后远程 master 3 个提交」；`hasUpdate:false`、带 `error`、网络层直接失败三种情况角标都不出现，页面里也没有「已是最新」这类噪音文案；点关于页「检查更新」发出的请求是 `?force=1`；全程 0 次 alert/confirm。
+  - **真浏览器（开发机 `/usr/bin/google-chrome` headless + CDP，用 `Fetch.fulfillRequest` 伪造接口响应）**：`hasUpdate:true` → 角标出现（6×6、`rgb(245,158,11)`、位于版本号按钮内）、点击后设置弹窗落在「关于」且出现「检查更新 / 发现可升级的新版本 / 落后远程 master 3 个提交」；`hasUpdate:false`、带 `error`、网络层直接失败三种情况角标都不出现，页面里也没有「已是最新」这类噪音文案；点关于页「检查更新」发出的请求是 `?force=1`；全程 0 次 alert/confirm。
   - 门禁：`npm run typecheck`、`cd web && npx tsc --noEmit`、`npm test`（678 pass，基线 647，+31 新用例）、`vite build --outDir /tmp/update-badge-build --emptyOutDir`。
 - **别的调用方**：`/api/system/update-status` 只有前端两处在用（关于页首次加载 + 角标轮询），没有脚本/第三方依赖「无缓存」语义；CLI 的 `pi-bot update` 走 `src/cli/index.ts` 直接 `checkUpdate()`，不经过这个路由，因此不受影响（每次都真查）。升级入口 `POST /api/system/upgrade` 与缓存无关。
 - **回滚**：revert 本 PR，回到「每次请求都 `checkUpdate()`」＋「无角标」；`SettingsModal`/`App` 的 tab 修复一并回退（回退后版本号按钮又会打开通用 tab）。缓存只在内存里，没有需要清理的落盘状态。
@@ -2408,7 +2408,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **验证**：
   - 纯函数单测 `test/compaction-hint.test.ts` 16 例：`running` + 非阻塞 → 返回该压缩（**修复前跑出红：`actual: undefined, expected: {trigger:'threshold',blocking:false}`**）；`blocking` 优先（含「数组里同时有阻塞与非阻塞」）；idle 非阻塞照旧；空数组 / `undefined` / `null` → `undefined`；文案表（含「idle 非阻塞只按 trigger：threshold/overflow 文案逐字对齐 `origin/master`」与「idle 不含『后台』、`{}` 与 `running:false` 等价」）+「失败压过一切」；源码接线断言（`ChatMessageList.tsx` 里不再有 `liveState?.running ? undefined : compactions[0]`，且确实调用了两个纯函数、`failed` 传进去了）。
   - 全量 `npm test`：基线 678 pass → 改后 694 pass（+16）。
-  - 真浏览器（jp-arm `/usr/bin/google-chrome` headless + CDP，`Fetch.fulfillRequest` 在 Response 阶段改写 `/api/threads/<cid>` 的 live payload、`Network.setBlockedURLs(['*/api/events*'])` 断掉真实 SSE）：① `running:true` + 非阻塞压缩 → 「后台正在压缩上下文（不影响本轮回复）…」与「正在生成回复…」**同屏**（几何：两条上下堆叠、16px 间距、不重叠、都在滚动区内，提示条文本未 truncate）；② `running:true` + `blocking:true` → 只有「上下文达到阈值，正在压缩…」，运行气泡照旧不画（行为与修复前一致）；③ `running:false` + 非阻塞 `threshold` → 只出现「上下文达到阈值，正在压缩…」（**不出**「后台…」、**不出**「正在生成回复…」）—— 钉住 idle 文案与 `origin/master` 一致。截图 `/home/ubuntu/compress-hint-shots/1-running-background-compaction.png`、`.../2-blocking-compaction.png`、`.../4-idle-background-compaction.png`（另有一张 430px 窄屏 `3-narrow-430px-running-background.png`：文案仍未截断）。
+  - 真浏览器（开发机 `/usr/bin/google-chrome` headless + CDP，`Fetch.fulfillRequest` 在 Response 阶段改写 `/api/threads/<cid>` 的 live payload、`Network.setBlockedURLs(['*/api/events*'])` 断掉真实 SSE）：① `running:true` + 非阻塞压缩 → 「后台正在压缩上下文（不影响本轮回复）…」与「正在生成回复…」**同屏**（几何：两条上下堆叠、16px 间距、不重叠、都在滚动区内，提示条文本未 truncate）；② `running:true` + `blocking:true` → 只有「上下文达到阈值，正在压缩…」，运行气泡照旧不画（行为与修复前一致）；③ `running:false` + 非阻塞 `threshold` → 只出现「上下文达到阈值，正在压缩…」（**不出**「后台…」、**不出**「正在生成回复…」）—— 钉住 idle 文案与 `origin/master` 一致。截图留在开发机本地、不入库：`1-running-background-compaction.png`、`2-blocking-compaction.png`、`4-idle-background-compaction.png`（另有一张 430px 窄屏 `3-narrow-430px-running-background.png`：文案仍未截断）。
   - 门禁：`npm run typecheck`、`cd web && npx tsc --noEmit`、`npm test`、`cd web && npx vite build --outDir /tmp/pi-bot-web-compress-hint --emptyOutDir`。
 - **没做的一条（TODO）**：报告 §6(2)「中止 ≠ 失败」的回归测试（`test/compaction-abort.test.ts` + 挂住 summarize 的 scripted provider）。复用 `test/fixtures/dialog-race-child.mts` 不便宜：那个 644 行的夹具按「请求里的第一条 user 消息」路由回复、没有压缩分流，而新场景还需要配 compaction 策略、把上下文撑过阈值、单独挂住 summarize，再分 4 个场景（后台压缩 + abort / 阻塞压缩 + abort / manual + abort / manual 无 run + abort）才能钉住 §3 的结论。评估超过 1 小时，本次只记录 TODO：**这些结论目前只有 QA 报告里的实测快照作证，没有回归测试**；等有人动 abort 层或 durable 的 summarize 生命周期时补。
 - **回滚**：revert 本 PR 即可（纯前端 + 测试 + 本文件，无数据、无迁移、无接口变化）。回滚后回到「running 期间隐藏非阻塞压缩提示」，压缩本身的行为不受任何影响（本次没有改后端）。

@@ -330,9 +330,12 @@
 
 ## 运维现状（重要）
 
-- **live 实例**：`~/pi-bot-live`（commit `89659f9`），端口 **3210**，数据 `~/.pi-bot`。
-- **开发工作区**：`~/pi-bot`（本仓库），改动完成并 push 后，需要在 live 目录 `git pull` + `npm run build:web` + 重启才能生效。
-- 教训：**未提交的半成品代码曾把 live 打挂**（`platform.ts` 用了不存在的 `harness.submissionByRequest`）。今后：改动先在本地 `npm run typecheck` 通过再提交；live 只从已提交的 commit 启动。
+具体部署（代码目录、数据目录、端口、服务名、升级方式、自动重启）见仓库根 `AGENTS.local.md`（不入库，模板 `AGENTS.local.example.md`）。通用规则：
+
+- 生产目录只读，必须 `git status` 干净；开发在独立工作区进行，禁止在生产目录改代码、跑 `build:web` 或重启服务。
+- 改动先在本地 `npm run check`（至少 `typecheck` + `check:web`）通过再提交。验证构建用 `check:web`，不要拿 `npm run build:web` 当检查。生产只从已发布的提交启动。
+- **Agent 不得自行升级或重启生产**；升级由运维者按 `AGENTS.local.md` 执行。
+- 教训：**未提交的半成品代码曾把运行中的实例打挂**（`platform.ts` 用了不存在的 `harness.submissionByRequest`）。
 
 ## 看板 TODO / DOING / DONE + `waitingOn`（**暂缓**，用户 2026-11-07 决定先不做）
 - 想法：看板行从现在的 `queued/running/completed/failed/cancelled/timeout` 收敛成三态，并给"在等谁"一个显式字段。
