@@ -64,7 +64,7 @@ CREATE TABLE IF NOT EXISTS work_ledger_meta (
 | `parent_work_id` | 新，步骤 4 | 同左 | 新，NULL |
 | `origin_conversation_id` | `from_conversation_id` | `parent_conversation_id` | 新，NULL |
 | `executor_dm_id` | `conversation_id` | 新，NULL | 新，NULL |
-| `session_conversation_id` | `NULLIF(task_conversation_id,'')` | `NULLIF(subagent_conversation_id,'')` | `NULLIF(worker_conversation_id,'')` |
+| `session_conversation_id` | `CASE WHEN task_conversation_id = conversation_id THEN NULL ELSE NULLIF(task_conversation_id,'') END` | `NULLIF(subagent_conversation_id,'')` | `NULLIF(worker_conversation_id,'')` |
 | `runtime_task_id` | 同名 | 同名 | 同名 |
 | `status` | 同名，原样 | 同名，原样 | 同名，原样（无 `queued`） |
 | `continue_of` / `round` | 新，或抄（若列在） | 同左 | 新，NULL |
@@ -90,6 +90,10 @@ CREATE TABLE IF NOT EXISTS work_ledger_meta (
 | `tasks.depth` | **不落列**。步骤 5 对账（应等于父链边数 + 1），对完即弃 |
 | `scheduled_task_runs.trigger` | `meta.trigger` |
 | `scheduled_tasks.*` | **整表保留**（含 `running_run_id`），不进 `work_items` |
+
+`tasks.task_conversation_id = tasks.conversation_id` 的行不是专属工单会话。v2 升级把还空着的执行会话回填成执行者 DM（`db.ts` 的 `migrateCollaborationV2`，只跑一次）。同一个 DM 上有多张工单，源列就会重复。映射时这种行的 `session_conversation_id` 写 NULL，不新造会话 id，也不 `UPDATE` 旧表。执行者 DM 仍在 `executor_dm_id`。分身、定时运行没有这个等式，两列仍是 `NULLIF`。只把 `HAVING COUNT(*)>1` 的组置空不够：唯一但等于 DM 的行会让父链静默挂错，重复检查不拦它。事实与取舍见 [c1f-duplicate-conversations.md](c1f-duplicate-conversations.md)。
+
+重复检查打在映射之后的 `session_conversation_id` 上，不打在源列上。DM 回填不再触发回滚。映射之后仍然重复，才整次回滚。
 
 父链在三条 `INSERT…SELECT` 之后、提交之前。先拒绝重复的执行会话，再填父：
 
@@ -145,6 +149,7 @@ UPDATE work_ledger_meta SET phase = 'cleaned' WHERE id = 1;
 6. `schedule_id` 不在 `scheduled_tasks`：不中止，进报告（计划可删，运行历史还在）。
 7. `approvals.task_id`、`audit.task_id` 非空且两张表都不认识：不中止，进报告。
 8. `continue_of` 非空且不在 `work_items.id`：中止。源表没有该列则跳过。
+9. 源行 `task_conversation_id = conversation_id` 但对应 `session_conversation_id` 不是 NULL：中止。条数本身不中止，写进报告。
 
 `--dry-run` 看逻辑内容：没有 `work_items`，源表行数不变。不要用文件 mtime（ROLLBACK 后 WAL 仍可能碰文件）。
 
@@ -192,7 +197,8 @@ sqlite3 "file:/home/duwei/.pi-bot/runtime.db?mode=ro" ".backup /tmp/pi-bot-rehea
 
 - [ ] `--dry-run` 退出码 0；之后没有 `work_items`；源表行数不变
 - [ ] `--apply` 后三表行数等于对应 `kind`，id 双向 `EXCEPT` 为空，按 status 计数一致
-- [ ] 重复会话 id = 0；`parent_work_id` 悬空 = 0；环 = 0
+- [ ] 重复会话 id = 0（映射之后）；`parent_work_id` 悬空 = 0；环 = 0
+- [ ] 源行 `task_conversation_id = conversation_id` 的，`session_conversation_id` 为 NULL；不因为这些行回滚
 - [ ] depth 对不上的 id 有清单（允许非 0，不允许静默）
 - [ ] `integrity_check` = `ok`；`phase` = `backfilled`；旧三表还在
 - [ ] 再跑一次 `--apply`：行数不变，`MAX(updated_at)` 不变
@@ -233,6 +239,7 @@ sqlite3 "file:/home/duwei/.pi-bot/runtime.db?mode=ro" ".backup /tmp/pi-bot-rehea
 | 6 | 步骤 7 之后先启动旧代码 → 空表盖住现场 → §4：先停、先换文件并确认旁边没有 `-wal`/`-shm`、再启动 |
 | 7 | 步骤 6 与 7 之间派了新工单，再用 DROP 新表回滚 → 新工单消失 → 这个窗口只许探活，不许派新单；要留新单就不要回滚 |
 | 8 | 脚本指到生产数据目录 → 在真库上 DROP → 拒绝 `~/.pi-bot`、`/home/duwei/.pi-bot`、dev 数据目录；本篇不连生产 |
+| 9 | 只把源列 `HAVING COUNT(*)>1` 的组置空，留下唯一但等于 DM 的行 → 父链静默挂错，重复检查不拦 → 按等式处理全部这种行，不只处理重复组；不要另写会 `UPDATE tasks` 的修复开关 |
 
 ## 8. 待拍板
 
@@ -241,3 +248,4 @@ sqlite3 "file:/home/duwei/.pi-bot/runtime.db?mode=ro" ".backup /tmp/pi-bot-rehea
 1. **步骤 7 不进启动。** 00 的 C1-f2 行写「同一 PR 删除旧表」。推荐：删除代码和 `--cleanup` 都在这个 PR，但 `listen` 前不 DROP。若要求与 00 字面一致，把步骤 7 并进同一次启动；它仍是唯一不可回滚点，演练必须在副本上跑完 `--cleanup` 才能发版。
 2. **`depth>1` 且父对不上：报告，不中止。** 父会话可能已不在三表里。多匹配、环、撞 id、悬空 `continue_of` 仍然中止。
 3. **`runtime.db` 读失败：中止。** 不沿用 D138「检查失败就当没有在途」。
+4. **DM 回填不占执行会话。** 推荐已写入 §2：`task_conversation_id = conversation_id` 则 `session_conversation_id` 为 NULL。不同意的做法是维持「源列重复即回滚」，这份金样本就不能迁移，得先改生产数据。不新编号。

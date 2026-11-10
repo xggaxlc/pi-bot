@@ -1,9 +1,9 @@
 # C1-f 停机迁移演练 runbook
 
-> 读者：QA 照着做，开发按同一份判据准备脚本。规格只读：[01-spec-workitems-migration.md](01-spec-workitems-migration.md)。不新编号，不改规格。
+> 读者：QA 照着做，开发按同一份判据准备脚本。规格：[01-spec-workitems-migration.md](01-spec-workitems-migration.md)。9 组重复会话的事实和映射取舍在 [c1f-duplicate-conversations.md](c1f-duplicate-conversations.md)。不新编号。
 > 任务单基线 `origin/master` @ `763d99e`。开分支时 master 已快进到 `50d05c0`（PR #142，不碰迁移规格）。两提交上该规格文件字节相同，迁移脚本都还不在。
 >
-> **结论。** 这份金样本走不出规格 §5 的成功勾选。`tasks.task_conversation_id` 有 9 组重复、共 63 行；规格 §2 规定执行会话重复则整次回滚。因此 `--dry-run` 和 `--apply` 的退出码都必须非 0，跑完没有 `work_items`，旧三表行数不变。退出码 0 是实现错了，不是演练通过。
+> **结论。** 源表仍有 9 组重复的 `task_conversation_id`（63 行），查询见 C8，不要改副本。这 63 行都是执行者 DM 被回填进执行会话，不是共用工人会话。规格 §2 把 `task_conversation_id = conversation_id` 映射成 `session_conversation_id = NULL`（66 行：63 加上 3 行不重复的）。映射之后重复检查为 0，`--dry-run` 和 `--apply` 可以退出 0。退出码 0 不再自动判失败。旧三表行数仍然不许变。
 >
 > **会话内容与生产不一致。** 生产 `runtime.db`（约 268MB）没有放进金样本。本演练用现场建的空库。在途检查只说明这只空库里没有 harness 任务，不能说明生产没有在途。
 
@@ -121,7 +121,7 @@ q "$DRILL/bot.db" "SELECT name FROM sqlite_master WHERE type='table' AND name IN
 q "$DRILL/bot.db" "SELECT name FROM pragma_table_info('tasks') WHERE name IN ('continue_of','round') UNION ALL SELECT name FROM pragma_table_info('subagent_runs') WHERE name IN ('continue_of','round') UNION ALL SELECT name FROM pragma_table_info('scheduled_task_runs') WHERE name IN ('continue_of','round')"
 ```
 期望：`[]`。
-**C8 重复执行会话；主键不互撞。** 这是本副本必须回滚的原因。
+**C8 重复执行会话；主键不互撞。** 源表仍是这 9 组。迁移不得把它们抄进 `session_conversation_id`，也不要为了消掉它们去改副本。另有 3 行不重复但同样等于 DM（649、2199、83970），映射也要置空；只处理这 9 组会把 62 张工单静默挂到 `tmw9x2nsscba`。
 
 ```bash
 q "$DRILL/bot.db" "SELECT task_conversation_id sid, COUNT(*) n FROM tasks WHERE COALESCE(task_conversation_id,'')<>'' GROUP BY 1 HAVING n>1 ORDER BY n DESC"
@@ -134,7 +134,7 @@ q "$DRILL/bot.db" "SELECT (SELECT COUNT(*) FROM tasks t JOIN subagent_runs s ON 
 q "$DRILL/bot.db" "SELECT t.id, t.depth, t.status, (SELECT p.id FROM tasks p WHERE p.task_conversation_id=t.from_conversation_id) parent, (SELECT COUNT(*) FROM tasks p WHERE p.task_conversation_id=t.from_conversation_id) parents FROM tasks t WHERE t.depth>1 ORDER BY t.id"
 q "$DRILL/bot.db" "SELECT COUNT(*) n FROM tasks t WHERE t.depth=1 AND (SELECT COUNT(*) FROM tasks p WHERE p.task_conversation_id=t.from_conversation_id AND p.id<>t.id)=1 AND (SELECT COUNT(*) FROM subagent_runs p WHERE p.subagent_conversation_id=t.from_conversation_id)=0 AND (SELECT COUNT(*) FROM scheduled_task_runs p WHERE p.worker_conversation_id=t.from_conversation_id)=0"
 ```
-期望：`tmw9x6hk0nwe`（cancelled）与 `tmw9x6hkiw0e`（completed），`depth=2`，父都是 `tmw9x2nsscba`，`parents=1`。没有「depth>1 且父为 0」。第二句 `n=62`：这 62 条是 `depth=1` 但父链边数已经是 1，规格步骤 5 只报告、不中止。本副本进不了步骤 5，因为 C8 会先回滚。不要插假行去补「父对不上」。
+期望：源查询仍是 `tmw9x6hk0nwe`（cancelled）与 `tmw9x6hkiw0e`（completed），`depth=2`，父都是 `tmw9x2nsscba`，`parents=1`。第二句 `n=62`。这是源表上的假父：649 是 AI对话采集的 DM，被回填进了唯一一行。映射把等式置空之后，`work_items` 里这 62 条 `depth=1` 的父为 NULL（与 depth 一致，不进报告），2 条 `depth=2` 的父也为 NULL（步骤 5 只报告）。不要为了让源查询变成 0 去改库。
 **C10 步骤 1：文件不在或读失败必须中止。【待实现】** 现有 `checkInFlightWork` 在文件不存在时返回 `blocked=false` 且不带 `error`。迁移不得只看 `blocked`。没有跳过开关。
 
 ```bash
@@ -153,7 +153,7 @@ node --input-type=module -e 'import { DatabaseSync } from "node:sqlite"; const d
 sha256sum "$DRILL/runtime.db" | awk '{print $1}' > "$DRILL/runtime.sha"
 ```
 期望：两次退出码都非 0；日志能看出是步骤 1，不是重复会话；两次之后 `bot.db` 哈希都不变；`work_items` 查询都是 `[]`。末尾重建空库并刷新 `runtime.sha`。
-**C11 `--dry-run`，`--apply`，再 `--apply`。【待实现】** 失败原因必须是 C8 那 9 个会话 id。不能是 `no such column: continue_of`，也不能是 runtime。
+**C11 `--dry-run`，`--apply`，再 `--apply`。【待实现】** 三次都退出 0。不能因为源表那 9 个 sid 回滚。不能是 `no such column: continue_of`，也不能是 runtime（C10 末尾已经把空库重建好）。
 
 ```bash
 ( cd "$IMPL" && PI_BOT_DATA="$DRILL" npx tsx scripts/migrate-work-items.ts --dry-run ); echo "dry=$?"
@@ -163,10 +163,18 @@ q "$DRILL/bot.db" "SELECT (SELECT COUNT(*) FROM tasks) tasks, (SELECT COUNT(*) F
 q "$DRILL/bot.db" "SELECT name FROM sqlite_master WHERE name IN ('work_items','work_ledger_meta')"
 test "$(sha256sum "$DRILL/runtime.db" | awk '{print $1}')" = "$(cat "$DRILL/runtime.sha")"
 ```
-期望：三次都非 0。行数仍是 `272 / 9 / 79`。没有这两张新表。`runtime.db` 哈希不变。这是失败路径上的幂等，不是规格里 `phase=backfilled` 之后 `MAX(updated_at)` 不变；后者本副本不可达，不要填「已验证」。
+期望：`dry=0`。dry-run 之后没有 `work_items`（ROLLBACK），旧表仍是 `272 / 9 / 79`。`apply1=0` 且 `apply2=0`。两张新表都在，旧三表行数不变，`runtime.db` 哈希不变。第二遍 `MAX(updated_at)` 不变，`phase=backfilled`。再核对：
 
-`npx tsx scripts/rehearse-work-ledger.ts --data "$DRILL"` 是一键版，只能对一份新解压的目录单独跑，预期同样非 0。不要和上面三条叠在同一目录。
-**C12 `--cleanup` 不能在未 backfilled 的库上动表。【待实现】** 步骤 7 不进启动，只有这条显式命令。
+```bash
+q "$DRILL/bot.db" "SELECT COUNT(*) n FROM (SELECT session_conversation_id FROM work_items WHERE session_conversation_id IS NOT NULL GROUP BY 1 HAVING COUNT(*)>1)"
+q "$DRILL/bot.db" "SELECT COUNT(*) n FROM work_items WHERE kind='assignment' AND session_conversation_id IS NULL"
+q "$DRILL/bot.db" "SELECT id, parent_work_id FROM work_items WHERE id IN ('tmw9x6hk0nwe','tmw9x6hkiw0e') ORDER BY id"
+q "$DRILL/bot.db" "SELECT task_conversation_id sid, COUNT(*) n FROM tasks WHERE COALESCE(task_conversation_id,'')<>'' GROUP BY 1 HAVING n>1"
+```
+期望：重复会话 `n=0`；空会话 `n=66`；两行的 `parent_work_id` 都是 NULL；源表 9 组还在。源表被 `UPDATE` 过就是失败。
+
+`npx tsx scripts/rehearse-work-ledger.ts --data "$DRILL"` 只能对一份新解压的目录单独跑，预期退出 0。不要和上面三条叠在同一目录。
+**C12 `--cleanup` 不能在未 backfilled 的库上动表。【待实现】** 步骤 7 不进启动，只有这条显式命令。用一份没跑过 `--apply` 的解压，不要用 C11 那份（那份已经 `backfilled`，cleanup 会真的把旧表删掉）。
 
 ```bash
 ( cd "$IMPL" && PI_BOT_DATA="$DRILL" npx tsx scripts/migrate-work-items.ts --cleanup ); echo "cleanup=$?"
@@ -174,14 +182,14 @@ q "$DRILL/bot.db" "SELECT name FROM sqlite_master WHERE type='table' AND name IN
 q "$DRILL/bot.db" "SELECT (SELECT COUNT(*) FROM scheduled_tasks) s, (SELECT COUNT(*) FROM approvals) a, (SELECT COUNT(*) FROM audit) u"
 ```
 期望：退出码非 0。六张表都在。计数仍是 `7 / 0 / 45`。
-**C13 启动不得 listen，也不得 DROP。【待实现】** 按 §1.2 另解压一份，不要复用 C11 的目录。
+**C13 启动可以 listen，不得 DROP。【待实现】** 按 §1.2 另解压一份，不要复用 C11 的目录。
 
 ```bash
 ( cd "$IMPL" && PI_BOT_DATA="$DRILL" PI_BOT_PORT="$PORT" npx tsx src/server.ts ); echo "server=$?"
-curl -sf "http://127.0.0.1:${PORT}/health" && echo FAIL-listened || echo "no-health"
+curl -sf "http://127.0.0.1:${PORT}/health" || echo "no-health"
 q "$DRILL/bot.db" "SELECT name FROM sqlite_master WHERE name IN ('tasks','work_items') ORDER BY 1"
 ```
-期望：进程非 0；`curl` 连不上，没有 `{"status":"ok"}`；有 `tasks`、没有 `work_items`。health 200 即失败。日志若出现，必须写明没做步骤 7；正常情况走不到那句。
+期望：旧表都还在。C1-f 的启动不调迁移：可以 listen，库里没有 `work_items`。C1-f2 在 listen 前做步骤 1–6：health 200，`work_items` 在，日志写明没做步骤 7。两种都不许丢掉 `tasks`。health 200 且旧表不见了，才是失败。
 **C14 完整性。** 每轮脚本退出后跑。非空 `-wal` 时不要用 `q` 的结果。
 
 ```bash
@@ -195,13 +203,13 @@ if [ -s "$DRILL/bot.db-wal" ]; then echo FAIL-wal; exit 1; fi
 1. C1、C2，然后 §1.2，然后 C3。
 2. 贴上 `q`，跑 C4–C9。不符就停。此时还没跑脚本，删 `$DRILL` 即可。
 3. C10。重建空库并刷新 `runtime.sha` 已写在该条末尾。
-4. C11：dry-run 后用 C4、C6、C14 再核对，然后两遍 apply，每遍后再核对。
-5. C12。本副本预期拒绝，没有「清完再从备份换回」这一步。
+4. C11：dry-run 退出 0 且不留 `work_items`，然后两遍 apply。每遍后核对旧表行数、重复会话 0、空会话 66、`phase=backfilled`。
+5. C12 用另一份没有 `work_ledger_meta` 的解压。不要对 C11 那份跑 `--cleanup`。
 6. 另解压一份做 C13。
 7. 回答 §5。秒数按 §6 另记，不写进本篇。
 8. 只杀这次自己起的 pid。`rm -rf "$DRILL"`。不动 `$GOLD`。
 
-本副本的通过：C1–C9 与期望一致，C10–C13 都非 0，且没有提交出 `work_items`。不是 `/health` 200，也不是 `phase=backfilled`。
+本副本的通过：C1–C9 的源库数字不变，C10 非 0，C11 退出 0 且 `phase=backfilled`、重复会话 0、空会话 66，C12 在未回填的解压上非 0，C13 不丢旧表。
 
 ## 4. 失败与回滚
 
@@ -211,23 +219,24 @@ if [ -s "$DRILL/bot.db-wal" ]; then echo FAIL-wal; exit 1; fi
 |---|---|
 | C1 哈希不符，或 `$GOLD` 旁出现 `-wal`/`-shm` | 中止整次。仅当 wal 为 0 字节且主文件哈希仍是 §1.1 时，只删这两个副文件。wal 非 0 就不要动，报告快照已脏 |
 | C4–C9 与本文数字不符 | 中止。不改数字，也不改库 |
-| 脚本退出码 0，或出现 `work_items` | 中止。实现没有按规格 §2 回滚。不要接着 `--cleanup` |
+| C11 非 0，且日志是那 9 个 sid | 中止。映射没做，源列重复不再是回滚条件 |
+| C11 退出 0，但旧表行数变了，或源表 9 组消失 | 中止。迁移改了旧表。不要接着 `--cleanup` |
+| 非空 `-wal`，或 health 200 且旧表不见了 | 中止 |
 | 日志是 `no such column` | 中止。列探测没做（C7），不能当成「重复会话已验证」 |
 | 缺 `runtime.db` 仍去建表 | 中止。步骤 1 被当成「检查失败就当没有在途」 |
 | 三张旧表少了任意一张 | 中止。步骤 7 跑早了。不要启动旧代码去看还能不能开 |
-| 非空 `-wal`，或 health 200 | 中止 |
 | 写到了 `$GOLD` 或生产 / dev 目录 | 中止整次。不要在金样本上修补。本篇无权从生产再拷 |
 
-规格 §4 的 `DROP TABLE work_items` 只适用于已经成功提交、且没有新写入的库。本副本不该走到。实现若错误地提交了，仍然删掉整个 `$DRILL`，不要手 DROP 完继续。唯一不可回滚点仍是步骤 7：DROP 一提交，旧三表不能从 `bot.db` 找回来；先启动旧版本会建出空表。恢复是停进程、把 `bot.db` 与 `-wal`/`-shm` 三件一起挪走、用 `VACUUM INTO` 备份换成 `bot.db`、`integrity_check=ok` 后再启动。本副本预期不会产生那次已提交的 cleanup，不要为了演示去 DROP。
+C11 成功提交 `work_items` 是通过，不是事故。步骤 7 不在本演练里跑：不要对已经 `backfilled` 的那份执行 `--cleanup`。误跑了的话删掉整个 `$DRILL` 重解压，不要手 DROP 完继续。唯一不可回滚点仍是步骤 7。DROP 一提交，旧三表不能从 `bot.db` 找回来；先启动旧版本会建出空表。恢复是停进程、把 `bot.db` 与 `-wal`/`-shm` 三件一起挪走、用 `VACUUM INTO` 备份换成 `bot.db`、`integrity_check=ok` 后再启动。
 
 ## 5. 演练后必须回答的 6 个问题
 
-1. **条目数。** 旧表仍是任务 272、分身 9、定时运行 79、计划 7、审批 0、审计 45。`work_items` 不存在。
-2. **有没有丢状态。** 本副本不应有提交。源侧是 cancelled 15、completed 226、failed 25、running 5、timeout 1，分身 completed 7 / failed 2，运行 completed 79。同词核对本副本不可达；表一旦出现，直接判不该写，而不是去对账。
+1. **条目数。** 旧表仍是任务 272、分身 9、定时运行 79、计划 7、审批 0、审计 45。C11 之后 `work_items` 行数与这三表相等，不是「表不存在」。
+2. **有没有丢状态。** 源侧 cancelled 15、completed 226、failed 25、running 5、timeout 1，分身 completed 7 / failed 2，运行 completed 79。C11 之后按 `kind` + `status` 对得上。对不上是失败，不是「表出现了所以失败」。
 3. **`waiting` / `sleeping`。** 这份 `bot.db` 里没有这两种，也没有 `queued`。它们不在六值里，出现就应让 INSERT 失败并回滚，禁止映射。在途含义在 `runtime.db`（含 waiting / sleeping）。空库**不能**回答「生产没有在途」。
-4. **时间戳与排序。** 本副本不提交，不能观察。不要写「稳定」。成功路径才对 `id, created_at, updated_at, completed_at` 做 `EXCEPT`（定时运行的 `created_at` = 源 `started_at`，`updated_at` = `COALESCE(completed_at, started_at)`，`delivered_at` = `notified_at`）。【本副本不可达】
-5. **双跑幂等。** 两遍 `--apply` 都非 0，之后仍是 C4 的行数，仍无 `work_items`。没有验证 `phase=backfilled` 时 `MAX(updated_at)` 不变。【本副本不可达】
-6. **`--cleanup` 之后旧代码还能不能起。** 不能。步骤 7 之后旧代码 `CREATE TABLE IF NOT EXISTS` 会建出空的三张表。补救是换备份文件，不是先启动旧代码。本副本上 cleanup 应被拒绝；「拒绝之后旧表还在」不能用来代替这一问。
+4. **时间戳与排序。** C11 之后对 `id, created_at, updated_at, completed_at` 做 `EXCEPT`。定时运行的 `created_at` = 源 `started_at`，`updated_at` = `COALESCE(completed_at, started_at)`，`delivered_at` = `notified_at`。
+5. **双跑幂等。** 第二遍 `--apply` 退出 0，行数不变，`phase=backfilled` 时 `MAX(updated_at)` 不变。
+6. **`--cleanup` 之后旧代码还能不能起。** 不能。步骤 7 之后旧代码 `CREATE TABLE IF NOT EXISTS` 会建出空的三张表。补救是换备份文件，不是先启动旧代码。本演练不在已回填的副本上跑 cleanup；C12 只证明「还没回填时拒绝」。
 
 ## 6. 时间与体量
 
@@ -238,11 +247,11 @@ if [ -s "$DRILL/bot.db-wal" ]; then echo FAIL-wal; exit 1; fi
 stat -c '%s' "$DRILL/bot.db"
 ```
 
-【待测】`--dry-run` 与 `--apply` 的墙钟中位数（本副本两者都应失败返回），以及返回后 `bot.db` 的字节。字节只记录：ROLLBACK 可能碰文件，不作为通过条件，通过看 C11 / C14。`runtime.db` 只比 sha256，不比「相对生产的字节」——生产那份不在现场。启动到 `/health` 200 的秒数：本副本预期没有，记「未 listen」，不要记成 0。
+【待测】`--dry-run` 与 `--apply` 的墙钟中位数（本副本两者都应退出 0），以及返回后 `bot.db` 的字节。字节只记录，不作为通过条件，通过看 C11 / C14。`runtime.db` 只比 sha256，不比「相对生产的字节」——生产那份不在现场。启动到 `/health` 200 的秒数只在 C1-f2 的构建上记；C1-f 的启动不调迁移，不要把「没 listen」写成 0 秒。
 
 ## 7. 与规格的差异
 
-规格正文没改。只列本篇故意不跟字面走的地方。
+规格 §2 已改映射，见 [c1f-duplicate-conversations.md](c1f-duplicate-conversations.md)。下面只留本篇仍然不跟字面走的地方。
 
 1. **空的 `runtime.db`。** 规格 §5 要求 `.backup` 带走生产 `runtime.db`，缺了演练不算数，并要求字节与 mtime 相对那份副本不变。本演练按任务单不拷那 268MB，改为 0 行最小表，并标明会话内容与生产不一致。通过收成：迁移不改这只空库的 sha256；不把「在途检查代表生产」当通过。
-2. **本副本的预期是回滚，不是 §5 那张成功清单。** §5 写 dry-run 退出码 0、apply 后行数相等、`phase=backfilled`、第二遍 `MAX(updated_at)` 不变、`/health` 200。同一份规格 §2 又规定重复执行会话整次回滚。这份金样本触发 §2。本篇以非 0 退出、无 `work_items`、旧表行数不变为通过。成功路径标【本副本不可达】。不改行，也不另造一份洗过的副本去凑 §5。
+2. **源列上的 9 组不再让本副本走失败路径。** 规格 §2 把等于 DM 的执行会话映射成 NULL 之后，§5 的成功清单可达：dry-run 退出码 0、apply 后行数相等、`phase=backfilled`、第二遍 `MAX(updated_at)` 不变。多出来的报告项是空会话 66，以及 2 条 `depth=2` 父对不上。不改源行，也不另造一份洗过的副本来凑这些数。映射之后仍然重复的执行会话，才继续整次回滚。
