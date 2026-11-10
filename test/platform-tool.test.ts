@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
+// 模型目录来自仓库夹具：不该读跑测试那台机器的 `~/.pi/agent/models.json`（CI 的干净 HOME 没有它）。
+import './helpers/hermetic-models.js';
 
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-platform-test-'));
 process.env.PI_BOT_DATA = data;

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://pi.agent/models.json",
+  "providers": {
+    "pi-test": {
+      "name": "pi-bot test fixture（不联网）",
+      "api": "openai-completions",
+      "apiKey": "fixture-key-not-used",
+      "baseUrl": "http://127.0.0.1:9/v1",
+      "models": [
+        {
+          "id": "test-reasoning",
+          "name": "Test Reasoning",
+          "contextWindow": 32000,
+          "reasoning": true,
+          "thinkingLevels": ["off", "low", "high"]
+        },
+        {
+          "id": "test-plain",
+          "name": "Test Plain",
+          "contextWindow": 8000,
+          "reasoning": false
+        },
+        {
+          "id": "test-catalog-levels",
+          "name": "Test Catalog Levels",
+          "contextWindow": 16000,
+          "reasoning": true
+        }
+      ]
+    }
+  }
+}
