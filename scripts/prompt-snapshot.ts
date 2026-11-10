@@ -352,7 +352,8 @@ async function driveScenarios(input: DriveInput): Promise<DriveResult> {
     await platform.sendUserMessage({ botId: assistant.id, text: 'SNAPSHOT-M1-ASSISTANT-DM 你好，介绍一下你自己' });
   });
 
-  // 挂仓库工作目录：一定要等助理 DM 抓完，否则 resolveCwd 会给助理「借」到这份仓库（P1b）。
+  // 挂仓库工作目录：只挂给 Dev。助理 DM 已经在上面抓完了，所以它仍然没有工作目录；T-b（G-2）之后，
+  // 这种 Bot 的 cwd 固定是它自己的 home，不会再「借」这份仓库。顺序保留，场景语义更好读。
   const workspace = platform.store.createWorkspace({ name: 'snapshot-repo', path: workspaceDir });
   platform.store.saveBot({ ...platform.store.getBot(dev.id), workspace: workspace.id });
 
@@ -468,8 +469,8 @@ const CLOSE_TAG = /^<\/([a-z0-9-]+)>$/;
 /**
  * 按 `<key>…</key>` 把 system 拆回各段。
  *
- * 段是 pi-durable 用 `\n\n` 拼起来的，tag 是它的包装格式；`<memory-guide>` 现在**套了两层**（P3），
- * 所以必须按同名标签的嵌套深度配对，不能拿第一个 `</key>` 收尾。
+ * 段是 pi-durable 用 `\n\n` 拼起来的，tag 是它的包装格式；同名标签按**嵌套深度**配对。T-b 之前
+ * `<memory-guide>` 套了两层（P3），现在只有一层，但深度配对仍然是对的——不要退回「拿第一个 `</key>` 收尾」。
  */
 function splitSystemSections(system: string): SystemSection[] {
   const lines = system.split('\n');

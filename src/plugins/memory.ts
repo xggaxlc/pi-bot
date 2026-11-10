@@ -7,9 +7,14 @@ import type { MemoryOp, MemoryScope } from '../memory/store.js';
 import type { MemoryConfig } from '../memory/config.js';
 import { conversationKey } from '../runtime/ids.js';
 
-/** Rules for when to write and when not to; fixed text, part of every prompt. */
-const GUIDE = `<memory-guide>
-记忆有两个作用域，按内容归属选择：
+/**
+ * Rules for when to write and when not to; fixed text, part of every prompt.
+ *
+ * The text carries **no tag of its own**: `section('memory-guide', …)` below already wraps it as
+ * `<memory-guide>…</memory-guide>`, and the hand-written pair that used to sit in this string made the model read
+ * two nested layers (08 §2 P3 / T-b). One layer, owned by the harness — the tag is its segment protocol, not ours.
+ */
+const GUIDE = `记忆有两个作用域，按内容归属选择：
 
 - user —— 关于用户本人的稳定事实：偏好、环境、沟通方式。所有 Bot 共享。
 - bot —— 你自己的记忆：经验、踩过的坑、工作习惯、你做过的决定。只有你能看到。
@@ -25,8 +30,7 @@ const GUIDE = `<memory-guide>
 - 同主题优先用 replace 合并更新，不要盲目 add 平行条目；同一模块积累多条细节时，整理进 memory_files（topics/*.md）并 remove 细碎旧条。
 - 禁止写入：本次改动的文件清单、任务编号、交付报告内容、一次性进度。
 - 超过 80% 容量时禁止直接 add：只能 replace 合并已有条目，或归档进 memory_files 后再 remove 旧条目。
-- 若这条坑对所有 Bot 都成立，在报告里写一句「应进入 AGENTS §7」，由 PM 改文档；不要自己新增作用域。
-</memory-guide>`;
+- 若这条坑对所有 Bot 都成立，在报告里写一句「应进入 AGENTS §7」，由 PM 改文档；不要自己新增作用域。`;
 
 const SCOPES = new Set<MemoryScope>(['user', 'bot']);
 

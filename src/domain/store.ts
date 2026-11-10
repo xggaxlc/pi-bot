@@ -619,9 +619,21 @@ export class DomainStore {
     return this.saveWorkspace(workspace);
   }
 
-  /** A bot's working directory: its workspace when mounted, otherwise its own home directory. */
+  /**
+   * A bot's working directory: the workspace it mounted, otherwise **its own** home directory.
+   *
+   * Never a workspace it did not mount (C8-7 / G-2). Falling back to `listWorkspaces()[0]` meant that creating the
+   * first workspace silently moved every bot without one into that directory — the agent cwd, the AGENTS.md it read,
+   * the root its approvals were judged against and the root `send_file` resolved paths from all changed at once, and
+   * under the default policy `fs.write.inside: allow` that made other people's repos writable without approval. A
+   * mounted workspace whose directory is gone still falls back to the bot's own home, as before.
+   *
+   * The four consumers all call this one method, so they cannot disagree (T-b): `ThreadService.agentChangeFor` and
+   * the instructions line (threads.ts), the approval root (`ApprovalService.evaluateCall`), `send_file`
+   * (`Platform.sendFile`).
+   */
   resolveCwd(bot: BotConfig): string {
-    const workspace = bot.workspace ? this.getWorkspace(bot.workspace) : this.listWorkspaces()[0];
+    const workspace = bot.workspace ? this.getWorkspace(bot.workspace) : undefined;
     if (workspace && fs.existsSync(workspace.path)) return workspace.path;
     ensureDir(botHome(bot.id));
     return botHome(bot.id);
