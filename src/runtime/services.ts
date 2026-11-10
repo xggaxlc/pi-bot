@@ -247,6 +247,12 @@ export interface PluginServices {
    * Optional so unit-test stubs of `PluginServices` that exercise unrelated phases need not implement it.
    */
   scheduleTaskMemoryDistill?(taskId: string): Promise<void>;
+  /**
+   * Append one line to a Bot's daily journal (M-d, `bots/<id>/memory/journal/YYYY-MM-DD.md`). Best-effort by
+   * contract: `false` means it logged and moved on — the caller's work must not fail because a journal did.
+   * `onceKey` makes it idempotent through `index_state`, so a task/subagent replay writes one line, not two.
+   */
+  appendJournal?(input: { botId: string; text: string; src: string; onceKey?: string }): boolean;
 
   // --------------------------------------------------------- scheduled tasks
   listScheduledTasks(botId: string): ScheduledTask[];

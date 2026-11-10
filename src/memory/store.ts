@@ -5,7 +5,7 @@ import { readText, writeTextAtomic } from '../util/files.js';
 import type { MemoryDb } from './db.js';
 import type { BotConfig } from '../domain/types.js';
 import type { MemoryProvider } from './provider.js';
-import { utcDay } from './journal.js';
+import { appendJournalLine, utcDay } from './journal.js';
 
 export type MemoryScope = 'user' | 'bot';
 
@@ -292,7 +292,7 @@ export class MemoryStore {
       };
     }
 
-    this.persist(scope, bot, current.text, nextText, op.action, actor);
+    this.persist(scope, bot, current.text, nextText, op.action, actor, journalNote(op, entries));
     const view = this.read(scope, bot);
     return { ok: true, message: `${op.action} 已写入（${view.used}/${view.limit} 字符）。`, view };
   }
@@ -311,7 +311,7 @@ export class MemoryStore {
     }
     const secret = SECRET_PATTERNS.find(({ pattern }) => pattern.test(text));
     if (secret) return { ok: false, message: `拒绝写入：内容看起来包含 ${secret.name}。`, view: current };
-    this.persist(scope, bot, current.text, nextText, 'edit', actor);
+    this.persist(scope, bot, current.text, nextText, 'edit', actor, `记忆 edit：整篇保存（${splitEntries(nextText).length} 条）`);
     this.syncTopicIndexByOwner(scope, this.ownerFor(scope, bot));
     return { ok: true, message: '已保存。', view: this.read(scope, bot) };
   }
@@ -343,6 +343,7 @@ export class MemoryStore {
     after: string,
     op: string,
     actor: MemoryActor,
+    note = '',
   ): void {
     const file = this.fileFor(scope, bot);
     const owner = this.ownerFor(scope, bot);
@@ -359,6 +360,9 @@ export class MemoryStore {
       conversationId: actor.conversationId ?? null,
     });
     this.providerImpl?.onMemoryWrite?.({ scope, owner, before, after, actor }, owner);
+    // M-d: the journal line rides on a *successful* L1 write — never on a rejected one, never a second time for an
+    // "already exists" add (that path returns before `persist`). A failed append logs and changes nothing here.
+    if (note) appendJournalLine({ botId: bot.id, text: note, src: actor.source });
   }
 
   history(scope: MemoryScope, bot: BotConfig, limit = 30): MemoryEvent[] {
@@ -589,6 +593,14 @@ function composeEntry(body: string, meta: EntryMeta): string {
 
 function listedBodies(entries: readonly string[]): string {
   return entries.map((entry, index) => `${index + 1}. ${entryBody(entry)}`).join('\n');
+}
+
+/** The one line a successful L1 write contributes to the Bot's journal (M-d). */
+function journalNote(op: MemoryOp, entries: readonly string[]): string {
+  if (op.action === 'remove') return `记忆 remove：${entryBody(op.oldText)}`;
+  if (op.action === 'replace') return `记忆 replace：${entryBody(op.content)}`;
+  if (op.action === 'add') return `记忆 add：${entryBody(entries[entries.length - 1] ?? op.content)}`;
+  return '';
 }
 
 function dedupeByBody(entries: readonly string[]): string[] {

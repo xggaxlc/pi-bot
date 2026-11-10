@@ -8,6 +8,7 @@ import { subagentReportRequestId, subagentSpecRequestId } from './work-ids.js';
 import { ENTRY_PAGE, sessionAnswer } from './assignment.js';
 import { parentWorkOrderIsTerminal } from './parent-terminal.js';
 import { createLogger } from '../log.js';
+import { firstSentence } from '../memory/journal.js';
 
 const log = createLogger('subagent');
 
@@ -318,6 +319,19 @@ export function createSubagentTask(services: PluginServices) {
             updatedAt: Date.now(),
             runtimeTaskId: String(runtime.taskId),
           });
+        }
+        if (status === 'completed' && answer.trim()) {
+          // M-d: a subagent that produced a conclusion leaves one journal line in its own bot's journal.
+          try {
+            services.appendJournal?.({
+              botId: task.input.botId,
+              text: `分身「${task.input.title}」完成：${firstSentence(answer)}`,
+              src: `subagent/${task.input.runId}`,
+              onceKey: `journaled:subagent:${task.input.runId}`,
+            });
+          } catch (error) {
+            log.warn(`appending the journal line for subagent ${task.input.runId} failed`, error);
+          }
         }
         const parent = await runtime.conversation(conversationIdOf(task.input.parentConversationId), ctx);
         // A cancelled or already finished work order must not be woken by this follow-up. `type: 'input'`

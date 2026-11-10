@@ -1,4 +1,9 @@
+import fs from 'node:fs';
 import path from 'node:path';
+import { botMemoryDir } from '../config.js';
+import { createLogger } from '../log.js';
+
+const log = createLogger('memory-journal');
 
 /**
  * The daily journal (M-d, 02-spec-memory §4). One file per Bot per UTC day under `bots/<id>/memory/journal/`,
@@ -48,4 +53,52 @@ export function journalHitLine(text: string, query: string): string | undefined 
   const needle = query.trim().toLowerCase();
   const matched = needle ? lines.find((line) => line.toLowerCase().includes(needle)) : undefined;
   return (matched ?? lines[lines.length - 1]!).slice(0, 400);
+}
+
+/** One line's compressed body (02-spec §4): a journal line is a timeline entry, not a document. */
+export const MAX_JOURNAL_LINE_CHARS = 180;
+
+export interface JournalWrite {
+  botId: string;
+  /** One line, already compressed; truncated to `MAX_JOURNAL_LINE_CHARS`. */
+  text: string;
+  /** `ui` / `tool` / `review` / `dm` / `task/<id>` / `subagent/<id>` / `routine/<id>`. */
+  src: string;
+  at?: Date | number;
+}
+
+/** `bots/<id>/memory/journal/YYYY-MM-DD.md` (UTC day). */
+export function journalFile(botId: string, at: Date | number = new Date()): string {
+  return path.join(botMemoryDir(botId), JOURNAL_DIR, `${utcDay(at)}.md`);
+}
+
+/**
+ * Append one line to a Bot's journal. **Never throws and never rolls anything back**: the caller's L1 write already
+ * succeeded, and a journal is a convenience — losing a line costs history, while failing the write would cost memory.
+ * Returns `false` when the line was skipped or the append failed (logged).
+ */
+export function appendJournalLine(input: JournalWrite): boolean {
+  const at = new Date(input.at ?? Date.now());
+  const body = input.text.replace(/\s+/g, ' ').trim().slice(0, MAX_JOURNAL_LINE_CHARS);
+  if (!body || !input.botId) return false;
+  const file = journalFile(input.botId, at);
+  const src = input.src.replace(/\s+/g, '-') || 'unknown';
+  const line = `${at.toISOString().slice(11, 16)} ${body} <!-- m:${at.toISOString()} src:${src} -->`;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const existing = fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : '';
+    fs.appendFileSync(file, `${existing && !existing.endsWith('\n') ? '\n' : ''}${line}\n`);
+    return true;
+  } catch (error) {
+    log.warn(`appending to ${file} failed`, error);
+    return false;
+  }
+}
+
+/** The conclusion's first sentence, for a journal line that reads like a timeline entry rather than a dump. */
+export function firstSentence(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  if (!flat) return '';
+  const match = /^[^。！？.!?]{1,180}[。！？.!?]?/.exec(flat);
+  return (match?.[0] ?? flat.slice(0, 180)).trim();
 }

@@ -53,7 +53,12 @@ import { MemoryStore } from '../memory/store.js';
 import { resolveMemoryConfig } from '../memory/config.js';
 import { createMemoryDistillTask, distillStateKey } from '../memory/distill.js';
 import { CHUNKS_PER_CONVERSATION, MemoryDb } from '../memory/db.js';
-import { journalDayOfPath, journalHitLine, journalWithinWindow } from '../memory/journal.js';
+import {
+  appendJournalLine,
+  journalDayOfPath,
+  journalHitLine,
+  journalWithinWindow,
+} from '../memory/journal.js';
 import type { MemoryScope } from '../memory/store.js';
 import { createLogger } from '../log.js';
 import { createApprovals } from './approvals.js';
@@ -763,6 +768,7 @@ export class Platform {
         platform.harness.conversation(conversationIdOf(conversationId), ctx),
       createTaskWorkerConversation: (input) => platform.createTaskWorkerConversation(input),
       scheduleTaskMemoryDistill: (taskId) => platform.scheduleTaskMemoryDistill(taskId),
+      appendJournal: (input) => platform.appendJournal(input),
       listScheduledTasks: (botId) => platform.listScheduledTasks(botId),
       listScheduledTaskRuns: (scheduleId, limit) => platform.listScheduledTaskRuns(scheduleId, limit),
       createScheduledTask: (input) => platform.createScheduledTask(input),
@@ -818,6 +824,17 @@ export class Platform {
   }
 
   // --------------------------------------------------------------- threads
+  /**
+   * One line in a Bot's journal (M-d). `onceKey` rides on `index_state` (the same table distillation de-duplicates
+   * with): a replay finds the key and writes nothing. Journal failures are logged by the writer and never thrown.
+   */
+  appendJournal(input: { botId: string; text: string; src: string; onceKey?: string }): boolean {
+    if (input.onceKey && this.memoryDb.state(input.onceKey)) return false;
+    const written = appendJournalLine({ botId: input.botId, text: input.text, src: input.src });
+    if (written && input.onceKey) this.memoryDb.setState(input.onceKey, JSON.stringify({ at: Date.now() }));
+    return written;
+  }
+
   async whoIs(conversationId: string): Promise<{ bot: BotConfig; thread: ThreadDoc | undefined }> {
     const thread = await this.harness.snapshot(AppThread, conversationIdOf(conversationId), ctx);
     let botId = thread?.botId ?? '';
