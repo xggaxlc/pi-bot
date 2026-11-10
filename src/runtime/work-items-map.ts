@@ -331,10 +331,59 @@ export function duplicateConversations(
  * - 不按时间窗口认回父，不挑「最新的一条」。
  */
 export function resolveParent(
-  _taskRow: Pick<TaskSourceRow, 'id' | 'from_conversation_id' | 'depth'>,
-  _ctx: ParentContext,
+  taskRow: Pick<TaskSourceRow, 'id' | 'from_conversation_id' | 'depth'>,
+  ctx: ParentContext,
 ): ParentResolution {
-  throw new Error('not implemented: resolveParent');
+  const origin = conversationText(taskRow.from_conversation_id);
+  if (origin == null) return { parentWorkItemId: null, reason: 'no-origin', candidateCount: 0 };
+
+  const candidates = ctx.workItems.filter(
+    (item) => item.session_conversation_id === origin && item.id !== taskRow.id,
+  );
+  if (candidates.length === 0) {
+    // §8.2：`depth>1` 的父会话可能已经不在三表里——只报告，不中止，也不按时间窗口认回。
+    return {
+      parentWorkItemId: null,
+      reason: (taskRow.depth ?? 1) > 1 ? 'broken-chain' : 'missing',
+      candidateCount: 0,
+    };
+  }
+  if (candidates.length > 1) {
+    // 规格步骤 5 #4：一个会话对上多行不许挑一行，整次回滚。
+    return { parentWorkItemId: null, reason: 'ambiguous', candidateCount: candidates.length };
+  }
+
+  const [candidate] = candidates;
+  if (chainReturnsTo(candidate, taskRow.id, ctx.workItems)) {
+    return { parentWorkItemId: null, reason: 'cycle', candidateCount: 1 };
+  }
+  return { parentWorkItemId: candidate.id, reason: 'unique', candidateCount: 1 };
+}
+
+/**
+ * 沿候选父的来源会话往上走，绕回本行就是环。最多 100 条边（规格步骤 5 #4），走满仍不停也当环。
+ * 中途零候选 / 多候选就停：那边本来就不会挂上父，构不成绕回本行的环。
+ */
+function chainReturnsTo(
+  start: WorkItemRef,
+  targetId: string,
+  workItems: readonly WorkItemRef[],
+): boolean {
+  const seen = new Set<string>();
+  let current: WorkItemRef | undefined = start;
+  for (let step = 0; step <= 100; step += 1) {
+    if (current == null) return false;
+    if (current.id === targetId) return true;
+    if (seen.has(current.id)) return true;
+    seen.add(current.id);
+    const origin = current.origin_conversation_id ?? null;
+    if (origin == null) return false;
+    const next = workItems.filter(
+      (item) => item.session_conversation_id === origin && item.id !== current!.id,
+    );
+    current = next.length === 1 ? next[0] : undefined;
+  }
+  return true;
 }
 
 /**
