@@ -467,21 +467,9 @@ export class Platform {
       (ref) => this.models.supportedThinkingLevels(ref),
       (ref, level) => this.models.clampThinkingLevel(ref, level),
       // Which task threads are still alive: a board row's dm, its work-order session, a private subagent
-      // session, or a cron worker (D131). Read at call time — the board changes while the process runs.
-      () => {
-        const live = new Set<string>();
-        for (const task of this.db.listTasks({ limit: 100_000 })) {
-          if (task.conversationId) live.add(task.conversationId);
-          if (task.taskConversationId) live.add(task.taskConversationId);
-        }
-        for (const run of this.db.listSubagents({ limit: 100_000 })) {
-          if (run.subagentConversationId) live.add(run.subagentConversationId);
-        }
-        for (const run of this.db.listScheduledTaskRuns({ limit: 5_000 })) {
-          if (run.workerConversationId) live.add(run.workerConversationId);
-        }
-        return live;
-      },
+      // session, or a cron worker (D131). Read at call time — the board changes while the process runs. Two id
+      // columns per row, not `SELECT *`: the prune needs the ids and nothing else (D136).
+      () => this.db.referencedConversationIds(),
       (botId) => this.db.recentWorkDigest(botId),
     );
 
@@ -714,22 +702,17 @@ export class Platform {
       if (indexed?.botId) {
         botId = indexed.botId;
       } else {
-        const allTasks = this.db.listTasks({ limit: 100 });
-        const matching = allTasks.find(
-          (t) => t.conversationId === conversationId || t.taskConversationId === conversationId,
-        );
-        if (matching?.toBotId) {
-          botId = matching.toBotId;
+        // Fallback: resolve the conversation through the board, then private subagents, then cron runs. Three
+        // indexed lookups instead of reading a page of each table and scanning it in JS (D136).
+        const task = this.db.taskByConversation(conversationId);
+        if (task?.toBotId) {
+          botId = task.toBotId;
         } else {
-          const subagent = this.db
-            .listSubagents({ limit: 500 })
-            .find((run) => run.subagentConversationId === conversationId);
+          const subagent = this.db.subagentByConversation(conversationId);
           if (subagent?.botId) {
             botId = subagent.botId;
           } else {
-            const matchingRun = this.db
-              .listScheduledTaskRuns({ limit: 100 })
-              .find((r) => r.workerConversationId === conversationId);
+            const matchingRun = this.db.scheduledRunByWorkerConversation(conversationId);
             if (matchingRun?.botId) botId = matchingRun.botId;
           }
         }
@@ -1604,10 +1587,14 @@ export class Platform {
   private async queuedHandoffs(conversationId: string): Promise<Array<{ row: BoardTask; submissionId: number }>> {
     const cid = conversationIdOf(conversationId);
     const queued: Array<{ row: BoardTask; submissionId: number }> = [];
-    for (const row of this.db.listTasks({ status: ['queued', 'running'], limit: 500 })) {
-      // The hand-off lives in the conversation the task actually runs in (D53): a P1 task's is in its worker, so
-      // stopping the *dm* must not withdraw it — `cancel_task` owns that (product decision, D53).
-      if (executionConversationId(row) !== conversationId) continue;
+    // The hand-off lives in the conversation the task actually runs in (D53): a P1 task's is in its worker, so
+    // stopping the *dm* must not withdraw it — `cancel_task` owns that (product decision, D53). The predicate is
+    // in SQL (D136) because this runs on every stop, and `executionConversationId` is an indexed expression.
+    for (const row of this.db.listTasks({
+      status: ['queued', 'running'],
+      executionConversationId: conversationId,
+      limit: 500,
+    })) {
       const submission = await this.harness.commit(
         async (tx) => tx.submissionByRequest(cid, assignRequestId(row.id)),
         ctx,

@@ -220,14 +220,15 @@ const TERMINAL_PARENT = new Set(['completed', 'failed', 'cancelled', 'timeout'])
  * True when `parentConversationId` is a dedicated work-order session whose board row is already terminal.
  * Historical rows store the executor dm in `taskConversationId`; those are not this session, and a follow-up
  * into the dm is still delivered.
+ *
+ * A session owns one row, so the second condition (`taskConversationId !== conversationId`, i.e. "not a dm row")
+ * stays in JS; the session lookup itself is an indexed query (D136) instead of a 2000-row page filtered in JS.
  */
 function parentWorkOrderIsTerminal(services: PluginServices, parentConversationId: string): boolean {
-  const rows = services.db.listTasks({ limit: 2000 }).filter(
-    (task) =>
-      Boolean(task.taskConversationId) &&
-      task.taskConversationId === parentConversationId &&
-      task.taskConversationId !== task.conversationId,
-  );
+  if (!parentConversationId) return false;
+  const rows = services.db
+    .listTasks({ taskConversationId: parentConversationId })
+    .filter((task) => Boolean(task.taskConversationId) && task.taskConversationId !== task.conversationId);
   if (rows.length === 0) return false;
   return rows.every((task) => TERMINAL_PARENT.has(task.status));
 }

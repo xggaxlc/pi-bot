@@ -16,6 +16,178 @@ export const AUDIT_ROWS = 2000;
 export const TERMINAL_APPROVALS = 500;
 export const SCHEDULE_RUNS_PER_TASK = 50;
 
+/** Default page size of the board lists (`listTasks` / `listSubagents`) when the caller passes no `limit`. */
+export const BOARD_PAGE = 200;
+
+/** One SQL value bound into a prepared statement. Values are never interpolated into SQL. */
+type SqlValue = string | number;
+
+/** One statement plus the parameters to bind to it. */
+export interface SqlQuery {
+  sql: string;
+  params: SqlValue[];
+}
+
+/**
+ * The execution conversation of a board row, in SQL (D53/D131): the work-order session when it exists, else the
+ * executor's dm — the same rule as `executionConversationId()` in `domain/types.ts`.
+ *
+ * It is one constant because `idx_tasks_execution_conversation` is an **expression index** built from this exact
+ * text: SQLite only matches an expression index against a statement that spells the expression identically, so a
+ * hand-written copy that differs by a space would silently fall back to a table scan.
+ */
+const EXECUTION_CONVERSATION_SQL = `COALESCE(NULLIF(task_conversation_id, ''), conversation_id)`;
+
+/**
+ * What a board query asks for. Every field is optional and every one is pushed down to `WHERE` (D136) — the board
+ * used to be read whole and filtered in JS, which cost a full scan plus an object per row on paths that run on
+ * every dispatch, stop and subagent report.
+ */
+export interface TaskQuery {
+  /** Rows where this bot is either side: `to_bot_id = ? OR from_bot_id = ?`. */
+  botId?: string;
+  /** Rows this bot dispatched. */
+  fromBotId?: string;
+  status?: TaskStatus | TaskStatus[];
+  /** The conversation that dispatched the task (`from_conversation_id`). */
+  fromConversationId?: string;
+  /**
+   * Rows that **run** in this conversation — `executionConversationId()` semantics: the work-order session once it
+   * exists, else the executor dm (a historical row, or one that has not started).
+   */
+  executionConversationId?: string;
+  /** The work-order session column alone (`task_conversation_id`), whatever the row's status. */
+  taskConversationId?: string;
+  /** Inclusive lower bound on `created_at` (epoch ms). */
+  since?: number;
+  /** Inclusive upper bound on `created_at` (epoch ms). */
+  until?: number;
+  /** Defaults to {@link BOARD_PAGE}. */
+  limit?: number;
+}
+
+/** Same idea as {@link TaskQuery}, for private subagent runs. */
+export interface SubagentQuery {
+  botId?: string;
+  /** The conversation that called `spawn_subagent` — a dm or a work-order session. */
+  parentConversationId?: string;
+  /** The subagent's own session. */
+  subagentConversationId?: string;
+  status?: TaskStatus | TaskStatus[];
+  /** Inclusive lower bound on `created_at` (epoch ms). */
+  since?: number;
+  /** Inclusive upper bound on `created_at` (epoch ms). */
+  until?: number;
+  /** Defaults to {@link BOARD_PAGE}. */
+  limit?: number;
+}
+
+/**
+ * A `LIMIT` value is part of the statement text, not a parameter, so it is validated to a non-negative integer here
+ * and nowhere else. `Number.isFinite` also rejects the `NaN` a `Number('')` would produce.
+ */
+function pageSize(limit: number | undefined, fallback: number = BOARD_PAGE): number {
+  const value = limit ?? fallback;
+  if (!Number.isFinite(value)) return fallback;
+  return Math.max(0, Math.trunc(value));
+}
+
+/** `status = ?` for one value, `status IN (?, ?)` for several — one bound parameter per value. */
+function statusClause(column: string, status: TaskStatus | TaskStatus[], params: SqlValue[]): string {
+  const statuses = Array.isArray(status) ? status : [status];
+  // An empty list means "no status matches" (the JS filter this replaced returned nothing for an empty set);
+  // `IN ()` is a syntax error, so say it as a constant predicate instead.
+  if (statuses.length === 0) return '1 = 0';
+  for (const value of statuses) params.push(value);
+  return statuses.length === 1 ? `${column} = ?` : `${column} IN (${statuses.map(() => '?').join(', ')})`;
+}
+
+/**
+ * The statement `listTasks()` runs.
+ *
+ * Exported so a test can `EXPLAIN QUERY PLAN` the **same** text the server sends: asserting an index against a
+ * re-typed copy of the query would prove nothing.
+ */
+export function taskQuerySql(filter: TaskQuery = {}): SqlQuery {
+  const where: string[] = [];
+  const params: SqlValue[] = [];
+  if (filter.botId) {
+    where.push('(to_bot_id = ? OR from_bot_id = ?)');
+    params.push(filter.botId, filter.botId);
+  }
+  if (filter.fromBotId) {
+    where.push('from_bot_id = ?');
+    params.push(filter.fromBotId);
+  }
+  if (filter.fromConversationId) {
+    where.push('from_conversation_id = ?');
+    params.push(filter.fromConversationId);
+  }
+  if (filter.executionConversationId) {
+    where.push(`${EXECUTION_CONVERSATION_SQL} = ?`);
+    params.push(filter.executionConversationId);
+  }
+  if (filter.taskConversationId) {
+    where.push('task_conversation_id = ?');
+    params.push(filter.taskConversationId);
+  }
+  if (filter.status) where.push(statusClause('status', filter.status, params));
+  if (filter.since !== undefined) {
+    where.push('created_at >= ?');
+    params.push(filter.since);
+  }
+  if (filter.until !== undefined) {
+    where.push('created_at <= ?');
+    params.push(filter.until);
+  }
+  const predicate = where.length > 0 ? ` WHERE ${where.join(' AND ')}` : '';
+  return { sql: `SELECT * FROM tasks${predicate} ORDER BY created_at DESC LIMIT ${pageSize(filter.limit)}`, params };
+}
+
+/** The statement `listSubagents()` runs — exported for the same reason as {@link taskQuerySql}. */
+export function subagentQuerySql(filter: SubagentQuery = {}): SqlQuery {
+  const where: string[] = [];
+  const params: SqlValue[] = [];
+  if (filter.botId) {
+    where.push('bot_id = ?');
+    params.push(filter.botId);
+  }
+  if (filter.parentConversationId) {
+    where.push('parent_conversation_id = ?');
+    params.push(filter.parentConversationId);
+  }
+  if (filter.subagentConversationId) {
+    where.push('subagent_conversation_id = ?');
+    params.push(filter.subagentConversationId);
+  }
+  if (filter.status) where.push(statusClause('status', filter.status, params));
+  if (filter.since !== undefined) {
+    where.push('created_at >= ?');
+    params.push(filter.since);
+  }
+  if (filter.until !== undefined) {
+    where.push('created_at <= ?');
+    params.push(filter.until);
+  }
+  const predicate = where.length > 0 ? ` WHERE ${where.join(' AND ')}` : '';
+  return { sql: `SELECT * FROM subagent_runs${predicate} ORDER BY created_at DESC LIMIT ${pageSize(filter.limit)}`, params };
+}
+
+/**
+ * `taskByConversation()` — the `whoIs()` fallback for a conversation the thread index does not know. Exported so a
+ * test can `EXPLAIN QUERY PLAN` the statement the server really runs (D136).
+ */
+export const TASK_BY_CONVERSATION_SQL =
+  'SELECT * FROM tasks WHERE conversation_id = ? OR task_conversation_id = ? ORDER BY created_at DESC LIMIT 1';
+
+/** `subagentByConversation()` — the second half of the `whoIs()` fallback. */
+export const SUBAGENT_BY_CONVERSATION_SQL =
+  'SELECT * FROM subagent_runs WHERE subagent_conversation_id = ? ORDER BY created_at DESC LIMIT 1';
+
+/** `scheduledRunByWorkerConversation()` — the cron half of the `whoIs()` fallback. */
+export const SCHEDULED_RUN_BY_WORKER_SQL =
+  'SELECT * FROM scheduled_task_runs WHERE worker_conversation_id = ? ORDER BY started_at DESC, id DESC LIMIT 1';
+
 /**
  * Our own tables, kept out of `runtime.db` because pi-durable requires one exclusive owner of its
  * storage and because the recall index must be rebuildable on its own.
@@ -144,6 +316,48 @@ export class BotDb {
 
     this.dropTeamColumns();
     this.migrateCollaborationV2();
+    // Last: these index columns include one that `migrateCollaborationV2()` adds to old databases.
+    this.createHotPathIndexes();
+  }
+
+  /**
+   * Indexes for the hot-path queries (C1-a / D137). Every statement is idempotent, so this runs on each start.
+   *
+   * One index per statement that runs on a hot path — a dispatch (`countRunning`, `dispatchDepth`), a stop
+   * (`queuedHandoffs`, `cancelOwnedWork`), a subagent report (`parentWorkOrderIsTerminal`), and the `whoIs()`
+   * fallback that resolves a conversation back to its bot. Nothing speculative: a new query shape gets its index in
+   * the same change as the query, named `idx_<table>_<columns>`.
+   *
+   * The older names (`tasks_status`, `tasks_to_bot`, `subagent_runs_parent`, …) predate that convention and are left
+   * alone on purpose: renaming them would rebuild every index of the production board on the next start for no
+   * behavioural gain. `tasks_to_bot` is now a prefix of `idx_tasks_to_bot_status`, so it is redundant — dropped when
+   * someone is already touching the schema, not here.
+   */
+  private createHotPathIndexes(): void {
+    this.db.exec(`
+      -- dispatchDepth + queuedHandoffs: "the live work in this work-order session, newest first".
+      -- Expression index, so the statement must use EXECUTION_CONVERSATION_SQL verbatim.
+      CREATE INDEX IF NOT EXISTS idx_tasks_execution_conversation ON tasks(${EXECUTION_CONVERSATION_SQL}, status);
+      -- countRunning / recentWorkDigest / settleTasksOfDeletedBot: "this executor's unfinished work".
+      CREATE INDEX IF NOT EXISTS idx_tasks_to_bot_status ON tasks(to_bot_id, status);
+      -- parentWorkOrderIsTerminal + the task branch of whoIs(): rows by their work-order session.
+      CREATE INDEX IF NOT EXISTS idx_tasks_task_conversation ON tasks(task_conversation_id);
+      -- The other half of whoIs(): a historical row executed in its executor dm.
+      CREATE INDEX IF NOT EXISTS idx_tasks_conversation ON tasks(conversation_id);
+      -- cancelOwnedWork: the children a work-order session dispatched.
+      CREATE INDEX IF NOT EXISTS idx_tasks_from_conversation ON tasks(from_conversation_id);
+      -- The board list: "newest 500" walked straight down the index instead of scanning and sorting the table.
+      CREATE INDEX IF NOT EXISTS idx_tasks_created_at ON tasks(created_at DESC);
+
+      -- countRunningSubagents / settleTasksOfDeletedBot: "this bot's unfinished private subagents".
+      CREATE INDEX IF NOT EXISTS idx_subagent_runs_bot_status ON subagent_runs(bot_id, status);
+      -- The subagent branch of whoIs(): a session back to its run.
+      CREATE INDEX IF NOT EXISTS idx_subagent_runs_subagent_conversation ON subagent_runs(subagent_conversation_id);
+
+      -- The cron branch of whoIs(): a sched: worker session back to its run.
+      CREATE INDEX IF NOT EXISTS idx_scheduled_task_runs_worker_conversation
+        ON scheduled_task_runs(worker_conversation_id);
+    `);
   }
 
   /**
@@ -348,17 +562,27 @@ export class BotDb {
     return rows.map(toTask);
   }
 
-  listTasks(filter: { botId?: string; status?: TaskStatus | TaskStatus[]; fromBotId?: string; limit?: number } = {}): BoardTask[] {
-    // Filtering happens in JS: the board is small, and no SQL predicate is ever assembled from input.
-    const rows = this.db.prepare('SELECT * FROM tasks ORDER BY created_at DESC').all() as Record<string, unknown>[];
-    const statuses = filter.status ? new Set(Array.isArray(filter.status) ? filter.status : [filter.status]) : undefined;
-    const tasks = rows.map(toTask).filter((task) => {
-      if (filter.botId && task.toBotId !== filter.botId && task.fromBotId !== filter.botId) return false;
-      if (filter.fromBotId && task.fromBotId !== filter.fromBotId) return false;
-      if (statuses && !statuses.has(task.status)) return false;
-      return true;
-    });
-    return tasks.slice(0, filter.limit ?? 200);
+  /**
+   * Board rows, newest first. Every filter is pushed down to `WHERE … ORDER BY created_at DESC LIMIT n` (D136).
+   *
+   * Callers that pass nothing get exactly what the old "read the whole table, filter in JS" version returned: same
+   * ordering, same default page size, so this is invisible outside `bot.db`.
+   */
+  listTasks(filter: TaskQuery = {}): BoardTask[] {
+    const { sql, params } = taskQuerySql(filter);
+    const rows = this.db.prepare(sql).all(...params) as Record<string, unknown>[];
+    return rows.map(toTask);
+  }
+
+  /**
+   * The newest board row that ran in `conversationId` — its work-order session, else its executor dm (D53/D131).
+   * One indexed lookup for the `whoIs()` fallback, which used to read a page of the board and scan it in JS.
+   */
+  taskByConversation(conversationId: string): BoardTask | undefined {
+    const row = this.db.prepare(TASK_BY_CONVERSATION_SQL).get(conversationId, conversationId) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? toTask(row) : undefined;
   }
 
   countRunning(botId: string): number {
@@ -433,18 +657,19 @@ export class BotDb {
     return row ? toSubagent(row) : undefined;
   }
 
-  listSubagents(filter: { botId?: string; parentConversationId?: string; status?: TaskStatus | TaskStatus[]; limit?: number } = {}): SubagentRun[] {
-    const rows = this.db.prepare('SELECT * FROM subagent_runs ORDER BY created_at DESC').all() as Record<string, unknown>[];
-    const statuses = filter.status ? new Set(Array.isArray(filter.status) ? filter.status : [filter.status]) : undefined;
-    return rows
-      .map(toSubagent)
-      .filter((run) => {
-        if (filter.botId && run.botId !== filter.botId) return false;
-        if (filter.parentConversationId && run.parentConversationId !== filter.parentConversationId) return false;
-        if (statuses && !statuses.has(run.status)) return false;
-        return true;
-      })
-      .slice(0, filter.limit ?? 200);
+  /** Private subagent runs, newest first. Filters pushed down to SQL for the same reason as `listTasks` (D136). */
+  listSubagents(filter: SubagentQuery = {}): SubagentRun[] {
+    const { sql, params } = subagentQuerySql(filter);
+    const rows = this.db.prepare(sql).all(...params) as Record<string, unknown>[];
+    return rows.map(toSubagent);
+  }
+
+  /** The newest private subagent whose own session is `conversationId` (the `whoIs()` fallback). */
+  subagentByConversation(conversationId: string): SubagentRun | undefined {
+    const row = this.db.prepare(SUBAGENT_BY_CONVERSATION_SQL).get(conversationId) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? toSubagent(row) : undefined;
   }
 
   countRunningSubagents(botId: string): number {
@@ -452,6 +677,42 @@ export class BotDb {
       .prepare("SELECT COUNT(*) AS n FROM subagent_runs WHERE bot_id = ? AND status IN ('queued','running')")
       .get(botId) as { n: number } | undefined;
     return row?.n ?? 0;
+  }
+
+  /**
+   * Every conversation a board row, a private subagent or a recent cron run still points at (D131) — the set
+   * `hideLegacyTaskThreads()` must never prune.
+   *
+   * Still every row, on purpose: narrowing this to non-terminal rows would drop the sessions of finished work out
+   * of the thread index, which is a **visible** change (their history would stop resolving). What changed (D136) is
+   * the read: two id columns instead of `SELECT *`, and no `BoardTask`/`SubagentRun` per row — a 100k-row board no
+   * longer pulls 100k rows' worth of `spec`/`result` text and builds 100k objects at every start.
+   */
+  referencedConversationIds(scheduledRunLimit = 5_000): Set<string> {
+    const live = new Set<string>();
+    const add = (value: unknown): void => {
+      if (typeof value === 'string' && value !== '') live.add(value);
+    };
+    const tasks = this.db.prepare('SELECT conversation_id, task_conversation_id FROM tasks').all() as {
+      conversation_id: string | null;
+      task_conversation_id: string | null;
+    }[];
+    for (const row of tasks) {
+      add(row.conversation_id);
+      add(row.task_conversation_id);
+    }
+    for (const row of this.db.prepare('SELECT subagent_conversation_id FROM subagent_runs').all() as {
+      subagent_conversation_id: string | null;
+    }[]) {
+      add(row.subagent_conversation_id);
+    }
+    // Same window the legacy prune used: the runs list the UI shows (D43 retention keeps 50 per schedule).
+    for (const row of this.db
+      .prepare('SELECT worker_conversation_id FROM scheduled_task_runs ORDER BY started_at DESC, id DESC LIMIT ?')
+      .all(pageSize(scheduledRunLimit, 5_000)) as { worker_conversation_id: string | null }[]) {
+      add(row.worker_conversation_id);
+    }
+    return live;
   }
 
   // -------------------------------------------------------------- approvals
@@ -747,6 +1008,20 @@ export class BotDb {
       if (filter.status && run.status !== filter.status) return false;
       return true;
     });
+  }
+
+  /**
+   * The newest cron run executed in `conversationId` (a `sched:` worker session) — the `whoIs()` fallback.
+   *
+   * The old path read the last 100 runs and scanned them in JS, so it lost the answer once a bot had run more than
+   * that; this one finds the row however old it is. `worker_conversation_id` belongs to one run, so "newest match"
+   * is the same run whenever the old window did contain it.
+   */
+  scheduledRunByWorkerConversation(conversationId: string): ScheduledTaskRun | undefined {
+    const row = this.db.prepare(SCHEDULED_RUN_BY_WORKER_SQL).get(conversationId) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? toScheduledTaskRun(row) : undefined;
   }
 
   /**
