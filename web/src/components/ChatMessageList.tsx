@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ApprovalRequest,
   BoardTask,
@@ -17,7 +17,15 @@ import { StatusBadge } from '../ui/StatusBadge';
 import { buildWorkCardLayout } from '../lib/workCard';
 import type { WorkCardView } from '../lib/workCard';
 import { toDecisionView } from '../lib/workDecision';
-import { api } from '../lib/api';
+import type { WorkDecisionView } from '../lib/workDecision';
+import {
+  applyDecisionPatches,
+  createDecisionGate,
+  submitDecisionAnswer,
+  type DecisionAnswerInput,
+  type DecisionPatch,
+} from '../lib/decisionAnswer';
+import { answerWorkDecision, api } from '../lib/api';
 import { SafetyApprovalCard } from './SafetyApprovalCard';
 import { MessageRenderer } from './MessageRenderer';
 import { AttachmentList } from './AttachmentList';
@@ -229,29 +237,60 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
    * 正在送出的决定卡（`progressId → true`）。
    *
    * 幂等不靠这里：后端 `answerWorkDecision` 用一行 `BEGIN IMMEDIATE` 占位，同一答案重放是 200。这里只是
-   * 不把同一个请求发两遍。真正的重入闸是 ref：同一个 tick 内的两次点击都拿得到最新集合，state 会漏。
+   * 不把同一个请求发两遍。真正的重入闸是 `decisionGate`（`Set` 语义，同一个 tick 内的两次点击都读得到最新
+   * 集合，state 会漏）；闸本身在 `lib/decisionAnswer`，由 `test/web-decision-answer.test.ts` 直接驱动。
    */
   const [answeringDecisions, setAnsweringDecisions] = useState<Record<string, boolean>>({});
-  const answeringDecisionsRef = useRef<Set<string>>(new Set());
-  const answerDecision = async (workId: string, progressId: string, answer: { optionId?: string; text?: string }) => {
-    if (answeringDecisionsRef.current.has(progressId)) return;
-    answeringDecisionsRef.current.add(progressId);
-    setAnsweringDecisions((prev) => ({ ...prev, [progressId]: true }));
-    try {
-      await api(`/api/work/${encodeURIComponent(workId)}/decisions/${encodeURIComponent(progressId)}`, {
-        method: 'POST',
-        body: answer,
-      });
-    } catch {
-      // 409「已经回答过 / 已关闭」也是状态：卡片随后由 SSE 刷新成留痕 / 关闭态。
-    } finally {
-      answeringDecisionsRef.current.delete(progressId);
-      setAnsweringDecisions((prev) => {
-        const next = { ...prev };
-        delete next[progressId];
-        return next;
-      });
+  /** 跨渲染一个实例：惰性初始化，`useState` 不会每渲染重建它。 */
+  const [decisionGate] = useState(() => createDecisionGate());
+  /**
+   * 本端已经答过的卡（`progressId → 补丁`）。
+   *
+   * 回答只改 `work_decisions` 一行、不写 entry（D140），服务端的 `entries` 事件只推**新增** entry，所以这张卡
+   * 不会自己收到 SSE；这里用 `POST` 的返回体立刻打补丁，刷新 / 切会话后的 `snapshot` 再由服务端的
+   * `answeredWith` 接手（两边一致）。
+   */
+  const [decisionPatches, setDecisionPatches] = useState<Record<string, DecisionPatch>>({});
+  /** 决定卡上那一行结果话：409「已经回答过（你选了…）」/「没送出」。 */
+  const [decisionNotices, setDecisionNotices] = useState<Record<string, string>>({});
+  // 补丁在**渲染前**盖上去：工作卡聚合与两处 DecisionCard 都读这份 entries（不改原数组，不写 entry）。
+  const shownEntries = useMemo(() => applyDecisionPatches(entries, decisionPatches), [entries, decisionPatches]);
+  /** `progressId → 卡片视图`：把 409 里的 `optionId` 翻成选项文案要用它。 */
+  const decisionViews = useMemo(() => {
+    const map = new Map<string, WorkDecisionView>();
+    for (const item of shownEntries) {
+      const view = toDecisionView(item);
+      if (view) map.set(view.progressId, view);
     }
+    return map;
+  }, [shownEntries]);
+  const answerDecision = (workId: string, progressId: string, answer: DecisionAnswerInput) => {
+    void submitDecisionAnswer({
+      progressId,
+      decision: decisionViews.get(progressId),
+      answer,
+      gate: decisionGate,
+      post: (body) => answerWorkDecision(workId, progressId, body),
+      onStart: () => setAnsweringDecisions((prev) => ({ ...prev, [progressId]: true })),
+      onOutcome: (outcome) => {
+        setAnsweringDecisions((prev) => {
+          const next = { ...prev };
+          delete next[progressId];
+          return next;
+        });
+        if ('patch' in outcome && outcome.patch) {
+          const patch = outcome.patch;
+          setDecisionPatches((prev) => ({ ...prev, [progressId]: patch }));
+        }
+        setDecisionNotices((prev) => {
+          const next = { ...prev };
+          const notice = 'notice' in outcome ? outcome.notice : '';
+          if (notice) next[progressId] = notice;
+          else delete next[progressId];
+          return next;
+        });
+      },
+    });
   };
   const continueWork = async (taskId: string) => {
     if (continuingWork[taskId]) return;
@@ -303,7 +342,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
 
   // 一项工作一张卡（W-h0）：按 `entry.taskId` 把派单 / task-card / 回执 / 进展折成一张卡。
   // 纯函数在 `lib/workCard.ts`（根测试直接跑），这里只管画：组内第一条画卡，其余不再单独成行。
-  const workCards = useMemo(() => buildWorkCardLayout(entries, tasks), [entries, tasks]);
+  const workCards = useMemo(() => buildWorkCardLayout(shownEntries, tasks), [shownEntries, tasks]);
 
   const formatTimestamp = (ts: number) => {
     if (!ts || ts <= 0) return '';
@@ -459,7 +498,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
           更早的消息未加载（只显示当前话题最近的消息）
         </div>
       )}
-      {entries.map((entry, index) => {
+      {shownEntries.map((entry, index) => {
         // 一项工作一张卡：组内第一条画卡，其余 entry 已经被卡覆盖。
         const workCard = workCards.anchors.get(index);
         if (workCard) {
@@ -479,8 +518,9 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
               continueError={continueError[workCard.taskId]}
               showId={showTools}
               showThinking={showThinking}
-              onAnswerDecision={(progressId, answer) => void answerDecision(workCard.taskId, progressId, answer)}
+              onAnswerDecision={(progressId, answer) => answerDecision(workCard.taskId, progressId, answer)}
               decisionPending={answeringDecisions}
+              decisionNotices={decisionNotices}
             />
           );
         }
@@ -494,8 +534,9 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
               <DecisionCard
                 key={`decision-${entry.id}`}
                 decision={decision}
-                onAnswer={(progressId, answer) => void answerDecision(entry.workId ?? `dm:${entry.conversationId}`, progressId, answer)}
+                onAnswer={(progressId, answer) => answerDecision(entry.workId ?? `dm:${entry.conversationId}`, progressId, answer)}
                 pending={answeringDecisions[decision.progressId] ?? false}
+                notice={decisionNotices[decision.progressId]}
                 showId={showTools}
               />
             );

@@ -50,6 +50,8 @@ export interface WorkCardProps {
   onAnswerDecision?: (progressId: string, answer: { optionId?: string; text?: string }) => void;
   /** 正在送出的决定卡（`progressId → true`）：按钮置灰。 */
   decisionPending?: Record<string, boolean>;
+  /** 决定卡上的结果话（`progressId → 一行字`）：409「已经回答过」/「没送出」（G-27）。 */
+  decisionNotices?: Record<string, string>;
 }
 
 /** 时钟：卡片里的阶段时间只到分钟（同 ChatMessageList 的格式，等 `copy/time.ts` 统一）。 */
@@ -75,6 +77,7 @@ export const WorkCard: React.FC<WorkCardProps> = ({
   showThinking,
   onAnswerDecision,
   decisionPending,
+  decisionNotices,
 }) => {
   const subagent = card.direction === 'subagent';
   const lead = card.direction === 'inbound' ? '来自' : '交给';
@@ -206,6 +209,7 @@ export const WorkCard: React.FC<WorkCardProps> = ({
           decision={decision}
           onAnswer={onAnswerDecision}
           pending={decisionPending?.[decision.progressId] ?? false}
+          notice={decisionNotices?.[decision.progressId]}
           showId={showId}
         />
       ))}

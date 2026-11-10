@@ -85,3 +85,4 @@ npm run prompt:snapshot
 | 用全局 `fetch` 做 SSRF 防护 | Node 24 的内置 `fetch` 静默忽略 `lookup` / `connect`（不报错、不生效），外部 undici `Agent` 传给 `dispatcher` 报 `invalid onRequestStart method`。`web_fetch` 走 `src/plugins/net-guard.ts` 的 `guardedFetch`（`node:http(s)` + `lookup`，唯一一次解析的结果直接用于连接），最多 5 跳、每跳重判。别把防护写回主机名正则：`startsWith('fc')` 会误伤 `fc.example.com`，也挡不住 302 到 `127.0.0.1`。见 D150 |
 | team 已删除 | 不得再引入 `TeamConfig` / `teamId`（D22–D24） |
 | 分身续用写成 `type:'continue'` 或另建会话 | 续用 = **原会话**里新一轮（`type:'input'` + `whenBusy:'followUp'` + 新行 `continue_of`/`round`），插话 = `steer`，两者由尖端状态自动选。会话没了就写 `failed` 并拒绝，不新建顶上（D149） |
+| 回答决定卡后等 SSE 刷新（G-27） | 回答只改 `work_decisions`、不写 entry，SSE 的 `entries` 只推**新增** entry（`answeredWith` 只在 `snapshot` 里）→ 卡片永远不变。用 `POST` 的返回体打本地补丁（`web/src/lib/decisionAnswer.ts`）；409 用返回体里已有的答案落到已回答。别为跨端同步插 entry |

@@ -7,6 +7,9 @@
  *
  * 幂等：后端用 `BEGIN IMMEDIATE` + 表主键保证一张卡只答一次，重放同一答案是 200；这里用
  * `shouldSubmitDecision` 保证**同一个请求不会发两遍**（连点第二下直接返回）。
+ *
+ * `notice` 是回答这一步的一条结果话（G-27）：409「已经回答过（你选了…）」落到已回答态、网络失败时卡片
+ * 恢复可点并显示原因。文案由 `lib/decisionAnswer` 拼，组件不自己造。
  */
 import React, { useState } from 'react';
 import { Check, HelpCircle, Sparkles } from 'lucide-react';
@@ -19,6 +22,8 @@ export interface DecisionCardProps {
   onAnswer?: (progressId: string, answer: { optionId?: string; text?: string }) => void;
   /** 这张卡的回答请求在飞：按钮置灰，连点不会发第二个请求。 */
   pending?: boolean;
+  /** 回答这一步的结果话（409 冲突 / 没送出）：一行小字，卡片落到哪个态由 `decision` 决定。 */
+  notice?: string;
   /** 开发者视图：显示 entry id。 */
   showId?: boolean;
 }
@@ -29,7 +34,7 @@ function clock(at: number): string {
   return `${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
 }
 
-export const DecisionCard: React.FC<DecisionCardProps> = ({ decision, onAnswer, pending = false, showId = false }) => {
+export const DecisionCard: React.FC<DecisionCardProps> = ({ decision, onAnswer, pending = false, notice, showId = false }) => {
   const [custom, setCustom] = useState(false);
   const [text, setText] = useState('');
   const answered = Boolean(decision.answer);
@@ -43,14 +48,21 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({ decision, onAnswer, 
   if (answered) {
     return (
       <div className="my-1.5 pl-10 flex justify-start max-w-full min-w-0" data-decision-card="" data-decision-closed="">
-        <p className="inline-flex items-center gap-1 text-[11.5px] text-zinc-500">
-          <Check className="w-3 h-3 text-emerald-600 shrink-0" />
-          <span>
-            {answerText(decision)}
-            {clock(decision.answer?.at ?? 0) ? ` · ${clock(decision.answer?.at ?? 0)}` : ''}
-          </span>
-          {showId ? <span className="text-zinc-400">#{decision.progressId}</span> : null}
-        </p>
+        <div className="min-w-0">
+          <p className="inline-flex items-center gap-1 text-[11.5px] text-zinc-500">
+            <Check className="w-3 h-3 text-emerald-600 shrink-0" />
+            <span>
+              {answerText(decision)}
+              {clock(decision.answer?.at ?? 0) ? ` · ${clock(decision.answer?.at ?? 0)}` : ''}
+            </span>
+            {showId ? <span className="text-zinc-400">#{decision.progressId}</span> : null}
+          </p>
+          {notice ? (
+            <p data-decision-notice="" className="mt-0.5 text-[11px] text-zinc-400 break-words">
+              {notice}
+            </p>
+          ) : null}
+        </div>
       </div>
     );
   }
@@ -58,10 +70,17 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({ decision, onAnswer, 
   if (closed) {
     return (
       <div className="my-1.5 pl-10 flex justify-start max-w-full min-w-0" data-decision-card="" data-decision-closed="">
-        <p className="inline-flex items-center gap-1 text-[11.5px] text-zinc-500">
-          <HelpCircle className="w-3 h-3 text-zinc-400 shrink-0" />
-          <span>已关闭 · {CLOSED_TEXT[decision.closedReason!] ?? '这项工作已经结束'}</span>
-        </p>
+        <div className="min-w-0">
+          <p className="inline-flex items-center gap-1 text-[11.5px] text-zinc-500">
+            <HelpCircle className="w-3 h-3 text-zinc-400 shrink-0" />
+            <span>已关闭 · {CLOSED_TEXT[decision.closedReason!] ?? '这项工作已经结束'}</span>
+          </p>
+          {notice ? (
+            <p data-decision-notice="" className="mt-0.5 text-[11px] text-zinc-400 break-words">
+              {notice}
+            </p>
+          ) : null}
+        </div>
       </div>
     );
   }
@@ -133,6 +152,11 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({ decision, onAnswer, 
             </div>
           ) : null}
           {pending ? <p className="mt-1.5 text-[11px] text-zinc-500">正在送出…</p> : null}
+          {notice ? (
+            <p role="alert" data-decision-notice="" className="mt-1.5 text-[11px] text-rose-600 break-words">
+              {notice}
+            </p>
+          ) : null}
         </div>
       </div>
     </div>

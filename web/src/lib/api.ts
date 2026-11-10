@@ -118,6 +118,39 @@ export function createSchedule(payload: ScheduleDraftPayload & { botId: string; 
   });
 }
 
+/**
+ * `POST /api/work/:id/decisions/:progressId`（D148 / G-27）。
+ *
+ * 不走 `api()`：它把非 2xx 折成一条 `Error`，而 409 的返回体里带着**已有的答案**（要显示「已经回答过（你选了…）」
+ * 并把卡片落到已回答），400 / 500 的 `error` 也要原样给用户看。所以这里把状态码与返回体一起交出去；
+ * 只有**网络失败**才抛（由 `lib/decisionAnswer` 的 `networkFailure` 翻译成人话）。
+ */
+export async function answerWorkDecision(
+  workId: string,
+  progressId: string,
+  answer: { optionId?: string; text?: string },
+): Promise<{ status: number; body: unknown }> {
+  const res = await fetch(
+    `/api/work/${encodeURIComponent(workId)}/decisions/${encodeURIComponent(progressId)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(answer),
+    },
+  );
+  const text = await res.text();
+  let body: unknown = {};
+  if (text.trim()) {
+    try {
+      body = JSON.parse(text);
+    } catch {
+      // 非 JSON 的错误页：把原文当 `error` 交出去，别把「HTTP 500」之外的信息丢掉。
+      body = { error: text.trim() };
+    }
+  }
+  return { status: res.status, body };
+}
+
 export function updateSchedule(id: string, patch: ScheduleDraftPayload): Promise<ScheduledTask> {
   return api<ScheduledTask>(`/api/schedules/${encodeURIComponent(id)}`, {
     method: 'PATCH',
