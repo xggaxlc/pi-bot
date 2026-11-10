@@ -2,10 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR, PATHS } from '../config.js';
 import { loadPluginsFile, savePluginsFile } from '../domain/plugins.js';
-import { canonicalPath, matchWorkspaceByPath, uniqueId, type DomainStore } from '../domain/store.js';
-import type { WorkspaceConfig } from '../domain/types.js';
+import { canonicalPath, matchWorkspaceByPath, uniqueId, type DomainStore } from '../domain/store.js';import type { WorkspaceConfig } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { readYaml, writeYaml } from '../util/files.js';
+import { recordMigration } from './migration-status.js';
 
 const log = createLogger('platform');
 
@@ -143,8 +143,11 @@ export function createMigrations(deps: MigrationsDeps) {
         savePluginsFile(nextPlugins);
       }
     } catch (error) {
+      recordMigration('legacy-config', error);
       log.warn('legacy team config migration failed', error);
+      return;
     }
+    recordMigration('legacy-config');
   },
 
   /**
@@ -155,7 +158,11 @@ export function createMigrations(deps: MigrationsDeps) {
   migrateLegacyTeamsDir(): void {
     const legacy = path.join(DATA_DIR, 'teams');
     try {
-      if (!fs.existsSync(legacy)) return;
+      if (!fs.existsSync(legacy)) {
+        // Nothing to do is still a result: `/health` must not wait forever for a report that will never come.
+        recordMigration('legacy-teams-dir');
+        return;
+      }
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
       const target = path.join(PATHS.data, 'backup', `teams-${stamp}`);
       fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -163,8 +170,11 @@ export function createMigrations(deps: MigrationsDeps) {
       fs.rmSync(legacy, { recursive: true, force: true });
       log.info(`legacy teams/ backed up to ${target} and removed`);
     } catch (error) {
+      recordMigration('legacy-teams-dir', error);
       log.warn('legacy teams/ backup failed', error);
+      return;
     }
+    recordMigration('legacy-teams-dir');
   },
 
   /**

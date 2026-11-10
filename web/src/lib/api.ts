@@ -23,6 +23,18 @@ export interface ApiOptions extends Omit<RequestInit, 'body'> {
   body?: any;
 }
 
+/**
+ * 把服务端的结构化错误码挂到 `Error` 上（G-14，D152）。
+ *
+ * 文案仍用服务端那句（前端不重写后端能改的东西），但 `code` 让调用方能把「没配模型」和一次普通失败区分开：
+ * 前者该引导去设置，后者该重试。不改 `api()` 的返回/抛出形状，老调用方不受影响。
+ */
+export function withErrorCode(error: Error, body: unknown): Error {
+  const code = (body as { code?: unknown } | null)?.code;
+  if (typeof code === 'string' && code) (error as Error & { code?: string }).code = code;
+  return error;
+}
+
 export async function postMessage(
   botId: string,
   input: { text: string; mode?: string; threadId?: string; files?: File[] },
@@ -42,13 +54,15 @@ export async function postMessage(
   const res = await fetch(`/api/bots/${encodeURIComponent(botId)}/messages`, { method: 'POST', body: form });
   if (!res.ok) {
     let errMessage = `HTTP ${res.status}`;
+    let errBody: unknown;
     try {
       const data = await res.json();
+      errBody = data;
       if (data?.error) errMessage = data.error;
     } catch {
       // ignore
     }
-    throw new Error(errMessage);
+    throw withErrorCode(new Error(errMessage), errBody);
   }
   return res.json();
 }
@@ -76,13 +90,15 @@ export async function api<T>(endpoint: string, options?: ApiOptions): Promise<T>
 
   if (!res.ok) {
     let errMessage = `HTTP ${res.status}`;
+    let errBody: unknown;
     try {
       const data = await res.json();
+      errBody = data;
       if (data?.error) errMessage = data.error;
     } catch {
       // ignore
     }
-    throw new Error(errMessage);
+    throw withErrorCode(new Error(errMessage), errBody);
   }
 
   const text = await res.text();

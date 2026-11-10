@@ -14,6 +14,16 @@
 
 同目录还有不是库的状态：`settings.yaml`、`groups.yaml`、`environments.yaml`、`bots/<id>/bot.yaml`、`workspaces/`、`USER.md`。`groups.yaml` 只是侧栏分组，**没有 team 层**。
 
+三个由后台任务维护的目录（D152，详见 [`../backups.md`](../backups.md)）：
+
+| 目录 | 放什么 | 保留 |
+|---|---|---|
+| `backups/` | 升级前备份（`pi-bot update`） | 5 份 |
+| `backups/daily/` | 每日备份：`bot` / `memory` / `runtime` 三个 `.db` + `bots-<stamp>.tar` + `last.json` | **7 份且 7 天**，整份删 |
+| `trash/` | 删掉的 Bot，目录名 `<id>--<stamp>` | 7 天，按名字里的 stamp 计 |
+
+两个 `backups` 目录**不能合并**：`pruneBackups()` 按 stamp 扫它拿到的整个目录，写在一起两边会互相删。`trash/` 里的 Bot 就不是 Bot 了：`listBots()` 不读它，搬回来（`POST /api/trash/<dirname>/restore`）才重新出现；未完成工单和定时任务行在删除时已经结算 / 删掉，搬不回来。
+
 **打开方式（M-a / D135）。** `openDb()` 统一设 `journal_mode=WAL`、`busy_timeout=5000`（`BUSY_TIMEOUT_MS`）、`foreign_keys=ON`。只读调用传 `readOnly: true` 或 `file:...?mode=ro`，那种连接不碰 `journal_mode`、不建目录。测试要缩短忙等就传 `openDb(file, { busyTimeoutMs: 300 })`。**备份不能 `copyFileSync`**（WAL 下还要 `-wal`/`-shm`，拷一半是一个看起来合法的坏文件），用 `VACUUM INTO` 或 sqlite 的 backup。`runtime.db` 例外：pi-durable 自己打开，升级备份同样不能按普通文件拷。
 
 ## `bot.db` 表

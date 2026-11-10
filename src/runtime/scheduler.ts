@@ -258,6 +258,16 @@ export class SchedulerService {
     void this.tick();
   }
 
+  /**
+   * Whether the wake loop is armed — `/health?deep=1` reports it (G-6).
+   *
+   * A **flag**, not "did something happen in the last N seconds": a scheduler with nothing due does not tick, and
+   * an idle-but-healthy scheduler must not read as `down`.
+   */
+  isRunning(): boolean {
+    return this.running;
+  }
+
   /** Disarm wake timer cleanly on shutdown. */
   stop(): void {
     this.running = false;

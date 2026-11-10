@@ -2811,3 +2811,55 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：S-c 超时落盘、S-d `sleepUntil`、S-e 续用上下文、S-f `watch`、S-g 拆工具、S-h 拆文件、worker 会话保留（P-e）、全局定时任务页、`/api/routines`、第三档「只在失败时通知」；不改 `schedule_task` 的参数与描述（`prompt:snapshot` 必须空 diff，实测空 diff）；不改执行提示与汇报提示的字（T-d / T-e / T-k / T-g）；不改 `shouldDeliverRunResult`（D122 静默语义原样，`skipped` 走另一条路：它根本不投递）。
 - **验证**：新增 `test/scheduler-cards.test.ts` 6 例（display-only 卡片没有 `model`、card 不产生 assistant 回合、失败照样出卡、follow 两次只叫醒一轮且静默 409、follow 两种 404、DM 正在长回合时卡片已进转录且 abort 后仍在、`deliver`/`runAt` 之前的老 entry 仍投影成同一张卡）、`test/scheduler-concurrency.test.ts` 6 例（重叠落 `overlap` 且不重复记 / 不建卡、错过超 15 分钟落 `restart-miss` 且两次 reconcile 一行、grace 以内补跑且 `scheduled_at` 是过期槽、`at` 不吃 grace、同槽认领两次只有一行 run 与一个 harness 任务、4 个同时到期时并发 ≤3 且第 4 个不写行不改 next、满员手动 400 不新增 run）、`test/db-migration.test.ts` +1 例（旧库加四处列、旧行读作 wake、槽位唯一索引生效、二次启动不重复加列）、`test/web-render.test.ts` +4 例（三条同 `scheduleId` 收成一叠且展开含「此前 2 次」、夹 assistant 就是两张、四态与送达行与跟进按钮、9 行才有「展开剩余」、`skipReasonLabel` 文案）；`test/scheduler.test.ts` 把「必须出现 assistant」从默认用例挪到显式 `deliver: 'wake'` 的用例上（默认用例改成断言「只有一张卡、没有 assistant、`wokenAt` 为 null」）。门禁 `npm run typecheck && npm run check:web && npm test` 全绿（**838 → 856** 例），`npm run prompt:snapshot` 5 个场景一致（34 个工具 / 18159 字符，空 diff，不需要 `--update`）。
 - **风险与回滚**：① **回滚 = revert 实现 PR**。列留着、旧代码不读；已经直投的卡片 kind 没变，旧前端仍能画（只是回到全折叠、标题带「定时任务：」）；`skipped` 在旧运行记录里会落到 default「执行失败」，计划行的 `last_status` 没被跳过改掉；`wake` 那条 input 的 entry 会多一张空卡片 —— 接受，不写清行脚本。② **卡片写不上就不叫醒**是刻意的（叫醒一个「没有卡片可读」的 Bot 只会变成幽灵通知），代价是 DM 写不进去那种故障下用户什么都看不到，只有日志。③ **全局上限是全局的**：一个 Bot 的长任务会让别的 Bot 的定时任务排队（≤30 秒切片，不写跳过），这是 03 建议值的直接后果。④ 归并只认 `scheduleId`，没有它的旧卡片不归并（宁可多画一张，也不要把两个计划叠一起）。⑤ 满员时手动触发的文案里「3」由常量拼，改上限时文案自动跟着变。
+### D152. 每日备份 + 删 Bot 回收站（Phase 1 · G-5）
+
+- **日期**：2026-11-10
+- **状态**：已落地
+- **PR**：[#149](https://github.com/xggaxlc/pi-bot/pull/149)（待评审合并；规格 `docs/refactor/09-spec-g4-g14.md` §2 与工单 #tmwb1ys41xd5；基於 `origin/master` @ `62ffa85`）
+- **决定**：
+  1. **独立的每日目录**：`<data>/backups/daily/`，不写进升级备份用的 `<data>/backups/`。`pruneBackups()` 按 stamp 扫它拿到的整个目录，混在一起两边会互相删。
+  2. **复用 `VACUUM INTO` + `integrity_check`**（D135 的红线：WAL 下 `cp` 会拷坏文件）。`backupDatabases()` 新增 `dir` 选项；每日一轮的目标是 `bot.db` / `memory.db` / `runtime.db`（`DAILY_BACKUP_TARGETS`，比升级备份多一个可重建的 `memory.db`，因为每日归档还要回答问题「上周删掉的那条记忆」）。
+  3. **`bots-<stamp>.tar`**：整棵 `bots/`。用 `tar` 而不是自己写归档；**异步 `spawn`**，几 GB 的 `bots/` 不能把事件循环卡住。生成后 `tar -tf` 自检。
+  4. **`uploads/` 的 80% 口径**（工单拍板，未推翻）：超过 `uploads.quotaMb` 的 80% 只备元数据，原因写进日志、`last.json` 的 `note` 与 `GET /api/system/backup`。`--exclude` 没生效（包里仍有 `uploads/`）按失败处理，不悄悄交付一个「说过不含却含」的包。
+  5. **保留双限**：7 份 **且** 7 天，超了删最旧，整份删（同一 stamp 的库与归档一起），每次删除都记「删了什么 / 为什么」。`pruneDailyDir()` 是唯一执行者，`backupDatabases` 内部按份数的 prune 与它同参数，不会打架。
+  6. **调度在 `server.ts`，不在 Bot 的 `Scheduler`**：定时任务要 Bot 和模型，而首用时没有模型（D154），备份必须能跑。链式 `setTimeout` + `unref()`；没有 `last.json` 或最后一次成功超 24 小时 → 启动 **30 秒后**后台跑（给 resume / reconcile 让路），失败 1 小时后重试，单飞，不挡监听、不退出进程。
+  7. **`last.json` 只存状态**：`{ at, ok, attemptAt, note, includesUploads }`，`at` 是最后一次成功时间。**不写路径**；`GET /api/system/backup` 与设置「数据」页同一口径。
+  8. **删除走回收站**：`DomainStore.deleteBot()` → `moveBotToTrash()`，`bots/<id>` 一次 `rename` 成 `trash/<id>--<stamp>`。失败 → 500 且 Bot 留在原处，**禁止**复制后删源。id 里禁止 `/`、`\`、`..`。恢复 `POST /api/trash/<dirname>/restore`，目标已存在 409 不覆盖。过期按**名字里的 stamp** 判 7 天（不看 mtime）。
+  9. **失败可见**：`backupDatabases({ cleanupOnFailure: true })` 只给每日路径 —— 校验不过的新文件删掉，否则按 stamp 占一个保留名额；升级路径继续保留坏文件给人看（`upgrade-guard.test.ts` 钉的），两者不同是有意的。
+- **不可逆**：未完成工单已结算、该 Bot 的定时任务行已删、`trash/` 过 7 天；会话不在 Bot 目录里（`runtime.db` / `bot.db` 从来没被 `deleteBot` 碰过），所以同 id 搬回去 DM 还在。
+- **不做**：不做异地副本、不做「第二个本机目录」；不改 `settings.yaml` / `bot.yaml`（没有新字段要兼容）。
+- **验证**：新增 `test/daily-backup.test.ts` 9 例（三个库 `integrity_check` ok 且能读出行、`bots` 归档含 `SOUL.md`、按份数 / 按天数删最旧且带原因、超配额只备元数据、注入 IO 错误与只读目录两种失败路径都不抛异常且上一轮好文件不动、校验失败删新文件、24 小时内跳过与并发单飞、回收站过期）与 `test/trash.test.ts` 5 例（搬目录不 copy、非法 id 拒绝、恢复 / 409 冲突 / 404、按名字过期、真跑一遍 `DELETE /api/bots/:id` → `GET /api/trash` → `/restore`，并断言接口不泄露绝对路径）。门禁 `npm run typecheck && npm run check:web && npm test`。
+- **风险与回滚**：① 七份 `bots` 归档的磁盘占用（超配额那一档只留元数据，这是它的代价上限）；② `tar` 是外部依赖，缺了就整轮失败但**有日志**、库备份照旧（`bots` 归档缺失写进 `last.json` 的失败原因）；③ 同一 id 反复删会叠多个回收站条目（名字带 `-<n>` 后缀，不会覆盖）。**回滚 = revert**：`backups/daily/` 与 `trash/` 留在磁盘上，旧代码不读也不删；没有表、没有列、没有配置项。
+
+### D153. 崩溃可观测 + `/health` 深检查（Phase 1 · G-6）
+
+- **日期**：2026-11-10
+- **状态**：已落地
+- **PR**：[#149](https://github.com/xggaxlc/pi-bot/pull/149)（待评审合并；规格 `docs/refactor/09-spec-g4-g14.md` §3；基於 `origin/master` @ `62ffa85`）
+- **决定**：
+  1. **`unhandledRejection` 记日志、进程留下**；**`uncaughtException` 记日志、尽力 `platform.stop()`、退出码 **1**。不是 0：`Restart=on-failure` 只拉起非 0，而且异常逃出全部 handler 之后堆和 sqlite 连接都不能假设还正确。用一个 `crashing` 标志挡住停止过程中的第二次异常，另加 10 秒退出上限（`stop()` 挂住也要把退出码送达）。
+  2. **日志只写 `Error` 的 name + stack（含 `cause`）**，不 `JSON.stringify` 整个 reason —— 请求配置上可能挂着密钥。非 `Error` 的 reason 只写类型和 `String()`。
+  3. **`/health` 默认永远 200**：`pi-bot update` 的 `waitForHealth` 只打这个 URL，深检查失败不能让升级把活进程回滚。检查失败只体现为 `status: 'degraded'` 与 `checks.db.ok=false`。
+  4. **`?deep=1`（`/healthz` 同样）**：同样的正文，任一检查失败 → HTTP 503，给运维 / 监控看。
+  5. **五个字段**（工单口径）：`version` / `uptime`（原有四个字段一个不改、含义不变）+ `tasks.inFlight`（看板 + 分身 + 定时运行的 `COUNT(*)`，走索引列、不取行）+ `checks.db`（`SELECT 1` + `BEGIN IMMEDIATE`/`ROLLBACK`，证明文件与 WAL 可写且不改一个字节）+ `checks.scheduler`（调度器的 `running` 标志，**禁止**用「最近 N 秒有心跳」）+ `backup`（每日备份的 `at/ok/note`）+ `migrations`（`bot.db` 的 `PRAGMA user_version` + 启动迁移的 pending / failed）。另有 `probeMs`，让「/health 是不是还很快」不用靠猜。
+  6. **DB 探针按 5 秒缓存**（`HEALTH_DB_PROBE_TTL_MS`，缓存在路由层，`getHealthStatus()` 保持纯函数）：探活端点不能每个请求开一次事务。探针用应用已持有的可写连接，`busy_timeout` 之外不加等待；`SQLITE_BUSY` 归成 `busy`（应用正在写，不是故障），其余归类 `readonly` / `io` / `missing` / `closed` / `unknown`。**只给分类，不给 SQLite 原文**：原文里可能有数据库路径，而 `/health` 无鉴权。
+  7. **`bot.db` 写 `PRAGMA user_version = 1`**（`BOT_DB_SCHEMA_VERSION`，`migrate()` 末尾）作为迁移状态的可读数字；启动迁移在 `migrations.ts` 里跑完即 `recordMigration(name)`，失败记 error。
+  8. **不加 unit 文件**（D-a / D-b）：`Restart=on-failure` 的部署建议写进 `docs/ops/README.md`，用占位符。`pi-bot doctor` 不加 systemctl 检查（worktree / 容器里会误报）。
+- **不做**：不做模型连通性检查；不抄 `/api/system/version`（那里有 `dataDir` / `pid` / `port`）；不在默认响应里塞路径、pid、端口、模型名、厂商报错原文。
+- **验证**：新增 `test/health-crash.test.ts` 13 例（rejection 不退出且日志有栈、exception 先 stop 再 `exit:1` 且第二次不递归、stop 抛错也退 1、`describeCrashKind` 不打印 reason 全量、**子进程真抛一次未捕获异常退出码 = 1**、默认 200 + 五类字段 + `probeMs < 50` 且正文不含数据目录、DB 坏了默认仍 200 / `deep=1` 503、探针 5 次请求只打一次库、`probeHealth` 关闭后 `ok:false` 且不带路径、`countInFlightWork` 终态不计、`migrations` 的 pending / failed / 版本落后）。门禁同 D152。
+- **风险与回滚**：① `BEGIN IMMEDIATE` 证明的是「能拿到写锁且 WAL 可写」，**挡不住**「磁盘恰好差 4KB 满」这种下一次页写入才失败的场景（那正是数据库真实报错要报的）；② 探针每 5 秒一次写锁，与真正写入撞上时归成 `busy`，不算故障；③ `/health` 正文变长（新增字段），升级探活只读 `res.ok` 与 uptime / version，兼容。**回滚 = revert**：没有数据、没有配置，深检查的调用方只可能是运维。
+
+### D154. 首用没有可用模型：空目录 + 结构化错误码 + 引导卡（Phase 1 · G-14）
+
+- **日期**：2026-11-10
+- **状态**：已落地
+- **PR**：[#149](https://github.com/xggaxlc/pi-bot/pull/149)（待评审合并；规格 `docs/refactor/09-spec-g4-g14.md` §5；基於 `origin/master` @ `62ffa85`）
+- **决定**：
+  1. **没有 `models.json`，或 `providers` 为空 → `ModelManager.list()` 返回 `[]`**。内置目录（1592 个）只给 `resolve()` 用，不再回退成「选择器里有东西」。读不出来的文件（解析失败）仍回退整份目录：那是「不知道」，不是「没配」。
+  2. **`defaultModelRef()` 不再扫内置目录的 `gpt` / `all[0]`**：设置项 → `PI_BOT_MODEL` → **已配置的模型**里挑 → `undefined`。`bot.yaml` 的 `model` 与显式 `PI_BOT_MODEL` 仍然能解析到内置 id（那是用户写的，不是我们猜的）。
+  3. **`platform.sendUserMessage` 在提交之前**检查 `bot.model ?? defaultModelRef()`，为空抛 `NoModelConfiguredError`（`code='no_model'`，文案 `还没有可用的模型。请先在设置里添加模型厂商。`）。路由返回 **400** + `{ error, code }`。在 `ensureDmThread` 之前拒，所以时间线里什么都不多。
+  4. **前端两态**：`availableModels.length === 0` 时 `Composer` 不发请求（也禁用发送按钮），输入区上方一张卡：标题「还没有可用的模型」、正文「先在设置 → 模型厂商里添加一个，再来聊天。」、按钮「去设置」直接落到设置的 `providers` 页（`App` 的 `settingsTab`）。厂商已配置但调用失败的仍走原来的红卡，不换。
+  5. **错误码通道**：`api()` / `postMessage()` 把服务端 `code` 挂到抛出的 `Error` 上（`withErrorCode`，不改返回 / 抛出形状），`App` 按 `code` 换文案（`SEND_ERROR_MESSAGES`），没有码就还是「发送失败」+ 后端原文。
+- **不做**：不改选择器 / 设置文案（W-e 另单）；不改 `ProvidersTab` 的空态；不动预算。
+- **验证**：新增 `test/no-model-guidance.test.ts` 8 例（空 `providers` 时 `/api/models` 为 `[]` 且 `defaultModelRef()` 为 `undefined`、内置 id 仍可 `resolve`、`POST /api/bots/:id/messages` 400 + `code:no_model` + 文案逐字一致且时间线无用户 entry、配了厂商后只列已配置且默认只从里面挑、`PI_BOT_MODEL` 仍生效、`bot.yaml` 带 model 不被闸门拦、Composer 两态（有卡 / 无卡）、`withErrorCode`）。门禁同 D152。
+- **风险与回滚**：① 已有安装若既不设 `model.default` 也不用 `PI_BOT_MODEL`，新建的 Bot 会没有默认模型 —— 这是刻意的（宁可显示「去配模型」也不要偷偷打一个没人配的厂商）；`bot.yaml` 里已有 `model` 的 Bot 不受影响。② 空厂商时「选一个内置模型」这条路没了。**回滚 = revert**：没有表、没有 yaml 字段，回滚后空配置又会挑内置目录里的第一个 `gpt` 并发出 200。

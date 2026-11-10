@@ -99,6 +99,8 @@ interface ChatAreaProps {
     options?: { keepImageUrls?: string[]; removeImageUrls?: string[]; removeImageNames?: string[] }
   ) => Promise<void>;
   onDecideApproval?: (id: string, decision: 'allow' | 'deny' | 'always') => Promise<void>;
+  /** 没配模型时打开设置的「模型厂商」页（G-14）。 */
+  onOpenProviders?: () => void;
   topicsPanel?: TopicsPanelData;
   showThinking?: boolean;
   showTools?: boolean;
@@ -226,6 +228,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onCancelQueue,
   onEditQueue,
   onDecideApproval,
+  onOpenProviders,
   topicsPanel,
   showThinking = true,
   showTools = false,
@@ -806,6 +809,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               running={Boolean(liveState?.running)}
               onAbort={handleAbort}
               onOpenLightbox={(images, index) => setLightbox({ images, index })}
+              onOpenProviders={onOpenProviders}
               onBeforeSend={() => {
                 followingRef.current = true;
                 scrollToBottom(true);

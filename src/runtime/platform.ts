@@ -67,7 +67,7 @@ import { WorkService, stopAllMessage, toStopAllSubagent, toStopAllTask } from '.
 import type { StopAllFailure, StopAllLeft, StopAllPreview, StopAllResult } from './work.js';
 import { createSubagentTask } from './subagent.js';
 import { conversationIdOf, conversationKey, entryIdOf } from './ids.js';
-import { ModelManager } from './models.js';
+import { ModelManager, NoModelConfiguredError } from './models.js';
 import type { PluginServices } from './services.js';
 import { ThreadService } from './threads.js';
 import { createAssignmentResumeTask, createAssignmentTask } from './assignment.js';
@@ -988,6 +988,12 @@ export class Platform {
     threadId?: string;
     files?: IncomingFile[];
   }): Promise<{ conversationId: string; submissionId: string; interruptedTasks: number }> {
+    // Refuse **before** creating a DM or submitting anything (G-14, D152): a data directory with no provider
+    // configured used to accept the message and fail later inside the run with an English provider error, which
+    // is neither actionable nor visible at send time. `bot.model` still wins, so a bot pinned to a catalog id with
+    // no `models.json` keeps working exactly as before.
+    const bot = this.store.getBot(input.botId);
+    if (bot && !bot.model && !this.models.defaultModelRef()) throw new NoModelConfiguredError();
     const conversation = input.threadId
       ? await this.harness.conversation(conversationIdOf(input.threadId), ctx)
       : await this.threads.ensureDmThread(input.botId);
