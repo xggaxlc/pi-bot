@@ -74,6 +74,7 @@ npm run prompt:snapshot
 | 根 `typecheck` 不覆盖 `web/` | 改前端跑 `npm run check:web` |
 | 前端测试写死 `../web/src` | 走 `test/helpers/web.ts` |
 | `React.lazy` 具名导出写错 | `.then` 里导出名写错 tsc/vite 都不报，首次点开白屏；接线必须有测试 |
+| 「全部停止」写成整树 `abort({background:true})` | 会连带停定时运行，且看板/分身行停在「进行中」；逐项走 `cancelTask`/`cancelSubagent`（D147） |
 | `bash` 未传 `timeout` | 默认 600s（D136）。长任务显式传秒数，别改全局 |
 | 消息没有 `data.at` | `ts = 0`；排序用 `seq`，禁止 `Date.now()` 回填 |
 | 改技能索引 | 必须同步改 `rootSignature`，否则缓存不失效 |

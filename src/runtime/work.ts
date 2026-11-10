@@ -7,7 +7,7 @@ import { DEFAULTS } from '../config.js';
 import type { BotDb } from '../db.js';
 import { resolveSettings } from '../domain/settings.js';
 import type { DomainStore } from '../domain/store.js';
-import type { BoardTask, BotConfig, TaskStatus } from '../domain/types.js';
+import type { BoardTask, BotConfig, SubagentRun, TaskStatus } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import type { AssignmentInput } from './assignment.js';
 import { foldChange, type FoldedChange } from './change-fold.js';
@@ -22,7 +22,155 @@ import { TURN_LIMIT_REASON, failureCopy, turnLimitCopy, UNKNOWN_REASON } from '.
 const log = createLogger('work');
 const ctx: Context = BACKGROUND_CONTEXT;
 
-const TERMINAL_TASK_STATUSES: readonly BoardTask['status'][] = ['completed', 'failed', 'cancelled', 'timeout'];
+/** `Error.message` only: a failure in a stop-all report never carries a stack (§4). */
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export const TERMINAL_TASK_STATUSES: readonly BoardTask['status'][] = ['completed', 'failed', 'cancelled', 'timeout'];
+
+/**
+ * 「全部停止」(C1-c) 的列举上限。显式传 1000，不用 `BOARD_PAGE`（200）：一个 Bot 发起的在跑工作超过一页时，
+ * 少列一个就等于少停一个。返回满页即视为可能还有没列出的（`truncated`），仍只处理取到的那些。
+ */
+const STOP_ALL_LIST_LIMIT = 1000;
+
+/** One board row 「全部停止」 would stop, as the preview lists it (§1). */
+export interface StopAllTask {
+  id: string;
+  title: string;
+  status: 'queued' | 'running' | 'cancelled' | 'failed';
+  toBotId: string;
+  /** `runtimeTaskId == null`: it never started, so only the row has to be closed. */
+  notStarted: boolean;
+}
+
+/** One private subagent the same stop covers. Not a board row (`spawn_subagent`, D131). */
+export interface StopAllSubagent {
+  id: string;
+  title: string;
+  status: 'queued' | 'running' | 'cancelled' | 'failed';
+  parentConversationId: string;
+}
+
+/** A scheduled run that is executing right now and is deliberately **kept** (C1-1 = B). */
+export interface StopAllRoutine {
+  id: string;
+  runId: string;
+  title: string;
+  nextRunAt: number | null;
+}
+
+/** Work another bot sent to this bot: not "initiated here", so not stopped. */
+export interface StopAllInbound {
+  id: string;
+  title: string;
+  fromBotId: string;
+  status: 'queued' | 'running';
+}
+
+export interface StopAllKept {
+  routines: StopAllRoutine[];
+  inbound: StopAllInbound[];
+}
+
+/** `GET /api/bots/:id/stop-all/preview` — what the confirm dialog lists. */
+export interface StopAllPreview {
+  botId: string;
+  conversationId: string;
+  /** The dm's `live.running`: the current answer would be stopped too. */
+  turn: boolean;
+  willStop: { tasks: StopAllTask[]; subagents: StopAllSubagent[] };
+  kept: StopAllKept;
+  /** Only queued `app.chat` user messages; hand-offs, replies and `message_task` are not counted. */
+  queuedUserMessages: number;
+  truncated: boolean;
+}
+
+/** One item whose cancellation threw: the rest of the stop carried on (§4). */
+export interface StopAllFailure {
+  id: string;
+  kind: 'task' | 'subagent';
+  title: string;
+  /** `Error.message` only — never a stack. */
+  error: string;
+}
+
+/** Still non-terminal after the one rescan pass: reported, not retried. */
+export interface StopAllLeft {
+  id: string;
+  kind: 'task' | 'subagent';
+  title: string;
+}
+
+/** `POST /api/bots/:id/stop-all`. */
+export interface StopAllResult {
+  ok: true;
+  stopped: {
+    tasks: StopAllTask[];
+    subagents: StopAllSubagent[];
+    /** Always empty: C1-1 = B — 全部停止 never stops scheduled runs. Kept so the shape stays stable. */
+    routines: StopAllRoutine[];
+  };
+  kept: StopAllKept;
+  failed: StopAllFailure[];
+  left: StopAllLeft[];
+  requeuedUserMessages: number;
+  requeueFailed: boolean;
+  truncated: boolean;
+}
+
+/** What `listInitiated` found: the enumeration the preview and the execution share. */
+export interface StopAllInitiated {
+  /** The dm plus every work-order session this bot's own tasks opened. */
+  origins: string[];
+  /** Everything non-terminal reachable from an origin, roots and downstream together. */
+  tasks: BoardTask[];
+  /** The subset dispatched straight from an origin — the ones `cancelTask` is called on. */
+  roots: BoardTask[];
+  /** Subagents spawned on an origin (a downstream session's are covered by `cancelOwnedWork`). */
+  subagents: SubagentRun[];
+  kept: StopAllKept;
+  truncated: boolean;
+}
+
+const STOP_ALL_TASK_STATUSES: BoardTask['status'][] = ['queued', 'running'];
+
+export function toStopAllTask(task: BoardTask): StopAllTask {
+  return {
+    id: task.id,
+    title: task.title,
+    // `failed` is D42's verdict for a hand-off this stop withdrew before it started; anything else non-terminal
+    // is still queued or running here.
+    status: task.status === 'cancelled' || task.status === 'failed' ? task.status : task.status === 'queued' ? 'queued' : 'running',
+    toBotId: task.toBotId,
+    notStarted: task.runtimeTaskId === null || task.runtimeTaskId === undefined || task.runtimeTaskId === '',
+  };
+}
+
+export function toStopAllSubagent(run: SubagentRun): StopAllSubagent {
+  return {
+    id: run.id,
+    title: run.title,
+    status: run.status === 'cancelled' || run.status === 'failed' ? run.status : run.status === 'queued' ? 'queued' : 'running',
+    parentConversationId: run.parentConversationId,
+  };
+}
+
+/**
+ * What 「全部停止」 says in the conversation — the system note and the `stop_all_work` tool output are this one
+ * sentence (§1), so the model and the user never read two different accounts of the same stop.
+ *
+ * `''` means "nothing was stopped": the caller writes no note at all.
+ */
+export function stopAllMessage(input: { tasks: number; subagents: number; turn: boolean; truncated: boolean }): string {
+  const tail = input.truncated ? '还有未列出的工作，请再停一次。' : '';
+  if (input.tasks > 0 || input.subagents > 0) {
+    return `已停止：${input.tasks} 个任务、${input.subagents} 个后台任务。定时任务没有停。${tail}`;
+  }
+  if (input.turn) return `已停止这一轮回答。定时任务没有停。${tail}`;
+  return '';
+}
 
 /**
  * A harness task that must not keep a board row `running` (D131).
@@ -632,6 +780,138 @@ export class WorkService {
         log.warn(`cancelling subagent ${run.id} of task ${task.id} failed`, error);
       }
     }
+  }
+
+  /**
+   * Everything 「全部停止」 would stop for this bot — the **only** enumeration: the preview and the execution both
+   * call it, and the execution recomputes instead of trusting the preview or a client-sent id list (§2).
+   *
+   * Ownership is still conversation-based until the work ledger lands (C1-f2 / `work_items`): an origin is the
+   * bot's dm plus every work-order session its own tasks opened — the same guard `cancelOwnedWork` uses, because
+   * a historical row whose session *is* the dm has no private session and sweeping the dm would stop unrelated
+   * work. Children are then found from those sessions, recursively, so "含下游" comes from one rule, not two.
+   *
+   * Change the queries here, not in the route: when C1-f2 lands this reads `parent_work_id`.
+   */
+  listInitiated(botId: string, conversationId: string): StopAllInitiated {
+    const limit = STOP_ALL_LIST_LIMIT;
+    let truncated = false;
+    const page = <T>(rows: T[]): T[] => {
+      if (rows.length >= limit) truncated = true;
+      return rows;
+    };
+
+    const own = page(this.deps.db.listTasks({ botId, limit }));
+    const origins = new Set<string>([conversationId]);
+    for (const task of own) {
+      if (task.toBotId !== botId) continue;
+      const session = task.taskConversationId;
+      if (!session || session === conversationId) continue;
+      origins.add(session);
+    }
+
+    const tasks = new Map<string, BoardTask>();
+    const roots: BoardTask[] = [];
+    const subagents = new Map<string, SubagentRun>();
+    const visited = new Set<string>();
+    const pending = [...origins];
+    while (pending.length > 0) {
+      const session = pending.shift()!;
+      if (visited.has(session)) continue;
+      visited.add(session);
+      for (const child of page(
+        this.deps.db.listTasks({ fromConversationId: session, status: STOP_ALL_TASK_STATUSES, limit }),
+      )) {
+        if (tasks.has(child.id)) continue;
+        tasks.set(child.id, child);
+        if (origins.has(session)) roots.push(child);
+        // Only a private work-order session is expanded: a row that ran in its executor's dm has none, and its
+        // dm dispatches belong to whoever owns that dm.
+        const next = child.taskConversationId;
+        if (next && next !== child.conversationId) pending.push(next);
+      }
+      for (const run of page(
+        this.deps.db.listSubagents({ parentConversationId: session, status: STOP_ALL_TASK_STATUSES, limit }),
+      )) {
+        if (!subagents.has(run.id)) subagents.set(run.id, run);
+      }
+    }
+
+    // Work another bot sent here: non-terminal, but not initiated by this bot. Its own session *is* an origin
+    // (the session belongs to this bot), so downstream dispatches from it are still stopped.
+    const inbound: StopAllInbound[] = [];
+    for (const task of own) {
+      if (task.toBotId !== botId) continue;
+      if (!STOP_ALL_TASK_STATUSES.includes(task.status)) continue;
+      if (origins.has(task.fromConversationId)) continue;
+      if (tasks.has(task.id)) continue;
+      inbound.push({
+        id: task.id,
+        title: task.title,
+        fromBotId: task.fromBotId,
+        status: task.status === 'queued' ? 'queued' : 'running',
+      });
+    }
+
+    // A scheduled run executes with `background: true` on the same dm, so the tree-wide abort would kill it. It is
+    // listed instead of stopped (C1-1 = B); the work orders it dispatched look like dm dispatches (D121) and stop.
+    const routines: StopAllRoutine[] = [];
+    for (const schedule of this.deps.db.listScheduledTasks({ botId })) {
+      if (!schedule.runningRunId) continue;
+      routines.push({
+        id: schedule.id,
+        runId: schedule.runningRunId,
+        title: schedule.title,
+        nextRunAt: schedule.nextRunAt,
+      });
+    }
+
+    return {
+      origins: [...origins],
+      tasks: [...tasks.values()],
+      roots,
+      subagents: [...subagents.values()],
+      kept: { routines, inbound },
+      truncated,
+    };
+  }
+
+  /**
+   * One cancellation pass of 「全部停止」 (§2 steps 2–4). `seen` is the whole stop's set, so `cancelTask`'s own
+   * recursion (`cancelOwnedWork`) and a second pass never cancel the same row twice.
+   *
+   * A single failed cancellation never aborts the pass: it lands in `failed` and the rest continues (§4). Rows
+   * that are already terminal are skipped — they are somebody else's (or a previous stop's) outcome, not a failure.
+   * What actually ended up `cancelled` is read back from the rows by the caller: downstream work is cancelled
+   * inside `cancelTask`'s recursion and never passes through here.
+   */
+  async stopInitiated(input: {
+    botId: string;
+    reason: string;
+    tasks: BoardTask[];
+    subagents: SubagentRun[];
+    seen: Set<string>;
+    seenSubagents: Set<string>;
+  }): Promise<{ failed: StopAllFailure[] }> {
+    const failed: StopAllFailure[] = [];
+    for (const task of input.tasks) {
+      if (input.seen.has(task.id)) continue;
+      try {
+        await this.cancelTask({ taskId: task.id, reason: input.reason, fromBotId: input.botId }, input.seen);
+      } catch (error) {
+        failed.push({ id: task.id, kind: 'task', title: task.title, error: errorMessage(error) });
+      }
+    }
+    for (const run of input.subagents) {
+      if (input.seenSubagents.has(run.id)) continue;
+      input.seenSubagents.add(run.id);
+      try {
+        await this.cancelSubagent({ runId: run.id, reason: input.reason, fromBotId: input.botId });
+      } catch (error) {
+        failed.push({ id: run.id, kind: 'subagent', title: run.title, error: errorMessage(error) });
+      }
+    }
+    return { failed };
   }
 
   updateTaskProgress(taskId: string, progress: string): void {

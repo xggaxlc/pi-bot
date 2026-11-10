@@ -38,7 +38,7 @@ import type { PluginsFile } from '../domain/plugins.js';
 import { saveSecurityPolicy } from '../domain/security.js';
 import type { SecurityPolicy } from '../domain/security.js';
 import { getEnvironment, type EnvironmentHostKeyRecord } from '../domain/environments.js';
-import type { BotConfig, BoardTask, GlobalChange, ScheduledTask, ScheduledTaskRun, TaskStatus } from '../domain/types.js';
+import type { BotConfig, BoardTask, GlobalChange, ScheduledTask, ScheduledTaskRun, SubagentRun, TaskStatus } from '../domain/types.js';
 import { executionConversationId } from '../domain/types.js';
 import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
 import { closeAllMcpClients, initMcp } from '../plugins/mcp.js';
@@ -56,7 +56,8 @@ import type { ThreadDoc } from './docs.js';
 import { EventBus } from './events.js';
 import { SchedulerService, type CreateScheduledTaskInput, type UpdateScheduledTaskPatch } from './scheduler.js';
 import { EnvironmentsPool } from './environments-pool.js';
-import { WorkService } from './work.js';
+import { WorkService, stopAllMessage, toStopAllSubagent, toStopAllTask } from './work.js';
+import type { StopAllFailure, StopAllLeft, StopAllPreview, StopAllResult } from './work.js';
 import { createSubagentTask } from './subagent.js';
 import { conversationIdOf, conversationKey, entryIdOf } from './ids.js';
 import { ModelManager } from './models.js';
@@ -609,6 +610,9 @@ export class Platform {
       messageTask: (input) => platform.messageTask(input),
       continueTask: (input) => platform.continueTask(input),
       cancelTask: (input) => platform.cancelTask(input),
+      stopAllWork: (input) =>
+        platform.stopAllWork(input.botId, { conversationId: input.conversationId, reason: input.reason }),
+      isBotDm: (botId, conversationId) => platform.isBotDm(botId, conversationId),
       getTask: (taskId) => platform.db.getTask(taskId),
       listTasks: (filter) => platform.db.listTasks(filter),
       updateTaskProgress: (taskId, progress) => platform.updateTaskProgress(taskId, progress),
@@ -1016,11 +1020,16 @@ export class Platform {
   /**
    * Put withdrawn queued inputs back in the order given, keeping images, mode and the entry that carries their
    * author/text. Hand-offs are skipped by design: their board row already says "撤回，任务未执行" (D42).
+   *
+   * `progress` (停全部) counts how many user messages made it back and whether one of them failed halfway: the
+   * withdrawn list only exists in memory, so the caller has to be told rather than left guessing (§4). Without it
+   * the behaviour is unchanged — an error propagates, as it always did.
    */
   private async requeueWithdrawn(
     conversation: Conversation,
     items: QueuedInput[],
     context: Context,
+    progress?: { requeuedUserMessages: number; requeueFailed: boolean },
   ): Promise<void> {
     for (const item of items) {
       if (isHandoffRequest(item.requestId)) continue;
@@ -1037,7 +1046,177 @@ export class Platform {
         },
         context,
       );
+      if (progress && (item.entry?.kind ?? 'app.chat') === 'app.chat') progress.requeuedUserMessages += 1;
     }
+  }
+
+  /**
+   * Whether `conversationId` is this bot's **dm** — the only entry point 「全部停止」 accepts (C1-c). A pure read:
+   * `ensureDmThread` would create an empty dm just to answer "no", and nothing is written before validation.
+   */
+  async isBotDm(botId: string, conversationId: string): Promise<boolean> {
+    if (!conversationId) return false;
+    const threads = await this.listThreads(botId);
+    return threads.some((thread) => thread.conversationId === conversationId);
+  }
+
+  /** What 「全部停止」 would stop, without touching anything. The confirm dialog lists exactly this (§1). */
+  async previewStopAll(botId: string, conversationId: string): Promise<StopAllPreview> {
+    const initiated = this.work.listInitiated(botId, conversationId);
+    return {
+      botId,
+      conversationId,
+      turn: (await this.liveState(conversationId)).running,
+      willStop: {
+        tasks: initiated.tasks.map(toStopAllTask),
+        subagents: initiated.subagents.map(toStopAllSubagent),
+      },
+      kept: initiated.kept,
+      queuedUserMessages: await this.queuedUserMessageCount(conversationId),
+      truncated: initiated.truncated,
+    };
+  }
+
+  /**
+   * 「全部停止」(C1-c): stop this bot's current round, then every work order it started (downstream included) and
+   * its own private subagents, then scan once more for work created while the stop was running.
+   *
+   * Deliberately **not** `abort(ctx, { background: true })`: that walks the whole ownership tree, which also kills
+   * the scheduled run hanging on the same dm (`scheduler.ts` creates runs with `background: true`), and it neither
+   * closes board rows nor subagent rows (§3). Every item goes through the existing `cancelTask` / `cancelSubagent`
+   * so the rows say `cancelled` and the children keep the same recursive rules.
+   *
+   * Nothing throws for a single item: it lands in `failed` and the rest continues (§4). `options.beforeRescan` is a
+   * test-only seam for the "work created during the stop" race — the HTTP route never passes it.
+   */
+  async stopAllWork(
+    botId: string,
+    options: { conversationId: string; reason?: string; beforeRescan?: () => void | Promise<void> },
+  ): Promise<StopAllResult> {
+    const conversationId = options.conversationId;
+    const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
+    if (!conversation) throw new Error(`会话不存在: ${conversationId}`);
+    const reason = (options.reason ?? '').trim() || '全部停止';
+    const turn = (await this.liveState(conversationId)).running;
+
+    // 1. The current round, through the ordinary abort (never `background`), keeping the withdrawn queue in hand:
+    // it is replayed at the end, in the original order (D118), so a stop still never eats a message.
+    const { interrupted, withdrawn } = await this.abortWithQueueRecovery(conversation, conversationId);
+
+    const seen = new Set<string>();
+    const seenSubagents = new Set<string>();
+    const failed: StopAllFailure[] = [];
+    let truncated = false;
+
+    // 2+3. The roots dispatched straight from an origin, and the subagents spawned on one. Downstream work is
+    // cancelled by `cancelTask` itself (same `seen`, so nothing is attempted twice); a subagent hanging on the dm
+    // is **not** in `cancelOwnedWork`'s reach (it sweeps work-order sessions), which is why step 3 exists.
+    const first = this.work.listInitiated(botId, conversationId);
+    truncated = truncated || first.truncated;
+    failed.push(
+      ...(
+        await this.work.stopInitiated({
+          botId,
+          reason,
+          tasks: first.roots,
+          subagents: first.subagents,
+          seen,
+          seenSubagents,
+        })
+      ).failed,
+    );
+
+    // 4. One more scan: anything created while the stop was running is cancelled too. Work that appears *during*
+    // this pass is reported in `left` instead of triggering a third round.
+    await options.beforeRescan?.();
+    const second = this.work.listInitiated(botId, conversationId);
+    truncated = truncated || second.truncated;
+    failed.push(
+      ...(
+        await this.work.stopInitiated({
+          botId,
+          reason,
+          tasks: second.roots.filter((task) => !seen.has(task.id)),
+          subagents: second.subagents.filter((run) => !seenSubagents.has(run.id)),
+          seen,
+          seenSubagents,
+        })
+      ).failed,
+    );
+    const final = this.work.listInitiated(botId, conversationId);
+    const left: StopAllLeft[] = [
+      ...final.tasks.map((task) => ({ id: task.id, kind: 'task' as const, title: task.title })),
+      ...final.subagents.map((run) => ({ id: run.id, kind: 'subagent' as const, title: run.title })),
+    ];
+
+    // What actually ended up terminal, read back from the rows rather than guessed from the calls: a downstream
+    // work order is cancelled inside `cancelTask`'s recursion and never appears in a pass's own return value, yet
+    // the note and the counters must include it. D42's `failed` verdict on a withdrawn hand-off is kept as-is.
+    const stoppedTasks = new Map<string, BoardTask>();
+    const stoppedSubagents = new Map<string, SubagentRun>();
+    for (const row of interrupted) stoppedTasks.set(row.id, row);
+    for (const initiated of [first, second]) {
+      for (const task of initiated.tasks) {
+        if (stoppedTasks.has(task.id)) continue;
+        const fresh = this.db.getTask(task.id);
+        if (fresh?.status === 'cancelled') stoppedTasks.set(fresh.id, fresh);
+      }
+      for (const run of initiated.subagents) {
+        if (stoppedSubagents.has(run.id)) continue;
+        const fresh = this.db.getSubagent(run.id);
+        if (fresh?.status === 'cancelled') stoppedSubagents.set(fresh.id, fresh);
+      }
+    }
+
+    // 5. Replay the queue and say what happened. A replay that throws halfway keeps what it already put back and
+    // reports `requeueFailed` — the withdrawn list lives in memory, so retrying cannot recover the rest (§4).
+    const progress = { requeuedUserMessages: 0, requeueFailed: false };
+    try {
+      await this.requeueWithdrawn(conversation, withdrawn, ctx, progress);
+    } catch (error) {
+      progress.requeueFailed = true;
+      log.warn(`stop-all could not put every withdrawn input back into ${conversationId}`, error);
+    }
+    await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
+
+    const stoppedTaskRows = [...stoppedTasks.values()];
+    const stoppedSubagentRows = [...stoppedSubagents.values()];
+    const text = stopAllMessage({
+      tasks: stoppedTaskRows.length,
+      subagents: stoppedSubagentRows.length,
+      turn,
+      truncated,
+    });
+    if (text) await this.writeSystemNote(conversation, text);
+
+    return {
+      ok: true,
+      stopped: {
+        tasks: stoppedTaskRows.map(toStopAllTask),
+        subagents: stoppedSubagentRows.map(toStopAllSubagent),
+        routines: [],
+      },
+      kept: final.kept,
+      failed,
+      left,
+      requeuedUserMessages: progress.requeuedUserMessages,
+      requeueFailed: progress.requeueFailed,
+      truncated,
+    };
+  }
+
+  /** Queued `app.chat` inputs — the user's own messages. Hand-offs, replies and `message_task` are not counted. */
+  private async queuedUserMessageCount(conversationId: string): Promise<number> {
+    const queued = await this.snapshotQueuedInputs(conversationId);
+    return queued.filter((item) => (item.entry?.kind ?? 'app.chat') === 'app.chat').length;
+  }
+
+  /** A display-only `app.note` — the same shape `noteInterruptedHandoffs` uses: visible in the chat, never an input. */
+  private async writeSystemNote(conversation: Conversation, text: string): Promise<void> {
+    await conversation.submit(
+      { type: 'write', entry: { kind: 'app.note', data: { text, level: 'warn', at: Date.now() } } },
+      ctx,
+    );
   }
 
   async abortThread(conversationId: string): Promise<void> {

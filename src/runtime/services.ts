@@ -10,6 +10,7 @@ import type { DomainStore } from '../domain/store.js';
 import type { EventBus } from './events.js';
 import type { OutboundCode } from '../outbound-files.js';
 import type { EnvironmentsPool } from './environments-pool.js';
+import type { StopAllResult } from './work.js';
 
 /** What a plugin needs from the platform. Implemented by `Platform`; plugins never import it. */
 export interface PluginServices {
@@ -85,6 +86,16 @@ export interface PluginServices {
     round?: number;
   }>;
   cancelTask(input: { taskId: string; reason: string; fromBotId: string }): Promise<{ ok: boolean; message: string }>;
+  /**
+   * 「全部停止」(C1-c): the same orchestration the UI button runs (`Platform.stopAllWork`), never a second
+   * implementation. The tool refuses any conversation that is not the bot's own dm.
+   */
+  stopAllWork(input: { botId: string; conversationId: string; reason?: string }): Promise<StopAllResult>;
+  /**
+   * Whether `conversationId` is this bot's **dm**. `stop_all_work` needs it to refuse a work-order, subagent or
+   * `sched:` session: there is no "all of this bot's work" to stop from there (C1-c).
+   */
+  isBotDm(botId: string, conversationId: string): Promise<boolean>;
   getTask(taskId: string): BoardTask | undefined;
   listTasks(filter: { botId?: string; status?: TaskStatus | TaskStatus[] }): BoardTask[];
   updateTaskProgress(taskId: string, progress: string): void;
