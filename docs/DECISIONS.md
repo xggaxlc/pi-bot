@@ -317,7 +317,7 @@
   | `settled` / `not_found` | 没有可撤的派发（已跑过，或从没派出去） | 有 reason 时 `已取消：<reason>`，否则 `已取消` | 「已中止」 |
   `already_placed` **仍然**把任务记成 `cancelled`（任务包装确实被中止），但文案不许暗示工作已停。绝不 `Conversation.abort()`：DM 是共享会话，会连带撤掉用户和其他 Bot 的排队输入。
 - **理由**：这两条都不是「实现细节」，而是**语义**：一个决定任务生死判定的窗口，一个决定「取消」这句话说得多准确。写进决策日志，后续重构才有对照。
-- **影响**：`src/runtime/platform.ts`（`reconcileBoardTasks` 的守卫与跳过分支）、`src/runtime/assignment.ts`（abort 阶段的 `progress` 保留逻辑）、`test/board-abort-progress.test.ts`（4 条）、`docs/architecture_review.md` §3.3。
+- **影响**：`src/runtime/platform.ts`（`reconcileBoardTasks` 的守卫与跳过分支）、`src/runtime/assignment.ts`（abort 阶段的 `progress` 保留逻辑）、`test/board-abort-progress.test.ts`（4 条）、`docs/archive/architecture_review.md` §3.3。
 
 ### D39. 压缩不是话题边界：主窗口读 `entries()`，只有 `reset` 切话题
 - **日期**：2026-11-07
@@ -354,7 +354,7 @@
 
 ### D40. 工作（Work）是聚合根，执行与前台分离是方向
 - **日期**：2026-11-07
-- **状态**：**方向已定，P0 未开始**（`WorkService` 与 `Work` 类型都还不存在）。评审原文见 `docs/research/arch-review-raw.md`，整理稿见 `docs/architecture-roadmap.md`。
+- **状态**：**方向已定，P0 未开始**（`WorkService` 与 `Work` 类型都还不存在）。评审原文见 `docs/archive/research/arch-review-raw.md`，整理稿见 `docs/archive/architecture-roadmap.md`。
 - **决定**：
   1. **「一段工作」是一个聚合（Work），看板行只是它的投影**，不是第二份状态机。看板今天由 `Platform.assignTask` 与 assignment 的 open/run/report **各自** `upsertTask`，这是双写的根源；以后状态流转只允许 Work 一处决定，看板跟着写。
   2. **`depth` 属于 Work**（D36 已把读取来源挪到看板行，语义上归 Work）：父 Work 的 depth + 1，没有父则 1；改造时保留「终态任务不算数」与「只允许登记者清理」两条约束（D36 补充）。
@@ -365,11 +365,11 @@
   - D3 是当前阶段的产品形状（用户仍在这个 Bot 的对话里看到接单和结果）—— P0 不动它，P1 才把执行挪走。
   - D25 的话题仍是 `pi.reset` 的视图 —— worker 转录是**任务详情**，不是第三种话题；不要把 `/topics` 扩成工作列表。
 - **理由**：今天一条工作由四段隐式协议组成（看板 id、`app.assignment`、`assign:<id>`、`report:<id>`），没有任何类型能回答「谁在执行 / 派发是否还在队列 / worker 会话是哪个 / 深度多少」；M3 要存的「工作子会话 id」无处可放，只能继续给看板加列。所有权树（assignment 属发起方、`background: true`）与执行树（generation 属目标 DM）也不是同一棵，这是「取消/删 Bot 之后还在烧 token」的根因。
-- **影响（计划）**：`src/runtime/platform.ts`（`WorkService` / `ThreadQuery` 抽取）、`src/runtime/assignment.ts`、`src/db.ts`（tasks 表语义）、`docs/architecture-roadmap.md`。**本条不产生代码改动。**
+- **影响（计划）**：`src/runtime/platform.ts`（`WorkService` / `ThreadQuery` 抽取）、`src/runtime/assignment.ts`、`src/db.ts`（tasks 表语义）、`docs/archive/architecture-roadmap.md`。**本条不产生代码改动。**
 
 ### D41. ~~提案：任务回执默认 `write` 而非 `input`~~ 已撤回
 - **日期**：2026-11-07
-- **状态**：**已撤回（2026-11-07，架构师 + Tester 双向确认）**。原提案作废，`report` 保持 `type: 'input'`。决策依据的实测书面版见 `docs/research/d41-report-input-vs-write.md`。
+- **状态**：**已撤回（2026-11-07，架构师 + Tester 双向确认）**。原提案作废，`report` 保持 `type: 'input'`。决策依据的实测书面版见 `docs/archive/research/d41-report-input-vs-write.md`。
 - **原提案**：assignment 的 `report` 阶段把 `submit({ type:'input' })` 改成默认 `type:'write'`，只有显式 `narrate: true` 才补一条 `input`，理由是「每条回执都占发起方一轮，用户对话被回执插队」。
 - **撤回理由（两点，都来自实测）**：
   1. **前提被推翻**：回执**不插队**。`admitSubmission` 里 `whenBusy` 缺省即 `followUp`，忙时进 `pi.inbox` 排队，只在**最终 boundary** 被 place —— 它抢占的是**本轮结束后的下一轮**，不会插进当前轮。
@@ -386,7 +386,7 @@
 
 ### D42. 打断会撤回排队中的派发：关掉看板行、写一条 note，**不重放**
 - **日期**：2026-11-07
-- **背景**：P0-④ 的缺口（架构师第二轮评审，见 `docs/architecture-roadmap.md` §4）。`sendUserMessage(mode:'interrupt')` 调 `conversation.abort(ctx)`，而 abort 撤掉的是该会话**普通所有权范围内所有排队 input** —— 包括本应用的派发 `assign:<taskId>`。被撤掉的派发不会重放：目标 Bot 永不接单，看板行停在 `running`，发起方以为任务在跑；调用方若重派会拿到新 `requestId`，同一份工作可能跑两次。
+- **背景**：P0-④ 的缺口（架构师第二轮评审，见 `docs/archive/architecture-roadmap.md` §4）。`sendUserMessage(mode:'interrupt')` 调 `conversation.abort(ctx)`，而 abort 撤掉的是该会话**普通所有权范围内所有排队 input** —— 包括本应用的派发 `assign:<taskId>`。被撤掉的派发不会重放：目标 Bot 永不接单，看板行停在 `running`，发起方以为任务在跑；调用方若重派会拿到新 `requestId`，同一份工作可能跑两次。
 - **调研结论（底座 API）**：
   1. `Harness.inspect(ctx)` 返回 `{ scheduling, tasks, submissions }`，其中 `submissions` 是「queued + placed 的 submission，按 id 排序」—— **能**枚举排队输入。
   2. `Conversation.abort()` 只返回聚合结果 `'aborted' | 'already_placed' | 'settled'`，**不**告诉你是哪几条被撤。
@@ -443,7 +443,7 @@
 
 ### D45. 全局变更实时化：复用 `/api/events`，注入式发布点 + 前端去抖
 - **日期**：2026-11-07
-- **背景**：Bot 列表、群组、全局设置的变更只对**本页**生效（各 handler 手动 `loadBootstrap()`），别的窗口/设备要手动刷新才看得见。调研结论见 `docs/research/` 之外的对话记录，实施范围以本条为准。
+- **背景**：Bot 列表、群组、全局设置的变更只对**本页**生效（各 handler 手动 `loadBootstrap()`），别的窗口/设备要手动刷新才看得见。调研结论见 `docs/archive/research/` 之外的对话记录，实施范围以本条为准。
 - **现状事实（实施前实测）**：`/api/events` **不带 `conversationId` 也是一条完整的全局流** —— `server.ts` 对每个连接都 `platform.events.subscribe(...)`，只过滤 `entry` 与可选 `botId`；带 `conversationId` 时另外先发一条 `snapshot` 并订阅该会话的 entries/live。也就是说：**传输层本来就能用，缺的只是"没有事件可发"**（建 Bot / 建群组 / 改设置时 bus 上一条事件都没有）。
 - **决定**：
   1. **不新增 endpoint、不加第二条连接**：全局事件走同一条 `/api/events`，事件名 `global`，载荷 `{ what: 'bots' | 'groups' | 'settings', revision: number }`。`revision` 单调自增，只用于让客户端区分两次刷新，服务端不比较。

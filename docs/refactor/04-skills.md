@@ -50,7 +50,7 @@
 | # | 问题 | 证据 |
 |---|---|---|
 | M1 | 自写发现逻辑与上游 `pi-coding-agent` 的 `loadSkills` 并存，frontmatter 字段不一致（本项目 `hidden`，上游 `disable-model-invocation`） | domain/skills.ts:81-95；pi-coding-agent dist/core/skills.d.ts |
-| M2 | 技能的设计说明散在 D32/D33/D34 与 memory_design.md（“L4 层”）里 | 见 06 |
+| M2 | 技能的设计说明散在 D32/D33/D34 与 `docs/archive/memory_design.md`（“L4 层”）里 | 见 06 |
 
 ---
 

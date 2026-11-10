@@ -1,6 +1,6 @@
 # Pi-Bot 记忆系统接入方案
 
-> 📌 **现状实现请读 [memory-system.md](memory-system.md)**：本文是早期接入设计稿；当前已落地的完整架构、表结构、快照刷新边界与任务后自动提炼（`app.memory.distill`，D61）统一收敛在 [memory-system.md](memory-system.md)。
+> 📌 **现状实现请读 [memory-system.md](../memory-system.md)**：本文是早期接入设计稿；当前已落地的完整架构、表结构、快照刷新边界与任务后自动提炼（`app.memory.distill`，D61）统一收敛在 [memory-system.md](../memory-system.md)。
 >
 > ⚠️ 已被 D22/D23 取代：不存在 team / lead，记忆只有 `user` / `bot` 两级。`team` 作用域、团队 `MEMORY.md` 与「记忆提议」机制已从代码删除（`chunks.team_id` 列、`memory_proposals` 表已迁移删除）。本文件保留为设计史料，下述涉及 team 的内容或已改写为现状、或已就地标注为历史。
 >

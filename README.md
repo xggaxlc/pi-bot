@@ -213,7 +213,7 @@ npm test                   # 全量测试（自带 PI_BOT_TEST 数据隔离）
 
 check 名为 `typecheck-and-test`。
 
-本地等价门禁：`npm run check`（= `typecheck` + `check:web` + `test`）。想把 `check:web` 挂到 push 前：在仓库里 `git config core.hooksPath .githooks`（钩子失败即阻断 push，用法见 `docs/dev-workflow.md` §2.1）。
+本地等价门禁：`npm run check`（= `typecheck` + `check:web` + `test`）。想把 `check:web` 挂到 push 前：在仓库里 `git config core.hooksPath .githooks`（钩子失败即阻断 push，用法见 `docs/ops/dev-workflow.md` §2.1）。
 
 > ⚠️ **限制**：GitHub Free 计划的**私有仓库不支持分支保护 / ruleset**（API 返回 403）。在升级 GitHub Pro 或仓库转公开之前，CI 状态不具强制力，合并前需人工确认其为绿。
 
@@ -221,7 +221,7 @@ check 名为 `typecheck-and-test`。
 
 ## 🔒 安全与隔离规范
 
-1. **生产实例与开发环境物理隔离**：生产代码目录、数据目录、端口与进程托管见仓库根 `AGENTS.local.md`（不入库；模板 `AGENTS.local.example.md`）。**生产目录只读**：日常开发在独立工作区进行（见 `docs/dev-workflow.md`），禁止在生产目录改代码、跑构建或启动服务。发布由运维者按 `AGENTS.local.md` 执行（`pi-bot update`：ff-only 拉取 → typecheck → `build:web` → 重启 → `/health` 探活）；Agent 不得自行升级或重启生产。开发时的构建验证用 `npm run check:web`，不要拿 `npm run build:web` 当检查。
+1. **生产实例与开发环境物理隔离**：生产代码目录、数据目录、端口与进程托管见仓库根 `AGENTS.local.md`（不入库；模板 `AGENTS.local.example.md`）。**生产目录只读**：日常开发在独立工作区进行（见 `docs/ops/dev-workflow.md`），禁止在生产目录改代码、跑构建或启动服务。发布由运维者按 `AGENTS.local.md` 执行（`pi-bot update`：ff-only 拉取 → typecheck → `build:web` → 重启 → `/health` 探活）；Agent 不得自行升级或重启生产。开发时的构建验证用 `npm run check:web`，不要拿 `npm run build:web` 当检查。
 2. **最高安全红线 5（真实主机保护）**：开发与自动化测试严禁向用户 `~/.ssh/config` 中的真实生产主机发起未授权网络连接，研发与测试一律采用本地纯 Mock 夹具。
 3. **远端沙箱越权拦截**：专用远程工具（`remote_*`）执行路径被物理锁死在配置的 `cwd` 目录之下，任何绝对或相对越界访问直接抛错阻断。
 4. **密钥防泄漏与脱敏**：私钥明文绝不写入配置、绝不注入模型提示词；所有 SSH 错误回显与日志均自动清洗物理文件路径。

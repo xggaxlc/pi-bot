@@ -32,7 +32,7 @@ items.push({ id, mode, content, entry });
 
 - **回执不会插进当前轮**（`followUp` 只在**最终 boundary** 被 place；`steer` 才会在工具轮边界插入）。
 - 但它**确实会在本轮结束后立刻抢占下一轮的起跑权**：排在它后面的用户消息要再等一轮。
-  所以 `docs/architecture-roadmap.md:89` 的「用户对话被回执**插队**」措辞不准，应改成「本轮结束后抢占下一轮」。
+  所以 `docs/archive/architecture-roadmap.md:89` 的「用户对话被回执**插队**」措辞不准，应改成「本轮结束后抢占下一轮」。
 - **PRD §7「回执会唤醒发起方」是对的**：实测第 3 步确实开了新一轮（模型请求从 1 次变 2 次）。
 
 ## 2. 一轮回执的成本 —— 每次 ≈ 3.5k~4k input tokens（小 Bot），且**与回执正文无关**
@@ -103,7 +103,7 @@ C 的三个子项：
 | `src/domain/types.ts` | `BoardTask.notify?: 'wake' \| 'quiet'` |
 | `src/runtime/assignment.ts` | report 阶段：`notify==='quiet'` → `type:'write'`，否则 `type:'input'`（现在就是）；`write` 分支仍要写执行方副本 |
 | `docs/prd-bot-messaging.md` §7 | 把「待定」换成实测事实：**回执是 input；发起方 idle 时立即开一轮，忙时排到本轮结束后再开；不会插入当前轮** |
-| `docs/architecture-roadmap.md:89` | 「用户对话被回执插队」→「本轮结束后抢占下一轮」 |
+| `docs/archive/architecture-roadmap.md:89` | 「用户对话被回执插队」→「本轮结束后抢占下一轮」 |
 | `docs/DECISIONS.md` | D41 标注**撤回**，新增决策（默认 wake + 可选 quiet + 合并回执待做） |
 
 **PRD §7 需要改**（不只是措辞：现在的「待定」本身就是缺信息，实测已经把答案测出来了）。

@@ -1,7 +1,7 @@
 # pi-bot 记忆系统实现详解
 
 > 本文描述 `pi-bot` **当前已落地运行**的记忆系统完整实现（截至 D64）。
-> 早期方案探索见 [memory_design.md](memory_design.md)，早期补丁差异记录见 [memory_implementation_notes.md](memory_implementation_notes.md)；若与本文冲突，以本文和当前源码为准。
+> 早期方案探索见 [memory_design.md](archive/memory_design.md)，早期补丁差异记录见 [memory_implementation_notes.md](archive/memory_implementation_notes.md)；若与本文冲突，以本文和当前源码为准。
 
 ---
 

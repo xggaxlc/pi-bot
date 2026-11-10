@@ -31,7 +31,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 ## 3. 红线（违反会直接让用户失联）
 
-0. **生产实例只读，位置见 `AGENTS.local.md`**：不在生产代码目录改代码、跑 `build:web`、`npm install`、git commit。生产目录必须保持 `git status` 干净，否则 `pi-bot update` 的 `merge --ff-only` 会失败、发布通道被堵死。开发在 `AGENTS.local.md` 标明的开发工作区进行（见 `docs/dev-workflow.md`）。生产进程不是 watch 模式；**Agent 不得自行升级或重启生产**，让改动生效的方式以 `AGENTS.local.md` 的「升级方式」为准。
+0. **生产实例只读，位置见 `AGENTS.local.md`**：不在生产代码目录改代码、跑 `build:web`、`npm install`、git commit。生产目录必须保持 `git status` 干净，否则 `pi-bot update` 的 `merge --ff-only` 会失败、发布通道被堵死。开发在 `AGENTS.local.md` 标明的开发工作区进行（见 `docs/ops/dev-workflow.md`）。生产进程不是 watch 模式；**Agent 不得自行升级或重启生产**，让改动生效的方式以 `AGENTS.local.md` 的「升级方式」为准。
 
 1. **不要碰生产实例**（机器、端口、数据目录见 `AGENTS.local.md`）：不 kill、不重启、不改它的数据目录。
 2. 需要起实例验证时：`PI_BOT_DATA=$(mktemp -d)` + `PI_BOT_PORT` 用 **3400 以上**空闲端口；结束时只 kill 自己记录的 PID，**不要 pkill**。测试严禁使用生产目录（`PI_BOT_TEST=1` 会触发刚性代码阻断直接 crash 退出）。
@@ -49,13 +49,16 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 ## 5. 文档地图（改了什么就更新哪份）
 
+总览见 `docs/README.md`（目录骨架、现行文档、本轮旧路径对照）。下表是现行入口；`docs/archive/` 只读，不要再往里写现状。
+
 | 文档 | 内容 | 什么时候必须更新 |
 |---|---|---|
 | `docs/prd-bot-messaging.md` | **核心 PRD**：Bot 间消息与工作会话。§7 / §8 / §14.4 已被协作 v2 取代 | 消息呈现、entry 契约；协作生命周期改 `docs/bot-collaboration-v2.md` |
 | `docs/bot-collaboration-v2.md` | **协作事实来源**（D131）：传话、工单会话、私有分身 | 改 `send_message`、`assign_task`、工单会话、`spawn_subagent` 时 |
-| `docs/session-model-design.md` | 会话模型早期调研（部分结论已被 PRD 取代） | 补充调研结论时；与 PRD 冲突以 PRD 为准 |
-| `docs/architecture_review.md` | 总体架构与重构方向 | 引入新的运行时概念 / 分层变更 |
-| `docs/memory-system.md`、`docs/memory_design.md`、`docs/memory_implementation_notes.md` | 记忆系统（现状实现详解以 `memory-system.md` 为准） | 记忆写入、提炼、召回、快照策略变更 |
+| `docs/ops/dev-workflow.md` | 开发、worktree、门禁、发布的通用步骤。具体机器与目录见 `AGENTS.local.md` | 流程变化时 |
+| `docs/archive/session-model-design.md` | 会话模型早期调研，**已归档只读**（部分结论已被 PRD 取代） | 不改归档；产品行为改 `docs/prd-bot-messaging.md`，协作改 `docs/bot-collaboration-v2.md` |
+| `docs/archive/architecture_review.md`（同目录还有 roadmap、v0.1-review） | 旧架构稿，**已归档只读** | 不改归档；现行协作看 `docs/bot-collaboration-v2.md`，架构正文等待 D-d |
+| `docs/memory-system.md` | 记忆系统现状（`docs/archive/memory_design.md` 与 `docs/archive/memory_implementation_notes.md` 已归档） | 记忆写入、提炼、召回、快照策略变更 |
 | `docs/scheduled-tasks.md` | **定时任务**：调研对比、三态调度、独立 worker 与主对话通知、侧边栏 UI | 修改定时调度、通知投递、`schedule_task` 工具或侧边栏展示时 |
 | `docs/DECISIONS.md` | **决策日志**（ADR-lite） | **每次做出会影响后续实现的决策，追加一条**（含日期、决定、理由、被推翻的旧结论） |
 | `AGENTS.md`（本文件） | 协作约定 | 约定变化时 |
@@ -165,7 +168,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 1. **分支开发**：
    - 所有新需求、功能演进或 Bug 修复，一律在独立特性分支 `feat/<name>` 或 `fix/<name>` 上开发；
-   - **默认一个任务一个 worktree**：`git worktree add <worktree-root>/<slug> -b feat/<name> origin/master`（`<worktree-root>` 与共用工作区见 `AGENTS.local.md`），各自 `npm ci`、独立数据目录、独立端口（分配见 `AGENTS.local.md`，步骤见 `docs/dev-workflow.md` §3.2）。严禁在 `master` 上直接改；也不要在共用开发工作区里切来切去——那是常驻 dev 实例的地方，只用来跑当前主线或做快速验证。
+   - **默认一个任务一个 worktree**：`git worktree add <worktree-root>/<slug> -b feat/<name> origin/master`（`<worktree-root>` 与共用工作区见 `AGENTS.local.md`），各自 `npm ci`、独立数据目录、独立端口（分配见 `AGENTS.local.md`，步骤见 `docs/ops/dev-workflow.md` §3.2）。严禁在 `master` 上直接改；也不要在共用开发工作区里切来切去——那是常驻 dev 实例的地方，只用来跑当前主线或做快速验证。
 2. **提 PR 与 Review 验收**：
    - Dev 完成改动后，在本地跑 `npm run check`（`typecheck` + `check:web` + `test`）全绿，提交 commit 并 push 到 GitHub；
    - 创建 Pull Request（PR）；
