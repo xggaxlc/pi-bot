@@ -1,5 +1,5 @@
 # prompt snapshot · dev-dm
-# Dev DM：挂了一个代码仓库工作目录（含 AGENTS.md）的 Bot
+# Dev DM：挂了一个代码仓库工作目录（含 AGENTS.md + AGENTS.local.md）的 Bot
 #
 # 由 `npm run prompt:snapshot -- --update` 生成，不要手改：改完提示词或工具描述重新生成，把 diff 提进 PR。
 # 内容取自**实际发给模型**的请求体（假 provider，openai-completions）：system 按段拆开，tools 原样序列化。
@@ -14,32 +14,29 @@
 - 交付回执带可核实证据。
 </soul>
 
-=== system · workspace-rules（316 字符）===
+=== system · workspace-rules（261 字符）===
 <workspace-rules>
 （来自 AGENTS.md）
 # 快照仓库规则
 
-写给在这个目录里干活的 Bot。
+写给在这个目录里干活的 Bot。这段导语始终全文进提示词。
 
 ## 1 【必读】红线
-
 - 生产目录只读：不改代码、不跑 build、不重启服务。
 - 提交前跑 `npm run check`。
 
 ## 2 常用命令
 
-```bash
-npm run check       # typecheck + check:web + test
-npm test            # 全量单测
-```
-
 ## 3 目录
-
-- `src/` 后端，`web/` 前端，`test/` 单测。
 
 ## 4 风格
 
-- 中文注释，英文标识符。
+（来自 AGENTS.local.md）
+# 本部署
+
+- 开发机：jp-arm
+- 开发端口：3211
+- 升级：用户自己在 Web UI 点
 </workspace-rules>
 
 === system · memory-guide（663 字符）===

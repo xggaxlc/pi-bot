@@ -54,11 +54,22 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 现在注入提示词的插件（`src/plugins/`）：
 
-- `identity`：`soul` 段读 Bot 的 `SOUL.md`；`workspace-rules` 段在工作目录下依次找 `AGENTS.md`、`CLAUDE.md`，**取第一个非空文件整份注入**（`plugins/identity.ts`）。T-k 还没做：还不会按 `【必读】` 截断，也不会自动追加 `AGENTS.local.md`。所以挂在本仓库上的 Bot 今天仍会吃到整份 AGENTS。截断上线之后，红线章节必须全文留下，其余只留标题。
+- `identity`：`soul` 段读 Bot 的 `SOUL.md`；`workspace-rules` 段走 `src/domain/agents-md.ts`（T-k）：工作目录下依次找 `AGENTS.md`、`CLAUDE.md`，取第一个非空文件，按 `AGENTS.md` 顶部的「阅读约定」注入 —— 导语全文、带 `【必读】` 的章节全文、其余章节只留标题；存在 `AGENTS.local.md` 时整份追加。合计上限 8,000 字符，降级规则与缓存见下一节。
 - `memory`：`memory-guide` 段。其中还有一句要求把通用坑写进旧版「已知坑」那一节（节号已经没了）。坑表现在在 [`pitfalls.md`](pitfalls.md)，AGENTS 只留索引。改插件正文会动提示词快照，本轮文档 PR 不动它。
 - `skills`：技能索引。缓存见下一节。
 
 路由不要调用插件的内部函数来绕过 Service。底座 API（pi-durable）不许猜：先读 `node_modules/@earendil-works/*/dist/**/*.d.ts`。曾经写过不存在的 `harness.submissionByRequest`，编译失败，live 崩溃，用户失联。
+
+## 工作目录规则注入（T-k / P-g / C8-3）
+
+实现在 `src/domain/agents-md.ts`，口径来自 [`../refactor/08-prompts.md`](../refactor/08-prompts.md) §3.7，标记约定写在仓库根 `AGENTS.md` 顶部的「阅读约定」。
+
+- **解析**（`parseAgentsDoc`）：拆成「`#` 标题 / 导语 / 顶层章节」。顶层章节 = 最浅的那一级标题，更深的 `###` 留在父章节正文里；fenced code block 里的 `#` 不算标题（`AGENTS.md` 的示例里常有 `# 注释`）。
+- **渲染**（`renderWorkspacePrompt`）：`# 标题行 + 导语 + 【必读】章节全文 + 其余章节标题`，按文档顺序用空行拼接；超限时末尾加一行「（其余章节因超预算省略，见 `AGENTS.md`，文件名随主文件）」。
+- **上限与降级**：`AGENTS_PROMPT_LIMIT = 8000`，按**注入文本总算**（含 `（来自 …）` 标签与空行分隔；「导语 + 红线全文 + 其余标题」这个口径不含标签，两个数字差 15 字符）。超限按顺序降级、**不抛错**：① 丢其余章节标题与 `AGENTS.local.md`（local 是部署事实、通常很短，且红线以 AGENTS 为准）；② 红线按文档顺序整节收、装不下的那一节截断，导语优先级低于红线、此时一并省略；③ 兜底硬截到上限。降级 `log.warn` 一次，带未降级的字符数，同一份文件不按请求刷。
+- **`AGENTS.local.md`**：整份追加，和 AGENTS **共用同一个 8,000 上限**。**不支持 `【必读】`** —— 它是本部署的事实清单，本来就该整份看、通常只有几十行；再加一层标记解析只会让「哪些行进了提示词」更难核对。
+- **缓存**（`AgentsPromptCache`）：仓库根与 local 各自按 `mtimeMs:size` 缓存解析结果，命中时只 `statSync` 不 `readFile`；另有 1 秒探测窗口，窗口内一次 syscall 都不发。缺文件同样缓存，但窗口一过就重新探测，所以新建 `AGENTS.local.md` 最迟 1 秒就能读到，不会被记成「永久缺失」。`statCount()` / `readCount()` 给测试用；已知边界是 `mtime` 精度（网络盘常见 1s），「改内容但 `mtime` 和 `size` 都没变」最多漏一个窗口，下一轮自愈。
+- **数字**（2026-11，本仓库）：注入 **3,190 字符**（导语 + 红线全文 + 其余标题，不含 `（来自 AGENTS.md）` 标签；含标签 3,205），`AGENTS.md` 全文 5,022 字符。整份注入时的实测是 14,757 字符 / 约 7.2k token（08 §1.1）。**改标记或改上限要同步改 `prompts/budget.json`**，否则快照门禁只能看出变长、看不出为什么。
 
 ## 技能索引缓存（K-a）
 

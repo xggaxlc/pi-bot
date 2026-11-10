@@ -7,10 +7,10 @@
     "为什么不设 token 上限：仓库没有 tiktoken 依赖，不为预算引新依赖（见 PR 说明）。"
   ],
   "scenarios": {
-    "assistant-dm": 21560,
-    "dev-dm": 21888,
-    "subagent": 21697,
-    "work-order": 21779,
-    "routine": 21873
+    "assistant-dm": 21523,
+    "dev-dm": 21790,
+    "subagent": 21333,
+    "work-order": 21681,
+    "routine": 21775
   }
 }

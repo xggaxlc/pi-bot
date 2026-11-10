@@ -2644,3 +2644,22 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **风险与取舍**：① 行为变化本身就是风险——这 9 个 Bot 以前的相对路径都落在 home，改对之后文件操作、审批判断、能投递的文件范围全变了，用户要重新确认安全策略（默认 `fs.write.inside: allow` 意味着它们将能不经审批改自己仓库里的文件，这正是「挂工作目录」的本意）。② 迁移新建的工作目录 `id` 取 basename，两个同名目录会得到 `x` / `x-2`，与目录名不再一一对应（可读性代价，比随机 id 好）。③ path 匹配每次解析都要 `realpath`：只在「值不是 id」时走这条路（正常数据零开销），且 `resolveCwd` 本来就在每次运行开始时才算。④ 写入侧拒绝非法值会让「以前随手 POST 一个不存在路径」的调用变成 400——那正是这个 bug 的入口。
 - **验证**：新增 `test/workspace-resolve.test.ts` 5 例（id 解析 / 路径与软链解析到同一工作目录且不退回 home / 无人认领的路径退回 home 且只 warn 一次 / 空与 null 仍是 home（G-2 回归）/ 写入侧 400 不落库、路径存成 id、历史值原样传回不算错）；新增 `test/workspace-migration.test.ts` 3 例（dry-run 一个字节不写 / apply 改写 + 只新建缺失的那一个 + 备份是被改前的原文 / 幂等且不新增备份）。`test/resolve-cwd.test.ts` 5 例（T-b）不变且全绿。门禁：`npm run typecheck && npm run check:web && npm test`。
 - **回滚**：revert 本 PR（`store.ts` 的解析与校验、`routes/bots.ts` 两处、`migrations.ts` 一段 + 脚本 + 两个测试文件 + 文档）。数据可回滚：迁移把 `bot.yaml` 的 `workspace` 从路径换成 id，同时**新建了** `<data>/workspaces/*.yaml`；回滚后 `resolveCwd` 只认 id，那 9 个 Bot 会退回各自 home（回到 bug 状态），把备份目录里的 `bot-<id>.yaml` 覆盖回去即可恢复原样；新建的工作目录文件可以直接删（回滚后的代码不读它们，但留着无副作用）。
+
+### D144. AGENTS.md 按章节注入（T-k / P-g / C8-3）：导语 + `【必读】` 全文 + 其余只留标题，`AGENTS.local.md` 共用 8,000 字符上限
+
+- **日期**：2026-11-10
+- **状态**：已实现，待评审（PR #123，分支 `feat/prompt-agents-sections`；对应 `docs/refactor/08-prompts.md` §3.7 / §5 的 T-k、§2 的 P1、`docs/ROADMAP.md` 的「下一步」第 2 条）
+- **背景**：`workspace-rules` 一直把工作目录里的 `AGENTS.md` **整份**塞进 system。08 §1.1 实测 14,757 字符 / 约 7.2k token，占挂仓库 Bot system 的 67%；而其中真正每轮都得看的只有红线，文档地图、命令表、坑表对当轮任务多半没用。`AGENTS.local.md`（本部署的机器 / 目录 / 端口 / 升级方式）也从来没被自动追加过，模型只能靠导语那句话自己去读。
+- **决定**：
+  1. **解析规则照抄 `AGENTS.md` 顶部的「阅读约定」**，不另发明标记：带 `【必读】` 的章节**全文**注入（章节范围 = 该标题到下一个**同级或更高级**标题之前）；其余章节**只注入标题**一行、编号原样；`#` 标题之后、第一个章节之前的**导语**始终全文。实现在 `src/domain/agents-md.ts`（`parseAgentsDoc` / `renderWorkspacePrompt`），`plugins/identity.ts` 只负责把 `promptFor(cwd)` 的结果交给 section。
+     - 顶层章节 = 文档里**最浅的那一级**标题（正常是 `##`），更深的 `###` 留在父章节正文里；fenced code block 里的 `#` 不算标题（`AGENTS.md` 的示例里常有 `# 注释`，不处理会把红线章节提前截断）。
+     - 没有 `【必读】` 标记 / 没有章节的文档：整段当导语、所有标题一行一个 —— 这是兜底形态，不是错误。
+  2. **上限 8,000 字符**（`AGENTS_PROMPT_LIMIT`），按**注入文本总算**（含 `（来自 …）` 标签与空行分隔），超限**降级不抛错**：① 丢其余章节标题与 `AGENTS.local.md` → 只留导语 + 红线全文，末尾加一行「（其余章节因超预算省略，见 `AGENTS.md`）」；② 仍超就按文档顺序整节收红线、装不下的那一节截断，导语优先级低于红线、此时一并省略；③ 兜底硬截到上限。每级降级 `log.warn` **一次**（带未降级的字符数），同一份文件不按请求刷日志。
+  3. **`AGENTS.local.md` 存在时整份追加，共用同一个上限**。**不支持 `【必读】`**：它是本部署的事实清单（机器、目录、端口、谁升级），本来就该整份看、通常只有几十行；再加一层标记解析只会让「哪些行进了提示词」更难核对。超限时它整体让位（红线以 AGENTS 为准）。
+  4. **缓存**：`AgentsPromptCache` 按 `mtimeMs:size` 分别缓存仓库根与 local，命中时只 `statSync` 不 `readFile`；另有 1 秒探测窗口，窗口内零 syscall（渲染是每个模型请求都跑的）。**缺文件也缓存**，但窗口一过就重新探测 —— 新建 `AGENTS.local.md` 最迟 1 秒就能读到，不会被记成「永久缺失」。不用 `fs.watch`（各平台语义不同，这个缓存只需要对、不需要实时）。
+- **数字（本仓库，2026-11）**：注入 **3,190 字符** = 导语 301 + 红线章节全文 2,838（2 节）+ 其余章节标题 28（3 行）+ `#` 标题行 11 + 空行分隔 12，不含 `（来自 AGENTS.md）` 标签（含标签 3,205）。`AGENTS.md` 全文 5,022 字符，旧口径整份注入在 08 §1.1 测到 14,757 字符 / 约 7.2k token。**改写前（加「上限 8,000 字符」那句之前）是 3,142**，与 `docs/ROADMAP.md` 记的那个数一致；+48 就是这句话的长度（它在导语里，导语始终全文注入）。
+- **快照与预算**：`npm run prompt:snapshot` 的 fixture 工作目录里加了 `AGENTS.local.md`，`dev-dm` / `work-order` / `routine` 三个场景的 `workspace-rules` 段从「整份」变成「导语 + 红线全文 + 其余标题 + local」：`dev-dm` system 3,034 → 2,979 字符（合计 19,864 → 19,809）。`prompts/budget.json` 按「新现状 +10%」收紧：assistant-dm 21,560→21,523、dev-dm 21,888→21,790、subagent 21,697→21,333、work-order 21,779→21,681、routine 21,873→21,775。快照内容仍然走**真实解析函数**（fixture 只提供文件内容，不直接拼字符串）。
+- **不做 / 不改的**：不做 T-d（提示词搬到 `prompts/*.md`）、不做 T-g（新红线叠加，排在 T-k 之后单独做）；不改 CLAUDE.md 的兼容链（没有 `AGENTS.md` 时仍然退回 `CLAUDE.md`，规则一样）；不加「只注入某某章节」的第三种标记；不动 `runtime.maxTurns`、不碰前端。
+- **风险与取舍**：① **模型漏读**——普通章节的正文不再进提示词，遇到该用命令表/坑表的时候得自己 `read AGENTS.md`（省略行与导语都点了路径）。这是这个决策的主要风险，靠行为评测（T-h）盯，不靠这次的单测。② 上限是**字符**不是 token，中文与英文的 token 比不同，8,000 字符的中文约 4k token —— 想按 token 卡得引 tokenizer 依赖，不在本 PR 范围。③ 缓存有 1 秒延迟：改了 `AGENTS.md` 之后最多 1 秒内的请求还用旧文本（刷新粒度小于一轮对话，不影响正确性）。④「顶层章节 = 最浅一级」意味着如果有人在红线段落里用 `#####` 开了个和 `##` 同级的伪章节，会被算进正文而不是独立章节（这正是想要的行为）。
+- **验证**：新增 `test/agents-sections.test.ts` 7 例（红线全文 + 其余只留标题 + 导语全文 + fenced code block 不算标题 / 没有标记、空文件、文件不存在的兜底 / 超 8,000 的截断降级与只 warn 一次 / 只超一点时的第一级降级 / local 追加、共用上限并在超限时让位 / 缓存命中与失效、新建 local 能读到 / 真实 `AGENTS.md` 的形态与字符数）。门禁：`npm run typecheck && npm run check:web && npm test`（735 → 742 例）与 `npm run prompt:snapshot` 全绿。
+- **回滚**：revert 本 PR（新增 `src/domain/agents-md.ts` 与测试、`plugins/identity.ts` 一处、快照 3 份、`prompts/budget.json`、文档）。无数据迁移、无 API 形状变化：回滚后 `workspace-rules` 重新注入整份 `AGENTS.md`（`AGENTS.local.md` 也不再自动追加），正在跑的会话在下一轮拿回旧文本，不需要重启。
