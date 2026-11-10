@@ -2648,7 +2648,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 ### D144. AGENTS.md 按章节注入（T-k / P-g / C8-3）：导语 + `【必读】` 全文 + 其余只留标题，`AGENTS.local.md` 共用 8,000 字符上限
 
 - **日期**：2026-11-10
-- **状态**：已实现，待评审（分支 `feat/prompt-agents-sections`；对应 `docs/refactor/08-prompts.md` §3.7 / §5 的 T-k、§2 的 P1、`docs/ROADMAP.md` 的「下一步」第 2 条）
+- **状态**：已实现，待评审（PR #123，分支 `feat/prompt-agents-sections`；对应 `docs/refactor/08-prompts.md` §3.7 / §5 的 T-k、§2 的 P1、`docs/ROADMAP.md` 的「下一步」第 2 条）
 - **背景**：`workspace-rules` 一直把工作目录里的 `AGENTS.md` **整份**塞进 system。08 §1.1 实测 14,757 字符 / 约 7.2k token，占挂仓库 Bot system 的 67%；而其中真正每轮都得看的只有红线，文档地图、命令表、坑表对当轮任务多半没用。`AGENTS.local.md`（本部署的机器 / 目录 / 端口 / 升级方式）也从来没被自动追加过，模型只能靠导语那句话自己去读。
 - **决定**：
   1. **解析规则照抄 `AGENTS.md` 顶部的「阅读约定」**，不另发明标记：带 `【必读】` 的章节**全文**注入（章节范围 = 该标题到下一个**同级或更高级**标题之前）；其余章节**只注入标题**一行、编号原样；`#` 标题之后、第一个章节之前的**导语**始终全文。实现在 `src/domain/agents-md.ts`（`parseAgentsDoc` / `renderWorkspacePrompt`），`plugins/identity.ts` 只负责把 `promptFor(cwd)` 的结果交给 section。

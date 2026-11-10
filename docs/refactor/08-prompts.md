@@ -159,7 +159,7 @@ prompts/
 
 默认注入“**目录 + 红线章节全文 + 其余章节标题**”，总长 ≤ 8,000 字符；末尾一句“完整规则在 `<path>`，涉及某章时用 read 读全文”。红线章节由 AGENTS.md 里的标记指定（比如章节标题带 `【必读】`），没有标记就按章节边界截断（P-g 现方案）。存在 `AGENTS.local.md` 时追加（06 §3.4）。
 
-**已落地**（T-k，D144）：实现 `src/domain/agents-md.ts`，数字与降级顺序见 §4「进度」。
+**已落地**（T-k，D144，PR #123）：实现 `src/domain/agents-md.ts`，数字与降级顺序见 §4「进度」。
 
 ## 4. 维护流程
 
@@ -185,7 +185,7 @@ prompts/
   - ④ `agentChangeFor` 只 `resolveCwd` 一次、同时喂给 agent 的 `cwd` 和提示词的「当前工作目录」行；`ensureMaxTurns` → **`ensureAgentChange`**，把 cwd 与 maxTurns / instructions 一起比对重配。**改 Bot 工作目录在下一次运行开始时生效**（下一条消息 / 下一次拿 DM / 下一条工单补话），不重启、不重建会话、不影响正在跑的那一轮——就是 `runtime.maxTurns` 原本的约定；
   - ⑤ **G-2**：没挂工作目录的 Bot 用自己的 home，不再借 `listWorkspaces()[0]`；四处消费者（会话 cwd、instructions 行、审批根、`send_file` 根）本来就都调同一个 `resolveCwd`，一处改对、四处一致，`test/resolve-cwd.test.ts` 逐条锁住。
   - 快照 diff：5 个文件、16 增 54 删，只有「标签少一层」「`~/.pi-bot` → `<DATA>`」「subagent 场景的 cwd 行 + 少掉整段 `workspace-rules`（约 330 字符）」三类；`prompts/budget.json` 没动（改动只会变短，不借机调松）。
-- **T-k 已落地**（2026-11-10，`feat/prompt-agents-sections`，D144）：`workspace-rules` 不再整份注入 `AGENTS.md`，改走 `src/domain/agents-md.ts` —— 导语全文 + `【必读】` 章节全文 + 其余章节只留标题，存在 `AGENTS.local.md` 时整份追加（不支持 `【必读】`，它是部署事实清单），合计上限 **8,000 字符**。超限按「丢其余标题与 local → 按顺序截红线（导语优先级低于红线）→ 硬截」降级并 `log.warn` 一次；缓存按 `mtimeMs:size`，另有 1 秒探测窗口（窗口内零 syscall，缺文件也一样），新建 `AGENTS.local.md` 不会被记成永久缺失。
+- **T-k 已落地**（2026-11-10，PR #123，`feat/prompt-agents-sections`，D144）：`workspace-rules` 不再整份注入 `AGENTS.md`，改走 `src/domain/agents-md.ts` —— 导语全文 + `【必读】` 章节全文 + 其余章节只留标题，存在 `AGENTS.local.md` 时整份追加（不支持 `【必读】`，它是部署事实清单），合计上限 **8,000 字符**。超限按「丢其余标题与 local → 按顺序截红线（导语优先级低于红线）→ 硬截」降级并 `log.warn` 一次；缓存按 `mtimeMs:size`，另有 1 秒探测窗口（窗口内零 syscall，缺文件也一样），新建 `AGENTS.local.md` 不会被记成永久缺失。
   - 本仓库实测：注入 **3,190 字符**（导语 301 + 红线 2,838 + 其余标题 28 + `#` 标题行 11 + 分隔 12），不含 `（来自 AGENTS.md）` 标签；全文 5,022 字符。加那句「上限 8,000 字符」之前是 **3,142**（与 ROADMAP 记的一致）。
   - 快照：fixture 工作目录加了 `AGENTS.local.md`，`dev-dm` / `work-order` / `routine` 三个场景的 `workspace-rules` 段变成「导语 + 红线 + 其余标题 + local」，`dev-dm` system 3,034 → 2,979 字符（合计 19,864 → 19,809）。`prompts/budget.json` 按「新现状 +10%」收紧（21,523 / 21,790 / 21,333 / 21,681 / 21,775）。
   - 验收：`test/agents-sections.test.ts` 7 例（形态、兜底、三级降级与只 warn 一次、local 共用上限、缓存命中与失效、真实 AGENTS.md 的字符数与完整性）。
