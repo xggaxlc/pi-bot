@@ -23,8 +23,10 @@ process.env.HOME = home;
 process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
-let requestMode: 'normal' | 'fail' | 'silent' = 'normal';
+let requestMode: 'normal' | 'fail' | 'silent' | 'hold-dm' = 'normal';
 const seenPrompts: string[] = [];
+/** `hold-dm` 挂住不回的响应：模拟「DM 正在长回合」（手工 `end()` 放行）。 */
+const heldResponses = new Set<http.ServerResponse>();
 
 const provider = http.createServer((req, res) => {
   const chunks: Buffer[] = [];
@@ -33,6 +35,13 @@ const provider = http.createServer((req, res) => {
     const bodyText = Buffer.concat(chunks).toString('utf8');
     seenPrompts.push(bodyText);
     const isWake = bodyText.includes('[定时任务');
+
+    // 只挂住 DM 的那一轮（worker 的执行 prompt 里没有这个标记），模拟用户正在跟 Bot 长聊。
+    if (requestMode === 'hold-dm' && bodyText.includes('DM-BUSY')) {
+      heldResponses.add(res);
+      res.on('close', () => heldResponses.delete(res));
+      return;
+    }
 
     if (requestMode === 'fail' && !isWake) {
       res.writeHead(400, { 'content-type': 'application/json' });
@@ -125,6 +134,8 @@ async function runNowAndSettle(scheduleId: string): Promise<{ id: string; status
 }
 
 after(async () => {
+  for (const res of heldResponses) res.destroy();
+  heldResponses.clear();
   await platform.stop();
   provider.close();
   fs.rmSync(home, { recursive: true, force: true });
@@ -262,6 +273,48 @@ test('follow 404s for an unknown schedule or a run that belongs to another one',
   const wrongSchedule = await app.request(`/api/schedules/${b.id}/runs/${run.id}/follow`, { method: 'POST' });
   assert.equal(wrongSchedule.status, 404);
   assert.match(((await wrongSchedule.json()) as { error: string }).error, /运行记录不存在/);
+});
+
+// --------------------------------------------------------------- 忙时也立刻落盘
+
+test('the card lands while the DM is mid-turn, and an abort does not take it away', async () => {
+  const bot = await newBot('CardZeta');
+  const schedule = await createSchedule(bot.id, { title: '忙时投递', prompt: '看看服务' });
+
+  // 1. 让 DM 进入一个挂住的长回合（provider 不回，模拟模型慢慢想）。
+  requestMode = 'hold-dm';
+  try {
+    const conversation = await platform.harnessInstance.conversation(conversationIdOf(bot.dm), ctx);
+    assert.ok(conversation);
+    const pending = conversation.submit({ type: 'input', content: 'DM-BUSY：先聊一会儿' }, ctx);
+    pending.catch(() => {}); // abort 之后会 reject，别让它变成未处理的拒绝
+    await waitFor(() => seenPrompts.some((body) => body.includes('DM-BUSY')), 'the DM turn reaches the model');
+
+    // 2. DM 还忙着，这次运行就跑完了：卡片必须已经进转录（需求：不排队等 DM 空下来）。
+    const run = await runNowAndSettle(schedule.id);
+    assert.equal(run.status, 'completed');
+
+    const card = (await platform.transcript(bot.dm)).find((entry) => entry.runId === run.id);
+    assert.ok(card, 'the card is already in the transcript while the DM turn is still open');
+    assert.equal(card!.role, 'scheduled-report');
+    assert.equal(card!.deliver, 'card');
+    assert.equal(
+      (await platform.transcript(bot.dm)).filter((entry) => entry.role === 'assistant').length,
+      0,
+      'and the DM round has not produced anything yet — we really are mid-turn',
+    );
+
+    // 3. 中止这一轮：卡片是已落盘的一条 entry，不该被回滚带走。
+    await platform.abortThread(bot.dm);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const afterAbort = (await platform.transcript(bot.dm)).filter((entry) => entry.role === 'scheduled-report');
+    assert.equal(afterAbort.length, 1, 'the card survives the abort');
+    assert.equal(afterAbort[0]!.runId, run.id);
+  } finally {
+    requestMode = 'normal';
+    for (const res of heldResponses) res.destroy();
+    heldResponses.clear();
+  }
 });
 
 // --------------------------------------------------------------- 老 entry 的投影

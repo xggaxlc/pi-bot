@@ -218,7 +218,7 @@ sequenceDiagram
 ### 5.2 自动化测试（`test/`）
 
 - `test/cron.test.ts`（7 条单测）：覆盖 5 段 Cron 语法、宏、`0/7` 周日、非法语法与 2 月 31 日拦截、跨时区与夏令时 `nextCronTimestamp` 推算、POSIX 日/周并集规则、中英文时长与相对时间解析、休眠恢复周期合并。
-- `test/scheduler-cards.test.ts`（5 条，S-a）：卡片是 display-only（原始 entry 没有 `model`）、`deliver: 'card'` 不产生 assistant 回合、失败照样出卡、「让它跟进」两次只叫醒一轮且静默运行 409、回调 404 两种、`deliver`/`runAt` 之前的老 entry 仍然投影成同一张卡。
+- `test/scheduler-cards.test.ts`（6 条，S-a）：卡片是 display-only（原始 entry 没有 `model`）、`deliver: 'card'` 不产生 assistant 回合、失败照样出卡、「让它跟进」两次只叫醒一轮且静默运行 409、回调 404 两种、**DM 正在长回合时卡片已经进转录且 abort 这一轮之后仍在一**、`deliver`/`runAt` 之前的老 entry 仍然投影成同一张卡。
 - `test/scheduler-concurrency.test.ts`（6 条，S-b）：上一次还在跑 → 一行 `skipped`/`overlap`（不建 worker、不动 `run_count`/`last_status`/`running_run_id`、`next_run_at` 推走、不重复记）；错过超过 15 分钟 → `restart-miss` 且不补跑（两次 reconcile 一行）；grace 以内 → 补跑一次且 `scheduled_at` 是过期的那个 `next_run_at`；`at` 不吃 grace；同一槽位认领两次只有一行 run / 一个 harness 任务；4 个同时到期时同时 `running` ≤ 3，第 4 个不写行不改 `next_run_at`、有空位后再跑，满员手动触发 400 且不新增 run。
 - `test/scheduler.test.ts`（端到端集成测试，本地 Fake OpenAI HTTP 探针）：
   1. 多 Bot 创建、`/api/bootstrap` 返回、`schedule_task` 严格跨 Bot 隔离（Alpha 无法读/停/删 Beta 的任务）与启停恢复；
