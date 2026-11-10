@@ -51,7 +51,24 @@ export PORT && echo "PORT=$PORT"
 export IMPL=/home/ubuntu/pi-bot-wt/<实现 slug>
 ```
 
-`IMPL` 是实现 PR 的 worktree，不是本 runbook 的 worktree。脚本落地前，标【待实现】的命令会因找不到文件失败，那不算出演练结果。
+`IMPL` 是实现 PR 的 worktree，不是本 runbook 的 worktree。脚本落地前，标【待实现】的命令会因找不到文件失败，那不算出演练结果。（`scripts/migrate-work-items.ts` 已在 `feat/workitems-cli` / D155 落地，C10–C12 的标记已改。）
+
+### 1.4 退出码（`scripts/migrate-work-items.ts`）
+
+四种模式：**默认（`--dry-run`）只报告**，步骤 3–5 在事务里跑完就 `ROLLBACK`（库一个字节不改）；`--apply` 才写；`--verify-only` 只读对账；`--cleanup` 是步骤 7，只能显式跑。同一张表在脚本头注释里。
+
+| 码 | 含义 | 判据里怎么用 | 怎么办 |
+| ---: | --- | --- | --- |
+| `0` | 该做的都做了 / 无需变更（含 `phase='cleaned'` 上重跑 apply、cleanup） | C11 三次都要 `0` | 看输出里的行数摘要与 `phase` |
+| `2` | 输入不合法或**拒绝的目录**（参数冲突、`bot.db` 不存在、碰了 `/home/duwei/.pi-bot`、`/home/ubuntu/pi-bot-dev-data`、`~/.pi-bot` 形状、带 `pi-bot-rehearse-data` 的路径） | C2 的目录断言与本节同口径；C1-f2 §5「仍拒绝 `$DATA`」也是它 | 换 `--data`。`--i-know-what-im-doing` **只给演练副本**用，它只跳过这一道闸 |
+| `3` | 在途工作没清：`runtime.db` 缺失 / 读失败 / `status <> 'terminal'` 非空 | C10 两次都必须非 0，且日志能看出是步骤 1 | 先取消或等结束；缺文件时先查数据目录对不对。**没有**跳过开关 |
+| `4` | 对账不符（步骤 5 的九项里有中止级：行数 / id 双向 EXCEPT / status 分布 / 父链悬空·环 / `continue_of` 悬空 / 映射后重复会话 / DM 会话没置空） | 出现即中止，不要 `--apply` | 按输出里 `✗` 的 id 回查源表；不要改源表，不要手 DROP |
+| `5` | 迁移中止 / 回滚 / 备份失败 / 写层拒绝（撞 id、映射后重复会话、半截迁移「表在但没 meta」） | 日志里有 `code`，库里没有半截 | 修掉原因再跑；半截只能人 DROP 新表或恢复备份 |
+| `6` | cleanup 前置不满足：没回填、步骤 5 没过、**源表有晚于 `migrated_at` 的行**（新行闸），或 DROP 本身失败 | C12 必须非 0；生产入口看 §5 | 先 `--apply`（只补插新行并刷新 `migrated_at`）再 cleanup；确认那些行不再需要才 `--allow-newer-source` |
+
+两种「源表被改过」分得很清：**行数 / id / status 变了** → 步骤 5 拦（码 `4`，cleanup 时报 `6`，停在 `verify`）；**只改了行内容（`updated_at` 变新）** → 步骤 5 看不出来，新行闸拦（码 `6`，停在 `cleanup-gate`）。后者正是「回滚到旧代码又切回来」的形状。
+
+`--apply` 在 `phase='backfilled'` 之后再跑**只补插**源表新增行（已有行永不覆盖）+ 重跑步骤 5，日志逐字写「本次补插 N 行」；一遍空跑一个字节都不写。`--cleanup` 先跑只读前置（`phase` → 步骤 5 → 新行闸），过了才备份，最后 DROP；`--apply` 反之（先备份）。
 
 边界：不改 `/home/duwei/pi-bot`，不重启 `pi-bot.service`，不写 `/home/duwei/.pi-bot`、`~/.pi-bot`、`/home/ubuntu/pi-bot-dev-data`、`$GOLD`。脚本必须拒绝前三处数据目录（规格 §5 / §7.8）。jp-arm 上通常没有 `/home/duwei/.pi-bot`：拒绝看路径字符串，不要求目录存在。只在「目录存在才拒绝」的实现上，这一条算没测到，不能打通过。
 
@@ -135,7 +152,7 @@ q "$DRILL/bot.db" "SELECT t.id, t.depth, t.status, (SELECT p.id FROM tasks p WHE
 q "$DRILL/bot.db" "SELECT COUNT(*) n FROM tasks t WHERE t.depth=1 AND (SELECT COUNT(*) FROM tasks p WHERE p.task_conversation_id=t.from_conversation_id AND p.id<>t.id)=1 AND (SELECT COUNT(*) FROM subagent_runs p WHERE p.subagent_conversation_id=t.from_conversation_id)=0 AND (SELECT COUNT(*) FROM scheduled_task_runs p WHERE p.worker_conversation_id=t.from_conversation_id)=0"
 ```
 期望：源查询仍是 `tmw9x6hk0nwe`（cancelled）与 `tmw9x6hkiw0e`（completed），`depth=2`，父都是 `tmw9x2nsscba`，`parents=1`。第二句 `n=62`。这是源表上的假父：649 是 AI对话采集的 DM，被回填进了唯一一行。映射把等式置空之后，`work_items` 里这 62 条 `depth=1` 的父为 NULL（与 depth 一致，不进报告），2 条 `depth=2` 的父也为 NULL（步骤 5 只报告）。不要为了让源查询变成 0 去改库。
-**C10 步骤 1：文件不在或读失败必须中止。【待实现】** 现有 `checkInFlightWork` 在文件不存在时返回 `blocked=false` 且不带 `error`。迁移不得只看 `blocked`。没有跳过开关。
+**C10 步骤 1：文件不在或读失败必须中止。【已实现，`feat/workitems-cli`】** 现有 `checkInFlightWork` 在文件不存在时返回 `blocked=false` 且不带 `error`。迁移把「缺文件 / 读失败 / `blocked`」三种都当失败（退出码 `3`），不只看 `blocked`。没有跳过开关。
 
 ```bash
 sha256sum "$DRILL/bot.db" | awk '{print $1}' > "$DRILL/sha.before"
@@ -153,7 +170,7 @@ node --input-type=module -e 'import { DatabaseSync } from "node:sqlite"; const d
 sha256sum "$DRILL/runtime.db" | awk '{print $1}' > "$DRILL/runtime.sha"
 ```
 期望：两次退出码都非 0；日志能看出是步骤 1，不是重复会话；两次之后 `bot.db` 哈希都不变；`work_items` 查询都是 `[]`。末尾重建空库并刷新 `runtime.sha`。
-**C11 `--dry-run`，`--apply`，再 `--apply`。【待实现】** 三次都退出 0。不能因为源表那 9 个 sid 回滚。不能是 `no such column: continue_of`，也不能是 runtime（C10 末尾已经把空库重建好）。
+**C11 `--dry-run`，`--apply`，再 `--apply`。【已实现，`feat/workitems-cli`】** 三次都退出 `0`（`dry-run` 之后没 `work_items` 是 ROLLBACK 的结果，不是「表没建成」）。不能因为源表那 9 个 sid 回滚。不能是 `no such column: continue_of`，也不能是 runtime（C10 末尾已经把空库重建好）。第二遍 `--apply` 日志是「本次补插 0 行」，`migrated_at` 不动。
 
 ```bash
 ( cd "$IMPL" && PI_BOT_DATA="$DRILL" npx tsx scripts/migrate-work-items.ts --dry-run ); echo "dry=$?"
@@ -173,8 +190,8 @@ q "$DRILL/bot.db" "SELECT task_conversation_id sid, COUNT(*) n FROM tasks WHERE 
 ```
 期望：重复会话 `n=0`；空会话 `n=66`；两行的 `parent_work_id` 都是 NULL；源表 9 组还在。源表被 `UPDATE` 过就是失败。
 
-`npx tsx scripts/rehearse-work-ledger.ts --data "$DRILL"` 只能对一份新解压的目录单独跑，预期退出 0。不要和上面三条叠在同一目录。
-**C12 `--cleanup` 不能在未 backfilled 的库上动表。【待实现】** 步骤 7 不进启动，只有这条显式命令。用一份没跑过 `--apply` 的解压，不要用 C11 那份（那份已经 `backfilled`，cleanup 会真的把旧表删掉）。
+`npx tsx scripts/rehearse-work-ledger.ts --data "$DRILL"` 只能对一份新解压的目录单独跑，预期退出 `0`。不要和上面三条叠在同一目录。**【本单未含】** 这个一次性脚本还没写（C1-f 后段只交了 `migrate-work-items.ts`，D155）——命令找不到文件不算演练结果，记【未实现】而不是失败。
+**C12 `--cleanup` 不能在未 backfilled 的库上动表。【已实现，`feat/workitems-cli`】** 步骤 7 不进启动，只有这条显式命令。用一份没跑过 `--apply` 的解压，不要用 C11 那份（那份已经 `backfilled`，cleanup 会真的把旧表删掉）。期望退出码 `6`（前置不满足），不是 `5`。
 
 ```bash
 ( cd "$IMPL" && PI_BOT_DATA="$DRILL" npx tsx scripts/migrate-work-items.ts --cleanup ); echo "cleanup=$?"
@@ -255,3 +272,5 @@ stat -c '%s' "$DRILL/bot.db"
 
 1. **空的 `runtime.db`。** 规格 §5 要求 `.backup` 带走生产 `runtime.db`，缺了演练不算数，并要求字节与 mtime 相对那份副本不变。本演练按任务单不拷那 268MB，改为 0 行最小表，并标明会话内容与生产不一致。通过收成：迁移不改这只空库的 sha256；不把「在途检查代表生产」当通过。
 2. **源列上的 9 组不再让本副本走失败路径。** 规格 §2 把等于 DM 的执行会话映射成 NULL 之后，§5 的成功清单可达：dry-run 退出码 0、apply 后行数相等、`phase=backfilled`、第二遍 `MAX(updated_at)` 不变。多出来的报告项是空会话 66，以及 2 条 `depth=2` 父对不上。不改源行，也不另造一份洗过的副本来凑这些数。映射之后仍然重复的执行会话，才继续整次回滚。
+3. **`phase='backfilled'` 之后再 `--apply` 不是纯只读**（D155 决定 2，推翻规格 §3 那一行的字面）。规格写「只重跑步骤 5，不 INSERT」，实现按「只补插源表新增行 + 重跑步骤 5」：已有行永不覆盖（写层没有 UPDATE 行的路径），日志写明「本次补插 N 行」，真的插进来了才刷新三个指纹与 `migrated_at`。理由：C1-f2 切完之后旧表被冻结，但回滚过再切回来会留下新行，一律拒绝补插会把它们永远挡在外面。**C11 的两遍 apply 依旧退出 0、行数不变。**
+4. **规格没写的一条新闸：`--cleanup` 前拒「源表有晚于 `migrated_at` 的行」**（D155 决定 4）。步骤 5 只看行数 / id / status / depth，**看不出「行被改过」**；而回滚窗口留下的正是这种行。闸可以 `--allow-newer-source` 显式放行，默认不给。演练不跑步骤 7，这条只在 C1-f2 的 §5 与生产入口上生效。

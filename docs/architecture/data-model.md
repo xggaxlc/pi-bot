@@ -48,6 +48,37 @@
 
 定时投递与槽位（S-a / S-b，D151）：`scheduled_tasks.deliver TEXT NOT NULL DEFAULT 'wake'`（`'card' | 'wake'`；`create()` 写 `card`，旧行因此保持 wake）；`scheduled_task_runs` 加 `scheduled_at INTEGER`（认领的 `next_run_at`，手动触发为 `NULL`）、`skip_reason TEXT`（只有 `skipped` 才有值：`'overlap' | 'restart-miss'`）、`woken_at INTEGER`（叫醒 input 被接收的时间）。幂等键是 `(schedule_id, scheduled_at)`，靠部分唯一索引 `idx_scheduled_task_runs_slot ON (schedule_id, scheduled_at) WHERE scheduled_at IS NOT NULL` 落地（`INSERT OR IGNORE` 撞它就是 `changes === 0`，没有异常）；手动触发的 `NULL` 不在索引里，所以每次新行。迁移在 `migrateScheduledDelivery()`：`PRAGMA table_info` + 缺列才 `ALTER`，索引在 ALTER 之后建。回滚不 `DROP COLUMN`（旧代码不读新列）。
 
+### `work_items` 与 `work_ledger_meta`（C1-f，尚未上线）
+
+规格以 [`../refactor/01-spec-workitems-migration.md`](../refactor/01-spec-workitems-migration.md) §1 为准；`src/db.ts` 里还没有这两张表，**建表 / 回填只在停机迁移时发生，启动不调用**。至今落地的有行映射纯函数 [`src/runtime/work-items-map.ts`](../../src/runtime/work-items-map.ts)（C1-f 前半：三张源表 → `work_items` 行）、写入层 [`src/runtime/work-items-write.ts`](../../src/runtime/work-items-write.ts)（C1-f 中段：`backfillWorkItems()` 单事务建表 + 回填 + 索引 + 父链 + meta，`dropLegacyTables()` 是步骤 7），以及 CLI（C1-f 后段：`npm run migrate:work-items`，默认只报告 / `--apply` / `--verify-only` / `--cleanup` + 退出码矩阵 + 拒绝已知数据目录，见 D155）。步骤 5 的九项对账在 [`src/runtime/work-items-verify.ts`](../../src/runtime/work-items-verify.ts)，`--verify-only`、`--apply` 的提交前钩子、`--cleanup` 的前置共用同一份。
+
+一行是什么：`tasks`、`subagent_runs`、`scheduled_task_runs` 三张表将来合成的一张工作账本，用 `kind`（`'assignment' | 'subagent' | 'routine_run'`）区分来源。`id` 原样保留（工单 `t…`、分身 `sa…`、定时运行 `sr_…`），不重排、不补前缀。
+
+列（分四组，名字逐字对齐 DDL）：
+
+- 身份：`id`、`kind`、`owner_bot_id`、`executor_bot_id`、`parent_work_id`、`continue_of`、`round`、`schedule_id`、`pending_change_id`
+- 会话：`origin_conversation_id`（回执投递目标）、`executor_dm_id`（执行方 DM）、`session_conversation_id`（专属执行会话）、`runtime_task_id`
+- 内容：`title`、`spec`、`progress`、`result`、`error`、`turns`、`cost`、`priority`、`meta`（JSON，`CHECK json_valid`）
+- 时间：`started_at`、`deadline_at`、`delivered_at`、`created_at`、`updated_at`、`completed_at`
+
+`status` 六态，与今天的 `tasks.status` 同词：`queued`、`running`、`completed`、`failed`、`cancelled`、`timeout`。定时运行没有 `queued`；不新增 `unknown` 之类的状态来记迁移问题。
+
+**`session_conversation_id` 可以为 NULL**，三种来路：
+
+1. v2 升级把还空着的执行会话回填成了执行者 DM（`db.ts` 的 `migrateCollaborationV2`），同一 DM 上于是有多张工单。迁移时 `task_conversation_id = conversation_id` 的行写 NULL —— 路线 B，事实见 [`../refactor/c1f-duplicate-conversations.md`](../refactor/c1f-duplicate-conversations.md)。不新造会话 id，也不 `UPDATE` 旧表。执行方 DM 仍在 `executor_dm_id`。
+2. 映射之后仍然重复的执行会话写 NULL（重复检查打在映射后的列上，不打在源列上）。
+3. 源列本来就空。
+
+工作树 / 级联取消靠 `session_conversation_id = 我的 origin_conversation_id` 认父，所以这一列**不允许一个值挂多行**；父候选不是唯一一行时宁可留 NULL 并报告，也不挑「最新的一条」。运行时已经把「等于 DM」当没有专属会话处理（`work.ts` 级联取消、`parent-terminal.ts`），迁移跟它对齐。
+
+**不声明 SQLite 外键**：三张源表本来就没有 FK，硬加会让历史悬空 id 回填失败，删父行也会被卡住。父链、`schedule_id` 由迁移步骤 5 的查询检查。
+
+索引（`idx_work_items_…`）：`(executor_bot_id, status)`、`(owner_bot_id, status)`、`origin_conversation_id`、`session_conversation_id`、`parent_work_id`、`created_at DESC`、`runtime_task_id`、`(schedule_id, started_at DESC)`。`session_conversation_id` 替掉旧的表达式索引 `idx_tasks_execution_conversation`，查询不要再写 `COALESCE`。
+
+`work_ledger_meta` 只有一行（`id = 1`）：`phase`（`'backfilled'` / `'cleaned'`）、三张源表各多少行（`tasks_n` / `subagent_n` / `routine_n`，也就是源库指纹）、`migrated_at`。回填那一遍写 `phase='backfilled'` 且 `ON CONFLICT(id) DO NOTHING`——第二遍不覆盖这一行。`phase='cleaned'` 表示旧三表已 DROP —— 那是**唯一不可回滚点**，只能靠备份恢复，详见规格 §4。
+
+阈值口径（D155）：`migrated_at = max(时钟, 最新源行时间)`（`tasks.updated_at` / `subagent_runs.updated_at` / 运行的 `COALESCE(completed_at, started_at)`），它同时是 `--cleanup` 新行闸的水线：源表里有比它更新的行就拒绝 DROP。`phase='backfilled'` 之后再 `--apply` 只**补插**源表新增行（已有行永不覆盖），真的插进来了才把三个指纹与 `migrated_at` 一起刷新；空跑一遍一个字节都不写。
+
 ## `memory.db` 表
 
 `memory_docs`、`memory_events`、`chunks`、`index_state`。写入、提炼、召回的规则不在这里，在 [`../memory-system.md`](../memory-system.md)。

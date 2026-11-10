@@ -2863,3 +2863,23 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：不改选择器 / 设置文案（W-e 另单）；不改 `ProvidersTab` 的空态；不动预算。
 - **验证**：新增 `test/no-model-guidance.test.ts` 8 例（空 `providers` 时 `/api/models` 为 `[]` 且 `defaultModelRef()` 为 `undefined`、内置 id 仍可 `resolve`、`POST /api/bots/:id/messages` 400 + `code:no_model` + 文案逐字一致且时间线无用户 entry、配了厂商后只列已配置且默认只从里面挑、`PI_BOT_MODEL` 仍生效、`bot.yaml` 带 model 不被闸门拦、Composer 两态（有卡 / 无卡）、`withErrorCode`）。门禁同 D152。
 - **风险与回滚**：① 已有安装若既不设 `model.default` 也不用 `PI_BOT_MODEL`，新建的 Bot 会没有默认模型 —— 这是刻意的（宁可显示「去配模型」也不要偷偷打一个没人配的厂商）；`bot.yaml` 里已有 `model` 的 Bot 不受影响。② 空厂商时「选一个内置模型」这条路没了。**回滚 = revert**：没有表、没有 yaml 字段，回滚后空配置又会挑内置目录里的第一个 `gpt` 并发出 200。
+
+### D155. `work_items` 迁移 CLI：默认只报告、退出码矩阵、拒绝已知数据目录、cleanup 新行闸（C1-f 后段）
+
+- **日期**：2026-11-11
+- **状态**：已实现，待评审（分支 `feat/workitems-cli`；规格 `docs/refactor/01-spec-workitems-migration.md` §3 / §5 / §7.8，演练判据 `docs/refactor/c1f-drill-runbook.md`）
+- **背景**：C1-f 分三段落地。前两段只有纯函数与写层（`work-items-map.ts` / `work-items-write.ts`），没有入口、没有退出码、也没有「谁在什么情况下必须拒绝」的定义。规格 §3 的 `phase=backfilled` 一行写的是「只重跑步骤 5，不 INSERT」，而写层是 `ON CONFLICT DO NOTHING`（天然可补插）；两处不一致，需要一个明确策略。另外发现一个规格没写的窗口：**回滚到旧代码再切回来**，旧三表里会留下迁移之后写入的新行，`--cleanup` 直接 DROP 会把它们删掉且不进 `work_items`。
+- **决定**：
+  1. **`work_ledger_meta` 不加指纹 hash 列。** 三个行数（`tasks_n` / `subagent_n` / `routine_n`）+ `migrated_at` 已经是规格 §1 的全部内容；要更强指纹另改规格，实现里不发明。
+  2. **写层保留补插能力，CLI 决定策略。** `phase='backfilled'` 之后再 `--apply`：只补插源表**新增**行 + 重跑步骤 5 对账（已有行永不覆盖，写层没有任何 UPDATE 行的路径），日志逐字写「本次补插 N 行」。一遍空跑仍然一个字节不写（`inserted = 0` 时不动 `migrated_at`）。
+  3. **`migrated_at = max(时钟, 最新源行时间)`**（`tasks.updated_at` / `subagent_runs.updated_at` / 运行的 `COALESCE(completed_at, started_at)`），补插过新行就刷新，连同三个指纹。理由：它是 `--cleanup` 新行闸的水线（第 4 条），若不盖过刚补插的行，闸会永远认为「源表比迁移新」。行映射本身仍不看时钟。
+  4. **`--cleanup` 新行闸**：三张源表里最新的时间**晚于** `work_ledger_meta.migrated_at` 就拒绝（退出码 6），除非显式 `--allow-newer-source`（默认不给）。这是规格之外新加的安全闸：切到新代码后旧表被冻结，但回滚过再切回来会留下新行，DROP 会让它们无声消失。步骤 5 只看行数 / id / status / depth，**看不出「行被改过」**——闸补的正是这个洞。
+  5. **退出码矩阵**（脚本头注释与 runbook 各一份，判据直接读码）：`0` 该做的都做了 / 无需变更（含 `phase='cleaned'` 上重跑）；`2` 输入不合法或拒绝的目录（含参数冲突、`bot.db` 不存在）；`3` 在途工作没清（`runtime.db` 缺失 / 读失败 / `status <> 'terminal'` 非空）；`4` 对账不符；`5` 迁移中止 / 回滚 / 备份失败 / 写层拒绝；`6` cleanup 前置不满足。**该拒绝时必须非 0。**
+  6. **拒绝已知数据目录**（规格 §7.8）：对 realpath 之后的字符串比较，三条规则——等于 `/home/duwei/.pi-bot` 或 `/home/ubuntu/pi-bot-dev-data`、basename 是 `.pi-bot`（覆盖任何用户的 `~/.pi-bot`）、路径里含 `pi-bot-rehearse-data`（演练金样本只读）。不要求目录存在。`--i-know-what-im-doing` 只跳过这一道闸，**文档写明只给演练副本用**；之后的判断照跑。C1-f2 作业单要求「脚本仍拒绝 `$DATA` 时退出码非 0」，这条保留了。
+  7. **步骤 1 的判定比 D138 严**：`checkInFlightWork` 在缺文件时 `blocked=false` 且不带 `error`，迁移把「缺文件」「读失败」「`blocked=true`」三种都当失败，脚本不提供「跳过在途检查」的开关。`--verify-only` 是唯一不读 `runtime.db` 的模式（只读对账，不开事务、不备份）。
+  8. **步骤 5 跑在写层的 meta 之后、`COMMIT` 之前**（`BackfillOptions.verify` 钩子）：不符就整次 `ROLLBACK`，连 `work_ledger_meta` 一起退，库里不会留下「表在但没 phase」的半截。对账逻辑单独一层（`src/runtime/work-items-verify.ts`），`--verify-only`、`--apply`、`--cleanup` 三处共用同一份，避免三份九项各写一遍。
+  9. **备份按用途分两种**：`--apply` 若 `<data>/backups/` 已有一套 `bot-*` + `runtime-*` 的 `integrity_check=ok` 就沿用（规格步骤 2）；`--cleanup` **总是新做一套**——步骤 7 是唯一不可回滚点，动手前必须有当时的产物。`--dry-run` 不备份（不写盘就没有要回滚的产物）。
+  10. **cleanup 的顺序**：只读前置（`phase` → 步骤 5 → 新行闸）先跑，过了才备份，最后 DROP。与 `--apply`（先备份再写）相反：被拒绝的一次不该在 `backups/` 里留一套没用上的产物。
+- **不做**：不进启动路径（`listen` 之前没有任何代码调它，步骤 7 只由人显式跑）；不加 `--force` / `--skip-inflight` / `--skip-verify`；不改源表（一行 UPDATE 都没有）；不搬 `scripts/rehearse-work-ledger.ts`（规格 §6 的一次性脚本，本单未含，runbook 里仍标未实现）；不做 C1-f2 的启动接线。
+- **验证**：新增 `test/workitems-cli.test.ts` 9 例（默认只报告且 `bot.db` sha256 不变 / `--apply` 落库且脚本进程真退出 0 / 在途 3 / 缺库与 0 字节都 3 / 对账不符 4 且不提交 / 生产·dev·演练目录 2 且不碰文件 / cleanup 新行闸 6 与 `--allow-newer-source` 放行 / cleanup 成功与二次幂等且保留 `scheduled_tasks`·`approvals`·`audit` / 补插 2 行且已有行 `updated_at` 不动、`migrated_at` 刷新后 cleanup 放行）。临时库上逐条跑过真实退出码 0/2/3/4/5/6。门禁 `npm run typecheck && npm test` 全绿（master 905 → **931** 例）。改了一条既有断言（`workitems-write.test.ts` 的 `migrated_at`，口径见决定 3）。
+- **风险与回滚**：① 补插让「`backfilled` 之后再 apply」不再是纯只读——但写层的 `ON CONFLICT DO NOTHING` 保证已有行不动，且只在 `inserted > 0` 时刷新 meta；要退回规格字面（只重跑步骤 5），删掉 CLI 里那句 `refreshMeta: true` 并把 `phase` 判断加回去即可。② 退出码被 C 系列判据引用，改语义要同时改脚本头注释、runbook 表与 `MIGRATE_EXIT`。③ 新行闸按「时间水线」判，源表若被写入但时间戳被手工改小就看不出来——那是人为篡改，不在防御范围。**回滚**：`git revert` 本 PR；脚本不在启动路径、不写 `runtime.db`、不改源表，已提交的 `work_items` / `work_ledger_meta` 与旧三表并存，旧代码不认识它们。
