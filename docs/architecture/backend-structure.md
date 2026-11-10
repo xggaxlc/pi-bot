@@ -105,7 +105,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 - **入口**：`POST /api/tasks/:id/continue`（body 可空）与 `message_task` 的窄放行（只在 `failed && failure_reason==='turn_limit'`，正文不进会话）。前端按钮在 `web/src/components/WorkCard.tsx`（`data-work-continue`，折叠态、「打开详情」旁边），点击走 `web/src/components/ChatMessageList.tsx` 的 `continueWork`，幂等不靠前端。`provider_error` 的「重试」（重新派同一 spec）**未做**，见 D146 决定 11。失败原因同时写成卡上的文字（`data-work-failure`，只给有 `failure_reason` 的行），不只放在徐标 tooltip 里。
 - **取消与对账**：取消续跑这一轮要 `abortTask` + `conversation.abort`（**不带** `background`）；`reconcileBoardTasks()` 对「`running` + resume 任务已不在 + `failure_reason='turn_limit'`」改回 `failed`、保留 reason、不 abort 工单会话。
 
-## 外部内容标记与网络出口防护（D149）
+## 外部内容标记与网络出口防护（D150）
 
 G-4 与 G-9 是同一份改动（PR #136，规格 [`../refactor/09-spec-g4-g14.md`](../refactor/09-spec-g4-g14.md) §1 / §4）：一个管「第三方字节进上下文时有边界」，一个管「`web_fetch` 不出内网」。两件事各只有一个实现文件，别在调用方再拼一份。
 
@@ -127,4 +127,4 @@ G-4 与 G-9 是同一份改动（PR #136，规格 [`../refactor/09-spec-g4-g14.m
 - **`PI_BOT_ALLOW_PRIVATE_FETCH=1`** 整段跳过判定（含 `lookup`，所以 `http://localhost:3000` 这种解析到内网的名字也能抓）。**只给本地开发**（抓本机文档服务 / 本地 API），**生产不要设**；测试里用它要记得在 `after()` 清掉。它不是「换个值就安全」的开关，只是一个让人能自测的口子。
 - **顺手修的前缀**：`src/runtime/approvals.ts` 的 `startsWith('mcp__')` 改成 `mcp_` —— 工具名是 `mcp_<server>_<tool>`，之前谁也命中不了，strict 预设的 `network` 规则对 MCP 完全为空。
 
-**能挡什么、挡不住什么**：见 D149 决定 7/8。标记与防护都是**降低**提示注入成功率，不是沙箱：standard 预设下模型仍能直接跑 shell；工作区 `read` / 本地 `bash` 读到的恶意 README 不包；`PI_BOT_ALLOW_PRIVATE_FETCH=1` 打开时防护整段跳过；公网服务器再去请求内网也挡不住。
+**能挡什么、挡不住什么**：见 D150 决定 7/8。标记与防护都是**降低**提示注入成功率，不是沙箱：standard 预设下模型仍能直接跑 shell；工作区 `read` / 本地 `bash` 读到的恶意 README 不包；`PI_BOT_ALLOW_PRIVATE_FETCH=1` 打开时防护整段跳过；公网服务器再去请求内网也挡不住。

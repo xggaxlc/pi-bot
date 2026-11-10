@@ -441,11 +441,30 @@ export class BotDb {
         updated_at INTEGER NOT NULL,
         completed_at INTEGER,
         turns INTEGER,
-        cost REAL
+        cost REAL,
+        continue_of TEXT,
+        round INTEGER NOT NULL DEFAULT 1
       );
       CREATE INDEX IF NOT EXISTS subagent_runs_bot ON subagent_runs(bot_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS subagent_runs_parent ON subagent_runs(parent_conversation_id);
     `);
+
+    // The two continuation columns (D149), added the same way `tasks.task_conversation_id` was: `PRAGMA table_info`
+    // first, then `ALTER TABLE … ADD COLUMN`, so an old `bot.db` upgrades in place while the process keeps running.
+    // A second start is a no-op. `round` defaults to 1 and `continue_of` to NULL — exactly what every row written
+    // before continuations existed means, so nothing is backfilled. No index: the only query that reads them walks
+    // one run's own chain by `created_at`, already served by `idx_subagent_runs_subagent_conversation`.
+    const subagentColumns = new Set(
+      (this.db.prepare('PRAGMA table_info(subagent_runs)').all() as { name: string }[]).map((column) => column.name),
+    );
+    if (!subagentColumns.has('continue_of')) {
+      this.db.exec('ALTER TABLE subagent_runs ADD COLUMN continue_of TEXT');
+      log.info('added subagent_runs.continue_of');
+    }
+    if (!subagentColumns.has('round')) {
+      this.db.exec('ALTER TABLE subagent_runs ADD COLUMN round INTEGER NOT NULL DEFAULT 1');
+      log.info('added subagent_runs.round');
+    }
 
     if (before.has('worker_conversation_id')) {
       // Self-runs were board rows with from = to. They are private subagents now. Copy before the column they
@@ -695,12 +714,15 @@ export class BotDb {
 
   // ------------------------------------------------------------ subagents
   upsertSubagent(run: SubagentRun): SubagentRun {
+    // `continue_of` / `round` are written on INSERT only: an update carries the same row forward, and rewriting the
+    // chain from a spread would let a stale copy re-point it (D149).
     this.db
       .prepare(
         `INSERT INTO subagent_runs (
            id, bot_id, parent_conversation_id, subagent_conversation_id, runtime_task_id,
-           title, spec, status, progress, result, error, created_at, updated_at, completed_at, turns, cost
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           title, spec, status, progress, result, error, created_at, updated_at, completed_at, turns, cost,
+           continue_of, round
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            subagent_conversation_id=excluded.subagent_conversation_id,
            runtime_task_id=excluded.runtime_task_id,
@@ -724,6 +746,10 @@ export class BotDb {
         run.completedAt,
         run.turns ?? null,
         run.cost ?? null,
+        // A row built before D149 (a test double, a fixture) has neither field: `continue_of` NULL and `round` 1 is
+        // exactly what those rows mean, so a partial object never has to be filled in by the caller.
+        run.continueOf ?? null,
+        run.round ?? 1,
       );
     return run;
   }
@@ -745,6 +771,20 @@ export class BotDb {
     const row = this.db.prepare(SUBAGENT_BY_CONVERSATION_SQL).get(conversationId) as
       | Record<string, unknown>
       | undefined;
+    return row ? toSubagent(row) : undefined;
+  }
+
+  /**
+   * The round that continues `id` (`continue_of = ?`), newest first (D149).
+   *
+   * One hop is enough: a row is written with its predecessor at creation, so following `continue_of` walks the chain
+   * and the newest child of a row is the tip. No index: a run has a handful of rounds at most, and the answer is one
+   * primary-key-bounded scan of a small table.
+   */
+  subagentContinuedBy(id: string): SubagentRun | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM subagent_runs WHERE continue_of = ? ORDER BY created_at DESC LIMIT 1')
+      .get(id) as Record<string, unknown> | undefined;
     return row ? toSubagent(row) : undefined;
   }
 
@@ -1310,6 +1350,9 @@ function toSubagent(row: Record<string, unknown>): SubagentRun {
         ? null
         : String(row.subagent_conversation_id),
     runtimeTaskId: row.runtime_task_id === null || row.runtime_task_id === undefined ? null : String(row.runtime_task_id),
+    continueOf:
+      row.continue_of === null || row.continue_of === undefined || row.continue_of === '' ? null : String(row.continue_of),
+    round: row.round === null || row.round === undefined ? 1 : Number(row.round),
     title: String(row.title),
     spec: String(row.spec),
     status: String(row.status) as TaskStatus,

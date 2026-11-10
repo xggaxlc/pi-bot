@@ -20,6 +20,14 @@
 
 分身不是看板行。`spawn_subagent` 写入 `subagent_runs`，id 以 `sa` 开头。父会话可以是 DM 或工单会话，不能是分身会话，也不能是 `sched:` 定时执行会话。跑完以 `app.bot-message` + `notice: 'subagent-done'` 回投父会话。外部 Bot 没有入口。看板并发（`countRunning`）和分身并发（`countRunningSubagents`）分开计数，共用同一个数字上限。
 
+**续用与插话（D149）**：`spawn_subagent` 的可选 `continueId` 不新增工具，语义由**尖端那一行的状态**决定，调用方不选：
+
+- 尖端已终态（`completed` / `failed` / `timeout` / `cancelled`）→ 在**原会话**里开新一轮：新行（`continue_of` = 上一行、`round` = 上一行 + 1）、新的 harness 任务（仍挂在父会话、`background: true`），复用同一个 `subagentConversationId`。**不新建会话、不调 `createTaskWorkerConversation`**，占一个分身名额。
+- 尖端 `queued` / `running` → **插话**：`type:'input'` + `whenBusy:'steer'`（平台报 `ConversationBusy` 时退回 `followUp` 并在文案里说明），不建行、不建任务、不占名额、不增加 `round`。插话**不**撤回上一条（不搬 `message_task` 的 `foldChange`）。
+- 只有**开出它的那个会话**能续用/插话（同 Bot 的另一个会话也不行）；父会话是已终态工单时拒绝（D131.3 不动）。
+- 一轮结束前先**排空**运行中的插话（`drain` 相位）：spec 提交 settle 后会话还忙就每 2 秒复查，空闲才回投——所以父会话拿到的是插话之后的助手文本，不是被打断的半截。
+- 停这一轮仍是 `cancel_subagent`。**按 `subagent_runs` 显式取消是唯一的产品保证**；不依赖 `abort(ctx, { background: true })` 整树 abort。
+
 ## 停止不穿后台
 
 **DM 上的停止不杀掉工单会话和分身。** 两者的 harness 任务都是 `ownership: { kind: 'conversation', conversationId: 父会话, background: true }`。

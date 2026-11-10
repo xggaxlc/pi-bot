@@ -23,7 +23,7 @@
 | 表 | 一行是什么 | 不要做的事 |
 |---|---|---|
 | `tasks` | 一张跨 Bot 工单。`conversation_id` 是执行方 DM；`task_conversation_id` 是工单自己的会话 | 不要把 `conversation_id` 指到工单会话或分身会话。不要加回 `worker_conversation_id` |
-| `subagent_runs` | 一次私有分身。`id` 以 `sa` 开头。`parent_conversation_id` 是父会话，`subagent_conversation_id` 是分身会话 | 不要把它投影成看板行 |
+| `subagent_runs` | 一次私有分身。`id` 以 `sa` 开头。`parent_conversation_id` 是父会话，`subagent_conversation_id` 是分身会话；`continue_of` / `round` 是续用链（D149） | 不要把它投影成看板行 |
 | `scheduled_tasks` / `scheduled_task_runs` | 定时计划，以及一次运行。运行行上的 `worker_conversation_id` 是 `sched:` 会话 | 不要把这个字段抄回 `tasks` |
 | `approvals` | 一次工具审批 | — |
 | `audit` | 追加的审计行 | 不要为了「改决定」去更新旧行 |
@@ -33,6 +33,8 @@
 协作 v2 迁移（D131）：旧库里的自跑（`from = to`）一次性抄进 `subagent_runs` 再丢掉 worker 列。新库直接就有 `task_conversation_id` 和 `subagent_runs`。
 
 决定卡与进展限频（D148）两张表：`work_decisions`（主键是 `app.work-progress` 的 entry id，带 `work_id` / `parent_conversation_id` / `asker_conversation_id` / `closed_reason` / 答案三列，索引 `work_id`）、`work_progress_rate`（`bucket` 主键 = `<目标会话 id>:<工作键>`，`last_at`）。entry 自己不能改，所以答案存在行上、读时投影。
+
+`subagent_runs.continue_of` / `round`（D149）：续用轮的行指向前一轮，`round` 从 1 起，所以一条分身会话的轮次是一条链（不是树，也不 fork）。只加列，`round INTEGER NOT NULL DEFAULT 1` —— 旧行读作 `round = 1` / `continue_of = NULL`，不回填；`upsertSubagent` 的 `ON CONFLICT DO UPDATE` **不改**这两列。回滚不 `DROP COLUMN`（旧代码不读它们）。
 
 ## `memory.db` 表
 
