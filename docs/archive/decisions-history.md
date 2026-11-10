@@ -2787,7 +2787,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 ### D151. 定时任务结果直投 + 并发闸门与错过记录（Phase 1 · S-a / S-b）
 
 - **日期**：2026-11-10
-- **状态**：已实现，待评审（分支 `feat/scheduler-cards`；规格 `docs/refactor/03-spec-scheduler.md`，该规格 0 待拍板、按 C3-1「新建 card、已有计划 wake」执行；基线 `origin/master` @ `09c05ef`）
+- **状态**：已实现，待评审（PR [#144](https://github.com/xggaxlc/pi-bot/pull/144)，分支 `feat/scheduler-cards`；规格 `docs/refactor/03-spec-scheduler.md`，该规格 0 待拍板、按 C3-1「新建 card、已有计划 wake」执行；基线 `origin/master` @ `09c05ef`）
 - **背景**：
   1. 用户读到的「定时结果」其实是一条聊天：卡片挂在叫醒用的 `input` 上、默认收起看不到，真正占住阅读的是随后那条 assistant。而 `write` 不唤醒 Bot（D41），于是「看得见」和「叫醒」被绑成了一件事——想留卡片就得接受一个转述卡片的助手回合。
   2. 到期查询 `listDueScheduledTasks` 带 `running_run_id IS NULL`，`tick` 再挡一次，所以「上一次还在跑」这一档**在历史里根本不存在**：没有行、没有日志、也看不见。全局没有并发上限（多个 Bot 的长任务可以同时把机器压满）。重启错过的档位只是把 `next_run_at` 拨到未来，同样不留痕——「错过了」和「按时跑了但没结果」在运行记录里长得一模一样。
