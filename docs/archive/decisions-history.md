@@ -2667,7 +2667,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 ### D143. 前端拆包（W-b）：`PrismLight` 固定语言集 + 9 个重弹窗按需加载 + vendor chunk + 体积预算，`check:web` 改用唯一临时 outDir
 
 - **日期**：2026-11-10
-- **状态**：已实现，待评审（分支 `perf/web-code-split`，基线 `origin/master @ cdefa10`）
+- **状态**：已实现，待评审（PR #118，分支 `perf/web-code-split`，基线 `origin/master @ cdefa10`；对应 `docs/refactor/07-web.md` 的 W-b、`07-web-perf.md` §1.3 / §5）
 - **背景**：07-web-perf §1 实测全站只有**一个** 1.57 MB 的 chunk（gzip 493 KB / br 382 KB），其中 `refractor` + `prismjs` + `react-syntax-highlighter` 占了压缩前 ≈998 KB（`Prism` 把全部语言都注册进来）；W-a 上了预压缩后弱网 FCP 从 9.4s 降到 3.9s，**剩下的瓶颈就是这一个 chunk 的下载与解析执行**（主线程脚本耗时 1.0–3.3s）。另外 QA 发现 `check:web` 的 outDir 固定为 `/tmp/pi-bot-web-check`：同机两个任务同时跑时后启动的会把前一个产物删掉，验收途中的实例静态资源被清空、响应半截。
 - **决定**：
   1. **代码高亮改 `PrismLight` + 固定语言集**（`web/src/lib/codeLanguages.ts`）：只注册 12 门（typescript / tsx / jsx / json / bash / python / yaml / markdown / diff / sql / go / rust；`js` / `css` / `html` / `xml` 由 `refractor/core` 自带）。补一张别名表（`sh` / `zsh` / `shell` / `console` / `py` / `yml` / `md` / `patch` / `golang` / `rs`）。**未注册的语言走显式纯文本分支**（`resolveCodeLanguage()` 返回 `null` → 渲染 `<pre><code>`），不把未知语言丢给 refractor 抛 `Unknown language` 再由 `react-syntax-highlighter` 内部 catch 掉——能跑，但是静默且每次渲染都要抛一次异常，行为也没法被测试钉住。入口 import 走**深路径** `react-syntax-highlighter/dist/esm/prism-light`（包名桶文件 re-export 了 `Light` / `LightAsync` / `PrismAsync*`，会拖进 `lowlight` + `highlight.js`）。
