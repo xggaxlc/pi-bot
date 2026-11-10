@@ -2408,3 +2408,26 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做的部分**：不改 `platform.ts` / `work.ts` / `domain/*` / `live-view.ts` 的方法实现（只给装配处传 `platform`）；不改 HTTP 形状、CLI、`bot.yaml` / `settings.yaml`、SQLite 表结构、前端 props；不把 `parseJsonBody` 改成 `http.ts` 里更"现代"的实现；不顺手删 `Platform` 上那 ~30 个 D48 shim。
 - **回滚**：revert 对应 PR 的单个 commit，路由回到 `server.ts`、新模块删除。**无数据、无配置、无迁移**，三步互相独立（Step 2/3 的 base 是前一步的分支，前一步合并后 GitHub 自动 retarget 到 master）。
 - **遗留**：`server.ts` 仍是装配文件（bootstrap 与 system 段 100 行左右还在里面），若以后 `system` 段继续长（升级、诊断），可以再单开一个 `routes/system.ts`，但那要和 `serve()`/`onError` 的位置一起想清楚，不在本单范围。
+
+### D130. `finish_task` 在 worker 会话里也能宣布：候选判定从「dm」放宽到「这条任务的 dm ∪ 它的 worker 会话」
+
+- **日期**：2026-11-10
+- **现象**（豆见团队实测）：Bot 用 `continue_in_background` 把工作转后台，在后台现场做完后调 `finish_task` 收口，**连续被拒两次**——一次「当前没有等你宣布的后台任务。普通任务在这一轮结束时自动回执…」、一次「任务 #x 不是这个会话里等你宣布的后台任务。」任务只能干挂到墙钟超时（180 分钟），发起方拿到的是「（执行方没有产出文本结果）」。
+- **根因：会话判定写窄了，不是 conversation 串号。**
+  - `WorkService.finishTask` 的候选过滤（master `src/runtime/work.ts:1485-1491`）只认 `task.conversationId === input.conversationId`。`conversationId` 是**执行方的 dm**（D1：一个 Bot 一个 DM），不是「工作发生在哪」。
+  - `bot-comm.ts` 的 `finish_task` 把**当前会话**传下去：`conversationId: conversationKey(api.conversationId)`（master `src/plugins/bot-comm.ts:362`）。
+  - `continue_in_background` 之后，执行方的工具调用发生在 **worker 会话**里（`task.workerConversationId`，这行正是 `continue_in_background` 写上去的）。两个 id 永不相等 → 只要在 worker 里收口就必被拒。dm 里调是好的，所以不是「两个任务共用 conversation_id 串号」：一个 Bot 只有一个 dm，所有派给它的任务共享同一个 `conversationId` 是 D1 的正常形态，身份是 `taskId` 而不是会话。
+- **决定：候选过滤改成「传入会话是这条任务的 dm **或** 它的 worker 会话」**（`src/runtime/work.ts:1483-1489`）：
+
+  ```js
+  (task.conversationId === input.conversationId || task.workerConversationId === input.conversationId)
+  && Boolean(task.workerConversationId)
+  && !task.announcedStatus
+  ```
+
+  保持不动的三条语义：① `taskId` 优先；② 无 `taskId` 且有多个候选 → 仍然报错并列出候选，**不猜**（worker 会话这条路径上也一样，见测试第 3 条）；③ 只有 live（`queued`/`running`）+ 已有 worker + 未宣布的行才是候选。`announceTask`（D54）、assignment 的 `report` 路径、`MAX_BACKGROUND_ROUNDS` 一律没动。
+- **放宽边界：只到 `task.conversationId ∪ task.workerConversationId`，不是「任何会话都能宣布任何任务」。** 测试里钉住三条反例，一律拒绝且不写行：另一个 Bot 的 DM（含**发起方自己的 DM**——派活不等于可以替执行方宣布）、同一个 Bot **另一个任务**的 worker 会话、以及上面两种的组合。`executionConversationId()` 这个 helper 在这里也不能用：候选都要求有 worker，它会只返回 worker，把 dm 路径一起弄坏。
+- **为什么不用 `driverTask`（顺带核实）**：`taskDriver`（`work.ts:397`）这张内存表只被两处登记——`assignment.ts:137` 登记 **dm**，`self_run.run`（`work.ts:173`）登记 **self-run 的 worker**；而 `app.assignment` 任务经 `continue_in_background`（`bot-comm.ts:231` → `createTaskWorkerConversation`）创建的 worker **完全不登记**。临时探针实测（`.mts`，未进 git）：dm 走完 `continue_in_background` 之后 `driverTask(dm) = probe-1`、`driverTask(worker) = undefined`。再加上它是内存态（重启即空，而这个 bug 的前提恰恰是 durable 行还在、会话还在）且每个会话只有单槽（D36 / D115 已写明「会话 id 不是身份」），所以用 db 双条件，不用它。
+- **错误文案**：两条「找不到候选」的消息各补一句合法会话说明（`不是这个会话里等你宣布的后台任务。能宣布的会话只有两种：这个 Bot 的 DM，或该任务的 worker 会话。` / `…（这类宣布只在这个 Bot 的 DM 或该任务的 worker 会话里有效。）`），免得模型继续在错误的会话里重试。现有断言一条没删也一条没改——`test/finish-task.test.ts` 的 `/没有等你宣布的后台任务/`、`test/runtime-hardening.test.ts:247` 的 `/不是这个会话里等你宣布的后台任务/` 仍然匹配（只加了后半句）。`finish_task` 的 tool description 也补了一句「DM 或该任务的 worker 会话都可以调用，别的会话会被拒」。
+- **测试证据**：`test/finish-task.test.ts` 追加 6 例（worker 会话宣布成功 / worker + `taskId` 只宣布指定那个且够不到别的任务 / worker + 多候选无 `taskId` 仍列候选且一个都不宣布 / dm 路径不变 / 越权反例三条 / 已宣布或已终结仍被拒）。**修前跑出 4 条红**（`actual: true, expected: true` of `notStrictEqual`，消息就是上面那两句拒绝文案），修后 13/13 绿；全量 `npm test`：基线 **694** pass（master `6b0beb7`）→ 改后 **700** pass（+6）。
+- **回滚**：revert 本 PR（三个文件：`src/runtime/work.ts` 的过滤条件 + 文案、`src/plugins/bot-comm.ts` 的一句 description、一个测试文件，加本文件）。无数据、无迁移、无接口变化；回滚后只是「worker 里收口再次被拒」，其它行为不变。
