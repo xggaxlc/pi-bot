@@ -1,7 +1,7 @@
 # Pi-Bot 架构审查与重构方案
 
 > ⚠️ 本文是第一轮重构方案（2026-11-06）。其中「去掉项目概念」「Bot 间消息改 entry」「记忆分层」已落地；
-> 结构与演进路线的第二轮结论（Work 聚合根、执行与前台分离）见 `docs/architecture-roadmap.md`（2026-11-07）。
+> 结构与演进路线的第二轮结论（Work 聚合根、执行与前台分离）见 `docs/archive/architecture-roadmap.md`（2026-11-07）。
 > 两者冲突时以 roadmap 为准。
 
 > ⚠️ 已被 D22/D23/D24 取代：本文是重构前的调研与方案，其中 **Team（团队）/ `TEAM.md` / 团队记忆 / `lead` 权限 / `team.yaml` 插件层** 均已在实现中删除——所有 Bot 平级协作，任意 Bot 可给任意 Bot 派活，记忆只有 `user` / `bot` 两级，设置分层只有 global → bot。下文涉及 team 的段落已就地标注为历史方案。

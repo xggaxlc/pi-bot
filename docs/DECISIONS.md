@@ -317,7 +317,7 @@
   | `settled` / `not_found` | 没有可撤的派发（已跑过，或从没派出去） | 有 reason 时 `已取消：<reason>`，否则 `已取消` | 「已中止」 |
   `already_placed` **仍然**把任务记成 `cancelled`（任务包装确实被中止），但文案不许暗示工作已停。绝不 `Conversation.abort()`：DM 是共享会话，会连带撤掉用户和其他 Bot 的排队输入。
 - **理由**：这两条都不是「实现细节」，而是**语义**：一个决定任务生死判定的窗口，一个决定「取消」这句话说得多准确。写进决策日志，后续重构才有对照。
-- **影响**：`src/runtime/platform.ts`（`reconcileBoardTasks` 的守卫与跳过分支）、`src/runtime/assignment.ts`（abort 阶段的 `progress` 保留逻辑）、`test/board-abort-progress.test.ts`（4 条）、`docs/architecture_review.md` §3.3。
+- **影响**：`src/runtime/platform.ts`（`reconcileBoardTasks` 的守卫与跳过分支）、`src/runtime/assignment.ts`（abort 阶段的 `progress` 保留逻辑）、`test/board-abort-progress.test.ts`（4 条）、`docs/archive/architecture_review.md` §3.3。
 
 ### D39. 压缩不是话题边界：主窗口读 `entries()`，只有 `reset` 切话题
 - **日期**：2026-11-07
@@ -354,7 +354,7 @@
 
 ### D40. 工作（Work）是聚合根，执行与前台分离是方向
 - **日期**：2026-11-07
-- **状态**：**方向已定，P0 未开始**（`WorkService` 与 `Work` 类型都还不存在）。评审原文见 `docs/research/arch-review-raw.md`，整理稿见 `docs/architecture-roadmap.md`。
+- **状态**：**方向已定，P0 未开始**（`WorkService` 与 `Work` 类型都还不存在）。评审原文见 `docs/archive/research/arch-review-raw.md`，整理稿见 `docs/archive/architecture-roadmap.md`。
 - **决定**：
   1. **「一段工作」是一个聚合（Work），看板行只是它的投影**，不是第二份状态机。看板今天由 `Platform.assignTask` 与 assignment 的 open/run/report **各自** `upsertTask`，这是双写的根源；以后状态流转只允许 Work 一处决定，看板跟着写。
   2. **`depth` 属于 Work**（D36 已把读取来源挪到看板行，语义上归 Work）：父 Work 的 depth + 1，没有父则 1；改造时保留「终态任务不算数」与「只允许登记者清理」两条约束（D36 补充）。
@@ -365,11 +365,11 @@
   - D3 是当前阶段的产品形状（用户仍在这个 Bot 的对话里看到接单和结果）—— P0 不动它，P1 才把执行挪走。
   - D25 的话题仍是 `pi.reset` 的视图 —— worker 转录是**任务详情**，不是第三种话题；不要把 `/topics` 扩成工作列表。
 - **理由**：今天一条工作由四段隐式协议组成（看板 id、`app.assignment`、`assign:<id>`、`report:<id>`），没有任何类型能回答「谁在执行 / 派发是否还在队列 / worker 会话是哪个 / 深度多少」；M3 要存的「工作子会话 id」无处可放，只能继续给看板加列。所有权树（assignment 属发起方、`background: true`）与执行树（generation 属目标 DM）也不是同一棵，这是「取消/删 Bot 之后还在烧 token」的根因。
-- **影响（计划）**：`src/runtime/platform.ts`（`WorkService` / `ThreadQuery` 抽取）、`src/runtime/assignment.ts`、`src/db.ts`（tasks 表语义）、`docs/architecture-roadmap.md`。**本条不产生代码改动。**
+- **影响（计划）**：`src/runtime/platform.ts`（`WorkService` / `ThreadQuery` 抽取）、`src/runtime/assignment.ts`、`src/db.ts`（tasks 表语义）、`docs/archive/architecture-roadmap.md`。**本条不产生代码改动。**
 
 ### D41. ~~提案：任务回执默认 `write` 而非 `input`~~ 已撤回
 - **日期**：2026-11-07
-- **状态**：**已撤回（2026-11-07，架构师 + Tester 双向确认）**。原提案作废，`report` 保持 `type: 'input'`。决策依据的实测书面版见 `docs/research/d41-report-input-vs-write.md`。
+- **状态**：**已撤回（2026-11-07，架构师 + Tester 双向确认）**。原提案作废，`report` 保持 `type: 'input'`。决策依据的实测书面版见 `docs/archive/research/d41-report-input-vs-write.md`。
 - **原提案**：assignment 的 `report` 阶段把 `submit({ type:'input' })` 改成默认 `type:'write'`，只有显式 `narrate: true` 才补一条 `input`，理由是「每条回执都占发起方一轮，用户对话被回执插队」。
 - **撤回理由（两点，都来自实测）**：
   1. **前提被推翻**：回执**不插队**。`admitSubmission` 里 `whenBusy` 缺省即 `followUp`，忙时进 `pi.inbox` 排队，只在**最终 boundary** 被 place —— 它抢占的是**本轮结束后的下一轮**，不会插进当前轮。
@@ -386,7 +386,7 @@
 
 ### D42. 打断会撤回排队中的派发：关掉看板行、写一条 note，**不重放**
 - **日期**：2026-11-07
-- **背景**：P0-④ 的缺口（架构师第二轮评审，见 `docs/architecture-roadmap.md` §4）。`sendUserMessage(mode:'interrupt')` 调 `conversation.abort(ctx)`，而 abort 撤掉的是该会话**普通所有权范围内所有排队 input** —— 包括本应用的派发 `assign:<taskId>`。被撤掉的派发不会重放：目标 Bot 永不接单，看板行停在 `running`，发起方以为任务在跑；调用方若重派会拿到新 `requestId`，同一份工作可能跑两次。
+- **背景**：P0-④ 的缺口（架构师第二轮评审，见 `docs/archive/architecture-roadmap.md` §4）。`sendUserMessage(mode:'interrupt')` 调 `conversation.abort(ctx)`，而 abort 撤掉的是该会话**普通所有权范围内所有排队 input** —— 包括本应用的派发 `assign:<taskId>`。被撤掉的派发不会重放：目标 Bot 永不接单，看板行停在 `running`，发起方以为任务在跑；调用方若重派会拿到新 `requestId`，同一份工作可能跑两次。
 - **调研结论（底座 API）**：
   1. `Harness.inspect(ctx)` 返回 `{ scheduling, tasks, submissions }`，其中 `submissions` 是「queued + placed 的 submission，按 id 排序」—— **能**枚举排队输入。
   2. `Conversation.abort()` 只返回聚合结果 `'aborted' | 'already_placed' | 'settled'`，**不**告诉你是哪几条被撤。
@@ -443,7 +443,7 @@
 
 ### D45. 全局变更实时化：复用 `/api/events`，注入式发布点 + 前端去抖
 - **日期**：2026-11-07
-- **背景**：Bot 列表、群组、全局设置的变更只对**本页**生效（各 handler 手动 `loadBootstrap()`），别的窗口/设备要手动刷新才看得见。调研结论见 `docs/research/` 之外的对话记录，实施范围以本条为准。
+- **背景**：Bot 列表、群组、全局设置的变更只对**本页**生效（各 handler 手动 `loadBootstrap()`），别的窗口/设备要手动刷新才看得见。调研结论见 `docs/archive/research/` 之外的对话记录，实施范围以本条为准。
 - **现状事实（实施前实测）**：`/api/events` **不带 `conversationId` 也是一条完整的全局流** —— `server.ts` 对每个连接都 `platform.events.subscribe(...)`，只过滤 `entry` 与可选 `botId`；带 `conversationId` 时另外先发一条 `snapshot` 并订阅该会话的 entries/live。也就是说：**传输层本来就能用，缺的只是"没有事件可发"**（建 Bot / 建群组 / 改设置时 bus 上一条事件都没有）。
 - **决定**：
   1. **不新增 endpoint、不加第二条连接**：全局事件走同一条 `/api/events`，事件名 `global`，载荷 `{ what: 'bots' | 'groups' | 'settings', revision: number }`。`revision` 单调自增，只用于让客户端区分两次刷新，服务端不比较。
@@ -2271,7 +2271,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **显示**：用 `model.id` 里**最后一个 `/` 之前**的部分做后缀 —— `cpa/grok-4.7` → `Grok 4.7（cpa）`，`grok/grok-4.7` → `Grok 4.7（grok）`；多级 id 保留整段前缀（`a/b/model` → `a/b`）；**没有 `/` 就不显示括号**。
 - **为什么不补 `provider` 字段**：用户那份数据里两条的 `provider` 都是 `magpie-local`（中转站的 provider 名），补了等于没补；能区分的只有 id 前缀。
 - **顺带修潜伏的数据 bug**：选择器的 key 与选中判断原本只用 `model.id`。两个 provider 声明**同一个裸 id** 时，点第二个会静默存成第一个的 `{provider, modelId}`（错的 baseUrl/apiKey，用户只看到 401）。现在身份统一为 `(provider, id)`（`modelKey()`），`key`、`isSelected`、展开态、`handleSelectModel*` 全走这个 key。
-- **测试**：`modelKey` / `modelPathPrefix` / `modelLabel` 的纯函数用例覆盖无 `/`、多级、首字符 `/`、结尾 `/`、空串；源码断言 `key={key}`、`modelKey({provider: activeBot.model.provider, …})`、`find(m => m.id === …)` 已消失。真浏览器（jp-arm + CDP）实测：下拉显示 `Grok 4.7（cpa）` / `Grok 4.7（grok）`，点后者 `bot.yaml` 存 `{provider:'grok', modelId:'grok/grok-4.7'}`。
+- **测试**：`modelKey` / `modelPathPrefix` / `modelLabel` 的纯函数用例覆盖无 `/`、多级、首字符 `/`、结尾 `/`、空串；源码断言 `key={key}`、`modelKey({provider: activeBot.model.provider, …})`、`find(m => m.id === …)` 已消失。真浏览器（开发机 + CDP）实测：下拉显示 `Grok 4.7（cpa）` / `Grok 4.7（grok）`，点后者 `bot.yaml` 存 `{provider:'grok', modelId:'grok/grok-4.7'}`。
 
 #### C3 定时任务的「静默」：空正文 / `[SILENT]` 就不投递
 
@@ -2302,7 +2302,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 - **日期**：2026-11-09
 - **现象**：「任务执行」弹窗的 Spec（执行目标）区有「展开查看完整目标 ∨」，点下去只有按钮文字变成「收起目标说明」，正文高度一动不动。
-- **实测（真浏览器，CDP 量，先证伪再改）**：jp-arm `/usr/bin/google-chrome` headless，打开 3233 上的真实例、点侧边栏 SpecCaller、点任务卡 `tmw9fszw02ut`（spec 586 字符，含代码块）：
+- **实测（真浏览器，CDP 量，先证伪再改）**：开发机 `/usr/bin/google-chrome` headless，打开 3233 上的真实例、点侧边栏 SpecCaller、点任务卡 `tmw9fszw02ut`（spec 586 字符，含代码块）：
   - 收起态：外层盒子 `height 541.3px`、`scrollHeight 541`、`clientHeight 541`（**没有裁掉任何东西**）、`computed display: flow-root`、`-webkit-line-clamp: 6`、`max-height: none`。
   - 点「展开查看完整目标」后：`height 541.3px`、`-webkit-line-clamp: none`。**差值 0px**。
   - 也就是说 Tailwind 的 `.line-clamp-6 { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:6 }` 规则确实匹配上了元素（`document.styleSheets` 里能查到、无更高优先级覆盖），但主体是 Markdown 渲染的**块级**内容（`div.prose` / `p` / `pre`），`-webkit-line-clamp` 只数**行盒**：Chromium 把这种盒子 blockify 成 `flow-root`，钳位彻底失效。病根不是"参数调小了"，是这条 CSS 在这个 DOM 结构下**永远不会生效**。
@@ -2364,7 +2364,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - 前端（`test/update-badge.test.ts` 18 例）：有更新→显示 / 无更新→不显示 / 带 `error`→不显示（含 `hasUpdate:true` 但带 error）/ `null`/`undefined`/脏值→不显示；`shouldPollUpdate` 首次该查、`hidden` 不查、未到 TTL 不查、到点该查、TTL 可覆盖、`NaN`/`Infinity` 当没查过；源码级接线（角标在版本号按钮内 → 同一个 `onOpenSettings('about')`；组件与侧栏都不碰 upgrade；轮询只在可见时、`visibilitychange` 补齐、catch 里不改状态不弹错；关于页只有按钮那一处 `force`；设置弹窗打开时必须尊重 `initialTab`）。
   - **反向验证（真跑）**：把 `get()` 的缓存判断短路成 `false`（等于每次都 `check()`）→ 用例 ① 红（13 例里 6 红）；把 `errorTtlMs` 用成 `ttlMs` → 用例 ⑤ 红（13 例里 2 红）。还原后 30 例全绿。
   - **真实例实测（端口 3235，独立数据 `/home/ubuntu/pi-bot-wt-data/update-badge`，cwd 是 worktree，`git fetch` 真的跑）**：冷启动第一次 `0.735s`（`git rev-parse`+`fetch`+`log`），紧接着第二次 `0.001331s`（缓存），`?force=1` `0.654s`，`?refresh=1` `0.656s`，之后普通请求 `0.001149s`。**冷/热差 ≈ 550 倍**。
-  - **真浏览器（jp-arm `/usr/bin/google-chrome` headless + CDP，用 `Fetch.fulfillRequest` 伪造接口响应）**：`hasUpdate:true` → 角标出现（6×6、`rgb(245,158,11)`、位于版本号按钮内）、点击后设置弹窗落在「关于」且出现「检查更新 / 发现可升级的新版本 / 落后远程 master 3 个提交」；`hasUpdate:false`、带 `error`、网络层直接失败三种情况角标都不出现，页面里也没有「已是最新」这类噪音文案；点关于页「检查更新」发出的请求是 `?force=1`；全程 0 次 alert/confirm。
+  - **真浏览器（开发机 `/usr/bin/google-chrome` headless + CDP，用 `Fetch.fulfillRequest` 伪造接口响应）**：`hasUpdate:true` → 角标出现（6×6、`rgb(245,158,11)`、位于版本号按钮内）、点击后设置弹窗落在「关于」且出现「检查更新 / 发现可升级的新版本 / 落后远程 master 3 个提交」；`hasUpdate:false`、带 `error`、网络层直接失败三种情况角标都不出现，页面里也没有「已是最新」这类噪音文案；点关于页「检查更新」发出的请求是 `?force=1`；全程 0 次 alert/confirm。
   - 门禁：`npm run typecheck`、`cd web && npx tsc --noEmit`、`npm test`（678 pass，基线 647，+31 新用例）、`vite build --outDir /tmp/update-badge-build --emptyOutDir`。
 - **别的调用方**：`/api/system/update-status` 只有前端两处在用（关于页首次加载 + 角标轮询），没有脚本/第三方依赖「无缓存」语义；CLI 的 `pi-bot update` 走 `src/cli/index.ts` 直接 `checkUpdate()`，不经过这个路由，因此不受影响（每次都真查）。升级入口 `POST /api/system/upgrade` 与缓存无关。
 - **回滚**：revert 本 PR，回到「每次请求都 `checkUpdate()`」＋「无角标」；`SettingsModal`/`App` 的 tab 修复一并回退（回退后版本号按钮又会打开通用 tab）。缓存只在内存里，没有需要清理的落盘状态。
@@ -2408,7 +2408,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **验证**：
   - 纯函数单测 `test/compaction-hint.test.ts` 16 例：`running` + 非阻塞 → 返回该压缩（**修复前跑出红：`actual: undefined, expected: {trigger:'threshold',blocking:false}`**）；`blocking` 优先（含「数组里同时有阻塞与非阻塞」）；idle 非阻塞照旧；空数组 / `undefined` / `null` → `undefined`；文案表（含「idle 非阻塞只按 trigger：threshold/overflow 文案逐字对齐 `origin/master`」与「idle 不含『后台』、`{}` 与 `running:false` 等价」）+「失败压过一切」；源码接线断言（`ChatMessageList.tsx` 里不再有 `liveState?.running ? undefined : compactions[0]`，且确实调用了两个纯函数、`failed` 传进去了）。
   - 全量 `npm test`：基线 678 pass → 改后 694 pass（+16）。
-  - 真浏览器（jp-arm `/usr/bin/google-chrome` headless + CDP，`Fetch.fulfillRequest` 在 Response 阶段改写 `/api/threads/<cid>` 的 live payload、`Network.setBlockedURLs(['*/api/events*'])` 断掉真实 SSE）：① `running:true` + 非阻塞压缩 → 「后台正在压缩上下文（不影响本轮回复）…」与「正在生成回复…」**同屏**（几何：两条上下堆叠、16px 间距、不重叠、都在滚动区内，提示条文本未 truncate）；② `running:true` + `blocking:true` → 只有「上下文达到阈值，正在压缩…」，运行气泡照旧不画（行为与修复前一致）；③ `running:false` + 非阻塞 `threshold` → 只出现「上下文达到阈值，正在压缩…」（**不出**「后台…」、**不出**「正在生成回复…」）—— 钉住 idle 文案与 `origin/master` 一致。截图 `/home/ubuntu/compress-hint-shots/1-running-background-compaction.png`、`.../2-blocking-compaction.png`、`.../4-idle-background-compaction.png`（另有一张 430px 窄屏 `3-narrow-430px-running-background.png`：文案仍未截断）。
+  - 真浏览器（开发机 `/usr/bin/google-chrome` headless + CDP，`Fetch.fulfillRequest` 在 Response 阶段改写 `/api/threads/<cid>` 的 live payload、`Network.setBlockedURLs(['*/api/events*'])` 断掉真实 SSE）：① `running:true` + 非阻塞压缩 → 「后台正在压缩上下文（不影响本轮回复）…」与「正在生成回复…」**同屏**（几何：两条上下堆叠、16px 间距、不重叠、都在滚动区内，提示条文本未 truncate）；② `running:true` + `blocking:true` → 只有「上下文达到阈值，正在压缩…」，运行气泡照旧不画（行为与修复前一致）；③ `running:false` + 非阻塞 `threshold` → 只出现「上下文达到阈值，正在压缩…」（**不出**「后台…」、**不出**「正在生成回复…」）—— 钉住 idle 文案与 `origin/master` 一致。截图留在开发机本地、不入库：`1-running-background-compaction.png`、`2-blocking-compaction.png`、`4-idle-background-compaction.png`（另有一张 430px 窄屏 `3-narrow-430px-running-background.png`：文案仍未截断）。
   - 门禁：`npm run typecheck`、`cd web && npx tsc --noEmit`、`npm test`、`cd web && npx vite build --outDir /tmp/pi-bot-web-compress-hint --emptyOutDir`。
 - **没做的一条（TODO）**：报告 §6(2)「中止 ≠ 失败」的回归测试（`test/compaction-abort.test.ts` + 挂住 summarize 的 scripted provider）。复用 `test/fixtures/dialog-race-child.mts` 不便宜：那个 644 行的夹具按「请求里的第一条 user 消息」路由回复、没有压缩分流，而新场景还需要配 compaction 策略、把上下文撑过阈值、单独挂住 summarize，再分 4 个场景（后台压缩 + abort / 阻塞压缩 + abort / manual + abort / manual 无 run + abort）才能钉住 §3 的结论。评估超过 1 小时，本次只记录 TODO：**这些结论目前只有 QA 报告里的实测快照作证，没有回归测试**；等有人动 abort 层或 durable 的 summarize 生命周期时补。
 - **回滚**：revert 本 PR 即可（纯前端 + 测试 + 本文件，无数据、无迁移、无接口变化）。回滚后回到「running 期间隐藏非阻塞压缩提示」，压缩本身的行为不受任何影响（本次没有改后端）。

@@ -8,7 +8,7 @@
 2. **#4 上下文用量圆环**（用户要求提前，改动小、可见）
 3. 设置接线（schema → API → tab UI → 压缩简化 → 模型收敛）
 4. ✅ 已完成的清理项：原「team 删除 P1–P5」——team 概念已整体删除（后端 + 前端，见 `DECISIONS.md` D22–D24）
-5. **架构 P0-① Work 聚合**（`docs/architecture-roadmap.md` §4；阻塞 P1，先做）
+5. **架构 P0-① Work 聚合**（`docs/archive/architecture-roadmap.md` §4；阻塞 P1，先做）
 6. **记忆增强（按 Hermes 对齐）+ Bot 间通信的记忆核查**（见下文两节）
    - 排在 P0-① 之后：等 Tester `#tmw5ufpgnskr` 的实测数据，且改动落在 `sendUserMessage` / `refreshMemory` 原位 —— 趁 P0-②「拆 `Platform`」**之前**做，比拆完再回头改新结构少改一遍。
 7. **Bot 模板系统**（见下文，3–4 天）：纯产品功能，不阻塞架构演进，所以排在 Work 聚合之后；排在记忆增强之后是因为记忆那条更短、且实测数据快回来了（模板是自包含的 UI 活，随时可插）。
@@ -99,7 +99,7 @@
   - 提炼内容：任务结论 + 踩过的坑 + 关键文件路径；限制字数，避免记忆膨胀。
   - 存储：`~/.pi-bot/bots/<id>/memory/`，走现有 memory store；写入后按需刷新快照（注意快照是冻结的，下一次 reset/压缩才进 prompt）。
   - 去重：同一主题的旧记忆要合并/覆盖，不能每次任务追加一条。
-- 相关代码：`src/memory/distill.ts`、`src/memory/store.ts`、`src/runtime/assignment.ts`、`src/runtime/platform.ts`、`test/memory-distill.test.ts`、`docs/memory_design.md`
+- 相关代码：`src/memory/distill.ts`、`src/memory/store.ts`、`src/runtime/assignment.ts`、`src/runtime/platform.ts`、`test/memory-distill.test.ts`、`docs/archive/memory_design.md`
 - **设计参考**：先读 `NousResearch/hermes-agent` 的记忆机制（何时写、写什么、如何防膨胀、何时生效），按其思路设计，
   **不要做成每次追加一条**。架构师已出调研报告（任务 report 后短调用、只写 bot 作用域、同主题 replace、无工具调用跳过、不重冻快照）。
 - 状态：`已完成`（D61 + D64，`app.memory.distill`：任务 `report` 成功收尾后异步无工具短调用；0 实质工具/失败任务/Bot 已主动写 `memory`/`autoReview=off` 前置跳过；只写 `bot` 作用域；默认配额提至 `bot: 4500 / user: 2500`，同主题单条 `replace` 合并、同模块多条 `archive_to_topic` 自动下沉至 L3 `topics/*.md`（`<!-- topics -->` 零配额索引）、≥80% 容量禁 `add`、拦截交付流水账，配套侧边栏 `MemoryManagerModal` 可视化管理与回滚）
@@ -124,7 +124,7 @@
 
 ## 架构路线（来自 2026-11-07 第二轮评审）
 
-来源：`docs/research/arch-review-raw.md`（原文）→ `docs/architecture-roadmap.md`（整理稿）→ `DECISIONS.md` D40 / D41。
+来源：`docs/archive/research/arch-review-raw.md`（原文）→ `docs/archive/architecture-roadmap.md`（整理稿）→ `DECISIONS.md` D40 / D41。
 **P0 里 ②启动对账（`72dbf95`）、③取消（`afffef0`）已落地；①④⑤ 见下。**
 
 ### P0（剩下两项，2–4 天）
@@ -179,7 +179,7 @@
 
 ## 记忆增强（按 Hermes 对齐）— 待做（2026-11-07）
 
-> 用户 2026-11-07：「记忆那块按 hermes 增强」。依据：`docs/research/arch-review-raw.md` §3.2、`docs/memory_design.md`、D23（user 记忆全 Bot 共享）/ D37（派活前重冻）/ D43（chunks 每会话 2000）。
+> 用户 2026-11-07：「记忆那块按 hermes 增强」。依据：`docs/archive/research/arch-review-raw.md` §3.2、`docs/archive/memory_design.md`、D23（user 记忆全 Bot 共享）/ D37（派活前重冻）/ D43（chunks 每会话 2000）。
 > **实测已回（Tester `#tmw5ufpgnskr`，2026-11-07，live 只读）**：架构师 `MEMORY.md` **0 字节 / `memory_events` 0 次**（四个 Bot 都有 memory 工具，它一次没调）；dev **13.6 小时**无新记忆（现存 8 条都是早期写的）；读取**完全无审计**；上下文层只剩 **8/127** 个任务可见、检索层跨压缩无损（这两条是设计代价，**不改**）。a、b 已有结论，见下。
 
 | | Hermes | 我们已有 | 差距 |
@@ -330,13 +330,16 @@
 
 ## 运维现状（重要）
 
-- **live 实例**：`~/pi-bot-live`（commit `89659f9`），端口 **3210**，数据 `~/.pi-bot`。
-- **开发工作区**：`~/pi-bot`（本仓库），改动完成并 push 后，需要在 live 目录 `git pull` + `npm run build:web` + 重启才能生效。
-- 教训：**未提交的半成品代码曾把 live 打挂**（`platform.ts` 用了不存在的 `harness.submissionByRequest`）。今后：改动先在本地 `npm run typecheck` 通过再提交；live 只从已提交的 commit 启动。
+具体部署（代码目录、数据目录、端口、服务名、升级方式、自动重启）见仓库根 `AGENTS.local.md`（不入库，模板 `AGENTS.local.example.md`）。通用规则：
+
+- 生产目录只读，必须 `git status` 干净；开发在独立工作区进行，禁止在生产目录改代码、跑 `build:web` 或重启服务。
+- 改动先在本地 `npm run check`（至少 `typecheck` + `check:web`）通过再提交。验证构建用 `check:web`，不要拿 `npm run build:web` 当检查。生产只从已发布的提交启动。
+- **Agent 不得自行升级或重启生产**；升级由运维者按 `AGENTS.local.md` 执行。
+- 教训：**未提交的半成品代码曾把运行中的实例打挂**（`platform.ts` 用了不存在的 `harness.submissionByRequest`）。
 
 ## 看板 TODO / DOING / DONE + `waitingOn`（**暂缓**，用户 2026-11-07 决定先不做）
 - 想法：看板行从现在的 `queued/running/completed/failed/cancelled/timeout` 收敛成三态，并给"在等谁"一个显式字段。
-- 为什么缓：现行状态机已经够用（D48 把行写入收口到 Work，状态语义在 `docs/architecture-roadmap.md` 有记录），
+- 为什么缓：现行状态机已经够用（D48 把行写入收口到 Work，状态语义在 `docs/archive/architecture-roadmap.md` 有记录），
   改三态会牵动前端看板、`reconcileBoardTasks` 和全部转移方法，收益是"好看一点"。等有真实需求（例如面板要显示阻塞原因）再动。
 
 ## 压缩分隔线刷新后看不见（优先级低，未做）

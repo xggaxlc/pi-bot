@@ -1,5 +1,5 @@
 > **归档说明**：2026-11-07 架构师产出的「第二轮架构评审」原文，2026-11-07 原样入库到 `docs/research/`，
-> 供 `docs/DECISIONS.md` D40 与 `docs/architecture-roadmap.md` 引用；**正文未做任何修改**。
+> 供 `docs/DECISIONS.md` D40 与 `docs/archive/architecture-roadmap.md` 引用；**正文未做任何修改**。
 
 这个项目架构上最大的三个问题是：执行和对话绑在同一个 DM 上，但所有权树和执行树不是同一棵；看板和 harness 双写且不对账，`platform.ts` 因此膨胀成唯一编排点；「一段工作」没有聚合根，话题（D25）被拿去充当工作边界。最该做的三件事：先立 Work 聚合并把派活策略从 DM 文档上拿开；把 `platform.ts` 拆成组合根；再按 D4 / PRD §14.4 把执行挪进 task 拥有的后台会话，DM 只留确认和结果。
 

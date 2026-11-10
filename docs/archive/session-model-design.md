@@ -1,6 +1,6 @@
 # Bot 会话模型设计（session / bot 间消息）
 
-> ⚠️ 本文是早期调研稿。**权威文档已迁移到 [prd-bot-messaging.md](prd-bot-messaging.md)**（PRD）与 [DECISIONS.md](DECISIONS.md)（决策日志）。
+> ⚠️ 本文是早期调研稿。**权威文档已迁移到 [prd-bot-messaging.md](../prd-bot-messaging.md)**（PRD）与 [DECISIONS.md](../DECISIONS.md)（决策日志）。
 > 与 PRD 冲突时**以 PRD 为准**。本文保留作为调研过程与取舍记录。
 
 > 目标：每个 Bot 只有一个 **active chat session**（点开 Bot 看到的那个）；「新话题」= 新开一个 session 并成为 active；Bot 之间发消息在双方窗口都可见可点开。

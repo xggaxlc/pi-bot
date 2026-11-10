@@ -14,9 +14,9 @@
 
 - **Bot 是一等公民**：每个 Bot 拥有独立的人设（SOUL）、记忆、技能、模型配置与主会话，可分组管理、置顶、未读提醒。
 - **任务委派与看板**：`assign_task` 把任务连同上下文派给另一个 Bot，主会话立刻返回、不阻塞；任务在看板上流转，可补话、打断、中止。
-- **后台子 Agent**：耗时工作通过 `continue_in_background` 转入该任务专属的后台会话执行，前台只留一句说明；完成后自动回执，结论仍由委派方验收。
-- **并行 Worker**：同一任务可同时拥有多个后台执行者（例如双审），补话与叫停可精确指定是哪一个。
-- **可靠回执**：轮次号原子领取，丢失的完成事件会被审计发现并补发，不会出现「子任务干完了却一直显示进行中」。
+- **私有分身**：耗时工作用 `spawn_subagent` 转到当前 Bot 的私有分身里做，前台只留一句说明；跑完自动回投父会话。
+- **工单会话**：`assign_task` 在独立工单会话里执行，不占用对方主会话；补话与中止都打在这张工单上。一个工单只有一个执行会话，并行的是私有分身，不是多个 worker。
+- **可靠回执**：工单跑完由执行方把结果报回派单方，不靠人工宣布完成。
 
 ### 持久化运行时
 
@@ -66,7 +66,7 @@
 ```
 pi-bot/                               # 核心源码仓
 ├── public/                           # Web 静态产物目录（由 npm run build:web 生成，不入库）
-├── web/                              # 前端源码（React 19 + Vite + Tailwind + Radix UI）
+├── web/                              # 前端源码（React 18 + Vite + Tailwind + Radix UI）
 │   ├── src/components/               # 聊天视窗、任务看板、侧边栏、检查器、统一设置面板
 │   │   └── settings/                 # 模型厂商、远程机器、MCP服务、通用、安全、上下文等
 │   └── src/lib/                      # API 客户端、模型思考深度映射、Bot 图标库
@@ -194,14 +194,14 @@ pi-bot restart                        # 重启服务进程
 | `npm run typecheck` | 后端类型检查 | 覆盖 `src/` 与测试代码，**不覆盖 `web/`** |
 | `npm run check:web` | 前端类型检查 + 构建验证 | web typecheck + vite build 到 `/tmp/pi-bot-web-check`，不写 `public/` |
 | `npm run check` | 本地全量门禁 | `typecheck` + `check:web` + `test`；本地 pre-push 只跑 `check:web` |
-| `npm run build:web` | 前端生产构建 | 编译产物写入 `public/`，热更新 Live 实例刷新即生效 |
+| `npm run build:web` | 前端生产构建 | 编译产物写入 `public/`。只用于首次部署和发布链路；验证构建用 `npm run check:web`，不要拿 `build:web` 当检查（会清空 `public/`） |
 | `gh release create vX.Y.Z` | 发布 GitHub Release | 打 tag 后必须同步创建 Release，仓库 Releases 页是用户直接查看的入口 |
 
 ---
 
 ## 🧪 持续集成（CI）
 
-`.github/workflows/ci.yml` 在**每个 PR 与 master push** 上运行，runner 为 `ubuntu-latest`（x86_64，正好补 arm64 开发机的架构盲区），Node 24，一次约 7 分钟：
+`.github/workflows/ci.yml` 在**每个 PR 与 master push** 上运行，runner 为 `ubuntu-latest`（x86_64，补非 x86_64 开发机的架构盲区），Node 24，一次约 7 分钟：
 
 ```bash
 npm ci                     # 根依赖
@@ -213,7 +213,7 @@ npm test                   # 全量测试（自带 PI_BOT_TEST 数据隔离）
 
 check 名为 `typecheck-and-test`。
 
-本地等价门禁：`npm run check`（= `typecheck` + `check:web` + `test`）。想把 `check:web` 挂到 push 前：在仓库里 `git config core.hooksPath .githooks`（钩子失败即阻断 push，用法见 `docs/dev-workflow.md` §2.1）。
+本地等价门禁：`npm run check`（= `typecheck` + `check:web` + `test`）。想把 `check:web` 挂到 push 前：在仓库里 `git config core.hooksPath .githooks`（钩子失败即阻断 push，用法见 `docs/ops/dev-workflow.md` §2.1）。
 
 > ⚠️ **限制**：GitHub Free 计划的**私有仓库不支持分支保护 / ruleset**（API 返回 403）。在升级 GitHub Pro 或仓库转公开之前，CI 状态不具强制力，合并前需人工确认其为绿。
 
@@ -221,7 +221,7 @@ check 名为 `typecheck-and-test`。
 
 ## 🔒 安全与隔离规范
 
-1. **生产实例与开发环境物理隔离**：生产实例运行于独立代码目录（如 `~/pi-bot`），端口 `3210`，Linux 下由 systemd 用户级 `pi-bot.service` 托管（macOS 下为 launchd `com.pibot.live`），数据目录 `~/.pi-bot`。**生产目录只读**：日常开发在独立机器/工作区进行（当前为开发机的 `~/pi-bot-dev`，见 `docs/dev-workflow.md`），禁止在生产目录改代码、跑构建或启动服务；发布只走 `pi-bot update`（ff-only 拉取 → typecheck → build:web → 重启 → `/health` 探活 30s）。
+1. **生产实例与开发环境物理隔离**：生产代码目录、数据目录、端口与进程托管见仓库根 `AGENTS.local.md`（不入库；模板 `AGENTS.local.example.md`）。**生产目录只读**：日常开发在独立工作区进行（见 `docs/ops/dev-workflow.md`），禁止在生产目录改代码、跑构建或启动服务。发布由运维者按 `AGENTS.local.md` 执行（`pi-bot update`：ff-only 拉取 → typecheck → `build:web` → 重启 → `/health` 探活）；Agent 不得自行升级或重启生产。开发时的构建验证用 `npm run check:web`，不要拿 `npm run build:web` 当检查。
 2. **最高安全红线 5（真实主机保护）**：开发与自动化测试严禁向用户 `~/.ssh/config` 中的真实生产主机发起未授权网络连接，研发与测试一律采用本地纯 Mock 夹具。
 3. **远端沙箱越权拦截**：专用远程工具（`remote_*`）执行路径被物理锁死在配置的 `cwd` 目录之下，任何绝对或相对越界访问直接抛错阻断。
 4. **密钥防泄漏与脱敏**：私钥明文绝不写入配置、绝不注入模型提示词；所有 SSH 错误回显与日志均自动清洗物理文件路径。

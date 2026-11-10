@@ -50,7 +50,7 @@
 | # | 问题 | 证据 |
 |---|---|---|
 | M1 | 自写发现逻辑与上游 `pi-coding-agent` 的 `loadSkills` 并存，frontmatter 字段不一致（本项目 `hidden`，上游 `disable-model-invocation`） | domain/skills.ts:81-95；pi-coding-agent dist/core/skills.d.ts |
-| M2 | 技能的设计说明散在 D32/D33/D34 与 memory_design.md（“L4 层”）里 | 见 06 |
+| M2 | 技能的设计说明散在 D32/D33/D34 与 `docs/archive/memory_design.md`（“L4 层”）里 | 见 06 |
 
 ---
 
@@ -105,7 +105,7 @@
 
 - **校验键**：根目录 `mtimeMs:size` + 根目录下每个条目 `SKILL.md` 的 `mtimeMs:size`（`statSync`，不 `readFile`，不解析 YAML）；命中时只做一次 `readdir` + 每条目一次 `stat`。新增 / 删除技能目录、目录里新建 `SKILL.md`、改 `SKILL.md`、根目录消失，都会让键变化。
 - **不做**：索引冻结（K-f）、frontmatter 字段兼容（K-c）、`skill_save`（K-d）、提示词文本改动。
-- **基准**：`scripts/bench-skills.ts`（`npx tsx scripts/bench-skills.ts`，在 /tmp 造 80 个技能，只读不写仓库）。jp-arm 本地口径、非生产规模：`hot` p50 0.74 ms / p99 0.88 ms，`baseline`（合入前的 `discoverSkills`）p50 7.33 ms / p99 11.80 ms，`cold` 与 baseline 相当。
+- **基准**：`scripts/bench-skills.ts`（`npx tsx scripts/bench-skills.ts`，在 /tmp 造 80 个技能，只读不写仓库）。开发机本地口径、非生产规模：`hot` p50 0.74 ms / p99 0.88 ms，`baseline`（合入前的 `discoverSkills`）p50 7.33 ms / p99 11.80 ms，`cold` 与 baseline 相当。
 - **测试**：`test/skills-cache.test.ts`（命中不 `readFile`、改描述失效、增删目录失效、私有根重名胜出）。
 
 K-b ~ K-g 未开始。

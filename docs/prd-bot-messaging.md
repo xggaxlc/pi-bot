@@ -1,7 +1,7 @@
 # PRD：Bot 间消息与工作会话模型
 
 > 状态：草案 v2（已按 Dev review 修订，见 §14 修订记录）
-> 相关文档：`docs/session-model-design.md`（早期调研，部分结论已被本文取代）
+> 相关文档：`docs/archive/session-model-design.md`（早期调研，部分结论已被本文取代）
 > 关联提交：`c732a9e`（结构化 entry 第一批）、M1 任务改造
 > ⚠️ 2026-11-10 D131：§7、§8、§14.4、§14.4.1 描述的是协作 v2 之前的生命周期（DM 直跑、`continue_in_background`、`finish_task`、`awaiting`）。这几节的现行事实来源是 [`docs/bot-collaboration-v2.md`](bot-collaboration-v2.md)。下面保留原文，不静默删除。其余章节仍以本文为准。
 

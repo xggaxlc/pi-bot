@@ -79,7 +79,7 @@ flowchart LR
 | # | 问题 | 证据 |
 |---|---|---|
 | M1 | 记忆相关逻辑分散在 4 处：`memory/store.ts`、`memory/distill.ts`（857 行）、`plugins/memory.ts`、`platform.ts`（`searchMemory/sessionRead/refreshMemory/saveUserProfile`） | 【事实】 |
-| M2 | 三份文档（`memory-system.md` / `memory_design.md` / `memory_implementation_notes.md`）+ TODO 两大节 + D37/D43/D46/D47/D61/D64 | 见 06 |
+| M2 | 三份文档（`memory-system.md` / `docs/archive/memory_design.md` / `docs/archive/memory_implementation_notes.md`）+ TODO 两大节 + D37/D43/D46/D47/D61/D64 | 见 06 |
 | M3 | `GUIDE` 提示词（plugins/memory.ts:10-29）里写了“若这条坑对所有 Bot 都成立，在报告里写一句「应进入 AGENTS §7」”，把记忆系统和文档流程耦合 | 【事实】 |
 
 ---
