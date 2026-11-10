@@ -40,7 +40,7 @@
 
 ### `work_items` 与 `work_ledger_meta`（C1-f，尚未上线）
 
-规格以 [`../refactor/01-spec-workitems-migration.md`](../refactor/01-spec-workitems-migration.md) §1 为准；`src/db.ts` 里还没有这两张表，**建表 / 回填只在停机迁移时发生，启动不调用**。至今落地的只有行映射纯函数 [`src/runtime/work-items-map.ts`](../../src/runtime/work-items-map.ts)（C1-f 前半）。
+规格以 [`../refactor/01-spec-workitems-migration.md`](../refactor/01-spec-workitems-migration.md) §1 为准；`src/db.ts` 里还没有这两张表，**建表 / 回填只在停机迁移时发生，启动不调用**。至今落地的有行映射纯函数 [`src/runtime/work-items-map.ts`](../../src/runtime/work-items-map.ts)（C1-f 前半：三张源表 → `work_items` 行）与写入层 [`src/runtime/work-items-write.ts`](../../src/runtime/work-items-write.ts)（C1-f 中段：`backfillWorkItems()` 单事务建表 + 回填 + 索引 + 父链 + meta，`dropLegacyTables()` 是步骤 7；CLI 入口仍未写）。
 
 一行是什么：`tasks`、`subagent_runs`、`scheduled_task_runs` 三张表将来合成的一张工作账本，用 `kind`（`'assignment' | 'subagent' | 'routine_run'`）区分来源。`id` 原样保留（工单 `t…`、分身 `sa…`、定时运行 `sr_…`），不重排、不补前缀。
 
@@ -65,7 +65,7 @@
 
 索引（`idx_work_items_…`）：`(executor_bot_id, status)`、`(owner_bot_id, status)`、`origin_conversation_id`、`session_conversation_id`、`parent_work_id`、`created_at DESC`、`runtime_task_id`、`(schedule_id, started_at DESC)`。`session_conversation_id` 替掉旧的表达式索引 `idx_tasks_execution_conversation`，查询不要再写 `COALESCE`。
 
-`work_ledger_meta` 只有一行（`id = 1`）：`phase`（`'backfilled'` / `'cleaned'`）、三张源表各多少行、`migrated_at`。`phase='cleaned'` 表示旧三表已 DROP —— 那是**唯一不可回滚点**，只能靠备份恢复，详见规格 §4。
+`work_ledger_meta` 只有一行（`id = 1`）：`phase`（`'backfilled'` / `'cleaned'`）、三张源表各多少行（`tasks_n` / `subagent_n` / `routine_n`，也就是源库指纹）、`migrated_at`。回填那一遍写 `phase='backfilled'` 且 `ON CONFLICT(id) DO NOTHING`——第二遍不覆盖这一行。`phase='cleaned'` 表示旧三表已 DROP —— 那是**唯一不可回滚点**，只能靠备份恢复，详见规格 §4。
 
 ## `memory.db` 表
 

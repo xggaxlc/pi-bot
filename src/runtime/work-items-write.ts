@@ -6,8 +6,16 @@
  * 拒绝已知数据目录）不在本模块，也不进启动路径——本单只交函数。
  *
  * 事务边界：`BEGIN IMMEDIATE` … `COMMIT`。建表也是 DDL，SQLite 可回滚，所以失败一次整次 ROLLBACK，
- * 库里不会留下半截表或半截行。幂等：`INSERT … ON CONFLICT(id) DO NOTHING`，没有 UPDATE 路径，
- * 所以第二遍 `changes = 0`，连 `updated_at` 都不动（见 §3「`phase=backfilled` 只重跑步骤 5，不 INSERT、不覆盖」）。
+ * 库里不会留下半截表或半截行。
+ *
+ * 幂等选了 **`INSERT … ON CONFLICT(id) DO NOTHING`**（不是「先比内容再写」）：没有任何 UPDATE 路径，
+ * 所以第二遍 `changes = 0`，连 `updated_at` / `work_ledger_meta.migrated_at` 都不动。
+ * 代价：`phase='backfilled'` 之后再跑，源表里**新增**的行仍会被补插（已有行永不覆盖）。
+ * 若要按 §3 字面「只重跑步骤 5，不 INSERT」，由 CLI 在调用前判 `phase`——本层不替它决定。
+ *
+ * 中止与报告（规格步骤 4 / 5）：跨表撞 id、映射之后仍重复的执行会话、悬空 `continue_of`、
+ * 父候选 `ambiguous` / `cycle` → 抛 `WorkItemsWriteError`，整次回滚；
+ * 父 `missing` / `broken-chain` → 只进 `result.parents.report`，不中止。
  */
 import type { DatabaseSync } from 'node:sqlite';
 import {
