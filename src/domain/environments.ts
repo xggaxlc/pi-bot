@@ -1,9 +1,33 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { stringify as stringifyYaml } from 'yaml';
 import { PATHS, ensureDir } from '../config.js';
 import { readYaml } from '../util/files.js';
+
+/**
+ * 主机密钥指纹（sha256）：展示给人核对的那一份信息。
+ * `fingerprint` 与 `ssh-keygen -lf <pubkey>` 的输出同形（`SHA256:<base64 无填充>`）。
+ */
+export interface HostKeyFingerprint {
+  /** 算法，如 ED25519 / RSA / ECDSA */
+  algorithm: string;
+  /** sha256 指纹串 */
+  fingerprint: string;
+  /** 密钥位数（ED25519 恒为 256），无法确定时缺省 */
+  bits?: number;
+}
+
+/**
+ * 人工核对并接受过的指纹记录（D138）。**只是审计与 UI 展示**：真正的信任判断仍以
+ * `ssh/known_hosts` 为准，不要拿这条记录代替 known_hosts 做连接放行。
+ */
+export interface EnvironmentHostKeyRecord {
+  fingerprints: HostKeyFingerprint[];
+  /** 接受时间，ISO 8601 */
+  acceptedAt: string;
+}
 
 export interface RemoteEnvironmentConfig {
   id: string;
@@ -15,6 +39,7 @@ export interface RemoteEnvironmentConfig {
   identityFile?: string;
   cwd: string;
   enabled?: boolean;
+  hostKey?: EnvironmentHostKeyRecord;
 }
 
 export interface SshConfigHost {
@@ -106,6 +131,114 @@ export function validateEnvironmentConfig(config: unknown): asserts config is Re
   }
 }
 
+/**
+ * 把一条 known_hosts 行（`alias type key [comment]`）换算成指纹：
+ * `SHA256:` + base64(sha256(公钥二进制)) 去掉尾部 `=` 填充，与 `ssh-keygen -lf` 一致。
+ */
+function fingerprintOfKnownHostsLine(line: string): HostKeyFingerprint | undefined {
+  const [alias, type, key] = line.trim().split(/\s+/);
+  if (!alias || !type || !key) return undefined;
+  // `Buffer.from(x, 'base64')` 对非法字符不抛错（只跳字节），所以只需要判空。
+  const blob = Buffer.from(key, 'base64');
+  if (blob.length === 0) return undefined;
+  const digest = crypto.createHash('sha256').update(blob).digest('base64').replace(/=+$/, '');
+  const bits = keyBits(type);
+  return { algorithm: algorithmOfKeyType(type), fingerprint: `SHA256:${digest}`, ...(bits ? { bits } : {}) };
+}
+
+/** known_hosts 行的密钥类型 -> 指纹展示用的算法名（与 `ssh-keygen -lf` 的括号内容对齐）。 */
+function algorithmOfKeyType(type: string): string {
+  const t = type.toLowerCase();
+  if (t === 'ssh-ed25519') return 'ED25519';
+  if (t === 'sk-ssh-ed25519@openssh.com') return 'ED25519-SK';
+  if (t === 'ssh-rsa' || t === 'rsa-sha2-256' || t === 'rsa-sha2-512') return 'RSA';
+  if (t.startsWith('ecdsa-sha2-')) return 'ECDSA';
+  if (t.startsWith('sk-ecdsa-sha2-')) return 'ECDSA-SK';
+  if (t === 'ssh-dss') return 'DSA';
+  return t.toUpperCase();
+}
+
+/** 只有长度固定的算法才填 bits；RSA 的位数要从 ASN.1 里读，不在这里造。 */
+function keyBits(type: string): number | undefined {
+  const t = type.toLowerCase();
+  if (t === 'ssh-ed25519' || t === 'sk-ssh-ed25519@openssh.com') return 256;
+  const match = t.match(/^(?:sk-)?ecdsa-sha2-nistp(\d+)$/);
+  return match ? Number(match[1]) : undefined;
+}
+
+/**
+ * 从 `scanHostKey` 返回的 known_hosts 行算出指纹（不发起任何连接）。
+ * 解析不出的行跳过——空数组表示「一条都没解析出来」，由调用方决定怎么报错。
+ */
+export function hostKeyFingerprintsFromLines(lines: readonly string[]): HostKeyFingerprint[] {
+  const result: HostKeyFingerprint[] = [];
+  for (const line of lines) {
+    const parsed = fingerprintOfKnownHostsLine(line);
+    if (parsed) result.push(parsed);
+  }
+  return result;
+}
+
+/**
+ * 解析 `ssh-keygen -lf` 的输出行（`256 SHA256:xxx comment (ED25519)`），
+ * 归一成与 `hostKeyFingerprintsFromLines` 相同的形状，便于 UI 只认一种数据。
+ */
+export function parseHostKeyFingerprints(keygenOutput: readonly string[]): HostKeyFingerprint[] {
+  const result: HostKeyFingerprint[] = [];
+  for (const raw of keygenOutput) {
+    const tokens = raw.trim().split(/\s+/).filter(Boolean);
+    const fingerprint = tokens.find((token) => token.startsWith('SHA256:') || token.startsWith('MD5:'));
+    if (!fingerprint) continue;
+    const bitsToken = tokens[0];
+    const algorithmToken = /^\((.+)\)$/.exec(tokens[tokens.length - 1] ?? '');
+    const bits = /^\d+$/.test(bitsToken) ? Number(bitsToken) : undefined;
+    const algorithm = algorithmToken ? algorithmToken[1] : undefined;
+    result.push({
+      algorithm: algorithm ?? 'UNKNOWN',
+      fingerprint,
+      ...(bits === undefined ? {} : { bits }),
+    });
+  }
+  return result;
+}
+
+/**
+ * 记录「人工核对并接受」的指纹与时间（D138）。只写审计字段，不碰 known_hosts。
+ * 环境不在 `environments.yaml` 里时返回 `undefined`（调用方传入的是临时环境，例如测试）。
+ */
+export function recordEnvironmentHostKey(
+  id: string,
+  fingerprints: readonly HostKeyFingerprint[],
+  acceptedAt: string = new Date().toISOString(),
+): EnvironmentHostKeyRecord | undefined {
+  const all = loadEnvironments();
+  const existing = all[id];
+  if (!existing) return undefined;
+  const record: EnvironmentHostKeyRecord = { fingerprints: [...fingerprints], acceptedAt };
+  saveEnvironments({ ...all, [id]: { ...existing, hostKey: record } });
+  return record;
+}
+
+/** 校验并归一 `hostKey` 字段；形状不对就丢弃（老数据/手改 YAML 不该让整台机器消失）。 */
+function normalizeHostKey(raw: unknown): EnvironmentHostKeyRecord | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const item = raw as Record<string, unknown>;
+  const acceptedAt = typeof item.acceptedAt === 'string' ? item.acceptedAt : '';
+  if (!acceptedAt) return undefined;
+  const fingerprints: HostKeyFingerprint[] = [];
+  if (Array.isArray(item.fingerprints)) {
+    for (const entry of item.fingerprints) {
+      if (!entry || typeof entry !== 'object') continue;
+      const fp = entry as Record<string, unknown>;
+      if (typeof fp.fingerprint !== 'string' || !fp.fingerprint) continue;
+      const algorithm = typeof fp.algorithm === 'string' && fp.algorithm ? fp.algorithm : 'UNKNOWN';
+      const bits = typeof fp.bits === 'number' && Number.isInteger(fp.bits) ? fp.bits : undefined;
+      fingerprints.push({ algorithm, fingerprint: fp.fingerprint, ...(bits === undefined ? {} : { bits }) });
+    }
+  }
+  return { fingerprints, acceptedAt };
+}
+
 export function loadEnvironments(): Record<string, RemoteEnvironmentConfig> {
   const filePath = PATHS.environments;
   const raw = readYaml<unknown>(filePath, {});
@@ -141,6 +274,7 @@ export function loadEnvironments(): Record<string, RemoteEnvironmentConfig> {
 
 function normalizeEnvironment(item: unknown): RemoteEnvironmentConfig {
   validateEnvironmentConfig(item);
+  const hostKey = normalizeHostKey(item.hostKey);
   return {
     id: item.id,
     name: item.name.trim(),
@@ -151,6 +285,7 @@ function normalizeEnvironment(item: unknown): RemoteEnvironmentConfig {
     cwd: item.cwd,
     identityFile: item.identityFile ? String(item.identityFile) : undefined,
     enabled: item.enabled !== false,
+    ...(hostKey ? { hostKey } : {}),
   };
 }
 
@@ -195,6 +330,8 @@ export function upsertEnvironment(config: RemoteEnvironmentConfig): RemoteEnviro
     cwd: config.cwd,
     identityFile: config.identityFile ? String(config.identityFile) : undefined,
     enabled: config.enabled !== false,
+    // 指纹记录只由 `recordEnvironmentHostKey` 写：保存机器配置（PUT）不能把别人的核对结果改成“已核对”。
+    ...(all[config.id]?.hostKey ? { hostKey: all[config.id].hostKey } : {}),
   };
   all[normalized.id] = normalized;
   saveEnvironments(all);

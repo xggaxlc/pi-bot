@@ -37,7 +37,7 @@ import { savePluginsFile } from '../domain/plugins.js';
 import type { PluginsFile } from '../domain/plugins.js';
 import { saveSecurityPolicy } from '../domain/security.js';
 import type { SecurityPolicy } from '../domain/security.js';
-import { getEnvironment } from '../domain/environments.js';
+import { getEnvironment, type EnvironmentHostKeyRecord } from '../domain/environments.js';
 import type { BotConfig, BoardTask, GlobalChange, ScheduledTask, ScheduledTaskRun, TaskStatus } from '../domain/types.js';
 import { executionConversationId } from '../domain/types.js';
 import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
@@ -193,10 +193,12 @@ export class Platform {
     return await this.environmentsPool.scanHostKey(env);
   }
 
-  async acceptEnvironmentHostKey(envId: string, lines: readonly string[]): Promise<void> {
+  async acceptEnvironmentHostKey(envId: string, lines: readonly string[]): Promise<EnvironmentHostKeyRecord | undefined> {
     const env = getEnvironment(envId);
     if (!env) throw new Error(`运行环境不存在: ${envId}`);
     await this.environmentsPool.acceptHostKey(env, lines);
+    // 指纹与接受时间由池在写 known_hosts 后落地（D138），这里读回给路由展示。
+    return getEnvironment(envId)?.hostKey;
   }
 
   async forgetEnvironmentHostKey(envId: string): Promise<void> {

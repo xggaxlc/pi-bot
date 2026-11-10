@@ -1,6 +1,7 @@
 import type {
   EnvironmentProbeResult,
   EnvironmentScanResult,
+  EnvironmentHostKeyRecord,
   McpServerInput,
   McpServerStatus,
   ProviderInput,
@@ -372,11 +373,17 @@ export async function scanEnvironment(id: string): Promise<EnvironmentScanResult
   return data as EnvironmentScanResult;
 }
 
-export async function acceptEnvironment(id: string, lines: string[]): Promise<{ ok: boolean }> {
-  return api<{ ok: boolean }>(`/api/environments/${encodeURIComponent(id)}/accept`, {
-    method: 'POST',
-    body: { lines },
-  });
+export async function acceptEnvironment(
+  id: string,
+  lines: string[],
+): Promise<{ ok: boolean; hostKey?: EnvironmentHostKeyRecord }> {
+  return api<{ ok: boolean; hostKey?: EnvironmentHostKeyRecord }>(
+    `/api/environments/${encodeURIComponent(id)}/accept`,
+    {
+      method: 'POST',
+      body: { lines },
+    },
+  );
 }
 
 export async function forgetEnvironment(id: string): Promise<{ ok: boolean }> {
@@ -402,6 +409,8 @@ export async function probeEnvironment(
       ok: false,
       error: data.error || `探测失败 (HTTP ${res.status})`,
       code: data.code,
+      // 未知主机：指纹与待接受的行要带出去给确认 UI（D138），否则用户无法核对
+      ...(data.hostKey ? { hostKey: data.hostKey } : {}),
     };
   }
   return {
