@@ -80,14 +80,34 @@ export interface BackfillResult {
     routineN: number;
     migratedAt: number;
     written: boolean;
+    /** `refreshMeta` 生效、指纹与 `migrated_at` 被推到本次（只发生在补插过新行时）。 */
+    refreshed: boolean;
   };
   /** `phase='cleaned'`（步骤 7 已做）：本次什么都没写，按成功返回（规格 §3）。 */
   alreadyCleaned: boolean;
+  /** `dryRun` 生效：事务已 `ROLLBACK`，`counts` 只是「如果提交会是什么样」。 */
+  rolledBack: boolean;
 }
 
 export interface BackfillOptions {
   /** 只用于 `work_ledger_meta.migrated_at`。行映射不看时钟，这里也必须可注入。 */
   now?: () => number;
+  /**
+   * 步骤 3–5 走完就 `ROLLBACK`（`--dry-run`）：DDL 与行都是事务里的，退回去库里什么都不留。
+   * 返回值仍报「如果真的提交会是什么样」，`rolledBack=true` 提醒调用方别把它当已提交。
+   */
+  dryRun?: boolean;
+  /**
+   * 提交前钩子（步骤 5 对账）。在 `work_ledger_meta` 写完之后、`COMMIT` 之前调用；抛错就整次 `ROLLBACK`，
+   * 连 meta 一起回滚。写层不解释它的错误，由调用方（CLI）决定退出码。
+   */
+  verify?: (db: DatabaseSync) => void;
+  /**
+   * `phase='backfilled'` 之后再跑时，源表里**新增**的行仍会被补插（`ON CONFLICT DO NOTHING`，已有行永不覆盖）。
+   * 这一项让 CLI 决定：真的补插了行（`inserted > 0` 且 meta 行本来就在）就把三个指纹与 `migrated_at` 刷新到
+   * 本次，否则 `--cleanup` 的「源表比迁移新」闸会永远认为有未迁移的新行。**只有补插过才会写**。
+   */
+  refreshMeta?: boolean;
 }
 
 export interface DropResult {
@@ -445,8 +465,10 @@ export function backfillWorkItems(db: DatabaseSync, options: BackfillOptions = {
         routineN: meta?.routineN ?? 0,
         migratedAt: meta?.migratedAt ?? 0,
         written: false,
+        refreshed: false,
       },
       alreadyCleaned: true,
+      rolledBack: false,
     };
   }
   // 有表但没有 meta 行 = 半截，人来 DROP 或恢复备份，不补插（规格 §3）。
@@ -515,7 +537,14 @@ export function backfillWorkItems(db: DatabaseSync, options: BackfillOptions = {
 
     assertContinueOfKnown(db);
 
-    const migratedAt = now();
+    const migratedAt = Math.max(
+      now(),
+      // 补插的行可能带比时钟更新的时间（回滚期间写下的行、或时钟偏了），
+      // 不把它们算进 `migrated_at`，`--cleanup` 的新行闸会永远认为「源表比迁移新」。
+      ...taskRows.map((row) => row.updated_at ?? 0),
+      ...subagentRows.map((row) => row.updated_at ?? 0),
+      ...runRows.map((row) => row.completed_at ?? row.started_at ?? 0),
+    );
     const metaWrite = db
       .prepare(
         `INSERT INTO work_ledger_meta (id, phase, tasks_n, subagent_n, routine_n, migrated_at)
@@ -524,10 +553,22 @@ export function backfillWorkItems(db: DatabaseSync, options: BackfillOptions = {
       )
       .run(taskRows.length, subagentRows.length, runRows.length, migratedAt);
     const written = Number(metaWrite.changes ?? 0) > 0;
+    // 补插（`--apply` 在 `phase='backfilled'` 之后又跑了）：只在新行真的进来时刷新指纹与 `migrated_at`。
+    // 一遍空跑的 `--apply` 仍然一个字节都不写（runbook 的「双跑幂等」靠这条）。
+    let refreshed = false;
+    if (options.refreshMeta === true && !written && inserted > 0) {
+      db.prepare(
+        `UPDATE work_ledger_meta SET tasks_n = ?, subagent_n = ?, routine_n = ?, migrated_at = ? WHERE id = 1`,
+      ).run(taskRows.length, subagentRows.length, runRows.length, migratedAt);
+      refreshed = true;
+    }
+    // 步骤 5 的对账钩子：放在 meta 之后是为了让它能读到本次的 `phase`；不符时整次 ROLLBACK，meta 一起退。
+    options.verify?.(db);
     const metaRow = ledgerState(db).metaRow;
 
     const counts = tableCounts(db);
-    db.exec('COMMIT');
+    if (options.dryRun === true) db.exec('ROLLBACK');
+    else db.exec('COMMIT');
     return {
       inserted,
       unchanged: mapped.length - inserted,
@@ -540,8 +581,10 @@ export function backfillWorkItems(db: DatabaseSync, options: BackfillOptions = {
         routineN: metaRow?.routineN ?? runRows.length,
         migratedAt: metaRow?.migratedAt ?? migratedAt,
         written,
+        refreshed,
       },
       alreadyCleaned: false,
+      rolledBack: options.dryRun === true,
     };
   } catch (error) {
     db.exec('ROLLBACK');

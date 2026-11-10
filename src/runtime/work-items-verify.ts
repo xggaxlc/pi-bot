@@ -116,6 +116,65 @@ function tableExists(db: DatabaseSync, name: string): boolean {
   return db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) != null;
 }
 
+/** `work_ledger_meta` 的一行；`null` = 表不在或没有 `id = 1`（半截迁移）。 */
+export interface LedgerMeta {
+  phase: 'backfilled' | 'cleaned';
+  tasks: number;
+  subagents: number;
+  runs: number;
+  /** 上次把账本与源表对齐的时间（毫秒）；`--cleanup` 的新行闸拿它当水线。 */
+  migratedAt: number;
+}
+
+/** 读 meta；只读连接也能用。 */
+export function readLedgerMeta(db: DatabaseSync): LedgerMeta | null {
+  if (!tableExists(db, 'work_ledger_meta')) return null;
+  const row = db
+    .prepare('SELECT phase, tasks_n, subagent_n, routine_n, migrated_at FROM work_ledger_meta WHERE id = 1')
+    .get() as unknown as Record<string, unknown> | undefined;
+  if (row == null) return null;
+  return {
+    phase: row.phase === 'cleaned' ? 'cleaned' : 'backfilled',
+    tasks: Number(row.tasks_n),
+    subagents: Number(row.subagent_n),
+    runs: Number(row.routine_n),
+    migratedAt: Number(row.migrated_at),
+  };
+}
+
+export interface SourceWatermarkRow {
+  table: string;
+  /** 这一表里最晚的时间（`tasks.updated_at` / `subagent_runs.updated_at` / 运行的 `COALESCE(completed_at, started_at)`）。 */
+  latest: number | null;
+}
+
+/**
+ * 三张源表的水线（`--cleanup` 的新行闸用）：表已删就是 `latest = null`。
+ * 用「最新一行的写入时间」而不是行数：回滚到旧代码再切回来，旧表里会多出**新**行，但不一定多到能看出来。
+ */
+export function sourceWatermark(db: DatabaseSync): SourceWatermarkRow[] {
+  const max = (sql: string): number | null => {
+    const row = db.prepare(sql).get() as unknown as { v: unknown } | undefined;
+    return row?.v == null ? null : Number(row.v);
+  };
+  return [
+    { table: 'tasks', latest: tableExists(db, 'tasks') ? max('SELECT MAX(updated_at) AS v FROM tasks') : null },
+    {
+      table: 'subagent_runs',
+      latest: tableExists(db, 'subagent_runs') ? max('SELECT MAX(updated_at) AS v FROM subagent_runs') : null,
+    },
+    {
+      table: 'scheduled_task_runs',
+      latest: tableExists(db, 'scheduled_task_runs')
+        ? max('SELECT MAX(COALESCE(completed_at, started_at)) AS v FROM scheduled_task_runs')
+        : null,
+    },
+  ];
+}
+
+/** 导出给 CLI：判断「旧表还在不在」是几种模式共用的第一个问题。 */
+export { tableExists as workItemsTableExists };
+
 function textOrNull(value: unknown): string | null {
   return value === null || value === undefined ? null : String(value);
 }
@@ -186,14 +245,8 @@ export function verifyWorkItems(db: DatabaseSync): VerifyResult {
     return empty;
   }
 
-  const meta =
-    (tableExists(db, 'work_ledger_meta')
-      ? (db
-          .prepare('SELECT phase, tasks_n, subagent_n, routine_n FROM work_ledger_meta WHERE id = 1')
-          .get() as unknown as Record<string, unknown> | undefined)
-      : undefined) ?? null;
-  const phase: VerifyResult['phase'] =
-    meta == null ? null : meta.phase === 'cleaned' ? 'cleaned' : 'backfilled';
+  const meta = readLedgerMeta(db);
+  const phase: VerifyResult['phase'] = meta == null ? null : meta.phase;
   if (meta == null) {
     problems.push({
       code: 'no-meta',
@@ -202,13 +255,7 @@ export function verifyWorkItems(db: DatabaseSync): VerifyResult {
     });
   }
   const metaCounts: VerifySourceCounts | null =
-    meta == null
-      ? null
-      : {
-          tasks: Number(meta.tasks_n),
-          subagents: Number(meta.subagent_n),
-          runs: Number(meta.routine_n),
-        };
+    meta == null ? null : { tasks: meta.tasks, subagents: meta.subagents, runs: meta.runs };
 
   // ---- 新表：一次读全（本表是「一切以它为准」的那一侧，不再逐项查 SQL）
   const itemRows = db

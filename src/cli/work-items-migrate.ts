@@ -1,0 +1,553 @@
+/**
+ * C1-f 的迁移 CLI（`scripts/migrate-work-items.ts` 是薄壳：解析参数、打印、`process.exit`）。
+ *
+ * 规格：`docs/refactor/01-spec-workitems-migration.md` §3 步骤 1–7；退出码矩阵与拒绝目录见
+ * `docs/refactor/c1f-drill-runbook.md`「退出码」一节与决策 D155。
+ *
+ * 四种模式，**默认只报告**：
+ *
+ *   --dry-run（默认）  步骤 1 在途检查 → 步骤 3–5 在事务里跑完 **ROLLBACK**；库一个字节不改
+ *   --apply            步骤 1 → 步骤 2 备份 → 步骤 3–5 提交；`phase='backfilled'` 之后再跑只**补插**源表新增行
+ *                      并重跑步骤 5（已有行永不覆盖），日志写明「本次补插 N 行」
+ *   --verify-only      只读对账：不开事务、不备份、不读 `runtime.db`
+ *   --cleanup          步骤 7：只读前置（对账 + 新行闸）→ 备份 → DROP 旧三表 + `phase='cleaned'`
+ *
+ * 退出码（**该拒绝时必须非 0**，C 系列判据直接读这个）：
+ *
+ *   0  该做的都做了 / 无需变更（含 `phase='cleaned'` 上再跑 `--apply` 或 `--cleanup`）
+ *   2  输入不合法或拒绝的目录（含 `bot.db` 不存在、参数冲突、`--i-know-what-im-doing` 之外碰已知目录）
+ *   3  在途工作没清：`runtime.db` 缺失、读失败、`status <> 'terminal'` 非空
+ *   4  对账不符（`--verify-only` / `--apply` / `--report` 的步骤 5）
+ *   5  迁移中止 / 回滚 / 备份失败 / `--apply` 写层拒绝（撞 id、重复会话、半截迁移…）
+ *   6  cleanup 前置不满足（没回填、对账没过、源表有晚于 `migrated_at` 的新行）
+ *
+ * 步骤 1 的判定比 D138 严：`checkInFlightWork` 在文件缺失 / 读失败时返回 `blocked=false`（后者带 `error`），
+ * 迁移把这两种都当失败。**没有**「跳过在途检查」的开关。
+ *
+ * 这个模块**不进启动路径**：`listen` 之前没有任何代码调用它（步骤 7 只由人显式跑）。
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import {
+  backupDatabases,
+  checkInFlightWork,
+  formatInFlightReport,
+  resolveDataDir,
+  verifyBackupFile,
+  type InFlightReport,
+} from './upgrade-guard.js';
+import { openDb } from '../util/db.js';
+import { backfillWorkItems, dropLegacyTables, WorkItemsWriteError } from '../runtime/work-items-write.js';
+import {
+  assertWorkItemsVerified,
+  readLedgerMeta,
+  sourceWatermark,
+  verifyWorkItems,
+  WorkItemsVerifyError,
+  type VerifyResult,
+} from '../runtime/work-items-verify.js';
+
+/** 退出码矩阵（一个常量，测试与文档都引它，避免三处各写一遍）。 */
+export const MIGRATE_EXIT = {
+  ok: 0,
+  invalid: 2,
+  inFlight: 3,
+  verifyFailed: 4,
+  aborted: 5,
+  cleanupBlocked: 6,
+} as const;
+
+export type MigrateMode = 'report' | 'apply' | 'verify-only' | 'cleanup';
+
+const MODE_LABEL: Record<MigrateMode, string> = {
+  report: 'DRY-RUN（默认，只报告，不写盘）',
+  apply: 'APPLY（写库）',
+  'verify-only': 'VERIFY-ONLY（只读对账）',
+  cleanup: 'CLEANUP（步骤 7，DROP 旧三表，不可回滚）',
+};
+
+/** 规格 §7 #8：这三处碰不得。比较的是 realpath 之后的字符串，不要求目录存在。 */
+export const REFUSED_DATA_DIRS: readonly { dir: string; why: string }[] = [
+  { dir: '/home/duwei/.pi-bot', why: '生产数据目录' },
+  { dir: '/home/ubuntu/pi-bot-dev-data', why: ' dev 常驻数据目录' },
+];
+
+/** 演练金样本目录只读（规格 §5）：路径里带这几个字就拒绝，不要求它此刻存在。 */
+export const REFUSED_PATH_MARKER = 'pi-bot-rehearse-data';
+
+/** 平台默认数据目录 `~/.pi-bot`：不管哪个用户的 home，都算「真库」。 */
+const DEFAULT_DATA_DIR_NAME = '.pi-bot';
+
+/**
+ * 解析真实路径；不存在就退回 `path.resolve`（但父目录尽量 realpath，好让软链不成为绕过口）。
+ * 返回**拒绝原因**，`null` = 可以动。
+ */
+export function refuseKnownDataDir(dataDir: string): string | null {
+  const resolved = realpathLoose(dataDir);
+  for (const refused of REFUSED_DATA_DIRS) {
+    if (resolved === refused.dir) return `${resolved} 是${refused.why}，脚本不碰`;
+  }
+  if (path.basename(resolved) === DEFAULT_DATA_DIR_NAME) {
+    return `${resolved} 是平台默认数据目录（${DEFAULT_DATA_DIR_NAME}），脚本不碰`;
+  }
+  if (resolved.includes(REFUSED_PATH_MARKER)) {
+    return `${resolved} 在 ${REFUSED_PATH_MARKER} 之下（演练金样本只读），脚本不碰`;
+  }
+  return null;
+}
+
+function realpathLoose(target: string): string {
+  const resolved = path.resolve(target);
+  try {
+    return fs.realpathSync.native(resolved);
+  } catch {
+    try {
+      return path.join(fs.realpathSync.native(path.dirname(resolved)), path.basename(resolved));
+    } catch {
+      return resolved;
+    }
+  }
+}
+
+export interface BackupOutcome {
+  /** `backups/` 目录。 */
+  dir: string;
+  files: { file: string; bytes: number }[];
+  /** 沿用了 `<data>/backups/` 里已经通过 `integrity_check` 的一套（规格步骤 2）。 */
+  reused: boolean;
+}
+
+const BACKUP_NAME_RE = /^(bot|runtime)-(.+)\.db$/;
+
+/** 最新一套（`bot-*` + `runtime-*` 同一 stamp）且两份都能打开、`integrity_check=ok` 的那套。 */
+function newestVerifiedBackupSet(dir: string): { file: string; bytes: number }[] | null {
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return null;
+  }
+  const byStamp = new Map<string, { target: string; file: string }[]>();
+  for (const name of names) {
+    const match = BACKUP_NAME_RE.exec(name);
+    if (match == null) continue;
+    const list = byStamp.get(match[2]) ?? [];
+    list.push({ target: match[1], file: path.join(dir, name) });
+    byStamp.set(match[2], list);
+  }
+  // stamp 是 `2026-11-11T10-20-30-123Z`：定宽 ISO，字典序就是时间序。
+  for (const stamp of [...byStamp.keys()].sort().reverse()) {
+    const set = byStamp.get(stamp) as { target: string; file: string }[];
+    const bot = set.find((entry) => entry.target === 'bot');
+    const runtime = set.find((entry) => entry.target === 'runtime');
+    if (bot == null || runtime == null) continue;
+    if (!verifyBackupFile(bot.file).ok || !verifyBackupFile(runtime.file).ok) continue;
+    return [bot, runtime].map((entry) => ({ file: entry.file, bytes: fs.statSync(entry.file).size }));
+  }
+  return null;
+}
+
+/**
+ * 步骤 2：备份。`reuse = true`（`--apply`）按规格沿用最新一套已验证的；`false`（`--cleanup`）总是新做——
+ * 步骤 7 是唯一不可回滚点，动手前必须有当时的产物。
+ */
+export function ensureBackup(dataDir: string, now: () => number, reuse: boolean): BackupOutcome {
+  const dir = path.join(dataDir, 'backups');
+  if (reuse) {
+    const existing = newestVerifiedBackupSet(dir);
+    if (existing != null) return { dir, files: existing, reused: true };
+  }
+  const report = backupDatabases({ dataDir, now });
+  return { dir: report.dir, files: report.files.map((file) => ({ file: file.file, bytes: file.bytes })), reused: false };
+}
+
+export interface MigrateDeps {
+  /** 只影响 `migrated_at` 与备份 stamp；测试注入固定时钟。 */
+  now?: () => number;
+  /** 日志出口；默认不打印（测试用返回值里的 `messages`）。 */
+  log?: (line: string) => void;
+  /** 步骤 1 的在途检查（测试注入返回值，跑真实实现要一只 `runtime.db`）。 */
+  checkInFlight?: (options: { dataDir: string }) => InFlightReport;
+  /** 步骤 2 的备份（测试注入以避开 `VACUUM INTO` 的耗时）。 */
+  backup?: (dataDir: string, now: () => number, reuse: boolean) => BackupOutcome;
+}
+
+export interface MigrateRequest {
+  dataDir: string;
+  mode: MigrateMode;
+  /** `--allow-newer-source`：`--cleanup` 时允许源表有晚于 `migrated_at` 的行。默认不给。 */
+  allowNewerSource?: boolean;
+  /** `--i-know-what-im-doing`：跳过已知数据目录的拒绝。只给演练副本用。 */
+  allowRefusedDataDir?: boolean;
+  deps?: MigrateDeps;
+}
+
+/** 停在哪个判断上：测试按它断言「是步骤 1 中止，不是重复会话」。 */
+export type MigrateStopPoint =
+  | 'dir-guard'
+  | 'input'
+  | 'in-flight'
+  | 'backup'
+  | 'write'
+  | 'verify'
+  | 'cleanup-gate'
+  | 'cleanup'
+  | 'done';
+
+export interface MigrateOutcome {
+  exitCode: number;
+  mode: MigrateMode;
+  dataDir: string;
+  /** `--apply` 本次真正写进 `work_items` 的行数（`--dry-run` 是「如果提交会写几行」）。 */
+  inserted: number;
+  backup: BackupOutcome | null;
+  verify: VerifyResult | null;
+  stoppedAt: MigrateStopPoint;
+  /** 打印过的每一行，按顺序。 */
+  messages: string[];
+}
+
+/** `2026-11-11 10:20:30 UTC`：日志与报告里的时间都走这一个格式，别处不要再 `toISOString`。 */
+function iso(ms: number): string {
+  return new Date(ms).toISOString().replace('T', ' ').replace('Z', ' UTC');
+}
+
+function describeError(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  return String(error);
+}
+
+function fmtCounts(counts: Record<string, number>): string {
+  const entries = Object.entries(counts);
+  if (entries.length === 0) return '（空）';
+  return entries.map(([key, value]) => `${key}=${value}`).join(' ');
+}
+
+/** 步骤 5 的打印：中止级在前，只报告的清单在后，逐条带 id。 */
+export function printVerify(say: (line: string) => void, result: VerifyResult): void {
+  const source = result.counts.source;
+  say(`[步骤 5] work_items：${fmtCounts(result.counts.workItems)}`);
+  if (source != null) {
+    say(`[步骤 5] 源表：tasks=${source.tasks} subagent_runs=${source.subagents} scheduled_task_runs=${source.runs}`);
+  } else if (result.counts.meta != null) {
+    const meta = result.counts.meta;
+    say(`[步骤 5] 源表已清理，改与指纹比：tasks=${meta.tasks} subagent=${meta.subagents} routine=${meta.runs}`);
+  }
+  for (const note of result.report.notes) say(`[步骤 5] 注：${note}`);
+  for (const problem of result.problems) {
+    const ids = problem.ids.length > 0 ? `（${problem.ids.slice(0, 20).join(', ')}${problem.ids.length > 20 ? ' …' : ''}）` : '';
+    say(`[步骤 5] ✗ ${problem.message}${ids}`);
+  }
+  if (result.report.depth.length > 0) {
+    say(`[步骤 5] depth 与父链条数不符 ${result.report.depth.length} 行（只报告，不中止）`);
+    for (const row of result.report.depth.slice(0, 20)) {
+      say(`  - ${row.id}: tasks.depth=${row.sourceDepth}，父链 ${row.chainDepth}`);
+    }
+  }
+  if (result.report.danglingScheduleId.length > 0) {
+    say(`[步骤 5] schedule_id 不在 scheduled_tasks：${result.report.danglingScheduleId.length} 行（只报告）`);
+    for (const row of result.report.danglingScheduleId.slice(0, 20)) say(`  - ${row.id} → ${row.scheduleId}`);
+  }
+  if (result.report.danglingTaskRefs.length > 0) {
+    say(`[步骤 5] approvals / audit 的 task_id 指向 work_items 里没有的行：${result.report.danglingTaskRefs.length} 条（只报告）`);
+    for (const row of result.report.danglingTaskRefs.slice(0, 20)) say(`  - ${row.table}#${row.id} → ${row.taskId}`);
+  }
+  say(result.ok ? '[步骤 5] 通过：没有中止级问题' : `[步骤 5] 不符：${result.problems.length} 项中止级问题`);
+}
+
+/** 步骤 3–5 的结果打印（`--dry-run` 与 `--apply` 共用）。 */
+function logBackfill(
+  say: (line: string) => void,
+  result: {
+    inserted: number;
+    unchanged: number;
+    counts: { byKind: Record<string, number>; byStatus: Record<string, number> };
+    parents: { resolved: number; report: { workItemId: string; reason: string; origin: string | null }[] };
+    meta: { phase: string; tasksN: number; subagentN: number; routineN: number; migratedAt: number; written: boolean; refreshed: boolean };
+  },
+  dryRun: boolean,
+): void {
+  say(`[步骤 3] work_items：${fmtCounts(result.counts.byKind)}`);
+  say(`[步骤 3] by status：${fmtCounts(result.counts.byStatus)}`);
+  say(`[步骤 4] 本次补插 ${result.inserted} 行（已有 ${result.unchanged} 行不覆盖）`);
+  say(`[步骤 4] 父链：挂上 ${result.parents.resolved} 条，对不上 ${result.parents.report.length} 条（只报告）`);
+  for (const item of result.parents.report.slice(0, 20)) {
+    say(`  - ${item.workItemId} ${item.reason}${item.origin != null ? ` ← ${item.origin}` : ''}`);
+  }
+  const meta = result.meta;
+  const how = meta.written ? '本次写入' : meta.refreshed ? '本次刷新（补插后对齐源表）' : '未动';
+  say(
+    `[步骤 5] work_ledger_meta：phase=${meta.phase} tasks=${meta.tasksN} subagent=${meta.subagentN} ` +
+      `routine=${meta.routineN} migrated_at=${iso(meta.migratedAt)}（${how}）`,
+  );
+  say(
+    dryRun
+      ? '[步骤 5] ROLLBACK：库未改，work_items / work_ledger_meta 都不会留下'
+      : '[步骤 6] 已提交；本次**不** DROP 旧三表（步骤 7 只由 --cleanup 做）',
+  );
+}
+
+/** 步骤 3–5 的一次尝试：成功给结果，失败直接给一个带退出码的 outcome。 */
+type BackfillAttempt =
+  | { kind: 'ok'; result: Awaited<ReturnType<typeof backfillWorkItems>> }
+  | { kind: 'exit'; outcome: MigrateOutcome };
+
+/**
+ * 迁移入口。**默认只报告**：`mode='report'` 走步骤 3–5 再 ROLLBACK。
+ *
+ * 不抛异常（除编程错误）：每一种拒绝都变成一个退出码 + 一行日志，命令行用 `process.exit(outcome.exitCode)`。
+ */
+export function runMigrate(request: MigrateRequest): MigrateOutcome {
+  const mode = request.mode;
+  const dataDir = path.resolve(request.dataDir);
+  const deps = request.deps ?? {};
+  const now = deps.now ?? Date.now;
+  const logger = deps.log ?? ((): void => {});
+  const lines: string[] = [];
+  const say = (line: string): void => {
+    lines.push(line);
+    logger(line);
+  };
+
+  let inserted = 0;
+  let backup: BackupOutcome | null = null;
+  let verify: VerifyResult | null = null;
+
+  const finish = (exitCode: number, stoppedAt: MigrateStopPoint): MigrateOutcome => ({
+    exitCode,
+    mode,
+    dataDir,
+    inserted,
+    backup,
+    verify,
+    stoppedAt,
+    messages: lines,
+  });
+
+  say(`[work-items] 数据目录：${dataDir}`);
+  say(`[work-items] 模式：${MODE_LABEL[mode]}`);
+
+  // ---- 目录拒绝（规格 §7 #8）：先判路径，再碰文件
+  if (request.allowRefusedDataDir === true) {
+    say('[work-items] ⚠️ --i-know-what-im-doing：跳过了已知数据目录的拒绝（只给演练副本用）');
+  } else {
+    const refusal = refuseKnownDataDir(dataDir);
+    if (refusal != null) {
+      say(`[work-items] 拒绝：${refusal}`);
+      say('[work-items] 这三处是生产 / dev / 演练金样本；`--i-know-what-im-doing` 只给演练副本用');
+      return finish(MIGRATE_EXIT.invalid, 'dir-guard');
+    }
+  }
+
+  const botDbPath = path.join(dataDir, 'bot.db');
+  const runtimeDbPath = path.join(dataDir, 'runtime.db');
+  if (!fs.existsSync(botDbPath)) {
+    say(`[work-items] 输入不合法：${botDbPath} 不存在`);
+    return finish(MIGRATE_EXIT.invalid, 'input');
+  }
+
+  // ---- --verify-only：只读对账，不要在途检查、不备份
+  if (mode === 'verify-only') {
+    say('[verify-only] 只读：不开事务、不备份、不读 runtime.db');
+    let db: DatabaseSync;
+    try {
+      db = openDb(botDbPath, { readOnly: true });
+    } catch (error) {
+      say(`[verify-only] 打不开 ${botDbPath}（${describeError(error)}）`);
+      return finish(MIGRATE_EXIT.aborted, 'input');
+    }
+    try {
+      verify = verifyWorkItems(db);
+    } finally {
+      db.close();
+    }
+    printVerify(say, verify);
+    return finish(verify.ok ? MIGRATE_EXIT.ok : MIGRATE_EXIT.verifyFailed, verify.ok ? 'done' : 'verify');
+  }
+
+  // ---- 步骤 1：在途。缺文件 / 读失败都中止（`blocked=false` 不等于「没有在途」）
+  if (!fs.existsSync(runtimeDbPath)) {
+    say(`[步骤 1] 中止：${runtimeDbPath} 不存在`);
+    say('[步骤 1] 迁移要先确认没有在途工作；缺这个文件就无从确认（不提供跳过开关）');
+    return finish(MIGRATE_EXIT.inFlight, 'in-flight');
+  }
+  const inFlight = (deps.checkInFlight ?? checkInFlightWork)({ dataDir });
+  if (inFlight.error != null) {
+    say(`[步骤 1] 中止：读 runtime.db 失败（${inFlight.error}）`);
+    return finish(MIGRATE_EXIT.inFlight, 'in-flight');
+  }
+  if (inFlight.blocked) {
+    say('[步骤 1] 中止：还有工作在途');
+    for (const line of formatInFlightReport(inFlight)) say(`  ${line}`);
+    return finish(MIGRATE_EXIT.inFlight, 'in-flight');
+  }
+  say(`[步骤 1] ${inFlight.message}`);
+
+  const attempt = (dryRun: boolean): BackfillAttempt => {
+    let db: DatabaseSync;
+    try {
+      db = openDb(botDbPath);
+    } catch (error) {
+      say(`[步骤 3] 中止：打不开 ${botDbPath}（${describeError(error)}）`);
+      return { kind: 'exit', outcome: finish(MIGRATE_EXIT.aborted, 'write') };
+    }
+    try {
+      const result = backfillWorkItems(db, {
+        now,
+        dryRun,
+        refreshMeta: true,
+        // 步骤 5 的对账钩子：写层在 meta 之后、COMMIT 之前调它，抛错就整次 ROLLBACK。
+        verify: (conn) => {
+          verify = assertWorkItemsVerified(conn);
+        },
+      });
+      return { kind: 'ok', result };
+    } catch (error) {
+      if (error instanceof WorkItemsVerifyError) {
+        for (const problem of error.problems) say(`[步骤 5] ✗ ${problem.message}`);
+        say(`[步骤 5] 对账不符：整次 ROLLBACK，库里没有留下 work_items / phase 行`);
+        return { kind: 'exit', outcome: finish(MIGRATE_EXIT.verifyFailed, 'verify') };
+      }
+      const code = error instanceof WorkItemsWriteError ? error.code : 'unexpected';
+      say(`[步骤 3–4] 中止（${code}）：${describeError(error)}`);
+      if (error instanceof WorkItemsWriteError && error.ids.length > 0) {
+        say(`  涉及 id：${error.ids.slice(0, 20).join(', ')}`);
+      }
+      say('[步骤 5] 整次 ROLLBACK：库里没有留下 work_items / phase 行');
+      return { kind: 'exit', outcome: finish(MIGRATE_EXIT.aborted, 'write') };
+    } finally {
+      db.close();
+    }
+  };
+
+  if (mode === 'report') {
+    say('[步骤 2] dry-run 不备份：不写盘就没有要回滚的产物（--apply / --cleanup 才备份）');
+    const tried = attempt(true);
+    if (tried.kind === 'exit') return tried.outcome;
+    if (tried.result.alreadyCleaned) {
+      say('[步骤 3] phase=cleaned（步骤 7 已做）：无需变更');
+      return finish(MIGRATE_EXIT.ok, 'done');
+    }
+    logBackfill(say, tried.result, true);
+    return finish(MIGRATE_EXIT.ok, 'done');
+  }
+
+  if (mode === 'apply') {
+    let created: BackupOutcome;
+    try {
+      created = (deps.backup ?? ensureBackup)(dataDir, now, true);
+    } catch (error) {
+      say(`[步骤 2] 中止：备份失败（${describeError(error)}）`);
+      return finish(MIGRATE_EXIT.aborted, 'backup');
+    }
+    backup = created;
+    say(`[步骤 2] 备份${created.reused ? '沿用已验证的一套（规格步骤 2）' : '完成（VACUUM INTO + integrity_check）'}：${created.dir}`);
+    for (const file of created.files) say(`  - ${path.basename(file.file)}（${file.bytes} 字节）`);
+
+    const tried = attempt(false);
+    if (tried.kind === 'exit') return tried.outcome;
+    inserted = tried.result.inserted;
+    if (tried.result.alreadyCleaned) {
+      say('[步骤 3] phase=cleaned（步骤 7 已做）：--apply 当成功返回，什么都不写');
+      return finish(MIGRATE_EXIT.ok, 'done');
+    }
+    logBackfill(say, tried.result, false);
+    if (verify != null) printVerify(say, verify);
+    return finish(MIGRATE_EXIT.ok, 'done');
+  }
+
+  // ---- --cleanup（步骤 7）：只读前置先跑完，过了才备份，最后 DROP。
+  // 顺序刻意与 --apply 相反：备份不是过闸的代价，先拒绝就不该在 backups/ 里留一套没用上的产物。
+  let peekError: string | null = null;
+  let meta: ReturnType<typeof readLedgerMeta> = null;
+  let watermark: ReturnType<typeof sourceWatermark> = [];
+  let pre: VerifyResult | null = null;
+  let peek: DatabaseSync | null = null;
+  try {
+    peek = openDb(botDbPath, { readOnly: true });
+    meta = readLedgerMeta(peek);
+    if (meta != null && meta.phase === 'backfilled') {
+      pre = verifyWorkItems(peek);
+      watermark = sourceWatermark(peek);
+    }
+  } catch (error) {
+    peekError = describeError(error);
+  } finally {
+    peek?.close();
+  }
+  if (peekError != null) {
+    say(`[步骤 7] 中止：只读预检失败（${peekError}）`);
+    return finish(MIGRATE_EXIT.cleanupBlocked, 'cleanup-gate');
+  }
+  if (meta == null) {
+    say('[步骤 7] 拒绝：没有 work_ledger_meta 的 id = 1 行');
+    say('[步骤 7] 先 --apply 回填；步骤 7 是唯一不可回滚点，不能单独做');
+    return finish(MIGRATE_EXIT.cleanupBlocked, 'cleanup-gate');
+  }
+  if (meta.phase === 'cleaned') {
+    say('[步骤 7] phase=cleaned：旧三表已经删过，无需变更');
+    return finish(MIGRATE_EXIT.ok, 'done');
+  }
+  verify = pre;
+  if (pre == null || !pre.ok) {
+    if (pre != null) printVerify(say, pre);
+    say('[步骤 7] 拒绝：步骤 5 对账没通过（规格步骤 7 的前置「步骤 5 再通过」）');
+    return finish(MIGRATE_EXIT.cleanupBlocked, 'verify');
+  }
+  printVerify(say, pre);
+
+  // 新行闸（PM 加的那条）：源表里若有晚于 migrated_at 的行，DROP 会把它们删掉且不进 work_items。
+  const newer = watermark.filter((row) => row.latest != null && row.latest > meta.migratedAt);
+  if (newer.length > 0) {
+    const detail = newer.map((row) => `${row.table} 最新 ${iso(row.latest as number)}`).join('，');
+    if (request.allowNewerSource !== true) {
+      say(`[步骤 7] 拒绝：源表有晚于 work_ledger_meta.migrated_at（${iso(meta.migratedAt)}）的行：${detail}`);
+      say('[步骤 7] 这通常是回滚到旧代码后又切回来，旧表里留下了没迁的新行；DROP 会把它们删掉且不进 work_items');
+      say('[步骤 7] 先 --apply（只补插这些行并刷新 migrated_at）再 cleanup；确认这些行已迁走或不再需要时才加 --allow-newer-source');
+      return finish(MIGRATE_EXIT.cleanupBlocked, 'cleanup-gate');
+    }
+    say(`[步骤 7] ⚠️ --allow-newer-source：源表有比 migrated_at 新的行，已显式放行（${detail}）`);
+  } else {
+    say(`[步骤 7] 新行闸：源表最新的行都不晚于 migrated_at（${iso(meta.migratedAt)}）`);
+  }
+
+  let created: BackupOutcome;
+  try {
+    // cleanup 不复用旧一套：动手前必须有当时的产物（步骤 7 不可回滚）。
+    created = (deps.backup ?? ensureBackup)(dataDir, now, false);
+  } catch (error) {
+    say(`[步骤 2] 中止：备份失败（${describeError(error)}）`);
+    return finish(MIGRATE_EXIT.aborted, 'backup');
+  }
+  backup = created;
+  say(`[步骤 2] 备份完成（cleanup 不复用旧备份）：${created.dir}`);
+  for (const file of created.files) say(`  - ${path.basename(file.file)}（${file.bytes} 字节）`);
+
+  let rw: DatabaseSync;
+  try {
+    rw = openDb(botDbPath);
+  } catch (error) {
+    say(`[步骤 7] 中止：打不开 ${botDbPath}（${describeError(error)}）`);
+    return finish(MIGRATE_EXIT.cleanupBlocked, 'cleanup');
+  }
+  try {
+    const dropped = dropLegacyTables(rw);
+    say(
+      `[步骤 7] ${dropped.alreadyCleaned ? 'phase 已经是 cleaned' : `已 DROP：${dropped.dropped.join(', ') || '（旧三表本来就不在）'}`}`,
+    );
+  } catch (error) {
+    const code = error instanceof WorkItemsWriteError ? error.code : 'unexpected';
+    say(`[步骤 7] 中止（${code}）：${describeError(error)}`);
+    return finish(MIGRATE_EXIT.cleanupBlocked, 'cleanup');
+  } finally {
+    rw.close();
+  }
+  say('[步骤 7] 保留：scheduled_tasks / approvals / audit / work_items 一行未动；phase=cleaned');
+  return finish(MIGRATE_EXIT.ok, 'done');
+}
+
+/** `dataDir` 的默认值：`--data` > `PI_BOT_DATA` > `~/.pi-bot`（与服务器同一套解析）。 */
+export function resolveMigrateDataDir(explicit?: string): string {
+  return resolveDataDir(explicit);
+}
