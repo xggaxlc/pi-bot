@@ -9,9 +9,10 @@ process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
+const { PATHS } = await import('../src/config.js');
 const { CAPABILITIES, SECURITY_PRESETS, saveSecurityPolicy, loadSecurityPolicy } = await import('../src/domain/security.js');
 const { createPlatformPlugin } = await import('../src/plugins/platform.js');
-const { RIGID_BEHAVIOR_GUIDELINES } = await import('../src/runtime/capabilities.js');
+const { rigidBehaviorGuidelines } = await import('../src/runtime/capabilities.js');
 
 after(async () => {
   await platform.stop();
@@ -211,8 +212,11 @@ test('capability auto-reflection and rigid behavior guidelines in instructions',
   // 2. Scheduled task is in its category
   assert.ok(instructions.includes('- 定时任务：schedule_task（管理属于你自己的定时任务）'));
 
-  // 3. Injected rigid behavior guidelines
-  assert.ok(instructions.includes(RIGID_BEHAVIOR_GUIDELINES));
+  // 3. Injected rigid behavior guidelines — and the data directory inside them is the **real** one (T-b):
+  //    it used to be the literal `~/.pi-bot`, which is a lie as soon as `PI_BOT_DATA` points elsewhere.
+  assert.ok(instructions.includes(rigidBehaviorGuidelines(PATHS.data)));
+  assert.ok(instructions.includes(`不要私自修改系统数据目录（\`${PATHS.data}\``), '数据目录是 PATHS.data');
+  assert.ok(!instructions.includes('~/.pi-bot'), '不再写死 ~/.pi-bot');
   assert.ok(instructions.includes('可以读平台源码来搞清楚行为'));
   assert.ok(instructions.includes('不要私自修改系统数据目录'));
   assert.ok(instructions.includes('遇到建 Bot 或分组调用 platform'));

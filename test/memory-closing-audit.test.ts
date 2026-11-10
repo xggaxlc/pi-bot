@@ -11,9 +11,6 @@ process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { app, platform } = await import('../src/server.js');
-// The instruction is a constant in `threads.ts` and the prompt is built from it, so this test fails if either
-// half is removed — it is not a copy of the string.
-const { CLOSING_MEMORY_INSTRUCTION } = await import('../src/runtime/threads.js');
 const { AppMemory } = await import('../src/runtime/docs.js');
 
 after(async () => {
@@ -28,7 +25,7 @@ const searchEvents = (): { op: string; owner: string; before: string; after: str
     .prepare('SELECT op, owner, before, after, source FROM memory_events WHERE op = ? ORDER BY id')
     .all('search') as { op: string; owner: string; before: string; after: string; source: string }[];
 
-test('the prompt does not duplicate the memory guide that the plugin section already provides', () => {
+test('the prompt does not duplicate the memory guide that the plugin section already provides', async () => {
   // This is the exact object `threads.applyThread` writes into the agent doc; the system prompt is built from
   // it, so asserting here asserts what the model reads (a task runs in the target bot's DM — the `kind: 'task'`
   // branch is legacy only).
@@ -40,7 +37,7 @@ test('the prompt does not duplicate the memory guide that the plugin section alr
   const instructions = String(change.instructions);
 
   // 记忆沉淀指引只由 memory 插件的 <memory-guide> section 提供；instructions 里不再抄一份（会白白吃 context）。
-  assert.ok(!instructions.includes(CLOSING_MEMORY_INSTRUCTION), 'the closing memory line is not duplicated into instructions');
+  // （T-b 删掉了 threads.ts 里那条死代码 `CLOSING_MEMORY_INSTRUCTION`：它从没被拼进 instructions。）
   // The generic `<memory-guide>` section is not part of `instructions` — it is a plugin section. Both reach the
   // model only if the memory plugin is installed for this thread, so pin that too.
   assert.ok(!instructions.includes('<memory-guide>'), 'the guide is a section, not part of instructions');
@@ -48,6 +45,17 @@ test('the prompt does not duplicate the memory guide that the plugin section alr
     (change.extensions ?? []).some((extension: { name?: string }) => extension.name === 'memory'),
     'the memory plugin (and therefore its guide section) is installed for this thread',
   );
+
+  // T-b：section 的正文**不自带**标签 —— 包装是 `section()` 干的。以前 GUIDE 里又写了一份 `<memory-guide>`，
+  // 模型看到的是嵌套两层的同一段标签。这里断言正文一层都不带，包出来就只有一层。
+  const { createMemoryPlugin } = await import('../src/plugins/memory.js');
+  const memoryExtension = createMemoryPlugin((platform as unknown as { services: never }).services);
+  const guide = (memoryExtension as unknown as { sections: { key: string; render: Function }[] }).sections.find(
+    (section) => section.key === 'memory-guide',
+  )!;
+  const body = String(await guide.render({} as never, BACKGROUND_CONTEXT));
+  assert.equal((body.match(/<\/?memory-guide>/g) ?? []).length, 0, '正文不带 <memory-guide> 标签');
+  assert.match(body, /^记忆有两个作用域/, '正文第一行就是内容，不是标签');
 });
 
 test('a search records exactly one audit row with the counts and without the query', async () => {

@@ -54,6 +54,22 @@ test('5 个场景的 system / tools 与入库快照一致，且都在预算内',
   assert.match(output, /个场景与快照一致，全部在预算内/);
 });
 
+test('快照里 `<memory-guide>` 只有一层，刚性规则不写死 `~/.pi-bot`（T-b）', () => {
+  for (const name of SCENARIOS) {
+    const text = fs.readFileSync(path.join(SNAPSHOTS, `${name}.txt`), 'utf-8');
+
+    // 段边界：`memory-guide` 到下一个段头之前。以前 `section()` 包一层、GUIDE 自带一层，模型看到两层。
+    const guide = text.match(/=== system · memory-guide[\s\S]*?\n\n===/)?.[0] ?? '';
+    assert.ok(guide, `${name}: 应该有 memory-guide 段`);
+    assert.equal((guide.match(/<memory-guide>/g) ?? []).length, 1, `${name}: <memory-guide> 只有一层`);
+    assert.equal((guide.match(/<\/memory-guide>/g) ?? []).length, 1, `${name}: </memory-guide> 只有一层`);
+
+    // 数据目录来自 `PATHS.data`，不是写死的 `~/.pi-bot`；归一化后它应该正好是 `<DATA>`。
+    assert.ok(!text.includes('~/.pi-bot'), `${name}: 提示词里不该再有 ~/.pi-bot 字面量`);
+    assert.match(text, /不要私自修改系统数据目录（`<DATA>` 下/, `${name}: 数据目录来自 PATHS.data`);
+  }
+});
+
 test('提示词改了但没重新生成快照 → 退出码 1，diff 点到那一行', () => {
   const dir = path.join(scratch, 'stale');
   fs.cpSync(SNAPSHOTS, dir, { recursive: true });

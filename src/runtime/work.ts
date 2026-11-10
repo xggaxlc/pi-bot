@@ -270,7 +270,7 @@ export class WorkService {
     }
     const conversation = await this.deps.harness().conversation(conversationIdOf(execConversation), ctx);
     if (!conversation) return { ok: false, message: '工单会话不存在' };
-    await this.deps.threads.ensureMaxTurns(execConversation);
+    await this.deps.threads.ensureAgentChange(execConversation);
     const text = `[任务 #${task.id} 追加要求]：\n\n${input.text}`;
 
     let mode: 'steer' | 'followUp' = input.mode === 'followUp' ? 'followUp' : 'steer';

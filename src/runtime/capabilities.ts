@@ -128,8 +128,18 @@ export function extractToolSummary(description?: string): string {
   return summary;
 }
 
-export const RIGID_BEHAVIOR_GUIDELINES =
-  '平台所有合法能力均通过上述工具提供。遇到建 Bot 或分组调用 platform，遇到定时任务调用 schedule_task。可以读平台源码来搞清楚行为（read / grep / bash 都行），但不要私自修改系统数据目录（`~/.pi-bot` 下的 Bot 配置、记忆、runtime 数据库），除非用户明确要求；没有对应工具的能力，向用户如实说明。';
+/**
+ * The one paragraph that has to be literally true on every deployment: which directory holds the platform's own
+ * state and is therefore off limits unless the user says otherwise.
+ *
+ * `dataDir` is a parameter instead of `PATHS.data` on purpose: importing `config.ts` here would resolve `PATHS` at
+ * module load and throw under `PI_BOT_TEST=1` without a data dir, taking out every test that imports this module for
+ * its pure formatting (`test/capability-prompt.test.ts` does). The caller owns the path — `instructionsFor` passes
+ * `PATHS.data`. It used to be the literal `~/.pi-bot`, which is a lie whenever `PI_BOT_DATA` points elsewhere.
+ */
+export function rigidBehaviorGuidelines(dataDir: string): string {
+  return `平台所有合法能力均通过上述工具提供。遇到建 Bot 或分组调用 platform，遇到定时任务调用 schedule_task。可以读平台源码来搞清楚行为（read / grep / bash 都行），但不要私自修改系统数据目录（\`${dataDir}\` 下的 Bot 配置、记忆、runtime 数据库），除非用户明确要求；没有对应工具的能力，向用户如实说明。`;
+}
 
 /**
  * Generate structured capability prompt lines based on available extensions and tools.
