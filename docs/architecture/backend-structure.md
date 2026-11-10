@@ -18,7 +18,7 @@ AGENTS 只留交付门禁。其余命令原来在同一节：
 ```bash
 npm run check                     # 门禁一条龙：typecheck + check:web + test
 npm run typecheck                 # 只覆盖 src/，不覆盖 web/
-npm run check:web                 # 前端 tsc --noEmit + vite build 到 /tmp/pi-bot-web-check + 生成并校验预压缩 .gz/.br
+npm run check:web                 # 前端 tsc --noEmit + vite build 到 mkdtemp 的唯一临时目录 + 预压缩 .gz/.br 校验 + 体积预算
 npm test                          # 全量单测（自动带 PI_BOT_TEST=1 物理隔离防护）
 npm run prompt:snapshot           # 提示词黄金快照 + 长度预算（改提示词/工具描述后 `-- --update` 重生成）
 npm run build:web                 # 生产构建，写 public/（只在生产发布链路用；验证构建走 check:web）
@@ -80,7 +80,9 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 这些原来写在 AGENTS 的技术约定里（构建与静态资源），不是路由，但改错会让用户白屏：
 
 - `web/vite.config.ts` 的 `emptyOutDir: true`：`public/` 必须只放构建产物（不要提交任何被跟踪文件）。`public/assets` 里的旧 hash 由它清掉。
-- **前端构建产物必须带 `.gz` / `.br`，缺了构建就失败**（W-a）：`web/scripts/precompress.mjs <outDir>` 在 `vite build` 之后跑（`build:web` 和 `check:web` 都接了），对 `assets/*.js|css` 与 `index.html` 生成预压缩文件并校验齐全。`serveStatic({ precompressed: true })` 找不到 `.gz`/`.br` 时会**静默回退**到未压缩、不报错，所以校验只能放在构建里。脚本只认参数里的 outDir（不要硬编码 `../public`）；只校验不生成用 `--verify`。验证构建一律 `npm run check:web`（产物落 `/tmp`）。
+- **前端构建产物必须带 `.gz` / `.br`，缺了构建就失败**（W-a）：`web/scripts/precompress.mjs <outDir>` 在 `vite build` 之后跑（`build:web` 和 `check:web` 都接了），对 `assets/*.js|css` 与 `index.html` 生成预压缩文件并校验齐全。`serveStatic({ precompressed: true })` 找不到 `.gz`/`.br` 时会**静默回退**到未压缩、不报错，所以校验只能放在构建里。脚本只认参数里的 outDir（不要硬编码 `../public`）；只校验不生成用 `--verify`。验证构建一律 `npm run check:web`（产物落在它自己 `mkdtemp` 出来的唯一临时目录，成功即删、失败保留，`--keep` 强制保留）。
+- **前端体积有预算，超了构建就失败**（W-b）：`web/scripts/budget.mjs <outDir>` 读 `web/budget.json`，卡四项 gzip —— **入口 chunk**、**首屏 JS 合计**（入口 + 静态 import 的闭包；只卡入口的话把代码挪进 vendor chunk 就能骗过去）、**CSS**、**最大的单个懒加载 chunk**。`build:web` 与 `check:web` 都接了，超了非零退出。加语言 / 加弹窗 / 加依赖之后体积涨了过不去，先看 `docs/refactor/07-web-perf.md` §3 的 F2/F3，别先改 `budget.json`。
+- **`check:web` 用唯一 outDir**（W-b 修）：`web/scripts/check-web.mjs` 用 `fs.mkdtempSync('/tmp/pi-bot-web-check-XXXXXX')`，同机多个 worktree / Bot 并发跑互不干扰。以前写死 `/tmp/pi-bot-web-check`，后启动的 `rm -rf` 会让前一个构建 ENOENT，或把 QA 正在验收的产物清空（响应半截）。**不要**再把 outDir 写回固定路径。
 - 安全区 padding：`.pt-safe` / `.pb-safe` 会覆盖同名方向 padding。与 `p-*` 共用时写成 `pt-[calc(1rem_+_env(safe-area-inset-top,0px))]`（`calc` 里 `+` 两侧必须有空格，Tailwind 用下划线转义）。
 - 图片：客户端降采样到 2000px 内；**压完不比原图小就回退原图**；GIF 超限阻断不静默丢帧；服务端 sharp 兜底自动降采样至 2000px 盒内并剥离 EXIF。
 - 前端测试不要写死 `../web/src`。import / 读源码 / 渲染走 `test/helpers/web.ts`：`importWeb()`、`readWebSource()`、`renderUi()`。目录一重排（W-f）写死的路径会整批 ENOENT。样例 `test/web-render.test.ts`。

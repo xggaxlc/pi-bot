@@ -37,6 +37,18 @@ vite 提示 “Some chunks are larger than 500 kB after minification”。代码
 | B：A + `React.lazy` 加载 Settings / EditBot / CreateBot / CloneBot / 工作详情 / 话题历史 / 定时表单 / 运行记录 / 记忆弹窗 | 752.65 kB | 232.81 kB | 189 KiB | SettingsModal 154 kB（gzip 38 kB），其余 2–27 kB |
 | C：B + `MessageRenderer`（Markdown + 高亮）懒加载 | **495.46 kB** | **148.72 kB** | **121 KiB** | MessageRenderer 256.62 kB（gzip 83.42 kB） |
 
+**W-b 落地后的实测（`perf/web-code-split`，D145；口径换成 `web/scripts/budget.mjs` 的 gzip level 9 现算，另标 br）**：
+
+| 产物 | 原始 | gzip | brotli |
+|---|---|---|---|
+| 入口 chunk `index-*.js` | 199.9 KiB | **54.2 KiB** | 44.1 KiB |
+| 首屏 JS 合计（入口 + 静态 vendor：react 44.9 / markdown 56.7 / radix 34.1 / highlight 22.6 / misc 17.0） | 755.4 KiB | **229.5 KiB** | 197.8 KiB |
+| CSS `index-*.css` | 64.8 KiB | 11.2 KiB | 9.0 KiB |
+| 懒加载 chunk（9 个，点开才下） | 34.0–147.4 KiB | 1.0–36.2 KiB | — |
+
+- 首屏 JS 请求数 1 → **6**（+1 CSS = 7）。HTTP/1.1 每 host 6 个连接，理论上有一个请求排队；实测把 `vendor-misc` 合回入口的版本弱网 FCP 1620 ms vs 1636 ms（噪声内），所以保留 5 个 vendor chunk（发版时 app 代码变化不会让 vendor 失效）。
+- 上表的 gzip 与本文 §1.1 的 vite 报告口径略有差异（vite 的 gzip 列不是 level 9），前后对比一律用 `budget.mjs` 的数字。
+
 ### 1.4 页面加载（无头 Chrome + CDP，7 个 Bot、聊天记录为空，禁用缓存）【事实】
 
 | 场景 | 传输的 JS | FCP | DOMContentLoaded | 主线程脚本耗时 |
@@ -168,9 +180,9 @@ curl -s -o /dev/null -w '%{time_total} %{size_download}\n' http://127.0.0.1:<端
 
 | 指标 | 现在 | 目标 | 阶段 |
 |---|---|---|---|
-| 静态资源压缩 | 无 | br / gzip | Phase 0（W-a） |
-| 入口 JS gzip | 493 kB | ≤ 240 kB（W-b；F4 已砍） | Phase 0 |
-| 弱网 FCP（§4.2 弱网档） | 9.4 秒 | ≤ 3 秒 | Phase 0 |
+| 静态资源压缩 | **br / gzip（W-a 已达成）** | br / gzip | Phase 0（W-a） |
+| 入口 JS gzip | 493 kB → **54.2 kB**（W-b 已达成；另：首屏 JS 合计 229.5 kB） | ≤ 240 kB（W-b；F4 已砍） | Phase 0（W-b，已达成） |
+| 弱网 FCP（§4.2 弱网档） | 9.4 秒 → 3.9 秒（W-a）→ **1.64 秒**（W-b，6 次中位数） | ≤ 3 秒 | Phase 0（W-a + W-b，已达成） |
 | 一个 `live` 事件引起的提交 | 整条列表【推断】 | 只有流式气泡 | Phase 0（W-c） |
 | 空闲 60 秒的轮询请求 | 分区展开时 20 次、收起时 4 次（§1.5） | 0 次 | Phase 0（W-d，部分）/ Phase 1（W-n）。**W-d 已完成部分**：`/api/subagents` 展开可见 1 次、收起 0、后台 0（§1.5b）；`/api/unread` 的 4 次留给 W-n |
 | 协作状态变化后的重拉 | `/api/tasks` + `/api/approvals` 全量 | 0（按事件 upsert） | Phase 0（W-d）/ Phase 2（W-api-1）。**W-d 已完成**：`task` / `approval` / `approval_resolved` 按 payload 合并，全量只剩首屏 / 断线重连 / 清空 Bot |

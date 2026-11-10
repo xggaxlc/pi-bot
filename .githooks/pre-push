@@ -5,7 +5,8 @@
 #
 # 为什么需要：根目录 `npm run typecheck` 只覆盖 src/，web/ 的类型检查原先只藏在 `web` 包的
 # build 脚本里；而 `npm run build:web` 的 outDir 是 ../public 且 emptyOutDir，会清空生产前端
-# 目录，所以谁都不能拿它当检查手段。检查一律走 `npm run check:web`（产物落 /tmp/pi-bot-web-check）。
+# 目录，所以谁都不能拿它当检查手段。检查一律走 `npm run check:web`（产物落一个 `mkdtemp` 出来的
+# 唯一临时目录 `/tmp/pi-bot-web-check-XXXXXX`，成功即删，同机并发跑互不干扰）。
 #
 # 安装（每个 clone / worktree 各配一次；core.hooksPath 写在共享的 .git/config，对同仓库的
 # 所有 worktree 生效，注意别把没装 web 依赖的 worktree 卡住）：
@@ -43,7 +44,7 @@ if [ ! -x web/node_modules/.bin/tsc ] || [ ! -x web/node_modules/.bin/vite ]; th
   exit 1
 fi
 
-echo "pre-push: npm run check:web（web typecheck + vite build 到 /tmp/pi-bot-web-check）..."
+echo "pre-push: npm run check:web（web typecheck + vite build 到 mkdtemp 的唯一临时目录）..."
 started=$(date +%s)
 if ! npm run check:web; then
   echo "pre-push: check:web 失败，push 已阻断。修好后再推；确认无碍可 git push --no-verify" >&2

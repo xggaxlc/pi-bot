@@ -211,7 +211,8 @@ test('MessageRenderer：markdown 结构、代码块与高亮在无 DOM 环境渲
 
   assert.match(html, /<h2[ >]/, 'markdown 标题');
   assert.match(html, /<li[ >]/, 'markdown 列表');
-  assert.match(html, /language-ts/, '代码块认出了语言');
+  // W-b 起高亮走 `PrismLight` + 别名解析：围栏写 `ts`，实际渲染用的是规范名 `typescript`（类名也跟着变）。
+  assert.match(html, /language-typescript/, '代码块认出了语言');
   assert.match(html, /answer/, '代码块正文');
   // 高亮把 `const answer = 42;` 拆成了多个 span，所以只断言“有 Prism 的 token span”，不断言整句连续文本。
   assert.match(html, /class="token"/, 'Prism 高亮真的跑了（不是退化成纯文本）');

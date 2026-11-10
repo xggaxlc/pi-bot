@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { lazy, Suspense, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { ChatArea } from './components/ChatArea';
 import { mergeEntries, orderEntries } from './lib/entryOrder';
@@ -10,12 +10,9 @@ import {
   type TranscriptState,
 } from './lib/transcriptLoad';
 import { avatarDiffers } from './lib/avatar';
-import { SettingsModal } from './components/SettingsModal';
 import { TooltipProvider } from './components/Tooltip';
-import { EditBotModal } from './components/EditBotModal';
-import { CreateBotModal } from './components/CreateBotModal';
 import { GroupNameModal } from './components/GroupNameModal';
-import { CloneBotModal } from './components/CloneBotModal';
+import { ModalSkeleton } from './ui/ModalSkeleton';
 import {
   api,
   cancelScheduleRun,
@@ -53,6 +50,22 @@ function releaseTempMedia(item: ThreadEntry) {
     if (attachment.url.startsWith('blob:')) URL.revokeObjectURL(attachment.url);
   }
 }
+
+/*
+ * 拆包：重的弹窗改成按需加载（W-b，07-web-perf F3）。
+ *
+ * 两条约束，少一条就白拆：
+ * 1. `React.lazy` 只在**第一次真正渲染**时才去下载 chunk —— 所以下面每个懒弹窗都改成「`open` 时才挂载」，
+ *    否则一进页面就把所有 chunk 全拉下来（体积没省，还多了一轮并行请求）。
+ * 2. 每次挂载都要包一层 `<Suspense>`，fallback 用 `ModalSkeleton`（同形态遮罩 + 居中卡片），不能白屏。
+ *
+ * 用 `.then((m) => ({ default: m.X }))` 而不是给每个组件文件加 default export：组件保持具名导出，
+ * 现有 import（含测试）不受影响，chunk 名也仍然从模块文件名推出来（`SettingsModal-<hash>.js`）。
+ */
+const SettingsModal = lazy(() => import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })));
+const EditBotModal = lazy(() => import('./components/EditBotModal').then((m) => ({ default: m.EditBotModal })));
+const CreateBotModal = lazy(() => import('./components/CreateBotModal').then((m) => ({ default: m.CreateBotModal })));
+const CloneBotModal = lazy(() => import('./components/CloneBotModal').then((m) => ({ default: m.CloneBotModal })));
 
 // 服务端存的文本可能带 \r\n（浏览器 textarea 只给 \n），乐观去重前统一规范化
 const normalizeForCompare = (s: string) => s.replace(/\r\n?/g, '\n').replace(/\s+/g, ' ').trim();
@@ -1098,46 +1111,58 @@ export default function App() {
           }}
         />
 
-        <SettingsModal
-          open={settingsOpen}
-          onOpenChange={setSettingsOpen}
-          initialTab={settingsTab}
-          activeBot={activeBot}
-          allBots={bots}
-          availableModels={availableModels}
-          compaction={compaction}
-          onSaveCompaction={handleSaveCompaction}
-          onUpdateBot={handleUpdateBot}
-          templates={templates}
-          onTemplatesChanged={loadBootstrap}
-          onProvidersChanged={loadBootstrap}
-          onUseTemplate={(template) => {
-            // 关掉设置、带着这个模板打开建 Bot 弹窗：两件事在同一个手势里完成。
-            setSettingsOpen(false);
-            setCreateBotTemplateId(template.id);
-            setCreateBotOpen(true);
-          }}
-        />
+        {settingsOpen ? (
+          <Suspense fallback={<ModalSkeleton label="正在加载设置…" />}>
+            <SettingsModal
+              open={settingsOpen}
+              onOpenChange={setSettingsOpen}
+              initialTab={settingsTab}
+              activeBot={activeBot}
+              allBots={bots}
+              availableModels={availableModels}
+              compaction={compaction}
+              onSaveCompaction={handleSaveCompaction}
+              onUpdateBot={handleUpdateBot}
+              templates={templates}
+              onTemplatesChanged={loadBootstrap}
+              onProvidersChanged={loadBootstrap}
+              onUseTemplate={(template) => {
+                // 关掉设置、带着这个模板打开建 Bot 弹窗：两件事在同一个手势里完成。
+                setSettingsOpen(false);
+                setCreateBotTemplateId(template.id);
+                setCreateBotOpen(true);
+              }}
+            />
+          </Suspense>
+        ) : null}
 
-        <EditBotModal
-          bot={editingBot}
-          open={Boolean(editingBot)}
-          onOpenChange={(open) => { if (!open) setEditingBot(null); }}
-          onSaved={loadBootstrap}
-        />
+        {editingBot ? (
+          <Suspense fallback={<ModalSkeleton label="正在加载 Bot 设置…" />}>
+            <EditBotModal
+              bot={editingBot}
+              open={Boolean(editingBot)}
+              onOpenChange={(open) => { if (!open) setEditingBot(null); }}
+              onSaved={loadBootstrap}
+            />
+          </Suspense>
+        ) : null}
 
         {/* 新建 Bot 对话框 */}
-        <CreateBotModal
-          open={createBotOpen}
-          onOpenChange={(next) => {
-            setCreateBotOpen(next);
-            if (!next) setCreateBotTemplateId(null);
-          }}
-          groups={groups}
-          templates={templates}
-          initialTemplateId={createBotTemplateId}
-          onCreate={handleCreateBot}
-        />
+        {createBotOpen ? (
+          <Suspense fallback={<ModalSkeleton label="正在加载新建 Bot…" />}>
+            <CreateBotModal
+              open={createBotOpen}
+              onOpenChange={(next) => {
+                setCreateBotOpen(next);
+                if (!next) setCreateBotTemplateId(null);
+              }}
+              groups={groups}
+              templates={templates}
+              initialTemplateId={createBotTemplateId}
+              onCreate={handleCreateBot}
+            />
+          </Suspense>
+        ) : null}
 
         {/* 新建文件夹/分组 对话框 */}
         <GroupNameModal
@@ -1148,12 +1173,16 @@ export default function App() {
         />
 
         {/* 克隆智能体 对话框 */}
-        <CloneBotModal
-          open={Boolean(cloningBot)}
-          onOpenChange={(open) => { if (!open) setCloningBot(null); }}
-          bot={cloningBot}
-          onClone={handleCloneBot}
-        />
+        {cloningBot ? (
+          <Suspense fallback={<ModalSkeleton label="正在加载克隆…" />}>
+            <CloneBotModal
+              open={Boolean(cloningBot)}
+              onOpenChange={(open) => { if (!open) setCloningBot(null); }}
+              bot={cloningBot}
+              onClone={handleCloneBot}
+            />
+          </Suspense>
+        ) : null}
       </div>
     </TooltipProvider>
   );

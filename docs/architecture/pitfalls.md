@@ -13,8 +13,10 @@
 | 撞 `turn_limit` | 任务「未产出结果」但代码已改完 | 用 continue 续跑，别重派 |
 | 前端 typecheck 盲区 | 根 `typecheck` 不覆盖 `web/` | 改前端跑 `npm run check:web`（本地 pre-push 也会跑） |
 | **前端测试硬编码 `../web/src/...`** | `web/src` 目录一重排（W-f）就整批 ENOENT；`fs.readFileSync(path.join(cwd,'web/src',…))` 还依赖 cwd | 前端模块的 import / 源码读取 / 渲染一律走 `test/helpers/web.ts`：`importWeb()`、`readWebSource()`、`renderUi()`（`react-dom/server`，零新依赖、不需要 jsdom）。新测试不要再写 `../web/src`；样例见 `test/web-render.test.ts`（W-c0） |
+| **`React.lazy` 的具名导出写错没人报错**（W-b） | `lazy(() => import('./X').then((m) => ({ default: m.Y })))` 里 `Y` 写错时 `tsc` 和 `vite build` 都不报，只有用户**第一次点开那个弹窗**时才白屏（chunk 已经下完，控制台一句 `Cannot read properties of undefined`） | 拆包必须配接线测试：`test/web-lazy-modals.test.ts` 从源码抓每条 `lazy()` 接线、用 `importWeb()` 断言那个具名导出真的存在；同时检查挂载点被 `open` 条件包住（`{open ? <Suspense fallback={<ModalSkeleton/>}>…}`），否则一进页面就把所有 chunk 拉下来 |
 | **猜底座 API** | 写了 `harness.submissionByRequest`（不存在）→ 编译失败 → live 崩溃、用户失联 | 涉及 pi-durable 的 API，**先读 `node_modules/@earendil-works/pi-durable/dist/**/*.d.ts` 确认签名**，再写代码 |
-| 在生产目录里跑构建或起服务 | `build:web` 的 `emptyOutDir` 清空 `public/` → 用户刷新白屏；脏工作区堵死 ff-only 发布 | 验证构建用 `npm run check:web`（产物在 `/tmp/pi-bot-web-check`，不写 `public/`）。不要用 `npm run build:web` 当检查。生产目录只读，服务只由 `AGENTS.local.md` 写明的进程托管拉起 |
+| 在生产目录里跑构建或起服务 | `build:web` 的 `emptyOutDir` 清空 `public/` → 用户刷新白屏；脏工作区堵死 ff-only 发布 | 验证构建用 `npm run check:web`（产物在它自己 `mkdtemp` 出来的唯一临时目录，不写 `public/`）。不要用 `npm run build:web` 当检查。生产目录只读，服务只由 `AGENTS.local.md` 写明的进程托管拉起 |
+| **并发跑 `check:web` 互删产物**（W-b 修） | 以前 outDir 固定为 `/tmp/pi-bot-web-check`，同机两个 worktree / Bot 同时跑时，后启动的 `rm -rf` 会让前一个构建 ENOENT，或者把 QA 正在验收的产物清空（响应半截） | `check:web` 现在走 `web/scripts/check-web.mjs`：`mkdtemp` 拿唯一目录，成功即删、失败保留（`--keep` 强制保留）。**不要**再把 outDir 写回固定路径 |
 | 构建产物残留 | `public/assets` 堆积旧 hash | `emptyOutDir: true` 已处理。约定见 [`backend-structure.md`](backend-structure.md) |
 | **长命令被默认超时杀掉**（D136） | `bash` / `remote_bash` 未传 `timeout` 时用 `tools.bashTimeoutSec`（默认 600s）→ 长编译 / `npm ci` / 数据处理会批量报「超时 600s，已终止进程组」 | 长任务在调用里显式传 `timeout`（秒）；某个 Bot 长期需要更长的值就在它自己的设置里覆盖，别改全局 |
 | **`probe` 报 409 `host_key_unknown`**（R-b / D139） | 新加机器点「测试连接」不再自动信任，「在线」圆点保持灰色 | 这是有意的人为卡点：设置 → 远程机器 → 卡片里的指纹确认块，到服务器上 `ssh-keygen -lf <hostkey>.pub` 核对一致后点「我已核对，信任该主机」。**不要**改成自动信任。`host_key_changed` 说明远端密钥真的变了，先 `forget` 再重新核对。规则见 AGENTS 红线第 4 条，机制见 [`backend-structure.md`](backend-structure.md) |

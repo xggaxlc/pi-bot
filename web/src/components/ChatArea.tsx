@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import React, { lazy, Suspense, useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import {
   ApprovalRequest,
   BoardTask,
@@ -14,18 +14,15 @@ import {
 import type { ScheduleDraftPayload } from '../lib/api';
 import { api } from '../lib/api';
 import { BotAvatarIcon } from './BotAvatarIcon';
-import { BotHandoffDialog } from './BotHandoffDialog';
 import { TextPreviewDialog } from './TextPreviewDialog';
 import { MessageDialog } from './MessageDialog';
 import { ConfirmDialog } from './ConfirmDialog';
 import { ImageLightbox } from './ImageLightbox';
-import { TopicHistoryDialog } from './TopicHistoryDialog';
 import { ContextRing } from './ContextRing';
 import { RightTaskPanel } from './RightTaskPanel';
-import { ScheduleTaskModal } from './ScheduleTaskModal';
-import { ScheduleRunsDialog } from './ScheduleRunsDialog';
 import { QueuedMessageRow } from './QueuedMessageRow';
 import { ChatMessageList } from './ChatMessageList';
+import { ModalSkeleton } from '../ui/ModalSkeleton';
 import { resolveTranscriptView } from '../lib/transcriptLoad';
 import { classifyBotMessage, SUBAGENT_DONE_LEAD, WORKER_ROUND_LEAD, workerRoundOutcomeLabel } from '../lib/botMessageKind';
 import { ChatInputBar } from './ChatInputBar';
@@ -45,6 +42,23 @@ import {
 
 const INSTANT_WINDOW_MS = 1500;
 const FOLLOW_THRESHOLD = 60;
+
+/*
+ * 拆包（W-b，07-web-perf F3）：四个重弹窗按需加载。约束同 App.tsx —— **只在 `open` 时挂载**
+ *（`React.lazy` 是“首次渲染时才下载”），每次挂载包一层 `<Suspense>` + `ModalSkeleton` 兜底。
+ */
+const BotHandoffDialog = lazy(() =>
+  import('./BotHandoffDialog').then((m) => ({ default: m.BotHandoffDialog })),
+);
+const TopicHistoryDialog = lazy(() =>
+  import('./TopicHistoryDialog').then((m) => ({ default: m.TopicHistoryDialog })),
+);
+const ScheduleTaskModal = lazy(() =>
+  import('./ScheduleTaskModal').then((m) => ({ default: m.ScheduleTaskModal })),
+);
+const ScheduleRunsDialog = lazy(() =>
+  import('./ScheduleRunsDialog').then((m) => ({ default: m.ScheduleRunsDialog })),
+);
 
 interface ChatAreaProps {
   activeBot: BotConfig | null;
@@ -804,31 +818,39 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       </div>
 
       {/* 跨智能体消息往来弹窗 */}
-      <BotHandoffDialog
-        open={handoffOpen}
-        onOpenChange={setHandoffOpen}
-        task={currentHandoffTask}
-        fromBot={allBots.find((b) => b.id === currentHandoffTask?.fromBotId) || null}
-        toBot={allBots.find((b) => b.id === currentHandoffTask?.toBotId) || null}
-        allBots={allBots}
-        showTools={showTools}
-        showThinking={showThinking}
-        onOpenBot={onSelectBot}
-      />
+      {handoffOpen ? (
+        <Suspense fallback={<ModalSkeleton label="正在加载工作详情…" />}>
+          <BotHandoffDialog
+            open={handoffOpen}
+            onOpenChange={setHandoffOpen}
+            task={currentHandoffTask}
+            fromBot={allBots.find((b) => b.id === currentHandoffTask?.fromBotId) || null}
+            toBot={allBots.find((b) => b.id === currentHandoffTask?.toBotId) || null}
+            allBots={allBots}
+            showTools={showTools}
+            showThinking={showThinking}
+            onOpenBot={onSelectBot}
+          />
+        </Suspense>
+      ) : null}
       {/* 历史话题详情查看器 */}
-      <TopicHistoryDialog
-        open={Boolean(openTopic)}
-        onOpenChange={(next) => {
-          if (!next) setOpenTopic(null);
-        }}
-        conversationId={liveState?.conversationId || entries[0]?.conversationId || null}
-        topic={openTopic}
-        nextTopicId={openTopicNextId}
-        allBots={allBots}
-        showTools={showTools}
-        showThinking={showThinking}
-        onSelectBot={onSelectBot}
-      />
+      {openTopic ? (
+        <Suspense fallback={<ModalSkeleton label="正在加载话题…" />}>
+          <TopicHistoryDialog
+            open={Boolean(openTopic)}
+            onOpenChange={(next) => {
+              if (!next) setOpenTopic(null);
+            }}
+            conversationId={liveState?.conversationId || entries[0]?.conversationId || null}
+            topic={openTopic}
+            nextTopicId={openTopicNextId}
+            allBots={allBots}
+            showTools={showTools}
+            showThinking={showThinking}
+            onSelectBot={onSelectBot}
+          />
+        </Suspense>
+      ) : null}
       {/* 队列消息全文预览弹窗 */}
       <TextPreviewDialog
         open={previewQueueItem !== null}
@@ -861,28 +883,36 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         onSelectBot={onSelectBot}
       />
       {/* 新建 / 编辑定时任务弹窗 */}
-      <ScheduleTaskModal
-        open={scheduleModalOpen}
-        onOpenChange={setScheduleModalOpen}
-        bot={activeBot}
-        editingSchedule={editingSchedule}
-        defaultTimezone={defaultTimezone}
-        onSave={async (payload, existingId) => {
-          await onSaveSchedule?.(payload, existingId);
-        }}
-      />
+      {scheduleModalOpen ? (
+        <Suspense fallback={<ModalSkeleton label="正在加载定时任务…" />}>
+          <ScheduleTaskModal
+            open={scheduleModalOpen}
+            onOpenChange={setScheduleModalOpen}
+            bot={activeBot}
+            editingSchedule={editingSchedule}
+            defaultTimezone={defaultTimezone}
+            onSave={async (payload, existingId) => {
+              await onSaveSchedule?.(payload, existingId);
+            }}
+          />
+        </Suspense>
+      ) : null}
       {/* 定时任务历史运行记录与后台日志弹窗 */}
-      <ScheduleRunsDialog
-        open={runsDialogSchedule !== null}
-        onOpenChange={(next) => {
-          if (!next) setRunsDialogTarget(null);
-        }}
-        schedule={runsDialogSchedule}
-        initialRunId={runsDialogTarget?.runId ?? null}
-        allBots={allBots}
-        onSelectBot={onSelectBot}
-        onRunNow={onRunScheduleNow}
-      />
+      {runsDialogSchedule ? (
+        <Suspense fallback={<ModalSkeleton label="正在加载运行记录…" />}>
+          <ScheduleRunsDialog
+            open={runsDialogSchedule !== null}
+            onOpenChange={(next) => {
+              if (!next) setRunsDialogTarget(null);
+            }}
+            schedule={runsDialogSchedule}
+            initialRunId={runsDialogTarget?.runId ?? null}
+            allBots={allBots}
+            onSelectBot={onSelectBot}
+            onRunNow={onRunScheduleNow}
+          />
+        </Suspense>
+      ) : null}
       {/* 开启新话题（重置上下文）二次确认 */}
       <ConfirmDialog
         open={confirmResetOpen}
