@@ -1,0 +1,91 @@
+// 定时任务路由（D129 Step 3）：原 src/server.ts 的 `// ---- scheduled tasks` 段整段搬来，行为不变。
+// 约定：这里只做路由注册，不含业务逻辑；路径、方法、状态码、query 名、请求/响应形状与搬家前逐字一致。
+import type { Hono } from 'hono';
+import type { CreateScheduledTaskInput, UpdateScheduledTaskPatch } from '../runtime/scheduler.js';
+import type { Platform } from '../runtime/platform.js';
+import { parseJsonBody } from './http.js';
+
+export function registerSchedules(app: Hono, platform: Platform): void {
+  app.get('/api/schedules', (c) => {
+    const botId = c.req.query('botId');
+    return c.json(platform.listScheduledTasks(botId || undefined));
+  });
+
+  app.get('/api/schedules/:id', (c) => {
+    const schedule = platform.getScheduledTask(c.req.param('id'));
+    if (!schedule) return c.json({ error: '定时任务不存在' }, 404);
+    return c.json(schedule);
+  });
+
+  app.post('/api/schedules', async (c) => {
+    const body = (await parseJsonBody(c, {})) as Partial<CreateScheduledTaskInput>;
+    if (!body.botId?.trim()) return c.json({ error: 'botId 必填' }, 400);
+    const result = platform.createScheduledTask({
+      botId: body.botId.trim(),
+      title: body.title ?? '',
+      prompt: body.prompt ?? '',
+      kind: body.kind,
+      cronExpr: body.cronExpr,
+      every: body.every,
+      everyMs: body.everyMs,
+      at: body.at,
+      atMs: body.atMs,
+      timezone: body.timezone,
+      enabled: body.enabled,
+      deleteAfterRun: body.deleteAfterRun,
+      createdBy: 'user',
+    });
+    if (result.ok === false) return c.json({ error: result.message }, 400);
+    return c.json(result.schedule);
+  });
+
+  app.patch('/api/schedules/:id', async (c) => {
+    const id = c.req.param('id');
+    if (!platform.getScheduledTask(id)) return c.json({ error: '定时任务不存在' }, 404);
+    const body = (await parseJsonBody(c, {})) as UpdateScheduledTaskPatch;
+    const result = platform.updateScheduledTask(id, body);
+    if (result.ok === false) return c.json({ error: result.message }, 400);
+    return c.json(result.schedule);
+  });
+
+  app.post('/api/schedules/:id/run', async (c) => {
+    const id = c.req.param('id');
+    if (!platform.getScheduledTask(id)) return c.json({ error: '定时任务不存在' }, 404);
+    const result = await platform.triggerScheduledTaskNow(id);
+    if (result.ok === false) return c.json({ error: result.message }, 400);
+    return c.json(result);
+  });
+
+  app.post('/api/schedules/:id/cancel', async (c) => {
+    const id = c.req.param('id');
+    if (!platform.getScheduledTask(id)) return c.json({ error: '定时任务不存在' }, 404);
+    const result = await platform.cancelScheduledTaskRun(id);
+    if (result.ok === false) return c.json({ error: result.message }, 400);
+    return c.json(result);
+  });
+
+  app.delete('/api/schedules/:id', async (c) => {
+    const id = c.req.param('id');
+    if (!platform.getScheduledTask(id)) return c.json({ error: '定时任务不存在' }, 404);
+    const result = await platform.deleteScheduledTask(id);
+    if (result.ok === false) return c.json({ error: result.message }, 400);
+    return c.json({ ok: true });
+  });
+
+  app.get('/api/schedules/:id/runs', (c) => {
+    const id = c.req.param('id');
+    if (!platform.getScheduledTask(id)) return c.json({ error: '定时任务不存在' }, 404);
+    const limit = Math.min(Math.max(Number(c.req.query('limit') ?? 30), 1), 100);
+    return c.json(platform.listScheduledTaskRuns(id, limit));
+  });
+
+  app.get('/api/schedules/:id/runs/:runId/entries', async (c) => {
+    const schedule = platform.getScheduledTask(c.req.param('id'));
+    if (!schedule) return c.json({ error: '定时任务不存在' }, 404);
+    const run = platform.getScheduledTaskRun(c.req.param('runId'));
+    if (!run || run.scheduleId !== schedule.id) return c.json({ error: '运行记录不存在' }, 404);
+    if (!run.workerConversationId) return c.json({ entries: [] });
+    const entries = await platform.transcript(run.workerConversationId, 300);
+    return c.json({ entries });
+  });
+}

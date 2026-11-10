@@ -2392,3 +2392,19 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - 门禁：`npm run typecheck`、`cd web && npx tsc --noEmit`、`npm test`、`cd web && npx vite build --outDir /tmp/pi-bot-web-compress-hint --emptyOutDir`。
 - **没做的一条（TODO）**：报告 §6(2)「中止 ≠ 失败」的回归测试（`test/compaction-abort.test.ts` + 挂住 summarize 的 scripted provider）。复用 `test/fixtures/dialog-race-child.mts` 不便宜：那个 644 行的夹具按「请求里的第一条 user 消息」路由回复、没有压缩分流，而新场景还需要配 compaction 策略、把上下文撑过阈值、单独挂住 summarize，再分 4 个场景（后台压缩 + abort / 阻塞压缩 + abort / manual + abort / manual 无 run + abort）才能钉住 §3 的结论。评估超过 1 小时，本次只记录 TODO：**这些结论目前只有 QA 报告里的实测快照作证，没有回归测试**；等有人动 abort 层或 durable 的 summarize 生命周期时补。
 - **回滚**：revert 本 PR 即可（纯前端 + 测试 + 本文件，无数据、无迁移、无接口变化）。回滚后回到「running 期间隐藏非阻塞压缩提示」，压缩本身的行为不受任何影响（本次没有改后端）。
+
+### D129. `server.ts` 按路由域拆成 `src/routes/*.ts`：每模块只注册路由，共享工具进 `http.ts`，`export { app, platform }` 不动
+
+- **日期**：2026-11-10
+- **背景**：`src/server.ts` 在 master `efa68a9` 上是 1,764 行、97 处 `app.(get|post|put|delete|patch)` 注册，49 次提交，是整个仓库最长的单文件。加一个线程参数或一个设置项都要在同一份「所有 URL」文件里编辑，冲突时人眼分不清「行为变了」还是「只是搬家」；解冲突最容易改掉的是状态码和 `export { app, platform }`（40+ 个测试从 `../src/server.js` 拿 `app` / `platform`）。方案见 `refactor-plan.md` §3「靶子 3」/ §4「版本 B」。
+- **决定**：按路由域拆文件，一个域一个模块，`export function registerX(app: Hono, platform: Platform): void`，函数体整段剪切，`server.ts` 原位留一行 `registerX(app, platform)`（banner 注释保留，文件仍然像一份目录）。分 3 个 stacked PR，每步可单独 revert：Step 1 线程与消息（`threads.ts`）；Step 2 Bot / 分组 / 模板 / 技能 / 环境（`bots.ts` / `groups.ts` / `templates.ts` / `skills.ts` / `environments.ts` / `workspaces.ts`）；Step 3 settings / providers / mcp / tasks / schedules / approvals / audit / memory / plugins（同名模块，`/api/security` 与 `/api/user-profile` 同属设置屏，收进 `settings.ts`）。
+- **约定**：
+  - **共享 HTTP 工具放 `src/routes/http.ts`**（`parseJsonBody`、`templateFailure`），路由模块**不许 import `server.ts`** —— 否则 server.ts → routes/* → server.ts 成环。`server.ts` 用 `export { parseJsonBody } from './routes/http.js'` 保留导出面（测试与其外部调用方一行不改）。
+  - 路由模块可以 import 任何 `src/domain/*`、`src/runtime/*`、`src/attachments.js`、`node:*`，但**不改这些模块的实现**；不引入 DI、不建路由框架、不加参数校验。
+  - **搬家时路径、方法、状态码、query 名、请求/响应形状、错误文案一律不改**；不重排 `if`、不改 `await` 顺序。新文件里必须是旧代码原文（缩进 2 空格），不是重写。
+- **为什么 events / 静态文件 / bootstrap / system 可以留在 `server.ts`**：`GET /api/events` 是 `streamSSE` 的长连接、`app.use('/*')` + `serveStatic` 是全局中间件与静态兜底、`serve()` 与 `shutdown` 是进程装配 —— 它们不是「某个域的路由」，搬走只会把启动顺序和中间件顺序拆到两个文件里。`onError`、`bootstrap`、`system`（version / update-status / upgrade / models）同理留在装配文件。搬完 `server.ts` 280 行，其中一半是 import 与装配。
+- **行为不变怎么证明**：写了个一次性提取脚本（不提交），扫 `src/server.ts` + `src/routes/*.ts` 里所有 `app.(get|post|put|delete|patch)('<path>'` 与 `app.route('<path>'` 的方法+路径字面量并排序；**每个 PR 提交前后各跑一次，`diff` 为空**（`TOTAL registrations=98 method_registrations=97 route_mounts=1` 逐字相同，`grep -c` 合计仍是 97）。切割脚本把剪出去的每一行缩进 2 空格写入新模块、再从写出的文件反缩进比对源段（`verbatim=OK`）。每步跑全量 `npm test`（678 pass，与 `efa68a9` 基线一致）、两条 typecheck、`vite build --outDir /tmp/...`；Step 1 / Step 2 之后还起了真实例（端口 3215，独立数据目录）打 `GET /api/threads`、`/api/threads/:cid/entries|topics`、`/api/bots`、`/api/skills/:botId`、`/api/templates`、`/api/environments` 等，含 400 / 404 / 409 错误分支。
+- **验证**：三份路由清单 `diff` 为空贴在各 PR 描述里；`test/` 零改动；`server.ts` 1764 → 1429 → 912 → 280 行。
+- **不做的部分**：不改 `platform.ts` / `work.ts` / `domain/*` / `live-view.ts` 的方法实现（只给装配处传 `platform`）；不改 HTTP 形状、CLI、`bot.yaml` / `settings.yaml`、SQLite 表结构、前端 props；不把 `parseJsonBody` 改成 `http.ts` 里更"现代"的实现；不顺手删 `Platform` 上那 ~30 个 D48 shim。
+- **回滚**：revert 对应 PR 的单个 commit，路由回到 `server.ts`、新模块删除。**无数据、无配置、无迁移**，三步互相独立（Step 2/3 的 base 是前一步的分支，前一步合并后 GitHub 自动 retarget 到 master）。
+- **遗留**：`server.ts` 仍是装配文件（bootstrap 与 system 段 100 行左右还在里面），若以后 `system` 段继续长（升级、诊断），可以再单开一个 `routes/system.ts`，但那要和 `serve()`/`onError` 的位置一起想清楚，不在本单范围。

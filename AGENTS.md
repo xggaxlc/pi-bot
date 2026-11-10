@@ -117,6 +117,14 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 - 还剩下的直读点（P1 第 3 步要一起改）：`work.ts` 的 `dispatchDepth` 兜底、`platform.ts` 的 `queuedHandoffs`（用户打断时按 id 匹配行）、`whoIs` 的第三兜底（按 `conversationId` 反查 Bot）。
 - **前端读路径的例外（D111）：任务执行弹窗是 worker 视角，不用 `executionConversationId()`。** 它优先读 `workerConversationId`；为空时读 `conversationId`（执行方自己的 dm，`assignment.ts` 用 `ensureDmThread(boardTask.toBotId)` 开的），因为弹窗每次读取都带 `?taskId=`、服务端 `transcriptForTask` 只返回该任务区间（起点就是执行方收到的派发指令）。两者都为空才是「未启动」空态。不读 `task.spec`；写路径与后端判定仍然走 `executionConversationId()`。
 
+### 6.5 路由层（`src/routes/*.ts`，D129）
+
+- **一个域一个文件**，每个导出 `export function registerX(app: Hono, platform: Platform): void`（没有 `await` 就返回 `void`），`server.ts` 原位只留一行 `registerX(app, platform)` + 段 banner。
+- **模块里只注册路由，不写业务逻辑**：不补参数校验、不重排 `if`、不改 `await` 顺序，**路径 / 方法 / 状态码 / query 名 / 请求响应形状 / 错误文案一律不改**。加一条路由 = 在对应域模块里加，不要新建“大杂烩”文件。
+- **共享 HTTP 工具放 `src/routes/http.ts`**（现为 `parseJsonBody`、`templateFailure`）。**路由模块不许 import `server.ts`**（会成环）；需要 `platform` 就从 `registerX` 的参数拿。
+- `server.ts` 留着：`onError`、bootstrap、system（version / update-status / upgrade / models）、`GET /api/events`（SSE）、`app.route('/', createHealthRouter())`、两条 `app.use`、`serve()`、`shutdown`，以及**末尾的 `export { app, platform }`**（40+ 个测试从 `../src/server.js` 拿它）；`parseJsonBody` 由 server.ts 再导出，外部 import 路径不变。
+- 拆分史：Step 1 线程与消息（`threads.ts`）→ Step 2 Bot / 分组 / 模板 / 技能 / 环境 / 工作目录 → Step 3 settings / providers / mcp / tasks / schedules / approvals / audit / memory / plugins。搬家证明方法见 D129（方法+路径清单 diff 必须为空，`npm test` 678 基线不变）。
+
 ## 7. 已知坑
 
 | 坑 | 现象 | 处理 |
