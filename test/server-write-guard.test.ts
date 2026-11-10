@@ -1,0 +1,186 @@
+// G-1 / D132：写请求的 Origin + Content-Type 闸门。地址一律用文档保留地址（RFC 5737 / RFC 3849 / CGNAT 段 / example 域）。
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after } from 'node:test';
+import { Hono } from 'hono';
+import { streamSSE } from 'hono/streaming';
+
+const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-write-guard-'));
+process.env.PI_BOT_DATA = data;
+process.env.PI_BOT_NO_SERVE = '1';
+process.env.PI_BOT_ALLOWED_ORIGINS = 'https://bot-host.example.ts.net, not-an-origin';
+
+const { app, platform } = await import('../src/server.js');
+const { normalizeOrigin, parseAllowedOrigins, writeGuard } = await import('../src/routes/write-guard.js');
+
+after(async () => {
+  await platform.stop();
+  fs.rmSync(data, { recursive: true, force: true });
+});
+
+const JSON_TYPE = 'application/json';
+let seq = 0;
+
+function createBot(headers: Record<string, string>, body?: string) {
+  seq += 1;
+  return app.request('http://pi-bot.test/api/bots', {
+    method: 'POST',
+    headers,
+    body: body ?? JSON.stringify({ name: `Guard${seq}` }),
+  });
+}
+
+test('无 Origin（curl / CLI）的 JSON 写请求放行', async () => {
+  const res = await createBot({ 'content-type': JSON_TYPE, host: '192.0.2.10:3210' });
+  assert.equal(res.status, 200);
+});
+
+test('同源放行：Origin 的 host:port 与 Host 一致（IP / Tailscale IP / MagicDNS / IPv6 / 大小写）', async () => {
+  const cases: Array<[string, string]> = [
+    ['http://192.0.2.10:3210', '192.0.2.10:3210'],
+    ['http://100.64.0.1:3210', '100.64.0.1:3210'],
+    ['http://bot-host.example.ts.net:3210', 'bot-host.example.ts.net:3210'],
+    ['http://Bot-Host.Example.TS.net:3210', 'bot-host.example.ts.net:3210'],
+    ['http://[2001:db8::1]:3210', '[2001:db8::1]:3210'],
+    ['http://[2001:DB8::1]:3210', '[2001:db8::1]:3210'],
+  ];
+  for (const [origin, host] of cases) {
+    const res = await createBot({ 'content-type': JSON_TYPE, origin, host });
+    assert.equal(res.status, 200, `${origin} vs ${host}`);
+  }
+});
+
+test('默认端口规范化：Origin 省略 80/443 与 Host 显式写端口等价', async () => {
+  const cases: Array<[string, string]> = [
+    ['http://bot-host.example.ts.net', 'bot-host.example.ts.net:80'],
+    ['http://bot-host.example.ts.net:80', 'bot-host.example.ts.net'],
+    ['https://bot-host.example.ts.net', 'bot-host.example.ts.net:443'],
+    ['https://192.0.2.10:443', '192.0.2.10'],
+  ];
+  for (const [origin, host] of cases) {
+    const res = await createBot({ 'content-type': JSON_TYPE, origin, host });
+    assert.equal(res.status, 200, `${origin} vs ${host}`);
+  }
+  // 80 只是 http 的默认端口：https 的 Origin 配 `:80` 的 Host 不是同一个 host:port
+  const res = await createBot({ 'content-type': JSON_TYPE, origin: 'https://192.0.2.10', host: '192.0.2.10:80' });
+  assert.equal(res.status, 403);
+});
+
+test('跨站 Origin 一律 403，且不建 Bot（含端口不一致、Origin: null、localhost 不特殊放行）', async () => {
+  const before = platform.store.listBots().length;
+  const cases: Array<[string, string]> = [
+    ['https://evil.example', '192.0.2.10:3210'],
+    ['http://192.0.2.10:5173', '192.0.2.10:3210'],
+    ['http://192.0.2.10', '192.0.2.10:3210'],
+    ['http://192.0.2.11:3210', '192.0.2.10:3210'],
+    ['http://100.64.0.1:3210', 'bot-host.example.ts.net:3210'],
+    ['http://localhost:3210', '192.0.2.10:3210'],
+    ['http://[2001:db8::2]:3210', '[2001:db8::1]:3210'],
+    ['null', '192.0.2.10:3210'],
+    ['file://', '192.0.2.10:3210'],
+    ['http://192.0.2.10:3210', '192.0.2.10:3210/evil'],
+    ['http://192.0.2.10:3210', 'evil.example@192.0.2.10:3210'],
+  ];
+  for (const [origin, host] of cases) {
+    const res = await createBot({ 'content-type': JSON_TYPE, origin, host });
+    assert.equal(res.status, 403, `${origin} vs ${host}`);
+    const body = (await res.json()) as { code: string };
+    assert.equal(body.code, 'forbidden_origin');
+  }
+  assert.equal(platform.store.listBots().length, before);
+});
+
+test('G-1 复现：跨站 text/plain 建 Bot / 发消息 / 触发升级都被 403', async () => {
+  const bot = platform.store.createBot({ name: 'Victim' });
+  const evil = { origin: 'https://evil.example', host: '192.0.2.10:3210', 'content-type': 'text/plain;charset=UTF-8' };
+  const create = await createBot(evil);
+  assert.equal(create.status, 403);
+  const msg = await app.request(`http://pi-bot.test/api/bots/${bot.id}/messages`, {
+    method: 'POST',
+    headers: evil,
+    body: JSON.stringify({ text: 'rm -rf ~' }),
+  });
+  assert.equal(msg.status, 403);
+  const upgrade = await app.request('http://pi-bot.test/api/system/upgrade', { method: 'POST', headers: evil, body: '{}' });
+  assert.equal(upgrade.status, 403);
+  for (const method of ['PUT', 'PATCH', 'DELETE']) {
+    const res = await app.request(`http://pi-bot.test/api/bots/${bot.id}`, { method, headers: evil, body: '{}' });
+    assert.equal(res.status, 403, method);
+  }
+  assert.ok(platform.store.getBot(bot.id), 'DELETE 被拒后 Bot 仍在');
+});
+
+test('白名单（PI_BOT_ALLOWED_ORIGINS）放行，非法项被忽略', async () => {
+  const ok = await createBot({ 'content-type': JSON_TYPE, origin: 'https://bot-host.example.ts.net', host: '127.0.0.1:3210' });
+  assert.equal(ok.status, 200);
+  const otherPort = await createBot({ 'content-type': JSON_TYPE, origin: 'https://bot-host.example.ts.net:8443', host: '127.0.0.1:3210' });
+  assert.equal(otherPort.status, 403);
+  assert.deepEqual(parseAllowedOrigins(' http://192.0.2.10:5173 ,HTTPS://Bot-Host.example.ts.net:443  null'), [
+    'http://192.0.2.10:5173',
+    'https://bot-host.example.ts.net',
+  ]);
+  assert.equal(normalizeOrigin('http://[2001:DB8::1]:80'), 'http://[2001:db8::1]');
+  assert.equal(normalizeOrigin('null'), null);
+});
+
+test('带请求体的写请求不是 application/json → 415（同源也一样）', async () => {
+  const sameOrigin = { origin: 'http://192.0.2.10:3210', host: '192.0.2.10:3210' };
+  for (const type of ['text/plain', 'text/plain;charset=UTF-8', 'application/x-www-form-urlencoded', 'multipart/form-data; boundary=x']) {
+    const res = await createBot({ ...sameOrigin, 'content-type': type });
+    assert.equal(res.status, 415, type);
+    const body = (await res.json()) as { code: string };
+    assert.equal(body.code, 'unsupported_media_type');
+  }
+  // 无 Origin 的 text/plain 也拒
+  assert.equal((await createBot({ 'content-type': 'text/plain' })).status, 415);
+  // 有体却没有 Content-Type（如 Blob 体）也拒
+  assert.equal((await createBot({ 'content-length': '20' }, '{"name":"NoTypeBot"}')).status, 415);
+  // charset 参数与大小写允许
+  assert.equal((await createBot({ ...sameOrigin, 'content-type': 'Application/JSON; charset=utf-8' })).status, 200);
+});
+
+test('无请求体的写请求不看 Content-Type（前端 DELETE / 空 POST）', async () => {
+  const bot = platform.store.createBot({ name: 'ToDelete' });
+  const res = await app.request(`http://pi-bot.test/api/bots/${bot.id}`, {
+    method: 'DELETE',
+    headers: { origin: 'http://192.0.2.10:3210', host: '192.0.2.10:3210', 'content-length': '0' },
+  });
+  assert.equal(res.status, 200);
+  const noHeaders = await app.request('http://pi-bot.test/api/environments/ghost-machine/scan', { method: 'POST' });
+  assert.notEqual(noHeaders.status, 415);
+  assert.notEqual(noHeaders.status, 403);
+});
+
+test('multipart 只在发消息接口放行', async () => {
+  const bot = platform.store.createBot({ name: 'Uploader' });
+  const form = new FormData();
+  form.set('text', '');
+  const res = await app.request(`http://pi-bot.test/api/bots/${bot.id}/messages`, {
+    method: 'POST',
+    headers: { origin: 'http://192.0.2.10:3210', host: '192.0.2.10:3210' },
+    body: form,
+  });
+  // 过了闸门，进到路由自己的校验（空文字 + 无文件 → 400）
+  assert.equal(res.status, 400);
+  assert.match(((await res.json()) as { error: string }).error, /请输入文字或添加文件/);
+
+  const elsewhere = await app.request('http://pi-bot.test/api/bots', { method: 'POST', body: form });
+  assert.equal(elsewhere.status, 415);
+});
+
+test('GET / HEAD / OPTIONS 与 SSE 不受影响，即使是跨站 Origin', async () => {
+  const headers = { origin: 'https://evil.example', host: '192.0.2.10:3210', 'content-type': 'text/plain' };
+  assert.equal((await app.request('http://pi-bot.test/api/bots', { headers })).status, 200);
+  assert.equal((await app.request('http://pi-bot.test/health', { method: 'HEAD', headers })).status, 200);
+  assert.notEqual((await app.request('http://pi-bot.test/api/bots', { method: 'OPTIONS', headers })).status, 403);
+  // 真实的 /api/events 是常驻流（20s ping 循环），进程内测试无法让它退出；用同一个中间件挂一条会结束的 SSE 路由验证。
+  const mini = new Hono();
+  mini.use('*', writeGuard());
+  mini.get('/api/events', (c) => streamSSE(c, async (stream) => stream.writeSSE({ event: 'connected', data: '1' })));
+  const sse = await mini.request('http://pi-bot.test/api/events', { headers });
+  assert.equal(sse.status, 200);
+  assert.match(sse.headers.get('content-type') ?? '', /text\/event-stream/);
+  assert.match(await sse.text(), /event: connected/);
+});

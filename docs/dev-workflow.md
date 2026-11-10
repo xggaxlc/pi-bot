@@ -38,6 +38,8 @@ cd /home/ubuntu/pi-bot-dev/web
 VITE_API_TARGET=http://localhost:3211 npm run dev:web
 ```
 
+写接口有 Origin 闸门（D132）：dev 代理会把同源请求的 `Origin` 改写成 `VITE_API_TARGET`，本地开发不用额外配置。如果前面还有一层会改写 `Host` 的反向代理（TLS 终结、端口转发），浏览器里的写操作会被 403，此时启动后端时加 `PI_BOT_ALLOWED_ORIGINS=<浏览器地址栏里的 origin>`（逗号分隔多个，例如 `https://bot-host.example.ts.net`）。
+
 门禁（提交前必过）：
 
 ```bash
