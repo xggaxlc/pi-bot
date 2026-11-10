@@ -14,6 +14,8 @@
     "start": "tsx src/server.ts",
     "test": "PI_BOT_TEST=1 tsx --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
+    "check:web": "rm -rf /tmp/pi-bot-web-check && cd web && npx --no-install tsc --noEmit && npx --no-install vite build --outDir /tmp/pi-bot-web-check",
+    "check": "npm run typecheck && npm run check:web && npm test",
     "poc": "scratch/phase0-poc.ts"
   },
   "keywords": [],

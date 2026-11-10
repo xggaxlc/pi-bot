@@ -40,19 +40,40 @@ VITE_API_TARGET=http://localhost:3211 npm run dev:web
 
 写接口有 Origin 闸门（D132）：dev 代理会把同源请求的 `Origin` 改写成 `VITE_API_TARGET`，本地开发不用额外配置。如果前面还有一层会改写 `Host` 的反向代理（TLS 终结、端口转发），浏览器里的写操作会被 403，此时启动后端时加 `PI_BOT_ALLOWED_ORIGINS=<浏览器地址栏里的 origin>`（逗号分隔多个，例如 `https://bot-host.example.ts.net`）。
 
-门禁（提交前必过）：
+门禁（提交前必过，一条命令跑全）：
 
 ```bash
-npm run typecheck                                  # tsc --noEmit
-cd web && npx tsc --noEmit                         # web 侧类型检查
+npm run check                                      # = typecheck + check:web + test
+```
+
+拆开跑：
+
+```bash
+npm run typecheck                                  # tsc --noEmit（只覆盖 src/，不含 web/）
+npm run check:web                                  # 前端 tsc --noEmit + vite build 到 /tmp/pi-bot-web-check（约 20 秒）
 npm test                                           # PI_BOT_TEST=1 tsx --test test/*.test.ts
 ```
 
+**改 `web/` 必须跑 `npm run check:web`**：根目录 `npm run typecheck` 不覆盖 `web/`，前端类型检查只能靠这条。`check:web` 每次先清空 `/tmp/pi-bot-web-check`，构建产物只落 `/tmp`，**不碰仓库的 `public/`**。
+
 单文件跑测试：`PI_BOT_TEST=1 npx tsx --test test/<name>.test.ts`
+
+### 2.1 pre-push 钩子（本地门禁）
+
+仓库带一个 `.githooks/pre-push`：push 前跑 `npm run check:web`，失败即阻断 push（约 20 秒）。**每个 clone / worktree 各配一次**：
+
+```bash
+cd /home/ubuntu/pi-bot-wt/<slug> && git config core.hooksPath .githooks
+```
+
+- `core.hooksPath` 写在共享的 `.git/config` 里，对同一个仓库的所有 worktree 生效；配之前确认这个工作区已经 `npm ci && (cd web && npm ci)`，否则钩子会以「web/ 依赖没装」阻断 push。
+- 缺 `npm` / 缺 `web/node_modules` 时钩子只打印安装提示并退出 1，不会崩。
+- 确认无碍时可临时跳过：`git push --no-verify`。
+- CI 跑同一个脚本（`.github/workflows/ci.yml` 的 `Web typecheck and build (check:web)` 步骤），本地与 CI 口径一致；但 Actions 免费额度不稳（出现过 jobs = 0 的假失败），**门禁以本地为准**。
 
 探活：`curl -s http://localhost:3211/health` → `{"status":"ok",...,"version":"x.y.z"}`
 
-前端构建验证（**必须换 outDir**）：
+前端构建验证（**必须换 outDir**）：日常直接 `npm run check:web`（产物落 `/tmp/pi-bot-web-check`）。需要一份单独产物时：
 
 ```bash
 cd /home/ubuntu/pi-bot-dev/web
@@ -77,14 +98,14 @@ rm -rf /home/ubuntu/pi-bot-dev-data
 ```bash
 git checkout -b feat/<name> origin/master
 # ...改代码...
-npm run typecheck && npm test
+npm run check          # typecheck + check:web + test
 git push -u origin feat/<name>
 gh pr create --base master --title "..." --body "..."
 gh pr checks <num> --watch     # 等 CI 绿，红的不合并
 gh pr merge <num> --squash --delete-branch
 ```
 
-5. CI（`.github/workflows/ci.yml`）在 PR 与 master push 上跑：`npm ci`（根 + web）→ `npm run typecheck` → `npm test`，runner 是 `ubuntu-latest`(x86_64)，同分支新提交会取消旧运行，单次超时 15 分钟。
+5. CI（`.github/workflows/ci.yml`）在 PR 与 master push 上跑：`npm ci`（根 + web）→ `npm run typecheck` → `npm run check:web` → `npm test`，runner 是 `ubuntu-latest`(x86_64)，同分支新提交会取消旧运行，单次超时 15 分钟。
 6. 谁写的代码谁不自己合并：由 PM / 代码负责人合并，Tester 的验收结论贴在 PR 上。
 7. 不要在 PR 里顺手改无关代码。
 8. **依赖安装一律用 `npm ci`，不要用 `npm install`**：npm 11 的 `npm install` 会把 `package-lock.json` 顶层的 `"version"` 从 `1.0.0` 刷成 `package.json` 的版本号（两个 lock 都是），工作区因此变脏；`npm ci` 实测不会改动 lock。只有新增/升级依赖时才用 `npm install <pkg>`，并把它改动的 lock 一起提交。bump 版本时顺手把两个 lock 的 `"version"` 字段对齐（`package.json` 的版本），一次做对，避免之后每次安装都产生噪音。
@@ -132,7 +153,7 @@ cd /home/ubuntu/pi-bot-verify && npm ci && (cd web && npm ci)
 PI_BOT_PORT=3212 PI_BOT_DATA=/home/ubuntu/pi-bot-verify-data npm run dev
 
 # 4. 跑门禁（三条都跑）
-npm run typecheck && (cd web && npx tsc --noEmit) && npm test
+npm run typecheck && npm run check:web && npm test
 
 # 5. 探活与收尾
 curl -s http://localhost:3212/health   # 期望 {"status":"ok",...}
