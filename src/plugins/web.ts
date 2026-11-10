@@ -1,5 +1,7 @@
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { obj, opt, str } from '@earendil-works/pi-schema';
+import { wrapExternal } from './external-content.js';
+import { guardedFetch, type GuardedFetchOptions } from './net-guard.js';
 
 /** Real network tools: no canned answers. A failure is reported as a failure, never as fake data. */
 interface SearchArgs {
@@ -15,27 +17,12 @@ interface FetchArgs {
 /**
  * Outbound UA. Search used to send `pi-bot/1.0`, and DuckDuckGo answers that with a bot challenge
  * (HTTP 202 + `anomaly` page) — a real browser UA gets the result page. `web_fetch` uses the same string:
- * documentation sites and CDNs routinely 403 bot UAs, and the SSRF guard below is host-based, so it does
- * not care what we claim to be. The honest-bot identity is not worth a broken search; if it ever matters,
+ * documentation sites and CDNs routinely 403 bot UAs, and the SSRF guard in `net-guard.ts` is IP-based, so it
+ * does not care what we claim to be. The honest-bot identity is not worth a broken search; if it ever matters,
  * make it a per-provider setting instead.
  */
 const BROWSER_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-
-/** Loopback/link-local/private targets are refused: `web_fetch` must not become an SSRF gadget. */
-export function isPrivateHost(hostname: string): boolean {
-  const host = hostname.toLowerCase();
-  if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) return true;
-  if (host === '::1' || host === '[::1]' || host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd')) return true;
-  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (!ipv4) return false;
-  const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
-  if (a === 10 || a === 127 || a === 0) return true;
-  if (a === 169 && b === 254) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  return false;
-}
 
 function decodeEntities(text: string): string {
   return text
@@ -244,7 +231,12 @@ const webSearch = defineTool({
         const text = results
           .map((item, index) => `${index + 1}. ${item.title}\n   ${item.url}\n   ${decodeEntities(item.description ?? '')}`)
           .join('\n');
-        return { output: [{ type: 'text' as const, text }], details: { provider: 'brave', count: results.length } };
+        return {
+          output: [
+            { type: 'text' as const, text: wrapExternal(text, { source: 'web_search', attrs: { query, provider: 'brave' } }) },
+          ],
+          details: { provider: 'brave', count: results.length },
+        };
       }
 
       if (!(await acquireSearchSlot())) {
@@ -270,7 +262,12 @@ const webSearch = defineTool({
         const results = response.ok ? endpoint.parse(html) : [];
         if (results.length > 0) {
           return {
-            output: [{ type: 'text' as const, text: format(results) }],
+            output: [
+              {
+                type: 'text' as const,
+                text: wrapExternal(format(results), { source: 'web_search', attrs: { query, provider: `duckduckgo:${endpoint.name}` } }),
+              },
+            ],
             details: { provider: 'duckduckgo', endpoint: endpoint.name, count: results.length },
           };
         }
@@ -319,49 +316,53 @@ const webSearch = defineTool({
   },
 });
 
-const webFetch = defineTool({
-  name: 'web_fetch',
-  description: 'Fetch a URL and return its readable text (HTML is stripped). Use for documentation pages.',
-  parameters: obj({ url: str(), maxChars: opt(str()) }),
-  execute: async (rawArgs, _api, _ctx) => {
-    const args = rawArgs as FetchArgs;
-    const target = (args.url ?? '').trim();
-    if (!/^https?:\/\//i.test(target)) {
-      return { output: [{ type: 'text' as const, text: 'Error: url must start with http:// or https://' }], isError: true };
-    }
-    const limit = Math.min(Math.max(Number(args.maxChars ?? '20000') || 20000, 500), 100000);
-    let hostname = '';
-    try {
-      hostname = new URL(target).hostname;
-    } catch {
-      return { output: [{ type: 'text' as const, text: 'Error: invalid url' }], isError: true };
-    }
-    if (isPrivateHost(hostname) && process.env.PI_BOT_ALLOW_PRIVATE_FETCH !== '1') {
+/**
+ * 抓取正文包在 `<external>` 里（G-4），目标判定交给 `net-guard.ts`（G-9）。`options` 只给测试注入假
+ * transport 用，生产走默认的 `node:http(s)` + 真实 DNS。
+ */
+const fetchTool = (options: GuardedFetchOptions) =>
+  defineTool({
+    name: 'web_fetch',
+    description: 'Fetch a URL and return its readable text (HTML is stripped). Use for documentation pages.',
+    parameters: obj({ url: str(), maxChars: opt(str()) }),
+    execute: async (rawArgs, _api, _ctx) => {
+      const args = rawArgs as FetchArgs;
+      const target = (args.url ?? '').trim();
+      if (!/^https?:\/\//i.test(target)) {
+        return { output: [{ type: 'text' as const, text: 'Error: url must start with http:// or https://' }], isError: true };
+      }
+      const limit = Math.min(Math.max(Number(args.maxChars ?? '20000') || 20000, 500), 100000);
+      const fetched = await guardedFetch(target, {
+        ...options,
+        headers: { 'User-Agent': BROWSER_UA, ...(options.headers ?? {}) },
+      });
+      if (fetched.ok === false) {
+        // 被防护拦下时 `message` 已经是完整的一句话，不再套「抓取失败」前缀。
+        const text = fetched.kind === 'private' ? fetched.message : `抓取失败：${fetched.message}`;
+        return { output: [{ type: 'text' as const, text }], isError: true };
+      }
+      const text = /html/i.test(fetched.contentType) ? htmlToText(fetched.body) : fetched.body;
+      if (!text) return { output: [{ type: 'text' as const, text: '(empty body)' }], details: { url: fetched.url, bytes: fetched.body.length } };
+      const clipped = text.length > limit ? text.slice(0, limit) : text;
+      // 截断说明是我们自己的句子，留在标签外面。
+      const note = text.length > limit ? `\n…(截断，原长 ${text.length} 字符)` : '';
       return {
-        output: [{ type: 'text' as const, text: `拒绝抓取内网地址 ${hostname}（如确实需要，设置 PI_BOT_ALLOW_PRIVATE_FETCH=1）。` }],
-        isError: true,
+        output: [
+          {
+            type: 'text' as const,
+            text: `${wrapExternal(clipped, { source: 'web_fetch', attrs: { url: fetched.url } })}${note}`,
+          },
+        ],
+        details: { url: fetched.url, bytes: fetched.body.length },
       };
-    }
-    try {
-      const response = await fetch(target, { headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html,text/plain,*/*' } });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const contentType = response.headers.get('content-type') ?? '';
-      const body = await response.text();
-      const text = /html/i.test(contentType) ? htmlToText(body) : body;
-      const clipped = text.length > limit ? `${text.slice(0, limit)}\n…(截断，原长 ${text.length} 字符)` : text;
-      return {
-        output: [{ type: 'text' as const, text: clipped || '(empty body)' }],
-        details: { url: target, bytes: body.length },
-      };
-    } catch (error) {
-      return {
-        output: [{ type: 'text' as const, text: `抓取失败：${error instanceof Error ? error.message : String(error)}` }],
-        isError: true,
-      };
-    }
-  },
-});
+    },
+  });
 
-export function createWebPlugin() {
-  return defineExtension({ name: 'web', tools: [webSearch, webFetch] });
+export interface WebPluginOptions {
+  /** 只给测试用：注入假的 lookup / transport，不真联网。 */
+  fetch?: GuardedFetchOptions;
+}
+
+export function createWebPlugin(options: WebPluginOptions = {}) {
+  return defineExtension({ name: 'web', tools: [webSearch, fetchTool(options.fetch ?? {})] });
 }

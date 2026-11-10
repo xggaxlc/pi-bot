@@ -226,7 +226,9 @@ export function createApprovals(deps: ApprovalsDeps) {
       return { capability: 'shell', reason: `${tag}执行命令：${command.slice(0, 160)}` };
     }
 
-    if (NETWORK_TOOLS.has(tool) || tool.startsWith('mcp__')) {
+    // MCP 工具名是 `mcp_<server>_<tool>`（`src/plugins/mcp.ts` 的 `sanitizeMcpToolName`）。之前写的
+    // `mcp__` 谁也命中不了，于是 strict 预设的 network 规则对 MCP 是空的。
+    if (NETWORK_TOOLS.has(tool) || tool.startsWith('mcp_')) {
       return { capability: 'network', reason: `${tool} ${String(args.url ?? args.query ?? '')}`.slice(0, 160) };
     }
 

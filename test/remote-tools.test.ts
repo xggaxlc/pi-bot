@@ -329,7 +329,10 @@ test('mock remote tools execution: bash, read, write, edit, list_dir work withou
     ctx,
   );
   assert.equal(bashSuccess.isError, undefined);
-  assert.equal(bashSuccess.output[0].text, 'executed: echo hello');
+  // G-4：远端 stdout 是外部内容，包进 <external>（这是我们自己的句子以外的字节）。
+  assert.ok(bashSuccess.output[0].text.startsWith('<external source="remote_bash" machine="mock-box" command="echo hello">'));
+  assert.ok(bashSuccess.output[0].text.includes('executed: echo hello'));
+  assert.ok(bashSuccess.output[0].text.endsWith('</external>'));
 
   // 2. remote_bash 非零退出码
   const bashFail = await (tools.remoteBash as any).execute(
@@ -356,7 +359,9 @@ test('mock remote tools execution: bash, read, write, edit, list_dir work withou
     ctx,
   );
   assert.equal(readRes.isError, undefined);
-  assert.equal(readRes.output[0].text, 'second line');
+  assert.ok(readRes.output[0].text.startsWith('<external source="remote_read" machine="mock-box" path="/home/test/app/greeting.txt">'));
+  assert.ok(readRes.output[0].text.includes('second line'), '分页照常生效');
+  assert.ok(readRes.output[0].text.endsWith('</external>'));
 
   // 5. remote_read 不存在文件返回错误（严禁静默回退本机）
   const readNotFound = await (tools.remoteRead as any).execute(
@@ -477,4 +482,29 @@ test('security auditing: remote_bash audited as shell / shell.dangerous with ssh
   assert.equal(dangerousResult.capability, 'shell.dangerous');
   assert.ok(dangerousResult.reason.includes('[ssh:target-box]'));
   assert.ok(dangerousResult.reason.includes('危险命令：rm -rf /'));
+});
+
+test('security auditing: MCP 工具名命中 network 裁决（mcp_ 前缀修复）', () => {
+  // 工具名是 `mcp_<server>_<tool>`；之前裁决写的是 `startsWith('mcp__')`，谁也对不上，
+  // 于是 strict 预设下的 network 规则对 MCP 完全无效。
+  const approvals = createApprovals({
+    store: new DomainStore(),
+    db: new BotDb(),
+    events: new EventBus(),
+    whoIs: async () => ({
+      bot: { id: 'dev-bot', name: 'Dev', approvalMode: 'on', security: { rules: { network: 'ask' } } },
+    }),
+  });
+
+  const echo = approvals.capabilityOf('mcp_demo_echo', { query: 'x' }, '/tmp/local', '/tmp/uploads', []);
+  assert.equal(echo.capability, 'network');
+  assert.ok(echo.reason.startsWith('mcp_demo_echo '));
+
+  const calc = approvals.capabilityOf('mcp_calc_add_numbers', { a: 1 }, '/tmp/local', '/tmp/uploads', []);
+  assert.equal(calc.capability, 'network');
+
+  // 内置联网工具照旧
+  assert.equal(approvals.capabilityOf('web_fetch', { url: 'https://example.com' }, '/tmp/local', '/tmp/uploads', []).capability, 'network');
+  // 不是 MCP 的普通工具不能被误判成联网
+  assert.equal(approvals.capabilityOf('read', { path: 'a.txt' }, '/tmp/local', '/tmp/uploads', []).capability, 'fs.read.inside');
 });
