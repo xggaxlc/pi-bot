@@ -1,5 +1,5 @@
 /**
- * G-46 — 定时任务运行记录的保留窗口：**真实运行与 `skipped` 分池**。
+ * G-46 / D157 — 定时任务运行记录的保留窗口：**真实运行与 `skipped` 分池**。
  *
  * 每次重叠插一行 `skipped`（`scheduler.ts` 的 `recordOverlapSkip`），而 D43 的修剪曾只按 `started_at DESC` 留最近
  * 50 条终态、**不看 status**（`db.ts` 的 `pruneScheduledTaskRuns`）：一个「每分钟触发、每次都撞上上一次还在跑」的长

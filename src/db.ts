@@ -17,7 +17,7 @@ export const AUDIT_ROWS = 2000;
 export const TERMINAL_APPROVALS = 500;
 /**
  * How many terminal runs **per pool** one scheduled task keeps (`pruneScheduledTaskRuns`): real runs
- * (`completed` / `failed` / `timeout` / `cancelled`) and `skipped` slots each get their own window (G-46).
+ * (`completed` / `failed` / `timeout` / `cancelled`) and `skipped` slots each get their own window (G-46 / D157).
  */
 export const SCHEDULE_RUNS_PER_TASK = 50;
 
@@ -1479,7 +1479,7 @@ export class BotDb {
    * Run history, newest first — the panel (`/api/schedules/:id/runs`, 30 rows) and `schedule_task` `action: 'runs'`
    * (10 rows) both come through here.
    *
-   * **`skipped` never gets the whole window (G-46).** A task that overlaps every tick writes one `skipped` row per tick,
+   * **`skipped` never gets the whole window (G-46 / D157).** A task that overlaps every tick writes one `skipped` row per tick,
    * i.e. one per minute, and those rows are newer than every real result — a plain newest-first `LIMIT` then answers
    * "30 skips" and hides exactly the runs the dialog was opened for. That is the read-side half of the bug prune had: it
    * would fix the history in the database and still show nothing in the UI. So the newest `limit` real runs and at most
@@ -1654,7 +1654,7 @@ export class BotDb {
   }
 
   /**
-   * Retention (D43, G-46): keep at most `keepPerSchedule` terminal runs per scheduled task **per pool**, plus drop
+   * Retention (D43, G-46 / D157): keep at most `keepPerSchedule` terminal runs per scheduled task **per pool**, plus drop
    * orphan runs whose parent schedule was already removed. Live (`running`) rows are never touched.
    *
    * Two pools, because a skip is not a result. Until G-46 every status shared one window ordered by `started_at`, so a
@@ -1907,7 +1907,7 @@ function toScheduledTaskRun(row: Record<string, unknown>): ScheduledTaskRun {
 
 /**
  * `ORDER BY started_at DESC, id DESC` in JS, for the one reader that merges two pool queries back into a single
- * newest-first list (`listScheduledTaskRuns`, G-46). Plain string compare, not `localeCompare`: that is SQLite's
+ * newest-first list (`listScheduledTaskRuns`, G-46 / D157). Plain string compare, not `localeCompare`: that is SQLite's
  * default `BINARY` collation, and the `id` tiebreak only exists to keep the order stable (ids are random `shortId()`s).
  */
 function newestRunFirst(a: ScheduledTaskRun, b: ScheduledTaskRun): number {
