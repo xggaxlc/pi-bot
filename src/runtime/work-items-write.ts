@@ -20,6 +20,7 @@ import {
   type SubagentSourceRow,
   type TaskSourceRow,
   type WorkItem,
+  type WorkItemRef,
 } from './work-items-map.js';
 
 /** 写层的中止原因。CLI 下一单按这些 code 排退出码，本单只抛。 */
@@ -366,6 +367,52 @@ function assertContinueOfKnown(db: DatabaseSync): void {
   }
 }
 
+/** 父链解析结果：挂上的边、条数，以及只进报告的清单（规格 §8.2）。 */
+export interface ParentResolutionResult {
+  parentOf: Map<string, string>;
+  resolved: number;
+  report: ParentReport[];
+}
+
+/**
+ * 把 `resolveParent` 跑到全部行上：`ambiguous` / `cycle` → 抛 `WorkItemsWriteError`（整次回滚），
+ * `missing` / `broken-chain` → 只进报告。单独一个函数是为了能在重复集合不成立时直接单测这两条分支。
+ *
+ * `depthOf` 只对 `tasks` 有值：`depth>1` 父对不上算 `broken-chain`，否则 `missing`。
+ */
+export function resolveWorkItemParents(
+  items: readonly WorkItem[],
+  refs: readonly WorkItemRef[],
+  depthOf: ReadonlyMap<string, number> = new Map(),
+): ParentResolutionResult {
+  const parentOf = new Map<string, string>();
+  const report: ParentReport[] = [];
+  for (const item of items) {
+    const origin = item.origin_conversation_id;
+    if (origin == null) continue;
+    const resolution = resolveParent(
+      { id: item.id, from_conversation_id: origin, depth: depthOf.get(item.id) },
+      { workItems: refs },
+    );
+    if (resolution.reason === 'ambiguous') {
+      throw new WorkItemsWriteError(
+        'parent-ambiguous',
+        `来源会话对上多行，不挑一行当父（整次回滚）：${item.id} ← ${origin}`,
+        [item.id],
+      );
+    }
+    if (resolution.reason === 'cycle') {
+      throw new WorkItemsWriteError('parent-cycle', `父链绕回本行（整次回滚）：${item.id}`, [item.id]);
+    }
+    if (resolution.reason === 'missing' || resolution.reason === 'broken-chain') {
+      report.push({ workItemId: item.id, reason: resolution.reason, origin });
+      continue;
+    }
+    if (resolution.parentWorkItemId != null) parentOf.set(item.id, resolution.parentWorkItemId);
+  }
+  return { parentOf, resolved: parentOf.size, report };
+}
+
 /** 步骤 3–5：建表 + 回填 + 索引 + 父链 + meta，单事务。失败整次 ROLLBACK 并抛 `WorkItemsWriteError`。 */
 export function backfillWorkItems(db: DatabaseSync, options: BackfillOptions = {}): BackfillResult {
   const now = options.now ?? Date.now;
@@ -442,42 +489,16 @@ export function backfillWorkItems(db: DatabaseSync, options: BackfillOptions = {
         .all() as { id: string; origin: string | null; session: string | null }[]
     ).map((row) => ({
       id: String(row.id),
-      from_conversation_id: textOrNull(row.origin),
+      origin_conversation_id: textOrNull(row.origin),
       session_conversation_id: textOrNull(row.session),
     }));
 
     const setParent = db.prepare(
       'UPDATE work_items SET parent_work_id = ? WHERE id = ? AND parent_work_id IS NOT ?',
     );
-    const report: ParentReport[] = [];
-    let resolved = 0;
-    for (const item of mapped) {
-      const origin = item.origin_conversation_id;
-      if (origin == null) continue;
-      const resolution = resolveParent(
-        { id: item.id, from_conversation_id: origin, depth: depthOf.get(item.id) },
-        { workItems: refs },
-      );
-      if (resolution.reason === 'ambiguous') {
-        throw new WorkItemsWriteError(
-          'parent-ambiguous',
-          `来源会话对上多行，不挑一行当父（整次回滚）：${item.id} ← ${origin}`,
-          [item.id],
-        );
-      }
-      if (resolution.reason === 'cycle') {
-        throw new WorkItemsWriteError('parent-cycle', `父链绕回本行（整次回滚）：${item.id}`, [item.id]);
-      }
-      if (resolution.reason === 'missing' || resolution.reason === 'broken-chain') {
-        // §8.2：只报告，不中止。
-        report.push({ workItemId: item.id, reason: resolution.reason, origin });
-        continue;
-      }
-      if (resolution.parentWorkItemId != null) {
-        setParent.run(resolution.parentWorkItemId, item.id, resolution.parentWorkItemId);
-        resolved += 1;
-      }
-    }
+    // 先拒绝重复的执行会话，再填父（规格 §2）；ambiguous / cycle 在这里抛，整次回滚。
+    const parents = resolveWorkItemParents(mapped, refs, depthOf);
+    for (const [id, parentId] of parents.parentOf) setParent.run(parentId, id, parentId);
 
     assertContinueOfKnown(db);
 
@@ -498,7 +519,7 @@ export function backfillWorkItems(db: DatabaseSync, options: BackfillOptions = {
       inserted,
       unchanged: mapped.length - inserted,
       counts,
-      parents: { resolved, report },
+      parents: { resolved: parents.resolved, report: parents.report },
       meta: {
         phase: 'backfilled',
         tasksN: metaRow?.tasksN ?? taskRows.length,
