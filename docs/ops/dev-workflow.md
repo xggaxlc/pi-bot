@@ -79,6 +79,21 @@ cd <worktree-root>/<slug> && git config core.hooksPath .githooks
 - 确认无碍时可临时跳过：`git push --no-verify`。纯文档改动、工作区没装 web 依赖时可以用；回执里要写明原因。
 - CI 跑同一个脚本（`.github/workflows/ci.yml` 的 `Web typecheck and build (check:web)` 步骤），本地与 CI 口径一致；但 Actions 免费额度不稳（出现过 jobs = 0 的假失败），**门禁以本地为准**。
 
+### 2.2 CI 等价检查：空 HOME 跑一遍（防「靠机器状态绿」）
+
+CI 的 `ubuntu-latest` runner 上 `HOME` 是个干净目录，开发机上却不是：任何**读 `$HOME` 下文件**的测试都会「本地绿、CI 红」。模型目录就是这么中枪的——`resolveModelsJsonPath()` 缺省读 `~/.pi/agent/models.json`，D152（G-14）之后「一个厂商都没配」是**产品正确行为**（目录为空、发送前抛 `NoModelConfiguredError`），于是 CI 上 4 条用例红、开发机上全绿。
+
+提交前（改过 `test/` 或 `src/runtime/models.ts` / `src/domain/providers.ts` 时**必跑**）：
+
+```bash
+npm run test:empty-home                                                         # 全量，等价于 CI 的 HOME（每次 mkdtemp）
+HOME=/tmp/emptyhome-test PI_BOT_TEST=1 npx tsx --test test/<name>.test.ts        # 单文件
+```
+
+- **不要**把这个 `HOME` 写进 `npm test` 的默认值：那会掩盖「测试依赖了机器状态」这条信息。依赖得由**测试自己声明**，而不是门禁统一喂一个空 HOME。
+- 依赖模型目录的测试写法：在 `await import('../src/server.js')` **之前**加一行 `import './helpers/hermetic-models.js'`——它把 `PI_MODELS_PATH` 钉到 `test/fixtures/models.json` 的**进程私有副本**（纯本地假厂商，不可达 baseUrl；副本是为了让 pi-coding-agent 的 `models-store.json` 落在临时目录而不是仓库里）；已经自己设置 `PI_MODELS_PATH` 的用例（`no-model-guidance` / `providers-api` / `trash` 等）不受影响，因为夹具只填**默认值**。
+- `test/models-hermetic.test.ts` 守着这条：它自己把 `HOME` 换成空目录再断言目录解析到夹具，并静态检查「凡是启动 app 又看模型目录的测试文件都必须显式给出目录」。新写的用例忘了带目录，普通 `npm test` 在开发机上就会红，不用等 CI。
+
 探活：`curl -s http://localhost:<dev-port>/health` → `{"status":"ok",...,"version":"x.y.z"}`
 
 前端构建验证：**日常直接 `npm run check:web`**（产物落在一个唯一临时目录，成功即清理；要留着看就 `--keep`）。需要一份单独产物时再手写 outDir：

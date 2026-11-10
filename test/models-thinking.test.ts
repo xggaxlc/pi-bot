@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
+// 模型目录来自仓库夹具：不能靠跑测试那台机器的 `~/.pi/agent/models.json`（CI 的干净 HOME 没有它）。
+import './helpers/hermetic-models.js';
 
 // Same harness as the other route tests: throwaway data dir, no listener, `app.request()` in-process.
 // Nothing here reads or writes the live instance.
@@ -37,7 +39,7 @@ const models = async (): Promise<ModelRow[]> => {
 
 test('every catalog model reports the thinking levels it really supports', async () => {
   const list = await models();
-  assert.equal(list.length > 0, true, 'the catalog is never empty (built-in fallback)');
+  assert.equal(list.length > 0, true, 'the catalog is never empty when the fixture models.json declares a provider');
 
   for (const model of list) {
     const levels = model.thinkingLevels;

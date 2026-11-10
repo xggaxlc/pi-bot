@@ -74,6 +74,7 @@ npm run prompt:snapshot
 | 共用工作区里 `npm ci` | 会拆掉别人正在跑的 `node_modules`。只在自己的 worktree 装 |
 | 根 `typecheck` 不覆盖 `web/` | 改前端跑 `npm run check:web` |
 | 前端测试写死 `../web/src` | 走 `test/helpers/web.ts` |
+| 测试读机器上的 `~/.pi/agent/models.json` | 「本地绿、CI 红」的典型：CI 的 `HOME` 没有这个文件。要模型目录的测试静态 `import './helpers/hermetic-models.js'`（钉到 `test/fixtures/models.json`）；提交前跑 `npm run test:empty-home`。见 `docs/ops/dev-workflow.md` §2.2 |
 | `React.lazy` 具名导出写错 | `.then` 里导出名写错 tsc/vite 都不报，首次点开白屏；接线必须有测试 |
 | 懒加载弹窗只测接线（`typeof === 'function'`） | 本体在 SSR 下是空字符串（Radix `Dialog.Portal` 没落点）；测本体要 `installSsrDialogPortal()` + `role="dialog"`。见 `pitfalls.md` |
 | 「全部停止」的「不停定时运行」用 stub 验 | 没有真 background task 就造不出「在跑」，误杀也照样绿。见 `test/stop-all-scheduled.test.ts` |
