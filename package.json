@@ -13,6 +13,7 @@
     "build:web": "cd web && npm run build",
     "start": "tsx src/server.ts",
     "test": "PI_BOT_TEST=1 tsx --test test/*.test.ts",
+    "test:empty-home": "HOME=\"$(mktemp -d)\" PI_BOT_TEST=1 tsx --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
     "check:web": "cd web && node scripts/check-web.mjs",
     "check": "npm run typecheck && npm run check:web && npm test",

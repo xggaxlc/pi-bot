@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+// 模型目录来自仓库夹具：不该读跑测试那台机器的 `~/.pi/agent/models.json`（CI 的干净 HOME 没有它）。
+import './helpers/hermetic-models.js';
 
 // In-process server + throwaway data dir; no listener, no network (same harness as `topics.test.ts`).
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-memory-closing-'));
