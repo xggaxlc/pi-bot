@@ -149,7 +149,7 @@ flowchart LR
 
 | 编号 | 接口 / 事件 | 内容 | 挂靠后端 PR |
 |---|---|---|---|
-| W-api-1 | SSE `work` 事件（取代 `task`）+ `GET /api/work?botId=&status=&limit=` | payload = `WorkItemView`（见下）；前端按 `id` upsert，**不再全量重拉** | C1-f（过渡期可先在 C1-d 用现有 `task` / subagent 行拼出同构视图） |
+| W-api-1 | SSE `work` 事件（取代 `task`）+ `GET /api/work?botId=&status=&limit=` | payload = `WorkItemView`（见下）；前端按 `id` upsert，**不再全量重拉** | C1-f2（迁移之前，C1-d 先用现有 `task` / subagent 行拼出同构视图；迁移后切到 `work_items`，前端无感） |
 | W-api-2 | 决定卡：`app.work-progress` 的 `kind:'decision'` 带 `options[]`；`POST /api/work/:id/decisions/:progressId { optionId \| text }` | 回答后以结构化 input 投回提问的会话（`requestId: decision:<progressId>`，保证幂等），时间线写一条“你选择了 X” | C1-d |
 | W-api-3 | SSE `activity` 事件 `{ botId, latestSeq, needsYou, working }` | 取代 `/api/unread` 的 15 秒轮询；服务端在写入可计未读的 entry 时顺手更新投影 | C1-a（查询下推）/ P-b |
 | W-api-4 | `GET /api/events?conversationId=&sinceSeq=`；事件带 `id:` | 重连时只补差量；超出窗口再回退到 snapshot | P-b |
@@ -226,7 +226,7 @@ interface WorkItemView {
 |---|---|---|---|---|
 | W-g | 停止两档 + 预览确认 + 停止回执 | C1-c、W-api-7 | 误停 → 确认弹窗列清单 | 07-web-ux §3.4 的场景全部通过 |
 | W-h | 工作卡：一项工作一张卡，进展折叠，结果就地展示；时间线渲染器表 | C1-d、W-api-1（过渡视图）、W-api-6 | 历史数据兼容（旧 entry 仍走旧渲染器，见 §5 第 2 条） | 一个分身发 5 条进展：时间线只多 1 张卡，未读 +0 |
-| W-i | 工作详情 `WorkDetail` + “继续交代”（后端是 `continueId`，r1 定稿；运行中显示为“插话”，已结束显示为“继续”；前端只认 `canContinue` / `status` 和一个“继续”接口，不绑定具体工具） | C1-e（时间点待 C1-2 拍板） | 用户以为在跟 Bot 主聊天说话 → 输入框里写明对象 | 续用后同一张卡状态变回“进行中” |
+| W-i | 工作详情 `WorkDetail` + “继续交代”（后端是 `continueId`，r1 定稿；运行中显示为“插话”，已结束显示为“继续”；前端只认 `canContinue` / `status` 和一个“继续”接口，不绑定具体工具） | C1-e（Phase 1，C1-2 已确认） | 用户以为在跟 Bot 主聊天说话 → 输入框里写明对象 | 续用后同一张卡状态变回“进行中” |
 | W-k | 决定卡（选项按钮 + “其他…”自由输入） | C1-d、W-api-2 | 模型给的选项太长 → 选项上限 6 个、每个 ≤ 40 字 | 点选后时间线显示“你选择了 X”，提问方收到结构化回答 |
 | W-j | 定时结果卡（直投）+ “让 Bot 跟进”；全局定时任务页（暂停 / 恢复 / 立即运行 / 送达方式） | S-b、W-api-8 | — | DM 正在长回合时，结果卡也能立即出现 |
 | W-n | 侧栏 Bot 状态 + 需要你处理 + `activity` 事件替代未读轮询；标题栏未读数 | W-api-3 | — | 空闲 60 秒 `/api/unread` 0 次请求 |
@@ -237,7 +237,7 @@ interface WorkItemView {
 
 | PR | 内容 | 依赖 | 风险 | 验收 |
 |---|---|---|---|---|
-| W-o | 工作抽屉：进行中 / 最近 / 工作树（谁在为谁干活） | C1-f、`GET /api/work/tree` | 树太深 → 默认展开 2 层 | 3 层派活链在树上完整显示 |
+| W-o | 工作抽屉：进行中 / 最近 / 工作树（谁在为谁干活） | C1-f2、`GET /api/work/tree` | 树太深 → 默认展开 2 层 | 3 层派活链在树上完整显示 |
 | W-p | 统一 work 状态枚举，删除 task / subagent 双路径组件和 `lib/*Collapse` | C1-g | 低 | 代码里不再出现 `BoardTask` 与 `SubagentRun` 两套状态色 |
 | W-q | SSE 断点续传 | W-api-4（P-b） | 低 | 断网 30 秒后恢复，只补差量（抓包验证） |
 

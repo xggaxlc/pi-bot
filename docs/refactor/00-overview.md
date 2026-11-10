@@ -24,7 +24,7 @@
    改为缓存 + 冻结点 + SQL 下推即可，**没有实测数据**（开发数据目录为空），所有收益标【待测】并给测法。
 5. **可维护性**：`platform.ts` 2490 行、`scheduler.ts` 1246 行；工单/分身/定时三套状态机 → 一个 Work 账本 `work_items` + 一个通用 `app.work` 状态机；按六大核心拆 Service。
 6. **文档**：`docs/` 共 623KB / 5,741 行，其中 DECISIONS 占 362KB / 2,479 行，重号 D65/D84、空号 5 个、三种标题格式；AGENTS.md 关于生产机位置有三种说法，且混入了个人部署信息。生产位置已由用户确认（具体值不入库）；方案把部署信息移到不入库的 `AGENTS.local.md`，仓库文档只写通用规则（C6-4）。重排为 architecture（现在是什么）/ decisions（为什么，索引 + 单文件，不重编号）/ ops / ROADMAP，AGENTS.md ≤ 8KB（附全文草稿）。
-7. **路线**：Phase 0 稳（1–2 周量级【推断】）→ Phase 1 顺（体验主线）→ Phase 2 整（账本与拆分）→ Phase 3 快（提示词稳定与远程环境）。文档治理从 Phase 0 并行。**§6 共 17 项决策：1 项已确认，14 项 review 与方案建议一致（默认照此执行，你可以推翻），只有 2 项要你拍板（C1-2 续用分身的时间点与插话、C1-4 账本双写例外）；前端另有 14 项（C7，见 07）。**
+7. **路线**：Phase 0 稳（1–2 周量级【推断】）→ Phase 1 顺（体验主线）→ Phase 2 整（账本与拆分）→ Phase 3 快（提示词稳定与远程环境）。文档治理从 Phase 0 并行。**§6 共 17 项决策：3 项你已确认（C1-2 续用分身放 Phase 1、C1-4 停机一次性迁移、C6-1 部署事实），14 项 review 与方案建议一致（默认照此执行，你可以推翻）；后端没有剩下的待拍板项。前端另有 14 项（C7，见 07）待拍板。**
 
 ---
 
@@ -59,7 +59,7 @@
 2. **Harness 先，投影后**：`runtime.db`（pi-durable）是状态事实；`bot.db` 的表是给 UI/查询的投影，写入顺序固定，崩溃后由投影追平而不是反过来。
 3. **提示词稳定**：易变内容（记忆、技能索引、机器列表、同伴列表）只在冻结点（建会话 / reset / 压缩前 / 派活前）刷新，其余回合不变——前缀缓存命中与行为可预测同时成立。
 4. **一件事一个实现**：一个工作项账本、一个执行状态机、一个停止入口、一个送达通道。
-5. **不留兼容层**（AGENTS §9）：数据迁移前备份 `bot.db` 和 `runtime.db`；pi-durable 任务版本升级必须写 `migrate()`，不再让在途任务失败。一次性例外只有两处，都要你确认：C3-2 调度引擎过渡开关、C1-4 账本双写一个版本。
+5. **不留兼容层**（AGENTS §9）：数据迁移前备份 `bot.db` 和 `runtime.db`；pi-durable 任务版本升级必须写 `migrate()`，不再让在途任务失败。一次性例外只有一处：C3-2 调度引擎过渡开关。账本迁移**不破例**：不双写，停机一次性迁移（C1-4，已确认）。
 6. **每个 PR 可单独回滚、可验收**：纯搬移 PR 用“方法清单 diff 为空 + 测试基线不变”证明（沿用 D129）。
 
 ## 4. 六大核心的边界与依赖
@@ -116,6 +116,7 @@ flowchart TB
 | C1-a | 热路径 SQL 下推 + 索引 | — | 低 | 现有协作测试 + 查询计划断言 |
 | R-b | 主机密钥默认不自动信任（C5-2） | C5-2 | 多一步确认 | `test/environments-hostkey.test.ts` |
 | P-a | 本地检查脚本 `npm run check:web`（web typecheck + `vite build --outDir /tmp/...`），由 pre-push 调用；CI 也跑同一个脚本 | — | Actions 额度不稳定，不能用时只能靠本地脚本 | 本地脚本通过；CI 能跑时为绿 |
+| P-h | **升级保险**：`POST /api/system/upgrade` 先做在途检查（在途 = harness 任务非终态，含 running / waiting / sleeping（D131.10）），有在途工作就**拒绝升级**并列出是哪些；检查通过后自动备份 `bot.db` 和 `runtime.db`（带时间戳，保留最近 N 份）再升级；网页升级对话框显示检查结果和备份位置 | — | 拒绝过多影响升级节奏 → 列表里给“去取消”入口 | `test/upgrade-guard.test.ts`（有 sleeping 任务时拒绝；无在途时生成两份备份） |
 | K-a | 技能索引 mtime 缓存 | — | 低 | `test/skills-cache.test.ts` |
 | D-a、D-b | 文档事实核对 + 部署信息分离（`AGENTS.local.md`）+ 目录骨架与归档（纯移动） | C6-4 | 链接失效 | 链接检查 |
 | W-a…W-f、W-r1 | **前端（07）**：静态资源压缩、拆包（PrismLight + 懒加载）、渲染隔离、轮询收敛、文案 P0、store + 路由；指纹确认 UI（随 R-b） | R-b（仅 W-r1） | W-f 改动面大（只搬家不改行为） | 07-web §3、07-web-perf §5 |
@@ -127,7 +128,7 @@ flowchart TB
 | C1-c | 全部停止（API + 按钮 + 可选工具）：显式遍历工作树逐项取消，默认跳过定时运行，先预览再执行 | C1-1、C1-1b | 漏掉中止期间新建的工作 → 结尾再扫一遍 | `test/stop-all.test.ts`（A→B→C 三层） |
 | C1-d | `report_to_user` **保留名字只改实现**（子会话只写父会话工作卡、限频、可选 `kind`）+ 工作卡 | — | 用户不再直接看到分身原话 | `test/report-to-user.test.ts` |
 | C1-b | 截止时间持久化（`app.assignment` v3 + migrate） | — | 任务版本回滚难 | `test/deadline-restart.test.ts` |
-| C1-e | 分身续用：`spawn_subagent` 加 `continueId`（已结束就在原会话开新一轮，在跑就插话）；分身加 `drain` | C1-2 | 插话和回报的先后 | `test/subagent-continue.test.ts` |
+| C1-e | 分身续用：`spawn_subagent` 加 `continueId`（已结束就在原会话开新一轮，在跑就插话）；分身加 `drain`；同一 PR 补一条新决策，改写 D131.3“分身一次性” | C1-2（已确认：Phase 1） | 插话和回报的先后 | `test/subagent-continue.test.ts` |
 | S-a、S-b | routine 全局并发闸门；卡片直投（现有计划保持 wake） | C3-1 | 失去 Bot 转述 | scheduler 测试 |
 | M-b、M-c、M-d | 检索定位符；条目日期/来源；journal | C2-2 | 低 | 02 §6 |
 | M-e | DM 压缩前/重置前蒸馏 | C2-1 | 写入噪音 | `test/memory-distill.test.ts` |
@@ -140,14 +141,14 @@ flowchart TB
 
 | PR | 内容 | 依赖 | 风险 | 验收 |
 |---|---|---|---|---|
-| C1-f | `work_items` **双写投影**：旧三表照写，新表同时写，读仍走旧表；每次启动做新旧对账并记差异 | C1-a、C1-4 | 低（只多写一份） | 对账差异为 0，并持续一个版本 |
-| C1-f2 | 切换：读写都改走 `work_items`，删旧表与旧写入路径（先备份 `bot.db` 和 `runtime.db`） | C1-f 无差异 | **不可逆**，需要在途为空（含 sleeping） | 迁移测试（各类行数一致、树一致、跑两次结果不变） |
+| C1-f | `work_items` **迁移脚本 + 演练工具**：迁移函数（幂等，带 dry-run）；只读演练命令，对一份**生产数据副本**跑迁移，逐表输出迁移前后数量和状态对照。本 PR 不在启动时调用迁移，线上行为不变 | C1-a、C1-4 | 低（不改线上行为） | 迁移测试 + 演练报告格式测试 |
+| C1-f2 | **切换（停机一次性迁移）**：启动时执行一次迁移，读写都改走 `work_items`，同一 PR 删除旧三表和旧写入路径，**没有双写阶段** | C1-f、P-h；发版前用生产数据副本演练通过 | **不可逆**；回滚 = 恢复两份备份 + 装回旧版本 | 演练报告逐表数量、状态一致；迁移跑两次结果不变 |
 | C1-g | 通用 `app.work`；旧任务定义 drain 一个版本后删 | C1-f2 | 版本兼容 | 全量协作测试 |
 | S-c、S-d | routine 超时持久化；`app.routine` + `sleepUntil` 替代进程定时器 | C1-g、C3-2 | 升级瞬间重复/漏触发 | `test/routine-durable.test.ts` |
 | C1-i、M-g、S-h | 拆 `platform.ts` / `MemoryService` / `scheduler.ts`（纯搬移） | C1-g | 低 | 方法清单 diff 为空 |
 | P-b | `AppThreadIndex` 改 SQL 投影 / 按 Bot 分片；线程订阅按需（M-f 合并做） | C1-i | 中 | 启动耗时、内存【待测】 |
 | D-d | architecture/ 合并精简、ROADMAP | — | 丢信息 | 06 §6 可查性 |
-| W-o、W-p、W-q | **前端（07）**：工作树（谁在为谁干活）、统一 work 状态枚举并删除旧组件、SSE 断点续传 | C1-f（读投影）、C1-f2、C1-g、P-b（W-api-4） | 低 | 07-web §3 |
+| W-o、W-p、W-q | **前端（07）**：工作树（谁在为谁干活）、统一 work 状态枚举并删除旧组件、SSE 断点续传 | C1-f2、C1-g、P-b（W-api-4） | 低 | 07-web §3 |
 
 ### Phase 3 · 快（提示词稳定、远程环境）
 
@@ -163,19 +164,19 @@ flowchart TB
 | D-e、D-f | AGENTS.md 重写落地；refactor 并入 architecture | 全部 | — | 06 §6 |
 | W-r2、W-s、W-t、W-u | **前端（07）**：会话执行环境徽标与切换、watch 定时任务表单、开发者视图收口、长列表虚拟化（视实测） | R-d、R-f、S-f（W-api-9） | 心智变化 | 07-web §3 |
 
-**生产升级影响汇总**：只有 C1-f2（账本切换）和 S-d（调度引擎切换）需要升级窗口，条件是没有在途工作：harness 任务非终态都算在途，**包括 `waiting` / `sleeping`**（D131.10 的教训），不只看 running。网页上的“升级”走本服务的 `POST /api/system/upgrade`（server.ts:136-139），检查放在这个接口里：有在途工作时返回清单，前端确认后才执行。C1-b、C1-e（分身加 drain）、C1-g、S-c 涉及 pi-durable 任务版本，必须带 `migrate()` 并在测试数据目录演练“升级→重启→再升级”；其余为普通发布。
+**生产升级影响汇总**：只有 C1-f2（账本停机迁移）和 S-d（调度引擎切换）需要升级窗口，条件是没有在途工作：harness 任务非终态都算在途，**包括 `waiting` / `sleeping`**（D131.10 的教训），不只看 running。网页上的“升级”走本服务的 `POST /api/system/upgrade`（server.ts:136-139），P-h 把在途检查和自动备份放在这个接口里：有在途工作就拒绝升级并列出是哪些；没有在途工作时，先备份 `bot.db` 和 `runtime.db` 再升级。C1-f2 发版前还要用生产数据副本在测试环境演练一次迁移，逐表核对数量和状态。回滚 = 恢复备份 + 装回旧版本。C1-b、C1-e（分身加 drain）、C1-g、S-c 涉及 pi-durable 任务版本，必须带 `migrate()` 并在测试数据目录演练“升级→重启→再升级”；其余为普通发布。
 
 ## 6. 需要你拍板的决策清单
 
-> 状态：**已确认** = 事实已给出；**建议（review 同意）** = 方案建议与 review 一致，默认照此执行，你可以推翻；**待你拍板** = 有分歧，或要破例。r1 的依据见 [review-response-r1.md](review-response-r1.md)。
+> 状态：**已确认** = 事实已给出；**建议（review 同意）** = 方案建议与 review 一致，默认照此执行，你可以推翻；**待你拍板** = 有分歧，或要破例；**你已确认** = 你已拍板。r1 的依据见 [review-response-r1.md](review-response-r1.md)。
 
 | # | 问题 | 选项 | 建议 | 状态 |
 |---|---|---|---|---|
 | C1-1 | “全部停止”是否连带停掉该 Bot 正在跑的定时运行？ | A 停 / B 不停 | **B**：停闲聊不该停晨报。全部停止是显式遍历、跳过 routine_run，所以**不需要**给 routine 换 owner | 建议（review 同意） |
 | C1-1b | 用户在 DM 说“停”时怎么触发？ | A 只有按钮 / B 平台拦截关键词 / C 给 Bot `stop_all_work` 工具由模型判断 | **A + C**（B 会误伤“别停”这类句子） | 建议（review 同意） |
-| C1-2 | 分身/工单能否续用？什么时候做？ | 续用方式：`continueId`（不加新工具）/ 常驻分身 + `message_subagent`；时间点：Phase 1 / Phase 2 末尾看数据 | **续用方式选 `continueId`**（review 与方案一致，常驻分身方案作废）：工单带 `continueId` 续用；分身 `spawn_subagent(continueId)`，已结束就开新一轮，还在跑就插话。**时间点建议 Phase 1**：这是你列的第一优先级体验，又不依赖账本。review 建议 Phase 2 末尾。这条会改写 D131.3“分身一次性”，需要补一条新决策 | **待你拍板** |
+| C1-2 | 分身/工单能否续用？什么时候做？ | 续用方式：`continueId`（不加新工具）/ 常驻分身 + `message_subagent`；时间点：Phase 1 / Phase 2 末尾看数据 | **`continueId`，放 Phase 1**：工单带 `continueId` 续用；分身 `spawn_subagent(continueId)`，已结束就开新一轮，还在跑就插话。改写 D131.3“分身一次性”，C1-e 里补一条新决策（review 原建议放到 Phase 2 末尾） | **你已确认** |
 | C1-3 | 是否增加 `ask_bot`（问答式，复用问答会话）？ | 加 / 不加（继续用 `assign_task`） | 先不加，Phase 2 后看使用数据 | 建议（review 同意） |
-| C1-4 | `work_items` 怎么上线？在途工作怎么办？ | A 等空闲再切 / B 在途行一并迁移；是否先双写 | **A + 先双写一个版本**：先双写（C1-f），对账无差异后再切换（C1-f2）。切换前备份两个库；在途判定含 sleeping；检查放在服务端升级接口里。双写是“不留兼容层”的一次例外 | **待你拍板**（是否同意这次例外） |
+| C1-4 | `work_items` 怎么上线？在途工作怎么办？ | 双写一个版本再切 / 停机一次性迁移 | **停机一次性迁移，不双写**（不破例“不留兼容层”）。三道保险：① 升级前自动备份 `bot.db` 和 `runtime.db`（P-h）；② 升级接口先查在途工作（running/waiting/sleeping），有就拒绝并列出（P-h）；③ 发版前用生产数据副本在测试环境演练迁移，逐表核对数量和状态（C1-f 的演练工具）。回滚 = 恢复备份 + 装回旧版本。理由：单用户、数据量小、升级时机由运维者自己掌握，双写的收益抵不过兼容代码的成本（与 review 建议的“先双写”不同） | **你已确认** |
 | C2-1 | DM 自动蒸馏默认开还是关？ | 开 / 关 | 开，只写 journal，profile 只允许 replace 或用户明确纠正时 add | 建议（review 同意） |
 | C2-2 | 是否引入 journal？保留多久进检索？ | 引入 + 90 天 / 不引入 | 引入，90 天 | 建议（review 同意） |
 | C3-1 | 定时任务结果默认投递方式 | `card`（直投，不叫醒）/ `wake`（现状） | 新建默认 `card`，**现有计划保持 `wake`** | 建议（review 同意） |

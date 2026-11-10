@@ -161,7 +161,7 @@ flowchart LR
 
 ### 3.3 数据模型：统一 Work 账本
 
-把 `tasks`、`subagent_runs`、`scheduled_task_runs` 三张表收敛为一张 `work_items`（`bot.db`）。**分两步上线**（C1-4）：先**双写投影**一个版本（C1-f：旧表照写，`work_items` 同时写，读还走旧表，启动时对账并记差异）；差异为 0 后再**切换**（C1-f2：读写都改走新表，删旧表和旧写入路径）。切换前备份 `bot.db` 和 `runtime.db`。双写是“不留兼容层”（AGENTS §9）的一次性例外，需要你确认。
+把 `tasks`、`subagent_runs`、`scheduled_task_runs` 三张表收敛为一张 `work_items`（`bot.db`）。**停机一次性迁移，不双写**（C1-4，你已确认；遵守 AGENTS §9“不留兼容层”）。C1-f 先交付迁移脚本和演练工具；C1-f2 在启动时迁移一次，并删掉旧表。三道保险：① 升级前自动备份 `bot.db` 和 `runtime.db`；② 升级接口先查在途工作（running/waiting/sleeping），有就拒绝并列出（①② 在 P-h，见 00）；③ 发版前用生产数据副本在测试环境演练，逐表核对迁移前后数量和状态。回滚 = 恢复备份 + 装回旧版本。
 
 | 字段 | 说明 |
 |---|---|
@@ -247,14 +247,14 @@ abort（任意 phase）→ 中止执行会话 → 投影 cancelled → 回执“
 | C1-b | **持久化截止时间**：assignment / scheduled_run 的 checkpoint 加 `startedAt`，`waitBounded` 统一一份放 `runtime/wait.ts` | `app.assignment` 升 v3 且写 `migrate()`（v2 → v3 补 `startedAt = now`），**不再像 D131 那样让在途工单失败** | 回退需保留 v3 定义，否则在途 v3 任务被阻塞 → 回滚前先等在途任务结束 | 无可见变化 |
 | C1-c | **全部停止**：`GET /api/bots/:id/stop-all/preview` + `POST /api/bots/:id/stop-all`；显式遍历（§3.6）；前端“工作中 N”菜单入口 + 可选 `stop_all_work` 工具 | 无 | 回退代码 | 新入口，旧按钮语义不变 |
 | C1-d | **`report_to_user` 改实现（不改名）**：加可选 `kind`；在子会话里调用时写父会话 display-only `app.work-progress`，不直达 DM；限频；前端按 workId 折叠到工作卡 | 无（新 entry kind；旧 `app.note` 照旧渲染） | 回退代码；回退后新 entry kind 不渲染（`toThreadEntry` 对无 model 消息的未知 kind 返回 `undefined`，live-view.ts:644）【事实】 | 进展从“直达 DM”变成“父会话卡片” |
-| C1-e | **分身续用与插话**：`spawn_subagent` 加 `continueId`；`app.subagent_run` 升 v2，加 `drain`、open 支持复用会话，写 `migrate()`（v1 的 run 映射到 v2 的 run） | `subagent_runs` 加 `continue_of`/`round` | 回退需保留 v2 定义，否则在途 v2 被阻塞 → 回滚前先等在途分身结束 | 新参数；提示词更新；不加新工具 |
-| C1-f | **Work 账本 · 双写投影**：建 `work_items`，历史数据回填；旧三表照写，新表同时写，读仍走旧表；启动对账并记差异；工作树 API `GET /api/work/tree?botId=` 先读新表（只读，不影响行为） | 新表 + 回填（幂等） | 回退代码即可，新表闲置 | 无可见变化 |
-| C1-f2 | **Work 账本 · 切换**：读写都改走 `work_items`；`WorkService` 写入点收敛；`parent_work_id` 驱动深度与级联取消；删除旧表与旧写入路径 | **是**（切换前自动备份 `bot.db` **和 `runtime.db`**，参照 `migrations.ts` 风格） | 回滚：两个库一起恢复备份；**不可逆** | 需要在途为空：harness 任务非终态都算在途（含 `waiting`/`sleeping`，D131.10）；检查放在服务端 `POST /api/system/upgrade`（server.ts:136-139），有在途工作时返回清单，网页上确认后才执行（C1-4） |
+| C1-e | **分身续用与插话**：`spawn_subagent` 加 `continueId`；`app.subagent_run` 升 v2，加 `drain`、open 支持复用会话，写 `migrate()`（v1 的 run 映射到 v2 的 run） | `subagent_runs` 加 `continue_of`/`round` | 回退需保留 v2 定义，否则在途 v2 被阻塞 → 回滚前先等在途分身结束 | 新参数；提示词更新；不加新工具。**Phase 1**（C1-2 已确认）；同一 PR 在 DECISIONS 补一条新决策，改写 D131.3“分身一次性”，D131 其余条款不变 |
+| C1-f | **Work 账本 · 迁移脚本 + 演练工具**：`work_items` 表结构与迁移函数（幂等，带 dry-run）；只读演练命令 `scripts/rehearse-work-ledger.ts --data <数据副本目录>`，在副本上跑迁移，逐表（`tasks`/`subagent_runs`/`scheduled_task_runs` → `work_items` 各 kind）输出迁移前后行数、按状态分组的计数、父子关系数，并标出不一致项。本 PR 不在启动时调用迁移 | 无（只在副本上跑） | 回退代码即可 | 无可见变化 |
+| C1-f2 | **Work 账本 · 切换（停机一次性迁移）**：启动时执行一次迁移；读写都改走 `work_items`；`WorkService` 写入点收敛；`parent_work_id` 驱动深度与级联取消；同一 PR 删除旧表与旧写入路径，**没有双写阶段**；工作树 API `GET /api/work/tree?botId=` | **是**。迁移前再确认一次 P-h 生成的备份存在，没有就自己先备份两个库 | 回滚 = 恢复 `bot.db` + `runtime.db` 备份 + 装回旧版本；**不可逆** | 依赖 P-h：有在途工作（含 `waiting`/`sleeping`）时升级接口拒绝升级并列出；发版前必须用生产数据副本演练一次（C1-f 的工具），报告逐表一致才发版（C1-4） |
 | C1-g | **通用状态机 `app.work`**：三种 kind 共用；旧三种任务定义保留一个版本只用于收尾在途任务（不再接新任务），下个版本删除 | 新任务定义；旧定义 drain 后删除 | 同上 | 无可见变化 |
 | C1-h | **送达账本 + 合并回执**：`delivered_at`；巡检补投；同一父会话 60–120 秒窗口合并 | 账本字段 | 回退代码 | 父会话回执轮次减少 |
 | C1-i | **拆 `platform.ts`**：`ConversationService`、`CollabService` 从 Platform 搬出（纯搬移，D48/D127/D129 的“方法清单 diff 为空”证明法） | 无 | 回退代码 | 无 |
 
-依赖顺序：`C1-a → C1-b → C1-c`（可与 C1-d 并行）→ `C1-e`（Phase 1，时间点待 C1-2 拍板）→ `C1-f`（双写一个版本）→ `C1-f2 → C1-g → C1-h`；`C1-i` 在 C1-f2 之后做（先定边界再搬家，避免搬两次）。
+依赖顺序：`C1-a → C1-b → C1-c`（可与 C1-d 并行）→ `C1-e`（Phase 1，C1-2 已确认）→ `C1-f`（迁移脚本 + 演练）→ `C1-f2`（依赖 P-h 升级保险；停机一次性迁移）→ `C1-g → C1-h`；`C1-i` 在 C1-f2 之后做（先定边界再搬家，避免搬两次）。
 
 ---
 
@@ -279,7 +279,8 @@ abort（任意 phase）→ 中止执行会话 → 投影 cancelled → 回执“
 | 进展 | 分身调用 `report_to_user` 不出现在 DM，只进父会话工作卡；60 秒内第二条非 blocked 进展被合并；不传 `kind` 的旧调用照常工作 | `test/report-to-user.test.ts` |
 | 截止时间 | 工单运行 100 分钟时重启，剩余等待 = 80 分钟（假时钟） | 扩展 `test/collaboration-v2.test.ts` |
 | 查询下推 | 1 万行 `work_items` 下 `assign_task` 前置检查 < 待测基线的 1/10（先测基线） | 新增基准脚本 `scripts/bench-board.ts`（不进 CI，只出数字） |
-| 账本双写 | 双写期间每次启动对账差异为 0；新表回填跑两次结果不变 | `test/work-ledger-dualwrite.test.ts` |
-| 账本切换 | 切换前后各 kind 行数一致；dry-run 与实际一致；二次运行无变化；有 `sleeping` 任务时升级接口拒绝并列出 | `test/work-ledger-migration.test.ts` |
+| 迁移演练 | 对测试数据副本跑演练工具：逐表行数、按状态计数、父子关系数一致；有人为制造的不一致时报告能指出具体行 | `test/work-ledger-rehearsal.test.ts` |
+| 升级保险（P-h） | 存在 running / waiting / sleeping 任务时，升级接口返回拒绝和清单，不备份也不升级；没有在途工作时生成两份带时间戳的备份 | `test/upgrade-guard.test.ts` |
+| 账本切换 | 切换前后各 kind 行数一致；dry-run 与实际一致；二次运行无变化；迁移后旧表已删除，旧写入路径不存在 | `test/work-ledger-migration.test.ts` |
 | 全部停止 · 定时不受影响 | 全部停止时正在跑的定时运行照常完成并送达 | `test/stop-all.test.ts` |
 | 回归 | 现有 `npm test`（当前 96 个测试文件，约 624 个用例【事实：grep 统计】）全绿 + 两条 typecheck | CI |
