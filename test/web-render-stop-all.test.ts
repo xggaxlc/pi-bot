@@ -139,3 +139,82 @@ test('a truncated preview keeps its own warning line', async () => {
   assert.ok(html.includes('会停止：这一轮回答。'), html);
   assert.ok(html.includes('还有未列出的工作，停完请再点一次。'), html);
 });
+
+/**
+ * 按钮上那个数字（G-24）：弹窗文案对了也不够，用户先看到的是入口按钮。
+ *
+ * `ChatArea` 直接 SSR：它的 `localStorage` 读取有 `try/catch`、`window` 有 `typeof` 守卫，弹窗都是 `open` 条件挂载。
+ */
+const boardTask = (over: Record<string, unknown>) => ({
+  id: 't',
+  title: '工单',
+  spec: '',
+  priority: 'normal',
+  status: 'running',
+  fromBotId: ME.id,
+  fromConversationId: 'conv-dm',
+  toBotId: DEV.id,
+  conversationId: 'conv-peer-dm',
+  taskConversationId: 'conv-task',
+  runtimeTaskId: null,
+  depth: 1,
+  progress: '',
+  result: '',
+  error: '',
+  createdAt: 0,
+  updatedAt: 0,
+  completedAt: null,
+  ...over,
+});
+
+const renderChatArea = (over: Record<string, unknown> = {}): Promise<string> => {
+  const bot = { id: ME.id, name: ME.name, model: { provider: 'nope', modelId: 'nope' } };
+  return chatAreaModule.then((module) =>
+    renderUi(
+      h(module.ChatArea, {
+        activeBot: bot,
+        allBots: [bot, { id: DEV.id, name: DEV.name }],
+        availableModels: [],
+        entries: [],
+        liveState: { conversationId: 'conv-dm', running: false, partial: '', tools: [] },
+        tasks: [],
+        onSendMessage: async () => {},
+        onResetThread: async () => {},
+        onSelectBot: () => {},
+        onUpdateBot: async () => {},
+        ...over,
+      }),
+    ),
+  );
+};
+const chatAreaModule = importWeb<{ ChatArea: any }>('components/ChatArea');
+
+/** 工具栏那颗按钮（带 `aria-label="全部停止"`），没渲染就是 `null`。 */
+const stopAllButton = (html: string): string | null => {
+  const match = html.match(/<button[^>]*aria-label="全部停止"[\s\S]*?<\/button>/);
+  return match ? match[0] : null;
+};
+
+test('the toolbar button counts only what the stop will stop: 1 own + 1 inbound is 1 (G-24)', async () => {
+  const rows = [
+    boardTask({ id: 't-own', toBotId: DEV.id, fromConversationId: 'conv-dm', taskConversationId: 'conv-task-own' }),
+    boardTask({
+      id: 't-inbound',
+      toBotId: ME.id,
+      fromConversationId: 'conv-peer-dm',
+      conversationId: 'conv-dm',
+      taskConversationId: undefined,
+    }),
+  ];
+
+  const button = stopAllButton(await renderChatArea({ tasks: rows }));
+  assert.ok(button, 'the button is there when there is work');
+  assert.match(button!, />1<\/span>/, `button=${button}`);
+  assert.equal(button!.includes('>2<'), false, 'inbound is not counted');
+
+  const withTurn = stopAllButton(await renderChatArea({ tasks: rows, liveState: { conversationId: 'conv-dm', running: true, partial: '', tools: [] } }));
+  assert.match(withTurn!, />2<\/span>/, `button=${withTurn}`);
+
+  const idle = await renderChatArea({ tasks: [], liveState: { conversationId: 'conv-dm', running: false, partial: '', tools: [] } });
+  assert.equal(stopAllButton(idle), null, '停完变 0 时按钮整个不出现');
+});
