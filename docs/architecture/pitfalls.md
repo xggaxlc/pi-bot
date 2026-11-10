@@ -1,0 +1,47 @@
+# 已知坑
+
+从 AGENTS 的「已知坑」原表迁出，并补上原来只在技术约定叙述里的「为什么」。规则条款在仓库根 `AGENTS.md` 的红线；这里记现象和处理。AGENTS 的坑表一节只留一张短索引。
+
+新增坑：会让用户失联或数据不可逆的，写进 AGENTS 红线；其余写在这里，并在 AGENTS 索引加一行（如果忽略就会返工）。
+
+## 原 §7 全表
+
+| 坑 | 现象 | 处理 |
+|---|---|---|
+| 在开发机上把实例指到生产 | 改动/脏数据直抵用户，或 `npm run dev`（tsx watch）反复重载打断对话 | 开发实例必须显式指定与生产不同的 `PI_BOT_PORT` 和独立 `PI_BOT_DATA`（分配见 `AGENTS.local.md`），前端 dev 必须 `VITE_API_TARGET` 指到自己的端口 |
+| 移动端 `/tmp` 图片审批 | 12 次 expired 死循环 | 不读工作区外文件。临时文件放仓库 `scratch/`，或只输出数字不回读图片。见 AGENTS 红线第 2 条 |
+| 撞 `turn_limit` | 任务「未产出结果」但代码已改完 | 用 continue 续跑，别重派 |
+| 前端 typecheck 盲区 | 根 `typecheck` 不覆盖 `web/` | 改前端跑 `npm run check:web`（本地 pre-push 也会跑） |
+| **前端测试硬编码 `../web/src/...`** | `web/src` 目录一重排（W-f）就整批 ENOENT；`fs.readFileSync(path.join(cwd,'web/src',…))` 还依赖 cwd | 前端模块的 import / 源码读取 / 渲染一律走 `test/helpers/web.ts`：`importWeb()`、`readWebSource()`、`renderUi()`（`react-dom/server`，零新依赖、不需要 jsdom）。新测试不要再写 `../web/src`；样例见 `test/web-render.test.ts`（W-c0） |
+| **猜底座 API** | 写了 `harness.submissionByRequest`（不存在）→ 编译失败 → live 崩溃、用户失联 | 涉及 pi-durable 的 API，**先读 `node_modules/@earendil-works/pi-durable/dist/**/*.d.ts` 确认签名**，再写代码 |
+| 在生产目录里跑构建或起服务 | `build:web` 的 `emptyOutDir` 清空 `public/` → 用户刷新白屏；脏工作区堵死 ff-only 发布 | 验证构建用 `npm run check:web`（产物在 `/tmp/pi-bot-web-check`，不写 `public/`）。不要用 `npm run build:web` 当检查。生产目录只读，服务只由 `AGENTS.local.md` 写明的进程托管拉起 |
+| 构建产物残留 | `public/assets` 堆积旧 hash | `emptyOutDir: true` 已处理。约定见 [`backend-structure.md`](backend-structure.md) |
+| **长命令被默认超时杀掉**（D136） | `bash` / `remote_bash` 未传 `timeout` 时用 `tools.bashTimeoutSec`（默认 600s）→ 长编译 / `npm ci` / 数据处理会批量报「超时 600s，已终止进程组」 | 长任务在调用里显式传 `timeout`（秒）；某个 Bot 长期需要更长的值就在它自己的设置里覆盖，别改全局 |
+| **`probe` 报 409 `host_key_unknown`**（R-b / D139） | 新加机器点「测试连接」不再自动信任，「在线」圆点保持灰色 | 这是有意的人为卡点：设置 → 远程机器 → 卡片里的指纹确认块，到服务器上 `ssh-keygen -lf <hostkey>.pub` 核对一致后点「我已核对，信任该主机」。**不要**改成自动信任。`host_key_changed` 说明远端密钥真的变了，先 `forget` 再重新核对。规则见 AGENTS 红线第 4 条，机制见 [`backend-structure.md`](backend-structure.md) |
+| **老会话缺 `app.thread` 文档** | 早于 `conversationCreated` 钩子的会话没有该 doc → `liveFrom()` 取不到 `botId` → `contextWindow` 为 `undefined` → 前端上下文圆环整块不渲染 | 已有两层防护：`ThreadService.botIdOf()` 同步兜底（缓存由 `threads()` 填）+ 启动时 `backfillThreadDocs()` 幂等补写。**以后再加会话级文档，必须同时给同步兜底与启动补写**，否则老会话会静默缺字段 |
+| **team 概念已移除** | 代码里没有 `TeamConfig` / `bot.team` / `teamId`；老数据在启动时一次性清理（`groups.yaml` 的 `teams` 段、`bot.yaml` 的 `team` 键、`plugins.json` 的 `team-comm` 键 → 备份后删除/改名；`tasks`/`approvals` 的 `team_id` 列 DROP；`app.thread` 老文档的 `teamId` 忽略不读） | 新代码**不得再引入 team**；别为老字段写 fallback（见下方「不留兼容层」、D22–D24） |
+| **Radix `asChild` 里包了普通 FC** | 菜单点不开、键盘不可用、`aria-expanded` / `ref` 全丢（`Hint` 不会透传） | 子元素必须是真实 DOM 或 `forwardRef` 组件；`Hint` 只能放**外层**（见 D35） |
+| **出站搜索不带浏览器 UA** | DDG 直接回 202 空页，搜索看起来「没结果」 | 一律带浏览器 UA；`202` 优先按拦截处理，别当成「没有结果」 |
+| **消息没有 `data.at` 时用读取时刻补 `ts`** | 时间线乱序、翻页抖动、同一会话两次读取顺序不同 | 缺 `at` → `ts = 0`；排序与游标一律用 `seq`，**不许**用 `Date.now()` 回填 |
+| **`npm install` 刷脏 lockfile** | npm 11 把两个 `package-lock.json` 顶层的 `"version"` 从 `1.0.0` 刷成 `package.json` 的版本号 → 工作区变脏 → 生产目录 `pi-bot update` 的 `merge --ff-only` 直接失败 | 装依赖一律 `npm ci`（实测不改 lock）；只有增删依赖才用 `npm install <pkg>` 并提交 lock；bump 版本时顺手对齐两个 lock 的 `"version"` |
+| **共用工作区里跑依赖安装** | `npm ci` 会删/重建整个 `node_modules`，同一台机上正在跑的 `npm test` 立刻 `Cannot find module` 批量全红（实际踩过：开发机上 444 tests 跑到一半被打断） | 装依赖前先确认没人在这台机的工作区跑测试；能开 worktree 就在自己 worktree 里装。被干扰的中断不计 FAIL，但必须避开窗口重跑确认 |
+| **在生产目录里开发** | 生产目录出现未提交改动 → `pi-bot update` 的 ff-only merge 失败、发布通道被堵 | 开发只在 `AGENTS.local.md` 标明的开发工作区做；生产目录只读，`git status` 必须干净 |
+| **一个工单多个 worker（已废除，D112）** | 旧模型里并行两次 `continue_in_background` 会丢回执，启动方一直「进行中」 | 已被 2026-11-10 D131 废除。不要恢复 `claimWorkerRound`、`awaiting`、`worker-done`、`finish_task`。一个工单只有 `taskConversationId`；私有并行用 `spawn_subagent`。见 [`collab.md`](collab.md) |
+| **把 uploads 的文件名当成可信输入** | `/api/bots/:id/uploads/:name` **无鉴权**：把用户/模型提供的原文件名当 storedName，等于「知道 botId 就能猜 URL 下载工作区里的文件」 | 写向 uploads 的文件名一律随机（`src/outbound-files.ts` 的 `randomStoredName`）；非图片响应 `Content-Disposition: attachment` + `nosniff` |
+| **出站走 `storeAttachments`** | 图片被 base64 塞进模型上下文，一轮下来上下文爆掉，且 `uniqueName` 沿用原名 | 出站只用 `send_file`（`app.bot-file` 的只显示 write）；`modelContent` 仅用于入站 |
+| **删附件时直接改写 entry 的 `data.attachments`** | durable 的 `EntryRecord` 不可变、`submit()` 只追加，没有编辑 API；硬改 sqlite 会破坏重放，「历史可审计」这条底线没了 | 删除 = 追加 `app.bot-file-removed` tombstone；渲染侧过滤（D115）。GC 同理：只 unlink 文件，不改历史（D116） |
+| **删引用就顺手 unlink** | 同一个 storedName 可能被多条 entry（转发）或排队中的 InboxDoc 条目引用，删了另一条消息的图就坏了 | 删前扫一遍会话 + inbox 数引用（`scanAttachmentReferences`），只有 0 引用才 unlink；命中扫描上限按「有人引用」处理 |
+| **把 uploads 的大小当成无上限** | `send_file` + 入站上传只增不删：30 天记录 + 几张截图就能吃掉几 GB，用户不知道该清哪里 | 保留期 / 配额在全局设置（`uploads.retentionDays` / `uploads.quotaMb`，`group: 'data'`）；`UploadsGc` 每日跑一次；新增写 uploads 的路径不需要自己清理，但**不要**假设文件会永久存在（渲染必须过存在性检查） |
+
+## 不留兼容层（原 §9 全文）
+
+开发阶段（用户明确）：**旧字段直接删、旧数据一次性迁移（迁移前备份），不要为「旧 bundle / 旧数据还能跑」写 fallback。** 提交前 grep 确认没有遗留的兼容分支（D24）。
+
+边界：这约束的是**代码**——不为旧数据写兼容分支。它**不**要求主动删除用户数据。功能下线后残留的旧数据（例如 `settings.yaml` 里已废弃的 key）按需求方口径处理。`bot.primary` 的口径是「静默忽略、不迁移、不删除、不写回、不告警」，且不得因保存其他设置而被动抹掉。是否清理老数据由需求方决定，不由开发自行加清理逻辑。
+
+## 工作方式里容易丢的两句
+
+颗粒度和发布节奏的稍长版本在 [`collab.md`](collab.md) 末节，步骤在 [`../ops/dev-workflow.md`](../ops/dev-workflow.md)。这里只重复最容易被「顺便」违反的：
+
+- 一个任务只做一个可验证的点。Tester 不 mock 整站、不起整站 E2E。
+- `maxTurns` 默认 200，墙钟 180 分钟。撞 `turn_limit` 用 continue，不重派。

@@ -32,7 +32,7 @@
 | `docs/memory_design.md` | 21KB | 记忆设计稿 | 与上重叠 |
 | `docs/memory_implementation_notes.md` | 6KB | 实现笔记 | 与上重叠 |
 | `docs/scheduled-tasks.md` | 17KB | 定时任务 | 调研 + 现状混写 |
-| `docs/dev-workflow.md` | 8KB | 开发流程 | 与 AGENTS §8 重复 |
+| `docs/dev-workflow.md` | 8KB | 开发流程 | 与当时的 AGENTS 工作流一节重复 |
 | `docs/research/arch-review-raw.md`、`d41-report-input-vs-write.md` | 28KB | 原始调研 | 应归档 |
 
 ---
@@ -55,19 +55,19 @@
 AGENTS.md                      ≤ 8KB：给在仓库里干活的智能体；只放红线、命令、工作流、必读链接
 README.md                      对外：是什么、怎么装、怎么跑（修正 React/工具名）
 docs/
-  README.md                    文档地图：每类文档一句话 + 何时更新（替代 AGENTS §5）
+  README.md                    文档地图：每类文档一句话 + 何时更新（替代当时的 AGENTS 文档地图）
   product/
     experience.md              体验目标（对标 Grok：立即回应、后台长活、随时停止、进度、记忆、routine）
   architecture/                “现在是什么”——与代码一致，改代码必须同 PR 改这里
     overview.md                六大核心边界与依赖图（来自 refactor/00）
-    collab.md                  会话 / 传话 / 工单 / 分身（合并 bot-collaboration-v2 + PRD 仍有效部分 + AGENTS §6.4）
-    data-model.md              entry kinds（AGENTS §6.1）、bot.db/memory.db 表、pi-durable 文档与任务清单
+    collab.md                  会话 / 传话 / 工单 / 分身（合并 bot-collaboration-v2 + PRD 仍有效部分 + 当时的 AGENTS 任务行一节）
+    data-model.md              entry kinds（当时的 AGENTS entry kinds 一节）、bot.db/memory.db 表、pi-durable 文档与任务清单
     memory.md                  = memory-system.md（精简）
     scheduler.md               = scheduled-tasks.md 的现状部分
     skills.md                  D32–D34 现行结论
     remote-env.md              environments、host key、remote 工具
-    backend-structure.md       routes 约定（AGENTS §6.5）、settings 注册表（§6.2）、uploads 规则（§6.3）
-    pitfalls.md                AGENTS §7 全表（AGENTS 只留前 5 条最致命的）
+    backend-structure.md       routes 约定（当时的 AGENTS 路由层）、settings 注册表、uploads 规则
+    pitfalls.md                当时的 AGENTS 已知坑全表（AGENTS 只留前 5 条最致命的）
   ops/
     dev-workflow.md            开发机、worktree、端口分配、门禁
     release.md                 生产升级（pi-bot update）、回滚、禁止事项
@@ -90,7 +90,7 @@ docs/
 | `docs/memory-system.md` | 移动 + 精简 | `architecture/memory.md` |
 | `docs/memory_design.md`、`memory_implementation_notes.md` | 归档 | `archive/` |
 | `docs/scheduled-tasks.md` | 拆分 | 现状 → `architecture/scheduler.md`；调研对比 → `archive/` |
-| `docs/dev-workflow.md` | 移动 | `ops/dev-workflow.md`；AGENTS §8 只留链接 |
+| `docs/dev-workflow.md` | 移动 | `ops/dev-workflow.md`；AGENTS 工作流只留链接 |
 | `docs/research/*` | 归档 | `archive/research/` |
 | `docs/TODO.md` | 拆分 | 未完成项 → `ROADMAP.md`；✅ 已完成段删除（git 历史可查）；运维段 → 通用部分进 `ops/release.md`，本部署的具体值进 `AGENTS.local.md`（§3.4） |
 | `docs/DECISIONS.md` | 归档 + 索引 | 原文整份 → `archive/DECISIONS-full-2026-11.md`；新建 `decisions/INDEX.md` |
