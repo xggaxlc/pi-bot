@@ -1,6 +1,6 @@
 # D-e 草稿：AGENTS.md 重写
 
-> **这是草稿，不是现行约定。** D-e 落地时才用下方「正文」替换仓库根 `AGENTS.md`。替换前要跑 `node scripts/check-docs-links.mjs` 与 `npm run prompt:snapshot`（快照会变，属预期）。
+> **已落地。** 现行约定是仓库根 [`AGENTS.md`](../../AGENTS.md)，不要再按下方围栏里的正文替换一次。围栏保留是为了对照草稿和落地稿差在哪（阅读约定标签、架构链接、坑表指向 `docs/architecture/pitfalls.md`）。
 >
 > 正文目标 ≤ 8KB。历史沿革、一次性事故叙述、已归档文档的细节压成一句，或改指现有文档。`docs/architecture/` 在 D-d 迁入前只有目录，见 [`../architecture/README.md`](../architecture/README.md)。
 

@@ -248,7 +248,7 @@ sequenceDiagram
 
 ## 5. 分阶段平滑实施路线（不推倒重来）
 
-遵循 `AGENTS.md` §4「小步可验证、单任务单点改动」与 §9「开发阶段不留冗余兼容分支、旧数据一次性迁移备份」原则，拆分为 **3 个独立阶段（PR 批次）**：
+遵循 [`architecture/pitfalls.md`](architecture/pitfalls.md) 的任务颗粒度，以及 `AGENTS.md` 红线「不留兼容层」（旧数据一次性迁移、先备份），拆分为 **3 个独立阶段（PR 批次）**：
 
 ### Phase 1：跨 Bot 工单默认隔离化（完成路线图 P1 闭环）
 1. **迁移与表字段准备**：备份 `bot.db` 后，明确 `taskConversationId` 字段语义（老数据 `worker_conversation_id || conversation_id` 一次性迁移映射）。

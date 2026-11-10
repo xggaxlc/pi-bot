@@ -61,7 +61,7 @@ flowchart TD
   BDM["B 的 DM 会话"] -.->|"只收 display-only 卡片"| TS
 ```
 
-- `background:true` 是边界：**普通 `abort()` 不跨越**，所以 DM 停止不影响以上任何后台节点（AGENTS §6.4 也这么写）。
+- `background:true` 是边界：**普通 `abort()` 不跨越**，所以 DM 停止不影响以上任何后台节点（见 docs/architecture/collab.md「停止不穿后台」）。
 - pi-durable 1.5.0 `ConversationAbortOptions.background`：“Cross background boundaries: mark every live task reached ignoring the background flag … withdraw the queued inputs of every conversation reached”（`dist/harness/types.d.ts:94-101`）【事实】。实现上，`abortConversation`（`dist/harness/scheduler.js:449-473`）在 `background=true` 时用 `#walkDown(…, { crossBackground: true })`（1433-1455）遍历：后台任务 → 它拥有的会话 → 会话里的任务，一路走到底，已结束的节点也会经过【事实：源码】。README:750 也写了“`root.abort(context, { background: true })` aborts it too”。
 - 另一种中止方式 `abortTask` 走的是“取消意图”向下级联，**遇到后台 owner 就停**（`#cancellingOwner`，scheduler.js:1541-1563）【事实】。这就是 D131.2 要求 `cancel_task` 自己递归取消子工单和分身的原因。两种 abort 的到达范围不同，别混用。
 - 定时运行的任务也挂在 DM 上、也是 `background:true`（scheduler.ts:658-663），所以 DM 的整树 abort 会连带停掉它们。
@@ -113,7 +113,7 @@ flowchart TD
 | M2 | `PluginServices` 是一个 60+ 方法的大接口（platform.ts:609-673），每个插件拿到全部能力；`buildServices()` 在 `start()` 里被调用两次（388-389） | 【事实】|
 | M3 | `whoIs` 有四级兜底（thread doc → index → 扫 tasks → 扫 subagents → 扫定时运行，platform.ts:707-740），说明“会话属于谁”没有唯一来源 | 【事实】|
 | M4 | 系统提示里的会话规则散落在 `threads.ts:219-271`、工具 description、工具返回文案三处，修改一个行为要改三处 | 【事实】|
-| M5 | 文档里协作规则在 `bot-collaboration-v2.md`、`prd-bot-messaging.md`、AGENTS §6.4、DECISIONS D53–D60/D111–D131 多处重复 | 见 06 |
+| M5 | 文档里协作规则在 `bot-collaboration-v2.md`、`prd-bot-messaging.md`、docs/architecture/collab.md、DECISIONS D53–D60/D111–D131 多处重复 | 见 06 |
 
 ---
 
@@ -162,7 +162,7 @@ flowchart LR
 
 ### 3.3 数据模型：统一 Work 账本
 
-把 `tasks`、`subagent_runs`、`scheduled_task_runs` 三张表收敛为一张 `work_items`（`bot.db`）。**停机一次性迁移，不双写**（C1-4，你已确认；遵守 AGENTS §9“不留兼容层”）。C1-f 先交付迁移脚本和演练工具；C1-f2 在启动时迁移一次，并删掉旧表。三道保险：① 升级前自动备份 `bot.db` 和 `runtime.db`；② `runUpgrade()` 先查在途工作（running/waiting/sleeping），有就拒绝并列出，网页升级和 CLI 升级都覆盖（①② 在 P-h，见 00）；③ 发版前用生产数据副本在测试环境演练，逐表核对迁移前后数量和状态。回滚 = 恢复备份 + 装回旧版本。
+把 `tasks`、`subagent_runs`、`scheduled_task_runs` 三张表收敛为一张 `work_items`（`bot.db`）。**停机一次性迁移，不双写**（C1-4，你已确认；遵守 AGENTS.md 红线「不留兼容层」）。C1-f 先交付迁移脚本和演练工具；C1-f2 在启动时迁移一次，并删掉旧表。三道保险：① 升级前自动备份 `bot.db` 和 `runtime.db`；② `runUpgrade()` 先查在途工作（running/waiting/sleeping），有就拒绝并列出，网页升级和 CLI 升级都覆盖（①② 在 P-h，见 00）；③ 发版前用生产数据副本在测试环境演练，逐表核对迁移前后数量和状态。回滚 = 恢复备份 + 装回旧版本。
 
 | 字段 | 说明 |
 |---|---|

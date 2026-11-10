@@ -1,0 +1,84 @@
+# 数据模型
+
+`PI_BOT_DATA` 下的三库、entry kinds、任务与分身表。从改写前的 AGENTS（项目速览、entry kinds、sqlite / uploads / workspace）迁出。行为不变量在 [`collab.md`](collab.md)，打开 sqlite 的红线在仓库根 `AGENTS.md`。
+
+## 三库分工
+
+数据目录默认 `~/.pi-bot`，测试和开发实例必须换目录（`PI_BOT_TEST=1` 指到生产目录会直接退出）。路径定义在 `src/config.ts` 的 `PATHS`。
+
+| 文件 | 谁打开 | 放什么 | 能不能当缓存删 |
+|---|---|---|---|
+| `runtime.db` | **只有 pi-durable**。业务代码不要 `openDb()`，也不要 `new DatabaseSync` | 会话、entry、harness 任务、inbox。进程内一份 | 不能。它是对话日志 |
+| `bot.db` | `src/util/db.ts` 的 `openDb()` | 看板、审批、审计、定时任务、分身跑次。见下表 | 不能。删表等于丢工单 |
+| `memory.db` | 同样走 `openDb()` | 记忆镜像、变更日志、L2 召回索引。可重建 | 重建可以，当唯一副本不行。现状见 [`../memory-system.md`](../memory-system.md) |
+
+同目录还有不是库的状态：`settings.yaml`、`groups.yaml`、`environments.yaml`、`bots/<id>/bot.yaml`、`workspaces/`、`USER.md`。`groups.yaml` 只是侧栏分组，**没有 team 层**。
+
+**打开方式（M-a / D135）。** `openDb()` 统一设 `journal_mode=WAL`、`busy_timeout=5000`（`BUSY_TIMEOUT_MS`）、`foreign_keys=ON`。只读调用传 `readOnly: true` 或 `file:...?mode=ro`，那种连接不碰 `journal_mode`、不建目录。测试要缩短忙等就传 `openDb(file, { busyTimeoutMs: 300 })`。**备份不能 `copyFileSync`**（WAL 下还要 `-wal`/`-shm`，拷一半是一个看起来合法的坏文件），用 `VACUUM INTO` 或 sqlite 的 backup。`runtime.db` 例外：pi-durable 自己打开，升级备份同样不能按普通文件拷。
+
+## `bot.db` 表
+
+列以 `src/db.ts` 的 `CREATE TABLE` 为准。这里只记分工，不抄每一列。
+
+| 表 | 一行是什么 | 不要做的事 |
+|---|---|---|
+| `tasks` | 一张跨 Bot 工单。`conversation_id` 是执行方 DM；`task_conversation_id` 是工单自己的会话 | 不要把 `conversation_id` 指到工单会话或分身会话。不要加回 `worker_conversation_id` |
+| `subagent_runs` | 一次私有分身。`id` 以 `sa` 开头。`parent_conversation_id` 是父会话，`subagent_conversation_id` 是分身会话 | 不要把它投影成看板行 |
+| `scheduled_tasks` / `scheduled_task_runs` | 定时计划，以及一次运行。运行行上的 `worker_conversation_id` 是 `sched:` 会话 | 不要把这个字段抄回 `tasks` |
+| `approvals` | 一次工具审批 | — |
+| `audit` | 追加的审计行 | 不要为了「改决定」去更新旧行 |
+
+热路径索引（C1-a / D137）在 `createHotPathIndexes()`，一条查询一个索引，名字 `idx_<table>_<columns>`。旧名字（`tasks_status` 等）留着，不为改名重建生产索引。
+
+协作 v2 迁移（D131）：旧库里的自跑（`from = to`）一次性抄进 `subagent_runs` 再丢掉 worker 列。新库直接就有 `task_conversation_id` 和 `subagent_runs`。
+
+## `memory.db` 表
+
+`memory_docs`、`memory_events`、`chunks`、`index_state`。写入、提炼、召回的规则不在这里，在 [`../memory-system.md`](../memory-system.md)。
+
+## Entry kinds
+
+`platform.toThreadEntry` 认 kind，不认正文。**禁止**用正则推断发给谁。
+
+| kind | role | 用途 |
+|---|---|---|
+| `app.chat` | `user` | 用户消息（含附件） |
+| `app.note` | `note` | 系统通知 / 历史遗留的派活记录 |
+| `app.bot-message` | `bot-message` | Bot 间消息，以及平台自己的通知：`{ from, to, text, direction: 'request'\|'reply', taskId?, notice?: 'worker-round'\|'subagent-done', roundStatus?: 'done'\|'unanswered'\|'cancelled' }`。`notice: 'subagent-done'` 是分身跑完回投父会话（D131）。`notice: 'worker-round'` 只出现在旧记录里，UI 仍按这个字段渲染，不要去匹配正文前缀（D123） |
+| `app.task-card` | `task-card` | 工单卡片：`{ taskId, to, title, status, direction?: 'outbound'\|'inbound', phase?: 'delivered', summary? }`。`outbound` 是派单方留下的卡，`inbound` 是执行方 DM 上的状态卡，`phase: 'delivered'` 是交付摘要 |
+| `app.scheduled-report` | `scheduled-report` | 定时任务执行结果通知：`{ scheduleId, runId, title, scheduleSummary, status, trigger, workerConversationId, text, error }` |
+| `app.bot-file` | `bot-file` | Bot 主动投递的文件：`{ text?, attachments: [{ name, kind: 'image'\|'file', url, bytes }], at }`。**只显示**：`type:'write'` 且不带 `model`/`head`，不进模型上下文（D113） |
+| `pi.reset` | `divider` | 上下文重置分隔线 |
+| `pi.compaction` | `divider`（`kind:'app.compaction'`） | 压缩摘要：前端折叠成一行，点开在 `MessageDialog` 看 markdown |
+
+**线程的只读视图在 `src/runtime/thread-query.ts`（D127）。** `ThreadQuery` 负责聊天窗口与侧栏（当前话题、历史分页、话题列表），`Platform` 上只留一行委托。它不读 `taskConversationId`。`transcriptForTask` 留在 `Platform`（D131）：按 `executionConversationId` 读该会话的当前话题；id 是分身（`sa` 开头）时改读 `subagentConversationId`。不做 DM 区间扫描。`subscribe` / `liveState` 仍不属于 `ThreadQuery`。
+
+工作卡怎么把这些 entry 折到一起，见 [`collab.md`](collab.md)。
+
+## 历史 entry 不可改写
+
+durable 日志只追加。删除附件靠追加 `app.bot-file-removed` tombstone，过期清理靠「文件已不在」，两者都在**读取时**过滤（`live-view.ts` 的 `attachmentsFor`）。不要为了让界面消失去改 `data.attachments`：没有编辑 API，硬改 sqlite 会破坏重放。
+
+**附件是否还在，走 `src/uploads-gc.ts` 的 `isStoredUploadPresent`**（live-view 里由 `attachmentsFor` 统一调用）。它按 Bot 缓存 uploads 目录（30s TTL，未命中才 `stat`）。删文件后必须 `invalidateUploadsIndex()`，否则界面会把已删的文件当成还在。
+
+**缺 `data.at` 时不要用读取时刻补 `ts`。** 缺 `at` → `ts = 0`；排序和游标用 `seq`。用 `Date.now()` 回填会让同一会话两次读取顺序不同。
+
+## `uploads/`
+
+`bots/<id>/uploads/` 只由三个地方动（D115/D116）：
+
+1. `send_file` / 入站上传往里**写**。出站文件名必须随机（`src/outbound-files.ts` 的 `randomStoredName`）。`/api/bots/:id/uploads/:name` **无鉴权**，原名当 storedName 等于知道 botId 就能猜 URL。
+2. `DELETE /api/threads/:cid/entries/:eid/attachments/:idx` 按用户意图**删一个**。同一个 storedName 可能被多条 entry 或排队中的 InboxDoc 引用，删前 `scanAttachmentReferences`，**只有 0 引用才 unlink**；命中扫描上限按「有人引用」处理。
+3. `UploadsGc`（启动后 2 分钟首次、之后每 24 小时）按保留期 `uploads.retentionDays` 和配额 `uploads.quotaMb` **清理**。
+
+其他代码不要 unlink 这个目录，也不要把它当缓存。渲染必须过存在性检查，不要假设文件永久在。出站不要走 `storeAttachments` / `modelContent`（那是入站，图片会 base64 进上下文，`uniqueName` 还会沿用原名）。
+
+## `bot.yaml` 的 `workspace`
+
+存的是工作目录 **id**，不是路径（D142）。
+
+- 读：`resolveBotWorkspace()`（`store.ts`）先按 id 查、查不到按 `realpath` 匹配已有工作目录的 `path`（软链和尾斜杠都算）、再查不到退回 Bot 自己的 home 并 `log.warn` 一次。
+- 写：`POST/PATCH /api/bots` 只接受已有工作目录（传路径会改写成 id，其它值 400「请选择已有工作目录」）。
+- 老数据：`npm run migrate:workspace-refs`，默认 dry-run，`-- --apply` 才写盘，写前把 `bot.yaml` 备份到 `<data>/backup/`。**不在启动时自动跑。**
+
+为什么要迁：旧值是路径时 `getWorkspace()` 查不到，Bot 会一直在自己的 home 里跑，读不到仓库的 `AGENTS.md`，审批根和 `send_file` 根也是错的。

@@ -59,7 +59,7 @@ sequenceDiagram
 1. **必须真正唤醒所属 Bot（遵循 D41）**：在 `pi-durable` 中，`write` 只追加记录而不会触发模型推理；只有 `type: 'input'` 才会让所属 Bot 真正感知「我的定时任务刚跑完了」，进而向用户汇报结论或在异常时主动采取跟进措施。
 2. **绝不打断正在进行的用户对话**：统一使用 `whenBusy: 'followUp'`。若用户此刻正在和该 Bot 聊天，定时任务的汇报会排在当前回合之后平滑接入（且在 `sendUserMessage` 的 `interrupt` 分支中作为非派发系统输入被自动保留重放，不会被误撤回）。
 3. **崩溃重放幂等（遵循 D42）**：通知使用确定性 `requestId = sched-notify:<runId>`，即便进程在 `report` 相中途崩溃重启，底座也会按 `requestId` 去重，绝不会向 Bot 重复投递两次通知。
-4. **前后端结构化对齐（遵循 AGENTS.md §6.1）**：通知条目使用专属 `kind: 'app.scheduled-report'`（前端映射为 `role: 'scheduled-report'`），携带 `{ scheduleId, runId, title, scheduleSummary, status, trigger, workerConversationId, text, error, at }`，前端直接按结构化字段渲染卡片并关联运行日志，零正则文本猜测。
+4. **前后端结构化对齐（遵循 [`architecture/data-model.md`](architecture/data-model.md) 的 entry kinds）**：通知条目使用专属 `kind: 'app.scheduled-report'`（前端映射为 `role: 'scheduled-report'`），携带 `{ scheduleId, runId, title, scheduleSummary, status, trigger, workerConversationId, text, error, at }`，前端直接按结构化字段渲染卡片并关联运行日志，零正则文本猜测。
 
 ---
 

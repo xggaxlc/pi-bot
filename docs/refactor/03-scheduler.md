@@ -148,7 +148,7 @@ flowchart LR
 | S-a | 全局并发闸门（launchRun 前检查 `countRunning` 全局值，超限推迟到下个切片）+ worker 会话纳入保留策略 | 无 | 回退 | 高峰时运行可能延后 |
 | S-b | `deliver` 字段（默认 `card`）+ 卡片直投 + `notified_at` 提交后写 + “让 Bot 跟进”按钮 | `ALTER TABLE scheduled_tasks ADD deliver TEXT DEFAULT 'card'` ；**现有计划设为 `wake` 保持原行为**，新建默认 `card` | 回退代码后列被忽略 | 用户可见：新 routine 汇报不再经 Bot 转述 |
 | S-c | 运行超时持久化（`deadline_at` 写进 checkpoint，`sleepUntil` 竞争） | `app.scheduled_run` v2 + `migrate`（v1 无 deadline → 以 `started_at + timeoutMin` 补） | 回退需保留 v2 定义（旧代码多半不认识 v2 任务）→ **回滚 = 再发一个兼容 v2 的修复**，不能简单 revert【推断：work.ts 注释称迁移失败的任务会被判 `blocked`；旧代码遇到新版本任务的行为待测】 | 无 |
-| S-d | `app.routine` 长任务替代进程定时器；启动迁移：为每个 `enabled=1` 计划创建 `app.routine` | 一次性：按 SQL 行建任务，幂等键 `routine:<id>` | 关开关 `scheduler.engine=legacy` 回到旧定时器（与 AGENTS §9“不留兼容层”冲突，是否允许这一个过渡开关、下一版本即删 → **需拍板 C3-2**；不允许则回滚 = 恢复备份 + 回退代码） | 升级瞬间正在运行的 run 照旧完成；不重复触发（`requestId` 幂等） |
+| S-d | `app.routine` 长任务替代进程定时器；启动迁移：为每个 `enabled=1` 计划创建 `app.routine` | 一次性：按 SQL 行建任务，幂等键 `routine:<id>` | 关开关 `scheduler.engine=legacy` 回到旧定时器（与 AGENTS.md 红线「不留兼容层」冲突，是否允许这一个过渡开关、下一版本即删 → **需拍板 C3-2**；不允许则回滚 = 恢复备份 + 回退代码） | 升级瞬间正在运行的 run 照旧完成；不重复触发（`requestId` 幂等） |
 | S-e | `context=continue` routine 会话 | 无 | 回退 | 新能力 |
 | S-f | `watch` 触发器（第一期：便宜检查 + 主任务） | 无 | 回退 | 新能力 |
 | S-g | 工具拆分 `routine_*` + 删除 `schedule_task` | 无 | 回退 | 工具描述变化（提示词） |
