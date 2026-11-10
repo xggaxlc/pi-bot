@@ -58,7 +58,19 @@ vite 提示 “Some chunks are larger than 500 kB after minification”。代码
 
 **前提**：16 次是分区展开时的数字；review 实测分区**收起**时 `/api/subagents` 为 **0 次**。所以这不是普遍问题，而是“默认展开”造成的，与“抽屉默认收起”（C7-2）的结论一致。
 
+> **更正（W-d 实测，同一实例 / 同一构建，60 秒窗口）**：上面那句“收起时 0 次”只在**整块检查器关掉**时成立。`RightTaskPanel` 关闭时确实直接 `return null`，但**分区**收起只是不渲染 `InspectorSection` 的子树，而轮询的 `useEffect` 写在 `SubagentsSection` 身上、由 `RightTaskPanel` 无条件挂载——所以分区收起时**仍然 15 次/60 秒**（4 秒一次），标签页切到后台也是 15 次（**没有可见性判断**）。真正的形态是“默认展开 + 无条件轮询”叠加。W-d 之后的实测数字见 §1.5b。
+
 另外，打开工作详情（BotHandoffDialog）时每 1.5 秒轮询一次（BotHandoffDialog.tsx:77、353）；任务到终态后 effect 直接返回、不再轮询（BotHandoffDialog.tsx:335，`current = liveTask ?? task`）【事实：读代码；本次没有可打开的任务，未计数】。
+
+### 1.5b 同上接口，W-d 之后【事实：headless Chrome + CDP 计数，同一实例，60 秒窗口】
+
+| 场景 | 改前（master @ dc6c632） | 改后（`perf/web-polling`） |
+|---|---|---|
+| 分区展开 + 页面可见 + 空闲 60 秒 | 15 次（4 秒一次） | **1 次**（60 秒兜底档；不含展开瞬间那一次） |
+| 分区收起 + 可见 + 60 秒 | 15 次 | **0 次**（收起后组件不挂载） |
+| 页面在后台 62 秒 | 15 次 | **0 次**；切回前台立刻补 1 次 |
+
+`/api/unread` 仍是 15 秒一次（4 次/60 秒），属于 W-n（`activity` 事件）的范围，W-d 不动它。
 
 ### 1.6 消息列表渲染（SSR 代理基准）【事实，但只是代理指标】
 
@@ -160,7 +172,7 @@ curl -s -o /dev/null -w '%{time_total} %{size_download}\n' http://127.0.0.1:<端
 | 入口 JS gzip | 493 kB | ≤ 240 kB（W-b；F4 已砍） | Phase 0 |
 | 弱网 FCP（§4.2 弱网档） | 9.4 秒 | ≤ 3 秒 | Phase 0 |
 | 一个 `live` 事件引起的提交 | 整条列表【推断】 | 只有流式气泡 | Phase 0（W-c） |
-| 空闲 60 秒的轮询请求 | 分区展开时 20 次、收起时 4 次（§1.5） | 0 次 | Phase 0（W-d，部分）/ Phase 1（W-n） |
-| 协作状态变化后的重拉 | `/api/tasks` + `/api/approvals` 全量 | 0（按事件 upsert） | Phase 0（W-d）/ Phase 2（W-api-1） |
+| 空闲 60 秒的轮询请求 | 分区展开时 20 次、收起时 4 次（§1.5） | 0 次 | Phase 0（W-d，部分）/ Phase 1（W-n）。**W-d 已完成部分**：`/api/subagents` 展开可见 1 次、收起 0、后台 0（§1.5b）；`/api/unread` 的 4 次留给 W-n |
+| 协作状态变化后的重拉 | `/api/tasks` + `/api/approvals` 全量 | 0（按事件 upsert） | Phase 0（W-d）/ Phase 2（W-api-1）。**W-d 已完成**：`task` / `approval` / `approval_resolved` 按 payload 合并，全量只剩首屏 / 断线重连 / 清空 Bot |
 | 重连流量 | ≤500 条快照 | 差量 | Phase 2（W-q） |
 | 500 条时滚动 | 【待测】 | ≥ 50 fps | Phase 0（F9）/ 视实测 |

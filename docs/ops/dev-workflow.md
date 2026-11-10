@@ -98,6 +98,12 @@ npx vite build --outDir /tmp/pi-bot-web-verify
 rm -rf <dev-data-dir>
 ```
 
+### 2.2 前端轮询与事件的约定
+
+**轮询必须带可见性守卫 + 展开条件。** `document.visibilityState !== 'visible'` 时不排期（切回前台立刻补一次）；折叠的抽屉 / 分区不拉数据；展开且可见时才用保守间隔（有东西在动 15 秒、全空闲 60 秒，见 `web/src/lib/pollSchedule.ts`）。判断分支写进纯函数并配单测，组件只负责接定时器——**不要**在组件里直接 `setInterval`。
+
+**有事件就别全量重拉。** SSE 的 `task` / `approval` 事件带完整行，按 id 合并进本地状态（`web/src/lib/boardUpsert.ts`）；`/api/tasks`、`/api/approvals` 的全量拉只留给首屏、断线重连后的对齐和清空之后。
+
 ## 3. 分支与 PR 规范
 
 1. **master 只接受 PR**（已开启分支保护：禁直推、禁强推、禁删除、要求线性历史、要求 CI 通过）。
