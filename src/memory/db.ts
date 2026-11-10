@@ -1,7 +1,7 @@
-import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { PATHS, ensureDir } from '../config.js';
+import type { DatabaseSync } from 'node:sqlite';
+import { PATHS } from '../config.js';
 import { createLogger } from '../log.js';
+import { openDb, type OpenDbOptions } from '../util/db.js';
 import type { MemoryEvent, MemoryScope } from './store.js';
 
 const log = createLogger('memory-db');
@@ -17,10 +17,8 @@ export const CHUNKS_PER_CONVERSATION = 2000;
 export class MemoryDb {
   readonly db: DatabaseSync;
 
-  constructor(file: string = PATHS.memoryDb) {
-    ensureDir(path.dirname(file));
-    this.db = new DatabaseSync(file);
-    this.db.exec('PRAGMA journal_mode = WAL');
+  constructor(file: string = PATHS.memoryDb, options: OpenDbOptions = {}) {
+    this.db = openDb(file, options);
     this.migrate();
   }
 
