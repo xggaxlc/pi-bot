@@ -1,0 +1,314 @@
+/**
+ * 一项工作一张卡（W-h0，07-web §3 Phase 0 / §3.0 第 2 条、07-web-ux §3.1）。
+ *
+ * 现在一条工单在时间线上会拆成好几行：派单工具卡（`BotHandoffBanner`）、`app.task-card`、
+ * `app.bot-message` 回执、`[任务 #…]` 报告块，各有各的样式和入口。这个模块把它们按**结构化字段
+ * `entry.taskId`** 聚合成一张卡（`components/WorkCard.tsx`）：
+ *
+ * - 聚合键只认 `entry.taskId`（`app.bot-message` / `app.task-card` / 派单工具结果的视图模型都带它，
+ *   `src/runtime/live-view.ts` 的 `toThreadEntry`）。**不解析正文**：文本是文案，文案会变（D123）。
+ * - 组内第一条 entry 的位置画卡，其余的 entry 不再单独成行；状态取**最新一条**带状态的事件
+ *   （看板行 `tasks` 有这行时以它为准，它由 SSE 实时刷新）。
+ * - 没有 `taskId` 的历史 entry 一律不参与聚合，继续走旧渲染器（C7-14 / 07-web §4 第 2 条）。
+ *
+ * 这里是**纯函数**：不碰 React、不碰网络，根测试（`test/web-render-workcard.test.ts`）直接跑它 + 渲染断言。
+ * Phase 1 的 W-h 会把数据源换成 `WorkItemView`（`work_items.id`），组件形状不变。
+ */
+import type { BoardTask, ThreadEntry } from '../types';
+import { isDispatchToolEntry } from './dispatchCollapse';
+
+/** 卡片里的一个阶段 —— 一条 entry 折进来的一种形态。 */
+export type WorkStageKind = 'dispatch' | 'card' | 'reply' | 'progress' | 'round';
+
+export interface WorkStage {
+  /** 原始 entry id（React key 用） */
+  entryId: string;
+  /** 这条 entry 的时间（`entry.ts`，没有就是 0） */
+  at: number;
+  kind: WorkStageKind;
+  /** 阶段名（人话，例如「已派出」「交付回执」） */
+  label: string;
+  /** 展开态显示的正文（`app.task-card` 只有摘要，可能为空） */
+  text: string;
+  /** 折叠态「最新」一行用的摘要 */
+  summary: string;
+}
+
+/** 这张卡是谁的活：派给别的 Bot / 别的 Bot 派来的 / 自己的后台任务（私有分身）。 */
+export type WorkDirection = 'outbound' | 'inbound' | 'subagent';
+
+export interface WorkCardView {
+  taskId: string;
+  title: string;
+  direction: WorkDirection;
+  /** 对方 Bot（派给谁 / 谁派来的）；分身为空 */
+  peerBotId?: string;
+  status: BoardTask['status'];
+  /** 折叠态那句「最新」：最后一个有内容的阶段 */
+  latest: string;
+  /** 展开态：各阶段按时间线顺序 */
+  stages: WorkStage[];
+}
+
+export interface WorkCardLayout {
+  /** 按首次出现排序的卡片 */
+  cards: WorkCardView[];
+  /** `entries` 下标 → 画在这一行的工作卡（组内第一条） */
+  anchors: Map<number, WorkCardView>;
+  /** 已被卡片覆盖的 `entries` 下标（不再单独画一行） */
+  hidden: Set<number>;
+  byTaskId: Map<string, WorkCardView>;
+}
+
+const TASK_STATUSES: BoardTask['status'][] = ['queued', 'running', 'completed', 'failed', 'cancelled', 'timeout'];
+
+/** `entry.status` 是自由字符串（历史数据里什么都有），只接受看板认识的那几个。 */
+export function asWorkStatus(value: unknown): BoardTask['status'] | undefined {
+  return typeof value === 'string' && TASK_STATUSES.includes(value as BoardTask['status'])
+    ? (value as BoardTask['status'])
+    : undefined;
+}
+
+/** 私有分身的 id 以 `sa` 开头（D131）。它不是看板行，但对用户同样是「一项工作」。 */
+export function isSubagentWorkId(taskId: string): boolean {
+  return taskId.startsWith('sa');
+}
+
+/**
+ * 这条 entry 属于哪个阶段；`undefined` = 不参与聚合。
+ *
+ * 判定只看结构化字段（`role` / `notice` / `direction` / `taskId`）。**用户消息永远不折**：
+ * `message_task` 的「追加要求」也是 `role:'user' + taskId`（`src/runtime/work.ts` 写进工单会话），
+ * 折进卡片等于把用户自己说的话藏起来（07-web-ux：你的消息始终可见）。
+ *
+ * 另外见 `buildWorkCardLayout`：`progress`（`app.note`）只能**挂到已有的卡上**，不能自己建卡。
+ */
+export function workStageKind(entry: ThreadEntry): WorkStageKind | undefined {
+  if (!entry.taskId) return undefined;
+  switch (entry.role) {
+    case 'tool':
+      // 派单工具结果：`assign_task` / `delegate_task`。别的工具（bash / read / spawn_subagent …）
+      // 不是「一项工作」，照旧各自渲染（开发者视图里也还在）。
+      return isDispatchToolEntry(entry) ? 'dispatch' : undefined;
+    case 'task-card':
+      return 'card';
+    case 'bot-message':
+      if (entry.notice === 'subagent-done') return 'reply';
+      if (entry.notice === 'worker-round') return 'round';
+      // request 是工单会话里那条派单（别人派给我），reply 是回执（我派出去的活回来了）。
+      return entry.direction === 'reply' ? 'reply' : 'dispatch';
+    case 'note':
+      // `report_to_user` 的进展 / 平台的「已取消」通知。注意：DM 里的 `app.note` 没有 `byTaskId`
+      // （写它的是不带任务作用域的 write，实测），所以它正常不会出现在卡里；只有工单会话里那份带 id。
+      return 'progress';
+    default:
+      return undefined;
+  }
+}
+
+/** 阶段名。`direction` 决定派单这一行是「已派出」还是「收到派单」。 */
+function stageLabel(kind: WorkStageKind, direction: WorkDirection, entry: ThreadEntry): string {
+  switch (kind) {
+    case 'dispatch':
+      return direction === 'inbound' ? '收到派单' : '已派出';
+    case 'card':
+      // 执行方的交付卡（`phase: 'delivered'`）本身就是回执，不叫「状态更新」。
+      return entry.phase === 'delivered' ? '交付回执' : '状态更新';
+    case 'reply':
+      return direction === 'subagent' ? '后台任务回执' : '交付回执';
+    case 'progress':
+      return '进展';
+    case 'round':
+      return '后台一轮结束';
+    default:
+      return '';
+  }
+}
+
+/**
+ * 平台在回执 / 报告的第一行加了表头（`[任务 #t2 完成] 写周报`、`[分身 #sa1 完成] 改评审意见`，
+ * 见 `src/runtime/assignment.ts` 与 `src/runtime/subagent.ts`）。卡片上已经有标题和状态，摘要里把这一行去掉。
+ *
+ * ⚠️ 只用于**显示**（标题兜底 + 摘要），不参与任何判定：判定一律看结构化字段。
+ */
+const HEADER_PREFIX = /^\[(?:任务|分身) #[^\]]*\]\s*/;
+
+/** 拆出表头尾巴（标题）与正文。没有表头时 `head` 为空、`body` 是全文。 */
+export function splitHeader(text: string): { head: string; body: string } {
+  const trimmed = (text ?? '').trim();
+  if (!trimmed) return { head: '', body: '' };
+  const newline = trimmed.indexOf('\n');
+  const firstLine = newline === -1 ? trimmed : trimmed.slice(0, newline);
+  const rest = newline === -1 ? '' : trimmed.slice(newline + 1).trim();
+  if (!HEADER_PREFIX.test(firstLine)) return { head: '', body: trimmed };
+  return { head: firstLine.replace(HEADER_PREFIX, '').trim(), body: rest };
+}
+
+/** 单行化 + 截断，折叠态那一行用。 */
+function clip(text: string, limit = 160): string {
+  const flat = (text ?? '').replace(/\s+/g, ' ').trim();
+  return flat.length > limit ? `${flat.slice(0, limit)}…` : flat;
+}
+
+function firstNonEmpty(values: (string | undefined)[]): string | undefined {
+  for (const value of values) {
+    const trimmed = (value ?? '').trim();
+    if (trimmed) return trimmed;
+  }
+  return undefined;
+}
+
+/** 这条 entry 想让卡显示成什么方向。第一条能判断的说了算（卡片身份在派发那一刻就定了）。 */
+function entryDirection(entry: ThreadEntry, kind: WorkStageKind): WorkDirection | undefined {
+  if (entry.taskId && isSubagentWorkId(entry.taskId)) return 'subagent';
+  if (kind === 'card') {
+    if (entry.cardDirection === 'inbound') return 'inbound';
+    if (entry.cardDirection === 'outbound') return 'outbound';
+    return undefined;
+  }
+  if (kind === 'dispatch') {
+    // 工具结果 = 我派出去；`app.bot-message` 的 request = 别人派给我（工单会话里那条）。
+    return entry.role === 'bot-message' ? 'inbound' : 'outbound';
+  }
+  if (kind === 'reply') return 'outbound';
+  return undefined;
+}
+
+/**
+ * 这个阶段让卡变成什么状态。
+ *
+ * `undefined` = 这条不改变状态（进展、没有状态的卡片），继续往前找：状态取**最新一条带状态的事件**。
+ * 回执到了就是「已完成」；成败细节以看板行为准（有行时优先用行，它由 SSE 实时刷新）。
+ */
+function stageStatus(entry: ThreadEntry, kind: WorkStageKind): BoardTask['status'] | undefined {
+  if (kind === 'card') return asWorkStatus(entry.status);
+  if (kind === 'dispatch') return entry.failed ? 'failed' : 'running';
+  if (kind === 'reply' || kind === 'round') {
+    switch (entry.roundStatus) {
+      case 'done':
+        return 'completed';
+      case 'unanswered':
+        return 'failed';
+      case 'cancelled':
+        return 'cancelled';
+      default:
+        return kind === 'reply' ? 'completed' : undefined;
+    }
+  }
+  return undefined;
+}
+
+interface GroupItem {
+  entry: ThreadEntry;
+  index: number;
+  kind: WorkStageKind;
+}
+
+function buildCard(taskId: string, items: GroupItem[], taskRow: BoardTask | undefined): WorkCardView {
+  // 阶段按时间线顺序（第二轮挂上来的进展可能比第一条强信号更早）。
+  const ordered = [...items].sort((a, b) => a.index - b.index);
+  const direction = ordered.map((item) => entryDirection(item.entry, item.kind)).find((value) => value !== undefined) ?? 'outbound';
+
+  const stages: WorkStage[] = ordered.map(({ entry, kind }) => {
+    const raw = (entry.text ?? '').trim();
+    const { body, head } = splitHeader(raw);
+    const text = kind === 'card' ? (entry.summary ?? '').trim() : raw;
+    const summary =
+      kind === 'reply' || kind === 'round' || kind === 'progress'
+        ? clip(body || head || raw)
+        : // 派单工具结果是**给模型看的**输出（带“任务 #id 已派给…”这种术语），不当摘要；
+          // 工单会话里那条 request（别人的派单）正文就是 spec，摘要能直接用。
+          kind === 'dispatch' && entry.role === 'tool'
+          ? ''
+          : clip(text);
+    return {
+      entryId: entry.id,
+      at: entry.ts,
+      kind,
+      label: stageLabel(kind, direction, entry),
+      text,
+      summary,
+    };
+  });
+
+  const status =
+    taskRow?.status ?? [...ordered].reverse().map((item) => stageStatus(item.entry, item.kind)).find((value) => value !== undefined) ?? 'running';
+
+  const peerBotId =
+    direction === 'subagent'
+      ? undefined
+      : direction === 'inbound'
+        ? firstNonEmpty(ordered.map((item) => item.entry.from))
+        : firstNonEmpty(ordered.map((item) => item.entry.to));
+
+  const replyText = [...ordered].reverse().find((item) => item.kind === 'reply')?.entry.text ?? '';
+  const title =
+    firstNonEmpty(ordered.map((item) => item.entry.title)) ??
+    firstNonEmpty([taskRow?.title]) ??
+    firstNonEmpty([splitHeader(replyText).head]) ??
+    '未命名任务';
+
+  const latestStage = [...stages].reverse().find((stage) => stage.summary);
+  // 进展的正文（`report_to_user` 写的就是「进展：…」这种人话）已经自带前缀就不再加一遍。
+  const latest = latestStage
+    ? latestStage.summary.startsWith(latestStage.label)
+      ? latestStage.summary
+      : `${latestStage.label}：${latestStage.summary}`
+    : '';
+
+  return { taskId, title, direction, peerBotId, status, latest, stages };
+}
+
+/**
+ * 把一份 `entries` 聚合成工作卡。
+ *
+ * 返回的 `anchors` / `hidden` 是给时间线用的：组内第一条画卡，其余跳过。`cards` 按卡在时间线上出现的位置排序。
+ *
+ * 两条约束（防误合并）：
+ * 1. 只有「强信号」阶段（派单 / task-card / 回执）能建卡；`app.note` 这类进展只能**挂到已有的卡上**。
+ *    否则一条孤立的系统通知（它的 `taskId` 可能只是跑它的那个运行时任务 id）会凭空造出一张空卡。
+ * 2. 不同 `taskId` 永不合并（并行派活各一张卡）。
+ */
+export function buildWorkCardLayout(entries: ThreadEntry[], tasks: BoardTask[] = []): WorkCardLayout {
+  const taskRows = new Map(tasks.map((task) => [task.id, task]));
+  const groups = new Map<string, { items: GroupItem[] }>();
+  const attach = (entry: ThreadEntry, index: number, kind: WorkStageKind): void => {
+    if (!entry.taskId) return;
+    const existing = groups.get(entry.taskId);
+    if (existing) {
+      existing.items.push({ entry, index, kind });
+    } else {
+      groups.set(entry.taskId, { items: [{ entry, index, kind }] });
+    }
+  };
+
+  // 第一轮：强信号阶段建卡。
+  entries.forEach((entry, index) => {
+    const kind = workStageKind(entry);
+    if (!kind || kind === 'progress') return;
+    attach(entry, index, kind);
+  });
+  // 第二轮：进展 / 系统通知挂到已有的卡上（没有卡就保持旧渲染）。
+  entries.forEach((entry, index) => {
+    if (workStageKind(entry) !== 'progress') return;
+    if (!entry.taskId || !groups.has(entry.taskId)) return;
+    attach(entry, index, 'progress');
+  });
+
+  const layout: WorkCardLayout = { cards: [], anchors: new Map(), hidden: new Set(), byTaskId: new Map() };
+  const ordered: { anchor: number; card: WorkCardView }[] = [];
+  for (const [taskId, group] of groups) {
+    // 卡画在这组 entry 里最早的那一条的位置。
+    const anchor = Math.min(...group.items.map((item) => item.index));
+    const card = buildCard(taskId, group.items, taskRows.get(taskId));
+    ordered.push({ anchor, card });
+    layout.byTaskId.set(taskId, card);
+    layout.anchors.set(anchor, card);
+    for (const item of group.items) {
+      if (item.index !== anchor) layout.hidden.add(item.index);
+    }
+  }
+  ordered.sort((a, b) => a.anchor - b.anchor);
+  layout.cards = ordered.map((item) => item.card);
+  return layout;
+}

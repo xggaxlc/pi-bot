@@ -13,6 +13,10 @@
  * 覆盖三种现有 entry（07-web §3 W-c0 的“工具卡 / 回执 / 报告块”），另加 `MessageRenderer` 的 markdown、
  * 代码高亮，以及 `report_to_user` 写入的 `app.note`（它长期被算进“报告块”，实际走的是横幅）。
  * W-c（memo）与 W-h0（一项工作一张卡）落地时，**这个文件就是它们的回归网**：改渲染先让这里红/绿。
+ *
+ * ⚠️ W-h0 之后：带 `entry.taskId` 的新数据会被聚合成一张工作卡（`test/web-render-workcard.test.ts`），
+ * 所以本文件这三类 entry 的 fixture **故意不带 `taskId`** —— 它们钉的是**老数据的旧渲染器**（C7-14：旧
+ * transcript 不会被迁移，必须一直能看）。新行为的断言全在 `test/web-render-workcard.test.ts`。
  */
 
 import assert from 'node:assert/strict';
@@ -62,7 +66,7 @@ const list = (entries: any[], extra: Record<string, unknown> = {}): any =>
 
 // ─────────────────────────────────────────── a. 工具卡（派单 / 通用工具调用）
 
-test('工具卡：派单（assign_task）渲染成协作横幅，并解析出目标 Bot 名', async () => {
+test('工具卡：派单（assign_task）渲染成协作横幅，并解析出目标 Bot 名（老数据，没有 taskId）', async () => {
   const html = await renderUi(
     list([
       entry({
@@ -70,14 +74,14 @@ test('工具卡：派单（assign_task）渲染成协作横幅，并解析出目
         role: 'tool',
         toolName: 'assign_task',
         text: '[任务 #t1 已派给 AI对话采集] 干活',
-        taskId: 't1',
         to: 'bot-b',
         failed: false,
       }),
     ]),
   );
 
-  // 派单的结果是一行横幅（`BotHandoffBanner`），不是可展开的工具卡：这是现有 entry 的形态，W-h0 会换成工作卡。
+  // 派单的结果是一行横幅（`BotHandoffBanner`）：只有**没有 `taskId` 的老数据**还是这个形态；
+  // 新数据（`entry.taskId` 有值）在 W-h0 之后是一张工作卡，见 `test/web-render-workcard.test.ts`。
   assert.match(html, /animate-in fade-in/, '派单走横幅');
   assert.match(html, /已发消息给/);
   assert.match(html, /AI对话采集/, '目标 Bot 名从 entry.to 解析出来（不回退成“未知智能体”）');
@@ -109,22 +113,25 @@ test('工具卡：通用工具调用渲染成工具名 + 状态的卡片，正�
 
 // ────────────────────────────────────────────────────── b. app.task-card 回执卡
 
-test('app.task-card：派发卡显示派发对象、状态、标题、摘要与任务号', async () => {
+test('app.task-card：派发卡显示派发对象、状态、标题、摘要与任务号（老数据，没有 taskId）', async () => {
   const html = await renderUi(
-    list([
-      entry({
-        kind: 'app.task-card',
-        role: 'task-card',
-        text: '[任务 #t2] 写周报',
-        title: '写周报',
-        summary: '三行结论',
-        taskId: 't2',
-        status: 'completed',
-        cardDirection: 'outbound',
-        from: 'bot-a',
-        to: 'bot-b',
-      }),
-    ]),
+    list(
+      [
+        entry({
+          kind: 'app.task-card',
+          role: 'task-card',
+          text: '[任务 #t2] 写周报',
+          title: '写周报',
+          summary: '三行结论',
+          status: 'completed',
+          cardDirection: 'outbound',
+          from: 'bot-a',
+          to: 'bot-b',
+        }),
+      ],
+      // 老数据靠 board 行补任务号（`findTaskForEntry`），新数据自己带 `taskId`（走工作卡）。
+      { tasks: [{ id: 't2', title: '写周报', status: 'completed', fromBotId: 'bot-a', toBotId: 'bot-b' }] },
+    ),
   );
 
   assert.match(html, /派发任务给/);
@@ -135,7 +142,7 @@ test('app.task-card：派发卡显示派发对象、状态、标题、摘要与�
   assert.match(html, /#t2/);
 });
 
-test('app.task-card：执行方的交付卡（inbound + delivered）换一种说法', async () => {
+test('app.task-card：执行方的交付卡（inbound + delivered）换一种说法（老数据，没有 taskId）', async () => {
   const html = await renderUi(
     list([
       entry({
@@ -143,7 +150,6 @@ test('app.task-card：执行方的交付卡（inbound + delivered）换一种说
         role: 'task-card',
         text: '[任务 #t2] 写周报',
         title: '写周报',
-        taskId: 't2',
         status: 'completed',
         cardDirection: 'inbound',
         phase: 'delivered',
@@ -160,7 +166,7 @@ test('app.task-card：执行方的交付卡（inbound + delivered）换一种说
 
 // ───────────────────────────────────────────────────────────── c. 报告块
 
-test('报告块（`[任务 #]` 交付报告）：默认折叠 —— 标题在外、正文不进 DOM', async () => {
+test('报告块（`[任务 #]` 交付报告）：默认折叠 —— 标题在外、正文不进 DOM（老数据，没有 taskId）', async () => {
   const html = await renderUi(
     list(
       [
@@ -168,7 +174,6 @@ test('报告块（`[任务 #]` 交付报告）：默认折叠 —— 标题在�
           role: 'user',
           kind: 'app.chat',
           text: '[任务 #t2] 写周报\n正文第一段：结论如下',
-          taskId: 't2',
         }),
       ],
       {
@@ -183,12 +188,15 @@ test('报告块（`[任务 #]` 交付报告）：默认折叠 —— 标题在�
   assert.equal(html.includes('正文第一段'), false, '折叠态不渲染报告正文（点开才渲染 MessageRenderer）');
 });
 
-test('report_to_user 写的 app.note 目前只出一条横幅，正文不渲染（W-h0 会并进工作卡）', async () => {
+test('report_to_user 写的 app.note 没有 taskId 时仍只出一条横幅，正文不渲染', async () => {
   const html = await renderUi(list([entry({ kind: 'app.note', role: 'note', text: '进度：已完成 3/5' })]));
 
   assert.match(html, /协作任务/, '没有目标 Bot 时横幅降级成中性文案');
-  // 这是**现状**，不是期望：`app.note`（`report_to_user` / 中断提示）走的是派单横幅分支，正文看不见。
-  // W-h0 把它聚合成工作卡后，这两条断言要反过来（正文必须渲染）。
+  // W-h0 的边界（有意保留）：`report_to_user` 写进 **Bot 的 DM** 的那条 `app.note` 没有 `byTaskId`
+  // （DM 不是任何任务的执行会话），没有聚合键就折不进工作卡 → 正文仍然不可见。
+  // 带 `taskId` 的 app.note（写进工单会话的进展）已经进卡片、展开能看到正文
+  // （`test/web-render-workcard.test.ts` 的「e」）。把 DM 里这条也变成可见，要等 Phase 1 的 C1-d
+  // 把 `report_to_user` 改成结构化进展 entry（07-web §3 W-h）。
   assert.equal(html.includes('进度：已完成 3/5'), false, 'app.note 的正文当前不渲染');
 });
 

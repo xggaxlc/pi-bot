@@ -1,0 +1,149 @@
+/**
+ * 工作卡：一项工作 = 一张卡（W-h0，07-web-ux §3.1 的过渡版）。
+ *
+ * 折叠态：状态徽标 + 谁在干 + 标题 + 最新一条 + 「N 条记录」/「打开详情」。
+ * 展开态：这条工作的各个阶段（派单 / 状态更新 / 回执 / 进展），按时间线顺序。
+ *
+ * **展开由 prop 控制**（`expanded` + `onToggle`）：本仓库的渲染测试是 `react-dom/server` 的静态渲染
+ * （不跑 effect、不处理点击，见 `test/helpers/web.ts`），受控组件让测试能直接断言两种形态。
+ * 状态文案与颜色分别来自 `copy/status.ts` 与 `ui/StatusBadge`，不在这里另写一套。
+ */
+import React from 'react';
+import { ChevronDown, ChevronRight, Bot } from 'lucide-react';
+import type { BoardTask, BotConfig } from '../types';
+import { BotAvatarIcon } from './BotAvatarIcon';
+import { MessageRenderer } from './MessageRenderer';
+import { StatusBadge } from '../ui/StatusBadge';
+import type { WorkCardView } from '../lib/workCard';
+
+export interface WorkCardProps {
+  card: WorkCardView;
+  /** 看板行：有的话「打开详情」打开真工单，标题与状态也以它为准（`lib/workCard` 已处理）。 */
+  task?: BoardTask;
+  /** 对方 Bot（派给谁 / 谁派来的），用来显示名字与头像。 */
+  peerBot?: BotConfig;
+  allBots?: BotConfig[];
+  onSelectBot?: (botId: string) => void;
+  /** 展开态开关（受控）。 */
+  expanded?: boolean;
+  onToggle?: () => void;
+  onOpenDetail?: () => void;
+  /** 开发者视图：显示 `#taskId`。用户视图不出现内部 id（07-web §5）。 */
+  showId?: boolean;
+  showThinking?: boolean;
+}
+
+/** 时钟：卡片里的阶段时间只到分钟（同 ChatMessageList 的格式，等 `copy/time.ts` 统一）。 */
+function clock(at: number): string {
+  if (!at || at <= 0) return '';
+  const date = new Date(at);
+  return `${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
+}
+
+export const WorkCard: React.FC<WorkCardProps> = ({
+  card,
+  task,
+  peerBot,
+  allBots,
+  onSelectBot,
+  expanded = false,
+  onToggle,
+  onOpenDetail,
+  showId = false,
+  showThinking,
+}) => {
+  const subagent = card.direction === 'subagent';
+  const lead = card.direction === 'inbound' ? '来自' : '交给';
+  const peerName = peerBot?.name ?? card.peerBotId;
+
+  return (
+    <div className="my-2 pl-10 flex justify-start max-w-full min-w-0" data-work-card="">
+      <div className="border border-zinc-200 bg-white shadow-2xs overflow-hidden max-w-xl max-w-full min-w-0 rounded-2xl w-full">
+        <div className="p-3">
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <div className="flex items-center gap-1.5 min-w-0">
+              {subagent ? (
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-zinc-700 truncate">
+                  <Bot className="w-3 h-3 text-zinc-400 shrink-0" />
+                  <span>后台处理</span>
+                </span>
+              ) : (
+                <>
+                  <span className="text-[11px] font-medium text-zinc-400 flex-shrink-0">{lead}</span>
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-zinc-700 truncate">
+                    {peerName ? (
+                      <>
+                        <BotAvatarIcon avatar={peerBot?.avatar} name={peerName} size="xs" />
+                        <span>{peerName}</span>
+                      </>
+                    ) : (
+                      <span>一项工作</span>
+                    )}
+                  </span>
+                </>
+              )}
+            </div>
+            <StatusBadge status={card.status} hint={task?.error || undefined} />
+          </div>
+
+          <div className="text-xs font-medium text-zinc-900 truncate mb-1">{card.title}</div>
+          {card.latest ? <p className="text-[11px] text-zinc-500 line-clamp-2 mb-1">{card.latest}</p> : null}
+
+          <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400">
+            <button
+              type="button"
+              onClick={onToggle}
+              aria-expanded={expanded}
+              className="flex items-center gap-0.5 hover:text-zinc-700 transition-colors cursor-pointer select-none"
+            >
+              {expanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+              <span>{expanded ? '收起' : `${card.stages.length} 条记录`}</span>
+            </button>
+
+            <span className="flex items-center gap-2 min-w-0">
+              {showId ? <span className="truncate text-zinc-400">#{card.taskId}</span> : null}
+              {onOpenDetail ? (
+                <button
+                  type="button"
+                  onClick={onOpenDetail}
+                  className="text-zinc-500 hover:text-zinc-800 hover:underline transition-colors cursor-pointer flex-shrink-0"
+                >
+                  打开详情 →
+                </button>
+              ) : null}
+            </span>
+          </div>
+        </div>
+
+        {expanded && (
+          <ol className="border-t border-zinc-100 bg-zinc-50/60 divide-y divide-zinc-100">
+            {card.stages.map((stage) => (
+              <li key={stage.entryId} className="px-3 py-2" data-work-stage="">
+                <div className="flex items-center gap-2 text-[10.5px] text-zinc-400">
+                  <span className="font-medium text-zinc-500">{stage.label}</span>
+                  {clock(stage.at) ? <span className="tabular-nums">{clock(stage.at)}</span> : null}
+                </div>
+                {stage.text ? (
+                  stage.kind === 'reply' ? (
+                    <div className="mt-0.5 text-zinc-700">
+                      <MessageRenderer
+                        content={stage.text}
+                        allBots={allBots}
+                        onSelectBot={onSelectBot}
+                        showThinking={showThinking}
+                      />
+                    </div>
+                  ) : (
+                    <p className="mt-0.5 text-[11.5px] text-zinc-600 whitespace-pre-wrap break-words line-clamp-6">
+                      {stage.text}
+                    </p>
+                  )
+                ) : null}
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
+    </div>
+  );
+};

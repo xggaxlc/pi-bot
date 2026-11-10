@@ -1,0 +1,285 @@
+/**
+ * 一项工作一张卡（W-h0，07-web §3 Phase 0 / §3.0 第 2 条）—— 渲染断言。
+ *
+ * 基座是 W-c0 的 `test/helpers/web.ts`（`react-dom/server.renderToStaticMarkup`，不跑 effect、不处理点击）。
+ * 所以「展开态」靠**受控 prop**：`WorkCard` 的 `expanded` 由调用方给，测试直接断言两种形态，
+ * 不需要点按钮（这也是 PM 倾向的方案，见工单第 3 条）。
+ *
+ * 覆盖工单验收 a–e：
+ *   a. 同一 `taskId` 的派单卡 + task-card + 回执 + 进展 → 恰好 1 张卡；
+ *   b. 状态随最新事件变化（只有派发 → 进行中；再给回执 → 已完成）；
+ *   c. 分身（`sa` 开头 id）同样聚合；
+ *   d. 没有 `taskId` 的老数据仍走旧渲染器（C7-14 回归）；
+ *   e. `app.note` 的新边界：带 `taskId` 的进卡片（展开后正文可见），不带 `taskId` 的保持旧横幅。
+ *
+ * 断言分两层：关键文本 + 关键节点计数（`data-work-card` / `data-work-stage`），**不比对整棵 HTML 树**。
+ */
+
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { h, importWeb, renderUi } from './helpers/web.js';
+
+const { ChatMessageList } = await importWeb<{ ChatMessageList: any }>('components/ChatMessageList');
+const { WorkCard } = await importWeb<{ WorkCard: any }>('components/WorkCard');
+const { buildWorkCardLayout } = await importWeb<{
+  buildWorkCardLayout: (entries: any[], tasks?: any[]) => any;
+}>('lib/workCard');
+
+const BOT = { id: 'bot-a', name: '豆见' };
+const PEER = { id: 'bot-b', name: 'AI对话采集' };
+
+const T0 = 1_700_000_000_000;
+let seq = 0;
+
+const entry = (over: Record<string, unknown>): any => {
+  seq += 1;
+  return {
+    id: String(seq),
+    conversationId: 'conv-1',
+    kind: 'app.chat',
+    role: 'user',
+    text: '',
+    ts: T0 + seq * 1000,
+    seq,
+    ...over,
+  };
+};
+
+const list = (entries: any[], extra: Record<string, unknown> = {}): any =>
+  h(ChatMessageList, {
+    entries,
+    activeBot: BOT,
+    allBots: [BOT, PEER],
+    tasks: [],
+    liveState: null,
+    showTools: false,
+    onSelectBot: () => {},
+    ...extra,
+  });
+
+/** 只数「卡」这个关键节点，不数整棵树（class 名一改就全红的断言只会被删掉）。 */
+const countCards = (html: string): number => (html.match(/data-work-card=/g) ?? []).length;
+const countStages = (html: string): number => (html.match(/data-work-stage=/g) ?? []).length;
+
+/** 派单工具结果（`assign_task`），视图模型带 `taskId` / `to` / `title`。 */
+const dispatchTool = (taskId = 't1') =>
+  entry({
+    kind: 'pi.tool-result',
+    role: 'tool',
+    toolName: 'assign_task',
+    taskId,
+    to: PEER.id,
+    title: '写周报',
+    text: `任务 #${taskId} 已派给 AI对话采集（「写周报」）。`,
+    failed: false,
+  });
+
+/** 派活方 DM 上的派发卡（`app.task-card` outbound）。 */
+const outboundCard = (status = 'running', taskId = 't1') =>
+  entry({
+    kind: 'app.task-card',
+    role: 'task-card',
+    taskId,
+    title: '写周报',
+    text: '写周报',
+    status,
+    cardDirection: 'outbound',
+    from: BOT.id,
+    to: PEER.id,
+  });
+
+/** 执行方的交付回执（`app.bot-message` reply）：正文就是原来那个「报告块」。 */
+const reply = (taskId = 't1', roundStatus?: string) =>
+  entry({
+    kind: 'app.bot-message',
+    role: 'bot-message',
+    taskId,
+    direction: 'reply',
+    from: PEER.id,
+    to: BOT.id,
+    roundStatus,
+    text: `[任务 #${taskId} 完成] 写周报\n\n三行结论：A / B / C`,
+  });
+
+/** `report_to_user` 写进工单会话的进展（带 `taskId`，会被折进卡片）。 */
+const progress = (taskId = 't1') =>
+  entry({ kind: 'app.note', role: 'note', taskId, text: '进展：已完成 3/5' });
+
+// ─────────────────────────────────────── a. 一项工作 = 一张卡
+
+test('同一 taskId 的派单卡 + task-card + 回执 + 进展 → 时间线只有 1 张卡', async () => {
+  const html = await renderUi(list([dispatchTool(), outboundCard('running'), reply(), progress()]));
+
+  assert.equal(countCards(html), 1, '四项工作事件只画一张卡');
+  assert.match(html, /写周报/, '标题来自结构化字段 entry.title');
+  assert.match(html, /交给/, '派给别的 Bot');
+  assert.match(html, /AI对话采集/, '对方 Bot 名从 entry.to 解析');
+  assert.match(html, /已完成/, '状态取最新一条（回执 = 已完成）');
+  assert.match(html, /进展：已完成 3\/5/, '折叠态的「最新」显示最后一条进展');
+
+  // 旧的几种行都不再单独出现：派单横幅、回执行、`#任务号`（用户视图不显示内部 id）。
+  assert.equal(html.includes('已发消息给'), false, '派单横幅被卡片取代');
+  assert.equal(html.includes('收到来自'), false, 'bot-message 回执行被卡片取代');
+  assert.equal(html.includes('#t1'), false, '用户视图不显示任务号（开发者视图才显示）');
+  assert.equal(countStages(html), 0, '折叠态不渲染阶段列表');
+});
+
+test('不同 taskId 是两张卡，不会被合并', async () => {
+  const html = await renderUi(list([dispatchTool('t1'), dispatchTool('t2')]));
+  assert.equal(countCards(html), 2);
+});
+
+// ─────────────────────────────────────── b. 状态随最新事件变化
+
+test('状态随最新事件变化：只派发 → 进行中；再给回执 → 已完成', async () => {
+  const dispatched = await renderUi(list([dispatchTool(), outboundCard('running')]));
+  assert.match(dispatched, /进行中/);
+  assert.equal(dispatched.includes('已完成'), false);
+
+  const delivered = await renderUi(list([dispatchTool(), outboundCard('running'), reply()]));
+  assert.match(delivered, /已完成/, '回执回来了');
+  assert.equal(delivered.includes('进行中'), false, '旧状态不再显示');
+});
+
+test('看板行（SSE 实时刷新）优先于 entry 里的历史状态', () => {
+  const entries = [dispatchTool(), outboundCard('running'), reply()];
+  const withoutRow = buildWorkCardLayout(entries);
+  assert.equal(withoutRow.cards[0].status, 'completed', '没有行时按最新事件');
+
+  const withRow = buildWorkCardLayout(entries, [
+    { id: 't1', title: '写周报', status: 'failed', fromBotId: BOT.id, toBotId: PEER.id, error: '跑挂了' },
+  ]);
+  assert.equal(withRow.cards[0].status, 'failed', '有看板行时以它为准');
+  assert.equal(withRow.cards[0].title, '写周报');
+});
+
+test('回执里的 roundStatus 决定成败：unanswered → 没完成，cancelled → 已停止', async () => {
+  const failed = await renderUi(list([dispatchTool(), reply('t1', 'unanswered')]));
+  assert.match(failed, /没完成/);
+  const cancelled = await renderUi(list([dispatchTool(), reply('t1', 'cancelled')]));
+  assert.match(cancelled, /已停止/);
+});
+
+// ─────────────────────────────────────── c. 分身（sa 开头）同样聚合
+
+test('分身（sa 开头的 id）：结果通知 + 进展 → 一张卡，显示为「后台处理」', async () => {
+  const html = await renderUi(
+    list([
+      entry({
+        kind: 'app.bot-message',
+        role: 'bot-message',
+        taskId: 'sa-1',
+        notice: 'subagent-done',
+        direction: 'reply',
+        roundStatus: 'done',
+        from: BOT.id,
+        to: BOT.id,
+        text: '[分身 #sa-1 完成] 改评审意见\n\n两处都改完了。',
+      }),
+      entry({ kind: 'app.note', role: 'note', taskId: 'sa-1', text: '进展：读完 12 条评论' }),
+    ]),
+  );
+
+  assert.equal(countCards(html), 1);
+  assert.match(html, /后台处理/, '自己的后台任务不说「交给/来自」');
+  assert.match(html, /改评审意见/, '标题取自结果通知的表头（分身没有 title 字段）');
+  assert.match(html, /已完成/);
+  assert.equal(html.includes('分身完成'), false, '旧的分身回执行被卡片取代');
+});
+
+// ─────────────────────────────────────── d. 老数据（没有 taskId）仍走旧渲染器
+
+test('没有 taskId 的老数据不被聚合，仍按旧方式渲染（C7-14）', async () => {
+  const html = await renderUi(
+    list(
+      [
+        entry({
+          kind: 'pi.tool-result',
+          role: 'tool',
+          toolName: 'assign_task',
+          to: PEER.id,
+          text: '[任务 #t9 已派给 AI对话采集] 干活',
+          failed: false,
+        }),
+        entry({ kind: 'app.chat', role: 'user', text: '[任务 #t9] 老报告\n正文第一段' }),
+        entry({ kind: 'app.note', role: 'note', text: '老的系统通知正文' }),
+      ],
+      { tasks: [{ id: 't9', title: '老报告', status: 'completed', fromBotId: BOT.id, toBotId: PEER.id }] },
+    ),
+  );
+
+  assert.equal(countCards(html), 0, '老数据不聚合');
+  assert.match(html, /已发消息给/, '派单横幅还在');
+  assert.match(html, /AI对话采集/);
+  assert.match(html, /\[任务 #t9\] 老报告/, '报告块标题还在');
+  assert.equal(html.includes('正文第一段'), false, '报告块仍默认折叠（点开才渲染）');
+  assert.equal(html.includes('老的系统通知正文'), false, '没有 taskId 的 app.note 仍是横幅');
+});
+
+test('用户自己说的话不会被卡片吞掉（`message_task` 的追加要求也带 taskId）', async () => {
+  const request = entry({
+    kind: 'app.bot-message',
+    role: 'bot-message',
+    taskId: 't1',
+    direction: 'request',
+    from: BOT.id,
+    to: PEER.id,
+    text: '把周报写了',
+  });
+  const plain = entry({ kind: 'app.chat', role: 'user', taskId: 't1', text: '还要加上图表' });
+  const html = await renderUi(list([request, plain]));
+  assert.equal(countCards(html), 1, '派单进卡片');
+  assert.match(html, /还要加上图表/, '用户消息仍然是一条气泡');
+
+  // `message_task` 的追加要求：正文以 `[任务 #…` 开头 + 带 taskId。旧渲染器会把它当「报告块」折叠
+  // （那个前缀判断由 W-w 换成结构化字段），这里只钉住**工作卡不许吞它**。
+  const steer = entry({ kind: 'app.chat', role: 'user', taskId: 't1', text: '[任务 #t1 追加要求]：\n\n还要加上图表' });
+  const withSteer = await renderUi(list([request, steer]));
+  assert.equal(countCards(withSteer), 1);
+  assert.match(withSteer, /追加要求/, '这句话不能消失');
+});
+
+// ─────────────────────────────────────── e. app.note 的新边界 + 展开态（受控 prop）
+
+test('带 taskId 的 app.note 折进卡片：折叠态显示摘要，展开态渲染正文（受控 expanded）', async () => {
+  // 正文比摘要长（摘要截到 160 字），所以「END-MARKER 出现」= 真的渲染了正文，不是摘要。
+  const long = `进展：${'甲'.repeat(200)}END-MARKER`;
+  const entries = [dispatchTool(), entry({ kind: 'app.note', role: 'note', taskId: 't1', text: long })];
+
+  const collapsed = await renderUi(list(entries));
+  assert.equal(countCards(collapsed), 1);
+  assert.equal(collapsed.includes('END-MARKER'), false, '折叠态只到摘要');
+  assert.equal(countStages(collapsed), 0);
+
+  const card = buildWorkCardLayout(entries).cards[0];
+  const expanded = await renderUi(h(WorkCard, { card, expanded: true, peerBot: PEER, allBots: [BOT, PEER] }));
+  assert.equal(countStages(expanded), 2, '两条 entry = 两个阶段');
+  assert.match(expanded, /已派出/, '阶段名说人话');
+  assert.match(expanded, /进展/, '进展阶段');
+  assert.match(expanded, /END-MARKER/, '展开后正文可见');
+});
+
+test('不带 taskId 的 app.note 保持现状：只出一条横幅，正文不渲染（W-c0 的现状，Phase 1 C1-d 再改）', async () => {
+  const html = await renderUi(list([entry({ kind: 'app.note', role: 'note', text: '进度：已完成 3/5' })]));
+  assert.equal(countCards(html), 0);
+  assert.match(html, /协作任务/, '没有目标 Bot 时横幅降级成中性文案');
+  assert.equal(html.includes('进度：已完成 3/5'), false, '正文不可见');
+});
+
+test('孤立的 app.note（没有对应的卡）不建卡，仍走旧横幅 —— 防止运行时任务 id 造出空卡', async () => {
+  // DM 里跑一轮会留下 `byTaskId = 运行时任务 id`（形如 `37`）的 entry；如果 `app.note` 能自己建卡，
+  // 一条孤立的系统通知就会凭空变成一张「未命名任务」的空卡。
+  const html = await renderUi(list([entry({ kind: 'app.note', role: 'note', taskId: '37', text: '进度：已完成 3/5' })]));
+  assert.equal(countCards(html), 0);
+  assert.match(html, /协作任务/, '退回旧横幅');
+});
+
+test('开发者视图才显示任务号（07-web §5：用户视图不出现内部 id）', async () => {
+  const entries = [dispatchTool(), reply()];
+  const userView = await renderUi(list(entries));
+  assert.equal(userView.includes('#t1'), false);
+
+  const devView = await renderUi(list(entries, { showTools: true }));
+  assert.match(devView, /#t1/);
+});
