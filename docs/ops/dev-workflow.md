@@ -54,6 +54,8 @@ npm test                                           # PI_BOT_TEST=1 tsx --test te
 
 **改 `web/` 必须跑 `npm run check:web`**：根目录 `npm run typecheck` 不覆盖 `web/`，前端类型检查只能靠这条。`check:web` 每次先清空 `/tmp/pi-bot-web-check`，构建产物只落 `/tmp`，**不碰仓库的 `public/`**。
 
+**改了提示词或工具描述，必须跑 `npm run prompt:snapshot -- --update` 并把快照 diff 提进 PR**：这条用假 provider（不调真模型、不花钱）跑 5 个场景，把实际发给模型的 system（按段）与 tools 写进 `test/__snapshots__/prompts/*.txt`。reviewer 靠这份 diff 看「到底改了哪句话、长了多少字符」；长度超 `prompts/budget.json` 的上限脚本直接失败（口径见 `docs/refactor/08-prompts.md` §4）。提示词没改时 `npm test` 里的 `test/prompt-snapshot.test.ts` 会替你确认快照没漂。
+
 单文件跑测试：`PI_BOT_TEST=1 npx tsx --test test/<name>.test.ts`
 
 ### 2.1 pre-push 钩子（本地门禁）
