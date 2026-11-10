@@ -201,7 +201,7 @@ abort（任意 phase）→ 中止执行会话 → 投影 cancelled → 回执“
 - **pi-durable 映射**：
   - 执行会话：`tx.createConversation({ ownership:{ kind:'task', taskId } })`，重放时用 `scanConversations({ ownerTaskId })` 找回（现有 `createTaskWorkerConversation` 已这样做，保留）。
   - 等待时间：`runtime.sleepUntil(deadline, checkpoint)`，不在 phase 中间用 `setTimer` 做“内存等待”（README“There is no sleep in the middle of a phase”）。
-  - 续用：每一轮都是一个独立的短任务，不在两轮之间挂常驻任务。新一轮的 open 用 `continueId` 找到原执行会话直接复用；运行中的插话不建新任务，直接提交 steer / followUp，由 `drain` 等排空后再回报（D131.5 的做法推广到分身）。**分身现在没有 `drain` 阶段**：`SubagentState` 只有 `open` / `run` / `report`（subagent.ts:21-24），工单才有（assignment.ts:230）；C1-e 要给 `app.subagent_run` 补上。
+  - 续用：每一轮都是一个独立的短任务，不在两轮之间挂常驻任务。新一轮的 open 用 `continueId` 找到原执行会话直接复用；运行中的插话不建新任务，直接提交 steer / followUp，由 `drain` 等排空后再回报（D131.5 的做法推广到分身）。**已落地（C1-e / D149）**：`app.subagent_run` 升到 v2，`SubagentState` 为 `open` / `run` / `drain` / `report`，带 `migrate()`（v1 的 `run` 仍映射到 v2 的 `run`，留在 `run` 不改写成 `drain`）。
   - 回执：`parent.submit({ type:'input', requestId: report:<workId>:<round> })` 幂等。
 - **`kind` 策略差异**：
 

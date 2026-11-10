@@ -167,5 +167,66 @@ test('a fresh data dir is born with the v2 columns', () => {
   assert.equal(columns.includes('worker_conversation_id'), false);
   assert.equal(columns.includes('announced_answer'), false);
   assert.ok(columnsOf(file, 'subagent_runs').includes('id'));
+  assert.ok(columnsOf(file, 'subagent_runs').includes('continue_of'));
+  assert.ok(columnsOf(file, 'subagent_runs').includes('round'));
   db.close();
+});
+
+/** `subagent_runs` exactly as D131 created it — no `continue_of`, no `round` (D149 added both). */
+const D131_SUBAGENT_SQL = `
+  CREATE TABLE subagent_runs (
+    id TEXT PRIMARY KEY,
+    bot_id TEXT NOT NULL,
+    parent_conversation_id TEXT NOT NULL,
+    subagent_conversation_id TEXT,
+    runtime_task_id TEXT,
+    title TEXT NOT NULL,
+    spec TEXT NOT NULL,
+    status TEXT NOT NULL,
+    progress TEXT NOT NULL DEFAULT '',
+    result TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    completed_at INTEGER,
+    turns INTEGER,
+    cost REAL
+  );
+`;
+
+test('an old subagent row reads as round 1 with no continue_of, and a second start adds nothing', () => {
+  const file = path.join(data, 'subagent-continue.db');
+  const legacy = new DatabaseSync(file);
+  legacy.exec(D131_SUBAGENT_SQL);
+  legacy
+    .prepare(
+      `INSERT INTO subagent_runs (id, bot_id, parent_conversation_id, subagent_conversation_id, runtime_task_id,
+         title, spec, status, progress, result, error, created_at, updated_at, completed_at, turns, cost)
+       VALUES ('sa-old', 'a', 'dm-a', 'wo-old', '7', '老分身', 'spec', 'completed', '已完成', '结论', '',
+         1700000000000, 1700000000001, 1700000000002, NULL, NULL)`,
+    )
+    .run();
+  legacy.close();
+  assert.equal(columnsOf(file, 'subagent_runs').includes('round'), false, 'the fixture really predates D149');
+
+  const db = new BotDb(file);
+  const columns = columnsOf(file, 'subagent_runs');
+  assert.ok(columns.includes('continue_of'));
+  assert.ok(columns.includes('round'));
+  const row = db.getSubagent('sa-old')!;
+  assert.equal(row.round, 1, 'a row from before continuations is round 1');
+  assert.equal(row.continueOf, null, 'and continues nothing');
+  assert.equal(row.status, 'completed');
+  assert.equal(row.subagentConversationId, 'wo-old');
+  assert.equal(db.subagentContinuedBy('sa-old'), undefined, 'it has no successor');
+  db.close();
+
+  const again = new BotDb(file);
+  assert.equal(again.getSubagent('sa-old')!.round, 1, 'a second start leaves the row alone');
+  assert.equal(
+    columnsOf(file, 'subagent_runs').filter((column) => column === 'round').length,
+    1,
+    'the ALTER runs once',
+  );
+  again.close();
 });
