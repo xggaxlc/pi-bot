@@ -130,35 +130,10 @@ export const MessageRenderer: React.FC<MessageRendererProps> = ({
     [botsKey],
   );
 
-  // 3. 检测文本中是否包含类似截图 1 中的结构化卡片前缀，如 "[B] 标题..." 或 "B 深度整理：..."
-  const renderStructuredPrefix = (text: string) => {
-    // 匹配类似 "B 深度整理：" 或 "[B] 深度整理："
-    const badgeMatch = text.match(/^(\[?[A-Z]\]?)\s+([^\n]+)/);
-    if (badgeMatch) {
-      const badgeLetter = badgeMatch[1].replace(/\[|\]/g, '');
-      const title = badgeMatch[2];
-      const rest = text.slice(badgeMatch[0].length).trim();
-      return (
-        <div className="space-y-2">
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white border border-zinc-200/80 shadow-2xs">
-            <span className="w-5 h-5 rounded-md bg-blue-600 text-white font-bold text-xs flex items-center justify-center">
-              {badgeLetter}
-            </span>
-            <span className="font-semibold text-xs text-zinc-900">{title}</span>
-          </div>
-          {rest && <div>{rest}</div>}
-        </div>
-      );
-    }
-    return null;
-  };
-
-  // 4. 增强文本中的 @Bot 提及
-  const enhanceBotMentions = (text: string) => {
-    if (!allBots.length || typeof text !== 'string') return text;
-    // 如果文本包含 @Bot 或已知 Bot 名字，可以通过 react-markdown 自定义处理或预替换
-    return text;
-  };
+  // 原来这里有两个死函数（W-w）：`renderStructuredPrefix` 会用 `/^(\[?[A-Z]\]?)\s+(...)/` 把模型正文的
+  // 第一行抽成一张「[B] 标题」徽标卡（05-web 的一个未落地草案），`enhanceBotMentions` 是个直返空操作。
+  // 两个都没接进 JSX：前者是「把模型自由文本当结构化指令」，也正是本批要禁的东西，直接删掉；
+  // 模型想表达结构就走工具 / 结构化字段（entry.taskId、通知…），纯文本一律当显示内容。
 
   return (
     <div className="flex flex-col gap-2.5 w-full min-w-0 text-[13.5px] leading-relaxed select-text">

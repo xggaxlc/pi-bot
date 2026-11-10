@@ -74,6 +74,7 @@ npm run prompt:snapshot
 | 共用工作区里 `npm ci` | 会拆掉别人正在跑的 `node_modules`。只在自己的 worktree 装 |
 | 根 `typecheck` 不覆盖 `web/` | 改前端跑 `npm run check:web` |
 | 前端测试写死 `../web/src` | 走 `test/helpers/web.ts` |
+| 从模型正文里解析出结构（系统前缀 / `[任务 #…]` / 正文里的 `#id` / 工具名） | 正文只是**显示内容**：判定一律看结构化字段（`entry.taskId`、服务端算好的 `isDispatch`、`notice` / `direction`）。工具名对照只在 `src/runtime/live-view.ts` 一处（`DISPATCH_TOOL_NAME`），前端 `lib/dispatchCollapse` 里不出现工具名字面量；用户消息的前缀 / 附件引导语 / 旧「图片：」行只在服务端 `cleanUserMessageText` 剔一次（前端的 `cleanDisplayMessage` 已删，再剔一遍会把真正文吃掉）；老任务报告的 `[任务 #` 只服务**没有 `taskId`** 的旧数据（`web/src/lib/legacyTaskRef.ts`）。见 W-w + `docs/refactor/07-spec-web-batch2.md` §3 |
 | 测试读机器上的 `~/.pi/agent/models.json` | 「本地绿、CI 红」的典型：CI 的 `HOME` 没有这个文件。要模型目录的测试静态 `import './helpers/hermetic-models.js'`（钉到 `test/fixtures/models.json`）；提交前跑 `npm run test:empty-home`。见 `docs/ops/dev-workflow.md` §2.2 |
 | `React.lazy` 具名导出写错 | `.then` 里导出名写错 tsc/vite 都不报，首次点开白屏；接线必须有测试 |
 | 懒加载弹窗只测接线（`typeof === 'function'`） | 本体在 SSR 下是空字符串（Radix `Dialog.Portal` 没落点）；测本体要 `installSsrDialogPortal()` + `role="dialog"`。见 `pitfalls.md` |

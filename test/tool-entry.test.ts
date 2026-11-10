@@ -70,6 +70,7 @@ test('a successful assign_task keeps `failed: false` and its structured task id'
   assert.equal(entry.toolName, 'assign_task');
   // The verdict comes from the tool result itself, so the UI never has to infer it (D44).
   assert.equal(entry.failed, false, 'a successful hand-off is not a failure');
+  assert.equal(entry.isDispatch, true, 'the hand-off flag is decided on the server from the tool name (W-w)');
   assert.equal(entry.taskId, 'tmw5tqfsymgv', 'the dispatched task id comes from details.taskId');
   assert.equal(entry.to, 'dev', 'the target bot is structured, not parsed out of the text');
   assert.equal(entry.title, '修复登录');
@@ -81,6 +82,7 @@ test('a failed assign_task carries `failed: true` and no task id', async () => {
   const entry = await entryById(id);
 
   assert.equal(entry.failed, true, 'isError is the failure signal');
+  assert.equal(entry.isDispatch, true, 'a refused dispatch is still a dispatch: the flag is the tool, not the verdict');
   assert.equal(entry.taskId, undefined, 'a refused dispatch has no task row to point at');
 });
 
@@ -91,6 +93,7 @@ test('a non-dispatch tool result gets the same verdict and no borrowed task id',
   const entry = await entryById(id);
 
   assert.equal(entry.failed, true);
+  assert.equal(entry.isDispatch, false, 'bash is not a hand-off, so the banner predicate stays false');
   assert.equal(entry.taskId, undefined);
 });
 

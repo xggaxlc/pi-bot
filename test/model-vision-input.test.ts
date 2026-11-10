@@ -14,10 +14,8 @@ const {
   toProviderSummary,
 } = await import('../src/domain/providers.js');
 const { cleanUserMessageText, createLiveView } = await import('../src/runtime/live-view.js');
-const {
-  cleanDisplayMessage,
-  shouldRenderChatEntry,
-} = await import('../web/src/components/ChatMessageList.js');
+// W-w：前端不再自己剥前缀（`cleanDisplayMessage` 已删），只看视图层给它的文本。
+const { shouldRenderChatEntry } = await import('../web/src/components/ChatMessageList.js');
 
 after(() => {
   fs.rmSync(testDir, { recursive: true, force: true });
@@ -238,6 +236,14 @@ test('cleanUserMessageText strips system prefix and attachment note guide text',
   // 4. Raw user message without prefix
   assert.equal(cleanUserMessageText('直接输入的消息'), '直接输入的消息');
   assert.equal(cleanUserMessageText(''), '');
+
+  // 5. 旧记录末尾追加的「图片：xxx」/「文件：xxx」行（W-w 把这段裁切从前端搬过来）
+  assert.equal(
+    cleanUserMessageText('看看这个\n\n图片：a.png\n文件：b.xlsx'),
+    '看看这个',
+    '旧记录的附件行不进行渲染',
+  );
+  assert.equal(cleanUserMessageText('图片：只有附件.png'), '', '纯附件消息洗成空串');
 });
 
 test('liveView.toThreadEntry cleans user prompt and produces empty text for pure images', () => {
@@ -277,10 +283,10 @@ test('liveView.toThreadEntry cleans user prompt and produces empty text for pure
   assert.equal(entry.attachments?.[0].name, 'screenshot.png');
 });
 
-test('cleanDisplayMessage and shouldRenderChatEntry handle pure attachments correctly', () => {
-  // System injected leak cleaned in frontend as defense-in-depth
-  const leakedText = '[来自系统真实用户本人]：\n\n这些文件已经在磁盘上。\n文本用 read...';
-  assert.equal(cleanDisplayMessage(leakedText), '');
+test('shouldRenderChatEntry handles pure attachments correctly', () => {
+  // W-w：前缀只在视图层剥（`cleanUserMessageText`），前端拿到什么就画什么。
+  // 这里模拟的是**视图层洗完之后的形状**：纯附件消息的 `text` 就是空串。
+  assert.equal(cleanUserMessageText('[来自系统真实用户本人]：\n\n这些文件已经在磁盘上。\n文本用 read...'), '');
 
   const pureImageEntry = {
     id: 'e1',
@@ -303,5 +309,5 @@ test('cleanDisplayMessage and shouldRenderChatEntry handle pure attachments corr
   assert.equal(shouldRenderChatEntry(pureImageEntry), true);
 
   // But display text is empty, ensuring no empty black bubble renders
-  assert.equal(cleanDisplayMessage(pureImageEntry.text), '');
+  assert.equal(pureImageEntry.text, '');
 });

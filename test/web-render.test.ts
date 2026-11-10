@@ -83,6 +83,9 @@ test('工具卡：派单（assign_task）渲染成协作横幅，并解析出目
         kind: 'pi.tool-result',
         role: 'tool',
         toolName: 'assign_task',
+        // 服务端算好的「这是派单」（W-w）：前端不再比对工具名。老 transcript 也一样能拿到 ——
+        // `toThreadEntry` 读记录时现算，与写入时间无关。
+        isDispatch: true,
         text: '[任务 #t1 已派给 AI对话采集] 干活',
         to: 'bot-b',
         failed: false,

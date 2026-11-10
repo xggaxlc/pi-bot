@@ -34,6 +34,7 @@ import { AttachmentList } from './AttachmentList';
 import { MessageCopyButton } from './MessageCopyButton';
 import { Hint, clipHint } from './Tooltip';
 import { compactionHintText, pickCompactionHint } from '../lib/compactionHint';
+import { isLegacyTaskReport, legacyTaskRefId } from '../lib/legacyTaskRef';
 import {
   collapsesIntoDispatchCard,
   isDispatchFailure,
@@ -126,40 +127,12 @@ const PROGRESS_LABEL: Record<string, string> = {
 };
 
 /**
- * 剥离用户消息中的系统提示词前缀、附件引导词以及历史遗留追加的「图片：xxx」行
- */
-export function cleanDisplayMessage(text: string): string {
-  if (!text) return '';
-  let cleaned = text.replace(/^\[来自系统真实用户本人\]：\s*/, '');
-  const markIdx = cleaned.indexOf('\n\n这些文件已经在磁盘上。');
-  if (markIdx !== -1) {
-    cleaned = cleaned.slice(0, markIdx);
-  } else {
-    const rawGuideIdx = cleaned.indexOf('这些文件已经在磁盘上。');
-    if (rawGuideIdx !== -1) {
-      cleaned = cleaned.slice(0, rawGuideIdx);
-    }
-  }
-  const lines = cleaned.split(/\r?\n/);
-  let i = lines.length - 1;
-  while (i >= 0) {
-    const line = lines[i].trim();
-    if (line === '') {
-      i--;
-      continue;
-    }
-    if (/^(?:图片|文件)：/.test(line)) {
-      i--;
-      continue;
-    }
-    break;
-  }
-  return lines.slice(0, i + 1).join('\n').trim();
-}
-
-/**
  * 校验消息条目是否应当在外层渲染消息行。
  * 若无文本、无可见思考、无附件、无错误，则直接返回 false，彻底避免外层孤立渲染头像与时间戳。
+ *
+ * 判空只看拿到的文本（视图层已经洗过，W-w）—— 不再自己剥一遍前缀。前缀 / 附件引导语 / 旧版本追加的
+ * 「图片：xxx」行归 `src/runtime/live-view.ts` 的 `cleanUserMessageText`（入口在 `:755`）：它是**唯一**
+ * 一份展示侧的上下文裁切，前端在 W-w 里把自己那份删了（两份实现会漂，多剥一层会把真正文吃掉）。
  */
 export function shouldRenderChatEntry(
   entry: ThreadEntry,
@@ -167,7 +140,7 @@ export function shouldRenderChatEntry(
 ): boolean {
   const isUser = entry.role === 'user';
   const isAssistantError = !isUser && Boolean(entry.error);
-  const displayText = isUser ? cleanDisplayMessage(entry.text) : (entry.text ?? '');
+  const displayText = entry.text ?? '';
   const hasThinking = !isUser && Boolean(options.showThinking && entry.thinking);
   const hasAttachments = Boolean(entry.attachments && entry.attachments.length > 0);
   const hasError = isAssistantError;
@@ -373,14 +346,12 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
   const botById = (id?: string) => (id ? botMap.get(id) : undefined);
 
   const findTaskForEntry = (entry: ThreadEntry): BoardTask | undefined => {
-    if (entry.taskId) {
-      const direct = taskMap.get(entry.taskId);
-      if (direct) return direct;
-    }
-    const match = entry.text.match(/^\[任务 #([a-zA-Z0-9_-]+)\]/);
-    const taskId = match ? match[1] : null;
-    if (!taskId) return undefined;
-    return taskMap.get(taskId);
+    // 判定只认结构化字段（W-w）：「有 `taskId` 就禁止再扫正文」，否则正文里一句长得像表头的话就会
+    // 把这张卡 / 这个「详情」按钮指到另一条工单上。
+    if (entry.taskId) return taskMap.get(entry.taskId);
+    // 没有 `taskId` 的旧数据（C7-14）才需要从表头认工单号，规则在 `lib/legacyTaskRef`。
+    const legacyId = legacyTaskRefId(entry.text);
+    return legacyId ? taskMap.get(legacyId) : undefined;
   };
 
   const resolveHandoffTarget = (entry: ThreadEntry, task?: BoardTask | null) => {
@@ -563,8 +534,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
 
         const isTool = entry.role === 'tool';
         const isNote = entry.role === 'note';
-        const isTaskReport =
-          entry.role === 'user' && entry.text.trim().startsWith('[任务 #');
+        const isTaskReport = isLegacyTaskReport(entry);
         const isDispatchTool = isDispatchToolEntry(entry);
         const isTaskDispatch = isNote || isDispatchTool;
 
@@ -944,7 +914,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
                   );
                 }
 
-                const displayText = isUser ? cleanDisplayMessage(entry.text) : entry.text;
+                const displayText = entry.text;
                 // 只推理、正文为空（或只有 toolCall）的 assistant 条目也要出气泡：否则思考卡片没处渲染，
                 // 这正是结构化 thinking 在 UI 里完全消失的原因。showThinking=false 时不为此破例。
                 const hasThinking = !isUser && showThinking && Boolean(entry.thinking);

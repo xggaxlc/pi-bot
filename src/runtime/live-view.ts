@@ -19,6 +19,14 @@ import type { ModelManager } from './models.js';
 const log = createLogger('platform');
 
 /**
+ * 派单工具的唯一服务端对照（W-w）：只认 `assign_task`。
+ *
+ * `delegate_task` 已经不存在（`bot-comm.ts` 的 `assign_task` 取代了它），留着它只会让「工具改名 → 折叠悄悄失效」。
+ * 工具名对照**只在服务端这一处**：前端读 `entry.isDispatch`，不再自己比对工具名（07-spec-web-batch2 §3 第 4 条）。
+ */
+const DISPATCH_TOOL_NAME = 'assign_task';
+
+/**
  * The runtime wraps a compaction summary in an English sentence and `<summary>` tags. Both are noise in the UI:
  * strip them, keep the markdown body. An empty result falls back to the raw text so nothing ever renders blank.
  */
@@ -34,6 +42,10 @@ export function cleanCompactionSummary(raw: string): string {
  * Strips internal system prompt prefixes and attachment guide text injected for the LLM
  * from user messages, so UI and indexes only see the clean text the user actually wrote.
  * If the user only sent attachments with no text, returns empty string `""`.
+ *
+ * **This is the only place user text is cleaned for display** (W-w)：前端不再自己剥一遍前缀 / 引导语。
+ * 末尾那几行 `图片：xxx` / `文件：xxx` 是旧版本写进用户消息里的（`displayMessage` 已经不再追加），
+ * 但旧记录仍在库里 —— 裁切跟着这一份走，不要挪回前端（07-spec-web-batch2 §3 第 1 条）。
  */
 export function cleanUserMessageText(rawText: string): string {
   if (!rawText) return '';
@@ -47,7 +59,21 @@ export function cleanUserMessageText(rawText: string): string {
       text = text.slice(0, rawGuideIdx);
     }
   }
-  return text.trim();
+  const lines = text.split(/\r?\n/);
+  let last = lines.length - 1;
+  while (last >= 0) {
+    const line = lines[last].trim();
+    if (line === '') {
+      last -= 1;
+      continue;
+    }
+    if (/^(?:图片|文件)：/.test(line)) {
+      last -= 1;
+      continue;
+    }
+    break;
+  }
+  return lines.slice(0, last + 1).join('\n').trim();
 }
 
 export interface ThreadAttachment {
@@ -76,6 +102,14 @@ export interface ThreadEntry {
     | 'work-progress';
   text: string;
   toolName?: string;
+  /**
+   * `tool` only: this tool result is a hand-off between bots (`assign_task`).
+   *
+   * The verdict is decided **here and only here** — the server compares the tool name (a protocol field it already
+   * has) and the UI reads this boolean. Parsing the tool name in the front end meant a rename silently dropped the
+   * collapsed card (W-w / 07-spec-web-batch2 §3 第 4 条). Absent = false (old fixtures, old payloads).
+   */
+  isDispatch?: boolean;
   /**
    * Wall-clock time in ms, or **0 when unknown**. Read from the entry's own `data.at` (what this app writes);
    * entries written before that field existed, and entries the harness writes itself (`pi.reset`,
@@ -798,6 +832,8 @@ export function createLiveView(deps: LiveViewDeps) {
         ...base,
         role: 'tool',
         toolName: message.toolName ?? 'tool',
+        // 结构化判定，紧挨着写入点：前端只读这个布尔，不解析工具名 / 正文（W-w）。
+        isDispatch: message.toolName === DISPATCH_TOOL_NAME,
         text: extractText(message.content).slice(0, 4000),
         failed: result.isError === true,
         taskId,

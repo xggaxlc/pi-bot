@@ -98,6 +98,11 @@ export interface ThreadEntry {
     | 'work-progress';
   text: string;
   toolName?: string;
+  /**
+   * `tool` only: 这是两个 Bot 之间的派单（`assign_task`）。**由服务端写**（`src/runtime/live-view.ts` 是唯一的工具名对照），
+   * 前端只读这个字段，不再自己比对 `toolName`（W-w，07-spec-web-batch2 §3 第 4 条）。缺省 = false。
+   */
+  isDispatch?: boolean;
   /** Wall-clock ms, or `0` when the entry carries no time (old data, harness-written entries). Display only. */
   ts: number;
   /**
