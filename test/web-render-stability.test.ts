@@ -1,13 +1,20 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import test from 'node:test';
 
-// Pure helpers only — jp-arm has no jsdom and this repo does not carry a React renderer in tests (C1/D122 §Testing).
-const { botsSignature } = await import('../web/src/components/MessageRenderer.js');
-const { modelKey, modelPathPrefix, modelLabel } = await import('../web/src/lib/modelIdentity.js');
+import { importWeb, readWebSource } from './helpers/web.js';
 
-const webSrc = (relative: string): string => fs.readFileSync(path.join(process.cwd(), 'web/src', relative), 'utf8');
+// Pure helpers only — this file asserts on source strings, not on rendered output: real rendering lives in
+// `test/web-render.test.ts` (W-c0, `react-dom/server`). 下面两条路径都走 `helpers/web`，与渲染测试同一个入口。
+const { botsSignature } = await importWeb<{ botsSignature: (bots?: { id: string; name: string }[]) => string }>(
+  'components/MessageRenderer',
+);
+const { modelKey, modelPathPrefix, modelLabel } = await importWeb<{
+  modelKey: (model?: any) => string;
+  modelPathPrefix: (model?: any) => string;
+  modelLabel: (model?: any) => string;
+}>('lib/modelIdentity');
+
+const webSrc = (relative: string): string => readWebSource(relative);
 
 // ------------------------------------------------------------------ C1: markdown components must not churn
 test('botsSignature keys the markdown component map on content, not on array identity', () => {

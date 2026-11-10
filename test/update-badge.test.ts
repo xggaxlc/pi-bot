@@ -1,15 +1,19 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import test from 'node:test';
 
+import { importWeb, readWebSource } from './helpers/web.js';
+
 // 角标规则是纯函数（时间 / 隐藏状态全部从外面传进来），根测试运行器能直接 import `web/src/lib/updateBadge.ts`：
-// 这个文件只有类型位置，不碰 React、不碰 DOM。
-import {
+// 这个文件只有类型位置，不碰 React、不碰 DOM。前端模块路径一律走 `helpers/web`（W-c0），W-f 重排目录时不用改这里。
+const {
   shouldPollUpdate,
   shouldShowUpdateBadge,
   UPDATE_POLL_TTL_MS,
-} from '../web/src/lib/updateBadge.js';
+} = await importWeb<{
+  shouldPollUpdate: (input: { now: number; lastCheckedAt?: number; hidden?: boolean }) => boolean;
+  shouldShowUpdateBadge: (result: any) => boolean;
+  UPDATE_POLL_TTL_MS: number;
+}>('lib/updateBadge');
 
 // ---------------------------------------------------------------- 是否显示角标
 
@@ -91,10 +95,11 @@ test('lastCheckedAt 是脏数据（NaN / Infinity）→ 当作没查过，查一
 // ---------------------------------------------------------------- 接线（源码级）
 // 仓库没有 DOM 夹具，所以「角标真的接在版本号按钮里」「关于页的按钮真的绕过缓存」这类接线按既有做法
 // （`test/message-audience.test.ts` / `test/spec-collapse.test.ts`）在源码层面钉住。
-const readSource = (rel: string): string => fs.readFileSync(path.join(process.cwd(), rel), 'utf8');
+// 源码读取也走 `helpers/web`：路径从仓库根算，不依赖 `process.cwd()`（W-c0）。
+const readSource = (relative: string): string => readWebSource(relative);
 
 test('侧栏：角标挂在版本号按钮内部，点击走同一个 onOpenSettings("about")', () => {
-  const sidebar = readSource('web/src/components/Sidebar.tsx');
+  const sidebar = readSource('components/Sidebar.tsx');
   assert.equal(sidebar.split('useUpdateBadge()').length - 1, 1, '侧栏只该轮询一次');
   assert.match(sidebar, /\{hasUpdate && <UpdateBadgeDot \/>\}/, '角标应由 hasUpdate 控制渲染');
 
@@ -110,8 +115,8 @@ test('侧栏：角标挂在版本号按钮内部，点击走同一个 onOpenSett
 });
 
 test('角标绝不触发升级：组件与侧栏都不碰 upgrade', () => {
-  const badge = readSource('web/src/components/UpdateBadge.tsx');
-  const sidebar = readSource('web/src/components/Sidebar.tsx');
+  const badge = readSource('components/UpdateBadge.tsx');
+  const sidebar = readSource('components/Sidebar.tsx');
   for (const source of [badge, sidebar]) {
     assert.equal(source.includes('triggerUpgrade'), false, '角标只提示，不升级');
     assert.equal(source.includes('/api/system/upgrade'), false);
@@ -120,7 +125,7 @@ test('角标绝不触发升级：组件与侧栏都不碰 upgrade', () => {
 });
 
 test('轮询接线：只在可见时查、切回前台补查、失败静默', () => {
-  const badge = readSource('web/src/components/UpdateBadge.tsx');
+  const badge = readSource('components/UpdateBadge.tsx');
   assert.match(badge, /shouldPollUpdate\(\{ now: Date\.now\(\), lastCheckedAt: lastCheckedAtRef\.current, hidden \}\)/);
   assert.match(badge, /document\.hidden/);
   assert.match(badge, /addEventListener\('visibilitychange', poll\)/);
@@ -134,21 +139,21 @@ test('轮询接线：只在可见时查、切回前台补查、失败静默', ()
 });
 
 test('关于页：「检查更新」按钮用 ?force=1，打开页面那一次仍然走缓存', () => {
-  const about = readSource('web/src/components/settings/AboutTab.tsx');
+  const about = readSource('components/settings/AboutTab.tsx');
   assert.equal(about.split('getUpdateStatus({ force: true })').length - 1, 1, '只有按钮那一处 force');
   assert.equal(about.split('getUpdateStatus()').length - 1, 1, '首次加载（loadData）不该 force');
-  const api = readSource('web/src/lib/api.ts');
+  const api = readSource('lib/api.ts');
   assert.match(api, /const query = options\.force \? '\?force=1' : '';/);
 });
 
 test('打开设置-关于真的落在「关于」（D126 顺手修的既有 bug：初始化 tab 被无条件冲回通用）', () => {
-  const modal = readSource('web/src/components/SettingsModal.tsx');
+  const modal = readSource('components/SettingsModal.tsx');
   // 「打开时」那个 effect 必须尊重调用方的 initialTab：它声明在 initialTab effect 之后，无条件 setTab('general')
   // 会把刚设好的 'about' 盖掉 —— 侧栏版本号按钮在此之前从来没真的打开过关于页（浏览器实测确认）。
   const openEffect = modal.slice(modal.indexOf('useEffect(() => {\n    if (!open) return;'));
   assert.match(openEffect.slice(0, 400), /setTab\(initialTabRef\.current \?\? 'general'\)/);
   assert.equal(modal.includes("    setTab('general');\n    setError('')"), false, '不许再把 tab 无条件重置成通用');
   // 不传 tab 的入口（侧栏齿轮）仍然回到通用。
-  const app = readSource('web/src/App.tsx');
+  const app = readSource('App.tsx');
   assert.match(app, /setSettingsTab\(\(tab \?\? 'general'\) as any\)/);
 });

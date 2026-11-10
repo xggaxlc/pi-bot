@@ -145,6 +145,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 | 移动端 `/tmp` 图片审批 | 12 次 expired 死循环 | 见 §3.3 |
 | 撞 `turn_limit` | 任务"未产出结果"但代码已改完 | 用 continue 续跑，别重派 |
 | 前端 typecheck 盲区 | 根 `typecheck` 不覆盖 `web/` | 改前端跑 `npm run check:web`（本地 pre-push 也会跑） |
+| **前端测试硬编码 `../web/src/...`** | `web/src` 目录一重排（W-f）就整批 ENOENT；`fs.readFileSync(path.join(cwd,'web/src',…))` 还依赖 cwd | 前端模块的 import / 源码读取 / 渲染一律走 `test/helpers/web.ts`：`importWeb()`、`readWebSource()`、`renderUi()`（`react-dom/server`，零新依赖、不需要 jsdom）。新测试不要再写 `../web/src`；样例见 `test/web-render.test.ts`（W-c0） |
 | **猜底座 API** | 写了 `harness.submissionByRequest`（不存在）→ 编译失败 → live 崩溃、用户失联 | 涉及 pi-durable 的 API，**先读 `node_modules/@earendil-works/pi-durable/dist/**/*.d.ts` 确认签名**，再写代码 |
 | 在生产目录里跑构建或起服务 | `build:web` 的 `emptyOutDir` 清空 `public/` → 用户刷新白屏；脏工作区堵死 ff-only 发布 | 验证构建用 `npm run check:web`（产物在 `/tmp/pi-bot-web-check`，不写 `public/`）。不要用 `npm run build:web` 当检查。生产目录只读，服务只由 `AGENTS.local.md` 写明的进程托管拉起 |
 | 构建产物残留 | `public/assets` 堆积旧 hash | `emptyOutDir: true` 已处理 |
