@@ -467,7 +467,7 @@ export class Platform {
       (ref) => this.models.supportedThinkingLevels(ref),
       (ref, level) => this.models.clampThinkingLevel(ref, level),
       // Which task threads are still alive: a board row's dm, its work-order session, a private subagent
-      // session, or a cron worker (D128). Read at call time — the board changes while the process runs.
+      // session, or a cron worker (D131). Read at call time — the board changes while the process runs.
       () => {
         const live = new Set<string>();
         for (const task of this.db.listTasks({ limit: 100_000 })) {
@@ -533,6 +533,7 @@ export class Platform {
     // A board row must never outlive the harness task behind it: two stale `running` rows already fill
     // `runtime.concurrency` and lock the bot out of new work. Idempotent; a failure here only warns.
     await this.reconcileBoardTasks();
+    await this.reconcileSubagentRuns();
     await this.scheduler.reconcileScheduledTasks();
     // Housekeeping, not readiness: `applyRetention` never throws (it warns per step), so a full disk or a
     // locked table cannot keep the platform from starting — the same rule the reconciliation above follows.
@@ -1341,7 +1342,7 @@ export class Platform {
   }
 
   /**
-   * The current topic of the conversation a work order or a private subagent actually ran in (D128).
+   * The current topic of the conversation a work order or a private subagent actually ran in (D131).
    *
    * A dedicated session has no reset, so the topic is the whole session. A historical row whose
    * `taskConversationId` was backfilled from the dm shows that dm's current topic. Subagent ids are
@@ -1701,7 +1702,7 @@ export class Platform {
       ctx,
     );
     // The sender's own dm gets a display-only copy. A write never becomes an input, so the two windows
-    // cannot ping-pong (D128).
+    // cannot ping-pong (D131).
     try {
       const sender = await this.threads.ensureDmThread(input.fromBotId);
       await sender.submit(
@@ -2457,6 +2458,11 @@ export class Platform {
    */
   async reconcileBoardTasks(): Promise<{ failed: number; skipped: number }> {
     return this.work.reconcileBoardTasks();
+  }
+
+  /** Startup pass for `subagent_runs` left `running` after the harness task is gone (D131). */
+  async reconcileSubagentRuns(): Promise<{ failed: number; skipped: number }> {
+    return this.work.reconcileSubagentRuns();
   }
 
   async tasks(): Promise<BoardTask[]> {

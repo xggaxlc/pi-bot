@@ -2,7 +2,7 @@
  * Read-only thread views: the current topic window, raw-history paging and the topic list (D127).
  *
  * Scope: display reads only — nothing here writes or subscribes. `transcriptForTask` stays on `Platform`
- * because it first resolves a board row or a subagent run to a conversation (D128). `subscribe` / `liveState`
+ * because it first resolves a board row or a subagent run to a conversation (D131). `subscribe` / `liveState`
  * stay there because they own watches and the subscription table.
  *
  * Every body below was cut from `platform.ts` verbatim. The only mechanical edits are `this.toThreadEntry(...)`

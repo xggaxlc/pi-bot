@@ -1,0 +1,329 @@
+// 线程与消息域路由（D129 Step 1）：原 src/server.ts 的 `// ---- threads` 段整段搬来，行为不变。
+// 约定：这里只做路由注册，不含业务逻辑；路径、方法、状态码、query 名、请求/响应形状与搬家前逐字一致。
+import fs from 'node:fs';
+import type { Context } from 'hono';
+import type { Hono } from 'hono';
+import type { Cursor } from '@earendil-works/pi-durable';
+import { AttachmentError, resolveUpload, uploadContentType } from '../attachments.js';
+import type { IncomingFile } from '../attachments.js';
+import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX } from '../runtime/platform.js';
+import type { Platform } from '../runtime/platform.js';
+import { parseJsonBody } from './http.js';
+
+export function registerThreads(app: Hono, platform: Platform): void {
+  app.get('/api/threads', async (c) => {
+    const botId = c.req.query('botId');
+    const threads = await platform.listThreads(botId);
+    return c.json(threads);
+  });
+
+  /**
+   * Sidebar unread badges: the newest entry seq of every bot's DM. The watermark that turns these numbers into a count
+   * lives in the browser (localStorage) — the server keeps no read state, which is what makes this endpoint a pure
+   * read. Polled from the sidebar alone; the per-conversation SSE cannot tell a window about other bots' messages.
+   */
+  app.get('/api/unread', async (c) => c.json({ bots: await platform.dmActivities() }));
+
+  app.get('/api/threads/:conversationId', async (c) => {
+    const conversationId = c.req.param('conversationId');
+    // `?taskId=` reads the work-order session (or a private subagent session) instead of the dm the card lives in.
+    const taskId = c.req.query('taskId');
+    const [transcript, live, threads] = await Promise.all([
+      // A task's interval is already bounded by the task itself, so it is never truncated; the chat window is.
+      taskId
+        ? platform.transcriptForTask(conversationId, taskId).then((entries) => ({ entries, truncated: false }))
+        : platform.transcriptWindow(conversationId),
+      platform.liveState(conversationId),
+      platform.listThreads(),
+    ]);
+    return c.json({
+      thread: threads.find((thread) => thread.conversationId === conversationId),
+      entries: transcript.entries,
+      truncated: transcript.truncated,
+      live,
+    });
+  });
+
+  /**
+   * Storage cursors are opaque JSON objects; base64url keeps them URL-safe and opaque to the caller.
+   * The route never interprets them beyond a shape check — direction rides inside the cursor.
+   */
+  const encodeHistoryCursor = (cursor: Cursor | null): string | null =>
+    cursor ? Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url') : null;
+
+  /**
+   * Decode a cursor this endpoint handed out. It is user input on the way back, so anything that is not a
+   * JSON object with a numeric `after` (and a known `order`) is rejected here rather than thrown by storage.
+   */
+  const decodeHistoryCursor = (raw: string): Cursor | undefined => {
+    try {
+      const value = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as { after?: unknown; order?: unknown };
+      if (typeof value?.after !== 'number' || !Number.isSafeInteger(value.after)) return undefined;
+      if (value.order !== undefined && value.order !== 'ascending' && value.order !== 'descending') return undefined;
+      return value.order === undefined
+        ? { after: value.after }
+        : { after: value.after, order: value.order as 'ascending' | 'descending' };
+    } catch {
+      return undefined;
+    }
+  };
+
+  /**
+   * Raw history paging (PRD §14.6 M5). `GET /api/threads/:cid` stays the *current* topic (it reads
+   * `context()`, so a reset ends it); this endpoint reads the raw history, so the topics a reset hid are
+   * still readable. Read-back only: what this returns never changes what the model sees.
+   *
+   * `limit` defaults to `HISTORY_PAGE_DEFAULT`, capped at `HISTORY_PAGE_MAX`. `cursor` pages in the
+   * direction it was issued for. `around=<entryId>` returns the page that *starts* at that entry, for
+   * "jump to the beginning of this topic"; an id that is not an entry of this conversation is a 400, never
+   * an empty page.
+   */
+  app.get('/api/threads/:conversationId/entries', async (c) => {
+    const conversationId = c.req.param('conversationId');
+    const rawLimit = c.req.query('limit');
+    const parsedLimit = rawLimit === undefined ? HISTORY_PAGE_DEFAULT : Number.parseInt(rawLimit, 10);
+    if (!Number.isSafeInteger(parsedLimit) || parsedLimit < 1) {
+      return c.json({ error: `limit 必须是正整数（上限 ${HISTORY_PAGE_MAX}）`, code: 'invalid_limit' }, 400);
+    }
+    const rawCursor = c.req.query('cursor');
+    const around = c.req.query('around');
+    if (rawCursor && around) {
+      return c.json({ error: 'cursor 与 around 不能同时使用', code: 'invalid_query' }, 400);
+    }
+    let cursor: Cursor | undefined;
+    if (rawCursor) {
+      cursor = decodeHistoryCursor(rawCursor);
+      if (!cursor) return c.json({ error: 'cursor 无法解析', code: 'invalid_cursor' }, 400);
+    }
+
+    const result = await platform.historyPage(conversationId, {
+      limit: Math.min(parsedLimit, HISTORY_PAGE_MAX),
+      cursor,
+      around,
+    });
+    // `ok === false` rather than `!result.ok`: this project compiles with `strict: false`, where the
+    // negated form does not narrow the union (verified with tsc).
+    if (result.ok === false) {
+      return result.reason === 'conversation'
+        ? c.json({ error: `会话不存在: ${conversationId}`, code: 'conversation_not_found' }, 404)
+        : c.json({ error: `条目不存在: ${around}`, code: 'entry_not_found' }, 400);
+    }
+    // `entries` is chronological (oldest first); `nextCursor` walks toward older, `prevCursor` toward newer.
+    return c.json({
+      entries: result.page.entries,
+      nextCursor: encodeHistoryCursor(result.page.nextCursor),
+      prevCursor: encodeHistoryCursor(result.page.prevCursor),
+    });
+  });
+
+  /**
+   * Topic list for the sidebar (PRD §14.6, D25/D27): the raw history split at `pi.reset` boundaries, same
+   * read-back surface as `/entries`, so the topics a reset hid stay listable. Read-back only — what it
+   * returns never changes what the model sees.
+   *
+   * `truncated: true` means the scan stopped at its cap and older topics may be missing; `topics` is still
+   * chronological and its last item is still `isCurrent`.
+   */
+  app.get('/api/threads/:conversationId/topics', async (c) => {
+    const conversationId = c.req.param('conversationId');
+    const maxParam = c.req.query('maxRecords');
+    const maxRecords = maxParam ? Number(maxParam) : undefined;
+    const result = await platform.topics(
+      conversationId,
+      Number.isFinite(maxRecords) && maxRecords > 0 ? maxRecords : undefined,
+    );
+    // `ok === false` rather than `!result.ok`: `strict: false` does not narrow the negated form.
+    if (result.ok === false) {
+      return c.json({ error: `会话不存在: ${conversationId}`, code: 'conversation_not_found' }, 404);
+    }
+    return c.json({ topics: result.topics, truncated: result.truncated });
+  });
+
+  app.post('/api/threads/:conversationId/abort', async (c) => {
+    await platform.abortThread(c.req.param('conversationId'));
+    return c.json({ ok: true });
+  });
+
+  app.post('/api/threads/:conversationId/queue/:submissionId/steer', async (c) => {
+    const conversationId = c.req.param('conversationId');
+    const submissionId = c.req.param('submissionId');
+    const success = await platform.steerQueueItem(conversationId, submissionId);
+    return c.json({ ok: success });
+  });
+
+  app.post('/api/threads/:conversationId/queue/:submissionId/interrupt', async (c) => {
+    const conversationId = c.req.param('conversationId');
+    const submissionId = c.req.param('submissionId');
+    const success = await platform.interruptQueueItem(conversationId, submissionId);
+    return c.json({ ok: success });
+  });
+
+  app.patch('/api/threads/:conversationId/queue/:submissionId', async (c) => {
+    const body = (await parseJsonBody(c)) as {
+      text?: string;
+      removeImageNames?: string[];
+      removeImageUrls?: string[];
+      keepImageUrls?: string[];
+    };
+    if (!body.text?.trim()) return c.json({ error: 'text 不能为空' }, 400);
+    const success = await platform.editQueueItem(
+      c.req.param('conversationId'),
+      c.req.param('submissionId'),
+      body.text,
+      {
+        removeImageNames: body.removeImageNames,
+        removeImageUrls: body.removeImageUrls,
+        keepImageUrls: body.keepImageUrls,
+      },
+    );
+    return c.json({ ok: success });
+  });
+
+  app.delete('/api/threads/:conversationId/queue/:submissionId', async (c) => {
+    const conversationId = c.req.param('conversationId');
+    const submissionId = c.req.param('submissionId');
+    const success = await platform.cancelQueueItem(conversationId, submissionId);
+    return c.json({ ok: success });
+  });
+
+  /**
+   * Delete one attachment of one `send_file` delivery (D115).
+   *
+   * A sub-resource of an entry rather than a field on the message endpoint: the thing being named is exactly one
+   * attachment of one immutable entry, and `DELETE` on that path says so without a body. The index is the position
+   * in the entry's **own** `data.attachments` (stable — entries never renumber), so a client never has to send the
+   * stored name, and a stale index can only ever be refused (400), never hit a different file.
+   */
+  app.delete('/api/threads/:conversationId/entries/:entryId/attachments/:index', async (c) => {
+    const conversationId = c.req.param('conversationId');
+    const entryId = c.req.param('entryId');
+    const rawIndex = c.req.param('index');
+    const index = Number(rawIndex);
+    if (!Number.isSafeInteger(Number(conversationId)) || Number(conversationId) <= 0) {
+      return c.json({ error: `会话 id 必须是正整数：${conversationId}`, code: 'invalid_conversation' }, 400);
+    }
+    if (!Number.isSafeInteger(Number(entryId)) || Number(entryId) <= 0) {
+      return c.json({ error: `条目 id 必须是正整数：${entryId}`, code: 'invalid_entry' }, 400);
+    }
+    if (!Number.isSafeInteger(index) || index < 0) {
+      return c.json({ error: `附件序号必须是非负整数：${rawIndex}`, code: 'invalid_index' }, 400);
+    }
+    const result = await platform.deleteAttachment({ conversationId, entryId, index });
+    if (result.ok) return c.json(result);
+    // 4xx for anything the caller can fix, 5xx only when the transcript write itself failed.
+    const status =
+      result.code === 'conversation_not_found' || result.code === 'entry_not_found'
+        ? 404
+        : result.code === 'foreign_attachment'
+          ? 403
+          : result.code === 'write_failed'
+            ? 500
+            : 400;
+    return c.json({ error: result.message, code: result.code }, status);
+  });
+
+  app.post('/api/threads/:conversationId/archive', async (c) => {
+    const body = (await parseJsonBody(c, {})) as { archived?: boolean };
+    await platform.archiveThread(c.req.param('conversationId'), body.archived !== false);
+    return c.json({ ok: true });
+  });
+
+  /** Start a new context; the memory snapshot is refreshed in the same step (design §4.1). */
+  app.post('/api/threads/:conversationId/reset', async (c) => {
+    const body = (await parseJsonBody(c, {})) as { handoff?: string };
+    try {
+      await platform.resetThread(c.req.param('conversationId'), body.handoff);
+      return c.json({ ok: true });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+
+  app.post('/api/threads/:conversationId/refresh-memory', async (c) => {
+    await platform.refreshMemory(c.req.param('conversationId'));
+    return c.json({ ok: true });
+  });
+
+  /** A saved paste or attachment. Names are basenames; the directory is the bot's uploads folder. */
+  app.get('/api/bots/:id/uploads/:name', async (c) => {
+    const botId = c.req.param('id');
+    if (!platform.store.getBot(botId)) return c.json({ error: 'Bot 不存在' }, 404);
+    const name = c.req.param('name');
+    const file = resolveUpload(botId, name);
+    if (!file) return c.json({ error: '文件不存在' }, 404);
+    try {
+      const bytes = await fs.promises.readFile(file);
+      const contentType = uploadContentType(name);
+      // Images stay `inline` — an <img> pointing here must render. Everything else is a *download*: this endpoint has
+      // no authentication, so a browser must never decide on its own to render the body as a document (an `.svg` or
+      // `.html` served inline would be stored XSS on the app's own origin).
+      const isImage = contentType.startsWith('image/');
+      return new Response(bytes, {
+        headers: {
+          'Content-Type': contentType,
+          'Content-Disposition': isImage
+            ? `inline; filename="${encodeURIComponent(name)}"`
+            : `attachment; filename="${encodeURIComponent(name)}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'private, max-age=3600',
+        },
+      });
+    } catch (err: any) {
+      if (err?.code === 'ENOENT') {
+        return c.json({ error: '文件不存在' }, 404);
+      }
+      throw err;
+    }
+  });
+
+  /** Submit user input. Returns immediately: the answer arrives through `/api/events`. */
+  app.post('/api/bots/:id/messages', async (c) => {
+    const botId = c.req.param('id');
+    if (!platform.store.getBot(botId)) return c.json({ error: 'Bot 不存在' }, 404);
+    try {
+      const body = await readMessagePayload(c);
+      if (!body.text.trim() && body.files.length === 0) return c.json({ error: '请输入文字或添加文件' }, 400);
+      const result = await platform.sendUserMessage({
+        botId,
+        text: body.text,
+        mode: body.mode,
+        threadId: body.threadId,
+        files: body.files,
+      });
+      return c.json(result);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return c.json({ error: message }, error instanceof AttachmentError ? 400 : 500);
+    }
+  });
+
+  async function readMessagePayload(c: Context): Promise<{
+    text: string;
+    mode?: 'steer' | 'followUp' | 'interrupt';
+    threadId?: string;
+    files: IncomingFile[];
+  }> {
+    const type = c.req.header('content-type') ?? '';
+    if (type.includes('multipart/form-data')) {
+      const body = await c.req.parseBody({ all: true });
+      const text = typeof body.text === 'string' ? body.text : '';
+      const mode = body.mode === 'steer' || body.mode === 'followUp' || body.mode === 'interrupt' ? body.mode : undefined;
+      const threadId = typeof body.threadId === 'string' && body.threadId ? body.threadId : undefined;
+      const raw = body.file;
+      const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+      const files: IncomingFile[] = [];
+      for (const item of list) {
+        if (!(item instanceof File)) continue;
+        files.push({
+          name: item.name || 'file',
+          mime: item.type || '',
+          bytes: Buffer.from(await item.arrayBuffer()),
+        });
+      }
+      return { text, mode, threadId, files };
+    }
+    const body = (await parseJsonBody(c)) as { text?: string; mode?: 'steer' | 'followUp' | 'interrupt'; threadId?: string };
+    const mode = body.mode === 'steer' || body.mode === 'followUp' || body.mode === 'interrupt' ? body.mode : undefined;
+    return { text: body.text ?? '', mode, threadId: body.threadId, files: [] };
+  }
+}

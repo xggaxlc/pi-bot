@@ -25,8 +25,26 @@ const ctx: Context = BACKGROUND_CONTEXT;
 const TERMINAL_TASK_STATUSES: readonly BoardTask['status'][] = ['completed', 'failed', 'cancelled', 'timeout'];
 
 /**
+ * A harness task that must not keep a board row `running` (D131).
+ *
+ * `blocked` is the harness verdict after a failed migration. A v1 `app.assignment` that is still `sleeping`
+ * has not reached that verdict: resume does not migrate it until the timer is due, and the row would hold
+ * `countRunning` until then. `version` is absent on a test double that only stubs `{ id, state }`.
+ */
+function staleAssignment(task: { record: { kind?: string; version?: number }; state: { kind: string } }): boolean {
+  if (task.state.kind === 'blocked') return true;
+  return task.record.kind === 'app.assignment' && typeof task.record.version === 'number' && task.record.version < 2;
+}
+
+/** A subagent row whose harness task is gone, blocked, or still an old self-run definition (D131). */
+function staleSubagent(task: { record: { kind?: string }; state: { kind: string } }): boolean {
+  if (task.state.kind === 'blocked') return true;
+  return typeof task.record.kind === 'string' && task.record.kind.length > 0 && task.record.kind !== 'app.subagent_run';
+}
+
+/**
  * Everything one **board task** needs: dispatch it, steer it, cancel it, and keep the row honest about what the
- * harness is doing (D48, narrowed by D128).
+ * harness is doing (D48, narrowed by D131).
  *
  * Private subagents live here too (`spawnSubagent` / `cancelSubagent`) because they share the harness, but they
  * are not board rows and they are not published as `type: 'task'` events.
@@ -186,7 +204,7 @@ export class WorkService {
     try {
       const runtimeTaskId = await this.deps.harness().commit(async (tx) => {
         const id = await tx.createTask(this.deps.assignmentTask(), assignmentInput, {
-          // Background on purpose: aborting the delegator's dm must not kill the work order (D128).
+          // Background on purpose: aborting the delegator's dm must not kill the work order (D131).
           ownership: { kind: 'conversation' },
           conversationId: conversationIdOf(fromConversationId),
           background: true,
@@ -243,7 +261,7 @@ export class WorkService {
     if (task.status === 'completed' || task.status === 'cancelled' || task.status === 'failed' || task.status === 'timeout') {
       return { ok: false, message: `任务 #${task.id} 已结束（${task.status}），如需继续请新建任务。` };
     }
-    // The work-order session is the bot's own working context for this task (D128). Steering it is not
+    // The work-order session is the bot's own working context for this task (D131). Steering it is not
     // reaching into a private subagent — those are a different table and have no address.
     const execConversation = task.taskConversationId;
     if (!execConversation) {
@@ -364,7 +382,14 @@ export class WorkService {
     if (next) this.deps.events.publish({ type: 'task', data: next });
   }
 
-  async cancelTask(input: { taskId: string; reason: string; fromBotId: string }): Promise<{ ok: boolean; message: string }> {
+  async cancelTask(
+    input: { taskId: string; reason: string; fromBotId: string },
+    seen: Set<string> = new Set(),
+  ): Promise<{ ok: boolean; message: string }> {
+    if (seen.has(input.taskId)) {
+      return { ok: true, message: `任务 #${input.taskId} 已在本次取消里处理。` };
+    }
+    seen.add(input.taskId);
     const task = this.deps.db.getTask(input.taskId);
     if (!task) return { ok: false, message: `没有任务 ${input.taskId}` };
     if (task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled' || task.status === 'timeout') {
@@ -373,6 +398,7 @@ export class WorkService {
     if (!task.runtimeTaskId) {
       this.deps.db.upsertTask({ ...task, status: 'cancelled', progress: '已取消（未启动）', updatedAt: Date.now(), completedAt: Date.now() });
       this.deps.events.publish({ type: 'task', data: this.deps.db.getTask(task.id)! });
+      await this.cancelOwnedWork(task, input.reason, seen);
       return { ok: true, message: `任务 #${task.id} 已在排队阶段取消。` };
     }
 
@@ -408,6 +434,9 @@ export class WorkService {
       completedAt: Date.now(),
     });
     this.deps.events.publish({ type: 'task', data: this.deps.db.getTask(task.id)! });
+    // `background: true` does not stop child work orders or subagents. Do it here, after this row is terminal,
+    // so a child that reports in the meantime sees a cancelled parent and drops its follow-up.
+    await this.cancelOwnedWork(task, input.reason, seen);
     if (handoff === 'aborted') {
       return { ok: true, message: `任务 #${task.id} 已取消，排队中的派发已撤回（不会再被执行）。` };
     }
@@ -415,6 +444,41 @@ export class WorkService {
       return { ok: true, message: `任务 #${task.id} 已取消，工单会话已中止（不会再产生产出）。` };
     }
     return { ok: true, message: `任务 #${task.id} 已中止。` };
+  }
+
+  /**
+   * Stop work that belongs to this task's own work-order session (D131).
+   *
+   * Ownership is `background: true`, so aborting this harness task leaves child assignments and subagents
+   * running. Match children by that session id. When `taskConversationId` is missing or is the executor dm
+   * (a historical row), there is no private session to sweep — cancelling every dispatch from the dm would
+   * stop unrelated work.
+   */
+  private async cancelOwnedWork(task: BoardTask, reason: string, seen: Set<string>): Promise<void> {
+    const session = task.taskConversationId;
+    if (!session || session === task.conversationId) return;
+    const why = reason.trim() || '父工单已取消';
+    const children = this.deps.db
+      .listTasks({ status: ['queued', 'running'], limit: 500 })
+      .filter((row) => row.fromConversationId === session && row.id !== task.id);
+    for (const child of children) {
+      try {
+        await this.cancelTask({ taskId: child.id, reason: why, fromBotId: child.fromBotId }, seen);
+      } catch (error) {
+        log.warn(`cancelling child task ${child.id} of ${task.id} failed`, error);
+      }
+    }
+    for (const run of this.deps.db.listSubagents({
+      parentConversationId: session,
+      status: ['queued', 'running'],
+      limit: 200,
+    })) {
+      try {
+        await this.cancelSubagent({ runId: run.id, reason: why });
+      } catch (error) {
+        log.warn(`cancelling subagent ${run.id} of task ${task.id} failed`, error);
+      }
+    }
   }
 
   updateTaskProgress(taskId: string, progress: string): void {
@@ -517,7 +581,7 @@ export class WorkService {
   }
 
   /**
-   * Open a private subagent of the bot speaking in `conversationId` (D128).
+   * Open a private subagent of the bot speaking in `conversationId` (D131).
    *
    * Allowed from a dm and from a work-order session. Refused from a subagent session (`sa…`) and from a cron
    * worker (`sched:`): a subagent must not fan out further, and a cron worker has no parent window to report to.
@@ -730,14 +794,9 @@ export class WorkService {
     if (!this.deps.harness()) return result;
     try {
       const inspection = await this.deps.harness().inspect(ctx);
-      // A v1 assignment whose checkpoint is `awaiting` cannot migrate (D128): the harness leaves it `blocked`.
-      // That row would otherwise stay `running` and hold the concurrency quota. Treat blocked tasks as dead.
-      const blocked = new Set(
-        inspection.tasks.filter((task) => task.state.kind === 'blocked').map((task) => String(task.record.id)),
-      );
-      const live = new Set(
-        inspection.tasks.filter((task) => task.state.kind !== 'blocked').map((task) => String(task.record.id)),
-      );
+      // v1 has no migrate(). `blocked` is the verdict after the harness tries; a `sleeping` v1 task has not
+      // been tried yet (resume waits for the timer) and would otherwise stay `running` and hold the quota.
+      const inspected = new Map(inspection.tasks.map((task) => [String(task.record.id), task]));
       for (const row of this.deps.db.listTasks({ status: ['queued', 'running'], limit: 500 })) {
         if (!this.deps.store.getBot(row.toBotId)) {
           const next = this.deps.db.upsertTask({
@@ -764,8 +823,9 @@ export class WorkService {
           result.skipped += 1;
           continue;
         }
-        if (live.has(row.runtimeTaskId)) continue;
-        const reason = blocked.has(row.runtimeTaskId)
+        const found = inspected.get(row.runtimeTaskId);
+        if (found && !staleAssignment(found)) continue;
+        const reason = found
           ? '启动对账：任务定义已升级，旧的挂起状态无法继续'
           : '启动对账：任务在运行时侧已不存在';
         this.deps.db.upsertTask({
@@ -778,11 +838,11 @@ export class WorkService {
         });
         result.failed += 1;
         log.warn(`reconciled board task ${row.id}: ${reason}`);
-        if (blocked.has(row.runtimeTaskId)) {
+        if (found) {
           try {
             await this.deps.harness().abortTask(Number(row.runtimeTaskId) as TaskId, ctx);
           } catch (error) {
-            log.warn(`aborting the blocked harness task of ${row.id} failed`, error);
+            log.warn(`aborting the stale harness task of ${row.id} failed`, error);
           }
         }
       }
@@ -791,6 +851,54 @@ export class WorkService {
       }
     } catch (error) {
       log.warn('board reconciliation failed', error);
+    }
+    return result;
+  }
+
+  /**
+   * Same startup pass for `subagent_runs` (D131). A row left `running` after the harness task is gone keeps
+   * occupying `countRunningSubagents` until someone cancels it by hand. Rows with no runtime id are skipped:
+   * spawn writes the row before `createTask` returns, and a restart cannot tell that window from a dispatch.
+   */
+  async reconcileSubagentRuns(): Promise<{ failed: number; skipped: number }> {
+    const result = { failed: 0, skipped: 0 };
+    if (!this.deps.harness()) return result;
+    try {
+      const inspection = await this.deps.harness().inspect(ctx);
+      const inspected = new Map(inspection.tasks.map((task) => [String(task.record.id), task]));
+      for (const run of this.deps.db.listSubagents({ status: ['queued', 'running'], limit: 500 })) {
+        if (!run.runtimeTaskId) {
+          result.skipped += 1;
+          continue;
+        }
+        const found = inspected.get(run.runtimeTaskId);
+        if (found && !staleSubagent(found)) continue;
+        const reason = found
+          ? '启动对账：分身在运行时侧已无法继续'
+          : '启动对账：分身在运行时侧已不存在';
+        this.deps.db.upsertSubagent({
+          ...run,
+          status: 'failed',
+          progress: '失败（启动对账）',
+          error: reason,
+          updatedAt: Date.now(),
+          completedAt: Date.now(),
+        });
+        result.failed += 1;
+        log.warn(`reconciled subagent ${run.id}: ${reason}`);
+        if (found) {
+          try {
+            await this.deps.harness().abortTask(Number(run.runtimeTaskId) as TaskId, ctx);
+          } catch (error) {
+            log.warn(`aborting the stale harness task of subagent ${run.id} failed`, error);
+          }
+        }
+      }
+      if (result.skipped > 0) {
+        log.warn(`${result.skipped} non-terminal subagent row(s) have no runtime task id; left untouched`);
+      }
+    } catch (error) {
+      log.warn('subagent reconciliation failed', error);
     }
     return result;
   }

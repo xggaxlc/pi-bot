@@ -130,10 +130,10 @@ export class ThreadService {
     private readonly clampThinkingLevel: (ref: ModelRef | string | undefined, level: ThinkingLevel) => ThinkingLevel,
     /**
      * Conversation ids some board row, subagent run, or cron worker still points at. A `kind: 'task'` thread in
-     * that set is live work, not legacy junk (D128).
+     * that set is live work, not legacy junk (D131).
      */
     private readonly referencedTaskConversations: () => Set<string>,
-    /** Recent work-order digest for a bot's dm prompt (D128). Empty when the caller has nothing to inject. */
+    /** Recent work-order digest for a bot's dm prompt (D131). Empty when the caller has nothing to inject. */
     private readonly recentWorkDigest: (botId: string) => string = () => '',
   ) {}
 
@@ -510,7 +510,7 @@ export class ThreadService {
    * Hide the **unreferenced** legacy task-owned threads plus everything archived: M1 moved work into each bot's dm,
    * so an old `kind: 'task'` thread is dead weight in every list and picker.
    *
-   * A task thread a board row, a subagent run, or a cron worker still points at is not legacy (D128). Archiving
+   * A task thread a board row, a subagent run, or a cron worker still points at is not legacy (D131). Archiving
    * those would break the work on the first restart — the index entry is what `botIdOf()` and the detail view
    * resolve through.
    *

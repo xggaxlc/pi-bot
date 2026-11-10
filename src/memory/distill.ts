@@ -632,7 +632,7 @@ async function readRecentDmEntriesAscending(conversation: Conversation, ctx: Con
 }
 
 /**
- * Gather the entries this work order actually produced (D128).
+ * Gather the entries this work order actually produced (D131).
  *
  * A dedicated work-order session is read whole. A historical row whose session id is still the executor dm
  * is read as that dm's task interval, so unrelated chat stays out. Conversations the harness task owns, and

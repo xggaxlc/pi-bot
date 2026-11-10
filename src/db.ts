@@ -149,7 +149,7 @@ export class BotDb {
   }
 
   /**
-   * v2 collaboration schema (D128).
+   * v2 collaboration schema (D131).
    *
    * A fresh database is born with `task_conversation_id` and `subagent_runs`. An older one still has the
    * half-move columns (`worker_conversation_id`, the announcement pair, the round counter). Those are copied once
@@ -371,7 +371,7 @@ export class BotDb {
   }
 
   /**
-   * The last few work orders this bot executed, as a prompt digest (D128). One line each, conclusion clipped,
+   * The last few work orders this bot executed, as a prompt digest (D131). One line each, conclusion clipped,
    * so a dm can answer "what did you just do" without dragging the work-order session into its context.
    */
   recentWorkDigest(botId: string, limit = 5): string {

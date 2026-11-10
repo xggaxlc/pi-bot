@@ -4,7 +4,7 @@ import type { ThreadEntry } from '../types';
  * What a `bot-message` row actually *is*, decided from structured fields only (D123).
  *
  * - `worker-round` — a historical self-addressed wake-up「后台回合结束」. Old transcripts still carry it.
- * - `subagent-done` — a private subagent posting its result back to the parent (D128). Also self-addressed.
+ * - `subagent-done` — a private subagent posting its result back to the parent (D131). Also self-addressed.
  * - `task-reply` — the executor's result coming back (`direction: 'reply'` + task id).
  * - `chat` — an ordinary bot-to-bot message.
  *

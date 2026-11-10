@@ -13,7 +13,7 @@ import type { ThreadEntry } from '../types';
 
 /** Where the console's conversation comes from. */
 export type ExecutionSource =
-  /** The work-order session (`taskConversationId`, D128), or a private subagent's own session. */
+  /** The work-order session (`taskConversationId`, D131), or a private subagent's own session. */
   | 'task-session'
   /**
    * The executor's own dm (`conversationId`). A historical row, or a session that has not been created yet and

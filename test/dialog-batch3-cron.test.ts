@@ -318,7 +318,7 @@ test('cron worker 调 assign_task：派得出去、深度按看板链算、回�
     );
     assert.equal(rows.filter((row) => row.title === 'BATCH3 孙任务').length, 0, 'depth 2 > maxDepth 1 must not create a row');
 
-    // --- the refusal is in the work-order session, not the executor dm (D128)
+    // --- the refusal is in the work-order session, not the executor dm (D131)
     const childDm = String((await platform.ensureDmThread(child.id)).id);
     const sessionId = platform.db.getTask(childRow.id)!.taskConversationId!;
     assert.ok(sessionId, 'assign_task opens a work-order session');

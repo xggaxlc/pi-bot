@@ -116,7 +116,7 @@ export interface ThreadEntry {
    * `app.bot-message` only: a platform notice rather than a message between two bots.
    *
    * `'worker-round'` = a historical 「后台回合结束」 wake-up. `'subagent-done'` = a private subagent posting its
-   * result back to the parent (D128). Classify on this field, never on the text prefix (D123).
+   * result back to the parent (D131). Classify on this field, never on the text prefix (D123).
    */
   notice?: 'worker-round' | 'subagent-done';
   /** How a worker-round or a subagent run ended. */

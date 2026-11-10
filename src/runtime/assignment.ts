@@ -61,7 +61,7 @@ export interface AssignmentResult {
 }
 
 /**
- * One assigned work order, durable from creation to report (D128).
+ * One assigned work order, durable from creation to report (D131).
  *
  * `open`   creates the work-order session (owned by this harness task) and writes a display-only card into
  *          the executor's dm. The dm is never the place the model runs.

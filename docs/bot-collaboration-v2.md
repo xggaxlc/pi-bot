@@ -1,14 +1,17 @@
 # Bot 协作与子 Agent 架构演进方案（v2：三层正交隔离）
 
-> **状态**：已在分支 `feat/bot-collaboration-v2-rfc` 按本方案实现（D128，2026-11-10），待合并。合并前，`master` 与生产仍以 PRD 为准。
+> **状态**：已在分支 `feat/bot-collaboration-v2-rfc` 按本方案实现（D131，2026-11-10），待合并。合并前，`master` 与生产仍以 PRD 为准。
 > **提出日期**：2026-11-10
-> **实施收口**（相对下文原文，以 D128 为准）：
+> **上线须知**（写入发布说明和操作步骤）：
+> 1. 升级时还在跑的工单全部标失败，不续跑。日志是「启动对账：任务定义已升级，旧的挂起状态无法继续」（harness 可能先报 `Task app.assignment version 2 has no migration from 1`）。这是有意的：v1 的挂起无法迁移。不要当成平台故障，需要的工单重新派发。
+> 2. 升级前备份 `bot.db` 和 `runtime.db`。迁移会丢掉旧列里的值。回滚后旧代码能把列建回来，值回不来。
+> **实施收口**（相对下文原文，以 D131 为准）：
 > - `transcriptForTask` 仍留在 `Platform`，读工单会话的当前话题，不搬进 `ThreadQuery`。
 > - 第一轮 submission 落地后有一个有界的 `drain` 相，等 steer / followUp 排空再 `report`，不回到 `run`。
 > - `app.assignment` 升到 version 2，不写 `migrate()`。在途的 v1 由对账标失败。
 > - 定时任务的执行会话和 `scheduled_task_runs.worker_conversation_id` 不在本次范围。
 > **关联文档**：
-> - 协作的现行事实来源是本文 + [`docs/DECISIONS.md`](DECISIONS.md) D128。本文取代 [`docs/prd-bot-messaging.md`](prd-bot-messaging.md) 的 §7 / §8 / §14.4 / §14.4.1。PRD 其余章节仍有效。
+> - 协作的现行事实来源是本文 + [`docs/DECISIONS.md`](DECISIONS.md) D131。本文取代 [`docs/prd-bot-messaging.md`](prd-bot-messaging.md) 的 §7 / §8 / §14.4 / §14.4.1。PRD 其余章节仍有效。
 > - 架构演进背景：[`docs/architecture-roadmap.md`](architecture-roadmap.md)（P1「执行离开前台」的深化与收口）、[`docs/architecture-v0.1-review.md`](architecture-v0.1-review.md)
 > - 历史决策脉络：[`docs/DECISIONS.md`](DECISIONS.md)（D53–D60、D66、D111–D114、D117–D121、D123、D125）
 

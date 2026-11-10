@@ -706,7 +706,7 @@
 
 ## D54 · Bot 自主判断是否转后台（`continue_in_background`，2026-11-07）
 
-> ⚠️ 已被 2026-11-10 D128 取代：`assign_task` 在 open 一律建工单会话，不再由执行方用 `continue_in_background` 决定是否转后台。下面保留原文。
+> ⚠️ 已被 2026-11-10 D131 取代：`assign_task` 在 open 一律建工单会话，不再由执行方用 `continue_in_background` 决定是否转后台。下面保留原文。
 
 ### 一句话
 任务仍从执行方的 DM 起跑；**执行方自己判断**"这段会不会挡住对话"，会挡就调 `continue_in_background` 把剩余的活搬进一条**属于这个任务**的空会话（worker），立刻返回、一句话收尾；**A 只有等 B 宣布完成才收到回执**，在此之前 assignment 任务一直活着（挂起），看板一直是 `running`。
@@ -969,7 +969,7 @@ PM 改方向时，DEV 可能正卡在一个长工具轮里。`message_task` **�
 
 ## D58 · 红线：谁的 worker 只能由谁控制（2026-11-07）
 
-> ⚠️ 已被 2026-11-10 D128 取代：`message_task` 直达工单会话（`taskConversationId`）。私有分身（`spawn_subagent`）仍只有父会话能取消，外部 Bot 没有入口。下面保留原文。
+> ⚠️ 已被 2026-11-10 D131 取代：`message_task` 直达工单会话（`taskConversationId`）。私有分身（`spawn_subagent`）仍只有父会话能取消，外部 Bot 没有入口。下面保留原文。
 
 > 用户定的一条硬约束。**PM 不能跨 Bot 指挥其他 Bot 自己的 subagent。**
 
@@ -1363,7 +1363,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 ## D71 · 2026-11-07 · Bot 主对话（DM）原生支持自建后台子 Agent（continue_in_background）
 
-> ⚠️ 已被 2026-11-10 D128 取代：主对话的后台脱身改为 `spawn_subagent`（`subagent_runs`，不是看板行，也不是 `app.self_run`）。下面保留原文。
+> ⚠️ 已被 2026-11-10 D131 取代：主对话的后台脱身改为 `spawn_subagent`（`subagent_runs`，不是看板行，也不是 `app.self_run`）。下面保留原文。
 
 ### 背景
 此前 `continue_in_background`（D54）仅被设计用于响应跨 Bot 派活（`assign_task`）的执行会话中（即存在 `driverTask`），若用户在任何 Bot 的主对话（DM）里直接要求复杂工程任务，Bot 调用 `continue_in_background` 会被拦截报错「当前这段对话没有正在执行的任务，不能转后台」。用户不得不手动先向一个 Bot 发消息让其通过 `assign_task` 派给另一个 Bot，或者 Bot 假装给同伴派活才能转后台。
@@ -2050,7 +2050,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 ### D111. 任务执行弹窗按 worker 视角展示：Spec = worker 实际收到的首条指令，不再回落读取执行方 dm
 
-> ⚠️ 字段与读法已被 2026-11-10 D128 更新：`workerConversationId` 改为 `taskConversationId`；弹窗读整段工单会话，不再做 DM 区间扫描。展示口径（弹窗看执行会话、首条指令当 Spec）仍在。下面保留原文。
+> ⚠️ 字段与读法已被 2026-11-10 D131 更新：`workerConversationId` 改为 `taskConversationId`；弹窗读整段工单会话，不再做 DM 区间扫描。展示口径（弹窗看执行会话、首条指令当 Spec）仍在。下面保留原文。
 
 - **背景**：`BotHandoffDialog` 把任务行的 `spec`（上级 Bot 的原始工单）当成 worker 的执行目标，同时用文本完全相等（`entry.text.trim() === spec`）去重首条指令。执行方派活前几乎总会重写 spec，所以这个相等判断永不命中：worker 实际收到的首条指令（任务 `#tmw8n5wxtq3x` 的 2038 字）被渲染成「中途追加」，而上游那份原始工单（1377 字）占了 Spec 卡片 —— 看起来像「派了一次又追加一次」，且把更上一级的需求泄漏进子 Agent 的执行窗口。
 - **决定**：
@@ -2067,7 +2067,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 ### D112. 后台轮次号原子领取 + `worker-done` 回执按 submission 审计补发
 
-> ⚠️ 已被 2026-11-10 D128 取代：没有后台轮次、没有 `claimWorkerRound`、没有 `worker-done` 补发。一个工单只有一个工单会话，回合结束即交付。下面保留原文。
+> ⚠️ 已被 2026-11-10 D131 取代：没有后台轮次、没有 `claimWorkerRound`、没有 `worker-done` 补发。一个工单只有一个工单会话，回合结束即交付。下面保留原文。
 
 - **背景**：同一助手消息里并行两次 `continue_in_background` 会永久丢一条回执。链路：`round = workerRounds() + 1` 是「先读后写」，两次都读到 0 → 都算第 1 轮；`createTaskWorkerConversation` 的防重放扫描（`scanConversations({ownerTaskId}, 1)`）在对方建会话前各扫一次 → 建出**两个** worker 会话；两次 request id 都是 `worker:<task>:1`（幂等键按会话，两个会话各自收下，互不阻挡）；后一次 `attachTaskWorker` 把看板的 `worker_conversation_id` 覆盖成后一个，`worker_round_submission` 也只记后一个。而 `assignment` 的 `awaiting` 每 15 秒（`ANNOUNCE_POLL_MS`）**只盯这一格**，先建的那个 worker 终态后永远没有 `workerdone:<会话>:<submission>` 事件，启动方会话一直「进行中」。
 - **实证**（生产库只读）：任务 `tmw8nxrrl5vb` 的 A 角会话 10367 / submission 10384（12:02:56 done）在全库没有 `workerdone:10367:10384`，B 角 10375/10387 有；任务 `tmw8p7l7gbx5` 同型再现（12868/12885 无，12876/12888 有）。
@@ -2104,7 +2104,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 ### D114. `message_worker` / `cancel_worker` 可指定 worker：多 worker 不指定就拒绝并列出候选，id 优先、序号兜底
 
-> ⚠️ 已被 2026-11-10 D128 取代：`message_worker` / `cancel_worker` 已删除。一个工单一个会话，补话走 `message_task`。下面保留原文。
+> ⚠️ 已被 2026-11-10 D131 取代：`message_worker` / `cancel_worker` 已删除。一个工单一个会话，补话走 `message_task`。下面保留原文。
 
 - **背景**：并行双审是用户的真实用法（同一轮里两次 `continue_in_background`）。D112 修好了轮次号与回执补发，两个 worker 都能收到完成回执；但 `attachTaskWorker` 把 `worker_conversation_id` **覆盖**成后建的那个，`message_worker` / `cancel_worker` 又只认这个单指针。结果双审时补话和叫停**全部落到后建的那个 worker**：用户以为纠正了 A，实际改的是 B，A 继续按错的方向跑完。
 - **决定**：
@@ -2160,7 +2160,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **已知取舍**：配额是**全局**的，单个 Bot 仍可能吃掉全部额度（没有 per-bot 配额，那是另一个维度的策略）；GC 与"正在下载该文件"的请求天然会竞争（unlink 后正在传输的句柄在 Linux 上仍可完成，下一次请求 404）；tombstone 过滤是进程内缓存，冷启动后"同一文件被多条 entry 引用 + 只翻老分页"这一组合会短暂显示（见 D115 已知取舍）。
 ### D117. `continue_in_background` 的任务身份不再看会话号
 
-> ⚠️ 已被 2026-11-10 D128 取代：工单不再在共享 DM 里执行，身份就是 `taskConversationId`，不靠会话号反查 `continue_in_background`。下面保留原文。
+> ⚠️ 已被 2026-11-10 D131 取代：工单不再在共享 DM 里执行，身份就是 `taskConversationId`，不靠会话号反查 `continue_in_background`。下面保留原文。
 
 - **日期**：2026-11-09
 - **背景**：同一个 Bot 的多张看板任务 `conversation_id` 都是它的 DM。`WorkService.taskDriver` 是 `Map<conversationId, boardTaskId>` 单槽：后一个 assignment 的 `markTaskDriver` 覆盖前一个，前一个 run 里的 `continue_in_background` 读到别人的 id，worker 和 `worker_round_submission` 写到别人的行，原任务的 `awaiting` 等不到自己的 worker（一直 running）。覆盖发生之后，前一个任务 `finally` 里的 `clearTaskDriver` 因为「只清自己登记的那个」清不掉错误登记。登记被清掉或指空、而这一轮其实还在某个已经终态的 assignment 里时，`driverTask()` 对终态返回 undefined，工具走进 `startDmSelfRun`，凭空插入一行 `worker_rounds = 0` 的新任务。上游看着回执里的错误 id 还会取消别人的任务（人因，不改 cancel 权限）。
@@ -2225,7 +2225,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 ### D120. 后台轮次回执的归属只有一个来源：那条轮次真正所在的 worker 会话
 
-> ⚠️ 已被 2026-11-10 D128 取代：没有 `worker-done` 回执，也就没有「轮次归属哪个 worker 会话」这个问题。下面保留原文。
+> ⚠️ 已被 2026-11-10 D131 取代：没有 `worker-done` 回执，也就没有「轮次归属哪个 worker 会话」这个问题。下面保留原文。
 
 - **日期**：2026-11-09
 - **背景**：真实进程夹具（`worker-replacement-rounds`，三轮、`fresh: true` 换过一次 worker）抓到 4 条回执：`workerdone:28:37`、`workerdone:49:58`、`workerdone:28:65`、`workerdone:49:65`。第三轮的 submission 65 属于会话 49，正确回执 `49:65` 有，但**同一轮**又冒出一条 `28:65`（旧会话），于是这一轮被唤醒两次，其中一次的 id 指向一个从没跑过这轮的 worker。根因：`awaiting` 的 checkpoint 在 park 时冻结了 `workerConversationId`（`assignment.ts` 的 `sleepUntil`），上报时却配的是「行上当前轮次」（`worker_round_submission`），幂等键 `workerdone:<会话>:<submission>` 里那个会话来自冻结值；补发路径按 owner 边枚举、用的是轮次自己的会话 —— 两套来源，同一轮两个键。
@@ -2323,7 +2323,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 ### D125. 人类操作者的追加指示进 worker 会话，Bot 的 `message_task` 仍进 dm：显式 `audience` 参数，默认 `bot`
 
-> ⚠️ 已被 2026-11-10 D128 取代：`audience` 参数删除。人与 Bot 的追加都进工单会话；`pending_change` 收成单 token。下面保留原文。
+> ⚠️ 已被 2026-11-10 D131 取代：`audience` 参数删除。人与 Bot 的追加都进工单会话；`pending_change` 收成单 token。下面保留原文。
 
 - **日期**：2026-11-09
 - **现象**：在「任务执行」弹窗里追加指示，输入落在执行方的 **dm**（`task.conversationId`）。可弹窗渲染的是 **worker 会话**（`resolveExecutionTarget` 有 `workerConversationId` 就读它，D111 修订）。于是操作者对着 worker 的实时输出打字，消息却写进了它看不见的 dm：弹窗里刷不出同一条，worker 的下一轮也读不到，得靠执行方自己 `message_worker` 转达——而那条转达是否发生、什么时候发生，操作者无从知道。
@@ -2384,24 +2384,96 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **回滚**：revert 对应 PR。无数据、无配置、无迁移。Step 2 可以单独 revert（Step 1 不碰附件墓碑那条顺序，留着不影响）。
 - **遗留**：`transcriptForTask` 仍要等 P1；P1 把它改成读 worker 的 `entries()` 时改的是 `platform.ts`（它留在那里），不会出现「搬两次」。
 
-> ⚠️ 本条「等 P1 再改 `transcriptForTask`」已被 2026-11-10 D128 收口：它仍留在 `Platform`，但改成读工单会话的当前话题，不再做 DM 区间扫描，也没有搬进 `ThreadQuery`。
+> ⚠️ 本条「等 P1 再改 `transcriptForTask`」已被 2026-11-10 D131 收口：它仍留在 `Platform`，但改成读工单会话的当前话题，不再做 DM 区间扫描，也没有搬进 `ThreadQuery`。
 
-### D128. 协作三层正交隔离：传话、工单会话、私有分身
+### D128. 压缩进行中发消息不再隐藏压缩提示：「选哪条 + 说什么」抽成纯函数，running 期间照旧显示后台压缩
+
+- **日期**：2026-11-10
+- **现象**（用户报）：长会话里后台压缩还在 summarize 时发下一条消息，聊天区底部那条「上下文达到阈值，正在压缩…」当场消失，看起来像是「发消息把压缩打断了」。
+- **真实结论：压缩没被打断，只是显示层在 `running` 期间把它藏了。** QA 根因报告（`/home/ubuntu/compress-probe-report.md` §2.2）用「真进程 + 被挂住的 summarize 请求」取了四份快照：用户发消息的那一刻，`platform.liveState()` 与 durable `pi.live` 里 `compactions` **都还在**、压缩任务仍 `running`、`compactionFailure` 全程 `null`，压缩最后跑完并落下摘要 entry（`id=27 head=17`）；run 一结束提示自己就回来了。消失只发生在一行上：`ChatMessageList.tsx` 的 `compactions.find(i => i.blocking === true) ?? (liveState?.running ? undefined : compactions[0])` —— `running` 时非阻塞压缩被丢成 `undefined`，`:850` 的渲染门随之不渲染。
+- **决定 1：去掉 `running` 门，并把「选哪条 + 说什么」抽成纯函数 `web/src/lib/compactionHint.ts`**（`pickCompactionHint(live)` / `compactionHintText(hint, { failed, running })`，先例是 D126 的 `web/src/lib/updateBadge.ts`）。选取规则变成 **`blocking` 优先，否则 `compactions[0]`（不再看 `running`）**。入参用结构化最小接口（`trigger` / `blocking` / `running` / `compactions`），**不 import 服务端 `src/runtime/live-view.ts` 的类型**，于是根级 `test/compaction-hint.test.ts` 能直接 `import '../web/src/lib/compactionHint.js'` 跑断言（`web/package.json` 没有 test script，不引 vitest）。组件只剩「调用 + 渲染」，规则只有一处定义。
+- **决定 2：文案只多一句（非阻塞 + `running`），其余按 `trigger` 且与 `origin/master` 逐字一致，失败路径文案一字不改。**
+
+  | 场景 | 文案 |
+  |---|---|
+  | `failed`（`compactionFailure != null`，压缩在重试） | `压缩失败，正在重试…`（沿用） |
+  | 非阻塞 + `running` | `后台正在压缩上下文（不影响本轮回复）…`（**唯一新增**） |
+  | `threshold`（含 idle 非阻塞） | `上下文达到阈值，正在压缩…`（沿用） |
+  | `overflow`（含 idle 非阻塞） | `上下文溢出，正在压缩…`（沿用） |
+  | 其它（含 idle 非阻塞） | `正在压缩上下文…`（沿用） |
+
+  「不影响本轮回复」是这次唯一新增的用户可见信息：没有它，run 在飞时多出一条压缩提示会被读成「回复卡住了」。除这一句外，文案**不看 `blocking`**（公开行为与 `origin/master` 一致）。**验收后校正**：初版曾把 idle + 非阻塞统一成「正在压缩上下文…」（丢了 trigger 细节），已在同一个 PR 里回退，只保留 running + 非阻塞 这一句新增。
+- **决定 3：运行气泡的门跟着按 `blocking` 收窄（`!compaction` → `!blockingCompaction`）。** 原代码 `liveState.running && !compaction` 的意思是「有压缩就不画那个空气泡」——对阻塞压缩是对的（run 真的在等压缩，什么都不在生成），对后台压缩就错了（run 正在生成）。不收窄这一处，「压缩提示回来了、『正在生成回复…』却没了」，用户看到的仍是「发消息后界面少了一条东西」。只改判断条件，气泡本身的结构/头像/位置/文案不动。**副带效果（验收时发现，明确保留）**：`compactionFailure` 非空 + running + 非阻塞压缩时，`origin/master` 连「压缩失败，正在重试…」都一起藏了（旧门 `!compaction` 在 running 下同样为假），本改动后这条失败提示会显示出来。文案一字未改，属于同一类「`running` 期间不该藏」，因此保留并在此记明。
+- **决定 4：中止层（报告 §5 B）不修。** 三条理由：① `platform.ts` 只在 `live.running === true` 时调 `conversation.abort()`，而 `abortConversation` 只按 `background` 过滤、**没有 kind 过滤**，pi-bot 侧没有能力「中止一切但放过压缩」（上游不给 `skipKinds` 就只能靠猜）；② 现状已经满足「中止 ≠ 失败」：压缩自己的 abort handler 单 commit 删状态 + 置 `terminal/aborted`（`compaction.js:181-188`），只有 `faulted`/`orphaned` 才写 `compactionFailure`（`live.js:212-218`），实测 7 个场景里 abort 后 `compactionFailure` 恒为 `null`；③ 用户能触达的中止只影响「跟着 run 一起停的阻塞压缩」（本来就该跟着停）和 durable 独有的 `manual` 压缩（pi-bot **没有手动压缩入口**：`grep -rn "\.compact(" src/` 与对 `node_modules/@earendil-works/pi-durable/dist` 的同类检索都 0 命中，压缩只由 durable 内部触达）。**将来若加「手动压缩」入口、或上游给 `abortConversation` 加 kind 过滤，这条要重新评估。**
+- **验证**：
+  - 纯函数单测 `test/compaction-hint.test.ts` 16 例：`running` + 非阻塞 → 返回该压缩（**修复前跑出红：`actual: undefined, expected: {trigger:'threshold',blocking:false}`**）；`blocking` 优先（含「数组里同时有阻塞与非阻塞」）；idle 非阻塞照旧；空数组 / `undefined` / `null` → `undefined`；文案表（含「idle 非阻塞只按 trigger：threshold/overflow 文案逐字对齐 `origin/master`」与「idle 不含『后台』、`{}` 与 `running:false` 等价」）+「失败压过一切」；源码接线断言（`ChatMessageList.tsx` 里不再有 `liveState?.running ? undefined : compactions[0]`，且确实调用了两个纯函数、`failed` 传进去了）。
+  - 全量 `npm test`：基线 678 pass → 改后 694 pass（+16）。
+  - 真浏览器（jp-arm `/usr/bin/google-chrome` headless + CDP，`Fetch.fulfillRequest` 在 Response 阶段改写 `/api/threads/<cid>` 的 live payload、`Network.setBlockedURLs(['*/api/events*'])` 断掉真实 SSE）：① `running:true` + 非阻塞压缩 → 「后台正在压缩上下文（不影响本轮回复）…」与「正在生成回复…」**同屏**（几何：两条上下堆叠、16px 间距、不重叠、都在滚动区内，提示条文本未 truncate）；② `running:true` + `blocking:true` → 只有「上下文达到阈值，正在压缩…」，运行气泡照旧不画（行为与修复前一致）；③ `running:false` + 非阻塞 `threshold` → 只出现「上下文达到阈值，正在压缩…」（**不出**「后台…」、**不出**「正在生成回复…」）—— 钉住 idle 文案与 `origin/master` 一致。截图 `/home/ubuntu/compress-hint-shots/1-running-background-compaction.png`、`.../2-blocking-compaction.png`、`.../4-idle-background-compaction.png`（另有一张 430px 窄屏 `3-narrow-430px-running-background.png`：文案仍未截断）。
+  - 门禁：`npm run typecheck`、`cd web && npx tsc --noEmit`、`npm test`、`cd web && npx vite build --outDir /tmp/pi-bot-web-compress-hint --emptyOutDir`。
+- **没做的一条（TODO）**：报告 §6(2)「中止 ≠ 失败」的回归测试（`test/compaction-abort.test.ts` + 挂住 summarize 的 scripted provider）。复用 `test/fixtures/dialog-race-child.mts` 不便宜：那个 644 行的夹具按「请求里的第一条 user 消息」路由回复、没有压缩分流，而新场景还需要配 compaction 策略、把上下文撑过阈值、单独挂住 summarize，再分 4 个场景（后台压缩 + abort / 阻塞压缩 + abort / manual + abort / manual 无 run + abort）才能钉住 §3 的结论。评估超过 1 小时，本次只记录 TODO：**这些结论目前只有 QA 报告里的实测快照作证，没有回归测试**；等有人动 abort 层或 durable 的 summarize 生命周期时补。
+- **回滚**：revert 本 PR 即可（纯前端 + 测试 + 本文件，无数据、无迁移、无接口变化）。回滚后回到「running 期间隐藏非阻塞压缩提示」，压缩本身的行为不受任何影响（本次没有改后端）。
+
+### D129. `server.ts` 按路由域拆成 `src/routes/*.ts`：每模块只注册路由，共享工具进 `http.ts`，`export { app, platform }` 不动
+
+- **日期**：2026-11-10
+- **背景**：`src/server.ts` 在 master `efa68a9` 上是 1,764 行、97 处 `app.(get|post|put|delete|patch)` 注册，49 次提交，是整个仓库最长的单文件。加一个线程参数或一个设置项都要在同一份「所有 URL」文件里编辑，冲突时人眼分不清「行为变了」还是「只是搬家」；解冲突最容易改掉的是状态码和 `export { app, platform }`（40+ 个测试从 `../src/server.js` 拿 `app` / `platform`）。方案见 `refactor-plan.md` §3「靶子 3」/ §4「版本 B」。
+- **决定**：按路由域拆文件，一个域一个模块，`export function registerX(app: Hono, platform: Platform): void`，函数体整段剪切，`server.ts` 原位留一行 `registerX(app, platform)`（banner 注释保留，文件仍然像一份目录）。分 3 个 stacked PR，每步可单独 revert：Step 1 线程与消息（`threads.ts`）；Step 2 Bot / 分组 / 模板 / 技能 / 环境（`bots.ts` / `groups.ts` / `templates.ts` / `skills.ts` / `environments.ts` / `workspaces.ts`）；Step 3 settings / providers / mcp / tasks / schedules / approvals / audit / memory / plugins（同名模块，`/api/security` 与 `/api/user-profile` 同属设置屏，收进 `settings.ts`）。
+- **约定**：
+  - **共享 HTTP 工具放 `src/routes/http.ts`**（`parseJsonBody`、`templateFailure`），路由模块**不许 import `server.ts`** —— 否则 server.ts → routes/* → server.ts 成环。`server.ts` 用 `export { parseJsonBody } from './routes/http.js'` 保留导出面（测试与其外部调用方一行不改）。
+  - 路由模块可以 import 任何 `src/domain/*`、`src/runtime/*`、`src/attachments.js`、`node:*`，但**不改这些模块的实现**；不引入 DI、不建路由框架、不加参数校验。
+  - **搬家时路径、方法、状态码、query 名、请求/响应形状、错误文案一律不改**；不重排 `if`、不改 `await` 顺序。新文件里必须是旧代码原文（缩进 2 空格），不是重写。
+- **为什么 events / 静态文件 / bootstrap / system 可以留在 `server.ts`**：`GET /api/events` 是 `streamSSE` 的长连接、`app.use('/*')` + `serveStatic` 是全局中间件与静态兜底、`serve()` 与 `shutdown` 是进程装配 —— 它们不是「某个域的路由」，搬走只会把启动顺序和中间件顺序拆到两个文件里。`onError`、`bootstrap`、`system`（version / update-status / upgrade / models）同理留在装配文件。搬完 `server.ts` 280 行，其中一半是 import 与装配。
+- **行为不变怎么证明**：写了个一次性提取脚本（不提交），扫 `src/server.ts` + `src/routes/*.ts` 里所有 `app.(get|post|put|delete|patch)('<path>'` 与 `app.route('<path>'` 的方法+路径字面量并排序；**每个 PR 提交前后各跑一次，`diff` 为空**（`TOTAL registrations=98 method_registrations=97 route_mounts=1` 逐字相同，`grep -c` 合计仍是 97）。切割脚本把剪出去的每一行缩进 2 空格写入新模块、再从写出的文件反缩进比对源段（`verbatim=OK`）。每步跑全量 `npm test`（678 pass，与 `efa68a9` 基线一致）、两条 typecheck、`vite build --outDir /tmp/...`；Step 1 / Step 2 之后还起了真实例（端口 3215，独立数据目录）打 `GET /api/threads`、`/api/threads/:cid/entries|topics`、`/api/bots`、`/api/skills/:botId`、`/api/templates`、`/api/environments` 等，含 400 / 404 / 409 错误分支。
+- **验证**：三份路由清单 `diff` 为空贴在各 PR 描述里；`test/` 零改动；`server.ts` 1764 → 1429 → 912 → 280 行。
+- **不做的部分**：不改 `platform.ts` / `work.ts` / `domain/*` / `live-view.ts` 的方法实现（只给装配处传 `platform`）；不改 HTTP 形状、CLI、`bot.yaml` / `settings.yaml`、SQLite 表结构、前端 props；不把 `parseJsonBody` 改成 `http.ts` 里更"现代"的实现；不顺手删 `Platform` 上那 ~30 个 D48 shim。
+- **回滚**：revert 对应 PR 的单个 commit，路由回到 `server.ts`、新模块删除。**无数据、无配置、无迁移**，三步互相独立（Step 2/3 的 base 是前一步的分支，前一步合并后 GitHub 自动 retarget 到 master）。
+- **遗留**：`server.ts` 仍是装配文件（bootstrap 与 system 段 100 行左右还在里面），若以后 `system` 段继续长（升级、诊断），可以再单开一个 `routes/system.ts`，但那要和 `serve()`/`onError` 的位置一起想清楚，不在本单范围。
+
+> ⚠️ 已被 2026-11-10 D131 取代：`finish_task` 与 worker 会话一起删除。工单回合结束即交付，不需要在 DM 或 worker 里宣布。下面保留原文。
+
+### D130. `finish_task` 在 worker 会话里也能宣布：候选判定从「dm」放宽到「这条任务的 dm ∪ 它的 worker 会话」
+
+- **日期**：2026-11-10
+- **现象**（豆见团队实测）：Bot 用 `continue_in_background` 把工作转后台，在后台现场做完后调 `finish_task` 收口，**连续被拒两次**——一次「当前没有等你宣布的后台任务。普通任务在这一轮结束时自动回执…」、一次「任务 #x 不是这个会话里等你宣布的后台任务。」任务只能干挂到墙钟超时（180 分钟），发起方拿到的是「（执行方没有产出文本结果）」。
+- **根因：会话判定写窄了，不是 conversation 串号。**
+  - `WorkService.finishTask` 的候选过滤（master `src/runtime/work.ts:1485-1491`）只认 `task.conversationId === input.conversationId`。`conversationId` 是**执行方的 dm**（D1：一个 Bot 一个 DM），不是「工作发生在哪」。
+  - `bot-comm.ts` 的 `finish_task` 把**当前会话**传下去：`conversationId: conversationKey(api.conversationId)`（master `src/plugins/bot-comm.ts:362`）。
+  - `continue_in_background` 之后，执行方的工具调用发生在 **worker 会话**里（`task.workerConversationId`，这行正是 `continue_in_background` 写上去的）。两个 id 永不相等 → 只要在 worker 里收口就必被拒。dm 里调是好的，所以不是「两个任务共用 conversation_id 串号」：一个 Bot 只有一个 dm，所有派给它的任务共享同一个 `conversationId` 是 D1 的正常形态，身份是 `taskId` 而不是会话。
+- **决定：候选过滤改成「传入会话是这条任务的 dm **或** 它的 worker 会话」**（`src/runtime/work.ts:1483-1489`）：
+
+  ```js
+  (task.conversationId === input.conversationId || task.workerConversationId === input.conversationId)
+  && Boolean(task.workerConversationId)
+  && !task.announcedStatus
+  ```
+
+  保持不动的三条语义：① `taskId` 优先；② 无 `taskId` 且有多个候选 → 仍然报错并列出候选，**不猜**（worker 会话这条路径上也一样，见测试第 3 条）；③ 只有 live（`queued`/`running`）+ 已有 worker + 未宣布的行才是候选。`announceTask`（D54）、assignment 的 `report` 路径、`MAX_BACKGROUND_ROUNDS` 一律没动。
+- **放宽边界：只到 `task.conversationId ∪ task.workerConversationId`，不是「任何会话都能宣布任何任务」。** 测试里钉住三条反例，一律拒绝且不写行：另一个 Bot 的 DM（含**发起方自己的 DM**——派活不等于可以替执行方宣布）、同一个 Bot **另一个任务**的 worker 会话、以及上面两种的组合。`executionConversationId()` 这个 helper 在这里也不能用：候选都要求有 worker，它会只返回 worker，把 dm 路径一起弄坏。
+- **为什么不用 `driverTask`（顺带核实）**：`taskDriver`（`work.ts:397`）这张内存表只被两处登记——`assignment.ts:137` 登记 **dm**，`self_run.run`（`work.ts:173`）登记 **self-run 的 worker**；而 `app.assignment` 任务经 `continue_in_background`（`bot-comm.ts:231` → `createTaskWorkerConversation`）创建的 worker **完全不登记**。临时探针实测（`.mts`，未进 git）：dm 走完 `continue_in_background` 之后 `driverTask(dm) = probe-1`、`driverTask(worker) = undefined`。再加上它是内存态（重启即空，而这个 bug 的前提恰恰是 durable 行还在、会话还在）且每个会话只有单槽（D36 / D115 已写明「会话 id 不是身份」），所以用 db 双条件，不用它。
+- **错误文案**：两条「找不到候选」的消息各补一句合法会话说明（`不是这个会话里等你宣布的后台任务。能宣布的会话只有两种：这个 Bot 的 DM，或该任务的 worker 会话。` / `…（这类宣布只在这个 Bot 的 DM 或该任务的 worker 会话里有效。）`），免得模型继续在错误的会话里重试。现有断言一条没删也一条没改——`test/finish-task.test.ts` 的 `/没有等你宣布的后台任务/`、`test/runtime-hardening.test.ts:247` 的 `/不是这个会话里等你宣布的后台任务/` 仍然匹配（只加了后半句）。`finish_task` 的 tool description 也补了一句「DM 或该任务的 worker 会话都可以调用，别的会话会被拒」。
+- **测试证据**：`test/finish-task.test.ts` 追加 6 例（worker 会话宣布成功 / worker + `taskId` 只宣布指定那个且够不到别的任务 / worker + 多候选无 `taskId` 仍列候选且一个都不宣布 / dm 路径不变 / 越权反例三条 / 已宣布或已终结仍被拒）。**修前跑出 4 条红**（`actual: true, expected: true` of `notStrictEqual`，消息就是上面那两句拒绝文案），修后 13/13 绿；全量 `npm test`：基线 **694** pass（master `6b0beb7`）→ 改后 **700** pass（+6）。
+- **回滚**：revert 本 PR（三个文件：`src/runtime/work.ts` 的过滤条件 + 文案、`src/plugins/bot-comm.ts` 的一句 description、一个测试文件，加本文件）。无数据、无迁移、无接口变化；回滚后只是「worker 里收口再次被拒」，其它行为不变。
+
+### D131. 协作三层正交隔离：传话、工单会话、私有分身
 
 - **日期**：2026-11-10
 - **背景**：四条执行路径叠在同一张 `tasks` 表和执行方的共享 DM 上（DM 直跑、半途 `continue_in_background`、自建 `app.self_run`、单向 `send_message`）。由此长出 `awaiting` 轮询、手动 `finish_task`、`audience`、多 worker 领号与回执补发。方案见 `docs/bot-collaboration-v2.md`。
 - **决定**：协作收成三层，工具只留 `send_message`、`assign_task`、`message_task`、`cancel_task`、`spawn_subagent`、`cancel_subagent`。删掉 `continue_in_background`、`message_worker`、`cancel_worker`、`finish_task`，以及 `audience` / `TaskAudience` / `taskAudience()`。
   1. **传话**。`send_message` 仍是单向。双方 DM 各写一条结构化 `app.bot-message`。发送方那条是只显示的 `write`，不进模型上下文。接收方提示写明：回复不会自动回去，回话用 `send_message`，要一份交付用 `assign_task`。不能给自己发。
-  2. **工单**。`assign_task` 在 `open` 就建工单会话，100% 在里面执行。`conversationId` 继续是执行方 DM，只拿来开主窗口。新字段 `taskConversationId` 取代看板行上的 `workerConversationId`。执行方 DM 不阻塞，只收只显示的状态卡和交付卡。`message_task` 直达 `taskConversationId`；会话还没建好就拒绝（「工单会话还没建好」），不回退到 DM。`cancel_task` 先撤回该会话里排队的 `assign:`，再 `abortTask`。模型回合自然结束就是交付，没有 `finish_task`，也没有 `awaiting`。派单方收到 `input` 回执（定时任务仍回 Bot 的 DM，D121）。DM 提示里附最近 5 条工单微摘要（`#id | 标题 | 状态 | ≤100 字`）。
-  3. **分身**。`spawn_subagent` 不写看板行，写入 `subagent_runs`，harness 任务是 `app.subagent_run` version 1。id 以 `sa` 开头。父会话可以是 DM 或工单会话，不能是分身会话，也不能是 `sched:` 定时执行会话。跑完以 `followUp` 回投父会话，entry 是 `app.bot-message` 且 `notice: 'subagent-done'`。`cancel_subagent` 只允许本 Bot。外部 Bot 没有入口。看板并发（`countRunning`）和分身并发（`countRunningSubagents`）分开计数，共用 `runtime.concurrency` 这个数字。
+  2. **工单**。`assign_task` 在 `open` 就建工单会话，100% 在里面执行。`conversationId` 继续是执行方 DM，只拿来开主窗口。新字段 `taskConversationId` 取代看板行上的 `workerConversationId`。执行方 DM 不阻塞，只收只显示的状态卡和交付卡。`message_task` 直达 `taskConversationId`；会话还没建好就拒绝（「工单会话还没建好」），不回退到 DM。`cancel_task` 先撤回该会话里排队的 `assign:`，再 `abortTask`，然后级联取消以该工单会话为 `fromConversationId` 的子工单，以及 `parentConversationId` 是该会话的分身（`background: true` 不会替我们做这件事）。不中止执行方的 DM。模型回合自然结束就是交付，没有 `finish_task`，也没有 `awaiting`。派单方收到 `input` 回执（定时任务仍回 Bot 的 DM，D121）。DM 提示里附最近 5 条工单微摘要（`#id | 标题 | 状态 | ≤100 字`）。
+  3. **分身**。`spawn_subagent` 不写看板行，写入 `subagent_runs`，harness 任务是 `app.subagent_run` version 1。id 以 `sa` 开头。父会话可以是 DM 或工单会话，不能是分身会话，也不能是 `sched:` 定时执行会话。跑完以 `followUp` 回投父会话，entry 是 `app.bot-message` 且 `notice: 'subagent-done'`。父会话若是一张已经终态的工单（`taskConversationId` 等于该会话，且不等于执行方 DM），这条回投丢掉，不提交 `input`，免得把已取消的工单会话再次叫醒。`cancel_subagent` 只允许本 Bot。外部 Bot 没有入口。看板并发（`countRunning`）和分身并发（`countRunningSubagents`）分开计数，共用 `runtime.concurrency` 这个数字。
   4. **停 DM 不杀工单和分身**。两者的 harness 任务都是 `ownership: { kind: 'conversation', conversationId: 父会话, background: true }`，子会话归这个任务。`abortTask` 才停模型。
   5. **交付前先排空**。第一轮 submission 落地后进入 `drain`：用 `sleepUntil` 把检查点写成 `{ phase: 'drain', ... }`，等 steer / followUp 排空再 `report`。不要从 `drain` 回到 `run`。上限是工单自己的 `timeoutMin`，从 `startedAt` 算。`conversationBusy` 看 LiveDoc 是否在跑，或收件箱里有没有非 `write` 的项；只显示的 write 不把工单留在 drain。
   6. **答案取工单会话最后一条助手文本**（`sessionAnswer`）。超时和取消 `abort` 的是工单会话，不是共享 DM。
   7. **`transcriptForTask` 留在 `Platform`**。按 `executionConversationId` 读该会话的当前话题；id 对上分身行时改读 `subagentConversationId`。不搬进 `ThreadQuery`，也不再做 DM 区间扫描。历史行若被回填成「会话 id 等于 DM」，弹窗看到的就是这条 DM 的当前话题。
   8. **深度**。`WorkService.dispatchDepth`：已登记且未终态的 driver，否则最新一条 `executionConversationId` 等于当前会话的 queued/running 工单，否则按 1。公开的 `driverTask()` 删掉。已完成的 driver 不再把下一跳算深。
   9. **记忆**。提炼仍归执行方 `toBotId`。工单会话与 DM 不同时，读工单会话全文，并带上父会话是该工单会话的分身。两者相同时（历史行）仍只取 DM 里该任务的区间。不实质的工具是 `spawn_subagent`、`cancel_subagent`、`report_to_user`、`memory`、`memory_files`。不给每个分身单独自动提炼。
-  10. **迁移**（`migrateCollaborationV2`，启动时一次）。`tasks` 加 `task_conversation_id`；有旧的 `worker_conversation_id` 时，`from_bot_id = to_bot_id` 的行搬进 `subagent_runs` 后从 `tasks` 删除，其余行把工单会话回填为 worker，空则回填 DM。没有 worker 列的更老库只回填一次 DM。然后丢掉 `announced_*`、`worker_message_id`、`worker_round_submission`、`worker_rounds`、`worker_conversation_id`。`pending_change_id` 里的 `{"bot","worker"}` 展成单个 token（优先 `bot`）。`app.assignment` 升到 version 2 且不写 `migrate()`：在途的 v1 变成 harness `blocked`（`migration_failed`），`reconcileBoardTasks` 把这种行标失败（「任务定义已升级，旧的挂起状态无法继续」）并 `abortTask`。不要写运行时分支去续跑 `awaiting`。
+  10. **迁移**（`migrateCollaborationV2`，启动时一次）。`tasks` 加 `task_conversation_id`；有旧的 `worker_conversation_id` 时，`from_bot_id = to_bot_id` 的行搬进 `subagent_runs` 后从 `tasks` 删除，其余行把工单会话回填为 worker，空则回填 DM。没有 worker 列的更老库只回填一次 DM。然后丢掉 `announced_*`、`worker_message_id`、`worker_round_submission`、`worker_rounds`、`worker_conversation_id`。`pending_change_id` 里的 `{"bot","worker"}` 展成单个 token（优先 `bot`）。`app.assignment` 升到 version 2 且不写 `migrate()`。启动对账不续跑在途 v1：harness 任务缺失、已经 `blocked`，或者定义仍是 `app.assignment` 且 `version < 2`（含 `sleeping`，还没到点、resume 还没把它标成 `blocked`）都把看板行标失败，文案是「启动对账：任务定义已升级，旧的挂起状态无法继续」或「启动对账：任务在运行时侧已不存在」，并记日志。同一轮对账扫 `subagent_runs`：运行时任务不在了，或 kind 不是 `app.subagent_run` / 已 `blocked`，标失败并记日志，把并发名额让出来。不要写运行时分支去续跑 `awaiting`。
   11. **明确不改**。定时任务的执行会话和 `scheduled_task_runs.worker_conversation_id` 保持原样。函数名 `createTaskWorkerConversation` 保持原样。派给自己仍然拒绝。
 - **推翻了什么**：D54（自主转后台）、D58 里「`message_task` 只能打 DM」那一半、D71（DM 自建 `app.self_run`）、D112 / D114 / D117 / D120（轮次、多 worker、会话号身份、回执归属）、D125（`audience` 与双通道 pending token）。D58 的另一半还在：私有分身只有自己能停，`cancel_task` 停的是工单。D111 的展示口径还在（弹窗看执行会话，首条指令当 Spec），字段和「空则扫 DM 区间」按本条。D121（cron 回执回 DM）不变。
 - **前端**：协作列表丢掉 `fromBotId === toBotId` 的行。分身列表轮询 `GET /api/subagents`。工单追加只提交 `{ text, mode: 'steer' }`。id 以 `sa` 开头时不显示追加框，取消走 `POST /api/subagents/:id/cancel`。旧的 `notice: 'worker-round'` 记录仍按该字段渲染。
-- **回滚**：revert 本提交。迁移会 DROP 列并把自建行搬出 `tasks`，旧代码对已迁移的库对不上。上线前备份 `bot.db`。
+- **回滚**：revert 本提交。迁移会 DROP 列并把自建行搬出 `tasks`，旧代码对已迁移的库对不上。列可以被旧代码重建，里面的值不会回来。上线前备份 `bot.db`。
+- **上线须知**（发布说明和操作步骤都要写，不是可选项）：
+  1. 升级时还在跑的工单全部标失败，不续跑。日志是「启动对账：任务定义已升级，旧的挂起状态无法继续」（harness 侧可能先出现 `Task app.assignment version 2 has no migration from 1`）。这是有意的：v1 的 `awaiting` 挂起无法迁移。下游不要把它当成平台故障，需要的工单重新派发。
+  2. `migrateCollaborationV2` 会丢掉 `announced_*`、`worker_message_id`、`worker_round_submission`、`worker_rounds`、`worker_conversation_id`。回滚后旧代码能把列建回来，值回不来。升级前备份 `bot.db`（连同 `runtime.db`）。
+- **接受的风险**：本分支删掉了跨进程写 `bot.db` 的测试。`BotDb` 仍然只设 `journal_mode=WAL`，没有 `busy_timeout`。这个取舍沿用 D121 的附带记录：生产是单进程，runtime 锁禁止多进程共用数据目录。多进程之前必须先补 `busy_timeout`，本决策不改变那条。

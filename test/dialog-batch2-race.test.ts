@@ -1,7 +1,7 @@
 /**
  * 对话线第 2 批里仍然成立的两条：删 Bot 时在跑的工单当场失败（R6），以及目标忙时 `send_message` 排队送达。
  *
- * 旧的 worker 轮次回执竞态（R4 / R5 / fresh 换 worker）随 D128 一起下线：没有 `worker-done`，也没有多轮 `continue_in_background`。
+ * 旧的 worker 轮次回执竞态（R4 / R5 / fresh 换 worker）随 D131 一起下线：没有 `worker-done`，也没有多轮 `continue_in_background`。
  *
  * Every test here spawns a **real `tsx` process** (`test/fixtures/dialog-race-child.mts`) with its own data dir, its own
  * harness and its own scripted model provider. The child prints one `RESULT <json>` line.

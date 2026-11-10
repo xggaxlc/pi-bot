@@ -74,7 +74,7 @@ export interface PluginServices {
    * Board-row transitions (D48 step 2). The assignment phases call these instead of writing the row: the row is
    * the product state's authority and its writes live in one place. None of them touches the harness.
    *
-   * `conversationId` is the executor's dm. `taskConversationId` is the work-order session `open` just created (D128).
+   * `conversationId` is the executor's dm. `taskConversationId` is the work-order session `open` just created (D131).
    */
   markTaskRunning(taskId: string, input: { conversationId: string; taskConversationId?: string }): void;
   markTaskSettled(taskId: string, input: { status: TaskStatus; answer: string; runtimeTaskId: string; error?: string }): void;
@@ -82,13 +82,13 @@ export interface PluginServices {
   markTaskFailed(taskId: string, phase: 'open' | 'run' | 'drain', error: unknown): void;
 
   /**
-   * Whether a conversation still has a model run, or a steer/followUp waiting in its inbox (D128). Display-only
+   * Whether a conversation still has a model run, or a steer/followUp waiting in its inbox (D131). Display-only
    * writes do not count. Optional: a unit-test stub that omits it is treated as idle, so a drain reports at once.
    */
   conversationBusy?(conversationId: string): Promise<boolean>;
 
   /**
-   * Open a private subagent of the bot that owns `conversationId` (D128). Refused from a subagent session and from
+   * Open a private subagent of the bot that owns `conversationId` (D131). Refused from a subagent session and from
    * a cron worker. The run is not a board task.
    */
   spawnSubagent(input: {

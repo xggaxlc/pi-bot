@@ -29,7 +29,7 @@ export interface SubagentResult {
 }
 
 /**
- * One private subagent (D128). Owned by the parent conversation with `background: true`, so stopping the
+ * One private subagent (D131). Owned by the parent conversation with `background: true`, so stopping the
  * parent does not kill it. The child session is owned by this harness task, so `abortTask` does stop it.
  *
  * `open` creates the session. `run` submits the spec and waits; the turn ending is the result. `report`
@@ -149,7 +149,16 @@ export function createSubagentTask(services: PluginServices) {
           });
         }
         const parent = await runtime.conversation(conversationIdOf(task.input.parentConversationId), ctx);
-        if (parent && row?.status !== 'cancelled') {
+        // A cancelled or already finished work order must not be woken by this follow-up. `type: 'input'`
+        // starts another model turn (D118's false cancel, moved onto the work-order session). A dm parent
+        // has no dedicated work-order row, so its follow-up still lands.
+        const parentTerminal = parentWorkOrderIsTerminal(services, task.input.parentConversationId);
+        if (parentTerminal) {
+          log.info(
+            `subagent ${task.input.runId} dropped follow-up: parent work order ${task.input.parentConversationId} is already terminal`,
+          );
+        }
+        if (parent && row?.status !== 'cancelled' && !parentTerminal) {
           const header =
             status === 'completed'
               ? `[分身 #${task.input.runId} 完成] ${task.input.title}`
@@ -203,6 +212,24 @@ export function createSubagentTask(services: PluginServices) {
       log.info(`subagent ${task.input.runId} aborted`);
     },
   });
+}
+
+const TERMINAL_PARENT = new Set(['completed', 'failed', 'cancelled', 'timeout']);
+
+/**
+ * True when `parentConversationId` is a dedicated work-order session whose board row is already terminal.
+ * Historical rows store the executor dm in `taskConversationId`; those are not this session, and a follow-up
+ * into the dm is still delivered.
+ */
+function parentWorkOrderIsTerminal(services: PluginServices, parentConversationId: string): boolean {
+  const rows = services.db.listTasks({ limit: 2000 }).filter(
+    (task) =>
+      Boolean(task.taskConversationId) &&
+      task.taskConversationId === parentConversationId &&
+      task.taskConversationId !== task.conversationId,
+  );
+  if (rows.length === 0) return false;
+  return rows.every((task) => TERMINAL_PARENT.has(task.status));
 }
 
 function note(services: PluginServices, runId: string, progress: string): void {

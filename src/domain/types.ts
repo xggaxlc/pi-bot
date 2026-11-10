@@ -141,7 +141,7 @@ export const THINKING_LEVELS: ThinkingLevel[] = ['off', 'minimal', 'low', 'mediu
  * The conversation a task actually **runs in**: its work-order session once `open` has created one, else the
  * executor's dm (a historical row, or a row that has not started).
  *
- * Two different questions share this row (D53, narrowed by D128): `conversationId` answers "which chat does the
+ * Two different questions share this row (D53, narrowed by D131): `conversationId` answers "which chat does the
  * user see for this bot" (the UI opens it, D1 — never repurpose it), `taskConversationId` answers "where did the
  * work happen". Read paths ask the second question, so they go through here.
  */
@@ -156,7 +156,7 @@ export function executionConversationId(task: {
 
 /**
  * One private subagent (`spawn_subagent`). Not a board task: other bots cannot address it, and it never shares
- * the `tasks` table with cross-bot work orders (D128).
+ * the `tasks` table with cross-bot work orders (D131).
  */
 export interface SubagentRun {
   id: string;

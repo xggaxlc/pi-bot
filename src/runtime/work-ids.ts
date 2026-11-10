@@ -69,7 +69,7 @@ export const workerMessageRequestId = (taskId: string, token: string): string =>
 export const workerDoneRequestId = (workerConversationId: string, round: string): string =>
   `${WORKER_DONE_PREFIX}${workerConversationId}:${round}`;
 
-/** Prefix of the spec submitted into a private subagent session (D128). */
+/** Prefix of the spec submitted into a private subagent session (D131). */
 export const SUBAGENT_SPEC_PREFIX = 'subagent:';
 /** Prefix of the follow-up that carries a subagent's result back to its parent. */
 export const SUBAGENT_REPORT_PREFIX = 'subagent-report:';

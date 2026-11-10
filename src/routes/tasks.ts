@@ -1,0 +1,87 @@
+// 任务路由（D129 Step 3）：原 src/server.ts 的 `// ---- tasks` 段整段搬来，行为不变。
+// 约定：这里只做路由注册，不含业务逻辑；路径、方法、状态码、query 名、请求/响应形状与搬家前逐字一致。
+import type { Hono } from 'hono';
+import type { Platform } from '../runtime/platform.js';
+import { parseJsonBody } from './http.js';
+
+export function registerTasks(app: Hono, platform: Platform): void {
+  app.get('/api/tasks', async (c) => {
+    const status = c.req.query('status');
+    const botId = c.req.query('botId');
+    const tasks = await platform.tasks();
+    return c.json(
+      tasks.filter(
+        (task) =>
+          (!status || task.status === status) && (!botId || task.toBotId === botId || task.fromBotId === botId),
+      ),
+    );
+  });
+
+  app.get('/api/tasks/:id', (c) => {
+    const task = platform.db.getTask(c.req.param('id'));
+    if (!task) return c.json({ error: '任务不存在' }, 404);
+    return c.json(task);
+  });
+
+  /** Manual dispatch from the UI: the user acts as the delegator. */
+  app.post('/api/tasks', async (c) => {
+    const body = (await parseJsonBody(c)) as { fromBotId?: string; toBotId?: string; title?: string; spec?: string; priority?: 'low' | 'normal' | 'high' };
+    if (!body.fromBotId || !body.toBotId || !body.title || !body.spec) {
+      return c.json({ error: 'fromBotId / toBotId / title / spec 必填' }, 400);
+    }
+    const conversation = await platform.ensureDmThread(body.fromBotId);
+    const result = await platform.assignTask({
+      fromConversationId: String(conversation.id),
+      toBotId: body.toBotId,
+      title: body.title,
+      spec: body.spec,
+      priority: body.priority,
+    });
+    return c.json(result, result.ok ? 200 : 400);
+  });
+
+  app.post('/api/tasks/:id/message', async (c) => {
+    const body = (await parseJsonBody(c)) as {
+      text?: string;
+      mode?: 'steer' | 'followUp' | 'interrupt';
+      fromBotId?: string;
+    };
+    const task = platform.db.getTask(c.req.param('id'));
+    if (!task) return c.json({ error: '任务不存在' }, 404);
+    if (!body.text?.trim()) return c.json({ error: 'text 不能为空' }, 400);
+    const result = await platform.messageTask({
+      taskId: task.id,
+      text: body.text,
+      mode: body.mode ?? 'steer',
+      fromBotId: body.fromBotId ?? task.fromBotId,
+    });
+    return c.json(result, result.ok ? 200 : 400);
+  });
+
+  app.get('/api/subagents', (c) => {
+    const botId = c.req.query('botId');
+    return c.json(platform.db.listSubagents({ botId: botId || undefined, limit: 200 }));
+  });
+
+  app.get('/api/subagents/:id', (c) => {
+    const run = platform.db.getSubagent(c.req.param('id'));
+    if (!run) return c.json({ error: '分身不存在' }, 404);
+    return c.json(run);
+  });
+
+  app.post('/api/subagents/:id/cancel', async (c) => {
+    const body = (await parseJsonBody(c, {})) as { reason?: string };
+    const run = platform.db.getSubagent(c.req.param('id'));
+    if (!run) return c.json({ error: '分身不存在' }, 404);
+    const result = await platform.cancelSubagent({ runId: run.id, reason: body.reason ?? '用户取消' });
+    return c.json(result, result.ok ? 200 : 400);
+  });
+
+  app.post('/api/tasks/:id/cancel', async (c) => {
+    const body = (await parseJsonBody(c, {})) as { reason?: string };
+    const task = platform.db.getTask(c.req.param('id'));
+    if (!task) return c.json({ error: '任务不存在' }, 404);
+    const result = await platform.cancelTask({ taskId: task.id, reason: body.reason ?? '用户取消', fromBotId: task.fromBotId });
+    return c.json(result);
+  });
+}

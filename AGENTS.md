@@ -50,7 +50,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 | 文档 | 内容 | 什么时候必须更新 |
 |---|---|---|
 | `docs/prd-bot-messaging.md` | **核心 PRD**：Bot 间消息与工作会话。§7 / §8 / §14.4 已被协作 v2 取代 | 消息呈现、entry 契约；协作生命周期改 `docs/bot-collaboration-v2.md` |
-| `docs/bot-collaboration-v2.md` | **协作事实来源**（D128）：传话、工单会话、私有分身 | 改 `send_message`、`assign_task`、工单会话、`spawn_subagent` 时 |
+| `docs/bot-collaboration-v2.md` | **协作事实来源**（D131）：传话、工单会话、私有分身 | 改 `send_message`、`assign_task`、工单会话、`spawn_subagent` 时 |
 | `docs/session-model-design.md` | 会话模型早期调研（部分结论已被 PRD 取代） | 补充调研结论时；与 PRD 冲突以 PRD 为准 |
 | `docs/architecture_review.md` | 总体架构与重构方向 | 引入新的运行时概念 / 分层变更 |
 | `docs/memory-system.md`、`docs/memory_design.md`、`docs/memory_implementation_notes.md` | 记忆系统（现状实现详解以 `memory-system.md` 为准） | 记忆写入、提炼、召回、快照策略变更 |
@@ -62,7 +62,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 1. **决策即时落盘**：在对话里定下的方案，当天写进 `docs/DECISIONS.md`，不要只留在聊天记录里。
 2. **被推翻的旧结论要标注**，不要静默删除：在该段前加 `> ⚠️ 已被 <新文档/日期> 取代：<一句话原因>`。
-3. **事实来源**：协作（传话 / 工单 / 分身）以 `docs/bot-collaboration-v2.md` 和 D128 为准，它取代 PRD 的 §7 / §8 / §14.4。其余产品行为仍以 `docs/prd-bot-messaging.md` 为准。实现与对应文档不一致时，要么改代码，要么改文档。
+3. **事实来源**：协作（传话 / 工单 / 分身）以 `docs/bot-collaboration-v2.md` 和 D131 为准，它取代 PRD 的 §7 / §8 / §14.4。其余产品行为仍以 `docs/prd-bot-messaging.md` 为准。实现与对应文档不一致时，要么改代码，要么改文档。
 4. 新增"约定/坑"时，优先加到本文件 §3/§7，而不是散落在注释里。
 
 ## 6. 技术约定
@@ -73,14 +73,14 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 |---|---|---|
 | `app.chat` | `user` | 用户消息（含附件） |
 | `app.note` | `note` | 系统通知 / 历史遗留的派活记录 |
-| `app.bot-message` | `bot-message` | Bot 间消息，以及平台自己的通知：`{ from, to, text, direction: 'request'\|'reply', taskId?, notice?: 'worker-round'\|'subagent-done', roundStatus?: 'done'\|'unanswered'\|'cancelled' }`。`notice: 'subagent-done'` 是分身跑完回投父会话（D128）。`notice: 'worker-round'` 只出现在旧记录里，UI 仍按这个字段渲染，不要去匹配正文前缀（D123） |
+| `app.bot-message` | `bot-message` | Bot 间消息，以及平台自己的通知：`{ from, to, text, direction: 'request'\|'reply', taskId?, notice?: 'worker-round'\|'subagent-done', roundStatus?: 'done'\|'unanswered'\|'cancelled' }`。`notice: 'subagent-done'` 是分身跑完回投父会话（D131）。`notice: 'worker-round'` 只出现在旧记录里，UI 仍按这个字段渲染，不要去匹配正文前缀（D123） |
 | `app.task-card` | `task-card` | 工单卡片：`{ taskId, to, title, status, direction?: 'outbound'\|'inbound', phase?: 'delivered', summary? }`。`outbound` 是派单方留下的卡，`inbound` 是执行方 DM 上的状态卡，`phase: 'delivered'` 是交付摘要 |
 | `app.scheduled-report` | `scheduled-report` | 定时任务执行结果通知：`{ scheduleId, runId, title, scheduleSummary, status, trigger, workerConversationId, text, error }` |
 | `app.bot-file` | `bot-file` | Bot 主动投递的文件：`{ text?, attachments: [{ name, kind: 'image'\|'file', url, bytes }], at }`。**只显示**：`type:'write'` 且不带 `model`/`head`，不进模型上下文（D113） |
 | `pi.reset` | `divider` | 上下文重置分隔线 |
 | `pi.compaction` | `divider`（`kind:'app.compaction'`） | 压缩摘要：前端折叠成一行，点开在 `MessageDialog` 看 markdown |
 
-- **线程的只读视图在 `src/runtime/thread-query.ts`（D127）**：`ThreadQuery` 负责聊天窗口与侧栏（当前话题、历史分页、话题列表），`Platform` 上只留一行委托。它不读 `taskConversationId`。`transcriptForTask` 留在 `Platform`（D128）：按 `executionConversationId` 读该会话的当前话题；id 是分身（`sa` 开头）时改读 `subagentConversationId`。不做 DM 区间扫描。`subscribe` / `liveState` 仍不属于 `ThreadQuery`。
+- **线程的只读视图在 `src/runtime/thread-query.ts`（D127）**：`ThreadQuery` 负责聊天窗口与侧栏（当前话题、历史分页、话题列表），`Platform` 上只留一行委托。它不读 `taskConversationId`。`transcriptForTask` 留在 `Platform`（D131）：按 `executionConversationId` 读该会话的当前话题；id 是分身（`sa` 开头）时改读 `subagentConversationId`。不做 DM 区间扫描。`subscribe` / `liveState` 仍不属于 `ThreadQuery`。
 
 **禁止**在前端用正则从文本推断"发给谁/是什么消息"——一律用结构化字段。
 
@@ -104,7 +104,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 - **历史 entry 不可改写**：删除附件靠追加 `app.bot-file-removed` tombstone，过期清理靠"文件已不在"，两者都在**读取时**过滤（`live-view.ts` 的 `attachmentsFor`）。不要为了"让界面消失"去改 `data.attachments` —— durable 日志只追加，修改等于破坏重放。
 - **附件相关的渲染/判存走 `src/uploads-gc.ts` 的 `isStoredUploadPresent`（live-view 里由 `attachmentsFor` 统一调用）**：它按 Bot 缓存 uploads 目录（30s TTL，未命中才 `stat`）。删文件后必须 `invalidateUploadsIndex()`，否则界面会把已删的文件当成还在。
 
-### 6.4 任务行（`BoardTask`）与私有分身（D128）
+### 6.4 任务行（`BoardTask`）与私有分身（D131）
 
 - 一行工单有两个会话字段，含义不同：
   - `conversationId: string | null` —— 执行方的 **DM**。UI 用它开主窗口（D1）。**永远不要**把它指向别处。
@@ -115,8 +115,16 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 - **DM 上的停止不杀掉工单会话和分身。** 两者的 harness 任务都是 `ownership: { kind: 'conversation', conversationId: 父会话, background: true }`。
 - 空值仍容易出事：`conversationId` 是 `string | null`，`taskConversationId` 是 `?: string`（SQL 的 `NULL` 读成 `undefined`）。`strictNullChecks` 关着，`row.taskConversationId === null` 编译器不报错，但永远为假。判断「有没有工单会话」写 `if (!x)` 或 `=== undefined`。
 - **定时任务的 `workerConversationId` 还在**（`ScheduledTaskRun` 与 `app.scheduled-report`）。不要把它当成工单字段，也不要在 `BoardTask` 上加回来。
-- **前端任务弹窗读工单会话**（D111 的展示口径，字段按 D128）：优先 `taskConversationId`；为空时读 `conversationId`。不读 `task.spec`。分身 id（`sa` 开头）不显示追加输入，取消走 `POST /api/subagents/:id/cancel`。
+- **前端任务弹窗读工单会话**（D111 的展示口径，字段按 D131）：优先 `taskConversationId`；为空时读 `conversationId`。不读 `task.spec`。分身 id（`sa` 开头）不显示追加输入，取消走 `POST /api/subagents/:id/cancel`。
 - 协作深度（D36）走 `WorkService.dispatchDepth`：已登记且未终态的 driver，否则最新一条 `executionConversationId` 等于当前会话的 queued/running 工单，否则 1。不要再加 `driverTask()`。
+
+### 6.5 路由层（`src/routes/*.ts`，D129）
+
+- **一个域一个文件**，每个导出 `export function registerX(app: Hono, platform: Platform): void`（没有 `await` 就返回 `void`），`server.ts` 原位只留一行 `registerX(app, platform)` + 段 banner。
+- **模块里只注册路由，不写业务逻辑**：不补参数校验、不重排 `if`、不改 `await` 顺序，**路径 / 方法 / 状态码 / query 名 / 请求响应形状 / 错误文案一律不改**。加一条路由 = 在对应域模块里加，不要新建“大杂烩”文件。
+- **共享 HTTP 工具放 `src/routes/http.ts`**（现为 `parseJsonBody`、`templateFailure`）。**路由模块不许 import `server.ts`**（会成环）；需要 `platform` 就从 `registerX` 的参数拿。
+- `server.ts` 留着：`onError`、bootstrap、system（version / update-status / upgrade / models）、`GET /api/events`（SSE）、`app.route('/', createHealthRouter())`、两条 `app.use`、`serve()`、`shutdown`，以及**末尾的 `export { app, platform }`**（40+ 个测试从 `../src/server.js` 拿它）；`parseJsonBody` 由 server.ts 再导出，外部 import 路径不变。
+- 拆分史：Step 1 线程与消息（`threads.ts`）→ Step 2 Bot / 分组 / 模板 / 技能 / 环境 / 工作目录 → Step 3 settings / providers / mcp / tasks / schedules / approvals / audit / memory / plugins。搬家证明方法见 D129（方法+路径清单 diff 必须为空，`npm test` 678 基线不变）。
 
 ## 7. 已知坑
 
@@ -137,7 +145,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 | **`npm install` 刷脏 lockfile** | npm 11 把两个 `package-lock.json` 顶层的 `"version"` 从 `1.0.0` 刷成 `package.json` 的版本号 → 工作区变脏 → 生产目录 `pi-bot update` 的 `merge --ff-only` 直接失败 | 装依赖一律 `npm ci`（实测不改 lock）；只有增删依赖才用 `npm install <pkg>` 并提交 lock；bump 版本时顺手对齐两个 lock 的 `"version"` |
 | **共用工作区里跑依赖安装** | `npm ci` 会删/重建整个 `node_modules`，同一台机上正在跑的 `npm test` 立刻 `Cannot find module` 批量全红（实际踩过：开发机上 444 tests 跑到一半被打断） | 装依赖前先确认没人在这台机的工作区跑测试；能开 worktree 就在自己 worktree 里装。被干扰的中断不计 FAIL，但必须避开窗口重跑确认 |
 | **在生产目录里开发** | 生产目录出现未提交改动 → `pi-bot update` 的 ff-only merge 失败、发布通道被堵 | 开发只在开发机的 `/home/ubuntu/pi-bot-dev` 做；生产目录 `~/pi-bot` 只读，`git status` 必须干净 |
-| **一个工单多个 worker（已废除，D112）** | 旧模型里并行两次 `continue_in_background` 会丢回执，启动方一直「进行中」 | 已被 2026-11-10 D128 废除。不要恢复 `claimWorkerRound`、`awaiting`、`worker-done`、`finish_task`。一个工单只有 `taskConversationId`；私有并行用 `spawn_subagent` |
+| **一个工单多个 worker（已废除，D112）** | 旧模型里并行两次 `continue_in_background` 会丢回执，启动方一直「进行中」 | 已被 2026-11-10 D131 废除。不要恢复 `claimWorkerRound`、`awaiting`、`worker-done`、`finish_task`。一个工单只有 `taskConversationId`；私有并行用 `spawn_subagent` |
 | **把 uploads 的文件名当成可信输入** | `/api/bots/:id/uploads/:name` **无鉴权**：把用户/模型提供的原文件名当 storedName，等于「知道 botId 就能猜 URL 下载工作区里的文件」 | 写向 uploads 的文件名一律随机（`src/outbound-files.ts` 的 `randomStoredName`）；非图片响应 `Content-Disposition: attachment` + `nosniff` |
 | **出站走 `storeAttachments`** | 图片被 base64 塞进模型上下文，一轮下来上下文爆掉，且 `uniqueName` 沿用原名 | 出站只用 `send_file`（`app.bot-file` 的只显示 write）；`modelContent` 仅用于入站 |
 | **删附件时直接改写 entry 的 `data.attachments`** | durable 的 `EntryRecord` 不可变、`submit()` 只追加，没有编辑 API；硬改 sqlite 会破坏重放，「历史可审计」这条底线没了 | 删除 = 追加 `app.bot-file-removed` tombstone；渲染侧过滤（D115）。GC 同理：只 unlink 文件，不改历史（D116） |
