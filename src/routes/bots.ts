@@ -1,0 +1,216 @@
+// Bot 域路由（D129 Step 2）：原 src/server.ts 的 `// ---- bots` 段整段搬来，行为不变。
+// 约定：这里只做路由注册，不含业务逻辑；路径、方法、状态码、query 名、请求/响应形状与搬家前逐字一致。
+import type { Hono } from 'hono';
+import { loadCompactionSettings } from '../domain/compaction.js';
+import { BotIdExistsError, BotIdInvalidError, TemplateExistsError } from '../domain/store.js';
+import type { BotConfig } from '../domain/types.js';
+import type { Platform } from '../runtime/platform.js';
+import { parseJsonBody, templateFailure } from './http.js';
+
+export function registerBots(app: Hono, platform: Platform): void {
+  function botPayload(bot: BotConfig) {
+    const memory = platform.memory.read('bot', bot);
+    return {
+      ...bot,
+      soul: platform.store.readSoul(bot.id),
+      cwd: platform.store.resolveCwd(bot),
+      memory: { text: memory.text, used: memory.used, limit: memory.limit },
+      // Transitional: an old cached bundle still reads this. Compaction has no bot level any more.
+      effectiveCompaction: loadCompactionSettings(),
+    };
+  }
+
+  app.get('/api/bots', (c) => c.json(platform.store.listBots()));
+
+  app.get('/api/bots/:id', (c) => {
+    const bot = platform.store.getBot(c.req.param('id'));
+    if (!bot) return c.json({ error: 'Bot 不存在' }, 404);
+    return c.json(botPayload(bot));
+  });
+
+  /**
+   * The bot's one and only conversation. A bot has exactly one DM thread; task threads are execution
+   * contexts, not conversations the user can open. `ensureDmThread` creates it on first use, so the
+   * UI always gets an id even before the first message.
+   */
+  app.get('/api/bots/:id/thread', async (c) => {
+    const id = c.req.param('id');
+    if (!platform.store.getBot(id)) return c.json({ error: 'Bot 不存在' }, 404);
+    const conversation = await platform.ensureDmThread(id);
+    return c.json({ conversationId: String(conversation.id) });
+  });
+
+  app.post('/api/bots', async (c) => {
+    const body = (await parseJsonBody(c)) as {
+      name?: string;
+      id?: string;
+      title?: string;
+      avatar?: BotConfig['avatar'];
+      soul?: string;
+      model?: BotConfig['model'] | string;
+      thinkingLevel?: BotConfig['thinkingLevel'];
+      group?: string | null;
+      workspace?: string | null;
+      template?: string;
+    };
+    if (!body.name?.trim()) return c.json({ error: 'name 必填' }, 400);
+    if (body.group && !platform.store.getGroup(body.group)) return c.json({ error: '组不存在' }, 400);
+    if (body.id !== undefined && typeof body.id !== 'string') {
+      return c.json({ error: 'id 必须是字符串' }, 400);
+    }
+    const id = typeof body.id === 'string' ? (body.id.trim() || body.id) : undefined;
+    try {
+      const resolvedModel = body.model
+        ? (typeof body.model === 'string' ? platform.models.resolve(body.model) : body.model)
+        : platform.models.defaultModelRef();
+      const bot = body.template
+        ? platform.store.createBotFromTemplate(body.template, {
+            name: body.name,
+            id,
+            avatar: body.avatar,
+            soul: body.soul,
+            group: body.group ?? null,
+            workspace: body.workspace ?? null,
+          })
+        : platform.store.createBot({
+            name: body.name,
+            id,
+            title: body.title,
+            avatar: body.avatar,
+            soul: body.soul,
+            model: resolvedModel,
+            thinkingLevel: body.thinkingLevel,
+            group: body.group ?? null,
+            workspace: body.workspace ?? null,
+          });
+      return c.json(bot);
+    } catch (error) {
+      if (error instanceof BotIdExistsError) {
+        return c.json({ error: error.message }, 409);
+      }
+      if (error instanceof BotIdInvalidError) {
+        return c.json({ error: error.message }, 400);
+      }
+      if (body.template) return templateFailure(c, error);
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+
+  app.patch('/api/bots/:id', async (c) => {
+    const id = c.req.param('id');
+    const existing = platform.store.getBot(id);
+    if (!existing) return c.json({ error: 'Bot 不存在' }, 404);
+    const body = (await parseJsonBody(c)) as Partial<BotConfig> & {
+      soul?: string;
+      memory?: string;
+      model?: BotConfig['model'] | string | null;
+    };
+    const { soul, memory, model, ...patch } = body;
+    delete patch.id;
+    delete patch.createdAt;
+    delete patch.updatedAt;
+    if ('name' in patch) {
+      const name = typeof patch.name === 'string' ? patch.name.trim() : '';
+      if (!name) return c.json({ error: '名称不能为空' }, 400);
+      patch.name = name.slice(0, 80);
+    }
+    if ('title' in patch && typeof patch.title === 'string') patch.title = patch.title.trim().slice(0, 80);
+    if ('approvalMode' in patch && patch.approvalMode !== 'off') patch.approvalMode = undefined;
+    let targetPinned = existing.pinned;
+    if ('pinned' in patch) {
+      targetPinned = patch.pinned === true ? true : undefined;
+      delete patch.pinned;
+    }
+    if ('group' in patch) {
+      const group = typeof patch.group === 'string' ? patch.group.trim() : '';
+      if (!group) patch.group = null;
+      else if (!platform.store.getGroup(group)) return c.json({ error: '组不存在' }, 400);
+      else patch.group = group;
+    }
+    let resolvedModel = existing.model;
+    if (model === null || model === '') {
+      resolvedModel = undefined;
+    } else if (model !== undefined) {
+      resolvedModel = typeof model === 'string' ? platform.models.resolve(model) : model;
+    }
+    if (typeof memory === 'string') {
+      const written = platform.memory.replaceAll('bot', memory, { ...existing, ...patch, id }, {
+        botId: id,
+        source: 'ui',
+      });
+      if (!written.ok) return c.json({ error: written.message }, 400);
+    }
+    let next: BotConfig;
+    try {
+      next = platform.store.saveBot({
+        ...existing,
+        ...patch,
+        id,
+        pinned: targetPinned,
+        model: resolvedModel,
+      });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+    if (typeof soul === 'string') platform.store.writeSoul(id, soul);
+
+    // A folder move or pin change does not change the prompt. Model, thinking, persona, name, and memory do.
+    const onlyGroupOrPin = Object.keys(body).every((key) => key === 'group' || key === 'pinned');
+    if (!onlyGroupOrPin) {
+      const threads = await platform.listThreads(id);
+      for (const thread of threads) {
+        await platform.refreshMemory(thread.conversationId);
+      }
+    }
+
+    const saved = platform.store.getBot(id) ?? next;
+    return c.json(botPayload(saved));
+  });
+
+  app.delete('/api/bots/:id', async (c) => {
+    const id = c.req.param('id');
+    const bot = platform.store.getBot(id);
+    if (!bot) return c.json({ error: 'Bot 不存在' }, 404);
+    // D119: a deleted executor can never call `finish_task`, so its unfinished tasks must be settled here — before the
+    // bot is gone (the notice names it), and so the concurrency quota is clean if the same id is re-created.
+    await platform.settleTasksOfDeletedBot({ botId: id, botName: bot.name });
+    await platform.deleteScheduledTasksForBot(id);
+    platform.store.deleteBot(id);
+    return c.json({ ok: true });
+  });
+
+  app.post('/api/bots/:id/clone', async (c) => {
+    const body = (await parseJsonBody(c)) as { name?: string; copyMemory?: boolean; copySkills?: boolean };
+    if (!body.name?.trim()) return c.json({ error: 'name 必填' }, 400);
+    try {
+      return c.json(
+        platform.store.cloneBot(c.req.param('id'), {
+          name: body.name,
+          copyMemory: Boolean(body.copyMemory),
+          copySkills: Boolean(body.copySkills),
+        }),
+      );
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+
+  /**
+   * Save a bot as a user template.
+   *
+   * The id is derived from the bot's name, so a second bot with the same name would silently replace the first
+   * persona. That now needs `?overwrite=1`; without it the answer is 409 (D50).
+   */
+  app.post('/api/bots/:id/template', (c) => {
+    const botId = c.req.param('id');
+    // Same shape as `GET /api/skills/:botId`: a missing bot is 404, not a generic 400 from `requireBot`.
+    if (!platform.store.getBot(botId)) return c.json({ error: 'Bot 不存在', code: 'bot_not_found' as const }, 404);
+    const overwrite = c.req.query('overwrite') === '1';
+    try {
+      return c.json({ ok: true, templateId: platform.store.saveAsTemplate(botId, { overwrite }) });
+    } catch (error) {
+      if (error instanceof TemplateExistsError) return templateFailure(c, error);
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+}
