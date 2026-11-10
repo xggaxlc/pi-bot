@@ -15,6 +15,10 @@ const log = createLogger('db');
  */
 export const AUDIT_ROWS = 2000;
 export const TERMINAL_APPROVALS = 500;
+/**
+ * How many terminal runs **per pool** one scheduled task keeps (`pruneScheduledTaskRuns`): real runs
+ * (`completed` / `failed` / `timeout` / `cancelled`) and `skipped` slots each get their own window (G-46 / D157).
+ */
 export const SCHEDULE_RUNS_PER_TASK = 50;
 
 /** Default page size of the board lists (`listTasks` / `listSubagents`) when the caller passes no `limit`. */
@@ -1471,15 +1475,54 @@ export class BotDb {
     return row ? toScheduledTaskRun(row) : undefined;
   }
 
+  /**
+   * Run history, newest first — the panel (`/api/schedules/:id/runs`, 30 rows) and `schedule_task` `action: 'runs'`
+   * (10 rows) both come through here.
+   *
+   * **`skipped` never gets the whole window (G-46 / D157).** A task that overlaps every tick writes one `skipped` row per tick,
+   * i.e. one per minute, and those rows are newer than every real result — a plain newest-first `LIMIT` then answers
+   * "30 skips" and hides exactly the runs the dialog was opened for. That is the read-side half of the bug prune had: it
+   * would fix the history in the database and still show nothing in the UI. So the newest `limit` real runs and at most
+   * **half the window** of skips are read as two queries and merged back into one newest-first list. A schedule with a
+   * few skips is unaffected: the real pool fills the window by itself. `running` counts as real (status `<> 'skipped'`),
+   * so an in-flight run is still shown.
+   *
+   * An explicit `status` filter means the caller asked about one pool, so the window split does not apply there (the
+   * filter itself is still applied in JS after the query, as before). Without `scheduleId` the global query is unchanged.
+   */
   listScheduledTaskRuns(filter: { scheduleId?: string; botId?: string; status?: ScheduledRunStatus; limit?: number } = {}): ScheduledTaskRun[] {
-    const rows = filter.scheduleId
-      ? (this.db
-          .prepare('SELECT * FROM scheduled_task_runs WHERE schedule_id = ? ORDER BY started_at DESC, id DESC LIMIT ?')
-          .all(filter.scheduleId, filter.limit ?? 50) as Record<string, unknown>[])
-      : (this.db
-          .prepare('SELECT * FROM scheduled_task_runs ORDER BY started_at DESC, id DESC LIMIT ?')
-          .all(filter.limit ?? 200) as Record<string, unknown>[]);
-    return rows.map(toScheduledTaskRun).filter((run) => {
+    const limit = filter.limit ?? (filter.scheduleId ? 50 : 200);
+    const rowsOf = (sql: string, ...params: (string | number)[]) =>
+      (this.db.prepare(sql).all(...params) as Record<string, unknown>[]).map(toScheduledTaskRun);
+
+    let runs: ScheduledTaskRun[];
+    if (!filter.scheduleId) {
+      runs = rowsOf('SELECT * FROM scheduled_task_runs ORDER BY started_at DESC, id DESC LIMIT ?', limit);
+    } else if (filter.status) {
+      runs = rowsOf(
+        'SELECT * FROM scheduled_task_runs WHERE schedule_id = ? ORDER BY started_at DESC, id DESC LIMIT ?',
+        filter.scheduleId,
+        limit,
+      );
+    } else {
+      const real = rowsOf(
+        `SELECT * FROM scheduled_task_runs
+         WHERE schedule_id = ? AND status <> 'skipped'
+         ORDER BY started_at DESC, id DESC LIMIT ?`,
+        filter.scheduleId,
+        limit,
+      );
+      const skipped = rowsOf(
+        `SELECT * FROM scheduled_task_runs
+         WHERE schedule_id = ? AND status = 'skipped'
+         ORDER BY started_at DESC, id DESC LIMIT ?`,
+        filter.scheduleId,
+        Math.ceil(limit / 2),
+      );
+      runs = [...real, ...skipped].sort(newestRunFirst).slice(0, limit);
+    }
+
+    return runs.filter((run) => {
       if (filter.botId && run.botId !== filter.botId) return false;
       if (filter.status && run.status !== filter.status) return false;
       return true;
@@ -1611,8 +1654,26 @@ export class BotDb {
   }
 
   /**
-   * Retention (D43): keep at most `keepPerSchedule` terminal runs per scheduled task, plus drop orphan runs
-   * whose parent schedule was already removed. Live (`running`) runs are never touched.
+   * Retention (D43, G-46 / D157): keep at most `keepPerSchedule` terminal runs per scheduled task **per pool**, plus drop
+   * orphan runs whose parent schedule was already removed. Live (`running`) rows are never touched.
+   *
+   * Two pools, because a skip is not a result. Until G-46 every status shared one window ordered by `started_at`, so a
+   * long task that overlaps every tick (one `skipped` row per tick, `recordOverlapSkip`) pushed its own results out of
+   * the history: 3 `completed` + 55 `skipped` pruned down to 0 completed / 50 skipped. Now:
+   *
+   * - **real pool** = every non-`running` row that is not `skipped` — `completed` / `failed` / `timeout` /
+   *   `cancelled`, and any status added later ("not skipped" is the safe default: an unknown status must not become
+   *   un-prunable garbage) — ordered by `started_at DESC`, i.e. when the run happened;
+   * - **skipped pool** = `skipped` only, ordered by **the slot** it replaces: `COALESCE(scheduled_at, started_at) DESC`.
+   *   `scheduled_at` is the `next_run_at` that was not run; `started_at` is only when we *noticed* — the tick time for
+   *   an overlap, the **restart** time for a `restart-miss` — so several skips can share one `started_at`, and ordering
+   *   by it would rank an old missed slot above a newer one (and let `id DESC` decide, which is random). The fallback
+   *   only covers a row with no slot: no writer produces a `skipped` row without one (manual triggers are never
+   *   skipped), so it is there for legacy/hand-made rows only.
+   *
+   * The two statements are disjoint (`status = 'skipped'` vs `status NOT IN ('running', 'skipped')`) and together
+   * cover every non-running row, so a second call removes nothing. No schema change and no migration: the window is a
+   * query, so the next prune of an existing database applies it.
    */
   pruneScheduledTaskRuns(keepPerSchedule = SCHEDULE_RUNS_PER_TASK): number {
     if (keepPerSchedule < 0) return 0;
@@ -1625,19 +1686,27 @@ export class BotDb {
       .run();
     removed += Number(orphanRes.changes ?? 0);
 
+    const realPool = this.db.prepare(
+      `DELETE FROM scheduled_task_runs
+       WHERE schedule_id = ? AND status NOT IN ('running', 'skipped') AND id NOT IN (
+         SELECT id FROM scheduled_task_runs
+         WHERE schedule_id = ? AND status NOT IN ('running', 'skipped')
+         ORDER BY started_at DESC, id DESC LIMIT ?
+       )`,
+    );
+    const skippedPool = this.db.prepare(
+      `DELETE FROM scheduled_task_runs
+       WHERE schedule_id = ? AND status = 'skipped' AND id NOT IN (
+         SELECT id FROM scheduled_task_runs
+         WHERE schedule_id = ? AND status = 'skipped'
+         ORDER BY COALESCE(scheduled_at, started_at) DESC, started_at DESC, id DESC LIMIT ?
+       )`,
+    );
+
     const scheduleIds = this.db.prepare('SELECT id FROM scheduled_tasks').all() as { id: string }[];
     for (const { id } of scheduleIds) {
-      const res = this.db
-        .prepare(
-          `DELETE FROM scheduled_task_runs
-           WHERE schedule_id = ? AND status <> 'running' AND id NOT IN (
-             SELECT id FROM scheduled_task_runs
-             WHERE schedule_id = ? AND status <> 'running'
-             ORDER BY started_at DESC, id DESC LIMIT ?
-           )`,
-        )
-        .run(id, id, keepPerSchedule);
-      removed += Number(res.changes ?? 0);
+      removed += Number(realPool.run(id, id, keepPerSchedule).changes ?? 0);
+      removed += Number(skippedPool.run(id, id, keepPerSchedule).changes ?? 0);
     }
     return removed;
   }
@@ -1834,4 +1903,15 @@ function toScheduledTaskRun(row: Record<string, unknown>): ScheduledTaskRun {
         : null,
     wokenAt: row.woken_at === null || row.woken_at === undefined ? null : Number(row.woken_at),
   };
+}
+
+/**
+ * `ORDER BY started_at DESC, id DESC` in JS, for the one reader that merges two pool queries back into a single
+ * newest-first list (`listScheduledTaskRuns`, G-46 / D157). Plain string compare, not `localeCompare`: that is SQLite's
+ * default `BINARY` collation, and the `id` tiebreak only exists to keep the order stable (ids are random `shortId()`s).
+ */
+function newestRunFirst(a: ScheduledTaskRun, b: ScheduledTaskRun): number {
+  if (a.startedAt !== b.startedAt) return b.startedAt - a.startedAt;
+  if (a.id === b.id) return 0;
+  return a.id < b.id ? 1 : -1;
 }

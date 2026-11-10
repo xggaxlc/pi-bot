@@ -2898,3 +2898,18 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：不改应用连接的 `BUSY_TIMEOUT_MS`（5000ms 对真写入是对的）；不给子进程加内存调优参数；不把每日备份换成队列服务。
 - **验证**：新增 12 例（`test/health-probe-busy.test.ts` 5、`test/daily-backup.test.ts` +2、`test/backup-vacuum-child.test.ts` 5，含「子进程版停顿 ×3 < 同步版」的相对断言、`backupDatabasesSync` 与“tar 写入期间目录里只有 `.tmp`”的原子性断言）。门禁 `npm run typecheck && npm run check:web && npm test` 全绿：合并 `origin/master`（#154）后全量 **948** pass / 0 fail；本单落地的 12 例在 3e8597a 的 910 基线上算到 921。`npm run test:empty-home` 同样全绿。
 - **风险与回滚**：① 别人持写锁时探针会报 `degraded`/`busy` 约 250ms（这正是 `/health` 要显示的）；② 子进程需要一个真 node 的 `process.execPath`，SEA / 单文件打包部署跑不了会**失败并有日志**，不静默降级成主线程同步 VACUUM；③ 失败的一轮会删除本轮库副本（见决定 2 的理由）。**回滚 = revert**：无表、无列、无配置，子进程只是一次性的 `node -e`，没有常驻进程或临时文件需要清。
+
+### D157. 定时任务运行记录：真实运行与 `skipped` 分池保留（Phase 1 · G-46）
+
+- **日期**：2026-11-11
+- **状态**：已实现，待评审
+- **PR**：[#167](https://github.com/xggaxlc/pi-bot/pull/167)（待评审合并；依据 `docs/refactor/09-gaps.md` §2g G-46 的验收；基於 `origin/master` @ `913f2f8`，D 号按当时的 master 最大号 D156 顺延）
+- **背景**：S-a / S-b（D151）之后，一个「没跑的档位」会在历史里留一行 `skipped`（`overlap`，另一个是重启补记的 `restart-miss`）；而 D43 的修剪 `pruneScheduledTaskRuns(keepPerSchedule = 50)` 只按 `started_at DESC` 留最近 50 条终态、**不看 `status`**。于是「每分钟触发、每次都撞上上一次还在跑」的长任务会被自己的跳过记录清空历史：实测 3 `completed` + 55 `skipped` → prune 后 **0 completed / 50 skipped**，用户看到的是「一直在跳过」，而不是「跑过，但结果被淘汰了」。
+- **决定**：
+  1. **两个池，各留 50 条**。真实池 = `status NOT IN ('running', 'skipped')`（`completed` / `failed` / `timeout` / `cancelled`，以及将来新增的状态——「不是 skipped」是安全默认：新增状态不能变成永不修剪的垃圾），按 `started_at DESC, id DESC`；`skipped` 池 = `status = 'skipped'`，按**槽位** `COALESCE(scheduled_at, started_at) DESC, started_at DESC, id DESC`。`running` 两边都不进，永不被淘汰；两条 DELETE 的条件互不重叠、合起来覆盖全部非 `running` 行，所以再 prune 一次是 **0 变更**。
+  2. **`skipped` 池按槽位排，不按 `started_at`**。一行 `skipped` 记的是「哪个档位没跑」而不是「我们什么时候发现的」：`scheduled_at` 是被跳过的那个 `next_run_at`，`started_at` 对 `overlap` 是 tick 时刻、对 `restart-miss` 是**重启**时刻——一次重启补记的多行可以共享同一个 `started_at`，按它排会让旧档位压过新档位，并退化成按随机 `shortId` 的 `id DESC` 决定谁留下。窗口语义因此是「最近 50 个被跳过的档位」。`COALESCE` 的兜底只对「没有槽位」的行有意义（今天的写入方不会产出这种行：手动触发永远不会是 `skipped`）。
+  3. **读侧同池分窗口**。只修 prune 会「库里修好、面板上还是只看得到跳过」：面板（`ScheduleRunsDialog`）用 `limit=30` 调 `/api/schedules/:id/runs`，而库里此时最多 100 行（50 + 50）。所以 `BotDb.listScheduledTaskRuns` 也分池取样——真实行取满 `limit`、`skipped` 最多取 `ceil(limit/2)`，合并回一个 newest-first 列表再截断；`running` 算真实行（`status <> 'skipped'`），在跑的那次照旧显示。没有 `skipped` 的计划行为**完全不变**；显式带 `status` 过滤时不分池（调用方就是要一个池），不带 `scheduleId` 的旧全局查询也不变。
+  4. **不改表结构、不加列、不改索引、不迁移**。窗口是一条查询，老库下一次 prune 自然按新语义生效（工单也确认不需要迁移）。保留 `SCHEDULE_RUNS_PER_TASK = 50`，语义从「每个计划 50 条」变成「每个计划每个池 50 条」。
+- **不做**：不选「`skipped` 只留 24h」那条路（同一批数据上两条规则会打架，且 24h 对低频计划等于立刻清空）；不改 `/api/schedules/:id/runs` 的参数 / 默认值（30）/ 上限（100）；不给 `skipped` 池加独立的保留参数（不加配置面）；不动 `scheduled_task_runs` 的索引。
+- **验证**：新增 `test/scheduler-runs-retention.test.ts` 6 例（原始 bug 场景 3+55、真实池自身窗口 60→50、`skipped` 池自身窗口 200→50 + 二次 prune 幂等、槽位排序、`running` 不淘汰、面板接口在 skipped 很多时仍返回真实运行）。**先红后绿**：改前该文件 `pass 3 / fail 3`，原始场景直接是 `- completed: 3`（只剩 `skipped: 50`）；改后 `pass 6 / fail 0`。门禁 `npm run typecheck && npm run check:web && npm test` 全绿：本分支 **984** pass / 0 fail（同机 `origin/master` @ `913f2f8` 实测 **978**，本单新增 6 例、未删改既有用例）；`npm run test:empty-home` @@EMPTY_HOME@@
+- **风险与回滚**：① 每个计划的行数上限从 50 变 100（多出来的全是 `skipped`），磁盘与查询量可忽略，但「一个计划最多 50 行」的旧假设在三处读窗口里不再成立——已在读侧用半窗口处理，将来若有代码依赖总数需要重新审视。② 窗口里半数以上是 `skipped` 时，接口会返回**少于** `limit` 行（库里就没有更多真实行了），这是刻意的：宁可见更短的列表，也不让跳过行顶掉结果。③ `skipped` 池按槽位排序意味着「发现晚、档位旧」的行先被淘汰，`restart-miss` 补记的旧档位不会把新档位挤掉。**回滚 = revert**：无表、无列、无索引、无迁移、无配置；回滚后 prune 回到单窗口语义，已经删掉的行不会回来（它们本来就超出旧策略的窗口或被 skipped 挤掉，无法恢复——这也正是本 bug 的伤害）。

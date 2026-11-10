@@ -57,7 +57,7 @@
 | G-43 | ~~**P2**~~ **已修复** | 可维护 | spec §3 步骤 5 #9 要求把 66 写进报告，实现只做中止检查、**从不打印**；dry-run 连步骤 5 摘要都不打印——而切换日人工核对全靠这四组数 → **已修复（本 PR #159）**：`--dry-run` / `--verify-only` 都打四组数 + 差额名单 | 1 |
 | G-44 | P3 | 可维护 | 成功轮的 `result.removed` 被 `pruneDailyDir` 结果整体覆盖：本轮开头清掉的陈旧 `.tar.tmp` 不进 `removed`；`pruneBackups` 删的旧 `.db` 也从不进（既有，实测删 12 报 3）。删除行为对，只是审计/日志少报 | 3 |
 | G-45 | P3 | 可维护 | 停止相关文案分散在 `StopAllDialog.tsx` 与 `bot-comm.ts`，没有集中模块 | 3 |
-| G-46 | P2 | 稳定 | `skipped` 与真实运行共用一个 50 条保留窗口（只看 `started_at` 不看 status）：实测 3 条 completed + 55 条 skipped → 0 completed / 50 skipped，长任务的真实结果被挤掉 | 2 |
+| G-46 | ~~P2~~ **已修复** | 稳定 | `skipped` 与真实运行共用一个 50 条保留窗口（只看 `started_at` 不看 status）：实测 3 条 completed + 55 条 skipped → 0 completed / 50 skipped，长任务的真实结果被挤掉 → **PR #167 已修**（D157：真实池 / skipped 池各 50 条，skipped 按被跳过的槽位排；读侧半窗口） | 2 |
 
 ---
 
@@ -437,7 +437,9 @@
 
 > 2026-11-11 QA 对 PR #144（D151）做独立验收：**50 条断言全 PASS**，0 阻塞。下面这一条是新增缺口。
 
-### G-46 `skipped` 行与真实运行共用一个 50 条保留窗口 — P2
+### G-46 `skipped` 行与真实运行共用一个 50 条保留窗口 — P2 —— **已由 PR #167 修复（D157）**
+
+**修复内容（PR #167 / D157）。** `pruneScheduledTaskRuns` 拆成**两个池、各留 50 条**：真实池（`status NOT IN ('running','skipped')`，按 `started_at DESC`）与 `skipped` 池（按被跳过的**槽位** `COALESCE(scheduled_at, started_at) DESC`——`started_at` 只是「什么时候发现的」，一次重启补记的多行可以共享它）。`running` 两边都不进，两半不重叠且覆盖全部非 `running` 行，所以再 prune 一次是 0 变更；不改表、不改索引、不需要迁移。只修库还不够：面板的 30 条窗口在 skipped 很多时仍然全是跳过，所以 `/api/schedules/:id/runs` 一并分池取样（真实行取满 `limit`、skipped 最多占半个窗口）。`test/scheduler-runs-retention.test.ts` 6 例钉住原始场景（改前 **0 completed / 50 skipped** → 改后 **3 / 50**）、两池各自的窗口、槽位排序、`running` 不淘汰、幂等与接口后果。下面保留原始证据与分析。
 
 **证据。** 【实测】每次重叠插一行 `skipped`（`src/runtime/scheduler.ts:687-699`），而 `pruneScheduledTaskRuns(keepPerSchedule=50)` 只按 `started_at DESC` 留最近 50 条终态、**不看 status**（`src/db.ts:1617-1643`）。实测：3 条 completed + 55 条 skipped → prune 后 **0 条 completed、50 条 skipped**。
 
