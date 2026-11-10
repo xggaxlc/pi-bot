@@ -2562,3 +2562,22 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **验证**：新增 `test/hot-path-queries.test.ts`（6 例）：新旧两条路径对同一份数据（240 `tasks` / 120 `subagent_runs`）逐个过滤器比对；`EXPLAIN QUERY PLAN` 断言 8 条热查询走索引且没有 `SCAN tasks`；`limit` / 时间范围 / 空 `status` 数组 / 默认 200 行；索引迁移幂等（同一个库连开两次）。全量 `npm test` 644 pass / 0 fail。
 - **性能收益【待测】**：本地数据目录是空的，没有真实规模的库，不给数字。测法：造 1 万 / 10 万行 `tasks`，量 `assign_task` 前置检查（`dispatchDepth` + `countRunning`）与停止（`queuedHandoffs`）的耗时，对照本改动前后（§6 已列 `scripts/bench-board.ts`）。
 - **回滚**：revert 代码即可；新增的索引留在库里无害（旧代码不会用，写放大是常数级）。
+
+### D138. 升级保险（P-h / G-3 / G-10a）：在途检查 → 备份 → 按需装依赖 → 探活失败自动回滚，全部收在 `runUpgrade()` 里
+
+- **日期**：2026-11-11
+- **状态**：已实现，待评审（分支 `feat/upgrade-guard`；对应 `docs/refactor/00-overview.md` §5 的 P-h / G-3、G-10a 三行）。
+- **背景**：`runUpgrade()`（`src/cli/update.ts`）原本是一条只往前的流水线：`git fetch` + `merge --ff-only` → `npm run typecheck` → `build:web` → 重启 → 探活 30 秒。三处硬伤（09 §1 的 G-3、00-overview §5 的 P-h）：① 重启会打断所有非终态 harness 任务，`waiting` / `sleeping` 也算（D131.10 的教训），而升级入口一点就走；② 没有任何备份，而 `bot.db` / `runtime.db` 是唯一无法重建的状态；③ 探活失败只报错，服务停在新版本上；依赖也只在有人手动 `npm ci` 时才会跟着 `package-lock.json` 变，新代码会跑在旧 `node_modules` 上。网页 `POST /api/system/upgrade` 与命令行 `pi-bot upgrade` 是同一函数的两个入口，闸门挂在路由上会被 CLI 绕过，所以全部落在 `runUpgrade()` 本身。
+- **决定**：
+  1. **在途判定口径**（`checkInFlightWork()`，新文件 `src/cli/upgrade-guard.ts`）：只认 harness 的 `runtime.db` —— `tasks.status <> 'terminal'` 即算在途，即 `pending` / `running` / `waiting` / `sleeping` / `completing`（durable schema v2 的 CHECK 约束就是这五个 + `terminal`）。**不看看板状态**：板上写着 `running` 而 harness 已经 `sleeping` 是常态；看板只用来把 id 说成人话（工单标题、Bot 名字、分身/定时任务标题）。板上没有的 harness 任务（DM 回合、工具任务）照样拦，只列成「对话回合 / 运行时任务」。清单最多列 20 条，其余只报数量。`runtime.db` 不存在或读不出来时**放行**并在报告里写明原因：读失败不该让人无路可走，备份是剩下的保险。
+  2. **拒绝不是服务器错误**：`POST /api/system/upgrade` 返回 200 + `{ok:false, inFlight:{…}}`。4xx 会让前端把「有在途工作」和「接口坏了」混成一类。拒绝发生在 `git fetch` 之前，所以不会留下半截状态，也不会起脱钩子进程。
+  3. **备份**（`backupDatabases()`）：`bot.db` / `runtime.db` 各一份，`VACUUM INTO` 到 `<数据目录>/backups/<库名>-<ISO 时间戳>.db`，写完用 `PRAGMA integrity_check` 验，校验不过就**中止升级**（代码未改动、服务未重启）。不用 `copyFileSync`：WAL 库的主文件不带 `-wal`，复制出来是半截事务且看起来完全正常（AGENTS §6.3、D135）。保留最近 5 份（`BACKUP_KEEP`），按时间戳标签整组清理；`memory.db` 不备份，它是可重建的索引。
+  4. **依赖按需安装**：合并前后各算一次 `package-lock.json` / `web/package-lock.json` 的 sha256，只有变了才 `npm ci`，且前端 lockfile 变化时只在前端目录装。失败即回滚到旧 commit 并装回旧依赖。
+  5. **探活失败自动回滚**（`rollback()`）：`git reset --hard <升级前 commit>` → 按需 `npm ci` 装回旧依赖 → 停服务 → 把 `*-wal` / `*-shm` 挪开（残留日志配恢复出来的镜像就是坏库）→ 用备份覆盖两份库 → 重启 → 再探活。任何一步失败都**不谎报成功**：报告写「自动回滚未完全成功」并给出可照做的手动步骤（目标 commit、要删的日志文件、备份文件路径）。回滚自己的探活结果记在 `rollback.probe`，`report.probe` 保留**引发回滚的那次失败**，否则对话框会对着一个从没起来过的版本显示「探活通过」。
+  6. **进度与结果落盘**：`<数据目录>/upgrade-status.json`（临时文件 + rename 原子写）。网页升级是 `detach: true`：请求立刻返回、真正的流水线在子进程里跑，对话框靠 `GET /api/system/upgrade-status` 轮询它。`UpgradeReport` 是 `ok` / `message` / `version` 三个旧字段的超集，CLI 与关于页按老字段读不受影响。
+  7. **升级须知来自 `CHANGELOG.md`**（`readUpgradeNotes()`，G-10a）：按版本号读「用户可见 / 升级须知 / 内部」三段，写进报告给对话框和 CLI 显示；找不到该版本时 `found:false`，不编造。
+  8. **`upgrade-guard.ts` 不 import `config.ts`**：`config.ts` 在模块加载时解析 `PATHS`，并在 `PI_BOT_TEST=1` 指向真实数据目录时直接抛错；import 它会把 config 拉进 `cli/update.ts` → `runtime/update-status.ts` 的模块图，连带打死所有静态 import 这两个模块的测试。所以这里用裸的只读 `DatabaseSync`（`busy_timeout` 照设）而不是 `openDb()`：D135 管的是平台**写**自己库的路径，本模块只快照/校验不属于自己的库（`runtime.db` 归 pi-durable）。
+- **不改的**：不碰表结构、不碰 pi-durable、不新增设置项（保留份数是函数参数 `keepBackups`，默认 5）；不自动取消任何在途工作（拒绝只给清单，取消由用户决定）；不在升级里跑 `git gc` 或清理 `node_modules`。
+- **风险与取舍**：拒绝过严会影响升级节奏 —— 一个 `sleeping` 的工单就能挡住升级。这是**有意的**：宁可让人先取消，也不要重启把工作丢掉；清单里给了取消入口（工单 `cancel_task`、分身在侧栏、定时运行等它跑完）。备份占磁盘：5 份 × 两份库。
+- **验证**：`test/upgrade-guard.test.ts`（13 例，全部注入假实现，不碰真实服务/仓库/网络；只有 git 快进与 `VACUUM INTO` 用真 git 临时库和真 SQLite 文件，因为那两处正是被测对象）：在途拒绝（直接调 `runUpgrade()` 与走 `POST /api/system/upgrade` 各一次）、清单带工单标题/Bot 名字/harness 状态、备份可打开且 `integrity_check` ok、保留策略、lockfile 无变化不装依赖 / 根与 web 分别装、探活失败回滚（真 git：HEAD 回旧 commit、坏版本写的数据被备份覆盖、重启两次）、回滚后仍不健康时的手动步骤、备份校验失败中止且不 merge、`CHANGELOG` 升级须知可读。门禁：`npm run typecheck && npm run check:web && npm test`。
+- **回滚**：revert 本 PR（`cli/update.ts` 的流水线、新增 `cli/upgrade-guard.ts` / `routes/system-upgrade.ts`、`server.ts` 一行注册）。无数据迁移；`backups/` 与 `upgrade-status.json` 是新增文件，旧代码不读也不删，留着无害（要清就手动删）。

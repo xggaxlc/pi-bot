@@ -9,7 +9,7 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { streamSSE } from 'hono/streaming';
 import { DEFAULTS, PATHS } from './config.js';
 import { createHealthRouter, getHealthStatus } from './health.js';
-import { findRepoRoot, runUpgrade } from './cli/update.js';
+import { findRepoRoot } from './cli/update.js';
 import { formatUptime } from './cli/status.js';
 import { createUpdateStatusHandler, updateStatusCache } from './runtime/update-status.js';
 import { Platform } from './runtime/platform.js';
@@ -26,6 +26,7 @@ import { registerProviders } from './routes/providers.js';
 import { registerSchedules } from './routes/schedules.js';
 import { registerSettings } from './routes/settings.js';
 import { registerSkills } from './routes/skills.js';
+import { registerSystemUpgrade } from './routes/system-upgrade.js';
 import { registerTasks } from './routes/tasks.js';
 import { registerTemplates } from './routes/templates.js';
 import { registerThreads } from './routes/threads.js';
@@ -137,10 +138,8 @@ app.get('/api/system/version', (c) => {
 // `?force=1`（或 `?refresh=1`）绕过缓存，只给关于页的「检查更新」按钮用。
 app.get('/api/system/update-status', createUpdateStatusHandler(updateStatusCache));
 
-app.post('/api/system/upgrade', async (c) => {
-  const result = await runUpgrade({ detach: true });
-  return c.json(result);
-});
+// 网页升级入口：实现在 `runUpgrade()`（与 CLI 共用），拒绝 / 备份 / 回滚都由它决定（P-h、G-3）。
+registerSystemUpgrade(app);
 
 app.get('/api/models', (c) => c.json(platform.models.list()));
 

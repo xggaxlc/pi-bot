@@ -29,6 +29,8 @@ export const AboutTab: React.FC = () => {
   const [upgrading, setUpgrading] = useState(false);
   const [upgradeStep, setUpgradeStep] = useState<number>(0);
   const [upgradeError, setUpgradeError] = useState<string | null>(null);
+  // 升级被拒时在途工作的总数：拒绝不是错误，别用报错的红框让人以为接口坏了（P-h / D138）。
+  const [upgradeBlocked, setUpgradeBlocked] = useState<number | null>(null);
   const [upgradeCompleted, setUpgradeCompleted] = useState(false);
   const [countdown, setCountdown] = useState<number>(3);
 
@@ -107,6 +109,7 @@ export const AboutTab: React.FC = () => {
     setUpgrading(true);
     setUpgradeStep(1);
     setUpgradeError(null);
+    setUpgradeBlocked(null);
     setUpgradeCompleted(false);
     setCountdown(3);
 
@@ -114,6 +117,8 @@ export const AboutTab: React.FC = () => {
       const res = await triggerUpgrade();
       if (!res.ok) {
         setUpgrading(false);
+        // 有在途工作 → 升级被拒：消息里已经是一条一行的清单（`formatInFlightReport()` 拼的）。
+        setUpgradeBlocked(res.inFlight?.blocked ? res.inFlight.total : null);
         setUpgradeError(res.message || '启动升级流水线失败');
         return;
       }
@@ -457,9 +462,19 @@ export const AboutTab: React.FC = () => {
         )}
 
         {upgradeError && (
-          <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 flex-shrink-0" />
-            <span className="flex-1">{upgradeError}</span>
+          <div
+            className={`p-3 rounded-lg border text-xs flex items-start gap-2 ${
+              upgradeBlocked === null ? 'bg-red-50 border-red-200 text-red-700' : 'bg-amber-50 border-amber-200 text-amber-800'
+            }`}
+          >
+            <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+            <div className="flex-1 space-y-1">
+              {upgradeBlocked !== null && (
+                <div className="font-semibold">有 {upgradeBlocked} 项工作在途，升级已拒绝（清单如下）</div>
+              )}
+              {/* 在途清单是一条一行：`whitespace-pre-line` 才不会被 HTML 折叠成一大段。 */}
+              <span className="whitespace-pre-line leading-relaxed block">{upgradeError}</span>
+            </div>
           </div>
         )}
       </div>

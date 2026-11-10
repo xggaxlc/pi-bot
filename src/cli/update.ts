@@ -4,7 +4,28 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkHttpHealth } from './status.js';
-import { restartDaemon } from './daemon.js';
+import type { HealthCheckResult } from './status.js';
+import { restartDaemon, stopDaemon } from './daemon.js';
+import {
+  BACKUP_TARGETS,
+  backupDatabases,
+  changedLockfiles,
+  checkInFlightWork,
+  formatInFlightReport,
+  lockfileFingerprints,
+  readUpgradeNotes,
+  resolveDataDir,
+  writeUpgradeReport,
+} from './upgrade-guard.js';
+import type {
+  BackupReport,
+  DependencyReport,
+  InFlightReport,
+  ProbeReport,
+  RollbackReport,
+  UpgradeNotes,
+  UpgradeReport,
+} from './upgrade-guard.js';
 
 export interface CheckUpdateOptions {
   timeoutMs?: number;
@@ -40,13 +61,35 @@ export interface RunUpgradeOptions {
   skipRestart?: boolean;
   skipHealthProbe?: boolean;
   onProgress?: (step: number, total: number, message: string) => void;
+  /** Data directory holding `bot.db`, `runtime.db` and `backups/`; defaults to `PI_BOT_DATA`, then `~/.pi-bot`. */
+  dataDir?: string;
+  /** Skip the in-flight gate (troubleshooting only: it is the thing that keeps a restart from killing work). */
+  skipPreflight?: boolean;
+  /** Skip the automatic `VACUUM INTO` backup before the merge (troubleshooting / tests only). */
+  skipBackup?: boolean;
+  /** Backup sets to keep, this one included. */
+  keepBackups?: number;
+  /** How long the post-restart health probe may take; defaults to 30s (`G-3`). */
+  probeTimeoutMs?: number;
+  /** Delay between health probe attempts; defaults to 1s. */
+  probeIntervalMs?: number;
+  // ---- Seams. Production uses the defaults; tests inject fakes so nothing touches a real service. ----
+  execGit?: typeof execGit;
+  runCommand?: typeof runCommand;
+  probeHealth?: (port: number, timeoutMs?: number) => Promise<HealthCheckResult>;
+  restartService?: (config: { dataDir: string }) => Promise<{ ok: boolean; message: string }>;
+  stopService?: (config: { dataDir: string }) => Promise<{ ok: boolean; message: string }>;
+  verifyBackup?: (file: string) => { ok: boolean; error?: string };
+  now?: () => number;
+  /** Write `upgrade-status.json` so the web dialog can follow a detached upgrade; on by default. */
+  writeStatus?: boolean;
 }
 
-export interface UpgradeResult {
-  ok: boolean;
-  message: string;
-  version?: string;
-}
+/**
+ * What `runUpgrade()` hands back: the two legacy fields the CLI and the route already read (`ok`, `message`,
+ * `version`) plus the structured report the dialog renders (in-flight list, backup paths, deps, probe, rollback).
+ */
+export type UpgradeResult = UpgradeReport;
 
 /**
  * Locate the root of the pi-bot repository.
@@ -279,7 +322,73 @@ export function hasSystemdRun(): boolean {
 }
 
 /**
+ * Steps of one upgrade, in the order the report and the CLI print them.
+ *
+ * `rollback` is last on purpose: it only runs after `probe` failed, and the web dialog uses this order
+ * to lay the timeline out.
+ */
+const UPGRADE_STEPS = ['preflight', 'backup', 'pull', 'deps', 'typecheck', 'build', 'sync', 'restart', 'probe', 'rollback'] as const;
+type UpgradeStepName = (typeof UPGRADE_STEPS)[number];
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Full commit hash of `dir`, or `''` when it is not a git tree. */
+function headCommit(git: typeof execGit, dir: string): string {
+  const res = git(['rev-parse', 'HEAD'], { cwd: dir, timeout: 10000 });
+  return res.code === 0 ? res.stdout.trim() : '';
+}
+
+/** `package.json` version of the tree as it is *now* (after the merge, on success). */
+function packageVersion(dir: string): string {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')) as { version?: unknown };
+    return typeof pkg.version === 'string' ? pkg.version : '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+}
+
+/**
+ * Poll `/health` until it answers or the window closes.
+ *
+ * The clock here is real time on purpose: a test injects a fake `now` for timestamps, and a probe loop
+ * that trusts it would spin forever.
+ */
+async function waitForHealth(
+  probe: (port: number, timeoutMs?: number) => Promise<HealthCheckResult>,
+  port: number,
+  timeoutMs: number,
+  intervalMs: number,
+): Promise<ProbeReport> {
+  const started = Date.now();
+  let attempts = 0;
+  let lastError = '';
+  for (;;) {
+    attempts += 1;
+    // A single attempt never eats the whole window: one slow answer must not hide a dead service.
+    const health = await probe(port, Math.min(1500, Math.max(200, timeoutMs)));
+    if (health.ok) return { ok: true, attempts, waitedMs: Date.now() - started };
+    lastError = health.error ?? '服务未响应 /health';
+    const elapsed = Date.now() - started;
+    if (elapsed >= timeoutMs) return { ok: false, error: lastError, attempts, waitedMs: elapsed };
+    await new Promise((resolve) => setTimeout(resolve, Math.min(Math.max(10, intervalMs), timeoutMs - elapsed)));
+  }
+}
+
+/**
  * Run smooth automated upgrade pipeline.
+ *
+ * Order is the whole insurance policy (P-h / G-3), and it has to stay this way:
+ *
+ *   1. **在途检查** before anything touches git: a restart interrupts every non-terminal harness task.
+ *   2. **VACUUM INTO 备份** before the merge: the call that changes the code is the point of no return.
+ *   3. **lockfile 变化才 npm ci**: a lockfile change means the new code needs different dependencies.
+ *   4. **探活失败自动回滚**: back to the pre-upgrade commit, restore both databases, restart, probe again.
+ *
+ * Both entry points land here — `pi-bot upgrade` (CLI) and `POST /api/system/upgrade` (web) — so the
+ * gate cannot be bypassed by picking the other door.
  */
 export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<UpgradeResult> {
   const targetDir = findRepoRoot(options.targetDir);
@@ -288,14 +397,65 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   const isSingleDir = !explicitLiveDir || !fs.existsSync(explicitLiveDir) || path.resolve(explicitLiveDir) === path.resolve(targetDir);
   const liveDir = isSingleDir ? targetDir : path.resolve(explicitLiveDir!);
   const port = options.port ?? Number(process.env.PI_BOT_PORT ?? 3210);
+  const dataDir = resolveDataDir(options.dataDir);
+  const now = options.now ?? Date.now;
+  const git = options.execGit ?? execGit;
+  const command = options.runCommand ?? runCommand;
+  const probeHealth = options.probeHealth ?? checkHttpHealth;
+  const restartService = options.restartService ?? ((config: { dataDir: string }) => restartDaemon(config));
+  const stopService = options.stopService ?? ((config: { dataDir: string }) => stopDaemon(config));
   const notify = options.onProgress ?? (() => {});
+  const probeTimeoutMs = options.probeTimeoutMs ?? 30000;
+  const probeIntervalMs = options.probeIntervalMs ?? 1000;
+  const totalSteps = UPGRADE_STEPS.length;
 
-  // Handle detached execution request
+  const report: UpgradeReport = { ok: false, message: '', finished: false, startedAt: now(), steps: [] };
+  const persist = (): void => {
+    if (options.writeStatus !== false) writeUpgradeReport(dataDir, report);
+  };
+  const addStep = (step: string, ok: boolean, message: string): void => {
+    report.steps.push({ step, ok, message });
+    persist();
+  };
+  const progress = (step: UpgradeStepName, message: string): void => {
+    report.current = step;
+    notify(UPGRADE_STEPS.indexOf(step) + 1, totalSteps, message);
+    persist();
+  };
+  const finish = (ok: boolean, message: string): UpgradeResult => {
+    report.ok = ok;
+    report.message = message;
+    report.finished = true;
+    report.finishedAt = now();
+    delete report.current;
+    persist();
+    return report;
+  };
+
+  // ----------------------------------------------------------------
+  // 步骤 1: 在途工作检查（前置闸门，必须早于 git fetch）
+  // ----------------------------------------------------------------
+  if (!options.skipPreflight) {
+    progress('preflight', '检查在途工作（harness 任务非终态：running / waiting / sleeping 都算）...');
+    const inFlight = checkInFlightWork({ dataDir });
+    report.inFlight = inFlight;
+    if (inFlight.blocked) {
+      const lines = formatInFlightReport(inFlight);
+      addStep('preflight', false, lines.join('\n'));
+      const detail = lines.map((line) => (line.startsWith('  ') ? line : `${line}`)).join('\n');
+      return finish(false, `拒绝升级：${detail}`);
+    }
+    addStep('preflight', true, inFlight.message);
+  }
+
+  // Handle detached execution request. The gate above already ran, so a refusal never leaves a stray
+  // process behind; the child repeats the check (and does the backup) as the process that really merges.
   if (options.detach) {
     const scratchDir = path.join(targetDir, 'scratch');
     fs.mkdirSync(scratchDir, { recursive: true });
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
     const logFile = path.join(scratchDir, `upgrade-${timestamp}.log`);
+    report.version = packageVersion(targetDir);
 
     try {
       const logFd = fs.openSync(logFile, 'a');
@@ -328,6 +488,7 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
                 ...process.env,
                 ...(isSingleDir ? {} : { PI_BOT_LIVE_DIR: liveDir }),
                 PI_BOT_PORT: String(port),
+                PI_BOT_DATA: dataDir,
               },
             },
           );
@@ -349,6 +510,7 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
               ...process.env,
               ...(isSingleDir ? {} : { PI_BOT_LIVE_DIR: liveDir }),
               PI_BOT_PORT: String(port),
+              PI_BOT_DATA: dataDir,
             },
           },
         );
@@ -358,103 +520,265 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
       fs.closeSync(logFd);
 
       const scopeInfo = usedSystemdScope ? ' (systemd transient scope)' : '';
-      return {
-        ok: true,
-        message: `平滑升级任务已脱钩在后台启动 (PID: ${child.pid}${scopeInfo})，日志路径: ${logFile}`,
-      };
+      return finish(
+        true,
+        `平滑升级任务已脱钩在后台启动 (PID: ${child.pid}${scopeInfo})，日志路径: ${logFile}；` +
+          '合并前的在途复核、数据库备份与探活回滚都在后台进程里继续，结果见「升级进度」',
+      );
     } catch (err: any) {
-      return {
-        ok: false,
-        message: `脱钩启动平滑升级失败: ${err?.message || String(err)}`,
-      };
+      return finish(false, `脱钩启动平滑升级失败: ${err?.message || String(err)}`);
     }
   }
 
-  const totalSteps = 6;
+  // ----------------------------------------------------------------
+  // 步骤 2: 自动备份（VACUUM INTO，合并之前）
+  // ----------------------------------------------------------------
+  progress('backup', `备份数据库到 ${path.join(dataDir, 'backups')} (VACUUM INTO)...`);
+  const stateTargets = BACKUP_TARGETS.filter((target) => fs.existsSync(path.join(dataDir, target)));
+  if (!options.skipBackup) {
+    if (stateTargets.length === 0) {
+      addStep('backup', true, `数据目录 ${dataDir} 里还没有数据库（${BACKUP_TARGETS.join(' / ')}），跳过备份`);
+    } else {
+      let backup: BackupReport | undefined;
+      try {
+        backup = backupDatabases({
+          dataDir,
+          keep: options.keepBackups,
+          now,
+          verify: options.verifyBackup,
+        });
+        report.backup = backup;
+        const names = backup.files.map((file) => path.basename(file.file));
+        addStep(
+          'backup',
+          true,
+          `已备份 ${names.join(', ')} → ${path.join(backup.dir)}\n` +
+            `校验: integrity_check ok；保留最近 ${backup.kept} 份` +
+            (backup.removed.length > 0 ? `，本次清理旧备份 ${backup.removed.length} 个` : ''),
+        );
+      } catch (error) {
+        const message = `备份失败，已中止升级（代码未改动、服务未重启）：${messageOf(error)}`;
+        addStep('backup', false, message);
+        return finish(false, message);
+      }
+    }
+  }
+
+  // Lockfile fingerprints must come from the tree *before* the merge: that difference is what decides
+  // whether the new code needs `npm ci`.
+  const locksBefore = lockfileFingerprints(targetDir);
+  const headBefore = headCommit(git, targetDir);
+  if (headBefore) report.fromCommit = headBefore.slice(0, 7);
+
+  /**
+   * Put the tree, its dependencies and both databases back where they were (G-3).
+   *
+   * Called on a failed post-restart probe, and on a failing `npm ci` (which must leave the old commit).
+   * Every failure inside is collected and reported with the manual steps: a rollback that half-worked is
+   * worse than one that says what is still wrong.
+   */
+  const rollback = async (reason: string): Promise<RollbackReport> => {
+    const result: RollbackReport = {
+      attempted: true,
+      ok: false,
+      commit: headBefore,
+      restored: [],
+      message: '',
+    };
+    const problems: string[] = [];
+    const notes: string[] = [];
+
+    const resetTo = (dir: string, label: string): void => {
+      const res = git(['reset', '--hard', headBefore], { cwd: dir, timeout: 30000 });
+      if (res.code !== 0) {
+        problems.push(`${label} git reset --hard ${headBefore} 失败: ${res.stderr || res.stdout || '未知错误'}`);
+        return;
+      }
+      notes.push(`${label}已退回 ${headBefore.slice(0, 7)}`);
+    };
+
+    if (!headBefore) {
+      problems.push('升级前没有记下 commit（不是 git 仓库？），无法自动回滚');
+    } else {
+      resetTo(targetDir, '代码');
+      if (!isSingleDir) resetTo(liveDir, `生产目录 ${liveDir}`);
+    }
+
+    // Dependencies follow the lockfile: the rollback reset it, so the tree needs the old set back.
+    if (report.dependencies?.reinstalled) {
+      for (const dir of report.dependencies.dirs) {
+        const absolute = dir ? path.join(targetDir, dir) : targetDir;
+        const res = await command('npm', ['ci'], absolute);
+        if (res.code !== 0) problems.push(`重装旧依赖失败 (${dir || '.'}): ${res.stderr || res.stdout}`);
+        else notes.push(`已按旧 lockfile 重装依赖 (${dir || '.'})`);
+      }
+    }
+
+    // The database files must not be swapped under a live process, and a stale `-wal` next to a
+    // restored image is a corrupt database: stop, move the journals aside, then copy.
+    const stopRes = await stopService({ dataDir });
+    if (!stopRes.ok) problems.push(`停止服务失败（数据库文件可能仍被占用）: ${stopRes.message}`);
+
+    for (const file of report.backup?.files ?? []) {
+      const target = path.join(dataDir, file.target);
+      try {
+        for (const suffix of ['-wal', '-shm']) {
+          const journal = `${target}${suffix}`;
+          if (fs.existsSync(journal)) fs.renameSync(journal, `${journal}.rolled-back-${Date.now()}`);
+        }
+        fs.copyFileSync(file.file, target);
+        result.restored.push(target);
+        notes.push(`已恢复 ${file.target}`);
+      } catch (error) {
+        problems.push(`恢复 ${file.target} 失败: ${messageOf(error)}`);
+      }
+    }
+    if ((report.backup?.files.length ?? 0) === 0) notes.push('本次升级没有生成备份，数据库未改动');
+
+    const restartRes = await restartService({ dataDir });
+    if (!restartRes.ok) problems.push(`回滚后重启失败: ${restartRes.message}`);
+    else notes.push('已重启服务');
+
+    const probe = await waitForHealth(probeHealth, port, probeTimeoutMs, probeIntervalMs);
+    // The rollback's own probe lives on the rollback report: `UpgradeReport.probe` keeps the failure that
+    // *caused* the rollback, otherwise the dialog would show 「探活通过」 for a version that never came up.
+    result.probe = probe;
+    if (probe.ok) notes.push('回滚后探活通过');
+    else problems.push(`回滚后探活仍失败: ${probe.error}`);
+
+    result.ok = problems.length === 0;
+    if (result.ok) {
+      result.message = `已回滚到 ${headBefore.slice(0, 7)}（原因：${reason}）。${notes.join('；')}`;
+    } else {
+      const backupPaths = (report.backup?.files ?? []).map((file) => file.file);
+      result.message =
+        `自动回滚未完全成功，需要手动处理：${problems.join('；')}。\n` +
+        `手动步骤：① 在 ${targetDir} 执行 git reset --hard ${headBefore || '<升级前的 commit>'}` +
+        `${isSingleDir ? '' : `，并在 ${liveDir} 做同样的事`}；` +
+        `② 停服务后删除 ${dataDir} 下的 *-wal / *-shm，` +
+        (backupPaths.length > 0
+          ? `再用备份覆盖同名文件：${backupPaths.join(', ')}`
+          : '（本次没有备份，无法恢复数据库）') +
+        `；③ 重启服务并确认 /health 恢复。`;
+    }
+    return result;
+  };
 
   // ----------------------------------------------------------------
-  // 步骤 0: 代码快进拉取 (git pull)
+  // 步骤 3: 代码快进拉取 (git pull)
   // ----------------------------------------------------------------
-  notify(1, totalSteps, '拉取最新代码 (git fetch & merge --ff-only)...');
+  progress('pull', '拉取最新代码 (git fetch & merge --ff-only)...');
   if (!options.skipPull) {
     const isGitRepo = fs.existsSync(path.join(targetDir, '.git'));
     if (!isGitRepo) {
-      return {
-        ok: false,
-        message: '步骤 0 代码快进拉取失败: 当前运行环境非 Git 仓库，无法执行 git pull',
-      };
+      return finish(false, '步骤 pull 代码快进拉取失败: 当前运行环境非 Git 仓库，无法执行 git pull');
     }
 
     const remote = options.remote || 'origin';
     const branch = options.branch || 'master';
 
-    const fetchRes = execGit(['fetch', remote, branch], { cwd: targetDir, timeout: 30000 });
+    const fetchRes = git(['fetch', remote, branch], { cwd: targetDir, timeout: 30000 });
     if (fetchRes.code !== 0) {
-      return {
-        ok: false,
-        message: `步骤 0 代码拉取失败: git fetch ${remote} ${branch} 未能成功\n${fetchRes.stderr || fetchRes.stdout}`,
-      };
+      return finish(false, `步骤 pull 代码拉取失败: git fetch ${remote} ${branch} 未能成功\n${fetchRes.stderr || fetchRes.stdout}`);
     }
 
-    const mergeRes = execGit(['merge', '--ff-only', 'FETCH_HEAD'], { cwd: targetDir });
+    const mergeRes = git(['merge', '--ff-only', 'FETCH_HEAD'], { cwd: targetDir });
     if (mergeRes.code !== 0) {
-      return {
-        ok: false,
-        message: `步骤 0 代码快进合并失败: git merge --ff-only FETCH_HEAD 未能快进合并\n${mergeRes.stderr || mergeRes.stdout}`,
-      };
+      return finish(
+        false,
+        `步骤 pull 代码快进合并失败: git merge --ff-only FETCH_HEAD 未能快进合并\n${mergeRes.stderr || mergeRes.stdout}`,
+      );
     }
+    const headAfter = headCommit(git, targetDir);
+    if (headAfter) report.toCommit = headAfter.slice(0, 7);
+    addStep('pull', true, `代码已快进到 ${report.toCommit ?? 'FETCH_HEAD'}`);
+  } else {
+    addStep('pull', true, '按参数跳过代码拉取（skipPull）');
   }
 
   // ----------------------------------------------------------------
-  // 步骤 1: 质量门禁检查 npm run typecheck
+  // 步骤 4: 依赖（lockfile 变了才 npm ci）
   // ----------------------------------------------------------------
-  notify(2, totalSteps, '执行 TypeScript 质量门禁检查 (npm run typecheck)...');
+  const locksAfter = lockfileFingerprints(targetDir);
+  const changed = changedLockfiles(locksBefore, locksAfter);
+  report.dependencies = { reinstalled: false, changed, dirs: [] };
+  progress('deps', changed.length > 0 ? `依赖有变化 (${changed.join(', ')})，执行 npm ci...` : '依赖无变化，跳过 npm ci');
+  if (changed.length > 0) {
+    for (const lock of changed) {
+      const dir = lock.startsWith('web/') ? path.join(targetDir, 'web') : targetDir;
+      const label = lock.startsWith('web/') ? 'web' : '.';
+      const ciRes = await command('npm', ['ci'], dir);
+      if (ciRes.code !== 0) {
+        const failure = await rollback(`npm ci 失败 (${label}): ${ciRes.stderr || ciRes.stdout}`);
+        report.rollback = failure;
+        return finish(
+          false,
+          `步骤 deps 依赖安装失败: npm ci 在 ${dir} 未通过，已中止升级并保留原 commit ${headBefore.slice(0, 7)}\n` +
+            `${ciRes.stderr || ciRes.stdout}\n${failure.message}`,
+        );
+      }
+      report.dependencies.dirs.push(lock.startsWith('web/') ? 'web' : '');
+      addStep('deps', true, `npm ci 完成 (${label})`);
+    }
+    report.dependencies.reinstalled = true;
+  } else {
+    addStep('deps', true, 'lockfile 与前一份一致，跳过 npm ci');
+  }
+
+  // ----------------------------------------------------------------
+  // 步骤 5: 质量门禁检查 npm run typecheck
+  // ----------------------------------------------------------------
+  progress('typecheck', '执行 TypeScript 质量门禁检查 (npm run typecheck)...');
   if (!options.skipTypecheck) {
-    const typecheckRes = await runCommand('npm', ['run', 'typecheck'], targetDir);
+    const typecheckRes = await command('npm', ['run', 'typecheck'], targetDir);
     if (typecheckRes.code !== 0) {
-      return {
-        ok: false,
-        message: `步骤 1 质量门禁检查失败: npm run typecheck 未通过\n${typecheckRes.stderr || typecheckRes.stdout}`,
-      };
+      // 还没重启：代码退回旧 commit（服务本来就在跑旧代码），不留一棵半升级的树。
+      if (!options.skipPull && headBefore) {
+        report.rollback = await rollback(`npm run typecheck 未通过`);
+      }
+      return finish(
+        false,
+        `步骤 typecheck 质量门禁检查失败: npm run typecheck 未通过\n${typecheckRes.stderr || typecheckRes.stdout}` +
+          (report.rollback ? `\n${report.rollback.message}` : ''),
+      );
     }
+    addStep('typecheck', true, 'npm run typecheck 通过');
   }
 
   // ----------------------------------------------------------------
-  // 步骤 2: 编译生产前端静态资源 npm run build:web
+  // 步骤 6: 编译生产前端静态资源 npm run build:web
   // ----------------------------------------------------------------
-  notify(3, totalSteps, '编译生产前端静态资源 (npm run build:web)...');
+  progress('build', '编译生产前端静态资源 (npm run build:web)...');
   if (!options.skipBuild) {
-    const buildRes = await runCommand('npm', ['run', 'build:web'], targetDir);
+    const buildRes = await command('npm', ['run', 'build:web'], targetDir);
     if (buildRes.code !== 0) {
-      return {
-        ok: false,
-        message: `步骤 2 编译前端失败: npm run build:web 未通过\n${buildRes.stderr || buildRes.stdout}`,
-      };
+      if (!options.skipPull && headBefore) report.rollback = await rollback('npm run build:web 未通过');
+      return finish(
+        false,
+        `步骤 build 编译前端失败: npm run build:web 未通过\n${buildRes.stderr || buildRes.stdout}` +
+          (report.rollback ? `\n${report.rollback.message}` : ''),
+      );
     }
     const publicIndex = path.join(targetDir, 'public/index.html');
     if (!fs.existsSync(publicIndex)) {
-      return {
-        ok: false,
-        message: '步骤 2 编译前端失败: public/index.html 未生成',
-      };
+      return finish(false, '步骤 build 编译前端失败: public/index.html 未生成');
     }
+    addStep('build', true, '前端静态资源已生成');
   }
 
   // ----------------------------------------------------------------
-  // 步骤 3: 代码同步与生产目录适配
+  // 步骤 7: 代码同步与生产目录适配
   // ----------------------------------------------------------------
   if (isSingleDir) {
-    notify(4, totalSteps, `单目录生产环境 (${targetDir})，代码与静态资源已就地就绪，跳过外部目录同步...`);
+    progress('sync', `单目录生产环境 (${targetDir})，代码与静态资源已就地就绪，跳过外部目录同步...`);
+    addStep('sync', true, '单目录生产环境，跳过外部目录同步');
   } else {
-    notify(4, totalSteps, `代码同步，更新生产目录 (${liveDir})...`);
+    progress('sync', `代码同步，更新生产目录 (${liveDir})...`);
     // Merge master ff-only if possible
-    const ffRes = execGit(['merge', '--ff-only', 'master'], { cwd: liveDir });
+    const ffRes = git(['merge', '--ff-only', 'master'], { cwd: liveDir });
     if (ffRes.code !== 0) {
       // If ff failed, check if it's already up to date or log warning
-      const statusRes = execGit(['status', '--porcelain'], { cwd: liveDir });
-      if (statusRes.stdout) {
-        // Warning: live dir is dirty or diverged
-      }
+      git(['status', '--porcelain'], { cwd: liveDir });
     }
 
     // Sync frontend static files
@@ -477,59 +801,53 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
         fs.copyFileSync(srcIndex, destIndex);
       }
     }
+    addStep('sync', true, `已同步到生产目录 ${liveDir}`);
   }
 
   // ----------------------------------------------------------------
-  // 步骤 4: 平滑重启服务
+  // 步骤 8: 平滑重启服务
   // ----------------------------------------------------------------
-  notify(5, totalSteps, '执行脱钩平滑重启...');
+  progress('restart', '执行脱钩平滑重启...');
   if (!options.skipRestart) {
-    const dataDir = process.env.PI_BOT_DATA ?? path.join(os.homedir(), '.pi-bot');
-    const restartRes = await restartDaemon({ dataDir });
+    const restartRes = await restartService({ dataDir });
     if (!restartRes.ok) {
-      return {
-        ok: false,
-        message: `步骤 4 守护进程重启失败: ${restartRes.message}`,
-      };
+      const backupPaths = (report.backup?.files ?? []).map((file) => file.file);
+      return finish(
+        false,
+        `步骤 restart 守护进程重启失败: ${restartRes.message}` +
+          `\n代码已在新 commit (${report.toCommit ?? '?'})，服务未确认启动；` +
+          (backupPaths.length > 0 ? `升级前备份在 ${backupPaths.join(', ')}。` : '本次没有生成备份。') +
+          `可以手动重启服务，或 git reset --hard ${headBefore.slice(0, 7)} 后重启退回旧版本。`,
+      );
     }
+    addStep('restart', true, restartRes.message);
   }
 
   // ----------------------------------------------------------------
-  // 步骤 5: 探活核验 (轮询指定端口 /health，最多等待 30 秒)
+  // 步骤 9: 探活核验，失败自动回滚（G-3）
   // ----------------------------------------------------------------
-  notify(6, totalSteps, `探活核验 (端口 ${port} /health，最多等待 30 秒)...`);
   if (!options.skipHealthProbe) {
-    const startTime = Date.now();
-    const timeoutMs = 30000;
-    let healthy = false;
-    let version: string | undefined;
-
-    while (Date.now() - startTime < timeoutMs) {
-      const health = await checkHttpHealth(port, 1500);
-      if (health.ok) {
-        healthy = true;
-        version = health.version;
-        break;
-      }
-      await new Promise((r) => setTimeout(r, 1000));
+    progress('probe', `探活核验 (端口 ${port} /health，最多等待 ${Math.round(probeTimeoutMs / 1000)} 秒)...`);
+    const probe = await waitForHealth(probeHealth, port, probeTimeoutMs, probeIntervalMs);
+    report.probe = probe;
+    if (!probe.ok) {
+      addStep('probe', false, `探活失败: ${probe.error}`);
+      progress('rollback', `探活失败，自动回滚到 ${headBefore.slice(0, 7)}...`);
+      const rolled = await rollback(probe.error ?? '新版本探活失败');
+      report.rollback = rolled;
+      addStep('rollback', rolled.ok, rolled.message);
+      return finish(
+        false,
+        `步骤 probe 探活失败，${rolled.ok ? '已自动回滚' : '自动回滚未完全成功'}：` +
+          `${rolled.message}\n探活错误: ${probe.error}`,
+      );
     }
-
-    if (!healthy) {
-      return {
-        ok: false,
-        message: `步骤 5 探活失败: 服务未能于 30 秒内在端口 ${port} 恢复健康`,
-      };
-    }
-
-    return {
-      ok: true,
-      message: `平滑升级成功并已通过健康探活 (耗时 ${Math.round((Date.now() - startTime) / 1000)}s)`,
-      version,
-    };
+    addStep('probe', true, `探活通过（${probe.attempts} 次尝试，${Math.round(probe.waitedMs / 1000)}s）`);
   }
 
-  return {
-    ok: true,
-    message: '平滑升级全部步骤执行完成',
-  };
+  const version = packageVersion(targetDir);
+  report.version = version;
+  const notes = readUpgradeNotes(targetDir, version);
+  if (notes.found) report.notes = notes;
+  return finish(true, `平滑升级成功并已通过健康探活 (v${version})`);
 }
