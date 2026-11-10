@@ -236,8 +236,8 @@ function taskRowProblems(row: TaskSourceRow, ctx: MapContext): ValidationError[]
   }
   if (isText(row?.title) === false) bad('row-missing-field', 'title', '缺 title；work_items.title 不接受 NULL');
   // 时间列只抄源行。缺就报错，绝不写 `Date.now()`：dry-run 与 apply 必须给同一个结果。
-  if (!isInt(row?.created_at)) bad('row-invalid-timestamp', 'created_at', '缺 created_at（不从 Date.now() 兜底）');
-  if (!isInt(row?.updated_at)) bad('row-invalid-timestamp', 'updated_at', '缺 updated_at（不从 Date.now() 兜底）');
+  if (!isInt(row?.created_at)) bad('row-invalid-timestamp', 'created_at', '缺 created_at（不写「现在」兜底）');
+  if (!isInt(row?.updated_at)) bad('row-invalid-timestamp', 'updated_at', '缺 updated_at（不写「现在」兜底）');
   for (const field of ['turns', 'round'] as const) {
     const value = row?.[field];
     if (value != null && !isInt(value)) bad('row-invalid-number', field, `${field} 不是整数：${String(value)}`);
