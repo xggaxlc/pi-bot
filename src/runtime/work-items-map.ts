@@ -1,13 +1,14 @@
 /**
- * `work_items` 行映射（C1-f 前半）。
+ * `work_items` 行映射（C1-f 前半 + 中段）。
  *
  * 规格：`docs/refactor/01-spec-workitems-migration.md` §2 / 步骤 5，路线 B 见
- * `docs/refactor/c1f-duplicate-conversations.md`。这里只有把 `tasks` 源行摊成 `work_items` 行的纯逻辑：
- * **不打开数据库、不读环境变量、不看时钟**。时间列一律抄源行，缺就报错——没有 `Date.now()` 兜底，
- * 因为 dry-run 与 apply 必须给同一个结果。
+ * `docs/refactor/c1f-duplicate-conversations.md`。这里只有把三张源表（`tasks` / `subagent_runs` /
+ * `scheduled_task_runs`）的行摊成 `work_items` 行的纯逻辑：**不打开数据库、不读环境变量、不看时钟**。
+ * 时间列一律抄源行，缺就报错——没有 `Date.now()` 兜底，因为 dry-run 与 apply 必须给同一个结果。
  *
- * 分工：本模块给 `scripts/migrate-work-items.ts`（下一单）用。`validateInputs` 是唯一不抛的入口，
- * 供 CLI 按规格非 0 退出；`mapTaskToWorkItem` / `resolveParent` 遇到坏数据抛 `WorkItemMapError`。
+ * 分工：本模块给 `work-items-write.ts`（同目录，有 IO）与 `scripts/migrate-work-items.ts`（下一单）用。
+ * `validateInputs` 是唯一不抛的入口，供 CLI 按规格非 0 退出；三个 `map*ToWorkItem` /
+ * `resolveParent` 遇到坏数据抛 `WorkItemMapError`。
  */
 
 /** `work_items.kind`（`CHECK` 三值）。 */
@@ -71,9 +72,9 @@ export interface TaskSourceRow {
   from_bot_id: string;
   to_bot_id: string;
   /** 执行者 DM。`session_conversation_id` 的等式检查用它，见路线 B。 */
-  conversation_id: number | null;
-  from_conversation_id?: number | null;
-  task_conversation_id?: number | null;
+  conversation_id: number | string | null;
+  from_conversation_id?: number | string | null;
+  task_conversation_id?: number | string | null;
   runtime_task_id?: string | null;
   status: string;
   title?: string | null;
@@ -239,13 +240,51 @@ function optionalInt(value: unknown): number | null {
   return isInt(value) ? value : null;
 }
 
-/** 会话 id 列在 `work_items` 里是 TEXT；源表是整数，非正整数当 NULL。 */
+/**
+ * 会话 id 列在 `work_items` 里是 `TEXT`。源表里两种存法都有：`tasks` 的会话列与 `subagent_runs` /
+ * `scheduled_task_runs` 的都是 `TEXT`（`'3010'`），而映射夹具直接给整数。两种都收，原样落列；
+ * 空串、`'0'`、0、负数、缺列都算 NULL（`NULLIF(col,'')`）。
+ */
 function conversationText(value: unknown): string | null {
-  return isInt(value) && value > 0 ? String(value) : null;
+  if (isInt(value)) return value > 0 ? String(value) : null;
+  if (!isText(value)) return null;
+  return value === '' || value === '0' ? null : value;
+}
+
+/**
+ * 会话 id 的整数形态，只给「重复统计 / 等于 DM」这两处比较用。源表存的是 `TEXT`（`'3010'`），
+ * 夹具与 `db.ts` 的旧接口给的是整数，两种都认；非十进制正整数一律当没有。
+ */
+function conversationInt(value: unknown): number | null {
+  if (isInt(value)) return value > 0 ? value : null;
+  if (!isText(value) || !/^\d+$/.test(value)) return null;
+  const parsed = Number(value);
+  return parsed > 0 ? parsed : null;
 }
 
 function priorityOf(value: unknown): WorkItemPriority | null {
   return value === 'low' || value === 'normal' || value === 'high' ? value : null;
+}
+
+/** 分身 / 定时运行共用的行级问题：必需 id 列与 status 六值。 */
+function commonRowProblems(
+  row: Record<string, unknown>,
+  requiredFields: readonly string[],
+): ValidationError[] {
+  const problems: ValidationError[] = [];
+  const rowId = optionalText(row?.id) ?? undefined;
+  const bad = (code: ValidationErrorCode, field: string, message: string) => {
+    problems.push({ code, field, rowId, message });
+  };
+  if (optionalText(row?.id) == null) bad('row-missing-field', 'id', '缺 id');
+  for (const field of requiredFields) {
+    if (optionalText(row[field]) == null) bad('row-missing-field', field, `缺 ${field}（work_items 不接受 NULL）`);
+  }
+  const status = row?.status;
+  if (isText(status) === false || !WORK_ITEM_STATUSES.includes(status as WorkItemStatus)) {
+    bad('row-invalid-status', 'status', `status 不在六值里：${String(status)}`);
+  }
+  return problems;
 }
 
 /**
@@ -253,9 +292,10 @@ function priorityOf(value: unknown): WorkItemPriority | null {
  * 重复统计与映射共用这一条，免得两处规则漂移。
  */
 function sessionCandidate(row: TaskSourceRow, ctx: MapContext): number | null {
-  const session = isInt(row.task_conversation_id) && row.task_conversation_id > 0 ? row.task_conversation_id : null;
+  const session = conversationInt(row.task_conversation_id);
   if (session == null) return null;
-  if (isInt(row.conversation_id) && session === row.conversation_id) return null;
+  const dm = conversationInt(row.conversation_id);
+  if (dm != null && session === dm) return null;
   if (isInt(ctx.botDmConversationId) && session === ctx.botDmConversationId) return null;
   return session;
 }
@@ -271,7 +311,7 @@ function taskRowProblems(row: TaskSourceRow, ctx: MapContext): ValidationError[]
   if (optionalText(row?.id) == null) bad('row-missing-field', 'id', '缺 id');
   if (optionalText(row?.from_bot_id) == null) bad('row-missing-field', 'from_bot_id', '缺 from_bot_id（owner_bot_id）');
   if (optionalText(row?.to_bot_id) == null) bad('row-missing-field', 'to_bot_id', '缺 to_bot_id（executor_bot_id）');
-  if (!isInt(row?.conversation_id) || row.conversation_id <= 0) {
+  if (conversationInt(row?.conversation_id) == null) {
     bad('row-missing-field', 'conversation_id', '缺执行者 DM（conversation_id）；executor_dm_id 不接受 NULL');
   }
   if (isText(row?.status) === false || !WORK_ITEM_STATUSES.includes(row.status as WorkItemStatus)) {
@@ -351,8 +391,58 @@ export function mapTaskToWorkItem(taskRow: TaskSourceRow, ctx: MapContext = {}):
  * 执行会话是 `NULLIF(subagent_conversation_id,'')`。**没有**「等于 DM」那条等式——那是 `tasks` 独有的回填。
  */
 export function mapSubagentRunToWorkItem(runRow: SubagentSourceRow): WorkItem {
-  void runRow;
-  throw new Error('not implemented');
+  const [problem] = subagentRowProblems(runRow);
+  if (problem) throw new WorkItemMapError(problem.message, { field: problem.field, rowId: problem.rowId });
+
+  return {
+    id: runRow.id,
+    kind: 'subagent',
+    // §2：分身不是跨 Bot 工单，owner 与 executor 都是 `bot_id`。
+    owner_bot_id: runRow.bot_id,
+    executor_bot_id: runRow.bot_id,
+    parent_work_id: null,
+    origin_conversation_id: conversationText(runRow.parent_conversation_id),
+    executor_dm_id: null,
+    session_conversation_id: conversationText(runRow.subagent_conversation_id),
+    runtime_task_id: optionalText(runRow.runtime_task_id),
+    status: runRow.status as WorkItemStatus,
+    continue_of: optionalText(runRow.continue_of),
+    round: optionalInt(runRow.round),
+    title: runRow.title as string,
+    spec: isText(runRow.spec) ? runRow.spec : '',
+    progress: isText(runRow.progress) ? runRow.progress : '',
+    result: isText(runRow.result) ? runRow.result : '',
+    error: isText(runRow.error) ? runRow.error : '',
+    turns: optionalInt(runRow.turns),
+    cost: typeof runRow.cost === 'number' && Number.isFinite(runRow.cost) ? runRow.cost : null,
+    priority: null,
+    pending_change_id: null,
+    schedule_id: null,
+    started_at: null,
+    deadline_at: null,
+    delivered_at: null,
+    created_at: runRow.created_at as number,
+    updated_at: runRow.updated_at as number,
+    completed_at: optionalInt(runRow.completed_at),
+    meta: '{}',
+  };
+}
+
+/** 分身行的问题。`title` / `spec` 在源表是 NOT NULL，这里只查 NULL，不查空串。 */
+function subagentRowProblems(row: SubagentSourceRow): ValidationError[] {
+  const problems = commonRowProblems(row as unknown as Record<string, unknown>, ['bot_id', 'parent_conversation_id', 'title']);
+  const rowId = optionalText(row?.id) ?? undefined;
+  const bad = (code: ValidationErrorCode, field: string, message: string) => {
+    problems.push({ code, field, rowId, message });
+  };
+  if (!isInt(row?.created_at)) bad('row-invalid-timestamp', 'created_at', '缺 created_at（不写「现在」兜底）');
+  if (!isInt(row?.updated_at)) bad('row-invalid-timestamp', 'updated_at', '缺 updated_at（不写「现在」兜底）');
+  if (row?.round != null && !isInt(row.round)) bad('row-invalid-number', 'round', `round 不是整数：${String(row.round)}`);
+  if (row?.turns != null && !isInt(row.turns)) bad('row-invalid-number', 'turns', `turns 不是整数：${String(row.turns)}`);
+  if (row?.cost != null && !(typeof row.cost === 'number' && Number.isFinite(row.cost))) {
+    bad('row-invalid-number', 'cost', `cost 不是数：${String(row.cost)}`);
+  }
+  return problems;
 }
 
 /**
@@ -363,8 +453,65 @@ export function mapSubagentRunToWorkItem(runRow: SubagentSourceRow): WorkItem {
  * 执行会话是 `NULLIF(worker_conversation_id,'')`，同样没有「等于 DM」那条等式。
  */
 export function mapScheduledRunToWorkItem(runRow: ScheduledRunSourceRow): WorkItem {
-  void runRow;
-  throw new Error('not implemented');
+  const [problem] = scheduledRunRowProblems(runRow);
+  if (problem) throw new WorkItemMapError(problem.message, { field: problem.field, rowId: problem.rowId });
+
+  const startedAt = runRow.started_at as number;
+  const completedAt = optionalInt(runRow.completed_at);
+  return {
+    id: runRow.id,
+    kind: 'routine_run',
+    owner_bot_id: runRow.bot_id,
+    executor_bot_id: runRow.bot_id,
+    // §2：定时运行没有父链，也不抄 prompt。
+    parent_work_id: null,
+    origin_conversation_id: null,
+    executor_dm_id: null,
+    session_conversation_id: conversationText(runRow.worker_conversation_id),
+    runtime_task_id: optionalText(runRow.runtime_task_id),
+    status: runRow.status as WorkItemStatus,
+    continue_of: null,
+    round: null,
+    title: isText(runRow.title) ? runRow.title : '',
+    spec: '',
+    progress: '',
+    result: isText(runRow.result) ? runRow.result : '',
+    error: isText(runRow.error) ? runRow.error : '',
+    turns: optionalInt(runRow.turns),
+    cost: typeof runRow.cost === 'number' && Number.isFinite(runRow.cost) ? runRow.cost : null,
+    priority: null,
+    pending_change_id: null,
+    schedule_id: optionalText(runRow.schedule_id),
+    started_at: startedAt,
+    deadline_at: null,
+    delivered_at: optionalInt(runRow.notified_at),
+    // §2：源表没有 created_at，用开始时间；没有 completed_at 的行用 started_at（不写「现在」）。
+    created_at: startedAt,
+    updated_at: completedAt ?? startedAt,
+    completed_at: completedAt,
+    meta: JSON.stringify({ trigger: optionalText(runRow.trigger) }),
+  };
+}
+
+/** 定时运行行的问题。`title` 来自 `LEFT JOIN scheduled_tasks`，计划已删就是 `''`，不报错。 */
+function scheduledRunRowProblems(row: ScheduledRunSourceRow): ValidationError[] {
+  const problems = commonRowProblems(row as unknown as Record<string, unknown>, ['bot_id', 'schedule_id']);
+  const rowId = optionalText(row?.id) ?? undefined;
+  const bad = (code: ValidationErrorCode, field: string, message: string) => {
+    problems.push({ code, field, rowId, message });
+  };
+  if (!isInt(row?.started_at)) bad('row-invalid-timestamp', 'started_at', '缺 started_at（created_at 抄它，不写「现在」）');
+  if (row?.completed_at != null && !isInt(row.completed_at)) {
+    bad('row-invalid-timestamp', 'completed_at', `completed_at 不是整数：${String(row.completed_at)}`);
+  }
+  if (row?.notified_at != null && !isInt(row.notified_at)) {
+    bad('row-invalid-timestamp', 'notified_at', `notified_at 不是整数：${String(row.notified_at)}`);
+  }
+  if (row?.turns != null && !isInt(row.turns)) bad('row-invalid-number', 'turns', `turns 不是整数：${String(row.turns)}`);
+  if (row?.cost != null && !(typeof row.cost === 'number' && Number.isFinite(row.cost))) {
+    bad('row-invalid-number', 'cost', `cost 不是数：${String(row.cost)}`);
+  }
+  return problems;
 }
 
 /**
@@ -397,7 +544,7 @@ export function duplicateConversations(
  * - 不按时间窗口认回父，不挑「最新的一条」。
  */
 export function resolveParent(
-  taskRow: Pick<TaskSourceRow, 'id' | 'from_conversation_id' | 'depth'>,
+  taskRow: Pick<TaskSourceRow, 'id' | 'depth'> & { from_conversation_id?: number | string | null },
   ctx: ParentContext,
 ): ParentResolution {
   const origin = conversationText(taskRow.from_conversation_id);

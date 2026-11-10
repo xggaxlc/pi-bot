@@ -14,6 +14,8 @@
  * | 6 | `depth>1` 父断链 / 环 | NULL + `broken-chain` / `cycle`，不按时间窗口认回 |
  * | 7 | 缺字段、库打不开 | `validateInputs` 收进 `errors[]` 且不抛；映射这一步抛 `WorkItemMapError` |
  * | 8 | 时间列 | 源码里没有 `Date.now()`；缺 `created_at` 就抛，不写「现在」 |
+ * | 9 | 分身行 | `NULLIF(subagent_conversation_id,'')`；owner = executor = `bot_id`；没有「等于 DM」那条等式 |
+ * | 10 | 定时运行行 | `created_at` 抄 `started_at`、`updated_at` 取 `COALESCE(completed_at,started_at)`、`meta` 只留 `trigger` |
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -21,6 +23,8 @@ import test from 'node:test';
 import {
   WorkItemMapError,
   duplicateConversations,
+  mapScheduledRunToWorkItem,
+  mapSubagentRunToWorkItem,
   mapTaskToWorkItem,
   resolveParent,
   validateInputs,
@@ -226,4 +230,147 @@ test('⑧ 时间列不吃时钟：源码（去注释）没有 Date.now() / new D
   // 行为面：缺时间不会变成「现在」，而是抛；源行给 0 就照抄 0。
   assert.throws(() => mapTaskToWorkItem(row({ updated_at: undefined }), {}), WorkItemMapError);
   assert.equal(mapTaskToWorkItem(row({ created_at: 0, updated_at: 0 }), {}).created_at, 0);
+});
+
+test('⑨ 分身行：会话列 NULLIF、owner=executor=bot_id、没有「等于 DM」那条等式', () => {
+  const item = mapSubagentRunToWorkItem({
+    id: 'samw1',
+    bot_id: 'pi-bot-2',
+    parent_conversation_id: '2697', // 源表是 TEXT
+    subagent_conversation_id: '3101',
+    runtime_task_id: 'rt-sa-1',
+    status: 'completed',
+    title: '一个分身',
+    spec: '查一下',
+    progress: '跑完了',
+    result: '好',
+    error: '',
+    turns: 2,
+    cost: 0.25,
+    continue_of: 'samw0',
+    round: 2,
+    created_at: 1_700_000_000_000,
+    updated_at: 1_700_000_030_000,
+    completed_at: 1_700_000_030_000,
+  });
+  assert.equal(item.kind, 'subagent');
+  assert.equal(item.owner_bot_id, 'pi-bot-2', '§2：分身的 owner 也是 bot_id');
+  assert.equal(item.executor_bot_id, 'pi-bot-2');
+  assert.equal(item.origin_conversation_id, '2697');
+  assert.equal(item.session_conversation_id, '3101');
+  assert.equal(item.executor_dm_id, null, '§2：分身没有执行者 DM');
+  assert.equal(item.priority, null);
+  assert.equal(item.pending_change_id, null);
+  assert.equal(item.schedule_id, null);
+  assert.equal(item.started_at, null);
+  assert.equal(item.continue_of, 'samw0', 'D149 的两列在就抄');
+  assert.equal(item.round, 2);
+  assert.equal(item.meta, '{}');
+  assert.equal(item.parent_work_id, null);
+
+  // 分身没有「等于 DM」这条等式：会话列原样留着（只有 tasks 的那列会被置空）。
+  const same = mapSubagentRunToWorkItem({
+    id: 'samw2',
+    bot_id: 'pi-bot-2',
+    parent_conversation_id: '3101',
+    subagent_conversation_id: '3101',
+    status: 'running',
+    title: 't',
+    created_at: 1,
+    updated_at: 2,
+  });
+  assert.equal(same.session_conversation_id, '3101');
+  // 空串 / 0 / 缺列都是 NULL，不写 ''。
+  const empty = mapSubagentRunToWorkItem({
+    id: 'samw3',
+    bot_id: 'b',
+    parent_conversation_id: '1',
+    subagent_conversation_id: '',
+    status: 'failed',
+    title: 't',
+    created_at: 1,
+    updated_at: 2,
+  });
+  assert.equal(empty.session_conversation_id, null);
+  assert.equal(empty.round, null, '缺 round 列（老库）就是 NULL，不补 1');
+
+  // 坏数据不静默：缺时间戳就抛，带字段名。
+  assert.throws(
+    () => mapSubagentRunToWorkItem({ id: 'x', bot_id: 'b', parent_conversation_id: '1', status: 'done', title: 't' }),
+    (error: unknown) => error instanceof WorkItemMapError && error.field === 'status',
+  );
+  assert.throws(
+    () => mapSubagentRunToWorkItem({ id: 'x', bot_id: 'b', parent_conversation_id: '1', status: 'failed', title: 't' }),
+    (error: unknown) => error instanceof WorkItemMapError && error.field === 'created_at',
+  );
+
+  // 工单源行给 TEXT（SQLite 里就是这样）也能映射，不靠 Number() 适配层。
+  const textTask = mapTaskToWorkItem(
+    row({ conversation_id: '2725', task_conversation_id: '3001', from_conversation_id: '2697' }),
+    { botDmConversationId: 2725 },
+  );
+  assert.equal(textTask.session_conversation_id, '3001');
+  assert.equal(textTask.executor_dm_id, '2725');
+  assert.equal(textTask.origin_conversation_id, '2697');
+});
+
+test('⑩ 定时运行行：created_at 抄 started_at、updated_at COALESCE、meta 只留 trigger', () => {
+  const item = mapScheduledRunToWorkItem({
+    id: 'sr_abc',
+    schedule_id: 'sc1',
+    bot_id: 'pi-bot-2',
+    trigger: 'scheduled',
+    status: 'completed',
+    worker_conversation_id: '3201',
+    runtime_task_id: 'rt-sr-1',
+    title: '日报', // 来自 LEFT JOIN scheduled_tasks
+    started_at: 1_700_000_000_000,
+    completed_at: 1_700_000_100_000,
+    turns: 1,
+    cost: 0.1,
+    result: 'ok',
+    error: '',
+    notified_at: 1_700_000_120_000,
+  });
+  assert.equal(item.kind, 'routine_run');
+  assert.equal(item.owner_bot_id, 'pi-bot-2');
+  assert.equal(item.executor_bot_id, 'pi-bot-2');
+  assert.equal(item.session_conversation_id, '3201');
+  assert.equal(item.schedule_id, 'sc1');
+  assert.equal(item.parent_work_id, null, '定时运行没有父链');
+  assert.equal(item.origin_conversation_id, null);
+  assert.equal(item.executor_dm_id, null);
+  assert.equal(item.title, '日报');
+  assert.equal(item.spec, '', 'prompt 在计划上，不抄');
+  assert.equal(item.progress, '');
+  assert.equal(item.created_at, 1_700_000_000_000);
+  assert.equal(item.updated_at, 1_700_000_100_000);
+  assert.equal(item.completed_at, 1_700_000_100_000);
+  assert.equal(item.delivered_at, 1_700_000_120_000, 'notified_at');
+  assert.equal(item.started_at, 1_700_000_000_000);
+  assert.equal(item.deadline_at, null);
+  assert.equal(item.continue_of, null);
+  assert.equal(item.round, null);
+  assert.deepEqual(JSON.parse(item.meta), { trigger: 'scheduled' });
+
+  // 没跑完的行：updated_at 退回 started_at，不写「现在」；计划已删 → title ''。
+  const running = mapScheduledRunToWorkItem({
+    id: 'sr_run',
+    schedule_id: 'sc1',
+    bot_id: 'b',
+    trigger: 'manual',
+    status: 'running',
+    worker_conversation_id: '',
+    started_at: 1_700_000_000_000,
+  });
+  assert.equal(running.updated_at, 1_700_000_000_000);
+  assert.equal(running.completed_at, null);
+  assert.equal(running.title, '');
+  assert.equal(running.session_conversation_id, null);
+  assert.deepEqual(JSON.parse(running.meta), { trigger: 'manual' });
+
+  assert.throws(
+    () => mapScheduledRunToWorkItem({ id: 'x', schedule_id: 's', bot_id: 'b', status: 'failed' }),
+    (error: unknown) => error instanceof WorkItemMapError && error.field === 'started_at',
+  );
 });
