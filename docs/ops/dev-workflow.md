@@ -1,6 +1,6 @@
 # 开发流程（pi-bot）
 
-本文只写「一条需求从写代码到上生产」的落地动作。团队协作原则见 `AGENTS.md` §8，决策记录见 `docs/DECISIONS.md`。
+本文只写「一条需求从写代码到上生产」的落地动作。团队协作原则见 `AGENTS.md` §8，决策记录见 `docs/decisions/INDEX.md`（原文 `docs/archive/decisions-history.md`）。
 
 本部署的机器、目录、端口、服务名、升级方式见仓库根 `AGENTS.local.md`（不入库；模板 `AGENTS.local.example.md`）。与本文冲突时：红线以 `AGENTS.md` 为准，事实以 `AGENTS.local.md` 为准。
 

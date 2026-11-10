@@ -61,12 +61,12 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 | `docs/archive/architecture_review.md`（同目录还有 roadmap、v0.1-review） | 旧架构稿，**已归档只读** | 不改归档；现行协作看 `docs/bot-collaboration-v2.md`，架构正文等待 D-d |
 | `docs/memory-system.md` | 记忆系统现状（`docs/archive/memory_design.md` 与 `docs/archive/memory_implementation_notes.md` 已归档） | 记忆写入、提炼、召回、快照策略变更 |
 | `docs/scheduled-tasks.md` | **定时任务**：调研对比、三态调度、独立 worker 与主对话通知、侧边栏 UI | 修改定时调度、通知投递、`schedule_task` 工具或侧边栏展示时 |
-| `docs/DECISIONS.md` | **决策日志**（ADR-lite） | **每次做出会影响后续实现的决策，追加一条**（含日期、决定、理由、被推翻的旧结论） |
+| `docs/archive/decisions-history.md` | **决策原文**（ADR-lite）。索引入口 `docs/decisions/INDEX.md`。编号不重排（C6-2） | 追加到原文末尾后运行 `node scripts/decisions-index.mjs`，不要手改索引 |
 | `AGENTS.md`（本文件） | 协作约定 | 约定变化时 |
 
 ### 文档维护规则
 
-1. **决策即时落盘**：在对话里定下的方案，当天写进 `docs/DECISIONS.md`，不要只留在聊天记录里。
+1. **决策即时落盘**：在对话里定下的方案，当天追加到 `docs/archive/decisions-history.md` 末尾（编号不重排、不补空号），并运行 `node scripts/decisions-index.mjs`。不要只留在聊天记录里，也不要手改 `docs/decisions/INDEX.md`。
 2. **被推翻的旧结论要标注**，不要静默删除：在该段前加 `> ⚠️ 已被 <新文档/日期> 取代：<一句话原因>`。
 3. **事实来源**：协作（传话 / 工单 / 分身）以 `docs/bot-collaboration-v2.md` 和 D131 为准，它取代 PRD 的 §7 / §8 / §14.4。其余产品行为仍以 `docs/prd-bot-messaging.md` 为准。实现与对应文档不一致时，要么改代码，要么改文档。
 4. 新增"约定/坑"时，优先加到本文件 §3/§7，而不是散落在注释里。
@@ -93,7 +93,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 ### 6.2 设置
 
 - 所有全局设置定义在 `src/domain/settings.ts` 的 `SETTINGS` 注册表（schema 驱动：`group/label/type/default/overridable/min/max`）。
-- 分层：`global(settings.yaml) → bot(bot.yaml overrides) → 运行时`。**不存在 team 层**（见 DECISIONS D22/D23）：设置分层只有 `global → bot → 运行时`；记忆作用域只有 `user` / `bot`。
+- 分层：`global(settings.yaml) → bot(bot.yaml overrides) → 运行时`。**不存在 team 层**（见 `docs/decisions/INDEX.md` 的 D22/D23）：设置分层只有 `global → bot → 运行时`；记忆作用域只有 `user` / `bot`。
 - **压缩阈值是例外**：`global(compaction.triggerTokens，默认 400000) → 按模型(settings.yaml **顶层** `modelCompaction: { "<provider>/<modelId>": tokens }`) → 运行时 90% 窗口兜底`。**Bot 级不覆盖压缩**（模型可在会话内切换，per-bot 阈值会漂移，见 D14）。
 - `modelCompaction` 与 `keys` 平级，**不要塞进 `keys` 子树**；读写走 `readModelCompaction()` / `writeModelCompaction()` / `triggerTokensForModel()`。
 - **新增设置 = 加一条 spec**，不要在每个 UI 里手写字段。
@@ -105,7 +105,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 - 安全区 padding：`.pt-safe` / `.pb-safe` 会覆盖同名方向 padding。与 `p-*` 共用时写成 `pt-[calc(1rem_+_env(safe-area-inset-top,0px))]`（`calc` 里 `+` 两侧必须有空格，Tailwind 用下划线转义）。
 - 图片：客户端降采样到 2000px 内；**压完不比原图小就回退原图**；GIF 超限阻断不静默丢帧；服务端 sharp 兜底自动降采样至 2000px 盒内并剥离 EXIF 元数据。
 - 历史兼容：`findTaskForEntry` 里的 `#<id>` 正则为历史 `[任务 #x]` 消息保留，不要删。
-- **新机器的 SSH 主机密钥必须人工核对指纹**（R-b / D138）：`EnvironmentsPool.probe()` 的 `autoAccept` 默认 **false**，未知主机返回 409 `host_key_unknown` + sha256 指纹，只有用户点「我已核对，信任该主机」（`POST /api/environments/:id/accept`）才写 `ssh/known_hosts`。**不要为了“少一步操作”把默认值改回自动信任**；`environments.yaml` 里的 `hostKey` 只是审计/展示记录，**不是信任来源**（信任只看 `known_hosts`）。主机密钥**变化**永远不自动接受（409 `HostKeyChangedError`），换了机器就先 `forget` 再重新核对。
+- **新机器的 SSH 主机密钥必须人工核对指纹**（R-b / D139）：`EnvironmentsPool.probe()` 的 `autoAccept` 默认 **false**，未知主机返回 409 `host_key_unknown` + sha256 指纹，只有用户点「我已核对，信任该主机」（`POST /api/environments/:id/accept`）才写 `ssh/known_hosts`。**不要为了“少一步操作”把默认值改回自动信任**；`environments.yaml` 里的 `hostKey` 只是审计/展示记录，**不是信任来源**（信任只看 `known_hosts`）。主机密钥**变化**永远不自动接受（409 `HostKeyChangedError`），换了机器就先 `forget` 再重新核对。
 - **出站（Bot → 用户）投递文件走 `send_file`**（D113）：一次一个，只写当前会话，entry 是 `app.bot-file` 的**只显示** write。不要用 `storeAttachments` / `modelContent` 做出站（那是入站方向，图片会 base64 进上下文）；不要把原名当 storedName（`/api/bots/:id/uploads/:name` 无鉴权）；不要给非图片加预览。实现集中在 `src/outbound-files.ts`，新增类型先改那里的白名单与限额。
 - **`bots/<id>/uploads/` 只由三个地方动**（D115/D116）：`send_file` / 入站上传往里**写**、`DELETE /api/threads/:cid/entries/:eid/attachments/:idx` 按用户意图**删一个**（且只在该文件无人引用时删磁盘文件）、`UploadsGc`（`src/uploads-gc.ts`，启动后 2 分钟首次、之后每 24 小时）按保留期与配额**清理**。其他代码不要 unlink 这个目录里的东西，也不要把它当缓存目录。
 - **SQLite 只通过 `src/util/db.ts` 的 `openDb()` 打开**（M-a / D135）：它统一设 `journal_mode=WAL`、`busy_timeout=5000`（`BUSY_TIMEOUT_MS`）、`foreign_keys=ON`。只读调用传 `readOnly: true` 或 `file:...?mode=ro`，那种连接**不碰** `journal_mode`、不建目录。不要在业务代码里直接 `new DatabaseSync(...)`；`runtime.db` 例外（pi-durable 自己打开）。测试要缩短忙等就传 `openDb(file, { busyTimeoutMs: 300 })`。**备份 db 文件不能 `copyFileSync`**（WAL 下还要 `-wal`/`-shm`），用 `VACUUM INTO` 或 sqlite 的 backup。
@@ -148,7 +148,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 | 在生产目录里跑构建或起服务 | `build:web` 的 `emptyOutDir` 清空 `public/` → 用户刷新白屏；脏工作区堵死 ff-only 发布 | 验证构建用 `npm run check:web`（产物在 `/tmp/pi-bot-web-check`，不写 `public/`）。不要用 `npm run build:web` 当检查。生产目录只读，服务只由 `AGENTS.local.md` 写明的进程托管拉起 |
 | 构建产物残留 | `public/assets` 堆积旧 hash | `emptyOutDir: true` 已处理 |
 | **长命令被默认超时杀掉**（D136） | `bash` / `remote_bash` 未传 `timeout` 时用 `tools.bashTimeoutSec`（默认 600s）→ 长编译 / `npm ci` / 数据处理会批量报「超时 600s，已终止进程组」 | 长任务在调用里显式传 `timeout`（秒）；某个 Bot 长期需要更长的值就在它自己的设置里覆盖，别改全局。 |
-| **`probe` 报 409 `host_key_unknown`**（R-b / D138） | 新加机器点「测试连接」不再自动信任，“在线”圆点保持灰色 | 这是有意的人为卡点：设置 → 远程机器 → 卡片里的指纹确认块，到服务器上 `ssh-keygen -lf <hostkey>.pub` 核对一致后点「我已核对，信任该主机」。**不要**改成自动信任。`host_key_changed` 说明远端密钥真的变了，先 `forget` 再重新核对 |
+| **`probe` 报 409 `host_key_unknown`**（R-b / D139） | 新加机器点「测试连接」不再自动信任，“在线”圆点保持灰色 | 这是有意的人为卡点：设置 → 远程机器 → 卡片里的指纹确认块，到服务器上 `ssh-keygen -lf <hostkey>.pub` 核对一致后点「我已核对，信任该主机」。**不要**改成自动信任。`host_key_changed` 说明远端密钥真的变了，先 `forget` 再重新核对 |
 | **老会话缺 `app.thread` 文档** | 早于 `conversationCreated` 钩子的会话没有该 doc → `liveFrom()` 取不到 `botId` → `contextWindow` 为 `undefined` → 前端上下文圆环整块不渲染 | 已有两层防护：`ThreadService.botIdOf()` 同步兜底（缓存由 `threads()` 填）+ 启动时 `backfillThreadDocs()` 幂等补写。**以后再加会话级文档，必须同时给同步兜底与启动补写**，否则老会话会静默缺字段 |
 | **team 概念已移除** | 代码里没有 `TeamConfig` / `bot.team` / `teamId`；老数据在启动时一次性清理（`groups.yaml` 的 `teams` 段、`bot.yaml` 的 `team` 键、`plugins.json` 的 `team-comm` 键 → 备份后删除/改名；`tasks`/`approvals` 的 `team_id` 列 DROP；`app.thread` 老文档的 `teamId` 忽略不读） | 新代码**不得再引入 team**；别为老字段写 fallback（见 §9、D22–D24） |
 | **Radix `asChild` 里包了普通 FC** | 菜单点不开、键盘不可用、`aria-expanded` / `ref` 全丢（`Hint` 不会透传） | 子元素必须是真实 DOM 或 `forwardRef` 组件；`Hint` 只能放**外层**（见 D35） |
@@ -186,6 +186,6 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 ## 9. 开发原则：不留兼容层
 
-开发阶段（用户明确）：**旧字段直接删、旧数据一次性迁移（迁移前备份），不要为「旧 bundle / 旧数据还能跑」写 fallback。** 提交前 grep 确认没有遗留的兼容分支（见 DECISIONS D24）。
+开发阶段（用户明确）：**旧字段直接删、旧数据一次性迁移（迁移前备份），不要为「旧 bundle / 旧数据还能跑」写 fallback。** 提交前 grep 确认没有遗留的兼容分支（见 `docs/decisions/INDEX.md` 的 D24）。
 
 边界澄清：本节约束的是**代码**——不为旧数据写兼容分支。它**不**要求主动删除用户数据。功能下线后残留的旧数据（例如 `settings.yaml` 里已废弃的 key）按需求方口径处理：本次 `bot.primary` 的口径是「静默忽略、不迁移、不删除、不写回、不告警」，且不得因保存其他设置而被动抹掉。是否清理老数据由需求方决定，不由开发自行加清理逻辑。

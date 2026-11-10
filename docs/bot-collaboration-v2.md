@@ -11,9 +11,9 @@
 > - `app.assignment` 升到 version 2，不写 `migrate()`。在途的 v1 由对账标失败。
 > - 定时任务的执行会话和 `scheduled_task_runs.worker_conversation_id` 不在本次范围。
 > **关联文档**：
-> - 协作的现行事实来源是本文 + [`docs/DECISIONS.md`](DECISIONS.md) D131。本文取代 [`docs/prd-bot-messaging.md`](prd-bot-messaging.md) 的 §7 / §8 / §14.4 / §14.4.1。PRD 其余章节仍有效。
+> - 协作的现行事实来源是本文 + [`docs/decisions/INDEX.md`](decisions/INDEX.md) D131（原文 [`docs/archive/decisions-history.md`](archive/decisions-history.md)）。本文取代 [`docs/prd-bot-messaging.md`](prd-bot-messaging.md) 的 §7 / §8 / §14.4 / §14.4.1。PRD 其余章节仍有效。
 > - 架构演进背景：[`docs/archive/architecture-roadmap.md`](archive/architecture-roadmap.md)（P1「执行离开前台」的深化与收口）、[`docs/archive/architecture-v0.1-review.md`](archive/architecture-v0.1-review.md)
-> - 历史决策脉络：[`docs/DECISIONS.md`](DECISIONS.md)（D53–D60、D66、D111–D114、D117–D121、D123、D125）
+> - 历史决策脉络：[`docs/archive/decisions-history.md`](archive/decisions-history.md)（D53–D60、D66、D111–D114、D117–D121、D123、D125）
 
 ---
 
@@ -44,7 +44,7 @@
 
 ### 1.2 历史分叉点溯源（D53 → D54 的连锁反应）
 
-翻阅 `DECISIONS.md` 可清晰看到复杂度失控的起点：
+翻阅 `docs/archive/decisions-history.md` 可清晰看到复杂度失控的起点：
 - 在 **D53 第 3 步**（及 `docs/archive/architecture-roadmap.md` P1）中，原本已实现“所有 `assign_task` 在 `open` 阶段直接创建归属任务的独立会话执行”。
 - 但在 **D54** 中，出于“万一任务只是简单问一句，建独立会话太重，且 B 的主窗口只剩一张卡看不到过程”的顾虑，回退成了**“任务先投进共享 DM 起跑，由模型自己判断是否调用 `continue_in_background` 半途搬家”**，紧接着又在 **D58** 规定跨 Bot 的 `message_task` 只能打进 B 的 DM、不准碰 Worker。
 
@@ -266,7 +266,7 @@ sequenceDiagram
 ### Phase 3：前端检查器归位与主窗口实时卡片优化
 1. **检查器解耦**：`CollaborationsSection` 绑定 `/api/tasks`，`SubagentsSection` 绑定 `/api/subagents`，彻底消除卡片跳变。
 2. **主窗口任务卡增强**：接单方 DM 内的任务卡展示实时状态徽标与进度摘要，点击直接打开 `BotHandoffDialog` 查看 Task Session 实时流；移除弹窗中的 `audience` 分支。
-3. **文档收口**：同步更新 `docs/prd-bot-messaging.md`、`docs/DECISIONS.md` 与 `AGENTS.md` §6。
+3. **文档收口**：同步更新 `docs/prd-bot-messaging.md`、`docs/archive/decisions-history.md`（并重跑 `node scripts/decisions-index.mjs`）与 `AGENTS.md` §6。
 
 ---
 

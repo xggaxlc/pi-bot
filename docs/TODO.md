@@ -7,7 +7,7 @@
 1. 当前批次：输入框卡顿（#5）、Bot 间消息弹窗（#0 的一部分）、队列来源区分
 2. **#4 上下文用量圆环**（用户要求提前，改动小、可见）
 3. 设置接线（schema → API → tab UI → 压缩简化 → 模型收敛）
-4. ✅ 已完成的清理项：原「team 删除 P1–P5」——team 概念已整体删除（后端 + 前端，见 `DECISIONS.md` D22–D24）
+4. ✅ 已完成的清理项：原「team 删除 P1–P5」——team 概念已整体删除（后端 + 前端，见 `docs/archive/decisions-history.md` D22–D24）
 5. **架构 P0-① Work 聚合**（`docs/archive/architecture-roadmap.md` §4；阻塞 P1，先做）
 6. **记忆增强（按 Hermes 对齐）+ Bot 间通信的记忆核查**（见下文两节）
    - 排在 P0-① 之后：等 Tester `#tmw5ufpgnskr` 的实测数据，且改动落在 `sendUserMessage` / `refreshMemory` 原位 —— 趁 P0-②「拆 `Platform`」**之前**做，比拆完再回头改新结构少改一遍。
@@ -64,7 +64,7 @@
 ## 6. 服务端压缩/裁剪图片
 - 现状：客户端降采样（webp/jpeg 候选、压不小回退原图），服务端基于 sharp 自动降采样至 2000px 盒内并剥离 EXIF 元数据。
 - 需求：服务端用 `sharp` 兜底压缩/裁剪，覆盖非浏览器入口，并剥 EXIF。
-- 决策记录：`docs/DECISIONS.md` D10（客户端回退原图 + 服务端 sharp 兜底）。
+- 决策记录：`docs/archive/decisions-history.md` D10（客户端回退原图 + 服务端 sharp 兜底）。
 - 状态：`已完成`
 
 ## 7. Bot 的内置能力提示词（capability prompt）— 已完成（2026-11-07）
@@ -78,7 +78,7 @@
 
 ## 8. 定时任务（高优先级）— 已完成（2026-11-07）
 - 需求：每个 Bot 都能拥有自己的定时任务（按 cron / 固定间隔 / 单次时间执行，例如每天巡检、定时汇报），任务完成必须通知到当前 Bot，并在 Bot Chat 侧边栏清晰准确地看到。
-- 设计与实现文档：`docs/scheduled-tasks.md`（对标调研 `NousResearch/hermes-agent` 与 `OpenClaw / OpenBot`）及 `docs/DECISIONS.md` **D62**。
+- 设计与实现文档：`docs/scheduled-tasks.md`（对标调研 `NousResearch/hermes-agent` 与 `OpenClaw / OpenBot`）及 `docs/archive/decisions-history.md` **D62**。
 - 状态：**已完成**
   1. ✅ **每 Bot 独立三态调度与工具/API 闭环**：零依赖 5 段 POSIX Cron + IANA 时区引擎（`src/domain/cron.ts`），支持 `cron` / `every` / `at`；`bot.db` 持久化 `scheduled_tasks` 与 `scheduled_task_runs`；内置 `schedule_task` 工具严格按当前 Bot 隔离并带防递归衍生守卫，配套完整 `/api/schedules/*` REST 接口；
   2. ✅ **独立 Worker 执行与强制主对话唤醒通知**：`SchedulerService` + `app.scheduled_run` 在独立后台 worker 会话执行（含 `runningRunId` 防重入锁与启动对账 `reconcileScheduledTasks`）；无论完成/失败/超时，强制通过 `type: 'input'` + `whenBusy: 'followUp'` + 幂等 `requestId: sched-notify:<runId>` 向所属 Bot 主对话写入结构化 `app.scheduled-report` 并唤醒 Bot 汇报；
@@ -124,7 +124,7 @@
 
 ## 架构路线（来自 2026-11-07 第二轮评审）
 
-来源：`docs/archive/research/arch-review-raw.md`（原文）→ `docs/archive/architecture-roadmap.md`（整理稿）→ `DECISIONS.md` D40 / D41。
+来源：`docs/archive/research/arch-review-raw.md`（原文）→ `docs/archive/architecture-roadmap.md`（整理稿）→ `docs/archive/decisions-history.md` D40 / D41。
 **P0 里 ②启动对账（`72dbf95`）、③取消（`afffef0`）已落地；①④⑤ 见下。**
 
 ### P0（剩下两项，2–4 天）
@@ -307,7 +307,7 @@
 3. **重启后历史条目 `ts` 全部变成"现在"**
    - 成因：底座 `EntryRecord` 无时间戳，`entryTimes` 记的是"本进程首次看到"的时间 → 重启后 `memory_search` 的 `since` 与 `chunks.ts` 时间衰减失真。
    - 选项：A 用 `commitSeq`/会话 createdAt 估算｜B 忽略（接受失真）｜C 自己维护落库时间。
-   - 状态：**已决（2026-11-07）** —— 选 C 的变体（`DECISIONS.md` D28）：时间取写入侧 `data.at`，缺失即 0、不再记"本进程首次看到"；排序改用 `seq = Number(entry.id)`。它长出的一个回归（`memory_search` 的 `since` 会把无 `data.at` 的 assistant/tool chunk 全部过滤掉）已同轮修复：chunk 的 `ts` 改为**入索引时间**，回归测试 `test/memory-since.test.ts`。
+   - 状态：**已决（2026-11-07）** —— 选 C 的变体（`docs/archive/decisions-history.md` D28）：时间取写入侧 `data.at`，缺失即 0、不再记"本进程首次看到"；排序改用 `seq = Number(entry.id)`。它长出的一个回归（`memory_search` 的 `since` 会把无 `data.at` 的 assistant/tool chunk 全部过滤掉）已同轮修复：chunk 的 `ts` 改为**入索引时间**，回归测试 `test/memory-since.test.ts`。
 
 4. **是否引入最小测试体系**
    - 现状：全仓 0 个测试文件。本轮"审批落库必然抛错"（`createApproval` 占位符不匹配）只能靠人肉发现。
