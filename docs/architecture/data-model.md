@@ -32,6 +32,8 @@
 
 协作 v2 迁移（D131）：旧库里的自跑（`from = to`）一次性抄进 `subagent_runs` 再丢掉 worker 列。新库直接就有 `task_conversation_id` 和 `subagent_runs`。
 
+决定卡与进展限频（D148）两张表：`work_decisions`（主键是 `app.work-progress` 的 entry id，带 `work_id` / `parent_conversation_id` / `asker_conversation_id` / `closed_reason` / 答案三列，索引 `work_id`）、`work_progress_rate`（`bucket` 主键 = `<目标会话 id>:<工作键>`，`last_at`）。entry 自己不能改，所以答案存在行上、读时投影。
+
 ## `memory.db` 表
 
 `memory_docs`、`memory_events`、`chunks`、`index_state`。写入、提炼、召回的规则不在这里，在 [`../memory-system.md`](../memory-system.md)。
@@ -43,7 +45,9 @@
 | kind | role | 用途 |
 |---|---|---|
 | `app.chat` | `user` | 用户消息（含附件） |
-| `app.note` | `note` | 系统通知 / 历史遗留的派活记录 |
+| `app.note` | `note` | 系统通知 / 历史遗留的派活记录。**`report_to_user` 不再写它**（D148） |
+| `app.work-progress` | `work-progress` | `report_to_user` 的结构化进展（只显示，`type:'write'`、无 `model`）：`{ workId?, kind: 'progress'\|'result'\|'decision'\|'blocked'\|'plan_change', text, at, sourceConversationId, options?, allowCustom? }`。`workId` 为空 = 主会话里的普通进展；`dm:<会话 id>` = 主会话里的决定卡（D148） |
+| `app.work-answer` | （不投影） | 用户对决定卡的回答，作为一条 input 写进**提问的会话**：`{ progressId, workId, optionId?, text?, at }`。`toThreadEntry` 返回 `undefined`：回答只改卡片投影，不在父时间线插气泡（D140 / D148） |
 | `app.bot-message` | `bot-message` | Bot 间消息，以及平台自己的通知：`{ from, to, text, direction: 'request'\|'reply', taskId?, notice?: 'worker-round'\|'subagent-done', roundStatus?: 'done'\|'unanswered'\|'cancelled' }`。`notice: 'subagent-done'` 是分身跑完回投父会话（D131）。`notice: 'worker-round'` 只出现在旧记录里，UI 仍按这个字段渲染，不要去匹配正文前缀（D123） |
 | `app.task-card` | `task-card` | 工单卡片：`{ taskId, to, title, status, direction?: 'outbound'\|'inbound', phase?: 'delivered', summary? }`。`outbound` 是派单方留下的卡，`inbound` 是执行方 DM 上的状态卡，`phase: 'delivered'` 是交付摘要 |
 | `app.scheduled-report` | `scheduled-report` | 定时任务执行结果通知：`{ scheduleId, runId, title, scheduleSummary, status, trigger, workerConversationId, text, error }` |
