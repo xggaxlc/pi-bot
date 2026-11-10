@@ -20,7 +20,7 @@
 | 提示词索引 | plugins/skills.ts:77-88 | `section('skills')`：每个技能一行 `- name (source): 描述≤120字` |
 | 工具 | plugins/skills.ts:29-71 | `skill_list`、`skill_read(name)`（只返回 SKILL.md 正文，拒绝路径） |
 | UI | `GET /api/skills/:botId`（routes/skills.ts:12） | 设置页列共享、Bot 编辑页列私有；只读 |
-| 实测规模 | jp-arm `~/.agents/skills` 当前 **0 个**；D32 记录用户本机曾为 48 个 | `ls | wc -l`（本次）；DECISIONS.md:238 |
+| 实测规模 | 开发/QA 实例所在机器的 `~/.agents/skills` 当前 **0 个**；D32 记录用户本机曾为 48 个 | `ls | wc -l`（本次）；DECISIONS.md:238 |
 
 数据流：`每次构建提示词 → listSkills(botId) → 两个 readdir + N 次 readFile + YAML 解析 → 渲染索引`。`skill_read` 再全量扫描一次后按名字查。
 

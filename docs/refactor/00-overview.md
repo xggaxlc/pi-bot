@@ -16,8 +16,8 @@
 3. **稳定性的硬伤是“状态在内存里”**：定时器、运行超时、协作深度驱动表都在进程内；`bash`/`remote_bash` 无默认超时；SQLite 无 `busy_timeout`。全部有 pi-durable 原语可替（`sleepUntil`、checkpoint）。**更正一处旧判断**：TODO P0“超时不杀进程组”在 1.5.0 已不成立（`NodeExecutionEnv` 与 pi-env daemon 都杀整个进程组），真正缺的是默认超时。
 4. **性能问题都是“每轮做全量”**：每轮提示词同步扫技能目录、读 environments.yaml、读整份 AGENTS.md（24KB）；热路径 `listTasks` 全表扫描后 JS 过滤；启动订阅全部历史线程。改为缓存 + 冻结点 + SQL 下推即可，**没有实测数据**（开发数据目录为空），所有收益标【待测】并给测法。
 5. **可维护性**：`platform.ts` 2490 行、`scheduler.ts` 1246 行；工单/分身/定时三套状态机 → 一个 Work 账本 `work_items` + 一个通用 `app.work` 状态机；按六大核心拆 Service。
-6. **文档**：650KB 里 DECISIONS 占 362KB，重号 D65/D84、空号 5 个、三种标题格式；AGENTS.md 关于生产机位置有三种说法（已确认：生产在用户小主机 **dw-mini（192.168.100.5）**，jp-arm 为开发/QA 机）。重排为 architecture（现在是什么）/ decisions（为什么，索引 + 单文件，不重编号）/ ops / ROADMAP，AGENTS.md ≤ 8KB（附全文草稿）。
-7. **路线**：Phase 0 稳（1–2 周量级【推断】）→ Phase 1 顺（体验主线）→ Phase 2 整（账本与拆分）→ Phase 3 快（提示词稳定与远程环境）。文档治理从 Phase 0 并行。**开工前需要你拍板 16 项决策（§6）。**
+6. **文档**：650KB 里 DECISIONS 占 362KB，重号 D65/D84、空号 5 个、三种标题格式；AGENTS.md 关于生产机位置有三种说法，且混入了个人部署信息。生产位置已由用户确认（具体值不入库）；方案把部署信息移到不入库的 `AGENTS.local.md`，仓库文档只写通用规则（C6-4）。重排为 architecture（现在是什么）/ decisions（为什么，索引 + 单文件，不重编号）/ ops / ROADMAP，AGENTS.md ≤ 8KB（附全文草稿）。
+7. **路线**：Phase 0 稳（1–2 周量级【推断】）→ Phase 1 顺（体验主线）→ Phase 2 整（账本与拆分）→ Phase 3 快（提示词稳定与远程环境）。文档治理从 Phase 0 并行。**开工前需要你拍板 17 项决策（§6）。**
 
 ---
 
@@ -110,7 +110,7 @@ flowchart TB
 | R-b | 主机密钥默认不自动信任（C5-2） | C5-2 | 多一步确认 | `test/environments-hostkey.test.ts` |
 | P-a | CI：web typecheck + `vite build --outDir /tmp/...` | — | CI 变慢【待测】 | CI 绿 |
 | K-a | 技能索引 mtime 缓存 | — | 低 | `test/skills-cache.test.ts` |
-| D-a、D-b | 文档事实核对（C6-1）+ 目录骨架与归档（纯移动） | C6-1 | 链接失效 | 链接检查 |
+| D-a、D-b | 文档事实核对 + 部署信息分离（`AGENTS.local.md`）+ 目录骨架与归档（纯移动） | C6-4 | 链接失效 | 链接检查 |
 
 ### Phase 1 · 顺（体验主线）
 
@@ -145,7 +145,7 @@ flowchart TB
 | P-c | 易变 instructions（同伴列表、recentWorkDigest、MCP 状态、机器列表）移到冻结点 / 工具按需取（含 R-c） | M-g | 模型少看到实时信息 | `test/prompt-stability.test.ts` |
 | P-d | deferred tools + `tool_search`：低频工具默认延迟加载 | P-c | 模型找不到工具 | 工具调用成功率【待测】 |
 | K-f、K-g | 技能索引冻结；技能多时只列名字 | P-c | 新技能需 reset 才进索引 | 04 §6 |
-| P-g | `workspace-rules` 注入上限（8000 字符）+ mtime 缓存 | D-e | 低 | 注入长度断言 |
+| P-g | `workspace-rules` 注入上限（8000 字符）+ mtime 缓存 + 存在时追加注入 `AGENTS.local.md`（06 §3.4） | D-e、C6-4 | 低 | 注入长度断言 |
 | P-e | 保留策略覆盖 tasks/subagent_runs/定时 worker 会话索引/`memory_events` search 行（含 M-h、S-a 后半） | C1-f | 删除不可逆（只删审计/已终态） | 保留测试 |
 | R-d、R-e、R-f | Bot/会话绑定执行环境；删冗余 remote 工具；远程 `send_file` | C5-1 | 心智变化 | `test/env-routing.test.ts` |
 | S-e、S-f、S-g | routine `continue` 上下文、`watch` 触发、工具拆分 | S-d | 成本 | 03 §6 |
@@ -170,9 +170,10 @@ flowchart TB
 | C5-1 | 远程机器是否升级为“会话执行环境”并删掉 4 个 `remote_*` 工具？ | 是 / 维持现状 | 是（Phase 3，opt-in） |
 | C5-2 | 主机密钥是否继续自动信任（TOFU）？ | 自动 / 必须人工核对指纹 | 人工核对 |
 | C5-3 | 是否给 Bot 加资源上限（ulimit）？默认超时多少？ | 默认 600s；ulimit 开/关 | 600s；ulimit 默认关 |
-| C6-1 | ~~生产机在哪~~ **已确认：dw-mini（192.168.100.5）**；jp-arm 不是生产（jp-arm 是开发/QA 机：2026-11-10 16:0x（UTC+8）只读查看，未找到 `pi-bot.service` 单元（system 与 user 级都没有），3200–3299 端口无监听，也无 pi-bot 进程；它上面 3210/`pi-bot.service` 原本用途待确认）。**仍待确认**：生产升级由谁执行（你本人 / PM）？临时文件放 `/tmp` 还是 `scratch/`？dw-mini 上的代码目录与数据目录路径？ | — | 剩余项需你给事实；文档按你的答案统一 |
+| C6-1 | 部署事实：~~生产在哪~~ 已确认（写入 `AGENTS.local.md`，不入库）；~~升级由谁执行~~ **已确认：运维者本人通过网页 UI 升级**（通用规则：Agent 不得升级/重启生产）。**仍待确认**：生产实例的代码目录与数据目录、临时文件放 `/tmp` 还是 `scratch/` | — | 剩余项需你给事实，写进 `AGENTS.local.md` |
 | C6-2 | DECISIONS 是否重编号？ | 重编号 / 不重编号 + 索引别名 | **不重编号** |
 | C6-3 | TypeScript 版本是否对齐（根 TS7 / web TS5）？ | 对齐 / 维持 | 维持，CI 两边都跑（P-a） |
+| C6-4 | 是否采用“通用规则 / 部署信息分离”：AGENTS.md 与 docs/ 只写通用规则，部署信息放不入库的 `AGENTS.local.md`（入库模板 `AGENTS.local.example.md`） | 采用 / 不采用 | **采用**（项目以后可能给其他人用） |
 
 ## 7. 未验证事项（实现前必须补测）
 
@@ -186,7 +187,7 @@ flowchart TB
 | 旧代码遇到新版本 pi-durable 任务时的行为 | 回滚策略 | 测试数据目录：v2 任务在途时用旧代码启动 |
 | 100 个 sleeping `app.routine` 任务的启动耗时 | S-d 可行性 | 基准测试 |
 | `RemoteExecutionEnv` 单连接并发 exec 表现 | R-d 可行性 | 对 mock/测试机并发 10 个 exec |
-| 生产数据规模（线程数、工单数、chunks 行数） | 迁移窗口与保留策略参数 | 由用户在生产机 **dw-mini（192.168.100.5）** 上执行只读 `sqlite3 … "SELECT COUNT(*) …"`（智能体不连 dw-mini） |
+| 生产数据规模（线程数、工单数、chunks 行数） | 迁移窗口与保留策略参数 | 由运维者在**生产实例**所在机器上执行只读 `sqlite3 … "SELECT COUNT(*) …"`（机器见 `AGENTS.local.md`；智能体不连生产） |
 | 前端细节（工作卡、停止按钮交互） | 本次只读了后端 | Phase 1 前出交互稿 |
 
 ## 8. 分册索引
