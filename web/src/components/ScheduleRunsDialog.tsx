@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { BotConfig, ScheduledRunStatus, ScheduledTask, ScheduledTaskRun, ThreadEntry } from '../types';
 import { getScheduleRunEntries, listScheduleRuns } from '../lib/api';
+import { skipReasonLabel } from '../lib/scheduleRun';
 import { MessageRenderer } from './MessageRenderer';
 import { ToolExecutionCard } from './ToolExecutionCard';
 import { AttachmentList } from './AttachmentList';
@@ -79,6 +80,13 @@ function runStatusBadge(status: ScheduledRunStatus) {
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-zinc-100 text-zinc-600 whitespace-nowrap shrink-0">
           <span>已取消</span>
+        </span>
+      );
+    // `skipped` = 这一档没跑（上一次还在跑 / 停机太久不补跑），**不是失败**：不能落到下面的 default。
+    case 'skipped':
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-zinc-100 text-zinc-500 border border-zinc-200 whitespace-nowrap shrink-0">
+          <span>跳过</span>
         </span>
       );
     case 'failed':
@@ -242,12 +250,18 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
                       <div className="flex items-center justify-between gap-1">
                         {runStatusBadge(run.status)}
                         <span className="text-[10px] text-zinc-400 tabular-nums">
-                          {formatDuration(run.startedAt, run.completedAt)}
+                          {run.status === 'skipped' ? '—' : formatDuration(run.startedAt, run.completedAt)}
                         </span>
                       </div>
+                      {/* 优先显示「这一档该跑的时间」：停机补跑时它和 startedAt 可能差很远。 */}
                       <div className="text-[11px] text-zinc-600 tabular-nums">
-                        {formatDateTime(run.startedAt)}
+                        {formatDateTime(run.scheduledAt ?? run.startedAt)}
                       </div>
+                      {run.status === 'skipped' && (
+                        <div className="text-[10px] text-zinc-500 leading-snug">
+                          {skipReasonLabel(run.skipReason)}
+                        </div>
+                      )}
                       <div className="flex items-center justify-between text-[10px] text-zinc-400">
                         <span>{run.trigger === 'manual' ? '手动触发' : '计划触发'}</span>
                         {run.notifiedAt && (
@@ -276,8 +290,15 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
                       <div className="flex items-center gap-2">
                         {runStatusBadge(selectedRun.status)}
                         <span className="text-xs text-zinc-500 tabular-nums">
-                          开始于 {formatDateTime(selectedRun.startedAt)}
+                          {selectedRun.status === 'skipped'
+                            ? `计划于 ${formatDateTime(selectedRun.scheduledAt ?? selectedRun.startedAt)}`
+                            : `开始于 ${formatDateTime(selectedRun.startedAt)}`}
                         </span>
+                        {selectedRun.status === 'skipped' && (
+                          <span className="text-[11px] text-zinc-500">
+                            {skipReasonLabel(selectedRun.skipReason)}
+                          </span>
+                        )}
                         {selectedRun.turns ? (
                           <span className="text-[11px] text-zinc-400 tabular-nums">
                             · {selectedRun.turns} 轮

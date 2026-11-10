@@ -3,7 +3,7 @@ import { PATHS } from './config.js';
 import { createLogger } from './log.js';
 import { describeSchedule } from './domain/cron.js';
 import type { Decision } from './domain/security.js';
-import type { TaskStatus, BoardTask, ScheduleKind, ScheduledRunStatus, ScheduledTask, ScheduledTaskRun, SubagentRun, WorkDecision, WorkDecisionAnswer } from './domain/types.js';
+import type { TaskStatus, BoardTask, ScheduleKind, ScheduledDelivery, ScheduledRunStatus, ScheduledTask, ScheduledTaskRun, SubagentRun, WorkDecision, WorkDecisionAnswer } from './domain/types.js';
 import { openDb, type OpenDbOptions } from './util/db.js';
 
 const log = createLogger('db');
@@ -279,6 +279,8 @@ export class BotDb {
         timezone TEXT NOT NULL,
         enabled INTEGER NOT NULL DEFAULT 1,
         delete_after_run INTEGER NOT NULL DEFAULT 0,
+        -- 结果投递方式（S-a / D151）：'card' | 'wake'。默认 wake：列新增之前的旧行全都读成 wake。
+        deliver TEXT NOT NULL DEFAULT 'wake',
         running_run_id TEXT,
         runtime_task_id TEXT,
         next_run_at INTEGER,
@@ -309,10 +311,17 @@ export class BotDb {
         cost REAL,
         result TEXT NOT NULL DEFAULT '',
         error TEXT NOT NULL DEFAULT '',
-        notified_at INTEGER
+        notified_at INTEGER,
+        -- 本次认领的槽位 = 被认领的 next_run_at（S-b / D151）。手动触发写 NULL，不进唯一索引。
+        scheduled_at INTEGER,
+        -- 只有 status = 'skipped' 才有值：'overlap' | 'restart-miss'。
+        skip_reason TEXT,
+        -- 叫醒 input 被接收的时间；只有 wake 投递或手动「让它跟进」才会写。
+        woken_at INTEGER
       );
       CREATE INDEX IF NOT EXISTS scheduled_task_runs_schedule ON scheduled_task_runs(schedule_id, started_at DESC);
       CREATE INDEX IF NOT EXISTS scheduled_task_runs_status ON scheduled_task_runs(status);
+      -- 槽位唯一索引不在这里建：旧库要到 migrateScheduledDelivery() 里 ALTER 出 scheduled_at 之后才有这一列。
 
       -- 决定卡（C1-d / D148）：report_to_user 的 kind: 'decision' 写成功时插一行。
       -- 主键是 entry id（不带前缀）；幂等键 decision:<progressId> 只用在提问会话的 requestId 上。
@@ -337,6 +346,7 @@ export class BotDb {
     this.dropTeamColumns();
     this.migrateCollaborationV2();
     this.migrateTurnLimitColumns();
+    this.migrateScheduledDelivery();
     // Last: these index columns include one that `migrateCollaborationV2()` adds to old databases.
     this.createHotPathIndexes();
   }
@@ -361,6 +371,53 @@ export class BotDb {
       this.db.exec('ALTER TABLE tasks ADD COLUMN resume_round INTEGER NOT NULL DEFAULT 0');
       log.info('added tasks.resume_round');
     }
+  }
+
+  /**
+   * 定时任务的结果投递与槽位列（S-a / S-b，D151）。
+   *
+   * 和 `migrateTurnLimitColumns()` 一样：先 `PRAGMA table_info`，缺列才 `ALTER TABLE … ADD COLUMN`，所以旧
+   * `bot.db` 在进程不停的情况下原地升级；新库的 `CREATE TABLE` 已经带着同名列，跑一遍是 no-op。两处定义必须一致。
+   *
+   * - `scheduled_tasks.deliver` 默认 `'wake'`：列不存在时写下的每一行都是旧行为（先卡片、再叫醒），所以旧计划
+   *   升级后语义不变，不需要回填；`create()` 显式写 `'card'`。
+   * - `scheduled_task_runs` 的三个列全可空：旧行的槽位未知（NULL），因此不进下面这个部分唯一索引。
+   *
+   * 槽位唯一索引只能在这里建：`CREATE TABLE` 那段大 `exec` 在旧库上跑的时候 `scheduled_at` 这一列还不存在。
+   */
+  private migrateScheduledDelivery(): void {
+    const taskColumns = new Set(
+      (this.db.prepare('PRAGMA table_info(scheduled_tasks)').all() as { name: string }[]).map((column) => column.name),
+    );
+    if (!taskColumns.has('deliver')) {
+      this.db.exec("ALTER TABLE scheduled_tasks ADD COLUMN deliver TEXT NOT NULL DEFAULT 'wake'");
+      log.info("added scheduled_tasks.deliver (default 'wake')");
+    }
+
+    const runColumns = new Set(
+      (this.db.prepare('PRAGMA table_info(scheduled_task_runs)').all() as { name: string }[]).map(
+        (column) => column.name,
+      ),
+    );
+    if (!runColumns.has('scheduled_at')) {
+      this.db.exec('ALTER TABLE scheduled_task_runs ADD COLUMN scheduled_at INTEGER');
+      log.info('added scheduled_task_runs.scheduled_at');
+    }
+    if (!runColumns.has('skip_reason')) {
+      this.db.exec('ALTER TABLE scheduled_task_runs ADD COLUMN skip_reason TEXT');
+      log.info('added scheduled_task_runs.skip_reason');
+    }
+    if (!runColumns.has('woken_at')) {
+      this.db.exec('ALTER TABLE scheduled_task_runs ADD COLUMN woken_at INTEGER');
+      log.info('added scheduled_task_runs.woken_at');
+    }
+
+    // 幂等键就是这一条索引：同一 <schedule_id, scheduled_at> 只能存一行。手动触发写 NULL（`WHERE` 子句排除），
+    // 所以手动运行不受它管；`INSERT OR IGNORE` 撞上它时 `changes === 0`，没有异常。
+    this.db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_scheduled_task_runs_slot
+        ON scheduled_task_runs(schedule_id, scheduled_at) WHERE scheduled_at IS NOT NULL;
+    `);
   }
 
   /**
@@ -955,15 +1012,22 @@ export class BotDb {
   }
 
   // --------------------------------------------------------- scheduled tasks
-  upsertScheduledTask(task: Omit<ScheduledTask, 'scheduleSummary'> & { scheduleSummary?: string }): ScheduledTask {
+  /**
+   * `deliver` is optional on purpose (D151): a caller that does not know about delivery — a test fixture, an old code
+   * path — writes `'wake'`, which is exactly what every row written before the column existed means. Only
+   * `SchedulerService.create()` explicitly asks for `'card'`.
+   */
+  upsertScheduledTask(
+    task: Omit<ScheduledTask, 'scheduleSummary' | 'deliver'> & { scheduleSummary?: string; deliver?: ScheduledDelivery },
+  ): ScheduledTask {
     this.db
       .prepare(
         `INSERT INTO scheduled_tasks (
            id, bot_id, title, prompt, schedule_kind, cron_expr, every_ms, at_ms, timezone,
-           enabled, delete_after_run, running_run_id, runtime_task_id, next_run_at,
+           enabled, delete_after_run, deliver, running_run_id, runtime_task_id, next_run_at,
            last_run_at, last_status, last_result, last_error, run_count, consecutive_failures,
            created_by, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            title = excluded.title,
            prompt = excluded.prompt,
@@ -974,6 +1038,7 @@ export class BotDb {
            timezone = excluded.timezone,
            enabled = excluded.enabled,
            delete_after_run = excluded.delete_after_run,
+           deliver = excluded.deliver,
            running_run_id = excluded.running_run_id,
            runtime_task_id = excluded.runtime_task_id,
            next_run_at = excluded.next_run_at,
@@ -997,6 +1062,7 @@ export class BotDb {
         task.timezone,
         task.enabled ? 1 : 0,
         task.deleteAfterRun ? 1 : 0,
+        task.deliver === 'card' ? 'card' : 'wake',
         task.runningRunId ?? null,
         task.runtimeTaskId ?? null,
         task.nextRunAt ?? null,
@@ -1034,17 +1100,42 @@ export class BotDb {
       .prepare(
         `SELECT * FROM scheduled_tasks
          WHERE enabled = 1 AND running_run_id IS NULL AND next_run_at IS NOT NULL AND next_run_at <= ?
-         ORDER BY next_run_at ASC`,
+         ORDER BY next_run_at ASC, id ASC`,
       )
       .all(nowMs) as Record<string, unknown>[];
     return rows.map(toScheduledTask);
   }
 
+  /**
+   * Schedules whose next slot came due **while their own previous run is still going** (S-b / D151).
+   *
+   * `listDueScheduledTasks` cannot see these rows — it filters `running_run_id IS NULL` — which is why the overlap
+   * case needs its own query; the tick records a `skipped` row for the slot and pushes `next_run_at` forward instead of
+   * silently losing it.
+   */
+  listOverlappingScheduledTasks(nowMs: number): ScheduledTask[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM scheduled_tasks
+         WHERE enabled = 1 AND running_run_id IS NOT NULL AND next_run_at IS NOT NULL AND next_run_at <= ?
+         ORDER BY next_run_at ASC, id ASC`,
+      )
+      .all(nowMs) as Record<string, unknown>[];
+    return rows.map(toScheduledTask);
+  }
+
+  /**
+   * The earliest due slot, **including** schedules that are still running (D151).
+   *
+   * The wake timer has to fire for the overlap case too: otherwise an overdue slot of a long-running schedule would sit
+   * there until some unrelated event ticked, and its `skipped` row would only show up much later. The tick always
+   * pushes `next_run_at` past now when it handles an overlap, so this cannot spin.
+   */
   earliestNextRunAt(): number | null {
     const row = this.db
       .prepare(
         `SELECT MIN(next_run_at) AS next_at FROM scheduled_tasks
-         WHERE enabled = 1 AND running_run_id IS NULL AND next_run_at IS NOT NULL`,
+         WHERE enabled = 1 AND next_run_at IS NOT NULL`,
       )
       .get() as { next_at: number | null } | undefined;
     return row?.next_at === null || row?.next_at === undefined ? null : Number(row.next_at);
@@ -1054,6 +1145,14 @@ export class BotDb {
     const row = this.db
       .prepare('SELECT COUNT(*) AS n FROM scheduled_tasks WHERE bot_id = ? AND running_run_id IS NOT NULL')
       .get(botId) as { n: number } | undefined;
+    return row?.n ?? 0;
+  }
+
+  /** How many scheduled runs are executing **right now, across every bot** — the `MAX_CONCURRENT_SCHEDULED_RUNS` gauge. */
+  countRunningScheduledTasks(): number {
+    const row = this.db
+      .prepare('SELECT COUNT(*) AS n FROM scheduled_tasks WHERE running_run_id IS NOT NULL')
+      .get() as { n: number } | undefined;
     return row?.n ?? 0;
   }
 
@@ -1074,8 +1173,9 @@ export class BotDb {
       .prepare(
         `INSERT INTO scheduled_task_runs (
            id, schedule_id, bot_id, trigger, status, worker_conversation_id, runtime_task_id,
-           started_at, completed_at, turns, cost, result, error, notified_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           started_at, completed_at, turns, cost, result, error, notified_at,
+           scheduled_at, skip_reason, woken_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            status = excluded.status,
            worker_conversation_id = excluded.worker_conversation_id,
@@ -1085,7 +1185,10 @@ export class BotDb {
            cost = excluded.cost,
            result = excluded.result,
            error = excluded.error,
-           notified_at = excluded.notified_at`,
+           notified_at = excluded.notified_at,
+           scheduled_at = excluded.scheduled_at,
+           skip_reason = excluded.skip_reason,
+           woken_at = excluded.woken_at`,
       )
       .run(
         run.id,
@@ -1102,8 +1205,126 @@ export class BotDb {
         run.result,
         run.error,
         run.notifiedAt ?? null,
+        run.scheduledAt ?? null,
+        run.skipReason ?? null,
+        run.wokenAt ?? null,
       );
     return this.getScheduledTaskRun(run.id)!;
+  }
+
+  /**
+   * Write one run row **only if its `(schedule_id, scheduled_at)` slot is free** (S-b / D151).
+   *
+   * Used for both halves of the slot claim: the `running` row of a scheduled launch, and the `skipped` row of a slot
+   * that was not run. `INSERT OR IGNORE` turns the unique slot index into a boolean: `true` = this call created the row,
+   * `false` = the slot was already recorded (a replay, a second resolve of the same tick, a double reconcile). A manual
+   * trigger writes `scheduledAt: null`, which the partial index excludes, so it always gets a fresh row.
+   */
+  insertScheduledTaskRunIfSlotFree(run: ScheduledTaskRun): boolean {
+    const res = this.db
+      .prepare(
+        `INSERT OR IGNORE INTO scheduled_task_runs (
+           id, schedule_id, bot_id, trigger, status, worker_conversation_id, runtime_task_id,
+           started_at, completed_at, turns, cost, result, error, notified_at,
+           scheduled_at, skip_reason, woken_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        run.id,
+        run.scheduleId,
+        run.botId,
+        run.trigger,
+        run.status,
+        run.workerConversationId ?? null,
+        run.runtimeTaskId ?? null,
+        run.startedAt,
+        run.completedAt ?? null,
+        run.turns ?? null,
+        run.cost ?? null,
+        run.result,
+        run.error,
+        run.notifiedAt ?? null,
+        run.scheduledAt ?? null,
+        run.skipReason ?? null,
+        run.wokenAt ?? null,
+      );
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  /** The run that claimed `(scheduleId, scheduledAt)`, if any — the inverse lookup of the slot index. */
+  scheduledRunBySlot(scheduleId: string, scheduledAt: number): ScheduledTaskRun | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM scheduled_task_runs WHERE schedule_id = ? AND scheduled_at = ?')
+      .get(scheduleId, scheduledAt) as Record<string, unknown> | undefined;
+    return row ? toScheduledTaskRun(row) : undefined;
+  }
+
+  /**
+   * Claim a scheduled slot and advance the plan, in one `BEGIN IMMEDIATE` (S-b / D151).
+   *
+   * "Insert the `running` row **and** move `next_run_at` **and** take `running_run_id`" has to be one step: two ticks
+   * (or two processes) that both saw the same due row must not create two runs, and a crash between the insert and the
+   * advance must not replay the slot. The unique index is the real guard — `INSERT OR IGNORE` reports whether this
+   * call won, and the loser gets the winner's row back so the caller can carry on with it instead of starting a second
+   * task.
+   */
+  claimScheduledRunSlot(input: {
+    run: ScheduledTaskRun;
+    nextRunAt: number | null;
+    enabled: boolean;
+    now: number;
+  }): { claimed: true; run: ScheduledTaskRun; schedule: ScheduledTask } | { claimed: false; run: ScheduledTaskRun } {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const scheduledAt = input.run.scheduledAt ?? null;
+      const existing = scheduledAt === null ? undefined : this.scheduledRunBySlot(input.run.scheduleId, scheduledAt);
+      if (existing) {
+        // The slot is already claimed — by a concurrent tick, or by a process that inserted the run and died before
+        // advancing `next_run_at`. Advance the plan **only if it is still pointing at this slot** (the conditional
+        // `WHERE`), and never touch `running_run_id`: the winner owns it.
+        this.db
+          .prepare(
+            `UPDATE scheduled_tasks
+             SET next_run_at = ?, enabled = ?, updated_at = ?
+             WHERE id = ? AND next_run_at = ?`,
+          )
+          .run(input.nextRunAt ?? null, input.enabled ? 1 : 0, input.now, input.run.scheduleId, scheduledAt);
+        this.db.exec('COMMIT');
+        return { claimed: false, run: existing };
+      }
+
+      // The unique index is still the real guard: if another process slipped in between our SELECT and INSERT, the
+      // insert is ignored and we fall through to the “already claimed” answer instead of creating a second task.
+      const inserted = this.insertScheduledTaskRunIfSlotFree(input.run);
+      if (!inserted) {
+        const winner = scheduledAt === null ? undefined : this.scheduledRunBySlot(input.run.scheduleId, scheduledAt);
+        this.db.exec('COMMIT');
+        return { claimed: false, run: winner ?? input.run };
+      }
+      const updated = this.db
+        .prepare(
+          `UPDATE scheduled_tasks
+           SET next_run_at = ?, enabled = ?, running_run_id = ?, runtime_task_id = NULL,
+               last_status = 'running', updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(input.nextRunAt ?? null, input.enabled ? 1 : 0, input.run.id, input.now, input.run.scheduleId);
+      if (Number(updated.changes ?? 0) === 0) {
+        // No such plan any more: the run row we just wrote is an orphan, so put it back to the way it was.
+        this.db.prepare('DELETE FROM scheduled_task_runs WHERE id = ?').run(input.run.id);
+        this.db.exec('COMMIT');
+        return { claimed: false, run: input.run };
+      }
+      this.db.exec('COMMIT');
+      return {
+        claimed: true,
+        run: this.getScheduledTaskRun(input.run.id)!,
+        schedule: this.getScheduledTask(input.run.scheduleId)!,
+      };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   getScheduledTaskRun(id: string): ScheduledTaskRun | undefined {
@@ -1424,6 +1645,8 @@ function toScheduledTask(row: Record<string, unknown>): ScheduledTask {
     createdBy: String(row.created_by) === 'bot' ? 'bot' : 'user',
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
+    // 旧库 / 旧行上的任何意外值都读成 `wake`——那正是这一列不存在时的行为。
+    deliver: String(row.deliver ?? '') === 'card' ? 'card' : 'wake',
   };
 }
 
@@ -1465,5 +1688,11 @@ function toScheduledTaskRun(row: Record<string, unknown>): ScheduledTaskRun {
     result: String(row.result ?? ''),
     error: String(row.error ?? ''),
     notifiedAt: row.notified_at === null || row.notified_at === undefined ? null : Number(row.notified_at),
+    scheduledAt: row.scheduled_at === null || row.scheduled_at === undefined ? null : Number(row.scheduled_at),
+    skipReason:
+      row.skip_reason === 'overlap' || row.skip_reason === 'restart-miss'
+        ? row.skip_reason
+        : null,
+    wokenAt: row.woken_at === null || row.woken_at === undefined ? null : Number(row.woken_at),
   };
 }

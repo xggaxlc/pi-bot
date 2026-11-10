@@ -1,10 +1,10 @@
 # Bot 定时任务（Scheduled Tasks）调研与实现文档
 
-> 对应需求：`docs/TODO.md` #8、决策记录 `docs/archive/decisions-history.md` **D62**。
+> 对应需求：`docs/TODO.md` #8、决策记录 `docs/archive/decisions-history.md` **D62**（投递与并发见 **D151**）。
 > 核心目标：
 > 1. **每个 Bot 拥有独立隔离的定时任务**（支持自然语言让 Bot 自建/自管，也支持用户在界面直接创建与管理）；
-> 2. **每次执行完毕（成功 / 失败 / 超时）必须可靠通知并唤醒所属 Bot 的主对话**；
-> 3. **在 Bot Chat 侧边栏清晰、准确、实时地展示该 Bot 的所有定时任务状态、下次触发倒计时、上次结果与执行日志**。
+> 2. **每次执行完毕（成功 / 失败 / 超时）结果必须可靠送达所属 Bot 的主对话**——默认是**一条可读的卡片**，不叫醒 Bot（`deliver: 'card'`）；老计划仍是「卡片 + 叫醒汇报」（`deliver: 'wake'`）；
+> 3. **在 Bot Chat 侧边栏清晰、准确、实时地展示该 Bot 的所有定时任务状态、下次触发倒计时、上次结果与执行日志**；跳过与错过也要在执行记录里留下痕迹。
 
 ---
 
@@ -40,7 +40,7 @@ sequenceDiagram
     S->>S: armTimer() 按全局最近 nextRunAt 挂起（≤30s 分片防休眠漂移）
 
     Note over S,H: 到点自动触发 (tick) 或手动点「立即运行」
-    S->>DB: 写入 runningRunId 互斥锁 + 推进下一轮 nextRunAt
+    S->>DB: BEGIN IMMEDIATE：认领 <schedule_id, scheduled_at> 槽位 + runningRunId 互斥锁 + 推进 nextRunAt
     S->>H: tx.createTask(app.scheduled_run, { background: true, owner: DM })
     S-->>UI: SSE `schedule`（状态变为「执行中」）
 
@@ -49,17 +49,30 @@ sequenceDiagram
     W-->>H: 模型独立执行工具链并产出结论（或报错/超时）
 
     H->>DB: [report 相] 更新 run 记录与任务统计 (lastStatus / runCount)
-    H->>DM: notifyOwningBot: dm.submit(type:'input', whenBusy:'followUp', kind:'app.scheduled-report')
-    H->>DB: 记录 notifiedAt 时间戳，归档 worker 会话
-    S-->>UI: SSE `schedule` + `entries`（侧边栏更新上次结果，主对话展示报告卡片并唤醒 Bot）
+    H->>DM: notifyOwningBot ①：type:'write' + kind:'app.scheduled-report'（display-only 卡片，马上落盘）
+    opt deliver = 'wake'
+    H->>DM: notifyOwningBot ②：type:'input' + whenBusy:'followUp' + data:{wake:true}（这条 entry 不投影）
+    end
+    H->>DB: 记 notifiedAt（/ wokenAt），归档 worker 会话
+    S-->>UI: SSE `schedule` + `entries`（侧边栏更新上次结果，主对话展示报告卡片）
 ```
 
-### 2.1 为什么完成通知必须走 `type: 'input'` + `app.scheduled-report`？
+### 2.1 投递：先卡片，再看要不要叫醒（S-a / D151）
 
-1. **必须真正唤醒所属 Bot（遵循 D41）**：在 `pi-durable` 中，`write` 只追加记录而不会触发模型推理；只有 `type: 'input'` 才会让所属 Bot 真正感知「我的定时任务刚跑完了」，进而向用户汇报结论或在异常时主动采取跟进措施。
-2. **绝不打断正在进行的用户对话**：统一使用 `whenBusy: 'followUp'`。若用户此刻正在和该 Bot 聊天，定时任务的汇报会排在当前回合之后平滑接入（且在 `sendUserMessage` 的 `interrupt` 分支中作为非派发系统输入被自动保留重放，不会被误撤回）。
-3. **崩溃重放幂等（遵循 D42）**：通知使用确定性 `requestId = sched-notify:<runId>`，即便进程在 `report` 相中途崩溃重启，底座也会按 `requestId` 去重，绝不会向 Bot 重复投递两次通知。
-4. **前后端结构化对齐（遵循 [`architecture/data-model.md`](architecture/data-model.md) 的 entry kinds）**：通知条目使用专属 `kind: 'app.scheduled-report'`（前端映射为 `role: 'scheduled-report'`），携带 `{ scheduleId, runId, title, scheduleSummary, status, trigger, workerConversationId, text, error, at }`，前端直接按结构化字段渲染卡片并关联运行日志，零正则文本猜测。
+投递分两步，顺序固定，两步的 entry kind 都是 `app.scheduled-report`（**没有** `app.scheduled-wake` 这种 kind）：
+
+1. **卡片（两步都有）**：`type: 'write'` + `requestId: sched-report:<runId>`，entry 只有 `kind` + `data`（没有 `model` / `head` / `edits`）——pi-durable 的 `isDisplayOnly` 会把它直接落进转录并结算为 `done`，所以 **DM 正在长回合时卡片也马上出现**，且它不进模型上下文。`data` 在原有 `{ scheduleId, runId, title, scheduleSummary, status, trigger, workerConversationId, text, error, at }` 之上加 `deliver`（`'card' | 'wake'`，这次实际怎么送的）与 `runAt`（计划触发 = 被认领的 `next_run_at`；手动触发 = `startedAt`）。`submit` settled 之后才写 `notified_at`；写失败就保持 `null`、只打日志、**不发叫醒**。重放撞上同一 `requestId` 不会插第二条，只把还是 `null` 的 `notified_at` 补上。
+2. **叫醒（仅 `deliver: 'wake'`）**：`type: 'input'` + `whenBusy: 'followUp'` + `requestId: sched-notify:<runId>`，`content` 仍是原来那段「请基于上述结果向用户简要汇报」的内部提示词（一个字都没改，T-d 的搬家表里也没有它）。它的 entry **只有** `{ wake: true, scheduleId, runId, at }`：`toThreadEntry` 见到 `data.wake === true` 就返回 `undefined`，所以时间线上只有那一张卡，内部提示词永远不会被画成用户气泡。成功后写 `woken_at`；这一步失败只打日志、不回滚卡片。
+
+为什么要分两步：`write` 不唤醒 Bot（D41），所以「让用户看见结果」和「让 Bot 读到结果」是两件事。默认只做第一件——用户要的是卡片，不是一个转述卡片的助手回合。
+
+**`deliver` 的默认值**：列默认 `'wake'`，只有 `SchedulerService.create()` 显式写 `'card'`。于是**升级不会改变任何已有计划的行为**，新计划才直投。读到不认识的 `deliver` 一律当 `'wake'`。改送达方式的界面留给 W-j，在那之前测试要 wake 就 `upsertScheduledTask({ …, deliver: 'wake' })`。
+
+**「让它跟进」**：`POST /api/schedules/:id/runs/:runId/follow` 把一条已经直投的运行补成一次叫醒（同 `sched-notify:<runId>`，所以重试不会叫醒两次）。计划不存在 / 运行不属于该计划 → 404；`notified_at` 为 `null`（静默运行，或卡片没写上）→ 409「这次没有送到聊天，不能跟进」；`woken_at` 已有 → 200 `{ followed: true }` 且不再提交；`submit` 抛错 → 500「没能让它跟进」，不写 `woken_at`。
+
+### 2.1.1 静默语义与卡片的边界（D122 不变）
+
+`shouldDeliverRunResult` 不动：成功且正文为空、或整段只是 `[SILENT]`，**两步都不做**，`notified_at` 保持 `null`；失败 / 超时 / 取消一律出卡。`deliver` 不改变这条判定。
 
 ---
 
@@ -87,11 +100,24 @@ sequenceDiagram
 | `completed` + 正文（整条）为 `[SILENT]`（大小写不敏感） | **不投递** |
 | `completed` + 任何其它正文 | 原样投递 |
 | `failed` / `timeout` / `cancelled` | 一律投递（异常必须被看见） |
+| `skipped` | 不投递——这一档根本没开始跑 |
 
 - run 记录照常写（`status`、`result`、`completedAt` 都在），执行历史可查；`notifiedAt` 保持 `null`，因为确实没通知。
 - 没有兜底文案：空就是空，不再用「（定时任务执行完成，未返回正文）」凑一句话。
 - 注入给 Bot 的执行提示直接教这个约定：没异常就不要输出任何内容；要显式声明就整条只写 `[SILENT]`；有结论/异常才写摘要。
 - 前端不加特殊过滤：不投递就没有 entry，空气泡问题自然消失（同一件事不留两份真相）。
+
+---
+
+### 2.4 并发与错过（S-b / D151）
+
+**同一计划不重叠。** 上一次运行还在跑（`running_run_id` 非空）时，它的下一个档位到点了：**落一行 `status: 'skipped'` / `skip_reason: 'overlap'`**，然后把 `next_run_at` 推到下一档。不建 worker、不投卡片、不加 `run_count`、不动 `consecutive_failures` / `last_status` / `running_run_id`。只记当前这一个 `next_run_at` —— 中间没单独存下来的档不逐条补记（库里每个计划只有一个 `next_run_at`，凭空补行就是编造）。
+
+**全局同时最多 3 个在跑**（`MAX_CONCURRENT_SCHEDULED_RUNS`，计数是 `scheduled_tasks.running_run_id IS NOT NULL` 的全局行数）。到期列表按 `next_run_at ASC, id ASC` 排；满了时剩下的到期计划**不启动、不写行、不改 `next_run_at`**，下一个 ≤30 秒的切片再看。手动「立即运行」不排队：满员直接返回「当前已有 3 个定时任务在跑，这次没有启动。」；本计划自己还在跑时仍是原来那句「正在执行中，请等待当前运行完成或先停止」。
+
+**停机错过**沿用 15 分钟（`RESTART_CATCHUP_GRACE_MS`），但现在**留下历史**：`cron` / `every` 过期超过 15 分钟 → 不补跑，一行 `status: 'skipped'` / `skip_reason: 'restart-miss'`（`scheduled_at` = 那个过期的 `next_run_at`），然后 `next_run_at` 拨到未来；以内 → 补跑一次，`scheduled_at` 是那个过期的 `next_run_at`（不是 `Date.now()`）。`at` 不吃这 15 分钟，多晚都补跑一次。`reconcileScheduledTasks()` 先收口「跑了一半被重启打断」（标 `failed` 并按 `deliver` 投递），再处理过期，所以同一行不会既算重叠又算错过；跑两遍是幂等的。
+
+**幂等键是 `(schedule_id, scheduled_at)`**，不是 `requestId`。部分唯一索引 `idx_scheduled_task_runs_slot ON (schedule_id, scheduled_at) WHERE scheduled_at IS NOT NULL`：计划触发认领自己的 `next_run_at`，手动触发写 `NULL`（不进索引，每次新行）。认领在一个 `BEGIN IMMEDIATE` 里完成（插 `running` 行 + 推进 `next_run_at` + 拿 `running_run_id`）；撞上同一槽位时**不再 `createTask`**，若 `next_run_at` 仍指着这个槽就只推进它，沿用已有的那一行。`requestId` 只挂在提交上：`sched-exec:<runId>`（执行会话的 input）、`sched-report:<runId>`（主 DM 的 write）、`sched-notify:<runId>`（叫醒 input）。
 
 ---
 
@@ -104,13 +130,17 @@ sequenceDiagram
 - **`scheduled_tasks`**：每个 Bot 的定时计划主表
   - 归属与定义：`id`（`st_xxxxxxxx`）、`bot_id`、`title`、`prompt`、`created_by`（`'user' | 'bot'`）
   - 调度规格：`kind`（`'cron' | 'every' | 'at'`）、`cron_expr`、`every_ms`、`at_ms`、`timezone`（IANA 时区）
+  - 投递：`deliver`（`'card' | 'wake'`，`TEXT NOT NULL DEFAULT 'wake'`；`create()` 写 `card`，旧行因此保持 wake）
   - 运行态与统计：`enabled`、`delete_after_run`、`running_run_id`、`runtime_task_id`、`next_run_at`、`last_run_at`、`last_status`、`last_result`、`last_error`、`run_count`、`consecutive_failures`
   - 读出时由 `BotDb` 统一附带服务端计算好的中文人类可读摘要 `scheduleSummary`（如 `工作日 09:30`、`每 30 分钟`、`单次 · 2026-11-08 09:00`）。
 - **`scheduled_task_runs`**：每次触发的执行历史与通知审计表
-  - `id`（`sr_xxxxxxxx`）、`schedule_id`、`bot_id`、`trigger`（`'scheduled' | 'manual'`）、`status`（`'running' | 'completed' | 'failed' | 'cancelled' | 'timeout'`）
+  - `id`（`sr_xxxxxxxx`）、`schedule_id`、`bot_id`、`trigger`（`'scheduled' | 'manual'`）、`status`（`'running' | 'completed' | 'failed' | 'cancelled' | 'timeout' | 'skipped'`）
   - `worker_conversation_id`（独立执行会话 ID，供侧边栏弹窗回看完整工具调用与思考轨迹）
   - `started_at`、`completed_at`、`turns`、`cost`、`result`、`error`
-  - **`notified_at`**：成功投递到所属 Bot 主对话的确切时间戳（未通知为 `null`，启动对账据此补发漏掉的崩溃通知）。
+  - **`scheduled_at`**：这次认领的槽位（被认领的 `next_run_at`）；手动触发为 `NULL`。与 `schedule_id` 组成幂等键（部分唯一索引 `idx_scheduled_task_runs_slot`）
+  - `skip_reason`：只有 `skipped` 才有值，`'overlap' | 'restart-miss'`
+  - **`notified_at`**：卡片成功落进所属 Bot 主对话的确切时间戳（未通知为 `null`，启动对账据此补发漏掉的崩溃通知）。
+  - `woken_at`：叫醒 input 被接收的时间；只有 `wake` 投递或手动「让它跟进」才会写。
   - 保留策略：`Platform.applyRetention()` 启动时自动调用 `pruneScheduledTaskRuns(50, 2000)`，每个定时任务保留最近 50 条终态记录、全库上限 2000 条。
 
 ### 3.2 零依赖 Cron 与时区引擎（`src/domain/cron.ts`）
@@ -150,19 +180,26 @@ sequenceDiagram
      - 服务端结构化摘要 `scheduleSummary` + 原始 Cron 表达式 + IANA 时区；
      - **下次触发精确时间与倒计时**、**上次执行时间与结果状态**（完成 / 失败 / 超时 / 已中止）及累计执行次数；
      - 一键操作栏：`运行` / `停止`、`暂停` / `启用`、`历史运行记录`（打开 `ScheduleRunsDialog` 查看每次运行的通知时间戳与独立 worker 会话完整日志）、`编辑`（打开 `ScheduleTaskModal`）、`删除`（带 `ConfirmDialog` 二次确认）。
+     - `ScheduleRunsDialog` 里 `skipped` 单独一个灰色的「跳过」徽标（**不要**落到「执行失败」），并带原因：`overlap` →「上一次还在跑，这次跳过」、`restart-miss` →「停机超过 15 分钟，这次不补跑」、未知 →「这次跳过」；时间列优先显示 `scheduledAt`（那才是「这次该跑的时间」）。
 2. **聊天区顶栏快捷入口（`ChatArea`）**
    - 顶栏常驻 `定时` 胶囊按钮（带启用数 / 执行中脉冲指示），无论右侧栏是否折叠，一眼可见当前 Bot 的定时任务数量，点击即展开右侧检查器并自动定位到「定时任务」区块。
 3. **左侧智能体列表侧边栏（`Sidebar`）**
    - 顶部当前焦点 Bot 卡片下方显示 `定时任务 · X 启用 / 执行中` 状态胶囊；
    - 列表中拥有启用或执行中定时任务的 Bot 行显示紧凑 `CalendarClock` 计数徽章，悬停 Tooltip 预览任务清单，点击直接切换到该 Bot 并展开右侧定时任务面板。
 4. **主对话流结构化汇报卡片（`entry.role === 'scheduled-report'`）**
-   - 当定时任务完成、失败或超时通知到达主对话时，渲染专属「定时任务汇报卡片」（展示计划名称、状态徽章、计划周期摘要、可展开 Markdown 结果正文，以及一键打开本次 `ScheduleRunsDialog` 执行轨迹的「执行记录」按钮），紧接着所属 Bot 被唤醒并给出跟进回复。
+   - **标题**：`{计划名} · {M月D日 HH:mm}`，时间用 `runAt`（没有则用 `ts`），按计划时区格式化；不写「定时任务：」前缀，不写「今天 / 明天」（服务器时区不可靠）。
+   - **状态词**：`completed` 已完成 / `failed` 没完成 / `timeout` 超时 / `cancelled` 已停止；失败与超时红边。
+   - **正文**：默认前 8 行（按 `\n` 切，空行算一行）纯文本；超过才有「展开剩余」，展开后整篇走 `MessageRenderer`。
+   - **送达**：`deliver: 'card'` →「直接送到聊天」；`'wake'` →「送到聊天并让 Bot 跟进」；**旧 entry 没有 `deliver`**：这一行与跟进按钮都不渲染。
+   - **跟进按钮**：仅 `deliver === 'card'` 且 `completed` 且正文非空；点下去调 `POST /api/schedules/:id/runs/:runId/follow`，成功变「已让 Bot 跟进」不可再点，失败变「没能让它跟进 · 重试」。
+   - **归并**（只在渲染层，不改 entry、不改未读）：时间线上同一 `scheduleId` 的可见卡片，中间只隔着 `tool` / `divider` 时收成一叠；头是最后一条（最大 `seq`），用它的状态与正文；展开后较早的每条一行（`{时间} · {状态词} · {首行最多 40 字}`），标题「此前 N 次」；夹了 `user` / `assistant` / `bot-message` / `note` / `task-card` 就断开。纯函数在 `web/src/lib/scheduled-report-stack.ts`。
+   - 「执行记录」按钮保留，一键打开本次 `ScheduleRunsDialog` 执行轨迹。
 
 ---
 
 ## 5. REST API 与测试覆盖
 
-### 5.1 REST 路由（`src/server.ts`）
+### 5.1 REST 路由（`src/routes/schedules.ts`）
 
 | 方法与路径 | 说明 |
 |---|---|
@@ -176,13 +213,16 @@ sequenceDiagram
 | `DELETE /api/schedules/:id` | 删除定时任务（若在跑先中止后台 runtime task） |
 | `GET /api/schedules/:id/runs` | 获取该定时任务最近执行历史（含 `notifiedAt` 审计） |
 | `GET /api/schedules/:id/runs/:runId/entries` | 读取该次运行对应的独立 worker 会话完整聊天与工具记录 |
+| `POST /api/schedules/:id/runs/:runId/follow` | 「让它跟进」：把一条已经直投的运行补成一次叫醒（`sched-notify:<runId>` 幂等；静默运行 409） |
 
 ### 5.2 自动化测试（`test/`）
 
 - `test/cron.test.ts`（7 条单测）：覆盖 5 段 Cron 语法、宏、`0/7` 周日、非法语法与 2 月 31 日拦截、跨时区与夏令时 `nextCronTimestamp` 推算、POSIX 日/周并集规则、中英文时长与相对时间解析、休眠恢复周期合并。
-- `test/scheduler.test.ts`（6 条端到端集成测试，本地 Fake OpenAI HTTP 探针）：
+- `test/scheduler-cards.test.ts`（6 条，S-a）：卡片是 display-only（原始 entry 没有 `model`）、`deliver: 'card'` 不产生 assistant 回合、失败照样出卡、「让它跟进」两次只叫醒一轮且静默运行 409、回调 404 两种、**DM 正在长回合时卡片已经进转录且 abort 这一轮之后仍在一**、`deliver`/`runAt` 之前的老 entry 仍然投影成同一张卡。
+- `test/scheduler-concurrency.test.ts`（6 条，S-b）：上一次还在跑 → 一行 `skipped`/`overlap`（不建 worker、不动 `run_count`/`last_status`/`running_run_id`、`next_run_at` 推走、不重复记）；错过超过 15 分钟 → `restart-miss` 且不补跑（两次 reconcile 一行）；grace 以内 → 补跑一次且 `scheduled_at` 是过期的那个 `next_run_at`；`at` 不吃 grace；同一槽位认领两次只有一行 run / 一个 harness 任务；4 个同时到期时同时 `running` ≤ 3，第 4 个不写行不改 `next_run_at`、有空位后再跑，满员手动触发 400 且不新增 run。
+- `test/scheduler.test.ts`（端到端集成测试，本地 Fake OpenAI HTTP 探针）：
   1. 多 Bot 创建、`/api/bootstrap` 返回、`schedule_task` 严格跨 Bot 隔离（Alpha 无法读/停/删 Beta 的任务）与启停恢复；
-  2. 到点自动调度 → 独立 worker 会话执行 → `notifiedAt` 落盘 → 所属 Bot 主对话收到 `scheduled-report` 条目并**真正唤醒模型生成汇报回复** + worker 会话记录可查；
+  2. 到点自动调度 → 独立 worker 会话执行 → `notifiedAt` 落盘 → 所属 Bot 主对话收到 `scheduled-report` 条目（默认 `deliver: 'card'`，**不**叫醒）；另一条显式 `deliver: 'wake'` 的用例才断言模型被叫醒、且时间线上仍只有一张卡；worker 会话记录可查；
   3. 模型执行失败场景 → 状态记为 `failed`、`consecutiveFailures` 累加，且**主对话同样收到失败通知**（绝不静默失败）；
   4. 防重叠运行守卫（运行中二次触发返回 400）与 `POST /api/schedules/:id/cancel` 实时中止；
   5. `sched:` worker 会话内部调用 `schedule_task` 的防递归守卫（允许 `list`，拦截 `create`）；

@@ -201,7 +201,7 @@ test('per-Bot schedule CRUD, REST bootstrap, and strict Bot isolation via schedu
   assert.ok((platform.db.getScheduledTask(alphaScheduleId)!.nextRunAt ?? 0) > Date.now());
 });
 
-test('scheduled run executes in an isolated worker AND notifies the owning Bot DM to wake it', async () => {
+test('scheduled run executes in an isolated worker and delivers a straight-to-chat card (deliver: card)', async () => {
   const createRes = await app.request('/api/schedules', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -215,10 +215,13 @@ test('scheduled run executes in an isolated worker AND notifies the owning Bot D
     }),
   });
   const schedule = (await createRes.json()) as { id: string };
+  // 新计划默认直投（S-a / D151）：只写卡片，不叫醒。
+  assert.equal(platform.db.getScheduledTask(schedule.id)!.deliver, 'card');
 
   // Force schedule due now and run scheduler tick so automatic scheduling path is exercised end-to-end.
   const existing = platform.db.getScheduledTask(schedule.id)!;
-  platform.db.upsertScheduledTask({ ...existing, nextRunAt: Date.now() - 100 });
+  const slot = Date.now() - 100;
+  platform.db.upsertScheduledTask({ ...existing, nextRunAt: slot });
   const launched = await platform.scheduler.tick();
   assert.equal(launched, 1, 'due schedule must launch exactly one run');
 
@@ -231,6 +234,8 @@ test('scheduled run executes in an isolated worker AND notifies the owning Bot D
   assert.equal(run.status, 'completed');
   assert.match(run.result, /所有服务健康/);
   assert.ok(run.notifiedAt && run.notifiedAt > 0, 'notifiedAt must be stamped once DM is notified');
+  assert.equal(run.scheduledAt, slot, 'the claimed slot is the next_run_at the run was launched for');
+  assert.equal(run.wokenAt ?? null, null, 'card delivery never wakes the Bot');
   assert.ok(run.workerConversationId && run.workerConversationId !== alphaDm, 'worker conversation is isolated from DM');
 
   // One-shot `at` task automatically disables after scheduled trigger.
@@ -247,21 +252,74 @@ test('scheduled run executes in an isolated worker AND notifies the owning Bot D
   const entriesBody = (await entriesRes.json()) as { entries: { role: string; text: string }[] };
   assert.ok(entriesBody.entries.some((e) => e.role === 'assistant' && e.text.includes('所有服务健康')));
 
-  // Owning Bot's DM received structured `scheduled-report` entry AND woke up to reply as assistant!
+  // Owning Bot's DM received the structured `scheduled-report` card — and nothing else: no wake-up round, so no
+  // assistant carrying a summary of it (D151 §5 #1).
   await waitFor(async () => {
     const dmEntries = await platform.transcript(alphaDm);
-    return (
-      dmEntries.some((e) => e.role === 'scheduled-report' && e.runId === run.id) &&
-      dmEntries.some((e) => e.role === 'assistant' && e.text.includes('主对话已收到定时任务汇报'))
-    );
-  }, 'owning Bot DM scheduled-report card and follow-up assistant wake');
+    return dmEntries.some((e) => e.role === 'scheduled-report' && e.runId === run.id);
+  }, 'owning Bot DM scheduled-report card');
 
   const dmEntries = await platform.transcript(alphaDm);
   const reportEntry = dmEntries.find((e) => e.role === 'scheduled-report' && e.runId === run.id)!;
   assert.equal(reportEntry.scheduleId, schedule.id);
   assert.equal(reportEntry.title, '健康巡检');
   assert.equal(reportEntry.status, 'completed');
+  assert.equal(reportEntry.deliver, 'card');
+  assert.equal(reportEntry.runAt, slot, 'runAt is the claimed next_run_at, not the moment it finished');
   assert.match(reportEntry.text, /所有服务健康/);
+  assert.equal(
+    dmEntries.filter((e) => e.role === 'scheduled-report' && e.runId === run.id).length,
+    1,
+    'exactly one visible card per run',
+  );
+});
+
+test("deliver: 'wake' keeps the old behaviour: the same card, then a wake-up input that is never projected", async () => {
+  const createRes = await app.request('/api/schedules', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      botId: alpha.id,
+      title: '叫醒巡检',
+      prompt: '检查核心服务健康状态',
+      kind: 'every',
+      every: '5m',
+      enabled: false,
+    }),
+  });
+  const schedule = (await createRes.json()) as { id: string };
+  // 本篇不改 `create()` 的默认：要 wake 就把这一行改回 wake（规格 §4）。
+  platform.db.upsertScheduledTask({ ...platform.db.getScheduledTask(schedule.id)!, deliver: 'wake' });
+
+  const promptsBefore = seenPrompts.length;
+  const triggerRes = await app.request(`/api/schedules/${schedule.id}/run`, { method: 'POST' });
+  assert.equal(triggerRes.status, 200);
+
+  await waitFor(() => {
+    const runs = platform.db.listScheduledTaskRuns({ scheduleId: schedule.id });
+    return runs.length === 1 && runs[0]!.status === 'completed' && Boolean(runs[0]!.wokenAt);
+  }, 'wake delivery settles');
+
+  const run = platform.db.listScheduledTaskRuns({ scheduleId: schedule.id })[0]!;
+  assert.ok(run.notifiedAt && run.notifiedAt > 0, 'the card is delivered first');
+  assert.ok(run.wokenAt && run.wokenAt > 0, 'and then the Bot is woken');
+
+  // The wake-up prompt is today's sentence, verbatim (T-d moves it; this change does not touch it). The Bot's round is
+  // a separate run, so wait for it to actually reach the model instead of racing the wake-up.
+  await waitFor(
+    () => seenPrompts.slice(promptsBefore).some((body) => body.includes('[定时任务已完成]')),
+    'the wake-up input reaches the model',
+  );
+  const wakePrompt = seenPrompts.slice(promptsBefore).find((body) => body.includes('[定时任务已完成]'));
+  assert.ok(wakePrompt, 'the wake-up input reaches the model');
+  assert.match(wakePrompt!, /请基于上述结果向用户简要汇报结论或跟进必要动作；无需再次执行本次任务。/);
+
+  const dmEntries = await platform.transcript(alphaDm);
+  const cards = dmEntries.filter((entry) => entry.role === 'scheduled-report' && entry.runId === run.id);
+  assert.equal(cards.length, 1, 'the wake entry is dropped by the projection: still exactly one visible card');
+  assert.equal(cards[0]!.deliver, 'wake');
+  assert.equal(cards[0]!.runAt, run.startedAt, 'a manual run has no slot: runAt is when it started');
+  assert.match(cards[0]!.text!, /所有服务健康/);
 });
 
 test('failed scheduled execution still notifies owning Bot DM so failures are never silent', async () => {

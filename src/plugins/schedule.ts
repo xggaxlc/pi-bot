@@ -55,12 +55,28 @@ function formatScheduleLine(task: ScheduledTask): string {
   ].join('\n');
 }
 
+/**
+ * `skipped` 的说明（S-b / D151）。这一档没有执行，所以不要说「执行失败」——它根本没开始。
+ * 文案与前端 `ScheduleRunsDialog` 保持一致；未知原因就只说「这次跳过」。
+ */
+function skipReasonLabel(reason: string | null | undefined): string {
+  if (reason === 'overlap') return '上一次还在跑，这次跳过';
+  if (reason === 'restart-miss') return '停机超过 15 分钟，这次不补跑';
+  return '这次跳过';
+}
+
 function formatRunLine(run: ScheduledTaskRun, tz?: string): string {
   const notified = run.notifiedAt ? '已通知主对话' : '未通知';
-  const summary = (run.status === 'completed' ? run.result : run.error || run.result)
+  const statusText = run.status === 'skipped' ? '跳过' : run.status;
+  const summary = (run.status === 'skipped'
+    ? skipReasonLabel(run.skipReason)
+    : run.status === 'completed'
+      ? run.result
+      : run.error || run.result
+  )
     .replace(/\s+/g, ' ')
     .slice(0, 140);
-  return `- \`${run.id}\` [${run.status}] (${run.trigger === 'manual' ? '手动' : '计划'}) 开始：${formatTs(run.startedAt, tz)} · ${notified}${summary ? `\n  摘要：${summary}` : ''}`;
+  return `- \`${run.id}\` [${statusText}] (${run.trigger === 'manual' ? '手动' : '计划'}) 开始：${formatTs(run.scheduledAt ?? run.startedAt, tz)} · ${notified}${summary ? `\n  摘要：${summary}` : ''}`;
 }
 
 const READ_ONLY_ACTIONS = new Set(['list', 'runs']);

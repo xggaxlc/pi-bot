@@ -13,9 +13,11 @@ import { BotHandoffBanner } from './BotHandoffBanner';
 import { ToolExecutionCard } from './ToolExecutionCard';
 import { WorkCard } from './WorkCard';
 import { DecisionCard } from './DecisionCard';
+import { ScheduledReportCard } from './ScheduledReportCard';
 import { StatusBadge } from '../ui/StatusBadge';
 import { buildWorkCardLayout } from '../lib/workCard';
 import type { WorkCardView } from '../lib/workCard';
+import { stackScheduledReports } from '../lib/scheduled-report-stack';
 import { toDecisionView } from '../lib/workDecision';
 import type { WorkDecisionView } from '../lib/workDecision';
 import {
@@ -47,7 +49,6 @@ import {
   AlertCircle,
   AlertTriangle,
   Bot,
-  CalendarClock,
   ChevronDown,
   ChevronRight,
   Maximize2,
@@ -343,6 +344,13 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
   // 一项工作一张卡（W-h0）：按 `entry.taskId` 把派单 / task-card / 回执 / 进展折成一张卡。
   // 纯函数在 `lib/workCard.ts`（根测试直接跑），这里只管画：组内第一条画卡，其余不再单独成行。
   const workCards = useMemo(() => buildWorkCardLayout(shownEntries, tasks), [shownEntries, tasks]);
+  /**
+   * 定时汇报的归并（S-a §2.1）：同一 `scheduleId` 的连续汇报，中间只隔着工具卡 / 分隔线，收成一叠。
+   * 纯函数只给「哪条画卡、哪些跳过」，entries 不动 —— 未读计数与分页仍按原始 entry 算。
+   * 下标口径跟 `workCards` 一样取 `shownEntries`（G-27 的补丁只换内容、不增删、不改 `role`，
+   * 见 `applyDecisionPatches`），这样和下面 `shownEntries.map` 的 `index` 对得上。
+   */
+  const reportStacks = useMemo(() => stackScheduledReports(shownEntries), [shownEntries]);
 
   const formatTimestamp = (ts: number) => {
     if (!ts || ts <= 0) return '';
@@ -525,6 +533,8 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
           );
         }
         if (workCards.hidden.has(index)) return null;
+        // 已经折进上一张定时汇报卡（同一计划的连续汇报），只影响渲染。
+        if (reportStacks.folded.has(index)) return null;
 
         if (entry.role === 'work-progress') {
           // 没折进卡里的进展 / 决定卡（主会话里的 `dm:<id>` 决定就是这样，没有工作卡可挂）。
@@ -695,89 +705,25 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
           );
         }
 
-        // Structured scheduled task completion notification (`app.scheduled-report`):
+        // 定时汇报卡（`app.scheduled-report`，S-a §2.1）。
+        // 同一计划的连续几次汇报已经由 `stackScheduledReports` 收成一叠：这里只画头，被折进去的
+        // 下标在循环开头就跳过了。归并只影响渲染，不改 entries、不改未读（见 lib/scheduled-report-stack.ts）。
         if (entry.role === 'scheduled-report') {
           const reportKey = entry.id || String(index);
-          const isExpanded = expandedReports[reportKey] ?? false;
-          const isFailed = entry.status === 'failed' || entry.status === 'timeout';
-          const statusBadge =
-            entry.status === 'completed'
-              ? { label: '已完成', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200/80' }
-              : entry.status === 'timeout'
-                ? { label: '执行超时', cls: 'bg-amber-50 text-amber-700 border-amber-200/80' }
-                : entry.status === 'cancelled'
-                  ? { label: '已取消', cls: 'bg-zinc-100 text-zinc-600 border-zinc-200' }
-                  : { label: '执行失败', cls: 'bg-rose-50 text-rose-700 border-rose-200/80' };
-          const linkedSchedule = entry.scheduleId
-            ? schedules.find((s) => s.id === entry.scheduleId)
-            : undefined;
-
+          const stack = reportStacks.stacks.get(index);
           return (
-            <div key={reportKey} className="my-2 pl-10 max-w-xl">
-              <div
-                className={`rounded-xl border overflow-hidden text-xs shadow-2xs ${
-                  isFailed
-                    ? 'border-rose-200/80 bg-rose-50/40'
-                    : 'border-zinc-200/90 bg-white'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2 px-3 py-2">
-                  <button
-                    type="button"
-                    onClick={() => toggleReport(reportKey)}
-                    className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
-                  >
-                    {isFailed ? (
-                      <AlertCircle className="w-3.5 h-3.5 text-rose-600 flex-shrink-0" />
-                    ) : (
-                      <CalendarClock className="w-3.5 h-3.5 text-emerald-600 flex-shrink-0" />
-                    )}
-                    <span className="font-medium text-zinc-900 truncate">
-                      定时任务：{entry.title || '未命名计划'}
-                    </span>
-                    <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-medium border shrink-0 whitespace-nowrap ${statusBadge.cls}`}>
-                      {statusBadge.label}
-                    </span>
-                    {entry.scheduleSummary && (
-                      <span className="hidden sm:inline text-[10.5px] text-zinc-400 truncate">
-                        · {entry.scheduleSummary}
-                      </span>
-                    )}
-                  </button>
-
-                  <div className="flex items-center gap-2 text-[11px] text-zinc-400 flex-shrink-0">
-                    {linkedSchedule && onOpenRunsDialog && (
-                      <button
-                        type="button"
-                        onClick={() => onOpenRunsDialog(linkedSchedule.id, entry.runId)}
-                        className="text-zinc-600 hover:text-zinc-900 hover:underline font-medium cursor-pointer"
-                      >
-                        执行记录
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => toggleReport(reportKey)}
-                      className="flex items-center gap-0.5 hover:text-zinc-700 cursor-pointer"
-                    >
-                      <span>{isExpanded ? '收起' : '展开'}</span>
-                      {isExpanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-                    </button>
-                  </div>
-                </div>
-
-                {isExpanded && (
-                  <div className="p-3 bg-zinc-50/60 border-t border-zinc-100 text-zinc-800 text-xs max-h-64 overflow-y-auto">
-                    <MessageRenderer
-                      content={entry.text}
-                      allBots={allBots}
-                      onSelectBot={onSelectBot}
-                      showThinking={showThinking}
-                    />
-                  </div>
-                )}
-              </div>
-            </div>
+            <ScheduledReportCard
+              key={reportKey}
+              entry={entry}
+              older={stack?.older ?? []}
+              schedule={entry.scheduleId ? schedules.find((s) => s.id === entry.scheduleId) : undefined}
+              expanded={expandedReports[reportKey] ?? false}
+              onToggle={() => toggleReport(reportKey)}
+              onOpenRuns={onOpenRunsDialog}
+              allBots={allBots}
+              onSelectBot={onSelectBot}
+              showThinking={showThinking}
+            />
           );
         }
 
