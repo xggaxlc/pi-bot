@@ -2,15 +2,15 @@ import React, { useCallback, useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { AlertTriangle, X } from 'lucide-react';
 import { api } from '../lib/api';
-import { workStatusLabel } from '../copy/status';
 
 /**
  * 「全部停止」的确认弹窗（C1-c，07-web §2 第 3 条 / 07-web-copy §2.3）。
  *
  * 两档停止：输入框里的按钮停这一轮，这里停这个 Bot 发起的**全部**工作。所以它先拉预览、把「会停什么 /
- * 不会停什么 / 排队消息会保留」摆出来再确认——按钮本身不直接动手（防误触），也没有撤销。
+ * 不会停什么 / 排队消息会保留」三句话摆出来再确认——按钮本身不直接动手（防误触），也没有撤销。
  *
- * 文案一律走 `copy/status.ts`（`cancelled` 对用户说「已停止」），不在这里另造词。
+ * 文案口径是 `docs/refactor/07-web-copy.md` §5.2「全部停止」：按 Bot 和数量**聚合**，不逐条列清单；
+ * 人名一律用显示名，不出现内部 id（G-23）。「这一轮回答」和工单的计数分开说，所以后端结果里有 `turn`（G-25）。
  */
 interface StopAllTaskView {
   id: string;
@@ -42,6 +42,8 @@ interface StopAllPreviewView {
 
 interface StopAllResultView {
   ok: true;
+  /** 动手前这一轮在跑（`preview.turn` 的同一口径），见 `StopAllResult`。 */
+  turn: boolean;
   stopped: { tasks: StopAllTaskView[]; subagents: StopAllSubagentView[]; routines: unknown[] };
   kept: StopAllPreviewView['kept'];
   failed: Array<{ id: string; kind: 'task' | 'subagent'; title: string; error: string }>;
@@ -56,62 +58,110 @@ interface StopAllDialogProps {
   onOpenChange: (open: boolean) => void;
   botId: string;
   botName: string;
+  /**
+   * 工单派到的那个 Bot 的显示名：聚合句「含交给 开发 的 1 个」就靠它（G-23）。
+   * 找不到 / 没给就写「另一个 Bot」——**绝不回退成内部 id**。
+   */
+  botNameById?: (id: string) => string | undefined;
   conversationId: string;
   /** 停完回调：时间线和看板由 SSE 自己更新，这里只给调用方一个刷新机会。 */
   onStopped?: () => void;
+  /**
+   * 受控预览：传了（非 `undefined`）就不再自己拉 `/stop-all/preview`，直接用这一份。
+   *
+   * 测试要用（`renderUi` 不跑 effect，真拉也拿不到），与 `WorkCard` 的 `expanded` 是同一套做法。
+   */
+  preview?: StopAllPreviewView | null;
 }
 
-/** 一条清单项：标题 + 状态词（「排队中」「进行中」）。 */
-const ItemLine: React.FC<{ title: string; hint?: string }> = ({ title, hint }) => (
-  <li className="flex items-start gap-1.5">
-    <span className="text-zinc-400 flex-shrink-0">·</span>
-    <span className="min-w-0">
-      <span className="break-words">{title}</span>
-      {hint ? <span className="text-zinc-400"> {hint}</span> : null}
-    </span>
-  </li>
-);
+/**
+ * 「N 个任务」 / 「N 个任务（含交给 开发 的 1 个）」——按 `toBotId` 聚合（07-web-copy §5.2）。
+ *
+ * 名字从 `botNameById` 拿，拿不到就写「另一个 Bot」：界面上**不允许**出现内部 id（G-23）。
+ */
+function tasksPhrase(
+  tasks: StopAllTaskView[],
+  botId: string,
+  botNameById?: (id: string) => string | undefined,
+): string {
+  const grouped = new Map<string, number>();
+  for (const task of tasks) {
+    if (task.toBotId === botId) continue;
+    grouped.set(task.toBotId, (grouped.get(task.toBotId) ?? 0) + 1);
+  }
+  const parts = [...grouped.entries()].map(
+    ([id, count]) => `${botNameById?.(id)?.trim() || '另一个 Bot'} 的 ${count} 个`,
+  );
+  if (parts.length === 0) return `${tasks.length} 个任务`;
+  return `${tasks.length} 个任务（含交给 ${parts.join('、')}）`;
+}
+
+/** 第一句：会停什么。0 项的那一类整段省掉，不写「0 个」。 */
+function stopSentence(
+  preview: StopAllPreviewView,
+  botId: string,
+  botNameById?: (id: string) => string | undefined,
+): string {
+  const parts: string[] = [];
+  if (preview.turn) parts.push('这一轮回答');
+  if (preview.willStop.tasks.length > 0) parts.push(tasksPhrase(preview.willStop.tasks, botId, botNameById));
+  if (preview.willStop.subagents.length > 0) parts.push(`${preview.willStop.subagents.length} 个后台任务`);
+  return `会停止：${parts.join('、')}。`;
+}
+
+/** 第二句：不会停什么。定时任务固定写，不跟「正在跑」的计数；inbound 聚合成一句，名字是**本 Bot**。 */
+function keepSentence(preview: StopAllPreviewView, botName: string): string {
+  const inbound = preview.kept.inbound.length;
+  const inboundPart = inbound > 0 ? `；别人派给 ${botName} 的 ${inbound} 个任务（可以单独停）` : '';
+  return `不会停：定时任务${inboundPart}。`;
+}
 
 export const StopAllDialog: React.FC<StopAllDialogProps> = ({
   open,
   onOpenChange,
   botId,
   botName,
+  botNameById,
   conversationId,
   onStopped,
+  preview: previewOverride,
 }) => {
-  const [preview, setPreview] = useState<StopAllPreviewView | null>(null);
+  const [previewState, setPreviewState] = useState<StopAllPreviewView | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [fetching, setFetching] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [result, setResult] = useState<StopAllResultView | null>(null);
   const [stopError, setStopError] = useState<string | null>(null);
 
+  const controlled = previewOverride !== undefined;
+  const preview = controlled ? previewOverride : previewState;
+  const loading = controlled ? false : fetching;
+
   // 每次打开都重新拉：预览是「现在会停什么」，不能拿上次的清单糊弄用户。
   useEffect(() => {
-    if (!open) return;
+    if (!open || controlled) return;
     let cancelled = false;
-    setPreview(null);
+    setPreviewState(null);
     setPreviewError(null);
     setResult(null);
     setStopError(null);
-    setLoading(true);
+    setFetching(true);
     api<StopAllPreviewView>(
       `/api/bots/${encodeURIComponent(botId)}/stop-all/preview?conversationId=${encodeURIComponent(conversationId)}`,
     )
       .then((data) => {
-        if (!cancelled) setPreview(data);
+        if (!cancelled) setPreviewState(data);
       })
       .catch((error: unknown) => {
         if (!cancelled) setPreviewError(error instanceof Error ? error.message : String(error));
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) setFetching(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [open, botId, conversationId]);
+  }, [open, controlled, botId, conversationId]);
 
   const handleStop = useCallback(async () => {
     if (stopping) return;
@@ -136,7 +186,6 @@ export const StopAllDialog: React.FC<StopAllDialogProps> = ({
   const taskCount = preview?.willStop.tasks.length ?? 0;
   const subagentCount = preview?.willStop.subagents.length ?? 0;
   const nothingToStop = Boolean(preview) && !preview!.turn && taskCount === 0 && subagentCount === 0;
-  const botNameOf = (id: string) => id;
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -169,62 +218,18 @@ export const StopAllDialog: React.FC<StopAllDialogProps> = ({
           <div className="mt-3.5 text-xs text-zinc-600 leading-relaxed max-h-[46vh] overflow-y-auto pr-1">
             {loading && <p className="text-zinc-500">正在看会停掉什么…</p>}
             {previewError && <p className="text-rose-600">读取失败：{previewError}</p>}
-            {preview && (
-              <>
-                {nothingToStop ? (
-                  <p className="text-zinc-500">现在没有在跑的工作。</p>
-                ) : (
-                  <>
-                    <p className="font-medium text-zinc-800">会停止：</p>
-                    <ul className="mt-1 space-y-0.5">
-                      {preview.turn && <ItemLine title="这一轮回答" />}
-                      {preview.willStop.tasks.length > 0 && (
-                        <ItemLine
-                          title={`${preview.willStop.tasks.length} 个任务（含下游）`}
-                          hint={
-                            preview.willStop.tasks.some((task) => task.notStarted)
-                              ? `· ${workStatusLabel('queued')}的会直接撤回`
-                              : undefined
-                          }
-                        />
-                      )}
-                      {preview.willStop.tasks.slice(0, 5).map((task) => (
-                        <ItemLine
-                          key={task.id}
-                          title={task.title}
-                          hint={`· ${workStatusLabel(task.notStarted ? 'queued' : 'running')}`}
-                        />
-                      ))}
-                      {preview.willStop.subagents.length > 0 && (
-                        <ItemLine title={`${preview.willStop.subagents.length} 个后台任务`} />
-                      )}
-                    </ul>
-                  </>
-                )}
-
-                <p className="font-medium text-zinc-800 mt-2.5">不会停：</p>
-                <ul className="mt-1 space-y-0.5">
-                  <li className="flex items-start gap-1.5">
-                    <span className="text-zinc-400 flex-shrink-0">·</span>
-                    <span>定时任务{preview.kept.routines.length > 0 ? `（${preview.kept.routines.length} 个正在跑）` : ''}</span>
-                  </li>
-                  {preview.kept.inbound.map((task) => (
-                    <li key={task.id} className="flex items-start gap-1.5">
-                      <span className="text-zinc-400 flex-shrink-0">·</span>
-                      <span className="min-w-0">
-                        别人派给 {botNameOf(botId)} 的「{task.title}」
-                        <span className="text-zinc-400">（可以在看板里单独停）</span>
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-
-                {preview.queuedUserMessages > 0 && (
-                  <p className="mt-2.5">排队中的 {preview.queuedUserMessages} 条消息会保留。</p>
-                )}
-                {preview.truncated && <p className="mt-1 text-amber-700">还有未列出的工作，停完请再点一次。</p>}
-              </>
-            )}
+            {preview &&
+              (nothingToStop ? (
+                <p className="text-zinc-500">现在没有在跑的工作。</p>
+              ) : (
+                <>
+                  {/* 三句：会停什么 / 不会停什么 / 排队的怎么办（07-web-copy §5.2「全部停止」）。 */}
+                  <p className="font-medium text-zinc-800">{stopSentence(preview, botId, botNameById)}</p>
+                  <p className="mt-1.5">{keepSentence(preview, botName)}</p>
+                  <p className="mt-1.5">排队中的消息会保留。</p>
+                  {preview.truncated && <p className="mt-1 text-amber-700">还有未列出的工作，停完请再点一次。</p>}
+                </>
+              ))}
 
             {result && result.failed.length > 0 && (
               <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-2 text-amber-900">

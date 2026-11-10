@@ -25,6 +25,7 @@ import { StopAllDialog } from './StopAllDialog';
 import { ChatMessageList } from './ChatMessageList';
 import { ModalSkeleton } from '../ui/ModalSkeleton';
 import { resolveTranscriptView } from '../lib/transcriptLoad';
+import { stoppableCount as countStoppableWork } from '../lib/stoppableCount';
 import { classifyBotMessage, SUBAGENT_DONE_LEAD, WORKER_ROUND_LEAD, workerRoundOutcomeLabel } from '../lib/botMessageKind';
 import { ChatInputBar } from './ChatInputBar';
 import type { TopicsPanelData } from './TopicList';
@@ -437,15 +438,22 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   /*
    * 两档停止（C1-c）：输入框里的按钮停这一轮（`onAbortThread`）；「全部停止」放在这里，先拉预览再确认。
    * 只有在真的可能有活要停的时候才出现（这一轮在跑，或这个 Bot 还有排队中/进行中的工单），没活时不添乱。
+   * 数字必须等于 `stop_all_work` 真正会停的范围：别人派给这个 Bot 的工单不算（G-24，口径在 lib/stoppableCount）。
    */
-  const botTasks = useMemo(
-    () =>
-      activeBot ? tasks.filter((task) => task.toBotId === activeBot.id || task.fromBotId === activeBot.id) : [],
-    [tasks, activeBot],
-  );
-  const inFlightTasks = botTasks.filter((task) => task.status === 'running' || task.status === 'queued').length;
-  const stoppableCount = inFlightTasks + (liveState?.running ? 1 : 0);
   const stopAllConversationId = liveState?.conversationId || entries[0]?.conversationId || '';
+  // memo：这是流式渲染的主路径（每来一个 token ChatArea 都重画），BFS 不能跟着 token 跑（W-c 的账）。
+  const stoppableCount = useMemo(
+    () =>
+      activeBot
+        ? countStoppableWork({
+            botId: activeBot.id,
+            conversationId: stopAllConversationId,
+            tasks,
+            turn: Boolean(liveState?.running),
+          })
+        : 0,
+    [activeBot, stopAllConversationId, tasks, liveState?.running],
+  );
 
   const findTaskForEntry = useCallback((entry: ThreadEntry) => {
     if (entry.taskId) {
@@ -973,6 +981,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           onOpenChange={setStopAllOpen}
           botId={activeBot.id}
           botName={activeBot.name}
+          botNameById={(id) => botById(id)?.name}
           conversationId={stopAllConversationId}
         />
       )}

@@ -1313,6 +1313,8 @@ export class Platform {
 
     return {
       ok: true,
+      // 动过手之前读的 `turn`：它同时决定系统提示和工具输出，别用「停了 0 项」反推（G-25）。
+      turn,
       stopped: {
         tasks: stoppedTaskRows.map(toStopAllTask),
         subagents: stoppedSubagentRows.map(toStopAllSubagent),
