@@ -2515,3 +2515,19 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **行为差异（要写进发版说明）**：模型**不再自动看到**最近工作摘要。用户问「最近在干什么」「上一个任务怎么样了」时，模型要先调工具查，不能凭提示词回答。T-j 同一 PR 在提示词的工作方式段加一句「问到近期工作时先查 `list_tasks`」，行为评测加一条用例。
 - **推翻了什么**：D131.2 最后一句（「DM 提示里附最近 5 条工单微摘要」）。D131.2 其余部分不变。`docs/bot-collaboration-v2.md` 里「更新近期工单微摘要」的两处描述在 T-j 的 PR 里同步改。
 - **回滚**：revert T-j；无数据变化。
+
+### D135. 所有 SQLite 打开点收口到 `src/util/db.ts` 的 `openDb()`：WAL + `busy_timeout=5000` + `foreign_keys`（M-a）
+
+- **日期**：2026-11-10
+- **状态**：已落地（`docs/refactor/02-memory.md` §4 的 M-a）。
+- **背景**：`bot.db`（`src/db.ts:28-29`）和 `memory.db`（`src/memory/db.ts:22-23`）各自 `new DatabaseSync(file)` 之后只设了 `journal_mode = WAL`。两处缺口：① `busy_timeout` 用 SQLite 默认的 **0**，另一条连接持有写锁时立刻 `SQLITE_BUSY` 而不是等待——D121、D131 的附带记录都写着「多进程之前必须先补 busy_timeout」；② `foreign_keys` 是**每连接**开关、SQLite 默认**关**，现在靠 `node:sqlite` 的默认打开（默认 `enableForeignKeyConstraints=true`），换个打开方式就会静默丢掉。
+- **决定**：新增 `src/util/db.ts` 的 `openDb(file, opts?)`，成为仓库里唯一的 SQLite 打开点：
+  - 写连接：`journal_mode = WAL`（文件属性，持久）、`busy_timeout = 5000`、`foreign_keys = ON`；
+  - 只读连接（`readOnly: true` 或 `file:...?mode=ro` URI）：**不碰** `journal_mode`（那是写）、不 `mkdir`，但 `busy_timeout` / `foreign_keys` 照设（也是每连接设置，只读连接同样要等写锁）；
+  - `BUSY_TIMEOUT_MS = 5000` 是默认值，`busyTimeoutMs` 可覆盖（测试用它把 5s 缩到几百毫秒）；
+  - `journal_mode = WAL` 未生效（例如某些网络文件系统会保持旧模式而不抛错）只 warn，不阻止启动；
+  - `runtime.db` 不动：它属于 pi-durable，由它自己打开。
+- **不改的**：表结构、迁移语义、备份逻辑、任何业务代码。仓里**本来就没有** db 文件的备份逻辑——`src/runtime/migrations.ts` 只备份 `groups.yaml` / `bot.yaml` / `plugins.json` 并删 `teams/` 目录，所以不存在 `fs.copyFileSync` 复制到半截 WAL 数据的问题。将来做在线备份（`docs/refactor/09-gaps.md`）必须用 `VACUUM INTO` 或 sqlite 的 backup，**不要**复制文件。
+- **纪律**：以后新开 SQLite 一律 `openDb()`，不要在业务代码里 `new DatabaseSync(...)`（AGENTS.md §6.3 已写）。
+- **验证**：新增 `test/db-busy.test.ts` 4 例（三条 pragma 的值；第二个写连接等满 busy_timeout 才 `SQLITE_BUSY`；另一线程持锁期间写入**等待后成功**而非抛错；只读连接能读、写被拒、不报 `journal_mode` 相关错，且不创建缺失文件）。全量 `npm test` 638 pass / 0 fail，`npm run typecheck`、`cd web && npx tsc --noEmit` 全绿。
+- **回滚**：revert 本 PR（一个 util + 两处构造）+ 本条。无数据迁移；WAL 是文件属性，回退后库仍是 WAL——旧代码本来就设 WAL，读它没有任何降级。

@@ -1,0 +1,76 @@
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { ensureDir } from '../config.js';
+import { createLogger } from '../log.js';
+
+const log = createLogger('db');
+
+/**
+ * Default `PRAGMA busy_timeout` (M-a, `docs/refactor/02-memory.md` §4).
+ *
+ * SQLite defaults to **0**: a second writer gets `SQLITE_BUSY` the instant the lock is held, so a CLI
+ * reader, a `doctor` run or a second process simply loses. 5s is long enough to ride out a slow
+ * migration or checkpoint on a small file and short enough that a real deadlock still surfaces.
+ */
+export const BUSY_TIMEOUT_MS = 5000;
+
+export interface OpenDbOptions {
+  /**
+   * Open the file read-only (`SQLITE_OPEN_READONLY`). A read-only connection cannot migrate and must not
+   * touch the journal mode, so `openDb` leaves `journal_mode` alone; writes fail with
+   * `attempt to write a readonly database`. A `file:...?mode=ro` URI is treated the same way.
+   */
+  readOnly?: boolean;
+  /** Override `PRAGMA busy_timeout`, in milliseconds. Tests pass a smaller value to fail fast. */
+  busyTimeoutMs?: number;
+}
+
+/** A URI filename that already asks SQLite for a read-only connection: `file:/x.db?mode=ro`. */
+function isReadOnlyUri(file: string): boolean {
+  return /^file:/i.test(file) && /[?&]mode=ro(&|$)/i.test(file);
+}
+
+/**
+ * The **only** place a SQLite file is opened (`bot.db`, `memory.db`, and anything added later).
+ *
+ * Three per-connection settings decide whether two connections to one file can coexist:
+ *
+ *   - `journal_mode = WAL`: a reader never blocks the writer (and the writer never blocks a reader).
+ *     Persistent — it is a property of the file once set — so it is set on write connections only.
+ *   - `busy_timeout`: a blocked writer *waits* for the lock instead of throwing `SQLITE_BUSY` at once.
+ *   - `foreign_keys = ON`: SQLite defaults it **off**, per connection, so every connection turns it on.
+ *
+ * `runtime.db` is deliberately not ours: pi-durable owns that file and opens it itself.
+ */
+export function openDb(file: string, options: OpenDbOptions = {}): DatabaseSync {
+  const readOnly = options.readOnly === true || isReadOnlyUri(file);
+  const busyTimeoutMs = options.busyTimeoutMs ?? BUSY_TIMEOUT_MS;
+  if (!Number.isInteger(busyTimeoutMs) || busyTimeoutMs < 0) {
+    throw new Error(`openDb: busyTimeoutMs must be a non-negative integer, got ${String(busyTimeoutMs)}`);
+  }
+
+  // Never create a directory for a read-only or URI open: the file is expected to exist already.
+  if (!readOnly && !/^file:/i.test(file)) ensureDir(path.dirname(file));
+
+  const db = new DatabaseSync(file, { readOnly });
+  try {
+    // Both are per connection, so a read-only one gets them too: it still has to wait for a writer.
+    db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
+    db.exec('PRAGMA foreign_keys = ON');
+    if (!readOnly) {
+      const row = db.prepare('PRAGMA journal_mode = WAL').get() as { journal_mode?: string } | undefined;
+      const applied = String(row?.journal_mode ?? '').toLowerCase();
+      // A filesystem without WAL support (some network mounts) keeps its old journal mode instead of
+      // throwing. That is degraded but workable, so it warns — a failed start would be worse.
+      if (applied !== 'wal') log.warn(`journal_mode = WAL not applied to ${file} (journal_mode is ${applied || 'unknown'})`);
+    }
+    return db;
+  } catch (error) {
+    try {
+      db.close();
+    } catch (closeError) {
+      log.warn(`close after a failed open of ${file} failed`, closeError);
+    }
+    throw error;
+  }
+}

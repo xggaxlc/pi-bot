@@ -8,7 +8,7 @@
 2. **对标 Grok 的最大缺口是“没有时间维度”**：L1 条目没有日期，蒸馏只做“同主题 replace”。因此“新事实优先于旧事实”只能靠模型自己覆盖，没有 journal（带日期的历史）可查“当时为什么这么定”【事实】。建议拆成 **profile（长期事实，覆盖式）+ journal（按日追加，只检索不进提示词）**。
 3. **学习循环只覆盖工单**：`app.memory.distill` 只在 `app.assignment.report` 成功时触发（assignment.ts:352-358），**用户与 Bot 的 DM 长对话、分身、定时运行都不会沉淀**【事实】。而 DM 恰恰是用户偏好最多的地方。
 4. **检索结果不可定位**：`memory_search` 的会话命中只输出 `[会话 <cid>] 文本`，不含 entryId（platform.ts:2264-2271），`session_read` 又只看最近 400 条（2285）——命中后很难展开原文【事实】。
-5. **性能与稳定**：`memory.db` 没有 `busy_timeout`（memory/db.ts:22-23）；L2 索引依赖“每个会话一个进程内 watch”写入（见 01 §2.2 S6），会话未被订阅时就不会被索引【推断，见 §2.2】。
+5. **性能与稳定**：~~`memory.db` 没有 `busy_timeout`（memory/db.ts:22-23）~~ → **M-a 已修**：`bot.db` / `memory.db` 统一走 `src/util/db.ts` 的 `openDb()`（WAL + `busy_timeout=5000` + `foreign_keys`，D135）；L2 索引依赖“每个会话一个进程内 watch”写入（见 01 §2.2 S6），会话未被订阅时就不会被索引【推断，见 §2.2】。
 
 ---
 
@@ -69,7 +69,7 @@ flowchart LR
 
 | # | 问题 | 证据 |
 |---|---|---|
-| S1 | `memory.db` 无 `busy_timeout`；`bot.db` 同 | memory/db.ts:22-23；db.ts:28-29【事实】。单进程同步 `node:sqlite` 下锁冲突概率低，但 CLI `doctor`/外部只读脚本与服务并发时会直接 `SQLITE_BUSY`【推断】 |
+| S1 | ~~`memory.db` 无 `busy_timeout`；`bot.db` 同~~ → **M-a 已修（D135）** | memory/db.ts:22-23；db.ts:28-29【事实，M-a 前】。单进程同步 `node:sqlite` 下锁冲突概率低，但 CLI `doctor`/外部只读脚本与服务并发时会直接 `SQLITE_BUSY`【推断】 |
 | S2 | **L2 索引绑在 UI 订阅上**：索引在 `Platform.subscribe` 的 watch 回调里写（platform.ts:1459-1463、1482）；启动时 `reindexThreads` 订阅全部线程兜底（1534-1540）。新建的工单/分身会话如果没人 `subscribe`，其 entry 只在下次重启补索引【推断：需确认所有建会话路径都调了 subscribe；定时会话显式调了（scheduler.ts:1026），工单/分身会话未见显式调用（assignment.ts、subagent.ts 中无 `subscribe`），仅 UI 打开或用户发消息时（platform.ts:889）才订阅】 | 【待测】：派一个工单，不打开 UI，完成后立刻 `memory_search` 工单里的独特字符串 |
 | S3 | `searchMemory` 每次写审计行，没有裁剪上限以外的限制；`memory_events` 的 `search` 行会随检索频率增长 | D43 只裁 chunks/audit/approvals；`memory_events` 未见裁剪【事实：applyRetention platform.ts:2402-2445】 |
 | S4 | 冻结快照的收益没有度量（TODO“d. 前缀缓存没有度量”） | 【待测】：读 `pi.usage` 里 provider 返回的 cache 读写 token（字段名以 pi-ai `Usage` 为准），按会话统计命中率 |
@@ -147,6 +147,8 @@ pi-durable 涉及 API 先读 d.ts 再写代码。 <!-- m:2026-11-08 src:task/t9x
 | M-h | `memory_events` 的 `search` 行纳入保留策略（例如 5000 行） | 删除旧审计行 | 不可逆（只是审计） | 无 |
 
 依赖：M-a 独立先做；M-b、M-c 可并行；M-d 依赖 M-c；M-e 依赖 M-d；M-f 依赖 01 的线程目录改造（C1-i）或单独做。
+
+进度：**M-a 已落地**（D135）：`src/util/db.ts` 的 `openDb()` 是唯一的 SQLite 打开点，`bot.db` / `memory.db` 都改走它；回归在 `test/db-busy.test.ts`。其余未开始。
 
 ---
 

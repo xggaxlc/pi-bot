@@ -1,10 +1,10 @@
-import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { PATHS, ensureDir } from './config.js';
+import type { DatabaseSync } from 'node:sqlite';
+import { PATHS } from './config.js';
 import { createLogger } from './log.js';
 import { describeSchedule } from './domain/cron.js';
 import type { Decision } from './domain/security.js';
 import type { TaskStatus, BoardTask, ScheduleKind, ScheduledRunStatus, ScheduledTask, ScheduledTaskRun, SubagentRun } from './domain/types.js';
+import { openDb, type OpenDbOptions } from './util/db.js';
 
 const log = createLogger('db');
 
@@ -23,10 +23,8 @@ export const SCHEDULE_RUNS_PER_TASK = 50;
 export class BotDb {
   readonly db: DatabaseSync;
 
-  constructor(file: string = PATHS.botDb) {
-    ensureDir(path.dirname(file));
-    this.db = new DatabaseSync(file);
-    this.db.exec('PRAGMA journal_mode = WAL');
+  constructor(file: string = PATHS.botDb, options: OpenDbOptions = {}) {
+    this.db = openDb(file, options);
     this.migrate();
   }
 
