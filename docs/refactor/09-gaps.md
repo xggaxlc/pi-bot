@@ -55,6 +55,7 @@
 | G-41 | P3 | 体验 | 新行闸提示「先 --apply 再 cleanup」只对**新增行**成立；只 UPDATE 过的行会空转，只有 `--allow-newer-source` 能过 | 2 |
 | G-42 | P3 | 体验 | 源行 status 掉出六值时日志写「中止（unexpected）」，数据问题被标成像脚本 bug | 2 |
 | G-43 | P2 | 可维护 | spec §3 步骤 5 #9 要求把 66 写进报告，实现只做中止检查、**从不打印**；dry-run 连步骤 5 摘要都不打印——而切换日人工核对全靠这四组数 | 1 |
+| G-44 | P3 | 可维护 | 成功轮的 `result.removed` 被 `pruneDailyDir` 结果整体覆盖：本轮开头清掉的陈旧 `.tar.tmp` 不进 `removed`；`pruneBackups` 删的旧 `.db` 也从不进（既有，实测删 12 报 3）。删除行为对，只是审计/日志少报 | 3 |
 | G-45 | P3 | 可维护 | 停止相关文案分散在 `StopAllDialog.tsx` 与 `bot-comm.ts`，没有集中模块 | 3 |
 
 ---

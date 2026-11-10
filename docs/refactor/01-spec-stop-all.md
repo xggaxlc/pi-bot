@@ -119,7 +119,7 @@ interface StopAllResult {
 
 定时运行：`listScheduledTasks({ botId })` 里 `runningRunId != null` 的进 `kept.routines`。未在跑的定时任务不列入。D121 把定时运行派出的工单的 `fromConversationId` 改写成 DM，那些工单算「从 DM 派出」，**会停**；定时运行本身不停。
 
-`limit` 显式传 1000，不用默认的 `BOARD_PAGE`（200）。某次查询返回满页则 `truncated: true`，仍只处理取到的；note 追加「还有未列出的工作，请再停一次」。不要用 `until = createdAt - 1` 翻页：同一毫秒的行会被漏掉。
+`limit` 显式传 1000，不用默认的 `BOARD_PAGE`（200）。某次查询返回满页则 `truncated: true`，仍只处理取到的；note 追加「还有未列出的工作，停完请再点一次。」（与弹窗同一句，见 `07-web-copy.md` §5.4）。不要用 `until = createdAt - 1` 翻页：同一毫秒的行会被漏掉。
 
 **POST 顺序**（不要调用 `abortThread`，它会立刻重投，模型可能在取消过程中又派活）：
 
