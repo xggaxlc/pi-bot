@@ -11,6 +11,10 @@ import {
 import { BotAvatarIcon } from './BotAvatarIcon';
 import { BotHandoffBanner } from './BotHandoffBanner';
 import { ToolExecutionCard } from './ToolExecutionCard';
+import { WorkCard } from './WorkCard';
+import { StatusBadge } from '../ui/StatusBadge';
+import { buildWorkCardLayout } from '../lib/workCard';
+import type { WorkCardView } from '../lib/workCard';
 import { SafetyApprovalCard } from './SafetyApprovalCard';
 import { MessageRenderer } from './MessageRenderer';
 import { AttachmentList } from './AttachmentList';
@@ -198,9 +202,14 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
   onDismissCompactionError,
 }) => {
   const [expandedReports, setExpandedReports] = useState<Record<string, boolean>>({});
+  const [expandedWorkCards, setExpandedWorkCards] = useState<Record<string, boolean>>({});
 
   const toggleReport = (id: string) => {
     setExpandedReports((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const toggleWorkCard = (taskId: string) => {
+    setExpandedWorkCards((prev) => ({ ...prev, [taskId]: !prev[taskId] }));
   };
 
   const botMap = useMemo(() => new Map(allBots.map((b) => [b.id, b])), [allBots]);
@@ -218,23 +227,9 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
       .slice(0, 5);
   }, [activeBot, entries.length, tasks]);
 
-  const compactTaskStatus = (status: BoardTask['status']) => {
-    switch (status) {
-      case 'completed':
-        return { label: '已完成', tone: 'text-emerald-600 bg-emerald-50 border-emerald-200/60', dot: 'bg-emerald-500' };
-      case 'running':
-        return { label: '执行中', tone: 'text-blue-600 bg-blue-50 border-blue-200/60', dot: 'bg-blue-500 animate-pulse' };
-      case 'failed':
-        return { label: '失败', tone: 'text-rose-600 bg-rose-50 border-rose-200/60', dot: 'bg-rose-500' };
-      case 'queued':
-        return { label: '排队中', tone: 'text-zinc-500 bg-zinc-50 border-zinc-200/70', dot: 'bg-zinc-400' };
-      case 'cancelled':
-        return { label: '已取消', tone: 'text-zinc-400 bg-zinc-50 border-zinc-200/60', dot: 'bg-zinc-300' };
-      case 'timeout':
-      default:
-        return { label: '超时', tone: 'text-zinc-400 bg-zinc-50 border-zinc-200/60', dot: 'bg-zinc-300' };
-    }
-  };
+  // 一项工作一张卡（W-h0）：按 `entry.taskId` 把派单 / task-card / 回执 / 进展折成一张卡。
+  // 纯函数在 `lib/workCard.ts`（根测试直接跑），这里只管画：组内第一条画卡，其余不再单独成行。
+  const workCards = useMemo(() => buildWorkCardLayout(entries, tasks), [entries, tasks]);
 
   const formatTimestamp = (ts: number) => {
     if (!ts || ts <= 0) return '';
@@ -274,6 +269,43 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
       if (bot) return bot;
     }
     return null;
+  };
+
+  /**
+   * 工作卡的「打开详情」：有看板行就开真工单；分身开它的记录；都没有时给弹窗一个 BoardTask 形状的占位
+   * （和旧 task-card 分支一样：只用来显示，不是数据源）。
+   */
+  const openWorkDetail = (card: WorkCardView, entry: ThreadEntry) => {
+    const row = taskMap.get(card.taskId);
+    if (row) {
+      onSelectTask?.(row);
+      return;
+    }
+    const peerBot = card.peerBotId ? botById(card.peerBotId) : undefined;
+    if (card.direction === 'subagent') {
+      onOpenHandoff?.(entry, peerBot);
+      return;
+    }
+    const activeBotId = activeBot?.id ?? '';
+    onSelectTask?.({
+      id: card.taskId,
+      title: card.title,
+      spec: '',
+      priority: 'normal',
+      status: card.status,
+      fromBotId: card.direction === 'inbound' ? card.peerBotId ?? '' : activeBotId,
+      fromConversationId: entry.conversationId,
+      toBotId: card.direction === 'inbound' ? activeBotId : card.peerBotId ?? '',
+      conversationId: null,
+      runtimeTaskId: null,
+      depth: 0,
+      progress: '',
+      result: '',
+      error: '',
+      createdAt: entry.ts || Date.now(),
+      updatedAt: entry.ts || Date.now(),
+      completedAt: null,
+    });
   };
 
   // 选哪条压缩、说什么话都在 `lib/compactionHint` 里（纯函数，根测试直接跑）：
@@ -323,7 +355,6 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
           <div className="max-w-md w-full mt-6 space-y-1.5 text-left">
             <div className="text-[11px] font-medium text-zinc-400 px-1">最近协作任务</div>
             {recentBotTasks.map((task) => {
-              const badge = compactTaskStatus(task.status);
               return (
                 <Hint key={task.id} label={task.title}>
                   <button
@@ -332,12 +363,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
                     onClick={() => onSelectTask?.(task)}
                     className="w-full flex items-center gap-2 rounded-xl border border-zinc-200/70 bg-white hover:bg-zinc-50 px-3 py-2 text-xs transition-colors cursor-pointer"
                   >
-                    <span
-                      className={`flex items-center gap-1 flex-shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${badge.tone}`}
-                    >
-                      <span className={`w-1.5 h-1.5 rounded-full ${badge.dot}`} />
-                      <span>{badge.label}</span>
-                    </span>
+                    <StatusBadge status={task.status} />
                     <span className="flex-1 min-w-0 truncate text-zinc-700">{task.title}</span>
                     <span className="flex-shrink-0 text-[10px] text-zinc-400 tabular-nums">
                       {formatTimestamp(task.createdAt)}
@@ -360,6 +386,27 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
         </div>
       )}
       {entries.map((entry, index) => {
+        // 一项工作一张卡：组内第一条画卡，其余 entry 已经被卡覆盖。
+        const workCard = workCards.anchors.get(index);
+        if (workCard) {
+          return (
+            <WorkCard
+              key={`work-${workCard.taskId}`}
+              card={workCard}
+              task={taskMap.get(workCard.taskId)}
+              peerBot={workCard.peerBotId ? botById(workCard.peerBotId) : undefined}
+              allBots={allBots}
+              onSelectBot={onSelectBot}
+              expanded={expandedWorkCards[workCard.taskId] ?? false}
+              onToggle={() => toggleWorkCard(workCard.taskId)}
+              onOpenDetail={() => openWorkDetail(workCard, entry)}
+              showId={showTools}
+              showThinking={showThinking}
+            />
+          );
+        }
+        if (workCards.hidden.has(index)) return null;
+
         const isTool = entry.role === 'tool';
         const isNote = entry.role === 'note';
         const isTaskReport =
@@ -434,7 +481,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
               ? '已完成来自'
               : '正在处理来自'
             : '派发任务给';
-          const badge = compactTaskStatus(task?.status ?? asTaskStatus(entry.status));
+          const badge = task?.status ?? asTaskStatus(entry.status);
 
           return (
             <div key={cardKey} className="my-2 pl-10 flex justify-start max-w-full min-w-0">
@@ -479,12 +526,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
                           <span>{targetName}</span>
                         </span>
                       </div>
-                      <span
-                        className={`flex items-center gap-1 shrink-0 whitespace-nowrap rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${badge.tone}`}
-                      >
-                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${badge.dot}`} />
-                        <span>{badge.label}</span>
-                      </span>
+                      <StatusBadge status={badge} />
                     </div>
 
                     <div className="text-xs font-medium text-zinc-900 truncate mb-1">

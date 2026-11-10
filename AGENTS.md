@@ -90,6 +90,8 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 **禁止**在前端用正则从文本推断"发给谁/是什么消息"——一律用结构化字段。
 
+- **时间线按 `entry.taskId` 聚合成一张工作卡**（W-h0）：`web/src/lib/workCard.ts` 的 `buildWorkCardLayout` 把派单工具结果、`app.task-card`、`app.bot-message` 回执折成一张卡（`components/WorkCard.tsx`），卡画在组内**第一条** entry 的位置，状态取最新一条带状态的事件（有看板行时以它为准）。两条防误合并的硬规则：**`role: 'user'` 永远不折**（`message_task` 的「追加要求」也是 `role:user`+`taskId`，折进去等于吞了用户说的话）；**`app.note` 只能挂到已有的卡上**，不能自己建卡（DM 里跑一轮会留下 `byTaskId` = 运行时任务 id 的 entry，让它建卡会凭空多出一张空卡）。没有 `taskId` 的老数据继续走旧渲染器（C7-14）。状态词/色板的唯一来源是 `web/src/copy/status.ts` + `web/src/ui/StatusBadge.tsx`。
+
 ### 6.2 设置
 
 - 所有全局设置定义在 `src/domain/settings.ts` 的 `SETTINGS` 注册表（schema 驱动：`group/label/type/default/overridable/min/max`）。
