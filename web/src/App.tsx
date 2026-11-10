@@ -28,6 +28,7 @@ import {
   type ScheduleDraftPayload,
 } from './lib/api';
 import { classifyFile, displayMessage } from './lib/attachments';
+import { patchApprovalStatus, upsertApproval, upsertTask } from './lib/boardUpsert';
 import { markWatermark, readWatermarks, unreadCount, writeWatermarks } from './lib/unread';
 import {
   BotAvatar,
@@ -66,6 +67,19 @@ const textsMatch = (incomingText: string, localText: string) => {
 
 // 临时气泡超过该时长仍未被真实条目认领就丢弃，避免幽灵气泡永久残留
 const TEMP_ENTRY_TTL_MS = 30_000;
+
+/**
+ * SSE 的 `data` 是 JSON。坏一条事件不能让整条连接失效（与各 handler 里的 `try/catch` 一致：记下来、跳过）。
+ * `task` / `approval` / `approval_resolved` 现在都按 payload 合并本地状态，所以需要一个共用的解析入口。
+ */
+function parseEventData<T>(event: MessageEvent, name: string): T | null {
+  try {
+    return JSON.parse(event.data) as T;
+  } catch (err) {
+    console.error(`Error parsing ${name} event:`, err);
+    return null;
+  }
+}
 
 const DEFAULT_COMPACTION: CompactionPolicy = {
   enabled: true,
@@ -346,9 +360,9 @@ export default function App() {
           setEntries(orderEntries(incoming));
           setTranscriptTruncated(Boolean(data.truncated));
           setLiveState(data.live || null);
-          if (incoming.some((item) => item.kind === 'app.task-card' || item.role === 'task-card')) {
-            loadTasksAndApprovals();
-          }
+          // 看板/审批**不**跟着快照重拉：它们是全局状态，不随会话切换而变（由 `task` / `approval` 事件维护，
+          // 断线重连由 `connected` 做一次全量对齐）。快照里的 `app.task-card` 只带 taskId，卡片正文从已加载的
+          // 看板行里取 —— 这里重拉解决不了“行不在最近 500 行里”的情况，只会在每次切 Bot 时白打两枪。
         }
       } catch (err) {
         console.error('Error parsing snapshot:', err);
@@ -361,10 +375,6 @@ export default function App() {
         if (data && data.conversationId === conversationId) {
           const incoming: ThreadEntry[] = data.entries || [];
           if (incoming.length === 0) return;
-
-          if (incoming.some((item) => item.kind === 'app.task-card' || item.role === 'task-card')) {
-            loadTasksAndApprovals();
-          }
 
           setEntries((prev) => {
             // Merge by entry id and order for display: `anchorSeq` keeps a compaction divider at its boundary
@@ -428,13 +438,24 @@ export default function App() {
       }, UNREAD_SSE_DEBOUNCE_MS);
     };
 
-    es.addEventListener('task', () => {
-      loadTasksAndApprovals();
+    // `task` / `approval` 事件**带着完整的一行**（`work.ts` 13 处 `publish`、`approvals.ts:83`）：按 id 合并到
+    // 本地状态就够了，不再为每条事件全量重拉 `/api/tasks`（最多 500 行）+ `/api/approvals`（W-d）。
+    // 合并规则（乱序保护、新行插最前）在 `lib/boardUpsert.ts`，那边有单测。
+    es.addEventListener('task', (e: MessageEvent) => {
+      const next = parseEventData<BoardTask>(e, 'task');
+      if (next?.id) setTasks((prev) => upsertTask(prev, next));
       refreshUnreadSoon();
     });
 
-    es.addEventListener('approval', () => {
-      loadTasksAndApprovals();
+    es.addEventListener('approval', (e: MessageEvent) => {
+      const next = parseEventData<ApprovalRequest>(e, 'approval');
+      if (next?.id) setApprovals((prev) => upsertApproval(prev, next));
+    });
+
+    // 审批也会被**别的窗口**处理（或 600 秒超时）：这条事件只带 `{ id, status }`，把已知的那行推到终态。
+    es.addEventListener('approval_resolved', (e: MessageEvent) => {
+      const patch = parseEventData<{ id: string; status: ApprovalRequest['status'] }>(e, 'approval_resolved');
+      if (patch?.id) setApprovals((prev) => patchApprovalStatus(prev, patch));
     });
 
     es.addEventListener('schedule', (e: MessageEvent) => {
@@ -480,7 +501,8 @@ export default function App() {
 
     // 断线重连补偿：EventSource 会自己重连，但**不补发**错过的全局事件（手机切后台、服务重启、切 Bot）。
     // 每次（重）连上服务端都会发一条 `connected`；第一条是本次连接的握手（页面刚 bootstrap 过，跳过），
-    // 之后的每一条都意味着「中间漏过东西」，值得重拉一次。
+    // 之后的每一条都意味着「中间漏过东西」，值得重拉一次：bootstrap + 看板/审批的全量对齐。
+    // 漏掉的 `task` / `approval` 没有第二次机会 —— 按 payload 合并之后，这一次全量重拉就是唯一的安全网。
     let sawConnected = false;
     es.addEventListener('connected', () => {
       if (!sawConnected) {
@@ -488,6 +510,7 @@ export default function App() {
         return;
       }
       void loadBootstrapRef.current();
+      void loadTasksAndApprovals();
     });
 
     return () => {
@@ -555,7 +578,7 @@ export default function App() {
       if (res?.conversationId && res.conversationId !== conversationId) {
         setConversationId(res.conversationId);
       }
-      loadTasksAndApprovals();
+      // 发送本身不再重拉看板/审批：这一轮里新建或推进的任务都由 `task` 事件按 payload 合并进来（W-d）。
     } catch (err: any) {
       alert(`发送失败: ${err.message || err}`);
       setEntries((prev) => prev.filter((item) => {
@@ -861,11 +884,12 @@ export default function App() {
   // 审批操作
   const handleDecideApproval = async (id: string, decision: 'allow' | 'deny' | 'always') => {
     try {
-      await api(`/api/approvals/${encodeURIComponent(id)}`, {
+      const updated = await api<ApprovalRequest>(`/api/approvals/${encodeURIComponent(id)}`, {
         method: 'POST',
         body: { decision },
       });
-      loadTasksAndApprovals();
+      // 用响应里的终态合并本地这一行，不再全量重拉（`approval_resolved` 事件也会送一遍，两条都幂等）。
+      if (updated?.id) setApprovals((prev) => upsertApproval(prev, updated));
     } catch (err: any) {
       console.error(`审批操作失败:`, err);
     }
