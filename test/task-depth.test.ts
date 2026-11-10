@@ -12,7 +12,6 @@ process.env.PI_BOT_NO_SERVE = '1';
 const { platform } = await import('../src/server.js');
 const { writeGlobalSettings } = await import('../src/domain/settings.js');
 const { createAssignmentTask } = await import('../src/runtime/assignment.js');
-const { conversationKey } = await import('../src/runtime/ids.js');
 const { BACKGROUND_CONTEXT } = await import('@earendil-works/chord/context');
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -209,7 +208,7 @@ test('a run that times out clears its registration, so the dm can still dispatch
       timeoutMin: 1,
       priority: 'normal',
     },
-    state: { phase: 'run', checkpoint: { conversationId: conversationKey(Number(lateDm)) } },
+    state: { phase: 'run', checkpoint: { phase: 'run', taskConversationId: lateDm, startedAt: Date.now() } },
   };
   const runtime = {
     conversation: async () => ({
@@ -229,7 +228,7 @@ test('a run that times out clears its registration, so the dm can still dispatch
     ctx: unknown,
   ) => Promise<void>;
   await runPhase(task, runtime, BACKGROUND_CONTEXT);
-  assert.equal(rows.get(row.id)?.progress, '超时（1 分钟，已撤回排队中的派发）', 'the timeout branch really ran');
+  assert.equal(rows.get(row.id)?.progress, '超时（1 分钟，工单会话已中止）', 'the timeout branch really ran');
 
   assert.equal(platform.dispatchDepth(lateDm), 1, 'the registration is cleared on the timeout path too');
   const dispatched = await assign(lateDm, boss.id);

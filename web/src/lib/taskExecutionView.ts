@@ -13,12 +13,11 @@ import type { ThreadEntry } from '../types';
 
 /** Where the console's conversation comes from. */
 export type ExecutionSource =
-  /** The task's own worker conversation (`workerConversationId`, D54) — the executor moved its work to a worker. */
-  | 'worker'
+  /** The work-order session (`taskConversationId`, D128), or a private subagent's own session. */
+  | 'task-session'
   /**
-   * The executor's own dm (`conversationId`): where a direct `assign_task` runs before any worker exists (D111 修订).
-   * Safe to read because every request is narrowed by `?taskId=`, i.e. `transcriptForTask` gives back this task's
-   * interval only — the one that starts at the hand-off the executor received.
+   * The executor's own dm (`conversationId`). A historical row, or a session that has not been created yet and
+   * still only has the dm pointer. Every read carries `?taskId=`.
    */
   | 'executor-dm'
   /** Neither id is set: the task really has not started, nothing to read, nothing to show. */
@@ -35,22 +34,14 @@ const idOf = (value?: string | null): string => (value ?? '').trim();
 /**
  * Which conversation this task's console may read.
  *
- * `workerConversationId` is the worker's own thread, so it wins whenever it exists. Otherwise fall back to
- * `conversationId` — the **executor's** dm, not the delegator's: `assignment.ts` opens a task with
- * `ensureDmThread(boardTask.toBotId)`, and the delegator writes its hand-off into that dm as an `app.bot-message` with
- * `direction: 'request'`. Reading it therefore shows exactly what the executor was told.
- *
- * It cannot leak unrelated history (D111 修订): every read from this dialog carries `?taskId=`, and
- * `platform.transcriptForTask` anchors on that task's hand-off and stops at the next task's request or the next user
- * turn. The interval starts *at* the instruction, so a dm the user and other bots talk in never reaches the screen.
- *
- * Both ids empty means the task really has not started — the console renders the 「等待执行启动」 empty state.
+ * `taskConversationId` is the work-order session, so it wins whenever it exists. Otherwise fall back to
+ * `conversationId` — the executor's dm. Both empty means the task really has not started.
  */
 export function resolveExecutionTarget(
-  task: { workerConversationId?: string | null; conversationId?: string | null } | null | undefined,
+  task: { taskConversationId?: string | null; conversationId?: string | null } | null | undefined,
 ): ExecutionTarget {
-  const worker = idOf(task?.workerConversationId);
-  if (worker) return { conversationId: worker, source: 'worker' };
+  const session = idOf(task?.taskConversationId);
+  if (session) return { conversationId: session, source: 'task-session' };
   const conversation = idOf(task?.conversationId);
   if (conversation) return { conversationId: conversation, source: 'executor-dm' };
   return { conversationId: null, source: 'not-started' };

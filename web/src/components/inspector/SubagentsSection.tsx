@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -7,12 +7,40 @@ import {
   Clock,
   Cpu,
   ExternalLink,
-  Layers,
   Sparkles,
 } from 'lucide-react';
-import type { BoardTask, BotConfig } from '../../types';
+import type { BoardTask, BotConfig, SubagentRun } from '../../types';
+import { api } from '../../lib/api';
 import { BotAvatarIcon } from '../BotAvatarIcon';
 import { InspectorSection } from './InspectorSection';
+
+const POLL_MS = 4_000;
+
+/** The dialog already knows how to open a board task. A subagent is the same shape with its session id. */
+function asBoardTask(run: SubagentRun): BoardTask {
+  return {
+    id: run.id,
+    title: run.title,
+    spec: run.spec,
+    priority: 'normal',
+    status: run.status,
+    fromBotId: run.botId,
+    fromConversationId: run.parentConversationId,
+    toBotId: run.botId,
+    conversationId: run.parentConversationId,
+    taskConversationId: run.subagentConversationId ?? undefined,
+    runtimeTaskId: run.runtimeTaskId,
+    depth: 1,
+    progress: run.progress,
+    result: run.result,
+    error: run.error,
+    createdAt: run.createdAt,
+    updatedAt: run.updatedAt,
+    completedAt: run.completedAt,
+    turns: run.turns,
+    cost: run.cost,
+  };
+}
 
 export interface SubagentsSectionProps {
   tasks: BoardTask[];
@@ -28,17 +56,32 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
   onSelectTask,
 }) => {
   const [showArchived, setShowArchived] = useState(false);
+  const [runs, setRuns] = useState<SubagentRun[]>([]);
 
-  // 判定规则：必须是当前 Bot 作为执行方（toBotId === activeBot.id），且拥有独立后台 Worker 线程或子任务
-  // 坚决排除：当前 Bot 只是发起/委派方的跨 Bot 任务（属于 CollaborationsSection）
-  const subagentTasks = useMemo(() => {
-    if (!activeBot) return [];
-    return tasks.filter((t) => {
-      // 绝对排除：不是当前 Bot 执行的任务坚决不属于当前 Bot 的后台子 Agent
-      if (t.toBotId !== activeBot.id) return false;
-      return Boolean(t.workerConversationId) || t.fromBotId === t.toBotId || t.depth > 1;
-    });
-  }, [tasks, activeBot]);
+  useEffect(() => {
+    if (!activeBot) {
+      setRuns([]);
+      return;
+    }
+    let cancelled = false;
+    const load = () => {
+      void api<SubagentRun[]>(`/api/subagents?botId=${encodeURIComponent(activeBot.id)}`)
+        .then((list) => {
+          if (!cancelled) setRuns(Array.isArray(list) ? list : []);
+        })
+        .catch(() => {
+          if (!cancelled) setRuns([]);
+        });
+    };
+    load();
+    const timer = setInterval(load, POLL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [activeBot]);
+
+  const subagentTasks = useMemo(() => runs.map(asBoardTask), [runs]);
 
   // 1. 进行中的子 Agent（排队中 或 执行中）
   const activeTasks = useMemo(
@@ -170,7 +213,6 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
 
   const renderSubagentCard = (task: BoardTask, isArchive = false) => {
     const toBot = allBots.find((b) => b.id === task.toBotId);
-    const hasWorker = Boolean(task.workerConversationId);
 
     return (
       <div
@@ -192,21 +234,10 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
 
         {/* 属性胶囊与宿主 Bot */}
         <div className="flex items-center gap-1.5 text-[10.5px] text-zinc-500">
-          {hasWorker ? (
-            <span className="px-1.5 py-0.5 rounded-md text-[9.5px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/70 inline-flex items-center gap-1 whitespace-nowrap shrink-0">
-              <Cpu className="w-2.5 h-2.5 shrink-0" />
-              独立 Worker
-            </span>
-          ) : task.depth > 1 ? (
-            <span className="px-1.5 py-0.5 rounded-md text-[9.5px] font-medium bg-purple-50 text-purple-700 border border-purple-200/70 inline-flex items-center gap-1 whitespace-nowrap shrink-0">
-              <Layers className="w-2.5 h-2.5 shrink-0" />
-              深度 {task.depth} 级
-            </span>
-          ) : (
-            <span className="px-1.5 py-0.5 rounded-md text-[9.5px] font-medium bg-blue-50 text-blue-700 border border-blue-200/70 inline-flex items-center gap-1 whitespace-nowrap shrink-0">
-              后台计算
-            </span>
-          )}
+          <span className="px-1.5 py-0.5 rounded-md text-[9.5px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/70 inline-flex items-center gap-1 whitespace-nowrap shrink-0">
+            <Cpu className="w-2.5 h-2.5 shrink-0" />
+            私有分身
+          </span>
 
           <div className="flex items-center gap-1 font-medium text-zinc-700 truncate max-w-[110px]">
             <BotAvatarIcon avatar={toBot?.avatar} name={toBot?.name || task.toBotId} size="xs" />
@@ -237,7 +268,7 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
       id="subagents"
       icon={Cpu}
       title="后台子 Agent (Subagents)"
-      subtitle={`${activeBot ? activeBot.name + ' 的' : ''}独立后台 Worker 线程`}
+      subtitle={`${activeBot ? activeBot.name + ' 的' : ''}私有分身`}
       badge={
         activeTasks.length > 0 ? (
           <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-emerald-100 text-emerald-800 border border-emerald-200 whitespace-nowrap shrink-0">
@@ -260,9 +291,9 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
         ) : (
           <div className="py-4 px-2 flex flex-col items-center justify-center text-center rounded-xl bg-zinc-50/50 border border-dashed border-zinc-200/70">
             <Sparkles className="w-5 h-5 text-zinc-300 mb-1" />
-            <p className="text-xs text-zinc-500 font-medium">当前无运行中的后台 Worker</p>
+            <p className="text-xs text-zinc-500 font-medium">当前无运行中的私有分身</p>
             <p className="text-[10.5px] text-zinc-400 mt-0.5 max-w-[210px]">
-              当任务通过 continue_in_background 转入后台执行时，Worker 线程将在此处追踪。
+              用 spawn_subagent 把耗时或可并行的工作转到后台后，分身会在这里追踪。
             </p>
           </div>
         )}

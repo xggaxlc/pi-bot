@@ -23,6 +23,7 @@ import {
 } from '../lib/dispatchCollapse';
 import {
   classifyBotMessage,
+  SUBAGENT_DONE_LEAD,
   WORKER_ROUND_LEAD,
   workerRoundOutcomeLabel,
 } from '../lib/botMessageKind';
@@ -54,14 +55,14 @@ export function describeBotMessage(
   // A background-round wake-up is **self-addressed** (from = to = the executor) and it is not a message anyone sent:
   // the platform is telling the bot that its own round ended. 「已发消息给 <自己>」 read as if someone had actively
   // written to it, and named the same bot on both ends (D123). No peer, and the tail carries the round outcome.
-  if (kind === 'worker-round') {
+  if (kind === 'worker-round' || kind === 'subagent-done') {
     const outcome = workerRoundOutcomeLabel(entry.roundStatus);
     return {
       kind,
       isOutgoing: false,
       peerBot: undefined,
       peerName: '',
-      lead: WORKER_ROUND_LEAD,
+      lead: kind === 'subagent-done' ? SUBAGENT_DONE_LEAD : WORKER_ROUND_LEAD,
       tail: outcome ? ` · ${outcome}` : '',
     };
   }
@@ -380,14 +381,14 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
           return (
             <div key={messageKey} className="my-2 pl-10 flex justify-start max-w-full min-w-0">
               <div className="border border-zinc-200 bg-white shadow-2xs overflow-hidden max-w-xl max-w-full min-w-0 rounded-2xl">
-                <Hint label={kind === 'worker-round' ? '查看这一轮的回执' : '查看消息全文'}>
+                <Hint label={kind === 'worker-round' || kind === 'subagent-done' ? '查看这一轮的回执' : '查看消息全文'}>
                   <button
                     type="button"
                     onClick={() => onOpenBotMessage?.(entry)}
                     aria-haspopup="dialog"
                     className="group w-full flex flex-wrap items-center gap-x-1.5 gap-y-1 px-3.5 py-1.5 text-xs text-zinc-500 hover:bg-zinc-50 transition-colors select-none cursor-pointer text-left"
                   >
-                    {kind === 'worker-round' ? (
+                    {kind === 'worker-round' || kind === 'subagent-done' ? (
                       // A system notice about the bot's own round: neither a send nor an incoming message.
                       <Bot className="w-3 h-3 text-zinc-400 group-hover:text-zinc-600 transition-colors shrink-0" />
                     ) : isOutgoing ? (
@@ -425,9 +426,17 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
           const cardKey = entry.id || String(index);
           const task = findTaskForEntry(entry);
           const taskId = entry.taskId || task?.id;
-          const targetBot = task ? botById(task.toBotId) : botById(entry.to);
-          const targetName = targetBot?.name || entry.to || '智能体';
+          const inbound = entry.cardDirection === 'inbound';
+          const peerId = inbound ? entry.from || task?.fromBotId : entry.to || task?.toBotId;
+          const targetBot = botById(peerId);
+          const targetName = targetBot?.name || peerId || '智能体';
           const title = entry.title || entry.text || task?.title || '未命名任务';
+          const delivered = entry.phase === 'delivered';
+          const lead = inbound
+            ? delivered
+              ? '已完成来自'
+              : '正在处理来自'
+            : '派发任务给';
           const badge = compactTaskStatus(task?.status ?? asTaskStatus(entry.status));
 
           return (
@@ -467,7 +476,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
                   >
                     <div className="flex items-center justify-between gap-2 mb-1.5">
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-[11px] font-medium text-zinc-400 flex-shrink-0">派发任务给</span>
+                        <span className="text-[11px] font-medium text-zinc-400 flex-shrink-0">{lead}</span>
                         <span className="inline-flex items-center gap-1 text-xs font-semibold text-zinc-700 truncate">
                           <BotAvatarIcon avatar={targetBot?.avatar} name={targetName} size="xs" />
                           <span>{targetName}</span>
@@ -484,6 +493,9 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
                     <div className="text-xs font-medium text-zinc-900 truncate mb-1">
                       {title}
                     </div>
+                    {entry.summary ? (
+                      <p className="text-[11px] text-zinc-500 line-clamp-2 mb-1">{entry.summary}</p>
+                    ) : null}
 
                     <div className="flex items-center justify-between text-[11px] text-zinc-400">
                       <span className="truncate">

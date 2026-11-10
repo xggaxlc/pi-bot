@@ -126,11 +126,10 @@ test('hand-off is excluded by position, not by text', () => {
   );
 });
 
-test('direct assign_task falls back to the executor dm, and its first entry is the instruction', () => {
-  // `assign_task` opens the task in the **executor's** dm (`ensureDmThread(boardTask.toBotId)`) and leaves
-  // `workerConversationId` empty until the executor backgrounds its work. Every read carries `?taskId=`, so the
-  // server hands back only that task's interval — which starts at the hand-off the executor received (D111, revised).
-  const task = { conversationId: '2448', workerConversationId: null, spec: UPSTREAM_SPEC };
+test('a historical row with only the executor dm still reads that dm', () => {
+  // `assign_task` now opens a work-order session (`taskConversationId`). A row from before that, or one whose
+  // session has not been created yet, still has only `conversationId`. Every read carries `?taskId=`.
+  const task = { conversationId: '2448', taskConversationId: null, spec: UPSTREAM_SPEC };
   const target = resolveExecutionTarget(task);
   assert.deepEqual(target, { conversationId: '2448', source: 'executor-dm' });
 
@@ -143,10 +142,10 @@ test('direct assign_task falls back to the executor dm, and its first entry is t
   assert.equal(describeSpecPanel({ source: target.source, loading: false, spec: view.spec }), 'spec');
 });
 
-test('nothing started: no worker and no conversation means the waiting empty state', () => {
+test('nothing started: no session and no conversation means the waiting empty state', () => {
   for (const task of [
-    { conversationId: '', workerConversationId: '' },
-    { conversationId: null, workerConversationId: null },
+    { conversationId: '', taskConversationId: '' },
+    { conversationId: null, taskConversationId: null },
     {},
     null,
     undefined,
@@ -165,16 +164,16 @@ test('nothing started: no worker and no conversation means the waiting empty sta
   }
 });
 
-test('worker conversation wins over conversationId', () => {
-  const target = resolveExecutionTarget({ conversationId: '2191', workerConversationId: '8306', spec: UPSTREAM_SPEC });
-  assert.deepEqual(target, { conversationId: '8306', source: 'worker' });
+test('the work-order session wins over conversationId', () => {
+  const target = resolveExecutionTarget({ conversationId: '2191', taskConversationId: '8306', spec: UPSTREAM_SPEC });
+  assert.deepEqual(target, { conversationId: '8306', source: 'task-session' });
 });
 
 test('spec panel: loading is not an empty state', () => {
-  assert.equal(describeSpecPanel({ source: 'worker', loading: true, spec: '' }), 'loading');
-  assert.equal(describeSpecPanel({ source: 'worker', loading: false, spec: WORKER_SPEC }), 'spec');
+  assert.equal(describeSpecPanel({ source: 'task-session', loading: true, spec: '' }), 'loading');
+  assert.equal(describeSpecPanel({ source: 'task-session', loading: false, spec: WORKER_SPEC }), 'spec');
   // Loaded but the transcript holds no instruction at all (truncated / legacy run).
-  assert.equal(describeSpecPanel({ source: 'worker', loading: false, spec: '   ' }), 'missing');
+  assert.equal(describeSpecPanel({ source: 'task-session', loading: false, spec: '   ' }), 'missing');
   // A task thread behaves like a worker once its entries are loaded.
   assert.equal(describeSpecPanel({ source: 'executor-dm', loading: false, spec: WORKER_SPEC }), 'spec');
 });

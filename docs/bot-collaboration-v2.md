@@ -1,9 +1,14 @@
 # Bot 协作与子 Agent 架构演进方案（v2：三层正交隔离）
 
-> **状态**：设计方案（RFC，待排期实施）
+> **状态**：已在分支 `feat/bot-collaboration-v2-rfc` 按本方案实现（D128，2026-11-10），待合并。合并前，`master` 与生产仍以 PRD 为准。
 > **提出日期**：2026-11-10
+> **实施收口**（相对下文原文，以 D128 为准）：
+> - `transcriptForTask` 仍留在 `Platform`，读工单会话的当前话题，不搬进 `ThreadQuery`。
+> - 第一轮 submission 落地后有一个有界的 `drain` 相，等 steer / followUp 排空再 `report`，不回到 `run`。
+> - `app.assignment` 升到 version 2，不写 `migrate()`。在途的 v1 由对账标失败。
+> - 定时任务的执行会话和 `scheduled_task_runs.worker_conversation_id` 不在本次范围。
 > **关联文档**：
-> - 现行线上行为事实来源：[`docs/prd-bot-messaging.md`](prd-bot-messaging.md)（v2 落地前，线上代码仍以该 PRD 为准；v2 实施时将正式取代其 §7/§8/§14.4）
+> - 协作的现行事实来源是本文 + [`docs/DECISIONS.md`](DECISIONS.md) D128。本文取代 [`docs/prd-bot-messaging.md`](prd-bot-messaging.md) 的 §7 / §8 / §14.4 / §14.4.1。PRD 其余章节仍有效。
 > - 架构演进背景：[`docs/architecture-roadmap.md`](architecture-roadmap.md)（P1「执行离开前台」的深化与收口）、[`docs/architecture-v0.1-review.md`](architecture-v0.1-review.md)
 > - 历史决策脉络：[`docs/DECISIONS.md`](DECISIONS.md)（D53–D60、D66、D111–D114、D117–D121、D123、D125）
 

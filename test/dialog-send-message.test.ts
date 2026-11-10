@@ -12,8 +12,8 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
  * are bad. That is the failure nobody notices: both bots think they talked.
  *
  * What is pinned here (the contract the tool promises):
- *  - the entry lands in the **target's main thread** (its dm) — not the sender's and not a task/worker conversation —
- *    as `app.bot-message` with `direction: 'request'`, the right `from`/`to` and the exact text;
+ *  - the entry lands in the **target's main thread** (its dm) as `app.bot-message` with `direction: 'request'`,
+ *    the right `from`/`to` and the exact text, and the sender's dm keeps a display-only copy of the same entry;
  *  - two messages are two entries (no folding, no drop): plain messages are not worker instructions;
  *  - while the target is mid-run, `mode: 'followUp'` **queues** the message (a `followUp` inbox item, submission
  *    `queued`) instead of cutting into the turn — and it is still delivered once the conversation is idle again;
@@ -84,17 +84,18 @@ after(async () => {
   fs.rmSync(data, { recursive: true, force: true });
 });
 
-test('投递落在目标 Bot 的主线程会话：方向/收发方/文本都对，发起方自己的会话里没有', async () => {
+test('投递落在双方主线程：目标是 input，发起方留一份只显示的副本', async () => {
   const text = '帮我看下索引重建的日志';
   const beforeTarget = (await platform.transcript(targetDm)).length;
   const beforeSender = (await platform.transcript(senderDm)).length;
 
   const result = await send({ to: target.id, text });
   assert.notEqual(result.isError, true, result.output[0]!.text);
-  assert.equal(result.output[0]!.text, `已发送给 ${target.id}。`);
+  assert.match(result.output[0]!.text, new RegExp(`^已发送给 ${target.id}。`));
+  assert.match(result.output[0]!.text, /不会自动回来/);
 
   const delivered = await platform.transcript(targetDm);
-  assert.equal(delivered.length, beforeTarget + 1, 'exactly one entry was written');
+  assert.equal(delivered.length, beforeTarget + 1, 'exactly one entry was written to the target');
   const [entry] = await peerMessages(targetDm, text);
   assert.ok(entry, 'the text reached the target’s main thread verbatim');
   assert.equal(entry.role, 'bot-message', 'it is a peer message, not a user turn and not a task card');
@@ -103,8 +104,12 @@ test('投递落在目标 Bot 的主线程会话：方向/收发方/文本都对�
   assert.equal(entry.to, target.id);
   assert.equal(entry.taskId, undefined, 'a plain message belongs to no task');
 
-  // Not the sender's own dm: a message that only echoed back would look delivered to the sender and to nobody else.
-  assert.equal((await platform.transcript(senderDm)).length, beforeSender, 'the sender’s own thread is untouched');
+  const senderCopy = await platform.transcript(senderDm);
+  assert.equal(senderCopy.length, beforeSender + 1, 'the sender keeps one display copy');
+  const [copy] = await peerMessages(senderDm, text);
+  assert.ok(copy, 'the sender copy has the same text');
+  assert.equal(copy.from, sender.id);
+  assert.equal(copy.to, target.id);
 });
 
 test('两条消息是两条 entry：普通消息不折叠、不丢', async () => {
@@ -174,6 +179,10 @@ test('不存在的 Bot / 空内容：明确拒绝、可读原因，且不写任�
   const ghost = await send({ to: 'bot-ghost', text: '喂' });
   assert.equal(ghost.isError, true, 'a message to a bot that does not exist cannot be delivered');
   assert.equal(ghost.output[0]!.text, '未知 Bot「bot-ghost」');
+
+  const self = await send({ to: sender.id, text: '跟自己说' });
+  assert.equal(self.isError, true);
+  assert.equal(self.output[0]!.text, '不能给自己发消息。');
 
   const blank = await send({ to: target.id, text: '   ' });
   assert.equal(blank.isError, true, 'a whitespace-only message is not a message');

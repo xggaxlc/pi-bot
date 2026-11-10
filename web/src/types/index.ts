@@ -115,14 +115,20 @@ export interface ThreadEntry {
   /**
    * `app.bot-message` only: a platform notice rather than a message between two bots.
    *
-   * `'worker-round'` = 「后台回合结束」 wake-up (`postWorkerDone`), addressed to the executor itself. Classify on this
-   * field, never on the text prefix (D123).
+   * `'worker-round'` = a historical 「后台回合结束」 wake-up. `'subagent-done'` = a private subagent posting its
+   * result back to the parent (D128). Classify on this field, never on the text prefix (D123).
    */
-  notice?: 'worker-round';
-  /** `app.bot-message` + `notice: 'worker-round'`: how that round ended. */
+  notice?: 'worker-round' | 'subagent-done';
+  /** How a worker-round or a subagent run ended. */
   roundStatus?: 'done' | 'unanswered' | 'cancelled';
   /** `app.task-card` / `app.scheduled-report`: status at write time or run outcome. */
   status?: string;
+  /** `app.task-card`: `outbound` on the delegator, `inbound` on the executor. */
+  cardDirection?: 'inbound' | 'outbound';
+  /** `app.task-card`: `delivered` marks the executor's completion card. */
+  phase?: string;
+  /** `app.task-card`: short conclusion on a delivery card. */
+  summary?: string;
   /** `app.scheduled-report`: structured metadata for scheduled task completion notifications. */
   scheduleId?: string;
   runId?: string;
@@ -199,7 +205,8 @@ export interface BoardTask {
   fromConversationId: string;
   toBotId: string;
   conversationId: string | null;
-  workerConversationId?: string;
+  /** The work-order session. Empty until `open` creates it. */
+  taskConversationId?: string;
   runtimeTaskId: string | null;
   depth: number;
   progress: string;
@@ -210,6 +217,26 @@ export interface BoardTask {
   completedAt: number | null;
   turns?: number;
   cost?: number;
+}
+
+/** One private subagent (`GET /api/subagents`). Not a board task. */
+export interface SubagentRun {
+  id: string;
+  botId: string;
+  parentConversationId: string;
+  subagentConversationId: string | null;
+  runtimeTaskId: string | null;
+  title: string;
+  spec: string;
+  status: TaskStatus;
+  progress: string;
+  result: string;
+  error: string;
+  turns?: number;
+  cost?: number;
+  createdAt: number;
+  updatedAt: number;
+  completedAt: number | null;
 }
 
 export interface ApprovalRequest {

@@ -189,7 +189,7 @@ sequenceDiagram
   Assign->>Plat: status === 'completed' 时调用 scheduleTaskMemoryDistill(taskId)
   Note over Assign: 不等待提炼完成，立即提交完成态并送达回执
   Plat->>Distill: tx.createTask(..., { background: true })
-  Distill->>Distill: 5 道前置零成本门控<br/>1. index_state 已存在?<br/>2. 任务非 completed?<br/>3. memory 插件关闭或 autoReview 非 review/both?<br/>4. 任务内已主动调过 memory 写 bot 记忆?<br/>5. DM 区间 + Worker 子会话实质工具调用数 === 0?
+  Distill->>Distill: 5 道前置零成本门控<br/>1. index_state 已存在?<br/>2. 任务非 completed?<br/>3. memory 插件关闭或 autoReview 非 review/both?<br/>4. 任务内已主动调过 memory 写 bot 记忆?<br/>5. 工单会话全文（或历史行的 DM 区间）+ 挂在该会话下的分身，实质工具调用数 === 0?
   alt 任一门控命中
     Distill-->>Distill: 写入 index_state(distilled:taskId) 并跳过（0 模型请求）
   else 通过门控
@@ -202,8 +202,8 @@ sequenceDiagram
 ```
 
 关键防膨胀机制：
-1. **无实质工具调用不提炼**：剔除 `continue_in_background`、`finish_task`、`message_worker`、`cancel_worker`、`report_to_user`、`memory`、`memory_files` 等纯编排/记忆工具后，实质工具调用为 `0` 的简单问答任务直接跳过。
-2. **完整覆盖后台 Worker 轨迹**：同时扫描执行方 DM 的任务所属区间（支持穿插用户对话后经 `worker-done` 恢复的多段区间）以及该任务拥有的全部后台 worker 会话（含多轮与 `fresh: true` 新开 worker）。
+1. **无实质工具调用不提炼**：剔除 `spawn_subagent`、`cancel_subagent`、`report_to_user`、`memory`、`memory_files` 后，实质工具调用为 `0` 的简单问答直接跳过（D128）。
+2. **工单会话整段纳入**：`taskConversationId` 与执行方 DM 不同时，读工单会话全文，并带上父会话是该工单会话的私有分身。历史行（会话 id 仍等于 DM）仍只取 DM 里该任务的区间，避免把无关聊天写进记忆。
 3. **单条同主题合并（`replace`）**：现有记忆按 `[1]..[N]` 编号送审，同一模块单条经验输出 `{"action":"replace","index":k,"content":"..."}` 浓缩合并；代码侧将 `k` 映射回快照原文做精确匹配，即便并发修改导致下标漂移也不会误覆盖其他条目。
 4. **多条同模块自动下沉至 L3 主题文件（`archive_to_topic`，D64）**：当现有条目中已有 ≥ 2 条属于同一子系统/专题（或容量 ≥ 80% 时某专题细节过多），提炼器可输出 `archive_to_topic` 将多条细碎经验连同新发现整合写入 `topics/<slug>.md`（若同名文件已存在则保留旧文追加 `---` 新章节，绝不盲目覆盖未读原文），随后移除被归档的 L1 条目（可选保留一句 ≤180 字高频摘要），利用零配额开销的 `<!-- topics -->` 索引自动为 L1 腾出空间。
 5. **容量 80% 闸门与格式护栏**：当 `used >= floor(limit * 0.8)` 时，提示词与代码双层禁止 `add`（只许 `replace`、`archive_to_topic` 或 `none`）；单条 L1 超 `300` 字符或含 `[任务 #...]` / `#t...` 交付流水账的一律拦截丢弃。

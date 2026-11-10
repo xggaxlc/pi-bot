@@ -40,6 +40,7 @@ const boardRow = (taskId: string, overrides: Partial<Row> = {}): Row => ({
   fromConversationId: bossDm,
   toBotId: worker.id,
   conversationId: workerDm,
+  taskConversationId: workerDm,
   runtimeTaskId: null,
   depth: 1,
   progress: '执行中',

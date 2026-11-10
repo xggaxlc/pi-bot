@@ -57,6 +57,7 @@ const boardRow = (taskId: string) => ({
   fromConversationId: '1',
   toBotId: worker.id,
   conversationId: String(workerConversationId),
+  taskConversationId: String(workerConversationId),
   runtimeTaskId: terminalRuntimeTaskId,
   depth: 1,
   progress: '已派发，等待接单',
@@ -140,13 +141,12 @@ test('a hand-off that is already executing is not withdrawn, and the board says 
 
   const result = await cancel('tcancel-placed');
   assert.equal(result.status, 200);
-  assert.match(result.body.message, /已经在执行/, 'no pretending the work stopped');
-  assert.match(result.body.message, /无法撤回/);
+  assert.match(result.body.message, /工单会话已中止/);
 
   assert.equal(submissionStatus(submissionId), 'placed', 'a placed submission stays in the transcript');
   const board = platform.db.getTask('tcancel-placed')!;
   assert.equal(board.status, 'cancelled');
-  assert.equal(board.progress, '已取消（该任务已在执行，无法撤回当前这一轮）');
+  assert.equal(board.progress, '已取消（工单会话已中止）');
 });
 
 test("the dm's other queued inputs survive a cancel (never Conversation.abort)", async () => {

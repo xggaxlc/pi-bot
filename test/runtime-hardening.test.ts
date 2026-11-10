@@ -70,83 +70,23 @@ after(async () => {
 });
 
 // =========================================================================
-// 1. Worker 多轮执行与第 5 轮到达上限边界测试
+// 1. 协作工具面：旧的 worker 工具不再注册
 // =========================================================================
-test('Worker 生命周期边界: continue_in_background 严格限制 5 轮，第 6 轮被拦截且不破坏任务状态', async () => {
-  const taskId = `t-rounds-limit-${Date.now()}`;
-  const ownerRuntimeId = await createLiveOwner('rounds-owner');
-
-  const boardTask: BoardTask = {
-    id: taskId,
-    title: '五轮上限测试任务',
-    spec: '多轮执行目标',
-    priority: 'normal',
-    status: 'running',
-    fromBotId: botA.id,
-    fromConversationId: botADm,
-    toBotId: botB.id,
-    conversationId: botBDm,
-    runtimeTaskId: ownerRuntimeId,
-    depth: 1,
-    progress: '执行中',
-    result: '',
-    error: '',
-    createdAt: Date.now(),
-    updatedAt: Date.now(),
-    completedAt: null,
-  };
-  platform.db.upsertTask(boardTask);
-  platform.work.markTaskDriver(botBDm, taskId);
-
-  const continueTool = getTool('continue_in_background');
-  const api = { conversationId: conversationIdOf(botBDm) };
-
-  // 顺序执行 1 到 5 轮
-  for (let r = 1; r <= 5; r++) {
-    const res = await continueTool.execute(
-      { spec: `第 ${r} 轮执行规划`, done: '通过阶段测试' },
-      api,
-      ctx,
-    );
-    assert.equal(Boolean(res.isError), false, `第 ${r} 轮转后台应当成功`);
-    assert.match(res.output[0].text, /已转到后台/);
-    assert.equal(platform.db.workerRounds(taskId), r, `第 ${r} 轮 workerRounds 计数应当为 ${r}`);
+test('bot-comm 只提供三层工具：没有 continue_in_background / finish_task / message_worker', () => {
+  const extensions = (platform as unknown as { extensions: Map<string, { tools?: { name: string }[] }> }).extensions;
+  const names = (extensions.get('bot-comm')?.tools ?? []).map((tool) => tool.name).sort();
+  for (const gone of ['continue_in_background', 'message_worker', 'cancel_worker', 'finish_task']) {
+    assert.equal(names.includes(gone), false, `${gone} must not be offered`);
   }
-
-  // 第 6 次调用: 必须被刚性阻断
-  const res6 = await continueTool.execute(
-    { spec: '第 6 轮越界执行', done: '不应当被允许' },
-    api,
-    ctx,
-  );
-  assert.equal(res6.isError, true, '第 6 轮调用必须被拒绝');
-  assert.match(res6.output[0].text, /已经开过 5 轮后台执行，不能再开/);
-
-  // 验证状态机防护: 拒绝后看板任务依然处于 running，且轮数稳定在 5
-  const currentTask = platform.db.getTask(taskId);
-  assert.ok(currentTask);
-  assert.equal(currentTask.status, 'running');
-  assert.equal(platform.db.workerRounds(taskId), 5);
-
-  // 验证收尾: 被拦截后仍可通过 finish_task 正常交付完成
-  const finishRes = platform.work.finishTask({
-    conversationId: botBDm,
-    taskId,
-    summary: '已在前 5 轮中完成核心任务交付',
-    status: 'completed',
-  });
-  assert.equal(finishRes.ok, true, '第 5 轮拦截后应当支持正常 finish_task');
-  const finalizedTask = platform.db.getTask(taskId);
-  assert.equal(finalizedTask?.announcedStatus, 'completed');
-  assert.equal(finalizedTask?.announcedAnswer, '已在前 5 轮中完成核心任务交付');
-
-  platform.work.clearTaskDriver(botBDm, taskId);
+  for (const kept of ['send_message', 'assign_task', 'message_task', 'cancel_task', 'spawn_subagent', 'cancel_subagent']) {
+    assert.ok(names.includes(kept), `${kept} must be offered`);
+  }
 });
 
 // =========================================================================
-// 2. 任务准备期撤回 vs 执行期 cancel_task / cancel_worker 状态机
+// 2. 任务准备期撤回 vs 执行期 cancel_task
 // =========================================================================
-test('任务取消与打断状态机: 准备期用户打断 markInterrupted 与执行期 cancel_worker vs cancel_task 严格隔离', async () => {
+test('任务取消与打断状态机: 准备期用户打断 markInterrupted，执行期 cancel_task 终止工单', async () => {
   // 1. 准备期打断: 任务在排队阶段被撤回
   const queuedTaskId = `t-queued-int-${Date.now()}`;
   platform.db.upsertTask({
@@ -175,20 +115,20 @@ test('任务取消与打断状态机: 准备期用户打断 markInterrupted 与�
   assert.match(interrupted.progress, /用户打断：派发已被撤回/);
   assert.ok(interrupted.completedAt !== null);
 
-  // 2. 执行期 cancel_worker: 仅停止 Worker，任务本身不终止且保持 running
-  const runningTaskId = `t-worker-stop-${Date.now()}`;
-  const ownerRuntimeId = await createLiveOwner('worker-stop-owner');
-  const workerConv = await platform.createTaskWorkerConversation({
+  // 2. 执行期 cancelTask: 终止工单。之后再补话必须被拒绝。
+  const runningTaskId = `t-session-stop-${Date.now()}`;
+  const ownerRuntimeId = await createLiveOwner('session-stop-owner');
+  const session = await platform.createTaskWorkerConversation({
     botId: botB.id,
     boardTaskId: runningTaskId,
-    title: '后台 worker 任务',
+    title: '工单会话',
     depth: 1,
     runtimeTaskId: ownerRuntimeId as never,
   });
 
   platform.db.upsertTask({
     id: runningTaskId,
-    title: '正在后台运行的任务',
+    title: '正在执行的工单',
     spec: '进行中',
     priority: 'normal',
     status: 'running',
@@ -196,10 +136,10 @@ test('任务取消与打断状态机: 准备期用户打断 markInterrupted 与�
     fromConversationId: botADm,
     toBotId: botB.id,
     conversationId: botBDm,
-    workerConversationId: workerConv.conversationId,
-    runtimeTaskId: ownerRuntimeId,
+    taskConversationId: session.conversationId,
+    runtimeTaskId: String(ownerRuntimeId),
     depth: 1,
-    progress: '后台执行中',
+    progress: '执行中',
     result: '',
     error: '',
     createdAt: Date.now(),
@@ -207,44 +147,22 @@ test('任务取消与打断状态机: 准备期用户打断 markInterrupted 与�
     completedAt: null,
   });
 
-  // 非执行方（发起方 Bot A）调用 cancelWorker 应当被权限阻断
-  const unauthorizedStop = await platform.work.cancelWorker({
-    conversationId: botADm,
-    taskId: runningTaskId,
-  });
-  assert.equal(unauthorizedStop.ok, false);
-  assert.match(unauthorizedStop.message, /不是这个会话里的后台任务/);
-
-  // 执行方（Bot B）调用 cancelWorker: 仅停当前轮次，任务依然存活
-  const authorizedStop = await platform.work.cancelWorker({
-    conversationId: botBDm,
-    taskId: runningTaskId,
-  });
-  assert.equal(authorizedStop.ok, true);
-  assert.match(authorizedStop.message, /后台执行已停/);
-
-  const taskAfterWorkerStop = platform.db.getTask(runningTaskId);
-  assert.equal(taskAfterWorkerStop?.status, 'running', 'cancelWorker 不得更改任务行的 running 状态');
-
-  // 3. 执行期 cancelTask: 彻底终止任务，状态变更为 cancelled，后续禁止继续转后台或宣布
   const cancelTaskRes = await platform.work.cancelTask({
     taskId: runningTaskId,
     fromBotId: botA.id,
     reason: '用户手动中止整个任务',
   });
   assert.equal(cancelTaskRes.ok, true);
-  const taskAfterFullCancel = platform.db.getTask(runningTaskId);
-  assert.equal(taskAfterFullCancel?.status, 'cancelled');
+  assert.equal(platform.db.getTask(runningTaskId)?.status, 'cancelled');
 
-  // 任务彻底取消后，再次 finish_task 必须被拦截拒签
-  const lateFinish = platform.work.finishTask({
-    conversationId: botBDm,
+  const late = await platform.work.messageTask({
     taskId: runningTaskId,
-    summary: '延迟到达的产物',
-    status: 'completed',
+    text: '延迟到达的指示',
+    mode: 'steer',
+    fromBotId: botA.id,
   });
-  assert.equal(lateFinish.ok, false);
-  assert.match(lateFinish.message, /不是这个会话里等你宣布的后台任务/);
+  assert.equal(late.ok, false);
+  assert.match(late.message, /已结束/);
 });
 
 // =========================================================================
@@ -348,16 +266,35 @@ test('并发与配额保护: runtime.concurrency 严格拦截超额任务派发�
 
   assert.equal(platform.db.countRunning(quotaBot.id), 2, '当前并发槽位已占满 2');
 
-  // 2. 尝试启动第 3 个 DM 任务: 必须被刚性拦截
-  const selfRunOverQuota = await platform.work.startDmSelfRun({
+  // 2. 分身配额和工单配额分开数。看板占满不拦分身；两个 running 分身才拦下一个。
+  const now = Date.now();
+  for (const id of ['saquota1', 'saquota2']) {
+    platform.db.upsertSubagent({
+      id,
+      botId: quotaBot.id,
+      parentConversationId: quotaDm,
+      subagentConversationId: null,
+      runtimeTaskId: null,
+      title: id,
+      spec: '占槽',
+      status: 'running',
+      progress: '运行中',
+      result: '',
+      error: '',
+      createdAt: now,
+      updatedAt: now,
+      completedAt: null,
+    });
+  }
+  const subagentOverQuota = await platform.work.spawnSubagent({
     conversationId: quotaDm,
-    spec: '后台数据统计第 3 批（超额）',
-    title: '任务 3',
+    spec: '第三个分身（超额）',
+    title: '分身 3',
   });
-  assert.equal(selfRunOverQuota.ok, false);
-  assert.match(selfRunOverQuota.message, /已有 2 个任务在后台运行（并发上限 2）/);
+  assert.equal(subagentOverQuota.ok, false);
+  assert.match(subagentOverQuota.message, /已经有 2 个分身在跑（并发上限 2）/);
 
-  // 3. 跨 Bot 任务派发（assign_task 路径）同样受并发配额保护
+  // 3. 跨 Bot 任务派发（assign_task 路径）受看板配额保护，不受分身配额影响
   const assignOverQuota = await platform.work.assignTask({
     fromBotId: botA.id,
     fromConversationId: botADm,
@@ -387,36 +324,32 @@ test('并发与配额保护: runtime.concurrency 严格拦截超额任务派发�
   assert.equal(assignAfterSlotFreed.ok, true);
   assert.equal(platform.db.countRunning(quotaBot.id), 2, '新任务进入后并发数重新恢复为 2');
 
-  // 6. 防套娃保护: 非 DM 会话（如 Worker 专属会话）调用 startDmSelfRun 必须被刚性阻断
-  const workerTask = `t-worker-env-${Date.now()}`;
-  const ownerRuntimeId = await createLiveOwner('non-dm-owner');
-  const workerConv = await platform.createTaskWorkerConversation({
+  // 6. 分身会话里不能再开分身。工单会话可以（这里只断拒绝路径）。
+  const ownerRuntimeId = await createLiveOwner('nested-subagent-owner');
+  const nested = await platform.createTaskWorkerConversation({
     botId: quotaBot.id,
-    boardTaskId: workerTask,
-    title: '非 DM 任务工作会话',
+    boardTaskId: `sanest${Date.now().toString(36)}`,
+    title: '分身会话',
     depth: 1,
     runtimeTaskId: ownerRuntimeId as never,
   });
-
-  const invalidDmCall = await platform.work.startDmSelfRun({
-    conversationId: workerConv.conversationId,
-    spec: '试图在 Worker 会话递归创建后台任务',
+  const nestedCall = await platform.work.spawnSubagent({
+    conversationId: nested.conversationId,
+    spec: '试图在分身里再开一个分身',
   });
-  assert.equal(invalidDmCall.ok, false);
-  assert.match(invalidDmCall.message, /只有 Bot 的主对话（DM）支持直接自建后台子 Agent/);
+  assert.equal(nestedCall.ok, false);
+  assert.match(nestedCall.message, /分身会话里不能再开分身/);
 });
 
 // =========================================================================
 // 5. Task Driver 注册、生命周期与清理完整性
 // =========================================================================
-test('Task Driver 生命周期: 活跃驱动者识别、终端任务自动解绑与跨任务隔离清理', async () => {
-  const convId = 'conv-driver-test-session';
+test('Task Driver: 活跃登记加深下一跳深度，终态不再算驱动', async () => {
+  const convId = `conv-driver-${Date.now()}`;
   const driverTaskId = `t-driver-${Date.now()}`;
 
-  // 初始无驱动任务
-  assert.equal(platform.work.driverTask(convId), undefined);
+  assert.equal(platform.work.dispatchDepth(convId), 1, 'a conversation with no driver starts a chain at depth 1');
 
-  // 登记任务驱动
   platform.db.upsertTask({
     id: driverTaskId,
     title: '驱动任务',
@@ -427,6 +360,7 @@ test('Task Driver 生命周期: 活跃驱动者识别、终端任务自动解绑
     fromConversationId: botADm,
     toBotId: botB.id,
     conversationId: convId,
+    taskConversationId: convId,
     runtimeTaskId: null,
     depth: 1,
     progress: '运行中',
@@ -437,25 +371,18 @@ test('Task Driver 生命周期: 活跃驱动者识别、终端任务自动解绑
     completedAt: null,
   });
   platform.work.markTaskDriver(convId, driverTaskId);
+  assert.equal(platform.work.dispatchDepth(convId), 2, 'a child of a depth-1 driver is depth 2');
 
-  // 活跃状态下 driverTask 正确获取
-  const activeDriver = platform.work.driverTask(convId);
-  assert.ok(activeDriver);
-  assert.equal(activeDriver.id, driverTaskId);
-
-  // 跨任务隔离清理保护: 试图用错误的 taskId 清理驱动登记必须被安全忽略
   platform.work.clearTaskDriver(convId, 'wrong-task-id');
-  assert.equal(platform.work.driverTask(convId)?.id, driverTaskId, '错误 taskId 的清理不得影响当前驱动任务');
+  assert.equal(platform.work.dispatchDepth(convId), 2, 'the wrong task id does not clear the driver');
 
-  // 任务进入终端状态（如 completed），driverTask 应当自动返回 undefined（防僵尸句柄残留）
   platform.db.upsertTask({
     ...platform.db.getTask(driverTaskId)!,
     status: 'completed',
     completedAt: Date.now(),
   });
-  assert.equal(platform.work.driverTask(convId), undefined, '已完成任务不得继续作为活跃驱动者');
+  assert.equal(platform.work.dispatchDepth(convId), 1, 'a finished driver no longer deepens the next hand-off');
 
-  // 合法清理
   platform.work.clearTaskDriver(convId, driverTaskId);
-  assert.equal(platform.work.driverTask(convId), undefined);
+  assert.equal(platform.work.dispatchDepth(convId), 1);
 });

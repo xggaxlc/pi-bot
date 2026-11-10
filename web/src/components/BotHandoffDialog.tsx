@@ -12,7 +12,7 @@ import {
   ChevronDown,
   StopCircle,
 } from 'lucide-react';
-import { BotConfig, BoardTask, ThreadEntry, TaskStatus } from '../types';
+import { BotConfig, BoardTask, SubagentRun, ThreadEntry, TaskStatus } from '../types';
 import { BotAvatarIcon } from './BotAvatarIcon';
 import { MessageRenderer } from './MessageRenderer';
 import { AttachmentList } from './AttachmentList';
@@ -27,6 +27,36 @@ import {
 } from '../lib/taskExecutionView';
 import { api } from '../lib/api';
 import { SPEC_COLLAPSED_MAX_PX, specToggleVisible } from '../lib/specCollapse';
+
+function isSubagentId(id: string | undefined): boolean {
+  return Boolean(id && id.startsWith('sa'));
+}
+
+/** The dialog reads a board task. A subagent row is mapped onto that shape so the same console opens. */
+function subagentAsTask(run: SubagentRun): BoardTask {
+  return {
+    id: run.id,
+    title: run.title,
+    spec: run.spec,
+    priority: 'normal',
+    status: run.status,
+    fromBotId: run.botId,
+    fromConversationId: run.parentConversationId,
+    toBotId: run.botId,
+    conversationId: run.parentConversationId,
+    taskConversationId: run.subagentConversationId ?? undefined,
+    runtimeTaskId: run.runtimeTaskId,
+    depth: 1,
+    progress: run.progress,
+    result: run.result,
+    error: run.error,
+    createdAt: run.createdAt,
+    updatedAt: run.updatedAt,
+    completedAt: run.completedAt,
+    turns: run.turns,
+    cost: run.cost,
+  };
+}
 
 interface BotHandoffDialogProps {
   open: boolean;
@@ -232,10 +262,9 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   }, [open, specExpanded, entries]);
 
   const current = liveTask ?? task;
-  // 执行会话：有 worker 会话就读 worker 自己的线程，否则读 `conversationId` —— 那是**执行方**的 dm
-  //（`assignment.ts` 用 `ensureDmThread(boardTask.toBotId)` 开的），且所有读取都带 `?taskId=`，服务端只返回
-  // 该任务的区间，起点就是执行方收到的那条派发指令（D111 修订）。`task.spec` 仍然一次都不读。
+  // 工单会话优先，否则执行方 dm。私有分身的会话写在 taskConversationId 上。`task.spec` 不读。
   const target = resolveExecutionTarget(current);
+  const subagent = isSubagentId(current?.id);
   const executionConvId = target.conversationId;
   const isActive = current?.status === 'running' || current?.status === 'queued';
 
@@ -305,14 +334,19 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   useEffect(() => {
     if (!open || !task || (status && TERMINAL_STATUSES.includes(status))) return;
     const fetchLatest = () => {
+      const apply = (updated: BoardTask) => {
+        setLiveTask(updated);
+        const convId = resolveExecutionTarget(updated).conversationId;
+        if (convId) void fetchEntries(convId, task.id);
+      };
+      if (isSubagentId(task.id)) {
+        void api<SubagentRun>(`/api/subagents/${encodeURIComponent(task.id)}`)
+          .then((run) => apply(subagentAsTask(run)))
+          .catch(() => {});
+        return;
+      }
       void api<BoardTask>(`/api/tasks/${encodeURIComponent(task.id)}`)
-        .then((updated) => {
-          setLiveTask(updated);
-          const convId = resolveExecutionTarget(updated).conversationId;
-          if (convId) {
-            void fetchEntries(convId, task.id);
-          }
-        })
+        .then(apply)
         .catch(() => {});
     };
     void fetchLatest();
@@ -320,22 +354,16 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
     return () => clearInterval(timer);
   }, [open, task?.id, status, fetchEntries]);
 
-  // 发送追加指示
-  //
-  // `audience` 说的是「这条指示发给谁」（D125）：这个弹窗渲染的是**执行会话**，有 worker 会话时读的就是 worker 自己的
-  // 线程（`resolveExecutionTarget`），操作者在这里发的话就该落到那个线程里，而不是绕回执行方的 dm。目标不是 worker
-  // 会话时显式传 `'bot'`，与不传一致（后端默认值），卡片里的指令才会出现在它自己的 dm 中。
-  // 这是**显式参数**，不靠调用方身份推断：POST 的 `fromBotId` 默认等于 `task.fromBotId`，人和 delegator 无法区分。
-  const instructionAudience = target.source === 'worker' ? 'worker' : 'bot';
+  // 追加指示直接打进工单会话。私有分身不可寻址，这个入口对它们不开放。
   const handleSendInstruction = async () => {
     const text = instructionText.trim();
-    if (!text || sending || !isActive || !current) return;
+    if (!text || sending || !isActive || !current || isSubagentId(current.id)) return;
     setSending(true);
     setActionError(null);
     try {
       await api<{ ok: boolean; message: string }>(`/api/tasks/${encodeURIComponent(current.id)}/message`, {
         method: 'POST',
-        body: { text, mode: 'steer', audience: instructionAudience },
+        body: { text, mode: 'steer' },
       });
       setInstructionText('');
       setLocalInstructions((prev) => [...prev, { id: `local-${Date.now()}`, text, ts: Date.now() }]);
@@ -365,7 +393,10 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
     setCancelling(true);
     setActionError(null);
     try {
-      await api<{ ok: boolean; message: string }>(`/api/tasks/${encodeURIComponent(current.id)}/cancel`, {
+      const path = isSubagentId(current.id)
+        ? `/api/subagents/${encodeURIComponent(current.id)}/cancel`
+        : `/api/tasks/${encodeURIComponent(current.id)}/cancel`;
+      await api<{ ok: boolean; message: string }>(path, {
         method: 'POST',
         body: { reason: '操作者手动中止' },
       });
@@ -726,6 +757,13 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
           <div className="border-t border-zinc-200/80 bg-white/95 backdrop-blur-xs p-3 sm:p-4 select-none">
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
               {/* 追加输入框：移动端排在上方独占整行，桌面端位于中间 flex-1 */}
+              {subagent ? (
+                <div className="order-1 sm:order-2 flex-1 relative min-w-0 w-full">
+                  <p className="rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-xs text-zinc-500">
+                    私有分身不可追加指示。需要改方向就中止它，再开一个新的。
+                  </p>
+                </div>
+              ) : (
               <div className="order-1 sm:order-2 flex-1 relative min-w-0 w-full">
                 <textarea
                   ref={textareaRef}
@@ -742,6 +780,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                   className="w-full resize-none rounded-xl border border-zinc-200 bg-white px-3.5 py-2.5 text-xs text-zinc-800 placeholder-zinc-400 focus:border-zinc-400 focus:outline-none focus:ring-1 focus:ring-zinc-400 disabled:bg-zinc-50 disabled:text-zinc-400 transition-all max-h-24 overflow-y-auto"
                 />
               </div>
+              )}
 
               {/* 操作按钮区：移动端排在下方左右两端（justify-between），桌面端展平为单行（sm:contents） */}
               <div className="order-2 flex items-center justify-between gap-2 w-full sm:contents">
@@ -752,7 +791,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                     disabled={cancelling}
                     onClick={() => void handleCancelTask()}
                     className="h-10 px-3.5 rounded-xl border border-rose-200/80 bg-rose-50 hover:bg-rose-100 text-rose-600 hover:text-rose-700 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 disabled:opacity-50 sm:order-1"
-                    title="立即中止当前后台 Worker / 任务"
+                    title="立即中止当前工单或分身"
                   >
                     {cancelling ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -768,10 +807,10 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                   </div>
                 )}
 
-                {/* 发送追加按钮 */}
+                {/* 发送追加按钮。分身不可寻址，不提供这个入口。 */}
                 <button
                   type="button"
-                  disabled={!isActive || sending || !instructionText.trim()}
+                  disabled={subagent || !isActive || sending || !instructionText.trim()}
                   onClick={() => void handleSendInstruction()}
                   className="h-10 px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:bg-zinc-200 disabled:text-zinc-400 disabled:cursor-not-allowed shrink-0 sm:order-3"
                 >

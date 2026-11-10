@@ -66,75 +66,83 @@ async function seedInterval(conversationId: typeof dm.id, taskId: string, text: 
 }
 
 test('the column round-trips, and an old-style row simply has none', async () => {
-  const withWorker = boardRow({ workerConversationId: String(worker.id) });
-  platform.db.upsertTask(withWorker);
-  assert.equal(platform.db.getTask(withWorker.id)?.workerConversationId, String(worker.id));
+  const withSession = boardRow({ taskConversationId: String(worker.id) });
+  platform.db.upsertTask(withSession);
+  assert.equal(platform.db.getTask(withSession.id)?.taskConversationId, String(worker.id));
 
-  const withoutWorker = boardRow({});
-  platform.db.upsertTask(withoutWorker);
-  assert.equal(platform.db.getTask(withoutWorker.id)?.workerConversationId, undefined);
+  const withoutSession = boardRow({});
+  platform.db.upsertTask(withoutSession);
+  assert.equal(platform.db.getTask(withoutSession.id)?.taskConversationId, undefined);
 
   // The API still hands the row back unchanged.
-  const response = await app.request(`/api/tasks/${withWorker.id}`);
+  const response = await app.request(`/api/tasks/${withSession.id}`);
   assert.equal(response.status, 200);
-  assert.equal(((await response.json()) as Row).workerConversationId, String(worker.id));
+  assert.equal(((await response.json()) as Row).taskConversationId, String(worker.id));
 });
 
-test('executionConversationId prefers the worker and falls back to the dm', () => {
-  assert.equal(executionConversationId({ workerConversationId: 'w', conversationId: 'd' }), 'w');
+test('executionConversationId prefers the work-order session and falls back to the dm', () => {
+  assert.equal(executionConversationId({ taskConversationId: 'w', conversationId: 'd' }), 'w');
   assert.equal(executionConversationId({ conversationId: 'd' }), 'd');
-  assert.equal(executionConversationId({ workerConversationId: 'w' }), 'w');
+  assert.equal(executionConversationId({ taskConversationId: 'w' }), 'w');
   assert.equal(executionConversationId({ conversationId: null }), null);
   assert.equal(executionConversationId({}), null);
   // An empty string is not an id: it must fall through, not be handed to `conversationIdOf('')` (NaN).
-  assert.equal(executionConversationId({ workerConversationId: '', conversationId: 'dm-1' }), 'dm-1');
-  assert.equal(executionConversationId({ workerConversationId: '', conversationId: '' }), null);
+  assert.equal(executionConversationId({ taskConversationId: '', conversationId: 'dm-1' }), 'dm-1');
+  assert.equal(executionConversationId({ taskConversationId: '', conversationId: '' }), null);
 });
 
 test('transcriptForTask reads the conversation the task actually ran in', async () => {
   const onDm = boardRow({});
-  const onWorker = boardRow({ workerConversationId: String(worker.id) });
+  const onSession = boardRow({ taskConversationId: String(worker.id) });
   platform.db.upsertTask(onDm);
-  platform.db.upsertTask(onWorker);
+  platform.db.upsertTask(onSession);
   await seedInterval(dm.id, onDm.id, 'DM 里的回答');
-  await seedInterval(worker.id, onWorker.id, 'worker 里的回答');
+  await seedInterval(worker.id, onSession.id, '工单会话里的回答');
 
-
-  // No worker id: the dm, exactly as before P1.
+  // No session id: the dm, the historical fallback.
   const fromDm = await platform.transcriptForTask(String(dm.id), onDm.id);
   assert.deepEqual(
     fromDm.filter((entry) => entry.role === 'assistant').map((entry) => entry.text),
     ['DM 里的回答'],
   );
 
-  // A worker id wins, even though the caller passed the dm (which has an interval of its own).
-  const fromWorker = await platform.transcriptForTask(String(dm.id), onWorker.id);
+  // A work-order session wins, even though the caller passed the dm.
+  const fromSession = await platform.transcriptForTask(String(dm.id), onSession.id);
   assert.deepEqual(
-    fromWorker.filter((entry) => entry.role === 'assistant').map((entry) => entry.text),
-    ['worker 里的回答'],
-    'the task detail follows the worker conversation, not the dm the caller named',
+    fromSession.filter((entry) => entry.role === 'assistant').map((entry) => entry.text),
+    ['工单会话里的回答'],
+    'the task detail follows the work-order session, not the dm the caller named',
   );
 });
 
-test('messageTask addresses the executor’s dm, never its worker (D58)', async () => {
-  // Any second real conversation stands in for the worker: the assertion is about *which* one receives the message,
-  // and using a conversation that would happily accept it means a pass cannot come from a failure elsewhere.
-  const workerConversation = String(worker.id);
-  const row = boardRow({ workerConversationId: workerConversation });
+test('messageTask addresses the work-order session, never the executor dm', async () => {
+  const session = String(worker.id);
+  const row = boardRow({ taskConversationId: session });
   platform.db.upsertTask(row);
-  const before = (await platform.transcript(workerConversation)).length;
+  const beforeDm = (await platform.transcript(String(dm.id))).length;
 
   const result = await platform.messageTask({ taskId: row.id, text: 'PM 改方向了', mode: 'steer', fromBotId: 'boss' });
   assert.equal(result.ok, true, result.message);
 
-  const inDm = await platform.transcript(String(dm.id));
+  const inSession = await platform.transcript(session);
   assert.ok(
-    inDm.some((entry) => entry.text.includes('PM 改方向了')),
-    'a cross-bot instruction lands in the executor’s own conversation',
+    inSession.some((entry) => entry.text.includes('PM 改方向了')),
+    'a follow-up lands in the work-order session',
   );
   assert.equal(
-    (await platform.transcript(workerConversation)).length,
-    before,
-    'the worker received nothing: no other bot can reach it',
+    (await platform.transcript(String(dm.id))).length,
+    beforeDm,
+    'the executor dm received nothing',
   );
+
+  const unopened = boardRow({});
+  platform.db.upsertTask(unopened);
+  const missing = await platform.messageTask({
+    taskId: unopened.id,
+    text: '太早了',
+    mode: 'steer',
+    fromBotId: 'boss',
+  });
+  assert.equal(missing.ok, false);
+  assert.match(missing.message, /工单会话还没建好/);
 });

@@ -47,7 +47,7 @@ import type { CreateScheduledTaskInput, UpdateScheduledTaskPatch } from './runti
 import { createLogger } from './log.js';
 import type { MemoryOp, MemoryScope } from './memory/store.js';
 import type { BotConfig, ThinkingLevel } from './domain/types.js';
-import { taskAudience } from './domain/types.js';
+
 import {
   deleteEnvironment,
   detectDefaultIdentityFile,
@@ -602,8 +602,8 @@ app.delete('/api/bots/:id', async (c) => {
   const id = c.req.param('id');
   const bot = platform.store.getBot(id);
   if (!bot) return c.json({ error: 'Bot 不存在' }, 404);
-  // D119: a deleted executor can never call `finish_task`, so its unfinished tasks must be settled here — before the
-  // bot is gone (the notice names it), and so the concurrency quota is clean if the same id is re-created.
+  // D119: a deleted executor will never finish its work-order session, so its unfinished tasks must be settled
+  // here — before the bot is gone (the notice names it), and so the concurrency quota is clean if the same id is re-created.
   await platform.settleTasksOfDeletedBot({ botId: id, botName: bot.name });
   await platform.deleteScheduledTasksForBot(id);
   platform.store.deleteBot(id);
@@ -980,8 +980,7 @@ app.get('/api/unread', async (c) => c.json({ bots: await platform.dmActivities()
 
 app.get('/api/threads/:conversationId', async (c) => {
   const conversationId = c.req.param('conversationId');
-  // `?taskId=` narrows the read to one board task's interval: tasks run inside the bot's own dm, so the
-  // plain transcript is the whole chat and a task-detail view built on it shows unrelated history.
+  // `?taskId=` reads the work-order session (or a private subagent session) instead of the dm the card lives in.
   const taskId = c.req.query('taskId');
   const [transcript, live, threads] = await Promise.all([
     // A task's interval is already bounded by the task itself, so it is never truncated; the chat window is.
@@ -1293,12 +1292,6 @@ app.post('/api/tasks/:id/message', async (c) => {
     text?: string;
     mode?: 'steer' | 'followUp' | 'interrupt';
     fromBotId?: string;
-    /**
-     * Which conversation this follow-up is for (D125). `'worker'` is the task console's own view of the work, `'bot'`
-     * is the executor's dm. Read through `taskAudience`: anything that is not exactly `'worker'` is `'bot'`, so an old
-     * web bundle, a script or a malformed body keeps the previous behaviour instead of erroring.
-     */
-    audience?: string;
   };
   const task = platform.db.getTask(c.req.param('id'));
   if (!task) return c.json({ error: '任务不存在' }, 404);
@@ -1308,8 +1301,26 @@ app.post('/api/tasks/:id/message', async (c) => {
     text: body.text,
     mode: body.mode ?? 'steer',
     fromBotId: body.fromBotId ?? task.fromBotId,
-    audience: taskAudience(body.audience),
   });
+  return c.json(result, result.ok ? 200 : 400);
+});
+
+app.get('/api/subagents', (c) => {
+  const botId = c.req.query('botId');
+  return c.json(platform.db.listSubagents({ botId: botId || undefined, limit: 200 }));
+});
+
+app.get('/api/subagents/:id', (c) => {
+  const run = platform.db.getSubagent(c.req.param('id'));
+  if (!run) return c.json({ error: '分身不存在' }, 404);
+  return c.json(run);
+});
+
+app.post('/api/subagents/:id/cancel', async (c) => {
+  const body = (await parseJsonBody(c, {})) as { reason?: string };
+  const run = platform.db.getSubagent(c.req.param('id'));
+  if (!run) return c.json({ error: '分身不存在' }, 404);
+  const result = await platform.cancelSubagent({ runId: run.id, reason: body.reason ?? '用户取消' });
   return c.json(result, result.ok ? 200 : 400);
 });
 

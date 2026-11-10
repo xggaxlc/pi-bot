@@ -69,9 +69,9 @@ sequenceDiagram
 
 - 子任务完成 → `[任务 #id 完成]` 投进 DM → 真正唤醒 Bot 主线程 → Bot 能看到结果并决定下一步；用户在 DM 里也看得到「自己派出去的任务回来了」。
 - run 自己的执行不被扰动：它的 prompt、模型请求、会话仍是它自己的 worker 会话。
-- **看板任务的** worker 会话不受影响：它属于一个活着的任务，往里面投输入会起该 worker 的下一轮（D54/D58），回执有人看。
+- **看板任务的**工单会话不受影响：回执进的是派单方 DM，不进执行方的工单会话（D128）。
 - 反查取舍：cron 派出的行不再能靠 `fromConversationId` 区分是哪次 run 的，要追溯得看时间窗。这是有意的——run 的会话结束后没有读者，把它当归属只会制造僵尸收件人。
-- `continue_in_background` 在 cron 执行会话里不可用（自建后台要求 `thread.kind === 'dm'`），工具 description 已写明；请在本轮做完，或用 `assign_task` 派出去。
+- `spawn_subagent` 在 cron 执行会话里会被拒绝（「定时任务的执行会话里不能再开分身」）。请在本轮做完，或用 `assign_task` 派给别的 Bot（回执回到该 Bot 的 DM，D121）。定时 run 自己的 `workerConversationId` 不变。
 
 ---
 

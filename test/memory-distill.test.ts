@@ -525,7 +525,7 @@ test('skips distillation when the bot already wrote bot memory via the memory to
   assert.equal(platform.memory.read('bot', dev).entries.length, 2);
 });
 
-test('background worker task (continue_in_background + worker tool calls + finish_task) distills worker trace', async () => {
+test('a dedicated work-order session distills that session, not the executor dm', async () => {
   const workerBot = platform.store.createBot({ name: 'BgWorkerBot', model: fakeModel });
   const workerDm = String((await platform.ensureDmThread(workerBot.id)).id);
   const beforeDistillCalls = distillRequests.length;
@@ -584,7 +584,7 @@ test('background worker task (continue_in_background + worker tool calls + finis
     fromConversationId: pmDm,
     toBotId: workerBot.id,
     conversationId: workerDm,
-    workerConversationId: workerConv.conversationId,
+    taskConversationId: workerConv.conversationId,
     runtimeTaskId: String(owner),
     depth: 1,
     progress: '已完成',
