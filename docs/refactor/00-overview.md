@@ -17,7 +17,7 @@
 4. **性能问题都是“每轮做全量”**：每轮提示词同步扫技能目录、读 environments.yaml、读整份 AGENTS.md（24KB）；热路径 `listTasks` 全表扫描后 JS 过滤；启动订阅全部历史线程。改为缓存 + 冻结点 + SQL 下推即可，**没有实测数据**（开发数据目录为空），所有收益标【待测】并给测法。
 5. **可维护性**：`platform.ts` 2490 行、`scheduler.ts` 1246 行；工单/分身/定时三套状态机 → 一个 Work 账本 `work_items` + 一个通用 `app.work` 状态机；按六大核心拆 Service。
 6. **文档**：650KB 里 DECISIONS 占 362KB，重号 D65/D84、空号 5 个、三种标题格式；AGENTS.md 关于生产机位置有三种说法，且混入了个人部署信息。生产位置已由用户确认（具体值不入库）；方案把部署信息移到不入库的 `AGENTS.local.md`，仓库文档只写通用规则（C6-4）。重排为 architecture（现在是什么）/ decisions（为什么，索引 + 单文件，不重编号）/ ops / ROADMAP，AGENTS.md ≤ 8KB（附全文草稿）。
-7. **路线**：Phase 0 稳（1–2 周量级【推断】）→ Phase 1 顺（体验主线）→ Phase 2 整（账本与拆分）→ Phase 3 快（提示词稳定与远程环境）。文档治理从 Phase 0 并行。**开工前需要你拍板 17 项决策（§6）。**
+7. **路线**：Phase 0 稳（1–2 周量级【推断】）→ Phase 1 顺（体验主线）→ Phase 2 整（账本与拆分）→ Phase 3 快（提示词稳定与远程环境）。文档治理从 Phase 0 并行。**开工前需要你拍板 17 项决策（§6）；前端另有 14 项（C7，见 07）。**
 
 ---
 
@@ -98,7 +98,7 @@ flowchart TB
 
 ## 5. 分阶段路线图
 
-> PR 编号见各分册：C1-x（01）、M-x（02）、S-x（03）、K-x（04）、R-x（05）、D-x（06）。P-x 为本文件定义的跨核心 PR。工期为相对量级【推断】，不作承诺。
+> PR 编号见各分册：C1-x（01）、M-x（02）、S-x（03）、K-x（04）、R-x（05）、D-x（06）、W-x（07，前端；W-api-x 为前端需要后端配合的接口，见 07-web §2.3）。P-x 为本文件定义的跨核心 PR。工期为相对量级【推断】，不作承诺。
 
 ### Phase 0 · 稳（先止血，全部低风险、可单独回滚）
 
@@ -111,6 +111,7 @@ flowchart TB
 | P-a | CI：web typecheck + `vite build --outDir /tmp/...` | — | CI 变慢【待测】 | CI 绿 |
 | K-a | 技能索引 mtime 缓存 | — | 低 | `test/skills-cache.test.ts` |
 | D-a、D-b | 文档事实核对 + 部署信息分离（`AGENTS.local.md`）+ 目录骨架与归档（纯移动） | C6-4 | 链接失效 | 链接检查 |
+| W-a…W-f、W-r1 | **前端（07）**：静态资源压缩、拆包（PrismLight + 懒加载）、渲染隔离、轮询收敛、文案 P0、store + 路由；指纹确认 UI（随 R-b） | R-b（仅 W-r1） | W-f 改动面大（只搬家不改行为） | 07-web §3、07-web-perf §5 |
 
 ### Phase 1 · 顺（体验主线）
 
@@ -126,6 +127,7 @@ flowchart TB
 | K-b、K-c、K-d | helper 清单；frontmatter 兼容；`skill_save` | C4-1（K-d） | Bot 写可执行内容 | 04 §6 |
 | C1-h | 送达账本 + 合并回执 | C1-d | 低 | 01 §6 |
 | D-c | DECISIONS 索引 + 归档 | — | 校对量 | INDEX 覆盖 138 条 |
+| W-g…W-n | **前端（07）**：两档停止、工作卡、工作详情与续用、决定卡、定时结果卡 + 全局定时任务页、侧栏状态与“需要你处理”、记忆页、技能页 | C1-c、C1-d、C1-e、S-b、M-c/M-d、K-b/K-d/K-e + W-api-1/2/3/6/7/8 | 历史数据靠只读旧版渲染器（C7-14） | 07-web §3 |
 
 ### Phase 2 · 整（可维护：账本与拆分）
 
@@ -137,6 +139,7 @@ flowchart TB
 | C1-i、M-g、S-h | 拆 `platform.ts` / `MemoryService` / `scheduler.ts`（纯搬移） | C1-g | 低 | 方法清单 diff 为空 |
 | P-b | `AppThreadIndex` 改 SQL 投影 / 按 Bot 分片；线程订阅按需（M-f 合并做） | C1-i | 中 | 启动耗时、内存【待测】 |
 | D-d | architecture/ 合并精简、ROADMAP | — | 丢信息 | 06 §6 可查性 |
+| W-o、W-p、W-q | **前端（07）**：工作树（谁在为谁干活）、统一 work 状态枚举并删除旧组件、SSE 断点续传 | C1-f、C1-g、P-b（W-api-4） | 低 | 07-web §3 |
 
 ### Phase 3 · 快（提示词稳定、远程环境）
 
@@ -150,6 +153,7 @@ flowchart TB
 | R-d、R-e、R-f | Bot/会话绑定执行环境；删冗余 remote 工具；远程 `send_file` | C5-1 | 心智变化 | `test/env-routing.test.ts` |
 | S-e、S-f、S-g | routine `continue` 上下文、`watch` 触发、工具拆分 | S-d | 成本 | 03 §6 |
 | D-e、D-f | AGENTS.md 重写落地；refactor 并入 architecture | 全部 | — | 06 §6 |
+| W-r2、W-s、W-t、W-u | **前端（07）**：会话执行环境徽标与切换、watch 定时任务表单、开发者视图收口、长列表虚拟化（视实测） | R-d、R-f、S-f（W-api-9） | 心智变化 | 07-web §3 |
 
 **生产升级影响汇总**：只有 C1-f（账本迁移）和 S-d（调度引擎切换）需要升级窗口（无 running 工作项）；C1-b、C1-e、C1-g、S-c 涉及 pi-durable 任务版本，必须带 `migrate()` 并在测试数据目录演练“升级→重启→再升级”；其余为普通发布。
 
@@ -174,6 +178,7 @@ flowchart TB
 | C6-2 | DECISIONS 是否重编号？ | 重编号 / 不重编号 + 索引别名 | **不重编号** |
 | C6-3 | TypeScript 版本是否对齐（根 TS7 / web TS5）？ | 对齐 / 维持 | 维持，CI 两边都跑（P-a） |
 | C6-4 | 是否采用“通用规则 / 部署信息分离”：AGENTS.md 与 docs/ 只写通用规则，部署信息放不入库的 `AGENTS.local.md`（入库模板 `AGENTS.local.example.md`） | 采用 / 不采用 | **采用**（项目以后可能给其他人用） |
+| C7-1…C7-14 | **前端**：停止分档、检查器改抽屉、开发者视图、路由与状态管理选型、长列表、代码高亮、用户可见术语、通知、决定卡回答方式、定时任务入口、移动端、文案管理、旧卡片兼容 | 见 [07-web.md §6](07-web.md) | 最影响后续的 3 项：**C7-1**（输入框按钮只停这一轮，全部停止放在菜单里）、**C7-3**（开发者视图总开关）、**C7-8**（采用术语表） |
 
 ## 7. 未验证事项（实现前必须补测）
 
@@ -198,3 +203,4 @@ flowchart TB
 - [04 · Skill 系统](04-skills.md)
 - [05 · 远程机器系统（pi-env）](05-remote-env.md)
 - [06 · 文档与 AGENTS.md 治理](06-docs-governance.md)
+- [07 · 前端 Web（入口）](07-web.md)：[UI/UX](07-web-ux.md) · [文案](07-web-copy.md) · [性能](07-web-perf.md)
