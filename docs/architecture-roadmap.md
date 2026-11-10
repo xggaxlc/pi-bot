@@ -85,7 +85,7 @@ D25 的话题**不是** UI 临时方案：分段不落库，`pi.reset` 就是边
 | 1 | **所有权树和执行树不是同一棵**：assignment 的主人是发起方会话且 `background: true`（`platform.ts:1192`），目标 DM 的 `abort` 碰不到它，真正的 generation 属于目标 DM | 取消 / 打断 / 删 Bot 之后还在烧 token，是同一个错位 | `assignment.ts` 的 submit/abort、`platform.ts` 的 `cancelTask` / `sendUserMessage(interrupt)` | 共享 DM 上任何会话级操作都会误伤或漏掉别人的工作 | **部分修**：`afffef0` 让 cancel 先撤排队派发；根因（执行不归工作所有）留到 P1 |
 | 2 | **看板是第二份状态机，而且写得太早**：`Platform` 与 assignment 的三个 phase 各自 `upsertTask`，启动不对账 | `countRunning`（`db.ts:166`）会把幽灵行算进并发上限 | `db.ts` 的 tasks 表语义、`Platform.start`、assignment 失败路径 | Bot 被自己的脏数据封死（曾实测「墓碑 running 行占满并发」） | **已修**：`72dbf95` 启动对账 + 阶段异常回写（D38）；「投影而非状态机」的语义已由 D48 落地（行写入只剩 `work.ts` 一个出口） |
 | 3 | **深度写在 DM 文档上**：`AppThread.depth` 只在创建 DM 时写 0，派活读它 +1 → 恒为 1 | `threads.ts:155-162`（写）、`platform.ts:983`（旧读法） | 只改派活时读的那个数，把 depth 放到看板行 | `runtime.maxDepth` 永远不生效（生产 163 条全 depth 1） | **已修**：`143cc1b` + `d78b412`（D36：沿任务链算 + 终态过滤 + `finally` 清理） |
-| 4 | **`Platform` 是唯一用例对象**：领域规则（能不能派、深度、并发）和 harness I/O、读模型（topics、history）搅在一起 | `assignTask` / `transcript` / `topics` / `subscribe` 同在一个类 | 抽 `WorkService`（assign/message/cancel/对账）与只读的 `ThreadQuery`（transcript/topics/history），`Platform` 只做 `start` + 装配 | 下一次能力（worker 会话、对账、审计）还会堆进同一个类 | **暂缓**（P0-5）：`WorkService` 已抽走（D48 三步）；`ThreadQuery` 陪 P1 一起做 —— 它会与 P1 的 `messageTask` / `transcriptForTask` 改动撞车，先拆等于搬两次 |
+| 4 | **`Platform` 是唯一用例对象**：领域规则（能不能派、深度、并发）和 harness I/O、读模型（topics、history）搅在一起 | `assignTask` / `transcript` / `topics` / `subscribe` 同在一个类 | 抽 `WorkService`（assign/message/cancel/对账）与只读的 `ThreadQuery`（transcript/topics/history），`Platform` 只做 `start` + 装配 | 下一次能力（worker 会话、对账、审计）还会堆进同一个类 | **部分已解**（D127）：只读一半（`transcript` / `transcriptWindow` / `historyPage` / `topics`）已拆到 `src/runtime/thread-query.ts`；`transcriptForTask` 仍陪 P1（它的数据源会被 P1 换掉，先搬等于搬两次） |
 | 5 | **回执用 `input`，把「送达」和「再跑一轮」绑死** | `assignment.ts:260` 的 report 是 `type:'input'`（忙时 `followUp` 排队，**不插队**） | —— | P1 之前接受发起方多一轮（**≈3.5k–4k input tokens/次**，86% 是工具 schema，与回执正文无关）；这是目前唯一的唤醒机制 | **已撤回**（D41）：改 `write` 会断流，见 §3.1-2 |
 
 ### 2.3 缺的、要补
@@ -160,7 +160,7 @@ D25 的话题**不是** UI 临时方案：分段不落库，`pi.reset` 就是边
 - **成本**：2–4 天。
 - **验收**：A→B→C 的看板 depth 为 1、2、3，第 4 跳被拒；取消一条仍在 inbox 的派发后 `submissions` 里该 `requestId` 不再是 `queued`；杀掉进程再启动不存在「harness 已终态、看板仍 running」；现有 `test/*.test.ts` 仍过。
 - **明确不做**：不把执行挪走、不上容器、不改话题存储、不加会话切换。
-- **当前进度（2026-11-07）**：**2 / 3 / 4 已有实现**（见 §6；④ 是 B 形态 —— 关行 + 通知，不是原 `requestId` 重放，理由见 D42）；**1（Work 聚合）已做（D48 三步）**；**5（拆 Platform）暂缓**（`WorkService` 已抽走，`ThreadQuery` 等 P1 定了「任务详情读哪里」再抽，否则搬两次）。
+- **当前进度（2026-11-10）**：**2 / 3 / 4 已有实现**（见 §6；④ 是 B 形态 —— 关行 + 通知，不是原 `requestId` 重放，理由见 D42）；**1（Work 聚合）已做（D48 三步）**；**5（拆 Platform）只读一半已拆**（`WorkService` 已抽走；`ThreadQuery` 的 `transcript` / `transcriptWindow` / `historyPage` / `topics` 已搬到 `thread-query.ts`，D127；`transcriptForTask` 仍等 P1 定了「任务详情读哪里」再动，否则搬两次）。
 
 ### P1 — 执行离开前台（把 D4 的阶段 ② 做成结构）
 
@@ -216,9 +216,9 @@ D25 的话题**不是** UI 临时方案：分段不落库，`pi.reset` 就是边
 - ② **启动对账** —— **已实现**（`72dbf95`，D38）
 - ③ **取消** —— **已实现**（`afffef0`：`abortSubmission('assign:<id>')` → `abortTask`，D38）
 - ④ **用户打断** —— **已实现（B 形态）**：`sendUserMessage(interrupt)` / `abortThread` 在 abort 之后把被撤回的派发看板行关成 `failed`（`reason === 'aborted'` 才处理）、写 `app.note`、返回 `interruptedTasks`；派发项按 **`requestId` 前缀 `assign:`** 判定，其余排队输入（回执 / 指令 / `send_message` / 用户文本）重新入队（D42）。两条入口自 D118 起共用 `Platform.abortWithQueueRecovery` + `requeueWithdrawn`（原先停止按钮那条漏了重投，会吞掉排队消息），`interruptQueueItem` 也收敛到同一套。**原 `requestId` 重放做不到**（底座按 requestId 去重会直接返回死记录），换新 id 重投等于「后台跑完无人收货」，所以选「显式失败 + 让人重派」；Work 聚合（①）已落地（D48），「Work 级重派」仍未做
-- ⑤ **拆 `Platform`** —— **暂缓**：`WorkService` 已抽（D48 第 1 步），`ThreadQuery` 会与 P1 的 `messageTask` / `transcriptForTask` 撞车，先拆等于搬两次
+- ⑤ **拆 `Platform`** —— **只读一半已拆**（D127）：`WorkService` 已抽（D48 第 1 步），`ThreadQuery` 的 `transcript` / `transcriptWindow` / `historyPage` / `topics` 已搬到 `src/runtime/thread-query.ts`；`transcriptForTask` 会与 P1 的 `messageTask` 撞车，留在 `Platform`
 
-即：**2/3/4 与 1（Work 聚合）已有实现；5（拆 Platform）暂缓。**
+即：**2/3/4 与 1（Work 聚合）已有实现；5（拆 Platform）只读一半已拆（D127）。**
 
 ### 评审里「小时级」的顺手项（尚未排期）
 
