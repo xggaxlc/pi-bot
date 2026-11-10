@@ -119,6 +119,21 @@ export interface BoardTask {
   /** Turns used and spend reported by the runtime, when known. */
   turns?: number;
   cost?: number;
+  /**
+   * Why this round delivered nothing, when the runtime named a reason (D146).
+   *
+   * `'turn_limit'` is the only value written today: the run hit the conversation's tool-round cap, so the row is
+   * `failed` but **can be continued in the same work-order session** (`WorkService.continueTask`). Empty string (and
+   * an absent field, for rows written before the column existed) means: not continuable this way.
+   */
+  failureReason?: string;
+  /**
+   * How many times this work order has been resumed after `turn_limit` (D146).
+   *
+   * 0 for a task that never hit the cap. The claim that resumes a round increments it, and its value keys that
+   * round's `task-continue:` / `report:` / `report-copy:` request ids.
+   */
+  resumeRound?: number;
 }
 
 export interface ModelInfo {

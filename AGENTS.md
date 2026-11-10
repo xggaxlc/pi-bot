@@ -77,4 +77,5 @@ npm run prompt:snapshot
 | `bash` 未传 `timeout` | 默认 600s（D136）。长任务显式传秒数，别改全局 |
 | 消息没有 `data.at` | `ts = 0`；排序用 `seq`，禁止 `Date.now()` 回填 |
 | 改技能索引 | 必须同步改 `rootSignature`，否则缓存不失效 |
+| 撞轮次上限却报成「运行未产出结果」 | 别数 `pi.generation` 条数。读 `settled.reason === 'turn_limit'` → `tasks.failure_reason`，文案与「继续」见 D146 + `docs/architecture/pitfalls.md` |
 | team 已删除 | 不得再引入 `TeamConfig` / `teamId`（D22–D24） |

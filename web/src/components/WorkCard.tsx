@@ -28,6 +28,17 @@ export interface WorkCardProps {
   expanded?: boolean;
   onToggle?: () => void;
   onOpenDetail?: () => void;
+  /**
+   * 「继续」：撞上工具轮次上限的工单从同一会话接着跑（D146）。
+   *
+   * 只在 `failed && failureReason === 'turn_limit'` 时渲染（规格 §3）：超时、其它失败、完成、取消、进行中、
+   * 分身卡都不渲染。名字就叫「继续」——「重试」是 D140 明确不做的，「继续交代」是 W-i 分身输入框的词。
+   */
+  onContinue?: () => void;
+  /** 这一轮的继续请求在飞：按钮置灰，连点不会开两轮（真正的幂等在后端那条同步 UPDATE）。 */
+  continuePending?: boolean;
+  /** 继续没开起来时的一句话（来自 `POST /api/tasks/:id/continue` 的 400）。 */
+  continueError?: string;
   /** 开发者视图：显示 `#taskId`。用户视图不出现内部 id（07-web §5）。 */
   showId?: boolean;
   showThinking?: boolean;
@@ -49,12 +60,16 @@ export const WorkCard: React.FC<WorkCardProps> = ({
   expanded = false,
   onToggle,
   onOpenDetail,
+  onContinue,
+  continuePending = false,
+  continueError,
   showId = false,
   showThinking,
 }) => {
   const subagent = card.direction === 'subagent';
   const lead = card.direction === 'inbound' ? '来自' : '交给';
   const peerName = peerBot?.name ?? card.peerBotId;
+  const canContinue = !subagent && card.status === 'failed' && task?.failureReason === 'turn_limit' && Boolean(onContinue);
 
   return (
     <div className="my-2 pl-10 flex justify-start max-w-full min-w-0" data-work-card="">
@@ -89,8 +104,7 @@ export const WorkCard: React.FC<WorkCardProps> = ({
           <div className="text-xs font-medium text-zinc-900 truncate mb-1">{card.title}</div>
           {card.latest ? <p className="text-[11px] text-zinc-500 line-clamp-2 mb-1">{card.latest}</p> : null}
 
-          <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400">
-            <button
+          <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400">            <button
               type="button"
               onClick={onToggle}
               aria-expanded={expanded}
@@ -102,6 +116,18 @@ export const WorkCard: React.FC<WorkCardProps> = ({
 
             <span className="flex items-center gap-2 min-w-0">
               {showId ? <span className="truncate text-zinc-400">#{card.taskId}</span> : null}
+              {canContinue ? (
+                <button
+                  type="button"
+                  onClick={onContinue}
+                  disabled={continuePending}
+                  data-work-continue=""
+                  title={continueError || '从这一轮停下的地方接着跑（不重派、不新建会话）'}
+                  className="text-zinc-500 hover:text-zinc-800 hover:underline transition-colors cursor-pointer flex-shrink-0 disabled:opacity-50 disabled:cursor-default disabled:no-underline"
+                >
+                  {continuePending ? '继续中…' : '继续'}
+                </button>
+              ) : null}
               {onOpenDetail ? (
                 <button
                   type="button"
@@ -113,6 +139,11 @@ export const WorkCard: React.FC<WorkCardProps> = ({
               ) : null}
             </span>
           </div>
+          {continueError && canContinue ? (
+            <p role="alert" className="mt-1 text-[11px] text-red-500 break-words">
+              {continueError}
+            </p>
+          ) : null}
         </div>
 
         {expanded && (

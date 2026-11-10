@@ -1,9 +1,10 @@
 import { defineTask } from '@earendil-works/pi-durable';
-import type { ConversationId, Cursor, EntryId, EntryRecord, SettledSubmissionRecord, TaskId } from '@earendil-works/pi-durable';
+import type { Conversation, ConversationId, Cursor, EntryId, EntryRecord, SettledSubmissionRecord, TaskId, TaskRuntime } from '@earendil-works/pi-durable';
 import type { PluginServices } from './services.js';
 import type { TaskStatus } from '../domain/types.js';
 import { conversationIdOf, conversationKey } from './ids.js';
-import { assignRequestId, reportCopyRequestId, reportRequestId } from './work-ids.js';
+import { assignRequestId, reportCopyRequestId, reportRequestId, taskContinueRequestId } from './work-ids.js';
+import { TURN_LIMIT_NO_TEXT, TURN_LIMIT_REASON, parseTurnLimitTurns, turnLimitCopy } from './turn-limit.js';
 import { createLogger } from '../log.js';
 
 const log = createLogger('assignment');
@@ -39,21 +40,68 @@ export interface AssignmentInput {
   timeoutMin: number;
 }
 
+/**
+ * One continuation of an assignment that stopped at its tool-round cap (D146).
+ *
+ * No `spec`: a continue places no user message, so the new run resumes on the tool results the stopped run left in
+ * the same work-order session. `round` is the `resume_round` the claim incremented, and it keys this round's
+ * `task-continue:` / `report:` request ids.
+ */
+export interface AssignmentResumeInput {
+  taskId: string;
+  title: string;
+  round: number;
+  fromBotId: string;
+  fromConversationId: string;
+  /** The executor's dm — the same pair the first round's `open` phase recorded. */
+  dmConversationId: string;
+  /** The work-order session the continue was submitted into; the context a continue resumes on lives here. */
+  taskConversationId: string;
+  timeoutMin: number;
+}
+
+/** What every phase of both tasks needs from their input. */
+export type WorkOrderInput = Pick<
+  AssignmentInput,
+  'taskId' | 'title' | 'fromBotId' | 'fromConversationId' | 'timeoutMin'
+>;
+
+/**
+ * The named failure of one run, carried `run` → `drain` → `report` (D146).
+ *
+ * Only the round cap is stored: the timeout and the plain-failure branches leave `failureReason` empty, so
+ * `tasks.failure_reason` stays `''` for them (spec §2).
+ */
+export interface SettleCarry {
+  failureReason: string;
+  /** Tool rounds the run took, parsed from `settled.detail` (`"3 turns"`). */
+  turns?: number;
+  /** The conversation's `pi.agent.maxTurns` when the run settled — the denominator of the copy. */
+  maxTurns?: number;
+}
+
 export type AssignmentState =
   | { phase: 'open' }
-  | { phase: 'run'; dmConversationId: string; taskConversationId: string; startedAt: number }
+  | ({ phase: 'run'; dmConversationId: string; taskConversationId: string; startedAt: number } & SettleCarry)
   /**
-   * The spec submission has settled, but a follow-up (`message_task`) is still running in the work-order
-   * session. Park until that session is idle, then report the last assistant text. The task stays live.
+   * A follow-up (`message_task`) is still running in the work-order session. Park until that session is idle, then
+   * report the last assistant text. The task stays live. `failureReason` is **carried, never recomputed**: the drain
+   * used to decide completion from "is there assistant text", which would wash a round-cap stop into `completed`
+   * just because the run got half a sentence out (spec §1).
    */
-  | { phase: 'drain'; dmConversationId: string; taskConversationId: string; startedAt: number }
-  | {
+  | ({
+      phase: 'drain';
+      dmConversationId: string;
+      taskConversationId: string;
+      startedAt: number;
+    } & SettleCarry)
+  | ({
       phase: 'report';
       dmConversationId: string;
       taskConversationId: string;
       answer: string;
       status: TaskStatus;
-    };
+    } & SettleCarry);
 
 export interface AssignmentResult {
   answer: string;
@@ -102,6 +150,7 @@ export function createAssignmentTask(services: PluginServices) {
                 dmConversationId,
                 taskConversationId: created.conversationId,
                 startedAt: Date.now(),
+                failureReason: '',
               } as const,
             }),
             ctx,
@@ -180,43 +229,12 @@ export function createAssignmentTask(services: PluginServices) {
 
           const timeoutMs = Math.max(task.input.timeoutMin, 1) * 60_000;
           const waited = await waitBounded(submission, runtime, ctx, timeoutMs);
-          if (waited.timedOut) {
-            await stopSession(handle, ctx, task.input.taskId);
-            services.updateTaskProgress(task.input.taskId, `超时（${task.input.timeoutMin} 分钟，工单会话已中止）`);
-            await runtime.commit(
-              () => ({
-                status: 'running',
-                checkpoint: {
-                  phase: 'report',
-                  dmConversationId,
-                  taskConversationId,
-                  answer: '',
-                  status: 'timeout' as TaskStatus,
-                },
-              }),
-              ctx,
-            );
-            return;
-          }
-
-          // A steer/followUp admitted while this submission was in flight keeps the session busy after it
-          // settles. Reporting now would hand the delegator the interrupted partial. Drain first.
-          if (await sessionBusy(services, taskConversationId)) {
-            await runtime.sleepUntil(runtime.now() + DRAIN_POLL_MS, { phase: 'drain', dmConversationId, taskConversationId, startedAt }, ctx);
-            return;
-          }
-
-          const answer = await readSessionAnswer(services, taskConversationId, ctx);
-          const settled = waited.settled;
-          const status: TaskStatus = settled?.status === 'done' ? 'completed' : 'failed';
-          if (status === 'failed' && settled && 'reason' in settled) {
-            services.updateTaskProgress(task.input.taskId, `未完成: ${String(settled.reason)}`);
-          }
-          await runtime.commit(
-            () => ({
-              status: 'running',
-              checkpoint: { phase: 'report', dmConversationId, taskConversationId, answer, status },
-            }),
+          await settleRun(
+            services,
+            task.input,
+            { dmConversationId, taskConversationId, startedAt, handle },
+            waited,
+            runtime,
             ctx,
           );
         } catch (error) {
@@ -230,46 +248,7 @@ export function createAssignmentTask(services: PluginServices) {
       drain: async (task, runtime, ctx) => {
         const checkpoint = task.state.checkpoint;
         try {
-          const timeoutMs = Math.max(task.input.timeoutMin, 1) * 60_000;
-          if (Date.now() - checkpoint.startedAt >= timeoutMs) {
-            const handle = await services.conversationById(checkpoint.taskConversationId);
-            if (handle) await stopSession(handle, ctx, task.input.taskId);
-            services.updateTaskProgress(task.input.taskId, `超时（${task.input.timeoutMin} 分钟，工单会话已中止）`);
-            await runtime.commit(
-              () => ({
-                status: 'running',
-                checkpoint: {
-                  phase: 'report',
-                  dmConversationId: checkpoint.dmConversationId,
-                  taskConversationId: checkpoint.taskConversationId,
-                  answer: '',
-                  status: 'timeout' as TaskStatus,
-                },
-              }),
-              ctx,
-            );
-            return;
-          }
-          if (await sessionBusy(services, checkpoint.taskConversationId)) {
-            await runtime.sleepUntil(runtime.now() + DRAIN_POLL_MS, checkpoint, ctx);
-            return;
-          }
-          const answer = await readSessionAnswer(services, checkpoint.taskConversationId, ctx);
-          const status: TaskStatus = answer.trim() ? 'completed' : 'failed';
-          if (status === 'failed') services.updateTaskProgress(task.input.taskId, '未完成: 工单会话没有产出文本');
-          await runtime.commit(
-            () => ({
-              status: 'running',
-              checkpoint: {
-                phase: 'report',
-                dmConversationId: checkpoint.dmConversationId,
-                taskConversationId: checkpoint.taskConversationId,
-                answer,
-                status,
-              },
-            }),
-            ctx,
-          );
+          await drainWorkOrder(services, task.input, checkpoint, runtime, ctx);
         } catch (error) {
           failBoard(services, task.input.taskId, 'drain', error);
           throw error;
@@ -277,90 +256,7 @@ export function createAssignmentTask(services: PluginServices) {
       },
 
       report: async (task, runtime, ctx) => {
-        const { answer, status, dmConversationId } = task.state.checkpoint;
-        const existing = services.getTask(task.input.taskId);
-        if (existing) {
-          services.markTaskSettled(task.input.taskId, {
-            status,
-            answer,
-            runtimeTaskId: String(runtime.taskId),
-          });
-        }
-
-        const parent = await runtime.conversation(conversationIdOf(task.input.fromConversationId), ctx);
-        const header =
-          status === 'completed'
-            ? `[任务 #${task.input.taskId} 完成] ${task.input.title}`
-            : status === 'timeout'
-              ? `[任务 #${task.input.taskId} 超时] ${task.input.title}`
-              : `[任务 #${task.input.taskId} 未完成] ${task.input.title}`;
-        const body = answer.trim() || '（执行方没有产出文本结果）';
-        if (parent) {
-          await parent.submit(
-            {
-              type: 'input',
-              content: `${header}\n\n${body}\n\n请据此向用户汇报或决定下一步。`,
-              whenBusy: 'followUp',
-              requestId: reportRequestId(task.input.taskId),
-              entry: {
-                kind: 'app.bot-message',
-                data: {
-                  from: existing?.toBotId ?? '',
-                  to: task.input.fromBotId,
-                  text: `${header}\n\n${body}`,
-                  direction: 'reply',
-                  taskId: task.input.taskId,
-                  at: Date.now(),
-                },
-              },
-            },
-            ctx,
-          );
-        }
-
-        // The executor's dm gets a display card, not an input: the work already happened in the work-order
-        // session, and waking the dm would block the user for a receipt they can open on click.
-        try {
-          const dm = await runtime.conversation(conversationIdOf(dmConversationId), ctx);
-          if (dm) {
-            await dm.submit(
-              {
-                type: 'write',
-                requestId: reportCopyRequestId(task.input.taskId),
-                entry: {
-                  kind: 'app.task-card',
-                  data: {
-                    taskId: task.input.taskId,
-                    from: task.input.fromBotId,
-                    to: existing?.toBotId ?? '',
-                    title: task.input.title,
-                    status,
-                    direction: 'inbound',
-                    phase: 'delivered',
-                    summary: body.slice(0, 500),
-                    at: Date.now(),
-                  },
-                },
-              },
-              ctx,
-            );
-          }
-        } catch (error) {
-          log.warn(`writing the delivery card for task ${task.input.taskId} failed`, error);
-        }
-
-        if (status === 'completed') {
-          try {
-            await services.scheduleTaskMemoryDistill?.(task.input.taskId);
-          } catch (error) {
-            log.warn(`scheduling memory distillation for task ${task.input.taskId} failed`, error);
-          }
-        }
-
-        await runtime.commit(
-          () => ({ status: 'terminal', outcome: { status: 'completed', result: { answer, status } } }),
-          ctx,
-        );
+        await reportWorkOrder(services, task.input, task.state.checkpoint, runtime, ctx);
       },
     },
 
@@ -384,6 +280,378 @@ export function createAssignmentTask(services: PluginServices) {
       log.info(`task ${task.input.taskId} aborted`);
     },
   });
+}
+
+/** The phases a continuation runs: `run` → `drain` → `report`, no `open` (the session already exists). */
+export type AssignmentResumeState = Extract<
+  AssignmentState,
+  { phase: 'run' } | { phase: 'drain' } | { phase: 'report' }
+>;
+
+/**
+ * The continuation of an assignment stopped at its tool-round cap (D146).
+ *
+ * `run` → `drain` → `report`, exactly the tail of `app.assignment`, because the continue was already submitted by
+ * `WorkService.continueTask` (idempotent, keyed by round) and all that is left is to wait for it and deliver its
+ * receipt. Version 1: nothing older exists, so there is no `migrate()`. It is a different `kind` on purpose, so
+ * `staleAssignment()` does not treat it as an old v1 assignment.
+ */
+export function createAssignmentResumeTask(services: PluginServices) {
+  return defineTask<AssignmentResumeInput, AssignmentResumeState, AssignmentResult, object>({
+    name: 'app.assignment_resume',
+    version: 1,
+    initial: (input) => ({
+      phase: 'run',
+      dmConversationId: input.dmConversationId,
+      taskConversationId: input.taskConversationId,
+      startedAt: Date.now(),
+      failureReason: '',
+    }),
+    phases: {
+      run: async (task, runtime, ctx) => {
+        const { dmConversationId, taskConversationId, startedAt } = task.state.checkpoint;
+        let registered = false;
+        try {
+          const handle = await runtime.conversation(conversationIdOf(taskConversationId), ctx);
+          if (!handle) throw new Error(`工单会话丢失: ${taskConversationId}`);
+          services.markTaskDriver(taskConversationId, task.input.taskId);
+          registered = true;
+
+          // Same request id as the one `continueTask` admitted: the base returns that submission without writing
+          // (D42), so a replay waits on the run that exists instead of starting a second one.
+          const submission = await handle.submit(
+            { type: 'continue', requestId: taskContinueRequestId(task.input.taskId, task.input.round) },
+            ctx,
+          );
+          const timeoutMs = Math.max(task.input.timeoutMin, 1) * 60_000;
+          const waited = await waitBounded(submission, runtime, ctx, timeoutMs);
+          await settleRun(
+            services,
+            task.input,
+            { dmConversationId, taskConversationId, startedAt, handle },
+            waited,
+            runtime,
+            ctx,
+          );
+        } catch (error) {
+          failBoard(services, task.input.taskId, 'run', error);
+          throw error;
+        } finally {
+          if (registered) services.clearTaskDriver(taskConversationId, task.input.taskId);
+        }
+      },
+
+      drain: async (task, runtime, ctx) => {
+        try {
+          await drainWorkOrder(services, task.input, task.state.checkpoint, runtime, ctx);
+        } catch (error) {
+          failBoard(services, task.input.taskId, 'drain', error);
+          throw error;
+        }
+      },
+
+      report: async (task, runtime, ctx) => {
+        await reportWorkOrder(services, task.input, task.state.checkpoint, runtime, ctx);
+      },
+    },
+
+    abort: async (task, runtime, ctx) => {
+      const board = services.getTask(task.input.taskId);
+      if (board) services.markTaskCancelled(task.input.taskId);
+      const parent = await runtime.conversation(conversationIdOf(task.input.fromConversationId), ctx);
+      if (parent) {
+        await parent.submit(
+          {
+            type: 'write',
+            entry: {
+              kind: 'app.note',
+              data: { text: `任务 #${task.input.taskId}「${task.input.title}」已取消`, level: 'warn', at: Date.now() },
+            },
+          },
+          ctx,
+        );
+      }
+      await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'aborted' } }), ctx);
+      log.info(`task ${task.input.taskId} resume round ${task.input.round} aborted`);
+    },
+  });
+}
+
+/** The subset of `TaskRuntime` the shared phases touch. */
+type PhaseRuntime = Pick<
+  TaskRuntime<any, any, any, object>, // eslint-disable-line @typescript-eslint/no-explicit-any
+  'commit' | 'now' | 'sleepUntil' | 'taskId' | 'conversation'
+>;
+
+/** Where one run's session lives, plus the handle a wall-clock timeout aborts. */
+interface RunTarget {
+  dmConversationId: string;
+  taskConversationId: string;
+  startedAt: number;
+  handle: { abort: (ctx: import('@earendil-works/chord').Context) => Promise<unknown> };
+}
+
+/**
+ * The named failure of this run, read off the settled submission (D146).
+ *
+ * Only `turn_limit` is named: `RunFailureReason` has nine other values, and storing them would create a second
+ * vocabulary the UI has no copy for. `detail` is `"N turns"` for this one reason; a shape we cannot parse still
+ * yields the reason (the copy then writes the denominator only).
+ */
+function settleCarry(settled: SettledSubmissionRecord | undefined): SettleCarry {
+  if (!settled || settled.status === 'done' || !('reason' in settled) || settled.reason !== TURN_LIMIT_REASON) {
+    return { failureReason: '' };
+  }
+  const detail = 'detail' in settled && typeof settled.detail === 'string' ? settled.detail : undefined;
+  return { failureReason: TURN_LIMIT_REASON, turns: parseTurnLimitTurns(detail) };
+}
+
+/**
+ * What both `run` phases do once the submission settled: the wall-clock guard, the drain hand-off, and the
+ * checkpoint that carries the answer *and* its failure reason to `report`.
+ */
+async function settleRun(
+  services: PluginServices,
+  input: WorkOrderInput,
+  target: RunTarget,
+  waited: { timedOut: boolean; settled?: SettledSubmissionRecord },
+  runtime: PhaseRuntime,
+  ctx: import('@earendil-works/chord').Context,
+): Promise<void> {
+  const { dmConversationId, taskConversationId, startedAt, handle } = target;
+  if (waited.timedOut) {
+    await stopSession(handle, ctx, input.taskId);
+    services.updateTaskProgress(input.taskId, `超时（${input.timeoutMin} 分钟，工单会话已中止）`);
+    await runtime.commit(
+      () => ({
+        status: 'running',
+        checkpoint: {
+          phase: 'report',
+          dmConversationId,
+          taskConversationId,
+          answer: '',
+          status: 'timeout' as TaskStatus,
+          failureReason: '',
+        },
+      }),
+      ctx,
+    );
+    return;
+  }
+
+  const carry = settleCarry(waited.settled);
+  const maxTurns = carry.failureReason === TURN_LIMIT_REASON
+    ? await services.maxTurnsOf?.(taskConversationId)
+    : undefined;
+
+  // A steer/followUp admitted while this submission was in flight keeps the session busy after it settles.
+  // Reporting now would hand the delegator the interrupted partial. Drain first, carrying the reason along.
+  if (await sessionBusy(services, taskConversationId)) {
+    await runtime.sleepUntil(
+      runtime.now() + DRAIN_POLL_MS,
+      { phase: 'drain', dmConversationId, taskConversationId, startedAt, ...carry, maxTurns },
+      ctx,
+    );
+    return;
+  }
+
+  const answer = await readSessionAnswer(services, taskConversationId, ctx);
+  const settled = waited.settled;
+  const status: TaskStatus = settled?.status === 'done' ? 'completed' : 'failed';
+  if (status === 'failed') {
+    const named = carry.failureReason === TURN_LIMIT_REASON;
+    services.updateTaskProgress(
+      input.taskId,
+      named
+        ? turnLimitCopy(carry.turns, maxTurns).progress
+        : settled && 'reason' in settled
+          ? `未完成: ${String(settled.reason)}`
+          : '未完成',
+    );
+  }
+  await runtime.commit(
+    () => ({
+      status: 'running',
+      checkpoint: { phase: 'report', dmConversationId, taskConversationId, answer, status, ...carry, maxTurns },
+    }),
+    ctx,
+  );
+}
+
+/**
+ * `drain`: wait out a follow-up that arrived before the session went idle, then report.
+ *
+ * The carried reason wins over "is there assistant text": a run that stopped at its round cap with half a sentence
+ * out is still a stopped run (spec §1, test 6).
+ */
+async function drainWorkOrder(
+  services: PluginServices,
+  input: WorkOrderInput,
+  checkpoint: Extract<AssignmentState, { phase: 'drain' }>,
+  runtime: PhaseRuntime,
+  ctx: import('@earendil-works/chord').Context,
+): Promise<void> {
+  const timeoutMs = Math.max(input.timeoutMin, 1) * 60_000;
+  if (Date.now() - checkpoint.startedAt >= timeoutMs) {
+    const handle = await services.conversationById(checkpoint.taskConversationId);
+    if (handle) await stopSession(handle, ctx, input.taskId);
+    services.updateTaskProgress(input.taskId, `超时（${input.timeoutMin} 分钟，工单会话已中止）`);
+    await runtime.commit(
+      () => ({
+        status: 'running',
+        checkpoint: {
+          phase: 'report',
+          dmConversationId: checkpoint.dmConversationId,
+          taskConversationId: checkpoint.taskConversationId,
+          answer: '',
+          status: 'timeout' as TaskStatus,
+          failureReason: '',
+        },
+      }),
+      ctx,
+    );
+    return;
+  }
+  if (await sessionBusy(services, checkpoint.taskConversationId)) {
+    await runtime.sleepUntil(runtime.now() + DRAIN_POLL_MS, checkpoint, ctx);
+    return;
+  }
+  const answer = await readSessionAnswer(services, checkpoint.taskConversationId, ctx);
+  const named = checkpoint.failureReason === TURN_LIMIT_REASON;
+  const status: TaskStatus = named ? 'failed' : answer.trim() ? 'completed' : 'failed';
+  if (status === 'failed') {
+    services.updateTaskProgress(
+      input.taskId,
+      named ? turnLimitCopy(checkpoint.turns, checkpoint.maxTurns).progress : '未完成: 工单会话没有产出文本',
+    );
+  }
+  await runtime.commit(
+    () => ({
+      status: 'running',
+      checkpoint: {
+        phase: 'report',
+        dmConversationId: checkpoint.dmConversationId,
+        taskConversationId: checkpoint.taskConversationId,
+        answer,
+        status,
+        failureReason: checkpoint.failureReason,
+        turns: checkpoint.turns,
+        maxTurns: checkpoint.maxTurns,
+      },
+    }),
+    ctx,
+  );
+}
+
+/** `report`: settle the row, then hand the receipt to the delegator and a display card to the executor's dm. */
+async function reportWorkOrder(
+  services: PluginServices,
+  input: WorkOrderInput,
+  checkpoint: Extract<AssignmentState, { phase: 'report' }>,
+  runtime: PhaseRuntime,
+  ctx: import('@earendil-works/chord').Context,
+): Promise<void> {
+  const { answer, status, dmConversationId } = checkpoint;
+  const existing = services.getTask(input.taskId);
+  const turnLimit =
+    status === 'failed' && checkpoint.failureReason === TURN_LIMIT_REASON
+      ? turnLimitCopy(checkpoint.turns, checkpoint.maxTurns)
+      : undefined;
+  if (existing) {
+    services.markTaskSettled(input.taskId, {
+      status,
+      answer,
+      runtimeTaskId: String(runtime.taskId),
+      failureReason: checkpoint.failureReason,
+      turns: checkpoint.turns,
+      maxTurns: checkpoint.maxTurns,
+    });
+  }
+
+  // Round 0 keeps `report:<id>`; every resume round joins its round number, or the delegator would never see the
+  // second receipt (the base deduplicates a known request id, spec §3.4).
+  const round = existing?.resumeRound ?? 0;
+  const parent = await runtime.conversation(conversationIdOf(input.fromConversationId), ctx);
+  const header =
+    status === 'completed'
+      ? `[任务 #${input.taskId} 完成] ${input.title}`
+      : status === 'timeout'
+        ? `[任务 #${input.taskId} 超时] ${input.title}`
+        : turnLimit
+          ? `[任务 #${input.taskId} ${turnLimit.header}] ${input.title}`
+          : `[任务 #${input.taskId} 未完成] ${input.title}`;
+  const text = answer.trim();
+  const body = turnLimit
+    ? text
+      ? `${text}\n\n${turnLimit.error}`
+      : `${TURN_LIMIT_NO_TEXT}\n\n${turnLimit.error}`
+    : text || '（执行方没有产出文本结果）';
+  if (parent) {
+    await parent.submit(
+      {
+        type: 'input',
+        content: `${header}\n\n${body}\n\n请据此向用户汇报或决定下一步。`,
+        whenBusy: 'followUp',
+        requestId: reportRequestId(input.taskId, round),
+        entry: {
+          kind: 'app.bot-message',
+          data: {
+            from: existing?.toBotId ?? '',
+            to: input.fromBotId,
+            text: `${header}\n\n${body}`,
+            direction: 'reply',
+            taskId: input.taskId,
+            at: Date.now(),
+          },
+        },
+      },
+      ctx,
+    );
+  }
+
+  // The executor's dm gets a display card, not an input: the work already happened in the work-order session, and
+  // waking the dm would block the user for a receipt they can open on click.
+  try {
+    const dm = await runtime.conversation(conversationIdOf(dmConversationId), ctx);
+    if (dm) {
+      await dm.submit(
+        {
+          type: 'write',
+          requestId: reportCopyRequestId(input.taskId, round),
+          entry: {
+            kind: 'app.task-card',
+            data: {
+              taskId: input.taskId,
+              from: input.fromBotId,
+              to: existing?.toBotId ?? '',
+              title: input.title,
+              status,
+              direction: 'inbound',
+              phase: 'delivered',
+              summary: body.slice(0, 500),
+              at: Date.now(),
+            },
+          },
+        },
+        ctx,
+      );
+    }
+  } catch (error) {
+    log.warn(`writing the delivery card for task ${input.taskId} failed`, error);
+  }
+
+  if (status === 'completed') {
+    try {
+      await services.scheduleTaskMemoryDistill?.(input.taskId);
+    } catch (error) {
+      log.warn(`scheduling memory distillation for task ${input.taskId} failed`, error);
+    }
+  }
+
+  await runtime.commit(
+    () => ({ status: 'terminal', outcome: { status: 'completed', result: { answer, status } } }),
+    ctx,
+  );
 }
 
 type Waitable = {

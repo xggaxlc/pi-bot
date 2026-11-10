@@ -15,6 +15,7 @@ import { WorkCard } from './WorkCard';
 import { StatusBadge } from '../ui/StatusBadge';
 import { buildWorkCardLayout } from '../lib/workCard';
 import type { WorkCardView } from '../lib/workCard';
+import { api } from '../lib/api';
 import { SafetyApprovalCard } from './SafetyApprovalCard';
 import { MessageRenderer } from './MessageRenderer';
 import { AttachmentList } from './AttachmentList';
@@ -203,6 +204,38 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
 }) => {
   const [expandedReports, setExpandedReports] = useState<Record<string, boolean>>({});
   const [expandedWorkCards, setExpandedWorkCards] = useState<Record<string, boolean>>({});
+  /**
+   * 「继续」的在飞与失败状态（D146）。
+   *
+   * 幂等不靠这里：后端 `continueTask` 用一条同步 `UPDATE` 占位，连点只有一次真的开轮。这里只是不重复发请求，
+   * 并把 400 的原因显示在卡片上（例如「不是轮次上限停住的，不能这样继续」）。
+   */
+  const [continuingWork, setContinuingWork] = useState<Record<string, boolean>>({});
+  const [continueError, setContinueError] = useState<Record<string, string>>({});
+  const continueWork = async (taskId: string) => {
+    if (continuingWork[taskId]) return;
+    setContinuingWork((prev) => ({ ...prev, [taskId]: true }));
+    try {
+      await api<{ ok: boolean; message: string; already?: boolean }>(
+        `/api/tasks/${encodeURIComponent(taskId)}/continue`,
+        { method: 'POST' },
+      );
+      // 行本身随 SSE 的 `task` 事件刷新（App 的看板状态），这里不本地改状态。
+      setContinueError((prev) => {
+        const next = { ...prev };
+        delete next[taskId];
+        return next;
+      });
+    } catch (error) {
+      setContinueError((prev) => ({ ...prev, [taskId]: error instanceof Error ? error.message : String(error) }));
+    } finally {
+      setContinuingWork((prev) => {
+        const next = { ...prev };
+        delete next[taskId];
+        return next;
+      });
+    }
+  };
 
   const toggleReport = (id: string) => {
     setExpandedReports((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -400,6 +433,9 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
               expanded={expandedWorkCards[workCard.taskId] ?? false}
               onToggle={() => toggleWorkCard(workCard.taskId)}
               onOpenDetail={() => openWorkDetail(workCard, entry)}
+              onContinue={() => void continueWork(workCard.taskId)}
+              continuePending={continuingWork[workCard.taskId] ?? false}
+              continueError={continueError[workCard.taskId]}
               showId={showTools}
               showThinking={showThinking}
             />

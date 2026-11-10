@@ -62,7 +62,7 @@ import { conversationIdOf, conversationKey, entryIdOf } from './ids.js';
 import { ModelManager } from './models.js';
 import type { PluginServices } from './services.js';
 import { ThreadService } from './threads.js';
-import { createAssignmentTask } from './assignment.js';
+import { createAssignmentResumeTask, createAssignmentTask } from './assignment.js';
 import { assignRequestId, isHandoffRequest } from './work-ids.js';
 import { acquireRuntimeLock, isStorageFailure, markSelfRestart, recentSelfRestart } from './runtime-lock.js';
 import type { RuntimeLock } from './runtime-lock.js';
@@ -163,6 +163,8 @@ export class Platform {
   private extensions!: Map<string, Extension>;
   private threads!: ThreadService;
   private assignmentTask!: ReturnType<typeof createAssignmentTask>;
+  /** The v1 continuation of a round-capped assignment (D146). */
+  private assignmentResumeTask!: ReturnType<typeof createAssignmentResumeTask>;
   private subagentTask!: ReturnType<typeof createSubagentTask>;
   private memoryDistillTask!: ReturnType<typeof createMemoryDistillTask>;
   private storage!: Awaited<ReturnType<typeof openNodeSqliteStorage>>;
@@ -265,6 +267,7 @@ export class Platform {
       },
       harness: () => this.harness,
       assignmentTask: () => this.assignmentTask,
+      assignmentResumeTask: () => this.assignmentResumeTask,
       subagentTask: () => this.subagentTask,
       whoIs: (conversationId) => this.whoIs(conversationId),
       ensureDmThread: (botId) => this.ensureDmThread(botId),
@@ -393,6 +396,7 @@ export class Platform {
     }
 
     this.assignmentTask = createAssignmentTask(this.services);
+    this.assignmentResumeTask = createAssignmentResumeTask(this.services);
     this.subagentTask = createSubagentTask(this.services);
     this.memoryDistillTask = createMemoryDistillTask({
       db: this.db,
@@ -405,7 +409,7 @@ export class Platform {
     // SAFETY: an extension with only `tasks` is a valid Extension; the cast only satisfies the tool generic.
     const assignmentExtension = {
       name: 'assignments',
-      tasks: [this.assignmentTask, this.subagentTask, this.memoryDistillTask, this.scheduler.runTask],
+      tasks: [this.assignmentTask, this.assignmentResumeTask, this.subagentTask, this.memoryDistillTask, this.scheduler.runTask],
     } as unknown as Extension;
     this.registry.install(assignmentExtension);
 
@@ -603,6 +607,7 @@ export class Platform {
       botIdOf: (conversationId) => platform.threads.botIdOf(conversationId),
       assignTask: (input) => platform.assignTask(input),
       messageTask: (input) => platform.messageTask(input),
+      continueTask: (input) => platform.continueTask(input),
       cancelTask: (input) => platform.cancelTask(input),
       getTask: (taskId) => platform.db.getTask(taskId),
       listTasks: (filter) => platform.db.listTasks(filter),
@@ -628,6 +633,7 @@ export class Platform {
       markTaskDriver: (conversationId, taskId) => platform.markTaskDriver(conversationId, taskId),
       clearTaskDriver: (conversationId, taskId) => platform.clearTaskDriver(conversationId, taskId),
       allowThresholdCompaction: (conversationId) => platform.allowThresholdCompaction(conversationId),
+      maxTurnsOf: async (conversationId) => (await platform.liveState(conversationId)).maxTurns,
       memoryConfig: (bot) => resolveMemoryConfig(bot),
       initThread: (tx, conversationId, init) => platform.initThread(tx, conversationId, init),
       ensureDmThread: (botId) => platform.ensureDmThread(botId),
@@ -1551,6 +1557,16 @@ export class Platform {
     fromBotId: string;
   }): Promise<{ ok: boolean; message: string }> {
     return this.work.messageTask(input);
+  }
+
+  /** Resume a work order stopped at its tool-round cap, in the same session (D146). */
+  async continueTask(input: { taskId: string; fromBotId?: string }): Promise<{
+    ok: boolean;
+    message: string;
+    already?: boolean;
+    round?: number;
+  }> {
+    return this.work.continueTask(input);
   }
 
   /** A model run, or a steer/followUp still queued. Display-only writes do not keep a work order in `drain`. */

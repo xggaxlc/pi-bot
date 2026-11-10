@@ -217,6 +217,14 @@ export interface BoardTask {
   completedAt: number | null;
   turns?: number;
   cost?: number;
+  /**
+   * 为什么这一轮没有交付（D146）。现在只会是 `'turn_limit'`：撞上工具轮次上限。
+   *
+   * 看板行的状态仍是 `failed`，能续的是这一列（规格 §4：不加 `turn_exhausted` 状态）。空串 = 不能用「继续」。
+   */
+  failureReason?: string;
+  /** 这个工单被「继续」过几次（D146）。0 = 没撞过上限；每开一轮 +1，也是那一轮回执的 request id 后缀。 */
+  resumeRound?: number;
 }
 
 /** One private subagent (`GET /api/subagents`). Not a board task. */

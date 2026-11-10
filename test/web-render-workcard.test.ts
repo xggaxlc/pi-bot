@@ -283,3 +283,86 @@ test('开发者视图才显示任务号（07-web §5：用户视图不出现内�
   const devView = await renderUi(list(entries, { showTools: true }));
   assert.match(devView, /#t1/);
 });
+
+// ─────────────────────────────── f. 「继续」只认 failure_reason（D146）
+
+/** 看板行：只要卡片状态与原因列，其余字段给足 `BoardTask` 形状即可。 */
+const boardTask = (over: Record<string, unknown> = {}): any => ({
+  id: 't1',
+  title: '写周报',
+  spec: '',
+  priority: 'normal',
+  status: 'failed',
+  fromBotId: BOT.id,
+  fromConversationId: 'conv-1',
+  toBotId: PEER.id,
+  conversationId: null,
+  runtimeTaskId: null,
+  depth: 1,
+  progress: '',
+  result: '',
+  error: '',
+  createdAt: T0,
+  updatedAt: T0,
+  completedAt: T0,
+  failureReason: '',
+  resumeRound: 0,
+  ...over,
+});
+
+const workCard = (over: Record<string, unknown> = {}): any => ({
+  taskId: 't1',
+  title: '写周报',
+  direction: 'outbound',
+  peerBotId: PEER.id,
+  status: 'failed',
+  latest: '已达轮次上限（1/1）',
+  stages: [],
+  ...over,
+});
+
+const renderCard = (props: Record<string, unknown>): Promise<string> =>
+  renderUi(h(WorkCard, { card: workCard(), peerBot: PEER, allBots: [BOT, PEER], ...props }));
+
+test('撞轮次上限的失败卡在折叠态给出「继续」，就在「打开详情」旁边', async () => {
+  const html = await renderCard({ task: boardTask({ failureReason: 'turn_limit' }), onContinue: () => {} });
+  assert.equal((html.match(/data-work-continue=/g) ?? []).length, 1, '恰好一个「继续」');
+  assert.match(html, />继续</);
+  assert.match(html, /打开详情/, '和「打开详情」在同一行');
+  assert.equal(html.includes('重试'), false, 'D140：失败卡不放「重试」');
+});
+
+test('其它终态/进行中/分身卡都不渲染「继续」', async () => {
+  const cases: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
+    ['普通失败', { task: boardTask({ failureReason: '' }) }, {}],
+    ['旧行（没有这一列）', { task: boardTask({ failureReason: undefined }) }, {}],
+    ['超时', { task: boardTask({ status: 'timeout', error: '任务执行超时' }) }, { status: 'timeout' }],
+    ['已完成', { task: boardTask({ status: 'completed' }) }, { status: 'completed' }],
+    ['已取消', { task: boardTask({ status: 'cancelled' }) }, { status: 'cancelled' }],
+    ['进行中', { task: boardTask({ status: 'running', failureReason: 'turn_limit' }) }, { status: 'running' }],
+    ['分身卡', { task: boardTask({ failureReason: 'turn_limit' }), card: workCard({ direction: 'subagent' }) }, {}],
+    ['没有回调', { task: boardTask({ failureReason: 'turn_limit' }), onContinue: undefined }, {}],
+  ];
+  for (const [label, props] of cases) {
+    const html = await renderCard(props);
+    assert.equal((html.match(/data-work-continue=/g) ?? []).length, 0, `${label} 不该有「继续」`);
+  }
+});
+
+test('请求在飞时按钮显示「继续中…」，失败原因显示在卡上', async () => {
+  const pending = await renderCard({
+    task: boardTask({ failureReason: 'turn_limit' }),
+    onContinue: () => {},
+    continuePending: true,
+  });
+  assert.match(pending, /继续中…/);
+  assert.match(pending, /disabled/);
+
+  const failed = await renderCard({
+    task: boardTask({ failureReason: 'turn_limit' }),
+    onContinue: () => {},
+    continueError: '任务 #t1 不是轮次上限停住的，不能这样继续。',
+  });
+  assert.match(failed, /role="alert"/);
+  assert.match(failed, /不是轮次上限停住的/);
+});

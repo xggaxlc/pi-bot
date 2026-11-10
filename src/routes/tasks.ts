@@ -77,8 +77,21 @@ export function registerTasks(app: Hono, platform: Platform): void {
     return c.json(result, result.ok ? 200 : 400);
   });
 
-  app.post('/api/tasks/:id/cancel', async (c) => {
-    const body = (await parseJsonBody(c, {})) as { reason?: string };
+  /**
+   * 「继续」：把撞上工具轮次上限的工单从它停下的会话接着跑（D146）。
+   *
+   * body 可空，这个动作不收集新指令（「继续交代」是分身输入框的词）。幂等靠 `continueTask` 里那条同步
+   * `UPDATE`，不靠前端：连点两次只有一次真的开轮，第二次回 `already: true`。
+   */
+  app.post('/api/tasks/:id/continue', async (c) => {
+    const task = platform.db.getTask(c.req.param('id'));
+    if (!task) return c.json({ error: '任务不存在' }, 404);
+    const result = await platform.continueTask({ taskId: task.id, fromBotId: task.fromBotId });
+    // `error` mirrors `message` so the shared `api()` client can surface the reason on a 400 instead of `HTTP 400`.
+    return c.json(result.ok ? result : { ...result, error: result.message }, result.ok ? 200 : 400);
+  });
+
+  app.post('/api/tasks/:id/cancel', async (c) => {    const body = (await parseJsonBody(c, {})) as { reason?: string };
     const task = platform.db.getTask(c.req.param('id'));
     if (!task) return c.json({ error: '任务不存在' }, 404);
     const result = await platform.cancelTask({ taskId: task.id, reason: body.reason ?? '用户取消', fromBotId: task.fromBotId });

@@ -37,10 +37,31 @@ export const WORKER_MESSAGE_PREFIX = 'wmsg:';
 
 /** `assign:<boardTaskId>` — the hand-off submission of a task. */
 export const assignRequestId = (taskId: string): string => `${ASSIGN_PREFIX}${taskId}`;
-/** `report:<boardTaskId>` — the result reply into the delegator's conversation. */
-export const reportRequestId = (taskId: string): string => `${REPORT_PREFIX}${taskId}`;
+/**
+ * Prefix of the hand-off that resumes a work order stopped at its tool-round cap (D146). The suffix is the resume
+ * round, so a second round cannot be answered with the first round's submission (D42).
+ */
+export const TASK_CONTINUE_PREFIX = 'task-continue:';
+/**
+ * `report:<boardTaskId>` — the result reply into the delegator's conversation.
+ *
+ * From resume round 1 on the round joins the id (D146): the first round's key is already in the ledger, so a second
+ * round that reused it would be deduplicated and the delegator would never see the second receipt.
+ */
+export const reportRequestId = (taskId: string, round = 0): string =>
+  round > 0 ? `${REPORT_PREFIX}${taskId}:${round}` : `${REPORT_PREFIX}${taskId}`;
 /** `report-copy:<boardTaskId>` — the symmetric copy of the reply into the executor's dm. */
-export const reportCopyRequestId = (taskId: string): string => `${REPORT_COPY_PREFIX}${taskId}`;
+export const reportCopyRequestId = (taskId: string, round = 0): string =>
+  round > 0 ? `${REPORT_COPY_PREFIX}${taskId}:${round}` : `${REPORT_COPY_PREFIX}${taskId}`;
+/**
+ * `task-continue:<boardTaskId>:<round>` — the `type:'continue'` submission that resumes a task stopped at its
+ * tool-round cap (D146). Round 0 is the first resume, i.e. `resume_round` after the claim increments it.
+ *
+ * Deliberately **not** in `isHandoffRequest()`: a continue is not a spec hand-off, so an interrupt must not put it
+ * back and `WorkService.markInterrupted` must not close the row over it.
+ */
+export const taskContinueRequestId = (taskId: string, round: number): string =>
+  `${TASK_CONTINUE_PREFIX}${taskId}:${round}`;
 /**
  * How many times one task may move its work into the background (D54). It is also the number of round spec ids that
  * can exist per (task, worker conversation), which is what makes an audit of a task's rounds bounded (D112).

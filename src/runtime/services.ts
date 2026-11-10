@@ -72,6 +72,18 @@ export interface PluginServices {
     mode: 'steer' | 'followUp' | 'interrupt';
     fromBotId: string;
   }): Promise<{ ok: boolean; message: string }>;
+  /**
+   * Resume a work order that stopped at its tool-round cap, in the same session (D146).
+   *
+   * The one continuation path: `message_task` on such a row calls it, and so does `POST /api/tasks/:id/continue`.
+   * `already: true` means the row was already `running` — a second click of the same button opens no second round.
+   */
+  continueTask(input: { taskId: string; fromBotId?: string }): Promise<{
+    ok: boolean;
+    message: string;
+    already?: boolean;
+    round?: number;
+  }>;
   cancelTask(input: { taskId: string; reason: string; fromBotId: string }): Promise<{ ok: boolean; message: string }>;
   getTask(taskId: string): BoardTask | undefined;
   listTasks(filter: { botId?: string; status?: TaskStatus | TaskStatus[] }): BoardTask[];
@@ -83,7 +95,21 @@ export interface PluginServices {
    * `conversationId` is the executor's dm. `taskConversationId` is the work-order session `open` just created (D131).
    */
   markTaskRunning(taskId: string, input: { conversationId: string; taskConversationId?: string }): void;
-  markTaskSettled(taskId: string, input: { status: TaskStatus; answer: string; runtimeTaskId: string; error?: string }): void;
+  markTaskSettled(
+    taskId: string,
+    input: {
+      status: TaskStatus;
+      answer: string;
+      runtimeTaskId: string;
+      error?: string;
+      /** `'turn_limit'` is the only named reason stored (D146); the other branches leave the column empty. */
+      failureReason?: string;
+      /** Tool rounds the run took, from `settled.detail` (`"3 turns"`). */
+      turns?: number;
+      /** The conversation's `pi.agent.maxTurns` — the denominator of the round-cap copy. */
+      maxTurns?: number;
+    },
+  ): void;
   markTaskCancelled(taskId: string): void;
   markTaskFailed(taskId: string, phase: 'open' | 'run' | 'drain', error: unknown): void;
 
@@ -174,6 +200,12 @@ export interface PluginServices {
    * line of any bot; a bot under its own line declines so the others are not pulled along.
    */
   allowThresholdCompaction(conversationId: string): Promise<boolean>;
+  /**
+   * The conversation's own tool-round cap (`pi.agent.maxTurns`), which is what the harness compares
+   * `pi.live.run.turns` against. Read when a run settles, so the round-cap copy quotes the cap the run actually hit
+   * rather than today's settings. Optional: a unit-test stub without it writes the copy's denominator-free form.
+   */
+  maxTurnsOf?(conversationId: string): Promise<number | undefined>;
   /** One bot's memory plugin config (limits / injection / autoReview / reviewModel). */
   memoryConfig(bot: BotConfig): MemoryConfig;
   /**
