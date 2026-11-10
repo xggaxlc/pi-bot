@@ -79,8 +79,14 @@ export function createMemoryPlugin(services: PluginServices) {
             ? await services.lastUserMessage(conversationKey(api.conversationId))
             : undefined,
       });
+      // A frozen snapshot only changes at the next freeze (reset / compaction / dispatch). Saying so is the difference
+      // between the model trusting its own write and re-reading memory to “check it stuck” (M-e).
+      const frozenNote =
+        result.ok && action !== 'view' && services.memoryConfig(bot).injection === 'frozen'
+          ? '\n\n本会话提示词要到下次重置或压缩才更新。'
+          : '';
       return {
-        output: [{ type: 'text' as const, text: `${result.ok ? '' : '✗ '}${result.message}\n\n${renderUsage(result.view)}` }],
+        output: [{ type: 'text' as const, text: `${result.ok ? '' : '✗ '}${result.message}\n\n${renderUsage(result.view)}${frozenNote}` }],
         isError: !result.ok,
         details: { scope, used: result.view.used, limit: result.view.limit },
       };
@@ -252,6 +258,13 @@ export function createMemoryPlugin(services: PluginServices) {
       if (compaction.reason === 'threshold') {
         const allow = await services.allowThresholdCompaction(conversationKey(api.conversationId));
         if (!allow) return { decline: true };
+      }
+      // M-e: distil **before** the re-freeze, while the transcript that is about to be compacted still exists. The
+      // task is enqueued (background); a failure there must never break a compaction.
+      try {
+        await services.enqueueDmDistill?.(conversationKey(api.conversationId), 'compact');
+      } catch {
+        // Ignored on purpose: same rule as the refresh below.
       }
       try {
         await services.refreshThreadMemory(conversationKey(api.conversationId));

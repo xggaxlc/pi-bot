@@ -33,7 +33,7 @@ import { skillIndexCache } from '../domain/skills-cache.js';
 import { loadCompactionSettings, reserveFromTrigger, saveCompactionSettings } from '../domain/compaction.js';
 import type { CompactionPolicy } from '../domain/compaction.js';
 import { getSpec, triggerTokensForModel, writeBotOverrides, writeGlobalSettings, writeModelCompaction } from '../domain/settings.js';
-import { savePluginsFile } from '../domain/plugins.js';
+import { savePluginsFile, resolvePluginIds } from '../domain/plugins.js';
 import type { PluginsFile } from '../domain/plugins.js';
 import { saveSecurityPolicy } from '../domain/security.js';
 import type { SecurityPolicy } from '../domain/security.js';
@@ -51,7 +51,7 @@ import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
 import { closeAllMcpClients, initMcp } from '../plugins/mcp.js';
 import { MemoryStore } from '../memory/store.js';
 import { resolveMemoryConfig } from '../memory/config.js';
-import { createMemoryDistillTask, distillStateKey } from '../memory/distill.js';
+import { createDmDistillTask, createMemoryDistillTask, dmDistillStateKey, distillStateKey } from '../memory/distill.js';
 import { CHUNKS_PER_CONVERSATION, MemoryDb } from '../memory/db.js';
 import {
   appendJournalLine,
@@ -289,6 +289,7 @@ export class Platform {
   private assignmentResumeTask!: ReturnType<typeof createAssignmentResumeTask>;
   private subagentTask!: ReturnType<typeof createSubagentTask>;
   private memoryDistillTask!: ReturnType<typeof createMemoryDistillTask>;
+  private dmDistillTask!: ReturnType<typeof createDmDistillTask>;
   private storage!: Awaited<ReturnType<typeof openNodeSqliteStorage>>;
   /** Pid file guarding `runtime.db` against a second owner still draining a shutdown (see `runtime-lock.ts`). */
   private runtimeLock?: RuntimeLock;
@@ -529,10 +530,18 @@ export class Platform {
       models: this.models,
       harness: () => this.harness,
     });
+    this.dmDistillTask = createDmDistillTask({
+      db: this.db,
+      store: this.store,
+      memory: this.memory,
+      memoryDb: this.memoryDb,
+      models: this.models,
+      harness: () => this.harness,
+    });
     // SAFETY: an extension with only `tasks` is a valid Extension; the cast only satisfies the tool generic.
     const assignmentExtension = {
       name: 'assignments',
-      tasks: [this.assignmentTask, this.assignmentResumeTask, this.subagentTask, this.memoryDistillTask, this.scheduler.runTask],
+      tasks: [this.assignmentTask, this.assignmentResumeTask, this.subagentTask, this.memoryDistillTask, this.dmDistillTask, this.scheduler.runTask],
     } as unknown as Extension;
     this.registry.install(assignmentExtension);
 
@@ -768,6 +777,7 @@ export class Platform {
         platform.harness.conversation(conversationIdOf(conversationId), ctx),
       createTaskWorkerConversation: (input) => platform.createTaskWorkerConversation(input),
       scheduleTaskMemoryDistill: (taskId) => platform.scheduleTaskMemoryDistill(taskId),
+      enqueueDmDistill: (conversationId, reason) => platform.enqueueDmDistill(conversationId, reason),
       appendJournal: (input) => platform.appendJournal(input),
       listScheduledTasks: (botId) => platform.listScheduledTasks(botId),
       listScheduledTaskRuns: (scheduleId, limit) => platform.listScheduledTaskRuns(scheduleId, limit),
@@ -833,6 +843,41 @@ export class Platform {
     const written = appendJournalLine({ botId: input.botId, text: input.text, src: input.src });
     if (written && input.onceKey) this.memoryDb.setState(input.onceKey, JSON.stringify({ at: Date.now() }));
     return written;
+  }
+
+  /**
+   * Enqueue DM distillation (`app.memory.distill-dm`) for a dm that is about to be compacted or reset (M-e).
+   *
+   * Enqueued **before** the re-freeze; the task is `background: true`, so its writes may land just after this snapshot —
+   * that is the same timing the work-order distillation has, and it is why the task never calls `refreshMemory`.
+   * Only the Bot's own dm, only when the memory plugin and its `autoReview` allow it, and only once per head entry.
+   * A failure here is logged and never blocks the compaction or reset that asked for it.
+   */
+  async enqueueDmDistill(conversationId: string, reason: 'compact' | 'reset'): Promise<void> {
+    try {
+      const thread = await this.harness.snapshot(AppThread, conversationIdOf(conversationId), ctx);
+      if (!thread || thread.kind !== 'dm') return;
+      const bot = this.store.getBot(thread.botId);
+      if (!bot) return;
+      if (!resolvePluginIds({ bot, known: PLUGIN_META }).includes('memory')) return;
+      const config = resolveMemoryConfig(bot);
+      if (config.autoReview !== 'review' && config.autoReview !== 'both') return;
+      const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
+      if (!conversation) return;
+      const newest = await conversation.entries({ order: 'descending' }, 1, undefined, ctx);
+      const headEntryId = newest.items[0] ? String(newest.items[0].id) : '';
+      if (!headEntryId) return;
+      if (this.memoryDb.state(dmDistillStateKey(conversationId, headEntryId))) return;
+      await this.harness.commit(async (tx) => {
+        await tx.createTask(
+          this.dmDistillTask,
+          { conversationId, reason, headEntryId },
+          { ownership: { kind: 'conversation' }, conversationId: conversationIdOf(conversationId), background: true },
+        );
+      }, ctx);
+    } catch (error) {
+      log.warn(`enqueueing dm distillation for ${conversationId} failed`, error);
+    }
   }
 
   async whoIs(conversationId: string): Promise<{ bot: BotConfig; thread: ThreadDoc | undefined }> {
@@ -992,6 +1037,8 @@ export class Platform {
    * of the moments where the prompt changes anyway (design §4.1) — so refreshing costs no cache hit.
    */
   async resetThread(conversationId: string, handoff?: string): Promise<void> {
+    // M-e: while the transcript still exists, distil what this dm is worth keeping (enqueued, not awaited).
+    await this.enqueueDmDistill(conversationId, 'reset');
     await this.threads.refreshMemory(conversationId);
     const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
     if (!conversation) throw new Error(`会话不存在: ${conversationId}`);

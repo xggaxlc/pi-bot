@@ -253,6 +253,11 @@ export interface PluginServices {
    * `onceKey` makes it idempotent through `index_state`, so a task/subagent replay writes one line, not two.
    */
   appendJournal?(input: { botId: string; text: string; src: string; onceKey?: string }): boolean;
+  /**
+   * Enqueue DM distillation before a re-freeze (M-e): the compaction hook and the reset path call this, then refresh.
+   * Optional so unit-test stubs need not implement it.
+   */
+  enqueueDmDistill?(conversationId: string, reason: 'compact' | 'reset'): Promise<void>;
 
   // --------------------------------------------------------- scheduled tasks
   listScheduledTasks(botId: string): ScheduledTask[];

@@ -61,6 +61,11 @@ export interface MemoryActor {
    * the entry earns a `pin`: the user asked to remember it. Absent for every background writer.
    */
   userText?: string;
+  /**
+   * The caller already decided this write must be pinned (the dm path verifies the user's words itself, M-e). Only
+   * `apply` reads it; nothing else can set it.
+   */
+  pin?: boolean;
 }
 
 export interface MemoryResult {
@@ -252,7 +257,7 @@ export class MemoryStore {
           view: current,
         };
       }
-      entries.push(composeEntry(next, metaForWrite({ source: actor.source, userText: actor.userText })));
+      entries.push(composeEntry(next, metaForWrite({ source: actor.source, userText: actor.userText, pin: actor.pin })));
     } else if (op.action === 'replace') {
       const next = sanitizeEntryContent(content);
       if (!next) return { ok: false, message: '内容为空', view: current };
@@ -580,8 +585,14 @@ function sanitizeEntryContent(text: string): string {
 }
 
 /** Today's metadata for one write: `m` is the UTC day, `src` who wrote it, `pin` the "do not touch" flag (M-c). */
-function metaForWrite(input: { source: MemoryActor['source']; userText?: string; existing?: EntryMeta }): EntryMeta {
-  const asked = input.source === 'ui' || (input.source === 'tool' && PIN_REQUEST.test(input.userText ?? ''));
+function metaForWrite(input: {
+  source: MemoryActor['source'];
+  userText?: string;
+  pin?: boolean;
+  existing?: EntryMeta;
+}): EntryMeta {
+  const asked =
+    input.pin === true || input.source === 'ui' || (input.source === 'tool' && PIN_REQUEST.test(input.userText ?? ''));
   return { m: utcDay(), src: input.source, pin: asked || input.existing?.pin === true };
 }
 

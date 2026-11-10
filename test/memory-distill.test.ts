@@ -39,6 +39,9 @@ type ScriptedTurn =
 const distillRequests: ChatRequestPayload[] = [];
 const agentTurnsQueue: ScriptedTurn[] = [];
 const distillQueue: string[] = [];
+/** M-e: the dm distiller is a different prompt, so it gets its own queue instead of sharing `distillQueue`. */
+const dmDistillRequests: ChatRequestPayload[] = [];
+const dmDistillQueue: string[] = [];
 
 function textOfPayloadContent(content: unknown): string {
   if (typeof content === 'string') return content;
@@ -53,6 +56,11 @@ function textOfPayloadContent(content: unknown): string {
 function isDistillRequest(payload: ChatRequestPayload): boolean {
   const first = payload.messages?.[0];
   return first?.role === 'system' && textOfPayloadContent(first.content).includes('工作记忆提炼器');
+}
+
+function isDmDistillRequest(payload: ChatRequestPayload): boolean {
+  const first = payload.messages?.[0];
+  return first?.role === 'system' && textOfPayloadContent(first.content).includes('会话记忆提炼器');
 }
 
 function isDelegatorReceiptTurn(payload: ChatRequestPayload): boolean {
@@ -141,6 +149,12 @@ const provider = http.createServer((req, res) => {
   req.on('end', () => {
     const raw = Buffer.concat(chunks).toString('utf8');
     const payload = (raw ? JSON.parse(raw) : {}) as ChatRequestPayload;
+
+    if (isDmDistillRequest(payload)) {
+      dmDistillRequests.push(payload);
+      writeSseText(res, dmDistillQueue.shift() ?? '{"journal":"","profile":{"action":"none"}}');
+      return;
+    }
 
     if (isDistillRequest(payload)) {
       distillRequests.push(payload);
@@ -651,4 +665,73 @@ test('respects autoReview=off and skips failed tasks without calling the review 
   await sleep(60);
   assert.equal(platform.memoryDb.state(distillStateKey(failedAssigned.task!.id)), undefined);
   assert.equal(distillRequests.length, beforeDistillCalls);
+});
+
+/**
+ * M-e (02-spec-memory §5): a dm's compaction/reset distils it **before** the re-freeze. Default sink is the journal;
+ * the Bot's own L1 only moves when the user asked for it (and then the entry is pinned) or when merging an unpinned
+ * entry. A dm window without a single user message costs no model call.
+ */
+const appendDmTurn = async (conversationId: string, role: 'user' | 'assistant', text: string) => {
+  await platform.harnessInstance.commit(async (tx) => {
+    await tx.appendEntry(conversationIdOf(conversationId), {
+      kind: role === 'user' ? 'pi.user' : 'pi.assistant',
+      model: [{ role, content: [{ type: 'text', text }] }],
+      data: { text, author: role },
+    } as never);
+  }, ctx);
+};
+
+const waitFor = async (label: string, check: () => boolean): Promise<void> => {
+  for (let i = 0; i < 200; i += 1) {
+    if (check()) return;
+    await sleep(30);
+  }
+  throw new Error(`timed out waiting for ${label}`);
+};
+
+test('M-e: resetting a dm distils it first — the journal gets a line and a user-asked fact lands pinned', async () => {
+  const { journalFile } = await import('../src/memory/journal.js');
+  const dmBot = platform.store.createBot({ name: 'DmDistillBot', model: fakeModel });
+  const dm = String((await platform.ensureDmThread(dmBot.id)).id);
+  await appendDmTurn(dm, 'user', '记住：以后汇报先给结论，再给依据。');
+  await appendDmTurn(dm, 'assistant', '好的，以后都先给结论。');
+
+  dmDistillQueue.push(
+    JSON.stringify({
+      journal: '用户要求汇报先给结论再给依据。',
+      profile: { action: 'add', content: '汇报先给结论，再给依据。' },
+    }),
+  );
+  const journalFileForBot = journalFile(dmBot.id);
+  await platform.resetThread(dm);
+  await waitFor('the dm journal line', () => fs.existsSync(journalFileForBot));
+  await waitFor('the pinned entry', () => platform.memory.read('bot', dmBot).entries.length === 1);
+
+  const journalText = fs.readFileSync(journalFileForBot, 'utf-8');
+  assert.match(journalText, /用户要求汇报先给结论再给依据。 <!-- m:.* src:dm -->/);
+
+  const { entryMeta, splitEntries } = await import('../src/memory/store.js');
+  const [entry] = splitEntries(platform.memory.read('bot', dmBot).text);
+  assert.equal(entryMeta(entry!)?.pin, true, '「记住」 is what lets the dm path add a pinned entry');
+  assert.equal(entryMeta(entry!)?.src, 'dm');
+  assert.equal(dmDistillRequests.length, 1, 'exactly one model call for this head');
+
+  // Same head again: the state key short-circuits, no second call, no second journal line.
+  await platform.resetThread(dm);
+  await sleep(120);
+  assert.equal(dmDistillRequests.length, 1);
+  assert.equal(fs.readFileSync(journalFileForBot, 'utf-8'), journalText);
+});
+
+test('M-e: a dm window with no user message records the state and calls no model', async () => {
+  const dmBot = platform.store.createBot({ name: 'NoUserDmBot', model: fakeModel });
+  const dm = String((await platform.ensureDmThread(dmBot.id)).id);
+  await appendDmTurn(dm, 'assistant', '这是一条没有用户参与的助手输出。');
+
+  const before = dmDistillRequests.length;
+  await platform.resetThread(dm);
+  await sleep(150);
+  assert.equal(dmDistillRequests.length, before, 'no user words, no distillation call');
+  assert.equal(platform.memory.read('bot', dmBot).entries.length, 0, 'and the profile is untouched');
 });
