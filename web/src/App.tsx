@@ -109,6 +109,14 @@ const UNREAD_POLL_MS = 15_000;
 /** SSE 的 `task` / `global` 事件后补拉未读的去抖延迟（一次操作常连着几条事件）。 */
 const UNREAD_SSE_DEBOUNCE_MS = 800;
 
+/**
+ * 发送失败时按服务端错误码给文案（G-14，D152）。码在后端定，文案在前端定：一句中文 + 下一步做什么。
+ * 没有码的错误还是「发送失败」+ 后端原文，不会被吞。
+ */
+const SEND_ERROR_MESSAGES: Record<string, string> = {
+  no_model: '还没有可用的模型。请先在「设置 → 模型厂商」里添加一个，再发消息。',
+};
+
 export default function App() {
   const [bots, setBots] = useState<BotConfig[]>([]);
   const [groups, setGroups] = useState<BotGroup[]>([]);
@@ -593,7 +601,9 @@ export default function App() {
       }
       // 发送本身不再重拉看板/审批：这一轮里新建或推进的任务都由 `task` 事件按 payload 合并进来（W-d）。
     } catch (err: any) {
-      alert(`发送失败: ${err.message || err}`);
+      // 服务端结构化错误码 → 能照做的文案（G-14，D152）。没有码就还是原来的「发送失败」+ 后端原文。
+      const code = typeof err?.code === 'string' ? err.code : '';
+      alert(SEND_ERROR_MESSAGES[code] ?? `发送失败: ${err.message || err}`);
       setEntries((prev) => prev.filter((item) => {
         const drop = item.id.startsWith('temp-') && normalizeForCompare(item.text) === normalizeForCompare(shown);
         if (drop) releaseTempMedia(item);
@@ -1101,6 +1111,11 @@ export default function App() {
           onCancelQueue={handleCancelQueue}
           onEditQueue={handleEditQueue}
           onDecideApproval={handleDecideApproval}
+          onOpenProviders={() => {
+            // 引导卡「去设置」（G-14）：直接落在「模型厂商」页，而不是让用户自己找。
+            setSettingsTab('providers');
+            setSettingsOpen(true);
+          }}
           topicsPanel={{
             topics,
             truncated: topicsTruncated,

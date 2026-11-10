@@ -14,6 +14,22 @@ import { createLogger } from '../log.js';
 const log = createLogger('models');
 
 /**
+ * 没有任何厂商可用时 `sendUserMessage` 抛这个（G-14，D152）。
+ *
+ * 一个类型而不是一句话：路由要把开 `code: 'no_model'` 给前端，前端按码显示引导文案。文案同时留在后端，
+ * 所以 CLI / 脚本 / 未来的 caller 拿到的也是同一个句子，不需要各自抄一份。
+ */
+export const NO_MODEL_MESSAGE = '还没有可用的模型。请先在设置里添加模型厂商。';
+
+export class NoModelConfiguredError extends Error {
+  readonly code = 'no_model';
+  constructor() {
+    super(NO_MODEL_MESSAGE);
+    this.name = 'NoModelConfiguredError';
+  }
+}
+
+/**
  * Model catalog. `ModelRuntime` implements pi-ai's `Models`, so it plugs straight into the Harness,
  * and it reads the same `~/.pi/agent/models.json` the Pi CLI uses. No provider heuristics: a bot's
  * model comes from `bot.yaml`, and `defaultModelRef()` only picks a fallback when a bot has none.
@@ -60,23 +76,35 @@ export class ModelManager {
   }
 
   /**
-   * Chat models the user actually configured in `~/.pi/agent/models.json`.
-   * The built-in catalog (Claude, Gemini, GPT, …) stays available to the runtime for resolution,
-   * but the picker only lists providers declared in that file.
+   * Chat models the user actually configured in `models.json`.
+   *
+   * The built-in catalog (Claude, Gemini, GPT, …) stays available to `resolve()` only, never to the picker:
+   * listing 1592 models a user never configured is what made a fresh install choose `amazon-bedrock` and answer
+   * every message with an English provider error (G-14, D152). No `models.json`, or a `providers` object with no
+   * keys, means **nothing is configured**, so the list is empty and the UI shows the guide card instead of a
+   * picker. A file we cannot *read* is different: we fall back to the full catalog rather than pretend the user
+   * configured nothing when the truth is that we could not tell.
    */
   list(): ModelInfo[] {
     if (!this.runtime) return [];
     const allowed = this.configuredProviderIds();
     const chat = this.runtime.getModels();
-    const source = allowed ? chat.filter((model) => allowed.has(model.provider)) : chat;
-    return (source.length > 0 ? source : chat).map((model) => ({
+    if (allowed === null) {
+      return chat.map((model) => this.toInfo(model));
+    }
+    if (allowed.size === 0) return [];
+    return chat.filter((model) => allowed.has(model.provider)).map((model) => this.toInfo(model));
+  }
+
+  private toInfo(model: Model<Api>): ModelInfo {
+    return {
       id: model.id,
       name: model.name ?? model.id,
       provider: model.provider,
       reasoning: 'reasoning' in model ? Boolean(model.reasoning) : false,
       contextWindow: 'contextWindow' in model ? Number(model.contextWindow) : undefined,
       thinkingLevels: this.resolveThinkingLevels(model),
-    }));
+    };
   }
 
   /**
@@ -218,14 +246,20 @@ export class ModelManager {
     );
   }
 
-  /** Provider ids declared in models.json. `null` when that file is absent: the caller shows the full chat catalog. */
+  /**
+   * Provider ids declared in `models.json`.
+   *
+   * `null` ("cannot tell") is reserved for a file we failed to parse. A **missing** file and a `providers` object
+   * with no keys both mean "nothing configured" and return an empty set — that distinction is the whole point of
+   * G-14: before D152 both cases fell through to the full built-in catalog, which is how a fresh install ended up
+   * calling a provider the user never configured.
+   */
   private configuredProviderIds(): Set<string> | null {
     const modelsPath = resolveModelsJsonPath();
-    if (!fs.existsSync(modelsPath)) return null;
+    if (!fs.existsSync(modelsPath)) return new Set();
     try {
       const raw = JSON.parse(fs.readFileSync(modelsPath, 'utf8')) as { providers?: Record<string, unknown> };
-      const ids = Object.keys(raw.providers ?? {});
-      return ids.length > 0 ? new Set(ids) : null;
+      return new Set(Object.keys(raw.providers ?? {}));
     } catch (error) {
       log.warn('could not read models.json providers', error);
       return null;
@@ -249,9 +283,13 @@ export class ModelManager {
   private warnedModelDefault: string | undefined;
 
   /**
-   * The model a conversation with no model of its own gets: the `model.default` setting, then `PI_BOT_MODEL`,
-   * then a fast remote model. Read from `settings.yaml` on every call (a small synchronous yaml read): a saved
-   * change must apply to the next conversation without a restart, so there is no cache to invalidate.
+   * The model a conversation with no model of its own gets: the `model.default` setting, then `PI_BOT_MODEL`, then
+   * one of the **configured** models. Read from `settings.yaml` on every call (a small synchronous yaml read): a
+   * saved change must apply to the next conversation without a restart, so there is no cache to invalidate.
+   *
+   * No built-in fallback (G-14, D152): if nothing is configured and nothing resolves, this returns `undefined` and
+   * `sendUserMessage` refuses with `NoModelConfiguredError`. Inventing a catalog entry here is what turned
+   * "no provider configured" into a paid call to an unrelated provider plus an English error card.
    */
   defaultModelRef(): ModelRef | undefined {
     const configured = String(readGlobalSettings()['model.default'] ?? '').trim();
@@ -270,6 +308,7 @@ export class ModelManager {
       const resolved = this.resolve({ provider, modelId: rest.join('/') });
       if (resolved) return resolved;
     }
+    // `list()` is configured models only, so this preference chain can never reach into the built-in catalog.
     const all = this.list();
     const preferred =
       all.find((model) => model.provider === 'magpie' && /glm-5\.3/i.test(model.id)) ??
