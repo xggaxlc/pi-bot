@@ -1,0 +1,478 @@
+/**
+ * 步骤 5 对账（C1-f 后段）：`work_items` 对旧三表 / `work_ledger_meta` 的九项核对。
+ *
+ * 规格：`docs/refactor/01-spec-workitems-migration.md` §3 步骤 5。这一层**只读、不写**：
+ * `--verify-only` 直接用它；`--apply` 把它挂在写层的提交前钩子上（不符就整次 ROLLBACK）；
+ * `--cleanup` 把它当前置（规格步骤 7 的「步骤 5 再通过」）。
+ *
+ * 中止级（`problems`，调用方给退出码 4 / 6）：行数、id 双向集合、status 分布、父链悬空 / 环、
+ * `continue_of` 悬空、映射之后仍重复的执行会话、源行 `task_conversation_id = conversation_id`
+ * 却留了执行会话、缺 `work_items` / 缺 `work_ledger_meta`。
+ *
+ * 只进报告（`report`，不中止）：`depth` 与父链条数不一致（源行 `depth>1` 的父常常已经不在了）、
+ * `schedule_id` 悬空（计划可删，运行历史还在）、`approvals.task_id` / `audit.task_id` 指向没人认识的行。
+ *
+ * 清理之后（`phase='cleaned'`，三张旧表已 DROP）能查的只有新表：行数改与 `work_ledger_meta` 的三个指纹比，
+ * id 集合与 status 分布无从对比，写进 `notes` —— 既不当成通过，也不当成失败。
+ */
+import type { DatabaseSync } from 'node:sqlite';
+
+/** 每张表进报告的 id 上限；按 `created_at` 取头尾（规格步骤 5「抽样只进报告」）。 */
+export const VERIFY_SAMPLE_LIMIT = 20;
+
+export type VerifyProblemCode =
+  | 'no-work-items-table'
+  | 'no-meta'
+  | 'row-count'
+  | 'id-set'
+  | 'status-count'
+  | 'dangling-parent'
+  | 'parent-cycle'
+  | 'dangling-continue-of'
+  | 'duplicate-session'
+  | 'dm-session-not-null';
+
+export interface VerifyProblem {
+  code: VerifyProblemCode;
+  /** 人读的一句话：哪一项、差在哪。 */
+  message: string;
+  /** 涉及的 id；能列尽列，长清单由调用方截断。 */
+  ids: string[];
+}
+
+/** 三张源表的行数指纹。`work_ledger_meta` 存的也是这三个数。 */
+export interface VerifySourceCounts {
+  tasks: number;
+  subagents: number;
+  runs: number;
+}
+
+export interface VerifyDepthMismatch {
+  id: string;
+  /** 源表 `tasks.depth`。 */
+  sourceDepth: number;
+  /** `parent_work_id` 边数 + 1；父为 NULL 时是 1。 */
+  chainDepth: number;
+}
+
+export interface VerifyResult {
+  ok: boolean;
+  problems: VerifyProblem[];
+  /** `work_ledger_meta.phase`；`null` = 没有该表或没有 `id = 1` 行。 */
+  phase: 'backfilled' | 'cleaned' | null;
+  counts: {
+    /** 源表还在时是实测行数；已清理（表不在）为 `null`。 */
+    source: VerifySourceCounts | null;
+    meta: VerifySourceCounts | null;
+    /** `work_items` 按 `kind` 的行数。 */
+    workItems: Record<string, number>;
+  };
+  statusCounts: {
+    /** 源表还在时按 `kind` 分组（`assignment` / `subagent` / `routine_run`）。 */
+    source: Record<string, Record<string, number>> | null;
+    workItems: Record<string, Record<string, number>>;
+  };
+  report: {
+    depth: VerifyDepthMismatch[];
+    danglingScheduleId: { id: string; scheduleId: string }[];
+    danglingTaskRefs: { table: 'approvals' | 'audit'; id: string; taskId: string }[];
+    /** 每张表最多 {@link VERIFY_SAMPLE_LIMIT} 个 id，按 `created_at` 头尾各一半。 */
+    samples: { table: string; ids: string[] }[];
+    /** 跳过了哪几项、为什么（源表已清理等）。 */
+    notes: string[];
+  };
+}
+
+/** 对账用的错误：写层/CLI 的提交前钩子用它把「不符」和「写失败」分开。 */
+export class WorkItemsVerifyError extends Error {
+  readonly problems: readonly VerifyProblem[];
+
+  constructor(problems: readonly VerifyProblem[]) {
+    super(`步骤 5 对账不符（${problems.length} 项）：${problems.map((item) => item.message).join('；')}`);
+    this.name = 'WorkItemsVerifyError';
+    this.problems = problems;
+  }
+}
+
+/** `SELECT id, status, … FROM <table>` 的最通用形状：三张源表都只用到 `id` / `status`。 */
+interface SourceRow {
+  id: string;
+  status: string;
+  depth?: number | null;
+  createdAt?: number | null;
+}
+
+interface WorkItemRow {
+  id: string;
+  kind: string;
+  status: string;
+  parentWorkId: string | null;
+  scheduleId: string | null;
+  continueOf: string | null;
+  sessionConversationId: string | null;
+}
+
+function tableExists(db: DatabaseSync, name: string): boolean {
+  return db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) != null;
+}
+
+function textOrNull(value: unknown): string | null {
+  return value === null || value === undefined ? null : String(value);
+}
+
+/** 源表不在（老库没跑过 C1-e、或已被 `--cleanup` 删掉）就是 `null`，不当成空表。 */
+function readSource(db: DatabaseSync, table: string, extra = ''): SourceRow[] | null {
+  if (!tableExists(db, table)) return null;
+  const rows = db
+    .prepare(`SELECT id, status${extra} FROM ${table}`)
+    .all() as unknown as Record<string, unknown>[];
+  return rows.map((row) => ({
+    id: String(row.id),
+    status: String(row.status),
+    depth: row.depth === undefined ? undefined : Number(row.depth),
+    createdAt: row.created_at === undefined ? undefined : Number(row.created_at),
+  }));
+}
+
+function bump(map: Record<string, number>, key: string): void {
+  map[key] = (map[key] ?? 0) + 1;
+}
+
+function statusCountsOf(rows: readonly SourceRow[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const row of rows) bump(counts, row.status);
+  return counts;
+}
+
+/** 头尾各一半；源行少于上限就全给。`sort` 只为了报告稳定。 */
+function sampleOf(rows: readonly SourceRow[]): string[] {
+  const sorted = [...rows].sort((left, right) => (left.createdAt ?? 0) - (right.createdAt ?? 0) || left.id.localeCompare(right.id));
+  if (sorted.length <= VERIFY_SAMPLE_LIMIT) return sorted.map((row) => row.id);
+  const head = Math.ceil(VERIFY_SAMPLE_LIMIT / 2);
+  const tail = VERIFY_SAMPLE_LIMIT - head;
+  return [...sorted.slice(0, head), ...sorted.slice(-tail)].map((row) => row.id);
+}
+
+/**
+ * 步骤 5 的九项核对。只读：连接可以来自 `openDb(botDb, { readOnly: true })`。
+ *
+ * 调用方不用自己判 `ok` 之外的细节——`problems` 非空就是「对账不符」，`report` 里是可以带着往前走的清单。
+ */
+export function verifyWorkItems(db: DatabaseSync): VerifyResult {
+  const problems: VerifyProblem[] = [];
+  const notes: string[] = [];
+  const report: VerifyResult['report'] = {
+    depth: [],
+    danglingScheduleId: [],
+    danglingTaskRefs: [],
+    samples: [],
+    notes,
+  };
+  const empty: VerifyResult = {
+    ok: false,
+    problems,
+    phase: null,
+    counts: { source: null, meta: null, workItems: {} },
+    statusCounts: { source: null, workItems: {} },
+    report,
+  };
+
+  if (!tableExists(db, 'work_items')) {
+    problems.push({
+      code: 'no-work-items-table',
+      message: 'work_items 不存在：还没跑 --apply（或已被回滚），没有可对账的目标',
+      ids: [],
+    });
+    return empty;
+  }
+
+  const meta =
+    (tableExists(db, 'work_ledger_meta')
+      ? (db
+          .prepare('SELECT phase, tasks_n, subagent_n, routine_n FROM work_ledger_meta WHERE id = 1')
+          .get() as unknown as Record<string, unknown> | undefined)
+      : undefined) ?? null;
+  const phase: VerifyResult['phase'] =
+    meta == null ? null : meta.phase === 'cleaned' ? 'cleaned' : 'backfilled';
+  if (meta == null) {
+    problems.push({
+      code: 'no-meta',
+      message: 'work_ledger_meta 没有 id = 1 的行：半截迁移，对账无从建立',
+      ids: [],
+    });
+  }
+  const metaCounts: VerifySourceCounts | null =
+    meta == null
+      ? null
+      : {
+          tasks: Number(meta.tasks_n),
+          subagents: Number(meta.subagent_n),
+          runs: Number(meta.routine_n),
+        };
+
+  // ---- 新表：一次读全（本表是「一切以它为准」的那一侧，不再逐项查 SQL）
+  const itemRows = db
+    .prepare(
+      `SELECT id, kind, status, parent_work_id AS parent, schedule_id AS schedule,
+              continue_of AS continueOf, session_conversation_id AS session
+         FROM work_items`,
+    )
+    .all() as unknown as Record<string, unknown>[];
+  const items: WorkItemRow[] = itemRows.map((row) => ({
+    id: String(row.id),
+    kind: String(row.kind),
+    status: String(row.status),
+    parentWorkId: textOrNull(row.parent),
+    scheduleId: textOrNull(row.schedule),
+    continueOf: textOrNull(row.continueOf),
+    sessionConversationId: textOrNull(row.session),
+  }));
+  const itemById = new Map(items.map((item) => [item.id, item]));
+  const ids = new Set(itemById.keys());
+
+  const byKind: Record<string, number> = {};
+  const workStatus: Record<string, Record<string, number>> = {};
+  for (const item of items) {
+    bump(byKind, item.kind);
+    const bucket = workStatus[item.kind] ?? (workStatus[item.kind] = {});
+    bump(bucket, item.status);
+  }
+
+  // ---- 源表：不在就是已清理（不是空表）
+  const tasks = readSource(db, 'tasks', ', depth, created_at');
+  const subagents = readSource(db, 'subagent_runs', ', created_at');
+  const runs = readSource(db, 'scheduled_task_runs', ', started_at AS created_at');
+  const source: VerifySourceCounts | null =
+    tasks && subagents && runs
+      ? { tasks: tasks.length, subagents: subagents.length, runs: runs.length }
+      : null;
+
+  const sources = [
+    { kind: 'assignment', table: 'tasks', rows: tasks, metaCount: metaCounts?.tasks },
+    { kind: 'subagent', table: 'subagent_runs', rows: subagents, metaCount: metaCounts?.subagents },
+    { kind: 'routine_run', table: 'scheduled_task_runs', rows: runs, metaCount: metaCounts?.runs },
+  ] as const;
+
+  // ---- 1 / 2 / 3：行数、id 双向 EXCEPT、status 分布
+  for (const source_ of sources) {
+    if (source_.rows == null) {
+      if (source_.metaCount != null && (byKind[source_.kind] ?? 0) !== source_.metaCount) {
+        problems.push({
+          code: 'row-count',
+          message: `${source_.table} 已清理：kind=${source_.kind} 有 ${byKind[source_.kind] ?? 0} 行，work_ledger_meta 指纹是 ${source_.metaCount}`,
+          ids: [],
+        });
+      }
+      notes.push(`${source_.table} 已清理：跳过 id 双向 EXCEPT 与 status 分布，行数改与 work_ledger_meta 比`);
+      continue;
+    }
+    if ((byKind[source_.kind] ?? 0) !== source_.rows.length) {
+      problems.push({
+        code: 'row-count',
+        message: `${source_.table} ${source_.rows.length} 行，work_items(kind=${source_.kind}) 是 ${byKind[source_.kind] ?? 0} 行`,
+        ids: [],
+      });
+    }
+    const sourceIds = new Set(source_.rows.map((row) => row.id));
+    const workKindIds = new Set(items.filter((item) => item.kind === source_.kind).map((item) => item.id));
+    const missing = [...sourceIds].filter((id) => !workKindIds.has(id));
+    const extra = [...workKindIds].filter((id) => !sourceIds.has(id));
+    if (missing.length > 0 || extra.length > 0) {
+      problems.push({
+        code: 'id-set',
+        message: `${source_.table} ↔ work_items(kind=${source_.kind}) 的 id 不一致：源有 ${missing.length} 个新表没有、新表有 ${extra.length} 个源没有`,
+        ids: [...missing.slice(0, VERIFY_SAMPLE_LIMIT), ...extra.slice(0, VERIFY_SAMPLE_LIMIT)],
+      });
+    }
+    const sourceStatus = statusCountsOf(source_.rows);
+    const targetStatus = workStatus[source_.kind] ?? {};
+    const keys = new Set([...Object.keys(sourceStatus), ...Object.keys(targetStatus)]);
+    const diffs = [...keys].filter((key) => (sourceStatus[key] ?? 0) !== (targetStatus[key] ?? 0));
+    if (diffs.length > 0) {
+      problems.push({
+        code: 'status-count',
+        message: `${source_.table} 的 status 分布不一致（新表/源表）：${diffs
+          .map((key) => `${key} ${targetStatus[key] ?? 0}/${sourceStatus[key] ?? 0}`)
+          .join(', ')}`,
+        ids: [],
+      });
+    }
+    report.samples.push({ table: source_.table, ids: sampleOf(source_.rows) });
+  }
+
+  // ---- 4：父链悬空 / 环；顺带算出每行的「父链边数 + 1」，给第 5 项用
+  const parentOf = new Map<string, string>();
+  const danglingParents: string[] = [];
+  for (const item of items) {
+    if (item.parentWorkId == null) continue;
+    if (!ids.has(item.parentWorkId)) {
+      danglingParents.push(item.id);
+      continue;
+    }
+    parentOf.set(item.id, item.parentWorkId);
+  }
+  if (danglingParents.length > 0) {
+    problems.push({
+      code: 'dangling-parent',
+      message: `${danglingParents.length} 行的 parent_work_id 指向不存在的行`,
+      ids: danglingParents.slice(0, VERIFY_SAMPLE_LIMIT),
+    });
+  }
+
+  // 环与深度一起走：向上追到根（或已算过的节点），路径上重复出现的就是环。
+  const chainDepth = new Map<string, number>();
+  const cycleIds = new Set<string>();
+  for (const item of items) {
+    if (chainDepth.has(item.id) || cycleIds.has(item.id)) continue;
+    const path: string[] = [];
+    const seen = new Set<string>();
+    let cursor: string | null = item.id;
+    while (cursor != null && !chainDepth.has(cursor) && !cycleIds.has(cursor)) {
+      if (seen.has(cursor)) {
+        for (const id of path.slice(path.indexOf(cursor))) cycleIds.add(id);
+        break;
+      }
+      seen.add(cursor);
+      path.push(cursor);
+      cursor = parentOf.get(cursor) ?? null;
+    }
+    const base = cursor != null && chainDepth.has(cursor) ? (chainDepth.get(cursor) as number) : 0;
+    const cycleAt = path.findIndex((id) => cycleIds.has(id));
+    if (cycleAt >= 0) {
+      // 环上的节点没有「边数」可言：只给环之前的尾巴编号，环本体留给 problems。
+      for (let index = cycleAt - 1; index >= 0; index -= 1) chainDepth.set(path[index], base + (cycleAt - index));
+      continue;
+    }
+    for (let index = path.length - 1; index >= 0; index -= 1) chainDepth.set(path[index], base + (path.length - index));
+  }
+  if (cycleIds.size > 0) {
+    problems.push({
+      code: 'parent-cycle',
+      message: `${cycleIds.size} 行的父链绕回自己`,
+      ids: [...cycleIds].slice(0, VERIFY_SAMPLE_LIMIT),
+    });
+  }
+
+  // ---- 8：continue_of 悬空（源表没有该列时映射出来就是 NULL，这里自然空）
+  const danglingContinue = items.filter((item) => item.continueOf != null && !ids.has(item.continueOf));
+  if (danglingContinue.length > 0) {
+    problems.push({
+      code: 'dangling-continue-of',
+      message: `${danglingContinue.length} 行的 continue_of 指向不存在的行`,
+      ids: danglingContinue.map((item) => item.id).slice(0, VERIFY_SAMPLE_LIMIT),
+    });
+  }
+
+  // ---- 映射之后仍重复的执行会话（规格 §2：重复就整次回滚，不该在提交后的库里看到）
+  const duplicates = db
+    .prepare(
+      `SELECT session_conversation_id AS session, COUNT(*) AS n
+         FROM work_items WHERE session_conversation_id IS NOT NULL
+         GROUP BY 1 HAVING COUNT(*) > 1`,
+    )
+    .all() as unknown as { session: string; n: number }[];
+  if (duplicates.length > 0) {
+    problems.push({
+      code: 'duplicate-session',
+      message: `映射之后仍有重复的执行会话：${duplicates.map((row) => `${row.session}×${row.n}`).join(', ')}`,
+      ids: duplicates.map((row) => String(row.session)).slice(0, VERIFY_SAMPLE_LIMIT),
+    });
+  }
+
+  // ---- 5：depth 分布（只报告）。只有 tasks 有 depth；源行已清理就无从比。
+  if (tasks == null) {
+    notes.push('tasks 已清理：跳过 depth 分布对账');
+  } else {
+    const depthOf = new Map(tasks.map((row) => [row.id, row.depth ?? 1]));
+    for (const item of items) {
+      if (item.kind !== 'assignment' || cycleIds.has(item.id)) continue;
+      const sourceDepth = depthOf.get(item.id);
+      if (sourceDepth === undefined) continue;
+      const got = chainDepth.get(item.id) ?? 1;
+      if (got !== sourceDepth) report.depth.push({ id: item.id, sourceDepth, chainDepth: got });
+    }
+  }
+
+  // ---- 6：schedule_id 悬空（计划可删，运行历史还在 → 只报告）
+  if (!tableExists(db, 'scheduled_tasks')) {
+    notes.push('scheduled_tasks 不存在：跳过 schedule_id 悬空检查');
+  } else {
+    const known = new Set(
+      (db.prepare('SELECT id FROM scheduled_tasks').all() as unknown as { id: unknown }[]).map((row) => String(row.id)),
+    );
+    for (const item of items) {
+      if (item.scheduleId != null && !known.has(item.scheduleId)) {
+        report.danglingScheduleId.push({ id: item.id, scheduleId: item.scheduleId });
+      }
+    }
+  }
+
+  // ---- 7：approvals / audit 的 task_id 指向（只报告）。认的是 work_items：旧表里还有、新表没有，
+  //      那是上面 id-set 的问题，不在这里重复计数。
+  for (const table of ['approvals', 'audit'] as const) {
+    if (!tableExists(db, table)) {
+      notes.push(`${table} 不存在：跳过 task_id 指向检查`);
+      continue;
+    }
+    const rows = db
+      .prepare(`SELECT id, task_id AS taskId FROM ${table} WHERE task_id IS NOT NULL AND task_id <> ''`)
+      .all() as unknown as { id: unknown; taskId: unknown }[];
+    for (const row of rows) {
+      const taskId = String(row.taskId);
+      if (ids.has(taskId)) continue;
+      report.danglingTaskRefs.push({ table, id: String(row.id), taskId });
+    }
+  }
+  if (report.danglingTaskRefs.length > 0) {
+    notes.push(`${report.danglingTaskRefs.length} 条 approvals / audit 的 task_id 指向 work_items 里没有的行（只报告）`);
+  }
+
+  // ---- 9：源行「执行会话 = 执行者 DM」却留了 session_conversation_id（规格 §2，中止级）
+  if (tasks != null) {
+    const rows = db
+      .prepare(
+        `SELECT id FROM tasks
+          WHERE COALESCE(task_conversation_id, '') <> '' AND task_conversation_id = conversation_id`,
+      )
+      .all() as unknown as { id: unknown }[];
+    const offenders = rows
+      .map((row) => String(row.id))
+      .filter((id) => (itemById.get(id)?.sessionConversationId ?? null) != null);
+    if (offenders.length > 0) {
+      problems.push({
+        code: 'dm-session-not-null',
+        message: `${offenders.length} 条源行的 task_conversation_id = conversation_id，映射之后却留了执行会话（应为 NULL）`,
+        ids: offenders.slice(0, VERIFY_SAMPLE_LIMIT),
+      });
+    }
+  }
+
+  return {
+    ok: problems.length === 0,
+    problems,
+    phase,
+    counts: { source, meta: metaCounts, workItems: byKind },
+    statusCounts: { source: tasks && subagents && runs ? sourceStatusAll(tasks, subagents, runs) : null, workItems: workStatus },
+    report,
+  };
+}
+
+/** 源侧按 `kind` 分组的 status 计数，形状与 `work_items` 那侧一致，报告里能直接比。 */
+function sourceStatusAll(
+  tasks: readonly SourceRow[],
+  subagents: readonly SourceRow[],
+  runs: readonly SourceRow[],
+): Record<string, Record<string, number>> {
+  return {
+    assignment: statusCountsOf(tasks),
+    subagent: statusCountsOf(subagents),
+    routine_run: statusCountsOf(runs),
+  };
+}
+
+/** 提交前 / `--cleanup` 前置用的一步：不符就抛 `WorkItemsVerifyError`，调用方按退出码 4 / 6 收。 */
+export function assertWorkItemsVerified(db: DatabaseSync): VerifyResult {
+  const result = verifyWorkItems(db);
+  if (!result.ok) throw new WorkItemsVerifyError(result.problems);
+  return result;
+}
