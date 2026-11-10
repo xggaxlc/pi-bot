@@ -16,6 +16,10 @@
  * | 4 | 墙钟超时 | `error`=`任务执行超时`、`progress`=`执行超时`、标题仍是 `[任务 #<id> 超时]`（D136 回归） |
  * | 5 | drain 时已有半句助手文本 | 结算仍是 `turn_limit`，不被洗成 `completed` |
  * | 6 | turn_limit 终态上 `message_task`；普通 failed 上再调 | 前者 `ok:true` 且正文不进会话；后者仍是「如需继续请新建任务」 |
+ * | 7 | 供应商限流 / 配额（`model_error`） | `failure_reason=provider_error`、`error` 带原文（前缀「模型服务出错：」）、不可「继续」 |
+ *
+ * 表里第 3 行那个「无 reason 的失败」现在入库为 `failure_reason='unknown'`：三个取值就位后，「失败但说不出
+ * 原因」也得有个名字，否则前端分不清「不能继续的普通失败」和「没结算的旧行」。
  *
  * 真实数据的形状（脱敏）：生产库里那条是 `status='failed'`、`error` 旧值「运行未产出结果」、会话里
  * `pi.generation` 恰好等于 `maxTurns` 的条数。这里不贴任何真实文本，只对齐形状（`failed` + 一个会话 + 一条回执）。
@@ -43,6 +47,14 @@ const HALF_SENTENCE = '我先把文件读完了，接下来';
 type Reply = { kind: 'answer'; text: string } | { kind: 'toolCall'; name: string; args: unknown };
 
 const requests = new Map<string, number>();
+
+/**
+ * When set, the work-order session's requests fail at the provider instead of answering.
+ *
+ * The body carries Zhipu/Z.ai's code `1308` (usage limit reached), which pi-ai treats as **non-retryable**
+ * (`pi-ai/dist/utils/retry.js`: `"code"\s*:\s*"?1308`), so the run fails at once instead of burning 3 retries.
+ */
+let providerError: string | null = null;
 
 const sse = (res: http.ServerResponse): void => {
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
@@ -131,6 +143,11 @@ const provider = http.createServer((req, res) => {
     const key = routeKey(firstUserText(body));
     const n = (requests.get(key) ?? 0) + 1;
     requests.set(key, n);
+    if (key === 'work-order' && providerError) {
+      res.writeHead(429, { 'content-type': 'application/json' });
+      res.end(providerError);
+      return;
+    }
     if (key === 'work-order' && n === 1) {
       // First tool round of the first run: the cap is 1, so the harness ends the run right after this one.
       toolCall(res, { name: 'todo_write', args: { items: [{ text: 'burn one tool round', status: 'in_progress' }] } }, HALF_SENTENCE);
@@ -503,7 +520,7 @@ test('无 reason 的失败仍是「运行未产出结果」，墙钟超时文案
   assert.equal(failed.status, 'failed');
   assert.equal(failed.error, '运行未产出结果', 'the unnamed failure keeps the old sentence');
   assert.equal(failed.progress, '执行中断或失败');
-  assert.equal(failed.failureReason, '', 'only the round cap writes the column');
+  assert.equal(failed.failureReason, 'unknown', 'a failed row without a name is classified as unknown');
 
   const timedOut = boardRow({ id: 'tturn-timeout' });
   platform.db.upsertTask(timedOut);
@@ -601,4 +618,60 @@ test('turn_limit 的行上 message_task 放行：开一轮，正文不进会话'
   const refused = await platform.messageTask({ taskId: other.id, text: 'x', mode: 'steer', fromBotId: pm.id });
   assert.equal(refused.ok, false);
   assert.equal(refused.message, `任务 #${other.id} 已结束（failed），如需继续请新建任务。`);
+});
+
+// ------------------------------------------------------- 7（PM 追加要求：同一句兜底还抹平了供应商错误）
+
+/**
+ * `provider_error`：供应商把原因写在 `errorMessage` 里（限流 / 配额 / 配置错），底座的 `model_error` 还把它
+ * 放进了 `settled.detail`（`generation.js:334`）。这类失败可读但不可「继续」——只有 `turn_limit` 能续。
+ */
+test('供应商配额/限流：原文进 error，归类 provider_error，不可继续', async () => {
+  providerError = JSON.stringify({
+    error: { code: '1308', message: '已达到 5 小时的使用上限，请稍后再试' },
+  });
+  try {
+    const dispatched = await platform.assignTask({
+      fromConversationId: pmDm,
+      toBotId: dev.id,
+      title: '撞供应商配额',
+      spec: '这一轮会被供应商拒绝',
+    });
+    assert.equal(dispatched.ok, true, dispatched.message);
+    const taskId = dispatched.task!.id;
+
+    await waitFor(
+      () => platform.db.getTask(taskId)?.status === 'failed',
+      'the provider error to settle the task',
+      60_000,
+    );
+    const row = platform.db.getTask(taskId)!;
+    assert.equal(row.failureReason, 'provider_error', 'the second named reason is stored');
+    assert.equal(row.progress, '模型服务出错');
+    assert.match(row.error, /^模型服务出错：/, 'the copy says who failed');
+    assert.match(row.error, /1308/, 'the provider code survives into tasks.error');
+    assert.match(row.error, /已达到 5 小时的使用上限/, 'the original words are shown, not swallowed');
+    assert.notEqual(row.error, '运行未产出结果', 'the fallback sentence must not cover a named provider error');
+
+    const receipts = await waitForEntries(
+      pmDm,
+      (entries) =>
+        entries.some(
+          (entry) => entry.text.startsWith(`[任务 #${taskId} 未完成]`) && entry.text.includes('模型服务出错：'),
+        ),
+      'the provider-error receipt',
+    );
+    const receipt = receipts.find((entry) => entry.text.startsWith(`[任务 #${taskId} 未完成]`));
+    assert.ok(receipt, 'the delegator sees a receipt');
+    assert.match(receipt!.text, /模型服务出错：/);
+    assert.match(receipt!.text, /1308/);
+
+    // 「继续」只属于 turn_limit：同一张卡上不能给一个重放供应商限流的按钮。
+    const refused = await platform.continueTask({ taskId });
+    assert.equal(refused.ok, false);
+    assert.equal(refused.message, `任务 #${taskId} 不是轮次上限停住的，不能这样继续。`);
+    assert.equal(platform.db.getTask(taskId)!.resumeRound, 0, 'a refused continue opens no round');
+  } finally {
+    providerError = null;
+  }
 });

@@ -346,6 +346,8 @@ test('each transition writes exactly its own fields — nothing more, nothing le
   );
 
   // A failed settle updates progress to error/default message and fills default error, never leaving running progress.
+  // It also names the failure `unknown` (D146): a settled failure without a named reason still needs a value, so the
+  // UI can tell it apart from a row that was never settled.
   const failedSettle = via(
     (s) => s.markTaskSettled(running.id, { status: 'failed', answer: '', runtimeTaskId: '4243' }),
     { ...running, status: 'running', progress: '后台执行中', error: '' },
@@ -358,6 +360,7 @@ test('each transition writes exactly its own fields — nothing more, nothing le
       result: '',
       progress: '执行中断或失败',
       error: '运行未产出结果',
+      failureReason: 'unknown',
       completedAt: Date.now(),
       runtimeTaskId: '4243',
     }),
@@ -376,6 +379,7 @@ test('each transition writes exactly its own fields — nothing more, nothing le
       result: '',
       progress: '模型调用超限',
       error: '模型调用超限',
+      failureReason: 'unknown',
       completedAt: Date.now(),
       runtimeTaskId: '4244',
     }),
@@ -394,6 +398,7 @@ test('each transition writes exactly its own fields — nothing more, nothing le
       result: '',
       progress: '指定失败原因',
       error: '指定失败原因',
+      failureReason: 'unknown',
       completedAt: Date.now(),
       runtimeTaskId: '4245',
     }),

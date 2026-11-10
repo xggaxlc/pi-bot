@@ -122,9 +122,11 @@ export interface BoardTask {
   /**
    * Why this round delivered nothing, when the runtime named a reason (D146).
    *
-   * `'turn_limit'` is the only value written today: the run hit the conversation's tool-round cap, so the row is
-   * `failed` but **can be continued in the same work-order session** (`WorkService.continueTask`). Empty string (and
-   * an absent field, for rows written before the column existed) means: not continuable this way.
+   * `'turn_limit'` — the run hit the conversation's tool-round cap, so the row is `failed` but **can be continued in
+   * the same work-order session** (`WorkService.continueTask`). `'provider_error'` — the provider refused the request
+   * (quota / rate limit / config) and its own words are in `error`; readable, not continuable. `'unknown'` — settled
+   * unanswered for any other reason. Empty string (and an absent field, for rows written before the column existed)
+   * means: not a settled failure at all (completed / timeout / cancelled).
    */
   failureReason?: string;
   /**

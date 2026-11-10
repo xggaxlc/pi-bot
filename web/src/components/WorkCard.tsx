@@ -70,6 +70,10 @@ export const WorkCard: React.FC<WorkCardProps> = ({
   const lead = card.direction === 'inbound' ? '来自' : '交给';
   const peerName = peerBot?.name ?? card.peerBotId;
   const canContinue = !subagent && card.status === 'failed' && task?.failureReason === 'turn_limit' && Boolean(onContinue);
+  // The named failure (D146) is shown as text, not only in the badge's tooltip: a provider quota / rate-limit
+  // message has to be readable at a glance, and 「运行未产出结果」 is exactly what this line replaces.
+  const failureText =
+    !subagent && card.status === 'failed' && (task?.failureReason ?? '') !== '' ? (task?.error ?? '').trim() : '';
 
   return (
     <div className="my-2 pl-10 flex justify-start max-w-full min-w-0" data-work-card="">
@@ -103,6 +107,11 @@ export const WorkCard: React.FC<WorkCardProps> = ({
 
           <div className="text-xs font-medium text-zinc-900 truncate mb-1">{card.title}</div>
           {card.latest ? <p className="text-[11px] text-zinc-500 line-clamp-2 mb-1">{card.latest}</p> : null}
+          {failureText ? (
+            <p className="text-[11px] text-rose-600 line-clamp-3 break-words mb-1" data-work-failure="">
+              {failureText}
+            </p>
+          ) : null}
 
           <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400">            <button
               type="button"

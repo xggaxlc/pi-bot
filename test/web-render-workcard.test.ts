@@ -366,3 +366,25 @@ test('请求在飞时按钮显示「继续中…」，失败原因显示在卡�
   assert.match(failed, /role="alert"/);
   assert.match(failed, /不是轮次上限停住的/);
 });
+
+test('失败原因写成卡上的文字，不只藏在徽标 tooltip 里（D146 追加：provider_error 原文可见）', async () => {
+  const quota = '模型服务出错：ZCode: [1308][已达到 5 小时的使用上限]';
+  const provider = await renderCard({
+    task: boardTask({ failureReason: 'provider_error', error: quota, progress: '模型服务出错' }),
+    card: workCard({ latest: '模型服务出错' }),
+  });
+  assert.equal((provider.match(/data-work-failure=/g) ?? []).length, 1, '一行失败原因');
+  assert.match(provider, /已达到 5 小时的使用上限/, '供应商原句在卡上');
+  assert.equal((provider.match(/data-work-continue=/g) ?? []).length, 0, 'provider_error 不可「继续」');
+
+  const capped = await renderCard({
+    task: boardTask({ failureReason: 'turn_limit', error: '已达工具轮次上限（1/1）。上下文还在，可以继续，不要重派。' }),
+    onContinue: () => {},
+  });
+  assert.equal((capped.match(/data-work-failure=/g) ?? []).length, 1, 'turn_limit 同样写出来');
+  assert.match(capped, /上下文还在，可以继续，不要重派/);
+
+  // 没有名字的失败不重复：卡片上已经有「执行中断或失败」，再贴一行只会更吵。
+  const plain = await renderCard({ task: boardTask({ failureReason: '', error: '运行未产出结果' }) });
+  assert.equal((plain.match(/data-work-failure=/g) ?? []).length, 0);
+});

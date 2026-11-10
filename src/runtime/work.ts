@@ -17,7 +17,7 @@ import { conversationIdOf } from './ids.js';
 import type { createSubagentTask, SubagentInput } from './subagent.js';
 import type { ThreadService } from './threads.js';
 import { assignRequestId, changeRequestId, reportRequestId, taskContinueRequestId } from './work-ids.js';
-import { TURN_LIMIT_REASON, turnLimitCopy } from './turn-limit.js';
+import { TURN_LIMIT_REASON, failureCopy, turnLimitCopy, UNKNOWN_REASON } from './turn-limit.js';
 
 const log = createLogger('work');
 const ctx: Context = BACKGROUND_CONTEXT;
@@ -677,27 +677,34 @@ export class WorkService {
       runtimeTaskId: string;
       error?: string;
       /**
-       * Why this round delivered nothing, when the runtime named a reason. `'turn_limit'` is the only value written
-       * today (D146); the timeout and plain-failure branches leave the column empty on purpose.
+       * Why this round delivered nothing (D146): `'turn_limit'` / `'provider_error'` / `'unknown'`.
+       * Timeout and cancel leave the column empty on purpose.
        */
       failureReason?: string;
       /** Tool rounds the run took, from `settled.detail` (`"3 turns"`). */
       turns?: number;
       /** The conversation's `pi.agent.maxTurns` when the run settled. */
       maxTurns?: number;
+      /** Provider error text, kept verbatim (truncated) in `tasks.error` for `provider_error`. */
+      errorText?: string;
     },
   ): void {
     const existing = this.deps.db.getTask(taskId);
     if (!existing) return;
     if (TERMINAL_TASK_STATUSES.includes(existing.status)) return;
-    // The round-cap branch is the only one that rewrites both lines; the other two keep their existing defaults
+    // The named branches rewrite both lines; the plain and timeout branches keep their existing defaults
     // verbatim (the timeout sentence belongs to the work order, not to D136's bash timeout).
-    const turnLimit =
-      input.status === 'failed' && input.failureReason === TURN_LIMIT_REASON
-        ? turnLimitCopy(input.turns, input.maxTurns)
+    const failure =
+      input.status === 'failed'
+        ? failureCopy({
+            failureReason: input.failureReason,
+            turns: input.turns,
+            maxTurns: input.maxTurns,
+            errorText: input.errorText,
+          })
         : undefined;
     const progress =
-      turnLimit?.progress ??
+      failure?.progress ??
       (input.status === 'completed'
         ? '已完成'
         : input.status === 'failed'
@@ -706,7 +713,7 @@ export class WorkService {
             ? input.error || existing.error || '执行超时'
             : existing.progress);
     const error =
-      turnLimit?.error ??
+      failure?.error ??
       (input.status === 'failed'
         ? input.error || existing.error || '运行未产出结果'
         : input.status === 'timeout'
@@ -718,7 +725,7 @@ export class WorkService {
       result: input.answer,
       progress,
       error,
-      failureReason: turnLimit ? TURN_LIMIT_REASON : '',
+      failureReason: input.status === 'failed' ? input.failureReason || UNKNOWN_REASON : '',
       completedAt: Date.now(),
       updatedAt: Date.now(),
       runtimeTaskId: input.runtimeTaskId,

@@ -102,12 +102,14 @@ export interface PluginServices {
       answer: string;
       runtimeTaskId: string;
       error?: string;
-      /** `'turn_limit'` is the only named reason stored (D146); the other branches leave the column empty. */
+      /** `'turn_limit'` / `'provider_error'` / `'unknown'` (D146); timeout / cancel leave the column empty. */
       failureReason?: string;
       /** Tool rounds the run took, from `settled.detail` (`"3 turns"`). */
       turns?: number;
       /** The conversation's `pi.agent.maxTurns` — the denominator of the round-cap copy. */
       maxTurns?: number;
+      /** Provider error text, kept verbatim (truncated) in `tasks.error`. */
+      errorText?: string;
     },
   ): void;
   markTaskCancelled(taskId: string): void;

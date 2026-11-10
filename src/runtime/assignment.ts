@@ -4,7 +4,7 @@ import type { PluginServices } from './services.js';
 import type { TaskStatus } from '../domain/types.js';
 import { conversationIdOf, conversationKey } from './ids.js';
 import { assignRequestId, reportCopyRequestId, reportRequestId, taskContinueRequestId } from './work-ids.js';
-import { TURN_LIMIT_NO_TEXT, TURN_LIMIT_REASON, parseTurnLimitTurns, turnLimitCopy } from './turn-limit.js';
+import { TURN_LIMIT_NO_TEXT, TURN_LIMIT_REASON, MODEL_ERROR_REASON, PROVIDER_ERROR_REASON, UNKNOWN_REASON, failureCopy, parseTurnLimitTurns, turnLimitCopy } from './turn-limit.js';
 import { createLogger } from '../log.js';
 
 const log = createLogger('assignment');
@@ -78,6 +78,8 @@ export interface SettleCarry {
   turns?: number;
   /** The conversation's `pi.agent.maxTurns` when the run settled — the denominator of the copy. */
   maxTurns?: number;
+  /** Provider / model error text (`settled.detail` for `model_error`, else the last `errorMessage` in the session). */
+  errorText?: string;
 }
 
 export type AssignmentState =
@@ -394,16 +396,31 @@ interface RunTarget {
 /**
  * The named failure of this run, read off the settled submission (D146).
  *
- * Only `turn_limit` is named: `RunFailureReason` has nine other values, and storing them would create a second
- * vocabulary the UI has no copy for. `detail` is `"N turns"` for this one reason; a shape we cannot parse still
- * yields the reason (the copy then writes the denominator only).
+ * Three values, because one sentence used to cover three different things:
+ * - `turn_limit` — the tool-round breaker; the context is intact, so the UI offers 「继续」.
+ * - `provider_error` — the provider said something (`model_error`, whose `detail` *is* the error text —
+ *   `generation.js:334`); the original words are carried into `tasks.error` instead of being swallowed.
+ * - `unknown` — settled unanswered for any other reason; the fallback sentence stays.
+ *
+ * A provider error also survives a *different* settle reason (a restart after a 429, say), so when the reason is not
+ * `model_error` the session's last `errorMessage` is tried before giving up to `unknown`.
  */
-function settleCarry(settled: SettledSubmissionRecord | undefined): SettleCarry {
-  if (!settled || settled.status === 'done' || !('reason' in settled) || settled.reason !== TURN_LIMIT_REASON) {
-    return { failureReason: '' };
+async function settleCarry(
+  services: PluginServices,
+  conversationId: string,
+  settled: SettledSubmissionRecord | undefined,
+  ctx: import('@earendil-works/chord').Context,
+): Promise<SettleCarry> {
+  if (!settled || settled.status === 'done' || !('reason' in settled)) return { failureReason: '' };
+  const detail = 'detail' in settled && typeof settled.detail === 'string' ? settled.detail.trim() : '';
+  if (settled.reason === TURN_LIMIT_REASON) {
+    return { failureReason: TURN_LIMIT_REASON, turns: parseTurnLimitTurns(detail) };
   }
-  const detail = 'detail' in settled && typeof settled.detail === 'string' ? settled.detail : undefined;
-  return { failureReason: TURN_LIMIT_REASON, turns: parseTurnLimitTurns(detail) };
+  const text = (settled.reason === MODEL_ERROR_REASON && detail ? detail : '') || (await readProviderError(services, conversationId, ctx)) || '';
+  if (settled.reason === MODEL_ERROR_REASON || text) {
+    return { failureReason: PROVIDER_ERROR_REASON, errorText: text || undefined };
+  }
+  return { failureReason: UNKNOWN_REASON };
 }
 
 /**
@@ -439,7 +456,7 @@ async function settleRun(
     return;
   }
 
-  const carry = settleCarry(waited.settled);
+  const carry = await settleCarry(services, taskConversationId, waited.settled, ctx);
   const maxTurns = carry.failureReason === TURN_LIMIT_REASON
     ? await services.maxTurnsOf?.(taskConversationId)
     : undefined;
@@ -459,14 +476,11 @@ async function settleRun(
   const settled = waited.settled;
   const status: TaskStatus = settled?.status === 'done' ? 'completed' : 'failed';
   if (status === 'failed') {
-    const named = carry.failureReason === TURN_LIMIT_REASON;
+    const copy = failureCopy({ ...carry, maxTurns });
     services.updateTaskProgress(
       input.taskId,
-      named
-        ? turnLimitCopy(carry.turns, maxTurns).progress
-        : settled && 'reason' in settled
-          ? `未完成: ${String(settled.reason)}`
-          : '未完成',
+      copy?.progress ??
+        (settled && 'reason' in settled ? `未完成: ${String(settled.reason)}` : '未完成'),
     );
   }
   await runtime.commit(
@@ -517,13 +531,11 @@ async function drainWorkOrder(
     return;
   }
   const answer = await readSessionAnswer(services, checkpoint.taskConversationId, ctx);
-  const named = checkpoint.failureReason === TURN_LIMIT_REASON;
-  const status: TaskStatus = named ? 'failed' : answer.trim() ? 'completed' : 'failed';
+  const copy = failureCopy(checkpoint);
+  // A named failure is carried, never recomputed: a stopped run that left half a sentence out is still stopped.
+  const status: TaskStatus = copy ? 'failed' : answer.trim() ? 'completed' : 'failed';
   if (status === 'failed') {
-    services.updateTaskProgress(
-      input.taskId,
-      named ? turnLimitCopy(checkpoint.turns, checkpoint.maxTurns).progress : '未完成: 工单会话没有产出文本',
-    );
+    services.updateTaskProgress(input.taskId, copy?.progress ?? '未完成: 工单会话没有产出文本');
   }
   await runtime.commit(
     () => ({
@@ -537,6 +549,7 @@ async function drainWorkOrder(
         failureReason: checkpoint.failureReason,
         turns: checkpoint.turns,
         maxTurns: checkpoint.maxTurns,
+        errorText: checkpoint.errorText,
       },
     }),
     ctx,
@@ -553,10 +566,7 @@ async function reportWorkOrder(
 ): Promise<void> {
   const { answer, status, dmConversationId } = checkpoint;
   const existing = services.getTask(input.taskId);
-  const turnLimit =
-    status === 'failed' && checkpoint.failureReason === TURN_LIMIT_REASON
-      ? turnLimitCopy(checkpoint.turns, checkpoint.maxTurns)
-      : undefined;
+  const failure = status === 'failed' ? failureCopy(checkpoint) : undefined;
   if (existing) {
     services.markTaskSettled(input.taskId, {
       status,
@@ -565,6 +575,7 @@ async function reportWorkOrder(
       failureReason: checkpoint.failureReason,
       turns: checkpoint.turns,
       maxTurns: checkpoint.maxTurns,
+      errorText: checkpoint.errorText,
     });
   }
 
@@ -577,14 +588,16 @@ async function reportWorkOrder(
       ? `[任务 #${input.taskId} 完成] ${input.title}`
       : status === 'timeout'
         ? `[任务 #${input.taskId} 超时] ${input.title}`
-        : turnLimit
-          ? `[任务 #${input.taskId} ${turnLimit.header}] ${input.title}`
+        : failure?.header
+          ? `[任务 #${input.taskId} ${failure.header}] ${input.title}`
           : `[任务 #${input.taskId} 未完成] ${input.title}`;
   const text = answer.trim();
-  const body = turnLimit
+  const body = failure
     ? text
-      ? `${text}\n\n${turnLimit.error}`
-      : `${TURN_LIMIT_NO_TEXT}\n\n${turnLimit.error}`
+      ? `${text}\n\n${failure.error}`
+      : checkpoint.failureReason === TURN_LIMIT_REASON
+        ? `${TURN_LIMIT_NO_TEXT}\n\n${failure.error}`
+        : failure.error
     : text || '（执行方没有产出文本结果）';
   if (parent) {
     await parent.submit(
@@ -753,6 +766,49 @@ export async function sessionAnswer(read: ReadEntries | undefined): Promise<stri
     if (!cursor) break;
   }
   return '';
+}
+
+/**
+ * The last provider error recorded in a session: the newest assistant message with `stopReason: 'error'`.
+ *
+ * `model_error` already carries the text in `settled.detail`; this covers the case where the run settled for another
+ * reason but the session still holds the provider's words (a restart after a 429, say).
+ */
+export async function sessionProviderError(read: ReadEntries | undefined): Promise<string> {
+  if (!read) return '';
+  let cursor: Cursor | undefined;
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const chunk = await read({ order: 'descending' }, cursor);
+    for (const record of chunk.items) {
+      const messages = (record.model ?? []) as readonly { role?: string; stopReason?: string; errorMessage?: string }[];
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        const message = messages[i];
+        if (message.role !== 'assistant' || message.stopReason !== 'error') continue;
+        if (typeof message.errorMessage === 'string' && message.errorMessage.trim()) {
+          return message.errorMessage.trim();
+        }
+      }
+    }
+    cursor = chunk.next;
+    if (!cursor) break;
+  }
+  return '';
+}
+
+async function readProviderError(
+  services: PluginServices,
+  conversationId: string,
+  ctx: import('@earendil-works/chord').Context,
+): Promise<string> {
+  try {
+    const conversation = await services.conversationById(conversationId);
+    if (!conversation) return '';
+    return await sessionProviderError((query, cursor) => conversation.entries(query, ENTRY_PAGE, cursor, ctx));
+  } catch (error) {
+    // The copy is a nicety; a broken read must not turn a named failure back into a fault.
+    log.warn(`reading the provider error of ${conversationId} failed`, error);
+    return '';
+  }
 }
 
 /**
