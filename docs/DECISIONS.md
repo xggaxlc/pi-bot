@@ -2477,3 +2477,16 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   1. 升级时还在跑的工单全部标失败，不续跑。日志是「启动对账：任务定义已升级，旧的挂起状态无法继续」（harness 侧可能先出现 `Task app.assignment version 2 has no migration from 1`）。这是有意的：v1 的 `awaiting` 挂起无法迁移。下游不要把它当成平台故障，需要的工单重新派发。
   2. `migrateCollaborationV2` 会丢掉 `announced_*`、`worker_message_id`、`worker_round_submission`、`worker_rounds`、`worker_conversation_id`。回滚后旧代码能把列建回来，值回不来。升级前备份 `bot.db`（连同 `runtime.db`）。
 - **接受的风险**：本分支删掉了跨进程写 `bot.db` 的测试。`BotDb` 仍然只设 `journal_mode=WAL`，没有 `busy_timeout`。这个取舍沿用 D121 的附带记录：生产是单进程，runtime 锁禁止多进程共用数据目录。多进程之前必须先补 `busy_timeout`，本决策不改变那条。
+
+### D132. 写请求统一过 Origin + Content-Type 闸门（G-1 的第一步），保持监听所有网卡
+
+- **日期**：2026-11-10
+- **背景**：本地 API 不鉴权、监听所有网卡，且请求体不看 Content-Type 就按 JSON 解析。任意网页用不触发预检的 `text/plain` 简单请求就能建 Bot、发消息、触发 `POST /api/system/upgrade`（重构计划 `docs/refactor/09-gaps.md` 的 G-1）。
+- **决定**：`src/routes/write-guard.ts` 的 `writeGuard()` 在 `server.ts` 里于所有路由之前 `app.use('*', …)`，只管 POST / PUT / PATCH / DELETE；GET / HEAD / OPTIONS（含 SSE `GET /api/events`）不受影响。
+  1. **Origin**：没有 `Origin` 头（curl、CLI 等非浏览器调用）放行；`Origin` 的 `host[:port]` 等于请求 `Host` 头放行；命中白名单放行；其余一律 `403 { code: 'forbidden_origin' }`，包括 `Origin: null`、非 http(s) scheme、端口不一致。两边都按 URL 规范化后比较：小写、默认端口（http 80 / https 443）省略、IPv6 带方括号；`Host` 按 Origin 的 scheme 解析默认端口，带路径或 userinfo 的 `Host` 直接拒。**不认任何 IP、网段或 localhost 特例**——局域网 IP、Tailscale IP、MagicDNS 名字都只按「Origin 等于 Host」判断。
+  2. **白名单**：环境变量 `PI_BOT_ALLOWED_ORIGINS`，逗号或空白分隔的完整 origin（`scheme://host[:port]`），默认空，启动时解析，非法项告警后忽略。典型用途：前面有一层改写 `Host` 的反向代理（TLS 终结、端口转发）时，把浏览器地址栏里的 origin 加进来。
+  3. **Content-Type**：带请求体的写请求只收 `application/json`（允许 charset 等参数、大小写不敏感），否则 `415 { code: 'unsupported_media_type' }`。唯一例外是 `POST /api/bots/:id/messages` 还收 `multipart/form-data`（带附件发消息，`routes/threads.ts` 的 `readMessagePayload`）。无请求体（`Content-Length: 0`，或既无长度、分块也无类型）的写请求不看类型——前端的空 POST / DELETE 不受影响。新增上传接口要在 `write-guard.ts` 的 `MULTIPART_ROUTES` 登记，不要全局放宽。
+  4. **前端 dev 代理**：`web/vite.config.ts` 的 `/api` 代理用 `changeOrigin: true`，后端看到的 `Host` 是 `VITE_API_TARGET`，浏览器的 `Origin` 却是 dev server。代理在 `proxyReq` 里只对「Origin 与 dev server 自己的 Host 一致」的请求把 Origin 改写成后端 origin；别的来源原样转发，仍被后端拒绝。所以本地开发不需要配白名单。
+- **没做的（G-1 其余部分）**：用户确认生产只在自己设备的局域网里用，**不改监听地址**（仍是所有网卡），也不加访问令牌。已知剩余风险：① DNS rebinding 下攻击页的 Origin 与 Host 是同一个攻击者域名，本闸门挡不住；要挡得加 Host 白名单或令牌。② GET 接口仍可被同局域网设备或 rebinding 页面读取。③ 同局域网的任何设备不带 Origin 直接调用照样放行（无鉴权）。
+- **审过的调用方**：`web/src/lib/api.ts` 的 `api()` 总是带 `Content-Type: application/json`，空体请求 `Content-Length: 0`；`scanEnvironment` / `probeEnvironment` 手写的 `fetch` 也带 JSON 头；带附件发消息走 `FormData`（multipart，已放行）。CLI（`status` / `update` / `doctor`）只调 `GET /health`，不走写接口。
+- **回滚**：revert 本提交（`write-guard.ts`、`server.ts` 一行、`vite.config.ts` 代理、测试与文档）。无数据、无迁移。

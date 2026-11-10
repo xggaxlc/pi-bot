@@ -123,6 +123,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 - **一个域一个文件**，每个导出 `export function registerX(app: Hono, platform: Platform): void`（没有 `await` 就返回 `void`），`server.ts` 原位只留一行 `registerX(app, platform)` + 段 banner。
 - **模块里只注册路由，不写业务逻辑**：不补参数校验、不重排 `if`、不改 `await` 顺序，**路径 / 方法 / 状态码 / query 名 / 请求响应形状 / 错误文案一律不改**。加一条路由 = 在对应域模块里加，不要新建“大杂烩”文件。
 - **共享 HTTP 工具放 `src/routes/http.ts`**（现为 `parseJsonBody`、`templateFailure`）。**路由模块不许 import `server.ts`**（会成环）；需要 `platform` 就从 `registerX` 的参数拿。
+- **写请求闸门**（D132）：`src/routes/write-guard.ts` 在 `server.ts` 里于所有路由之前 `app.use`。写请求（POST/PUT/PATCH/DELETE）跨站 Origin → 403，带体但不是 `application/json` → 415。新增接受 multipart / 二进制体的接口，必须在 `MULTIPART_ROUTES` 登记；前端写请求一律走 `api()`（自带 JSON 头）。测试里的写请求带体时要带 `content-type: application/json`。额外允许的来源用环境变量 `PI_BOT_ALLOWED_ORIGINS`（逗号分隔的完整 origin，默认空）。
 - `server.ts` 留着：`onError`、bootstrap、system（version / update-status / upgrade / models）、`GET /api/events`（SSE）、`app.route('/', createHealthRouter())`、两条 `app.use`、`serve()`、`shutdown`，以及**末尾的 `export { app, platform }`**（40+ 个测试从 `../src/server.js` 拿它）；`parseJsonBody` 由 server.ts 再导出，外部 import 路径不变。
 - 拆分史：Step 1 线程与消息（`threads.ts`）→ Step 2 Bot / 分组 / 模板 / 技能 / 环境 / 工作目录 → Step 3 settings / providers / mcp / tasks / schedules / approvals / audit / memory / plugins。搬家证明方法见 D129（方法+路径清单 diff 必须为空，`npm test` 678 基线不变）。
 
