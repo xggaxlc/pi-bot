@@ -1,14 +1,19 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { defineExtension, section } from '@earendil-works/pi-durable';
 import type { PromptSection } from '@earendil-works/pi-durable';
+import { agentsPromptCache } from '../domain/agents-md.js';
 import { AppThread } from '../runtime/docs.js';
 import type { PluginServices } from '../runtime/services.js';
 
-
 /**
- * L0 instructions and the workspace rules file. These are human-written and injected whole: they
- * are short, they change rarely, and the agent must follow them literally.
+ * L0 instructions and the L3 workspace rules.
+ *
+ * `soul` is human-written and injected whole: it is short and the agent must follow it literally.
+ *
+ * `workspace-rules` is not: a repo's `AGENTS.md` is written for developers, so injecting it whole cost a
+ * repo-hooked Bot about 7.2k tokens per request (T-k, `docs/refactor/08-prompts.md` §3.7). It now goes through
+ * `domain/agents-md.ts`: 【必读】 sections in full, every other section as a heading line, the intro always,
+ * `AGENTS.local.md` appended, all of it capped at `AGENTS_PROMPT_LIMIT` with a documented degradation ladder.
+ * The file is cached by `mtime + size`, so a render costs neither a read nor a parse.
  */
 export function createIdentityPlugin(services: PluginServices) {
   const soul = section('soul', async (input, ctx) => {
@@ -21,14 +26,7 @@ export function createIdentityPlugin(services: PluginServices) {
   const workspaceRules: PromptSection = section('workspace-rules', async (input) => {
     const root = input.agent.cwd;
     if (!root) return undefined;
-    for (const name of ['AGENTS.md', 'CLAUDE.md']) {
-      const file = path.join(root, name);
-      if (fs.existsSync(file)) {
-        const text = fs.readFileSync(file, 'utf-8').trim();
-        if (text) return `（来自 ${name}）\n${text}`;
-      }
-    }
-    return undefined;
+    return agentsPromptCache.promptFor(root)?.text;
   });
 
   return defineExtension({

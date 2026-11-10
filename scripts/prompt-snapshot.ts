@@ -35,7 +35,7 @@ type ScenarioName = (typeof SCENARIOS)[number];
 
 const SCENARIO_SUMMARY: Record<ScenarioName, string> = {
   'assistant-dm': '助理 DM：没挂工作目录的 Bot，与用户的直接对话',
-  'dev-dm': 'Dev DM：挂了一个代码仓库工作目录（含 AGENTS.md）的 Bot',
+  'dev-dm': 'Dev DM：挂了一个代码仓库工作目录（含 AGENTS.md + AGENTS.local.md）的 Bot',
   subagent: '分身会话：助理开一个私有分身，分身自己的对话',
   'work-order': '工单会话：助理派一张工单给 Dev，Dev 的工单会话',
   routine: '定时运行：Dev 的定时任务被手动触发，worker 会话',
@@ -186,11 +186,13 @@ function respondWithText(res: http.ServerResponse, text: string): void {
  * 仓库工作目录里的 AGENTS.md。
  *
  * 用一个**写死的小仓库**而不是仓库自己的 AGENTS.md：那份文档每次改都要动快照，而这里要盯的是
- * 「整份注入」这件事本身（T-k 会把它截到 ≤ 8,000 字符）。章节结构照着真文档来，够 T-k 演示截断。
+ * 「按章节注入」这件事本身（T-k：导语 + 红线全文 + 其余只留标题，上限 8,000 字符）。章节结构照着真文档来。
+ * 这段文本不直接拼进提示词：它落到工作目录里当文件，再走 `domain/agents-md.ts` 的真实解析函数，
+ * 所以 `dev-dm` 快照里的 `workspace-rules` 段就是线上会发出去的那一份。
  */
 const FIXTURE_AGENTS_MD = `# 快照仓库规则
 
-写给在这个目录里干活的 Bot。
+写给在这个目录里干活的 Bot。这段导语始终全文进提示词。
 
 ## 1 【必读】红线
 
@@ -211,6 +213,17 @@ npm test            # 全量单测
 ## 4 风格
 
 - 中文注释，英文标识符。
+`;
+
+/**
+ * 同一目录里的 `AGENTS.local.md`：部署事实，整份追加，和 AGENTS 共用 8,000 字符上限（T-k）。
+ * 它不需要 `【必读】` 标记 —— local 全文进，不用按章节挑。
+ */
+const FIXTURE_AGENTS_LOCAL_MD = `# 本部署
+
+- 开发机：jp-arm
+- 开发端口：3211
+- 升级：用户自己在 Web UI 点
 `;
 
 /** 两个共享技能：让 skills 段在快照里始终有内容（本地没装技能时那一段会整个消失）。 */
@@ -245,6 +258,7 @@ function seedHermeticFixtures(root: string, home: string, workspace: string): vo
   fs.mkdirSync(home, { recursive: true });
   fs.mkdirSync(workspace, { recursive: true });
   fs.writeFileSync(path.join(workspace, 'AGENTS.md'), FIXTURE_AGENTS_MD);
+  fs.writeFileSync(path.join(workspace, 'AGENTS.local.md'), FIXTURE_AGENTS_LOCAL_MD);
   for (const skill of FIXTURE_SKILLS) {
     const dir = path.join(home, '.agents/skills', skill.dir);
     fs.mkdirSync(dir, { recursive: true });

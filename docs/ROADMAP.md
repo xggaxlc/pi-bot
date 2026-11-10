@@ -43,12 +43,12 @@ D-d 本轮只做了承接 AGENTS 细节的四份加本文件，**没有**把 `me
 
 - **D-d（部分）**：[`architecture/collab.md`](architecture/collab.md)、[`data-model.md`](architecture/data-model.md)、[`backend-structure.md`](architecture/backend-structure.md)、[`pitfalls.md`](architecture/pitfalls.md)、本文件。
 - **D-e**：仓库根 `AGENTS.md` 按 `docs/refactor/06-agents-draft.md` 落地，红线不缩水，细节改链接。
+- **T-k（= P-g，D144）**：`workspace-rules` 从「整份 AGENTS」改成「导语 + `【必读】` 章节全文 + 其余标题」，`AGENTS.local.md` 共用 8,000 字符上限，降级不抛错、按 `mtime` 缓存。本仓库注入 3,190 字符（全文 5,022）。实现 `src/domain/agents-md.ts`，验收 `test/agents-sections.test.ts`。
 
 还没做、而且被本轮解锁的：
 
-1. **T-k（= P-g）**。`workspace-rules` 按章节注入：上限 8,000 字符；带 `【必读】` 的章节全文；其余只留标题；导语全文；mtime 缓存；存在 `AGENTS.local.md` 时追加，和 AGENTS 共用同一个上限。先做这个，再做 T-g。验收用本轮 PR 描述里的注入估算。
-2. 提示词其余：T-d 只有施工清单（PR #114），T-e / T-f / T-g / T-h 未落地。T-g 必须排在 T-k 之后，否则新红线会和整份 AGENTS 叠在一起。
-3. 体验主线 C1-c / C1-d / C1-e、S-a / S-b、M-\*、W-g…W-n。有的已有实施规格或交互稿（`docs/refactor/`），代码多数还没进 master。
+1. **提示词其余**：T-d 只有施工清单（PR #114），T-e / T-f / T-g / T-h 未落地。T-g 必须排在 T-k 之后——T-k（D144）已交付，可以开工。
+2. 体验主线 C1-c / C1-d / C1-e、S-a / S-b、M-\*、W-g…W-n。有的已有实施规格或交互稿（`docs/refactor/`），代码多数还没进 master。
 
 ## Phase 2 · 整
 
@@ -61,5 +61,5 @@ D-d 本轮只做了承接 AGENTS 细节的四份加本文件，**没有**把 `me
 ## 下一步
 
 1. PM 按 PR 里的「删节对照」复核后合并。不要和 T-k 的代码揉在同一个 PR。
-2. 开发做 T-k。合入前用现在的 AGENTS 算一遍「红线全文 + 其余标题 + 导语」，必须 ≤ 8,000。
-3. T-k 之后才做 T-g。
+2. **T-k 已交付**（D144）：`workspace-rules` 现在是「导语 + 红线全文 + 其余标题 + `AGENTS.local.md`」，上限 8,000 字符；本仓库实测注入 3,190 字符（全文 5,022）。合入后开 T-g。
+3. T-g 在本仓库 `AGENTS.md` 上加新红线时要重新算一次上面的三个数字（快照 + `prompts/budget.json` 会一起变）。
