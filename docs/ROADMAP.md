@@ -28,8 +28,14 @@ D-d 本轮只做了承接 AGENTS 细节的四份加本文件，**没有**把 `me
 | W-h0 一项工作一张卡（按 `entry.taskId`） | PR #110 |
 | D142 `workspace` 存 id 不存路径 | PR #112 |
 | AGENTS 红线标记 + D-e 草稿 | PR #115 |
+| P-a 本地门禁（`check` / `check:web` / pre-push） | PR #93 |
+| M-a 统一 `openDb()`（WAL + busy_timeout + foreign_keys） | PR #94，D135 |
+| R-a `tools.bashTimeoutSec` 默认 600s | PR #95，D136 |
+| C1-a 热路径查询下推 + 9 条索引 | PR #97，D137 |
+| K-a 技能索引缓存 | PR #96 |
+| D-d / D-e（提前）AGENTS 压到 4,974 字符 + `docs/architecture/` 承接细节 | PR #116 |
 
-Phase 0 表里其余项（R-a、M-a、C1-a、K-a、P-a、T-c、W-b / W-c / W-d / W-e / W-w 等）**本文件不判完成**。去 `refactor/00-overview.md` 和 `git log` 核对，不要凭缺席当成没做。
+还没进 master 或没有 PR 可对的：T-c（提示词段预算核对）、W-b / W-c / W-d / W-e / W-w（前端）。**不要凭缺席当成没做，也不要凭表里没写当成没做**——去 `refactor/00-overview.md` 和 `git log` 核对。
 
 ## Phase 1 · 顺
 
