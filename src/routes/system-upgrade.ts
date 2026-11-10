@@ -1,0 +1,48 @@
+// 升级保险（P-h / G-3 / G-10a）：网页的升级入口与进度查询。
+//
+// 为什么把这两条从 `src/server.ts` 搬出来：`POST /api/system/upgrade` 的实现在 `runUpgrade()`（CLI 与网页
+// 共用同一条路径），而「拒绝升级」「备份位置」「是否回滚」这些结果要能单独测——不需要起整个 Platform、
+// 也不需要真的升级。这里只做路由注册：真正的准入与回滚在 `src/cli/update.ts` + `src/cli/upgrade-guard.ts`。
+import type { Context, Hono } from 'hono';
+import { runUpgrade } from '../cli/update.js';
+import type { RunUpgradeOptions, UpgradeResult } from '../cli/update.js';
+import { readUpgradeReport } from '../cli/upgrade-guard.js';
+import type { UpgradeReport } from '../cli/upgrade-guard.js';
+import { PATHS } from '../config.js';
+
+export type UpgradeRunner = (options: RunUpgradeOptions) => Promise<UpgradeResult>;
+
+export interface SystemUpgradeOptions {
+  /** 真正跑流水线的函数；测试注入假实现，默认就是 CLI 用的那个 `runUpgrade()`。 */
+  run?: UpgradeRunner;
+  /** 数据目录（`upgrade-status.json` 的位置）；默认本进程的 `PATHS.data`。 */
+  dataDir?: string;
+}
+
+/**
+ * `POST /api/system/upgrade`
+ *
+ * 拒绝升级不是服务器错误：HTTP 仍然 200，前端看 `ok === false` + `inFlight` 渲染清单。用 4xx 会把
+ * 「有在途工作」和「接口坏了」混成同一类，前端没法区分该提示用户取消工作还是提示修服务。
+ */
+export function createUpgradeHandler(run: UpgradeRunner = runUpgrade) {
+  return async (c: Context) => c.json(await run({ detach: true }));
+}
+
+/**
+ * `GET /api/system/upgrade-status`
+ *
+ * 网页升级是 `detach: true`：请求立刻返回，真正的流水线在子进程里跑（备份、依赖、重启、探活、回滚）。
+ * 对话框靠这个接口轮询子进程写下的 `upgrade-status.json`，没有它就只能靠假的时间轴猜进度。
+ */
+export function createUpgradeStatusHandler(dataDir: string = PATHS.data) {
+  return (c: Context) => {
+    const report: UpgradeReport | null = readUpgradeReport(dataDir);
+    return c.json({ report });
+  };
+}
+
+export function registerSystemUpgrade(app: Hono, options: SystemUpgradeOptions = {}): void {
+  app.post('/api/system/upgrade', createUpgradeHandler(options.run));
+  app.get('/api/system/upgrade-status', createUpgradeStatusHandler(options.dataDir));
+}

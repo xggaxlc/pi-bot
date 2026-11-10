@@ -131,7 +131,11 @@ test('runUpgrade: 端到端流程各步骤与同步逻辑测试', async () => {
     });
 
     assert.equal(res.ok, true);
-    assert.equal(stepsReported.length, 6);
+    // 流水线现在是 10 步（preflight / backup / pull / deps / typecheck / build / sync / restart / probe /
+    // rollback）；这个用例跳过了探活，所以进度回调是 8 次。在途检查与备份排在最前面（P-h / G-3）。
+    assert.equal(stepsReported.length, 8);
+    assert.ok(stepsReported[0]!.includes('检查在途工作'));
+    assert.ok(stepsReported[1]!.includes('备份数据库'));
 
     // 验证 live 目录中的 public 资源已正确同步覆盖
     const liveIndex = fs.readFileSync(path.join(liveDir, 'public/index.html'), 'utf8');
@@ -236,8 +240,8 @@ test('runUpgrade: 步骤 0 自动执行 git fetch 与 git merge --ff-only 快进
     // 验证 new_file.txt 已被拉取
     assert.equal(fs.existsSync(path.join(cloneDir, 'new_file.txt')), true);
     assert.equal(fs.readFileSync(path.join(cloneDir, 'new_file.txt'), 'utf8'), 'updated upstream content');
-    // 验证步骤中包含步骤 0 拉取以及单目录提示
-    assert.ok(steps[0].includes('拉取最新代码'));
+    // 验证步骤中包含拉取以及单目录提示
+    assert.ok(steps.some((s) => s.includes('拉取最新代码')));
     assert.ok(steps.some((s) => s.includes('单目录生产环境')));
   } finally {
     fs.rmSync(baseDir, { recursive: true, force: true });
@@ -290,10 +294,10 @@ test('runUpgrade: 单目录生产环境优雅回退（无外部 liveDir）', asy
     });
 
     assert.equal(res.ok, true);
-    assert.equal(steps.length, 6);
-    // 必须识别为单目录环境并跳过外部目录同步
-    assert.ok(steps[3].includes('单目录生产环境'));
-    assert.ok(steps[3].includes('跳过外部目录同步'));
+    assert.equal(steps.length, 8);
+    // 必须识别为单目录环境并跳过外部目录同步（sync 是第 7 步，数组下标 6）
+    assert.ok(steps[6]!.includes('单目录生产环境'));
+    assert.ok(steps[6]!.includes('跳过外部目录同步'));
   } finally {
     fs.rmSync(baseDir, { recursive: true, force: true });
   }

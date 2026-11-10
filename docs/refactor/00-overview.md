@@ -26,7 +26,7 @@
 6. **文档**：`docs/` 共 623KB / 5,741 行，其中 DECISIONS 占 362KB / 2,479 行，重号 D65/D84、空号 5 个、三种标题格式；AGENTS.md 关于生产机位置有三种说法，且混入了个人部署信息。生产位置已由用户确认（具体值不入库）；方案把部署信息移到不入库的 `AGENTS.local.md`，仓库文档只写通用规则（C6-4）。重排为 architecture（现在是什么）/ decisions（为什么，索引 + 单文件，不重编号）/ ops / ROADMAP，AGENTS.md ≤ 8KB（附全文草稿）。
 7. **路线**：Phase 0 稳（1–2 周量级【推断】）→ Phase 1 顺（体验主线）→ Phase 2 整（账本与拆分）→ Phase 3 快（提示词稳定与远程环境）。文档治理从 Phase 0 并行。前端工作量约 41.5 人日（07 §3，含口径），用户第一张可见的工作卡在第 4 人日末出现。**§6 共 17 项决策：3 项你已确认（C1-2 续用分身放 Phase 1、C1-4 停机一次性迁移、C6-1 部署事实），14 项 review 与方案建议一致（默认照此执行，你可以推翻）；后端没有剩下的待拍板项。前端另有 14 项（C7，见 07）待拍板；r2 新增提示词 8 项（C8，见 08）和缺口 3 项（C9，见 09），其中 C9-3 你已确认（维持监听所有网卡，D132）。本 PR 写入 DECISIONS 的新决策：D133、D134。**
 8. **提示词（08）**：一次请求的固定开销实测约 7.6k（助理 DM）到 15.6k token（挂代码仓库的 Bot，o200k 近似），一半是整份注入的 AGENTS.md；instructions 里的易变内容一变就整条改写 system，整段对话的缓存失效。方案：五层结构 + 稳定前缀 / 易变后缀，提示词搬到 `prompts/*.md`，黄金快照 + 长度预算进本地检查脚本，发版前手动跑行为评测（T-a…T-l）。
-9. **方案外的缺口（09）**：最紧急的 3 项都在 Phase 0。其中本地 API 接受跨站请求（G-1）**已由 PR #92 修复**（D132，合并提交 `91ed0ad`）；遗留的 DNS rebinding、局域网内 GET 可读、无 Origin 调用不鉴权记为后续项 G-1a/b/c。还剩两项：没挂工作目录的 Bot 借用别人的工作目录（G-2）；升级不装依赖、探活失败不回滚（G-3）。其余 11 项（提示注入隔离、定期备份、进程兜底、成本、备用模型等）排进 Phase 1–3。
+9. **方案外的缺口（09）**：最紧急的 3 项都在 Phase 0。其中本地 API 接受跨站请求（G-1）**已由 PR #92 修复**（D132，合并提交 `91ed0ad`）；遗留的 DNS rebinding、局域网内 GET 可读、无 Origin 调用不鉴权记为后续项 G-1a/b/c。还剩两项：没挂工作目录的 Bot 借用别人的工作目录（G-2）；升级不装依赖、探活失败不回滚（G-3，已由分支 `feat/upgrade-guard` 实现、待评审）。其余 11 项（提示注入隔离、定期备份、进程兜底、成本、备用模型等）排进 Phase 1–3。
 
 ---
 
@@ -118,13 +118,13 @@ flowchart TB
 | C1-a | 热路径 SQL 下推 + 索引 | — | 低 | 现有协作测试 + 查询计划断言 |
 | R-b | 主机密钥默认不自动信任（C5-2） | C5-2 | 多一步确认 | `test/environments-hostkey.test.ts` |
 | P-a | 本地检查脚本 `npm run check:web`（web typecheck + `vite build --outDir /tmp/...`），由 pre-push 调用；CI 也跑同一个脚本。**保留的理由不是“加 CI”，而是根目录 `npm run typecheck`（package.json:16）不覆盖 `web/`**，web 的类型检查只在 `web/package.json:8` 的 build 里 | — | Actions 额度不稳定，不能用时只能靠本地脚本 | 本地脚本通过；CI 能跑时为绿 |
-| P-h | **升级保险，放在 `runUpgrade()` 本身**（cli/update.ts:284；网页 `POST /api/system/upgrade` 和命令行 `pi-bot upgrade` 都调它，只挂在路由上 CLI 会绕过）：先做在途检查（在途 = harness 任务非终态，含 running / waiting / sleeping（D131.10）），有在途工作就**拒绝升级**并返回清单；检查通过后自动备份 `bot.db` 和 `runtime.db`（带时间戳，保留最近 N 份）再升级；网页升级对话框和 CLI 输出都显示检查结果和备份位置 | — | 拒绝过多影响升级节奏 → 列表里给“去取消”入口 | `test/upgrade-guard.test.ts`（有 sleeping 任务时拒绝，路由和直接调 `runUpgrade()` 各测一次；无在途时生成两份备份） |
+| P-h（**待评审**：`feat/upgrade-guard`，D138） | **升级保险，放在 `runUpgrade()` 本身**（cli/update.ts:284；网页 `POST /api/system/upgrade` 和命令行 `pi-bot upgrade` 都调它，只挂在路由上 CLI 会绕过）：先做在途检查（在途 = harness 任务非终态，含 running / waiting / sleeping（D131.10）），有在途工作就**拒绝升级**并返回清单；检查通过后自动备份 `bot.db` 和 `runtime.db`（带时间戳，保留最近 N 份）再升级；网页升级对话框和 CLI 输出都显示检查结果和备份位置 | — | 拒绝过多影响升级节奏 → 列表里给“去取消”入口 | `test/upgrade-guard.test.ts`（有 sleeping 任务时拒绝，路由和直接调 `runUpgrade()` 各测一次；无在途时生成两份备份） |
 | K-a | 技能索引 mtime 缓存 | — | 低 | `test/skills-cache.test.ts` |
 | D-a、D-b | 文档事实核对 + 部署信息分离（`AGENTS.local.md`）+ 目录骨架与归档（纯移动） | C6-4 | 链接失效 | 链接检查 |
 | W-a、W-c0、W-h0、W-b、W-c、W-d、W-e、W-w、W-r1 | **前端（07，约 11.5 人日）**：静态资源压缩（`.gz/.br` 写进 build 脚本）→ 渲染测试基座 → **一项工作一张卡（按现有 `entry.taskId` 聚合，第 4 人日末可见）**；拆包（PrismLight + 懒加载）、渲染隔离三刀、轮询收敛、文案 P0、不再解析给模型看的文本；指纹确认 UI（随 R-b）。store + 路由（W-f）降到 Phase 2 | R-b（仅 W-r1）；W-api-6a（仅 W-w） | 低 | 07-web §3、07-web-perf §5 |
 | ~~G-1~~ | **已完成**：PR #92（D132，`91ed0ad`）——写请求 Origin 与 Host 一致校验 + 只收 `application/json`；维持监听所有网卡（C9-3 你已确认）。遗留 G-1a/b/c 见 09 §1 | — | — | `test/server-write-guard.test.ts`（已合入） |
 | T-a、T-b（含 G-2）、T-c | **提示词（08）**：快照 + 长度预算脚本（并入 P-a 的本地检查）；5 处小修，含 **G-2**：没挂工作目录的 Bot 不再借用别人的（同时修好审批文件根和 `send_file` 根）；DM 用户消息带当前时间 | P-a；C8-4、C8-7 | 依赖“借用”行为的 Bot 不在仓库里了 | 快照 diff；`test/resolve-cwd.test.ts` |
-| G-3、G-10a | 升级 lockfile 变化时 `npm ci`、探活失败自动回滚（**并入 P-h，同样改在 `runUpgrade()` 里**）；`CHANGELOG.md` + 升级须知 | P-h | 回滚本身失败 → 保留手动步骤 | 模拟“新版本起不来”自动回滚测试 |
+| G-3、G-10a（**待评审**：同 P-h 分支，D138） | 升级 lockfile 变化时 `npm ci`、探活失败自动回滚（**并入 P-h，同样改在 `runUpgrade()` 里**）；`CHANGELOG.md` + 升级须知 | P-h | 回滚本身失败 → 保留手动步骤 | 模拟“新版本起不来”自动回滚测试 |
 
 ### Phase 1 · 顺（体验主线）
 

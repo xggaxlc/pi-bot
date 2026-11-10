@@ -613,10 +613,42 @@ export interface UpdateCheckResult {
   error?: string;
 }
 
+/** 一件会被升级重启打断的工作（`runUpgrade()` 的在途检查，P-h / D138）。 */
+export interface UpgradeInFlightItem {
+  /** 用户能操作的 id：工单 id、分身 run id、定时运行 id，或 harness 任务 id。 */
+  id: string;
+  type: 'task' | 'subagent' | 'schedule' | 'turn' | 'runtime';
+  /** `type` 的中文名（工单 / 分身 / 定时运行 / 对话回合 / 运行时任务）。 */
+  label: string;
+  /** harness 状态：running / waiting / sleeping / pending / completing。 */
+  status: string;
+  botId: string | null;
+  botName: string | null;
+  title: string;
+  createdAt: number | null;
+}
+
 export interface UpgradeResult {
   ok: boolean;
   message: string;
   version?: string;
+  /** 被拒时的在途清单：`ok:false` + `inFlight.blocked:true`，清单可能被截到 20 条（`total` 是真实总数）。 */
+  inFlight?: {
+    blocked: boolean;
+    total: number;
+    items: UpgradeInFlightItem[];
+    message: string;
+  };
+  /** 已经走过的步骤，`step` 是稳定 id（preflight / backup / pull / deps / typecheck / build / sync / restart / probe / rollback）。 */
+  steps?: { step: string; ok: boolean; message: string }[];
+  finished?: boolean;
+  backup?: {
+    dir: string;
+    files: { target: string; file: string; bytes: number }[];
+    removed: string[];
+    kept: number;
+  };
+  rollback?: { attempted: boolean; ok: boolean; commit: string; restored: string[]; message: string };
 }
 
 
