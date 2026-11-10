@@ -210,8 +210,8 @@
 | D150 | 2026-11-10 | G-4/G-9：外部内容加机器可读标记 + web_fetch 内网防护（每跳重判 + 解析结果直接用于连接） | 已落地 | [L2768](../archive/decisions-history.md#L2768) |
 | D151 | 2026-11-10 | 定时任务结果直投 + 并发闸门与错过记录（Phase 1 · S-a / S-b） | 未知 | [L2787](../archive/decisions-history.md#L2787) |
 | D152 | 2026-11-10 | 每日备份 + 删 Bot 回收站（Phase 1 · G-5） | 已落地 | [L2814](../archive/decisions-history.md#L2814) |
-| D153 | 2026-11-10 | 崩溃可观测 + `/health` 深检查（Phase 1 · G-6） | 已落地 | [L2833](../archive/decisions-history.md#L2833) |
-| D154 | 2026-11-10 | 首用没有可用模型：空目录 + 结构化错误码 + 引导卡（Phase 1 · G-14） | 已落地 | [L2850](../archive/decisions-history.md#L2850) |
+| D153 | 2026-11-10 | 崩溃可观测 + `/health` 深检查（Phase 1 · G-6） | 已落地 | [L2834](../archive/decisions-history.md#L2834) |
+| D154 | 2026-11-10 | 首用没有可用模型：空目录 + 结构化错误码 + 引导卡（Phase 1 · G-14） | 已落地 | [L2852](../archive/decisions-history.md#L2852) |
 
 ## 需人工校对
 

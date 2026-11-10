@@ -2815,6 +2815,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 - **日期**：2026-11-10
 - **状态**：已落地
+- **PR**：[#149](https://github.com/xggaxlc/pi-bot/pull/149)（待评审合并；规格 `docs/refactor/09-spec-g4-g14.md` §2 与工单 #tmwb1ys41xd5；基於 `origin/master` @ `62ffa85`）
 - **决定**：
   1. **独立的每日目录**：`<data>/backups/daily/`，不写进升级备份用的 `<data>/backups/`。`pruneBackups()` 按 stamp 扫它拿到的整个目录，混在一起两边会互相删。
   2. **复用 `VACUUM INTO` + `integrity_check`**（D135 的红线：WAL 下 `cp` 会拷坏文件）。`backupDatabases()` 新增 `dir` 选项；每日一轮的目标是 `bot.db` / `memory.db` / `runtime.db`（`DAILY_BACKUP_TARGETS`，比升级备份多一个可重建的 `memory.db`，因为每日归档还要回答问题「上周删掉的那条记忆」）。
@@ -2834,6 +2835,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 - **日期**：2026-11-10
 - **状态**：已落地
+- **PR**：[#149](https://github.com/xggaxlc/pi-bot/pull/149)（待评审合并；规格 `docs/refactor/09-spec-g4-g14.md` §3；基於 `origin/master` @ `62ffa85`）
 - **决定**：
   1. **`unhandledRejection` 记日志、进程留下**；**`uncaughtException` 记日志、尽力 `platform.stop()`、退出码 **1**。不是 0：`Restart=on-failure` 只拉起非 0，而且异常逃出全部 handler 之后堆和 sqlite 连接都不能假设还正确。用一个 `crashing` 标志挡住停止过程中的第二次异常，另加 10 秒退出上限（`stop()` 挂住也要把退出码送达）。
   2. **日志只写 `Error` 的 name + stack（含 `cause`）**，不 `JSON.stringify` 整个 reason —— 请求配置上可能挂着密钥。非 `Error` 的 reason 只写类型和 `String()`。
@@ -2851,6 +2853,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 - **日期**：2026-11-10
 - **状态**：已落地
+- **PR**：[#149](https://github.com/xggaxlc/pi-bot/pull/149)（待评审合并；规格 `docs/refactor/09-spec-g4-g14.md` §5；基於 `origin/master` @ `62ffa85`）
 - **决定**：
   1. **没有 `models.json`，或 `providers` 为空 → `ModelManager.list()` 返回 `[]`**。内置目录（1592 个）只给 `resolve()` 用，不再回退成「选择器里有东西」。读不出来的文件（解析失败）仍回退整份目录：那是「不知道」，不是「没配」。
   2. **`defaultModelRef()` 不再扫内置目录的 `gpt` / `all[0]`**：设置项 → `PI_BOT_MODEL` → **已配置的模型**里挑 → `undefined`。`bot.yaml` 的 `model` 与显式 `PI_BOT_MODEL` 仍然能解析到内置 id（那是用户写的，不是我们猜的）。
