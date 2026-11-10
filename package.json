@@ -16,6 +16,7 @@
     "typecheck": "tsc --noEmit",
     "check:web": "rm -rf /tmp/pi-bot-web-check && cd web && npx --no-install tsc --noEmit && npx --no-install vite build --outDir /tmp/pi-bot-web-check && node scripts/precompress.mjs /tmp/pi-bot-web-check",
     "check": "npm run typecheck && npm run check:web && npm test",
+    "migrate:workspace-refs": "tsx scripts/migrate-workspace-refs.ts",
     "prompt:snapshot": "tsx scripts/prompt-snapshot.ts",
     "poc": "scratch/phase0-poc.ts"
   },

@@ -2,7 +2,7 @@
 // 约定：这里只做路由注册，不含业务逻辑；路径、方法、状态码、query 名、请求/响应形状与搬家前逐字一致。
 import type { Hono } from 'hono';
 import { loadCompactionSettings } from '../domain/compaction.js';
-import { BotIdExistsError, BotIdInvalidError, TemplateExistsError } from '../domain/store.js';
+import { BotIdExistsError, BotIdInvalidError, TemplateExistsError, WorkspaceRefInvalidError } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
 import type { Platform } from '../runtime/platform.js';
 import { parseJsonBody, templateFailure } from './http.js';
@@ -55,6 +55,15 @@ export function registerBots(app: Hono, platform: Platform): void {
     };
     if (!body.name?.trim()) return c.json({ error: 'name 必填' }, 400);
     if (body.group && !platform.store.getGroup(body.group)) return c.json({ error: '组不存在' }, 400);
+    // `workspace` is stored as an id (D142). A path naming an existing workspace is accepted and rewritten to its
+    // id; anything else is a 400 instead of a value the bot silently ignores by falling back to its own home.
+    let workspace: string | null;
+    try {
+      workspace = platform.store.resolveWorkspaceRef(body.workspace);
+    } catch (error) {
+      if (error instanceof WorkspaceRefInvalidError) return c.json({ error: error.message }, 400);
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
     if (body.id !== undefined && typeof body.id !== 'string') {
       return c.json({ error: 'id 必须是字符串' }, 400);
     }
@@ -70,7 +79,7 @@ export function registerBots(app: Hono, platform: Platform): void {
             avatar: body.avatar,
             soul: body.soul,
             group: body.group ?? null,
-            workspace: body.workspace ?? null,
+            workspace,
           })
         : platform.store.createBot({
             name: body.name,
@@ -81,7 +90,7 @@ export function registerBots(app: Hono, platform: Platform): void {
             model: resolvedModel,
             thinkingLevel: body.thinkingLevel,
             group: body.group ?? null,
-            workspace: body.workspace ?? null,
+            workspace,
           });
       return c.json(bot);
     } catch (error) {
@@ -126,6 +135,17 @@ export function registerBots(app: Hono, platform: Platform): void {
       if (!group) patch.group = null;
       else if (!platform.store.getGroup(group)) return c.json({ error: '组不存在' }, 400);
       else patch.group = group;
+    }
+    if ('workspace' in patch) {
+      // Sending back the value already in `bot.yaml` is never an error, even when it is a legacy path: editing an
+      // unrelated field of such a bot must not fail (the migration fixes those files). A changed value must name an
+      // existing workspace, and is stored as its id (D142).
+      try {
+        patch.workspace = platform.store.resolveWorkspaceRef(patch.workspace, { current: existing.workspace });
+      } catch (error) {
+        if (error instanceof WorkspaceRefInvalidError) return c.json({ error: error.message }, 400);
+        return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+      }
     }
     let resolvedModel = existing.model;
     if (model === null || model === '') {

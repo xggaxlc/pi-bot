@@ -113,6 +113,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 - **技能索引走缓存**（K-a，`src/domain/skills-cache.ts`）：`indexFor` / `catalogFor` 按根目录记住扫描结果，插件、`GET /api/skills/:botId` 与 platform 共用同一个 domain 层实例（不挂在 `Platform` 上）。校验键 = 根目录 `mtimeMs:size` + 根目录下每个条目 `SKILL.md` 的 `mtimeMs:size`（只 `statSync`，不 `readFile`）。**改索引逻辑（扫描规则、frontmatter 解析、根目录解析）必须同步改 `rootSignature`**，否则磁盘改动不会失效；`skill_read` 读正文不走缓存。基准：`npx tsx scripts/bench-skills.ts`（/tmp 造 80 个技能，冷/热 p50/p99）。
 - **历史 entry 不可改写**：删除附件靠追加 `app.bot-file-removed` tombstone，过期清理靠"文件已不在"，两者都在**读取时**过滤（`live-view.ts` 的 `attachmentsFor`）。不要为了"让界面消失"去改 `data.attachments` —— durable 日志只追加，修改等于破坏重放。
 - **附件相关的渲染/判存走 `src/uploads-gc.ts` 的 `isStoredUploadPresent`（live-view 里由 `attachmentsFor` 统一调用）**：它按 Bot 缓存 uploads 目录（30s TTL，未命中才 `stat`）。删文件后必须 `invalidateUploadsIndex()`，否则界面会把已删的文件当成还在。
+- **`bot.yaml` 的 `workspace` 存的是工作目录 id，不是路径**（D142）：读侧 `resolveBotWorkspace()`（`store.ts`）先按 id 查、查不到按 `realpath` 匹配已有工作目录的 `path`（软链/尾斜杠都算）、再查不到退回 Bot 自己的 home 并 `log.warn` 一次；写侧 `POST/PATCH /api/bots` 只接受已有工作目录（传路径会改写成 id，其它值 400「请选择已有工作目录」）。老数据里的路径值用 `npm run migrate:workspace-refs`（默认 dry-run，`-- --apply` 才写盘，写前备份 `bot.yaml` 到 `<data>/backup/`）改成 id —— 它**不**在启动时自动跑。
 
 ### 6.4 任务行（`BoardTask`）与私有分身（D131）
 
