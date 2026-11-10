@@ -68,19 +68,19 @@ const indexedIds = async (): Promise<string[]> => (await threads.threads()).map(
 
 test('only task threads no board row points at are hidden', async () => {
   // 9001: an old-style task thread a row still uses as its dm.
-  // 9002: a P1-style worker thread — only `workerConversationId` points at it (step 3 will produce these).
+  // 9002: a work-order session — only `taskConversationId` points at it.
   // 9003: nothing points at it: legacy junk, exactly what this cleanup is for.
   await addLegacyTaskThread('9001');
   await addLegacyTaskThread('9002');
   await addLegacyTaskThread('9003');
   platform.db.upsertTask(boardRow({ conversationId: '9001' }));
-  platform.db.upsertTask(boardRow({ conversationId: String(dm.id), workerConversationId: '9002' }));
+  platform.db.upsertTask(boardRow({ conversationId: String(dm.id), taskConversationId: '9002' }));
 
   assert.deepEqual(await threads.hideLegacyTaskThreads(), { hidden: 1 }, 'only the unreferenced one is archived');
 
   const ids = await indexedIds();
   assert.ok(ids.includes('9001'), 'a referenced task thread stays in the index (the row still runs there)');
-  assert.ok(ids.includes('9002'), 'a worker thread stays too: `workerConversationId` counts as a reference');
+  assert.ok(ids.includes('9002'), 'a work-order session stays too: `taskConversationId` counts as a reference');
   assert.equal(ids.includes('9003'), false, 'an unreferenced legacy thread is gone');
 
   // What the index entry buys us: `botIdOf` still resolves after a restart-shaped read, so `liveFrom()` keeps a

@@ -422,24 +422,16 @@ try {
     });
   } else if (scenario === 'bot-deleted-with-running-task') {
     // Two tasks in flight at once: the deleted bot's orphan rows then hit `runtime.concurrency` (default 2).
-    decide = (key, n) => {
-      if (key === 'assign-one' || key === 'assign-two') {
-        return n === 1
-          ? TWO_CALLS([
-              key === 'assign-one'
-                ? { key: 'alpha', spec: 'WORKER-ALPHA 第一单' }
-                : { key: 'beta', spec: 'WORKER-BETA 第二单' },
-            ])
-          : { kind: 'answer', text: '已转到后台，完成后会回来' };
-      }
-      if (key === 'alpha' || key === 'beta') return { kind: 'hang' };
+    // v2 runs the work order in its own session. Hold that session open so the row is genuinely running.
+    decide = (key) => {
+      if (key === 'assign-one' || key === 'assign-two') return { kind: 'hang' };
       return { kind: 'answer', text: '收到回执' };
     };
     const deletedBotId = bots.executor.id;
-    const firstTask = await dispatch('删 Bot 时第一单', 'ASSIGN-ONE 这一单开一个后台 worker');
-    await waitFor('first worker in flight', () => hung.has('alpha'));
-    const secondTask = await dispatch('删 Bot 时第二单', 'ASSIGN-TWO 这一单开一个后台 worker');
-    await waitFor('second worker in flight', () => hung.has('beta'), 60_000);
+    const firstTask = await dispatch('删 Bot 时第一单', 'ASSIGN-ONE 这一单在工单会话里执行');
+    await waitFor('first session in flight', () => hung.has('assign-one'));
+    const secondTask = await dispatch('删 Bot 时第二单', 'ASSIGN-TWO 这一单在工单会话里执行');
+    await waitFor('second session in flight', () => hung.has('assign-two'), 60_000);
     const beforeDelete = [rowOf(firstTask), rowOf(secondTask)];
     const runningBefore = platform.db.countRunning(deletedBotId);
     // The real endpoint the UI calls.
@@ -447,9 +439,8 @@ try {
     const deleteBody = await deleted.text();
     const afterDelete = [rowOf(firstTask), rowOf(secondTask)];
     const runningRightAfterDelete = platform.db.countRunning(deletedBotId);
-    // Let both in-flight rounds finish, then give the assignment its full poll cycle (15s) plus slack.
-    releaseHeld(['alpha', 'beta'], (key) => ({ kind: 'answer', text: `${key} 这一轮做完了` }));
-    await sleep(20_000);
+    releaseHeld(['assign-one', 'assign-two'], () => ({ kind: 'answer', text: '这一轮做完了' }));
+    await sleep(2_000);
     // The delegator's own conversation must carry the news. The notice is a `followUp`, so it is only placed once the
     // delegator's own turn is over — read it after that turn, and wait for both tasks instead of racing the queue.
     const delegatorTexts = async () =>

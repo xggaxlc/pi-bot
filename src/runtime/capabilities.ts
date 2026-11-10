@@ -29,19 +29,17 @@ export const CAPABILITY_CATEGORIES: CapabilityCategory[] = [
     id: 'task-collaboration',
     label: '任务协作',
     items: [
-      { names: ['assign_task'], summary: '派发异步子任务给同伴' },
-      { names: ['message_task'], summary: '向进行中的任务补话或打断转向' },
-      { names: ['cancel_task'], summary: '中止任务' },
+      { names: ['assign_task'], summary: '派发正式工单，在对方的工单会话里执行并自动回执' },
+      { names: ['message_task'], summary: '向进行中的工单会话补话或改需求' },
+      { names: ['cancel_task'], summary: '中止工单及其工单会话' },
     ],
   },
   {
     id: 'background-execution',
-    label: '后台自主执行',
+    label: '私有分身',
     items: [
-      { names: ['continue_in_background'], summary: '将耗时工作移入后台子 agent 执行' },
-      { names: ['message_worker'], summary: '向自己的后台 worker 补充指示；多 worker 时用 worker 参数指定是哪一个' },
-      { names: ['cancel_worker'], summary: '中止当前后台轮次；多 worker 时用 worker 参数指定是哪一个' },
-      { names: ['finish_task'], summary: '宣布后台任务完成，结论交委派方与测试独立验收' },
+      { names: ['spawn_subagent'], summary: '在当前会话名下开一个私有分身，跑完自动回投' },
+      { names: ['cancel_subagent'], summary: '中止一个自己的私有分身' },
     ],
   },
   {

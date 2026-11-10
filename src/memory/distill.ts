@@ -47,10 +47,8 @@ const MAX_TRACE_STEPS = 28;
  * set performed no substantive investigation or execution of its own, so distillation skips it (`no_tools`).
  */
 const NON_SUBSTANTIVE_TOOLS = new Set([
-  'continue_in_background',
-  'finish_task',
-  'message_worker',
-  'cancel_worker',
+  'spawn_subagent',
+  'cancel_subagent',
   'report_to_user',
   'memory',
   'memory_files',
@@ -634,28 +632,40 @@ async function readRecentDmEntriesAscending(conversation: Conversation, ctx: Con
 }
 
 /**
- * Gather all execution entries for `board`: its DM task interval(s) plus every background worker conversation owned
- * by this task (`workerConversationId` and any earlier `fresh: true` worker under `runtimeTaskId`).
+ * Gather the entries this work order actually produced (D131).
+ *
+ * A dedicated work-order session is read whole. A historical row whose session id is still the executor dm
+ * is read as that dm's task interval, so unrelated chat stays out. Conversations the harness task owns, and
+ * private subagents whose parent is the work-order session, are included: their conclusions are part of the work.
  */
-async function loadTaskExecutionEntries(harness: Harness, board: BoardTask, ctx: Context): Promise<EntryRecord[]> {
+async function loadTaskExecutionEntries(
+  harness: Harness,
+  board: BoardTask,
+  ctx: Context,
+  db: { listSubagents(filter: { parentConversationId?: string; limit?: number }): { subagentConversationId: string | null }[] },
+): Promise<EntryRecord[]> {
   const combined: EntryRecord[] = [];
-  const workerIds = new Set<string>();
+  const sessionIds = new Set<string>();
 
   if (board.runtimeTaskId) {
     const numericOwner = Number(board.runtimeTaskId);
     if (Number.isFinite(numericOwner) && numericOwner > 0) {
       const owned = await harness.commit(
-        async (tx) => (await tx.scanConversations({ ownerTaskId: numericOwner as never }, 10)).items,
+        async (tx) => (await tx.scanConversations({ ownerTaskId: numericOwner as never }, 20)).items,
         ctx,
       );
-      for (const item of owned) workerIds.add(conversationKey(item.id));
+      for (const item of owned) sessionIds.add(conversationKey(item.id));
     }
   }
-  if (board.workerConversationId) {
-    workerIds.add(board.workerConversationId);
+  if (board.taskConversationId) sessionIds.add(board.taskConversationId);
+  if (board.taskConversationId) {
+    for (const run of db.listSubagents({ parentConversationId: board.taskConversationId, limit: 50 })) {
+      if (run.subagentConversationId) sessionIds.add(run.subagentConversationId);
+    }
   }
 
-  if (board.conversationId) {
+  const dedicated = Boolean(board.taskConversationId) && board.taskConversationId !== board.conversationId;
+  if (!dedicated && board.conversationId) {
     const dm = await harness.conversation(conversationIdOf(board.conversationId), ctx);
     if (dm) {
       const dmEntries = await readRecentDmEntriesAscending(dm, ctx);
@@ -663,12 +673,10 @@ async function loadTaskExecutionEntries(harness: Harness, board: BoardTask, ctx:
     }
   }
 
-  for (const workerId of workerIds) {
-    if (workerId === board.conversationId) continue;
-    const worker = await harness.conversation(conversationIdOf(workerId), ctx);
-    if (worker) {
-      combined.push(...(await readWorkerEntries(worker, ctx)));
-    }
+  for (const sessionId of sessionIds) {
+    if (!dedicated && sessionId === board.conversationId) continue;
+    const session = await harness.conversation(conversationIdOf(sessionId), ctx);
+    if (session) combined.push(...(await readWorkerEntries(session, ctx)));
   }
 
   return combined;
@@ -747,7 +755,7 @@ async function runDistillTaskMemory(
   }
 
   const harness = deps.harness();
-  const records = await loadTaskExecutionEntries(harness, board, ctx);
+  const records = await loadTaskExecutionEntries(harness, board, ctx, deps.db);
   const trace = extractTaskTrace(records);
 
   if (trace.botWroteOwnMemory) {

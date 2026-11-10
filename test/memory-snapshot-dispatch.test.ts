@@ -104,6 +104,7 @@ test('a follow-up instruction re-freezes the task conversation', async () => {
     fromConversationId: dispatcherDm,
     toBotId: target.id,
     conversationId: targetDm,
+    taskConversationId: targetDm,
     runtimeTaskId: null,
     depth: 1,
     progress: '执行中',

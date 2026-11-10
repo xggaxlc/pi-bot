@@ -4,7 +4,7 @@ import { PATHS, ensureDir } from './config.js';
 import { createLogger } from './log.js';
 import { describeSchedule } from './domain/cron.js';
 import type { Decision } from './domain/security.js';
-import type { TaskStatus, BoardTask, ScheduleKind, ScheduledRunStatus, ScheduledTask, ScheduledTaskRun, TaskAudience } from './domain/types.js';
+import type { TaskStatus, BoardTask, ScheduleKind, ScheduledRunStatus, ScheduledTask, ScheduledTaskRun, SubagentRun } from './domain/types.js';
 
 const log = createLogger('db');
 
@@ -50,13 +50,8 @@ export class BotDb {
         from_conversation_id TEXT NOT NULL,
         to_bot_id TEXT NOT NULL,
         conversation_id TEXT,
-        worker_conversation_id TEXT,
-        announced_answer TEXT,
-        announced_status TEXT,
+        task_conversation_id TEXT,
         pending_change_id TEXT,
-        worker_message_id TEXT,
-        worker_round_submission TEXT,
-        worker_rounds INTEGER NOT NULL DEFAULT 0,
         runtime_task_id TEXT,
         depth INTEGER NOT NULL DEFAULT 0,
         progress TEXT NOT NULL DEFAULT '',
@@ -150,30 +145,119 @@ export class BotDb {
     `);
 
     this.dropTeamColumns();
-    this.addTaskColumns();
+    this.migrateCollaborationV2();
   }
 
   /**
-   * Columns that arrived after `tasks` existed: `worker_conversation_id` (D53) and the announcement pair (D54).
-   * `CREATE TABLE IF NOT EXISTS` does not touch an existing table, so existing data dirs get them here. Idempotent: a
-   * column is added only when `PRAGMA table_info` does not list it.
+   * v2 collaboration schema (D131).
+   *
+   * A fresh database is born with `task_conversation_id` and `subagent_runs`. An older one still has the
+   * half-move columns (`worker_conversation_id`, the announcement pair, the round counter). Those are copied once
+   * and dropped: a work order's execution session is `task_conversation_id`, and a self-run (`from = to`) moves
+   * into `subagent_runs` so it stops pretending to be a cross-bot task.
    */
-  private addTaskColumns(): void {
-    const existing = new Set(
-      (this.db.prepare('PRAGMA table_info(tasks)').all() as { name: string }[]).map((column) => column.name),
-    );
-    for (const [name, type] of [
-      ['worker_conversation_id', 'TEXT'],
-      ['announced_answer', 'TEXT'],
-      ['announced_status', 'TEXT'],
-      ['pending_change_id', 'TEXT'],
-      ['worker_message_id', 'TEXT'],
-      ['worker_round_submission', 'TEXT'],
-      ['worker_rounds', 'INTEGER NOT NULL DEFAULT 0'],
-    ] as const) {
-      if (existing.has(name)) continue;
-      this.db.exec(`ALTER TABLE tasks ADD COLUMN ${name} ${type}`);
-      log.info(`added tasks.${name}`);
+  private migrateCollaborationV2(): void {
+    const columnSet = (): Set<string> =>
+      new Set((this.db.prepare('PRAGMA table_info(tasks)').all() as { name: string }[]).map((column) => column.name));
+    const before = columnSet();
+    if (!before.has('task_conversation_id')) {
+      this.db.exec('ALTER TABLE tasks ADD COLUMN task_conversation_id TEXT');
+      log.info('added tasks.task_conversation_id');
+    }
+    if (!before.has('pending_change_id')) {
+      this.db.exec('ALTER TABLE tasks ADD COLUMN pending_change_id TEXT');
+      log.info('added tasks.pending_change_id');
+    }
+
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS subagent_runs (
+        id TEXT PRIMARY KEY,
+        bot_id TEXT NOT NULL,
+        parent_conversation_id TEXT NOT NULL,
+        subagent_conversation_id TEXT,
+        runtime_task_id TEXT,
+        title TEXT NOT NULL,
+        spec TEXT NOT NULL,
+        status TEXT NOT NULL,
+        progress TEXT NOT NULL DEFAULT '',
+        result TEXT NOT NULL DEFAULT '',
+        error TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        completed_at INTEGER,
+        turns INTEGER,
+        cost REAL
+      );
+      CREATE INDEX IF NOT EXISTS subagent_runs_bot ON subagent_runs(bot_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS subagent_runs_parent ON subagent_runs(parent_conversation_id);
+    `);
+
+    if (before.has('worker_conversation_id')) {
+      // Self-runs were board rows with from = to. They are private subagents now. Copy before the column they
+      // read disappears. `INSERT OR IGNORE` makes a second start a no-op if a row was already moved.
+      this.db.exec(`
+        INSERT OR IGNORE INTO subagent_runs (
+          id, bot_id, parent_conversation_id, subagent_conversation_id, runtime_task_id,
+          title, spec, status, progress, result, error, created_at, updated_at, completed_at, turns, cost
+        )
+        SELECT id, to_bot_id, from_conversation_id,
+               COALESCE(NULLIF(worker_conversation_id, ''), NULLIF(conversation_id, '')),
+               runtime_task_id, title, spec, status, progress, result, error,
+               created_at, updated_at, completed_at, turns, cost
+        FROM tasks
+        WHERE from_bot_id = to_bot_id;
+
+        DELETE FROM tasks WHERE from_bot_id = to_bot_id;
+
+        UPDATE tasks
+        SET task_conversation_id = COALESCE(
+          NULLIF(task_conversation_id, ''),
+          NULLIF(worker_conversation_id, ''),
+          NULLIF(conversation_id, '')
+        )
+        WHERE task_conversation_id IS NULL OR task_conversation_id = '';
+      `);
+    } else if (!before.has('task_conversation_id')) {
+      // Pre-P1 rows ran in the executor dm. That dm is the only execution conversation they have.
+      this.db.exec(`
+        UPDATE tasks
+        SET task_conversation_id = NULLIF(conversation_id, '')
+        WHERE task_conversation_id IS NULL OR task_conversation_id = '';
+      `);
+    }
+
+    for (const name of [
+      'announced_answer',
+      'announced_status',
+      'worker_message_id',
+      'worker_round_submission',
+      'worker_rounds',
+      'worker_conversation_id',
+    ]) {
+      if (!columnSet().has(name)) continue;
+      try {
+        this.db.exec(`ALTER TABLE tasks DROP COLUMN ${name}`);
+        log.info(`dropped tasks.${name}`);
+      } catch (error) {
+        log.warn(`drop tasks.${name} failed`, error);
+      }
+    }
+
+    // D125 stored two change tokens as JSON. One work-order session means one token, stored bare.
+    const jsonTokens = this.db
+      .prepare(`SELECT id, pending_change_id FROM tasks WHERE pending_change_id LIKE '{%'`)
+      .all() as { id: string; pending_change_id: string }[];
+    const flatten = this.db.prepare('UPDATE tasks SET pending_change_id = ? WHERE id = ?');
+    for (const row of jsonTokens) {
+      let token: string | null = null;
+      try {
+        const parsed = JSON.parse(row.pending_change_id) as Record<string, unknown>;
+        if (typeof parsed.bot === 'string') token = parsed.bot;
+        else if (typeof parsed.worker === 'string') token = parsed.worker;
+      } catch {
+        token = null;
+      }
+      flatten.run(token, row.id);
     }
   }
 
@@ -200,13 +284,12 @@ export class BotDb {
     this.db
       .prepare(
         `INSERT INTO tasks (id, title, spec, priority, status, from_bot_id, from_conversation_id, to_bot_id,
-           conversation_id, worker_conversation_id, announced_answer, announced_status,
+           conversation_id, task_conversation_id,
            runtime_task_id, depth, progress, result, error, created_at, updated_at, completed_at, turns, cost)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET title=excluded.title, spec=excluded.spec, priority=excluded.priority,
            status=excluded.status, conversation_id=excluded.conversation_id,
-           worker_conversation_id=excluded.worker_conversation_id,
-           announced_answer=excluded.announced_answer, announced_status=excluded.announced_status,
+           task_conversation_id=excluded.task_conversation_id,
            runtime_task_id=excluded.runtime_task_id, depth=excluded.depth, progress=excluded.progress,
            result=excluded.result, error=excluded.error, updated_at=excluded.updated_at,
            completed_at=excluded.completed_at, turns=excluded.turns, cost=excluded.cost`,
@@ -221,9 +304,7 @@ export class BotDb {
         task.fromConversationId,
         task.toBotId,
         task.conversationId,
-        task.workerConversationId ?? null,
-        task.announcedAnswer ?? null,
-        task.announcedStatus ?? null,
+        task.taskConversationId ?? null,
         task.runtimeTaskId,
         task.depth,
         task.progress,
@@ -239,125 +320,21 @@ export class BotDb {
   }
 
   /**
-   * The token of the direction change still waiting to be executed (D55, `runtime/work.ts`).
+   * The token of the direction change still waiting in the work-order session (D55).
    *
-   * It is **not** part of `BoardTask` on purpose: the row is serialized to the UI (REST + SSE) and read by tools, and
-   * this token must never reach either. Keeping it behind its own accessor makes the leak impossible by construction
-   * rather than a rule someone has to remember.
-   *
-   * Since D125 there are **two** channels a change can go to (the executor's dm and its worker conversation), so the
-   * slot is per audience. One shared slot would let a message to the worker overwrite the dm's token: the dm's still
-   * queued change would then never be found again and would run *after* the change that superseded it — the exact
-   * order D55 exists to prevent. Old rows hold a bare token; that token was always a dm change, so it is read as `bot`.
+   * It is **not** part of `BoardTask` on purpose: the row is serialized to the UI and read by tools, and this token
+   * must never reach either. One session, one token.
    */
-  pendingChange(taskId: string, audience: TaskAudience = 'bot'): string | undefined {
-    return this.pendingChanges(taskId)[audience];
-  }
-
-  setPendingChange(taskId: string, token: string | null, audience: TaskAudience = 'bot'): void {
-    const tokens = this.pendingChanges(taskId);
-    if (token === null) delete tokens[audience];
-    else tokens[audience] = token;
-    const empty = tokens.bot === undefined && tokens.worker === undefined;
-    this.db
-      .prepare('UPDATE tasks SET pending_change_id = ? WHERE id = ?')
-      .run(empty ? null : JSON.stringify(tokens), taskId);
-  }
-
-  /** Both channels' pending tokens, read defensively (a pre-D125 bare token is the dm's). */
-  private pendingChanges(taskId: string): { bot?: string; worker?: string } {
+  pendingChange(taskId: string): string | undefined {
     const row = this.db.prepare('SELECT pending_change_id FROM tasks WHERE id = ?').get(taskId) as
       | { pending_change_id: string | null }
       | undefined;
-    const raw = row?.pending_change_id;
-    if (raw === null || raw === undefined || raw === '') return {};
-    const text = String(raw);
-    if (text.startsWith('{')) {
-      try {
-        const parsed = JSON.parse(text) as Record<string, unknown>;
-        return {
-          ...(typeof parsed.bot === 'string' ? { bot: parsed.bot } : {}),
-          ...(typeof parsed.worker === 'string' ? { worker: parsed.worker } : {}),
-        };
-      } catch {
-        // Not JSON after all: fall through and read it as the bare token it is.
-      }
-    }
-    return { bot: text };
+    const token = row?.pending_change_id;
+    return token === null || token === undefined || token === '' ? undefined : String(token);
   }
 
-  /**
-   * The token of the instruction the executor last sent into its own worker (D60), used to withdraw the previous one
-   * while it is still queued. Same rule as `pendingChange()`: internal plumbing, never part of `BoardTask`, never
-   * serialized to the UI or read by a tool result.
-   */
-  workerMessage(taskId: string): string | undefined {
-    const row = this.db.prepare('SELECT worker_message_id FROM tasks WHERE id = ?').get(taskId) as
-      | { worker_message_id: string | null }
-      | undefined;
-    const token = row?.worker_message_id;
-    return token === null || token === undefined ? undefined : String(token);
-  }
-
-  setWorkerMessage(taskId: string, token: string | null): void {
-    this.db.prepare('UPDATE tasks SET worker_message_id = ? WHERE id = ?').run(token, taskId);
-  }
-
-  /**
-   * The submission that starts (or started) the task's current background round (D57).
-   *
-   * Same rule as `pendingChange()`: internal plumbing, not part of `BoardTask`, never serialized to the UI. It is how
-   * the suspended assignment knows which round to report and whether that round has ended.
-   */
-  workerRound(taskId: string): string | undefined {
-    const row = this.db.prepare('SELECT worker_round_submission FROM tasks WHERE id = ?').get(taskId) as
-      | { worker_round_submission: string | null }
-      | undefined;
-    const value = row?.worker_round_submission;
-    return value === null || value === undefined ? undefined : String(value);
-  }
-
-  setWorkerRound(taskId: string, submissionId: string | null): void {
-    this.db.prepare('UPDATE tasks SET worker_round_submission = ? WHERE id = ?').run(submissionId, taskId);
-  }
-
-  /**
-   * How many background rounds this task has started (D57's cap: 5). Internal, like `workerRound()`: the board and the
-   * tools only ever see what a task's `progress` line says, never this counter.
-   */
-  workerRounds(taskId: string): number {
-    const row = this.db.prepare('SELECT worker_rounds FROM tasks WHERE id = ?').get(taskId) as
-      | { worker_rounds: number | null }
-      | undefined;
-    return row?.worker_rounds === null || row?.worker_rounds === undefined ? 0 : Number(row.worker_rounds);
-  }
-
-  /**
-   * Claim the next background round number for a task (D112).
-   *
-   * `workerRounds() + 1` is a read and then a write, so two `continue_in_background` calls in the same turn (a
-   * legitimate double review) both read 0 and both used round 1: one round number for two worker conversations, and
-   * the row could only remember one of them. `RETURNING` makes claim-and-cap one atomic statement, so two calls — in
-   * this process or another — always get different numbers. `undefined` means the cap is already reached.
-   *
-   * A claim is not a started round: `releaseWorkerRound` gives the number back when the spec was never admitted (the
-   * counter keeps meaning "rounds this task really started").
-   */
-  claimWorkerRound(taskId: string, max: number): number | undefined {
-    const row = this.db
-      .prepare('UPDATE tasks SET worker_rounds = worker_rounds + 1 WHERE id = ? AND worker_rounds < ? RETURNING worker_rounds')
-      .get(taskId, max) as { worker_rounds: number } | undefined;
-    return row === undefined ? undefined : Number(row.worker_rounds);
-  }
-
-  /**
-   * Undo a claim whose round never started. Only releases while nothing else claimed after it: another round's number
-   * is never handed out twice, which is the whole point of `claimWorkerRound`.
-   */
-  releaseWorkerRound(taskId: string, round: number): void {
-    this.db
-      .prepare('UPDATE tasks SET worker_rounds = worker_rounds - 1 WHERE id = ? AND worker_rounds = ?')
-      .run(taskId, round);
+  setPendingChange(taskId: string, token: string | null): void {
+    this.db.prepare('UPDATE tasks SET pending_change_id = ? WHERE id = ?').run(token, taskId);
   }
 
   getTask(id: string): BoardTask | undefined {
@@ -389,6 +366,92 @@ export class BotDb {
   countRunning(botId: string): number {
     const row = this.db
       .prepare("SELECT COUNT(*) AS n FROM tasks WHERE to_bot_id = ? AND status IN ('queued','running')")
+      .get(botId) as { n: number } | undefined;
+    return row?.n ?? 0;
+  }
+
+  /**
+   * The last few work orders this bot executed, as a prompt digest (D131). One line each, conclusion clipped,
+   * so a dm can answer "what did you just do" without dragging the work-order session into its context.
+   */
+  recentWorkDigest(botId: string, limit = 5): string {
+    const rows = this.db
+      .prepare(
+        `SELECT id, title, status, result FROM tasks
+         WHERE to_bot_id = ? AND status NOT IN ('queued', 'running')
+         ORDER BY COALESCE(completed_at, updated_at) DESC
+         LIMIT ?`,
+      )
+      .all(botId, limit) as { id: string; title: string; status: string; result: string }[];
+    if (rows.length === 0) return '';
+    const lines = rows.map((row) => {
+      const summary = String(row.result ?? '').replace(/\s+/g, ' ').trim().slice(0, 100);
+      return `- #${row.id} | ${row.title} | ${row.status} | ${summary || '（无文本结论）'}`;
+    });
+    return [
+      '## 近期工单',
+      '下面是你最近经手的工单摘要。过程在各自的工单会话里，不在这个主窗口。用户追问时先据此回答；要看执行细节用 get_task(taskId) 或 session_read。',
+      ...lines,
+    ].join('\n');
+  }
+
+  // ------------------------------------------------------------ subagents
+  upsertSubagent(run: SubagentRun): SubagentRun {
+    this.db
+      .prepare(
+        `INSERT INTO subagent_runs (
+           id, bot_id, parent_conversation_id, subagent_conversation_id, runtime_task_id,
+           title, spec, status, progress, result, error, created_at, updated_at, completed_at, turns, cost
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           subagent_conversation_id=excluded.subagent_conversation_id,
+           runtime_task_id=excluded.runtime_task_id,
+           status=excluded.status, progress=excluded.progress, result=excluded.result, error=excluded.error,
+           updated_at=excluded.updated_at, completed_at=excluded.completed_at, turns=excluded.turns, cost=excluded.cost`,
+      )
+      .run(
+        run.id,
+        run.botId,
+        run.parentConversationId,
+        run.subagentConversationId,
+        run.runtimeTaskId,
+        run.title,
+        run.spec,
+        run.status,
+        run.progress,
+        run.result,
+        run.error,
+        run.createdAt,
+        run.updatedAt,
+        run.completedAt,
+        run.turns ?? null,
+        run.cost ?? null,
+      );
+    return run;
+  }
+
+  getSubagent(id: string): SubagentRun | undefined {
+    const row = this.db.prepare('SELECT * FROM subagent_runs WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return row ? toSubagent(row) : undefined;
+  }
+
+  listSubagents(filter: { botId?: string; parentConversationId?: string; status?: TaskStatus | TaskStatus[]; limit?: number } = {}): SubagentRun[] {
+    const rows = this.db.prepare('SELECT * FROM subagent_runs ORDER BY created_at DESC').all() as Record<string, unknown>[];
+    const statuses = filter.status ? new Set(Array.isArray(filter.status) ? filter.status : [filter.status]) : undefined;
+    return rows
+      .map(toSubagent)
+      .filter((run) => {
+        if (filter.botId && run.botId !== filter.botId) return false;
+        if (filter.parentConversationId && run.parentConversationId !== filter.parentConversationId) return false;
+        if (statuses && !statuses.has(run.status)) return false;
+        return true;
+      })
+      .slice(0, filter.limit ?? 200);
+  }
+
+  countRunningSubagents(botId: string): number {
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS n FROM subagent_runs WHERE bot_id = ? AND status IN ('queued','running')")
       .get(botId) as { n: number } | undefined;
     return row?.n ?? 0;
   }
@@ -759,19 +822,10 @@ function toTask(row: Record<string, unknown>): BoardTask {
     fromConversationId: String(row.from_conversation_id),
     toBotId: String(row.to_bot_id),
     conversationId: row.conversation_id === null ? null : String(row.conversation_id),
-    workerConversationId:
-      row.worker_conversation_id === null || row.worker_conversation_id === undefined
+    taskConversationId:
+      row.task_conversation_id === null || row.task_conversation_id === undefined || row.task_conversation_id === ''
         ? undefined
-        : String(row.worker_conversation_id),
-    announcedAnswer:
-      row.announced_answer === null || row.announced_answer === undefined
-        ? undefined
-        : String(row.announced_answer),
-    announcedStatus:
-      row.announced_status === null || row.announced_status === undefined
-        ? undefined
-        : (String(row.announced_status) as TaskStatus),
-
+        : String(row.task_conversation_id),
     runtimeTaskId: row.runtime_task_id === null ? null : String(row.runtime_task_id),
     depth: Number(row.depth),
     progress: String(row.progress),
@@ -782,6 +836,30 @@ function toTask(row: Record<string, unknown>): BoardTask {
     completedAt: row.completed_at === null ? null : Number(row.completed_at),
     turns: row.turns === null ? undefined : Number(row.turns),
     cost: row.cost === null ? undefined : Number(row.cost),
+  };
+}
+
+function toSubagent(row: Record<string, unknown>): SubagentRun {
+  return {
+    id: String(row.id),
+    botId: String(row.bot_id),
+    parentConversationId: String(row.parent_conversation_id),
+    subagentConversationId:
+      row.subagent_conversation_id === null || row.subagent_conversation_id === undefined || row.subagent_conversation_id === ''
+        ? null
+        : String(row.subagent_conversation_id),
+    runtimeTaskId: row.runtime_task_id === null || row.runtime_task_id === undefined ? null : String(row.runtime_task_id),
+    title: String(row.title),
+    spec: String(row.spec),
+    status: String(row.status) as TaskStatus,
+    progress: String(row.progress ?? ''),
+    result: String(row.result ?? ''),
+    error: String(row.error ?? ''),
+    turns: row.turns === null || row.turns === undefined ? undefined : Number(row.turns),
+    cost: row.cost === null || row.cost === undefined ? undefined : Number(row.cost),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+    completedAt: row.completed_at === null || row.completed_at === undefined ? null : Number(row.completed_at),
   };
 }
 

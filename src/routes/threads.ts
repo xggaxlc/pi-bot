@@ -26,8 +26,7 @@ export function registerThreads(app: Hono, platform: Platform): void {
 
   app.get('/api/threads/:conversationId', async (c) => {
     const conversationId = c.req.param('conversationId');
-    // `?taskId=` narrows the read to one board task's interval: tasks run inside the bot's own dm, so the
-    // plain transcript is the whole chat and a task-detail view built on it shows unrelated history.
+    // `?taskId=` reads the work-order session (or a private subagent session) instead of the dm the card lives in.
     const taskId = c.req.query('taskId');
     const [transcript, live, threads] = await Promise.all([
       // A task's interval is already bounded by the task itself, so it is never truncated; the chat window is.

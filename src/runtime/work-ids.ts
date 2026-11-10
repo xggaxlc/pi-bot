@@ -69,6 +69,15 @@ export const workerMessageRequestId = (taskId: string, token: string): string =>
 export const workerDoneRequestId = (workerConversationId: string, round: string): string =>
   `${WORKER_DONE_PREFIX}${workerConversationId}:${round}`;
 
+/** Prefix of the spec submitted into a private subagent session (D131). */
+export const SUBAGENT_SPEC_PREFIX = 'subagent:';
+/** Prefix of the follow-up that carries a subagent's result back to its parent. */
+export const SUBAGENT_REPORT_PREFIX = 'subagent-report:';
+/** `subagent:<runId>` — the spec of one private subagent. */
+export const subagentSpecRequestId = (runId: string): string => `${SUBAGENT_SPEC_PREFIX}${runId}`;
+/** `subagent-report:<runId>` — the result follow-up into the parent conversation. */
+export const subagentReportRequestId = (runId: string): string => `${SUBAGENT_REPORT_PREFIX}${runId}`;
+
 /**
  * A task hand-off is the only queued input an interrupt must **not** put back: the work itself is closed by
  * `WorkService.markInterrupted`, so replaying it would run the target bot with nobody collecting the result.

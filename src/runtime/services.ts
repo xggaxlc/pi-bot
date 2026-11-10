@@ -1,8 +1,6 @@
-import type { Context } from '@earendil-works/chord';
 import type { Conversation, ConversationId, TaskId, Tx } from '@earendil-works/pi-durable';
-import type { BotConfig, TaskStatus, BoardTask, ThreadKind, ScheduledTask, ScheduledTaskRun, ModelInfo, ModelRef, TaskAudience } from '../domain/types.js';
+import type { BotConfig, TaskStatus, BoardTask, ThreadKind, ScheduledTask, ScheduledTaskRun, ModelInfo, ModelRef } from '../domain/types.js';
 import type { CreateScheduledTaskInput, UpdateScheduledTaskPatch } from './scheduler.js';
-import type { ContinueDriver, UnannouncedRound } from './work.js';
 import type { MemoryScope, MemoryStore, MemoryView } from '../memory/store.js';
 import type { MemoryConfig } from '../memory/config.js';
 import type { Decision } from '../domain/security.js';
@@ -67,11 +65,6 @@ export interface PluginServices {
     text: string;
     mode: 'steer' | 'followUp' | 'interrupt';
     fromBotId: string;
-    /**
-     * Which conversation the follow-up goes to (D125). Omitted means `'bot'` — the executor's dm — which is the only
-     * thing a bot's `message_task` may ever reach (D58).
-     */
-    audience?: TaskAudience;
   }): Promise<{ ok: boolean; message: string }>;
   cancelTask(input: { taskId: string; reason: string; fromBotId: string }): Promise<{ ok: boolean; message: string }>;
   getTask(taskId: string): BoardTask | undefined;
@@ -80,100 +73,32 @@ export interface PluginServices {
   /**
    * Board-row transitions (D48 step 2). The assignment phases call these instead of writing the row: the row is
    * the product state's authority and its writes live in one place. None of them touches the harness.
+   *
+   * `conversationId` is the executor's dm. `taskConversationId` is the work-order session `open` just created (D131).
    */
-  markTaskRunning(taskId: string, input: { conversationId: string }): void;
-  /** Record the task's own background worker on its row (D54). Never creates a second board row or task. */
-  attachTaskWorker(taskId: string, workerConversationId: string): void;
-  /**
-   * The executor declares its own background task finished (D57). The only completion entry for a task that moved into
-   * the background; the suspended assignment turns it into the delegator's `report`.
-   */
-  finishTask(input: {
-    conversationId: string;
-    taskId?: string;
-    summary: string;
-    status: 'completed' | 'failed';
-  }): { ok: boolean; message: string; taskId?: string };
-  /**
-   * The executor sends a message to **its own** task's worker (D58). No other bot has a route to a worker: `messageTask`
-   * always addresses the executor's dm, and this tool matches only tasks whose dm *is* this conversation.
-   */
-  messageWorker(input: { conversationId: string; taskId?: string; text: string; worker?: string }): Promise<{
-    ok: boolean;
-    message: string;
-    taskId?: string;
-  }>;
-  /**
-   * The executor stops the background execution of **its own** task (D59): the worker's current round ends and the row
-   * is left alone. Same ownership gate as `messageWorker`; delegators cannot reach it.
-   */
-  cancelWorker(input: { conversationId: string; taskId?: string; worker?: string; reason?: string }): Promise<{
-    ok: boolean;
-    message: string;
-    taskId?: string;
-  }>;
-  /**
-   * Claim the next background round number in one atomic statement (D112), `undefined` at the cap. Two parallel
-   * `continue_in_background` calls must never share a number, and the number is the request id's suffix.
-   */
-  claimWorkerRound(taskId: string, max: number): number | undefined;
-  /** Give back a claimed round number whose spec was never admitted. */
-  releaseWorkerRound(taskId: string, round: number): void;
-  /**
-   * Every background round of this task that ended and was never announced (D112): the audit that makes a lost
-   * `workerdone:` receipt repairable instead of permanent.
-   */
-  unannouncedWorkerRounds(input: {
-    taskId: string;
-    runtimeTaskId: number;
-    extraWorkerConversationIds?: readonly (string | undefined)[];
-  }): Promise<UnannouncedRound[]>;
-  /** Remember which submission starts the task's current background round (D57). Internal plumbing. */
-  setWorkerRound(taskId: string, submissionId: string): void;
-  /** The submission of the task's current background round, if it has one. */
-  workerRound(taskId: string): string | undefined;
-  /** How one submission ended: `undefined` while it is still queued or placed. */
-  taskRoundOutcome(submissionId: string): Promise<{ status: 'done' | 'unanswered'; reason?: string } | undefined>;
-  /**
-   * Tell the executor one background round ended (D57). **Not** the task's receipt: `report:<id>` stays the only
-   * "finished" message. `followUp` on purpose — it never cuts into the executor's current turn.
-   */
-  postWorkerDone(input: {
-    taskId: string;
-    workerConversationId: string;
-    round: string;
-    outcome: { status: 'done' | 'unanswered'; reason?: string } | 'cancelled';
-    /** The wake-up repairs a receipt that was never written (D112), and says so in its body. */
-    backfill?: boolean;
-  }): Promise<boolean>;
-  /** The live task registered against this conversation. Not the identity of a model tool call (D115). */
-  driverTask(conversationId: string): BoardTask | undefined;
-  isTerminalDriver(conversationId: string): boolean;
-  /**
-   * Board task a `continue_in_background` call belongs to. `harnessTaskId` is `ToolExecutionApi.taskId`;
-   * omit it only when the invocation is not a harness tool call.
-   */
-  resolveContinueDriver(
-    conversationId: string,
-    harnessTaskId: number | undefined,
-    context: Context,
-  ): Promise<ContinueDriver>;
-  /**
-   * Record the executor's announcement of a finished background task (D54). The suspended assignment task polls this
-   * row field; false for an unknown or terminal row.
-   */
-  announceTask(taskId: string, input: { answer: string; status: TaskStatus }): boolean;
+  markTaskRunning(taskId: string, input: { conversationId: string; taskConversationId?: string }): void;
   markTaskSettled(taskId: string, input: { status: TaskStatus; answer: string; runtimeTaskId: string; error?: string }): void;
   markTaskCancelled(taskId: string): void;
-  markTaskFailed(taskId: string, phase: 'open' | 'run' | 'awaiting', error: unknown): void;
+  markTaskFailed(taskId: string, phase: 'open' | 'run' | 'drain', error: unknown): void;
 
-  /** Autonomous sub-agent creation in bot's DM conversation (without an active delegating task). */
-  startDmSelfRun(input: {
+  /**
+   * Whether a conversation still has a model run, or a steer/followUp waiting in its inbox (D131). Display-only
+   * writes do not count. Optional: a unit-test stub that omits it is treated as idle, so a drain reports at once.
+   */
+  conversationBusy?(conversationId: string): Promise<boolean>;
+
+  /**
+   * Open a private subagent of the bot that owns `conversationId` (D131). Refused from a subagent session and from
+   * a cron worker. The run is not a board task.
+   */
+  spawnSubagent(input: {
     conversationId: string;
     spec: string;
     title?: string;
     done?: string;
-  }): Promise<{ ok: boolean; message: string; taskId?: string }>;
+  }): Promise<{ ok: boolean; message: string; runId?: string }>;
+  /** Stop one private subagent. `fromBotId`, when set, must be the owner. */
+  cancelSubagent(input: { runId: string; reason?: string; fromBotId?: string }): Promise<{ ok: boolean; message: string }>;
 
   sendBotMessage(input: {
     fromBotId: string;

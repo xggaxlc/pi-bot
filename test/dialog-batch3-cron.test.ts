@@ -9,10 +9,9 @@
  *
  *   - `assign_task` from a cron worker: dispatch succeeds, the depth is computed from the *board* chain (a cron run
  *     contributes none, so a first hop is depth 1) and is still capped by `runtime.maxDepth`;
- *   - the receipt of such a child task goes back to `fromConversationId`, i.e. to the **cron worker conversation**,
- *     which the scheduler archives when the run finishes — the owning bot's DM only ever gets the
- *     `app.scheduled-report` card;
- *   - `continue_in_background` from a cron worker is refused, because the DM self-run path requires a `dm` thread;
+ *   - the receipt of such a child task goes back to the owning bot's DM (D121). The cron worker conversation is
+ *     archived when the run finishes;
+ *   - `spawn_subagent` from a cron worker is refused: a scheduled run has no parent window to report a subagent to;
  *   - two consecutive triggers of one schedule get separate runs, separate worker conversations and never share a
  *     receipt;
  *   - a failed or timed-out run converges (row final state, no quota leak) and the schedule can run again.
@@ -319,13 +318,16 @@ test('cron worker 调 assign_task：派得出去、深度按看板链算、回�
     );
     assert.equal(rows.filter((row) => row.title === 'BATCH3 孙任务').length, 0, 'depth 2 > maxDepth 1 must not create a row');
 
-    // --- the child's own hand-off was refused with the depth message (`file:line` src/runtime/work.ts depth guard)
+    // --- the refusal is in the work-order session, not the executor dm (D131)
     const childDm = String((await platform.ensureDmThread(child.id)).id);
-    await waitFor('child bot noticed the refusal', async () =>
-      (await textsOf(childDm)).some((text) => text.includes('协作链深度已达上限 1')),
+    const sessionId = platform.db.getTask(childRow.id)!.taskConversationId!;
+    assert.ok(sessionId, 'assign_task opens a work-order session');
+    assert.notEqual(sessionId, childDm, 'the session is not the executor dm');
+    await waitFor('work-order session noticed the refusal', async () =>
+      (await textsOf(sessionId)).some((text) => text.includes('协作链深度已达上限 1')),
     );
     assert.ok(
-      (await textsOf(childDm)).some((text) => text.includes('协作链深度已达上限 1（当前 depth 2）')),
+      (await textsOf(sessionId)).some((text) => text.includes('协作链深度已达上限 1（当前 depth 2）')),
       'the grand-child dispatch is refused by runtime.maxDepth, so a cron chain is not a way around it',
     );
 
@@ -371,15 +373,15 @@ test('cron worker 调 assign_task：派得出去、深度按看板链算、回�
   }
 });
 
-// ------------------------------------------------------------------ R7.2 continue_in_background
-test('cron worker 调 continue_in_background：被拒（不是 DM），不建看板行，运行照常收尾', async () => {
+// ------------------------------------------------------------------ R7.2 spawn_subagent
+test('cron worker 调 spawn_subagent：被拒，不建分身、不建看板行，运行照常收尾', async () => {
   const owner = platform.store.createBot({ name: 'BgOwner', model });
   const ownerDm = String((await platform.ensureDmThread(owner.id)).id);
 
   resetScript((key, n) => {
     if (key === 'cron') {
       return n === 1
-        ? { kind: 'toolcalls', calls: [{ name: 'continue_in_background', args: { spec: 'BATCH3-BG 把这轮挪到后台' } }] }
+        ? { kind: 'toolcalls', calls: [{ name: 'spawn_subagent', args: { spec: 'BATCH3-BG 把这轮挪到后台' } }] }
         : { kind: 'answer', text: '后台没挂上，本轮直接做完。' };
     }
     return { kind: 'answer', text: '好的' };
@@ -392,16 +394,19 @@ test('cron worker 调 continue_in_background：被拒（不是 DM），不建看
   const run = runsOf(scheduleId)[0]!;
   const workerCid = run.workerConversationId!;
   const workerTexts = await textsOf(workerCid);
-  const refusal = workerTexts.find((text) => text.includes('只有 Bot 的主对话（DM）支持直接自建后台子 Agent'));
+  const refusal = workerTexts.find((text) => text.includes('定时任务的执行会话里不能再开分身'));
   assert.ok(
     refusal,
-    `a cron worker cannot move work into the background: ${JSON.stringify(workerTexts.slice(-4))}`,
+    `a cron worker cannot open a subagent: ${JSON.stringify(workerTexts.slice(-4))}`,
   );
 
-  // No board row and no round number were created by the refused call. Scoped to this bot: the file shares one data
-  // dir across its tests.
   const rows = platform.db.listTasks({ botId: owner.id, limit: 500 });
-  assert.equal(rows.length, 0, 'a refused continue_in_background must not leave a board row behind');
+  assert.equal(rows.length, 0, 'a refused spawn_subagent must not leave a board row behind');
+  assert.equal(
+    platform.db.listSubagents({ botId: owner.id, limit: 50 }).length,
+    0,
+    'and it must not leave a subagent row behind',
+  );
 
   // The run still converges normally, and the DM learns about it through the scheduled-report card.
   assert.equal(run.status, 'completed');
@@ -427,10 +432,7 @@ test('同一 schedule 连续两次触发：run / worker 会话 / 回执各自独
           }
         : { kind: 'answer', text: `第 ${Math.ceil(n / 2)} 轮已派活。` };
     }
-    // The executor's dm is one conversation, so the second hand-off is queued behind the first and its request keeps
-    // the **first** user message (hand-off #1). Both rounds therefore share one route key: request 1 is held open so
-    // round 1 is genuinely in flight, request 2 is answered at once — by then round 1 is over, because the queue only
-    // admits it when that turn ends.
+    // Each hand-off runs in its own work-order session, so the two rounds do not share a queue.
     if (key.startsWith('child:')) {
       return n === 1 ? { kind: 'hang' } : { kind: 'answer', text: '第 ' + n + ' 轮子任务做完' };
     }
@@ -486,15 +488,13 @@ test('同一 schedule 连续两次触发：run / worker 会话 / 回执各自独
   assert.notEqual(firstRow.id, secondRow.id);
   assert.equal(firstRow.depth, 1);
   assert.equal(secondRow.depth, 1, 'a second trigger starts a new chain, it does not inherit the previous depth');
-  assert.equal(platform.db.workerRounds(firstRow.id), 0, 'no background round was claimed by either row');
-  assert.equal(platform.db.workerRounds(secondRow.id), 0);
-  assert.equal(hungKeys('child:').length, 1, 'only one hand-off can be in flight in one executor dm at a time');
-  assert.equal(secondRow.status, 'running', 'the second hand-off is queued, not lost');
+  await waitFor('both work-order sessions in flight', () => hungKeys('child:').length === 2);
+  assert.notEqual(firstRow.taskConversationId, secondRow.taskConversationId, 'each order has its own session');
+  assert.equal(firstRow.status, 'running');
+  assert.equal(secondRow.status, 'running');
 
-  // Release the round that is genuinely in flight; the queued second one is answered by the provider as soon as the
-  // dm's turn ends, so nothing else has to be timed.
-  assert.ok(releaseOne('child:', { kind: 'answer', text: '第一轮子任务做完' }), 'first round is held');
-  await waitFor('first child row settled', () => platform.db.getTask(firstRow.id)?.status === 'completed');
+  assert.ok(releaseOne('child:', { kind: 'answer', text: '第一轮子任务做完' }), 'first session is held');
+  assert.ok(releaseOne('child:', { kind: 'answer', text: '第二轮子任务做完' }), 'second session is held');
   await waitFor('both child rows settled', () => childRows().every((row) => row.status === 'completed'));
   await sleep(1500);
 

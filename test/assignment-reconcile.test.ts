@@ -116,6 +116,75 @@ test('a row without a runtime task id is skipped (dispatch window)', async () =>
   assert.ok(result.skipped >= 1);
 });
 
+test('a sleeping v1 assignment is failed even though the harness has not blocked it yet', async () => {
+  const harness = platform.harnessInstance;
+  const originalInspect = harness.inspect.bind(harness);
+  const originalAbort = harness.abortTask.bind(harness);
+  const aborted: string[] = [];
+  const keep = platform.db
+    .listTasks({ status: ['queued', 'running'], limit: 500 })
+    .filter((row) => row.runtimeTaskId)
+    .map((row) => ({
+      record: { id: Number(row.runtimeTaskId), kind: 'app.assignment', version: 2 },
+      state: { kind: 'running' as const },
+    }));
+  (harness as unknown as { inspect: unknown }).inspect = async () => ({
+    scheduling: 'running',
+    tasks: [
+      ...keep,
+      { record: { id: 555, kind: 'app.assignment', version: 1 }, state: { kind: 'sleeping', until: Date.now() + 60_000 } },
+    ],
+    submissions: [],
+  });
+  (harness as unknown as { abortTask: unknown }).abortTask = async (id: number) => {
+    aborted.push(String(id));
+  };
+  try {
+    const row = boardRow({ id: 'tv1sleep', runtimeTaskId: '555' });
+    platform.db.upsertTask(row);
+    const result = await platform.reconcileBoardTasks();
+    const after = platform.db.getTask(row.id)!;
+    assert.equal(after.status, 'failed');
+    assert.match(after.error, /任务定义已升级，旧的挂起状态无法继续/);
+    assert.ok(aborted.includes('555'), 'the sleeping v1 harness task is aborted so it cannot wake later');
+    assert.ok(result.failed >= 1);
+  } finally {
+    (harness as unknown as { inspect: unknown }).inspect = originalInspect;
+    (harness as unknown as { abortTask: unknown }).abortTask = originalAbort;
+  }
+});
+
+test('a sleeping v2 assignment is left running', async () => {
+  const harness = platform.harnessInstance;
+  const originalInspect = harness.inspect.bind(harness);
+  const keep = platform.db
+    .listTasks({ status: ['queued', 'running'], limit: 500 })
+    .filter((row) => row.runtimeTaskId && row.runtimeTaskId !== '556')
+    .map((row) => ({
+      record: { id: Number(row.runtimeTaskId), kind: 'app.assignment', version: 2 },
+      state: { kind: 'running' as const },
+    }));
+  (harness as unknown as { inspect: unknown }).inspect = async () => ({
+    scheduling: 'running',
+    tasks: [
+      ...keep,
+      { record: { id: 556, kind: 'app.assignment', version: 2 }, state: { kind: 'sleeping', until: Date.now() + 60_000 } },
+    ],
+    submissions: [],
+  });
+  try {
+    const row = boardRow({ id: 'tv2sleep', runtimeTaskId: '556' });
+    platform.db.upsertTask(row);
+    await platform.reconcileBoardTasks();
+    const after = platform.db.getTask(row.id)!;
+    assert.equal(after.status, 'running', 'drain parks a live work order as sleeping; that is not a v1 migration');
+    assert.equal(after.error, '');
+  } finally {
+    (harness as unknown as { inspect: unknown }).inspect = originalInspect;
+    platform.db.upsertTask({ ...platform.db.getTask('tv2sleep')!, status: 'cancelled', updatedAt: Date.now(), completedAt: Date.now() });
+  }
+});
+
 test('an open-phase throw writes failed to the board instead of leaving it running', async () => {
   const broken = platform.store.createBot({ name: 'Broken' });
   // Let the bot exist (bot.yaml intact) but make its working directory unusable: `ensureDmThread` →

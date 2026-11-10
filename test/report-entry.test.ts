@@ -63,22 +63,32 @@ test('the reply reaches the delegating conversation (unchanged)', async () => {
   assert.match(reply!.text, new RegExp(`\\[任务 #${row.id}`));
 });
 
-test('the executing conversation keeps a symmetric copy of that reply', async () => {
+test('the executing conversation keeps a delivery card, not a second reply', async () => {
   const row = await runTask('回执-执行方');
-  const entries = await replies(workerDm);
-  const reply = entries.find((entry) => entry.taskId === row.id);
-  assert.ok(reply, "the executor's own dm records that the answer went back");
-  assert.equal(reply!.from, worker.id, 'same sender as the copy in the delegator');
-  assert.equal(reply!.to, boss.id, 'same recipient');
-  assert.match(reply!.text, new RegExp(`\\[任务 #${row.id}`), 'same header + body');
+  const cards = (await platform.transcript(workerDm)).filter(
+    (entry) => entry.role === 'task-card' && entry.taskId === row.id,
+  );
+  const card = cards.find((entry) => entry.phase === 'delivered');
+  assert.ok(card, "the executor's own dm records that the answer went back");
+  assert.equal(card!.cardDirection, 'inbound');
+  assert.equal(card!.from, boss.id, 'the card names the delegator');
+  assert.equal(card!.to, worker.id, 'and the executor');
+  assert.match(card!.summary ?? '', /没有产出文本结果/);
+  assert.equal(
+    (await replies(workerDm)).some((entry) => entry.taskId === row.id),
+    false,
+    'the executor dm is not woken with another bot-message reply',
+  );
 });
 
 test('the executor copy is a display-only write: no extra round, not in the model context', async () => {
   const row = await runTask('回执-不唤醒');
-  const entries = await replies(workerDm);
-  const reply = entries.find((entry) => entry.taskId === row.id)!;
+  const card = (await platform.transcript(workerDm)).find(
+    (entry) => entry.role === 'task-card' && entry.taskId === row.id && entry.phase === 'delivered',
+  );
+  assert.ok(card, 'the delivery card is what the executor dm shows');
 
-  // The mirror is a `write` submission, settled `done` the moment it is appended; it starts no run.
+  // The card is a `write` submission, settled `done` the moment it is appended; it starts no run.
   const record = await platform.harnessInstance.commit(
     async (tx) => tx.submissionByRequest(Number(workerDm), `report-copy:${row.id}`),
     BACKGROUND_CONTEXT,

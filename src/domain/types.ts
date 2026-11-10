@@ -96,22 +96,18 @@ export interface BoardTask {
   fromBotId: string;
   fromConversationId: string;
   toBotId: string;
-  /** The executor's **dm** — the conversation the UI opens its main window with (D1). Never point this elsewhere. */
+  /**
+   * The executor's **dm** — the conversation the UI opens as this bot's main window (D1).
+   * Status cards and the recent-work digest land here. The work itself runs in `taskConversationId`.
+   */
   conversationId: string | null;
   /**
-   * The task's own worker conversation, written only when the executor moves its remaining work into the background
-   * (D54, `continue_in_background`). Everything that needs "where does this task actually run" must go through
+   * The work order's own session (v2). Created when the assignment opens, owned by that harness task.
+   * Empty only until `open` finishes. Reads that ask "where did this task run" go through
    * `executionConversationId()`.
    */
-  workerConversationId?: string;
-  /**
-   * Set only when the executor announced a finished background task (D54). Until it appears the assignment task stays
-   * live (suspended, board `running`): an assignment that ended while its row is still `running` is exactly what the
-   * startup reconciliation reads as a crash.
-   */
-  announcedAnswer?: string;
-  announcedStatus?: TaskStatus;
-  /** pi-durable task id of the worker state machine. */
+  taskConversationId?: string;
+  /** pi-durable task id of `app.assignment`. */
   runtimeTaskId: string | null;
   depth: number;
   progress: string;
@@ -142,42 +138,45 @@ export interface ModelInfo {
 export const THINKING_LEVELS: ThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
 /**
- * The conversation a task actually **runs in**: its worker thread once P1 writes one, else the executor's dm.
+ * The conversation a task actually **runs in**: its work-order session once `open` has created one, else the
+ * executor's dm (a historical row, or a row that has not started).
  *
- * Two different questions share this row (D53): `conversationId` answers "which chat does the user see for this
- * bot" (the UI opens it, D1 — never repurpose it), `workerConversationId` answers "where did the work happen".
- * Read paths ask the second question, so they go through here.
+ * Two different questions share this row (D53, narrowed by D131): `conversationId` answers "which chat does the
+ * user see for this bot" (the UI opens it, D1 — never repurpose it), `taskConversationId` answers "where did the
+ * work happen". Read paths ask the second question, so they go through here.
  */
 export function executionConversationId(task: {
-  workerConversationId?: string;
+  taskConversationId?: string;
   conversationId?: string | null;
 }): string | null {
   // `||`, not `??`: an empty string is not an id (they start at 1), and it must fall through to the dm instead of
   // being handed to `conversationIdOf('')` → NaN.
-  return task.workerConversationId || task.conversationId || null;
+  return task.taskConversationId || task.conversationId || null;
 }
 
 /**
- * Who a task follow-up is addressed to (D125).
- *
- * - `bot` — the executor's **dm** (D58): a message to a bot, which decides itself what its own background work does.
- *   This is the historical behaviour and the default for every caller that does not say otherwise.
- * - `worker` — the task's own worker conversation (D53): the human operator typing into the task console is not a
- *   delegator, so an instruction they send belongs in the thread they are looking at.
+ * One private subagent (`spawn_subagent`). Not a board task: other bots cannot address it, and it never shares
+ * the `tasks` table with cross-bot work orders (D131).
  */
-export type TaskAudience = 'worker' | 'bot';
-
-/**
- * Read an untrusted `audience` value: **only** the exact string `'worker'` selects the worker, everything else
- * (missing, `null`, a typo, an old client) means `'bot'`.
- *
- * It is deliberately a literal comparison and not a heuristic: the identity of the caller cannot stand in for it
- * (`messageTask`'s `fromBotId` defaults to `task.fromBotId`, so a human operator and the delegator look identical), and
- * defaulting to the worker would break every caller that has not been updated — `message_task`, scripts, an old web
- * bundle — with an error about a worker conversation that does not exist.
- */
-export function taskAudience(value: unknown): TaskAudience {
-  return value === 'worker' ? 'worker' : 'bot';
+export interface SubagentRun {
+  id: string;
+  botId: string;
+  /** The conversation that called `spawn_subagent` — a dm or a work-order session. */
+  parentConversationId: string;
+  /** The subagent's own session. Empty until `open` creates it. */
+  subagentConversationId: string | null;
+  runtimeTaskId: string | null;
+  title: string;
+  spec: string;
+  status: TaskStatus;
+  progress: string;
+  result: string;
+  error: string;
+  turns?: number;
+  cost?: number;
+  createdAt: number;
+  updatedAt: number;
+  completedAt: number | null;
 }
 
 export type ScheduleKind = 'cron' | 'every' | 'at';

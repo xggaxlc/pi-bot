@@ -30,9 +30,9 @@ function platformLabel(): string {
  * and dev wrote nothing for 13.6h while hitting new problems. So the rule is repeated here, right next to
  * "收尾给结论" — one line of prompt, no extra model round (D41: rounds are expensive).
  *
- * Deliberately not in the `kind: 'task'` branch: since M1 every task runs in the target bot's own DM
- * (`ensureDmThread`), so legacy task threads are the only ones that ever see that branch.
+ * Shown on every thread, including a work-order session: the experience belongs to the bot that did the work.
  */
+
 export const CLOSING_MEMORY_INSTRUCTION =
   '- 收尾时若这次有跨任务可复用的经验（踩过的坑、硬约定、环境事实/命令），先看 `<bot-memory>` 现有条目：同主题优先用 `memory` 工具 **replace** 合并（同模块积累多条细节时归档进 `memory_files` 主题文件并删旧条），确属全新主题再 **add 1 条**；没有就跳过，不要抄交付报告。';
 
@@ -129,10 +129,12 @@ export class ThreadService {
     /** Snap a level onto what the ref's model supports; unchanged when it cannot be resolved. */
     private readonly clampThinkingLevel: (ref: ModelRef | string | undefined, level: ThinkingLevel) => ThinkingLevel,
     /**
-     * Conversation ids some board row still points at (`conversationId` or `workerConversationId`). A `kind: 'task'`
-     * thread in that set is live work, not legacy junk — P1 makes the worker one of those (D53).
+     * Conversation ids some board row, subagent run, or cron worker still points at. A `kind: 'task'` thread in
+     * that set is live work, not legacy junk (D131).
      */
     private readonly referencedTaskConversations: () => Set<string>,
+    /** Recent work-order digest for a bot's dm prompt (D131). Empty when the caller has nothing to inject. */
+    private readonly recentWorkDigest: (botId: string) => string = () => '',
   ) {}
 
   /**
@@ -217,20 +219,24 @@ export class ThreadService {
     if (thread.kind === 'task') {
       if (thread.taskId?.startsWith('sched:')) {
         lines.push(`这是一条定时任务的独立后台执行会话（${thread.taskId}，标题「${thread.title}」）。`);
-        lines.push('请独立完成任务指令；需要汇报时把结论写进最终回复——它会自动送达主对话并唤醒你自己。不要在此会话里套娃创建或触发新的定时任务。');
+        lines.push('请独立完成任务指令；需要汇报时把结论写进最终回复——它会自动送达主对话并唤醒你自己。不要在此会话里套娃创建或触发新的定时任务，也不要开分身。');
         // 静默语义（C3/D122）：以前模型只能用占位文字表达“没事”，平台又把占位文字当正文投递出去。
         lines.push('结果汇报约定：没有需要人处理的事、一切正常时，**不要输出任何内容**（空回复即静默，平台不会投递任何消息）；一定要显式声明时，整条回复只写 `[SILENT]`。不要写“（无内容）”“按约定静默”这类占位文字。');
+      } else if (thread.taskId?.startsWith('sa')) {
+        lines.push(`这是你自己的私有分身（#${thread.taskId}，标题「${thread.title}」）。`);
+        lines.push('按指令做完，把结论写在最后一条回复里。不要再开分身，也不要把任务派给自己。');
       } else {
-        lines.push(`这是一条任务线程（任务 #${thread.taskId ?? '?'}，标题「${thread.title}」，委派深度 ${thread.depth}）。`);
-        lines.push('这是一条独立后台子 Agent (Worker) 执行会话。你已经在后台独立运行，不要在此会话里再次调用 continue_in_background。');
+        lines.push(`这是工单 #${thread.taskId ?? '?'} 的专属会话（标题「${thread.title}」，委派深度 ${thread.depth}）。`);
+        lines.push('你就是接单的 Bot，在这里执行这张工单。回合结束即交付：把结论写在最后一条回复里，不要另调结束工具。');
+        lines.push('耗时或可并行的子工作用 spawn_subagent 交给私有分身；分身跑完会回到这个会话。不要把任务派给自己。');
       }
     } else if (thread.kind === 'dm') {
       lines.push('这是你与用户的直接对话线程。');
       lines.push('所有 Bot 都是平级协作关系。');
-      lines.push('后台子 Agent（Worker）能力：所有 Bot 均通用。短问答与简单确认当场答复；凡涉及多步操作、长时间检索、编写代码或运行测试等耗时任务，由你自己判断，第一时间调用 continue_in_background 转入后台独立子 Agent 执行，前台给用户或派活方一句简要说明后结束当前轮次，绝不卡死主对话。');
-      // 并行双审（两个 continue_in_background）是合法用法，任务因此可能同时有多个 worker（D114）。单指针已经不够用，
-      // 所以把“用 worker 参数精确点名”写进提示，而不是等它报错后再学。
-      lines.push('同一任务可能有多个并行 worker（两次 continue_in_background 就会有两个）：用 message_worker / cancel_worker 补话或叫停时，用 worker 参数（会话 id，或序号 1/2 按创建顺序）指定是哪一个；不指定会被拒绝并返回候选列表。worker 会话 id 就在 continue_in_background 的结果里。');
+      lines.push('三件事不要混：send_message 是单向传话，对方的回复不会自动回来；assign_task 派正式工单，对方在工单会话里做完会自动把结果送回这里；spawn_subagent 是你自己的私有分身，用来并行或脱身，跑完自动回到这个会话，别的 Bot 看不见也指挥不了。');
+      lines.push('短问答当场答复。多步、写代码、跑测试这类会卡住主窗口的活，用 spawn_subagent 转到后台，对用户说一句「已转到后台，完成后会回来」，然后停止。');
+      const digest = this.recentWorkDigest(bot.id);
+      if (digest) lines.push(digest);
     }
     const capabilityPrompt = renderCapabilityPrompt(exts);
     if (capabilityPrompt) {
@@ -504,9 +510,9 @@ export class ThreadService {
    * Hide the **unreferenced** legacy task-owned threads plus everything archived: M1 moved work into each bot's dm,
    * so an old `kind: 'task'` thread is dead weight in every list and picker.
    *
-   * A task thread a board row still points at is not legacy: P1 creates one per task (`workerConversationId`) and the
-   * assignment writes into it, so archiving those would break the task on the first restart — the index entry is what
-   * `botIdOf()` and the task-detail view resolve through (D53).
+   * A task thread a board row, a subagent run, or a cron worker still points at is not legacy (D131). Archiving
+   * those would break the work on the first restart — the index entry is what `botIdOf()` and the detail view
+   * resolve through.
    *
    * pi-durable has no conversation delete, only archive, so "hide" means: drop the index entry (nothing can
    * list or resolve it any more) and best-effort mark its thread doc archived. The runtime rows stay in

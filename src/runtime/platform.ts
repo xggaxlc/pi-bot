@@ -2,7 +2,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context, JsonValue } from '@earendil-works/chord';
-import { Harness, createRegistry, InboxDoc } from '@earendil-works/pi-durable';
+import { Harness, createRegistry, InboxDoc, LiveDoc } from '@earendil-works/pi-durable';
 import type { Conversation, ConversationId, ConversationView, Cursor, EntryId, EntryRecord, Extension, SubmissionId, TaskId, Tx } from '@earendil-works/pi-durable';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
@@ -43,7 +43,7 @@ import type { PluginsFile } from '../domain/plugins.js';
 import { saveSecurityPolicy } from '../domain/security.js';
 import type { SecurityPolicy } from '../domain/security.js';
 import { getEnvironment } from '../domain/environments.js';
-import type { BotConfig, BoardTask, GlobalChange, ScheduledTask, ScheduledTaskRun, TaskAudience, TaskStatus } from '../domain/types.js';
+import type { BotConfig, BoardTask, GlobalChange, ScheduledTask, ScheduledTaskRun, TaskStatus } from '../domain/types.js';
 import { executionConversationId } from '../domain/types.js';
 import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
 import { closeAllMcpClients, initMcp } from '../plugins/mcp.js';
@@ -61,8 +61,8 @@ import type { ThreadDoc } from './docs.js';
 import { EventBus } from './events.js';
 import { SchedulerService, type CreateScheduledTaskInput, type UpdateScheduledTaskPatch } from './scheduler.js';
 import { EnvironmentsPool } from './environments-pool.js';
-import { createSelfRunTask, WorkService } from './work.js';
-import type { UnannouncedRound, WorkerSession } from './work.js';
+import { WorkService } from './work.js';
+import { createSubagentTask } from './subagent.js';
 import { conversationIdOf, conversationKey, entryIdOf } from './ids.js';
 import { ModelManager } from './models.js';
 import type { PluginServices } from './services.js';
@@ -168,7 +168,7 @@ export class Platform {
   private extensions!: Map<string, Extension>;
   private threads!: ThreadService;
   private assignmentTask!: ReturnType<typeof createAssignmentTask>;
-  private selfRunTask!: ReturnType<typeof createSelfRunTask>;
+  private subagentTask!: ReturnType<typeof createSubagentTask>;
   private memoryDistillTask!: ReturnType<typeof createMemoryDistillTask>;
   private storage!: Awaited<ReturnType<typeof openNodeSqliteStorage>>;
   /** Pid file guarding `runtime.db` against a second owner still draining a shutdown (see `runtime-lock.ts`). */
@@ -268,7 +268,7 @@ export class Platform {
       },
       harness: () => this.harness,
       assignmentTask: () => this.assignmentTask,
-      selfRunTask: () => this.selfRunTask,
+      subagentTask: () => this.subagentTask,
       whoIs: (conversationId) => this.whoIs(conversationId),
       ensureDmThread: (botId) => this.ensureDmThread(botId),
       refreshBeforeDispatch: (conversationId) => this.refreshBeforeDispatch(conversationId),
@@ -396,7 +396,7 @@ export class Platform {
     }
 
     this.assignmentTask = createAssignmentTask(this.services);
-    this.selfRunTask = createSelfRunTask(this.services);
+    this.subagentTask = createSubagentTask(this.services);
     this.memoryDistillTask = createMemoryDistillTask({
       db: this.db,
       store: this.store,
@@ -408,7 +408,7 @@ export class Platform {
     // SAFETY: an extension with only `tasks` is a valid Extension; the cast only satisfies the tool generic.
     const assignmentExtension = {
       name: 'assignments',
-      tasks: [this.assignmentTask, this.selfRunTask, this.memoryDistillTask, this.scheduler.runTask],
+      tasks: [this.assignmentTask, this.subagentTask, this.memoryDistillTask, this.scheduler.runTask],
     } as unknown as Extension;
     this.registry.install(assignmentExtension);
 
@@ -466,19 +466,23 @@ export class Platform {
       // Model capabilities come from the catalog, and both lookups are pure: `agentChangeFor` stays sync.
       (ref) => this.models.supportedThinkingLevels(ref),
       (ref, level) => this.models.clampThinkingLevel(ref, level),
-      // Which task threads are still alive: a board row's dm or its worker conversation (D53). Read at call time —
-      // the board changes while the process runs.
+      // Which task threads are still alive: a board row's dm, its work-order session, a private subagent
+      // session, or a cron worker (D131). Read at call time — the board changes while the process runs.
       () => {
         const live = new Set<string>();
         for (const task of this.db.listTasks({ limit: 100_000 })) {
           if (task.conversationId) live.add(task.conversationId);
-          if (task.workerConversationId) live.add(task.workerConversationId);
+          if (task.taskConversationId) live.add(task.taskConversationId);
+        }
+        for (const run of this.db.listSubagents({ limit: 100_000 })) {
+          if (run.subagentConversationId) live.add(run.subagentConversationId);
         }
         for (const run of this.db.listScheduledTaskRuns({ limit: 5_000 })) {
           if (run.workerConversationId) live.add(run.workerConversationId);
         }
         return live;
       },
+      (botId) => this.db.recentWorkDigest(botId),
     );
 
     const expired = this.db.expirePendingApprovals();
@@ -529,6 +533,7 @@ export class Platform {
     // A board row must never outlive the harness task behind it: two stale `running` rows already fill
     // `runtime.concurrency` and lock the bot out of new work. Idempotent; a failure here only warns.
     await this.reconcileBoardTasks();
+    await this.reconcileSubagentRuns();
     await this.scheduler.reconcileScheduledTasks();
     // Housekeeping, not readiness: `applyRetention` never throws (it warns per step), so a full disk or a
     // locked table cannot keep the platform from starting — the same rule the reconciliation above follows.
@@ -620,7 +625,9 @@ export class Platform {
       markTaskSettled: (taskId, input) => platform.work.markSettled(taskId, input),
       markTaskCancelled: (taskId) => platform.work.markCancelled(taskId),
       markTaskFailed: (taskId, phase, error) => platform.work.markFailed(taskId, phase, error),
-      startDmSelfRun: (input) => platform.work.startDmSelfRun(input),
+      conversationBusy: (conversationId) => platform.conversationBusy(conversationId),
+      spawnSubagent: (input) => platform.work.spawnSubagent(input),
+      cancelSubagent: (input) => platform.work.cancelSubagent(input),
       sendBotMessage: (input) => platform.sendBotMessage(input),
       reportToUser: (input) => platform.reportToUser(input),
       sendFile: (input) => platform.sendFile(input),
@@ -641,22 +648,6 @@ export class Platform {
       conversationById: async (conversationId) =>
         platform.harness.conversation(conversationIdOf(conversationId), ctx),
       createTaskWorkerConversation: (input) => platform.createTaskWorkerConversation(input),
-      attachTaskWorker: (taskId, workerConversationId) => platform.attachTaskWorker(taskId, workerConversationId),
-      finishTask: (input) => platform.finishTask(input),
-      messageWorker: (input) => platform.messageWorker(input),
-      cancelWorker: (input) => platform.cancelWorker(input),
-      claimWorkerRound: (taskId, max) => platform.db.claimWorkerRound(taskId, max),
-      releaseWorkerRound: (taskId, round) => platform.db.releaseWorkerRound(taskId, round),
-      unannouncedWorkerRounds: (input) => platform.unannouncedWorkerRounds(input),
-      setWorkerRound: (taskId, submissionId) => platform.setWorkerRound(taskId, submissionId),
-      workerRound: (taskId) => platform.workerRound(taskId),
-      taskRoundOutcome: (submissionId) => platform.taskRoundOutcome(submissionId),
-      postWorkerDone: (input) => platform.postWorkerDone(input),
-      driverTask: (conversationId) => platform.driverTask(conversationId),
-      isTerminalDriver: (conversationId) => platform.work.isTerminalDriver(conversationId),
-      resolveContinueDriver: (conversationId, harnessTaskId, context) =>
-        platform.work.resolveContinueDriver(conversationId, harnessTaskId, context),
-      announceTask: (taskId, input) => platform.announceTask(taskId, input),
       scheduleTaskMemoryDistill: (taskId) => platform.scheduleTaskMemoryDistill(taskId),
       listScheduledTasks: (botId) => platform.listScheduledTasks(botId),
       listScheduledTaskRuns: (scheduleId, limit) => platform.listScheduledTaskRuns(scheduleId, limit),
@@ -724,15 +715,22 @@ export class Platform {
       } else {
         const allTasks = this.db.listTasks({ limit: 100 });
         const matching = allTasks.find(
-          (t) => t.conversationId === conversationId || t.workerConversationId === conversationId,
+          (t) => t.conversationId === conversationId || t.taskConversationId === conversationId,
         );
         if (matching?.toBotId) {
           botId = matching.toBotId;
         } else {
-          const matchingRun = this.db
-            .listScheduledTaskRuns({ limit: 100 })
-            .find((r) => r.workerConversationId === conversationId);
-          if (matchingRun?.botId) botId = matchingRun.botId;
+          const subagent = this.db
+            .listSubagents({ limit: 500 })
+            .find((run) => run.subagentConversationId === conversationId);
+          if (subagent?.botId) {
+            botId = subagent.botId;
+          } else {
+            const matchingRun = this.db
+              .listScheduledTaskRuns({ limit: 100 })
+              .find((r) => r.workerConversationId === conversationId);
+            if (matchingRun?.botId) botId = matchingRun.botId;
+          }
         }
       }
     }
@@ -1344,55 +1342,21 @@ export class Platform {
   }
 
   /**
-   * Entries produced by one board task inside a shared session: from its request entry up to the next
-   * task's request. M1 runs every task in the target bot's own chat dm, so `transcript()` would hand back
-   * the whole conversation — every earlier task, the user's messages, the notes — and a "task detail" view
-   * built on it shows unrelated history. This reads the raw history instead of `context()`, so a reset or a
-   * compaction cannot hide the interval.
+   * The current topic of the conversation a work order or a private subagent actually ran in (D131).
+   *
+   * A dedicated session has no reset, so the topic is the whole session. A historical row whose
+   * `taskConversationId` was backfilled from the dm shows that dm's current topic. Subagent ids are
+   * resolved the same way when they are not board rows.
    */
   async transcriptForTask(conversationId: string, boardTaskId: string, limit = 200): Promise<ThreadEntry[]> {
     const board = this.db.getTask(boardTaskId);
-    if (!board?.runtimeTaskId) return [];
-    // Where the task actually ran (D53): the worker thread once P1 writes one. The argument stays the dm the caller
-    // asked about, so an old caller keeps working unchanged.
-    const target = executionConversationId(board) ?? conversationId;
-    const conversation = await this.harness.conversation(conversationIdOf(target), ctx);
-    if (!conversation) return [];
-
-    const runtimeTaskId = String(board.runtimeTaskId);
-    const collected: ThreadEntry[] = [];
-    let anchored = false;
-    let cursor: Cursor | undefined;
-    // Page forward from the oldest entry: the anchor is the task's own request, everything after it up to
-    // the next request belongs to this task. A dm can be long, so pages are capped rather than unbounded.
-    for (let page = 0; page < TRANSCRIPT_MAX_PAGES; page += 1) {
-      const chunk = await conversation.entries({ order: 'ascending' }, TRANSCRIPT_PAGE, cursor, ctx);
-      // A deletion lands later in the same interval: warm it before mapping, or a cold process shows the
-      // deleted attachment for this read (see `warmAttachmentTombstones`).
-      this.live.warmAttachmentTombstones(chunk.items);
-      for (const record of chunk.items) {
-        const data = (record.data ?? {}) as { taskId?: string; direction?: string; author?: string };
-        const isRequest = record.kind === 'app.bot-message' && data.direction === 'request';
-        if (!anchored) {
-          const byRuntimeTask = record.byTaskId !== undefined && String(record.byTaskId) === runtimeTaskId;
-          const byTaskId = isRequest && data.taskId === boardTaskId;
-          if (!byRuntimeTask && !byTaskId) continue;
-          anchored = true;
-        } else if (isRequest && data.taskId !== boardTaskId) {
-          // The next task's hand-off: this task's interval ends here.
-          return collected;
-        } else if (record.kind === 'app.chat' && data.author === 'user') {
-          // A new user turn answers the user, not us.
-          return collected;
-        }
-        const entry = this.toThreadEntry(record);
-        if (entry) collected.push(entry);
-        if (collected.length >= limit) return collected;
-      }
-      cursor = chunk.next;
-      if (!cursor) break;
+    if (board) {
+      const target = executionConversationId(board) || conversationId;
+      return this.transcript(target, limit);
     }
-    return collected;
+    const run = this.db.getSubagent(boardTaskId);
+    if (run?.subagentConversationId) return this.transcript(run.subagentConversationId, limit);
+    return this.transcript(conversationId, limit);
   }
 
   /**
@@ -1577,94 +1541,6 @@ export class Platform {
   }
 
   // ------------------------------------------------------------------ tasks
-  // Board rows and harness tasks are `WorkService`'s business (D48). These one-line delegations keep every call
-  // site — routes, plugin services, the assignment task — byte-identical to before the extraction.
-  attachTaskWorker(taskId: string, workerConversationId: string): void {
-    this.work.attachTaskWorker(taskId, workerConversationId);
-  }
-
-  driverTask(conversationId: string): BoardTask | undefined {
-    return this.work.driverTask(conversationId);
-  }
-
-  finishTask(input: {
-    conversationId: string;
-    taskId?: string;
-    summary: string;
-    status: 'completed' | 'failed';
-  }): { ok: boolean; message: string; taskId?: string } {
-    return this.work.finishTask(input);
-  }
-
-  cancelWorker(input: { conversationId: string; taskId?: string; worker?: string; reason?: string }): Promise<{
-    ok: boolean;
-    message: string;
-    taskId?: string;
-  }> {
-    return this.work.cancelWorker(input);
-  }
-
-  messageWorker(input: { conversationId: string; taskId?: string; text: string; worker?: string }): Promise<{
-    ok: boolean;
-    message: string;
-    taskId?: string;
-  }> {
-    return this.work.messageWorker(input);
-  }
-
-  /** Every worker conversation a task owns, oldest first (D114): the list `message_worker` / `cancel_worker` pick from. */
-  workerSessions(taskId: string): Promise<WorkerSession[]> {
-    const task = this.db.getTask(taskId);
-    return task ? this.work.workerSessions(task) : Promise.resolve([]);
-  }
-
-  /** Background rounds started so far — a reader, the writer is `claimWorkerRound` (D112). */
-  workerRounds(taskId: string): number {
-    return this.db.workerRounds(taskId);
-  }
-
-  setWorkerRound(taskId: string, submissionId: string): void {
-    this.db.setWorkerRound(taskId, submissionId);
-  }
-
-  workerRound(taskId: string): string | undefined {
-    return this.db.workerRound(taskId);
-  }
-
-  /** Background rounds that ended without a wake-up ever being written (D112). `WorkService` owns the audit. */
-  unannouncedWorkerRounds(input: {
-    taskId: string;
-    runtimeTaskId: number;
-    extraWorkerConversationIds?: readonly (string | undefined)[];
-  }): Promise<UnannouncedRound[]> {
-    return this.work.unannouncedWorkerRounds(input);
-  }
-
-  /** How one submission ended — the fact `worker-done` reports (D57). */
-  async taskRoundOutcome(submissionId: string): Promise<{ status: 'done' | 'unanswered'; reason?: string } | undefined> {
-    const submission = await this.harness.submission(Number(submissionId) as never, ctx);
-    if (!submission) return undefined;
-    const record = await submission.status(ctx);
-    if (record.status !== 'done' && record.status !== 'unanswered') return undefined;
-    return record.status === 'done'
-      ? { status: 'done' }
-      : { status: 'unanswered', reason: 'reason' in record ? String(record.reason) : undefined };
-  }
-
-  postWorkerDone(input: {
-    taskId: string;
-    workerConversationId: string;
-    round: string;
-    outcome: { status: 'done' | 'unanswered'; reason?: string } | 'cancelled';
-    backfill?: boolean;
-  }): Promise<boolean> {
-    return this.work.postWorkerDone(input);
-  }
-
-  announceTask(taskId: string, input: { answer: string; status: TaskStatus }): boolean {
-    return this.work.announceTask(taskId, input);
-  }
-
   markTaskDriver(conversationId: string, taskId: string): void {
     this.work.markTaskDriver(conversationId, taskId);
   }
@@ -1692,10 +1568,19 @@ export class Platform {
     text: string;
     mode: 'steer' | 'followUp' | 'interrupt';
     fromBotId: string;
-    /** The conversation this follow-up goes to (D125): the executor's dm by default, its worker when `'worker'`. */
-    audience?: TaskAudience;
   }): Promise<{ ok: boolean; message: string }> {
     return this.work.messageTask(input);
+  }
+
+  /** A model run, or a steer/followUp still queued. Display-only writes do not keep a work order in `drain`. */
+  async conversationBusy(conversationId: string): Promise<boolean> {
+    const id = conversationIdOf(conversationId);
+    const [live, inbox] = await Promise.all([
+      this.harness.snapshot(LiveDoc, id, ctx),
+      this.harness.snapshot(InboxDoc, id, ctx),
+    ]);
+    if (live?.run) return true;
+    return (inbox?.items ?? []).some((item) => item.mode !== 'write');
   }
 
   /**
@@ -1766,6 +1651,10 @@ export class Platform {
     return this.work.cancelTask(input);
   }
 
+  cancelSubagent(input: { runId: string; reason?: string; fromBotId?: string }): Promise<{ ok: boolean; message: string }> {
+    return this.work.cancelSubagent(input);
+  }
+
   /**
    * Settle the unfinished tasks of a bot that is about to be deleted (D119). Called by `DELETE /api/bots/:id`
    * **before** the bot is removed: the notice names it, and the rows must stop holding the concurrency quota the
@@ -1789,12 +1678,15 @@ export class Platform {
     const target = this.store.getBot(input.toBotId);
     if (!target) return { ok: false, message: `未知 Bot「${input.toBotId}」` };
     if (!input.text.trim()) return { ok: false, message: '内容不能为空' };
+    if (input.fromBotId === target.id) return { ok: false, message: '不能给自己发消息。' };
     const conversation = await this.threads.ensureDmThread(target.id);
     await this.refreshBeforeDispatch(String(conversation.id));
+    const guidance =
+      '这是一条单向传话，你的回复不会自动回到对方。要回话请用 send_message；要对方交付一份结果请用 assign_task。';
     await conversation.submit(
       {
         type: 'input',
-        content: `[来自 ${input.fromBotId} 的消息]\n${input.text}`,
+        content: `[来自 ${input.fromBotId} 的消息]\n${input.text}\n\n${guidance}`,
         whenBusy: input.mode,
         entry: {
           kind: 'app.bot-message',
@@ -1809,7 +1701,30 @@ export class Platform {
       },
       ctx,
     );
-    return { ok: true, message: `已发送给 ${target.id}。` };
+    // The sender's own dm gets a display-only copy. A write never becomes an input, so the two windows
+    // cannot ping-pong (D131).
+    try {
+      const sender = await this.threads.ensureDmThread(input.fromBotId);
+      await sender.submit(
+        {
+          type: 'write',
+          entry: {
+            kind: 'app.bot-message',
+            data: {
+              from: input.fromBotId,
+              to: target.id,
+              text: input.text,
+              direction: 'request',
+              at: Date.now(),
+            },
+          },
+        },
+        ctx,
+      );
+    } catch (error) {
+      log.warn(`writing the sender copy of a message from ${input.fromBotId} to ${target.id} failed`, error);
+    }
+    return { ok: true, message: `已发送给 ${target.id}。对方的回复不会自动回来；要一份交付请改用 assign_task。` };
   }
 
   async reportToUser(input: { fromBotId: string; conversationId: string; text: string }): Promise<void> {
@@ -2543,6 +2458,11 @@ export class Platform {
    */
   async reconcileBoardTasks(): Promise<{ failed: number; skipped: number }> {
     return this.work.reconcileBoardTasks();
+  }
+
+  /** Startup pass for `subagent_runs` left `running` after the harness task is gone (D131). */
+  async reconcileSubagentRuns(): Promise<{ failed: number; skipped: number }> {
+    return this.work.reconcileSubagentRuns();
   }
 
   async tasks(): Promise<BoardTask[]> {

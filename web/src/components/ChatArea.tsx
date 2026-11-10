@@ -27,7 +27,7 @@ import { ScheduleRunsDialog } from './ScheduleRunsDialog';
 import { QueuedMessageRow } from './QueuedMessageRow';
 import { ChatMessageList } from './ChatMessageList';
 import { resolveTranscriptView } from '../lib/transcriptLoad';
-import { classifyBotMessage, WORKER_ROUND_LEAD, workerRoundOutcomeLabel } from '../lib/botMessageKind';
+import { classifyBotMessage, SUBAGENT_DONE_LEAD, WORKER_ROUND_LEAD, workerRoundOutcomeLabel } from '../lib/botMessageKind';
 import { ChatInputBar } from './ChatInputBar';
 import type { TopicsPanelData } from './TopicList';
 import { Hint } from './Tooltip';
@@ -101,9 +101,10 @@ export function describeBotMessageTitle(
 
   // Same classification as the transcript row (D123): the dialog title must not call a self-addressed round-end
   // notice 「发给 <自己> 的消息」 either.
-  if (kind === 'worker-round') {
+  if (kind === 'worker-round' || kind === 'subagent-done') {
     const outcome = workerRoundOutcomeLabel(entry.roundStatus);
-    return outcome ? `${WORKER_ROUND_LEAD} · ${outcome}` : WORKER_ROUND_LEAD;
+    const lead = kind === 'subagent-done' ? SUBAGENT_DONE_LEAD : WORKER_ROUND_LEAD;
+    return outcome ? `${lead} · ${outcome}` : lead;
   }
 
   if (kind === 'task-reply') {

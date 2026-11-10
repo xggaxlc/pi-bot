@@ -133,15 +133,17 @@ test('full bot instructions include capability section before communication guid
 
   // Verify standard categories exist for default full-permission bot
   assert.ok(instructions.includes('- 任务协作：'), 'includes task collaboration');
-  assert.ok(instructions.includes('assign_task（派发异步子任务给同伴）'));
-  assert.ok(instructions.includes('message_task（向进行中的任务补话或打断转向）'));
-  assert.ok(instructions.includes('cancel_task（中止任务）'));
+  assert.ok(instructions.includes('assign_task（派发正式工单，在对方的工单会话里执行并自动回执）'));
+  assert.ok(instructions.includes('message_task（向进行中的工单会话补话或改需求）'));
+  assert.ok(instructions.includes('cancel_task（中止工单及其工单会话）'));
 
-  assert.ok(instructions.includes('- 后台自主执行：'), 'includes background execution');
-  assert.ok(instructions.includes('continue_in_background（将耗时工作移入后台子 agent 执行）'));
-  assert.ok(instructions.includes('message_worker（向自己的后台 worker 补充指示；多 worker 时用 worker 参数指定是哪一个）'));
-  assert.ok(instructions.includes('cancel_worker（中止当前后台轮次；多 worker 时用 worker 参数指定是哪一个）'));
-  assert.ok(instructions.includes('finish_task（宣布后台任务完成，结论交委派方与测试独立验收）'));
+  assert.ok(instructions.includes('- 私有分身：'), 'includes private subagents');
+  assert.ok(instructions.includes('spawn_subagent（在当前会话名下开一个私有分身，跑完自动回投）'));
+  assert.ok(instructions.includes('cancel_subagent（中止一个自己的私有分身）'));
+  assert.equal(instructions.includes('continue_in_background'), false);
+  assert.equal(instructions.includes('message_worker'), false);
+  assert.equal(instructions.includes('cancel_worker'), false);
+  assert.equal(instructions.includes('finish_task'), false);
 
   assert.ok(instructions.includes('- 代码与工程：'), 'includes code & engineering');
   assert.ok(instructions.includes('bash（执行 shell 命令）'));

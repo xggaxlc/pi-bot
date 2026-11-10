@@ -185,7 +185,7 @@ test('report 阶段的行写入走 Work 迁移：字段、板子事件、派单�
         input: assignmentInput(row.id),
         state: {
           phase: 'report',
-          checkpoint: { phase: 'report', conversationId: executorDm, answer: '', status: 'failed' },
+          checkpoint: { phase: 'report', dmConversationId: executorDm, answer: '', status: 'failed' },
         },
       } as never,
       fakeRuntime({ submitted }).runtime as never,
@@ -219,10 +219,14 @@ test('report 阶段的行写入走 Work 迁移：字段、板子事件、派单�
   assert.equal(entry.data.to, delegatorBot.id);
   assert.match(String(entry.data.text), /未完成/, 'a failed task is reported as unfinished, not as a result');
 
-  // ...plus a display-only copy in the task's own conversation, so its dm shows where the answer went.
+  // ...plus a display-only delivery card in the executor dm. The work itself stays in the work-order session.
   const copy = submitted.find((item) => item.conversationId === Number(executorDm));
-  assert.ok(copy, 'the task’s own conversation keeps a copy');
+  assert.ok(copy, 'the executor dm keeps a delivery card');
   assert.equal(copy!.draft.type, 'write', 'and it never wakes anybody');
+  const card = copy!.draft.entry as { kind: string; data: { phase?: string; direction?: string } };
+  assert.equal(card.kind, 'app.task-card');
+  assert.equal(card.data.direction, 'inbound');
+  assert.equal(card.data.phase, 'delivered');
 });
 
 test('abort 阶段保留 cancelTask 写下的具体进度，并广播已取消', async () => {
@@ -293,7 +297,7 @@ test('run 阶段抛错：迁移的终态守卫让已完成的行不被改写', a
           fakeRuntime({ missingConversations: true }).runtime as never,
           ctx,
         ),
-      /任务会话丢失/,
+      /工单会话丢失/,
     );
   });
 
@@ -489,15 +493,9 @@ test('行写入只碰 db：迁移方法不 commit 也不读会话（两连接死
     assert.equal(platform.db.getTask(progressed.id)!.progress, '68%');
 
     const attached = fresh();
-    s.attachTaskWorker(attached.id as never, '77' as never);
-    assert.equal(platform.db.getTask(attached.id)!.workerConversationId, '77');
-
-    const announced = fresh({ status: 'running' });
-    assert.equal(s.announceTask(announced.id as never, { answer: '结论', status: 'completed' } as never), true);
-    // `announceTask` 只记「宣布了什么」，不改行状态（状态由 settle 负责）—— 这里两边都断上。
-    const announcedRow = platform.db.getTask(announced.id)!;
-    assert.equal(announcedRow.announcedAnswer, '结论');
-    assert.equal(announcedRow.announcedStatus, 'completed');
+    s.markTaskRunning(attached.id as never, { conversationId: '99', taskConversationId: '77' } as never);
+    assert.equal(platform.db.getTask(attached.id)!.conversationId, '99', 'the executor dm is recorded');
+    assert.equal(platform.db.getTask(attached.id)!.taskConversationId, '77', 'and so is the work-order session');
 
     const settled = fresh({ status: 'running' });
     s.markTaskSettled(settled.id as never, { status: 'completed', answer: '结论', runtimeTaskId: '1' } as never);
