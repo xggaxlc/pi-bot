@@ -108,7 +108,7 @@
 说话方式、汇报格式、工作流程都由 SOUL 决定，这里不预设。
 </instructions>
 
-=== tools（34 个，紧凑 JSON 17482 字符；下面是格式化后的同一份）===
+=== tools（34 个，紧凑 JSON 17677 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -937,12 +937,19 @@
     "type": "function",
     "function": {
       "name": "report_to_user",
-      "description": "Push a short progress note to the user without ending your turn. Use it for long work.",
+      "description": "向用户报一条短进展，不结束当前回合。kind 省略时是 progress，只能是 progress、result、decision、blocked、plan_change。在主会话里写到这条聊天；在工单或分身会话里写到上一级会话的工作卡，不直接写到用户的聊天。decision 要带 2 到 4 个 options（label，最多一个 recommended）。定时运行里不要用 decision。level 已废弃，传了也会被忽略。",
       "parameters": {
         "type": "object",
         "properties": {
           "text": {
             "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "options": {
+            "type": "array",
+            "items": {}
           },
           "level": {
             "type": "string"

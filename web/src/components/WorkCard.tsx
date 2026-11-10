@@ -200,7 +200,7 @@ export const WorkCard: React.FC<WorkCardProps> = ({
         决定卡挂在工作卡下面，**不进折叠**（交互稿 §3）：未回答的必须一直看得见，回答之后自己变成一行留痕。
         这里放在卡片容器外，所以它不会被「收起」藏掉。
       */}
-      {card.decisions.map((decision) => (
+      {card.decisions?.map((decision) => (
         <DecisionCard
           key={decision.progressId}
           decision={decision}
