@@ -298,3 +298,43 @@ test('UI memory management routes (/api/memory/:scope/op and /api/memory/:scope/
   assert.deepEqual(rmJson.view.entries, []);
   assert.deepEqual(rmJson.view.topics, []);
 });
+
+test('M-c §6: a non-UI `add` past 80% is refused with the file and audit untouched; a shortening `replace` still works', async () => {
+  const { bodyLength } = await import('../src/memory/store.js');
+  const cappedRaw = platform.store.createBot({ name: 'EightyBot' });
+  platform.store.saveBot({ ...cappedRaw, plugins: { config: { memory: { limits: { bot: 400 } } } } });
+  const capped = platform.store.getBot(cappedRaw.id)!;
+  const tool = { botId: capped.id, source: 'tool' as const };
+  const file = platform.memory.fileFor('bot', capped);
+  const long = `容量边界条目：${'填充内容'.repeat(81)}`;
+
+  assert.equal(platform.memory.apply('bot', { action: 'add', content: long }, capped, tool).ok, true);
+  const view = platform.memory.read('bot', capped);
+  assert.ok(view.used >= Math.floor(view.limit * 0.8), `precondition: ${view.used}/${view.limit} is past 80%`);
+
+  const before = fs.readFileSync(file, 'utf-8');
+  const eventsBefore = platform.memory.history('bot', capped, 50).length;
+  const rejected = platform.memory.apply('bot', { action: 'add', content: '越过 80% 还想加的一条' }, capped, tool);
+  assert.equal(rejected.ok, false, 'a tool add past 80% must be refused, not truncated');
+  assert.match(rejected.message, /80%/);
+  assert.match(rejected.message, /replace/);
+  assert.equal(fs.readFileSync(file, 'utf-8'), before, 'the refused write changed no byte');
+  assert.equal(platform.memory.history('bot', capped, 50).length, eventsBefore, 'and recorded no audit row');
+
+  // `ui` is the user: allowed up to the hard limit.
+  const ui = platform.memory.apply('bot', { action: 'add', content: '用户自己在 UI 加的一条' }, capped, {
+    botId: capped.id,
+    source: 'ui',
+  });
+  assert.equal(ui.ok, true, ui.message);
+
+  const replaced = platform.memory.apply(
+    'bot',
+    { action: 'replace', oldText: '容量边界条目', content: '容量边界条目：合并后的短句。' },
+    capped,
+    tool,
+  );
+  assert.equal(replaced.ok, true, replaced.message);
+  assert.ok(replaced.view.used <= 400, `used ${replaced.view.used} must stay under the hard limit`);
+  assert.equal(bodyLength(fs.readFileSync(file, 'utf-8')), replaced.view.used, 'the metadata comment is not counted');
+});

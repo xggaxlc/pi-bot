@@ -14,7 +14,7 @@ import { conversationIdOf, conversationKey } from '../runtime/ids.js';
 import type { ModelManager } from '../runtime/models.js';
 import { resolveMemoryConfig } from './config.js';
 import type { MemoryDb } from './db.js';
-import { extractTopicsSection } from './store.js';
+import { entryMeta, extractTopicsSection, CAPACITY_REPLACE_ONLY_RATIO } from './store.js';
 import type { MemoryStore, MemoryView } from './store.js';
 
 const log = createLogger('memory-distill');
@@ -31,7 +31,7 @@ export const MAX_DISTILLED_SUMMARY_CHARS = 180;
 export const MAX_DISTILLED_TOPIC_CHARS = 4000;
 
 /** Once `MEMORY.md` reaches 80% of its character limit, distillation may only `replace`, `archive_to_topic`, or skip. */
-export const CAPACITY_REPLACE_ONLY_RATIO = 0.8;
+export { CAPACITY_REPLACE_ONLY_RATIO };
 
 const DISTILL_MAX_OUTPUT_TOKENS = 1536;
 const ENTRY_PAGE_SIZE = 200;
@@ -486,6 +486,11 @@ function normalizeEntryText(text: string): string {
 export function validateAndApplyDistillDecision(input: {
   decision: DistillDecision | { action: 'invalid'; reason: string };
   snapshotEntries: readonly string[];
+  /**
+   * 1-based indices of entries carrying `pin` (M-c). Automatic distillation must not touch a fact the user asked to
+   * remember: `replace` / `archive_to_topic` skip with reason `pinned`. An empty set means "no pins known".
+   */
+  pinnedIndices?: ReadonlySet<number>;
   nearCap: boolean;
   memory: MemoryStore;
   bot: BotConfig;
@@ -524,6 +529,8 @@ export function validateAndApplyDistillDecision(input: {
     for (const idx of decision.indices) {
       const target = input.snapshotEntries[idx - 1];
       if (!target) return { status: 'skipped', reason: 'index_out_of_range' };
+      // A pinned fact stays where the user put it (M-c): archiving moves it to L3, which is still a move.
+      if (input.pinnedIndices?.has(idx)) return { status: 'skipped', reason: 'pinned' };
       targetEntries.push(target);
     }
 
@@ -585,6 +592,9 @@ export function validateAndApplyDistillDecision(input: {
   const targetOldText = input.snapshotEntries[decision.index - 1];
   if (!targetOldText) {
     return { status: 'skipped', reason: 'index_out_of_range' };
+  }
+  if (input.pinnedIndices?.has(decision.index)) {
+    return { status: 'skipped', reason: 'pinned' };
   }
   if (targetOldText.trim() === decision.content.trim()) {
     return { status: 'none', reason: 'unchanged' };
@@ -811,6 +821,11 @@ async function runDistillTaskMemory(
     decision,
     snapshotEntries,
     nearCap,
+    pinnedIndices: new Set(
+      deps.memory
+        .entriesRaw('bot', bot)
+        .flatMap((entry, index) => (entryMeta(entry)?.pin ? [index + 1] : [])),
+    ),
     memory: deps.memory,
     bot,
     conversationId: executionConversationId(board),

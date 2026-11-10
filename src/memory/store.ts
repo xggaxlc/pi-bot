@@ -5,6 +5,7 @@ import { readText, writeTextAtomic } from '../util/files.js';
 import type { MemoryDb } from './db.js';
 import type { BotConfig } from '../domain/types.js';
 import type { MemoryProvider } from './provider.js';
+import { utcDay } from './journal.js';
 
 export type MemoryScope = 'user' | 'bot';
 
@@ -53,8 +54,13 @@ export type MemoryOp =
 export interface MemoryActor {
   botId: string;
   conversationId?: string | null;
-  /** `tool` (the model wrote it), `ui` (the user edited), `review` / `flush` (background consolidation). */
-  source: 'tool' | 'ui' | 'review' | 'flush';
+  /** `tool` (the model wrote it), `ui` (the user edited), `review` / `flush` (background consolidation), `dm` (M-e). */
+  source: 'tool' | 'ui' | 'review' | 'flush' | 'dm';
+  /**
+   * The user message this write answers, for `memory add`/`replace` from the tool (M-c). Only used to decide whether
+   * the entry earns a `pin`: the user asked to remember it. Absent for every background writer.
+   */
+  userText?: string;
 }
 
 export interface MemoryResult {
@@ -80,6 +86,44 @@ export const MEMORY_LIMITS: MemoryLimits = {
 
 const ENTRY_SEPARATOR = '\n§\n';
 const TOPICS_MARKER = '<!-- topics -->';
+
+/**
+ * Per-entry metadata (M-c, 02-spec-memory §3). One trailing HTML comment per entry, invisible to the model:
+ *
+ * `偏好中文回复。 <!-- m:2026-11-10 src:tool pin -->`
+ *
+ * `m` is the write day (UTC), `src` who wrote it, `pin` marks a fact the user explicitly asked to remember —
+ * automatic distillation may not touch a pinned entry. Old entries without a comment simply have no metadata.
+ */
+export interface EntryMeta {
+  m: string;
+  src: string;
+  pin: boolean;
+}
+
+const ENTRY_META_SOURCE = String.raw`[ \t]*<!--\s*m:(\d{4}-\d{2}-\d{2})\s+src:([^\s>]+)(?:\s+(pin))?\s*-->`;
+
+/** The user asked to remember this — the only way a `source=tool` write earns a pin. */
+export const PIN_REQUEST = /记住|记一下|以后都|别忘了|请记得|remember that|don't forget/i;
+
+/** Anything with a `<!-- m:… -->` comment stripped: what the model reads and what counts against the limit. */
+export function stripEntryMeta(text: string): string {
+  return text.replace(new RegExp(ENTRY_META_SOURCE, 'g'), '');
+}
+
+export function entryMeta(entry: string): EntryMeta | undefined {
+  const match = new RegExp(ENTRY_META_SOURCE).exec(entry);
+  if (!match) return undefined;
+  return { m: match[1]!, src: match[2]!, pin: match[3] === 'pin' };
+}
+
+/** One entry's body: no metadata comment, no surrounding whitespace. `oldText` matching is done on this. */
+export function entryBody(entry: string): string {
+  return stripEntryMeta(entry).trim();
+}
+
+/** `≥80%` blocks a non-UI `add` (02-spec §6); `distill.ts` uses the same ratio for its own choice. */
+export const CAPACITY_REPLACE_ONLY_RATIO = 0.8;
 
 /** Keys that must never reach a memory file. */
 const SECRET_PATTERNS: { name: string; pattern: RegExp }[] = [
@@ -149,12 +193,20 @@ export class MemoryStore {
       owner,
       file,
       text,
-      entries: splitEntries(text),
+      entries: splitEntries(text).map(entryBody),
       used: bodyLength(text),
       limit: this.limitsFor(bot)[scope],
       rev: this.db.docRev(scope, owner, file),
       topics: this.listTopicFiles(scope, bot),
     };
+  }
+
+  /**
+   * Raw entries, metadata comments included — for callers that must see `pin` (M-c). `read().entries` is the
+   * stripped view everything else (prompt, tool output, distillation prompt) uses.
+   */
+  entriesRaw(scope: MemoryScope, bot: BotConfig): string[] {
+    return splitEntries(this.read(scope, bot).text);
   }
 
   /** Frozen snapshot injected into a conversation's system prompt. */
@@ -182,28 +234,42 @@ export class MemoryStore {
       }
     }
 
-    let entries = [...current.entries];
+    // Work on the raw entries: they carry the metadata comment (M-c), which must survive every write.
+    let entries = splitEntries(current.text);
     if (op.action === 'add') {
       const next = sanitizeEntryContent(content);
       if (!next) return { ok: false, message: '内容为空', view: current };
-      if (entries.includes(next)) return { ok: true, message: '这条记忆已存在，未重复写入。', view: current };
-      entries.push(next);
+      if (entries.some((entry) => entryBody(entry) === next)) {
+        return { ok: true, message: '这条记忆已存在，未重复写入。', view: current };
+      }
+      // 02-spec §6: past 80%, a non-UI `add` merges instead of growing the file. `ui` may add up to the hard limit.
+      if (actor.source !== 'ui' && entries.length > 0 && current.used >= Math.floor(current.limit * CAPACITY_REPLACE_ONLY_RATIO)) {
+        return {
+          ok: false,
+          message:
+            `已用 ${current.used}/${current.limit}（≥${Math.round(CAPACITY_REPLACE_ONLY_RATIO * 100)}%）：` +
+            '新增被拒绝。请先用 replace 合并同主题的已有条目，或先把细节写进主题文件（memory_files）再删掉被合并的条目。',
+          view: current,
+        };
+      }
+      entries.push(composeEntry(next, metaForWrite({ source: actor.source, userText: actor.userText })));
     } else if (op.action === 'replace') {
       const next = sanitizeEntryContent(content);
       if (!next) return { ok: false, message: '内容为空', view: current };
       const matches = matchEntries(entries, op.oldText);
       if (matches.length === 0) {
-        return { ok: false, message: `没有找到包含「${op.oldText}」的条目。现有条目：\n${entries.map((entry, i) => `${i + 1}. ${entry}`).join('\n')}`, view: current };
+        return { ok: false, message: `没有找到包含「${op.oldText}」的条目。现有条目：\n${listedBodies(entries)}`, view: current };
       }
       if (matches.length > 1) {
-        return { ok: false, message: `「${op.oldText}」匹配到 ${matches.length} 条，请给更长的唯一片段：\n${matches.map((entry) => `- ${entry}`).join('\n')}`, view: current };
+        return { ok: false, message: `「${op.oldText}」匹配到 ${matches.length} 条，请给更长的唯一片段：\n${listedBodies(matches)}`, view: current };
       }
-      if (matches[0] === next) {
+      const target = matches[0]!;
+      if (entryBody(target) === next) {
         return { ok: true, message: '这条记忆内容未变化，未重复写入。', view: current };
       }
-      entries = entries
-        .map((entry) => (entry === matches[0] ? next : entry))
-        .filter((entry, index, list) => list.indexOf(entry) === index);
+      // A rewrite keeps its pin: the fact is the same fact, and only the user can lift that (M-c).
+      const replacement = composeEntry(next, metaForWrite({ source: actor.source, userText: actor.userText, existing: entryMeta(target) }));
+      entries = dedupeByBody(entries.map((entry) => (entry === target ? replacement : entry)));
     } else {
       const matches = matchEntries(entries, op.oldText);
       if (matches.length !== 1) {
@@ -231,18 +297,43 @@ export class MemoryStore {
     return { ok: true, message: `${op.action} 已写入（${view.used}/${view.limit} 字符）。`, view };
   }
 
-  /** UI edits replace the whole file; everything else (limits, secrets, audit) still applies. */
+  /**
+   * UI edits replace the whole file. Metadata (M-c) is carried over per entry: an entry whose *body* is unchanged
+   * keeps its old comment — above all its `pin` — so one save in the UI cannot silently unpin a fact. New or
+   * edited entries are written as `src:ui pin`, because the person editing is the user.
+   */
   replaceAll(scope: MemoryScope, text: string, bot: BotConfig, actor: MemoryActor): MemoryResult {
     const current = this.read(scope, bot);
-    const nextUsed = bodyLength(text);
+    const nextText = composeText(this.carryOverMeta(current.text, text), extractTopicsSection(text));
+    const nextUsed = bodyLength(nextText);
     if (nextUsed > current.limit) {
       return { ok: false, message: `超过上限：${nextUsed}/${current.limit}`, view: current };
     }
     const secret = SECRET_PATTERNS.find(({ pattern }) => pattern.test(text));
     if (secret) return { ok: false, message: `拒绝写入：内容看起来包含 ${secret.name}。`, view: current };
-    this.persist(scope, bot, current.text, text, 'edit', actor);
+    this.persist(scope, bot, current.text, nextText, 'edit', actor);
     this.syncTopicIndexByOwner(scope, this.ownerFor(scope, bot));
     return { ok: true, message: '已保存。', view: this.read(scope, bot) };
+  }
+
+  /**
+   * Pair each submitted entry with the raw entry it came from, by body. Unchanged bodies keep their comment; the rest
+   * get a fresh `src:ui pin` one. Bodies are de-duplicated only when the old file had no duplicate either.
+   */
+  private carryOverMeta(currentText: string, nextText: string): string[] {
+    const available = splitEntries(currentText);
+    const out: string[] = [];
+    for (const raw of splitEntries(nextText)) {
+      const body = entryBody(raw);
+      if (!body) continue;
+      const index = available.findIndex((entry) => entryBody(entry) === body);
+      if (index >= 0) {
+        out.push(available.splice(index, 1)[0]!);
+        continue;
+      }
+      out.push(composeEntry(body, metaForWrite({ source: 'ui' })));
+    }
+    return out;
   }
 
   private persist(
@@ -475,24 +566,54 @@ export class MemoryStore {
 }
 
 // --------------------------------------------------------------------- utils
+/**
+ * Entry content as written by a person or a model: no comments at all. A `<!-- … -->` in the body would either
+ * disappear from the prompt (metadata stripping) or survive as markup, so the writer removes them all and then adds
+ * exactly one of its own.
+ */
 function sanitizeEntryContent(text: string): string {
-  return text.replace(/\n+§\n+/g, '\n').trim();
+  return text.replace(/<!--[\s\S]*?-->/g, '').replace(/\n+§\n+/g, '\n').trim();
+}
+
+/** Today's metadata for one write: `m` is the UTC day, `src` who wrote it, `pin` the "do not touch" flag (M-c). */
+function metaForWrite(input: { source: MemoryActor['source']; userText?: string; existing?: EntryMeta }): EntryMeta {
+  const asked = input.source === 'ui' || (input.source === 'tool' && PIN_REQUEST.test(input.userText ?? ''));
+  return { m: utcDay(), src: input.source, pin: asked || input.existing?.pin === true };
+}
+
+function composeEntry(body: string, meta: EntryMeta): string {
+  const flags = [`m:${meta.m}`, `src:${meta.src}`];
+  if (meta.pin) flags.push('pin');
+  return `${body} <!-- ${flags.join(' ')} -->`;
+}
+
+function listedBodies(entries: readonly string[]): string {
+  return entries.map((entry, index) => `${index + 1}. ${entryBody(entry)}`).join('\n');
+}
+
+function dedupeByBody(entries: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const entry of entries) {
+    const body = entryBody(entry);
+    if (seen.has(body)) continue;
+    seen.add(body);
+    out.push(entry);
+  }
+  return out;
 }
 
 /**
  * Exact full-entry match wins over substring `includes`: when an existing entry happens to be a substring of a
  * longer entry, passing its verbatim text (e.g. mapped from a 1-based review index) still targets it uniquely.
+ * Matching is on the **body**: a caller quoting the entry never has to know about the metadata comment (M-c).
  */
 function matchEntries(entries: readonly string[], oldText: string): string[] {
-  const needle = oldText.trim();
+  const needle = entryBody(oldText);
   if (!needle) return [];
-  const exact = entries.filter((entry) => entry === oldText || entry === needle);
+  const exact = entries.filter((entry) => entry === oldText || entryBody(entry) === needle);
   if (exact.length === 1) return exact;
-  return entries.filter((entry) => entry.includes(opNeedle(oldText, needle)));
-}
-
-function opNeedle(raw: string, trimmed: string): string {
-  return raw.length > 0 ? raw : trimmed;
+  return entries.filter((entry) => entryBody(entry).includes(needle));
 }
 
 export function splitEntries(text: string): string[] {
@@ -514,9 +635,12 @@ function composeText(entries: string[], topics: string): string {
   return body ? `${body}\n\n${topics}` : topics;
 }
 
-/** The size that counts against the limit: entries only, not the topic index. */
+/**
+ * The size that counts against the limit: entries only — not the topic index, not the metadata comment (M-c).
+ * Adding a comment therefore never moves a bot closer to its ceiling, and `(used/limit)` stays comparable.
+ */
 export function bodyLength(text: string): number {
-  return text.replace(/\n*<!-- topics -->[\s\S]*$/, '').length;
+  return stripEntryMeta(text.replace(/\n*<!-- topics -->[\s\S]*$/, '')).length;
 }
 
 export function renderUsage(view: MemoryView): string {

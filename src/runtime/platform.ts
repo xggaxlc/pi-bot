@@ -750,6 +750,7 @@ export class Platform {
       listSkills: (botId) => platform.listSkills(botId),
       readSkill: (botId, name) => platform.readSkill(botId, name),
       sessionRead: (input) => platform.sessionRead(input),
+      lastUserMessage: (conversationId) => platform.lastUserMessage(conversationId),
       refreshThreadMemory: (conversationId) => platform.refreshMemory(conversationId),
       markTaskDriver: (conversationId, taskId) => platform.markTaskDriver(conversationId, taskId),
       clearTaskDriver: (conversationId, taskId) => platform.clearTaskDriver(conversationId, taskId),
@@ -2895,6 +2896,26 @@ export class Platform {
       lines.push(`[${entry.role}${entry.toolName ? `:${entry.toolName}` : ''}] ${entry.text.slice(0, 800)}`);
     }
     return lines.join('\n\n');
+  }
+
+  /**
+   * The newest user message of a conversation, read through the same `toThreadEntry` mapping the transcript uses so
+   * "user" means exactly what the UI shows. A read failure is logged and treated as "no user words": the only cost of
+   * an empty answer is a missing `pin`, never a failed write (M-c).
+   */
+  async lastUserMessage(conversationId: string): Promise<string> {
+    try {
+      const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
+      if (!conversation) return '';
+      const page = await conversation.entries({ order: 'descending' }, 20, undefined, ctx);
+      for (const record of page.items) {
+        const entry = this.toThreadEntry(record);
+        if (entry?.role === 'user' && entry.text.trim()) return entry.text;
+      }
+    } catch (error) {
+      log.warn(`reading the last user message of ${conversationId} failed`, error);
+    }
+    return '';
   }
 
   /**

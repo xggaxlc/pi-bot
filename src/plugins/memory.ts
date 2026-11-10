@@ -2,7 +2,7 @@ import { CompactionTask, defineExtension, defineTool, hook, section } from '@ear
 import { obj, opt, str } from '@earendil-works/pi-schema';
 import { AppMemory, AppThread } from '../runtime/docs.js';
 import type { PluginServices } from '../runtime/services.js';
-import { bodyLength, renderUsage } from '../memory/store.js';
+import { bodyLength, renderUsage, stripEntryMeta } from '../memory/store.js';
 import type { MemoryOp, MemoryScope } from '../memory/store.js';
 import type { MemoryConfig } from '../memory/config.js';
 import { conversationKey } from '../runtime/ids.js';
@@ -73,6 +73,11 @@ export function createMemoryPlugin(services: PluginServices) {
         botId: bot.id,
         conversationId: conversationKey(api.conversationId),
         source: 'tool',
+        // M-c: only the user's own words can mark an entry `pin`. Read once, and only when the write could pin.
+        userText:
+          action === 'add' || action === 'replace'
+            ? await services.lastUserMessage(conversationKey(api.conversationId))
+            : undefined,
       });
       return {
         output: [{ type: 'text' as const, text: `${result.ok ? '' : '✗ '}${result.message}\n\n${renderUsage(result.view)}` }],
@@ -223,12 +228,13 @@ export function createMemoryPlugin(services: PluginServices) {
       if (config.injection === 'live') {
         const view = services.memory.read(scope, bot);
         if (!view.text.trim()) return undefined;
-        return `${view.text.trim()}\n\n(${view.used}/${view.limit} 字符)`;
+        // Metadata comments are ours (M-c): never send them to the model.
+        return `${stripEntryMeta(view.text).trim()}\n\n(${view.used}/${view.limit} 字符)`;
       }
 
       const doc = await input.read.snapshot(AppMemory, input.conversationId, ctx);
-      const text = doc?.[scope];
-      if (!text?.trim()) return undefined;
+      const text = stripEntryMeta(doc?.[scope] ?? '');
+      if (!text.trim()) return undefined;
       const limit = config.limits[scope];
       return `${text.trim()}\n\n(${bodyLength(text)}/${limit} 字符)`;
     });

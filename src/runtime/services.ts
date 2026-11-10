@@ -219,6 +219,11 @@ export interface PluginServices {
     aroundEntryId?: string;
     window: number;
   }): Promise<string>;
+  /**
+   * The newest user message of a conversation. `memory add`/`replace` consults it to decide whether the entry the
+   * model just wrote is one the user explicitly asked to remember (M-c: the only tool path that earns a `pin`).
+   */
+  lastUserMessage(conversationId: string): Promise<string>;
   /** Re-freeze the memory snapshot: after a compaction or a reset, where the prompt changes anyway. */
   refreshThreadMemory(conversationId: string): Promise<void>;
   /** Register / clear the board task driving a conversation's current run (depth accounting, D36). */
