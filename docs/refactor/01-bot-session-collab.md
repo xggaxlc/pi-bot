@@ -3,13 +3,14 @@
 > 范围：一个 Bot 的主聊天（DM）、它派出的工单（`assign_task`）、它自己的私有分身（`spawn_subagent`）、Bot 之间的传话（`send_message`），以及“停止”、进展、结果送达这几条横切链路。
 > 代码基线：`origin/master` = `b59d744`（v0.2.0，D131 已合入）。行号均指该提交。
 > 标注约定：**【事实】** 读代码/文档验证过；**【推断】** 由代码推出但未运行验证；**【待测】** 需要实测，给出测法。
+> 修订 r1：按 PR #91 review 核实后改了停止、续用、进展、账本上线四处，逐条依据见 [review-response-r1.md](review-response-r1.md)。
 
 ## 0. 结论（先看这里）
 
 1. **D131 的三层模型（传话 / 工单会话 / 私有分身）方向是对的，保留，不推倒。** 现在缺的不是新概念，而是三条“横切链路”没有收口：**停止**、**进展**、**结果送达**。这三条正好是用户说的“像 Grok Bot 那样顺”的核心。
-2. **“停”现在停不干净。** DM 的停止按钮只调用 `conversation.abort(ctx)`（不带 `background: true`），而工单、分身、定时运行全部是 `background: true` 的后台任务，所以“停”之后后台活照跑【事实】。pi-durable 已经提供 `abort(context, { background: true })` 跨后台边界整树中止的原语【事实，d.ts】，应直接复用，补一个“全部停止”。
-3. **子 agent 是一次性的，不能续用。** `app.subagent_run` 跑完一轮就终态（`subagent.ts:136-196`），没有 `message_subagent`。同一条工作流的第二步只能再开一个新分身、重写一遍 spec【事实】。pi-durable 的 `22-subagent-background` 示例正是“持久分身 + anchor + reporter”的标准形态，应照它改造。
-4. **进展会“越级”直达用户。** `report_to_user` 在任何会话里调用都会直接写进 Bot 的 DM（`platform.ts:1730-1739`），包括分身会话【事实】。这违反“子 agent 看不到用户、只回报父 Bot”的目标，也没有任何限频，容易刷屏。
+2. **缺一个“全部停止”。** DM 上的停止按钮只调 `conversation.abort(ctx)`（platform.ts:1021），只停当前回合。这是 D131.4 **有意**的设计：停 DM 不误伤后台工单（AGENTS.md:115），保留，作为“停这一轮”。问题在于用户没有任何入口一次停掉“这个 Bot 发起的全部工作”【事实】。pi-durable 的 `abort(ctx, { background: true })` 会跨后台边界遍历整棵所有权树【事实：源码 `dist/harness/scheduler.js:449-473`、`1433-1455`】，但不能直接拿来当“全部停止”：它会连带停掉挂在 DM 上的定时运行（C1-1 建议不停），也不会给看板行和分身行写“已取消”。所以“全部停止”按工作树显式逐项取消（§3.6）。
+3. **子 agent 是一次性的，不能续用，也不能插话。** `app.subagent_run` 跑完一轮就终态（`subagent.ts:136-196`）。同一条工作流的第二步只能再开一个新分身、重写一遍 spec；分身运行中也没办法补一句话【事实】。方案：`spawn_subagent` 加 `continueId`。分身已结束，就在**原分身会话**里开一轮新的短任务，上下文都还在；分身还在跑，就把这句话插进它的会话（和 `message_task` 对工单的做法一样）。**不加新工具，不做常驻分身**：r1 以前写的“持久分身 + anchor + `message_subagent`”作废。理由：体验等价，没有常驻 idle 任务，任务定义升版也不会把等待中的分身一起弄坏，同时避开了 D131 下线 `message_worker` 时列出的身份歧义问题。
+4. **进展会“越级”直达用户。** `report_to_user` 在任何会话里调用都会直接写进 Bot 的 DM（`platform.ts:1730-1739`），包括分身会话【事实】。这违反“子 agent 看不到用户、只回报父 Bot”的目标，也没有任何限频，容易刷屏。**保留工具名，只改实现**（D131 刚把工具箱收过一轮，再改名要多付一轮模型习惯和测试的成本）。
 5. **工单 / 分身 / 定时运行三套状态机大同小异却各写一份**（`assignment.ts`、`subagent.ts`、`scheduler.ts` 的 open→run→(drain)→report），且看板行写在 `bot.db`、任务状态在 `runtime.db`，靠启动对账兜底一致性【事实】。可维护性上应收敛成一个“Work 账本 + 一个通用执行状态机”。
 6. **`platform.ts`（2490 行）仍是唯一编排点**：会话、输入队列、停止、附件、审批、记忆检索、技能、定时任务委托都在里面【事实】。拆分按“六大核心”的边界做，而不是按文件大小做。
 
@@ -60,7 +61,9 @@ flowchart TD
 ```
 
 - `background:true` 是边界：**普通 `abort()` 不跨越**，所以 DM 停止不影响以上任何后台节点（AGENTS §6.4 也这么写）。
-- pi-durable 1.5.0 `ConversationAbortOptions.background`：“Cross background boundaries: mark every live task reached ignoring the background flag … withdraw the queued inputs of every conversation reached”（`dist/harness/types.d.ts:94-101`）【事实】。
+- pi-durable 1.5.0 `ConversationAbortOptions.background`：“Cross background boundaries: mark every live task reached ignoring the background flag … withdraw the queued inputs of every conversation reached”（`dist/harness/types.d.ts:94-101`）【事实】。实现上，`abortConversation`（`dist/harness/scheduler.js:449-473`）在 `background=true` 时用 `#walkDown(…, { crossBackground: true })`（1433-1455）遍历：后台任务 → 它拥有的会话 → 会话里的任务，一路走到底，已结束的节点也会经过【事实：源码】。README:750 也写了“`root.abort(context, { background: true })` aborts it too”。
+- 另一种中止方式 `abortTask` 走的是“取消意图”向下级联，**遇到后台 owner 就停**（`#cancellingOwner`，scheduler.js:1541-1563）【事实】。这就是 D131.2 要求 `cancel_task` 自己递归取消子工单和分身的原因。两种 abort 的到达范围不同，别混用。
+- 定时运行的任务也挂在 DM 上、也是 `background:true`（scheduler.ts:658-663），所以 DM 的整树 abort 会连带停掉它们。
 
 ### 1.4 状态的三个落点【事实】
 
@@ -80,8 +83,8 @@ flowchart TD
 
 | # | 问题 | 证据 | 对标期望 |
 |---|---|---|---|
-| E1 | **“停”停不全**：DM 停止只停当前回合；该 Bot 派出的工单、自己的分身、正在跑的定时任务都继续 | `abortThread` → `abortWithQueueRecovery` → `conversation.abort(ctx)`（platform.ts:1021，无 `background`）；三类后台任务均 `background:true`（work.ts:210、work.ts:658、scheduler.ts:662） | “停”立刻停掉该 Bot 及其所有子任务、下游派出的活 |
-| E2 | **分身不能续用**：同一工作流的后续步骤只能新开分身、重写 spec，分身看不到上一步上下文 | `app.subagent_run` 只有 open/run/report，report 后 `terminal`（subagent.ts:192-195）；工具里没有 `message_subagent` | 可续用同一个子 agent 处理同一条工作流 |
+| E1 | **没有“全部停止”入口**：DM 停止只停当前回合（D131.4 有意如此，保留）；想把该 Bot 派出的工单和它自己的分身一起停掉，只能逐个取消 | `abortThread` → `abortWithQueueRecovery` → `conversation.abort(ctx)`（platform.ts:1021，不带 `background`，AGENTS.md:115）；三类后台任务均 `background:true`（work.ts:210、work.ts:658、scheduler.ts:662） | 一个入口停掉该 Bot 发起的全部工作，包括下游派出去的活；“停这一轮”保持不变 |
+| E2 | **分身不能续用**：同一工作流的后续步骤只能新开分身、重写 spec，分身看不到上一步上下文 | `app.subagent_run` 只有 open/run/report，report 后 `terminal`（subagent.ts:192-195）；也没有向运行中分身插话的入口 | 同一条工作流可以接着用同一个子 agent；分身运行中也能插话 |
 | E3 | **进展越级、无限频**：`report_to_user` 在分身会话 / 工单会话里调用，也直接写进 Bot 的 DM（以及当前会话），用户能直接看到分身的话 | platform.ts:1730-1739：总是写 `dm`，再写当前会话；bot-comm.ts:228-243 无频率限制 | 子 agent 看不到用户，只回报父 Bot；只在里程碑发简短进展 |
 | E4 | **“立刻一句话回应 + 长活后台”完全靠提示词** | threads.ts:237：“多步…用 spawn_subagent 转到后台，对用户说一句…然后停止”；spawn 工具返回值再强调一次（work.ts:677） | 平台层保证：首句 ack 与后台化是稳定行为 |
 | E5 | **结果送达只有“input 唤醒”一条路**：每个工单/分身完成都开一轮父会话模型推理再转述；N 个同时完成就是 N 轮 | assignment.ts:298-319、subagent.ts:169-190 均 `type:'input'`；TODO“合并回执”估算每轮约 3.5k–4k input token，86% 是工具 schema（TODO.md:171-178，**团队旧测量，未复测**） | 结果做完必须主动送达，且不让父会话被回执淹没 |
@@ -96,9 +99,10 @@ flowchart TD
 | S2 | **`bot.db` 与 `runtime.db` 双写无事务**：`assignTask` 先写行、再 commit 任务、再写行（work.ts:191/205/214），中间崩溃留下需对账的行；对账只在启动跑一次 | 【事实】work.ts:792-905 |
 | S3 | **超时在重启后重新计时**：`app.assignment.run` 调 `waitBounded(submission, runtime, ctx, timeoutMs)` 不带 `startedAt`（assignment.ts:182），定时运行同样（scheduler.ts:1116-1131）；而分身版本带了 `startedAt`（subagent.ts:103）。三处不一致 | 【事实】；影响：进程反复重启时 180 分钟墙钟可被无限续期【推断】 |
 | S4 | **`drain` 2 秒轮询** 代替事件 | assignment.ts:12、205、254 【事实】；pi-durable 有 `waitForIdle()` 但它只覆盖非后台任务，能否直接替代需验证【待测】 |
-| S5 | **`app.thread-index` 是 session 级单文档、`checkpointWhen: () => true`**，每个工单会话、分身会话、定时会话都往里加一条且从不删除（docs.ts:80-86；threads.ts:303-313）。每次 `thread(id)` / `threads()` 都读整份并重建 `botIds` 缓存（threads.ts:438-448） | 【事实】；每次写入是否整份落盘取决于 `checkpointWhen` 语义（README：“true stores this change as a complete base”）→ 写放大随线程数线性增长【推断】；【待测】：造 5000 个线程，测 `applyThread` 单次 commit 耗时与 `documents` 表增长 |
-| S6 | **启动时订阅全部线程**（含归档的定时会话）：`reindexThreads` 对 `threads()` 每一条 `subscribe`，每条读 200 条 entry 并挂一个 watch（platform.ts:1534-1540、1459-1464）；`seen` Set 永不收缩 | 【事实】；启动耗时、常驻内存【待测】：线程数 ×（200 entry 读取 + watch）|
-| S7 | **单槽进程内 `taskDriver` Map**（work.ts:76）决定协作深度，重启后丢失，回退到扫描看板 | 【事实】|
+| S5 | **`app.thread-index` 是 session 级单文档、`checkpointWhen: () => true`**，每个工单会话、分身会话、定时会话都往里加一条（docs.ts:80-86；threads.ts:303-313）。启动时只删掉**没人引用**的旧 `kind:'task'` 条目（threads.ts:523-556，platform.ts:489-499），但“被引用”的集合包含全部看板行、全部分身行和最近 5000 次定时运行（platform.ts:471-484，`listTasks({ limit: 100_000 })` 不按状态过滤），所以实际上几乎不收缩。每次 `thread(id)` / `threads()` 都读整份并重建 `botIds` 缓存（threads.ts:438-448） | 【事实】；每次写入是否整份落盘取决于 `checkpointWhen` 语义（README：“true stores this change as a complete base”）→ 写放大随线程数线性增长【推断】；【待测】：造 5000 个线程，测 `applyThread` 单次 commit 耗时与 `documents` 表增长 |
+| S6 | **启动时订阅几乎全部线程**（含归档）：先删掉没人引用的旧 task 条目（见 S5），然后 `reindexThreads` 对 `threads()` 剩下的每一条都 `subscribe`（`threads()` 不过滤 archived，threads.ts:438-444），每条读 200 条 entry 并挂一个 watch（platform.ts:1534-1540、1459-1464）；`seen` Set 永不收缩 | 【事实】；启动耗时、常驻内存【待测】：线程数 ×（200 entry 读取 + watch）|
+| S7 | **单槽进程内 `taskDriver` Map**（work.ts:76）决定协作深度，重启后丢失，回退到扫描看板（work.ts:92-103） | 【事实】；功能不丢，只是每次派活多一次全表扫描（S1），优先级低于 S3 |
+| S8 | **instructions 随工单状态变**：DM 的 instructions 里带最近 5 条工单摘要（threads.ts:237-239）。每次拿 DM（`openDmThread` → `ensureMaxTurns`，threads.ts:384-386、333）都同步重算 instructions，包括同步读 environments.yaml（threads.ts:255）。只要摘要变了就会 `configure`，提示词前缀缓存随之失效。技能索引和 AGENTS.md 是 prompt section，每次**模型请求**都重新渲染（pi-durable `generation.js:84`） | 【事实】；缓存命中损失【待测】：读 provider usage 里的 cache read token；修复归 P-c |
 
 ### 2.3 可维护
 
@@ -119,11 +123,11 @@ flowchart TD
 | 场景 | 目标行为 | 实现手段（复用 pi-durable） |
 |---|---|---|
 | 用户发话 | Bot 先回一句（模型首轮，短），需要长活就交给分身，DM 立刻空闲 | 保留“提示词 + `spawn_subagent`”路径；平台补：分身启动时自动在 DM 写一张**工作卡**（display-only write），即使模型忘了说话，用户也看得到“已在后台做 X” |
-| 进展 | 只在里程碑（结果 / 决策 / 阻塞 / 计划变化）出现；同一项工作的进展折叠在同一张工作卡下 | 新 `progress` 工具（取代 `report_to_user`），参数 `kind: result\|decision\|blocked\|plan_change`；写到**父会话**的 display-only `app.work-progress` entry；平台限频（同一 work 60 秒内最多 1 条，`blocked` 例外） |
+| 进展 | 只在里程碑（结果 / 决策 / 阻塞 / 计划变化）出现；同一项工作的进展折叠在同一张工作卡下 | **保留 `report_to_user` 工具名，改实现**：加可选参数 `kind: result\|decision\|blocked\|plan_change`（不传按普通进展处理）；在分身或工单会话里调用时，写到**父会话**的 display-only `app.work-progress` entry；平台限频（同一 work 60 秒内最多 1 条，`blocked` 例外） |
 | 结果送达 | 工作完成必达；父 Bot 转述 | 保留 `type:'input'` + 确定性 `requestId`（幂等）；新增“送达账本”字段 `deliveredAt`，启动与定时巡检补投未送达；同一父会话窗口期内的多条回执合并为一个 input（TODO 合并回执方案） |
 | 插话 | 用户随时发消息：默认排队到当前回合结束（followUp），可选 steer | 现状已有（`whenBusy`），不变 |
-| 停 | 两档：**停这一轮**（现状）与 **全部停止**（新）——停掉 DM 当前回合 + 该 Bot 从 DM 派出的所有工单（含下游） + 该 Bot 自己的分身；排队中的用户消息不丢 | `dm.abort(ctx, { background: true })` + 中止前快照 inbox、中止后按 D118 重投用户消息；看板/分身行由各任务的 `abort` 处理器收尾（已有）。定时运行是否一起停 → **需拍板（决策 C1-1）** |
-| 子 agent 续用 | 同一工作流可以接着用同一个分身；分身只对父 Bot 说话 | 分身改为“持久分身”：pi-durable `22-subagent-background` 形态——一个后台 anchor 任务拥有分身会话，每条消息由一个 reporter 任务投递并把答案回投父会话（requestId 防重） |
+| 停 | 两档：**停这一轮**（现状，D131.4）与 **全部停止**（新）。全部停止 = 停 DM 当前回合 + 该 Bot 从 DM 派出的所有工单（含下游） + 该 Bot 自己的分身；默认不停定时运行（C1-1）；排队中的用户消息不丢 | 显式遍历工作树逐项走现有取消路径（`cancelTask` 递归 + `seen` 去重、`cancelSubagent`），详见 §3.6。不用整树 `abort({background:true})`：它会连带停掉定时运行，也不收尾看板行 |
+| 子 agent 续用 | 同一工作流可以接着用同一个分身，运行中也能插话；分身只对父 Bot 说话 | `spawn_subagent(spec, continueId)`：分身已结束 → 新建一轮 `app.subagent_run`，open 阶段复用原分身会话（不新建），回执 `requestId` 带轮次；分身还在跑 → 往分身会话提交 steer（忙时退到 followUp），和 `message_task` 对工单的做法一样。只有该分身的父会话能续用。pi-durable 允许 owner 任务终态后在它的会话里继续跑新任务（README:801）【事实】 |
 | 谁在为谁干活 | 一个面板列出这棵树：用户 → Bot A →（工单）Bot B →（分身）… | 统一 Work 账本（§3.3）+ 服务端组装树；实时性复用 `watchTaskGraph` 或 work 事件 |
 | 平级互发 | `send_message` 保持单向（防乒乓）；需要回答用 `ask`（见下） | 新增可选 `ask_bot(to, question)`：等价于轻量 `assign_task`，但复用对方的“问答会话”而不是每次新开工单会话 → **需拍板（决策 C1-3）** |
 
@@ -157,7 +161,7 @@ flowchart LR
 
 ### 3.3 数据模型：统一 Work 账本
 
-把 `tasks`、`subagent_runs`、`scheduled_task_runs` 三张表收敛为一张 `work_items`（`bot.db`），旧表一次性迁移后删除（遵守 AGENTS §9“不留兼容层”，迁移前备份）。
+把 `tasks`、`subagent_runs`、`scheduled_task_runs` 三张表收敛为一张 `work_items`（`bot.db`）。**分两步上线**（C1-4）：先**双写投影**一个版本（C1-f：旧表照写，`work_items` 同时写，读还走旧表，启动时对账并记差异）；差异为 0 后再**切换**（C1-f2：读写都改走新表，删旧表和旧写入路径）。切换前备份 `bot.db` 和 `runtime.db`。双写是“不留兼容层”（AGENTS §9）的一次性例外，需要你确认。
 
 | 字段 | 说明 |
 |---|---|
@@ -170,7 +174,8 @@ flowchart LR
 | `executor_dm_id` | 执行方 DM（只用于跳转与写卡片，原 `conversationId`） |
 | `session_conversation_id` | 执行会话（原 `taskConversationId` / `subagentConversationId` / `workerConversationId`） |
 | `runtime_task_id` | harness 任务 id |
-| `status` | `queued` `running` `idle`（新，持久分身等待下一条消息） `completed` `failed` `cancelled` `timeout` |
+| `status` | `queued` `running` `completed` `failed` `cancelled` `timeout`（r1 去掉了 `idle`：已经不做常驻分身） |
+| `continue_of` `round` | 续用链：这一轮续的是哪一项、第几轮；“能否继续”由 kind 加状态派生，分身/工单终态且会话还在 = 可以继续 |
 | `title` `spec` `progress` `result` `error` `turns` `cost` | 同现状 |
 | `started_at` `deadline_at` | **持久化截止时间**，修 S3 |
 | `delivered_at` | 送达账本，修 E5 |
@@ -185,17 +190,17 @@ flowchart LR
 三种工作项共用一个 durable 任务定义（版本 1），差异放在 `kind` 策略对象里：
 
 ```text
-open ──建/复用执行会话──▶ run ──提交消息，等待 submission──▶ settle ──▶ report ──▶ (idle | terminal)
+open ──建/复用执行会话──▶ run ──提交消息，等待 submission──▶ drain ──▶ report ──▶ terminal
   │                          │  超时：deadline_at 持久化，重启后按剩余时间等待        │
   │                          └─ 有排队的 steer/followUp：等会话空闲（事件优先，轮询兜底）
-  └─ 失败 → failed（投影 + 回执）                                                   └─ 持久分身：进入 idle，等下一条 message
+  └─ 失败 → failed（投影 + 回执）                     续用：新一轮 app.work，open 复用原执行会话（continueId）
 abort（任意 phase）→ 中止执行会话 → 投影 cancelled → 回执“已取消”（display-only）
 ```
 
 - **pi-durable 映射**：
   - 执行会话：`tx.createConversation({ ownership:{ kind:'task', taskId } })`，重放时用 `scanConversations({ ownerTaskId })` 找回（现有 `createTaskWorkerConversation` 已这样做，保留）。
   - 等待时间：`runtime.sleepUntil(deadline, checkpoint)`，不在 phase 中间用 `setTimer` 做“内存等待”（README“There is no sleep in the middle of a phase”）。
-  - 持久分身的 idle：任务以 `waiting` 状态挂起，不占调用；新消息到达时由 `message_subagent` 在同一 commit 里提交 input 并唤醒（参照 example 22 的 reporter 模式）。
+  - 续用：每一轮都是一个独立的短任务，不在两轮之间挂常驻任务。新一轮的 open 用 `continueId` 找到原执行会话直接复用；运行中的插话不建新任务，直接提交 steer / followUp，由 `drain` 等排空后再回报（D131.5 的做法推广到分身）。
   - 回执：`parent.submit({ type:'input', requestId: report:<workId>:<round> })` 幂等。
 - **`kind` 策略差异**：
 
@@ -203,7 +208,7 @@ abort（任意 phase）→ 中止执行会话 → 投影 cancelled → 回执“
 |---|---|---|---|
 | 执行会话身份 | 执行方 Bot，工单会话 | 同 Bot，分身会话 | 同 Bot，定时会话 |
 | 回执目标 | 派单方会话（cron 派活回 DM，D121） | 父会话 | Bot DM（静默规则 D122） |
-| 是否可续用 | 可选（决策 C1-2） | 是（持久分身） | 否 |
+| 是否可续用 | 是（`continueId`，C1-2） | 是（`continueId`；运行中可插话） | 否 |
 | 能否再开分身 | 能 | 否 | 否（现状） |
 
 ### 3.5 工具形态（收敛后）
@@ -213,22 +218,24 @@ abort（任意 phase）→ 中止执行会话 → 投影 cancelled → 回执“
 | `assign_task(to, title, spec, priority?, continueId?)` | 新增 `continueId`：把后续要求投给同一张已完成工单的会话（决策 C1-2） |
 | `message_task(taskId, text, mode?)` | 不变 |
 | `cancel_task(taskId, reason?)` | 改为按 `parent_work_id` 递归，取消下游；删除 `cancelOwnedWork` 的会话匹配逻辑 |
-| `spawn_subagent(spec, title?, done?)` | 返回 `runId`；分身跑完进入 `idle` 而非终态（默认保留 N 小时后自动结束，N 待定） |
-| `message_subagent(runId, text, mode?)` | **新增**：续用分身 |
-| `cancel_subagent(runId)` | 不变（终结持久分身） |
-| `progress(kind, text)` | **新增，取代 `report_to_user`**：写父会话的进展卡；DM 会话里调用才直达用户 |
+| `spawn_subagent(spec, title?, done?, continueId?)` | 返回 `runId`。新增 `continueId`：分身已结束就在原分身会话开新一轮（返回新 `runId`，`continue_of` 指向原项）；还在跑就插话（返回“已插话”）；只有原父会话能续用（C1-2） |
+| `cancel_subagent(runId)` | 不变 |
+| `report_to_user(text, level?, kind?)` | **保留名字，改实现**：新增可选 `kind`；在分身或工单会话里调用时只写父会话的工作卡、不直达 DM；限频；在 DM 里调用照旧直达用户 |
 | `stop_all_work(reason?)` | **新增（可选）**：Bot 在用户说“停”时调用 → 与 UI“全部停止”同一实现（决策 C1-1b） |
 | `send_message` / `list_bots` / `list_tasks` / `get_task` / `send_file` | 不变；`list_tasks` 读 `work_items` |
 
-### 3.6 “全部停止”的精确语义（建议默认，待拍板）
+### 3.6 “全部停止”的精确语义（建议默认）
 
-1. 快照 DM inbox（现有 `snapshotQueuedInputs`）。
-2. `dm.abort(ctx, { background: true })`：中止 DM 当前回合，以及 DM 拥有的全部后台任务——该 Bot 从 DM 派出的工单（连同对方的工单会话及其分身）、该 Bot 在 DM 里开的分身、**以及挂在 DM 上的定时运行**（scheduler.ts:658-663 的 owner 就是 DM）。
-3. 按 D118 重投被撤回的**用户消息**；被撤回的派发按 D42 关闭（现有 `markInterruptedHandoffs`）。
-4. 别人派给本 Bot 的工单（owner 在对方会话）**不停**，在 UI 上列出并提供“逐个取消”。
-5. 写一条 `app.note`：“已停止：N 个工单、M 个分身、K 个定时运行”。
+1. **预览**：列出将要停的工作，即该 Bot 从 DM 和自己的工单会话派出的工单（含下游）、自己的分身；单独列出“不受影响”的项（定时运行、别人派给本 Bot 的工单）。界面先展示预览，确认后才执行（07 C7-1）。
+2. 快照 DM inbox（现有 `snapshotQueuedInputs`），然后**停 DM 当前回合**：沿用现有 `abortWithQueueRecovery`，普通 abort，不带 `background`。
+3. **显式遍历工作树逐项取消**：对第 1 步列出的每张工单调 `cancelTask`（自带递归 + `seen` 去重，会继续取消下游工单和工单会话里的分身，D131.2），对每个分身调 `cancelSubagent`。各任务的 abort 处理器负责收尾看板行，已有实现。账本上线（C1-f2）后改为按 `parent_work_id` 遍历。
+4. **跳过定时运行**（C1-1 建议 B）。所以 routine 的 owner 不用从 DM 迁走，r1 以前写的“routine 专用锚点会话”作废。
+5. **补扫一次**：中止过程中新建的工作不在第 1 步的清单里，pi-durable 的整树 abort 也同样不管中止开始之后新建的后台工作（types.d.ts:94-101）。结束前再查一次该 Bot 发起的非终态工作，有就再取消一轮。
+6. 按 D118 重投被撤回的**用户消息**；被撤回的派发按 D42 关闭（现有 `markInterruptedHandoffs`）。
+7. 别人派给本 Bot 的工单**不停**，在 UI 上列出并提供“逐个取消”。
+8. 写一条 display-only 回执：“已停止：N 个工单、M 个分身；定时任务未受影响”。
 
-> 第 2 步“连带停止定时运行”可能不是用户想要的（例如停掉闲聊不想停晨报）。若选择“不停定时运行”，需把定时运行的 owner 从 DM 改到一个专用的 Bot 级锚点会话（见 03）。
+> 为什么不直接用 `dm.abort(ctx, { background: true })`：它确实会遍历整棵树（§1.3），但会连带停掉挂在 DM 上的定时运行，也不会写看板行的取消原因。如果以后 C1-1 改选“连带停”，可以把第 3、4 步换成一次整树 abort，再加看板收尾。
 
 ---
 
@@ -238,24 +245,25 @@ abort（任意 phase）→ 中止执行会话 → 投影 cancelled → 回执“
 |---|---|---|---|---|
 | C1-a | **热路径查询下推 SQL**：`listTasks/listSubagents` 支持 `WHERE` + `LIMIT` + 新索引；`dispatchDepth`、`queuedHandoffs`、`parentWorkOrderIsTerminal`、`whoIs` 兜底、存活会话集合改用定向查询 | 只加索引（`CREATE INDEX IF NOT EXISTS`） | 回退代码即可，索引无害 | 无可见变化 |
 | C1-b | **持久化截止时间**：assignment / scheduled_run 的 checkpoint 加 `startedAt`，`waitBounded` 统一一份放 `runtime/wait.ts` | `app.assignment` 升 v3 且写 `migrate()`（v2 → v3 补 `startedAt = now`），**不再像 D131 那样让在途工单失败** | 回退需保留 v3 定义，否则在途 v3 任务被阻塞 → 回滚前先等在途任务结束 | 无可见变化 |
-| C1-c | **全部停止**：`POST /api/bots/:id/stop-all` + 前端按钮（停止按钮长按/菜单）+ 可选 `stop_all_work` 工具 | 无 | 回退代码 | 新按钮，旧按钮语义不变 |
-| C1-d | **`progress` 工具取代 `report_to_user`**：写父会话 display-only `app.work-progress`；限频；前端按 workId 折叠到工作卡 | 无（新 entry kind；旧 `app.note` 照旧渲染） | 回退代码；回退后新 entry kind 不渲染（`toThreadEntry` 对无 model 消息的未知 kind 返回 `undefined`，live-view.ts:644）【事实】 | 进展从“直达 DM”变成“父会话卡片” |
-| C1-e | **持久分身**：`app.subagent_run` v2（idle 态 + `message_subagent`）；分身空闲超时自动终结 | `subagent_runs` 加 `deadline_at`/`idle` 状态；v1 在途分身写 `migrate()` 转 v2 | 回滚：v2 分身需先全部 `cancel` | 新工具；提示词更新 |
-| C1-f | **Work 账本**：建 `work_items`，三表数据一次性迁移；`WorkService` 写入点收敛；`parent_work_id` 驱动深度与级联取消；工作树 API `GET /api/work/tree?botId=` | **是**（迁移前自动备份 `bot.db` 到 `bot.db.bak-<ts>`，参照 `migrations.ts` 风格） | 回滚：恢复备份；**迁移不可逆** | 升级时需空闲窗口（建议：升级脚本检查无 running 工作项再迁移；需拍板 C1-4） |
+| C1-c | **全部停止**：`GET /api/bots/:id/stop-all/preview` + `POST /api/bots/:id/stop-all`；显式遍历（§3.6）；前端“工作中 N”菜单入口 + 可选 `stop_all_work` 工具 | 无 | 回退代码 | 新入口，旧按钮语义不变 |
+| C1-d | **`report_to_user` 改实现（不改名）**：加可选 `kind`；在子会话里调用时写父会话 display-only `app.work-progress`，不直达 DM；限频；前端按 workId 折叠到工作卡 | 无（新 entry kind；旧 `app.note` 照旧渲染） | 回退代码；回退后新 entry kind 不渲染（`toThreadEntry` 对无 model 消息的未知 kind 返回 `undefined`，live-view.ts:644）【事实】 | 进展从“直达 DM”变成“父会话卡片” |
+| C1-e | **分身续用与插话**：`spawn_subagent` 加 `continueId`；`app.subagent_run` 升 v2，加 `drain`、open 支持复用会话，写 `migrate()`（v1 的 run 映射到 v2 的 run） | `subagent_runs` 加 `continue_of`/`round` | 回退需保留 v2 定义，否则在途 v2 被阻塞 → 回滚前先等在途分身结束 | 新参数；提示词更新；不加新工具 |
+| C1-f | **Work 账本 · 双写投影**：建 `work_items`，历史数据回填；旧三表照写，新表同时写，读仍走旧表；启动对账并记差异；工作树 API `GET /api/work/tree?botId=` 先读新表（只读，不影响行为） | 新表 + 回填（幂等） | 回退代码即可，新表闲置 | 无可见变化 |
+| C1-f2 | **Work 账本 · 切换**：读写都改走 `work_items`；`WorkService` 写入点收敛；`parent_work_id` 驱动深度与级联取消；删除旧表与旧写入路径 | **是**（切换前自动备份 `bot.db` **和 `runtime.db`**，参照 `migrations.ts` 风格） | 回滚：两个库一起恢复备份；**不可逆** | 需要在途为空：harness 任务非终态都算在途（含 `waiting`/`sleeping`，D131.10）；检查放在服务端 `POST /api/system/upgrade`（server.ts:136-139），有在途工作时返回清单，网页上确认后才执行（C1-4） |
 | C1-g | **通用状态机 `app.work`**：三种 kind 共用；旧三种任务定义保留一个版本只用于收尾在途任务（不再接新任务），下个版本删除 | 新任务定义；旧定义 drain 后删除 | 同上 | 无可见变化 |
 | C1-h | **送达账本 + 合并回执**：`delivered_at`；巡检补投；同一父会话 60–120 秒窗口合并 | 账本字段 | 回退代码 | 父会话回执轮次减少 |
 | C1-i | **拆 `platform.ts`**：`ConversationService`、`CollabService` 从 Platform 搬出（纯搬移，D48/D127/D129 的“方法清单 diff 为空”证明法） | 无 | 回退代码 | 无 |
 
-依赖顺序：`C1-a → C1-b → C1-c`（可与 C1-d 并行）→ `C1-e` → `C1-f → C1-g → C1-h`；`C1-i` 在 C1-f 之后做（先定边界再搬家，避免搬两次）。
+依赖顺序：`C1-a → C1-b → C1-c`（可与 C1-d 并行）→ `C1-e`（Phase 1，时间点待 C1-2 拍板）→ `C1-f`（双写一个版本）→ `C1-f2 → C1-g → C1-h`；`C1-i` 在 C1-f2 之后做（先定边界再搬家，避免搬两次）。
 
 ---
 
 ## 5. 风险与取舍
 
-1. **`abort({ background: true })` 的“到达范围”**：d.ts 说“mark every live task reached ignoring the background flag”。工单任务由 A 的 DM 拥有，工单会话由工单任务拥有，分身由工单会话拥有——按所有权图应全部到达【推断】。**必须先写一个集成测试证明三层都被中止**，否则 C1-c 退回到“显式遍历 `parent_work_id` 逐个 `abortTask`”。
+1. **全部停止的覆盖面**：方案用显式遍历（§3.6），正确性取决于“该 Bot 发起的工作”能不能全部列出来。账本切换前靠 `fromConversationId` / `parentConversationId` 查，切换后靠 `parent_work_id`。**必须有 A→B→C 三层集成测试**，并覆盖“中止期间新建的工作”。pi-durable 整树 abort 的到达范围已从源码确认（§1.3），作为 C1-1 改选“连带停”时的备选。
 2. **“全部停止”会撤回 DM 收件箱**：README 明确会 withdraw queued inputs of every conversation reached——包括工单会话里排队的 `message_task`。用户消息按 D118 重投；工单会话里的排队项随工单一起作废，这是预期。
-3. **持久分身占资源**：idle 分身不占模型调用但占并发额度吗？建议 idle 不计入 `countRunningSubagents`，只计 running；idle 超时（默认 2 小时，待定）自动终结。
-4. **`progress` 改变了“用户直接看到分身原话”的现状**：好处是符合目标体验、减少刷屏；代价是父 Bot 不转述时用户只看到卡片。缓解：工作卡可点开看分身会话全文（现有 `BotHandoffDialog`）。
+3. **续用与插话的边界**：① 只有原父会话能续用或插话，外部 Bot 和其他会话不行（沿用 `cancel_subagent` 的权限判断）；② 父会话是已终态的工单时，续用要拒绝（D131.3 的“不把已结束的工单会话再叫醒”保留）；③ 分身会话很长时，续用一轮的成本更高，由压缩兜底（pi-durable 自动压缩）；④ 插话后由 `drain` 排空再回报，否则回报可能落在插话之前【推断，测试覆盖】。
+4. **`report_to_user` 的新实现改变了“用户直接看到分身原话”的现状**：好处是符合目标体验、减少刷屏；代价是父 Bot 不转述时用户只看到卡片。缓解：工作卡可点开看分身会话全文（现有 `BotHandoffDialog`）。
 5. **统一账本迁移是本方案中风险最高的一步**：三表字段不完全对齐（定时运行有 `notifiedAt`、`trigger`）。缓解：`work_items` 留 `meta JSON` 列装 kind 专属字段；迁移脚本写成幂等 + 自带 dry-run 计数比对。
 6. **不做的事**：不做多 worker 并行同一工单（D112 已废）；不恢复 `continue_in_background`；不让 `send_message` 自动回执（防乒乓，D131 裁决 3 保留）。
 
@@ -266,9 +274,12 @@ abort（任意 phase）→ 中止执行会话 → 投影 cancelled → 回执“
 | 项 | 标准 | 测试 |
 |---|---|---|
 | 全部停止 | DM 有 1 个运行中工单（对方会话里再开了 1 个分身）+ 1 个自己的分身 + 1 条排队用户消息：点“全部停止”后 3 个任务全部终态、看板 `cancelled`、用户消息被重投且顺序不变 | 新增 `test/stop-all.test.ts`（faux provider，参照 `stop-order.test.ts`） |
-| 分身续用 | `spawn_subagent` → 完成（idle）→ `message_subagent` → 同一 `subagentConversationId` 收到第二条输入，第二次回执 requestId 不同、不重复 | `test/subagent-reuse.test.ts`；重启中途（关 harness 再开）不重复投递 |
-| 进展 | 分身调用 `progress` 不出现在 DM；60 秒内第二条非 blocked 进展被合并 | `test/progress-tool.test.ts` |
+| 分身续用 | `spawn_subagent` → 完成 → `spawn_subagent(continueId)` → 同一 `subagentConversationId` 收到第二条输入，新 runId 的 `continue_of` 指向原项，两次回执 requestId 不同、不重复；“全部停止”能停掉续用中的一轮 | `test/subagent-continue.test.ts`；重启中途（关 harness 再开）不重复投递 |
+| 分身插话 | 分身运行中 `spawn_subagent(continueId)` → 分身会话出现插话，回报在插话处理完之后才发出；非父会话调用被拒绝 | 同上 |
+| 进展 | 分身调用 `report_to_user` 不出现在 DM，只进父会话工作卡；60 秒内第二条非 blocked 进展被合并；不传 `kind` 的旧调用照常工作 | `test/report-to-user.test.ts` |
 | 截止时间 | 工单运行 100 分钟时重启，剩余等待 = 80 分钟（假时钟） | 扩展 `test/collaboration-v2.test.ts` |
 | 查询下推 | 1 万行 `work_items` 下 `assign_task` 前置检查 < 待测基线的 1/10（先测基线） | 新增基准脚本 `scripts/bench-board.ts`（不进 CI，只出数字） |
-| 账本迁移 | 迁移前后各 kind 行数一致；dry-run 与实际一致；二次运行无变化 | `test/work-ledger-migration.test.ts` |
+| 账本双写 | 双写期间每次启动对账差异为 0；新表回填跑两次结果不变 | `test/work-ledger-dualwrite.test.ts` |
+| 账本切换 | 切换前后各 kind 行数一致；dry-run 与实际一致；二次运行无变化；有 `sleeping` 任务时升级接口拒绝并列出 | `test/work-ledger-migration.test.ts` |
+| 全部停止 · 定时不受影响 | 全部停止时正在跑的定时运行照常完成并送达 | `test/stop-all.test.ts` |
 | 回归 | 现有 `npm test`（当前 96 个测试文件，约 624 个用例【事实：grep 统计】）全绿 + 两条 typecheck | CI |

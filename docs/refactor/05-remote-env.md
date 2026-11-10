@@ -8,7 +8,7 @@
 2. **体验最大问题：远程是“另一套工具”，不是“另一台电脑”**。现在是 5 个 `remote_*` 工具每次带 `machine` 参数，与本地 `bash/read/write/edit` 平行（plugins/remote-tools.ts:61-301）；而 pi-durable 的 `env` 回调本来就能为**每个会话**返回不同的 `ExecutionEnv`（platform.ts:421-434 已算出 `botId` 却未使用，恒返回 `NodeExecutionEnv`）。目标：**把远程机器绑定为会话/Bot 的执行环境**，同一套工具直接在远程跑——这才是“Bot 有自己的机器”的体验。
 3. **安全默认值要改**：探测接口默认 **TOFU 自动信任主机密钥**（environments-pool.ts:139 `autoAccept !== false`；routes/environments.ts:128-131）。pi-env README 明确要求“把指纹给主人线下比对后再 accept”。建议默认关闭自动信任，UI 展示指纹确认（用户决策 C5-2）。
 4. **稳定性**：`bash` 与 `remote_bash` 都没有默认超时（shell.ts:5 `createBashTool()` 无参数；remote_bash `timeout` 可选）【事实】。**更正 TODO P0 第 2 条**：pi-durable 1.5.0 的 `NodeExecutionEnv` 已以 detached 方式启动并在超时/中止时 `process.kill(-pid,'SIGKILL')` 杀整个进程组；pi-env daemon 同样杀进程组（pi-env docs/semantics.md:53-54）。真正缺的是**默认超时**，以及 `setsid`/`nohup &` 主动脱离进程组的进程（这些任何方案都杀不到，需要资源上限兜底）。
-5. **远程机器列表每轮进提示词**：`instructionsFor` 每次 `loadEnvironments()` 读 YAML 并渲染整段 `<remote-environments>`（threads.ts:255-258），配置一改所有会话提示词都变【事实】。
+5. **远程机器列表在每次运行开始时进提示词**：每次拿 DM 或开始一次工单运行，`ensureMaxTurns` 都重算 `instructionsFor`（threads.ts:333、384-386；work.ts:272），其中同步 `loadEnvironments()` 读 YAML，并渲染整段 `<remote-environments>`（threads.ts:255-258）。不是每次模型请求都读（r1 更正，见 [review-response-r1.md](review-response-r1.md) R1-1）。配置一改，所有会话下一次运行的提示词都会变【事实】。
 
 ---
 
@@ -47,7 +47,7 @@
 | S1 | **无默认超时**：本地 `bash`（pi-durable `createBashTool()` 无默认 timeout，`BashToolOptions` 只有 `commandPrefix/prepare`，tools/bash.d.ts:30-33）与 `remote_bash` 都可能永远等 | 【事实】；TODO.md:352-356 有一次实际事故记录（4 个残留 node 进程、load 11） |
 | S2 | **脱离进程组的后代杀不掉**：`setsid`、双 fork 守护化的进程不在进程组内 | 【推断】；【待测：`bash -c 'setsid sleep 600 &'` 后 abort，`pgrep sleep`】 |
 | S3 | **连接健康不可见**：池里句柄失效时只体现在下一次调用报错；UI 没有“在线/离线” | environments-pool.ts 无心跳【事实】 |
-| S4 | 每次工具调用 `loadEnvironments()` 读 YAML、每轮提示词也读 | remote-tools.ts:8；threads.ts:255【事实】；开销小【推断】，但提示词稳定性受影响 |
+| S4 | 每次远程工具调用都 `loadEnvironments()` 读 YAML；每次运行开始重算 instructions 时也读一次 | remote-tools.ts:8；threads.ts:255【事实】；开销小【推断】，但提示词稳定性受影响 |
 | S5 | 无单 Bot 资源上限（CPU/进程数） | TODO.md:368-371 |
 
 ### 2.3 可维护

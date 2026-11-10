@@ -1,6 +1,7 @@
 # 03 · 核心三：定时任务系统
 
 > 代码基线 `b59d744`。【事实】=读代码验证；【推断】=未运行验证；【待测】=需实测。
+> 修订 r1：全部停止与 routine 的关系见 §3.2（依据 [review-response-r1.md](review-response-r1.md) R3-3、R4-A）。
 
 ## 0. 结论
 
@@ -107,7 +108,7 @@ app.routine（每个 routine 一个长生命周期任务，owner = Bot DM，back
 - **调度器进程定时器整体删除**：`armTimer/tick/reconcile/RESTART_CATCHUP` 由 `sleepUntil` 天然替代；错过策略（追补一次 / 跳过）作为 `app.routine` 的确定性逻辑，在 wait 醒来时按 `now - due` 判断，保持现有 15 分钟语义。
 - 单次运行 = 01 提出的通用 `app.work`（kind=`routine_run`），超时用 `deadline_at` 持久化，`sleepUntil(deadline)` 与“等子会话结束”竞争。
 - `pause` = 取消 `app.routine` 任务并置 `enabled=0`；`resume` = 重新创建。删除同理。手动“立即运行”= 直接创建一个 `routine_run` 子任务。
-- **owner 选择与“全部停止”联动（C1-1）**：若“全部停止”不应停掉 routine，`app.routine` 的 owner 改为每个 Bot 一个专用锚点会话（kind=`routine-anchor`，不在侧栏显示），而不是 DM；否则保持 DM。
+- **owner 与“全部停止”（C1-1，r1 修订）**：`app.routine` 的 owner **保持 Bot DM**。“全部停止”按工作树显式逐项取消，并跳过 routine_run（01 §3.6），所以不需要专用锚点会话，r1 以前写的 `routine-anchor` 方案作废。注意：DM 的整树 `abort({background:true})` 确实会到达 routine（scheduler.ts:658-663 同样是 `background:true`），因此任何代码路径都**不应**对 DM 调整树 abort，除非 C1-1 改选“连带停”。
 - SQL `scheduled_tasks` 保留为**配置 + 投影**（列表、UI），运行状态以 work_items/任务为准（“harness 先，投影后”）。
 
 ### 3.3 送达

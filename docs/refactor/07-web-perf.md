@@ -101,7 +101,7 @@ vite 提示 “Some chunks are larger than 500 kB after minification”。代码
 | F9 | 长列表：消息行加 `content-visibility: auto; contain-intrinsic-size: auto 120px`（零依赖）；实测不够再考虑虚拟列表（C7-6），并保证滚动锚定和“回到底部”的行为不变 | P9 | W-c → W-u | 【待测】：500 / 2000 条时的首帧和滚动帧率 |
 | F10 | 断点续传：重连时带 `sinceSeq`，服务端只补差量（W-api-4） | P10 | W-q | 重连流量从“≤500 条”降到“错过的那几条” |
 | F11 | `live` 发增量（W-api-5），先测再定 | P11 | 视 §4.5 的结果 | 【待测】 |
-| F12 | 性能预算脚本（先作为本地 pre-push 脚本，P-a 落地后进 CI）：`vite build --outDir /tmp/...` 后检查入口 chunk gzip ≤ 240 kB（W-b 完成后再收紧到 160 kB）；CSS gzip ≤ 15 kB | 守护 | W-b（P-a 后进 CI） | 防止体积回涨 |
+| F12 | 性能预算脚本（本地 pre-push 脚本，CI 跑同一脚本，见 P-a）：`vite build --outDir /tmp/...` 后检查入口 chunk gzip ≤ 240 kB（W-b 完成后再收紧到 160 kB）；CSS gzip ≤ 15 kB | 守护 | W-b | 防止体积回涨 |
 
 **不做的事**：不换框架（Preact 之类）；不做 SSR；不加 Service Worker（局域网自用，收益不抵复杂度）；不为了体积去换掉 Radix。
 

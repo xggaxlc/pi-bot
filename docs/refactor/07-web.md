@@ -2,7 +2,7 @@
 
 > 作者角色：总架构师。**只出方案，不改业务代码。**
 > 前端基线：`origin/master @ b59d744` 的 `web/`（React 18.3 + Vite 6 + Tailwind 3 + Radix，TS 5）。方案文档基线：本分支 00–06。
-> **设计前提（用户要求）**：以 00–06 的**目标设计**为准——工作账本 `work_items` + 通用 `app.work`、全部停止、`progress` 工具与工作卡、可续用分身 + `message_subagent`、定时结果卡片直投、记忆 profile + journal、`skill_save` / 共享技能、远程机器作为会话执行环境。现有前端只用来判断“哪些能复用、怎么迁移”，不受旧设计约束。
+> **设计前提（用户要求）**：以 00–06 的**目标设计**为准——工作账本 `work_items` + 通用 `app.work`、全部停止（显式遍历，不停定时运行）、进展 entry 与工作卡（工具名仍是 `report_to_user`，r1）、可续用分身（`continueId`：已结束就续，运行中就插话，r1）、定时结果卡片直投、记忆 profile + journal、`skill_save` / 共享技能、远程机器作为会话执行环境。现有前端只用来判断“哪些能复用、怎么迁移”，不受旧设计约束。
 > 标注：【事实】读代码 / 实测；【推断】未运行验证；【待测】需实测（给测法，不编数字）。
 > 优先级沿用 00：**体验 > 性能稳定 > 可维护**。
 
@@ -90,9 +90,9 @@ flowchart LR
 | 后端目标概念（00–06） | 现有前端 | 差距 |
 |---|---|---|
 | 工作账本 `work_items` / 工作树 | 任务（`/api/tasks`）、分身（`/api/subagents`）、定时运行各一套组件和状态色 | 需要统一的 `WorkItemView` + 一套状态枚举 |
-| `progress`（result / decision / blocked / plan_change） | 无；`report_to_user` 当普通消息显示 | 需要“工作卡内折叠进展”和“决定卡” |
+| 进展 entry `app.work-progress`（kind：result / decision / blocked / plan_change；由 `report_to_user` 写入，r1 不改工具名） | 无；`report_to_user` 当普通消息显示 | 需要“工作卡内折叠进展”和“决定卡” |
 | 全部停止 | 只有“停止生成”（Composer.tsx:357-381） | 需要两档停止 + 停止回执 |
-| 可续用分身 `message_subagent` / `continueId` | 分身详情只能看不能续（BotHandoffDialog 对工单有“追加指示”） | 工作详情里要有“继续交代” |
+| 可续用分身（`spawn_subagent` 的 `continueId`；运行中等于插话） | 分身详情只能看不能续（BotHandoffDialog 对工单有“追加指示”） | 工作详情里要有“继续交代” |
 | 定时结果卡直投 + “让 Bot 跟进” | `app.scheduled-report` 折叠卡（ChatMessageList.tsx:513-596） | 加送达方式、跟进按钮；需要全局定时任务列表 |
 | 记忆 profile + journal、条目日期 / 来源 | MemoryManagerModal（1034 行），有变更记录与撤销 | 加 journal 页签、条目元数据 |
 | `skill_save` / 共享 / 提升 | 技能只读列表（SkillsTab、SkillRow） | 来源、更新时间、文件清单、提升审批 |
@@ -162,7 +162,7 @@ flowchart LR
 `WorkItemView`（与 01 §3.3 的 `work_items` 一一对应，只多了展示用字段）：
 
 ```ts
-type WorkStatus = 'queued' | 'running' | 'idle' | 'completed' | 'failed' | 'cancelled' | 'timeout';
+type WorkStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'timeout'; // r1 去掉 idle：不做常驻分身
 interface WorkItemView {
   id: string;                     // 只在开发者视图显示
   kind: 'assignment' | 'subagent' | 'routine_run';
@@ -175,7 +175,7 @@ interface WorkItemView {
   latestProgress?: { kind: 'result' | 'decision' | 'blocked' | 'plan_change'; text: string; at: number };
   progressCount: number;
   resultSummary?: string;  error?: string;
-  canContinue: boolean;           // idle 分身 / 可 continueId 的工单
+  canContinue: boolean;           // 可用 continueId 续用：已结束且会话还在的分身/工单；运行中的分身 = 插话
   canStop: boolean;
   startedAt?: number; deadlineAt?: number; completedAt?: number; deliveredAt?: number;
   env?: { id: string; name: string } // 在哪台机器上跑
@@ -213,7 +213,7 @@ interface WorkItemView {
 | PR | 内容 | 依赖 | 风险 | 验收 |
 |---|---|---|---|---|
 | W-a | 静态资源压缩：构建时生成 `.br` / `.gz`，`serveStatic` 按 `Accept-Encoding` 返回预压缩文件（或加压缩中间件）；`index.html` 保持 `no-cache` | — | 很低（只改 src/server.ts 一小段） | `curl -H 'Accept-Encoding: br'` 响应带 `content-encoding`；弱网 FCP 回归测试（07-web-perf §4） |
-| W-b | 体积：`PrismLight` + 固定语言集；`React.lazy` 加载设置、Bot 编辑、记忆、定时表单、工作详情等弹窗；拆出 vendor chunk；体积预算脚本（先作为本地 pre-push 脚本，P-a 落地后进 CI） | — | 懒加载的弹窗首次打开有延迟（加 Suspense 骨架） | 入口 chunk gzip ≤ 240KB（实验值 233KB，07-web-perf §1.3） |
+| W-b | 体积：`PrismLight` + 固定语言集；`React.lazy` 加载设置、Bot 编辑、记忆、定时表单、工作详情等弹窗；拆出 vendor chunk；体积预算脚本（本地 pre-push 脚本，CI 跑同一脚本，见 P-a） | — | 懒加载的弹窗首次打开有延迟（加 Suspense 骨架） | 入口 chunk gzip ≤ 240KB（实验值 233KB，07-web-perf §1.3） |
 | W-c | 渲染稳定：`MessageRenderer` memo、ChatArea 回调稳定化、流式气泡拆出独立组件、消息行加 `content-visibility:auto` | — | 低 | React Profiler：一个 `live` 事件只提交流式气泡（07-web-perf §4） |
 | W-d | 轮询收敛：`/api/subagents` 轮询加可见性守卫、只在分区展开时轮询；`task` 事件按 payload upsert，不再全量重拉 | — | 低 | 空闲 60 秒内请求数：`/api/subagents` 从 16 降到 0（分区收起时） |
 | W-e | 文案 P0：建 `copy/` 与术语表；去掉工具名 / 英文括注 / id；`alert()` 换 toast；修正 §07-web-copy 表中的“事实错误”行 | — | 低 | `rg "spawn_subagent\|\(Subagents\)\|alert\(" web/src` 为空 |
@@ -226,7 +226,7 @@ interface WorkItemView {
 |---|---|---|---|---|
 | W-g | 停止两档 + 预览确认 + 停止回执 | C1-c、W-api-7 | 误停 → 确认弹窗列清单 | 07-web-ux §3.4 的场景全部通过 |
 | W-h | 工作卡：一项工作一张卡，进展折叠，结果就地展示；时间线渲染器表 | C1-d、W-api-1（过渡视图）、W-api-6 | 历史数据兼容（旧 entry 仍走旧渲染器，见 §5 第 2 条） | 一个分身发 5 条进展：时间线只多 1 张卡，未读 +0 |
-| W-i | 工作详情 `WorkDetail` + “继续交代”（`message_subagent` 或 `continueId`，以 C1-2 / C1-e 定稿为准；前端只认 `canContinue` 和一个“继续”接口，不绑定具体工具） | C1-e 或 C1-2 的 `continueId` 实现 | 用户以为在跟 Bot 主聊天说话 → 输入框里写明对象 | 续用后同一张卡状态变回“进行中” |
+| W-i | 工作详情 `WorkDetail` + “继续交代”（后端是 `continueId`，r1 定稿；运行中显示为“插话”，已结束显示为“继续”；前端只认 `canContinue` / `status` 和一个“继续”接口，不绑定具体工具） | C1-e（时间点待 C1-2 拍板） | 用户以为在跟 Bot 主聊天说话 → 输入框里写明对象 | 续用后同一张卡状态变回“进行中” |
 | W-k | 决定卡（选项按钮 + “其他…”自由输入） | C1-d、W-api-2 | 模型给的选项太长 → 选项上限 6 个、每个 ≤ 40 字 | 点选后时间线显示“你选择了 X”，提问方收到结构化回答 |
 | W-j | 定时结果卡（直投）+ “让 Bot 跟进”；全局定时任务页（暂停 / 恢复 / 立即运行 / 送达方式） | S-b、W-api-8 | — | DM 正在长回合时，结果卡也能立即出现 |
 | W-n | 侧栏 Bot 状态 + 需要你处理 + `activity` 事件替代未读轮询；标题栏未读数 | W-api-3 | — | 空闲 60 秒 `/api/unread` 0 次请求 |
@@ -262,7 +262,7 @@ interface WorkItemView {
 4. **全部停止被误触**：只放在二级菜单里，带预览和确认；默认不停定时任务（与 C1-1 的建议一致）。
 5. **懒加载的代价**：弹窗第一次打开要多一次请求（几十 KB）。对局域网自用影响很小；空闲时用 `requestIdleCallback` 预取。
 6. **文案集中后，后端设置项文案仍在后端**：不搬，按同一规范改写，否则会出现两份事实来源。
-7. **前端契约不绑定工具名和实现路径**：工作卡只认 entry 的结构化字段（`workId`、进展的 `kind`）和 `WorkItemView`，不认工具叫 `progress` 还是 `report_to_user`；“继续交代”只认 `canContinue`，不管后端用持久分身还是 `continueId` 再开一张短任务；“全部停止”只认 W-api-7 的预览和回执，不管后端是靠底座级联还是显式遍历子树。所以 01 的这几处设计在评审中怎么定稿，07 的 UI 都不用改，只是 W-api-x 挂靠的后端 PR 会变。
+7. **前端契约不绑定工具名和实现路径**：工作卡只认 entry 的结构化字段（`workId`、进展的 `kind`）和 `WorkItemView`，不认工具名；“继续交代”只认 `canContinue`；“全部停止”只认 W-api-7 的预览和回执。r1 的 review 结论（保留 `report_to_user` 名字、改用 `continueId`、全部停止显式遍历）正好验证了这一点：07 的 UI 没有改，只改了本文件里几处对后端的描述。
 8. **不做的事**：不引入 UI 框架（MUI / AntD）；不做 i18n 框架（只集中文案）；不做 PWA / 离线；不重做视觉风格（沿用现有 zinc 色系与圆角）。
 
 ---
@@ -275,7 +275,7 @@ interface WorkItemView {
 | 不刷屏 | 一项工作发 N 条进展，时间线只有 1 张卡，未读 +0；只有结果 / 决定 / 阻塞计入未读 | `test/web-work-card.test.ts`（新增） |
 | 停止 | 07-web-ux §3.4 的 5 个场景 | 端到端：faux provider + 无头浏览器 |
 | 谁在为谁干活 | 3 层派活链（A→B→C + C 的分身）在工作树里完整显示，状态实时变化 | W-o 测试 |
-| 隐藏内部术语 | 开发者视图关闭时，DOM 文本里匹配不到 `/\b(spawn_subagent\|assign_task\|message_subagent\|sa[0-9a-z]{4,}\|#t[0-9a-z]{4,})\b/` | 无头浏览器 + 正则扫描（07-web-copy §6） |
+| 隐藏内部术语 | 开发者视图关闭时，DOM 文本里匹配不到 `/\b(spawn_subagent\|assign_task\|report_to_user\|sa[0-9a-z]{4,}\|#t[0-9a-z]{4,})\b/` | 无头浏览器 + 正则扫描（07-web-copy §6） |
 | 性能 | 入口 chunk gzip ≤ 240KB；弱网 FCP ≤ 3 秒（同一测法基线 9.4 秒）；一个 `live` 事件只提交流式气泡；空闲 60 秒轮询请求 0 次 | 07-web-perf §4 |
 | 回归 | 两条 typecheck + `npm test` 全绿 | CI |
 

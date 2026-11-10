@@ -41,9 +41,9 @@
 | work_item（kind=assignment） | **任务**（“交给 开发”） | 工单、协作任务、派发、Collaborations | — |
 | work_item（kind=subagent） | **后台任务**（“后台处理”） | 分身、子 Agent、Subagent、Worker | 开发者视图显示“分身 sa…” |
 | work_item（kind=routine_run） | **定时任务的一次运行**（“今天 09:00 的运行”） | scheduled run、执行实例 | — |
-| progress | **进展** | 汇报、report | — |
-| progress `decision` | **需要你决定** | — | — |
-| progress `blocked` | **卡住了** | 阻塞 | — |
+| 进展 entry（`report_to_user` 写入） | **进展** | 汇报、report | — |
+| 进展 `kind: decision` | **需要你决定** | — | — |
+| 进展 `kind: blocked` | **卡住了** | 阻塞 | — |
 | 全部停止 | **全部停止** | 中止所有、abort | — |
 | 停这一轮 | **停止这一轮回答** | 停止生成、中止 | — |
 | steer / followUp / interrupt | **插话**（马上让它看到）/ **排队**（这轮说完再看）/ **打断**（停下这轮，先处理这条） | 干预、followUp、steer | — |
