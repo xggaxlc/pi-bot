@@ -107,12 +107,13 @@ export function workStageKind(entry: ThreadEntry): WorkStageKind | undefined {
 }
 
 /** 阶段名。`direction` 决定派单这一行是「已派出」还是「收到派单」。 */
-function stageLabel(kind: WorkStageKind, direction: WorkDirection): string {
+function stageLabel(kind: WorkStageKind, direction: WorkDirection, entry: ThreadEntry): string {
   switch (kind) {
     case 'dispatch':
       return direction === 'inbound' ? '收到派单' : '已派出';
     case 'card':
-      return '状态更新';
+      // 执行方的交付卡（`phase: 'delivered'`）本身就是回执，不叫「状态更新」。
+      return entry.phase === 'delivered' ? '交付回执' : '状态更新';
     case 'reply':
       return direction === 'subagent' ? '后台任务回执' : '交付回执';
     case 'progress':
@@ -224,7 +225,7 @@ function buildCard(taskId: string, items: GroupItem[], taskRow: BoardTask | unde
       entryId: entry.id,
       at: entry.ts,
       kind,
-      label: stageLabel(kind, direction),
+      label: stageLabel(kind, direction, entry),
       text,
       summary,
     };
