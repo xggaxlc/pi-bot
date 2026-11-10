@@ -21,6 +21,7 @@ import { ImageLightbox } from './ImageLightbox';
 import { ContextRing } from './ContextRing';
 import { RightTaskPanel } from './RightTaskPanel';
 import { QueuedMessageRow } from './QueuedMessageRow';
+import { StopAllDialog } from './StopAllDialog';
 import { ChatMessageList } from './ChatMessageList';
 import { ModalSkeleton } from '../ui/ModalSkeleton';
 import { resolveTranscriptView } from '../lib/transcriptLoad';
@@ -38,6 +39,7 @@ import {
   PanelRight,
   RefreshCw,
   ShieldAlert,
+  Square,
 } from 'lucide-react';
 
 const INSTANT_WINDOW_MS = 1500;
@@ -290,6 +292,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [currentHandoffTask, setCurrentHandoffTask] = useState<BoardTask | null>(null);
+  const [stopAllOpen, setStopAllOpen] = useState(false);
 
   const [openTopic, setOpenTopic] = useState<Topic | null>(null);
   const openTopicIndex =
@@ -427,6 +430,19 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   };
 
   const botById = useCallback((id?: string) => (id ? allBots.find((b) => b.id === id) : undefined), [allBots]);
+
+  /*
+   * 两档停止（C1-c）：输入框里的按钮停这一轮（`onAbortThread`）；「全部停止」放在这里，先拉预览再确认。
+   * 只有在真的可能有活要停的时候才出现（这一轮在跑，或这个 Bot 还有排队中/进行中的工单），没活时不添乱。
+   */
+  const botTasks = useMemo(
+    () =>
+      activeBot ? tasks.filter((task) => task.toBotId === activeBot.id || task.fromBotId === activeBot.id) : [],
+    [tasks, activeBot],
+  );
+  const inFlightTasks = botTasks.filter((task) => task.status === 'running' || task.status === 'queued').length;
+  const stoppableCount = inFlightTasks + (liveState?.running ? 1 : 0);
+  const stopAllConversationId = liveState?.conversationId || entries[0]?.conversationId || '';
 
   const findTaskForEntry = useCallback((entry: ThreadEntry) => {
     if (entry.taskId) {
@@ -580,6 +596,21 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 {runningBotSchedulesCount > 0 && (
                   <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse" />
                 )}
+              </button>
+            </Hint>
+          )}
+
+          {activeBot && stoppableCount > 0 && (
+            <Hint label="停掉这个 Bot 发起的全部工作（会先列出会停什么）">
+              <button
+                type="button"
+                aria-label="全部停止"
+                onClick={() => setStopAllOpen(true)}
+                className="flex items-center gap-1 px-2 sm:px-2.5 py-1 text-xs text-rose-700 bg-rose-50 border border-rose-200/80 hover:bg-rose-100 rounded-lg transition-colors cursor-pointer tabular-nums"
+              >
+                <Square className="w-3 h-3 fill-current" />
+                <span className="hidden sm:inline">全部停止</span>
+                <span className="font-semibold">{stoppableCount}</span>
               </button>
             </Hint>
           )}
@@ -931,6 +962,17 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         loading={resetting}
         onConfirm={handleConfirmReset}
       />
+      {/* 全部停止（C1-c）：先列清单再确认，与 `stop_all_work` 工具走同一实现 */}
+      {activeBot && (
+        <StopAllDialog
+          open={stopAllOpen}
+          onOpenChange={setStopAllOpen}
+          botId={activeBot.id}
+          botName={activeBot.name}
+          conversationId={stopAllConversationId}
+        />
+      )}
+
       {/* 图片放大预览 */}
       <ImageLightbox
         images={lightboxImages}

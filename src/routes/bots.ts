@@ -199,6 +199,47 @@ export function registerBots(app: Hono, platform: Platform): void {
     return c.json({ ok: true });
   });
 
+  /**
+   * 「全部停止」(C1-c)。预览和执行共用 `Platform` 的同一套列举，路由只校验和转发（规格 §1）。
+   *
+   * 校验在动工作树之前：Bot 不存在 404（同 `GET /api/bots/:id`）；`conversationId` 缺失或不是该 Bot 的 DM →
+   * 400，什么都不写。单项取消失败不升成 5xx（结果里逐项报），只有编排自己抛错才 500。
+   */
+  app.get('/api/bots/:id/stop-all/preview', async (c) => {
+    const id = c.req.param('id');
+    if (!platform.store.getBot(id)) return c.json({ error: 'Bot 不存在' }, 404);
+    const conversationId = (c.req.query('conversationId') ?? '').trim();
+    if (!(await platform.isBotDm(id, conversationId))) {
+      return c.json({ error: '全部停止只作用于这个 Bot 的主会话' }, 400);
+    }
+    try {
+      return c.json(await platform.previewStopAll(id, conversationId));
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+    }
+  });
+
+  app.post('/api/bots/:id/stop-all', async (c) => {
+    const id = c.req.param('id');
+    if (!platform.store.getBot(id)) return c.json({ error: 'Bot 不存在' }, 404);
+    const body = (await parseJsonBody(c)) as { conversationId?: string; reason?: string };
+    const conversationId = typeof body.conversationId === 'string' ? body.conversationId.trim() : '';
+    if (!(await platform.isBotDm(id, conversationId))) {
+      return c.json({ error: '全部停止只作用于这个 Bot 的主会话' }, 400);
+    }
+    try {
+      return c.json(
+        await platform.stopAllWork(id, {
+          conversationId,
+          reason: typeof body.reason === 'string' ? body.reason : undefined,
+        }),
+      );
+    } catch (error) {
+      // Everything before the first cancellation can be retried safely: the tree has not moved yet (§4).
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+    }
+  });
+
   app.post('/api/bots/:id/clone', async (c) => {
     const body = (await parseJsonBody(c)) as { name?: string; copyMemory?: boolean; copySkills?: boolean };
     if (!body.name?.trim()) return c.json({ error: 'name 必填' }, 400);

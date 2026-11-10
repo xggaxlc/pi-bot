@@ -1,10 +1,12 @@
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
+import type { JsonValue } from '@earendil-works/chord';
 import type { Submission } from '@earendil-works/pi-durable';
 import { obj, opt, str } from '@earendil-works/pi-schema';
 import type { BoardTask, TaskStatus } from '../domain/types.js';
 import { AppThread } from '../runtime/docs.js';
 import { conversationKey } from '../runtime/ids.js';
 import type { PluginServices } from '../runtime/services.js';
+import { stopAllMessage } from '../runtime/work.js';
 
 function terminalPhrase(status: TaskStatus): string {
   if (status === 'cancelled') return '已取消';
@@ -87,6 +89,47 @@ export function createBotCommPlugin(services: PluginServices) {
         fromBotId: thread.bot.id,
       });
       return { output: [{ type: 'text' as const, text: result.message }], isError: !result.ok };
+    },
+  });
+
+  const stopAllWork = defineTool({
+    name: 'stop_all_work',
+    description:
+      'Stop **all** work this bot started: every work order it dispatched (their downstream work orders and subagents included) and its own private subagents. The current round of this conversation is stopped too. Scheduled runs keep going — this does not pause routines, and work orders other bots sent to this bot are not touched. Not undoable; the same thing the user\'s 「全部停止」 button runs. Only from the bot\'s own main conversation, and only when the user asked to stop everything.',
+    parameters: obj({ reason: opt(str()) }),
+    execute: async (rawArgs, api, _ctx) => {
+      const args = rawArgs as { reason?: string };
+      const conversationId = conversationKey(api.conversationId);
+      const { bot } = await services.whoIs(conversationId);
+      // 工单会话、分身会话、`sched:` 定时会话里没有「这个 Bot 的全部工作」这个概念：那里停一项用 cancel_task /
+      // cancel_subagent。不执行，也不偷偷降级成停一项。
+      if (!(await services.isBotDm(bot.id, conversationId))) {
+        return {
+          output: [
+            {
+              type: 'text' as const,
+              text: '全部停止只能从主会话调用。要停当前工单用 cancel_task，要停一个分身用 cancel_subagent。',
+            },
+          ],
+          isError: true,
+        };
+      }
+      const result = await services.stopAllWork({
+        botId: bot.id,
+        conversationId,
+        reason: (args.reason ?? '').trim() || undefined,
+      });
+      const text =
+        stopAllMessage({
+          tasks: result.stopped.tasks.length,
+          subagents: result.stopped.subagents.length,
+          turn: result.stopped.tasks.length === 0 && result.stopped.subagents.length === 0,
+          truncated: result.truncated,
+        }) || '没有在跑的工作。';
+      return {
+        output: [{ type: 'text' as const, text }],
+        details: JSON.parse(JSON.stringify(result)) as JsonValue,
+      };
     },
   });
 
@@ -262,6 +305,7 @@ export function createBotCommPlugin(services: PluginServices) {
       assignTask,
       messageTask,
       cancelTask,
+      stopAllWork,
       spawnSubagent,
       cancelSubagent,
       listTasks,
