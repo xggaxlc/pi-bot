@@ -2,8 +2,11 @@
  * C1-d / D148 前端：进展折进工作卡 + 决定卡。
  *
  * 基座仍是 W-c0 的 `test/helpers/web.ts`（`react-dom/server.renderToStaticMarkup`：不跑 effect、不处理点击），
- * 所以「展开 / 折叠」靠 `WorkCard` 的受控 prop `expanded`，「点两次只发一次请求」靠纯函数
- * `shouldSubmitDecision` + 传 `pending` 时的 `disabled` 断言 —— 不模拟点击，也不引第二套渲染器。
+ * 所以「展开 / 折叠」靠 `WorkCard` 的受控 prop `expanded`，禁用态靠纯函数 `shouldSubmitDecision` + 传 `pending`
+ * 时的 `disabled` 断言 —— 不模拟点击，也不引第二套渲染器。
+ *
+ * 「同一 tick 连点两下只发一次」的**真闸**不在这里（G-28）：它要求驱动 `submitDecisionAnswer` 与 in-flight 集合，
+ * 用例在 `test/web-decision-answer.test.ts`。本文件只守渲染侧（`pending` 时按钮禁用、留痕与关闭态的文案）。
  */
 
 import assert from 'node:assert/strict';
@@ -95,7 +98,7 @@ test('决定卡只对 kind: decision 渲染，普通进展不画按钮', async (
   assert.equal(progressOnly.includes('data-decision-card'), false);
 });
 
-test('点两次只发一次请求：in-flight / 已回答 / 已关闭都不再提交', async () => {
+test('禁用态与纯函数判定：in-flight / 已回答 / 已关闭都不再提交（真闸见 web-decision-answer）', async () => {
   const decision = toDecisionView(decisionEntry());
   assert.equal(shouldSubmitDecision(decision, false), true, 'first click goes through');
   assert.equal(shouldSubmitDecision(decision, true), false, 'the second click in the same round-trip is dropped');
