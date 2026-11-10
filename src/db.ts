@@ -19,6 +19,15 @@ export const SCHEDULE_RUNS_PER_TASK = 50;
 /** Default page size of the board lists (`listTasks` / `listSubagents`) when the caller passes no `limit`. */
 export const BOARD_PAGE = 200;
 
+/**
+ * `PRAGMA user_version` this build writes into `bot.db` after `migrate()`.
+ *
+ * Bumped by hand whenever `migrate()` has to add something to an existing file. It is what `/health`'s
+ * `migrations.version` reports (G-6): a schema *older* than the code is the one state worth alerting on, and it
+ * is invisible in the tables themselves (they exist either way).
+ */
+export const BOT_DB_SCHEMA_VERSION = 1;
+
 /** One SQL value bound into a prepared statement. Values are never interpolated into SQL. */
 type SqlValue = string | number;
 
@@ -349,6 +358,82 @@ export class BotDb {
     this.migrateScheduledDelivery();
     // Last: these index columns include one that `migrateCollaborationV2()` adds to old databases.
     this.createHotPathIndexes();
+    // Stamped after every step above has run, so `/health` can tell an old file from an up-to-date one.
+    this.db.exec(`PRAGMA user_version = ${BOT_DB_SCHEMA_VERSION}`);
+  }
+
+  /**
+   * A cheap "is this database usable *and* writable" answer for `/health` (G-6, D152).
+   *
+   * Reads one row (`SELECT 1`) and then takes the write lock in a transaction it immediately rolls back. That
+   * proves the file and its WAL are writable without changing a byte of data and without scanning any table —
+   * the two things `/health` must never do. It cannot detect a disk that is exactly full at the next page write;
+   * `SQLITE_BUSY` is reported as `busy` (the app is mid-write, not a fault) and everything else as `ok: false`.
+   *
+   * Never throws and never returns SQLite's message: a raw message can carry the database path, and `/health` is
+   * not authenticated. `issue` is a category.
+   */
+  probeHealth(): { ok: boolean; writable: boolean; ms: number; issue?: string; schemaVersion: number } {
+    const started = performance.now();
+    const elapsed = () => Math.round((performance.now() - started) * 10) / 10;
+    let schemaVersion = 0;
+    try {
+      const row = this.db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined;
+      schemaVersion = Number(row?.user_version ?? 0);
+    } catch {
+      /* reported below, by the same probe */
+    }
+    try {
+      this.db.prepare('SELECT 1 AS ok').get();
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        /* nothing was written; a failed rollback has nothing to undo */
+      }
+      return { ok: true, writable: true, ms: elapsed(), schemaVersion };
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        /* no transaction was open */
+      }
+      const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+      const issue = !this.db.isOpen
+        ? 'closed'
+        : /SQLITE_BUSY|database is locked|database table is locked/i.test(message)
+          ? 'busy'
+          : /readonly|read-only/i.test(message)
+            ? 'readonly'
+            : /SQLITE_IOERR|disk I\/O|database or disk is full|ENOSPC/i.test(message)
+              ? 'io'
+              : /unable to open|no such table|NOENT|not a database/i.test(message)
+                ? 'missing'
+                : 'unknown';
+      log.warn(`bot.db 健康检查失败（${issue}）：${message}`);
+      return { ok: false, writable: false, ms: elapsed(), issue, schemaVersion };
+    }
+  }
+
+  /**
+   * How much work is in flight right now, by kind — for `/health` (G-6).
+   *
+   * Three `COUNT(*)`s over indexed status columns and nothing else: no rows are fetched and no bot is walked, so
+   * a board with 100k finished rows costs the same as an empty one.
+   */
+  countInFlightWork(): { tasks: number; subagents: number; schedules: number; total: number } {
+    const row = this.db
+      .prepare(
+        `SELECT
+           (SELECT COUNT(*) FROM tasks WHERE status IN ('queued','running')) AS tasks,
+           (SELECT COUNT(*) FROM subagent_runs WHERE status IN ('queued','running')) AS subagents,
+           (SELECT COUNT(*) FROM scheduled_tasks WHERE running_run_id IS NOT NULL) AS schedules`,
+      )
+      .get() as { tasks?: number; subagents?: number; schedules?: number } | undefined;
+    const tasks = Number(row?.tasks ?? 0);
+    const subagents = Number(row?.subagents ?? 0);
+    const schedules = Number(row?.schedules ?? 0);
+    return { tasks, subagents, schedules, total: tasks + subagents + schedules };
   }
 
   /**

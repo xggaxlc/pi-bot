@@ -10,6 +10,7 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { streamSSE } from 'hono/streaming';
 import { DEFAULTS, PATHS } from './config.js';
 import { createHealthRouter, getHealthStatus } from './health.js';
+import type { HealthDbCheck, HealthProbes } from './health.js';
 import { findRepoRoot } from './cli/update.js';
 import { formatUptime } from './cli/status.js';
 import { createUpdateStatusHandler, updateStatusCache } from './runtime/update-status.js';
@@ -38,7 +39,10 @@ import { parseAllowedOrigins, writeGuard } from './routes/write-guard.js';
 import { loadCompactionSettings } from './domain/compaction.js';
 import { resolveSettings } from './domain/settings.js';
 import { resolveDefaultTimezone } from './domain/cron.js';
+import { BOT_DB_SCHEMA_VERSION } from './db.js';
+import { installCrashHandlers } from './runtime/crash.js';
 import { DAILY_KEEP, DAILY_KEEP_DAYS, MaintenanceService } from './runtime/maintenance.js';
+import { migrationStatus } from './runtime/migration-status.js';
 import { createLogger } from './log.js';
 
 const log = createLogger('server');
@@ -73,11 +77,35 @@ await platform.start();
 // ---------------------------------------------------------------- maintenance
 /**
  * 每日备份与回收站保留（G-5，D152）。在 platform 就绪之后启动，但**不挡监听**：`start()` 只 arm 一个
- * `unref()` 的定时器，第一轮在 30 秒后的后台跑。不放进 Bot 的 `Scheduler`：首用时没有 Bot 也没有模型，
+ * `unref()` 的定时器，第一轮在下一轮事件循环里跑。不放进 Bot 的 `Scheduler`：首用时没有 Bot 也没有模型，
  * 备份却必须跑。
  */
 const maintenance = new MaintenanceService({ botIds: () => platform.store.listBots().map((bot) => bot.id) });
 maintenance.start();
+
+/**
+ * `/health` 的数据源（G-6，D152）。每项都是 O(1) 内存读或一条计数查询；DB 探针最贵，由路由层缓存
+ * （`HEALTH_DB_PROBE_TTL_MS`）。`migrations` 复用同一个探针读到的 `user_version`，不再开第二条连接。
+ */
+let lastDbProbe: HealthDbCheck = {
+  ok: true,
+  writable: true,
+  ms: 0,
+  schemaVersion: BOT_DB_SCHEMA_VERSION,
+};
+const healthProbes: HealthProbes = {
+  inFlight: () => platform.db.countInFlightWork().total,
+  db: () => {
+    lastDbProbe = platform.db.probeHealth();
+    return lastDbProbe;
+  },
+  migrations: () => migrationStatus(lastDbProbe.schemaVersion),
+  scheduler: () => (platform.scheduler.isRunning() ? 'up' : 'down'),
+  backup: () => {
+    const state = maintenance.lastBackup();
+    return { at: state?.at ?? null, ok: state?.ok ?? null, note: state?.note };
+  },
+};
 
 // ---------------------------------------------------------------- bootstrap
 app.get('/api/bootstrap', async (c) => {
@@ -287,7 +315,7 @@ app.get('/api/events', async (c) => {
   });
 });
 
-app.route('/', createHealthRouter());
+app.route('/', createHealthRouter({ probes: healthProbes }));
 
 app.use('/*', async (c, next) => {
   await next();
@@ -326,3 +354,15 @@ const shutdown = async (signal: string) => {
 };
 process.on('SIGINT', () => void shutdown('SIGINT'));
 process.on('SIGTERM', () => void shutdown('SIGTERM'));
+
+// ------------------------------------------------------------ crash visibility (G-6, D152)
+//
+// 实现和单元测试在 `runtime/crash.ts`：`unhandledRejection` 只记日志，进程留下；`uncaughtException` 记日志后
+// 尽力 `platform.stop()` 并以 **1** 退出（`Restart=on-failure` 只拉起非 0）。这里只负责接线。
+installCrashHandlers({
+  stop: async () => {
+    maintenance.stop();
+    await platform.stop();
+  },
+  logger: log,
+});
