@@ -104,6 +104,49 @@ export interface MapContext {
   knownTaskIds?: ReadonlySet<string>;
 }
 
+/** `subagent_runs` 里映射要用的列。会话列在源表里是 `TEXT`，`NULLIF(col,'')` 之后才落列。 */
+export interface SubagentSourceRow {
+  id: string;
+  bot_id: string;
+  parent_conversation_id?: string | number | null;
+  subagent_conversation_id?: string | number | null;
+  runtime_task_id?: string | null;
+  status: string;
+  title?: string | null;
+  spec?: string | null;
+  progress?: string | null;
+  result?: string | null;
+  error?: string | null;
+  turns?: number | null;
+  cost?: number | null;
+  /** D149 的两列；老库没有这两列时是 `undefined`，按 NULL 处理。 */
+  continue_of?: string | null;
+  round?: number | null;
+  created_at?: number | null;
+  updated_at?: number | null;
+  completed_at?: number | null;
+}
+
+/** `scheduled_task_runs` 里映射要用的列。`title` 不在本表：调用方按 §2 `LEFT JOIN scheduled_tasks` 查好。 */
+export interface ScheduledRunSourceRow {
+  id: string;
+  schedule_id: string;
+  bot_id: string;
+  /** `'scheduled' | 'manual'`；进 `meta.trigger`，不落列。 */
+  trigger?: string | null;
+  status: string;
+  worker_conversation_id?: string | number | null;
+  runtime_task_id?: string | null;
+  title?: string | null;
+  started_at?: number | null;
+  completed_at?: number | null;
+  turns?: number | null;
+  cost?: number | null;
+  result?: string | null;
+  error?: string | null;
+  notified_at?: number | null;
+}
+
 /** 父链解析结果。`reason` 是给步骤 5 报告用的，调用方按它决定「报告」还是「中止」。 */
 export type ParentReason = 'no-origin' | 'unique' | 'ambiguous' | 'missing' | 'broken-chain' | 'cycle';
 
@@ -299,6 +342,29 @@ export function mapTaskToWorkItem(taskRow: TaskSourceRow, ctx: MapContext = {}):
     completed_at: optionalInt(taskRow.completed_at),
     meta: '{}',
   };
+}
+
+/**
+ * 把一条 `subagent_runs` 行摊成 `work_items` 行（`kind='subagent'`）。
+ *
+ * §2：`owner_bot_id` / `executor_bot_id` 都是 `bot_id`，来源会话是 `parent_conversation_id`，
+ * 执行会话是 `NULLIF(subagent_conversation_id,'')`。**没有**「等于 DM」那条等式——那是 `tasks` 独有的回填。
+ */
+export function mapSubagentRunToWorkItem(runRow: SubagentSourceRow): WorkItem {
+  void runRow;
+  throw new Error('not implemented');
+}
+
+/**
+ * 把一条 `scheduled_task_runs` 行摊成 `work_items` 行（`kind='routine_run'`）。
+ *
+ * §2：`created_at` 抄 `started_at`、`updated_at` 是 `COALESCE(completed_at, started_at)`、
+ * `delivered_at` 抄 `notified_at`、`title` 来自 `scheduled_tasks`、`meta` 只留 `trigger`。
+ * 执行会话是 `NULLIF(worker_conversation_id,'')`，同样没有「等于 DM」那条等式。
+ */
+export function mapScheduledRunToWorkItem(runRow: ScheduledRunSourceRow): WorkItem {
+  void runRow;
+  throw new Error('not implemented');
 }
 
 /**
