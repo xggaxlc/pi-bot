@@ -134,6 +134,7 @@ export type ValidationErrorCode =
   | 'row-missing-field'
   | 'row-invalid-status'
   | 'row-invalid-priority'
+  | 'row-invalid-number'
   | 'row-invalid-timestamp'
   | 'row-dangling-continue-of';
 
@@ -176,14 +177,128 @@ export class WorkItemMapError extends Error {
   }
 }
 
+// ---------------------------------------------------------------- 内部工具（纯）
+
+function isInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value);
+}
+
+function isText(value: unknown): value is string {
+  return typeof value === 'string';
+}
+
+/** `NULLIF(col,'')`：空串与缺列都算 NULL。 */
+function optionalText(value: unknown): string | null {
+  return isText(value) && value !== '' ? value : null;
+}
+
+function optionalInt(value: unknown): number | null {
+  return isInt(value) ? value : null;
+}
+
+/** 会话 id 列在 `work_items` 里是 TEXT；源表是整数，非正整数当 NULL。 */
+function conversationText(value: unknown): string | null {
+  return isInt(value) && value > 0 ? String(value) : null;
+}
+
+function priorityOf(value: unknown): WorkItemPriority | null {
+  return value === 'low' || value === 'normal' || value === 'high' ? value : null;
+}
+
+/**
+ * 源行里可用于「执行会话」的那个元素，已经排除 DM 回填行（路线 B）与空值。
+ * 重复统计与映射共用这一条，免得两处规则漂移。
+ */
+function sessionCandidate(row: TaskSourceRow, ctx: MapContext): number | null {
+  const session = isInt(row.task_conversation_id) && row.task_conversation_id > 0 ? row.task_conversation_id : null;
+  if (session == null) return null;
+  if (isInt(row.conversation_id) && session === row.conversation_id) return null;
+  if (isInt(ctx.botDmConversationId) && session === ctx.botDmConversationId) return null;
+  return session;
+}
+
+/** 行级问题。`mapTaskToWorkItem` 抛第一条，`validateInputs` 全收。 */
+function taskRowProblems(row: TaskSourceRow, ctx: MapContext): ValidationError[] {
+  const problems: ValidationError[] = [];
+  const rowId = optionalText(row?.id) ?? undefined;
+  const bad = (code: ValidationErrorCode, field: string, message: string) => {
+    problems.push({ code, field, rowId, message });
+  };
+
+  if (optionalText(row?.id) == null) bad('row-missing-field', 'id', '缺 id');
+  if (optionalText(row?.from_bot_id) == null) bad('row-missing-field', 'from_bot_id', '缺 from_bot_id（owner_bot_id）');
+  if (optionalText(row?.to_bot_id) == null) bad('row-missing-field', 'to_bot_id', '缺 to_bot_id（executor_bot_id）');
+  if (!isInt(row?.conversation_id) || row.conversation_id <= 0) {
+    bad('row-missing-field', 'conversation_id', '缺执行者 DM（conversation_id）；executor_dm_id 不接受 NULL');
+  }
+  if (isText(row?.status) === false || !WORK_ITEM_STATUSES.includes(row.status as WorkItemStatus)) {
+    bad('row-invalid-status', 'status', `status 不在六值里：${String(row?.status)}`);
+  }
+  if (isText(row?.title) === false) bad('row-missing-field', 'title', '缺 title；work_items.title 不接受 NULL');
+  // 时间列只抄源行。缺就报错，绝不写 `Date.now()`：dry-run 与 apply 必须给同一个结果。
+  if (!isInt(row?.created_at)) bad('row-invalid-timestamp', 'created_at', '缺 created_at（不从 Date.now() 兜底）');
+  if (!isInt(row?.updated_at)) bad('row-invalid-timestamp', 'updated_at', '缺 updated_at（不从 Date.now() 兜底）');
+  for (const field of ['turns', 'round'] as const) {
+    const value = row?.[field];
+    if (value != null && !isInt(value)) bad('row-invalid-number', field, `${field} 不是整数：${String(value)}`);
+  }
+  if (row?.cost != null && !(typeof row.cost === 'number' && Number.isFinite(row.cost))) {
+    bad('row-invalid-number', 'cost', `cost 不是数：${String(row.cost)}`);
+  }
+  if (row?.priority != null && row.priority !== '' && priorityOf(row.priority) == null) {
+    bad('row-invalid-priority', 'priority', `priority 不在三值里：${String(row.priority)}`);
+  }
+  const continueOf = optionalText(row?.continue_of);
+  if (continueOf != null && ctx.knownTaskIds != null && !ctx.knownTaskIds.has(continueOf)) {
+    bad('row-dangling-continue-of', 'continue_of', `continue_of 指向不存在的行：${continueOf}`);
+  }
+  return problems;
+}
+
 /**
  * 把一条 `tasks` 行摊成 `work_items` 行（`kind='assignment'`）。
  *
  * 映射里**不看现在几点**：`created_at` / `updated_at` 抄源行，源行没有就抛。
  * 父链留空，等全部行映射完再 {@link resolveParent}。
  */
-export function mapTaskToWorkItem(_taskRow: TaskSourceRow, _ctx: MapContext = {}): WorkItem {
-  throw new Error('not implemented: mapTaskToWorkItem');
+export function mapTaskToWorkItem(taskRow: TaskSourceRow, ctx: MapContext = {}): WorkItem {
+  const [problem] = taskRowProblems(taskRow, ctx);
+  if (problem) throw new WorkItemMapError(problem.message, { field: problem.field, rowId: problem.rowId });
+
+  const session = sessionCandidate(taskRow, ctx);
+  return {
+    id: taskRow.id,
+    kind: 'assignment',
+    owner_bot_id: taskRow.from_bot_id,
+    executor_bot_id: taskRow.to_bot_id,
+    parent_work_id: null,
+    origin_conversation_id: conversationText(taskRow.from_conversation_id),
+    executor_dm_id: conversationText(taskRow.conversation_id),
+    session_conversation_id:
+      session != null && ctx.duplicateConversationIds?.has(session) ? null : conversationText(session),
+    runtime_task_id: optionalText(taskRow.runtime_task_id),
+    status: taskRow.status as WorkItemStatus,
+    continue_of: optionalText(taskRow.continue_of),
+    round: optionalInt(taskRow.round),
+    title: taskRow.title as string,
+    spec: isText(taskRow.spec) ? taskRow.spec : '',
+    progress: isText(taskRow.progress) ? taskRow.progress : '',
+    result: isText(taskRow.result) ? taskRow.result : '',
+    error: isText(taskRow.error) ? taskRow.error : '',
+    turns: optionalInt(taskRow.turns),
+    cost: typeof taskRow.cost === 'number' && Number.isFinite(taskRow.cost) ? taskRow.cost : null,
+    priority: priorityOf(taskRow.priority),
+    pending_change_id: optionalText(taskRow.pending_change_id),
+    schedule_id: null,
+    // §2：assignment 的 started_at 不用 created_at 冒充，本轮三个时间列全空。
+    started_at: null,
+    deadline_at: null,
+    delivered_at: null,
+    created_at: taskRow.created_at as number,
+    updated_at: taskRow.updated_at as number,
+    completed_at: optionalInt(taskRow.completed_at),
+    meta: '{}',
+  };
 }
 
 /**
@@ -193,10 +308,18 @@ export function mapTaskToWorkItem(_taskRow: TaskSourceRow, _ctx: MapContext = {}
  * 置空会漏掉「唯一但等于 DM」的行（c1f-duplicate-conversations §3）。
  */
 export function duplicateConversations(
-  _taskRows: readonly TaskSourceRow[],
-  _ctx: MapContext = {},
+  taskRows: readonly TaskSourceRow[],
+  ctx: MapContext = {},
 ): Set<number> {
-  throw new Error('not implemented: duplicateConversations');
+  const counts = new Map<number, number>();
+  for (const row of taskRows) {
+    const session = sessionCandidate(row, ctx);
+    if (session == null) continue;
+    counts.set(session, (counts.get(session) ?? 0) + 1);
+  }
+  const duplicated = new Set<number>();
+  for (const [session, count] of counts) if (count > 1) duplicated.add(session);
+  return duplicated;
 }
 
 /**
