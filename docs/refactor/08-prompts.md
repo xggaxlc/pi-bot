@@ -4,7 +4,7 @@
 > 代码基线 `origin/master @ b59d744`（v0.2.0），pi-durable 1.5.0。目标设计以本分支 00–07 为准（含已确认的 C1-2 续用分身、C1-4 停机一次性迁移）。
 > 标注：【事实】读代码 / 实测；【推断】未运行验证；【待测】需实测（给测法，不编数字）。
 > 修订：第 2 轮 review——补“AGENTS.md 每次 prepare 都重渲染、但文本不变不写新 system entry”的源码事实；T-j 改 D131.2 记为 D134；T-g 必须排在 T-k 之后，T-k 因此提前到 Phase 1（见 [review-response-r2.md](review-response-r2.md)）。
-> **测量方法**：在临时数据目录启动平台（`PI_BOT_NO_SERVE=1`），模型指向本机的假 OpenAI 兼容服务（`openai-completions` 流式接口），原样记录每次请求体，按场景拿到真正发给模型的 system 和 tools。脚本放在仓库外的临时目录，没有入库。token 数用 tiktoken `o200k_base` 计算，**只是近似值**：不同 provider 的分词器不同，Claude / DeepSeek 等的实际数字【待测】（读 provider usage 的 input token）。
+> **测量方法**：在临时数据目录启动平台（`PI_BOT_NO_SERVE=1`），模型指向本机的假 OpenAI 兼容服务（`openai-completions` 流式接口），原样记录每次请求体，按场景拿到真正发给模型的 system 和 tools。脚本放在仓库外的临时目录，没有入库（**T-a 之后这套做法的固化版入库了**：`scripts/prompt-snapshot.ts`，见 §4 进度）。token 数用 tiktoken `o200k_base` 计算，**只是近似值**：不同 provider 的分词器不同，Claude / DeepSeek 等的实际数字【待测】（读 provider usage 的 input token）。
 
 ## 0. 结论（先读这里）
 
@@ -169,6 +169,13 @@ prompts/
 | 版本 | `prompts/CHANGELOG.md` 每次改动一行（日期、改了什么、为什么）；运行时把 `prompts/` 的内容哈希写进每次运行的元数据，出问题时能对上版本 | 0 | 每个 PR |
 | 行为评测 | `npm run prompt:eval`：≤ 20 条脚本化对话（长活是否先回一句并转后台、停的说法、术语泄漏、时间计算、决定卡、文件送达），用真模型跑，规则判分（正则 / 工具调用断言），不用模型打分 | 一次全量的花费【待测：跑一次读 usage】；推断在几十万 token 量级 | **发版前手动**；改 L0 的 PR 由作者手动跑并贴结果；不进 pre-push |
 | 开发者视图 | 07 的开发者视图加“本轮提示词”：按段列出名称、长度、本轮是否变化、provider 返回的缓存读写 token；可展开看原文 | 开发量 | 运行时 |
+
+**进度**
+
+- **T-a 已落地**（2026-11-10）：`npm run prompt:snapshot`（`scripts/prompt-snapshot.ts`）跑 **5 个场景**（助理 DM、挂仓库的 Dev DM、分身会话、工单会话、定时运行），用假 provider 截**真实请求体**，把 system（按段拆开）与 tools 写到 `test/__snapshots__/prompts/<场景>.txt`；路径 / Bot id / 工单 id / 分身 id / 定时任务 id / 时间统一换占位符（`<WORKSPACE>` `<DATA>` `<BOT_DEV>` `<TASK_ID>` `<TS>` …），所以快照与机器、时刻无关。默认**只比对**（不一致退出码非 0 + 可读 diff），`npm run prompt:snapshot -- --update` 重写快照。
+- 长度预算在 `prompts/budget.json`：键 = 场景名，值 = **该场景 system + tools 的字符数上限**，口径「现状 +10%」；超了脚本退出码非 0。
+- 门禁：`test/prompt-snapshot.test.ts` 在 `npm test` 里覆盖「快照一致」「改提示词没更新快照 → 非 0」「超预算 → 非 0」；`npm run check`（P-a）自然带上。
+- **没有 token 数**：仓库没有 tiktoken 依赖，不为快照引新依赖；§1.1 的近似 token 仍来自一次性测量脚本，脚本只报字符数。落地时基线（归一化后）：system 2,770–3,054 字符 / tools 16,830 字符（33 个），合计 19,600–19,898 字符——比 §1.1 的机器实测小，因为这个环境不装本机技能、记忆是首启默认值；绝对值以脚本输出为准。
 
 ## 5. 迁移 PR（挂到现有 Phase）
 

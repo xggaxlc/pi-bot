@@ -20,6 +20,7 @@ npm run check                     # 门禁一条龙：typecheck + check:web + te
 npm run typecheck                 # 只覆盖 src/，不覆盖 web/
 npm run check:web                 # 前端 tsc --noEmit + vite build 到 /tmp/pi-bot-web-check（改 web/ 必跑）
 npm test                          # 全量单测（自动带 PI_BOT_TEST=1 物理隔离防护）
+npm run prompt:snapshot           # 提示词黄金快照 + 长度预算（改提示词/工具描述后 `-- --update` 重生成）
 npm run build:web                 # 生产构建，写 public/（只在生产发布链路用；验证构建走 check:web）
 npm run dev                       # watch 模式（会成为 live 实例，慎用）
 node bin/pi-bot.mjs status        # 查看运行时 PID 锁状态与探活
