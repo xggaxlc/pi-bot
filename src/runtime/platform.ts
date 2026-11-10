@@ -27,14 +27,9 @@ import type { UploadsGcResult, UploadsUsage } from '../uploads-gc.js';
 import { BotDb } from '../db.js';
 import type { ApprovalRequest } from '../db.js';
 import { DomainStore } from '../domain/store.js';
-import {
-  discoverSkills,
-  readSkill as readSkillFile,
-  skillCatalog as skillCatalogOf,
-  skillRootPaths,
-  skillRoots,
-} from '../domain/skills.js';
+import { readSkill as readSkillFile, skillRootPaths } from '../domain/skills.js';
 import type { Skill, SkillCatalog, SkillReadResult } from '../domain/skills.js';
+import { skillIndexCache } from '../domain/skills-cache.js';
 import { loadCompactionSettings, reserveFromTrigger, saveCompactionSettings } from '../domain/compaction.js';
 import type { CompactionPolicy } from '../domain/compaction.js';
 import { getSpec, triggerTokensForModel, writeBotOverrides, writeGlobalSettings, writeModelCompaction } from '../domain/settings.js';
@@ -2280,15 +2275,17 @@ export class Platform {
 
   /**
    * Skills this bot can see: its own directory, then the user-level `~/.agents/skills`. One resolver
-   * (`domain/skills.ts`) feeds the tools and the prompt index, so they cannot disagree.
+   * (`domain/skills.ts`) feeds the tools and the prompt index, so they cannot disagree; the scans are
+   * cached per root in `domain/skills-cache.ts` (K-a), keyed by mtime, so a prompt render costs
+   * `readdir + stat` instead of a `readFile` + YAML parse per skill.
    */
   listSkills(botId: string): Skill[] {
-    return discoverSkills(skillRoots({ botId }));
+    return skillIndexCache.indexFor(botId);
   }
 
   /** `listSkills` plus the shadowing between the two roots, for the settings panel (`GET /api/skills/:botId`). */
   skillCatalog(botId: string): SkillCatalog & { roots: { private: string; shared: string } } {
-    return { ...skillCatalogOf(skillRoots({ botId })), roots: skillRootPaths(botId) };
+    return { ...skillIndexCache.catalogFor(botId), roots: skillRootPaths(botId) };
   }
 
   readSkill(botId: string, name: string): SkillReadResult {

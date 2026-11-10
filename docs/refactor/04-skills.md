@@ -22,7 +22,7 @@
 | UI | `GET /api/skills/:botId`（routes/skills.ts:12） | 设置页列共享、Bot 编辑页列私有；只读 |
 | 实测规模 | 开发/QA 实例所在机器的 `~/.agents/skills` 当前 **0 个**；D32 记录用户本机曾为 48 个 | `ls | wc -l`（本次）；DECISIONS.md:238 |
 
-数据流：`每次构建提示词 → listSkills(botId) → 两个 readdir + N 次 readFile + YAML 解析 → 渲染索引`。`skill_read` 再全量扫描一次后按名字查。
+数据流：`每次构建提示词 → listSkills(botId) → 两个 readdir + N 次 readFile + YAML 解析 → 渲染索引`。`skill_read` 再全量扫描一次后按名字查。（K-a 已落地：扫描结果按根目录缓存，命中只做 `readdir + stat`，见 §4 进度。）
 
 ---
 
@@ -100,6 +100,15 @@
 | K-g | 技能多时索引只列名字 + `skill_list(query)` | 无 | 回退 | 提示词变短 |
 
 依赖：K-a/K-b/K-c 独立（Phase 0/1）；K-d 依赖 C4-1；K-f 依赖 02 的冻结点统一（M-g）。
+
+**进度**：**K-a 已落地**（`perf/skills-index-cache`，2026-11-10）——`src/domain/skills-cache.ts` 的 `SkillIndexCache`，插件（`services.listSkills`）、路由（`GET /api/skills/:botId`）与 platform 共用同一个 domain 层实例（不挂在 `Platform` 单例上）。
+
+- **校验键**：根目录 `mtimeMs:size` + 根目录下每个条目 `SKILL.md` 的 `mtimeMs:size`（`statSync`，不 `readFile`，不解析 YAML）；命中时只做一次 `readdir` + 每条目一次 `stat`。新增 / 删除技能目录、目录里新建 `SKILL.md`、改 `SKILL.md`、根目录消失，都会让键变化。
+- **不做**：索引冻结（K-f）、frontmatter 字段兼容（K-c）、`skill_save`（K-d）、提示词文本改动。
+- **基准**：`scripts/bench-skills.ts`（`npx tsx scripts/bench-skills.ts`，在 /tmp 造 80 个技能，只读不写仓库）。jp-arm 本地口径、非生产规模：`hot` p50 0.74 ms / p99 0.88 ms，`baseline`（合入前的 `discoverSkills`）p50 7.33 ms / p99 11.80 ms，`cold` 与 baseline 相当。
+- **测试**：`test/skills-cache.test.ts`（命中不 `readFile`、改描述失效、增删目录失效、私有根重名胜出）。
+
+K-b ~ K-g 未开始。
 
 ---
 

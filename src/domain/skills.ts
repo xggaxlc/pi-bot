@@ -57,9 +57,11 @@ export function skillRoots(input: { botId: string }): SkillRoot[] {
   });
 }
 
-/** Every skill under `roots`, first root winning. Directories without `SKILL.md` are skipped. */
-/** Every skill directly under one root, in directory order, without de-duplicating names. */
-function skillsInRoot(root: SkillRoot): Skill[] {
+/**
+ * Every skill directly under one root, in directory order, without de-duplicating names.
+ * Exported for `domain/skills-cache.ts`, which keeps one of these per root directory.
+ */
+export function skillsInRoot(root: SkillRoot): Skill[] {
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(root.dir, { withFileTypes: true });
@@ -85,15 +87,24 @@ function skillsInRoot(root: SkillRoot): Skill[] {
   return skills;
 }
 
-export function discoverSkills(roots: readonly SkillRoot[]): Skill[] {
+/**
+ * First root wins a name clash. `skills-cache.ts` merges cached per-root scans with the same rule, so a
+ * cached index and a freshly scanned one cannot disagree.
+ */
+export function mergeSkills(groups: readonly (readonly Skill[])[]): Skill[] {
   const byName = new Map<string, Skill>();
-  for (const root of roots) {
-    for (const skill of skillsInRoot(root)) {
+  for (const group of groups) {
+    for (const skill of group) {
       if (byName.has(skill.name)) continue;
       byName.set(skill.name, skill);
     }
   }
   return [...byName.values()];
+}
+
+/** Every skill under `roots`, first root winning. Directories without `SKILL.md` are skipped. */
+export function discoverSkills(roots: readonly SkillRoot[]): Skill[] {
+  return mergeSkills(roots.map(skillsInRoot));
 }
 
 /** One skill as the settings UI lists it: enough to render a row and to copy its directory. */
@@ -124,8 +135,15 @@ const byName = (a: { name: string }, b: { name: string }) => (a.name < b.name ? 
  * shadowing in both directions. Bot entries come first, exactly like the prompt index resolves them.
  */
 export function skillCatalog(roots: readonly SkillRoot[]): SkillCatalog {
-  const own = roots.filter((root) => root.source === 'bot').flatMap(skillsInRoot).sort(byName);
-  const shared = roots.filter((root) => root.source === 'agents').flatMap(skillsInRoot).sort(byName);
+  return skillCatalogFrom(roots.map((root) => ({ source: root.source, skills: skillsInRoot(root) })));
+}
+
+/** `skillCatalog` over scans that were already done — the cached path in `domain/skills-cache.ts` uses this. */
+export function skillCatalogFrom(
+  groups: readonly { source: SkillSource; skills: readonly Skill[] }[],
+): SkillCatalog {
+  const own = groups.filter((group) => group.source === 'bot').flatMap((group) => group.skills).sort(byName);
+  const shared = groups.filter((group) => group.source === 'agents').flatMap((group) => group.skills).sort(byName);
   const ownNames = new Set(own.map((skill) => skill.name));
   const sharedNames = new Set(shared.map((skill) => skill.name));
 
