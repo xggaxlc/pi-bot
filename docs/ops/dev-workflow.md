@@ -218,6 +218,8 @@ curl -s http://localhost:<qa-port>/health   # 期望 {"status":"ok",...}
 4. 按 `AGENTS.local.md` 的服务名重启守护进程
 5. 轮询该实例的 `/health` 最多 30 秒做探活
 
-失败即中止，不会留下半更新状态。**注意：`pi-bot update` 不做自动回滚**——探活失败时进程保持在新代码上（或已由进程托管拉起），需要运维者人工判断：`git log --oneline -5` 定位、回到上一个已知良好的 tag、再跑一次 `pi-bot update`（或按 `AGENTS.local.md` 重启服务）并复核 `/health`。
+失败即中止，不会留下半更新状态。**`pi-bot update` 现在会自动回滚**（D138 / P-h）：在途检查不过就不动手；探活失败时自动退回升级前的 commit、恢复 `VACUUM INTO` 备份、重启并再探一次活，回滚没成功时给出可照做的手动步骤。手动步骤（自动回滚也失败时）：`git log --oneline -5` 定位、回到上一个已知良好的 tag、再跑一次 `pi-bot update`（或按 `AGENTS.local.md` 重启服务）并复核 `/health`。
+
+**回滚/降级有额外前置**：手工退回旧版本时，`runtime.db` 里 `status <> 'terminal'` 必须为空（含 `waiting`/`sleeping`），否则旧版本会把在途分身判失败并丢掉结果（G-29/G-30）。
 
 **Agent 不得执行本节的任何动作**，包括在开发机上代跑。`scripts/release.sh` 是 macOS/launchd 时代遗留，未在 `AGENTS.local.md` 写明适用时不要跑。
