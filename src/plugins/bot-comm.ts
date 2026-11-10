@@ -1,7 +1,7 @@
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import type { JsonValue } from '@earendil-works/chord';
 import type { Submission } from '@earendil-works/pi-durable';
-import { obj, opt, str } from '@earendil-works/pi-schema';
+import { arr, obj, opt, str, unknown } from '@earendil-works/pi-schema';
 import type { BoardTask, TaskStatus } from '../domain/types.js';
 import { AppThread } from '../runtime/docs.js';
 import { conversationKey } from '../runtime/ids.js';
@@ -270,18 +270,33 @@ export function createBotCommPlugin(services: PluginServices) {
 
   const reportToUser = defineTool({
     name: 'report_to_user',
-    description: 'Push a short progress note to the user without ending your turn. Use it for long work.',
-    parameters: obj({ text: str(), level: opt(str()) }),
+    description:
+      '向用户报一条短进展，不结束当前回合。kind 省略时是 progress，只能是 progress、result、decision、blocked、plan_change。' +
+      '在主会话里写到这条聊天；在工单或分身会话里写到上一级会话的工作卡，不直接写到用户的聊天。' +
+      'decision 要带 2 到 4 个 options（label，最多一个 recommended）。定时运行里不要用 decision。' +
+      'level 已废弃，传了也会被忽略。',
+    parameters: obj({
+      text: str(),
+      kind: opt(str()),
+      options: opt(arr(unknown())),
+      level: opt(str()),
+    }),
     execute: async (rawArgs, api, ctx) => {
-      const args = rawArgs as { text?: string; level?: string };
+      const args = rawArgs as {
+        text?: string;
+        kind?: string;
+        options?: Array<{ id?: string; label: string; recommended?: boolean }>;
+        level?: string;
+      };
       const thread = await api.snapshot(AppThread, api.conversationId, ctx);
-      if (!thread?.botId) return { output: [{ type: 'text' as const, text: 'Error: 无法确定当前 Bot' }], isError: true };
-      await services.reportToUser({
-        fromBotId: thread.botId,
+      const result = await services.reportToUser({
+        fromBotId: thread?.botId ?? '',
         conversationId: conversationKey(api.conversationId),
-        text: (args.text ?? '').trim(),
+        text: args.text ?? '',
+        kind: (args.kind ?? 'progress') as never,
+        options: Array.isArray(args.options) ? args.options : undefined,
       });
-      return { output: [{ type: 'text' as const, text: '已推送给用户。' }] };
+      return { output: [{ type: 'text' as const, text: result.message }], isError: !result.ok };
     },
   });
 

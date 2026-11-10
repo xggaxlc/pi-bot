@@ -39,7 +39,14 @@ import { saveSecurityPolicy } from '../domain/security.js';
 import type { SecurityPolicy } from '../domain/security.js';
 import { getEnvironment, type EnvironmentHostKeyRecord } from '../domain/environments.js';
 import type { BotConfig, BoardTask, GlobalChange, ScheduledTask, ScheduledTaskRun, SubagentRun, TaskStatus } from '../domain/types.js';
-import { executionConversationId } from '../domain/types.js';
+import type {
+  WorkDecision,
+  WorkDecisionAnswer,
+  WorkDecisionClosedReason,
+  WorkDecisionOption,
+  WorkProgressKind,
+} from '../domain/types.js';
+import { executionConversationId, WORK_PROGRESS_KINDS } from '../domain/types.js';
 import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
 import { closeAllMcpClients, initMcp } from '../plugins/mcp.js';
 import { MemoryStore } from '../memory/store.js';
@@ -148,6 +155,114 @@ export interface DeleteAttachmentResult {
 
 
 /**
+ * `report_to_user` / 决定卡的契约（C1-d / D148）。放模块级是因为它同时是校验器和测试的入口：
+ * 纯函数、不碰数据库、不碰时钟。
+ */
+export type ReportToUserCode =
+  | 'written'
+  | 'merged'
+  | 'bad_args'
+  | 'no_bot'
+  | 'no_work'
+  | 'no_parent'
+  | 'routine_decision'
+  | 'bad_session';
+
+export interface ReportToUserInput {
+  fromBotId: string;
+  conversationId: string;
+  text: string;
+  kind?: WorkProgressKind;
+  options?: Array<{ id?: string; label: string; recommended?: boolean }>;
+}
+
+export interface ReportToUserResult {
+  ok: boolean;
+  code: ReportToUserCode;
+  message: string;
+  /** 写成功时是那个 `app.work-progress` entry 的 id（决定卡的幂等键就是它）。 */
+  progressId?: string;
+}
+
+/** 进展限频窗口（D148）：`progress` / `plan_change` 共用一个桶，刚好 60 秒允许写。 */
+export const PROGRESS_WINDOW_MS = 60_000;
+const PROGRESS_TEXT_MAX = 500;
+const DECISION_LABEL_MAX = 40;
+const DECISION_OPTION_MAX = 4;
+const DECISION_OPTION_MIN = 2;
+const DECISION_OPTION_ID = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+/** 平台自己加「其他…」，模型不能再写一个（否则会出现两个「其他」）。 */
+const DECISION_OTHER_LABELS = new Set(['其他', '其他…', '其他...']);
+const NO_BOT_MESSAGE = '无法确定当前 Bot。这次没有写出。';
+const NO_PARENT_MESSAGE = '上一级会话已经不在了，进展没有写出。';
+const NO_WORK_MESSAGE = '当前会话没有对应的工作，进展没有写出。';
+const BAD_SESSION_MESSAGE = '这个会话不能向用户报进展。这次没有写出。';
+const ROUTINE_DECISION_MESSAGE = '定时运行不能向用户要决定。把需要拍板的事写进最终回复。这次没有写出。';
+
+/** 字数按 Unicode 码点算（`Array.from`），不按 UTF-16：一个 emoji 不是两个字的配额。 */
+function codePoints(text: string): number {
+  return Array.from(text).length;
+}
+
+function truncated(text: string, max: number): string {
+  const points = Array.from(text);
+  return points.length > max ? points.slice(0, max).join('') : text;
+}
+
+type CheckedReport =
+  | { ok: true; kind: WorkProgressKind; text: string; options?: WorkDecisionOption[]; note?: string }
+  | { ok: false; message: string };
+
+/**
+ * Validate one `report_to_user` call. Order matters: empty text → bad kind → options on a non-decision → the
+ * options themselves. Every failure is a 「句干」+「这次没有写出。」, so the model always knows nothing was written.
+ */
+function checkReport(input: ReportToUserInput): CheckedReport {
+  const text = (input.text ?? '').trim();
+  if (!text) return { ok: false, message: 'text 不能为空。这次没有写出。' };
+  if (codePoints(text) > PROGRESS_TEXT_MAX) return { ok: false, message: `text 最长 ${PROGRESS_TEXT_MAX} 字。这次没有写出。` };
+  const kind = (input.kind ?? 'progress') as WorkProgressKind;
+  if (!WORK_PROGRESS_KINDS.includes(kind)) {
+    return { ok: false, message: 'kind 只能是 progress、result、decision、blocked、plan_change。这次没有写出。' };
+  }
+  const raw = input.options ?? [];
+  if (kind !== 'decision') {
+    if (raw.length > 0) return { ok: false, message: '只有 kind 为 decision 时才能带 options。这次没有写出。' };
+    return { ok: true, kind, text };
+  }
+  if (raw.length < DECISION_OPTION_MIN || raw.length > DECISION_OPTION_MAX) {
+    return { ok: false, message: `决定卡需要 ${DECISION_OPTION_MIN} 到 ${DECISION_OPTION_MAX} 个选项。这次没有写出。` };
+  }
+  const options: WorkDecisionOption[] = [];
+  const seen = new Set<string>();
+  let recommendedSeen = false;
+  for (const [index, option] of raw.entries()) {
+    const label = typeof option?.label === 'string' ? option.label.trim() : '';
+    const id = typeof option?.id === 'string' ? option.id.trim() : '';
+    const bad =
+      !option ||
+      typeof option !== 'object' ||
+      !label ||
+      codePoints(label) > DECISION_LABEL_MAX ||
+      (option.recommended !== undefined && typeof option.recommended !== 'boolean') ||
+      (id !== '' && !DECISION_OPTION_ID.test(id)) ||
+      (id !== '' && seen.has(id));
+    if (bad) return { ok: false, message: `第 ${index + 1} 个选项不合法。这次没有写出。` };
+    if (DECISION_OTHER_LABELS.has(label)) {
+      return { ok: false, message: '不要自己加「其他…」，平台会加。这次没有写出。' };
+    }
+    const optionId = id || `o${index + 1}`;
+    if (seen.has(optionId)) return { ok: false, message: `第 ${index + 1} 个选项不合法。这次没有写出。` };
+    seen.add(optionId);
+    // 多个推荐只留第一个：不失败，其余当普通选项写下去。
+    const recommended = option.recommended === true && !recommendedSeen;
+    if (recommended) recommendedSeen = true;
+    options.push({ id: optionId, label: truncated(label, DECISION_LABEL_MAX), ...(recommended ? { recommended: true as const } : {}) });
+  }
+  return { ok: true, kind, text, options, note: recommendedSeen && raw.filter((option) => option.recommended === true).length > 1 ? '多个推荐只保留了第一项。' : undefined };
+}
+
+/**
  * Everything the app needs on top of the Harness: the domain model, the task board, approvals,
  * memory, and the event stream the UI subscribes to.
  */
@@ -253,6 +368,7 @@ export class Platform {
       models: this.models,
       memoryDb: this.memoryDb,
       threads: { botIdOf: (conversationId) => this.threads.botIdOf(conversationId) },
+      decisionOf: (progressId) => this.decisionOf(progressId),
     });
     // `harness` only exists once `start()` has run, so the read models reach it through a getter.
     this.threadQuery = new ThreadQuery({ harness: () => this.harness, live: this.live });
@@ -1907,15 +2023,272 @@ export class Platform {
     return { ok: true, message: `已发送给 ${target.id}。对方的回复不会自动回来；要一份交付请改用 assign_task。` };
   }
 
-  async reportToUser(input: { fromBotId: string; conversationId: string; text: string }): Promise<void> {
+  /**
+   * `report_to_user` (C1-d / D148): one display-only `app.work-progress` entry, written where the user can see it.
+   *
+   * Where it lands is the whole point of the change. A call from a worker session (a work order, a private
+   * subagent, a scheduled run) used to write a copy into the bot's dm and another into the worker session — and
+   * the dm copy carried no work id, so no work card could ever show it (W-h0 measured this). Now: the delegator's
+   * conversation for a work order, the parent conversation for a subagent, its own session for a cron run, and the
+   * dm only when the bot is actually talking there.
+   *
+   * Rate limit (§5): only `progress` and `plan_change`, 60 seconds per `<target conversation>:<work key>` bucket.
+   * `result`, `blocked` and `decision` always write: they are milestones, and dropping one loses information.
+   */
+  async reportToUser(input: ReportToUserInput, options: { now?: number } = {}): Promise<ReportToUserResult> {
+    const now = options.now ?? Date.now();
+    const checked = checkReport(input);
+    if ('message' in checked) return { ok: false, code: 'bad_args', message: checked.message };
+
     const bot = this.store.getBot(input.fromBotId);
-    if (!bot) return;
-    const dm = await this.threads.ensureDmThread(bot.id);
-    await dm.submit({ type: 'write', entry: { kind: 'app.note', data: { text: input.text, level: 'info', at: Date.now() } } }, ctx);
-    if (conversationKey(dm.id) !== input.conversationId) {
-      const current = await this.harness.conversation(conversationIdOf(input.conversationId), ctx);
-      await current?.submit({ type: 'write', entry: { kind: 'app.note', data: { text: input.text, level: 'info', at: Date.now() } } }, ctx);
+    if (!bot) return { ok: false, code: 'no_bot', message: NO_BOT_MESSAGE };
+    const source = String(input.conversationId);
+    const sourceThread = await this.harness.snapshot(AppThread, conversationIdOf(source), ctx);
+    let owner = sourceThread?.botId ?? '';
+    if (!owner) {
+      try {
+        owner = (await this.whoIs(source)).bot.id;
+      } catch {
+        owner = '';
+      }
     }
+    if (owner !== bot.id) return { ok: false, code: 'no_bot', message: NO_BOT_MESSAGE };
+
+    // Where this call lands. Order: main session → subagent → work order → scheduled run → bad session.
+    const dmId = conversationKey((await this.threads.ensureDmThread(bot.id)).id);
+    let target = '';
+    let workId: string | undefined;
+    let where: 'dm' | 'parent' | 'routine' = 'dm';
+    if (source === dmId) {
+      target = dmId;
+      where = 'dm';
+      if (checked.kind === 'decision') workId = `dm:${dmId}`;
+    } else {
+      const run = this.db.subagentByConversation(source);
+      const task = run ? undefined : this.db.taskByConversation(source);
+      const scheduled = run || task ? undefined : this.db.scheduledRunByWorkerConversation(source);
+      if (run && run.subagentConversationId === source) {
+        if (!run.parentConversationId) return { ok: false, code: 'no_parent', message: NO_PARENT_MESSAGE };
+        target = run.parentConversationId;
+        workId = run.id;
+        where = 'parent';
+      } else if (task && executionConversationId(task) === source) {
+        if (!task.fromConversationId) return { ok: false, code: 'no_parent', message: NO_PARENT_MESSAGE };
+        target = task.fromConversationId;
+        workId = task.id;
+        where = 'parent';
+      } else if (scheduled && scheduled.workerConversationId === source) {
+        target = source;
+        workId = scheduled.id;
+        where = 'routine';
+      } else {
+        // A thread that says it is a work session but has no row left is `no_work`; everything else is `bad_session`.
+        return sourceThread?.kind === 'task'
+          ? { ok: false, code: 'no_work', message: NO_WORK_MESSAGE }
+          : { ok: false, code: 'bad_session', message: BAD_SESSION_MESSAGE };
+      }
+    }
+    if (where === 'routine' && checked.kind === 'decision') {
+      return { ok: false, code: 'routine_decision', message: ROUTINE_DECISION_MESSAGE };
+    }
+
+    const workKey = workId ?? `dm:${dmId}`;
+    const bucket = `${target}:${workKey}`;
+    const limited = checked.kind === 'progress' || checked.kind === 'plan_change';
+    if (limited) {
+      const lastAt = this.db.lastProgressAt(bucket);
+      if (lastAt !== undefined && now - lastAt < PROGRESS_WINDOW_MS) {
+        const seconds = Math.max(1, Math.ceil((PROGRESS_WINDOW_MS - (now - lastAt)) / 1000));
+        return {
+          ok: true,
+          code: 'merged',
+          message: `这 60 秒内已有一条进展，这条没有另外写出。约 ${seconds} 秒后可以再写。结果、阻塞和需要决定不受这个限制。`,
+        };
+      }
+    }
+
+    const conversation = await this.harness.conversation(conversationIdOf(target), ctx);
+    if (!conversation) return { ok: false, code: 'no_parent', message: NO_PARENT_MESSAGE };
+    const data = {
+      ...(workId ? { workId } : {}),
+      kind: checked.kind,
+      text: checked.text,
+      at: now,
+      sourceConversationId: source,
+      ...(checked.options ? { options: checked.options } : {}),
+      ...(checked.kind === 'decision' ? { allowCustom: true } : {}),
+    };
+    const submission = await conversation.submit(
+      { type: 'write', entry: { kind: 'app.work-progress', data: data as unknown as JsonValue } },
+      ctx,
+    );
+    const settled = await submission.wait(ctx);
+    const withEntry = settled as { entry?: unknown };
+    const progressId =
+      withEntry.entry === undefined || withEntry.entry === null ? String(submission.id) : String(withEntry.entry);
+
+    if (checked.kind === 'decision' && workId) {
+      try {
+        this.db.insertWorkDecision({
+          progressId,
+          workId,
+          parentConversationId: target,
+          askerConversationId: source,
+          createdAt: now,
+        });
+        this.db.supersedeWorkDecisions(workId, progressId);
+      } catch (error) {
+        // The entry stays (it cannot be rolled back); the card is simply not answerable. Say so instead of
+        // returning a success the user would misread.
+        log.warn(`work decision ${progressId} was written but not recorded`, error);
+        return { ok: false, code: 'written', message: '决定卡没有挂上。这次没有写出。', progressId };
+      }
+    }
+    if (limited) {
+      try {
+        this.db.markProgressAt(bucket, now);
+      } catch (error) {
+        // One more progress in the window is the cost of a failed write here; never fail the report for it.
+        log.warn(`progress rate bucket ${bucket} was not updated`, error);
+      }
+    }
+
+    const count = checked.options?.length ?? 0;
+    const suffix = checked.note ?? '';
+    const message =
+      checked.kind === 'decision'
+        ? where === 'dm'
+          ? `已在这条聊天挂出决定卡（${count} 个选项）。${suffix}`
+          : `已在上一级会话挂出决定卡（${count} 个选项）。用户回答会送到这个会话，不要在正文里再问一遍。${suffix}`
+        : where === 'dm'
+          ? '已写到这条聊天。'
+          : where === 'parent'
+            ? '已写到上一级会话的工作卡，没有直接出现在用户的聊天里。'
+            : '已留在这次定时运行里，不会出现在聊天。要给人看的结论写在最终回复里。';
+    return { ok: true, code: 'written', message, progressId };
+  }
+
+  /** The work's board status: a work order id or a private subagent id. `dm:<id>` has no row. */
+  private workStatusOf(workId: string): TaskStatus | undefined {
+    if (!workId || workId.startsWith('dm:')) return undefined;
+    return this.db.getTask(workId)?.status ?? this.db.getSubagent(workId)?.status;
+  }
+
+  /**
+   * Why a decision card can no longer be answered (`undefined` = still answerable).
+   *
+   * `superseded` is stored; the other three are read off the work's status at call time, so a card does not need
+   * a write when its work ends. An answered card is never closed — the answer is the record (§4).
+   */
+  private decisionClosedReason(row: WorkDecision): WorkDecisionClosedReason | undefined {
+    if (row.superseded) return 'superseded';
+    if (row.workId.startsWith('dm:')) return undefined;
+    const status = this.workStatusOf(row.workId);
+    // The work row is gone and nobody answered: treat it as stopped (nothing can be delivered any more).
+    if (!status) return 'stopped';
+    if (status === 'cancelled') return 'stopped';
+    if (status === 'failed') return 'failed';
+    if (status === 'timeout') return 'timeout';
+    return undefined;
+  }
+
+  /** Projection for `toThreadEntry` (`LiveViewDeps.decisionOf`): a decision card's answer / closed state. */
+  decisionOf(progressId: string): { answeredWith?: WorkDecisionAnswer; closedReason?: WorkDecisionClosedReason } | undefined {
+    const row = this.db.getWorkDecision(progressId);
+    if (!row) return undefined;
+    if (row.answer) return { answeredWith: row.answer };
+    const closed = this.decisionClosedReason(row);
+    return closed ? { closedReason: closed } : undefined;
+  }
+
+  /**
+   * `POST /api/work/:id/decisions/:progressId` (D148): record the user's answer and, while the work is still live,
+   * deliver it into the asking conversation as one structured input.
+   *
+   * Both the first write and an identical replay return 200; a different answer on an already answered card is
+   * 409 with the stored one. The answer never becomes a bubble in the parent timeline — the card itself changes.
+   */
+  async answerWorkDecision(input: {
+    workId: string;
+    progressId: string;
+    optionId?: string;
+    text?: string;
+    now?: number;
+  }): Promise<{ status: number; body: Record<string, unknown> }> {
+    const now = input.now ?? Date.now();
+    const row = this.db.getWorkDecision(input.progressId);
+    if (!row) return { status: 404, body: { error: '决定卡不存在' } };
+    if (row.workId !== input.workId) return { status: 404, body: { error: '这张决定卡不属于这项工作' } };
+
+    const optionId = (input.optionId ?? '').trim();
+    const text = (input.text ?? '').trim();
+    if (optionId && text) return { status: 400, body: { error: '选项和自由输入只能有一个' } };
+    if (!optionId && !text) return { status: 400, body: { error: '要选择一项或写一句' } };
+    if (text && codePoints(text) > 200) return { status: 400, body: { error: '自由输入最长 200 字' } };
+
+    // The options live on the entry itself, so validating one means reading that entry (never a cached copy).
+    const parentConversation = await this.harness.conversation(conversationIdOf(row.parentConversationId), ctx);
+    const entry = parentConversation ? await this.entryOf(parentConversation, row.progressId) : undefined;
+    const options = Array.isArray((entry?.data as { options?: unknown } | undefined)?.options)
+      ? ((entry?.data as { options: Array<{ id?: unknown; label?: unknown }> }).options ?? [])
+      : [];
+    const chosen = optionId ? options.find((option) => String(option.id ?? '') === optionId) : undefined;
+    if (optionId && !chosen) return { status: 400, body: { error: '没有这个选项' } };
+
+    if (row.answer) {
+      const same = (row.answer.optionId ?? '') === optionId && (row.answer.text ?? '') === text;
+      return same
+        ? { status: 200, body: { answer: row.answer } }
+        : { status: 409, body: { error: '已经回答过', answer: row.answer } };
+    }
+    const closed = this.decisionClosedReason(row);
+    if (closed) return { status: 409, body: { error: '已关闭', closedReason: closed } };
+
+    const answer: WorkDecisionAnswer = { ...(optionId ? { optionId } : {}), ...(text ? { text } : {}), at: now };
+    const claimed = this.db.answerWorkDecision(input.progressId, answer);
+    if (!claimed) return { status: 404, body: { error: '决定卡不存在' } };
+    if (claimed.status === 'other') return { status: 409, body: { error: '已经回答过', answer: claimed.answer } };
+
+    const status = this.workStatusOf(row.workId);
+    if (claimed.status === 'inserted' && (status === 'queued' || status === 'running')) {
+      const content = optionId
+        ? `用户选择了「${String(chosen?.label ?? optionId)}」。按这个继续，不要再问一遍。`
+        : `用户写了「${text}」。按这个继续，不要再问一遍。`;
+      try {
+        const asker = await this.harness.conversation(conversationIdOf(row.askerConversationId), ctx);
+        if (!asker) throw new Error(`asker conversation ${row.askerConversationId} is gone`);
+        await asker.submit(
+          {
+            type: 'input',
+            requestId: `decision:${input.progressId}`,
+            whenBusy: 'followUp',
+            content,
+            entry: {
+              kind: 'app.work-answer',
+              data: {
+                progressId: input.progressId,
+                workId: row.workId,
+                ...(optionId ? { optionId } : {}),
+                ...(text ? { text } : {}),
+                at: now,
+              },
+            },
+          },
+          ctx,
+        );
+      } catch (error) {
+        // Nothing was delivered, so the card goes back to answerable. A retry reuses the same request id, so it
+        // cannot deliver twice; sqlite and pi-durable are deliberately not in one transaction.
+        log.warn(`decision ${input.progressId} could not be delivered`, error);
+        try {
+          this.db.deleteWorkDecision(input.progressId);
+        } catch (rollbackError) {
+          log.warn(`decision ${input.progressId} could not be rolled back`, rollbackError);
+        }
+        return { status: 500, body: { error: '没送出' } };
+      }
+    }
+    return { status: 200, body: { answer: claimed.answer } };
   }
 
   /**
