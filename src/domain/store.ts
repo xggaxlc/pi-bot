@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PATHS, botDir, botHome, botMemoryDir, botSkillsDir, ensureDir } from '../config.js';
+import { createLogger } from '../log.js';
 import { ensureFile, readJson, readText, readYaml, writeJson, writeTextAtomic, writeYaml } from '../util/files.js';
 import {
   REPO_TEMPLATES_DIR,
@@ -48,7 +49,20 @@ export class BotIdExistsError extends Error {
   }
 }
 
+/**
+ * A request tried to mount a workspace that does not exist — neither an id nor the directory of one. Routes answer
+ * 400 instead of storing it: an unknown value in `bot.yaml` is exactly the bug this refusal replaces.
+ */
+export class WorkspaceRefInvalidError extends Error {
+  constructor(readonly workspaceRef: string) {
+    super(`请选择已有工作目录：「${workspaceRef}」既不是工作目录 id，也不是任何工作目录的路径`);
+    this.name = 'WorkspaceRefInvalidError';
+  }
+}
+
 const BOT_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+
+const log = createLogger('store');
 
 export function assertBotIdAvailable(id: string, taken: Set<string>): void {
   if (!BOT_ID_RE.test(id)) {
@@ -84,11 +98,80 @@ function slug(value: string, prefix = 'bot'): string {
   return `${safePrefix}-${fingerprint}`;
 }
 
-function uniqueId(base: string, taken: Set<string>): string {
+export function uniqueId(base: string, taken: Set<string>): string {
   if (!taken.has(base)) return base;
   let n = 2;
   while (taken.has(`${base}-${n}`)) n += 1;
   return `${base}-${n}`;
+}
+
+/**
+ * Absolute, symlink-free form of a path: `realpath` when it exists, a normalised absolute path otherwise. Both sides
+ * of a workspace comparison go through here, so `~/repos/x/`, a symlink to it and its target compare equal.
+ */
+export function canonicalPath(value: string): string {
+  const expanded = value.trim().replace(/^~(?=$|\/)/, process.env.HOME ?? '');
+  const resolved = path.resolve(expanded);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+/** The workspace whose directory is the one `value` names, if any. */
+export function matchWorkspaceByPath(
+  workspaces: readonly WorkspaceConfig[],
+  value: string,
+): WorkspaceConfig | undefined {
+  const target = canonicalPath(value);
+  return workspaces.find((workspace) => canonicalPath(workspace.path) === target);
+}
+
+/** Bot id + `workspace` value already complained about: one line per bad value, not one per turn. */
+const warnedWorkspaceRefs = new Set<string>();
+
+/** Test hook: forget the warnings, so a case can assert "warned exactly once" on a fresh bot. */
+export function resetWorkspaceRefWarnings(): void {
+  warnedWorkspaceRefs.clear();
+}
+
+/**
+ * The workspace a bot mounted, tolerating a `bot.yaml` that stores a **path** where an id belongs.
+ *
+ * `bot.yaml`'s `workspace` is the id of a file in `<data>/workspaces/`. Nine production bots had a path written there
+ * instead (hand-edited files; the API used to accept anything), so `getWorkspace` found nothing and they silently ran
+ * in their own home — no `AGENTS.md` from their repo, approvals judged against the wrong root, `send_file` rooted in
+ * the wrong directory. Resolution is now id → path → nothing:
+ *
+ *   1. `workspace` is an existing workspace id → that workspace (the normal case);
+ *   2. otherwise it names the directory of an existing workspace (realpath compare, so symlinks and a trailing slash
+ *      still match) → that workspace;
+ *   3. otherwise `undefined`: the caller falls back to the bot's own home and we warn **once** per bot+value, so a
+ *      broken `bot.yaml` does not spam a line per turn.
+ *
+ * `resolveCwd` is the only caller, and every consumer of a working directory goes through it (T-b), so the agent cwd,
+ * the instructions line, the approval root and `send_file` cannot disagree.
+ */
+export function resolveBotWorkspace(
+  store: Pick<DomainStore, 'getWorkspace' | 'listWorkspaces'>,
+  bot: Pick<BotConfig, 'id' | 'workspace'>,
+): WorkspaceConfig | undefined {
+  const ref = typeof bot.workspace === 'string' ? bot.workspace.trim() : '';
+  if (!ref) return undefined;
+  const byId = store.getWorkspace(ref);
+  if (byId) return byId;
+  const byPath = matchWorkspaceByPath(store.listWorkspaces(), ref);
+  if (byPath) return byPath;
+  const key = `${bot.id}\u0000${ref}`;
+  if (!warnedWorkspaceRefs.has(key)) {
+    warnedWorkspaceRefs.add(key);
+    log.warn(
+      `bot ${bot.id}: workspace「${ref}」不是已有工作目录的 id，也不是它的路径，回退到 Bot 自己的 home` +
+        '（bot.yaml 应存工作目录 id；迁移：npm run migrate:workspace-refs）',
+    );
+  }
+  return undefined;
 }
 
 /**
@@ -620,6 +703,28 @@ export class DomainStore {
   }
 
   /**
+   * Validate a `workspace` value that came from a request and return the canonical value to persist: the workspace
+   * **id**, or `null` for "no workspace".
+   *
+   * Writing used to accept anything, which is how a path ended up in `bot.yaml` and the bot silently kept working in
+   * its own home. Both an id and a path are accepted on the way in — a path is rewritten to the id it names, so an old
+   * client or a hand-made curl keeps working — and anything else is refused instead of stored.
+   *
+   * `current` is the value already in `bot.yaml`: sending that back unchanged is not an error, so editing an unrelated
+   * field of a bot that still carries a legacy path does not fail (the migration fixes those; the editor is not a
+   * cliff).
+   */
+  resolveWorkspaceRef(value: string | null | undefined, options: { current?: string | null } = {}): string | null {
+    const ref = typeof value === 'string' ? value.trim() : '';
+    if (!ref) return null;
+    if (ref === (options.current ?? '').trim()) return ref;
+    if (this.getWorkspace(ref)) return ref;
+    const byPath = matchWorkspaceByPath(this.listWorkspaces(), ref);
+    if (byPath) return byPath.id;
+    throw new WorkspaceRefInvalidError(ref);
+  }
+
+  /**
    * A bot's working directory: the workspace it mounted, otherwise **its own** home directory.
    *
    * Never a workspace it did not mount (C8-7 / G-2). Falling back to `listWorkspaces()[0]` meant that creating the
@@ -631,9 +736,12 @@ export class DomainStore {
    * The four consumers all call this one method, so they cannot disagree (T-b): `ThreadService.agentChangeFor` and
    * the instructions line (threads.ts), the approval root (`ApprovalService.evaluateCall`), `send_file`
    * (`Platform.sendFile`).
+   *
+   * The lookup itself lives in `resolveBotWorkspace`: id first, then a path match (a `bot.yaml` that stores a path
+   * still resolves to the right directory), then this bot's own home.
    */
   resolveCwd(bot: BotConfig): string {
-    const workspace = bot.workspace ? this.getWorkspace(bot.workspace) : undefined;
+    const workspace = resolveBotWorkspace(this, bot);
     if (workspace && fs.existsSync(workspace.path)) return workspace.path;
     ensureDir(botHome(bot.id));
     return botHome(bot.id);
