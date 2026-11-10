@@ -83,7 +83,7 @@ Conversation.env?: envId         // 新：单个会话/工单可覆盖（派活�
 
 | 项 | 设计 |
 |---|---|
-| 默认超时 | 包装 `createBashTool()` 的注册对象，在执行前把缺省 `timeout` 填为设置值（默认 600 秒，`settings.tools.bashTimeoutSec`）；`remote_bash` 同。超时返回明确错误“超时 600s，已终止进程组” 【推断：ToolRegistration 可包装 execute，需在实现 PR 里确认】 |
+| 默认超时 | 包装 `createBashTool()` 的注册对象，在执行前把缺省 `timeout` 填为设置值（默认 600 秒，`settings.tools.bashTimeoutSec`）；`remote_bash` 同。超时返回明确错误“超时 600s，已终止进程组”【事实（R-a 已实现）：`ToolRegistration.execute` 可包装，上游 `BashToolOptions` 只有 `commandPrefix`/`prepare`，包装 `execute` 是唯一入口；实现见 `src/plugins/tool-timeout.ts`、D136】 |
 | 进程组 | 已由 pi-durable / pi-env 保证（见结论 4），不重复实现；在 TODO 里更正描述 |
 | 脱组进程 | 本地：可选 `commandPrefix` 设置 `ulimit -u`（进程数）/`ulimit -t`（CPU 秒）；远程：文档建议在远端用 systemd 用户 slice 限额（运维侧，不进代码）。决策 C5-3 |
 | 长时间无输出 | 与 01 的“工作项心跳”合并：工具输出、commit 都刷新 `last_activity_at`，超过 N 分钟推 DM 提醒（TODO.md:364-367 P1） |
@@ -104,7 +104,7 @@ Conversation.env?: envId         // 新：单个会话/工单可覆盖（派活�
 
 | PR | 内容 | 数据迁移 | 回滚 | 生产影响 |
 |---|---|---|---|---|
-| R-a | 默认超时（bash/remote_bash/powershell）+ 设置项 + 明确错误文案；更正 TODO P0#2 描述 | 无 | 回退 | 超过 10 分钟的命令会被杀——**需在发布说明里写明**，长任务应自己传 `timeout` |
+| R-a | 默认超时（bash/remote_bash）+ 设置项 + 明确错误文案；更正 TODO P0#2 描述（仓库里没有 `powershell` 工具，未新造）**已完成：分支 `fix/bash-default-timeout`，D136** | 无 | 回退 | 超过 10 分钟的命令会被杀——**需在发布说明里写明**，长任务应自己传 `timeout` |
 | R-b | 主机密钥默认不自动信任 + UI 指纹确认 | 已信任的 known_hosts 不变 | 回退 | 新加机器多一步确认 |
 | R-c | `remote-environments` 移出每轮提示词 + `env_list` 工具 | 无 | 回退 | 提示词变短、更稳定 |
 | R-d | `Bot.defaultEnv` / 会话 `env` + `env` 回调路由到 `RemoteExecutionEnv` + UI 会话头部 | `bot.yaml` 新可选字段；缺省 local，行为不变 | 回退后字段被忽略 | 新能力（opt-in） |

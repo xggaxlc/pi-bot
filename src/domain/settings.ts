@@ -70,6 +70,10 @@ export const SETTINGS: SettingSpec[] = [
   { key: 'runtime.taskTimeoutMin', group: 'limits', label: '单任务墙钟上限', hint: '慢模型可能跑很久，默认 180 分钟', type: 'int', unit: 'min', default: 180, overridable: true, min: 1, max: 1440 },
   { key: 'runtime.concurrency', group: 'limits', label: '单 Bot 并发任务数', hint: '全局默认 2；每个 Bot 可以在自己的设置里覆盖（派活的并发守卫按它拦）', type: 'int', default: 2, overridable: true, min: 1, max: 16 },
   { key: 'runtime.maxDepth', group: 'limits', label: '协作链最大深度', type: 'int', default: 3, overridable: false, min: 1, max: 10 },
+  // Wall-clock limit of one shell tool call (R-a, C5-3). `bash`/`remote_bash` never had a default, so a
+  // busy-spinning script waited forever (docs/TODO.md P0#1). Overridable: a bot that runs long builds can ask
+  // for more without changing the global value every other bot inherits.
+  { key: 'tools.bashTimeoutSec', group: 'limits', label: '命令默认超时（秒）', hint: 'bash / remote_bash 没显式传 timeout 时用它；超过这个时间的命令会被终止，需要更长请显式传 timeout', type: 'int', default: 600, overridable: true, min: 1, max: 86400 },
   { key: 'compaction.enabled', group: 'context', label: '自动压缩', type: 'boolean', default: true, overridable: false },
   // Stored as raw tokens; the UI shows k tokens because of `unit: 'k'`.
   { key: 'compaction.triggerTokens', group: 'context', label: '启动压缩阈值', hint: '默认 400k；上下文累计到这个值就压缩，超过模型窗口 90% 时会被自动限制到 90%', type: 'int', unit: 'k', default: 400000, overridable: false, min: 8192, max: 2_000_000 },

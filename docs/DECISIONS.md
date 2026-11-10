@@ -2531,3 +2531,16 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **纪律**：以后新开 SQLite 一律 `openDb()`，不要在业务代码里 `new DatabaseSync(...)`（AGENTS.md §6.3 已写）。
 - **验证**：新增 `test/db-busy.test.ts` 4 例（三条 pragma 的值；第二个写连接等满 busy_timeout 才 `SQLITE_BUSY`；另一线程持锁期间写入**等待后成功**而非抛错；只读连接能读、写被拒、不报 `journal_mode` 相关错，且不创建缺失文件）。全量 `npm test` 638 pass / 0 fail，`npm run typecheck`、`cd web && npx tsc --noEmit` 全绿。
 - **回滚**：revert 本 PR（一个 util + 两处构造）+ 本条。无数据迁移；WAL 是文件属性，回退后库仍是 WAL——旧代码本来就设 WAL，读它没有任何降级。
+
+### D136. `bash` / `remote_bash` 默认超时 600s（`tools.bashTimeoutSec`），超时文案写明「已终止进程组」
+
+- **日期**：2026-11-11
+- **背景**：`timeout` 一直是可选参数，不填就一直等。豆见团队实测的事故里，一个 busy-spin 的脚本让工具调用永不返回，Bot 那一轮既不结束也不报错，4 个 node 进程烧了 1 小时 25 分钟、load average 11（`docs/TODO.md` 平台健壮性 P0#1）。同时 P0#2「超时/取消不杀进程组」的原始描述对 pi-durable 1.5.0 **不成立**：`NodeExecutionEnv` 已经 detached 建组、超时/中止都 `process.kill(-pid,'SIGKILL')`（`dist/env/node.js:216-239`、`:744`），pi-env daemon 同样杀整组（`pi-env/docs/semantics.md` §Commands）——真正缺的是触发那个杀的默认超时。方案见 `docs/refactor/05-remote-env.md` §3.3 与决策 C5-3。
+- **决定**：
+  1. 新增设置项 `tools.bashTimeoutSec`（group `limits`，int，默认 **600**，1–86400，`overridable: true`）。Bot 层可覆盖：同一个 Bot 的构建/测试长任务少了，不用把全局值改给所有 Bot。
+  2. `bash`（`src/plugins/shell.ts`）与 `remote_bash`（`src/plugins/remote-tools.ts`）在执行前把缺省值填进 `timeout`：**模型显式传的值永远优先**，设置项只补空缺。上游 `createBashTool()` 的 `BashToolOptions` 只有 `commandPrefix`/`prepare`，没有默认超时，所以包装注册对象的 `execute` 是唯一入口（已确认可行，05 §3.3 的【推断】在此结清）。
+  3. 超时文案改成模型能读懂的形式：`超时 600s，已终止进程组（命令及其子进程一起被杀）。需要更长时间请显式传 timeout 参数。`；`remote_bash` 加 `[ssh:<machine>]` 前缀。上游只抛 `Command timed out after 600 seconds`，既不说杀了什么，也不说怎么办。`remote_bash` 对 `timeout <= 0` 直接拒绝（上游对非法值也回 `code:'timeout'`，会被误读成「命令跑过并被杀」）。
+  4. 会话 → Bot 的解析走 `PluginServices.botIdOf()`（`ThreadService.botIdOf` 的同步缓存）。缓存不认识该会话时按「未知」处理，落到全局层——不要为这个默认值付一次文档读。
+- **不做**：`setsid` / `nohup &` 主动脱组的进程任何基于进程组的方案都杀不到，这是 ulimit 兜底（R-g）的事，本 PR 不做；仓库里没有 `powershell` 工具，不为对齐文档新造。
+- **接受的风险（必须写进发版说明）**：**默认值生效后，超过 10 分钟的命令会被杀**。编译、数据处理、`npm ci` 类长任务要在调用里显式传 `timeout`。这是有意的取舍：一条能单方面拖死整机的路径，比偶发误杀更贵。
+- **回滚**：revert 本 PR（`settings.ts` 一条 spec、`plugins/tool-timeout.ts`、`shell.ts`、`remote-tools.ts` 一段、`services.ts`/`platform.ts` 各一行）。无数据迁移；已写入 `settings.yaml`/`bot.yaml` 的 `tools.bashTimeoutSec` 回滚后被当作未知 key 忽略（`writeGlobalSettings` 本来就跳过未注册 key）。

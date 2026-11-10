@@ -2,7 +2,9 @@ import path from 'node:path';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { arr, num, obj, opt, str } from '@earendil-works/pi-schema';
 import { loadEnvironments, type RemoteEnvironmentConfig } from '../domain/environments.js';
+import { conversationKey } from '../runtime/ids.js';
 import type { PluginServices } from '../runtime/services.js';
+import { defaultBashTimeoutSec, timeoutText } from './tool-timeout.js';
 
 export function resolveRemoteEnvironment(machine: string): RemoteEnvironmentConfig {
   const envs = loadEnvironments();
@@ -69,6 +71,18 @@ export function createRemoteTools(services: PluginServices) {
     execute: async (rawArgs, api, ctx) => {
       const args = rawArgs as { machine: string; command: string; timeout?: number };
       try {
+        // Same default as `bash` (`tools.bashTimeoutSec`): a remote command that never returns strands the turn just
+        // as badly. An explicit `timeout` wins, and a nonsensical one is refused here instead of being reported back
+        // as a timeout that killed a process group (`resolveTimeoutMs` answers `code:'timeout'` for those too).
+        const requested = args.timeout;
+        if (requested !== undefined && (!Number.isFinite(requested) || requested <= 0)) {
+          return {
+            output: [{ type: 'text' as const, text: `timeout 需要是正的秒数，收到 ${requested}` }],
+            isError: true,
+          };
+        }
+        const seconds = requested ?? defaultBashTimeoutSec(services, conversationKey(api.conversationId));
+
         const envConfig = resolveRemoteEnvironment(args.machine);
         const remoteEnv = services.environmentsPool.getRemoteExecutionEnv(envConfig);
 
@@ -76,7 +90,7 @@ export function createRemoteTools(services: PluginServices) {
         const execResult = await remoteEnv.exec(
           args.command,
           {
-            timeout: args.timeout,
+            timeout: seconds,
             onOutput: (chunk) => {
               outputChunks.push(chunk);
               api.output(chunk);
@@ -88,6 +102,14 @@ export function createRemoteTools(services: PluginServices) {
 
         const outputText = outputChunks.join('');
         if (execResult.ok === false) {
+          // The daemon already killed the remote process group; say which limit hit and on which machine.
+          if (execResult.error.code === 'timeout') {
+            const text = timeoutText(seconds, `ssh:${args.machine}`);
+            return {
+              output: [{ type: 'text' as const, text: outputText ? `${outputText}\n\n${text}` : text }],
+              isError: true,
+            };
+          }
           return {
             output: [{ type: 'text' as const, text: outputText || `Remote execution error: ${execResult.error.message}` }],
             isError: true,

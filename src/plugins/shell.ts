@@ -1,9 +1,49 @@
 import { createBashTool } from '@earendil-works/pi-durable/tools';
 import { defineExtension } from '@earendil-works/pi-durable';
+import { conversationKey } from '../runtime/ids.js';
+import type { PluginServices } from '../runtime/services.js';
+import { defaultBashTimeoutSec, timeoutText } from './tool-timeout.js';
 
-/** `bash` runs in the conversation's working directory; dangerous commands are gated by `security`. */
-export const bashTool = createBashTool();
+/**
+ * Upstream's own timeout failure, `Command timed out after 600 seconds`, thrown from `runCommand()` when the
+ * environment answers `timeout`. It carries no context (not even which limit applied), so the wrapper keeps only the
+ * fact and replaces the text.
+ */
+const UPSTREAM_TIMEOUT = /timed out after [\d.]+ seconds?/i;
 
-export function createShellPlugin() {
-  return defineExtension({ name: 'shell', tools: [bashTool] });
+/**
+ * `bash` runs in the conversation's working directory; dangerous commands are gated by `security`.
+ *
+ * Two things the upstream tool does not do, both from docs/refactor/05-remote-env.md §3.3 (R-a, decision C5-3):
+ * a call without `timeout` gets `tools.bashTimeoutSec` (default 600s) instead of waiting forever, and a timeout reads
+ * as「超时 600s，已终止进程组」rather than the bare abort text. `execute` is the only seam upstream offers
+ * (`BashToolOptions` has `commandPrefix`/`prepare` and no timeout), so the default is filled in on the way in.
+ *
+ * The process group itself is already killed upstream (`NodeExecutionEnv`: spawn detached, then
+ * `process.kill(-pid, 'SIGKILL')`); the text just says so instead of leaving the model to wonder.
+ */
+export function createShellBashTool(services?: Pick<PluginServices, 'botIdOf'>) {
+  const base = createBashTool();
+  return {
+    ...base,
+    async execute(
+      args: Parameters<typeof base.execute>[0],
+      api: Parameters<typeof base.execute>[1],
+      context: Parameters<typeof base.execute>[2],
+    ) {
+      // The model's own `timeout` always wins; the setting only fills a hole.
+      const seconds = args.timeout ?? defaultBashTimeoutSec(services, conversationKey(api.conversationId));
+      try {
+        return await base.execute({ ...args, timeout: seconds }, api, context);
+      } catch (error) {
+        if (error instanceof Error && UPSTREAM_TIMEOUT.test(error.message)) throw new Error(timeoutText(seconds));
+        // An abort (the task was cancelled) and a broken environment keep upstream's wording, which is accurate there.
+        throw error;
+      }
+    },
+  };
+}
+
+export function createShellPlugin(services?: Pick<PluginServices, 'botIdOf'>) {
+  return defineExtension({ name: 'shell', tools: [createShellBashTool(services)] });
 }
