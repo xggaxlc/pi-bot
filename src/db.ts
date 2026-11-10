@@ -231,7 +231,9 @@ export class BotDb {
         updated_at INTEGER NOT NULL,
         completed_at INTEGER,
         turns INTEGER,
-        cost REAL
+        cost REAL,
+        failure_reason TEXT NOT NULL DEFAULT '',
+        resume_round INTEGER NOT NULL DEFAULT 0
       );
       CREATE INDEX IF NOT EXISTS tasks_status ON tasks(status);
       CREATE INDEX IF NOT EXISTS tasks_to_bot ON tasks(to_bot_id);
@@ -316,8 +318,31 @@ export class BotDb {
 
     this.dropTeamColumns();
     this.migrateCollaborationV2();
+    this.migrateTurnLimitColumns();
     // Last: these index columns include one that `migrateCollaborationV2()` adds to old databases.
     this.createHotPathIndexes();
+  }
+
+  /**
+   * The two continuation columns (D146), added the same way `task_conversation_id` was: `PRAGMA table_info(tasks)`
+   * first, then `ALTER TABLE … ADD COLUMN` with a `NOT NULL DEFAULT`, so an old board upgrades in place while the
+   * process keeps running. Both defaults are the "never hit the cap" answer, so every existing row reads as
+   * not-continuable without a backfill.
+   *
+   * No index: the only query that reads them is the continuation claim, and it goes by primary key (`id`).
+   */
+  private migrateTurnLimitColumns(): void {
+    const columns = new Set(
+      (this.db.prepare('PRAGMA table_info(tasks)').all() as { name: string }[]).map((column) => column.name),
+    );
+    if (!columns.has('failure_reason')) {
+      this.db.exec("ALTER TABLE tasks ADD COLUMN failure_reason TEXT NOT NULL DEFAULT ''");
+      log.info('added tasks.failure_reason');
+    }
+    if (!columns.has('resume_round')) {
+      this.db.exec('ALTER TABLE tasks ADD COLUMN resume_round INTEGER NOT NULL DEFAULT 0');
+      log.info('added tasks.resume_round');
+    }
   }
 
   /**
@@ -497,14 +522,16 @@ export class BotDb {
       .prepare(
         `INSERT INTO tasks (id, title, spec, priority, status, from_bot_id, from_conversation_id, to_bot_id,
            conversation_id, task_conversation_id,
-           runtime_task_id, depth, progress, result, error, created_at, updated_at, completed_at, turns, cost)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           runtime_task_id, depth, progress, result, error, created_at, updated_at, completed_at, turns, cost,
+           failure_reason, resume_round)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET title=excluded.title, spec=excluded.spec, priority=excluded.priority,
            status=excluded.status, conversation_id=excluded.conversation_id,
            task_conversation_id=excluded.task_conversation_id,
            runtime_task_id=excluded.runtime_task_id, depth=excluded.depth, progress=excluded.progress,
            result=excluded.result, error=excluded.error, updated_at=excluded.updated_at,
-           completed_at=excluded.completed_at, turns=excluded.turns, cost=excluded.cost`,
+           completed_at=excluded.completed_at, turns=excluded.turns, cost=excluded.cost,
+           failure_reason=excluded.failure_reason, resume_round=excluded.resume_round`,
       )
       .run(
         task.id,
@@ -527,8 +554,39 @@ export class BotDb {
         task.completedAt,
         task.turns ?? null,
         task.cost ?? null,
+        task.failureReason ?? '',
+        task.resumeRound ?? 0,
       );
     return task;
+  }
+
+  /**
+   * Claim one continuation of a task that stopped at its tool-round cap (D146), atomically.
+   *
+   * This single synchronous `UPDATE` **is** the idempotency guard: the `WHERE` only matches a row still `failed` for
+   * `turn_limit`, so the second click of a double-clicked button changes 0 rows and the caller answers "already"
+   * instead of starting a second round. `RETURNING` hands back the new `resume_round` without a second read, and that
+   * round is what keys the round's `task-continue:` / `report:` request ids.
+   *
+   * `runtime_task_id` is cleared here on purpose: the harness task that stopped is terminal, and the resume task's id
+   * is written once `createTask` returns.
+   */
+  claimTaskContinue(taskId: string): { claimed: boolean; round: number } {
+    const row = this.db
+      .prepare(
+        `UPDATE tasks
+            SET status = 'running',
+                resume_round = resume_round + 1,
+                completed_at = NULL,
+                progress = '继续中（第 ' || (resume_round + 1) || ' 轮）',
+                runtime_task_id = NULL,
+                updated_at = ?
+          WHERE id = ? AND status = 'failed' AND failure_reason = 'turn_limit'
+      RETURNING resume_round`,
+      )
+      .get(Date.now(), taskId) as { resume_round?: number } | undefined;
+    if (!row) return { claimed: false, round: 0 };
+    return { claimed: true, round: Number(row.resume_round ?? 0) };
   }
 
   /**
@@ -1109,6 +1167,8 @@ function toTask(row: Record<string, unknown>): BoardTask {
     completedAt: row.completed_at === null ? null : Number(row.completed_at),
     turns: row.turns === null ? undefined : Number(row.turns),
     cost: row.cost === null ? undefined : Number(row.cost),
+    failureReason: String(row.failure_reason ?? ''),
+    resumeRound: Number(row.resume_round ?? 0),
   };
 }
 

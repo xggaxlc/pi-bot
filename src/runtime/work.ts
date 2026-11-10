@@ -16,7 +16,8 @@ import type { EventBus } from './events.js';
 import { conversationIdOf } from './ids.js';
 import type { createSubagentTask, SubagentInput } from './subagent.js';
 import type { ThreadService } from './threads.js';
-import { assignRequestId, changeRequestId, reportRequestId } from './work-ids.js';
+import { assignRequestId, changeRequestId, reportRequestId, taskContinueRequestId } from './work-ids.js';
+import { TURN_LIMIT_REASON, failureCopy, turnLimitCopy, UNKNOWN_REASON } from './turn-limit.js';
 
 const log = createLogger('work');
 const ctx: Context = BACKGROUND_CONTEXT;
@@ -57,6 +58,8 @@ export interface WorkDeps {
   harness(): Harness;
   /** Same reason: the assignment task is created in `start()`. */
   assignmentTask(): ReturnType<typeof import('./assignment.js').createAssignmentTask>;
+  /** The v1 continuation of an assignment stopped at its tool-round cap (D146). */
+  assignmentResumeTask(): ReturnType<typeof import('./assignment.js').createAssignmentResumeTask>;
   subagentTask(): ReturnType<typeof createSubagentTask>;
   whoIs(conversationId: string): Promise<{ bot: BotConfig; thread: ThreadDoc | undefined }>;
   ensureDmThread(botId: string): Promise<Conversation>;
@@ -260,6 +263,17 @@ export class WorkService {
     if (!task) return { ok: false, message: `没有任务 ${input.taskId}` };
     if (!input.text.trim()) return { ok: false, message: '内容不能为空' };
     if (task.status === 'completed' || task.status === 'cancelled' || task.status === 'failed' || task.status === 'timeout') {
+      // The one terminal state that can be resumed in place (D146): stopped at the tool-round cap, context intact.
+      // The tool name stays `message_task` (D133) and the allowlist is exactly this column. Mode and text are
+      // ignored on purpose: a continue starts no user message, so the text must not be submitted as an `input`.
+      if (task.status === 'failed' && task.failureReason === TURN_LIMIT_REASON) {
+        const resumed = await this.continueTask({ taskId: task.id, fromBotId: input.fromBotId });
+        if (!resumed.ok) return { ok: false, message: resumed.message };
+        return {
+          ok: true,
+          message: `${resumed.message}这次没有把你的正文送进会话（「继续」是从工具结果接着跑，不是新指令）；要追加要求，等它回到 running 再发。`,
+        };
+      }
       return { ok: false, message: `任务 #${task.id} 已结束（${task.status}），如需继续请新建任务。` };
     }
     // The work-order session is the bot's own working context for this task (D131). Steering it is not
@@ -310,6 +324,130 @@ export class WorkService {
         .filter(Boolean)
         .join(''),
     };
+  }
+
+  /**
+   * Resume a work order that stopped at its tool-round cap, in the same session (D146).
+   *
+   * Three steps, and the order matters:
+   * 1. `claimTaskContinue` — one synchronous `UPDATE` flipped `failed`+`turn_limit` to `running`, bumped
+   *    `resume_round`, cleared `completed_at` / `runtime_task_id`. 0 rows means "already continuing" or "not this
+   *    kind of failure", and **that** is what makes a double click open one round, not the front-end.
+   * 2. `submit({ type:'continue' })` — no user message, so the run resumes on the tool results it stopped on
+   *    (`harness/types.d.ts` `SubmissionDraft` `type:'continue'`). The request id is the round, so the base hands
+   *    back the first submission for a repeat (`D42`).
+   * 3. `app.assignment_resume` v1 — `run` → `drain` → `report`, owned by the delegator's conversation and
+   *    `background: true` like the original assignment. No new session, no new board row, no new tool.
+   */
+  async continueTask(input: {
+    taskId: string;
+    fromBotId?: string;
+  }): Promise<{ ok: boolean; message: string; already?: boolean; round?: number }> {
+    const task = this.deps.db.getTask(input.taskId);
+    if (!task) return { ok: false, message: `没有任务 ${input.taskId}` };
+    const claim = this.deps.db.claimTaskContinue(task.id);
+    if (!claim.claimed) {
+      if (task.status === 'running') {
+        return { ok: true, already: true, round: task.resumeRound ?? 0, message: '已经在继续这一轮。' };
+      }
+      return { ok: false, message: `任务 #${task.id} 不是轮次上限停住的，不能这样继续。` };
+    }
+    const round = claim.round;
+    const running = this.deps.db.getTask(task.id) ?? task;
+    this.deps.events.publish({ type: 'task', data: running });
+
+    const session = running.taskConversationId;
+    const dm = running.conversationId;
+    if (!session || !dm) {
+      this.revertContinue(running);
+      return { ok: false, message: `任务 #${task.id} 没有工单会话，无法继续。` };
+    }
+    const conversationId = conversationIdOf(session);
+    const requestId = taskContinueRequestId(task.id, round);
+    let admitted = false;
+    try {
+      const conversation = await this.deps.harness().conversation(conversationId, ctx);
+      if (conversation) {
+        await conversation.submit({ type: 'continue', requestId }, ctx);
+        admitted = true;
+      }
+    } catch (error) {
+      // `ConversationBusy`: another run still owns the session. Fall through to the ledger check below.
+      log.warn(`continuing task ${task.id} in ${session} did not admit a continue`, error);
+    }
+    if (!admitted) {
+      // A submit that lost a race, or one admitted before a restart: the ledger is the authority (D42).
+      admitted = await this.deps.harness()
+        .commit(async (tx) => (await tx.submissionByRequest(conversationId, requestId)) !== undefined, ctx)
+        .catch(() => false);
+    }
+    if (!admitted) {
+      this.revertContinue(running);
+      return { ok: false, message: `任务 #${task.id} 的工单会话不在或正忙，这次没有继续；原因还在，可以再点一次。` };
+    }
+
+    const resolved = Number(resolveSettings(running.toBotId).values['runtime.taskTimeoutMin']);
+    const timeoutMin = Number.isFinite(resolved) && resolved > 0 ? resolved : DEFAULTS.taskTimeoutMin;
+    try {
+      const runtimeTaskId = await this.deps.harness().commit(async (tx) => {
+        const id = await tx.createTask(
+          this.deps.assignmentResumeTask(),
+          {
+            taskId: running.id,
+            title: running.title,
+            round,
+            fromBotId: running.fromBotId,
+            fromConversationId: running.fromConversationId,
+            dmConversationId: dm,
+            taskConversationId: session,
+            timeoutMin,
+          },
+          {
+            // Same shape as the original dispatch: the wall clock restarts here, and the run may outlive the
+            // delegator's window (D131).
+            ownership: { kind: 'conversation' },
+            conversationId: conversationIdOf(running.fromConversationId),
+            background: true,
+          },
+        );
+        return String(id);
+      }, ctx);
+      const next = this.deps.db.upsertTask({
+        ...(this.deps.db.getTask(running.id) ?? running),
+        runtimeTaskId,
+        updatedAt: Date.now(),
+      });
+      this.deps.events.publish({ type: 'task', data: next });
+      return {
+        ok: true,
+        round,
+        message: `任务 #${task.id} 继续中（第 ${round} 轮）：从它停下的工具结果接着跑，不是重派。`,
+      };
+    } catch (error) {
+      log.warn(`creating the resume task for ${task.id} (round ${round}) failed`, error);
+      this.revertContinue(running);
+      return {
+        ok: false,
+        message: `任务 #${task.id} 的继续没建起来：${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+  }
+
+  /**
+   * Undo a claim whose continue never got admitted (D146).
+   *
+   * `failure_reason` stays and `resume_round` is not decremented: the next click claims the *next* round, with a
+   * fresh request id, rather than replaying a dead one.
+   */
+  private revertContinue(row: BoardTask): void {
+    const next = this.deps.db.upsertTask({
+      ...row,
+      status: 'failed',
+      progress: '继续没开起来（工单会话不可用），可以再点一次',
+      completedAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    this.deps.events.publish({ type: 'task', data: next });
   }
 
   private async admitChange(
@@ -417,6 +555,17 @@ export class WorkService {
     }
 
     await this.deps.harness().abortTask(Number(task.runtimeTaskId) as TaskId, ctx);
+    // A continued round is owned by the original assignment task, which is already terminal, so aborting the resume
+    // task does not stop the run (D146). Abort the session itself — **without** `background: true`: that flag walks
+    // past the terminal owner and would reach unrelated background work.
+    if ((task.resumeRound ?? 0) > 0 && task.taskConversationId) {
+      try {
+        const conversation = await this.deps.harness().conversation(conversationIdOf(task.taskConversationId), ctx);
+        await conversation?.abort(ctx);
+      } catch (error) {
+        log.warn(`aborting the continued round of task ${task.id} failed`, error);
+      }
+    }
     // Write after the abort phase so this specific line wins. `markCancelled` keeps a non-empty progress
     // when the row is already cancelled.
     const fresh = this.deps.db.getTask(task.id) ?? task;
@@ -522,31 +671,61 @@ export class WorkService {
 
   markSettled(
     taskId: string,
-    input: { status: TaskStatus; answer: string; runtimeTaskId: string; error?: string },
+    input: {
+      status: TaskStatus;
+      answer: string;
+      runtimeTaskId: string;
+      error?: string;
+      /**
+       * Why this round delivered nothing (D146): `'turn_limit'` / `'provider_error'` / `'unknown'`.
+       * Timeout and cancel leave the column empty on purpose.
+       */
+      failureReason?: string;
+      /** Tool rounds the run took, from `settled.detail` (`"3 turns"`). */
+      turns?: number;
+      /** The conversation's `pi.agent.maxTurns` when the run settled. */
+      maxTurns?: number;
+      /** Provider error text, kept verbatim (truncated) in `tasks.error` for `provider_error`. */
+      errorText?: string;
+    },
   ): void {
     const existing = this.deps.db.getTask(taskId);
     if (!existing) return;
     if (TERMINAL_TASK_STATUSES.includes(existing.status)) return;
+    // The named branches rewrite both lines; the plain and timeout branches keep their existing defaults
+    // verbatim (the timeout sentence belongs to the work order, not to D136's bash timeout).
+    const failure =
+      input.status === 'failed'
+        ? failureCopy({
+            failureReason: input.failureReason,
+            turns: input.turns,
+            maxTurns: input.maxTurns,
+            errorText: input.errorText,
+          })
+        : undefined;
     const progress =
-      input.status === 'completed'
+      failure?.progress ??
+      (input.status === 'completed'
         ? '已完成'
         : input.status === 'failed'
           ? input.error || existing.error || '执行中断或失败'
           : input.status === 'timeout'
             ? input.error || existing.error || '执行超时'
-            : existing.progress;
+            : existing.progress);
     const error =
-      input.status === 'failed'
+      failure?.error ??
+      (input.status === 'failed'
         ? input.error || existing.error || '运行未产出结果'
         : input.status === 'timeout'
           ? input.error || existing.error || '任务执行超时'
-          : existing.error;
+          : existing.error);
     const next = this.deps.db.upsertTask({
       ...existing,
       status: input.status,
       result: input.answer,
       progress,
       error,
+      failureReason: input.status === 'failed' ? input.failureReason || UNKNOWN_REASON : '',
       completedAt: Date.now(),
       updatedAt: Date.now(),
       runtimeTaskId: input.runtimeTaskId,
@@ -828,6 +1007,24 @@ export class WorkService {
           continue;
         }
         const found = inspected.get(row.runtimeTaskId);
+        if (row.failureReason === TURN_LIMIT_REASON && !found) {
+          // A continued round whose resume task is gone while the row still says `running` (D146). Put it back to
+          // the failure it came from, keep `failure_reason` so the card still offers 「继续」, and do **not** abort
+          // the work-order session: the context in it is exactly what the next round needs.
+          const copy = turnLimitCopy(undefined, undefined);
+          const next = this.deps.db.upsertTask({
+            ...row,
+            status: 'failed',
+            progress: copy.progress,
+            error: copy.error,
+            updatedAt: Date.now(),
+            completedAt: Date.now(),
+          });
+          this.deps.events.publish({ type: 'task', data: next });
+          result.failed += 1;
+          log.warn(`reconciled continued task ${row.id}: its resume task is gone`);
+          continue;
+        }
         if (found && !staleAssignment(found)) continue;
         const reason = found
           ? '启动对账：任务定义已升级，旧的挂起状态无法继续'

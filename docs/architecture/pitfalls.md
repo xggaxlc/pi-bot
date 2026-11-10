@@ -34,6 +34,9 @@
 | **删附件时直接改写 entry 的 `data.attachments`** | durable 的 `EntryRecord` 不可变、`submit()` 只追加，没有编辑 API；硬改 sqlite 会破坏重放，「历史可审计」这条底线没了 | 删除 = 追加 `app.bot-file-removed` tombstone；渲染侧过滤（D115）。GC 同理：只 unlink 文件，不改历史（D116） |
 | **删引用就顺手 unlink** | 同一个 storedName 可能被多条 entry（转发）或排队中的 InboxDoc 条目引用，删了另一条消息的图就坏了 | 删前扫一遍会话 + inbox 数引用（`scanAttachmentReferences`），只有 0 引用才 unlink；命中扫描上限按「有人引用」处理 |
 | **把 uploads 的大小当成无上限** | `send_file` + 入站上传只增不删：30 天记录 + 几张截图就能吃掉几 GB，用户不知道该清哪里 | 保留期 / 配额在全局设置（`uploads.retentionDays` / `uploads.quotaMb`，`group: 'data'`）；`UploadsGc` 每日跑一次；新增写 uploads 的路径不需要自己清理，但**不要**假设文件会永久存在（渲染必须过存在性检查） |
+| **撞轮次上限报成「运行未产出结果」（2026-11 事故）** | 工单跑到 `runtime.maxTurns` 时界面只说「运行未产出结果」，开发丢了收尾工作：底座明明给了 `settled.reason === 'turn_limit'` + `detail: "N turns"`，`run` 读完又丢掉 | 判定只看 `settled.reason`，**不要数 `pi.generation` 条数**（条数不是 `pi.live.run.turns`，一轮工具才 +1；相等会把别的停法误标成可继续）。原因写 `tasks.failure_reason='turn_limit'`（状态仍是 `failed`，不加新状态），文案在 `src/runtime/turn-limit.ts`，续跑走 `WorkService.continueTask` → `type:'continue'`（新 run 的 `turns` 从 0 起）+ `app.assignment_resume`。`message_task` 只在这一列上放行。见 D146 |
+| **把「运行未产出结果」当所有失败的兑底** | 同一句兑底吞掉了供应商真因：配额用尽 / 限流 / 配置错的 `errorMessage` 明明就在会话最后一条 `pi.assistant` 里（`stopReason: 'error'`），看板上却只有「运行未产出结果」 | `model_error` 的 `settled.detail` **就是**错误原文（`generation.js:334`），其它 reason 再退到会话里最后一条 `errorMessage`；写 `failure_reason='provider_error'` + `error='模型服务出错：<原文，截 300 字>'`。**只有 `turn_limit` 显示「继续」**；「重试」（重新派同一 spec）还没做，别在卡片上放一个半成品按钮。见 D146 决定 10/11 |
+| **给 `type:'continue'` 补一条用户消息** | 轮次上限这一支用 `type:'input'` 或先 `message_task` 补一句，模型会把上下文当新任务重新读文件，白烧一轮；C1-e 的 `continueId` 也不适用（那是分身续用） | 工具已经跑完、上下文停在工具结果上，只能用 `{ type: 'continue', requestId: 'task-continue:<id>:<round>' }`；**不要**把它加进 `isHandoffRequest()`（否则打断会把它当派发撤回） |
 
 ## 不留兼容层（原 §9 全文）
 

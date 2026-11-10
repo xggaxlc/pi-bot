@@ -92,3 +92,15 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 `EnvironmentsPool.probe()` 的 `autoAccept` 默认 **false**。未知主机返回 409 `host_key_unknown` + sha256 指纹，只有用户点「我已核对，信任该主机」（`POST /api/environments/:id/accept`）才写 `ssh/known_hosts`。**不要为了少一步把默认值改回自动信任。** `environments.yaml` 里的 `hostKey` 只是审计/展示记录，**不是信任来源**（信任只看 `known_hosts`）。主机密钥**变化**永远不自动接受（409 `HostKeyChangedError`），换了机器就先 `forget` 再重新核对。
 
 新机器点「测试连接」后「在线」圆点保持灰色是有意的：到服务器上 `ssh-keygen -lf <hostkey>.pub` 核对一致再点确认。`host_key_changed` 说明远端密钥真的变了，不是网络抖动。
+
+## 工单撞工具轮次上限 / 撞供应商限流：可见、可继续（D146）
+
+判定、文案、续跑各自只有一个入口，别在别处再拼一套：
+
+- **判定**：`src/runtime/turn-limit.ts`（`TURN_LIMIT_REASON` / `MODEL_ERROR_REASON` / `parseTurnLimitTurns` / `failureCopy`）。依据是底座结算的 `settled.reason` 与 `settled.detail`：`turn_limit` 的 detail 是 `"N turns"`，`model_error` 的 detail 就是供应商错误原文（`pi-durable/dist/harness/generation.js:334`）。分母读会话语的 `pi.agent.maxTurns`（`PluginServices.maxTurnsOf?`，实现是 `Platform.liveState().maxTurns`）。**不数 `pi.generation` 条数**，也不读 `pi.live.runFailure`（下一轮 `startRun` 会删它，不能当按钮依据）。
+- **落库**：`tasks.failure_reason`（`'turn_limit'` / `'provider_error'` / `'unknown'`；完成 / 超时 / 取消为空串）与 `tasks.resume_round`，`BotDb.migrateTurnLimitColumns()` 就地补列（`PRAGMA table_info` + `ALTER TABLE … NOT NULL DEFAULT`，不停机）；读写分别在 `upsertTask` / `toTask`。状态仍是 `failed`，**没有** `turn_exhausted`。
+- **写原因**：`WorkService.markSettled`（`src/runtime/work.ts`）。文案只在 `failureCopy()` 里分叉：轮次 → `turnLimitCopy()`；供应商 → `模型服务出错：<原文，截 300 字>`；超时与未命名失败保持原字符串不动。
+- **结算链**：`src/runtime/assignment.ts` 的 `run` 读 `settled` → `settleCarry()`（async：`model_error` 用 `settled.detail`，其它 reason 再退到会话里最后一条 `stopReason:'error'` 的 `errorMessage`）→ checkpoint 带 `failureReason/turns/maxTurns/errorText` → `drainWorkOrder()`（有原因就不许按「有没有助手文本」判成 `completed`）→ `reportWorkOrder()`（标题 `[任务 #<id> 未完成：已达轮次上限]`，round ≥ 1 用 `report:<id>:<round>` / `report-copy:<id>:<round>`）。
+- **续跑**：`WorkService.continueTask`（`src/runtime/work.ts`）= 同步占位 `BotDb.claimTaskContinue` → `submit({ type:'continue', requestId:'task-continue:<id>:<round>' })`（键只在 `src/runtime/work-ids.ts` 拼，**不进** `isHandoffRequest`）→ 建 `app.assignment_resume` v1（`run` → `drain` → `report`，挂委派方会话、`background: true`，墙钟重算）。会话不在或 `ConversationBusy` 时按 requestId 查账本，有提交算成功，没有就把行改回 `failed`。
+- **入口**：`POST /api/tasks/:id/continue`（body 可空）与 `message_task` 的窄放行（只在 `failed && failure_reason==='turn_limit'`，正文不进会话）。前端按钮在 `web/src/components/WorkCard.tsx`（`data-work-continue`，折叠态、「打开详情」旁边），点击走 `web/src/components/ChatMessageList.tsx` 的 `continueWork`，幂等不靠前端。`provider_error` 的「重试」（重新派同一 spec）**未做**，见 D146 决定 11。失败原因同时写成卡上的文字（`data-work-failure`，只给有 `failure_reason` 的行），不只放在徐标 tooltip 里。
+- **取消与对账**：取消续跑这一轮要 `abortTask` + `conversation.abort`（**不带** `background`）；`reconcileBoardTasks()` 对「`running` + resume 任务已不在 + `failure_reason='turn_limit'`」改回 `failed`、保留 reason、不 abort 工单会话。
