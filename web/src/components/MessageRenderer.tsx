@@ -2,8 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import type { Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
-import { vscDarkPlus } from 'react-syntax-highlighter/dist/esm/styles/prism';
+// 深路径而不是包名的桶文件：桶文件 re-export 了 `Light` / `LightAsync` / `PrismAsync*`，会把 `lowlight` +
+// `highlight.js` 也拖进包体（W-b 实测）。语言注册在 `lib/codeLanguages.ts`，那里 import 的是同一个模块。
+import SyntaxHighlighter from 'react-syntax-highlighter/dist/esm/prism-light';
+// 深路径而不是 `…/styles/prism` 的桶文件：桶里有 40 多个主题，靠 tree-shaking 甩掉它们不如根本不引用。
+import vscDarkPlus from 'react-syntax-highlighter/dist/esm/styles/prism/vsc-dark-plus';
+import { resolveCodeLanguage } from '../lib/codeLanguages';
 import { Check, Copy, ChevronDown, ChevronRight, Sparkles, FileCode } from 'lucide-react';
 import { BotAvatarIcon } from './BotAvatarIcon';
 import { BotConfig } from '../types';
@@ -210,9 +214,20 @@ export const MessageRenderer: React.FC<MessageRendererProps> = ({
   );
 };
 
+/** 代码块容器的内联样式（`SyntaxHighlighter.customStyle` 与纯文本兜底的 `<pre>` 共用，保证两种渲染外观一致）。 */
+const CODE_BLOCK_STYLE: React.CSSProperties = {
+  margin: 0,
+  padding: '12px 14px',
+  backgroundColor: '#141416',
+  fontSize: '12.5px',
+  lineHeight: 1.5,
+};
+
 const CodeBlock: React.FC<{ language: string; value: string }> = ({ language, value }) => {
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 只有已注册语言才交给 refractor；判不出来（mermaid / toml / text / 空标签…）走纯文本，不抛异常（W-b）。
+  const resolvedLanguage = resolveCodeLanguage(language);
 
   useEffect(() => {
     return () => {
@@ -264,20 +279,20 @@ const CodeBlock: React.FC<{ language: string; value: string }> = ({ language, va
       </div>
 
       <div className="overflow-x-auto text-[12.5px] font-mono">
-        <SyntaxHighlighter
-          language={language || 'text'}
-          style={vscDarkPlus}
-          customStyle={{
-            margin: 0,
-            padding: '12px 14px',
-            backgroundColor: '#141416',
-            fontSize: '12.5px',
-            lineHeight: 1.5,
-          }}
-          wrapLongLines={false}
-        >
-          {value}
-        </SyntaxHighlighter>
+        {resolvedLanguage ? (
+          <SyntaxHighlighter
+            language={resolvedLanguage}
+            style={vscDarkPlus}
+            customStyle={CODE_BLOCK_STYLE}
+            wrapLongLines={false}
+          >
+            {value}
+          </SyntaxHighlighter>
+        ) : (
+          <pre style={CODE_BLOCK_STYLE}>
+            <code>{value}</code>
+          </pre>
+        )}
       </div>
     </div>
   );

@@ -48,11 +48,11 @@ npm run check                                      # = typecheck + check:web + t
 
 ```bash
 npm run typecheck                                  # tsc --noEmit（只覆盖 src/，不含 web/）
-npm run check:web                                  # 前端 tsc --noEmit + vite build 到 /tmp/pi-bot-web-check + 生成并校验 .gz/.br（约 25 秒）
+npm run check:web                                  # 前端 tsc --noEmit + vite build 到唯一临时目录 + 预压缩校验 + 体积预算（约 20 秒）
 npm test                                           # PI_BOT_TEST=1 tsx --test test/*.test.ts
 ```
 
-**改 `web/` 必须跑 `npm run check:web`**：根目录 `npm run typecheck` 不覆盖 `web/`，前端类型检查只能靠这条。`check:web` 每次先清空 `/tmp/pi-bot-web-check`，构建产物只落 `/tmp`，**不碰仓库的 `public/`**。
+**改 `web/` 必须跑 `npm run check:web`**：根目录 `npm run typecheck` 不覆盖 `web/`，前端类型检查只能靠这条。`check:web` 的实现是 `web/scripts/check-web.mjs`：每次用 `mkdtemp` 拿一个**唯一**临时目录（`/tmp/pi-bot-web-check-XXXXXX`），成功即删、失败保留并打印路径（`--keep` 强制保留）。构建产物只落 `/tmp`，**不碰仓库的 `public/`**，同机多个 worktree / Bot 同时跑也互不干扰（以前是固定的 `/tmp/pi-bot-web-check`，后启动的会把前一个的产物删掉，QA 验收时被别的 gate 清空过）。
 
 **改了提示词或工具描述，必须跑 `npm run prompt:snapshot -- --update` 并把快照 diff 提进 PR**：这条用假 provider（不调真模型、不花钱）跑 5 个场景，把实际发给模型的 system（按段）与 tools 写进 `test/__snapshots__/prompts/*.txt`。reviewer 靠这份 diff 看「到底改了哪句话、长了多少字符」；长度超 `prompts/budget.json` 的上限脚本直接失败（口径见 `docs/refactor/08-prompts.md` §4）。提示词没改时 `npm test` 里的 `test/prompt-snapshot.test.ts` 会替你确认快照没漂。
 
@@ -81,7 +81,7 @@ cd <worktree-root>/<slug> && git config core.hooksPath .githooks
 
 探活：`curl -s http://localhost:<dev-port>/health` → `{"status":"ok",...,"version":"x.y.z"}`
 
-前端构建验证：**日常直接 `npm run check:web`**（产物落 `/tmp/pi-bot-web-check`）。需要一份单独产物时再手写 outDir：
+前端构建验证：**日常直接 `npm run check:web`**（产物落在一个唯一临时目录，成功即清理；要留着看就 `--keep`）。需要一份单独产物时再手写 outDir：
 
 ```bash
 cd <dev-workspace>/web
@@ -90,7 +90,9 @@ npx vite build --outDir /tmp/pi-bot-web-verify
 
 > `web/vite.config.ts` 里 `build.outDir` 是 `../public` 且 `emptyOutDir: true`。直接 `npm run build` / `npm run build:web` 会清空仓库的 `public/`。**`build:web` 只属于发布链路，不是验证手段。** 验证一律 `npm run check:web`。
 
-> **构建产物必须带 `.gz` / `.br`**：`vite build` 之后跑 `web/scripts/precompress.mjs <outDir>`（`build:web` 与 `check:web` 都已接上），它给 `assets/*.js|css` 和 `index.html` 生成预压缩文件，并校验齐全——缺一个 `.gz` 就以非零码退出。原因是 `serveStatic({ precompressed: true })` 找不到预压缩文件时会**静默回退到未压缩**、不报错（线上只会悄悄变慢）。脚本只认参数里的 outDir（`check:web` 传 `/tmp/pi-bot-web-check`，`build` 传 `../public`），不要硬编码路径；只想校验不生成时加 `--verify`。
+> **构建产物必须带 `.gz` / `.br`**：`vite build` 之后跑 `web/scripts/precompress.mjs <outDir>`（`build:web` 与 `check:web` 都已接上），它给 `assets/*.js|css` 和 `index.html` 生成预压缩文件，并校验齐全——缺一个 `.gz` 就以非零码退出。原因是 `serveStatic({ precompressed: true })` 找不到预压缩文件时会**静默回退到未压缩**、不报错（线上只会悄悄变慢）。脚本只认参数里的 outDir（`check:web` 传它自己 `mkdtemp` 出来的目录，`build` 传 `../public`），不要硬编码路径；只想校验不生成时加 `--verify`。
+
+> **体积预算（W-b）**：`web/scripts/budget.mjs <outDir>` 在预压缩之后跑（`build:web` 与 `check:web` 都接了），读 `web/budget.json` 校验四项 gzip 体积——**入口 chunk**、**首屏 JS 合计**（入口 + 静态 import 的 vendor chunk，防“把代码挪进 vendor 就骗过入口”）、**CSS**、**最大的单个懒加载 chunk**。任一项超了就以非零码退出，所以体积回涨会直接卡住构建。数值按“落地时实测 +10%”留余量；要调高就在 PR 里写清前后数字和理由。
 
 开发数据目录可随时重置（里面只有 dev 的 Bot / 记忆 / SQLite）。目录以 `AGENTS.local.md` 为准，**不要**对生产数据目录执行：
 

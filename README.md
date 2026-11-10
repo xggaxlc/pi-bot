@@ -192,7 +192,7 @@ pi-bot restart                        # 重启服务进程
 | `pi-bot restart` | 优雅重启服务 | 自动向系统守护发送平滑重启信号 |
 | `npm test` | 全量自动化测试 | 自动带 `PI_BOT_TEST=1` 物理防护隔离生产目录 |
 | `npm run typecheck` | 后端类型检查 | 覆盖 `src/` 与测试代码，**不覆盖 `web/`** |
-| `npm run check:web` | 前端类型检查 + 构建验证 | web typecheck + vite build 到 `/tmp/pi-bot-web-check`，不写 `public/` |
+| `npm run check:web` | 前端类型检查 + 构建验证 | web typecheck + vite build 到**每次 mkdtemp 的唯一临时目录**（`web/scripts/check-web.mjs`，跑完清理）+ 预压缩校验 + 体积预算，不写 `public/`；同机并发跑互不干扰 |
 | `npm run check` | 本地全量门禁 | `typecheck` + `check:web` + `test`；本地 pre-push 只跑 `check:web` |
 | `npm run build:web` | 前端生产构建 | 编译产物写入 `public/`。只用于首次部署和发布链路；验证构建用 `npm run check:web`，不要拿 `build:web` 当检查（会清空 `public/`） |
 | `gh release create vX.Y.Z` | 发布 GitHub Release | 打 tag 后必须同步创建 Release，仓库 Releases 页是用户直接查看的入口 |

@@ -11,7 +11,8 @@
  *   node scripts/precompress.mjs <outDir> --verify   # 只校验，不生成
  *
  * `<outDir>` 是 **vite 实际写出的目录**：`npm run build` 是 `../public`（见 `vite.config.ts` 的
- * `build.outDir`），`npm run check:web` 是 `/tmp/pi-bot-web-check`。脚本不硬编码任何输出路径，只认参数，
+ * `build.outDir`），`npm run check:web` 是 `mkdtemp` 出来的唯一临时目录
+ * （`/tmp/pi-bot-web-check-XXXXXX`）。脚本不硬编码任何输出路径，只认参数，
  * 所以对任意 `--outDir` 都成立；目录不像一份 vite 产物（没有 `assets/`、或里面没有 js/css）时直接失败，
  * 写错路径不会“校验通过 0 个文件”。
  *
@@ -26,7 +27,7 @@ import zlib from 'node:zlib';
 
 const USAGE = `用法：node scripts/precompress.mjs <outDir> [--verify]
 
-  <outDir>    vite 的实际输出目录（npm run build → ../public；npm run check:web → /tmp/pi-bot-web-check）
+  <outDir>    vite 的实际输出目录（npm run build → ../public；npm run check:web → /tmp/pi-bot-web-check-XXXXXX）
   --verify    只校验，不生成
 
 给 <outDir> 里的 assets/*.js、assets/*.css、index.html 生成 .gz（level 9）与 .br（quality 11），

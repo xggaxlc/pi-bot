@@ -4,6 +4,132 @@ import path from 'path';
 
 const apiTarget = process.env.VITE_API_TARGET || 'http://localhost:3210';
 
+/**
+ * 从模块 id 里取 npm 包名（`…/node_modules/@radix-ui/react-dialog/dist/…` → `@radix-ui/react-dialog`）。
+ * 取不到（业务代码、虚拟模块）返回 `null`。
+ */
+function packageNameOf(id: string): string | null {
+  const marker = '/node_modules/';
+  const index = id.lastIndexOf(marker);
+  if (index === -1) return null;
+  const rest = id.slice(index + marker.length);
+  if (rest.startsWith('@')) return rest.split('/').slice(0, 2).join('/');
+  return rest.split('/')[0];
+}
+
+/**
+ * vendor 分组（W-b，07-web-perf F3）。
+ *
+ * 目的有两个：
+ * 1. **发版缓存**：业务代码一变，入口 chunk 的 hash 就变，但 react / markdown / 高亮这些 vendor 的 hash 不变，
+ *    浏览器直接命中 `immutable` 缓存。不做拆分时全站只有一个 chunk，每次发版都得重下全部依赖。
+ * 2. **并行下载**：入口 chunk 变小，几个 vendor chunk 可以并行取。
+ *
+ * 三条纪律：
+ * - **按包名归组**（`packages` 精确名 + `prefixes` 明确前缀），不做路径 substring 硬匹配。
+ * - **`react` 只在一个 chunk 里**：react / react-dom / scheduler 必须同组，否则两个 chunk 各带一份 React →
+ *   hooks 直接报错。用精确相等判断，避免 `react-markdown` / `react-syntax-highlighter` 这类“名字以 react
+ *   开头”的包被误收进来。
+ * - **不能出现循环 chunk**：每个 vendor chunk 只允许单向依赖 `vendor-react`。下面每组都把该组自己的运行时
+ *   依赖闭包算进去了（`refractor` 依赖的 `hastscript` / `parse-entities` 归 markdown；`@radix-ui/*` 依赖的
+ *   `aria-hidden` / `react-remove-scroll` 系列归 radix），否则 rollup 会报 `Circular chunk: A -> B -> A`，
+ *   运行时可能有 TDZ。**改这里之后必须确认构建输出里没有这条警告。**
+ *
+ * 业务代码（`web/src/**`）永远留在入口 / 各个 `React.lazy` 的异步 chunk 里。
+ */
+const VENDOR_GROUPS: ReadonlyArray<{
+  name: string;
+  packages: readonly string[];
+  prefixes?: readonly string[];
+}> = [
+  { name: 'vendor-react', packages: ['react', 'react-dom', 'scheduler'] },
+  {
+    name: 'vendor-highlight',
+    packages: [
+      'react-syntax-highlighter',
+      'refractor',
+      'prismjs',
+      'lowlight',
+      'highlight.js',
+      'fault',
+      '@babel/runtime',
+    ],
+  },
+  {
+    name: 'vendor-markdown',
+    packages: [
+      'react-markdown',
+      'remark-gfm',
+      'unified',
+      'vfile',
+      'vfile-message',
+      'bail',
+      'trough',
+      'devlop',
+      'zwitch',
+      'is-plain-obj',
+      'extend',
+      'ccount',
+      'longest-streak',
+      'markdown-table',
+      'trim-lines',
+      'property-information',
+      'hastscript',
+      'parse-entities',
+      'decode-named-character-reference',
+      'character-entities',
+      'character-entities-html4',
+      'character-entities-legacy',
+      'character-reference-invalid',
+      'is-alphabetical',
+      'is-alphanumerical',
+      'is-decimal',
+      'is-hexadecimal',
+      'stringify-entities',
+      'space-separated-tokens',
+      'comma-separated-tokens',
+      'html-url-attributes',
+      'style-to-object',
+      'inline-style-parser',
+      'web-namespaces',
+      'estree-util-is-identifier-name',
+      'escape-string-regexp',
+      '@ungap/structured-clone',
+    ],
+    // micromark-* / mdast-* / hast-* / unist-* / remark-* 是 markdown 的主干，按前缀收。
+    prefixes: ['remark-', 'micromark', 'mdast-', 'hast-', 'unist-'],
+  },
+  {
+    name: 'vendor-radix',
+    packages: [
+      'aria-hidden',
+      'react-remove-scroll',
+      'react-remove-scroll-bar',
+      'react-style-singleton',
+      'react-focus-lock',
+      'react-clientside-effect',
+      'focus-lock',
+      'use-sidecar',
+      'use-callback-ref',
+      'get-nonce',
+      'detect-node-es',
+      'tslib',
+    ],
+    prefixes: ['@radix-ui/', '@floating-ui/'],
+  },
+];
+
+/** `manualChunks`：把 node_modules 归到上面的 vendor chunk，其余（业务代码）留在默认 chunk。 */
+function manualChunks(id: string): string | undefined {
+  const pkg = packageNameOf(id);
+  if (!pkg) return undefined;
+  for (const group of VENDOR_GROUPS) {
+    if (group.packages.includes(pkg)) return group.name;
+    if (group.prefixes?.some((prefix) => pkg.startsWith(prefix))) return group.name;
+  }
+  return 'vendor-misc';
+}
+
 export default defineConfig({
   plugins: [react()],
   resolve: {
@@ -39,5 +165,11 @@ export default defineConfig({
   build: {
     outDir: '../public',
     emptyOutDir: true, // public/ 下只剩构建产物；index.legacy.html 已删除，安全清空
+    // 给 `web/scripts/budget.mjs` 用：从 manifest 里取入口 chunk 与它的静态 import 闭包（比在压缩后的
+    // 代码里正则找 `import` 可靠）。产物在 `<outDir>/.vite/manifest.json`，不进 `assets/`。
+    manifest: true,
+    rollupOptions: {
+      output: { manualChunks },
+    },
   },
 });

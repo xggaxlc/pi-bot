@@ -1,10 +1,15 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { BookOpen, Brain, ChevronRight, FolderGit2, Sparkles } from 'lucide-react';
 import type { BotConfig, SkillCatalog } from '../../types';
 import { api } from '../../lib/api';
 import { cn } from '../../lib/utils';
-import { MemoryManagerModal } from '../MemoryManagerModal';
+import { ModalSkeleton } from '../../ui/ModalSkeleton';
 import { InspectorSection } from './InspectorSection';
+
+// 拆包（W-b）：记忆弹窗 1034 行，是 `web/src` 里最大的文件，只在用户点开时才下载。
+const MemoryManagerModal = lazy(() =>
+  import('../MemoryManagerModal').then((m) => ({ default: m.MemoryManagerModal })),
+);
 
 interface CapabilitiesSectionProps {
   activeBot?: BotConfig | null;
@@ -222,15 +227,19 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
         </div>
       </InspectorSection>
 
-      <MemoryManagerModal
-        open={memoryModalOpen}
-        onOpenChange={setMemoryModalOpen}
-        activeBot={activeBot}
-        conversationId={conversationId ?? null}
-        onChanged={() => {
-          reloadMemory();
-        }}
-      />
+      {memoryModalOpen ? (
+        <Suspense fallback={<ModalSkeleton label="正在加载记忆…" />}>
+          <MemoryManagerModal
+            open={memoryModalOpen}
+            onOpenChange={setMemoryModalOpen}
+            activeBot={activeBot}
+            conversationId={conversationId ?? null}
+            onChanged={() => {
+              reloadMemory();
+            }}
+          />
+        </Suspense>
+      ) : null}
     </>
   );
 };
