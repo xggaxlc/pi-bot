@@ -4,6 +4,10 @@
 
 > **若仓库根存在 `AGENTS.local.md`，必须先读它。** 它记录本部署的具体环境（生产在哪、代码/数据目录、端口、服务名、升级方式、禁止连接的主机）；事实以它为准，红线以本文为准。模板见 `AGENTS.local.example.md`（复制为 `AGENTS.local.md` 后填写，该文件不入库）。
 
+## 阅读约定
+
+带 `【必读】` 的章节会被完整注入提示词，其余章节只注入标题。章节范围是该标题到下一个同级或更高级标题之前；`#` 标题下、第一个 `##` 之前的导语始终全文注入。新增或去掉红线标记时，必须同时改 `prompts/budget.json` 的预算。
+
 ---
 
 ## 1. 项目速览
@@ -30,7 +34,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 **交付前 `npm run check` 必须全绿（至少 `typecheck` + `check:web`）。**
 
-## 3. 红线（违反会直接让用户失联）
+## 3. 【必读】红线（违反会直接让用户失联）
 
 0. **生产实例只读，位置见 `AGENTS.local.md`**：不在生产代码目录改代码、跑 `build:web`、`npm install`、git commit。生产目录必须保持 `git status` 干净，否则 `pi-bot update` 的 `merge --ff-only` 会失败、发布通道被堵死。开发在 `AGENTS.local.md` 标明的开发工作区进行（见 `docs/ops/dev-workflow.md`）。生产进程不是 watch 模式；**Agent 不得自行升级或重启生产**，让改动生效的方式以 `AGENTS.local.md` 的「升级方式」为准。
 
@@ -73,7 +77,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 ## 6. 技术约定
 
-### 6.1 Entry kinds（`platform.toThreadEntry`）
+### 6.1 【必读】Entry kinds（`platform.toThreadEntry`）
 
 | kind | role | 用途 |
 |---|---|---|
@@ -101,7 +105,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 - **新增设置 = 加一条 spec**，不要在每个 UI 里手写字段。
 - ⚠️ `src/domain/store.ts` 的 `BOT_FIELDS` 白名单必须包含 `overrides`，否则保存 Bot 会抹掉覆盖值。
 
-### 6.3 其他
+### 6.3 【必读】其他
 
 - `web/vite.config.ts` 的 `emptyOutDir: true`：`public/` 必须只放构建产物（`public/` 内不要提交任何被跟踪文件）。
 - **前端构建产物必须带 `.gz` / `.br`，缺了构建就失败**（W-a）：`web/scripts/precompress.mjs <outDir>` 在 `vite build` 之后跑（`npm run build:web` 与 `npm run check:web` 都接了），对 `assets/*.js|css` 与 `index.html` 生成预压缩文件并校验齐全。`serveStatic({ precompressed: true })` 找不到 `.gz`/`.br` 时会**静默回退**到未压缩、不报错，所以校验只能放在构建里。脚本只认参数里的 outDir（不要硬编码 `../public`）；只校验不生成用 `--verify`。验证构建一律 `npm run check:web`（产物落 `/tmp`）。
@@ -117,7 +121,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 - **附件相关的渲染/判存走 `src/uploads-gc.ts` 的 `isStoredUploadPresent`（live-view 里由 `attachmentsFor` 统一调用）**：它按 Bot 缓存 uploads 目录（30s TTL，未命中才 `stat`）。删文件后必须 `invalidateUploadsIndex()`，否则界面会把已删的文件当成还在。
 - **`bot.yaml` 的 `workspace` 存的是工作目录 id，不是路径**（D142）：读侧 `resolveBotWorkspace()`（`store.ts`）先按 id 查、查不到按 `realpath` 匹配已有工作目录的 `path`（软链/尾斜杠都算）、再查不到退回 Bot 自己的 home 并 `log.warn` 一次；写侧 `POST/PATCH /api/bots` 只接受已有工作目录（传路径会改写成 id，其它值 400「请选择已有工作目录」）。老数据里的路径值用 `npm run migrate:workspace-refs`（默认 dry-run，`-- --apply` 才写盘，写前备份 `bot.yaml` 到 `<data>/backup/`）改成 id —— 它**不**在启动时自动跑。
 
-### 6.4 任务行（`BoardTask`）与私有分身（D131）
+### 6.4 【必读】任务行（`BoardTask`）与私有分身（D131）
 
 - 一行工单有两个会话字段，含义不同：
   - `conversationId: string | null` —— 执行方的 **DM**。UI 用它开主窗口（D1）。**永远不要**把它指向别处。
@@ -131,7 +135,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 - **前端任务弹窗读工单会话**（D111 的展示口径，字段按 D131）：优先 `taskConversationId`；为空时读 `conversationId`。不读 `task.spec`。分身 id（`sa` 开头）不显示追加输入，取消走 `POST /api/subagents/:id/cancel`。
 - 协作深度（D36）走 `WorkService.dispatchDepth`：已登记且未终态的 driver，否则最新一条 `executionConversationId` 等于当前会话的 queued/running 工单，否则 1。不要再加 `driverTask()`。
 
-### 6.5 路由层（`src/routes/*.ts`，D129）
+### 6.5 【必读】路由层（`src/routes/*.ts`，D129）
 
 - **一个域一个文件**，每个导出 `export function registerX(app: Hono, platform: Platform): void`（没有 `await` 就返回 `void`），`server.ts` 原位只留一行 `registerX(app, platform)` + 段 banner。
 - **模块里只注册路由，不写业务逻辑**：不补参数校验、不重排 `if`、不改 `await` 顺序，**路径 / 方法 / 状态码 / query 名 / 请求响应形状 / 错误文案一律不改**。加一条路由 = 在对应域模块里加，不要新建“大杂烩”文件。
@@ -189,7 +193,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
    - 当完成一个完整模块或阶段性里程碑时，在 GitHub 私有仓库打 Tag（如 `v0.1.1`、`v0.2.0`）并发布正式 Release Notes。
 
 
-## 9. 开发原则：不留兼容层
+## 9. 【必读】开发原则：不留兼容层
 
 开发阶段（用户明确）：**旧字段直接删、旧数据一次性迁移（迁移前备份），不要为「旧 bundle / 旧数据还能跑」写 fallback。** 提交前 grep 确认没有遗留的兼容分支（见 `docs/decisions/INDEX.md` 的 D24）。
 
