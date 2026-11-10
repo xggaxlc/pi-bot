@@ -14,17 +14,18 @@
 ## 2. 常用命令
 
 ```bash
+npm run check                     # 门禁一条龙：typecheck + check:web + test
 npm run typecheck                 # 只覆盖 src/，不覆盖 web/
+npm run check:web                 # 前端 tsc --noEmit + vite build 到 /tmp/pi-bot-web-check（改 web/ 必跑）
 npm test                          # 全量单测（自动带 PI_BOT_TEST=1 物理隔离防护）
-cd web && npx tsc --noEmit        # 前端必须单独跑
-npm run build:web                 # 构建前端到 public/（运行中的服务刷新页面即生效，无需重启）
+npm run build:web                 # 生产构建，写 public/（只在生产发布链路用；验证构建走 check:web）
 npm run dev                       # watch 模式（会成为 live 实例，慎用）
 node bin/pi-bot.mjs status        # 查看运行时 PID 锁状态与探活
 node bin/pi-bot.mjs doctor        # 系统诊断（Node版本/sharp原生包/三库/端口占用）
 node bin/pi-bot.mjs logs -f       # 追踪服务日志
 ```
 
-**交付前必须两条 typecheck 都过。**
+**交付前 `npm run check` 必须全绿（至少 `typecheck` + `check:web`）。**
 
 ## 3. 红线（违反会直接让用户失联）
 
@@ -134,7 +135,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 | 在开发机上把实例指到生产 | 改动/脏数据直抵用户，或 `npm run dev`（tsx watch）反复重载打断对话 | 开发实例必须显式指定 `PI_BOT_PORT`（3211/3212）与独立 `PI_BOT_DATA`，前端 dev 必须 `VITE_API_TARGET` 指到自己的端口 |
 | 移动端 `/tmp` 图片审批 | 12 次 expired 死循环 | 见 §3.3 |
 | 撞 `turn_limit` | 任务"未产出结果"但代码已改完 | 用 continue 续跑，别重派 |
-| 前端 typecheck 盲区 | 根 `typecheck` 不覆盖 `web/` | 两条都跑 |
+| 前端 typecheck 盲区 | 根 `typecheck` 不覆盖 `web/` | 改前端跑 `npm run check:web`（本地 pre-push 也会跑） |
 | **猜底座 API** | 写了 `harness.submissionByRequest`（不存在）→ 编译失败 → live 崩溃、用户失联 | 涉及 pi-durable 的 API，**先读 `node_modules/@earendil-works/pi-durable/dist/**/*.d.ts` 确认签名**，再写代码 |
 | 在生产目录里跑构建或起服务 | `build:web` 的 `emptyOutDir` 清空 `public/` → 用户刷新白屏；脏工作区堵死 ff-only 发布 | 构建验证一律 `--outDir /tmp/...`；生产目录只读，服务只由 systemd 托管 |
 | 构建产物残留 | `public/assets` 堆积旧 hash | `emptyOutDir: true` 已处理 |
@@ -162,7 +163,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
    - 所有新需求、功能演进或 Bug 修复，一律在独立特性分支 `feat/<name>` 或 `fix/<name>` 上开发；
    - **默认一个任务一个 worktree**：`git worktree add /home/ubuntu/pi-bot-wt/<slug> -b feat/<name> origin/master`，各自 `npm ci`、独立数据目录、独立端口（分配表见 `docs/dev-workflow.md` §3.2）。严禁在 `master` 上直接改；也不要在共用工作区 `/home/ubuntu/pi-bot-dev` 里切来切去——那是常驻 dev 实例的地方，只用来跑当前主线或做快速验证。
 2. **提 PR 与 Review 验收**：
-   - Dev 完成改动后，在本地通过双通道 typecheck（`npm run typecheck` 与 `cd web && npx tsc --noEmit`），提交 commit 并 push 到 GitHub；
+   - Dev 完成改动后，在本地跑 `npm run check`（`typecheck` + `check:web` + `test`）全绿，提交 commit 并 push 到 GitHub；
    - 创建 Pull Request（PR）；
    - 由 Tester 针对 PR 的提交冻结快照进行独立代码审查与全量自动化测试（`npm test`）；
 3. **合并入主线（谁写谁不自己合并）**：

@@ -76,7 +76,8 @@ pi-bot/                               # 核心源码仓
 │   ├── plugins/                      # 扩展能力插件（remote-tools, mcp, memory, skills, schedule, security）
 │   ├── memory/                       # 记忆引擎与 SQLite FTS5 数据库
 │   └── server.ts                     # Hono HTTP API + SSE 事件流推流服务
-├── .github/workflows/                # GitHub Actions CI（ubuntu-latest + Node 24：npm ci → typecheck → npm test）
+├── .githooks/                        # 本地 git 钩子（pre-push 跑 npm run check:web）
+├── .github/workflows/                # GitHub Actions CI（ubuntu-latest + Node 24：npm ci → typecheck → check:web → npm test）
 ├── test/                             # 自动化测试套件（类型检查 + 单元测试，CI 上全量运行）
 └── scripts/                          # 运维脚本（dev-env.sh / setup-live-worktree.sh；release.sh 是 macOS launchd 遗留，Linux 生产用 `pi-bot update`）
 
@@ -190,8 +191,9 @@ pi-bot restart                        # 重启服务进程
 | `pi-bot logs -f` | 实时日志追踪 | 实时追踪后台服务日志流 |
 | `pi-bot restart` | 优雅重启服务 | 自动向系统守护发送平滑重启信号 |
 | `npm test` | 全量自动化测试 | 自动带 `PI_BOT_TEST=1` 物理防护隔离生产目录 |
-| `npm run typecheck` | 后端类型检查 | 覆盖 `src/` 与测试代码 |
-| `cd web && npx tsc --noEmit` | 前端类型检查 | 前端独立 TypeScript 检查 |
+| `npm run typecheck` | 后端类型检查 | 覆盖 `src/` 与测试代码，**不覆盖 `web/`** |
+| `npm run check:web` | 前端类型检查 + 构建验证 | web typecheck + vite build 到 `/tmp/pi-bot-web-check`，不写 `public/` |
+| `npm run check` | 本地全量门禁 | `typecheck` + `check:web` + `test`；本地 pre-push 只跑 `check:web` |
 | `npm run build:web` | 前端生产构建 | 编译产物写入 `public/`，热更新 Live 实例刷新即生效 |
 | `gh release create vX.Y.Z` | 发布 GitHub Release | 打 tag 后必须同步创建 Release，仓库 Releases 页是用户直接查看的入口 |
 
@@ -205,10 +207,13 @@ pi-bot restart                        # 重启服务进程
 npm ci                     # 根依赖
 cd web && npm ci           # 前端依赖
 npm run typecheck          # 后端类型检查
+npm run check:web          # 前端类型检查 + 构建到 /tmp（与本地 pre-push 同一个脚本）
 npm test                   # 全量测试（自带 PI_BOT_TEST 数据隔离）
 ```
 
 check 名为 `typecheck-and-test`。
+
+本地等价门禁：`npm run check`（= `typecheck` + `check:web` + `test`）。想把 `check:web` 挂到 push 前：在仓库里 `git config core.hooksPath .githooks`（钩子失败即阻断 push，用法见 `docs/dev-workflow.md` §2.1）。
 
 > ⚠️ **限制**：GitHub Free 计划的**私有仓库不支持分支保护 / ruleset**（API 返回 403）。在升级 GitHub Pro 或仓库转公开之前，CI 状态不具强制力，合并前需人工确认其为绿。
 
