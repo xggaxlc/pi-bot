@@ -2350,3 +2350,18 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - 门禁：`npm run typecheck`、`cd web && npx tsc --noEmit`、`npm test`（678 pass，基线 647，+31 新用例）、`vite build --outDir /tmp/update-badge-build --emptyOutDir`。
 - **别的调用方**：`/api/system/update-status` 只有前端两处在用（关于页首次加载 + 角标轮询），没有脚本/第三方依赖「无缓存」语义；CLI 的 `pi-bot update` 走 `src/cli/index.ts` 直接 `checkUpdate()`，不经过这个路由，因此不受影响（每次都真查）。升级入口 `POST /api/system/upgrade` 与缓存无关。
 - **回滚**：revert 本 PR，回到「每次请求都 `checkUpdate()`」＋「无角标」；`SettingsModal`/`App` 的 tab 修复一并回退（回退后版本号按钮又会打开通用 tab）。缓存只在内存里，没有需要清理的落盘状态。
+
+### D127. 只拆 ThreadQuery 的只读一半：`transcript` / `transcriptWindow` / `historyPage` / `topics` 搬进 `thread-query.ts`，`transcriptForTask` 留在 `Platform` 等 P1
+
+- **日期**：2026-11-10
+- **背景**：`src/runtime/platform.ts` 是 4 天 280 个 commit 里最热的文件（85 次），而它的生产静态 import 面只有 `server.ts` 一处。路线图 §2.2 第 4 行 / §6 ⑤ 原先把「拆 `Platform`」整份挂在 P1 上，理由是 `ThreadQuery` 会和 P1 的「任务详情读 worker」撞车。P1 本轮不排期，这条「等」就保护不到任何即将改写的算法：会被 P1 换掉读哪里的只有 `transcriptForTask`，另外 6 个方法是纯显示读路径，等不到收益，只继续占用最热的类。
+- **决定**：只拆只读的一半（方案 `refactor-plan.md` §1「ThreadQuery 裁决」）。
+  - 方法搬去 `src/runtime/thread-query.ts`（`class ThreadQuery`），分两个 PR：Step 1 = `historyPage` / `cursorBeyond` / `topics`；Step 2 = `transcript` / `transcriptWindow` / `countDisplayable`。`Platform` 上同名方法只留一行委托（`return this.threadQuery.X(...)`）。
+  - 随之搬走它们独占的常量与类型：`HISTORY_PAGE_DEFAULT` / `HISTORY_PAGE_MAX` / `TOPIC_PAGE` / `TOPIC_MAX_RECORDS` / `clipPreview` / `Topic` / `TopicsResult` / `HistoryPage`，Step 2 再搬 `TRANSCRIPT_LIMIT` / `TRANSCRIPT_PAGE` / `TRANSCRIPT_MAX_PAGES` / `orderEntries`。**常量与类型在新模块定义、由 `platform.ts` 再导出**，所以 `server.ts` 的 `import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX }`、`test/topics.test.ts` 的 `TOPIC_MAX_RECORDS` 一行都不用改（导出面不变）。
+  - 装配：`new ThreadQuery({ harness: () => this.harness, live: this.live })`。`harness` 走 getter 是因为它只在 `start()` 里才存在（与 `WorkService` / `SchedulerService` 的注入形状一致）；`live` 就是 `Platform` 自己那份 `createLiveView`。日志 tag 沿用 `platform`，搬完的日志行逐字不变。
+  - **不搬**：`transcriptForTask`（数据源是 `executionConversationId`，P1 会换成读 worker 的 `entries()`）、`subscribe` / `unsubscribe` / `liveState` / `liveFrom`（持有 watch 与订阅表，是副作用），以及 §2.4「查询·其他读模型」那一组（`whoIs` / `listThreads` / `dmActivities` / `memoryView` / `searchMemory` / `tasks` / 调度 list…）——它们不是线程读模型，塞进去只是第二个上帝类。
+- **行为不变怎么证明**：新文件里是整段旧函数体（javadoc 一起搬），旧位置是一行委托。机械替换只有两处：`this.toThreadEntry(record)` → `this.live.toThreadEntry(record)`（它本来就是 `live-view` 的包装），以及 `this.harness` → `this.harness()`。`transcriptWindow` 的墓碑预热顺序（先 `warmAttachmentTombstones(newestFirst)`，再 `reverse().map(toThreadEntry)`，D115）整段原样搬，`test/uploads-delete.test.ts` / `test/uploads-gc.test.ts` 在 Step 2 的 PR 里单跑。逐字比对的 `diff` 贴在两个 PR 的描述里。
+- **验证**：`npm run typecheck`、`cd web && npx tsc --noEmit`、`npm test`（678 pass，与改动前基线一致；`test/` 零改动）、`cd web && npx vite build --outDir /tmp/... --emptyOutDir`（绝不 `npm run build:web`，那会清空 `public/`）。
+- **不做的部分**：不改 HTTP 路由形状、CLI、`bot.yaml` / `settings.yaml`、SQLite 表结构、前端 props；不删 `Platform` 上那 ~30 个 D48 shim；不引入新依赖。
+- **回滚**：revert 对应 PR。无数据、无配置、无迁移。Step 2 可以单独 revert（Step 1 不碰附件墓碑那条顺序，留着不影响）。
+- **遗留**：`transcriptForTask` 仍要等 P1；P1 把它改成读 worker 的 `entries()` 时改的是 `platform.ts`（它留在那里），不会出现「搬两次」。
