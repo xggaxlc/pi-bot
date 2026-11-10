@@ -18,7 +18,7 @@
 
 插话不撤回上一条（不搬 `message_task` 的 `foldChange`）。两条都按提交顺序留在会话里。
 
-回滚见 §4。`bot.db` 只加列，回滚不 `DROP`。harness 任务版本是风险点：在途 v2 没结束就退回 v1，任务会 blocked。
+回滚见 §4。`bot.db` 只加列，回滚不 `DROP`。harness 任务版本是风险点：在途 v2 没结束就退回 v1，任务会被启动对账判成 `orphaned(task_too_old)`、分身行转 `failed`，**结果静默丢失、父会话收不到通知**（2026-11-11 真进程实测，见 §4.1）。
 
 ## 1. 工具与校验
 
@@ -132,7 +132,22 @@ v1 input 只保留 `runId` / `title` / `spec` / `botId` / `parentConversationId`
 2. 换上 v2 代码，同一目录再起。任务不得 blocked。从 `run` 接着跑。父会话恰好一条 `subagent-report:<原 runId>`。
 3. 不改代码再起一次。库存 version 已是 2，`migrate` 不会被调用。同一 `requestId` 没有第二条回报。
 4. 单测直接喂 `migrate`：`open` / `run` / `report` 三条，加上缺 `startedAt`、`fromVersion = 2` 两条。后两条必须抛。
-5. 回滚：v2 任务停在 `drain` 时换成无 v2 的代码再起。该任务 blocked，不投递。换回 v2 后从 `drain` 继续。所以回滚实现 PR 之前，先等在途 `app.subagent_run`（含 `sleeping`）结束，否则它们起不来。
+5. 回滚：v2 任务停在 `drain` 时换成无 v2 的代码再起。**不是「blocked」** —— 实测旧代码不认识 v2 的 `run`/`drain`，启动对账（`reconcileSubagentRuns`）把分身判成 `failed`、任务 `orphaned(task_too_old)`，父会话**收不到任何通知**。所以回滚前必须先等在途 `app.subagent_run`（含 `sleeping`）结束；**可执行闸门**是 `runtime.db` 里 `SELECT id,kind,status FROM tasks WHERE status <> 'terminal'` 为空（等价于复用 `checkInFlightWork()`，但回滚路径目前没有这道闸，见 G-30）。
+
+### 4.1 真进程演练结果（2026-11-11，QA；v1=`f7b1e04` / v2=`4f03c7c`，同一数据目录，`kill -9` 真崩）
+
+**升级方向安全。** ① v1 卡在 `run` → `kill -9` → v2 起：迁移在 300ms 内完成（`added subagent_runs.continue_of` / `round`）、`/health` 200、任务 `version 1→2` 并跑完、父会话**恰好一条** `subagent-done`；② 再起一次 v2：行 `updated_at` 未变、version 仍 2、`migrate` 未再调、无第二条回报；③ 崩溃在 `report`：同 `requestId` 去重，不重复投递。
+
+**回滚方向要分级看（结论：必须等在途任务结束，G-30 要求给回滚也加闸）：**
+
+| 场景 | 实测 |
+|---|---|
+| 无在途任务 | v1 能起、能读 v2 的 terminal 记录、忽略新列，**不坏** |
+| 在途 `run` | 行 `failed`（启动对账）、任务 `orphaned(task_too_old)`、**父会话 notices 仍 1、无新通知** → 静默丢失 |
+| 在途 `drain`/`sleeping` | 同上，`failed` + `orphaned` |
+| 回滚恰落在 drain 睡眠窗口（≤2s） | **行永久 `running`、任务永久 `sleeping`、零日志**，白占 `runtime.concurrency` 名额（G-31） |
+
+**升级说明要写一句**：v2 首启会把 v1 的 `run` 迁移成 v2 的 `run`，那次**在飞的模型请求会重放一次**（同 requestId，spec 不会重复注入，但模型侧多一次请求与计费）（G-33）。
 
 `bot.db` 的两列留着。旧代码的 `INSERT` 不写这两列，`DEFAULT` 接得住；旧 `toSubagent` 不读它们。不要在回滚脚本里 `DROP COLUMN`。
 

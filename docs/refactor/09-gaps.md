@@ -40,6 +40,11 @@
 | G-26 | P2 | 可维护 | `stop-all` 用例 stub 了 `harness.abortTask`，「定时运行不受影响」这条核心风险测不出来 | 1 |
 | G-27 | P2 | 体验 | 决定卡回答后前端不刷新：按钮变灰一瞬又恢复，刷新页面才变「✓ 你选择了…」；409 被空 catch 吞掉 | 1 |
 | G-28 | P3 | 可维护 | 「连点两次」的用例只测纯函数，真正的重入闸是组件里的 `answeringDecisionsRef`，删掉它测试仍全绿 | 1 |
+| G-29 | P2 | 可维护 | 文档说「回滚后在途 v2 任务 blocked」，实测是启动对账判 `failed` + `orphaned`，**结果静默丢失、父会话无通知** | 1 |
+| G-30 | P2 | 稳定 | 升级有 `checkInFlightWork()` 闸门，**回滚/降级没有对等闸门**：手工 git 回退 + 重启会静默毁掉在途任务 | 2 |
+| G-31 | P2 | 稳定 | drain 的 `sleeping` 任务在旧版本下既不唤醒也不报错：行永久 `running`、任务永久 `sleeping`、零日志，白占并发名额 | 2 |
+| G-32 | P3 | 体验 | 失败行文案「启动对账：分身在运行时侧已无法继续」分不清「回滚导致版本过低」，`task_too_old` 应单独一条 | 2 |
+| G-33 | P3 | 体验 | v2 首启会重放 v1 那次在飞的模型请求（多一次请求与计费），升级说明未写 | 1 |
 
 ---
 
@@ -269,6 +274,40 @@
 **证据。** 【实测】`test/web-render-progress.test.ts` 只断言纯函数 `shouldSubmitDecision(decision, pending) = false`；同 tick 的重入闸实际在 `ChatMessageList` 的 `answeringDecisionsRef`——**删掉它测试仍全绿**（QA 靠真点击 + 服务端计数才证明）。
 
 **建议。** 把 in-flight 集合抽成可测纯函数 / hook，并做一次反证（删掉闸，测试必须变红）。
+
+## 2c. C1-e 真进程升级/回滚演练产出（G-29…G-33）
+
+> 2026-11-11 QA 独立演练：v1=`f7b1e04` / v2=`4f03c7c`，同一数据目录、`kill -9` 真崩、真 provider（`hang` 挂住模型请求）。步骤与日志在 `/home/ubuntu/verify-scripts/qa-c1e/`。**升级方向已验证安全**（三条通道：崩溃在 `run` 能接着跑完并只回报一次、重启不重复迁移、崩溃在 `report` 去重不重复投递），下面五条是回滚侧与可观测性的缺口。
+
+### G-29 文档说「回滚后 v2 任务 blocked」，实测是静默丢失 — P2
+
+**证据。** 【实测】v1 起 v2 写的数据：日志 `WARN work: reconciled subagent … 启动对账：分身在运行时侧已无法继续`；任务 → `terminal`，`outcome={"status":"orphaned","reason":"task_too_old"}`；`subagent_runs` 行 → `failed`；**父会话 notices 仍为 1，没有任何新通知**——用户只会看到一个永久失败的分身，不知道结果丢了。
+
+**建议。** 规格与决策正文已改（`01-spec-subagent-continue.md` §1 / §4 / §4.1），结论不变（回滚前必须等在途任务结束），但理由从「被阻塞」改为「静默丢失结果」。**（PM 已在 D149 的规格里改掉，代码无需动。）**
+
+### G-30 回滚/降级没有对等闸门 — P2
+
+**证据。** 【事实】`runUpgrade()` 有 `checkInFlightWork()`（`runtime.db` 里 `status <> 'terminal'` 就拒绝），但回滚是手工动作（`git` 回退 + 重启），没有同样的检查。
+
+**建议。** 回滚手册与回滚脚本复用同一检查：`SELECT id,kind,status FROM tasks WHERE status <> 'terminal'` 必须为空。不新写判定逻辑，直接复用 `checkInFlightWork()`。
+
+### G-31 drain 的 `sleeping` 在旧版本下永久卡住 — P2
+
+**证据。** 【实测】把 `until` 改到 +90s 复现睡眠窗口：v1 启动 **0 条** reconcile，行保持 `running`；100s 后任务仍 `sleeping`、行仍 `running`、**日志一行都没有**。原因链：`#inspectTask` 返回 `sleeping` → `reconcileSubagentRuns` 跳过 → 唤醒也没发生。
+
+**建议。** 两条都要：① 回滚由 G-30 的闸门把它挡在外面（推荐，成本最低）；② v2 侧给 drain 一个「可被旧版本安全终结」的形状（旧代码把 `sleeping` 当在途而不是未知），或至少把 stale `running` 行暴露到 `/api` 与健康信息里，别让它静默占名额。
+
+### G-32 `task_too_old` 没有单独文案 — P3
+
+**证据。** 【事实】失败行统一写「启动对账：分身在运行时侧已无法继续」，回滚导致的版本过低与真正的 harness 异常同文案。
+
+**建议。** `task_too_old` 单独一条：「这次运行是更新版本中途留下的，旧版本无法继续；请重新发起」。
+
+### G-33 v2 首启重放在飞的模型请求 — P3（观察项）
+
+**证据。** 【实测】v1 的 `run` 迁移成 v2 的 `run` 后，那次未返回的模型请求会被**重放一次**（provider 计数 hang-1 从 1 变 2）。同 `requestId`，spec 不会重复注入，但模型侧多一次请求与计费。
+
+**建议。** 写进 v0.3.0 升级说明（**PM 已加**）与规格 §4.1；不必改代码——不重放就只能丢结果，这个取舍是对的。
 
 ## 3. 查过、没发现实际问题的方向（不列为待办）
 | 方向 | 查了什么 | 结论 |
