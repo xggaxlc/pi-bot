@@ -48,7 +48,7 @@ npm run check                                      # = typecheck + check:web + t
 
 ```bash
 npm run typecheck                                  # tsc --noEmit（只覆盖 src/，不含 web/）
-npm run check:web                                  # 前端 tsc --noEmit + vite build 到 /tmp/pi-bot-web-check（约 20 秒）
+npm run check:web                                  # 前端 tsc --noEmit + vite build 到 /tmp/pi-bot-web-check + 生成并校验 .gz/.br（约 25 秒）
 npm test                                           # PI_BOT_TEST=1 tsx --test test/*.test.ts
 ```
 
@@ -81,6 +81,8 @@ npx vite build --outDir /tmp/pi-bot-web-verify
 ```
 
 > `web/vite.config.ts` 里 `build.outDir` 是 `../public` 且 `emptyOutDir: true`。直接 `npm run build` / `npm run build:web` 会清空仓库的 `public/`。**`build:web` 只属于发布链路，不是验证手段。** 验证一律 `npm run check:web`。
+
+> **构建产物必须带 `.gz` / `.br`**：`vite build` 之后跑 `web/scripts/precompress.mjs <outDir>`（`build:web` 与 `check:web` 都已接上），它给 `assets/*.js|css` 和 `index.html` 生成预压缩文件，并校验齐全——缺一个 `.gz` 就以非零码退出。原因是 `serveStatic({ precompressed: true })` 找不到预压缩文件时会**静默回退到未压缩**、不报错（线上只会悄悄变慢）。脚本只认参数里的 outDir（`check:web` 传 `/tmp/pi-bot-web-check`，`build` 传 `../public`），不要硬编码路径；只想校验不生成时加 `--verify`。
 
 开发数据目录可随时重置（里面只有 dev 的 Bot / 记忆 / SQLite）。目录以 `AGENTS.local.md` 为准，**不要**对生产数据目录执行：
 

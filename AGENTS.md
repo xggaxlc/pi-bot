@@ -18,7 +18,7 @@
 ```bash
 npm run check                     # 门禁一条龙：typecheck + check:web + test
 npm run typecheck                 # 只覆盖 src/，不覆盖 web/
-npm run check:web                 # 前端 tsc --noEmit + vite build 到 /tmp/pi-bot-web-check（改 web/ 必跑）
+npm run check:web                 # 前端 tsc --noEmit + vite build 到 /tmp/pi-bot-web-check + 生成并校验预压缩 .gz/.br（改 web/ 必跑）
 npm test                          # 全量单测（自动带 PI_BOT_TEST=1 物理隔离防护）
 npm run prompt:snapshot           # 提示词黄金快照 + 长度预算（改提示词/工具描述后 `-- --update` 重生成）
 npm run build:web                 # 生产构建，写 public/（只在生产发布链路用；验证构建走 check:web）
@@ -102,6 +102,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 ### 6.3 其他
 
 - `web/vite.config.ts` 的 `emptyOutDir: true`：`public/` 必须只放构建产物（`public/` 内不要提交任何被跟踪文件）。
+- **前端构建产物必须带 `.gz` / `.br`，缺了构建就失败**（W-a）：`web/scripts/precompress.mjs <outDir>` 在 `vite build` 之后跑（`npm run build:web` 与 `npm run check:web` 都接了），对 `assets/*.js|css` 与 `index.html` 生成预压缩文件并校验齐全。`serveStatic({ precompressed: true })` 找不到 `.gz`/`.br` 时会**静默回退**到未压缩、不报错，所以校验只能放在构建里。脚本只认参数里的 outDir（不要硬编码 `../public`）；只校验不生成用 `--verify`。验证构建一律 `npm run check:web`（产物落 `/tmp`）。
 - 安全区 padding：`.pt-safe` / `.pb-safe` 会覆盖同名方向 padding。与 `p-*` 共用时写成 `pt-[calc(1rem_+_env(safe-area-inset-top,0px))]`（`calc` 里 `+` 两侧必须有空格，Tailwind 用下划线转义）。
 - 图片：客户端降采样到 2000px 内；**压完不比原图小就回退原图**；GIF 超限阻断不静默丢帧；服务端 sharp 兜底自动降采样至 2000px 盒内并剥离 EXIF 元数据。
 - 历史兼容：`findTaskForEntry` 里的 `#<id>` 正则为历史 `[任务 #x]` 消息保留，不要删。
