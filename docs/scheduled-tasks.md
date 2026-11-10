@@ -1,6 +1,6 @@
 # Bot 定时任务（Scheduled Tasks）调研与实现文档
 
-> 对应需求：`docs/TODO.md` #8、决策记录 `docs/DECISIONS.md` **D62**。
+> 对应需求：`docs/TODO.md` #8、决策记录 `docs/archive/decisions-history.md` **D62**。
 > 核心目标：
 > 1. **每个 Bot 拥有独立隔离的定时任务**（支持自然语言让 Bot 自建/自管，也支持用户在界面直接创建与管理）；
 > 2. **每次执行完毕（成功 / 失败 / 超时）必须可靠通知并唤醒所属 Bot 的主对话**；

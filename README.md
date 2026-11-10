@@ -1,6 +1,6 @@
 # Pi-Bot
 
-> 📚 **文档索引**：协作约定见 [AGENTS.md](AGENTS.md)；Bot 间消息与会话模型见 [docs/prd-bot-messaging.md](docs/prd-bot-messaging.md)；系统设计与决策见 [docs/DECISIONS.md](docs/DECISIONS.md)；定时任务设计见 [docs/scheduled-tasks.md](docs/scheduled-tasks.md)。
+> 📚 **文档索引**：协作约定见 [AGENTS.md](AGENTS.md)；Bot 间消息与会话模型见 [docs/prd-bot-messaging.md](docs/prd-bot-messaging.md)；决策索引见 [docs/decisions/INDEX.md](docs/decisions/INDEX.md)（原文 [docs/archive/decisions-history.md](docs/archive/decisions-history.md)）；定时任务设计见 [docs/scheduled-tasks.md](docs/scheduled-tasks.md)。
 
 基于 **Pi 智能体生态（`@earendil-works/pi-*`）**、**pi-durable 持久化运行时** 与 **Hono** 构建的高性能个人智能体协作平台。
 

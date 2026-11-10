@@ -1,5 +1,5 @@
 > **归档说明**：2026-11-07 Tester 产出的 D41 实测报告，同日原样入库到 `docs/research/`，
-> 供 `docs/DECISIONS.md` D41（已撤回）引用；**正文未做任何修改**。
+> 供 `docs/archive/decisions-history.md` D41（已撤回）引用；**正文未做任何修改**。
 
 # D41 决策依据：任务回执用 `input` 还是 `write`
 
@@ -104,7 +104,7 @@ C 的三个子项：
 | `src/runtime/assignment.ts` | report 阶段：`notify==='quiet'` → `type:'write'`，否则 `type:'input'`（现在就是）；`write` 分支仍要写执行方副本 |
 | `docs/prd-bot-messaging.md` §7 | 把「待定」换成实测事实：**回执是 input；发起方 idle 时立即开一轮，忙时排到本轮结束后再开；不会插入当前轮** |
 | `docs/archive/architecture-roadmap.md:89` | 「用户对话被回执插队」→「本轮结束后抢占下一轮」 |
-| `docs/DECISIONS.md` | D41 标注**撤回**，新增决策（默认 wake + 可选 quiet + 合并回执待做） |
+| `docs/archive/decisions-history.md` | D41 标注**撤回**，新增决策（默认 wake + 可选 quiet + 合并回执待做） |
 
 **PRD §7 需要改**（不只是措辞：现在的「待定」本身就是缺信息，实测已经把答案测出来了）。
 
