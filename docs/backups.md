@@ -1,6 +1,6 @@
 # 每日备份与回收站（G-5）
 
-`<data>/backups/daily/` 与 `<data>/trash/` 两个目录，和它们的保留规则。决策见 D152 / D155，实现见
+`<data>/backups/daily/` 与 `<data>/trash/` 两个目录，和它们的保留规则。决策见 D152 / D156，实现见
 `src/runtime/maintenance.ts`、`src/domain/trash.ts`。
 
 ## 为什么不是 `cp`
@@ -10,7 +10,7 @@
 `VACUUM INTO` 生成一份去碎片、自洽的副本，再用 `PRAGMA integrity_check` 验一遍。`runtime.db` 属于
 pi-durable，用只读连接读，不写。
 
-**这两步都在子进程里跑**（G-36 / D155）：`VACUUM INTO` 是同步的，164MB 的库在主线程上会停 **899ms**
+**这两步都在子进程里跑**（G-36 / D156）：`VACUUM INTO` 是同步的，164MB 的库在主线程上会停 **899ms**
 （改之前 QA 测的 156.6MB 是 748.7ms），每日备份又跑在服务进程里，停的就是所有聊天请求 / SSE / `/health`。
 现在是一次性的 `node -e` 子进程（同一个 `process.execPath`、`node:sqlite` 内置）做完 VACUUM + 校验 +
 `stat`，只回传一行 `{ bytes, integrity }`，主线程停 13.6ms。`integrity_check` 一起搬走是必须的：

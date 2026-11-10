@@ -86,7 +86,7 @@ maintenance.start();
 /**
  * `/health` 的数据源（G-6，D152）。每项都是 O(1) 内存读或一条计数查询；DB 探针最贵，由路由层缓存
  * （`HEALTH_DB_PROBE_TTL_MS`）。`migrations` 复用同一个探针读到的 `user_version`，不再自己开连接
- * （探针自己那条短连接与其毫秒级 busy_timeout 见 D155 / `BotDb.probeHealth()`）。
+ * （探针自己那条短连接与其毫秒级 busy_timeout 见 D156 / `BotDb.probeHealth()`）。
  */
 let lastDbProbe: HealthDbCheck = {
   ok: true,
