@@ -37,7 +37,7 @@ const USAGE = [
   '  --allow-newer-source    仅 --cleanup：允许源表有晚于 migrated_at 的行（默认拒绝）',
   '  --i-know-what-im-doing  跳过已知数据目录的拒绝（只给演练副本用）',
   '',
-  '保存到 data 之外的文件不会被读写：迁移只碰 <data>/bot.db（读 runtime.db 也只用只读连接）。',
+  '迁移只碰 <data>/bot.db（runtime.db 只用只读连接），不改三张源表；步骤 7 只由 --cleanup 做，不进启动路径。',
 ].join('\n');
 
 interface ParsedArgs {
