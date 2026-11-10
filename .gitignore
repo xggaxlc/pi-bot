@@ -26,3 +26,11 @@ worktrees/
 
 # 本部署事实（从 AGENTS.local.example.md 复制填写，不入库）
 /AGENTS.local.md
+
+# Pi CLI / 模型目录的本地副本（PI_MODELS_PATH 指到仓库目录时会出现；含占位 key 与备份）
+# 不入库的理由：它们是运行时产物，而仓库里已有 `test/fixtures/models.json`。
+# 这些文件如果留在工作区，会让 `git merge --ff-only` 在未来某次升级时撞路冲突。
+/models.json
+/models.json.bak-*
+/models-store.json
+/scratch/tmp/
