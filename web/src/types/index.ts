@@ -246,7 +246,11 @@ export interface ApprovalRequest {
   args: Record<string, unknown>;
   capability: string;
   reason: string;
-  status: 'pending' | 'allowed' | 'denied';
+  /**
+   * `expired` 是服务端也会返回的终态（600 秒超时没人处理，`approvals.ts` 的超时分支），旧类型漏了它。
+   * 界面只显示 `pending`，这里补全只是为了类型不骗人。
+   */
+  status: 'pending' | 'allowed' | 'denied' | 'expired';
   createdAt: number;
 }
 

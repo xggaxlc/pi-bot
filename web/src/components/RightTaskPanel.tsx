@@ -103,6 +103,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
             allBots={allBots}
             activeBot={activeBot}
             onSelectTask={onSelectTask}
+            botBusy={Boolean(liveState?.running)}
           />
 
           {/* 第 2 位：CollaborationsSection（智能体协作 / 跨 Bot 派发） */}
