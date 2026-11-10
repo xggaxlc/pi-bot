@@ -182,6 +182,7 @@ sequenceDiagram
 > **直接下线的冗余工具**：
 > - `finish_task`（Task Session 回合结束即自动交付，彻底消灭漏调挂死）
 > - `message_worker`（工单改口已直达 Task Session；分身是一次性自包含子任务）
+>   - **更正（D133，2026-11-10）**：分身将改为可续用——`spawn_subagent(continueId)` 复用同一会话，运行中等于插话，仍不恢复 `message_worker`。随重构计划 C1-e 落地，落地前代码仍按本节运行。
 > - `cancel_worker`（由 `cancel_task` 或可选的 `cancel_subagent` 替代）
 
 ---
