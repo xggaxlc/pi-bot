@@ -2,7 +2,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { AgentDoc, configure } from '@earendil-works/pi-durable';
 import type { AgentChange, Conversation, ConversationId, Extension, Tx } from '@earendil-works/pi-durable';
 import type { Harness } from '@earendil-works/pi-durable';
-import { DEFAULTS } from '../config.js';
+import { DEFAULTS, PATHS } from '../config.js';
 import { createLogger } from '../log.js';
 import type { DomainStore } from '../domain/store.js';
 import { resolvePluginIds } from '../domain/plugins.js';
@@ -12,7 +12,7 @@ import type { MemoryStore } from '../memory/store.js';
 import type { BotConfig, ModelRef, ThinkingLevel, ThreadKind } from '../domain/types.js';
 import { AppMemory, AppThread, AppThreadIndex } from './docs.js';
 import { conversationIdOf, conversationKey } from './ids.js';
-import { renderCapabilityPrompt, RIGID_BEHAVIOR_GUIDELINES } from './capabilities.js';
+import { renderCapabilityPrompt, rigidBehaviorGuidelines } from './capabilities.js';
 import { loadEnvironments, type RemoteEnvironmentConfig } from '../domain/environments.js';
 import { listMcpServersStatus, sanitizeMcpToolName, type McpServerStatus } from '../plugins/mcp.js';
 
@@ -23,18 +23,6 @@ function platformLabel(): string {
   const map: Record<string, string> = { darwin: 'macOS', linux: 'Linux', win32: 'Windows' };
   return map[process.platform] ?? process.platform;
 }
-
-/**
- * Closing instruction for every run (D46). The `memory-guide` section already says "任务收尾最多写 1 条", but it
- * is a generic section the model skips: measured on 2026-11-07, the architect wrote 0 entries in its whole life
- * and dev wrote nothing for 13.6h while hitting new problems. So the rule is repeated here, right next to
- * "收尾给结论" — one line of prompt, no extra model round (D41: rounds are expensive).
- *
- * Shown on every thread, including a work-order session: the experience belongs to the bot that did the work.
- */
-
-export const CLOSING_MEMORY_INSTRUCTION =
-  '- 收尾时若这次有跨任务可复用的经验（踩过的坑、硬约定、环境事实/命令），先看 `<bot-memory>` 现有条目：同主题优先用 `memory` 工具 **replace** 合并（同模块积累多条细节时归档进 `memory_files` 主题文件并删旧条），确属全新主题再 **add 1 条**；没有就跳过，不要抄交付报告。';
 
 export function renderRemoteEnvironmentsPrompt(environments: Record<string, RemoteEnvironmentConfig>): string {
   const envList = Object.values(environments).filter((env) => env.enabled !== false);
@@ -155,14 +143,18 @@ export class ThreadService {
   agentChangeFor(bot: BotConfig, thread: { kind: ThreadKind; title: string; depth: number; taskId?: string }): AgentChange {
     const extensions = this.extensionsFor(bot);
     const model = bot.model ?? this.defaultModel();
+    // Resolve the working directory **once** and feed the same string to both the agent and its prompt (T-b, 08
+    // §1.3): the cwd the tools run in and the "当前工作目录" line the model reads cannot disagree, because there is
+    // only one lookup behind them. `workspace-rules` reads `input.agent.cwd`, so it follows the same value.
+    const cwd = this.store.resolveCwd(bot);
     // 所有 Bot 拿到同一套工具：派活/改口/中止对每个 Bot 都一样。
     return {
       model,
       thinkingLevel: this.effectiveThinkingLevel(bot, model),
       extensions,
-      cwd: this.store.resolveCwd(bot),
+      cwd,
       maxTurns: this.maxTurnsFor(bot),
-      instructions: this.instructionsFor(bot, thread, extensions),
+      instructions: this.instructionsFor(bot, thread, extensions, cwd),
     };
   }
 
@@ -202,6 +194,8 @@ export class ThreadService {
     bot: BotConfig,
     thread: { kind: ThreadKind; title: string; depth: number; taskId?: string },
     extensions?: readonly Extension[],
+    /** The cwd already resolved for this same change; recomputed only when a caller has none. */
+    cwd?: string,
   ): string {
     const exts = extensions ?? this.extensionsFor(bot);
     // 名单是全部 Bot，不按归属过滤 —— 任意两个 Bot 之间都能直接派活/发消息，列出来才看得见对方。
@@ -210,7 +204,7 @@ export class ThreadService {
       .filter((member) => member.id !== bot.id)
       .map((member) => `- ${member.id}（${member.name}）`)
       .join('\n');
-    const workspace = this.store.resolveCwd(bot);
+    const workspace = cwd ?? this.store.resolveCwd(bot);
     const lines = [
       `你是 ${bot.name}（id: ${bot.id}）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。`,
     ];
@@ -241,7 +235,7 @@ export class ThreadService {
     const capabilityPrompt = renderCapabilityPrompt(exts);
     if (capabilityPrompt) {
       lines.push(capabilityPrompt);
-      lines.push(RIGID_BEHAVIOR_GUIDELINES);
+      lines.push(rigidBehaviorGuidelines(PATHS.data));
     }
     // Only shown when the tool is actually registered: a bot without `bot-comm` must not be told to use it.
     if (exts.some((ext) => (ext.tools ?? []).some((tool) => tool?.name === 'send_file'))) {
@@ -314,40 +308,49 @@ export class ThreadService {
   }
 
   /**
-   * Keep `pi.agent.maxTurns` in step with `runtime.maxTurns` before a run starts.
+   * Keep the stored agent choices in step with the bot's **current** configuration before a run starts.
    *
-   * The cap is frozen into the agent doc when a thread is created/refreshed, so a saved settings change never
-   * reached an existing conversation ("改了没反应"). The check is the idempotency: `configure(tx, cid, change)`
-   * takes no key, so an equal stored value means no commit at all — one doc read is the whole cost otherwise.
-   * Best-effort: a failed reconfigure only warns, it must never block the run.
+   * Three values freeze into the agent doc when a thread is created/refreshed, and each of them used to drift:
+   * `pi.agent.maxTurns` (a saved `runtime.maxTurns` never reached an existing conversation — "改了没反应"),
+   * `pi.agent.cwd` (set once, at create) and `instructions` (recomputed on every call, so its "当前工作目录" line could
+   * name a directory the agent was not actually in — 08 §1.3, T-b). They are now compared and reconfigured **together**
+   * from one `agentChangeFor` call, so the line the model reads is the cwd its tools run in, and `workspace-rules`
+   * (which reads `input.agent.cwd`) reads the same directory.
+   *
+   * When a change takes effect: mounting or changing a bot's workspace (or its maxTurns, or anything else inside
+   * instructions) applies at the **next run start** — the next `ensureDmThread`, the next message on a thread opened
+   * by id, the next work-order message — never mid-run, and without recreating the conversation or restarting the
+   * process. That is the contract `runtime.maxTurns` already had, now extended to the cwd.
+   *
+   * The check is the idempotency: `configure(tx, cid, change)` takes no key, so equal stored values mean no commit
+   * at all — one doc read is the whole cost otherwise. Best-effort: a failed reconfigure only warns, it must never
+   * block the run.
    */
-  async ensureMaxTurns(conversationId: string): Promise<boolean> {
+  async ensureAgentChange(conversationId: string): Promise<boolean> {
     try {
       const botId = this.botIdOf(conversationId) ?? (await this.thread(conversationId))?.botId;
       if (!botId) return false;
       const bot = this.store.getBot(botId);
       if (!bot) return false;
-      const expected = this.maxTurnsFor(bot);
-      const current = await this.harness.snapshot(AgentDoc, conversationIdOf(conversationId), this.background);
       const thread = (await this.harness.snapshot(AppThreadIndex, this.background))?.threads[conversationId];
-      const expectedInstructions = this.instructionsFor(bot, {
+      const change = this.agentChangeFor(bot, {
         kind: (thread?.kind ?? 'dm') as ThreadKind,
         title: thread?.title ?? bot.name,
         depth: thread?.depth ?? 0,
         taskId: thread?.taskId,
       });
-      const needsTurns = current?.maxTurns !== expected;
-      const needsInstructions = current?.instructions !== expectedInstructions;
-      if (!needsTurns && !needsInstructions) return false;
+      const expected = { cwd: change.cwd, maxTurns: change.maxTurns, instructions: change.instructions };
+      const current = await this.harness.snapshot(AgentDoc, conversationIdOf(conversationId), this.background);
+      const stale = current?.cwd !== expected.cwd;
+      const turnsStale = current?.maxTurns !== expected.maxTurns;
+      const instructionsStale = current?.instructions !== expected.instructions;
+      if (!stale && !turnsStale && !instructionsStale) return false;
       await this.harness.commit(async (tx) => {
-        await configure(tx, conversationIdOf(conversationId), {
-          maxTurns: expected,
-          instructions: expectedInstructions,
-        });
+        await configure(tx, conversationIdOf(conversationId), expected);
       }, this.background);
       return true;
     } catch (error) {
-      log.warn('syncing maxTurns failed', error);
+      log.warn('syncing the agent change failed', error);
       return false;
     }
   }
@@ -382,7 +385,7 @@ export class ThreadService {
       if (conversation) {
         // Every run starts from a dm handed out here (user send, bot message, task assignment), so this is
         // the one place that covers them all.
-        await this.ensureMaxTurns(existing.conversationId);
+        await this.ensureAgentChange(existing.conversationId);
         return conversation;
       }
     }

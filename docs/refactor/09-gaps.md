@@ -49,6 +49,7 @@
 
 ### G-2 没挂工作目录的 Bot 借用别人的工作目录
 
+**已修复（T-b，D141，PR #108）。** `resolveCwd` 不再回退 `listWorkspaces()[0]`：没挂工作目录的 Bot 用它自己的 home（`<数据目录>/bots/<id>/home`），挂了但目录已不存在的工作目录照旧退回 home。四处消费者（会话 cwd、instructions 的工作目录行、审批根、`send_file` 根）本来就都调这同一个方法，新增 `test/resolve-cwd.test.ts` 逐条锁住「解析结果一致」与「建出第一个工作目录后不变」（反证：把 `resolveCwd` 改回旧写法，a/b/d/e 四例立刻红）。**发版说明要写**：没挂工作目录的 Bot 不再进入别人的仓库，需要的话在设置里给它挂一个工作目录。下面保留原始证据与分析。
 **证据。** `resolveCwd` 在 Bot 没挂工作目录时取 `listWorkspaces()[0]`（store.ts:622-627），注释写的却是“否则用它自己的 home”。它同时决定：会话 cwd（threads.ts:163）、instructions 里的工作目录行（threads.ts:213）、审批的“目录内 / 目录外”判断根（approvals.ts:159、175）、`send_file` 的根（platform.ts:1771）。实测：建了第一个工作目录（挂给 Dev）后，助理新开的分身会话带上了 Dev 仓库的 AGENTS.md（08 §1.3）。【事实】
 
 **为什么重要。** 默认策略下 `fs.write.inside: allow`（security.ts:54）：助理能不经审批改 Dev 的仓库；建一个工作目录会悄悄改变所有没挂工作目录的 Bot 的行为和提示词。

@@ -2611,3 +2611,21 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   2. **失败卡不放「重试」。** 失败卡只显示原因与「查看」；可续用的走「继续交代」（C1-e / D133）。不做「二次确认后用同一标题新开一项」——平台不替用户重开工作，也不复用已失败的会话。
 - **不做**：不新增持久 entry kind；不做自动重试 / 自动重开。
 - **回滚**：改交互稿与前端实现即可，无数据变化。
+
+### D141. 提示词 5 处小修（T-b）：memory-guide 单层标签、删死代码、数据目录用 `PATHS.data`、cwd 行与 agent cwd 同一个值、没挂工作目录的 Bot 用自己的 home（G-2 / C8-7）
+
+- **日期**：2026-11-10
+- **状态**：已实现，待评审（PR #108，分支 `fix/prompt-small-fixes`；对应 `docs/refactor/08-prompts.md` §5 的 T-b、§2 的 P1b/P3、§3.2 第 4 条，`docs/refactor/09-gaps.md` §1 的 G-2）。
+- **背景**：08 §2 汇总的提示词问题里有五处是「一句话就能修、但每轮都在花钱」的：`<memory-guide>` 被 `section()` 和常量各包一层，模型读到嵌套两层；`CLOSING_MEMORY_INSTRUCTION` 是死代码（从没拼进 instructions，却有一条测试专门断言它「不在里面」）；刚性规则把数据目录写死成 `~/.pi-bot`，`PI_BOT_DATA` 换个位置这句话就是假的；instructions 的「当前工作目录」每次重算，而 agent 的 cwd 只在建会话时设一次（08 §1.3 实测两者不一致）；`resolveCwd` 在 Bot 没挂工作目录时取 `listWorkspaces()[0]`（注释却写「用它自己的 home」），于是**建出第一个工作目录**就会把没挂目录的 Bot 连人带提示词搬进别人的仓库（09 §1 G-2：默认 `fs.write.inside: allow`，等于能不经审批改别人的仓库）。
+- **决定**：
+  1. **标签归 harness，正文不带标签**（`src/plugins/memory.ts`）：`GUIDE` 删掉自带的 `<memory-guide>…</memory-guide>`，只留正文；包裹由 `section('memory-guide', …)` 负责。保留的是**外层**（它是 pi-durable 的段协议，system 按它拆段），删掉的是内层。
+  2. **删 `CLOSING_MEMORY_INSTRUCTION`**（`src/runtime/threads.ts`）及那条断言它「不在 instructions 里」的测试（`test/memory-closing-audit.test.ts`）。D46 想让模型收尾写记忆的那句话，实际生效的是 `memory-guide` 的「沉淀纪律」；常量从来没进过提示词，留着只会让人以为它在生效。
+  3. **数据目录用真实值**：`RIGID_BEHAVIOR_GUIDELINES` 常量改成 `rigidBehaviorGuidelines(dataDir)` 函数，`instructionsFor` 传 `PATHS.data`。**刻意不 import `config.ts`**：那个模块在 import 时解析 `PATHS`，`PI_BOT_TEST=1` 而没有数据目录时直接抛错，把 `capabilities.ts` 变成有副作用的模块会连带打死所有为纯格式化 import 它的测试（`test/capability-prompt.test.ts`）。路径由调用方给，模块保持纯。
+  4. **cwd 只解析一次，两边共用**：`agentChangeFor` 里 `resolveCwd(bot)` 算出的值同时喂给 `cwd` 与 `instructionsFor(…, cwd)`，提示词的工作目录行与 agent 真正运行的目录结构上不可能不一致。`ensureMaxTurns` 改名 **`ensureAgentChange`**，把 `cwd` 与 `maxTurns` / `instructions` 一起比对、一起重配。
+     - **生效时机（本条的主要行为约定）**：改 Bot 的工作目录**在下一次运行开始时生效** —— 下一条用户消息、下一次 `ensureDmThread`、下一条工单补话，也就是原先 `runtime.maxTurns` 就已经走的那条路。**不重启进程、不重建会话、不影响正在跑的那一轮**；没有第二条路径（设置面板保存只写 `bot.yaml`，不碰会话文档）。
+  5. **G-2：没挂工作目录就用自己的 home**（`src/domain/store.ts` `resolveCwd`）：去掉 `listWorkspaces()[0]` 回退；挂了但目录已不存在的工作目录照旧退回自己的 home。四处消费者本来就都调这一个方法（会话 cwd / instructions 行：`threads.ts`；审批根：`ApprovalService.evaluateCall`；`send_file` 根：`Platform.sendFile`，另有 `Platform.ensureHome`），所以一处改对、四处一致 —— 这也正是要写测试锁住的原因（以前没人断言它们一致）。
+- **不改的**：不动 `prompts/budget.json`（本次只会变短，预算仍是「现状 +10%」的上限，谁都不能借这次调松）；不改 SOUL / 技能索引 / 工具描述（属于 T-d / T-f）；不动 `listWorkspaces()` 的语义（工作目录本身还在，只是不再被没挂的 Bot 借走）；不给「借用」留开关（C8-7 的结论就是不借用）。
+- **行为变化（要写进发版说明）**：**没挂工作目录的 Bot 不再进入别人的仓库**。它会退回到自己的 home（`<数据目录>/bots/<id>/home`），因此 ① 提示词里不再出现别人仓库的 `AGENTS.md`（快照里 subagent 场景少了整段 `workspace-rules`，约 330 字符），② 审批与 `send_file` 的根变成它自己的 home，以前「顺带能改/能投递仓库里的文件」这类用法会变成「工作区外」。需要这个行为的用户，在设置里给 Bot 挂一个工作目录即可。
+- **风险与取舍**：依赖「借用」的用法会明显变化（09 把它列为安全项，所以这是有意的破坏性变化）；`ensureAgentChange` 比原来多比较一个字段，代价仍是**一次文档读**（相等就不 commit），且它只在运行开始时跑、不在每个模型请求上跑；快照更新覆盖 5 个场景，diff 必须只有这三类（标签一层、`~/.pi-bot` → `<DATA>`、subagent 的 cwd 行与 `workspace-rules`），多出任何一行都说明改了不该改的措辞。
+- **验证**：新增 `test/resolve-cwd.test.ts` 5 例 —— a 没挂工作目录用自己的 home；b 建了第一个工作目录后解析结果不变（G-2 回归点，反证：把 `resolveCwd` 改回旧写法，a/b/d/e 立刻红）；c 挂了工作目录用它、挂了不存在的 id 退回 home；d 审批根与 `send_file` 根与解析结果一致（改工作区外的文件判为 `fs.write.outside` 且默认策略不 allow、投递工作区外文件回 `outside_root`、自己 home 里的文件可以投递）；e instructions 的 cwd 行 == 会话真实 cwd，改工作目录后两者在下一轮一起换。另加断言：`<memory-guide>` 每层只有一对标签（插件正文 + 5 份快照各一层）、instructions 里不再出现 `~/.pi-bot` 字面量且数据目录是 `PATHS.data`。门禁：`npm run typecheck && npm run check:web && npm test && npm run prompt:snapshot` 全绿；快照 diff 5 个文件、共 16 行增 54 行删。
+- **回滚**：revert 本 PR（`memory.ts` / `threads.ts` / `capabilities.ts` / `store.ts` 四处 + 4 个测试文件 + 5 份快照 + 文档）。无数据迁移：已经写进会话里的 `pi.agent.cwd` / `instructions` 不用动 —— 下一次运行 `ensureAgentChange` 会按当时的规则重算（回滚后也一样重算，只是规则换回「借用」）。回滚后没挂工作目录的 Bot 会重新借用第一个工作目录，数据与库结构不受影响。

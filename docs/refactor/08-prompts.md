@@ -176,6 +176,13 @@ prompts/
 - 长度预算在 `prompts/budget.json`：键 = 场景名，值 = **该场景 system + tools 的字符数上限**，口径「现状 +10%」；超了脚本退出码非 0。
 - 门禁：`test/prompt-snapshot.test.ts` 在 `npm test` 里覆盖「快照一致」「改提示词没更新快照 → 非 0」「超预算 → 非 0」；`npm run check`（P-a）自然带上。
 - **没有 token 数**：仓库没有 tiktoken 依赖，不为快照引新依赖；§1.1 的近似 token 仍来自一次性测量脚本，脚本只报字符数。落地时基线（归一化后）：system 2,770–3,054 字符 / tools 16,830 字符（33 个），合计 19,600–19,898 字符——比 §1.1 的机器实测小，因为这个环境不装本机技能、记忆是首启默认值；绝对值以脚本输出为准。
+- **T-b 已落地**（2026-11-10，PR #108，`fix/prompt-small-fixes`，D141）：5 处小修，快照 diff 只有三类变化。
+  - ① `<memory-guide>` 只留**外层**标签（`section()` 包的那层，pi-durable 拆段靠它），插件正文不再自带；
+  - ② 删死代码 `CLOSING_MEMORY_INSTRUCTION` 及那条「它不在 instructions 里」的断言——那句话从未真正进过提示词，实际生效的是 `memory-guide` 的「沉淀纪律」；
+  - ③ 刚性规则的数据目录改成 `PATHS.data`（原来是字面 `~/.pi-bot`，`PI_BOT_DATA` 一换就是假话）；实现上用 `rigidBehaviorGuidelines(dataDir)` 让路径从调用方传入，`capabilities.ts` 不 import `config.ts`（那个模块 import 时就解析 `PATHS`，`PI_BOT_TEST=1` 下没数据目录会直接抛）；
+  - ④ `agentChangeFor` 只 `resolveCwd` 一次、同时喂给 agent 的 `cwd` 和提示词的「当前工作目录」行；`ensureMaxTurns` → **`ensureAgentChange`**，把 cwd 与 maxTurns / instructions 一起比对重配。**改 Bot 工作目录在下一次运行开始时生效**（下一条消息 / 下一次拿 DM / 下一条工单补话），不重启、不重建会话、不影响正在跑的那一轮——就是 `runtime.maxTurns` 原本的约定；
+  - ⑤ **G-2**：没挂工作目录的 Bot 用自己的 home，不再借 `listWorkspaces()[0]`；四处消费者（会话 cwd、instructions 行、审批根、`send_file` 根）本来就都调同一个 `resolveCwd`，一处改对、四处一致，`test/resolve-cwd.test.ts` 逐条锁住。
+  - 快照 diff：5 个文件、16 增 54 删，只有「标签少一层」「`~/.pi-bot` → `<DATA>`」「subagent 场景的 cwd 行 + 少掉整段 `workspace-rules`（约 330 字符）」三类；`prompts/budget.json` 没动（改动只会变短，不借机调松）。
 
 ## 5. 迁移 PR（挂到现有 Phase）
 

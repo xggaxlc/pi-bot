@@ -869,7 +869,7 @@ export class Platform {
     const conversationId = conversationKey(conversation.id);
     this.subscribe(conversationId);
     // A dm handed out by `ensureDmThread` already synced; a thread opened by id did not.
-    if (input.threadId) await this.threads.ensureMaxTurns(conversationId);
+    if (input.threadId) await this.threads.ensureAgentChange(conversationId);
     // No memory refresh here on purpose (D47). The snapshot is what the provider's prompt cache keys on, so
     // re-freezing it on every user message threw that cache away for nothing: a memory the bot just wrote is
     // already visible to it in the tool result. Re-freezing happens at the moments the prompt changes anyway
