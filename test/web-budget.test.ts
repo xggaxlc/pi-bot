@@ -192,7 +192,15 @@ test('生产构建（web/package.json 的 build）也过预算', () => {
 test('文档不再把 /tmp/pi-bot-web-check 写成“产物就在这”的固定路径（并发会互删的那个坑）', () => {
   // 允许在“历史坑”里提这个路径（认得出老问题是好事），不允许再把它当**用法**写下来：
   // 一是 `vite build --outDir /tmp/pi-bot-web-check`，二是“产物落/写到 /tmp/pi-bot-web-check”。
-  const docs = ['AGENTS.md', 'README.md', path.join('docs', 'ops', 'dev-workflow.md')];
+  // 现状口径（W-b 之后 master 的文档重构）：讲用法的细节在 `docs/architecture/backend-structure.md`
+  // 与 `docs/ops/dev-workflow.md`，`AGENTS.md` 的坑表只留一行索引，所以分两层断言。
+  const docs = [
+    'AGENTS.md',
+    'README.md',
+    path.join('docs', 'ops', 'dev-workflow.md'),
+    path.join('docs', 'architecture', 'backend-structure.md'),
+    path.join('docs', 'architecture', 'pitfalls.md'),
+  ];
   for (const doc of docs) {
     const source = fs.readFileSync(path.join(repoRoot, doc), 'utf8');
     assert.doesNotMatch(source, /--outDir\s+`?\/tmp\/pi-bot-web-check(?![\w-])/, `${doc} 又把 outDir 写回固定路径了`);
@@ -201,6 +209,14 @@ test('文档不再把 /tmp/pi-bot-web-check 写成“产物就在这”的固定
       /(?:产物|落|写入|输出)[^\n]{0,12}`?\/tmp\/pi-bot-web-check(?![\w-])/,
       `${doc} 还在说产物落在固定路径 /tmp/pi-bot-web-check`,
     );
+  }
+  // 必须真有一份文档把「唯一临时目录」写清楚（只指 AGENTS.md 的索引行不够）
+  for (const doc of [
+    'README.md',
+    path.join('docs', 'ops', 'dev-workflow.md'),
+    path.join('docs', 'architecture', 'backend-structure.md'),
+  ]) {
+    const source = fs.readFileSync(path.join(repoRoot, doc), 'utf8');
     assert.match(source, /check-web\.mjs|mkdtemp/, `${doc} 应当指向 check:web 的唯一临时目录（check-web.mjs / mkdtemp）`);
   }
 });
