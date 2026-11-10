@@ -392,6 +392,23 @@ function chainReturnsTo(
  * 覆盖：路径缺失、库打不开（调用方传入的消息）、源行缺必需字段 / 状态不在六值里 / 优先级非法 /
  * 时间戳缺失、`continue_of` 悬空。
  */
-export function validateInputs(_inputs: MigrationInputs): ValidationResult {
-  throw new Error('not implemented: validateInputs');
+export function validateInputs(inputs: MigrationInputs): ValidationResult {
+  const errors: ValidationError[] = [];
+  const push = (code: ValidationErrorCode, message: string, field?: string) => {
+    errors.push(field == null ? { code, message } : { code, field, message });
+  };
+
+  if (optionalText(inputs?.dataDir) == null) push('missing-data-dir', '缺数据目录（PI_BOT_DATA）');
+  if (optionalText(inputs?.botDbPath) == null) push('missing-bot-db', '缺 bot.db 路径；迁移不接受其他库');
+  if (optionalText(inputs?.runtimeDbPath) == null) push('missing-runtime-db', '缺 runtime.db 路径（在途检查只读它）');
+  // 本模块不打开库：调用方把 openDb / 只读连接失败的消息传进来，这里统一转成结构化错误。
+  const botDbError = optionalText(inputs?.botDbError);
+  if (botDbError != null) push('bot-db-unreadable', `bot.db 打不开：${botDbError}`);
+  const runtimeDbError = optionalText(inputs?.runtimeDbError);
+  if (runtimeDbError != null) push('runtime-db-unreadable', `runtime.db 打不开：${runtimeDbError}`);
+
+  const ctx: MapContext = { knownTaskIds: inputs?.knownTaskIds };
+  for (const row of inputs?.taskRows ?? []) errors.push(...taskRowProblems(row, ctx));
+
+  return errors.length === 0 ? { ok: true, errors: [] } : { ok: false, errors };
 }
