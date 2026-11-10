@@ -22,7 +22,8 @@ const renderSkill = (skill: Skill, limit?: number) =>
  *
  * Both the tools and the index go through `services.listSkills` / `services.readSkill`, which resolve the
  * roots in `domain/skills.ts` — the two used to read the bot directory with two different regexes, which is
- * how a standard `description: >` block lost its text.
+ * how a standard `description: >` block lost its text. The per-root scans are cached by mtime
+ * (`domain/skills-cache.ts`, K-a), so rendering the index no longer reads every SKILL.md.
  */
 export function createSkillsPlugin(services: PluginServices) {
   const skillRead = defineTool({

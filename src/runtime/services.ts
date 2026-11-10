@@ -152,7 +152,7 @@ export interface PluginServices {
   }): Promise<string>;
   memoryView(input: { conversationId: string; scope: MemoryScope }): Promise<MemoryView>;
 
-  /** Skills this bot can see, resolved once in `domain/skills.ts` and shared by the tools and the prompt index. */
+  /** Skills this bot can see, resolved once in `domain/skills.ts` and shared by the tools and the prompt index; the scans are cached per root in `domain/skills-cache.ts` (K-a). */
   listSkills(botId: string): Skill[];
   /** A skill's body; `invalid` means the name was path-like and never touched the filesystem. */
   readSkill(botId: string, name: string): SkillReadResult;
