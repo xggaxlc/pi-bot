@@ -138,6 +138,40 @@ test('首屏 JS 合计超预算也会失败（防止把代码全挪进 vendor ch
   assert.doesNotMatch(result.stderr, /入口 chunk JS/);
 });
 
+/** 取某一项预算的整行输出（`  ✅ 首屏 JS 合计…`），用来钉标记本身而不是整段 stdout。 */
+function budgetRow(stdout: string, label: string): string {
+  return stdout.split('\n').find((line) => line.includes(label)) ?? '';
+}
+
+test('⚠️ 的口径是「距上限不足 8%」，不是「用掉 90%」（边界两侧各一例，⚠️ 不影响退出码）', () => {
+  // 07-spec-web-batch2 §4.3。旧口径 `used > 90` 会把余量还有 9% 的 91% 也亮成 ⚠️，预警失去意义。
+  // 这一项在夹具里是入口 + vendor-react 的合计，数值稳定，用它做边界两侧。
+  const wide = summary(fixture.dir, wideBudget);
+  const LABEL = '首屏 JS 合计';
+  // 预算写成「实测 / (1 - 余量)」，保留 4 位小数（JSON 里的数本来就带小数），误差 ≪ 1 个百分点。
+  const limitAtHeadroom = (headroom: number) => Number((wide.initialJs / (1 - headroom)).toFixed(4));
+
+  // 余量 9%：还没到 8%，应当是 ✅（旧口径这里是 ⚠️，这条就是那条的回归）。
+  const nine = writeBudget('headroom-9', { ...WIDE, initialJsGzipKb: limitAtHeadroom(0.09) });
+  const nineResult = runBudget(fixture.dir, nine);
+  assert.equal(nineResult.status, 0, nineResult.stderr);
+  assert.match(budgetRow(nineResult.stdout, LABEL), /✅/, `余量 9% 应当 ✅：${budgetRow(nineResult.stdout, LABEL)}`);
+
+  // 余量 7%：不足 8%，应当 ⚠️ 但**不是**失败（退出码仍 0，构建不挂）。
+  const seven = writeBudget('headroom-7', { ...WIDE, initialJsGzipKb: limitAtHeadroom(0.07) });
+  const sevenResult = runBudget(fixture.dir, seven);
+  assert.equal(sevenResult.status, 0, '⚠️ 是提示，不是构建失败');
+  assert.match(budgetRow(sevenResult.stdout, LABEL), /⚠️/, `余量 7% 应当 ⚠️：${budgetRow(sevenResult.stdout, LABEL)}`);
+  assert.match(sevenResult.stdout, /全部通过/, '⚠️ 不影响「全部通过」这句');
+
+  // 超预算仍是 ❌ + 非零退出（新的余量口径不能把超预算吞成 ⚠️）。
+  const over = writeBudget('headroom-over', { ...WIDE, initialJsGzipKb: Number((wide.initialJs * 0.9).toFixed(4)) });
+  const overResult = runBudget(fixture.dir, over);
+  assert.notEqual(overResult.status, 0);
+  assert.match(budgetRow(overResult.stdout, LABEL), /❌/, '超预算必须是 ❌');
+  assert.doesNotMatch(budgetRow(overResult.stdout, LABEL), /⚠️/, '超预算不要再同时亮 ⚠️');
+});
+
 test('CSS 与最大的懒加载 chunk 各有预算项', () => {
   const cssTight = writeBudget('css-tight', { ...WIDE, cssGzipKb: 0.5 });
   const cssResult = runBudget(fixture.dir, cssTight);
