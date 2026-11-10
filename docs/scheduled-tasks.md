@@ -99,7 +99,7 @@ sequenceDiagram
 | `completed` + 正文 trim 后为空 | **不投递** |
 | `completed` + 正文（整条）为 `[SILENT]`（大小写不敏感） | **不投递** |
 | `completed` + 任何其它正文 | 原样投递 |
-| `failed` / `timeout` / `cancelled` | 一律投递（异常必须被看见） |
+| `failed` / `timeout` / `cancelled` | 一律投递（异常必须被看见）。**注**：面板「中止」（`cancelCurrentRun`）写 `cancelled` 但**不投递卡片**——这是 2026-11-11 验收发现的口径差异，行为保持（中止是用户主动动作，不需要再告诉你一次），以脚注为准；若以后要统一，改投递逻辑并同时改本行（G-46 同一批发现） |
 | `skipped` | 不投递——这一档根本没开始跑 |
 
 - run 记录照常写（`status`、`result`、`completedAt` 都在），执行历史可查；`notifiedAt` 保持 `null`，因为确实没通知。
