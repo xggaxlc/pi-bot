@@ -30,6 +30,7 @@ import { registerTasks } from './routes/tasks.js';
 import { registerTemplates } from './routes/templates.js';
 import { registerThreads } from './routes/threads.js';
 import { registerWorkspaces } from './routes/workspaces.js';
+import { parseAllowedOrigins, writeGuard } from './routes/write-guard.js';
 import { loadCompactionSettings } from './domain/compaction.js';
 import { resolveSettings } from './domain/settings.js';
 import { resolveDefaultTimezone } from './domain/cron.js';
@@ -49,6 +50,9 @@ app.onError((err, c) => {
   log.error('unhandled route error', err);
   return c.json({ error: err.message || 'Internal Server Error', code: 'internal_error' }, 500);
 });
+
+// 写请求闸门（G-1，D132）：必须在所有路由之前注册。跨站 Origin → 403，非 JSON 请求体 → 415；GET / SSE 不受影响。
+app.use('*', writeGuard({ allowedOrigins: parseAllowedOrigins(process.env.PI_BOT_ALLOWED_ORIGINS) }));
 
 // 实现已搬进 `src/routes/http.ts`（D129）；保留同名导出，`import { parseJsonBody } from './server.js'` 不变。
 export { parseJsonBody } from './routes/http.js';

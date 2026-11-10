@@ -1,0 +1,106 @@
+// 写请求的统一闸门（G-1，D132）：挂在 app 层，所有 POST / PUT / PATCH / DELETE 先过这里。
+// GET / HEAD / OPTIONS（含 SSE 的 GET /api/events）直接放行，不受影响。
+//
+// 1. Origin：没有 Origin（curl、CLI 等非浏览器调用）放行；Origin 的 host:port 与请求的 Host 头
+//    一致放行；命中白名单放行；其余（含 `Origin: null`）一律 403。比较前两边都按 URL 规范化：小写、默认端口
+//    （http 80 / https 443）省略、IPv6 带方括号。不认任何 IP / 网段 / localhost 特例。
+// 2. Content-Type：带请求体的写请求只收 `application/json`（允许 charset 等参数），否则 415。
+//    唯一例外是发消息带附件：`POST /api/bots/:id/messages` 还收 `multipart/form-data`（见 routes/threads.ts）。
+//    没有请求体的写请求（Content-Length: 0、无 Content-Type）不看类型。
+import type { MiddlewareHandler } from 'hono';
+import { createLogger } from '../log.js';
+
+const log = createLogger('write-guard');
+
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+/** 收 multipart 的写接口：方法 + 路径。新增上传接口在这里登记，不要放宽成全局。 */
+const MULTIPART_ROUTES: Array<{ method: string; path: RegExp }> = [
+  { method: 'POST', path: /^\/api\/bots\/[^/]+\/messages$/ },
+];
+
+export interface WriteGuardOptions {
+  /** 额外允许的来源（完整 origin，如 `https://bot-host.example.ts.net`），默认空。 */
+  allowedOrigins?: readonly string[];
+}
+
+/** `scheme://host[:port]`，小写、默认端口省略；不是合法 http(s) origin 返回 null。 */
+export function normalizeOrigin(value: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  if (url.username || url.password) return null;
+  return `${url.protocol}//${url.host}`;
+}
+
+/** Host 头按 Origin 的 scheme 规范化成 `host[:port]`；带路径、userinfo 等杂质的 Host 返回 null。 */
+function normalizeHost(host: string, protocol: string): string | null {
+  const raw = host.trim();
+  if (!raw || /[\s/\\@?#]/.test(raw)) return null;
+  try {
+    return new URL(`${protocol}//${raw}`).host;
+  } catch {
+    return null;
+  }
+}
+
+/** 解析 `PI_BOT_ALLOWED_ORIGINS`：逗号或空白分隔的完整 origin；非法项告警后跳过。 */
+export function parseAllowedOrigins(raw: string | undefined): string[] {
+  if (!raw) return [];
+  const out: string[] = [];
+  for (const item of raw.split(/[\s,]+/)) {
+    if (!item) continue;
+    const normalized = normalizeOrigin(item);
+    if (normalized) out.push(normalized);
+    else log.warn(`PI_BOT_ALLOWED_ORIGINS 忽略非法项：${item}`);
+  }
+  return out;
+}
+
+function hasBody(headers: { get(name: string): string | null | undefined }): boolean {
+  const length = headers.get('content-length');
+  if (length != null && length.trim() !== '') return Number(length) > 0;
+  return Boolean(headers.get('transfer-encoding') || headers.get('content-type'));
+}
+
+function mediaType(contentType: string | undefined): string {
+  return (contentType ?? '').split(';')[0].trim().toLowerCase();
+}
+
+export function writeGuard(options: WriteGuardOptions = {}): MiddlewareHandler {
+  const allowed = new Set((options.allowedOrigins ?? []).map((o) => normalizeOrigin(o)).filter((o): o is string => !!o));
+
+  return async (c, next) => {
+    const method = c.req.method.toUpperCase();
+    if (SAFE_METHODS.has(method)) return next();
+
+    const origin = c.req.header('origin');
+    if (origin !== undefined) {
+      const normalized = normalizeOrigin(origin);
+      let ok = false;
+      if (normalized) {
+        const protocol = normalized.slice(0, normalized.indexOf('//'));
+        const host = c.req.header('host') ?? new URL(c.req.url).host;
+        ok = normalizeHost(host, protocol) === normalized.slice(protocol.length + 2) || allowed.has(normalized);
+      }
+      if (!ok) {
+        return c.json({ error: '跨站请求被拒绝：Origin 与 Host 不一致，且不在 PI_BOT_ALLOWED_ORIGINS 白名单里', code: 'forbidden_origin' }, 403);
+      }
+    }
+
+    if (hasBody(c.req.raw.headers)) {
+      const type = mediaType(c.req.header('content-type'));
+      const multipartOk =
+        type === 'multipart/form-data' && MULTIPART_ROUTES.some((r) => r.method === method && r.path.test(c.req.path));
+      if (type !== 'application/json' && !multipartOk) {
+        return c.json({ error: '写接口只接受 Content-Type: application/json', code: 'unsupported_media_type' }, 415);
+      }
+    }
+
+    return next();
+  };
+}
