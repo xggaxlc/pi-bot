@@ -123,6 +123,9 @@ const VENDOR_GROUPS: ReadonlyArray<{
 function manualChunks(id: string): string | undefined {
   const pkg = packageNameOf(id);
   if (!pkg) return undefined;
+  // 首屏还债（候选 A，07-spec-web-batch2 §4.1）：`tailwind-merge` 只被懒加载的 `MemoryManagerModal`
+  // 引用，返回 undefined 让它跟着那个异步 chunk 走。收进 `vendor-misc` 就等于又回首屏（省下的就是 0）。
+  if (pkg === 'tailwind-merge') return undefined;
   for (const group of VENDOR_GROUPS) {
     if (group.packages.includes(pkg)) return group.name;
     if (group.prefixes?.some((prefix) => pkg.startsWith(prefix))) return group.name;

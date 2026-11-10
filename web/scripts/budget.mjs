@@ -233,7 +233,11 @@ for (const check of CHECKS) {
     continue;
   }
   const used = limit === 0 ? 100 : (check.actual / limit) * 100;
-  const mark = check.actual > limit ? '❌' : used > 90 ? '⚠️ ' : '✅';
+  // 预警口径（07-spec-web-batch2 §4.3）：「距上限不足 8%」才 ⚠️，不是「用掉 90%」。
+  // 后者在 90–92% 这一段会一直亮着（余量还有一成，预警失去意义）。四项共用这一个判断。
+  // ⚠️ 只是提示，**不影响退出码**；超预算仍是 ❌ + 退出码 1。
+  const headroom = limit === 0 ? 0 : (limit - check.actual) / limit;
+  const mark = check.actual > limit ? '❌' : headroom < 0.08 ? '⚠️ ' : '✅';
   console.log(
     `  ${mark} ${check.label.padEnd(44)} ${fmt(check.actual).padStart(11)} / ${fmt(limit).padStart(9)}  (${used.toFixed(
       0,

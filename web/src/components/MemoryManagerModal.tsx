@@ -29,8 +29,17 @@ import {
   type MemoryScope,
   type MemoryScopePayload,
 } from '../lib/api';
-import { cn } from '../lib/utils';
+import { clsx, type ClassValue } from 'clsx';
+import { twMerge } from 'tailwind-merge';
 import { ConfirmDialog } from './ConfirmDialog';
+
+/**
+ * 首屏还债（候选 A，07-spec-web-batch2 §4.1）：`tailwind-merge` 只留在这条懒加载链上。
+ *
+ * 弹窗里有 base + 条件类真冲突的地方（如 `rounded-full` 配 `badge.tone`），所以这里仍要 `twMerge`；
+ * 但它是 `CapabilitiesSection` 的 `React.lazy`，不该出现在首屏，也不要改回 `lib/utils` 的 `cn`。
+ */
+const cn = (...inputs: ClassValue[]) => twMerge(clsx(inputs));
 
 interface MemoryManagerModalProps {
   open: boolean;
