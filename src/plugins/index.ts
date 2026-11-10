@@ -58,7 +58,7 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
   add(createSecurityPlugin(services));
   add(createPlatformPlugin(services));
   add(createCodingPlugin());
-  add(createShellPlugin());
+  add(createShellPlugin(services));
   add(createRemoteToolsPlugin(services));
   add(createWebPlugin());
   add(createTodoPlugin());

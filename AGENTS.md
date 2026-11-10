@@ -140,6 +140,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 | **猜底座 API** | 写了 `harness.submissionByRequest`（不存在）→ 编译失败 → live 崩溃、用户失联 | 涉及 pi-durable 的 API，**先读 `node_modules/@earendil-works/pi-durable/dist/**/*.d.ts` 确认签名**，再写代码 |
 | 在生产目录里跑构建或起服务 | `build:web` 的 `emptyOutDir` 清空 `public/` → 用户刷新白屏；脏工作区堵死 ff-only 发布 | 构建验证一律 `--outDir /tmp/...`；生产目录只读，服务只由 systemd 托管 |
 | 构建产物残留 | `public/assets` 堆积旧 hash | `emptyOutDir: true` 已处理 |
+| **长命令被默认超时杀掉**（D136） | `bash` / `remote_bash` 未传 `timeout` 时用 `tools.bashTimeoutSec`（默认 600s）→ 长编译 / `npm ci` / 数据处理会批量报「超时 600s，已终止进程组」 | 长任务在调用里显式传 `timeout`（秒）；某个 Bot 长期需要更长的值就在它自己的设置里覆盖，别改全局。 |
 | **老会话缺 `app.thread` 文档** | 早于 `conversationCreated` 钩子的会话没有该 doc → `liveFrom()` 取不到 `botId` → `contextWindow` 为 `undefined` → 前端上下文圆环整块不渲染 | 已有两层防护：`ThreadService.botIdOf()` 同步兜底（缓存由 `threads()` 填）+ 启动时 `backfillThreadDocs()` 幂等补写。**以后再加会话级文档，必须同时给同步兜底与启动补写**，否则老会话会静默缺字段 |
 | **team 概念已移除** | 代码里没有 `TeamConfig` / `bot.team` / `teamId`；老数据在启动时一次性清理（`groups.yaml` 的 `teams` 段、`bot.yaml` 的 `team` 键、`plugins.json` 的 `team-comm` 键 → 备份后删除/改名；`tasks`/`approvals` 的 `team_id` 列 DROP；`app.thread` 老文档的 `teamId` 忽略不读） | 新代码**不得再引入 team**；别为老字段写 fallback（见 §9、D22–D24） |
 | **Radix `asChild` 里包了普通 FC** | 菜单点不开、键盘不可用、`aria-expanded` / `ref` 全丢（`Hint` 不会透传） | 子元素必须是真实 DOM 或 `forwardRef` 组件；`Hint` 只能放**外层**（见 D35） |

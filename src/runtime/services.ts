@@ -21,6 +21,12 @@ export interface PluginServices {
 
   /** Resolve who is speaking for a conversation. */
   whoIs(conversationId: string): Promise<{ bot: BotConfig }>;
+  /**
+   * The owning bot of a conversation, from the synchronous cache `ThreadService.threads()` fills. `undefined` when
+   * that cache does not know the conversation — callers must treat it as "unknown", never as "no bot". Used where a
+   * tool needs a bot-scoped setting without paying for a document read (`tools.bashTimeoutSec`).
+   */
+  botIdOf(conversationId: string): string | undefined;
 
   initThread(
     tx: Tx,

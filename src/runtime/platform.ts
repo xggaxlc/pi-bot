@@ -615,6 +615,7 @@ export class Platform {
       events: this.events,
       environmentsPool: this.environmentsPool,
       whoIs: (conversationId) => platform.whoIs(conversationId),
+      botIdOf: (conversationId) => platform.threads.botIdOf(conversationId),
       assignTask: (input) => platform.assignTask(input),
       messageTask: (input) => platform.messageTask(input),
       cancelTask: (input) => platform.cancelTask(input),

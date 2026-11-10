@@ -9,9 +9,17 @@ import {
   renderCapabilityPrompt,
 } from '../src/runtime/capabilities.js';
 import { createCodingPlugin } from '../src/plugins/coding.js';
-import { createShellPlugin } from '../src/plugins/shell.js';
 import { createWebPlugin } from '../src/plugins/web.js';
 import { createTodoPlugin } from '../src/plugins/todo.js';
+
+// The data directory has to exist before anything that reads it is loaded: `shell` now pulls in
+// `domain/settings.ts` → `config.ts`, which refuses to load under `PI_BOT_TEST=1` without one. The other plugins in
+// this file are config-free, so only the shell import has to be dynamic.
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-cap-test-'));
+process.env.PI_BOT_DATA = dataDir;
+process.env.PI_BOT_NO_SERVE = '1';
+
+const { createShellPlugin } = await import('../src/plugins/shell.js');
 
 // -----------------------------------------------------------------------------
 // 1. Pure unit tests for capabilities formatting & dynamic generation
@@ -106,10 +114,6 @@ test('renderCapabilityPrompt captures unrecognized tools in extension category',
 // -----------------------------------------------------------------------------
 // 2. Integration tests with platform, thread service & bot configs
 // -----------------------------------------------------------------------------
-
-const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-cap-test-'));
-process.env.PI_BOT_DATA = dataDir;
-process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
 
