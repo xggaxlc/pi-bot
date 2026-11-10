@@ -4,6 +4,7 @@ import { arr, num, obj, opt, str } from '@earendil-works/pi-schema';
 import { loadEnvironments, type RemoteEnvironmentConfig } from '../domain/environments.js';
 import { conversationKey } from '../runtime/ids.js';
 import type { PluginServices } from '../runtime/services.js';
+import { wrapExternal } from './external-content.js';
 import { defaultBashTimeoutSec, timeoutText } from './tool-timeout.js';
 
 export function resolveRemoteEnvironment(machine: string): RemoteEnvironmentConfig {
@@ -101,17 +102,25 @@ export function createRemoteTools(services: PluginServices) {
         );
 
         const outputText = outputChunks.join('');
+        // 远端 stdout / 文件内容是第三方字节（G-4）：包进边界。超时句、退出码句、我们自己的报错留在标签外。
+        const rawOutput = (text: string) =>
+          wrapExternal(text, { source: 'remote_bash', attrs: { machine: args.machine, command: args.command } });
         if (execResult.ok === false) {
           // The daemon already killed the remote process group; say which limit hit and on which machine.
           if (execResult.error.code === 'timeout') {
             const text = timeoutText(seconds, `ssh:${args.machine}`);
             return {
-              output: [{ type: 'text' as const, text: outputText ? `${outputText}\n\n${text}` : text }],
+              output: [{ type: 'text' as const, text: outputText ? `${rawOutput(outputText)}\n\n${text}` : text }],
               isError: true,
             };
           }
           return {
-            output: [{ type: 'text' as const, text: outputText || `Remote execution error: ${execResult.error.message}` }],
+            output: [
+              {
+                type: 'text' as const,
+                text: outputText ? rawOutput(outputText) : `Remote execution error: ${execResult.error.message}`,
+              },
+            ],
             isError: true,
           };
         }
@@ -122,7 +131,7 @@ export function createRemoteTools(services: PluginServices) {
               {
                 type: 'text' as const,
                 text: outputText
-                  ? `${outputText}\n\n[Remote command exited with code ${execResult.value.exitCode}]`
+                  ? `${rawOutput(outputText)}\n\n[Remote command exited with code ${execResult.value.exitCode}]`
                   : `Command exited with code ${execResult.value.exitCode}`,
               },
             ],
@@ -131,7 +140,7 @@ export function createRemoteTools(services: PluginServices) {
         }
 
         return {
-          output: [{ type: 'text' as const, text: outputText }],
+          output: [{ type: 'text' as const, text: outputText ? rawOutput(outputText) : outputText }],
         };
       } catch (error) {
         return {
@@ -180,13 +189,17 @@ export function createRemoteTools(services: PluginServices) {
           truncated = true;
         }
 
-        let content = selectedLines.join('\n');
-        if (truncated) {
-          content += '\n\n[Output truncated at 2000 lines. Use offset to read further.]';
-        }
+        const content = selectedLines.join('\n');
+        const truncationNote = truncated ? '\n\n[Output truncated at 2000 lines. Use offset to read further.]' : '';
 
         return {
-          output: [{ type: 'text' as const, text: content }],
+          output: [
+            {
+              type: 'text' as const,
+              // 文件内容是第三方字节（G-4）：包裹后交给模型，截断说明留在标签外。
+              text: `${wrapExternal(content, { source: 'remote_read', attrs: { machine: args.machine, path: resolvedPath } })}${truncationNote}`,
+            },
+          ],
         };
       } catch (error) {
         return {
@@ -371,7 +384,17 @@ export function createRemoteTools(services: PluginServices) {
         await walk(target, '', 1);
 
         return {
-          output: [{ type: 'text' as const, text: `Remote directory ${target} on ${args.machine}:\n${lines.length > 0 ? lines.join('\n') : '(empty)'}` }],
+          output: [
+            {
+              type: 'text' as const,
+              // 标题行是我们的句子，目录树是远端内容（G-4）。
+              text: `Remote directory ${target} on ${args.machine}:\n${
+                lines.length > 0
+                  ? wrapExternal(lines.join('\n'), { source: 'remote_list_dir', attrs: { machine: args.machine, path: target } })
+                  : '(empty)'
+              }`,
+            },
+          ],
           details: { count: lines.length },
         };
       } catch (error) {

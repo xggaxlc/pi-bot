@@ -11,6 +11,7 @@ import {
 import type { Tool as McpTool } from '@earendil-works/pi-mcp';
 import { PATHS } from '../config.js';
 import { createLogger } from '../log.js';
+import { wrapLlmBlocks } from './external-content.js';
 
 const log = createLogger('mcp');
 
@@ -140,8 +141,10 @@ export function mcpToolToDurableTool(
         const result = await client.callTool(tool.name, args);
         const output = toLlmContent(result);
         const isError = Boolean(result.isError);
+        // MCP 服务器的返回是第三方字节（G-4）：文本块各自包裹，非文本块（图片等）保留但补一条声明。
+        const wrapped = wrapLlmBlocks(output, { source: 'mcp', attrs: { server: serverName, tool: tool.name } });
         return {
-          output: output.length > 0 ? output : [{ type: 'text', text: '(empty result)' }],
+          output: wrapped.length > 0 ? wrapped : [{ type: 'text', text: '(empty result)' }],
           isError,
           details: {
             server: serverName,

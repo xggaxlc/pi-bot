@@ -209,6 +209,7 @@ const {
 } = await import('../src/plugins/mcp.js');
 
 const { renderMcpEnvironmentsPrompt } = await import('../src/runtime/threads.js');
+const { EXTERNAL_NOTICE } = await import('../src/plugins/external-content.js');
 const { app, platform } = await import('../src/server.js');
 
 after(async () => {
@@ -281,7 +282,11 @@ test('mcpToolToDurableTool bridges tool calls, parses results and handles errors
   // Execute add_numbers
   const addResult = await durableAdd.execute({ a: 15, b: 27 }, {} as any, {} as any);
   assert.equal(addResult.isError, false);
-  assert.deepEqual(addResult.output, [{ type: 'text', text: 'Sum is: 42' }]);
+  // G-4：MCP 服务器返回的文本是第三方字节，包进 <external source="mcp">。
+  assert.equal(addResult.output?.length, 1);
+  assert.equal(addResult.output?.[0]?.type, 'text');
+  assert.ok(String(addResult.output?.[0]?.text).startsWith('<external source="mcp" server="calc" tool="add_numbers">'));
+  assert.ok(String(addResult.output?.[0]?.text).endsWith(`${EXTERNAL_NOTICE}\nSum is: 42\n</external>`));
   assert.equal((addResult.details as any)?.server, 'calc');
 
   // 2. Test get_sample_image tool
@@ -289,15 +294,20 @@ test('mcpToolToDurableTool bridges tool calls, parses results and handles errors
   const durableImage = mcpToolToDurableTool('calc', imageToolDef, client);
   const imageResult = await durableImage.execute({}, {} as any, {} as any);
   assert.equal(imageResult.isError, false);
-  assert.equal(imageResult.output?.[0]?.type, 'image');
-  assert.equal((imageResult.output?.[0] as any)?.mimeType, 'image/png');
+  // 图片块包不进标签：前面补一条声明，图片本身保持原样且在它后面。
+  assert.equal(imageResult.output?.[0]?.type, 'text');
+  assert.ok(String(imageResult.output?.[0]?.text).startsWith(EXTERNAL_NOTICE));
+  assert.equal(imageResult.output?.[1]?.type, 'image');
+  assert.equal((imageResult.output?.[1] as any)?.mimeType, 'image/png');
 
   // 3. Test trigger_error tool (MCP server returns isError: true)
   const errToolDef = tools.find((t) => t.name === 'trigger_error')!;
   const durableErr = mcpToolToDurableTool('calc', errToolDef, client);
   const errResult = await durableErr.execute({}, {} as any, {} as any);
   assert.equal(errResult.isError, true);
-  assert.deepEqual(errResult.output, [{ type: 'text', text: 'Calculation overflow failure' }]);
+  assert.equal(errResult.output?.length, 1);
+  assert.ok(String(errResult.output?.[0]?.text).includes('Calculation overflow failure'));
+  assert.ok(String(errResult.output?.[0]?.text).startsWith('<external source="mcp"'));
 
   // 4. Test client call exception handling (simulate tool call throwing)
   const durableMissing = mcpToolToDurableTool(
@@ -586,7 +596,12 @@ rl.on("line", (line) => {
   const largeRes = await (largeTool as any).execute({ kb: 1024 });
   assert.equal(largeRes.isError, false);
   assert.ok(largeRes.output && largeRes.output[0].text);
-  assert.equal(largeRes.output[0].text.length, 1024 * 1024);
+  // 包裹后长度 = 正文 + 标签与提示行；正文本身仍然是完整的 1MB。
+  const largeText = String(largeRes.output[0].text);
+  const largeHead = largeText.slice(0, largeText.indexOf('\n') + 1);
+  const largeInner = largeText.slice(largeHead.length + EXTERNAL_NOTICE.length + 1, -('</external>'.length + 1));
+  assert.ok(largeHead.startsWith('<external source="mcp"'));
+  assert.equal(largeInner.length, 1024 * 1024);
 
   // 4. Test intentional process crash mid-tool execution
   const crashTool = mcpTools.find((t) => t.name === 'mcp_resilience_srv_self_crash');
