@@ -57,6 +57,7 @@
 | G-43 | ~~**P2**~~ **已修复** | 可维护 | spec §3 步骤 5 #9 要求把 66 写进报告，实现只做中止检查、**从不打印**；dry-run 连步骤 5 摘要都不打印——而切换日人工核对全靠这四组数 → **已修复（本 PR #159）**：`--dry-run` / `--verify-only` 都打四组数 + 差额名单 | 1 |
 | G-44 | P3 | 可维护 | 成功轮的 `result.removed` 被 `pruneDailyDir` 结果整体覆盖：本轮开头清掉的陈旧 `.tar.tmp` 不进 `removed`；`pruneBackups` 删的旧 `.db` 也从不进（既有，实测删 12 报 3）。删除行为对，只是审计/日志少报 | 3 |
 | G-45 | P3 | 可维护 | 停止相关文案分散在 `StopAllDialog.tsx` 与 `bot-comm.ts`，没有集中模块 | 3 |
+| G-46 | P2 | 稳定 | `skipped` 与真实运行共用一个 50 条保留窗口（只看 `started_at` 不看 status）：实测 3 条 completed + 55 条 skipped → 0 completed / 50 skipped，长任务的真实结果被挤掉 | 2 |
 
 ---
 
@@ -432,7 +433,21 @@
 
 **建议（Phase 3）。** 首屏还完债之后再把停止文案收进集中模块；组件和 `stopAllMessage` 改为引用。搬家本身不改句子。截断句要先按 [07-web-copy §5.4](07-web-copy.md) 改成与弹窗同一句，那是下一单的一行代码，不算进这次搬家。
 
-## 3. 查过、没发现实际问题的方向（不列为待办）| 方向 | 查了什么 | 结论 |
+## 2g. S-a/S-b 验收产出（G-46）
+
+> 2026-11-11 QA 对 PR #144（D151）做独立验收：**50 条断言全 PASS**，0 阻塞。下面这一条是新增缺口。
+
+### G-46 `skipped` 行与真实运行共用一个 50 条保留窗口 — P2
+
+**证据。** 【实测】每次重叠插一行 `skipped`（`src/runtime/scheduler.ts:687-699`），而 `pruneScheduledTaskRuns(keepPerSchedule=50)` 只按 `started_at DESC` 留最近 50 条终态、**不看 status**（`src/db.ts:1617-1643`）。实测：3 条 completed + 55 条 skipped → prune 后 **0 条 completed、50 条 skipped**。
+
+**为什么重要。** 一个「每分钟触发、每次都撞上上一次在跑」的长任务，**历史里再也看不到真实结果**——S-b 新增的 skipped 行正好会把它们挤掉。用户看到的是「一直在跳过」，而不是「跑了但结果被淘汰了」。
+
+**建议。** skipped 与真实运行**分池保留**（各自 50 条），或 skipped 只留 24h。两者都只改 prune 的筛选条件，不动表结构。
+
+## 3. 查过、没发现实际问题的方向（不列为待办）
+
+| 方向 | 查了什么 | 结论 |
 |---|---|---|
 | 密钥存储 | MCP 配置、远程机器配置、模型配置的写入 | 写文件用 0600（plugins/mcp.ts:90-91、domain/environments.ts:162-170 等）；`/api/providers` 只返回 `hasKey` 和掩码（实测） |
 | 数据保留 | chunks、审计、已答审批的修剪 | 已有并有测试（test/retention.test.ts）；工单 / 分身 / 定时运行的保留已在 P-e |
