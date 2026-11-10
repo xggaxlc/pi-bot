@@ -13,6 +13,7 @@ import {
   type BotTemplateSummary,
 } from './templates.js';
 import { DEFAULT_SECURITY } from './security.js';
+import { moveBotToTrash } from './trash.js';
 import type { BotConfig, BotGroup, BotShape, GlobalChange, ThinkingLevel, WorkspaceConfig } from './types.js';
 
 /**
@@ -298,10 +299,18 @@ export class DomainStore {
     writeTextAtomic(path.join(botDir(botId), 'SOUL.md'), soul);
   }
 
+  /**
+   * Delete a bot by moving its directory into `<data>/trash/` (G-5, D152).
+   *
+   * Not `rm -rf`: a bot directory is a persona plus its uploads, and the only undo a user has is the bytes still
+   * being on disk. The move throws when it fails — the route turns that into a 500 and the bot stays where it is,
+   * which is the only honest answer (a copy-then-delete fallback can leave two half-bots). Retention is someone
+   * else's job: `MaintenanceService` deletes what outlives `TRASH_RETENTION_DAYS`.
+   */
   deleteBot(botId: string): void {
     const bot = this.getBot(botId);
     if (!bot) return;
-    fs.rmSync(botDir(botId), { recursive: true, force: true });
+    moveBotToTrash(botId);
     this.notify('bots');
   }
 

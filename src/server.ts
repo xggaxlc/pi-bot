@@ -31,12 +31,14 @@ import { registerSystemUpgrade } from './routes/system-upgrade.js';
 import { registerTasks } from './routes/tasks.js';
 import { registerTemplates } from './routes/templates.js';
 import { registerThreads } from './routes/threads.js';
+import { registerTrash } from './routes/trash.js';
 import { registerWorkspaces } from './routes/workspaces.js';
 import { registerWorkDecisions } from './routes/work-decisions.js';
 import { parseAllowedOrigins, writeGuard } from './routes/write-guard.js';
 import { loadCompactionSettings } from './domain/compaction.js';
 import { resolveSettings } from './domain/settings.js';
 import { resolveDefaultTimezone } from './domain/cron.js';
+import { DAILY_KEEP, DAILY_KEEP_DAYS, MaintenanceService } from './runtime/maintenance.js';
 import { createLogger } from './log.js';
 
 const log = createLogger('server');
@@ -67,6 +69,15 @@ export { parseJsonBody } from './routes/http.js';
 
 const platform = new Platform();
 await platform.start();
+
+// ---------------------------------------------------------------- maintenance
+/**
+ * 每日备份与回收站保留（G-5，D152）。在 platform 就绪之后启动，但**不挡监听**：`start()` 只 arm 一个
+ * `unref()` 的定时器，第一轮在 30 秒后的后台跑。不放进 Bot 的 `Scheduler`：首用时没有 Bot 也没有模型，
+ * 备份却必须跑。
+ */
+const maintenance = new MaintenanceService({ botIds: () => platform.store.listBots().map((bot) => bot.id) });
+maintenance.start();
 
 // ---------------------------------------------------------------- bootstrap
 app.get('/api/bootstrap', async (c) => {
@@ -150,6 +161,22 @@ registerSystemUpgrade(app);
 
 app.get('/api/models', (c) => c.json(platform.models.list()));
 
+/**
+ * 最近一次每日备份的结果（G-5）：`{ at, ok, note, includesUploads }`。**不返回绝对路径**（与 `/health`
+ * 同一条口径），设置「数据」页只用它显示时间和结果。`at` 是最后一次**成功**的时间。
+ */
+app.get('/api/system/backup', (c) => {
+  const state = maintenance.lastBackup();
+  return c.json({
+    at: state?.at ?? null,
+    ok: state?.ok ?? null,
+    attemptAt: state?.attemptAt ?? null,
+    includesUploads: state?.includesUploads ?? null,
+    note: state?.note ?? null,
+    retention: { keep: DAILY_KEEP, keepDays: DAILY_KEEP_DAYS },
+  });
+});
+
 // ---------------------------------------------------------------- providers
 registerProviders(app, platform);
 
@@ -179,6 +206,9 @@ registerWorkspaces(app, platform);
 
 // ------------------------------------------------------------------ threads
 registerThreads(app, platform);
+
+// ---------------------------------------------------------------- trash
+registerTrash(app, platform);
 
 // -------------------------------------------------------------------- tasks
 registerTasks(app, platform);
@@ -286,10 +316,11 @@ if (!process.env.PI_BOT_NO_SERVE) {
   });
 }
 
-export { app, platform };
+export { app, platform, maintenance };
 
 const shutdown = async (signal: string) => {
   log.info(`received ${signal}, shutting down`);
+  maintenance.stop();
   await platform.stop();
   process.exit(0);
 };

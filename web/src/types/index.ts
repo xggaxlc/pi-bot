@@ -343,6 +343,30 @@ export interface UploadsUsagePayload {
   retentionDays: number;
 }
 
+/** `GET /api/system/backup`（G-5 / D152）：最近一次每日备份。`at` 是最后一次**成功**的时间。 */
+export interface BackupStatusPayload {
+  at: number | null;
+  ok: boolean | null;
+  attemptAt: number | null;
+  includesUploads: boolean | null;
+  note: string | null;
+  retention: { keep: number; keepDays: number };
+}
+
+/** `GET /api/trash` 的一行。**没有绝对路径**：只有目录名、Bot id 和删除时间。 */
+export interface TrashEntryPayload {
+  dirname: string;
+  botId: string;
+  deletedAt: number;
+  /** 这个 id 又被占了：不能恢复，前端直接禁用按钮。 */
+  idTaken: boolean;
+}
+
+export interface TrashPayload {
+  entries: TrashEntryPayload[];
+  retentionDays: number;
+}
+
 /** `GET /api/bots/:id/settings` / `PUT /api/bots/:id/settings` 的响应。 */export interface BotSettingsPayload {
   schema: SettingSpec[];
   values: Record<string, SettingValue>;

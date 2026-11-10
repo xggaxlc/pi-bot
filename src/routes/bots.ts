@@ -195,7 +195,14 @@ export function registerBots(app: Hono, platform: Platform): void {
     // here — before the bot is gone (the notice names it), and so the concurrency quota is clean if the same id is re-created.
     await platform.settleTasksOfDeletedBot({ botId: id, botName: bot.name });
     await platform.deleteScheduledTasksForBot(id);
-    platform.store.deleteBot(id);
+    try {
+      // G-5 / D152: the directory moves into `trash/`. A failed move leaves the bot in place, so the caller must
+      // see it: a 200 here while the bot is still listed would look like the settle above already committed.
+      platform.store.deleteBot(id);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return c.json({ error: `删除失败，Bot 仍保留在原处：${message}` }, 500);
+    }
     return c.json({ ok: true });
   });
 

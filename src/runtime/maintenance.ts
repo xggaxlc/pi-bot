@@ -1,0 +1,501 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { PATHS, ensureDir } from '../config.js';
+import { TRASH_RETENTION_DAYS, pruneTrash } from '../domain/trash.js';
+import { createLogger } from '../log.js';
+import { fsStamp, readJson, writeTextAtomic } from '../util/files.js';
+import { backupDatabases } from '../cli/upgrade-guard.js';
+import type { BackupFile } from '../cli/upgrade-guard.js';
+import { uploadsGcPolicy, uploadsUsage } from '../uploads-gc.js';
+
+const log = createLogger('maintenance');
+
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+
+/** How many daily backup sets are kept, this one included. */
+export const DAILY_KEEP = 7;
+/**
+ * What the daily pass copies. `BACKUP_TARGETS` (the upgrade pair) deliberately omits `memory.db` — it is rebuildable
+ * — but a daily archive is also the answer to "I deleted something last week", so the memory index goes in too.
+ */
+export const DAILY_BACKUP_TARGETS = ['bot.db', 'memory.db', 'runtime.db'] as const;
+/** How many days a daily backup set stays on disk. Count and age are both enforced. */
+export const DAILY_KEEP_DAYS = 7;
+/** A successful backup younger than this is not replaced by a new one on boot. */
+export const DAILY_INTERVAL_MS = DAY;
+/** After a failure, try again this soon instead of waiting for tomorrow. */
+export const DAILY_RETRY_MS = HOUR;
+/**
+ * Grace period before the first round of a process.
+ *
+ * A boot is the busiest moment (harness resume, reconciliation, reindex); a backup can wait half a minute and still
+ * be "a round in the background at startup". It also keeps the first round out of short-lived processes (tests,
+ * `pi-bot doctor`) entirely.
+ */
+export const MAINTENANCE_FIRST_DELAY_MS = 30_000;
+/**
+ * `uploads/` goes into the daily archive only while it is below this share of `uploads.quotaMb`.
+ * Above it the archive carries metadata only (D152): seven full copies of the attachments is how a backup
+ * fills the disk it is supposed to protect.
+ */
+export const UPLOADS_ARCHIVE_MAX_RATIO = 0.8;
+
+/** `<data>/backups/daily` — deliberately not `<data>/backups`, where the upgrade backups are pruned by count. */
+export const DAILY_BACKUP_DIR = path.join('backups', 'daily');
+
+/** `last.json`: the record `/health` and the settings screen read. No paths in it. */
+export const DAILY_STATE_FILE = 'last.json';
+
+export interface DailyBackupState {
+  /** Epoch ms of the last **successful** backup; `null` when none ever succeeded. */
+  at: number | null;
+  /** Whether the most recent attempt succeeded. */
+  ok: boolean;
+  /** Epoch ms of the most recent attempt (success or failure). Drives the retry window. */
+  attemptAt: number | null;
+  /** One short human line for the last attempt: what was left out, or why it failed. Never a path. */
+  note?: string;
+  /** Whether `bots/` in the newest archive contains `uploads/`. */
+  includesUploads?: boolean;
+}
+
+export interface BotsArchive {
+  file: string;
+  bytes: number;
+  includesUploads: boolean;
+  /** Why uploads were left out (over quota), for the log and `last.json`. */
+  reason?: string;
+}
+
+export interface DailyBackupResult {
+  ok: boolean;
+  /** `skipped` is a decision, not a failure: a fresh backup exists or another run holds the lock. */
+  outcome: 'done' | 'skipped' | 'failed';
+  stamp: string;
+  at: number;
+  durationMs: number;
+  dir: string;
+  databases: BackupFile[];
+  bots?: BotsArchive;
+  /** Files this run deleted, with the rule that condemned each one. */
+  removed: Array<{ file: string; reason: string }>;
+  trashRemoved: string[];
+  error?: string;
+  note?: string;
+}
+
+export interface MaintenanceDeps {
+  dataDir?: string;
+  /** Bot ids whose `uploads/` participate in the quota decision; read at each run. */
+  botIds?: () => string[];
+  now?: () => number;
+  /** Settings `uploads.quotaMb`; tests pass a fixed value instead of writing settings.yaml. */
+  quotaMb?: () => number;
+  /** `bots/<id>/uploads` resolver; defaults to the real layout under `dataDir`. */
+  dirOf?: (botId: string) => string;
+  /** Test seams. */
+  backup?: typeof backupDatabases;
+  tar?: typeof runTar;
+}
+
+/** A `tar` invocation that failed, with the tool's own stderr (the reason a user needs). */
+export class TarError extends Error {
+  constructor(message: string, readonly stderr: string) {
+    super(message);
+    this.name = 'TarError';
+  }
+}
+
+/** Run `tar` asynchronously: a multi-gigabyte `bots/` must not block the event loop for every chat request. */
+function runTar(args: string[]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('tar', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    child.stderr?.on('data', (chunk: Buffer) => {
+      // Bounded: tar can be chatty on a broken pipe, and the log line only needs the first hint.
+      if (stderr.length < 4000) stderr += chunk.toString('utf8');
+    });
+    child.on('error', (error: NodeJS.ErrnoException) => {
+      reject(
+        new TarError(
+          error.code === 'ENOENT' ? '系统里没有 tar，Bot 目录没有打进备份' : `tar 启动失败：${error.message}`,
+          stderr,
+        ),
+      );
+    });
+    child.on('close', (code) => {
+      if (code === 0) return resolve();
+      reject(new TarError(`tar 退出码 ${code ?? 'unknown'}`, stderr.trim()));
+    });
+  });
+}
+
+/** `tar -tf`: the member names of an archive, for the "did uploads slip in" check. */
+function listTar(file: string): Promise<string[]> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('tar', ['-tf', file], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const out: Buffer[] = [];
+    let stderr = '';
+    child.stdout?.on('data', (chunk: Buffer) => out.push(chunk));
+    child.stderr?.on('data', (chunk: Buffer) => {
+      if (stderr.length < 4000) stderr += chunk.toString('utf8');
+    });
+    child.on('error', (error) => reject(new TarError(`tar -tf 启动失败：${error.message}`, stderr)));
+    child.on('close', (code) => {
+      if (code !== 0) return reject(new TarError(`tar -tf 退出码 ${code ?? 'unknown'}`, stderr.trim()));
+      resolve(Buffer.concat(out).toString('utf8').split('\n').filter((line) => line.length > 0));
+    });
+  });
+}
+
+/** Every file the daily pass writes; `last.json` and stray temp files are left alone by the pruner. */
+const DAILY_FILE_RE =
+  /^(bot|memory|runtime|bots)-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)(?:-\d+)?\.(db|tar)$/;
+
+export interface DailyPruneResult {
+  removed: Array<{ file: string; reason: string }>;
+  keptSets: number;
+}
+
+/**
+ * Delete daily backup sets beyond the count and the age limit.
+ *
+ * A *set* is every file carrying one timestamp tag: the `.db` copies and the `bots` archive. Deleting half a
+ * set would leave an archive nobody can pair with a database, so the whole stamp goes together. The reason is
+ * returned (and logged) per file — a retention pass that deletes silently is impossible to audit.
+ */
+export function pruneDailyDir(options: {
+  dir: string;
+  keep?: number;
+  keepDays?: number;
+  now?: () => number;
+}): DailyPruneResult {
+  const keep = Math.max(1, options.keep ?? DAILY_KEEP);
+  const keepDays = Math.max(1, options.keepDays ?? DAILY_KEEP_DAYS);
+  const now = options.now ? options.now() : Date.now();
+  const result: DailyPruneResult = { removed: [], keptSets: 0 };
+  let names: string[];
+  try {
+    names = fs.readdirSync(options.dir);
+  } catch {
+    return result;
+  }
+  const byStamp = new Map<string, string[]>();
+  for (const name of names) {
+    const match = DAILY_FILE_RE.exec(name);
+    if (!match) continue;
+    const stamp = match[2]!;
+    const files = byStamp.get(stamp);
+    if (files) files.push(name);
+    else byStamp.set(stamp, [name]);
+  }
+  // Newest first: the tag is an ISO timestamp, so string order is time order.
+  const stamps = [...byStamp.keys()].sort().reverse();
+  const cutoff = now - keepDays * DAY;
+  const doomed = new Map<string, string>();
+  stamps.forEach((stamp, index) => {
+    if (index >= keep) {
+      doomed.set(stamp, `超过保留份数 ${keep} 份`);
+      return;
+    }
+    if (stampMs(stamp) < cutoff) doomed.set(stamp, `超过保留天数 ${keepDays} 天`);
+  });
+  result.keptSets = stamps.length - doomed.size;
+  for (const [stamp, reason] of doomed) {
+    for (const name of byStamp.get(stamp) ?? []) {
+      const file = path.join(options.dir, name);
+      try {
+        fs.rmSync(file, { force: true });
+        result.removed.push({ file: name, reason });
+        log.info(`每日备份：删除 ${name}（${reason}）`);
+      } catch (error) {
+        log.warn(`每日备份：删除 ${name} 失败（${reason}），下次再试`, error);
+      }
+    }
+  }
+  return result;
+}
+
+/** `2026-11-12T03-00-00-000Z` back to epoch ms (the colons a filename cannot carry are put back). */
+function stampMs(stamp: string): number {
+  return Date.parse(stamp.replace(/T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z$/, 'T$1:$2:$3.$4Z'));
+}
+
+/**
+ * Daily backup of the databases and the bot directories, plus the retention passes that depend on them.
+ *
+ * Runs from `server.ts` after `platform.start()`, **not** from a bot's `Scheduler`: the first run has to work on
+ * a fresh install with no bot and no model configured (G-14 says that state is normal), and a cron entry belongs
+ * to one bot. Scheduling is a chained `setTimeout` (`UploadsGc`'s pattern): a run that takes minutes must not
+ * queue the next one behind it, and the handle is `unref()`ed so a pending backup never keeps the process alive.
+ */
+export class MaintenanceService {
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private running = false;
+  private stopped = false;
+  private state: DailyBackupState | null | undefined;
+  private lastResult: DailyBackupResult | null = null;
+
+  constructor(private readonly deps: MaintenanceDeps = {}) {}
+
+  private get dataDir(): string {
+    return this.deps.dataDir ?? PATHS.data;
+  }
+
+  get dir(): string {
+    return path.join(this.dataDir, DAILY_BACKUP_DIR);
+  }
+
+  private clock(): number {
+    return this.deps.now ? this.deps.now() : Date.now();
+  }
+
+  private stateFile(): string {
+    return path.join(this.dir, DAILY_STATE_FILE);
+  }
+
+  /** `last.json` as last written. Cached: `/health` must not read a file per request. */
+  lastBackup(): DailyBackupState | null {
+    if (this.state === undefined) this.state = this.readState();
+    return this.state;
+  }
+
+  private readState(): DailyBackupState | null {
+    const raw = readJson<Partial<DailyBackupState> | null>(this.stateFile(), null);
+    if (!raw || typeof raw !== 'object') return null;
+    return {
+      at: typeof raw.at === 'number' ? raw.at : null,
+      ok: raw.ok === true,
+      attemptAt: typeof raw.attemptAt === 'number' ? raw.attemptAt : null,
+      note: typeof raw.note === 'string' ? raw.note : undefined,
+      includesUploads: raw.includesUploads === true,
+    };
+  }
+
+  private writeState(state: DailyBackupState): void {
+    this.state = state;
+    try {
+      writeTextAtomic(this.stateFile(), JSON.stringify(state, null, 2));
+    } catch (error) {
+      // A backup that worked but cannot record itself is still better than nothing; say so loudly.
+      log.warn('每日备份：写入 last.json 失败（/health 会继续显示上一次的记录）', error);
+    }
+  }
+
+  /** Start the clock. A backup younger than a day is not redone; a missing or stale one runs now. */
+  start(): void {
+    if (this.timer || this.stopped) return;
+    const state = this.lastBackup();
+    const now = this.clock();
+    const dueAt = state?.at ? state.at + DAILY_INTERVAL_MS : 0;
+    const delay = Math.max(0, dueAt - now);
+    if (delay > 0 && state?.at) {
+      log.info(
+        `每日备份：跳过，最近一次成功在 ${new Date(state.at).toISOString()}（${Math.round(
+          (now - state.at) / 60000,
+        )} 分钟前），${Math.round(delay / 60000)} 分钟后到期`,
+      );
+      this.arm(delay);
+      return;
+    }
+    log.info(`每日备份：${Math.round(MAINTENANCE_FIRST_DELAY_MS / 1000)} 秒后在后台开始一轮（不阻塞监听）`);
+    this.arm(MAINTENANCE_FIRST_DELAY_MS);
+  }
+
+  stop(): void {
+    this.stopped = true;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  private arm(delayMs: number): void {
+    if (this.stopped) return;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      void this.runOnce().finally(() => {
+        if (this.stopped) return;
+        this.arm(this.nextDelay());
+      });
+    }, Math.max(0, delayMs));
+    this.timer.unref?.();
+  }
+
+  private nextDelay(): number {
+    const state = this.lastBackup();
+    if (!state) return 0;
+    const now = this.clock();
+    if (state.ok && state.at) return Math.max(60_000, state.at + DAILY_INTERVAL_MS - now);
+    return DAILY_RETRY_MS;
+  }
+
+  /** The last run's full result, for tests; `null` before the first run in this process. */
+  lastResultView(): DailyBackupResult | null {
+    return this.lastResult;
+  }
+
+  /**
+   * One backup round. Never throws: a full disk or a missing `tar` must not take the server down, and the caller
+   * (a timer) has nothing useful to do with an exception. `skipped` is a normal answer, not a failure.
+   */
+  async runOnce(options: { force?: boolean } = {}): Promise<DailyBackupResult> {
+    const now = this.clock();
+    const started = performance.now();
+    const result: DailyBackupResult = {
+      ok: false,
+      outcome: 'failed',
+      stamp: fsStamp(now),
+      at: now,
+      durationMs: 0,
+      dir: this.dir,
+      databases: [],
+      removed: [],
+      trashRemoved: [],
+    };
+    if (this.running) {
+      log.info('每日备份：上一轮还在跑，这一轮跳过');
+      result.outcome = 'skipped';
+      result.note = '上一轮还在跑';
+      result.durationMs = Math.round(performance.now() - started);
+      return result;
+    }
+    const state = this.lastBackup();
+    if (!options.force && state?.ok && state.at && now - state.at < DAILY_INTERVAL_MS) {
+      log.info('每日备份：跳过，24 小时内已经成功过一次');
+      result.outcome = 'skipped';
+      result.note = '24 小时内已经成功过一次';
+      result.durationMs = Math.round(performance.now() - started);
+      return result;
+    }
+    this.running = true;
+    try {
+      const backup = (this.deps.backup ?? backupDatabases)({
+        dataDir: this.dataDir,
+        dir: this.dir,
+        targets: DAILY_BACKUP_TARGETS,
+        keep: DAILY_KEEP,
+        // A half-written set must not occupy a retention slot in a directory nobody inspects.
+        cleanupOnFailure: true,
+        // One clock for the databases and the archive: a set is only a set while the tags match.
+        now: () => now,
+      });
+      result.databases = backup.files;
+      result.bots = await this.archiveBots(result.stamp);
+      // `backupDatabases` already pruned by count; the age rule is ours, and it must see the archive too.
+      result.removed = pruneDailyDir({
+        dir: this.dir,
+        keep: DAILY_KEEP,
+        keepDays: DAILY_KEEP_DAYS,
+        now: () => now,
+      }).removed;
+      result.trashRemoved = pruneTrash({
+        dataDir: this.dataDir,
+        now: () => now,
+        retentionDays: TRASH_RETENTION_DAYS,
+      }).removed;
+      result.ok = true;
+      result.outcome = 'done';
+      result.durationMs = Math.round(performance.now() - started);
+      const bytes = backup.files.reduce((sum, file) => sum + file.bytes, 0) + (result.bots?.bytes ?? 0);
+      log.info(
+        `每日备份：完成 ${result.stamp} — ${backup.files.length} 个库，共 ${bytes} 字节（含归档），` +
+          `删掉 ${result.removed.length} 个旧文件、${result.trashRemoved.length} 个回收站条目；` +
+          `保留 ${DAILY_KEEP} 份 / ${DAILY_KEEP_DAYS} 天`,
+      );
+      this.writeState({
+        at: now,
+        ok: true,
+        attemptAt: now,
+        note: result.bots?.reason,
+        includesUploads: result.bots?.includesUploads === true,
+      });
+      return result;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const stderr = error instanceof TarError && error.stderr ? `（${error.stderr}）` : '';
+      result.error = `${message}${stderr}`;
+      result.durationMs = Math.round(performance.now() - started);
+      log.error(`每日备份：失败 — ${result.error}；${Math.round(DAILY_RETRY_MS / 60000)} 分钟后重试`, error);
+      // Keep `at` (the last success) so the 24h rule and `/health` still describe the real state.
+      this.writeState({
+        at: state?.at ?? null,
+        ok: false,
+        attemptAt: now,
+        note: `备份失败：${message}`.slice(0, 300),
+        includesUploads: state?.includesUploads,
+      });
+      return result;
+    } finally {
+      this.running = false;
+      this.lastResult = result;
+    }
+  }
+
+  /**
+   * `bots/` as one archive, with `uploads/` in or out depending on the quota.
+   *
+   * Above 80% of `uploads.quotaMb` the archive carries metadata only: the user's own uploads are already on disk
+   * once, and seven copies of them is how the backup eats the space it is protecting (D152). The decision is
+   * written into the log line, `last.json` and the API so it is never a silent omission.
+   */
+  private async archiveBots(stamp: string): Promise<BotsArchive | undefined> {
+    if (!fs.existsSync(path.join(this.dataDir, 'bots'))) {
+      log.warn('每日备份：没有 bots 目录，跳过 Bot 归档');
+      return undefined;
+    }
+    const usage = this.readUploadsUsage();
+    const quotaBytes = usage.quotaMb * 1024 * 1024;
+    const ratio = quotaBytes > 0 ? usage.totalBytes / quotaBytes : 0;
+    const overQuota = quotaBytes > 0 && ratio > UPLOADS_ARCHIVE_MAX_RATIO;
+    const includesUploads = !overQuota;
+    ensureDir(this.dir);
+    const name = `bots-${stamp}.tar`;
+    const file = path.join(this.dir, name);
+    const args = ['-cf', file];
+    if (!includesUploads) args.push('--exclude=bots/*/uploads', '--exclude=bots/*/uploads/*');
+    args.push('-C', this.dataDir, 'bots');
+    await (this.deps.tar ?? runTar)(args);
+    const members = await listTar(file);
+    if (!includesUploads && members.some((member) => /^bots\/[^/]+\/uploads(\/|$)/.test(member))) {
+      // A tar whose `--exclude` silently did not apply would be large, not corrupt — still not what we promised.
+      throw new Error(`bots 归档应当不含 uploads，但里面仍然有（tar 的 --exclude 没有生效？）：${name}`);
+    }
+    const bytes = fs.statSync(file).size;
+    const reason = overQuota
+      ? `uploads 已占配额 ${usage.quotaMb} MB 的 ${Math.round(ratio * 100)}%（超过 ${Math.round(
+          UPLOADS_ARCHIVE_MAX_RATIO * 100,
+        )}%），本次只备元数据，不含上传文件`
+      : undefined;
+    if (reason) log.warn(`每日备份：${reason}`);
+    else if (usage.totalBytes > 0) {
+      log.info(
+        `每日备份：bots 归档包含 uploads（${usage.totalBytes} 字节，占配额 ${usage.quotaMb} MB 的 ${Math.round(
+          ratio * 100,
+        )}%）`,
+      );
+    }
+    return { file: name, bytes, includesUploads, reason };
+  }
+
+  private readUploadsUsage(): { totalBytes: number; totalFiles: number; quotaMb: number; retentionDays: number } {
+    const policy = uploadsGcPolicy();
+    const quotaMb = this.deps.quotaMb ? this.deps.quotaMb() : policy.quotaMb;
+    // Resolved against `dataDir`, not `PATHS`: the quota decision has to describe the tree we are about to tar.
+    const dirOf = this.deps.dirOf ?? ((botId: string) => path.join(this.dataDir, 'bots', botId, 'uploads'));
+    try {
+      const usage = uploadsUsage(this.deps.botIds ? this.deps.botIds() : [], dirOf);
+      return {
+        totalBytes: usage.totalBytes,
+        totalFiles: usage.totalFiles,
+        quotaMb,
+        retentionDays: policy.retentionDays,
+      };
+    } catch (error) {
+      // No number means no reason to leave uploads out: keep the archive complete and say we could not tell.
+      log.warn('每日备份：统计 uploads 占用失败，本次按「未超配额」处理（归档包含 uploads）', error);
+      return { totalBytes: 0, totalFiles: 0, quotaMb, retentionDays: policy.retentionDays };
+    }
+  }
+}
