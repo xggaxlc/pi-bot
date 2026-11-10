@@ -97,7 +97,7 @@ flowchart LR
 | 定时结果卡直投 + “让 Bot 跟进” | `app.scheduled-report` 折叠卡（ChatMessageList.tsx:513-596） | 加送达方式、跟进按钮；需要全局定时任务列表 |
 | 记忆 profile + journal、条目日期 / 来源 | MemoryManagerModal（1034 行），有变更记录与撤销 | 加 journal 页签、条目元数据 |
 | `skill_save` / 共享 / 提升 | 技能只读列表（SkillsTab、SkillRow） | 来源、更新时间、文件清单、提升审批 |
-| 会话执行环境 / 主机指纹确认 | 设置 → 远程机器，“测试连接”时自动信任 | 会话头部显示环境徽标并可切换、指纹确认步骤、在线状态 |
+| 会话执行环境 / 主机指纹确认 | 设置 → 远程机器，“测试连接”时自动信任（**已改**：R-b / D139 默认不信任，卡片里出指纹确认块；W-r1 仅剩美化） | 会话头部显示环境徽标并可切换、指纹确认步骤、在线状态 |
 | `AGENTS.local.md` 分离 | — | 前端不涉及（无 UI） |
 
 ---
@@ -158,7 +158,7 @@ flowchart LR
 | W-api-6 | entry 视图模型加 `display` 字段（`displayText`、`attachmentsNote`、`workId`、`card`） | 去掉前端的文本剥离和正则识别（§1.2 最后一条） | C1-d / C1-f |
 | W-api-7 | `POST /api/bots/:id/stop-all` 返回 `{ stopped: { tasks, subagents, routines }, kept: [...] }`，另有 `GET .../stop-all/preview` | 确认弹窗先列出会停掉什么，停完写回执 | C1-c |
 | W-api-8 | `GET /api/routines`（全局）+ SSE `routine` 事件；字段含 `deliver`、`trigger`、`nextRunAt`、`lastResult` | 定时任务全局列表页 | S-b / S-d |
-| W-api-9 | 机器：`status(envId)`、探测时返回 `host_key_unknown` + 指纹；`PATCH /api/threads/:cid { env }` | 指纹确认、在线状态、会话环境切换 | R-b / R-d / R-f |
+| W-api-9 | 机器：`status(envId)`、探测时返回 `host_key_unknown` + 指纹（**已落地**：`POST /api/environments/:id/probe` 409 + `hostKey.fingerprints/lines`，D139）；`PATCH /api/threads/:cid { env }` | 指纹确认、在线状态、会话环境切换 | R-b / R-d / R-f |
 
 `WorkItemView`（与 01 §3.3 的 `work_items` 一一对应，只多了展示用字段）：
 
@@ -230,7 +230,7 @@ interface WorkItemView {
 | W-c | 渲染隔离，三刀（07-web-perf F5）：① 流式气泡移出 `ChatMessageList`（现在在列表**内部**渲染，`liveState` 一变整表重算）；② `MessageRenderer` memo；③ 消息行按 `entry.id + seq` memo。另加一个按 id 订阅的小 store 承载 `tasks` / `approvals`（约 150 行，`useSyncExternalStore`），它们现在是列表 props，一变整表重算。@Bot 识别预编译一个正则（F6）。**只加 `useCallback` 收益为零**，不单独做 | W-c0 | 2 | 低 | React Profiler：一个 `live` 事件只提交流式气泡；W-c0 渲染测试不变 |
 | W-e | 文案 P0：建 `copy/` 与术语表；去掉工具名 / 英文括注 / id；10 处 `alert()` 换 toast；botId → Bot 名（SafetyApprovalCard.tsx:41、ChatArea.tsx:614）；修正 07-web-copy 表中的“事实错误”行（ChatArea.tsx:895 等） | — | 1.5 | 低 | 07-web-copy §7 的禁用词脚本只扫 `web/src` 里 `copy/` 之外的 JSX 文本和 `settings.ts` 的 label / hint，命中为 0；`rg "alert\(" web/src` 为空 |
 | W-w | **不再解析给模型看的文本**（独立缺陷，与前端重写解耦，见 §1.2 最后一条）：同一套规则现在写了三份——服务端写入时加前缀（platform.ts:979-981）、服务端展示时剥（live-view.ts:33 `cleanUserMessageText`）、前端再剥一次（ChatMessageList.tsx:104-131 `cleanDisplayMessage`）。另外 `lib/dispatchCollapse.ts:4` 按**工具名** `assign_task` / `delegate_task` 认派单卡，D131 收窄工具箱后 `delegate_task` 已不存在，**这是活的回归面**：工具一改名，卡片就悄悄不折叠。解法是后端给结构化字段（W-api-6 的最小子集：`displayText`、`isDispatch`），前端删掉三份规则里的两份和工具名表 | W-api-6a（后端小 PR，0.5 人日，不算在本列） | 1 | 低 | 后端改前缀措辞后前端渲染不变（测试）；`dispatchCollapse` 不再出现工具名字面量 |
-| W-r1 | 机器：指纹确认步骤 UI | R-b | 0.5 | 新加机器多一步 | 未确认前 known_hosts 不变（与 R-b 共用测试） |
+| W-r1 | 机器：指纹确认步骤 UI | R-b | 0.5 | 新加机器多一步 | 未确认前 known_hosts 不变（与 R-b 共用测试）。**最小可用版已完成：随 R-b 同 PR 交付（`fix/hostkey-manual-trust`，D139）** |
 
 Phase 0 合计约 **11.5 人日**。顺序：`W-a → W-c0 → W-h0`（第一张卡，第 4 人日末）→ `W-d / W-b / W-c / W-e / W-w / W-r1` 可并行。
 

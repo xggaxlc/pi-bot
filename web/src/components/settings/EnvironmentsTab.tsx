@@ -8,10 +8,13 @@ import {
   Radio,
   RefreshCw,
   Server,
+  ShieldAlert,
+  ShieldCheck,
   Terminal,
   Trash2,
 } from 'lucide-react';
 import {
+  acceptEnvironment,
   deleteEnvironment,
   listEnvironments,
   probeEnvironment,
@@ -76,6 +79,9 @@ export const EnvironmentsTab: React.FC = () => {
 
   // 机器开关切换中 ID
   const [togglingId, setTogglingId] = useState<string | null>(null);
+
+  // 正在提交「我已核对指纹」的机器 ID
+  const [acceptingId, setAcceptingId] = useState<string | null>(null);
 
   const loadEnvironmentsList = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
@@ -188,6 +194,33 @@ export const EnvironmentsTab: React.FC = () => {
         }
         setProbingId((curr) => (curr === env.id ? null : curr));
       }
+    }
+  };
+
+  // 人工核对指纹后接受主机密钥（D138）：接受成功才继续原来的连接测试
+  const handleAcceptHostKey = async (env: RemoteEnvironment) => {
+    const challenge = probeResults[env.id]?.hostKey;
+    if (!challenge || challenge.lines.length === 0) return;
+    if (acceptingId) return;
+    setAcceptingId(env.id);
+    try {
+      const res = await acceptEnvironment(env.id, challenge.lines);
+      if (res.hostKey) {
+        setEnvironments((prev) =>
+          prev.map((item) => (item.id === env.id ? { ...item, hostKey: res.hostKey } : item)),
+        );
+      }
+      // 接受后清除待确认状态并立即按原流程重连（下一轮探测走已信任分支）
+      setProbeResults((prev) => {
+        const next = { ...prev };
+        delete next[env.id];
+        return next;
+      });
+      await handleProbe(env);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : '接受主机指纹失败');
+    } finally {
+      setAcceptingId(null);
     }
   };
 
@@ -315,6 +348,9 @@ export const EnvironmentsTab: React.FC = () => {
             const probeRes = probeResults[env.id];
             const isProbing = env.enabled && probingId === env.id;
             const isToggling = togglingId === env.id;
+            // 未知主机密钥：拿到指纹才能让人核对（读不到指纹时走普通错误展示）
+            const isHostKeyPending =
+              env.enabled && probeRes?.code === 'host_key_unknown' && (probeRes.hostKey?.fingerprints.length ?? 0) > 0;
 
             return (
               <div
@@ -354,6 +390,19 @@ export const EnvironmentsTab: React.FC = () => {
                     {env.enabled && probeRes?.ok && (probeRes.platform || probeRes.arch) && (
                       <span className="px-1.5 py-0.5 rounded text-[10px] bg-zinc-100 text-zinc-600 font-mono whitespace-nowrap shrink-0">
                         {[probeRes.platform, probeRes.arch].filter(Boolean).join(' / ')}
+                      </span>
+                    )}
+
+                    {/* 人工核对过的主机指纹（D138） */}
+                    {env.hostKey && (
+                      <span
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap shrink-0"
+                        title={`已于 ${new Date(env.hostKey.acceptedAt).toLocaleString()} 核对并信任主机指纹：\n${env.hostKey.fingerprints
+                          .map((fp) => `${fp.algorithm} ${fp.fingerprint}`)
+                          .join('\n')}`}
+                      >
+                        <ShieldCheck className="w-3 h-3 shrink-0" />
+                        <span>指纹已核对</span>
                       </span>
                     )}
                   </div>
@@ -451,8 +500,48 @@ export const EnvironmentsTab: React.FC = () => {
                   </div>
                 </div>
 
-                {/* 失败信息极简呈现 */}
-                {probeRes && !probeRes.ok && env.enabled && (
+                {/* 未知主机：展示指纹等人工核对（D138）。未确认前不显示“已连接”。 */}
+                {isHostKeyPending && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 space-y-2">
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-800">
+                      <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                      <span>首次连接：请先核对这台机器的主机指纹</span>
+                    </div>
+                    <p className="text-[11px] text-amber-800/80 leading-relaxed">
+                      在服务器上执行 <code className="font-mono">ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code>
+                      （或从服务商控制台查看）得到指纹，与下面完全一致才能信任。确认前不会建立受信任的连接，也不会写入已知主机记录。
+                    </p>
+                    <ul className="space-y-1">
+                      {(probeRes?.hostKey?.fingerprints ?? []).map((fp) => (
+                        <li key={fp.fingerprint} className="flex items-center gap-2 text-[11px] flex-wrap">
+                          <span className="px-1.5 py-0.5 rounded bg-white border border-amber-200 text-amber-700 font-medium whitespace-nowrap">
+                            {fp.algorithm}
+                          </span>
+                          <code className="font-mono text-zinc-800 select-all break-all">{fp.fingerprint}</code>
+                        </li>
+                      ))}
+                    </ul>
+                    <div className="flex items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleAcceptHostKey(env)}
+                        disabled={acceptingId === env.id}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-600 text-white text-[11px] font-medium hover:bg-amber-700 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {acceptingId === env.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                        ) : (
+                          <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                        <span>我已核对，信任该主机</span>
+                      </button>
+                      <span className="text-[11px] text-amber-800/70">指纹不一致就不要确认，可能是中间人攻击或机器被重建。</span>
+                    </div>
+                  </div>
+                )}
+
+                {/* 失败信息极简呈现（待核对指纹时由上面的确认面板代表，不重复报错） */}
+                {probeRes && !probeRes.ok && env.enabled && !isHostKeyPending && (
                   <div className="text-[11px] text-rose-600 flex items-center gap-1 pt-1">
                     <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                     <span>{probeRes.error || '连接失败'}</span>

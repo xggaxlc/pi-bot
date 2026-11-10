@@ -27,7 +27,7 @@
 
 - 机器资产集中管理（`environments.yaml`），多个 Bot 动态感知。
 - `remote_bash` / `remote_read` / `remote_write` / `remote_edit` / `remote_list_dir` 工具族，工作目录（`cwd`）越界硬拦截。
-- 一键解析本机 `~/.ssh/config` 导入主机，自动探测私钥、首次连接写入隔离的 `known_hosts`。
+- 一键解析本机 `~/.ssh/config` 导入主机，自动探测私钥；**首次连接需要人工核对主机指纹**（展示 sha256 指纹，确认后才写入隔离的 `known_hosts`）。
 
 ### 模型与协议生态
 

@@ -6,7 +6,7 @@
 
 1. **底座选对了**：用 `@earendil-works/pi-env` 的 `RemoteExecutionEnv` + `sshConnection`（懒连接、失败后下次重试）+ 应用自己的 `known_hosts`（`<data>/ssh/known_hosts`，固定别名 `pi-env-<id>`）。远程命令也过 security 审批（approvals.ts:220-222，带 `[ssh:<machine>]` 标签）【事实】。
 2. **体验最大问题：远程是“另一套工具”，不是“另一台电脑”**。现在是 5 个 `remote_*` 工具每次带 `machine` 参数，与本地 `bash/read/write/edit` 平行（plugins/remote-tools.ts:61-301）；而 pi-durable 的 `env` 回调本来就能为**每个会话**返回不同的 `ExecutionEnv`（platform.ts:421-434 已算出 `botId` 却未使用，恒返回 `NodeExecutionEnv`）。目标：**把远程机器绑定为会话/Bot 的执行环境**，同一套工具直接在远程跑——这才是“Bot 有自己的机器”的体验。
-3. **安全默认值要改**：探测接口默认 **TOFU 自动信任主机密钥**（environments-pool.ts:139 `autoAccept !== false`；routes/environments.ts:128-131）。pi-env README 明确要求“把指纹给主人线下比对后再 accept”。建议默认关闭自动信任，UI 展示指纹确认（用户决策 C5-2）。
+3. **安全默认值要改**：探测接口默认 **TOFU 自动信任主机密钥**（environments-pool.ts:139 `autoAccept !== false`；routes/environments.ts:128-131）。pi-env README 明确要求“把指纹给主人线下比对后再 accept”。**R-b 已落地（D139）**：默认不信任，未知主机回 `host_key_unknown` + sha256 指纹，人核对后走 `POST /api/environments/:id/accept`；`autoAccept: true` 只剩显式调用方（CLI）使用。用户决策 C5-2。
 4. **稳定性**：`bash` 与 `remote_bash` 都没有默认超时（shell.ts:5 `createBashTool()` 无参数；remote_bash `timeout` 可选）【事实】。**更正 TODO P0 第 2 条**：pi-durable 1.5.0 的 `NodeExecutionEnv` 已以 detached 方式启动并在超时/中止时 `process.kill(-pid,'SIGKILL')` 杀整个进程组；pi-env daemon 同样杀进程组（pi-env docs/semantics.md:53-54）。真正缺的是**默认超时**，以及 `setsid`/`nohup &` 主动脱离进程组的进程（这些任何方案都杀不到，需要资源上限兜底）。
 5. **远程机器列表在每次运行开始时进提示词**：每次拿 DM 或开始一次工单运行，`ensureMaxTurns` 都重算 `instructionsFor`（threads.ts:333、384-386；work.ts:272），其中同步 `loadEnvironments()` 读 YAML，并渲染整段 `<remote-environments>`（threads.ts:255-258）。不是每次模型请求都读（r1 更正，见 [review-response-r1.md](review-response-r1.md) R1-1）。配置一改，所有会话下一次运行的提示词都会变【事实】。
 
@@ -105,7 +105,7 @@ Conversation.env?: envId         // 新：单个会话/工单可覆盖（派活�
 | PR | 内容 | 数据迁移 | 回滚 | 生产影响 |
 |---|---|---|---|---|
 | R-a | 默认超时（bash/remote_bash）+ 设置项 + 明确错误文案；更正 TODO P0#2 描述（仓库里没有 `powershell` 工具，未新造）**已完成：分支 `fix/bash-default-timeout`，D136** | 无 | 回退 | 超过 10 分钟的命令会被杀——**需在发布说明里写明**，长任务应自己传 `timeout` |
-| R-b | 主机密钥默认不自动信任 + UI 指纹确认 | 已信任的 known_hosts 不变 | 回退 | 新加机器多一步确认 |
+| R-b | 主机密钥默认不自动信任 + UI 指纹确认 | 已信任的 known_hosts 不变 | 回退 | 新加机器多一步确认 **已完成：分支 `fix/hostkey-manual-trust`，D139（后端与最小 UI 同 PR，理由见下）** |
 | R-c | `remote-environments` 移出每轮提示词 + `env_list` 工具 | 无 | 回退 | 提示词变短、更稳定 |
 | R-d | `Bot.defaultEnv` / 会话 `env` + `env` 回调路由到 `RemoteExecutionEnv` + UI 会话头部 | `bot.yaml` 新可选字段；缺省 local，行为不变 | 回退后字段被忽略 | 新能力（opt-in） |
 | R-e | 删除 `remote_read/write/edit/list_dir`，`remote_bash` 改 deferred | 无 | 回退 | 工具集变化（模型提示词） |
@@ -113,6 +113,8 @@ Conversation.env?: envId         // 新：单个会话/工单可覆盖（派活�
 | R-g | 资源上限（`commandPrefix` ulimit，可配，默认关） | 无 | 关闭 | 无 |
 
 依赖：R-a、R-b 为 Phase 0；R-c 依赖 04/02 的“提示词稳定”统一方案；R-d 是 Phase 3 的主项，R-e 依赖 R-d 稳定一个版本。
+
+**R-b 有意把后端与 UI 合成一个 PR**（07 §3 原本拆成 R-b / W-r1 两个）：只上后端会让「添加机器 → 测试连接」在 W-r1 落地前变成死路——用户看到 409 却没有任何入口接受指纹。因此 R-b 的最小指纹确认 UI 与后端同 PR 交付；W-r1 剩余的美化（在线状态、会话环境切换）仍按 07 的后续排期。
 
 ---
 
@@ -132,7 +134,7 @@ Conversation.env?: envId         // 新：单个会话/工单可覆盖（派活�
 |---|---|---|
 | 默认超时 | `bash` 不传 timeout 执行 `sleep 99999`，设置 2 秒时 ≈2 秒返回错误，且 `pgrep -f 'sleep 99999'` 为空 | `test/bash-timeout.test.ts`（本地 env，临时目录） |
 | 进程组 | `bash -c 'sleep 600 & sleep 600'` 中止后两个 sleep 都消失（回归保护上游行为） | 同上 |
-| 主机密钥 | 未知主机 probe 返回 409 `host_key_unknown` 含指纹；未调用 accept 前 known_hosts 不变 | `test/environments-hostkey.test.ts`（mock `doConnectSsh`，已有 protected 钩子） |
+| 主机密钥 | 未知主机 probe 返回 409 `host_key_unknown` 含指纹；未调用 accept 前 known_hosts 不变；accept 后写入并记录指纹与时间；已信任主机不弹确认；密钥变化仍 409 | `test/environments-hostkey.test.ts`（mock `doConnectSsh` / `scanHostKey`，已有 protected 钩子） |
 | 会话 env | Bot.defaultEnv=mock-remote 时 `bash` 走 RemoteExecutionEnv（注入假 Connection） | `test/env-routing.test.ts` |
 | 提示词 | 修改 environments.yaml 后，已存在会话的 instructions 不变 | `test/prompt-stability.test.ts`（与 02/04 共用） |
 | 不回退本机 | 远程不可达时工具报错，绝不在本机执行（保留现有“Never falls back”保证） | 现有 remote 测试 |

@@ -642,7 +642,7 @@ test('HTTP Routes: GET /api/environments/ssh-config returns host list and defaul
   }
 });
 
-test('EnvironmentsPool auto-trust: automatically scans and accepts host fingerprint on first probe', async () => {
+test('EnvironmentsPool probe: 显式 autoAccept=true 时首次探测自动扫描并接受主机指纹（CLI 路径，D139）', async () => {
   const pool = new EnvironmentsPool(data);
   const mockEnv = {
     id: 'auto-trust-box',
@@ -684,8 +684,8 @@ test('EnvironmentsPool auto-trust: automatically scans and accepts host fingerpr
     };
   };
 
-  // 1. 调用 probe（默认 autoAccept: true）
-  const result = await pool.probe(mockEnv);
+  // 1. 调用 probe 并显式传 autoAccept: true（默认已改为 false，D139）
+  const result = await pool.probe(mockEnv, { autoAccept: true });
 
   assert.equal(connectCount, 2);
   assert.equal(result.platform, 'linux');
@@ -726,9 +726,9 @@ test('EnvironmentsPool auto-trust: intercepts and throws HostKeyChangedError on 
     throw new HostKeyUnknownError(`The host key of ${mockEnv.host} is not trusted yet`);
   };
 
-  // 必须抛出 HostKeyChangedError，绝不静默覆盖
+  // 必须抛出 HostKeyChangedError，绝不静默覆盖（autoAccept 也不行）
   await assert.rejects(
-    async () => await pool.probe(mockEnv),
+    async () => await pool.probe(mockEnv, { autoAccept: true }),
     (err: any) => {
       assert.ok(err instanceof HostKeyChangedError);
       return true;
@@ -736,7 +736,7 @@ test('EnvironmentsPool auto-trust: intercepts and throws HostKeyChangedError on 
   );
 });
 
-test('HTTP Routes: POST /api/environments/:id/probe auto-trusts on first probe and returns 409 on conflict', async () => {
+test('HTTP Routes: POST /api/environments/:id/probe 默认不信任未知主机，显式 autoAccept 才自动信任，冲突返回 409', async () => {
   upsertEnvironment({
     id: 'api-trust-box',
     name: 'API Trust Box',
@@ -779,11 +779,11 @@ test('HTTP Routes: POST /api/environments/:id/probe auto-trusts on first probe a
       };
     };
 
-    // 1. 首次发起 probe 请求，后端自动信任并返回 200 ok
+    // 1. 显式 autoAccept: true（CLI 等价）时，后端自动信任并返回 200 ok
     const res = await app.request('/api/environments/api-trust-box/probe', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({}),
+      body: JSON.stringify({ autoAccept: true }),
     });
     assert.equal(res.status, 200);
     const data = await res.json();
@@ -791,18 +791,19 @@ test('HTTP Routes: POST /api/environments/:id/probe auto-trusts on first probe a
     assert.equal(data.platform, 'linux');
     assert.equal(data.daemonInfo?.version, '1.0.0');
 
-    // 2. 当显式传递 autoAccept: false 时，遇 HostKeyUnknownError 抛出 409 host_key_unknown
+    // 2. 默认（不传）即 autoAccept: false：遇 HostKeyUnknownError 返回 409 host_key_unknown + 指纹
     pool['doConnectSsh'] = async () => {
       throw new HostKeyUnknownError('host key not trusted');
     };
     const noAutoRes = await app.request('/api/environments/api-trust-box/probe', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ autoAccept: false }),
+      body: JSON.stringify({}),
     });
     assert.equal(noAutoRes.status, 409);
     const noAutoData = await noAutoRes.json();
     assert.equal(noAutoData.code, 'host_key_unknown');
+    assert.deepEqual(noAutoData.hostKey?.lines, [mockKeyLine]);
 
     // 3. 遇到 HostKeyChangedError 时拦截返回 409 host_key_changed
     pool['doConnectSsh'] = async () => {

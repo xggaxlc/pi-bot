@@ -2581,3 +2581,22 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **风险与取舍**：拒绝过严会影响升级节奏 —— 一个 `sleeping` 的工单就能挡住升级。这是**有意的**：宁可让人先取消，也不要重启把工作丢掉；清单里给了取消入口（工单 `cancel_task`、分身在侧栏、定时运行等它跑完）。备份占磁盘：5 份 × 两份库。
 - **验证**：`test/upgrade-guard.test.ts`（13 例，全部注入假实现，不碰真实服务/仓库/网络；只有 git 快进与 `VACUUM INTO` 用真 git 临时库和真 SQLite 文件，因为那两处正是被测对象）：在途拒绝（直接调 `runUpgrade()` 与走 `POST /api/system/upgrade` 各一次）、清单带工单标题/Bot 名字/harness 状态、备份可打开且 `integrity_check` ok、保留策略、lockfile 无变化不装依赖 / 根与 web 分别装、探活失败回滚（真 git：HEAD 回旧 commit、坏版本写的数据被备份覆盖、重启两次）、回滚后仍不健康时的手动步骤、备份校验失败中止且不 merge、`CHANGELOG` 升级须知可读。门禁：`npm run typecheck && npm run check:web && npm test`。
 - **回滚**：revert 本 PR（`cli/update.ts` 的流水线、新增 `cli/upgrade-guard.ts` / `routes/system-upgrade.ts`、`server.ts` 一行注册）。无数据迁移；`backups/` 与 `upgrade-status.json` 是新增文件，旧代码不读也不删，留着无害（要清就手动删）。
+### D139. 新机器的主机密钥默认不自动信任（R-b）：未知主机回 `host_key_unknown` + sha256 指纹，人工核对后才写 known_hosts
+
+- **日期**：2026-11-10
+- **状态**：已落地（`docs/refactor/05-remote-env.md` §4 的 R-b + `07-web.md` 的 W-r1 最小版；用户决策 C5-2）。
+- **背景**：`EnvironmentsPool.probe()` 原来是 TOFU——`options?.autoAccept !== false`，未知主机自动 `scanHostKey` + `acceptHostKey` 写进 `ssh/known_hosts`，用户全程没看到指纹（05 §0.3、§2.1 E3）。pi-env 的 README 明确写着「展示指纹不是认证：先线下比对再接受」。而 `known_hosts` 是这条链路上唯一的信任来源，自动写等于把「首次连接」的安全决定交给了网络。
+- **决定**：
+  1. `probe()` 的 `autoAccept` 默认 **false**：未知主机不再写 `known_hosts`，改为扫描指纹（复用 `scanHostKey`：临时目录、不碰自己的 `known_hosts`）后抛 `HostKeyConfirmationRequiredError`（带 `fingerprints` + 待接受的 `lines`），路由翻成 **409 `{code:'host_key_unknown', hostKey:{fingerprints, lines}}`**。只有显式 `autoAccept: true`（CLI 这类"人已当场确认"的调用方）保留自动信任。
+  2. 指纹统一成 `{algorithm, fingerprint, bits?}`，`fingerprint` 与 `ssh-keygen -lf` 同形（`SHA256:` + base64(sha256(公钥二进制)) 去 `=` 填充）。来源有两条、形状归一个：`hostKeyFingerprintsFromLines()` 从 known_hosts 行本地算（接受后审计用，不需要再连一次），`parseHostKeyFingerprints()` 解析 ssh-keygen 的输出（探测时展示用）。
+  3. 接受接口**复用**已有的 `POST /api/environments/:id/accept`（`{lines}`，pi-env 的 `acceptHostKey` 会校验行归属与冲突），不新造路由；接受后由 `recordEnvironmentHostKey()` 把指纹 + `acceptedAt` 写进 `environments.yaml` 的 `hostKey`。指纹是**服务端从 lines 重算**的，不信客户端传的值。
+  4. 已在 `known_hosts` 里的主机：连接直接成功，不扫描、不弹确认；主机密钥**变化**仍是 409 `HostKeyChangedError`，**永不**自动接受（`autoAccept: true` 也不行，回归测试锁住）。
+  5. `hostKey` 记录**只是审计 + UI 展示**（卡片上的「指纹已核对」badge，tooltip 带时间与指纹），**不是信任来源**——能不能连只看 `ssh/known_hosts`。保存机器配置（`PUT /api/environments/:id`）不会写这条记录（`upsertEnvironment` 只从已有行继承，不从请求体取）。
+  6. 前端 `EnvironmentsTab.tsx`：探测结果 `code === 'host_key_unknown'` 且有指纹时，卡片里出琥珀色确认块（算法 + 指纹 + 「我已核对，信任该主机」+ 「不一致就不要确认」告警），**确认前不显示"已连接"**（圆点保持灰色、平台标签不出现）；点确认 → accept → 立刻按原流程重跑连接测试。
+- **为什么后端与 UI 在同一个 PR**（有意偏离 07 §3 的拆分）：只上后端会让「添加机器 → 测试连接」在 W-r1 落地前变成死路——用户看到 409 却没有任何接受入口。
+- **推翻的旧决策**：**D87（2026-11-08）第 1/3 条**当年为了 UX 把「创建即自动信任」与「卡片上不出现指纹/告警」定成口径；用户决策 C5-2 明确改为「必须人工核对指纹」，所以 D87.1（自动信任写入）与 D87.3（卡片上不出现指纹确认块）**在本条上作废**。D87.2（密钥变化 409）和 D87.4（cwd 越界/报错脱敏）仍然有效。再次提醒：这不是“又改回去”，是安全口径变了——不要拿 D87 当理由恢复自动信任。
+- **对现有用户的影响**：已经在 `known_hosts` 里的主机一行不变，行为一致；只有「新加机器」多一步人工确认。
+- **不做**：不自动接受变化的密钥；不加「跳过核对」开关；不把 `hostKey` 当信任缓存；不引入新的设置项（这是安全默认值，不该可配）。
+- **已知缺口**：① 指纹读不出来（scan 失败）时仍回 409，但 `hostKey.fingerprints` 为空，UI 退化到普通错误文案（提示重试）；② `host_key_changed` 在 UI 里仍只有文字提示，没有「清除已知密钥」按钮，需要走 `POST /api/environments/:id/forget` —— 这是本次改动**之前**就有的状态，没有变差，留给 W-r1 的后续美化。
+- **验证**：新增 `test/environments-hostkey.test.ts` 8 例——指纹换算（known_hosts 行 / ssh-keygen 输出 / 无法解析的行跳过）、未知主机 probe 不写 `known_hosts`（池层 + 路由层逐字比对文件内容）、accept 后写入 known_hosts 且再 probe 成功并落盘指纹 + 时间、已信任主机不扫描、密钥变化仍 409、显式 `autoAccept: true` 仍可自动信任并留审计、指纹读取失败仍回 `host_key_unknown`。旧测试改了三处「默认自动信任」的假定（`test/environments.test.ts`）。门禁：`npm run typecheck`、`npm run check:web`、`npm test` 全绿。前端：在独立实例（3220）上用 CDP 拦 `/api/environments*` 造假 409，实测确认块出现、指纹与算法可见、确认前不出现「在线」，点确认后重连成功并显示「指纹已核对」——全程未连任何真实远程机。
+- **回滚**：revert 本 PR（`domain/environments.ts` 的指纹工具与 `hostKey` 字段、`environments-pool.ts` 的 probe 分支、`routes/environments.ts` 两处、前端 3 个文件、一个新测试文件 + 三处旧测试调整）。无数据迁移：`environments.yaml` 里多出的 `hostKey` 被回滚后的代码当未知字段忽略，`known_hosts` 不动（回滚后行为回到自动信任，已接受的记录继续有效）。

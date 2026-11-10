@@ -519,6 +519,27 @@ export interface RemoteEnvironment {
   cwd: string;
   hasIdentityFile: boolean;
   enabled: boolean;
+  /** 人工核对并接受过的主机密钥记录（D138）；可靠性仍以服务端 known_hosts 为准 */
+  hostKey?: EnvironmentHostKeyRecord;
+}
+
+/** 主机密钥指纹（sha256），用于给人核对的展示串 */
+export interface HostKeyFingerprint {
+  algorithm: string;
+  fingerprint: string;
+  bits?: number;
+}
+
+/** 人工核对并接受过的指纹记录（含接受时间） */
+export interface EnvironmentHostKeyRecord {
+  fingerprints: HostKeyFingerprint[];
+  acceptedAt: string;
+}
+
+/** 未知主机：后端返回的“待人工确认”载荷（lines 要原样回传给接受接口） */
+export interface EnvironmentHostKeyChallenge {
+  fingerprints: HostKeyFingerprint[];
+  lines: string[];
 }
 
 export interface RemoteEnvironmentInput {
@@ -558,6 +579,8 @@ export interface EnvironmentProbeResult {
   };
   error?: string;
   code?: string;
+  /** code === 'host_key_unknown' 时才有：待核对的指纹与待接受的 known_hosts 行 */
+  hostKey?: EnvironmentHostKeyChallenge;
 }
 
 export interface EnvironmentScanResult {

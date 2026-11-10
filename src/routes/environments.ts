@@ -14,6 +14,7 @@ import {
   type RemoteEnvironmentConfig,
 } from '../domain/environments.js';
 import type { Platform } from '../runtime/platform.js';
+import { HostKeyConfirmationRequiredError } from '../runtime/environments-pool.js';
 import { parseJsonBody } from './http.js';
 
 export function registerEnvironments(app: Hono, platform: Platform): void {
@@ -28,6 +29,8 @@ export function registerEnvironments(app: Hono, platform: Platform): void {
       cwd: env.cwd,
       hasIdentityFile: Boolean(env.identityFile),
       enabled: env.enabled !== false,
+      // 人工核对过的指纹记录（D138）：只用于展示“已核对”与接受时间，可靠性仍以 known_hosts 为准。
+      ...(env.hostKey ? { hostKey: env.hostKey } : {}),
     };
   }
 
@@ -98,7 +101,8 @@ export function registerEnvironments(app: Hono, platform: Platform): void {
     }
     try {
       await platform.acceptEnvironmentHostKey(id, body.lines);
-      return c.json({ ok: true });
+      const hostKey = getEnvironment(id)?.hostKey;
+      return c.json({ ok: true, ...(hostKey ? { hostKey } : {}) });
     } catch (err) {
       if (err instanceof HostKeyChangedError) {
         return c.json({ error: '主机密钥与现有记录冲突，请先清除已知密钥', code: 'host_key_changed' }, 409);
@@ -127,11 +131,25 @@ export function registerEnvironments(app: Hono, platform: Platform): void {
     }
     const body = ((await parseJsonBody(c, {})) || {}) as { autoAccept?: boolean };
     try {
+      // 默认 **不** 自动信任未知主机密钥（D138）：没有显式 autoAccept=true 就必须人工核对指纹。
       const result = await platform.probeEnvironment(id, {
-        autoAccept: body.autoAccept !== false,
+        autoAccept: body.autoAccept === true,
       });
       return c.json({ ok: true, ...result });
     } catch (err) {
+      if (err instanceof HostKeyConfirmationRequiredError) {
+        const scanError = err.scanError ? sanitizeSshError(new Error(err.scanError)).message : undefined;
+        return c.json(
+          {
+            error: err.scanError
+              ? `主机密钥未受信任，且读取主机指纹失败：${scanError ?? err.scanError}。请先在服务器上确认 ssh 服务正常后重试`
+              : '主机密钥尚未确认：请核对下方指纹，确认与服务器上的公钥一致后再信任',
+            code: 'host_key_unknown',
+            hostKey: { fingerprints: err.fingerprints, lines: err.lines },
+          },
+          409,
+        );
+      }
       if (err instanceof HostKeyUnknownError) {
         return c.json({ error: '主机密钥未受信任，请先扫描并接受主机指纹', code: 'host_key_unknown' }, 409);
       }
