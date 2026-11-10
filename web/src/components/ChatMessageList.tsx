@@ -16,6 +16,7 @@ import { MessageRenderer } from './MessageRenderer';
 import { AttachmentList } from './AttachmentList';
 import { MessageCopyButton } from './MessageCopyButton';
 import { Hint, clipHint } from './Tooltip';
+import { compactionHintText, pickCompactionHint } from '../lib/compactionHint';
 import {
   collapsesIntoDispatchCard,
   isDispatchFailure,
@@ -274,9 +275,10 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
     return null;
   };
 
-  const compactions = liveState?.compactions ?? [];
-  const compaction =
-    compactions.find((item) => item.blocking === true) ?? (liveState?.running ? undefined : compactions[0]);
+  // 选哪条压缩、说什么话都在 `lib/compactionHint` 里（纯函数，根测试直接跑）：
+  // running 期间不再隐藏非阻塞（后台）压缩 —— 用户发消息时压缩还在跑，提示不该消失（D128）。
+  const compaction = pickCompactionHint(liveState);
+  const blockingCompaction = compaction?.blocking === true;
   const compactionFailure = liveState?.compactionFailure ?? null;
   const compactionFailed = compaction !== undefined && compactionFailure != null;
   const failureDismissed = compactionFailure !== null && compactionFailure.error === dismissedCompactionError;
@@ -291,15 +293,10 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
               : '上下文压缩失败'
       }：${compactionFailure.error.length > 80 ? `${compactionFailure.error.slice(0, 80)}…` : compactionFailure.error}`
     : '';
-  const compactionText = compaction
-    ? compactionFailed
-      ? '压缩失败，正在重试…'
-      : compaction.trigger === 'threshold'
-        ? '上下文达到阈值，正在压缩…'
-        : compaction.trigger === 'overflow'
-          ? '上下文溢出，正在压缩…'
-          : '正在压缩上下文…'
-    : '';
+  const compactionText = compactionHintText(compaction, {
+    failed: compactionFailed,
+    running: liveState?.running,
+  });
 
   if (entries.length === 0 && (!liveState || !liveState.running)) {
     return (
@@ -887,7 +884,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
         </Hint>
       )}
 
-      {liveState && liveState.running && !compaction && (
+      {liveState && liveState.running && !blockingCompaction && (
         <div className="flex items-start gap-3">
           <div className="mt-1 select-none">
             <BotAvatarIcon

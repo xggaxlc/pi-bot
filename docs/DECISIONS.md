@@ -2365,3 +2365,31 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做的部分**：不改 HTTP 路由形状、CLI、`bot.yaml` / `settings.yaml`、SQLite 表结构、前端 props；不删 `Platform` 上那 ~30 个 D48 shim；不引入新依赖。
 - **回滚**：revert 对应 PR。无数据、无配置、无迁移。Step 2 可以单独 revert（Step 1 不碰附件墓碑那条顺序，留着不影响）。
 - **遗留**：`transcriptForTask` 仍要等 P1；P1 把它改成读 worker 的 `entries()` 时改的是 `platform.ts`（它留在那里），不会出现「搬两次」。
+
+### D128. 压缩进行中发消息不再隐藏压缩提示：「选哪条 + 说什么」抽成纯函数，running 期间照旧显示后台压缩
+
+- **日期**：2026-11-10
+- **现象**（用户报）：长会话里后台压缩还在 summarize 时发下一条消息，聊天区底部那条「上下文达到阈值，正在压缩…」当场消失，看起来像是「发消息把压缩打断了」。
+- **真实结论：压缩没被打断，只是显示层在 `running` 期间把它藏了。** QA 根因报告（`/home/ubuntu/compress-probe-report.md` §2.2）用「真进程 + 被挂住的 summarize 请求」取了四份快照：用户发消息的那一刻，`platform.liveState()` 与 durable `pi.live` 里 `compactions` **都还在**、压缩任务仍 `running`、`compactionFailure` 全程 `null`，压缩最后跑完并落下摘要 entry（`id=27 head=17`）；run 一结束提示自己就回来了。消失只发生在一行上：`ChatMessageList.tsx` 的 `compactions.find(i => i.blocking === true) ?? (liveState?.running ? undefined : compactions[0])` —— `running` 时非阻塞压缩被丢成 `undefined`，`:850` 的渲染门随之不渲染。
+- **决定 1：去掉 `running` 门，并把「选哪条 + 说什么」抽成纯函数 `web/src/lib/compactionHint.ts`**（`pickCompactionHint(live)` / `compactionHintText(hint, { failed, running })`，先例是 D126 的 `web/src/lib/updateBadge.ts`）。选取规则变成 **`blocking` 优先，否则 `compactions[0]`（不再看 `running`）**。入参用结构化最小接口（`trigger` / `blocking` / `running` / `compactions`），**不 import 服务端 `src/runtime/live-view.ts` 的类型**，于是根级 `test/compaction-hint.test.ts` 能直接 `import '../web/src/lib/compactionHint.js'` 跑断言（`web/package.json` 没有 test script，不引 vitest）。组件只剩「调用 + 渲染」，规则只有一处定义。
+- **决定 2：文案只多一句（非阻塞 + `running`），其余按 `trigger` 且与 `origin/master` 逐字一致，失败路径文案一字不改。**
+
+  | 场景 | 文案 |
+  |---|---|
+  | `failed`（`compactionFailure != null`，压缩在重试） | `压缩失败，正在重试…`（沿用） |
+  | 非阻塞 + `running` | `后台正在压缩上下文（不影响本轮回复）…`（**唯一新增**） |
+  | `threshold`（含 idle 非阻塞） | `上下文达到阈值，正在压缩…`（沿用） |
+  | `overflow`（含 idle 非阻塞） | `上下文溢出，正在压缩…`（沿用） |
+  | 其它（含 idle 非阻塞） | `正在压缩上下文…`（沿用） |
+
+  「不影响本轮回复」是这次唯一新增的用户可见信息：没有它，run 在飞时多出一条压缩提示会被读成「回复卡住了」。除这一句外，文案**不看 `blocking`**（公开行为与 `origin/master` 一致）。
+- **决定 3：运行气泡的门跟着按 `blocking` 收窄（`!compaction` → `!blockingCompaction`）。** 原代码 `liveState.running && !compaction` 的意思是「有压缩就不画那个空气泡」——对阻塞压缩是对的（run 真的在等压缩，什么都不在生成），对后台压缩就错了（run 正在生成）。不收窄这一处，「压缩提示回来了、『正在生成回复…』却没了」，用户看到的仍是「发消息后界面少了一条东西」。只改判断条件，气泡本身的结构/头像/位置/文案不动。
+- **决定 4：中止层（报告 §5 B）不修。** 三条理由：① `platform.ts` 只在 `live.running === true` 时调 `conversation.abort()`，而 `abortConversation` 只按 `background` 过滤、**没有 kind 过滤**，pi-bot 侧没有能力「中止一切但放过压缩」（上游不给 `skipKinds` 就只能靠猜）；② 现状已经满足「中止 ≠ 失败」：压缩自己的 abort handler 单 commit 删状态 + 置 `terminal/aborted`（`compaction.js:181-188`），只有 `faulted`/`orphaned` 才写 `compactionFailure`（`live.js:212-218`），实测 7 个场景里 abort 后 `compactionFailure` 恒为 `null`；③ 用户能触达的中止只影响「跟着 run 一起停的阻塞压缩」（本来就该跟着停）和 durable 独有的 `manual` 压缩（pi-bot **没有手动压缩入口**，`grep -rn "\.compact(" src/` 只命中 durable 自己的定义）。**将来若加「手动压缩」入口、或上游给 `abortConversation` 加 kind 过滤，这条要重新评估。**
+- **决定 5：文案只多一句 —— 非阻塞 + `running` 的「后台正在压缩上下文（不影响本轮回复）…」，其余（含 idle + 非阻塞）与 `origin/master` 逐字一致。** 具体：`failed` → `压缩失败，正在重试…`；非阻塞 + running → 新增那句；其余一律按 `trigger`（`threshold` → `上下文达到阈值，正在压缩…`、`overflow` → `上下文溢出，正在压缩…`、其它 → `正在压缩上下文…`），**文案不再看 `blocking`**。理由：后台 threshold 压缩在每轮 run 结束后（idle）就显示「上下文达到阈值，正在压缩…」，是长会话里最常见的一条（QA 报告 §2.2 快照 S1/S3 的实测值），本 bug 只要求「`running` 期间不要藏」，顺带改文案属于超范围。**验收后校正**：初版曾把 idle + 非阻塞统一成「正在压缩上下文…」（丢了 trigger 细节），已在同一个 PR 里回退，只保留 running + 非阻塞 这一句新增。
+- **验证**：
+  - 纯函数单测 `test/compaction-hint.test.ts` 16 例：`running` + 非阻塞 → 返回该压缩（**修复前跑出红：`actual: undefined, expected: {trigger:'threshold',blocking:false}`**）；`blocking` 优先（含「数组里同时有阻塞与非阻塞」）；idle 非阻塞照旧；空数组 / `undefined` / `null` → `undefined`；文案表（含「idle 非阻塞只按 trigger：threshold/overflow 文案逐字对齐 `origin/master`」与「idle 不含『后台』、`{}` 与 `running:false` 等价」）+「失败压过一切」；源码接线断言（`ChatMessageList.tsx` 里不再有 `liveState?.running ? undefined : compactions[0]`，且确实调用了两个纯函数、`failed` 传进去了）。
+  - 全量 `npm test`：基线 678 pass → 改后 694 pass（+16）。
+  - 真浏览器（jp-arm `/usr/bin/google-chrome` headless + CDP，`Fetch.fulfillRequest` 在 Response 阶段改写 `/api/threads/<cid>` 的 live payload、`Network.setBlockedURLs(['*/api/events*'])` 断掉真实 SSE）：① `running:true` + 非阻塞压缩 → 「后台正在压缩上下文（不影响本轮回复）…」与「正在生成回复…」**同屏**（几何：两条上下堆叠、16px 间距、不重叠、都在滚动区内，提示条文本未 truncate）；② `running:true` + `blocking:true` → 只有「上下文达到阈值，正在压缩…」，运行气泡照旧不画（行为与修复前一致）；③ `running:false` + 非阻塞 `threshold` → 只出现「上下文达到阈值，正在压缩…」（**不出**「后台…」、**不出**「正在生成回复…」）—— 钉住 idle 文案与 `origin/master` 一致。截图 `/home/ubuntu/compress-hint-shots/1-running-background-compaction.png`、`.../2-blocking-compaction.png`、`.../4-idle-background-compaction.png`（另有一张 430px 窄屏 `3-narrow-430px-running-background.png`：文案仍未截断）。
+  - 门禁：`npm run typecheck`、`cd web && npx tsc --noEmit`、`npm test`、`cd web && npx vite build --outDir /tmp/pi-bot-web-compress-hint --emptyOutDir`。
+- **没做的一条（TODO）**：报告 §6(2)「中止 ≠ 失败」的回归测试（`test/compaction-abort.test.ts` + 挂住 summarize 的 scripted provider）。复用 `test/fixtures/dialog-race-child.mts` 不便宜：那个 644 行的夹具按「请求里的第一条 user 消息」路由回复、没有压缩分流，而新场景还需要配 compaction 策略、把上下文撑过阈值、单独挂住 summarize，再分 4 个场景（后台压缩 + abort / 阻塞压缩 + abort / manual + abort / manual 无 run + abort）才能钉住 §3 的结论。评估超过 1 小时，本次只记录 TODO：**这些结论目前只有 QA 报告里的实测快照作证，没有回归测试**；等有人动 abort 层或 durable 的 summarize 生命周期时补。
+- **回滚**：revert 本 PR 即可（纯前端 + 测试 + 本文件，无数据、无迁移、无接口变化）。回滚后回到「running 期间隐藏非阻塞压缩提示」，压缩本身的行为不受任何影响（本次没有改后端）。
