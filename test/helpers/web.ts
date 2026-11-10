@@ -14,6 +14,7 @@
  */
 
 import fs from 'node:fs';
+import module from 'node:module';
 import { createRequire } from 'node:module';
 import type { NodeRequire } from 'node:module';
 import path from 'node:path';
@@ -121,6 +122,33 @@ export function react(): any {
  */
 export function h(type: any, props?: any, ...children: any[]): any {
   return react().createElement(type, props, ...children);
+}
+
+let ssrDialogPortalInstalled = false;
+
+/**
+ * 把 Radix `Dialog.Portal` 换成直通组件，让**弹窗本体**能进 `renderToStaticMarkup`（G-20）。
+ *
+ * 为什么必须动这一步：9 个重弹窗都是 `<Dialog.Root><Dialog.Portal><Dialog.Content>…`。
+ * `@radix-ui/react-portal` 的 container = `containerProp || mounted && globalThis?.document?.body`，`mounted` 由
+ * `useLayoutEffect` 置位 —— 服务端不跑 effect，container 恒为 undefined，Portal 渲染 null。实测 9 个弹窗在 SSR 下
+ * 全是 `len=0`：**接线写对了也一样白**，缺 prop / hook 顺序 / 内部抛错一个都测不出来。
+ * `renderToStaticMarkup` 也不支持 portal（抛 "Portals are not currently supported by the server renderer"），
+ * 所以唯一的路子是把 Portal 换成直通组件 —— 见 `test/helpers/ssr-dialog-portal.mjs`（真模块 + 直通 Portal）。
+ *
+ * 生效范围：`module.registerHooks` 是**进程内**的，而 `node:test` 每个测试文件一个子进程，所以只影响调用它的那个文件。
+ * 必须在 import 任何弹窗**之前**调用（弹窗都是 `importWeb` 动态 import，天然满足）。
+ */
+export function installSsrDialogPortal(): void {
+  if (ssrDialogPortalInstalled) return;
+  ssrDialogPortalInstalled = true;
+  const shimUrl = pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), 'ssr-dialog-portal.mjs')).href;
+  module.registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === '@radix-ui/react-dialog') return { url: shimUrl, shortCircuit: true };
+      return nextResolve(specifier, context);
+    },
+  });
 }
 
 /**

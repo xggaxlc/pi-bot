@@ -15,7 +15,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 
-import { importWeb, readWebSource, repoRoot } from './helpers/web.js';
+import { h, importWeb, installSsrDialogPortal, readWebSource, renderUi, repoRoot } from './helpers/web.js';
+
+/**
+ * G-20：弹窗**本体**要能静态渲染。必须在 import 任何弹窗之前装上（下面所有弹窗都是 `importWeb` 动态 import）。
+ * 见 `helpers/web.ts` 的 `installSsrDialogPortal` 与 `helpers/ssr-dialog-portal.mjs`：Radix 的 `Dialog.Portal`
+ * 在服务端渲染 null（container 由 `useLayoutEffect` 置位，服务端不跑 effect），不换掉它整个弹窗都是空字符串。
+ */
+installSsrDialogPortal();
 
 /** 抓 `const X = lazy(() => import('./y/Z').then((m) => ({ default: m.Z })))` 这种接线（含多行写法）。 */
 const LAZY_RE =
@@ -137,4 +144,182 @@ test('构建配置里 manualChunks 与 manifest 都在位（预算脚本靠 mani
   assert.match(viteConfig, /manifest:\s*true/);
   // react 三个包必须同组（拆成两个 chunk 会各带一份 React，hooks 直接崩）。
   assert.match(viteConfig, /name: 'vendor-react', packages: \['react', 'react-dom', 'scheduler'\]/);
+});
+
+// ------------------------------------------------------- G-20：弹窗**本体**（不只是接线）
+//
+// 上面几条只证明「接线对、具名导出是函数」。接线正确之后剩下的唯一失败面就是**弹窗本体**：缺一个必需 prop、
+// hook 顺序写错、内部抛错、依赖了只有 App 才提供的 Provider —— 这些全被 `React.lazy` 掩盖，用户点开就是白屏。
+// 所以这里给每一条懒加载弹窗做一次最小 props 的静态渲染（`renderUi`，react-dom/server，无 jsdom / RTL）。
+
+/** 假数据只要够首屏：SSR 不跑 effect，所以这些弹窗一条网络请求都不会发出去。 */
+const BOT = {
+  id: 'bot-a',
+  name: 'ALPHA',
+  icon: 'robot',
+  color: 'emerald',
+  group: 'default',
+  soul: '',
+  model: { provider: 'fake', modelId: 'fake-1' },
+};
+const PEER = { ...BOT, id: 'bot-b', name: 'BETA' };
+const TASK = {
+  id: 't-1',
+  title: '一张工单',
+  spec: '做点事',
+  priority: 'normal',
+  status: 'running',
+  fromBotId: BOT.id,
+  toBotId: PEER.id,
+  progress: '',
+  result: '',
+  error: '',
+  createdAt: 1,
+  updatedAt: 1,
+};
+const SCHEDULE = {
+  id: 'st-1',
+  botId: BOT.id,
+  title: '每天巡检',
+  prompt: '巡检',
+  kind: 'every',
+  cronExpr: '',
+  everyMs: 3_600_000,
+  atMs: null,
+  timezone: 'UTC',
+  enabled: true,
+  deleteAfterRun: false,
+  runningRunId: null,
+  runtimeTaskId: null,
+  nextRunAt: 2,
+  lastRunAt: null,
+  lastStatus: 'idle',
+  lastResult: '',
+  lastError: '',
+  runCount: 0,
+  consecutiveFailures: 0,
+  createdBy: 'user',
+  createdAt: 1,
+  updatedAt: 1,
+};
+
+const noop = () => {};
+const asyncNoop = async () => {};
+
+interface ModalCase {
+  /** 相对 `web/src` 的模块路径，和 `React.lazy` 接线里的那个一致。 */
+  module: string;
+  exportName: string;
+  props: Record<string, unknown>;
+  /**
+   * 必须出现在 HTML 里的文案。取两条：一条是弹窗自己的静态地标（证明本体真的渲染了），
+   * 一条最好来自 props（证明 props 真的进了本体）。避免跨插值边界 —— React 会在相邻文本节点间插 `<!-- -->`。
+   */
+  landmarks: string[];
+}
+
+const MODAL_CASES: ModalCase[] = [
+  {
+    module: 'components/SettingsModal',
+    exportName: 'SettingsModal',
+    props: { open: true, onOpenChange: noop, allBots: [BOT], activeBot: BOT, availableModels: [] },
+    landmarks: ['平台设置', '模型厂商'],
+  },
+  {
+    module: 'components/EditBotModal',
+    exportName: 'EditBotModal',
+    props: { open: true, onOpenChange: noop, bot: BOT, onSaved: asyncNoop },
+    landmarks: ['编辑智能体', '人设（SOUL）'],
+  },
+  {
+    module: 'components/CreateBotModal',
+    exportName: 'CreateBotModal',
+    props: { open: true, onOpenChange: noop, groups: [], onCreate: asyncNoop },
+    landmarks: ['新建智能体 (Bot)', '立即创建'],
+  },
+  {
+    module: 'components/CloneBotModal',
+    exportName: 'CloneBotModal',
+    props: { open: true, onOpenChange: noop, bot: BOT, onClone: asyncNoop },
+    landmarks: ['新智能体名称', 'ALPHA'],
+  },
+  {
+    module: 'components/MemoryManagerModal',
+    exportName: 'MemoryManagerModal',
+    props: { open: true, onOpenChange: noop, activeBot: BOT, conversationId: '1' },
+    landmarks: ['长期记忆管理', 'L1 事实条目', 'ALPHA'],
+  },
+  {
+    module: 'components/ScheduleTaskModal',
+    exportName: 'ScheduleTaskModal',
+    props: { open: true, onOpenChange: noop, bot: BOT, onSave: asyncNoop },
+    landmarks: ['新建定时任务', '执行指令（Prompt）', 'ALPHA'],
+  },
+  {
+    module: 'components/ScheduleRunsDialog',
+    exportName: 'ScheduleRunsDialog',
+    props: { open: true, onOpenChange: noop, schedule: SCHEDULE, allBots: [BOT] },
+    landmarks: ['每天巡检', '暂无执行记录'],
+  },
+  {
+    module: 'components/BotHandoffDialog',
+    exportName: 'BotHandoffDialog',
+    props: { open: true, onOpenChange: noop, task: TASK, fromBot: BOT, toBot: PEER, allBots: [BOT, PEER] },
+    landmarks: ['执行目标 (Spec)', '立即中止', '一张工单'],
+  },
+  {
+    module: 'components/TopicHistoryDialog',
+    exportName: 'TopicHistoryDialog',
+    props: { open: true, onOpenChange: noop, conversationId: '1', topic: null, allBots: [BOT] },
+    landmarks: ['只读', '加载更多'],
+  },
+];
+
+test('G-20 每个懒加载弹窗的本体都能静态渲染：不抛错，并真的渲染出 role="dialog" 与关键地标', async () => {
+  // 覆盖完整性：源码里抓到的每一条 lazy 接线都必须有渲染用例，否则新加一个弹窗会静默漏掉。
+  const covered = new Set(MODAL_CASES.map((modalCase) => `${modalCase.module}#${modalCase.exportName}`));
+  for (const wiring of allWiring) {
+    assert.ok(
+      covered.has(`${wiring.module}#${wiring.exportName}`),
+      `${wiring.source} 的 ${wiring.tag} 没有静态渲染用例（MODAL_CASES 里缺 ${wiring.module}#${wiring.exportName}）`,
+    );
+  }
+
+  for (const modalCase of MODAL_CASES) {
+    const name = `${modalCase.module}#${modalCase.exportName}`;
+    const imported = await importWeb<Record<string, unknown>>(modalCase.module);
+    const component = imported[modalCase.exportName];
+    assert.equal(typeof component, 'function', `${name} 不是组件`);
+
+    let html = '';
+    await assert.doesNotReject(
+      async () => {
+        html = await renderUi(h(component, modalCase.props));
+      },
+      undefined,
+      `${name} 的弹窗本体静态渲染抛错了（用户点开就是白屏）`,
+    );
+
+    // Radix Content 的地标：本体真的挂上了，而不是渲染成空字符串。
+    assert.ok(html.includes('role="dialog"'), `${name} 没有渲染出 role="dialog"，HTML 长度 ${html.length}`);
+    for (const landmark of modalCase.landmarks) {
+      assert.ok(
+        html.includes(landmark),
+        `${name} 的 HTML 里找不到地标「${landmark}」：${html.replace(/\s+/g, ' ').slice(0, 300)}`,
+      );
+    }
+  }
+});
+
+test('G-20 反证：删掉一个必需 prop，这条渲染用例必须抛错（不是空壳断言）', async () => {
+  // 负控：`MemoryManagerModal` 的 `activeBot` 是必需的（标题与 MEMORY.md 归属都读它）。删掉之后
+  // renderToStaticMarkup 必须抛 —— 如果哪天这条变绿，说明上面的用例也测不出"缺 prop"了。
+  const imported = await importWeb<Record<string, unknown>>('components/MemoryManagerModal');
+  await assert.rejects(
+    async () => {
+      await renderUi(h(imported.MemoryManagerModal, { open: true, onOpenChange: noop, conversationId: '1' }));
+    },
+    /Cannot read properties of undefined/,
+    '缺 activeBot 时必须抛错',
+  );
 });
