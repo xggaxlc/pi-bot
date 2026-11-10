@@ -79,6 +79,8 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 | `pi.reset` | `divider` | 上下文重置分隔线 |
 | `pi.compaction` | `divider`（`kind:'app.compaction'`） | 压缩摘要：前端折叠成一行，点开在 `MessageDialog` 看 markdown |
 
+- **线程的只读视图（读模型）在 `src/runtime/thread-query.ts`（D127）**：`ThreadQuery` 负责聊天窗口与侧栏的读路径（当前话题窗口、历史分页、话题列表），`Platform` 上只留一行委托。这个模块**只读、无副作用、不读 `workerConversationId`**。`transcriptForTask`（数据源是 `executionConversationId`，P1 会换掉"读哪里"）、`subscribe` / `liveState`（持有 watch 与订阅表）**不属于**它——要改"任务详情读哪里"，还不在这里。
+
 **禁止**在前端用正则从文本推断"发给谁/是什么消息"——一律用结构化字段。
 
 ### 6.2 设置

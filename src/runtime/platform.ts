@@ -94,6 +94,11 @@ export type {
   ThreadListener,
 } from './live-view.js';
 
+import { ThreadQuery, TOPIC_MAX_RECORDS } from './thread-query.js';
+import type { HistoryPage, TopicsResult } from './thread-query.js';
+export { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX, TOPIC_PAGE, TOPIC_MAX_RECORDS } from './thread-query.js';
+export type { HistoryPage, Topic, TopicsResult } from './thread-query.js';
+
 
 /** Board rows in these states are history: they must never set a dispatch depth (same four as assignment.ts). */
 
@@ -169,56 +174,6 @@ export interface DeleteAttachmentResult {
   otherReferences?: number;
 }
 
-/** `historyPage` bounds: the read-back view pages in small chunks (PRD §14.6 M5). */
-export const HISTORY_PAGE_DEFAULT = 50;
-export const HISTORY_PAGE_MAX = 200;
-
-/** `topics()` scan bounds: a conversation can hold tens of thousands of entries (D27). */
-export const TOPIC_PAGE = 500;
-export const TOPIC_MAX_RECORDS = 50000;
-
-/** Sidebar preview: one line, at most 40 characters (D27). */
-const clipPreview = (text: string): string => text.replace(/\s+/g, ' ').trim().slice(0, 40);
-
-/** One `pi.reset`-delimited topic, as the sidebar lists it (PRD §14.6, D25). */
-export type Topic = {
-  /** ID of the segment's first entry — stable, and directly usable as `GET /entries?around=`. */
-  id: string;
-  /** 1-based, chronological; the newest topic is the last item, so `isCurrent` marks the tail. */
-  index: number;
-  /**
-   * Time of the segment's first displayable entry that carries one, or `null` when none does.
-   *
-   * `EntryRecord` has no timestamp column, so the time can only come from what the writer put in
-   * `data.at`. Entries written before that field existed — and entries the harness writes itself
-   * (`pi.reset`, `pi.compaction`, assistant output) — have none, and `null` says so instead of inventing
-   * a value. Order by `index` / `id`; never by this.
-   */
-  startedAt: number | null;
-  /** Entries of this segment that survive `toThreadEntry` (i.e. what the viewer will actually show). */
-  entryCount: number;
-  /** First user message, whitespace collapsed, 40 chars at most; dividers never supply one. */
-  preview: string;
-  /** The last segment: everything after the most recent `pi.reset`. */
-  isCurrent: boolean;
-};
-
-export type TopicsResult =
-  | { ok: true; topics: Topic[]; truncated: boolean }
-  | { ok: false; reason: 'conversation' };
-
-/**
- * One page of the raw history. `entries` is always chronological (oldest first), whatever direction the
- * underlying scan ran, because the reader prepends older pages above what it already shows.
- */
-export type HistoryPage = {
-  readonly entries: ThreadEntry[];
-  /** Continue toward **older** entries (`?cursor=`); `null` once the page reaches the first entry. */
-  readonly nextCursor: Cursor | null;
-  /** Continue toward **newer** entries; `null` once the page reaches the latest entry. */
-  readonly prevCursor: Cursor | null;
-};
-
 
 /**
  * Everything the app needs on top of the Harness: the domain model, the task board, approvals,
@@ -248,6 +203,8 @@ export class Platform {
    * stores created there; the few points where `Platform` feeds or clears its caches stay explicit.
    */
   private readonly live: ReturnType<typeof createLiveView>;
+  /** Read-only thread views: current-topic window, history paging, topics (`thread-query.ts`, D127). */
+  private readonly threadQuery: ThreadQuery;
   /** Board + harness-task domain (D48, step 1): the logic lives in `work.ts`, `Platform` only delegates. */
   private readonly work: WorkService;
   /** Per-bot scheduled tasks & durable worker runner (`scheduler.ts`). */
@@ -321,6 +278,8 @@ export class Platform {
       memoryDb: this.memoryDb,
       threads: { botIdOf: (conversationId) => this.threads.botIdOf(conversationId) },
     });
+    // `harness` only exists once `start()` has run, so the read models reach it through a getter.
+    this.threadQuery = new ThreadQuery({ harness: () => this.harness, live: this.live });
     const self = this;
     this.work = new WorkService({
       db: this.db,
@@ -1538,49 +1497,7 @@ export class Platform {
     conversationId: string,
     options: { limit: number; cursor?: Cursor; around?: string },
   ): Promise<{ ok: true; page: HistoryPage } | { ok: false; reason: 'conversation' | 'entry' }> {
-    const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
-    if (!conversation) return { ok: false, reason: 'conversation' };
-
-    const limit = Math.min(Math.max(1, Math.trunc(options.limit) || HISTORY_PAGE_DEFAULT), HISTORY_PAGE_MAX);
-    let anchor: EntryId | undefined;
-    if (options.around !== undefined) {
-      // Ids are numbers, and storage compares them as numbers: a non-numeric `around` cannot name an
-      // entry, so it must be rejected here rather than handed down as NaN.
-      const parsed = Number(options.around);
-      if (!Number.isSafeInteger(parsed) || parsed <= 0) return { ok: false, reason: 'entry' };
-      anchor = entryIdOf(options.around);
-    }
-    // A cursor carries the direction it was issued for, so a continuation never silently flips sides;
-    // an `around` anchor always reads forwards, and a fresh read starts at the newest entry.
-    const order: 'ascending' | 'descending' =
-      anchor !== undefined ? 'ascending' : options.cursor?.order === 'ascending' ? 'ascending' : 'descending';
-    const cursor = anchor === undefined ? options.cursor : undefined;
-
-    const page = await conversation.entries(anchor === undefined ? { order } : { order, minEntryId: anchor }, limit, cursor, ctx);
-    const records = page.items;
-    // Bounds are inclusive, so a real anchor is the first record of such a scan. Anything else means that
-    // id is not an entry of this conversation — including an id past the end, which scans to nothing.
-    if (anchor !== undefined && (records.length === 0 || String(records[0].id) !== options.around)) {
-      return { ok: false, reason: 'entry' };
-    }
-    if (records.length === 0) return { ok: true, page: { entries: [], nextCursor: null, prevCursor: null } };
-
-    const chronological = order === 'descending' ? [...records].reverse() : [...records];
-    const oldest = chronological[0];
-    const newest = chronological[chronological.length - 1];
-    this.live.warmAttachmentTombstones(records);
-    return {
-      ok: true,
-      page: {
-        entries: chronological
-          .map((record) => this.toThreadEntry(record))
-          .filter((entry): entry is ThreadEntry => entry !== undefined),
-        // The scan's own `next` points one way; the other side is derived from a one-entry probe on this
-        // page's boundary, so a cursor is never assembled by hand.
-        nextCursor: order === 'descending' ? page.next ?? null : await this.cursorBeyond(conversation, 'descending', oldest.id),
-        prevCursor: order === 'ascending' ? page.next ?? null : await this.cursorBeyond(conversation, 'ascending', newest.id),
-      },
-    };
+    return this.threadQuery.historyPage(conversationId, options);
   }
 
   /**
@@ -1592,13 +1509,7 @@ export class Platform {
     order: 'ascending' | 'descending',
     boundary: EntryId,
   ): Promise<Cursor | null> {
-    const probe = await conversation.entries(
-      order === 'ascending' ? { order, minEntryId: boundary } : { order, maxEntryId: boundary },
-      1,
-      undefined,
-      ctx,
-    );
-    return probe.next ?? null;
+    return this.threadQuery.cursorBeyond(conversation, order, boundary);
   }
 
   /**
@@ -1617,101 +1528,7 @@ export class Platform {
    *   history, never the tail the user is looking at, so `isCurrent` stays correct when `truncated`.
    */
   async topics(conversationId: string, maxRecords = TOPIC_MAX_RECORDS): Promise<TopicsResult> {
-    const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
-    if (!conversation) return { ok: false, reason: 'conversation' };
-
-    type Draft = {
-      /** First entry of the segment: its reset, or the oldest entry of the open-ended first topic. */
-      firstId: string;
-      /** Oldest entry scanned into this draft so far; only used when no reset closes it. */
-      oldestId?: string;
-      entryCount: number;
-      startedAt: number | null;
-      fromUser?: string;
-      fromAny?: string;
-      /** Anything besides resets: what makes a segment worth returning on its own. */
-      hasContent: boolean;
-    };
-    const drafts: Draft[] = [];
-    let current: Draft | undefined;
-    let truncated = false;
-    let scanned = 0;
-    let cursor: Cursor | undefined;
-
-    for (;;) {
-      const remaining = maxRecords - scanned;
-      if (remaining <= 0) break;
-      const chunk = await conversation.entries({ order: 'descending' }, Math.min(TOPIC_PAGE, remaining), cursor, ctx);
-      for (const record of chunk.items) {
-        scanned += 1;
-        const id = String(record.id);
-        const entry = this.toThreadEntry(record);
-        if (!current) current = { firstId: id, entryCount: 0, startedAt: null, hasContent: false };
-        if (record.kind === 'pi.reset') {
-          // A reset heads the segment it opens, so going backwards it is the last entry of the segment
-          // being accumulated: that segment is complete right here.
-          current.firstId = id;
-          if (entry) current.entryCount += 1;
-          drafts.push(current);
-          current = undefined;
-          continue;
-        }
-        current.oldestId = id;
-        current.hasContent = true;
-        if (!entry) continue;
-        current.entryCount += 1;
-        // Reading backwards, the last value written is the earliest one — which is what a topic reports.
-        if (entry.ts > 0) current.startedAt = entry.ts;
-        if (entry.role === 'divider') continue;
-        if (entry.text.trim()) {
-          current.fromAny = entry.text;
-          if (entry.role === 'user') current.fromUser = entry.text;
-        }
-      }
-      cursor = chunk.next;
-      if (!cursor) break;
-      if (scanned >= maxRecords) {
-        truncated = true;
-        log.warn(`topics(${conversationId}): stopped after ${scanned} entries; older topics are missing`);
-        break;
-      }
-    }
-    if (current) {
-      // The oldest topic: no reset above it, so it starts at the oldest entry we saw. Under `truncated`
-      // that is not its real start and `entryCount` only covers the scanned part.
-      current.firstId = current.oldestId ?? current.firstId;
-      drafts.push(current);
-    }
-
-    // An empty (reset-only) segment merges into the newer segment it directly precedes; the merged one
-    // keeps the earliest reset as its head, which is what a viewer jump has to land on.
-    const merged: Draft[] = [];
-    for (const draft of drafts) {
-      const newer = merged[merged.length - 1];
-      if (!draft.hasContent && newer) {
-        newer.entryCount += draft.entryCount;
-        newer.firstId = draft.firstId;
-        newer.startedAt = draft.startedAt ?? newer.startedAt;
-        newer.fromAny = draft.fromAny ?? newer.fromAny;
-        newer.fromUser = draft.fromUser ?? newer.fromUser;
-        continue;
-      }
-      merged.push(draft);
-    }
-
-    merged.reverse();
-    return {
-      ok: true,
-      truncated,
-      topics: merged.map((draft, offset) => ({
-        id: draft.firstId,
-        index: offset + 1,
-        startedAt: draft.startedAt,
-        entryCount: draft.entryCount,
-        preview: clipPreview(draft.fromUser ?? draft.fromAny ?? ''),
-        isCurrent: offset === merged.length - 1,
-      })),
-    };
+    return this.threadQuery.topics(conversationId, maxRecords);
   }
 
   async liveState(conversationId: string): Promise<LiveStateView> {
