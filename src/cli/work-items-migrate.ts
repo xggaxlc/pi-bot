@@ -45,6 +45,7 @@ import {
   sourceWatermark,
   verifyWorkItems,
   WorkItemsVerifyError,
+  type VerifyProblem,
   type VerifyResult,
 } from '../runtime/work-items-verify.js';
 
@@ -224,6 +225,15 @@ function fmtCounts(counts: Record<string, number>): string {
   return entries.map(([key, value]) => `${key}=${value}`).join(' ');
 }
 
+/** 中止级问题的打印：message + 涉及的 id（截 20 个），两处调用共用一种形状。 */
+export function problemLine(problem: VerifyProblem): string {
+  const ids =
+    problem.ids.length > 0
+      ? `（${problem.ids.slice(0, 20).join(', ')}${problem.ids.length > 20 ? ' …' : ''}）`
+      : '';
+  return `[步骤 5] ✗ ${problem.message}${ids}`;
+}
+
 /** 步骤 5 的打印：中止级在前，只报告的清单在后，逐条带 id。 */
 export function printVerify(say: (line: string) => void, result: VerifyResult): void {
   const source = result.counts.source;
@@ -235,10 +245,7 @@ export function printVerify(say: (line: string) => void, result: VerifyResult): 
     say(`[步骤 5] 源表已清理，改与指纹比：tasks=${meta.tasks} subagent=${meta.subagents} routine=${meta.runs}`);
   }
   for (const note of result.report.notes) say(`[步骤 5] 注：${note}`);
-  for (const problem of result.problems) {
-    const ids = problem.ids.length > 0 ? `（${problem.ids.slice(0, 20).join(', ')}${problem.ids.length > 20 ? ' …' : ''}）` : '';
-    say(`[步骤 5] ✗ ${problem.message}${ids}`);
-  }
+  for (const problem of result.problems) say(problemLine(problem));
   if (result.report.depth.length > 0) {
     say(`[步骤 5] depth 与父链条数不符 ${result.report.depth.length} 行（只报告，不中止）`);
     for (const row of result.report.depth.slice(0, 20)) {
@@ -405,7 +412,7 @@ export function runMigrate(request: MigrateRequest): MigrateOutcome {
       return { kind: 'ok', result };
     } catch (error) {
       if (error instanceof WorkItemsVerifyError) {
-        for (const problem of error.problems) say(`[步骤 5] ✗ ${problem.message}`);
+        for (const problem of error.problems) say(problemLine(problem));
         say(`[步骤 5] 对账不符：整次 ROLLBACK，库里没有留下 work_items / phase 行`);
         return { kind: 'exit', outcome: finish(MIGRATE_EXIT.verifyFailed, 'verify') };
       }
@@ -430,6 +437,7 @@ export function runMigrate(request: MigrateRequest): MigrateOutcome {
       return finish(MIGRATE_EXIT.ok, 'done');
     }
     logBackfill(say, tried.result, true);
+    inserted = tried.result.inserted;
     return finish(MIGRATE_EXIT.ok, 'done');
   }
 

@@ -1,0 +1,460 @@
+/**
+ * C1-f 后段：迁移 CLI（`src/cli/work-items-migrate.ts` + `scripts/migrate-work-items.ts`）。
+ *
+ * 规格 `docs/refactor/01-spec-workitems-migration.md` §3 步骤 1–7 / §7 #8；退出码矩阵见脚本头注释与
+ * `docs/refactor/c1f-drill-runbook.md`。每个用例一个 `mkdtemp` 数据目录，夹具由 `BotDb` 建表后手写 INSERT。
+ *
+ * | # | 场景 | 期望 |
+ * |---|---|---|
+ * | 1 | 默认（`--dry-run`） | 退出 0，`bot.db` 一个字节不变，没有 `work_items` |
+ * | 2 | `--apply` | 退出 0，行数/phase 对，脚本进程真退出 0 |
+ * | 3 | 有在途工作（`runtime.db` 里 `running`） | 退出 3，`bot.db` 不变 |
+ * | 4 | `runtime.db` 缺失 / 0 字节 | 退出 3（`blocked=false` 不算过） |
+ * | 5 | 对账不符（`work_items` 多一行） | `--apply` / `--verify-only` 都退出 4，整次 ROLLBACK |
+ * | 6 | 生产 / dev / 演练金样本目录 | 退出 2，且不碰文件 |
+ * | 7 | `--cleanup` 时源表有比 `migrated_at` 新的行 | 退出 6；`--allow-newer-source` 才过 |
+ * | 8 | `--cleanup` 成功 + 二次幂等 | 旧三表没了，`scheduled_tasks`/`approvals`/`audit` 还在，两条都退出 0 |
+ * | 9 | `phase='backfilled'` 后源表新增 2 行再 `--apply` | 只补插 2 行、已有行 `updated_at` 不动、`migrated_at` 刷新 |
+ */
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+
+// 一次性数据目录，在 `src/config.ts` 读 `PATHS` 之前就位。
+const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-workitems-cli-'));
+process.env.PI_BOT_DATA = data;
+
+const { BotDb } = await import('../src/db.js');
+const { MIGRATE_EXIT, refuseKnownDataDir, runMigrate } = await import('../src/cli/work-items-migrate.js');
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const T0 = 1_700_000_000_000;
+
+type Row = Record<string, string | number | null>;
+
+function insert(db: DatabaseSync, table: string, row: Row): void {
+  const columns = Object.keys(row);
+  db.prepare(`INSERT INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`).run(
+    ...(columns.map((column) => row[column]) as (string | number | null)[]),
+  );
+}
+
+function taskRow(overrides: Row = {}): Row {
+  return {
+    id: 'tp',
+    title: '一张工单',
+    spec: '按规格做',
+    priority: 'normal',
+    status: 'completed',
+    from_bot_id: 'pi-bot-pm',
+    from_conversation_id: '2697',
+    to_bot_id: 'pi-bot-2',
+    conversation_id: '2725',
+    task_conversation_id: '3001',
+    pending_change_id: null,
+    runtime_task_id: 'rt-1',
+    depth: 1,
+    progress: '',
+    result: '完成',
+    error: '',
+    created_at: T0,
+    updated_at: T0 + 60_000,
+    completed_at: T0 + 60_000,
+    turns: 3,
+    cost: 0.5,
+    failure_reason: '',
+    resume_round: 0,
+    ...overrides,
+  };
+}
+
+function subagentRow(overrides: Row = {}): Row {
+  return {
+    id: 'sa1',
+    bot_id: 'pi-bot-2',
+    parent_conversation_id: '2697',
+    subagent_conversation_id: '3101',
+    runtime_task_id: 'rt-sa-1',
+    title: '一个分身',
+    spec: '查一下',
+    status: 'completed',
+    progress: '',
+    result: '好',
+    error: '',
+    created_at: T0,
+    updated_at: T0 + 30_000,
+    completed_at: T0 + 30_000,
+    turns: 2,
+    cost: 0.25,
+    continue_of: null,
+    round: 1,
+    ...overrides,
+  };
+}
+
+function planRow(overrides: Row = {}): Row {
+  return {
+    id: 'sc1',
+    bot_id: 'pi-bot-2',
+    title: '日报',
+    prompt: '写日报',
+    schedule_kind: 'cron',
+    cron_expr: '0 9 * * *',
+    timezone: 'Asia/Shanghai',
+    enabled: 1,
+    created_at: T0,
+    updated_at: T0,
+    ...overrides,
+  };
+}
+
+function runRow(overrides: Row = {}): Row {
+  return {
+    id: 'sr_1',
+    schedule_id: 'sc1',
+    bot_id: 'pi-bot-2',
+    trigger: 'scheduled',
+    status: 'completed',
+    worker_conversation_id: '3201',
+    runtime_task_id: 'rt-sr-1',
+    started_at: T0,
+    completed_at: T0 + 10_000,
+    turns: 1,
+    cost: 0.1,
+    result: 'ok',
+    error: '',
+    notified_at: T0 + 12_000,
+    ...overrides,
+  };
+}
+
+/** `runtime.db` 的最小形状：迁移只查 `tasks.status`。`inFlight` 为真就塞一行 `running`。 */
+function writeRuntimeDb(dir: string, options: { inFlight?: boolean } = {}): void {
+  const db = new DatabaseSync(path.join(dir, 'runtime.db'));
+  try {
+    db.exec('CREATE TABLE tasks (id INTEGER PRIMARY KEY, conversation_id INTEGER, kind TEXT, status TEXT)');
+    const insertTask = db.prepare('INSERT INTO tasks (id, conversation_id, kind, status) VALUES (?, ?, ?, ?)');
+    insertTask.run(1, 2697, 'pi.agent', 'terminal');
+    if (options.inFlight === true) insertTask.run(2, 2725, 'pi.agent', 'running');
+  } finally {
+    db.close();
+  }
+}
+
+/** 一份能直接迁移的数据目录：父工单 + 子工单 + 分身 + 计划与运行。 */
+function makeDataDir(name: string, options: { inFlight?: boolean } = {}): string {
+  const dir = fs.mkdtempSync(path.join(data, `${name}-`));
+  const db = new BotDb(path.join(dir, 'bot.db'));
+  try {
+    insert(db.db, 'tasks', taskRow());
+    insert(
+      db.db,
+      'tasks',
+      taskRow({
+        id: 'tc',
+        title: '子工单',
+        from_bot_id: 'pi-bot-2',
+        from_conversation_id: '3001',
+        to_bot_id: 'pi-bot-3',
+        conversation_id: '2726',
+        task_conversation_id: '3002',
+        runtime_task_id: 'rt-2',
+        depth: 2,
+        status: 'running',
+        updated_at: T0 + 70_000,
+        completed_at: null,
+        result: '',
+        turns: null,
+        cost: null,
+      }),
+    );
+    insert(db.db, 'subagent_runs', subagentRow());
+    insert(db.db, 'scheduled_tasks', planRow());
+    insert(db.db, 'scheduled_task_runs', runRow());
+  } finally {
+    db.close();
+  }
+  writeRuntimeDb(dir, options);
+  return dir;
+}
+
+function sha256(file: string): string {
+  return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+
+function tables(dir: string): string[] {
+  const db = new DatabaseSync(path.join(dir, 'bot.db'), { readOnly: true });
+  try {
+    return (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY 1").all() as { name: string }[]).map(
+      (row) => row.name,
+    );
+  } finally {
+    db.close();
+  }
+}
+
+function query<T>(dir: string, sql: string, ...params: (string | number)[]): T[] {
+  const db = new DatabaseSync(path.join(dir, 'bot.db'), { readOnly: true });
+  try {
+    return db.prepare(sql).all(...params) as T[];
+  } finally {
+    db.close();
+  }
+}
+
+function exec(dir: string, sql: string, ...params: (string | number)[]): void {
+  const db = new DatabaseSync(path.join(dir, 'bot.db'));
+  try {
+    db.prepare(sql).run(...params);
+  } finally {
+    db.close();
+  }
+}
+
+function run(dir: string, mode: Parameters<typeof runMigrate>[0]['mode'], extra: Record<string, unknown> = {}) {
+  return runMigrate({ dataDir: dir, mode, ...extra });
+}
+
+/** 日志里要能直接读出来的一句话（PM 要求补插必须写明行数）。 */
+function logged(outcome: { messages: string[] }, needle: string): string {
+  const line = outcome.messages.find((message) => message.includes(needle));
+  assert.ok(line != null, `日志里没有「${needle}」：\n${outcome.messages.join('\n')}`);
+  return line;
+}
+
+function insertRow(dir: string, table: string, row: Row): void {
+  const db = new DatabaseSync(path.join(dir, 'bot.db'));
+  try {
+    insert(db, table, row);
+  } finally {
+    db.close();
+  }
+}
+
+test('① 默认只报告：退出 0，bot.db 一个字节不变，没有 work_items', () => {
+  const dir = makeDataDir('dry');
+  const before = sha256(path.join(dir, 'bot.db'));
+  const outcome = run(dir, 'report');
+
+  assert.equal(outcome.exitCode, MIGRATE_EXIT.ok, outcome.messages.join('\n'));
+  assert.equal(outcome.stoppedAt, 'done');
+  assert.equal(sha256(path.join(dir, 'bot.db')), before, 'dry-run 动了 bot.db');
+  assert.deepEqual(
+    tables(dir).filter((name) => name === 'work_items' || name === 'work_ledger_meta'),
+    [],
+    'dry-run 之后留下了新表',
+  );
+  // 报告的是「如果真的提交会写几行」，不是已提交的行数
+  assert.equal(outcome.inserted, 4);
+  logged(outcome, '本次补插 4 行');
+  logged(outcome, 'ROLLBACK');
+  assert.equal(query<{ n: number }>(dir, 'SELECT COUNT(*) AS n FROM tasks')[0].n, 2);
+});
+
+test('② --apply：退出 0 且落库；scripts/migrate-work-items.ts 进程也真退出 0', () => {
+  const dir = makeDataDir('apply');
+  const outcome = run(dir, 'apply');
+
+  assert.equal(outcome.exitCode, MIGRATE_EXIT.ok, outcome.messages.join('\n'));
+  assert.equal(outcome.stoppedAt, 'done');
+  assert.equal(outcome.inserted, 4);
+  assert.equal(query<{ n: number }>(dir, 'SELECT COUNT(*) AS n FROM work_items')[0].n, 4);
+  assert.equal(query<{ phase: string }>(dir, 'SELECT phase FROM work_ledger_meta')[0].phase, 'backfilled');  // 步骤 2 的产物与打印：bot.db + runtime.db 各一份
+  assert.ok(outcome.backup != null);
+  assert.equal(outcome.backup.files.length, 2);
+  for (const file of outcome.backup.files) {
+    assert.ok(fs.existsSync(file.file), `备份文件不在：${file.file}`);
+    logged(outcome, path.basename(file.file));
+  }
+  // 旧三表一行没动
+  assert.equal(query<{ n: number }>(dir, 'SELECT COUNT(*) AS n FROM scheduled_task_runs')[0].n, 1);
+
+  // 端到端：脚本自己 `process.exit`
+  const spawned = spawnSync(
+    process.execPath,
+    ['--import', 'tsx', path.join(REPO_ROOT, 'scripts', 'migrate-work-items.ts'), '--verify-only'],
+    { cwd: REPO_ROOT, env: { ...process.env, PI_BOT_DATA: dir }, encoding: 'utf8' },
+  );
+  assert.equal(spawned.status, 0, `${spawned.stdout}\n${spawned.stderr}`);
+  assert.match(spawned.stdout, /退出码 0/);
+});
+
+test('③ 有在途工作：退出 3，0 变更', () => {
+  const dir = makeDataDir('inflight', { inFlight: true });
+  const before = sha256(path.join(dir, 'bot.db'));
+  const outcome = run(dir, 'apply');
+
+  assert.equal(outcome.exitCode, MIGRATE_EXIT.inFlight, outcome.messages.join('\n'));
+  assert.equal(outcome.stoppedAt, 'in-flight');
+  assert.equal(sha256(path.join(dir, 'bot.db')), before, '在途时还写了 bot.db');
+  assert.deepEqual(tables(dir).filter((name) => name === 'work_items'), []);
+  assert.ok(outcome.messages.some((line) => line.includes('running')), '在途清单里没写出那一行');
+});
+
+test('④ runtime.db 缺失 / 0 字节：一律中止（blocked=false 不算过）', () => {
+  const dir = makeDataDir('no-runtime');
+  const before = sha256(path.join(dir, 'bot.db'));
+
+  fs.rmSync(path.join(dir, 'runtime.db'));
+  const missing = run(dir, 'report');
+  assert.equal(missing.exitCode, MIGRATE_EXIT.inFlight, missing.messages.join('\n'));
+  assert.equal(missing.stoppedAt, 'in-flight');
+  logged(missing, 'runtime.db 不存在');
+
+  fs.writeFileSync(path.join(dir, 'runtime.db'), '');
+  const empty = run(dir, 'report');
+  assert.equal(empty.exitCode, MIGRATE_EXIT.inFlight, empty.messages.join('\n'));
+  assert.equal(empty.stoppedAt, 'in-flight');
+  logged(empty, '读 runtime.db 失败');
+
+  assert.equal(sha256(path.join(dir, 'bot.db')), before, '中止之后 bot.db 变了');
+  assert.deepEqual(tables(dir).filter((name) => name === 'work_items'), []);
+});
+
+test('⑤ 对账不符（一行只在新表）：--apply / --verify-only 都退出 4', () => {
+  const dir = makeDataDir('mismatch');
+  assert.equal(run(dir, 'apply').exitCode, MIGRATE_EXIT.ok);
+  exec(
+    dir,
+    `INSERT INTO work_items (id, kind, owner_bot_id, executor_bot_id, status, title, created_at, updated_at)
+     VALUES ('tghost', 'assignment', 'pi-bot-2', 'pi-bot-2', 'completed', '幽灵', ?, ?)`,
+    T0,
+    T0,
+  );
+  const count = query<{ n: number }>(dir, 'SELECT COUNT(*) AS n FROM work_items')[0].n;
+
+  const applied = run(dir, 'apply');
+  assert.equal(applied.exitCode, MIGRATE_EXIT.verifyFailed, applied.messages.join('\n'));
+  assert.equal(applied.stoppedAt, 'verify');
+  assert.ok(applied.messages.some((line) => line.includes('tghost')), '没报出不一致的 id');
+  assert.equal(
+    query<{ n: number }>(dir, 'SELECT COUNT(*) AS n FROM work_items')[0].n,
+    count,
+    '对账不符还写了行',
+  );
+
+  const verified = run(dir, 'verify-only');
+  assert.equal(verified.exitCode, MIGRATE_EXIT.verifyFailed, verified.messages.join('\n'));
+  assert.ok(verified.verify != null && !verified.verify.ok);
+  assert.ok(verified.verify.problems.some((problem) => problem.code === 'id-set'));
+});
+
+test('⑥ 拒绝生产 / dev / 演练金样本目录：退出 2，且不碰文件', () => {
+  // 三个路径各一条：前两个只问判定函数（脚本是在 jp-arm 上跑的，不能让一个回归真的打开 dev 目录）
+  assert.ok(refuseKnownDataDir('/home/duwei/.pi-bot') != null, '生产目录没被拒绝');
+  assert.ok(refuseKnownDataDir('/home/ubuntu/pi-bot-dev-data') != null, 'dev 数据目录没被拒绝');
+  // 第三条走完整 CLI：名字里带 pi-bot-rehearse-data 的目录，内容由本用例自己造
+  const rehearse = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-rehearse-data-'));
+  const botDb = path.join(rehearse, 'bot.db');
+  fs.writeFileSync(botDb, 'not-a-database');
+  const refused = run(rehearse, 'cleanup');
+  assert.equal(refused.exitCode, MIGRATE_EXIT.invalid, refused.messages.join('\n'));
+  assert.equal(refused.stoppedAt, 'dir-guard');
+  assert.equal(fs.readFileSync(botDb, 'utf8'), 'not-a-database', '被拒绝的目录还是被打开了');
+
+  // `~/.pi-bot` 这条规则对任何用户都成立：拿一个同名临时目录证明它挡住的是路径，不是某个绝对路径
+  const homeLike = fs.mkdtempSync(path.join(os.tmpdir(), 'home-like-'));
+  const dotPiBot = path.join(homeLike, '.pi-bot');
+  fs.mkdirSync(dotPiBot);
+  fs.writeFileSync(path.join(dotPiBot, 'bot.db'), 'not-a-database');
+  assert.ok(refuseKnownDataDir(dotPiBot) != null, '~/.pi-bot 形状的路径没被拒绝');
+  assert.equal(run(dotPiBot, 'apply').exitCode, MIGRATE_EXIT.invalid);
+  assert.equal(fs.readFileSync(path.join(dotPiBot, 'bot.db'), 'utf8'), 'not-a-database');
+
+  // 显式开关只跳过这一道：之后的判断照跑（空文件打不开 → 非 0，且不是 0/2）
+  const bypass = run(rehearse, 'report', { allowRefusedDataDir: true });
+  assert.ok(bypass.exitCode !== MIGRATE_EXIT.ok, bypass.messages.join('\n'));
+  logged(bypass, '--i-know-what-im-doing');
+});
+
+test('⑦ --cleanup：源表有晚于 migrated_at 的行就拒绝（6），--allow-newer-source 才过', () => {
+  const dir = makeDataDir('cleanup-gate');
+  assert.equal(run(dir, 'apply').exitCode, MIGRATE_EXIT.ok);
+  const migratedAt = query<{ migrated_at: number }>(dir, 'SELECT migrated_at FROM work_ledger_meta')[0].migrated_at;
+  // 只改行内容、不动 id / status / 行数：步骤 5 看不出来，靠新行闸拦
+  exec(dir, 'UPDATE tasks SET progress = ?, updated_at = ? WHERE id = ?', '回滚后改过', migratedAt + 5000, 'tp');
+
+  const refused = run(dir, 'cleanup');
+  assert.equal(refused.exitCode, MIGRATE_EXIT.cleanupBlocked, refused.messages.join('\n'));
+  assert.equal(refused.stoppedAt, 'cleanup-gate');
+  logged(refused, '源表有晚于');
+  assert.ok(tables(dir).includes('tasks'), '被拒绝还删了表');
+
+  const allowed = run(dir, 'cleanup', { allowNewerSource: true });
+  assert.equal(allowed.exitCode, MIGRATE_EXIT.ok, allowed.messages.join('\n'));
+  assert.ok(!tables(dir).includes('tasks'));
+});
+
+test('⑧ --cleanup 成功 + 二次幂等', () => {
+  const dir = makeDataDir('cleanup');
+  assert.equal(run(dir, 'apply').exitCode, MIGRATE_EXIT.ok);
+
+  const first = run(dir, 'cleanup');
+  assert.equal(first.exitCode, MIGRATE_EXIT.ok, first.messages.join('\n'));
+  assert.equal(first.stoppedAt, 'done');
+  // 步骤 7 不可回滚：不复用旧一套备份
+  assert.ok(first.backup != null && !first.backup.reused, 'cleanup 沿用了旧备份');
+
+  const names = tables(dir);
+  for (const gone of ['tasks', 'subagent_runs', 'scheduled_task_runs']) {
+    assert.ok(!names.includes(gone), `${gone} 还在`);
+  }
+  for (const kept of ['scheduled_tasks', 'approvals', 'audit', 'work_items']) {
+    assert.ok(names.includes(kept), `${kept} 被删了`);
+  }
+  assert.equal(query<{ phase: string }>(dir, 'SELECT phase FROM work_ledger_meta')[0].phase, 'cleaned');
+
+  const second = run(dir, 'cleanup');
+  assert.equal(second.exitCode, MIGRATE_EXIT.ok, second.messages.join('\n'));
+  logged(second, '无需变更');
+});
+
+test('⑨ phase=backfilled 之后源表新增 2 行：只补插 2 行，已有行 updated_at 不动', () => {
+  const dir = makeDataDir('backfill');
+  assert.equal(run(dir, 'apply').exitCode, MIGRATE_EXIT.ok);
+  const before = query<{ id: string; updated_at: number }>(dir, 'SELECT id, updated_at FROM work_items ORDER BY id');
+  const migratedAt = query<{ migrated_at: number }>(dir, 'SELECT migrated_at FROM work_ledger_meta')[0].migrated_at;
+
+  for (const [index, id] of ['tnew1', 'tnew2'].entries()) {
+    insertRow(
+      dir,
+      'tasks',
+      taskRow({
+        id,
+        title: `回滚后新增 ${id}`,
+        conversation_id: `299${index}`,
+        task_conversation_id: `399${index}`,
+        runtime_task_id: `rt-${id}`,
+        created_at: migratedAt + 1000 + index,
+        updated_at: migratedAt + 1000 + index,
+      }),
+    );
+  }
+
+  const outcome = run(dir, 'apply');
+  assert.equal(outcome.exitCode, MIGRATE_EXIT.ok, outcome.messages.join('\n'));
+  assert.equal(outcome.inserted, 2);
+  logged(outcome, '本次补插 2 行');
+
+  const after = query<{ id: string; updated_at: number }>(dir, 'SELECT id, updated_at FROM work_items ORDER BY id');
+  assert.equal(after.length, before.length + 2);
+  for (const row of before) {
+    const found = after.find((candidate) => candidate.id === row.id);
+    assert.ok(found != null, `${row.id} 不见了`);
+    assert.equal(found.updated_at, row.updated_at, `${row.id} 的 updated_at 被覆盖了`);
+  }
+
+  const meta = query<{ migrated_at: number; tasks_n: number }>(dir, 'SELECT migrated_at, tasks_n FROM work_ledger_meta')[0];
+  assert.equal(meta.tasks_n, 4, '补插之后 tasks_n 没跟上');
+  assert.ok(meta.migrated_at > migratedAt, '补插之后 migrated_at 没刷新');
+  assert.ok(meta.migrated_at >= migratedAt + 1001, 'migrated_at 要盖过最新源行');
+
+  // 补插把水线推到了最新源行，cleanup 的新行闸因此放行
+  assert.equal(run(dir, 'cleanup').exitCode, MIGRATE_EXIT.ok);
+});
