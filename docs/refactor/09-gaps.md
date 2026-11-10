@@ -4,7 +4,7 @@
 > 范围：00–08 没覆盖的问题。每项都对照代码核实过；**查过、没发现实际问题的方向不列**（见 §3）。
 > 标注：【事实】读代码 / 实测；【推断】未运行验证；【待测】需实测（给测法）。实测都在临时数据目录、进程内 `app.request()` 完成，没有起监听端口，也没有连任何实例。
 > 档位：**体验 / 稳定（含安全）/ 可维护**；优先级 P0（Phase 0 就做）> P1 > P2 > P3。
-> 修订：第 2 轮 review——G-1 已由 PR #92 修复（D132），遗留风险拆成 G-1a/b/c；G-2、G-3 进 Phase 0；G-3、G-6 措辞修正；补“路径穿越已核实不存在”（见 [review-response-r2.md](review-response-r2.md)）。r3（2026-11-10）：并入 QA 验收发现的 G-15…G-19（对照 origin/master @ 61e3766 复核行号；建议相对 QA 草稿有取舍，见各条）。
+> 修订：第 2 轮 review——G-1 已由 PR #92 修复（D132），遗留风险拆成 G-1a/b/c；G-2、G-3 进 Phase 0；G-3、G-6 措辞修正；补“路径穿越已核实不存在”（见 [review-response-r2.md](review-response-r2.md)）。r3（2026-11-10）：并入 QA 验收发现的 G-15…G-19（对照 origin/master @ 61e3766 复核行号；建议相对 QA 草稿有取舍，见各条）。r4（2026-11-11）：并入 QA 验收 Phase 1 批次发现的 G-20…G-28（T-k / W-b / W-d / C1-c / C1-d 验收产出；行号对照 origin/master @ f7b1e04）。
 
 ## 0. 按优先级排序
 
@@ -31,6 +31,15 @@
 | G-17 | P2 | 可维护 | `GET /api/tasks` 先取最新 500 行再在 JS 里过滤，超过 500 条时按状态筛选会漏 | 1 |
 | G-18 | P3 | 稳定 | 技能索引缓存键是 `mtimeMs:size`，同 mtime 同 size 的改写会漏；影响只到描述行 | 按需 |
 | G-19 | P2 | 稳定（安全） | `accept` 把客户端回传的 known_hosts 行直接写入，不跟服务端扫描比对 | 1 |
+| G-20 | P2 | 可维护 | 懒加载弹窗只验「chunk 能加载 + 具名导出存在」，不渲染本体：弹窗内部崩（缺 prop / hook 顺序 / 缺 Provider）抓不到 | 1 |
+| G-21 | P2 | 体验 | W-b 的体积预算已到 89% / 86% / 86%，首屏余量不足 12%，下一批前端加代码就会撞线 | 1 |
+| G-22 | P3 | 可维护 | 体积数字三套并存（`budget.json` 的 `_measured`、PR 回执、实测各差 0.4–1.2 KiB），容易被误判成回归 | 1 |
+| G-23 | P3 | 体验 | 「全部停止」弹窗把 Bot 名字渲染成内部 id；文案与 `07-web-copy §5.2` 不一致（未按「含交给 X 的 N 个」聚合） | 1（W-e） |
+| G-24 | P3 | 体验 | 「全部停止」按钮计数把别人派来的工单算进去，与实际可停数不一致（不会误停） | 1（W-e） |
+| G-25 | P3 | 体验 | 空闲时调 `stop_all_work` 仍回「已停止这一轮回答」，模型会向用户误报 | 1（W-e） |
+| G-26 | P2 | 可维护 | `stop-all` 用例 stub 了 `harness.abortTask`，「定时运行不受影响」这条核心风险测不出来 | 1 |
+| G-27 | P2 | 体验 | 决定卡回答后前端不刷新：按钮变灰一瞬又恢复，刷新页面才变「✓ 你选择了…」；409 被空 catch 吞掉 | 1 |
+| G-28 | P3 | 可维护 | 「连点两次」的用例只测纯函数，真正的重入闸是组件里的 `answeringDecisionsRef`，删掉它测试仍全绿 | 1 |
 
 ---
 
@@ -211,8 +220,57 @@
 
 **优先级。** P2。跨站写已被 D132 挡住；剩下的是局域网无令牌调用（G-1c 已接受的面）能跳过核对。
 
-## 3. 查过、没发现实际问题的方向（不列为待办）
+## 2b. Phase 1 验收产出（G-20…G-28）
 
+> 来自 QA 对 T-k / W-b / W-d / C1-c / C1-d 五批的独立验收（2026-11-10 夜）。每条都给了复现方法与证据位置，这里只留结论与建议。
+
+### G-20 懒加载弹窗只验接线、不渲染本体 — P2
+
+**证据。** 【实测】`test/web-lazy-modals.test.ts` 只断言每条 `React.lazy` 的具名导出是函数；QA 在 Chrome 里逐个 `import()` 9 个 dynamic chunk，9/9 成功、导出都对，但真正点开渲染的只有 `SettingsModal` / `CreateBotModal` 两个。
+
+**为什么重要。** 接线正确之后，剩下的唯一失败面就是弹窗本体：缺必需 prop、hook 顺序错、缺 Provider、内部崩溃——这些会被 `React.lazy` 完全掩盖，直到用户点开才白屏。
+
+**建议。** 用 `renderUi()`（`test/helpers/web.ts`，`react-dom/server`）给每个弹窗做一次「最小 props 静态渲染」，断言不抛错且关键文案存在。零新依赖、不需要 jsdom。
+
+### G-21 首屏体积余量已薄 — P2
+
+**证据。** 【实测】`check:web` 四项：入口 58.3/240 KiB、首屏合计 233.7/260（**89%**）、CSS 11.3/13（87%）、最大懒加载 36.2/42（86%）。
+
+**建议。** 在 `07-web-perf` 登记「首屏余量 < 12%、CSS / 懒加载 < 15%」为待还项；下一批前端要么先还债，要么同时调预算并写明理由（不许只改数字）。
+
+### G-22 体积数字三套并存 — P3
+
+**证据。** 【实测】`web/budget.json` 的 `_measured`（55.8/235.6/11.6/37.3）、PR 回执（54.7/230.0）、当前实测（55.1/230.4/11.2/36.2）各差 0.4–1.2 KiB。
+
+**建议。** 每次发版前用 `budget.mjs` 刷一次 `_measured`，并在 PR 里贴同一份输出。
+
+### G-23 / G-24 / G-25「全部停止」的文案与计数 — P3（并入 W-e）
+
+- **G-23** `StopAllDialog.tsx` 的 `botNameOf = (id) => id`，渲染成「别人派给 **qa-ui** 的…」——把内部 id 给用户看；同处文案与 `07-web-copy §5.2` 不一致（未按「含交给 X 的 N 个」聚合、inbound 未聚合成「N 个任务（可以单独停）」）。组件已有 `botName` prop，用上即可。
+- **G-24** `ChatArea.tsx` 的 `stoppableCount` 把 `toBotId === 本 Bot` 的**别人派来的工单**也算进按钮数字：实测 1 张自己的 + 1 张 inbound → 按钮「全部停止 2」，弹窗只停 1 个；停完后按钮仍「1」而弹窗说「现在没有在跑的工作」。不会误停，但数字对不上。
+- **G-25** `bot-comm.ts` 用 `tasks == 0 && subagents == 0` 反推 `turn`：DM 空闲且无可停项时仍回「已停止这一轮回答」。建议 `StopAllResult` 加 `turn` 字段，或复用它。
+
+### G-26 `stop-all` 用例守不住它的核心风险 — P2
+
+**证据。** 【实测】`test/stop-all.test.ts` 是**手写 board 行 + stub `harness.abortTask`**；「定时运行不受影响」只写了一条 DB 行、没有真 background task。**如果 stop-all 真的误杀定时运行，这条用例仍会绿**——而「不停定时运行」正是 C1-c 的核心约束。
+
+**建议。** 按 QA 的做法改造（`/home/ubuntu/verify-scripts/qa-c1c/verify.mts`）：脚本化 SSE provider + `hang` 挂住模型请求 + 真 `triggerNow`，再观察 `abortTask` 是否落到定时运行上。已知这条路可行（QA 用它造出了活的 cron worker 会话）。
+
+### G-27 决定卡回答后前端不刷新 — P2
+
+**证据。** 【实测，真浏览器】点选项后按钮变灰一瞬又恢复可点，卡片始终停在「需要你决定」；刷新页面才变「✓ 你选择了「…」 · HH:MM」。
+
+**根因。** `ChatMessageList.answerDecision` 只 POST，不乐观更新、不重拉 transcript，且 409 被空 catch 吞掉；服务端 `onEntries` 只推**新增** entry，而回答只改 `work_decisions` 行、不写 DM entry → 没有 SSE，只有 `snapshot` 会带上 `answeredWith`。
+
+**建议。** POST 200 后用返回体本地打补丁（**不要为此写 entry**，否则推翻 D140「派生不入库」并与 attention 双写）；409 要显示「已经回答过（你选的是「…」）」并落到已回答态。
+
+### G-28 「连点两次」的用例守的不是真闸 — P3
+
+**证据。** 【实测】`test/web-render-progress.test.ts` 只断言纯函数 `shouldSubmitDecision(decision, pending) = false`；同 tick 的重入闸实际在 `ChatMessageList` 的 `answeringDecisionsRef`——**删掉它测试仍全绿**（QA 靠真点击 + 服务端计数才证明）。
+
+**建议。** 把 in-flight 集合抽成可测纯函数 / hook，并做一次反证（删掉闸，测试必须变红）。
+
+## 3. 查过、没发现实际问题的方向（不列为待办）
 | 方向 | 查了什么 | 结论 |
 |---|---|---|
 | 密钥存储 | MCP 配置、远程机器配置、模型配置的写入 | 写文件用 0600（plugins/mcp.ts:90-91、domain/environments.ts:162-170 等）；`/api/providers` 只返回 `hasKey` 和掩码（实测） |
