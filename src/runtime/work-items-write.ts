@@ -421,7 +421,12 @@ export function resolveWorkItemParents(
   return { parentOf, resolved: parentOf.size, report };
 }
 
-/** 步骤 3–5：建表 + 回填 + 索引 + 父链 + meta，单事务。失败整次 ROLLBACK 并抛 `WorkItemsWriteError`。 */
+/**
+ * 步骤 3–5：建表 + 回填 + 索引 + 父链 + meta，单事务。失败整次 ROLLBACK 并抛 `WorkItemsWriteError`。
+ *
+ * 调用方给的连接必须**不在事务里**（自己 `BEGIN IMMEDIATE`）；`openDb()` 之后的裸连接就行。
+ * `phase='cleaned'` 时当成功返回（`alreadyCleaned`），`work_items` 在但 meta 没行时拒绝（半截，不补插）。
+ */
 export function backfillWorkItems(db: DatabaseSync, options: BackfillOptions = {}): BackfillResult {
   const now = options.now ?? Date.now;
   const before = ledgerState(db);
