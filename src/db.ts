@@ -3,7 +3,7 @@ import { PATHS } from './config.js';
 import { createLogger } from './log.js';
 import { describeSchedule } from './domain/cron.js';
 import type { Decision } from './domain/security.js';
-import type { TaskStatus, BoardTask, ScheduleKind, ScheduledRunStatus, ScheduledTask, ScheduledTaskRun, SubagentRun } from './domain/types.js';
+import type { TaskStatus, BoardTask, ScheduleKind, ScheduledRunStatus, ScheduledTask, ScheduledTaskRun, SubagentRun, WorkDecision, WorkDecisionAnswer } from './domain/types.js';
 import { openDb, type OpenDbOptions } from './util/db.js';
 
 const log = createLogger('db');
@@ -313,6 +313,24 @@ export class BotDb {
       );
       CREATE INDEX IF NOT EXISTS scheduled_task_runs_schedule ON scheduled_task_runs(schedule_id, started_at DESC);
       CREATE INDEX IF NOT EXISTS scheduled_task_runs_status ON scheduled_task_runs(status);
+
+      -- 决定卡（C1-d / D148）：report_to_user 的 kind: 'decision' 写成功时插一行。
+      -- 主键是 entry id（不带前缀）；幂等键 decision:<progressId> 只用在提问会话的 requestId 上。
+      CREATE TABLE IF NOT EXISTS work_decisions (
+        progress_id TEXT PRIMARY KEY,
+        work_id TEXT NOT NULL,
+        parent_conversation_id TEXT NOT NULL,
+        asker_conversation_id TEXT NOT NULL,
+        closed_reason TEXT NOT NULL DEFAULT '',
+        answer_option_id TEXT NOT NULL DEFAULT '',
+        answer_text TEXT NOT NULL DEFAULT '',
+        answered_at INTEGER,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_work_decisions_work ON work_decisions(work_id);
+
+      -- 进展限频（C1-d）：一个桶 = <目标会话 id>:<工作键>，只记真正写出的 progress / plan_change。
+      CREATE TABLE IF NOT EXISTS work_progress_rate (bucket TEXT PRIMARY KEY, last_at INTEGER NOT NULL);
 
     `);
 
@@ -1082,6 +1100,116 @@ export class BotDb {
     return row ? toScheduledTaskRun(row) : undefined;
   }
 
+  // ------------------------------------------------- work decisions + progress rate (C1-d)
+
+  /** One decision card. The primary key is the `app.work-progress` entry id, without any prefix. */
+  insertWorkDecision(row: {
+    progressId: string;
+    workId: string;
+    parentConversationId: string;
+    askerConversationId: string;
+    createdAt: number;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO work_decisions (
+           progress_id, work_id, parent_conversation_id, asker_conversation_id, created_at
+         ) VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(row.progressId, row.workId, row.parentConversationId, row.askerConversationId, row.createdAt);
+  }
+
+  getWorkDecision(progressId: string): WorkDecision | undefined {
+    const row = this.db.prepare('SELECT * FROM work_decisions WHERE progress_id = ?').get(progressId) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? toWorkDecision(row) : undefined;
+  }
+
+  /**
+   * A newer decision on the same work replaces the unanswered ones: mark them `superseded`.
+   *
+   * An answered row is never touched (the answer is the record). Returns the number of rows closed; the caller
+   * logs a failure instead of failing `report_to_user`.
+   */
+  supersedeWorkDecisions(workId: string, keepProgressId: string): number {
+    const result = this.db
+      .prepare(
+        `UPDATE work_decisions SET closed_reason = 'superseded'
+         WHERE work_id = ? AND progress_id <> ? AND answered_at IS NULL AND closed_reason = ''`,
+      )
+      .run(workId, keepProgressId);
+    return Number(result.changes ?? 0);
+  }
+
+  /**
+   * Record an answer inside one `BEGIN IMMEDIATE`, so 「读已有答案 → 没有就写」 is one step across processes.
+   *
+   * The row keeps its first answer forever: a second, different answer comes back `other` (409) instead of
+   * overwriting. `undefined` = no such card.
+   */
+  answerWorkDecision(
+    progressId: string,
+    answer: { optionId?: string; text?: string; at: number },
+  ): { status: 'inserted' | 'same' | 'other'; answer?: WorkDecisionAnswer } | undefined {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db
+        .prepare('SELECT answer_option_id, answer_text, answered_at FROM work_decisions WHERE progress_id = ?')
+        .get(progressId) as { answer_option_id?: unknown; answer_text?: unknown; answered_at?: unknown } | undefined;
+      if (!row) {
+        this.db.exec('ROLLBACK');
+        return undefined;
+      }
+      if (row.answered_at !== null && row.answered_at !== undefined) {
+        const existing: WorkDecisionAnswer = {
+          ...(String(row.answer_option_id ?? '') ? { optionId: String(row.answer_option_id) } : {}),
+          ...(String(row.answer_text ?? '') ? { text: String(row.answer_text) } : {}),
+          at: Number(row.answered_at),
+        };
+        const same = (existing.optionId ?? '') === (answer.optionId ?? '') && (existing.text ?? '') === (answer.text ?? '');
+        this.db.exec('COMMIT');
+        return { status: same ? 'same' : 'other', answer: existing };
+      }
+      this.db
+        .prepare(
+          `UPDATE work_decisions SET answer_option_id = ?, answer_text = ?, answered_at = ? WHERE progress_id = ?`,
+        )
+        .run(answer.optionId ?? '', answer.text ?? '', answer.at, progressId);
+      this.db.exec('COMMIT');
+      return { status: 'inserted', answer: { ...answer } };
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // The transaction is already gone; the original error is the one worth reporting.
+      }
+      throw error;
+    }
+  }
+
+  /** Roll back a card whose answer could not be delivered (`submit` threw). */
+  deleteWorkDecision(progressId: string): void {
+    this.db.prepare('DELETE FROM work_decisions WHERE progress_id = ?').run(progressId);
+  }
+
+  /** Last time a `progress` / `plan_change` was written for this bucket, or `undefined`. */
+  lastProgressAt(bucket: string): number | undefined {
+    const row = this.db.prepare('SELECT last_at FROM work_progress_rate WHERE bucket = ?').get(bucket) as
+      | { last_at?: unknown }
+      | undefined;
+    return row === undefined ? undefined : Number(row.last_at);
+  }
+
+  markProgressAt(bucket: string, at: number): void {
+    this.db
+      .prepare(
+        `INSERT INTO work_progress_rate (bucket, last_at) VALUES (?, ?)
+         ON CONFLICT(bucket) DO UPDATE SET last_at = excluded.last_at`,
+      )
+      .run(bucket, at);
+  }
+
   /**
    * Retention (D43): keep at most `keepPerSchedule` terminal runs per scheduled task, plus drop orphan runs
    * whose parent schedule was already removed. Live (`running`) runs are never touched.
@@ -1253,6 +1381,24 @@ function toScheduledTask(row: Record<string, unknown>): ScheduledTask {
     createdBy: String(row.created_by) === 'bot' ? 'bot' : 'user',
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
+  };
+}
+
+function toWorkDecision(row: Record<string, unknown>): WorkDecision {
+  const answeredAt = row.answered_at === null || row.answered_at === undefined ? undefined : Number(row.answered_at);
+  const optionId = row.answer_option_id === null || row.answer_option_id === undefined ? '' : String(row.answer_option_id);
+  const text = row.answer_text === null || row.answer_text === undefined ? '' : String(row.answer_text);
+  return {
+    progressId: String(row.progress_id),
+    workId: String(row.work_id),
+    parentConversationId: String(row.parent_conversation_id),
+    askerConversationId: String(row.asker_conversation_id),
+    superseded: String(row.closed_reason ?? '') === 'superseded',
+    answer:
+      answeredAt === undefined
+        ? undefined
+        : { ...(optionId ? { optionId } : {}), ...(text ? { text } : {}), at: answeredAt },
+    createdAt: Number(row.created_at),
   };
 }
 

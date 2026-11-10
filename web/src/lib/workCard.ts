@@ -16,6 +16,8 @@
  */
 import type { BoardTask, ThreadEntry } from '../types';
 import { isDispatchToolEntry } from './dispatchCollapse';
+import type { WorkDecisionView } from './workDecision';
+import { toDecisionView } from './workDecision';
 
 /** 卡片里的一个阶段 —— 一条 entry 折进来的一种形态。 */
 export type WorkStageKind = 'dispatch' | 'card' | 'reply' | 'progress' | 'round';
@@ -48,6 +50,8 @@ export interface WorkCardView {
   latest: string;
   /** 展开态：各阶段按时间线顺序 */
   stages: WorkStage[];
+  /** 这项工作的决定卡（未回答的在卡下就地展开；已回答 / 已关闭的折成一行） */
+  decisions: WorkDecisionView[];
 }
 
 export interface WorkCardLayout {
@@ -84,7 +88,7 @@ export function isSubagentWorkId(taskId: string): boolean {
  * 另外见 `buildWorkCardLayout`：`progress`（`app.note`）只能**挂到已有的卡上**，不能自己建卡。
  */
 export function workStageKind(entry: ThreadEntry): WorkStageKind | undefined {
-  if (!entry.taskId) return undefined;
+  if (!workGroupKey(entry)) return undefined;
   switch (entry.role) {
     case 'tool':
       // 派单工具结果：`assign_task` / `delegate_task`。别的工具（bash / read / spawn_subagent …）
@@ -101,9 +105,23 @@ export function workStageKind(entry: ThreadEntry): WorkStageKind | undefined {
       // `report_to_user` 的进展 / 平台的「已取消」通知。注意：DM 里的 `app.note` 没有 `byTaskId`
       // （写它的是不带任务作用域的 write，实测），所以它正常不会出现在卡里；只有工单会话里那份带 id。
       return 'progress';
+    case 'work-progress':
+      // C1-d / D148：结构化的进展。决定卡不是一行阶段，它挂在卡下（`WorkCardView.decisions`）。
+      return entry.progressKind === 'decision' ? undefined : 'progress';
     default:
       return undefined;
   }
+}
+
+/**
+ * 聚合成哪一项工作：`workId` 优先，否则 `taskId`（交互稿 §1.1）。
+ *
+ * `dm:<会话 id>` 是主会话里的决定卡：不是一项工作，没有工作卡可挂，也不应该拉一张空卡出来。
+ */
+export function workGroupKey(entry: ThreadEntry): string | undefined {
+  const workId = (entry.workId ?? '').trim();
+  if (workId) return workId.startsWith('dm:') ? undefined : workId;
+  return entry.taskId;
 }
 
 /** 阶段名。`direction` 决定派单这一行是「已派出」还是「收到派单」。 */
@@ -209,7 +227,16 @@ function buildCard(taskId: string, items: GroupItem[], taskRow: BoardTask | unde
   const ordered = [...items].sort((a, b) => a.index - b.index);
   const direction = ordered.map((item) => entryDirection(item.entry, item.kind)).find((value) => value !== undefined) ?? 'outbound';
 
-  const stages: WorkStage[] = ordered.map(({ entry, kind }) => {
+  // 决定卡不是阶段：它自己一栏，按时间线顺序（同一工作可以有多张，旧的已回答折成一行）。
+  const decisions: WorkDecisionView[] = [];
+  for (const item of ordered) {
+    const view = toDecisionView(item.entry);
+    if (view) decisions.push(view);
+  }
+
+  const stages: WorkStage[] = ordered
+    .filter((item) => toDecisionView(item.entry) === undefined)
+    .map(({ entry, kind }) => {
     const raw = (entry.text ?? '').trim();
     const { body, head } = splitHeader(raw);
     const text = kind === 'card' ? (entry.summary ?? '').trim() : raw;
@@ -256,7 +283,7 @@ function buildCard(taskId: string, items: GroupItem[], taskRow: BoardTask | unde
       : `${latestStage.label}：${latestStage.summary}`
     : '';
 
-  return { taskId, title, direction, peerBotId, status, latest, stages };
+  return { taskId, title, direction, peerBotId, status, latest, stages, decisions };
 }
 
 /**
@@ -273,12 +300,13 @@ export function buildWorkCardLayout(entries: ThreadEntry[], tasks: BoardTask[] =
   const taskRows = new Map(tasks.map((task) => [task.id, task]));
   const groups = new Map<string, { items: GroupItem[] }>();
   const attach = (entry: ThreadEntry, index: number, kind: WorkStageKind): void => {
-    if (!entry.taskId) return;
-    const existing = groups.get(entry.taskId);
+    const key = workGroupKey(entry);
+    if (!key) return;
+    const existing = groups.get(key);
     if (existing) {
       existing.items.push({ entry, index, kind });
     } else {
-      groups.set(entry.taskId, { items: [{ entry, index, kind }] });
+      groups.set(key, { items: [{ entry, index, kind }] });
     }
   };
 
@@ -288,10 +316,13 @@ export function buildWorkCardLayout(entries: ThreadEntry[], tasks: BoardTask[] =
     if (!kind || kind === 'progress') return;
     attach(entry, index, kind);
   });
-  // 第二轮：进展 / 系统通知挂到已有的卡上（没有卡就保持旧渲染）。
+  // 第二轮：进展 / 决定卡 / 系统通知挂到已有的卡上（没有卡就保持旧渲染）。
   entries.forEach((entry, index) => {
-    if (workStageKind(entry) !== 'progress') return;
-    if (!entry.taskId || !groups.has(entry.taskId)) return;
+    const kind = workStageKind(entry);
+    const decision = toDecisionView(entry) !== undefined;
+    if (kind !== 'progress' && !decision) return;
+    const key = workGroupKey(entry);
+    if (!key || !groups.has(key)) return;
     attach(entry, index, 'progress');
   });
 
@@ -300,8 +331,7 @@ export function buildWorkCardLayout(entries: ThreadEntry[], tasks: BoardTask[] =
   for (const [taskId, group] of groups) {
     // 卡画在这组 entry 里最早的那一条的位置。
     const anchor = Math.min(...group.items.map((item) => item.index));
-    const card = buildCard(taskId, group.items, taskRows.get(taskId));
-    ordered.push({ anchor, card });
+    const card = buildCard(taskId, group.items, taskRows.get(taskId));    ordered.push({ anchor, card });
     layout.byTaskId.set(taskId, card);
     layout.anchors.set(anchor, card);
     for (const item of group.items) {

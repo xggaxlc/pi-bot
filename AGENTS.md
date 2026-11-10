@@ -80,4 +80,5 @@ npm run prompt:snapshot
 | 改技能索引 | 必须同步改 `rootSignature`，否则缓存不失效 |
 | 撞轮次上限却报成「运行未产出结果」 | 别数 `pi.generation` 条数。读 `settled.reason === 'turn_limit'` → `tasks.failure_reason`，文案与「继续」见 D146 + `docs/architecture/pitfalls.md` |
 | 供应商限流 / 配额也显示「运行未产出结果」 | `model_error` 的 `settled.detail` 就是原文。写 `failure_reason='provider_error'`、`error='模型服务出错：<原文>'`，**不给「继续」**（只有 `turn_limit` 能续）。见 D146 决定 10/11 |
+| 子会话里 `report_to_user` 的进展用户看不到 | 别再写 `app.note`：子会话只写**上一级会话**的 display-only `app.work-progress`（`workId` = 工单/分身 id），限频 60 秒、只挡 progress 与 plan_change；决定卡的答案在 `work_decisions`，不在 entry 里。见 D148 与 `docs/architecture/collab.md` 工作卡一节 |
 | team 已删除 | 不得再引入 `TeamConfig` / `teamId`（D22–D24） |

@@ -32,6 +32,7 @@ import { registerTasks } from './routes/tasks.js';
 import { registerTemplates } from './routes/templates.js';
 import { registerThreads } from './routes/threads.js';
 import { registerWorkspaces } from './routes/workspaces.js';
+import { registerWorkDecisions } from './routes/work-decisions.js';
 import { parseAllowedOrigins, writeGuard } from './routes/write-guard.js';
 import { loadCompactionSettings } from './domain/compaction.js';
 import { resolveSettings } from './domain/settings.js';
@@ -181,6 +182,9 @@ registerThreads(app, platform);
 
 // -------------------------------------------------------------------- tasks
 registerTasks(app, platform);
+
+// ---------------------------------------------------------- work decisions
+registerWorkDecisions(app, platform);
 
 // --------------------------------------------------------- scheduled tasks
 registerSchedules(app, platform);

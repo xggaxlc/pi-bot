@@ -138,6 +138,53 @@ export interface BoardTask {
   resumeRound?: number;
 }
 
+/**
+ * `report_to_user` 的进展种类（C1-d / D148）。省略即 `progress`。
+ *
+ * `progress` / `plan_change` 按工作限频（60 秒），`result` / `decision` / `blocked` 永不进窗口。
+ */
+export type WorkProgressKind = 'progress' | 'result' | 'decision' | 'blocked' | 'plan_change';
+
+export const WORK_PROGRESS_KINDS: readonly WorkProgressKind[] = ['progress', 'result', 'decision', 'blocked', 'plan_change'];
+
+/** 决定卡上的一个选项。`id` 由平台补齐（`o1`…`o4`），`recommended` 最多一个。 */
+export interface WorkDecisionOption {
+  id: string;
+  label: string;
+  recommended?: true;
+}
+
+/** 用户对某张决定卡的回答。只有一种形态：选了某一项，或者写了一句（1–200 字）。 */
+export interface WorkDecisionAnswer {
+  optionId?: string;
+  text?: string;
+  at: number;
+}
+
+/**
+ * 决定卡为什么不能再答。
+ *
+ * `superseded` 是行上的持久字段（同一项工作又挂了一张新卡）；其余三种按工作当前状态**现算**，
+ * 所以工作后来变回可答时不用回写数据库。已回答的卡永远不关闭（留痕优先）。
+ */
+export type WorkDecisionClosedReason = 'stopped' | 'failed' | 'timeout' | 'superseded';
+
+/** `work_decisions` 一行：一张决定卡 + 它的答案（未回答时 `answer` 为空）。 */
+export interface WorkDecision {
+  /** 决定卡所在的 entry id（`app.work-progress` 的主键，不带任何前缀）。 */
+  progressId: string;
+  /** 这项工作：工单 id / 分身 id / 定时运行 id / 主会话决定是 `dm:<会话 id>`。 */
+  workId: string;
+  /** 卡片画在哪个会话。 */
+  parentConversationId: string;
+  /** 提问的会话：回答送到这里（`submit` 一条 input）。 */
+  askerConversationId: string;
+  /** 只有 `superseded` 会落库，其余关闭原因现算（见 `WorkDecisionClosedReason`）。 */
+  superseded: boolean;
+  answer?: WorkDecisionAnswer;
+  createdAt: number;
+}
+
 export interface ModelInfo {
   id: string;
   name: string;

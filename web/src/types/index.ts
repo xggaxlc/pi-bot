@@ -84,7 +84,18 @@ export interface ThreadEntry {
    * their own role instead of being re-parsed from text. `divider` + `kind === 'app.compaction'` is the
    * collapsible compaction summary line.
    */
-  role: 'user' | 'assistant' | 'tool' | 'note' | 'system' | 'bot-message' | 'task-card' | 'scheduled-report' | 'divider' | 'bot-file';
+  role:
+    | 'user'
+    | 'assistant'
+    | 'tool'
+    | 'note'
+    | 'system'
+    | 'bot-message'
+    | 'task-card'
+    | 'scheduled-report'
+    | 'divider'
+    | 'bot-file'
+    | 'work-progress';
   text: string;
   toolName?: string;
   /** Wall-clock ms, or `0` when the entry carries no time (old data, harness-written entries). Display only. */
@@ -137,6 +148,24 @@ export interface ThreadEntry {
   workerConversationId?: string;
   error?: string;
   attachments?: ThreadAttachment[];
+  /**
+   * `work-progress` only: 这项工作（工单 id / 分身 `sa…` / 定时运行 id，主会话里的决定是 `dm:<会话 id>`）。
+   * 聚合键：有 `workId` 时优先用它，否则退回 `taskId`（07-web 交互稿 §1.1）。
+   */
+  workId?: string;
+  /**
+   * `work-progress` only: 这条进展是什么。缺省 = 写入方存了一个本版本不认识的 kind，
+   * 当作普通 procgress 行展示，不丢。
+   */
+  progressKind?: 'progress' | 'result' | 'decision' | 'blocked' | 'plan_change';
+  /** `work-progress` + `decision`：2–4 个选项（id 已由平台补齐，最多一个推荐）。 */
+  options?: Array<{ id: string; label: string; recommended?: boolean }>;
+  /** `work-progress` + `decision`：平台另加「其他…」，恒为 true。 */
+  allowCustom?: boolean;
+  /** `work-progress` + `decision`：已回答时的留痕（投影字段，不在 entry 里）。 */
+  answeredWith?: { optionId?: string; text?: string; at: number };
+  /** `work-progress` + `decision`：不能再答的原因。缺省 = 还能答。 */
+  closedReason?: 'stopped' | 'failed' | 'timeout' | 'superseded';
   /**
    * `assistant` only：模型返回的结构化思考（pi-ai `type: 'thinking'` block，按出现顺序拼接）。
    * 与 `text` 分开传输，不与正文混淆；`redacted` 的 block 已被后端跳过，签名也不下发。

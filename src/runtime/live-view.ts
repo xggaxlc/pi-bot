@@ -4,6 +4,13 @@ import { ATTACHMENT_NOTE_MARK } from '../attachments.js';
 import { BOT_FILE_REMOVED_KIND, parseBotFileRemoved } from '../outbound-files.js';
 import { isAttachmentPresent, visibleAttachments } from '../uploads-gc.js';
 import type { DomainStore } from '../domain/store.js';
+import type {
+  WorkDecisionAnswer,
+  WorkDecisionClosedReason,
+  WorkDecisionOption,
+  WorkProgressKind,
+} from '../domain/types.js';
+import { WORK_PROGRESS_KINDS } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import type { ThreadDoc } from './docs.js';
 import { conversationKey } from './ids.js';
@@ -55,7 +62,18 @@ export interface ThreadEntry {
   id: string;
   conversationId: string;
   kind: string;
-  role: 'user' | 'assistant' | 'tool' | 'note' | 'system' | 'bot-message' | 'task-card' | 'scheduled-report' | 'divider' | 'bot-file';
+  role:
+    | 'user'
+    | 'assistant'
+    | 'tool'
+    | 'note'
+    | 'system'
+    | 'bot-message'
+    | 'task-card'
+    | 'scheduled-report'
+    | 'divider'
+    | 'bot-file'
+    | 'work-progress';
   text: string;
   toolName?: string;
   /**
@@ -114,6 +132,27 @@ export interface ThreadEntry {
   workerConversationId?: string;
   error?: string;
   attachments?: ThreadAttachment[];
+  /**
+   * `work-progress` only: the work this entry belongs to — a work order id, a private subagent id, a scheduled run
+   * id, or `dm:<conversationId>` for a decision asked in the bot's main chat (D148).
+   */
+  workId?: string;
+  /**
+   * `work-progress` only: what kind of report this is. Empty when the writer stored a kind this build does not know
+   * — the entry is still projected (never dropped), it just draws as a plain progress line.
+   */
+  progressKind?: WorkProgressKind;
+  /** `work-progress` + `progressKind: 'decision'`: the 2–4 buttons the platform accepted (ids filled in). */
+  options?: WorkDecisionOption[];
+  /** `work-progress` + `progressKind: 'decision'`: always true — the platform adds「其他…」itself (D148). */
+  allowCustom?: boolean;
+  /**
+   * `work-progress` + `progressKind: 'decision'`: the answer, looked up from `work_decisions` at projection time.
+   * It is **not** in the entry: an entry cannot be edited, so the card's own state lives in its own row (D148).
+   */
+  answeredWith?: WorkDecisionAnswer;
+  /** `work-progress` + `progressKind: 'decision'`: why the card can no longer be answered (absent = answerable). */
+  closedReason?: WorkDecisionClosedReason;
   /**
    * `assistant` only: the model's structured reasoning, taken from the response's `type: 'thinking'` blocks
    * (pi-ai `ThinkingContent`) in the order the model produced them. Never mixed into `text`, never indexed
@@ -267,6 +306,13 @@ export interface LiveViewDeps {
   memoryDb: {
     indexChunk(chunk: { conversationId: string; entryId: string; botId: string; kind: string; ts: number; text: string }): void;
   };
+  /**
+   * A decision card's own state (`work_decisions` + the work's current status), by entry id (D148).
+   *
+   * Passed in rather than read here: the view must not scan tables, and the closed reason is a mix of a stored
+   * column and the live status of the work (see `Platform.decisionOf`).
+   */
+  decisionOf(progressId: string): { answeredWith?: WorkDecisionAnswer; closedReason?: WorkDecisionClosedReason } | undefined;
 }
 
 /**
@@ -545,6 +591,49 @@ export function createLiveView(deps: LiveViewDeps) {
     if (record.kind === 'app.note') {
       const data = (record.data ?? {}) as { text?: string };
       return { ...base, role: 'note', text: data.text ?? '' };
+    }
+    if (record.kind === 'app.work-progress') {
+      // `report_to_user` (C1-d / D148): a display-only progress entry, written into the conversation the user is
+      // meant to read (their dm, or the delegator's chat for work done elsewhere). It has no `model`, so it must be
+      // read here — before the "no model → nothing to render" bail-out further down.
+      const data = (record.data ?? {}) as {
+        workId?: unknown;
+        kind?: unknown;
+        text?: unknown;
+        options?: unknown;
+        allowCustom?: unknown;
+      };
+      const progressKind = WORK_PROGRESS_KINDS.includes(data.kind as WorkProgressKind)
+        ? (data.kind as WorkProgressKind)
+        : undefined;
+      const options = Array.isArray(data.options)
+        ? (data.options as Array<{ id?: unknown; label?: unknown; recommended?: unknown }>)
+            .filter((option) => option && typeof option.id === 'string' && typeof option.label === 'string')
+            .map((option) => ({
+              id: String(option.id),
+              label: String(option.label),
+              ...(option.recommended === true ? { recommended: true as const } : {}),
+            }))
+        : undefined;
+      // The card's answer / closed state is a projection: the entry itself can never change.
+      const decision = progressKind === 'decision' ? deps.decisionOf(id) : undefined;
+      return {
+        ...base,
+        role: 'work-progress',
+        text: typeof data.text === 'string' ? data.text : '',
+        workId: typeof data.workId === 'string' && data.workId ? data.workId : undefined,
+        progressKind,
+        options,
+        allowCustom: data.allowCustom === true ? true : undefined,
+        answeredWith: decision?.answeredWith,
+        closedReason: decision?.closedReason,
+      };
+    }
+    if (record.kind === 'app.work-answer') {
+      // The user's answer to a decision card is delivered as an input into the *asking* conversation, with this
+      // entry so the transcript records it. It is not a bubble in the parent timeline (D140 / D148): the card
+      // itself turns into「你选择了…」, and the answer text is already in the model's context.
+      return undefined;
     }
     // Structured hand-offs: the model reads the `pi.user` message of the same entry, the UI reads
     // these fields instead of guessing the peer from the text (see toThreadEntry in web).

@@ -13,6 +13,7 @@ import { ChevronDown, ChevronRight, Bot } from 'lucide-react';
 import type { BoardTask, BotConfig } from '../types';
 import { BotAvatarIcon } from './BotAvatarIcon';
 import { MessageRenderer } from './MessageRenderer';
+import { DecisionCard } from './DecisionCard';
 import { StatusBadge } from '../ui/StatusBadge';
 import type { WorkCardView } from '../lib/workCard';
 
@@ -42,6 +43,13 @@ export interface WorkCardProps {
   /** 开发者视图：显示 `#taskId`。用户视图不出现内部 id（07-web §5）。 */
   showId?: boolean;
   showThinking?: boolean;
+  /**
+   * 回答这张卡下面的决定卡（C1-d / D148）。`workId` 由调用方绑定（就是 `card.taskId`）。
+   * 幂等在两层：组件里的 `shouldSubmitDecision` 不发重复请求，后端一行 `BEGIN IMMEDIATE` 只答一次。
+   */
+  onAnswerDecision?: (progressId: string, answer: { optionId?: string; text?: string }) => void;
+  /** 正在送出的决定卡（`progressId → true`）：按钮置灰。 */
+  decisionPending?: Record<string, boolean>;
 }
 
 /** 时钟：卡片里的阶段时间只到分钟（同 ChatMessageList 的格式，等 `copy/time.ts` 统一）。 */
@@ -65,6 +73,8 @@ export const WorkCard: React.FC<WorkCardProps> = ({
   continueError,
   showId = false,
   showThinking,
+  onAnswerDecision,
+  decisionPending,
 }) => {
   const subagent = card.direction === 'subagent';
   const lead = card.direction === 'inbound' ? '来自' : '交给';
@@ -76,7 +86,8 @@ export const WorkCard: React.FC<WorkCardProps> = ({
     !subagent && card.status === 'failed' && (task?.failureReason ?? '') !== '' ? (task?.error ?? '').trim() : '';
 
   return (
-    <div className="my-2 pl-10 flex justify-start max-w-full min-w-0" data-work-card="">
+    <>
+      <div className="my-2 pl-10 flex justify-start max-w-full min-w-0" data-work-card="">
       <div className="border border-zinc-200 bg-white shadow-2xs overflow-hidden max-w-xl max-w-full min-w-0 rounded-2xl w-full">
         <div className="p-3">
           <div className="flex items-center justify-between gap-2 mb-1.5">
@@ -185,5 +196,19 @@ export const WorkCard: React.FC<WorkCardProps> = ({
         )}
       </div>
     </div>
+      {/*
+        决定卡挂在工作卡下面，**不进折叠**（交互稿 §3）：未回答的必须一直看得见，回答之后自己变成一行留痕。
+        这里放在卡片容器外，所以它不会被「收起」藏掉。
+      */}
+      {card.decisions?.map((decision) => (
+        <DecisionCard
+          key={decision.progressId}
+          decision={decision}
+          onAnswer={onAnswerDecision}
+          pending={decisionPending?.[decision.progressId] ?? false}
+          showId={showId}
+        />
+      ))}
+    </>
   );
 };

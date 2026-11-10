@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ApprovalRequest,
   BoardTask,
@@ -12,9 +12,11 @@ import { BotAvatarIcon } from './BotAvatarIcon';
 import { BotHandoffBanner } from './BotHandoffBanner';
 import { ToolExecutionCard } from './ToolExecutionCard';
 import { WorkCard } from './WorkCard';
+import { DecisionCard } from './DecisionCard';
 import { StatusBadge } from '../ui/StatusBadge';
 import { buildWorkCardLayout } from '../lib/workCard';
 import type { WorkCardView } from '../lib/workCard';
+import { toDecisionView } from '../lib/workDecision';
 import { api } from '../lib/api';
 import { SafetyApprovalCard } from './SafetyApprovalCard';
 import { MessageRenderer } from './MessageRenderer';
@@ -102,6 +104,17 @@ const KNOWN_TASK_STATUSES: BoardTask['status'][] = [
   'cancelled',
   'timeout',
 ];
+
+/**
+ * `work-progress` 的种类前缀（C1-d / D148）。没折进工作卡的进展用这一行展示，不弃数据。
+ */
+const PROGRESS_LABEL: Record<string, string> = {
+  progress: '进展',
+  result: '结论',
+  blocked: '卡住了',
+  plan_change: '换了做法',
+  decision: '需要你决定',
+};
 
 /**
  * 剥离用户消息中的系统提示词前缀、附件引导词以及历史遗留追加的「图片：xxx」行
@@ -212,6 +225,34 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
    */
   const [continuingWork, setContinuingWork] = useState<Record<string, boolean>>({});
   const [continueError, setContinueError] = useState<Record<string, string>>({});
+  /**
+   * 正在送出的决定卡（`progressId → true`）。
+   *
+   * 幂等不靠这里：后端 `answerWorkDecision` 用一行 `BEGIN IMMEDIATE` 占位，同一答案重放是 200。这里只是
+   * 不把同一个请求发两遍。真正的重入闸是 ref：同一个 tick 内的两次点击都拿得到最新集合，state 会漏。
+   */
+  const [answeringDecisions, setAnsweringDecisions] = useState<Record<string, boolean>>({});
+  const answeringDecisionsRef = useRef<Set<string>>(new Set());
+  const answerDecision = async (workId: string, progressId: string, answer: { optionId?: string; text?: string }) => {
+    if (answeringDecisionsRef.current.has(progressId)) return;
+    answeringDecisionsRef.current.add(progressId);
+    setAnsweringDecisions((prev) => ({ ...prev, [progressId]: true }));
+    try {
+      await api(`/api/work/${encodeURIComponent(workId)}/decisions/${encodeURIComponent(progressId)}`, {
+        method: 'POST',
+        body: answer,
+      });
+    } catch {
+      // 409「已经回答过 / 已关闭」也是状态：卡片随后由 SSE 刷新成留痕 / 关闭态。
+    } finally {
+      answeringDecisionsRef.current.delete(progressId);
+      setAnsweringDecisions((prev) => {
+        const next = { ...prev };
+        delete next[progressId];
+        return next;
+      });
+    }
+  };
   const continueWork = async (taskId: string) => {
     if (continuingWork[taskId]) return;
     setContinuingWork((prev) => ({ ...prev, [taskId]: true }));
@@ -438,10 +479,36 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
               continueError={continueError[workCard.taskId]}
               showId={showTools}
               showThinking={showThinking}
+              onAnswerDecision={(progressId, answer) => void answerDecision(workCard.taskId, progressId, answer)}
+              decisionPending={answeringDecisions}
             />
           );
         }
         if (workCards.hidden.has(index)) return null;
+
+        if (entry.role === 'work-progress') {
+          // 没折进卡里的进展 / 决定卡（主会话里的 `dm:<id>` 决定就是这样，没有工作卡可挂）。
+          const decision = toDecisionView(entry);
+          if (decision) {
+            return (
+              <DecisionCard
+                key={`decision-${entry.id}`}
+                decision={decision}
+                onAnswer={(progressId, answer) => void answerDecision(entry.workId ?? `dm:${entry.conversationId}`, progressId, answer)}
+                pending={answeringDecisions[decision.progressId] ?? false}
+                showId={showTools}
+              />
+            );
+          }
+          return (
+            <div key={entry.id || String(index)} className="my-1.5 pl-10 flex justify-start max-w-full min-w-0" data-work-progress="">
+              <p className="text-[11.5px] text-zinc-500 whitespace-pre-wrap break-words max-w-xl">
+                <span className="text-zinc-400 mr-1">{PROGRESS_LABEL[entry.progressKind ?? 'progress'] ?? '进展'}</span>
+                {entry.text}
+              </p>
+            </div>
+          );
+        }
 
         const isTool = entry.role === 'tool';
         const isNote = entry.role === 'note';

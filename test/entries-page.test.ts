@@ -170,14 +170,14 @@ test('ts comes from the writer (`data.at`), seq is the durable ordering key', as
   const seqs = seeded.entries.map((entry) => entry.seq);
   assert.deepEqual(seqs, [...seqs].sort((a, b) => a - b), 'seq is strictly increasing');
 
-  // A real write through the platform: `reportToUser` appends an `app.note` with `at`.
+  // A real write through the platform: `reportToUser` appends an `app.work-progress` with `at` (C1-d / D148).
   const before = Date.now();
   await platform.reportToUser({ fromBotId: named.id, conversationId, text: '带时间戳的写入' });
   const after = Date.now();
 
   const latest = await page('limit=1');
   assert.equal(latest.entries.length, 1);
-  assert.equal(latest.entries[0].role, 'note');
+  assert.equal(latest.entries[0].role, 'work-progress');
   assert.equal(latest.entries[0].ts >= before && latest.entries[0].ts <= after, true, 'ts is the write time');
   assert.equal(latest.entries[0].seq > Math.max(...seqs), true, 'the new entry sorts after everything recorded before it');
 });

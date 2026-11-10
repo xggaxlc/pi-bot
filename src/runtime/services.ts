@@ -1,5 +1,6 @@
 import type { Conversation, ConversationId, TaskId, Tx } from '@earendil-works/pi-durable';
-import type { BotConfig, TaskStatus, BoardTask, ThreadKind, ScheduledTask, ScheduledTaskRun, ModelInfo, ModelRef } from '../domain/types.js';
+import type { BotConfig, TaskStatus, BoardTask, ThreadKind, ScheduledTask, ScheduledTaskRun, ModelInfo, ModelRef, WorkDecisionOption, WorkProgressKind } from '../domain/types.js';
+import type { ReportToUserResult } from './platform.js';
 import type { CreateScheduledTaskInput, UpdateScheduledTaskPatch } from './scheduler.js';
 import type { MemoryScope, MemoryStore, MemoryView } from '../memory/store.js';
 import type { MemoryConfig } from '../memory/config.js';
@@ -151,7 +152,20 @@ export interface PluginServices {
     text: string;
     mode: 'steer' | 'followUp';
   }): Promise<{ ok: boolean; message: string }>;
-  reportToUser(input: { fromBotId: string; conversationId: string; text: string }): Promise<void>;
+  /**
+   * `report_to_user` (C1-d / D148): one display-only `app.work-progress` entry, written where the user can see it.
+   * The platform decides the conversation, applies the progress rate limit, and keeps the decision card's row.
+   */
+  reportToUser(
+    input: {
+      fromBotId: string;
+      conversationId: string;
+      text: string;
+      kind?: WorkProgressKind;
+      options?: Array<{ id?: string; label: string; recommended?: boolean }>;
+    },
+    options?: { now?: number },
+  ): Promise<ReportToUserResult>;
   /**
    * Deliver one file into a conversation (`send_file`): display-only entry, bytes on disk, nothing in the model
    * context. Failures happen before the entry is written and come back as a code + a Chinese reason.
