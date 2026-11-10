@@ -37,7 +37,7 @@ vite 提示 “Some chunks are larger than 500 kB after minification”。代码
 | B：A + `React.lazy` 加载 Settings / EditBot / CreateBot / CloneBot / 工作详情 / 话题历史 / 定时表单 / 运行记录 / 记忆弹窗 | 752.65 kB | 232.81 kB | 189 KiB | SettingsModal 154 kB（gzip 38 kB），其余 2–27 kB |
 | C：B + `MessageRenderer`（Markdown + 高亮）懒加载 | **495.46 kB** | **148.72 kB** | **121 KiB** | MessageRenderer 256.62 kB（gzip 83.42 kB） |
 
-**W-b 落地后的实测（`perf/web-code-split`，D143；口径换成 `web/scripts/budget.mjs` 的 gzip level 9 现算，另标 br）**：
+**W-b 落地后的实测（`perf/web-code-split`，D145；口径换成 `web/scripts/budget.mjs` 的 gzip level 9 现算，另标 br）**：
 
 | 产物 | 原始 | gzip | brotli |
 |---|---|---|---|
