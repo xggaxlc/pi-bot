@@ -1,0 +1,225 @@
+/**
+ * `work_items` 行映射（C1-f 前半）。
+ *
+ * 规格：`docs/refactor/01-spec-workitems-migration.md` §2 / 步骤 5，路线 B 见
+ * `docs/refactor/c1f-duplicate-conversations.md`。这里只有把 `tasks` 源行摊成 `work_items` 行的纯逻辑：
+ * **不打开数据库、不读环境变量、不看时钟**。时间列一律抄源行，缺就报错——没有 `Date.now()` 兜底，
+ * 因为 dry-run 与 apply 必须给同一个结果。
+ *
+ * 分工：本模块给 `scripts/migrate-work-items.ts`（下一单）用。`validateInputs` 是唯一不抛的入口，
+ * 供 CLI 按规格非 0 退出；`mapTaskToWorkItem` / `resolveParent` 遇到坏数据抛 `WorkItemMapError`。
+ */
+
+/** `work_items.kind`（`CHECK` 三值）。 */
+export type WorkItemKind = 'assignment' | 'subagent' | 'routine_run';
+
+/** `work_items.status`，与 `tasks.status` 同词（`CHECK` 六值）。 */
+export type WorkItemStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'timeout';
+
+export const WORK_ITEM_STATUSES: readonly WorkItemStatus[] = [
+  'queued',
+  'running',
+  'completed',
+  'failed',
+  'cancelled',
+  'timeout',
+] as const;
+
+export type WorkItemPriority = 'low' | 'normal' | 'high';
+
+/**
+ * `work_items` 的一行，列名与 §1 的 DDL 逐字一致。
+ *
+ * 会话 / 任务 id 列在 DDL 里是 `TEXT`；源表（`tasks`）里会话 id 是整数，所以映射时 `String()`。
+ * `parent_work_id` 由 {@link resolveParent} 在全部行映射完之后填。
+ */
+export interface WorkItem {
+  id: string;
+  kind: WorkItemKind;
+  owner_bot_id: string;
+  executor_bot_id: string;
+  parent_work_id: string | null;
+  origin_conversation_id: string | null;
+  executor_dm_id: string | null;
+  session_conversation_id: string | null;
+  runtime_task_id: string | null;
+  status: WorkItemStatus;
+  continue_of: string | null;
+  round: number | null;
+  title: string;
+  spec: string;
+  progress: string;
+  result: string;
+  error: string;
+  turns: number | null;
+  cost: number | null;
+  priority: WorkItemPriority | null;
+  pending_change_id: string | null;
+  schedule_id: string | null;
+  started_at: number | null;
+  deadline_at: number | null;
+  delivered_at: number | null;
+  created_at: number;
+  updated_at: number;
+  completed_at: number | null;
+  meta: string;
+}
+
+/** `tasks` 里映射要用的列。列在、值为 NULL 与「列不在」都是 `null`/`undefined`，按规格同样处理。 */
+export interface TaskSourceRow {
+  id: string;
+  from_bot_id: string;
+  to_bot_id: string;
+  /** 执行者 DM。`session_conversation_id` 的等式检查用它，见路线 B。 */
+  conversation_id: number | null;
+  from_conversation_id?: number | null;
+  task_conversation_id?: number | null;
+  runtime_task_id?: string | null;
+  status: string;
+  title?: string | null;
+  spec?: string | null;
+  progress?: string | null;
+  result?: string | null;
+  error?: string | null;
+  turns?: number | null;
+  cost?: number | null;
+  priority?: string | null;
+  pending_change_id?: string | null;
+  created_at?: number | null;
+  updated_at?: number | null;
+  completed_at?: number | null;
+  continue_of?: string | null;
+  round?: number | null;
+  /** 只用于步骤 5 对账与 `depth>1` 父链判断，不落列。缺省当 1。 */
+  depth?: number | null;
+}
+
+/** 映射需要的上下文。每个字段都由调用方查好，纯函数不自己查库。 */
+export interface MapContext {
+  /** 该执行者的 DM 会话 id；执行会话等于它时写 NULL。每行自己的 `conversation_id` 也是同一个判断。 */
+  botDmConversationId?: number | null;
+  /** 映射之后仍然重复的执行会话（`duplicateConversations()` 算出）。命中写 NULL。 */
+  duplicateConversationIds?: ReadonlySet<number>;
+  /** 已知的源行 id；给了就检查 `continue_of` 不悬空，不给跳过。 */
+  knownTaskIds?: ReadonlySet<string>;
+}
+
+/** 父链解析结果。`reason` 是给步骤 5 报告用的，调用方按它决定「报告」还是「中止」。 */
+export type ParentReason = 'no-origin' | 'unique' | 'ambiguous' | 'missing' | 'broken-chain' | 'cycle';
+
+export interface ParentResolution {
+  parentWorkItemId: string | null;
+  reason: ParentReason;
+  candidateCount: number;
+}
+
+/** 父链解析用的行视图：任何 kind 都能进索引，只要这两个会话列。 */
+export interface WorkItemRef {
+  id: string;
+  session_conversation_id: string | null;
+  origin_conversation_id?: string | null;
+}
+
+export interface ParentContext {
+  /** 全部已映射行（含子任务自己也没关系，自环会被排除）。 */
+  workItems: readonly WorkItemRef[];
+}
+
+export type ValidationErrorCode =
+  | 'missing-data-dir'
+  | 'missing-bot-db'
+  | 'missing-runtime-db'
+  | 'bot-db-unreadable'
+  | 'runtime-db-unreadable'
+  | 'row-missing-field'
+  | 'row-invalid-status'
+  | 'row-invalid-priority'
+  | 'row-invalid-timestamp'
+  | 'row-dangling-continue-of';
+
+export interface ValidationError {
+  code: ValidationErrorCode;
+  /** 出问题的列名；输入级错误没有列。 */
+  field?: string;
+  /** 行级错误带上源行 id。 */
+  rowId?: string;
+  message: string;
+}
+
+export type ValidationResult = { ok: true; errors: [] } | { ok: false; errors: ValidationError[] };
+
+/** 迁移输入。路径只做非空检查——本模块不打库，打开失败由调用方把消息放进 `*DbError`。 */
+export interface MigrationInputs {
+  dataDir?: string | null;
+  botDbPath?: string | null;
+  runtimeDbPath?: string | null;
+  /** `openDb(botDbPath)` 失败时的消息；成功留空。 */
+  botDbError?: string | null;
+  /** 只读打开 `runtime.db` 失败时的消息；成功留空。 */
+  runtimeDbError?: string | null;
+  /** 要预检的源行；不给就只查路径。 */
+  taskRows?: readonly TaskSourceRow[] | null;
+  /** 透传进 {@link MapContext.knownTaskIds}，用于 `continue_of` 悬空检查。 */
+  knownTaskIds?: ReadonlySet<string>;
+}
+
+/** 坏数据。`field` / `rowId` 让 CLI 能直接指出哪一行哪一列，不用再翻库。 */
+export class WorkItemMapError extends Error {
+  readonly field: string | undefined;
+  readonly rowId: string | undefined;
+
+  constructor(message: string, details: { field?: string; rowId?: string } = {}) {
+    super(message);
+    this.name = 'WorkItemMapError';
+    this.field = details.field;
+    this.rowId = details.rowId;
+  }
+}
+
+/**
+ * 把一条 `tasks` 行摊成 `work_items` 行（`kind='assignment'`）。
+ *
+ * 映射里**不看现在几点**：`created_at` / `updated_at` 抄源行，源行没有就抛。
+ * 父链留空，等全部行映射完再 {@link resolveParent}。
+ */
+export function mapTaskToWorkItem(_taskRow: TaskSourceRow, _ctx: MapContext = {}): WorkItem {
+  throw new Error('not implemented: mapTaskToWorkItem');
+}
+
+/**
+ * 源行里「映射后仍然重复」的执行会话 id。
+ *
+ * 先按 {@link mapTaskToWorkItem} 同一条等式把 DM 回填行排除，再数重复：只对 `HAVING COUNT(*)>1` 的组
+ * 置空会漏掉「唯一但等于 DM」的行（c1f-duplicate-conversations §3）。
+ */
+export function duplicateConversations(
+  _taskRows: readonly TaskSourceRow[],
+  _ctx: MapContext = {},
+): Set<number> {
+  throw new Error('not implemented: duplicateConversations');
+}
+
+/**
+ * 父链：来源会话对上唯一一行才挂上，对上多行或对不上都不猜。
+ *
+ * - 0 候选：`depth<=1` → `missing`；`depth>1` → `broken-chain`（按 §8.2 只报告，不中止）
+ * - 多候选：`ambiguous`（规格步骤 5 #4：中止）
+ * - 候选的唯一父链绕回本行：`cycle`（规格步骤 5 #4：中止）
+ * - 不按时间窗口认回父，不挑「最新的一条」。
+ */
+export function resolveParent(
+  _taskRow: Pick<TaskSourceRow, 'id' | 'from_conversation_id' | 'depth'>,
+  _ctx: ParentContext,
+): ParentResolution {
+  throw new Error('not implemented: resolveParent');
+}
+
+/**
+ * 输入预检。**不抛**：所有问题收进 `errors[]`，CLI 按它非 0 退出。
+ *
+ * 覆盖：路径缺失、库打不开（调用方传入的消息）、源行缺必需字段 / 状态不在六值里 / 优先级非法 /
+ * 时间戳缺失、`continue_of` 悬空。
+ */
+export function validateInputs(_inputs: MigrationInputs): ValidationResult {
+  throw new Error('not implemented: validateInputs');
+}
