@@ -2544,3 +2544,21 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：`setsid` / `nohup &` 主动脱组的进程任何基于进程组的方案都杀不到，这是 ulimit 兜底（R-g）的事，本 PR 不做；仓库里没有 `powershell` 工具，不为对齐文档新造。
 - **接受的风险（必须写进发版说明）**：**默认值生效后，超过 10 分钟的命令会被杀**。编译、数据处理、`npm ci` 类长任务要在调用里显式传 `timeout`。这是有意的取舍：一条能单方面拖死整机的路径，比偶发误杀更贵。
 - **回滚**：revert 本 PR（`settings.ts` 一条 spec、`plugins/tool-timeout.ts`、`shell.ts`、`remote-tools.ts` 一段、`services.ts`/`platform.ts` 各一行）。无数据迁移；已写入 `settings.yaml`/`bot.yaml` 的 `tools.bashTimeoutSec` 回滚后被当作未知 key 忽略（`writeGlobalSettings` 本来就跳过未注册 key）。
+### D137. 看板热路径查询下推 SQL + 索引（C1-a），索引统一命名 `idx_<table>_<cols>`
+
+- **日期**：2026-11-10
+- **状态**：已落地（`docs/refactor/01-bot-session-collab.md` §4 的 C1-a）。
+- **背景**：`BotDb.listTasks` / `listSubagents` 原本是「`SELECT *` 全表 + JS filter + slice」，而它们是协作热路径的底座：`dispatchDepth`（每次派活）、`queuedHandoffs`（每次停止）、`parentWorkOrderIsTerminal`（每次分身回报）、`whoIs` 兜底、以及启动时算「存活会话集合」（`listTasks({ limit: 100_000 })`）。§2 的 S1 记的就是这条：板子一大，每次派活和停止都要把整张 `tasks` 读一遍。
+- **决定**：
+  1. `listTasks(filter: TaskQuery)` / `listSubagents(filter: SubagentQuery)` 的每个条件（`botId` / `fromBotId` / `status` / `fromConversationId` / `executionConversationId` / `taskConversationId` / `subagentConversationId` / `parentConversationId` / `since` / `until` / `limit`）都下推成 `WHERE … ORDER BY created_at DESC LIMIT n`。值只走绑定参数；`LIMIT` 是校验过的非负整数（`?` 留给值，不留给页大小）。
+  2. 五个热路径改成定向查询：`dispatchDepth` / `queuedHandoffs` 按 `executionConversationId`（表达式 `COALESCE(NULLIF(task_conversation_id,''), conversation_id)`，即 `executionConversationId()` 的 SQL 版），`parentWorkOrderIsTerminal` 按 `taskConversationId`，`whoIs` 兜底改成三条「按会话查一行」，`cancelOwnedWork` 按 `fromConversationId`。
+  3. 索引统一在 `BotDb.createHotPathIndexes()` 里 `CREATE INDEX IF NOT EXISTS`（幂等，每次启动跑），命名 `idx_<table>_<columns>`；每条都对应一条真实热查询，没有预设型索引：`idx_tasks_execution_conversation`、`idx_tasks_to_bot_status`、`idx_tasks_task_conversation`、`idx_tasks_conversation`、`idx_tasks_from_conversation`、`idx_tasks_created_at`、`idx_subagent_runs_bot_status`、`idx_subagent_runs_subagent_conversation`、`idx_scheduled_task_runs_worker_conversation`。
+  4. **纪律**：数据库查询不再「全表读回 JS 过滤」；新的查询形状和它的索引在同一个改动里加，索引名按上面的约定（§3.3 对账本的要求，现在先落到 `bot.db` 已有的两张表上）。
+- **不改的**：表结构、列、业务逻辑、返回排序（仍 `created_at DESC`）。不传新参数的调用方行为完全一致，含默认 200 行。
+- **两处刻意的语义边界**（都是旧行为的严格超集，不是新分支）：
+  - `whoIs` 的三层兜底从「最近 N 行里 `find`」变成「按会话查最新一行」：一个会话只属于一行，所以旧窗口里命中时答案相同；旧代码在超出窗口（>100 条任务 / >500 个分身 / >100 次 cron 运行）后会解析不到 bot 并抛错，现在能解析。
+  - 启动的「存活会话集合」仍是**全部**看板行 —— 缩到未终态会把已完成任务的会话从线程索引里摘掉（`hideLegacyTaskThreads`），那是可见变化。改的是读法：只取 `conversation_id` / `task_conversation_id` / `subagent_conversation_id` / `worker_conversation_id` 四列，不再 `SELECT *` 再给每行造一个 `BoardTask` / `SubagentRun`；顺带修掉旧代码 `limit: 100_000` 的截断（超 10 万行时那个集合会漏，漏了就会误摘线程）。
+- **老索引不改名**：`tasks_status`、`tasks_to_bot`、`subagent_runs_parent`、`scheduled_task_runs_*` 保持原名 —— 改名只换来命名一致，却要在新版本首启时重建生产库的全部索引。`tasks_to_bot` 现在是 `idx_tasks_to_bot_status` 的前缀（冗余），留给下次动 schema 的人一起删。
+- **验证**：新增 `test/hot-path-queries.test.ts`（6 例）：新旧两条路径对同一份数据（240 `tasks` / 120 `subagent_runs`）逐个过滤器比对；`EXPLAIN QUERY PLAN` 断言 8 条热查询走索引且没有 `SCAN tasks`；`limit` / 时间范围 / 空 `status` 数组 / 默认 200 行；索引迁移幂等（同一个库连开两次）。全量 `npm test` 644 pass / 0 fail。
+- **性能收益【待测】**：本地数据目录是空的，没有真实规模的库，不给数字。测法：造 1 万 / 10 万行 `tasks`，量 `assign_task` 前置检查（`dispatchDepth` + `countRunning`）与停止（`queuedHandoffs`）的耗时，对照本改动前后（§6 已列 `scripts/bench-board.ts`）。
+- **回滚**：revert 代码即可；新增的索引留在库里无害（旧代码不会用，写放大是常数级）。

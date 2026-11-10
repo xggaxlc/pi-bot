@@ -8,7 +8,6 @@ import type { BotDb } from '../db.js';
 import { resolveSettings } from '../domain/settings.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BoardTask, BotConfig, TaskStatus } from '../domain/types.js';
-import { executionConversationId } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import type { AssignmentInput } from './assignment.js';
 import { foldChange, type FoldedChange } from './change-fold.js';
@@ -87,7 +86,8 @@ export class WorkService {
    * 1 + the depth of the task driving `fromConversationId` — the number a child hand-off gets.
    *
    * Resolution order (D36): the registered driver task → the newest non-terminal board task whose work-order
-   * session is this conversation → 0, i.e. depth 1 for a user-driven conversation.
+   * session is this conversation → 0, i.e. depth 1 for a user-driven conversation. The lookup is one indexed row
+   * (D136): it runs on every dispatch, and it used to read a 500-row page and filter it in JS.
    */
   dispatchDepth(fromConversationId: string): number {
     const registered = this.taskDriver.get(fromConversationId);
@@ -95,10 +95,11 @@ export class WorkService {
     const live = registeredTask && !TERMINAL_TASK_STATUSES.includes(registeredTask.status) ? registeredTask : undefined;
     const driver =
       live ??
-      this.deps.db
-        .listTasks({ status: ['queued', 'running'], limit: 500 })
-        .filter((task) => executionConversationId(task) === fromConversationId)
-        .sort((a, b) => b.createdAt - a.createdAt)[0];
+      this.deps.db.listTasks({
+        status: ['queued', 'running'],
+        executionConversationId: fromConversationId,
+        limit: 1,
+      })[0];
     return (driver?.depth ?? 0) + 1;
   }
 
@@ -458,10 +459,13 @@ export class WorkService {
     const session = task.taskConversationId;
     if (!session || session === task.conversationId) return;
     const why = reason.trim() || '父工单已取消';
-    const children = this.deps.db
-      .listTasks({ status: ['queued', 'running'], limit: 500 })
-      .filter((row) => row.fromConversationId === session && row.id !== task.id);
+    const children = this.deps.db.listTasks({
+      status: ['queued', 'running'],
+      fromConversationId: session,
+      limit: 500,
+    });
     for (const child of children) {
+      if (child.id === task.id) continue;
       try {
         await this.cancelTask({ taskId: child.id, reason: why, fromBotId: child.fromBotId }, seen);
       } catch (error) {
