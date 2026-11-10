@@ -100,6 +100,19 @@ export const subagentSpecRequestId = (runId: string): string => `${SUBAGENT_SPEC
 export const subagentReportRequestId = (runId: string): string => `${SUBAGENT_REPORT_PREFIX}${runId}`;
 
 /**
+ * Prefix of an interjection into a live subagent session (D149). The suffix is an opaque token, never reused: the
+ * base returns the submission it already has for a known request id, so reusing one would hand back a dead record
+ * instead of admitting the text (D42).
+ *
+ * Deliberately **not** in `isHandoffRequest()`: an interjection is not a spec hand-off, so an interrupt must not put
+ * it back.
+ */
+export const SUBAGENT_STEER_PREFIX = 'subagent-steer:';
+/** `subagent-steer:<runId>:<token>` — one interjection into a live subagent session. */
+export const subagentSteerRequestId = (runId: string, token: string): string =>
+  `${SUBAGENT_STEER_PREFIX}${runId}:${token}`;
+
+/**
  * A task hand-off is the only queued input an interrupt must **not** put back: the work itself is closed by
  * `WorkService.markInterrupted`, so replaying it would run the target bot with nobody collecting the result.
  *

@@ -230,6 +230,13 @@ export interface SubagentRun {
   /** The subagent's own session. Empty until `open` creates it. */
   subagentConversationId: string | null;
   runtimeTaskId: string | null;
+  /**
+   * The run this row continues (D149): `continueId` of the round before it, `null` for a first round. Rows are
+   * chained, never forked, so the tip is the only one `spawn_subagent` accepts.
+   */
+  continueOf: string | null;
+  /** 1 for a first round, then the previous round + 1. A continuation never reuses a number. */
+  round: number;
   title: string;
   spec: string;
   status: TaskStatus;

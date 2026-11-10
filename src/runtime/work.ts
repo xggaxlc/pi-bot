@@ -16,11 +16,16 @@ import type { EventBus } from './events.js';
 import { conversationIdOf } from './ids.js';
 import type { createSubagentTask, SubagentInput } from './subagent.js';
 import type { ThreadService } from './threads.js';
-import { assignRequestId, changeRequestId, reportRequestId, taskContinueRequestId } from './work-ids.js';
+import { assignRequestId, changeRequestId, reportRequestId, subagentSteerRequestId, taskContinueRequestId } from './work-ids.js';
+import { parentWorkOrderIsTerminal } from './parent-terminal.js';
 import { TURN_LIMIT_REASON, failureCopy, turnLimitCopy, UNKNOWN_REASON } from './turn-limit.js';
 
 const log = createLogger('work');
 const ctx: Context = BACKGROUND_CONTEXT;
+
+/** What every `spawn_subagent` answer ends with: the work is in the background, so the model must stop here. */
+const SUBAGENT_IN_BACKGROUND = '它在后台跑，完成后会回到这个会话。';
+const SUBAGENT_STOP = '现在收尾：对用户说一句「已转到后台，完成后会回来」，然后停止——不要接着做，也不要再调用工具。';
 
 /** `Error.message` only: a failure in a stop-all report never carries a stack (§4). */
 function errorMessage(error: unknown): string {
@@ -28,6 +33,11 @@ function errorMessage(error: unknown): string {
 }
 
 export const TERMINAL_TASK_STATUSES: readonly BoardTask['status'][] = ['completed', 'failed', 'cancelled', 'timeout'];
+
+/** The id a new subagent run gets: `sa` + time + random, the shape `spawn_subagent` has always returned (D131). */
+function newSubagentRunId(): string {
+  return `sa${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+}
 
 /**
  * 「全部停止」(C1-c) 的列举上限。显式传 1000，不用 `BOARD_PAGE`（200）：一个 Bot 发起的在跑工作超过一页时，
@@ -1044,17 +1054,25 @@ export class WorkService {
   }
 
   /**
-   * Open a private subagent of the bot speaking in `conversationId` (D131).
+   * Open a private subagent of the bot speaking in `conversationId` (D131), or — with `continueId` — continue one this
+   * conversation already opened (D149).
    *
    * Allowed from a dm and from a work-order session. Refused from a subagent session (`sa…`) and from a cron
    * worker (`sched:`): a subagent must not fan out further, and a cron worker has no parent window to report to.
    * The count is separate from board tasks and uses the same `runtime.concurrency` number.
+   *
+   * `continueId` has two meanings, chosen by the tip's status and never by the caller (D149 §1): a **finished** run
+   * starts another round in the same session (new row, `continue_of` / `round`, new harness task, takes a slot); a
+   * **live** run is steered instead (no row, no task, no slot). Refusals are ordered and return before anything is
+   * written: spec → caller session → the run exists → owned by this bot → opened by this conversation → parent work
+   * order not terminal → tip of its chain → session still there.
    */
   async spawnSubagent(input: {
     conversationId: string;
     spec: string;
     title?: string;
     done?: string;
+    continueId?: string;
   }): Promise<{ ok: boolean; message: string; runId?: string }> {
     const spec = input.spec.trim();
     if (!spec) return { ok: false, message: 'spec 不能为空：写清目标、已经做了什么、还剩什么、相关文件路径。' };
@@ -1076,26 +1094,122 @@ export class WorkService {
       return Number.isFinite(value) && value >= min ? Math.floor(value) : fallback;
     };
     const limit = configured('runtime.concurrency', 2, 1);
-    const running = this.deps.db.countRunningSubagents(bot.id);
-    if (running >= limit) {
-      return { ok: false, message: `${bot.id} 已经有 ${running} 个分身在跑（并发上限 ${limit}）。等一个结束，或先取消一个。` };
-    }
-
     const title = (input.title ?? '').trim() || spec.split('\n')[0]!.slice(0, 40);
     const done = (input.done ?? '').trim();
     const fullSpec = done ? `${spec}\n\n完成标准：${done}` : spec;
     const timeoutMin = configured('runtime.taskTimeoutMin', DEFAULTS.taskTimeoutMin, 1);
-    const runId = `sa${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-    const now = Date.now();
-    const row = {
-      id: runId,
+    const continueId = (input.continueId ?? '').trim();
+    if (!continueId) {
+      const running = this.deps.db.countRunningSubagents(bot.id);
+      if (running >= limit) return { ok: false, message: this.subagentQuotaMessage(bot.id, running, limit) };
+      return this.startSubagent({
+        conversationId: input.conversationId,
+        botId: bot.id,
+        runId: newSubagentRunId(),
+        title,
+        spec: fullSpec,
+        timeoutMin,
+        continueOf: null,
+        round: 1,
+      });
+    }
+
+    const prev = this.deps.db.getSubagent(continueId);
+    if (!prev) {
+      // A work-order id is the most likely wrong value: `assign_task` and `spawn_subagent` both hand ids back.
+      const asTask =
+        this.deps.db.getTask(continueId) ?? this.deps.db.listTasks({ taskConversationId: continueId, limit: 1 })[0];
+      if (asTask) {
+        return {
+          ok: false,
+          message: `没有分身 ${continueId}。这是工单，续用和插话请用 message_task，不要用 spawn_subagent。`,
+        };
+      }
+      const byConversation = this.deps.db.subagentByConversation(continueId);
+      if (byConversation) {
+        return {
+          ok: false,
+          message: `continueId 要填分身 runId（sa…），不是会话 id。这个会话对应 #${byConversation.id}。`,
+        };
+      }
+      return { ok: false, message: `没有分身 ${continueId}` };
+    }
+    if (prev.botId !== bot.id) return { ok: false, message: `分身 #${prev.id} 不属于当前 Bot，不能续用。` };
+    // Opening one was the permission; another conversation of the same bot is not enough (D149 §1 rule 6).
+    if (prev.parentConversationId !== input.conversationId) {
+      return { ok: false, message: `只有开出分身 #${prev.id} 的那个会话能续用或插话。` };
+    }
+    if (parentWorkOrderIsTerminal(this.deps, input.conversationId)) {
+      return { ok: false, message: '这个工单已经结束，不能再续用或插话分身。' };
+    }
+    // The chain is walked by id, one hop: a row is created with its predecessor, so the newest child is the tip.
+    const child = this.deps.db.subagentContinuedBy(prev.id);
+    if (child) {
+      return { ok: false, message: `分身 #${prev.id} 不是最新一轮（最新是 #${child.id}）。请改用 #${child.id}。` };
+    }
+    const live = prev.status === 'queued' || prev.status === 'running';
+    if (live && !prev.subagentConversationId) {
+      return { ok: false, message: `分身 #${prev.id} 的会话还没建好，稍后再试。` };
+    }
+    const conversation = prev.subagentConversationId
+      ? await this.deps.harness().conversation(conversationIdOf(prev.subagentConversationId), ctx)
+      : undefined;
+    if (!prev.subagentConversationId || !conversation) {
+      // A continuation never creates a session to make up for a missing one — that would hide the loss.
+      return { ok: false, message: `分身 #${prev.id} 的会话已经不在了，不能续用。` };
+    }
+    if (live) return this.steerSubagent({ runId: prev.id, conversation, botId: bot.id, text: fullSpec });
+
+    // A new round takes a slot; an interjection does not. So the quota is only consulted here (D149 §1).
+    const running = this.deps.db.countRunningSubagents(bot.id);
+    if (running >= limit) return { ok: false, message: this.subagentQuotaMessage(bot.id, running, limit) };
+    return this.startSubagent({
+      conversationId: input.conversationId,
       botId: bot.id,
-      parentConversationId: input.conversationId,
-      subagentConversationId: null,
-      runtimeTaskId: null,
+      runId: newSubagentRunId(),
       title,
       spec: fullSpec,
-      status: 'queued' as const,
+      timeoutMin,
+      continueOf: prev.id,
+      round: prev.round + 1,
+      reusedConversationId: prev.subagentConversationId,
+    });
+  }
+
+  private subagentQuotaMessage(botId: string, running: number, limit: number): string {
+    return `${botId} 已经有 ${running} 个分身在跑（并发上限 ${limit}）。等一个结束，或先取消一个。`;
+  }
+
+  /**
+   * Write the row and create the harness task — the half a first round and a continuation share.
+   *
+   * A continuation reuses `reusedConversationId` instead of asking `createTaskWorkerConversation` for another session:
+   * the round runs in the session the previous round left. Its task still hangs on the **parent** conversation with
+   * `background: true`, next to the first round's task; the session's owner stays the (now terminal) first task.
+   */
+  private async startSubagent(input: {
+    conversationId: string;
+    botId: string;
+    runId: string;
+    title: string;
+    spec: string;
+    timeoutMin: number;
+    continueOf: string | null;
+    round: number;
+    reusedConversationId?: string | null;
+  }): Promise<{ ok: boolean; message: string; runId?: string }> {
+    const now = Date.now();
+    const row: SubagentRun = {
+      id: input.runId,
+      botId: input.botId,
+      parentConversationId: input.conversationId,
+      subagentConversationId: input.reusedConversationId ?? null,
+      runtimeTaskId: null,
+      continueOf: input.continueOf,
+      round: input.round,
+      title: input.title,
+      spec: input.spec,
+      status: 'queued',
       progress: '排队中',
       result: '',
       error: '',
@@ -1106,12 +1220,13 @@ export class WorkService {
     this.deps.db.upsertSubagent(row);
 
     const subagentInput: SubagentInput = {
-      runId,
-      title,
-      spec: fullSpec,
-      botId: bot.id,
+      runId: input.runId,
+      title: input.title,
+      spec: input.spec,
+      botId: input.botId,
       parentConversationId: input.conversationId,
-      timeoutMin,
+      timeoutMin: input.timeoutMin,
+      ...(input.reusedConversationId ? { reusedConversationId: input.reusedConversationId } : {}),
     };
     try {
       const runtimeTaskId = await this.deps.harness().commit(async (tx) => {
@@ -1134,10 +1249,63 @@ export class WorkService {
       });
       return { ok: false, message: `启动分身失败：${error instanceof Error ? error.message : String(error)}` };
     }
+    const head = input.continueOf
+      ? `已在分身 #${input.continueOf} 的会话里开第 ${input.round} 轮 #${input.runId}（「${input.title}」）。`
+      : `已启动分身 #${input.runId}（「${input.title}」）。`;
+    return { ok: true, runId: input.runId, message: `${head}${SUBAGENT_IN_BACKGROUND}${SUBAGENT_STOP}` };
+  }
+
+  /**
+   * Interject into a live subagent session (D149 §1). No row, no task, no `round`: the text joins the round that is
+   * already running and the answer comes back through that round's report.
+   *
+   * `steer` injects at the next tool boundary; `ConversationBusy` means another run owns the session right now, so the
+   * text is queued as `followUp` instead and the answer says so. `foldChange` is deliberately not copied from
+   * `message_task`: an interjection does not withdraw the previous one.
+   */
+  private async steerSubagent(input: {
+    runId: string;
+    conversation: Conversation;
+    botId: string;
+    text: string;
+  }): Promise<{ ok: boolean; message: string; runId?: string }> {
+    // One token for both attempts: the busy one was never admitted, so the retry must not look like a second message.
+    const requestId = subagentSteerRequestId(input.runId, randomUUID());
+    const send = (whenBusy: 'steer' | 'followUp') =>
+      input.conversation.submit(
+        {
+          type: 'input',
+          content: input.text,
+          whenBusy,
+          requestId,
+          entry: {
+            kind: 'app.bot-message',
+            data: {
+              from: input.botId,
+              to: input.botId,
+              text: input.text,
+              direction: 'request',
+              taskId: input.runId,
+              at: Date.now(),
+            },
+          },
+        },
+        ctx,
+      );
+    let used: 'steer' | 'followUp' = 'steer';
+    try {
+      await send('steer');
+    } catch (error) {
+      if (!(error instanceof ConversationBusy)) throw error;
+      used = 'followUp';
+      await send('followUp');
+    }
+    const when = used === 'steer' ? '它会在当前工具轮结束后看到。' : '它会在这一轮结束后被处理。';
+    const queued = used === 'followUp' ? '分身正忙，已改为排队，不会插进当前工具轮。' : '';
     return {
       ok: true,
-      runId,
-      message: `已启动分身 #${runId}（「${title}」）。它在后台跑，完成后会回到这个会话。现在收尾：对用户说一句「已转到后台，完成后会回来」，然后停止——不要接着做，也不要再调用工具。`,
+      runId: input.runId,
+      message: `已插话到分身 #${input.runId}（${used}）。${when}${queued}${SUBAGENT_STOP}`,
     };
   }
 
@@ -1160,6 +1328,9 @@ export class WorkService {
     if (run.subagentConversationId) {
       try {
         const conversation = await this.deps.harness().conversation(conversationIdOf(run.subagentConversationId), ctx);
+        // Load-bearing for a continuation round (D149): its harness task does **not** own the session — the first
+        // round's (now terminal) task does — so `abortTask` above stops nothing that runs inside it. Only this abort
+        // does. Do not remove it when simplifying the cancel path.
         await conversation?.abort(ctx);
       } catch (error) {
         log.warn(`aborting the session of subagent ${run.id} failed`, error);

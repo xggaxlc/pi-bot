@@ -135,13 +135,15 @@ export interface PluginServices {
 
   /**
    * Open a private subagent of the bot that owns `conversationId` (D131). Refused from a subagent session and from
-   * a cron worker. The run is not a board task.
+   * a cron worker. The run is not a board task. With `continueId`, continue (or steer) the run this conversation
+   * already opened (D149).
    */
   spawnSubagent(input: {
     conversationId: string;
     spec: string;
     title?: string;
     done?: string;
+    continueId?: string;
   }): Promise<{ ok: boolean; message: string; runId?: string }>;
   /** Stop one private subagent. `fromBotId`, when set, must be the owner. */
   cancelSubagent(input: { runId: string; reason?: string; fromBotId?: string }): Promise<{ ok: boolean; message: string }>;
