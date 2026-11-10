@@ -118,6 +118,8 @@ WHERE COALESCE(w.origin_conversation_id, '') <> '';
 
 幂等：没有 `work_items` → 全量做。有表但没有 `work_ledger_meta` → **中止**（半截，人来 DROP 或恢复备份），不补插。`phase=backfilled` → 只重跑步骤 5，不 INSERT、不覆盖。`phase=cleaned` → `--apply` 与 `--cleanup` 都当成功返回。
 
+> D155 收窄了上面第三句：`phase='backfilled'` 之后再 `--apply` **只补插源表新增行 + 重跑步骤 5**（已有行永不覆盖，日志写「本次补插 N 行」），并且 `--cleanup` 前多一道「源表没有晚于 `migrated_at` 的行」的闸。两处偏离的理由与判据在 [c1f-drill-runbook.md](c1f-drill-runbook.md) §7.3 / §7.4。
+
 | 步 | 前置 | 做什么 | 成功 | 失败时库的状态 | 回滚 |
 |---|---|---|---|---|---|
 | 1 在途 | 数据目录已定；本进程即将写 `bot.db` | 复用 `checkInFlightWork`（P-h）。不新写状态列表。`runtime.db` 只读 | `blocked=false` 且无 `error` 且文件在 | 与调用前相同 | 能。什么都没写 |

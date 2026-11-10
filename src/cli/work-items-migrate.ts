@@ -209,6 +209,19 @@ export interface MigrateOutcome {
   messages: string[];
 }
 
+/** 只读地看一眼 `phase`；表不在 / 打不开就是 `null`（交给后面的正常路径去报）。 */
+function peekLedgerPhase(botDbPath: string): 'backfilled' | 'cleaned' | null {
+  let db: DatabaseSync | null = null;
+  try {
+    db = openDb(botDbPath, { readOnly: true });
+    return readLedgerMeta(db)?.phase ?? null;
+  } catch {
+    return null;
+  } finally {
+    db?.close();
+  }
+}
+
 /** `2026-11-11 10:20:30 UTC`：日志与报告里的时间都走这一个格式，别处不要再 `toISOString`。 */
 function iso(ms: number): string {
   return new Date(ms).toISOString().replace('T', ' ').replace('Z', ' UTC');
@@ -442,6 +455,11 @@ export function runMigrate(request: MigrateRequest): MigrateOutcome {
   }
 
   if (mode === 'apply') {
+    // 已经 cleaned：该做的都做过了，连备份产物也不该再造一套。
+    if (peekLedgerPhase(botDbPath) === 'cleaned') {
+      say('[步骤 3] phase=cleaned（步骤 7 已做）：无需变更，不备份也不写');
+      return finish(MIGRATE_EXIT.ok, 'done');
+    }
     let created: BackupOutcome;
     try {
       created = (deps.backup ?? ensureBackup)(dataDir, now, true);
