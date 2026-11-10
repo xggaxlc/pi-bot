@@ -1,0 +1,101 @@
+// 模型厂商路由（D129 Step 3）：原 src/server.ts 的 `// ---- providers` 段整段搬来，行为不变。
+// 约定：这里只做路由注册，不含业务逻辑；路径、方法、状态码、query 名、请求/响应形状与搬家前逐字一致。
+import type { Hono } from 'hono';
+import {
+  deleteProvider,
+  fetchProviderModels,
+  KNOWN_APIS,
+  KNOWN_PROVIDERS,
+  listProviders,
+  probeProvider,
+  readModelsJson,
+  saveProvider,
+  toProviderSummary,
+} from '../domain/providers.js';
+import type { Platform } from '../runtime/platform.js';
+import { parseJsonBody } from './http.js';
+
+export function registerProviders(app: Hono, platform: Platform): void {
+  app.get('/api/providers', (c) => {
+    const providers = listProviders(undefined, platform.models);
+    return c.json(providers);
+  });
+
+  app.put('/api/providers/:id', async (c) => {
+    const rawId = c.req.param('id');
+    const id = decodeURIComponent(rawId || '').trim();
+    if (!id || !/^[a-zA-Z0-9_\-]+$/.test(id)) {
+      return c.json({ error: '无效的厂商 ID，只允许英文字母、数字、下划线与连字符' }, 400);
+    }
+
+    const body = (await parseJsonBody(c)) as any;
+
+    if (body.api && !KNOWN_APIS.has(body.api)) {
+      return c.json(
+        { error: `不支持的 API 协议类型: ${body.api}。可选类型: ${Array.from(KNOWN_APIS).join(', ')}` },
+        400,
+      );
+    }
+
+    if (!KNOWN_PROVIDERS.has(id)) {
+      if (!Array.isArray(body.models) || body.models.length === 0) {
+        return c.json(
+          { error: '自定义模型厂商必须提供至少一个模型配置（models 列表不能为空）' },
+          400,
+        );
+      }
+      for (const m of body.models) {
+        if (!m || typeof m !== 'object' || !m.id || typeof m.id !== 'string' || !m.id.trim()) {
+          return c.json({ error: '每个模型配置必须包含有效的 id' }, 400);
+        }
+      }
+    }
+
+    try {
+      saveProvider(id, body);
+      await platform.reloadModels();
+      const summary = toProviderSummary(id, readModelsJson().providers?.[id] || {}, platform.models);
+      return c.json(summary);
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+    }
+  });
+
+  app.delete('/api/providers/:id', async (c) => {
+    const rawId = c.req.param('id');
+    const id = decodeURIComponent(rawId || '').trim();
+    if (!id) return c.json({ error: '厂商 ID 不能为空' }, 400);
+
+    try {
+      deleteProvider(id);
+      await platform.reloadModels();
+      return c.json({ ok: true, id });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+    }
+  });
+
+  app.post('/api/providers/:id/probe', async (c) => {
+    const rawId = c.req.param('id');
+    const id = decodeURIComponent(rawId || '').trim();
+    if (!id) return c.json({ ok: false, status: 400, error: '厂商 ID 不能为空' }, 400);
+
+    const body = await parseJsonBody(c, {});
+    const result = await probeProvider(id, body);
+    return c.json(result);
+  });
+
+  app.post('/api/providers/fetch-models', async (c) => {
+    const body = (await parseJsonBody(c, {})) as any;
+    const result = await fetchProviderModels(body);
+    return c.json(result);
+  });
+
+  app.post('/api/providers/:id/fetch-models', async (c) => {
+    const rawId = c.req.param('id');
+    const id = decodeURIComponent(rawId || '').trim();
+    const body = (await parseJsonBody(c, {})) as any;
+    const result = await fetchProviderModels({ ...body, providerId: id || undefined });
+    return c.json(result);
+  });
+}
