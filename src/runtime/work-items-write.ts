@@ -10,6 +10,17 @@
  * 所以第二遍 `changes = 0`，连 `updated_at` 都不动（见 §3「`phase=backfilled` 只重跑步骤 5，不 INSERT、不覆盖」）。
  */
 import type { DatabaseSync } from 'node:sqlite';
+import {
+  duplicateConversations,
+  mapScheduledRunToWorkItem,
+  mapSubagentRunToWorkItem,
+  mapTaskToWorkItem,
+  resolveParent,
+  type ScheduledRunSourceRow,
+  type SubagentSourceRow,
+  type TaskSourceRow,
+  type WorkItem,
+} from './work-items-map.js';
 
 /** 写层的中止原因。CLI 下一单按这些 code 排退出码，本单只抛。 */
 export type WorkItemsWriteErrorCode =
@@ -54,13 +65,15 @@ export interface BackfillResult {
   parents: { resolved: number; report: ParentReport[] };
   /** `work_ledger_meta` 的落库结果；`written=false` 表示行已存在（第二遍）。 */
   meta: {
-    phase: 'backfilled';
+    phase: 'backfilled' | 'cleaned';
     tasksN: number;
     subagentN: number;
     routineN: number;
     migratedAt: number;
     written: boolean;
   };
+  /** `phase='cleaned'`（步骤 7 已做）：本次什么都没写，按成功返回（规格 §3）。 */
+  alreadyCleaned: boolean;
 }
 
 export interface BackfillOptions {
@@ -74,15 +87,464 @@ export interface DropResult {
   alreadyCleaned: boolean;
 }
 
-/** 步骤 3–5：建表 + 回填 + 索引 + 父链 + meta，单事务。失败整次 ROLLBACK 并抛 `WorkItemsWriteError`。 */
-export function backfillWorkItems(db: DatabaseSync, options: BackfillOptions = {}): BackfillResult {
-  void db;
-  void options;
-  throw new Error('not implemented');
+/** §1 的 DDL，逐字对齐。`IF NOT EXISTS`：第二遍、以及“表在但 `work_ledger_meta` 不在”的守卫都靠它。 */
+const WORK_ITEMS_DDL = `
+  CREATE TABLE IF NOT EXISTS work_items (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('assignment', 'subagent', 'routine_run')),
+    owner_bot_id TEXT NOT NULL, executor_bot_id TEXT NOT NULL, parent_work_id TEXT,
+    origin_conversation_id TEXT, executor_dm_id TEXT, session_conversation_id TEXT,
+    runtime_task_id TEXT,
+    status TEXT NOT NULL CHECK (status IN ('queued','running','completed','failed','cancelled','timeout')),
+    continue_of TEXT, round INTEGER,
+    title TEXT NOT NULL, spec TEXT NOT NULL DEFAULT '', progress TEXT NOT NULL DEFAULT '',
+    result TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', turns INTEGER, cost REAL,
+    priority TEXT CHECK (priority IS NULL OR priority IN ('low','normal','high')),
+    pending_change_id TEXT, schedule_id TEXT,
+    started_at INTEGER, deadline_at INTEGER, delivered_at INTEGER,
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, completed_at INTEGER,
+    meta TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(meta))
+  )`;
+
+/** D137 的五个 + 替旧热路径的三个，与回填同一事务。 */
+const WORK_ITEMS_INDEXES: readonly string[] = [
+  'CREATE INDEX IF NOT EXISTS idx_work_items_executor_bot_id_status ON work_items(executor_bot_id, status)',
+  'CREATE INDEX IF NOT EXISTS idx_work_items_owner_bot_id_status ON work_items(owner_bot_id, status)',
+  'CREATE INDEX IF NOT EXISTS idx_work_items_origin_conversation_id ON work_items(origin_conversation_id)',
+  'CREATE INDEX IF NOT EXISTS idx_work_items_session_conversation_id ON work_items(session_conversation_id)',
+  'CREATE INDEX IF NOT EXISTS idx_work_items_parent_work_id ON work_items(parent_work_id)',
+  'CREATE INDEX IF NOT EXISTS idx_work_items_created_at ON work_items(created_at DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_work_items_runtime_task_id ON work_items(runtime_task_id)',
+  'CREATE INDEX IF NOT EXISTS idx_work_items_schedule_id_started_at ON work_items(schedule_id, started_at DESC)',
+];
+
+/** §1：只有一行（`id = 1`）。`phase` 是迁移版本，三个 `*_n` 是源库指纹，`migrated_at` 是时间。 */
+const META_DDL = `
+  CREATE TABLE IF NOT EXISTS work_ledger_meta (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    phase TEXT NOT NULL CHECK (phase IN ('backfilled', 'cleaned')),
+    tasks_n INTEGER NOT NULL, subagent_n INTEGER NOT NULL,
+    routine_n INTEGER NOT NULL, migrated_at INTEGER NOT NULL
+  )`;
+
+/** 步骤 7 只删这三张（索引随表走）。`scheduled_tasks` / `approvals` / `audit` 不动。 */
+const LEGACY_TABLES: readonly string[] = ['tasks', 'subagent_runs', 'scheduled_task_runs'];
+
+/** 写入列顺序。`id` 在首位，`parent_work_id` 先 NULL，父链在插入之后按 §2 的 SQL 补。 */
+const WORK_ITEM_COLUMNS: readonly (keyof WorkItem)[] = [
+  'id',
+  'kind',
+  'owner_bot_id',
+  'executor_bot_id',
+  'parent_work_id',
+  'origin_conversation_id',
+  'executor_dm_id',
+  'session_conversation_id',
+  'runtime_task_id',
+  'status',
+  'continue_of',
+  'round',
+  'title',
+  'spec',
+  'progress',
+  'result',
+  'error',
+  'turns',
+  'cost',
+  'priority',
+  'pending_change_id',
+  'schedule_id',
+  'started_at',
+  'deadline_at',
+  'delivered_at',
+  'created_at',
+  'updated_at',
+  'completed_at',
+  'meta',
+];
+
+// ---------------------------------------------------------------- 读源行（IO）
+
+/** SQLite 里 `NULL` 与 `TEXT` 混在一起；落列前统一成 `string | null` / `number | null`。 */
+function textOrNull(value: unknown): string | null {
+  return value === null || value === undefined ? null : String(value);
 }
 
-/** 步骤 7：`DROP` 旧三表 + `phase='cleaned'`，单事务。只写函数，不做 CLI 入口、不进启动路径。 */
+function intOrNull(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  const parsed = Number(value);
+  return Number.isInteger(parsed) ? parsed : null;
+}
+
+function numberOrNull(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/**
+ * 三张源表的读法。列不在（老库没跑过 C1-e / D149）就是 `undefined`，映射层按 NULL 处理。
+ * 事务内读：与回填看到的是同一个快照。
+ */
+function readTaskRows(db: DatabaseSync): TaskSourceRow[] {
+  const rows = db.prepare('SELECT * FROM tasks').all() as Record<string, unknown>[];
+  return rows.map((row) => ({
+    id: String(row.id),
+    from_bot_id: String(row.from_bot_id),
+    to_bot_id: String(row.to_bot_id),
+    conversation_id: textOrNull(row.conversation_id),
+    from_conversation_id: textOrNull(row.from_conversation_id),
+    task_conversation_id: textOrNull(row.task_conversation_id),
+    runtime_task_id: textOrNull(row.runtime_task_id),
+    status: String(row.status),
+    title: textOrNull(row.title) ?? '',
+    spec: textOrNull(row.spec) ?? '',
+    progress: textOrNull(row.progress) ?? '',
+    result: textOrNull(row.result) ?? '',
+    error: textOrNull(row.error) ?? '',
+    turns: intOrNull(row.turns),
+    cost: numberOrNull(row.cost),
+    priority: textOrNull(row.priority),
+    pending_change_id: textOrNull(row.pending_change_id),
+    created_at: intOrNull(row.created_at),
+    updated_at: intOrNull(row.updated_at),
+    completed_at: intOrNull(row.completed_at),
+    continue_of: textOrNull(row.continue_of),
+    round: intOrNull(row.round),
+    depth: intOrNull(row.depth) ?? 1,
+  }));
+}
+
+function readSubagentRows(db: DatabaseSync): SubagentSourceRow[] {
+  const rows = db.prepare('SELECT * FROM subagent_runs').all() as Record<string, unknown>[];
+  return rows.map((row) => ({
+    id: String(row.id),
+    bot_id: String(row.bot_id),
+    parent_conversation_id: textOrNull(row.parent_conversation_id),
+    subagent_conversation_id: textOrNull(row.subagent_conversation_id),
+    runtime_task_id: textOrNull(row.runtime_task_id),
+    status: String(row.status),
+    title: textOrNull(row.title) ?? '',
+    spec: textOrNull(row.spec) ?? '',
+    progress: textOrNull(row.progress) ?? '',
+    result: textOrNull(row.result) ?? '',
+    error: textOrNull(row.error) ?? '',
+    turns: intOrNull(row.turns),
+    cost: numberOrNull(row.cost),
+    continue_of: textOrNull(row.continue_of),
+    round: intOrNull(row.round),
+    created_at: intOrNull(row.created_at),
+    updated_at: intOrNull(row.updated_at),
+    completed_at: intOrNull(row.completed_at),
+  }));
+}
+
+/** §2：`title` 不在本表——`LEFT JOIN scheduled_tasks`，计划已删就是 `''`。 */
+function readScheduledRunRows(db: DatabaseSync): ScheduledRunSourceRow[] {
+  const rows = db
+    .prepare(
+      `SELECT r.*, s.title AS schedule_title
+         FROM scheduled_task_runs AS r
+         LEFT JOIN scheduled_tasks AS s ON s.id = r.schedule_id`,
+    )
+    .all() as Record<string, unknown>[];
+  return rows.map((row) => ({
+    id: String(row.id),
+    schedule_id: String(row.schedule_id),
+    bot_id: String(row.bot_id),
+    trigger: textOrNull(row.trigger),
+    status: String(row.status),
+    worker_conversation_id: textOrNull(row.worker_conversation_id),
+    runtime_task_id: textOrNull(row.runtime_task_id),
+    title: textOrNull(row.schedule_title) ?? '',
+    started_at: intOrNull(row.started_at),
+    completed_at: intOrNull(row.completed_at),
+    turns: intOrNull(row.turns),
+    cost: numberOrNull(row.cost),
+    result: textOrNull(row.result) ?? '',
+    error: textOrNull(row.error) ?? '',
+    notified_at: intOrNull(row.notified_at),
+  }));
+}
+
+/** 步骤 3–5：建表 + 回填 + 索引 + 父链 + meta，单事务。失败整次 ROLLBACK 并抛 `WorkItemsWriteError`。 */
+// ---------------------------------------------------------------- 表状态与守卫
+
+interface LedgerState {
+  workItemsExists: boolean;
+  /** `null` = 没有 `work_ledger_meta`，或者有表没行（半截）。 */
+  phase: 'backfilled' | 'cleaned' | null;
+  metaRow: { tasksN: number; subagentN: number; routineN: number; migratedAt: number } | null;
+}
+
+function tableExists(db: DatabaseSync, name: string): boolean {
+  return db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) != null;
+}
+
+function ledgerState(db: DatabaseSync): LedgerState {
+  const workItemsExists = tableExists(db, 'work_items');
+  if (!tableExists(db, 'work_ledger_meta')) return { workItemsExists, phase: null, metaRow: null };
+  const row = db
+    .prepare('SELECT phase, tasks_n, subagent_n, routine_n, migrated_at FROM work_ledger_meta WHERE id = 1')
+    .get() as Record<string, unknown> | undefined;
+  if (row == null) return { workItemsExists, phase: null, metaRow: null };
+  return {
+    workItemsExists,
+    phase: row.phase === 'cleaned' ? 'cleaned' : 'backfilled',
+    metaRow: {
+      tasksN: Number(row.tasks_n),
+      subagentN: Number(row.subagent_n),
+      routineN: Number(row.routine_n),
+      migratedAt: Number(row.migrated_at),
+    },
+  };
+}
+
+function tableCounts(db: DatabaseSync): { byKind: Record<string, number>; byStatus: Record<string, number> } {
+  const byKind: Record<string, number> = {};
+  const byStatus: Record<string, number> = {};
+  const kinds = db.prepare('SELECT kind, COUNT(*) AS n FROM work_items GROUP BY 1').all() as {
+    kind: string;
+    n: number;
+  }[];
+  for (const row of kinds) byKind[String(row.kind)] = Number(row.n);
+  const statuses = db.prepare('SELECT status, COUNT(*) AS n FROM work_items GROUP BY 1').all() as {
+    status: string;
+    n: number;
+  }[];
+  for (const row of statuses) byStatus[String(row.status)] = Number(row.n);
+  return { byKind, byStatus };
+}
+
+/** `id` 是主键：`ON CONFLICT DO NOTHING` 会把跨表撞上的那一行静默吃掉，所以先查（规格步骤 4）。 */
+function assertNoIdCollision(...sources: readonly { id: string }[][]): void {
+  const seen = new Map<string, number>();
+  for (const rows of sources) for (const row of rows) seen.set(row.id, (seen.get(row.id) ?? 0) + 1);
+  const collisions = [...seen].filter(([, count]) => count > 1).map(([id]) => id);
+  if (collisions.length > 0) {
+    throw new WorkItemsWriteError(
+      'cross-table-id-collision',
+      `三张源表里有同 id 的行（不改号，整次回滚）：${collisions.join(', ')}`,
+      collisions,
+    );
+  }
+}
+
+/** 重复检查打在映射之后的 `session_conversation_id` 上（规格 §2）：有行就整次回滚。 */
+function assertNoDuplicateSessions(db: DatabaseSync): void {
+  const rows = db
+    .prepare(
+      `SELECT session_conversation_id AS session, COUNT(*) AS n
+         FROM work_items WHERE session_conversation_id IS NOT NULL
+         GROUP BY 1 HAVING COUNT(*) > 1`,
+    )
+    .all() as { session: string; n: number }[];
+  if (rows.length > 0) {
+    const ids = rows.map((row) => String(row.session));
+    const detail = rows.map((row) => `${row.session}×${row.n}`).join(', ');
+    throw new WorkItemsWriteError('duplicate-session', `映射之后仍有重复的执行会话（整次回滚）：${detail}`, ids);
+  }
+}
+
+/** 规格步骤 5 #8：`continue_of` 悬空 → 中止。源表没有该列时映射出来就是 NULL，这里自然跳过。 */
+function assertContinueOfKnown(db: DatabaseSync): void {
+  const rows = db
+    .prepare(
+      `SELECT w.id AS id, w.continue_of AS continue_of
+         FROM work_items AS w
+        WHERE w.continue_of IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM work_items AS p WHERE p.id = w.continue_of)`,
+    )
+    .all() as { id: string; continue_of: string }[];
+  if (rows.length > 0) {
+    const detail = rows.map((row) => `${row.id}→${row.continue_of}`).join(', ');
+    throw new WorkItemsWriteError(
+      'dangling-continue-of',
+      `continue_of 指向不存在的行（整次回滚）：${detail}`,
+      rows.map((row) => String(row.id)),
+    );
+  }
+}
+
+/** 步骤 3–5：建表 + 回填 + 索引 + 父链 + meta，单事务。失败整次 ROLLBACK 并抛 `WorkItemsWriteError`。 */
+export function backfillWorkItems(db: DatabaseSync, options: BackfillOptions = {}): BackfillResult {
+  const now = options.now ?? Date.now;
+  const before = ledgerState(db);
+  // 步骤 7 之后：`--apply` 当成功返回，什么都不写（规格 §3）。
+  if (before.phase === 'cleaned') {
+    const meta = before.metaRow;
+    return {
+      inserted: 0,
+      unchanged: 0,
+      counts: before.workItemsExists ? tableCounts(db) : { byKind: {}, byStatus: {} },
+      parents: { resolved: 0, report: [] },
+      meta: {
+        phase: 'cleaned',
+        tasksN: meta?.tasksN ?? 0,
+        subagentN: meta?.subagentN ?? 0,
+        routineN: meta?.routineN ?? 0,
+        migratedAt: meta?.migratedAt ?? 0,
+        written: false,
+      },
+      alreadyCleaned: true,
+    };
+  }
+  // 有表但没有 meta 行 = 半截，人来 DROP 或恢复备份，不补插（规格 §3）。
+  if (before.workItemsExists && before.phase == null) {
+    throw new WorkItemsWriteError(
+      'half-migrated',
+      'work_items 在但 work_ledger_meta 没有 phase 行：半截迁移，先 DROP 新表或恢复备份，不补插',
+    );
+  }
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(WORK_ITEMS_DDL);
+    db.exec(META_DDL);
+    for (const statement of WORK_ITEMS_INDEXES) db.exec(statement);
+
+    // 事务内读源行：与回填看到的是同一个快照。
+    const taskRows = readTaskRows(db);
+    const subagentRows = readSubagentRows(db);
+    const runRows = readScheduledRunRows(db);
+    assertNoIdCollision(taskRows, subagentRows, runRows);
+
+    const duplicates = duplicateConversations(taskRows);
+    const mapped: WorkItem[] = [
+      ...taskRows.map((row) => mapTaskToWorkItem(row, { duplicateConversationIds: duplicates })),
+      ...subagentRows.map((row) => mapSubagentRunToWorkItem(row)),
+      ...runRows.map((row) => mapScheduledRunToWorkItem(row)),
+    ];
+
+    // 幂等：只 INSERT，没有 UPDATE 路径。第二遍 `changes = 0`，`updated_at` 动不了。
+    const insert = db.prepare(
+      `INSERT INTO work_items (${WORK_ITEM_COLUMNS.join(', ')})
+       VALUES (${WORK_ITEM_COLUMNS.map(() => '?').join(', ')})
+       ON CONFLICT(id) DO NOTHING`,
+    );
+    let inserted = 0;
+    for (const item of mapped) {
+      const record = item as unknown as Record<string, string | number | null>;
+      const values = WORK_ITEM_COLUMNS.map((column) => record[column]);
+      inserted += Number(insert.run(...values).changes ?? 0);
+    }
+
+    // 先拒绝重复的执行会话，再填父（规格 §2）。
+    assertNoDuplicateSessions(db);
+
+    const depthOf = new Map<string, number>();
+    for (const row of taskRows) depthOf.set(row.id, row.depth ?? 1);
+    const refs = (
+      db
+        .prepare(
+          'SELECT id, origin_conversation_id AS origin, session_conversation_id AS session FROM work_items',
+        )
+        .all() as { id: string; origin: string | null; session: string | null }[]
+    ).map((row) => ({
+      id: String(row.id),
+      from_conversation_id: textOrNull(row.origin),
+      session_conversation_id: textOrNull(row.session),
+    }));
+
+    const setParent = db.prepare(
+      'UPDATE work_items SET parent_work_id = ? WHERE id = ? AND parent_work_id IS NOT ?',
+    );
+    const report: ParentReport[] = [];
+    let resolved = 0;
+    for (const item of mapped) {
+      const origin = item.origin_conversation_id;
+      if (origin == null) continue;
+      const resolution = resolveParent(
+        { id: item.id, from_conversation_id: origin, depth: depthOf.get(item.id) },
+        { workItems: refs },
+      );
+      if (resolution.reason === 'ambiguous') {
+        throw new WorkItemsWriteError(
+          'parent-ambiguous',
+          `来源会话对上多行，不挑一行当父（整次回滚）：${item.id} ← ${origin}`,
+          [item.id],
+        );
+      }
+      if (resolution.reason === 'cycle') {
+        throw new WorkItemsWriteError('parent-cycle', `父链绕回本行（整次回滚）：${item.id}`, [item.id]);
+      }
+      if (resolution.reason === 'missing' || resolution.reason === 'broken-chain') {
+        // §8.2：只报告，不中止。
+        report.push({ workItemId: item.id, reason: resolution.reason, origin });
+        continue;
+      }
+      if (resolution.parentWorkItemId != null) {
+        setParent.run(resolution.parentWorkItemId, item.id, resolution.parentWorkItemId);
+        resolved += 1;
+      }
+    }
+
+    assertContinueOfKnown(db);
+
+    const migratedAt = now();
+    const metaWrite = db
+      .prepare(
+        `INSERT INTO work_ledger_meta (id, phase, tasks_n, subagent_n, routine_n, migrated_at)
+         VALUES (1, 'backfilled', ?, ?, ?, ?)
+         ON CONFLICT(id) DO NOTHING`,
+      )
+      .run(taskRows.length, subagentRows.length, runRows.length, migratedAt);
+    const written = Number(metaWrite.changes ?? 0) > 0;
+    const metaRow = ledgerState(db).metaRow;
+
+    const counts = tableCounts(db);
+    db.exec('COMMIT');
+    return {
+      inserted,
+      unchanged: mapped.length - inserted,
+      counts,
+      parents: { resolved, report },
+      meta: {
+        phase: 'backfilled',
+        tasksN: metaRow?.tasksN ?? taskRows.length,
+        subagentN: metaRow?.subagentN ?? subagentRows.length,
+        routineN: metaRow?.routineN ?? runRows.length,
+        migratedAt: metaRow?.migratedAt ?? migratedAt,
+        written,
+      },
+      alreadyCleaned: false,
+    };
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+/**
+ * 步骤 7：`DROP` 旧三表 + `phase='cleaned'`，单事务。
+ *
+ * **只写函数**：不做 CLI 入口、不进启动路径。调用方（下一单的 `--cleanup`）先自己跑一遍
+ * {@link backfillWorkItems}（规格步骤 7 的前置「步骤 5 再通过」），这里只查 `phase` 并删表。
+ * `scheduled_tasks` / `approvals` / `audit` 一行不动；`work_items` 也不动。
+ * `phase='cleaned'` 时当成功返回（幂等）；没跑过回填就拒绝——删了就回不来了。
+ */
 export function dropLegacyTables(db: DatabaseSync): DropResult {
-  void db;
-  throw new Error('not implemented');
+  const state = ledgerState(db);
+  if (state.phase === 'cleaned') return { dropped: [], alreadyCleaned: true };
+  if (!tableExists(db, 'work_ledger_meta')) {
+    throw new WorkItemsWriteError(
+      'not-backfilled',
+      '没有 work_ledger_meta：先跑回填（--apply）再清理；步骤 7 是唯一不可回滚点，不能单独做',
+    );
+  }
+  if (state.phase == null) {
+    throw new WorkItemsWriteError('no-meta-row', 'work_ledger_meta 没有 id = 1 的行：半截迁移，人来 DROP 或恢复备份');
+  }
+
+  const existing = LEGACY_TABLES.filter((name) => tableExists(db, name));
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const name of existing) db.exec(`DROP TABLE ${name}`);
+    db.prepare("UPDATE work_ledger_meta SET phase = 'cleaned' WHERE id = 1").run();
+    db.exec('COMMIT');
+    return { dropped: existing, alreadyCleaned: false };
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
 }
