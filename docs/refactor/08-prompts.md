@@ -3,6 +3,7 @@
 > 作者角色：总架构师。**只出方案，不改业务代码。**
 > 代码基线 `origin/master @ b59d744`（v0.2.0），pi-durable 1.5.0。目标设计以本分支 00–07 为准（含已确认的 C1-2 续用分身、C1-4 停机一次性迁移）。
 > 标注：【事实】读代码 / 实测；【推断】未运行验证；【待测】需实测（给测法，不编数字）。
+> 修订：第 2 轮 review——补“AGENTS.md 每次 prepare 都重渲染、但文本不变不写新 system entry”的源码事实；T-j 改 D131.2 记为 D134；T-g 必须排在 T-k 之后，T-k 因此提前到 Phase 1（见 [review-response-r2.md](review-response-r2.md)）。
 > **测量方法**：在临时数据目录启动平台（`PI_BOT_NO_SERVE=1`），模型指向本机的假 OpenAI 兼容服务（`openai-completions` 流式接口），原样记录每次请求体，按场景拿到真正发给模型的 system 和 tools。脚本放在仓库外的临时目录，没有入库。token 数用 tiktoken `o200k_base` 计算，**只是近似值**：不同 provider 的分词器不同，Claude / DeepSeek 等的实际数字【待测】（读 provider usage 的 input token）。
 
 ## 0. 结论（先读这里）
@@ -16,7 +17,7 @@
    - **P5 · 没有维护机制**：提示词散在约 10 个 TS 文件的字符串里；除 1 条“某常量不在 instructions 里”的断言外，没有快照、没有长度预算、没有版本。改一句话没人知道实际发出去的是什么。
 3. **目标结构：五层 + 稳定前缀 / 易变后缀。** 平台内核（所有 Bot 相同）→ 角色模板（SOUL）→ Bot 自定义（记忆快照、技能索引）→ 部署规则（AGENTS.md 的目录 + 按需读取，可选 `AGENTS.local.md`）→ 动态上下文（时间、同伴、近期工作，放进**用户消息的包装头**或按需工具，不放 system）。提示词从 TS 字符串挪到 `prompts/*.md`，用一个极简模板函数渲染。
 4. **维护流程**：改提示词和改代码一样走 PR。每次改动都要：① 4 个场景的**黄金快照**（system + tools，入库，diff 进 PR）；② **长度预算**，由 pre-push 本地脚本检查（与 P-a 同一入口，0 成本）；③ `prompts/CHANGELOG.md` 一行；④ 发版前手动跑一小套**行为评测**（≤ 20 条脚本化对话，真模型，花费【待测】）。开发者视图能看到“这一轮实际发出去的提示词”和缓存命中。
-5. **落地**：12 个 PR（T-a…T-l），挂在现有 Phase 上。Phase 0 先做 0 风险的快照、预算、小修和时间头，Phase 1 做抽文件、去重、工具描述、行为规范和评测集，Phase 3 跟 P-c / P-g / K-f 合并做稳定化，并在开发者视图里显示本轮提示词。决策 C8-1…C8-8 见 §7。
+5. **落地**：12 个 PR（T-a…T-l），挂在现有 Phase 上。Phase 0 先做 0 风险的快照、预算、小修和时间头，Phase 1 做抽文件、去重、工具描述、AGENTS.md 注入上限（T-k = P-g，第 2 轮 review 后提前）、行为规范（T-g，必须在 T-k 之后）和评测集，Phase 3 跟 P-c / K-f 合并做稳定化，并在开发者视图里显示本轮提示词。决策 C8-1…C8-8 见 §7。
 
 ---
 
@@ -24,12 +25,12 @@
 
 ### 1.1 每次模型请求都发的部分（system + tools）
 
-pi-durable 在**每次模型请求**时重新渲染各 prompt section（`dist/harness/generation.js:84` `renderSections`），`instructions` 固定排在最后（pi-durable README 第 378 行）。下表按实际出现的顺序排列。长度取自 Dev DM 实测（请求 #3）。【事实】
+pi-durable 在**每次 prepare（每次模型请求前）**都重新渲染各 prompt section（`dist/harness/generation.js:84` `renderSections`），包括读 AGENTS.md 的 `workspace-rules`（identity.ts:14-31）；`instructions` 固定排在最后（pi-durable README 第 378 行）。**但重渲染不等于重写**：`planSystemEntries` 拿渲染结果和对话里已有的段逐个比较，（`dist/harness/prompt.js:56` 调 `planSections`，`:100-118`），文本完全一样时返回空 patch（`:118` `Object.keys(patch).length === 0 ? [] : [patch]`），不写新的 system entry，前缀缓存不受影响【事实：读 pi-durable 1.5.0 源码】。所以“每轮都读 AGENTS.md”的代价是一次磁盘读，不是一次缓存失效；真正击穿缓存的是文本**内容**变化（§1.3）。下表按实际出现的顺序排列。长度取自 Dev DM 实测（请求 #3）。【事实】
 
 | # | 段 | 位置 | 内容来源与刷新时机 | 字符 / token（实测） | 稳定性 |
 |---|---|---|---|---|---|
 | 1 | `soul` | src/plugins/identity.ts:14-31 | `bots/<id>/SOUL.md`，每次请求读 | 170 / 118（模板 7 份 402–876 字节） | 稳定，用户改 SOUL 才变 |
-| 2 | `workspace-rules` | src/plugins/identity.ts:14-31 | **整份** `AGENTS.md`（没有就 `CLAUDE.md`），从 agent 的 cwd 读，每次请求读 | 14,757 / 7,243 | 文件改了就变；**没有工作目录的 Bot 也会读到全局第一个工作目录的文件**（§2 P1） |
+| 2 | `workspace-rules` | src/plugins/identity.ts:14-31 | **整份** `AGENTS.md`（没有就 `CLAUDE.md`），从 agent 的 cwd 读，每次请求读 | 14,757 / 7,243 | 文件内容变了才写新的 system entry（文本不变时 patch 为空）；**没有工作目录的 Bot 也会读到全局第一个工作目录的文件**（§2 P1） |
 | 3 | `memory-guide` | src/plugins/memory.ts:11-29 | 常量 | 647 / 398 | 稳定；**标签套了两层**（P3） |
 | 4 | `user-profile` / `bot-memory` | src/plugins/memory.ts:257 起 | 冻结快照（`injection: frozen`），带 “(已用/上限 字符)” | 61 / 42（测试数据几乎为空；生产规模【待测】） | 冻结点之间稳定 |
 | 5 | `skills` | src/plugins/skills.ts:77-88 | 技能索引：私有 `bots/<id>/skills` + 共享 `~/.agents/skills`，每次请求扫盘 | 4,519 / 2,174（测试机上 35 个技能；生产数量【待测】） | 装或删技能就变（K-a / K-f 已计划） |
@@ -105,7 +106,7 @@ pi-durable 在**每次模型请求**时重新渲染各 prompt section（`dist/ha
 
 1. instructions 只在冻结点重算：建会话、reset、压缩后、用户在设置里改了 Bot（00 原则 3，P-c）。
 2. 同伴列表只列 id 和名字，排序固定；新建 Bot 不触发已有会话重算，下一个冻结点再进（模型要最新名单就调 `list_bots` 之类的工具）。
-3. 近期工单摘要从 instructions 移出：由“回执”带到对话里（C1-h 送达账本已经保证），或按需 `get_task`。
+3. 近期工单摘要从 instructions 移出：由“回执”带到对话里（C1-h 送达账本已经保证），或按需 `list_tasks` / `get_task`。**这改的是 D131 第 2 点**（“DM 提示里附最近 5 条工单微摘要”），已单独记为 **D134**：行为差异是模型不再自动看到最近工作摘要，要问“最近在干什么”时得主动查；D134 落地前 D131.2 仍然有效。
 4. cwd 行与 agent 真实 cwd 用同一个值；没有工作目录的 Bot 用自己的 home（修 P1b）。
 5. 测试 `test/prompt-stability.test.ts`：同一会话连续两轮、中间新建 Bot / 改工单状态 / MCP 断开，system 哈希不变（P-c 已列）。
 
@@ -179,14 +180,16 @@ prompts/
 | T-d | 1 | 提示词抽到 `prompts/`（§3.4），**只搬家不改字**：快照必须完全一致 | T-a | 打包漏文件 → 启动检查缺文件就报错 | 快照 diff 为空；打包后的安装包能启动 |
 | T-e | 1 | 去重：任务书、回执、静默规则各留一处；回执措辞统一 | T-d | 低 | 快照 diff 可读；行为评测不退步 |
 | T-f | 1 | 工具描述规范（§3.3）：中文描述 + 参数描述 + 返回值不下指令；同 PR 更新 `report_to_user` / `spawn_subagent` 描述（与 C1-d、C1-e 同步合入） | T-d、C1-d、C1-e | 描述改了模型选工具的习惯会变 → 跑行为评测 | 工具总长不超预算；行为评测通过 |
-| T-g | 1 | L0 行为规范（§3.5）+ 用户可见术语（与 07-web-copy 术语表共用） | T-d、C7-8 | 模型风格变化 | 行为评测“术语泄漏”“先回一句”项通过 |
+| T-k | 1（第 2 轮 review 从 3 提前） | AGENTS.md 注入策略（§3.7，**就是 P-g，合并做**）：先在现有 AGENTS.md 上加红线章节标记，不等 D-e 重写 | T-d、C6-4、C8-3 | 模型漏读规则 → 红线章节全文 | 注入长度断言；红线章节完整 |
+| T-g | 1（**必须在 T-k 之后**） | L0 行为规范（§3.5）+ 用户可见术语（与 07-web-copy 术语表共用） | T-d、**T-k**、C7-8 | 模型风格变化 | 行为评测“术语泄漏”“先回一句”项通过 |
 | T-h | 1 | `prompt:eval` 行为评测集（§4） | T-d | 花钱 → 只手动跑 | 能跑出逐条结果表 |
 | T-i | 3 | 开发者视图“本轮提示词”（需要一个只读接口返回本轮各段和 usage） | W-t（开发者视图） | 低 | 手工验收 |
-| T-j | 3 | 稳定化：instructions 只在冻结点重算、近期工单移出 instructions（**就是 P-c，合并做**） | M-g、C1-h | 模型看到的同伴 / 工单不是最新 → 按需工具 | `test/prompt-stability.test.ts` |
-| T-k | 3 | AGENTS.md 注入策略（§3.7，**就是 P-g，合并做**） | D-e、C6-4、C8-3 | 模型漏读规则 → 红线章节全文 | 注入长度断言；红线章节完整 |
+| T-j | 3 | 稳定化：instructions 只在冻结点重算、近期工单移出 instructions（**就是 P-c，合并做**）。**改 D131.2，按 D134 执行**，同一 PR 更新 `docs/bot-collaboration-v2.md` 的对应描述 | M-g、C1-h、D134 | 模型看到的同伴 / 工单不是最新 → 按需工具 | `test/prompt-stability.test.ts`；行为评测加一条“问最近在干什么时会主动查” |
 | T-l | 3 | 技能索引冻结 + 预算（与 K-f / K-g 合并） | K-a | 新技能要到下一个冻结点才看到 | 技能段 ≤ 预算 |
 
-依赖顺序：T-a → T-b / T-c → T-d → T-e / T-f / T-g / T-h；Phase 3 的 T-i（跟 W-t 开发者视图一起）、T-j / T-k / T-l 依赖 T-d（改的是文件不是字符串）。
+依赖顺序：T-a → T-b / T-c → T-d → T-e / T-f / T-h，以及 **T-d → T-k → T-g**；Phase 3 的 T-i（跟 W-t 开发者视图一起）、T-j / T-l 依赖 T-d（改的是文件不是字符串）。
+
+**为什么 T-g 必须在 T-k 之后**：T-g 往 L0 内核里加行为规范和红线条款，system 会变长。如果它先上，AGENTS.md 还是整份注入（挂仓库 Bot 约 7.2k token），① T-a 设的“现状 +10%”预算会先被打破；② 新加的红线条款和整份 AGENTS.md 里的大段规则混在一起，红线被稀释、甚至互相重复，等于短暂违反“红线必须完整且醒目”的要求。先做 T-k（截到 ≤ 8,000 字符、红线章节全文保留），再加 T-g。
 
 ## 6. 风险与验收
 
@@ -206,7 +209,7 @@ prompts/
 | C8-5 | 行为评测怎么跑？ | pre-push 自动 / 发版前手动 + 改 L0 时手动 / 不做 | **发版前手动 + 改 L0 时手动**；pre-push 只跑快照和预算（0 成本） | 待你拍板 |
 | C8-6 | 提示词版本怎么记？ | CHANGELOG + 运行元数据记哈希 / 只靠 git | **CHANGELOG + 哈希** | 待你拍板 |
 | C8-7 | 没有工作目录的 Bot 是否还借用第一个工作目录？ | 不借用，用自己的 home / 维持 | **不借用**（注释原本就是这个意思；也是 09 的安全项） | 待你拍板 |
-| C8-8 | 固定开销预算 | 助理 DM ≤ 8k、挂仓库 Bot ≤ 10k token / 其他数字 | 按建议，T-a 先记录现状，T-k 后收紧 | 待你拍板 |
+| C8-8 | 固定开销预算 | 助理 DM ≤ 8k、挂仓库 Bot ≤ 10k token / 其他数字 | 按建议，T-a 先记录现状，T-k 后收紧（T-k 已提前到 Phase 1） | 待你拍板 |
 
 ## 8. 未验证事项
 

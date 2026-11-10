@@ -2490,3 +2490,28 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **没做的（G-1 其余部分）**：用户确认生产只在自己设备的局域网里用，**不改监听地址**（仍是所有网卡），也不加访问令牌。已知剩余风险：① DNS rebinding 下攻击页的 Origin 与 Host 是同一个攻击者域名，本闸门挡不住；要挡得加 Host 白名单或令牌。② GET 接口仍可被同局域网设备或 rebinding 页面读取。③ 同局域网的任何设备不带 Origin 直接调用照样放行（无鉴权）。
 - **审过的调用方**：`web/src/lib/api.ts` 的 `api()` 总是带 `Content-Type: application/json`，空体请求 `Content-Length: 0`；`scanEnvironment` / `probeEnvironment` 手写的 `fetch` 也带 JSON 头；带附件发消息走 `FormData`（multipart，已放行）。CLI（`status` / `update` / `doctor`）只调 `GET /health`，不走写接口。
 - **回滚**：revert 本提交（`write-guard.ts`、`server.ts` 一行、`vite.config.ts` 代理、测试与文档）。无数据、无迁移。
+
+### D133. 私有分身可续用：`spawn_subagent(continueId)` 复用同一会话，运行中等于插话（推翻 D131.3 的「一次性」）
+
+- **日期**：2026-11-10
+- **状态**：已采纳（用户在 PR #91 拍板 C1-2：用 `continueId`，放 Phase 1）。**代码随重构计划的 C1-e 落地；C1-e 合并之前，现有代码仍按 D131.3 运行。**
+- **背景**：D131.3 与 `docs/bot-collaboration-v2.md`（§3.3「直接下线的冗余工具」一节）把分身定为「一次性自包含子任务」：`app.subagent_run` 跑完一轮就终态，同一条工作流的第二步只能再开一个新分身、重写一遍 spec，分身运行中也没法补一句话。用户要的是「对同一个后台任务说『再改一下』，它记得上下文」。方案见 `docs/refactor/01-bot-session-collab.md` §0 第 3 条、§3.4、§3.5、C1-e。
+- **决定**：`spawn_subagent` 加可选参数 `continueId`，**不加新工具**（不恢复 `message_worker`，不加 `message_subagent`），**不做常驻分身**。四条规则：
+  1. **复用同一会话**。`continueId` 指向的分身已结束时，新一轮的 open 直接复用原 `subagentConversationId`，上下文都在；新 run 写一行 `subagent_runs`，`continue_of` 指向原项。
+  2. **运行中带 `continueId` 等于插话**。分身还在跑时不建新任务，直接把这句话作为 steer 提交到分身会话（与 `message_task` 对工单的做法一致），返回「已插话」。
+  3. **回执前必须 drain**。分身现在没有 drain 阶段（`SubagentState` 只有 `open` / `run` / `report`，`src/runtime/subagent.ts:21-24`；工单有，`assignment.ts:230`）。`app.subagent_run` 升 v2，补 `drain`（做法同 D131.5），写 `migrate()`；否则插话之后回报可能先发出。
+  4. **全部停止仍按 `subagent_runs` 显式取消**。不依赖整树 `abort({ background: true })`。
+- **未证实，落地前必须先写测试**：父会话的 abort 能否打到「分身 owner 任务已终态之后新开的一轮」。外部 review 读 pi-durable 源码的结论是只有「链已加载时」才会穿过终态节点，取消后新开的那一轮有可能收不到 abort。C1-e 的第一个提交先写这条集成测试（分身完成 → 续用开新一轮 → 父会话 abort / 全部停止 → 新一轮终态、`subagent_runs` 为 `cancelled`）；打不到时，第 4 条的显式取消是唯一保障。
+- **保留的边界**：只有原父会话能续用或插话（沿用 `cancel_subagent` 的权限判断），外部 Bot 和其他会话不行；父会话是已终态的工单时续用被拒（D131.3 的「不把已结束的工单会话再叫醒」保留）。
+- **推翻了什么**：D131.3 里「分身一次性、跑完即终态、不可寻址」的那部分，以及 `docs/bot-collaboration-v2.md` 里「分身是一次性自包含子任务」的说法。D131 其余条款不变（分身仍不写看板行、仍以 `followUp` 回投父会话、并发仍单独计数）。
+- **回滚**：revert C1-e。v2 任务定义要保留到在途 v2 分身全部结束，否则它们会被阻塞。
+
+### D134. 近期工作摘要搬出 DM 提示词（改 D131.2 的「DM 提示里附最近 5 条工单微摘要」）
+
+- **日期**：2026-11-10
+- **状态**：已定方向，随重构计划的 T-j（= P-c，Phase 3）落地。**T-j 合并之前，D131.2 的微摘要照旧注入。**
+- **背景**：D131.2 让执行方 DM 的 instructions 附最近 5 条工单微摘要（`#id | 标题 | 状态 | ≤100 字`，`db.recentWorkDigest`，由 `threads.ts` 的 `instructionsFor` 拼进去）。工单状态一变，instructions 文本就变，同一 DM 的 system 被改写，整段对话的前缀缓存失效（`docs/refactor/08-prompts.md` §1.3 实测）。pi-durable 只在段文本变化时才写新的 system entry，所以问题出在内容易变，不在重渲染本身。
+- **决定**：`recentWorkDigest` 不再进 DM 的 instructions。最近的工作状态由两条路径给到模型：① 工单 / 分身结束时的回执本来就进对话（送达由 C1-h 的送达账本保证）；② 需要时主动调 `list_tasks` / `get_task`。instructions 只在冻结点（建会话、reset、压缩后、用户改了 Bot 设置）重算。
+- **行为差异（要写进发版说明）**：模型**不再自动看到**最近工作摘要。用户问「最近在干什么」「上一个任务怎么样了」时，模型要先调工具查，不能凭提示词回答。T-j 同一 PR 在提示词的工作方式段加一句「问到近期工作时先查 `list_tasks`」，行为评测加一条用例。
+- **推翻了什么**：D131.2 最后一句（「DM 提示里附最近 5 条工单微摘要」）。D131.2 其余部分不变。`docs/bot-collaboration-v2.md` 里「更新近期工单微摘要」的两处描述在 T-j 的 PR 里同步改。
+- **回滚**：revert T-j；无数据变化。

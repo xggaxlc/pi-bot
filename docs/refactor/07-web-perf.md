@@ -1,6 +1,7 @@
 # 07 · 前端 · 性能：实测、问题与方案
 
 > 入口与决策清单见 [07-web.md](07-web.md)。行号指 `b59d744`。
+> 修订：第 2 轮 review——轮询数字补前提、渲染耗时口径修正、F1 压缩细节、F4 砍掉、F5 三刀、F9 风险（见 [review-response-r2.md](review-response-r2.md)）。
 > **本文件所有数字都来自本次在开发机上的实测**（不是生产实例，数据目录为 `/tmp` 下的空目录）。测试脚本与环境见 §4；没测到的写【待测】并附测法。
 
 ## 1. 实测数字
@@ -48,14 +49,16 @@ vite 提示 “Some chunks are larger than 500 kB after minification”。代码
 - 资源带 hash，并且是 `immutable`，所以重复访问会命中缓存；但每次发版整个唯一的 chunk 都会失效，要重新下载 1.57MB。
 - 首屏 DOM 节点 669 个，JS 堆 12.3MB。
 
-### 1.5 空闲时的请求（同一环境，页面打开后静置 62 秒）【事实】
+### 1.5 空闲时的请求（同一环境，页面打开后静置 62 秒，**右侧检查器分区展开**——≥1100px 时默认展开）【事实】
 
 | 接口 | 次数 | 来源 |
 |---|---|---|
 | `/api/subagents?botId=` | **16** | SubagentsSection.tsx:17、77（每 4 秒，**没有可见性判断**，检查器分区展开就一直轮询） |
 | `/api/unread` | 4 | App.tsx:81、185-193（每 15 秒，有可见性判断） |
 
-另外，打开工作详情（BotHandoffDialog）时每 1.5 秒轮询一次（BotHandoffDialog.tsx:77、353）【事实：读代码；本次没有可打开的任务，未计数】。
+**前提**：16 次是分区展开时的数字；review 实测分区**收起**时 `/api/subagents` 为 **0 次**。所以这不是普遍问题，而是“默认展开”造成的，与“抽屉默认收起”（C7-2）的结论一致。
+
+另外，打开工作详情（BotHandoffDialog）时每 1.5 秒轮询一次（BotHandoffDialog.tsx:77、353）；任务到终态后 effect 直接返回、不再轮询（BotHandoffDialog.tsx:335，`current = liveTask ?? task`）【事实：读代码；本次没有可打开的任务，未计数】。
 
 ### 1.6 消息列表渲染（SSR 代理基准）【事实，但只是代理指标】
 
@@ -67,6 +70,8 @@ vite 提示 “Some chunks are larger than 500 kB after minification”。代码
 | 200 | 115.8 ms |
 | 500（= 后端 `TRANSCRIPT_LIMIT`，thread-query.ts:43） | **291.4 ms** |
 
+**口径修正（第 2 轮 review）**：上表的合成数据“有表格、代码块未真正高亮”，是**下限**。review 用带真实高亮代码块的数据复测，500 条为 **483ms / 966ms**（两组数据，比上表高 1.7–3.3 倍）【review 实测，本方未复测】。结论不变且更强：必须做渲染隔离，长列表方案要认真测。
+
 意义：这是“整条列表从头算一遍”的成本（Markdown 解析 + 代码高亮 + 生成 React 元素），不含 DOM 操作。**浏览器里每个 `live` 事件实际花多少时间，本次没有测【待测】**（测法见 §4.4）。但从代码看，现在每个 `live` 事件都会触发这样一次整表重算（P3）。
 
 ## 2. 问题清单
@@ -75,10 +80,10 @@ vite 提示 “Some chunks are larger than 500 kB after minification”。代码
 |---|---|---|---|
 | P1 | **生产服务器不压缩静态资源** | §1.4；src/server.ts:249-262 | 弱网首屏 9.4 秒，压缩后 3.75 秒 |
 | P2 | **只有一个 chunk，全部 Prism 语言都打进来了** | §1.1–1.3 | 入口 gzip 493 kB；每次发版全部重新下载 |
-| P3 | **流式输出时整条时间线重算**：所有状态都在 App 里，`live` 事件更新 `liveState` → App → ChatArea → ChatMessageList 全部重渲染；`ChatMessageList` 的 `React.memo` 被 ChatArea 传入的内联回调打破（ChatArea.tsx:655-666 的 `onSelectTask`、`onOpenRunsDialog`、`onOpenLightbox`、`onOpenBotMessage`、`onOpenCompaction`、`onDismissCompactionError`）；`MessageRenderer` 没有 memo；Sidebar 也跟着重渲染（Sidebar 没有 memo，App.tsx:992-1028） | 读代码【事实】；§1.6 | 500 条时每个 `live` 事件可能要几百毫秒【推断，待测】 |
+| P3 | **流式输出时整条时间线重算**：所有状态都在 App 里，`live` 事件更新 `liveState` → App → ChatArea → ChatMessageList 全部重渲染；`ChatMessageList` 的 `React.memo` 被 ChatArea 传入的内联回调打破（ChatArea.tsx:655-666 的 `onSelectTask`、`onOpenRunsDialog`、`onOpenLightbox`、`onOpenBotMessage`、`onOpenCompaction`、`onDismissCompactionError`）；`MessageRenderer` 没有 memo；Sidebar 也跟着重渲染（Sidebar 没有 memo，App.tsx:992-1028） | 读代码【事实】；§1.6 | 500 条时每个 `live` 事件可能要几百毫秒（SSR 代理 291–966ms，§1.6）【推断，待测】。**只把回调改成 `useCallback` 收益为零**：流式气泡在列表内部渲染（ChatMessageList 内部），`liveState` 一变整表照旧重算；`tasks` / `approvals` 也是整表 props |
 | P4 | **Markdown 里 @Bot 识别的成本是 O(文本节点数 × Bot 数)**：每个文本节点对每个 Bot `new RegExp(...)` 并 `test` | MessageRenderer.tsx `text()`（buildMarkdownComponents 内） | Bot 多时放大 P3【推断】 |
 | P5 | **事件来了还要全量重拉**：`task` 事件已经带着完整的 BoardTask，前端却重拉 `/api/tasks`（服务端 `listTasks({limit:500})`，work.ts:906-907）和 `/api/approvals`；`entries` / `snapshot` 里只要出现一张 task-card 也会重拉一次（App.tsx:349-351、365-367、431-438） | 【事实】 | 每次协作状态变化都要传最多 500 行 |
-| P6 | **轮询**：`/api/subagents` 4 秒、工作详情 1.5 秒、`/api/unread` 15 秒 | §1.5 | 空闲时也在产生负载；多开标签页时成倍增加 |
+| P6 | **轮询**：`/api/subagents` 4 秒（分区展开时）、工作详情 1.5 秒（到终态即停）、`/api/unread` 15 秒 | §1.5 | 空闲时也在产生负载；多开标签页时成倍增加 |
 | P7 | **`/api/unread` 在服务端很重**：每次调用对每个 DM 最多读 2×100 条 entry 并逐条转换（platform.ts:822-853） | 【事实：读代码】；空数据时 10ms，真实规模【待测】 | 每个标签页每 15 秒一次，外加每个 `task` / `global` 事件触发一次 |
 | P8 | `tailwind-merge` ≈100 KiB | §1.2 | 小；看 `cn()` 的用法决定能不能换成 `clsx` |
 | P9 | **长列表不做虚拟化**：一次最多渲染 500 条（thread-query.ts:43），每条都带完整的 Markdown DOM | 代码里没有 virtual / IntersectionObserver / content-visibility（`rg` 为空） | 长话题滚动、切换 Bot 时卡顿【推断，待测】 |
@@ -90,18 +95,18 @@ vite 提示 “Some chunks are larger than 500 kB after minification”。代码
 
 | # | 方案 | 对应问题 | PR | 预期收益 |
 |---|---|---|---|---|
-| F1 | 构建后生成 `.br` / `.gz`（vite 插件或构建脚本，用 Node 自带的 zlib，不加依赖）；`serveStatic({ root: './public', precompressed: true })`（`@hono/node-server` 2.1.6 的类型定义里有 `precompressed?: boolean`【事实：dist/serve-static.d.mts:11】，行为在 PR 里验证）；兜底可以用 Hono 内置的 `compress()`（只支持 gzip / deflate） | P1 | W-a | 弱网 FCP 9.4 秒 → 约 3.7 秒（§1.4 的 gzip 对照组）；brotli 再小 20%（382 vs 480 KiB） |
+| F1 | **`.br` / `.gz` 写进 `web/package.json` 的 `build` 脚本**（Node 自带 zlib，不加依赖），脚本末尾校验每个 `assets/*.js` / `assets/*.css` 都有对应文件、缺了就失败；`serveStatic({ root: './public', precompressed: true })`——源码确认找不到预压缩文件时**静默回退到未压缩、不报错**（@hono/node-server 2.1.6 `dist/serve-static.mjs:100-113`，带 `Vary`），所以生成步骤不能放在可选的 vite 插件或手工命令里。`/api/*` 用 Hono 的 `compress()` 兜底：默认过滤正则对 `text/event-stream` 有负向前瞻（hono 4.13.16 `dist/utils/compress.js:9`），**SSE 不会被压缩、不会被缓冲** | P1 | W-a | 弱网 FCP 9.4 秒 → 约 3.7 秒（§1.4 的 gzip 对照组）；brotli 再小 20%（382 vs 480 KiB） |
 | F2 | `PrismLight` + 固定语言集；未注册的语言按纯文本显示 | P2 | W-b | gzip −201 kB（§1.3 A） |
-| F3 | `React.lazy` 加载所有弹窗和设置页；`manualChunks` 拆出 `vendor-react`、`vendor-radix`、`markdown`，发版时 vendor 不失效；空闲时用 `requestIdleCallback` 预取 | P2 | W-b | 入口 gzip 233 kB（§1.3 B）；再懒加载 Markdown 可以到 149 kB（C） |
-| F4 | Markdown 懒加载：首屏先用纯文本占位（保留换行），渲染器加载完再替换；或者只对首屏可见的 N 条先做纯文本 | P2 | W-b（可选，看 F3 后的实测） | 入口 gzip 149 kB |
-| F5 | 渲染隔离：store 细粒度订阅（07-web §2.2）；流式气泡拆成独立组件，只订阅 `live`；`MessageRenderer` 用 `React.memo`（按 `content` / `thinking` / `showThinking` 比较）；消息行组件按 `entry.id` + `entry.seq` memo；回调用 `useCallback`，或者通过 store 的命令传递 | P3 | W-c（memo 与回调稳定化可以先做，不依赖 store）→ W-f | 一个 `live` 事件只提交流式气泡（验收标准，§4.4） |
-| F6 | @Bot 识别：按 Bot 名单预编译**一个**正则（名字转义后用 `|` 连接），按 bots 签名 memo | P4 | W-c | O(文本节点数) |
+| F3 | `React.lazy` 加载所有弹窗和设置页；`manualChunks` 拆出 `vendor-react`、`vendor-radix`、`markdown`，发版时 vendor 不失效；空闲时用 `requestIdleCallback` 预取 | P2 | W-b | 入口 gzip 233 kB（§1.3 B）；§1.3 C 只作对照，不做（F4 已砍） |
+| ~~F4~~ | **砍掉（第 2 轮 review）**：Markdown 懒加载会让首屏先显示纯文本再替换，消息高度跳变，和“跟随到底部”的滚动逻辑打架；F2 + F3 已经把入口降到 233 kB，不值得冒这个险 | — | — | — |
+| F5 | 渲染隔离，**三刀按顺序**：① 流式气泡移出 `ChatMessageList`，单独订阅 `live`；② `MessageRenderer` 用 `React.memo`（按 `content` / `thinking` / `showThinking` 比较）；③ 消息行组件按 `entry.id` + `entry.seq` memo。另加一个按 id 订阅的小 store（约 150 行，`useSyncExternalStore`）承载 `tasks` / `approvals`，它们现在是列表 props，一变整表重算。回调稳定化（`useCallback`）只是第 ③ 刀的前提，单独做没有收益 | P3 | W-c（不依赖 W-f；W-f 在 Phase 2 把小 store 并进统一 store） | 一个 `live` 事件只提交流式气泡（验收标准，§4.4） |
+| F6 | @Bot 识别：按 Bot 名单预编译**一个**正则（名字转义后用 `\|` 连接），按 bots 签名 memo | P4 | W-c | O(文本节点数) |
 | F7 | 事件驱动：`task` / `work` 事件按 payload upsert；`approval` / `approval_resolved` 同样处理；只在 `connected`（重连）时整体重拉一次 | P5 | W-d（现有 `task` 事件就能做）→ W-api-1 | 去掉每次事件后的全量重拉 |
 | F8 | 去掉轮询：工作抽屉收起时不拉数据；后台任务状态走 SSE；工作详情订阅执行会话（`/api/events?conversationId=<执行会话>`，或者在同一条连接上加 `watch=` 参数）；未读走 `activity` 事件（W-api-3） | P6、P7、P12 | W-d、W-n | 空闲 60 秒请求数降到 0（只剩 20 秒一次的 SSE ping） |
-| F9 | 长列表：消息行加 `content-visibility: auto; contain-intrinsic-size: auto 120px`（零依赖）；实测不够再考虑虚拟列表（C7-6），并保证滚动锚定和“回到底部”的行为不变 | P9 | W-c → W-u | 【待测】：500 / 2000 条时的首帧和滚动帧率 |
+| F9 | 长列表：消息行加 `content-visibility: auto; contain-intrinsic-size: auto <实测值>`（零依赖）。**风险**：未渲染行的占位高度会计入 `scrollHeight`，ChatArea 用 `FOLLOW_THRESHOLD = 60`（ChatArea.tsx:47）判断“是否在底部”，所以**回到底部、未读计数、深链定位、scroll anchoring** 四处都要专门测；`contain-intrinsic-size` 不要拍 120px，先在真实话题上量行高分布再定。实测不够再考虑虚拟列表（C7-6） | P9 | W-c → W-u | 【待测】：500 / 2000 条时的首帧和滚动帧率 |
 | F10 | 断点续传：重连时带 `sinceSeq`，服务端只补差量（W-api-4） | P10 | W-q | 重连流量从“≤500 条”降到“错过的那几条” |
 | F11 | `live` 发增量（W-api-5），先测再定 | P11 | 视 §4.5 的结果 | 【待测】 |
-| F12 | 性能预算脚本（本地 pre-push 脚本，CI 跑同一脚本，见 P-a）：`vite build --outDir /tmp/...` 后检查入口 chunk gzip ≤ 240 kB（W-b 完成后再收紧到 160 kB）；CSS gzip ≤ 15 kB | 守护 | W-b | 防止体积回涨 |
+| F12 | 性能预算脚本（本地 pre-push 脚本，CI 跑同一脚本，见 P-a）：`vite build --outDir /tmp/...` 后检查入口 chunk gzip ≤ 240 kB（W-b 完成后按实测值收紧，F4 已砍，不再以 160 kB 为目标）；CSS gzip ≤ 15 kB；同时检查 `.gz` / `.br` 齐全（F1） | 守护 | W-b | 防止体积回涨 |
 
 **不做的事**：不换框架（Preact 之类）；不做 SSR；不加 Service Worker（局域网自用，收益不抵复杂度）；不为了体积去换掉 Radix。
 
@@ -152,10 +157,10 @@ curl -s -o /dev/null -w '%{time_total} %{size_download}\n' http://127.0.0.1:<端
 | 指标 | 现在 | 目标 | 阶段 |
 |---|---|---|---|
 | 静态资源压缩 | 无 | br / gzip | Phase 0（W-a） |
-| 入口 JS gzip | 493 kB | ≤ 240 kB（W-b）→ ≤ 160 kB（W-b + F4） | Phase 0 |
+| 入口 JS gzip | 493 kB | ≤ 240 kB（W-b；F4 已砍） | Phase 0 |
 | 弱网 FCP（§4.2 弱网档） | 9.4 秒 | ≤ 3 秒 | Phase 0 |
 | 一个 `live` 事件引起的提交 | 整条列表【推断】 | 只有流式气泡 | Phase 0（W-c） |
-| 空闲 60 秒的轮询请求 | 20 次（§1.5） | 0 次 | Phase 0（W-d，部分）/ Phase 1（W-n） |
+| 空闲 60 秒的轮询请求 | 分区展开时 20 次、收起时 4 次（§1.5） | 0 次 | Phase 0（W-d，部分）/ Phase 1（W-n） |
 | 协作状态变化后的重拉 | `/api/tasks` + `/api/approvals` 全量 | 0（按事件 upsert） | Phase 0（W-d）/ Phase 2（W-api-1） |
 | 重连流量 | ≤500 条快照 | 差量 | Phase 2（W-q） |
 | 500 条时滚动 | 【待测】 | ≥ 50 fps | Phase 0（F9）/ 视实测 |

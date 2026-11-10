@@ -4,17 +4,20 @@
 > 范围：00–08 没覆盖的问题。每项都对照代码核实过；**查过、没发现实际问题的方向不列**（见 §3）。
 > 标注：【事实】读代码 / 实测；【推断】未运行验证；【待测】需实测（给测法）。实测都在临时数据目录、进程内 `app.request()` 完成，没有起监听端口，也没有连任何实例。
 > 档位：**体验 / 稳定（含安全）/ 可维护**；优先级 P0（Phase 0 就做）> P1 > P2 > P3。
+> 修订：第 2 轮 review——G-1 已由 PR #92 修复（D132），遗留风险拆成 G-1a/b/c；G-2、G-3 进 Phase 0；G-3、G-6 措辞修正；补“路径穿越已核实不存在”（见 [review-response-r2.md](review-response-r2.md)）。
 
 ## 0. 按优先级排序
 
 | # | 优先级 | 档位 | 一句话 | Phase |
 |---|---|---|---|---|
-| G-1 | **P0** | 稳定（安全） | 本地 API 没有任何鉴权，监听所有网卡，并接受跨站的“简单请求”：用户浏览任意网页，那个网页就能替你给 Bot 发消息、建 Bot、触发升级 | 0 |
+| G-1 | ~~P0~~ **已修复** | 稳定（安全） | 本地 API 接受跨站的“简单请求”：任意网页能替你给 Bot 发消息、建 Bot、触发升级 → **PR #92 已修**（D132，`91ed0ad`：写请求 Origin 与 Host 一致 + 只收 `application/json`） | 0（已完成） |
+| G-1a | P2 | 稳定（安全） | 遗留：DNS rebinding 能绕过写请求闸门，也能读 GET | 2 |
+| G-1b、G-1c | P3 | 稳定（安全） | 遗留：局域网内 GET 仍可读；无 `Origin` 的非浏览器调用不鉴权（用户当前接受） | 按需 |
 | G-2 | **P0** | 稳定（安全） | 没挂工作目录的 Bot 会借用全局第一个工作目录：cwd、审批的文件根、`send_file` 的根都是别人的仓库 | 0 |
-| G-3 | **P0** | 稳定 | 网页升级不装依赖，失败也不回滚：依赖一变（比如 pi-durable 升级）升级就会坏，坏了停在半路 | 0 |
+| G-3 | **P0** | 稳定 | 升级（网页和 CLI 都走 `runUpgrade()`）不装依赖、探活失败**不回滚**（确定）；lockfile 变化时升级**可能**坏（typecheck 失败，或运行时缺依赖） | 0 |
 | G-4 | P1 | 稳定（安全） | 外部内容（网页、文件、MCP 结果）原样进上下文，没有“这是数据不是指令”的隔离；默认策略下 shell 和网络不审批 | 1 |
 | G-5 | P1 | 稳定 | 没有定期备份；删除 Bot 是立即 `rm -rf`，没有回收站 | 1 |
-| G-6 | P1 | 稳定 | 进程级兜底缺失：没有 `unhandledRejection` 处理；仓库里没有带自动重启的服务单元；`/health` 只回 ok + uptime + 版本 | 1 |
+| G-6 | P1 | 稳定 | 缺 `unhandledRejection` 处理和有内容的 `/health`（现在只回 ok + uptime + 版本）；崩溃后能否自动重启取决于部署方的服务配置（仓库里没有 Linux 服务单元文件，未核实），作为部署文档建议项 | 1 |
 | G-7 | P1 | 体验 | 成本看不见、管不住：只有工单和定时运行记 `cost`，DM 没有汇总，也没有预算和限额 | 2 |
 | G-8 | P2 | 稳定 | 模型调用失败没有备用模型 | 2 |
 | G-9 | P2 | 稳定（安全） | `web_fetch` 的内网防护只看主机名字面量：跟随重定向、域名解析到内网都能绕过 | 1 |
@@ -26,29 +29,23 @@
 
 ---
 
-## 1. P0
+## 1. P0（G-1 已修复，G-2、G-3 进 Phase 0）
 
-### G-1 本地 API 无鉴权 + 接受跨站请求
+### G-1 本地 API 无鉴权 + 接受跨站请求 —— **已由 PR #92 修复（D132，合并提交 `91ed0ad`）**
 
-**是什么。** 所有 `/api/*` 都不鉴权，进程监听所有网卡；请求体不看 Content-Type 就按 JSON 解析，所以跨站网页用 `fetch(..., {mode:'no-cors', headers:{'content-type':'text/plain'}})` 这类不触发预检的“简单请求”就能改状态。
+**修复内容（已合入 master）。** `src/routes/write-guard.ts` 在所有路由之前挂载，只管写请求（POST / PUT / PATCH / DELETE）：`Origin` 的 `host:port` 必须与请求的 `Host` 一致（或命中 `PI_BOT_ALLOWED_ORIGINS` 白名单），否则 403；没有 `Origin` 的非浏览器调用放行；带请求体的写请求只收 `application/json`（带附件发消息额外收 `multipart/form-data`），否则 415。不认任何 IP / 网段 / localhost 特例，所以局域网 IP、Tailscale IP、主机名访问都照常可用。用户确认生产只在自己设备的局域网里用，**不改监听地址、不加令牌**（C9-3 已定）。详见 `docs/DECISIONS.md` D132。
 
-**证据。**
-- 监听：`serve({ fetch: app.fetch, port })` 不传 hostname（server.ts:268）；`@hono/node-server` 调 `server.listen(port, hostname)`（dist/index.mjs:1352），hostname 为 undefined 时 Node 监听所有地址。【事实】
-- 中间件：server.ts:249-262 只设缓存头和静态文件，没有鉴权、Origin 或 Host 检查；全仓库 grep 不到 cors / Origin 处理。上传文件接口的注释自己写着“这个接口没有鉴权”（routes/threads.ts:258）。【事实】
-- 解析：`parseJsonBody` 直接 `c.req.json()`（routes/http.ts:10-12），不检查 Content-Type。【事实】
-- **实测**（临时数据目录，进程内请求）：带 `Origin: https://evil.example`、`Content-Type: text/plain` 的 `POST /api/bots` 返回 200，Bot 建成；同样的 `POST /api/bots/:id/messages` 返回 200，消息进了队列（`submissionId` 已分配）。【事实】
-- 默认安全策略是 `standard`（security.ts:100），其中 `shell: allow`、`network: allow`（security.ts:51-62）：消息进了 Bot，普通 shell 命令不经审批就会执行【推断：链路由上面两条实测 + 策略表推出，没有让模型真跑命令】。`POST /api/system/upgrade`（server.ts:136）同样是 POST，能被跨站触发【推断】。`PUT /api/security` 要预检，跨站调不动【推断】。
+**原始问题（留档）。** 所有 `/api/*` 都不鉴权，进程监听所有网卡；请求体不看 Content-Type 就按 JSON 解析，跨站网页用 `fetch(..., {mode:'no-cors', headers:{'content-type':'text/plain'}})` 这类不触发预检的“简单请求”就能改状态。实测（临时数据目录，进程内请求，修复前）：带 `Origin: https://evil.example`、`Content-Type: text/plain` 的 `POST /api/bots` 返回 200、Bot 建成；`POST /api/bots/:id/messages` 返回 200、消息进了队列。默认 `standard` 策略里 `shell: allow`（security.ts:51-62），所以链路是“访问一个恶意网页 → 给 Bot 发消息 → Bot 执行命令”【推断：没有让模型真跑命令】。
 
-**为什么重要。** 等于“访问一个恶意网页 → 在这台机器上执行命令”。DNS rebinding 能让跨站页面读到响应（没有 Host 检查）【推断】。同一局域网里的任何设备也能直接操作。
+**关于 `GET /api/events` 能否被跨站读取（第 2 轮 review 的补充，本方核实后不采纳为 P0）。** review 说 SSE 能被跨站读到 transcript。核实：`src/` 里 grep 不到 `cors` / `Access-Control`，`server.ts` 没有挂 CORS 中间件，响应不带 `Access-Control-Allow-Origin`。浏览器里跨站页面用 `fetch` 或 `EventSource` 请求它，请求会发出，但**响应读不到**（同源策略；`EventSource` 跨域没有 CORS 头时直接 error）。所以普通跨站网页读不到对话内容。能绕过的是 DNS rebinding（攻击者域名解析到局域网地址后，页面与目标“同源”），记为下面的遗留风险 G-1a。
 
-**建议（Phase 0，一个 PR）。**
-1. 默认只监听 `127.0.0.1`；需要局域网访问时用环境变量显式打开（`PI_BOT_HOST`），打开时启动日志给警告。
-2. 改状态的请求（非 GET/HEAD）检查 `Origin` / `Sec-Fetch-Site`：只放行同源和无 Origin 的命令行请求；`Host` 必须是监听地址或配置里的白名单（防 DNS rebinding）。
-3. JSON 接口要求 `Content-Type: application/json`，上传接口要求 `multipart/form-data` 且同源。
-4. 监听非本机地址时要求访问令牌（首次启动生成，写进数据目录，权限 0600；网页登录一次后放 cookie，`SameSite=Strict`）。生产实例怎么从别的设备访问，由运维者在 `AGENTS.local.md` 里写，不入库。
-5. 测试：`test/server-csrf.test.ts`：跨站 Origin + text/plain 返回 403；同源 JSON 正常。
+**遗留风险 → 后续项（都不在 #92 的范围内）。**
 
-**风险。** 已经在用局域网直连的生产实例，升级后会连不上 → 发版说明写清楚“设置 `PI_BOT_HOST` 并配令牌”；升级接口在 P-h 里先检查这一项。
+| # | 风险 | 优先级 | 建议 |
+|---|---|---|---|
+| G-1a | **DNS rebinding**：攻击页的 `Origin` 与 `Host` 是同一个攻击者域名，写请求闸门挡不住；rebinding 后 GET（含 `/api/events`）也能读 | P2 | `Host` 白名单：只认 IP 字面量 + 配置里列出的主机名（MagicDNS 名字等），其余 `Host` 一律 421；不影响 IP 直连 |
+| G-1b | **局域网内 GET 仍可读**：同一局域网（含 Tailscale 网内）的任何设备都能读所有 GET 接口 | P3 | 用户当前接受（局域网都是自己的设备）；要收紧时再做 G-1c 的令牌 |
+| G-1c | **无 `Origin` 的非浏览器调用不鉴权**：局域网里的脚本 / curl 可以直接调写接口 | P3 | 可选访问令牌（首次启动生成、0600 存数据目录、网页登录一次后放 `SameSite=Strict` cookie）；默认关，由运维者打开 |
 
 ### G-2 没挂工作目录的 Bot 借用别人的工作目录
 
@@ -60,11 +57,11 @@
 
 ### G-3 升级不装依赖、失败不回滚
 
-**证据。** 升级流程（cli/update.ts:376-520）：`git fetch` + `merge --ff-only` → `npm run typecheck` → `npm run build:web` → 同步 → 重启 → 30 秒内探活 `/health`。整段**没有 `npm ci` / `npm install`**（grep 无结果）；探活失败只返回“步骤 5 探活失败”，不会切回旧版本。【事实】
+**证据。** 网页升级（`POST /api/system/upgrade`，server.ts:140-143）和命令行 `pi-bot upgrade`（cli/index.ts:213-230）都调同一个 `runUpgrade()`（cli/update.ts:284）。流程（cli/update.ts:376-520）：`git fetch` + `merge --ff-only` → `npm run typecheck` → `npm run build:web` → 同步 → 重启 → 30 秒内探活 `/health`。整段**没有 `npm ci` / `npm install`**（grep 无结果）；探活失败只返回“步骤 5 探活失败”，不会切回旧版本。【事实】
 
-**为什么重要。** 只要新版本改了 `package-lock.json`（00 的路线里就有 pi-durable 任务版本相关的 PR），升级就会在 typecheck 失败，或者更糟：typecheck 过了但运行时缺依赖；重启后起不来，DM 全停，只能人工处理。
+**为什么重要。** **不回滚是确定的**：探活失败后进程停在新代码上，只能人工处理。**依赖变化会坏是可能的**：新版本改了 `package-lock.json`（00 的路线里就有 pi-durable 任务版本相关的 PR）时，升级可能在 typecheck 失败，也可能 typecheck 过了但运行时缺依赖、重启后起不来；lockfile 没变的版本不受影响。
 
-**建议（Phase 0，并入 P-h）。**
+**建议（Phase 0，并入 P-h；全部改在 `runUpgrade()` 里，网页和 CLI 都覆盖）。**
 1. lockfile 有变化时执行 `npm ci`（有变化才跑，避免每次升级都重装）。
 2. 升级前记下当前 commit；探活失败时自动切回这个 commit，恢复 P-h 的两份数据库备份，再重启并探活，然后在升级对话框里报告“已回滚到 x，原因 y”。
 3. 测试：用一个测试仓库模拟“新版本起不来”，断言自动回滚到旧 commit 并且服务健康。
@@ -87,20 +84,20 @@
 
 **证据。** 仓库里的备份只有一次性的配置迁移备份（runtime/migrations.ts:25-95）；P-h 只在升级时备份。删除 Bot：`fs.rmSync(botDir(botId), { recursive: true, force: true })`（store.ts:218-223），记忆、技能、SOUL、上传文件一起删掉，没有回收站。保留策略只修剪 chunks / 审计（test/retention.test.ts）。【事实】
 
-**为什么重要。** 单机运行，磁盘坏了或误删一次，记忆和历史全部丢失；结合 G-1，跨站请求就能删 Bot（`DELETE` 要预检，跨站调不动【推断】，但局域网里能直接调）。
+**为什么重要。** 单机运行，磁盘坏了或误删一次，记忆和历史全部丢失；删 Bot 的接口在局域网里能被直接调用（G-1c；跨站已由 D132 挡住）。
 
 **建议（Phase 1）。**
 1. 每天一次在线备份：`bot.db`、`runtime.db` 用 SQLite `VACUUM INTO`（WAL 下也一致），加上 `bots/` 目录打包；保留最近 7 份；设置页显示最近一次备份时间。与 P-h 共用备份函数。
 2. 删除 Bot 改为移到 `trash/<id>-<时间>`，保留 7 天，设置页可恢复。
 3. 测试：备份文件能打开且 `integrity_check` 通过；删除后能恢复。
 
-### G-6 进程级兜底 — P1
+### G-6 缺 `unhandledRejection` 处理和有内容的 `/health` — P1
 
-**证据。** `process.on` 只注册了 SIGINT / SIGTERM（server.ts:280-281），没有 `unhandledRejection` / `uncaughtException` 处理；Node 默认遇到未处理的 rejection 会退出【事实：Node ≥15 默认行为】。仓库里 grep 不到 `Restart=`：守护进程在有 systemd 用户服务时用它（cli/daemon.ts:168-197），但服务单元不由仓库生成，崩溃后会不会自动拉起取决于部署时怎么写的【事实 / 生产情况待确认】。`/health` 只返回 `status: 'ok'`、uptime 和版本（health.ts:44-55），不查数据库、调度器、模型连通性。【事实】
+**证据。** `process.on` 只注册了 SIGINT / SIGTERM（server.ts:280-281），没有 `unhandledRejection` / `uncaughtException` 处理；Node 默认遇到未处理的 rejection 会退出【事实：Node ≥15 默认行为】。仓库里没有 Linux 服务单元文件，grep 不到 `Restart=`（只有 macOS 时代的 `scripts/setup-live-worktree.sh` 里有 launchd `KeepAlive`）；`cli/daemon.ts` 只按服务名调 `systemctl --user`，不生成单元。第 2 轮 review 说“生产 unit 已有 `Restart=on-failure`”，**仓库里无法核实，不作为前提**：崩溃后会不会自动拉起取决于部署方怎么写服务配置。`/health` 只返回 `status: 'ok'`、uptime 和版本（health.ts:44-55），不查数据库、调度器、模型连通性。【事实】
 
 **建议（Phase 1）。**
 1. `unhandledRejection` 记 error 日志、不退出；`uncaughtException` 记日志后有序退出（交给守护进程拉起）。
-2. `pi-bot daemon install` 生成带 `Restart=on-failure` 的用户服务单元（文本入库，具体路径由安装命令算）。
+2. **部署文档建议项**（不是代码改动）：`docs/ops/` 写明“服务配置建议带 `Restart=on-failure`（Linux）/ `KeepAlive`（macOS）”，给出示例单元文本（路径用占位符）；`pi-bot doctor` 可以加一条检查，读不到就提示。
 3. `/health?deep=1`：数据库可写、调度器心跳在 N 秒内、上次模型调用是否成功；升级探活（G-3）用 deep。
 
 ### G-7 成本看不见、管不住 — P1（Phase 2 做）
@@ -150,7 +147,7 @@
 
 **证据。** 后端有脚本化模型的对话测试（test/dialog-batch2-race.test.ts 等，共 624 个 `test(`）；前端只有 3 个组件级测试（07 §1）。没有在真实浏览器里点一遍的测试。【事实】
 
-**建议（Phase 2，跟 W-f 之后）。** Playwright 1 个冒烟用例：起临时实例（非 3210 端口、临时数据目录）+ 脚本化模型，发一条消息 → 看到回复 → 派一个后台任务 → 工作卡出现 → 全部停止。只在发版前跑。
+**建议（Phase 2；建在 W-c0 的渲染测试基座之上，不依赖 W-f）。** Playwright 1 个冒烟用例：起临时实例（非 3210 端口、临时数据目录）+ 脚本化模型，发一条消息 → 看到回复 → 派一个后台任务 → 工作卡出现 → 全部停止。只在发版前跑。
 
 ### G-14 首次使用没配模型 — P3
 
@@ -165,6 +162,7 @@
 | 密钥存储 | MCP 配置、远程机器配置、模型配置的写入 | 写文件用 0600（plugins/mcp.ts:90-91、domain/environments.ts:162-170 等）；`/api/providers` 只返回 `hasKey` 和掩码（实测） |
 | 数据保留 | chunks、审计、已答审批的修剪 | 已有并有测试（test/retention.test.ts）；工单 / 分身 / 定时运行的保留已在 P-e |
 | 上传文件 | 类型和渲染方式 | 非图片一律下载、`nosniff`（routes/threads.ts:255-268）；鉴权问题归入 G-1 |
+| 路径穿越 | 附件名、`send_file` 路径 | **已核实不存在**：附件名只取 basename，`.`、`..` 和带目录的名字直接拒绝（attachments.ts:170-172）；`send_file` 用 `realpath` 判断是否在根目录内、拒绝符号链接（outbound-files.ts:19、253-285），对外存储名是 `randomBytes(16)`（outbound-files.ts:427）。真正的问题是 G-2 借来的根，不是穿越（第 2 轮 review 同一结论） |
 | 移动端 / 通知 | — | 已在 07 的 C7-9（通知）、C7-11（移动端） |
 | TS 版本 | 根目录 TS7、web TS5 | 已在 C6-3 / P-a |
 | 多 Bot 场景测试 | 后端对话测试 | 已有脚本化模型测试（dialog-*）；缺的只是浏览器端（G-13） |
@@ -175,4 +173,4 @@
 |---|---|---|---|---|
 | C9-1 | 读过外部内容后是否收紧 shell 审批？ | 新增 `guarded` 预设 / 只靠提示词隔离 | 先只做隔离 + 提示词（G-4 第 1–3 条），`guarded` 看评测结果再定 | 待你拍板 |
 | C9-2 | 是否做每日预算？ | 做（超了后台工作排队）/ 只显示用量 | 先只显示用量，预算放第二步 | 待你拍板 |
-| C9-3 | 默认监听地址 | 只监听本机，局域网要显式打开 + 令牌 / 维持所有网卡 | **只监听本机**；生产实例怎么访问由运维者配置 | 待你拍板 |
+| C9-3 | 默认监听地址 | 只监听本机，局域网要显式打开 + 令牌 / 维持所有网卡 | 原建议“只监听本机”；你确认局域网（含 Tailscale）都是自己的设备、不上公网 → **维持所有网卡**，只加写请求闸门（D132，PR #92 已合并）；令牌留作 G-1c 可选项 | **你已确认** |
