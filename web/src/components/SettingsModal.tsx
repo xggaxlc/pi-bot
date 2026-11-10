@@ -18,7 +18,7 @@ import {
   Server,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import type { BotConfig, BotTemplateSummary, CompactionPolicy, SecurityPayload, SecurityPolicy, SettingSpec, SettingsPayload, UploadsUsagePayload } from '../types';
+import type { BotConfig, BotTemplateSummary, BackupStatusPayload, CompactionPolicy, SecurityPayload, SecurityPolicy, SettingSpec, SettingsPayload, TrashPayload, UploadsUsagePayload } from '../types';
 import {
   SettingControl,
   displayValue,
@@ -90,6 +90,16 @@ const formatUsageBytes = (bytes: number): string => {
 const modelKeyOf = (ref?: { provider: string; modelId: string } | null): string =>
   ref ? `${ref.provider}/${ref.modelId}` : '';
 
+/** 备份 / 删除时间：本机时区的 `YYYY-MM-DD HH:MM`，不显示秒（这一列只需要「什么时候」）。 */
+const formatBackupTime = (at: number): string => {
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return '时间未知';
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(
+    date.getMinutes(),
+  )}`;
+};
+
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   onOpenChange,
@@ -129,6 +139,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [uploadsUsage, setUploadsUsage] = useState<UploadsUsagePayload | null>(null);
   const [uploadsUsageError, setUploadsUsageError] = useState('');
+  /** 数据 tab：最近一次每日备份与回收站（G-5 / D152）。两者都是只读的旁路数据。 */
+  const [backupState, setBackupState] = useState<BackupStatusPayload | null>(null);
+  const [backupError, setBackupError] = useState('');
+  const [trash, setTrash] = useState<TrashPayload | null>(null);
+  const [trashError, setTrashError] = useState('');
+  const [restoring, setRestoring] = useState('');
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
   // 只在打开时取一次兜底名单：把这个依赖放进 effect 会让 App 的轮询把用户正在改的草稿重置掉。
@@ -174,6 +190,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   }, []);
 
+  /** 数据 tab 的备份状态与回收站：两个接口各自失败，互不牵连。 */
+  const loadMaintenance = useCallback(async () => {
+    setBackupError('');
+    setTrashError('');
+    try {
+      setBackupState(await api<BackupStatusPayload>('/api/system/backup'));
+    } catch (err) {
+      setBackupState(null);
+      setBackupError(err instanceof Error ? err.message : '读取备份状态失败');
+    }
+    try {
+      setTrash(await api<TrashPayload>('/api/trash'));
+    } catch (err) {
+      setTrash(null);
+      setTrashError(err instanceof Error ? err.message : '读取回收站失败');
+    }
+  }, []);
+
+  /** 从回收站恢复一个 Bot。成功后就地刷新列表，不关弹窗。 */
+  const restoreFromTrash = useCallback(
+    async (dirname: string) => {
+      setRestoring(dirname);
+      setTrashError('');
+      try {
+        await api(`/api/trash/${encodeURIComponent(dirname)}/restore`, { method: 'POST' });
+        await loadMaintenance();
+      } catch (err) {
+        setTrashError(err instanceof Error ? err.message : '恢复失败');
+      } finally {
+        setRestoring('');
+      }
+    },
+    [loadMaintenance],
+  );
+
   const loadSecurity = useCallback(async () => {
     setSecurityLoading(true);
     setSecurityError('');
@@ -201,6 +252,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     void load();
     void loadSecurity();
     void loadUploadsUsage();
+    void loadMaintenance();
     // 两个旁路数据各自失败都不该挡住设置页：Bot 列表退回到 props，模型窗口未知就只显示阈值。
     void api<BotConfig[]>('/api/bots')
       .then(setBots)
@@ -220,7 +272,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         setModelWindows({});
         setModels([]);
       });
-  }, [open, load]);
+  }, [open, load, loadMaintenance]);
 
   const specByKey = useMemo(() => {
     const map = new Map<string, SettingSpec>();
@@ -422,6 +474,88 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         {uploadsUsageError && (
           <p role="alert" className="mt-1 text-[11px] text-rose-600 leading-relaxed">
             {uploadsUsageError}
+          </p>
+        )}
+      </div>
+
+      {/* 每日备份（G-5 / D152）：只显示时间与结果，不显示路径。 */}
+      <div className="rounded-xl border border-zinc-200/80 bg-[#fafafa] px-3 py-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs text-zinc-600">最近备份</span>
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-medium text-zinc-800 tabular-nums" data-testid="last-backup">
+              {backupState
+                ? backupState.at
+                  ? `${formatBackupTime(backupState.at)}${backupState.ok === false ? '（上次尝试失败）' : ''}`
+                  : '从未'
+                : backupError
+                  ? '读取失败'
+                  : '读取中…'}
+            </span>
+            <button
+              type="button"
+              onClick={() => void loadMaintenance()}
+              className="text-[11px] text-zinc-500 hover:text-zinc-800 underline decoration-dotted"
+            >
+              刷新
+            </button>
+          </div>
+        </div>
+        {backupState && (
+          <p className="mt-1 text-[10.5px] text-zinc-400 leading-relaxed">
+            每天一次 · 保留 {backupState.retention.keep} 份 / {backupState.retention.keepDays} 天
+            {backupState.includesUploads === false ? ' · 不含上传文件（已超配额）' : ''}
+          </p>
+        )}
+        {backupState?.note && <p className="mt-1 text-[10.5px] text-amber-700 leading-relaxed">{backupState.note}</p>}
+        {backupError && (
+          <p role="alert" className="mt-1 text-[11px] text-rose-600 leading-relaxed">
+            {backupError}
+          </p>
+        )}
+      </div>
+
+      {/* 回收站（G-5 / D152）：只有 id 和删除时间，没有路径；过保留期自动删。 */}
+      <div className="rounded-xl border border-zinc-200/80 bg-[#fafafa] px-3 py-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs text-zinc-600">回收站</span>
+          <span className="text-[10.5px] text-zinc-400">
+            {trash ? `${trash.entries.length} 项 · 保留 ${trash.retentionDays} 天` : '读取中…'}
+          </span>
+        </div>
+        {trash && trash.entries.length === 0 && (
+          <p className="mt-1 text-[10.5px] text-zinc-400 leading-relaxed">
+            没有删除的 Bot。删除会移到这里，不直接删文件。
+          </p>
+        )}
+        {trash && trash.entries.length > 0 && (
+          <ul className="mt-1.5 space-y-1">
+            {trash.entries.map((entry) => (
+              <li key={entry.dirname} className="flex items-center justify-between gap-2">
+                <span className="min-w-0 truncate text-[11px] text-zinc-700">
+                  {entry.botId}
+                  <span className="ml-1.5 text-[10.5px] text-zinc-400">{formatBackupTime(entry.deletedAt)}</span>
+                </span>
+                <button
+                  type="button"
+                  disabled={entry.idTaken || restoring === entry.dirname}
+                  onClick={() => void restoreFromTrash(entry.dirname)}
+                  className={`shrink-0 rounded-lg border px-2 py-0.5 text-[10.5px] ${
+                    entry.idTaken || restoring === entry.dirname
+                      ? 'cursor-not-allowed border-zinc-200 text-zinc-300'
+                      : 'border-zinc-300 text-zinc-700 hover:bg-zinc-100'
+                  }`}
+                  title={entry.idTaken ? '同 id 的 Bot 已存在，不能恢复' : '把这个 Bot 恢复到 bots/<id>'}
+                >
+                  {restoring === entry.dirname ? '恢复中…' : '恢复'}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {trashError && (
+          <p role="alert" className="mt-1 text-[11px] text-rose-600 leading-relaxed">
+            {trashError}
           </p>
         )}
       </div>

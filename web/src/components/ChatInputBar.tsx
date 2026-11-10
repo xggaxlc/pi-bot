@@ -32,6 +32,8 @@ export interface ChatInputBarProps {
   onAbort?: () => Promise<void> | void;
   onOpenLightbox?: (images: ThreadAttachment[], index: number) => void;
   onBeforeSend?: () => void;
+  /** 打开设置的「模型厂商」页：没配模型时引导卡上的按钮用它（G-14）。 */
+  onOpenProviders?: () => void;
 }
 
 export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
@@ -43,6 +45,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
   onAbort,
   onOpenLightbox,
   onBeforeSend,
+  onOpenProviders,
 }) => {
   /**
    * 待发附件按 Bot 分开存（`Map<botId, 附件[]>`），见 `lib/pendingAttachments.ts`。
@@ -264,6 +267,8 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
         onSend={handleSendText}
         onFiles={(files) => void addFiles(files)}
         attachments={attachmentsNode}
+        modelsAvailable={availableModels.length > 0}
+        onOpenProviders={onOpenProviders}
         modelSelector={
           <ModelSelector
             activeBot={activeBot}

@@ -1,0 +1,102 @@
+# 每日备份与回收站（G-5）
+
+`<data>/backups/daily/` 与 `<data>/trash/` 两个目录，和它们的保留规则。决策见 D152，实现见
+`src/runtime/maintenance.ts`、`src/domain/trash.ts`。
+
+## 为什么不是 `cp`
+
+三个库都在 WAL 模式（`openDb()` 设的），`cp bot.db` 会漏掉 `-wal` 里已提交的内容 —— 拷出来是一个
+**看起来合法**的坏文件。备份一律走 SQLite 自己：`backupDatabases()`（`src/cli/upgrade-guard.ts`）用
+`VACUUM INTO` 生成一份去碎片、自洽的副本，再用 `PRAGMA integrity_check` 验一遍。`runtime.db` 属于
+pi-durable，用只读连接读，不写。
+
+## 目录与保留
+
+| 路径 | 内容 | 保留 |
+|---|---|---|
+| `<data>/backups/` | 升级前备份（`pi-bot update`），`BACKUP_KEEP = 5` 份 | 不动 |
+| `<data>/backups/daily/` | 每日备份，**故意另一个目录** | 7 份 **且** 7 天，两条都执行 |
+| `<data>/trash/` | 删掉的 Bot 目录 | 7 天 |
+
+两个 `backups` 目录不能合并：`pruneBackups()` 按 stamp 扫它拿到的整个目录，写在一起两边会互相删。
+
+每日一轮产出：
+
+- `bot-<stamp>.db`、`memory-<stamp>.db`、`runtime-<stamp>.db` —— 三个库。`memory.db` 不在升级备份的
+  `BACKUP_TARGETS` 里（它能重建），但每日归档还要回答「上周删掉的那条记忆」，所以带上。
+- `bots-<stamp>.tar` —— 整个 `bots/`（人设、`home/`、`memory/`、`skills/`、`uploads/`）。
+- `last.json` —— `{ at, ok, attemptAt, note, includesUploads }`。`at` 是最后一次**成功**的时间（毫秒），
+  `ok` 是最近一次尝试的结果，`note` 是一句人话（超配额 / 失败原因）。**不写路径。**
+
+`<stamp>` 是 `2026-11-12T03-00-00-000Z`（UTC，冒号换成 `-`，见 `util/files.ts` 的 `fsStamp`）。一个
+stamp 下的所有文件算一「份」：删就整份删，只删一半会留下一个没人配得上的归档。
+
+删除写在日志里，带原因：`每日备份：删除 bot-<stamp>.db（超过保留份数 7 份）` /
+`（超过保留天数 7 天）`。
+
+## `uploads/` 的 80% 规则
+
+`uploads/` 只在**没超配额 80%** 时进归档。超过 `uploads.quotaMb` 的 80%：归档只带元数据，日志、`last.json`
+的 `note`、`GET /api/system/backup` 都写明「本次只备元数据，不含上传文件」。理由：附件本来就在磁盘上，
+七份副本会先把备份要保护的空间吃掉。归档生成后会 `tar -tf` 检查一遍，若 `--exclude` 没生效（`uploads/`
+仍在包里）这一轮按失败处理 —— 宁可报错，不要悄悄给出一个「说过不含却含」的包。
+
+## 什么时候跑
+
+- 在 `server.ts` 里 `platform.start()` 之后创建 `MaintenanceService`，`start()` 只 arm 一个 `unref()` 的定时器，
+  **不挡监听**。
+- 没有 `last.json` 或最后一次成功超过 24 小时：启动 30 秒后在后台跑一轮（给启动时的 resume / reconcile 让路）。
+- 失败：只记日志（完整栈 + 原因），`last.json` 写 `ok:false`，**1 小时后重试**，进程不退出。
+- 同一时刻只允许一轮；24 小时内成功过就跳过（skip 也写日志、也出现在结果里）。
+- 不放进 Bot 的 `Scheduler`：定时任务要 Bot 和模型，而首用时没有模型（G-14 说的就是这个状态），备份却必须跑。
+
+可观测的三个出口：日志（`maintenance` scope）、`last.json`、`GET /api/system/backup`
+（`{ at, ok, attemptAt, includesUploads, note, retention }`，没有绝对路径）；`/health` 的
+`backup` 字段是同一份数据。
+
+失败路径的取舍：`backupDatabases({ cleanupOnFailure: true })` 只用在每日路径 —— 校验不过的新文件删掉，
+否则它按 stamp 占掉一个保留名额。升级路径**保留**坏文件给人看（`upgrade-guard.test.ts` 钉的），两者不同是有意的。
+
+## 回收站
+
+删 Bot 不再是 `rm -rf`：`DomainStore.deleteBot()` 调 `moveBotToTrash()`，把 `bots/<id>` **rename** 成
+`trash/<id>--<stamp>`。
+
+- 同一文件系统内的一次 `rename`，没有「拷一半」。rename 失败 → 500，Bot 留在原处，**禁止**「先复制再删源目录」。
+- id 里禁止 `/`、`\`、`..`（`isSafeBotId`）：删除路径上的一个坏 id 就是 `rename(bots/../../etc, …)`。
+- 恢复：`POST /api/trash/<dirname>/restore` 搬回 `bots/<id>`。目标已存在 → 409，**不覆盖**；`dirname`
+  不合法或不存在 → 404。
+- 列：`GET /api/trash` 只给 `{ dirname, botId, deletedAt, idTaken }` 与 `retentionDays`，**没有绝对路径**。
+- 过期：每日那一轮顺带 `pruneTrash()`，按**名字里的 stamp** 判断（不看 mtime —— `cp -a`、解包都会改 mtime）。
+  单个删不掉只 warn，不影响其它条目。
+
+**搬回来补不回的：**
+
+- 未完成工单已被结算（`routes/bots.ts` 删前调 `settleTasksOfDeletedBot`）。
+- 这个 Bot 的定时任务行已删掉（`deleteScheduledTasksForBot`）。
+- `trash/` 过了 7 天。
+- 会话不在 Bot 目录里：`runtime.db` / `bot.db` 从来没被 `deleteBot` 碰过，所以同 id 搬回去 DM 还在；结算过的
+  工单和删掉的定时任务不会复活。
+
+## 恢复一份每日备份（手工）
+
+```bash
+# 1. 停服务，别让第二个写者进来
+# 2. 把当前目录挪开（不要删）
+mv ~/.pi-bot ~/.pi-bot.before-restore
+# 3. 放回库与 Bot 目录
+mkdir -p ~/.pi-bot/backups
+cp ~/.pi-bot.before-restore/backups/daily/bot-<stamp>.db      ~/.pi-bot/bot.db
+cp ~/.pi-bot.before-restore/backups/daily/memory-<stamp>.db   ~/.pi-bot/memory.db
+cp ~/.pi-bot.before-restore/backups/daily/runtime-<stamp>.db  ~/.pi-bot/runtime.db
+tar -xf ~/.pi-bot.before-restore/backups/daily/bots-<stamp>.tar -C ~/.pi-bot
+# 4. 起服务；/health 的 migrations.version 应当是 1
+```
+
+`backups/daily/*.db` 是普通 sqlite 文件，可以直接 `sqlite3 file:...?mode=ro` 打开核对。
+
+## 回滚
+
+revert 实现 PR。`backups/daily/` 与 `trash/` 留在磁盘上，旧代码不读也不删；回滚后的删除又变回直接
+`rmSync`，要救那时删掉的 Bot 只能手工把 `trash/<id>--<stamp>` 搬回 `bots/<id>`（id 目录不存在时才搬）。
+没有表、没有新列、没有配置项。**关掉定时备份**就是把整段 revert 掉 —— 没有「只关一半」的开关，也不留半截数据。

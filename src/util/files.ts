@@ -28,6 +28,15 @@ export function readText(file: string, fallback = ''): string {
   }
 }
 
+/**
+ * `2026-11-11T10-20-30-123Z` — an ISO-8601 UTC timestamp with the characters a filename cannot carry
+ * (`:` `.`) replaced by `-`. Sortable as a string, so a directory listing is in time order; used by both the
+ * upgrade backups (`backupStamp`) and the trash directory names.
+ */
+export function fsStamp(now: number): string {
+  return new Date(now).toISOString().replace(/[:.]/g, '-');
+}
+
 /** Write through a temp file + rename so a crash never leaves a half-written file. */
 export function writeTextAtomic(file: string, text: string): void {
   ensureDir(path.dirname(file));

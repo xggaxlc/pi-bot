@@ -118,6 +118,12 @@ export interface BackupReport {
 
 export interface BackupOptions {
   dataDir: string;
+  /**
+   * Where the copies go. Defaults to `<dataDir>/backups` (the upgrade backups). The daily pass passes
+   * `<dataDir>/backups/daily` so the two retention policies cannot delete each other's files (`pruneBackups`
+   * scans the whole directory it is given by timestamp tag).
+   */
+  dir?: string;
   /** Databases to back up; defaults to `BACKUP_TARGETS`. Missing files are skipped, not fatal. */
   targets?: readonly string[];
   /** Backup sets to keep, this one included. */
@@ -126,6 +132,14 @@ export interface BackupOptions {
   now?: () => number;
   /** Verification seam: tests inject a failure to prove the pipeline aborts before `git merge`. */
   verify?: (file: string) => { ok: boolean; error?: string };
+  /**
+   * Remove the files this run already wrote when it aborts.
+   *
+   * Off for the upgrade path on purpose: a corrupt upgrade backup is kept so a human can look at *how* it is
+   * corrupt (`upgrade-guard.test.ts` pins that). On for the daily pass, where nobody inspects the directory and a
+   * dead file would keep occupying one of the seven retention slots.
+   */
+  cleanupOnFailure?: boolean;
 }
 
 export interface BackupVerifyResult {
@@ -516,44 +530,60 @@ export function backupDatabases(options: BackupOptions): BackupReport {
   const keep = Math.max(1, options.keep ?? BACKUP_KEEP);
   const targets = options.targets ?? BACKUP_TARGETS;
   const verify = options.verify ?? verifyBackupFile;
-  const dir = path.join(dataDir, 'backups');
+  const dir = options.dir ?? path.join(dataDir, 'backups');
   const stamp = backupStamp(now());
 
   fs.mkdirSync(dir, { recursive: true });
   const files: BackupFile[] = [];
-  for (const target of targets) {
-    const source = path.join(dataDir, target);
-    if (!fs.existsSync(source)) {
-      log.warn(`skipping backup of ${target}: ${source} does not exist`);
-      continue;
-    }
-    const base = target.replace(/\.db$/, '');
-    let file = path.join(dir, `${base}-${stamp}.db`);
-    // `VACUUM INTO` refuses an existing target. Two upgrades inside one millisecond is not a real
-    // scenario, but a leftover file from a crashed run is: pick the next free suffix instead of failing.
-    for (let suffix = 1; fs.existsSync(file); suffix += 1) {
-      file = path.join(dir, `${base}-${stamp}-${suffix}.db`);
-    }
-    const db = openReadOnly(source);
-    try {
-      db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
-    } finally {
+  try {
+    for (const target of targets) {
+      const source = path.join(dataDir, target);
+      if (!fs.existsSync(source)) {
+        log.warn(`skipping backup of ${target}: ${source} does not exist`);
+        continue;
+      }
+      const base = target.replace(/\.db$/, '');
+      let file = path.join(dir, `${base}-${stamp}.db`);
+      // `VACUUM INTO` refuses an existing target. Two upgrades inside one millisecond is not a real
+      // scenario, but a leftover file from a crashed run is: pick the next free suffix instead of failing.
+      for (let suffix = 1; fs.existsSync(file); suffix += 1) {
+        file = path.join(dir, `${base}-${stamp}-${suffix}.db`);
+      }
+      const db = openReadOnly(source);
       try {
-        db.close();
-      } catch (error) {
-        log.warn(`closing ${source} after VACUUM INTO failed`, error);
+        db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
+      } finally {
+        try {
+          db.close();
+        } catch (error) {
+          log.warn(`closing ${source} after VACUUM INTO failed`, error);
+        }
+      }
+      const bytes = fs.statSync(file).size;
+      // Recorded before verification so the catch below can remove a file that failed `integrity_check`.
+      files.push({ target, file, bytes });
+      const verdict = verify(file);
+      if (!verdict.ok) {
+        throw new Error(`备份校验失败: ${file} 无法通过 integrity_check（${verdict.error ?? '原因未知'}）`);
       }
     }
-    const bytes = fs.statSync(file).size;
-    const verdict = verify(file);
-    if (!verdict.ok) {
-      throw new Error(`备份校验失败: ${file} 无法通过 integrity_check（${verdict.error ?? '原因未知'}）`);
-    }
-    files.push({ target, file, bytes });
-  }
 
-  if (files.length === 0) {
-    throw new Error(`没有可备份的数据库（${targets.join(' / ')} 都不在 ${dataDir}）`);
+    if (files.length === 0) {
+      throw new Error(`没有可备份的数据库（${targets.join(' / ')} 都不在 ${dataDir}）`);
+    }
+  } catch (error) {
+    // Opt-in: see `cleanupOnFailure`. A file that failed `integrity_check` is worse than no file at all in a
+    // directory whose retention counts files, because it looks restorable.
+    if (options.cleanupOnFailure) {
+      for (const file of files) {
+        try {
+          fs.rmSync(file.file, { force: true });
+        } catch (cleanupError) {
+          log.warn(`removing the failed backup ${file.file} failed`, cleanupError);
+        }
+      }
+    }
+    throw error;
   }
 
   const removed = pruneBackups(dir, keep);

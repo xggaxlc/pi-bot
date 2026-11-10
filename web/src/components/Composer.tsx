@@ -98,6 +98,13 @@ interface ComposerProps {
   attachments?: React.ReactNode;
   modelSelector?: React.ReactNode;
   /**
+   * 当前数据目录里有没有可用模型（`/api/models` 为空）。`false` 时：不发请求，输入区上方给一张引导卡（G-14，
+   * D152）。默认 `true`：没传就等于「不知道」，行为与以前一致，不拿一个未确认的前提砸掉正常发送。
+   */
+  modelsAvailable?: boolean;
+  /** 引导卡上的按钮：打开设置的「模型厂商」页。未传则不渲染按钮，卡片仍是可读的。 */
+  onOpenProviders?: () => void;
+  /**
    * 当前 Bot 的 id。草稿按它分开存（`pibot:draft:<botId>`），切换 Bot 不会把上一个 Bot 的草稿带过去。
    * 没有 activeBot 时为空：文字只留在内存里，发送按钮不可用，行为与旧实现一致。
    */
@@ -120,6 +127,8 @@ export const Composer: React.FC<ComposerProps> = ({
   onAbort,
   attachments,
   modelSelector,
+  modelsAvailable = true,
+  onOpenProviders,
   draftKey,
 }) => {
   const [text, setText] = useState(() => readDraft(draftKey));
@@ -207,6 +216,8 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const submit = async (mode?: SendMode) => {
     const trimmed = text.trim();
+    // 没配模型时不发请求：后端会回 400，但先拦住能省一次往返和一条错误气泡（G-14）。
+    if (modelsAvailable === false) return;
     if ((!trimmed && pendingCount === 0) || sending || disabled) return;
     // 记住这条消息属于哪个 Bot：发送期间用户可能已经切走。
     const submittedKey = draftKey;
@@ -266,12 +277,37 @@ export const Composer: React.FC<ComposerProps> = ({
   };
 
   return (
-    <div
-      className={`relative flex flex-col bg-white rounded-3xl border shadow-xs transition-all p-2.5 ${
-        dragging
-          ? 'border-emerald-400 ring-2 ring-emerald-100'
-          : 'border-zinc-200/90 focus-within:border-zinc-300 focus-within:shadow-sm'
-      }`}
+    <div className="space-y-2">
+      {modelsAvailable === false && (
+        <div
+          data-testid="no-model-guide"
+          className="rounded-2xl border border-amber-200 bg-amber-50/70 px-3 py-2.5 text-amber-900"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-medium">还没有可用的模型</p>
+              <p className="mt-0.5 text-[11px] leading-relaxed text-amber-800">
+                先在设置 → 模型厂商里添加一个，再来聊天。
+              </p>
+            </div>
+            {onOpenProviders && (
+              <button
+                type="button"
+                onClick={onOpenProviders}
+                className="shrink-0 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100"
+              >
+                去设置
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      <div
+        className={`relative flex flex-col bg-white rounded-3xl border shadow-xs transition-all p-2.5 ${
+          dragging
+            ? 'border-emerald-400 ring-2 ring-emerald-100'
+            : 'border-zinc-200/90 focus-within:border-zinc-300 focus-within:shadow-sm'
+        }`}
       onDragOver={(event) => {
         if (!event.dataTransfer?.types.includes('Files')) return;
         event.preventDefault();
@@ -341,10 +377,10 @@ export const Composer: React.FC<ComposerProps> = ({
               <button
                 type="button"
                 onClick={() => void submit()}
-                disabled={!hasContent || sending}
+                disabled={!hasContent || sending || modelsAvailable === false}
                 aria-label="发送"
                 className={`w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all ${
-                  hasContent && !sending
+                  hasContent && !sending && modelsAvailable !== false
                     ? 'bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white shadow-xs cursor-pointer'
                     : 'bg-zinc-100 text-zinc-300 cursor-not-allowed'
                 }`}
@@ -386,7 +422,7 @@ export const Composer: React.FC<ComposerProps> = ({
                 <button
                   type="button"
                   onClick={() => void submit('followUp')}
-                  disabled={sending}
+                  disabled={sending || modelsAvailable === false}
                   aria-label="加入排队"
                   className={`w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all ${
                     sending
@@ -405,6 +441,7 @@ export const Composer: React.FC<ComposerProps> = ({
       {attachError && (
         <p role="alert" className="px-2 pt-1.5 text-[11px] text-red-600">{attachError}</p>
       )}
+      </div>
     </div>
   );
 };

@@ -8,6 +8,7 @@ import { AttachmentError, resolveUpload, uploadContentType } from '../attachment
 import type { IncomingFile } from '../attachments.js';
 import { HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX } from '../runtime/platform.js';
 import type { Platform } from '../runtime/platform.js';
+import { NoModelConfiguredError } from '../runtime/models.js';
 import { parseJsonBody } from './http.js';
 
 export function registerThreads(app: Hono, platform: Platform): void {
@@ -293,6 +294,8 @@ export function registerThreads(app: Hono, platform: Platform): void {
       return c.json(result);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      // G-14（D152）：没配模型是一个能照做的状态，不是内部错误——400 + 错误码，前端按码引导去设置。
+      if (error instanceof NoModelConfiguredError) return c.json({ error: message, code: error.code }, 400);
       return c.json({ error: message }, error instanceof AttachmentError ? 400 : 500);
     }
   });
