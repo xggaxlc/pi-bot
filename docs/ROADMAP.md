@@ -1,65 +1,138 @@
 # ROADMAP
 
-要做什么。方案原文和完整 PR 表在 [`refactor/00-overview.md`](refactor/00-overview.md)。这里只记**状态**和**下一步**，不把没核对过的项标成已完成。日期口径：2026-11，基线 `4be0d90`。
+本文件按 `git log` 与 `INDEX` 核对；有疑问以代码与决策索引为准。
 
-回滚：本文件和 `architecture/`、`AGENTS.md` 的这一轮都是文档，revert 对应 PR 即可。没有数据迁移。
+只记**状态**和**下一步**。方案原文在 [`refactor/00-overview.md`](refactor/00-overview.md)：那边的 Phase 表仍是 v0.2.0 基线的方案，完成标记不全（例如结论第 9 点还写 G-2 / G-3「待评审」）。本轮不改那张表，完成与否以本文件为准。
 
-## 为什么 D-d / D-e 提前
+核对基线：`origin/master` @ `4f03c7c`（`git log --oneline v0.2.0..origin/master`，2026-11）。一项 = 00 表里的一个 PR 编号；00 没有、但已经合入的 D142 和撞轮次上限单列。W-g、W-h 的进展折叠、W-k 不重复计数，写在父项里。
 
-T-k 的注入上限是 8,000 字符（红线全文 + 其余标题 + 导语）。改写前这三项合计 **10,009**，超预算；而且 `identity` 今天仍把 AGENTS **整份**注入，挂在本仓库的 Bot 每轮多付约 7.2k token。先把 AGENTS 压短，T-k 一落地预算就够用，不必再等 Phase 3。
+回滚：纯文档，revert 本 PR。没有数据迁移。
 
-D-d 本轮只做了承接 AGENTS 细节的四份加本文件，**没有**把 `memory-system.md`、`scheduled-tasks.md`、`prd-bot-messaging.md`、`bot-collaboration-v2.md` 合并进 `architecture/`。那几份仍是各自主题的事实来源。见 [`architecture/README.md`](architecture/README.md)。
+索引口径：[`decisions/INDEX.md`](decisions/INDEX.md) 里 D141–D150 的状态列仍是「未知」——决策正文停在「已实现，待评审」，对不上四档，不代表没合入。D133 的核对注记仍写「`spawn_subagent` 没有 `continueId`」，与 PR #133 不符；代码里已有 `continueId`。本文件不改 INDEX。
 
 ## Phase 0 · 稳
 
-已在 master 上、能对上提交或决策的：
+已落地 17 项：
 
-| 项 | 落地 |
+| 项 | 状态 |
 |---|---|
-| D-a / D-b 部署信息分离 + 文档骨架 | PR #99 |
-| D-c 决策索引（不重编号） | PR #102 |
-| T-a 提示词快照与预算 | PR #100 |
-| T-b / G-2 提示词小修；没挂工作目录的 Bot 用自己的 home | PR #108，D141 |
-| R-b / W-r1 主机密钥人工确认 | PR #101，D139 |
-| P-h / G-3 / G-10a 升级保险（在途拒绝、备份、`npm ci`、探活失败回滚） | PR #98，D138 |
-| G-1 写请求闸门 | PR #92，D132 |
-| W-a 静态资源预压缩 | PR #104 |
-| W-c0 前端渲染测试基座 | PR #103 |
-| W-h0 一项工作一张卡（按 `entry.taskId`） | PR #110 |
-| D142 `workspace` 存 id 不存路径 | PR #112 |
-| AGENTS 红线标记 + D-e 草稿 | PR #115 |
-| P-a 本地门禁（`check` / `check:web` / pre-push） | PR #93 |
-| M-a 统一 `openDb()`（WAL + busy_timeout + foreign_keys） | PR #94，D135 |
-| R-a `tools.bashTimeoutSec` 默认 600s | PR #95，D136 |
-| C1-a 热路径查询下推 + 9 条索引 | PR #97，D137 |
-| K-a 技能索引缓存 | PR #96 |
-| D-d / D-e（提前）AGENTS 压到 4,974 字符 + `docs/architecture/` 承接细节 | PR #116 |
+| P-a 本地门禁（`check` / `check:web` / pre-push） | 已落地。PR #93 |
+| M-a 统一 `openDb()` | 已落地。PR #94，D135 |
+| R-a `bash` / `remote_bash` 默认 600s | 已落地。PR #95，D136 |
+| C1-a 热路径查询下推 + 索引 | 已落地。PR #97，D137 |
+| K-a 技能索引按 mtime 缓存 | 已落地。PR #96 |
+| P-h / G-3 / G-10a 升级保险 | 已落地。PR #98，D138。`CHANGELOG.md` 骨架同 PR；v0.3.0 草稿是 PR #139，仍标「待发」，不是 G-10b |
+| R-b / W-r1 主机密钥人工确认 | 已落地。PR #101，D139。W-r1 只做了最小确认，不做美化 |
+| D-a / D-b 部署信息分离 + 文档骨架 | 已落地。PR #99 |
+| G-1 写请求 Origin + Content-Type 闸门 | 已落地。PR #92，D132 |
+| T-a 提示词快照与长度预算 | 已落地。PR #100 |
+| T-b / G-2 提示词小修；没挂工作目录的 Bot 用自己的 home | 已落地。PR #108，D141 |
+| W-a 静态资源预压缩 | 已落地。PR #104 |
+| W-c0 前端渲染测试基座 | 已落地。PR #103 |
+| W-h0 一项工作一张卡（按 `entry.taskId`） | 已落地。PR #110 |
+| W-d 轮询收敛 + 按 payload upsert | 已落地。PR #119 |
+| W-b 拆包 + 体积预算 | 已落地。PR #118，D145（决策号不是 D143） |
+| D142 `workspace` 存 id | 已落地。PR #112 |
 
-还没进 master 或没有 PR 可对的：T-c（提示词段预算核对）、W-b / W-c / W-d / W-e / W-w（前端）。**不要凭缺席当成没做，也不要凭表里没写当成没做**——去 `refactor/00-overview.md` 和 `git log` 核对。
+未开始 4 项（00 / 07 有方案行，没有 `*-spec-*.md`，`v0.2.0..4f03c7c` 没有对应实现提交）：
+
+| 项 | 状态 |
+|---|---|
+| W-c 渲染隔离三刀 | 未开始。方案 [`refactor/07-web.md`](refactor/07-web.md) Phase 0 |
+| W-e 文案 P0 | 未开始。同上。G-23 / G-24 / G-25 归这项，不单独立项 |
+| W-w 不再解析给模型看的文本 | 未开始。同上 |
+| T-c 用户消息带当前时间 | 未开始。方案在 00 的 Phase 0 表。`src/runtime/threads.ts` 没有这个头 |
 
 ## Phase 1 · 顺
 
-本轮提前做完的文档：
+已落地 8 项：
 
-- **D-d（部分）**：[`architecture/collab.md`](architecture/collab.md)、[`data-model.md`](architecture/data-model.md)、[`backend-structure.md`](architecture/backend-structure.md)、[`pitfalls.md`](architecture/pitfalls.md)、本文件。
-- **D-e**：仓库根 `AGENTS.md` 按 `docs/refactor/06-agents-draft.md` 落地，红线不缩水，细节改链接。
-- **T-k（= P-g，D144）**：`workspace-rules` 从「整份 AGENTS」改成「导语 + `【必读】` 章节全文 + 其余标题」，`AGENTS.local.md` 共用 8,000 字符上限，降级不抛错、按 `mtime` 缓存。本仓库注入 3,190 字符（全文 5,022）。实现 `src/domain/agents-md.ts`，验收 `test/agents-sections.test.ts`，PR #123。
+| 项 | 状态 |
+|---|---|
+| C1-c 全部停止 | 已落地。PR #128，D147。预览弹窗 `StopAllDialog` 同 PR（W-g 的可用部分）。文案和计数见 G-23…G-25，不把 C1-c 打回未做 |
+| C1-d `report_to_user` 改实现 | 已落地。PR #132，D148。同 PR 接上工作卡进展折叠（W-h 的这一半）和决定卡（W-k）。切 `WorkItemView` 未做，依赖 C1-f2。回答后界面不刷新是 G-27 |
+| C1-e 分身续用与插话 | 已落地。PR #133，D149。W-i（「继续交代」输入框）未做。卡片上的「继续」只服务下面的撞轮次，不是 W-i |
+| 撞轮次上限 | 已落地。PR #126，D146。00 的 Phase 表没有这一行，是 Phase 1 补上的 |
+| T-k / P-g AGENTS 按章节注入，上限 8,000 | 已落地。PR #123，D144 |
+| G-4 外部内容标记 | 已落地。PR #136，D150 |
+| G-9 `web_fetch` 内网防护 | 已落地。PR #136，D150。与 G-4 同一 PR |
+| D-c 决策索引 | 已落地。PR #102。00 放在本阶段，Phase 0 窗口里就合了 |
 
-还没做、而且被本轮解锁的：
+规格已就绪、实现未开始：
 
-1. **提示词其余**：T-d 只有施工清单（PR #114），T-e / T-f / T-g / T-h 未落地。T-g 必须排在 T-k 之后——T-k（D144）已交付，可以开工。
-2. 体验主线 C1-c / C1-d / C1-e、S-a / S-b、M-\*、W-g…W-n。有的已有实施规格或交互稿（`docs/refactor/`），代码多数还没进 master。
+| 项 | 规格 |
+|---|---|
+| S-a / S-b 定时结果直投、并发与错过 | [`refactor/03-spec-scheduler.md`](refactor/03-spec-scheduler.md)（文档 PR #120）。本篇 S-a = 直投，S-b = 并发；00 把字母对调了 |
+| M-b / M-c / M-d / M-e | [`refactor/02-spec-memory.md`](refactor/02-spec-memory.md)（文档 PR #122） |
+| K-b / K-c / K-d | [`refactor/04-spec-skills.md`](refactor/04-spec-skills.md)（文档 PR #124） |
+| T-d 提示词搬家 | [`refactor/08-spec-prompt-move.md`](refactor/08-spec-prompt-move.md)（文档 PR #114）。master 上没有 `src/prompts/` |
+| T-e / T-f / T-h | [`refactor/08-spec-prompt-dedup.md`](refactor/08-spec-prompt-dedup.md)（文档 PR #129） |
+| C1-h 送达账本 | [`refactor/01-spec-workitems-ledger.md`](refactor/01-spec-workitems-ledger.md)（文档 PR #131，与 C1-g / C1-i 同一份）。排在 C1-f2 之后，不进当前这一刀 |
+| G-5 / G-6 / G-14 | [`refactor/09-spec-g4-g14.md`](refactor/09-spec-g4-g14.md)（文档 PR #125）。同文件里的 G-4 / G-9 已落地，不要把整份规格当成没做 |
+
+未开始（没有 `*-spec-*.md`）：
+
+| 项 | 状态 |
+|---|---|
+| C1-b 截止时间落盘 | 未开始。00 有这项；迁移规格只提到列，没有单独的实施规格 |
+| T-g 行为规范与术语 | 未开始。T-k 已交付，顺序上可以写，但没有实施规格。去重规格写明不做 T-g |
+| W-i 继续交代 | 未开始。后端 C1-e 已在；前端没有 |
+| W-j 定时结果卡与全局页 | 未开始。依赖 S-a / S-b |
+| W-l 记忆页 | 未开始。依赖 M-c / M-d |
+| W-m 技能页 | 未开始。依赖 K-b / K-d |
+| W-n 侧栏状态 | 未开始 |
 
 ## Phase 2 · 整
 
-未开始：`work_items` 停机迁移（C1-f / C1-f2）、拆 `platform.ts`、前端 store + 路由（W-f，从 Phase 0 降到这里）、用量与备用模型。D-d 余下的「把长文合并进 architecture/`memory.md` 等」跟改到那块的代码 PR 走，不要再开一个纯搬家的大文档 PR。
+D-d **部分已落地**（提前）：PR #116。做了 [`architecture/collab.md`](architecture/collab.md)、[`data-model.md`](architecture/data-model.md)、[`backend-structure.md`](architecture/backend-structure.md)、[`pitfalls.md`](architecture/pitfalls.md) 和本文件。没有把 `memory-system.md`、`scheduled-tasks.md`、`prd-bot-messaging.md`、`bot-collaboration-v2.md` 并进 `architecture/`。剩下的跟改到那块的代码 PR 走，不要再开纯搬家的大文档 PR。见 [`architecture/README.md`](architecture/README.md)。
+
+规格已就绪、实现未开始：
+
+| 项 | 规格 |
+|---|---|
+| C1-f / C1-f2 `work_items` 迁移与停机切换 | [`refactor/01-spec-workitems-migration.md`](refactor/01-spec-workitems-migration.md)（文档 PR #127） |
+| C1-g 通用 `app.work`；C1-i 拆 `platform.ts` | [`refactor/01-spec-workitems-ledger.md`](refactor/01-spec-workitems-ledger.md)（文档 PR #131） |
+| S-c / S-d、M-g、S-h、P-b | [`refactor/03-spec-phase2-rest.md`](refactor/03-spec-phase2-rest.md)（文档 PR #135） |
+| G-1a、G-7、G-8、G-10b、G-11、G-13 | [`refactor/09-spec-g7-g13.md`](refactor/09-spec-g7-g13.md)（文档 PR #134） |
+| W-f store + 路由 + 测试路径 | [`refactor/07-spec-web-store.md`](refactor/07-spec-web-store.md)（文档 PR #130） |
+
+未开始（只有 07 的方案行）：W-o 工作树、W-p 统一状态枚举、W-q SSE 断点续传。见 [`refactor/07-web.md`](refactor/07-web.md) Phase 2。
 
 ## Phase 3 · 快
 
-未开始：提示词稳定化（P-c / T-j，按 D134 把近期工作摘要搬出 DM 提示词）、远程机器变成会话执行环境、D-f（`docs/refactor/` 归档）。D-e 原来排在这里，本轮已提前。
+D-e **已提前落地**：PR #115（`【必读】` 标记）+ PR #116（AGENTS 压短，细节改链接）。当时提前是因为注入整份 AGENTS 会先撑破 T-k 的 8,000 上限；T-k 现已落地（PR #123）。
+
+规格已就绪、实现未开始：[`refactor/10-spec-phase3.md`](refactor/10-spec-phase3.md)（文档 PR #137），覆盖 P-c / T-j、P-d、K-f / K-g（含 T-l）、P-e、R-d / R-e / R-f、S-e / S-f / S-g、D-f。D134（近期工作摘要搬出 DM）仍是「已定方向，未落地」，随 T-j。
+
+未开始（这份规格没写实施步骤）：T-i 开发者视图里的本轮提示词、G-12 导出与删除、W-r2 / W-s / W-t / W-u。方案在 00 的 Phase 3 表和 [`refactor/07-web.md`](refactor/07-web.md)。
+
+## 已知缺口（G-15…G-28）
+
+出处 [`refactor/09-gaps.md`](refactor/09-gaps.md)（G-15…G-19 在 §2 后，G-20…G-28 在 §2b，文档 PR #113 / #138）。G-1…G-14 的完成情况在上面各 Phase，这里不重复。
+
+发版前必须修的只有两条。推荐这个取舍：G-27 是用户点了决定卡却像没点上；G-26 是 C1-c「不停定时运行」这条核心约束，现有测试删了实现也不会红。其余要么要已接受的局域网调用面、要么要超出现有数据量、要么只是文案和测试缝，不挡 v0.3.0。
+
+| 项 | 发版 | 依据 |
+|---|---|---|
+| G-27 决定卡回答后不刷新 | **发版前必须修** | 按钮闪一下又变回可点，要刷新才出现「你选择了…」。C1-d 的可见部分是坏的 |
+| G-26 `stop-all` 测试守不住定时运行 | **发版前必须修** | 用例 stub 了 `abortTask`。真误杀 cron，测试仍绿 |
+| G-20 懒加载弹窗不渲染本体 | 发版后补 | 测试缺口，不是用户路径已坏。QA 已在浏览器点开过设置和新建 Bot |
+| G-15 在途检查的错误不进警告 | 可带着发 | D138 已决定读失败放行；缺的是提示，不是闸门本身 |
+| G-16 非法 `status` 当空列表 | 可带着发 | 正常界面不发非法值 |
+| G-17 先截 500 行再过滤 | 可带着发 | 单用户看板到不了这个量 |
+| G-18 技能缓存键 `mtime+size` | 可带着发 | 只漏同秒同大小的描述改写 |
+| G-19 `accept` 信任客户端回传的 known_hosts 行 | 可带着发 | 调用方已经能打本机 / 局域网 API（G-1c 已接受），不是新的远程面。不升为发版门槛 |
+| G-21 首屏体积余量薄 | 可带着发 | 预算门禁仍绿。下一批前端再还，不许只改数字 |
+| G-22 体积数字三套 | 可带着发 | 不影响运行 |
+| G-23 / G-24 / G-25 全部停止的文案和计数 | 可带着发 | 不会误停。修的时候并进 W-e |
+| G-28 连点测试守的不是真闸 | 可带着发 | 组件里的闸还在。修 G-27 时可以顺手补，不单列必须 |
 
 ## 下一步
 
-1. PM 按 PR 里的「删节对照」复核后合并。不要和 T-k 的代码揉在同一个 PR。
-2. **T-k 已交付**（D144，PR #123）：`workspace-rules` 现在是「导语 + 红线全文 + 其余标题 + `AGENTS.local.md`」，上限 8,000 字符；本仓库实测注入 3,190 字符（全文 5,022）。合入后开 T-g。
-3. T-g 在本仓库 `AGENTS.md` 上加新红线时要重新算一次上面的三个数字（快照 + `prompts/budget.json` 会一起变）。
+推荐顺序，不要并行开账本：
+
+1. **发版前**先修 G-27，再修 G-26。开发做，QA 按 `09-gaps.md` 的复现再验一次。不新编号。
+2. **Phase 1 剩余**按这个顺序：S-a / S-b → W-c、W-e、W-w（Phase 0 剩的前端，不挡后端）→ T-d → T-f（T-e、T-h 跟 T-f 同一份规格，一起做）→ M-b…M-e、K-b…K-d → G-5 / G-6 / G-14。
+3. **不进这一刀**：T-g（没有规格）、C1-b（没有规格）、C1-h（等 C1-f2）、W-i / W-j / W-l / W-m / W-n（后端还没齐，或没有规格）。W-i 的后端已经在，想做可以排在 S-a 之后，不挡发版。
+4. **Phase 2** 从 C1-f 的实现加演练开始。演练报告通过之前不动 C1-f2，也不先拆 `platform.ts`。
+5. **Phase 3** 放在 C1-f2 之后。D-e 已经做完。入口是 `10-spec-phase3.md` 的 P-c / T-j，不是再开一轮文档搬家。
