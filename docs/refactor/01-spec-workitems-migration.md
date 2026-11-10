@@ -242,6 +242,7 @@ sqlite3 "file:/home/duwei/.pi-bot/runtime.db?mode=ro" ".backup /tmp/pi-bot-rehea
 | 7 | 步骤 6 与 7 之间派了新工单，再用 DROP 新表回滚 → 新工单消失 → 这个窗口只许探活，不许派新单；要留新单就不要回滚 |
 | 8 | 脚本指到生产数据目录 → 在真库上 DROP → 拒绝 `~/.pi-bot`、`/home/duwei/.pi-bot`、dev 数据目录；本篇不连生产 |
 | 9 | 只把源列 `HAVING COUNT(*)>1` 的组置空，留下唯一但等于 DM 的行 → 父链静默挂错，重复检查不拦 → 按等式处理全部这种行，不只处理重复组；不要另写会 `UPDATE tasks` 的修复开关 |
+| 10 | **两条工单共用同一个非 DM 会话 → 映射后仍重复，实现会把两条都置 NULL 并继续（退出 0），而 §2 字面要求整次回滚** → 父链接不上但不会报错。实测只有**跳 kind**（task↔subagent）才回滚（`5` `duplicate-session`）。生产副本无此形状（206 行 206 会话，均为专属）；新代码写专属会话，不会造出这种行。**取舍：文档化偏离，不收窄 `duplicateConversations()`**（收窄会把已修好的 DM 回填行重新当成重复）；切到新代码前若又出现这种形状，用 `--verify-only` 的步骤 5 拦（G-39） |
 
 ## 8. 待拍板
 

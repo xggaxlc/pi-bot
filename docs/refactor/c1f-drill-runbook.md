@@ -32,14 +32,13 @@ export DRILL=/home/ubuntu/pi-bot-drill/c1f
 rm -rf "$DRILL" && mkdir -p "$DRILL"
 cp -a "$GOLD/bot.db" "$DRILL/bot.db"
 tar -xzf "$GOLD/config.tgz" -C "$DRILL"
-node --input-type=module -e '
-import { DatabaseSync } from "node:sqlite";
-const db = new DatabaseSync(process.argv[1]);
-db.exec("CREATE TABLE tasks (id INTEGER PRIMARY KEY, conversation_id INTEGER, kind TEXT, status TEXT)");
-db.close();
-' "$DRILL/runtime.db"
+# runtime.db：本副本没有它（268MB 没拷）。用 0 字节空库，不要自己建 tasks 表——
+# pi-durable 的迁移会撞 `table tasks already exists`，C13 直接起不来（G-40，实测）。
+: > "$DRILL/runtime.db"
 sha256sum "$DRILL/runtime.db" | awk '{print $1}' > "$DRILL/runtime.sha"
 ```
+
+**为什么是 0 字节而不是建 `tasks` 表**：`C10` 要验「缺文件 / 0 字节 / 有非终态行」三种 → 退出 3；`C13` 要验「启动能 listen」→ 用 0 字节库时 `/health` 200、`status=ok`；而手建一个 `tasks` 表会让 pi-durable 的 schema 迁移撞名失败，C13 必红（2026-11-11 QA 实测，G-40）。真要造「有非终态行」的夹具，另解压一份、**只在验证 C10 时用**，不要拿它跑 C13。
 
 端口从 3213 起第一个空闲。禁止 3210（生产）、3211（dev）、3212（QA）。本副本预期不会 `listen`（C13）。
 
