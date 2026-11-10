@@ -131,3 +131,40 @@ test('distillation skips a pinned entry: replace and archive_to_topic both retur
   assert.equal(platform.memory.readTopic('bot', 'pinned-topic.md', bot), '', 'nothing was written to L3 either');
   assert.equal(platform.memory.read('bot', bot).entries.length, view.entries.length, 'L1 kept every entry');
 });
+
+test('回滚工具先 dry-run 再 --write：只剥注释，正文与条目数不变', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const script = path.join(process.cwd(), 'scripts', 'strip-memory-meta.mjs');
+  // 这个用例自己建一个数据目录，不碰上面测试已经写过的那个。
+  const rollback = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-strip-meta-'));
+  const botDir = path.join(rollback, 'bots', 'striptest', 'memory');
+  fs.mkdirSync(path.join(botDir, 'journal'), { recursive: true });
+  const memoryFile = path.join(botDir, 'MEMORY.md');
+  const body = '第一条事实 <!-- m:2026-11-10 src:tool pin -->\n§\n第二条事实 <!-- m:2026-11-10 src:review -->';
+  fs.writeFileSync(memoryFile, body, 'utf-8');
+  fs.writeFileSync(
+    path.join(botDir, 'journal', '2026-11-10.md'),
+    '09:00 记了一件事 <!-- m:2026-11-10T09:00:00.000Z src:task/t1 -->\n',
+    'utf-8',
+  );
+
+  try {
+    const dry = execFileSync(process.execPath, [script, '--data', rollback], { encoding: 'utf-8' });
+    assert.match(dry, /会剥 2 处/);
+    assert.equal(fs.readFileSync(memoryFile, 'utf-8'), body, 'dry-run 不写盘');
+
+    const written = execFileSync(process.execPath, [script, '--data', rollback, '--write'], { encoding: 'utf-8' });
+    assert.match(written, /已改 2 个文件 \/ 3 处/);
+    const stripped = fs.readFileSync(memoryFile, 'utf-8');
+    assert.equal(stripped.includes('<!-- m:'), false);
+    assert.match(stripped, /^第一条事实\n§\n第二条事实$/);
+    assert.equal(splitEntries(stripped).length, 2, '剥注释不改变条目数');
+    assert.equal(
+      fs.readFileSync(path.join(botDir, 'journal', '2026-11-10.md'), 'utf-8'),
+      '09:00 记了一件事\n',
+      'journal 行同样只去注释',
+    );
+  } finally {
+    fs.rmSync(rollback, { recursive: true, force: true });
+  }
+});
