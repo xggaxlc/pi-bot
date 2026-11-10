@@ -6,7 +6,7 @@
 
 1. **文档总量 ≈ 650KB / 5854 行，其中 `DECISIONS.md` 一份就 362KB / 2479 行**（56%）。它既是“为什么”，又被当成“现在是什么”来查，读者（人和 Bot）都无法在合理 token 内读完。
 2. **同一主题多份文档、事实来源靠口头约定**：记忆 3 份、架构 3 份、协作 3 份（PRD + 会话模型调研 + 协作 v2）；AGENTS.md §5 用“§7/§8/§14.4 已被取代”这种句子维护优先级。
-3. **AGENTS.md 自相矛盾且太长**：24KB；**生产机位置有三种说法**（红线 0：“本机 Linux 的 `~/pi-bot`”；dev-workflow.md §1：“生产实例在另一台机器上”；TODO.md:333：“live 实例 `~/pi-bot-live`”）；红线 3“不要读工作区外的文件 / 临时文件放 `scratch/`”与 §7“构建验证一律 `--outDir /tmp/...`”冲突；红线 6“远端更新由用户自己点”与 §8“合并后由 PM 在生产机执行 `pi-bot update`”冲突。更关键：**`identity` 插件会把工作目录下的 AGENTS.md 整份注入每个 Bot 的每轮提示词**（plugins/identity.ts:21-31），挂在本仓库工作区上的 Bot 每轮多 24KB。
+3. **AGENTS.md 自相矛盾且太长**：24KB；**生产机位置有三种说法**（红线 0：“本机 Linux 的 `~/pi-bot`”；dev-workflow.md §1：“生产实例在另一台机器上”；TODO.md:333：“live 实例 `~/pi-bot-live`”）——**已由用户确认：生产在小主机 dw-mini（192.168.100.5）**，jp-arm 是开发/QA 机（jp-arm 是开发/QA 机：2026-11-10 16:0x（UTC+8）只读查看，未找到 `pi-bot.service` 单元（system 与 user 级都没有），3200–3299 端口无监听，也无 pi-bot 进程；它上面 3210/`pi-bot.service` 原本用途待确认），三种说法都需改成这一种；红线 3“不要读工作区外的文件 / 临时文件放 `scratch/`”与 §7“构建验证一律 `--outDir /tmp/...`”冲突；红线 6“远端更新由用户自己点”与 §8“合并后由 PM 在生产机执行 `pi-bot update`”冲突。更关键：**`identity` 插件会把工作目录下的 AGENTS.md 整份注入每个 Bot 的每轮提示词**（plugins/identity.ts:21-31），挂在本仓库工作区上的 Bot 每轮多 24KB。
 4. **DECISIONS 编号已失控**：重号 D65（1244、1274 行）、D84（1594、1627 行）；空号 D78（第 89 行仍被引用）、D93、D94、D96、D97；标题格式至少三种（`### D1.`、`## D54 ·`、按日期分节 `## 2026-11-07`）；无编号条目“D47 之后的两条边界补记”（583 行）；顺序乱（D75→D76→D77→D74；D104 降序到 D98）；D53–D60、D112、D114、D117、D120、D125、D130 已被 D131 取代但仍全文保留在主文件里。
 5. **方案**：文档按“**现在是什么（architecture/）/ 为什么（decisions/）/ 怎么干活（AGENTS.md + ops/）/ 要做什么（ROADMAP）**”四类重排；DECISIONS 改为**索引 + 单文件 ADR + 原文归档**，**不重编号**（旧号是代码注释和测试里的引用键）；AGENTS.md 压到 ≤ 8KB，并让工作区规则注入有上限。
 
@@ -90,7 +90,7 @@ docs/
 | `docs/scheduled-tasks.md` | 拆分 | 现状 → `architecture/scheduler.md`；调研对比 → `archive/` |
 | `docs/dev-workflow.md` | 移动 | `ops/dev-workflow.md`；AGENTS §8 只留链接 |
 | `docs/research/*` | 归档 | `archive/research/` |
-| `docs/TODO.md` | 拆分 | 未完成项 → `ROADMAP.md`；✅ 已完成段删除（git 历史可查）；运维段 → `ops/release.md`（先核实生产位置） |
+| `docs/TODO.md` | 拆分 | 未完成项 → `ROADMAP.md`；✅ 已完成段删除（git 历史可查）；运维段 → `ops/release.md`（生产位置已确认为 dw-mini；代码/数据目录路径待确认） |
 | `docs/DECISIONS.md` | 归档 + 索引 | 原文整份 → `archive/DECISIONS-full-2026-11.md`；新建 `decisions/INDEX.md` |
 | **删除** | — | 无。本方案不删除任何内容，只移动与归档（可逆、可审计） |
 
@@ -131,14 +131,14 @@ docs/
 
 | PR | 内容 | 回滚 | 风险 |
 |---|---|---|---|
-| D-a | **事实核对 PR**：用户确认生产机位置与路径（决策 C6-1）后，统一 AGENTS 红线 0、dev-workflow §1、TODO 运维段；修正 README（React 18、去掉 `continue_in_background`） | revert | 低 |
+| D-a | **事实核对 PR**：按已确认的“生产在 dw-mini（192.168.100.5）、jp-arm 为开发/QA”统一 AGENTS 红线 0、dev-workflow §1、TODO 运维段；C6-1 剩余项（升级执行人、临时文件位置、dw-mini 上的目录路径）确认后一并写入；修正 README（React 18、去掉 `continue_in_background`） | revert | 低 |
 | D-b | 建目录骨架 + `docs/README.md` 文档地图 + 移动 / 归档（纯 `git mv`，内容不改） | revert | 链接失效 → 同 PR 内 `rg` 替换 |
 | D-c | `decisions/INDEX.md`（脚本生成 + 人工校对状态）+ 原文移入 `archive/` | revert | 校对工作量（138 条） |
 | D-d | 合并与精简：`architecture/collab.md`、`memory.md`、`scheduler.md`、`data-model.md`、`backend-structure.md`、`pitfalls.md`；`ROADMAP.md` | revert | 合并时丢信息 → 只删“已被取代”的段落，其余照搬 |
 | D-e | AGENTS.md 重写（§5 草稿）+ CI 增加：web typecheck、`vite build --outDir /tmp/…`、markdown 相对链接检查 | revert | CI 时长增加【待测】 |
 | D-f | refactor 方案落地后，把 `docs/refactor/` 的现行部分并入 `architecture/`，原文归档 | revert | — |
 
-依赖：D-a 需要用户先回答生产机问题；D-b→D-c→D-d→D-e 顺序；D-e 的 CI 部分可单独先合。
+依赖：D-a 的生产位置已确认，可先做；升级执行人与临时文件位置待用户回答后补；D-b→D-c→D-d→D-e 顺序；D-e 的 CI 部分可单独先合。
 
 ---
 
@@ -166,7 +166,7 @@ docs/
 
 ## 附录 A · AGENTS.md 重写全文草稿
 
-> 标 `【待确认】` 的地方需要用户拍板后填写（C6-1）。
+> 生产位置已确认（dw-mini，192.168.100.5）。仍标 `【待确认】` 的地方需要用户拍板后填写（C6-1 剩余项）。
 
 ````markdown
 # AGENTS.md
@@ -179,8 +179,8 @@ pi-bot：多 Bot 协作平台。后端 Node + TypeScript（ESM）+ Hono，运行
 
 ## 2. 红线（违反 = 用户失联或数据损坏）
 
-1. **生产**：生产实例在 【待确认：机器 / 目录】，systemd 用户服务 `pi-bot.service`，端口 3210。不碰它的进程、目录、数据；不在生产目录改代码、构建、`npm install`、commit。生产升级由 【待确认：用户本人 / PM】 执行，其他智能体除非用户在当前会话明确要求，否则不更新、不重启。
-2. **共用工作区** `/home/ubuntu/pi-bot-dev`：不切分支、不 pull、不 `npm ci`、不构建。干活一律开 worktree：`git worktree add ~/pi-bot-wt/<slug> -b <feat|fix|docs>/<name> origin/master`。
+1. **生产**：生产实例在用户的小主机 **dw-mini（局域网 192.168.100.5）**，端口 3210，代码/数据目录 【待确认】。**jp-arm 是开发/QA 机，不是生产**。不要 ssh 到 dw-mini，不碰它的进程、目录、数据；不在生产目录改代码、构建、`npm install`、commit。生产升级由 【待确认：用户本人 / PM】 执行，其他智能体除非用户在当前会话明确要求，否则不更新、不重启。
+2. **共用工作区**（jp-arm）`/home/ubuntu/pi-bot-dev`：不切分支、不 pull、不 `npm ci`、不构建。干活一律开 worktree：`git worktree add ~/pi-bot-wt/<slug> -b <feat|fix|docs>/<name> origin/master`。
 3. **起实例验证**：`PI_BOT_DATA=$(mktemp -d)`，`PI_BOT_PORT` 用 3400 以上空闲端口；只 kill 自己记下的 PID，不 `pkill`。
 4. **Git**：不 `push --force`、不 `reset --hard`、不 `clean -fd`；不直接改 `master`；不自己合并自己的 PR。
 5. **SSH**：不连 `~/.ssh/config` 里的任何主机；远程相关测试一律 mock + 隔离 known_hosts。

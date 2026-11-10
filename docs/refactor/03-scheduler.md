@@ -60,7 +60,7 @@ sequenceDiagram
 | E2 | **送达会被打断**：DM 正在长回合时 followUp 排队；用户点“停止”会撤回排队输入（pi-durable `abort` 语义），汇报丢失但 `notified_at` 已写 | `notifiedAt` 在 submit 后立即写（scheduler.ts:880-884）【推断：被撤回时没有补投】 |
 | E3 | **没有事件 / 条件触发**：“GitHub 有新 PR 时告诉我”“价格低于 X 时提醒”只能写成每 N 分钟轮询 + 让模型自己判断是否 `[SILENT]` | ScheduleKind 只有三种（cron.ts:11） |
 | E4 | **执行会话无主对话上下文**：每次新会话，只拿到 `title + prompt + 当前时间`（scheduler.ts:1080-1094）；“继续昨天那份周报的格式”做不到，除非写进 prompt 或记忆 | 【事实】 |
-| E5 | **时区默认取服务器**：未指定时用服务器进程的 `Intl…resolvedOptions().timeZone`，失败回退 UTC；与用户所在时区无关（用户在 UTC+8，服务器在 jp-arm） | domain/cron.ts:79-87；server.ts:80【事实】。目标：Bot/用户设置里存“用户时区”，作为默认 |
+| E5 | **时区默认取服务器**：未指定时用服务器进程的 `Intl…resolvedOptions().timeZone`，失败回退 UTC；与用户所在时区无关（用户在 UTC+8；生产服务器为 dw-mini，开发/QA 为 jp-arm，两台的系统时区本次均未核实） | domain/cron.ts:79-87；server.ts:80【事实】。目标：Bot/用户设置里存“用户时区”，作为默认 |
 
 ### 2.2 性能与稳定
 
