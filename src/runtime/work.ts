@@ -1465,7 +1465,9 @@ export class WorkService {
    * Deliberately narrow:
    * - only a task that is still live and still has a worker (a task that never left this conversation ends when its
    *   turn ends — its `report` comes from the phase, not from here);
-   * - only a task whose `conversationId` is this conversation, i.e. the executor's own dm;
+   * - only a conversation that belongs to the task: **the executor's own dm** (`conversationId`) **or that task's worker
+   *   conversation** (`workerConversationId`). Both are the executor acting on its own task — the dm is where it was
+   *   asked, the worker is where the work now happens (`continue_in_background`). Anything else is refused (D130);
    * - `taskId` disambiguates when the executor has more than one background task waiting; without it, exactly one
    *   candidate must match, otherwise the answer lists them instead of guessing.
    */
@@ -1479,7 +1481,9 @@ export class WorkService {
       .listTasks({ status: ['queued', 'running'], limit: 500 })
       .filter(
         (task) =>
-          task.conversationId === input.conversationId &&
+          // dm **or** worker (D130): after `continue_in_background` the executor's tool call happens in the worker, so
+          // matching `conversationId` alone refused every announcement made from the place the work actually is.
+          (task.conversationId === input.conversationId || task.workerConversationId === input.conversationId) &&
           Boolean(task.workerConversationId) &&
           !task.announcedStatus,
       );
@@ -1490,13 +1494,17 @@ export class WorkService {
         : undefined;
     if (!pick) {
       if (input.taskId) {
-        return { ok: false, message: `任务 #${input.taskId} 不是这个会话里等你宣布的后台任务。` };
+        return {
+          ok: false,
+          message: `任务 #${input.taskId} 不是这个会话里等你宣布的后台任务。能宣布的会话只有两种：这个 Bot 的 DM，或该任务的 worker 会话。`,
+        };
       }
       if (candidates.length === 0) {
         return {
           ok: false,
           message:
-            '当前没有等你宣布的后台任务。普通任务在这一轮结束时自动回执，不需要 finish_task；要用它，先 continue_in_background 转后台。',
+            '当前没有等你宣布的后台任务。普通任务在这一轮结束时自动回执，不需要 finish_task；要用它，先 continue_in_background 转后台。' +
+            '（这类宣布只在这个 Bot 的 DM 或该任务的 worker 会话里有效。）',
         };
       }
       return {

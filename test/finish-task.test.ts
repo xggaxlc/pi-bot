@@ -382,3 +382,107 @@ test('end to end: a real assignment is parked, announced, and the delegator gets
   assert.equal(String(platform.db.getTask(taskId)!.result).includes('慢查询'), true, 'the row keeps the summary too');
   void owner;
 });
+
+// ---------------------------------------------------------------- D130：worker 会话里也能宣布
+// 根因（D130）：`finishTask` 只认 `task.conversationId`（执行方的 dm），而 `continue_in_background` 之后执行方的
+// 工具调用发生在 **worker 会话** 里，两个 id 永不相等 → 在后台现场收口必被拒。放宽边界 = 「这条任务的 dm ∪ 它的
+// worker 会话」，不是「任何会话都能宣布任何任务」：越权反例见下面第 5 条。
+
+test('finish_task works from the worker conversation, not only from the dm (D130)', async () => {
+  const taskId = 'tworker-1';
+  const { workerConversationId } = await backgroundTask(taskId);
+
+  // Exactly the executor's situation after `continue_in_background`: the tool call happens in the worker, while the
+  // row's `conversationId` is the executor's dm. Before D130 this answered「不是这个会话里等你宣布的后台任务」.
+  const result = await callTool('finish_task', { summary: '结论：在 worker 会话里收口。' }, workerConversationId);
+  assert.notEqual(result.isError, true, result.output[0]!.text);
+  assert.equal(result.details?.taskId, taskId);
+  assert.equal(platform.db.getTask(taskId)!.announcedStatus, 'completed');
+  assert.equal(platform.db.getTask(taskId)!.announcedAnswer, '结论：在 worker 会话里收口。');
+});
+
+test('from a worker, taskId still picks that one task and cannot reach another task (D130)', async () => {
+  const mine = 'tworker-2a';
+  const theirs = 'tworker-2b';
+  const worker = (await backgroundTask(mine)).workerConversationId;
+  await backgroundTask(theirs);
+
+  // A worker conversation belongs to one row: naming another row from it must not announce anything.
+  const wrong = await callTool('finish_task', { summary: '串到别人头上', taskId: theirs }, worker);
+  assert.equal(wrong.isError, true);
+  assert.equal(platform.db.getTask(theirs)!.announcedStatus, undefined);
+
+  const named = await callTool('finish_task', { summary: '这个是 2a 的', taskId: mine }, worker);
+  assert.notEqual(named.isError, true, named.output[0]!.text);
+  assert.equal(named.details?.taskId, mine);
+  assert.equal(platform.db.getTask(mine)!.announcedStatus, 'completed');
+  assert.equal(platform.db.getTask(theirs)!.announcedStatus, undefined, 'the other waiting task is untouched');
+});
+
+test('from a worker with several candidates and no taskId: list them, announce nothing (D130)', async () => {
+  const taskId = 'tworker-3';
+  const { workerConversationId } = await backgroundTask(taskId);
+  // Two rows pointing at the same worker conversation is artificial (a worker is created per task), but it is the only
+  // way to reach the ambiguity branch from a worker session — and「不许猜」must hold on the widened path too.
+  platform.db.upsertTask(boardRow('tworker-3b', { workerConversationId, runtimeTaskId: null }));
+
+  const ambiguous = await callTool('finish_task', { summary: '不知道是谁的' }, workerConversationId);
+  assert.equal(ambiguous.isError, true);
+  assert.match(ambiguous.output[0]!.text, /tworker-3/);
+  assert.match(ambiguous.output[0]!.text, /tworker-3b/);
+  assert.equal(platform.db.getTask(taskId)!.announcedStatus, undefined, 'nothing announced');
+  assert.equal(platform.db.getTask('tworker-3b')!.announcedStatus, undefined, 'nothing announced');
+});
+
+test('the dm path is unchanged by the widening (D130)', async () => {
+  const taskId = 'tworker-4';
+  await backgroundTask(taskId);
+  // Same shape as 验收 1: the executor's own dm announces with or without taskId, and the row carries the summary.
+  const result = await callTool('finish_task', { taskId, summary: '结论：dm 里照旧收口。' });
+  assert.notEqual(result.isError, true, result.output[0]!.text);
+  assert.equal(result.details?.taskId, taskId);
+  assert.equal(platform.db.getTask(taskId)!.announcedStatus, 'completed');
+  assert.equal(platform.db.getTask(taskId)!.announcedAnswer, '结论：dm 里照旧收口。');
+});
+
+test('a session that is neither the task dm nor its worker can announce nothing (D130)', async () => {
+  const taskId = 'tworker-5';
+  await backgroundTask(taskId);
+
+  // (a) another bot's dm — the delegator's own dm included: delegating does not allow announcing on the executor's behalf.
+  const stranger = platform.store.createBot({ name: 'S', model: noModel });
+  const strangerDm = String((await platform.ensureDmThread(stranger.id)).id);
+  const denied = await callTool('finish_task', { summary: '越权', taskId }, strangerDm);
+  assert.equal(denied.isError, true);
+  assert.match(denied.output[0]!.text, /不是这个会话里等你宣布的后台任务/);
+  const fromDelegator = await callTool('finish_task', { summary: '越权（发起方）', taskId }, delegatorDm);
+  assert.equal(fromDelegator.isError, true);
+
+  // (b) another real worker conversation of the same bot — a different task's worker.
+  const otherWorker = (await backgroundTask('tworker-5b')).workerConversationId;
+  const crossWorker = await callTool('finish_task', { summary: '越权（别的 worker）', taskId }, otherWorker);
+  assert.equal(crossWorker.isError, true);
+
+  assert.equal(platform.db.getTask(taskId)!.announcedStatus, undefined, 'nothing announced by an unauthorised session');
+});
+
+test('from a worker, an already-announced or terminal task is still refused (D130)', async () => {
+  const taskId = 'tworker-6';
+  const { workerConversationId } = await backgroundTask(taskId);
+  const first = await callTool('finish_task', { summary: '第一次', taskId }, workerConversationId);
+  assert.notEqual(first.isError, true, first.output[0]!.text);
+
+  const again = await callTool('finish_task', { summary: '第二次', taskId }, workerConversationId);
+  assert.equal(again.isError, true);
+  assert.equal(platform.db.getTask(taskId)!.announcedStatus, 'completed');
+  assert.equal(platform.db.getTask(taskId)!.announcedAnswer, '第一次', 'the first announcement stands');
+
+  // A terminal row is not a candidate at all, so the late call keeps answering the pre-D130 way.
+  const cancelled = 'tworker-6c';
+  platform.db.upsertTask(boardRow(cancelled, { status: 'cancelled', workerConversationId }));
+  const late = await callTool('finish_task', { summary: '晚了一步', taskId: cancelled }, workerConversationId);
+  assert.equal(late.isError, true);
+  assert.match(late.output[0]!.text, /不是这个会话里等你宣布的后台任务/);
+  assert.equal(platform.db.getTask(cancelled)!.announcedStatus, undefined, 'no announcement written');
+  assert.equal(platform.db.getTask(cancelled)!.status, 'cancelled');
+});
