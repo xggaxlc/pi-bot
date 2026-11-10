@@ -145,6 +145,16 @@ export interface ThreadEntry {
   runId?: string;
   scheduleSummary?: string;
   trigger?: 'scheduled' | 'manual';
+  /**
+   * `app.scheduled-report`: 这次**实际怎么送的** —— `card` 只送到聊天，`wake` 送到聊天后又叫醒了 Bot 跟进。
+   * 缺省 = 这次写入时还没有直投（旧 entry），不渲染送达那一行，也不给跟进按钮。
+   */
+  deliver?: 'card' | 'wake';
+  /**
+   * `app.scheduled-report`: 计划触发时间（手动触发是开始时间）。缺省用 `ts`。
+   * 卡片标题的时间用它，按计划时区显示；不要在正文里写「今天 / 明天」（服务器时区不可靠）。
+   */
+  runAt?: number;
   workerConversationId?: string;
   error?: string;
   attachments?: ThreadAttachment[];
@@ -362,7 +372,17 @@ export interface BotTemplateDetail extends BotTemplateSummary {
 }
 
 export type ScheduleKind = 'cron' | 'every' | 'at';
-export type ScheduledRunStatus = 'running' | 'completed' | 'failed' | 'cancelled' | 'timeout';
+/**
+ * `skipped` = 这一档**没有跑**（上一次还在跑 / 停机太久不补跑），不是失败。它没有卡片、没有通知，
+ * 只留一行历史，所以运行记录里要单独一个词（`lib/scheduleRun.ts` 的 `skipReasonLabel`）。
+ */
+export type ScheduledRunStatus =
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'timeout'
+  | 'skipped';
 
 export interface ScheduledTask {
   id: string;
@@ -377,6 +397,11 @@ export interface ScheduledTask {
   scheduleSummary: string;
   enabled: boolean;
   deleteAfterRun: boolean;
+  /**
+   * 跑完的结果怎么送：`card` 只写一张卡片（新建计划默认），`wake` 写完卡片再叫醒 Bot 让它跟进（旧计划保持）。
+   * 读到不认识的值按 `wake` 处理。
+   */
+  deliver: 'card' | 'wake';
   runningRunId: string | null;
   runtimeTaskId: string | null;
   nextRunAt: number | null;
@@ -397,6 +422,15 @@ export interface ScheduledTaskRun {
   botId: string;
   trigger: 'scheduled' | 'manual';
   status: ScheduledRunStatus;
+  /**
+   * 「这一档本该跑的时间」= 被认领的那个 `next_run_at`，手动触发为 null。
+   * 和 `startedAt` 不是一回事（停机补跑会晚很多），运行记录里优先显示它。旧行没有这个字段。
+   */
+  scheduledAt?: number | null;
+  /** `skipped` 才有：`overlap`（上一次还在跑）/ `restart-miss`（停机超过宽限期，不补跑）。 */
+  skipReason?: string | null;
+  /** 叫醒 Bot 的时间（`deliver: 'wake'` 且真的发出去过）；null = 没有叫醒过。 */
+  wokenAt?: number | null;
   workerConversationId: string | null;
   runtimeTaskId: string | null;
   startedAt: number;

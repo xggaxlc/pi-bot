@@ -230,3 +230,134 @@ test('an old subagent row reads as round 1 with no continue_of, and a second sta
   );
   again.close();
 });
+
+/** `scheduled_tasks` / `scheduled_task_runs` exactly as they were before D151 (S-a / S-b). */
+const D150_SCHEDULER_SQL = `
+  CREATE TABLE scheduled_tasks (
+    id TEXT PRIMARY KEY,
+    bot_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    schedule_kind TEXT NOT NULL,
+    cron_expr TEXT NOT NULL DEFAULT '',
+    every_ms INTEGER,
+    at_ms INTEGER,
+    timezone TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    delete_after_run INTEGER NOT NULL DEFAULT 0,
+    running_run_id TEXT,
+    runtime_task_id TEXT,
+    next_run_at INTEGER,
+    last_run_at INTEGER,
+    last_status TEXT,
+    last_result TEXT NOT NULL DEFAULT '',
+    last_error TEXT NOT NULL DEFAULT '',
+    run_count INTEGER NOT NULL DEFAULT 0,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    created_by TEXT NOT NULL DEFAULT 'user',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE TABLE scheduled_task_runs (
+    id TEXT PRIMARY KEY,
+    schedule_id TEXT NOT NULL,
+    bot_id TEXT NOT NULL,
+    trigger TEXT NOT NULL,
+    status TEXT NOT NULL,
+    worker_conversation_id TEXT,
+    runtime_task_id TEXT,
+    started_at INTEGER NOT NULL,
+    completed_at INTEGER,
+    turns INTEGER,
+    cost REAL,
+    result TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    notified_at INTEGER
+  );
+`;
+
+test('an old scheduler table gains deliver/scheduled_at/skip_reason/woken_at without disturbing its rows', () => {
+  const file = path.join(data, 'scheduler-delivery.db');
+  const legacy = new DatabaseSync(file);
+  legacy.exec(D150_SCHEDULER_SQL);
+  legacy
+    .prepare(
+      `INSERT INTO scheduled_tasks (id, bot_id, title, prompt, schedule_kind, cron_expr, every_ms, at_ms, timezone,
+         enabled, delete_after_run, running_run_id, runtime_task_id, next_run_at, last_run_at, last_status,
+         last_result, last_error, run_count, consecutive_failures, created_by, created_at, updated_at)
+       VALUES ('st_old', 'a', '老计划', 'prompt', 'every', '', 300000, NULL, 'UTC', 1, 0, NULL, NULL, 1700000000000,
+         NULL, 'completed', 'ok', '', 1, 0, 'user', 1690000000000, 1690000000000)`,
+    )
+    .run();
+  legacy
+    .prepare(
+      `INSERT INTO scheduled_task_runs (id, schedule_id, bot_id, trigger, status, worker_conversation_id,
+         runtime_task_id, started_at, completed_at, turns, cost, result, error, notified_at)
+       VALUES ('sr_old', 'st_old', 'a', 'scheduled', 'completed', 'wc-1', '7', 1699999999000, 1700000000000,
+         NULL, NULL, 'ok', '', 1700000000000)`,
+    )
+    .run();
+  legacy.close();
+
+  assert.equal(columnsOf(file, 'scheduled_tasks').includes('deliver'), false, 'the fixture really predates D151');
+  assert.equal(columnsOf(file, 'scheduled_task_runs').includes('scheduled_at'), false);
+
+  const db = new BotDb(file);
+  const taskColumns = columnsOf(file, 'scheduled_tasks');
+  assert.ok(taskColumns.includes('deliver'));
+  const runColumns = columnsOf(file, 'scheduled_task_runs');
+  assert.ok(runColumns.includes('scheduled_at'));
+  assert.ok(runColumns.includes('skip_reason'));
+  assert.ok(runColumns.includes('woken_at'));
+
+  const schedule = db.getScheduledTask('st_old')!;
+  assert.equal(schedule.deliver, 'wake', 'every row written before the column existed means wake');
+  assert.equal(schedule.title, '老计划');
+  assert.equal(schedule.runCount, 1);
+
+  const run = db.getScheduledTaskRun('sr_old')!;
+  assert.equal(run.status, 'completed');
+  assert.equal(run.scheduledAt, null, 'an old run has no slot');
+  assert.equal(run.skipReason, null);
+  assert.equal(run.wokenAt, null);
+
+  // 旧行 scheduled_at 为 NULL：不进部分唯一索引，所以同一计划可以有很多「无槽位」的历史行。
+  db.upsertScheduledTaskRun({ ...run, id: 'sr_old2' });
+  assert.equal(db.getScheduledTaskRun('sr_old2')!.scheduledAt, null);
+
+  // upsert 没带 deliver 时写 wake —— 测试夹具和旧调用不会被顺手改成直投。
+  const { deliver: _omitted, ...withoutDeliver } = schedule;
+  db.upsertScheduledTask({ ...withoutDeliver, title: '改过名' });
+  assert.equal(db.getScheduledTask('st_old')!.deliver, 'wake');
+
+  // 槽位唯一索引：同一 <schedule_id, scheduled_at> 只能有一行。
+  const slotRun = {
+    id: 'sr_slot1',
+    scheduleId: 'st_old',
+    botId: 'a',
+    trigger: 'scheduled' as const,
+    status: 'skipped' as const,
+    workerConversationId: null,
+    runtimeTaskId: null,
+    startedAt: 1700000001000,
+    completedAt: 1700000001000,
+    result: '',
+    error: '',
+    notifiedAt: null,
+    scheduledAt: 1699999999000,
+    skipReason: 'overlap' as const,
+  };
+  assert.equal(db.insertScheduledTaskRunIfSlotFree(slotRun), true);
+  assert.equal(db.insertScheduledTaskRunIfSlotFree({ ...slotRun, id: 'sr_slot2' }), false, 'the slot is unique');
+  assert.equal(db.scheduledRunBySlot('st_old', 1699999999000)!.id, 'sr_slot1');
+  db.close();
+
+  const again = new BotDb(file);
+  assert.equal(again.getScheduledTask('st_old')!.deliver, 'wake', 'a second start leaves the row alone');
+  assert.equal(
+    columnsOf(file, 'scheduled_tasks').filter((column) => column === 'deliver').length,
+    1,
+    'the ALTER runs once',
+  );
+  again.close();
+});

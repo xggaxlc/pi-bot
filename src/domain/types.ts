@@ -252,7 +252,24 @@ export interface SubagentRun {
 
 export type ScheduleKind = 'cron' | 'every' | 'at';
 
-export type ScheduledRunStatus = 'running' | 'completed' | 'failed' | 'timeout' | 'cancelled';
+/**
+ * `skipped` is a run that never started: the previous run of the same schedule was still going (`overlap`), or the
+ * process was down for longer than `RESTART_CATCHUP_GRACE_MS` (`restart-miss`). It has no worker session, no card and
+ * does not touch `last_status` / `run_count` (S-b / D151).
+ */
+export type ScheduledRunStatus = 'running' | 'completed' | 'failed' | 'timeout' | 'cancelled' | 'skipped';
+
+/** Why a `skipped` run was skipped. Empty/unknown reads as a generic 「这次跳过」 in the UI. */
+export type ScheduledRunSkipReason = 'overlap' | 'restart-miss';
+
+/**
+ * How a finished run reaches the owning Bot's DM (S-a / D151).
+ *
+ * - `card`: one display-only card, no wake-up round. New schedules are created this way.
+ * - `wake`: the same card, then an `input` that makes the Bot read it and report — the pre-S-a behaviour, kept as the
+ *   default for every row that existed before the column did.
+ */
+export type ScheduledDelivery = 'card' | 'wake';
 
 /** Per-bot scheduled task persisted in `bot.db` (`scheduled_tasks`). */
 export interface ScheduledTask {
@@ -283,6 +300,8 @@ export interface ScheduledTask {
   createdBy: 'user' | 'bot';
   createdAt: number;
   updatedAt: number;
+  /** Result delivery mode (S-a / D151). Every row written before the column existed reads as `wake`. */
+  deliver: ScheduledDelivery;
 }
 
 /** Execution history row for one trigger of a `ScheduledTask` (`scheduled_task_runs`). */
@@ -302,4 +321,14 @@ export interface ScheduledTaskRun {
   error: string;
   /** Timestamp when the mandatory completion notification was delivered to the owning bot's DM. */
   notifiedAt: number | null;
+  /**
+   * The slot this run claims: the `next_run_at` it was launched for. `null` for manual triggers (each manual run is a
+   * new row and never enters the unique slot index). Idempotency lives in `(schedule_id, scheduled_at)`, not in a
+   * `requestId` (S-b / D151).
+   */
+  scheduledAt?: number | null;
+  /** `skipped` only: why this slot was not run. `null` on every other status. */
+  skipReason?: ScheduledRunSkipReason | null;
+  /** Set once the wake-up `input` was accepted by the DM (only ever on a `wake` delivery, or via the follow endpoint). */
+  wokenAt?: number | null;
 }

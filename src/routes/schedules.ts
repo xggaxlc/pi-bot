@@ -79,8 +79,19 @@ export function registerSchedules(app: Hono, platform: Platform): void {
     return c.json(platform.listScheduledTaskRuns(id, limit));
   });
 
-  app.get('/api/schedules/:id/runs/:runId/entries', async (c) => {
-    const schedule = platform.getScheduledTask(c.req.param('id'));
+  /**
+   * 「让它跟进」（S-a / D151）：卡片的跟进按钮打到这里。
+   *
+   * 409 = 这次没有直投到聊天（静默运行，或卡片根本没能写上）：没有任何东西可以让 Bot 跟进。
+   * 502/500 = 叫醒提交本身失败，`woken_at` 不写，重试会撞上同一个 `requestId`，不会叫醒两次。
+   */
+  app.post('/api/schedules/:id/runs/:runId/follow', async (c) => {
+    const result = await platform.followScheduledRun(c.req.param('id'), c.req.param('runId'));
+    if (result.ok === false) return c.json({ error: result.message }, result.status);
+    return c.json({ followed: true });
+  });
+
+  app.get('/api/schedules/:id/runs/:runId/entries', async (c) => {    const schedule = platform.getScheduledTask(c.req.param('id'));
     if (!schedule) return c.json({ error: '定时任务不存在' }, 404);
     const run = platform.getScheduledTaskRun(c.req.param('runId'));
     if (!run || run.scheduleId !== schedule.id) return c.json({ error: '运行记录不存在' }, 404);

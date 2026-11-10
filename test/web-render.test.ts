@@ -26,6 +26,16 @@ import { h, importWeb, renderUi } from './helpers/web.js';
 
 const { ChatMessageList } = await importWeb<{ ChatMessageList: any }>('components/ChatMessageList');
 const { MessageRenderer } = await importWeb<{ MessageRenderer: any }>('components/MessageRenderer');
+const { ScheduledReportCard } = await importWeb<{ ScheduledReportCard: any }>('components/ScheduledReportCard');
+const { stackScheduledReports } = await importWeb<{
+  stackScheduledReports: (entries: any[]) => {
+    stacks: Map<number, { head: any; older: any[]; olderIndexes: number[] }>;
+    folded: Set<number>;
+  };
+}>('lib/scheduled-report-stack');
+const { skipReasonLabel } = await importWeb<{ skipReasonLabel: (reason?: string | null) => string }>(
+  'lib/scheduleRun',
+);
 
 /** 只写渲染真的读到的字段；fixture 不做成假 store，缺字段就是组件没用到。 */
 const BOT = { id: 'bot-a', name: '豆见' };
@@ -216,4 +226,112 @@ test('MessageRenderer：markdown 结构、代码块与高亮在无 DOM 环境渲
   assert.match(html, /answer/, '代码块正文');
   // 高亮把 `const answer = 42;` 拆成了多个 span，所以只断言“有 Prism 的 token span”，不断言整句连续文本。
   assert.match(html, /class="token"/, 'Prism 高亮真的跑了（不是退化成纯文本）');
+});
+
+// ────────────────────────────────────── d. 定时汇报卡（S-a / 03-spec-scheduler §2.1）
+
+/** 一条定时汇报（`app.scheduled-report`，字段同 `src/runtime/live-view.ts` 的投影）。 */
+const report = (over: Record<string, unknown>): any =>
+  entry({
+    kind: 'app.scheduled-report',
+    role: 'scheduled-report',
+    scheduleId: 'sch-1',
+    runId: `sr-${seq + 1}`,
+    title: '每小时巡检',
+    status: 'completed',
+    deliver: 'card',
+    runAt: T0,
+    text: '巡检完成：0 告警',
+    ...over,
+  });
+
+/** 某个字符串在 HTML 里出现几次（判断“几张卡”）。 */
+const count = (html: string, needle: string): number => html.split(needle).length - 1;
+
+test('定时汇报卡：同一计划连续三次汇成一叠，展开后是「此前 2 次」；夹一条 assistant 就断开', async () => {
+  const runs = [
+    report({ text: '第一次：0 告警' }),
+    report({ text: '第二次：0 告警' }),
+    report({ text: '第三次：0 告警' }),
+  ];
+
+  const html = await renderUi(list(runs));
+  assert.equal(count(html, '每小时巡检'), 1, '三张同构的卡收成一叠，只画最后一张（头）');
+  assert.equal(html.includes('第一次'), false, '折叠的旧条默认不占正文');
+  assert.match(html, /第三次：0 告警/, '头自己的正文照常显示（前 8 行）');
+  assert.match(html, /展开此前 2 次/, '折叠了几条写在展开按钮上');
+  assert.equal(html.includes('定时任务：'), false, '标题不再带「定时任务：」前缀');
+
+  // 展开态：静态渲染点不了按钮，直接喂受控 prop（同 WorkCard 的测法）。
+  const layout = stackScheduledReports(runs);
+  assert.equal(layout.stacks.size, 1, '三条同一 scheduleId 的汇报建了一叠');
+  assert.equal(layout.folded.size, 2, '其余两条折进头，不再单独成行');
+  const stack = [...layout.stacks.values()][0];
+  assert.equal(stack.head.text, '第三次：0 告警', '头是最后一条');
+  const expandedHtml = await renderUi(
+    h(ScheduledReportCard, { entry: stack.head, older: stack.older, expanded: true }),
+  );
+  assert.match(expandedHtml, /此前 2 次/);
+  assert.match(expandedHtml, /第一次：0 告警/, '展开后每条旧汇报一行');
+  assert.match(expandedHtml, /第二次：0 告警/);
+  assert.match(expandedHtml, /已完成/, '归并行带状态词');
+
+  // 中间夹一条 assistant：对话把两次汇报隔开了，不归并。
+  const split = await renderUi(
+    list([
+      report({ text: '第一次：0 告警' }),
+      entry({ kind: 'pi.assistant', role: 'assistant', text: '收到，我看一下' }),
+      report({ text: '第二次：0 告警' }),
+    ]),
+  );
+  assert.equal(count(split, '每小时巡检'), 2, '夹了 assistant 就是两张卡');
+});
+
+test('定时汇报卡：四态状态词、送达行与跟进按钮（旧 entry 没有 deliver 就都没有）', async () => {
+  const failedHtml = await renderUi(list([report({ status: 'failed', text: '失败原因：模型超时' })]));
+  assert.match(failedHtml, /没完成/, 'failed → 没完成');
+  assert.match(failedHtml, /border-rose/, '失败是红边');
+  assert.equal(count(failedHtml, 'data-follow'), 0, '只有成功的 card 才有跟进按钮');
+
+  assert.match(await renderUi(list([report({ status: 'timeout' })])), /超时/);
+  assert.match(await renderUi(list([report({ status: 'cancelled' })])), /已停止/);
+
+  // 标题：`{title} · {M月D日 HH:mm}`，时间按计划时区（T0 = 2023-11-14T22:13:20Z → 上海 11月15日 06:13）。
+  const cardHtml = await renderUi(
+    list([report({})], { schedules: [{ id: 'sch-1', timezone: 'Asia/Shanghai' }] }),
+  );
+  assert.match(cardHtml, /每小时巡检 · 11月15日 06:13/, '标题带计划时区的时间');
+  assert.match(cardHtml, /直接送到聊天/, 'deliver=card 的送达行');
+  assert.equal(count(cardHtml, 'data-follow'), 1, '成功的 card 有跟进按钮');
+
+  const wakeHtml = await renderUi(list([report({ deliver: 'wake' })]));
+  assert.match(wakeHtml, /送到聊天并让 Bot 跟进/);
+  assert.equal(count(wakeHtml, 'data-follow'), 0, 'wake 已经在跑完后叫醒过了，不再给按钮');
+
+  // 旧 entry：没有 `deliver` → 送达行和跟进按钮都不渲染。
+  const legacyHtml = await renderUi(list([report({ deliver: undefined })]));
+  assert.equal(legacyHtml.includes('直接送到聊天'), false);
+  assert.equal(legacyHtml.includes('送到聊天并让 Bot 跟进'), false);
+  assert.equal(count(legacyHtml, 'data-follow'), 0);
+});
+
+test('定时汇报卡：正文 9 行才有「展开剩余」，8 行及以下没有', async () => {
+  const body = (n: number): string =>
+    Array.from({ length: n }, (_, i) => `第 ${i + 1} 行：一切正常`).join('\n');
+
+  const nine = await renderUi(list([report({ text: body(9) })]));
+  assert.match(nine, /展开剩余/);
+  assert.equal(nine.includes('第 9 行'), false, '默认只显示前 8 行');
+  assert.match(nine, /第 8 行/);
+
+  const eight = await renderUi(list([report({ text: body(8) })]));
+  assert.equal(eight.includes('展开剩余'), false, '8 行及以下不出现「展开剩余」');
+  assert.match(eight, /第 8 行/, '8 行全都显示');
+});
+
+test('运行记录的跳过原因：skipped 不是失败，原因是人话', () => {
+  assert.equal(skipReasonLabel('overlap'), '上一次还在跑，这次跳过');
+  assert.equal(skipReasonLabel('restart-miss'), '停机超过 15 分钟，这次不补跑');
+  assert.equal(skipReasonLabel(null), '这次跳过');
+  assert.equal(skipReasonLabel('未来的新原因'), '这次跳过', '不认识的 reason 不编造');
 });

@@ -24,7 +24,7 @@
 |---|---|---|
 | `tasks` | 一张跨 Bot 工单。`conversation_id` 是执行方 DM；`task_conversation_id` 是工单自己的会话 | 不要把 `conversation_id` 指到工单会话或分身会话。不要加回 `worker_conversation_id` |
 | `subagent_runs` | 一次私有分身。`id` 以 `sa` 开头。`parent_conversation_id` 是父会话，`subagent_conversation_id` 是分身会话；`continue_of` / `round` 是续用链（D149） | 不要把它投影成看板行 |
-| `scheduled_tasks` / `scheduled_task_runs` | 定时计划，以及一次运行。运行行上的 `worker_conversation_id` 是 `sched:` 会话 | 不要把这个字段抄回 `tasks` |
+| `scheduled_tasks` / `scheduled_task_runs` | 定时计划，以及一次运行。运行行上的 `worker_conversation_id` 是 `sched:` 会话；`scheduled_at` 是这次认领的槽位（幂等键） | 不要把这个字段抄回 `tasks`；不要用 `requestId` 当槽位幂等键 |
 | `approvals` | 一次工具审批 | — |
 | `audit` | 追加的审计行 | 不要为了「改决定」去更新旧行 |
 
@@ -35,6 +35,8 @@
 决定卡与进展限频（D148）两张表：`work_decisions`（主键是 `app.work-progress` 的 entry id，带 `work_id` / `parent_conversation_id` / `asker_conversation_id` / `closed_reason` / 答案三列，索引 `work_id`）、`work_progress_rate`（`bucket` 主键 = `<目标会话 id>:<工作键>`，`last_at`）。entry 自己不能改，所以答案存在行上、读时投影。
 
 `subagent_runs.continue_of` / `round`（D149）：续用轮的行指向前一轮，`round` 从 1 起，所以一条分身会话的轮次是一条链（不是树，也不 fork）。只加列，`round INTEGER NOT NULL DEFAULT 1` —— 旧行读作 `round = 1` / `continue_of = NULL`，不回填；`upsertSubagent` 的 `ON CONFLICT DO UPDATE` **不改**这两列。回滚不 `DROP COLUMN`（旧代码不读它们）。
+
+定时投递与槽位（S-a / S-b，D151）：`scheduled_tasks.deliver TEXT NOT NULL DEFAULT 'wake'`（`'card' | 'wake'`；`create()` 写 `card`，旧行因此保持 wake）；`scheduled_task_runs` 加 `scheduled_at INTEGER`（认领的 `next_run_at`，手动触发为 `NULL`）、`skip_reason TEXT`（只有 `skipped` 才有值：`'overlap' | 'restart-miss'`）、`woken_at INTEGER`（叫醒 input 被接收的时间）。幂等键是 `(schedule_id, scheduled_at)`，靠部分唯一索引 `idx_scheduled_task_runs_slot ON (schedule_id, scheduled_at) WHERE scheduled_at IS NOT NULL` 落地（`INSERT OR IGNORE` 撞它就是 `changes === 0`，没有异常）；手动触发的 `NULL` 不在索引里，所以每次新行。迁移在 `migrateScheduledDelivery()`：`PRAGMA table_info` + 缺列才 `ALTER`，索引在 ALTER 之后建。回滚不 `DROP COLUMN`（旧代码不读新列）。
 
 ## `memory.db` 表
 
@@ -52,7 +54,7 @@
 | `app.work-answer` | （不投影） | 用户对决定卡的回答，作为一条 input 写进**提问的会话**：`{ progressId, workId, optionId?, text?, at }`。`toThreadEntry` 返回 `undefined`：回答只改卡片投影，不在父时间线插气泡（D140 / D148） |
 | `app.bot-message` | `bot-message` | Bot 间消息，以及平台自己的通知：`{ from, to, text, direction: 'request'\|'reply', taskId?, notice?: 'worker-round'\|'subagent-done', roundStatus?: 'done'\|'unanswered'\|'cancelled' }`。`notice: 'subagent-done'` 是分身跑完回投父会话（D131）。`notice: 'worker-round'` 只出现在旧记录里，UI 仍按这个字段渲染，不要去匹配正文前缀（D123） |
 | `app.task-card` | `task-card` | 工单卡片：`{ taskId, to, title, status, direction?: 'outbound'\|'inbound', phase?: 'delivered', summary? }`。`outbound` 是派单方留下的卡，`inbound` 是执行方 DM 上的状态卡，`phase: 'delivered'` 是交付摘要 |
-| `app.scheduled-report` | `scheduled-report` | 定时任务执行结果通知：`{ scheduleId, runId, title, scheduleSummary, status, trigger, workerConversationId, text, error }` |
+| `app.scheduled-report` | `scheduled-report` | 定时任务执行结果。**两种写法、同一个 kind**：① 可见卡片（`type:'write'`，无 `model`）：`{ scheduleId, runId, title, scheduleSummary, status, trigger, workerConversationId, text, error, at, deliver: 'card'\|'wake', runAt }`；② 叫醒 input 的 entry 只有 `{ wake: true, scheduleId, runId, at }`，`toThreadEntry` 见到 `wake === true` 就返回 `undefined`（提示词不进 `data`，也不画成气泡）。缺 `deliver`/`runAt` 的老 entry 照常投影（D151） |
 | `app.bot-file` | `bot-file` | Bot 主动投递的文件：`{ text?, attachments: [{ name, kind: 'image'\|'file', url, bytes }], at }`。**只显示**：`type:'write'` 且不带 `model`/`head`，不进模型上下文（D113） |
 | `pi.reset` | `divider` | 上下文重置分隔线 |
 | `pi.compaction` | `divider`（`kind:'app.compaction'`） | 压缩摘要：前端折叠成一行，点开在 `MessageDialog` 看 markdown |

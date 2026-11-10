@@ -2931,6 +2931,17 @@ export class Platform {
     return this.scheduler.cancelCurrentRun(id, actorBotId);
   }
 
+  /**
+   * 「让它跟进」（S-a / D151）：把一条已经直投的运行变成一次叫醒。幂等靠 `sched-notify:<runId>` 这个 requestId。
+   * 卡片没写上（`notified_at` 为 null）的返回 409：没东西可跟进。
+   */
+  followScheduledRun(
+    scheduleId: string,
+    runId: string,
+  ): Promise<{ ok: true } | { ok: false; status: 404 | 409 | 500; message: string }> {
+    return this.scheduler.followScheduledRun(scheduleId, runId);
+  }
+
   deleteScheduledTask(
     id: string,
     actorBotId?: string,

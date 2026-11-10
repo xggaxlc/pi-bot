@@ -130,6 +130,13 @@ export interface ThreadEntry {
   scheduleSummary?: string;
   trigger?: 'scheduled' | 'manual';
   workerConversationId?: string;
+  /**
+   * `app.scheduled-report` only: how this run actually reached the chat (S-a / D151). `card` = 直投、不叫醒；
+   * `wake` = 卡片 + 叫醒。**缺省 = 写入于该字段之前**：UI 不渲染送达行，也不渲染跟进按钮。
+   */
+  deliver?: 'card' | 'wake';
+  /** `app.scheduled-report` only: 计划触发时间（被认领的 `next_run_at`；手动触发是开始时间）。缺省用 `ts`。 */
+  runAt?: number;
   error?: string;
   attachments?: ThreadAttachment[];
   /**
@@ -700,7 +707,13 @@ export function createLiveView(deps: LiveViewDeps) {
         workerConversationId?: string;
         text?: string;
         error?: string;
+        deliver?: string;
+        runAt?: unknown;
+        wake?: unknown;
       };
+      // 叫醒那条 input 的 entry 不是用户可见的东西（S-a / D151）：它只带着 `wake: true`，正文是内部提示词。
+      // 赶在下面 `if (!message)` 之前丢掉——否则它会被画成一张空卡片（回滚后的旧前端也只会同样丢一格）。
+      if (data.wake === true) return undefined;
       return {
         ...base,
         role: 'scheduled-report',
@@ -712,6 +725,8 @@ export function createLiveView(deps: LiveViewDeps) {
         status: data.status,
         trigger: data.trigger === 'manual' ? 'manual' : 'scheduled',
         workerConversationId: data.workerConversationId || undefined,
+        deliver: data.deliver === 'card' || data.deliver === 'wake' ? data.deliver : undefined,
+        runAt: typeof data.runAt === 'number' && Number.isFinite(data.runAt) ? data.runAt : undefined,
         error: data.error || undefined,
       };
     }

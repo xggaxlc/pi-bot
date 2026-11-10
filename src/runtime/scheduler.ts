@@ -21,7 +21,7 @@ import {
 } from '../domain/cron.js';
 import { resolveSettings } from '../domain/settings.js';
 import type { DomainStore } from '../domain/store.js';
-import type { ScheduledRunStatus, ScheduledTask, ScheduledTaskRun } from '../domain/types.js';
+import type { ScheduledDelivery, ScheduledRunStatus, ScheduledTask, ScheduledTaskRun } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { lastAssistantText } from './assignment.js';
 import type { EventBus } from './events.js';
@@ -38,6 +38,14 @@ function shortId(prefix: string): string {
 const MAX_TIMER_SLICE_MS = 30_000;
 /** Recurring tasks overdue within 15 minutes catch up once on restart; older missed recurring slots skip ahead. */
 export const RESTART_CATCHUP_GRACE_MS = 15 * 60_000;
+/**
+ * How many scheduled runs may execute at once, across every bot (S-b / D151).
+ *
+ * A due plan that finds the gate full is **not** written off: it keeps its `next_run_at` and is looked at again on the
+ * next ≤30 s slice, so nothing is lost and nothing is silently marked skipped. A manual 「立即运行」 does not queue — it
+ * is refused, because the person asking is right there and can be told.
+ */
+export const MAX_CONCURRENT_SCHEDULED_RUNS = 3;
 
 export interface ScheduledRunInput {
   scheduleId: string;
@@ -50,6 +58,23 @@ export interface ScheduledRunInput {
   trigger: 'scheduled' | 'manual';
   timeoutMin: number;
   [key: string]: JsonValue;
+}
+
+/**
+ * Everything one delivery to the owning Bot needs (S-a / D151) — the same shape for the automatic path
+ * (`finalizeRun`, `reconcileScheduledTasks`) and for 手动「让它跟进」.
+ */
+export interface ScheduledRunDelivery {
+  scheduleId: string;
+  runId: string;
+  botId: string;
+  title: string;
+  scheduleSummary: string;
+  trigger: 'scheduled' | 'manual';
+  workerConversationId: string;
+  status: ScheduledRunStatus;
+  result: string;
+  error: string;
 }
 
 type ScheduledRunCheckpoint =
@@ -250,7 +275,12 @@ export class SchedulerService {
     if (!this.running) return;
     const earliest = this.deps.db.earliestNextRunAt();
     if (earliest === null) return;
-    const delay = Math.min(Math.max(0, earliest - this.now()), MAX_TIMER_SLICE_MS);
+    let delay = Math.min(Math.max(0, earliest - this.now()), MAX_TIMER_SLICE_MS);
+    // 满员时到期计划「留下次切片再试」：此时 `next_run_at` 留在过去，若照常算 0 就会变成 0 ms 空转。
+    // 抬到一个切片的最小间隔即可 —— 那条计划一点没丢，只是要等有空位。
+    if (this.deps.db.countRunningScheduledTasks() >= MAX_CONCURRENT_SCHEDULED_RUNS) {
+      delay = Math.max(delay, MAX_TIMER_SLICE_MS);
+    }
     this.timer = setTimeout(() => {
       this.timer = null;
       void this.tick();
@@ -306,6 +336,9 @@ export class SchedulerService {
       timezone: spec.timezone,
       enabled,
       deleteAfterRun: Boolean(input.deleteAfterRun),
+      // New plans deliver a card and nothing else (S-a / D151 / C3-1). Existing rows keep the `'wake'` default, so an
+      // upgrade never changes what an already-running schedule does behind the user's back.
+      deliver: 'card',
       runningRunId: null,
       runtimeTaskId: null,
       nextRunAt,
@@ -533,6 +566,13 @@ export class SchedulerService {
     if (existing.runningRunId) {
       return { ok: false, message: `定时任务「${existing.title}」正在执行中，请等待当前运行完成或先停止` };
     }
+    // 全局并发闸门（D151）：手动触发不排队，直接告知。本计划自己还在跑的那句话在上面，不要换成这句。
+    if (this.deps.db.countRunningScheduledTasks() >= MAX_CONCURRENT_SCHEDULED_RUNS) {
+      return {
+        ok: false,
+        message: `当前已有 ${MAX_CONCURRENT_SCHEDULED_RUNS} 个定时任务在跑，这次没有启动。`,
+      };
+    }
     if (!this.deps.store.getBot(existing.botId)) {
       return { ok: false, message: `所属 Bot「${existing.botId}」不存在` };
     }
@@ -556,9 +596,20 @@ export class SchedulerService {
       do {
         this.retickRequested = false;
         const now = this.now();
+
+        // 1) 上一次还在跑（S-b / D151）。`listDueScheduledTasks` 挡掉 `running_run_id` 非空的行，所以这些到期
+        //    槽位必须单独查；每个计划只处理当前这一个 `next_run_at`，落一行 `skipped` 后把 next 推走。
+        for (const schedule of this.deps.db.listOverlappingScheduledTasks(now)) {
+          if (!this.running) break;
+          this.recordOverlapSkip(schedule, now);
+        }
+
+        // 2) 到期计划。满员时**不启动、不写行、不改 next_run_at**：下一个 ≤30 秒的切片再看一眼（列表按
+        //    `next_run_at ASC` 排，最早到期的在前面，不会被后来的插队饿死）。
         const due = this.deps.db.listDueScheduledTasks(now);
         for (const schedule of due) {
           if (!this.running) break;
+          if (this.deps.db.countRunningScheduledTasks() >= MAX_CONCURRENT_SCHEDULED_RUNS) break;
           // Re-read fresh row in case a manual run or pause landed concurrently.
           const fresh = this.deps.db.getScheduledTask(schedule.id);
           if (!fresh || !fresh.enabled || fresh.runningRunId) continue;
@@ -588,20 +639,71 @@ export class SchedulerService {
     return launchedCount;
   }
 
-  private async launchRun(
-    schedule: ScheduledTask,
-    trigger: 'scheduled' | 'manual',
-    nowMs: number,
-  ): Promise<{ ok: true; schedule: ScheduledTask; run: ScheduledTaskRun } | { ok: false; message: string }> {
-    const spec: ScheduleSpec = {
+  private specOf(schedule: ScheduledTask): ScheduleSpec {
+    return {
       kind: schedule.kind,
       cronExpr: schedule.cronExpr,
       everyMs: schedule.everyMs,
       atMs: schedule.atMs,
       timezone: schedule.timezone,
     };
+  }
+
+  /**
+   * The previous run of this plan is still going, and its next slot already came due (S-b / D151).
+   *
+   * The slot is **recorded**, not just logged: a plan that silently loses every other tick looks like it ran on time.
+   * Only the current `next_run_at` is recorded — the slots in between were never stored anywhere, so inventing one row
+   * per missed interval would be fabrication. Nothing that belongs to the running run is touched: `running_run_id`,
+   * `last_status`, `run_count`, `consecutive_failures` all stay exactly as they were.
+   */
+  private recordOverlapSkip(schedule: ScheduledTask, now: number): void {
+    const scheduledAt = schedule.nextRunAt;
+    if (scheduledAt === null) return;
+
+    const nextRunAt =
+      schedule.kind === 'at' ? null : computeNextRunAt(this.specOf(schedule), now, { lastRunAt: now });
+    const enabled = schedule.kind === 'at' ? false : schedule.enabled;
+
+    // 上次崩在「插入了 run、还没推进 next」：这个 `scheduled_at` 就是正在跑的那一行，不另写 skipped。
+    const runningRun = schedule.runningRunId ? this.deps.db.getScheduledTaskRun(schedule.runningRunId) : undefined;
+    const alreadyClaimed = runningRun?.scheduledAt === scheduledAt;
+    if (!alreadyClaimed) {
+      const inserted = this.deps.db.insertScheduledTaskRunIfSlotFree({
+        id: shortId('sr'),
+        scheduleId: schedule.id,
+        botId: schedule.botId,
+        trigger: 'scheduled',
+        status: 'skipped',
+        workerConversationId: null,
+        runtimeTaskId: null,
+        startedAt: now,
+        completedAt: now,
+        result: '',
+        error: '',
+        notifiedAt: null,
+        scheduledAt,
+        skipReason: 'overlap',
+      });
+      if (inserted) {
+        log.info(`scheduled task ${schedule.id}: slot ${scheduledAt} skipped (previous run still running)`);
+      }
+    }
+
+    const updated = this.deps.db.upsertScheduledTask({ ...schedule, enabled, nextRunAt, updatedAt: now });
+    this.publish(updated.botId, updated);
+  }
+
+  private async launchRun(
+    schedule: ScheduledTask,
+    trigger: 'scheduled' | 'manual',
+    nowMs: number,
+  ): Promise<{ ok: true; schedule: ScheduledTask; run: ScheduledTaskRun } | { ok: false; message: string }> {
+    const spec = this.specOf(schedule);
     const scheduleSummary = describeSchedule(spec);
     const runId = shortId('sr');
+    // 幂等键就是槽位（S-b / D151）：计划触发认领它自己的 `next_run_at`，手动触发没有槽位（写 NULL，不进唯一索引）。
+    const scheduledAt = trigger === 'scheduled' ? schedule.nextRunAt : null;
 
     // Advance `nextRunAt` immediately when triggered by schedule so offline gaps coalesce into a single run.
     let nextRunAt = schedule.nextRunAt;
@@ -615,7 +717,7 @@ export class SchedulerService {
       }
     }
 
-    const run = this.deps.db.upsertScheduledTaskRun({
+    const run: ScheduledTaskRun = {
       id: runId,
       scheduleId: schedule.id,
       botId: schedule.botId,
@@ -628,17 +730,17 @@ export class SchedulerService {
       result: '',
       error: '',
       notifiedAt: null,
-    });
+      scheduledAt,
+    };
 
-    const lockedSchedule = this.deps.db.upsertScheduledTask({
-      ...schedule,
-      enabled,
-      nextRunAt,
-      runningRunId: runId,
-      runtimeTaskId: null,
-      lastStatus: 'running',
-      updatedAt: nowMs,
-    });
+    // 插 `running` 行 + 推进 `next_run_at` + 拿 `running_run_id` 是一步（BEGIN IMMEDIATE）。撞上同一槽位 = 这个
+    // 时间点已经有人认领了：**不再 createTask**，也不再写第二行。
+    const claim = this.deps.db.claimScheduledRunSlot({ run, nextRunAt, enabled, now: nowMs });
+    if (claim.claimed === false) {
+      return { ok: false, message: `定时任务「${schedule.title}」的这个时间点已经认领过了，这次没有启动` };
+    }
+    const activeRun = claim.run;
+    const lockedSchedule = claim.schedule;
     this.publish(lockedSchedule.botId, lockedSchedule);
 
     try {
@@ -664,7 +766,7 @@ export class SchedulerService {
         return String(id);
       }, bgCtx);
 
-      const activeRun = this.deps.db.upsertScheduledTaskRun({ ...run, runtimeTaskId });
+      const activeRun = this.deps.db.upsertScheduledTaskRun({ ...claim.run, runtimeTaskId });
       const activeSchedule = this.deps.db.upsertScheduledTask({
         ...lockedSchedule,
         runtimeTaskId,
@@ -676,7 +778,7 @@ export class SchedulerService {
       const message = error instanceof Error ? error.message : String(error);
       const failedAt = this.now();
       this.deps.db.upsertScheduledTaskRun({
-        ...run,
+        ...claim.run,
         status: 'failed',
         error: message,
         completedAt: failedAt,
@@ -701,8 +803,12 @@ export class SchedulerService {
    * Startup reconciliation:
    *   1. Any schedule/run marked `running` whose `runtimeTaskId` is no longer live in `pi-durable` is closed as
    *      `failed` AND delivers its completion/failure notice to the owning Bot's DM if not yet notified.
-   *   2. Recurring tasks (`cron` / `every`) whose `nextRunAt` is older than `RESTART_CATCHUP_GRACE_MS` advance to
-   *      the next future slot so waking a machine after hours of downtime does not fire stale recurring jobs.
+   *   2. Recurring tasks (`cron` / `every`) whose `nextRunAt` is older than `RESTART_CATCHUP_GRACE_MS` are recorded as
+   *      one `skipped` / `restart-miss` row and then advanced to the next future slot, so waking a machine after
+   *      hours of downtime neither fires stale recurring jobs nor hides the fact that one was missed.
+   *
+   * 先把「跑了一半被重启打断」收口（第 1 步），再看过期（第 2 步）：同一个计划不会既算中断又算错过。
+   * 两遍 `reconcile` 是幂等的——槽位唯一索引挡住第二行，`next_run_at` 已在未来就什么都不做。
    */
   async reconcileScheduledTasks(): Promise<{ recoveredRuns: number; advancedSchedules: number }> {
     let recoveredRuns = 0;
@@ -727,13 +833,7 @@ export class SchedulerService {
               completedAt: run.completedAt ?? now,
             });
           }
-          const spec: ScheduleSpec = {
-            kind: schedule.kind,
-            cronExpr: schedule.cronExpr,
-            everyMs: schedule.everyMs,
-            atMs: schedule.atMs,
-            timezone: schedule.timezone,
-          };
+          const spec: ScheduleSpec = this.specOf(schedule);
           const nextRunAt =
             schedule.enabled && schedule.kind !== 'at'
               ? computeNextRunAt(spec, now, { lastRunAt: now })
@@ -777,14 +877,29 @@ export class SchedulerService {
           schedule.nextRunAt !== null &&
           now - schedule.nextRunAt > RESTART_CATCHUP_GRACE_MS
         ) {
-          const spec: ScheduleSpec = {
-            kind: schedule.kind,
-            cronExpr: schedule.cronExpr,
-            everyMs: schedule.everyMs,
-            atMs: schedule.atMs,
-            timezone: schedule.timezone,
-          };
-          const nextRunAt = computeNextRunAt(spec, now, { lastRunAt: schedule.lastRunAt });
+          // 停机超过 15 分钟：不补跑，但**留下历史**——不然「错过了」和「按时跑了但没结果」在运行记录里长得一模一样。
+          // 库里每个计划只有一个 `next_run_at`，所以只针对这一档记一行，不为中间的空档各写一行（D151）。
+          const missedAt = schedule.nextRunAt;
+          const recorded = this.deps.db.insertScheduledTaskRunIfSlotFree({
+            id: shortId('sr'),
+            scheduleId: schedule.id,
+            botId: schedule.botId,
+            trigger: 'scheduled',
+            status: 'skipped',
+            workerConversationId: null,
+            runtimeTaskId: null,
+            startedAt: now,
+            completedAt: now,
+            result: '',
+            error: '',
+            notifiedAt: null,
+            scheduledAt: missedAt,
+            skipReason: 'restart-miss',
+          });
+          if (recorded) {
+            log.info(`scheduled task ${schedule.id}: slot ${missedAt} skipped (missed while the process was down)`);
+          }
+          const nextRunAt = computeNextRunAt(this.specOf(schedule), now, { lastRunAt: schedule.lastRunAt });
           const updated = this.deps.db.upsertScheduledTask({
             ...schedule,
             nextRunAt,
@@ -801,62 +916,86 @@ export class SchedulerService {
   }
 
   /**
-   * Deliver the mandatory completion notification to the owning Bot's main DM conversation (`ensureDmThread`).
-   * Uses `type: 'input'` + `whenBusy: 'followUp'` + deterministic `requestId` so:
-   *   1. The Bot wakes up reliably (D41: `write` does NOT wake a Bot) without interrupting an active user turn;
-   *   2. Crash replays deduplicate on `requestId` (`sched-notify:<runId>`);
-   *   3. The chat transcript renders a structured `app.scheduled-report` card rather than a fake user bubble.
+   * Deliver a finished run into the owning Bot's main DM: **one visible card, then (only for `wake`) one wake-up input**
+   * (S-a / D151).
+   *
+   * Order is fixed and it matters:
+   *   1. `type: 'write'` + `requestId: sched-report:<runId>` — a display-only `app.scheduled-report` entry. It lands in
+   *      the transcript immediately, even while the DM is mid-turn, and `notified_at` is stamped only after it settled.
+   *      If this fails: `notified_at` stays null, the reason is logged, and **no wake-up is sent** — waking a Bot for a
+   *      card that does not exist is how a notification becomes a phantom.
+   *   2. `deliver === 'wake'` only: `type: 'input'` with today's `promptForBot` **verbatim** (`whenBusy: 'followUp'`,
+   *      `requestId: sched-notify:<runId>`). Its entry is the same kind with `data.wake: true` and nothing else —
+   *      `toThreadEntry` drops it, so the transcript still shows exactly one card and never the internal prompt.
+   *      Success stamps `woken_at`; failure only logs, leaving the card in place.
    */
-  private async notifyOwningBot(
-    info: {
-      scheduleId: string;
-      runId: string;
-      botId: string;
-      title: string;
-      scheduleSummary: string;
-      trigger: 'scheduled' | 'manual';
-      workerConversationId: string;
-      status: ScheduledRunStatus;
-      result: string;
-      error: string;
-    },
+  private async notifyOwningBot(info: ScheduledRunDelivery, ctx: Context): Promise<void> {
+    if (!this.deps.store.getBot(info.botId)) return;
+
+    const schedule = this.deps.db.getScheduledTask(info.scheduleId);
+    const deliver: ScheduledDelivery = schedule?.deliver ?? 'wake';
+    const run = this.deps.db.getScheduledTaskRun(info.runId);
+    // 计划触发 = 被认领的那个 `next_run_at`；手动 = 「立即运行」按下的时刻。UI 用 `runAt` 当标题里的时间。
+    const runAt = run?.scheduledAt ?? run?.startedAt ?? this.now();
+
+    const cardWritten = await this.writeReportCard(info, { deliver, runAt }, ctx);
+    if (!cardWritten) return;
+
+    if (deliver === 'wake') await this.submitWake(info, ctx);
+  }
+
+  /**
+   * 卡片正文。成功用 `result`；失败用 `error`，有部分输出就接上——这句话是 D122 定下的，不要改。
+   * 没有 fallback 散文：空正文就是「没什么可报」，编一句「（未返回正文）」恰好是把静默变成消息的那个 bug。
+   */
+  private static bodyTextOf(info: ScheduledRunDelivery): string {
+    return info.status === 'completed'
+      ? info.result
+      : info.error
+        ? `${info.error}${info.result ? `\n\n部分输出：\n${info.result}` : ''}`
+        : '（执行未成功）';
+  }
+
+  /** 叫醒用的内部提示词：与 S-a 之前**逐字相同**（T-d 的搬家表里没有这一段，本篇不改不搬）。 */
+  private static wakePromptFor(info: ScheduledRunDelivery): string {
+    const label = statusLabel(info.status);
+    return [
+      `[定时任务${label}] 「${info.title}」（#${info.scheduleId} · ${info.scheduleSummary}）`,
+      `触发方式：${info.trigger === 'manual' ? '手动立即触发' : '计划自动触发'}`,
+      `执行状态：${label}`,
+      ``,
+      `执行结果：`,
+      SchedulerService.bodyTextOf(info),
+      ``,
+      `（这是你自己的定时任务在独立后台会话中的执行通知。请基于上述结果向用户简要汇报结论或跟进必要动作；无需再次执行本次任务。）`,
+    ].join('\n');
+  }
+
+  /** Ensure the DM, subscribe to it and refresh before dispatch — shared by both delivery steps. */
+  private async dmFor(botId: string): Promise<Conversation | undefined> {
+    const bot = this.deps.store.getBot(botId);
+    if (!bot) return undefined;
+    const dm = await this.deps.ensureDmThread(bot.id);
+    const dmId = String(dm.id);
+    this.deps.subscribe(dmId);
+    await this.deps.refreshBeforeDispatch(dmId);
+    return dm;
+  }
+
+  /** 第 1 步：写可见卡片（display-only write）。返回 `true` = 卡片已经落进转录且 `notified_at` 已补上。 */
+  private async writeReportCard(
+    info: ScheduledRunDelivery,
+    extra: { deliver: ScheduledDelivery; runAt: number },
     ctx: Context,
-  ): Promise<void> {
-    const bot = this.deps.store.getBot(info.botId);
-    if (!bot) return;
-
+  ): Promise<boolean> {
     try {
-      const dm = await this.deps.ensureDmThread(bot.id);
-      const dmId = String(dm.id);
-      this.deps.subscribe(dmId);
-      await this.deps.refreshBeforeDispatch(dmId);
-
-      const label = statusLabel(info.status);
-      // No fallback prose: an empty body means "nothing to report", and inventing 「（未返回正文）」 was exactly what
-      // turned a silent run into a message (C3/D122). `finalizeRun` does not call us at all in that case; this stays
-      // honest for any future caller.
-      const bodyText = info.status === 'completed'
-        ? info.result
-        : (info.error ? `${info.error}${info.result ? `\n\n部分输出：\n${info.result}` : ''}` : '（执行未成功）');
-
-      const promptForBot = [
-        `[定时任务${label}] 「${info.title}」（#${info.scheduleId} · ${info.scheduleSummary}）`,
-        `触发方式：${info.trigger === 'manual' ? '手动立即触发' : '计划自动触发'}`,
-        `执行状态：${label}`,
-        ``,
-        `执行结果：`,
-        bodyText,
-        ``,
-        `（这是你自己的定时任务在独立后台会话中的执行通知。请基于上述结果向用户简要汇报结论或跟进必要动作；无需再次执行本次任务。）`,
-      ].join('\n');
-
-      const notifiedAt = this.now();
-      await dm.submit(
+      const dm = await this.dmFor(info.botId);
+      if (!dm) return false;
+      const at = this.now();
+      const submission = await dm.submit(
         {
-          type: 'input',
-          content: promptForBot,
-          whenBusy: 'followUp',
-          requestId: `sched-notify:${info.runId}`,
+          type: 'write',
+          requestId: `sched-report:${info.runId}`,
           entry: {
             kind: 'app.scheduled-report',
             data: {
@@ -867,39 +1006,103 @@ export class SchedulerService {
               status: info.status,
               trigger: info.trigger,
               workerConversationId: info.workerConversationId,
-              text: bodyText,
+              text: SchedulerService.bodyTextOf(info),
               error: info.error,
-              at: notifiedAt,
+              at,
+              deliver: extra.deliver,
+              runAt: extra.runAt,
             },
           },
         },
         ctx,
       );
-
-      const run = this.deps.db.getScheduledTaskRun(info.runId);
-      if (run) {
-        this.deps.db.upsertScheduledTaskRun({ ...run, notifiedAt });
+      const settled = await submission.wait(ctx);
+      if (settled.status !== 'done') {
+        log.warn(`scheduled run ${info.runId}: report card was not placed (${settled.status})`);
+        return false;
       }
+      // 重放撞上同一个 `requestId`：pi-durable 不会插第二条，这把还是 null 的 `notified_at` 补上。
+      const run = this.deps.db.getScheduledTaskRun(info.runId);
+      if (run && run.notifiedAt === null) {
+        this.deps.db.upsertScheduledTaskRun({ ...run, notifiedAt: at });
+      }
+      return true;
     } catch (error) {
-      log.warn(`failed to notify bot ${info.botId} for scheduled run ${info.runId}`, error);
+      log.warn(`failed to write the scheduled report card for bot ${info.botId} (run ${info.runId})`, error);
+      return false;
     }
   }
 
+  /** 第 2 步（仅 `wake`，或手动「让它跟进」）：发叫醒 input，成功写 `woken_at`。 */
+  private async submitWake(info: ScheduledRunDelivery, ctx: Context): Promise<boolean> {
+    try {
+      const dm = await this.dmFor(info.botId);
+      if (!dm) return false;
+      const at = this.now();
+      await dm.submit(
+        {
+          type: 'input',
+          content: SchedulerService.wakePromptFor(info),
+          whenBusy: 'followUp',
+          requestId: `sched-notify:${info.runId}`,
+          entry: {
+            kind: 'app.scheduled-report',
+            // 只有这四项：提示词不进 `data`，否则回滚后的旧前端会把内部提示词画成用户气泡。
+            data: { wake: true, scheduleId: info.scheduleId, runId: info.runId, at },
+          },
+        },
+        ctx,
+      );
+      const run = this.deps.db.getScheduledTaskRun(info.runId);
+      if (run && !run.wokenAt) {
+        this.deps.db.upsertScheduledTaskRun({ ...run, wokenAt: at });
+      }
+      return true;
+    } catch (error) {
+      log.warn(`failed to wake bot ${info.botId} for scheduled run ${info.runId}`, error);
+      return false;
+    }
+  }
+
+  /**
+   * 「让它跟进」：把一条**已经直投**的运行变成一次叫醒（S-a §2.2）。
+   *
+   * 幂等不在路由层：`requestId` 还是 `sched-notify:<runId>`，重试撞上已有提交不会再叫醒第二次，`woken_at`
+   * 也只是把“已经叫过”这个事实写下来。卡片没写上（`notified_at` 为 null，包括静默的运行）就 409：此时没有
+   * 任何东西可以让 Bot 跟进。
+   */
+  async followScheduledRun(
+    scheduleId: string,
+    runId: string,
+  ): Promise<{ ok: true } | { ok: false; status: 404 | 409 | 500; message: string }> {
+    const schedule = this.deps.db.getScheduledTask(scheduleId);
+    if (!schedule) return { ok: false, status: 404, message: '定时任务不存在' };
+    const run = this.deps.db.getScheduledTaskRun(runId);
+    if (!run || run.scheduleId !== scheduleId) return { ok: false, status: 404, message: '运行记录不存在' };
+    if (run.notifiedAt === null) return { ok: false, status: 409, message: '这次没有送到聊天，不能跟进' };
+    if (run.wokenAt) return { ok: true };
+
+    const woke = await this.submitWake(
+      {
+        scheduleId,
+        runId,
+        botId: schedule.botId,
+        title: schedule.title,
+        scheduleSummary: schedule.scheduleSummary,
+        trigger: run.trigger,
+        workerConversationId: run.workerConversationId ?? '',
+        status: run.status,
+        result: run.result,
+        error: run.error,
+      },
+      bgCtx,
+    );
+    if (!woke) return { ok: false, status: 500, message: '没能让它跟进' };
+    return { ok: true };
+  }
+
   private async finalizeRun(
-    info: {
-      scheduleId: string;
-      runId: string;
-      botId: string;
-      title: string;
-      scheduleSummary: string;
-      trigger: 'scheduled' | 'manual';
-      workerConversationId: string;
-      status: ScheduledRunStatus;
-      result: string;
-      error: string;
-      turns?: number;
-      cost?: number;
-    },
+    info: ScheduledRunDelivery & { turns?: number; cost?: number },
     ctx: Context,
   ): Promise<void> {
     const completedAt = this.now();

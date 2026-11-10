@@ -188,6 +188,18 @@ export function getScheduleRunEntries(id: string, runId: string): Promise<{ entr
   );
 }
 
+/**
+ * 让 Bot 就这一次运行的结果跟进（S-a §2.2）：发一条和「叫醒」同文的 input 到主 DM。
+ *
+ * 幂等在服务端：`woken_at` 已有就不再 `submit`，重试撞上同一个 `sched-notify:<runId>` requestId。
+ * 错误按现有风格抛 `Error`（`api()` 4xx/5xx 都是）：
+ * - 409「这次没有送到聊天，不能跟进」（静默运行 / 卡片没写上）；
+ * - 500「没能让它跟进」（投递失败，可以重试）。
+ */
+export function followScheduleRun(id: string, runId: string): Promise<{ followed: true }> {
+  return api(`/api/schedules/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/follow`, { method: 'POST' });
+}
+
 // ------------------------------------------------------------------ memory
 export type MemoryScope = 'bot' | 'user';
 
