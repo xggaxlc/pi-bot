@@ -7,9 +7,10 @@
  * 四种模式，**默认只报告**：
  *
  *   --dry-run（默认）  步骤 1 在途检查 → 步骤 3–5 在事务里跑完 **ROLLBACK**；库一个字节不改
+ *                      并打步骤 5 摘要（四组数 / 差额名单 / depth 分布 / 索引数 / 源表行数，`grep rehearse:`）
  *   --apply            步骤 1 → 步骤 2 备份 → 步骤 3–5 提交；`phase='backfilled'` 之后再跑只**补插**源表新增行
  *                      并重跑步骤 5（已有行永不覆盖），日志写明「本次补插 N 行」
- *   --verify-only      只读对账：不开事务、不备份、不读 `runtime.db`
+ *   --verify-only      只读对账：不开事务、不备份、不读 `runtime.db`；同样打步骤 5 摘要
  *   --cleanup          步骤 7：只读前置（对账 + 新行闸）→ 备份 → DROP 旧三表 + `phase='cleaned'`
  *
  * 退出码（**该拒绝时必须非 0**，C 系列判据直接读这个）：
@@ -48,6 +49,7 @@ import {
   type VerifyProblem,
   type VerifyResult,
 } from '../runtime/work-items-verify.js';
+import { printRehearseSummary, rehearseSummary, type RehearseSummary } from '../runtime/work-items-rehearse.js';
 
 /** 退出码矩阵（一个常量，测试与文档都引它，避免三处各写一遍）。 */
 export const MIGRATE_EXIT = {
@@ -278,6 +280,33 @@ export function printVerify(say: (line: string) => void, result: VerifyResult): 
   say(result.ok ? '[步骤 5] 通过：没有中止级问题' : `[步骤 5] 不符：${result.problems.length} 项中止级问题`);
 }
 
+/**
+ * 新行闸的两种提示（G-41）：`migrated_at` 之后源表有过写入，不一定是**新增行**。
+ *
+ * - 行数变了（源表多了行）：`--apply` 会补插这些行并把 `migrated_at` 推到最新源行 → 就按它做。
+ * - 只有时间 / 内容变了（`UPDATE` 过、行数没变）：`--apply` 补插 0 行、`migrated_at` 也不刷新（`refreshMeta`
+ *   只在新行真的进来时写），跑它等于空转——只能人工确认之后用 `--allow-newer-source` 放行。
+ */
+export function newerSourceHint(input: {
+  rowsChanged: boolean;
+  counts: { tasks: number | null; subagents: number | null; runs: number | null };
+  meta: { tasks: number; subagents: number; runs: number };
+}): string[] {
+  if (input.rowsChanged) {
+    return [
+      '[步骤 7] 先 --apply（只补插这些行并刷新 migrated_at）再 cleanup；确认这些行已迁走或不再需要时才加 --allow-newer-source',
+    ];
+  }
+  return [
+    '[步骤 7] 源表被改过但行数无变化（' +
+      `tasks ${input.counts.tasks ?? 'n/a'}=${input.meta.tasks}，` +
+      `subagent_runs ${input.counts.subagents ?? 'n/a'}=${input.meta.subagents}，` +
+      `scheduled_task_runs ${input.counts.runs ?? 'n/a'}=${input.meta.runs}；左为实测、右为 work_ledger_meta）：` +
+      '--apply 只会补插 0 行、migrated_at 也不刷新，跑它等于空转',
+    '[步骤 7] 需人工确认这些改动确实不用进 work_items 之后，再用 --allow-newer-source 放行',
+  ];
+}
+
 /** 步骤 3–5 的结果打印（`--dry-run` 与 `--apply` 共用）。 */
 function logBackfill(
   say: (line: string) => void,
@@ -335,6 +364,8 @@ export function runMigrate(request: MigrateRequest): MigrateOutcome {
   let inserted = 0;
   let backup: BackupOutcome | null = null;
   let verify: VerifyResult | null = null;
+  // 步骤 5 摘要（G-43）：dry-run / verify-only / apply / cleanup 都要打那四组数。
+  let rehearsal: RehearseSummary | null = null;
 
   const finish = (exitCode: number, stoppedAt: MigrateStopPoint): MigrateOutcome => ({
     exitCode,
@@ -381,10 +412,13 @@ export function runMigrate(request: MigrateRequest): MigrateOutcome {
     }
     try {
       verify = verifyWorkItems(db);
+      // 摘要要在关连接之前读：`--verify-only` 只开这一次只读连接。
+      rehearsal = rehearseSummary(db);
     } finally {
       db.close();
     }
     printVerify(say, verify);
+    if (rehearsal != null) printRehearseSummary(say, rehearsal);
     return finish(verify.ok ? MIGRATE_EXIT.ok : MIGRATE_EXIT.verifyFailed, verify.ok ? 'done' : 'verify');
   }
 
@@ -422,6 +456,8 @@ export function runMigrate(request: MigrateRequest): MigrateOutcome {
         // 步骤 5 的对账钩子：写层在 meta 之后、COMMIT 之前调它，抛错就整次 ROLLBACK。
         verify: (conn) => {
           verify = assertWorkItemsVerified(conn);
+          // 摘要在这里取：`work_items` 是本次事务建的，ROLLBACK 之后就数不到索引了。
+          rehearsal = rehearseSummary(conn);
         },
       });
       return { kind: 'ok', result };
@@ -430,6 +466,14 @@ export function runMigrate(request: MigrateRequest): MigrateOutcome {
         for (const problem of error.problems) say(problemLine(problem));
         say(`[步骤 5] 对账不符：整次 ROLLBACK，库里没有留下 work_items / phase 行`);
         return { kind: 'exit', outcome: finish(MIGRATE_EXIT.verifyFailed, 'verify') };
+      }
+      // G-42：越界状态值是数据问题，不是脚本错误。单独一条文案，并把每一行的 id 与值列出来。
+      if (error instanceof WorkItemsWriteError && error.code === 'out-of-range-status') {
+        say('[步骤 3–4] 源数据有越界状态值，这是数据问题，不是脚本错误（status 只收六值：queued / running / completed / failed / cancelled / timeout）');
+        for (const detail of error.details.slice(0, 20)) say(`  - ${detail}`);
+        if (error.details.length > 20) say(`  … 还有 ${error.details.length - 20} 行没打`);
+        say('[步骤 5] 整次 ROLLBACK：库里没有留下 work_items / phase 行；修数据（或补回正常状态）后再跑');
+        return { kind: 'exit', outcome: finish(MIGRATE_EXIT.aborted, 'write') };
       }
       const code = error instanceof WorkItemsWriteError ? error.code : 'unexpected';
       say(`[步骤 3–4] 中止（${code}）：${describeError(error)}`);
@@ -453,6 +497,7 @@ export function runMigrate(request: MigrateRequest): MigrateOutcome {
     }
     logBackfill(say, tried.result, true);
     inserted = tried.result.inserted;
+    if (rehearsal != null) printRehearseSummary(say, rehearsal);
     return finish(MIGRATE_EXIT.ok, 'done');
   }
 
@@ -482,6 +527,7 @@ export function runMigrate(request: MigrateRequest): MigrateOutcome {
     }
     logBackfill(say, tried.result, false);
     if (verify != null) printVerify(say, verify);
+    if (rehearsal != null) printRehearseSummary(say, rehearsal);
     return finish(MIGRATE_EXIT.ok, 'done');
   }
 
@@ -498,6 +544,7 @@ export function runMigrate(request: MigrateRequest): MigrateOutcome {
     if (meta != null && meta.phase === 'backfilled') {
       pre = verifyWorkItems(peek);
       watermark = sourceWatermark(peek);
+      rehearsal = rehearseSummary(peek);
     }
   } catch (error) {
     peekError = describeError(error);
@@ -520,19 +567,27 @@ export function runMigrate(request: MigrateRequest): MigrateOutcome {
   verify = pre;
   if (pre == null || !pre.ok) {
     if (pre != null) printVerify(say, pre);
+    if (rehearsal != null) printRehearseSummary(say, rehearsal);
     say('[步骤 7] 拒绝：步骤 5 对账没通过（规格步骤 7 的前置「步骤 5 再通过」）');
     return finish(MIGRATE_EXIT.cleanupBlocked, 'verify');
   }
   printVerify(say, pre);
+  if (rehearsal != null) printRehearseSummary(say, rehearsal);
 
   // 新行闸（PM 加的那条）：源表里若有晚于 migrated_at 的行，DROP 会把它们删掉且不进 work_items。
   const newer = watermark.filter((row) => row.latest != null && row.latest > meta.migratedAt);
   if (newer.length > 0) {
     const detail = newer.map((row) => `${row.table} 最新 ${iso(row.latest as number)}`).join('，');
     if (request.allowNewerSource !== true) {
+      // G-41：提示分两种。行数变了 `--apply` 才有用；只 UPDATE 过的行跑 `--apply` 是空转。
+      const counts = rehearsal?.sourceRows ?? { tasks: null, subagents: null, runs: null };
+      const rowsChanged =
+        (counts.tasks != null && counts.tasks !== meta.tasks) ||
+        (counts.subagents != null && counts.subagents !== meta.subagents) ||
+        (counts.runs != null && counts.runs !== meta.runs);
       say(`[步骤 7] 拒绝：源表有晚于 work_ledger_meta.migrated_at（${iso(meta.migratedAt)}）的行：${detail}`);
       say('[步骤 7] 这通常是回滚到旧代码后又切回来，旧表里留下了没迁的新行；DROP 会把它们删掉且不进 work_items');
-      say('[步骤 7] 先 --apply（只补插这些行并刷新 migrated_at）再 cleanup；确认这些行已迁走或不再需要时才加 --allow-newer-source');
+      for (const line of newerSourceHint({ rowsChanged, counts, meta })) say(line);
       return finish(MIGRATE_EXIT.cleanupBlocked, 'cleanup-gate');
     }
     say(`[步骤 7] ⚠️ --allow-newer-source：源表有比 migrated_at 新的行，已显式放行（${detail}）`);

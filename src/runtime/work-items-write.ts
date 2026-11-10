@@ -19,6 +19,7 @@
  */
 import type { DatabaseSync } from 'node:sqlite';
 import {
+  WORK_ITEM_STATUSES,
   duplicateConversations,
   mapScheduledRunToWorkItem,
   mapSubagentRunToWorkItem,
@@ -29,6 +30,7 @@ import {
   type TaskSourceRow,
   type WorkItem,
   type WorkItemRef,
+  type WorkItemStatus,
 } from './work-items-map.js';
 
 /** 写层的中止原因。CLI 下一单按这些 code 排退出码，本单只抛。 */
@@ -40,18 +42,28 @@ export type WorkItemsWriteErrorCode =
   | 'parent-cycle'
   | 'dangling-continue-of'
   | 'not-backfilled'
-  | 'no-meta-row';
+  | 'no-meta-row'
+  /** 源行 `status` 掉出六值（G-42）：数据问题，不是脚本错误；CLI 有单独文案。 */
+  | 'out-of-range-status';
 
 /** 需要人看清楚的坏数据：带上涉及的 id，不吞异常。 */
 export class WorkItemsWriteError extends Error {
   readonly code: WorkItemsWriteErrorCode;
   readonly ids: readonly string[];
+  /** 行级细节，一行一条（`表 id status=值`），CLI 原样打印；不吞掉「到底是哪一行」。 */
+  readonly details: readonly string[];
 
-  constructor(code: WorkItemsWriteErrorCode, message: string, ids: readonly string[] = []) {
+  constructor(
+    code: WorkItemsWriteErrorCode,
+    message: string,
+    ids: readonly string[] = [],
+    details: readonly string[] = [],
+  ) {
     super(message);
     this.name = 'WorkItemsWriteError';
     this.code = code;
     this.ids = ids;
+    this.details = details;
   }
 }
 
@@ -359,6 +371,29 @@ function assertNoIdCollision(...sources: readonly { id: string }[][]): void {
   }
 }
 
+/**
+ * 源行 `status` 掉出六值（G-42）：`work_items.status` 的 `CHECK` 迟早会抛，但在写之前先查一遍，
+ * 才能把**每一行**的 id 与值都列出来（映射层只抛第一条）。同一个文案在 CLI 里是「数据问题，不是脚本错误」。
+ */
+function assertStatusesInRange(...sources: readonly { table: string; rows: readonly { id: string; status: string }[] }[]): void {
+  const details: string[] = [];
+  const ids: string[] = [];
+  for (const source of sources) {
+    for (const row of source.rows) {
+      if (WORK_ITEM_STATUSES.includes(row.status as WorkItemStatus)) continue;
+      ids.push(row.id);
+      details.push(`${source.table} ${row.id} status=${JSON.stringify(row.status)}`);
+    }
+  }
+  if (details.length === 0) return;
+  throw new WorkItemsWriteError(
+    'out-of-range-status',
+    `源数据有越界状态值（六值之外，共 ${details.length} 行）：${details.join('，')}`,
+    ids,
+    details,
+  );
+}
+
 /** 重复检查打在映射之后的 `session_conversation_id` 上（规格 §2）：有行就整次回滚。 */
 function assertNoDuplicateSessions(db: DatabaseSync): void {
   const rows = db
@@ -489,6 +524,12 @@ export function backfillWorkItems(db: DatabaseSync, options: BackfillOptions = {
     const taskRows = readTaskRows(db);
     const subagentRows = readSubagentRows(db);
     const runRows = readScheduledRunRows(db);
+    // G-42：越界状态值是数据问题。先查一遍，好把每一行的 id 与值都列出来（整次回滚，退出码不变）。
+    assertStatusesInRange(
+      { table: 'tasks', rows: taskRows },
+      { table: 'subagent_runs', rows: subagentRows },
+      { table: 'scheduled_task_runs', rows: runRows },
+    );
     assertNoIdCollision(taskRows, subagentRows, runRows);
 
     const duplicates = duplicateConversations(taskRows);

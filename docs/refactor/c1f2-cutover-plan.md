@@ -94,9 +94,23 @@ q "$REVIEW/bot.db" "SELECT name FROM sqlite_master WHERE name='work_items'"
 q "$REVIEW/bot.db" "SELECT (SELECT COUNT(*) FROM tasks) tasks, (SELECT COUNT(*) FROM subagent_runs) subs, (SELECT COUNT(*) FROM scheduled_task_runs) runs"
 ```
 
-期望：`dry=0`；没有 `work_items`（`[]`）；行数与停机前对 `$DATA` 的同一查询一致。否则中止，不要 `--apply`。
+期望：`dry=0`；没有 `work_items`（`[]`）；行数与停机前对 `$DATA` 的同一查询一致；另存的 stdout 里要有 `rehearse:` 那几行（步骤 5 摘要，第 5 步用它）。否则中止，不要 `--apply`。
 
-**5. 人工核对。架构师。** 只看 SQL，不看脚本形容词。金样本（sha256 前缀 `07b02020`）是对照，不是配额。禁止 `UPDATE` 旧表。
+**5. 人工核对。架构师。** 先看第 4 步 `--dry-run` 打的步骤 5 摘要，**再用下面的 SQL 复核**——摘要不替代独立核验，SQL 一条也不删。金样本（sha256 前缀 `07b02020`）是对照，不是配额。禁止 `UPDATE` 旧表。
+
+摘要就在 `$KEEP/dry-run.txt` 里（`--verify-only` 也一样打），行首就是 `rehearse:`，`grep -E '^rehearse:'` 得到的就是切换日要对的那几行：
+
+```text
+rehearse: dup-conversations groups=9 rows=63          # 第一句：重复执行会话的组数 / 行数
+rehearse: parent-candidates-one rows=62               # 第四句：depth=1 且候选父恰好 1（映射后父为 NULL）
+rehearse: dm-session rows=66                          # 第三句：执行会话 = 执行者 DM
+rehearse: parent-candidates-many rows=105             # 来源会话落在重复 sid 上（候选父 ≥2），不是 62
+rehearse: tasks-depth depth1=270 depth2=2             # tasks.depth 分布
+rehearse: work-items-indexes n=8                      # work_items 的索引条数（不含 TEXT 主键 autoindex）
+rehearse: source-rows tasks=272 subagent_runs=9 scheduled_task_runs=79
+```
+
+每行后面还跟一行 `rehearse: diff <组> 差额 0（金样本 …）`；差额不为 0 时逐条列名单（id + 原因），**名单要写进切换记录**。摘要里的数只是脚本自己算的，下面五句 SQL 仍是独立核验：两边不一致就中止。
 
 ```bash
 q "$REVIEW/bot.db" "SELECT task_conversation_id sid, COUNT(*) n FROM tasks WHERE COALESCE(task_conversation_id,'')<>'' GROUP BY 1 HAVING n>1 ORDER BY n DESC"

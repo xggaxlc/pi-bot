@@ -52,9 +52,9 @@
 | G-38 | P3 | 体验 | daily 目录不可写时 `last.json` 写不进去，面板继续显示上次的 `ok:true`，只有日志有错 | 2 |
 | G-39 | P3 | 可维护 | 两条工单共用非 DM 会话 → 都置 NULL 并退 0，而 §2 字面要求回滚；生产副本无此形状，已文档化偏离（spec §7 #10） | 2 |
 | G-40 | P2 | 可维护 | runbook §1.2 的 runtime.db 夹具让 C13 起不来（pi-durable 撞 `table tasks already exists`），改用 0 字节库 | 1（已修） |
-| G-41 | P3 | 体验 | 新行闸提示「先 --apply 再 cleanup」只对**新增行**成立；只 UPDATE 过的行会空转，只有 `--allow-newer-source` 能过 | 2 |
-| G-42 | P3 | 体验 | 源行 status 掉出六值时日志写「中止（unexpected）」，数据问题被标成像脚本 bug | 2 |
-| G-43 | P2 | 可维护 | spec §3 步骤 5 #9 要求把 66 写进报告，实现只做中止检查、**从不打印**；dry-run 连步骤 5 摘要都不打印——而切换日人工核对全靠这四组数 | 1 |
+| G-41 | ~~P3~~ **已修复** | 体验 | 新行闸提示「先 --apply 再 cleanup」只对**新增行**成立；只 UPDATE 过的行会空转，只有 `--allow-newer-source` 能过 → **已修复（本 PR #159）**：提示分两种 | 2 |
+| G-42 | ~~P3~~ **已修复** | 体验 | 源行 status 掉出六值时日志写「中止（unexpected）」，数据问题被标成像脚本 bug → **已修复（本 PR #159）**：单独文案 + 行 id 与值 | 2 |
+| G-43 | ~~**P2**~~ **已修复** | 可维护 | spec §3 步骤 5 #9 要求把 66 写进报告，实现只做中止检查、**从不打印**；dry-run 连步骤 5 摘要都不打印——而切换日人工核对全靠这四组数 → **已修复（本 PR #159）**：`--dry-run` / `--verify-only` 都打四组数 + 差额名单 | 1 |
 | G-44 | P3 | 可维护 | 成功轮的 `result.removed` 被 `pruneDailyDir` 结果整体覆盖：本轮开头清掉的陈旧 `.tar.tmp` 不进 `removed`；`pruneBackups` 删的旧 `.db` 也从不进（既有，实测删 12 报 3）。删除行为对，只是审计/日志少报 | 3 |
 | G-45 | P3 | 可维护 | 停止相关文案分散在 `StopAllDialog.tsx` 与 `bot-comm.ts`，没有集中模块 | 3 |
 
@@ -390,23 +390,37 @@
 
 **证据。** 【实测】runbook §1.2 教人自建 `tasks` 表 → pi-durable 迁移撞 `table tasks already exists`，C13 启动直接失败。改用 **0 字节空库**后 `/health` 200、`status=ok`。已改 runbook §1.2 并写明「需要非终态行夹具时另解压一份、只在 C10 用」。
 
-### G-41 新行闸提示只对新增行成立 — P3
+### G-41 新行闸提示只对新增行成立 — P3（**已修复（本 PR #159）**）
 
 **证据。** 【实测】只被 `UPDATE` 过（内容变、行数不变）的行：`--apply` 补插 0 行、`migrated_at` 不刷新，按提示「先 `--apply` 再 cleanup」会**空转**，只有 `--allow-newer-source` 能过。
 
 **建议。** 提示分两种：行数变了 → 建议 `--apply`；只有时间/内容变了 → 直说「源表被改过但行数无变化，需人工确认后用 `--allow-newer-source`」。
 
-### G-42 数据问题被标成「中止（unexpected）」 — P3
+**修复内容（本 PR #159）。** 新行闸拿源表实测行数（`rehearseSummary` 的 `source-rows`）比 `work_ledger_meta` 的三个指纹：变了才说「先 --apply（只补插这些行并刷新 migrated_at）」；只有时间/内容变了则直说「**源表被改过但行数无变化**（tasks 实测=指纹 …）：--apply 只会补插 0 行、migrated_at 也不刷新，跑它等于空转」，并要人确认后用 `--allow-newer-source`。两种提示都是 `newerSourceHint()` 的返回值，单测直接喂两组数。
+
+### G-42 数据问题被标成「中止（unexpected）」 — P3（**已修复（本 PR #159）**）
 
 **证据。** 【事实】源行 status 掉出六值时，日志写 `中止（unexpected）`，看起来像脚本 bug。行为本身正确（退出 5、整次 ROLLBACK、无半截）。
 
 **建议。** 单独一条文案：「源数据有越界状态值，这是数据问题，不是脚本错误；列行号与值」。
 
-### G-43 四组数字从不打印，人工核对没依据 — P2
+**修复内容（本 PR #159）。** 写层在三条 `INSERT…SELECT` 之前先查一遍六值（`out-of-range-status`），把**每一行**的 `表 id status=值` 收进错误里（映射层只抛第一条，列不全）；CLI 认出这个 code 后打单独文案「源数据有越界状态值，这是数据问题，不是脚本错误」+ 逐行 id 与值。行为不变：退出 5、整次 ROLLBACK、库里没有半截。
+
+### G-43 四组数字从不打印，人工核对没依据 — P2（**已修复（本 PR #159）**）
 
 **证据。** 【实测】spec §3 步骤 5 #9 要求把 66 写进报告，实现只做中止检查、**不打印**；`--dry-run` 连步骤 5 摘要与 `depth` 清单都不打印（只有 `--apply` 打）。而切换日人工核对全靠这四组数（9 组 / 62 / 66 / 105）。
 
 **建议。** `--dry-run` 与 `--verify-only` 都打步骤 5 摘要：四组数、差额名单（有差额时）、`depth` 分布、索引数；不要求写日志文件。**这条建议在 C1-f2 切换前修掉**，否则窗口里要手跑 5 条 SQL 对账。
+
+**修复内容（本 PR #159）。** 新增 `src/runtime/work-items-rehearse.ts`，`--dry-run` / `--verify-only`（顺带 `--apply` / `--cleanup`）都在步骤 5 之后打摘要，**每行一组数、行首就是 `rehearse:`**，切换日 `grep -E '^rehearse:'` 直接对账：
+
+- `rehearse: dup-conversations groups=9 rows=63`（金样本）
+- `rehearse: parent-candidates-one rows=62`
+- `rehearse: dm-session rows=66`
+- `rehearse: parent-candidates-many rows=105`
+- `rehearse: tasks-depth depth1=270 depth2=2` / `rehearse: work-items-indexes n=8` / `rehearse: source-rows tasks=272 subagent_runs=9 scheduled_task_runs=79`
+
+差额不为 0 时跟一行 `rehearse: diff <组> 差额 +3 …（金样本 …）` 加逐条名单（id + 原因），为 0 写「差额 0」。金样本数是**对照不是配额**：`c1f2-cutover-plan.md` §2 第 5 步仍然要求用 SQL 独立复核，脚本摘要不替代它。
 
 ## 2f. 文案模块（G-45）
 

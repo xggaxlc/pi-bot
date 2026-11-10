@@ -38,6 +38,7 @@ const USAGE = [
   '  --i-know-what-im-doing  跳过已知数据目录的拒绝（只给演练副本用）',
   '',
   '迁移只碰 <data>/bot.db（runtime.db 只用只读连接），不改三张源表；步骤 7 只由 --cleanup 做，不进启动路径。',
+  '切换日对账：--dry-run / --verify-only 会打步骤 5 摘要，`grep rehearse:` 就是四组数那几行（金样本是对照不是配额）。',
 ].join('\n');
 
 interface ParsedArgs {

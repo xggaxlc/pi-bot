@@ -15,6 +15,10 @@
  * | 7 | `--cleanup` 时源表有比 `migrated_at` 新的行 | 退出 6；`--allow-newer-source` 才过 |
  * | 8 | `--cleanup` 成功 + 二次幂等 | 旧三表没了，`scheduled_tasks`/`approvals`/`audit` 还在，两条都退出 0 |
  * | 9 | `phase='backfilled'` 后源表新增 2 行再 `--apply` | 只补插 2 行、已有行 `updated_at` 不动、`migrated_at` 刷新 |
+ * | 10 | `--dry-run` 的步骤 5 摘要（G-43） | 四组数 / depth / 索引 / 源表行数一行一组，可 `grep rehearse:`；差额给名单 |
+ * | 11 | `--verify-only` 的步骤 5 摘要（G-43） | 同样打四组数；无差额写「差额 0」 |
+ * | 12 | 源行 status 越界（G-42） | 单独文案（数据问题，不是脚本错误）+ 行 id 与值，退出 5 且 ROLLBACK |
+ * | 13 | 新行闸提示分两种（G-41） | 行数变了才建议 `--apply`；只 UPDATE 过的行要人确认后 `--allow-newer-source` |
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -31,7 +35,8 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-workitems-cli-'));
 process.env.PI_BOT_DATA = data;
 
 const { BotDb } = await import('../src/db.js');
-const { MIGRATE_EXIT, refuseKnownDataDir, runMigrate } = await import('../src/cli/work-items-migrate.js');
+const { MIGRATE_EXIT, newerSourceHint, refuseKnownDataDir, runMigrate } = await import('../src/cli/work-items-migrate.js');
+const { rehearseDiffLine } = await import('../src/runtime/work-items-rehearse.js');
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const T0 = 1_700_000_000_000;
@@ -188,6 +193,33 @@ function sha256(file: string): string {
   return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
 
+/**
+ * G-43 摘要的形状：1 组重复会话（5000 上两张）+ 1 条「会话 = DM」+ 1 条候选父恰好 1 + 1 条候选父 ≥ 2。
+ * 四组数因此是 groups=1 rows=2 / parent-candidates-one=1 / dm-session=1 / parent-candidates-many=1。
+ */
+function makeRehearseDataDir(name: string): string {
+  const dir = fs.mkdtempSync(path.join(data, `${name}-`));
+  const db = new BotDb(path.join(dir, 'bot.db'));
+  try {
+    // 同一组重复会话：两张工单共用 5000
+    insert(db.db, 'tasks', taskRow({ id: 'ta', from_conversation_id: '900', conversation_id: '100', task_conversation_id: '5000', runtime_task_id: 'rt-ta' }));
+    insert(db.db, 'tasks', taskRow({ id: 'tb', from_conversation_id: '900', conversation_id: '101', task_conversation_id: '5000', runtime_task_id: 'rt-tb', updated_at: T0 + 1000 }));
+    // 执行会话 = 执行者 DM
+    insert(db.db, 'tasks', taskRow({ id: 'tm', from_conversation_id: '900', conversation_id: '6000', task_conversation_id: '6000', runtime_task_id: 'rt-tm' }));
+    // 候选父恰好 1：唯一候选是上面那张「会话 = DM」的行
+    insert(db.db, 'tasks', taskRow({ id: 'tc1', status: 'failed', from_bot_id: 'pi-bot-2', from_conversation_id: '6000', to_bot_id: 'pi-bot-3', conversation_id: '300', task_conversation_id: '7000', runtime_task_id: 'rt-tc1' }));
+    // 候选父 ≥ 2：来源会话 5000 上有两张工单
+    insert(db.db, 'tasks', taskRow({ id: 'tc2', from_bot_id: 'pi-bot-2', from_conversation_id: '5000', to_bot_id: 'pi-bot-3', conversation_id: '301', task_conversation_id: '7001', runtime_task_id: 'rt-tc2' }));
+    insert(db.db, 'subagent_runs', subagentRow());
+    insert(db.db, 'scheduled_tasks', planRow());
+    insert(db.db, 'scheduled_task_runs', runRow());
+  } finally {
+    db.close();
+  }
+  writeRuntimeDb(dir);
+  return dir;
+}
+
 function tables(dir: string): string[] {
   const db = new DatabaseSync(path.join(dir, 'bot.db'), { readOnly: true });
   try {
@@ -283,6 +315,8 @@ test('② --apply：退出 0 且落库；scripts/migrate-work-items.ts 进程也
   );
   assert.equal(spawned.status, 0, `${spawned.stdout}\n${spawned.stderr}`);
   assert.match(spawned.stdout, /退出码 0/);
+  // G-43：进程的 stdout 里直接能 grep 到步骤 5 摘要（行首就是 `rehearse:`）
+  assert.match(spawned.stdout, /^rehearse: dup-conversations /m);
 });
 
 test('③ 有在途工作：退出 3，0 变更', () => {
@@ -384,6 +418,16 @@ test('⑦ --cleanup：源表有晚于 migrated_at 的行就拒绝（6），--all
   assert.equal(refused.exitCode, MIGRATE_EXIT.cleanupBlocked, refused.messages.join('\n'));
   assert.equal(refused.stoppedAt, 'cleanup-gate');
   logged(refused, '源表有晚于');
+  // G-41：只 UPDATE 过、行数没变 —— `--apply` 只会补插 0 行、`migrated_at` 不刷新，提示必须换一种
+  logged(refused, '源表被改过但行数无变化');
+  assert.ok(
+    refused.messages.some((line) => line.includes('--allow-newer-source')),
+    `没给出人工确认后的做法：\n${refused.messages.join('\n')}`,
+  );
+  assert.ok(
+    !refused.messages.some((line) => line.includes('只补插这些行')),
+    '行数没变还在建议先 --apply（会空转）',
+  );
   assert.ok(tables(dir).includes('tasks'), '被拒绝还删了表');
 
   const allowed = run(dir, 'cleanup', { allowNewerSource: true });
@@ -457,4 +501,98 @@ test('⑨ phase=backfilled 之后源表新增 2 行：只补插 2 行，已有�
 
   // 补插把水线推到了最新源行，cleanup 的新行闸因此放行
   assert.equal(run(dir, 'cleanup').exitCode, MIGRATE_EXIT.ok);
+});
+
+test('⑩ --dry-run 打步骤 5 摘要：四组数一行一组，可 grep', () => {
+  const dir = makeRehearseDataDir('rehearse-dry');
+  const outcome = run(dir, 'report');
+  assert.equal(outcome.exitCode, MIGRATE_EXIT.ok, outcome.messages.join('\n'));
+
+  // 四组数：金样本是 9 组 / 63 行、62、66、105，这里每样造了一条
+  logged(outcome, 'rehearse: dup-conversations groups=1 rows=2');
+  logged(outcome, 'rehearse: parent-candidates-one rows=1');
+  logged(outcome, 'rehearse: dm-session rows=1');
+  logged(outcome, 'rehearse: parent-candidates-many rows=1');
+  // depth 分布 / work_items 索引数 / 源表三项行数
+  logged(outcome, 'rehearse: tasks-depth depth1=5');
+  logged(outcome, 'rehearse: work-items-indexes n=8');
+  logged(outcome, 'rehearse: source-rows tasks=5 subagent_runs=1 scheduled_task_runs=1');
+  // 行首就是 `rehearse:`：切换日 `grep -E '^rehearse:'` 能直接用
+  assert.ok(
+    outcome.messages.some((line) => line.startsWith('rehearse: dup-conversations ')),
+    '摘要行没有从行首开始，grep 会对不上',
+  );
+  // 差额不为 0 时逐条名单（id + 差额原因）
+  assert.ok(
+    outcome.messages.some((line) => line.startsWith('rehearse: diff dm-session 差额 ')),
+    `没有差额那一行：\n${outcome.messages.join('\n')}`,
+  );
+  logged(outcome, '- tm 执行会话 = 执行者 DM');
+  logged(outcome, '- tc2 来源会话 5000 上有 2 张工单');
+  // dry-run 仍然没写库
+  assert.deepEqual(tables(dir).filter((name) => name === 'work_items'), []);
+});
+
+test('⑪ --verify-only 也打步骤 5 摘要；无差额写「差额 0」', () => {
+  const dir = makeRehearseDataDir('rehearse-verify');
+  assert.equal(run(dir, 'apply').exitCode, MIGRATE_EXIT.ok);
+  const outcome = run(dir, 'verify-only');
+  assert.equal(outcome.exitCode, MIGRATE_EXIT.ok, outcome.messages.join('\n'));
+
+  logged(outcome, 'rehearse: dup-conversations groups=1 rows=2');
+  logged(outcome, 'rehearse: parent-candidates-one rows=1');
+  logged(outcome, 'rehearse: dm-session rows=1');
+  logged(outcome, 'rehearse: parent-candidates-many rows=1');
+  // 已经 --apply 过：索引数是 DDL 建的那 8 条（不含 TEXT 主键的 autoindex）
+  logged(outcome, 'rehearse: work-items-indexes n=8');
+
+  // 「差额 0」：库里凑不出 9/63/62/66/105，用纯函数验这一支
+  assert.equal(
+    rehearseDiffLine({ key: 'dm-session', values: [{ key: 'rows', value: 66 }], baseline: [{ key: 'rows', value: 66 }], rows: [] }),
+    'rehearse: diff dm-session 差额 0（金样本 rows=66）',
+  );
+});
+
+test('⑫ 源行 status 越界：单独文案（数据问题）+ 行 id 与值，退出 5 且 ROLLBACK', () => {
+  const dir = makeDataDir('bad-status');
+  insertRow(
+    dir,
+    'tasks',
+    taskRow({ id: 'tbad', status: 'suspended', conversation_id: '2990', task_conversation_id: '3990', runtime_task_id: 'rt-bad' }),
+  );
+  // 夹具写完再取指纹：要比的是「迁移到底有没有动过库」
+  const before = sha256(path.join(dir, 'bot.db'));
+
+  const outcome = run(dir, 'report');
+  assert.equal(outcome.exitCode, MIGRATE_EXIT.aborted, outcome.messages.join('\n'));
+  assert.equal(outcome.stoppedAt, 'write');
+  logged(outcome, '源数据有越界状态值，这是数据问题，不是脚本错误');
+  // 行 id 与值都要在日志里
+  assert.match(logged(outcome, 'tbad'), /status="suspended"/);
+  assert.ok(
+    !outcome.messages.some((line) => line.includes('中止（unexpected）')),
+    `数据问题还是被标成了 unexpected：\n${outcome.messages.join('\n')}`,
+  );
+  // 行为不变：整次 ROLLBACK，库一个字节不改
+  assert.deepEqual(tables(dir).filter((name) => name === 'work_items'), []);
+  assert.equal(sha256(path.join(dir, 'bot.db')), before, '中止之后 bot.db 变了');
+});
+
+test('⑬ 新行闸提示分两种：行数变了才建议 --apply', () => {
+  const unchanged = newerSourceHint({
+    rowsChanged: false,
+    counts: { tasks: 2, subagents: 1, runs: 1 },
+    meta: { tasks: 2, subagents: 1, runs: 1 },
+  }).join('\n');
+  assert.match(unchanged, /源表被改过但行数无变化/);
+  assert.match(unchanged, /--allow-newer-source/);
+  assert.ok(!unchanged.includes('只补插这些行'), '行数没变还在建议先 --apply');
+
+  const changed = newerSourceHint({
+    rowsChanged: true,
+    counts: { tasks: 3, subagents: 1, runs: 1 },
+    meta: { tasks: 2, subagents: 1, runs: 1 },
+  }).join('\n');
+  assert.match(changed, /先 --apply/);
+  assert.ok(!changed.includes('行数无变化'));
 });
