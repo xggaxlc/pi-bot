@@ -53,6 +53,7 @@ import { MemoryStore } from '../memory/store.js';
 import { resolveMemoryConfig } from '../memory/config.js';
 import { createMemoryDistillTask, distillStateKey } from '../memory/distill.js';
 import { CHUNKS_PER_CONVERSATION, MemoryDb } from '../memory/db.js';
+import { journalDayOfPath, journalHitLine, journalWithinWindow } from '../memory/journal.js';
 import type { MemoryScope } from '../memory/store.js';
 import { createLogger } from '../log.js';
 import { createApprovals } from './approvals.js';
@@ -2817,9 +2818,20 @@ export class Platform {
       { scope: 'user', owner: 'global' },
       { scope: 'bot', owner: bot.id },
     ];
-    return this.memoryDb
-      .searchDocs(query, owners, limit, since)
-      .map((hit) => `· [${hit.scope}] ${path.basename(hit.path)}\n  ${hit.text.slice(0, 300).replace(/\n/g, ' ')}`);
+    const lines: string[] = [];
+    for (const hit of this.memoryDb.searchDocs(query, owners, limit, since)) {
+      // Journal files (M-d) get their own hit shape: the day, then the one line that matched. Older than the
+      // 90-day window stays on disk but is not searched (02-spec-memory §4).
+      const day = journalDayOfPath(hit.path);
+      if (day === undefined) {
+        lines.push(`· [${hit.scope}] ${path.basename(hit.path)}\n  ${hit.text.slice(0, 300).replace(/\n/g, ' ')}`);
+        continue;
+      }
+      if (!journalWithinWindow(day)) continue;
+      const line = journalHitLine(hit.text, query);
+      if (line) lines.push(`· [journal ${day}] ${line}`);
+    }
+    return lines;
   }
 
   private searchChunks(query: string, bot: BotConfig, limit: number, since?: number): string[] {
@@ -2828,10 +2840,17 @@ export class Platform {
       .searchChunks(query, scopes, limit, since)
       .sort((a, b) => b.ts - a.ts)
       .slice(0, limit)
-      .map((hit) => `· [会话 ${hit.conversationId}] ${hit.text.slice(0, 400).replace(/\n/g, ' ')}`);
+      // `c<conversationId>#e<entryId>`: the two arguments `session_read` needs, written as one locator (M-b).
+      .map((hit) => `· [会话 c${hit.conversationId}#e${hit.entryId}] ${hit.text.slice(0, 400).replace(/\n/g, ' ')}`);
   }
 
-  /** Expand a search hit: a window of another conversation's transcript around one entry. */
+  /**
+   * Expand a search hit: a window of another conversation's transcript around one entry (M-b).
+   *
+   * Reads the conversation's entries **by range** instead of calling `transcript()`: `transcript` only holds the
+   * current topic and is capped, so a hit older than either could never be opened — the anchor is looked up in the
+   * page that actually contains it, and a miss says so instead of silently showing the newest entries.
+   */
   async sessionRead(input: {
     conversationId: string;
     targetConversationId: string;
@@ -2843,12 +2862,39 @@ export class Platform {
     const thread = await this.threads.thread(input.targetConversationId);
     if (!thread) return `会话 ${input.targetConversationId} 不在可访问范围内。`;
     if (thread.botId !== bot.id) return '这个会话不属于你，无法读取。';
-    const entries = await this.transcript(input.targetConversationId, 400);
-    const anchor = input.aroundEntryId ? entries.findIndex((entry) => entry.id === input.aroundEntryId) : entries.length - 1;
-    if (anchor < 0) return '没有找到该条目。';
-    const half = Math.floor(input.window / 2);
-    const slice = entries.slice(Math.max(0, anchor - half), Math.min(entries.length, anchor + half + 1));
-    return slice.map((entry) => `[${entry.role}${entry.toolName ? `:${entry.toolName}` : ''}] ${entry.text.slice(0, 800)}`).join('\n\n');
+    const conversation = await this.harness.conversation(conversationIdOf(input.targetConversationId), ctx);
+    if (!conversation) return `会话 ${input.targetConversationId} 不在可访问范围内。`;
+
+    const size = Math.min(Math.max(input.window, 2), 60);
+    const half = Math.floor(size / 2);
+    const anchor = (input.aroundEntryId ?? '').trim();
+    if (!anchor) {
+      const page = await conversation.entries({ order: 'descending' }, size, undefined, ctx);
+      return this.renderEntryWindow([...page.items].reverse());
+    }
+
+    const id = Number(anchor);
+    if (!Number.isInteger(id) || id <= 0) return '没有找到该条目。';
+    const from = Math.max(1, id - half);
+    const page = await conversation.entries(
+      { order: 'ascending', minEntryId: entryIdOf(String(from)) },
+      size + half,
+      undefined,
+      ctx,
+    );
+    const slice = page.items.filter((record) => Number(record.id) <= id + half);
+    if (!slice.some((record) => Number(record.id) === id)) return '没有找到该条目。';
+    return this.renderEntryWindow(slice);
+  }
+
+  private renderEntryWindow(records: EntryRecord[]): string {
+    const lines: string[] = [];
+    for (const record of records) {
+      const entry = this.toThreadEntry(record);
+      if (!entry) continue;
+      lines.push(`[${entry.role}${entry.toolName ? `:${entry.toolName}` : ''}] ${entry.text.slice(0, 800)}`);
+    }
+    return lines.join('\n\n');
   }
 
   /**

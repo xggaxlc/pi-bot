@@ -162,7 +162,7 @@ export function createMemoryPlugin(services: PluginServices) {
   const memorySearch = defineTool({
     name: 'memory_search',
     description:
-      'Search memory files and past conversations (L2+L3). Use it to recall an earlier decision instead of guessing. `since` (ISO date or epoch ms) restricts to newer hits.',
+      'Search memory files and past conversations (L2+L3). Use it to recall an earlier decision instead of guessing. `since` (ISO date or epoch ms) restricts to newer hits. A conversation hit carries a `c<conversationId>#e<entryId>` locator: split it into `session_read` `conversationId` / `entryId` to expand that hit.',
     parameters: obj({ query: str(), scope: opt(str()), limit: opt(str()), since: opt(str()) }),
     execute: async (rawArgs, api) => {
       const args = rawArgs as { query?: string; scope?: string; limit?: string; since?: string };
@@ -188,7 +188,8 @@ export function createMemoryPlugin(services: PluginServices) {
 
   const sessionRead = defineTool({
     name: 'session_read',
-    description: 'Read a window of the transcript around an entry, e.g. to expand a memory_search hit.',
+    description:
+      'Read a window of the transcript around an entry, e.g. to expand a memory_search hit. entryId is the `#e…` part of a hit locator (`c<conversationId>#e<entryId>`); omit it to read the newest entries.',
     parameters: obj({ conversationId: str(), entryId: opt(str()), window: opt(str()) }),
     execute: async (rawArgs, api) => {
       const args = rawArgs as { conversationId?: string; entryId?: string; window?: string };
