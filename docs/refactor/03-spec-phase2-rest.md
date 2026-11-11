@@ -147,6 +147,14 @@ grep -E '^  (async )?[A-Za-z].*\(' src/runtime/platform.ts | grep -v '^  private
 
 **先 S-d，后 S-h。** 反过来会把 `armTimer`（:245）、`tick`（:547）和过期对账搬进新文件，S-d 再删，S-h 的方法清单马上作废。03 §4 把 S-h 放最后，这里维持。
 
+> **落地注记（S-h 第一刀，本 PR）**：开单时 S-d **尚未合入**（`grep -rn 'app\.routine' src/` 为空；`scheduler.ts` 里 `timer` / `armTimer` / `tick` / `launchRun` / 过期对账都还在），所以只做了与 S-d 正交的**第 1 步**：把投递半边整块搬到 `src/runtime/routine-delivery.ts`——`ScheduledRunDelivery` 类型、`SILENT_MARKER`、`shouldDeliverRunResult`、`statusLabel`、`notifyOwningBot`、`bodyTextOf`、`wakePromptFor`、`dmFor`、`writeReportCard`、`submitWake`、`stampWoken`、`wakeRecord`、`toRecord`、`finalizeRun`、`deliverRunResult`（含注释 316 行），`SchedulerService` 对 `deliverRunResult` 只留一行转发。`scheduler.ts` **1607 → 1293 行**。
+>
+> 函数体逐字未改，机械替换只有三类：`SchedulerService.` → `RoutineDelivery.`（5 处自引用）、`this.now()` → `this.deps.now()`（4 处；时钟仍只有网关注入的那一个，本文件不另起一个 `now()`）、`notifyOwningBot` / `finalizeRun` / `submitWake` 去掉 `private`（网关要调）。`SILENT_MARKER` / `shouldDeliverRunResult` / `ScheduledRunDelivery` 从 `scheduler.ts` 原样再导出，`platform.ts` 与既有测试的 import 不变。`routine-delivery.ts` 不 import `scheduler.ts` / `routine-service.ts` / `platform.ts`；`finalizeRun` 要的调度账收尾走 `RoutineDeliveryDeps.settleWorkRun` 注入。日志分类仍是 `scheduler`：搬移不改日志口径。
+>
+> **没做的两步**：`routine-service.ts`（CRUD / ensure / `routine_task_id` / reconcile 里「run 已不活」那一支）与 `routine-task.ts`（`app.routine` 的 `defineTask` 与 `wait`）都以 S-d 合入后的形状为基线。现在搬 `tick` / `armTimer` / 过期对账正好撞上 S-d 的删除，本节开头那句「方法清单马上作废」就是这个。S-d 落地后照下面的 2 / 3 步接着搬，第 1 步不用重做。
+>
+> 不在本项新开决策号：本文件 §0 的「不做」已列了「新决策编号」，纯搬移不改约定。
+
 S-d 合入后的公开方法才是基线：`start` `stop` `list` `get` `listRuns` `getRun` `create` `update` `pause` `resume` `cancelCurrentRun` `delete` `deleteForBot` `triggerNow` `reconcileScheduledTasks`。`tick` 和 `armTimer` 不在清单里。今天测试直接调 `platform.scheduler.tick()`（`test/scheduler.test.ts:222`），在 S-d 改成「把 `next_run_at` 拨到过去并等 `app.routine` 醒来」，不留到 S-h。
 
 | 新文件 | 拿走 | 不拿 |

@@ -154,11 +154,15 @@ test('平台把每个口都接上（没有一处 leave-throwing 的占位）', (
   );
 });
 
-test('H4 的地盘一个字没动：writeReportCard / submitWake 仍是 private，notifyOwningBot 仍在', () => {
-  const scheduler = source('src/runtime/scheduler.ts');
-  assert.match(scheduler, /private async writeReportCard\(/, 'writeReportCard 的修饰符被改了（H4 的文件）');
-  assert.match(scheduler, /private async submitWake\(/, 'submitWake 的修饰符被改了（H4 的文件）');
-  assert.match(scheduler, /private async notifyOwningBot\(/, 'notifyOwningBot 的修饰符被改了（H4 的文件）');
+test('S-h 第一刀之后：投递方法整块在 routine-delivery.ts，修饰符与 409 条件不变（H4 的正文没被改）', () => {
+  // H4 当初锁的是「这三条还在 `scheduler.ts` 里、修饰符没动」。S-h 按规格 §4 第 1 步把投递半边整块搬去
+  // `routine-delivery.ts`，所以锁的对象跟着文件走，锁的内容不变：`writeReportCard` 仍 private；
+  // `notifyOwningBot` / `submitWake` 由网关（`launchRun` / `followScheduledRun`）调用，必须 public。
+  const delivery = source('src/runtime/routine-delivery.ts');
+  assert.match(delivery, /private async writeReportCard\(/, 'writeReportCard 的修饰符被改了（H4 的文件）');
+  assert.match(delivery, /async submitWake\(/, 'submitWake 被网关的 followScheduledRun 调用，必须是 public');
+  assert.match(delivery, /async notifyOwningBot\(/, 'notifyOwningBot 仍在（launchRun 与 deliverRunResult 都走它）');
   // 409 的判定列仍是 `notifiedAt`：本单不碰「让它跟进」。
+  const scheduler = source('src/runtime/scheduler.ts');
   assert.match(scheduler, /if \(run\.notifiedAt === null\) return \{ ok: false, status: 409/, 'followScheduledRun 的 409 条件被改了');
 });
