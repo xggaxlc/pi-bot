@@ -6,9 +6,14 @@
  * `--verify-only` 直接用它；`--apply` 把它挂在写层的提交前钩子上（不符就整次 ROLLBACK）；
  * `--cleanup` 把它当前置（规格步骤 7 的「步骤 5 再通过」）。
  *
- * 中止级（`problems`，调用方给退出码 4 / 6）：行数、id 双向集合、status 分布、父链悬空 / 环、
- * `continue_of` 悬空、映射之后仍重复的执行会话、源行 `task_conversation_id = conversation_id`
- * 却留了执行会话、缺 `work_items` / 缺 `work_ledger_meta`、C1-f2 §3.1 的五列与源行不一致。
+ * 两种口径（{@link VerifyScope}）：`--apply` / `--dry-run` / `--verify-only` / 启动闸门问的是「迁移时刻对不对」，
+ * 双向比；`--cleanup` 问的是「切换之后、DROP 之前源表的行是不是都还在」，**单向包含 + 只比 migrated 子集**
+ * （G-54：切换后 `work_items` 只会长，双向比会让步骤 7 永远跑不动）。
+ *
+ * 中止级（`problems`，调用方给退出码 4 / 6）：行数、id 集合（migration 口径双向 / cleanup 口径单向）、
+ * status 分布、父链悬空 / 环、`continue_of` 悬空、映射之后仍重复的执行会话、源行
+ * `task_conversation_id = conversation_id` 却留了执行会话、缺 `work_items` / 缺 `work_ledger_meta`、
+ * C1-f2 §3.1 的五列与源行不一致。
  *
  * 只进报告（`report`，不中止）：`depth` 与父链条数不一致（源行 `depth>1` 的父常常已经不在了）、
  * `schedule_id` 悬空（计划可删，运行历史还在）、`approvals.task_id` / `audit.task_id` 指向没人认识的行、
@@ -95,6 +100,22 @@ export interface VerifyResult {
     /** 跳过了哪几项、为什么（源表已清理等）。 */
     notes: string[];
   };
+}
+
+/**
+ * 对账口径。
+ *
+ * - `migration`（默认）：**迁移时刻**对不对——源表与 `work_items` 双向 id 集合相等、逐状态计数相等、
+ *   行数相等。`--apply` / `--dry-run` 的提交前钩子、`--verify-only`、启动闸门都用它（这几处库里还没有
+ *   「切换后新写的行」，双向才是对的判据）。
+ * - `cleanup`：**切换之后、DROP 之前**——源表 ⊆ `work_items`（源表每一行都要在新表里），逐状态计数只统计
+ *   migrated 子集，新表多出来的行不参与。`--cleanup` 的前置用它（G-54）。
+ */
+export type VerifyScope = 'migration' | 'cleanup';
+
+export interface VerifyOptions {
+  /** 默认 `migration`，语义见 {@link VerifyScope}。 */
+  scope?: VerifyScope;
 }
 
 /** 对账用的错误：写层/CLI 的提交前钩子用它把「不符」和「写失败」分开。 */
@@ -331,8 +352,13 @@ function fiveColumnMismatches(db: DatabaseSync, items: ReadonlyMap<string, WorkI
  * 步骤 5 的九项核对。只读：连接可以来自 `openDb(botDb, { readOnly: true })`。
  *
  * 调用方不用自己判 `ok` 之外的细节——`problems` 非空就是「对账不符」，`report` 里是可以带着往前走的清单。
+ *
+ * `options.scope` 只改「行数 / id 集合 / status 分布」这三项的比法（见 {@link VerifyScope}）：
+ * 其余七项（父链、`continue_of`、重复会话、五列…）在两种口径下完全一样——它们判的都是**行本身自洽**，
+ * 与「新表多不多行」无关，放宽它们就等于漏掉真问题。
  */
-export function verifyWorkItems(db: DatabaseSync): VerifyResult {
+export function verifyWorkItems(db: DatabaseSync, options: VerifyOptions = {}): VerifyResult {
+  const scope: VerifyScope = options.scope ?? 'migration';
   const problems: VerifyProblem[] = [];
   const notes: string[] = [];
   const report: VerifyResult['report'] = {
@@ -351,6 +377,13 @@ export function verifyWorkItems(db: DatabaseSync): VerifyResult {
     statusCounts: { source: null, workItems: {} },
     report,
   };
+
+  if (scope === 'cleanup') {
+    notes.push(
+      'cleanup 口径：只要求「源表 ⊆ work_items」（源表每一行都还在），逐状态计数只比 migrated 子集；'
+        + '切换之后新写进 work_items 的行不参与对账（G-54）',
+    );
+  }
 
   if (!tableExists(db, 'work_items')) {
     problems.push({
@@ -423,7 +456,7 @@ export function verifyWorkItems(db: DatabaseSync): VerifyResult {
     { kind: 'routine_run', table: 'scheduled_task_runs', rows: runs, metaCount: metaCounts?.runs },
   ] as const;
 
-  // ---- 1 / 2 / 3：行数、id 双向 EXCEPT、status 分布
+  // ---- 1 / 2 / 3：行数、id 集合、status 分布（比法取决于口径，见 VerifyScope）
   for (const source_ of sources) {
     if (source_.rows == null) {
       if (source_.metaCount != null && (byKind[source_.kind] ?? 0) !== source_.metaCount) {
@@ -436,6 +469,38 @@ export function verifyWorkItems(db: DatabaseSync): VerifyResult {
       notes.push(`${source_.table} 已清理：跳过 id 双向 EXCEPT 与 status 分布，行数改与 work_ledger_meta 比`);
       continue;
     }
+    const sourceIds = new Set(source_.rows.map((row) => row.id));
+    const workKindIds = new Set(items.filter((item) => item.kind === source_.kind).map((item) => item.id));
+    if (scope === 'cleanup') {
+      // migrated 子集 = `work_items` 里 id 能在对应源表里找到的那些行。
+      // 为什么不是 `created_at <= migrated_at`：回填按规格「id 原样保留」（§0 / §1），迁移出来的行与源行
+      // 一一对应，而切换之后新派生的行由新代码生成新 id（`t…` / `sa…`）——源表里必然没有它。所以「id 在源表里」
+      // 恰好就是「迁移过来的那一批」，而且不依赖时钟：`--apply` 在 `phase='backfilled'` 之后再跑会把
+      // `migrated_at` 推到最新源行（`refreshMeta`），拿时间水线当判据会把「两次 apply 之间新代码写的行」
+      // 也算成 migrated → 又变成假红。
+      const migrated = items.filter((item) => item.kind === source_.kind && sourceIds.has(item.id));
+      const missing = [...sourceIds].filter((id) => !workKindIds.has(id));
+      if (missing.length > 0) {
+        problems.push({
+          code: 'id-set',
+          message: `${source_.table} 有 ${missing.length} 行在 work_items(kind=${source_.kind}) 里找不到：真的漏迁，DROP 会把它们删掉`,
+          ids: missing.slice(0, VERIFY_SAMPLE_LIMIT),
+        });
+      }
+      const sourceStatus = statusCountsOf(source_.rows);
+      const targetStatus: Record<string, number> = {};
+      for (const item of migrated) bump(targetStatus, item.status);
+      pushStatusCountProblem(problems, source_.table, sourceStatus, targetStatus, '新表 migrated 子集');
+      // 行数不比：`work_items` 的总行数在切换之后只会长（新派单 / 新运行），拿它跟源表行数比必红。
+      // 源表的每一行都被 `missing` + `migrated` 覆盖了，migrated 行数 = 源表行数（有缺就是上面那条 id-set）。
+      const extra = workKindIds.size - migrated.length;
+      notes.push(
+        `${source_.table}：migrated 子集 ${migrated.length} 行参与对账`
+          + (extra > 0 ? `，另有 ${extra} 行是切换后新增的，不参与` : ''),
+      );
+      report.samples.push({ table: source_.table, ids: sampleOf(source_.rows) });
+      continue;
+    }
     if ((byKind[source_.kind] ?? 0) !== source_.rows.length) {
       problems.push({
         code: 'row-count',
@@ -443,8 +508,6 @@ export function verifyWorkItems(db: DatabaseSync): VerifyResult {
         ids: [],
       });
     }
-    const sourceIds = new Set(source_.rows.map((row) => row.id));
-    const workKindIds = new Set(items.filter((item) => item.kind === source_.kind).map((item) => item.id));
     const missing = [...sourceIds].filter((id) => !workKindIds.has(id));
     const extra = [...workKindIds].filter((id) => !sourceIds.has(id));
     if (missing.length > 0 || extra.length > 0) {
@@ -454,19 +517,7 @@ export function verifyWorkItems(db: DatabaseSync): VerifyResult {
         ids: [...missing.slice(0, VERIFY_SAMPLE_LIMIT), ...extra.slice(0, VERIFY_SAMPLE_LIMIT)],
       });
     }
-    const sourceStatus = statusCountsOf(source_.rows);
-    const targetStatus = workStatus[source_.kind] ?? {};
-    const keys = new Set([...Object.keys(sourceStatus), ...Object.keys(targetStatus)]);
-    const diffs = [...keys].filter((key) => (sourceStatus[key] ?? 0) !== (targetStatus[key] ?? 0));
-    if (diffs.length > 0) {
-      problems.push({
-        code: 'status-count',
-        message: `${source_.table} 的 status 分布不一致（新表/源表）：${diffs
-          .map((key) => `${key} ${targetStatus[key] ?? 0}/${sourceStatus[key] ?? 0}`)
-          .join(', ')}`,
-        ids: [],
-      });
-    }
+    pushStatusCountProblem(problems, source_.table, statusCountsOf(source_.rows), workStatus[source_.kind] ?? {}, '新表');
     report.samples.push({ table: source_.table, ids: sampleOf(source_.rows) });
   }
 
@@ -678,6 +729,26 @@ export function verifyWorkItems(db: DatabaseSync): VerifyResult {
     statusCounts: { source: tasks && subagents && runs ? sourceStatusAll(tasks, subagents, runs) : null, workItems: workStatus },
     report,
   };
+}
+
+/** 逐状态计数的差额（两个口径共用一种文案，`targetLabel` 说明比的是新表的哪个子集）。 */
+function pushStatusCountProblem(
+  problems: VerifyProblem[],
+  table: string,
+  sourceStatus: Record<string, number>,
+  targetStatus: Record<string, number>,
+  targetLabel: string,
+): void {
+  const keys = new Set([...Object.keys(sourceStatus), ...Object.keys(targetStatus)]);
+  const diffs = [...keys].filter((key) => (sourceStatus[key] ?? 0) !== (targetStatus[key] ?? 0));
+  if (diffs.length === 0) return;
+  problems.push({
+    code: 'status-count',
+    message: `${table} 的 status 分布不一致（${targetLabel}/源表）：${diffs
+      .map((key) => `${key} ${targetStatus[key] ?? 0}/${sourceStatus[key] ?? 0}`)
+      .join(', ')}`,
+    ids: [],
+  });
 }
 
 /** 源侧按 `kind` 分组的 status 计数，形状与 `work_items` 那侧一致，报告里能直接比。 */
