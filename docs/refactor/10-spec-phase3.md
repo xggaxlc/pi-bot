@@ -157,7 +157,7 @@ uploads 走 `UploadsGc`：默认 30 天、2048 MB（`src/domain/settings.ts:84`�
 | SSH 断线、命令中途断开 | 报错，文案带机器 id 和「未在本机执行」。进程组仍按 D136 超时去杀。下次调用由连接池重试 |
 | 以上任一 | **禁止** catch 之后改走 `NodeExecutionEnv` |
 
-`AppThread` 今天是 version 1（`src/runtime/docs.ts:24`）。旧文档没有 `env` 字段时读作缺省【待测】：拿一份现有 `runtime.db` 夹具读 `AppThread`。缺字段就抛错的话，升到 version 2，`migrate` 把缺的补成 `""`，不要让旧会话在启动时坏掉。不抛错就不升版本。
+`AppThread` 今天是 version 1（`src/runtime/docs.ts:24`）。旧文档没有 `env` 字段时读作缺省【已测，PR #216】：拿真实 `runtime.db` 夹具（`qa-phase0-backend` 7 份 + `qa-phase1-a` / `qa-c1d-cron` / `refactor-b`，全部 version 1、字段止于 `archived`）配全新 `bot.db` 起真 `Platform.start()` → `start: ok`，2 个存活会话逐条 `snapshot(AppThread)` 0 次抛错，`env` 读作 `undefined`。**不抛错 → 不升版本**（升版本要靠 `migrate` 补 `""`，缺字段本来就是这个语义，等于给所有老会话白加一次写库风险；`checkRecordVersion` 对无 `migrate` 的低版本直接抛）。
 
 **R-f 与 R-d 同一 PR。** 否则远程会话能改文件却不能把文件交给用户。
 `send_file`（`src/plugins/bot-comm.ts:243`）在会话 env 不是 local 时，用执行环境读字节，回到本机再走现有投递；uploads 仍在服务器。
@@ -167,9 +167,9 @@ uploads 走 `UploadsGc`：默认 30 天、2048 MB（`src/domain/settings.ts:84`�
 `remote_bash` 留下；P-d 已延迟则不必再改。快照要更新。若文末第 1 条被否决，R-e 只保持 deferred，不删。
 删之前 grep 调用点：平台自己的探测、指纹确认不许改走「会话 env 上的 read」。
 
-同一条 SSH 上 10 个并行 exec 是否串行、是否报错【待测】：mock 连接发 10 个 `bash`，结果写进 PR，不挡 R-d 合并。
+同一条 SSH 上 10 个并行 exec 是否串行、是否报错【已测，PR #216】：真 pi-env daemon（`localDaemon()`，本机回环）+ 真 `RemoteExecutionEnv` 发 10 个并行 `bash`（各 `sleep 0.6; echo done-<i>`）→ **10/10 成功、0 报错、各拿到自己的输出**，总耗时 631ms（单跑）/ 643ms（套件内），串行会 ≥6000ms。客户端按请求 id 复用一条连接（`Connection.request` → `session.pending`），**不串行**。用例在 `test/env-routing.test.ts` 末条（没有 daemon 产物时跳过，不假装测过）。
 
-验证：`test/env-routing.test.ts`（命中远程；不可达不落本机；未 accept 零 exec）。现有 hostkey 测试不许红。回滚：revert。`defaultEnv` 被忽略，会话回到本机。远端已写出的文件不自动删。version 2 若已写过，旧代码不认识时的行为也要在 PR 里写明；不确定就不要升版本。
+验证：`test/env-routing.test.ts`（16 例：命中远程；反向对照；不可达不落本机；未 accept 零 exec；`send_file` 远端字节 vs 本机同名不同内容；老文档 / 老 `bot.yaml` / 生产 `env` 回调；10 并行 exec）。现有 hostkey 测试不许红（`environments-hostkey` 9/9）。门禁（PR #216）：typecheck / check:web / `npm test` 1316 / `test:empty-home` 1316 全绿。回滚：revert。`defaultEnv` 被忽略，会话回到本机。远端已写出的文件不自动删。version 没动，没有「旧代码不认识」的问题。
 
 ## 6. S-e / S-f / S-g
 
