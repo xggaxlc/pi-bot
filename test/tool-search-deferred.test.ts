@@ -188,13 +188,9 @@ async function runOnce(botId: string, text: string): Promise<string> {
   return conversationId;
 }
 
-/** P-d 延迟的那一档（12 个 + P-c 漏下的 `env_list`）。测试与门禁共用这一份名单。 */
+/** P-d 延迟的那一档（8 个 + P-c 漏下的 `env_list`）。R-e（D178）删掉四个 remote 文件工具后只剩这些。测试与门禁共用这一份名单。 */
 const DEFERRED_TOOLS = [
   'remote_bash',
-  'remote_read',
-  'remote_write',
-  'remote_edit',
-  'remote_list_dir',
   'schedule_task',
   'platform',
   'web_search',

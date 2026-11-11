@@ -5,7 +5,7 @@ import path from 'node:path';
 import test, { after } from 'node:test';
 
 /**
- * G-4 外部内容隔离：五个来源（web_fetch / web_search / MCP / remote_read / remote_list_dir + remote_bash）
+ * G-4 外部内容隔离：四个来源（web_fetch / web_search / MCP / remote_bash；R-e 删掉那两个远程文件工具之后）
  * 的成功正文带标签、带一行提示、正文原样、标签只有一对。全部离线：抓取走注入的假 transport，
  * 搜索走 stub `fetch`，MCP 走假 client，远端走假 environmentsPool。
  */
@@ -174,9 +174,6 @@ function remoteTools() {
       if (command.includes('fail')) return { ok: true, value: { exitCode: 2 } };
       return { ok: true, value: { exitCode: 0 } };
     },
-    readTextFile: async () => ({ ok: true, value: 'first\nsecond\nthird' }),
-    fileInfo: async () => ({ ok: true, value: { kind: 'directory' } }),
-    listDir: async () => ({ ok: true, value: [{ name: 'README.md', kind: 'file' }] }),
   };
   return createRemoteTools({
     environmentsPool: { getRemoteExecutionEnv: () => mockEnv },
@@ -187,25 +184,6 @@ function remoteTools() {
 
 const ctxOf = () => ({ abortSignal: new AbortController().signal });
 const apiOf = () => ({ output: () => {}, outputWindow: undefined });
-
-test('remote_read: 文件内容被包裹，机器与路径在属性里', async () => {
-  const tools = remoteTools();
-  const result = (await (tools.remoteRead as any).execute({ machine: 'mock-box', path: 'greeting.txt' }, apiOf(), ctxOf())) as ToolResult;
-  const text = textOf(result);
-  assert.ok(text.startsWith('<external source="remote_read" machine="mock-box" path="/home/test/app/greeting.txt">'));
-  assert.ok(text.includes('first\nsecond\nthird'), '内容原样');
-  assert.ok(text.endsWith('</external>'));
-  assert.equal(result.isError, undefined);
-});
-
-test('remote_list_dir: 目录列表被包裹，标题行留在标签外', async () => {
-  const tools = remoteTools();
-  const result = (await (tools.remoteListDir as any).execute({ machine: 'mock-box' }, apiOf(), ctxOf())) as ToolResult;
-  const text = textOf(result);
-  assert.ok(text.startsWith('Remote directory /home/test/app on mock-box:\n<external source="remote_list_dir"'));
-  assert.ok(text.includes('README.md'));
-  assert.ok(text.endsWith('</external>'));
-});
 
 test('remote_bash: stdout 被包裹，退出码句子留在标签外', async () => {
   const tools = remoteTools();

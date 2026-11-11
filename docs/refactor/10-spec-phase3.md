@@ -167,6 +167,8 @@ uploads 走 `UploadsGc`：默认 30 天、2048 MB（`src/domain/settings.ts:84`�
 `remote_bash` 留下；P-d 已延迟则不必再改。快照要更新。若文末第 1 条被否决，R-e 只保持 deferred，不删。
 删之前 grep 调用点：平台自己的探测、指纹确认不许改走「会话 env 上的 read」。
 
+**已落地（D179，PR #231）**：这四条删了，`remote_bash` / `env_list` 一字未改；`resolveRemotePath` 跟着删（只服务这四条，删完零调用点）。快照跑完**零 diff**—— P-d 已把它们挡在请求体之外，`renderCapabilityPrompt` 也不列 deferred 工具，所以“删掉工具”不改变发给模型的字节。平台探测 / 指纹确认仍在直连 SSH 上。
+
 同一条 SSH 上 10 个并行 exec 是否串行、是否报错【已测，PR #216】：真 pi-env daemon（`localDaemon()`，本机回环）+ 真 `RemoteExecutionEnv` 发 10 个并行 `bash`（各 `sleep 0.6; echo done-<i>`）→ **10/10 成功、0 报错、各拿到自己的输出**，总耗时 631ms（单跑）/ 643ms（套件内），串行会 ≥6000ms。客户端按请求 id 复用一条连接（`Connection.request` → `session.pending`），**不串行**。用例在 `test/env-routing.test.ts` 末条（没有 daemon 产物时跳过，不假装测过）。
 
 验证：`test/env-routing.test.ts`（16 例：命中远程；反向对照；不可达不落本机；未 accept 零 exec；`send_file` 远端字节 vs 本机同名不同内容；老文档 / 老 `bot.yaml` / 生产 `env` 回调；10 并行 exec）。现有 hostkey 测试不许红（`environments-hostkey` 9/9）。门禁（PR #216）：typecheck / check:web / `npm test` 1316 / `test:empty-home` 1316 全绿。回滚：revert。`defaultEnv` 被忽略，会话回到本机。远端已写出的文件不自动删。version 没动，没有「旧代码不认识」的问题。

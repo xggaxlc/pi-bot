@@ -14,9 +14,7 @@ const { saveEnvironments } = await import('../src/domain/environments.js');
 const { renderRemoteEnvironmentsPrompt } = await import('../src/runtime/threads.js');
 const {
   resolveRemoteEnvironment,
-  resolveRemotePath,
   createRemoteTools,
-  createRemoteToolsPlugin,
 } = await import('../src/plugins/remote-tools.js');
 const { buildExtensions, PLUGIN_META } = await import('../src/plugins/index.js');
 const { createApprovals } = await import('../src/runtime/approvals.js');
@@ -125,86 +123,53 @@ test('remote-tools plugin registration and tool definitions', () => {
   assert.ok(plugin, 'buildExtensions 必须包含 remote-tools 扩展');
   assert.equal(plugin.name, 'remote-tools');
 
-  // 3. 验证 5 个工具均已定义
-  const toolNames = plugin.tools.map((t: any) => t.name);
+  // 3. R-e（D178）：四个 remote 文件工具删了，`remote_bash` 与 `env_list` 留下
+  const toolNames = plugin!.tools.map((t: any) => t.name);
+  assert.deepEqual(remoteFileToolsIn(toolNames), [], 'R-e 之后这四个工具不许再出现在注册表里');
   assert.ok(toolNames.includes('remote_bash'));
-  assert.ok(toolNames.includes('remote_read'));
-  assert.ok(toolNames.includes('remote_write'));
-  assert.ok(toolNames.includes('remote_edit'));
-  assert.ok(toolNames.includes('remote_list_dir'));
+  assert.ok(toolNames.includes('env_list'));
 });
 
-test('resolveRemotePath: validates and normalizes paths strictly without escaping cwd', () => {
-  const cwd = '/var/www/app';
+/** R-e（D178）删掉的四个工具。名字留在这里，是为了让「不许再长回来」有一条可执行的判据。 */
+const REMOVED_REMOTE_FILE_TOOLS = ['remote_read', 'remote_write', 'remote_edit', 'remote_list_dir'];
 
-  // 1. 正常相对路径解析在 cwd 内
-  assert.equal(resolveRemotePath(cwd, 'package.json'), '/var/www/app/package.json');
-  assert.equal(resolveRemotePath(cwd, 'src/index.ts'), '/var/www/app/src/index.ts');
-  assert.equal(resolveRemotePath(cwd, './config/app.yaml'), '/var/www/app/config/app.yaml');
+/** 判据：给定一份工具名清单，报出里面还活着的 remote 文件工具。 */
+function remoteFileToolsIn(names: readonly string[]): string[] {
+  return REMOVED_REMOTE_FILE_TOOLS.filter((name) => names.includes(name));
+}
 
-  // 2. 相对路径中的 .. 未超出 cwd
-  assert.equal(resolveRemotePath(cwd, 'src/../config.json'), '/var/www/app/config.json');
+/** 全平台真注册表里的工具名（不只是 remote-tools 这一个扩展）。 */
+function registeredToolNames(): string[] {
+  const extensions = (platform as unknown as { extensions: Map<string, { tools?: { name: string }[] }> }).extensions;
+  const names: string[] = [];
+  for (const extension of extensions.values()) {
+    for (const tool of extension.tools ?? []) names.push(tool.name);
+  }
+  return names;
+}
 
-  // 3. 相对路径试图越权逃逸跳出 cwd
-  assert.throws(
-    () => resolveRemotePath(cwd, '../escape.txt'),
-    /路径越权逃逸：路径 "\.\.\/escape\.txt" 超出远程机器限定的工作目录/,
-  );
-  assert.throws(
-    () => resolveRemotePath(cwd, '../../etc/passwd'),
-    /路径越权逃逸：路径 "\.\.\/\.\.\/etc\/passwd" 超出远程机器限定的工作目录/,
-  );
+test('R-e：全平台注册的工具集里没有 4 个 remote 文件工具，remote_bash 仍在', () => {
+  const names = registeredToolNames();
+  assert.ok(names.includes('remote_bash'), 'remote_bash 留下：它仍是临时去另一台机器的入口');
+  assert.deepEqual(remoteFileToolsIn(names), [], `这四个已经被 R-e 删掉，注册表里不该再有：${remoteFileToolsIn(names).join(', ')}`);
+});
 
-  // 4. 绝对路径在 cwd 范围内的规范化
-  assert.equal(resolveRemotePath(cwd, '/var/www/app/src/../test.js'), '/var/www/app/test.js');
-  assert.equal(resolveRemotePath(cwd, '/var/www/app/nested/file.txt'), '/var/www/app/nested/file.txt');
-
-  // 5. 绝对路径试图越权逃出 cwd（如读取系统文件、/root/.ssh 等敏感目录）一律阻断
-  assert.throws(
-    () => resolveRemotePath(cwd, '/var/log/syslog'),
-    /路径越权逃逸：路径 "\/var\/log\/syslog" 超出远程机器限定的工作目录/,
-  );
-  assert.throws(
-    () => resolveRemotePath(cwd, '/root/.ssh/id_rsa'),
-    /路径越权逃逸：路径 "\/root\/\.ssh\/id_rsa" 超出远程机器限定的工作目录/,
-  );
-  assert.throws(
-    () => resolveRemotePath(cwd, '/etc/passwd'),
-    /路径越权逃逸：路径 "\/etc\/passwd" 超出远程机器限定的工作目录/,
-  );
-
-  // 6. 空路径、全空白与非法字符
-  assert.throws(() => resolveRemotePath(cwd, ''), /文件路径不能为空/);
-  assert.throws(() => resolveRemotePath(cwd, '   \t  \n '), /文件路径不能为空/);
-  assert.throws(() => resolveRemotePath(cwd, 'test\0.txt'), /路径包含非法字符/);
-
-  // 7. 极端畸变攻防测试：Windows 风格反斜杠与混合反斜杠越权试图绕过沙箱
-  assert.throws(
-    () => resolveRemotePath(cwd, '..\\..\\etc\\passwd'),
-    /路径越权逃逸：路径/,
-  );
-  assert.throws(
-    () => resolveRemotePath(cwd, 'sub\\..\\..\\..\\etc\\shadow'),
-    /路径越权逃逸：路径/,
-  );
-  assert.throws(
-    () => resolveRemotePath(cwd, 'nested/..\\..\\etc\\hosts'),
-    /路径越权逃逸：路径/,
-  );
-  assert.throws(
-    () => resolveRemotePath(cwd, 'C:\\Windows\\System32\\cmd.exe'),
-    /路径越权逃逸：路径/,
-  );
-
-  // 8. 内部反斜杠合法相对子路径正常解析在 cwd 内
-  assert.equal(
-    resolveRemotePath(cwd, 'sub\\folder\\file.txt'),
-    '/var/www/app/sub/folder/file.txt',
-  );
-  assert.equal(
-    resolveRemotePath(cwd, '.\\config\\local.json'),
-    '/var/www/app/config/local.json',
-  );
+test('R-e 正控：把 remote_read 塞回注册表，上一条用例的判据必须挂', () => {
+  const extensions = (platform as unknown as { extensions: Map<string, { tools?: { name: string }[] }> }).extensions;
+  const remoteTools = extensions.get('remote-tools')!;
+  const before = remoteTools.tools!;
+  // 只塞一个假工具进去：判据必须当场报出来，否则上一条「没有」可能只是因为判据自己坏了（读不到注册表、名字对不上）。
+  remoteTools.tools = [...before, { name: 'remote_read' } as any];
+  try {
+    assert.deepEqual(
+      remoteFileToolsIn(registeredToolNames()),
+      ['remote_read'],
+      '正控失败：塞回 remote_read 却没被逮到，说明那条判据是假的',
+    );
+  } finally {
+    remoteTools.tools = before;
+  }
+  assert.deepEqual(remoteFileToolsIn(registeredToolNames()), [], '正控收尾：注册表必须复原');
 });
 
 test('resolveRemoteEnvironment: unknown machine throws error listing all candidates', () => {
@@ -247,7 +212,7 @@ test('resolveRemoteEnvironment: unknown machine throws error listing all candida
   );
 });
 
-test('mock remote tools execution: bash, read, write, edit, list_dir work without real SSH', async () => {
+test('mock remote execution: remote_bash 不需要真 SSH（R-e 之后这个插件只剩它和 env_list）', async () => {
   // 设置测试环境资产配置
   saveEnvironments({
     'mock-box': {
@@ -261,10 +226,6 @@ test('mock remote tools execution: bash, read, write, edit, list_dir work withou
     },
   });
 
-  // 模拟远程执行环境 (Pure Mock RemoteExecutionEnv, 绝对不连接真实外部网络或 SSH)
-  const virtualFs = new Map<string, string>();
-  virtualFs.set('/home/test/app/greeting.txt', 'hello world\nsecond line\nthird line');
-
   const mockRemoteEnv = {
     cwd: '/home/test/app',
     exec: async (command: string, options: any) => {
@@ -277,37 +238,6 @@ test('mock remote tools execution: bash, read, write, edit, list_dir work withou
       const output = `executed: ${command}`;
       if (options?.onOutput) options.onOutput(output);
       return { ok: true, value: { exitCode: 0 } };
-    },
-    readTextFile: async (filePath: string) => {
-      const content = virtualFs.get(filePath);
-      if (content === undefined) {
-        return { ok: false, error: { code: 'ENOENT', message: 'No such file' } };
-      }
-      return { ok: true, value: content };
-    },
-    writeFile: async (filePath: string, content: string) => {
-      virtualFs.set(filePath, content);
-      return { ok: true, value: undefined };
-    },
-    createDir: async () => ({ ok: true, value: undefined }),
-    fileInfo: async (target: string) => {
-      if (target === '/home/test/app') {
-        return { ok: true, value: { kind: 'directory' } };
-      }
-      return { ok: false, error: { code: 'ENOENT', message: 'Not found' } };
-    },
-    listDir: async (target: string) => {
-      if (target === '/home/test/app') {
-        return {
-          ok: true,
-          value: [
-            { name: 'greeting.txt', kind: 'file' },
-            { name: 'node_modules', kind: 'directory' },
-            { name: 'sub', kind: 'directory' },
-          ],
-        };
-      }
-      return { ok: true, value: [] };
     },
   };
 
@@ -351,86 +281,6 @@ test('mock remote tools execution: bash, read, write, edit, list_dir work withou
   );
   assert.equal(bashCrash.isError, true);
   assert.ok(bashCrash.output[0].text.includes('remote network timeout'));
-
-  // 4. remote_read 成功与分页
-  const readRes = await (tools.remoteRead as any).execute(
-    { machine: 'mock-box', path: 'greeting.txt', offset: 2, limit: 1 },
-    mockApi,
-    ctx,
-  );
-  assert.equal(readRes.isError, undefined);
-  assert.ok(readRes.output[0].text.startsWith('<external source="remote_read" machine="mock-box" path="/home/test/app/greeting.txt">'));
-  assert.ok(readRes.output[0].text.includes('second line'), '分页照常生效');
-  assert.ok(readRes.output[0].text.endsWith('</external>'));
-
-  // 5. remote_read 不存在文件返回错误（严禁静默回退本机）
-  const readNotFound = await (tools.remoteRead as any).execute(
-    { machine: 'mock-box', path: 'non-exist.txt' },
-    mockApi,
-    ctx,
-  );
-  assert.equal(readNotFound.isError, true);
-  assert.ok(readNotFound.output[0].text.includes('No such file'));
-
-  // 6. remote_write 写入新文件
-  const writeRes = await (tools.remoteWrite as any).execute(
-    { machine: 'mock-box', path: 'new.txt', content: 'new content here' },
-    mockApi,
-    ctx,
-  );
-  assert.equal(writeRes.isError, undefined);
-  assert.equal(virtualFs.get('/home/test/app/new.txt'), 'new content here');
-
-  // 7. remote_edit 精确文本替换
-  const editRes = await (tools.remoteEdit as any).execute(
-    {
-      machine: 'mock-box',
-      path: 'new.txt',
-      edits: [{ oldText: 'here', newText: 'updated!' }],
-    },
-    mockApi,
-    ctx,
-  );
-  assert.equal(editRes.isError, undefined);
-  assert.equal(virtualFs.get('/home/test/app/new.txt'), 'new content updated!');
-
-  // 7.1 remote_edit oldText 未找到时返回错误
-  const editNotFound = await (tools.remoteEdit as any).execute(
-    {
-      machine: 'mock-box',
-      path: 'new.txt',
-      edits: [{ oldText: 'non-existing-snippet', newText: 'foo' }],
-    },
-    mockApi,
-    ctx,
-  );
-  assert.equal(editNotFound.isError, true);
-  assert.ok(editNotFound.output[0].text.includes('oldText not found'));
-
-  // 7.2 remote_edit oldText 匹配多处时返回错误
-  virtualFs.set('/home/test/app/duplicate.txt', 'dup line\ndup line');
-  const editDup = await (tools.remoteEdit as any).execute(
-    {
-      machine: 'mock-box',
-      path: 'duplicate.txt',
-      edits: [{ oldText: 'dup line', newText: 'single line' }],
-    },
-    mockApi,
-    ctx,
-  );
-  assert.equal(editDup.isError, true);
-  assert.ok(editDup.output[0].text.includes('matches multiple locations'));
-
-  // 8. remote_list_dir 跳过 node_modules
-  const listRes = await (tools.remoteListDir as any).execute(
-    { machine: 'mock-box', path: '.' },
-    mockApi,
-    ctx,
-  );
-  assert.equal(listRes.isError, undefined);
-  assert.ok(listRes.output[0].text.includes('greeting.txt'));
-  assert.ok(listRes.output[0].text.includes('sub/'));
-  assert.ok(!listRes.output[0].text.includes('node_modules'));
 });
 
 test('security auditing: remote_bash audited as shell / shell.dangerous with ssh:<machine> tag', () => {
