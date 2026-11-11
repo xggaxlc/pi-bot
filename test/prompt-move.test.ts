@@ -158,3 +158,15 @@ test('工单 spec / 回执：与搬迁前逐字相同（页脚是「汇报」，
   assert.equal(renderPrompt('events/task-empty'), '（执行方没有产出文本结果）');
   assert.equal(renderPrompt('events/task-footer'), '请据此向用户汇报或决定下一步。');
 });
+
+test('追加要求 / 派单成功 / 开分身成功：与搬迁前逐字相同', () => {
+  assert.equal(renderPrompt('events/append', { task: { id: 't1' }, text: '继续' }), '[任务 #t1 追加要求]：\n\n继续');
+  assert.equal(
+    renderPrompt('events/assign-result', { task: { id: 't1', title: '干活' }, target: { id: 'dev' } }),
+    '任务 #t1 已派给 dev（「干活」）。它在对方的工单会话里执行，完成或失败时会自动回到这个会话。',
+  );
+  assert.equal(
+    renderPrompt('events/spawn-result', { run: { id: 'sa1', title: '快照分身' } }),
+    '已启动分身 #sa1（「快照分身」）。它在后台跑，完成后会回到这个会话。现在收尾：对用户说一句「已转到后台，完成后会回来」，然后停止——不要接着做，也不要再调用工具。',
+  );
+});

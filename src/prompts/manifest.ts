@@ -57,4 +57,8 @@ export const PROMPT_NAMES: readonly string[] = [
   'events/task-header-failed',
   'events/task-header-timeout',
   'events/task-spec',
+  // 提交 8：work.ts 的追加要求 / 派单成功 / 开分身成功（§1.3 #28 / #30 / #29）
+  'events/append',
+  'events/assign-result',
+  'events/spawn-result',
 ];
