@@ -10,6 +10,7 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { streamSSE } from 'hono/streaming';
 import { DEFAULTS, PATHS } from './config.js';
 import { createHealthRouter, getHealthStatus, schedulesSection, staleWorkSection } from './health.js';
+import { startAlarmAuditLoop } from './runtime/alarm-audit.js';
 import type { HealthDbCheck, HealthProbes } from './health.js';
 import { findRepoRoot } from './cli/update.js';
 import { formatUptime } from './cli/status.js';
@@ -111,6 +112,13 @@ maintenance.start();
  */
 const staleWork = new StaleWorkMonitor({ collect: () => platform.staleRunningWork() });
 staleWork.start();
+
+/**
+ * 闹钟自检（S-d 收尾 / D175 的补完）：有启用的计划却没有一只活着的 `app.routine`，就会「永不触发」而不报错。
+ * 判据在 `SchedulerService.auditAlarms()`（与 G-31 的 `stale-work.ts` 同一分工：判据不在这里，这里只管隔一会儿问一次）；
+ * `/health.schedules` 只读它的内存快照。同样只 arm 一个 `unref()` 定时器，不挡监听。
+ */
+const alarmAudit = startAlarmAuditLoop({ collect: () => platform.scheduler.auditAlarms() });
 
 /**
  * `/health` 的数据源（G-6，D152）。每项都是 O(1) 内存读或一条计数查询；DB 探针最贵，由路由层缓存
@@ -390,6 +398,7 @@ const shutdown = async (signal: string) => {
   log.info(`received ${signal}, shutting down`);
   maintenance.stop();
   staleWork.stop();
+  alarmAudit.stop();
   await platform.stop();
   process.exit(0);
 };

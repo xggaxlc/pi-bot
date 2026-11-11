@@ -70,16 +70,6 @@ export const RESTART_CATCHUP_GRACE_MS = 15 * 60_000;
  * is refused, because the person asking is right there and can be told.
  */
 export const MAX_CONCURRENT_SCHEDULED_RUNS = 3;
-/**
- * 闹钟自检的周期（S-d 收尾 / D175 的补完）。
- *
- * 一只启用的计划本该有一只在睡的 `app.routine`；它要是没了（崩溃在「建任务」与「写缓存列」之间、harness 重开、
- * 人或旧版本 abort 掉），`enabled=1` + `next_run_at` 在未来 + 没有活着的闹钟，中间每一档都静默漏掉，只有下一次
- * 进程启动才认领回来。半分钟一轮：这种漂移不是秒级事件，一轮也只读一次 harness。
- */
-export const ALARM_AUDIT_INTERVAL_MS = 30_000;
-/** 第一轮晚一点：启动时 harness 刚 resume，别和认领抢。 */
-export const ALARM_AUDIT_FIRST_DELAY_MS = 3_000;
 
 export interface ScheduledRunInput {
   scheduleId: string;
@@ -313,8 +303,6 @@ export class SchedulerService {
   readonly routineTask: RoutineTask;
   /** 上一轮闹钟自检的结果（`/health` 只读它：请求路径上不 await harness、不开库）。 */
   private alarmAudit: AlarmAuditReport = { checkedAt: null, total: 0, items: [], unknown: 0 };
-  /** 自检定时器。`unref()`：只是后台巡检，不挡进程退出。 */
-  private alarmAuditTimer: NodeJS.Timeout | null = null;
   /**
    * `doEnsureRoutines()` 压成 `log.warn` 的单只计划失败（一只建不出来不能拖别的计划下水）。
    *
@@ -363,7 +351,6 @@ export class SchedulerService {
     if (this.running) return;
     this.running = true;
     void this.ensureRoutines().catch((error) => log.warn('ensuring routine tasks failed', error));
-    this.startAlarmAudit();
   }
 
   /**
@@ -383,8 +370,6 @@ export class SchedulerService {
    */
   stop(): void {
     this.running = false;
-    if (this.alarmAuditTimer) clearTimeout(this.alarmAuditTimer);
-    this.alarmAuditTimer = null;
   }
 
   /**
@@ -486,26 +471,14 @@ export class SchedulerService {
     return report;
   }
 
-  /** 上一轮自检的结果。`/health` 每轮只读这里：请求路径上不 await harness、不开库。 */
+  /**
+   * 上一轮自检的结果。`/health` 每轮只读这里：请求路径上不 await harness、不开库。
+   *
+   * 谁刷它：`src/runtime/alarm-audit.ts` 的巡检循环（`server.ts` 起的那个 `unref()` 定时器）、以及测试。
+   * 刷新**不放进 scheduler.ts 自己**：D175 之后这里一个进程定时器都没有（`test/routine-durable.test.ts` 的 E 用例）。
+   */
   alarmHealth(): AlarmAuditReport {
     return this.alarmAudit;
-  }
-
-  /** 只 arm 一个 `unref()` 定时器（与 `StaleWorkMonitor` 同一思路），不挡监听、不挡进程退出。 */
-  private startAlarmAudit(): void {
-    if (this.alarmAuditTimer) return;
-    const arm = (delayMs: number): void => {
-      this.alarmAuditTimer = setTimeout(() => {
-        this.alarmAuditTimer = null;
-        void this.auditAlarms()
-          .catch((error) => log.warn('auditing routine alarms failed', error))
-          .finally(() => {
-            if (this.running) arm(ALARM_AUDIT_INTERVAL_MS);
-          });
-      }, delayMs);
-      this.alarmAuditTimer.unref?.();
-    };
-    arm(ALARM_AUDIT_FIRST_DELAY_MS);
   }
 
   /**
