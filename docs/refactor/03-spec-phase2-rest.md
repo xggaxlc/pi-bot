@@ -114,6 +114,20 @@ checkpoint 形状（只列新增字段，其余沿用 C1-g）：
 
 ## 3. M-g MemoryService 纯搬移
 
+> **落地注记（本 PR，`mg-memory`）**：开单时 `origin/master` 已到 `232b842`（C1-i 三刀全合），`platform.ts` **2676** 行、本节引用的行号全部作废，方法按名字找。收口前 rebase 到 `1ab6f13`（S-e #238 在同一个文件又加了 40 行）。**`platform.ts` 2712 → 2574 行（净 −138，`git diff --stat` 是 +28 / −166），`memory/service.ts` 274 行**：其中搬来的方法正文 **180 行**（`saveUserProfile` 17 / `scheduleTaskMemoryDistill` 24 / `memoryView` 4 / `searchMemory` 62 / `searchMemoryDocs` 20 / `searchChunks` 9 / `sessionRead` 35 / `renderEntryWindow` 9），其余 94 行是 import（17）、`log`/`ctx`（3）、依赖接口与说明（30）、类壳与转发前的方法文档（44）。
+>
+> **与本文的差异只有三处，都是「写规格那天不知道」的**：
+>
+> 1. **`transcript` 这个形状已经不需要了**：`sessionRead` 在 M-b 之后就是**按 entry 范围读**（`conversation.entries({minEntryId})`），不再调 `transcript()`，所以注入里没有它；换成 `thread`（`ThreadService.thread` 的主键点查，判「这个会话是不是你的」用）。另外 `whoIs` / `listThreads` 之外还有三样必须注入：`memory`（`MemoryStore` 本身，`memoryView` 的 `read`——`store` 是 `DomainStore`，两者不是一个东西）、`toThreadEntry`（`renderEntryWindow` 与 UI 同一份口径）、`memoryDistillTask`（`app.memory.distill` 的定义在 `start()` 里才建，所以是取值函数）。合计 11 个依赖字段。
+> 2. **`renderEntryWindow` 跟着 `sessionRead` 搬**（它是 private，且只有 `sessionRead` 两个调用点）。`lastUserMessage` / `toThreadEntry` 留在 `Platform`：前者是会话侧读取，后者是 `live-view.ts` 的转发壳，三刀都没搬。
+> 3. **日志分类 `platform` → `memory`**（与 C1-i 三刀同一种做法；`thread-query.ts` 那种「保留 `platform`」的口径没沿用）。两条 `log.warn` 的句子一字未改，只换分类。
+>
+> 机械替换只有四类，逐条可核：`this.store.|memory.|memoryDb.|db.X` → `this.deps.X`（含跨行调用 `return this.memoryDb\n .searchChunks(...)`）、`this.harness.` → `this.deps.harness().`、`this.memoryDistillTask` → `this.deps.memoryDistillTask()`、`this.whoIs|listThreads|refreshMemory|toThreadEntry(` → `this.deps.*(`，`this.threads.thread(` → `this.deps.thread(`。八个方法体（含两个 private）对上机械替换后**逐字节相同**，句子没改：`【记忆文件】` / `【历史会话】` / `· [${scope}] file` / `· [journal ${day}]` / `· [会话 c… #e…]`、`这个会话不属于你，无法读取。`、`if (this.deps.memoryDb.state(distillStateKey(taskId))) return;`。
+>
+> 验收按本节那两段脚本跑，但**要多剔一层语句行**：规格给的 `grep` 会把两格缩进的 `if (` / `for (` / `const x = (` 一起抽出来（`platform.ts` 111 行 / 名字 107 个）。`Platform` 与 `MemoryStore` 按「类体两格缩进 + 非 `private` + 剔关键字」抽是 **107 → 107**、**17 → 17**，`MemoryService` 恰好 `saveUserProfile` / `scheduleTaskMemoryDistill` / `memoryView` / `searchMemory` / `sessionRead` 五个（`searchMemoryDocs` / `searchChunks` 仍 private）。这份对账做成了 `test/mg-memory-service.test.ts`（4 条：三份名单逐名 + 「`memory/service.ts` 不回指 `platform.ts` / 不 import 会话·协作·上传服务」），**没有业务断言**。
+>
+> 门禁（rebase 后最终树）：`typecheck` 干净；`check:web` 全部通过（首屏 JS 226.7 KiB / 260）；`npm test` **1394 例全绿**（基线 1390 + 本单 4 例）；`test:empty-home` **1394 例全绿**。回滚：revert 该 PR（无列、无 `settings.yaml` / `bot.yaml`、无任务版本）。不开新决策号。
+
 新文件 `src/memory/service.ts`。`MemoryStore`（`src/memory/store.ts`，`read` / `apply` / `snapshot` / `replaceAll` / `history` / `undo` / topic 读写 / `reindex`）一字不改，行为也不改：不加 journal、不改检索句子、不改 `bodyLength`。那些是 M-b 之后的项。
 
 从 `platform.ts` 搬方法体，原处留一行转发。签名不变。
