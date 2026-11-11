@@ -139,12 +139,14 @@ test('full bot instructions include capability section before communication guid
   // Verify standard categories exist for default full-permission bot
   assert.ok(instructions.includes('- 任务协作：'), 'includes task collaboration');
   assert.ok(instructions.includes('assign_task（派发正式工单，在对方的工单会话里执行并自动回执）'));
-  assert.ok(instructions.includes('message_task（向进行中的工单会话补话或改需求）'));
-  assert.ok(instructions.includes('cancel_task（中止工单及其工单会话）'));
+  // P-d（D174）：`message_task` / `cancel_task` 改成延迟载入，**名字不许再出现在能力清单里** ——
+  // 写着名字、当轮又不提供，模型只会去调一个它没有的工具（那是 `unoffered`，不是能力）。
+  assert.equal(instructions.includes('message_task（'), false, '延迟工具不进清单');
+  assert.equal(instructions.includes('cancel_task（'), false, '延迟工具不进清单');
 
   assert.ok(instructions.includes('- 私有分身：'), 'includes private subagents');
   assert.ok(instructions.includes('spawn_subagent（在当前会话名下开一个私有分身，跑完自动回投）'));
-  assert.ok(instructions.includes('cancel_subagent（中止一个自己的私有分身）'));
+  assert.equal(instructions.includes('cancel_subagent（'), false, '延迟工具不进清单');
   assert.equal(instructions.includes('continue_in_background'), false);
   assert.equal(instructions.includes('message_worker'), false);
   assert.equal(instructions.includes('cancel_worker'), false);

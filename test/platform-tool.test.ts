@@ -208,11 +208,15 @@ test('capability auto-reflection and rigid behavior guidelines in instructions',
 
   const instructions = String(change.instructions);
 
-  // 1. Structured capability reflection includes platform tool
-  assert.ok(instructions.includes('- 平台管理：platform（平台配置与管理（Bot、分组与模型））'));
+  // 1. P-d（D174）：`platform` 改成延迟载入，能力清单里**没有**它 —— 名字写着、当轮又不提供，
+  //    模型就会去调一个它没有的工具。发现路径改成 `rigid.md` 那句「先 tool_search」。
+  assert.equal(instructions.includes('platform（平台配置与管理'), false, '延迟工具不进清单');
+  assert.ok(instructions.includes('tool_search'), '延迟工具的唯一入口写着');
+  assert.equal(instructions.includes('遇到建 Bot 或分组调用 `platform`'), false, 'rigid 不再点名延迟工具');
 
-  // 2. Scheduled task is in its category
-  assert.ok(instructions.includes('- 定时任务：schedule_task（管理属于你自己的定时任务）'));
+  // 2. 同上：`schedule_task` 也延迟了，那个「- 定时任务：」分组整个不出现
+  assert.equal(instructions.includes('schedule_task（管理属于你自己的定时任务）'), false);
+  assert.equal(instructions.includes('- 定时任务：'), false, '一个工具都没剩就不该有空分组');
 
   // 3. Injected rigid behavior guidelines — and the data directory inside them is the **real** one (T-b):
   //    it used to be the literal `~/.pi-bot`, which is a lie as soon as `PI_BOT_DATA` points elsewhere.
@@ -221,5 +225,4 @@ test('capability auto-reflection and rigid behavior guidelines in instructions',
   assert.ok(!instructions.includes('~/.pi-bot'), '不再写死 ~/.pi-bot');
   assert.ok(instructions.includes('可以读平台源码来搞清楚行为'));
   assert.ok(instructions.includes('不要私自修改系统数据目录'));
-  assert.ok(instructions.includes('遇到建 Bot 或分组调用 platform'));
 });
