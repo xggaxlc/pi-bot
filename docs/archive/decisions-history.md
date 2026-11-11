@@ -3044,3 +3044,16 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：不改「只读前置 → 备份 → DROP」的顺序；不手写 DROP、不加表 / 迁移 / `phase` 语义；不动「源表有晚于 `migrated_at` 的行」的新行闸（D155 决定 4 / G-41：真实旧代码写入会顺手刷 `updated_at`，仍停在 `cleanup-gate`，用 `--allow-newer-source` 显式放行）；`--cleanup` 不进 0.4.0（只到步骤 6），不在 0.4.0 分支上真跑。
 - **验证**：`test/workitems-cli.test.ts` ⑰–⑳ 新增：⑰ 观察期点「继续」（`failed→running` + `resume_round+1`）后 `--cleanup` exit 0 且日志写明跳过 1 行；⑱ 旧定时任务写槽位列（`scheduled_at` / `skip_reason` / `woken_at`）后仍 exit 0；⑲ `work_items` 那侧的 `status` / `resume_round` 在切换后变过也 exit 0（旧 ⑰ 的期望已翻转）；⑳ 同一个 id 换了 `kind` 仍然 exit 6、不 DROP。⑯（真漏迁仍 exit 6）与 ⑦（新行闸 6 与 `--allow-newer-source`）未动。先红后绿：改实现前同一组用例 `fail 3`（`status-count` + `five-column`，exit 6），改后 21/21 绿。门禁 `npm run typecheck && npm test` 全绿（1264 → **1267**）。
 - **风险与回滚**：① 放宽只到「不丢行」——真漏迁（含跨 `kind` 的 id 碰撞）仍然 exit 6，反向保护由 ⑯ / ⑳ 钉住；② 切换后被改过的旧行，其改动**不会**进 `work_items`（DROP 的是旧表的现值），这是口径② 明说的代价，日志里的「跳过 N 行」就是给人看这件事；③ 若要把 `status` / 五列加回 cleanup 口径，步骤 7 会重新变成观察期 7 天后必红——别为了「更严」加回去。回滚 = `git revert` 本 PR：只改对账口径与日志，不动数据；已经 `phase='cleaned'` 的库不受影响。
+
+### D167. 0.6.0 窗口三裁定 + 清在途顺序
+
+- **日期**：2026-11-11
+- **背景**：D165 把 P-d、S-d 留成推荐不进，并把「终态写口已接管」仍绑在 G4、G4b-wire、H4。窗口纸第 1 步曾写成先停再查在途。`platform.stop()` 不写 `tasks.status`，停稳后仍可能是 `running` / `waiting`，迁移在途非空 exit 3，而且已经不能再等它结束。
+- **决定**：
+  1. **P-d 不进 0.6.0，0.7.0 单独做。** 验收是「拿掉之后模型仍能完成需要该工具的任务」，不是预算降到多少。未验证的 `tool_search` 出故障时，模型说没有这个工具，不是报错。窗口当天和迁移故障分不清。
+  2. **S-d 不进 0.6.0。** 这次回滚不恢复 `runtime.db`，不能把换引擎塞进这个 tag。以后换引擎是另一次停机决定，不被这次「迁移不再停机」吃掉。
+  3. **0.6.0 的 tag 默认等 G4b-wire 与 H4。** 止损：Phase 3 全部收口时若 H4 仍未落地，从当时的 master 打不含 wire 的 0.6.0，窗口照做，发版说明不宣称账本终态写口已接管。wire 与 H4 之后单独 0.7.0，不再停机（`phase=backfilled` 启动跳过步骤 1–6），那次可以用关于页。这次窗口仍不用关于页。
+  4. **清在途：服务还开着时清零，立刻停，停稳后再查。** 非空就起回旧版，结束那一件，从第一拍重来。`systemctl stop` / `platform.stop()` 不写 `tasks.status`。服务开着时用作业单 P5 的 tsx（`checkInFlightWork`），不用 `q`（`mode=ro&immutable=1` 不读 WAL）。没有 `--allow` 绕过，在途非空 exit 3。
+- **不做**：不在本决策里改运行时代码；不把 P-d 或 S-d 放进 0.6.0；不把 12.5 秒小于 30 秒探活写成可以点关于页；不把预算下降写成 P-d 的验收。
+- **验证**：见 `docs/release/rc-060.md` 与 `docs/refactor/11-plan-060.md`。本决策本身只改文档。
+- **风险与回滚**：若仍按「先停再查」，停稳后 exit 3 且无法再等。回滚本决策 = revert 文档 PR，不动任何数据库。
