@@ -22,6 +22,7 @@ import {
 import type { OutboundCode, OutboundDelivery, OutboundSourceBytes, RoundUsage } from '../outbound-files.js';
 import { UploadsGc, invalidateUploadsIndex, parseUploadUrl, uploadsUsage } from '../uploads-gc.js';
 import type { UploadsGcResult, UploadsUsage } from '../uploads-gc.js';
+import { pruneUploadsTrash } from '../domain/uploads-trash.js';
 import { AppThread } from './docs.js';
 import { conversationIdOf } from './ids.js';
 import type { createLiveView } from './live-view.js';
@@ -77,6 +78,19 @@ export interface UploadsServiceDeps {
   threads: ThreadService;
   live: ReturnType<typeof createLiveView>;
   entryOf: (conversation: Conversation, entryId: string) => Promise<EntryRecord | undefined>;
+}
+
+/** `applyRetention` 的一轮结果（P-e 后半，D180）。全部是计数，不含路径与文件名。 */
+export interface UploadsRetentionResult {
+  /** 两步都成功才是 `true`；失败的那一步已经写进 `failures`。 */
+  ok: boolean;
+  /** 这一轮从 `uploads/` 移进回收站的文件数。 */
+  trashed: number;
+  /** 这一轮从回收站里物理删掉的文件数（只有满 7 天的）。 */
+  purged: number;
+  /** 该物理删、但备份失败而留在回收站里的文件数（下一轮再试）。 */
+  deferred: number;
+  failures: string[];
 }
 
 /** `send_file` / 删附件 / 上传目录 GC（C1-i 第一刀从 `platform.ts` 原样搬出，函数体逐字未改）。 */
@@ -370,6 +384,55 @@ export class UploadsService {
   runUploadsGcNow(): UploadsGcResult {
     const gc = this.gc ?? new UploadsGc({ botIds: () => this.deps.store.listBots().map((bot) => bot.id) });
     return gc.runOnce();
+  }
+
+  /**
+   * 一轮 uploads 保留策略（P-e 后半，D180）：先扫（把过期 / 超配额的文件**移进**回收站），再物理删回收站里满 7 天的。
+   *
+   * 两步各自隔离、互不牵连：扫描失败不影响回收站里的清理，反过来也一样。与
+   * `Platform.applyWorkItemRetention` 同一份形状（`ok` + 计数 + `failures`），调用方照同一处接。
+   *
+   * `purge: false`：启动剪枝只搬不删——物理删要带一份当轮备份（规格 §4「备份失败就跳过物理删」），而启动时还没有
+   * 新备份，等每日那轮（`MaintenanceService.runOnce` 把这一步排在备份成功之后）再删。
+   */
+  async applyRetention(
+    options: { now?: number; purge?: boolean; backup?: () => Promise<void> | void } = {},
+  ): Promise<UploadsRetentionResult> {
+    const now = options.now ?? Date.now();
+    const result: UploadsRetentionResult = { ok: true, trashed: 0, purged: 0, deferred: 0, failures: [] };
+    try {
+      const sweep = this.runUploadsGcNow();
+      result.trashed = sweep.removed;
+      if (!sweep.ok) {
+        result.ok = false;
+        result.failures.push(`uploadsSweep: ${sweep.error ?? '扫描失败'}`);
+      }
+    } catch (error) {
+      // `runOnce()` 自己说不抛，但这里仍然兜一层：一条保留策略不该把启动 / 每日那一轮整体变红。
+      result.ok = false;
+      result.failures.push(`uploadsSweep: ${error instanceof Error ? error.message : String(error)}`);
+      log.warn('uploads 保留：扫描这一步失败了，回收站清理照跑', error);
+    }
+    if (options.purge !== false) {
+      try {
+        const pruned = await pruneUploadsTrash({ now, backup: options.backup });
+        result.purged = pruned.removed.length;
+        result.deferred = pruned.deferred;
+        // 备份失败不是抛错（文件还在，什么都没丢），但它**确实是要报出来的失败**：否则「备份一直失败、
+        // 一个都没删」会在日志里静静躺着（与 `pruneWorkItemTrash` 同一条口径）。
+        if (pruned.deferred > 0) {
+          result.ok = false;
+          result.failures.push(
+            `uploadsTrash: 备份失败，${pruned.deferred} 个过期文件这一轮没有物理删：${pruned.error ?? 'unknown'}`,
+          );
+        }
+      } catch (error) {
+        result.ok = false;
+        result.failures.push(`uploadsTrash: ${error instanceof Error ? error.message : String(error)}`);
+        log.warn('uploads 保留：回收站清理这一步失败了', error);
+      }
+    }
+    return result;
   }
 
   /** 停掉 `startUploadsGc` 起的那个钟（`Platform.stop()` 里叫；没起过就是空操作）。 */

@@ -15,7 +15,7 @@
 3. 禁止 `git push --force`、`reset --hard`、`clean -fd`。禁止连接 `~/.ssh/config` 里的主机；远程测试只做 mock + 隔离 known_hosts。
 4. **SSH 主机密钥不自动信任**（D139）：未知主机 409 `host_key_unknown` + 指纹，只有用户确认后才写入 `known_hosts`。yaml 里的 `hostKey` 不是信任来源。密钥变化永不自动接受。
 5. **出站文件只用 `send_file`**（D113）：`app.bot-file` 是只显示 write（无 `model` / `head`）。不要用 `storeAttachments` / `modelContent` 做出站。uploads URL 无鉴权，storedName 必须随机。
-6. **`uploads/` 只许三处动**（D115/D116）：入站上传与 `send_file` 写、按意图删一个附件（**0 引用才 unlink**）、`UploadsGc` 清理。删后 `invalidateUploadsIndex()`。不要当缓存。
+6. **`uploads/` 只许三处动**（D115/D116/D180）：入站上传与 `send_file` 写、按意图删一个附件（**0 引用才 unlink**）、`UploadsGc` 清理。**保留策略 / 配额从来不是 `unlink` 原始路径**：一律先 `rename` 进 `<data>/trash/uploads/<日期>/<botId>/`，满 7 天才物理删，期间能列能移回（D180）。删后 `invalidateUploadsIndex()`。不要当缓存。
 7. **历史 entry 不可改写**。删除附件靠追加 `app.bot-file-removed`，读取时过滤；不要改 `data.attachments`。sqlite 只经 `openDb()` 打开（`runtime.db` 例外）；备份用 `VACUUM INTO`，禁止 `copyFileSync`。
 8. **`bot.yaml` 的 `workspace` 是目录 id，不是路径**（D142）。`migrate:workspace-refs` 默认 dry-run，`--apply` 前备份，启动时不跑。
 9. **不留兼容层**（D24）：旧字段直接删，旧数据一次性迁移且**先备份**，不写 fallback。不主动删用户数据。废弃设置（如 `bot.primary`）静默忽略：不迁移、不删除、不写回、不告警，保存其他设置也不得抹掉。
@@ -88,6 +88,7 @@ npm run prompt:snapshot
 | 消息没有 `data.at` | `ts = 0`；排序用 `seq`，禁止 `Date.now()` 回填 |
 | 改技能索引 | 必须同步改 `rootSignature`，否则缓存不失效 |
 | 删终态工单 / 分身（保留策略） | 终态是**白名单**（`completed` / `failed` / `cancelled` / `timeout`），`routine_run` 不进这个窗口；`pending` / `running` / `waiting` / `sleeping` / `completing` 都算活着，`inspect()` 读不到就**这一轮一条都不搬**；先搬 `work_items_trash`（整行 JSON）满 7 天才物理删，删前 `VACUUM INTO` 到 `backups/retention/`，备份失败不删。判据只在 `src/runtime/retention-trash.ts`，`runtime.db` 的 entry 与 uploads 都不许在这里删。见 D176 + `pitfalls.md` |
+| 删 uploads 文件（保留期 / 配额 / 调小天数） | **不许 `unlink` 原始路径**：`UploadsGc` 只 `rename` 进 `<data>/trash/uploads/<日期>/<botId>/<name>`，满 7 天由 `pruneUploadsTrash` 物理删（启动剪枝只搬不删；每日那一轮排在备份成功之后，备份失败就不删）。`GET /api/trash/uploads` 能列、`POST /api/trash/uploads/restore` 能移回（同名 409 不覆盖）。把 `uploads.retentionDays` 调小且没 `confirm=1` → **409**（带将多移出的文件数），自动扫永远不走这条。设置项键名与默认值（30 天 / 2048 MB）不变。见 D180 + `pitfalls.md` |
 | 技能段每次请求扫盘 / 新技能没 reset 就看不见（K-f） | 索引按会话冻结，`skills` 段**不许再扫盘**；非 hidden >30 只列名字，阈值写死在 `src/domain/skills-index.ts`；目录读失败沿用上一份、不写空段。见 D171 + `pitfalls.md` |
 | 给技能目录加写入口（`skill_save`） | 校验全过才落盘、helper 先写 `SKILL.md` 最后（半截技能对发现不可见）、失败只删本次新建的、覆盖不删没点名的旧文件；只写 `bots/<id>/skills/<name>`，共享根与 `hidden` 不碰，审计只写 `skill_events`。读的 `file` 与写的 `files` 共用 `isSkillRelativePath`，别再写一套。回滚 = revert，**不删技能目录**。见 D159 + `pitfalls.md` |
 | 撞轮次上限却报成「运行未产出结果」 | 别数 `pi.generation` 条数。读 `settled.reason === 'turn_limit'` → `tasks.failure_reason`，文案与「继续」见 D146 + `docs/architecture/pitfalls.md` |

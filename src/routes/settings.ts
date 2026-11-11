@@ -5,9 +5,29 @@ import type { Hono } from 'hono';
 import { effectiveCompaction, loadCompactionSettings, parseCompactionOverride } from '../domain/compaction.js';
 import type { CompactionPolicy } from '../domain/compaction.js';
 import { effectiveRules, loadSecurityPolicy, SECURITY_PRESETS } from '../domain/security.js';
-import { readModelCompaction, resolveSettings, SETTINGS } from '../domain/settings.js';
+import { readModelCompaction, resolveSettings, SETTINGS, getSpec } from '../domain/settings.js';
+import { UPLOADS_TRASH_RETENTION_DAYS, trashedUploadsUsage } from '../domain/uploads-trash.js';
 import type { Platform } from '../runtime/platform.js';
+import { listAllUploads } from '../uploads-gc.js';
 import { parseJsonBody } from './http.js';
+
+/** `uploads.retentionDays` 调小时，请求可以带的确认标记（query 或 body）。 */
+const RETENTION_CONFIRM_CODE = 'uploads.retention.confirm';
+
+/**
+ * 在 `uploads.retentionDays` 从 `current` 调到 `next` 的那一刻，会**多**移出多少个文件。
+ *
+ * 「多」是相对旧值算的：已经超过旧值的文件本来就要被移走，把它们算进去就是吓人。不读缓存、不读索引，直接
+ * 一次目录扫描（与下一轮扫描同一份数据源，不另存一份可能过时的计数）。
+ */
+function countAdditionallyTrashed(platform: Platform, current: number, next: number, now: number): number {
+  const dayMs = 24 * 60 * 60 * 1000;
+  const files = listAllUploads(platform.store.listBots().map((bot) => bot.id));
+  return files.filter((file) => {
+    const age = now - file.mtimeMs;
+    return age > next * dayMs && !(age > current * dayMs);
+  }).length;
+}
 
 export function registerSettings(app: Hono, platform: Platform): void {
   /**
@@ -54,11 +74,16 @@ export function registerSettings(app: Hono, platform: Platform): void {
   app.get('/api/uploads/usage', (c) => {
     const values = resolveSettings().values;
     const usage = platform.uploadsUsage();
+    const trash = trashedUploadsUsage();
     return c.json({
       ...usage,
       quotaMb: Number(values['uploads.quotaMb']) || 2048,
       retentionDays: Number(values['uploads.retentionDays']) || 30,
       quotaBytes: (Number(values['uploads.quotaMb']) || 2048) * 1024 * 1024,
+      /** 回收站（D180）：设置页只显示条数，不给文件名与路径。 */
+      trashFiles: trash.files,
+      trashBytes: trash.bytes,
+      trashRetentionDays: UPLOADS_TRASH_RETENTION_DAYS,
     });
   });
 
@@ -66,6 +91,8 @@ export function registerSettings(app: Hono, platform: Platform): void {
     const body = (await parseJsonBody(c, {})) as {
       values?: Record<string, unknown>;
       compaction?: Partial<CompactionPolicy>;
+      /** 与 query `confirm=1` 等价（老前端 / 脚本方便：不用改 URL）。 */
+      confirm?: boolean | number;
     };
     try {
       // Old front end: it only ever sends `compaction`, so the original path stays byte-for-byte. The two
@@ -79,6 +106,45 @@ export function registerSettings(app: Hono, platform: Platform): void {
       if (body.values !== undefined) {
         if (typeof body.values !== 'object' || body.values === null || Array.isArray(body.values)) {
           return c.json({ error: 'values 必须是对象' }, 400);
+        }
+        // P-e 后半（D180）：把附件保留天数**调小**要先确认。
+        //
+        // 只拦这一种：调大 / 调平 / 带 confirm / 不碰这个键，全部直通。自动扫描永远不走这条路由，所以
+        // 「无界面时永不执行」的弹窗在夜间不会出现（规格 §4）。
+        const requested = body.values['uploads.retentionDays'];
+        if (requested !== undefined && requested !== null) {
+          const spec = getSpec('uploads.retentionDays');
+          const next = Number(requested);
+          const current = Number(resolveSettings().values['uploads.retentionDays']);
+          const confirmed = c.req.query('confirm') === '1' || body.confirm === true || body.confirm === 1;
+          // 只拦**合法**的新值：越界的（0 / 366 / 非整数）交给 `saveGlobalSettings` 去报 400，不要在这里
+          // 把一次参数错误包装成一句「要不要确认」（那样用户点确认之后还是 400）。
+          const inRange =
+            spec !== undefined &&
+            Number.isFinite(next) &&
+            Number.isInteger(next) &&
+            next >= (spec.min ?? Number.NEGATIVE_INFINITY) &&
+            next <= (spec.max ?? Number.POSITIVE_INFINITY);
+          if (inRange && Number.isFinite(current) && next < current && !confirmed) {
+            const additionalFiles = countAdditionallyTrashed(platform, current, next, Date.now());
+            // **一个文件都不会多移出时不要确认**：那个 409 的正文会是「会多移出 0 个文件」，纯噪音，而且没人
+            // 能从一句「确认」里知道它确认了什么。没有东西要丢时的调小直接保存。
+            if (additionalFiles > 0) {
+              return c.json(
+                {
+                  error:
+                    `附件保留天数从 ${current} 天改到 ${next} 天，会多移出 ${additionalFiles} 个文件到回收站` +
+                    `（${UPLOADS_TRASH_RETENTION_DAYS} 天后物理删除）。确认请带 confirm=1 再保存。`,
+                  code: RETENTION_CONFIRM_CODE,
+                  current,
+                  next,
+                  additionalFiles,
+                  trashRetentionDays: UPLOADS_TRASH_RETENTION_DAYS,
+                },
+                409,
+              );
+            }
+          }
         }
         platform.saveGlobalSettings(body.values);
       }

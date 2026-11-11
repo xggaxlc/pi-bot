@@ -3259,3 +3259,23 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：不动 R-d 的 env 路由（`src/runtime/conversation-env.ts` 仍 import `resolveRemoteEnvironment`）、不动执行环境实现、不动前端；不改 `prompts/kernel/remote-environments.md`（它只写 `remote_*` 通配，`remote_bash` / `env_list` 还在，门禁不红）。
 - **验证**：`test/remote-tools.test.ts`（注册 + 正控 + `remote_bash` 不依赖真 SSH）、`test/external-content.test.ts`（远程来源只剩 `remote_bash`）、`test/prompt-resident-tools.test.ts` 与 `test/tool-search-deferred.test.ts`（延迟名单 12 → 8）。四条门禁数字见 PR #231。
 - **回滚**：revert。无表、无迁移、无数据变更；`bot.yaml` 与会话文档一个字段没动，旧代码不读新东西。
+
+### D180. uploads 先进回收站再删；把保留天数调小要先确认（P-e 后半）
+
+- **日期**：2026-11-11
+- **状态**：已实现，待评审（分支 `pe-uploads`；规格 `docs/refactor/10-spec-phase3.md` §4 表格最后一行 + 后面三段）
+- **背景**：`UploadsGc`（`src/uploads-gc.ts`）原来对过期 / 超配额的文件直接 `fs.unlinkSync`——用户调小一次保留天数，一批附件就永久没了，没有任何东西能证明它曾经存在。P-e 前半（D176）已经把「先入 `work_items_trash`、满 7 天才物理删」这条口径落到了终态工单 / 分身；这一半把它补到 uploads。
+- **决定**：
+  1. **只搬不拷**（`src/domain/uploads-trash.ts`）：`UploadsGc` 判定要清的文件一律 `rename` 进 `<data>/trash/uploads/<日期（fsStamp）>/<botId>/<storedName>`，原路径不再存在。与 Bot 目录回收站（`domain/trash.ts`）同一条口径——**没有** copy-then-delete 的兜底：复制崩在中间会留下两份都不完整的文件。`rename` 失败（跨设备 / 权限）只记 `failed`，文件留在 `uploads/`（安全的那一边）。
+  2. **目录名就是元数据**：`<日期>` 给保留期、`<botId>/<storedName>` 给恢复目标；不写索引文件（索引会与磁盘不一致）。时间从目录名解析，不看 mtime（`cp -a` / tar 往返会改写 mtime）。
+  3. **物理删只删进回收站超过 7 天的**（`pruneUploadsTrash`）。契约与 `pruneWorkItemTrash` 逐字一致：`backup` 注入点抛错 = 这一轮一条都不删（`deferred` + `error`，调用方把 `ok` 置 false）。日常只进回收站，**不每天备份**。
+  4. **触发沿用现有，不另起定时器**：启动剪枝（`applyRetention`）**只搬不删**（`purge: false`）；`MaintenanceService.runOnce` 里那一步**排在当轮备份成功之后**（`runOnce` 备份失败会直接走 catch），所以「备份失败就跳过物理删」是结构上成立的，不另写一个判据。`UploadsGc` 自己那个 24 小时钟不变，只搬。
+  5. **天数和配额的老设置一个字段不动**：键名仍是 `uploads.retentionDays` / `uploads.quotaMb`，默认仍是 30 天 / 2048 MB，无 yaml 迁移。
+  6. **409 只在「调小 + 没 confirm」时出现**：`PUT /api/settings` 发现 `uploads.retentionDays` 的**合法**新值比旧值小、请求没带 `confirm=1`（query 或 body `confirm: true`），返回 409 + `code: 'uploads.retention.confirm'` + `current` / `next` / `additionalFiles`（「将多移出多少个文件」：`age > next` 且不 `age > current`）。调大、调平、带 confirm、自动扫一律不弹；越界值（0 / 366 / 非整数）照旧 400，不被包装成一次确认。**一个文件都不会多移出时也不弹**（正文只会是「会多移出 0 个文件」，纯噪音）——这条也是既有 `test/uploads-settings.test.ts` 能在不改断言的前提下继续过的口径。
+  7. **自动扫永远不走确认**：`UploadsGc` / `applyUploadsRetention` 从不经过 `PUT /api/settings`；「每晚弹窗 = 无界面时永不执行」这条风险在结构上不存在。
+  8. **设置页不新开**：数据组「附件存储」卡片里多一行只读「回收站 N 个文件 · 保留 7 天」，数字来自 `GET /api/uploads/usage` 的 `trashFiles`（与 `listTrashedUploads()` 同一句数据源）。调小天数被 409 时，页脚就地出一句金色提示 + 「确认并保存」，点了才带 `?confirm=1` 重发——不弹新窗口、不动版式。
+  9. **恢复能力**（物理删之前）：`GET /api/trash/uploads` 列出 `bucket` / `botId` / `storedName` / `bytes` / `trashedAt` / `taken`（**不含绝对路径**），`POST /api/trash/uploads/restore` 移回 `bots/<botId>/uploads/`；目标同名 → 409 不覆盖（同名意味着另一份不同的文件），恢复后 `invalidateUploadsIndex(botId)`。两条路由注册在 Bot 回收站的 `/api/trash/:dirname/restore` **之前**（否则 `:dirname` 会把 `uploads` 吃掉）。
+- **不做**：不改 `delete_attachment`（按意图删一个附件，0 引用才 unlink，D115）——那是用户的显式动作，不是保留策略；不动 `send_file` / 入站上传路径；不动天数 / 配额的类型与范围；不做回收站的整库备份（没有 DB 参与）；不把 `UploadsGc` 挪进 `MaintenanceService`（它的钟一直在跑，挪动等于换触发方式）。
+- **验证**：`test/retention.test.ts` 新增 P-e 7~11 五条（① 先移后删：原路径消失的同时 trash 里有一份，第 6 天不删第 8 天才删；② 调小不带 confirm → 409 带 `additionalFiles=1`、设置没保存，`confirm=1` 才存，调大 / 调平 / 零损失不弹，自动扫不需要确认；③ `trashFiles` 与回收站实际文件数一致（正控：不是 0 对 0）；④ 能列、能移回、重复移回 404、备份失败一个都不物理删；⑤ 每日那一轮备份失败时 `uploadsRetention` 调用次数为 0、成功时为 1）。既有 11 条 P-e 前半用例与 `uploads-gc.test.ts` / `uploads-delete.test.ts` / `uploads-settings.test.ts` / `pending-attachments.test.ts` / `document-attachments.test.ts` 的断言一字未改。**正控**：把 `UploadsGc` 的 move 临时改回 `unlink`，「文件先出现在回收站」那条当场挂。体积：`check:web` 首屏 JS 合计 226.7 KiB 不变（预算 260），`SettingsModal` 懒加载 chunk 37.9 → 38.1 KiB gzip（预算 42），`web/budget.json` 与 `prompts/budget.json` 一个数没动。
+- **回滚**：revert。回收站目录留在 `<data>/trash/uploads/`（旧代码不读它，也不删它），要清就手动 `rm -rf`；设置项键名没变，`settings.yaml` 无需迁移。
+- **风险**：最容易「删了还在用的上传文件」的一处是 **`planUploadsCleanup` 的配额那一半**——它按**全平台合计**的超配额从最旧开始清，不看「这个文件是否还被某条历史消息引用、是否在某个排队中的 inbox 里」。保留期那一半至少有「文件属于哪个 Bot 是确定的」这层缓冲，配额那一半没有：一个 Bot 刚被 `send_file` 出来的大文件，可能因为另一个 Bot 的一次大批上传而在同一轮里被配额判死（好在现在它只是进回收站，7 天内 `POST /api/trash/uploads/restore` 还能捞回来——这正是本项要解决的事，也是它比 P-e 前半更值得做的地方）。

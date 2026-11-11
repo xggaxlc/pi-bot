@@ -8,7 +8,16 @@ import {
   listTrash,
   restoreFromTrash,
 } from '../domain/trash.js';
+import {
+  UPLOADS_TRASH_RETENTION_DAYS,
+  UploadsTrashEntryNotFoundError,
+  UploadsTrashRestoreConflictError,
+  listTrashedUploads,
+  restoreTrashedUpload,
+} from '../domain/uploads-trash.js';
 import type { Platform } from '../runtime/platform.js';
+import { invalidateUploadsIndex, isStoredUploadPresent } from '../uploads-gc.js';
+import { parseJsonBody } from './http.js';
 
 export function registerTrash(app: Hono, platform: Platform): void {
   /**
@@ -25,6 +34,51 @@ export function registerTrash(app: Hono, platform: Platform): void {
       idTaken: platform.store.getBot(entry.botId) !== undefined,
     }));
     return c.json({ entries, retentionDays: TRASH_RETENTION_DAYS });
+  });
+
+  /**
+   * 上传文件的回收站（P-e 后半，D180）：列出 `trash/uploads/` 里的文件，能一个个移回。
+   *
+   * 与 Bot 回收站保持同一形：只给 id / 名字 / 大小 / 时间，**不给绝对路径**。`bucket` 是「进回收站的时间」
+   * 目录名，恢复时原样传回来（前端不拼路径）。
+   */
+  app.get('/api/trash/uploads', (c) => {
+    const entries = listTrashedUploads().map((entry) => ({
+      bucket: entry.bucket,
+      botId: entry.botId,
+      storedName: entry.storedName,
+      bytes: entry.bytes,
+      trashedAt: entry.trashedAt,
+      /** 目标已经有一份同名文件：真则不能恢复，前端据此禁用按钮而不是等 409。 */
+      taken: isStoredUploadPresent(entry.botId, entry.storedName),
+    }));
+    return c.json({ entries, retentionDays: UPLOADS_TRASH_RETENTION_DAYS });
+  });
+
+  /**
+   * 把一个上传文件从回收站移回 `bots/<botId>/uploads/`（物理删之前都能这么做）。
+   * 目标已有同名文件 → 409（绝不覆盖）；参数不合法或文件已不在 → 404；搬失败 → 500 且两边都不动。
+   */
+  app.post('/api/trash/uploads/restore', async (c) => {
+    const body = (await parseJsonBody(c, {})) as { bucket?: unknown; botId?: unknown; storedName?: unknown };
+    const bucket = typeof body.bucket === 'string' ? body.bucket : '';
+    const botId = typeof body.botId === 'string' ? body.botId : '';
+    const storedName = typeof body.storedName === 'string' ? body.storedName : '';
+    if (!bucket || !botId || !storedName) {
+      return c.json({ error: 'bucket / botId / storedName 都必须给' }, 400);
+    }
+    if (!platform.store.getBot(botId)) return c.json({ error: `Bot 不存在：${botId}` }, 404);
+    try {
+      const restored = restoreTrashedUpload({ bucket, botId, storedName });
+      // 附件是否还在的那个索引缓存要立刻失效，否则历史消息里的附件要等 30 秒才重新出现。
+      invalidateUploadsIndex(botId);
+      return c.json({ ok: true, botId: restored.botId, storedName: restored.storedName });
+    } catch (error) {
+      if (error instanceof UploadsTrashEntryNotFoundError) return c.json({ error: error.message }, 404);
+      if (error instanceof UploadsTrashRestoreConflictError) return c.json({ error: error.message }, 409);
+      const message = error instanceof Error ? error.message : String(error);
+      return c.json({ error: `恢复失败，回收站里的文件没有改动：${message}` }, 500);
+    }
   });
 
   /**
@@ -45,4 +99,5 @@ export function registerTrash(app: Hono, platform: Platform): void {
       return c.json({ error: `恢复失败，回收站里的目录没有改动：${message}` }, 500);
     }
   });
+
 }
