@@ -78,6 +78,10 @@ export function workItemTrashExists(db: DatabaseSync): boolean {
  *
  * 列照规格 §4：「原主键、整行 JSON、`trashed_at`」。不建 `bot_id` / `kind` 的影子列——整行 JSON 里有，
  * 需要按 Bot 数的时候用 `json_extract(row_json, '$.executor_bot_id')`；多存一份就有「两份不一致」的可能。
+ *
+ * **不建索引**（有意）：这张表天生有界——只有「每 Bot 终态超过 500 的溢出部分」+ 只活 7 天，行数远小于
+ * `work_items`；`WHERE trashed_at <= ?` 扫几千行是微秒级。另一个原因：`test/workitems-write.test.ts` 钉的是
+ * `idx_work_items_%` 这个命名空间里的十个索引（`work_items` 自己的），给它加一个同前缀的索引会让那条断言变成 11。
  */
 export function createWorkItemTrashSchema(db: DatabaseSync): void {
   db.exec(`
@@ -86,7 +90,6 @@ export function createWorkItemTrashSchema(db: DatabaseSync): void {
       row_json TEXT NOT NULL CHECK (json_valid(row_json)),
       trashed_at INTEGER NOT NULL
     );
-    CREATE INDEX IF NOT EXISTS idx_work_items_trash_trashed_at ON ${WORK_ITEM_TRASH_TABLE}(trashed_at);
   `);
 }
 

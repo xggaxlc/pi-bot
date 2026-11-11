@@ -3202,7 +3202,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **状态**：已落地
 - **背景**：`11-plan-060.md` §2.2 把 P-e 排在 0.7.0（`10-spec-phase3.md` §4 是规格）。C1-f2 切读之后看板只有一张 `work_items`（`kind` 三种），规格里写的 `tasks_trash` / `subagent_runs_trash` 已经没有对应的表；`applyRetention()` 原来只剪 chunks / audit / 已答审批 / 每计划定时运行，工单与分身**只增不删**。物理删除不可逆，`runtime.db` 的 entry 又没有 GC 合同（删 entry 会拆压缩锚点），所以能动的只有「看板已经终态、而且没人还会读它」的那部分。
 - **决定**：
-  1. **一张回收站表 `work_items_trash`**，落在同一个 `bot.db`：`id`（原主键）、`row_json`（整行）、`trashed_at`，加 `trashed_at` 索引。不建 `bot_id` / `kind` 影子列——整行 JSON 里有，多存一份就有两份不一致；要按 Bot 数就用 `json_extract(row_json, '$.executor_bot_id')`。恢复（插回原表 + 删 trash 行 + 主键冲突拒绝）与设置页只读计数留给后半，本单只保证整行真的在里面。
+  1. **一张回收站表 `work_items_trash`**，落在同一个 `bot.db`：`id`（原主键）、`row_json`（整行）、`trashed_at`。**不加索引**：这张表天生有界（只有「每 Bot 终态超过 500 的溢出部分」，只活 7 天），扫几千行是微秒级；而且 `test/workitems-write.test.ts` 钉的是 `idx_work_items_%` 这个 `work_items` 自己的命名空间（10 个），同前缀的新索引会把那条断言变成 11——不为一张小表去改别人的断言。不建 `bot_id` / `kind` 影子列——整行 JSON 里有，多存一份就有两份不一致；要按 Bot 数就用 `json_extract(row_json, '$.executor_bot_id')`。恢复（插回原表 + 删 trash 行 + 主键冲突拒绝）与设置页只读计数留给后半，本单只保证整行真的在里面。
   2. **终态是白名单**（`completed` / `failed` / `cancelled` / `timeout`），不是「status 不等于 queued/running」。以后 harness 加一个非终态状态时，白名单让它原地不动；黑名单会把它当终态搬走，用户看到的是工单凭空消失。`routine_run` 也不在这个窗口里（定时运行仍是每计划 50 条，两套窗口混在一起会互相挤额度）。
   3. **harness 说还活着就不搬**：`pending` / `running` / `waiting` / `sleeping` / `completing` 都算活（规格只写了三个，另外两个也是 worker 还在或马上要跑）。`inspect()` 读不到 = 这一轮**一条都不搬**，绝不把「读不到」折成「没有在跑」。查不到这个 id、`terminal`、`blocked` 三种不算活（`blocked` 是「没有定义能接手」，`stale-work.ts` 同一条判据）。
   4. **先入 trash 再删原行，每行一个事务**（`BEGIN IMMEDIATE` + `INSERT OR REPLACE` + `DELETE`）。整批一个事务的话，一行被并发改坏会让另外 99 行永远搬不动；反过来先删后插，崩在中间就是永久丢一行。
