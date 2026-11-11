@@ -43,4 +43,11 @@ export const PROMPT_NAMES: readonly string[] = [
   'tools/list_bots',
   // 提交 5：platform.ts 的用户正文前缀（§1.3 #23），无变量
   'events/user-prefix',
+  // 提交 6：subagent.ts 的分身 spec 与回执（§1.3 #24 / #26）
+  'events/subagent-empty',
+  'events/subagent-footer',
+  'events/subagent-header-completed',
+  'events/subagent-header-failed',
+  'events/subagent-header-timeout',
+  'events/subagent-spec',
 ];

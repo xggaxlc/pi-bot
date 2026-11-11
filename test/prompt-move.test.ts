@@ -119,3 +119,27 @@ test('用户正文前缀逐字不变：剥前缀的正则仍认同一串', () =>
   // `platform.ts` 的 `startsWith` 与 `live-view.ts` 的正则都对着这一串；前缀搬进 md 但字一个字没改。
   assert.equal(cleanUserMessageText(`${prefix}\n你好`), '你好');
 });
+
+// -----------------------------------------------------------------------------
+// §1.3 事件文本：等式对账（期望值 = 搬迁前 TS 表达式的值，本 PR 内不许改）
+// -----------------------------------------------------------------------------
+
+test('分身 spec / 回执：与搬迁前逐字相同', () => {
+  const run = { id: 'sa-fix', title: '快照分身' };
+  assert.equal(
+    renderPrompt('events/subagent-spec', { run: { ...run, spec: '把 AGENTS.md 读一遍' } }),
+    '[私有分身 #sa-fix] 快照分身\n\n把 AGENTS.md 读一遍\n\n做完把结论写在最后一条回复里。不要再开分身，也不要把任务派给自己。',
+  );
+  assert.equal(renderPrompt('events/subagent-header-completed', { run }), '[分身 #sa-fix 完成] 快照分身');
+  assert.equal(renderPrompt('events/subagent-header-timeout', { run }), '[分身 #sa-fix 超时] 快照分身');
+  assert.equal(renderPrompt('events/subagent-header-failed', { run }), '[分身 #sa-fix 未完成] 快照分身');
+  assert.equal(renderPrompt('events/subagent-empty'), '（分身没有产出文本结果）');
+  assert.equal(renderPrompt('events/subagent-footer'), '请据此向用户汇总，或决定下一步。');
+});
+
+test('分身 spec 里的 {{ }} 不被二次扫描', () => {
+  const text = renderPrompt('events/subagent-spec', {
+    run: { id: 'sa-1', title: 't', spec: '照 {{run.title}} 这个写法当字面量' },
+  });
+  assert.ok(text.includes('照 {{run.title}} 这个写法当字面量'));
+});
