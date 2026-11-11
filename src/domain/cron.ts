@@ -619,7 +619,15 @@ function formatZonedDateTime(epochMs: number, timeZone: string): string {
  */
 export function describeSchedule(spec: ScheduleSpec): string {
   if (spec.kind === 'watch') {
-    return `每 ${formatDurationChinese(spec.everyMs ?? 0)}检查一次（有内容才跑）`;
+    // `formatDurationChinese` 自己带「每」，直接拼会变成「每 每 10 分钟」；这里按 N 自己组一句。
+    const minutes = Math.round((spec.everyMs ?? 0) / 60_000);
+    const base =
+      minutes >= 1440 && minutes % 1440 === 0
+        ? `每 ${minutes / 1440} 天`
+        : minutes >= 60 && minutes % 60 === 0
+          ? `每 ${minutes / 60} 小时`
+          : `每 ${minutes} 分钟`;
+    return `${base}检查一次（有内容才跑）`;
   }
   if (spec.kind === 'every') {
     return formatDurationChinese(spec.everyMs ?? 0);
