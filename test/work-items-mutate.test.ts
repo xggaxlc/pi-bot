@@ -455,3 +455,229 @@ test('6. N9 claim 的条件：只有 failed + turn_limit 的 assignment 能被�
   assert.deepEqual(claimAssignmentContinue(db, 'loop', T0 + 2000), { claimed: true, round: 2 });
   assert.equal(row(db, 'loop').progress, '继续中（第 2 轮）');
 });
+
+test('7. N10 upsertRoutineRow：槽位冲突不插第二行，同 id 是 UPDATE，手动触发不受限', () => {
+  const db = freshDb();
+  db.prepare('INSERT INTO scheduled_tasks (id) VALUES (?)').run('sc1');
+
+  assert.equal(upsertRoutineRow(db, cast(run())), true);
+  assert.equal(count(db), 1);
+  const first = row(db, 'r1');
+  for (const [column, expected] of Object.entries({
+    kind: 'routine_run',
+    owner_bot_id: 'pi-bot-2',
+    executor_bot_id: 'pi-bot-2',
+    schedule_id: 'sc1',
+    session_conversation_id: '4001',
+    started_at: T0,
+    created_at: T0,
+    updated_at: T0,
+    meta: JSON.stringify({ trigger: 'scheduled' }),
+    // 标题来自 `scheduled_tasks` 的 LEFT JOIN，不落在运行行上（读的时候由调用方传进 readRoutineRun）。
+    title: '',
+  })) {
+    assert.equal(first[column], expected, `首插 ${column}`);
+  }
+
+  // 同一个槽位、另一行：false，且一行都没写、那一行也没被改。
+  assert.equal(
+    upsertRoutineRow(db, cast(run({ id: 'r2', status: 'skipped', skipReason: 'overlap', workerConversationId: null }))),
+    false,
+  );
+  assert.equal(count(db), 1);
+  assert.equal(row(db, 'r1').status, 'running');
+  assert.equal(row(db, 'r1').skip_reason, null);
+
+  // 同 id、同一个槽：UPDATE（运行中 → 完成）。
+  assert.equal(
+    upsertRoutineRow(
+      db,
+      cast(
+        run({
+          status: 'completed',
+          completedAt: T0 + 30_000,
+          turns: 4,
+          cost: 0.75,
+          result: '跑了',
+          notifiedAt: T0 + 40_000,
+        }),
+      ),
+    ),
+    true,
+  );
+  const done = row(db, 'r1');
+  assert.equal(count(db), 1);
+  for (const [column, expected] of Object.entries({
+    status: 'completed',
+    completed_at: T0 + 30_000,
+    turns: 4,
+    cost: 0.75,
+    result: '跑了',
+    error: '',
+    delivered_at: T0 + 40_000,
+    updated_at: T0 + 30_000,
+  })) {
+    assert.equal(done[column], expected, `UPDATE ${column}`);
+  }
+  for (const [column, expected] of Object.entries({
+    created_at: T0,
+    started_at: T0,
+    schedule_id: 'sc1',
+    meta: JSON.stringify({ trigger: 'scheduled' }),
+    owner_bot_id: 'pi-bot-2',
+    title: '',
+  })) {
+    assert.equal(done[column], expected, `不要覆盖 ${column}`);
+  }
+
+  // 把一行搬进另一个行占着的槽：一行都不写（false），槽位原样。
+  assert.equal(upsertRoutineRow(db, cast(run({ id: 'r3', scheduledAt: T0 + 1000 }))), true);
+  assert.equal(upsertRoutineRow(db, cast(run({ id: 'r1', scheduledAt: T0 + 1000, status: 'cancelled' }))), false);
+  assert.equal(row(db, 'r1').scheduled_at, T0);
+  assert.equal(row(db, 'r1').status, 'completed');
+
+  // 手动触发：scheduled_at 是 NULL，不进部分索引，每次都是新行。
+  assert.equal(upsertRoutineRow(db, cast(run({ id: 'm1', trigger: 'manual', scheduledAt: null }))), true);
+  assert.equal(upsertRoutineRow(db, cast(run({ id: 'm2', trigger: 'manual', scheduledAt: null }))), true);
+  assert.equal(row(db, 'm1').scheduled_at, null);
+  assert.equal(row(db, 'm1').meta, JSON.stringify({ trigger: 'manual' }));
+  // r1（被 UPDATE 过）+ r3 + m1 + m2；r2 从没插进去过。
+  assert.equal(count(db), 4);
+});
+
+test('8. §3.1 五列往返：skipped 行的 skip_reason / scheduled_at，woken_at，updated_at 派生', () => {
+  const db = freshDb();
+  db.prepare('INSERT INTO scheduled_tasks (id) VALUES (?)').run('sc1');
+
+  assert.equal(
+    upsertRoutineRow(
+      db,
+      cast(
+        run({
+          id: 'skip1',
+          status: 'skipped',
+          skipReason: 'overlap',
+          scheduledAt: T0 + 60_000,
+          startedAt: T0 + 61_000,
+          completedAt: T0 + 61_000,
+          workerConversationId: null,
+          runtimeTaskId: null,
+        }),
+      ),
+    ),
+    true,
+  );
+  const skipped = row(db, 'skip1');
+  assert.equal(skipped.status, 'skipped');
+  assert.equal(skipped.skip_reason, 'overlap');
+  assert.equal(skipped.scheduled_at, T0 + 60_000);
+  assert.equal(skipped.completed_at, T0 + 61_000);
+  assert.equal(skipped.started_at, T0 + 61_000);
+  assert.equal(skipped.updated_at, T0 + 61_000, '派生 = COALESCE(completed_at, started_at)');
+
+  // restart-miss 也进得去；没完成时 updated_at = started_at。
+  assert.equal(
+    upsertRoutineRow(
+      db,
+      cast(run({ id: 'skip2', status: 'skipped', skipReason: 'restart-miss', scheduledAt: T0 + 120_000, startedAt: T0 + 121_000 })),
+    ),
+    true,
+  );
+  assert.equal(row(db, 'skip2').skip_reason, 'restart-miss');
+  assert.equal(row(db, 'skip2').updated_at, T0 + 121_000);
+
+  // 叫醒时刻只在有值时才写；非 skipped 行的 skip_reason 是 NULL。
+  assert.equal(
+    upsertRoutineRow(db, cast(run({ id: 'wake1', status: 'completed', completedAt: T0 + 5, wokenAt: T0 + 9 }))),
+    true,
+  );
+  assert.equal(row(db, 'wake1').woken_at, T0 + 9);
+  assert.equal(row(db, 'wake1').skip_reason, null);
+  assert.equal(row(db, 'wake1').scheduled_at, T0);
+});
+
+test('9. N10 prune：两池各留 keep 行、互不挤占、running 不动、孤儿删掉', () => {
+  const db = freshDb();
+  for (const id of ['sc1', 'sc2']) db.prepare('INSERT INTO scheduled_tasks (id) VALUES (?)').run(id);
+
+  // sc1 的真实池：3 行，时间都「旧」。
+  for (const [index, id] of ['c1', 'c2', 'c3'].entries()) {
+    assert.equal(
+      upsertRoutineRow(
+        db,
+        cast(
+          run({
+            id,
+            status: 'completed',
+            scheduledAt: T0 + index + 1,
+            startedAt: T0 + 10 + index,
+            completedAt: T0 + 11 + index,
+          }),
+        ),
+      ),
+      true,
+    );
+  }
+  // sc1 的跳过池：3 行，都比真实行「新」——合并成一个窗口就会把 c2/c3 挤掉（G-46 的原报）。
+  for (const [index, id] of ['s1', 's2', 's3'].entries()) {
+    assert.equal(
+      upsertRoutineRow(
+        db,
+        cast(
+          run({
+            id,
+            status: 'skipped',
+            skipReason: 'overlap',
+            scheduledAt: T0 + 1000 + index,
+            startedAt: T0 + 2000 + index,
+            completedAt: T0 + 2000 + index,
+            workerConversationId: null,
+            runtimeTaskId: null,
+          }),
+        ),
+      ),
+      true,
+    );
+  }
+  // running 不进任何池（再新的也留着）。
+  assert.equal(
+    upsertRoutineRow(db, cast(run({ id: 'live', status: 'running', scheduledAt: T0 + 3000, startedAt: T0 + 3000 }))),
+    true,
+  );
+  // 另一个计划：keep 是「每个计划各 keep 行」，不是全局。
+  for (const [index, id] of ['o1', 'o2', 'o3'].entries()) {
+    assert.equal(
+      upsertRoutineRow(
+        db,
+        cast(
+          run({
+            id,
+            scheduleId: 'sc2',
+            status: 'completed',
+            scheduledAt: T0 + index + 1,
+            startedAt: T0 + 10 + index,
+            completedAt: T0 + 11 + index,
+          }),
+        ),
+      ),
+      true,
+    );
+  }
+  // 孤儿：计划行已经不在了（`running` 不进任何池，所以给个终态）。
+  assert.equal(
+    upsertRoutineRow(db, cast(run({ id: 'orphan', scheduleId: 'gone', status: 'completed', completedAt: T0 + 9 }))),
+    true,
+  );
+
+  // keep=2：两个池各留 2 行（合并成一个窗口只会留下 2 行）。
+  assert.equal(pruneRoutineRows(db, 2), 4);
+  const left = rows(db, 'SELECT id FROM work_items ORDER BY id').map((item) => String(item.id));
+  assert.deepEqual(left, ['c2', 'c3', 'live', 'o2', 'o3', 's2', 's3']);
+  assert.equal(row(db, 'c3').status, 'completed');
+  assert.equal(row(db, 's3').status, 'skipped');
+
+  // 同一个窗口再跑一次什么都不删；负数 = 不清理。
+  assert.equal(pruneRoutineRows(db, 2), 0);
+  assert.equal(pruneRoutineRows(db, -1), 0);
+  assert.equal(left.length, rows(db, 'SELECT id FROM work_items').length);
+});
