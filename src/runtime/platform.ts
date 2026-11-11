@@ -414,6 +414,7 @@ export class Platform {
       assignmentTask: () => this.assignmentTask,
       assignmentResumeTask: () => this.assignmentResumeTask,
       subagentTask: () => this.subagentTask,
+      workTask: () => this.workTask,
       whoIs: (conversationId) => this.whoIs(conversationId),
       ensureDmThread: (botId) => this.ensureDmThread(botId),
       refreshBeforeDispatch: (conversationId) => this.refreshBeforeDispatch(conversationId),
