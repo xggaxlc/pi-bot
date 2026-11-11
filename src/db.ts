@@ -356,6 +356,8 @@ export class BotDb {
         running_run_id TEXT,
         runtime_task_id TEXT,
         routine_task_id TEXT,
+        -- 正在跑的那一次检查（S-f / D182）。列新增之前写下的行全是 NULL = 从来不跑检查。
+        check_run_id TEXT,
         next_run_at INTEGER,
         last_run_at INTEGER,
         last_status TEXT,
@@ -542,7 +544,7 @@ export class BotDb {
         `SELECT
            (SELECT COUNT(*) FROM work_items WHERE kind = 'assignment' AND status IN ('queued','running')) AS tasks,
            (SELECT COUNT(*) FROM work_items WHERE kind = 'subagent' AND status IN ('queued','running')) AS subagents,
-           (SELECT COUNT(*) FROM scheduled_tasks WHERE running_run_id IS NOT NULL) AS schedules`,
+           (SELECT COUNT(*) FROM scheduled_tasks WHERE running_run_id IS NOT NULL OR check_run_id IS NOT NULL) AS schedules`,
       )
       .get() as { tasks?: number; subagents?: number; schedules?: number } | undefined;
     const tasks = Number(row?.tasks ?? 0);
@@ -645,6 +647,11 @@ export class BotDb {
     if (!taskColumns.has('context')) {
       this.db.exec("ALTER TABLE scheduled_tasks ADD COLUMN context TEXT NOT NULL DEFAULT 'fresh'");
       log.info("added scheduled_tasks.context (default 'fresh')");
+    }
+    // S-f / D182：`NULL` = 没有检查在飞，与列不存在时的行为一致（旧代码不读这一列，回滚时留着无害）。
+    if (!taskColumns.has('check_run_id')) {
+      this.db.exec('ALTER TABLE scheduled_tasks ADD COLUMN check_run_id TEXT');
+      log.info('added scheduled_tasks.check_run_id');
     }
 
     // 运行表没了（步骤 7 之后）：`scheduled_tasks.deliver` 上面已经补过，这一半无事可做。
@@ -1297,10 +1304,10 @@ export class BotDb {
       .prepare(
         `INSERT INTO scheduled_tasks (
            id, bot_id, title, prompt, schedule_kind, cron_expr, every_ms, at_ms, timezone,
-           enabled, delete_after_run, deliver, context, running_run_id, runtime_task_id, routine_task_id, next_run_at,
+           enabled, delete_after_run, deliver, context, running_run_id, runtime_task_id, routine_task_id, check_run_id, next_run_at,
            last_run_at, last_status, last_result, last_error, run_count, consecutive_failures,
            created_by, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            title = excluded.title,
            prompt = excluded.prompt,
@@ -1316,6 +1323,7 @@ export class BotDb {
            running_run_id = excluded.running_run_id,
            runtime_task_id = excluded.runtime_task_id,
            routine_task_id = excluded.routine_task_id,
+           check_run_id = excluded.check_run_id,
            next_run_at = excluded.next_run_at,
            last_run_at = excluded.last_run_at,
            last_status = excluded.last_status,
@@ -1342,6 +1350,7 @@ export class BotDb {
         task.runningRunId ?? null,
         task.runtimeTaskId ?? null,
         task.routineTaskId ?? null,
+        task.checkRunId ?? null,
         task.nextRunAt ?? null,
         task.lastRunAt ?? null,
         task.lastStatus ?? null,
@@ -1425,12 +1434,25 @@ export class BotDb {
     return row?.n ?? 0;
   }
 
-  /** How many scheduled runs are executing **right now, across every bot** — the `MAX_CONCURRENT_SCHEDULED_RUNS` gauge. */
+  /**
+   * How many scheduled runs are executing **right now, across every bot** — the `MAX_CONCURRENT_SCHEDULED_RUNS` gauge.
+   *
+   * 检查也算一个名额（S-f / D182）：`watch` 到点先跑检查，如果它不占位，四只 `watch` 就能同时把四个模型拉起来。
+   * 同一个计划同时跑主运行 + 检查时只算一个（按计划计，不按模型调用计）——与旧口径同一个粒度。
+   */
   countRunningScheduledTasks(): number {
     const row = this.db
-      .prepare('SELECT COUNT(*) AS n FROM scheduled_tasks WHERE running_run_id IS NOT NULL')
+      .prepare('SELECT COUNT(*) AS n FROM scheduled_tasks WHERE running_run_id IS NOT NULL OR check_run_id IS NOT NULL')
       .get() as { n: number } | undefined;
     return row?.n ?? 0;
+  }
+
+  /**
+   * 记下这只计划正在跑的那一次**检查**（S-f / D182）。与 `setRoutineTaskId` 同形：`null` = 放掉名额。
+   */
+  setCheckRunId(scheduleId: string, checkRunId: string | null): boolean {
+    const res = this.db.prepare('UPDATE scheduled_tasks SET check_run_id = ? WHERE id = ?').run(checkRunId, scheduleId);
+    return Number(res.changes ?? 0) > 0;
   }
 
   /**
@@ -1869,6 +1891,7 @@ function toScheduledTask(row: Record<string, unknown>): ScheduledTask {
     runtimeTaskId: row.runtime_task_id === null || row.runtime_task_id === undefined ? null : String(row.runtime_task_id),
     routineTaskId:
       row.routine_task_id === null || row.routine_task_id === undefined ? null : String(row.routine_task_id),
+    checkRunId: row.check_run_id === null || row.check_run_id === undefined ? null : String(row.check_run_id),
     nextRunAt: row.next_run_at === null || row.next_run_at === undefined ? null : Number(row.next_run_at),
     lastRunAt: row.last_run_at === null || row.last_run_at === undefined ? null : Number(row.last_run_at),
     lastStatus:

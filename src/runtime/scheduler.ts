@@ -7,6 +7,7 @@ import {
   type EntryRecord,
   type Harness,
   type SettledSubmissionRecord,
+  type SubmissionRecord,
   type Task,
   type TaskId,
 } from '@earendil-works/pi-durable';
@@ -29,10 +30,11 @@ import type { EventBus } from './events.js';
 import { conversationIdOf } from './ids.js';
 import { RoutineDelivery } from './routine-delivery.js';
 import type { ScheduledRunDelivery } from './routine-delivery.js';
+import { shouldDeliverRunResult } from './routine-delivery.js';
 import { settleRoutine, type RoutineSettleInput, type RoutineSettleResult } from './routine-settle.js';
 import { applyWorkStatus } from './work-status.js';
 import { UNKNOWN_REASON } from './turn-limit.js';
-import type { WorkTask, WorkTaskInput } from './work-task.js';
+import { renderRoutineExecutionPrompt, type WorkTask, type WorkTaskInput } from './work-task.js';
 
 // 投递半边在 S-h 第一刀搬去了 `routine-delivery.ts`（规格 §4 的第 1 步）。这三个名字是它的公开面，
 // **在这里再导出**：`platform.ts` 与既有测试都还从 `scheduler.js` 取，签名与取值不变。
@@ -70,6 +72,35 @@ export const RESTART_CATCHUP_GRACE_MS = 15 * 60_000;
  * is refused, because the person asking is right there and can be told.
  */
 export const MAX_CONCURRENT_SCHEDULED_RUNS = 3;
+
+/**
+ * `watch` 的检查切片（S-f / D182）：提交完就返回，下一拍再看结算没有。
+ *
+ * 不在这里 `await` 整个模型轮：与 `app.work` 的 `await` 相位同一条口径（`ROUTINE_AWAIT_SLICE_MS`）。
+ */
+export const WATCH_CHECK_SLICE_MS = 3_000;
+
+/**
+ * 检查会话的线程 key（S-f / D182）。
+ *
+ * **两个前缀约束，改一个就出事**：
+ * 1. 必须以 `sched:` 开头——`threads.ts` 按这个前缀选 `thread/routine` 提示词段，而“整段只写 `[SILENT]`”的静默约定就在那段里。
+ *    换成 `sched-check:<id>` 它就变成工单口吻，检查永远“有内容”，于是每 N 分钟白开一次主运行。
+ * 2. 必须**不等于** `sched:<scheduleId>`——`reuseRoutineConversation()`（S-e 的 `continue`）按 `taskId` 精确匹配找“上一轮那只
+ *    长会话”，检查会话混进去就会把 `continue` 的长会话换成一只短会话（正是本项要避免的）。
+ */
+function watchCheckThreadId(scheduleId: string): string {
+  return `sched:check:${scheduleId}`;
+}
+
+/**
+ * 检查历史行的 id：由（计划, 槽位）确定性推出，重放/重启不会写第二行。
+ *
+ * 前缀用 `sr`与主运行行同形（UI / `sched-report:<runId>` 都把它当普通运行 id 用）。
+ */
+function watchCheckRunId(scheduleId: string, slot: number): string {
+  return `sr_check_${scheduleId}_${slot}`;
+}
 
 export interface ScheduledRunInput {
   scheduleId: string;
@@ -156,17 +187,34 @@ export interface RoutineInput {
 }
 
 /**
- * `app.routine` 的 checkpoint（S-d）：只有一个相位 `wait`。
+ * `app.routine` 的 checkpoint（S-d + S-f）。
  *
- * `dueAt` = 这一刻在等的那个 `next_run_at`（**不是 `Date.now()`**）。它只用于自解释与"该不该重新认领"——
+ * `wait`：`dueAt` = 这一刻在等的那个 `next_run_at`（**不是 `Date.now()`**）。它只用于自解释与"该不该重新认领"——
  * 每次醒来都重读计划行，所以盘上的 `next_run_at` 被改过也不会漏跑。
+ *
+ * `check`（S-f / D182，只有 `watch` 会进来）：到点先跑一次短会话检查。`slot` 是这一档的 `next_run_at`（检查认掉的
+ * 那一档）；`checkRunId` 是历史行的 id（确定性的，重放不会写第二行）；`submitted` 挡住第二次提交。
  */
-type RoutineCheckpoint = { phase: 'wait'; dueAt: number | null };
+type RoutineCheckpoint =
+  | { phase: 'wait'; dueAt: number | null }
+  | {
+      phase: 'check';
+      slot: number;
+      dueAt: number | null;
+      checkRunId: string;
+      conversationId: string | null;
+      submitted: boolean;
+      startedAt: number;
+      deadlineAt: number;
+    };
 
 export type RoutineTask = Task<RoutineInput, RoutineCheckpoint, object, object>;
 
-/** `wait` 那一拍判完之后的下一步：终态，或者睡到某个时刻（`dueAt` 是写进 checkpoint 的那一档）。 */
-type RoutineDecision = { action: 'terminal' } | { action: 'sleep'; until: number; dueAt: number };
+/** `wait` 那一拍判完之后的下一步：终态、睡到某个时刻，或去做一次检查（`watch`）。 */
+type RoutineDecision =
+  | { action: 'terminal' }
+  | { action: 'sleep'; until: number; dueAt: number }
+  | { action: 'check'; slot: number; dueAt: number; botId: string };
 
 /**
  * 同一计划的一堆闹钟里留哪一只：`dueAt` 与当前 `next_run_at` 一致的那只（`found` 已按 id 升序，所以取 id 最小的）；
@@ -1034,17 +1082,21 @@ export class SchedulerService {
     schedule: ScheduledTask,
     trigger: 'scheduled' | 'manual',
     nowMs: number,
+    options: { slot?: number } = {},
   ): Promise<{ ok: true; schedule: ScheduledTask; run: ScheduledTaskRun } | { ok: false; message: string }> {
     const spec = this.specOf(schedule);
     const scheduleSummary = describeSchedule(spec);
     const runId = shortId('sr');
     // 幂等键就是槽位（S-b / D151）：计划触发认领它自己的 `next_run_at`，手动触发没有槽位（写 NULL，不进唯一索引）。
-    const scheduledAt = trigger === 'scheduled' ? schedule.nextRunAt : null;
+    // S-f（D182）：`options.slot` = 检查替主运行保留的那一档——槽位用那个值（唯一索引仍然只能让一个主运行成立），
+    // 但 `next_run_at` **不再推**：检查开始时已经替这一档推过了，再推一次会把钟往后拨。
+    const followUpSlot = trigger === 'scheduled' ? options.slot : undefined;
+    const scheduledAt = trigger === 'scheduled' ? (followUpSlot ?? schedule.nextRunAt) : null;
 
     // Advance `nextRunAt` immediately when triggered by schedule so offline gaps coalesce into a single run.
     let nextRunAt = schedule.nextRunAt;
     let enabled = schedule.enabled;
-    if (trigger === 'scheduled') {
+    if (trigger === 'scheduled' && followUpSlot === undefined) {
       if (schedule.kind === 'at') {
         nextRunAt = null;
         enabled = false;
@@ -1291,6 +1343,159 @@ export class SchedulerService {
    *
    * 不设 `launch` / `settle` 相位：那两个相位在「建了子任务、还没睡下」时崩溃，重启会再走一遍。
    */
+  /**
+   * 这只计划之外还有几个名额被占着（S-f / D182）。
+   *
+   * `countRunningScheduledTasks()` 把 `running_run_id` 与 `check_run_id` 一起数，所以一只已经在跑主运行的 `watch`
+   * 会把自己也数进去——“主运行还在跑时检查照跑”要求扣除自己，否则自已的主运行能把自己的检查堵死。
+   */
+  private inFlightOthersOf(schedule: ScheduledTask): number {
+    const self = schedule.runningRunId !== null || (schedule.checkRunId ?? null) !== null;
+    return Math.max(0, this.deps.db.countRunningScheduledTasks() - (self ? 1 : 0));
+  }
+
+  /** 放掉检查占的那个名额（只放自己的：列里已经换成别人就不动）。 */
+  private releaseCheckSlot(scheduleId: string, checkRunId: string): void {
+    const row = this.deps.db.getScheduledTask(scheduleId);
+    if (row && (row.checkRunId ?? null) === checkRunId) this.deps.db.setCheckRunId(scheduleId, null);
+  }
+
+  /** 所属 Bot 被删了：自动停用（旧 `tick` / `wait` 同一个行为，不建子任务）。 */
+  private disableMissingBot(schedule: ScheduledTask, now: number): void {
+    const disabled = this.deps.db.upsertScheduledTask({
+      ...schedule,
+      enabled: false,
+      nextRunAt: null,
+      lastError: `所属 Bot「${schedule.botId}」已被删除，自动停用`,
+      updatedAt: now,
+    });
+    this.publish(disabled.botId, disabled);
+  }
+
+  /** 检查的答案正文：先读结算记录指向的那一条，读不到再按相位找第一条带助手文本的（与 `readAnswer` 同一个读法）。 */
+  private async readCheckAnswer(
+    conversationId: string,
+    answerId: EntryRecord['id'] | undefined,
+    ctx: Context,
+  ): Promise<string> {
+    const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
+    if (!conversation) return '';
+    if (answerId !== undefined) {
+      const page = await conversation.entries({ minEntryId: answerId, maxEntryId: answerId }, 1, undefined, ctx);
+      const exact = lastAssistantText(page.items[0]?.model ?? []);
+      if (exact.trim()) return exact.trim();
+    }
+    const all = await conversation.entries({ order: 'ascending' }, 200, undefined, ctx);
+    for (const record of all.items) {
+      const candidate = lastAssistantText(record.model ?? []);
+      if (candidate.trim()) return candidate.trim();
+    }
+    return '';
+  }
+
+  /**
+   * 一次检查的收尾（S-f / D182）：写检查行 → 放名额 → （失败就投递 / 有内容就开主运行）。
+   *
+   * **静默判定不新写一套**：`shouldDeliverRunResult` 的“整段就是 `[SILENT]`”就在这里生效（混着正文的那一行不算）。
+   */
+  private async settleWatchCheck(
+    schedule: ScheduledTask,
+    cp: Extract<RoutineCheckpoint, { phase: 'check' }>,
+    outcome: { status: 'completed' | 'failed'; result: string; error: string },
+    ctx: Context,
+  ): Promise<void> {
+    const now = this.now();
+    // 检查行：`scheduledAt: null`。槽位留给主运行——同一个 `(schedule_id, scheduled_at)` 不能两行，
+    // 否则“检查说有内容”之后主运行永远认领不到这一档。确定性 id 让重放只是 UPDATE 同一行。
+    this.deps.db.upsertScheduledTaskRun({
+      id: cp.checkRunId,
+      scheduleId: schedule.id,
+      botId: schedule.botId,
+      trigger: 'scheduled',
+      status: outcome.status,
+      workerConversationId: cp.conversationId,
+      runtimeTaskId: null,
+      startedAt: cp.startedAt,
+      completedAt: now,
+      result: outcome.result,
+      error: outcome.error,
+      notifiedAt: null,
+      scheduledAt: null,
+    });
+    // 先放名额：下面要开的主运行需要有位子。
+    this.releaseCheckSlot(schedule.id, cp.checkRunId);
+
+    if (outcome.status !== 'completed') {
+      // 检查抛错 / 超时：走**现有失败投递**（卡片 + 可能叫醒），不当作静默。
+      await this.deliverRunResult(
+        {
+          scheduleId: schedule.id,
+          runId: cp.checkRunId,
+          botId: schedule.botId,
+          title: schedule.title,
+          scheduleSummary: schedule.scheduleSummary,
+          trigger: 'scheduled',
+          workerConversationId: cp.conversationId ?? '',
+          status: 'failed',
+          result: '',
+          error: outcome.error,
+        },
+        ctx,
+      );
+      log.info(`watch check ${cp.checkRunId} of ${schedule.id} failed: ${outcome.error}`);
+      return;
+    }
+
+    // 整段 `[SILENT]` / 空 = 静默：回到等待，**不创建主运行**。历史行也不写 `[SILENT]`（它不是结果）。
+    if (!shouldDeliverRunResult('completed', outcome.result)) {
+      this.deps.db.upsertScheduledTaskRun({
+        id: cp.checkRunId,
+        scheduleId: schedule.id,
+        botId: schedule.botId,
+        trigger: 'scheduled',
+        status: 'completed',
+        workerConversationId: cp.conversationId,
+        runtimeTaskId: null,
+        startedAt: cp.startedAt,
+        completedAt: now,
+        result: '',
+        error: '',
+        notifiedAt: null,
+        scheduledAt: null,
+      });
+      log.info(`watch check ${cp.checkRunId} of ${schedule.id} found nothing`);
+      return;
+    }
+
+    const fresh = this.deps.db.getScheduledTask(schedule.id);
+    if (!fresh || !fresh.enabled) return;
+    if (fresh.runningRunId) {
+      // 主运行还在跑（S-f 第 3 条）：检查照跑了，但**不再开主运行**，记一行 `skipped`（沿用 `overlap` 口径）。
+      const recorded = this.deps.db.insertScheduledTaskRunIfSlotFree({
+        id: shortId('sr'),
+        scheduleId: schedule.id,
+        botId: schedule.botId,
+        trigger: 'scheduled',
+        status: 'skipped',
+        workerConversationId: null,
+        runtimeTaskId: null,
+        startedAt: now,
+        completedAt: now,
+        result: '',
+        error: '',
+        notifiedAt: null,
+        scheduledAt: cp.slot,
+        skipReason: 'overlap',
+      });
+      if (recorded) log.info(`watch check ${cp.checkRunId} of ${schedule.id}: slot ${cp.slot} skipped (main run still running)`);
+      return;
+    }
+    const launched = await this.launchRun(fresh, 'scheduled', now, { slot: cp.slot });
+    if (launched.ok === false) {
+      log.info(`watch check ${cp.checkRunId} of ${schedule.id}: slot ${cp.slot} already claimed (${launched.message})`);
+    }
+  }
+
   private defineRoutineTask(): RoutineTask {
     return defineTask<RoutineInput, RoutineCheckpoint, object, object>({
       name: ROUTINE_TASK_NAME,
@@ -1318,7 +1523,31 @@ export class SchedulerService {
             if (schedule.nextRunAt > now) return { action: 'sleep', until: schedule.nextRunAt, dueAt: schedule.nextRunAt };
 
             const slot = schedule.nextRunAt;
-            if (schedule.runningRunId) {
+            // S-f（D182）：`watch` 到点是一个**检查点**，不是一次运行。三件事的顺序有意如此：
+            // 1) 停摆超过宽限（restart-miss）与别的 kind 同一条口径，不补一次检查；
+            // 2) 满员就等——**检查也占一个名额**，否则四只 watch 能同时把四个模型拉起来；
+            // 3) 主运行还在跑**不**阻止检查（它照跑，只是有内容也不再开主运行）。
+            if (schedule.kind === 'watch') {
+              if (now - slot > RESTART_CATCHUP_GRACE_MS) {
+                this.writeRestartMiss(schedule, now);
+              } else if (!this.deps.store.getBot(schedule.botId)) {
+                this.disableMissingBot(schedule, now);
+              } else if (this.inFlightOthersOf(schedule) >= MAX_CONCURRENT_SCHEDULED_RUNS) {
+                // 不写 `skipped`、不改 `next_run_at`，留到 30 秒后再看（与其它 kind 同一道闸门）。
+                return { action: 'sleep', until: now + ROUTINE_GATE_RETRY_MS, dueAt: slot };
+              } else {
+                // 检查点：**先认掉这一档再去做检查**。不推 `next_run_at` 的话，检查一结束就醒来，同一个槽位无限重跑
+                // （实测每 ~70ms 一次模型请求，就是本项最贵的那个 bug）。`dueAt` 写成推进后的值：`ensureRoutines()` 靠它
+                // 认出「这只任务就是当前这只闹钟」，写成旧槽位会让它在检查期间再建一只。
+                const advanced = this.deps.db.upsertScheduledTask({
+                  ...schedule,
+                  nextRunAt: computeNextRunAt(this.specOf(schedule), now, { lastRunAt: now }),
+                  updatedAt: now,
+                });
+                this.publish(advanced.botId, advanced);
+                return { action: 'check', slot, dueAt: advanced.nextRunAt ?? slot, botId: schedule.botId };
+              }
+            } else if (schedule.runningRunId) {
               // 上一次还在跑（S-b）：同一档记一行 `skipped` / `overlap`，再把 next 推走。
               this.recordOverlapSkip(schedule, now);
             } else if (this.deps.db.countRunningScheduledTasks() >= MAX_CONCURRENT_SCHEDULED_RUNS) {
@@ -1329,14 +1558,7 @@ export class SchedulerService {
               this.writeRestartMiss(schedule, now);
             } else if (!this.deps.store.getBot(schedule.botId)) {
               // 所属 Bot 被删了：自动停用（与旧 `tick` 同一个行为，不建子任务）。
-              const disabled = this.deps.db.upsertScheduledTask({
-                ...schedule,
-                enabled: false,
-                nextRunAt: null,
-                lastError: `所属 Bot「${schedule.botId}」已被删除，自动停用`,
-                updatedAt: now,
-              });
-              this.publish(disabled.botId, disabled);
+              this.disableMissingBot(schedule, now);
             } else {
               const launched = await this.launchRun(schedule, 'scheduled', now);
               if (launched.ok === false) {
@@ -1354,7 +1576,166 @@ export class SchedulerService {
             await finish();
             return;
           }
+          if (decision.action === 'check') {
+            // 进 `check` 相位：把这一档的时间戳、历史行 id 与墙钟先落盘，重启时接着做同一个检查。
+            const startedAt = this.now();
+            await runtime.commit(
+              () => ({
+                status: 'running' as const,
+                checkpoint: {
+                  phase: 'check' as const,
+                  slot: decision.slot,
+                  dueAt: decision.dueAt,
+                  checkRunId: watchCheckRunId(scheduleId, decision.slot),
+                  conversationId: null,
+                  submitted: false,
+                  startedAt,
+                  deadlineAt: startedAt + this.timeoutMinFor(decision.botId) * 60_000,
+                },
+              }),
+              ctx,
+            );
+            return;
+          }
           await runtime.sleepUntil(decision.until, { phase: 'wait', dueAt: decision.dueAt }, ctx);
+        },
+
+        /**
+         * `watch` 的检查（S-f / D182）：**同一个模型、同一条 prompt、另开一个短会话**跑一轮。
+         *
+         * 整段和 `app.work` 的 `await` 相位同一个形状：提交一次→睡一片→下一拍看结算没有。不在这里 `await` 整个
+         * 模型轮（相位里不能睡死），也不把结果写进 `continue` 那只长会话。
+         *
+         * 结束的三种去向：
+         * - 空或整段 `[SILENT]` → 回 `wait`，**不创建主运行**（这一档历史里只多一行检查）；
+         * - 有内容且主运行不在跑 → 创建主运行（会话是独立的，不是这只短会话）；
+         * - 抛错 / 超时 → **现有失败投递**，不当作静默。
+         */
+        check: async (task, runtime, ctx) => {
+          const scheduleId = task.input.scheduleId;
+          const cp = task.state.checkpoint;
+          if (cp.phase !== 'check') return;
+
+          // 回 `wait`：这一档已经认掉了，睡到盘上的 `next_run_at`。计划没了/停了就终态。
+          const backToWait = async (): Promise<void> => {
+            const fresh = this.deps.db.getScheduledTask(scheduleId);
+            if (!fresh || !fresh.enabled || fresh.nextRunAt === null) {
+              await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'completed', result: {} } }), ctx);
+              return;
+            }
+            await runtime.sleepUntil(fresh.nextRunAt, { phase: 'wait', dueAt: fresh.nextRunAt }, ctx);
+          };
+
+          const schedule = this.deps.db.getScheduledTask(scheduleId);
+          if (!schedule || !schedule.enabled || schedule.nextRunAt === null) {
+            this.releaseCheckSlot(scheduleId, cp.checkRunId);
+            await backToWait();
+            return;
+          }
+          // 名额在 `wait` 判过了，这里把它占住：检查也占一个（`countRunningScheduledTasks` 两列一起数）。
+          if (schedule.checkRunId !== cp.checkRunId) this.deps.db.setCheckRunId(scheduleId, cp.checkRunId);
+
+          if (this.now() >= cp.deadlineAt) {
+            await this.settleWatchCheck(
+              schedule,
+              cp,
+              { status: 'failed', result: '', error: `检查超时（${this.timeoutMinFor(schedule.botId)} 分钟内没跑完）` },
+              ctx,
+            );
+            await backToWait();
+            return;
+          }
+
+          const conversationId = cp.conversationId;
+          if (conversationId !== null && cp.submitted) {
+            let record: SubmissionRecord | undefined;
+            await runtime.commit(async (tx) => {
+              record = await tx.submissionByRequest(conversationIdOf(conversationId), `sched-check:${cp.checkRunId}`);
+              return undefined;
+            }, ctx);
+            if (record === undefined) {
+              await this.settleWatchCheck(schedule, cp, { status: 'failed', result: '', error: `检查会话 ${conversationId} 里找不到这次检查的记录` }, ctx);
+              await backToWait();
+              return;
+            }
+            if (record.status === 'done' || record.status === 'unanswered') {
+              const failure = await this.deps.liveFailure(conversationId);
+              const ok = record.status === 'done' && !failure;
+              const result = ok
+                ? await this.readCheckAnswer(conversationId, record.status === 'done' ? record.answer : undefined, ctx)
+                : '';
+              await this.settleWatchCheck(
+                schedule,
+                cp,
+                ok
+                  ? { status: 'completed', result, error: '' }
+                  : {
+                      status: 'failed',
+                      result: '',
+                      error:
+                        record.status === 'unanswered'
+                          ? `检查未完成：${String(record.reason)}${failure ? `（${failure}）` : ''}`
+                          : failure || '检查执行失败',
+                    },
+                ctx,
+              );
+              await backToWait();
+              return;
+            }
+            // 还在排队 / 正在跑。
+            await runtime.sleepUntil(this.now() + WATCH_CHECK_SLICE_MS, cp, ctx);
+            return;
+          }
+
+          // 建短会话 + 提交。会话是 `kind='task'`：`listThreads()` 只列 dm，所以它永远不进侧栏。
+          let opened = conversationId;
+          if (opened === null) {
+            const created = await this.deps.createTaskWorkerConversation({
+              botId: schedule.botId,
+              boardTaskId: watchCheckThreadId(schedule.id),
+              title: `[检查] ${schedule.title}`,
+              depth: 1,
+              runtimeTaskId: runtime.taskId,
+            });
+            opened = created.conversationId;
+          }
+          const worker = await runtime.conversation(conversationIdOf(opened), ctx);
+          if (!worker) {
+            await this.settleWatchCheck(
+              schedule,
+              { ...cp, conversationId: opened },
+              { status: 'failed', result: '', error: `检查会话 ${opened} 不存在` },
+              ctx,
+            );
+            await backToWait();
+            return;
+          }
+          if (!cp.submitted) {
+            const prompt = renderRoutineExecutionPrompt(
+              {
+                title: schedule.title,
+                prompt: schedule.prompt,
+                timezone: schedule.timezone,
+                scheduleSummary: schedule.scheduleSummary,
+                trigger: 'scheduled',
+              },
+              this.now(),
+            );
+            await worker.submit(
+              {
+                type: 'input',
+                content: prompt,
+                whenBusy: 'followUp',
+                requestId: `sched-check:${cp.checkRunId}`,
+                entry: { kind: 'app.chat', data: { author: 'system', text: prompt, at: this.now() } },
+              },
+              ctx,
+            );
+            // 提交标记与 `conversationId` 一起落盘：重放看到 `submitted` 就不再交第二次。
+            await runtime.commit(() => ({ status: 'running' as const, checkpoint: { ...cp, conversationId: opened, submitted: true } }), ctx);
+            return;
+          }
+          await runtime.sleepUntil(this.now() + WATCH_CHECK_SLICE_MS, { ...cp, conversationId: opened }, ctx);
         },
       },
 
@@ -1364,6 +1745,9 @@ export class SchedulerService {
         if (row && row.routineTaskId === String(runtime.taskId)) {
           this.deps.db.setRoutineTaskId(task.input.scheduleId, null);
         }
+        // 检查还在飞时被 abort（pause / delete）：名额也得放，否则这只计划停用之后还占着一个并发位。
+        const cp = task.state.checkpoint;
+        if (cp.phase === 'check') this.releaseCheckSlot(task.input.scheduleId, cp.checkRunId);
         await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'aborted' } }), ctx);
       },
     });

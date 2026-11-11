@@ -8,7 +8,11 @@
  *   - `at`: one-shot wall-clock timestamp (`atMs` epoch milliseconds).
  */
 
-export type ScheduleKind = 'cron' | 'every' | 'at';
+/**
+ * `watch`（S-f / D182）：时钟与 `every` 同形（`everyMs` = 每 N 分钟一次），语义不同——到点先跑一次**检查**，
+ * 检查没内容就把这一档吞掉、不创建主运行。N 就存在这一行上，不进全局 `settings.yaml`。
+ */
+export type ScheduleKind = 'cron' | 'every' | 'at' | 'watch';
 
 /** Minimum interval for recurring `every` schedules (1 minute) to prevent runaway tight loops. */
 export const MIN_EVERY_MS = 60_000;
@@ -477,7 +481,7 @@ export function normalizeScheduleSpec(
 
   // Infer kind when omitted if exactly one schedule field was supplied.
   const inferredKind: ScheduleKind | undefined =
-    draft.kind === 'cron' || draft.kind === 'every' || draft.kind === 'at'
+    draft.kind === 'cron' || draft.kind === 'every' || draft.kind === 'at' || draft.kind === 'watch'
       ? draft.kind
       : draft.cronExpr?.trim()
         ? 'cron'
@@ -488,7 +492,7 @@ export function normalizeScheduleSpec(
             : undefined;
 
   if (!inferredKind) {
-    throw new Error('请指定调度类型 kind（cron / every / at）及对应的时间参数');
+    throw new Error('请指定调度类型 kind（cron / every / at / watch）及对应的时间参数');
   }
 
   if (inferredKind === 'cron') {
@@ -507,7 +511,8 @@ export function normalizeScheduleSpec(
     };
   }
 
-  if (inferredKind === 'every') {
+  // `watch` 与 `every` 共用同一个时间参数（`every` / `everyMs` = N 分钟），只有到点之后的行为不同。
+  if (inferredKind === 'every' || inferredKind === 'watch') {
     const rawEvery = draft.every !== undefined ? draft.every : draft.everyMs;
     if (rawEvery === undefined || rawEvery === null || rawEvery === '') {
       throw new Error('固定间隔任务需要提供 every（如 "30m"、"2h"）或 everyMs');
@@ -520,7 +525,7 @@ export function normalizeScheduleSpec(
       throw new Error('固定间隔不能超过 365 天');
     }
     return {
-      kind: 'every',
+      kind: inferredKind,
       cronExpr: '',
       everyMs,
       atMs: null,
@@ -558,7 +563,8 @@ export function computeNextRunAt(
   if (spec.kind === 'cron') {
     return nextCronTimestamp(spec.cronExpr, spec.timezone, afterMs);
   }
-  if (spec.kind === 'every') {
+  // `watch` 的时钟与 `every` 完全一致：每一档都是一个检查点。
+  if (spec.kind === 'every' || spec.kind === 'watch') {
     const interval = spec.everyMs ?? 0;
     if (interval <= 0) return null;
     const anchor = options?.lastRunAt && options.lastRunAt > 0 ? options.lastRunAt : afterMs;
@@ -612,6 +618,17 @@ function formatZonedDateTime(epochMs: number, timeZone: string): string {
  * renders structured text instead of guessing from cron strings.
  */
 export function describeSchedule(spec: ScheduleSpec): string {
+  if (spec.kind === 'watch') {
+    // `formatDurationChinese` 自己带「每」，直接拼会变成「每 每 10 分钟」；这里按 N 自己组一句。
+    const minutes = Math.round((spec.everyMs ?? 0) / 60_000);
+    const base =
+      minutes >= 1440 && minutes % 1440 === 0
+        ? `每 ${minutes / 1440} 天`
+        : minutes >= 60 && minutes % 60 === 0
+          ? `每 ${minutes / 60} 小时`
+          : `每 ${minutes} 分钟`;
+    return `${base}检查一次（有内容才跑）`;
+  }
   if (spec.kind === 'every') {
     return formatDurationChinese(spec.everyMs ?? 0);
   }

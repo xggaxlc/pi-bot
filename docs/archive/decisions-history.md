@@ -3296,3 +3296,24 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **验证**：`test/schedule-context.test.ts` 两条（① `continue` 两轮 → 同一个 routine 会话、`thread_index` 里只有一行；`fresh` 两轮 → 两只会话、两行；② `PATCH {context:'continue'}` 与 `resume()` 都改不动，反方向（`continue` 被 patch 成 `fresh`）也一样，同一次 patch 的其他字段照旧生效）+ `test/db-migration.test.ts` 一条（老库首次启动补列、已有行读 `fresh`、第二次启动不重复 ALTER、列能存 `continue`、upsert 不带 context 写回 `fresh`）。**正控**：把 `update()` 的守卫改成 `(patch as {context?}).context ?? existing.context`，② 当场挂（`actual: 'continue'`）。既有 1390 例断言一字未改。
 - **回滚**：revert 代码，**列留着不 DROP**（旧代码不读它）。`continue` 用过的那个会话留在 `runtime.db` / `thread_index` 里，只是不再被下一次打开；要清就手动归档。
 - **风险**：最容易让 `continue` 悄悄退化成 `fresh` 的一处是**复用指针的来源**——如果从 `scheduled_task_runs`（每计划只留 50 行 / D157）或从「上一轮那个 run 任务名下的会话」去找，指针会在某次保留裁剪、或 `pause`→`resume` 换掉 `app.routine` 任务之后消失，于是每轮都新建会话、行为看起来完全正常（卡片照样到、运行行照样绿）。所以这里只认 routine 线程文档（`taskId = 'sched:<id>'`，没有裁剪路径），并且「找不到」与「找到了但会话没了」都走同一条可见的兜底（后者 `log.warn`），不静默。
+
+### D182. `watch`：到点先跑检查，有内容才创建主运行（S-f）
+
+- **日期**：2026-11-11
+- **状态**：已实现，待评审（分支 `sf-watch`；规格 `docs/refactor/10-spec-phase3.md` §6 的 S-f 段，设计 `docs/refactor/03-scheduler.md` §3.1 的 `trigger=watch`）
+- **背景**：现有 `cron` / `every` / `at` 是一根时钟：到点就建一次主运行，模型跑完按 `[SILENT]` / 空正文决定投不投递。也就是「每分钟一次巡检」这种计划，**每 N 分钟都要付一次完整主运行**（长提示词 + 全部工具 + 写一条运行记录 + 可能叫醒 Bot），而绝大多数档位其实什么都没发生。
+- **决定**（规格 §6 那一段，逐条落成代码）：
+  1. **`watch` 是一种新的调度 kind，时钟与 `every` 同形**：`schedule_kind = 'watch'`，N 就是这一行的 `every_ms`（**不进全局 `settings.yaml`**）。`normalizeScheduleSpec` / `computeNextRunAt` / `describeSchedule` 三处把它并在 `every` 那一支上，`describeSchedule` 读成「每 N 检查一次（有内容才跑）」。不新增列来存 N。
+  2. **检查跑在 `app.routine` 的 `check` 相位里**（`wait` → 到点 → `check` → 回 `wait`），不是第二个定时器：S-d 之后唤醒只靠每只计划一只闹钟，本项只在它醒来之后多一段。相位按 `sleepUntil` 切片（`WATCH_CHECK_SLICE_MS = 3s`），不 `await` 整个模型轮。
+  3. **同一模型、同一条 prompt、另开一个短会话**：prompt 复用 `renderRoutineExecutionPrompt()`（`app.work` 的 routine `open` 与检查调同一个渲染函数，`work-task.ts` 为此把那半导出），会话由 `createTaskWorkerConversation()` 建，`taskId = 'sched:check:<scheduleId>'`。**两个前缀约束**：以 `sched:` 开头（`threads.ts` 按前缀选 `thread/routine` 提示词段，静默约定在那段里，丢了它检查永远“有内容”）；不等于 `sched:<scheduleId>`（`reuseRoutineConversation()` 的 `continue` 精确匹配，混进来就会把长会话换成短会话）。
+  4. **静默判定不新写一套**：`shouldDeliverRunResult('completed', text)`——**整段**就是 `[SILENT]` 才算静默，混着正文的那一行不算。静默的检查行 `result` 写空串（`[SILENT]` 不是结果）。空 / 整段 `[SILENT]` → 回等待，**不创建主运行**，这一档只留一行检查记录。
+  5. **有内容才创建主运行**，且主运行是独立会话（`fresh` 新建 / `continue` 复用 routine 那只，都不是检查那只）：`launchRun(..., { slot })` 认领**检查替它保留的那一档**（`scheduledAt = slot`，唯一索引仍旧只能成立一个主运行），`next_run_at` 不再推第二次（检查开始时已经替这一档推过了）。
+  6. **主运行还在跑时检查照跑**：`wait` 对 `watch` 先判「停摆超宽限 → `restart-miss`」再判名额，**不**走 `recordOverlapSkip`；检查回来发现有内容而 `running_run_id` 非空 → **不新开主运行**，写一行 `skipped` / `overlap`（沿用现有口径，不新造状态）。
+  7. **检查也占一个名额**：`scheduled_tasks.check_run_id`（新列，`NULL` = 没有检查在飞）+ `countRunningScheduledTasks()` 改成 `running_run_id IS NOT NULL OR check_run_id IS NOT NULL`。闸门算「别人」时要扣掉自己（`inFlightOthersOf`），否则一只计划自己的主运行能把自己的检查堵死。
+  8. **检查抛错 / 超时 = 失败，不是静默**：走 `deliverRunResult({status:'failed', ...})`（现有卡片 + 叫醒那条路），检查行写 `failed` + 原因。
+- **不做**：不加事件源；不做便宜模型 / 第二条模型路由；不跑 skill 脚本；不做表单（W-s）；不改 `app.routine` 的相位定义与 `app.routine` 版本号（新相位只在 `watch` 走到，旧 checkpoint `{phase:'wait'}` 照读，因此不需要 `migrate()`）。
+- **验证**：`test/watch-check.test.ts` 五条（① 整段 `[SILENT]` → 无主运行、历史一行检查、DM 零新 entry；**同一用例里还有严格那一半**：`巡检完毕，一切正常 [SILENT]` 必须开主运行；② 有内容 → 主运行会话 ≠ 检查会话、`scheduledAt` 就是那一档、检查会话不进 `listThreads()`；③ 主运行在跑 + 有内容 → 一行 `skipped`/`overlap`、检查仍跑了、不新开主运行；④ 检查那一轮模型 500 → 检查行 `failed`、DM 有 `app.scheduled-report` 卡片；⑤ 满 3 个并发 → 检查不启动且 `next_run_at` 不动，放开一个名额就跑）。**正控**：把 `shouldDeliverRunResult` 的整段判定临时放宽成 `includes('[SILENT]')`，第 1 条当场挂（等主运行那步超时）。既有 `routine-durable` / `scheduler-alarm-health` / `schedule-context` / `scheduler-cards` / `routine-delivery` 断言一字未改。
+- **回滚**：**不能只 revert**。旧代码不认识 `schedule_kind='watch'`，留着行会被当成普通计划（`describeSchedule` 落到 `Cron · ''`，`computeNextRunAt` 返回 `null`，`enabled=1` 却永不触发——或者更糟，被当 `every` 直接每 N 分钟跑主运行）。所以顺序是：
+  1. `UPDATE scheduled_tasks SET enabled = 0, next_run_at = NULL WHERE schedule_kind = 'watch';`（**先停用，配置还在**），再 `pi-bot update` 回到旧版本；停用后旧代码不会选中它们，`resume` 也不会把它们变回 `watch`。
+  2. `check_run_id` 列留着不 DROP（旧代码不读）；`app.routine` 的 `check` 相位若在窗口内正在跑，重启后旧代码读到 `{phase:'check'}` 会报「未知相位」——所以先停用再切版本，且切换前让在飞的检查跑完（`/health` 的 `schedules` 段能看到它占着名额）。
+- **风险**：最容易让 `watch` 变成「每 N 分钟白烧一次模型」的一处是**检查会话的线程 `taskId` 前缀**。`threads.ts` 是按 `taskId.startsWith('sched:')` 选 `thread/routine` 提示词段的，而「没异常就整段只写 `[SILENT]`」这句约定就在那段 md 里。把 key 写成 `sched-check:<id>`（看着更“干净”）就会让检查跑在工单口吻下，模型每次都会认真写结论 → 判定为“有内容” → 每 N 分钟照开一次主运行，等于把这项功能的收益全额退回去，而且**看不出错**（卡片、历史、健康检查全都正常）。同一处还有第二个坑：检查若用了 `sched:<scheduleId>`，`continue` 会把短会话当成上一轮的长会话接下去。

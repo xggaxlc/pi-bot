@@ -16,7 +16,7 @@
 | 需人工校对（解析不成一条决策，没有丢掉） | 3 |
 | 合计 | 189 |
 
-合计 = 主表 + 补充段 + 需人工校对。最大编号 D181。
+合计 = 主表 + 补充段 + 需人工校对。最大编号 D182。
 
 ## 编号异常
 
@@ -239,6 +239,7 @@
 | D179 | 2026-11-11 | 删掉 4 个 remote 文件工具，`remote_bash` 留下（R-e） | 未知 | [L3247](../archive/decisions-history.md#L3247) |
 | D180 | 2026-11-11 | uploads 先进回收站再删；把保留天数调小要先确认（P-e 后半） | 未知 | [L3263](../archive/decisions-history.md#L3263) |
 | D181 | 2026-11-11 | `scheduled_tasks.context`：`continue` 复用同一只 routine 会话（S-e） | 未知 | [L3283](../archive/decisions-history.md#L3283) |
+| D182 | 2026-11-11 | `watch`：到点先跑一次检查，整段 `[SILENT]` / 空就不创建主运行（S-f） | 未知 | [L3300](../archive/decisions-history.md#L3300) |
 
 ## 需人工校对
 
@@ -414,3 +415,4 @@ Phase 0 相关条目（D132–D138）按主线上的代码和正文核对。依�
 | D179 | 3247 | 未知 | 正文状态「已实现，待评审（分支 `feat/re-remote-tools`；PR #231；规格 `docs/refactor/…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
 | D180 | 3263 | 未知 | 正文状态「已实现，待评审（分支 `pe-uploads`；规格 `docs/refactor/10-spec-phase3.md`…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
 | D181 | 3283 | 未知 | 正文状态「已实现，待评审（分支 `se-context`；规格 `docs/refactor/10-spec-phase3.md`…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D182 | 3300 | 未知 | 正文状态「已实现，待评审（分支 `sf-watch`；规格 `docs/refactor/10-spec-phase3.md`…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
