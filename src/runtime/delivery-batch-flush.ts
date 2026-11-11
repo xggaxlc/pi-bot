@@ -112,8 +112,12 @@ export interface BatchFlushOutcome {
 export interface BatchFlusher {
   start(): void;
   stop(): void;
-  /** 手动扫一次（测试与「启动后立刻对账」用）。重叠时就地返回 `{skipped: true}`。 */
-  scanOnce(): Promise<BatchFlushOutcome>;
+  /**
+   * 手动扫一次（测试与「启动后立刻对账」用）。重叠时就地返回 `{skipped: true}`。
+   *
+   * `options.now` 只给测试 / 运维用（「把这个窗口现在刷掉」，例如停机前）：缺省走注入的时钟，不读墙钟。
+   */
+  scanOnce(options?: { readonly now?: number }): Promise<BatchFlushOutcome>;
 }
 
 /** 单条回执的 requestId：工单带轮次，分身不带（D42 的两个前缀函数，别在这里手写字符串）。 */
@@ -350,12 +354,12 @@ export function createBatchFlusher(ports: BatchFlushPorts): BatchFlusher {
     return ordered.length;
   };
 
-  const scanOnce = async (): Promise<BatchFlushOutcome> => {
+  const scanOnce = async (options?: { readonly now?: number }): Promise<BatchFlushOutcome> => {
     // 旗标先看再置：同一 tick 里第二次调用（或上一扫还没 await 完）就地返回，连 `candidates()` 都不读。
     if (busy) return { skipped: true, scanned: 0, flushed: 0, pending: 0 };
     busy = true;
     try {
-      const now = ports.now();
+      const now = options?.now ?? ports.now();
       const rows = await ports.candidates();
       nextFlushAt = Number.POSITIVE_INFINITY;
       const byOrigin = new Map<string, BatchFlushRow[]>();

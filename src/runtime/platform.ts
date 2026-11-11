@@ -120,7 +120,7 @@ import {
   waiveReceipts,
   type DeliveryLedger,
 } from './delivery-ledger.js';
-import { isMergeable } from './delivery-batch.js';
+import { batchFlushAt, isMergeable } from './delivery-batch.js';
 import {
   batchReceiptInput,
   createBatchFlusher,
@@ -808,6 +808,15 @@ export class Platform {
     await conversation.submit(input as unknown as SubmissionDraft, ctx);
   }
 
+  /**
+   * 现在就把到点的合并桶刷掉（测试与「停机前把窗口结掉」用）。
+   *
+   * `now` 只给测试：e2e 用例不能真等一个 60 秒窗口；`start()` 之后正常路径由 timer 自己刷，不需要调这里。
+   */
+  async flushReceiptBatches(options?: { readonly now?: number }): Promise<void> {
+    await this.batchFlush.scanOnce(options);
+  }
+
   /** 底座里一条回执记录（刷桶器提交之后的确认用它）。 */
   private async receiptRecordOf(requestId: string): Promise<ReturnType<typeof toReceiptRecord>> {
     const conversationId = await this.receiptConversationOf(requestId);
@@ -892,7 +901,15 @@ export class Platform {
       originConversationId: origin,
       rows,
       texts: rows.map((row) => this.receiptCopyOfRow(row)),
-      flushAt: Math.min(...rows.map((row) => row.completedAt)) + 120_000,
+      flushAt: batchFlushAt(
+        rows.map((row) => ({
+          workId: row.workId,
+          kind: row.kind,
+          status: row.status,
+          ...(row.failureReason === undefined ? {} : { failureReason: row.failureReason }),
+          completedAt: row.completedAt,
+        })),
+      ),
       now: Date.now(),
     });
   }

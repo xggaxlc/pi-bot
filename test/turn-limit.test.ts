@@ -454,6 +454,8 @@ test('撞上限 → 可见 → 一键继续（真 harness，maxTurns=1）', asyn
   assert.equal(done.status, 'completed');
   assert.equal(done.failureReason, '', 'a finished round clears the reason');
   assert.equal(done.resumeRound, 1);
+  // H4b：续跑那一轮也是可合并终态，回执由刷桶器在窗口之后交（D172）。
+  await platform.flushReceiptBatches({ now: Date.now() + 130_000 });
   const doneReceipts = await waitForEntries(
     pmDm,
     (entries) => entries.some((entry) => entry.text.startsWith(`[任务 #${taskId} 完成]`)),
@@ -653,18 +655,21 @@ test('供应商配额/限流：原文进 error，归类 provider_error，不可�
     assert.match(row.error, /已达到 5 小时的使用上限/, 'the original words are shown, not swallowed');
     assert.notEqual(row.error, '运行未产出结果', 'the fallback sentence must not cover a named provider error');
 
+    // H4b：`provider_error` 可合并，回执由刷桶器在窗口之后交（D172）。
+    await platform.flushReceiptBatches({ now: Date.now() + 130_000 });
+    // H4b（D172）：同一来源会话里的可合并终态可能合成一条 `[本窗口 N 项回执]`，所以按「正文里含这一条」找，
+    // 不按「整条 entry 以它开头」找（单条桶仍是原形状，第一条用例已锁住）。
     const receipts = await waitForEntries(
       pmDm,
       (entries) =>
         entries.some(
-          (entry) => entry.text.startsWith(`[任务 #${taskId} 未完成]`) && entry.text.includes('模型服务出错：'),
+          (entry) => entry.text.includes(`[任务 #${taskId} 未完成]`) && entry.text.includes('模型服务出错：'),
         ),
       'the provider-error receipt',
     );
-    const receipt = receipts.find((entry) => entry.text.startsWith(`[任务 #${taskId} 未完成]`));
-    assert.ok(receipt, 'the delegator sees a receipt');
-    assert.match(receipt!.text, /模型服务出错：/);
-    assert.match(receipt!.text, /1308/);
+    const receiptText = receipts.map((entry) => entry.text).join('\n');
+    assert.match(receiptText, /模型服务出错：/);
+    assert.match(receiptText, /1308/);
 
     // 「继续」只属于 turn_limit：同一张卡上不能给一个重放供应商限流的按钮。
     const refused = await platform.continueTask({ taskId });
