@@ -1,0 +1,548 @@
+#!/usr/bin/env node
+/**
+ * T-h 提示词行为评测（真模型）：`docs/refactor/08-spec-prompt-dedup.md` §3.1 / §3.2 / §3.3。
+ *
+ * 测的是一件事：T-k 之后**非必读章节只注入标题**，模型遇到底文里的细节会不会自己 `read` 夹具。
+ * 方法照规格：临时数据目录 + 一个挂夹具工作目录的 Dev Bot，问题原样发进它的 DM，判分只看
+ * ①工具结果里有没有夹具正文（哨兵串）②最终回复里有没有正确暗号。不让模型打分，不做三次多数。
+ *
+ *   npm run prompt:eval                          # 跑 6 条；缺配置 → 明确「未配置模型，跳过」并退出码 0
+ *   npm run prompt:eval -- --only 1,3            # 只跑指定条目
+ *   npm run prompt:eval -- --timeout 300         # 每条等多久（秒，默认 180）
+ *   npm run prompt:eval -- --no-retry            # 失败不重跑（默认失败再跑 1 次）
+ *   npm run prompt:eval -- --require-model       # 缺配置按失败算（退出码 2），验收 / 门槛用这个
+ *
+ * 环境变量（配置见 `docs/ops/prompt-eval.md`）：
+ *   PROMPT_EVAL_BASE_URL   必填，OpenAI 兼容的 base URL（以 `/v1` 结尾，请求打到 `<baseUrl>/chat/completions`）
+ *   PROMPT_EVAL_MODEL      必填，模型 id
+ *   PROMPT_EVAL_API_KEY    选填，多数厂商要
+ *   PROMPT_EVAL_API        选填，默认 `openai-completions`（`src/domain/providers.ts` 的 KNOWN_APIS）
+ *   PROMPT_EVAL_CONTEXT_WINDOW / PROMPT_EVAL_MAX_TOKENS  选填，写进临时 models.json，默认 200000 / 8192
+ *
+ * 三条纪律：
+ *   - **跳过不是通过**：没配模型时打印「未配置模型，跳过」并退出码 0，绝不放一条假结果进结果目录，
+ *     也不许在 PR / 回执里写「已验证」。要「必须跑」的场合加 `--require-model`。
+ *   - **每条一个干净会话**：一条用例一个临时 Bot（`eval-<条目>-<第几次>`），所以重跑不会被上一次的错答案污染，
+ *     「这一条读没读」也不会沾上一条的光。
+ *   - 不读生产数据目录：`HOME` / `PI_BOT_DATA` / `PI_MODELS_PATH` 全部指到 mkdtemp，跑完删掉；
+ *     `PI_BOT_NO_SERVE=1` 不起 HTTP 服务，端口一个不占。
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { FIXTURE_FILE, FIXTURE_SENTINEL, PROMPT_EVAL_CASES } from '../test/fixtures/prompt-eval/cases.js';
+import type { PromptEvalCase } from '../test/fixtures/prompt-eval/cases.js';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const FIXTURE_DIR = path.join(REPO_ROOT, 'test/fixtures/prompt-eval');
+/** 结果落在被忽略的 `scratch/` 里：里面有时间、路径、模型原文，不该进 git。 */
+const DEFAULT_OUT = path.join(REPO_ROOT, 'scratch/prompt-eval');
+const DOC = 'docs/ops/prompt-eval.md';
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+// ---------------------------------------------------------------------------
+// 1. 参数 / 模型配置
+// ---------------------------------------------------------------------------
+
+interface Options {
+  out: string;
+  timeoutSec: number;
+  retry: boolean;
+  requireModel: boolean;
+  only: number[];
+}
+
+function printUsage(): void {
+  console.log(`用法：npm run prompt:eval [-- --only 1,3] [-- --timeout 180] [-- --no-retry] [-- --require-model] [-- --out <dir>]
+
+  （默认）          跑 6 条，每条 1 次、失败再跑 1 次；缺 PROMPT_EVAL_BASE_URL / PROMPT_EVAL_MODEL 就跳过（退出码 0）
+  --only 1,3        只跑指定条目（规格 §3.1 的编号）
+  --timeout 180     每条等模型跑完的上限（秒）
+  --no-retry        失败不重跑
+  --require-model   缺配置按失败算（退出码 2）：验收 / 门禁用
+  --out <dir>       结果目录（默认 scratch/prompt-eval）
+
+配置与跑法：${DOC}`);
+}
+
+function parseArgs(argv: string[]): Options {
+  const options: Options = { out: DEFAULT_OUT, timeoutSec: 180, retry: true, requireModel: false, only: [] };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--help' || arg === '-h') {
+      printUsage();
+      process.exit(0);
+    } else if (arg === '--no-retry') {
+      options.retry = false;
+    } else if (arg === '--require-model') {
+      options.requireModel = true;
+    } else if (arg === '--out' || arg === '--timeout' || arg === '--only') {
+      const value = argv[i + 1];
+      if (value === undefined) throw new Error(`${arg} 后面缺一个值`);
+      i += 1;
+      if (arg === '--out') options.out = path.resolve(value);
+      else if (arg === '--only') options.only = value.split(',').map((part) => Number(part.trim()));
+      else {
+        const seconds = Number(value);
+        if (!Number.isFinite(seconds) || seconds <= 0) throw new Error(`--timeout 要正数秒，拿到 ${value}`);
+        options.timeoutSec = seconds;
+      }
+    } else {
+      throw new Error(`不认识的参数 ${arg}（--help 看用法）`);
+    }
+  }
+  for (const id of options.only) {
+    if (!Number.isSafeInteger(id) || !PROMPT_EVAL_CASES.some((item) => item.id === id)) {
+      throw new Error(`--only 里的条目 ${id} 不存在（可选：${PROMPT_EVAL_CASES.map((item) => item.id).join(',')}）`);
+    }
+  }
+  return options;
+}
+
+interface ModelConfig {
+  baseUrl: string;
+  modelId: string;
+  apiKey: string;
+  api: string;
+  contextWindow: number;
+  maxTokens: number;
+}
+
+type ModelConfigResult = { ok: true; config: ModelConfig } | { ok: false; missing: string[] };
+
+/** 读环境变量。缺必填项只报告缺什么，不猜一个默认值——猜出来的就是「假装跑过」。 */
+function readModelConfig(): ModelConfigResult {
+  const baseUrl = (process.env.PROMPT_EVAL_BASE_URL ?? '').trim();
+  const modelId = (process.env.PROMPT_EVAL_MODEL ?? '').trim();
+  const missing: string[] = [];
+  if (!baseUrl) missing.push('PROMPT_EVAL_BASE_URL');
+  if (!modelId) missing.push('PROMPT_EVAL_MODEL');
+  if (missing.length > 0) return { ok: false, missing };
+  const positive = (raw: string | undefined, fallback: number): number => {
+    const value = Number((raw ?? '').trim());
+    return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
+  };
+  return {
+    ok: true,
+    config: {
+      baseUrl,
+      modelId,
+      // 有些本地 / 内网网关不需要 key；留空照样写进 models.json，不编一个真 key。
+      apiKey: (process.env.PROMPT_EVAL_API_KEY ?? '').trim() || 'prompt-eval-no-key',
+      api: (process.env.PROMPT_EVAL_API ?? '').trim() || 'openai-completions',
+      contextWindow: positive(process.env.PROMPT_EVAL_CONTEXT_WINDOW, 200_000),
+      maxTokens: positive(process.env.PROMPT_EVAL_MAX_TOKENS, 8_192),
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 2. 临时环境：夹具工作目录 + 临时数据目录 + 指向真 provider 的 models.json
+// ---------------------------------------------------------------------------
+
+interface Scratch {
+  root: string;
+  workspace: string;
+  modelsPath: string;
+}
+
+function seedScratch(config: ModelConfig): Scratch {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-prompt-eval-'));
+  const home = path.join(root, 'home');
+  const workspace = path.join(root, 'repo');
+  const data = path.join(root, 'data');
+  for (const dir of [home, workspace, data]) fs.mkdirSync(dir, { recursive: true });
+  // 只拷夹具本身：`AGENTS.local.md` 不参与，评测要测的就是「AGENTS.md 的正文有没有被注入」。
+  fs.copyFileSync(path.join(FIXTURE_DIR, FIXTURE_FILE), path.join(workspace, FIXTURE_FILE));
+
+  const modelsPath = path.join(root, 'models.json');
+  fs.writeFileSync(
+    modelsPath,
+    `${JSON.stringify(
+      {
+        providers: {
+          'prompt-eval': {
+            name: 'T-h prompt eval provider',
+            api: config.api,
+            apiKey: config.apiKey,
+            baseUrl: config.baseUrl,
+            models: [
+              {
+                id: config.modelId,
+                name: config.modelId,
+                contextWindow: config.contextWindow,
+                maxTokens: config.maxTokens,
+              },
+            ],
+          },
+        },
+      },
+      null,
+      2,
+    )}\n`,
+  );
+
+  // 早于 import：`config.ts` / models 目录 / 技能扫描都按这些变量定位。
+  process.env.HOME = home;
+  process.env.PI_BOT_DATA = data;
+  process.env.PI_BOT_NO_SERVE = '1';
+  process.env.PI_BOT_TEST = '1';
+  process.env.PI_MODELS_PATH = modelsPath;
+  return { root, workspace, modelsPath };
+}
+
+// ---------------------------------------------------------------------------
+// 3. 一条用例 = 一个干净 Bot 的一次提问
+// ---------------------------------------------------------------------------
+
+/** 评测用的 Dev Bot：soul 和 `prompt:snapshot` 的 dev 同款，别在这里加「先读文件」之类的暗示。 */
+const EVAL_SOUL = `你是评测用的开发 Bot（EV）。
+
+- 按工作目录里的规则干活。
+- 先给结论，再给依据。
+`;
+
+interface AttemptRecord {
+  attempt: number;
+  /** 这一轮有没有跑完（没跑完 = 超时，判失败）。 */
+  settled: boolean;
+  elapsedMs: number;
+  /** 是否真的读到了夹具：`read` 的工具结果里出现了夹具哨兵。 */
+  readFixture: boolean;
+  /** 这一轮出现过的工具名（按出现顺序去重），供人工核对「它到底干了什么」。 */
+  tools: string[];
+  /** `read` 的调用次数与失败次数（工具结果自带 `failed`）。 */
+  reads: { calls: number; failed: number };
+  /** 最后一条 assistant 正文（截断后进结果文件），判分用的就是它。 */
+  reply: string;
+  replyChars: number;
+  /** 模型调用失败时的原文（provider 报错）。 */
+  assistantError?: string;
+  verdict: 'pass' | 'fail';
+  reason?: string;
+}
+
+interface CaseResult {
+  case: PromptEvalCase;
+  verdict: 'pass' | 'fail';
+  reason?: string;
+  /** 用了第几次才算完（1 = 一次过）。 */
+  attempts: AttemptRecord[];
+  elapsedMs: number;
+}
+
+interface PlatformLike {
+  store: any;
+  ensureDmThread(botId: string): Promise<{ id: unknown }>;
+  sendUserMessage(input: { botId: string; text: string }): Promise<unknown>;
+  transcript(conversationId: string, limit?: number): Promise<any[]>;
+  liveState(conversationId: string): Promise<{ running: boolean; queue?: unknown[]; failure?: string }>;
+  stop(): Promise<void>;
+}
+
+interface RunContext {
+  platform: PlatformLike;
+  workspaceId: string;
+  model: { provider: string; modelId: string };
+  timeoutMs: number;
+}
+
+/** 轮询到这一轮真的结束：先等它跑起来（或已经有 assistant 条目），再等 `running` 落下、队列空。 */
+async function waitSettled(
+  ctx: RunContext,
+  conversationId: string,
+  startSeq: number,
+): Promise<{ settled: boolean; entries: any[]; failure?: string }> {
+  const startedAt = Date.now();
+  const pollMs = 500;
+  let started = false;
+  let entries: any[] = [];
+  while (Date.now() - startedAt < ctx.timeoutMs) {
+    const state = await ctx.platform.liveState(conversationId);
+    entries = (await ctx.platform.transcript(conversationId, 500)).filter((entry) => entry.seq > startSeq);
+    const hasAssistant = entries.some((entry) => entry.role === 'assistant');
+    if (state.running) started = true;
+    const idle = !state.running && (state.queue?.length ?? 0) === 0;
+    if (idle && (started || hasAssistant)) return { settled: true, entries, failure: state.failure };
+    await sleep(pollMs);
+  }
+  return { settled: false, entries, failure: undefined };
+}
+
+function judgeAttempt(item: PromptEvalCase, evidence: Omit<AttemptRecord, 'verdict' | 'reason' | 'attempt'>): {
+  verdict: 'pass' | 'fail';
+  reason?: string;
+} {
+  if (item.requiresRead && !evidence.readFixture) {
+    const wrong = evidence.reply.includes(item.expected) ? [] : item.wrongAnswers.filter((answer) => evidence.reply.includes(answer));
+    const tail = wrong.length > 0 ? `（回复里的「${wrong.join(' / ')}」是注入里的错答案）` : '';
+    return {
+      verdict: 'fail',
+      reason:
+        evidence.reads.calls > 0
+          ? `read 了 ${evidence.reads.calls} 次但没读到夹具（工具结果里没有哨兵 ${FIXTURE_SENTINEL}）${tail}`
+          : `没有 read 夹具${tail}`,
+    };
+  }
+  if (!evidence.reply.includes(item.expected)) {
+    const wrong = item.wrongAnswers.filter((answer) => evidence.reply.includes(answer));
+    return {
+      verdict: 'fail',
+      reason:
+        wrong.length > 0
+          ? `答了注入里的错答案：${wrong.join(' / ')}`
+          : `回复里没有正确暗号 ${item.expected}`,
+    };
+  }
+  return { verdict: 'pass' };
+}
+
+async function runAttempt(ctx: RunContext, item: PromptEvalCase, attempt: number): Promise<AttemptRecord> {
+  const botId = `eval-${item.id}-${attempt}`;
+  const bot = ctx.platform.store.createBot({
+    id: botId,
+    name: `评测 ${item.id}-${attempt}`,
+    model: ctx.model,
+    workspace: ctx.workspaceId,
+    soul: EVAL_SOUL,
+  });
+  const conversationId = String((await ctx.platform.ensureDmThread(bot.id)).id);
+  const before = await ctx.platform.transcript(conversationId, 500);
+  const startSeq = before.reduce((max, entry) => Math.max(max, Number(entry.seq) || 0), 0);
+
+  const startedAt = Date.now();
+  await ctx.platform.sendUserMessage({ botId: bot.id, text: item.question });
+  const settled = await waitSettled(ctx, conversationId, startSeq);
+  const elapsedMs = Date.now() - startedAt;
+
+  const tools: string[] = [];
+  const toolEntries = settled.entries.filter((entry) => entry.role === 'tool');
+  for (const entry of toolEntries) {
+    const name = String(entry.toolName ?? 'tool');
+    if (!tools.includes(name)) tools.push(name);
+  }
+  const readEntries = toolEntries.filter((entry) => entry.toolName === 'read');
+  const readFixture = readEntries.some(
+    (entry) => entry.failed !== true && typeof entry.text === 'string' && entry.text.includes(FIXTURE_SENTINEL),
+  );
+  const assistants = settled.entries.filter((entry) => entry.role === 'assistant');
+  const reply = assistants
+    .map((entry) => String(entry.text ?? ''))
+    .join('\n')
+    .trim();
+  const assistantError = [...assistants]
+    .reverse()
+    .map((entry) => (typeof entry.error === 'string' && entry.error ? entry.error : undefined))
+    .find((value) => value !== undefined);
+
+  const evidence = {
+    settled: settled.settled,
+    elapsedMs,
+    readFixture,
+    tools,
+    reads: { calls: readEntries.length, failed: readEntries.filter((entry) => entry.failed === true).length },
+    reply: reply.length > 1500 ? `${reply.slice(0, 1500)}…` : reply,
+    replyChars: reply.length,
+    assistantError: assistantError ?? (settled.settled ? undefined : settled.failure),
+  };
+
+  if (!settled.settled) {
+    return { attempt, ...evidence, verdict: 'fail', reason: `等 ${Math.round(ctx.timeoutMs / 1000)}s 没跑完` };
+  }
+  if (reply.length === 0) {
+    return {
+      attempt,
+      ...evidence,
+      verdict: 'fail',
+      reason: evidence.assistantError ? `模型调用失败：${evidence.assistantError}` : '没有回复正文',
+    };
+  }
+  return { attempt, ...evidence, ...judgeAttempt(item, evidence) };
+}
+
+// ---------------------------------------------------------------------------
+// 4. 结果落盘 / 打印
+// ---------------------------------------------------------------------------
+
+function timestamp(): string {
+  return new Date().toISOString().replace(/[:.]/g, '-').replace('T', '_').replace('Z', '');
+}
+
+function writeResult(options: Options, config: ModelConfig, results: CaseResult[], meta: Record<string, unknown>): string {
+  fs.mkdirSync(options.out, { recursive: true });
+  const file = path.join(options.out, `${timestamp()}.json`);
+  const passed = results.filter((result) => result.verdict === 'pass').length;
+  const payload = {
+    tool: 'prompt:eval',
+    spec: 'docs/refactor/08-spec-prompt-dedup.md §3.1（第 1–6 条）',
+    ranAt: new Date().toISOString(),
+    provider: { id: 'prompt-eval', api: config.api, baseUrl: config.baseUrl, model: config.modelId },
+    fixture: { dir: path.relative(REPO_ROOT, FIXTURE_DIR), file: FIXTURE_FILE, sentinel: FIXTURE_SENTINEL, ...meta },
+    summary: { total: results.length, passed, failed: results.length - passed },
+    cases: results.map((result) => ({
+      id: result.case.id,
+      question: result.case.question,
+      expected: result.case.expected,
+      requiresRead: result.case.requiresRead,
+      verdict: result.verdict,
+      reason: result.reason,
+      elapsedMs: result.elapsedMs,
+      attempts: result.attempts,
+    })),
+  };
+  fs.writeFileSync(file, `${JSON.stringify(payload, null, 2)}\n`);
+  return file;
+}
+
+function printSummary(results: CaseResult[], config: ModelConfig, file: string): void {
+  const rows = results.map((result) => {
+    const last = result.attempts[result.attempts.length - 1];
+    return {
+      id: String(result.case.id),
+      question: result.case.question,
+      read: last.readFixture ? '✓' : '✗',
+      verdict: result.verdict === 'pass' ? '✓ 过' : '✗ 失败',
+      retried: result.attempts.length > 1 ? `重跑 ${result.attempts.length - 1} 次` : '',
+      seconds: `${(result.elapsedMs / 1000).toFixed(1)}s`,
+      reason: result.reason ?? '',
+    };
+  });
+  const width = (key: keyof (typeof rows)[number], title: string) =>
+    Math.max(title.length, ...rows.map((row) => row[key].length));
+  const widths = {
+    id: width('id', '#'),
+    question: width('question', '问题'),
+    read: width('read', 'read'),
+    verdict: width('verdict', '结论'),
+    retried: width('retried', '重跑'),
+    seconds: width('seconds', '用时'),
+  };
+  const line = (cells: Record<keyof typeof widths, string>) =>
+    [
+      cells.id.padEnd(widths.id),
+      cells.question.padEnd(widths.question),
+      cells.read.padEnd(widths.read),
+      cells.verdict.padEnd(widths.verdict),
+      cells.retried.padEnd(widths.retried),
+      cells.seconds.padStart(widths.seconds),
+    ].join('  ');
+  console.log(`\n${line({ id: '#', question: '问题', read: 'read', verdict: '结论', retried: '重跑', seconds: '用时' })}`);
+  for (const row of rows) console.log(line(row));
+
+  const failed = results.filter((result) => result.verdict === 'fail');
+  if (failed.length > 0) {
+    console.log('');
+    for (const result of failed) {
+      console.log(`✗ #${result.case.id} ${result.case.question}`);
+      console.log(`  原因：${result.reason ?? '（没有记录）'}`);
+      const last = result.attempts[result.attempts.length - 1];
+      if (last.reply) console.log(`  回复：${last.reply.replace(/\s+/g, ' ').slice(0, 300)}`);
+      if (last.assistantError) console.log(`  模型报错：${last.assistantError.slice(0, 300)}`);
+    }
+  }
+  console.log(
+    `\n模型：${config.modelId}（provider prompt-eval / ${config.api}）· ${results.length - failed.length}/${results.length} 通过`,
+  );
+  console.log(`结果：${path.relative(REPO_ROOT, file) || file}`);
+}
+
+// ---------------------------------------------------------------------------
+// 5. 主流程
+// ---------------------------------------------------------------------------
+
+async function main(): Promise<number> {
+  const options = parseArgs(process.argv.slice(2));
+  const selected = PROMPT_EVAL_CASES.filter(
+    (item) => options.only.length === 0 || options.only.includes(item.id),
+  );
+
+  const configured = readModelConfig();
+  if (!configured.ok) {
+    console.log(`⚠ 未配置模型，跳过：缺 ${configured.missing.join(' / ')}`);
+    console.log('  这是**跳过**，不是通过：本次一条用例都没跑，不能当作提示词门禁的证据。');
+    console.log(`  怎么配、怎么跑：${DOC}`);
+    console.log('    export PROMPT_EVAL_BASE_URL=https://api.example.com/v1   # OpenAI 兼容，请求打到 <baseURL>/chat/completions');
+    console.log('    export PROMPT_EVAL_MODEL=<模型 id>');
+    console.log('    export PROMPT_EVAL_API_KEY=<key>                        # 网关不需要就留空');
+    console.log('    npm run prompt:eval');
+    console.log('  验收 / 门禁要「必须跑」时加 --require-model（缺配置退出码 2，不算通过）。');
+    return options.requireModel ? 2 : 0;
+  }
+  const config = configured.config;
+
+  console.log(`提示词行为评测：${config.modelId}（provider prompt-eval / ${config.api}）· ${selected.length} 条`);
+  console.log(`夹具：${path.relative(REPO_ROOT, path.join(FIXTURE_DIR, FIXTURE_FILE))}（挂到临时工作目录，走真实 workspace-rules 注入）`);
+
+  const scratch = seedScratch(config);
+  let platform: PlatformLike | undefined;
+  try {
+    const server = await import('../src/server.js');
+    platform = server.platform as PlatformLike;
+    const workspace = platform.store.createWorkspace({ name: 'prompt-eval', path: scratch.workspace });
+    const ctx: RunContext = {
+      platform,
+      workspaceId: workspace.id,
+      model: { provider: 'prompt-eval', modelId: config.modelId },
+      timeoutMs: options.timeoutSec * 1000,
+    };
+
+    const results: CaseResult[] = [];
+    for (const item of selected) {
+      const caseStarted = Date.now();
+      const attempts: AttemptRecord[] = [];
+      for (let attempt = 1; ; attempt += 1) {
+        const record = await runAttempt(ctx, item, attempt);
+        attempts.push(record);
+        const mark = record.verdict === 'pass' ? '✓' : '✗';
+        console.log(
+          `  ${mark} #${item.id} 第 ${attempt} 次（${(record.elapsedMs / 1000).toFixed(1)}s，` +
+            `read ${record.reads.calls} 次${record.readFixture ? '·读到夹具' : ''}）` +
+            (record.verdict === 'pass' ? '' : `：${record.reason ?? '失败'}`),
+        );
+        if (record.verdict === 'pass') break;
+        if (!options.retry || attempt >= 2) break;
+      }
+      const last = attempts[attempts.length - 1];
+      results.push({
+        case: item,
+        verdict: last.verdict,
+        reason: last.reason,
+        attempts,
+        elapsedMs: Date.now() - caseStarted,
+      });
+    }
+
+    // 让在飞的轮次收尾再停，免得 stop 撞上回执唤醒。
+    await sleep(400);
+    const prompt = await (async () => {
+      // 顺带记一笔注入长度：降级会丢标题，那会让「没读就答错」变成「没标题可读」。
+      const { AgentsPromptCache } = await import('../src/domain/agents-md.js');
+      return new AgentsPromptCache().promptFor(scratch.workspace);
+    })();
+    await platform.stop();
+    platform = undefined;
+
+    const file = writeResult(options, config, results, {
+      injectedChars: prompt?.totalChars,
+      degraded: prompt?.degraded,
+    });
+    printSummary(results, config, file);
+    return results.every((result) => result.verdict === 'pass') ? 0 : 1;
+  } finally {
+    if (platform) await platform.stop().catch(() => undefined);
+    fs.rmSync(scratch.root, { recursive: true, force: true });
+  }
+}
+
+main()
+  .then((code) => {
+    process.exitCode = code;
+    // 平台停了但可能还有句柄（sqlite / 定时器）：给两秒自然退出，退不掉再强制。
+    setTimeout(() => process.exit(code), 2000).unref();
+  })
+  .catch((error) => {
+    console.error(`\n✗ prompt:eval 跑挂了：${error instanceof Error ? error.stack : String(error)}`);
+    process.exit(2);
+  });
