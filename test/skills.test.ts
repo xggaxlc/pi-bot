@@ -115,6 +115,8 @@ fs.writeFileSync(path.join(helpersDir, 'notes.md'), '参考说明', 'utf-8');
 fs.writeFileSync(path.join(helpersDir, '.git', 'HEAD'), 'ref: refs/heads/main', 'utf-8');
 fs.writeFileSync(path.join(helpersDir, 'node_modules', 'noop.js'), 'module.exports = 1;', 'utf-8');
 fs.writeFileSync(path.join(helpersDir, 'big.txt'), 'x'.repeat(65 * 1024), 'utf-8');
+// A save in another session writes `.kbd-save-*.tmp` then renames: the listing must never advertise one.
+fs.writeFileSync(path.join(helpersDir, '.kbd-save-123-abc.tmp'), 'half a file', 'utf-8');
 // A helper symlinked outside the skill directory: listed nowhere, read nowhere.
 fs.symlinkSync(os.tmpdir(), path.join(helpersDir, 'escape'));
 // `root/nested/inner/SKILL.md` is a file inside `nested` (which is not a skill itself), never a skill of its own.
@@ -256,6 +258,7 @@ test('K-b: skill_read lists the files next to SKILL.md', async () => {
   assert.doesNotMatch(text, /- SKILL\.md \(/, 'the SKILL.md itself is not a helper');
   assert.doesNotMatch(text, /\.git|node_modules/, 'never skill content');
   assert.doesNotMatch(text, /escape/, 'a symlink leaving the skill directory is not advertised');
+  assert.doesNotMatch(text, /\.kbd-save-/, 'half-written temp files of a concurrent save are not advertised');
 });
 
 test('K-b: `file` reads one helper and does not repeat the listing', async () => {

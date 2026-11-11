@@ -270,6 +270,8 @@ export function skillFileListing(skill: Skill): { files: SkillFile[]; total: num
     }
     for (const entry of entries) {
       if (SKILL_FILE_SKIP.has(entry.name)) continue;
+      // A save in another session writes `.kbd-save-*.tmp` then renames (`skill-save.ts`): never advertised.
+      if (entry.name.startsWith('.kbd-save-')) continue;
       const absolute = path.join(dir, entry.name);
       const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
       // A symlink is listed only when it resolves inside this skill directory (a helper pointing at

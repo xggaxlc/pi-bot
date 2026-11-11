@@ -216,6 +216,23 @@ test('K-d: one skill_events row per save, and bot.yaml never grows a skill switc
   assert.doesNotMatch(yaml, /origin|updated: "\d{4}-|skill_save|hidden/, 'bot.yaml 不出现技能开关或 origin');
 });
 
+test('K-d: the write lands atomically — no temp files, and the index sees it immediately', async () => {
+  const saved = await save({ name: 'atomic', description: '原子写入。', body: '# atomic\n\n正文。' });
+  assert.equal(saved.isError, undefined, textOf(saved));
+  const dir = path.join(privateRoot, 'atomic');
+  assert.deepEqual(
+    fs.readdirSync(dir).filter((name) => name.startsWith('.kbd-save-')),
+    [],
+    '写临时文件 + rename，不留在目录里',
+  );
+  // No index freeze (K-f is out of scope): the next read of the index is already the new description.
+  assert.equal(
+    platform.listSkills(botId).find((skill) => skill.name === 'atomic')?.description,
+    '原子写入。',
+    '保存后不用 clear() 缓存，下一次扫描就看得见',
+  );
+});
+
 test('K-d: the saved skill is readable and listed like any other', async () => {
   const listing = await tool('skill_list')({}, fakeApi, undefined);
   assert.match(textOf(listing), /- audited \(bot\): 审计用。/);

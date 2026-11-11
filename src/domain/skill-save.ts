@@ -120,11 +120,11 @@ export function savePrivateSkill(input: SkillSaveInput & { botId: string }): Ski
       const target = path.join(dir, ...file.path.split('/'));
       ensureDir(path.dirname(target), createdDirs);
       if (!fs.existsSync(target)) created.push(target);
-      fs.writeFileSync(target, file.content, 'utf-8');
+      writeAtomic(target, file.content);
       written.push(file.path);
     }
     if (!skillExisted) created.push(skillFile);
-    fs.writeFileSync(skillFile, content, 'utf-8');
+    writeAtomic(skillFile, content);
     written.push('SKILL.md');
   } catch (error) {
     for (const file of created.reverse()) {
@@ -221,6 +221,34 @@ export function renderSkillFile(input: { name: string; description: string; body
     '',
   ].join('\n');
   return frontmatter;
+}
+
+/**
+ * Temp name a save writes before renaming over the real file. The listing skips this prefix (`skills.ts`), so
+ * a concurrent `skill_read` on another session cannot advertise half a script as a helper.
+ */
+export const SKILL_TEMP_PREFIX = '.kbd-save-';
+
+/**
+ * Write-then-`rename`: another session reading the same skill directory sees either the old file or the new
+ * one, never a half-written one. Rename is atomic within a filesystem, and both paths are in the same dir.
+ */
+function writeAtomic(target: string, content: string): void {
+  const temp = path.join(
+    path.dirname(target),
+    `${SKILL_TEMP_PREFIX}${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.tmp`,
+  );
+  try {
+    fs.writeFileSync(temp, content, 'utf-8');
+    fs.renameSync(temp, target);
+  } catch (error) {
+    try {
+      fs.rmSync(temp, { force: true });
+    } catch {
+      // the temp file was never created, or is already gone
+    }
+    throw error;
+  }
 }
 
 /** `mkdirSync` that records which directories it actually created, so a rollback can remove just those. */
