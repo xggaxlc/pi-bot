@@ -41,4 +41,6 @@ export const PROMPT_NAMES: readonly string[] = [
   'tools/send_file',
   'tools/report_to_user',
   'tools/list_bots',
+  // 提交 5：platform.ts 的用户正文前缀（§1.3 #23），无变量
+  'events/user-prefix',
 ];

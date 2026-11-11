@@ -80,6 +80,7 @@ const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-prompt-move-'));
 process.env.PI_BOT_DATA = dataDir;
 process.env.PI_BOT_NO_SERVE = '1';
 const { renderMcpEnvironmentsPrompt, renderRemoteEnvironmentsPrompt } = await import('../src/runtime/threads.js');
+const { cleanUserMessageText } = await import('../src/runtime/live-view.js');
 
 /** `platformLabel()` 的口径：本机平台，不是写死的 OS。 */
 const PLATFORM = ({ darwin: 'macOS', linux: 'Linux', win32: 'Windows' } as Record<string, string>)[process.platform] ?? process.platform;
@@ -110,4 +111,11 @@ test('MCP 段：状态三种字留在 TS 当值，工具名仍走 sanitizeMcpToo
 
 test('MCP 段：一个服务都没有时整段不渲染', () => {
   assert.equal(renderMcpEnvironmentsPrompt([]), '');
+});
+
+test('用户正文前缀逐字不变：剥前缀的正则仍认同一串', () => {
+  const prefix = renderPrompt('events/user-prefix');
+  assert.equal(prefix, '[来自系统真实用户本人]：');
+  // `platform.ts` 的 `startsWith` 与 `live-view.ts` 的正则都对着这一串；前缀搬进 md 但字一个字没改。
+  assert.equal(cleanUserMessageText(`${prefix}\n你好`), '你好');
 });
