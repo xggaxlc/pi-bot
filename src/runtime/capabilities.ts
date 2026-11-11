@@ -146,12 +146,15 @@ export function rigidBehaviorGuidelines(dataDir: string): string {
 /**
  * Generate structured capability prompt lines based on available extensions and tools.
  * Neutral, objective, and automatically updates as extensions/tools change.
+ *
+ * **`deferred` 的工具不进这份清单（P-d）**：它们不在当轮请求里，名字写在这里就是让模型去调一个它没有的工具。
+ * 清单只列**当轮真的提供**的那一档；延迟的那一档由 `tool_search` 自己介绍（`prompts/kernel/rigid.md` 里那句）。
  */
 export function renderCapabilityPrompt(extensions: readonly Extension[]): string {
   const toolMap = new Map<string, ToolRegistration>();
   for (const ext of extensions) {
     for (const tool of ext.tools ?? []) {
-      if (tool && tool.name) {
+      if (tool && tool.name && tool.deferred !== true) {
         toolMap.set(tool.name, tool as ToolRegistration);
       }
     }

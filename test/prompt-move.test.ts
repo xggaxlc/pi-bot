@@ -71,15 +71,16 @@ test('kernel/peers 只有句头，名单仍由 TS 用 \\n 接在后面', () => {
 });
 
 // -----------------------------------------------------------------------------
-// 快照看不到的 system 段：远程环境 / MCP（没有配环境时整段不渲染，快照里是空的）
-// 期望值来自搬迁前的 `renderRemoteEnvironmentsPrompt` / `renderMcpEnvironmentsPrompt`，逐字抄。
+// 快照看不到的 system 段：远程环境（没有配环境时整段不渲染，快照里是空的）
+// 期望值来自搬迁前的 `renderRemoteEnvironmentsPrompt`，逐字抄。
+// MCP 那一块在 P-d / D173 连同 `prompts/kernel/mcp-*.md` 一起删了：MCP 工具全部 deferred，靠 tool_search 发现。
 // -----------------------------------------------------------------------------
 
 // `threads.ts` 在 import 时解析 `PATHS`（`PI_BOT_TEST=1` 且没有数据目录会抛），所以先给它一个临时目录再动态 import。
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-prompt-move-'));
 process.env.PI_BOT_DATA = dataDir;
 process.env.PI_BOT_NO_SERVE = '1';
-const { renderMcpEnvironmentsPrompt, renderRemoteEnvironmentsPrompt } = await import('../src/runtime/threads.js');
+const { renderRemoteEnvironmentsPrompt } = await import('../src/runtime/threads.js');
 const { cleanUserMessageText } = await import('../src/runtime/live-view.js');
 
 /** `platformLabel()` 的口径：本机平台，不是写死的 OS。 */
@@ -97,20 +98,6 @@ test('远程环境段：机器行由调用方拼好传入，desc 的尾随空格
 
 test('远程环境段：没有启用的机器时整段不渲染', () => {
   assert.equal(renderRemoteEnvironmentsPrompt({ off: { id: 'off', name: 'off', enabled: false, cwd: '/x' } } as never), '');
-});
-
-test('MCP 段：状态三种字留在 TS 当值，工具名仍走 sanitizeMcpToolName', () => {
-  const text = renderMcpEnvironmentsPrompt([
-    { name: 'files', type: 'stdio', connected: true, tools: [{ name: 'read_file' }, { name: 'write_file' }] },
-    { name: 'broken', type: 'http', connected: false, error: 'ECONNREFUSED', tools: [] },
-    { name: 'idle', type: 'sse', connected: false, tools: [{ name: 'ping' }] },
-  ] as never);
-  const expected = "<mcp-environments>\n## 模型上下文协议（MCP 环境与工具）\n当前系统支持 Model Context Protocol (MCP)。配置文件为 `~/.pi-bot/mcp.json`，或在平台设置「MCP 服务」中图形化管理。\n\n当前可用 MCP 服务与挂载工具：\n- files (stdio, 已连接): 包含工具 mcp_files_read_file, mcp_files_write_file\n- broken (http, 连接失败: ECONNREFUSED): 包含工具 无可用工具\n- idle (sse, 未连接): 包含工具 mcp_idle_ping\n\n代配与维护指引：\n- 当用户希望接入新的 MCP 服务时，你可以直接通过读取/编辑 `~/.pi-bot/mcp.json` 协助添加，或指导用户在设置界面配置标准 command/args 或 url。\n</mcp-environments>";
-  assert.equal(text, expected);
-});
-
-test('MCP 段：一个服务都没有时整段不渲染', () => {
-  assert.equal(renderMcpEnvironmentsPrompt([]), '');
 });
 
 test('用户正文前缀逐字不变：剥前缀的正则仍认同一串', () => {

@@ -267,7 +267,6 @@ test('旧版冻结的 DM 提示词（带摘要、frozenAt=0）在下一次运行
     doc.frozenAt = 0;
     doc.frozenPeers = '';
     doc.frozenRemote = '';
-    doc.frozenMcp = '';
   }, ctx);
 
   assert.equal(await platform.threadService.ensureAgentChange(dm), true, '升级后第一次运行开始就重算');

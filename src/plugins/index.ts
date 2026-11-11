@@ -1,4 +1,5 @@
 import type { Extension } from '@earendil-works/pi-durable';
+import { createToolSearchExtension } from '@earendil-works/pi-durable/tool-search';
 import type { PluginMeta } from '../domain/plugins.js';
 import type { PluginServices } from '../runtime/services.js';
 import { createIdentityPlugin } from './identity.js';
@@ -33,6 +34,10 @@ import { createMcpPlugin } from './mcp.js';
  * checking the rendered prompt order.
  */
 export const PLUGIN_META: PluginMeta[] = [
+  // `tool-search` 是延迟工具的**唯一**入口（P-d）：`deferred: true` 的工具不进当轮请求，模型只能先调它。
+  // 所以它 `alwaysOn`，并且**不进** `bot.yaml` 的插件开关（`~/.pi-bot/plugins.json`）：关掉它等于把那些工具藏死。
+  // 它没有 prompt section，加进来不改变任何段的顺序。
+  { id: 'tool-search', alwaysOn: true },
   { id: 'identity', alwaysOn: true },
   { id: 'memory' },
   { id: 'security', alwaysOn: true },
@@ -52,7 +57,8 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
   const extensions = new Map<string, Extension>();
   const add = (extension: Extension) => extensions.set(extension.name, extension);
 
-  // Same order as PLUGIN_META (see the comment there): L0 instructions, memory, then capabilities.
+  // Same order as PLUGIN_META (see the comment there): the search entry, L0 instructions, memory, then capabilities.
+  add(createToolSearchExtension());
   add(createIdentityPlugin(services));
   add(createMemoryPlugin(services));
   add(createSecurityPlugin(services));

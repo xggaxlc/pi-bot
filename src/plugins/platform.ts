@@ -14,6 +14,7 @@ interface PlatformToolArgs {
 export function createPlatformPlugin(services: PluginServices) {
   const platformTool = defineTool({
     name: 'platform',
+    deferred: true,
     description:
       'Platform management tool. Manage bots, groups, and inspect available models. Actions: ' +
       '`bots.create` (create a new bot, optionally with explicit id [auto-generated if omitted], from template or with custom soul/group), ' +

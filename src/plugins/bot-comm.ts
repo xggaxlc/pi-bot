@@ -59,6 +59,7 @@ export function createBotCommPlugin(services: PluginServices) {
 
   const messageTask = defineTool({
     name: 'message_task',
+    deferred: true,
     description: renderPrompt('tools/message_task'),
     parameters: obj({ taskId: str(), text: str(), mode: opt(str()) }),
     execute: async (rawArgs, api, _ctx) => {
@@ -77,6 +78,7 @@ export function createBotCommPlugin(services: PluginServices) {
 
   const cancelTask = defineTool({
     name: 'cancel_task',
+    deferred: true,
     // 说清它到底做了什么：撤得掉的是「排队中的派发」，撤不掉的是已经开跑的那一轮（实测过：以前界面说
     // 已取消，执行方照样跑完并产出结果）。
     description: renderPrompt('tools/cancel_task'),
@@ -158,6 +160,7 @@ export function createBotCommPlugin(services: PluginServices) {
 
   const cancelSubagent = defineTool({
     name: 'cancel_subagent',
+    deferred: true,
     description: renderPrompt('tools/cancel_subagent'),
     parameters: obj({ runId: str(), reason: opt(str()) }),
     execute: async (rawArgs, api, _ctx) => {

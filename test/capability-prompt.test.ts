@@ -61,8 +61,9 @@ test('renderCapabilityPrompt dynamically renders single and grouped tools', () =
   assert.ok(prompt.startsWith('## 当前可用能力与工具'));
   // Code & engineering category
   assert.ok(prompt.includes('- 代码与工程：bash（执行 shell 命令）、read/write/edit（文件读写与精确替换）、list_dir（列出目录树）'));
-  // Web search category
-  assert.ok(prompt.includes('- 联网与检索：web_search（联网搜索）、web_fetch（抓取网页纯文本内容）'));
+  // P-d（D173）：`deferred` 的工具**不进清单** —— 它们不在当轮请求里，名字写在这儿就是让模型去调一个它没有的工具。
+  assert.ok(!prompt.includes('web_search'), 'defers 的 web_search 不该出现在能力清单里');
+  assert.ok(!prompt.includes('联网与检索'));
   // Todo category
   assert.ok(prompt.includes('- 待办管理：todo_write/todo_read（查看与更新会话待办事项）'));
   // Other categories whose plugins are absent must not appear

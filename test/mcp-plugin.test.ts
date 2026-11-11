@@ -208,7 +208,6 @@ const {
   mcpTools,
 } = await import('../src/plugins/mcp.js');
 
-const { renderMcpEnvironmentsPrompt } = await import('../src/runtime/threads.js');
 const { EXTERNAL_NOTICE } = await import('../src/plugins/external-content.js');
 const { app, platform } = await import('../src/server.js');
 
@@ -348,7 +347,8 @@ test('Platform initializes MCP plugin and registers MCP tools for Bots end-to-en
   const dm = await platform.ensureDmThread(bot.id);
   assert.ok(dm);
 
-  // Verify capability prompt includes MCP tools
+  // P-d（D173）：MCP 工具一律 deferred —— 不进当轮请求，也不再写进能力清单（名字写着、当轮又不提供，模型只会去调一个
+  // 它没有的工具）。服务器列表那一整块提示词同时删了，MCP 的发现入口只剩 `tool_search`（上游描述里就写着这一句）。
   const threadService = (platform as any).threads;
   const instructions = threadService.instructionsFor(bot, {
     kind: 'dm',
@@ -356,18 +356,15 @@ test('Platform initializes MCP plugin and registers MCP tools for Bots end-to-en
     depth: 0,
   });
 
-  assert.ok(
-    instructions.includes('mcp_calc_add_numbers'),
-    'Bot capability prompt should dynamically include MCP tools',
-  );
-  assert.ok(
-    instructions.includes('<mcp-environments>'),
-    'Bot system prompt should inject <mcp-environments> block',
-  );
-  assert.ok(
-    instructions.includes('calc (stdio, 已连接)'),
-    'MCP prompt should state calc connection status',
-  );
+  assert.ok(!instructions.includes('mcp_calc_add_numbers'), '延迟的 MCP 工具不该出现在能力清单里');
+  assert.ok(!instructions.includes('<mcp-environments>'), 'MCP 提示词块已删');
+
+  const mcpExtension = (platform as any).extensions.get('mcp');
+  const mcpToolNames = ((mcpExtension?.tools ?? []) as { name: string }[]).map((tool) => tool.name);
+  assert.ok(mcpToolNames.includes('mcp_calc_add_numbers'), 'MCP 工具仍然注册，只是延迟到 tool_search 之后');
+  for (const tool of (mcpExtension?.tools ?? []) as { name: string; deferred?: boolean }[]) {
+    assert.equal(tool.deferred, true, `${tool.name} 必须 deferred`);
+  }
 });
 
 test('MCP server management: listMcpServersStatus, upsertMcpServer, testMcpServer, removeMcpServer', async () => {
@@ -415,32 +412,6 @@ test('MCP server management: listMcpServersStatus, upsertMcpServer, testMcpServe
   // Non-existent remove returns false
   const notFoundRemove = await removeMcpServer('ghost', mcpJsonPath);
   assert.equal(notFoundRemove, false);
-});
-
-test('renderMcpEnvironmentsPrompt renders structured markdown and respects empty state', () => {
-  const emptyPrompt = renderMcpEnvironmentsPrompt([]);
-  assert.equal(emptyPrompt, '');
-
-  const rendered = renderMcpEnvironmentsPrompt([
-    {
-      name: 'calc',
-      type: 'stdio',
-      connected: true,
-      tools: [{ name: 'add_numbers' }, { name: 'get_sample_image' }],
-    },
-    {
-      name: 'remote_api',
-      type: 'sse',
-      connected: false,
-      error: 'Connection refused',
-      tools: [],
-    },
-  ]);
-
-  assert.ok(rendered.includes('<mcp-environments>'));
-  assert.ok(rendered.includes('calc (stdio, 已连接): 包含工具 mcp_calc_add_numbers, mcp_calc_get_sample_image'));
-  assert.ok(rendered.includes('remote_api (sse, 连接失败: Connection refused): 包含工具 无可用工具'));
-  assert.ok(rendered.includes('</mcp-environments>'));
 });
 
 test('REST API: /api/mcp routes perform query, upsert, test, and delete', async () => {

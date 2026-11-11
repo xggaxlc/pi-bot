@@ -1,1 +1,0 @@
-- {{mcp.name}} ({{mcp.type}}, {{mcp.status}}): 包含工具 {{mcp.tools}}

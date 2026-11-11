@@ -200,8 +200,10 @@ async function acquireSearchSlot(): Promise<boolean> {
 }
 
 // ------------------------------------------------------------------ tools
+// 延迟载入（P-d）：描述与参数照旧，只是**不进当轮请求**，模型先 `tool_search` 再拿到这里两个工具。
 const webSearch = defineTool({
   name: 'web_search',
+  deferred: true,
   description: 'Search the web. Returns titles, URLs and snippets. Follow up with web_fetch to read a page.',
   parameters: obj({ query: str(), count: opt(str()) }),
   execute: async (rawArgs, _api, _ctx) => {
@@ -323,6 +325,7 @@ const webSearch = defineTool({
 const fetchTool = (options: GuardedFetchOptions) =>
   defineTool({
     name: 'web_fetch',
+    deferred: true,
     description: 'Fetch a URL and return its readable text (HTML is stripped). Use for documentation pages.',
     parameters: obj({ url: str(), maxChars: opt(str()) }),
     execute: async (rawArgs, _api, _ctx) => {
