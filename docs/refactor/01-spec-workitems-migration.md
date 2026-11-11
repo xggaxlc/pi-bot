@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS work_items (
   owner_bot_id TEXT NOT NULL, executor_bot_id TEXT NOT NULL, parent_work_id TEXT,
   origin_conversation_id TEXT, executor_dm_id TEXT, session_conversation_id TEXT,
   runtime_task_id TEXT,
-  status TEXT NOT NULL CHECK (status IN ('queued','running','completed','failed','cancelled','timeout')),
+  status TEXT NOT NULL CHECK (status IN ('queued','running','completed','failed','cancelled','timeout','skipped')),
   continue_of TEXT, round INTEGER,
   title TEXT NOT NULL, spec TEXT NOT NULL DEFAULT '', progress TEXT NOT NULL DEFAULT '',
   result TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', turns INTEGER, cost REAL,
@@ -39,6 +39,14 @@ CREATE TABLE IF NOT EXISTS work_items (
 ```
 
 `priority`、`pending_change_id`、`schedule_id` 是 §3.3 没写、但仍在用的列，升成真实列，不塞 `meta`（D55 的 token 不能进 UI；按计划查运行是现有热路径）。`deadline_at` 本轮全空（截止在 C1-b 的 checkpoint，不在 `bot.db`）。
+
+**`status` 是七值，第七个是 `skipped`。** 它不是新造的状态机状态，而是 `scheduled_task_runs.status='skipped'` 原样抄过来的
+（D151：上一次还在跑 → `overlap`；停机超过 15 分钟 → `restart-miss`）。**`skipped` 只由定时运行产生**，工单与分身永远不会是它
+（`tasks` / `subagent_runs` 的 `CHECK` 仍是六值），所以读侧看到它就只有一个含义——「这一档没跑」，不必再看 `kind`；
+`skip_reason`（`overlap` / `restart-miss`）也只在这种行上有值。c1f2 之前据「它不是第七态」而排掉 `skipped` 行的口径作废：源表里只要有跳过行，六值 `CHECK` 会让整次迁移 exit 5（G-42 的越界预检）。
+
+SQLite 改不了 `CHECK`：已有 `work_items` 是旧 DDL（六值）时**不做表重建**，迁移层认出来（`staleStatusCheckOf`）就拒绝并写明
+`DROP TABLE work_items; DROP TABLE work_ledger_meta;` 两句——会撞上的只有「用旧代码 apply 过的演练库」，生产第一次启动本来就是按本节的 DDL 建表。
 
 索引（D137，`CREATE INDEX IF NOT EXISTS`，与回填同一事务）。§3.3 点名的五个：`idx_work_items_executor_bot_id_status` `(executor_bot_id, status)`、`idx_work_items_owner_bot_id_status` `(owner_bot_id, status)`、`idx_work_items_origin_conversation_id`、`idx_work_items_session_conversation_id`、`idx_work_items_parent_work_id`。另加三个替旧热路径，不是预建：`idx_work_items_created_at` `(created_at DESC)`、`idx_work_items_runtime_task_id`、`idx_work_items_schedule_id_started_at` `(schedule_id, started_at DESC)`。`session_conversation_id` 替掉表达式索引 `idx_tasks_execution_conversation`，查询禁止再写 `COALESCE`。不建 `continue_of` 索引。旧名 `tasks_status`、`tasks_to_bot` 随表删除。
 
@@ -66,7 +74,7 @@ CREATE TABLE IF NOT EXISTS work_ledger_meta (
 | `executor_dm_id` | `conversation_id` | 新，NULL | 新，NULL |
 | `session_conversation_id` | `CASE WHEN task_conversation_id = conversation_id THEN NULL ELSE NULLIF(task_conversation_id,'') END` | `NULLIF(subagent_conversation_id,'')` | `NULLIF(worker_conversation_id,'')` |
 | `runtime_task_id` | 同名 | 同名 | 同名 |
-| `status` | 同名，原样 | 同名，原样 | 同名，原样（无 `queued`） |
+| `status` | 同名，原样 | 同名，原样 | 同名，原样（无 `queued`；`skipped` 只在这一列出现） |
 | `continue_of` / `round` | 新，或抄（若列在） | 同左 | 新，NULL |
 | `title` | 同名 | 同名 | `COALESCE(scheduled_tasks.title,'')` |
 | `spec` | 同名 | 同名 | 新 `''`（prompt 在计划上，可能已改，不抄） |
@@ -152,6 +160,7 @@ UPDATE work_ledger_meta SET phase = 'cleaned' WHERE id = 1;
 7. `approvals.task_id`、`audit.task_id` 非空且两张表都不认识：不中止，进报告。
 8. `continue_of` 非空且不在 `work_items.id`：中止。源表没有该列则跳过。
 9. 源行 `task_conversation_id = conversation_id` 但对应 `session_conversation_id` 不是 NULL：中止。条数本身不中止，写进报告。
+10. `status='skipped'` 与 `skip_reason` 不自洽（`skipped` 没原因、或非 `skipped` 却有原因）：**不中止**，进报告。写口不会产生这种行（`scheduler.ts` 两处都同时写 `status` / `scheduled_at` / `skip_reason`），未知原因在 UI 落到「这次跳过」，不值得卡切换日。
 
 `--dry-run` 看逻辑内容：没有 `work_items`，源表行数不变。不要用文件 mtime（ROLLBACK 后 WAL 仍可能碰文件）。
 

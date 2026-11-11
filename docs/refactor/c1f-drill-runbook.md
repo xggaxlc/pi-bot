@@ -118,10 +118,10 @@ q "$DRILL/bot.db" "SELECT 'tasks' t, status, COUNT(*) n FROM tasks GROUP BY stat
 q "$DRILL/bot.db" "SELECT (SELECT COUNT(*) FROM tasks) tasks, (SELECT COUNT(*) FROM subagent_runs) subs, (SELECT COUNT(*) FROM scheduled_task_runs) runs, (SELECT COUNT(*) FROM scheduled_tasks) schedules, (SELECT COUNT(*) FROM approvals) approvals, (SELECT COUNT(*) FROM audit) audit"
 ```
 期望：`routine/completed` 79，`subagent/completed` 7、`failed` 2，`tasks/cancelled` 15、`completed` 226、`failed` 25、`running` 5、`timeout` 1。第二句 `272, 9, 79, 7, 0, 45`。任务单里的「7」是计划表，不是运行表。
-**C5 同词映射；六值以外必须为 0。** 允许的词只有 `queued|running|completed|failed|cancelled|timeout`。禁止把 `waiting` / `sleeping` 改写成别的词。
+**C5 同词映射；七值以外必须为 0。** 允许的词只有 `queued|running|completed|failed|cancelled|timeout|skipped`。`skipped` 是第七个，**只由定时运行产生**（D151 的重叠 / 停机错过，`scheduled_task_runs.status`），工单与分身永远不会是它；这份旧副本里恰好 0 行，0.3.0 之后拍的副本有几行都算对。禁止把 `waiting` / `sleeping` 改写成别的词。
 
 ```bash
-q "$DRILL/bot.db" "SELECT COUNT(*) n FROM (SELECT status FROM tasks UNION ALL SELECT status FROM subagent_runs UNION ALL SELECT status FROM scheduled_task_runs) WHERE status NOT IN ('queued','running','completed','failed','cancelled','timeout')"
+q "$DRILL/bot.db" "SELECT COUNT(*) n FROM (SELECT status FROM tasks UNION ALL SELECT status FROM subagent_runs UNION ALL SELECT status FROM scheduled_task_runs) WHERE status NOT IN ('queued','running','completed','failed','cancelled','timeout','skipped')"
 q "$DRILL/bot.db" "SELECT kind, status, COUNT(*) n FROM work_items GROUP BY 1, 2 ORDER BY 1, 2"
 ```
 期望：第一句 `[{"n":0}]`。第二句必须非 0 退出，且报 `no such table: work_items`。它若返回行，说明已经提交，本副本判失败。干净夹具上第二句才应等于 C4（`kind` 为 `assignment` / `subagent` / `routine_run`）。本演练不造那份夹具，所以「目标侧同词」本副本不可达；源侧这条现在就能证明没有词表以外的状态。
@@ -249,7 +249,7 @@ C11 成功提交 `work_items` 是通过，不是事故。步骤 7 不在本演�
 
 1. **条目数。** 旧表仍是任务 272、分身 9、定时运行 79、计划 7、审批 0、审计 45。C11 之后 `work_items` 行数与这三表相等，不是「表不存在」。
 2. **有没有丢状态。** 源侧 cancelled 15、completed 226、failed 25、running 5、timeout 1，分身 completed 7 / failed 2，运行 completed 79。C11 之后按 `kind` + `status` 对得上。对不上是失败，不是「表出现了所以失败」。
-3. **`waiting` / `sleeping`。** 这份 `bot.db` 里没有这两种，也没有 `queued`。它们不在六值里，出现就应让 INSERT 失败并回滚，禁止映射。在途含义在 `runtime.db`（含 waiting / sleeping）。空库**不能**回答「生产没有在途」。
+3. **`waiting` / `sleeping`。** 这份 `bot.db` 里没有这两种，也没有 `queued`。它们不在七值里（`skipped` 在七值里，但只属于定时运行），出现就应让 INSERT 失败并回滚，禁止映射。在途含义在 `runtime.db`（含 waiting / sleeping）。空库**不能**回答「生产没有在途」。
 4. **时间戳与排序。** C11 之后对 `id, created_at, updated_at, completed_at` 做 `EXCEPT`。定时运行的 `created_at` = 源 `started_at`，`updated_at` = `COALESCE(completed_at, started_at)`，`delivered_at` = `notified_at`。
 5. **双跑幂等。** 第二遍 `--apply` 退出 0，行数不变，`phase=backfilled` 时 `MAX(updated_at)` 不变。
 6. **`--cleanup` 之后旧代码还能不能起。** 不能。步骤 7 之后旧代码 `CREATE TABLE IF NOT EXISTS` 会建出空的三张表。补救是换备份文件，不是先启动旧代码。本演练不在已回填的副本上跑 cleanup；C12 只证明「还没回填时拒绝」。

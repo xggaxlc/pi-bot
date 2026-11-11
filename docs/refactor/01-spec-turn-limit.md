@@ -65,7 +65,7 @@ round ≥ 1 的回执不能再用 `report:<id>` / `report-copy:<id>`，否则被
 
 ## 4. 状态与账本
 
-不加状态。`failed` 已经表示这轮没交付；可继续是原因列的事。新状态会碰到终态表、取消、对账、徽标和将来 `work_items` 的六值枚举。
+不加状态。`failed` 已经表示这轮没交付；可继续是原因列的事。新状态会碰到终态表、取消、对账、徽标和将来 `work_items` 的 status 枚举（现七值，多一个 `skipped`，见 G-47）。
 
 ```sql
 ALTER TABLE tasks ADD COLUMN failure_reason TEXT NOT NULL DEFAULT '';

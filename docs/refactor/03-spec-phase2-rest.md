@@ -27,7 +27,7 @@ S-c 与 S-d 都防「升级瞬间重复 / 漏触发」，但只有 S-d 换引擎
 2. 删掉相位中间的 `setTimer`。`sleepUntil` 提交后相位必须返回，而且到 `until` 才醒，不能和「模型已经说完」赛跑。单独的 `await` 相位做切片：执行会话已结算 → `report`；`now >= deadlineAt` → abort 执行会话，`applyWorkStatus(running → timeout)`，`failure_reason=''`；否则 `sleepUntil(min(now + 5000, deadlineAt), 同一份 checkpoint)`。常量 `ROUTINE_AWAIT_SLICE_MS = 5_000`。通知最多晚 5 秒，换来重启不再续期。不要一次睡满整个 deadline。
 3. `submit` 发生在第一次 `sleepUntil` 之前，checkpoint 带 `submitted: true`。重放看到标记就不再 `submit`。`requestId` 仍是 `sched-exec:<runId>`，两把锁都要。
 
-版本：C1-g 若已把 `app.work` 发成 v1，本 PR 升 v2 并写 `migrate()`。有 `startedAt` 就用它算 `deadlineAt`；没有则 `deadlineAt = now + timeoutMin`，只写这一次，重启不再加。已经过点的直接 timeout，不补跑、不重新 submit。C1-g 还没发就直接写进 v1，不要先发一版 `setTimer` 再升。`skipped` 不是 timeout，不插入 `work_items`。
+版本：C1-g 若已把 `app.work` 发成 v1，本 PR 升 v2 并写 `migrate()`。有 `startedAt` 就用它算 `deadlineAt`；没有则 `deadlineAt = now + timeoutMin`，只写这一次，重启不再加。已经过点的直接 timeout，不补跑、不重新 submit。C1-g 还没发就直接写进 v1，不要先发一版 `setTimer` 再升。`skipped` 不是 timeout，但**要**插 `work_items`：它是第七值（[迁移规格 §1](01-spec-workitems-migration.md)，D151 的重叠 / 停机错过），只是不经过状态机。
 
 和 C1-g 的写口：timeout 只走 `applyWorkStatus`。影响 0 行就丢弃，不发第二张卡片，不改 `failure_reason`。`failed` 仍按 D146 写原因；`timeout` / `completed` / `cancelled` 写空串。不新增第七态，也不把 harness 的 `sleeping` 投影成一列。
 
