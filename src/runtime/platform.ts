@@ -6,23 +6,9 @@ import { Harness, createRegistry, InboxDoc, LiveDoc } from '@earendil-works/pi-d
 import type { Conversation, ConversationId, ConversationView, Cursor, EntryId, EntryRecord, EnvTarget, Extension, SubmissionDraft, SubmissionId, TaskId, Tx } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { PATHS, ensureDir } from '../config.js';
-import { ATTACHMENT_GUIDE_TEXT, ATTACHMENT_NOTE_MARK, displayMessage, modelContent, resolveUpload, storeAttachments } from '../attachments.js';
+import { ATTACHMENT_GUIDE_TEXT, ATTACHMENT_NOTE_MARK, displayMessage, modelContent, storeAttachments } from '../attachments.js';
 import type { IncomingFile, UserContent } from '../attachments.js';
-import {
-  BOT_FILE_REMOVED_KIND,
-  OutboundFileError,
-  auditDetail,
-  botFileRemovedSubmission,
-  botFileSubmission,
-  describeDelivery,
-  parseBotFileRemoved,
-  prepareOutboundFile,
-  prepareOutboundBytes,
-  removeQuietly,
-  roundUsage,
-} from '../outbound-files.js';
-import type { OutboundCode, OutboundDelivery, OutboundSourceBytes, RoundUsage } from '../outbound-files.js';
-import { UploadsGc, invalidateUploadsIndex, parseUploadUrl, uploadsUsage } from '../uploads-gc.js';
+import type { OutboundCode, OutboundSourceBytes } from '../outbound-files.js';
 import type { UploadsGcResult, UploadsUsage } from '../uploads-gc.js';
 import { BotDb } from '../db.js';
 import type { ApprovalRequest } from '../db.js';
@@ -92,6 +78,9 @@ import { buildConversationEnv, resolveConversationEnvId } from './conversation-e
 import { EventBus } from './events.js';
 import { SchedulerService, shouldDeliverRunResult, type CreateScheduledTaskInput, type ScheduledRunDelivery, type UpdateScheduledTaskPatch } from './scheduler.js';
 import { EnvironmentsPool } from './environments-pool.js';
+import { UploadsService } from './uploads-service.js';
+import type { DeleteAttachmentResult } from './uploads-service.js';
+export type { DeleteAttachmentResult } from './uploads-service.js';
 import { WorkService, stopAllMessage, toStopAllSubagent, toStopAllTask } from './work.js';
 import type { StopAllFailure, StopAllLeft, StopAllPreview, StopAllResult } from './work.js';
 import type { StaleRunningReport } from './stale-work.js';
@@ -173,18 +162,6 @@ export type { HistoryPage, Topic, TopicsResult } from './thread-query.js';
 /** 未读徽标的扫描粒度与页数上限：新到旧翻页，凑够 `limit` 条「有效回复」就停（见 `dmActivities`）。 */
 const UNREAD_SCAN_PAGE = 100;
 const UNREAD_SCAN_PAGES = 2;
-/** `send_file` 的单轮配额扫描：新到旧翻页，遇到本轮开头的用户输入就停（见 `currentRoundUsage`）。 */
-const SEND_FILE_ROUND_SCAN_PAGE = 100;
-const SEND_FILE_ROUND_SCAN_PAGES = 5;
-
-/**
- * Deletion's reference scan (D115): a page of entries at a time, newest first, capped like every other unbounded
- * scan in this file. 50 × 200 = 10,000 entries is far above the longest real conversation and still a few
- * hundred milliseconds of sqlite reading; a conversation longer than that loses *only* the ability to prove a
- * file is unreferenced, i.e. it keeps the file (the safe direction).
- */
-const ATTACHMENT_SCAN_PAGE = 200;
-const ATTACHMENT_SCAN_PAGES = 50;
 
 /**
  * One input waiting in a conversation's queue, snapshotted before an abort so it can be put back afterwards
@@ -197,27 +174,6 @@ interface QueuedInput {
   entry?: { kind: string; data?: unknown };
   requestId?: string;
 }
-
-/** Why a delete of one attachment ended. `ok: false` always carries a Chinese `message` for the UI. */
-export interface DeleteAttachmentResult {
-  ok: boolean;
-  code?:
-    | 'conversation_not_found'
-    | 'entry_not_found'
-    | 'not_a_bot_file'
-    | 'no_attachments'
-    | 'index_out_of_range'
-    | 'foreign_attachment'
-    | 'write_failed';
-  message?: string;
-  /** This exact attachment had already been removed (repeat delete, stale UI): success, nothing written. */
-  alreadyRemoved?: boolean;
-  /** The stored file itself was unlinked. `false` when another entry/queued input still references it. */
-  fileDeleted?: boolean;
-  /** How many other references kept a shared file alive. */
-  otherReferences?: number;
-}
-
 
 /**
  * `report_to_user` / 决定卡的契约（C1-d / D148）。放模块级是因为它同时是校验器和测试的入口：
@@ -382,8 +338,8 @@ export class Platform {
   private readonly migrations: ReturnType<typeof createMigrations>;
   private readonly approvals: ReturnType<typeof createApprovals>;
   private services!: PluginServices;
-  /** Retention + quota sweep over `bots/<id>/uploads/` (D116). Started last, stopped first. */
-  private uploadsGc: UploadsGc | null = null;
+  /** `send_file` / 删附件 / 上传目录 GC：实现全在 `uploads-service.ts`（C1-i 第一刀），`Platform` 只转发。 */
+  private readonly uploads: UploadsService;
 
   async scanEnvironmentHostKey(envId: string): Promise<{ lines: string[]; fingerprints: string[] }> {
     const env = getEnvironment(envId);
@@ -470,6 +426,19 @@ export class Platform {
       whoIs: (conversationId) => this.whoIs(conversationId),
       ensureDmThread: (botId) => this.ensureDmThread(botId),
       refreshBeforeDispatch: (conversationId) => this.refreshBeforeDispatch(conversationId),
+    });
+    this.uploads = new UploadsService({
+      db: this.db,
+      store: this.store,
+      harness: () => this.harness,
+      // `threads` is only assigned by `start()`, so it is reached through a getter (same shape as `WorkService`).
+      get threads() {
+        return self.threads;
+      },
+      live: this.live,
+      // `entryOf` is shared with `answerWorkDecision` (decision cards), so the single implementation stays on
+      // `Platform` and is injected here.
+      entryOf: (conversation, entryId) => this.entryOf(conversation, entryId),
     });
     this.scheduler = new SchedulerService({
       db: this.db,
@@ -1287,7 +1256,7 @@ export class Platform {
     this.scheduler.stop();
     this.receiptSweep.stop();
     this.batchFlush.stop();
-    this.uploadsGc?.stop();
+    this.uploads.stop();
     for (const subscription of this.subscriptions.values()) subscription.stop();
     this.subscriptions.clear();
     this.live.clearContextTokens();
@@ -3021,15 +2990,8 @@ export class Platform {
   /**
    * Deliver one file into the conversation the tool is running in (`send_file`).
    *
-   * The interesting part is what it does **not** do: nothing here goes through `storeAttachments` / `modelContent`
-   * (that is the inbound direction, and would put the bytes into the model context as base64), and the entry it
-   * writes is display-only — `isDisplayOnly` in pi-durable settles such a write straight to `done` without
-   * appending a user message, so the delivery never re-runs the conversation and never edits the assistant message
-   * that is still being written.
-   *
-   * Every failure happens **before** the entry is written, so a refused call leaves the transcript exactly as it
-   * was and the model gets a Chinese reason it can act on. A copy that cannot be accompanied by an entry is rolled
-   * back; a rollback that fails leaves an orphan and is logged, and still writes no entry.
+   * C1-i 第一刀：实现搬到 `uploads-service.ts`（`UploadsService.sendFile`），这里只转发；签名、返回值与行为
+   * 一字不变，原来的长篇说明见那边。
    */
   async sendFile(input: {
     botId: string;
@@ -3043,188 +3005,21 @@ export class Platform {
      */
     source?: OutboundSourceBytes;
   }): Promise<{ ok: boolean; code: OutboundCode; message: string }> {
-    const bot = this.store.getBot(input.botId);
-    const conversation = await this.harness.conversation(conversationIdOf(input.conversationId), ctx);
-    if (!bot || !conversation) {
-      return { ok: false, code: 'not_found', message: '会话或 Bot 不存在，无法投递文件。' };
-    }
-    const thread = await this.harness.snapshot(AppThread, conversationIdOf(input.conversationId), ctx);
-
-    let delivery: OutboundDelivery;
-    try {
-      const archived = thread?.archived === true;
-      const round = await this.currentRoundUsage(conversation);
-      delivery = input.source
-        ? prepareOutboundBytes({ botId: bot.id, archived, round, source: input.source })
-        : prepareOutboundFile({
-            botId: bot.id,
-            root: this.store.resolveCwd(bot),
-            rawPath: input.rawPath,
-            archived,
-            round,
-          });
-    } catch (error) {
-      const failure =
-        error instanceof OutboundFileError
-          ? error
-          : new OutboundFileError('disk_error', `投递文件失败：${error instanceof Error ? error.message : String(error)}`);
-      this.auditSendFile(input, 'denied', failure.code);
-      log.warn(`send_file refused bot=${bot.id} conversation=${input.conversationId} ${auditDetail({ code: failure.code })}`);
-      return { ok: false, code: failure.code, message: failure.message };
-    }
-
-    try {
-      await conversation.submit(
-        botFileSubmission({ caption: input.caption, delivery, at: Date.now() }),
-        ctx,
-      );
-    } catch (error) {
-      // The copy exists but no entry will ever point at it: drop it instead of leaving an orphan.
-      if (!removeQuietly(delivery.path)) {
-        log.error(
-          `send_file orphan copy bot=${bot.id} conversation=${input.conversationId} stored=${delivery.storedName}: the conversation write failed and the copy could not be removed`,
-        );
-      }
-      this.auditSendFile(input, 'denied', 'conversation_error', delivery);
-      log.warn(
-        `send_file conversation write failed bot=${bot.id} conversation=${input.conversationId} ${auditDetail({ code: 'conversation_error', ext: delivery.ext, bytes: delivery.bytes, displayName: delivery.displayName })}`,
-      );
-      return {
-        ok: false,
-        code: 'conversation_error',
-        message: `文件已复制但写入会话失败，没有投递成功（${error instanceof Error ? error.message : String(error)}）。`,
-      };
-    }
-
-    this.auditSendFile(input, 'allowed', 'ok', delivery);
-    log.info(
-      `send_file bot=${bot.id} conversation=${input.conversationId} ${auditDetail({ code: 'ok', ext: delivery.ext, bytes: delivery.bytes, displayName: delivery.displayName })}`,
-    );
-    return { ok: true, code: 'ok', message: describeDelivery(delivery) };
+    return await this.uploads.sendFile(input);
   }
 
   /**
    * Delete one attachment of one `send_file` delivery (D115).
    *
-   * The transcript is append-only, so "delete" is two facts: a tombstone entry (`app.bot-file-removed`) that
-   * readers filter on, and — when nothing else points at it — the physical file going away. The delivery entry
-   * itself is never edited: readers consult the tombstone, and replaying the log rebuilds the same view.
-   *
-   * Ordering matters:
-   * 1. validate everything (conversation, bot ownership, entry kind, index, URL) before writing anything;
-   * 2. scan the conversation once to learn both "already removed?" and "who else references this file?";
-   * 3. append the tombstone (the durable half);
-   * 4. unlink only when the scan found no other reference — a forwarded message keeps its copy.
-   *
-   * The scan is the expensive part and it is bounded; see `ATTACHMENT_SCAN_PAGES`.
+   * C1-i 第一刀：实现搬到 `uploads-service.ts`（`UploadsService.deleteAttachment`），这里只转发。校验顺序、
+   * 墓碑写入与引用扫描都在那边，见那边的文档注释。
    */
   async deleteAttachment(input: {
     conversationId: string;
     entryId: string;
     index: number;
   }): Promise<DeleteAttachmentResult> {
-    const conversationId = String(conversationIdOf(input.conversationId));
-    const cid = conversationIdOf(conversationId);
-    const conversation = await this.harness.conversation(cid, ctx);
-    if (!conversation) {
-      return { ok: false, code: 'conversation_not_found', message: `会话不存在：${conversationId}` };
-    }
-    // Ownership, the same way every other route decides it: the conversation belongs to a bot, and an attachment
-    // of *that* bot's uploads dir is the only thing deletable from it.
-    const botId =
-      this.threads.botIdOf(conversationId) ?? (await this.threads.thread(conversationId))?.botId ?? undefined;
-    if (!botId) {
-      return { ok: false, code: 'conversation_not_found', message: `会话没有归属的 Bot，不能删除附件：${conversationId}` };
-    }
-
-    const target = await this.entryOf(conversation, input.entryId);
-    if (!target) return { ok: false, code: 'entry_not_found', message: `条目不存在：${input.entryId}` };
-    if (target.kind !== 'app.bot-file') {
-      return {
-        ok: false,
-        code: 'not_a_bot_file',
-        message: `只有 Bot 投递的文件可以删除附件（这条是 ${target.kind}）`,
-      };
-    }
-    const attachments = Array.isArray((target.data as { attachments?: unknown } | undefined)?.attachments)
-      ? ((target.data as { attachments: unknown[] }).attachments as Array<{ name?: string; url?: string }>)
-      : [];
-    if (attachments.length === 0) {
-      return { ok: false, code: 'no_attachments', message: '这条消息没有附件' };
-    }
-    if (!Number.isSafeInteger(input.index) || input.index < 0 || input.index >= attachments.length) {
-      return {
-        ok: false,
-        code: 'index_out_of_range',
-        message: `附件序号越界：这条消息有 ${attachments.length} 个附件`,
-      };
-    }
-    const attachment = attachments[input.index] as { name?: string; url?: string };
-    const parsed = parseUploadUrl(attachment?.url);
-    if (!parsed || parsed.botId !== botId) {
-      return { ok: false, code: 'foreign_attachment', message: '这个附件不属于当前 Bot，不能删除' };
-    }
-    const name = typeof attachment.name === 'string' && attachment.name ? attachment.name : parsed.storedName;
-
-    const scan = await this.scanAttachmentReferences(conversation, {
-      conversationId,
-      entryId: input.entryId,
-      index: input.index,
-      storedName: parsed.storedName,
-    });
-    if (scan.hidden) {
-      // Repeat delete (a double click, a stale tab). Idempotent success: nothing is written, nothing is unlinked.
-      this.live.markAttachmentHidden(conversationId, input.entryId, input.index);
-      return { ok: true, alreadyRemoved: true, fileDeleted: false, otherReferences: scan.otherReferences };
-    }
-
-    try {
-      await conversation.submit(
-        botFileRemovedSubmission({
-          targetEntryId: input.entryId,
-          index: input.index,
-          name,
-          storedName: parsed.storedName,
-          at: Date.now(),
-        }),
-        ctx,
-      );
-    } catch (error) {
-      return {
-        ok: false,
-        code: 'write_failed',
-        message: `删除记录写入会话失败，附件未删除：${error instanceof Error ? error.message : String(error)}`,
-      };
-    }
-
-    // From here the removal is visible to every reader in this process; the file is only its storage half.
-    this.live.markAttachmentHidden(conversationId, input.entryId, input.index);
-    let fileDeleted = false;
-    if (scan.otherReferences === 0) {
-      const file = resolveUpload(botId, parsed.storedName);
-      // A file that is already gone counts as deleted: the goal state, reached by someone else (a GC run, a
-      // repeated request that raced this one).
-      fileDeleted = file ? removeQuietly(file) : false;
-      if (!fileDeleted) {
-        log.warn(`delete_attachment bot=${botId} conversation=${conversationId} could not remove the stored copy`);
-      }
-    }
-    invalidateUploadsIndex(botId);
-
-    this.db.audit({
-      botId,
-      conversationId,
-      taskId: null,
-      tool: 'delete_attachment',
-      capability: 'bot.message',
-      decision: 'allowed',
-      detail: `entry=${input.entryId} index=${input.index} name=${name} fileDeleted=${fileDeleted} otherRefs=${scan.otherReferences}`,
-    });
-    log.info(
-      `delete_attachment bot=${botId} conversation=${conversationId} entry=${input.entryId} index=${input.index} ` +
-        `fileDeleted=${fileDeleted} otherRefs=${scan.otherReferences}`,
-    );
-    return { ok: true, fileDeleted, otherReferences: scan.otherReferences };
+    return await this.uploads.deleteAttachment(input);
   }
 
   /** One entry of one conversation, or `undefined` when that id is not an entry of it. */
@@ -3236,126 +3031,19 @@ export class Platform {
     return first && String(first.id) === String(entryId) ? first : undefined;
   }
 
-  /**
-   * One pass over the conversation (newest first, bounded) answering two questions at once: was this exact
-   * attachment already removed, and does any *other* entry or queued input still point at the same stored file?
-   *
-   * Both answers live in the transcript, so no index has to be maintained and nothing can drift: the cost is one
-   * scan of one conversation per delete, and a delete is a rare, user-initiated action — not a hot path.
-   */
-  private async scanAttachmentReferences(
-    conversation: Conversation,
-    target: { conversationId: string; entryId: string; index: number; storedName: string },
-  ): Promise<{ hidden: boolean; otherReferences: number }> {
-    let hidden = false;
-    let otherReferences = 0;
-    let cursor: Cursor | undefined;
-    for (let page = 0; page < ATTACHMENT_SCAN_PAGES; page += 1) {
-      const chunk = await conversation.entries({ order: 'descending' }, ATTACHMENT_SCAN_PAGE, cursor, ctx);
-      for (const record of chunk.items) {
-        if (record.kind === BOT_FILE_REMOVED_KIND) {
-          const removed = parseBotFileRemoved(record.data);
-          if (removed && removed.targetEntryId === String(target.entryId) && removed.index === target.index) {
-            hidden = true;
-          }
-          continue;
-        }
-        const list = (record.data as { attachments?: unknown } | undefined)?.attachments;
-        if (!Array.isArray(list)) continue;
-        list.forEach((item: unknown, index: number) => {
-          const parsed = parseUploadUrl((item as { url?: unknown } | undefined)?.url);
-          if (!parsed || parsed.storedName !== target.storedName) return;
-          // The slot being deleted does not count as a reference to itself.
-          if (String(record.id) === String(target.entryId) && index === target.index) return;
-          otherReferences += 1;
-        });
-      }
-      cursor = chunk.next;
-      if (!cursor) break;
-    }
-
-    // Queued inputs are not entries yet, but their thumbnails point at the same files: a queued message must not
-    // lose its image because an older delivery was deleted.
-    try {
-      const inbox = await this.harness.snapshot(InboxDoc, conversationIdOf(target.conversationId), ctx);
-      for (const item of (inbox?.items ?? []) as Array<{ entry?: { data?: { attachments?: unknown } } }>) {
-        const list = item?.entry?.data?.attachments;
-        if (!Array.isArray(list)) continue;
-        for (const attachment of list) {
-          const parsed = parseUploadUrl((attachment as { url?: unknown } | undefined)?.url);
-          if (parsed && parsed.storedName === target.storedName) otherReferences += 1;
-        }
-      }
-    } catch (error) {
-      // A missing inbox is not a reason to refuse the delete; it is a reason to keep the file (the safe side).
-      otherReferences += 1;
-      log.warn(`delete_attachment: reading the inbox of ${target.conversationId} failed; keeping the file`, error);
-    }
-
-    return { hidden, otherReferences };
-  }
-
-  /** Read-only view of `bots/<id>/uploads` for the settings screen (D116). */
+  /** Read-only view of `bots/<id>/uploads` for the settings screen (D116). 实现见 `uploads-service.ts`。 */
   uploadsUsage(): UploadsUsage {
-    return uploadsUsage(this.store.listBots().map((bot) => bot.id));
+    return this.uploads.uploadsUsage();
   }
 
   /** Start the uploads sweep: first run after a short delay, then once a day (`uploads-gc.ts`). */
   startUploadsGc(firstDelayMs?: number, intervalMs?: number): void {
-    if (this.uploadsGc) return;
-    this.uploadsGc = new UploadsGc({ botIds: () => this.store.listBots().map((bot) => bot.id) });
-    this.uploadsGc.start(firstDelayMs, intervalMs);
+    this.uploads.startUploadsGc(firstDelayMs, intervalMs);
   }
 
   /** Run one sweep now (the scheduled one, or a test driving it directly). Never throws. */
   runUploadsGcNow(): UploadsGcResult {
-    const gc = this.uploadsGc ?? new UploadsGc({ botIds: () => this.store.listBots().map((bot) => bot.id) });
-    return gc.runOnce();
-  }
-
-  /** One audit row per attempt, in the existing table and without the absolute path. */
-  private auditSendFile(
-    input: { botId: string; conversationId: string },
-    decision: 'allowed' | 'denied',
-    code: OutboundCode,
-    delivery?: OutboundDelivery,
-  ): void {
-    this.db.audit({
-      botId: input.botId,
-      conversationId: input.conversationId,
-      // No board lookup on purpose: the delivery is written to the *current* conversation, which may be a dm or a
-      // worker thread, and guessing the task from it would put a wrong id in the log.
-      taskId: null,
-      tool: 'send_file',
-      capability: 'bot.message',
-      decision,
-      detail: auditDetail({
-        code,
-        ext: delivery?.ext,
-        bytes: delivery?.bytes,
-        displayName: delivery?.displayName,
-      }),
-    });
-  }
-
-  /**
-   * How much this round has already delivered: walk newest → oldest until the entry that started the round (a
-   * model-facing user message) and count the `app.bot-file` entries in between. Paging is capped, so a long
-   * conversation without a single user message cannot make this scan unbounded.
-   */
-  private async currentRoundUsage(conversation: Conversation): Promise<RoundUsage> {
-    const usage: RoundUsage = { count: 0, bytes: 0 };
-    let cursor: Cursor | undefined;
-    for (let page = 0; page < SEND_FILE_ROUND_SCAN_PAGES; page += 1) {
-      const chunk = await conversation.entries({ order: 'descending' }, SEND_FILE_ROUND_SCAN_PAGE, cursor, ctx);
-      const scanned = roundUsage(chunk.items);
-      usage.count += scanned.count;
-      usage.bytes += scanned.bytes;
-      if (scanned.stopped) break;
-      cursor = chunk.next;
-      if (!cursor) break;
-    }
-    return usage;
+    return this.uploads.runUploadsGcNow();
   }
 
 
