@@ -174,6 +174,12 @@ C1-d 的 `app.work-progress`、`work_decisions`、`decision:<progressId>` 不写
 
 顺序：上传 → 会话 → 协作。每刀一个 PR，每刀都跑 `npm run typecheck` 与全量 `npm test`。公开方法名集合 diff 为空（D129）。现有测试的断言不改；只允许改 import 路径。路由的路径、状态码、body 字段无 diff。
 
+> **落地注记（C1-i 第一刀 · 上传，PR #234）**：开单时 master 到 `8981ef2`（C1-h 的 H4b 已合，前置满足），`platform.ts` 已 **4032 行**——本节开头的 2672 是 `ad336f2` 的事，本刀按 4032 重新量。**未开新决策号**，沿用 S-h 的口径（纯搬移写在落地注记里）。
+> 本刀只搬上传：`sendFile`、`deleteAttachment`（连带 `scanAttachmentReferences` / `auditSendFile` / `currentRoundUsage`）、`uploadsUsage`、`startUploadsGc`、`runUploadsGcNow` 与私有字段 `uploadsGc` → `src/runtime/uploads-service.ts`（424 行）。`Platform` 上这五个方法只留一行转发，**公开方法名集合 113 → 113、diff 为空**（D129 证明法）；私有成员少四个、多一个 `private readonly uploads`。
+> 函数体逐字搬移（搬走的 328 行代码加文档按替换表处理后与新文件逐行相等）。机械替换只有六类共 20 处：`this.store` / `this.harness` / `this.threads` / `this.live` / `this.db` → `this.deps.*`、`this.uploadsGc` → `this.gc`；另外 logger scope 从 `platform` 改成 `uploads`（与 `work.ts` / `maintenance.ts` 一致），是本刀唯一对外可观察的差异。
+> `entryOf` **没搬**：它同时被 `answerWorkDecision`（决定卡）用，删附件只是第二个调用方，所以仍留在 `Platform`，以函数字段注入——`deleteAttachment` 里就变成 `this.deps.entryOf(...)`，函数体一字未改，也没有第二份实现。
+> `platform.ts` 4032 → **3720** 行（−312）。本节表格的「≤ 350 行」是 2672 行基线时的估计：424 里超出的是 import（30）、常量（12）、`DeleteAttachmentResult`（19）、依赖接口（14）、类壳与 `stop()`（13）——纯代码与文档 328 行仍在 350 以内，再压只能删注释，那就不叫纯搬移了。`Platform.stop()` 走 `this.uploads.stop()`，停机顺序不变（GC 仍在 `scheduler` / `receiptSweep` / `batchFlush` 之后）。
+
 ## 6. 测试
 
 时钟注入，不真等。
