@@ -280,6 +280,31 @@ const MODAL_CASES: ModalCase[] = [
     props: { open: true, onOpenChange: noop, mode: 'create', onSubmit: asyncNoop },
     landmarks: ['新建文件夹 / 分组', '文件夹名称'],
   },
+  {
+    // 首屏还债第二轮：队列消息的全文预览弹窗。
+    module: 'components/TextPreviewDialog',
+    exportName: 'TextPreviewDialog',
+    props: { open: true, onOpenChange: noop, title: '排队中消息', content: '第一行\n第二行全文' },
+    landmarks: ['排队中消息', '第二行全文'],
+  },
+  {
+    // 首屏还债第二轮：Bot 间结构化消息 / 压缩摘要的全文弹窗（正文走 MessageRenderer）。
+    module: 'components/MessageDialog',
+    exportName: 'MessageDialog',
+    props: { open: true, onOpenChange: noop, title: '收到 PM 的消息', content: '正文里的一行', allBots: [BOT] },
+    landmarks: ['收到 PM 的消息', '正文里的一行'],
+  },
+  {
+    // 首屏还债第二轮：图片大图查看（遮罩整屏，radix Dialog 负责 Esc 与焦点陷阱）。
+    module: 'components/ImageLightbox',
+    exportName: 'ImageLightbox',
+    props: {
+      images: [{ url: '/shot-a.png', name: '截图一' }, { url: '/shot-b.png', name: '截图二' }],
+      index: 0,
+      onIndexChange: noop,
+    },
+    landmarks: ['截图一', '原图'],
+  },
 ];
 
 test('G-20 每个懒加载弹窗的本体都能静态渲染：不抛错，并真的渲染出 role="dialog" 与关键地标', async () => {

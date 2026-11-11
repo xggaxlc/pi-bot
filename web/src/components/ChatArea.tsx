@@ -14,10 +14,7 @@ import {
 import type { ScheduleDraftPayload } from '../lib/api';
 import { api } from '../lib/api';
 import { BotAvatarIcon } from './BotAvatarIcon';
-import { TextPreviewDialog } from './TextPreviewDialog';
-import { MessageDialog } from './MessageDialog';
 import { ConfirmDialog } from './ConfirmDialog';
-import { ImageLightbox } from './ImageLightbox';
 import { ContextRing } from './ContextRing';
 import { RightTaskPanel } from './RightTaskPanel';
 import { QueuedMessageRow } from './QueuedMessageRow';
@@ -59,6 +56,15 @@ const BotHandoffDialog = lazy(() =>
 const TopicHistoryDialog = lazy(() =>
   import('./TopicHistoryDialog').then((m) => ({ default: m.TopicHistoryDialog })),
 );
+/*
+ * 首屏还债第二轮（perf/web-headroom）：下面三个都是「点开才出现」的浮层，从首屏闭包里搬出去。
+ * 约束同上面那些 —— 只在需要时挂载，挂载时包 `<Suspense>` + `ModalSkeleton`，不能白屏。
+ */
+const TextPreviewDialog = lazy(() =>
+  import('./TextPreviewDialog').then((m) => ({ default: m.TextPreviewDialog })),
+);
+const MessageDialog = lazy(() => import('./MessageDialog').then((m) => ({ default: m.MessageDialog })));
+const ImageLightbox = lazy(() => import('./ImageLightbox').then((m) => ({ default: m.ImageLightbox })));
 const ScheduleTaskModal = lazy(() =>
   import('./ScheduleTaskModal').then((m) => ({ default: m.ScheduleTaskModal })),
 );
@@ -937,37 +943,49 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           />
         </Suspense>
       ) : null}
-      {/* 队列消息全文预览弹窗 */}
-      <TextPreviewDialog
-        open={previewQueueItem !== null}
-        onOpenChange={(next) => {
-          if (!next) setPreviewQueueId(null);
-        }}
-        title={previewQueueItem?.mode === 'steer' ? '干预中消息' : '排队中消息'}
-        content={previewQueueItem?.text ?? ''}
-      />
-      {/* Bot 间结构化消息全文弹窗 */}
-      <MessageDialog
-        open={previewBotMessage !== null}
-        onOpenChange={(open) => {
-          if (!open) setPreviewBotMessage(null);
-        }}
-        title={previewBotMessage ? describeBotMessageTitle(previewBotMessage, activeBot?.id, botById) : 'Bot 消息'}
-        content={previewBotMessage?.text ?? ''}
-        allBots={allBots}
-        onSelectBot={onSelectBot}
-      />
+      {/* 队列消息全文预览弹窗（首屏还债第二轮：点开才下载） */}
+      {previewQueueItem ? (
+        <Suspense fallback={<ModalSkeleton label="正在加载消息…" />}>
+          <TextPreviewDialog
+            open
+            onOpenChange={(next) => {
+              if (!next) setPreviewQueueId(null);
+            }}
+            title={previewQueueItem.mode === 'steer' ? '干预中消息' : '排队中消息'}
+            content={previewQueueItem.text ?? ''}
+          />
+        </Suspense>
+      ) : null}
+      {/* Bot 间结构化消息全文弹窗（首屏还债第二轮：点开才下载） */}
+      {previewBotMessage ? (
+        <Suspense fallback={<ModalSkeleton label="正在加载消息…" />}>
+          <MessageDialog
+            open
+            onOpenChange={(open) => {
+              if (!open) setPreviewBotMessage(null);
+            }}
+            title={describeBotMessageTitle(previewBotMessage, activeBot?.id, botById)}
+            content={previewBotMessage.text ?? ''}
+            allBots={allBots}
+            onSelectBot={onSelectBot}
+          />
+        </Suspense>
+      ) : null}
       {/* 压缩摘要全文弹窗 */}
-      <MessageDialog
-        open={previewCompaction !== null}
-        onOpenChange={(open) => {
-          if (!open) setPreviewCompaction(null);
-        }}
-        title="压缩摘要"
-        content={previewCompaction?.text ?? ''}
-        allBots={allBots}
-        onSelectBot={onSelectBot}
-      />
+      {previewCompaction ? (
+        <Suspense fallback={<ModalSkeleton label="正在加载压缩摘要…" />}>
+          <MessageDialog
+            open
+            onOpenChange={(open) => {
+              if (!open) setPreviewCompaction(null);
+            }}
+            title="压缩摘要"
+            content={previewCompaction.text ?? ''}
+            allBots={allBots}
+            onSelectBot={onSelectBot}
+          />
+        </Suspense>
+      ) : null}
       {/* 新建 / 编辑定时任务弹窗 */}
       {scheduleModalOpen ? (
         <Suspense fallback={<ModalSkeleton label="正在加载定时任务…" />}>
@@ -1029,15 +1047,19 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         />
       )}
 
-      {/* 图片放大预览 */}
-      <ImageLightbox
-        images={lightboxImages}
-        index={lightbox?.index ?? null}
-        onIndexChange={(nextIndex) => {
-          if (nextIndex === null) setLightbox(null);
-          else setLightbox((prev) => (prev ? { ...prev, index: nextIndex } : null));
-        }}
-      />
+      {/* 图片放大预览（首屏还债第二轮：点开图片才下载） */}
+      {lightbox ? (
+        <Suspense fallback={<ModalSkeleton label="正在加载图片…" />}>
+          <ImageLightbox
+            images={lightboxImages}
+            index={lightbox.index}
+            onIndexChange={(nextIndex) => {
+              if (nextIndex === null) setLightbox(null);
+              else setLightbox((prev) => (prev ? { ...prev, index: nextIndex } : null));
+            }}
+          />
+        </Suspense>
+      ) : null}
     </div>
   );
 };
