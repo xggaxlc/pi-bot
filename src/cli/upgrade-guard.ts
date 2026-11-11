@@ -284,8 +284,26 @@ function readRows<T>(file: string, sql: string): T[] | undefined {
   }
 }
 
-function botNameOf(dataDir: string, botId: string): string | null {
-  const file = path.join(dataDir, 'bots', botId, 'bot.yaml');
+/**
+ * `id → state.checkpoint.phase`，取不到（列不存在 / 不是合法 JSON）时返回 `undefined`。
+ *
+ * 只在识别 S-d 的闹钟时用到。读不到 = 「不知道相位」，调用方必须照旧把它算在途（不排除）。
+ */
+function readTaskPhases(runtimeDb: string): Map<number, string | null> | undefined {
+  try {
+    const rows = readRows<{ id: number; phase: string | null }>(
+      runtimeDb,
+      `SELECT id, json_extract(record, '$.state.checkpoint.phase') AS phase
+         FROM tasks WHERE status <> 'terminal'`,
+    );
+    return rows ? new Map(rows.map((row) => [Number(row.id), row.phase ?? null])) : undefined;
+  } catch (error) {
+    log.warn('reading task phases for the in-flight check failed; treating every task as in flight', error);
+    return undefined;
+  }
+}
+
+function botNameOf(dataDir: string, botId: string): string | null {  const file = path.join(dataDir, 'bots', botId, 'bot.yaml');
   if (!fs.existsSync(file)) return null;
   try {
     const parsed = parseYaml(fs.readFileSync(file, 'utf8')) as { name?: unknown } | null;
@@ -414,9 +432,7 @@ export function checkInFlightWork(options: CheckInFlightOptions): InFlightReport
   try {
     rows = readRows<HarnessTaskRow>(
       runtimeDb,
-      `SELECT id, conversation_id, kind, status,
-              json_extract(record, '$.state.checkpoint.phase') AS phase
-         FROM tasks WHERE status <> 'terminal' ORDER BY id ASC`,
+      `SELECT id, conversation_id, kind, status FROM tasks WHERE status <> 'terminal' ORDER BY id ASC`,
     ) ?? [];
   } catch (error) {
     // Refusing an upgrade because a *read* failed would strand the operator with no way forward. Say so
@@ -433,7 +449,12 @@ export function checkInFlightWork(options: CheckInFlightOptions): InFlightReport
   if (rows.length === 0) return capped('没有在途工作（harness 任务全部终态）');
 
   // S-d：睡着的闹钟不算在途工作（见 `isRoutineAlarm`）。剩下的才进拒绝列表与总数。
-  const inFlight = rows.filter((row) => !isRoutineAlarm(row));
+  // S-d：闹钟的相位在 `record` 里，**单独一次查询、单独 try**。旧库 / 最小形状的库没有这一列，
+  // 那时当作「不知道相位」（照旧算在途）：不能因为读不到相位就把整个闸门放行。
+  const phases = readTaskPhases(runtimeDb);
+  const inFlight = rows.filter((row) =>
+    !isRoutineAlarm({ kind: row.kind, phase: phases?.get(Number(row.id)) ?? null }),
+  );
   if (inFlight.length === 0) return capped('没有在途工作（harness 任务只有睡着的定时闹钟）');
 
   const ledger = readLedger(dataDir);
