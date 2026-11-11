@@ -2932,7 +2932,8 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 ### D159. 技能三项（K-b 文件清单 / K-c frontmatter 兼容 / K-d skill_save）
 
 - **日期**：2026-11-11
-- **状态**：已实现，待评审（分支 `feat/skills-kbd`；规格 `docs/refactor/04-spec-skills.md`，基线 `origin/master` @ `08e142a`，K-a 的索引缓存已在）
+- **状态**：已实现，待评审
+- **PR**：[#170](https://github.com/xggaxlc/pi-bot/pull/170)（分支 `feat/skills-kbd`；规格 `docs/refactor/04-spec-skills.md`，基线 `origin/master` @ `08e142a`，K-a 的索引缓存已在）
 - **背景**：技能系统一直是只读的：`skill_read` 只回 `SKILL.md`，同目录的脚本和参考文件模型看不见；上游 pi-coding-agent 的 `disable-model-invocation: true` 在这里被忽略，技能照样进索引；模型想沉淀一个可复用流程只能用通用 `write` 直接写目录，既没校验也没审计（04 E1）。
 - **决定**：
   1. **K-c 一份启用状态**：`hidden: true` 与上游 `disable-model-invocation: true` 映射到同一个 `Skill.hidden`，只有真正的 `true`（或字符串 `"true"`）算关 —— 键存在但为 `false` / 其它类型仍进索引。禁用 = 不进 `section('skills')`，`skill_list` / `skill_read` 照旧可读（这里没有 `/skill:` 命令，`skill_read` 就是显式调用）。状态只存这份 `SKILL.md`：不进 `bot.yaml`（`BOT_FIELDS` 白名单外，改名/改模型就被抹）、不进 `settings.yaml`、不写旁路文件（签名只 stat `SKILL.md`，旁路文件改了缓存不失效）。`SkillRow` 的芯片 title 改成「不参与自动调用」，文字仍是「不在提示词中」。
