@@ -172,16 +172,95 @@ export function upsertAssignment(db: DatabaseSync, task: BoardTask): void {
   );
 }
 
+/**
+ * 抢一次「撞轮次上限后的继续」（D146），原子。
+ *
+ * 这条 `UPDATE` 自己就是幂等闸：`WHERE` 只匹配还停在 `failed` + `failure_reason='turn_limit'` 的行，
+ * 双击的第二次 `changes=0`（`get()` 拿不到行），调用方答「已经继续过了」而不是再起一轮。
+ * **不先 `SELECT` 再 `UPDATE`**：两步之间插进来的第二次点击会读到同一个 `failed`，两个都以为自己是赢家，
+ * `resume_round` 就会加两次（而以轮次为键的 request id 会撞）。
+ *
+ * 列与 `db.ts` 的 `claimTaskContinue` 逐字一致：`status='running'`、`resume_round+1`、清 `completed_at`、
+ * 进度写「继续中（第 N 轮）」、`runtime_task_id` 清空（停下的 harness 任务已经终态，续跑的 id 等
+ * `createTask` 回来再写）。`now` 由调用方给，不读墙钟。
+ *
+ * `resume_round` 走 `COALESCE(..., 0) + 1`：列默认 0，但手写行 / 极旧的副本可能是 NULL，
+ * 而 NULL 会跟着轮次传进 request id。
+ */
 export function claimAssignmentContinue(
   db: DatabaseSync,
   taskId: string,
   now: number,
 ): { claimed: boolean; round: number } {
-  throw new Error('claimAssignmentContinue: not implemented');
+  const row = db
+    .prepare(
+      `UPDATE work_items
+          SET status = 'running',
+              resume_round = COALESCE(resume_round, 0) + 1,
+              completed_at = NULL,
+              progress = '继续中（第 ' || (COALESCE(resume_round, 0) + 1) || ' 轮）',
+              runtime_task_id = NULL,
+              updated_at = ?
+        WHERE id = ? AND kind = 'assignment' AND status = 'failed' AND failure_reason = 'turn_limit'
+    RETURNING resume_round`,
+    )
+    .get(now, taskId) as { resume_round?: unknown } | undefined;
+  if (row === undefined) return { claimed: false, round: 0 };
+  return { claimed: true, round: Number(row.resume_round ?? 0) };
 }
 
+/**
+ * 写一次分身运行（`kind='subagent'`）。同一 id 第二次进来是 **UPDATE**。
+ *
+ * **永不覆盖**：`id` / `kind` / `owner_bot_id` / `executor_bot_id`（都是 `botId`）/ `origin_conversation_id`
+ * （`parentConversationId`）/ `created_at` / `continue_of` / `round` / `title` / `spec`。前六个与今天
+ * `db.ts` 的 `upsertSubagent` 的 UPDATE 列表一致；`continue_of` / `round` 是 D149 的链：一次继续只抬一次
+ * 轮次，让一个过期的 spread 把链重新指一遍就会出现两条互不承认的链（`subagentContinuedBy` 按
+ * `continue_of` 找，重写后旧的那一轮再也找不到它的下一轮）。
+ *
+ * `continue_of` / `round` 只在 INSERT 写，缺省值与 `db.ts` 同：`continueOf` 空 = 第一轮，`round` 空 = 1。
+ */
 export function upsertSubagentRow(db: DatabaseSync, run: SubagentRun): void {
-  throw new Error('upsertSubagentRow: not implemented');
+  db.prepare(
+    `INSERT INTO work_items (
+       id, kind, owner_bot_id, executor_bot_id, origin_conversation_id, session_conversation_id,
+       runtime_task_id, status, continue_of, round, title, spec, progress, result, error, turns, cost,
+       created_at, updated_at, completed_at
+     ) VALUES (
+       ?, 'subagent', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+     )
+     ON CONFLICT(id) DO UPDATE SET
+       session_conversation_id = excluded.session_conversation_id,
+       runtime_task_id = excluded.runtime_task_id,
+       status = excluded.status,
+       progress = excluded.progress,
+       result = excluded.result,
+       error = excluded.error,
+       updated_at = excluded.updated_at,
+       completed_at = excluded.completed_at,
+       turns = excluded.turns,
+       cost = excluded.cost`,
+  ).run(
+    run.id,
+    run.botId,
+    run.botId,
+    textOrNull(run.parentConversationId),
+    textOrNull(run.subagentConversationId),
+    textOrNull(run.runtimeTaskId),
+    run.status,
+    textOrNull(run.continueOf),
+    intOrNull(run.round) ?? 1,
+    run.title,
+    run.spec ?? '',
+    run.progress ?? '',
+    run.result ?? '',
+    run.error ?? '',
+    intOrNull(run.turns),
+    numberOrNull(run.cost),
+    intOrNull(run.createdAt),
+    intOrNull(run.updatedAt),
+    intOrNull(run.completedAt),
+  );
 }
 
 export function upsertRoutineRow(db: DatabaseSync, run: ScheduledTaskRun): boolean {
