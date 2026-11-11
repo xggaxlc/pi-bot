@@ -129,7 +129,17 @@
 | G3 `work-task` | 新建 `src/runtime/work-task.ts`、`test/work-task.test.ts`。`defineTask` 名 `app.work`、`version: 1`、无 `migrate`。`await` 按 §1.3。终态走 G1，时钟走 G2。交付通过注入的 `deliverTerminal` / `deliverCancel` / `notifyRoutine`，默认测试用假实现。**不**在这里写 `report:` 字符串 | 能独立合并（不注册等于没人跑） |
 | G4 `work-wire` | 只改 `work.ts` 的三处 `createTask`（`:379`、`:565`、`:1247`）、`scheduler.ts:818` 的 `createTask`、`platform.ts:533-555` 的注册。数组**追加** `app.work`，四个旧定义保留。`notifyOwningBot` 从 `private` 改成可注入（`scheduler.ts:989` 的修饰符），函数体不动 | 必须与 G1–G3 同 tag；D 未合不进发布 tag |
 
-G4 禁止改 `defineRunTask`、`notifyOwningBot` 的函数体、`writeReportCard`、`submitWake`。那些是 H4 的。
+> **G4 范围裁定（2026-11-11，PM + 架构师同信；不改 D162 终态）：本刀不换任何 `createTask`。**
+>
+> 开工前发现两个阻断，都是代码事实：① `work-task.ts:381-383` 的 `app.work` v1 **只接 `routine_run`**，把 `work.ts` 三处换过去，派单 / 续跑 / 分身会**每一条都在 `open` 抛错**；② `scheduler.ts:818` 换过去会**绕开 `finalizeRun`**（它除了发卡片还写 run 行、推进 `next_run_at` / `runCount` / `consecutiveFailures`、清 `runningRunId`、写 journal、归档会话、`armTimer()`），而 G3 的 `report` 没有 delivery 实现 → **定时任务跑一次后 `next_run_at` 不推进，等于定时停摆**。
+>
+> **所以 G4 本刀只交三件**：① 启动**无条件**建 `work_item_events`（`IF NOT EXISTS`，`backfilled` 与 `cleaned` 都建——`backfilled` 分支会直接 return，只挂在建表路径会让**存量库永远没有事件表**）；② `markStarted`（**只写 `runtime_task_id` 一列**，不改 `status` / `started_at`、不写事件、`changes=0` 返回 `false`）；③ 注册表**追加** `app.work`（四个旧定义继续 `createTask`、版本不动、无 `migrate`）。**零行为变化，可独立合。**
+>
+> **换 `createTask` 改叫 `G4b`，两道门**：工单三处等 G3 补上 `open→run→drain→report`；`scheduler.ts:818` 等 `report` 在 `apply` 之后有**独立 settle 口**，把 `finalizeRun` 的**调度账**（不含 `notifyOwningBot`）搬过去。**不要把 `delivery.routine` 绑成整份 `finalizeRun`。**
+>
+> **一条口径（别把它当第二写口）**：§2.2 只约束 `work_items.status`；`scheduled_task_runs` 在步骤 7 之前**仍然要写**（`listRuns` / 重叠判定 / `notifiedAt` 都靠它）；**禁止 `finalizeRun` 再调 `apply`**。
+
+G4 禁止改 `defineRunTask`、`notifyOwningBot` 的函数体、`writeReportCard`、`submitWake`。那些是 H4 的。（G4 连 `createTask` 也不换，见上框。）
 
 ## 2. C1-h 送达账本 + 合并回执
 
