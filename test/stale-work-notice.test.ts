@@ -14,7 +14,7 @@ import test from 'node:test';
 
 import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
 
-const { StaleWorkNotice } = await importWeb<{ StaleWorkNotice: any }>('components/settings/StaleWorkNotice');
+const { StaleWorkNotice } = await importWeb<{ StaleWorkNotice: any }>('features/settings/StaleWorkNotice');
 
 const ITEM = {
   kind: 'subagent' as const,
@@ -80,7 +80,7 @@ test('查不到 ≠ 没有：ok:false 与请求失败都显眼，不显示成「
 });
 
 test('接线：关于页打开时查一次 /api/system/stale-work，并把这块渲染出来', () => {
-  const about = readWebSource('components/settings/AboutTab.tsx');
+  const about = readWebSource('features/settings/AboutTab.tsx');
   assert.match(about, /getStaleWork\(\)/);
   assert.match(about, /<StaleWorkNotice report=\{staleWork\} error=\{staleWorkError\} \/>/);
   // 查不到时不能静默：catch 里要留错误文案给这块显示。

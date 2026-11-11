@@ -117,7 +117,7 @@ test('bot.yaml 自己带 model 时不受「没有厂商」影响：不会被 no_
 });
 
 test('Composer：没有可用模型时显示引导卡与「去设置」，且发送按钮是禁用的', async () => {
-  const { Composer } = await importWeb<{ Composer: any }>('components/Composer');
+  const { Composer } = await importWeb<{ Composer: any }>('features/chat/Composer');
   const props = {
     sending: false,
     pendingCount: 0,
@@ -132,7 +132,7 @@ test('Composer：没有可用模型时显示引导卡与「去设置」，且发
 });
 
 test('Composer：有模型时完全看不到引导卡（同一组件两态）', async () => {
-  const { Composer } = await importWeb<{ Composer: any }>('components/Composer');
+  const { Composer } = await importWeb<{ Composer: any }>('features/chat/Composer');
   const html = await renderUi(
     h(Composer, {
       sending: false,

@@ -19,7 +19,7 @@ const { resolveCodeLanguage, SUPPORTED_CODE_LANGUAGES, CODE_LANGUAGES } = await 
   SUPPORTED_CODE_LANGUAGES: readonly string[];
   CODE_LANGUAGES: readonly { canonical: string; aliases: readonly string[] }[];
 }>('lib/codeLanguages');
-const { MessageRenderer } = await importWeb<{ MessageRenderer: any }>('components/MessageRenderer');
+const { MessageRenderer } = await importWeb<{ MessageRenderer: any }>('features/chat/MessageRenderer');
 
 const fence = (language: string, code: string) => '```' + language + '\n' + code + '\n```';
 

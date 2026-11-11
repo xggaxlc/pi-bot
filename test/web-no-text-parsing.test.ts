@@ -17,10 +17,10 @@ import test from 'node:test';
 
 import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
 
-const { ChatMessageList } = await importWeb<{ ChatMessageList: any }>('components/ChatMessageList');
+const { ChatMessageList } = await importWeb<{ ChatMessageList: any }>('features/chat/ChatMessageList');
 const { shouldRenderChatEntry } = await importWeb<{
   shouldRenderChatEntry: (entry: any, options?: { showThinking?: boolean }) => boolean;
-}>('components/ChatMessageList');
+}>('features/chat/ChatMessageList');
 const { isLegacyTaskReport, legacyTaskRefId } = await importWeb<{
   isLegacyTaskReport: (entry: any) => boolean;
   legacyTaskRefId: (text: string) => string | undefined;
@@ -159,9 +159,9 @@ test('工作卡按 entry.taskId 聚合：正文里写另一个工单号不会换
 
 test('正文扫描的规则已经从组件里消失', () => {
   // 这两条是「少一处解析」的钉子：一旦有人又把正文搬回查询，测试会立刻红。
-  const area = readWebSource('components/ChatArea.tsx');
+  const area = readWebSource('features/chat/ChatArea.tsx');
   assert.equal(area.includes('entry.text.match('), false, 'ChatArea 不再扫正文找任务号');
-  const messageList = readWebSource('components/ChatMessageList.tsx');
+  const messageList = readWebSource('features/chat/ChatMessageList.tsx');
   assert.equal(messageList.includes('[任务 #'), false, '表头前缀只留在 lib/legacyTaskRef');
   assert.equal(
     messageList.includes('来自系统真实用户本人'),

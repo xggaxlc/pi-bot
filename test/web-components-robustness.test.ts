@@ -13,7 +13,7 @@ const {
 } = await importWeb('lib/modelThinking');
 
 // 2. Bot Handoff Dialog Helpers
-const { describeHandoff } = await importWeb('components/BotHandoffDialog');
+const { describeHandoff } = await importWeb('features/chat/BotHandoffDialog');
 
 // 3. MCP Config String Parsers
 const {
@@ -21,17 +21,17 @@ const {
   stringifyEnv,
   parseHeadersString,
   stringifyHeaders,
-} = await importWeb('components/settings/EditMcpModal');
+} = await importWeb('features/settings/EditMcpModal');
 
 // 4. API Client
 const { probeEnvironment } = await importWeb('lib/api');
 
 // 5. Bot Message Capsule & Modal Title Helpers
-const { describeBotMessage, shouldRenderChatEntry } = await importWeb('components/ChatMessageList');
-const { describeBotMessageTitle } = await importWeb('components/ChatArea');
+const { describeBotMessage, shouldRenderChatEntry } = await importWeb('features/chat/ChatMessageList');
+const { describeBotMessageTitle } = await importWeb('features/chat/ChatArea');
 
 // 6. Message Renderer Streaming & Thinking Helpers
-const { resolveMessageStreamingState, parseMessageContent } = await importWeb('components/MessageRenderer');
+const { resolveMessageStreamingState, parseMessageContent } = await importWeb('features/chat/MessageRenderer');
 
 test('modelThinking: extreme edge cases and defensive fallbacks', () => {
   // Case A: 0 levels reported (empty array)

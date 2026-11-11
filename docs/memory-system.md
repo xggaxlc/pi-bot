@@ -295,8 +295,8 @@ SQLite FTS5 `trigram` 分词器天然支持中英文子串匹配，但**对少�
 | `GET /api/memory-search?conversationId=...&query=...` | 前端触发检索（审计标记 `via=http`） |
 | `GET / PUT /api/user-profile` | 读写全局 `USER.md`，保存后遍历重冻所有 Bot 会话快照 |
 | `POST /api/threads/:id/refresh-memory` | 手动强制重冻单个会话的 `AppMemory` 快照 |
-| `web/src/components/inspector/CapabilitiesSection.tsx` | 右侧检查器「记忆与能力」面板，实时展示当前 Bot 的 L1 记忆字符进度条、条目数与 L3 主题数，点击打开管理弹窗 |
-| `web/src/components/MemoryManagerModal.tsx` | 长期记忆可视化管理弹窗：支持 `Bot 记忆 / 用户档案` 切换、L1 卡片增删改与整篇编辑、L3 `topics/*.md` 编辑管理、变更历史一键回滚 |
+| `web/src/features/inspector/CapabilitiesSection.tsx` | 右侧检查器「记忆与能力」面板，实时展示当前 Bot 的 L1 记忆字符进度条、条目数与 L3 主题数，点击打开管理弹窗 |
+| `web/src/features/dialogs/MemoryManagerModal.tsx` | 长期记忆可视化管理弹窗：支持 `Bot 记忆 / 用户档案` 切换、L1 卡片增删改与整篇编辑、L3 `topics/*.md` 编辑管理、变更历史一键回滚 |
 
 ---
 

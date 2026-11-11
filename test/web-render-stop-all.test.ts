@@ -16,7 +16,7 @@ import { h, importWeb, installSsrDialogPortal, renderUi } from './helpers/web.js
 // Radix 的 Portal 在服务端渲染 null，必须在 import 弹窗之前换成直通组件（G-20）。
 installSsrDialogPortal();
 
-const { StopAllDialog } = await importWeb<{ StopAllDialog: any }>('components/StopAllDialog');
+const { StopAllDialog } = await importWeb<{ StopAllDialog: any }>('features/chat/StopAllDialog');
 
 const ME = { id: 'bot-arch', name: '架构师' };
 const DEV = { id: 'bot-dev', name: '开发' };
@@ -187,7 +187,7 @@ const renderChatArea = (over: Record<string, unknown> = {}): Promise<string> => 
     ),
   );
 };
-const chatAreaModule = importWeb<{ ChatArea: any }>('components/ChatArea');
+const chatAreaModule = importWeb<{ ChatArea: any }>('features/chat/ChatArea');
 
 /** 工具栏那颗按钮（带 `aria-label="全部停止"`），没渲染就是 `null`。 */
 const stopAllButton = (html: string): string | null => {

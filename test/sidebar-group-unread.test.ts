@@ -4,7 +4,7 @@ import { importWeb } from './helpers/web.js';
 
 // 分组标题的未读汇总是纯函数，直接从组件模块导入（`Sidebar.tsx` 里只用类型位置，不需要 DOM）。
 // 见 `test/web-components-robustness.test.ts` / `test/unread-indicators.test.ts` 的同类写法。
-const { formatUnreadCount, sumUnread, unreadOfBot } = await importWeb('components/Sidebar');
+const { formatUnreadCount, sumUnread, unreadOfBot } = await importWeb('features/sidebar/Sidebar');
 const { UNREAD_COUNT_CAP } = await importWeb('lib/unread');
 
 interface MockBot {

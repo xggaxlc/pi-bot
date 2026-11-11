@@ -26,6 +26,11 @@ const { patchApprovalStatus, upsertApproval, upsertTask } = await importWeb<{
   upsertTask: (rows: any[], next: any) => any[];
 }>('lib/boardUpsert');
 
+// W-f PR2：定时任务行的合并也搬进了 `store/reducers.ts`（与 task / approval 同一套规则）。
+const { reduceScheduleEvent } = await importWeb<{
+  reduceScheduleEvent: (rows: any[], event: { schedule?: any; deletedId?: string | null }) => any[];
+}>('store/reducers');
+
 // ------------------------------------------------------------------ 轮询门
 
 test('pollIntervalMs: 页面在后台就不排期（0 = 不轮询，不是“立刻跑一次”）', () => {
@@ -170,4 +175,45 @@ test('patchApprovalStatus: 没见过的 id / 已经是这个状态 —— 什么
   const rows = [approval({ id: 'ap1' })];
   assert.equal(patchApprovalStatus(rows, { id: 'ap-ghost', status: 'denied' }), rows);
   assert.equal(patchApprovalStatus(rows, { id: 'ap1', status: 'pending' }), rows);
+});
+
+// ------------------------------------------------------------------ 定时任务行合并（W-f PR2）
+
+const schedule = (over: Record<string, unknown> = {}): any => ({
+  id: 's1',
+  botId: 'bot-a',
+  title: '每日体检',
+  enabled: true,
+  updatedAt: 1_700_000_000_000,
+  ...over,
+});
+
+test('reduceScheduleEvent: 新行插到最前，已有的行原位替换（一条事件不该让列表重排）', () => {
+  const rows = [schedule({ id: 's1' })];
+  const added = reduceScheduleEvent(rows, { schedule: schedule({ id: 's2' }) });
+  assert.deepEqual(
+    added.map((row) => row.id),
+    ['s2', 's1'],
+  );
+  const replaced = reduceScheduleEvent(added, { schedule: schedule({ id: 's1', title: '改过' }) });
+  assert.equal(replaced[1].title, '改过');
+  assert.equal(replaced[0].id, 's2');
+  assert.equal(rows[0].title, '每日体检', '入参不能被就地改写');
+});
+
+test('reduceScheduleEvent: 更旧的 payload 丢掉（与 task 同一把尺子，这是 W-f 唯一允许的行为差异）', () => {
+  const rows = [schedule({ id: 's1', updatedAt: 9, title: '新标题' })];
+  const stale = schedule({ id: 's1', updatedAt: 5, title: '旧标题' });
+  assert.equal(reduceScheduleEvent(rows, { schedule: stale }), rows, '直接返回原数组');
+  assert.equal(rows[0].title, '新标题');
+});
+
+test('reduceScheduleEvent: 删除只摘掉那一行；没这行 / 没带 schedule 都原样返回', () => {
+  const rows = [schedule({ id: 's1' }), schedule({ id: 's2' })];
+  assert.deepEqual(
+    reduceScheduleEvent(rows, { deletedId: 's1' }).map((row) => row.id),
+    ['s2'],
+  );
+  assert.equal(reduceScheduleEvent(rows, { deletedId: 's-ghost' }), rows);
+  assert.equal(reduceScheduleEvent(rows, {}), rows);
 });

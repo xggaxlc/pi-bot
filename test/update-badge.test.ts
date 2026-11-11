@@ -99,7 +99,7 @@ test('lastCheckedAt 是脏数据（NaN / Infinity）→ 当作没查过，查一
 const readSource = (relative: string): string => readWebSource(relative);
 
 test('侧栏：角标挂在版本号按钮内部，点击走同一个 onOpenSettings("about")', () => {
-  const sidebar = readSource('components/Sidebar.tsx');
+  const sidebar = readSource('features/sidebar/Sidebar.tsx');
   assert.equal(sidebar.split('useUpdateBadge()').length - 1, 1, '侧栏只该轮询一次');
   assert.match(sidebar, /\{hasUpdate && <UpdateBadgeDot \/>\}/, '角标应由 hasUpdate 控制渲染');
 
@@ -116,7 +116,7 @@ test('侧栏：角标挂在版本号按钮内部，点击走同一个 onOpenSett
 
 test('角标绝不触发升级：组件与侧栏都不碰 upgrade', () => {
   const badge = readSource('components/UpdateBadge.tsx');
-  const sidebar = readSource('components/Sidebar.tsx');
+  const sidebar = readSource('features/sidebar/Sidebar.tsx');
   for (const source of [badge, sidebar]) {
     assert.equal(source.includes('triggerUpgrade'), false, '角标只提示，不升级');
     assert.equal(source.includes('/api/system/upgrade'), false);
@@ -139,7 +139,7 @@ test('轮询接线：只在可见时查、切回前台补查、失败静默', ()
 });
 
 test('关于页：「检查更新」按钮用 ?force=1，打开页面那一次仍然走缓存', () => {
-  const about = readSource('components/settings/AboutTab.tsx');
+  const about = readSource('features/settings/AboutTab.tsx');
   assert.equal(about.split('getUpdateStatus({ force: true })').length - 1, 1, '只有按钮那一处 force');
   assert.equal(about.split('getUpdateStatus()').length - 1, 1, '首次加载（loadData）不该 force');
   const api = readSource('lib/api.ts');
@@ -147,13 +147,13 @@ test('关于页：「检查更新」按钮用 ?force=1，打开页面那一次�
 });
 
 test('打开设置-关于真的落在「关于」（D126 顺手修的既有 bug：初始化 tab 被无条件冲回通用）', () => {
-  const modal = readSource('components/SettingsModal.tsx');
+  const modal = readSource('features/settings/SettingsModal.tsx');
   // 「打开时」那个 effect 必须尊重调用方的 initialTab：它声明在 initialTab effect 之后，无条件 setTab('general')
   // 会把刚设好的 'about' 盖掉 —— 侧栏版本号按钮在此之前从来没真的打开过关于页（浏览器实测确认）。
   const openEffect = modal.slice(modal.indexOf('useEffect(() => {\n    if (!open) return;'));
   assert.match(openEffect.slice(0, 400), /setTab\(initialTabRef\.current \?\? 'general'\)/);
   assert.equal(modal.includes("    setTab('general');\n    setError('')"), false, '不许再把 tab 无条件重置成通用');
   // 不传 tab 的入口（侧栏齿轮）仍然回到通用。
-  const app = readSource('App.tsx');
+  const app = readSource('app/App.tsx');
   assert.match(app, /setSettingsTab\(\(tab \?\? 'general'\) as any\)/);
 });

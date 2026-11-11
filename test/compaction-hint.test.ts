@@ -128,7 +128,7 @@ test('没有 hint → 空文案（组件据此不渲染提示条）', () => {
 // 读源码走 `readWebSource`（W-f PR1）：不用 `process.cwd()`，也不写死 `web/src`。
 
 test('ChatMessageList 用纯函数选压缩、算文案，不再自带 running 门', () => {
-  const list = readWebSource('components/ChatMessageList.tsx');
+  const list = readWebSource('features/chat/ChatMessageList.tsx');
   assert.match(list, /pickCompactionHint\(/, '选取必须走纯函数（否则纯函数与界面各有一套规则）');
   assert.match(list, /compactionHintText\(/, '文案必须走纯函数');
   // 旧形状：running 期间把非 blocking 压缩直接丢掉 —— 这就是用户看到提示消失的原因。
