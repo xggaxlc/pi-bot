@@ -291,9 +291,6 @@ function routineTrigger(trigger: unknown): 'manual' | 'scheduled' {
  * `db.ts` 的 `upsertScheduledTaskRun` 一致。
  */
 export function upsertRoutineRow(db: DatabaseSync, run: ScheduledTaskRun): boolean {
-  const startedAt = intOrNull(run.startedAt);
-  const completedAt = intOrNull(run.completedAt);
-  const updatedAt = completedAt ?? startedAt;
   const result = db
     .prepare(
       `INSERT INTO work_items (
@@ -329,30 +326,92 @@ export function upsertRoutineRow(db: DatabaseSync, run: ScheduledTaskRun): boole
          WHERE kind = 'routine_run' AND scheduled_at IS NOT NULL
          DO NOTHING`,
     )
-    .run(
-      run.id,
-      run.botId,
-      run.botId,
-      textOrNull(run.workerConversationId),
-      textOrNull(run.runtimeTaskId),
-      run.status,
-      run.result ?? '',
-      run.error ?? '',
-      intOrNull(run.turns),
-      numberOrNull(run.cost),
-      run.scheduleId,
-      // `started_at` / `created_at` 是 NOT NULL：缺了就让约束抛（不编一个「现在」）。
-      startedAt,
-      intOrNull(run.notifiedAt),
-      startedAt,
-      updatedAt,
-      completedAt,
-      JSON.stringify({ trigger: routineTrigger(run.trigger) }),
-      intOrNull(run.scheduledAt),
-      textOrNull(run.skipReason),
-      intOrNull(run.wokenAt),
-    );
+    .run(...routineRowValues(run));
   return Number(result.changes ?? 0) > 0;
+}
+
+/**
+ * 定时运行行的 20 个绑定值，{@link upsertRoutineRow} 与 {@link insertRoutineRowIfSlotFree} 共用一份。
+ *
+ * 两条语句的列顺序必须一致；各拄一遍不会报错，只会把值写错列（如把 `started_at` 写进 `delivered_at`）。
+ * `updated_at` 对运行行是**派生的**：`COALESCE(completed_at, started_at)`（见 `upsertRoutineRow`）。
+ */
+function routineRowValues(run: ScheduledTaskRun): (string | number | null)[] {
+  const startedAt = intOrNull(run.startedAt);
+  const completedAt = intOrNull(run.completedAt);
+  return [
+    run.id,
+    run.botId,
+    run.botId,
+    textOrNull(run.workerConversationId),
+    textOrNull(run.runtimeTaskId),
+    run.status,
+    run.result ?? '',
+    run.error ?? '',
+    intOrNull(run.turns),
+    numberOrNull(run.cost),
+    run.scheduleId,
+    // `started_at` / `created_at` 是 NOT NULL：缺了就让约束抛（不编一个「现在」）。
+    startedAt,
+    intOrNull(run.notifiedAt),
+    startedAt,
+    completedAt ?? startedAt,
+    completedAt,
+    JSON.stringify({ trigger: routineTrigger(run.trigger) }),
+    intOrNull(run.scheduledAt),
+    textOrNull(run.skipReason),
+    intOrNull(run.wokenAt),
+  ];
+}
+
+/**
+ * 写一行定时运行，**只在槽位（与主键）空着时**才插——`BotDb.insertScheduledTaskRunIfSlotFree` 的语句。
+ *
+ * `ON CONFLICT DO NOTHING`（不带冲突目标）：主键与部分唯一索引 `idx_work_items_routine_slot` 都归入
+ * 「没写进去」，与今天 `INSERT OR IGNORE INTO scheduled_task_runs` 同语义（那是槽位认领的并发闸：两次 tick 只有
+ * 一次拿到 `changes=1`）。要「同一 id 第二次是 UPDATE」请用 {@link upsertRoutineRow}。
+ */
+export function insertRoutineRowIfSlotFree(db: DatabaseSync, run: ScheduledTaskRun): boolean {
+  const result = db
+    .prepare(
+      `INSERT INTO work_items (
+         id, kind, owner_bot_id, executor_bot_id, session_conversation_id, runtime_task_id,
+         status, title, spec, progress, result, error, turns, cost, schedule_id,
+         started_at, delivered_at, created_at, updated_at, completed_at, meta, scheduled_at,
+         skip_reason, woken_at
+       ) VALUES (
+         ?, 'routine_run', ?, ?, ?, ?, ?, '', '', '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       )
+       ON CONFLICT DO NOTHING`,
+    )
+    .run(...routineRowValues(run));
+  return Number(result.changes ?? 0) > 0;
+}
+
+/**
+ * 删一行定时运行（`claimScheduledRunSlot` 发现计划行已经不在了，把它刚写的孤儿收回）。
+ * `kind` 一并限制：同一个 id 不可能是别的 kind。
+ */
+export function deleteRoutineRow(db: DatabaseSync, id: string): void {
+  db.prepare("DELETE FROM work_items WHERE id = ? AND kind = 'routine_run'").run(id);
+}
+
+/** 删一个计划的全部运行行（`BotDb.deleteScheduledTask` 连带删历史的那一句）。 */
+export function deleteRoutineRowsOfSchedule(db: DatabaseSync, scheduleId: string): void {
+  db.prepare("DELETE FROM work_items WHERE kind = 'routine_run' AND schedule_id = ?").run(scheduleId);
+}
+
+/** 删一个 Bot 的全部运行行（`BotDb.deleteScheduledTasksByBot`）。 */
+export function deleteRoutineRowsOfBot(db: DatabaseSync, botId: string): void {
+  db.prepare("DELETE FROM work_items WHERE kind = 'routine_run' AND executor_bot_id = ?").run(botId);
+}
+
+/**
+ * 改向令牌（D55，一个工单会话一个）。归 `setPendingChange` 所有：`upsertAssignment` 的 UPDATE 不碰这一列，
+ * 否则一次带旧值的状态写入会把用户还没确认的令牌抹掉。
+ */
+export function setPendingChangeId(db: DatabaseSync, taskId: string, token: string | null): void {
+  db.prepare("UPDATE work_items SET pending_change_id = ? WHERE id = ? AND kind = 'assignment'").run(token, taskId);
 }
 
 /**

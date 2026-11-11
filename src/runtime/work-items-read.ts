@@ -345,8 +345,11 @@ function skipReasonOf(value: unknown): ScheduledRunSkipReason | null {
  * 只有「执行会话为空」的行才走 DM（空串也不是 id）。
  *
  * 两个占位符都是同一个会话 id，按出现顺序绑两次。
+ *
+ * 导出是给接线工单 D：`BotDb.TASK_BY_CONVERSATION_SQL`（`whoIs` 那一句）也要用同一段文本，
+ * 手抄一份就又回到「表达式索引 / 两支索引」靠拼写吃饭的问题。
  */
-const EXECUTION_CONVERSATION_SQL =
+export const EXECUTION_CONVERSATION_SQL =
   "(session_conversation_id = ? OR ((session_conversation_id IS NULL OR session_conversation_id = '') AND executor_dm_id = ?))";
 
 /**

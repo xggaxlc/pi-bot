@@ -10,6 +10,7 @@ import { Hono } from 'hono';
 
 import type { execGit } from '../src/cli/update.js';
 import type { InFlightReport, UpgradeReport } from '../src/cli/upgrade-guard.js';
+import type { BoardTask } from '../src/domain/types.js';
 
 /**
  * 升级保险（P-h / G-3 / G-10a）的测试。
@@ -29,6 +30,7 @@ const envDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-upgrade-guard-e
 process.env.PI_BOT_DATA = envDataDir;
 
 const { runUpgrade } = await import('../src/cli/update.js');
+import { createEmptyLedger } from './helpers/workitems-ledger.js';
 const {
   BACKUP_KEEP,
   IN_FLIGHT_STATUSES,
@@ -102,22 +104,29 @@ async function makeDataDir(seed: DataDirSeed = {}): Promise<string> {
     try {
       store.db.exec('CREATE TABLE IF NOT EXISTS marker (v TEXT NOT NULL)');
       for (const value of seed.markers ?? []) store.db.prepare('INSERT INTO marker (v) VALUES (?)').run(value);
+      // 看板行写 `work_items`（C1-f2 工单 D；`upgrade-guard.readLedger` 读的就是这张表）。走真实的
+      // `upsertTask`，列映射与产品一致；`work_items` 的 schema 由 `createEmptyLedger()` 补齐。
+      createEmptyLedger(store.db);
       for (const task of seed.boardTasks ?? []) {
-        store.db
-          .prepare(
-            `INSERT INTO tasks (id, title, spec, priority, status, from_bot_id, from_conversation_id,
-                                to_bot_id, runtime_task_id, created_at, updated_at)
-             VALUES (?, ?, 'spec', 'normal', ?, 'b-from', 'c-from', ?, ?, ?, ?)`,
-          )
-          .run(
-            task.id,
-            task.title,
-            task.status,
-            task.botId,
-            task.runtimeTaskId,
-            task.createdAt ?? 1_700_000_000_000,
-            task.createdAt ?? 1_700_000_000_000,
-          );
+        store.upsertTask({
+          id: task.id,
+          title: task.title,
+          spec: 'spec',
+          priority: 'normal',
+          status: task.status as BoardTask['status'],
+          fromBotId: 'b-from',
+          fromConversationId: 'c-from',
+          toBotId: task.botId,
+          conversationId: null,
+          runtimeTaskId: task.runtimeTaskId,
+          depth: 1,
+          progress: '',
+          result: '',
+          error: '',
+          createdAt: task.createdAt ?? 1_700_000_000_000,
+          updatedAt: task.createdAt ?? 1_700_000_000_000,
+          completedAt: null,
+        });
       }
     } finally {
       store.close();

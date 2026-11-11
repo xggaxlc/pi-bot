@@ -26,6 +26,7 @@ import { UploadsGc, invalidateUploadsIndex, parseUploadUrl, uploadsUsage } from 
 import type { UploadsGcResult, UploadsUsage } from '../uploads-gc.js';
 import { BotDb } from '../db.js';
 import type { ApprovalRequest } from '../db.js';
+import { bootWorkItems } from './work-items-boot.js';
 import { DomainStore } from '../domain/store.js';
 import {
   collapseWhitespace,
@@ -519,6 +520,12 @@ export class Platform {
         }
       },
     });
+    // C1-f2 工单 D：启动闸门。位置是硬要求（`docs/refactor/c1f2-plan.md` §1.2）：**runtime 锁之后**
+    // （两个进程不能同时迁移），**`models.init()` 之前**（它要读 Bot 配置，迁移失败就不该继续）。
+    // 更要紧的是比 `reconcileBoardTasks` / `scheduler.start()` 早——那两段会写看板与运行行，
+    // 放在 `listen` 正前方的话它们已经写过旧表了。失败抛 `WorkItemsBootError`，`server.ts` 按 exitCode 退出，
+    // 不 listen（不是「尽量补上再起」）。
+    bootWorkItems(this.db.db, { dataDir: PATHS.data, log: (line) => log.info(line) });
     await this.models.init();
     this.extensions = buildExtensions(this.buildServices());
     this.services = this.buildServices();

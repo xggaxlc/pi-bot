@@ -20,6 +20,7 @@ process.env.PI_BOT_DATA = ROOT;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { BotDb, STALE_RUNNING_LIST_LIMIT } = await import('../src/db.js');
+import { createEmptyLedger } from './helpers/workitems-ledger.js';
 const {
   CLEAR_ACTION_BY_KIND,
   STALE_RUNNING_MIN_AGE_MS,
@@ -54,19 +55,21 @@ function makeStore(seed: { tasks?: RowSeed[]; subagents?: RowSeed[]; schedules?:
 } {
   const dir = fs.mkdtempSync(path.join(ROOT, 'data-'));
   const db = new BotDb(path.join(dir, 'bot.db'));
+  // 工单 D 之后读写都在 `work_items` 上（旧三表只留给回填与 CLI），夹具自己补一份空账本。
+  createEmptyLedger(db.db);
   const insertTask = db.db.prepare(
-    `INSERT INTO tasks (id, title, spec, priority, status, from_bot_id, from_conversation_id, to_bot_id,
-       runtime_task_id, created_at, updated_at)
-     VALUES (?, ?, 'spec', 'normal', ?, 'b-from', 'c-from', 'b-to', ?, ?, ?)`,
+    `INSERT INTO work_items (id, kind, owner_bot_id, executor_bot_id, title, spec, status, runtime_task_id,
+       created_at, updated_at)
+     VALUES (?, 'assignment', 'b-from', 'b-to', ?, 'spec', ?, ?, ?, ?)`,
   );
   for (const task of seed.tasks ?? []) {
     const at = NOW - (task.ageMs ?? 10 * MINUTE);
     insertTask.run(task.id, task.title ?? task.id, task.status ?? 'running', task.runtimeTaskId ?? null, at, at);
   }
   const insertSubagent = db.db.prepare(
-    `INSERT INTO subagent_runs (id, bot_id, parent_conversation_id, title, spec, status, runtime_task_id,
-       created_at, updated_at)
-     VALUES (?, 'b-to', 'c-parent', ?, 'spec', ?, ?, ?, ?)`,
+    `INSERT INTO work_items (id, kind, owner_bot_id, executor_bot_id, origin_conversation_id, title, spec, status,
+       runtime_task_id, created_at, updated_at)
+     VALUES (?, 'subagent', 'b-to', 'b-to', 'c-parent', ?, 'spec', ?, ?, ?, ?)`,
   );
   for (const run of seed.subagents ?? []) {
     const at = NOW - (run.ageMs ?? 10 * MINUTE);
@@ -78,13 +81,14 @@ function makeStore(seed: { tasks?: RowSeed[]; subagents?: RowSeed[]; schedules?:
      VALUES (?, 'b-to', ?, 'p', 'cron', '* * * * *', 'UTC', 1, 'user', ?, ?)`,
   );
   const insertRun = db.db.prepare(
-    `INSERT INTO scheduled_task_runs (id, schedule_id, bot_id, trigger, status, runtime_task_id, started_at)
-     VALUES (?, ?, 'b-to', 'cron', 'running', ?, ?)`,
+    `INSERT INTO work_items (id, kind, owner_bot_id, executor_bot_id, schedule_id, title, status, runtime_task_id,
+       started_at, created_at, updated_at)
+     VALUES (?, 'routine_run', 'b-to', 'b-to', ?, '', 'running', ?, ?, ?, ?)`,
   );
   for (const run of seed.schedules ?? []) {
     const at = NOW - (run.ageMs ?? 10 * MINUTE);
     insertSchedule.run(`sched-${run.id}`, run.title ?? run.id, at, at);
-    insertRun.run(run.id, `sched-${run.id}`, run.runtimeTaskId ?? null, at);
+    insertRun.run(run.id, `sched-${run.id}`, run.runtimeTaskId ?? null, at, at, at);
   }
   return { db, dir };
 }

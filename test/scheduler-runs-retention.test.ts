@@ -12,8 +12,9 @@
  *   3. 幂等，且 `running` 行永不被修剪；
  *   4. 用户能看到的后果：`/api/schedules/:id/runs`（面板默认 30 条）在 skipped 很多时仍然返回真实运行。
  *
- * 这一层不需要真的跑模型：`scheduled_task_runs` 是普通表，`upsertScheduledTaskRun` 写什么就存什么，修剪和接口都
- * 只看这些行。计划本身用 REST 建（`enabled: false`，`next_run_at` 为 NULL），所以调度器永远不会碰它们。
+ * 这一层不需要真的跑模型：`work_items` 里的 `kind='routine_run'` 行（工单 D 起读写都走它，旧三表只留给回填与 CLI），
+ * `upsertScheduledTaskRun` 写什么就存什么，修剪和接口都只看这些行。计划本身用 REST 建（`enabled: false`，
+ * `next_run_at` 为 NULL），所以调度器永远不会碰它们。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -118,7 +119,9 @@ const statusCounts = (scheduleId: string): Record<string, number> =>
   Object.fromEntries(
     (
       platform.db.db
-        .prepare('SELECT status, COUNT(*) AS n FROM scheduled_task_runs WHERE schedule_id = ? GROUP BY status')
+        .prepare(
+          "SELECT status, COUNT(*) AS n FROM work_items WHERE kind = 'routine_run' AND schedule_id = ? GROUP BY status",
+        )
         .all(scheduleId) as { status: string; n: number }[]
     ).map((row) => [row.status, Number(row.n)]),
   );
@@ -126,12 +129,16 @@ const statusCounts = (scheduleId: string): Record<string, number> =>
 const keptIds = (scheduleId: string): string[] =>
   (
     platform.db.db
-      .prepare('SELECT id FROM scheduled_task_runs WHERE schedule_id = ? ORDER BY id')
+      .prepare("SELECT id FROM work_items WHERE kind = 'routine_run' AND schedule_id = ? ORDER BY id")
       .all(scheduleId) as { id: string }[]
   ).map((row) => row.id);
 
 const totalRows = (): number =>
-  Number((platform.db.db.prepare('SELECT COUNT(*) AS n FROM scheduled_task_runs').get() as { n: number }).n);
+  Number(
+    (
+      platform.db.db.prepare("SELECT COUNT(*) AS n FROM work_items WHERE kind = 'routine_run'").get() as { n: number }
+    ).n,
+  );
 
 const runsApi = async (scheduleId: string, limit: number) => {
   const res = await app.request(`/api/schedules/${scheduleId}/runs?limit=${limit}`);

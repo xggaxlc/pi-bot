@@ -25,6 +25,7 @@ const { ROLLBACK_EXIT, main, parseArgs, resolveRollbackDataDir, runRollbackCheck
   '../src/cli/rollback-check.js'
 );
 const { BotDb } = await import('../src/db.js');
+const { createEmptyLedger } = await import('./helpers/workitems-ledger.js');
 
 const tempDirs: string[] = [ROOT];
 after(() => {
@@ -53,21 +54,49 @@ async function makeDataDir(seed: BoardSeed & { harness?: HarnessTaskSeed[]; with
   const dataDir = tempDir('pi-bot-rollback-check-data-');
   const store = new BotDb(path.join(dataDir, 'bot.db'));
   try {
-    const insertTask = store.db.prepare(
-      `INSERT INTO tasks (id, title, spec, priority, status, from_bot_id, from_conversation_id, to_bot_id,
-         runtime_task_id, created_at, updated_at)
-       VALUES (?, ?, 'spec', 'normal', ?, 'b-from', 'c-from', 'b-to', ?, ?, ?)`,
-    );
+    // 看板行写 `work_items`（C1-f2 工单 D；`checkInFlightWork()` 的清单名字就从这里来）。走真实的
+    // `upsertTask` / `upsertSubagent`，列映射与产品一致。
+    createEmptyLedger(store.db);
     for (const task of seed.tasks ?? []) {
-      insertTask.run(task.id, task.title, task.status, task.runtimeTaskId, 1_700_000_000_000, task.updatedAt ?? 1_700_000_000_000);
+      const at = task.updatedAt ?? 1_700_000_000_000;
+      store.upsertTask({
+        id: task.id,
+        title: task.title,
+        spec: 'spec',
+        priority: 'normal',
+        status: task.status as Parameters<typeof store.upsertTask>[0]['status'],
+        fromBotId: 'b-from',
+        fromConversationId: 'c-from',
+        toBotId: 'b-to',
+        conversationId: null,
+        runtimeTaskId: task.runtimeTaskId,
+        depth: 1,
+        progress: '',
+        result: '',
+        error: '',
+        createdAt: 1_700_000_000_000,
+        updatedAt: at,
+        completedAt: null,
+      });
     }
-    const insertSubagent = store.db.prepare(
-      `INSERT INTO subagent_runs (id, bot_id, parent_conversation_id, title, spec, status, runtime_task_id,
-         created_at, updated_at)
-       VALUES (?, 'b-to', 'c-parent', ?, 'spec', ?, ?, 1_700_000_000_000, ?)`,
-    );
     for (const run of seed.subagents ?? []) {
-      insertSubagent.run(run.id, run.title, run.status, run.runtimeTaskId, run.updatedAt ?? 1_700_000_000_000);
+      const at = run.updatedAt ?? 1_700_000_000_000;
+      store.upsertSubagent({
+        id: run.id,
+        botId: 'b-to',
+        parentConversationId: 'c-parent',
+        subagentConversationId: null,
+        runtimeTaskId: run.runtimeTaskId,
+        title: run.title,
+        spec: 'spec',
+        status: run.status as Parameters<typeof store.upsertSubagent>[0]['status'],
+        progress: '',
+        result: '',
+        error: '',
+        createdAt: 1_700_000_000_000,
+        updatedAt: at,
+        completedAt: null,
+      });
     }
   } finally {
     store.close();

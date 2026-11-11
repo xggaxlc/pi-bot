@@ -42,6 +42,7 @@ import { resolveSettings } from './domain/settings.js';
 import { resolveDefaultTimezone } from './domain/cron.js';
 import { assertPrompts } from './prompts/render.js';
 import { BOT_DB_SCHEMA_VERSION } from './db.js';
+import { WorkItemsBootError } from './runtime/work-items-boot.js';
 import { installCrashHandlers } from './runtime/crash.js';
 import { DAILY_KEEP, DAILY_KEEP_DAYS, MaintenanceService } from './runtime/maintenance.js';
 import { StaleWorkMonitor } from './runtime/stale-work.js';
@@ -75,7 +76,19 @@ app.use('/api/*', compress());
 export { parseJsonBody } from './routes/http.js';
 
 const platform = new Platform();
-await platform.start();
+// C1-f2 工单 D：启动闸门的退出码原样交出去。`bootWorkItems` 只抛 `WorkItemsBootError`（3 / 4 / 5），
+// 日志里已经写好「哪一步、哪张表、下一步命令」；这里不吞成 1，也不继续 `models.init()` / `listen`
+// （schedule 与对账都还没跑，旧表没被写过）。未捕获的其它错误仍然走顶层 await 失败（进程非 0）。
+// 作业单与 D155 的判据认的就是这三个数，见 `docs/refactor/c1f2-cutover-plan.md`。
+try {
+  await platform.start();
+} catch (error) {
+  if (error instanceof WorkItemsBootError) {
+    log.error(error.message);
+    process.exit(error.exitCode);
+  }
+  throw error;
+}
 
 // ---------------------------------------------------------------- maintenance
 /**

@@ -30,8 +30,12 @@ const {
 } = await import('../src/db.js');
 type TaskQuery = import('../src/db.js').TaskQuery;
 type SubagentQuery = import('../src/db.js').SubagentQuery;
+import { createEmptyLedger } from './helpers/workitems-ledger.js';
 
 const db = new BotDb(path.join(dir, 'bot.db'));
+// 读写在工单 D 之后都打在 `work_items` 上；直接 `new BotDb()` 的夹具自己补一份空账本
+// （生产里是 `bootWorkItems()` 做的同一件事，见 `test/helpers/workitems-ledger.ts`）。
+createEmptyLedger(db.db);
 after(() => {
   db.close();
   fs.rmSync(dir, { recursive: true, force: true });
@@ -153,9 +157,9 @@ function assertUsesIndex(label: string, sql: string, params: (string | number)[]
     `${label}: expected an index seek on ${index}, got:\n${details.join('\n')}`,
   );
   assert.ok(
-    // A plain `SCAN tasks` is the failure this guards against; `SCAN tasks USING INDEX idx_tasks_created_at` is an
+    // A plain `SCAN work_items` is the failure this guards against; `SCAN work_items USING INDEX …_created_at` is an
     // ordered walk down the index, which is the point of that index.
-    !details.some((detail) => /^SCAN (tasks|subagent_runs|scheduled_task_runs)$/.test(detail)),
+    !details.some((detail) => /^SCAN work_items$/.test(detail)),
     `${label}: still scans the table:\n${details.join('\n')}`,
   );
 }
@@ -215,36 +219,40 @@ test('listSubagents: every pushed-down filter returns exactly what the JS filter
 // ------------------------------------------------------------------------- b. query plans
 
 test('hot-path statements are served by an index, not by a table scan', () => {
-  // dispatchDepth (work.ts) and queuedHandoffs (platform.ts): the live work running in one conversation. Same
-  // statement shape, one row for the depth check.
+  // dispatchDepth (work.ts) and queuedHandoffs (platform.ts): the live work running in one conversation.
+  // 执行会话两支 `OR` → `MULTI-INDEX OR`，一支走 session、一支走 executor_dm（写成 `COALESCE(...) = ?` 会退化成
+  // 整表扫，工单 C 的实测见 `test/work-items-read.test.ts` 用例 9）。
   const depth = taskQuerySql({ status: LIVE, executionConversationId: 'wo-2', limit: 1 });
-  assertUsesIndex('dispatchDepth', depth.sql, depth.params, 'idx_tasks_execution_conversation');
+  assertUsesIndex('dispatchDepth', depth.sql, depth.params, 'idx_work_items_session_conversation_id');
+  assertUsesIndex('dispatchDepth · dm 回退', depth.sql, depth.params, 'idx_work_items_executor_dm_id');
 
   // parentWorkOrderIsTerminal (subagent.ts): the row a work-order session belongs to.
   const parent = taskQuerySql({ taskConversationId: 'wo-2' });
-  assertUsesIndex('parentWorkOrderIsTerminal', parent.sql, parent.params, 'idx_tasks_task_conversation');
+  assertUsesIndex('parentWorkOrderIsTerminal', parent.sql, parent.params, 'idx_work_items_session_conversation_id');
 
-  // whoIs fallback (platform.ts): a conversation back to its bot, one indexed probe per table.
-  assertUsesIndex('whoIs · task', TASK_BY_CONVERSATION_SQL, ['dm-1', 'dm-1'], 'idx_tasks_conversation');
-  assertUsesIndex('whoIs · subagent', SUBAGENT_BY_CONVERSATION_SQL, ['sa-c17'], 'idx_subagent_runs_subagent_conversation');
-  assertUsesIndex('whoIs · cron run', SCHEDULED_RUN_BY_WORKER_SQL, ['sched:7'], 'idx_scheduled_task_runs_worker_conversation');
+  // whoIs fallback (platform.ts): a conversation back to its bot, one indexed probe per kind.
+  assertUsesIndex('whoIs · task', TASK_BY_CONVERSATION_SQL, ['dm-1', 'dm-1'], 'idx_work_items_executor_dm_id');
+  assertUsesIndex('whoIs · subagent', SUBAGENT_BY_CONVERSATION_SQL, ['sa-c17'], 'idx_work_items_session_conversation_id');
+  assertUsesIndex('whoIs · cron run', SCHEDULED_RUN_BY_WORKER_SQL, ['sched:7'], 'idx_work_items_session_conversation_id');
 
   // cancelOwnedWork (work.ts): the children a work-order session dispatched.
   const children = taskQuerySql({ status: LIVE, fromConversationId: 'c1', limit: 500 });
-  assertUsesIndex('cancelOwnedWork', children.sql, children.params, 'idx_tasks_from_conversation');
+  assertUsesIndex('cancelOwnedWork', children.sql, children.params, 'idx_work_items_origin_conversation_id');
 
   // The board list (work.ts `tasks()`): newest 500 walked down the index instead of scanning and sorting the table.
   const page = taskQuerySql({ limit: 500 });
-  assertUsesIndex('board page', page.sql, page.params, 'idx_tasks_created_at');
+  assertUsesIndex('board page', page.sql, page.params, 'idx_work_items_created_at');
 
   // "unfinished work of this executor" (work.ts) — the shape `countRunning` / `settleTasksOfDeletedBot` use. The
-  // text is repeated here because it is a `COUNT(*)`, not a page: the assertion is about the covering index.
-  const countRunning = "SELECT COUNT(*) AS n FROM tasks WHERE to_bot_id = ? AND status IN ('queued','running')";
+  // text is repeated here because it is a `COUNT(*)`, not a page: the assertion is about the index.不是覆盖索引：
+  // `kind = 'assignment'` 不在索引列里（旧 `tasks` 上没有 kind）。
+  const countRunning =
+    "SELECT COUNT(*) AS n FROM work_items WHERE kind = 'assignment' AND executor_bot_id = ? AND status IN ('queued','running')";
   const countDetails = plan(countRunning, ['bot-b']);
   console.log(`\n[countRunning]\n  ${countRunning}\n  ${countDetails.join('\n  ')}`);
   assert.ok(
-    countDetails.some((detail) => detail.includes('USING COVERING INDEX idx_tasks_to_bot_status')),
-    `countRunning: expected a covering index seek, got:\n${countDetails.join('\n')}`,
+    countDetails.some((detail) => detail.includes('USING INDEX idx_work_items_executor_bot_id_status')),
+    `countRunning: expected an index seek, got:\n${countDetails.join('\n')}`,
   );
 });
 
