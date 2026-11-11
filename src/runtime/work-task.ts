@@ -27,11 +27,13 @@ import {
   defineTask,
   type EntryId,
   type EntryRecord,
+  type SubmissionRecord,
   type Task,
   type TaskId,
   type TaskRuntime,
 } from '@earendil-works/pi-durable';
 import { createLogger } from '../log.js';
+import { renderPrompt } from '../prompts/render.js';
 import { lastAssistantText } from './assignment.js';
 import { conversationIdOf } from './ids.js';
 import type { FailureReason } from './turn-limit.js';
@@ -235,9 +237,160 @@ export function routineExecRequestId(runId: string): string {
   return `sched-exec:${runId}`;
 }
 
+/** `report` 相位的 checkpoint（不带 `phase`，由 {@link toReport} 补）。 */
+type ReportCheckpoint = {
+  workerConversationId: string;
+  status: WorkTerminalStatus;
+  result: string;
+  error: string;
+};
+
+/**
+ * 执行提示。**逐字搬自 `defineRunTask` 的 `run` 相位**（三行 `renderPrompt` + 时区格式化）：提示词本体在 md 里，
+ * 本文件不写句子。为什么搬而不是复用：老定义本版只剩「收尾在途」，下一版删；现在去抽它会同时改到 `setTimer` 那段，
+ * 而方案 §1.1 明确禁止改 `defineRunTask` 的函数体。
+ */
+function executionPromptOf(input: WorkTaskInput, at: number): string {
+  const triggerLabel =
+    input.trigger === 'manual'
+      ? renderPrompt('events/routine-trigger-manual')
+      : renderPrompt('events/routine-trigger-scheduled', { routine: { schedule: input.scheduleSummary } });
+  let formattedNow = new Date(at).toISOString();
+  try {
+    formattedNow = new Date(at).toLocaleString('zh-CN', { timeZone: input.timezone, hour12: false });
+  } catch {
+    // keep ISO fallback（时区字符串坏了不能让一次定时运行直接失败）
+  }
+  return renderPrompt('events/routine', {
+    routine: {
+      title: input.title,
+      trigger: triggerLabel,
+      now: formattedNow,
+      timezone: input.timezone,
+      prompt: input.prompt,
+    },
+  });
+}
+
+/** 进 `report` 相位。终态写库与交付都在 `report`，一个地方算一次幂等。 */
+async function toReport(runtime: WorkRuntime, ctx: Context, checkpoint: ReportCheckpoint): Promise<void> {
+  await runtime.commit(
+    () => ({ status: 'running' as const, checkpoint: { phase: 'report' as const, ...checkpoint } }),
+    ctx,
+  );
+}
+
+/**
+ * 读这一次提交的记录。`submitted: true` 之后，它是唯一能回答「结算了没有」的地方：
+ * `queued` / `placed` = 还没完，`done` / `unanswered` = 终态。
+ */
+async function readSubmission(
+  runtime: WorkRuntime,
+  workerCid: string,
+  runId: string,
+  ctx: Context,
+): Promise<SubmissionRecord | undefined> {
+  let record: SubmissionRecord | undefined;
+  // 只读的 commit：回调里只能走 `tx`（`TaskRuntime.commit` 的约定），返回 `undefined` = 不改任务状态。
+  await runtime.commit(async (tx) => {
+    record = await tx.submissionByRequest(conversationIdOf(workerCid), routineExecRequestId(runId));
+    return undefined;
+  }, ctx);
+  return record;
+}
+
+/**
+ * 结果正文：先读结算记录指向的那一条（最准），读不到再按相位排前 200 条找**第一条**带助手文本的
+ * （与 `defineRunTask` 的 `extractRunStatsAndAnswer` 同一个读法；`turns` / `cost` 不在 G1 的写口字段里，不取）。
+ */
+async function readAnswer(
+  deps: WorkTaskDeps,
+  workerCid: string,
+  answerId: EntryId | undefined,
+  ctx: Context,
+): Promise<string> {
+  if (answerId !== undefined) {
+    const exact = await deps.transcript(workerCid, { entryId: answerId }, ctx);
+    const exactText = lastAssistantText(exact[0]?.model ?? []);
+    if (exactText.trim()) return exactText.trim();
+  }
+  const all = await deps.transcript(workerCid, { limit: 200 }, ctx);
+  for (const record of all) {
+    const candidate = lastAssistantText(record.model ?? []);
+    if (candidate.trim()) return candidate.trim();
+  }
+  return '';
+}
+
+/**
+ * 终态写入的字段按账本 §2.2 的「副作用」列逐个给：写口对不在该迁移字段表里的参数直接拒（`unused-field`），
+ * 所以 `completed` 不带 `error`、`failed` 不带 `result`。`failed` 的原因今天只有 `unknown`（定时运行不分类模型错误）。
+ */
+function terminalWriteOf(workId: string, checkpoint: ReportCheckpoint, at: number): WorkTerminalWrite {
+  const base: WorkTerminalWrite = { workId, from: 'running', to: checkpoint.status, now: at };
+  switch (checkpoint.status) {
+    case 'completed':
+      return { ...base, result: checkpoint.result };
+    case 'timeout':
+      return { ...base, result: checkpoint.result, error: checkpoint.error };
+    case 'cancelled':
+      return base;
+    case 'failed':
+    default:
+      return { ...base, error: checkpoint.error, failureReason: 'unknown' };
+  }
+}
+
+/** 收尾：写 harness 终态。
+ */
+async function finish(runtime: WorkRuntime, ctx: Context, status: WorkTerminalStatus): Promise<void> {
+  await runtime.commit(
+    () => ({
+      status: 'terminal' as const,
+      outcome: { status: 'completed' as const, result: { status } },
+    }),
+    ctx,
+  );
+}
+
+/** `WorkDelivery` 的唯一构造处：交付三件套拿到的字段完全一致。 */
+function deliveryOf(
+  input: WorkTaskInput,
+  workerConversationId: string,
+  checkpoint: ReportCheckpoint,
+): WorkDelivery {
+  return {
+    workId: input.workId,
+    kind: input.kind,
+    botId: input.botId,
+    scheduleId: input.scheduleId,
+    runId: input.runId,
+    title: input.title,
+    scheduleSummary: input.scheduleSummary,
+    trigger: input.trigger,
+    workerConversationId,
+    status: checkpoint.status,
+    result: checkpoint.result,
+    error: checkpoint.error,
+  };
+}
+
 /** 定义 `app.work` v1。**不注册**：注册表在 `platform.ts`，G4 追加。 */
 export function defineWorkTask(deps: WorkTaskDeps): WorkTask {
   const now = (): number => (deps.now ? deps.now() : Date.now());
+
+  /**
+   * 睡到 `min(现在 + 5 秒, deadlineAt)`，然后**相位返回**（§1.3 第 5 条）。到点由 harness 重新调 `await`。
+   * 不睡超过 deadline：醒来那一刻正好走进「过点」分支。
+   */
+  const sleepSlice = async (
+    runtime: WorkRuntime,
+    checkpoint: Extract<WorkTaskCheckpoint, { phase: 'await' }>,
+    deadlineAt: number,
+    ctx: Context,
+  ): Promise<void> => {
+    await runtime.sleepUntil(Math.min(now() + ROUTINE_AWAIT_SLICE_MS, deadlineAt), checkpoint, ctx);
+  };
 
   return defineTask<WorkTaskInput, WorkTaskCheckpoint, WorkTaskResult, object>({
     name: 'app.work',
@@ -289,15 +442,174 @@ export function defineWorkTask(deps: WorkTaskDeps): WorkTask {
           ctx,
         );
       },
-      await: async () => {
-        throw new Error('app.work: await 相位还没实现');
+      await: async (task, runtime, ctx) => {
+        const input = task.input;
+        const cp = task.state.checkpoint;
+        const workerCid = cp.workerConversationId;
+        const timeoutMs = timeoutMsOf(input.timeoutMin);
+
+        // §1.3 第 1 条：剩余 / 起始 / deadline / stamped 全部来自注入的时钟，本文件不重算。
+        const clock = deps.clock(cp, timeoutMs, now(), deps.runStartedAt?.(input.runId));
+
+        const worker = await runtime.conversation(conversationIdOf(workerCid), ctx);
+        if (!worker) {
+          // 执行会话已经没了：按 failed 进 report，不再睡一片把 timeout 拖过（§1.3 第 4 条）。
+          await toReport(runtime, ctx, {
+            workerConversationId: workerCid,
+            status: 'failed',
+            result: '',
+            error: `定时任务工作会话 ${workerCid} 不存在`,
+          });
+          return;
+        }
+
+        // §1.3 第 2 条：过点就 abort + timeout，**不补跑、不重新 submit**。
+        if (clock.remainingMs <= 0) {
+          await deps.abortWorker(workerCid, ctx);
+          deps.apply({
+            workId: input.workId,
+            from: 'running',
+            to: 'timeout',
+            now: now(),
+            result: '',
+            error: timeoutTextOf(input.timeoutMin),
+          });
+          await toReport(runtime, ctx, {
+            workerConversationId: workerCid,
+            status: 'timeout',
+            result: '',
+            error: timeoutTextOf(input.timeoutMin),
+          });
+          return;
+        }
+
+        // §1.3 第 3 条：时间戳只补写这一次（旧 checkpoint）。写第二次就等于每次重启都续一轮。
+        let checkpoint = cp;
+        if (clock.stamped) {
+          checkpoint = { ...checkpoint, startedAt: clock.startedAt, deadlineAt: clock.deadlineAt };
+          await runtime.commit(() => ({ status: 'running' as const, checkpoint }), ctx);
+        }
+
+        // §1.3 第 3 条：执行提示只提交一次，重放看到 `submitted` 不再提交。
+        if (!checkpoint.submitted) {
+          const executionPrompt = executionPromptOf(input, now());
+          await worker.submit(
+            {
+              type: 'input',
+              content: executionPrompt,
+              whenBusy: 'followUp',
+              requestId: routineExecRequestId(input.runId),
+              entry: {
+                kind: 'app.chat',
+                data: { author: 'system', text: executionPrompt, at: now() },
+              },
+            },
+            ctx,
+          );
+          checkpoint = { ...checkpoint, submitted: true };
+          await runtime.commit(() => ({ status: 'running' as const, checkpoint }), ctx);
+          await sleepSlice(runtime, checkpoint, clock.deadlineAt, ctx);
+          return;
+        }
+
+        // §1.3 第 4 条：已经交过了，看这一刻结算了没有。
+        const record = await readSubmission(runtime, workerCid, input.runId, ctx);
+        if (record === undefined) {
+          // 交过但记录不见了：这一次执行已经丢了，按 failed 收尾，不睡。
+          await toReport(runtime, ctx, {
+            workerConversationId: workerCid,
+            status: 'failed',
+            result: '',
+            error: `定时任务工作会话 ${workerCid} 里找不到这次执行记录`,
+          });
+          return;
+        }
+        if (record.status === 'done' || record.status === 'unanswered') {
+          const failure = deps.liveFailure ? await deps.liveFailure(workerCid) : undefined;
+          const ok = record.status === 'done' && !failure;
+          const result = ok ? await readAnswer(deps, workerCid, record.status === 'done' ? record.answer : undefined, ctx) : '';
+          const error = ok
+            ? ''
+            : record.status === 'unanswered'
+              ? `运行未完成：${String(record.reason)}${failure ? `（${failure}）` : ''}`
+              : failure || '定时任务执行失败';
+          await toReport(runtime, ctx, {
+            workerConversationId: workerCid,
+            status: ok ? 'completed' : 'failed',
+            result,
+            error,
+          });
+          return;
+        }
+
+        // 还在排队 / 正在跑：睡一片再看（§1.3 第 5 条）。
+        await sleepSlice(runtime, checkpoint, clock.deadlineAt, ctx);
       },
-      report: async () => {
-        throw new Error('app.work: report 相位还没实现');
+      report: async (task, runtime, ctx) => {
+        const input = task.input;
+        const cp = task.state.checkpoint;
+
+        // 终态写库只在这一个地方：`apply` 是 G1 的 CAS 写口。
+        const outcome = deps.apply(terminalWriteOf(input.workId, cp, now()));
+        const alreadyTarget = outcome.rejection?.status === cp.status;
+        if (!outcome.applied && !alreadyTarget) {
+          // 别的终态抢先（例如取消）：状态是它的，这条回执不发。
+          log.warn(
+            `work ${input.workId}: 终态 ${cp.status} 没写进去（行的状态是 ${outcome.rejection?.status ?? '未知'}），这次不回执`,
+          );
+          await finish(runtime, ctx, cp.status);
+          return;
+        }
+
+        // 交付抛错不吞：这一次调用失败，harness 会重来。重来时 CAS 命中 0 行、但行仍是目标终态，
+        // 仍会再交付一次——挡重复的是 H4 里确定的 requestId（D42），不是这里的状态机。
+        // `timeout` 是例外：它在 `await` 里已经写过（§1.3 第 2 条），这里 CAS 0 行、靠 alreadyTarget 交付。
+        const delivery = deliveryOf(input, cp.workerConversationId, cp);
+        if (input.kind === 'routine_run') await deps.delivery.routine(delivery);
+        else await deps.delivery.terminal(delivery);
+
+        await finish(runtime, ctx, cp.status);
       },
     },
-    abort: async () => {
-      throw new Error('app.work: abort 还没实现');
+    abort: async (task, runtime, ctx) => {
+      const input = task.input;
+      const cp = task.state.checkpoint;
+      const at = now();
+      const workerCid = 'workerConversationId' in cp ? cp.workerConversationId : undefined;
+
+      if (workerCid !== undefined) {
+        try {
+          await deps.abortWorker(workerCid, ctx);
+        } catch (error) {
+          log.warn(`work ${input.workId}: 中止执行会话 ${workerCid} 失败`, error);
+        }
+      }
+
+      // 定时运行的行建出来就是 `running`；`queued` 这一支现在走不到（留给将来接进来的工单）。
+      let outcome = deps.apply({ workId: input.workId, from: 'running', to: 'cancelled', now: at });
+      if (!outcome.applied && outcome.rejection?.status === 'queued') {
+        outcome = deps.apply({ workId: input.workId, from: 'queued', to: 'cancelled', now: at });
+      }
+
+      if (outcome.applied) {
+        // 取消回执是 display-only 的 note（账本 §3.1）：不叫醒模型。
+        try {
+          await deps.delivery.cancel(
+            deliveryOf(input, workerCid ?? '', { workerConversationId: workerCid ?? '', status: 'cancelled', result: '', error: '' }),
+          );
+        } catch (error) {
+          // abort 必须走到 terminal：没送出去的取消回执由 H4 的巡检补（`receipt=required` + `delivered_at IS NULL`）。
+          log.warn(`work ${input.workId}: 取消回执没送出去`, error);
+        }
+      }
+
+      await runtime.commit(
+        () => ({
+          status: 'terminal' as const,
+          outcome: { status: 'aborted' as const, reason: 'cancelled', result: { status: 'cancelled' as const } },
+        }),
+        ctx,
+      );
     },
   });
 }
