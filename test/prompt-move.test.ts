@@ -211,3 +211,14 @@ test('定时任务触发：触发方式两种字 + 整段执行提示与搬迁�
     }).includes('照 {{routine.title}} 写'),
   );
 });
+
+test('工作记忆提炼器的 system 提示：行数 / 长度 / 转义与收尾逐字不变', () => {
+  const text = renderPrompt('memory/distill-system');
+  assert.equal(text.split('\n').length, 22);
+  assert.equal(text.length, 1488);
+  assert.ok(text.startsWith('你是 Bot 任务结束后的「工作记忆提炼器」（Hermes 学习循环）。'));
+  // 例子里的 JSON 带**字面**的 \n（两个字符）：搬进 md 时不能被解释成真换行。
+  assert.ok(text.includes('"content":"- 要点1...\\n- 要点2...'));
+  assert.ok(text.endsWith('","summary":"可选：确需留在 L1 的一句高频红线摘要（<=120字）；不需要则省略"}`'));
+  assert.ok(!text.includes('{{'));
+});

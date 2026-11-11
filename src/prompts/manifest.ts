@@ -65,4 +65,6 @@ export const PROMPT_NAMES: readonly string[] = [
   'events/routine',
   'events/routine-trigger-manual',
   'events/routine-trigger-scheduled',
+  // 提交 10：distill.ts 的工作记忆提炼器 system 提示（§1.3 #32）
+  'memory/distill-system',
 ];
