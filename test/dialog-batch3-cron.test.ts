@@ -496,7 +496,14 @@ test('同一 schedule 连续两次触发：run / worker 会话 / 回执各自独
   assert.ok(releaseOne('child:', { kind: 'answer', text: '第一轮子任务做完' }), 'first session is held');
   assert.ok(releaseOne('child:', { kind: 'answer', text: '第二轮子任务做完' }), 'second session is held');
   await waitFor('both child rows settled', () => childRows().every((row) => row.status === 'completed'));
-  await sleep(1500);
+  // 回执是 report 相位在结算之后才提交的，落盘时间跟机器负载走：等它到达，不再赌一个固定 1.5 s（BATCH3-6 在重载下
+  // 会从 13.5 s 拖到 15 s+，回执还没提交完就断言 = 假红）。下面的断言本身一字未改。
+  await waitFor('both receipts land in the DM', async () => {
+    const texts = await textsOf(ownerDm);
+    return [firstRow, secondRow].every(
+      (row) => texts.filter((text) => text.startsWith(`[任务 #${row.id} 完成]`)).length === 1,
+    );
+  });
 
   // Each child's receipt — and only its own — lands in the DM; neither archived worker conversation receives one.
   const dmTexts = await textsOf(ownerDm);
