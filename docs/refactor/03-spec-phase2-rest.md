@@ -17,6 +17,8 @@ S-c 与 S-d 都防「升级瞬间重复 / 漏触发」，但只有 S-d 换引擎
 
 ## 1. S-c 超时落盘
 
+> **落地注记（本 PR）**：写这份规格时假设 C1-g 的 `app.work` 已在 master。实际开单（`origin/master` @ `b0682d0`）时它**不在**——任何分支都没有 `app.work` 定义，非终态定时运行全部走 `app.scheduled_run` v1。所以按 [03-scheduler.md](03-scheduler.md):157 允许的「或先在 `app.scheduled_run` 内单独做」落地：改的是 v1 的 `run` 相位，**不升版本号（仍 v1）**、不加表结构；`startedAt` / `deadlineAt` 作为**可选**字段加进 checkpoint，旧 checkpoint 照读。下面「只改 `src/runtime/work.ts`」与「不改 `scheduler.ts` 的 `setTimer`」两句在 C1-g 落地后仍然成立：届时这套逻辑随 `routine_run` 的 `await` 相位搬过去（本 PR 的 `scheduledRunClock()` 是纯函数，可直接用）。**在途 v1 也因此不再续期**——旧 checkpoint 没有时间戳时，起点取 run 行的 `startedAt`（`launchRun` 当初写的），不是重启时刻。
+
 今天 `app.scheduled_run` v1 的 `run`（`scheduler.ts:1116-1131`）用 `runtime.setTimer` 等满 `timeoutMin`。这个计时器不落盘：调用结束就拆，重启从 0 再数。`requestId: sched-exec:<runId>` 能挡住第二次 `submit`，挡不住墙钟被续期。分身已经把 `startedAt` 放进 checkpoint（`subagent.ts:103`），定时没有。工单的 `waitBounded`（`assignment.ts:675`）同样不看 `startedAt`，那是 C1-b，**本项不改**。
 
 **不做成 `app.scheduled_run` v2。** [C1-g](01-spec-workitems-ledger.md) 规定旧定义只收尾、不再 `createTask`。03 §4 的 v2 方案作废。在途 v1 继续用内存计时器直到自己结束；它们若在等待中重启，仍会续期。接受，只此一个版本，不为它们写 `migrate()`。
