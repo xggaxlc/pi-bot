@@ -30,23 +30,16 @@ export function renderRemoteEnvironmentsPrompt(environments: Record<string, Remo
   if (envList.length === 0) return '';
 
   const machineLines = envList.map((env) => {
+    // `desc` 的尾部空格仍由这里决定：有描述就是「描述 + 空格」，没有就是空串（md 里紧接 `(默认工作目录:`）。
     const desc = env.description?.trim() ? `${env.description.trim()} ` : '';
-    return `- ${env.id} (${env.name}): ${desc}(默认工作目录: ${env.cwd})`;
+    return renderPrompt('kernel/remote-machine', { env: { id: env.id, name: env.name, desc, cwd: env.cwd } });
   });
 
-  return [
-    '<remote-environments>',
-    '## 远程服务器环境（Remote Environments）',
-    '当前系统已接入以下全局远程机器资产。要在指定远程机器上执行操作，必须使用对应的 `remote_*` 工具并传入明确的 `machine` 参数：',
-    ...machineLines,
-    '',
-    '指引准则：',
-    `- 本地工具（bash, read, write, edit, list_dir 等）只在 pi-bot 服务所在的本机运行（当前平台：${platformLabel()}），不是远程机；要操作远程机器必须用 remote_* 工具；`,
-    '- 当且仅当用户明确指示在某台远程服务器执行操作，或上下文明确要求远端时，使用对应的 remote_* 工具；',
-    '- 调用 remote_* 工具必须提供明确的 machine 标识（例如 machine="dev-vps"）；',
-    '- 若用户指示模糊且未指明具体机器，严禁自行猜测，先向用户提问澄清。',
-    '</remote-environments>',
-  ].join('\n');
+  // 机器行由这里拼好再传入：渲染器不二次扫描，所以 env.lines 里的任何正文都是安全的。
+  return renderPrompt('kernel/remote-environments', {
+    host: { platform: platformLabel() },
+    env: { lines: machineLines.join('\n') },
+  });
 }
 
 export function renderMcpEnvironmentsPrompt(servers?: McpServerStatus[]): string {
@@ -63,21 +56,13 @@ export function renderMcpEnvironmentsPrompt(servers?: McpServerStatus[]): string
       : server.error
         ? `连接失败: ${server.error}`
         : '未连接';
-    return `- ${server.name} (${server.type}, ${statusNote}): 包含工具 ${toolList}`;
+    // 状态三种字（已连接 / 连接失败: … / 未连接）留在 TS 里当 `{{mcp.status}}` 的值，字不改。
+    return renderPrompt('kernel/mcp-server', {
+      mcp: { name: server.name, type: server.type, status: statusNote, tools: toolList },
+    });
   });
 
-  return [
-    '<mcp-environments>',
-    '## 模型上下文协议（MCP 环境与工具）',
-    '当前系统支持 Model Context Protocol (MCP)。配置文件为 `~/.pi-bot/mcp.json`，或在平台设置「MCP 服务」中图形化管理。',
-    '',
-    '当前可用 MCP 服务与挂载工具：',
-    ...serverLines,
-    '',
-    '代配与维护指引：',
-    '- 当用户希望接入新的 MCP 服务时，你可以直接通过读取/编辑 `~/.pi-bot/mcp.json` 协助添加，或指导用户在设置界面配置标准 command/args 或 url。',
-    '</mcp-environments>',
-  ].join('\n');
+  return renderPrompt('kernel/mcp-environments', { mcp: { lines: serverLines.join('\n') } });
 }
 
 export interface ThreadInit {
@@ -207,23 +192,21 @@ export class ThreadService {
       .join('\n');
     const workspace = cwd ?? this.store.resolveCwd(bot);
     const lines = [
-      `你是 ${bot.name}（id: ${bot.id}）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。`,
+      renderPrompt('kernel/identity', { bot: { name: bot.name, id: bot.id } }),
     ];
     if (peers) lines.push([renderPrompt('kernel/peers'), peers].join('\n'));
-    lines.push(`当前工作目录：${workspace}`);
+    lines.push(renderPrompt('kernel/cwd', { paths: { cwd: workspace } }));
     if (thread.kind === 'task') {
+      // 三种会话的固定句各一份 md（T-d §1.1 #11–#13）；分支留在这里，不搬进模板的 `{{#if}}`。
+      // `thread.taskId` 缺省仍在这里写成 `'?'` 再传入（md 里不靠缺变量变空）。
+      const threadVars = { thread: { taskId: thread.taskId ?? '?', title: thread.title, depth: thread.depth } };
       if (thread.taskId?.startsWith('sched:')) {
-        lines.push(`这是一条定时任务的独立后台执行会话（${thread.taskId}，标题「${thread.title}」）。`);
-        lines.push('请独立完成任务指令；需要汇报时把结论写进最终回复——它会自动送达主对话并唤醒你自己。不要在此会话里套娃创建或触发新的定时任务，也不要开分身。');
-        // 静默语义（C3/D122）：以前模型只能用占位文字表达“没事”，平台又把占位文字当正文投递出去。
-        lines.push('结果汇报约定：没有需要人处理的事、一切正常时，**不要输出任何内容**（空回复即静默，平台不会投递任何消息）；一定要显式声明时，整条回复只写 `[SILENT]`。不要写“（无内容）”“按约定静默”这类占位文字。');
+        // 静默语义（C3/D122）在 md 里：以前模型只能用占位文字表达“没事”，平台又把占位文字当正文投递出去。
+        lines.push(renderPrompt('thread/routine', threadVars));
       } else if (thread.taskId?.startsWith('sa')) {
-        lines.push(`这是你自己的私有分身（#${thread.taskId}，标题「${thread.title}」）。`);
-        lines.push('按指令做完，把结论写在最后一条回复里。不要再开分身，也不要把任务派给自己。');
+        lines.push(renderPrompt('thread/subagent', threadVars));
       } else {
-        lines.push(`这是工单 #${thread.taskId ?? '?'} 的专属会话（标题「${thread.title}」，委派深度 ${thread.depth}）。`);
-        lines.push('你就是接单的 Bot，在这里执行这张工单。回合结束即交付：把结论写在最后一条回复里，不要另调结束工具。');
-        lines.push('耗时或可并行的子工作用 spawn_subagent 交给私有分身；分身跑完会回到这个会话。不要把任务派给自己。');
+        lines.push(renderPrompt('thread/task', threadVars));
       }
     } else if (thread.kind === 'dm') {
       // 固定句在 prompts/thread/dm.md（T-d）：改措辞只动 md，这里的结构是「哪些段会出现」。
