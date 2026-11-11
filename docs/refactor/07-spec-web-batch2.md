@@ -127,6 +127,8 @@
 
 ## 4. 还债（硬约束：首屏 ≤ 231.4 KiB）
 
+> **两轮。** 第一轮候选 A（`tailwind-merge`）见 §4.1；第一轮落地后 229.1 → 见 **§4.4**（第二轮，从入口 chunk 搬「点开才出现」的代码，229.1 → 224.7）。
+
 禁止上调 `budget.json`，禁止把 `ChatMessageList` / `MessageRenderer` / `Sidebar` / `StopAllDialog` 这类首屏组件改成 `React.lazy`。`vendor-markdown` 不动（F4）。`vendor-radix` 不动：dialog、dropdown、tooltip 都是首屏静态引用（`StopAllDialog.tsx:2`、`Sidebar.tsx:2`、`Tooltip.tsx:2`），拆它就是把首屏组件的依赖懒掉。
 
 首屏六块，gzip level 9，和 §0 的 `check:web` 同一份产物。还债只许动标了「可动」的那一格：
@@ -185,6 +187,42 @@ const mark = check.actual > limit ? '❌' : headroom < 0.08 ? '⚠️ ' : '✅';
 `test/web-budget.test.ts` 今天没有钉这个符号。加三条：余量 9% → ✅ 且退出码 0；余量 7% → 输出含 ⚠️ 且退出码仍是 0；超过预算 → ❌ 且非 0。不要把 ⚠️ 当成构建失败。
 
 回滚：revert `budget.mjs` 和该测试。不改 `budget.json`。
+
+### 4.4 第二轮还债（`perf/web-headroom`）
+
+第一轮（§4.1 候选 A）落地后首屏 **229.1 KiB**（`d569834` 实测），离硬线 231.4 只剩 2.3 KiB，而 W-f 要往首屏加 store 与 hash 路由的代码 —— 不够。第二轮换一个池子：**入口 chunk 里「点开才出现」的业务代码**。不动五个 vendor chunk、不动 `budget.json`、不动任何首帧可见的组件。
+
+| 项 | 改法 | 首屏 JS 合计（gzip） | 说明 |
+|---|---|---|---|
+| 基线 `d569834` | — | **229.1** | `npm run check:web`，与 §4.3 的 236.1 差在 #180 之后的入口变化 |
+| `lib/imageShrink`（6.9k 源码） | 选图片时 `await import()` | 227.8（**−1.3**） | 只有 `ChatInputBar` 用；`MAX_IMAGE_EDGE` 必须挪到 `lib/attachments.ts`，否则那一个常量又把它拉回首屏 |
+| `GroupNameModal` | `React.lazy` + 条件挂载 | 227.3（**−0.5**） | `App` / `Sidebar` 两个挂载点，点菜单才出现 |
+| `TextPreviewDialog` + `MessageDialog`×2 + `ImageLightbox` | `React.lazy` + 条件挂载 | 226.2（**−1.0**） | 三处原来还是**无条件挂载**（`open={x !== null}`），不改成条件挂载的话 lazy 等于没拆 |
+| `QueuedMessageRow`（12.8k 源码） | `React.lazy` + 同高骨架 | **224.7（−1.5）** | 队列非空才渲染；fallback 与真行同高，避免「刚敲回车却看不到自己那条」 |
+
+合计 **−4.4 KiB（229.1 → 224.7，260 的 86%）**，硬线余量 6.7 KiB。入口 chunk 62.3 → 58.0。
+
+第二轮定下的规矩，以后照这个判：
+
+1. **只有「用户点开」或「有数据才出现」的东西才允许搬**：弹窗、大图、全文预览、排队行。首帧就在屏幕上的（时间线卡片、检查器分区、侧栏、输入框、模型选择器）一个都不许 —— 检查器 6 个分区全是 `defaultOpen = true`，桌面上首帧就可见。
+2. 搬出去的必须有**同形兜底**：弹窗用 `ModalSkeleton`，排队行用 `QueuedRowSkeleton`。不许白屏，也不许换形态（骨架与本体同高同位置）。
+3. **单项收益远小于 chunk 自身大小是正常的**。`TextPreviewDialog` 自己的 chunk 1.0 KiB，但从首屏只拿走 0.1 —— 它的 JSX 与 Tailwind 类名跟留在首屏的 `ConfirmDialog` / `StopAllDialog` 高度重复，gzip 早在入口里付过那笔钱了。所以别按 raw 大小估收益，也别为了一项 0.1 单独开提交。
+4. 每搬一项都跑 `npm run check:web` 记改前/改后；`budget.json` 不许上调，硬线仍是 231.4。
+5. 给新接线补 G-20 静态渲染用例（`test/web-lazy-modals.test.ts` 的 `MODAL_CASES`）—— 那条覆盖完整性断言会强制要求。内联组件（不是 Radix Dialog）用 `dialog: false`，`React.memo` 的导出用 `isComponentType` 判。
+
+**反事实量法**（本轮用的上限估计，值得照着复用）：把候选模块换成桩（`resolveId` 返回一个只导出同名的桩文件）后重建，首屏 gzip 的差值就是「它完全消失」的上限。本轮实测：
+
+- 一整批桩（`ConfirmDialog` + `QueuedMessageRow` + `PiBotLogo` + `StopAllDialog` + `AttachmentList` + 检查器 6 个分区 + `lib/attachments`）合计 **16.4 KiB**（226.2 → 209.8）；
+- 单项实测只有两项：`QueuedMessageRow` **1.58**、`ConfirmDialog` **0.47**。
+
+没做的（**需要单独拍板，不属于还债**）：
+
+| 候选 | 量级 | 为什么不做 |
+|---|---|---|
+| `ConfirmDialog` 改懒加载 | 上限 0.47 | 6 个挂载点、4 个文件（含 `Sidebar` / `AttachmentList` / `ScheduledTasksSection` 三个首帧组件）的 JSX 改动，换 0.47 KiB 不划算 |
+| Sidebar 的 4 个下拉菜单（`@radix-ui/react-dropdown-menu` → `react-menu` + `collection` + `roving-focus`） | 估计 8–12 KiB，**未单独实测** | 菜单是靠 `DropdownMenu.Root/Trigger` 锚定的；要搬就得把触发按钮换成普通按钮 + 用 `Anchor` 重新定位，属于重构（且「点了菜单先等 chunk」体验更差），不是还债 |
+| 高亮语言集砍 4 门（§4.2 候选 B） | 3.5 | 掉 UX（`diff` / `sql` / `go` / `rust` 代码块变纯文本），本项目自己的消息里就有 diff |
+| 检查器 6 个分区 | 这批桩里最大的一块（含在上面 16.4 里，未单独拆） | 桌面首帧可见 |
 
 ## 5. 失败模式（实现时对一下，中了就还没做完）
 
