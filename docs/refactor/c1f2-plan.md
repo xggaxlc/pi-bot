@@ -75,7 +75,7 @@ try {
 
 ## 2. 什么时候跑
 
-【事实】规格 §3 原文：`phase=backfilled` → 只重跑步骤 5，不 INSERT。D155 把 CLI `--apply` 收成「补插新 id + 重跑步骤 5」，已有行永不覆盖（`work-items-write.ts:13-14`、`:544`）。委派说明里的副本演练是：补插 360 行，dry 985ms / apply 1251ms。本篇没有重测，也不用这个数估计生产库。生产墙钟沿用作业单 §3 的测法：对**每次新解开**的副本，`--dry-run` 与 `--apply` 各三次，`/usr/bin/time -f '%e'`，中位数取 `sort -n` 后的第二行。不要在同一份已经 apply 的库上连跑三次 apply（后两次几乎不写，中位数会偏小）。
+【事实】规格 §3 原文：`phase=backfilled` → 只重跑步骤 5，不 INSERT。D155 把 CLI `--apply` 收成「补插新 id + 重跑步骤 5」，已有行永不覆盖（`work-items-write.ts:13-14`、`:544`）。委派说明里的副本演练是：补插 360 行，dry 985ms / apply 1251ms。本篇没有重测，也不用这个数估计生产库。生产墙钟沿用作业单 §3 的测法：对**每次新解开**的副本，`--dry-run` 与 `--apply` 各三次，`/usr/bin/time -f '%e'`，中位数取 `sort -n` 后的第二行。不要在同一份已经 apply 的库上连跑三次 apply（后两次几乎不写，中位数会偏小）。**（2026-11-11 已实测：见作业单 §3 的表，dry 1.374 s / apply 1.723 s；jp-arm 无 `/usr/bin/time`，改 `process.hrtime` 包 spawn，含 `npx tsx` 启动开销。985/1251 保留为历史读数。）**
 
 【建议】启动不要调用「每次都 apply」。四条路：
 

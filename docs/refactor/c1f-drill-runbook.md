@@ -44,6 +44,8 @@ sha256sum "$DRILL/runtime.db" | awk '{print $1}' > "$DRILL/runtime.sha"
 >
 > **做法**：C13 用一份**schema 正确、`tasks` 零行**的 `runtime.db`——最省事的生成方式是用空数据目录真起一次服务（`PI_BOT_DATA=<空目录> PI_BOT_PORT=<空闲端口> npx tsx src/server.ts`，起来后停掉），把那个 `runtime.db` 拷进 `$DRILL`，**并同时拷 `.db-wal`/`.db-shm` 或确认它们为 0 字节**（先 `PRAGMA wal_checkpoint(TRUNCATE)` 再停更稳）。
 > **0 字节库只留给 `C10`**（验「缺文件 / 0 字节 → 退出 3」）。
+>
+> **【实测 2026-11-11，jp-arm，`origin/master` @ `0e4a0c8】这条修法有效，C13 不再假 FAIL。** 用空数据目录真起一次服务（`node --import tsx src/server.ts`，端口空闲）→ 起来后 `PRAGMA wal_checkpoint(TRUNCATE)` → SIGTERM → 停后再 checkpoint 一次 → 拷库：得到 **122880 B、9 张表（含 `tasks`）、`tasks` 0 行、`durable_schema.version=2`、`integrity_check=ok`、没有 `-wal`/`-shm`** 的夹具。把它放进 `$DRILL`（金样本 `bot.db` + 解开的 `config.tgz`）后，C13：**`/health` 200 且 `status=ok`**（这一次 4.019 s），日志三行 `[c1f2]`（步骤 2 备份 → 步骤 3–5 回填 `inserted=360` → **步骤 6 已提交；未做步骤 7**），旧三表仍在、`work_items` 在、`integrity_check=ok`。同一份 0 字节库跑 C10 仍是 **`EXIT=3`**（`[步骤 1] 中止：读 runtime.db 失败（no such table: tasks）`），**缺文件**也是 `EXIT=3`。旁注：启动后 `work_items` 是 **363** 行而不是 360——多出的 3 条是启动后新代码写的 `skipped` 定时运行（`restart-miss`），源三表仍是 `272 / 9 / 79`，正好反证「新代码只读写 `work_items`」（同一次启动把 5 条 `running` 对账成 `failed`，是空 `runtime.db` 夹具的已知后果，见 §7 第 1 条）。
 
 端口从 3213 起第一个空闲。禁止 3210（生产）、3211（dev）、3212（QA）。本副本预期不会 `listen`（C13）。
 
@@ -270,7 +272,7 @@ C11 成功提交 `work_items` 是通过，不是事故。步骤 7 不在本演�
 stat -c '%s' "$DRILL/bot.db"
 ```
 
-【待测】`--dry-run` 与 `--apply` 的墙钟中位数（本副本两者都应退出 0），以及返回后 `bot.db` 的字节。字节只记录，不作为通过条件，通过看 C11 / C14。`runtime.db` 只比 sha256，不比「相对生产的字节」——生产那份不在现场。启动到 `/health` 200 的秒数只在 C1-f2 的构建上记；C1-f 的启动不调迁移，不要把「没 listen」写成 0 秒。
+【实测 2026-11-11】`--dry-run` 中位数 **1.374 s**、`--apply` 中位数 **1.723 s**（jp-arm，金样本 `bot.db` 2543616 B 的副本，各 3 次每次新解；启动 → `/health` 200 中位数 **3.905 s**，只记录）。测法、偏差（jp-arm 无 `/usr/bin/time`）与旧数 985/1251 的关系都在 [c1f2-cutover-plan.md](c1f2-cutover-plan.md) §3 那张表里；本篇仍不填毫秒。字节只记录，不作为通过条件，通过看 C11 / C14。`runtime.db` 只比字节与 mtime（判据，实测不变），不比「相对生产的字节」——生产那份不在现场。启动到 `/health` 200 的秒数只在 C1-f2 的构建上记；C1-f 的启动不调迁移，不要把「没 listen」写成 0 秒。
 
 ## 7. 与规格的差异
 
