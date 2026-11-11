@@ -71,6 +71,7 @@ fs.writeFileSync(
 
 const { app, platform } = await import('../src/server.js');
 const { MAX_CONCURRENT_SCHEDULED_RUNS, RESTART_CATCHUP_GRACE_MS } = await import('../src/runtime/scheduler.js');
+const { pumpRoutines } = await import('./helpers/routine.js');
 
 const ctx = BACKGROUND_CONTEXT;
 const fakeModel = { provider: 'fake', modelId: 'fake-1' };
@@ -121,9 +122,15 @@ function runRows(scheduleId: string) {
   return platform.db.listScheduledTaskRuns({ scheduleId });
 }
 
+/**
+ * 这只计划**跑了几次**的 harness 口径。`app.routine`（S-d 的闹钟）的 input 也带 `scheduleId`，它不是一次运行：
+ * 把 kind 摘掉才是这条断言真正在数的东西（`app.work` 的 `routine_run`）。
+ */
 async function harnessTaskCount(scheduleId: string): Promise<number> {
   const inspection = await platform.harnessInstance.inspect(ctx);
-  return inspection.tasks.filter((task) => (task.record as any).input?.scheduleId === scheduleId).length;
+  return inspection.tasks.filter(
+    (task) => (task.record as any).input?.scheduleId === scheduleId && task.record.kind !== 'app.routine',
+  ).length;
 }
 
 after(async () => {
@@ -152,7 +159,7 @@ test('a slot that comes due while the previous run is still going is recorded as
   // 让下一个档位到期，而它自己还在跑。
   const overdueSlot = Date.now() - 1_000;
   makeDue(scheduleId, overdueSlot);
-  await platform.scheduler.tick();
+  await pumpRoutines(platform);
 
   const skipped = runRows(scheduleId).filter((run) => run.status === 'skipped');
   assert.equal(skipped.length, 1, 'the overlapping slot is recorded, not just logged');
@@ -167,7 +174,7 @@ test('a slot that comes due while the previous run is still going is recorded as
   assert.ok((afterTick.nextRunAt ?? 0) > Date.now(), 'next_run_at moves past now');
 
   // 同一档不会被记第二次。
-  await platform.scheduler.tick();
+  await pumpRoutines(platform);
   assert.equal(runRows(scheduleId).filter((run) => run.status === 'skipped').length, 1);
 
   // 跳过的档没有卡片：时间线上此时一张 scheduled-report 都没有。
@@ -217,7 +224,7 @@ test('a recurring slot missed within the grace is caught up once, on its own sch
   const slot = Date.now() - 5 * 60_000;
   makeDue(scheduleId, slot);
 
-  const launched = await platform.scheduler.tick();
+  const launched = await pumpRoutines(platform);
   assert.ok(launched >= 1, 'a slot inside the 15-minute grace is caught up');
 
   const runs = runRows(scheduleId);
@@ -247,7 +254,7 @@ test('a one-shot `at` task never enters the restart-miss path and still runs aft
   assert.equal(reconciled.advancedSchedules, 0, '`at` does not take the grace window');
   assert.equal(runRows(scheduleId).length, 0, 'and nothing is written off');
 
-  await platform.scheduler.tick();
+  await pumpRoutines(platform);
   const runs = runRows(scheduleId);
   assert.equal(runs.filter((run) => run.status === 'skipped').length, 0);
   assert.equal(runs.length, 1, 'the late one-shot still runs once');
@@ -264,7 +271,7 @@ test('claiming the same (schedule_id, scheduled_at) twice yields one run row and
   const slot = Date.now() - 200;
   makeDue(scheduleId, slot);
 
-  await platform.scheduler.tick();
+  await pumpRoutines(platform);
   const firstRuns = runRows(scheduleId);
   assert.equal(firstRuns.length, 1);
   assert.equal(firstRuns[0]!.scheduledAt, slot);
@@ -314,7 +321,7 @@ test('the global cap holds the fourth due plan back (no row, no next_run_at chan
   const slot = Date.now() - 500;
   for (const id of scheduleIds) makeDue(id, slot);
 
-  const launched = await platform.scheduler.tick();
+  const launched = await pumpRoutines(platform);
   assert.equal(launched, MAX_CONCURRENT_SCHEDULED_RUNS, `at most ${MAX_CONCURRENT_SCHEDULED_RUNS} started`);
   assert.equal(platform.db.countRunningScheduledTasks(), MAX_CONCURRENT_SCHEDULED_RUNS);
 
@@ -335,7 +342,7 @@ test('the global cap holds the fourth due plan back (no row, no next_run_at chan
 
   // 有空位之后的 tick 把第 4 个跑起来。
   await releaseAll(running);
-  await platform.scheduler.tick();
+  await pumpRoutines(platform);
   assert.ok(platform.db.getScheduledTask(waiting[0]!)!.runningRunId !== null, 'the held-back plan runs once there is room');
   assert.equal(runRows(waiting[0]!).length, 1);
   assert.equal(runRows(waiting[0]!)[0]!.scheduledAt, slot, 'on the slot it was waiting for');

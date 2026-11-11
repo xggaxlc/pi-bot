@@ -160,6 +160,9 @@ type RoutineCheckpoint = { phase: 'wait'; dueAt: number | null };
 
 export type RoutineTask = Task<RoutineInput, RoutineCheckpoint, object, object>;
 
+/** `wait` 那一拍判完之后的下一步：终态，或者睡到某个时刻（`dueAt` 是写进 checkpoint 的那一档）。 */
+type RoutineDecision = { action: 'terminal' } | { action: 'sleep'; until: number; dueAt: number };
+
 /**
  * 同一计划的一堆闹钟里留哪一只：`dueAt` 与当前 `next_run_at` 一致的那只（`found` 已按 id 升序，所以取 id 最小的）；
  * `dueAt === null` 的也算合格——它刚建出来、还没判定过，第一拍就会读到当前这一行。
@@ -261,6 +264,8 @@ export class SchedulerService {
   private running = false;
   /** `ensureRoutines()` 的进程内串行锁：并发 `create` / `resume` 不能各建一只闹钟。 */
   private ensureQueue: Promise<unknown> = Promise.resolve();
+  /** 到点判定的进程内串行锁：全局上限要求「数一数 → 认领」之间没人插队。 */
+  private dueQueue: Promise<unknown> = Promise.resolve();
   /** 投递半边（卡片 / 叫醒 / 运行行收尾 / 静默判定）。构造在前，`runTask` 的相位会用到它。 */
   private readonly delivery: RoutineDelivery;
   readonly runTask: ScheduledRunTask;
@@ -356,6 +361,19 @@ export class SchedulerService {
    */
   pokeRoutines(): Promise<number> {
     return this.ensureRoutines({ force: true });
+  }
+
+  /**
+   * 到点判定串行（S-d）：`MAX_CONCURRENT_SCHEDULED_RUNS` 是进程级闸门，四只闹钟同时醒时不能各自数到 0 就去抢。
+   * 旧 `tick` 的串行是天然的（一个循环）；现在靠这条队列。工作只是几次库访问 + `createTask`，不含睡眠。
+   */
+  private serializeDueDecision<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.dueQueue.then(work, work);
+    this.dueQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   private async doEnsureRoutines(force: boolean): Promise<number> {
@@ -1124,58 +1142,55 @@ export class SchedulerService {
           const finish = async (): Promise<void> => {
             await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'completed', result: {} } }), ctx);
           };
-          const sleepUntil = async (slot: number): Promise<void> => {
-            await runtime.sleepUntil(slot, { phase: 'wait', dueAt: slot }, ctx);
-          };
 
-          const schedule = this.deps.db.getScheduledTask(scheduleId);
-          const now = this.now();
-          // 计划删了 / 停了 / 没有下一次：这只闹钟到头，不另建。
-          if (!schedule || !schedule.enabled || schedule.nextRunAt === null) {
-            await finish();
-            return;
-          }
-          // 还没到点（含「醒来偏早」与「下次时间被改到更远」）：睡到盘上这一行的 `next_run_at`，不是 `Date.now()`。
-          if (schedule.nextRunAt > now) {
-            await sleepUntil(schedule.nextRunAt);
-            return;
-          }
+          // 四类判定在**进程内串行**里判完：全局上限（「已有 ≥3 个在跑就等」）只有在「数一数 → 认领」之间
+          // 没有别人插队时才成立（旧 `tick` 是靠它自己串行天然的）。锁里不放任何 `sleepUntil`：一睡就卡住别人。
+          const decision = await this.serializeDueDecision(async (): Promise<RoutineDecision> => {
+            const schedule = this.deps.db.getScheduledTask(scheduleId);
+            const now = this.now();
+            // 计划删了 / 停了 / 没有下一次：这只闹钟到头，不另建。
+            if (!schedule || !schedule.enabled || schedule.nextRunAt === null) return { action: 'terminal' };
+            // 还没到点（含「醒来偏早」与「下次时间被改到更远」）：睡到盘上这一行的 `next_run_at`，不是 `Date.now()`。
+            if (schedule.nextRunAt > now) return { action: 'sleep', until: schedule.nextRunAt, dueAt: schedule.nextRunAt };
 
-          const slot = schedule.nextRunAt;
-          if (schedule.runningRunId) {
-            // 上一次还在跑（S-b）：同一档记一行 `skipped` / `overlap`，再把 next 推走。
-            this.recordOverlapSkip(schedule, now);
-          } else if (this.deps.db.countRunningScheduledTasks() >= MAX_CONCURRENT_SCHEDULED_RUNS) {
-            // 满员：**不写 `skipped`、不改 `next_run_at`**，留到 30 秒后再看。`dueAt` 保持这一档。
-            await runtime.sleepUntil(now + ROUTINE_GATE_RETRY_MS, { phase: 'wait', dueAt: slot }, ctx);
-            return;
-          } else if (schedule.kind !== 'at' && now - slot > RESTART_CATCHUP_GRACE_MS) {
-            // 停摆超过宽限：一行 `restart-miss`，把 next 拨到未来，不补跑。
-            this.writeRestartMiss(schedule, now);
-          } else if (!this.deps.store.getBot(schedule.botId)) {
-            // 所属 Bot 被删了：自动停用（与旧 `tick` 同一个行为，不建子任务）。
-            const disabled = this.deps.db.upsertScheduledTask({
-              ...schedule,
-              enabled: false,
-              nextRunAt: null,
-              lastError: `所属 Bot「${schedule.botId}」已被删除，自动停用`,
-              updatedAt: now,
-            });
-            this.publish(disabled.botId, disabled);
-          } else {
-            const launched = await this.launchRun(schedule, 'scheduled', now);
-            if (launched.ok === false) {
-              // 这一档已经被人认领（手动触发 / 崩溃重放）：不再 `createTask`，睡到下一档。
-              log.info(`routine ${taskId}: slot ${slot} of ${scheduleId} was already claimed`);
+            const slot = schedule.nextRunAt;
+            if (schedule.runningRunId) {
+              // 上一次还在跑（S-b）：同一档记一行 `skipped` / `overlap`，再把 next 推走。
+              this.recordOverlapSkip(schedule, now);
+            } else if (this.deps.db.countRunningScheduledTasks() >= MAX_CONCURRENT_SCHEDULED_RUNS) {
+              // 满员：**不写 `skipped`、不改 `next_run_at`**，留到 30 秒后再看。`dueAt` 保持这一档。
+              return { action: 'sleep', until: now + ROUTINE_GATE_RETRY_MS, dueAt: slot };
+            } else if (schedule.kind !== 'at' && now - slot > RESTART_CATCHUP_GRACE_MS) {
+              // 停摆超过宽限：一行 `restart-miss`，把 next 拨到未来，不补跑。
+              this.writeRestartMiss(schedule, now);
+            } else if (!this.deps.store.getBot(schedule.botId)) {
+              // 所属 Bot 被删了：自动停用（与旧 `tick` 同一个行为，不建子任务）。
+              const disabled = this.deps.db.upsertScheduledTask({
+                ...schedule,
+                enabled: false,
+                nextRunAt: null,
+                lastError: `所属 Bot「${schedule.botId}」已被删除，自动停用`,
+                updatedAt: now,
+              });
+              this.publish(disabled.botId, disabled);
+            } else {
+              const launched = await this.launchRun(schedule, 'scheduled', now);
+              if (launched.ok === false) {
+                // 这一档已经被人认领（手动触发 / 崩溃重放）：不再 `createTask`，睡到下一档。
+                log.info(`routine ${taskId}: slot ${slot} of ${scheduleId} was already claimed`);
+              }
             }
-          }
 
-          const fresh = this.deps.db.getScheduledTask(scheduleId);
-          if (!fresh || !fresh.enabled || fresh.nextRunAt === null) {
+            const fresh = this.deps.db.getScheduledTask(scheduleId);
+            if (!fresh || !fresh.enabled || fresh.nextRunAt === null) return { action: 'terminal' };
+            return { action: 'sleep', until: fresh.nextRunAt, dueAt: fresh.nextRunAt };
+          });
+
+          if (decision.action === 'terminal') {
             await finish();
             return;
           }
-          await sleepUntil(fresh.nextRunAt);
+          await runtime.sleepUntil(decision.until, { phase: 'wait', dueAt: decision.dueAt }, ctx);
         },
       },
 
