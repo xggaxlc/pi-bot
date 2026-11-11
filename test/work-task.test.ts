@@ -91,8 +91,8 @@ function harness(options: HarnessOptions = {}) {
       applied.push(change);
       return options.applyImpl ? options.applyImpl(change) : { applied: true };
     },
-    markStarted: (change) => {
-      started.push(change);
+    stampOpenColumns: (columns) => {
+      started.push(columns);
     },
     createWorker: async (input) => {
       createdWorkers.push(input);
@@ -206,7 +206,7 @@ test('定义：app.work v1，没有 migrate，初值是 open', () => {
   assert.equal(h.task.definition.version, 1, 'v1 直接带 await：没有旧的 app.work 要迁，也不升 v2');
   assert.equal(h.task.definition.migrate, undefined, '没有旧的 app.work，不写 migrate（方案 §1.6）');
   assert.deepEqual(h.task.definition.initial(baseInput), { phase: 'open' });
-  assert.deepEqual(Object.keys(h.task.definition.phases).sort(), ['await', 'open', 'report']);
+  assert.deepEqual(Object.keys(h.task.definition.phases).sort(), ['await', 'drain', 'open', 'report', 'run']);
   assert.equal(typeof h.task.definition.abort, 'function');
 });
 
@@ -279,17 +279,17 @@ test('open：起始时刻取 run 行上的（真实起始，不是这次进程�
   assert.equal(commit.deadlineAt, startedAt + TIMEOUT_MS, '只剩 5 分钟，不是又给 15');
 });
 
-test('open：v1 不接 assignment / subagent（run/drain 还没搬），直接抛错', async () => {
+test('open：未知 kind 直接抛错（策略表不兜底，也不静默用默认值）', async () => {
   const h = harness();
 
   await assert.rejects(
     () =>
       (h.task.definition.phases.open as unknown as (task: unknown, runtime: unknown, ctx: unknown) => Promise<void>)(
-        { input: { ...baseInput, kind: 'assignment', workId: 't1' }, state: { phase: 'open' } },
+        { input: { ...baseInput, kind: 'not-a-kind' }, state: { phase: 'open' } },
         h.runtime,
         ctx,
       ),
-    /只接 routine_run/,
+    /未知的 kind/,
   );
   assert.deepEqual(h.createdWorkers, [], '没有调用方就没有会话');
 });

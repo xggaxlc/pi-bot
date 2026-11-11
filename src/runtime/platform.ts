@@ -533,7 +533,7 @@ export class Platform {
     };
     return defineWorkTask({
       apply: (change) => applyWorkStatus(this.db.db, change),
-      markStarted: () => notWired('markStarted'),
+      stampOpenColumns: () => notWired('stampOpenColumns'),
       createWorker: async () => notWired('createWorker'),
       abortWorker: async () => notWired('abortWorker'),
       transcript: async () => notWired('transcript'),

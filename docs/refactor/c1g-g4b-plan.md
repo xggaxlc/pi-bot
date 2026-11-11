@@ -184,6 +184,13 @@
 - 不把 `turn_limit` 做成新的 `work_items.status`。`waiting` / `sleeping` 也不写进 status。
 - 不改 `settings.yaml` / `bot.yaml`。
 
+### 1.7 落地注记（2026-11-11）
+
+- **G3b-phases 已进 master（PR #200）**：`app.work` v1 多了 `run` / `drain` 与工单 / 分身的 `open` / `report` 分支，`version` 仍是 1、没有 `migrate()`、**不注册**、四个 `createTask` 一个没换——行为为零。验收用例 A1–A6 在 `test/work-task-assignment.test.ts`（26 例，真 sqlite 账本）。
+- 注入端口比 G3 多了四个，G4b-wire 接线时逐个填：`ensureDm`（工单 `open` 的执行方 dm，`ensureDmThread` + `conversationKey`）、`session`（`conversationBusy` / `conversationById`，直接把 `services` 传进来）、`maxTurnsOf`（`liveState(id).maxTurns`）、`driver`（`markTaskDriver` / `clearTaskDriver`，分身不注册）。注入口按 §1.4 改名为 `stampOpenColumns`；`apply` 的 `failureReason` 现在跟着 checkpoint 走（工单的 D146 三值，没有则 `unknown`），`timeout` 仍由写口清空。
+- **两处落地选择（评审别当漏做）**：① 分身续用轮（`reusedConversationId`）的**成功**分支也补一次 `apply(queued→running)`——§1.2 那一行只写了失败分支，但 `startSubagent` 的写行顺序是「插 `queued` → `createTask` → 翻 `running`」，`open` 可能读到 `queued`；不补则 `report` 的 `apply(running→…)` 永远命中不了、回执永远不发（命中 0 行按重放）。② `progress` 文案（'执行中' / 超时句 / `failureCopy.progress`）**没有搬**：写口没有同态迁移，另开写口就是第四处；字段已随 `WorkDelivery` 交出去，随 G4b-wire 的适配器补。
+- `continueId` 的第二种语义（对在跑的会话插话）仍在 `WorkService.spawnSubagent`：`work-task.ts` 里没有 `.continueId`、没有 `subagent-steer:`（源码断言在 `test/work-task-assignment.test.ts`）。
+
 ## 2. `finalizeRun` 拆解
 
 ### 2.1 调度账：哪一列、哪张表、谁读
