@@ -1,15 +1,13 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import test from 'node:test';
 
-// 压缩提示的「选哪条 + 说什么」是纯函数，根测试运行器能直接 import `web/src/lib/compactionHint.ts`：
+import { importWeb, readWebSource } from './helpers/web.js';
+import type { CompactionHintItem } from './helpers/web-types.js';
+
+// 压缩提示的「选哪条 + 说什么」是纯函数，根测试运行器能直接跑 `web/src/lib/compactionHint.ts`：
 // 这个文件只有类型位置，不碰 React、不碰 DOM（先例：`test/update-badge.test.ts`）。
-import {
-  compactionHintText,
-  pickCompactionHint,
-  type CompactionHintItem,
-} from '../web/src/lib/compactionHint.js';
+// 路径走 `helpers/web`（W-f PR1）：`web/src` 重排时只改那一处。
+const { compactionHintText, pickCompactionHint } = await importWeb('lib/compactionHint');
 
 const hint = (trigger: string, blocking?: boolean): CompactionHintItem => ({
   trigger,
@@ -127,10 +125,10 @@ test('没有 hint → 空文案（组件据此不渲染提示条）', () => {
 
 // ---------------------------------------------------------------- 接线（源码级）
 // 仓库没有 DOM 夹具，所以「组件真的用了这两个纯函数」按既有做法（`test/update-badge.test.ts`）在源码层面钉住。
-const readSource = (rel: string): string => fs.readFileSync(path.join(process.cwd(), rel), 'utf8');
+// 读源码走 `readWebSource`（W-f PR1）：不用 `process.cwd()`，也不写死 `web/src`。
 
 test('ChatMessageList 用纯函数选压缩、算文案，不再自带 running 门', () => {
-  const list = readSource('web/src/components/ChatMessageList.tsx');
+  const list = readWebSource('components/ChatMessageList.tsx');
   assert.match(list, /pickCompactionHint\(/, '选取必须走纯函数（否则纯函数与界面各有一套规则）');
   assert.match(list, /compactionHintText\(/, '文案必须走纯函数');
   // 旧形状：running 期间把非 blocking 压缩直接丢掉 —— 这就是用户看到提示消失的原因。

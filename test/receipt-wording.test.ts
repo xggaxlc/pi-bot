@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import type { ThreadEntry } from '../web/src/types/index.js';
+import { importWeb } from './helpers/web.js';
+import type { ThreadEntry } from './helpers/web-types.js';
 
-const { classifyBotMessage, workerRoundOutcomeLabel, WORKER_ROUND_LEAD } = await import(
-  '../web/src/lib/botMessageKind.js'
+const { classifyBotMessage, workerRoundOutcomeLabel, WORKER_ROUND_LEAD } = await importWeb(
+  'lib/botMessageKind',
 );
-const { describeBotMessage } = await import('../web/src/components/ChatMessageList.js');
-const { describeBotMessageTitle } = await import('../web/src/components/ChatArea.js');
+const { describeBotMessage } = await importWeb('components/ChatMessageList');
+const { describeBotMessageTitle } = await importWeb('components/ChatArea');
 
 const SELF = 'bot-self';
 const PEER = 'bot-peer';

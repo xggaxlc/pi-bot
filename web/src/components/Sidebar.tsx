@@ -1,9 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { lazy, Suspense, useMemo, useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { BotAvatarIcon } from './BotAvatarIcon';
 import { PiBotLogo } from './PiBotLogo';
 import { ConfirmDialog } from './ConfirmDialog';
-import { GroupNameModal } from './GroupNameModal';
+import { ModalSkeleton } from '../ui/ModalSkeleton';
 import { BotConfig, BotGroup, ApprovalRequest, ScheduledTask } from '../types';
 import { UpdateBadgeDot, useUpdateBadge } from './UpdateBadge';
 import {
@@ -25,6 +25,14 @@ import {
 } from 'lucide-react';
 import { Hint } from './Tooltip';
 import { UNREAD_COUNT_CAP } from '../lib/unread';
+
+/*
+ * 首屏还债第二轮（perf/web-headroom）：重命名分组弹窗只有点「重命名」才会出现，从首屏闭包里搬出去。
+ * 约束同 App.tsx —— 只在 `open` 时挂载，挂载时包 `<Suspense>` + `ModalSkeleton`，不能白屏。
+ */
+const GroupNameModal = lazy(() =>
+  import('./GroupNameModal').then((m) => ({ default: m.GroupNameModal })),
+);
 
 /**
  * 未读条数的显示文本：超过上限显示 `N+`。Bot 行徽标与分组标题徽标共用，避免两处上限口径漂移。
@@ -690,22 +698,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
         }}
       />
 
-      {/* 重命名分组弹窗 */}
-      {onRenameGroup && (
-        <GroupNameModal
-          open={Boolean(groupToRename)}
-          onOpenChange={(open) => {
-            if (!open) setGroupToRename(null);
-          }}
-          mode="rename"
-          initialName={groupToRename?.name ?? ''}
-          onSubmit={async (name) => {
-            if (!groupToRename) return;
-            await onRenameGroup(groupToRename.id, name);
-            setGroupToRename(null);
-          }}
-        />
-      )}
+      {/* 重命名分组弹窗（首屏还债第二轮：点开才加载，perf/web-headroom） */}
+      {onRenameGroup && groupToRename ? (
+        <Suspense fallback={<ModalSkeleton label="正在加载分组信息…" />}>
+          <GroupNameModal
+            open
+            onOpenChange={(open) => {
+              if (!open) setGroupToRename(null);
+            }}
+            mode="rename"
+            initialName={groupToRename.name}
+            onSubmit={async (name) => {
+              await onRenameGroup(groupToRename.id, name);
+              setGroupToRename(null);
+            }}
+          />
+        </Suspense>
+      ) : null}
 
       {/* 删除分组确认弹窗 */}
       <ConfirmDialog

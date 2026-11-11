@@ -9,12 +9,13 @@ import test, { after } from 'node:test';
 // unless `PI_BOT_DATA` is a throwaway directory. Set it before the dynamic imports below.
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-unread-'));
 process.env.PI_BOT_DATA = dataDir;
+import { importWeb } from './helpers/web.js';
 
 // The sidebar's unread watermark is pure logic in `web/src/lib/unread.ts`; the root test runner can import it
 // directly (only type positions mention `Storage`, so nothing needs a DOM). See test/entry-merge.test.ts for the
 // same pattern.
 const { UNREAD_STORAGE_KEY, UNREAD_COUNT_CAP, readWatermarks, writeWatermarks, markWatermark, unreadCount } =
-  await import('../web/src/lib/unread.js');
+  await importWeb('lib/unread');
 const { countsAsUnread, createLiveView } = await import('../src/runtime/live-view.js');
 
 after(() => {

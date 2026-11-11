@@ -153,6 +153,11 @@ web/src/
 
 PR1 验收：`grep -rl "'../web/src" test` 只剩 `web-types.ts`（若类型文件仍用该字符串）和 helper 注释；`npm test` 绿。
 
+> **PR1 已落地**（分支 `perf/web-headroom`，17 个文件全部迁完，没动 `web/src` 的任何产品文件）：
+> `grep -rl "'../web/src" test` **零命中** —— 类型再导出集中在新文件 `test/helpers/web-types.ts`，那里写的是
+> `'../../web/src/…'`，不匹配上面那个模式。三处读源码的改成 `readWebSource()`，值一律 `importWeb()`。
+> `npm test` 1125 条全绿（与基线同数）。PR2 开始可以直接扩 `store/`，不必再碰这 17 个文件。
+
 ## 5. 与 W-h / W-i 的边界
 
 | 进 store（W-f） | 留在纯函数 / 留给 W-h、W-i |

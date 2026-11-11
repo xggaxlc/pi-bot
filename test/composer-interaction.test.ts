@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { importWeb } from './helpers/web.js';
 
 const {
   isTouchDevice,
   getComposerActionState,
   decideEnterKeyAction,
-} = await import('../web/src/components/Composer.js');
+} = await importWeb('components/Composer');
 
 test('isTouchDevice: detects touch environments and falls back safely', () => {
   const origWindow = globalThis.window;

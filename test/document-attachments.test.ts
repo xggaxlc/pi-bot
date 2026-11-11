@@ -130,9 +130,10 @@ test('unsupported binary formats are rejected with informative message', async (
     },
   );
 });
+import { importWeb } from './helpers/web.js';
 
 test('FILE_ACCEPT is set to */* to ensure mobile OS invokes system document picker', async () => {
-  const { FILE_ACCEPT } = await import('../web/src/lib/attachments.js');
+  const { FILE_ACCEPT } = await importWeb('lib/attachments');
   assert.equal(FILE_ACCEPT, '*/*');
 });
 

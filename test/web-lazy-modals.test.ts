@@ -38,7 +38,17 @@ interface Wiring {
   source: string;
 }
 
-const SOURCES = ['App.tsx', 'components/ChatArea.tsx', 'components/inspector/CapabilitiesSection.tsx'];
+/**
+ * 能不能当元素类型用：函数 / 类组件，或被 `React.memo` / `forwardRef` 包过的对象。
+ *
+ * `typeof === 'function'` 不够用了：首屏还债第二轮把 `QueuedMessageRow`（`React.memo(...)`，导出的是带
+ * `$$typeof` 的对象）也搬进了懒加载，它照样是合法元素类型。只认函数会让这条接线断言误红。
+ */
+const isComponentType = (value: unknown): boolean =>
+  typeof value === 'function' ||
+  (typeof value === 'object' && value !== null && typeof (value as { $$typeof?: unknown }).$$typeof === 'symbol');
+
+const SOURCES = ['App.tsx', 'components/ChatArea.tsx', 'components/Sidebar.tsx', 'components/inspector/CapabilitiesSection.tsx'];
 
 function collectWiring(sourceFile: string): Wiring[] {
   const source = readWebSource(sourceFile);
@@ -60,9 +70,8 @@ test('懒加载接线：源码里能抓到的每一条 React.lazy 都指向真�
   for (const wiring of allWiring) {
     const imported = await importWeb<Record<string, unknown>>(wiring.module);
     const exported = imported[wiring.exportName];
-    assert.equal(
-      typeof exported,
-      'function',
+    assert.ok(
+      isComponentType(exported),
       `${wiring.source} 的 ${wiring.tag} 取的是 ${wiring.module} 的 ${wiring.exportName}，但那个导出是 ${typeof exported}`,
     );
   }
@@ -216,6 +225,8 @@ interface ModalCase {
    * 一条最好来自 props（证明 props 真的进了本体）。避免跨插值边界 —— React 会在相邻文本节点间插 `<!-- -->`。
    */
   landmarks: string[];
+  /** `false` = 不是 Radix Dialog（内联组件，比如排队行）；默认按弹窗断言 `role="dialog"`。 */
+  dialog?: boolean;
 }
 
 const MODAL_CASES: ModalCase[] = [
@@ -273,6 +284,50 @@ const MODAL_CASES: ModalCase[] = [
     props: { open: true, onOpenChange: noop, conversationId: '1', topic: null, allBots: [BOT] },
     landmarks: ['只读', '加载更多'],
   },
+  {
+    // 首屏还债第二轮（perf/web-headroom）：分组命名弹窗从首屏闭包搬到这里。
+    module: 'components/GroupNameModal',
+    exportName: 'GroupNameModal',
+    props: { open: true, onOpenChange: noop, mode: 'create', onSubmit: asyncNoop },
+    landmarks: ['新建文件夹 / 分组', '文件夹名称'],
+  },
+  {
+    // 首屏还债第二轮：队列消息的全文预览弹窗。
+    module: 'components/TextPreviewDialog',
+    exportName: 'TextPreviewDialog',
+    props: { open: true, onOpenChange: noop, title: '排队中消息', content: '第一行\n第二行全文' },
+    landmarks: ['排队中消息', '第二行全文'],
+  },
+  {
+    // 首屏还债第二轮：Bot 间结构化消息 / 压缩摘要的全文弹窗（正文走 MessageRenderer）。
+    module: 'components/MessageDialog',
+    exportName: 'MessageDialog',
+    props: { open: true, onOpenChange: noop, title: '收到 PM 的消息', content: '正文里的一行', allBots: [BOT] },
+    landmarks: ['收到 PM 的消息', '正文里的一行'],
+  },
+  {
+    // 首屏还债第二轮：图片大图查看（遮罩整屏，radix Dialog 负责 Esc 与焦点陷阱）。
+    module: 'components/ImageLightbox',
+    exportName: 'ImageLightbox',
+    props: {
+      images: [{ url: '/shot-a.png', name: '截图一' }, { url: '/shot-b.png', name: '截图二' }],
+      index: 0,
+      onIndexChange: noop,
+    },
+    landmarks: ['截图一', '原图'],
+  },
+  {
+    // 首屏还债第二轮：排队消息行（内联，不是弹窗；导出是 `React.memo` 的对象）。
+    module: 'components/QueuedMessageRow',
+    exportName: 'QueuedMessageRow',
+    dialog: false,
+    props: {
+      item: { id: 'temp-queue-1', text: '排队中的一条消息', mode: 'followUp', origin: 'user' },
+      allBots: [BOT],
+      onCancelQueue: noop,
+    },
+    landmarks: ['排队中的一条消息'],
+  },
 ];
 
 test('G-20 每个懒加载弹窗的本体都能静态渲染：不抛错，并真的渲染出 role="dialog" 与关键地标', async () => {
@@ -289,7 +344,7 @@ test('G-20 每个懒加载弹窗的本体都能静态渲染：不抛错，并真
     const name = `${modalCase.module}#${modalCase.exportName}`;
     const imported = await importWeb<Record<string, unknown>>(modalCase.module);
     const component = imported[modalCase.exportName];
-    assert.equal(typeof component, 'function', `${name} 不是组件`);
+    assert.ok(isComponentType(component), `${name} 不是组件`);
 
     let html = '';
     await assert.doesNotReject(
@@ -300,8 +355,10 @@ test('G-20 每个懒加载弹窗的本体都能静态渲染：不抛错，并真
       `${name} 的弹窗本体静态渲染抛错了（用户点开就是白屏）`,
     );
 
-    // Radix Content 的地标：本体真的挂上了，而不是渲染成空字符串。
-    assert.ok(html.includes('role="dialog"'), `${name} 没有渲染出 role="dialog"，HTML 长度 ${html.length}`);
+    // Radix Content 的地标：本体真的挂上了，而不是渲染成空字符串。内联组件（`dialog: false`）没有这一层。
+    if (modalCase.dialog !== false) {
+      assert.ok(html.includes('role="dialog"'), `${name} 没有渲染出 role="dialog"，HTML 长度 ${html.length}`);
+    }
     for (const landmark of modalCase.landmarks) {
       assert.ok(
         html.includes(landmark),

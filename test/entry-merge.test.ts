@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { importWeb } from './helpers/web.js';
 
 // The chat window's ordering + merge helpers are pure functions in `web/src/lib/entryOrder.ts`; the root test
 // runner can import them directly (type-only imports are erased, so no bundler is involved).
-const { entryOrder, mergeEntries, orderEntries } = await import('../web/src/lib/entryOrder.js');
+const { entryOrder, mergeEntries, orderEntries } = await importWeb('lib/entryOrder');
 
 type Entry = {
   id: string;

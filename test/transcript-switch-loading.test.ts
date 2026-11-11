@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import test from 'node:test';
+
+import { importWeb, readWebSource } from './helpers/web.js';
 
 // 切换 Bot 的加载状态机与两跳加载流程都是纯函数 / 依赖注入的函数，直接从模块导入（不需要 DOM）。
 // 见 `test/web-components-robustness.test.ts` / `test/sidebar-group-unread.test.ts` 的同类写法。
+// 路径走 `helpers/web`（W-f PR1）：`web/src` 重排时只改那一处。
 const {
   INITIAL_TRANSCRIPT_STATE,
   TRANSCRIPT_LOAD_ERROR,
@@ -13,9 +14,7 @@ const {
   nextTranscriptState,
   resolveTranscriptPane,
   resolveTranscriptView,
-} = await import('../web/src/lib/transcriptLoad.js');
-
-const ROOT = path.resolve(import.meta.dirname, '..');
+} = await importWeb('lib/transcriptLoad');
 
 // ------------------------------------------------------------------ 状态机
 
@@ -301,7 +300,7 @@ test('切 Bot 进入加载态：旧记录 / 截断标记 / 运行指示 / 会话
 // ------------------------------------------------------------------ 组件接线（源码级守卫）
 
 test('App.tsx 的切 Bot 加载：清空逻辑只有一处（beginTranscriptSwitch）、有 loading/error 状态、不再静默吞异常', () => {
-  const source = readFileSync(path.join(ROOT, 'web/src/App.tsx'), 'utf8');
+  const source = readWebSource('App.tsx');
   const start = source.indexOf('const loadConversation = useCallback');
   assert.ok(start > 0, 'App.tsx 里应有可复用的 loadConversation');
   const body = source.slice(start, start + 4000);
@@ -347,7 +346,7 @@ test('ChatArea.tsx：加载 / 失败 / 有数据三态的渲染由 resolveTransc
   assert.equal(resolveTranscriptView({ loading: false, error: undefined, hasEntries: true }).kind, 'chat');
 
   // 接线：两个状态组件必须真的挂在这个函数的结论上，而不是挂在另一份自己算的条件上。
-  const source = readFileSync(path.join(ROOT, 'web/src/components/ChatArea.tsx'), 'utf8');
+  const source = readWebSource('components/ChatArea.tsx');
   assert.match(source, /const transcriptView = resolveTranscriptView\(\{/);
   assert.match(
     source,

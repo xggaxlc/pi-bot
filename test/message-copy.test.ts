@@ -5,11 +5,12 @@ import path from 'node:path';
 import test from 'node:test';
 
 process.env.PI_BOT_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-test-copy-'));
+import { importWeb } from './helpers/web.js';
 
-const { cleanMessageText } = await import('../web/src/lib/messageText.js');
+const { cleanMessageText } = await importWeb('lib/messageText');
 const { cleanUserMessageText } = await import('../src/runtime/live-view.js');
 const { displayMessage: serverDisplayMessage } = await import('../src/attachments.js');
-const { displayMessage: webDisplayMessage } = await import('../web/src/lib/attachments.js');
+const { displayMessage: webDisplayMessage } = await importWeb('lib/attachments');
 
 test('cleanMessageText preserves raw text for user messages', () => {
   const userText = 'Hello, can you help me? <think>user typed this</think>';

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { importWeb } from './helpers/web.js';
 
 // Import pure helpers extracted from ModelSelector
 const {
@@ -9,7 +10,7 @@ const {
   clampToModel,
   middleLevel,
   formatThinkingLabel,
-} = await import('../web/src/lib/modelThinking.js');
+} = await importWeb('lib/modelThinking');
 
 test('thinkingLevelsOf returns catalog levels or fallback order', () => {
   const modelWithLevels = {

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { importWeb } from './helpers/web.js';
 
 /**
  * Worker-perspective task console (D111).
@@ -17,7 +18,7 @@ const {
   selectExecutionView,
   describeSpecPanel,
   reconcileOptimistic,
-} = await import('../web/src/lib/taskExecutionView.js');
+} = await importWeb('lib/taskExecutionView');
 
 type Entry = {
   id: string;
