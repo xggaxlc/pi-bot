@@ -554,7 +554,105 @@ test('8. 父链断裂：父会话已删 / 成环 / 超 DEPTH_LIMIT 都不抛，�
   assert.equal(readAssignment(asRow(workItem({ parent_work_id: null }))).depth, 1);
 });
 
-// __APPEND__
+test('9. 索引：EXPLAIN QUERY PLAN 走 session / executor_dm / 主键 / origin，不是整表扫', () => {
+  const db = freshDb();
+  const plan = (query: { sql: string; params: (string | number)[] }) => planOf(db, query).join('\n');
+
+  // 执行会话：两支 OR → MULTI-INDEX OR，刚好两条索引（写成 COALESCE(...) = ? 会退化成整表扫）。
+  const execution = plan(assignmentListSql({ executionConversationId: '3101' }));
+  assert.match(execution, /MULTI-INDEX OR/);
+  assert.match(execution, /idx_work_items_session_conversation_id/);
+  assert.match(execution, /idx_work_items_executor_dm_id/);
+  assert.doesNotMatch(execution, /SCAN work_items\b/, '不是整表扫');
+
+  // botId：两边都算，两条 status 索引。
+  const byBot = plan(assignmentListSql({ botId: 'pi-bot-2' }));
+  assert.match(byBot, /idx_work_items_executor_bot_id_status/);
+  assert.match(byBot, /idx_work_items_owner_bot_id_status/);
+
+  // 来源会话 / 工单会话 / 单行读。
+  assert.match(plan(assignmentListSql({ fromConversationId: '2697' })), /idx_work_items_origin_conversation_id/);
+  assert.match(plan(assignmentListSql({ taskConversationId: '3001' })), /idx_work_items_session_conversation_id/);
+  const byId = plan(assignmentByIdSql('tmw1'));
+  assert.match(byId, /SEARCH work_items USING INDEX sqlite_autoindex_work_items_1 \(id=\?\)/);
+  assert.doesNotMatch(byId, /SCAN work_items\b/, 'by-id 不该扫表');
+  // 父链往上走也是主键命中（每层一次），不是再扫一遍表。
+  assert.match(byId, /SEARCH p USING INDEX sqlite_autoindex_work_items_1 \(id=\?\)/);
+
+  // 只挡 kind 的列表：走 created_at 排序索引（与今天的 tasks 查询同一条理由）。
+  assert.match(plan(assignmentListSql({})), /idx_work_items_created_at/);
+
+  // 分身：父会话与自己的会话各一条索引。
+  assert.match(plan(subagentListSql({ parentConversationId: '2725' })), /idx_work_items_origin_conversation_id/);
+  assert.match(plan(subagentListSql({ subagentConversationId: '4001' })), /idx_work_items_session_conversation_id/);
+});
+
+test('10. 分页与空值：LIMIT 跟 BOARD_PAGE、空 status 列表一行不匹配、limit 0', () => {
+  assert.equal(READ_PAGE, BOARD_PAGE, '默认页大小与 db.ts 的 BOARD_PAGE 同值');
+  assert.match(assignmentListSql().sql, new RegExp(`LIMIT ${BOARD_PAGE}\\b`));
+  assert.match(subagentListSql().sql, new RegExp(`LIMIT ${BOARD_PAGE}\\b`));
+  assert.match(assignmentListSql({ limit: 0 }).sql, /LIMIT 0\b/);
+  assert.match(assignmentListSql({ limit: Number.NaN }).sql, new RegExp(`LIMIT ${BOARD_PAGE}\\b`), 'NaN 回到默认页');
+  assert.match(assignmentListSql({ status: [] }).sql, /1 = 0/, '空数组 = 一行不匹配（IN () 是语法错）');
+  assert.match(assignmentListSql({ status: ['queued', 'running'] }).sql, /status IN \(\?, \?\)/);
+  assert.match(assignmentListSql({ status: 'running' }).sql, /status = \?/);
+
+  const ranged = assignmentListSql({ since: T0, until: T0 + 10, limit: 5 });
+  assert.match(ranged.sql, /created_at >= \?/);
+  assert.match(ranged.sql, /created_at <= \?/);
+  assert.deepEqual(ranged.params, [T0, T0 + 10]);
+  // 默认排序与新表一致：created_at DESC（两处：页内与外层）。
+  assert.equal((assignmentListSql().sql.match(/ORDER BY (page\.)?created_at DESC/g) ?? []).length, 2);
+  assert.equal(subagentListSql().sql.includes('ORDER BY created_at DESC'), true);
+
+  // 真跑一遍：limit 0 不出行，since/until 区间内外各命中一次。
+  const db = freshDb();
+  insert(db, workItem({ id: 't-inside', created_at: T0 + 5 }));
+  insert(db, workItem({ id: 't-outside', created_at: T0 + 500 }));
+  assert.deepEqual(rowsOf(db, assignmentListSql({ limit: 0 })), []);
+  assert.deepEqual(
+    rowsOf(db, assignmentListSql({ since: T0, until: T0 + 10 })).map((row) => String(row.id)),
+    ['t-inside'],
+  );
+  assert.deepEqual(
+    rowsOf(db, assignmentListSql({ status: 'running' })),
+    [],
+    '全部 completed',
+  );
+});
+
+test('11. 读后不变：库里的行逐字节相同，读路径不补插、不建 meta 表', () => {
+  assert.equal(path.resolve(data).startsWith(path.resolve(os.tmpdir())), true, '夹具在临时目录，不是生产库');
+  assert.equal(data.includes('.pi-bot'), false, '数据目录不是 ~/.pi-bot');
+
+  const db = freshDb();
+  insert(db, workItem({ id: 't-root', session_conversation_id: '3001' }));
+  insert(db, workItem({ id: 't-child', parent_work_id: 't-root', session_conversation_id: '3101', created_at: T0 + 1 }));
+  insert(db, workItem({ id: 'sa1', kind: 'subagent', session_conversation_id: '4001' }));
+  insert(db, workItem({ id: 'sr_1', kind: 'routine_run', schedule_id: 's1', started_at: T0 }));
+
+  const snapshot = () =>
+    JSON.stringify(db.prepare('SELECT * FROM work_items ORDER BY id').all());
+  const before = snapshot();
+
+  for (const query of [
+    assignmentListSql({}),
+    assignmentListSql({ botId: 'pi-bot-2', executionConversationId: '3101' }),
+    assignmentByIdSql('t-child'),
+    subagentListSql({ parentConversationId: '2725' }),
+  ]) {
+    for (const row of rowsOf(db, query)) readAssignment(asRow(row));
+  }
+  readSubagent(asRow(rowsOf(db, subagentListSql({}))[0]));
+  readRoutineRun(asRow(db.prepare("SELECT * FROM work_items WHERE id = 'sr_1'").get() as Record<string, unknown>), '计划名');
+
+  assert.equal(snapshot(), before, '读路径没有写回任何一行');
+  const tables = (
+    db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as unknown as { name: string }[]
+  ).map((row) => row.name);
+  assert.deepEqual(tables, ['work_items'], '读路径不建 work_ledger_meta，也不建旧三表');
+});
+
 
 
 
