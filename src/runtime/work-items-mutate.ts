@@ -263,8 +263,95 @@ export function upsertSubagentRow(db: DatabaseSync, run: SubagentRun): void {
   );
 }
 
+/** `meta` 只放 `trigger`（§4）。`'manual'` 之外一律 `'scheduled'`，与 `toScheduledTaskRun()` / `readRoutineRun()` 同。 */
+function routineTrigger(trigger: unknown): 'manual' | 'scheduled' {
+  return trigger === 'manual' ? 'manual' : 'scheduled';
+}
+
+/**
+ * 写一行定时运行（`kind='routine_run'`），返回「这一行是否被写入」。
+ *
+ * **返回值**：`true` = 本次 INSERT 或 UPDATE 真的写了（`changes=1`）；`false` = 槽位
+ * `(schedule_id, scheduled_at)` 已经被**另一行**占着，本次一行都没写。两个分支都由同一句 SQL 判：
+ * 主键冲突走 `DO UPDATE`（它的 `WHERE NOT EXISTS` 拦住「把这一行搬进别人占着的槽」），
+ * 槽位冲突走 `DO NOTHING`。不能拿 `INSERT OR IGNORE`：它会连**主键**撞车也一起吃成 `false`
+ * （那是 id 重复，不是槽位重复，必须响）。
+ *
+ * 与回填的分工就写在这里：回填的 `ON CONFLICT(id) DO NOTHING` 永不覆盖，这里是同一 id 第二次就 UPDATE——
+ * 「运行中 → 完成 / 跳过 / 叫醒」全靠它。
+ *
+ * **永不覆盖**：`id` / `kind` / `owner_bot_id` / `executor_bot_id` / `schedule_id`（一次运行只属于一个计划）/ 
+ * `started_at` / `created_at`（首插用 `started_at`，此后不变）/ `meta`（`trigger` 是本次运行怎么起的，
+ * 不是可变状态）/ 工单与分身专有的列。`updated_at` 对运行行是**派生的**：
+ * `COALESCE(completed_at, started_at)`——用墙钟写的话，同一行「本模块写的」与「回填抄的」会差一个时间，
+ * `updated_at` 就不再能当「这一行什么时候变的」用。
+ *
+ * `scheduled_at` / `skip_reason` / `woken_at` 参加 UPDATE（D151 / §3.1）。三条列的顺序与
+ * `db.ts` 的 `upsertScheduledTaskRun` 一致。
+ */
 export function upsertRoutineRow(db: DatabaseSync, run: ScheduledTaskRun): boolean {
-  throw new Error('upsertRoutineRow: not implemented');
+  const startedAt = intOrNull(run.startedAt);
+  const completedAt = intOrNull(run.completedAt);
+  const updatedAt = completedAt ?? startedAt;
+  const result = db
+    .prepare(
+      `INSERT INTO work_items (
+         id, kind, owner_bot_id, executor_bot_id, session_conversation_id, runtime_task_id,
+         status, title, spec, progress, result, error, turns, cost, schedule_id,
+         started_at, delivered_at, created_at, updated_at, completed_at, meta, scheduled_at,
+         skip_reason, woken_at
+       ) VALUES (
+         ?, 'routine_run', ?, ?, ?, ?, ?, '', '', '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       )
+       ON CONFLICT(id) DO UPDATE SET
+         status = excluded.status,
+         session_conversation_id = excluded.session_conversation_id,
+         runtime_task_id = excluded.runtime_task_id,
+         completed_at = excluded.completed_at,
+         turns = excluded.turns,
+         cost = excluded.cost,
+         result = excluded.result,
+         error = excluded.error,
+         delivered_at = excluded.delivered_at,
+         scheduled_at = excluded.scheduled_at,
+         skip_reason = excluded.skip_reason,
+         woken_at = excluded.woken_at,
+         updated_at = excluded.updated_at
+       WHERE NOT EXISTS (
+         SELECT 1 FROM work_items AS other
+          WHERE other.kind = 'routine_run'
+            AND other.schedule_id = excluded.schedule_id
+            AND other.scheduled_at = excluded.scheduled_at
+            AND other.id <> excluded.id
+       )
+       ON CONFLICT(schedule_id, scheduled_at)
+         WHERE kind = 'routine_run' AND scheduled_at IS NOT NULL
+         DO NOTHING`,
+    )
+    .run(
+      run.id,
+      run.botId,
+      run.botId,
+      textOrNull(run.workerConversationId),
+      textOrNull(run.runtimeTaskId),
+      run.status,
+      run.result ?? '',
+      run.error ?? '',
+      intOrNull(run.turns),
+      numberOrNull(run.cost),
+      run.scheduleId,
+      // `started_at` / `created_at` 是 NOT NULL：缺了就让约束抛（不编一个「现在」）。
+      startedAt,
+      intOrNull(run.notifiedAt),
+      startedAt,
+      updatedAt,
+      completedAt,
+      JSON.stringify({ trigger: routineTrigger(run.trigger) }),
+      intOrNull(run.scheduledAt),
+      textOrNull(run.skipReason),
+      intOrNull(run.wokenAt),
+    );
+  return Number(result.changes ?? 0) > 0;
 }
 
 export function pruneRoutineRows(db: DatabaseSync, keepPerSchedule: number): number {
