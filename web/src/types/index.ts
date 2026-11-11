@@ -784,6 +784,43 @@ export interface UpgradeResult {
   rollback?: { attempted: boolean; ok: boolean; commit: string; restored: string[]; message: string };
 }
 
+/**
+ * 一条「看板说在跑、但已经没人能推进」的行（G-31，`GET /api/system/stale-work`）。
+ *
+ * 它占着并发名额但永远不会有结果：判据是 harness 那边还能不能推进（见服务端 `src/runtime/stale-work.ts`），
+ * `ageMs` 只是「多久没动过」，不是判据本身。
+ */
+export interface StaleWorkItem {
+  kind: 'task' | 'subagent' | 'schedule';
+  id: string;
+  title: string;
+  botId: string;
+  botName: string | null;
+  runtimeTaskId: string | null;
+  /** 这张行最后一次看板写入的时刻。 */
+  at: number;
+  ageMs: number;
+  status: 'running';
+  /** `no_runtime_task` / `runtime_missing` / `runtime_blocked` / `sleep_overdue`。 */
+  reason: string;
+  /** 一句人话证据（为什么判它卡住）。 */
+  detail: string;
+  /** 怎么清（与回滚闸门同一句）。 */
+  action: string;
+}
+
+/** `GET /api/system/stale-work` 的正文；`ok:false` 是「这次没查成」，不是「没有」。 */
+export interface StaleWorkReport {
+  ok: boolean;
+  /** 这一轮的时钟；`null` = 进程刚起、还没扫过。 */
+  checkedAt: number | null;
+  minAgeMs: number;
+  total: number;
+  truncated: boolean;
+  items: StaleWorkItem[];
+  error?: string;
+}
+
 
 
 

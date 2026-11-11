@@ -15,12 +15,16 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { PiBotLogo } from '../PiBotLogo';
-import { getSystemVersion, getUpdateStatus, triggerUpgrade } from '../../lib/api';
-import type { SystemVersionInfo, UpdateCheckResult } from '../../types';
+import { StaleWorkNotice } from './StaleWorkNotice';
+import { getStaleWork, getSystemVersion, getUpdateStatus, triggerUpgrade } from '../../lib/api';
+import type { StaleWorkReport, SystemVersionInfo, UpdateCheckResult } from '../../types';
 
 export const AboutTab: React.FC = () => {
   const [versionInfo, setVersionInfo] = useState<SystemVersionInfo | null>(null);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  // 卡住的运行行（G-31）：打开面板查一次。失败要显示「查不到」，不能静默成「一切正常」。
+  const [staleWork, setStaleWork] = useState<StaleWorkReport | null>(null);
+  const [staleWorkError, setStaleWorkError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -48,6 +52,14 @@ export const AboutTab: React.FC = () => {
       if (upd) setUpdateResult(upd);
     } finally {
       setLoading(false);
+    }
+    // 单独一条：卡住的行查不到不能拖垮版本/更新状态，也不能把自己藏起来（G-31）。
+    try {
+      setStaleWork(await getStaleWork());
+      setStaleWorkError(null);
+    } catch (err) {
+      setStaleWork(null);
+      setStaleWorkError(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -221,6 +233,7 @@ export const AboutTab: React.FC = () => {
       </div>
 
       {/* 2. 版本状态与一键平滑升级专区 */}
+      <StaleWorkNotice report={staleWork} error={staleWorkError} />
       <div className="rounded-2xl border border-zinc-200/80 bg-white p-5 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-zinc-100">
           <div>

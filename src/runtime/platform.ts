@@ -81,6 +81,7 @@ import { SchedulerService, type CreateScheduledTaskInput, type UpdateScheduledTa
 import { EnvironmentsPool } from './environments-pool.js';
 import { WorkService, stopAllMessage, toStopAllSubagent, toStopAllTask } from './work.js';
 import type { StopAllFailure, StopAllLeft, StopAllPreview, StopAllResult } from './work.js';
+import type { StaleRunningReport } from './stale-work.js';
 import { createSubagentTask } from './subagent.js';
 import { conversationIdOf, conversationKey, entryIdOf } from './ids.js';
 import { ModelManager, NoModelConfiguredError } from './models.js';
@@ -3216,6 +3217,14 @@ export class Platform {
   /** Startup pass for `subagent_runs` left `running` after the harness task is gone (D131). */
   async reconcileSubagentRuns(): Promise<{ failed: number; skipped: number }> {
     return this.work.reconcileSubagentRuns();
+  }
+
+  /**
+   * 「看板说在跑、但已经没人能推进」的行（G-31）。`/health` 读快照、`GET /api/system/stale-work` 取实时结果，
+   * 两处共用这一份判定（实现在 `WorkService.staleRunningWork()`，阈值见 `src/runtime/stale-work.ts`）。
+   */
+  async staleRunningWork(options: { now?: number; minAgeMs?: number; limit?: number } = {}): Promise<StaleRunningReport> {
+    return this.work.staleRunningWork(options);
   }
 
   async tasks(): Promise<BoardTask[]> {

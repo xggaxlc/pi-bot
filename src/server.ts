@@ -9,7 +9,7 @@ import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { streamSSE } from 'hono/streaming';
 import { DEFAULTS, PATHS } from './config.js';
-import { createHealthRouter, getHealthStatus } from './health.js';
+import { createHealthRouter, getHealthStatus, staleWorkSection } from './health.js';
 import type { HealthDbCheck, HealthProbes } from './health.js';
 import { findRepoRoot } from './cli/update.js';
 import { formatUptime } from './cli/status.js';
@@ -29,6 +29,7 @@ import { registerSchedules } from './routes/schedules.js';
 import { registerSettings } from './routes/settings.js';
 import { registerSkills } from './routes/skills.js';
 import { registerSystemUpgrade } from './routes/system-upgrade.js';
+import { registerSystemStaleWork } from './routes/system-stale.js';
 import { registerTasks } from './routes/tasks.js';
 import { registerTemplates } from './routes/templates.js';
 import { registerThreads } from './routes/threads.js';
@@ -43,6 +44,7 @@ import { assertPrompts } from './prompts/render.js';
 import { BOT_DB_SCHEMA_VERSION } from './db.js';
 import { installCrashHandlers } from './runtime/crash.js';
 import { DAILY_KEEP, DAILY_KEEP_DAYS, MaintenanceService } from './runtime/maintenance.js';
+import { StaleWorkMonitor } from './runtime/stale-work.js';
 import { migrationStatus } from './runtime/migration-status.js';
 import { createLogger } from './log.js';
 
@@ -85,6 +87,15 @@ const maintenance = new MaintenanceService({ botIds: () => platform.store.listBo
 maintenance.start();
 
 /**
+ * 「卡住的行」扫描（G-31）：看板写着 `running`、harness 那边却已经没人能推进的行，旧版本下会永久占着
+ * `runtime.concurrency` 且零日志。这里每分钟扫一轮（第一轮在 5s 后），快照给 `/health`，`refresh()` 给
+ * `GET /api/system/stale-work`。判据与阈值在 `src/runtime/stale-work.ts`；和每日备份一样只 arm 一个
+ * `unref()` 定时器，不挡监听。
+ */
+const staleWork = new StaleWorkMonitor({ collect: () => platform.staleRunningWork() });
+staleWork.start();
+
+/**
  * `/health` 的数据源（G-6，D152）。每项都是 O(1) 内存读或一条计数查询；DB 探针最贵，由路由层缓存
  * （`HEALTH_DB_PROBE_TTL_MS`）。`migrations` 复用同一个探针读到的 `user_version`，不再自己开连接
  * （探针自己那条短连接与其毫秒级 busy_timeout 见 D156 / `BotDb.probeHealth()`）。
@@ -103,6 +114,7 @@ const healthProbes: HealthProbes = {
   },
   migrations: () => migrationStatus(lastDbProbe.schemaVersion),
   scheduler: () => (platform.scheduler.isRunning() ? 'up' : 'down'),
+  staleWork: () => staleWorkSection(staleWork.current()),
   backup: () => {
     const state = maintenance.lastBackup();
     return { at: state?.at ?? null, ok: state?.ok ?? null, note: state?.note };
@@ -188,6 +200,8 @@ app.get('/api/system/update-status', createUpdateStatusHandler(updateStatusCache
 
 // 网页升级入口：实现在 `runUpgrade()`（与 CLI 共用），拒绝 / 备份 / 回滚都由它决定（P-h、G-3）。
 registerSystemUpgrade(app);
+// 卡住的行（G-31）：面板「设置 → 关于」与排查脚本读这一条；`refresh()` 走与 `/health` 同一个扫描器。
+registerSystemStaleWork(app, { provider: () => staleWork.refresh() });
 
 app.get('/api/models', (c) => c.json(platform.models.list()));
 
@@ -356,6 +370,7 @@ export { app, platform, maintenance };
 const shutdown = async (signal: string) => {
   log.info(`received ${signal}, shutting down`);
   maintenance.stop();
+  staleWork.stop();
   await platform.stop();
   process.exit(0);
 };
@@ -369,6 +384,7 @@ process.on('SIGTERM', () => void shutdown('SIGTERM'));
 installCrashHandlers({
   stop: async () => {
     maintenance.stop();
+    staleWork.stop();
     await platform.stop();
   },
   logger: log,

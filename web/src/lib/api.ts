@@ -13,6 +13,7 @@ import type {
   ScheduledTask,
   ScheduledTaskRun,
   SshConfigResponse,
+  StaleWorkReport,
   SystemVersionInfo,
   ThreadEntry,
   UpdateCheckResult,
@@ -519,6 +520,14 @@ export function triggerUpgrade(): Promise<UpgradeResult> {
   return api<UpgradeResult>('/api/system/upgrade', {
     method: 'POST',
   });
+}
+
+/**
+ * 卡住的运行行（G-31）。只在打开「设置 → 关于」时查一次：这不是轮询接口，而且后台每分钟自己扫一轮。
+ * 服务端扫描失败会回 500 + `ok:false`，`api()` 会抛错——调用方要显示「查不到」，不能当成「没有」。
+ */
+export function getStaleWork(): Promise<StaleWorkReport> {
+  return api<StaleWorkReport>('/api/system/stale-work', { cache: 'no-store' });
 }
 
 
