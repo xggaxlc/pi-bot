@@ -1,0 +1,70 @@
+/**
+ * 提示词文件名单（T-d，`docs/refactor/08-spec-prompt-move.md` §2.7）。
+ *
+ * `assertPrompts()` 只认这份名单：名单上的 `<包根>/prompts/<name>.md` 必须都在、剥掉末尾一个换行后非空，否则
+ * 进程起不来。名单以外的文件（例如 `prompts/budget.json`）允许存在于同一个目录。
+ *
+ * 加一个 `prompts/*.md` 就同时加一行名字，和调用点、文件在同一个提交里 —— 只删文件不删名字会让自检报「缺文件」，
+ * 只删名字不删文件则留下一份没人读的文本。
+ */
+export const PROMPT_NAMES: readonly string[] = [
+  // 提交 2：无变量、且在快照里的段（§1.1 的 #4 / #6 / #9 / #14 / #15 / #16 / #19 / #22）
+  'kernel/capabilities-header',
+  'kernel/conversation',
+  'kernel/peers',
+  'kernel/recent-work',
+  'kernel/send-file',
+  'kernel/skills-index',
+  'memory/guide',
+  'thread/dm',
+  // 提交 3：有变量、且在快照里的段（§1.1 的 #3 / #8 / #10 / #11 / #12 / #13 / #18 / #20 / #21）
+  'kernel/cwd',
+  'kernel/identity',
+  'kernel/mcp-environments',
+  'kernel/mcp-server',
+  'kernel/remote-environments',
+  'kernel/remote-machine',
+  'kernel/rigid',
+  'kernel/workspace-preamble',
+  'thread/routine',
+  'thread/subagent',
+  'thread/task',
+  // 提交 4：bot-comm 的 11 个工具描述（§1.2），无变量
+  'tools/assign_task',
+  'tools/message_task',
+  'tools/cancel_task',
+  'tools/spawn_subagent',
+  'tools/cancel_subagent',
+  'tools/list_tasks',
+  'tools/get_task',
+  'tools/send_message',
+  'tools/send_file',
+  'tools/report_to_user',
+  'tools/list_bots',
+  // 提交 5：platform.ts 的用户正文前缀（§1.3 #23），无变量
+  'events/user-prefix',
+  // 提交 6：subagent.ts 的分身 spec 与回执（§1.3 #24 / #26）
+  'events/subagent-empty',
+  'events/subagent-footer',
+  'events/subagent-header-completed',
+  'events/subagent-header-failed',
+  'events/subagent-header-timeout',
+  'events/subagent-spec',
+  // 提交 7：assignment.ts 的工单 spec 与回执（§1.3 #25 / #27）
+  'events/task-empty',
+  'events/task-footer',
+  'events/task-header-completed',
+  'events/task-header-failed',
+  'events/task-header-timeout',
+  'events/task-spec',
+  // 提交 8：work.ts 的追加要求 / 派单成功 / 开分身成功（§1.3 #28 / #30 / #29）
+  'events/append',
+  'events/assign-result',
+  'events/spawn-result',
+  // 提交 9：scheduler.ts 的定时任务执行提示（§1.3 #31）
+  'events/routine',
+  'events/routine-trigger-manual',
+  'events/routine-trigger-scheduled',
+  // 提交 10：distill.ts 的工作记忆提炼器 system 提示（§1.3 #32）
+  'memory/distill-system',
+];

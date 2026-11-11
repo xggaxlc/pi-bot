@@ -18,6 +18,7 @@ import type { createSubagentTask, SubagentInput } from './subagent.js';
 import type { ThreadService } from './threads.js';
 import { assignRequestId, changeRequestId, reportRequestId, subagentSteerRequestId, taskContinueRequestId } from './work-ids.js';
 import { parentWorkOrderIsTerminal } from './parent-terminal.js';
+import { renderPrompt } from '../prompts/render.js';
 import { TURN_LIMIT_REASON, failureCopy, turnLimitCopy, UNKNOWN_REASON } from './turn-limit.js';
 
 const log = createLogger('work');
@@ -413,7 +414,10 @@ export class WorkService {
 
     return {
       ok: true,
-      message: `任务 #${taskId} 已派给 ${target.id}（「${input.title}」）。它在对方的工单会话里执行，完成或失败时会自动回到这个会话。`,
+      message: renderPrompt('events/assign-result', {
+        task: { id: taskId, title: input.title },
+        target: { id: target.id },
+      }),
       task: this.deps.db.getTask(taskId),
     };
   }
@@ -450,7 +454,7 @@ export class WorkService {
     const conversation = await this.deps.harness().conversation(conversationIdOf(execConversation), ctx);
     if (!conversation) return { ok: false, message: '工单会话不存在' };
     await this.deps.threads.ensureAgentChange(execConversation);
-    const text = `[任务 #${task.id} 追加要求]：\n\n${input.text}`;
+    const text = renderPrompt('events/append', { task: { id: task.id }, text: input.text });
 
     let mode: 'steer' | 'followUp' = input.mode === 'followUp' ? 'followUp' : 'steer';
     let handoff: 'aborted' | 'already_placed' | 'settled' | 'not_found' = 'not_found';
@@ -1257,9 +1261,13 @@ export class WorkService {
       return { ok: false, message: `启动分身失败：${error instanceof Error ? error.message : String(error)}` };
     }
     const head = input.continueOf
-      ? `已在分身 #${input.continueOf} 的会话里开第 ${input.round} 轮 #${input.runId}（「${input.title}」）。`
-      : `已启动分身 #${input.runId}（「${input.title}」）。`;
-    return { ok: true, runId: input.runId, message: `${head}${SUBAGENT_IN_BACKGROUND}${SUBAGENT_STOP}` };
+      ? // 续用一轮的开头是动态拼的（轮次号、父 runId），不在 §1.3 的搬迁表里，留在 TS。
+        `已在分身 #${input.continueOf} 的会话里开第 ${input.round} 轮 #${input.runId}（「${input.title}」）。` +
+        SUBAGENT_IN_BACKGROUND +
+        SUBAGENT_STOP
+      : // 新开一轮的整句在 md 里（#29）：其中「它在后台跑…」与「现在收尾…」与插话共用同一份文案。
+        renderPrompt('events/spawn-result', { run: { id: input.runId, title: input.title } });
+    return { ok: true, runId: input.runId, message: head };
   }
 
   /**

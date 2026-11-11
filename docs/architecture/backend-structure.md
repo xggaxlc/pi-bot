@@ -41,6 +41,18 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 - `server.ts` 留着：`onError`、bootstrap、system（version / update-status / upgrade / models）、`GET /api/events`（SSE）、`app.route('/', createHealthRouter())`、两条 `app.use`、`serve()`、`shutdown`，以及**末尾的 `export { app, platform }`**（测试从 `../src/server.js` 拿它）；`parseJsonBody` 由 server.ts 再导出，外部 import 路径不变。
 - 拆分史：Step 1 线程与消息（`threads.ts`）→ Step 2 Bot / 分组 / 模板 / 技能 / 环境 / 工作目录 → Step 3 settings / providers / mcp / tasks / schedules / approvals / audit / memory / plugins。搬家证明方法见 D129（方法+路径清单 diff 必须为空）。
 
+## 提示词文件（T-d）
+
+进模型的**固定句**在 `prompts/`，不在 TS 字符串里；`src/prompts/render.ts` 的 `renderPrompt(name, vars)` 负责取值与替换。口径来自 [`../refactor/08-spec-prompt-move.md`](../refactor/08-spec-prompt-move.md)（38 条纯搬家、0 条改措辞）。
+
+- **目录**：`kernel/`（每次请求的 system 段：`identity` / `cwd` / `peers` / `rigid` / `skills-index` / `capabilities-header` / `recent-work` / `send-file` / `conversation` / `workspace-preamble` / `remote-*` / `mcp-*`）、`thread/`（`routine` / `subagent` / `task` / `dm`）、`tools/`（`bot-comm` 的 11 个工具描述）、`events/`（按事件写进对话的文字）、`memory/`（`guide` 与工作记忆提炼器的 system 提示）。`prompts/budget.json` 是长度预算，不是模板。
+- **名单**：`src/prompts/manifest.ts` 列全部名字。`assertPrompts()` 挂在 `server.ts` 的 `if (!PI_BOT_NO_SERVE)` **之前**（所以 `import './server.ts'` 的测试也会自检）：缺文件、或剥换行后为空，把缺的路径一次列全并抛错，进程非 0 —— 不要渲染成空段继续跑。加一个 md 就同时加名字、调用点，同一个提交。
+- **模板只有两件事**：`{{a.b}}` 单次替换 + 独占一行的 `{{#if a.b}}`（没有 else / 嵌套 / `{{#unless}}`）。缺变量抛错（`{{#if}}` 的条件也抛）、假值只有 `''` 与 `false`、`0` 渲染成 `0`、只剥文件末尾一个 `\n`、**代入的文本不再扫描**（`{{env.lines}}` / `{{mcp.lines}}` / `{{run.spec}}` / `{{text}}` 由调用方拼好传入）。
+- **模块边界**：`render.ts` 不 import `config.ts`（那个模块 import 时解析 `PATHS`，`PI_BOT_TEST=1` 且无数据目录会抛）。路径类变量（`{{paths.data}}` / `{{paths.cwd}}`）由调用方传值。
+- **条件分支留在 TS**：会话种类、有没有同伴 / 远程机器 / MCP 服务 / `send_file`，仍是 `if` 与 `lines.push` 决定的；搬进模板只会改换行。可选段的做法是**不调用** `renderPrompt`，不是放一个空文件。
+- **验收**：`npm run prompt:snapshot`（**不加** `--update`）必须 exit 0 —— 纯搬家 = system 与 tools 逐字不变。事件文字快照看不到，等式在 `test/prompt-move.test.ts`（期望值从搬迁前的表达式求值后抄进去，不许改）。
+- **发布的包**：`package.json` 的 `files` 白名单必须包含 `prompts`，且不能只剩 `prompts`（会挤掉 `src/` / `bin/`）。`npm pack --dry-run --json` 的顶层集合应与「没有 `files` 时的现状减 `scratch/`」一致；`web/node_modules` 用 `!web/node_modules` 排掉。
+
 ## 设置
 
 - 所有全局设置定义在 `src/domain/settings.ts` 的 `SETTINGS` 注册表（schema 驱动：`group/label/type/default/overridable/min/max`）。
@@ -55,7 +67,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 现在注入提示词的插件（`src/plugins/`）：
 
 - `identity`：`soul` 段读 Bot 的 `SOUL.md`；`workspace-rules` 段走 `src/domain/agents-md.ts`（T-k）：工作目录下依次找 `AGENTS.md`、`CLAUDE.md`，取第一个非空文件，按 `AGENTS.md` 顶部的「阅读约定」注入 —— 导语全文、带 `【必读】` 的章节全文、其余章节只留标题；存在 `AGENTS.local.md` 时整份追加。合计上限 8,000 字符，降级规则与缓存见下一节。
-- `memory`：`memory-guide` 段。其中还有一句要求把通用坑写进旧版「已知坑」那一节（节号已经没了）。坑表现在在 [`pitfalls.md`](pitfalls.md)，AGENTS 只留索引。改插件正文会动提示词快照，本轮文档 PR 不动它。
+- `memory`：`memory-guide` 段，正文在 `prompts/memory/guide.md`（T-d）：固定句不再埋在 `src/plugins/memory.ts`，标签仍由 `section()` 加（一层，不要手写第二层）。其中还有一句要求把通用坑写进旧版「已知坑」那一节（节号已经没了）。坑表现在在 [`pitfalls.md`](pitfalls.md)，AGENTS 只留索引。改正文会动提示词快照。
 - `skills`：技能索引。缓存见下一节，写入见「技能写入（K-d）」。
 
 路由不要调用插件的内部函数来绕过 Service。底座 API（pi-durable）不许猜：先读 `node_modules/@earendil-works/*/dist/**/*.d.ts`。曾经写过不存在的 `harness.submissionByRequest`，编译失败，live 崩溃，用户失联。

@@ -7,6 +7,7 @@ import { AppThread } from '../runtime/docs.js';
 import { conversationKey } from '../runtime/ids.js';
 import type { PluginServices } from '../runtime/services.js';
 import { stopAllMessage } from '../runtime/work.js';
+import { renderPrompt } from '../prompts/render.js';
 
 function terminalPhrase(status: TaskStatus): string {
   if (status === 'cancelled') return '已取消';
@@ -23,8 +24,7 @@ function terminalPhrase(status: TaskStatus): string {
 export function createBotCommPlugin(services: PluginServices) {
   const assignTask = defineTool({
     name: 'assign_task',
-    description:
-      'Create a task for another bot and start it in its own thread. Returns at once with the task id; the result comes back to this conversation as a follow-up.',
+    description: renderPrompt('tools/assign_task'),
     parameters: obj({
       to: str(),
       title: str(),
@@ -56,8 +56,7 @@ export function createBotCommPlugin(services: PluginServices) {
 
   const messageTask = defineTool({
     name: 'message_task',
-    description:
-      'Send a follow-up into a running work order\'s own session. mode=steer changes the plan at the next tool boundary, mode=followUp waits until the current turn ends, mode=interrupt withdraws a still-queued hand-off. The session is the executing bot\'s working context for this order.',
+    description: renderPrompt('tools/message_task'),
     parameters: obj({ taskId: str(), text: str(), mode: opt(str()) }),
     execute: async (rawArgs, api, _ctx) => {
       const args = rawArgs as { taskId?: string; text?: string; mode?: string };
@@ -77,8 +76,7 @@ export function createBotCommPlugin(services: PluginServices) {
     name: 'cancel_task',
     // 说清它到底做了什么：撤得掉的是「排队中的派发」，撤不掉的是已经开跑的那一轮（实测过：以前界面说
     // 已取消，执行方照样跑完并产出结果）。
-    description:
-      'Cancel a work order. A hand-off that is still queued is withdrawn. A session that already started is aborted, so it stops producing output. Nothing already written is undone.',
+    description: renderPrompt('tools/cancel_task'),
     parameters: obj({ taskId: str(), reason: opt(str()) }),
     execute: async (rawArgs, api, _ctx) => {
       const args = rawArgs as { taskId?: string; reason?: string };
@@ -136,12 +134,7 @@ export function createBotCommPlugin(services: PluginServices) {
 
   const spawnSubagent = defineTool({
     name: 'spawn_subagent',
-    description:
-      'Open a private subagent of your own and return at once. It runs in its own session and posts the result back into this conversation when the turn ends. Other bots cannot see it or talk to it.\n\n' +
-      'Use it when finishing here would block this conversation (reading and writing a lot of code, running builds or tests, or two reviews that can run in parallel). spec must be self-contained — the goal, what is already done, what is left, and the relevant files: the subagent cannot see this conversation.\n\n' +
-      'After calling it, say one line to the user ("已转到后台，完成后会回来") and stop: do not keep working, and do not call more tools.\n\n' +
-      'Refused inside a subagent session and inside a scheduled-task worker. There, finish in this turn, or assign_task the work to another bot.\n\n' +
-      'continueId, when set, must be a runId this conversation already opened. A finished run starts another round in the same session and returns a new runId. A run that has not finished is steered instead (no new runId); if it is busy the platform queues the text and the reply says so. Stop after either call, the same way as a fresh spawn. Refused for a run opened elsewhere, a deleted session, or a work-order id — use message_task for a work order.',
+    description: renderPrompt('tools/spawn_subagent'),
     parameters: obj({ spec: str(), title: opt(str()), done: opt(str()), continueId: opt(str()) }),
     execute: async (rawArgs, api, _ctx) => {
       const args = rawArgs as { spec?: string; title?: string; done?: string; continueId?: string };
@@ -162,8 +155,7 @@ export function createBotCommPlugin(services: PluginServices) {
 
   const cancelSubagent = defineTool({
     name: 'cancel_subagent',
-    description:
-      'Stop one of your own private subagents. runId is the id spawn_subagent returned (it starts with sa). This does not cancel a work order — use cancel_task for that.',
+    description: renderPrompt('tools/cancel_subagent'),
     parameters: obj({ runId: str(), reason: opt(str()) }),
     execute: async (rawArgs, api, _ctx) => {
       const args = rawArgs as { runId?: string; reason?: string };
@@ -179,7 +171,7 @@ export function createBotCommPlugin(services: PluginServices) {
 
   const listTasks = defineTool({
     name: 'list_tasks',
-    description: 'List tasks of this bot, or of every bot. Filter by status to see what is running, done or stuck.',
+    description: renderPrompt('tools/list_tasks'),
     parameters: obj({ status: opt(str()), scope: opt(str()) }),
     execute: async (rawArgs, api, ctx) => {
       const args = rawArgs as { status?: string; scope?: string };
@@ -204,7 +196,7 @@ export function createBotCommPlugin(services: PluginServices) {
 
   const getTask = defineTool({
     name: 'get_task',
-    description: 'Read one task: status, progress, result, error.',
+    description: renderPrompt('tools/get_task'),
     parameters: obj({ taskId: str() }),
     execute: async (rawArgs) => {
       const args = rawArgs as { taskId?: string };
@@ -227,7 +219,7 @@ export function createBotCommPlugin(services: PluginServices) {
 
   const sendMessage = defineTool({
     name: 'send_message',
-    description: 'Send a one-way note into another bot\'s main thread. Both windows keep a copy. The reply is not sent back automatically — use assign_task when you need a delivery.',
+    description: renderPrompt('tools/send_message'),
     parameters: obj({ to: str(), text: str(), mode: opt(str()) }),
     execute: async (rawArgs, api, _ctx) => {
       const args = rawArgs as { to?: string; text?: string; mode?: string };
@@ -244,13 +236,7 @@ export function createBotCommPlugin(services: PluginServices) {
 
   const sendFile = defineTool({
     name: 'send_file',
-    description:
-      'Deliver **one** file from your workspace into the conversation you are running in (the user dm, or a task / scheduled-run worker conversation) so the user can actually see it. ' +
-      'Images are shown inline with a lightbox; every other allowed type becomes a download card. The file is copied to the bot’s uploads directory and a display-only entry is written — the bytes do **not** go into the model context, and you do not get the file’s content back.\n\n' +
-      'path: relative to your working directory, or an absolute path inside it. Symlinks, directories, empty files, secrets (.env/.pem/.key/…), executables and scripts are refused, and the content has to match the extension. ' +
-      'Limits: images 15MB, text 8MB, pdf/zip 30MB; at most 8 files and 40MB per round.\n\n' +
-      'caption: optional short line shown above the file (max 500 chars).\n\n' +
-      'Only say “上图 / 附件 / 截图见上” after this tool returned success — a delivery that failed wrote nothing and the user would be looking at an empty chat.',
+    description: renderPrompt('tools/send_file'),
     parameters: obj({ path: str(), caption: opt(str()) }),
     execute: async (rawArgs, api, ctx) => {
       const args = rawArgs as { path?: string; caption?: string };
@@ -273,11 +259,7 @@ export function createBotCommPlugin(services: PluginServices) {
 
   const reportToUser = defineTool({
     name: 'report_to_user',
-    description:
-      '向用户报一条短进展，不结束当前回合。kind 省略时是 progress，只能是 progress、result、decision、blocked、plan_change。' +
-      '在主会话里写到这条聊天；在工单或分身会话里写到上一级会话的工作卡，不直接写到用户的聊天。' +
-      'decision 要带 2 到 4 个 options（label，最多一个 recommended）。定时运行里不要用 decision。' +
-      'level 已废弃，传了也会被忽略。',
+    description: renderPrompt('tools/report_to_user'),
     parameters: obj({
       text: str(),
       kind: opt(str()),
@@ -305,7 +287,7 @@ export function createBotCommPlugin(services: PluginServices) {
 
   const roster = defineTool({
     name: 'list_bots',
-    description: 'List the bots you can talk to, with their ids and roles.',
+    description: renderPrompt('tools/list_bots'),
     parameters: obj({}),
     execute: async (_args, api, _ctx) => {
       const { bot } = await services.whoIs(conversationKey(api.conversationId));

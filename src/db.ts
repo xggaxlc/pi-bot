@@ -6,6 +6,7 @@ import { describeSchedule } from './domain/cron.js';
 import type { Decision } from './domain/security.js';
 import type { TaskStatus, BoardTask, ScheduleKind, ScheduledDelivery, ScheduledRunStatus, ScheduledTask, ScheduledTaskRun, SubagentRun, WorkDecision, WorkDecisionAnswer } from './domain/types.js';
 import { openDb, type OpenDbOptions } from './util/db.js';
+import { renderPrompt } from './prompts/render.js';
 
 const log = createLogger('db');
 
@@ -919,8 +920,7 @@ export class BotDb {
       return `- #${row.id} | ${row.title} | ${row.status} | ${summary || '（无文本结论）'}`;
     });
     return [
-      '## 近期工单',
-      '下面是你最近经手的工单摘要。过程在各自的工单会话里，不在这个主窗口。用户追问时先据此回答；要看执行细节用 get_task(taskId) 或 session_read。',
+      renderPrompt('kernel/recent-work'),
       ...lines,
     ].join('\n');
   }

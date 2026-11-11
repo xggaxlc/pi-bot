@@ -47,6 +47,7 @@ import type { PluginsFile } from '../domain/plugins.js';
 import { saveSecurityPolicy } from '../domain/security.js';
 import type { SecurityPolicy } from '../domain/security.js';
 import { getEnvironment, type EnvironmentHostKeyRecord } from '../domain/environments.js';
+import { renderPrompt } from '../prompts/render.js';
 import type { BotConfig, BoardTask, GlobalChange, ScheduledTask, ScheduledTaskRun, SubagentRun, TaskStatus } from '../domain/types.js';
 import type {
   WorkDecision,
@@ -1169,7 +1170,7 @@ export class Platform {
     const saved = await storeAttachments(botId, files);
     const modelText = text.startsWith('[来自系统真实用户本人]')
       ? text
-      : `[来自系统真实用户本人]：\n${text}`;
+      : `${renderPrompt('events/user-prefix')}\n${text}`;
     const built = modelContent(modelText, saved);
     const attachments: ThreadAttachment[] = saved.map((file) => ({
       name: file.name,

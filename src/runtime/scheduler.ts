@@ -23,6 +23,7 @@ import { resolveSettings } from '../domain/settings.js';
 import type { DomainStore } from '../domain/store.js';
 import type { ScheduledDelivery, ScheduledRunStatus, ScheduledTask, ScheduledTaskRun } from '../domain/types.js';
 import { createLogger } from '../log.js';
+import { renderPrompt } from '../prompts/render.js';
 import { appendJournalLine, firstSentence } from '../memory/journal.js';
 import { lastAssistantText } from './assignment.js';
 import type { EventBus } from './events.js';
@@ -1286,7 +1287,9 @@ export class SchedulerService {
           }
 
           const triggerLabel =
-            task.input.trigger === 'manual' ? '手动立即触发' : `计划自动触发（${task.input.scheduleSummary}）`;
+            task.input.trigger === 'manual'
+              ? renderPrompt('events/routine-trigger-manual')
+              : renderPrompt('events/routine-trigger-scheduled', { routine: { schedule: task.input.scheduleSummary } });
           let formattedNow = new Date(this.now()).toISOString();
           try {
             formattedNow = new Date(this.now()).toLocaleString('zh-CN', {
@@ -1297,23 +1300,16 @@ export class SchedulerService {
             // keep ISO fallback
           }
 
-          const executionPrompt = [
-            `【定时任务触发】`,
-            `任务名称：${task.input.title}`,
-            `触发方式：${triggerLabel}`,
-            `当前时间：${formattedNow}（${task.input.timezone}）`,
-            ``,
-            `任务内容：`,
-            task.input.prompt,
-            ``,
-            `请独立完成上述任务。`,
-            ``,
-            `关于结果如何汇报（重要）：`,
-            `- 一切正常、没有需要人处理的事：**不要输出任何内容**，直接结束本轮。空回复就是“静默”，平台不会向你的主对话投递任何消息。`,
-            `- 一定要显式声明本次无需汇报：整条回复只写 \`[SILENT]\`（不要写字、不要写解释）。`,
-            `- 有结论、有异常、有需要用户知道的变化：写清楚完整摘要，它会自动通知到你的主对话。`,
-            `- 不要写“（无内容）”“（无异常，按约定静默）”这类占位文字——需要说话时就说清楚，不需要就空着。`,
-          ].join('\n');
+          // 整段执行提示在 md 里（§1.3 #31）：任务正文是 `{{routine.prompt}}`，渲染器不二次扫描。
+          const executionPrompt = renderPrompt('events/routine', {
+            routine: {
+              title: task.input.title,
+              trigger: triggerLabel,
+              now: formattedNow,
+              timezone: task.input.timezone,
+              prompt: task.input.prompt,
+            },
+          });
 
           const submission = await worker.submit(
             {

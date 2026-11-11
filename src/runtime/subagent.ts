@@ -9,6 +9,7 @@ import { ENTRY_PAGE, sessionAnswer } from './assignment.js';
 import { parentWorkOrderIsTerminal } from './parent-terminal.js';
 import { createLogger } from '../log.js';
 import { firstSentence } from '../memory/journal.js';
+import { renderPrompt } from '../prompts/render.js';
 
 const log = createLogger('subagent');
 
@@ -204,9 +205,9 @@ export function createSubagentTask(services: PluginServices) {
         const submission = await handle.submit(
           {
             type: 'input',
-            content:
-              `[私有分身 #${task.input.runId}] ${task.input.title}\n\n${task.input.spec}\n\n` +
-              '做完把结论写在最后一条回复里。不要再开分身，也不要把任务派给自己。',
+            content: renderPrompt('events/subagent-spec', {
+              run: { id: task.input.runId, title: task.input.title, spec: task.input.spec },
+            }),
             whenBusy: 'followUp',
             requestId: subagentSpecRequestId(task.input.runId),
             entry: {
@@ -344,17 +345,19 @@ export function createSubagentTask(services: PluginServices) {
           );
         }
         if (parent && row?.status !== 'cancelled' && !parentTerminal) {
+          const headVars = { run: { id: task.input.runId, title: task.input.title } };
           const header =
             status === 'completed'
-              ? `[分身 #${task.input.runId} 完成] ${task.input.title}`
+              ? renderPrompt('events/subagent-header-completed', headVars)
               : status === 'timeout'
-                ? `[分身 #${task.input.runId} 超时] ${task.input.title}`
-                : `[分身 #${task.input.runId} 未完成] ${task.input.title}`;
-          const body = answer.trim() || '（分身没有产出文本结果）';
+                ? renderPrompt('events/subagent-header-timeout', headVars)
+                : renderPrompt('events/subagent-header-failed', headVars);
+          const body = answer.trim() || renderPrompt('events/subagent-empty');
           await parent.submit(
             {
               type: 'input',
-              content: `${header}\n\n${body}\n\n请据此向用户汇总，或决定下一步。`,
+              // 拼接仍是 `${header}\n\n${body}\n\n${footer}`（§1.3 #26）。
+              content: `${header}\n\n${body}\n\n${renderPrompt('events/subagent-footer')}`,
               whenBusy: 'followUp',
               requestId: subagentReportRequestId(task.input.runId),
               entry: {

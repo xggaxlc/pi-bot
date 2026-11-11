@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createLogger } from '../log.js';
+import { renderPrompt } from '../prompts/render.js';
 
 /**
  * 工作目录规则（`workspace-rules` 段）的解析、渲染与缓存 —— T-k / P-g / C8-3，`docs/refactor/08-prompts.md` §3.7。
@@ -132,7 +133,8 @@ export interface WorkspacePrompt {
   degraded: 'none' | 'no-extras' | 'truncated';
 }
 
-const fileLabel = (name: string) => `（来自 ${name}）`;
+/** `（来自 AGENTS.md）` 前缀在 `prompts/kernel/workspace-preamble.md`（T-d §1.1 #3）：文件名是唯一变量。 */
+const fileLabel = (name: string) => renderPrompt('kernel/workspace-preamble', { file: { name } });
 
 /** `keepHeadings: false` = 只要导语 + 红线（降级第一级用的形态）。 */
 function renderSections(parsed: ParsedAgents, keepHeadings: boolean): string {

@@ -39,6 +39,7 @@ import { parseAllowedOrigins, writeGuard } from './routes/write-guard.js';
 import { loadCompactionSettings } from './domain/compaction.js';
 import { resolveSettings } from './domain/settings.js';
 import { resolveDefaultTimezone } from './domain/cron.js';
+import { assertPrompts } from './prompts/render.js';
 import { BOT_DB_SCHEMA_VERSION } from './db.js';
 import { installCrashHandlers } from './runtime/crash.js';
 import { DAILY_KEEP, DAILY_KEEP_DAYS, MaintenanceService } from './runtime/maintenance.js';
@@ -335,6 +336,11 @@ app.use('/*', async (c, next) => {
 // 注意：这里找不到对应的预压缩文件时**静默回退到未压缩的原文件**、不报错（@hono/node-server 2.1.6
 // dist/serve-static.mjs:100-113），按 Accept-Encoding 优先 br、其次 zstd、最后 gzip，命中时带 `Vary: Accept-Encoding`。
 app.use('/*', serveStatic({ root: './public', precompressed: true }));
+
+// 提示词自检（T-d，08-spec-prompt-move §2.7）：名单上的 `prompts/*.md` 必须都在、剥换行后非空，缺一个就抛。
+// 挂在 listen 之前（不是 try/catch 后继续），`import './server.ts'` 的测试也会跑到；进程宁可非 0 起不来，
+// 也不要带着一段空提示词安静地跑。
+assertPrompts();
 
 const port = DEFAULTS.port;
 // In-process tests import this module and drive `app.request()` directly; listening would try to bind the
