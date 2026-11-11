@@ -1,0 +1,547 @@
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import type { Context, JsonValue } from '@earendil-works/chord';
+import { InboxDoc, LiveDoc } from '@earendil-works/pi-durable';
+import type { Conversation, Harness, SubmissionId } from '@earendil-works/pi-durable';
+import type { BotDb } from '../db.js';
+import type { DomainStore } from '../domain/store.js';
+import type { BoardTask, BotConfig, WorkDecisionOption, WorkProgressKind } from '../domain/types.js';
+import { executionConversationId, WORK_PROGRESS_KINDS } from '../domain/types.js';
+import { createLogger } from '../log.js';
+import { AppThread } from './docs.js';
+import type { ThreadDoc } from './docs.js';
+import { conversationIdOf, conversationKey } from './ids.js';
+import type { StaleRunningReport } from './stale-work.js';
+import type { ThreadService, ThreadSummary } from './threads.js';
+import { assignRequestId } from './work-ids.js';
+import type { WorkService } from './work.js';
+
+const log = createLogger('collab');
+const ctx: Context = BACKGROUND_CONTEXT;
+
+/**
+ * `report_to_user` / 决定卡的契约（C1-d / D148）。放模块级是因为它同时是校验器和测试的入口：
+ * 纯函数、不碰数据库、不碰时钟。
+ */
+export type ReportToUserCode =
+  | 'written'
+  | 'merged'
+  | 'bad_args'
+  | 'no_bot'
+  | 'no_work'
+  | 'no_parent'
+  | 'routine_decision'
+  | 'bad_session';
+
+export interface ReportToUserInput {
+  fromBotId: string;
+  conversationId: string;
+  text: string;
+  kind?: WorkProgressKind;
+  options?: Array<{ id?: string; label: string; recommended?: boolean }>;
+}
+
+export interface ReportToUserResult {
+  ok: boolean;
+  code: ReportToUserCode;
+  message: string;
+  /** 写成功时是那个 `app.work-progress` entry 的 id（决定卡的幂等键就是它）。 */
+  progressId?: string;
+}
+
+/** 进展限频窗口（D148）：`progress` / `plan_change` 共用一个桶，刚好 60 秒允许写。 */
+export const PROGRESS_WINDOW_MS = 60_000;
+const PROGRESS_TEXT_MAX = 500;
+const DECISION_LABEL_MAX = 40;
+const DECISION_OPTION_MAX = 4;
+const DECISION_OPTION_MIN = 2;
+const DECISION_OPTION_ID = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+/** 平台自己加「其他…」，模型不能再写一个（否则会出现两个「其他」）。 */
+const DECISION_OTHER_LABELS = new Set(['其他', '其他…', '其他...']);
+const NO_BOT_MESSAGE = '无法确定当前 Bot。这次没有写出。';
+const NO_PARENT_MESSAGE = '上一级会话已经不在了，进展没有写出。';
+const NO_WORK_MESSAGE = '当前会话没有对应的工作，进展没有写出。';
+const BAD_SESSION_MESSAGE = '这个会话不能向用户报进展。这次没有写出。';
+const ROUTINE_DECISION_MESSAGE = '定时运行不能向用户要决定。把需要拍板的事写进最终回复。这次没有写出。';
+
+/** 字数按 Unicode 码点算（`Array.from`），不按 UTF-16：一个 emoji 不是两个字的配额。 */
+export function codePoints(text: string): number {
+  return Array.from(text).length;
+}
+
+function truncated(text: string, max: number): string {
+  const points = Array.from(text);
+  return points.length > max ? points.slice(0, max).join('') : text;
+}
+
+type CheckedReport =
+  | { ok: true; kind: WorkProgressKind; text: string; options?: WorkDecisionOption[]; note?: string }
+  | { ok: false; message: string };
+
+/**
+ * Validate one `report_to_user` call. Order matters: empty text → bad kind → options on a non-decision → the
+ * options themselves. Every failure is a 「句干」+「这次没有写出。」, so the model always knows nothing was written.
+ */
+function checkReport(input: ReportToUserInput): CheckedReport {
+  const text = (input.text ?? '').trim();
+  if (!text) return { ok: false, message: 'text 不能为空。这次没有写出。' };
+  if (codePoints(text) > PROGRESS_TEXT_MAX) return { ok: false, message: `text 最长 ${PROGRESS_TEXT_MAX} 字。这次没有写出。` };
+  const kind = (input.kind ?? 'progress') as WorkProgressKind;
+  if (!WORK_PROGRESS_KINDS.includes(kind)) {
+    return { ok: false, message: 'kind 只能是 progress、result、decision、blocked、plan_change。这次没有写出。' };
+  }
+  const raw = input.options ?? [];
+  if (kind !== 'decision') {
+    if (raw.length > 0) return { ok: false, message: '只有 kind 为 decision 时才能带 options。这次没有写出。' };
+    return { ok: true, kind, text };
+  }
+  if (raw.length < DECISION_OPTION_MIN || raw.length > DECISION_OPTION_MAX) {
+    return { ok: false, message: `决定卡需要 ${DECISION_OPTION_MIN} 到 ${DECISION_OPTION_MAX} 个选项。这次没有写出。` };
+  }
+  const options: WorkDecisionOption[] = [];
+  const seen = new Set<string>();
+  let recommendedSeen = false;
+  for (const [index, option] of raw.entries()) {
+    const label = typeof option?.label === 'string' ? option.label.trim() : '';
+    const id = typeof option?.id === 'string' ? option.id.trim() : '';
+    const bad =
+      !option ||
+      typeof option !== 'object' ||
+      !label ||
+      codePoints(label) > DECISION_LABEL_MAX ||
+      (option.recommended !== undefined && typeof option.recommended !== 'boolean') ||
+      (id !== '' && !DECISION_OPTION_ID.test(id)) ||
+      (id !== '' && seen.has(id));
+    if (bad) return { ok: false, message: `第 ${index + 1} 个选项不合法。这次没有写出。` };
+    if (DECISION_OTHER_LABELS.has(label)) {
+      return { ok: false, message: '不要自己加「其他…」，平台会加。这次没有写出。' };
+    }
+    const optionId = id || `o${index + 1}`;
+    if (seen.has(optionId)) return { ok: false, message: `第 ${index + 1} 个选项不合法。这次没有写出。` };
+    seen.add(optionId);
+    // 多个推荐只留第一个：不失败，其余当普通选项写下去。
+    const recommended = option.recommended === true && !recommendedSeen;
+    if (recommended) recommendedSeen = true;
+    options.push({ id: optionId, label: truncated(label, DECISION_LABEL_MAX), ...(recommended ? { recommended: true as const } : {}) });
+  }
+  return { ok: true, kind, text, options, note: recommendedSeen && raw.filter((option) => option.recommended === true).length > 1 ? '多个推荐只保留了第一项。' : undefined };
+}
+
+/**
+ * `collab-service.ts` 的依赖（C1-i 第三刀）。
+ *
+ * 只有 `Platform` 会建它：`harness` / `threads` 由 `start()` 装上，所以走取值函数（与 `WorkService` /
+ * `UploadsService` / `ConversationService` 同一种写法）。剩下的函数字段分两类：
+ *
+ * - `whoIs` / `listThreads`：**会话侧**的能力。规格 §5 禁止本服务 import `ConversationService`，所以以函数
+ *   字段注入，不回指类。建会话（`ensureDmThread`）走 `threads`——那是三个服务共用的索引 / 文档服务，不是会话
+ *   服务本身。
+ * - `releaseApprovals`：审批留在 `Platform`（规格 §5），删 Bot 收口时要把它的会话里等审批的提示拒掉。
+ */
+export interface CollabServiceDeps {
+  db: BotDb;
+  store: DomainStore;
+  /** 派单 / 插话 / 续跑 / 取消 / 分身 / 对账的实现在 `WorkService`；本服务是协作侧的门面。 */
+  work: WorkService;
+  harness: () => Harness;
+  get threads(): ThreadService;
+  whoIs: (conversationId: string) => Promise<{ bot: BotConfig; thread: ThreadDoc | undefined }>;
+  listThreads: (botId?: string) => Promise<ThreadSummary[]>;
+  releaseApprovals: (conversationId: string) => void;
+}
+
+/**
+ * 协作侧的一切：派单 / 插话 / 续跑 / 取消 / 分身、`send_bot_message`、`report_to_user`（含决定卡的校验器），
+ * 以及看板与 harness 的对账（C1-i 第三刀，纯搬移）。
+ *
+ * `previewStopAll` / `stopAllWork` **不在这里**：它们编排会话中止和协作取消，搬进任一侧都会成环（规格 §5），
+ * 所以留在 `Platform`；它们调的是 `this.work` / `this.conversations`，与本服务没有直接调用关系。
+ */
+export class CollabService {
+  constructor(private readonly deps: CollabServiceDeps) {}
+
+  /** 分身的入口之一（`spawn_subagent`）：实现在 `WorkService`，与 `cancelSubagent` 放一起。 */
+  spawnSubagent(input: Parameters<WorkService['spawnSubagent']>[0]): ReturnType<WorkService['spawnSubagent']> {
+    return this.deps.work.spawnSubagent(input);
+  }
+
+  // ------------------------------------------------------------------ tasks
+  markTaskDriver(conversationId: string, taskId: string): void {
+    this.deps.work.markTaskDriver(conversationId, taskId);
+  }
+
+  clearTaskDriver(conversationId: string, taskId: string): void {
+    this.deps.work.clearTaskDriver(conversationId, taskId);
+  }
+
+  dispatchDepth(fromConversationId: string): number {
+    return this.deps.work.dispatchDepth(fromConversationId);
+  }
+
+  async assignTask(input: {
+    fromConversationId: string;
+    toBotId: string;
+    title: string;
+    spec: string;
+    priority?: BoardTask['priority'];
+  }): Promise<{ ok: boolean; message: string; task?: BoardTask }> {
+    return this.deps.work.assignTask(input);
+  }
+
+  async messageTask(input: {
+    taskId: string;
+    text: string;
+    mode: 'steer' | 'followUp' | 'interrupt';
+    fromBotId: string;
+  }): Promise<{ ok: boolean; message: string }> {
+    return this.deps.work.messageTask(input);
+  }
+
+  /** Resume a work order stopped at its tool-round cap, in the same session (D146). */
+  async continueTask(input: { taskId: string; fromBotId?: string }): Promise<{
+    ok: boolean;
+    message: string;
+    already?: boolean;
+    round?: number;
+  }> {
+    return this.deps.work.continueTask(input);
+  }
+
+  /** A model run, or a steer/followUp still queued. Display-only writes do not keep a work order in `drain`. */
+  async conversationBusy(conversationId: string): Promise<boolean> {
+    const id = conversationIdOf(conversationId);
+    const [live, inbox] = await Promise.all([
+      this.deps.harness().snapshot(LiveDoc, id, ctx),
+      this.deps.harness().snapshot(InboxDoc, id, ctx),
+    ]);
+    if (live?.run) return true;
+    return (inbox?.items ?? []).some((item) => item.mode !== 'write');
+  }
+
+  /**
+   * Close the board rows whose hand-off an interrupt just withdrew.
+   *
+   * `conversation.abort()` withdraws queued inputs — including this app's task hand-offs (`assign:<id>`) — and
+   * settles them `unanswered` with reason `aborted`. The assignment task that would have collected the result is
+   * bound to that submission and is settled by the same abort, so the work is gone. Replaying the input is not
+   * an option: the base dedupes by `requestId` (a second submit returns the dead submission) and a fresh
+   * `requestId` would run the work with nobody collecting it. So the row is closed explicitly — the delegator
+   * re-dispatches on purpose — and never left saying `running` (D42).
+   *
+   * A hand-off is identified by its **request id** (`assign:<boardTaskId>`), never by the entry kind: the same
+   * `app.bot-message` kind is also how a task's reply, a `message_task` instruction and a `send_message` arrive,
+   * and those are messages that must be replayed, not work to close (D42).
+   *
+   * `queued`/`running` rows only: a `cancelled` row is `cancel_task`'s business, and a placed hand-off is
+   * executing (its reason is not `aborted`), so it is left alone.
+   */
+  async queuedHandoffs(conversationId: string): Promise<Array<{ row: BoardTask; submissionId: number }>> {
+    const cid = conversationIdOf(conversationId);
+    const queued: Array<{ row: BoardTask; submissionId: number }> = [];
+    // The hand-off lives in the conversation the task actually runs in (D53): a P1 task's is in its worker, so
+    // stopping the *dm* must not withdraw it — `cancel_task` owns that (product decision, D53). The predicate is
+    // in SQL (D136) because this runs on every stop, and `executionConversationId` is an indexed expression.
+    for (const row of this.deps.db.listTasks({
+      status: ['queued', 'running'],
+      executionConversationId: conversationId,
+      limit: 500,
+    })) {
+      const submission = await this.deps.harness().commit(
+        async (tx) => tx.submissionByRequest(cid, assignRequestId(row.id)),
+        ctx,
+      );
+      // Only a delivery that never entered the transcript can be dropped: `placed` means the target dm took the
+      // hand-off and started answering it, so aborting the run leaves work that really ran (and its normal
+      // "unfinished" report applies). Recorded **before** the abort, because afterwards both look `unanswered`.
+      if (!submission || submission.type !== 'input' || submission.status !== 'queued') continue;
+      queued.push({ row, submissionId: Number(submission.id) });
+    }
+    return queued;
+  }
+
+  async markInterruptedHandoffs(pending: Array<{ row: BoardTask; submissionId: number }>): Promise<BoardTask[]> {
+    const marked: BoardTask[] = [];
+    for (const { row, submissionId } of pending) {
+      const handle = await this.deps.harness().submission(submissionId as SubmissionId, ctx);
+      const submission = await handle?.status(ctx);
+      if (!submission || submission.type !== 'input') continue;
+      if (submission.status !== 'unanswered' || submission.reason !== 'aborted') continue;
+      // The row write (status, both interrupt lines, and the `task` event) is Work's: `markInterrupted` is the
+      // single exit for board writes now, this path included (D48 step 2 closing item).
+      const next = this.deps.work.markInterrupted(row.id);
+      if (!next) continue;
+      marked.push(next);
+    }
+    if (marked.length > 0) log.warn(`interrupt withdrew ${marked.length} hand-off(s): ${marked.map((row) => row.id).join(', ')}`);
+    return marked;
+  }
+
+  /** Re-freeze `app.memory` for a conversation: a write to the memory files must reach the next prompt. */
+  async refreshBeforeDispatch(conversationId: string): Promise<void> {
+    try {
+      await this.deps.threads.refreshMemory(conversationId);
+    } catch (error) {
+      // A stale snapshot costs freshness, not correctness: never block a dispatch on it.
+      log.warn(`refreshing memory for ${conversationId} before dispatch failed`, error);
+    }
+  }
+
+  async cancelTask(input: { taskId: string; reason: string; fromBotId: string }): Promise<{ ok: boolean; message: string }> {
+    return this.deps.work.cancelTask(input);
+  }
+
+  cancelSubagent(input: { runId: string; reason?: string; fromBotId?: string }): Promise<{ ok: boolean; message: string }> {
+    return this.deps.work.cancelSubagent(input);
+  }
+
+  /**
+   * Settle the unfinished tasks of a bot that is about to be deleted (D119). Called by `DELETE /api/bots/:id`
+   * **before** the bot is removed: the notice names it, and the rows must stop holding the concurrency quota the
+   * moment the executor no longer exists.
+   */
+  async settleTasksOfDeletedBot(input: { botId: string; botName: string }): Promise<{ settled: number }> {
+    const settled = await this.deps.work.settleTasksOfDeletedBot(input);
+    // Its conversations may have a tool waiting on an approval prompt. The executor is gone, so nobody will ever
+    // answer it: decline instead of leaving the prompt until some timeout.
+    for (const thread of await this.deps.listThreads(input.botId).catch(() => [])) {
+      this.deps.releaseApprovals(thread.conversationId);
+    }
+    return settled;
+  }
+
+  updateTaskProgress(taskId: string, progress: string): void {
+    this.deps.work.updateTaskProgress(taskId, progress);
+  }
+
+  async sendBotMessage(input: { fromBotId: string; toBotId: string; text: string; mode: 'steer' | 'followUp' }): Promise<{ ok: boolean; message: string }> {
+    const target = this.deps.store.getBot(input.toBotId);
+    if (!target) return { ok: false, message: `未知 Bot「${input.toBotId}」` };
+    if (!input.text.trim()) return { ok: false, message: '内容不能为空' };
+    if (input.fromBotId === target.id) return { ok: false, message: '不能给自己发消息。' };
+    const conversation = await this.deps.threads.ensureDmThread(target.id);
+    await this.refreshBeforeDispatch(String(conversation.id));
+    const guidance =
+      '这是一条单向传话，你的回复不会自动回到对方。要回话请用 send_message；要对方交付一份结果请用 assign_task。';
+    await conversation.submit(
+      {
+        type: 'input',
+        content: `[来自 ${input.fromBotId} 的消息]\n${input.text}\n\n${guidance}`,
+        whenBusy: input.mode,
+        entry: {
+          kind: 'app.bot-message',
+          data: {
+            from: input.fromBotId,
+            to: target.id,
+            text: input.text,
+            direction: 'request',
+            at: Date.now(),
+          },
+        },
+      },
+      ctx,
+    );
+    // The sender's own dm gets a display-only copy. A write never becomes an input, so the two windows
+    // cannot ping-pong (D131).
+    try {
+      const sender = await this.deps.threads.ensureDmThread(input.fromBotId);
+      await sender.submit(
+        {
+          type: 'write',
+          entry: {
+            kind: 'app.bot-message',
+            data: {
+              from: input.fromBotId,
+              to: target.id,
+              text: input.text,
+              direction: 'request',
+              at: Date.now(),
+            },
+          },
+        },
+        ctx,
+      );
+    } catch (error) {
+      log.warn(`writing the sender copy of a message from ${input.fromBotId} to ${target.id} failed`, error);
+    }
+    return { ok: true, message: `已发送给 ${target.id}。对方的回复不会自动回来；要一份交付请改用 assign_task。` };
+  }
+
+  /**
+   * `report_to_user` (C1-d / D148): one display-only `app.work-progress` entry, written where the user can see it.
+   *
+   * Where it lands is the whole point of the change. A call from a worker session (a work order, a private
+   * subagent, a scheduled run) used to write a copy into the bot's dm and another into the worker session — and
+   * the dm copy carried no work id, so no work card could ever show it (W-h0 measured this). Now: the delegator's
+   * conversation for a work order, the parent conversation for a subagent, its own session for a cron run, and the
+   * dm only when the bot is actually talking there.
+   *
+   * Rate limit (§5): only `progress` and `plan_change`, 60 seconds per `<target conversation>:<work key>` bucket.
+   * `result`, `blocked` and `decision` always write: they are milestones, and dropping one loses information.
+   */
+  async reportToUser(input: ReportToUserInput, options: { now?: number } = {}): Promise<ReportToUserResult> {
+    const now = options.now ?? Date.now();
+    const checked = checkReport(input);
+    if ('message' in checked) return { ok: false, code: 'bad_args', message: checked.message };
+
+    const bot = this.deps.store.getBot(input.fromBotId);
+    if (!bot) return { ok: false, code: 'no_bot', message: NO_BOT_MESSAGE };
+    const source = String(input.conversationId);
+    const sourceThread = await this.deps.harness().snapshot(AppThread, conversationIdOf(source), ctx);
+    let owner = sourceThread?.botId ?? '';
+    if (!owner) {
+      try {
+        owner = (await this.deps.whoIs(source)).bot.id;
+      } catch {
+        owner = '';
+      }
+    }
+    if (owner !== bot.id) return { ok: false, code: 'no_bot', message: NO_BOT_MESSAGE };
+
+    // Where this call lands. Order: main session → subagent → work order → scheduled run → bad session.
+    const dmId = conversationKey((await this.deps.threads.ensureDmThread(bot.id)).id);
+    let target = '';
+    let workId: string | undefined;
+    let where: 'dm' | 'parent' | 'routine' = 'dm';
+    if (source === dmId) {
+      target = dmId;
+      where = 'dm';
+      if (checked.kind === 'decision') workId = `dm:${dmId}`;
+    } else {
+      const run = this.deps.db.subagentByConversation(source);
+      const task = run ? undefined : this.deps.db.taskByConversation(source);
+      const scheduled = run || task ? undefined : this.deps.db.scheduledRunByWorkerConversation(source);
+      if (run && run.subagentConversationId === source) {
+        if (!run.parentConversationId) return { ok: false, code: 'no_parent', message: NO_PARENT_MESSAGE };
+        target = run.parentConversationId;
+        workId = run.id;
+        where = 'parent';
+      } else if (task && executionConversationId(task) === source) {
+        if (!task.fromConversationId) return { ok: false, code: 'no_parent', message: NO_PARENT_MESSAGE };
+        target = task.fromConversationId;
+        workId = task.id;
+        where = 'parent';
+      } else if (scheduled && scheduled.workerConversationId === source) {
+        target = source;
+        workId = scheduled.id;
+        where = 'routine';
+      } else {
+        // A thread that says it is a work session but has no row left is `no_work`; everything else is `bad_session`.
+        return sourceThread?.kind === 'task'
+          ? { ok: false, code: 'no_work', message: NO_WORK_MESSAGE }
+          : { ok: false, code: 'bad_session', message: BAD_SESSION_MESSAGE };
+      }
+    }
+    if (where === 'routine' && checked.kind === 'decision') {
+      return { ok: false, code: 'routine_decision', message: ROUTINE_DECISION_MESSAGE };
+    }
+
+    const workKey = workId ?? `dm:${dmId}`;
+    const bucket = `${target}:${workKey}`;
+    const limited = checked.kind === 'progress' || checked.kind === 'plan_change';
+    if (limited) {
+      const lastAt = this.deps.db.lastProgressAt(bucket);
+      if (lastAt !== undefined && now - lastAt < PROGRESS_WINDOW_MS) {
+        const seconds = Math.max(1, Math.ceil((PROGRESS_WINDOW_MS - (now - lastAt)) / 1000));
+        return {
+          ok: true,
+          code: 'merged',
+          message: `这 60 秒内已有一条进展，这条没有另外写出。约 ${seconds} 秒后可以再写。结果、阻塞和需要决定不受这个限制。`,
+        };
+      }
+    }
+
+    const conversation = await this.deps.harness().conversation(conversationIdOf(target), ctx);
+    if (!conversation) return { ok: false, code: 'no_parent', message: NO_PARENT_MESSAGE };
+    const data = {
+      ...(workId ? { workId } : {}),
+      kind: checked.kind,
+      text: checked.text,
+      at: now,
+      sourceConversationId: source,
+      ...(checked.options ? { options: checked.options } : {}),
+      ...(checked.kind === 'decision' ? { allowCustom: true } : {}),
+    };
+    const submission = await conversation.submit(
+      { type: 'write', entry: { kind: 'app.work-progress', data: data as unknown as JsonValue } },
+      ctx,
+    );
+    const settled = await submission.wait(ctx);
+    const withEntry = settled as { entry?: unknown };
+    const progressId =
+      withEntry.entry === undefined || withEntry.entry === null ? String(submission.id) : String(withEntry.entry);
+
+    if (checked.kind === 'decision' && workId) {
+      try {
+        this.deps.db.insertWorkDecision({
+          progressId,
+          workId,
+          parentConversationId: target,
+          askerConversationId: source,
+          createdAt: now,
+        });
+        this.deps.db.supersedeWorkDecisions(workId, progressId);
+      } catch (error) {
+        // The entry stays (it cannot be rolled back); the card is simply not answerable. Say so instead of
+        // returning a success the user would misread.
+        log.warn(`work decision ${progressId} was written but not recorded`, error);
+        return { ok: false, code: 'written', message: '决定卡没有挂上。这次没有写出。', progressId };
+      }
+    }
+    if (limited) {
+      try {
+        this.deps.db.markProgressAt(bucket, now);
+      } catch (error) {
+        // One more progress in the window is the cost of a failed write here; never fail the report for it.
+        log.warn(`progress rate bucket ${bucket} was not updated`, error);
+      }
+    }
+
+    const count = checked.options?.length ?? 0;
+    const suffix = checked.note ?? '';
+    const message =
+      checked.kind === 'decision'
+        ? where === 'dm'
+          ? `已在这条聊天挂出决定卡（${count} 个选项）。${suffix}`
+          : `已在上一级会话挂出决定卡（${count} 个选项）。用户回答会送到这个会话，不要在正文里再问一遍。${suffix}`
+        : where === 'dm'
+          ? '已写到这条聊天。'
+          : where === 'parent'
+            ? '已写到上一级会话的工作卡，没有直接出现在用户的聊天里。'
+            : '已留在这次定时运行里，不会出现在聊天。要给人看的结论写在最终回复里。';
+    return { ok: true, code: 'written', message, progressId };
+  }
+
+  /**
+   * Startup reconciliation between the board and the harness.
+   *
+   * A phase that throws (target bot deleted, its `home` unreadable) leaves the board row `running` forever, and
+   * `runtime.concurrency` counts those rows — so stale rows silently lock a bot out of new work. Here every
+   * non-terminal row is checked against the harness' live tasks; rows with no live task are marked failed.
+   *
+   * Deliberately conservative:
+   * - rows without `runtimeTaskId` are **skipped**: `assignTask` writes the board first and the runtime id right
+   *   after the create commit, so an empty id cannot be judged from here (a crash inside that window looks the
+   *   same as a row about to be dispatched);
+   * - terminal rows are never touched, so this is idempotent and safe to run on every start;
+   * - any failure (inspect or write) only logs: a reconciliation bug must not keep the platform from starting.
+   */
+  async reconcileBoardTasks(): Promise<{ failed: number; skipped: number }> {
+    return this.deps.work.reconcileBoardTasks();
+  }
+
+  /** Startup pass for `subagent_runs` left `running` after the harness task is gone (D131). */
+  async reconcileSubagentRuns(): Promise<{ failed: number; skipped: number }> {
+    return this.deps.work.reconcileSubagentRuns();
+  }
+
+  /**
+   * 「看板说在跑、但已经没人能推进」的行（G-31）。`/health` 读快照、`GET /api/system/stale-work` 取实时结果，
+   * 两处共用这一份判定（实现在 `WorkService.staleRunningWork()`，阈值见 `src/runtime/stale-work.ts`）。
+   */
+  async staleRunningWork(options: { now?: number; minAgeMs?: number; limit?: number } = {}): Promise<StaleRunningReport> {
+    return this.deps.work.staleRunningWork(options);
+  }
+
+  async tasks(): Promise<BoardTask[]> {
+    return this.deps.work.tasks();
+  }
+}
