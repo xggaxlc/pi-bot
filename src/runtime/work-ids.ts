@@ -131,6 +131,23 @@ export const workerMessageRequestId = (taskId: string, token: string): string =>
 export const workerDoneRequestId = (workerConversationId: string, round: string): string =>
   `${WORKER_DONE_PREFIX}${workerConversationId}:${round}`;
 
+/**
+ * Prefix of a scheduled run's report card — a display-only `write` into the owning bot's dm (S-a / D151).
+ *
+ * Not in the merge bucket (§2.3): a routine run delivers straight to its owner, one card per run. The id is
+ * deterministic so a replay (restart, sweep retry) hands back the first submission instead of a second card (D42).
+ */
+export const SCHED_REPORT_PREFIX = 'sched-report:';
+/** `sched-report:<runId>` — one run's card in the owning bot's dm. */
+export const scheduledReportRequestId = (runId: string): string => `${SCHED_REPORT_PREFIX}${runId}`;
+/**
+ * Prefix of the wake-up `input` that tells the owning bot a scheduled run finished (S-a). One per run, same id on
+ * every retry: a second wake-up would start a second model turn over the same card.
+ */
+export const SCHED_NOTIFY_PREFIX = 'sched-notify:';
+/** `sched-notify:<runId>` — one run's wake-up in the owning bot's dm. */
+export const scheduledWakeRequestId = (runId: string): string => `${SCHED_NOTIFY_PREFIX}${runId}`;
+
 /** Prefix of the spec submitted into a private subagent session (D131). */
 export const SUBAGENT_SPEC_PREFIX = 'subagent:';
 /** Prefix of the follow-up that carries a subagent's result back to its parent. */
