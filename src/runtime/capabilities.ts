@@ -1,4 +1,5 @@
 import type { Extension, ToolRegistration } from '@earendil-works/pi-durable';
+import { renderPrompt } from '../prompts/render.js';
 
 export interface ToolCapabilityItem {
   /** Single tool name or multiple tool names grouped together (e.g. ['read', 'write', 'edit']) */
@@ -186,5 +187,5 @@ export function renderCapabilityPrompt(extensions: readonly Extension[]): string
 
   if (categoryLines.length === 0) return '';
 
-  return ['## 当前可用能力与工具', ...categoryLines].join('\n');
+  return [renderPrompt('kernel/capabilities-header'), ...categoryLines].join('\n');
 }

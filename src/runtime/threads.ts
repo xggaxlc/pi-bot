@@ -15,6 +15,7 @@ import { conversationIdOf, conversationKey } from './ids.js';
 import { renderCapabilityPrompt, rigidBehaviorGuidelines } from './capabilities.js';
 import { loadEnvironments, type RemoteEnvironmentConfig } from '../domain/environments.js';
 import { listMcpServersStatus, sanitizeMcpToolName, type McpServerStatus } from '../plugins/mcp.js';
+import { renderPrompt } from '../prompts/render.js';
 
 const log = createLogger('threads');
 
@@ -208,7 +209,7 @@ export class ThreadService {
     const lines = [
       `你是 ${bot.name}（id: ${bot.id}）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。`,
     ];
-    if (peers) lines.push(`其他 Bot：\n${peers}`);
+    if (peers) lines.push([renderPrompt('kernel/peers'), peers].join('\n'));
     lines.push(`当前工作目录：${workspace}`);
     if (thread.kind === 'task') {
       if (thread.taskId?.startsWith('sched:')) {
@@ -225,10 +226,8 @@ export class ThreadService {
         lines.push('耗时或可并行的子工作用 spawn_subagent 交给私有分身；分身跑完会回到这个会话。不要把任务派给自己。');
       }
     } else if (thread.kind === 'dm') {
-      lines.push('这是你与用户的直接对话线程。');
-      lines.push('所有 Bot 都是平级协作关系。');
-      lines.push('三件事不要混：send_message 是单向传话，对方的回复不会自动回来；assign_task 派正式工单，对方在工单会话里做完会自动把结果送回这里；spawn_subagent 是你自己的私有分身，用来并行或脱身，跑完自动回到这个会话，别的 Bot 看不见也指挥不了。');
-      lines.push('短问答当场答复。多步、写代码、跑测试这类会卡住主窗口的活，用 spawn_subagent 转到后台，对用户说一句「已转到后台，完成后会回来」，然后停止。');
+      // 固定句在 prompts/thread/dm.md（T-d）：改措辞只动 md，这里的结构是「哪些段会出现」。
+      lines.push(renderPrompt('thread/dm'));
       const digest = this.recentWorkDigest(bot.id);
       if (digest) lines.push(digest);
     }
@@ -239,11 +238,7 @@ export class ThreadService {
     }
     // Only shown when the tool is actually registered: a bot without `bot-comm` must not be told to use it.
     if (exts.some((ext) => (ext.tools ?? []).some((tool) => tool?.name === 'send_file'))) {
-      lines.push(
-        '## 投递文件',
-        '- 要让用户看到图或文件（截图、生成的报告、日志、压缩包），用 send_file 投递；一次一个，只写进当前会话（用户 DM 或任务 / 定时任务的 worker 会话）。',
-        '- 投递成功后才能在回复里说「上图 / 附件 / 截图见上」；工具报错就是没发出去（会话里什么都没有），先解决原因或如实告诉用户，不要说已经发了。',
-      );
+      lines.push(renderPrompt('kernel/send-file'));
     }
 
     const envs = loadEnvironments();
@@ -258,11 +253,7 @@ export class ThreadService {
     }
 
     // 沟通风格：默认建议，写在这里而不是每个前台文案里，Bot 才能自己说出「收到了什么任务、在做什么」。
-    lines.push(
-      '## 对话对象',
-      '- 消息带 `[来自系统真实用户本人]` = 用户本人在跟你说话，直接向他交差；带 `[来自同伴智能体 XX 的委派任务]` = 同伴派的活，输出可供其转述的技术回执。',
-      '说话方式、汇报格式、工作流程都由 SOUL 决定，这里不预设。',
-    );
+    lines.push(renderPrompt('kernel/conversation'));
     return lines.join('\n');
   }
 

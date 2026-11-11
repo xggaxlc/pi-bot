@@ -7,4 +7,14 @@
  * 加一个 `prompts/*.md` 就同时加一行名字，和调用点、文件在同一个提交里 —— 只删文件不删名字会让自检报「缺文件」，
  * 只删名字不删文件则留下一份没人读的文本。
  */
-export const PROMPT_NAMES: readonly string[] = [];
+export const PROMPT_NAMES: readonly string[] = [
+  // 提交 2：无变量、且在快照里的段（§1.1 的 #4 / #6 / #9 / #14 / #15 / #16 / #19 / #22）
+  'kernel/capabilities-header',
+  'kernel/conversation',
+  'kernel/peers',
+  'kernel/recent-work',
+  'kernel/send-file',
+  'kernel/skills-index',
+  'memory/guide',
+  'thread/dm',
+];

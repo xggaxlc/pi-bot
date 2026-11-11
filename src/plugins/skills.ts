@@ -4,6 +4,7 @@ import { AppThread } from '../runtime/docs.js';
 import { SKILL_FILE_MAX_BYTES, SKILL_FILE_MAX_SEGMENTS } from '../domain/skills.js';
 import type { Skill, SkillFileListing } from '../domain/skills.js';
 import type { PluginServices } from '../runtime/services.js';
+import { renderPrompt } from '../prompts/render.js';
 
 /** Prompt budget: the index lists ~80 skills on a normal machine, so a description gets one clipped line. */
 const INDEX_DESCRIPTION_LIMIT = 120;
@@ -198,7 +199,7 @@ export function createSkillsPlugin(services: PluginServices) {
     // and `skill_read` still reach them.
     const skills = services.listSkills(thread.botId).filter((skill) => !skill.hidden);
     if (skills.length === 0) return undefined;
-    return `可用技能（用 skill_read <name> 读取全文）：\n${SKILL_SAVE_HINT}\n${skills
+    return `${renderPrompt('kernel/skills-index')}\n${SKILL_SAVE_HINT}\n${skills
       .map((skill) => renderSkill(skill, INDEX_DESCRIPTION_LIMIT))
       .join('\n')}`;
   });

@@ -6,32 +6,18 @@ import { bodyLength, renderUsage, stripEntryMeta } from '../memory/store.js';
 import type { MemoryOp, MemoryScope } from '../memory/store.js';
 import type { MemoryConfig } from '../memory/config.js';
 import { conversationKey } from '../runtime/ids.js';
+import { renderPrompt } from '../prompts/render.js';
 
 /**
  * Rules for when to write and when not to; fixed text, part of every prompt.
  *
- * The text carries **no tag of its own**: `section('memory-guide', …)` below already wraps it as
+ * The text lives in `prompts/memory/guide.md` (T-d, `docs/refactor/08-spec-prompt-move.md` §1.1 #4) and is loaded
+ * through `renderPrompt`:固定句不再埋在 TS 里，改措辞只动 md。
+ *
+ * The file carries **no tag of its own**: `section('memory-guide', …)` below already wraps it as
  * `<memory-guide>…</memory-guide>`, and the hand-written pair that used to sit in this string made the model read
  * two nested layers (08 §2 P3 / T-b). One layer, owned by the harness — the tag is its segment protocol, not ours.
  */
-const GUIDE = `记忆有两个作用域，按内容归属选择：
-
-- user —— 关于用户本人的稳定事实：偏好、环境、沟通方式。所有 Bot 共享。
-- bot —— 你自己的记忆：经验、踩过的坑、工作习惯、你做过的决定。只有你能看到。
-
-该记：用户纠正过你的事、稳定的偏好、环境事实（路径/命令/版本）、你自己的决定及其原因、反复出现的问题的解法。
-不该记：一次性任务进度（用 todo）、能从代码或文档直接查到的内容、**任何密钥/令牌/密码**、未经确认的猜测。
-
-一条一个事实，短而具体。接近上限时先合并或删除旧条目，专题细节放进主题文件（memory_files，其 <!-- topics --> 索引不占 L1 容量）。
-写完就用工具返回里的用量数字判断是否该整理。
-
-沉淀纪律：
-- 任务收尾最多写 1 条；没有"下一单还能直接用"的坑就写 0 条。
-- 同主题优先用 replace 合并更新，不要盲目 add 平行条目；同一模块积累多条细节时，整理进 memory_files（topics/*.md）并 remove 细碎旧条。
-- 禁止写入：本次改动的文件清单、任务编号、交付报告内容、一次性进度。
-- 超过 80% 容量时禁止直接 add：只能 replace 合并已有条目，或归档进 memory_files 后再 remove 旧条目。
-- 若这条坑对所有 Bot 都成立，在报告里写一句「应进入 AGENTS §7」，由 PM 改文档；不要自己新增作用域。`;
-
 const SCOPES = new Set<MemoryScope>(['user', 'bot']);
 
 function scopeError(scope: string): string {
@@ -278,7 +264,7 @@ export function createMemoryPlugin(services: PluginServices) {
   return defineExtension({
     name: 'memory',
     tools: [memoryTool, memoryFiles, memorySearch, sessionRead],
-    sections: [section('memory-guide', () => GUIDE), userProfile, botMemorySection],
+    sections: [section('memory-guide', () => renderPrompt('memory/guide')), userProfile, botMemorySection],
     hooks: [snapshotAfterCompaction],
   });
 }
