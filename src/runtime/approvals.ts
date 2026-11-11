@@ -2,11 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { botUploadsDir } from '../config.js';
 import type { ApprovalRequest, BotDb } from '../db.js';
+import { getEnvironment } from '../domain/environments.js';
 import { CAPABILITIES, effectiveRules, isDangerousCommand, isInside, loadSecurityPolicy, PROBLEMATIC } from '../domain/security.js';
 import type { Capability } from '../domain/security.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
 import type { EventBus } from './events.js';
+import { isLocalEnvId, resolveConversationEnvId } from './conversation-env.js';
 
 /** What the security policy says about one tool call. */
 export type Decision = { decision: 'allow' | 'ask' | 'deny'; capability: string; reason: string };
@@ -33,8 +35,27 @@ export interface ApprovalsDeps {
   db: BotDb;
   events: EventBus;
   store: DomainStore;
-  /** Bot behind a conversation; the platform owns that lookup (thread docs + index). */
-  whoIs(conversationId: string): Promise<{ bot: BotConfig }>;
+  /**
+   * Bot behind a conversation, and the conversation's own `app.thread` document; the platform owns that lookup
+   * (thread docs + index). The document is what says which machine the call runs on (R-d), so the approval prompt
+   * can name it and judge paths against *that* root instead of this server's.
+   */
+  whoIs(conversationId: string): Promise<{ bot: BotConfig; thread?: { env?: string } | undefined }>;
+}
+
+/** A conversation's non-local machine, resolved for the approval prompt. `cwd` is unknown when the id names nothing. */
+export interface RemoteApprovalScope {
+  readonly id: string;
+  readonly cwd?: string;
+}
+
+/** The scope of one call when the conversation runs on another machine; `undefined` on this server. */
+export function remoteApprovalScope(threadEnv: string | undefined, botDefaultEnv: string | undefined): RemoteApprovalScope | undefined {
+  const envId = resolveConversationEnvId(threadEnv, botDefaultEnv);
+  if (isLocalEnvId(envId)) return undefined;
+  // An id that names nothing keeps the tag but has no root: containment then reads as "outside", which asks the user
+  // instead of approving against the wrong directory. The call itself fails in `buildConversationEnv` either way.
+  return { id: envId, cwd: getEnvironment(envId)?.cwd };
 }
 
 /**
@@ -149,8 +170,10 @@ export function createApprovals(deps: ApprovalsDeps) {
     tool: string;
     args: Record<string, unknown>;
   }): Promise<Decision> {
-    const { bot } = await this.whoIs(input.conversationId);
+    const { bot, thread } = await this.whoIs(input.conversationId);
     const policy = loadSecurityPolicy();
+    // R-d：会话跑在哪台机器上，决定审批里的路径基准与 `[ssh:<id>]` 标记；本地会话这里是 `undefined`。
+    const remote = remoteApprovalScope(thread?.env, bot.defaultEnv);
 
     // 当全局策略 preset 为 'open' 时，具有绝对最高直通效力！
     // 任何 Bot 的局部 security 覆盖、历史 approvalMode 字段或其他局部配置，绝对不得覆盖全局 open 模式。
@@ -163,6 +186,7 @@ export function createApprovals(deps: ApprovalsDeps) {
         root,
         botUploadsDir(bot.id),
         PROBLEMATIC,
+        remote,
       );
       return {
         decision: 'allow',
@@ -174,7 +198,14 @@ export function createApprovals(deps: ApprovalsDeps) {
     const { rules, dangerousPatterns } = effectiveRules(policy, bot.security);
     const root = this.store.resolveCwd(bot);
 
-    const { capability, reason } = this.capabilityOf(input.tool, input.args, root, botUploadsDir(bot.id), dangerousPatterns);
+    const { capability, reason } = this.capabilityOf(
+      input.tool,
+      input.args,
+      root,
+      botUploadsDir(bot.id),
+      dangerousPatterns,
+      remote,
+    );
     if (!capability) return { decision: 'allow', capability: 'none', reason: '' };
 
     // Bot-level "不审批": skip the ask, keep an explicit deny.
@@ -201,25 +232,32 @@ export function createApprovals(deps: ApprovalsDeps) {
     root: string,
     uploads: string,
     dangerousPatterns: string[],
+    remote?: RemoteApprovalScope,
   ): { capability: Capability | undefined; reason: string } {
     const pathArg = typeof args.path === 'string' ? args.path : undefined;
+    // 远程会话：路径按**那台机器**的 cwd 判（`isInside` 还是同一把尺子），提示里带上机器；本地会话两处都不变。
+    const scopeRoot = remote === undefined ? root : remote.cwd ?? '';
+    const scopeTag = remote === undefined ? '' : `[ssh:${remote.id}] `;
 
     if (FS_READ_TOOLS.has(tool) || FS_WRITE_TOOLS.has(tool)) {
-      const target = pathArg ? path.resolve(root, pathArg) : root;
-      const inWorkspace = isInside(root, target, realpathOf);
+      const target = pathArg ? path.resolve(scopeRoot, pathArg) : scopeRoot;
+      // 机器上 cwd 不知道（id 拼错 / 机器已删）时，`isInside('' , …)` 不成立，于是按「工作区外」去问人，
+      // 而不是拿本机目录当成基准放行。
+      const inWorkspace = scopeRoot !== '' && isInside(scopeRoot, target, realpathOf);
       // Pasted files live outside the workspace. Reading them is the point of attaching them.
-      const inUploads = FS_READ_TOOLS.has(tool) && isInside(uploads, target, realpathOf);
+      const inUploads = FS_READ_TOOLS.has(tool) && remote === undefined && isInside(uploads, target, realpathOf);
       const inside = inWorkspace || inUploads;
       const prefix = FS_WRITE_TOOLS.has(tool) ? 'fs.write' : 'fs.read';
       return {
         capability: `${prefix}.${inside ? 'inside' : 'outside'}` as Capability,
-        reason: `${tool} ${target}${inside ? '（工作区内）' : '（工作区外）'}`,
+        reason: `${scopeTag}${tool} ${target}${inside ? '（工作区内）' : '（工作区外）'}`,
       };
     }
 
     if (SHELL_TOOLS.has(tool) || tool === 'remote_bash') {
       const command = typeof args.command === 'string' ? args.command : '';
-      const tag = tool === 'remote_bash' ? `[ssh:${String(args.machine ?? 'unknown')}] ` : '';
+      // `remote_bash` names its machine in the call; a session-bound `bash` gets it from the conversation.
+      const tag = tool === 'remote_bash' ? `[ssh:${String(args.machine ?? 'unknown')}] ` : scopeTag;
       if (isDangerousCommand(command, dangerousPatterns)) {
         return { capability: 'shell.dangerous', reason: `${tag}危险命令：${command.slice(0, 160)}` };
       }

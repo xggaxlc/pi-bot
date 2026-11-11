@@ -3,8 +3,7 @@ import path from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context, JsonValue } from '@earendil-works/chord';
 import { Harness, createRegistry, InboxDoc, LiveDoc } from '@earendil-works/pi-durable';
-import type { Conversation, ConversationId, ConversationView, Cursor, EntryId, EntryRecord, Extension, SubmissionId, TaskId, Tx } from '@earendil-works/pi-durable';
-import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
+import type { Conversation, ConversationId, ConversationView, Cursor, EntryId, EntryRecord, EnvTarget, Extension, SubmissionId, TaskId, Tx } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { PATHS, ensureDir } from '../config.js';
 import { ATTACHMENT_GUIDE_TEXT, ATTACHMENT_NOTE_MARK, displayMessage, modelContent, resolveUpload, storeAttachments } from '../attachments.js';
@@ -78,6 +77,7 @@ import type { ApprovalInput, Decision, EvaluationInput } from './approvals.js';
 import { createMigrations } from './migrations.js';
 import { AppThread, AppThreadIndex } from './docs.js';
 import type { ThreadDoc } from './docs.js';
+import { buildConversationEnv, resolveConversationEnvId } from './conversation-env.js';
 import { EventBus } from './events.js';
 import { SchedulerService, shouldDeliverRunResult, type CreateScheduledTaskInput, type ScheduledRunDelivery, type UpdateScheduledTaskPatch } from './scheduler.js';
 import { EnvironmentsPool } from './environments-pool.js';
@@ -801,6 +801,23 @@ export class Platform {
   }
 
   // ------------------------------------------------------------------ boot
+
+  /**
+   * The conversation's `app.thread` document, or `undefined` when the read itself fails.
+   *
+   * The `catch` is only about a storage read: it loses the thread's identity and its machine override, and the caller
+   * then falls to the bot's `defaultEnv` and then `local` — the documented default. It is **not** a fallback for a
+   * machine that cannot be reached: that decision happens in `buildConversationEnv` and has no `catch` above it.
+   */
+  private async readThreadDocFor(target: EnvTarget, context: Context) {
+    try {
+      return await target.read.snapshot(AppThread, target.conversationId, context);
+    } catch (error) {
+      log.warn(`reading app.thread for ${String(target.conversationId)} failed; using the bot default machine`, error);
+      return undefined;
+    }
+  }
+
   async start(): Promise<void> {
     // Before anything opens `runtime.db`: a SIGTERMed predecessor can still be inside a model call and commit
     // minutes later, and pi-durable would never notice the id space moved under it (D63, D65).
@@ -865,18 +882,16 @@ export class Platform {
         models: () => this.models.models,
         registry: this.registry,
         env: async (target, context) => {
+          // One document read answers both questions: whose conversation it is, and which machine it runs on (R-d).
+          // The cache above is still the first source for the bot, because it is the one `threads()` keeps warm.
+          const threadDoc = await this.readThreadDocFor(target, context);
           let botId = this.threads?.botIdOf(String(target.conversationId));
-          if (!botId) {
-            try {
-              const threadDoc = await target.read.snapshot(AppThread, target.conversationId, context);
-              if (threadDoc && typeof threadDoc.botId === 'string') {
-                botId = threadDoc.botId;
-              }
-            } catch {
-              // ignore
-            }
-          }
-          return new NodeExecutionEnv({ cwd: target.cwd ?? process.cwd() });
+          if (!botId) botId = typeof threadDoc?.botId === 'string' ? threadDoc.botId : undefined;
+          const envId = resolveConversationEnvId(threadDoc?.env, botId ? this.store.getBot(botId)?.defaultEnv : undefined);
+          // Deliberately no try/catch from here on: an unknown / disabled machine, an unconfirmed host key or a dropped
+          // SSH connection must fail the call where it happens. Wrapping it and answering `NodeExecutionEnv` would run
+          // the command on this server while the model believes it ran on the other one (D169).
+          return buildConversationEnv(envId, target.cwd ?? process.cwd(), { pool: this.environmentsPool });
         },
         settings: () => ({
           toolExecution: 'parallel' as const,

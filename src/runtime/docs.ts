@@ -32,6 +32,18 @@ export interface ThreadDoc extends JsonDoc {
   frozenPeers: string;
   frozenRemote: string;
   frozenMcp: string;
+  /**
+   * Which machine this conversation's tools run on (R-d, D169): an id from `environments.yaml`, or `''` to follow
+   * the bot's `defaultEnv` (and then `local`). Set from the UI (W-r2), read at the next tool call — there is no tool
+   * that switches it mid-turn.
+   *
+   * Optional on purpose, and version 1 stays version 1: `materializeDocumentValue` returns a stored value as it is,
+   * so a document written before this field existed simply has no key and reads as `undefined` — the same "no
+   * choice" an old `bot.yaml` means. Bumping the version would have made every existing conversation unreadable
+   * (`checkRecordVersion` throws for `version < definition.version` without a `migrate`), for a field whose absence
+   * already means the right thing. Measured on a real `runtime.db`, see docs/decisions D169.
+   */
+  env?: string;
 }
 
 export const AppThread = defineDoc<ThreadDoc>({
@@ -52,6 +64,7 @@ export const AppThread = defineDoc<ThreadDoc>({
     frozenPeers: '',
     frozenRemote: '',
     frozenMcp: '',
+    env: '',
   }),
   checkpointWhen: () => true,
 });

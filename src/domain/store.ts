@@ -74,7 +74,7 @@ export function assertBotIdAvailable(id: string, taken: Set<string>): void {
   }
 }
 
-const BOT_FIELDS = ['id', 'name', 'title', 'avatar', 'model', 'thinkingLevel', 'group', 'workspace', 'plugins', 'security', 'approvalMode', 'overrides', 'maxDepth', 'pinned', 'createdAt', 'updatedAt'];
+const BOT_FIELDS = ['id', 'name', 'title', 'avatar', 'model', 'thinkingLevel', 'group', 'workspace', 'plugins', 'security', 'approvalMode', 'overrides', 'defaultEnv', 'maxDepth', 'pinned', 'createdAt', 'updatedAt'];
 
 function slug(value: string, prefix = 'bot'): string {
   const cleaned = value
@@ -251,6 +251,9 @@ export class DomainStore {
       security: raw.security,
       approvalMode: raw.approvalMode === 'off' ? 'off' : undefined,
       overrides: raw.overrides,
+      // R-d：缺省（老 bot.yaml 没有这个键）读作 `undefined`，与今天的 `local` 完全一致。空串也当缺省，
+      // 与 `app.thread.env` 同一口径（trim 之后为空即没有选择）。
+      defaultEnv: typeof raw.defaultEnv === 'string' && raw.defaultEnv.trim() ? raw.defaultEnv.trim() : undefined,
       maxDepth: raw.maxDepth,
       pinned: raw.pinned === true ? true : undefined,
       createdAt: raw.createdAt ?? fs.statSync(file).mtimeMs,
