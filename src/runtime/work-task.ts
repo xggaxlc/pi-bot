@@ -148,10 +148,6 @@ export interface WorkStarted {
   now: number;
 }
 
-/**
- * 定时运行的墙钟只走 G2 的 `routineClock()`（转调 `scheduledRunClock()`）：G3 不实现它、也不补算。
- * 测试用真的 `routineClock`（时钟用注入的 `now`），所以那四条 S-c 断言在这里也成立。
- */
 /** 交付三件套（H4 接线；测试用假实现）。三个都**不**写库、不改状态。 */
 export interface WorkDeliveryPorts {
   /** 终态回执：工单 / 分身投父会话（C1-h 的合并与送达账本在这里面）。 */
