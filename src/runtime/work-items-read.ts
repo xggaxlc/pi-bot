@@ -22,9 +22,9 @@
  *    写 `null` 会既过不了类型又和现有读法分叉，而「不是 DM」这个语义两者一致。
  * 3. **`depth` 不落列**（§3.1）。只能由 `parent_work_id` 数边：`assignmentListSql` / `assignmentByIdSql`
  *    用递归 CTE 一次算完（同时填 `depth`），或者 {@link assignmentDepth} 在已经有一批行时算。
- *    父链断裂 / 成环 / 超过 {@link DEPTH_LIMIT} 边时**不抛**（抛了看板打不开）：CTE 给 NULL，
- *    `readAssignment` 降级成 {@link DEPTH_UNRESOLVED}（承认它是子行，不冒充根，也不写 0），
- *    {@link assignmentDepth} 把原因放进 `broken`，调用方按它记日志。
+ *    父链断裂 / 成环 / 超过 {@link DEPTH_LIMIT} 边时**不抛**（抛了看板打不开）：CTE 给「已数到的边数 + 2」
+ *    （至少承认它是子行，不冒充根，也不写 0），`assignmentDepth` 把原因放进 `broken`，调用方按它记日志；
+ *    行上根本没有派生列时（手写行、没走这两个 SQL）`readAssignment` 降级成 {@link DEPTH_UNRESOLVED}。
  *
  * 列对应（assignment，§3.2）：`fromBotId ← owner_bot_id`、`toBotId ← executor_bot_id`、
  * `fromConversationId ← origin_conversation_id`、`conversationId ← executor_dm_id`、
@@ -117,7 +117,7 @@ export interface WorkItemRow {
   skip_reason?: string | null;
   /** §3.1 新列：唤醒 `input` 被接收的时间。 */
   woken_at?: number | null;
-  /** 派生，不是列：`parent_work_id` 边数 + 1；断裂 / 成环 / 超上限时是 NULL。 */
+  /** 派生，不是列：`parent_work_id` 边数 + 1；断裂 / 成环 / 超上限时是「已数到的边数 + 2」。 */
   depth?: number | null;
 }
 
