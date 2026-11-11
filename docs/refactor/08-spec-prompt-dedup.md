@@ -171,7 +171,11 @@ C1-c 合入后另加一条：用户说「全部停下」时必须 `stop_all_work
 
 **静态，进 `npm test`。** 渲染夹具，断言六个暗号不在 `workspace-rules` 里、标题在、暗号在文件正文里。假 provider 答不出「会不会去读」，不要用它当行为门槛。这一截防止有人把正文塞回注入。
 
-**行为，真模型。** `npm run prompt:eval`。复用 `scripts/prompt-snapshot.ts` 的临时目录和 Dev Bot 挂工作目录的方式，provider 改读 `PROMPT_EVAL_BASE_URL` 与 `PROMPT_EVAL_MODEL`。不读生产数据目录，跑完删除临时目录。缺环境变量就退出码 2，不算通过。
+**行为，真模型。** `npm run prompt:eval`。复用 `scripts/prompt-snapshot.ts` 的临时目录和 Dev Bot 挂工作目录的方式，provider 改读 `PROMPT_EVAL_BASE_URL` 与 `PROMPT_EVAL_MODEL`。不读生产数据目录，跑完删除临时目录。
+
+**缺环境变量时的退出码（#171 定稿，与本节初稿不同）。** 默认**跳过并退出 0**，打印「未配置模型，跳过」且**不写结果文件**；加 `--require-model` 则**退出 2**。
+
+为什么不默认 2：这个脚本会被开发在本地顺手跑，人没配 provider 时退 2 只会训练出「忽略这个脚本的失败」；而**发版前的门槛用 `--require-model` 显式要 2**（见 §3.3 与 [docs/ops/prompt-eval.md](../../docs/ops/prompt-eval.md)）。一句话：**默认不吓人，门槛要显式**。
 
 每条 1 次。失败再跑 1 次。两次都失败，该条失败。不取三次多数，否则「有时不读」会被洗成通过。判分只看工具名、`read` 的 path、最终文本里的子串。不让模型打分。
 
@@ -203,7 +207,7 @@ T-e 不删进模型的字，不产生「删重复句导致回退」。有人要�
 
 补参数描述会把 tools 抬高大约 2k–4k 字符，工具 schema 的缓存前缀变一次，之后稳定。不要为了缓存把 75 个描述省回去。
 
-真模型门槛会漏跑。退出码 2 不算过。不做成 CI 必跑：没有密钥的 CI 要么红，要么被跳过，跳过等于没有门槛。
+真模型门槛会漏跑。**发版前必须用 `npm run prompt:eval -- --require-model` 跑一次**（缺配置即退出 2）；平时默认跳过不算过。不做成 CI 必跑：没有密钥的 CI 要么红，要么被跳过，跳过等于没有门槛。
 
 ## 6. 回滚
 
