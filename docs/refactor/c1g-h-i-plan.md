@@ -142,6 +142,13 @@
 
 **G4 与 G4b 都禁止**改 `defineRunTask`、`notifyOwningBot` 的函数体、`writeReportCard`、`submitWake`。那些是 H4 的。
 
+### 1.7 落地注记（2026-11-11）
+
+- **G1 `work-status` + G2 `work-kind` 已进 master**（PR #186）：`applyWorkStatus()` 是终态唯一写口（CAS + 事件同一个 `SAVEPOINT`），`routineClock()` 只转调 `scheduledRunClock()`。两条都不改运行时行为。
+- **G3 `work-task` 落了 `app.work` v1 的 `routine_run` 那一条路径**：相位 `open → await → report` + `abort`，`version: 1`、无 `migrate`、**不注册**。工单 / 分身的 `run` / `drain` **还没搬**，所以 `open` 对非 `self-scheduled` 的 kind 直接抛错——**G4 在搬完那两相之前，不要把 `work.ts:379` / `:1247` 的 `createTask` 切过来**（切了等于让工单/分身一启动就 failed）。
+- G3 的接线口（G4 一行一句）：`apply`（`applyWorkStatus.bind(null, db)`）、`markStarted`（定时行建出来就是 `running`，这四列不是迁移）、`createWorker` / `abortWorker` / `transcript` / `runStartedAt` / `liveFailure`（Platform 现有方法）、`delivery.terminal` / `cancel` / `routine`（H4）。
+- `await` 的一条实现选择，评审时别当漏做：**超时的 `running→timeout` 在 `await` 里写**（§1.3 第 2 条），`report` 再写一次必然 CAS 0 行；回执的取舍规则是「本轮 CAS 写进去了 **或** 行已经是目标终态（重放 / 上面那一次）→ 交付；行是**别的**终态（例如先取消）→ 不交付」。重复交付靠 H4 的确定性 `requestId` 挡（D42），关在 `work_items.status` 上的那次 CAS 挡。
+
 ## 2. C1-h 送达账本 + 合并回执
 
 ### 2.1 范围与不做
