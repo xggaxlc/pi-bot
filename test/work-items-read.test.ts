@@ -486,6 +486,74 @@ test('7. 定时运行：trigger / scheduled_at / notified_at / skip_reason，tit
   assert.equal(weird.trigger, 'scheduled', 'meta 不是对象也不抛');
 });
 
+test('8. 父链断裂：父会话已删 / 成环 / 超 DEPTH_LIMIT 都不抛，给「至少」层数', () => {
+  const db = freshDb();
+  // (a) 父会话已删：parent_work_id 指向一个不在表里的 id。
+  insert(db, workItem({ id: 't-orphan', parent_work_id: 'gone' }));
+  // (b) 中间断链：删的是祖父，子行自己不是根。
+  insert(db, workItem({ id: 't-a', parent_work_id: 'gone2' }));
+  insert(db, workItem({ id: 't-b', parent_work_id: 't-a', created_at: T0 + 1 }));
+  // (c) 成环：两张行互为父。
+  insert(db, workItem({ id: 't-x', parent_work_id: 't-y', created_at: T0 + 2 }));
+  insert(db, workItem({ id: 't-y', parent_work_id: 't-x', created_at: T0 + 3 }));
+
+  const lookup = parentLookup(rowsOf(db, assignmentListSql({ limit: 100 })));
+  const read = (id: string) => readAssignment(asRow(rowsOf(db, assignmentByIdSql(id))[0]));
+
+  assert.equal(read('t-orphan').depth, DEPTH_UNRESOLVED, '父没了：不冒充根（不是 1），也不是 0');
+  assert.deepEqual(assignmentDepth(asRow(rowsOf(db, assignmentByIdSql('t-orphan'))[0]), lookup), {
+    depth: DEPTH_UNRESOLVED,
+    broken: 'missing-parent',
+    atId: 'gone',
+  });
+
+  assert.equal(read('t-b').depth, 3, '能确认两层，断在祖父那里');
+  assert.deepEqual(assignmentDepth(asRow(rowsOf(db, assignmentByIdSql('t-b'))[0]), lookup), {
+    depth: 3,
+    broken: 'missing-parent',
+    atId: 'gone2',
+  });
+
+  // 成环：CTE 走满上限才停，所以给到上限 + 2；JS 帮手当场撞环，给已确认的 3。两边都是「至少」。
+  assert.equal(read('t-x').depth, DEPTH_LIMIT + 2);
+  assert.deepEqual(assignmentDepth(asRow(rowsOf(db, assignmentByIdSql('t-x'))[0]), lookup), {
+    depth: 3,
+    broken: 'cycle',
+    atId: 't-x',
+  });
+
+  // (d) 超上限：101 条边（102 行，根是 c101）。两边应当给同一个数（已数到 100 条 + 2）。
+  const chain: Record<string, unknown>[] = [];
+  for (let index = 0; index <= DEPTH_LIMIT + 1; index += 1) {
+    chain.push(
+      workItem({
+        id: `c${index}`,
+        parent_work_id: index === DEPTH_LIMIT + 1 ? null : `c${index + 1}`,
+        created_at: T0 + 100 + index,
+      }),
+    );
+  }
+  for (const row of chain) insert(db, row);
+  const chainLookup = parentLookup(chain);
+  assert.equal(read('c0').depth, DEPTH_LIMIT + 2, '超上限仍是个数，不是 NULL');
+  assert.deepEqual(assignmentDepth(asRow(rowsOf(db, assignmentByIdSql('c0'))[0]), chainLookup), {
+    depth: DEPTH_LIMIT + 2,
+    broken: 'over-limit',
+    atId: `c${DEPTH_LIMIT + 1}`,
+  });
+  // 恰好 100 条边（上限内）算完整。
+  assert.deepEqual(assignmentDepth(asRow(rowsOf(db, assignmentByIdSql('c1'))[0]), chainLookup), {
+    depth: DEPTH_LIMIT + 1,
+    broken: null,
+    atId: null,
+  });
+
+  // 没有派生列时（手写行 / 逗号调 SQL）也走降级：不抛、不写 0。
+  const bare = readAssignment(asRow(workItem({ parent_work_id: 'gone' })));
+  assert.equal(bare.depth, DEPTH_UNRESOLVED);
+  assert.equal(readAssignment(asRow(workItem({ parent_work_id: null }))).depth, 1);
+});
+
 // __APPEND__
 
 
