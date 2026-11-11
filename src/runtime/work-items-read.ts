@@ -322,4 +322,124 @@ function skipReasonOf(value: unknown): ScheduledRunSkipReason | null {
   return value === 'overlap' || value === 'restart-miss' ? value : null;
 }
 
+// ---------------------------------------------------------------- SQL（assignment）
+
+/**
+ * 执行会话的 SQL 版：有工单会话用它，没有才回退执行者 DM（= `executionConversationId()`）。
+ *
+ * **不写** `COALESCE(session_conversation_id, executor_dm_id) = ?`：那样两支索引都用不上（`EXPLAIN QUERY PLAN`
+ * 退化成 `SCAN work_items USING INDEX idx_work_items_created_at`，整表扫）。写成两支 `OR` 后 SQLite 生成
+ * `MULTI-INDEX OR`：一支走 `idx_work_items_session_conversation_id`，一支走 `idx_work_items_executor_dm_id`
+ * （§3.1 要求的那条 partial index，A 的 DDL 必须带上）。两支的语义与 `COALESCE` 等价：
+ * 只有「执行会话为空」的行才走 DM（空串也不是 id）。
+ *
+ * 两个占位符都是同一个会话 id，按出现顺序绑两次。
+ */
+const EXECUTION_CONVERSATION_SQL =
+  "(session_conversation_id = ? OR ((session_conversation_id IS NULL OR session_conversation_id = '') AND executor_dm_id = ?))";
+
+/**
+ * `LIMIT` 是语句文本，不是参数（与 `db.ts` 的 `pageSize()` 同一个口径）：这里校成非负整数。
+ * `Number.isFinite` 同时拒掉 `Number('')` 的 `NaN`。
+ */
+function pageSize(limit: number | undefined, fallback: number = READ_PAGE): number {
+  const value = limit ?? fallback;
+  if (!Number.isFinite(value)) return fallback;
+  return Math.max(0, Math.trunc(value));
+}
+
+/** `status = ?`（一个）或 `status IN (?, ?)`（多个）；空数组 = 没有一行符合（与 `db.ts:statusClause` 同）。 */
+function statusPredicate(column: string, status: TaskStatus | TaskStatus[], params: (string | number)[]): string {
+  const statuses = Array.isArray(status) ? status : [status];
+  if (statuses.length === 0) return '1 = 0';
+  for (const value of statuses) params.push(value);
+  return statuses.length === 1 ? `${column} = ?` : `${column} IN (${statuses.map(() => '?').join(', ')})`;
+}
+
+/**
+ * 带 `depth` 的 assignment 查询：先在 `page` 里按 `WHERE` / `ORDER BY created_at DESC` / `LIMIT` 取一页，
+ * 再从页内那些行**往上**数 `parent_work_id` 的边。只爬这一页的链，不是全表；成环由 `steps < DEPTH_LIMIT` 兜住。
+ *
+ * 派生列 `depth`：完整到根 = 边数 + 1；断裂 / 成环 / 超限 = 已数到的边数 + 2（与 {@link assignmentDepth}
+ * 同一条「至少」规则，两边不会一个 0 一个 1）。外层 `ORDER BY` 与页的 `ORDER BY` 同一个方向：
+ * 页只有 `LIMIT` 条，重排一次很便宜，不依赖 CTE 的物化顺序。
+ */
+function assignmentSelectSql(predicate: string, params: (string | number)[], limit: number): SqlQuery {
+  return {
+    sql: `WITH RECURSIVE
+  page AS (
+    SELECT * FROM work_items
+     WHERE ${predicate}
+     ORDER BY created_at DESC
+     LIMIT ${limit}
+  ),
+  up(id, cur, steps) AS (
+    SELECT id, parent_work_id, 0 FROM page
+    UNION ALL
+    SELECT up.id, p.parent_work_id, up.steps + 1
+      FROM up JOIN work_items AS p ON p.id = up.cur
+     WHERE up.steps < ${DEPTH_LIMIT}
+  ),
+  walk AS (SELECT id, MAX(steps) AS steps, MAX(cur IS NULL) AS complete FROM up GROUP BY id)
+SELECT page.*, COALESCE(walk.steps + CASE WHEN walk.complete = 1 THEN 1 ELSE 2 END, ${DEPTH_UNRESOLVED}) AS depth
+  FROM page LEFT JOIN walk ON walk.id = page.id
+ ORDER BY page.created_at DESC`,
+    params,
+  };
+}
+
+/**
+ * `listTasks()` 要跑的语句（§3.2 第一行）：**所有**过滤条件都下推到 `WHERE`，最后一个 `LIMIT`。
+ *
+ * 列对应：`botId` 两边都算（`executor_bot_id` / `owner_bot_id`）、`fromBotId` → `owner_bot_id`、
+ * `fromConversationId` → `origin_conversation_id`、`executionConversationId` → {@link EXECUTION_CONVERSATION_SQL}、
+ * `taskConversationId` → `session_conversation_id`（**只**命中真有工单会话的行；历史「会话等于 DM」的行已经
+ * 收成 NULL，按 DM 找要用 `executionConversationId`）。
+ *
+ * 导出是为了让测试 `EXPLAIN QUERY PLAN` 的跑**同一段文本**：拿手抄的副本去验索引什么也证不了（同 `db.ts`）。
+ */
+export function assignmentListSql(filter: TaskQuery = {}): SqlQuery {
+  const where: string[] = ["kind = 'assignment'"];
+  const params: (string | number)[] = [];
+  if (filter.botId) {
+    where.push('(executor_bot_id = ? OR owner_bot_id = ?)');
+    params.push(filter.botId, filter.botId);
+  }
+  if (filter.fromBotId) {
+    where.push('owner_bot_id = ?');
+    params.push(filter.fromBotId);
+  }
+  if (filter.fromConversationId) {
+    where.push('origin_conversation_id = ?');
+    params.push(filter.fromConversationId);
+  }
+  if (filter.executionConversationId) {
+    where.push(EXECUTION_CONVERSATION_SQL);
+    params.push(filter.executionConversationId, filter.executionConversationId);
+  }
+  if (filter.taskConversationId) {
+    where.push('session_conversation_id = ?');
+    params.push(filter.taskConversationId);
+  }
+  if (filter.status) where.push(statusPredicate('status', filter.status, params));
+  if (filter.since !== undefined) {
+    where.push('created_at >= ?');
+    params.push(filter.since);
+  }
+  if (filter.until !== undefined) {
+    where.push('created_at <= ?');
+    params.push(filter.until);
+  }
+  return assignmentSelectSql(where.join(' AND '), params, pageSize(filter.limit));
+}
+
+/**
+ * `getTask()` / `tasksByRuntimeId()` 那种单行读的 assignment 语句（同样带 `depth`）。
+ *
+ * `LIMIT 1` 让父链只爬一条：主键命中后 CTE 里只有一行种子。
+ */
+export function assignmentByIdSql(id: string): SqlQuery {
+  return assignmentSelectSql("kind = 'assignment' AND id = ?", [id], 1);
+}
+
 // __APPEND__
