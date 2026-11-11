@@ -1,6 +1,6 @@
 # H4b 实施方案 · 工单 / 分身的回执合并桶
 
-> **落地状态**：代码已写（分支 `h4b-receipt`，行为 PR）。断言 A–K 在 `test/delivery-batch-flush.test.ts`；
+> **落地状态**：代码已写，PR #230（分支 `h4b-receipt`，行为 PR，未合）。断言 A–K 在 `test/delivery-batch-flush.test.ts`；
 > 刷桶器在 `Platform.start()` 里起（30 秒首扫，其后 `min(60s, 最近 flushAt - now)`）。合并门按 §8：等 0.6.0 的 tag
 > 从当时的 master 打出之后再合。
 
