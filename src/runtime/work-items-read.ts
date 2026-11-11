@@ -194,4 +194,53 @@ export function assignmentDepth(
   return { depth: steps + 1, broken: null, atId: null };
 }
 
+// ---------------------------------------------------------------- 读（assignment）
+
+/**
+ * 一条 `kind='assignment'` 的 `work_items` 行 → `BoardTask`（§3.2 的左表）。
+ *
+ * 字段名与今天的 `toTask()` 一致，所以 `work.ts` / `assignment.ts` / `web` 不用改。四处需要说清楚：
+ *
+ * - `taskConversationId`：只有 `session_conversation_id` 有值才存在，否则 `undefined`。**不填回 DM**
+ *   （文件头第 2 条）。别改成 `?? conversationId` —— 那会把「发送」按钮指回 DM。
+ * - `depth`：先看行上的派生列（`SELECT` 里由 CTE 算好）；没有就按「无父 = 1 / 有父 = 未知」降级。
+ *   不读列、不写 0、不抛。
+ * - `priority`：`work_items` 允许 NULL（源行是空串时映射就是这个结果），`BoardTask.priority` 不接受 NULL，
+ *   所以非法 / 缺失一律读成 `normal`。
+ * - `failureReason` / `resumeRound`：A 未合时列不在，读成 `''` / `0`（= 「没被继续过」）。
+ */
+export function readAssignment(row: WorkItemRow): BoardTask {
+  return {
+    id: textOf(row.id),
+    title: textOf(row.title),
+    spec: textOf(row.spec),
+    priority: row.priority === 'low' || row.priority === 'high' ? row.priority : 'normal',
+    status: String(row.status ?? '') as TaskStatus,
+    fromBotId: textOf(row.owner_bot_id),
+    fromConversationId: textOf(row.origin_conversation_id),
+    toBotId: textOf(row.executor_bot_id),
+    conversationId: optionalText(row.executor_dm_id),
+    taskConversationId: optionalText(row.session_conversation_id) ?? undefined,
+    runtimeTaskId: optionalText(row.runtime_task_id),
+    depth: resolvedDepth(row),
+    progress: textOf(row.progress),
+    result: textOf(row.result),
+    error: textOf(row.error),
+    createdAt: intOr(row.created_at, 0),
+    updatedAt: intOr(row.updated_at, 0),
+    completedAt: optionalInt(row.completed_at),
+    turns: optionalInt(row.turns) ?? undefined,
+    cost: typeof row.cost === 'number' && Number.isFinite(row.cost) ? row.cost : undefined,
+    failureReason: textOf(row.failure_reason),
+    resumeRound: intOr(row.resume_round, 0),
+  };
+}
+
+/** `readAssignment` 的 `depth` 叶子：派生值优先，否则无父 = 1、有父 = 未知。 */
+function resolvedDepth(row: WorkItemRow): number {
+  const derived = optionalInt(row.depth);
+  if (derived !== null && derived > 0) return derived;
+  return optionalText(row.parent_work_id) === null ? 1 : DEPTH_UNRESOLVED;
+}
+
 // __APPEND__
