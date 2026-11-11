@@ -347,7 +347,7 @@ test('Platform initializes MCP plugin and registers MCP tools for Bots end-to-en
   const dm = await platform.ensureDmThread(bot.id);
   assert.ok(dm);
 
-  // P-d（D173）：MCP 工具一律 deferred —— 不进当轮请求，也不再写进能力清单（名字写着、当轮又不提供，模型只会去调一个
+  // P-d（D174）：MCP 工具一律 deferred —— 不进当轮请求，也不再写进能力清单（名字写着、当轮又不提供，模型只会去调一个
   // 它没有的工具）。服务器列表那一整块提示词同时删了，MCP 的发现入口只剩 `tool_search`（上游描述里就写着这一句）。
   const threadService = (platform as any).threads;
   const instructions = threadService.instructionsFor(bot, {

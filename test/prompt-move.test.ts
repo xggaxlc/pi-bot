@@ -73,7 +73,7 @@ test('kernel/peers 只有句头，名单仍由 TS 用 \\n 接在后面', () => {
 // -----------------------------------------------------------------------------
 // 快照看不到的 system 段：远程环境（没有配环境时整段不渲染，快照里是空的）
 // 期望值来自搬迁前的 `renderRemoteEnvironmentsPrompt`，逐字抄。
-// MCP 那一块在 P-d / D173 连同 `prompts/kernel/mcp-*.md` 一起删了：MCP 工具全部 deferred，靠 tool_search 发现。
+// MCP 那一块在 P-d / D174 连同 `prompts/kernel/mcp-*.md` 一起删了：MCP 工具全部 deferred，靠 tool_search 发现。
 // -----------------------------------------------------------------------------
 
 // `threads.ts` 在 import 时解析 `PATHS`（`PI_BOT_TEST=1` 且没有数据目录会抛），所以先给它一个临时目录再动态 import。

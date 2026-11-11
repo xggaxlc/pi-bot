@@ -46,7 +46,7 @@ export function renderRemoteEnvironmentsPrompt(environments: Record<string, Remo
  * The prompt facts whose **sources change while the process runs** (P-c / T-j, D168): the peer list and the configured
  * remote machines. Frozen as the **rendered blocks**, so a re-render is a string copy.
  *
- * MCP 只剩「用到了再查」（P-d / D173）：服务器列表不再进提示词，MCP 工具全部 `deferred`，靠 `tool_search` 发现。
+ * MCP 只剩「用到了再查」（P-d / D174）：服务器列表不再进提示词，MCP 工具全部 `deferred`，靠 `tool_search` 发现。
  */
 export interface PromptFacts {
   readonly peers: string;
@@ -233,7 +233,7 @@ export class ThreadService {
       lines.push(facts.remote);
     }
 
-    // MCP 段已删（P-d / D173）：MCP 工具全部 `deferred`，用 `tool_search` 发现；那段冻结文本会过时。
+    // MCP 段已删（P-d / D174）：MCP 工具全部 `deferred`，用 `tool_search` 发现；那段冻结文本会过时。
 
     // 沟通风格：默认建议，写在这里而不是每个前台文案里，Bot 才能自己说出「收到了什么任务、在做什么」。
     lines.push(renderPrompt('kernel/conversation'));
