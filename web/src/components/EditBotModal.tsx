@@ -5,7 +5,7 @@ import { api } from '../lib/api';
 import type { BotConfig, BotSettingsPayload, SecurityPayload, SecurityPreset, SettingsPayload, SkillCatalog } from '../types';
 import { AvatarColorPicker } from './AvatarColorPicker';
 import { DEFAULT_BOT_COLOR, DEFAULT_BOT_ICON } from '../lib/botIcons';
-import { CopyPath, SkillRow } from './settings/SkillRow';
+import { CopyPath, SkillRow } from '../features/settings/SkillRow';
 
 /** 全局安全策略的中文名：Bot 编辑面板要告诉用户「跟随全局」到底跟随的是什么。 */
 const SECURITY_PRESET_LABELS: Record<SecurityPreset, string> = {

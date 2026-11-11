@@ -139,7 +139,7 @@ test('轮询接线：只在可见时查、切回前台补查、失败静默', ()
 });
 
 test('关于页：「检查更新」按钮用 ?force=1，打开页面那一次仍然走缓存', () => {
-  const about = readSource('components/settings/AboutTab.tsx');
+  const about = readSource('features/settings/AboutTab.tsx');
   assert.equal(about.split('getUpdateStatus({ force: true })').length - 1, 1, '只有按钮那一处 force');
   assert.equal(about.split('getUpdateStatus()').length - 1, 1, '首次加载（loadData）不该 force');
   const api = readSource('lib/api.ts');
@@ -147,7 +147,7 @@ test('关于页：「检查更新」按钮用 ?force=1，打开页面那一次�
 });
 
 test('打开设置-关于真的落在「关于」（D126 顺手修的既有 bug：初始化 tab 被无条件冲回通用）', () => {
-  const modal = readSource('components/SettingsModal.tsx');
+  const modal = readSource('features/settings/SettingsModal.tsx');
   // 「打开时」那个 effect 必须尊重调用方的 initialTab：它声明在 initialTab effect 之后，无条件 setTab('general')
   // 会把刚设好的 'about' 盖掉 —— 侧栏版本号按钮在此之前从来没真的打开过关于页（浏览器实测确认）。
   const openEffect = modal.slice(modal.indexOf('useEffect(() => {\n    if (!open) return;'));

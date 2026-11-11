@@ -2,8 +2,8 @@ import React, { useCallback, useState } from 'react';
 import { AlertCircle, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api } from '../../lib/api';
 import type { BotTemplateSummary } from '../../types';
-import { BotAvatarIcon } from '../BotAvatarIcon';
-import { ConfirmDialog } from '../ConfirmDialog';
+import { BotAvatarIcon } from '../../components/BotAvatarIcon';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { EditTemplateModal } from './EditTemplateModal';
 
 interface TemplatesPanelProps {

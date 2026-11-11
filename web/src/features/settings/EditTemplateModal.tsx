@@ -3,7 +3,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { Palette, Pencil, Plus, X } from 'lucide-react';
 import { api } from '../../lib/api';
 import type { BotTemplateDetail } from '../../types';
-import { AvatarColorPicker } from '../AvatarColorPicker';
+import { AvatarColorPicker } from '../../components/AvatarColorPicker';
 import { DEFAULT_BOT_COLOR, DEFAULT_BOT_ICON } from '../../lib/botIcons';
 
 interface EditTemplateModalProps {

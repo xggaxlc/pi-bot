@@ -65,7 +65,7 @@ function releaseTempMedia(item: ThreadEntry) {
  * 用 `.then((m) => ({ default: m.X }))` 而不是给每个组件文件加 default export：组件保持具名导出，
  * 现有 import（含测试）不受影响，chunk 名也仍然从模块文件名推出来（`SettingsModal-<hash>.js`）。
  */
-const SettingsModal = lazy(() => import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })));
+const SettingsModal = lazy(() => import('./features/settings/SettingsModal').then((m) => ({ default: m.SettingsModal })));
 const EditBotModal = lazy(() => import('./components/EditBotModal').then((m) => ({ default: m.EditBotModal })));
 const CreateBotModal = lazy(() => import('./components/CreateBotModal').then((m) => ({ default: m.CreateBotModal })));
 const CloneBotModal = lazy(() => import('./components/CloneBotModal').then((m) => ({ default: m.CloneBotModal })));

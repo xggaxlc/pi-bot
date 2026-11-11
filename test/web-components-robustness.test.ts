@@ -21,7 +21,7 @@ const {
   stringifyEnv,
   parseHeadersString,
   stringifyHeaders,
-} = await importWeb('components/settings/EditMcpModal');
+} = await importWeb('features/settings/EditMcpModal');
 
 // 4. API Client
 const { probeEnvironment } = await importWeb('lib/api');

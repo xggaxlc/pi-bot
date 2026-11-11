@@ -17,25 +17,25 @@ import {
   Info,
   Server,
 } from 'lucide-react';
-import { api } from '../lib/api';
-import type { BotConfig, BotTemplateSummary, BackupStatusPayload, CompactionPolicy, SecurityPayload, SecurityPolicy, SettingSpec, SettingsPayload, TrashPayload, UploadsUsagePayload } from '../types';
+import { api } from '../../lib/api';
+import type { BotConfig, BotTemplateSummary, BackupStatusPayload, CompactionPolicy, SecurityPayload, SecurityPolicy, SettingSpec, SettingsPayload, TrashPayload, UploadsUsagePayload } from '../../types';
 import {
   SettingControl,
   displayValue,
   formatTokensAsK,
   toStoredValue,
   triggerSummary,
-} from './settings/SettingControl';
-import { ModelCompactionTable } from './settings/ModelCompactionTable';
-import { EnvironmentsTab } from './settings/EnvironmentsTab';
-import { McpTab } from './settings/McpTab';
-import { ProvidersTab } from './settings/ProvidersTab';
-import { SecurityTab } from './settings/SecurityTab';
-import { SkillsTab } from './settings/SkillsTab';
-import { TemplatesPanel } from './settings/TemplatesPanel';
-import { AboutTab } from './settings/AboutTab';
-import { ErrorBoundary } from './ErrorBoundary';
-import { Hint, clipHint } from './Tooltip';
+} from './SettingControl';
+import { ModelCompactionTable } from './ModelCompactionTable';
+import { EnvironmentsTab } from './EnvironmentsTab';
+import { McpTab } from './McpTab';
+import { ProvidersTab } from './ProvidersTab';
+import { SecurityTab } from './SecurityTab';
+import { SkillsTab } from './SkillsTab';
+import { TemplatesPanel } from './TemplatesPanel';
+import { AboutTab } from './AboutTab';
+import { ErrorBoundary } from '../../components/ErrorBoundary';
+import { Hint, clipHint } from '../../components/Tooltip';
 
 interface SettingsModalProps {
   open: boolean;

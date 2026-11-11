@@ -1,7 +1,7 @@
 import React from 'react';
 import { Trash2 } from 'lucide-react';
 import { formatTokensAsK } from './SettingControl';
-import { Hint } from '../Tooltip';
+import { Hint } from '../../components/Tooltip';
 
 interface ModelCompactionTableProps {
   /** 模型 key，`<provider>/<modelId>`，已去重排序。 */

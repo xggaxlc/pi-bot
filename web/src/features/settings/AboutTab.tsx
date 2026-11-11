@@ -14,7 +14,7 @@ import {
   RefreshCw,
   Sparkles,
 } from 'lucide-react';
-import { PiBotLogo } from '../PiBotLogo';
+import { PiBotLogo } from '../../components/PiBotLogo';
 import { StaleWorkNotice } from './StaleWorkNotice';
 import { getStaleWork, getSystemVersion, getUpdateStatus, triggerUpgrade } from '../../lib/api';
 import type { StaleWorkReport, SystemVersionInfo, UpdateCheckResult } from '../../types';

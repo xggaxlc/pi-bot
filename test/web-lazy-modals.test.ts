@@ -80,7 +80,7 @@ test('懒加载接线：源码里能抓到的每一条 React.lazy 都指向真�
 test('懒加载接线：9 个要求的重弹窗一个都不少（设置 / Bot 编辑 / 记忆 / 定时表单 / 工作详情 …）', () => {
   const modules = new Set(allWiring.map((wiring) => wiring.module));
   for (const required of [
-    'components/SettingsModal',
+    'features/settings/SettingsModal',
     'components/EditBotModal',
     'components/CreateBotModal',
     'components/CloneBotModal',
@@ -231,7 +231,7 @@ interface ModalCase {
 
 const MODAL_CASES: ModalCase[] = [
   {
-    module: 'components/SettingsModal',
+    module: 'features/settings/SettingsModal',
     exportName: 'SettingsModal',
     props: { open: true, onOpenChange: noop, allBots: [BOT], activeBot: BOT, availableModels: [] },
     landmarks: ['平台设置', '模型厂商'],

@@ -21,7 +21,7 @@ import {
   upsertEnvironment,
 } from '../../lib/api';
 import type { EnvironmentProbeResult, RemoteEnvironment } from '../../types';
-import { ConfirmDialog } from '../ConfirmDialog';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { EditEnvironmentModal } from './EditEnvironmentModal';
 
 export const EnvironmentsTab: React.FC = () => {
