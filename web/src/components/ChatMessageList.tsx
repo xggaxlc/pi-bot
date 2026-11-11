@@ -3,11 +3,11 @@ import {
   ApprovalRequest,
   BoardTask,
   BotConfig,
-  LiveStateView,
   ScheduledTask,
   ThreadAttachment,
   ThreadEntry,
 } from '../types';
+import type { ChatLiveBanner } from '../lib/liveBanner';
 import { BotAvatarIcon } from './BotAvatarIcon';
 import { BotHandoffBanner } from './BotHandoffBanner';
 import { ToolExecutionCard } from './ToolExecutionCard';
@@ -159,7 +159,12 @@ export interface ChatMessageListProps {
   tasks: BoardTask[];
   schedules?: ScheduledTask[];
   approvals?: ApprovalRequest[];
-  liveState: LiveStateView | null;
+  /**
+   * 列表只吃 live 状态里**不随 token 变**的那几项（W-c 第一刀）：`running`、正在跑的压缩、最近一次压缩失败。
+   * `partial` / `partialThinking` / `tools` 是流式气泡 `LiveBubble` 的输入 —— 它是本组件的**兄弟**，不在里面，
+   * 否则每来一个 token 整张时间线都要重画（`lib/liveBanner.ts`）。
+   */
+  liveState?: ChatLiveBanner | null;
   transcriptTruncated?: boolean;
   showThinking?: boolean;
   showTools?: boolean;
@@ -403,7 +408,6 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
   // 选哪条压缩、说什么话都在 `lib/compactionHint` 里（纯函数，根测试直接跑）：
   // running 期间不再隐藏非阻塞（后台）压缩 —— 用户发消息时压缩还在跑，提示不该消失（D128）。
   const compaction = pickCompactionHint(liveState);
-  const blockingCompaction = compaction?.blocking === true;
   const compactionFailure = liveState?.compactionFailure ?? null;
   const compactionFailed = compaction !== undefined && compactionFailure != null;
   const failureDismissed = compactionFailure !== null && compactionFailure.error === dismissedCompactionError;
@@ -996,44 +1000,6 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
             )}
           </div>
         </Hint>
-      )}
-
-      {liveState && liveState.running && !blockingCompaction && (
-        <div className="flex items-start gap-3">
-          <div className="mt-1 select-none">
-            <BotAvatarIcon
-              avatar={activeBot?.avatar}
-              name={activeBot?.name || 'Bot'}
-              size="md"
-            />
-          </div>
-
-          <div className="flex-1 min-w-0 max-w-[92%] sm:max-w-[85%] space-y-2">
-            <div className="min-w-0 max-w-full bg-[#f4f4f6] text-zinc-900 p-4 rounded-2xl rounded-tl-xs shadow-2xs">
-              <MessageRenderer
-                content={liveState.partial}
-                thinking={liveState.partialThinking}
-                isStreaming={true}
-                allBots={allBots}
-                onSelectBot={onSelectBot}
-                showThinking={showThinking}
-              />
-
-              {showTools && liveState.tools && liveState.tools.length > 0 && (
-                <div className="mt-2 space-y-1">
-                  {liveState.tools.map((t) => (
-                    <ToolExecutionCard
-                      key={t.callId}
-                      toolName={t.name}
-                      text={t.output || '正在运行中…'}
-                      status={t.status === 'running' ? 'running' : 'success'}
-                    />
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
       )}
 
       {activeBotPendingApprovals.length > 0 && (

@@ -23,6 +23,9 @@ import { RightTaskPanel } from './RightTaskPanel';
 import { QueuedMessageRow } from './QueuedMessageRow';
 import { StopAllDialog } from './StopAllDialog';
 import { ChatMessageList } from './ChatMessageList';
+import { LiveBubble } from './LiveBubble';
+import { chatLiveBannerKey, narrowChatLiveBanner } from '../lib/liveBanner';
+import { pickCompactionHint } from '../lib/compactionHint';
 import { ModalSkeleton } from '../ui/ModalSkeleton';
 import { resolveTranscriptView } from '../lib/transcriptLoad';
 import { stoppableCount as countStoppableWork } from '../lib/stoppableCount';
@@ -495,6 +498,17 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     setHandoffOpen(true);
   }, [findTaskForEntry]);
 
+  /*
+   * 列表只看「不随 token 变」的 live 状态（W-c 第一刀）：指纹不变就让 `ChatMessageList` 拿回同一份对象，
+   * 浅比较才能过；否则每来一个 token 整张时间线（以及每一条历史 markdown）都要重画一次。
+   * `partial` / `partialThinking` / `tools` 不进这份对象 —— 它们是下面 `LiveBubble` 的输入。
+   */
+  const liveBannerKey = chatLiveBannerKey(liveState);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 指纹就是这几项的全部内容（见 lib/liveBanner.ts）
+  const listLiveState = useMemo(() => narrowChatLiveBanner(liveState), [liveBannerKey]);
+  /** 这一轮在等压缩：气泡不画，压缩提示条说明原因（与搬走之前同一条件）。 */
+  const blockingCompaction = pickCompactionHint(listLiveState)?.blocking === true;
+
   const turns = liveState?.running === true && typeof liveState.turns === 'number' ? liveState.turns : null;
   const maxTurns = typeof liveState?.maxTurns === 'number' && liveState.maxTurns > 0 ? liveState.maxTurns : null;
   const turnBudgetTight = turns !== null && maxTurns !== null && turns / maxTurns >= 0.8;
@@ -691,31 +705,46 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               ) : transcriptView.kind === 'error' ? (
                 <TranscriptErrorState message={transcriptView.message} onRetry={onRetryTranscript} />
               ) : (
-                <ChatMessageList
-                  entries={entries}
-                  activeBot={activeBot}
-                  allBots={allBots}
-                  tasks={tasks}
-                  schedules={schedules}
-                  approvals={approvals}
-                  liveState={liveState}
-                  transcriptTruncated={transcriptTruncated}
-                  showThinking={showThinking}
-                  showTools={showTools}
-                  onSelectBot={onSelectBot}
-                  onSelectTask={(task) => {
-                    setCurrentHandoffTask(task);
-                    setHandoffOpen(true);
-                  }}
-                  onOpenHandoff={handleOpenHandoff}
-                  onOpenRunsDialog={(scheduleId, runId) => setRunsDialogTarget({ scheduleId, runId })}
-                  onDecideApproval={onDecideApproval}
-                  onOpenLightbox={(options) => setLightbox(options)}
-                  onOpenBotMessage={(entry) => setPreviewBotMessage(entry)}
-                  onOpenCompaction={(entry) => setPreviewCompaction(entry)}
-                  dismissedCompactionError={dismissedCompactionError}
-                  onDismissCompactionError={(err) => setDismissedCompactionError(err)}
-                />
+                <>
+                  <ChatMessageList
+                    entries={entries}
+                    activeBot={activeBot}
+                    allBots={allBots}
+                    tasks={tasks}
+                    schedules={schedules}
+                    approvals={approvals}
+                    liveState={listLiveState}
+                    transcriptTruncated={transcriptTruncated}
+                    showThinking={showThinking}
+                    showTools={showTools}
+                    onSelectBot={onSelectBot}
+                    onSelectTask={(task) => {
+                      setCurrentHandoffTask(task);
+                      setHandoffOpen(true);
+                    }}
+                    onOpenHandoff={handleOpenHandoff}
+                    onOpenRunsDialog={(scheduleId, runId) => setRunsDialogTarget({ scheduleId, runId })}
+                    onDecideApproval={onDecideApproval}
+                    onOpenLightbox={(options) => setLightbox(options)}
+                    onOpenBotMessage={(entry) => setPreviewBotMessage(entry)}
+                    onOpenCompaction={(entry) => setPreviewCompaction(entry)}
+                    dismissedCompactionError={dismissedCompactionError}
+                    onDismissCompactionError={(err) => setDismissedCompactionError(err)}
+                  />
+                  {/* 流式气泡是列表的**兄弟**（W-c 第一刀）：一个 token 只重画这一个气泡，不走整表。 */}
+                  <LiveBubble
+                    running={Boolean(liveState?.running)}
+                    partial={liveState?.partial ?? ''}
+                    partialThinking={liveState?.partialThinking}
+                    tools={liveState?.tools}
+                    blockingCompaction={blockingCompaction}
+                    activeBot={activeBot}
+                    allBots={allBots}
+                    showThinking={showThinking}
+                    showTools={showTools}
+                    onSelectBot={onSelectBot}
+                  />
+                </>
               )}
               <div ref={messagesEndRef} />
             </div>
