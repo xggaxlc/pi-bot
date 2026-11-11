@@ -92,7 +92,13 @@ export interface PluginServices {
    * 「全部停止」(C1-c): the same orchestration the UI button runs (`Platform.stopAllWork`), never a second
    * implementation. The tool refuses any conversation that is not the bot's own dm.
    */
-  stopAllWork(input: { botId: string; conversationId: string; reason?: string }): Promise<StopAllResult>;
+  stopAllWork(input: {
+    botId: string;
+    conversationId: string;
+    reason?: string;
+    /** The caller is a tool inside that conversation's own round: the platform must not abort it (G-60). */
+    fromOwnRun?: boolean;
+  }): Promise<StopAllResult>;
   /**
    * Whether `conversationId` is this bot's **dm**. `stop_all_work` needs it to refuse a work-order, subagent or
    * `sched:` session: there is no "all of this bot's work" to stop from there (C1-c).

@@ -121,6 +121,9 @@ export function createBotCommPlugin(services: PluginServices) {
         botId: bot.id,
         conversationId,
         reason: (args.reason ?? '').trim() || undefined,
+        // 调用者就是这一轮自己的工具（G-60）：平台不能在这里 `await conversation.abort()`——它等的是「本会话 idle」，
+        // 而正在跑这个工具的 tool task 就是它要等的那批 work 之一，自己等自己（实测 4 分钟不返回）。
+        fromOwnRun: true,
       });
       const text =
         stopAllMessage({
@@ -133,6 +136,9 @@ export function createBotCommPlugin(services: PluginServices) {
       return {
         output: [{ type: 'text' as const, text }],
         details: JSON.parse(JSON.stringify(result)) as JsonValue,
+        // 这一轮就停在这个边界上：工具结果交付给模型之后**不再要第二次请求**。没有它，模型会自己接一句收尾，
+        // 「已经停掉了，但你还在等这一轮」——G-60 的另一半（这一轮必须真的结束）。
+        control: { terminate: true },
       };
     },
   });
