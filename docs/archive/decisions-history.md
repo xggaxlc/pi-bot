@@ -3158,7 +3158,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 ### D174. 12 个工具延迟载入 + `tool_search` 常驻（P-d 落地）；MCP 提示词块删除，`env_list` 补做
 
 - **日期**：2026-11-11
-- **状态**：已落地（PR #PRNUM，未合并：等 0.6.0 的 tag 打完）
+- **状态**：已落地（PR #226，未合并：等 0.6.0 的 tag 打完）
 - **背景**：`docs/refactor/10-spec-phase3.md` §2。基线 `origin/master@c420f32` 的 `assistant-dm` 快照是 **35 个工具 / 紧凑 JSON 19093 字符**（规格里写的 34 / 17677 是 `abc3dc0` 的数，K-f 之后多了 `skill_save`，不要拿旧数当现状）。规格要的 12 个工具对象按同一份紧凑 JSON 合计 **6492 字符**（本次实测对上了）。P-c 已经删掉「近期工单」那条易变来源，但工具段还是每轮全量：谁在里面加一个工具，前缀就变一次。延迟载入是唯一能让「工具存在」和「工具每轮都进请求体」分开的机制。
 - **决定**：
   1. **13 个工具改成 `deferred: true`**：规格的 12 个（`remote_bash` / `remote_read` / `remote_write` / `remote_edit` / `remote_list_dir` / `schedule_task` / `platform` / `web_search` / `web_fetch` / `message_task` / `cancel_task` / `cancel_subagent`）+ **`env_list`**。描述、参数 schema 一个字节没改。`env_list` 不是 P-c 的遗留产物：D168 决定 5 把它推给 PM 裁决，三个选项里的「推到 P-d 与 MCP 块一起做」就是本条——它一出生就是延迟的（参数为空的工具对象仍要占 200+ 字符，见 D168 的实测）。
@@ -3169,7 +3169,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   6. **不加自动 `addTools`**：模型直接调用未提供的工具时由底座记 `unoffered` 并回 `Tool X is not available`，**不因此把工具挂上**。一次幻觉不许变成永久授权。这条现在有测试钉住（见验证 3）。
   7. **门禁 `test/prompt-resident-tools.test.ts`**：从快照里读**实际发给模型的** system 全文 + tools 数组，名字表来自**真注册表**（`platform.extensions`，不是快照里的 tools——延迟的工具本来就不在那儿）。凡是文本里点了名的，必须在同一份快照的 tools 里，对不上就失败。反向验过：往 `rigid.md` 里加一句「比如 `web_fetch`」→ 门禁立刻红（`assistant-dm: 提示词点了名但这一轮没提供 -> web_fetch`），抹掉又绿。
 - **不做**：不自己写加载器（用 pi-durable 的 `deferred` + `tool_search`）；不按「这一轮像什么」换名单（两档，所有会话种类共用）；不动常驻那一档（`bash`/`read`/`write`/`edit`/`list_dir`、四个 memory、`session_read`、`skill_list`/`skill_read`/`skill_save`、`assign_task`/`spawn_subagent`/`send_message`/`send_file`/`report_to_user`/`stop_all_work`/`list_tasks`/`get_task`/`list_bots`、两个 todo、`tool_search`）；不做 R-e（四个 `remote_*` 文件工具都还在，只是延迟）；不改 `prompts/budget.json` 的上调方向（本次是下调，见验证 2）。
-- **验证**（PR #PRNUM）：
+- **验证**（PR #226）：
   1. **载入链（真的请求体，不是桩）**：`test/tool-search-deferred.test.ts` 用脚本化 provider 抓同一会话相邻两次请求——搜索前 24 个工具（无 `web_fetch`），`tool_search("fetch a web page url")` 之后 26 个，`+web_fetch +web_search`；常驻的一个没少（差集为空）。同一会话的下一轮仍在（加载写进 `modelTools.add`，压缩后也在）。
   2. **`npm run prompt:snapshot`（不加 `--update`）exit 0**，五个场景全部在预算内。tools 段 **19093 → 13236 字符**（−5857：−12 个对象 6492、+`tool_search` 646、少 11 个逗号）；对象数 **35 → 24**。五个场景合计：`assistant-dm` 21994→15845、`dev-dm` 22237→16088、`subagent` 21821→15668、`work-order` 22138→15985、`routine` 22223→16070。`prompts/budget.json` 按「新实测 + 10」**下调**（15855 / 16098 / 15678 / 15995 / 16080），棘轮只往下。
   3. **`unoffered` 不落地成权限**：同一个文件里第二条用例——模型直接调 `web_fetch`（当轮没有它）→ 下一轮请求里 tool result 是 `Tool web_fetch is not available`，且**工具名单长度一个都没变**（没有自动 `addTools`）。
