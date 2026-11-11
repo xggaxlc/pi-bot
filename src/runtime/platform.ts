@@ -121,7 +121,7 @@ import {
   type BatchSubmitRequest,
   type BatchTextResult,
 } from './delivery-batch-flush.js';
-import { createReceiptSweep, nextReceiptCheckAt, type ReceiptSweep } from './delivery-sweep.js';
+import { createReceiptSweep, nextReceiptCheckAt, type ReceiptSweep, type SweepOutcome } from './delivery-sweep.js';
 import { setWorkItemProgress } from './work-items-mutate.js';
 import { receiptCopyOf, createWorkDeliveryPorts, type WorkDeliveryShapes } from './work-delivery.js';
 import { parentWorkOrderIsTerminal } from './parent-terminal.js';
@@ -788,6 +788,16 @@ export class Platform {
     await this.batchFlush.scanOnce(options);
   }
 
+  /**
+   * 现在就把回执巡检跑一次（与 `flushReceiptBatches` 对称：测试与「启动后立刻对账」用）。
+   *
+   * 收口逻辑挂在巡检的 `resubmit` / `exhaust` 两条口上，所以没有这个钩子就只能干等 30 秒首扫。
+   * 重叠的那一次就地返回（`skipped`），与 timer 那一次是同一条路径。
+   */
+  async sweepReceiptsOnce(): Promise<SweepOutcome> {
+    return this.receiptSweep.scanOnce();
+  }
+
   /** 底座里一条回执记录（刷桶器提交之后的确认用它）。 */
   private async receiptRecordOf(requestId: string): Promise<ReturnType<typeof toReceiptRecord>> {
     const conversationId = await this.receiptConversationOf(requestId);
@@ -862,9 +872,18 @@ export class Platform {
       return;
     }
     const rows = flushRowsByReceiptId(this.db.db, base);
-    const origin = rows.find((row) => row.originConversationId !== undefined)?.originConversationId;
-    if (rows.length === 0 || origin === undefined) {
+    if (rows.length === 0) {
+      // 行都不在：这条 id 根本不属于工单 / 分身（部署不一致）。照旧抛，那不是「收不了口」而是要看人。
       throw new Error(`回执巡检：${requestId} 找不到对应的工单 / 分身行，重交不了`);
+    }
+    const origin = rows.find((row) => row.originConversationId !== undefined)?.originConversationId;
+    const parent = origin === undefined ? undefined : await this.harness.conversation(conversationIdOf(origin), ctx);
+    if (parent === undefined) {
+      // 来源会话不在了（两种面：迁移遗留的空列，或批交出去之后来源会话被删）——这条回执**不可能**再送达。
+      // 就地收口成 `exhausted` + 一条 display-only 的「没送到」，**不抛**：抛出去只会让巡检每分钟记一条同样的错，
+      // 行还停在 `required`（既到不了 15 分钟那一档，也不留任何用户可见的痕迹，H4b 收尾）。
+      await this.exhaustReceipt(workId, requestId, '送不出去（来源会话不在了）');
+      return;
     }
     // 形状按**整批**重算（不是按被捞起来的这一行）：底座里只有一条记录，交的形状必须和原来那个一样。
     await this.submitWorkReceipt({
@@ -917,8 +936,11 @@ export class Platform {
    *
    * H4b：工单 / 分身的批共用**一个** `receipt_id`，所以同 id 的行一起放弃、note 只写**一条**（按行各写一条会把
    * 一轮模型叫醒拆回去，方案 §3.2）。批的 note id 用 `report-exhausted:` 加批 id（先剥 `:re`，避免 `:re:re`）。
+   *
+   * 两条以上的入口共用它：巡检到 15 分钟（`why` 缺省）与**来源会话拿不到**（`resubmitReceipt` 当场收口，
+   * `why` 写清原因）。后者父会话不在，note 改投主人 dm（见下面 `parent ?? receiptOwnerDm`）。
    */
-  private async exhaustReceipt(workId: string, requestId: string): Promise<void> {
+  private async exhaustReceipt(workId: string, requestId: string, why = '15 分钟内没有落地'): Promise<void> {
     const base = retryBaseOf(requestId);
     if (base.startsWith(SCHED_REPORT_PREFIX) || base.startsWith(SCHED_NOTIFY_PREFIX)) {
       await this.exhaustRoutineReceipt(workId, requestId);
@@ -926,15 +948,21 @@ export class Platform {
     }
     const rows = flushRowsByReceiptId(this.db.db, base);
     const workIds = exhaustReceiptsByRequestId(this.db.db, base);
-    log.warn(`工单 / 分身的回执（${requestId}）15 分钟内没有落地，已标 exhausted（${workIds.length} 行）`);
+    log.warn(`工单 / 分身的回执（${requestId}）${why}，已标 exhausted（${workIds.length} 行）`);
     const origin = rows.find((row) => row.originConversationId !== undefined)?.originConversationId;
-    if (origin === undefined) return;
-    const conversation = await this.harness.conversation(conversationIdOf(origin), ctx);
+    const parent = origin === undefined ? undefined : await this.harness.conversation(conversationIdOf(origin), ctx);
+    // 父会话拿不到（空列，或那个会话已经不在了）：note 改投这条回执主人的 dm。方案 §2.3 的「不投 owner DM」说的是
+    // 父会话还收得到的时候；父会话不在时主人 dm 是「有一条回执没送到」还看得见的唯一地方（`exhaustRoutineReceipt`
+    // 的定时 note 也是投 dm）。不这样兜底，这条收口就只剩日志。
+    const stray = parent === undefined;
+    const conversation = parent ?? (await this.receiptOwnerDm(rows[0]?.ownerBotId));
     if (!conversation) return;
     const batch = rows.length >= 2;
     const text = batch
-      ? `本窗口 ${rows.length} 项回执没能送到（${rows.map((row) => `#${row.workId}`).join('、')}）`
-      : `任务 #${workId} 的回执没能送到`;
+      ? `本窗口 ${rows.length} 项回执没能送到（${rows.map((row) => `#${row.workId}`).join('、')}）${
+          stray ? '：来源会话已不在' : ''
+        }`
+      : `任务 #${workId} 的回执没能送到${stray ? '：来源会话已不在' : ''}`;
     await conversation.submit(
       {
         type: 'write',
@@ -943,6 +971,20 @@ export class Platform {
       },
       ctx,
     );
+  }
+
+  /**
+   * 一条回执的主人 dm：父会话拿不到时「没送到」note 的兜底落点。
+   *
+   * 不加表、不加列：note 仍是一条 `app.note`（display-only），落在一个本来就存在的会话里。`subscribe` 与
+   * `exhaustRoutineReceipt` 同一条——dm 可能是这一下才建出来的，不订阅就看不到之后的变化。
+   */
+  private async receiptOwnerDm(ownerBotId: string | undefined): Promise<Conversation | undefined> {
+    const bot = ownerBotId === undefined ? undefined : this.store.getBot(ownerBotId);
+    if (!bot) return undefined;
+    const dm = await this.ensureDmThread(bot.id);
+    this.subscribe(String(dm.id));
+    return dm;
   }
 
   /** 定时运行的那一条（H4 的旧实现，一行不改；只换了个名字）。 */
