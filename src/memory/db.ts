@@ -313,34 +313,48 @@ export class MemoryDb {
     return { updated, unresolved };
   }
 
+  /**
+   * Conversation hits. `entryId` rides along so a hit can be expanded by `session_read` (M-b): the
+   * `c<conversationId>#e<entryId>` locator in the hit line is exactly these two columns.
+   */
   searchChunks(
     query: string,
     scopes: string[],
     limit: number,
     since?: number,
-  ): { text: string; ts: number; conversationId: string }[] {
-    const results: { text: string; ts: number; conversationId: string }[] = [];
+  ): { text: string; ts: number; conversationId: string; entryId: string }[] {
+    const results: { text: string; ts: number; conversationId: string; entryId: string }[] = [];
     for (const scope of scopes) {
-      let rows: { text: string; ts: number; conversation_id: string }[] = [];
+      let rows: { text: string; ts: number; conversation_id: string; entry_id: string }[] = [];
       const floor = since ?? 0;
       try {
         rows = this.db
           .prepare(
-            `SELECT c.text AS text, c.ts AS ts, c.conversation_id AS conversation_id FROM chunks_fts f
+            `SELECT c.text AS text, c.ts AS ts, c.conversation_id AS conversation_id, c.entry_id AS entry_id FROM chunks_fts f
              JOIN chunks c ON c.id = f.rowid
              WHERE chunks_fts MATCH ? AND c.bot_id = ? AND c.ts >= ? LIMIT ?`,
           )
-          .all(query, scope, floor, limit) as { text: string; ts: number; conversation_id: string }[];
+          .all(query, scope, floor, limit) as { text: string; ts: number; conversation_id: string; entry_id: string }[];
       } catch {
         rows = this.db
           .prepare(
-            'SELECT text, ts, conversation_id FROM chunks WHERE bot_id = ? AND text LIKE ? AND ts >= ? LIMIT ?',
+            'SELECT text, ts, conversation_id, entry_id FROM chunks WHERE bot_id = ? AND text LIKE ? AND ts >= ? LIMIT ?',
           )
-          .all(scope, `%${query}%`, floor, limit) as { text: string; ts: number; conversation_id: string }[];
+          .all(scope, `%${query}%`, floor, limit) as {
+          text: string;
+          ts: number;
+          conversation_id: string;
+          entry_id: string;
+        }[];
       }
       if (rows.length === 0) rows = this.likeChunks(query, scope, floor, limit);
       for (const row of rows) {
-        results.push({ text: String(row.text), ts: Number(row.ts), conversationId: String(row.conversation_id) });
+        results.push({
+          text: String(row.text),
+          ts: Number(row.ts),
+          conversationId: String(row.conversation_id),
+          entryId: String(row.entry_id),
+        });
       }
     }
     return results;
@@ -352,11 +366,11 @@ export class MemoryDb {
     scope: string,
     floor: number,
     limit: number,
-  ): { text: string; ts: number; conversation_id: string }[] {
+  ): { text: string; ts: number; conversation_id: string; entry_id: string }[] {
     const [first, second, third] = likeTokens(query);
     return this.db
       .prepare(
-        `SELECT text, ts, conversation_id FROM chunks
+        `SELECT text, ts, conversation_id, entry_id FROM chunks
          WHERE bot_id = ? AND ts >= ?
            AND text LIKE ? AND text LIKE ? AND text LIKE ?
          LIMIT ?`,
@@ -365,6 +379,7 @@ export class MemoryDb {
       text: string;
       ts: number;
       conversation_id: string;
+      entry_id: string;
     }[];
   }
 

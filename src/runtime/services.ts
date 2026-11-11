@@ -219,6 +219,11 @@ export interface PluginServices {
     aroundEntryId?: string;
     window: number;
   }): Promise<string>;
+  /**
+   * The newest user message of a conversation. `memory add`/`replace` consults it to decide whether the entry the
+   * model just wrote is one the user explicitly asked to remember (M-c: the only tool path that earns a `pin`).
+   */
+  lastUserMessage(conversationId: string): Promise<string>;
   /** Re-freeze the memory snapshot: after a compaction or a reset, where the prompt changes anyway. */
   refreshThreadMemory(conversationId: string): Promise<void>;
   /** Register / clear the board task driving a conversation's current run (depth accounting, D36). */
@@ -242,6 +247,17 @@ export interface PluginServices {
    * Optional so unit-test stubs of `PluginServices` that exercise unrelated phases need not implement it.
    */
   scheduleTaskMemoryDistill?(taskId: string): Promise<void>;
+  /**
+   * Append one line to a Bot's daily journal (M-d, `bots/<id>/memory/journal/YYYY-MM-DD.md`). Best-effort by
+   * contract: `false` means it logged and moved on — the caller's work must not fail because a journal did.
+   * `onceKey` makes it idempotent through `index_state`, so a task/subagent replay writes one line, not two.
+   */
+  appendJournal?(input: { botId: string; text: string; src: string; onceKey?: string }): boolean;
+  /**
+   * Enqueue DM distillation before a re-freeze (M-e): the compaction hook and the reset path call this, then refresh.
+   * Optional so unit-test stubs need not implement it.
+   */
+  enqueueDmDistill?(conversationId: string, reason: 'compact' | 'reset'): Promise<void>;
 
   // --------------------------------------------------------- scheduled tasks
   listScheduledTasks(botId: string): ScheduledTask[];

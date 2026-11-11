@@ -23,6 +23,7 @@ import { resolveSettings } from '../domain/settings.js';
 import type { DomainStore } from '../domain/store.js';
 import type { ScheduledDelivery, ScheduledRunStatus, ScheduledTask, ScheduledTaskRun } from '../domain/types.js';
 import { createLogger } from '../log.js';
+import { appendJournalLine, firstSentence } from '../memory/journal.js';
 import { lastAssistantText } from './assignment.js';
 import type { EventBus } from './events.js';
 import { conversationIdOf } from './ids.js';
@@ -1177,6 +1178,12 @@ export class SchedulerService {
     // of this run, not a gap to paper over.
     if (shouldDeliverRunResult(info.status, info.result)) {
       await this.notifyOwningBot(info, ctx);
+      // M-d: the run's result is on its way to the bot, so the day's journal gets the one-line version of it.
+      appendJournalLine({
+        botId: info.botId,
+        text: `定时任务「${info.title}」${statusLabel(info.status)}：${firstSentence(info.result)}`,
+        src: `routine/${info.runId}`,
+      });
     } else {
       log.info(`scheduled run ${info.runId} finished with nothing to report (empty result); nothing delivered to the bot dm`);
     }

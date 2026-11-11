@@ -82,7 +82,7 @@
 说话方式、汇报格式、工作流程都由 SOUL 决定，这里不预设。
 </instructions>
 
-=== tools（34 个，紧凑 JSON 18159 字符；下面是格式化后的同一份）===
+=== tools（34 个，紧凑 JSON 18419 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -175,7 +175,7 @@
     "type": "function",
     "function": {
       "name": "memory_search",
-      "description": "Search memory files and past conversations (L2+L3). Use it to recall an earlier decision instead of guessing. `since` (ISO date or epoch ms) restricts to newer hits.",
+      "description": "Search memory files and past conversations (L2+L3). Use it to recall an earlier decision instead of guessing. `since` (ISO date or epoch ms) restricts to newer hits. A conversation hit carries a `c<conversationId>#e<entryId>` locator: split it into `session_read` `conversationId` / `entryId` to expand that hit.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -203,7 +203,7 @@
     "type": "function",
     "function": {
       "name": "session_read",
-      "description": "Read a window of the transcript around an entry, e.g. to expand a memory_search hit.",
+      "description": "Read a window of the transcript around an entry, e.g. to expand a memory_search hit. entryId is the `#e…` part of a hit locator (`c<conversationId>#e<entryId>`); omit it to read the newest entries.",
       "parameters": {
         "type": "object",
         "properties": {

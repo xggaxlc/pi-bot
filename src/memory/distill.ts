@@ -14,8 +14,10 @@ import { conversationIdOf, conversationKey } from '../runtime/ids.js';
 import type { ModelManager } from '../runtime/models.js';
 import { resolveMemoryConfig } from './config.js';
 import type { MemoryDb } from './db.js';
-import { extractTopicsSection } from './store.js';
+import { entryMeta, extractTopicsSection, CAPACITY_REPLACE_ONLY_RATIO, PIN_REQUEST } from './store.js';
 import type { MemoryStore, MemoryView } from './store.js';
+import { appendJournalLine } from './journal.js';
+import { AppThread } from '../runtime/docs.js';
 
 const log = createLogger('memory-distill');
 
@@ -31,7 +33,7 @@ export const MAX_DISTILLED_SUMMARY_CHARS = 180;
 export const MAX_DISTILLED_TOPIC_CHARS = 4000;
 
 /** Once `MEMORY.md` reaches 80% of its character limit, distillation may only `replace`, `archive_to_topic`, or skip. */
-export const CAPACITY_REPLACE_ONLY_RATIO = 0.8;
+export { CAPACITY_REPLACE_ONLY_RATIO };
 
 const DISTILL_MAX_OUTPUT_TOKENS = 1536;
 const ENTRY_PAGE_SIZE = 200;
@@ -87,7 +89,7 @@ export type DistillDecision =
 
 export type DistillOutcome = {
   status: 'applied' | 'none' | 'skipped';
-  action?: 'add' | 'replace' | 'archive_to_topic';
+  action?: 'add' | 'replace' | 'archive_to_topic' | 'journal';
   reason?: string;
 };
 
@@ -486,6 +488,11 @@ function normalizeEntryText(text: string): string {
 export function validateAndApplyDistillDecision(input: {
   decision: DistillDecision | { action: 'invalid'; reason: string };
   snapshotEntries: readonly string[];
+  /**
+   * 1-based indices of entries carrying `pin` (M-c). Automatic distillation must not touch a fact the user asked to
+   * remember: `replace` / `archive_to_topic` skip with reason `pinned`. An empty set means "no pins known".
+   */
+  pinnedIndices?: ReadonlySet<number>;
   nearCap: boolean;
   memory: MemoryStore;
   bot: BotConfig;
@@ -524,6 +531,8 @@ export function validateAndApplyDistillDecision(input: {
     for (const idx of decision.indices) {
       const target = input.snapshotEntries[idx - 1];
       if (!target) return { status: 'skipped', reason: 'index_out_of_range' };
+      // A pinned fact stays where the user put it (M-c): archiving moves it to L3, which is still a move.
+      if (input.pinnedIndices?.has(idx)) return { status: 'skipped', reason: 'pinned' };
       targetEntries.push(target);
     }
 
@@ -585,6 +594,9 @@ export function validateAndApplyDistillDecision(input: {
   const targetOldText = input.snapshotEntries[decision.index - 1];
   if (!targetOldText) {
     return { status: 'skipped', reason: 'index_out_of_range' };
+  }
+  if (input.pinnedIndices?.has(decision.index)) {
+    return { status: 'skipped', reason: 'pinned' };
   }
   if (targetOldText.trim() === decision.content.trim()) {
     return { status: 'none', reason: 'unchanged' };
@@ -811,6 +823,11 @@ async function runDistillTaskMemory(
     decision,
     snapshotEntries,
     nearCap,
+    pinnedIndices: new Set(
+      deps.memory
+        .entriesRaw('bot', bot)
+        .flatMap((entry, index) => (entryMeta(entry)?.pin ? [index + 1] : [])),
+    ),
     memory: deps.memory,
     bot,
     conversationId: executionConversationId(board),
@@ -848,6 +865,348 @@ export function createMemoryDistillTask(deps: DistillDeps) {
           () => ({ status: 'terminal', outcome: { status: 'completed', result } }),
           ctx,
         );
+      },
+    },
+    abort: async (_task, runtime, ctx) => {
+      await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'aborted' } }), ctx);
+    },
+  });
+}
+
+// ------------------------------------------------------- DM distillation (M-e)
+
+/**
+ * DM distillation (02-spec-memory §5). A DM's compaction and reset throw away the transcript — that is exactly the
+ * moment its reusable conclusions should be distilled, while the transcript still exists. Separate task name from
+ * `app.memory.distill` because the state key there is the task id and there is no task here: the unit is
+ * `(conversation, headEntryId)`.
+ */
+export const DM_DISTILL_TASK_NAME = 'app.memory.distill-dm';
+
+/** How many of the dm's newest entries the window holds — one compaction interval, bounded. */
+const DM_WINDOW_ENTRIES = 200;
+
+/** Idempotency key: the same head of the same conversation distils once. */
+export function dmDistillStateKey(conversationId: string, headEntryId: string): string {
+  return `distilled:dm:${conversationId}:${headEntryId}`;
+}
+
+export interface DmProfileDecision {
+  action: 'none' | 'add' | 'replace';
+  index?: number;
+  content?: string;
+}
+
+export interface DmDistillDecision {
+  /** One journal line, or `''`. Journal is the default sink: it never consumes L1. */
+  journal: string;
+  profile: DmProfileDecision;
+}
+
+const DM_DISTILL_SYSTEM_PROMPT = [
+  '你是「会话记忆提炼器」：一个 Bot 与用户的私聊即将被压缩或重置，你只在这条私聊的正文里找出**以后还用得上**的东西。',
+  '',
+  '## 输出（严格一个 JSON 对象，不要代码块、不要解释）',
+  '{"journal":"一行结论（<=150字，写清现象/根因/做法）","profile":{"action":"none"}}',
+  '',
+  '- `journal`：这次对话里值得留在时间线上的一件事。没有就给空字符串。',
+  '- `profile`：**默认 `none`**。只有这两种情况才动 Bot 自己的长期记忆：',
+  '  1. `{"action":"replace","index":k,"content":"..."}`：条目 [k] 与新结论是同一件事，合并后更准确；',
+  '  2. `{"action":"add","content":"..."}`：仅在**用户明确要求记住**时才允许，系统会复核用户原话。',
+  '- 禁止：删除条目、归档到主题文件、写用户个人偏好到 `user` 作用域、任何密钥/Token、任务号/交付流水账。',
+  '- 宁缺毋滥：没有跨会话可复用的结论就返回 `{"journal":"","profile":{"action":"none"}}`。',
+].join('\n');
+
+/** One user/assistant turn of the window, as the model sees it. Tool noise and bookkeeping are dropped. */
+function dmEntryOf(record: EntryRecord): { role: 'user' | 'assistant'; text: string } | undefined {
+  if (record.kind === 'pi.compaction' || record.kind === 'pi.reset') return undefined;
+  const message = record.model?.[0] as { role?: string; content?: unknown } | undefined;
+  if (!message || (message.role !== 'user' && message.role !== 'assistant')) return undefined;
+  const text = extractPlainText(message.content).trim();
+  if (!text) return undefined;
+  return { role: message.role, text };
+}
+
+export function parseDmDistillDecision(rawText: string): DmDistillDecision | { action: 'invalid'; reason: string } {
+  const json = extractJsonObject(rawText.trim());
+  if (!json) return { action: 'invalid', reason: 'not_json' };
+  let record: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(json) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { action: 'invalid', reason: 'not_object' };
+    record = parsed as Record<string, unknown>;
+  } catch {
+    return { action: 'invalid', reason: 'bad_json' };
+  }
+  const journal = typeof record.journal === 'string' ? normalizeEntryText(record.journal) : '';
+  const rawProfile = record.profile;
+  if (rawProfile === undefined || rawProfile === null) return { journal, profile: { action: 'none' } };
+  if (typeof rawProfile !== 'object' || Array.isArray(rawProfile)) return { action: 'invalid', reason: 'bad_profile' };
+  const profile = rawProfile as Record<string, unknown>;
+  const action = typeof profile.action === 'string' ? profile.action : 'none';
+  if (action === 'none') return { journal, profile: { action: 'none' } };
+  const content = typeof profile.content === 'string' ? normalizeEntryText(profile.content) : '';
+  if (!content) return { action: 'invalid', reason: 'empty_content' };
+  if (content.length > MAX_DISTILLED_ENTRY_CHARS) return { action: 'invalid', reason: 'entry_too_long' };
+  if (action === 'add') return { journal, profile: { action: 'add', content } };
+  if (action === 'replace') {
+    const index = Number(profile.index);
+    if (!Number.isInteger(index) || index < 1) return { action: 'invalid', reason: 'bad_index' };
+    return { journal, profile: { action: 'replace', index, content } };
+  }
+  return { action: 'invalid', reason: `unknown_action:${action}` };
+}
+
+/**
+ * Apply a DM decision. Two hard rules the model cannot talk its way around:
+ * - `add` needs the user's own words in this window to ask for it (`PIN_REQUEST`), and room below 80%;
+ * - `replace` never touches a pinned entry.
+ * Everything else lands in the journal, which costs no L1 quota.
+ */
+export function applyDmDistillDecision(input: {
+  decision: DmDistillDecision | { action: 'invalid'; reason: string };
+  memoryEntries: readonly string[];
+  pinnedIndices: ReadonlySet<number>;
+  nearCap: boolean;
+  windowUserText: string;
+  memory: MemoryStore;
+  bot: BotConfig;
+  conversationId: string;
+}): DistillOutcome {
+  const { decision } = input;
+  if ('action' in decision) return { status: 'skipped', reason: decision.reason };
+  const dm = decision as DmDistillDecision;
+
+  const actor = { botId: input.bot.id, conversationId: input.conversationId, source: 'dm' as const };
+  let applied = false;
+  let action: DistillOutcome['action'];
+
+  if (dm.journal) {
+    if (appendJournalLine({ botId: input.bot.id, text: dm.journal, src: 'dm' })) {
+      applied = true;
+      action = 'journal';
+    }
+  }
+
+  const profile = dm.profile;
+  if (profile.action === 'replace') {
+    const index = profile.index ?? 0;
+    const target = input.memoryEntries[index - 1];
+    if (!target) return { status: applied ? 'applied' : 'skipped', action, reason: 'index_out_of_range' };
+    if (input.pinnedIndices.has(index)) return { status: applied ? 'applied' : 'skipped', action, reason: 'pinned' };
+    const result = input.memory.apply('bot', { action: 'replace', oldText: target, content: profile.content ?? '' }, input.bot, actor);
+    if (result.ok) {
+      applied = true;
+      action = 'replace';
+    } else {
+      return { status: applied ? 'applied' : 'skipped', action, reason: `store_rejected:${result.message}` };
+    }
+  } else if (profile.action === 'add') {
+    if (!PIN_REQUEST.test(input.windowUserText)) {
+      return { status: applied ? 'applied' : 'skipped', action, reason: 'add_requires_user_request' };
+    }
+    if (input.nearCap) return { status: applied ? 'applied' : 'skipped', action, reason: 'over_capacity_add_forbidden' };
+    const result = input.memory.apply('bot', { action: 'add', content: profile.content ?? '' }, input.bot, {
+      ...actor,
+      userText: input.windowUserText,
+      // Verified above: the user asked for it in this window, so this entry is a pinned fact.
+      pin: true,
+    });
+    if (result.ok) {
+      applied = true;
+      action = 'add';
+    } else {
+      return { status: applied ? 'applied' : 'skipped', action, reason: `store_rejected:${result.message}` };
+    }
+  }
+
+  return applied ? { status: 'applied', action } : { status: 'none' };
+}
+
+const inFlightDmDistills = new Map<string, Promise<DistillOutcome>>();
+
+export interface DmDistillInput {
+  conversationId: string;
+  reason: 'compact' | 'reset';
+  headEntryId: string;
+}
+
+/**
+ * Distil one DM. Idempotent across replays through `index_state`; never throws on a bad model answer, a missing model
+ * or a missing conversation, and **never** re-freezes a snapshot (the memory reaches the prompt at the next
+ * compaction, reset or dispatch, exactly like the work-order distillation).
+ */
+export async function distillDmMemory(
+  input: DmDistillInput,
+  deps: DistillDeps,
+  ctx: Context,
+  signal?: AbortSignal,
+): Promise<DistillOutcome> {
+  const key = dmDistillStateKey(input.conversationId, input.headEntryId);
+  const existing = inFlightDmDistills.get(key);
+  if (existing) return existing;
+  const run = runDistillDmMemory(input, deps, ctx, signal).finally(() => {
+    if (inFlightDmDistills.get(key) === run) inFlightDmDistills.delete(key);
+  });
+  inFlightDmDistills.set(key, run);
+  return run;
+}
+
+async function runDistillDmMemory(
+  input: DmDistillInput,
+  deps: DistillDeps,
+  ctx: Context,
+  signal?: AbortSignal,
+): Promise<DistillOutcome> {
+  const stateKey = dmDistillStateKey(input.conversationId, input.headEntryId);
+  if (deps.memoryDb.state(stateKey)) return { status: 'skipped', reason: 'already_distilled' };
+  const markSettled = (outcome: DistillOutcome): DistillOutcome => {
+    deps.memoryDb.setState(
+      stateKey,
+      JSON.stringify({ at: Date.now(), status: outcome.status, action: outcome.action, reason: outcome.reason }),
+    );
+    return outcome;
+  };
+
+  const thread = await deps.harness().commit(
+    async (tx) => {
+      const doc = await tx.doc(AppThread, conversationIdOf(input.conversationId));
+      // Copy the two fields out inside the transaction: a doc read is bound to the overlay, which is settled (and
+      // unusable) the moment `commit` returns.
+      return doc ? { botId: String(doc.botId), kind: String(doc.kind) } : undefined;
+    },
+    ctx,
+  );
+  if (!thread || thread.kind !== 'dm') return { status: 'skipped', reason: 'not_a_dm' };
+  const bot = deps.store.getBot(thread.botId);
+  if (!bot) return markSettled({ status: 'skipped', reason: 'missing_bot' });
+
+  if (!resolvePluginIds({ bot, known: PLUGIN_META }).includes('memory')) {
+    return markSettled({ status: 'skipped', reason: 'plugin_disabled' });
+  }
+  const config = resolveMemoryConfig(bot);
+  if (config.autoReview !== 'review' && config.autoReview !== 'both') {
+    return markSettled({ status: 'skipped', reason: 'auto_review_off' });
+  }
+
+  const conversation = await deps.harness().conversation(conversationIdOf(input.conversationId), ctx);
+  if (!conversation) return markSettled({ status: 'skipped', reason: 'missing_conversation' });
+  const ascending = await readRecentDmEntriesAscending(conversation, ctx);
+  // The window is «up to the head this run was enqueued for»: on a reset the run starts after the reset entry exists,
+  // and reading past the head would distil the new empty topic instead of the one that was thrown away.
+  const headId = Number(input.headEntryId);
+  const upto = Number.isFinite(headId) ? ascending.filter((record) => Number(record.id) <= headId) : ascending;
+  // And only the current topic: a reset or compaction already put everything before its own marker out of the model's
+  // context, so distilling it again would re-learn what was distilled last time (and duplicate journal lines).
+  let boundary = -1;
+  for (let i = upto.length - 1; i >= 0; i -= 1) {
+    const kind = upto[i]!.kind;
+    if (kind === 'pi.reset' || kind === 'pi.compaction') {
+      boundary = i;
+      break;
+    }
+  }
+  const window = (boundary >= 0 ? upto.slice(boundary + 1) : upto)
+    .map(dmEntryOf)
+    .filter((entry): entry is { role: 'user' | 'assistant'; text: string } => entry !== undefined)
+    .slice(-DM_WINDOW_ENTRIES);
+  const windowUserText = window
+    .filter((entry) => entry.role === 'user')
+    .map((entry) => entry.text)
+    .join('\n');
+  if (!windowUserText.trim()) {
+    // Nothing the user said: there is no fact to distil, and calling a model would only burn tokens (02-spec §5).
+    return markSettled({ status: 'none', reason: 'no_user_message' });
+  }
+
+  const model = resolveReviewChatModel(deps.models, bot, config.reviewModel);
+  if (!model) {
+    log.warn(`skipping dm distillation for ${input.conversationId}: no resolvable review model for bot ${bot.id}`);
+    return markSettled({ status: 'skipped', reason: 'no_model' });
+  }
+
+  const memoryView = deps.memory.read('bot', bot);
+  const nearCap =
+    memoryView.entries.length > 0 && memoryView.used >= Math.floor(memoryView.limit * CAPACITY_REPLACE_ONLY_RATIO);
+  const now = Date.now();
+  const userPrompt = [
+    `Bot：${bot.name}`,
+    `触发原因：${input.reason === 'compact' ? '上下文压缩' : '上下文重置'}`,
+    '',
+    '## Bot 现有记忆（仅 bot 作用域，按序号引用）',
+    memoryView.entries.length > 0
+      ? memoryView.entries.map((entry, index) => `[${index + 1}] ${entry}`).join('\n')
+      : '（空）',
+    nearCap
+      ? `⚠️ 容量已达 ${memoryView.used}/${memoryView.limit}（≥80%）：禁止 add，只能 replace 或不动。`
+      : `当前容量：${memoryView.used}/${memoryView.limit} 字符。`,
+    '',
+    `## 这条私聊最近 ${window.length} 条正文（按时间顺序）`,
+    window.map((entry) => `${entry.role === 'user' ? '用户' : 'Bot'}：${clipBlock(entry.text, 400)}`).join('\n'),
+    '',
+    '请仅输出一个 JSON 对象。',
+  ].join('\n');
+  const messages: Message[] = [
+    { role: 'system', content: DM_DISTILL_SYSTEM_PROMPT, timestamp: now },
+    {
+      role: 'user',
+      content: [{ type: 'text', text: userPrompt }],
+      timestamp: now,
+    },
+  ];
+
+  const thinking = clampThinkingLevel(model, 'off');
+  const response = await deps.models.models.completeSimple(model, { messages }, {
+    cacheRetention: 'none',
+    maxTokens: DISTILL_MAX_OUTPUT_TOKENS,
+    signal,
+    ...(thinking === 'off' ? {} : { reasoning: thinking }),
+  });
+  if (signal?.aborted) return { status: 'skipped', reason: 'aborted' };
+  if (response.stopReason === 'error' || response.stopReason === 'aborted') {
+    log.warn(`dm distillation model call ended with ${response.stopReason} for ${input.conversationId}`);
+    return markSettled({ status: 'skipped', reason: `model_${response.stopReason}` });
+  }
+
+  const decision = parseDmDistillDecision(assistantResponseText(response));
+  const outcome = applyDmDistillDecision({
+    decision,
+    memoryEntries: memoryView.entries,
+    pinnedIndices: new Set(
+      deps.memory
+        .entriesRaw('bot', bot)
+        .flatMap((entry, index) => (entryMeta(entry)?.pin ? [index + 1] : [])),
+    ),
+    nearCap,
+    windowUserText,
+    memory: deps.memory,
+    bot,
+    conversationId: input.conversationId,
+  });
+  if (outcome.status === 'applied') {
+    log.info(`distilled dm memory (${outcome.action}) for ${bot.id} in ${input.conversationId}`);
+  }
+  return markSettled(outcome);
+}
+
+/** Durable background task (`app.memory.distill-dm`), owned by the dm it reads. */
+export function createDmDistillTask(deps: DistillDeps) {
+  return defineTask<DmDistillInput, { phase: 'distill' }, DistillOutcome, object>({
+    name: DM_DISTILL_TASK_NAME,
+    version: 1,
+    initial: () => ({ phase: 'distill' }),
+    phases: {
+      distill: async (task, runtime, ctx) => {
+        let result: DistillOutcome;
+        try {
+          result = await distillDmMemory(task.input, deps, ctx, runtime.signal);
+        } catch (error) {
+          if (runtime.signal.aborted) return;
+          log.warn(`dm memory distillation failed for ${task.input.conversationId}`, error);
+          result = { status: 'skipped', reason: 'exception' };
+        }
+        if (runtime.signal.aborted) return;
+        await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'completed', result } }), ctx);
       },
     },
     abort: async (_task, runtime, ctx) => {

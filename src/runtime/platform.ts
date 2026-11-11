@@ -33,7 +33,7 @@ import { skillIndexCache } from '../domain/skills-cache.js';
 import { loadCompactionSettings, reserveFromTrigger, saveCompactionSettings } from '../domain/compaction.js';
 import type { CompactionPolicy } from '../domain/compaction.js';
 import { getSpec, triggerTokensForModel, writeBotOverrides, writeGlobalSettings, writeModelCompaction } from '../domain/settings.js';
-import { savePluginsFile } from '../domain/plugins.js';
+import { savePluginsFile, resolvePluginIds } from '../domain/plugins.js';
 import type { PluginsFile } from '../domain/plugins.js';
 import { saveSecurityPolicy } from '../domain/security.js';
 import type { SecurityPolicy } from '../domain/security.js';
@@ -51,8 +51,14 @@ import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
 import { closeAllMcpClients, initMcp } from '../plugins/mcp.js';
 import { MemoryStore } from '../memory/store.js';
 import { resolveMemoryConfig } from '../memory/config.js';
-import { createMemoryDistillTask, distillStateKey } from '../memory/distill.js';
+import { createDmDistillTask, createMemoryDistillTask, dmDistillStateKey, distillStateKey } from '../memory/distill.js';
 import { CHUNKS_PER_CONVERSATION, MemoryDb } from '../memory/db.js';
+import {
+  appendJournalLine,
+  journalDayOfPath,
+  journalHitLine,
+  journalWithinWindow,
+} from '../memory/journal.js';
 import type { MemoryScope } from '../memory/store.js';
 import { createLogger } from '../log.js';
 import { createApprovals } from './approvals.js';
@@ -283,6 +289,7 @@ export class Platform {
   private assignmentResumeTask!: ReturnType<typeof createAssignmentResumeTask>;
   private subagentTask!: ReturnType<typeof createSubagentTask>;
   private memoryDistillTask!: ReturnType<typeof createMemoryDistillTask>;
+  private dmDistillTask!: ReturnType<typeof createDmDistillTask>;
   private storage!: Awaited<ReturnType<typeof openNodeSqliteStorage>>;
   /** Pid file guarding `runtime.db` against a second owner still draining a shutdown (see `runtime-lock.ts`). */
   private runtimeLock?: RuntimeLock;
@@ -523,10 +530,18 @@ export class Platform {
       models: this.models,
       harness: () => this.harness,
     });
+    this.dmDistillTask = createDmDistillTask({
+      db: this.db,
+      store: this.store,
+      memory: this.memory,
+      memoryDb: this.memoryDb,
+      models: this.models,
+      harness: () => this.harness,
+    });
     // SAFETY: an extension with only `tasks` is a valid Extension; the cast only satisfies the tool generic.
     const assignmentExtension = {
       name: 'assignments',
-      tasks: [this.assignmentTask, this.assignmentResumeTask, this.subagentTask, this.memoryDistillTask, this.scheduler.runTask],
+      tasks: [this.assignmentTask, this.assignmentResumeTask, this.subagentTask, this.memoryDistillTask, this.dmDistillTask, this.scheduler.runTask],
     } as unknown as Extension;
     this.registry.install(assignmentExtension);
 
@@ -749,6 +764,7 @@ export class Platform {
       listSkills: (botId) => platform.listSkills(botId),
       readSkill: (botId, name) => platform.readSkill(botId, name),
       sessionRead: (input) => platform.sessionRead(input),
+      lastUserMessage: (conversationId) => platform.lastUserMessage(conversationId),
       refreshThreadMemory: (conversationId) => platform.refreshMemory(conversationId),
       markTaskDriver: (conversationId, taskId) => platform.markTaskDriver(conversationId, taskId),
       clearTaskDriver: (conversationId, taskId) => platform.clearTaskDriver(conversationId, taskId),
@@ -761,6 +777,8 @@ export class Platform {
         platform.harness.conversation(conversationIdOf(conversationId), ctx),
       createTaskWorkerConversation: (input) => platform.createTaskWorkerConversation(input),
       scheduleTaskMemoryDistill: (taskId) => platform.scheduleTaskMemoryDistill(taskId),
+      enqueueDmDistill: (conversationId, reason) => platform.enqueueDmDistill(conversationId, reason),
+      appendJournal: (input) => platform.appendJournal(input),
       listScheduledTasks: (botId) => platform.listScheduledTasks(botId),
       listScheduledTaskRuns: (scheduleId, limit) => platform.listScheduledTaskRuns(scheduleId, limit),
       createScheduledTask: (input) => platform.createScheduledTask(input),
@@ -816,6 +834,52 @@ export class Platform {
   }
 
   // --------------------------------------------------------------- threads
+  /**
+   * One line in a Bot's journal (M-d). `onceKey` rides on `index_state` (the same table distillation de-duplicates
+   * with): a replay finds the key and writes nothing. Journal failures are logged by the writer and never thrown.
+   */
+  appendJournal(input: { botId: string; text: string; src: string; onceKey?: string }): boolean {
+    if (input.onceKey && this.memoryDb.state(input.onceKey)) return false;
+    const written = appendJournalLine({ botId: input.botId, text: input.text, src: input.src });
+    if (written && input.onceKey) this.memoryDb.setState(input.onceKey, JSON.stringify({ at: Date.now() }));
+    return written;
+  }
+
+  /**
+   * Enqueue DM distillation (`app.memory.distill-dm`) for a dm that is about to be compacted or reset (M-e).
+   *
+   * Enqueued **before** the re-freeze; the task is `background: true`, so its writes may land just after this snapshot —
+   * that is the same timing the work-order distillation has, and it is why the task never calls `refreshMemory`.
+   * Only the Bot's own dm, only when the memory plugin and its `autoReview` allow it, and only once per head entry.
+   * A failure here is logged and never blocks the compaction or reset that asked for it.
+   */
+  async enqueueDmDistill(conversationId: string, reason: 'compact' | 'reset'): Promise<void> {
+    try {
+      const thread = await this.harness.snapshot(AppThread, conversationIdOf(conversationId), ctx);
+      if (!thread || thread.kind !== 'dm') return;
+      const bot = this.store.getBot(thread.botId);
+      if (!bot) return;
+      if (!resolvePluginIds({ bot, known: PLUGIN_META }).includes('memory')) return;
+      const config = resolveMemoryConfig(bot);
+      if (config.autoReview !== 'review' && config.autoReview !== 'both') return;
+      const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
+      if (!conversation) return;
+      const newest = await conversation.entries({ order: 'descending' }, 1, undefined, ctx);
+      const headEntryId = newest.items[0] ? String(newest.items[0].id) : '';
+      if (!headEntryId) return;
+      if (this.memoryDb.state(dmDistillStateKey(conversationId, headEntryId))) return;
+      await this.harness.commit(async (tx) => {
+        await tx.createTask(
+          this.dmDistillTask,
+          { conversationId, reason, headEntryId },
+          { ownership: { kind: 'conversation' }, conversationId: conversationIdOf(conversationId), background: true },
+        );
+      }, ctx);
+    } catch (error) {
+      log.warn(`enqueueing dm distillation for ${conversationId} failed`, error);
+    }
+  }
+
   async whoIs(conversationId: string): Promise<{ bot: BotConfig; thread: ThreadDoc | undefined }> {
     const thread = await this.harness.snapshot(AppThread, conversationIdOf(conversationId), ctx);
     let botId = thread?.botId ?? '';
@@ -973,6 +1037,8 @@ export class Platform {
    * of the moments where the prompt changes anyway (design §4.1) — so refreshing costs no cache hit.
    */
   async resetThread(conversationId: string, handoff?: string): Promise<void> {
+    // M-e: while the transcript still exists, distil what this dm is worth keeping (enqueued, not awaited).
+    await this.enqueueDmDistill(conversationId, 'reset');
     await this.threads.refreshMemory(conversationId);
     const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
     if (!conversation) throw new Error(`会话不存在: ${conversationId}`);
@@ -2817,9 +2883,20 @@ export class Platform {
       { scope: 'user', owner: 'global' },
       { scope: 'bot', owner: bot.id },
     ];
-    return this.memoryDb
-      .searchDocs(query, owners, limit, since)
-      .map((hit) => `· [${hit.scope}] ${path.basename(hit.path)}\n  ${hit.text.slice(0, 300).replace(/\n/g, ' ')}`);
+    const lines: string[] = [];
+    for (const hit of this.memoryDb.searchDocs(query, owners, limit, since)) {
+      // Journal files (M-d) get their own hit shape: the day, then the one line that matched. Older than the
+      // 90-day window stays on disk but is not searched (02-spec-memory §4).
+      const day = journalDayOfPath(hit.path);
+      if (day === undefined) {
+        lines.push(`· [${hit.scope}] ${path.basename(hit.path)}\n  ${hit.text.slice(0, 300).replace(/\n/g, ' ')}`);
+        continue;
+      }
+      if (!journalWithinWindow(day)) continue;
+      const line = journalHitLine(hit.text, query);
+      if (line) lines.push(`· [journal ${day}] ${line}`);
+    }
+    return lines;
   }
 
   private searchChunks(query: string, bot: BotConfig, limit: number, since?: number): string[] {
@@ -2828,10 +2905,17 @@ export class Platform {
       .searchChunks(query, scopes, limit, since)
       .sort((a, b) => b.ts - a.ts)
       .slice(0, limit)
-      .map((hit) => `· [会话 ${hit.conversationId}] ${hit.text.slice(0, 400).replace(/\n/g, ' ')}`);
+      // `c<conversationId>#e<entryId>`: the two arguments `session_read` needs, written as one locator (M-b).
+      .map((hit) => `· [会话 c${hit.conversationId}#e${hit.entryId}] ${hit.text.slice(0, 400).replace(/\n/g, ' ')}`);
   }
 
-  /** Expand a search hit: a window of another conversation's transcript around one entry. */
+  /**
+   * Expand a search hit: a window of another conversation's transcript around one entry (M-b).
+   *
+   * Reads the conversation's entries **by range** instead of calling `transcript()`: `transcript` only holds the
+   * current topic and is capped, so a hit older than either could never be opened — the anchor is looked up in the
+   * page that actually contains it, and a miss says so instead of silently showing the newest entries.
+   */
   async sessionRead(input: {
     conversationId: string;
     targetConversationId: string;
@@ -2843,12 +2927,59 @@ export class Platform {
     const thread = await this.threads.thread(input.targetConversationId);
     if (!thread) return `会话 ${input.targetConversationId} 不在可访问范围内。`;
     if (thread.botId !== bot.id) return '这个会话不属于你，无法读取。';
-    const entries = await this.transcript(input.targetConversationId, 400);
-    const anchor = input.aroundEntryId ? entries.findIndex((entry) => entry.id === input.aroundEntryId) : entries.length - 1;
-    if (anchor < 0) return '没有找到该条目。';
-    const half = Math.floor(input.window / 2);
-    const slice = entries.slice(Math.max(0, anchor - half), Math.min(entries.length, anchor + half + 1));
-    return slice.map((entry) => `[${entry.role}${entry.toolName ? `:${entry.toolName}` : ''}] ${entry.text.slice(0, 800)}`).join('\n\n');
+    const conversation = await this.harness.conversation(conversationIdOf(input.targetConversationId), ctx);
+    if (!conversation) return `会话 ${input.targetConversationId} 不在可访问范围内。`;
+
+    const size = Math.min(Math.max(input.window, 2), 60);
+    const half = Math.floor(size / 2);
+    const anchor = (input.aroundEntryId ?? '').trim();
+    if (!anchor) {
+      const page = await conversation.entries({ order: 'descending' }, size, undefined, ctx);
+      return this.renderEntryWindow([...page.items].reverse());
+    }
+
+    const id = Number(anchor);
+    if (!Number.isInteger(id) || id <= 0) return '没有找到该条目。';
+    const from = Math.max(1, id - half);
+    const page = await conversation.entries(
+      { order: 'ascending', minEntryId: entryIdOf(String(from)) },
+      size + half,
+      undefined,
+      ctx,
+    );
+    const slice = page.items.filter((record) => Number(record.id) <= id + half);
+    if (!slice.some((record) => Number(record.id) === id)) return '没有找到该条目。';
+    return this.renderEntryWindow(slice);
+  }
+
+  private renderEntryWindow(records: EntryRecord[]): string {
+    const lines: string[] = [];
+    for (const record of records) {
+      const entry = this.toThreadEntry(record);
+      if (!entry) continue;
+      lines.push(`[${entry.role}${entry.toolName ? `:${entry.toolName}` : ''}] ${entry.text.slice(0, 800)}`);
+    }
+    return lines.join('\n\n');
+  }
+
+  /**
+   * The newest user message of a conversation, read through the same `toThreadEntry` mapping the transcript uses so
+   * "user" means exactly what the UI shows. A read failure is logged and treated as "no user words": the only cost of
+   * an empty answer is a missing `pin`, never a failed write (M-c).
+   */
+  async lastUserMessage(conversationId: string): Promise<string> {
+    try {
+      const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
+      if (!conversation) return '';
+      const page = await conversation.entries({ order: 'descending' }, 20, undefined, ctx);
+      for (const record of page.items) {
+        const entry = this.toThreadEntry(record);
+        if (entry?.role === 'user' && entry.text.trim()) return entry.text;
+      }
+    } catch (error) {
+      log.warn(`reading the last user message of ${conversationId} failed`, error);
+    }
+    return '';
   }
 
   /**

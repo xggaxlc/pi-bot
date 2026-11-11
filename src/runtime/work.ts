@@ -181,7 +181,7 @@ export function toStopAllSubagent(run: SubagentRun): StopAllSubagent {
  * `''` means "nothing was stopped": the caller writes no note at all.
  */
 export function stopAllMessage(input: { tasks: number; subagents: number; turn: boolean; truncated: boolean }): string {
-  const tail = input.truncated ? '还有未列出的工作，请再停一次。' : '';
+  const tail = input.truncated ? '还有未列出的工作，停完请再点一次。' : '';
   if (input.tasks > 0 || input.subagents > 0) {
     return `已停止：${input.tasks} 个任务、${input.subagents} 个后台任务。定时任务没有停。${tail}`;
   }

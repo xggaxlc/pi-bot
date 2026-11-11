@@ -6,6 +6,7 @@ import { conversationIdOf, conversationKey } from './ids.js';
 import { assignRequestId, reportCopyRequestId, reportRequestId, taskContinueRequestId } from './work-ids.js';
 import { TURN_LIMIT_NO_TEXT, TURN_LIMIT_REASON, MODEL_ERROR_REASON, PROVIDER_ERROR_REASON, UNKNOWN_REASON, failureCopy, parseTurnLimitTurns, turnLimitCopy } from './turn-limit.js';
 import { createLogger } from '../log.js';
+import { firstSentence } from '../memory/journal.js';
 
 const log = createLogger('assignment');
 

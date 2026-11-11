@@ -2,7 +2,7 @@ import { CompactionTask, defineExtension, defineTool, hook, section } from '@ear
 import { obj, opt, str } from '@earendil-works/pi-schema';
 import { AppMemory, AppThread } from '../runtime/docs.js';
 import type { PluginServices } from '../runtime/services.js';
-import { bodyLength, renderUsage } from '../memory/store.js';
+import { bodyLength, renderUsage, stripEntryMeta } from '../memory/store.js';
 import type { MemoryOp, MemoryScope } from '../memory/store.js';
 import type { MemoryConfig } from '../memory/config.js';
 import { conversationKey } from '../runtime/ids.js';
@@ -73,9 +73,20 @@ export function createMemoryPlugin(services: PluginServices) {
         botId: bot.id,
         conversationId: conversationKey(api.conversationId),
         source: 'tool',
+        // M-c: only the user's own words can mark an entry `pin`. Read once, and only when the write could pin.
+        userText:
+          action === 'add' || action === 'replace'
+            ? await services.lastUserMessage(conversationKey(api.conversationId))
+            : undefined,
       });
+      // A frozen snapshot only changes at the next freeze (reset / compaction / dispatch). Saying so is the difference
+      // between the model trusting its own write and re-reading memory to “check it stuck” (M-e).
+      const frozenNote =
+        result.ok && action !== 'view' && services.memoryConfig(bot).injection === 'frozen'
+          ? '\n\n本会话提示词要到下次重置或压缩才更新。'
+          : '';
       return {
-        output: [{ type: 'text' as const, text: `${result.ok ? '' : '✗ '}${result.message}\n\n${renderUsage(result.view)}` }],
+        output: [{ type: 'text' as const, text: `${result.ok ? '' : '✗ '}${result.message}\n\n${renderUsage(result.view)}${frozenNote}` }],
         isError: !result.ok,
         details: { scope, used: result.view.used, limit: result.view.limit },
       };
@@ -162,7 +173,7 @@ export function createMemoryPlugin(services: PluginServices) {
   const memorySearch = defineTool({
     name: 'memory_search',
     description:
-      'Search memory files and past conversations (L2+L3). Use it to recall an earlier decision instead of guessing. `since` (ISO date or epoch ms) restricts to newer hits.',
+      'Search memory files and past conversations (L2+L3). Use it to recall an earlier decision instead of guessing. `since` (ISO date or epoch ms) restricts to newer hits. A conversation hit carries a `c<conversationId>#e<entryId>` locator: split it into `session_read` `conversationId` / `entryId` to expand that hit.',
     parameters: obj({ query: str(), scope: opt(str()), limit: opt(str()), since: opt(str()) }),
     execute: async (rawArgs, api) => {
       const args = rawArgs as { query?: string; scope?: string; limit?: string; since?: string };
@@ -188,7 +199,8 @@ export function createMemoryPlugin(services: PluginServices) {
 
   const sessionRead = defineTool({
     name: 'session_read',
-    description: 'Read a window of the transcript around an entry, e.g. to expand a memory_search hit.',
+    description:
+      'Read a window of the transcript around an entry, e.g. to expand a memory_search hit. entryId is the `#e…` part of a hit locator (`c<conversationId>#e<entryId>`); omit it to read the newest entries.',
     parameters: obj({ conversationId: str(), entryId: opt(str()), window: opt(str()) }),
     execute: async (rawArgs, api) => {
       const args = rawArgs as { conversationId?: string; entryId?: string; window?: string };
@@ -222,12 +234,13 @@ export function createMemoryPlugin(services: PluginServices) {
       if (config.injection === 'live') {
         const view = services.memory.read(scope, bot);
         if (!view.text.trim()) return undefined;
-        return `${view.text.trim()}\n\n(${view.used}/${view.limit} 字符)`;
+        // Metadata comments are ours (M-c): never send them to the model.
+        return `${stripEntryMeta(view.text).trim()}\n\n(${view.used}/${view.limit} 字符)`;
       }
 
       const doc = await input.read.snapshot(AppMemory, input.conversationId, ctx);
-      const text = doc?.[scope];
-      if (!text?.trim()) return undefined;
+      const text = stripEntryMeta(doc?.[scope] ?? '');
+      if (!text.trim()) return undefined;
       const limit = config.limits[scope];
       return `${text.trim()}\n\n(${bodyLength(text)}/${limit} 字符)`;
     });
@@ -245,6 +258,13 @@ export function createMemoryPlugin(services: PluginServices) {
       if (compaction.reason === 'threshold') {
         const allow = await services.allowThresholdCompaction(conversationKey(api.conversationId));
         if (!allow) return { decline: true };
+      }
+      // M-e: distil **before** the re-freeze, while the transcript that is about to be compacted still exists. The
+      // task is enqueued (background); a failure there must never break a compaction.
+      try {
+        await services.enqueueDmDistill?.(conversationKey(api.conversationId), 'compact');
+      } catch {
+        // Ignored on purpose: same rule as the refresh below.
       }
       try {
         await services.refreshThreadMemory(conversationKey(api.conversationId));
