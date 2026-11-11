@@ -24,6 +24,8 @@ import { chatLiveBannerKey, narrowChatLiveBanner } from '../lib/liveBanner';
 import { pickCompactionHint } from '../lib/compactionHint';
 import { ModalSkeleton } from '../ui/ModalSkeleton';
 import { resolveTranscriptView } from '../lib/transcriptLoad';
+import { closeWork, openWork } from '../store/state';
+import { useSlice } from '../store/useStore';
 import { stoppableCount as countStoppableWork } from '../lib/stoppableCount';
 import { classifyBotMessage, SUBAGENT_DONE_LEAD, WORKER_ROUND_LEAD, workerRoundOutcomeLabel } from '../lib/botMessageKind';
 import { ChatInputBar } from './ChatInputBar';
@@ -315,8 +317,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
 
-  const [handoffOpen, setHandoffOpen] = useState(false);
-  const [currentHandoffTask, setCurrentHandoffTask] = useState<BoardTask | null>(null);
+  // 工作详情开着哪一张现在在 store（W-f PR3，`ui.work`）：hash `#/b/:id/work/:workId` 与它双向同步，刷新还能打开同一层。
+  // `null` = 关着 —— 不再另有一个 `handoffOpen` boolean（两个状态总要一起改，是 bug 的温床）。
+  const currentHandoffTask = useSlice((state) => state.ui.work);
+  const handoffOpen = currentHandoffTask !== null;
   const [stopAllOpen, setStopAllOpen] = useState(false);
 
   const [openTopic, setOpenTopic] = useState<Topic | null>(null);
@@ -494,12 +498,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const handleOpenHandoff = useCallback((entry: ThreadEntry, targetBot?: BotConfig) => {
     const task = findTaskForEntry(entry);
     if (task) {
-      setCurrentHandoffTask(task);
+      openWork(task);
     } else {
       const fromBotId = entry.from ?? '';
       const toBotId = entry.to ?? targetBot?.id ?? '';
       const isRecord = (fromBotId === '' && toBotId === '') || fromBotId === toBotId;
-      setCurrentHandoffTask({
+      openWork({
         id: 'handoff',
         title: entry.title ?? (isRecord ? '工作记录' : '跨智能体协作传话'),
         spec: entry.text,
@@ -519,13 +523,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         completedAt: entry.ts,
       });
     }
-    setHandoffOpen(true);
   }, [findTaskForEntry]);
 
   /** 时间线里选一条工单 / 看板行（`ChatEntryRow` 的比较键是身份，所以包成稳定引用）。 */
   const handleSelectTask = useCallback((task: BoardTask) => {
-    setCurrentHandoffTask(task);
-    setHandoffOpen(true);
+    openWork(task);
   }, []);
   const handleOpenRunsDialog = useCallback((scheduleId: string, runId?: string | null) => {
     setRunsDialogTarget({ scheduleId, runId });
@@ -904,8 +906,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           availableModels={availableModels}
           conversationId={liveState?.conversationId || entries[0]?.conversationId || null}
           onSelectTask={(task) => {
-            setCurrentHandoffTask(task);
-            setHandoffOpen(true);
+            openWork(task);
           }}
           schedules={schedules}
           onCreateSchedule={() => {
@@ -932,7 +933,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         <Suspense fallback={<ModalSkeleton label="正在加载工作详情…" />}>
           <BotHandoffDialog
             open={handoffOpen}
-            onOpenChange={setHandoffOpen}
+            onOpenChange={(next) => {
+              // 关掉 = 清 store；DOM 里 hash 的 `work/:id` 部分由 App 的同步 effect 跟着写回去。
+              if (!next) closeWork();
+            }}
             task={currentHandoffTask}
             fromBot={allBots.find((b) => b.id === currentHandoffTask?.fromBotId) || null}
             toBot={allBots.find((b) => b.id === currentHandoffTask?.toBotId) || null}

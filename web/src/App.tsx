@@ -1,10 +1,9 @@
 import React, { lazy, Suspense, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { ChatArea } from './components/ChatArea';
-import { mergeEntries, orderEntries } from './lib/entryOrder';
+import { orderEntries } from './lib/entryOrder';
 import {
   beginTranscriptSwitch,
-  INITIAL_TRANSCRIPT_STATE,
   loadTranscript,
   nextTranscriptState,
   type TranscriptState,
@@ -25,8 +24,10 @@ import {
 } from './lib/api';
 import { classifyFile, displayMessage } from './lib/attachments';
 import { patchApprovalStatus, upsertApproval, upsertTask } from './lib/boardUpsert';
-import { reduceScheduleEvent } from './store/reducers';
-import { actions } from './store/state';
+import { useHashRoute } from './app/useHashRoute';
+import { mergeThreadEntries, normalizeForCompare, reduceScheduleEvent } from './store/reducers';
+import type { SettingsTab } from './store/route';
+import { actions, store } from './store/state';
 import { useSlice } from './store/useStore';
 import { markWatermark, readWatermarks, unreadCount, writeWatermarks } from './lib/unread';
 import {
@@ -73,19 +74,8 @@ const GroupNameModal = lazy(() =>
   import('./components/GroupNameModal').then((m) => ({ default: m.GroupNameModal })),
 );
 
-// 服务端存的文本可能带 \r\n（浏览器 textarea 只给 \n），乐观去重前统一规范化
-const normalizeForCompare = (s: string) => s.replace(/\r\n?/g, '\n').replace(/\s+/g, ' ').trim();
-
-// 乐观去重：双向 + 前缀宽松匹配（服务端可能保留额外的空行/尾巴行）
-const textsMatch = (incomingText: string, localText: string) => {
-  const a = normalizeForCompare(incomingText);
-  const b = normalizeForCompare(localText);
-  if (!a || !b) return a === b;
-  return a === b || a.startsWith(b) || b.startsWith(a);
-};
-
-// 临时气泡超过该时长仍未被真实条目认领就丢弃，避免幽灵气泡永久残留
-const TEMP_ENTRY_TTL_MS = 30_000;
+// 乐观去重的规则（`normalizeForCompare` / `textsMatch` / `TEMP_ENTRY_TTL_MS`）住在 `store/reducers.ts`：
+// entries 合并与发送失败回滚用的是同一套，抽出去才能被 node 单测盯住（W-f PR3）。
 
 /**
  * SSE 的 `data` 是 JSON。坏一条事件不能让整条连接失效（与各 handler 里的 `try/catch` 一致：记下来、跳过）。
@@ -100,12 +90,7 @@ function parseEventData<T>(event: MessageEvent, name: string): T | null {
   }
 }
 
-const DEFAULT_COMPACTION: CompactionPolicy = {
-  enabled: true,
-  reserveTokens: 16384,
-  keepRecentTokens: 20000,
-  backgroundTokens: 32768,
-};
+// 压缩策略的默认值跟着 store 走了（`web/src/store/state.ts` 的 `DEFAULT_COMPACTION`）：首屏默认值只在一处定义。
 
 /** 与 `useState` 的 setter 同形：store 驱动的字段也允许「传值」和「传函数」两种写法。 */
 type Setter<T> = T | ((prev: T) => T);
@@ -127,22 +112,74 @@ const SEND_ERROR_MESSAGES: Record<string, string> = {
 };
 
 export default function App() {
-  const [bots, setBots] = useState<BotConfig[]>([]);
-  const [groups, setGroups] = useState<BotGroup[]>([]);
-  const [availableModels, setAvailableModels] = useState<ModelInfo[]>([]);
-  const [botStatuses, setBotStatuses] = useState<Record<string, string>>({});
-  const [activeBotId, setActiveBotId] = useState<string | null>(null);
-  const [conversationId, setConversationId] = useState<string | null>(null);
-  const [topics, setTopics] = useState<Topic[]>([]);
-  const [topicsTruncated, setTopicsTruncated] = useState(false);
-  const [topicsLoading, setTopicsLoading] = useState(false);
-  const [topicsError, setTopicsError] = useState('');
-  const [entries, setEntries] = useState<ThreadEntry[]>([]);
+  // ------------------------------------------------------------------ store（W-f PR3）
+  // 会话、时间线、壳层开合都在 `web/src/store/state.ts`：这里只订阅，组件里不再有第二份（§2.3 禁止双写）。
+  // 读：`useSlice` 的 selector 只返回片上已有引用或标量（禁止 filter / map，否则快照每次都变）。
+  // 写：下面的 `set*` 形状与 `useState` 的 setter 一致（传值或传函数），所以调用点保持原样。
+  const bots = useSlice((state) => state.session.bots);
+  const groups = useSlice((state) => state.session.groups);
+  const availableModels = useSlice((state) => state.session.models);
+  const botStatuses = useSlice((state) => state.session.statuses);
+  const activeBotId = useSlice((state) => state.session.activeBotId);
+  const conversationId = useSlice((state) => state.threads.conversationId);
+  const topics = useSlice((state) => state.threads.topics);
+  const topicsTruncated = useSlice((state) => state.threads.topicsTruncated);
+  const topicsLoading = useSlice((state) => state.threads.topicsLoading);
+  const topicsError = useSlice((state) => state.threads.topicsError);
+  const entries = useSlice((state) => state.threads.entries);
   // 当前话题比一轮返回的上限长：主窗口只显示最近 N 条，顶部要说明「更早的未加载」（不静默截断）。
-  const [transcriptTruncated, setTranscriptTruncated] = useState(false);
+  const transcriptTruncated = useSlice((state) => state.threads.truncated);
   // 切 Bot 时这段正文本的加载态：加载中不能显示上一个 Bot 的记录，也不能显示「还没有消息」空态。
-  const [transcript, setTranscript] = useState<TranscriptState>(INITIAL_TRANSCRIPT_STATE);
-  const [liveState, setLiveState] = useState<LiveStateView | null>(null);
+  const transcript = useSlice((state) => state.threads.transcript);
+  const liveState = useSlice((state) => state.threads.live);
+  const mobileMenuOpen = useSlice((state) => state.ui.mobileMenuOpen);
+  const focusSchedulesSeq = useSlice((state) => state.ui.focusSchedulesSeq);
+  const settingsTab = useSlice((state) => state.ui.settingsTab);
+  /** 设置开着 = hash 里有 `settings/:tab`（§3.2：开合由路由决定，不再是第二个 boolean）。 */
+  const settingsOpen = settingsTab !== null;
+
+  const setBots = (next: Setter<BotConfig[]>) =>
+    actions.session((session) => ({ ...session, bots: typeof next === 'function' ? next(session.bots) : next }));
+  const setGroups = (next: Setter<BotGroup[]>) =>
+    actions.session((session) => ({ ...session, groups: typeof next === 'function' ? next(session.groups) : next }));
+  const setAvailableModels = (next: Setter<ModelInfo[]>) =>
+    actions.session((session) => ({ ...session, models: typeof next === 'function' ? next(session.models) : next }));
+  const setBotStatuses = (next: Record<string, string>) => actions.session((session) => ({ ...session, statuses: next }));
+  const setActiveBotId = (next: string | null) =>
+    actions.session((session) => (session.activeBotId === next ? session : { ...session, activeBotId: next }));
+  const setConversationId = (next: string | null) =>
+    actions.threads((threads) => (threads.conversationId === next ? threads : { ...threads, conversationId: next }));
+  const setEntries = (next: Setter<ThreadEntry[]>) =>
+    actions.threads((threads) => {
+      const value = typeof next === 'function' ? next(threads.entries) : next;
+      return value === threads.entries ? threads : { ...threads, entries: value };
+    });
+  const setTranscriptTruncated = (next: boolean) =>
+    actions.threads((threads) => (threads.truncated === next ? threads : { ...threads, truncated: next }));
+  const setTranscript = (next: Setter<TranscriptState>) =>
+    actions.threads((threads) => ({ ...threads, transcript: typeof next === 'function' ? next(threads.transcript) : next }));
+  const setLiveState = (next: Setter<LiveStateView | null>) =>
+    actions.threads((threads) => {
+      const value = typeof next === 'function' ? next(threads.live) : next;
+      return value === threads.live ? threads : { ...threads, live: value };
+    });
+  const setTopics = (next: Topic[]) => actions.threads((threads) => ({ ...threads, topics: next }));
+  const setTopicsTruncated = (next: boolean) => actions.threads((threads) => ({ ...threads, topicsTruncated: next }));
+  const setTopicsLoading = (next: boolean) => actions.threads((threads) => ({ ...threads, topicsLoading: next }));
+  const setTopicsError = (next: string) => actions.threads((threads) => ({ ...threads, topicsError: next }));
+  const setMobileMenuOpen = (next: boolean) =>
+    actions.ui((ui) => (ui.mobileMenuOpen === next ? ui : { ...ui, mobileMenuOpen: next }));
+  const setFocusSchedulesSeq = (next: Setter<number>) =>
+    actions.ui((ui) => ({ ...ui, focusSchedulesSeq: typeof next === 'function' ? next(ui.focusSchedulesSeq) : next }));
+  /** 设置页签：`null` = 关着。开就是设页签（store → hash 的同步 effect 会把它写进地址栏）。 */
+  const setSettingsTab = (next: SettingsTab | null) =>
+    actions.ui((ui) => (ui.settingsTab === next ? ui : { ...ui, settingsTab: next }));
+  const setSettingsOpen = (next: boolean) => {
+    if (!next) setSettingsTab(null);
+  };
+
+  // hash ⇄ store（`web/src/app/useHashRoute.ts`）：刷新后仍停在同一个 Bot / 设置页签 / 工作详情，链接可分享。
+  useHashRoute();
   // 看板 / 审批已经进 store（W-f PR2，`docs/refactor/07-spec-web-store.md` §2.3）：App 里不再留第二份，也不许双写。
   // 下面三个 `write*` 是 store 的**唯一**入口，形状与 `useState` 的 setter 一致 —— 调用点不用跟着改写。
   const tasks = useSlice((state) => state.board.tasks);
@@ -155,21 +192,22 @@ export default function App() {
     actions.board((board) => ({ ...board, schedules: typeof next === 'function' ? next(board.schedules) : next }));
   const writeApprovals = (next: Setter<ApprovalRequest[]>) =>
     actions.approvals((slice) => ({ ...slice, rows: typeof next === 'function' ? next(slice.rows) : next }));
-  const [focusSchedulesSeq, setFocusSchedulesSeq] = useState(0);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   /** 侧边栏每个 Bot 的未读条数（当前打开的 Bot 恒为 0）。 */
   const [unreadByBot, setUnreadByBot] = useState<Record<string, number>>({});
   
-  // 弹窗状态
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<'general' | 'providers' | 'environments' | 'mcp' | 'context' | 'limits' | 'security' | 'skills' | 'templates' | 'data' | 'about'>('general');
-  const [systemVersion, setSystemVersion] = useState<string>('0.1.0');
-  const [compaction, setCompaction] = useState<CompactionPolicy>(DEFAULT_COMPACTION);
-  const [globalSettingsValues, setGlobalSettingsValues] = useState<Record<string, unknown>>({});
+  // 弹窗状态（设置页签与模板列表也进了 store；下面这些是纯表单/弹窗状态，§2.3「永远不迁」）
+  const systemVersion = useSlice((state) => state.session.version);
+  const compaction = useSlice((state) => state.session.compaction);
+  const globalSettingsValues = useSlice((state) => state.session.globalSettings);
+  const templates = useSlice((state) => state.session.templates);
+  const setSystemVersion = (next: string) => actions.session((session) => ({ ...session, version: next }));
+  const setCompaction = (next: CompactionPolicy) => actions.session((session) => ({ ...session, compaction: next }));
+  const setGlobalSettingsValues = (next: Record<string, unknown>) =>
+    actions.session((session) => ({ ...session, globalSettings: next }));
+  /** 模板列表来自 bootstrap，删/改名后重拉（另一个窗口靠 `settings` 全局事件，D45）。 */
+  const setTemplates = (next: BotTemplateSummary[]) => actions.session((session) => ({ ...session, templates: next }));
   const [editingBot, setEditingBot] = useState<BotConfig | null>(null);
   const [createBotOpen, setCreateBotOpen] = useState(false);
-  /** 模板列表：来自 bootstrap，删/改名后重拉（另一个窗口靠 `settings` 全局事件，D45）。 */
-  const [templates, setTemplates] = useState<BotTemplateSummary[]>([]);
   /** 从模板面板点「建 Bot」时预选的模板 id（复合 id，D50）。 */
   const [createBotTemplateId, setCreateBotTemplateId] = useState<string | null>(null);
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
@@ -178,20 +216,12 @@ export default function App() {
   // SSE EventSource ref
   const eventSourceRef = useRef<EventSource | null>(null);
 
-  // 看板/审批的加载函数是 `useCallback([])`，读不到最新的 `bots`；用一个 ref 让「已经没有 Bot 了」这件事
-  // 对在途请求可见（否则删除前发出、删除后才落地的响应会把旧行写回来）。
-  const botsRef = useRef<BotConfig[]>([]);
-  useEffect(() => {
-    botsRef.current = bots;
-  }, [bots]);
+  // 已经没有 Bot 了吗？直接读 store：`loadTasksAndApprovals` 是 `useCallback([])`，用 ref 才能对在途请求可见
+  // （否则删除前发出、删除后才落地的响应会把旧行写回来）。
 
   // ---------------------------------------------------------------- unread
   // 侧边栏未读：服务端只给「每个 Bot 的 DM 最近 entry seq」（`/api/unread`），已读水线只存在浏览器本地。
   // 当前打开的 Bot 的消息就在眼前，所以它恒为 0，每次拉取顺手把它的水线推到最新。
-  const activeBotIdRef = useRef<string | null>(null);
-  useEffect(() => {
-    activeBotIdRef.current = activeBotId;
-  }, [activeBotId]);
 
   /** 最近一次拿到的活动数据。切 Bot 时用它立刻推水线，不用等下一轮轮询。 */
   const activitiesRef = useRef<Record<string, UnreadActivity>>({});
@@ -216,7 +246,7 @@ export default function App() {
       }
       if (seeded) writeWatermarks(marks);
 
-      const current = activeBotIdRef.current;
+      const current = store.get().session.activeBotId;
       const next: Record<string, number> = {};
       for (const item of list) {
         if (item.botId === current) {
@@ -269,18 +299,15 @@ export default function App() {
       }
       if (data.settings?.compaction) setCompaction(data.settings.compaction);
       if (data.settings?.values) setGlobalSettingsValues(data.settings.values);
-
-      // 默认选中第一个活跃 Bot
-      if (!activeBotId && data.bots && data.bots.length > 0) {
-        setActiveBotId(data.bots[0].id);
-      }
+      // 「默认选中第一个 Bot」不在这里做了：那是路由的活（`pickBotId`，§3.2）。空 hash 与未知 botId 都退回第一个，
+      // 由 `useHashRoute` 一处决定；放在这里会和 hash 里的深链接抢同一格状态。
     } catch (err) {
       console.error('Failed to load bootstrap data:', err);
     }
-  }, [activeBotId]);
+  }, []);
 
-  // `loadBootstrap` 的身份随 `activeBotId` 变化。若把它放进 SSE effect 的依赖，每次切 Bot 都会重新连一遍
-  // SSE；用 ref 取最新实现，连接就只跟着 `conversationId` 走。
+  // bootstrap 的身份是稳定的（`useCallback([])`）。用 ref 取最新实现只是为了让 SSE effect 的依赖保持
+  // 只有 `conversationId`：连接不能因为一次 bootstrap 重拉而重连。
   const loadBootstrapRef = useRef(loadBootstrap);
   useEffect(() => {
     loadBootstrapRef.current = loadBootstrap;
@@ -294,7 +321,7 @@ export default function App() {
         api<ApprovalRequest[]>('/api/approvals').catch(() => []),
       ]);
       // 删光 Bot 之后，在途请求的响应不再写回（状态已被 handleDeleteBot 清空）。
-      if (botsRef.current.length === 0) return;
+      if (store.get().session.bots.length === 0) return;
       writeTasks(tasksRes);
       writeApprovals(approvalsRes);
     } catch (err) {
@@ -316,7 +343,7 @@ export default function App() {
   const loadConversation = useCallback(async (botId: string) => {
     // 请求序号：每次加载递增，回填前校验它仍是最新一次。快速 A→B→A 时旧响应必须被丢弃。
     const seq = ++transcriptSeqRef.current;
-    const isCurrent = () => seq === transcriptSeqRef.current && activeBotIdRef.current === botId;
+    const isCurrent = () => seq === transcriptSeqRef.current && store.get().session.activeBotId === botId;
 
     await loadTranscript({
       botId,
@@ -374,10 +401,51 @@ export default function App() {
 
   /** 错误态里的「重试」：重新走一遍同一个加载流程（共用 `loadConversation`，不另写一份）。 */
   const handleRetryTranscript = useCallback(() => {
-    const botId = activeBotIdRef.current;
+    const botId = store.get().session.activeBotId;
     if (!botId) return;
     void loadConversation(botId);
   }, [loadConversation]);
+
+  /**
+   * 断线重连后补的那一拉（§2.1 「断线」/ §8.2）。EventSource 会自己重连，但**不补差量**：
+   * 断开期间新增的 entries 不会自己回来，而 `connected` 之后不会再有 `snapshot`。
+   *
+   * 有 `conversationId` 就按它重取一次 detail（不进入 loading 态、不闪空窗口）；还没有会话就退回完整加载。
+   * 过期响应用 `transcriptSeqRef` 丢掉 —— 与切 Bot 共用同一条序号，重连期间用户切走了就不会被写回。
+   */
+  const refreshTranscript = useCallback(async () => {
+    const state = store.get();
+    const botId = state.session.activeBotId;
+    const cid = state.threads.conversationId;
+    if (!botId) return;
+    if (!cid) {
+      await loadConversation(botId);
+      return;
+    }
+    const seq = ++transcriptSeqRef.current;
+    const isCurrent = () => seq === transcriptSeqRef.current && store.get().session.activeBotId === botId;
+    try {
+      const detail = await api<{ entries: ThreadEntry[]; truncated?: boolean; live: LiveStateView }>(
+        `/api/threads/${encodeURIComponent(cid)}`,
+      );
+      if (!isCurrent()) return;
+      actions.threads((threads) => ({
+        ...threads,
+        entries: orderEntries(detail.entries ?? []),
+        truncated: Boolean(detail.truncated),
+        live: detail.live ?? null,
+      }));
+    } catch (err) {
+      // 补偿失败不打扰用户：界面留着旧内容，下一次事件 / 下一次重连还会再试。
+      console.error('Failed to refresh transcript after reconnect:', err);
+    }
+  }, [loadConversation]);
+
+  // SSE effect 只跟着 `conversationId` 重建；用 ref 取最新的补偿实现（与 `loadBootstrapRef` 同一个理由）。
+  const refreshTranscriptRef = useRef(refreshTranscript);
+  useEffect(() => {
+    refreshTranscriptRef.current = refreshTranscript;
+  }, [refreshTranscript]);
 
   // 3. 建立 SSE 连接监听实时事件
   useEffect(() => {
@@ -416,26 +484,11 @@ export default function App() {
           const incoming: ThreadEntry[] = data.entries || [];
           if (incoming.length === 0) return;
 
-          setEntries((prev) => {
-            // Merge by entry id and order for display: `anchorSeq` keeps a compaction divider at its boundary
-            // when later entries arrive (see `lib/entryOrder.ts` — same rule as the backend, D39).
-            const merged = mergeEntries(
-              prev.filter((item) => !item.id.startsWith('temp-')),
-              incoming,
-            );
-            const now = Date.now();
-            for (const item of prev) {
-              if (item.id.startsWith('temp-')) {
-                const alreadyIncluded = incoming.some((inc) => inc.role === 'user' && textsMatch(inc.text, item.text));
-                const expired = !alreadyIncluded && now - item.ts > TEMP_ENTRY_TTL_MS;
-                if (alreadyIncluded || expired) releaseTempMedia(item);
-                else merged.push(item);
-              }
-            }
-
-            // `mergeEntries` already ordered by `seq` (never `ts`: it is 0 for entries that carry no time).
-            return merged;
-          });
+          // 合并规则（按 id 合并 + 乐观气泡被认领 / 超时丢弃）在 `store/reducers.ts`，有 node 单测；
+          // 这里只负责撤销被丢掉那些临时气泡的 blob 附件（副作用不进 reducer）。
+          const merged = mergeThreadEntries(store.get().threads.entries, incoming, Date.now());
+          for (const item of merged.dropped) releaseTempMedia(item);
+          setEntries(merged.entries);
         }
       } catch (err) {
         console.error('Error parsing entries event:', err);
@@ -529,8 +582,8 @@ export default function App() {
 
     // 断线重连补偿：EventSource 会自己重连，但**不补发**错过的全局事件（手机切后台、服务重启、切 Bot）。
     // 每次（重）连上服务端都会发一条 `connected`；第一条是本次连接的握手（页面刚 bootstrap 过，跳过），
-    // 之后的每一条都意味着「中间漏过东西」，值得重拉一次：bootstrap + 看板/审批的全量对齐。
-    // 漏掉的 `task` / `approval` 没有第二次机会 —— 按 payload 合并之后，这一次全量重拉就是唯一的安全网。
+    // 之后的每一条都意味着「中间漏过东西」，值得重拉一次：bootstrap + 看板/审批的全量对齐 + **当前会话**。
+    // 最后一项是 PR3 补的：漏掉的 `entries` / `snapshot` 没有第二次机会（W-q 的 `sinceSeq` 之前，这是唯一的安全网）。
     let sawConnected = false;
     es.addEventListener('connected', () => {
       if (!sawConnected) {
@@ -539,6 +592,8 @@ export default function App() {
       }
       void loadBootstrapRef.current();
       void loadTasksAndApprovals();
+      // 会话内容也要补：断线期间的 entries 不会重发，而重连后不会再送 snapshot（PR3）。
+      void refreshTranscriptRef.current();
     });
 
     return () => {
@@ -870,9 +925,8 @@ export default function App() {
       const remaining = bots.filter((b) => b.id !== botId);
       setBots(remaining);
       writeSchedules((prev) => prev.filter((s) => s.botId !== botId));
-      // Mirror the new list into the ref immediately: a response that was already in flight must not see the
-      // pre-delete list (the ref does not affect rendering, so this is not a second render).
-      botsRef.current = remaining;
+      // 不需要再「同步镜像一份 ref」了：`loadTasksAndApprovals` 读的是 store（`store.get().session.bots`），
+      // 而 store 的写入是同步的 —— 在途响应看到的就是删完之后的列表。
       if (activeBotId === botId) {
         if (remaining.length > 0) {
           setActiveBotId(remaining[0].id);
@@ -1062,8 +1116,8 @@ export default function App() {
           }}
           onOpenSettings={(tab) => {
             // 不传 tab（例如侧栏齿轮）就回到默认的「通用」；传了就听调用方的（版本号/更新角标 → 'about'）。
+            // 开设置 = 把页签写进 store（hash 同步 effect 随后写出 `#/b/:id/settings/:tab`）——不再另有一个 boolean。
             setSettingsTab((tab ?? 'general') as any);
-            setSettingsOpen(true);
           }}
           onCreateBot={() => setCreateBotOpen(true)}
           onCreateGroup={() => setCreateGroupOpen(true)}
@@ -1115,7 +1169,6 @@ export default function App() {
           onOpenProviders={() => {
             // 引导卡「去设置」（G-14）：直接落在「模型厂商」页，而不是让用户自己找。
             setSettingsTab('providers');
-            setSettingsOpen(true);
           }}
           topicsPanel={{
             topics,
@@ -1132,7 +1185,9 @@ export default function App() {
             <SettingsModal
               open={settingsOpen}
               onOpenChange={setSettingsOpen}
-              initialTab={settingsTab}
+              initialTab={settingsTab ?? 'general'}
+              // 页签内部切换也回写 store（→ hash）：刷新后回到你离开时的那个页签。
+              onTabChange={setSettingsTab}
               activeBot={activeBot}
               allBots={bots}
               availableModels={availableModels}
@@ -1144,7 +1199,7 @@ export default function App() {
               onProvidersChanged={loadBootstrap}
               onUseTemplate={(template) => {
                 // 关掉设置、带着这个模板打开建 Bot 弹窗：两件事在同一个手势里完成。
-                setSettingsOpen(false);
+                setSettingsTab(null);
                 setCreateBotTemplateId(template.id);
                 setCreateBotOpen(true);
               }}

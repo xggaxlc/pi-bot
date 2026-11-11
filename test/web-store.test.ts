@@ -36,13 +36,22 @@ const {
   TEMP_ENTRY_TTL_MS: number;
 }>('store/reducers');
 
-const { actions, store, resetStore, setSubagentRuns, INITIAL_STATE } = await importWeb<{
+const { actions, store, resetStore, applyRoute, setSubagentRuns, INITIAL_STATE } = await importWeb<{
   actions: Record<string, (recipe: (slice: any) => any) => void>;
   store: { get(): any; set(recipe: (state: any) => any): void };
   resetStore: (initial?: any) => void;
+  applyRoute: (route: any) => void;
   setSubagentRuns: (botId: string, runs: any[]) => void;
   INITIAL_STATE: any;
 }>('store/state');
+
+const { parseHash, formatHash, pickBotId, EMPTY_ROUTE, SETTINGS_TABS } = await importWeb<{
+  parseHash: (hash: string) => { botId: string | null; settingsTab: string | null; workId: string | null };
+  formatHash: (route: { botId: string | null; settingsTab: string | null; workId: string | null }) => string;
+  pickBotId: (requested: string | null, botIds: readonly string[]) => string | null;
+  EMPTY_ROUTE: any;
+  SETTINGS_TABS: readonly string[];
+}>('store/route');
 
 const entry = (over: Record<string, unknown> = {}): any => ({
   id: 'e1',
@@ -188,4 +197,95 @@ test('normalizeForCompare / textsMatch: \\r\\n 与多余空白不算差别，前
   assert.equal(textsMatch('你好\r\n世界', '你好 世界'), true);
   assert.equal(textsMatch('你好', '你好，我是 Bot'), true, '服务端保留了尾巴行也算同一条');
   assert.equal(textsMatch('你好', '再见'), false);
+});
+
+// ------------------------------------------------------------------ hash 路由（PR3）
+
+test('parseHash: 三种形态 + 空 hash；其它一律当没路由（不抛错）', () => {
+  assert.deepEqual(parseHash('#/b/bot-a'), { botId: 'bot-a', settingsTab: null, workId: null });
+  assert.deepEqual(parseHash('#/b/bot-a/settings/providers'), {
+    botId: 'bot-a',
+    settingsTab: 'providers',
+    workId: null,
+  });
+  assert.deepEqual(parseHash('#/b/bot-a/work/t-42'), { botId: 'bot-a', settingsTab: null, workId: 't-42' });
+  for (const empty of ['', '#', '#/', '#/b', '#/b/', '#/bots/x']) {
+    assert.equal(parseHash(empty), EMPTY_ROUTE, `${empty} 应当落到空路由`);
+  }
+  // 不认识的尾段只丢尾段，Bot 仍然解析出来（以后加新路径时旧链接不会突然失效）。
+  assert.deepEqual(parseHash('#/b/bot-a/unknown/x'), { botId: 'bot-a', settingsTab: null, workId: null });
+  // 不认识的页签当成没写（不把整条链接判废）；坏转义不能让解析抛错。
+  assert.deepEqual(parseHash('#/b/bot-a/settings/nope'), { botId: 'bot-a', settingsTab: null, workId: null });
+  assert.equal(parseHash('#/b/%E0%A4%A').botId, '%E0%A4%A');
+});
+
+test('formatHash: 与 parseHash 往返一致；没有 Bot 时是空串；id 里有 `/` 也能往返', () => {
+  const routes = [
+    { botId: 'bot-a', settingsTab: null, workId: null },
+    { botId: 'bot-a', settingsTab: 'skills' as const, workId: null },
+    { botId: 'bot-a', settingsTab: null, workId: 't/42' },
+    { botId: 'böt-a', settingsTab: null, workId: null },
+  ];
+  for (const route of routes) assert.deepEqual(parseHash(formatHash(route)), route);
+  assert.equal(formatHash({ botId: null, settingsTab: null, workId: null }), '');
+  // 设置的每个页签都能往返（列表就是 `SettingsModal` 的 TabId）。
+  for (const tab of SETTINGS_TABS) {
+    assert.equal(parseHash(formatHash({ botId: 'b', settingsTab: tab as any, workId: null })).settingsTab, tab);
+  }
+});
+
+test('pickBotId: 认识就用路由里的；空 / 不认识退回第一个；列表为空 → null', () => {
+  assert.equal(pickBotId('bot-b', ['bot-a', 'bot-b']), 'bot-b');
+  assert.equal(pickBotId(null, ['bot-a', 'bot-b']), 'bot-a', '空 hash 与今天一样选 bots[0]');
+  assert.equal(pickBotId('bot-gone', ['bot-a']), 'bot-a', '未知 botId 退回第一个（不白发会话请求）');
+  assert.equal(pickBotId('bot-a', []), null);
+});
+
+// ------------------------------------------------------------------ hash → store（刷新后的深链接）
+
+test('applyRoute: 刷新后仍停在 hash 里的 Bot，而不是 bots[0]', () => {
+  resetStore();
+  actions.session((session: any) => ({ ...session, bots: [{ id: 'bot-a' }, { id: 'bot-b' }] }));
+  applyRoute(parseHash('#/b/bot-b'));
+  assert.equal(store.get().session.activeBotId, 'bot-b');
+  applyRoute(parseHash(''));
+  assert.equal(store.get().session.activeBotId, 'bot-a', '空 hash 落到第一个');
+  applyRoute(parseHash('#/b/bot-gone'));
+  assert.equal(store.get().session.activeBotId, 'bot-a', '未知 bot 退回第一个');
+});
+
+test('applyRoute: 设置页签只在 hash 里带 `settings/:tab` 时才是开着的', () => {
+  resetStore();
+  actions.session((session: any) => ({ ...session, bots: [{ id: 'bot-a' }] }));
+  applyRoute(parseHash('#/b/bot-a/settings/mcp'));
+  assert.equal(store.get().ui.settingsTab, 'mcp');
+  applyRoute(parseHash('#/b/bot-a'));
+  assert.equal(store.get().ui.settingsTab, null, '关掉设置 = hash 里没有 settings 段');
+});
+
+test('applyRoute: 工作详情优先用已经开着的那一张行（分身/合成行不在看板里），否则从看板反查，都没有就关着', () => {
+  resetStore();
+  const subagentRow = { id: 'sa-1', title: '分身行', status: 'running' };
+  actions.session((session: any) => ({ ...session, bots: [{ id: 'bot-a' }] }));
+  // 1) 已经开着的那一份：id 对得上就保留（刷新后的第一帧也走这条）。
+  actions.ui((ui: any) => ({ ...ui, work: subagentRow }));
+  applyRoute(parseHash('#/b/bot-a/work/sa-1'));
+  assert.equal(store.get().ui.work, subagentRow);
+  // 2) 看板行反查（刷新后 hash 只带回 id，行在 `/api/tasks` 里）。
+  actions.ui((ui: any) => ({ ...ui, work: null }));
+  actions.board((board: any) => ({ ...board, tasks: [{ id: 't-9', title: '看板行' }] }));
+  applyRoute(parseHash('#/b/bot-a/work/t-9'));
+  assert.equal(store.get().ui.work.title, '看板行');
+  // 3) 两地都没有：不留在空层上（随后 store → hash 的 effect 会把 work 段摘掉）。
+  applyRoute(parseHash('#/b/bot-a/work/ghost'));
+  assert.equal(store.get().ui.work, null);
+});
+
+test('applyRoute: 空路由不碰工作详情以外的片（不顺手清时间线）', () => {
+  resetStore();
+  actions.threads((threads: any) => ({ ...threads, entries: [entry()], conversationId: 'conv-1' }));
+  const before = store.get().threads;
+  applyRoute(parseHash('#/b/bot-a'));
+  assert.equal(store.get().threads, before);
+  assert.equal(store.get().ui.work, null);
 });

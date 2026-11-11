@@ -57,6 +57,11 @@ interface SettingsModalProps {
   onProvidersChanged?: () => void | Promise<void>;
   /** 「用此模板建 Bot」：关掉设置、打开建 Bot 弹窗并预选模板（上一级负责）。 */
   onUseTemplate?: (template: BotTemplateSummary) => void;
+  /**
+   * 页签变了（W-f PR3）：App 用它把当前页签写进 store → hash，刷新后回到离开时的那个页签。
+   * 本弹窗内部仍用 `useState` 管页签（§2.3「设置页内部的 useState 不进 store、也不删」），这里只是上报。
+   */
+  onTabChange?: (tab: TabId) => void;
 }
 
 type TabId = 'general' | 'providers' | 'environments' | 'mcp' | 'context' | 'limits' | 'security' | 'skills' | 'templates' | 'data' | 'about';
@@ -110,8 +115,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onTemplatesChanged,
   onProvidersChanged,
   onUseTemplate,
+  onTabChange,
 }) => {
   const [tab, setTab] = useState<TabId>(initialTab ?? 'general');
+
+  // 上报走 ref：父组件的回调每次渲染都是新函数，直接放进依赖会让这个 effect 每渲染一次就跑一遍。
+  const onTabChangeRef = useRef(onTabChange);
+  onTabChangeRef.current = onTabChange;
+  useEffect(() => {
+    onTabChangeRef.current?.(tab);
+  }, [tab]);
 
   useEffect(() => {
     if (open && initialTab) {
