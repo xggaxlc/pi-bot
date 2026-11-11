@@ -19,16 +19,21 @@
  * - **`delivered_at` 只在记录进转录之后写**：排队中的 input 点一次停止就撤了。
  * - **同一条回执只有一个 id**：第一次交付写下 `receipt_id`，此后重交都用它（死过一次才换一次 `:re`，D42）。
  *
- * 本单的边界（写在这里，别在评审时才问）：`receipt` 键只给 `routine_run` 的行（卡片 / 叫醒）。工单 / 分身的
- * 回执账本要**先**接上 `delivery-batch.ts` 的合并桶（一个进程内 timer + 批 entry 形状），那是 C1-h 的另一半，
- * 不在 H4 的验收表里——它们今天仍靠确定 id（D42）只交一次，行上不写这个键 = 巡检不捞，与历史行同状态。
+ * 本单的边界（写在这里，别在评审时才问）：H4 只给 `routine_run` 写键（卡片 / 叫醒）。工单 / 分身的可合并终态从
+ * **H4b（D172）** 起也写 `required`，但第一交不由 `report` 相位发：由 `delivery-batch-flush.ts` 的刷桶器按「来源
+ * 会话 + 窗口」交一条批。本文件只加它们要的库原语：{@link receiptForMerge} 的取舍、{@link batchFlushCandidates} 的
+ * 候选查询、{@link claimFirstDelivery} 的多行 CAS（不碰 `receipt_attempts`）、{@link waiveReceipts} 与
+ * {@link exhaustReceiptsByRequestId}。已有导出函数的函数体一个没改。
  */
 import type { DatabaseSync } from 'node:sqlite';
 import type { SubmissionRecord } from '@earendil-works/pi-durable';
 import type { ScheduledRunStatus } from '../domain/types.js';
+import type { BatchFlushRow } from './delivery-batch-flush.js';
+import { isMergeable } from './delivery-batch.js';
 import { confirmReceipt, type ReceiptRecord } from './delivery-confirm.js';
 import type { PendingReceipt, ReceiptSweepPorts } from './delivery-sweep.js';
 import { applyWorkStatus, type WorkStatusOutcome, type WorkStatusTransition } from './work-status.js';
+import type { FailureReason } from './turn-limit.js';
 import type { WorkDelivery, WorkDeliveryPorts } from './work-task.js';
 
 /** `meta` 的四个键（§2.3）。巡检只认第一个：`receipt='required'`。 */
@@ -223,6 +228,197 @@ export function readReceiptState(db: DatabaseSync, workId: string): ReceiptState
     | undefined;
   if (row === undefined) return undefined;
   return receiptStateOf(row.meta);
+}
+
+/**
+ * H4b 的取舍（§2.2 的组合）：先问 `routine_run` 的现成规则，再问合并桶。
+ *
+ * 三步，顺序不能换：
+ *
+ * 1. {@link receiptForTransition} 返回了值（只有 `routine_run` 会）就用它。
+ * 2. 否则这条终态可合并（`isMergeable`：工单 / 分身的 `completed` / `timeout` / 无名失败）→ `'required'`。
+ * 3. 否则 `undefined`：`turn_limit`（要立刻决定续不续）、`cancelled`、`model_error`、`decision` / `blocked` 都不记键，
+ *    照旧由 `report` 相位一条条交。
+ *
+ * `terminalWriteOf` 会把空的 `failureReason` 写成 `'unknown'`——`unknown` 可合并，`model_error` 不可。不要
+ * 「修好」这个差别：前者重试可能成，后者是供应商这一轮的问题（`turn-limit.ts` 的三值规则，D146）。
+ */
+export function receiptForMerge(
+  change: WorkStatusTransition,
+  kind: string | undefined,
+  delivers: (status: ScheduledRunStatus, result: string) => boolean,
+): ReceiptState | undefined {
+  const routine = receiptForTransition(change, kind, delivers);
+  if (routine !== undefined) return routine;
+  if (kind === undefined) return undefined;
+  return isMergeable({ kind, status: change.to, failureReason: change.failureReason }) ? 'required' : undefined;
+}
+
+/**
+ * 刷桶器的候选查询（§2.3）：`kind IN ('assignment','subagent')` 且 `delivered_at IS NULL` 且 `completed_at`
+ * 有限 且 `receipt='required'` 且 `receipt_id` 空。
+ *
+ * 「没有 `receipt_id`」是关键：有了 id 的行已经交给巡检（`planReceiptStep` 不会再跳过它），刷桶器再抢一次就是
+ * 第二条回执。`routine_run` 不进候选：定时运行直投，永远不走批（§2.3 / 账本 §3.3）。
+ */
+export function batchFlushCandidates(db: DatabaseSync): readonly BatchFlushRow[] {
+  const rows = db
+    .prepare(
+      `SELECT ${FLUSH_ROW_COLUMNS}
+         FROM work_items
+        WHERE delivered_at IS NULL
+          AND completed_at IS NOT NULL
+          AND kind IN ('assignment', 'subagent')
+          AND json_extract(meta, '$.receipt') = 'required'
+          AND json_extract(meta, '$.receipt_id') IS NULL
+        ORDER BY completed_at ASC, id ASC`,
+    )
+    .all() as unknown as Record<string, unknown>[];
+  return rows.map(flushRowOf);
+}
+
+/**
+ * 一条批 id 对应的全部行（`resubmit` / `exhaust` 用）。**剥掉末尾那次 `:re`**：重交之后行上写的是 `…:re`，
+ * 而批的其余行可能还在旧 id 上（各自 CAS），两边都要找到。
+ */
+export function flushRowsByReceiptId(db: DatabaseSync, requestId: string): readonly BatchFlushRow[] {
+  const base = retryBaseOf(requestId);
+  const rows = db
+    .prepare(
+      `SELECT ${FLUSH_ROW_COLUMNS}
+         FROM work_items
+        WHERE json_extract(meta, '$.receipt_id') IN (?, ?)
+        ORDER BY completed_at ASC, id ASC`,
+    )
+    .all(base, `${base}:re`) as unknown as Record<string, unknown>[];
+  return rows.map(flushRowOf);
+}
+
+/** `…:re` → `…`；其它 id 原样返回（`:re2` 不存在，D42）。 */
+export function retryBaseOf(requestId: string): string {
+  return requestId.endsWith(':re') ? requestId.slice(0, -':re'.length) : requestId;
+}
+
+/**
+ * 第一交的多行 CAS（§2.3「抢第一条 id 用**新**函数」）：一个 `BEGIN IMMEDIATE` 里把桶里每一行的 `receipt_id`
+ * 写成**同一个** id。**不碰 `receipt_attempts`**——那个计数是重交的（`claimReceipt` 才 0→1），第一交就记 1 的话
+ * 真死了的时候巡检抢不到唯一的 `:re`。
+ *
+ * 回滚的两种情况：集合和开事务前不一样（并发的另一次扫描已经改过其中一行），或者改动行数不等于桶长。回滚 = 本轮
+ * 不交：下一次扫描会重算桶（id 也重算）。
+ */
+export function claimFirstDelivery(
+  db: DatabaseSync,
+  input: { readonly workIds: readonly string[]; readonly requestId: string },
+): boolean {
+  const ids = [...input.workIds];
+  if (ids.length === 0) return false;
+  const marks = ids.map(() => '?').join(', ');
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const rows = db
+      .prepare(`SELECT id, delivered_at, meta FROM work_items WHERE id IN (${marks})`)
+      .all(...ids) as unknown as { id: unknown; delivered_at: unknown; meta: unknown }[];
+    if (rows.length !== ids.length) {
+      db.exec('ROLLBACK');
+      return false;
+    }
+    for (const row of rows) {
+      const state = receiptStateOf(row.meta);
+      if (row.delivered_at !== null || state.receipt !== 'required' || state.receiptId !== undefined) {
+        db.exec('ROLLBACK');
+        return false;
+      }
+    }
+    const result = db
+      .prepare(
+        `UPDATE work_items
+            SET meta = json_set(COALESCE(meta, '{}'), '$.receipt_id', ?)
+          WHERE id IN (${marks})
+            AND delivered_at IS NULL
+            AND json_extract(meta, '$.receipt') = 'required'
+            AND json_extract(meta, '$.receipt_id') IS NULL`,
+      )
+      .run(input.requestId, ...ids);
+    if (Number(result.changes ?? 0) !== ids.length) {
+      db.exec('ROLLBACK');
+      return false;
+    }
+    db.exec('COMMIT');
+    return true;
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // 连接已经死了：往上抛的必须是第一个错。
+    }
+    throw error;
+  }
+}
+
+/** 不再发（§2.3 的 `waived`）：来源会话没有，或分身的父工单已终态。只改还是 `required` 且没盖章的行。 */
+export function waiveReceipts(db: DatabaseSync, workIds: readonly string[]): number {
+  const ids = [...workIds];
+  if (ids.length === 0) return 0;
+  const marks = ids.map(() => '?').join(', ');
+  const result = db
+    .prepare(
+      `UPDATE work_items
+          SET meta = json_set(COALESCE(meta, '{}'), '$.receipt', 'waived')
+        WHERE id IN (${marks})
+          AND delivered_at IS NULL
+          AND json_extract(meta, '$.receipt') = 'required'`,
+    )
+    .run(...ids);
+  return Number(result.changes ?? 0);
+}
+
+/**
+ * 共享一个 `receipt_id` 的行一起放弃（§3.2 的建议）：某一行到了 `completed_at + 15 分钟` 仍无 entry，同 id 且仍是
+ * `required` 的行全部改成 `exhausted`，display-only note **只写一条**。
+ *
+ * 返回被放弃的那些 `workId`（调用方据此决定 note 的 id 与 `n`）。不改回 `required`。
+ */
+export function exhaustReceiptsByRequestId(db: DatabaseSync, requestId: string): readonly string[] {
+  const base = retryBaseOf(requestId);
+  const rows = db
+    .prepare(
+      `SELECT id
+         FROM work_items
+        WHERE json_extract(meta, '$.receipt_id') IN (?, ?)
+          AND delivered_at IS NULL
+          AND json_extract(meta, '$.receipt') = 'required'
+        ORDER BY completed_at ASC, id ASC`,
+    )
+    .all(base, `${base}:re`) as unknown as { id: unknown }[];
+  const ids = rows.map((row) => String(row.id));
+  for (const workId of ids) markReceiptExhausted(db, workId);
+  return ids;
+}
+
+/** 一行读出来的样子（候选 / 按 id 读都走这两列集合，免得两处 SELECT 漂移）。 */
+const FLUSH_ROW_COLUMNS = `id, kind, status, failure_reason, completed_at, origin_conversation_id,
+  owner_bot_id, executor_bot_id, title, result, error, turns, resume_round`;
+
+/** `work_items` 行 → 刷桶器的候选行（`kind` 只有两个值：查询已经滤过）。 */
+function flushRowOf(row: Record<string, unknown>): BatchFlushRow {
+  const origin = row.origin_conversation_id;
+  const failureReason = typeof row.failure_reason === 'string' ? row.failure_reason : '';
+  return {
+    workId: String(row.id),
+    kind: row.kind === 'subagent' ? 'subagent' : 'assignment',
+    status: String(row.status ?? ''),
+    ...(failureReason === '' ? {} : { failureReason: failureReason as FailureReason }),
+    completedAt: typeof row.completed_at === 'number' ? row.completed_at : Number(row.completed_at),
+    ...(typeof origin === 'string' && origin !== '' ? { originConversationId: origin } : {}),
+    ownerBotId: String(row.owner_bot_id ?? ''),
+    executorBotId: String(row.executor_bot_id ?? ''),
+    title: String(row.title ?? ''),
+    result: String(row.result ?? ''),
+    error: String(row.error ?? ''),
+    ...(typeof row.turns === 'number' ? { turns: row.turns } : {}),
+    resumeRound: typeof row.resume_round === 'number' ? row.resume_round : 0,
+  };
 }
 
 /**

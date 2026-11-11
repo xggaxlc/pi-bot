@@ -3,7 +3,7 @@ import path from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context, JsonValue } from '@earendil-works/chord';
 import { Harness, createRegistry, InboxDoc, LiveDoc } from '@earendil-works/pi-durable';
-import type { Conversation, ConversationId, ConversationView, Cursor, EntryId, EntryRecord, EnvTarget, Extension, SubmissionId, TaskId, Tx } from '@earendil-works/pi-durable';
+import type { Conversation, ConversationId, ConversationView, Cursor, EntryId, EntryRecord, EnvTarget, Extension, SubmissionDraft, SubmissionId, TaskId, Tx } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { PATHS, ensureDir } from '../config.js';
 import { ATTACHMENT_GUIDE_TEXT, ATTACHMENT_NOTE_MARK, displayMessage, modelContent, resolveUpload, storeAttachments } from '../attachments.js';
@@ -102,19 +102,39 @@ import { ThreadService } from './threads.js';
 import { createAssignmentResumeTask, createAssignmentTask } from './assignment.js';
 import { assignRequestId, isHandoffRequest, reportExhaustedRequestId, scheduledReportRequestId } from './work-ids.js';
 import { stampOpenColumns } from './work-status.js';
-import { SCHED_REPORT_PREFIX } from './work-ids.js';
+import { SCHED_NOTIFY_PREFIX, SCHED_REPORT_PREFIX } from './work-ids.js';
 import {
+  batchFlushCandidates,
+  claimFirstDelivery,
   createDeliveryLedger,
   createReceiptRecordLookup,
+  exhaustReceiptsByRequestId,
+  flushRowsByReceiptId,
   markReceiptExhausted,
-  receiptForTransition,
+  readReceiptState,
+  receiptForMerge,
+  retryBaseOf,
+  setNextReceiptCheck,
+  stampDelivered,
   toReceiptRecord,
+  waiveReceipts,
   type DeliveryLedger,
 } from './delivery-ledger.js';
-import { createReceiptSweep, type ReceiptSweep } from './delivery-sweep.js';
+import { isMergeable } from './delivery-batch.js';
+import {
+  batchReceiptInput,
+  createBatchFlusher,
+  singleReceiptInput,
+  type BatchFlushRow,
+  type BatchFlusher,
+  type BatchSubmitRequest,
+  type BatchTextResult,
+} from './delivery-batch-flush.js';
+import { createReceiptSweep, nextReceiptCheckAt, type ReceiptSweep } from './delivery-sweep.js';
 import { setWorkItemProgress } from './work-items-mutate.js';
-import { createWorkDeliveryPorts } from './work-delivery.js';
-import { defineWorkTask, type WorkDelivery, type WorkTask } from './work-task.js';
+import { receiptCopyOf, createWorkDeliveryPorts, type WorkDeliveryShapes } from './work-delivery.js';
+import { parentWorkOrderIsTerminal } from './parent-terminal.js';
+import { defineWorkTask, type WorkDelivery, type WorkDeliveryPorts, type WorkTask } from './work-task.js';
 import { acquireRuntimeLock, isStorageFailure, markSelfRestart, recentSelfRestart } from './runtime-lock.js';
 import type { RuntimeLock } from './runtime-lock.js';
 
@@ -337,6 +357,8 @@ export class Platform {
   private workLedger!: DeliveryLedger;
   /** 回执巡检（H3 的 `createReceiptSweep`）：`start()` 起、`stop()` 停。 */
   private receiptSweep!: ReceiptSweep;
+  /** H4b 的刷桶器：可合并的工单 / 分身回执按「来源会话 + 窗口」合成一条（D172）。 */
+  private batchFlush!: BatchFlusher;
   private memoryDistillTask!: ReturnType<typeof createMemoryDistillTask>;
   private dmDistillTask!: ReturnType<typeof createDmDistillTask>;
   private storage!: Awaited<ReturnType<typeof openNodeSqliteStorage>>;
@@ -575,25 +597,59 @@ export class Platform {
       db: this.db.db,
       now: () => Date.now(),
       shape,
-      // 只有 `routine_run` 的行带 `receipt` 键（本单边界，见 `delivery-ledger.ts` 文件头）；静默规则是 D122 那一句。
-      receiptOf: (change, kind) => receiptForTransition(change, kind, shouldDeliverRunResult),
+      // 工单 / 分身的可合并终态与 `routine_run` 的 D122 规则在这里合流（H4b）：前者写 `required` 等刷桶器，
+      // 后者仍由终态那一刻发（定时卡片 / 叫醒，一个字不改）。
+      receiptOf: (change, kind) => receiptForMerge(change, kind, shouldDeliverRunResult),
       ticketOf: (delivery) => this.receiptTicketOf(delivery),
       record: ({ conversationId, requestId }) => this.submissionRecordOf(conversationId, requestId),
       recordById: createReceiptRecordLookup({
         conversationFor: (requestId) => this.receiptConversationOf(requestId),
         submission: (conversationId, requestId) => this.submissionRecordOf(conversationId, requestId),
       }),
-      resubmit: ({ workId }) => this.resubmitRoutineReceipt(workId),
+      resubmit: ({ workId, requestId }) => this.resubmitReceipt(workId, requestId),
       exhaust: ({ workId, requestId }) => this.exhaustReceipt(workId, requestId),
     }));
     // 交付三件套：形状不变（`work-delivery.ts`），外面包一层账本的确认（`delivery-ledger.ts`）。
-    const delivery = ledger.ports;
+    //
+    // H4b：可合并的工单 / 分身走 `hold`——父会话那条 input 改由刷桶器交（D172 §2.2），DM 卡 / `progress` /
+    // 蒸馏 / journal 仍当场做；其余（`turn_limit` / 取消 / 定时）走今天的 `ledger.ports.terminal`。
+    const delivery: WorkDeliveryPorts = {
+      terminal: (work) => this.deliverTerminalWork(work, ledger, shape),
+      cancel: (work) => ledger.ports.cancel(work),
+      routine: (work) => ledger.ports.routine(work),
+    };
     this.receiptSweep = createReceiptSweep({
       ...ledger.sweep,
       now: () => Date.now(),
       setTimer: (callback, delayMs) => {
         const timer = setTimeout(() => void callback(), delayMs);
         // “定时器不会被这一个人拖住服务退出”：与 `scheduler` 的 timer 同一条（进程退出时由 `stop()` 清）。
+        timer.unref?.();
+        return timer;
+      },
+      clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+      log: (message, error) => log.warn(message, error),
+    });
+    this.batchFlush = createBatchFlusher({
+      now: () => Date.now(),
+      candidates: async () => batchFlushCandidates(this.db.db),
+      textOf: (row) => this.batchReceiptTextOf(row),
+      claim: ({ workIds, requestId }) => claimFirstDelivery(this.db.db, { workIds, requestId }),
+      submit: (request) => this.submitWorkReceipt(request),
+      record: (requestId) => this.receiptRecordOf(requestId),
+      stamp: (workIds, at) => {
+        for (const workId of workIds) stampDelivered(this.db.db, workId, at);
+      },
+      nextCheck: (rows, now) => {
+        for (const row of rows) {
+          setNextReceiptCheck(this.db.db, row.workId, nextReceiptCheckAt({ completedAt: row.completedAt, now }));
+        }
+      },
+      waive: (workIds) => {
+        waiveReceipts(this.db.db, workIds);
+      },
+      setTimer: (callback, delayMs) => {
+        const timer = setTimeout(() => void callback(), delayMs);
         timer.unref?.();
         return timer;
       },
@@ -674,13 +730,130 @@ export class Platform {
     return { requestId: scheduledReportRequestId(delivery.runId), conversationId: String(dm.id) };
   }
 
-  /** `sched-report:<runId>` → 那个 Bot 的 DM（巡检的 `record` 端口只拿得到 id）。 */
+  /**
+   * 回执 id → 它落在哪个会话（巡检的 `record` 端口只拿得到 id）。
+   *
+   * 两种 id：定时卡片的 `sched-report:<runId>`（今天的那一条），与 H4b 的工单 / 分身回执（`report:` /
+   * `subagent-report:` / `report-batch:`，可能带一次 `:re`）。后者的会话就是行上的**来源会话列**（工单的
+   * `fromConversationId`、分身的 `parentConversationId`）。
+   */
   private async receiptConversationOf(requestId: string): Promise<string | undefined> {
-    if (!requestId.startsWith(SCHED_REPORT_PREFIX)) return undefined;
-    const run = this.db.getScheduledTaskRun(requestId.slice(SCHED_REPORT_PREFIX.length));
-    const bot = run ? this.store.getBot(run.botId) : undefined;
-    if (!bot) return undefined;
-    return String((await this.ensureDmThread(bot.id)).id);
+    const base = retryBaseOf(requestId);
+    if (base.startsWith(SCHED_REPORT_PREFIX)) {
+      const run = this.db.getScheduledTaskRun(base.slice(SCHED_REPORT_PREFIX.length));
+      const bot = run ? this.store.getBot(run.botId) : undefined;
+      if (!bot) return undefined;
+      return String((await this.ensureDmThread(bot.id)).id);
+    }
+    const rows = flushRowsByReceiptId(this.db.db, base);
+    return rows.find((row) => row.originConversationId !== undefined)?.originConversationId;
+  }
+
+  /** 一条工单 / 分身回执的正文（标题句 + 正文，不含页脚）：刷桶器的 `textOf` 与重交共用。 */
+  private receiptCopyOfRow(row: BatchFlushRow): string {
+    return receiptCopyOf({
+      kind: row.kind,
+      workId: row.workId,
+      status: row.status as WorkDelivery['status'],
+      title: row.title,
+      result: row.result,
+      error: row.error,
+      // 行上只留了一个错误列（`tasks.error` 的那一份）：`provider_error` 的原文也从它拿。
+      errorText: row.error,
+      ...(row.failureReason === undefined ? {} : { failureReason: row.failureReason }),
+      ...(row.turns === undefined ? {} : { turns: row.turns }),
+    });
+  }
+
+  /**
+   * 刷桶器的 `textOf`：能交给来源会话吗。
+   *
+   * 两个 `waive` 理由（不等于「这次失败」——那是永久放弃）：来源会话拿不到（`no-origin`），或分身的父工单
+   * 已经终态（`parent-terminal`，今天 `deliverSubagent` 也是整段丢掉）。
+   */
+  private async batchReceiptTextOf(row: BatchFlushRow): Promise<BatchTextResult> {
+    const origin = row.originConversationId;
+    if (origin === undefined || origin === '') return { action: 'waive', reason: 'no-origin' };
+    const parent = await this.harness.conversation(conversationIdOf(origin), ctx);
+    if (!parent) return { action: 'waive', reason: 'no-origin' };
+    if (row.kind === 'subagent' && parentWorkOrderIsTerminal(this.services, origin)) {
+      return { action: 'waive', reason: 'parent-terminal' };
+    }
+    return { action: 'text', text: this.receiptCopyOfRow(row) };
+  }
+
+  /**
+   * 一次回执交付（刷桶器与巡检重交共用）：长度 1 用原 id + 原形状，≥2 用 `report-batch:` 一个 input。
+   *
+   * 幂等不在这一层：id 是确定的（批的 `openedAt` 来自 `completed_at`），底座对同一个 id 交回第一条（D42）。
+   */
+  private async submitWorkReceipt(request: BatchSubmitRequest): Promise<void> {
+    const conversation = await this.harness.conversation(conversationIdOf(request.originConversationId), ctx);
+    if (!conversation) throw new Error(`回执交付：来源会话 ${request.originConversationId} 不在，发不了 ${request.requestId}`);
+    const input =
+      request.rows.length >= 2
+        ? batchReceiptInput({
+            rows: request.rows,
+            texts: request.texts,
+            requestId: request.requestId,
+            flushAt: request.flushAt,
+          })
+        : singleReceiptInput({
+            row: request.rows[0]!,
+            text: request.texts[0] ?? '',
+            requestId: request.requestId,
+            now: request.now,
+          });
+    await conversation.submit(input as unknown as SubmissionDraft, ctx);
+  }
+
+  /** 底座里一条回执记录（刷桶器提交之后的确认用它）。 */
+  private async receiptRecordOf(requestId: string): Promise<ReturnType<typeof toReceiptRecord>> {
+    const conversationId = await this.receiptConversationOf(requestId);
+    if (conversationId === undefined || conversationId === '') return undefined;
+    return this.submissionRecordOf(conversationId, requestId);
+  }
+
+  /**
+   * `app.work` 的终态交付（H4b 的分叉口）。
+   *
+   * 可合并的工单 / 分身：只做旧形状里**父会话 input 以外**的那几步（`shape.hold`），那条 input 等刷桶器。其余
+   * （`turn_limit` / 取消 / 模型错误 / 定时）走今天的 `ledger.ports.terminal`（形状与确认一个字不改）。
+   */
+  private async deliverTerminalWork(
+    delivery: WorkDelivery,
+    ledger: DeliveryLedger,
+    shape: WorkDeliveryShapes,
+  ): Promise<void> {
+    if (delivery.kind !== 'routine_run' && this.holdsReceipt(delivery)) {
+      const row = this.db.db.prepare('SELECT completed_at FROM work_items WHERE id = ?').get(delivery.workId) as
+        | { completed_at?: unknown }
+        | undefined;
+      const completed = row?.completed_at;
+      log.info(
+        `hold work=${delivery.workId} origin=${delivery.originConversationId ?? delivery.parentConversationId ?? ''} ` +
+          `completedAt=${typeof completed === 'number' ? completed : 'unknown'}`,
+      );
+      await shape.hold(delivery);
+      return;
+    }
+    await ledger.ports.terminal(delivery);
+  }
+
+  /**
+   * 这条终态回执进不进桶：行上有 `receipt` 键（H4b 起工单 / 分身的可合并终态也有），且这一条可合并。
+   *
+   * 判据**不看** `receipt_id` 有没有写：`report` 相位失败会再进一次交付（`work-task.ts`），重入时必须仍走 hold，
+   * 否则刷桶器交出批之后这里会再补一条单条 `report:`（方案 §2.2 / §4 的「禁止的双交」）。
+   */
+  private holdsReceipt(delivery: WorkDelivery): boolean {
+    const state = readReceiptState(this.db.db, delivery.workId);
+    if (state?.receipt === undefined) return false;
+    return isMergeable({
+      kind: delivery.kind,
+      status: delivery.status,
+      ...(delivery.failureReason === undefined ? {} : { failureReason: delivery.failureReason }),
+    });
   }
 
   /** 底座的提交记录（不存在的 id → `undefined`，不抛）。 */
@@ -693,6 +866,34 @@ export class Platform {
       ctx,
     );
     return toReceiptRecord(record);
+  }
+
+  /**
+   * 回执巡检的重交：定时卡片走今天的函数，工单 / 分身按 `receipt_id` 把**同一个** id 再交一次。
+   *
+   * 这个分支是本单最容易写错的一处：把一个 `report:` / `report-batch:` 的 id 送进 `resubmitRoutineReceipt`，
+   * 日志会是每 60 秒一条「运行行 … 不在」，而父会话的批既不盖章也不补投（方案 §7）。
+   */
+  private async resubmitReceipt(workId: string, requestId: string): Promise<void> {
+    const base = retryBaseOf(requestId);
+    if (base.startsWith(SCHED_REPORT_PREFIX) || base.startsWith(SCHED_NOTIFY_PREFIX)) {
+      await this.resubmitRoutineReceipt(workId);
+      return;
+    }
+    const rows = flushRowsByReceiptId(this.db.db, base);
+    const origin = rows.find((row) => row.originConversationId !== undefined)?.originConversationId;
+    if (rows.length === 0 || origin === undefined) {
+      throw new Error(`回执巡检：${requestId} 找不到对应的工单 / 分身行，重交不了`);
+    }
+    // 形状按**整批**重算（不是按被捞起来的这一行）：底座里只有一条记录，交的形状必须和原来那个一样。
+    await this.submitWorkReceipt({
+      requestId,
+      originConversationId: origin,
+      rows,
+      texts: rows.map((row) => this.receiptCopyOfRow(row)),
+      flushAt: Math.min(...rows.map((row) => row.completedAt)) + 120_000,
+      now: Date.now(),
+    });
   }
 
   /**
@@ -724,8 +925,39 @@ export class Platform {
    * 放弃一条回执（§2.3 的 `exhausted`）：写 `receipt=exhausted`，再投一条 display-only 的「没送到」note。
    *
    * 只写一次：note 用 H1 的 `report-exhausted:<workId>`，重放撞同一个 id 不会多一条；此后巡检不再捞它。
+   *
+   * H4b：工单 / 分身的批共用**一个** `receipt_id`，所以同 id 的行一起放弃、note 只写**一条**（按行各写一条会把
+   * 一轮模型叫醒拆回去，方案 §3.2）。批的 note id 用 `report-exhausted:` 加批 id（先剥 `:re`，避免 `:re:re`）。
    */
   private async exhaustReceipt(workId: string, requestId: string): Promise<void> {
+    const base = retryBaseOf(requestId);
+    if (base.startsWith(SCHED_REPORT_PREFIX) || base.startsWith(SCHED_NOTIFY_PREFIX)) {
+      await this.exhaustRoutineReceipt(workId, requestId);
+      return;
+    }
+    const rows = flushRowsByReceiptId(this.db.db, base);
+    const workIds = exhaustReceiptsByRequestId(this.db.db, base);
+    log.warn(`工单 / 分身的回执（${requestId}）15 分钟内没有落地，已标 exhausted（${workIds.length} 行）`);
+    const origin = rows.find((row) => row.originConversationId !== undefined)?.originConversationId;
+    if (origin === undefined) return;
+    const conversation = await this.harness.conversation(conversationIdOf(origin), ctx);
+    if (!conversation) return;
+    const batch = rows.length >= 2;
+    const text = batch
+      ? `本窗口 ${rows.length} 项回执没能送到（${rows.map((row) => `#${row.workId}`).join('、')}）`
+      : `任务 #${workId} 的回执没能送到`;
+    await conversation.submit(
+      {
+        type: 'write',
+        requestId: batch ? reportExhaustedRequestId(base) : reportExhaustedRequestId(workId),
+        entry: { kind: 'app.note', data: { text, level: 'warn', at: Date.now() } },
+      },
+      ctx,
+    );
+  }
+
+  /** 定时运行的那一条（H4 的旧实现，一行不改；只换了个名字）。 */
+  private async exhaustRoutineReceipt(workId: string, requestId: string): Promise<void> {
     markReceiptExhausted(this.db.db, workId);
     log.warn(`定时运行 ${workId} 的回执（${requestId}）15 分钟内没有落地，已标 exhausted`);
     const run = this.db.getScheduledTaskRun(workId);
@@ -1001,6 +1233,8 @@ export class Platform {
     this.scheduler.start();
     // H4：回执巡检（30 秒首扫，其后 60 秒一次）。与 `scheduler.start()` 同一段：都是「启动之后才有的钟」。
     this.receiptSweep.start();
+    // H4b：刷桶器（同样 30 秒首扫）。两个 timer 各管各的：刷桶失败不得停掉巡检，反过来也一样。
+    this.batchFlush.start();
     // Housekeeping again, but on a clock instead of once per boot: a long-running server would otherwise
     // never expire anything. `UploadsGc.runOnce` never throws, so this cannot take the service down.
     this.startUploadsGc();
@@ -1022,6 +1256,7 @@ export class Platform {
     this.environmentsPool.closeAll();
     this.scheduler.stop();
     this.receiptSweep.stop();
+    this.batchFlush.stop();
     this.uploadsGc?.stop();
     for (const subscription of this.subscriptions.values()) subscription.stop();
     this.subscriptions.clear();
