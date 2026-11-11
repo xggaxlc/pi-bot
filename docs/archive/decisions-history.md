@@ -3196,3 +3196,20 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：不留 `scheduler.engine=legacy`；不新增队列表；不给漏跑加「重试队列」（那一档就是漏一次，不是重复）；不改 `routine-delivery.ts`；不改 `schedule_task` 工具参数。
 - **验证**：`test/routine-durable.test.ts` 6 条（到点前重启→恰好 1 次；重启两次仍一只；两只留 id 小的；满 3 个留档不动 next 且无 `skipped`；过期 2 小时 `restart-miss` 不补跑；`scheduler.ts` 里 `grep armTimer` / `setTimeout(` 为空），另有 `scheduler.test` / `scheduler-concurrency` / `work-wire` 改用 `pumpRoutines(platform)` 驱动（断言未改）。
 - **回滚**：恢复升级前的 `bot.db` / `runtime.db` 两份备份并装回旧版本。只 revert 代码不行——旧 `tick` 按 `next_run_at` 跑，库里睡着的 `app.routine` 醒来也会跑，同一档两次。
+### D176. 终态工单 / 分身先进同库回收站，满 7 天再物理删（P-e 前半）
+
+- **日期**：2026-11-11
+- **状态**：已落地
+- **背景**：`11-plan-060.md` §2.2 把 P-e 排在 0.7.0（`10-spec-phase3.md` §4 是规格）。C1-f2 切读之后看板只有一张 `work_items`（`kind` 三种），规格里写的 `tasks_trash` / `subagent_runs_trash` 已经没有对应的表；`applyRetention()` 原来只剪 chunks / audit / 已答审批 / 每计划定时运行，工单与分身**只增不删**。物理删除不可逆，`runtime.db` 的 entry 又没有 GC 合同（删 entry 会拆压缩锚点），所以能动的只有「看板已经终态、而且没人还会读它」的那部分。
+- **决定**：
+  1. **一张回收站表 `work_items_trash`**，落在同一个 `bot.db`：`id`（原主键）、`row_json`（整行）、`trashed_at`，加 `trashed_at` 索引。不建 `bot_id` / `kind` 影子列——整行 JSON 里有，多存一份就有两份不一致；要按 Bot 数就用 `json_extract(row_json, '$.executor_bot_id')`。恢复（插回原表 + 删 trash 行 + 主键冲突拒绝）与设置页只读计数留给后半，本单只保证整行真的在里面。
+  2. **终态是白名单**（`completed` / `failed` / `cancelled` / `timeout`），不是「status 不等于 queued/running」。以后 harness 加一个非终态状态时，白名单让它原地不动；黑名单会把它当终态搬走，用户看到的是工单凭空消失。`routine_run` 也不在这个窗口里（定时运行仍是每计划 50 条，两套窗口混在一起会互相挤额度）。
+  3. **harness 说还活着就不搬**：`pending` / `running` / `waiting` / `sleeping` / `completing` 都算活（规格只写了三个，另外两个也是 worker 还在或马上要跑）。`inspect()` 读不到 = 这一轮**一条都不搬**，绝不把「读不到」折成「没有在跑」。查不到这个 id、`terminal`、`blocked` 三种不算活（`blocked` 是「没有定义能接手」，`stale-work.ts` 同一条判据）。
+  4. **先入 trash 再删原行，每行一个事务**（`BEGIN IMMEDIATE` + `INSERT OR REPLACE` + `DELETE`）。整批一个事务的话，一行被并发改坏会让另外 99 行永远搬不动；反过来先删后插，崩在中间就是永久丢一行。
+  5. **谓词**：`kind ∈ {assignment, subagent}`、终态白名单、`completed_at < now - 90 天`、该 Bot（工单看 `executor_bot_id`，分身两者同值）满足条件的行数 `> 500`，只取最旧的 `n - 500` 条。被 harness 排掉的行**不回头补位**：这个 Bot 的终态行数会暂时停在 500 以上，等它真的终态了下一轮再搬。
+  6. **物理删只删 `trashed_at <= now - 7 天` 的 trash 行**，删之前跑一次 `VACUUM INTO`（复用 `backupDatabases`，目录 `<data>/backups/retention/`，留 2 份）；备份失败这一轮一条都不删（`deferred`），并且**记成一次失败**（否则「备份一直失败、一条都没删」会静静躺着）。三个 `backups` 目录不能合并，`pruneBackups()` 按 stamp 扫整个目录。
+  7. **触发点沿用现有两条钟**：启动 `Platform.applyRetention()` 里当一步（失败并进同一份 `failures`，不抛）、`MaintenanceService.runOnce()`（24 小时扫）开头调同一段。两步各自隔离：备份失败不挡搬行，harness 读不到不挡物理删。`runUpgrade` 不调用剪枝。
+  8. **不 bump `BOT_DB_SCHEMA_VERSION`**：新表是纯增量、旧代码不读，`BotDb.migrate()` 每次 open 都幂等建表；bump 会写一个没有任何读者依赖的版本号，还得跟着改钉住 `1` 的断言。
+- **不做**：不删 `runtime.db` 的 entry / 不删会话正文；不新增日志清理（日志在 stdout，不在库里）；不碰 uploads（P-e 后半：先移到 `<data>/trash/uploads/<日期>/`、7 天后 unlink、调小天数要 `confirm=1` 否则 409）；不做恢复 API / 设置页（同样在后半）；不动 `sleeping` 的 `app.routine`（它不是 `work_items` 行）。
+- **验证**：`test/retention.test.ts` +6 例（原有 5 条断言一字未改）：① 运行中 / 排队中 / 看板终态但 harness `sleeping`·`waiting` / 90 天内刚终态 → 零删除，并且**同一次调用**里对照组真的搬了 100 条（正控：0 不是「压根没跑」）；② 89 天 vs 91 天同一次调用，89 天一行不动；③ 620 条 → 120 条进 trash（原表没有、trash 有整行 JSON、`trashed_at` 是本轮时钟、剩下 500 条）；④ 满 7 天才物理删（当轮 0、第 6 天 0、第 8 天 100，且删前恰好备份一次、没东西删就不备份）；⑤ 备份抛错 → 物理删 0 条 + `deferred 1` + `ok=false`，但搬行照跑 100 条；⑥ `inspect()` 抛错 → 一条都不搬。门禁数字见 PR。
+- **风险与回滚**：revert 即可。`work_items_trash` 旧代码不读（表留在库里，不 DROP），搬进去的行可以手工插回 `work_items`；`backups/retention/` 是新增目录，旧代码不扫。最可能「删了不该删的」的一处是**谓词的白名单与 harness 判据**，不是 7 天：`status` 白名单少写一个终态只是少删，写成黑名单就会把新状态当终态；harness 那一半读失败若被吞成「没有在跑」，一次 `inspect()` 故障就能把还在 `sleeping` 的工单搬走。两处都有用例（① 的 sleeping/waiting 与 ⑥）。

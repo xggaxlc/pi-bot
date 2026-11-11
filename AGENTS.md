@@ -87,6 +87,7 @@ npm run prompt:snapshot
 | 手工回滚 / 降级直接 `git` 回退 + 重启 | 升级有在途闸门、回滚没有：旧版本把在途分身判 `failed` + `orphaned(task_too_old)`，**父会话收不到通知**。回滚前跑 `npm run upgrade:rollback-check`（复用 `checkInFlightWork()`，不要另写状态列表）；它退出 2（缺 `runtime.db` / 读失败）**不算通过**。真的留下了「看板 `running`、运行时没人推进」的行时，`/health.staleWork` 与 `GET /api/system/stale-work` 必须能看见（判据/阈值在 `src/runtime/stale-work.ts`），**不要把这种行做成静默容忍**。见 G-29/G-30/G-31 + `pitfalls.md` |
 | 消息没有 `data.at` | `ts = 0`；排序用 `seq`，禁止 `Date.now()` 回填 |
 | 改技能索引 | 必须同步改 `rootSignature`，否则缓存不失效 |
+| 删终态工单 / 分身（保留策略） | 终态是**白名单**（`completed` / `failed` / `cancelled` / `timeout`），`routine_run` 不进这个窗口；`pending` / `running` / `waiting` / `sleeping` / `completing` 都算活着，`inspect()` 读不到就**这一轮一条都不搬**；先搬 `work_items_trash`（整行 JSON）满 7 天才物理删，删前 `VACUUM INTO` 到 `backups/retention/`，备份失败不删。判据只在 `src/runtime/retention-trash.ts`，`runtime.db` 的 entry 与 uploads 都不许在这里删。见 D174 + `pitfalls.md` |
 | 技能段每次请求扫盘 / 新技能没 reset 就看不见（K-f） | 索引按会话冻结，`skills` 段**不许再扫盘**；非 hidden >30 只列名字，阈值写死在 `src/domain/skills-index.ts`；目录读失败沿用上一份、不写空段。见 D171 + `pitfalls.md` |
 | 给技能目录加写入口（`skill_save`） | 校验全过才落盘、helper 先写 `SKILL.md` 最后（半截技能对发现不可见）、失败只删本次新建的、覆盖不删没点名的旧文件；只写 `bots/<id>/skills/<name>`，共享根与 `hidden` 不碰，审计只写 `skill_events`。读的 `file` 与写的 `files` 共用 `isSkillRelativePath`，别再写一套。回滚 = revert，**不删技能目录**。见 D159 + `pitfalls.md` |
 | 撞轮次上限却报成「运行未产出结果」 | 别数 `pi.generation` 条数。读 `settled.reason === 'turn_limit'` → `tasks.failure_reason`，文案与「继续」见 D146 + `docs/architecture/pitfalls.md` |
