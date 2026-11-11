@@ -143,7 +143,7 @@ sequenceDiagram
     end
     TS-->>M: 5. 任务回合自然结束，提取最终结论
     M->>A: 6. report 阶段：向 A 的 DM 投递完成回执 input（唤醒 A 汇报）
-    M-->>B: 7. 向 B 的 DM 写入完成摘要卡 write + 更新近期工单微摘要
+    M-->>B: 7. 向 B 的 DM 写入完成摘要卡 write（提示词不再附录近期工单摘要，问起时用 list_tasks）
 ```
 
 #### 场景 B：用户在主窗口交办重活，或任务内部并行双审（私有 Subagent）
@@ -255,7 +255,7 @@ sequenceDiagram
 2. **改造 `app.assignment`**：
    - `open` 阶段直接创建归属 `runtime.taskId` 的 Task Session，并在接单方 DM 写入只显示接单提示卡；
    - `run` 阶段向 Task Session 提交 `spec` 并直接 `submission.wait()`，移除 `awaiting` 轮询相；
-   - `report` 阶段向派单方投递 `input` 回执（若存在多条并发回执可做轻量防抖合并），向接单方 DM 写入只显示交付卡，并维护接单方近期工单微摘要。
+   - `report` 阶段向派单方投递 `input` 回执（若存在多条并发回执可做轻量防抖合并），向接单方 DM 写入只显示交付卡；接单方近期工作**不进提示词**，问起时用 `list_tasks` / `get_task` 按需拉（D134 / D168）。
 3. **直达通信与真取消**：`message_task` 直接指向 `taskConversationId`；`cancel_task` 直接 `abortTask` 中断执行子树；`transcriptForTask` 直接读 `taskConversationId` 并迁入 `ThreadQuery`。
 
 ### Phase 2：私有分身（`Subagent`）独立成表与工具箱瘦身

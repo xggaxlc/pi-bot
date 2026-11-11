@@ -3057,3 +3057,18 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：不在本决策里改运行时代码；不把 P-d 或 S-d 放进 0.6.0；不把 12.5 秒小于 30 秒探活写成可以点关于页；不把预算下降写成 P-d 的验收。
 - **验证**：见 `docs/release/rc-060.md` 与 `docs/refactor/11-plan-060.md`。本决策本身只改文档。
 - **风险与回滚**：若仍按「先停再查」，停稳后 exit 3 且无法再等。回滚本决策 = revert 文档 PR，不动任何数据库。
+
+### D168. DM 提示词不再常驻近期工单摘要（T-j 落地 D134），易变提示词事实只在冻结点读
+
+- **日期**：2026-11-11
+- **状态**：已落地
+- **背景**：D134 已定方向但一直没落地：`src/runtime/threads.ts` 的 `instructionsFor` 每次 `ensureAgentChange` 都重算 instructions，其中读 `recentWorkDigest`（D131.2）、`store.listBots()`、`loadEnvironments()`、`listMcpServersStatus()`。工单落终态、新建一个 Bot、改一行 `environments.yaml`、MCP 掉线，DM 的整段 system 就被改写，provider 的前缀缓存作废（08-prompts §1.3）。T-a 的黄金快照看不出这笔账：夹具里没有工单，空摘要不进提示词，空库 diff 等于零。
+- **决定**：
+  1. **摘要搬出 instructions，改按需。** `prompts/thread/dm.md` 写死一句「问近期工作先 list_tasks，要细节再 get_task。」（32 字符，不带条数、不带标题）。模型要细节自己调 `list_tasks`（列 30 条，含状态 / 收发方 / 进度）和 `get_task`（含结论正文），两条都是常驻工具。`db.recentWorkDigest` 保留（08-spec 明确不删），但**没有生产调用点**。
+  2. **同伴 / 机器 / MCP 三段改成冻结文本。** 渲染后的整段存 `app.thread` 的 `frozenPeers` / `frozenRemote` / `frozenMcp`，`frozenAt` 记冻结时刻（`0` = 旧版写的，没冻结过）。没有新文档类型、没有 `app.prompt.snapshot`：`pi.agent.instructions` 仍是唯一来源。
+  3. **热路径只读冻结副本。** `ensureAgentChange` 用 `frozenPeers` 等重算 instructions 并做字符串比较，不再调上面四个函数；比较结果稳定是因为**输入稳定**，不是因为少调了一次比较。`frozenAt === 0` 的旧会话在下一次运行开始**读一次** live 值补齐并写回，之后不再读。
+  4. **冻结点**：建会话（`applyThread`）、reset / 压缩后 / 改 Bot 设置 / 改用户画像 / 派发前（`refreshMemory`）。中途新建 Bot、完成工单、手改 `environments.yaml`、MCP 断开都不重算。改 workspace 仍更新 cwd 行（那是设置变更，cwd 行必须指向工具真正运行的目录）。
+  5. **`env_list` 不进这个 PR，单独裁决。** 规格 10-spec §1 第 3 条要求加常驻 `env_list` 补机器清单的实时性；实测一个参数为空的工具对象在快照里是 **+204 字符**（紧凑 JSON，含 `additionalProperties: false`），加到能力清单再 **+17**，合计 **+221/场景**。`prompts/budget.json` 是 K-d 定下的「实测 + 10」棘轮，五个场景当前只余 6–10 字符，且本次规格禁止上调 → 本金 PR 装不下。三个选项（上调预算 / 压别的提示词文本 / 推到 P-d 与 MCP 块一起做）留给 PM 定。机器清单冻结期间的兜底：`remote_bash` 报「未找到远程机器环境」时会把候选机器列全，`env_list` 落地前模型仍有可得路径。
+- **不做**：不改工具 description、不去重 08-prompts §1 的引语、不动 `agents-md.ts`、不动 `ensureAgentChange` 之外的 `configure` 时机；不改库、不改迁移闸门、不动 `phase`；不碰 `platform.ts` 的 `start()` / `buildServices` 结构（只删一行注入）。
+- **验证**：`test/prompt-stability.test.ts` 7 例（摘要不在了 + 入口句；按需路径拿到 5 张工单的 id / 标题 / 状态 / 结论；空库回 `(没有任务)` 不报错；热路径 `liveFacts` 0 次且 instructions 逐字不变、冻结点才读进来；改 workspace 只改 cwd 行；旧版冻结的提示词重算一次、摘要消失；源码闸门：`ensureAgentChange` 那段不出现四个来源）。`test/collaboration-v2.test.ts` 那条断言从「摘要在提示词里」翻成「不在、改成按需」。收益：同一份 5 张工单夹具下 instructions 1845 字符，旧版会再拼 545 字符的摘要。快照：`assistant-dm` / `dev-dm` 的 instructions 各 +4 字符（入口句 +33、同一句里压掉两处与工具描述重复的说明 −29），其余场景不变，五个场景仍在预算内（余量 6 / 6 / 10 / 10 / 10）。
+- **风险与回滚**：revert 本 PR。旧代码不读 `app.thread` 的新字段（缺字段 = 没冻结），回滚后下一次运行开始按旧逻辑重算，摘要会重新拼进 instructions。无表、无 yaml、无迁移闸门、无 `budget.json` 改动。行为差异要在发版说明里写清楚：**模型不再自动看见最近五条工单**，问起时才查。

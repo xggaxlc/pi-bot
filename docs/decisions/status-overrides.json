@@ -8,8 +8,8 @@
     "note": "note 更正：C1-e 已由 PR #133 合入（合并提交 c1ea212），spawn_subagent 现有 continueId 参数；原注记「未落地」已过时。"
   },
   "D134": {
-    "status": "已定方向（未落地）",
-    "note": "正文写明方向已定、T-j 合并前微摘要照旧注入。当前 master 的 threads.ts 仍在调用 recentWorkDigest。四档对不上，不标成已落地。"
+    "status": "已落地",
+    "note": "P-c/T-j（0.6.0，分支 feat/pc-tj）落地 D134：src/runtime/threads.ts 不再调用 recentWorkDigest，DM 提示词改成按需拉取（list_tasks / get_task）；摘要只在冻结点重算的 instructions 里彻底消失。见 D168。"
   },
   "D135": {
     "status": "已落地",
