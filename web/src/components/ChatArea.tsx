@@ -23,6 +23,9 @@ import { RightTaskPanel } from './RightTaskPanel';
 import { QueuedMessageRow } from './QueuedMessageRow';
 import { StopAllDialog } from './StopAllDialog';
 import { ChatMessageList } from './ChatMessageList';
+import { LiveBubble } from './LiveBubble';
+import { chatLiveBannerKey, narrowChatLiveBanner } from '../lib/liveBanner';
+import { pickCompactionHint } from '../lib/compactionHint';
 import { ModalSkeleton } from '../ui/ModalSkeleton';
 import { resolveTranscriptView } from '../lib/transcriptLoad';
 import { stoppableCount as countStoppableWork } from '../lib/stoppableCount';
@@ -455,14 +458,20 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     [activeBot, stopAllConversationId, tasks, liveState?.running],
   );
 
-  const findTaskForEntry = useCallback(
-    (entry: ThreadEntry) => {
-      // 只认结构化字段（W-w）：以前是 `/#([a-zA-Z0-9_-]+)/`，正文里随便一个 `#` 都会被当任务号。
-      if (!entry.taskId) return null;
-      return tasks.find((t) => t.id === entry.taskId) ?? null;
-    },
-    [tasks],
-  );
+  /*
+   * 行级 memo（W-c 第三刀）要求越过行边界的回调**身份稳定**：下面这一串都是 `useCallback`，依赖只能是
+   * 稳定的东西（`tasks` 通过 ref 读）。否则任务 SSE 一来 `tasks` 换数组，所有回调跟着换，整表重画。
+   */
+  const tasksRef = useRef(tasks);
+  useEffect(() => {
+    tasksRef.current = tasks;
+  }, [tasks]);
+
+  const findTaskForEntry = useCallback((entry: ThreadEntry) => {
+    // 只认结构化字段（W-w）：以前是 `/#([a-zA-Z0-9_-]+)/`，正文里随便一个 `#` 都会被当任务号。
+    if (!entry.taskId) return null;
+    return tasksRef.current.find((t) => t.id === entry.taskId) ?? null;
+  }, []);
 
   const handleOpenHandoff = useCallback((entry: ThreadEntry, targetBot?: BotConfig) => {
     const task = findTaskForEntry(entry);
@@ -494,6 +503,33 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     }
     setHandoffOpen(true);
   }, [findTaskForEntry]);
+
+  /** 时间线里选一条工单 / 看板行（`ChatEntryRow` 的比较键是身份，所以包成稳定引用）。 */
+  const handleSelectTask = useCallback((task: BoardTask) => {
+    setCurrentHandoffTask(task);
+    setHandoffOpen(true);
+  }, []);
+  const handleOpenRunsDialog = useCallback((scheduleId: string, runId?: string | null) => {
+    setRunsDialogTarget({ scheduleId, runId });
+  }, []);
+  const handleOpenLightbox = useCallback(
+    (options: { entryId?: string; images?: ThreadAttachment[]; index: number }) => setLightbox(options),
+    [],
+  );
+  const handleOpenBotMessage = useCallback((entry: ThreadEntry) => setPreviewBotMessage(entry), []);
+  const handleOpenCompaction = useCallback((entry: ThreadEntry) => setPreviewCompaction(entry), []);
+  const handleDismissCompactionError = useCallback((err: string) => setDismissedCompactionError(err), []);
+
+  /*
+   * 列表只看「不随 token 变」的 live 状态（W-c 第一刀）：指纹不变就让 `ChatMessageList` 拿回同一份对象，
+   * 浅比较才能过；否则每来一个 token 整张时间线（以及每一条历史 markdown）都要重画一次。
+   * `partial` / `partialThinking` / `tools` 不进这份对象 —— 它们是下面 `LiveBubble` 的输入。
+   */
+  const liveBannerKey = chatLiveBannerKey(liveState);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 指纹就是这几项的全部内容（见 lib/liveBanner.ts）
+  const listLiveState = useMemo(() => narrowChatLiveBanner(liveState), [liveBannerKey]);
+  /** 这一轮在等压缩：气泡不画，压缩提示条说明原因（与搬走之前同一条件）。 */
+  const blockingCompaction = pickCompactionHint(listLiveState)?.blocking === true;
 
   const turns = liveState?.running === true && typeof liveState.turns === 'number' ? liveState.turns : null;
   const maxTurns = typeof liveState?.maxTurns === 'number' && liveState.maxTurns > 0 ? liveState.maxTurns : null;
@@ -691,31 +727,43 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               ) : transcriptView.kind === 'error' ? (
                 <TranscriptErrorState message={transcriptView.message} onRetry={onRetryTranscript} />
               ) : (
-                <ChatMessageList
-                  entries={entries}
-                  activeBot={activeBot}
-                  allBots={allBots}
-                  tasks={tasks}
-                  schedules={schedules}
-                  approvals={approvals}
-                  liveState={liveState}
-                  transcriptTruncated={transcriptTruncated}
-                  showThinking={showThinking}
-                  showTools={showTools}
-                  onSelectBot={onSelectBot}
-                  onSelectTask={(task) => {
-                    setCurrentHandoffTask(task);
-                    setHandoffOpen(true);
-                  }}
-                  onOpenHandoff={handleOpenHandoff}
-                  onOpenRunsDialog={(scheduleId, runId) => setRunsDialogTarget({ scheduleId, runId })}
-                  onDecideApproval={onDecideApproval}
-                  onOpenLightbox={(options) => setLightbox(options)}
-                  onOpenBotMessage={(entry) => setPreviewBotMessage(entry)}
-                  onOpenCompaction={(entry) => setPreviewCompaction(entry)}
-                  dismissedCompactionError={dismissedCompactionError}
-                  onDismissCompactionError={(err) => setDismissedCompactionError(err)}
-                />
+                <>
+                  <ChatMessageList
+                    entries={entries}
+                    activeBot={activeBot}
+                    allBots={allBots}
+                    tasks={tasks}
+                    schedules={schedules}
+                    approvals={approvals}
+                    liveState={listLiveState}
+                    transcriptTruncated={transcriptTruncated}
+                    showThinking={showThinking}
+                    showTools={showTools}
+                    onSelectBot={onSelectBot}
+                    onSelectTask={handleSelectTask}
+                    onOpenHandoff={handleOpenHandoff}
+                    onOpenRunsDialog={handleOpenRunsDialog}
+                    onDecideApproval={onDecideApproval}
+                    onOpenLightbox={handleOpenLightbox}
+                    onOpenBotMessage={handleOpenBotMessage}
+                    onOpenCompaction={handleOpenCompaction}
+                    dismissedCompactionError={dismissedCompactionError}
+                    onDismissCompactionError={handleDismissCompactionError}
+                  />
+                  {/* 流式气泡是列表的**兄弟**（W-c 第一刀）：一个 token 只重画这一个气泡，不走整表。 */}
+                  <LiveBubble
+                    running={Boolean(liveState?.running)}
+                    partial={liveState?.partial ?? ''}
+                    partialThinking={liveState?.partialThinking}
+                    tools={liveState?.tools}
+                    blockingCompaction={blockingCompaction}
+                    activeBot={activeBot}
+                    allBots={allBots}
+                    showThinking={showThinking}
+                    showTools={showTools}
+                    onSelectBot={onSelectBot}
+                  />
+                </>
               )}
               <div ref={messagesEndRef} />
             </div>
