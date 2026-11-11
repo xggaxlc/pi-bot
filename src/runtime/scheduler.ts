@@ -110,9 +110,10 @@ export function runTimeoutMs(timeoutMin: number): number {
 /**
  * 一条 `app.scheduled_run` 还剩多少墙钟（S-c）——按**落盘的起始时刻**算，不再靠一个随进程消失的计时器。
  *
- * - `stamped: true` = 这份 checkpoint 没有 `startedAt` / `deadlineAt`（本次发布之前就开着的运行）。调用方必须先把
- *   返回的 `startedAt` / `deadlineAt` commit 掉再进入等待，而且**只写这一次**：补写第二次就等于每次重启都续一轮，
- *   正是本项要修的 bug。
+ * - `startedAt` 的来源，从可信到兜底：参数里的 `checkpoint.startedAt` → 库里这一行的 `startedAt`（`fallbackStartedAt`，
+ *   本项发布之前就开着的运行靠它拿到**真实起始时刻**，而不是重启时刻）→ `now`（行也没了，只能重新满窗）。
+ * - `stamped: true` = 这份 checkpoint 没有 `startedAt` / `deadlineAt`。调用方必须先把返回的 `startedAt` / `deadlineAt`
+ *   commit 掉再进入等待，而且**只写这一次**：补写第二次就等于每次重启都续一轮，正是本项要修的 bug。
  * - `timeoutMs` 是硬上限：`deadlineAt` 比 `startedAt + timeoutMs` 还远（脏数据 / 手改过的库）时按后者算。
  * - 时钟回拨把 `startedAt` 留在未来时，已用时间按 0 算（`remainingMs` 封顶 `timeoutMs`），不会因为时钟倒退把墙钟拉长。
  * - 已经过点：`remainingMs === 0`，调用方直接按超时收尾——不补跑、不重新 `submit`。
@@ -121,9 +122,14 @@ export function scheduledRunClock(
   checkpoint: { startedAt?: number; deadlineAt?: number },
   timeoutMs: number,
   now: number,
+  fallbackStartedAt?: number,
 ): { startedAt: number; deadlineAt: number; remainingMs: number; stamped: boolean } {
   const hasStart = typeof checkpoint.startedAt === 'number' && Number.isFinite(checkpoint.startedAt);
-  const startedAt = hasStart ? checkpoint.startedAt! : now;
+  const fallback =
+    typeof fallbackStartedAt === 'number' && Number.isFinite(fallbackStartedAt) && fallbackStartedAt > 0
+      ? fallbackStartedAt
+      : now;
+  const startedAt = hasStart ? checkpoint.startedAt! : fallback;
   const ceiling = startedAt + timeoutMs;
   const hasDeadline = typeof checkpoint.deadlineAt === 'number' && Number.isFinite(checkpoint.deadlineAt);
   const deadlineAt = hasDeadline ? Math.min(checkpoint.deadlineAt!, ceiling) : ceiling;
@@ -1326,23 +1332,10 @@ export class SchedulerService {
           }
 
           // S-c：起始时刻与 deadline 落盘。重启后这里读回的是**真实起始时刻**，不是这次进程启动的时刻。
+          // 旧 checkpoint 没有时间戳：拿 run 行（`launchRun` 写的 `startedAt`）当兜底起点，再退到 `now`。
           const timeoutMs = runTimeoutMs(task.input.timeoutMin);
-          const clock = scheduledRunClock(task.state.checkpoint, timeoutMs, this.now());
-          if (clock.stamped) {
-            await runtime.commit(
-              () => ({
-                status: 'running',
-                checkpoint: {
-                  phase: 'run',
-                  workerConversationId: workerCid,
-                  startedAt: clock.startedAt,
-                  deadlineAt: clock.deadlineAt,
-                },
-              }),
-              ctx,
-            );
-          }
-
+          const runRow = this.deps.db.getScheduledTaskRun(task.input.runId);
+          const clock = scheduledRunClock(task.state.checkpoint, timeoutMs, this.now(), runRow?.startedAt);
           /** 到点超时的收尾：abort 执行会话，checkpoint 进 `report` 并带 `status=timeout`。S-c 前后逐字一致。 */
           const timeoutRun = async (): Promise<void> => {
             await this.deps.abortConversation(workerCid);
@@ -1362,9 +1355,25 @@ export class SchedulerService {
           };
 
           // 停摆（或上一轮重启）已经跨过 deadline：不补跑、不重新 submit，直接按超时收尾。
+          // 这里不补写起点：checkpoint 马上就要换成 `report`，多写一次没有意义。
           if (clock.remainingMs <= 0) {
             await timeoutRun();
             return;
+          }
+
+          if (clock.stamped) {
+            await runtime.commit(
+              () => ({
+                status: 'running',
+                checkpoint: {
+                  phase: 'run',
+                  workerConversationId: workerCid,
+                  startedAt: clock.startedAt,
+                  deadlineAt: clock.deadlineAt,
+                },
+              }),
+              ctx,
+            );
           }
 
           const triggerLabel =
