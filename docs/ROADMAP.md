@@ -90,7 +90,7 @@ D-d **部分已落地**（提前）：PR #116。做了 [`architecture/collab.md`
 
 | 项 | 规格 |
 |---|---|
-| C1-f / C1-f2 `work_items` 迁移与停机切换 | [`refactor/01-spec-workitems-migration.md`](refactor/01-spec-workitems-migration.md)（文档 PR #127） |
+| C1-f / C1-f2 `work_items` 迁移与停机切换 | [`refactor/01-spec-workitems-migration.md`](refactor/01-spec-workitems-migration.md)（文档 PR #127）。实现进度：A（启动闸门）/ C（写语句）已进 master；**D（接线）= PR #184，待合并**；步骤 7（`--cleanup`）与停机窗口未做 |
 | C1-g 通用 `app.work`；C1-i 拆 `platform.ts` | [`refactor/01-spec-workitems-ledger.md`](refactor/01-spec-workitems-ledger.md)（文档 PR #131） |
 | S-c / S-d、M-g、S-h、P-b | [`refactor/03-spec-phase2-rest.md`](refactor/03-spec-phase2-rest.md)（文档 PR #135） |
 | G-1a、G-7、G-8、G-10b、G-11、G-13 | [`refactor/09-spec-g7-g13.md`](refactor/09-spec-g7-g13.md)（文档 PR #134） |
