@@ -235,6 +235,10 @@ curl -sf http://127.0.0.1:3210/health; echo
 
 观察期 **7 天**（从 §2 健康检查通过起）。期内一直是这个 tag，`phase=backfilled`，旧三表还在，没发生 §4。回滚过就重算，或放弃 cleanup。
 
+观察期里新派单 / 新运行只写 `work_items`（旧三表冻结），所以 `--cleanup` 的前置在**到期那天的任意时刻**都应当过（G-54）：
+它只要求「旧三表的行都还在 `work_items` 里」，逐状态只比 migrated 子集，行数不比新表总数。若这一版仍然报
+「新表多 N 行」，那是 G-54 之前的 bug，**不要用 `--allow-newer-source` 绕**——那会把真问题一起放过去。
+
 到期另约停机。重跑 P5 与 §2 第 1–2 步，新备份放进 `$KEEP-cleanup`，不要覆盖切换当天的 `$KEEP`。停着服务时，先把这份备份复制到新的 `$REVIEW` 跑 `--cleanup`（退出码 0，旧三表消失，`scheduled_tasks` / `approvals` / `audit` 还在，`phase=cleaned`）。再对生产：
 
 ```bash

@@ -20,6 +20,10 @@
  * | 12 | 源行 status 越界（G-42） | 单独文案（数据问题，不是脚本错误）+ 行 id 与值，退出 5 且 ROLLBACK |
  * | 13 | 新行闸提示分两种（G-41） | 行数变了才建议 `--apply`；只 UPDATE 过的行要人确认后 `--allow-newer-source` |
  * | 14 | 库里 `work_items` 是旧 DDL（六值 `CHECK`） | 干跑就拒绝（`stale-status-check`，exit 5），不重建表、`bot.db` 不变 |
+ * | 15 | `--apply` 之后往 `work_items` 插「切换后新增」的行再 `--cleanup`（G-54） | 前置过，走到备份 + DROP；`--verify-only` 同一条行仍然 exit 4（双向比未变） |
+ * | 16 | 源表有行在 `work_items` 里找不到（真漏迁） | `--cleanup` 仍然 exit 6，不 DROP |
+ * | 17 | migrated 行的 status 被改（不是新行） | `--cleanup` 仍然 exit 6（放宽的只是新行） |
+ * | 18 | 新行的 `created_at` 落在 `migrated_at` 水线之下 | migrated 子集按 id 认，仍然 `--cleanup` 通过 |
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -643,4 +647,113 @@ test('⑭ 旧库的 work_items 是六值 CHECK：干跑就明确拒绝（exit 5�
   } finally {
     after.close();
   }
+});
+
+/**
+ * G-54：切换之后 `work_items` 只会长。`--cleanup` 的前置只问「源表的行是不是都还在」，
+ * 逐状态计数只比 migrated 子集——否则步骤 7 在会话一多之后就永远跑不动。
+ */
+test('⑮ --cleanup 前置：切换后新增的行不参与对账，步骤 7 能走到备份 + DROP（G-54）', () => {
+  const dir = makeDataDir('cleanup-cutover');
+  assert.equal(run(dir, 'apply').exitCode, MIGRATE_EXIT.ok);
+  const migratedAt = query<{ migrated_at: number }>(dir, 'SELECT migrated_at FROM work_ledger_meta')[0].migrated_at;
+  // 切换之后新派单 / 新分身只写 work_items（旧三表一行不动），状态也不是源表那一套。
+  // 双向比在这份夹具上就是 6 项中止级（两个 kind × 行数 / id 集合 / status 分布）。
+  for (const row of [
+    { id: 'tpost', kind: 'assignment', status: 'running', title: '切换后新派单' },
+    { id: 'sapost', kind: 'subagent', status: 'completed', title: '切换后新分身' },
+  ]) {
+    exec(
+      dir,
+      `INSERT INTO work_items (id, kind, owner_bot_id, executor_bot_id, status, title, created_at, updated_at)
+       VALUES (?, ?, 'pi-bot-2', 'pi-bot-2', ?, ?, ?, ?)`,
+      row.id,
+      row.kind,
+      row.status,
+      row.title,
+      migratedAt + 1000,
+      migratedAt + 1000,
+    );
+  }
+
+  // 迁移口径没变：--verify-only 在同一条多余行上仍然是双向比、仍然 exit 4。
+  const verified = run(dir, 'verify-only');
+  assert.equal(verified.exitCode, MIGRATE_EXIT.verifyFailed, verified.messages.join('\n'));
+  assert.ok(verified.verify?.problems.some((problem) => problem.code === 'row-count'));
+  logged(verified, '新表有 1 个源没有');
+
+  // cleanup 口径：前置过，真走到备份 + DROP
+  const cleaned = run(dir, 'cleanup');
+  assert.equal(cleaned.exitCode, MIGRATE_EXIT.ok, cleaned.messages.join('\n'));
+  assert.equal(cleaned.stoppedAt, 'done');
+  assert.ok(cleaned.backup != null && !cleaned.backup.reused, 'cleanup 必须现场做备份');
+  for (const gone of ['tasks', 'subagent_runs', 'scheduled_task_runs']) {
+    assert.ok(!tables(dir).includes(gone), `${gone} 还在`);
+  }
+  // DROP 只删旧三表：切换后新增的行一行不少
+  assert.equal(query<{ n: number }>(dir, 'SELECT COUNT(*) AS n FROM work_items')[0].n, 6);
+  assert.deepEqual(
+    query<{ id: string }>(dir, "SELECT id FROM work_items WHERE id IN ('tpost','sapost') ORDER BY id").map((row) => row.id),
+    ['sapost', 'tpost'],
+  );
+  // 口径与 migrated 子集都写在日志里
+  logged(cleaned, '切换之后新写进 work_items 的行不参与对账');
+  logged(cleaned, 'migrated 子集 2 行参与对账，另有 1 行是切换后新增的，不参与');
+});
+
+test('⑯ --cleanup 反向保护：源表有行在 work_items 里找不到 → 仍然中止（6），不 DROP', () => {
+  const dir = makeDataDir('cleanup-missing-row');
+  assert.equal(run(dir, 'apply').exitCode, MIGRATE_EXIT.ok);
+  // 真的漏迁（或迁移之后被误删）：源表那一行新表里没有。放宽方向不等于放过这个。
+  exec(dir, "DELETE FROM work_items WHERE id = 'sa1'");
+
+  const refused = run(dir, 'cleanup');
+  assert.equal(refused.exitCode, MIGRATE_EXIT.cleanupBlocked, refused.messages.join('\n'));
+  assert.equal(refused.stoppedAt, 'verify');
+  assert.ok(
+    (refused.verify?.problems ?? []).some((problem) => problem.code === 'id-set'),
+    `没报 id-set：\n${refused.messages.join('\n')}`,
+  );
+  logged(refused, '在 work_items(kind=subagent) 里找不到');
+  assert.ok(tables(dir).includes('subagent_runs'), '被拒绝还删了表');
+  assert.ok(tables(dir).includes('tasks'), '被拒绝还删了表');
+});
+
+test('⑰ --cleanup 口径只放过新行：migrated 行的 status 变了仍然中止（6）', () => {
+  const dir = makeDataDir('cleanup-status-drift');
+  assert.equal(run(dir, 'apply').exitCode, MIGRATE_EXIT.ok);
+  exec(dir, "UPDATE work_items SET status = 'failed' WHERE id = 'tp'");
+
+  const refused = run(dir, 'cleanup');
+  assert.equal(refused.exitCode, MIGRATE_EXIT.cleanupBlocked, refused.messages.join('\n'));
+  assert.ok((refused.verify?.problems ?? []).some((problem) => problem.code === 'status-count'));
+  logged(refused, '的 status 分布不一致（新表 migrated 子集/源表）');
+  assert.ok(tables(dir).includes('tasks'), '被拒绝还删了表');
+});
+
+/**
+ * 为什么 migrated 子集按 id 认、不按 `created_at <= migrated_at` 水线：切换之后新代码写的行也在新表里，
+ * 而 `--apply` 在 `phase='backfilled'` 之后再跑会把 `migrated_at` 推到最新源行（`refreshMeta`）——
+ * 新行一旦落在水线之下（时钟偏 / 两次 apply 之间写的），时间判据就会把它当成 migrated → 假红。
+ * 回填 id 原样保留、新代码生成新 id，所以 id 判据不依赖时钟。
+ */
+test('⑱ migrated 子集按 id 认：created_at 早于水线的新行也不算 migrated，cleanup 仍然通过', () => {
+  const dir = makeDataDir('cleanup-sub-watermark');
+  assert.equal(run(dir, 'apply').exitCode, MIGRATE_EXIT.ok);
+  const migratedAt = query<{ migrated_at: number }>(dir, 'SELECT migrated_at FROM work_ledger_meta')[0].migrated_at;
+  // 切换后新派单（旧三表不动），created_at 刻意落在水线之下：`created_at <= migrated_at` 的判据会把它算进
+  // migrated（行数 3vs2、status 多一个 running）→ 假红；id 判据不会。
+  exec(
+    dir,
+    `INSERT INTO work_items (id, kind, owner_bot_id, executor_bot_id, status, title, created_at, updated_at)
+     VALUES ('tbelowwatermark', 'assignment', 'pi-bot-2', 'pi-bot-2', 'running', '水线下的新派单', ?, ?)`,
+    migratedAt - 5000,
+    migratedAt - 5000,
+  );
+
+  const cleaned = run(dir, 'cleanup');
+  assert.equal(cleaned.exitCode, MIGRATE_EXIT.ok, cleaned.messages.join('\n'));
+  assert.equal(cleaned.stoppedAt, 'done');
+  logged(cleaned, 'migrated 子集 2 行参与对账，另有 1 行是切换后新增的，不参与');
+  assert.equal(query<{ n: number }>(dir, 'SELECT COUNT(*) AS n FROM work_items')[0].n, 5);
 });

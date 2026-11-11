@@ -127,6 +127,14 @@ WHERE COALESCE(w.origin_conversation_id, '') <> '';
 幂等：没有 `work_items` → 全量做。有表但没有 `work_ledger_meta` → **中止**（半截，人来 DROP 或恢复备份），不补插。`phase=backfilled` → 只重跑步骤 5，不 INSERT、不覆盖。`phase=cleaned` → `--apply` 与 `--cleanup` 都当成功返回。
 
 > D155 收窄了上面第三句：`phase='backfilled'` 之后再 `--apply` **只补插源表新增行 + 重跑步骤 5**（已有行永不覆盖，日志写「本次补插 N 行」），并且 `--cleanup` 前多一道「源表没有晚于 `migrated_at` 的行」的闸。两处偏离的理由与判据在 [c1f-drill-runbook.md](c1f-drill-runbook.md) §7.3 / §7.4。
+>
+> G-54（2026-11-11）改了步骤 7 的「步骤 5 再通过」：切换之后 `work_items` 只会长（新派单 / 新运行**只写新表**，
+> 旧三表冻结），拿迁移时刻的双向对账当清理前置会让步骤 7 永远跑不动（QA 实测：`--apply` 后跑 40 分钟的副本再
+> `--cleanup` = 6 项中止级、退出码 6）。步骤 7 的前置改为 **cleanup 口径**：① 源表 ⊆ `work_items`（源表每一行都要
+> 在新表里，**漏迁照样中止**）② 逐状态计数只比 migrated 子集（`work_items` 里 id 在对应源表里的行）③ 行数不比。
+> `--apply` / `--dry-run` / `--verify-only` / 启动闸门的步骤 5 **仍是双向**（`verifyWorkItems` 的 `scope: 'migration'`，
+> 那几处库里还没有「切换后新写的行」）。父链 / `continue_of` / 重复会话 / §3.1 五列两种口径完全一致。
+> 样例：`test/workitems-cli.test.ts` ⑮–⑱。
 
 | 步 | 前置 | 做什么 | 成功 | 失败时库的状态 | 回滚 |
 |---|---|---|---|---|---|
@@ -136,7 +144,7 @@ WHERE COALESCE(w.origin_conversation_id, '') <> '';
 | 4 回填 | 同事务 | 按 §2 三条 `INSERT…SELECT`，再跑父链 SQL。跨表撞主键 → 回滚并报 id，不改号 | 行数与源表相等 | 旧三表未改 | 能 |
 | 5 校验 | 同事务末尾 | 见下。通过后写入 `work_ledger_meta`（`phase='backfilled'`）并 COMMIT | 该行在，`integrity_check=ok` | 失败则 ROLLBACK，回到步骤 2 之后 | 能。已提交：`DROP TABLE work_items; DROP TABLE work_ledger_meta;` |
 | 6 切换 | `phase=backfilled`；再跑步骤 5；尚未 `listen` | **提交点**。新代码只读写 `work_items`。日志写明未做步骤 7。然后才 `listen` | `GET /health` 200 | 不 `listen`，退出非 0。走升级时 D138 探活失败会退代码并恢复备份 | **能**，见 §4。不是不可回滚点 |
-| 7 清理 | 显式 `--cleanup`；`phase=backfilled`；步骤 5 再通过 | 单独事务，见下 | 三表不在 `sqlite_master`；计划 / 审批 / 审计还在 | 未提交则三表还在 | **不能。唯一不可回滚点** |
+| 7 清理 | 显式 `--cleanup`；`phase=backfilled`；步骤 5 再通过（**cleanup 口径**：源表 ⊆ `work_items` + 只比 migrated 子集，见上方 G-54 注） | 单独事务，见下 | 三表不在 `sqlite_master`；计划 / 审批 / 审计还在 | 未提交则三表还在 | **不能。唯一不可回滚点** |
 
 步骤 7 的 SQL 只删这三张表（索引随表走）：
 
