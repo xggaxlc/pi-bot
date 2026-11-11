@@ -50,4 +50,11 @@ export const PROMPT_NAMES: readonly string[] = [
   'events/subagent-header-failed',
   'events/subagent-header-timeout',
   'events/subagent-spec',
+  // 提交 7：assignment.ts 的工单 spec 与回执（§1.3 #25 / #27）
+  'events/task-empty',
+  'events/task-footer',
+  'events/task-header-completed',
+  'events/task-header-failed',
+  'events/task-header-timeout',
+  'events/task-spec',
 ];

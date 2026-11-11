@@ -143,3 +143,18 @@ test('分身 spec 里的 {{ }} 不被二次扫描', () => {
   });
   assert.ok(text.includes('照 {{run.title}} 这个写法当字面量'));
 });
+
+test('工单 spec / 回执：与搬迁前逐字相同（页脚是「汇报」，不是分身的「汇总」）', () => {
+  assert.equal(
+    renderPrompt('events/task-spec', {
+      task: { fromBotId: 'pi-bot-pm', id: 'tmwbflkas3iw', spec: '做完写回执' },
+    }),
+    '[来自同伴智能体 pi-bot-pm 的委派任务 #tmwbflkas3iw]：\n做完写回执\n\n这是该工单的专属会话。做完把结论写在最后一条回复里：回合结束即交付。',
+  );
+  const task = { id: 'tmwbf123', title: '把结论写进工单' };
+  assert.equal(renderPrompt('events/task-header-completed', { task }), '[任务 #tmwbf123 完成] 把结论写进工单');
+  assert.equal(renderPrompt('events/task-header-timeout', { task }), '[任务 #tmwbf123 超时] 把结论写进工单');
+  assert.equal(renderPrompt('events/task-header-failed', { task }), '[任务 #tmwbf123 未完成] 把结论写进工单');
+  assert.equal(renderPrompt('events/task-empty'), '（执行方没有产出文本结果）');
+  assert.equal(renderPrompt('events/task-footer'), '请据此向用户汇报或决定下一步。');
+});

@@ -7,6 +7,7 @@ import { assignRequestId, reportCopyRequestId, reportRequestId, taskContinueRequ
 import { TURN_LIMIT_NO_TEXT, TURN_LIMIT_REASON, MODEL_ERROR_REASON, PROVIDER_ERROR_REASON, UNKNOWN_REASON, failureCopy, parseTurnLimitTurns, turnLimitCopy } from './turn-limit.js';
 import { createLogger } from '../log.js';
 import { firstSentence } from '../memory/journal.js';
+import { renderPrompt } from '../prompts/render.js';
 
 const log = createLogger('assignment');
 
@@ -210,9 +211,9 @@ export function createAssignmentTask(services: PluginServices) {
           const submission = await handle.submit(
             {
               type: 'input',
-              content:
-                `[来自同伴智能体 ${task.input.fromBotId} 的委派任务 #${task.input.taskId}]：\n${task.input.spec}\n\n` +
-                '这是该工单的专属会话。做完把结论写在最后一条回复里：回合结束即交付。',
+              content: renderPrompt('events/task-spec', {
+                task: { fromBotId: task.input.fromBotId, id: task.input.taskId, spec: task.input.spec },
+              }),
               whenBusy: 'followUp',
               requestId: assignRequestId(task.input.taskId),
               entry: {
@@ -584,14 +585,16 @@ async function reportWorkOrder(
   // second receipt (the base deduplicates a known request id, spec §3.4).
   const round = existing?.resumeRound ?? 0;
   const parent = await runtime.conversation(conversationIdOf(input.fromConversationId), ctx);
+  const taskVars = { task: { id: input.taskId, title: input.title } };
   const header =
     status === 'completed'
-      ? `[任务 #${input.taskId} 完成] ${input.title}`
+      ? renderPrompt('events/task-header-completed', taskVars)
       : status === 'timeout'
-        ? `[任务 #${input.taskId} 超时] ${input.title}`
+        ? renderPrompt('events/task-header-timeout', taskVars)
         : failure?.header
-          ? `[任务 #${input.taskId} ${failure.header}] ${input.title}`
-          : `[任务 #${input.taskId} 未完成] ${input.title}`;
+          ? // 命名失败的标题是动态文本（turn_limit 的文案在 turn-limit.ts），不在 §1.3 的搬迁表里，留在 TS。
+            `[任务 #${input.taskId} ${failure.header}] ${input.title}`
+          : renderPrompt('events/task-header-failed', taskVars);
   const text = answer.trim();
   const body = failure
     ? text
@@ -599,12 +602,13 @@ async function reportWorkOrder(
       : checkpoint.failureReason === TURN_LIMIT_REASON
         ? `${TURN_LIMIT_NO_TEXT}\n\n${failure.error}`
         : failure.error
-    : text || '（执行方没有产出文本结果）';
+    : text || renderPrompt('events/task-empty');
   if (parent) {
     await parent.submit(
       {
         type: 'input',
-        content: `${header}\n\n${body}\n\n请据此向用户汇报或决定下一步。`,
+        // 拼接仍是 `${header}\n\n${body}\n\n${footer}`；页脚是「汇报」，不是分身的「汇总」。
+        content: `${header}\n\n${body}\n\n${renderPrompt('events/task-footer')}`,
         whenBusy: 'followUp',
         requestId: reportRequestId(input.taskId, round),
         entry: {
