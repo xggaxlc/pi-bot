@@ -377,6 +377,19 @@ interface HarnessTaskRow {
   conversation_id: number;
   kind: string;
   status: string;
+  /** `record.state.checkpoint.phase`；只用来认 S-d 的闹钟（`app.routine` + `wait`）。 */
+  phase?: string | null;
+}
+
+/**
+ * 一行 harness 任务是不是 S-d 的**闹钟**（`app.routine` 且 `phase=wait`）。
+ *
+ * 它是长期 `sleeping` 的：到下一次触发可能要等一天。不排除它，每只启用的计划都会让以后每一次升级永远被
+ * 「有工作在途」拒掉（规格 §2 / §8 第 1 问）。**只排这一种**：同一个任务换到别的相位（正在建 `routine_run`）、
+ * 工单 drain 的 `sleeping`、在跑的定时运行，照旧拒绝。
+ */
+export function isRoutineAlarm(row: { kind: string; phase?: string | null }): boolean {
+  return row.kind === 'app.routine' && row.phase === 'wait';
 }
 
 /**
@@ -401,7 +414,9 @@ export function checkInFlightWork(options: CheckInFlightOptions): InFlightReport
   try {
     rows = readRows<HarnessTaskRow>(
       runtimeDb,
-      `SELECT id, conversation_id, kind, status FROM tasks WHERE status <> 'terminal' ORDER BY id ASC`,
+      `SELECT id, conversation_id, kind, status,
+              json_extract(record, '$.state.checkpoint.phase') AS phase
+         FROM tasks WHERE status <> 'terminal' ORDER BY id ASC`,
     ) ?? [];
   } catch (error) {
     // Refusing an upgrade because a *read* failed would strand the operator with no way forward. Say so
@@ -417,6 +432,10 @@ export function checkInFlightWork(options: CheckInFlightOptions): InFlightReport
 
   if (rows.length === 0) return capped('没有在途工作（harness 任务全部终态）');
 
+  // S-d：睡着的闹钟不算在途工作（见 `isRoutineAlarm`）。剩下的才进拒绝列表与总数。
+  const inFlight = rows.filter((row) => !isRoutineAlarm(row));
+  if (inFlight.length === 0) return capped('没有在途工作（harness 任务只有睡着的定时闹钟）');
+
   const ledger = readLedger(dataDir);
   const names = new Map<string, string | null>();
   const nameOf = (botId: string | null): string | null => {
@@ -425,7 +444,7 @@ export function checkInFlightWork(options: CheckInFlightOptions): InFlightReport
     return names.get(botId) ?? null;
   };
 
-  const items: InFlightWorkItem[] = rows.map((row) => {
+  const items: InFlightWorkItem[] = inFlight.map((row) => {
     const runtimeTaskId = String(row.id);
     const task = ledger.tasks.get(runtimeTaskId);
     if (task) {
