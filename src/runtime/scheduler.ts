@@ -28,6 +28,7 @@ import { appendJournalLine, firstSentence } from '../memory/journal.js';
 import { lastAssistantText } from './assignment.js';
 import type { EventBus } from './events.js';
 import { conversationIdOf } from './ids.js';
+import { settleRoutine, type RoutineSettleStatus } from './routine-settle.js';
 
 const log = createLogger('scheduler');
 const bgCtx = BACKGROUND_CONTEXT;
@@ -1158,6 +1159,16 @@ export class SchedulerService {
     return { ok: true };
   }
 
+  /**
+   * 一轮定时运行的收尾：**调度账 + 归档 + `armTimer()` 都在 `settleRoutine` 里**（G4b-settle）。
+   *
+   * 这里只剩三件：
+   *
+   * 1. 在途旧任务的**运行行**收尾——`defineRunTask` 的 `report` / `open` 仍走这条旧路径，`status` 由这一次
+   *    `upsertScheduledTaskRun` 写（§2.3：新路径的 status 是 `apply` 的活，settle 不 `SET status`）。
+   * 2. `settleRoutine(...)`（计划表那几列、`deleteAfterRun`、归档、`armTimer()`）。
+   * 3. 通知：`shouldDeliverRunResult` 为真才 `notifyOwningBot`，紧接着 journal 一句（H4 换的是这一层）。
+   */
   private async finalizeRun(
     info: ScheduledRunDelivery & { turns?: number; cost?: number },
     ctx: Context,
@@ -1177,47 +1188,28 @@ export class SchedulerService {
       });
     }
 
-    const existingSchedule = this.deps.db.getScheduledTask(info.scheduleId);
-    if (existingSchedule) {
-      if (existingSchedule.deleteAfterRun && info.status === 'completed' && existingSchedule.kind === 'at') {
-        this.deps.db.deleteScheduledTask(existingSchedule.id);
-        this.publish(existingSchedule.botId, undefined, existingSchedule.id);
-      } else {
-        const spec: ScheduleSpec = {
-          kind: existingSchedule.kind,
-          cronExpr: existingSchedule.cronExpr,
-          everyMs: existingSchedule.everyMs,
-          atMs: existingSchedule.atMs,
-          timezone: existingSchedule.timezone,
-        };
-        let nextRunAt = existingSchedule.nextRunAt;
-        let enabled = existingSchedule.enabled;
-        if (existingSchedule.kind === 'at' && info.trigger === 'scheduled') {
-          enabled = false;
-          nextRunAt = null;
-        } else if (enabled && (nextRunAt === null || nextRunAt <= completedAt)) {
-          nextRunAt = computeNextRunAt(spec, completedAt, { lastRunAt: completedAt });
-          if (nextRunAt === null) enabled = false;
-        }
-
-        const stillThisRun = existingSchedule.runningRunId === info.runId;
-        const updated = this.deps.db.upsertScheduledTask({
-          ...existingSchedule,
-          enabled,
-          nextRunAt,
-          runningRunId: stillThisRun ? null : existingSchedule.runningRunId,
-          runtimeTaskId: stillThisRun ? null : existingSchedule.runtimeTaskId,
-          lastRunAt: completedAt,
-          lastStatus: info.status,
-          lastResult: info.result,
-          lastError: info.error,
-          runCount: existingSchedule.runCount + 1,
-          consecutiveFailures: info.status === 'completed' ? 0 : existingSchedule.consecutiveFailures + 1,
-          updatedAt: completedAt,
-        });
-        this.publish(updated.botId, updated);
-      }
-    }
+    await settleRoutine(
+      {
+        scheduleId: info.scheduleId,
+        runId: info.runId,
+        // 两个调用点（`report` 相位、`open` 里所属 Bot 不存在）只会传 completed / failed / timeout。
+        status: info.status as RoutineSettleStatus,
+        trigger: info.trigger,
+        result: info.result,
+        error: info.error,
+        turns: info.turns,
+        cost: info.cost,
+        workerConversationId: info.workerConversationId,
+      },
+      {
+        db: this.deps.db,
+        now: () => this.now(),
+        publish: (botId, schedule, deletedId) => this.publish(botId, schedule, deletedId),
+        archiveThread: this.deps.archiveThread,
+        unsubscribe: this.deps.unsubscribe,
+        armTimer: () => this.armTimer(),
+      },
+    );
 
     // Notification to the owning Bot's main DM thread — **unless the run asked to stay silent** (C3/D122). The run
     // record above is written either way, and `notifiedAt` stays null because nothing was notified: that is the truth
@@ -1233,21 +1225,6 @@ export class SchedulerService {
     } else {
       log.info(`scheduled run ${info.runId} finished with nothing to report (empty result); nothing delivered to the bot dm`);
     }
-
-    if (info.workerConversationId) {
-      try {
-        await this.deps.archiveThread(info.workerConversationId, true);
-      } catch (error) {
-        log.warn(`archiving scheduled worker conversation ${info.workerConversationId} failed`, error);
-      }
-      try {
-        this.deps.unsubscribe?.(info.workerConversationId);
-      } catch (error) {
-        log.warn(`unsubscribing scheduled worker conversation ${info.workerConversationId} failed`, error);
-      }
-    }
-
-    this.armTimer();
   }
 
   private defineRunTask(): ScheduledRunTask {
