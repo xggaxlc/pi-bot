@@ -2950,7 +2950,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 - **日期**：2026-11-11
 - **状态**：已实现，待评审
-- **PR**：本 PR（分支 `refactor/prompt-move`；规格 `docs/refactor/08-spec-prompt-move.md`，基线 `origin/master` @ `dc862fe`，PR 号见 [INDEX](INDEX.md) 与分支头）
+- **PR**：[#173](https://github.com/xggaxlc/pi-bot/pull/173)（分支 `refactor/prompt-move`；规格 `docs/refactor/08-spec-prompt-move.md`，基线 `origin/master` @ `dc862fe`，已 rebase 到 `dbb58c5`）
 - **背景**：进模型的固定句一直以 TS 字符串的形式散在 `threads.ts` / `plugins/*` / `runtime/*` 里，改一句话要读代码、改一个条件要动模板，措辞与代码混在一起。T-d 只做一件事：把**已经是固定句**的那 38 条搬进 `prompts/*.md`，一个字都不改措辞 —— 验收标准是 `npm run prompt:snapshot` 不加 `--update` 仍然 exit 0。
 - **决定**：
   1. **模板只做两件事**（`src/prompts/render.ts`）：`{{a.b}}` 单次替换 + 独占一行的 `{{#if a.b}}`（没有 else、不支持嵌套、没有 `{{#unless}}`）。缺路径抛 `prompt <name>: missing {{a.b}}`（**包括 `{{#if}}` 的条件**，不当假值）；假值只有 `''` 与 `false`，`0` 为真并渲染成 `0`；只剥文件末尾**一个** `\n`，不 `trim`；代入的文本不再扫描（`{{env.lines}}` / `{{mcp.lines}}` / `{{run.spec}}` / `{{text}}` 都是调用方拼好的整段）。值只收 string / number / boolean，对象由调用方先拼成字符串。
