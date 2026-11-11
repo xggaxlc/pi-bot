@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ApprovalRequest,
   BoardTask,
@@ -9,14 +9,8 @@ import {
 } from '../types';
 import type { ChatLiveBanner } from '../lib/liveBanner';
 import { BotAvatarIcon } from './BotAvatarIcon';
-import { BotHandoffBanner } from './BotHandoffBanner';
-import { ToolExecutionCard } from './ToolExecutionCard';
-import { WorkCard } from './WorkCard';
-import { DecisionCard } from './DecisionCard';
-import { ScheduledReportCard } from './ScheduledReportCard';
 import { StatusBadge } from '../ui/StatusBadge';
 import { buildWorkCardLayout } from '../lib/workCard';
-import type { WorkCardView } from '../lib/workCard';
 import { stackScheduledReports } from '../lib/scheduled-report-stack';
 import { toDecisionView } from '../lib/workDecision';
 import type { WorkDecisionView } from '../lib/workDecision';
@@ -29,128 +23,23 @@ import {
 } from '../lib/decisionAnswer';
 import { answerWorkDecision, api } from '../lib/api';
 import { SafetyApprovalCard } from './SafetyApprovalCard';
-import { MessageRenderer } from './MessageRenderer';
-import { AttachmentList } from './AttachmentList';
-import { MessageCopyButton } from './MessageCopyButton';
-import { Hint, clipHint } from './Tooltip';
+import {
+  ChatEntryRow,
+  buildChatEntryRows,
+  formatEntryTimestamp,
+  type ChatEntryRowModel,
+} from './ChatEntryRow';
+import { legacyTaskRefId } from '../lib/legacyTaskRef';
+import { Hint } from './Tooltip';
 import { compactionHintText, pickCompactionHint } from '../lib/compactionHint';
-import { isLegacyTaskReport, legacyTaskRefId } from '../lib/legacyTaskRef';
-import {
-  collapsesIntoDispatchCard,
-  isDispatchFailure,
-  isDispatchToolEntry,
-} from '../lib/dispatchCollapse';
-import {
-  classifyBotMessage,
-  SUBAGENT_DONE_LEAD,
-  WORKER_ROUND_LEAD,
-  workerRoundOutcomeLabel,
-} from '../lib/botMessageKind';
-import {
-  AlertCircle,
-  AlertTriangle,
-  Bot,
-  ChevronDown,
-  ChevronRight,
-  Maximize2,
-  MessageSquareText,
-  Send,
-  X,
-  Zap,
-} from 'lucide-react';
-
-export function describeBotMessage(
-  entry: ThreadEntry,
-  activeBotId?: string | null,
-  getBot?: (id?: string) => BotConfig | undefined,
-) {
-  const isOutgoing = Boolean(activeBotId && entry.from === activeBotId);
-  const peerId = isOutgoing ? entry.to : entry.from;
-  const kind = classifyBotMessage(entry);
-  const peerBot = getBot ? getBot(peerId) : undefined;
-  const peerName = peerBot?.name ?? peerId ?? '';
-
-  // A background-round wake-up is **self-addressed** (from = to = the executor) and it is not a message anyone sent:
-  // the platform is telling the bot that its own round ended. 「已发消息给 <自己>」 read as if someone had actively
-  // written to it, and named the same bot on both ends (D123). No peer, and the tail carries the round outcome.
-  if (kind === 'worker-round' || kind === 'subagent-done') {
-    const outcome = workerRoundOutcomeLabel(entry.roundStatus);
-    return {
-      kind,
-      isOutgoing: false,
-      peerBot: undefined,
-      peerName: '',
-      lead: kind === 'subagent-done' ? SUBAGENT_DONE_LEAD : WORKER_ROUND_LEAD,
-      tail: outcome ? ` · ${outcome}` : '',
-    };
-  }
-
-  if (kind === 'task-reply') {
-    return {
-      kind,
-      isOutgoing,
-      peerBot,
-      peerName,
-      lead: isOutgoing ? '已向' : '收到来自',
-      tail: isOutgoing ? '交付任务成果' : '的任务回执',
-    };
-  }
-
-  return {
-    kind,
-    isOutgoing,
-    peerBot,
-    peerName,
-    lead: isOutgoing ? '已发消息给' : '收到来自',
-    tail: isOutgoing ? '' : '的消息',
-  };
-}
-
-const KNOWN_TASK_STATUSES: BoardTask['status'][] = [
-  'queued',
-  'running',
-  'completed',
-  'failed',
-  'cancelled',
-  'timeout',
-];
+import { AlertTriangle, Zap, X } from 'lucide-react';
 
 /**
- * `work-progress` 的种类前缀（C1-d / D148）。没折进工作卡的进展用这一行展示，不弃数据。
+ * `describeBotMessage` / `shouldRenderChatEntry` 的实现搬到了 `ChatEntryRow`（W-c 第三刀：行要能单独 memo），
+ * 但这两条是**显示约定**，测试（`receipt-wording` / `web-components-robustness` / `model-vision-input`）和
+ * `ChatArea` 的标题函数都按本文件路径引用它们。这里保持原来的导出位置不变。
  */
-const PROGRESS_LABEL: Record<string, string> = {
-  progress: '进展',
-  result: '结论',
-  blocked: '卡住了',
-  plan_change: '换了做法',
-  decision: '需要你决定',
-};
-
-/**
- * 校验消息条目是否应当在外层渲染消息行。
- * 若无文本、无可见思考、无附件、无错误，则直接返回 false，彻底避免外层孤立渲染头像与时间戳。
- *
- * 判空只看拿到的文本（视图层已经洗过，W-w）—— 不再自己剥一遍前缀。前缀 / 附件引导语 / 旧版本追加的
- * 「图片：xxx」行归 `src/runtime/live-view.ts` 的 `cleanUserMessageText`（入口在 `:755`）：它是**唯一**
- * 一份展示侧的上下文裁切，前端在 W-w 里把自己那份删了（两份实现会漂，多剥一层会把真正文吃掉）。
- */
-export function shouldRenderChatEntry(
-  entry: ThreadEntry,
-  options: { showThinking?: boolean } = {},
-): boolean {
-  const isUser = entry.role === 'user';
-  const isAssistantError = !isUser && Boolean(entry.error);
-  const displayText = entry.text ?? '';
-  const hasThinking = !isUser && Boolean(options.showThinking && entry.thinking);
-  const hasAttachments = Boolean(entry.attachments && entry.attachments.length > 0);
-  const hasError = isAssistantError;
-
-  return Boolean(displayText || hasThinking || hasAttachments || hasError);
-}
-const asTaskStatus = (value?: string): BoardTask['status'] =>
-  KNOWN_TASK_STATUSES.includes(value as BoardTask['status'])
-    ? (value as BoardTask['status'])
-    : 'queued';
+export { describeBotMessage, shouldRenderChatEntry } from './ChatEntryRow';
 
 export interface ChatMessageListProps {
   entries: ThreadEntry[];
@@ -180,6 +69,16 @@ export interface ChatMessageListProps {
   onDismissCompactionError?: (err: string) => void;
 }
 
+/**
+ * 时间线（一个 DM 的聊天记录）。
+ *
+ * W-c（`07-spec-web-batch2` §2）之后这里只做三件事：聚合（工作卡 / 定时汇报叠）、决定卡补丁与重入闸、
+ * 以及把每一行交给 `ChatEntryRow`。**行本身不在这个组件里画**：列表会因为任务 SSE、审批、展开某项而重画，
+ * 行级的 `memo` 才有意义（比较函数在 `ChatEntryRow.chatEntryRowPropsEqual`）。
+ *
+ * 列表自己 `React.memo`，props 里没有 token 级字段（`partial` 那些在 `LiveBubble`），所以流式期间它一个
+ * token 都不重画。
+ */
 export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
   entries,
   activeBot,
@@ -209,8 +108,12 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
    *
    * 幂等不靠这里：后端 `continueTask` 用一条同步 `UPDATE` 占位，连点只有一次真的开轮。这里只是不重复发请求，
    * 并把 400 的原因显示在卡片上（例如「不是轮次上限停住的，不能这样继续」）。
+   *
+   * 重入闸是 `continuingRef` 而不是这份 state：state 在同一个 tick 里读到的还是旧值（两次点击都会放过去），
+   * 而 ref 立刻生效。state 只负责把按钮置灰。
    */
   const [continuingWork, setContinuingWork] = useState<Record<string, boolean>>({});
+  const continuingRef = useRef<Record<string, boolean>>({});
   const [continueError, setContinueError] = useState<Record<string, string>>({});
   /**
    * 正在送出的决定卡（`progressId → true`）。
@@ -243,36 +146,46 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
     }
     return map;
   }, [shownEntries]);
-  const answerDecision = (workId: string, progressId: string, answer: DecisionAnswerInput) => {
-    void submitDecisionAnswer({
-      progressId,
-      decision: decisionViews.get(progressId),
-      answer,
-      gate: decisionGate,
-      post: (body) => answerWorkDecision(workId, progressId, body),
-      onStart: () => setAnsweringDecisions((prev) => ({ ...prev, [progressId]: true })),
-      onOutcome: (outcome) => {
-        setAnsweringDecisions((prev) => {
-          const next = { ...prev };
-          delete next[progressId];
-          return next;
-        });
-        if ('patch' in outcome && outcome.patch) {
-          const patch = outcome.patch;
-          setDecisionPatches((prev) => ({ ...prev, [progressId]: patch }));
-        }
-        setDecisionNotices((prev) => {
-          const next = { ...prev };
-          const notice = 'notice' in outcome ? outcome.notice : '';
-          if (notice) next[progressId] = notice;
-          else delete next[progressId];
-          return next;
-        });
-      },
-    });
-  };
-  const continueWork = async (taskId: string) => {
-    if (continuingWork[taskId]) return;
+  // 回答那一刻再读（effect 同步，点击一定发生在它之后）：这样 `answerDecision` 的 identity 不随 entries /
+  // 决定卡补丁变化，行级 memo 才不会因为「时间线上多了一条消息」而整表失效（W-c 第三刀）。
+  const decisionViewsRef = useRef(decisionViews);
+  useEffect(() => {
+    decisionViewsRef.current = decisionViews;
+  }, [decisionViews]);
+  const answerDecision = useCallback(
+    (workId: string, progressId: string, answer: DecisionAnswerInput) => {
+      void submitDecisionAnswer({
+        progressId,
+        decision: decisionViewsRef.current.get(progressId),
+        answer,
+        gate: decisionGate,
+        post: (body) => answerWorkDecision(workId, progressId, body),
+        onStart: () => setAnsweringDecisions((prev) => ({ ...prev, [progressId]: true })),
+        onOutcome: (outcome) => {
+          setAnsweringDecisions((prev) => {
+            const next = { ...prev };
+            delete next[progressId];
+            return next;
+          });
+          if ('patch' in outcome && outcome.patch) {
+            const patch = outcome.patch;
+            setDecisionPatches((prev) => ({ ...prev, [progressId]: patch }));
+          }
+          setDecisionNotices((prev) => {
+            const next = { ...prev };
+            const notice = 'notice' in outcome ? outcome.notice : '';
+            if (notice) next[progressId] = notice;
+            else delete next[progressId];
+            return next;
+          });
+        },
+      });
+    },
+    [decisionGate],
+  );
+  const continueWork = useCallback(async (taskId: string) => {
+    if (continuingRef.current[taskId]) return;
+    continuingRef.current = { ...continuingRef.current, [taskId]: true };
     setContinuingWork((prev) => ({ ...prev, [taskId]: true }));
     try {
       await api<{ ok: boolean; message: string; already?: boolean }>(
@@ -288,24 +201,28 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
     } catch (error) {
       setContinueError((prev) => ({ ...prev, [taskId]: error instanceof Error ? error.message : String(error) }));
     } finally {
+      const released = { ...continuingRef.current };
+      delete released[taskId];
+      continuingRef.current = released;
       setContinuingWork((prev) => {
         const next = { ...prev };
         delete next[taskId];
         return next;
       });
     }
-  };
+  }, []);
 
-  const toggleReport = (id: string) => {
-    setExpandedReports((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
+  // 展开态的回调必须是稳定引用：行 memo 逐项比较 props，箭头函数会让每一行都重画（W-c 第三刀）。
+  const toggleReport = useCallback((key: string) => {
+    setExpandedReports((prev) => ({ ...prev, [key]: !prev[key] }));
+  }, []);
 
-  const toggleWorkCard = (taskId: string) => {
+  const toggleWorkCard = useCallback((taskId: string) => {
     setExpandedWorkCards((prev) => ({ ...prev, [taskId]: !prev[taskId] }));
-  };
+  }, []);
 
-  const botMap = useMemo(() => new Map(allBots.map((b) => [b.id, b])), [allBots]);
   const taskMap = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
+  const scheduleMap = useMemo(() => new Map(schedules.map((s) => [s.id, s])), [schedules]);
 
   const activeBotPendingApprovals = approvals.filter(
     (a) => a.botId === activeBot?.id && a.status === 'pending'
@@ -326,29 +243,19 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
    * 定时汇报的归并（S-a §2.1）：同一 `scheduleId` 的连续汇报，中间只隔着工具卡 / 分隔线，收成一叠。
    * 纯函数只给「哪条画卡、哪些跳过」，entries 不动 —— 未读计数与分页仍按原始 entry 算。
    * 下标口径跟 `workCards` 一样取 `shownEntries`（G-27 的补丁只换内容、不增删、不改 `role`，
-   * 见 `applyDecisionPatches`），这样和下面 `shownEntries.map` 的 `index` 对得上。
+   * 见 `applyDecisionPatches`），这样和行模型的下标对得上。
    */
   const reportStacks = useMemo(() => stackScheduledReports(shownEntries), [shownEntries]);
-
-  const formatTimestamp = (ts: number) => {
-    if (!ts || ts <= 0) return '';
-    const date = new Date(ts);
-    const now = new Date();
-    const diffMs = now.getTime() - date.getTime();
-    // 只有真正 60 秒以内发出的消息才显示「刚刚」
-    if (diffMs >= 0 && diffMs < 60_000) return '刚刚';
-    const isToday =
-      date.getDate() === now.getDate() &&
-      date.getMonth() === now.getMonth() &&
-      date.getFullYear() === now.getFullYear();
-
-    const hours = date.getHours().toString().padStart(2, '0');
-    const minutes = date.getMinutes().toString().padStart(2, '0');
-
-    return isToday ? `今天 ${hours}:${minutes}` : `${date.getMonth() + 1}月${date.getDate()}日 ${hours}:${minutes}`;
-  };
-
-  const botById = (id?: string) => (id ? botMap.get(id) : undefined);
+  /**
+   * 行模型（W-c 第三刀）：哪一行画成什么，全在这个纯函数里算好 —— 父组件的 map 里只剩拼 props。
+   * `entries` 是原始数组：派单折叠要看「上一条」，而补丁只换内容不增删，两个数组下标一一对应。
+   */
+  const rows: ChatEntryRowModel[] = buildChatEntryRows({
+    entries,
+    shownEntries,
+    workCards,
+    reportStacks,
+  });
 
   const findTaskForEntry = (entry: ThreadEntry): BoardTask | undefined => {
     // 判定只认结构化字段（W-w）：「有 `taskId` 就禁止再扫正文」，否则正文里一句长得像表头的话就会
@@ -357,52 +264,6 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
     // 没有 `taskId` 的旧数据（C7-14）才需要从表头认工单号，规则在 `lib/legacyTaskRef`。
     const legacyId = legacyTaskRefId(entry.text);
     return legacyId ? taskMap.get(legacyId) : undefined;
-  };
-
-  const resolveHandoffTarget = (entry: ThreadEntry, task?: BoardTask | null) => {
-    const candidateIds = [task?.toBotId, entry.to, entry.from];
-    for (const id of candidateIds) {
-      const bot = botById(id);
-      if (bot) return bot;
-    }
-    return null;
-  };
-
-  /**
-   * 工作卡的「打开详情」：有看板行就开真工单；分身开它的记录；都没有时给弹窗一个 BoardTask 形状的占位
-   * （和旧 task-card 分支一样：只用来显示，不是数据源）。
-   */
-  const openWorkDetail = (card: WorkCardView, entry: ThreadEntry) => {
-    const row = taskMap.get(card.taskId);
-    if (row) {
-      onSelectTask?.(row);
-      return;
-    }
-    const peerBot = card.peerBotId ? botById(card.peerBotId) : undefined;
-    if (card.direction === 'subagent') {
-      onOpenHandoff?.(entry, peerBot);
-      return;
-    }
-    const activeBotId = activeBot?.id ?? '';
-    onSelectTask?.({
-      id: card.taskId,
-      title: card.title,
-      spec: '',
-      priority: 'normal',
-      status: card.status,
-      fromBotId: card.direction === 'inbound' ? card.peerBotId ?? '' : activeBotId,
-      fromConversationId: entry.conversationId,
-      toBotId: card.direction === 'inbound' ? activeBotId : card.peerBotId ?? '',
-      conversationId: null,
-      runtimeTaskId: null,
-      depth: 0,
-      progress: '',
-      result: '',
-      error: '',
-      createdAt: entry.ts || Date.now(),
-      updatedAt: entry.ts || Date.now(),
-      completedAt: null,
-    });
   };
 
   // 选哪条压缩、说什么话都在 `lib/compactionHint` 里（纯函数，根测试直接跑）：
@@ -462,7 +323,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
                     <StatusBadge status={task.status} />
                     <span className="flex-1 min-w-0 truncate text-zinc-700">{task.title}</span>
                     <span className="flex-shrink-0 text-[10px] text-zinc-400 tabular-nums">
-                      {formatTimestamp(task.createdAt)}
+                      {formatEntryTimestamp(task.createdAt)}
                     </span>
                   </button>
                 </Hint>
@@ -481,486 +342,43 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
           更早的消息未加载（只显示当前话题最近的消息）
         </div>
       )}
-      {shownEntries.map((entry, index) => {
-        // 一项工作一张卡：组内第一条画卡，其余 entry 已经被卡覆盖。
-        const workCard = workCards.anchors.get(index);
-        if (workCard) {
-          return (
-            <WorkCard
-              key={`work-${workCard.taskId}`}
-              card={workCard}
-              task={taskMap.get(workCard.taskId)}
-              peerBot={workCard.peerBotId ? botById(workCard.peerBotId) : undefined}
-              allBots={allBots}
-              onSelectBot={onSelectBot}
-              expanded={expandedWorkCards[workCard.taskId] ?? false}
-              onToggle={() => toggleWorkCard(workCard.taskId)}
-              onOpenDetail={() => openWorkDetail(workCard, entry)}
-              onContinue={() => void continueWork(workCard.taskId)}
-              continuePending={continuingWork[workCard.taskId] ?? false}
-              continueError={continueError[workCard.taskId]}
-              showId={showTools}
-              showThinking={showThinking}
-              onAnswerDecision={(progressId, answer) => answerDecision(workCard.taskId, progressId, answer)}
-              decisionPending={answeringDecisions}
-              decisionNotices={decisionNotices}
-            />
-          );
-        }
-        if (workCards.hidden.has(index)) return null;
-        // 已经折进上一张定时汇报卡（同一计划的连续汇报），只影响渲染。
-        if (reportStacks.folded.has(index)) return null;
-
-        if (entry.role === 'work-progress') {
-          // 没折进卡里的进展 / 决定卡（主会话里的 `dm:<id>` 决定就是这样，没有工作卡可挂）。
-          const decision = toDecisionView(entry);
-          if (decision) {
-            return (
-              <DecisionCard
-                key={`decision-${entry.id}`}
-                decision={decision}
-                onAnswer={(progressId, answer) => answerDecision(entry.workId ?? `dm:${entry.conversationId}`, progressId, answer)}
-                pending={answeringDecisions[decision.progressId] ?? false}
-                notice={decisionNotices[decision.progressId]}
-                showId={showTools}
-              />
-            );
-          }
-          return (
-            <div key={entry.id || String(index)} className="my-1.5 pl-10 flex justify-start max-w-full min-w-0" data-work-progress="">
-              <p className="text-[11.5px] text-zinc-500 whitespace-pre-wrap break-words max-w-xl">
-                <span className="text-zinc-400 mr-1">{PROGRESS_LABEL[entry.progressKind ?? 'progress'] ?? '进展'}</span>
-                {entry.text}
-              </p>
-            </div>
-          );
-        }
-
-        const isTool = entry.role === 'tool';
-        const isNote = entry.role === 'note';
-        const isTaskReport = isLegacyTaskReport(entry);
-        const isDispatchTool = isDispatchToolEntry(entry);
-        const isTaskDispatch = isNote || isDispatchTool;
-
-        if (entry.role === 'bot-message') {
-          const messageKey = entry.id || String(index);
-          const { kind, isOutgoing, peerBot, peerName, lead, tail } = describeBotMessage(
-            entry,
-            activeBot?.id,
-            botById,
-          );
-
-          return (
-            <div key={messageKey} className="my-2 pl-10 flex justify-start max-w-full min-w-0">
-              <div className="border border-zinc-200 bg-white shadow-2xs overflow-hidden max-w-xl max-w-full min-w-0 rounded-2xl">
-                <Hint label={kind === 'worker-round' || kind === 'subagent-done' ? '查看这一轮的回执' : '查看消息全文'}>
-                  <button
-                    type="button"
-                    onClick={() => onOpenBotMessage?.(entry)}
-                    aria-haspopup="dialog"
-                    className="group w-full flex flex-wrap items-center gap-x-1.5 gap-y-1 px-3.5 py-1.5 text-xs text-zinc-500 hover:bg-zinc-50 transition-colors select-none cursor-pointer text-left"
-                  >
-                    {kind === 'worker-round' || kind === 'subagent-done' ? (
-                      // A system notice about the bot's own round: neither a send nor an incoming message.
-                      <Bot className="w-3 h-3 text-zinc-400 group-hover:text-zinc-600 transition-colors shrink-0" />
-                    ) : isOutgoing ? (
-                      <Send className="w-3 h-3 text-zinc-400 group-hover:text-zinc-600 transition-colors shrink-0" />
-                    ) : (
-                      <MessageSquareText className="w-3 h-3 text-zinc-400 group-hover:text-zinc-600 transition-colors shrink-0" />
-                    )}
-
-                    <span className="font-normal text-[11.5px] text-zinc-400 whitespace-nowrap">{lead}</span>
-
-                    {peerName && (
-                      <span className="inline-flex items-center gap-1 font-medium text-zinc-700 text-xs shrink-0 whitespace-nowrap">
-                        <BotAvatarIcon
-                          avatar={peerBot?.avatar}
-                          name={peerName}
-                          size="xs"
-                        />
-                        <span>{peerName}</span>
-                      </span>
-                    )}
-
-                    {tail && <span className="font-normal text-[11.5px] text-zinc-400 whitespace-nowrap">{tail}</span>}
-
-                    <span className="ml-1 text-[11px] text-zinc-400 group-hover:text-zinc-600 transition-colors whitespace-nowrap shrink-0">
-                      查看 →
-                    </span>
-                  </button>
-                </Hint>
-              </div>
-            </div>
-          );
-        }
-
-        if (entry.role === 'task-card') {
-          const cardKey = entry.id || String(index);
-          const task = findTaskForEntry(entry);
-          const taskId = entry.taskId || task?.id;
-          const inbound = entry.cardDirection === 'inbound';
-          const peerId = inbound ? entry.from || task?.fromBotId : entry.to || task?.toBotId;
-          const targetBot = botById(peerId);
-          const targetName = targetBot?.name || peerId || '智能体';
-          const title = entry.title || entry.text || task?.title || '未命名任务';
-          const delivered = entry.phase === 'delivered';
-          const lead = inbound
-            ? delivered
-              ? '已完成来自'
-              : '正在处理来自'
-            : '派发任务给';
-          const badge = task?.status ?? asTaskStatus(entry.status);
-
-          return (
-            <div key={cardKey} className="my-2 pl-10 flex justify-start max-w-full min-w-0">
-              <div className="border border-zinc-200 bg-white shadow-2xs overflow-hidden max-w-xl max-w-full min-w-0 rounded-2xl w-full">
-                <Hint label={taskId ? `查看协作任务 #${taskId}` : '查看协作任务详情'}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (task) {
-                        onSelectTask?.(task);
-                      } else if (taskId) {
-                        onSelectTask?.({
-                          id: taskId,
-                          title,
-                          spec: '',
-                          priority: 'normal',
-                          status: asTaskStatus(entry.status),
-                          fromBotId: entry.from || '',
-                          fromConversationId: entry.conversationId,
-                          toBotId: entry.to || targetBot?.id || '',
-                          conversationId: null,
-                          runtimeTaskId: null,
-                          depth: 0,
-                          progress: '',
-                          result: '',
-                          error: '',
-                          createdAt: entry.ts || Date.now(),
-                          updatedAt: entry.ts || Date.now(),
-                          completedAt: null,
-                        });
-                      } else {
-                        onOpenHandoff?.(entry, targetBot);
-                      }
-                    }}
-                    className="w-full text-left p-3 hover:bg-zinc-50/70 transition-colors cursor-pointer"
-                  >
-                    <div className="flex items-center justify-between gap-2 mb-1.5">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-[11px] font-medium text-zinc-400 flex-shrink-0">{lead}</span>
-                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-zinc-700 truncate">
-                          <BotAvatarIcon avatar={targetBot?.avatar} name={targetName} size="xs" />
-                          <span>{targetName}</span>
-                        </span>
-                      </div>
-                      <StatusBadge status={badge} />
-                    </div>
-
-                    <div className="text-xs font-medium text-zinc-900 truncate mb-1">
-                      {title}
-                    </div>
-                    {entry.summary ? (
-                      <p className="text-[11px] text-zinc-500 line-clamp-2 mb-1">{entry.summary}</p>
-                    ) : null}
-
-                    <div className="flex items-center justify-between text-[11px] text-zinc-400">
-                      <span className="truncate">
-                        {taskId ? `#${taskId}` : ''}
-                      </span>
-                      <span className="text-zinc-300 group-hover:text-zinc-500 transition-colors flex-shrink-0">
-                        打开详情 →
-                      </span>
-                    </div>
-                  </button>
-                </Hint>
-              </div>
-            </div>
-          );
-        }
-
-        // 定时汇报卡（`app.scheduled-report`，S-a §2.1）。
-        // 同一计划的连续几次汇报已经由 `stackScheduledReports` 收成一叠：这里只画头，被折进去的
-        // 下标在循环开头就跳过了。归并只影响渲染，不改 entries、不改未读（见 lib/scheduled-report-stack.ts）。
-        if (entry.role === 'scheduled-report') {
-          const reportKey = entry.id || String(index);
-          const stack = reportStacks.stacks.get(index);
-          return (
-            <ScheduledReportCard
-              key={reportKey}
-              entry={entry}
-              older={stack?.older ?? []}
-              schedule={entry.scheduleId ? schedules.find((s) => s.id === entry.scheduleId) : undefined}
-              expanded={expandedReports[reportKey] ?? false}
-              onToggle={() => toggleReport(reportKey)}
-              onOpenRuns={onOpenRunsDialog}
-              allBots={allBots}
-              onSelectBot={onSelectBot}
-              showThinking={showThinking}
-            />
-          );
-        }
-
-        if (entry.kind === 'app.compaction' || (entry.role === 'divider' && entry.kind === 'app.compaction')) {
-          const compactionKey = entry.id || String(index);
-          const firstLine = entry.text.split('\n').find((l) => l.trim().length > 0) || '上下文已自动压缩';
-          const summaryPreview = clipHint(firstLine.replace(/^#+\s*/, ''), 80);
-
-          return (
-            <Hint key={compactionKey} label="查看压缩摘要">
-              <button
-                type="button"
-                onClick={() => onOpenCompaction?.(entry)}
-                className="group w-full flex items-center gap-3 py-2 my-2 select-none cursor-pointer rounded-lg hover:bg-zinc-50/80 transition-colors"
-              >
-                <div className="flex-1 h-px bg-zinc-200 group-hover:bg-zinc-300 transition-colors" />
-                <span className="flex-shrink-0 text-center text-[11px] text-zinc-400 group-hover:text-zinc-600 transition-colors">
-                  上下文已压缩 · 查看摘要
-                </span>
-                <div className="flex-1 h-px bg-zinc-200 group-hover:bg-zinc-300 transition-colors" />
-              </button>
-            </Hint>
-          );
-        }
-
-        if (entry.role === 'divider') {
-          return null;
-        }
-
-        if (isTaskDispatch) {
-          const prev = entries[index - 1];
-          if (collapsesIntoDispatchCard(entry, prev)) {
-            return null;
-          }
-
-          const task = findTaskForEntry(entry);
-          if (isDispatchTool && isDispatchFailure(entry, task)) {
-            return (
-              <div key={entry.id || index} className="pl-10 flex justify-start">
-                <ToolExecutionCard
-                  toolName={entry.toolName}
-                  text={entry.text}
-                  status="error"
-                />
-              </div>
-            );
-          }
-
-          const targetBot = resolveHandoffTarget(entry, task);
-
-          return (
-            <div key={entry.id || index} className="my-2">
-              <BotHandoffBanner
-                targetBot={targetBot || undefined}
-                onClick={() => onOpenHandoff?.(entry, targetBot || undefined)}
-              />
-            </div>
-          );
-        }
-
-        if (isTool) {
-          if (!showTools) {
-            return null;
-          }
-          return (
-            <div key={entry.id || index} className="pl-10 flex justify-start">
-              <ToolExecutionCard
-                toolName={entry.toolName}
-                text={entry.text}
-                status={entry.failed ? 'error' : 'success'}
-              />
-            </div>
-          );
-        }
-
-        if (isTaskReport) {
-          const isExpanded = expandedReports[entry.id || index];
-          const titleLine = entry.text.split('\n')[0] || '后台协作任务已完成';
-          const task = findTaskForEntry(entry);
-
-          return (
-            <div key={entry.id || index} className="my-1.5 pl-10 max-w-xl">
-              <div className="border border-zinc-200 bg-white rounded-xl shadow-2xs overflow-hidden">
-                <div
-                  onClick={() => toggleReport(entry.id || String(index))}
-                  className="flex items-center justify-between p-2.5 bg-zinc-50/50 hover:bg-zinc-50 cursor-pointer select-none transition-colors"
-                >
-                  <div className="flex items-center gap-2 overflow-hidden pr-2">
-                    {isExpanded ? (
-                      <ChevronDown className="w-3.5 h-3.5 text-zinc-400 flex-shrink-0" />
-                    ) : (
-                      <ChevronRight className="w-3.5 h-3.5 text-zinc-400 flex-shrink-0" />
-                    )}
-                    <span className="text-xs font-semibold text-zinc-700 truncate">
-                      {titleLine}
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 flex-shrink-0">
-                    {task && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onSelectTask?.(task);
-                        }}
-                        className="text-[11px] text-zinc-400 hover:text-zinc-600 flex items-center gap-1"
-                      >
-                        <Maximize2 className="w-3 h-3" />
-                        详情
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {isExpanded && (
-                  <div className="p-3 bg-white border-t border-zinc-100 text-zinc-700 text-xs max-h-60 overflow-y-auto">
-                    <MessageRenderer
-                      content={entry.text}
-                      allBots={allBots}
-                      onSelectBot={onSelectBot}
-                      showThinking={showThinking}
-                    />
-                  </div>
-                )}
-              </div>
-            </div>
-          );
-        }
-
-        if (!shouldRenderChatEntry(entry, { showThinking })) {
-          return null;
-        }
-
-        const isUser = entry.role === 'user';
-        const displayTs = (() => {
-          if (entry.ts && entry.ts > 0) return entry.ts;
-          // 向前追溯同轮次或最近一条带有有效时间的条目（Bot 回复紧随用户消息之后）
-          for (let i = index - 1; i >= 0; i--) {
-            const prev = entries[i];
-            if (prev?.ts && prev.ts > 0) return prev.ts;
-          }
-          for (let i = index + 1; i < entries.length; i++) {
-            const next = entries[i];
-            if (next?.ts && next.ts > 0) return next.ts;
-          }
-          return 0;
-        })();
-
-        return (
-          <div
-            key={entry.id || index}
-            className={`group flex items-start gap-3 ${isUser ? 'flex-row-reverse' : 'flex-row'}`}
-          >
-            <div className="mt-1 select-none">
-              {isUser ? (
-                <div className="w-8 h-8 rounded-full bg-zinc-900 text-white flex items-center justify-center font-bold text-xs shadow-2xs">
-                  U
-                </div>
-              ) : (
-                <BotAvatarIcon
-                  avatar={activeBot?.avatar}
-                  name={activeBot?.name || 'Bot'}
-                  size="md"
-                />
-              )}
-            </div>
-
-            <div
-              className={`flex-1 min-w-0 max-w-[92%] sm:max-w-[85%] space-y-1 ${
-                isUser ? 'items-end' : 'items-start'
-              }`}
-            >
-              <div
-                className={`flex items-center gap-1.5 text-[11px] text-zinc-400 select-none ${
-                  isUser ? 'justify-end pr-1' : 'justify-start pl-1'
-                }`}
-              >
-                <span className="font-semibold text-zinc-700">
-                  {isUser ? '你' : activeBot?.name || '智能体'}
-                </span>
-                <span className="text-[10px]">·</span>
-                <span className="tabular-nums">
-                  {displayTs > 0 ? formatTimestamp(displayTs) : '刚刚'}
-                </span>
-              </div>
-
-              {entry.attachments && entry.attachments.length > 0 && (
-                <AttachmentList
-                  attachments={entry.attachments}
-                  align={isUser ? 'end' : 'start'}
-                  entryId={entry.id}
-                  conversationId={entry.conversationId}
-                  deletable={entry.role === 'bot-file'}
-                  onOpenLightbox={onOpenLightbox}
-                  className="mb-1.5"
-                />
-              )}
-
-              {(() => {
-                const isAssistantError = !isUser && Boolean(entry.error);
-                if (isAssistantError) {
-                  return (
-                    <div className="flex flex-col items-start w-full">
-                      <div className="min-w-0 max-w-full p-3.5 rounded-2xl bg-rose-50/90 border border-rose-200/80 text-rose-950 rounded-tl-xs shadow-2xs space-y-2">
-                        <div className="flex items-center gap-2 text-xs font-semibold text-rose-800">
-                          <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
-                          <span>模型调用失败</span>
-                        </div>
-                        <div className="text-xs text-rose-700/90 font-mono whitespace-pre-wrap break-words bg-rose-100/50 p-2.5 rounded-xl border border-rose-200/50">
-                          {entry.error || entry.text || '模型响应异常，未返回有效输出'}
-                        </div>
-                      </div>
-                      <div className="flex items-center pt-0.5 px-0.5 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity justify-start">
-                        <MessageCopyButton text={entry.error || entry.text} isBot={true} />
-                      </div>
-                    </div>
-                  );
-                }
-
-                const displayText = entry.text;
-                // 只推理、正文为空（或只有 toolCall）的 assistant 条目也要出气泡：否则思考卡片没处渲染，
-                // 这正是结构化 thinking 在 UI 里完全消失的原因。showThinking=false 时不为此破例。
-                const hasThinking = !isUser && showThinking && Boolean(entry.thinking);
-                if (!displayText && !hasThinking) return null;
-                return (
-                  <div className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
-                    <div
-                      className={`min-w-0 max-w-full p-4 rounded-2xl ${
-                        isUser
-                          ? 'bg-zinc-900 text-white rounded-tr-xs shadow-2xs whitespace-pre-wrap text-sm leading-relaxed break-words font-sans select-text selection:bg-blue-600/50 selection:text-white'
-                          : 'bg-[#f4f4f6] text-zinc-900 rounded-tl-xs shadow-2xs'
-                      }`}
-                    >
-                      {isUser ? (
-                        displayText
-                      ) : (
-                        <MessageRenderer
-                          content={entry.text}
-                          thinking={entry.thinking}
-                          allBots={allBots}
-                          onSelectBot={onSelectBot}
-                          showThinking={showThinking}
-                        />
-                      )}
-                    </div>
-
-                    {displayText && (
-                      <div
-                        className={`flex items-center pt-0.5 px-0.5 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity ${
-                          isUser ? 'justify-end' : 'justify-start'
-                        }`}
-                      >
-                        <MessageCopyButton text={displayText} isBot={!isUser} />
-                      </div>
-                    )}
-                  </div>
-                );
-              })()}
-            </div>
-          </div>
-        );
-      })}
+      {rows.map((row) => (
+        <ChatEntryRow
+          key={row.rowKey}
+          entry={row.entry}
+          rowKey={row.rowKey}
+          workCard={row.workCard}
+          hidden={row.hidden}
+          reportStack={row.reportStack}
+          collapsedIntoPrev={row.collapsedIntoPrev}
+          displayTs={row.displayTs}
+          // 工作卡看的是看板行（卡片自己已经按 `tasks` 合并过状态）；其余分支按 `entry.taskId` 找，
+          // 没有 `taskId` 的旧数据才退回表头（`lib/legacyTaskRef`）。
+          task={row.workCard ? taskMap.get(row.workCard.taskId) : findTaskForEntry(row.entry)}
+          schedule={row.entry.scheduleId ? scheduleMap.get(row.entry.scheduleId) : undefined}
+          activeBot={activeBot}
+          allBots={allBots}
+          showThinking={showThinking}
+          showTools={showTools}
+          workCardExpanded={row.workCard ? expandedWorkCards[row.workCard.taskId] ?? false : undefined}
+          reportExpanded={expandedReports[row.rowKey] ?? false}
+          continuePending={row.workCard ? continuingWork[row.workCard.taskId] ?? false : undefined}
+          continueError={row.workCard ? continueError[row.workCard.taskId] : undefined}
+          decisionPending={answeringDecisions}
+          decisionNotices={decisionNotices}
+          onSelectBot={onSelectBot}
+          onSelectTask={onSelectTask}
+          onOpenHandoff={onOpenHandoff}
+          onOpenRunsDialog={onOpenRunsDialog}
+          onOpenLightbox={onOpenLightbox}
+          onOpenBotMessage={onOpenBotMessage}
+          onOpenCompaction={onOpenCompaction}
+          onToggleReport={toggleReport}
+          onToggleWorkCard={toggleWorkCard}
+          onContinueWork={continueWork}
+          onAnswerDecision={answerDecision}
+        />
+      ))}
 
       {compaction && !failureDismissed && (
         <Hint

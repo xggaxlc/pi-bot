@@ -458,14 +458,20 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     [activeBot, stopAllConversationId, tasks, liveState?.running],
   );
 
-  const findTaskForEntry = useCallback(
-    (entry: ThreadEntry) => {
-      // 只认结构化字段（W-w）：以前是 `/#([a-zA-Z0-9_-]+)/`，正文里随便一个 `#` 都会被当任务号。
-      if (!entry.taskId) return null;
-      return tasks.find((t) => t.id === entry.taskId) ?? null;
-    },
-    [tasks],
-  );
+  /*
+   * 行级 memo（W-c 第三刀）要求越过行边界的回调**身份稳定**：下面这一串都是 `useCallback`，依赖只能是
+   * 稳定的东西（`tasks` 通过 ref 读）。否则任务 SSE 一来 `tasks` 换数组，所有回调跟着换，整表重画。
+   */
+  const tasksRef = useRef(tasks);
+  useEffect(() => {
+    tasksRef.current = tasks;
+  }, [tasks]);
+
+  const findTaskForEntry = useCallback((entry: ThreadEntry) => {
+    // 只认结构化字段（W-w）：以前是 `/#([a-zA-Z0-9_-]+)/`，正文里随便一个 `#` 都会被当任务号。
+    if (!entry.taskId) return null;
+    return tasksRef.current.find((t) => t.id === entry.taskId) ?? null;
+  }, []);
 
   const handleOpenHandoff = useCallback((entry: ThreadEntry, targetBot?: BotConfig) => {
     const task = findTaskForEntry(entry);
@@ -497,6 +503,22 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     }
     setHandoffOpen(true);
   }, [findTaskForEntry]);
+
+  /** 时间线里选一条工单 / 看板行（`ChatEntryRow` 的比较键是身份，所以包成稳定引用）。 */
+  const handleSelectTask = useCallback((task: BoardTask) => {
+    setCurrentHandoffTask(task);
+    setHandoffOpen(true);
+  }, []);
+  const handleOpenRunsDialog = useCallback((scheduleId: string, runId?: string | null) => {
+    setRunsDialogTarget({ scheduleId, runId });
+  }, []);
+  const handleOpenLightbox = useCallback(
+    (options: { entryId?: string; images?: ThreadAttachment[]; index: number }) => setLightbox(options),
+    [],
+  );
+  const handleOpenBotMessage = useCallback((entry: ThreadEntry) => setPreviewBotMessage(entry), []);
+  const handleOpenCompaction = useCallback((entry: ThreadEntry) => setPreviewCompaction(entry), []);
+  const handleDismissCompactionError = useCallback((err: string) => setDismissedCompactionError(err), []);
 
   /*
    * 列表只看「不随 token 变」的 live 状态（W-c 第一刀）：指纹不变就让 `ChatMessageList` 拿回同一份对象，
@@ -718,18 +740,15 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     showThinking={showThinking}
                     showTools={showTools}
                     onSelectBot={onSelectBot}
-                    onSelectTask={(task) => {
-                      setCurrentHandoffTask(task);
-                      setHandoffOpen(true);
-                    }}
+                    onSelectTask={handleSelectTask}
                     onOpenHandoff={handleOpenHandoff}
-                    onOpenRunsDialog={(scheduleId, runId) => setRunsDialogTarget({ scheduleId, runId })}
+                    onOpenRunsDialog={handleOpenRunsDialog}
                     onDecideApproval={onDecideApproval}
-                    onOpenLightbox={(options) => setLightbox(options)}
-                    onOpenBotMessage={(entry) => setPreviewBotMessage(entry)}
-                    onOpenCompaction={(entry) => setPreviewCompaction(entry)}
+                    onOpenLightbox={handleOpenLightbox}
+                    onOpenBotMessage={handleOpenBotMessage}
+                    onOpenCompaction={handleOpenCompaction}
                     dismissedCompactionError={dismissedCompactionError}
-                    onDismissCompactionError={(err) => setDismissedCompactionError(err)}
+                    onDismissCompactionError={handleDismissCompactionError}
                   />
                   {/* 流式气泡是列表的**兄弟**（W-c 第一刀）：一个 token 只重画这一个气泡，不走整表。 */}
                   <LiveBubble

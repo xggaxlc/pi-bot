@@ -240,3 +240,291 @@ test('第一刀：气泡不在列表里画 —— 列表源码不再读 partial 
     '第二刀：渲染器外壳走 memo，比较函数同导出',
   );
 });
+
+// ═════════════════════════════════════════════ 第三刀：行拆出来 + 行级 memo
+
+/**
+ * 一行 props 的装配（与 `ChatMessageList` 的 map 同一套输入）：行模型走组件真实的纯函数，剩下的只有
+ * 看板行查找与稳定回调。测的是**比较函数的判定**，也就是 React.memo 真正用的那个结论 ——
+ * 数它跳过了多少行，跟数「行渲染函数被调了多少次」是一件事，而且不需要 DOM。
+ */
+const EMPTY: Record<string, never> = {};
+const CALLBACKS = {
+  onSelectBot: () => {},
+  onSelectTask: () => {},
+  onOpenHandoff: () => {},
+  onOpenRunsDialog: () => {},
+  onOpenLightbox: () => {},
+  onOpenBotMessage: () => {},
+  onOpenCompaction: () => {},
+  onToggleReport: () => {},
+  onToggleWorkCard: () => {},
+  onContinueWork: () => {},
+  onAnswerDecision: () => {},
+};
+
+async function rowHarness() {
+  const { buildChatEntryRows, chatEntryRowPropsEqual } = await importWeb<{
+    buildChatEntryRows: (params: any) => any[];
+    chatEntryRowPropsEqual: (prev: any, next: any) => boolean;
+  }>('components/ChatEntryRow');
+  const { buildWorkCardLayout } = await importWeb<{ buildWorkCardLayout: (entries: any[], tasks: any[]) => any }>(
+    'lib/workCard',
+  );
+  const { stackScheduledReports } = await importWeb<{ stackScheduledReports: (entries: any[]) => any }>(
+    'lib/scheduled-report-stack',
+  );
+
+  const workCardLayout = (entries: any[], tasks: any[]) => buildWorkCardLayout(entries, tasks);
+  const reportLayout = (entries: any[]) => stackScheduledReports(entries);
+
+  const propsFor = (params: {
+    entries: any[];
+    tasks?: any[];
+    expanded?: Record<string, boolean>;
+    /**
+     * 两张聚合视图：父组件各有一个 `useMemo`（`workCards` 看 entries + tasks，`reportStacks` 只看 entries），
+     * 所以这里也分开传 —— 不然会把「只改了 tasks」误算成「汇报叠重建了」。
+     */
+    workCards?: any;
+    reportStacks?: any;
+  }): any[] => {
+    const tasks = params.tasks ?? [];
+    const shownEntries = params.entries;
+    const workCards = params.workCards ?? workCardLayout(shownEntries, tasks);
+    const reportStacks = params.reportStacks ?? reportLayout(shownEntries);
+    const rows = buildChatEntryRows({ entries: params.entries, shownEntries, workCards, reportStacks });
+    const taskMap = new Map(tasks.map((task: any) => [task.id, task]));
+    return rows.map((row) => ({
+      entry: row.entry,
+      rowKey: row.rowKey,
+      workCard: row.workCard,
+      hidden: row.hidden,
+      reportStack: row.reportStack,
+      collapsedIntoPrev: row.collapsedIntoPrev,
+      displayTs: row.displayTs,
+      task: row.workCard ? taskMap.get(row.workCard.taskId) : taskMap.get(row.entry.taskId ?? ''),
+      schedule: undefined,
+      activeBot: BOT,
+      allBots: [{ ...BOT }, { ...PEER }],
+      showThinking: true,
+      showTools: true,
+      workCardExpanded: row.workCard ? params.expanded?.[row.workCard.taskId] ?? false : undefined,
+      reportExpanded: params.expanded?.[row.rowKey] ?? false,
+      continuePending: undefined,
+      continueError: undefined,
+      decisionPending: EMPTY,
+      decisionNotices: EMPTY,
+      ...CALLBACKS,
+    }));
+  };
+
+  /** 数「这一批行里有多少行要重画」：新出现的行也算（它没有上一份 props 可跳过）。 */
+  const countChanged = (prev: any[], next: any[]): number => changedIndexes(prev, next).length;
+
+  /** 哪些下标要重画（新行也列出来）—— 断言里直接写具体下标，比只比个数更能看清是哪一行。 */
+  const changedIndexes = (prev: any[], next: any[]): number[] => {
+    const length = Math.max(prev.length, next.length);
+    const changed: number[] = [];
+    for (let i = 0; i < length; i += 1) {
+      if (!prev[i] || !next[i] || !chatEntryRowPropsEqual(prev[i], next[i])) changed.push(i);
+    }
+    return changed;
+  };
+
+  return { propsFor, countChanged, changedIndexes, workCardLayout, reportLayout };
+}
+
+/** 一份像真会话的时间线：对话、一张工作卡、一叠定时汇报、工具卡、压缩分隔线。 */
+const timeline = (over: { extra?: any } = {}): any[] => {
+  const rows: any[] = [
+    entry({ role: 'user', text: '帮我看看构建' }),
+    entry({ role: 'assistant', text: '**构建通过了**', thinking: '看了一遍日志' }),
+    entry({ role: 'user', text: '再跑一次测试' }),
+    entry({ role: 'assistant', text: '全部绿。\n\n```ts\nexport const ok = true;\n```' }),
+    // 一项工作：派单工具 + note + task-card + 进展 → 4 行折成 1 张卡
+    entry({ id: 't1-dispatch', role: 'tool', toolName: 'assign_task', isDispatch: true, taskId: 't1', to: PEER.id, text: '派给 AI对话采集' }),
+    entry({ id: 't1-note', role: 'note', taskId: 't1', text: '已派出' }),
+    entry({ id: 't1-card', role: 'task-card', taskId: 't1', cardDirection: 'outbound', title: '修构建' }),
+    entry({ id: 't1-progress', role: 'work-progress', progressKind: 'progress', taskId: 't1', workId: 't1', text: '正在跑测试' }),
+    // 同一计划的连续三次汇报 → 一叠
+    entry({ id: 's1-a', role: 'scheduled-report', kind: 'app.scheduled-report', scheduleId: 's1', text: '第一次汇报' }),
+    entry({ id: 's1-b', role: 'scheduled-report', kind: 'app.scheduled-report', scheduleId: 's1', text: '第二次汇报' }),
+    entry({ id: 's1-c', role: 'scheduled-report', kind: 'app.scheduled-report', scheduleId: 's1', text: '第三次汇报' }),
+    entry({ role: 'tool', toolName: 'bash', text: 'npm test', failed: false }),
+    entry({ role: 'user', text: '好的' }),
+    entry({ role: 'assistant', text: '收尾。' }),
+    entry({ role: 'divider', kind: 'app.compaction', text: '## 摘要\n压缩了 20 条' }),
+    entry({ role: 'assistant', text: '压缩之后继续。' }),
+  ];
+  if (over.extra) rows.push(over.extra);
+  return rows;
+};
+
+const boardTask = (over: Record<string, unknown> = {}): any => ({
+  id: 't1',
+  title: '修构建',
+  status: 'running',
+  toBotId: PEER.id,
+  fromBotId: BOT.id,
+  createdAt: T0,
+  updatedAt: T0,
+  ...over,
+});
+
+/** 基准时间线只建一次：真实 SSE 的 `entries` 事件是 merge，老 entry 对象不会换。 */
+const BASE_TIMELINE = timeline();
+
+test('第三刀：行模型是纯函数 —— 同一份 entries 再算一遍，没变的行还是同一个 entry', async () => {
+  const { buildChatEntryRows } = await importWeb<{ buildChatEntryRows: (params: any) => any[] }>(
+    'components/ChatEntryRow',
+  );
+  const { buildWorkCardLayout } = await importWeb<{ buildWorkCardLayout: (entries: any[], tasks: any[]) => any }>(
+    'lib/workCard',
+  );
+  const { stackScheduledReports } = await importWeb<{ stackScheduledReports: (entries: any[]) => any }>(
+    'lib/scheduled-report-stack',
+  );
+
+  const entries = timeline();
+  const layout = (list: any[]) =>
+    buildChatEntryRows({
+      entries: list,
+      shownEntries: list,
+      workCards: buildWorkCardLayout(list, []),
+      reportStacks: stackScheduledReports(list),
+    });
+
+  const first = layout(entries);
+  const second = layout(entries);
+
+  // 一项工作一张卡：4 行折成 1 张卡（其余 3 行 hidden）。
+  assert.equal(first.filter((row: any) => row.workCard).length, 1, '只有派单那条是卡片的锚点');
+  assert.equal(first.filter((row: any) => row.hidden).length, 5, '3 行折进工作卡 + 2 行折进汇报叠');
+  assert.ok(
+    first.some((row: any) => row.reportStack && row.reportStack.older.length === 2),
+    '三次汇报收成一叠（头 + 此前 2 次）',
+  );
+  assert.equal(first.length, entries.length, '行模型与 entries 一一对应（画不画由 hidden 说）');
+
+  // 纯函数：同样的输入，同样的 entry 对象；行级字段逐个相等。
+  for (let i = 0; i < first.length; i += 1) {
+    assert.equal(second[i].entry, first[i].entry, `第 ${i} 行复用同一个 entry 对象`);
+    assert.equal(second[i].rowKey, first[i].rowKey);
+    assert.equal(second[i].hidden, first[i].hidden);
+    assert.equal(second[i].displayTs, first[i].displayTs);
+  }
+
+  // 行身份 = entry.id + entry.seq（没有 id 的旧数据退回下标）。
+  assert.match(first[0].rowKey, /\u0000/, 'rowKey 带上 seq');
+  const noId = { ...entries[0], id: '' };
+  const noIdRows = layout([noId]);
+  assert.equal(noIdRows[0].rowKey, 'idx-0', '没有 id 的旧数据按下标');
+});
+
+test('第三刀：同一个 entry 引用不变 → 行不重画（token / 追加 / 任务事件各数一次）', async () => {
+  const { propsFor, changedIndexes, workCardLayout, reportLayout } = await rowHarness();
+  const { messageRendererPropsEqual } = await importWeb<{ messageRendererPropsEqual: (a: any, b: any) => boolean }>(
+    'components/MessageRenderer',
+  );
+
+  const entries = BASE_TIMELINE;
+  const tasks = [boardTask()];
+  const workCards = workCardLayout(entries, tasks);
+  const reportStacks = reportLayout(entries);
+  const before = propsFor({ entries, tasks, workCards, reportStacks });
+  assert.equal(before.length, 16, '夹具 16 行');
+
+  // ① 一个 token 过去了：live 变化不再进列表，行 props 一个都不变。
+  //    改前：`liveState` 整份换 identity → 列表重画 → 16 行全画（16/16）。
+  assert.deepEqual(
+    changedIndexes(before, propsFor({ entries, tasks, workCards, reportStacks })),
+    [],
+    'token 级更新：0 行重画',
+  );
+
+  // ② 时间线追加一条 assistant 消息（SSE 的 `entries` 事件是 merge，老 entry **对象不变**）：
+  //    只有新那一行 + 两张聚合视图（工作卡锚点、汇报叠的头）会重建，**其它 13 行一个不动**。
+  //    改前：16 行全画（内联 map 没有 memo 边界）。
+  const appended = [...entries, entry({ role: 'assistant', text: '又一条' })];
+  const afterAppend = propsFor({ entries: appended, tasks });
+  assert.equal(afterAppend.length, 17);
+  assert.deepEqual(
+    changedIndexes(before, afterAppend),
+    [4, 10, 16],
+    '追加一条：新行 + 工作卡锚点 + 汇报叠的头（改前 17/17）',
+  );
+
+  // ③ 任务 SSE：`tasks` 换数组 → 工作卡视图重建。只有**带这个 taskId 的行**（4–7）+ 卡片锚点要重画，
+  //    对话 / 定时汇报 / 工具卡都不动。改前：16 行全画。
+  const taskDone = [boardTask({ status: 'completed', updatedAt: T0 + 1000 })];
+  const afterTask = propsFor({ entries, tasks: taskDone, reportStacks });
+  assert.deepEqual(changedIndexes(before, afterTask), [4, 5, 6, 7], '任务状态更新：只有这张卡的那 4 行');
+
+  // ① / ② / ③ 里没重画的行里的 Markdown：`MessageRenderer` 的比较函数同样全部跳过。
+  //    改前：每次父组件重画，每条 assistant 正文都重新解析一遍 markdown（夹具 4 条 → 4/4）。
+  const rendererProps = (list: any[]) =>
+    list
+      .filter((row) => row.entry.role === 'assistant' && row.entry.text)
+      .map((row) => ({
+        content: row.entry.text,
+        thinking: row.entry.thinking,
+        showThinking: true,
+        isStreaming: false,
+        allBots: [{ ...BOT }, { ...PEER }],
+      }));
+  const renderersBefore = rendererProps(before);
+  assert.equal(renderersBefore.length, 4, '夹具里 4 条有正文的 assistant 消息');
+  const rerenderedMarkdown = (next: any[]) =>
+    rendererProps(next).filter((prev, index) => !messageRendererPropsEqual(prev, rendererProps(next)[index])).length;
+  assert.equal(rerenderedMarkdown(afterAppend), 0, '追加一条消息：历史 4 条 Markdown 一条都不重解析');
+  assert.equal(rerenderedMarkdown(afterTask), 0, '任务事件：Markdown 也不重解析');
+});
+
+test('第三刀：行比较函数的判定面（什么变了才重画）', async () => {
+  const { chatEntryRowPropsEqual } = await importWeb<{
+    chatEntryRowPropsEqual: (prev: any, next: any) => boolean;
+  }>('components/ChatEntryRow');
+  const { propsFor } = await rowHarness();
+  const rows = propsFor({ entries: timeline(), tasks: [boardTask()] });
+  const target = rows[4]; // 工作卡锚点（派单工具那条）
+  assert.ok(target.workCard, '这一行是工作卡');
+
+  assert.equal(chatEntryRowPropsEqual(target, { ...target }), true, '同一行、同样的 props：跳过');
+  assert.equal(
+    chatEntryRowPropsEqual(target, { ...target, allBots: [{ ...BOT }, { ...PEER }] }),
+    true,
+    'allBots 比内容：内容相同的新数组不拆 memo',
+  );
+  assert.equal(
+    chatEntryRowPropsEqual(target, { ...target, onToggleWorkCard: () => {} }),
+    false,
+    '回调身份变了要重画（所以父组件必须 useCallback）',
+  );
+  assert.equal(chatEntryRowPropsEqual(target, { ...target, decisionPending: { x: true } }), false, '决定卡在飞态变了');
+  assert.equal(chatEntryRowPropsEqual(target, { ...target, task: boardTask({ status: 'completed' }) }), false, '看板行变了');
+  assert.equal(chatEntryRowPropsEqual(target, { ...target, hidden: true }), false, '折进卡片 / 叠了');
+
+  // entry 对象换了就重画：快照重解析、决定卡补丁都会给出新对象，不能拿 id + seq 猜内容没变。
+  const patched = { ...target, entry: { ...target.entry, text: '补丁后的正文' } };
+  assert.equal(chatEntryRowPropsEqual(target, patched), false, '同一行但 entry 换了对象（补丁）');
+
+  // 换了一行（id / seq 不同）：必须重画。
+  assert.equal(
+    chatEntryRowPropsEqual(target, { ...target, entry: { ...target.entry, seq: target.entry.seq + 1 } }),
+    false,
+  );
+  assert.equal(chatEntryRowPropsEqual(target, { ...target, rowKey: 'other' }), false, '行 key 变了（旧数据换下标）');
+});
+
+test('第三刀：接线 —— 列表按行模型渲染，行体不在列表里', () => {
+  const list = readWebSource('components/ChatMessageList.tsx');
+  assert.match(list, /buildChatEntryRows\(\{/, '行模型由纯函数算');
+  assert.match(list, /<ChatEntryRow/, '列表只拼 props');
+  assert.match(list, /chatEntryRowKey|row\.rowKey/, '行 key 来自行身份');
+
+  const row = readWebSource('components/ChatEntryRow');
+  assert.match(row, /React\.memo\(function ChatEntryRow/, '行是 memo 组件');
+  assert.match(row, /export function chatEntryRowPropsEqual/, '比较函数导出（测试直接跑）');
+  assert.match(row, /prev\.entry\.id !== next\.entry\.id \|\| prev\.entry\.seq !== next\.entry\.seq/, '行身份 = id + seq');
+});
