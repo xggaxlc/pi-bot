@@ -3,12 +3,12 @@ import { PanelRightClose, Sparkles } from 'lucide-react';
 import type { BoardTask, BotConfig, LiveStateView, ModelInfo, ScheduledTask } from '../types';
 import { Hint } from './Tooltip';
 import type { TopicsPanelData } from './TopicList';
-import { RuntimeSection } from './inspector/RuntimeSection';
-import { ScheduledTasksSection } from './inspector/ScheduledTasksSection';
-import { SubagentsSection } from './inspector/SubagentsSection';
-import { CollaborationsSection } from './inspector/CollaborationsSection';
-import { TopicsSection } from './inspector/TopicsSection';
-import { CapabilitiesSection } from './inspector/CapabilitiesSection';
+import { RuntimeSection } from '../features/inspector/RuntimeSection';
+import { ScheduledTasksSection } from '../features/inspector/ScheduledTasksSection';
+import { SubagentsSection } from '../features/inspector/SubagentsSection';
+import { CollaborationsSection } from '../features/inspector/CollaborationsSection';
+import { TopicsSection } from '../features/inspector/TopicsSection';
+import { CapabilitiesSection } from '../features/inspector/CapabilitiesSection';
 
 export interface RightTaskPanelProps {
   open: boolean;

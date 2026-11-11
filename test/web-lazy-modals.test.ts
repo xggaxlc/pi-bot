@@ -48,7 +48,7 @@ const isComponentType = (value: unknown): boolean =>
   typeof value === 'function' ||
   (typeof value === 'object' && value !== null && typeof (value as { $$typeof?: unknown }).$$typeof === 'symbol');
 
-const SOURCES = ['App.tsx', 'components/ChatArea.tsx', 'components/Sidebar.tsx', 'components/inspector/CapabilitiesSection.tsx'];
+const SOURCES = ['App.tsx', 'components/ChatArea.tsx', 'components/Sidebar.tsx', 'features/inspector/CapabilitiesSection.tsx'];
 
 function collectWiring(sourceFile: string): Wiring[] {
   const source = readWebSource(sourceFile);
@@ -99,7 +99,7 @@ test('懒加载是真的延后：这些模块没有任何一处被静态 import�
   const files = [
     'App.tsx',
     'components/ChatArea.tsx',
-    'components/inspector/CapabilitiesSection.tsx',
+    'features/inspector/CapabilitiesSection.tsx',
     'components/ChatMessageList.tsx',
     'components/Sidebar.tsx',
     'components/RightTaskPanel.tsx',
@@ -116,7 +116,7 @@ test('懒加载是真的延后：这些模块没有任何一处被静态 import�
 test('懒弹窗只在 open 时挂载（否则 React.lazy 的 chunk 一进页面就被拉下来）', () => {
   const app = readWebSource('App.tsx');
   const chatArea = readWebSource('components/ChatArea.tsx');
-  const capabilities = readWebSource('components/inspector/CapabilitiesSection.tsx');
+  const capabilities = readWebSource('features/inspector/CapabilitiesSection.tsx');
 
   // 每个挂载点都必须写成 `{cond ? (<Suspense …>…) : null}`，并且包了 Suspense + 骨架。
   const sites: Array<[string, string]> = [

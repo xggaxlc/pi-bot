@@ -11,7 +11,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import type { BoardTask, BotConfig } from '../../types';
-import { BotAvatarIcon } from '../BotAvatarIcon';
+import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { InspectorSection } from './InspectorSection';
 
 export interface CollaborationsSectionProps {

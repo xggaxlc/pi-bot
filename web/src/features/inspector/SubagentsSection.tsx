@@ -14,7 +14,7 @@ import { api } from '../../lib/api';
 import { pageVisible, pollIntervalMs } from '../../lib/pollSchedule';
 import { setSubagentRuns } from '../../store/state';
 import { useSlice } from '../../store/useStore';
-import { BotAvatarIcon } from '../BotAvatarIcon';
+import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { InspectorSection } from './InspectorSection';
 
 /** The dialog already knows how to open a board task. A subagent is the same shape with its session id. */

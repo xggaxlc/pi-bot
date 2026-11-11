@@ -14,8 +14,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { BotConfig, ScheduledTask } from '../../types';
-import { ConfirmDialog } from '../ConfirmDialog';
-import { Hint } from '../Tooltip';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { Hint } from '../../components/Tooltip';
 import { InspectorSection } from './InspectorSection';
 
 interface ScheduledTasksSectionProps {

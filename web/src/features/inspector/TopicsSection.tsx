@@ -1,7 +1,7 @@
 import React from 'react';
 import { AlertCircle, History, RefreshCw } from 'lucide-react';
 import type { Topic } from '../../types';
-import type { TopicsPanelData } from '../TopicList';
+import type { TopicsPanelData } from '../../components/TopicList';
 import { InspectorSection } from './InspectorSection';
 
 interface TopicsSectionProps {

@@ -1,7 +1,7 @@
 import React from 'react';
 import { Activity, AlertTriangle, Cpu, Gauge, RefreshCw, Zap } from 'lucide-react';
 import type { BotConfig, LiveStateView, ModelInfo, ThinkingLevel } from '../../types';
-import { formatTokens } from '../ContextRing';
+import { formatTokens } from '../../components/ContextRing';
 import { InspectorSection } from './InspectorSection';
 
 interface RuntimeSectionProps {

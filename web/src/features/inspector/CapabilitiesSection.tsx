@@ -8,7 +8,7 @@ import { InspectorSection } from './InspectorSection';
 
 // 拆包（W-b）：记忆弹窗 1034 行，是 `web/src` 里最大的文件，只在用户点开时才下载。
 const MemoryManagerModal = lazy(() =>
-  import('../MemoryManagerModal').then((m) => ({ default: m.MemoryManagerModal })),
+  import('../../components/MemoryManagerModal').then((m) => ({ default: m.MemoryManagerModal })),
 );
 
 interface CapabilitiesSectionProps {
