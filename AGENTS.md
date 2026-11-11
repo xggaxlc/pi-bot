@@ -82,6 +82,7 @@ npm run prompt:snapshot
 | 「全部停止」写成整树 `abort({background:true})` | 会连带停定时运行，且看板/分身行停在「进行中」；逐项走 `cancelTask`/`cancelSubagent`（D147） |
 | 「全部停止」的按钮数字 / 工具文案与事实不符 | 按钮数字只数**本 Bot 自己发起的**工单（别人派来的 inbound 不算，分身也不进数字），口径照搬 `listInitiated` 的任务一半（`web/src/lib/stoppableCount.ts`），别再写回 `toBotId === 本 Bot \|\| fromBotId === 本 Bot`（G-24）；「停没停对话回合」只读平台**动手前**的 `StopAllResult.turn`，不能用「一项都没停所以肯定停了这一轮」反推（G-25） |
 | `bash` 未传 `timeout` | 默认 600s（D136）。长任务显式传秒数，别改全局 |
+| 手工回滚 / 降级直接 `git` 回退 + 重启 | 升级有在途闸门、回滚没有：旧版本把在途分身判 `failed` + `orphaned(task_too_old)`，**父会话收不到通知**。回滚前跑 `npm run upgrade:rollback-check`（复用 `checkInFlightWork()`，不要另写状态列表）；它退出 2（缺 `runtime.db` / 读失败）**不算通过**。见 G-29/G-30 + `pitfalls.md` |
 | 消息没有 `data.at` | `ts = 0`；排序用 `seq`，禁止 `Date.now()` 回填 |
 | 改技能索引 | 必须同步改 `rootSignature`，否则缓存不失效 |
 | 给技能目录加写入口（`skill_save`） | 校验全过才落盘、helper 先写 `SKILL.md` 最后（半截技能对发现不可见）、失败只删本次新建的、覆盖不删没点名的旧文件；只写 `bots/<id>/skills/<name>`，共享根与 `hidden` 不碰，审计只写 `skill_events`。读的 `file` 与写的 `files` 共用 `isSkillRelativePath`，别再写一套。回滚 = revert，**不删技能目录**。见 D159 + `pitfalls.md` |
