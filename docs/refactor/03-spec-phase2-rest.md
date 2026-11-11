@@ -205,6 +205,8 @@ S-d 合入后的公开方法才是基线：`start` `stop` `list` `get` `listRuns
 
 ## 5. P-b 线程索引改 SQL，订阅改按需
 
+> **落地注记（本 PR，`pb-thread-index`，D178）**：本节只做了 **SQL 那一半**，订阅那一半按本节末尾的约定并进 M-f，没有单独开 PR。开单时 master 已到 `b1520d2`，`platform.ts` 又被三单动过（G-60 / S-d / H4b），但本节引用的行号都还能按语义找到：`threads()` 在 `threads.ts:455`（原文 441）、`listThreads` 在 `platform.ts:1325`（原文 912）、`reindexThreads` 在 `platform.ts:2262`（原文 1816）。规格列的 5 条读路径之外，另外 4 处「快照整份索引只为查一条」（`openDmThread` / `ensureAgentChange` / `refreshMemory` / `whoIs`）也改成了 SQL 点查，否则文档仍是每条消息、每轮 run 的热路径。`GET /api/threads/:id` 的 `thread` 字段仍只对 dm 有值（先 `listThreads()` 再 find 本来就是 dm-only），task 会话依旧 `undefined`——主键点查后面跟着的那个 `kind === 'dm'` 就是原来那条过滤。实测数字、回滚口径见 D178。
+
 现状是一份 session 文档，不是按 Bot 分片。`AppThreadIndex`（`docs.ts:79-89`）`checkpointWhen: () => true`，加一条线程就重写整份 base。生产 `runtime.db` 只读（文件约 2026-11-11 00:50；**没有重启，启动耗时和 RSS 未测**）：`documents.id=10` 这一份，修订 1 条 base，**63,930 字符 / 71,741 UTF-8 字节**，**330 条**（dm 20、task 310、archived 79、live 251、20 个 Bot）。`app.thread` 另有 336。`threads()`（`threads.ts:441`）每次快照整份并清空重建 `botIds`。`listThreads`（`platform.ts:912`）拿全量再在 JS 里滤 dm 和 bot。`reindexThreads`（:1816）对每一条 `subscribe`：最近 200 条 entry + `watch`。70 KiB 不是瓶颈；330 路 UI 订阅才是。
 
 推荐 SQL，不按 Bot 切文档。切文档之后，未读、重复 DM、`chunks.bot_id` 回填仍要跨 Bot，变成 N 次快照；写放大只是从全局挪到最忙的 Bot。
