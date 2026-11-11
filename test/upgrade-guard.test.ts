@@ -764,9 +764,11 @@ test('e 备份校验失败: 中止升级，不 fetch、不 merge、不重启', a
 
 test('G-10a 升级须知: 从 CHANGELOG 里读出本版本的「升级须知」，R-a 的 10 分钟超时必须在里面', () => {
   const repoRoot = path.resolve(import.meta.dirname, '..');
-  const notes = readUpgradeNotes(repoRoot, '0.3.0');
+  // 版本从 package.json 读：发版 bump 之后不用再改这条用例（以前写死 0.3.0，一 bump 就假红）。
+  const current = (JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as { version: string }).version;
+  const notes = readUpgradeNotes(repoRoot, current);
 
-  assert.equal(notes.found, true, 'v0.3.0 段落必须存在（本批次合入的条目写在里面）');
+  assert.equal(notes.found, true, `v${current} 段落必须存在（本批次合入的条目写在里面）`);
   assert.ok(notes.user.length > 0, '「用户可见」段不能是空的');
   assert.ok(notes.upgrade.length > 0, '「升级须知」段不能是空的');
   assert.ok(notes.internal.length > 0, '「内部」段不能是空的');
