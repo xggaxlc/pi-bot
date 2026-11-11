@@ -656,11 +656,20 @@ function failOpen(deps: WorkTaskDeps, workId: string, error: string, at: number)
     workId,
     to: 'failed',
     now: at,
+    // 与旧定义 `WorkService.markFailed` 的文案一致：看板上写的是「哪个阶段」失败的。
+    progress: '失败（open 阶段）',
     error,
     failureReason: UNKNOWN_REASON,
   };
   const outcome = deps.apply({ ...base, from: 'queued' });
   if (!outcome.applied && outcome.rejection?.status === 'running') deps.apply({ ...base, from: 'running' });
+}
+
+/** 错误文案：`Error.message` 优先，其余原样 `String()`（旧定义 catch 里那句同义）。 */
+function errorMessageOf(error: unknown): string {
+  if (error instanceof Error && error.message.trim() !== '') return error.message;
+  const text = String(error);
+  return text.trim() === '' ? '未知错误' : text;
 }
 
 /**
@@ -1063,6 +1072,60 @@ async function drainSubagent(
   );
 }
 
+/**
+ * 定时运行的 `open`（方案 §1.2 第五行）：建执行会话、只落四列不迁状态、进 `await`。
+ *
+ * 行在 `launchRun` 认领槽位时就已经是 `running`（§2.3），所以这里**没有** `apply`——`stampOpenColumns` 是窄写入。
+ */
+async function openRoutine(
+  deps: WorkTaskDeps,
+  input: WorkTaskInput,
+  runtime: WorkRuntime,
+  ctx: Context,
+  now: () => number,
+): Promise<void> {
+  // 本 kind 的必填字段缺席就在这里抛错（不填空串凑数）。
+  const routine = routineFieldsOf(input);
+
+  // 起始时刻优先用 run 行上的那一个（`launchRun` 认领槽位的时刻）：这就是 S-c 说的「真实起始」，
+  // 重启时窗口不会从重启那一刻重新数。没有行（演练 / 手建）才退到此刻。
+  const fallbackStart = deps.runStartedAt?.(routine.runId);
+  const startedAt = typeof fallbackStart === 'number' && fallbackStart > 0 ? fallbackStart : now();
+  const deadlineAt = startedAt + timeoutMsOf(input.timeoutMin);
+
+  const { conversationId } = await deps.createWorker({
+    botId: routine.botId,
+    workId: input.workId,
+    title: `[定时] ${input.title}`,
+    runtimeTaskId: runtime.taskId,
+  });
+
+  // `work_items.deadline_at` 与 checkpoint 的 `deadlineAt` 是**同一绝对时刻**（§1.3）。定时运行的行建出来
+  // 就是 `running`，这里只落列、不迁移状态（注入口叫 `stampOpenColumns`，不是 G4 的 `markStarted`）。
+  deps.stampOpenColumns({
+    workId: input.workId,
+    sessionConversationId: conversationId,
+    runtimeTaskId: String(runtime.taskId),
+    startedAt,
+    deadlineAt,
+    now: now(),
+  });
+
+  await runtime.commit(
+    () => ({
+      status: 'running' as const,
+      checkpoint: {
+        phase: 'await' as const,
+        workerConversationId: conversationId,
+        startedAt,
+        deadlineAt,
+        submitted: false,
+      },
+    }),
+    ctx,
+  );
+}
+
 /** 定义 `app.work` v1。**不注册**：注册表在 `platform.ts`，G4 追加。 */
 export function defineWorkTask(deps: WorkTaskDeps): WorkTask {
   const now = (): number => (deps.now ? deps.now() : Date.now());
@@ -1105,56 +1168,17 @@ export function defineWorkTask(deps: WorkTaskDeps): WorkTask {
       open: async (task, runtime, ctx) => {
         const input = task.input;
         // 三条路径的分叉点就在这张策略表（执行会话身份），不在相位里硬写 kind（G2 §1.1 的四行差异）。
-        const policy = workKindPolicy(input.kind);
-        if (policy.session === 'executor-task') {
-          await openAssignment(deps, input, runtime, ctx, now);
-          return;
+        try {
+          const policy = workKindPolicy(input.kind);
+          if (policy.session === 'executor-task') await openAssignment(deps, input, runtime, ctx, now);
+          else if (policy.session === 'self-subagent') await openSubagent(deps, input, runtime, ctx, now);
+          else await openRoutine(deps, input, runtime, ctx, now);
+        } catch (error) {
+          // 旧定义（`assignment.ts` / `subagent.ts` / `scheduler.ts`）都在 `open` 里 catch 着把看板写成 `failed`；
+          // 换到 `app.work` 后这层不能丢，否则行会停在 `queued`（`report` 永远不会来，靠 `reconcile` 也认不出是谁）。
+          failOpen(deps, input.workId, errorMessageOf(error), now());
+          throw error;
         }
-        if (policy.session === 'self-subagent') {
-          await openSubagent(deps, input, runtime, ctx, now);
-          return;
-        }
-
-        // 本 kind 的必填字段缺席就在这里抛错（不填空串凑数）。
-        const routine = routineFieldsOf(input);
-
-        // 起始时刻优先用 run 行上的那一个（`launchRun` 认领槽位的时刻）：这就是 S-c 说的「真实起始」，
-        // 重启时窗口不会从重启那一刻重新数。没有行（演练 / 手建）才退到此刻。
-        const fallbackStart = deps.runStartedAt?.(routine.runId);
-        const startedAt = typeof fallbackStart === 'number' && fallbackStart > 0 ? fallbackStart : now();
-        const deadlineAt = startedAt + timeoutMsOf(input.timeoutMin);
-
-        const { conversationId } = await deps.createWorker({
-          botId: routine.botId,
-          workId: input.workId,
-          title: `[定时] ${input.title}`,
-          runtimeTaskId: runtime.taskId,
-        });
-
-        // `work_items.deadline_at` 与 checkpoint 的 `deadlineAt` 是**同一绝对时刻**（§1.3）。定时运行的行建出来
-        // 就是 `running`，这里只落列、不迁移状态（注入口叫 `stampOpenColumns`，不是 G4 的 `markStarted`）。
-        deps.stampOpenColumns({
-          workId: input.workId,
-          sessionConversationId: conversationId,
-          runtimeTaskId: String(runtime.taskId),
-          startedAt,
-          deadlineAt,
-          now: now(),
-        });
-
-        await runtime.commit(
-          () => ({
-            status: 'running' as const,
-            checkpoint: {
-              phase: 'await' as const,
-              workerConversationId: conversationId,
-              startedAt,
-              deadlineAt,
-              submitted: false,
-            },
-          }),
-          ctx,
-        );
       },
       await: async (task, runtime, ctx) => {
         const input = task.input;
@@ -1344,7 +1368,11 @@ export function defineWorkTask(deps: WorkTaskDeps): WorkTask {
         outcome = deps.apply({ workId: input.workId, from: 'queued', to: 'cancelled', now: at });
       }
 
-      if (outcome.applied) {
+      // 与 `report` 同一条：CAS 命中 **或**行已经是目标终态（重放 / 别的取消写口先落）→ 仍交付。
+      // `cancelTask` / `cancelCurrentRun` 至今仍会自己先写一次 `cancelled`（旧写口，不在 G4b 范围），
+      // 只认 `applied` 会让这条取消 note 看运气；行是**别的**终态（已完成的工单被追取消）则不交付。
+      const alreadyCancelled = outcome.rejection?.status === 'cancelled';
+      if (outcome.applied || alreadyCancelled) {
         // 取消回执是 display-only 的 note（账本 §3.1）：不叫醒模型。工单 / 分身的收件人 / dm 随 input 带过去。
         try {
           await deps.delivery.cancel(

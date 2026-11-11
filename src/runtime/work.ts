@@ -23,6 +23,9 @@ import { renderPrompt } from '../prompts/render.js';
 import { HEALTH_STALE_WORK_ITEMS, STALE_RUNNING_MIN_AGE_MS, classifyStaleRunning } from './stale-work.js';
 import type { HarnessTaskView, StaleRunningReport } from './stale-work.js';
 import { TURN_LIMIT_REASON, failureCopy, turnLimitCopy, UNKNOWN_REASON } from './turn-limit.js';
+import { applyWorkStatus, markStarted, type WorkStatusTransition } from './work-status.js';
+import { setWorkItemProgress } from './work-items-mutate.js';
+import type { WorkTask, WorkTaskInput } from './work-task.js';
 
 const log = createLogger('work');
 const ctx: Context = BACKGROUND_CONTEXT;
@@ -230,6 +233,11 @@ export interface WorkDeps {
   /** The v1 continuation of an assignment stopped at its tool-round cap (D146). */
   assignmentResumeTask(): ReturnType<typeof import('./assignment.js').createAssignmentResumeTask>;
   subagentTask(): ReturnType<typeof createSubagentTask>;
+  /**
+   * `app.work`（G4b-wire 起工单首轮 / 续跑 / 分身都跑在它上面）。同样是 `start()` 里建出来的，晚绑定；
+   * 四个旧定义仍在注册表里，只服务在途旧任务。
+   */
+  workTask(): WorkTask;
   whoIs(conversationId: string): Promise<{ bot: BotConfig; thread: ThreadDoc | undefined }>;
   ensureDmThread(botId: string): Promise<Conversation>;
   /** D37's re-freeze hook, owned by `Platform` (it also serves bot messages). */
@@ -327,8 +335,10 @@ export class WorkService {
     if (depth > maxDepth) {
       return { ok: false, message: `协作链深度已达上限 ${maxDepth}（当前 depth ${depth}）。请自己完成，或把任务拆小。` };
     }
+    let executorDmId: string | null = null;
     try {
       const targetDm = await this.deps.ensureDmThread(target.id);
+      executorDmId = String(targetDm.id);
       await this.deps.refreshBeforeDispatch(String(targetDm.id));
     } catch (error) {
       log.warn(`refreshing ${target.id}'s memory before dispatch failed`, error);
@@ -351,7 +361,9 @@ export class WorkService {
       fromBotId: fromBot.id,
       fromConversationId,
       toBotId: target.id,
-      conversationId: null,
+      // 执行方 dm 现在就在这里写：G4b-wire 之后 `open` 的 `apply(queued→running)` 只写会话 / 任务 id / 起点，
+      // 没有 `executor_dm_id` 那格（`work-status.ts` 的字段表）。dm 本来在派发前就要建（上面那句）。
+      conversationId: executorDmId,
       runtimeTaskId: null,
       depth,
       progress: '排队中',
@@ -365,18 +377,22 @@ export class WorkService {
     this.deps.events.publish({ type: 'task', data: board });
 
     const assignedTimeout = Number(settings['runtime.taskTimeoutMin']);
-    const assignmentInput: AssignmentInput = {
-      taskId,
+    // G4b-wire：工单首轮从 `app.assignment` 换到 `app.work`（`open → run → drain → report`）。
+    // 字段对照见 c1g-g4b-plan.md §1.5 第一张表；depth / priority 不进 input（`open` 从行上读）。
+    const workInput: WorkTaskInput = {
+      workId: taskId,
+      kind: 'assignment',
       title: input.title,
       spec: input.spec,
       fromBotId: fromBot.id,
-      fromConversationId,
+      originConversationId: fromConversationId,
+      executorBotId: target.id,
       timeoutMin: Number.isFinite(assignedTimeout) && assignedTimeout > 0 ? assignedTimeout : DEFAULTS.taskTimeoutMin,
     };
 
     try {
       const runtimeTaskId = await this.deps.harness().commit(async (tx) => {
-        const id = await tx.createTask(this.deps.assignmentTask(), assignmentInput, {
+        const id = await tx.createTask(this.deps.workTask(), workInput, {
           // Background on purpose: aborting the delegator's dm must not kill the work order (D131).
           ownership: { kind: 'conversation' },
           conversationId: conversationIdOf(fromConversationId),
@@ -384,14 +400,16 @@ export class WorkService {
         });
         return String(id);
       }, ctx);
-      this.deps.db.upsertTask({ ...board, runtimeTaskId, status: 'running', progress: '已派发，正在开工单会话', updatedAt: Date.now() });
+      // 不 upsert `status`：`queued→running` 是 `open` 里 `apply` 的活（第二个状态写口会绕过 CAS）。
+      // `runtime_task_id` 得现在写（窄写、只这一列）：`open` 在建会话时抛错的话行还停在 `queued`，
+      // 没有 harness id 就既 abort 不了、`reconcile` 也认不出，只能永远挂着。
+      log.info(`assignment ${taskId}: runtime task ${runtimeTaskId}`);
+      if (!markStarted(this.deps.db.db, taskId, runtimeTaskId, Date.now())) {
+        log.warn(`marking the runtime task ${runtimeTaskId} on ${taskId} failed: the column was already set`);
+      }
+      this.noteProgress(taskId, '已派发，正在开工单会话');
     } catch (error) {
-      this.deps.db.upsertTask({
-        ...board,
-        status: 'failed',
-        error: error instanceof Error ? error.message : String(error),
-        updatedAt: Date.now(),
-      });
+      this.failDispatch(taskId, error instanceof Error ? error.message : String(error));
       return { ok: false, message: `派发失败：${error instanceof Error ? error.message : String(error)}` };
     }
 
@@ -502,14 +520,17 @@ export class WorkService {
    * Resume a work order that stopped at its tool-round cap, in the same session (D146).
    *
    * Three steps, and the order matters:
-   * 1. `claimTaskContinue` — one synchronous `UPDATE` flipped `failed`+`turn_limit` to `running`, bumped
-   *    `resume_round`, cleared `completed_at` / `runtime_task_id`. 0 rows means "already continuing" or "not this
-   *    kind of failure", and **that** is what makes a double click open one round, not the front-end.
+   * 1. `apply(failed→running)` — one CAS flips `failed`+`turn_limit` to `running`, bumps `resume_round`, clears
+   *    `completed_at` / `runtime_task_id`, and writes the single `continue:<round>` event. 0 rows means "already
+   *    continuing" or "not this kind of failure", and **that** is what makes a double click open one round, not
+   *    the front-end. (G4b-wire 之前这里是 `claimTaskContinue`：两个都调会把 `resume_round` 加两次，
+   *    `task-continue:<id>:<round>` 和 `continue:<round>` 就对不上了。)
    * 2. `submit({ type:'continue' })` — no user message, so the run resumes on the tool results it stopped on
    *    (`harness/types.d.ts` `SubmissionDraft` `type:'continue'`). The request id is the round, so the base hands
    *    back the first submission for a repeat (`D42`).
-   * 3. `app.assignment_resume` v1 — `run` → `drain` → `report`, owned by the delegator's conversation and
-   *    `background: true` like the original assignment. No new session, no new board row, no new tool.
+   * 3. `app.work` with `resume: true` — `run` → `drain` → `report`, owned by the delegator's conversation and
+   *    `background: true` like the original assignment. No new session, no new board row, no new tool; the same
+   *    `work_items` row keeps going. `markStarted` 在 `createTask` 返回后补回 `runtime_task_id`（窄写，不写事件）。
    */
   async continueTask(input: {
     taskId: string;
@@ -517,14 +538,20 @@ export class WorkService {
   }): Promise<{ ok: boolean; message: string; already?: boolean; round?: number }> {
     const task = this.deps.db.getTask(input.taskId);
     if (!task) return { ok: false, message: `没有任务 ${input.taskId}` };
-    const claim = this.deps.db.claimTaskContinue(task.id);
-    if (!claim.claimed) {
-      if (task.status === 'running') {
-        return { ok: true, already: true, round: task.resumeRound ?? 0, message: '已经在继续这一轮。' };
+    // 抢占只有这一处写口：`apply(failed→running)`（CAS + `continue:<round>` 事件同一个 SAVEPOINT）。
+    const claim = applyWorkStatus(this.deps.db.db, { workId: task.id, from: 'failed', to: 'running', now: Date.now() });
+    if (!claim.applied) {
+      if (claim.rejection?.status === 'running') {
+        return {
+          ok: true,
+          already: true,
+          round: Number(claim.row?.resume_round ?? task.resumeRound ?? 0),
+          message: '已经在继续这一轮。',
+        };
       }
       return { ok: false, message: `任务 #${task.id} 不是轮次上限停住的，不能这样继续。` };
     }
-    const round = claim.round;
+    const round = Number(claim.row?.resume_round ?? 0);
     const running = this.deps.db.getTask(task.id) ?? task;
     this.deps.events.publish({ type: 'task', data: running });
 
@@ -560,35 +587,35 @@ export class WorkService {
 
     const resolved = Number(resolveSettings(running.toBotId).values['runtime.taskTimeoutMin']);
     const timeoutMin = Number.isFinite(resolved) && resolved > 0 ? resolved : DEFAULTS.taskTimeoutMin;
+    // 续跑轮的 input（§1.5 第二张表）：同一行再起一轮，`initial` 直接从 `run` 起。
+    const resumeInput: WorkTaskInput = {
+      workId: running.id,
+      kind: 'assignment',
+      resume: true,
+      round,
+      title: running.title,
+      fromBotId: running.fromBotId,
+      originConversationId: running.fromConversationId,
+      dmConversationId: dm,
+      sessionConversationId: session,
+      timeoutMin,
+    };
     try {
       const runtimeTaskId = await this.deps.harness().commit(async (tx) => {
-        const id = await tx.createTask(
-          this.deps.assignmentResumeTask(),
-          {
-            taskId: running.id,
-            title: running.title,
-            round,
-            fromBotId: running.fromBotId,
-            fromConversationId: running.fromConversationId,
-            dmConversationId: dm,
-            taskConversationId: session,
-            timeoutMin,
-          },
-          {
-            // Same shape as the original dispatch: the wall clock restarts here, and the run may outlive the
-            // delegator's window (D131).
-            ownership: { kind: 'conversation' },
-            conversationId: conversationIdOf(running.fromConversationId),
-            background: true,
-          },
-        );
+        const id = await tx.createTask(this.deps.workTask(), resumeInput, {
+          // Same shape as the original dispatch: the wall clock restarts here, and the run may outlive the
+          // delegator's window (D131).
+          ownership: { kind: 'conversation' },
+          conversationId: conversationIdOf(running.fromConversationId),
+          background: true,
+        });
         return String(id);
       }, ctx);
-      const next = this.deps.db.upsertTask({
-        ...(this.deps.db.getTask(running.id) ?? running),
-        runtimeTaskId,
-        updatedAt: Date.now(),
-      });
+      // `runtime_task_id` 在 `failed→running` 那一格被清空，这里补回来：只写这一列，不改 `status`、不写事件。
+      if (!markStarted(this.deps.db.db, running.id, runtimeTaskId, Date.now())) {
+        log.warn(`marking the resume task ${runtimeTaskId} on ${running.id} failed: the column was already set`);
+      }
+      const next = this.deps.db.getTask(running.id) ?? running;
       this.deps.events.publish({ type: 'task', data: next });
       return {
         ok: true,
@@ -612,14 +639,19 @@ export class WorkService {
    * fresh request id, rather than replaying a dead one.
    */
   private revertContinue(row: BoardTask): void {
-    const next = this.deps.db.upsertTask({
-      ...row,
-      status: 'failed',
+    // `failed→running` 的反向：CAS 写回 `failed`，原因仍是 `turn_limit`（下一轮 report 会盖掉），
+    // `resume_round` **不减**（旧 `revertContinue` 就不减）：下一次点击用下一个 round、新的 requestId。
+    applyWorkStatus(this.deps.db.db, {
+      workId: row.id,
+      from: 'running',
+      to: 'failed',
+      now: Date.now(),
       progress: '继续没开起来（工单会话不可用），可以再点一次',
-      completedAt: Date.now(),
-      updatedAt: Date.now(),
+      error: row.error ?? '',
+      failureReason: TURN_LIMIT_REASON,
     });
-    this.deps.events.publish({ type: 'task', data: next });
+    const next = this.deps.db.getTask(row.id);
+    if (next) this.deps.events.publish({ type: 'task', data: next });
   }
 
   private async admitChange(
@@ -945,6 +977,40 @@ export class WorkService {
     this.deps.events.publish({ type: 'task', data: next });
   }
 
+  /**
+   * 只改 `progress`（不改 `status`）。
+   *
+   * G4b-wire 之后 `status` 只有一条出路：`open` / `report` / `abort` 里的 `apply`（G1 的 CAS 写口）。
+   * `updateTaskProgress` 是整行 `upsert`（读→写），在「`open` 刚把行翻成 `running`」的窗口里调它会把
+   * `queued` 写回去——所以派发后的那句进度文案走这条单列 UPDATE。
+   */
+  private noteProgress(taskId: string, progress: string): void {
+    if (!setWorkItemProgress(this.deps.db.db, taskId, progress, Date.now())) return;
+    const task = this.deps.db.getTask(taskId);
+    if (task) this.deps.events.publish({ type: 'task', data: task });
+  }
+
+  /**
+   * 派发没建起任务：行还停在 `queued`（`open` 没进来过）就 `queued→failed`；`open` 抢先把它翻成 `running`
+   * 就再试 `running→failed`（与 `work-task.ts` 的 `failOpen` 同一条）。行已是别的终态则不动。
+   */
+  private failDispatch(taskId: string, error: string): void {
+    const at = Date.now();
+    const base: Omit<WorkStatusTransition, 'from'> = {
+      workId: taskId,
+      to: 'failed',
+      now: at,
+      error,
+      failureReason: UNKNOWN_REASON,
+    };
+    const outcome = applyWorkStatus(this.deps.db.db, { ...base, from: 'queued' });
+    if (!outcome.applied && outcome.rejection?.status === 'running') {
+      applyWorkStatus(this.deps.db.db, { ...base, from: 'running' });
+    }
+    const task = this.deps.db.getTask(taskId);
+    if (task) this.deps.events.publish({ type: 'task', data: task });
+  }
+
   markInterrupted(taskId: string): BoardTask | undefined {
     const task = this.deps.db.getTask(taskId);
     if (!task) return undefined;
@@ -1233,8 +1299,9 @@ export class WorkService {
     };
     this.deps.db.upsertSubagent(row);
 
-    const subagentInput: SubagentInput = {
-      runId: input.runId,
+    const subagentInput: WorkTaskInput = {
+      workId: input.runId,
+      kind: 'subagent',
       title: input.title,
       spec: input.spec,
       botId: input.botId,
@@ -1244,23 +1311,21 @@ export class WorkService {
     };
     try {
       const runtimeTaskId = await this.deps.harness().commit(async (tx) => {
-        const id = await tx.createTask(this.deps.subagentTask(), subagentInput, {
+        const id = await tx.createTask(this.deps.workTask(), subagentInput, {
           ownership: { kind: 'conversation' },
           conversationId: conversationIdOf(input.conversationId),
           background: true,
         });
         return String(id);
       }, ctx);
-      this.deps.db.upsertSubagent({ ...row, runtimeTaskId, status: 'running', progress: '已启动', updatedAt: Date.now() });
+      // 不写 `status`（`queued→running` 是 `open` 里 `apply` 的活），但 `runtime_task_id` 现在就得落：
+      // `open` 抛错时行停在 `queued`，没有 harness id 就认不出该 abort 谁（与 `assignTask` 同一条）。
+      log.info(`subagent ${input.runId}: runtime task ${runtimeTaskId}`);
+      if (!markStarted(this.deps.db.db, input.runId, runtimeTaskId, Date.now())) {
+        log.warn(`marking the runtime task ${runtimeTaskId} on ${input.runId} failed: the column was already set`);
+      }
     } catch (error) {
-      this.deps.db.upsertSubagent({
-        ...row,
-        status: 'failed',
-        progress: '启动失败',
-        error: error instanceof Error ? error.message : String(error),
-        updatedAt: Date.now(),
-        completedAt: Date.now(),
-      });
+      this.failDispatch(input.runId, error instanceof Error ? error.message : String(error));
       return { ok: false, message: `启动分身失败：${error instanceof Error ? error.message : String(error)}` };
     }
     const head = input.continueOf

@@ -363,6 +363,8 @@ A1–A10 用注入的假 `apply` / 假 `waitBounded` / 临时 sqlite。不连真
 | **G4b-settle** | 新 `src/runtime/routine-settle.ts`、`test/routine-settle.test.ts`。`scheduler.ts` 的 `finalizeRun` 改成 §2.2 的薄包装；`defineRunTask` 仍只调 `finalizeRun` | 能独立合。现有 scheduler 测试的**单次**完成断言不改。新增的是 A7–A10 | **0.4.0** |
 | **G4b-wire** | `work.ts` 的 `:379` / `:565` / `:1247` 与 `continueTask` 的抢占；`scheduler.ts:818` 与 `launchRun` 的 catch；`platform.ts` 把 `defineWorkTask` 的 `settleRoutine`、`delivery.routine` 适配器接上。`notifyOwningBot` 若仍是 `private`，只改修饰符、不改函数体 | **不能**单独进发布 tag | **0.5.0** |
 
+**进度**：G4b-wire **已落地**（分支 `feat/work-wire`，`app.work` 承接五处 `createTask`；`routine` 是转调 `settleWorkRun` / `deliverRunResult` 的纯透传适配器；四个旧定义仍留在注册表给在途任务）。按上表，它只能与 H4 同 tag 进 0.5.0。
+
 依赖（合并门，不是开工门）：
 
 1. G3b-phases、G4b-settle 彼此无依赖，谁先合谁。

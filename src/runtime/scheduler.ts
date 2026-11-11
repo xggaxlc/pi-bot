@@ -28,7 +28,10 @@ import { appendJournalLine, firstSentence } from '../memory/journal.js';
 import { lastAssistantText } from './assignment.js';
 import type { EventBus } from './events.js';
 import { conversationIdOf } from './ids.js';
-import { settleRoutine, type RoutineSettleStatus } from './routine-settle.js';
+import { settleRoutine, type RoutineSettleInput, type RoutineSettleResult, type RoutineSettleStatus } from './routine-settle.js';
+import { applyWorkStatus } from './work-status.js';
+import { UNKNOWN_REASON } from './turn-limit.js';
+import type { WorkTask, WorkTaskInput } from './work-task.js';
 
 const log = createLogger('scheduler');
 const bgCtx = BACKGROUND_CONTEXT;
@@ -165,6 +168,11 @@ export interface SchedulerDeps {
     runtimeTaskId: TaskId;
   }) => Promise<{ conversationId: string; created: boolean }>;
   abortConversation: (conversationId: string) => Promise<void>;
+  /**
+   * `app.work`（G4b-wire 起定时运行跑在它上面）。每次 `createTask` 现取：定义由 `Platform.start()` 建出来，
+   * 构造 `SchedulerService` 时还不存在。旧定义 `runTask` 仍注册着，只服务在途的 `app.scheduled_run`。
+   */
+  workTask: () => WorkTask;
   now?: () => number;
   minEveryMs?: number;
 }
@@ -804,7 +812,11 @@ export class SchedulerService {
     try {
       const dm = await this.deps.ensureDmThread(schedule.botId);
       const timeoutMin = this.timeoutMinFor(schedule.botId);
-      const runInput: ScheduledRunInput = {
+      // G4b-wire：定时运行从 `app.scheduled_run` 换到 `app.work` 的 `routine_run`（`open → await → report`）。
+      // `workId` 与 `runId` 是同一个值（行 id 就是 `sr…`）：终态写口按它 CAS。
+      const runInput: WorkTaskInput = {
+        workId: runId,
+        kind: 'routine_run',
         scheduleId: schedule.id,
         runId,
         botId: schedule.botId,
@@ -816,7 +828,7 @@ export class SchedulerService {
         timeoutMin,
       };
       const runtimeTaskId = await this.deps.harness().commit(async (tx) => {
-        const id = await tx.createTask(this.runTask, runInput, {
+        const id = await tx.createTask(this.deps.workTask(), runInput, {
           ownership: { kind: 'conversation' },
           conversationId: dm.id,
           background: true,
@@ -835,24 +847,24 @@ export class SchedulerService {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const failedAt = this.now();
-      this.deps.db.upsertScheduledTaskRun({
-        ...claim.run,
-        status: 'failed',
+      // 任务没建成：运行行按终态写口落 `failed`，再把调度账交给 `settleRoutine`（它自带事务，这里不在事务里）。
+      // 保留旧代码的两件事：`run_count` +1、`running_run_id` 让出来；两件都由 settle 做，不再手写计划表。
+      applyWorkStatus(this.deps.db.db, {
+        workId: runId,
+        from: 'running',
+        to: 'failed',
+        now: failedAt,
         error: message,
-        completedAt: failedAt,
+        failureReason: UNKNOWN_REASON,
       });
-      const failedSchedule = this.deps.db.upsertScheduledTask({
-        ...lockedSchedule,
-        runningRunId: null,
-        runtimeTaskId: null,
-        lastRunAt: failedAt,
-        lastStatus: 'failed',
-        lastError: message,
-        runCount: schedule.runCount + 1,
-        consecutiveFailures: schedule.consecutiveFailures + 1,
-        updatedAt: failedAt,
+      await this.settleWorkRun({
+        scheduleId: schedule.id,
+        runId,
+        status: 'failed',
+        trigger,
+        result: '',
+        error: message,
       });
-      this.publish(failedSchedule.botId, failedSchedule);
       return { ok: false, message: `启动定时任务失败：${message}` };
     }
   }
@@ -1188,31 +1200,50 @@ export class SchedulerService {
       });
     }
 
-    await settleRoutine(
-      {
-        scheduleId: info.scheduleId,
-        runId: info.runId,
-        // 两个调用点（`report` 相位、`open` 里所属 Bot 不存在）只会传 completed / failed / timeout。
-        status: info.status as RoutineSettleStatus,
-        trigger: info.trigger,
-        result: info.result,
-        error: info.error,
-        turns: info.turns,
-        cost: info.cost,
-        workerConversationId: info.workerConversationId,
-      },
-      {
-        db: this.deps.db,
-        now: () => this.now(),
-        publish: (botId, schedule, deletedId) => this.publish(botId, schedule, deletedId),
-        archiveThread: this.deps.archiveThread,
-        unsubscribe: this.deps.unsubscribe,
-        armTimer: () => this.armTimer(),
-      },
-    );
+    await this.settleWorkRun({
+      scheduleId: info.scheduleId,
+      runId: info.runId,
+      // 两个调用点（`report` 相位、`open` 里所属 Bot 不存在）只会传 completed / failed / timeout。
+      status: info.status as RoutineSettleStatus,
+      trigger: info.trigger,
+      result: info.result,
+      error: info.error,
+      turns: info.turns,
+      cost: info.cost,
+      workerConversationId: info.workerConversationId,
+    });
 
+    await this.deliverRunResult(info, ctx);
+  }
+
+  /**
+   * 调度账的收尾，一个口。
+   *
+   * `settleRoutine` 自带 `BEGIN IMMEDIATE`，**调用方不能包事务**（嵌进去会报
+   * `cannot start a transaction within a transaction`）：调用前这一段必须已经落盘（`apply` 或旧路径的
+   * `upsertScheduledTaskRun`）。新路径（`app.work` 的 `report`）也从这里结，`Platform` 的
+   * `delivery.routine` 适配器只转调这一句。
+   */
+  async settleWorkRun(info: RoutineSettleInput): Promise<RoutineSettleResult> {
+    return settleRoutine(info, {
+      db: this.deps.db,
+      now: () => this.now(),
+      publish: (botId, schedule, deletedId) => this.publish(botId, schedule, deletedId),
+      archiveThread: this.deps.archiveThread,
+      unsubscribe: this.deps.unsubscribe,
+      armTimer: () => this.armTimer(),
+    });
+  }
+
+  /**
+   * 通知这一半：静默判定 + `notifyOwningBot`（卡片 / 叫醒）+ journal 一句。
+   *
+   * 旧路径里这是 `finalizeRun` 的尾巴，新路径里 `Platform` 的 `delivery.routine` 适配器转调同一个方法：
+   * 两边一根句子都不各写一份。H4 换的是 `writeReportCard` / `submitWake` 的内部，这一层不动。
+   */
+  async deliverRunResult(info: ScheduledRunDelivery, ctx: Context = bgCtx): Promise<void> {
     // Notification to the owning Bot's main DM thread — **unless the run asked to stay silent** (C3/D122). The run
-    // record above is written either way, and `notifiedAt` stays null because nothing was notified: that is the truth
+    // record is written either way, and `notifiedAt` stays null because nothing was notified: that is the truth
     // of this run, not a gap to paper over.
     if (shouldDeliverRunResult(info.status, info.result)) {
       await this.notifyOwningBot(info, ctx);
