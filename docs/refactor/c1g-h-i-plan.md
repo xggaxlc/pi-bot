@@ -138,6 +138,8 @@
 >
 > **换 `createTask` 改叫 `G4b`，两道门**：工单三处等 G3 补上 `open→run→drain→report`；`scheduler.ts:818` 等 `report` 在 `apply` 之后有**独立 settle 口**，把 `finalizeRun` 的**调度账**（不含 `notifyOwningBot`）搬过去。**不要把 `delivery.routine` 绑成整份 `finalizeRun`。**
 >
+> 两道门的开工规格（相位、checkpoint、字段对照、调度账清单、半态、工单切分）：[c1g-g4b-plan.md](c1g-g4b-plan.md)。**D163：G4b-wire 进 0.5.0，不进 0.4.0。** 相位与 settle 抽函数可以先进 0.4.0（都不换 `createTask`）。
+>
 > **一条口径（别把它当第二写口）**：§2.2 只约束 `work_items.status`；`scheduled_task_runs` 在步骤 7 之前**仍然要写**（`listRuns` / 重叠判定 / `notifiedAt` 都靠它）；**禁止 `finalizeRun` 再调 `apply`**。
 
 **G4 与 G4b 都禁止**改 `defineRunTask`、`notifyOwningBot` 的函数体、`writeReportCard`、`submitWake`。那些是 H4 的。
@@ -388,7 +390,7 @@ git grep -n "collab-service" src/runtime/conversation-service.ts
 
 ## 4. 依赖、发布、谁拖 0.4.0
 
-【事实】本基线 `getTask` 仍读 `tasks`（`db.ts:178`）。C1-f2 D 未合入。
+【事实】写这段时的基线 `getTask` 读 `tasks`（当时 `db.ts:178`），C1-f2 D 未合入。`fe51ba9` 上 D 已合：`getTask` 读 `work_items`（`db.ts:892`）。不要再用「D 未合」挡 G4b。版本边界以 [c1g-g4b-plan.md](c1g-g4b-plan.md) §3.3 / D163 为准。
 
 【建议】发布 tag 的顺序，不是开工的顺序：
 
@@ -398,11 +400,12 @@ git grep -n "collab-service" src/runtime/conversation-service.ts
    - **G4 零行为**，可单独进 master，也可单独进中间 tag。不接管终态。
    - **G4b 与 H4 要么都在同一个 tag，要么都不在。** 只有 G4b：取消 note 没有 `requestId`，重放叠两条。只有 H4：没有新 `createTask` 可接。
    - **0.4.0 若要宣称账本终态写口已接管**，tag 里必须同时有 G4、G4b、H4。只有 G4、没有 G4b 时：四个 `createTask` 仍走旧定义，`work_items` 的终态写口对工单、分身、定时都还没生效。发版说明照这句写，不要写成已全量接管。
+   - **D163：0.4.0 不宣称接管，G4b-wire 与 H4 放进 0.5.0。** 上一条仍是门；本版选择不跨过这道门。
 4. I1 → I2 → I3 在这个 tag 之后 rebase 再合。拆文件不进 0.4.0 也不挡 G/H 的行为。要放进同一个版本也可以，但**不要插在 G4 的注册表追加和 H4 的巡检那一行之间（两者都改 `start()`）**——G3 不改 `start()`，不是这层边界；G4 零行为也不等于可以往 `start()` 中间插刀。
 
 00 写「C1-g 必须带 `migrate()`」。【建议】收窄：没有旧的 `app.work` 可迁，v1 不写 `migrate()`；四个旧定义版本不动。演练仍做，验的是旧定义不被误迁、新 `createTask` 才走 `app.work`（升级 → 重启 → 再升级，测试数据目录，不碰生产，不碰 `pi-bot-rehearse-data/`）。
 
-**最可能拖住 0.4.0 的是 C1-g，具体是 G4b 加上 `routine_run` 的 `await`。** G4 只把没人 `createTask` 的定义追加进注册表，**不产生在途 `app.work`**，零行为、可先单独进 master；真正改行为的是 G4b：旧定义必须留着，新定义的时钟必须是 `scheduledRunClock` 而不是满窗 `setTimer`，并且要等 C1-f2 D。写错就得再发一版把 #180 搬回去，在途 `app.work` 还不能直接 revert。C1-h 的合并窗测试全部能离线判定。C1-i 有方法名 diff 挡住行为漂移，而且可以晚于 0.4.0。
+**0.4.0 不等 G4b-wire（D163）。** G4 只把没人 `createTask` 的定义追加进注册表，不产生在途 `app.work`，可以进 0.4.0。工单 / 分身相位（G3b-phases）和 `settleRoutine` 抽函数（G4b-settle）也不换 `createTask`，同样可以进 0.4.0。真正改行为的是 G4b-wire：它进 **0.5.0**，与 H4 同一个 tag，不进 0.4.0。写错时在途 `app.work` 不能靠从注册表拿掉定义回滚；定时的 `next_run_at` / `run_count` 要先在副本上跑过。0.4.0 的发版说明不宣称终态写口已接管工单 / 分身 / 定时。C1-h 的合并窗测试全部能离线判定。C1-i 可以晚于 0.4.0。
 
 没有必须另拍的产品选择。D162 把上面的收窄锁上。要推翻的只有两处，推翻就改 D162，不要在实现 PR 里静默换：
 
