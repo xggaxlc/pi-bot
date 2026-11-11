@@ -65,6 +65,16 @@ export function renderMcpEnvironmentsPrompt(servers?: McpServerStatus[]): string
   return renderPrompt('kernel/mcp-environments', { mcp: { lines: serverLines.join('\n') } });
 }
 
+/**
+ * The prompt facts whose **sources change while the process runs** (P-c / T-j, D168): the peer list, the configured
+ * remote machines, and the MCP servers. Frozen as the **rendered blocks**, so a re-render is a string copy.
+ */
+export interface PromptFacts {
+  readonly peers: string;
+  readonly remote: string;
+  readonly mcp: string;
+}
+
 export interface ThreadInit {
   botId: string;
   kind: ThreadKind;
@@ -107,8 +117,6 @@ export class ThreadService {
      * that set is live work, not legacy junk (D131).
      */
     private readonly referencedTaskConversations: () => Set<string>,
-    /** Recent work-order digest for a bot's dm prompt (D131). Empty when the caller has nothing to inject. */
-    private readonly recentWorkDigest: (botId: string) => string = () => '',
   ) {}
 
   /**
@@ -125,8 +133,32 @@ export class ThreadService {
       .filter((extension): extension is Extension => extension !== undefined);
   }
 
+  /**
+   * The prompt facts whose **sources change while the process runs** (P-c / T-j, D168): the peer list, the configured
+   * remote machines, and the MCP servers. Stored as the rendered blocks, so a freeze is a string copy and a re-render
+   * never has to parse them again. Empty string = that block does not appear in the prompt at all.
+   */
+  private liveFacts(bot: BotConfig): PromptFacts {
+    // 名单是全部 Bot，不按归属过滤 —— 任意两个 Bot 之间都能直接派活/发消息，列出来才看得见对方。
+    const peers = this.store
+      .listBots()
+      .filter((member) => member.id !== bot.id)
+      .map((member) => `- ${member.id}（${member.name}）`)
+      .join('\n');
+    return {
+      peers: peers ? [renderPrompt('kernel/peers'), peers].join('\n') : '',
+      remote: renderRemoteEnvironmentsPrompt(loadEnvironments()),
+      mcp: renderMcpEnvironmentsPrompt(),
+    };
+  }
+
   /** The stored agent choices for one thread. */
-  agentChangeFor(bot: BotConfig, thread: { kind: ThreadKind; title: string; depth: number; taskId?: string }): AgentChange {
+  agentChangeFor(
+    bot: BotConfig,
+    thread: { kind: ThreadKind; title: string; depth: number; taskId?: string },
+    /** Omitted at a freeze point, where the volatile facts are read live (see `liveFacts`). */
+    facts: PromptFacts = this.liveFacts(bot),
+  ): AgentChange {
     const extensions = this.extensionsFor(bot);
     const model = bot.model ?? this.defaultModel();
     // Resolve the working directory **once** and feed the same string to both the agent and its prompt (T-b, 08
@@ -140,7 +172,7 @@ export class ThreadService {
       extensions,
       cwd,
       maxTurns: this.maxTurnsFor(bot),
-      instructions: this.instructionsFor(bot, thread, extensions, cwd),
+      instructions: this.instructionsFor(bot, thread, extensions, cwd, facts),
     };
   }
 
@@ -182,19 +214,15 @@ export class ThreadService {
     extensions?: readonly Extension[],
     /** The cwd already resolved for this same change; recomputed only when a caller has none. */
     cwd?: string,
+    /** The frozen prompt facts; read live only when a caller has none (a freeze point). */
+    facts: PromptFacts = this.liveFacts(bot),
   ): string {
     const exts = extensions ?? this.extensionsFor(bot);
-    // 名单是全部 Bot，不按归属过滤 —— 任意两个 Bot 之间都能直接派活/发消息，列出来才看得见对方。
-    const peers = this.store
-      .listBots()
-      .filter((member) => member.id !== bot.id)
-      .map((member) => `- ${member.id}（${member.name}）`)
-      .join('\n');
     const workspace = cwd ?? this.store.resolveCwd(bot);
     const lines = [
       renderPrompt('kernel/identity', { bot: { name: bot.name, id: bot.id } }),
     ];
-    if (peers) lines.push([renderPrompt('kernel/peers'), peers].join('\n'));
+    if (facts.peers) lines.push(facts.peers);
     lines.push(renderPrompt('kernel/cwd', { paths: { cwd: workspace } }));
     if (thread.kind === 'task') {
       // 三种会话的固定句各一份 md（T-d §1.1 #11–#13）；分支留在这里，不搬进模板的 `{{#if}}`。
@@ -210,9 +238,9 @@ export class ThreadService {
       }
     } else if (thread.kind === 'dm') {
       // 固定句在 prompts/thread/dm.md（T-d）：改措辞只动 md，这里的结构是「哪些段会出现」。
+      // 近期工单摘要不再拼进这里（D134 / D168）：它随工单状态变，每轮重算就把整段 system 改写一遍，前缀缓存失效。
+      // 模型问「最近干了什么」时自己调 list_tasks / get_task —— dm.md 里那句就是这条按需路径的入口。
       lines.push(renderPrompt('thread/dm'));
-      const digest = this.recentWorkDigest(bot.id);
-      if (digest) lines.push(digest);
     }
     const capabilityPrompt = renderCapabilityPrompt(exts);
     if (capabilityPrompt) {
@@ -224,15 +252,12 @@ export class ThreadService {
       lines.push(renderPrompt('kernel/send-file'));
     }
 
-    const envs = loadEnvironments();
-    const remoteEnvPrompt = renderRemoteEnvironmentsPrompt(envs);
-    if (remoteEnvPrompt) {
-      lines.push(remoteEnvPrompt);
+    if (facts.remote) {
+      lines.push(facts.remote);
     }
 
-    const mcpPrompt = renderMcpEnvironmentsPrompt();
-    if (mcpPrompt) {
-      lines.push(mcpPrompt);
+    if (facts.mcp) {
+      lines.push(facts.mcp);
     }
 
     // 沟通风格：默认建议，写在这里而不是每个前台文案里，Bot 才能自己说出「收到了什么任务、在做什么」。
@@ -247,6 +272,10 @@ export class ThreadService {
     // 历史字段：派活深度现在由看板任务链算（D36），DM 的文档深度恒为 0，不再参与任何计算。
     const depth = init.depth ?? 0;
 
+    // A freeze point: read the volatile prompt facts once, render them into the instructions, and keep a copy on the
+    // thread doc so `ensureAgentChange` can re-render without ever reading those sources again (D168).
+    const facts = this.liveFacts(bot);
+
     const doc = await tx.doc(AppThread, conversationId);
     doc.botId = bot.id;
     doc.kind = init.kind;
@@ -255,6 +284,10 @@ export class ThreadService {
     doc.depth = depth;
     doc.createdAt = Date.now();
     doc.archived = false;
+    doc.frozenPeers = facts.peers;
+    doc.frozenRemote = facts.remote;
+    doc.frozenMcp = facts.mcp;
+    doc.frozenAt = Date.now();
 
     // Freeze the memory snapshot now: the system prompt stays stable for the whole conversation.
     const memory = await tx.doc(AppMemory, conversationId);
@@ -263,7 +296,7 @@ export class ThreadService {
     memory.takenAt = snapshot.takenAt;
 
     // The stored agent choices: model, thinking level, plugins, cwd, turn cap, tool filter.
-    await configure(tx, conversationId, this.agentChangeFor(bot, { ...init, depth }));
+    await configure(tx, conversationId, this.agentChangeFor(bot, { ...init, depth }, facts));
 
     // Seed the sync cache too: a conversation created in this process is resolvable immediately.
     this.botIds.set(conversationKey(conversationId), bot.id);
@@ -291,13 +324,20 @@ export class ThreadService {
    * from one `agentChangeFor` call, so the line the model reads is the cwd its tools run in, and `workspace-rules`
    * (which reads `input.agent.cwd`) reads the same directory.
    *
+   * **What the prompt is rendered from here** (P-c / T-j, D168): the facts frozen on the thread doc, never the live
+   * sources. This runs before *every* run, so reading them here meant a new bot, a completed work order or a dropped
+   * MCP connection rewrote the system prompt mid-conversation and threw away the provider's prefix cache. With the
+   * frozen copy the comparison is stable because the inputs are stable — a peer joining, `environments.yaml` changing
+   * and an MCP server dropping all leave the string alone. A cwd or `maxTurns` change still moves (that is a saved bot
+   * change, and the cwd line has to name the directory the tools run in).
+   *
    * When a change takes effect: mounting or changing a bot's workspace (or its maxTurns, or anything else inside
    * instructions) applies at the **next run start** — the next `ensureDmThread`, the next message on a thread opened
    * by id, the next work-order message — never mid-run, and without recreating the conversation or restarting the
    * process. That is the contract `runtime.maxTurns` already had, now extended to the cwd.
    *
    * The check is the idempotency: `configure(tx, cid, change)` takes no key, so equal stored values mean no commit
-   * at all — one doc read is the whole cost otherwise. Best-effort: a failed reconfigure only warns, it must never
+   * at all — two doc reads are the whole cost otherwise. Best-effort: a failed reconfigure only warns, it must never
    * block the run.
    */
   async ensureAgentChange(conversationId: string): Promise<boolean> {
@@ -307,20 +347,35 @@ export class ThreadService {
       const bot = this.store.getBot(botId);
       if (!bot) return false;
       const thread = (await this.harness.snapshot(AppThreadIndex, this.background))?.threads[conversationId];
-      const change = this.agentChangeFor(bot, {
+      const identity = {
         kind: (thread?.kind ?? 'dm') as ThreadKind,
         title: thread?.title ?? bot.name,
         depth: thread?.depth ?? 0,
         taskId: thread?.taskId,
-      });
+      };
+      // `frozenAt == 0` means this thread's prompt was written by a build that still read the live sources (or by
+      // `backfillThreadDocs`, which deliberately leaves the agent alone): freeze it once, here, with the facts read
+      // live for that one time. Every later run reads the copy.
+      const doc = await this.harness.snapshot(AppThread, conversationIdOf(conversationId), this.background);
+      const frozen: PromptFacts | undefined = doc?.frozenAt
+        ? { peers: doc.frozenPeers ?? '', remote: doc.frozenRemote ?? '', mcp: doc.frozenMcp ?? '' }
+        : undefined;
+      const facts = frozen ?? this.liveFacts(bot);
+      const change = this.agentChangeFor(bot, identity, facts);
       const expected = { cwd: change.cwd, maxTurns: change.maxTurns, instructions: change.instructions };
       const current = await this.harness.snapshot(AgentDoc, conversationIdOf(conversationId), this.background);
       const stale = current?.cwd !== expected.cwd;
       const turnsStale = current?.maxTurns !== expected.maxTurns;
       const instructionsStale = current?.instructions !== expected.instructions;
-      if (!stale && !turnsStale && !instructionsStale) return false;
+      if (!stale && !turnsStale && !instructionsStale && frozen) return false;
       await this.harness.commit(async (tx) => {
         await configure(tx, conversationIdOf(conversationId), expected);
+        if (frozen) return;
+        const threadDoc = await tx.doc(AppThread, conversationIdOf(conversationId));
+        threadDoc.frozenPeers = facts.peers;
+        threadDoc.frozenRemote = facts.remote;
+        threadDoc.frozenMcp = facts.mcp;
+        threadDoc.frozenAt = Date.now();
       }, this.background);
       return true;
     } catch (error) {
@@ -537,8 +592,11 @@ export class ThreadService {
   }
 
   /**
-   * Re-freeze the memory snapshot. Called only from the moments the prompt changes anyway (reset, compaction,
-   * a settings/persona change, a user memory edit) plus just before a dispatch (D37) — never per user message (D47).
+   * Re-freeze the memory snapshot — **and the volatile prompt facts** — for this thread.
+   *
+   * One of the freeze points (P-c / T-j, D168): reset, compaction after a run, a saved bot change, a user memory edit,
+   * and the moment before a dispatch (D37) — never per user message (D47). It is the only path besides thread creation
+   * that makes a *new* peer / machine / MCP status visible, which is exactly why the spec puts those reads here.
    */
   async refreshMemory(conversationId: string): Promise<void> {
     const index = await this.harness.snapshot(AppThreadIndex, this.background);
@@ -547,18 +605,28 @@ export class ThreadService {
     const bot = this.store.requireBot(entry.botId);
     const snapshot = this.memory.snapshot(bot);
     const thread = index?.threads[conversationId];
-    const agent = this.agentChangeFor(bot, {
-      kind: (thread?.kind ?? 'dm') as ThreadKind,
-      title: thread?.title ?? bot.name,
-      depth: thread?.depth ?? 0,
-      taskId: thread?.taskId,
-    });
+    const facts = this.liveFacts(bot);
+    const agent = this.agentChangeFor(
+      bot,
+      {
+        kind: (thread?.kind ?? 'dm') as ThreadKind,
+        title: thread?.title ?? bot.name,
+        depth: thread?.depth ?? 0,
+        taskId: thread?.taskId,
+      },
+      facts,
+    );
     await this.harness.commit(async (tx) => {
       await configure(tx, conversationIdOf(conversationId), agent);
       const memoryDoc = await tx.doc(AppMemory, conversationIdOf(conversationId));
       memoryDoc.user = snapshot.user;
       memoryDoc.bot = snapshot.bot;
       memoryDoc.takenAt = snapshot.takenAt;
+      const threadDoc = await tx.doc(AppThread, conversationIdOf(conversationId));
+      threadDoc.frozenPeers = facts.peers;
+      threadDoc.frozenRemote = facts.remote;
+      threadDoc.frozenMcp = facts.mcp;
+      threadDoc.frozenAt = Date.now();
     }, this.background);
   }
 

@@ -295,7 +295,7 @@ test('a subagent does not wake a work-order session that is already terminal', a
   assert.equal(entries.some((entry) => entry.text.includes('晚到的分身')), false);
 });
 
-test('recentWorkDigest is a short line the dm prompt can quote', async () => {
+test('the dm prompt no longer carries the recent work digest (D134 / D168)', async () => {
   const now = Date.now();
   platform.db.upsertTask({
     id: 'tdigestv2',
@@ -317,6 +317,7 @@ test('recentWorkDigest is a short line the dm prompt can quote', async () => {
     updatedAt: now,
     completedAt: now,
   });
+  // 摘要函数还在（08-spec：不删 `recentWorkDigest`），但已没有调用点；它现在只是这张表的读法。
   const digest = platform.db.recentWorkDigest(beta.id);
   assert.match(digest, /#tdigestv2 \| 刚做完的工单 \| completed \| 结论：索引重建已完成/);
   const change = platform.threadService.agentChangeFor(platform.store.getBot(beta.id)!, {
@@ -324,7 +325,10 @@ test('recentWorkDigest is a short line the dm prompt can quote', async () => {
     title: 'BETA',
     depth: 0,
   });
-  assert.match(String(change.instructions), /#tdigestv2/);
-  assert.match(String(change.instructions), /spawn_subagent/);
-  assert.equal(String(change.instructions).includes('continue_in_background'), false);
+  const instructions = String(change.instructions);
+  assert.equal(instructions.includes('#tdigestv2'), false, '摘要不再进 dm 提示词（D134）');
+  assert.equal(instructions.includes('## 近期工单'), false);
+  assert.match(instructions, /问近期工作先 list_tasks，要细节再 get_task。/, '改成按需拉取，路径写死在提示词里');
+  assert.match(instructions, /spawn_subagent/);
+  assert.equal(instructions.includes('continue_in_background'), false);
 });

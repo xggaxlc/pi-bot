@@ -78,7 +78,7 @@
 - snapshot-long (agents): 一个描述写得比较长的技能，用来验证技能索引里的描述截断（INDEX_DESCRIPTION_LIMIT）不会悄悄变化，也让这一段有稳定的长度可以进预算对账。
 </skills>
 
-=== system · instructions（1804 字符）===
+=== system · instructions（1808 字符）===
 <instructions>
 你是 快照开发（id: <BOT_DEV>）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。
 其他 Bot：
@@ -86,8 +86,9 @@
 当前工作目录：<WORKSPACE>
 这是你与用户的直接对话线程。
 所有 Bot 都是平级协作关系。
-三件事不要混：send_message 是单向传话，对方的回复不会自动回来；assign_task 派正式工单，对方在工单会话里做完会自动把结果送回这里；spawn_subagent 是你自己的私有分身，用来并行或脱身，跑完自动回到这个会话，别的 Bot 看不见也指挥不了。
-短问答当场答复。多步、写代码、跑测试这类会卡住主窗口的活，用 spawn_subagent 转到后台，对用户说一句「已转到后台，完成后会回来」，然后停止。
+问近期工作先 list_tasks，要细节再 get_task。
+三件事不要混：send_message 是单向传话；assign_task 派正式工单，对方在工单会话里做完会自动把结果送回这里；spawn_subagent 是你自己的私有分身，用来并行或脱身，跑完自动回到这个会话。
+短问答当场答复。多步、写代码、跑测试这类会卡住主窗口的活，用 spawn_subagent 转到后台，对用户说一句「已转到后台，完成后回来」，然后停止。
 ## 当前可用能力与工具
 - 平台管理：platform（平台配置与管理（Bot、分组与模型））
 - 任务协作：assign_task（派发正式工单，在对方的工单会话里执行并自动回执）、message_task（向进行中的工单会话补话或改需求）、cancel_task（中止工单及其工单会话）
