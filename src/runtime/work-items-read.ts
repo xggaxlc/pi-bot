@@ -1,0 +1,131 @@
+/**
+ * `work_items` → 看板 / 分身 / 定时运行的反向映射（C1-f2 工单 B）。
+ *
+ * 方案：`docs/refactor/c1f2-plan.md` §3.2（列对应）与 §7 B（签名）。规格：
+ * `docs/refactor/01-spec-workitems-migration.md` §1–§2。分工：本模块**只读**——纯函数加 SQL 字符串，
+ * 不打开数据库、不写库、不开事务、不在 `read*` 里补插。接线工单 D 拿这里的 SQL 与 `read*` 换掉今天打在
+ * `tasks` / `subagent_runs` / `scheduled_task_runs` 上的那几句；调用方（`work.ts` / `assignment.ts` /
+ * `scheduler.ts` / `subagent.ts`）一行不改，因为 `BoardTask` / `SubagentRun` / `ScheduledTaskRun`
+ * 的字段名保持原样。
+ *
+ * 三条口径写歪了就会出事，先放在这里：
+ *
+ * 1. **执行会话**一律 `COALESCE(session_conversation_id, executor_dm_id)`，与 `executionConversationId()`
+ *    （`src/domain/types.ts`）同一条规则：有工单会话用它，没有才回退执行者 DM。SQL 里写成
+ *    {@link EXECUTION_CONVERSATION_SQL} 的两支 `OR`，不是 `COALESCE(...) = ?`——后者在 `EXPLAIN QUERY PLAN`
+ *    里退化成整表扫描（见 PR 里的查询计划），前者能走 `idx_work_items_session_conversation_id` 与
+ *    `idx_work_items_executor_dm_id`。
+ * 2. **`taskConversationId` 不填回 DM**（D147）。「执行会话等于执行者 DM」的历史行在映射时
+ *    `session_conversation_id` 就写了 NULL（`work-items-map.ts` 路线 B），读回来必须是「没有工单会话」。
+ *    今天 `toTask()` 把 SQL 的 NULL 读成 `undefined`，`BoardTask.taskConversationId` 也是 `?: string`
+ *    （`docs/architecture/collab.md` 写明 `=== null` 永远为假），所以这里同样给 `undefined`——
+ *    写 `null` 会既过不了类型又和现有读法分叉，而「不是 DM」这个语义两者一致。
+ * 3. **`depth` 不落列**（§3.1）。只能由 `parent_work_id` 数边：`assignmentListSql` / `assignmentByIdSql`
+ *    用递归 CTE 一次算完（同时填 `depth`），或者 {@link assignmentDepth} 在已经有一批行时算。
+ *    父链断裂 / 成环 / 超过 {@link DEPTH_LIMIT} 边时**不抛**（抛了看板打不开）：CTE 给 NULL，
+ *    `readAssignment` 降级成 {@link DEPTH_UNRESOLVED}（承认它是子行，不冒充根，也不写 0），
+ *    {@link assignmentDepth} 把原因放进 `broken`，调用方按它记日志。
+ *
+ * 列对应（assignment，§3.2）：`fromBotId ← owner_bot_id`、`toBotId ← executor_bot_id`、
+ * `fromConversationId ← origin_conversation_id`、`conversationId ← executor_dm_id`、
+ * `taskConversationId ← session_conversation_id`、`failureReason / resumeRound ←` §3.1 的新列；
+ * 分身：`botId ← owner_bot_id`、`parentConversationId ← origin_conversation_id`、
+ * `subagentConversationId ← session_conversation_id`；定时运行：`trigger ← meta.trigger`、
+ * `notifiedAt ← delivered_at`、`workerConversationId ← session_conversation_id`，`title` 仍来自
+ * `LEFT JOIN scheduled_tasks`（计划表不搬，规格 §2），所以由调用方传进 {@link readRoutineRun}。
+ */
+import type { SqlQuery, SubagentQuery, TaskQuery } from '../db.js';
+import type {
+  BoardTask,
+  ScheduledRunSkipReason,
+  ScheduledRunStatus,
+  ScheduledTaskRun,
+  SubagentRun,
+  TaskStatus,
+} from '../domain/types.js';
+import type { WorkItemKind, WorkItemPriority, WorkItemStatus } from './work-items-map.js';
+
+/**
+ * §3.1 的父链上限：数到 100 条边仍没到根就当断裂（与步骤 5 的环上限同一个数）。
+ *
+ * CTE 与 {@link assignmentDepth} 共用它，免得两条路一个 100 一个 64。
+ */
+export const DEPTH_LIMIT = 100;
+
+/**
+ * 父链算不出层数时的降级值：**至少是子行**（≥2），不冒充根（1），也不是 0。
+ *
+ * 只在「有 `parent_work_id`、但调用方没把 `depth` 一起查出来（或 CTE 判了断裂）」时用到；
+ * 想知道断在哪一行，用 {@link assignmentDepth} 的 `broken`。
+ */
+export const DEPTH_UNRESOLVED = 2;
+
+/** `listTasks` / `listSubagents` 不给 `limit` 时的页大小。与 `db.ts` 的 `BOARD_PAGE` 同值（测试钉住）。 */
+export const READ_PAGE = 200;
+
+/**
+ * 一条 `work_items` 行：规格 §1 的列加 §3.1 的五列，逐字同名。
+ *
+ * 五列（`failure_reason` / `resume_round` / `scheduled_at` / `skip_reason` / `woken_at`）在工单 A 的 DDL
+ * 合并之前可能还不存在，所以声明成可选——读路径遇到缺列按「旧行」处理（空串 / 0 / NULL），不抛。
+ *
+ * `depth` **不是列**：由父链算出来的派生值。`assignmentListSql` / `assignmentByIdSql` 会把它一起选出来；
+ * 手写行（测试、离线脚本）没有它就是 `undefined`，`readAssignment` 走降级。
+ */
+export interface WorkItemRow {
+  id: string;
+  kind: WorkItemKind;
+  owner_bot_id: string;
+  executor_bot_id: string;
+  parent_work_id: string | null;
+  origin_conversation_id: string | null;
+  executor_dm_id: string | null;
+  session_conversation_id: string | null;
+  runtime_task_id: string | null;
+  status: WorkItemStatus;
+  continue_of: string | null;
+  round: number | null;
+  title: string;
+  spec: string;
+  progress: string;
+  result: string;
+  error: string;
+  turns: number | null;
+  cost: number | null;
+  priority: WorkItemPriority | null;
+  pending_change_id: string | null;
+  schedule_id: string | null;
+  started_at: number | null;
+  deadline_at: number | null;
+  delivered_at: number | null;
+  created_at: number;
+  updated_at: number;
+  completed_at: number | null;
+  meta: string;
+  /** §3.1 新列（A 未合前可能缺）。空串是合法值：`'turn_limit'` / `'provider_error'` / `'unknown'`。 */
+  failure_reason?: string | null;
+  /** §3.1 新列。0 表示没被继续过。 */
+  resume_round?: number | null;
+  /** §3.1 新列：这一轮跑的是 `next_run_at` 的哪个槽位；手动触发是 NULL。 */
+  scheduled_at?: number | null;
+  /** §3.1 新列：只在 `status='skipped'` 上有值。 */
+  skip_reason?: string | null;
+  /** §3.1 新列：唤醒 `input` 被接收的时间。 */
+  woken_at?: number | null;
+  /** 派生，不是列：`parent_work_id` 边数 + 1；断裂 / 成环 / 超上限时是 NULL。 */
+  depth?: number | null;
+}
+
+/** 父链断裂的三种原因，写日志时原样用。 */
+export type DepthBrokenReason = 'missing-parent' | 'cycle' | 'over-limit';
+
+/** {@link assignmentDepth} 的结果。`depth` 一定 ≥ 1，`broken` 为 null 才是完整父链。 */
+export interface DepthResolution {
+  /** 边数 + 1；断裂时是「能确认的边数 + 2」（至少承认它还多一层祖先）。 */
+  depth: number;
+  broken: DepthBrokenReason | null;
+  /** 断在哪一行的 id（`missing-parent` / `cycle` / `over-limit` 各自指向的那一行）。 */
+  atId: string | null;
+}
+
+// __APPEND__
