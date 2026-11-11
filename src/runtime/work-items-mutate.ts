@@ -211,6 +211,23 @@ export function claimAssignmentContinue(
 }
 
 /**
+ * 只改一行的 `progress`（**不改 `status`**）。
+ *
+ * 存在的理由：终态是 `applyWorkStatus` 的活（G1），而 `progress` 不入那张字段表（`work-status.ts`
+ * 的 `WorkStatusField` 里没有它）。旧定义在 report / abort 之后写的那几句人话（「已完成」/「已取消」/
+ * 失败文案）要跟着搬，但**不能**再 `upsertTask` 整行写一遍——那会把 `status` 也写回去，成为第二个状态写口。
+ * 所以这里只允许一条单列 UPDATE：`WHERE id = ?`，`changes=0` 返回 `false`。
+ *
+ * `now` 由调用方给，不读墙钟（与 `claimAssignmentContinue` / `markStarted` 同一条）。
+ */
+export function setWorkItemProgress(db: DatabaseSync, workId: string, progress: string, now: number): boolean {
+  const result = db
+    .prepare('UPDATE work_items SET progress = ?, updated_at = ? WHERE id = ?')
+    .run(progress, now, workId);
+  return Number(result.changes ?? 0) > 0;
+}
+
+/**
  * 写一次分身运行（`kind='subagent'`）。同一 id 第二次进来是 **UPDATE**。
  *
  * **永不覆盖**：`id` / `kind` / `owner_bot_id` / `executor_bot_id`（都是 `botId`）/ `origin_conversation_id`

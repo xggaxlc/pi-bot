@@ -78,7 +78,7 @@ import { createMigrations } from './migrations.js';
 import { AppThread, AppThreadIndex } from './docs.js';
 import type { ThreadDoc } from './docs.js';
 import { EventBus } from './events.js';
-import { SchedulerService, type CreateScheduledTaskInput, type UpdateScheduledTaskPatch } from './scheduler.js';
+import { SchedulerService, type CreateScheduledTaskInput, type ScheduledRunDelivery, type UpdateScheduledTaskPatch } from './scheduler.js';
 import { EnvironmentsPool } from './environments-pool.js';
 import { WorkService, stopAllMessage, toStopAllSubagent, toStopAllTask } from './work.js';
 import type { StopAllFailure, StopAllLeft, StopAllPreview, StopAllResult } from './work.js';
@@ -90,8 +90,10 @@ import type { PluginServices } from './services.js';
 import { ThreadService } from './threads.js';
 import { createAssignmentResumeTask, createAssignmentTask } from './assignment.js';
 import { assignRequestId, isHandoffRequest } from './work-ids.js';
-import { applyWorkStatus } from './work-status.js';
-import { defineWorkTask, type WorkTask } from './work-task.js';
+import { applyWorkStatus, stampOpenColumns } from './work-status.js';
+import { setWorkItemProgress } from './work-items-mutate.js';
+import { createWorkDeliveryPorts } from './work-delivery.js';
+import { defineWorkTask, type WorkDelivery, type WorkTask } from './work-task.js';
 import { acquireRuntimeLock, isStorageFailure, markSelfRestart, recentSelfRestart } from './runtime-lock.js';
 import type { RuntimeLock } from './runtime-lock.js';
 
@@ -429,6 +431,7 @@ export class Platform {
       refreshBeforeDispatch: (conversationId) => this.refreshBeforeDispatch(conversationId),
       liveFailure: async (conversationId) => (await this.liveState(conversationId)).failure,
       createTaskWorkerConversation: (input) => this.createTaskWorkerConversation(input),
+      workTask: () => this.workTask,
       abortConversation: async (conversationId) => {
         const conv = await this.harness.conversation(conversationIdOf(conversationId), ctx);
         if (conv) {
@@ -518,31 +521,140 @@ export class Platform {
   /**
    * `app.work`（C1-g G3 的定义）的依赖表。
    *
-   * **本单只追加注册表，不创建任务**（[方案 §1.6 的「G4 范围裁定」](../../docs/refactor/c1g-h-i-plan.md)）：
-   * 四个 `createTask` 仍然是旧定义。这张表里只有一行是真的——`apply`（G1 的唯一终态写口
-   * `applyWorkStatus`）；**墙钟不在表里**，G3 自己调 G2 的 `routineClock()`（转调 `scheduledRunClock()`）。
-   * 其余的口**现在没有调用方**，一律写成显式抛错：G4b 接线时逐条填，不让一个半成品悄悄跑起来，也不把
-   * 「没接线」偷成“静默不发回执”。`liveFailure` / `runStartedAt` / `now` 是可选口：不给就是「不看 / 用
-   * `Date.now()`」。
+   * **G4b-wire 起五个 `createTask` 都指向它**：工单首轮 / 工单续跑 / 分身 / 定时运行（三处 `work.ts` +
+   * `scheduler.ts`）。方案：[c1g-g4b-plan.md](../../docs/refactor/c1g-g4b-plan.md) §1.5 的三张对照表、§2 的
+   * settle 口。四个旧定义仍在注册表里，只服务在途旧任务（删定义不在 0.5.0）。
+   *
+   * 这张表里**没有一行是新逻辑**，全部是现有方法的转调：
+   *
+   * - `apply` / `stampOpenColumns`：G1 的 CAS 写口与 `open` 的四列落列（都不写事件）。
+   * - `createWorker` / `ensureDm` / `abortWorker` / `transcript` / `liveFailure` / `runStartedAt` / `session` /
+   *   `maxTurnsOf` / `driver`：`Platform` 与 `WorkService` 已有能力的直连。
+   * - `delivery.*`：`work-delivery.ts` 的薄适配器（工单 / 分身沿用旧回执形状）+ 定时运行的 settle / 现有通知。
+   *   后两行是 H4 的接管点，只在这里换绑定。
    */
   private buildWorkTask(): WorkTask {
-    const notWired = (port: string): never => {
-      throw new Error(
-        `app.work 的 ${port} 还没接线（G4b）：本单只把定义追加进注册表，四个 createTask 仍是旧定义`,
-      );
-    };
+    const delivery = createWorkDeliveryPorts({
+      db: this.db,
+      harness: () => this.harness,
+      scheduleTaskMemoryDistill: (taskId) => this.scheduleTaskMemoryDistill(taskId),
+      appendJournal: (input) => this.appendJournal(input),
+      setProgress: (workId, progress, now) => this.noteWorkProgress(workId, progress, now),
+      routine: (work) => this.deliverRoutineWork(work),
+    });
     return defineWorkTask({
       apply: (change) => applyWorkStatus(this.db.db, change),
-      stampOpenColumns: () => notWired('stampOpenColumns'),
-      createWorker: async () => notWired('createWorker'),
-      abortWorker: async () => notWired('abortWorker'),
-      transcript: async () => notWired('transcript'),
-      delivery: {
-        terminal: async () => notWired('delivery.terminal'),
-        cancel: async () => notWired('delivery.cancel'),
-        routine: async () => notWired('delivery.routine'),
+      stampOpenColumns: (columns) => stampOpenColumns(this.db.db, columns),
+      createWorker: async ({ botId, workId, title, runtimeTaskId }) => {
+        // 工单的 depth 从行上读（`assignment.ts` 的 `boardTask?.depth ?? 1`）；定时运行 / 分身的行不在
+        // `getTask` 的 kind 里，拿不到就是 1（与 `subagent.ts` 的 `depth: 1`、`sched:` 的 `depth: 1` 同值）。
+        const created = await this.createTaskWorkerConversation({
+          botId,
+          boardTaskId: workId,
+          title,
+          depth: this.db.getTask(workId)?.depth ?? 1,
+          runtimeTaskId,
+        });
+        return { conversationId: created.conversationId };
       },
+      ensureDm: async (botId) => {
+        const dm = await this.ensureDmThread(botId);
+        return { conversationId: String(dm.id) };
+      },
+      abortWorker: async (conversationId, abortCtx) => {
+        const conversation = await this.harness.conversation(conversationIdOf(conversationId), abortCtx);
+        if (!conversation) return;
+        this.releaseApprovals(conversationId);
+        // 不跨 `background`：工单 / 分身的会话是这一轮任务自己的（§1.3）。
+        await conversation.abort(abortCtx);
+      },
+      transcript: async (conversationId, query, entryCtx) => {
+        const conversation = await this.harness.conversation(conversationIdOf(conversationId), entryCtx);
+        if (!conversation) return [];
+        if (query.entryId !== undefined) {
+          // 精确那一条：与 `defineRunTask` 的 `readExact` 同一个读法（`scheduler.ts` 的 `extractRunStats` 闭包）。
+          const page = await conversation.entries(
+            { minEntryId: query.entryId, maxEntryId: query.entryId },
+            1,
+            undefined,
+            entryCtx,
+          );
+          return page.items;
+        }
+        const page = await conversation.entries({ order: 'ascending' }, query.limit ?? 200, undefined, entryCtx);
+        return page.items;
+      },
+      liveFailure: async (conversationId) => (await this.liveState(conversationId)).failure,
+      runStartedAt: (runId) => this.db.getScheduledTaskRun(runId)?.startedAt,
+      session: this.services,
+      maxTurnsOf: async (conversationId) => (await this.liveState(conversationId)).maxTurns,
+      driver: (conversationId, workId, registered) => {
+        // `message_task` 靠它把插话递进工单会话（分身不注册 driver，相位不会调到这里）。
+        if (registered) this.work.markTaskDriver(conversationId, workId);
+        else this.work.clearTaskDriver(conversationId, workId);
+      },
+      delivery,
     });
+  }
+
+  /** 只改 `progress` 的窄写（终态已经是 `apply` 写的，这里不能再 `upsertTask` 整行写一遍）。 */
+  private noteWorkProgress(workId: string, progress: string, now: number): void {
+    if (!setWorkItemProgress(this.db.db, workId, progress, now)) return;
+    const task = this.db.getTask(workId);
+    if (task) this.events.publish({ type: 'task', data: task });
+  }
+
+  /**
+   * 定时运行的交付（`delivery.routine`）：**先结算，再通知**。
+   *
+   * 两段都是 `SchedulerService` 的薄口，本方法不实现任何一样：
+   * 1. `settleWorkRun(...)` → `settleRoutine`（计划表那几列 + 归档 + `armTimer`）。`apply` 已经在 `report`
+   *    里把运行行写成终态，**这一段自带 `BEGIN IMMEDIATE`，不能包在任何事务里**——所以在 `report` 的
+   *    `apply` 之后调，而不是嵌进它。`retry`（运行行还是 `running`）往上抛，让 harness 重走 `report`。
+   * 2. `deliverRunResult(...)` → 静默判定 + `notifyOwningBot`（卡片 / 叫醒）+ journal 一句。
+   */
+  private async deliverRoutineWork(work: WorkDelivery): Promise<void> {
+    const info: ScheduledRunDelivery = {
+      scheduleId: work.scheduleId ?? '',
+      runId: work.runId ?? work.workId,
+      botId: work.botId,
+      title: work.title,
+      scheduleSummary: work.scheduleSummary ?? '',
+      trigger: work.trigger ?? 'scheduled',
+      workerConversationId: work.workerConversationId,
+      status: work.status,
+      result: work.result,
+      error: work.error,
+    };
+    if (work.kind === 'routine_run' && work.status !== 'cancelled') {
+      const settled = await this.scheduler.settleWorkRun({
+        scheduleId: info.scheduleId,
+        runId: info.runId,
+        status: work.status,
+        trigger: info.trigger,
+        result: info.result,
+        error: info.error,
+        turns: work.turns,
+        workerConversationId: info.workerConversationId,
+      });
+      if (settled.retry) {
+        // 坑还握着本 run、运行行却仍是 `running`：账一个数不动，让 harness 重走 `report`（§2.3 第 4 条）。
+        throw new Error(`定时运行 ${info.runId} 的运行行还没到终态，结算推迟`);
+      }
+    } else if (work.kind === 'routine_run') {
+      // 取消：清坑不 +1（取消不是「这一格跑完了」）。
+      await this.scheduler.settleWorkRun({
+        scheduleId: info.scheduleId,
+        runId: info.runId,
+        status: 'cancelled',
+        trigger: info.trigger,
+        result: '',
+        error: '',
+        workerConversationId: info.workerConversationId,
+        countRun: false,
+      });
+    }
+    await this.scheduler.deliverRunResult(info);
   }
 
   // ------------------------------------------------------------------ boot

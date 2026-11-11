@@ -463,6 +463,55 @@ export function applyWorkStatus(db: DatabaseSync, input: WorkStatusTransition): 
 }
 
 /**
+ * `open` 的四列落列（G4b-wire 的接线口）：**窄写入**，不是状态迁移。
+ *
+ * 为什么需要它：定时运行的行是 `claimScheduledRunSlot` 插的，生下来就是 `running`——`queued→running`
+ * （{@link applyWorkStatus}）那格写不到它。`open` 又必须把「这一轮的会话 / 任务 id / 起点 / 截止」落盘（
+ * checkpoint 与数据库里必须是同一组绝对时刻，否则重启后的墙钟就换了基准，S-c 锁着）。
+ *
+ * 三条口径（与 {@link markStarted} 同一套）：
+ *
+ * 1. **只填还是 NULL / 空串的列**，之后不覆盖（重放 / 并发不会再改）。`status` / `progress` / `result` /
+ *    `error` / `completed_at` 一律不写，事件表也**不写**：没有发生状态迁移。
+ * 2. 只在该行 `running` 时写：定时运行的行建出来就是 `running`；工单 / 分身**不**用它（它们那四列由
+ *    `apply(queued→running)` 写，写两次就是两个写口）。
+ * 3. `deadlineAt` 只有定时运行传（工单 / 分身那套钟不读 `deadline_at`，写了就是假的截止时间）。
+ */
+export function stampOpenColumns(
+  db: DatabaseSync,
+  input: {
+    workId: string;
+    sessionConversationId: string;
+    runtimeTaskId: string;
+    startedAt: number;
+    deadlineAt?: number;
+    now: number;
+  },
+): boolean {
+  const result = db
+    .prepare(
+      `UPDATE work_items
+          SET session_conversation_id = CASE WHEN session_conversation_id IS NULL OR session_conversation_id = ''
+                                             THEN ? ELSE session_conversation_id END,
+              runtime_task_id = CASE WHEN runtime_task_id IS NULL OR runtime_task_id = ''
+                                     THEN ? ELSE runtime_task_id END,
+              started_at = COALESCE(started_at, ?),
+              deadline_at = COALESCE(deadline_at, ?),
+              updated_at = ?
+        WHERE id = ? AND status = 'running'`,
+    )
+    .run(
+      input.sessionConversationId,
+      input.runtimeTaskId,
+      input.startedAt,
+      input.deadlineAt ?? null,
+      input.now,
+      input.workId,
+    );
+  return Number(result.changes) > 0;
+}
+
+/**
  * 续跑轮的 `runtime_task_id`：**窄写入**，不是状态迁移。
  *
  * 为什么需要它（G4 缺口的第二条）：`failed→running`（{@link applyWorkStatus}）在 harness 新任务 id **还没回来**
