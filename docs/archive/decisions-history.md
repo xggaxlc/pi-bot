@@ -3002,3 +3002,16 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：不在本决策里改运行时代码；不把 `delivery.routine` 绑成 `finalizeRun`；不恢复对旧表 `scheduled_task_runs` 的插入；不改「让它跟进」的 `notifiedAt` 判定；不修 `deleteAfterRun` 之后 `deliver` 默认成 `wake`（现行为，另开刀）。
 - **验证**：见 `docs/refactor/c1g-g4b-plan.md`。本决策本身只改文档。
 - **风险与回滚**：若实现把 G4b-wire 打进 0.4.0，在途 `app.work` 不能靠删定义回滚，定时可能停在 `running_run_id` 上。回滚本决策 = revert 文档 PR，不动任何数据库。
+
+### D164. 0.4.0 走停机窗口到步骤 6；第 8 步不按副本逐状态全等
+
+- **日期**：2026-11-11
+- **背景**：从 `v0.3.0`（`c3a21d1`）到 `origin/master` @ `42a4b20`，启动闸门已经接在 `listen` 之前（C1-f2 D，PR #184）。作业单要求窗口后生产库与只跑过 `--apply` 的副本逐状态全等。但 `Platform.start()` 在闸门之后、`listen` 之前会跑看板对账和定时对账（`platform.ts:674-680`）：停机超过 15 分钟（`scheduler.ts:42`）会往 `work_items` 写 `skipped` / `restart-miss`，对账会改状态。旧三表不变。QA 在 N12 上已经看到这种分叉（源表行数不变、`work_items` 变多）。照旧句中止会把一次成功的切换打成回滚，而回滚之后旧代码写旧表、再切回本版会 exit 5（单程）。关于页一键升级没有副本核对，失败时还会按 D138 把 `runtime.db` 一起盖掉。
+- **决定**：
+  1. **0.4.0 的升级不走关于页，也不走 `pi-bot update`。** Dave 按 `docs/release/rc-040.md` 与停机作业单用 `systemctl --user stop|start`。只做到步骤 6。步骤 7（`--cleanup`）不在这个 tag；G-54 没修之前不许另约。
+  2. **作业单 §2 第 8 步不再要求与 `$REVIEW` 逐状态全等。** 通过条件以 `docs/release/rc-040.md` 的「窗口后验证」为准：旧三表行数与停机前一致、`phase=backfilled`、五张表都在、看板不是 0、`integrity_check=ok`；`work_items` 相对副本的差额只接受三类，并且日志对得上：启动对账改的状态、`restart-miss` / 对账新增行、保留清理按每计划每池 50 条删掉的定时运行（`db.ts:1736`，`platform.ts:679`）。第四类差额才走 §4。
+  3. **开窗前在发布 tag 上重跑一次 N12**（`/health` 200 且日志含「未做步骤 7」）。`2ca854b` 的 PASS 只覆盖 boot / 迁移脚本相对那一点没有新提交的 tag。合入会改 `work-items-boot.ts` 或 `scripts/migrate-work-items.ts` 的提交（含未合并的 `feat/work-g4`）之后，旧 PASS 作废，必须重跑。不要求为此把 C1–C14 全套在 tag 上再跑一遍。
+  4. **发版说明不宣称账本终态写口已接管。** 沿用 D163。本决策不改那道门。
+- **不做**：不改运行时代码；不把 G4b-wire 或 H4 拉进 0.4.0；不在本决策里修 G-54；不把步骤 7 放进启动。
+- **验证**：见 `docs/release/rc-040.md`。本决策本身只改文档。
+- **风险与回滚**：若窗口仍按旧句全等，会在已经 `start` 之后走 §4，而那次回滚是单程。回滚本决策 = revert 文档 PR，不动任何数据库。

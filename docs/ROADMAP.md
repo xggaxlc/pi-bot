@@ -90,7 +90,7 @@ D-d **部分已落地**（提前）：PR #116。做了 [`architecture/collab.md`
 
 | 项 | 规格 |
 |---|---|
-| C1-f / C1-f2 `work_items` 迁移与停机切换 | [`refactor/01-spec-workitems-migration.md`](refactor/01-spec-workitems-migration.md)（文档 PR #127）。实现进度：**A/B/C/D 四张已全部进 master**（启动闸门 + 回填五列 #175、读映射 #177、写语句 #179、**接线 #184**）；`skipped` 七值 #178。副本彩排（N12）已 PASS；**步骤 7（`--cleanup`）与停机窗口未做**，且 `--cleanup` 的前置对账在切换后必报不符（G-54，先修才能跑步骤 7）。§3 两个中位数 **2026-11-11 已实测**（jp-arm：dry 1.374 s / apply 1.723 s，启动→200 3.905 s，见作业单 §3） |
+| C1-f / C1-f2 `work_items` 迁移与停机切换 | [`refactor/01-spec-workitems-migration.md`](refactor/01-spec-workitems-migration.md)（文档 PR #127）。实现进度：**A/B/C/D 四张已全部进 master**（启动闸门 + 回填五列 #175、读映射 #177、写语句 #179、**接线 #184**）；`skipped` 七值 #178。副本彩排（N12）已 PASS；**步骤 7（`--cleanup`）与停机窗口未做**，且 `--cleanup` 的前置对账在切换后必报不符（G-54，先修才能跑步骤 7）。§3 两个中位数 **2026-11-11 已实测**（jp-arm：dry 1.374 s / apply 1.723 s，启动→200 3.905 s，见作业单 §3）。发版与停机交接：[`release/rc-040.md`](release/rc-040.md)（D164：第 8 步不按副本逐状态全等） |
 | C1-g 通用 `app.work`；C1-i 拆 `platform.ts` | [`refactor/01-spec-workitems-ledger.md`](refactor/01-spec-workitems-ledger.md)（文档 PR #131）。实现进度：G1 / G2 已进 master（PR #186）；G3（`app.work` v1 的 routine 路径）已进 master（PR #188）。工单 / 分身相位与 `finalizeRun` 拆解见 [`refactor/c1g-g4b-plan.md`](refactor/c1g-g4b-plan.md)（D163）：G3b-phases 与 settle 抽函数可进 0.4.0；**换 `createTask` 的 G4b-wire 与 H4 同 tag，进 0.5.0，不进 0.4.0** |
 | S-c / S-d、M-g、S-h、P-b | [`refactor/03-spec-phase2-rest.md`](refactor/03-spec-phase2-rest.md)（文档 PR #135） |
 | G-1a、G-7、G-8、G-10b、G-11、G-13 | [`refactor/09-spec-g7-g13.md`](refactor/09-spec-g7-g13.md)（文档 PR #134） |
