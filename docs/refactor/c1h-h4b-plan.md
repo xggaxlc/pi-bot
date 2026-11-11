@@ -1,5 +1,9 @@
 # H4b 实施方案 · 工单 / 分身的回执合并桶
 
+> **落地状态**：代码已写（分支 `h4b-receipt`，行为 PR）。断言 A–K 在 `test/delivery-batch-flush.test.ts`；
+> 刷桶器在 `Platform.start()` 里起（30 秒首扫，其后 `min(60s, 最近 flushAt - now)`）。合并门按 §8：等 0.6.0 的 tag
+> 从当时的 master 打出之后再合。
+
 行号对 `5bc94f8` 上的 delivery / work-task / platform / scheduler（其后的 PR #217 没改这些文件；`package.json` 的 version 仍是 `0.5.0`）。决策 **D172**。开工时 master 最大号是 D169；写文档期间 PR #217 合入，D170 给了 G-59，本方案改用 D172，避免重号。H1–H3 与 H4 的落地注记在 [c1g-h-i-plan.md](c1g-h-i-plan.md) §2.8；字段规则在 [账本规格 §3](01-spec-workitems-ledger.md)。
 
 给开发的读法：先读 §0 的五条选择，再按 §9 改。标【事实】的句子带 `文件:行`，行号对 `5bc94f8`。标【建议】的是本方案的取舍，不要再另选。标【待测】的没有在本单里跑过，旁边是测法。

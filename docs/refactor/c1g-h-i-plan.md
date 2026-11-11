@@ -286,7 +286,8 @@ G4b 若先发布、H4 还没进同一个 tag：新 `app.work` 的取消 note 仍
 - **H4 的边界（写清楚，别当成漏做）**：`receipt` 键本单只给 `routine_run` 的行。工单 / 分身的回执账本要先接 `delivery-batch.ts` 的合并桶（进程内 timer + 批 entry 形状 + 父会话回执），那是 C1-h 的另一半，不在 H4 的验收表里；它们今天仍靠确定 id（D42）只交一次，行上不写这个键 = 巡检不捞，与历史行同状态。`delivery-ledger.ts` 的 `terminal` / `cancel` 已经会「交付后确认 + 盖章」（带键的行才写账本），接桶时只换提交那一步。
 - **验收口径核对**：① 两个巡检抢同一行只有一个 `claim` 成功、`attempts` 只 0→1 一次（`test/delivery-ledger.test.ts` 第 6 条）；② `record()` 对不存在的 id 返回 `undefined` 不抛（第 7 条）；③ 走终态那次写之后 `receipt` 键在、`pendingReceipts` 捞得到，而裸 `applyWorkStatus` 的对照捞不到（第 1、2 条）；④ 重放 / 重启再扫不产生第二次提交（第 8 条）与卡片 / 叫醒都只有一条（`test/routine-delivery.test.ts` 第 2 条）。
 - **发布口径不变**：H4 与 G4b-wire 同 tag（D163，0.5.0）。
-- **H4b 方案（D172，代码未写）**：见 [c1h-h4b-plan.md](c1h-h4b-plan.md)。桶键是来源会话那一列，不按 `workId` / `round`；先写 `receipt=required`，刷桶器交第一条，巡检只补已有 `receipt_id` 的行。不进 0.6.0。
+- **H4b 方案（D172，代码已写，等 0.7.0 的 tag）**：见 [c1h-h4b-plan.md](c1h-h4b-plan.md)。桶键是来源会话那一列，不按 `workId` / `round`；先写 `receipt=required`，刷桶器交第一条，巡检只补已有 `receipt_id` 的行。不进 0.6.0。
+- **H4b 落地（D172）**：`src/runtime/delivery-batch-flush.ts` 起刷桶器（`Platform.start()` 30 秒首扫，其后按最近 `flushAt` 与 60 秒里的小者排下一拍）；`delivery-ledger.ts` 只加了 `receiptForMerge` / `batchFlushCandidates` / `claimFirstDelivery`（多行 CAS，**不碰** `receipt_attempts`）/ `waiveReceipts` / `exhaustReceiptsByRequestId` / `flushRowsByReceiptId`，已有函数体一个没改；`work-delivery.ts` 把「父会话 input」与其余副作用拆开（`hold` 只做 DM 卡 / `progress` / 蒸馏 / journal）；`platform.ts` 的 `record` / `resubmit` / `exhaust` 按 id 分支（`sched-*` 走原函数，工单 / 分身**禁止**落到 `resubmitRoutineReceipt`）。断言在 `test/delivery-batch-flush.test.ts`（A–K），`test/routine-delivery.test.ts` 与 `test/delivery-ledger.test.ts` 第 5 条一字未改。e2e 用例用 `platform.flushReceiptBatches({now})` 把窗口拨过去，不真等 60 秒。
 
 ## 3. C1-i 拆 `platform.ts`
 
