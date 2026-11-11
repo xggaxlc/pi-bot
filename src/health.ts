@@ -80,6 +80,48 @@ export const UNPROBED_STALE_WORK: HealthStaleWork = {
   items: [],
 };
 
+/** 一只「启用着、下次时间在未来、却没有活着的闹钟」的计划（S-d 收尾）。最小集合：没有路径 / 栈。 */
+export interface HealthScheduleAlarmGap {
+  id: string;
+  botId: string;
+  title: string;
+  /** 它本该被叫醒的时刻（`next_run_at`）。 */
+  nextRunAt: number;
+}
+
+/**
+ * `schedules` 段（S-d 收尾 / D175 的补完）：定时不再由进程定时器驱动，而是每只启用的计划一只 `app.routine`；
+ * 那只任务没了，计划就会「启用着但永不触发」——`enabled=1` + `next_run_at` 在未来 + 没有 `skipped` 行，
+ * 中间每一档全漏，只有下一次进程启动才认领回来。这里把它变成看得见的。
+ *
+ * 判据本身在 `SchedulerService.auditAlarms()`（`src/runtime/scheduler.ts`），这一段的职责只有「看得见」。
+ *
+ * **`unknown` 与 `withoutAlarm: 0` 不是一回事**：前者是「这一轮 `inspect()` 读不到，判不了」，后者才是「确实都有人叫醒」。
+ * 读不到不能被折成「没有」——那是把故障变成误报。
+ */
+export interface HealthSchedules {
+  /** 这一轮的时钟；`null` = 进程刚起来、第一轮还没跑过（「还没查」）。 */
+  checkedAt: number | null;
+  /** 分母：`enabled=1` 且 `next_run_at` 非空的计划数。 */
+  total: number;
+  /** 启用了、下次时间在未来、却没有任何活着的 `app.routine` 的计划数：它们接下来的每一档都不会被叫醒。 */
+  withoutAlarm: number;
+  /** 这一轮判不了的数量（`inspect()` 读不到 / 抛错）。**不是** 0：不知道不等于没有。 */
+  unknown: number;
+  items: HealthScheduleAlarmGap[];
+}
+
+/** 没有任何一轮自检时的默认值：没查过 ≠ 都有人叫醒。 */
+export const UNPROBED_SCHEDULES: HealthSchedules = {
+  checkedAt: null,
+  total: 0,
+  withoutAlarm: 0,
+  unknown: 0,
+  items: [],
+};
+
+/** `/health` 正文里最多列几条（其余只报 `withoutAlarm`）：健康检查的正文要小。 */
+export const HEALTH_SCHEDULES_ITEMS = 5;
 /**
  * Structured payload returned by the health check endpoints.
  */
@@ -96,6 +138,8 @@ export interface HealthStatus {
   tasks: { inFlight: number };
   /** 看板说在跑、但已经没人能推进的行（G-31）。 */
   staleWork: HealthStaleWork;
+  /** 启用了、下次时间在未来、却没有活着的闹钟的计划（S-d 收尾）。 */
+  schedules: HealthSchedules;
   backup: HealthBackupState;
   migrations: HealthMigrationState;
   checks: { db: HealthDbCheck; scheduler: 'up' | 'down' };
@@ -117,6 +161,8 @@ export interface HealthProbes {
   scheduler?: () => 'up' | 'down';
   /** 最近一轮「卡住的行」扫描（G-31）。必须是**内存快照**：请求路径上不开库、不 await harness。 */
   staleWork?: () => HealthStaleWork;
+  /** 最近一轮「有启用的计划却没闹钟」自检（S-d 收尾）。同样是内存快照。 */
+  schedules?: () => HealthSchedules;
 }
 
 /**
@@ -175,12 +221,20 @@ export function getHealthStatus(options: HealthOptions = {}): HealthStatus {
   const migrations = probes.migrations?.() ?? { ok: true, version: 0, pending: [], failed: [] };
   const inFlight = Math.max(0, probes.inFlight?.() ?? 0);
   const staleWork = probes.staleWork?.() ?? UNPROBED_STALE_WORK;
+  const schedules = probes.schedules?.() ?? UNPROBED_SCHEDULES;
   // A deep check that failed is a degraded service; the plain endpoint only reports it (see the router).
   //
   // 卡住的行也算 degraded（G-31）：它永久占着 `runtime.concurrency`，永远不会有进展，只是**曾经**没人看得见。
   // 注意这不会影响发布：`pi-bot update` 的 `waitForHealth()` 只读 HTTP 状态码，而 `/health` 默认永远 200
   // （见 `createHealthRouter` 的注释）；`?deep=1` 才会 503，那是给人 / 监控看的。
-  const degraded = !db.ok || scheduler === 'down' || !migrations.ok || !staleWork.ok || staleWork.total > 0;
+  const degraded =
+    !db.ok ||
+    scheduler === 'down' ||
+    !migrations.ok ||
+    !staleWork.ok ||
+    staleWork.total > 0 ||
+    // 有启用的计划却没闹钟：它不会报错、只是永远不触发（S-d 收尾）。
+    schedules.withoutAlarm > 0;
   return {
     status: degraded ? 'degraded' : 'ok',
     uptime: Math.round(process.uptime() * 1000) / 1000,
@@ -188,6 +242,7 @@ export function getHealthStatus(options: HealthOptions = {}): HealthStatus {
     version: options.version ?? getPackageVersion(),
     tasks: { inFlight },
     staleWork,
+    schedules,
     backup,
     migrations,
     checks: { db, scheduler },
@@ -243,6 +298,29 @@ export function staleWorkSection(
       reason: item.reason,
     })),
     ...(report.error === undefined ? {} : { error: report.error }),
+  };
+}
+
+/**
+ * 把一轮闹钟自检的报告剪成 `/health` 的段落（S-d 收尾）：保留前几条 + 总数，正文不变大。
+ *
+ * 参数是结构类型，不是 `AlarmAuditReport`：这里不依赖 `scheduler.ts`，判据也不在这里重算。
+ */
+export function schedulesSection(
+  report: { checkedAt: number | null; total: number; items: readonly HealthScheduleAlarmGap[]; unknown: number },
+  limit: number = HEALTH_SCHEDULES_ITEMS,
+): HealthSchedules {
+  return {
+    checkedAt: report.checkedAt,
+    total: report.total,
+    withoutAlarm: report.items.length,
+    unknown: report.unknown,
+    items: report.items.slice(0, Math.max(1, limit)).map((item) => ({
+      id: item.id,
+      botId: item.botId,
+      title: item.title,
+      nextRunAt: item.nextRunAt,
+    })),
   };
 }
 

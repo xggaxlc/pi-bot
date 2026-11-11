@@ -151,7 +151,7 @@ export function createSchedulePlugin(services: PluginServices) {
       }
 
       if (action === 'create') {
-        const res = services.createScheduledTask({
+        const res = await services.createScheduledTask({
           botId: bot.id,
           title: args.title ?? '',
           prompt: args.prompt ?? '',
@@ -222,7 +222,7 @@ export function createSchedulePlugin(services: PluginServices) {
       }
 
       if (action === 'update') {
-        const res = services.updateScheduledTask(
+        const res = await services.updateScheduledTask(
           id,
           {
             title: args.title,

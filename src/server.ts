@@ -9,7 +9,7 @@ import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { streamSSE } from 'hono/streaming';
 import { DEFAULTS, PATHS } from './config.js';
-import { createHealthRouter, getHealthStatus, staleWorkSection } from './health.js';
+import { createHealthRouter, getHealthStatus, schedulesSection, staleWorkSection } from './health.js';
 import type { HealthDbCheck, HealthProbes } from './health.js';
 import { findRepoRoot } from './cli/update.js';
 import { formatUptime } from './cli/status.js';
@@ -132,6 +132,8 @@ const healthProbes: HealthProbes = {
   migrations: () => migrationStatus(lastDbProbe.schemaVersion),
   scheduler: () => (platform.scheduler.isRunning() ? 'up' : 'down'),
   staleWork: () => staleWorkSection(staleWork.current()),
+  // S-d 收尾：有启用的计划却没闹钟。与卡住的行一样是**内存快照**（每 30s 由 scheduler 自己刷）。
+  schedules: () => schedulesSection(platform.scheduler.alarmHealth()),
   backup: () => {
     const state = maintenance.lastBackup();
     return { at: state?.at ?? null, ok: state?.ok ?? null, note: state?.note };

@@ -282,12 +282,12 @@ export interface PluginServices {
   listScheduledTaskRuns(scheduleId: string, limit?: number): ScheduledTaskRun[];
   createScheduledTask(
     input: CreateScheduledTaskInput,
-  ): { ok: true; schedule: ScheduledTask } | { ok: false; message: string };
+  ): Promise<{ ok: true; schedule: ScheduledTask } | { ok: false; message: string }>;
   updateScheduledTask(
     id: string,
     patch: UpdateScheduledTaskPatch,
     actorBotId: string,
-  ): { ok: true; schedule: ScheduledTask } | { ok: false; message: string };
+  ): Promise<{ ok: true; schedule: ScheduledTask } | { ok: false; message: string }>;
   pauseScheduledTask(
     id: string,
     actorBotId: string,
