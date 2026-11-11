@@ -2964,3 +2964,16 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **规格与现状不符（3 处，已在 PR 说明）**：① §2 说名字「小写、数字、连字符」，但 §1.2 的目标路径是 `prompts/tools/<tool>.md` 而工具名是 snake_case → `NAME_PATTERN` 放宽为允许 `_`（`tools/assign_task`）；② §1.3 #27 的标题三分为基线 `87d1416` 的形态，本基线多一个分支 `[任务 #… ${failure.header}]`（D146 的命名失败，文案在 `turn-limit.ts`）—— 那是动态文本、不在表里，**留在 TS**；③ §3 说 `npm pack --dry-run` 379 个文件，本基线实为 486（T-e/T-h 与前端文件增长），白名单按「现状减 `scratch/`」实现，不照抄数字。
 - **验证**：`npm run typecheck && npm run check:web && npm test`（1058 例全绿；基线 1024，本 PR 新增 `test/prompt-render.test.ts` 11 例 + `test/prompt-move.test.ts` 16 例，其余为基线后并入 master 的其它 PR）+ `npm run test:empty-home` + `npm run prompt:snapshot`（exit 0、无 diff、五个场景字符数不变）+ 解包验收（`npm pack` → 解包 → `assertPrompts()` exit 0；删一个 md 再跑 → 非 0 且 stderr 带 `prompts/memory/guide.md`）。
 - **风险与回滚**：按 §5 的十个提交逐个 `git revert`。revert 之后渲染结果回到 TS 字面量，与搬家前相同，下一次 prepare 的 patch 为空。**不要**只删 md 不 revert 调用点：自检会让进程起不来，这是故意的。`files` 白名单 revert 后回到「没有 `files` 字段」的今天；生产走 git 快进、不靠 npm 包，白名单写错不会单独把线上弄挂，但解包验收会失败。没有表结构、没有 `settings.yaml` / `bot.yaml` 迁移，不碰 `~/.pi-bot`。
+
+### D161. C1-f2 启动接线：锁后、listen 前；脏水线拒绝启动；读写同一版切到 work_items
+
+- **日期**：2026-11-11
+- **背景**：C1-f 的回填与 CLI 已在 master（D155）。`listen` 之前没有代码跑步骤 1–6，`BotDb` 仍读写 `tasks` / `subagent_runs` / `scheduled_task_runs`。规格步骤 6 要求新代码只读写 `work_items`，失败则不 `listen`、退出非 0。直接调用 `runMigrate()` 会被 `refuseKnownDataDir()` 拒绝生产数据目录。`work_items` 的 DDL 没有 `failure_reason` / `resume_round` / `scheduled_at` / `skip_reason` / `woken_at`，而这五列是现网热路径（D146、D151、D157）。
+- **决定**：
+  1. **启动入口是 `bootWorkItems()`，不是 CLI。** 调用点在 `Platform.start()` 拿到 runtime 锁之后、`models.init()` 之前。失败抛 `WorkItemsBootError`，`server.ts` 打日志并 `process.exit(3|4|5)`，不 `listen`。不给 `runMigrate` 加「允许生产目录」开关。步骤 7 不进启动。
+  2. **不是每次启动都 apply。** 无 phase 且旧表有行：步骤 1–5 一次。无 phase 且旧表 0 行：只建空账本，不备份、不读 `runtime.db`。`phase=backfilled` 且源表水线不新于 `migrated_at`、行数与 meta 一致：跳过，不补插，不重跑步骤 5。水线变脏或行数对不上：**exit 5，不补插，不 listen**。`phase=cleaned`：不写；`BotDb.migrate()` 不得把三张旧表 `CREATE` 回来。
+  3. **读写同一发布 tag 切到 `work_items`，不双写。** 只改 `BotDb` 方法体和升级在途名单 `readLedger`。回填的 `ON CONFLICT DO NOTHING` 不得用于 `upsert*`。
+  4. **五列升成真实列并在回填时从源行抄走**，另加 routine 槽位的部分唯一索引，以及 `executor_dm_id` 的部分索引。`depth` 仍不落列，读的时候顺着 `parent_work_id` 数。
+- **不做**：不在本决策里改代码；不把步骤 7 放进 `listen` 前；不改 CLI 的目录拒绝和 `--apply` 补插（那是人工与演练入口）。
+- **验证**：见 `docs/refactor/c1f2-plan.md` §6。本决策本身只改文档。
+- **风险与回滚**：水线变脏时服务起不来，要人换窗口前的 `bot.db` 或停机修复，不能靠补插自愈（补插不覆盖已有行）。回滚本决策 = revert 文档 PR，不动任何数据库。
