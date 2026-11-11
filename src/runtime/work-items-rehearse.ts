@@ -201,7 +201,8 @@ export function rehearseSummary(db: DatabaseSync): RehearseSummary {
       parentManyCheck(db, parentable),
     ],
     depth,
-    // 只数 DDL 建的 8 条；`sqlite_autoindex_*` 是 TEXT 主键的陪侍产物，不算约定好的索引。
+    // 只数 DDL 建的 9 条（D137 的 5 个 + 旧热路径 3 个 + C1-f2 的槽位索引）；
+    // `sqlite_autoindex_*` 是 TEXT 主键的陪侍产物，不算约定好的索引。
     indexes: countOf(
       db,
       "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'index' AND tbl_name = 'work_items' AND name NOT LIKE 'sqlite_autoindex%'",

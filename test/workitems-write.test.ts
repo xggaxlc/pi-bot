@@ -217,11 +217,11 @@ test('① 干净库回填：条目数对得上、六态分布对、meta / 索引
   assert.equal(item(db.db, 'sr1').delivered_at, T0 + 12_000);
   assert.deepEqual(JSON.parse(String(item(db.db, 'sr1').meta)), { trigger: 'scheduled' });
 
-  // 八个索引都在。
+  // 九个索引都在（D137 的 5 个 + 旧热路径 3 个 + C1-f2 的槽位唯一索引）。
   const indexes = rows(db.db, "SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_work_items_%'").map(
     (row) => String(row.name),
   );
-  assert.equal(indexes.length, 8, indexes.join(', '));
+  assert.equal(indexes.length, 9, indexes.join(', '));
   db.close();
 });
 

@@ -144,10 +144,29 @@ const WORK_ITEMS_DDL = `
     pending_change_id TEXT, schedule_id TEXT,
     started_at INTEGER, deadline_at INTEGER, delivered_at INTEGER,
     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, completed_at INTEGER,
-    meta TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(meta))
+    meta TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(meta)),
+    -- C1-f2 §3.1 的五列（D161）。depth 不加列（对完即弃）。新库直接建进来，
+    -- 已经按旧 DDL apply 过的演练库由 ensureWorkItemFiveColumns() 补；回填必须从源行抄，不靠默认值。
+    failure_reason TEXT NOT NULL DEFAULT '',
+    resume_round INTEGER NOT NULL DEFAULT 0,
+    scheduled_at INTEGER,
+    skip_reason TEXT,
+    woken_at INTEGER
   )`;
 
-/** D137 的五个 + 替旧热路径的三个，与回填同一事务。 */
+/**
+ * §3.1 的五列：`ALTER TABLE` 只能一列一条。默认值只用于「演练库已经按旧 DDL apply 过」——
+ * 生产第一次启动走回填，五列从源行抄（`mapTaskToWorkItem` / `mapScheduledRunToWorkItem`）。
+ */
+const WORK_ITEM_FIVE_COLUMN_ALTERS: readonly { column: string; sql: string }[] = [
+  { column: 'failure_reason', sql: "ALTER TABLE work_items ADD COLUMN failure_reason TEXT NOT NULL DEFAULT ''" },
+  { column: 'resume_round', sql: 'ALTER TABLE work_items ADD COLUMN resume_round INTEGER NOT NULL DEFAULT 0' },
+  { column: 'scheduled_at', sql: 'ALTER TABLE work_items ADD COLUMN scheduled_at INTEGER' },
+  { column: 'skip_reason', sql: 'ALTER TABLE work_items ADD COLUMN skip_reason TEXT' },
+  { column: 'woken_at', sql: 'ALTER TABLE work_items ADD COLUMN woken_at INTEGER' },
+];
+
+/** D137 的五个 + 替旧热路径的三个 + C1-f2 的槽位唯一索引，与回填同一事务。 */
 const WORK_ITEMS_INDEXES: readonly string[] = [
   'CREATE INDEX IF NOT EXISTS idx_work_items_executor_bot_id_status ON work_items(executor_bot_id, status)',
   'CREATE INDEX IF NOT EXISTS idx_work_items_owner_bot_id_status ON work_items(owner_bot_id, status)',
@@ -157,6 +176,9 @@ const WORK_ITEMS_INDEXES: readonly string[] = [
   'CREATE INDEX IF NOT EXISTS idx_work_items_created_at ON work_items(created_at DESC)',
   'CREATE INDEX IF NOT EXISTS idx_work_items_runtime_task_id ON work_items(runtime_task_id)',
   'CREATE INDEX IF NOT EXISTS idx_work_items_schedule_id_started_at ON work_items(schedule_id, started_at DESC)',
+  // §3.1 的槽位唯一索引，与 scheduled_task_runs 那条同名同形（D151）：手动触发的 scheduled_at 是 NULL，不进索引。
+  'CREATE UNIQUE INDEX IF NOT EXISTS idx_work_items_routine_slot\n'
+    + "  ON work_items(schedule_id, scheduled_at) WHERE kind = 'routine_run' AND scheduled_at IS NOT NULL",
 ];
 
 /** §1：只有一行（`id = 1`）。`phase` 是迁移版本，三个 `*_n` 是源库指纹，`migrated_at` 是时间。 */
@@ -170,6 +192,38 @@ const META_DDL = `
 
 /** 步骤 7 只删这三张（索引随表走）。`scheduled_tasks` / `approvals` / `audit` 不动。 */
 const LEGACY_TABLES: readonly string[] = ['tasks', 'subagent_runs', 'scheduled_task_runs'];
+
+/**
+ * 建账本：`work_items` + 五列 + 索引 + `work_ledger_meta`，幂等。
+ *
+ * 单独导出是给启动闸门 A 的「旧三表无行 → 只建空账本」用：那条路不读源表，
+ * 不能靠 {@link backfillWorkItems}（它先 `SELECT * FROM tasks`，表不在就报错）。
+ * 调用方自己决定事务：回填在事务里调它（DDL 可回滚），空账本也是。
+ */
+export function createWorkItemsSchema(db: DatabaseSync): void {
+  db.exec(WORK_ITEMS_DDL);
+  ensureWorkItemFiveColumns(db);
+  for (const statement of WORK_ITEMS_INDEXES) db.exec(statement);
+  db.exec(META_DDL);
+}
+
+/**
+ * §3.1 的五列：`PRAGMA table_info` 缺了就 `ALTER`。新库走 `CREATE TABLE` 已经有列，这里是空操作；
+ * 只对「已经按旧 DDL apply 过」的演练库有意义。列顺序不保证与 `CREATE TABLE` 一致。
+ *
+ * 单独导出：启动闸门在「水线干净 → 跳过」那条路上也要补一次——只补 schema、不碰数据，
+ * 否则一个按旧 DDL apply 过的副本会在切读之后读到不存在的列。
+ */
+export function ensureWorkItemFiveColumns(db: DatabaseSync): void {
+  const columns = new Set(
+    (db.prepare('PRAGMA table_info(work_items)').all() as unknown as { name: unknown }[]).map((row) =>
+      String(row.name),
+    ),
+  );
+  for (const alter of WORK_ITEM_FIVE_COLUMN_ALTERS) {
+    if (!columns.has(alter.column)) db.exec(alter.sql);
+  }
+}
 
 /** 写入列顺序。`id` 在首位，`parent_work_id` 先 NULL，父链在插入之后按 §2 的 SQL 补。 */
 const WORK_ITEM_COLUMNS: readonly (keyof WorkItem)[] = [
@@ -202,6 +256,11 @@ const WORK_ITEM_COLUMNS: readonly (keyof WorkItem)[] = [
   'updated_at',
   'completed_at',
   'meta',
+  'failure_reason',
+  'resume_round',
+  'scheduled_at',
+  'skip_reason',
+  'woken_at',
 ];
 
 // ---------------------------------------------------------------- 读源行（IO）
@@ -252,6 +311,9 @@ function readTaskRows(db: DatabaseSync): TaskSourceRow[] {
     completed_at: intOrNull(row.completed_at),
     continue_of: textOrNull(row.continue_of),
     round: intOrNull(row.round),
+    // D146 的两列：老库没跑过 migrateTurnLimitColumns() 时就是 `undefined`，映射层按默认值处理。
+    failure_reason: textOrNull(row.failure_reason),
+    resume_round: intOrNull(row.resume_round),
     depth: intOrNull(row.depth) ?? 1,
   }));
 }
@@ -305,6 +367,10 @@ function readScheduledRunRows(db: DatabaseSync): ScheduledRunSourceRow[] {
     result: textOrNull(row.result) ?? '',
     error: textOrNull(row.error) ?? '',
     notified_at: intOrNull(row.notified_at),
+    // D151 / D157 的三列（老库没跑过 migrateScheduledDelivery() 时是 `undefined`，按 NULL 处理）。
+    scheduled_at: intOrNull(row.scheduled_at),
+    skip_reason: textOrNull(row.skip_reason),
+    woken_at: intOrNull(row.woken_at),
   }));
 }
 
@@ -516,9 +582,7 @@ export function backfillWorkItems(db: DatabaseSync, options: BackfillOptions = {
 
   db.exec('BEGIN IMMEDIATE');
   try {
-    db.exec(WORK_ITEMS_DDL);
-    db.exec(META_DDL);
-    for (const statement of WORK_ITEMS_INDEXES) db.exec(statement);
+    createWorkItemsSchema(db);
 
     // 事务内读源行：与回填看到的是同一个快照。
     const taskRows = readTaskRows(db);
