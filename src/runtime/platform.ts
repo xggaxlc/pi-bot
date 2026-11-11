@@ -916,7 +916,6 @@ export class Platform {
       // session, or a cron worker (D131). Read at call time — the board changes while the process runs. Two id
       // columns per row, not `SELECT *`: the prune needs the ids and nothing else (D136).
       () => this.db.referencedConversationIds(),
-      (botId) => this.db.recentWorkDigest(botId),
     );
 
     const expired = this.db.expirePendingApprovals();

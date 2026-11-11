@@ -19,6 +19,19 @@ export interface ThreadDoc extends JsonDoc {
   depth: number;
   createdAt: number;
   archived: boolean;
+  /**
+   * When this thread's `pi.agent.instructions` were last rendered from the live sources, and the volatile facts they
+   * were rendered from — the rendered peers / machines / MCP blocks (P-c / T-j, D168). `0` and `''` mean "never
+   * frozen by this build", so `ensureAgentChange` re-freezes once (a doc written before the fields existed).
+   *
+   * Why a copy: those three sources change while the process runs (a bot is created, `environments.yaml` is edited, an
+   * MCP server drops). Reading them on every run start rewrote the system prompt mid-conversation and broke the
+   * provider's prefix cache. Only freeze points — thread create, reset, compaction, a saved bot change — read them.
+   */
+  frozenAt: number;
+  frozenPeers: string;
+  frozenRemote: string;
+  frozenMcp: string;
 }
 
 export const AppThread = defineDoc<ThreadDoc>({
@@ -35,6 +48,10 @@ export const AppThread = defineDoc<ThreadDoc>({
     depth: 0,
     createdAt: 0,
     archived: false,
+    frozenAt: 0,
+    frozenPeers: '',
+    frozenRemote: '',
+    frozenMcp: '',
   }),
   checkpointWhen: () => true,
 });
