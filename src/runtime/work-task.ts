@@ -244,8 +244,50 @@ export function defineWorkTask(deps: WorkTaskDeps): WorkTask {
     version: 1,
     initial: () => ({ phase: 'open' }),
     phases: {
-      open: async () => {
-        throw new Error('app.work: open 相位还没实现');
+      open: async (task, runtime, ctx) => {
+        const input = task.input;
+        // v1 只接定时运行（文件头）：工单 / 分身的 run/drain 还没搬过来，不能让它们排队跑起来。
+        if (input.kind !== 'routine_run') {
+          throw new Error(`app.work v1 只接 routine_run，收到 ${String(input.kind)}`);
+        }
+
+        // 起始时刻优先用 run 行上的那一个（`launchRun` 认领槽位的时刻）：这就是 S-c 说的「真实起始」，
+        // 重启时窗口不会从重启那一刻重新数。没有行（演练 / 手建）才退到此刻。
+        const fallbackStart = deps.runStartedAt?.(input.runId);
+        const startedAt = typeof fallbackStart === 'number' && fallbackStart > 0 ? fallbackStart : now();
+        const deadlineAt = startedAt + timeoutMsOf(input.timeoutMin);
+
+        const { conversationId } = await deps.createWorker({
+          botId: input.botId,
+          workId: input.workId,
+          title: `[定时] ${input.title}`,
+          runtimeTaskId: runtime.taskId,
+        });
+
+        // `work_items.deadline_at` 与 checkpoint 的 `deadlineAt` 是**同一绝对时刻**（§1.3）。定时运行的行建出来
+        // 就是 `running`，这里只落列、不迁移状态。
+        deps.markStarted({
+          workId: input.workId,
+          sessionConversationId: conversationId,
+          runtimeTaskId: String(runtime.taskId),
+          startedAt,
+          deadlineAt,
+          now: now(),
+        });
+
+        await runtime.commit(
+          () => ({
+            status: 'running' as const,
+            checkpoint: {
+              phase: 'await' as const,
+              workerConversationId: conversationId,
+              startedAt,
+              deadlineAt,
+              submitted: false,
+            },
+          }),
+          ctx,
+        );
       },
       await: async () => {
         throw new Error('app.work: await 相位还没实现');
