@@ -19,6 +19,7 @@
  * | 11 | `--verify-only` 的步骤 5 摘要（G-43） | 同样打四组数；无差额写「差额 0」 |
  * | 12 | 源行 status 越界（G-42） | 单独文案（数据问题，不是脚本错误）+ 行 id 与值，退出 5 且 ROLLBACK |
  * | 13 | 新行闸提示分两种（G-41） | 行数变了才建议 `--apply`；只 UPDATE 过的行要人确认后 `--allow-newer-source` |
+ * | 14 | 库里 `work_items` 是旧 DDL（六值 `CHECK`） | 干跑就拒绝（`stale-status-check`，exit 5），不重建表、`bot.db` 不变 |
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -37,6 +38,8 @@ process.env.PI_BOT_DATA = data;
 const { BotDb } = await import('../src/db.js');
 const { MIGRATE_EXIT, newerSourceHint, refuseKnownDataDir, runMigrate } = await import('../src/cli/work-items-migrate.js');
 const { rehearseDiffLine } = await import('../src/runtime/work-items-rehearse.js');
+const { createWorkItemsSchema, staleStatusCheckOf } = await import('../src/runtime/work-items-write.js');
+const { useSixValueStatusCheck } = await import('./helpers/workitems-old-check.js');
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const T0 = 1_700_000_000_000;
@@ -595,4 +598,49 @@ test('⑬ 新行闸提示分两种：行数变了才建议 --apply', () => {
   }).join('\n');
   assert.match(changed, /先 --apply/);
   assert.ok(!changed.includes('行数无变化'));
+});
+
+test('⑭ 旧库的 work_items 是六值 CHECK：干跑就明确拒绝（exit 5），不重建表、不改库', () => {
+  const dir = makeDataDir('stale-check');
+  // 「用旧代码 apply 过」：phase 在、行数指纹在，只是 CHECK 少一个 skipped。
+  const db = new BotDb(path.join(dir, 'bot.db'));
+  try {
+    db.db.exec('BEGIN IMMEDIATE');
+    createWorkItemsSchema(db.db);
+    db.db.exec('COMMIT');
+    useSixValueStatusCheck(db.db);
+    db.db
+      .prepare(
+        "INSERT INTO work_ledger_meta (id, phase, tasks_n, subagent_n, routine_n, migrated_at) VALUES (1, 'backfilled', 2, 1, 1, ?)",
+      )
+      .run(T0 + 100_000);
+    // 0.3.0 之后源表开始有跳过行：补插会撞 CHECK，所以必须在写之前就拒。
+    insert(
+      db.db,
+      'scheduled_task_runs',
+      runRow({ id: 'sr_skip', status: 'skipped', skip_reason: 'overlap', scheduled_at: T0 + 200_000, worker_conversation_id: null }),
+    );
+  } finally {
+    db.close();
+  }
+  const before = sha256(path.join(dir, 'bot.db'));
+
+  const outcome = run(dir, 'report');
+  assert.equal(outcome.exitCode, MIGRATE_EXIT.aborted, outcome.messages.join('\n'));
+  assert.equal(outcome.stoppedAt, 'write');
+  // 单独文案：不是数据问题，也不是脚本 bug；要敲的两句在错误里。
+  logged(outcome, 'stale-status-check');
+  logged(outcome, 'DROP TABLE work_items; DROP TABLE work_ledger_meta;');
+  assert.ok(
+    !outcome.messages.some((line) => line.includes('中止（unexpected）')),
+    `表形状旧被标成了 unexpected：\n${outcome.messages.join('\n')}`,
+  );
+  assert.equal(sha256(path.join(dir, 'bot.db')), before, '守卫在 BEGIN 之前：bot.db 一个字节不改');
+  // 表还是旧的：没有偷偷重建。
+  const after = new BotDb(path.join(dir, 'bot.db'));
+  try {
+    assert.equal(staleStatusCheckOf(after.db) != null, true);
+  } finally {
+    after.close();
+  }
 });

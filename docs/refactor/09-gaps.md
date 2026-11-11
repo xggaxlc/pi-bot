@@ -53,11 +53,12 @@
 | G-39 | P3 | 可维护 | 两条工单共用非 DM 会话 → 都置 NULL 并退 0，而 §2 字面要求回滚；生产副本无此形状，已文档化偏离（spec §7 #10） | 2 |
 | G-40 | P2 | 可维护 | runbook §1.2 的 runtime.db 夹具让 C13 起不来（pi-durable 撞 `table tasks already exists`），改用 0 字节库 | 1（已修） |
 | G-41 | ~~P3~~ **已修复** | 体验 | 新行闸提示「先 --apply 再 cleanup」只对**新增行**成立；只 UPDATE 过的行会空转，只有 `--allow-newer-source` 能过 → **已修复（本 PR #159）**：提示分两种 | 2 |
-| G-42 | ~~P3~~ **已修复** | 体验 | 源行 status 掉出六值时日志写「中止（unexpected）」，数据问题被标成像脚本 bug → **已修复（本 PR #159）**：单独文案 + 行 id 与值 | 2 |
+| G-42 | ~~P3~~ **已修复** | 体验 | 源行 status 掉出六值时日志写「中止（unexpected）」，数据问题被标成像脚本 bug → **已修复（本 PR #159）**：单独文案 + 行 id 与值（枚举现在是七值，见 G-47） | 2 |
 | G-43 | ~~**P2**~~ **已修复** | 可维护 | spec §3 步骤 5 #9 要求把 66 写进报告，实现只做中止检查、**从不打印**；dry-run 连步骤 5 摘要都不打印——而切换日人工核对全靠这四组数 → **已修复（本 PR #159）**：`--dry-run` / `--verify-only` 都打四组数 + 差额名单 | 1 |
 | G-44 | P3 | 可维护 | 成功轮的 `result.removed` 被 `pruneDailyDir` 结果整体覆盖：本轮开头清掉的陈旧 `.tar.tmp` 不进 `removed`；`pruneBackups` 删的旧 `.db` 也从不进（既有，实测删 12 报 3）。删除行为对，只是审计/日志少报 | 3 |
 | G-45 | P3 | 可维护 | 停止相关文案分散在 `StopAllDialog.tsx` 与 `bot-comm.ts`，没有集中模块 | 3 |
 | G-46 | ~~P2~~ **已修复** | 稳定 | `skipped` 与真实运行共用一个 50 条保留窗口（只看 `started_at` 不看 status）：实测 3 条 completed + 55 条 skipped → 0 completed / 50 skipped，长任务的真实结果被挤掉 → **PR #167 已修**（D157：真实池 / skipped 池各 50 条，skipped 按被跳过的槽位排；读侧半窗口） | 2 |
+| G-47 | ~~**P1**~~ **已修复** | 稳定 | `work_items.status` 的 `CHECK` 只有六值，而 0.3.0（D151）起定时任务会写 `scheduled_task_runs.status='skipped'`：切换日 G-42 的越界预检会整次 exit 5、回填中止（当时生产 0 行 skipped，是潜在缺口）→ **本 PR 已修**：第七值 `skipped`（只由定时运行产生）+ 预检 / 文案 / 规格同步 | 1 |
 
 ---
 
@@ -405,7 +406,7 @@
 
 **建议。** 单独一条文案：「源数据有越界状态值，这是数据问题，不是脚本错误；列行号与值」。
 
-**修复内容（本 PR #159）。** 写层在三条 `INSERT…SELECT` 之前先查一遍六值（`out-of-range-status`），把**每一行**的 `表 id status=值` 收进错误里（映射层只抛第一条，列不全）；CLI 认出这个 code 后打单独文案「源数据有越界状态值，这是数据问题，不是脚本错误」+ 逐行 id 与值。行为不变：退出 5、整次 ROLLBACK、库里没有半截。
+**修复内容（本 PR #159）。** 写层在三条 `INSERT…SELECT` 之前先查一遍六值（`out-of-range-status`），把**每一行**的 `表 id status=值` 收进错误里（映射层只抛第一条，列不全）；CLI 认出这个 code 后打单独文案「源数据有越界状态值，这是数据问题，不是脚本错误」+ 逐行 id 与值。行为不变：退出 5、整次 ROLLBACK、库里没有半截。**枚举现在是七值**（多了 `skipped`，见 G-47），预检与两处文案同步改过。
 
 ### G-43 四组数字从不打印，人工核对没依据 — P2（**已修复（本 PR #159）**）
 
@@ -446,6 +447,14 @@
 **为什么重要。** 一个「每分钟触发、每次都撞上上一次在跑」的长任务，**历史里再也看不到真实结果**——S-b 新增的 skipped 行正好会把它们挤掉。用户看到的是「一直在跳过」，而不是「跑了但结果被淘汰了」。
 
 **建议。** skipped 与真实运行**分池保留**（各自 50 条），或 skipped 只留 24h。两者都只改 prune 的筛选条件，不动表结构。
+
+### G-47 `work_items.status` 六值挡住 0.3.0 的 `skipped` 行 — P1 —— **由本 PR 修复**
+
+**证据。** 【事实】`work_items.status` 的 `CHECK` 只有六值（`src/runtime/work-items-write.ts` 的 `WORK_ITEMS_DDL`），而 D151（PR #144）起定时任务重叠 / 停机错过会写 `scheduled_task_runs.status='skipped'`（`src/runtime/scheduler.ts:689` 的 `overlap` / `:900` 的 `restart-miss`）。写层在三条 `INSERT…SELECT` 之前先跑 G-42 的越界预检（`assertStatusesInRange`），`skipped` 不在枚举里 → 整次 `out-of-range-status`、**exit 5**、回填中止。生产 `scheduled_task_runs` 当时是 completed 91 / failed 2 / **0 skipped**（只读查过），所以这是**潜在缺口不是当下阻塞**；但 0.3.0 上线后 skipped 就开始产生，而 C1-f2 停机切换排在 0.4.0，到时候必然撞上。
+
+**为什么必须改枚举、不能「不在枚举里就写 NULL」。** 那等于把 G-42 的越界保护整个拆掉：真正的坏数据（`bogus` / `suspended`）也会静默变成 NULL 进账本，切换日没有人知道丢了多少行。
+
+**修复内容（本 PR）。** `work_items.status` 加第七值 `skipped`（**只由定时运行产生**，工单与分身永远不会是它），映射原样抄 `status` / `skip_reason` / `scheduled_at` 三列；G-42 的预检、CLI 文案、映射层报错统一改七值（`bogus` 仍然 exit 5，有测试钉住）；`verifyWorkItems` 加一条**只报告**的判据「`status='skipped'` 与 `skip_reason` 不自洽」（写口不会产生这种行，未知原因 UI 落到「这次跳过」，不值得卡切换日）。SQLite 改不了 `CHECK`：旧 DDL 建出来的库**不做表重建**，`backfillWorkItems()` 认出来就拒（`stale-status-check`，并给出 `DROP TABLE work_items; DROP TABLE work_ledger_meta;` 两句）；启动闸门在那条「只跳过不写库」的路上也只打一行日志、不改行为。
 
 ## 3. 查过、没发现实际问题的方向（不列为待办）
 

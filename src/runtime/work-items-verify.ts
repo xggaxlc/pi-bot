@@ -1,5 +1,6 @@
 /**
- * 步骤 5 对账（C1-f 后段）：`work_items` 对旧三表 / `work_ledger_meta` 的九项核对。
+ * 步骤 5 对账（C1-f 后段）：`work_items` 对旧三表 / `work_ledger_meta` 的九项核对 + 一项只报告
+ * （`status='skipped'` 与 `skip_reason` 的对应）。
  *
  * 规格：`docs/refactor/01-spec-workitems-migration.md` §3 步骤 5。这一层**只读、不写**：
  * `--verify-only` 直接用它；`--apply` 把它挂在写层的提交前钩子上（不符就整次 ROLLBACK）；
@@ -10,7 +11,8 @@
  * 却留了执行会话、缺 `work_items` / 缺 `work_ledger_meta`、C1-f2 §3.1 的五列与源行不一致。
  *
  * 只进报告（`report`，不中止）：`depth` 与父链条数不一致（源行 `depth>1` 的父常常已经不在了）、
- * `schedule_id` 悬空（计划可删，运行历史还在）、`approvals.task_id` / `audit.task_id` 指向没人认识的行。
+ * `schedule_id` 悬空（计划可删，运行历史还在）、`approvals.task_id` / `audit.task_id` 指向没人认识的行、
+ * `status='skipped'` 与 `skip_reason` 不自洽（见 {@link verifyWorkItems} 第 11 项）。
  *
  * 清理之后（`phase='cleaned'`，三张旧表已 DROP）能查的只有新表：行数改与 `work_ledger_meta` 的三个指纹比，
  * id 集合与 status 分布无从对比，写进 `notes` —— 既不当成通过，也不当成失败。
@@ -80,6 +82,16 @@ export interface VerifyResult {
     danglingTaskRefs: { table: 'approvals' | 'audit'; id: string; taskId: string }[];
     /** 每张表最多 {@link VERIFY_SAMPLE_LIMIT} 个 id，按 `created_at` 头尾各一半。 */
     samples: { table: string; ids: string[] }[];
+    /**
+     * `status='skipped'` 与 `skip_reason` 不自洽的行（第 11 项，只报告）。
+     * 两个方向都算：`skipped` 没带原因、非 `skipped` 却带了原因。
+     */
+    skipReasonInconsistent: {
+      id: string;
+      status: string;
+      skipReason: string | null;
+      problem: 'skipped-without-reason' | 'reason-without-skipped';
+    }[];
     /** 跳过了哪几项、为什么（源表已清理等）。 */
     notes: string[];
   };
@@ -328,6 +340,7 @@ export function verifyWorkItems(db: DatabaseSync): VerifyResult {
     danglingScheduleId: [],
     danglingTaskRefs: [],
     samples: [],
+    skipReasonInconsistent: [],
     notes,
   };
   const empty: VerifyResult = {
@@ -617,6 +630,44 @@ export function verifyWorkItems(db: DatabaseSync): VerifyResult {
         ids: offenders.slice(0, VERIFY_SAMPLE_LIMIT),
       });
     }
+  }
+
+  // ---- 11：`status='skipped'` 与 `skip_reason` 的对应（**只报告**，判据见下）
+  //
+  // 为什么能当判据：`skipped` 只有两个写口，两个都把原因写上了——`recordOverlapSkip`
+  // （`src/runtime/scheduler.ts:672-702`：`scheduledAt === null` 先 return，插入时同时给
+  // `status:'skipped'` / `scheduledAt` / `skipReason:'overlap'`，见 `:689` / `:698`）与停机错过
+  // （`:890-912`：由 `schedule.nextRunAt !== null` 守卫，给 `:900` 的 `skipped` 与 `:909` 的 `'restart-miss'`）。
+  // 手动触发永远不是 skipped（`launchRun` 只写 `running`），所以写口不会产生「skipped 没原因」。
+  //
+  // 为什么只报告、不中止：源行里 `skip_reason` 不在两值里时映射层就当 NULL（与 `toScheduledTaskRun()`
+  // 同一个口径），产品也对未知原因有兼容——`skipReasonLabel` 的未知分支落到「这次跳过」
+  // （`docs/refactor/03-spec-scheduler.md:64`）。拿它卡步骤 5 等于给一条装饰性数据加一个切换日阻塞点。
+  // 读的是**归一化之后**的新表值（不是源行原文）：`five-column` 已经保证它与源行一致，
+  // 所以这里不会在脏值上误报，也不会重复报同一件事。
+  for (const item of items) {
+    if (item.status === 'skipped' && item.skipReason == null) {
+      report.skipReasonInconsistent.push({
+        id: item.id,
+        status: item.status,
+        skipReason: null,
+        problem: 'skipped-without-reason',
+      });
+    } else if (item.status !== 'skipped' && item.skipReason != null) {
+      report.skipReasonInconsistent.push({
+        id: item.id,
+        status: item.status,
+        skipReason: String(item.skipReason),
+        problem: 'reason-without-skipped',
+      });
+    }
+  }
+  if (report.skipReasonInconsistent.length > 0) {
+    const withoutReason = report.skipReasonInconsistent.filter((row) => row.problem === 'skipped-without-reason').length;
+    notes.push(
+      `${report.skipReasonInconsistent.length} 行 status 与 skip_reason 不自洽（只报告：skipped 没原因 ${withoutReason} 行、`
+        + `非 skipped 却有原因 ${report.skipReasonInconsistent.length - withoutReason} 行；写口不会产生这种行，UI 落到「这次跳过」）`,
+    );
   }
 
   return {

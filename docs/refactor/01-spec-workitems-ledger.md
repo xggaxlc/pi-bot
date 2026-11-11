@@ -6,7 +6,9 @@
 
 ## 0. 结论
 
-`work_items.status` **六个**：`queued` `running` `completed` `failed` `cancelled` `timeout`。与 `tasks.status` 同词。`failed` 仍配 `failure_reason`（空串或 `turn_limit` / `provider_error` / `unknown`，D146），不增加第七态。
+`work_items.status` **七个**：`queued` `running` `completed` `failed` `cancelled` `timeout` `skipped`。前六个与 `tasks.status` 同词，`skipped` 是第七个，
+**只由定时运行产生**（`scheduled_task_runs.status='skipped'`，D151 的重叠 / 停机错过），工单与分身永远不会是它。`failed` 仍配 `failure_reason`
+（空串或 `turn_limit` / `provider_error` / `unknown`，D146），不另外增加状态。
 
 `delivered_at` 只表示父会话里的回执**已经不可撤回**。`submit()` 返回、或 input 仍在排队，都不写。可合并的终态回执：debounce **60s**、硬顶 **120s**。决定、阻塞、取消、轮次上限、定时直投**不进桶**。
 
@@ -28,10 +30,10 @@ harness 相位 `open → run → drain → report` 不是 status。`waiting` / `
 
 ### 2.1 和 `tasks.status` 的差异
 
-- 六个字符串一一对应。工单、分身今天就是这六个。定时运行没有 `queued`（`ScheduledRunStatus`），新 `routine_run` 从 `running` 起，不要补插 `queued`。
+- 前六个字符串一一对应（第七个 `skipped` 见下一条）。工单、分身今天就是这六个。定时运行没有 `queued`（`ScheduledRunStatus`），新 `routine_run` 从 `running` 起，不要补插 `queued`。
 - 迁移规格没列 `failure_reason` / `resume_round`（D146 在那篇基线之后，只在 `tasks` 上）。C1-g 用与 `migrateTurnLimitColumns` 相同的 `PRAGMA` + `ADD COLUMN` 补上：`failure_reason TEXT NOT NULL DEFAULT ''`，`resume_round INTEGER NOT NULL DEFAULT 0`。真列，不塞 `meta`。步骤 7 未做时，同一事务从 `tasks` 回填，其它 kind 保持默认。步骤 7 已做则不回填历史。
 - 只有 `failed` 写非空 `failure_reason`。`completed` / `timeout` / `cancelled` 写 `''`。分身与定时没有这列的历史，保持 `''`。
-- `skipped`（定时实现规格里的错过行，尚未合入）**不是**第七态。不插入 `work_items`。步骤 7 之前迁移排除 `status='skipped'`，条数进演练报告。
+- `skipped` 是第七值（D151 的重叠 / 停机错过），**不是**另一个状态机分支：定时运行的 `status` 原样抄进 `work_items`，`skip_reason`（`overlap` / `restart-miss`）与 `scheduled_at`（被跳过的那个槽位）一起抄。只有 `routine_run` 会是它；C1-g 的 `applyWorkStatus` 不为它开转换（跳过行不经过状态机）。详见[迁移规格 §1](01-spec-workitems-migration.md)。
 
 ### 2.2 合法迁移
 
@@ -185,7 +187,7 @@ C1-d 的 `app.work-progress`、`work_decisions`、`decision:<progressId>` 不写
 | 4 | 取消与超时同时 | 先写入的终态留下，另一个影响行数 0 |
 | 5 | `turn_limit` 的 failed 被 continue | `running`，`resume_round+1`，reason 仍是 `turn_limit` |
 | 6 | 同一行没有 claim，只重放 running | 停在 failed |
-| 7 | 写入 `skipped` | CHECK 拒绝或写口拒绝，行不存在 |
+| 7 | 走 `applyWorkStatus` 写 `skipped` | 写口拒绝（合法迁移表里没有这条），行不变；`skipped` 只能由定时运行直接落列（D151） |
 
 **C1-h**
 
@@ -226,7 +228,7 @@ C1-d 的 `app.work-progress`、`work_decisions`、`decision:<progressId>` 不写
 
 1. 顺序比 01 / 00 更严：C1-i 等 C1-h，不跟 C1-g 并行。
 2. 补 `failure_reason` / `resume_round` 两列。不改迁移规格那张 CHECK。
-3. `skipped` 不进 status。
+3. `skipped` **在** status 里（迁移规格 §1 的第七值，只由定时运行产生），但不经过 C1-g 的状态机：不新开转换、不写事件、不发回执。
 4. 取消回执补 `report-cancel:<id>`，kind 仍是 `app.note`（主列表不画这种正文；改可见卡片属于工作卡，不在本篇）。
 5. 00 写 platform.ts 2490 行，现为 2672。
 6. 上传单独成文件。01 只点名会话与协作两个服务；留在 Platform 里会让拆完仍超过 1400 行。

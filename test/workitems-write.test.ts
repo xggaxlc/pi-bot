@@ -13,6 +13,9 @@
  * | 5 | `missing` / `broken-chain` | 不中止，只进报告 |
  * | 6 | 中途抛错（触发器拒绝一行） | 整次回滚，表里 0 行，meta 不动；修好后能重跑 |
  * | 7 | `dropLegacyTables()` | 旧读法 `SELECT` 失败，保留表 / 新表还在，`phase='cleaned'` |
+ * | 8 | 源表有 `skipped` 行 | 回填成功，`status` / `skip_reason` / `scheduled_at` 三列对得上 |
+ * | 9 | 源表有真越界值（`bogus`） | 仍然 `out-of-range-status`，整次不想写（放宽 CHECK 不等于放宽预检） |
+ * | 10 | 库里 `work_items` 是旧 DDL（六值 `CHECK`） | 写之前就拒（`stale-status-check`），不重建表，库里一个字节不改 |
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -26,10 +29,16 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-workitems-write-'));
 process.env.PI_BOT_DATA = data;
 
 const { BotDb } = await import('../src/db.js');
-const { WorkItemsWriteError, backfillWorkItems, dropLegacyTables, resolveWorkItemParents } = await import(
-  '../src/runtime/work-items-write.js'
-);
+const {
+  WorkItemsWriteError,
+  backfillWorkItems,
+  createWorkItemsSchema,
+  dropLegacyTables,
+  resolveWorkItemParents,
+  staleStatusCheckOf,
+} = await import('../src/runtime/work-items-write.js');
 const { mapTaskToWorkItem } = await import('../src/runtime/work-items-map.js');
+const { useSixValueStatusCheck } = await import('./helpers/workitems-old-check.js');
 
 const T0 = 1_700_000_000_000;
 
@@ -421,5 +430,143 @@ test('⑦ dropLegacyTables：旧读法 SELECT 失败，保留表与新表还在�
   assert.equal(after.alreadyCleaned, true);
   assert.equal(after.inserted, 0);
   assert.equal(after.meta.phase, 'cleaned');
+  db.close();
+});
+
+test('⑧ 源表有 skipped 行：回填成功，status / skip_reason / scheduled_at 三列对得上', () => {
+  const db = freshDb('skipped-status');
+  insertRow(db.db, 'scheduled_tasks', plan({ id: 'sc1' }));
+  // D151 的两档跳过：重叠（overlap）与停机错过（restart-miss）。写口在 scheduler.ts:672-702 / :890-912，
+  // 两处都同时写 status / scheduled_at / skip_reason，所以三列必须一起进账本。
+  insertRow(
+    db.db,
+    'scheduled_task_runs',
+    run({
+      id: 'sr_overlap',
+      status: 'skipped',
+      skip_reason: 'overlap',
+      scheduled_at: T0 + 100_000,
+      worker_conversation_id: null,
+      runtime_task_id: null,
+      turns: null,
+      cost: null,
+      result: '',
+      error: '',
+      completed_at: T0 + 100_000,
+      notified_at: null,
+    }),
+  );
+  insertRow(
+    db.db,
+    'scheduled_task_runs',
+    run({
+      id: 'sr_miss',
+      status: 'skipped',
+      skip_reason: 'restart-miss',
+      scheduled_at: T0 + 200_000,
+      worker_conversation_id: null,
+      runtime_task_id: null,
+      turns: null,
+      cost: null,
+      result: '',
+      error: '',
+      completed_at: T0 + 200_000,
+      notified_at: null,
+    }),
+  );
+  insertRow(db.db, 'scheduled_task_runs', run({ id: 'sr_done', status: 'completed', scheduled_at: T0 + 300_000 }));
+
+  const result = backfillWorkItems(db.db, { now: () => T0 + 400_000 });
+
+  assert.equal(result.inserted, 3);
+  assert.deepEqual(result.counts.byStatus, { skipped: 2, completed: 1 }, 'skipped 是第七个值，单独计数');
+  assert.deepEqual(result.counts.byKind, { routine_run: 3 });
+
+  for (const [id, reason, slot] of [
+    ['sr_overlap', 'overlap', T0 + 100_000],
+    ['sr_miss', 'restart-miss', T0 + 200_000],
+  ] as const) {
+    const row = item(db.db, id);
+    assert.equal(row.status, 'skipped', id);
+    assert.equal(row.skip_reason, reason, id);
+    assert.equal(row.scheduled_at, slot, id);
+  }
+  // 不该被顺带写脏：工单 / 分身没有跳过概念，定时运行的非跳过行也不带原因。
+  assert.equal(item(db.db, 'sr_done').status, 'completed');
+  assert.equal(item(db.db, 'sr_done').skip_reason, null);
+  // 槽位唯一索引在账本上同样生效（D151 的幂等键）：同一 <schedule_id, scheduled_at> 不能再插一行。
+  assert.throws(
+    () => {
+      db.db
+        .prepare(
+          `INSERT INTO work_items (id, kind, owner_bot_id, executor_bot_id, status, title, schedule_id, scheduled_at, created_at, updated_at)
+           VALUES ('sr_dup', 'routine_run', 'pi-bot-2', 'pi-bot-2', 'skipped', '', 'sc1', ?, ?, ?)`,
+        )
+        .run(T0 + 100_000, T0, T0);
+    },
+    /UNIQUE constraint failed/,
+  );
+  db.close();
+});
+
+test('⑨ 真越界值（bogus）仍然整次中止：放宽 CHECK 不等于放宽 G-42 的预检', () => {
+  const db = freshDb('bogus-status');
+  insertRow(db.db, 'scheduled_tasks', plan({ id: 'sc1' }));
+  insertRow(
+    db.db,
+    'scheduled_task_runs',
+    run({ id: 'sr_ok', status: 'skipped', skip_reason: 'overlap', scheduled_at: T0 + 100_000, worker_conversation_id: null }),
+  );
+  insertRow(db.db, 'scheduled_task_runs', run({ id: 'sr_bad', status: 'bogus', scheduled_at: T0 + 200_000, worker_conversation_id: null }));
+
+  assert.throws(
+    () => backfillWorkItems(db.db),
+    (error: unknown) =>
+      error instanceof WorkItemsWriteError
+      && error.code === 'out-of-range-status'
+      && error.ids.includes('sr_bad')
+      // 每一行的 id 与值都要能打出来（这个 code 的用处就是「哪一行、什么值」）
+      && error.details.some((line) => line.includes('sr_bad') && line.includes('"bogus"')),
+  );
+  assert.equal(countWorkItems(db.db), 0, '整次回滚，skipped 那行也没进');
+  assert.equal(tableExists(db.db, 'work_ledger_meta'), false);
+  db.close();
+});
+
+test('⑩ 旧库的 work_items 是六值 CHECK：写之前就拒（stale-status-check），不重建表', () => {
+  const db = freshDb('stale-check');
+  insertRow(db.db, 'scheduled_tasks', plan({ id: 'sc1' }));
+  insertRow(db.db, 'scheduled_task_runs', run({ id: 'sr_done', status: 'completed', scheduled_at: T0 + 100_000 }));
+  // 「用旧代码 apply 过」的形状：表在、phase 在、但没有 skipped 这一档。
+  db.db.exec('BEGIN IMMEDIATE');
+  createWorkItemsSchema(db.db);
+  db.db.exec('COMMIT');
+  useSixValueStatusCheck(db.db);
+  assert.ok(staleStatusCheckOf(db.db) != null, '夹具没造出旧 DDL');
+  db.db
+    .prepare(
+      "INSERT INTO work_ledger_meta (id, phase, tasks_n, subagent_n, routine_n, migrated_at) VALUES (1, 'backfilled', 0, 0, 1, ?)",
+    )
+    .run(T0 + 200_000);
+  // 旧代码 apply 之后源表又多了一行跳过（0.3.0 上线后的常态）→ 这次 --apply 会去补插它。
+  insertRow(
+    db.db,
+    'scheduled_task_runs',
+    run({ id: 'sr_new_skip', status: 'skipped', skip_reason: 'overlap', scheduled_at: T0 + 300_000, worker_conversation_id: null }),
+  );
+
+  assert.throws(
+    () => backfillWorkItems(db.db, { refreshMeta: true }),
+    (error: unknown) =>
+      error instanceof WorkItemsWriteError
+      && error.code === 'stale-status-check'
+      // SQLite 改不了 CHECK：报错里必须把要敲的两句写全，人才知道下一步
+      && /DROP TABLE work_items; DROP TABLE work_ledger_meta;/.test(error.message)
+      && /'timeout'/.test(error.message)
+      && !/skipped/.test(String(error.details)),
+  );
+  assert.equal(countWorkItems(db.db), 0, '守卫在 BEGIN 之前：一行没写');
+  assert.equal(metaRow(db.db).migrated_at, T0 + 200_000, 'meta 也没动');
+  assert.ok(staleStatusCheckOf(db.db) != null, '没有偷偷重建表（重建会丢掉 CHECK 以外的差别）');
   db.close();
 });

@@ -140,7 +140,7 @@ q "$REVIEW/bot.db" "SELECT phase FROM work_ledger_meta"
 q "$REVIEW/bot.db" "PRAGMA integrity_check"
 ```
 
-期望：`apply=0`；`ok` 为 1；`kind`+`status` 与第一句源表计数一致，词只许 `queued|running|completed|failed|cancelled|timeout`；NULL 行数 = N（不允许「大约」）；重复会话 `n=0`；每个 `depth>1` 的父为 NULL，源表有子工单时这份名单不得为空；`phase` 为 `backfilled`；`integrity_check` 为 `ok`。源表重复组再查一次，必须仍是第 5 步那组 sid。任一不符就中止。不要对 `$REVIEW` 跑 `--cleanup`。
+期望：`apply=0`；`ok` 为 1；`kind`+`status` 与第一句源表计数一致，词只许 `queued|running|completed|failed|cancelled|timeout|skipped`（`skipped` 只属于 `routine_run`，D151）；NULL 行数 = N（不允许「大约」）；重复会话 `n=0`；每个 `depth>1` 的父为 NULL，源表有子工单时这份名单不得为空；`phase` 为 `backfilled`；`integrity_check` 为 `ok`。源表重复组再查一次，必须仍是第 5 步那组 sid。任一不符就中止。不要对 `$REVIEW` 跑 `--cleanup`。
 
 **7. 切代码并启动。Dave。** 先 `q "$DATA/bot.db" "SELECT name FROM sqlite_master WHERE name='work_items'"`，期望 `[]`，否则中止。
 
