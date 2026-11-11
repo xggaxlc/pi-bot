@@ -362,6 +362,8 @@ export class SchedulerService {
       deliver: 'card',
       runningRunId: null,
       runtimeTaskId: null,
+      // 闹钟由 `start()` / `resume` 的 `ensureRoutines()` 建，`create()` 不在这里建（`createTask` 是异步的）。
+      routineTaskId: null,
       nextRunAt,
       lastRunAt: null,
       lastStatus: null,

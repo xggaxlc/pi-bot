@@ -350,6 +350,7 @@ export class BotDb {
         deliver TEXT NOT NULL DEFAULT 'wake',
         running_run_id TEXT,
         runtime_task_id TEXT,
+        routine_task_id TEXT,
         next_run_at INTEGER,
         last_run_at INTEGER,
         last_status TEXT,
@@ -616,6 +617,12 @@ export class BotDb {
     if (!taskColumns.has('deliver')) {
       this.db.exec("ALTER TABLE scheduled_tasks ADD COLUMN deliver TEXT NOT NULL DEFAULT 'wake'");
       log.info("added scheduled_tasks.deliver (default 'wake')");
+    }
+    // S-d：`app.routine`（长期睡着的闹钟）的缓存列。**可空、不默认**：列不存在时写下的每一行都没有闹钟，
+    // 启动对账（`SchedulerService.ensureRoutines`）按 `inspect()` 认领，不靠这一列做真值。
+    if (!taskColumns.has('routine_task_id')) {
+      this.db.exec('ALTER TABLE scheduled_tasks ADD COLUMN routine_task_id TEXT');
+      log.info('added scheduled_tasks.routine_task_id');
     }
 
     // 运行表没了（步骤 7 之后）：`scheduled_tasks.deliver` 上面已经补过，这一半无事可做。
@@ -1259,10 +1266,10 @@ export class BotDb {
       .prepare(
         `INSERT INTO scheduled_tasks (
            id, bot_id, title, prompt, schedule_kind, cron_expr, every_ms, at_ms, timezone,
-           enabled, delete_after_run, deliver, running_run_id, runtime_task_id, next_run_at,
+           enabled, delete_after_run, deliver, running_run_id, runtime_task_id, routine_task_id, next_run_at,
            last_run_at, last_status, last_result, last_error, run_count, consecutive_failures,
            created_by, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            title = excluded.title,
            prompt = excluded.prompt,
@@ -1276,6 +1283,7 @@ export class BotDb {
            deliver = excluded.deliver,
            running_run_id = excluded.running_run_id,
            runtime_task_id = excluded.runtime_task_id,
+           routine_task_id = excluded.routine_task_id,
            next_run_at = excluded.next_run_at,
            last_run_at = excluded.last_run_at,
            last_status = excluded.last_status,
@@ -1300,6 +1308,7 @@ export class BotDb {
         task.deliver === 'card' ? 'card' : 'wake',
         task.runningRunId ?? null,
         task.runtimeTaskId ?? null,
+        task.routineTaskId ?? null,
         task.nextRunAt ?? null,
         task.lastRunAt ?? null,
         task.lastStatus ?? null,
@@ -1389,6 +1398,18 @@ export class BotDb {
       .prepare('SELECT COUNT(*) AS n FROM scheduled_tasks WHERE running_run_id IS NOT NULL')
       .get() as { n: number } | undefined;
     return row?.n ?? 0;
+  }
+
+  /**
+   * 记下这只计划的 `app.routine`（S-d）。**缓存列，不是真值**：认领靠 `inspect()`，这一列只让 `pause` / `delete`
+   * 找得到该 abort 哪一只。`claimOnly` 用在 `wait` 相位里补写自己（只在空着时写，不覆盖别人先写的）。
+   */
+  setRoutineTaskId(scheduleId: string, routineTaskId: string | null, options: { claimOnly?: boolean } = {}): boolean {
+    const sql = options.claimOnly
+      ? "UPDATE scheduled_tasks SET routine_task_id = ? WHERE id = ? AND (routine_task_id IS NULL OR routine_task_id = '')"
+      : 'UPDATE scheduled_tasks SET routine_task_id = ? WHERE id = ?';
+    const res = this.db.prepare(sql).run(routineTaskId, scheduleId);
+    return Number(res.changes ?? 0) > 0;
   }
 
   deleteScheduledTask(id: string): boolean {
@@ -1813,6 +1834,8 @@ function toScheduledTask(row: Record<string, unknown>): ScheduledTask {
     deleteAfterRun: Number(row.delete_after_run) === 1,
     runningRunId: row.running_run_id === null || row.running_run_id === undefined ? null : String(row.running_run_id),
     runtimeTaskId: row.runtime_task_id === null || row.runtime_task_id === undefined ? null : String(row.runtime_task_id),
+    routineTaskId:
+      row.routine_task_id === null || row.routine_task_id === undefined ? null : String(row.routine_task_id),
     nextRunAt: row.next_run_at === null || row.next_run_at === undefined ? null : Number(row.next_run_at),
     lastRunAt: row.last_run_at === null || row.last_run_at === undefined ? null : Number(row.last_run_at),
     lastStatus:
