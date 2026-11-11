@@ -303,6 +303,19 @@ export class BotDb {
       );
       CREATE INDEX IF NOT EXISTS audit_ts ON audit(ts);
 
+      -- 技能保存审计（K-d / D159）：只记动作与摘要，不存正文。旧代码不读这张表，回滚时留着即可。
+      CREATE TABLE IF NOT EXISTS skill_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts INTEGER NOT NULL,
+        bot_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        op TEXT NOT NULL,
+        overwrite INTEGER NOT NULL DEFAULT 0,
+        conversation_id TEXT,
+        summary TEXT NOT NULL DEFAULT ''
+      );
+      CREATE INDEX IF NOT EXISTS skill_events_bot ON skill_events(bot_id, ts);
+
       CREATE TABLE IF NOT EXISTS scheduled_tasks (
         id TEXT PRIMARY KEY,
         bot_id TEXT NOT NULL,
@@ -1097,6 +1110,57 @@ export class BotDb {
   }
 
   // ------------------------------------------------------------------ audit
+  /**
+   * One line per `skill_save` (K-d). `summary` is a sentence about the save — never the body, never a
+   * helper's bytes: this is a log, not a backup.
+   */
+  recordSkillEvent(entry: {
+    botId: string;
+    name: string;
+    op: 'save';
+    overwrite: boolean;
+    conversationId?: string | null;
+    summary: string;
+  }): void {
+    this.db
+      .prepare(
+        'INSERT INTO skill_events (ts, bot_id, name, op, overwrite, conversation_id, summary) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      )
+      .run(
+        Date.now(),
+        entry.botId,
+        entry.name,
+        entry.op,
+        entry.overwrite ? 1 : 0,
+        entry.conversationId ?? null,
+        entry.summary.slice(0, 200),
+      );
+  }
+
+  /** Newest first, for tests and the audit view; no production path reads it yet. */
+  listSkillEvents(botId: string, limit = 20): Array<{
+    id: number;
+    ts: number;
+    name: string;
+    op: string;
+    overwrite: number;
+    conversationId: string | null;
+    summary: string;
+  }> {
+    const rows = this.db
+      .prepare('SELECT * FROM skill_events WHERE bot_id = ? ORDER BY id DESC LIMIT ?')
+      .all(botId, limit) as Record<string, unknown>[];
+    return rows.map((row) => ({
+      id: Number(row.id),
+      ts: Number(row.ts),
+      name: String(row.name),
+      op: String(row.op),
+      overwrite: Number(row.overwrite),
+      conversationId: row.conversation_id === null ? null : String(row.conversation_id),
+      summary: String(row.summary),
+    }));
+  }
+
   audit(entry: {
     botId: string;
     conversationId?: string | null;

@@ -494,6 +494,10 @@ export interface SkillEntry {
   hidden: boolean;
   /** 技能目录绝对路径（点击复制）。 */
   dir: string;
+  /** frontmatter `origin`：`skill_save` 写的 `bot:<id>`，手写的技能没有。只展示，不进提示词索引。 */
+  origin?: string;
+  /** frontmatter `updated`：最后一次保存日期 `YYYY-MM-DD`。 */
+  updated?: string;
   /** 私有项：覆盖了同名的共享技能。 */
   overridesShared?: boolean;
   /** 共享项：被哪个私有技能覆盖。 */

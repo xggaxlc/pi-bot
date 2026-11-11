@@ -84,6 +84,7 @@ npm run prompt:snapshot
 | `bash` 未传 `timeout` | 默认 600s（D136）。长任务显式传秒数，别改全局 |
 | 消息没有 `data.at` | `ts = 0`；排序用 `seq`，禁止 `Date.now()` 回填 |
 | 改技能索引 | 必须同步改 `rootSignature`，否则缓存不失效 |
+| 给技能目录加写入口（`skill_save`） | 校验全过才落盘、helper 先写 `SKILL.md` 最后（半截技能对发现不可见）、失败只删本次新建的、覆盖不删没点名的旧文件；只写 `bots/<id>/skills/<name>`，共享根与 `hidden` 不碰，审计只写 `skill_events`。读的 `file` 与写的 `files` 共用 `isSkillRelativePath`，别再写一套。回滚 = revert，**不删技能目录**。见 D159 + `pitfalls.md` |
 | 撞轮次上限却报成「运行未产出结果」 | 别数 `pi.generation` 条数。读 `settled.reason === 'turn_limit'` → `tasks.failure_reason`，文案与「继续」见 D146 + `docs/architecture/pitfalls.md` |
 | 供应商限流 / 配额也显示「运行未产出结果」 | `model_error` 的 `settled.detail` 就是原文。写 `failure_reason='provider_error'`、`error='模型服务出错：<原文>'`，**不给「继续」**（只有 `turn_limit` 能续）。见 D146 决定 10/11 |
 | 子会话里 `report_to_user` 的进展用户看不到 | 别再写 `app.note`：子会话只写**上一级会话**的 display-only `app.work-progress`（`workId` = 工单/分身 id），限频 60 秒、只挡 progress 与 plan_change；决定卡的答案在 `work_decisions`，不在 entry 里。见 D148 与 `docs/architecture/collab.md` 工作卡一节 |

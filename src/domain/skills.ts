@@ -30,10 +30,15 @@ export interface Skill {
   dir: string;
   file: string;
   /**
-   * Frontmatter `hidden: true`: the skill is deliberately left out of the prompt index, but stays listable
-   * and readable — "do not advertise it", not "unavailable".
+   * Frontmatter `hidden: true` or its upstream spelling `disable-model-invocation: true` (K-c): the skill is
+   * deliberately left out of the prompt index, but stays listable and readable — "do not advertise it", not
+   * "unavailable".
    */
   hidden: boolean;
+  /** Frontmatter `origin` — who wrote this file. `skill_save` writes `bot:<id>`; absent on hand-written skills. */
+  origin?: string;
+  /** Frontmatter `updated` (`YYYY-MM-DD`). Shown in the settings UI only: never in the prompt index. */
+  updated?: string;
 }
 
 /** The two roots as plain paths, for display. `skillRoots` may drop one of them when both point at the same place. */
@@ -82,6 +87,8 @@ export function skillsInRoot(root: SkillRoot): Skill[] {
       dir,
       file,
       hidden: meta.hidden === true,
+      ...(meta.origin ? { origin: meta.origin } : {}),
+      ...(meta.updated ? { updated: meta.updated } : {}),
     });
   }
   return skills;
@@ -115,6 +122,10 @@ export interface SkillEntry {
   hidden: boolean;
   /** Absolute directory of the skill — what the user copies to go and edit it. */
   dir: string;
+  /** `skill_save` writer (`bot:<id>`); the settings UI shows it, the prompt index does not. */
+  origin?: string;
+  /** Last save date (`YYYY-MM-DD`), same rule as `origin`. */
+  updated?: string;
   /** Private entry only: a shared skill of this name exists and is shadowed by this one. */
   overridesShared?: boolean;
   /** Shared entry only: the private skill that shadows it. */
@@ -153,6 +164,8 @@ export function skillCatalogFrom(
     source: skill.source,
     hidden: skill.hidden,
     dir: skill.dir,
+    ...(skill.origin ? { origin: skill.origin } : {}),
+    ...(skill.updated ? { updated: skill.updated } : {}),
     ...(sharedNames.has(skill.name) ? { overridesShared: true } : {}),
   }));
   const sharedEntries: SkillEntry[] = shared.map((skill) => ({
@@ -161,6 +174,8 @@ export function skillCatalogFrom(
     source: skill.source,
     hidden: skill.hidden,
     dir: skill.dir,
+    ...(skill.origin ? { origin: skill.origin } : {}),
+    ...(skill.updated ? { updated: skill.updated } : {}),
     ...(ownNames.has(skill.name) ? { overriddenBy: skill.name } : {}),
   }));
 
@@ -178,6 +193,17 @@ export function skillCatalogFrom(
   };
 }
 
+/** One skill resolved by name, or why it was not. Shared by the body reader and the K-b file reader. */
+export type SkillLookup = { ok: true; skill: Skill } | { ok: false; reason: 'invalid' | 'missing'; name: string };
+
+/** `invalid` means the caller handed us a path (or a path-like string) where a name belongs. */
+export function findSkill(skills: readonly Skill[], rawName: string): SkillLookup {
+  const name = (rawName ?? '').trim();
+  if (!isPlainName(name)) return { ok: false, reason: 'invalid', name };
+  const skill = skills.find((candidate) => candidate.name === name || path.basename(candidate.dir) === name);
+  return skill ? { ok: true, skill } : { ok: false, reason: 'missing', name };
+}
+
 /**
  * Read one skill by name. `invalid` means the caller handed us a path (or a path-like string): refused
  * before any filesystem call, because `skill_read` must never become a file reader.
@@ -185,20 +211,133 @@ export function skillCatalogFrom(
 export type SkillReadResult = { ok: true; skill: Skill; text: string } | { ok: false; reason: 'invalid' | 'missing'; name: string };
 
 export function readSkill(skills: readonly Skill[], rawName: string): SkillReadResult {
-  const name = (rawName ?? '').trim();
-  if (!isPlainName(name)) return { ok: false, reason: 'invalid', name };
-  const skill = skills.find((candidate) => candidate.name === name || path.basename(candidate.dir) === name);
-  if (!skill) return { ok: false, reason: 'missing', name };
+  const found = findSkill(skills, rawName);
+  // `=== false` narrows; `!found.ok` does not under this project's `strict: false`.
+  if (found.ok === false) return found;
+  const { skill } = found;
   // Discovery only ever hands back paths it built itself, but the file is opened here, so check once more
   // that it really lives in the skill's own directory (a `SKILL.md` symlinked to /etc/passwd is refused,
   // while a whole symlinked skill directory stays usable — that is how dotfiles users install skills).
   const realFile = realpathOf(skill.file);
   const realDir = realpathOf(skill.dir);
-  if (!realFile || !realDir || !isInside(realDir, realFile)) return { ok: false, reason: 'missing', name };
+  if (!realFile || !realDir || !isInside(realDir, realFile)) {
+    return { ok: false, reason: 'missing', name: skill.name };
+  }
   try {
     return { ok: true, skill, text: fs.readFileSync(realFile, 'utf-8') };
   } catch {
-    return { ok: false, reason: 'missing', name };
+    return { ok: false, reason: 'missing', name: skill.name };
+  }
+}
+
+/** One file that lives next to a `SKILL.md` (K-b). It is not a skill: `scripts/a.sh` is part of `a`'s body. */
+export interface SkillFile {
+  /** Path relative to the skill directory, `/`-separated, no leading `./`. */
+  path: string;
+  /** Size in bytes, shown in the listing so the model can tell a script from a paragraph. */
+  bytes: number;
+}
+
+/** The listing caps at 40 sorted paths (`04-spec-skills.md` §0); `total` counts everything found. */
+export const SKILL_FILE_LIST_LIMIT = 40;
+/** A helper file above this size is refused with its size, never truncated: half a script is worse than none. */
+export const SKILL_FILE_MAX_BYTES = 64 * 1024;
+/** `file` paths stop at 8 segments — anything deeper is not a skill helper. Shared by read and save. */
+export const SKILL_FILE_MAX_SEGMENTS = 8;
+/** Never skill content, at any depth. */
+const SKILL_FILE_SKIP = new Set(['.git', 'node_modules']);
+
+export type SkillFileListing =
+  | { ok: true; files: SkillFile[]; total: number }
+  | { ok: false; reason: 'invalid' | 'missing'; name: string };
+
+/**
+ * What else is in the skill's directory, as relative paths + sizes.
+ *
+ * Read fresh on every call and deliberately not part of `SkillIndexCache`'s key (`skills-cache.ts`): the
+ * index has no helper file in it, so editing a script must not invalidate every bot's cached prefix.
+ */
+export function skillFileListing(skill: Skill): { files: SkillFile[]; total: number } {
+  const realDir = realpathOf(skill.dir);
+  if (!realDir) return { files: [], total: 0 };
+  const files: SkillFile[] = [];
+  const walk = (dir: string, prefix: string, depth: number): void => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return; // unreadable subdirectory: nothing to list, not an error
+    }
+    for (const entry of entries) {
+      if (SKILL_FILE_SKIP.has(entry.name)) continue;
+      // A save in another session writes `.kbd-save-*.tmp` then renames (`skill-save.ts`): never advertised.
+      if (entry.name.startsWith('.kbd-save-')) continue;
+      const absolute = path.join(dir, entry.name);
+      const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+      // A symlink is listed only when it resolves inside this skill directory (a helper pointing at
+      // /etc/passwd is not a helper). A symlinked directory is listed by name, never walked, so no cycles.
+      const real = realpathOf(absolute);
+      if (!real || !isInside(realDir, real)) continue;
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(real);
+      } catch {
+        continue;
+      }
+      if (stat.isDirectory()) {
+        if (!entry.isSymbolicLink() && depth < SKILL_FILE_MAX_SEGMENTS) walk(absolute, relative, depth + 1);
+        continue;
+      }
+      if (!stat.isFile()) continue;
+      if (relative === 'SKILL.md') continue; // the skill's own body, not a helper
+      files.push({ path: relative, bytes: stat.size });
+    }
+  };
+  walk(skill.dir, '', 1);
+  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return { files: files.slice(0, SKILL_FILE_LIST_LIMIT), total: files.length };
+}
+
+/**
+ * A path inside one skill directory: relative, `/`-separated, no `..`, no backslash, no NUL, ≤ 8 segments.
+ * Used by `skill_read`'s `file` and by `skill_save`'s `files`, so both sides refuse the same things.
+ */
+export function isSkillRelativePath(file: string): boolean {
+  if (!file || file.length > 400) return false;
+  if (file.includes('\\') || file.includes('\0')) return false;
+  if (path.isAbsolute(file) || /^[A-Za-z]:/.test(file)) return false;
+  const segments = file.split('/');
+  if (segments.length > SKILL_FILE_MAX_SEGMENTS) return false;
+  return segments.every((segment) => segment !== '' && segment !== '.' && segment !== '..');
+}
+
+export type SkillFileReadResult =
+  | { ok: true; path: string; bytes: number; text: string }
+  | { ok: false; reason: 'invalid' | 'missing' | 'outside' | 'too-large'; path: string; bytes?: number };
+
+/**
+ * Read one helper file. `outside` is a path (or symlink) that resolves outside the skill directory and is
+ * reported before any read; `too-large` carries the size instead of handing the model half a script.
+ */
+export function readSkillHelper(skill: Skill, rawFile: string): SkillFileReadResult {
+  const file = (rawFile ?? '').trim().replace(/^\.\//, '');
+  if (!isSkillRelativePath(file)) return { ok: false, reason: 'invalid', path: file };
+  const realDir = realpathOf(skill.dir);
+  if (!realDir) return { ok: false, reason: 'missing', path: file };
+  const realTarget = realpathOf(path.join(skill.dir, ...file.split('/')));
+  if (!realTarget || !isInside(realDir, realTarget)) return { ok: false, reason: 'outside', path: file };
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(realTarget);
+  } catch {
+    return { ok: false, reason: 'missing', path: file };
+  }
+  if (!stat.isFile()) return { ok: false, reason: 'missing', path: file };
+  if (stat.size > SKILL_FILE_MAX_BYTES) return { ok: false, reason: 'too-large', path: file, bytes: stat.size };
+  try {
+    return { ok: true, path: file, bytes: stat.size, text: fs.readFileSync(realTarget, 'utf-8') };
+  } catch {
+    return { ok: false, reason: 'missing', path: file };
   }
 }
 
@@ -214,8 +353,13 @@ export function isPlainName(name: string): boolean {
  * YAML frontmatter between `---` fences. `description: >` / `|` are folded by the YAML parser, so the
  * value arrives as one string; whitespace is collapsed afterwards because a prompt line must stay a line.
  * A missing or broken frontmatter is not an error: the skill still lists, under its directory name.
+ *
+ * Two spellings switch a skill out of the index (K-c): our own `hidden`, and the upstream
+ * `disable-model-invocation` that pi-coding-agent skills already carry. Both mean the same thing here; a
+ * skill disabled that way stays in `skill_list` and readable through `skill_read`, which is the explicit
+ * invocation on a platform without the `/skill:` command.
  */
-export function parseFrontmatter(text: string): { name?: string; description?: string; hidden?: boolean } {
+export function parseFrontmatter(text: string): { name?: string; description?: string; hidden?: boolean; origin?: string; updated?: string } {
   const match = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
   if (!match) return {};
   let data: unknown;
@@ -229,8 +373,24 @@ export function parseFrontmatter(text: string): { name?: string; description?: s
   const name = typeof record.name === 'string' ? record.name.trim() : '';
   const description = typeof record.description === 'string' ? collapseWhitespace(record.description) : '';
   // pi hides some skills from the index with `hidden: true`; accept the string form too, YAML quoting varies.
-  const hidden = record.hidden === true || record.hidden === 'true';
-  return { ...(name ? { name } : {}), ...(description ? { description } : {}), ...(hidden ? { hidden } : {}) };
+  // `disable-model-invocation` is the upstream spelling of the same idea: only a real `true` counts, not the
+  // mere presence of the key (`false`, `null`, a typo or a number all leave the skill enabled).
+  const hidden = isOn(record.hidden) || isOn(record['disable-model-invocation']);
+  // Provenance written by `skill_save` (K-d): displayed in the catalog, never in the prompt index.
+  const origin = typeof record.origin === 'string' ? record.origin.trim() : '';
+  const updated = typeof record.updated === 'string' ? record.updated.trim() : '';
+  return {
+    ...(name ? { name } : {}),
+    ...(description ? { description } : {}),
+    ...(hidden ? { hidden } : {}),
+    ...(origin ? { origin } : {}),
+    ...(updated ? { updated } : {}),
+  };
+}
+
+/** A frontmatter switch: `true` or the string `"true"`. Anything else — including a missing key — is off. */
+function isOn(value: unknown): boolean {
+  return value === true || value === 'true';
 }
 
 export function collapseWhitespace(text: string): string {

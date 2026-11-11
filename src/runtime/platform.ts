@@ -27,9 +27,18 @@ import type { UploadsGcResult, UploadsUsage } from '../uploads-gc.js';
 import { BotDb } from '../db.js';
 import type { ApprovalRequest } from '../db.js';
 import { DomainStore } from '../domain/store.js';
-import { readSkill as readSkillFile, skillRootPaths } from '../domain/skills.js';
-import type { Skill, SkillCatalog, SkillReadResult } from '../domain/skills.js';
+import {
+  collapseWhitespace,
+  findSkill,
+  readSkill as readSkillBody,
+  readSkillHelper,
+  skillFileListing,
+  skillRootPaths,
+} from '../domain/skills.js';
+import type { Skill, SkillCatalog, SkillFileListing, SkillFileReadResult, SkillReadResult } from '../domain/skills.js';
 import { skillIndexCache } from '../domain/skills-cache.js';
+import { savePrivateSkill } from '../domain/skill-save.js';
+import type { SkillSaveInput, SkillSaveResult } from '../domain/skill-save.js';
 import { loadCompactionSettings, reserveFromTrigger, saveCompactionSettings } from '../domain/compaction.js';
 import type { CompactionPolicy } from '../domain/compaction.js';
 import { getSpec, triggerTokensForModel, writeBotOverrides, writeGlobalSettings, writeModelCompaction } from '../domain/settings.js';
@@ -763,6 +772,9 @@ export class Platform {
       memoryView: (input) => platform.memoryView(input),
       listSkills: (botId) => platform.listSkills(botId),
       readSkill: (botId, name) => platform.readSkill(botId, name),
+      listSkillFiles: (botId, name) => platform.listSkillFiles(botId, name),
+      readSkillFile: (botId, name, file) => platform.readSkillFile(botId, name, file),
+      saveSkill: (input) => platform.saveSkill(input),
       sessionRead: (input) => platform.sessionRead(input),
       lastUserMessage: (conversationId) => platform.lastUserMessage(conversationId),
       refreshThreadMemory: (conversationId) => platform.refreshMemory(conversationId),
@@ -2998,7 +3010,42 @@ export class Platform {
   }
 
   readSkill(botId: string, name: string): SkillReadResult {
-    return readSkillFile(this.listSkills(botId), name);
+    return readSkillBody(this.listSkills(botId), name);
+  }
+
+  /** Files next to a `SKILL.md` (K-b). Resolved from the cached index, listed from disk on every call. */
+  listSkillFiles(botId: string, name: string): SkillFileListing {
+    const found = findSkill(this.listSkills(botId), name);
+    if (found.ok === false) return found;
+    return { ok: true, ...skillFileListing(found.skill) };
+  }
+
+  /** One helper file of a skill (K-b): same path rules as `skill_save`'s `files`, resolved before any read. */
+  readSkillFile(botId: string, name: string, file: string): SkillFileReadResult {
+    const found = findSkill(this.listSkills(botId), name);
+    if (found.ok === false) return { ok: false, reason: found.reason, path: file };
+    return readSkillHelper(found.skill, file);
+  }
+
+  /**
+   * `skill_save` (K-d): write into this bot's private root only, then one `skill_events` row. Every check and
+   * the disk write live in `domain/skill-save.ts`; the audit row is here because the DB is the platform's.
+   * No cache call afterwards: the new `SKILL.md` moves its own mtime/size, so the index key self-heals.
+   */
+  saveSkill(input: SkillSaveInput & { botId: string; conversationId?: string }): SkillSaveResult {
+    const { botId, conversationId, ...rest } = input;
+    const result = savePrivateSkill({ botId, ...rest });
+    if (result.ok === false) return result;
+    const description = collapseWhitespace(rest.description ?? '').slice(0, 60);
+    this.db.recordSkillEvent({
+      botId,
+      name: result.name,
+      op: 'save',
+      overwrite: !result.created,
+      conversationId: conversationId ?? null,
+      summary: `${result.created ? '新建' : '覆盖'}技能 ${result.name}（私有）：写入 ${result.written.join('、')}；描述「${description}」${result.overridesShared ? '；共享目录有同名技能，本 Bot 改用私有这份' : ''}`,
+    });
+    return result;
   }
 
   // ---------------------------------------------------------------- status

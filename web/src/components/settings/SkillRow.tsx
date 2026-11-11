@@ -81,7 +81,7 @@ export const SkillRow: React.FC<{ skill: SkillEntry }> = ({ skill }) => {
             {own ? '私有' : '共享'}
           </span>
           {skill.hidden && (
-            <span className={`${chip} bg-amber-50 text-amber-700`} title="frontmatter 里 hidden: true">
+            <span className={`${chip} bg-amber-50 text-amber-700`} title="不参与自动调用">
               不在提示词中
             </span>
           )}
@@ -90,6 +90,17 @@ export const SkillRow: React.FC<{ skill: SkillEntry }> = ({ skill }) => {
           )}
           {skill.overriddenBy && (
             <span className="text-[10.5px] text-zinc-500">被私有同名覆盖</span>
+          )}
+          {/* K-d: who saved this file and when. Absent on hand-written skills, so the row stays as it was. */}
+          {skill.origin && (
+            <span className="text-[10.5px] text-zinc-500" title="frontmatter origin：谁写的这份技能">
+              {skill.origin}
+            </span>
+          )}
+          {skill.updated && (
+            <span className="text-[10.5px] text-zinc-400" title="frontmatter updated：最后一次保存日期">
+              {skill.updated}
+            </span>
           )}
         </span>
       </span>
