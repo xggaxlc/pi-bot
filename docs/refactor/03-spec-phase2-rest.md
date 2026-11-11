@@ -126,7 +126,7 @@ checkpoint 形状（只列新增字段，其余沿用 C1-g）：
 >
 > 验收按本节那两段脚本跑，但**要多剔一层语句行**：规格给的 `grep` 会把两格缩进的 `if (` / `for (` / `const x = (` 一起抽出来（`platform.ts` 111 行 / 名字 107 个）。`Platform` 与 `MemoryStore` 按「类体两格缩进 + 非 `private` + 剔关键字」抽是 **107 → 107**、**17 → 17**，`MemoryService` 恰好 `saveUserProfile` / `scheduleTaskMemoryDistill` / `memoryView` / `searchMemory` / `sessionRead` 五个（`searchMemoryDocs` / `searchChunks` 仍 private）。这份对账做成了 `test/mg-memory-service.test.ts`（4 条：三份名单逐名 + 「`memory/service.ts` 不回指 `platform.ts` / 不 import 会话·协作·上传服务」），**没有业务断言**。
 >
-> 门禁（rebase 后最终树）：`typecheck` 干净；`check:web` 全部通过（首屏 JS 226.7 KiB / 260）；`npm test` **1394 例全绿**（基线 1390 + 本单 4 例）；`test:empty-home` **1394 例全绿**。回滚：revert 该 PR（无列、无 `settings.yaml` / `bot.yaml`、无任务版本）。不开新决策号。
+> 门禁（rebase 后最终树）：`typecheck` 干净；`check:web` 全部通过（首屏 JS 226.7 KiB / 260）；`npm test` **1397 例全绿**（rebase 后基线 1393 + 本单 4 例）；`test:empty-home` **1397 例全绿**。回滚：revert 该 PR（无列、无 `settings.yaml` / `bot.yaml`、无任务版本）。不开新决策号。
 
 新文件 `src/memory/service.ts`。`MemoryStore`（`src/memory/store.ts`，`read` / `apply` / `snapshot` / `replaceAll` / `history` / `undo` / topic 读写 / `reindex`）一字不改，行为也不改：不加 journal、不改检索句子、不改 `bodyLength`。那些是 M-b 之后的项。
 
