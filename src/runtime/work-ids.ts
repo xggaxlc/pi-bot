@@ -54,6 +54,47 @@ export const reportRequestId = (taskId: string, round = 0): string =>
 export const reportCopyRequestId = (taskId: string, round = 0): string =>
   round > 0 ? `${REPORT_COPY_PREFIX}${taskId}:${round}` : `${REPORT_COPY_PREFIX}${taskId}`;
 /**
+ * Prefix of the display-only note that tells the delegator a work order was cancelled (C1-h, ledger §3.1).
+ *
+ * The note keeps today's shape (`type:'write'` + `app.note`, no model turn), but today it carries **no** request id:
+ * a replay writes a second note. This id is what makes that replay idempotent (D42).
+ */
+export const REPORT_CANCEL_PREFIX = 'report-cancel:';
+/** `report-cancel:<boardTaskId>` — the cancel note into the delegator's conversation. */
+export const reportCancelRequestId = (taskId: string): string => `${REPORT_CANCEL_PREFIX}${taskId}`;
+/**
+ * Prefix of the merged receipt that carries several finished work orders of one window in one input (ledger §3.3).
+ *
+ * The suffix is the bucket's `originConversationId` and `openedAt` — never a random token: a process that dies
+ * between `submit()` and the ledger write replays the **same** id, so the base hands back the first submission
+ * instead of admitting the batch twice (D42).
+ */
+export const REPORT_BATCH_PREFIX = 'report-batch:';
+/** `report-batch:<originConversationId>:<openedAt>` — one merged receipt, one window. */
+export const reportBatchRequestId = (originConversationId: string, openedAt: number): string =>
+  `${REPORT_BATCH_PREFIX}${originConversationId}:${openedAt}`;
+/**
+ * Prefix of the display-only note written when a receipt is given up (ledger §3.2 `exhausted`): the original id is
+ * dead, the one `:re` retry is dead too (or 15 minutes passed with no entry). Written once, never retried.
+ */
+export const REPORT_EXHAUSTED_PREFIX = 'report-exhausted:';
+/** `report-exhausted:<workId>` — the display-only "we stopped trying" note. */
+export const reportExhaustedRequestId = (workId: string): string => `${REPORT_EXHAUSTED_PREFIX}${workId}`;
+/**
+ * The one retry suffix a receipt may take (ledger §3.1).
+ *
+ * A dead request id stays dead: the base answers it with the first submission, a withdrawn one included, so the
+ * retry needs a **new** key. Exactly one — `:re2` does not exist — and only while the original is already dead;
+ * a live original must never be shadowed by its retry.
+ */
+export const RECEIPT_RETRY_SUFFIX = ':re';
+/** `report:<…>:re` / `report-cancel:<id>:re` / `report-batch:<…>:re` — the single retry of a dead receipt. */
+export const receiptRetryRequestId = (requestId: string): string => `${requestId}${RECEIPT_RETRY_SUFFIX}`;
+/** Whether this id is already the one retry of another (`…:re`), i.e. the last chance a receipt has. */
+export function isReceiptRetryRequest(requestId: string): boolean {
+  return requestId.endsWith(RECEIPT_RETRY_SUFFIX);
+}
+/**
  * `task-continue:<boardTaskId>:<round>` — the `type:'continue'` submission that resumes a task stopped at its
  * tool-round cap (D146). Round 0 is the first resume, i.e. `resume_round` after the claim increments it.
  *
