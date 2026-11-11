@@ -94,12 +94,12 @@ type PendingPublish = { botId: string; schedule?: ScheduledTask; deletedId?: str
  * 顺序：`apply`（或在途旧任务的 `upsertScheduledTaskRun`）之后、通知之前（§2.3 的时机）。
  */
 export async function settleRoutine(
-  input: RoutineSettleInput,
+  info: RoutineSettleInput,
   deps: RoutineSettleDeps,
 ): Promise<RoutineSettleResult> {
   const db = deps.db;
   const now = deps.now ? deps.now() : Date.now();
-  const countRun = input.countRun !== false;
+  const countRun = info.countRun !== false;
 
   let already = false;
   let retry = false;
@@ -110,15 +110,15 @@ export async function settleRoutine(
   // 「读计划行 + 读运行行 + 改计划 + 删行」是一步：两个并发的结算（重入、两条路径同时收尾）不能各 +1 一次。
   db.db.exec('BEGIN IMMEDIATE');
   try {
-    const schedule = db.getScheduledTask(input.scheduleId);
-    const run = db.getScheduledTaskRun(input.runId);
+    const existingSchedule = db.getScheduledTask(info.scheduleId);
+    const run = db.getScheduledTaskRun(info.runId);
 
-    if (!schedule) {
+    if (!existingSchedule) {
       // 计划已经没了：`deleteAfterRun` 删过，或者被人删了。没有账可结，也不该炸掉这次收尾。
       already = true;
     } else {
-      deliver = schedule.deliver;
-      if (schedule.runningRunId !== input.runId) {
+      deliver = existingSchedule.deliver;
+      if (existingSchedule.runningRunId !== info.runId) {
         // NULL = 上一次 settle 已经把坑让出去了（重入）；别的 id = 下一轮已经占坑。两种都不该再动账。
         already = true;
       } else if (run?.status === 'running') {
@@ -127,22 +127,23 @@ export async function settleRoutine(
       } else {
         // 运行行上已有的 `completed_at` 优先：重入时用它，`next_run_at` 才不会被推第二格。
         const completedAt = run?.completedAt ?? now;
-        if (schedule.deleteAfterRun && input.status === 'completed' && schedule.kind === 'at') {
-          db.deleteScheduledTask(schedule.id);
+        if (existingSchedule.deleteAfterRun && info.status === 'completed' && existingSchedule.kind === 'at') {
+          db.deleteScheduledTask(existingSchedule.id);
           deleted = true;
-          pending = { botId: schedule.botId, deletedId: schedule.id };
+          pending = { botId: existingSchedule.botId, deletedId: existingSchedule.id };
         } else {
           const spec: ScheduleSpec = {
-            kind: schedule.kind,
-            cronExpr: schedule.cronExpr,
-            everyMs: schedule.everyMs,
-            atMs: schedule.atMs,
-            timezone: schedule.timezone,
+            kind: existingSchedule.kind,
+            cronExpr: existingSchedule.cronExpr,
+            everyMs: existingSchedule.everyMs,
+            atMs: existingSchedule.atMs,
+            timezone: existingSchedule.timezone,
           };
-          let nextRunAt = schedule.nextRunAt;
-          let enabled = schedule.enabled;
+          let nextRunAt = existingSchedule.nextRunAt;
+          let enabled = existingSchedule.enabled;
+          // `countRun === false`（取消）不是「这一格跑完了」：不重算 next，`claim` 时已经推过。
           if (countRun) {
-            if (schedule.kind === 'at' && input.trigger === 'scheduled') {
+            if (existingSchedule.kind === 'at' && info.trigger === 'scheduled') {
               enabled = false;
               nextRunAt = null;
             } else if (enabled && (nextRunAt === null || nextRunAt <= completedAt)) {
@@ -151,23 +152,23 @@ export async function settleRoutine(
             }
           }
 
-          const runCount = countRun ? schedule.runCount + 1 : schedule.runCount;
+          const runCount = countRun ? existingSchedule.runCount + 1 : existingSchedule.runCount;
           const consecutiveFailures = !countRun
-            ? schedule.consecutiveFailures
-            : input.status === 'completed'
+            ? existingSchedule.consecutiveFailures
+            : info.status === 'completed'
               ? 0
-              : schedule.consecutiveFailures + 1;
+              : existingSchedule.consecutiveFailures + 1;
           const updated = db.upsertScheduledTask({
-            ...schedule,
+            ...existingSchedule,
             enabled,
             nextRunAt,
             // 走到这里已经确认坑就是本 run 的，所以直接让出去（旧代码的 `stillThisRun` 三元在这里恒真）。
             runningRunId: null,
             runtimeTaskId: null,
             lastRunAt: completedAt,
-            lastStatus: input.status,
-            lastResult: input.result,
-            lastError: input.error,
+            lastStatus: info.status,
+            lastResult: info.result,
+            lastError: info.error,
             runCount,
             consecutiveFailures,
             updatedAt: completedAt,
@@ -177,13 +178,13 @@ export async function settleRoutine(
 
         // 运行行的 `turns` / `cost`：`apply` 不接受这两列（§2.3 第 7 步）。窄 UPDATE，不 `SET status`——
         // 状态是 `apply` 的活。`deleteAfterRun` 已经把运行行删掉时这里 0 行，无害。
-        if (input.turns !== undefined || input.cost !== undefined) {
+        if (info.turns !== undefined || info.cost !== undefined) {
           db.db
             .prepare(
               `UPDATE work_items SET turns = COALESCE(?, turns), cost = COALESCE(?, cost)
                WHERE id = ? AND kind = 'routine_run' AND status = ?`,
             )
-            .run(input.turns ?? null, input.cost ?? null, input.runId, input.status);
+            .run(info.turns ?? null, info.cost ?? null, info.runId, info.status);
         }
       }
     }
@@ -197,21 +198,22 @@ export async function settleRoutine(
     throw error;
   }
 
+  // 界面事件在 COMMIT 之后发：广播未提交的状态，订阅方读到的会是幻觉。
   if (pending) deps.publish?.(pending.botId, pending.schedule, pending.deletedId);
 
   // `retry`：什么都没写，也没有可以顺手做的事——把这一步原样交回调用方。
   if (retry) return { already, retry, deliver, deleted: false };
 
-  if (input.workerConversationId) {
+  if (info.workerConversationId) {
     try {
-      await deps.archiveThread?.(input.workerConversationId, true);
+      await deps.archiveThread?.(info.workerConversationId, true);
     } catch (error) {
-      log.warn(`archiving scheduled worker conversation ${input.workerConversationId} failed`, error);
+      log.warn(`archiving scheduled worker conversation ${info.workerConversationId} failed`, error);
     }
     try {
-      deps.unsubscribe?.(input.workerConversationId);
+      deps.unsubscribe?.(info.workerConversationId);
     } catch (error) {
-      log.warn(`unsubscribing scheduled worker conversation ${input.workerConversationId} failed`, error);
+      log.warn(`unsubscribing scheduled worker conversation ${info.workerConversationId} failed`, error);
     }
   }
 
