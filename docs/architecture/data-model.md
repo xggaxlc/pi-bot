@@ -20,9 +20,10 @@
 |---|---|---|
 | `backups/` | 升级前备份（`pi-bot update`） | 5 份 |
 | `backups/daily/` | 每日备份：`bot` / `memory` / `runtime` 三个 `.db` + `bots-<stamp>.tar` + `last.json` | **7 份且 7 天**，整份删 |
+| `backups/retention/` | 物理删 `work_items_trash` 之前的 `bot.db`（D176） | 2 份，按份数留 |
 | `trash/` | 删掉的 Bot，目录名 `<id>--<stamp>` | 7 天，按名字里的 stamp 计 |
 
-两个 `backups` 目录**不能合并**：`pruneBackups()` 按 stamp 扫它拿到的整个目录，写在一起两边会互相删。`trash/` 里的 Bot 就不是 Bot 了：`listBots()` 不读它，搬回来（`POST /api/trash/<dirname>/restore`）才重新出现；未完成工单和定时任务行在删除时已经结算 / 删掉，搬不回来。
+三个 `backups` 目录**不能合并**：`pruneBackups()` 按 stamp 扫它拿到的整个目录，写在一起三套保留策略会互相删。`trash/` 里的 Bot 就不是 Bot 了：`listBots()` 不读它，搬回来（`POST /api/trash/<dirname>/restore`）才重新出现；未完成工单和定时任务行在删除时已经结算 / 删掉，搬不回来。
 
 **打开方式（M-a / D135）。** `openDb()` 统一设 `journal_mode=WAL`、`busy_timeout=5000`（`BUSY_TIMEOUT_MS`）、`foreign_keys=ON`。只读调用传 `readOnly: true` 或 `file:...?mode=ro`，那种连接不碰 `journal_mode`、不建目录。测试要缩短忙等就传 `openDb(file, { busyTimeoutMs: 300 })`。**备份不能 `copyFileSync`**（WAL 下还要 `-wal`/`-shm`，拷一半是一个看起来合法的坏文件），用 `VACUUM INTO` 或 sqlite 的 backup；`VACUUM INTO` + `integrity_check` 在**子进程**里跑（G-36 / D156，否则 164MB 的库会把主线程停 899ms）。`runtime.db` 例外：pi-durable 自己打开，升级备份同样不能按普通文件拷。
 
@@ -77,6 +78,8 @@
 **不声明 SQLite 外键**：三张源表本来就没有 FK，硬加会让历史悬空 id 回填失败，删父行也会被卡住。父链、`schedule_id` 由迁移步骤 5 的查询检查。
 
 索引（`idx_work_items_…`）：`(executor_bot_id, status)`、`(owner_bot_id, status)`、`origin_conversation_id`、`session_conversation_id`、`parent_work_id`、`created_at DESC`、`runtime_task_id`、`(schedule_id, started_at DESC)`。`session_conversation_id` 替掉旧的表达式索引 `idx_tasks_execution_conversation`，查询不要再写 `COALESCE`。
+
+**回收站 `work_items_trash`（P-e 前半，D176）。** 终态的工单 / 分身不直接删，先搬进同库这张表：`id`（原主键）、`row_json`（整行，`json_valid` 校验）、`trashed_at`。**没有索引**（表天生有界：只有「每 Bot 终态超过 500 的溢出部分」+ 只活 7 天）。**也没有** `bot_id` / `kind` 影子列：整行 JSON 里有，要按 Bot 数就 `json_extract(row_json, '$.executor_bot_id')`。搬行 = 一行一个 `BEGIN IMMEDIATE` 里「读整行 → 插 trash → 删原表」；物理删只删 `trashed_at` 满 7 天的，删前 `VACUUM INTO` 一份到 `backups/retention/`（失败就不删）。谓词与判据在 [`src/runtime/retention-trash.ts`](../../src/runtime/retention-trash.ts)，触发点是启动 `applyRetention()` 与 24 小时扫（`MaintenanceService.runOnce`），`runUpgrade` 不调。**不删 `runtime.db` 的 entry**（没有 GC 合同），**不碰 uploads**（保留期在全局设置，`UploadsGc` 每日跑）。
 
 `work_ledger_meta` 只有一行（`id = 1`）：`phase`（`'backfilled'` / `'cleaned'`）、三张源表各多少行（`tasks_n` / `subagent_n` / `routine_n`，也就是源库指纹）、`migrated_at`。回填那一遍写 `phase='backfilled'` 且 `ON CONFLICT(id) DO NOTHING`——第二遍不覆盖这一行。`phase='cleaned'` 表示旧三表已 DROP —— 那是**唯一不可回滚点**，只能靠备份恢复，详见规格 §4。
 

@@ -17,6 +17,7 @@ import {
   subagentListSql,
   type WorkItemRow,
 } from './runtime/work-items-read.js';
+import { createWorkItemTrashSchema } from './runtime/retention-trash.js';
 import {
   claimAssignmentContinue,
   deleteRoutineRow,
@@ -424,6 +425,12 @@ export class BotDb {
     this.migrateScheduledDelivery(legacy);
     // Last: these index columns include one that `migrateCollaborationV2()` adds to old databases.
     this.createHotPathIndexes(legacy);
+    // P-e 前半（D176）：终态工单 / 分身的回收站（`runtime/retention-trash.ts`）。
+    //
+    // 纯增量表：旧代码不读它，`IF NOT EXISTS` 让每次 open 都是 no-op，所以**不 bump**
+    // `BOT_DB_SCHEMA_VERSION`——那个号服务的是「旧代码读到会读错」的改动（`/health` 的 `migrations.version`
+    // 只把「比代码旧」当故障），这张表没有读者依赖它。老库第一次启动就在这里补上，不靠另一条迁移。
+    createWorkItemTrashSchema(this.db);
     // Stamped after every step above has run, so `/health` can tell an old file from an up-to-date one.
     this.db.exec(`PRAGMA user_version = ${BOT_DB_SCHEMA_VERSION}`);
   }

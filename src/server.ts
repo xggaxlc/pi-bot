@@ -96,7 +96,11 @@ try {
  * `unref()` 的定时器，第一轮在下一轮事件循环里跑。不放进 Bot 的 `Scheduler`：首用时没有 Bot 也没有模型，
  * 备份却必须跑。
  */
-const maintenance = new MaintenanceService({ botIds: () => platform.store.listBots().map((bot) => bot.id) });
+const maintenance = new MaintenanceService({
+  botIds: () => platform.store.listBots().map((bot) => bot.id),
+  // P-e 前半（D176）：终态工单 / 分身的回收站，跟 24 小时扫一起跑（启动时另有 `applyRetention()` 一次）。
+  workItemRetention: () => platform.applyWorkItemRetention(),
+});
 maintenance.start();
 
 /**

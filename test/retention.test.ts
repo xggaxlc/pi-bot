@@ -173,3 +173,310 @@ test('a failing prune is swallowed: start() still resolves and the platform keep
   const healthy = await platform.applyRetention();
   assert.equal(healthy.ok, true, 'the next start prunes normally again');
 });
+
+/*
+ * P-e 前半（D176）：终态工单 / 分身先进回收站、满 7 天再物理删（`docs/refactor/10-spec-phase3.md` §4）。
+ *
+ * 这六条用例钉的是**「删了不该删的」那一半**，不是「能删」那一半：
+ *
+ * 1. 运行中 / 排队中 / 看板说终态但 harness 还在 `sleeping`·`waiting` / 90 天内刚终态 —— 零删除，
+ *    并且**同一个探针**在同一次调用里对另一个 Bot 真的搬了 100 条（正控：上面的 0 不是「压根没跑」）。
+ * 2. 89 天 vs 91 天：同一次调用，89 天的那个 Bot 一行不动，91 天的那个搬走溢出部分。
+ * 3. 更老的超额终态是「进 trash」不是「消失」：原表没有、trash 有整行 JSON，超出的那 100 多条是最旧的。
+ * 4. 满 7 天才物理删：刚搬的那一轮不删、第 6 天不删、第 8 天才删；没东西可删就不备份，删之前恰好备份一次。
+ * 5. 两步互不牵连：备份失败 → 这一轮一条都不物理删（行还在 trash 里），但「搬进 trash」那一步照跑。
+ * 6. harness 读不到 → 这一轮不搬：绝不把「读不到」折成「没有在跑」。
+ *
+ * 隔离：每个用例开头清一次回收站，`now` 全部显式传（不读真实时钟），`backup` 全部注入替身（不 spawn 子进程）。
+ */
+
+const P_DAY = 24 * 60 * 60 * 1000;
+/** P-e 用例的固定时钟：2026-05-01。种子都在它之前，真实时钟（2026-11）不会插进来。 */
+const P_NOW = Date.UTC(2026, 4, 1);
+const P_OLD = P_NOW - 200 * P_DAY;
+
+let pSeq = 0;
+/** 直接铺一行 `work_items`：P-e 的谓词只读这几个列，走看板写入路径反而会被随后对账改写。 */
+function insertWorkItem(input: {
+  botId: string;
+  status: string;
+  completedAt: number | null;
+  runtimeTaskId?: string | null;
+  kind?: 'assignment' | 'subagent';
+  title?: string;
+}): string {
+  pSeq += 1;
+  const kind = input.kind ?? 'assignment';
+  const id = `pe-${kind}-${pSeq}`;
+  platform.db.db
+    .prepare(
+      `INSERT INTO work_items (id, kind, owner_bot_id, executor_bot_id, title, spec, status, runtime_task_id,
+                               created_at, updated_at, completed_at)
+       VALUES (?, ?, ?, ?, ?, 'spec', ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      id,
+      kind,
+      kind === 'subagent' ? input.botId : 'bot-owner',
+      input.botId,
+      input.title ?? `${id}-title`,
+      input.status,
+      input.runtimeTaskId ?? null,
+      P_OLD,
+      P_OLD,
+      input.completedAt,
+    );
+  return id;
+}
+
+const workItemsOf = (botId: string): number =>
+  Number(
+    (platform.db.db.prepare('SELECT COUNT(*) AS n FROM work_items WHERE executor_bot_id = ?').get(botId) as {
+      n: number;
+    }).n,
+  );
+
+/**
+ * 每个 P-e 用例从**空表**开始：回收站清空，本文件铺的 `work_items` 行（id 前缀 `pe-`）也删掉。
+ * 只清 trash 不删原表会让上一个用例留下的 500 条终态行在下一个用例里重新超额（踩过：200 而不是 100）。
+ */
+const clearTrash = (): void => {
+  platform.db.db.exec('DELETE FROM work_items_trash');
+  platform.db.db.exec("DELETE FROM work_items WHERE id LIKE 'pe-%'");
+};
+
+const trashOf = (): string[] =>
+  (platform.db.db.prepare('SELECT id FROM work_items_trash ORDER BY id').all() as { id: string }[]).map(
+    (row) => row.id,
+  );
+
+const trashedAt = (id: string): number | undefined =>
+  (platform.db.db.prepare('SELECT trashed_at FROM work_items_trash WHERE id = ?').get(id) as
+    | { trashed_at: number }
+    | undefined)?.trashed_at;
+
+/** 把一批终态行铺进同一个 Bot：`completedAt` 相同，id 决定「谁是最旧的」。 */
+function seedTerminal(botId: string, count: number, completedAt: number): string[] {
+  const ids: string[] = [];
+  for (let index = 0; index < count; index += 1) {
+    ids.push(insertWorkItem({ botId, status: 'completed', completedAt }));
+  }
+  return ids;
+}
+
+test('P-e 1: 运行中 / 排队中 / harness 仍在推进 / 90 天内刚终态 —— 零删除（同一探针对照组真的搬了）', async () => {
+  clearTrash();
+  const liveBot = 'bot-pe-live';
+  // 600 行非终态：看板自己说还在跑。
+  for (const status of ['running', 'queued']) {
+    for (let index = 0; index < 300; index += 1) {
+      insertWorkItem({ botId: liveBot, status, completedAt: null, runtimeTaskId: `pe-live-${status}-${index}` });
+    }
+  }
+  // 600 行「看板说 completed、harness 还在 sleeping / waiting」：收尾写了一半的那个窗口。
+  const harnessLive = new Set<string>();
+  for (const state of ['sleeping', 'waiting']) {
+    for (let index = 0; index < 300; index += 1) {
+      const runtimeTaskId = `pe-${state}-${index}`;
+      harnessLive.add(runtimeTaskId);
+      insertWorkItem({ botId: liveBot, status: 'completed', completedAt: P_OLD, runtimeTaskId });
+    }
+  }
+  // 200 行真终态，但只有 1 天：连 90 天的窗口都没到。
+  seedTerminal(liveBot, 200, P_NOW - 1 * P_DAY);
+
+  const liveBefore = workItemsOf(liveBot);
+  assert.equal(liveBefore, 1400, '种子：1400 行都铺进去了');
+
+  // 对照组：同一个方法、同一次调用里，一个真的可以动的 Bot 必须真的动。
+  const controlBot = 'bot-pe-control';
+  const controlIds = seedTerminal(controlBot, 600, P_OLD);
+
+  const result = await platform.applyWorkItemRetention({
+    now: P_NOW,
+    liveHarnessTaskIds: harnessLive,
+    backup: async () => {},
+  });
+
+  assert.equal(result.ok, true, `两步都跑成了：${result.failures.join('; ')}`);
+  assert.equal(workItemsOf(liveBot), liveBefore, '运行中 / sleeping / 未终态 / 90 天内：一行都不许少');
+  // 同一轮里对照组搬了 100 条，所以不能断言「trash 全空」——要断言的是**这个 Bot 的行一条都没进去**。
+  assert.equal(
+    Number(
+      (
+        platform.db.db
+          .prepare("SELECT COUNT(*) AS n FROM work_items_trash WHERE json_extract(row_json, '$.executor_bot_id') = ?")
+          .get(liveBot) as { n: number }
+      ).n,
+    ),
+    0,
+    '这些行一条都没进回收站',
+  );
+
+  // 正控：600 - 500 = 100 条溢出，全是最旧的那批。
+  assert.equal(result.trashed, 100, '对照组：溢出部分真的搬走了（所以上面的 0 不是「压根没跑」）');
+  assert.equal(workItemsOf(controlBot), 500, '对照组：只留 500 条');
+  assert.deepEqual(trashOf().sort(), controlIds.slice(0, 100).sort(), '对照组：搬走的正是最旧的 100 条');
+});
+
+test('P-e 2: 89 天内零删除，91 天才进窗口（同一次调用，两个 Bot）', async () => {
+  clearTrash();
+  const recentBot = 'bot-pe-recent';
+  const oldBot = 'bot-pe-old';
+  seedTerminal(recentBot, 600, P_NOW - 89 * P_DAY);
+  const oldIds = seedTerminal(oldBot, 600, P_NOW - 91 * P_DAY);
+
+  const result = await platform.applyWorkItemRetention({
+    now: P_NOW,
+    liveHarnessTaskIds: new Set(),
+    backup: async () => {},
+  });
+
+  assert.equal(result.ok, true, result.failures.join('; '));
+  assert.equal(workItemsOf(recentBot), 600, '89 天：一行都不动（90 天是硬线）');
+  assert.equal(result.trashed, 100, '91 天：只搬溢出部分');
+  assert.equal(workItemsOf(oldBot), 500);
+  assert.deepEqual(trashOf().sort(), oldIds.slice(0, 100).sort(), '搬走的是最旧的 100 条');
+  // 留着的是最新的 500 条。
+  const kept = new Set(
+    (platform.db.db.prepare('SELECT id FROM work_items WHERE executor_bot_id = ?').all(oldBot) as { id: string }[]).map(
+      (row) => row.id,
+    ),
+  );
+  for (const id of oldIds.slice(0, 100)) assert.equal(kept.has(id), false, `${id} 不该还在原表`);
+});
+
+test('P-e 3: 更老的超额终态是「进 trash」不是「消失」：原表没有、trash 有整行 JSON', async () => {
+  clearTrash();
+  const bot = 'bot-pe-trash';
+  const ids = seedTerminal(bot, 620, P_OLD);
+
+  const result = await platform.applyWorkItemRetention({
+    now: P_NOW,
+    liveHarnessTaskIds: new Set(),
+    backup: async () => {},
+  });
+  assert.equal(result.ok, true, result.failures.join('; '));
+  assert.equal(result.trashed, 120, '620 - 500 = 120 条溢出');
+
+  const moved = ids.slice(0, 120);
+  const trash = trashOf();
+  assert.equal(trash.length, 120, 'trash 表里正好 120 行');
+  assert.deepEqual(trash.sort(), moved.slice().sort(), 'trash 里的 id 就是超出的那 120 条');
+  for (const id of moved) {
+    assert.equal(
+      (platform.db.db.prepare('SELECT COUNT(*) AS n FROM work_items WHERE id = ?').get(id) as { n: number }).n,
+      0,
+      `${id} 原表里没有了`,
+    );
+    const row = platform.db.db
+      .prepare(
+        "SELECT json_extract(row_json, '$.title') AS title, json_extract(row_json, '$.status') AS status FROM work_items_trash WHERE id = ?",
+      )
+      .get(id) as { title: string; status: string } | undefined;
+    assert.ok(row, `${id} 在 trash 里有行`);
+    assert.equal(row.title, `${id}-title`, '整行 JSON：title 原样在');
+    assert.equal(row.status, 'completed', '整行 JSON：status 原样在');
+    assert.equal(trashedAt(id), P_NOW, 'trashed_at 是这一轮的时钟');
+  }
+  assert.equal(workItemsOf(bot), 500, '这个 Bot 正好回到 500 条');
+});
+
+test('P-e 4: 满 7 天才物理删（刚搬 / 第 6 天都不删，第 8 天才删，删前恰好备份一次）', async () => {
+  clearTrash();
+  const bot = 'bot-pe-purge';
+  seedTerminal(bot, 600, P_OLD);
+  const first = await platform.applyWorkItemRetention({
+    now: P_NOW,
+    liveHarnessTaskIds: new Set(),
+    backup: async () => {},
+  });
+  assert.equal(first.trashed, 100, '先搬 100 条进去');
+  assert.equal(trashOf().length, 100);
+
+  let backups = 0;
+  const backup = async () => {
+    backups += 1;
+  };
+  // 同一轮：trashed_at = P_NOW，cutoff = P_NOW - 7 天，一条都不该删。
+  const sameRound = await platform.applyWorkItemRetention({ now: P_NOW, liveHarnessTaskIds: new Set(), backup });
+  assert.equal(sameRound.purged, 0, '刚搬进去的当轮不删');
+  // 第 6 天：还差一天。
+  const day6 = await platform.applyWorkItemRetention({
+    now: P_NOW + 6 * P_DAY,
+    liveHarnessTaskIds: new Set(),
+    backup,
+  });
+  assert.equal(day6.purged, 0, '第 6 天不删');
+  assert.equal(trashOf().length, 100, 'trash 里还在');
+  assert.equal(backups, 0, '没东西要删就不备份（不白白写盘）');
+
+  // 第 8 天：过线，先备份、再物理删。
+  const day8 = await platform.applyWorkItemRetention({
+    now: P_NOW + 8 * P_DAY,
+    liveHarnessTaskIds: new Set(),
+    backup,
+  });
+  assert.equal(day8.purged, 100, '第 8 天物理删掉 100 条');
+  assert.equal(backups, 1, '删之前备份了恰好一次');
+  assert.equal(trashOf().length, 0, 'trash 清空');
+  assert.equal(workItemsOf(bot), 500, '原表一直是 500 条：物理删只动 trash');
+});
+
+test('P-e 5: 两步互不牵连 —— 备份失败就不物理删，但「搬进 trash」照跑', async () => {
+  clearTrash();
+  const bot = 'bot-pe-backup';
+  // 先在 trash 里放一条已经过期的行：这一轮的物理删会盯上它。
+  platform.db.db
+    .prepare(
+      "INSERT INTO work_items_trash (id, row_json, trashed_at) VALUES ('pe-expired-1', '{\"id\":\"pe-expired-1\"}', ?)",
+    )
+    .run(P_NOW - 30 * P_DAY);
+  // 再铺一个该搬的 Bot（600 条 200 天前的终态）。
+  seedTerminal(bot, 600, P_OLD);
+
+  const result = await platform.applyWorkItemRetention({
+    now: P_NOW,
+    liveHarnessTaskIds: new Set(),
+    backup: async () => {
+      throw new Error('backup exploded');
+    },
+  });
+
+  assert.equal(result.ok, false, '失败的那一步要报出来');
+  assert.match(result.failures.join('; '), /backup exploded/);
+  assert.equal(result.purged, 0, '备份失败 → 一条都不物理删');
+  assert.equal(result.deferred, 1, '该删的那一条记成 deferred，下一轮再试');
+  assert.equal(
+    (
+      platform.db.db.prepare("SELECT COUNT(*) AS n FROM work_items_trash WHERE id = 'pe-expired-1'").get() as {
+        n: number;
+      }
+    ).n,
+    1,
+    '过期行还在 trash 里',
+  );
+  assert.equal(result.trashed, 100, '另一步没有被牵连：搬进 trash 照跑');
+  assert.equal(workItemsOf(bot), 500);
+});
+
+test('P-e 6: harness 读不到 = 这一轮不搬（绝不把「读不到」折成「没有在跑」）', async () => {
+  clearTrash();
+  const bot = 'bot-pe-harness';
+  seedTerminal(bot, 600, P_OLD);
+  const harness = platform.harnessInstance as unknown as { inspect: (...args: unknown[]) => Promise<unknown> };
+  const original = harness.inspect;
+  harness.inspect = async () => {
+    throw new Error('harness unavailable');
+  };
+  try {
+    const result = await platform.applyWorkItemRetention({ now: P_NOW, backup: async () => {} });
+    assert.equal(result.ok, false);
+    assert.match(result.failures.join('; '), /harness unavailable/);
+    assert.equal(result.trashed, 0, '读不到 harness 就一条都不搬');
+    assert.equal(workItemsOf(bot), 600, '全部留在原表');
+    assert.equal(trashOf().length, 0);
+  } finally {
+    harness.inspect = original as typeof harness.inspect;
+  }
+});
