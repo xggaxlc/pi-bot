@@ -81,7 +81,7 @@ export const SkillRow: React.FC<{ skill: SkillEntry }> = ({ skill }) => {
             {own ? '私有' : '共享'}
           </span>
           {skill.hidden && (
-            <span className={`${chip} bg-amber-50 text-amber-700`} title="frontmatter 里 hidden: true">
+            <span className={`${chip} bg-amber-50 text-amber-700`} title="不参与自动调用">
               不在提示词中
             </span>
           )}

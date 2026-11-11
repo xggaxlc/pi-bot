@@ -62,6 +62,36 @@ writeSkill(
     '# GitLab CLI',
   ].join('\n'),
 );
+// K-c: the upstream spelling pi-coding-agent writes itself — same "not advertised" as `hidden: true`.
+writeSkill(
+  agentsRoot,
+  'upstream-hidden',
+  [
+    '---',
+    'name: upstream-hidden',
+    'description: 上游用 disable-model-invocation 关掉的技能。',
+    'disable-model-invocation: true',
+    '---',
+    '',
+    '# upstream-hidden',
+    '上游正文',
+  ].join('\n'),
+);
+// K-c: a key that exists but is not true must not disable anything (only a real `true` counts).
+writeSkill(
+  agentsRoot,
+  'flags-off',
+  [
+    '---',
+    'name: flags-off',
+    'description: 两个开关都写成假值。',
+    'hidden: "false"',
+    'disable-model-invocation: 0',
+    '---',
+    '',
+    '# flags-off',
+  ].join('\n'),
+);
 // Mirrors the real `~/.agents/skills/agent-browser`, which pi keeps out of the index via `hidden: true`.
 writeSkill(
   agentsRoot,
@@ -154,6 +184,34 @@ test('a path can never reach the filesystem through skill_read', async () => {
     assert.equal(result.isError, true, `${name} must be refused`);
     assert.match(result.output[0].text ?? '', /非法技能名/, `${name} is reported as an illegal skill name`);
   }
+});
+
+test('K-c: disable-model-invocation: true hides a skill exactly like hidden: true does', async () => {
+  const lines = await index();
+  assert.equal(
+    lines.some((line) => line.startsWith('- upstream-hidden')),
+    false,
+    'the upstream switch keeps the skill out of the prompt index',
+  );
+
+  const listed = (await list()).find((line) => line.startsWith('- upstream-hidden '));
+  assert.ok(listed, 'skill_list still shows it');
+  assert.match(listed!, /\(agents, hidden\)/, 'both switches share one `hidden` state, no third state');
+
+  const body = await read('upstream-hidden');
+  assert.equal(body.isError, undefined, 'disabled is not unavailable');
+  assert.match(body.output[0].text ?? '', /上游正文/);
+});
+
+test('K-c: a switch written as false / another type leaves the skill in the index', async () => {
+  const lines = await index();
+  const line = lines.find((candidate) => candidate.startsWith('- flags-off '));
+  assert.ok(line, 'the skill is in the prompt index');
+  assert.doesNotMatch(line!, /hidden/, 'a key that exists is not a switch that is on');
+
+  const listed = (await list()).find((candidate) => candidate.startsWith('- flags-off '));
+  assert.ok(listed, 'skill_list shows it');
+  assert.doesNotMatch(listed!, /hidden/);
 });
 
 test('a hidden skill stays out of the prompt index but remains readable', async () => {

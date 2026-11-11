@@ -30,8 +30,9 @@ export interface Skill {
   dir: string;
   file: string;
   /**
-   * Frontmatter `hidden: true`: the skill is deliberately left out of the prompt index, but stays listable
-   * and readable — "do not advertise it", not "unavailable".
+   * Frontmatter `hidden: true` or its upstream spelling `disable-model-invocation: true` (K-c): the skill is
+   * deliberately left out of the prompt index, but stays listable and readable — "do not advertise it", not
+   * "unavailable".
    */
   hidden: boolean;
 }
@@ -214,6 +215,11 @@ export function isPlainName(name: string): boolean {
  * YAML frontmatter between `---` fences. `description: >` / `|` are folded by the YAML parser, so the
  * value arrives as one string; whitespace is collapsed afterwards because a prompt line must stay a line.
  * A missing or broken frontmatter is not an error: the skill still lists, under its directory name.
+ *
+ * Two spellings switch a skill out of the index (K-c): our own `hidden`, and the upstream
+ * `disable-model-invocation` that pi-coding-agent skills already carry. Both mean the same thing here; a
+ * skill disabled that way stays in `skill_list` and readable through `skill_read`, which is the explicit
+ * invocation on a platform without the `/skill:` command.
  */
 export function parseFrontmatter(text: string): { name?: string; description?: string; hidden?: boolean } {
   const match = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
@@ -229,8 +235,15 @@ export function parseFrontmatter(text: string): { name?: string; description?: s
   const name = typeof record.name === 'string' ? record.name.trim() : '';
   const description = typeof record.description === 'string' ? collapseWhitespace(record.description) : '';
   // pi hides some skills from the index with `hidden: true`; accept the string form too, YAML quoting varies.
-  const hidden = record.hidden === true || record.hidden === 'true';
+  // `disable-model-invocation` is the upstream spelling of the same idea: only a real `true` counts, not the
+  // mere presence of the key (`false`, `null`, a typo or a number all leave the skill enabled).
+  const hidden = isOn(record.hidden) || isOn(record['disable-model-invocation']);
   return { ...(name ? { name } : {}), ...(description ? { description } : {}), ...(hidden ? { hidden } : {}) };
+}
+
+/** A frontmatter switch: `true` or the string `"true"`. Anything else — including a missing key — is off. */
+function isOn(value: unknown): boolean {
+  return value === true || value === 'true';
 }
 
 export function collapseWhitespace(text: string): string {
