@@ -78,7 +78,7 @@
 - snapshot-long (agents): 一个描述写得比较长的技能，用来验证技能索引里的描述截断（INDEX_DESCRIPTION_LIMIT）不会悄悄变化，也让这一段有稳定的长度可以进预算对账。
 </skills>
 
-=== system · instructions（1808 字符）===
+=== system · instructions（1522 字符）===
 <instructions>
 你是 快照开发（id: <BOT_DEV>）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。
 其他 Bot：
@@ -90,19 +90,15 @@
 三件事不要混：send_message 是单向传话；assign_task 派正式工单，对方在工单会话里做完会自动把结果送回这里；spawn_subagent 是你自己的私有分身，用来并行或脱身，跑完自动回到这个会话。
 短问答当场答复。多步、写代码、跑测试这类会卡住主窗口的活，用 spawn_subagent 转到后台，对用户说一句「已转到后台，完成后回来」，然后停止。
 ## 当前可用能力与工具
-- 平台管理：platform（平台配置与管理（Bot、分组与模型））
-- 任务协作：assign_task（派发正式工单，在对方的工单会话里执行并自动回执）、message_task（向进行中的工单会话补话或改需求）、cancel_task（中止工单及其工单会话）
-- 私有分身：spawn_subagent（在当前会话名下开一个私有分身，跑完自动回投）、cancel_subagent（中止一个自己的私有分身）
-- 定时任务：schedule_task（管理属于你自己的定时任务）
+- 任务协作：assign_task（派发正式工单，在对方的工单会话里执行并自动回执）
+- 私有分身：spawn_subagent（在当前会话名下开一个私有分身，跑完自动回投）
 - 代码与工程：bash（执行 shell 命令）、read/write/edit（文件读写与精确替换）、list_dir（列出目录树）
-- 远程机器执行：remote_bash（在远程服务器执行 shell 命令）、remote_read/remote_write/remote_edit（远程文件读写与精确替换）、remote_list_dir（列出远程目录树）
 - 记忆与知识：memory（读写当前 Bot 长期记忆事实）、memory_files（读写主题记忆文件）、memory_search（语义与全文检索历史对话及记忆文件）、session_read（翻阅会话历史细节）
 - 任务看板与协作：get_task/list_tasks（查看任务状态与进度）、send_message（发送普通即时消息给同伴）、send_file（向当前会话投递一个文件（图片可预览，其它可下载））、report_to_user（向用户推送进度简报）、list_bots（查看可协作的 Bot 列表）
 - 技能扩展：skill_list/skill_read（查看与加载特定技能说明）
-- 联网与检索：web_search（联网搜索）、web_fetch（抓取网页纯文本内容）
 - 待办管理：todo_write/todo_read（查看与更新会话待办事项）
-- 扩展工具：skill_save（保存一个技能到本 Bot 的私有技能目录，可带同目录文件）、stop_all_work（Stop **all** work this bot started: every work …）
-平台所有合法能力均通过上述工具提供。遇到建 Bot 或分组调用 platform，遇到定时任务调用 schedule_task。可以读平台源码来搞清楚行为（read / grep / bash 都行），但不要私自修改系统数据目录（`<DATA>` 下的 Bot 配置、记忆、runtime 数据库），除非用户明确要求；没有对应工具的能力，向用户如实说明。
+- 扩展工具：tool_search（# Tool discovery）、skill_save（保存一个技能到本 Bot 的私有技能目录，可带同目录文件）、stop_all_work（Stop **all** work this bot started: every work …）
+平台所有合法能力均通过上述工具提供。工具列表里没有的能力，先 `tool_search`（名字或用途）；查到的从下一轮可用。没有结果就告诉用户做不到，不要编调用。可以读平台源码来搞清楚行为（read / grep / bash 都行），但不要私自修改系统数据目录（`<DATA>` 下的 Bot 配置、记忆、runtime 数据库），除非用户明确要求。
 ## 投递文件
 - 要让用户看到图或文件（截图、生成的报告、日志、压缩包），用 send_file 投递；一次一个，只写进当前会话（用户 DM 或任务 / 定时任务的 worker 会话）。
 - 投递成功后才能在回复里说「上图 / 附件 / 截图见上」；工具报错就是没发出去（会话里什么都没有），先解决原因或如实告诉用户，不要说已经发了。
@@ -111,8 +107,31 @@
 说话方式、汇报格式、工作流程都由 SOUL 决定，这里不预设。
 </instructions>
 
-=== tools（35 个，紧凑 JSON 19093 字符；下面是格式化后的同一份）===
+=== tools（24 个，紧凑 JSON 13236 字符；下面是格式化后的同一份）===
 [
+  {
+    "type": "function",
+    "function": {
+      "name": "tool_search",
+      "description": "# Tool discovery\n\nSearches over deferred tool metadata with BM25 and exposes matching tools for the next model call.\n\nSome of the tools, such as tools of MCP servers, may not have been provided to you upfront, and you should use this tool (`tool_search`) to search for the required tools. For MCP tool discovery, always use `tool_search`.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Search query for deferred tools."
+          },
+          "limit": {
+            "type": "number",
+            "description": "Maximum number of tools to return. Defaults to 8."
+          }
+        },
+        "required": [
+          "query"
+        ]
+      }
+    }
+  },
   {
     "type": "function",
     "function": {
@@ -256,40 +275,6 @@
   {
     "type": "function",
     "function": {
-      "name": "platform",
-      "description": "Platform management tool. Manage bots, groups, and inspect available models. Actions: `bots.create` (create a new bot, optionally with explicit id [auto-generated if omitted], from template or with custom soul/group), `bots.update` (update an existing bot config, soul, or group with live reload), `groups.list` (list all bot groups), `groups.create` (create a new bot group), `models.list` (list available model catalog and global default model).",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "action": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "id": {
-            "type": "string"
-          },
-          "template": {
-            "type": "string"
-          },
-          "soul": {
-            "type": "string"
-          },
-          "group": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "action"
-        ],
-        "additionalProperties": false
-      }
-    }
-  },
-  {
-    "type": "function",
-    "function": {
       "name": "read",
       "description": "Read the contents of a file. Supports text files and images (jpg, png, gif, webp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
       "parameters": {
@@ -418,217 +403,6 @@
         "required": [
           "command"
         ]
-      }
-    }
-  },
-  {
-    "type": "function",
-    "function": {
-      "name": "remote_bash",
-      "description": "Execute a shell command on a specified remote machine. Returns combined stdout and stderr. Dangerous commands are gated by security. Output never falls back to host macOS.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "machine": {
-            "type": "string",
-            "description": "目标远程机器 ID（如 dev-vps）"
-          },
-          "command": {
-            "type": "string",
-            "description": "在远程机器上执行的 Shell 命令"
-          },
-          "timeout": {
-            "type": "number",
-            "description": "超时时间（秒），可选"
-          }
-        },
-        "required": [
-          "machine",
-          "command"
-        ],
-        "additionalProperties": false
-      }
-    }
-  },
-  {
-    "type": "function",
-    "function": {
-      "name": "remote_read",
-      "description": "Read the contents of a text file on a specified remote machine. Supports offset and limit for pagination. Never falls back to host macOS.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "machine": {
-            "type": "string",
-            "description": "目标远程机器 ID"
-          },
-          "path": {
-            "type": "string",
-            "description": "远程文件路径（相对路径基于机器工作目录 cwd 解析，或绝对路径）"
-          },
-          "offset": {
-            "type": "number",
-            "description": "起始行号（从 1 开始）"
-          },
-          "limit": {
-            "type": "number",
-            "description": "最大读取行数"
-          }
-        },
-        "required": [
-          "machine",
-          "path"
-        ],
-        "additionalProperties": false
-      }
-    }
-  },
-  {
-    "type": "function",
-    "function": {
-      "name": "remote_write",
-      "description": "Write content to a file on a specified remote machine. Automatically creates parent directories. Overwrites if it exists. Never falls back to host macOS.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "machine": {
-            "type": "string",
-            "description": "目标远程机器 ID"
-          },
-          "path": {
-            "type": "string",
-            "description": "远程文件路径（相对路径基于机器工作目录 cwd 解析，或绝对路径）"
-          },
-          "content": {
-            "type": "string",
-            "description": "写入文件的内容"
-          }
-        },
-        "required": [
-          "machine",
-          "path",
-          "content"
-        ],
-        "additionalProperties": false
-      }
-    }
-  },
-  {
-    "type": "function",
-    "function": {
-      "name": "remote_edit",
-      "description": "Edit a text file on a specified remote machine using exact text replacement. Every edit must match uniquely. Never falls back to host macOS.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "machine": {
-            "type": "string",
-            "description": "目标远程机器 ID"
-          },
-          "path": {
-            "type": "string",
-            "description": "远程文件路径（相对路径基于机器工作目录 cwd 解析，或绝对路径）"
-          },
-          "edits": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "oldText": {
-                  "type": "string",
-                  "description": "被替换的唯一匹配原文本"
-                },
-                "newText": {
-                  "type": "string",
-                  "description": "替换后的新文本"
-                }
-              },
-              "required": [
-                "oldText",
-                "newText"
-              ],
-              "additionalProperties": false
-            }
-          }
-        },
-        "required": [
-          "machine",
-          "path",
-          "edits"
-        ],
-        "additionalProperties": false
-      }
-    }
-  },
-  {
-    "type": "function",
-    "function": {
-      "name": "remote_list_dir",
-      "description": "List files and directories at a path on a specified remote machine, skipping node_modules and .git. depth 1-3 controls recursion. Never falls back to host macOS.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "machine": {
-            "type": "string",
-            "description": "目标远程机器 ID"
-          },
-          "path": {
-            "type": "string",
-            "description": "远程目录路径，默认为机器的工作目录 (cwd)"
-          },
-          "depth": {
-            "type": "string",
-            "description": "遍历深度 1-3，默认为 1"
-          }
-        },
-        "required": [
-          "machine"
-        ],
-        "additionalProperties": false
-      }
-    }
-  },
-  {
-    "type": "function",
-    "function": {
-      "name": "web_search",
-      "description": "Search the web. Returns titles, URLs and snippets. Follow up with web_fetch to read a page.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "query": {
-            "type": "string"
-          },
-          "count": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "query"
-        ],
-        "additionalProperties": false
-      }
-    }
-  },
-  {
-    "type": "function",
-    "function": {
-      "name": "web_fetch",
-      "description": "Fetch a URL and return its readable text (HTML is stripped). Use for documentation pages.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "url": {
-            "type": "string"
-          },
-          "maxChars": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "url"
-        ],
-        "additionalProperties": false
       }
     }
   },
@@ -798,54 +572,6 @@
   {
     "type": "function",
     "function": {
-      "name": "message_task",
-      "description": "Send a follow-up into a running work order's own session. mode=steer changes the plan at the next tool boundary, mode=followUp waits until the current turn ends, mode=interrupt withdraws a still-queued hand-off. The session is the executing bot's working context for this order.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "taskId": {
-            "type": "string"
-          },
-          "text": {
-            "type": "string"
-          },
-          "mode": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "taskId",
-          "text"
-        ],
-        "additionalProperties": false
-      }
-    }
-  },
-  {
-    "type": "function",
-    "function": {
-      "name": "cancel_task",
-      "description": "Cancel a work order. A hand-off that is still queued is withdrawn. A session that already started is aborted, so it stops producing output. Nothing already written is undone.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "taskId": {
-            "type": "string"
-          },
-          "reason": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "taskId"
-        ],
-        "additionalProperties": false
-      }
-    }
-  },
-  {
-    "type": "function",
-    "function": {
       "name": "stop_all_work",
       "description": "Stop **all** work this bot started: every work order it dispatched (their downstream work orders and subagents included) and its own private subagents. The current round of this conversation is stopped too. Scheduled runs keep going — this does not pause routines, and work orders other bots sent to this bot are not touched. Not undoable; the same thing the user's 「全部停止」 button runs. Only from the bot's own main conversation, and only when the user asked to stop everything.",
       "parameters": {
@@ -882,28 +608,6 @@
         },
         "required": [
           "spec"
-        ],
-        "additionalProperties": false
-      }
-    }
-  },
-  {
-    "type": "function",
-    "function": {
-      "name": "cancel_subagent",
-      "description": "Stop one of your own private subagents. runId is the id spawn_subagent returned (it starts with sa). This does not cancel a work order — use cancel_task for that.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "runId": {
-            "type": "string"
-          },
-          "reason": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "runId"
         ],
         "additionalProperties": false
       }
@@ -1032,55 +736,6 @@
       "parameters": {
         "type": "object",
         "properties": {},
-        "additionalProperties": false
-      }
-    }
-  },
-  {
-    "type": "function",
-    "function": {
-      "name": "schedule_task",
-      "description": "Manage scheduled tasks owned by THIS bot. Actions: `create` (create cron / fixed-interval `every` / one-shot `at` task), `list` (list this bot's scheduled tasks), `update` (modify title, prompt, or schedule), `pause` / `resume`, `run` (trigger immediately once), `cancel_run` (abort an in-flight execution), `delete` (remove a scheduled task), `runs` (view recent execution history of one task). Every scheduled execution runs in an isolated worker session and automatically notifies this bot's main DM when completed, failed, or timed out.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "action": {
-            "type": "string"
-          },
-          "id": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          },
-          "prompt": {
-            "type": "string"
-          },
-          "kind": {
-            "type": "string"
-          },
-          "cronExpr": {
-            "type": "string"
-          },
-          "every": {
-            "type": "string"
-          },
-          "at": {
-            "type": "string"
-          },
-          "timezone": {
-            "type": "string"
-          },
-          "enabled": {
-            "type": "boolean"
-          },
-          "deleteAfterRun": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "action"
-        ],
         "additionalProperties": false
       }
     }
