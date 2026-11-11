@@ -128,4 +128,70 @@ export interface DepthResolution {
   atId: string | null;
 }
 
+// ---------------------------------------------------------------- 行解析（纯）
+
+/**
+ * `NULLIF(col, '')` 的读法：NULL、空串、缺列都是 `null`。
+ *
+ * 也接受数字：源表里会话 id 有整数形态（夹具、`tasks` 的旧接口），`work_items` 落列时已经 `String()` 过了，
+ * 但手写行不必先转一次。
+ */
+function optionalText(value: unknown): string | null {
+  if (typeof value === 'string') return value === '' ? null : value;
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return null;
+}
+
+/** 必填文本列。缺了给空串：看板要能打开，不抛。 */
+function textOf(value: unknown): string {
+  return optionalText(value) ?? '';
+}
+
+/** 整数列。NULL / 缺列 / 非整数都是 `null`（不写 0 兜底）。 */
+function optionalInt(value: unknown): number | null {
+  const parsed =
+    typeof value === 'number' ? value : typeof value === 'string' && value !== '' ? Number(value) : Number.NaN;
+  return Number.isFinite(parsed) && Number.isInteger(parsed) ? parsed : null;
+}
+
+/** 有兜底的整数列（定时运行的 `startedAt` 这类 NOT NULL 字段才用）。 */
+function intOr(value: unknown, fallback: number): number {
+  return optionalInt(value) ?? fallback;
+}
+
+/**
+ * 父链：`parent_work_id` 边数 + 1，**不读列**（§3.1 第一条）。
+ *
+ * `parentOf(id)` 由调用方给：返回该行的 `parent_work_id`，**行不存在时返回 `undefined`**（`null` 表示
+ * 「行在、且是根」）。这样纯函数不用打库，测试与 `BotDb` 都能用同一套规则。
+ *
+ * 断裂的三种情况都不抛：
+ *
+ * - `missing-parent`：`parent_work_id` 指向的行不在（父会话已删、历史悬空 id）；
+ * - `cycle`：父链绕回已经走过的行（包括自己指向自己）；
+ * - `over-limit`：走满 {@link DEPTH_LIMIT} 条边还没到根。
+ *
+ * 断裂时 `depth` 是「能确认的边数 + 2」——承认它还多一层祖先，不冒充根，也不是 0。
+ * `assignmentListSql` / `assignmentByIdSql` 的 CTE 用同一条规则（它只能数到断点，所以两边是「至少」语义，
+ * 环的情况下整数可能不同：CTE 会一直走到 100 边上限）。
+ */
+export function assignmentDepth(
+  row: Pick<WorkItemRow, 'id' | 'parent_work_id'>,
+  parentOf: (id: string) => string | null | undefined,
+): DepthResolution {
+  const seen = new Set<string>([String(row.id)]);
+  let steps = 0;
+  let cursor = optionalText(row.parent_work_id);
+  while (cursor !== null) {
+    if (seen.has(cursor)) return { depth: steps + 2, broken: 'cycle', atId: cursor };
+    const next = parentOf(cursor);
+    if (next === undefined) return { depth: steps + 2, broken: 'missing-parent', atId: cursor };
+    seen.add(cursor);
+    steps += 1;
+    cursor = optionalText(next);
+    if (cursor !== null && steps >= DEPTH_LIMIT) return { depth: steps + 2, broken: 'over-limit', atId: cursor };
+  }
+  return { depth: steps + 1, broken: null, atId: null };
+}
+
 // __APPEND__
