@@ -58,7 +58,7 @@ test('app.work 定义：name / version 1 / 没有 migrate()', () => {
   );
 });
 
-test('注册表：四个旧定义仍在 tasks 数组里，app.work 是追加在最后', () => {
+test('注册表：四个旧定义仍在 tasks 数组里，app.work 与 app.routine 是追加在尾部', () => {
   const platform = source('src/runtime/platform.ts');
   const block = /const assignmentExtension = \{[\s\S]*?as unknown as Extension;/.exec(platform);
   assert.ok(block != null, 'platform.ts 里找不到 assignmentExtension 的装配块');
@@ -80,8 +80,10 @@ test('注册表：四个旧定义仍在 tasks 数组里，app.work 是追加在�
       'this.dmDistillTask',
       'this.scheduler.runTask',
       'this.workTask',
+      // S-d：`app.routine`（每只启用计划一只的闹钟）也是追加，排在最后。
+      'this.scheduler.routineTask',
     ],
-    '旧定义一个都不许拿掉（在途任务要收尾）；app.work 只能是数组最后一个（追加）',
+    '旧定义一个都不许拿掉（在途任务要收尾）；app.work 与 app.routine 只能是数组末尾的追加',
   );
 });
 

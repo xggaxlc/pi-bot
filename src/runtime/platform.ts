@@ -872,7 +872,9 @@ export class Platform {
       name: 'assignments',
       // `this.workTask` 是**追加**（C1-g G4）：四个旧定义仍然在这里、版本不动、没有 `migrate()`。
       // 本单没有一处 `createTask` 指向它，所以这行是零行为变化；真接线在 G4b。
-      tasks: [this.assignmentTask, this.assignmentResumeTask, this.subagentTask, this.memoryDistillTask, this.dmDistillTask, this.scheduler.runTask, this.workTask],
+      // `this.scheduler.routineTask` 是 S-d 的 `app.routine`：
+      // 每只启用的计划一只、长期 `sleeping`；不注册它，`createTask` 就落到 `blocked`（没有定义能接手）。
+      tasks: [this.assignmentTask, this.assignmentResumeTask, this.subagentTask, this.memoryDistillTask, this.dmDistillTask, this.scheduler.runTask, this.workTask, this.scheduler.routineTask],
     } as unknown as Extension;
     this.registry.install(assignmentExtension);
 

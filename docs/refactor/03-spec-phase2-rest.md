@@ -61,6 +61,15 @@ checkpoint 形状（只列新增字段，其余沿用 C1-g）：
 
 ## 2. S-d 用 sleepUntil 换掉进程定时器
 
+> **落地注记（本 PR，`feat/sd-routine`）**：开单时 S-h 已合入（#225），`scheduler.ts` 1293 行，本节写的行号（`timer` :202 / `armTimer` :245 / `tick` :547）已过期——三样东西仍在 `scheduler.ts`，只是行号前移到 :227 / :291 / :608。S-b（`skipped` / `overlap` / `restart-miss` / `MAX_CONCURRENT_SCHEDULED_RUNS=3`）已落地，前置条件满足。
+>
+> 实际落地与本文的差异只有三处，都是“规格当天不知道”的：
+> 1. **`app.routine` 的任务定义留在 `scheduler.ts`**（`defineRoutineTask`），没有先建 `routine-task.ts`：§4 的 S-h 剩余两步（`routine-task.ts` / `routine-service.ts`）以 S-d 合入后的形状为基线，这一刀先拆文件会把 `ensure` / CRUD 分成两半再合起来。
+> 2. **到点判定加了进程内串行**（`serializeDueDecision`）。规格没写这一条，但“四只闹钟同时醒、各自数到 0 就认领”会让全局上限失效；旧 `tick` 的串行是天然的，换引擎时要显式补。
+> 3. **`test/scheduler-concurrency.test.ts` 的 `harnessTaskCount` 排除 `app.routine`**：它的 `input` 也带 `scheduleId`，但它不是一次运行。断言一条未改。
+>
+> 升级闸门的收窄（§8 第 1 问）按推荐落地：`checkInFlightWork` 读 `record` 的 `json_extract(record,'$.state.checkpoint.phase')`，只忽略 `app.routine` + `wait`。
+
 今天的叫醒是进程内的：`SchedulerService.timer`（`scheduler.ts:202`）、`armTimer`（:245-258，最长 `MAX_TIMER_SLICE_MS` = 30 秒，:38）、`tick`（:547）。到点时刻在 `scheduled_tasks.next_run_at`，重启靠 `reconcileScheduledTasks`（:707）和 15 分钟追补。S-d 删掉 `timer` / `armTimer` / `tick`。`start()` 不再调用后两者。
 
 错过规则直接用 [S-b](03-spec-scheduler.md) 已写死的那套，不另起队列表：同一计划还在跑 → 一行 `skipped` / `overlap`，推进 next，不投卡片；全局在跑 ≥ 3 → 留下次，**不**写 `skipped`、不改 next；cron/every 过期 ≤ 15 分钟补跑一次，`scheduled_at` 用那个过期的 `next_run_at`；超过则一行 `restart-miss` 并把 next 拨到未来；`at` 多晚都补跑一次。**S-b 没合就不开工。** `f7b1e04` 的 `scheduler.ts` 里还没有 `skipped` 和 `MAX_CONCURRENT_SCHEDULED_RUNS`。

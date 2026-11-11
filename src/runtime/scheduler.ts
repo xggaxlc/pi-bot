@@ -46,8 +46,15 @@ function shortId(prefix: string): string {
   return `${prefix}_${randomBytes(4).toString('hex')}`;
 }
 
-/** Maximum wake timer slice so system sleep/wake or clock drift never stalls due tasks for hours. */
-const MAX_TIMER_SLICE_MS = 30_000;
+/** `app.routine` 的任务名。它是 S-d 之后唯一的定时时钟：每只启用的计划一只，长期睡着。 */
+export const ROUTINE_TASK_NAME = 'app.routine';
+/**
+ * 满员（`MAX_CONCURRENT_SCHEDULED_RUNS`）时闹钟重看的间隔。
+ *
+ * 从前是进程定时器的最长切片，现在只是这只睡着的任务自己的下次醒来时间：到期的档位既不改 `next_run_at`、
+ * 也不写 `skipped`，只是晚 30 秒再看一眼。
+ */
+export const ROUTINE_GATE_RETRY_MS = 30_000;
 /** Recurring tasks overdue within 15 minutes catch up once on restart; older missed recurring slots skip ahead. */
 export const RESTART_CATCHUP_GRACE_MS = 15 * 60_000;
 /**
@@ -137,6 +144,36 @@ export type ScheduledRunTask = Task<
   object
 >;
 
+/** `app.routine` 的输入：只有一个计划 id，其余全部从 `scheduled_tasks` 那一行读。 */
+export interface RoutineInput {
+  scheduleId: string;
+  [key: string]: JsonValue;
+}
+
+/**
+ * `app.routine` 的 checkpoint（S-d）：只有一个相位 `wait`。
+ *
+ * `dueAt` = 这一刻在等的那个 `next_run_at`（**不是 `Date.now()`**）。它只用于自解释与"该不该重新认领"——
+ * 每次醒来都重读计划行，所以盘上的 `next_run_at` 被改过也不会漏跑。
+ */
+type RoutineCheckpoint = { phase: 'wait'; dueAt: number | null };
+
+export type RoutineTask = Task<RoutineInput, RoutineCheckpoint, object, object>;
+
+/** `wait` 那一拍判完之后的下一步：终态，或者睡到某个时刻（`dueAt` 是写进 checkpoint 的那一档）。 */
+type RoutineDecision = { action: 'terminal' } | { action: 'sleep'; until: number; dueAt: number };
+
+/**
+ * 同一计划的一堆闹钟里留哪一只：`dueAt` 与当前 `next_run_at` 一致的那只（`found` 已按 id 升序，所以取 id 最小的）；
+ * `dueAt === null` 的也算合格——它刚建出来、还没判定过，第一拍就会读到当前这一行。
+ */
+function pickRoutine(
+  found: readonly { id: string; dueAt: number | null }[],
+  slot: number,
+): { id: string; dueAt: number | null } | undefined {
+  return found.find((task) => task.dueAt === null || task.dueAt === slot);
+}
+
 export interface SchedulerDeps {
   db: BotDb;
   store: DomainStore;
@@ -224,13 +261,16 @@ async function extractRunStatsAndAnswer(
 }
 
 export class SchedulerService {
-  private timer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
-  private ticking = false;
-  private retickRequested = false;
+  /** `ensureRoutines()` 的进程内串行锁：并发 `create` / `resume` 不能各建一只闹钟。 */
+  private ensureQueue: Promise<unknown> = Promise.resolve();
+  /** 到点判定的进程内串行锁：全局上限要求「数一数 → 认领」之间没人插队。 */
+  private dueQueue: Promise<unknown> = Promise.resolve();
   /** 投递半边（卡片 / 叫醒 / 运行行收尾 / 静默判定）。构造在前，`runTask` 的相位会用到它。 */
   private readonly delivery: RoutineDelivery;
   readonly runTask: ScheduledRunTask;
+  /** S-d：每只启用计划一只的闹钟（长期 `sleeping`）。 */
+  readonly routineTask: RoutineTask;
 
   constructor(private readonly deps: SchedulerDeps) {
     this.delivery = new RoutineDelivery({
@@ -243,6 +283,7 @@ export class SchedulerService {
       settleWorkRun: (info) => this.settleWorkRun(info),
     });
     this.runTask = this.defineRunTask();
+    this.routineTask = this.defineRoutineTask();
   }
 
   private now(): number {
@@ -261,52 +302,155 @@ export class SchedulerService {
     return Number.isFinite(raw) && raw > 0 ? raw : DEFAULTS.taskTimeoutMin;
   }
 
-  /** Start dynamic wake loop after harness resume and startup reconciliation. */
+  /**
+   * S-d：启动时**只认领**，不补跑。
+   *
+   * 第一件事是把每只启用的计划对上一只活着的 `app.routine`（`ensureRoutines`）；之后没有进程定时器了——叫醒完全靠
+   * 那些 durable 任务的 `sleepUntil`。窗口期里没到期的计划因此不会被“第一次启动”的那一下额外跑一遍。
+   */
   start(): void {
     if (this.running) return;
     this.running = true;
-    this.armTimer();
-    void this.tick();
+    void this.ensureRoutines().catch((error) => log.warn('ensuring routine tasks failed', error));
   }
 
   /**
    * Whether the wake loop is armed — `/health?deep=1` reports it (G-6).
    *
-   * A **flag**, not "did something happen in the last N seconds": a scheduler with nothing due does not tick, and
-   * an idle-but-healthy scheduler must not read as `down`.
+   * A **flag**, not "did something happen in the last N seconds": a running scheduler with nothing due has no
+   * wake-up scheduled at all, and an idle-but-healthy scheduler must not read as `down`. Since S-d the clock is the
+   * durable `app.routine` tasks, which survive the process; this flag only says "the service is meant to schedule".
    */
   isRunning(): boolean {
     return this.running;
   }
 
-  /** Disarm wake timer cleanly on shutdown. */
+  /**
+   * 关掉这层“服务在调度”的标记。**不 abort 任何 `app.routine`**：那些任务就是要跨重启活下来的（S-d 的全部意义），
+   * 下一次启动会把它们认领回来。
+   */
   stop(): void {
     this.running = false;
-    if (this.timer) {
-      clearTimeout(this.timer);
-      this.timer = null;
-    }
   }
 
-  armTimer(): void {
-    if (this.timer) {
-      clearTimeout(this.timer);
-      this.timer = null;
+  /**
+   * 认领 / 对账（S-d）：每只启用的计划恰好一只 `app.routine`。
+   *
+   * 真值是 `inspect()` 里活着的任务，**不是** `routine_task_id` 那一列：「任务已建、列没写上」时崩溃，下次照样认领
+   * 得到，不会双触发；列只是缓存，让 `pause` / `delete` 找得到该 abort 哪一只。同一计划两只活任务：留 id 较小的，
+   * 其余在进入下一次 `wait` 之前 abort。
+   *
+   * `force` 把每只都换成新的：`update()` 把下次时间改**更近**的时候，睡着的那只不会提前醒，只能换一只。
+   *
+   * 进程内串行（`ensureQueue`）：并发的 `create` / `resume` 不能各建一只。
+   */
+  ensureRoutines(options: { force?: boolean } = {}): Promise<number> {
+    const run = this.ensureQueue.then(() => this.doEnsureRoutines(options.force === true));
+    this.ensureQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  /**
+   * 让每只闹钟立刻重新判定一次（丢掉当前那只、按计划行重建）。测试与排障用；不在启动路径上。
+   *
+   * 存在的理由：睡着的那只只会在自己的 `dueAt` 醒，一个把 `next_run_at` 拨到过去的测试（或人工改库）没有一个
+   * 合法的“现在就醒”接口；换成新的那只的第一拍就是一次判定。
+   */
+  pokeRoutines(): Promise<number> {
+    return this.ensureRoutines({ force: true });
+  }
+
+  /**
+   * 到点判定串行（S-d）：`MAX_CONCURRENT_SCHEDULED_RUNS` 是进程级闸门，四只闹钟同时醒时不能各自数到 0 就去抢。
+   * 旧 `tick` 的串行是天然的（一个循环）；现在靠这条队列。工作只是几次库访问 + `createTask`，不含睡眠。
+   */
+  private serializeDueDecision<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.dueQueue.then(work, work);
+    this.dueQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private async doEnsureRoutines(force: boolean): Promise<number> {
+    const schedules = this.deps.db
+      .listScheduledTasks({ enabledOnly: true })
+      .filter((schedule) => schedule.nextRunAt !== null);
+    if (schedules.length === 0) return 0;
+    const live = await this.liveRoutineTasks();
+    let rearmed = 0;
+    for (const schedule of schedules) {
+      const found = live.get(schedule.id) ?? [];
+      const keep = force ? undefined : pickRoutine(found, schedule.nextRunAt!);
+      for (const task of found) {
+        if (keep && task.id === keep.id) continue;
+        await this.abortRoutineTask(task.id, schedule.id);
+      }
+      if (keep) {
+        this.deps.db.setRoutineTaskId(schedule.id, keep.id);
+        continue;
+      }
+      try {
+        await this.createRoutineTask(schedule);
+        rearmed += 1;
+      } catch (error) {
+        // 建不出来不能把别的计划拖下水：这一只下一轮（或下一次启动）再试，日志里看得到原因。
+        log.warn(`creating the routine task of schedule ${schedule.id} failed`, error);
+      }
     }
-    if (!this.running) return;
-    const earliest = this.deps.db.earliestNextRunAt();
-    if (earliest === null) return;
-    let delay = Math.min(Math.max(0, earliest - this.now()), MAX_TIMER_SLICE_MS);
-    // 满员时到期计划「留下次切片再试」：此时 `next_run_at` 留在过去，若照常算 0 就会变成 0 ms 空转。
-    // 抬到一个切片的最小间隔即可 —— 那条计划一点没丢，只是要等有空位。
-    if (this.deps.db.countRunningScheduledTasks() >= MAX_CONCURRENT_SCHEDULED_RUNS) {
-      delay = Math.max(delay, MAX_TIMER_SLICE_MS);
+    return rearmed;
+  }
+
+  /** 活着的 `app.routine`，按计划分组，id 升序（= 创建顺序）。 */
+  private async liveRoutineTasks(): Promise<Map<string, { id: string; dueAt: number | null }[]>> {
+    const grouped = new Map<string, { id: string; dueAt: number | null }[]>();
+    const inspection = await this.deps.harness().inspect(bgCtx);
+    for (const item of inspection.tasks) {
+      const record = item.record;
+      if (record.kind !== ROUTINE_TASK_NAME) continue;
+      const scheduleId = (record.input as { scheduleId?: unknown } | undefined)?.scheduleId;
+      if (typeof scheduleId !== 'string' || !scheduleId) continue;
+      const checkpoint = (record.state as { checkpoint?: { dueAt?: unknown } }).checkpoint;
+      const dueAt = typeof checkpoint?.dueAt === 'number' && Number.isFinite(checkpoint.dueAt) ? checkpoint.dueAt : null;
+      const list = grouped.get(scheduleId) ?? [];
+      list.push({ id: String(record.id), dueAt });
+      grouped.set(scheduleId, list);
     }
-    this.timer = setTimeout(() => {
-      this.timer = null;
-      void this.tick();
-    }, delay);
-    this.timer.unref?.();
+    for (const list of grouped.values()) list.sort((left, right) => Number(left.id) - Number(right.id));
+    return grouped;
+  }
+
+  /** 建一只闹钟，owner 是该 Bot 的 DM、`background: true`（不挡对话、不被「全部停止」的会话 abort 牵连）。 */
+  private async createRoutineTask(schedule: ScheduledTask): Promise<string> {
+    if (!this.deps.store.getBot(schedule.botId)) {
+      throw new Error(`所属 Bot「${schedule.botId}」不存在`);
+    }
+    const dm = await this.deps.ensureDmThread(schedule.botId);
+    const id = await this.deps.harness().commit(async (tx) => {
+      const created = await tx.createTask(
+        this.routineTask,
+        { scheduleId: schedule.id } as RoutineInput,
+        { ownership: { kind: 'conversation' }, conversationId: dm.id, background: true },
+      );
+      return String(created);
+    }, bgCtx);
+    this.deps.db.setRoutineTaskId(schedule.id, id);
+    return id;
+  }
+
+  /** abort 一只闹钟，并把缓存列里属于它的那个值清掉（不是它就不动，别把刚认领的那只抹了）。 */
+  private async abortRoutineTask(routineTaskId: string, scheduleId: string): Promise<void> {
+    try {
+      await this.deps.harness().abortTask(Number(routineTaskId) as TaskId, bgCtx);
+    } catch (error) {
+      log.warn(`aborting routine task ${routineTaskId} of schedule ${scheduleId} failed`, error);
+    }
+    const row = this.deps.db.getScheduledTask(scheduleId);
+    if (row && row.routineTaskId === routineTaskId) this.deps.db.setRoutineTaskId(scheduleId, null);
   }
 
   list(botId?: string): ScheduledTask[] {
@@ -362,6 +506,8 @@ export class SchedulerService {
       deliver: 'card',
       runningRunId: null,
       runtimeTaskId: null,
+      // 闹钟由 `start()` / `resume` 的 `ensureRoutines()` 建，`create()` 不在这里建（`createTask` 是异步的）。
+      routineTaskId: null,
       nextRunAt,
       lastRunAt: null,
       lastStatus: null,
@@ -375,7 +521,7 @@ export class SchedulerService {
     });
 
     this.publish(schedule.botId, schedule);
-    this.armTimer();
+    this.syncRoutine(schedule);
     return { ok: true, schedule };
   }
 
@@ -468,8 +614,22 @@ export class SchedulerService {
     });
 
     this.publish(updated.botId, updated);
-    this.armTimer();
+    this.syncRoutine(updated);
     return { ok: true, schedule: updated };
+  }
+
+  /**
+   * 计划行改了之后把闹钟对齐（S-d）：停用 → abort 并清列；启用 → 确保一只、下次时间变了就换一只。
+   *
+   * 得换而不是等：睡着的那只只在自己的 `dueAt` 醒，`update()` 把下次时间改**更近**的话，原来那只要到旧的
+   * `dueAt` 才会醒 —— 中间那几档就漏了。
+   */
+  private syncRoutine(schedule: ScheduledTask): void {
+    if (!schedule.enabled || schedule.nextRunAt === null) {
+      if (schedule.routineTaskId) void this.abortRoutineTask(schedule.routineTaskId, schedule.id);
+      return;
+    }
+    void this.ensureRoutines().catch((error) => log.warn('ensuring routine tasks failed', error));
   }
 
   async pause(
@@ -529,7 +689,6 @@ export class SchedulerService {
       updatedAt: now,
     });
     this.publish(updated.botId, updated);
-    this.armTimer();
     return { ok: true, schedule: updated, message: `已中止定时任务「${updated.title}」的当前运行实例。` };
   }
 
@@ -549,15 +708,17 @@ export class SchedulerService {
         log.warn(`aborting runtime task ${existing.runtimeTaskId} on schedule delete failed`, error);
       }
     }
+    // 闹钟（`app.routine`）跟着计划一起走：不 abort 的话它还会在下一次 `next_run_at` 醒一次（然后发现计划没了）。
+    if (existing.routineTaskId) await this.abortRoutineTask(existing.routineTaskId, id);
     this.deps.db.deleteScheduledTask(id);
     this.publish(existing.botId, undefined, id);
-    this.armTimer();
     return { ok: true, message: `已删除定时任务「${existing.title}」（#${id}）。` };
   }
 
   async deleteForBot(botId: string): Promise<number> {
     const tasks = this.deps.db.listScheduledTasks({ botId });
     for (const item of tasks) {
+      if (item.routineTaskId) await this.abortRoutineTask(item.routineTaskId, item.id);
       if (item.runtimeTaskId) {
         try {
           await this.deps.harness().abortTask(Number(item.runtimeTaskId) as TaskId, bgCtx);
@@ -570,7 +731,6 @@ export class SchedulerService {
     for (const item of tasks) {
       this.publish(botId, undefined, item.id);
     }
-    this.armTimer();
     return removed;
   }
 
@@ -598,66 +758,57 @@ export class SchedulerService {
       return { ok: false, message: `所属 Bot「${existing.botId}」不存在` };
     }
 
+    // 手动「立即运行」不碰正在睡的闹钟（S-d）：它那一档由 `running_run_id` 与唯一索引挡住重叠，
+    // 下一次醒来会发现「上一次还在跑」而记一行 `overlap`。
     const launched = await this.launchRun(existing, 'manual', this.now());
     if (launched.ok === false) return launched;
-    this.armTimer();
     return launched;
   }
 
-  /** Execute due scheduled tasks; serialized so concurrent wakeups never launch overlapping runs of the same job. */
-  async tick(): Promise<number> {
-    if (!this.running) return 0;
-    if (this.ticking) {
-      this.retickRequested = true;
-      return 0;
+  /**
+   * 停机超过宽限（cron / every）：不补跑，但**留下历史**——不然「错付了」和「按时跑了但没结果」在运行记录里
+   * 长得一模一样。库里每个计划只有一个 `next_run_at`，所以只针对这一档记一行，不为中间的空档各写一行（D151）。
+   *
+   * 两个调用口：启动对账（`reconcileScheduledTasks`）与 `app.routine` 的 `wait` 醒来（机器睡了几小时、进程一直在）。
+   * 两道都幂等：槽位唯一索引挡住第二行，`next_run_at` 已在未来就什么都不做。返回是否真的推了一档。
+   */
+  private writeRestartMiss(schedule: ScheduledTask, now: number): boolean {
+    if (
+      !schedule.enabled ||
+      schedule.kind === 'at' ||
+      schedule.nextRunAt === null ||
+      now - schedule.nextRunAt <= RESTART_CATCHUP_GRACE_MS
+    ) {
+      return false;
     }
-    this.ticking = true;
-    let launchedCount = 0;
-    try {
-      do {
-        this.retickRequested = false;
-        const now = this.now();
-
-        // 1) 上一次还在跑（S-b / D151）。`listDueScheduledTasks` 挡掉 `running_run_id` 非空的行，所以这些到期
-        //    槽位必须单独查；每个计划只处理当前这一个 `next_run_at`，落一行 `skipped` 后把 next 推走。
-        for (const schedule of this.deps.db.listOverlappingScheduledTasks(now)) {
-          if (!this.running) break;
-          this.recordOverlapSkip(schedule, now);
-        }
-
-        // 2) 到期计划。满员时**不启动、不写行、不改 next_run_at**：下一个 ≤30 秒的切片再看一眼（列表按
-        //    `next_run_at ASC` 排，最早到期的在前面，不会被后来的插队饿死）。
-        const due = this.deps.db.listDueScheduledTasks(now);
-        for (const schedule of due) {
-          if (!this.running) break;
-          if (this.deps.db.countRunningScheduledTasks() >= MAX_CONCURRENT_SCHEDULED_RUNS) break;
-          // Re-read fresh row in case a manual run or pause landed concurrently.
-          const fresh = this.deps.db.getScheduledTask(schedule.id);
-          if (!fresh || !fresh.enabled || fresh.runningRunId) continue;
-
-          if (!this.deps.store.getBot(fresh.botId)) {
-            const disabled = this.deps.db.upsertScheduledTask({
-              ...fresh,
-              enabled: false,
-              nextRunAt: null,
-              lastError: `所属 Bot「${fresh.botId}」已被删除，自动停用`,
-              updatedAt: now,
-            });
-            this.publish(disabled.botId, disabled);
-            continue;
-          }
-
-          const res = await this.launchRun(fresh, 'scheduled', now);
-          if (res.ok) launchedCount += 1;
-        }
-      } while (this.retickRequested && this.running);
-    } catch (error) {
-      log.warn('scheduler tick failed', error);
-    } finally {
-      this.ticking = false;
-      this.armTimer();
+    const missedAt = schedule.nextRunAt;
+    const recorded = this.deps.db.insertScheduledTaskRunIfSlotFree({
+      id: shortId('sr'),
+      scheduleId: schedule.id,
+      botId: schedule.botId,
+      trigger: 'scheduled',
+      status: 'skipped',
+      workerConversationId: null,
+      runtimeTaskId: null,
+      startedAt: now,
+      completedAt: now,
+      result: '',
+      error: '',
+      notifiedAt: null,
+      scheduledAt: missedAt,
+      skipReason: 'restart-miss',
+    });
+    if (recorded) {
+      log.info(`scheduled task ${schedule.id}: slot ${missedAt} skipped (missed while the process was down)`);
     }
-    return launchedCount;
+    const nextRunAt = computeNextRunAt(this.specOf(schedule), now, { lastRunAt: schedule.lastRunAt });
+    const updated = this.deps.db.upsertScheduledTask({
+      ...schedule,
+      nextRunAt,
+      updatedAt: now,
+    });
+    this.publish(updated.botId, updated);
+    return true;
   }
 
   private specOf(schedule: ScheduledTask): ScheduleSpec {
@@ -896,43 +1047,7 @@ export class SchedulerService {
           continue;
         }
 
-        if (
-          schedule.enabled &&
-          schedule.kind !== 'at' &&
-          schedule.nextRunAt !== null &&
-          now - schedule.nextRunAt > RESTART_CATCHUP_GRACE_MS
-        ) {
-          // 停机超过 15 分钟：不补跑，但**留下历史**——不然「错过了」和「按时跑了但没结果」在运行记录里长得一模一样。
-          // 库里每个计划只有一个 `next_run_at`，所以只针对这一档记一行，不为中间的空档各写一行（D151）。
-          const missedAt = schedule.nextRunAt;
-          const recorded = this.deps.db.insertScheduledTaskRunIfSlotFree({
-            id: shortId('sr'),
-            scheduleId: schedule.id,
-            botId: schedule.botId,
-            trigger: 'scheduled',
-            status: 'skipped',
-            workerConversationId: null,
-            runtimeTaskId: null,
-            startedAt: now,
-            completedAt: now,
-            result: '',
-            error: '',
-            notifiedAt: null,
-            scheduledAt: missedAt,
-            skipReason: 'restart-miss',
-          });
-          if (recorded) {
-            log.info(`scheduled task ${schedule.id}: slot ${missedAt} skipped (missed while the process was down)`);
-          }
-          const nextRunAt = computeNextRunAt(this.specOf(schedule), now, { lastRunAt: schedule.lastRunAt });
-          const updated = this.deps.db.upsertScheduledTask({
-            ...schedule,
-            nextRunAt,
-            updatedAt: now,
-          });
-          this.publish(updated.botId, updated);
-          advancedSchedules += 1;
-        }
+        if (this.writeRestartMiss(schedule, now)) advancedSchedules += 1;
       }
     } catch (error) {
       log.warn('reconciling scheduled tasks failed', error);
@@ -992,7 +1107,6 @@ export class SchedulerService {
       publish: (botId, schedule, deletedId) => this.publish(botId, schedule, deletedId),
       archiveThread: this.deps.archiveThread,
       unsubscribe: this.deps.unsubscribe,
-      armTimer: () => this.armTimer(),
     });
   }
 
@@ -1003,6 +1117,92 @@ export class SchedulerService {
    */
   async deliverRunResult(info: ScheduledRunDelivery, ctx: Context = bgCtx): Promise<void> {
     await this.delivery.deliverRunResult(info, ctx);
+  }
+
+  /**
+   * `app.routine` v1（S-d）：**只有 `wait` 一个相位**。
+   *
+   * 每只启用的计划一只，owner = 该 Bot 的 DM，`background: true`（不挡对话、不被会话 abort 與级联带走）。
+   * 每夭─醒就重读计划行、把四类判定在那一次调用里判完、然后重新睡到下一档。
+   *
+   * 不设 `launch` / `settle` 相位：那两个相位在「建了子任务、还没睡下」时崩溃，重启会再走一遍。
+   */
+  private defineRoutineTask(): RoutineTask {
+    return defineTask<RoutineInput, RoutineCheckpoint, object, object>({
+      name: ROUTINE_TASK_NAME,
+      version: 1,
+      initial: () => ({ phase: 'wait', dueAt: null }),
+      phases: {
+        wait: async (task, runtime, ctx) => {
+          const scheduleId = task.input.scheduleId;
+          const taskId = String(runtime.taskId);
+          // 崩溃在「任务已建、列没写上」：自己是这只计划的闹钟，列空着就补写（不覆盖别人先写的）。
+          this.deps.db.setRoutineTaskId(scheduleId, taskId, { claimOnly: true });
+
+          const finish = async (): Promise<void> => {
+            await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'completed', result: {} } }), ctx);
+          };
+
+          // 四类判定在**进程内串行**里判完：全局上限（「已有 ≥3 个在跑就等」）只有在「数一数 → 认领」之间
+          // 没有别人插队时才成立（旧 `tick` 是靠它自己串行天然的）。锁里不放任何 `sleepUntil`：一睡就卡住别人。
+          const decision = await this.serializeDueDecision(async (): Promise<RoutineDecision> => {
+            const schedule = this.deps.db.getScheduledTask(scheduleId);
+            const now = this.now();
+            // 计划删了 / 停了 / 没有下一次：这只闹钟到头，不另建。
+            if (!schedule || !schedule.enabled || schedule.nextRunAt === null) return { action: 'terminal' };
+            // 还没到点（含「醒来偏早」与「下次时间被改到更远」）：睡到盘上这一行的 `next_run_at`，不是 `Date.now()`。
+            if (schedule.nextRunAt > now) return { action: 'sleep', until: schedule.nextRunAt, dueAt: schedule.nextRunAt };
+
+            const slot = schedule.nextRunAt;
+            if (schedule.runningRunId) {
+              // 上一次还在跑（S-b）：同一档记一行 `skipped` / `overlap`，再把 next 推走。
+              this.recordOverlapSkip(schedule, now);
+            } else if (this.deps.db.countRunningScheduledTasks() >= MAX_CONCURRENT_SCHEDULED_RUNS) {
+              // 满员：**不写 `skipped`、不改 `next_run_at`**，留到 30 秒后再看。`dueAt` 保持这一档。
+              return { action: 'sleep', until: now + ROUTINE_GATE_RETRY_MS, dueAt: slot };
+            } else if (schedule.kind !== 'at' && now - slot > RESTART_CATCHUP_GRACE_MS) {
+              // 停摆超过宽限：一行 `restart-miss`，把 next 拨到未来，不补跑。
+              this.writeRestartMiss(schedule, now);
+            } else if (!this.deps.store.getBot(schedule.botId)) {
+              // 所属 Bot 被删了：自动停用（与旧 `tick` 同一个行为，不建子任务）。
+              const disabled = this.deps.db.upsertScheduledTask({
+                ...schedule,
+                enabled: false,
+                nextRunAt: null,
+                lastError: `所属 Bot「${schedule.botId}」已被删除，自动停用`,
+                updatedAt: now,
+              });
+              this.publish(disabled.botId, disabled);
+            } else {
+              const launched = await this.launchRun(schedule, 'scheduled', now);
+              if (launched.ok === false) {
+                // 这一档已经被人认领（手动触发 / 崩溃重放）：不再 `createTask`，睡到下一档。
+                log.info(`routine ${taskId}: slot ${slot} of ${scheduleId} was already claimed`);
+              }
+            }
+
+            const fresh = this.deps.db.getScheduledTask(scheduleId);
+            if (!fresh || !fresh.enabled || fresh.nextRunAt === null) return { action: 'terminal' };
+            return { action: 'sleep', until: fresh.nextRunAt, dueAt: fresh.nextRunAt };
+          });
+
+          if (decision.action === 'terminal') {
+            await finish();
+            return;
+          }
+          await runtime.sleepUntil(decision.until, { phase: 'wait', dueAt: decision.dueAt }, ctx);
+        },
+      },
+
+      abort: async (task, runtime, ctx) => {
+        // 列里如果不是自己（已经换上另一只）就别乱清：那只才是当前的闹钟。
+        const row = this.deps.db.getScheduledTask(task.input.scheduleId);
+        if (row && row.routineTaskId === String(runtime.taskId)) {
+          this.deps.db.setRoutineTaskId(task.input.scheduleId, null);
+        }
+        await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'aborted' } }), ctx);
+      },
+    });
   }
 
   private defineRunTask(): ScheduledRunTask {
@@ -1285,7 +1485,6 @@ export class SchedulerService {
           });
           this.publish(updated.botId, updated);
         }
-        this.armTimer();
         await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'aborted' } }), ctx);
       },
     });

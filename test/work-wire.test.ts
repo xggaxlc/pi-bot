@@ -82,6 +82,7 @@ const ctx = BACKGROUND_CONTEXT;
 
 const { app, platform } = await import('../src/server.js');
 const { createWorkDeliveryPorts } = await import('../src/runtime/work-delivery.js');
+const { pumpRoutines } = await import('./helpers/routine.js');
 type WorkDelivery = import('../src/runtime/work-task.js').WorkDelivery;
 
 const fakeModel = { provider: 'fake', modelId: 'fake-1' };
@@ -338,7 +339,7 @@ test('定时运行：claim 推一次、settle 不再推第二格；重放结算�
 
   // 把这一格拨到过去，让 tick() 用**计划触发**那条路启动（手动触发不推进 next_run_at）。
   platform.db.db.prepare('UPDATE scheduled_tasks SET next_run_at = ? WHERE id = ?').run(Date.now() - 1_000, scheduleId);
-  await platform.scheduler.tick();
+  await pumpRoutines(platform);
 
   const claimed = platform.db.getScheduledTask(scheduleId)!;
   const runId = claimed.runningRunId!;

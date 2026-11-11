@@ -297,6 +297,13 @@ export interface ScheduledTask {
   runningRunId: string | null;
   /** Active `pi-durable` task id while executing; `null` when idle. */
   runtimeTaskId: string | null;
+  /**
+   * 这只计划的 `app.routine`（S-d 的闹钟）；`null` = 还没闹钟。
+   *
+   * **和 `runtimeTaskId` 不是一回事**：那一列指「这一次 `routine_run`」，跑完就清掉；这一列指「长期睡着的闹钟」，
+   * 只在计划停用 / 删除 / 换上下次时间时被 abort 并重写。把两列当一个用，删一次计划就再也叫不醒它。
+   */
+  routineTaskId: string | null;
   nextRunAt: number | null;
   lastRunAt: number | null;
   lastStatus: ScheduledRunStatus | null;

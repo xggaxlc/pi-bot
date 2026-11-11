@@ -3180,3 +3180,19 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - **② `bash` 会抢答「查个网页」**：`bash` + curl 也能读网页，实测 4 次里 1 次模型直接 curl、没走 web_fetch（`--only 7` 第一次那轮）。这不是 P-d 的缺陷（`bash` 常驻是规矩），但**别把 #7 当「模型一定先搜索」的证据**；`env_list` 那条（#9）没有常驻替代物，才是干净的正向样本。
   - **③ 冻结的机器清单仍然点名一个类**：`prompts/kernel/remote-environments.md` 里有 `remote_*` 通配（不是具体工具名，所以门禁不拦）。模型第一轮看到「必须用对应的 `remote_*` 工具」而它们都不在——它得先 `tool_search`。这是有意的（先搜再用），但如果实际用下来模型屡屡直接调 `remote_bash` 吃 `unoffered`，下一刀应该把那句话改成点名 `tool_search`，或干脆等 R-e 把机器段一起删。
   - **回滚 = revert 本 PR**。会话里已经写下的 `modelTools.add`（`tool_search` 加载过的）在旧代码上调用会失败，可见、不清库。无表、无 yaml、无迁移；`app.thread` 上残留的 `frozenMcp` 键旧代码只写不读（`initial()` 里已没有它），不需要迁移。
+
+### D175. 定时改用 durable 任务做闹钟：`app.routine` 换掉进程 `setTimeout`（S-d）
+
+- **日期**：2026-11-11
+- **状态**：已实现，待评审（分支 `feat/sd-routine`；规格 `docs/refactor/03-spec-phase2-rest.md` §2）
+- **背景**：0.6.0 的叫醒是进程内的：`SchedulerService.timer` / `armTimer()`（最长 30 秒切片）/ `tick()`，到点时刻存在 `scheduled_tasks.next_run_at`，重启靠启动对账 + 15 分钟宽限。进程不在的那段时间，定时没有任何持久化的“闹钟”，全靠启动那一刻补看一遍；`tick` 同时承担「数全局并发 → 认领槽位」的串行，因为定时、`sleepUntil` 与升级闸门都在同一张表上，任何一处漏判都会变成重复或漏跑。
+- **决定**：
+  1. **每只启用计划一只 `app.routine` v1**：`input = { scheduleId }`，owner = 该 Bot 的 DM，`background: true`。只有一个相位 `wait`，checkpoint `{ phase:'wait', dueAt }`，`dueAt` 是当时的 `next_run_at`（不是 `Date.now()`）。醒来同一次调用判完四类顺序：计划删/停 → 终态；已有未终态运行 → `overlap` 并睡到推进后的 next；全局在跑 ≥3 → 睡 `now+30s` 且 `next_run_at` / `dueAt` 都不动、不写 `skipped`；cron/every 过期 > 15 分钟 → `restart-miss`；否则 `createTask(app.work, kind=routine_run)`，槽位用 `dueAt`。
+  2. **不设 `launch` / `settle` 相位**：那两个相位在「建了子任务、还没睡下」时崩溃，重启会再走一遍，等于重复触发。
+  3. **`scheduled_tasks.routine_task_id` 是缓存，不是真值**：认领靠 `inspect()` 里活着的 `app.routine`（按 `input.scheduleId`），所以「任务已建、列没写上」时崩溃也不会双触发。同一计划两只活任务留 id 小的，其余在进入下一次 `wait` 之前 abort。`runtime_task_id` 继续表示「这一次运行」，两列不混。
+  4. **`pause` / `delete` / `deleteForBot` = abort 闹钟并清列；`create` / `update` / `resume` = 再 ensure。** 下次时间被改**近**时必须换一只（睡着的那只只在自己的 `dueAt` 醒，等它就漏了中间几档）。
+  5. **到点判定在进程内串行**（`serializeDueDecision`）：全局上限要求「数一数 → 认领」之间没人插队，四只闹钟同时醒时否则会各自数到 0 就抢。锁里不放任何 `sleepUntil`。
+  6. **同一版里收窄升级闸门**：`checkInFlightWork` 忽略 `kind=app.routine` 且 `state.checkpoint.phase='wait'` 的行。不带这条，下一版升级会被自己的闹钟永久拒绝（它是长期 `sleeping` 的）。
+- **不做**：不留 `scheduler.engine=legacy`；不新增队列表；不给漏跑加「重试队列」（那一档就是漏一次，不是重复）；不改 `routine-delivery.ts`；不改 `schedule_task` 工具参数。
+- **验证**：`test/routine-durable.test.ts` 6 条（到点前重启→恰好 1 次；重启两次仍一只；两只留 id 小的；满 3 个留档不动 next 且无 `skipped`；过期 2 小时 `restart-miss` 不补跑；`scheduler.ts` 里 `grep armTimer` / `setTimeout(` 为空），另有 `scheduler.test` / `scheduler-concurrency` / `work-wire` 改用 `pumpRoutines(platform)` 驱动（断言未改）。
+- **回滚**：恢复升级前的 `bot.db` / `runtime.db` 两份备份并装回旧版本。只 revert 代码不行——旧 `tick` 按 `next_run_at` 跑，库里睡着的 `app.routine` 醒来也会跑，同一档两次。

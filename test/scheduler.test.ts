@@ -87,6 +87,7 @@ fs.writeFileSync(
 const { app, platform } = await import('../src/server.js');
 const { conversationIdOf } = await import('../src/runtime/ids.js');
 const { RESTART_CATCHUP_GRACE_MS } = await import('../src/runtime/scheduler.js');
+const { pumpRoutines } = await import('./helpers/routine.js');
 
 const ctx = BACKGROUND_CONTEXT;
 const fakeModel = { provider: 'fake', modelId: 'fake-1' };
@@ -222,7 +223,7 @@ test('scheduled run executes in an isolated worker and delivers a straight-to-ch
   const existing = platform.db.getScheduledTask(schedule.id)!;
   const slot = Date.now() - 100;
   platform.db.upsertScheduledTask({ ...existing, nextRunAt: slot });
-  const launched = await platform.scheduler.tick();
+  const launched = await pumpRoutines(platform);
   assert.equal(launched, 1, 'due schedule must launch exactly one run');
 
   await waitFor(() => {
