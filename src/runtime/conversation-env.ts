@@ -120,14 +120,17 @@ export function withHostKeyReport(env: ExecutionEnv, envId: string): ExecutionEn
   return new Proxy(env, {
     get(target, property) {
       const value = Reflect.get(target, property, target);
-      if (typeof value !== 'function') return value;
+      // Only operations are wrapped. Identity (`id`, `cwd`), symbols and `constructor` pass through untouched, and so
+      // does `cleanup`: it answers `void`, so there is no `Result` to carry a code, and a host-key failure while
+      // shutting down is a shutdown detail, not something the model has to see. `then` stays unwrapped so the environment
+      // never looks like a thenable.
+      if (typeof property !== 'string' || typeof value !== 'function') return value;
+      if (property === 'constructor' || property === 'then' || property === 'cleanup') return value;
       return async (...args: unknown[]) => {
         try {
           return reportHostKeyResult(await (value as (...inner: unknown[]) => Promise<unknown>).apply(target, args), envId);
         } catch (error) {
           const code = hostKeyFailure(error);
-          // `cleanup` answers void; a host-key failure there has no Result to carry the code, so the throw keeps its
-          // original text. Every operation the tools use returns a Result.
           if (!code) throw error;
           return { ok: false, error: hostKeyError(code, envId, error) };
         }

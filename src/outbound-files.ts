@@ -376,6 +376,10 @@ export interface RemoteOutboundSourceInput {
 export async function readRemoteOutboundSource(input: RemoteOutboundSourceInput): Promise<OutboundSourceBytes> {
   const raw = input.rawPath.trim();
   if (!raw) throw new OutboundFileError('empty_path', 'path 不能为空：给出工作区内的文件路径。');
+  // 没有根就不知道该机器的工作区是什么：不能拿本进程的 cwd 去凑一个，那会把路径解析到本机。
+  if (!input.root) {
+    throw new OutboundFileError('outside_root', '这个会话的执行环境没有工作目录，无法判断文件是否在工作区内，没有投递。');
+  }
   const shown = echoPath(raw);
   const target = raw.startsWith('/') ? path.posix.resolve(raw) : path.posix.resolve(input.root, raw);
   const canonical = await input.env.canonicalPath(target, input.context);
