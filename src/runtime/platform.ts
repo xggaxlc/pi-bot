@@ -85,7 +85,8 @@ import { createLogger } from '../log.js';
 import { createApprovals } from './approvals.js';
 import type { ApprovalInput, Decision, EvaluationInput } from './approvals.js';
 import { createMigrations } from './migrations.js';
-import { AppThread, AppThreadIndex } from './docs.js';
+import { AppThread } from './docs.js';
+import { threadIndexBotId, threadIndexRows } from './thread-index.js';
 import type { ThreadDoc } from './docs.js';
 import { buildConversationEnv, resolveConversationEnvId } from './conversation-env.js';
 import { EventBus } from './events.js';
@@ -99,6 +100,7 @@ import { conversationIdOf, conversationKey, entryIdOf } from './ids.js';
 import { ModelManager, NoModelConfiguredError } from './models.js';
 import type { PluginServices } from './services.js';
 import { ThreadService } from './threads.js';
+import type { ThreadSummary } from './threads.js';
 import { createAssignmentResumeTask, createAssignmentTask } from './assignment.js';
 import { assignRequestId, isHandoffRequest, reportExhaustedRequestId, scheduledReportRequestId } from './work-ids.js';
 import { stampOpenColumns } from './work-status.js';
@@ -1193,7 +1195,19 @@ export class Platform {
       // session, or a cron worker (D131). Read at call time — the board changes while the process runs. Two id
       // columns per row, not `SELECT *`: the prune needs the ids and nothing else (D136).
       () => this.db.referencedConversationIds(),
+      // P-b（D178）：`thread_index` 表就在 `bot.db`，线程索引的读路径全部走它。
+      this.db.db,
     );
+
+    // P-b：先把 `bot.db` 的 `thread_index` 跟文档对齐一次（老库第一次升上来就是在这里灌全量），再跑下面两个
+    // 依赖它的清理：`hideLegacyTaskThreads()` 与 `archiveDuplicateDmThreads()` 现在都读表。一次快照 336 行
+    // 元数据，不扫 entries；失败不致命——下面的 `threads()` 读不到行只会让侧栏少东西，抛出会连进程都起不来。
+    try {
+      const { entries, changed } = await this.threads.reconcileThreadIndex();
+      log.info(`thread_index reconciled: ${entries} entry(s), ${changed} row(s) written`);
+    } catch (error) {
+      log.warn('reconciling thread_index from app.thread-index failed', error);
+    }
 
     const expired = this.db.expirePendingApprovals();
     if (expired > 0) log.info(`expired ${expired} approval(s) left over from a previous process`);
@@ -1218,10 +1232,8 @@ export class Platform {
     // Chunks indexed before their conversation's bot was known carry `bot_id = ''` and are invisible to
     // `searchChunks`, which filters by bot. Fill them in once, from the thread index.
     try {
-      const index = await this.harness.snapshot(AppThreadIndex, ctx);
-      const bots = new Map(Object.entries(index?.threads ?? {}).map(([conversationId, thread]) => [conversationId, thread.botId]));
       const { updated, unresolved } = this.memoryDb.backfillMissingBotIds(
-        (conversationId) => bots.get(conversationId) ?? this.threads.botIdOf(conversationId),
+        (conversationId) => threadIndexBotId(this.db.db, conversationId) ?? this.threads.botIdOf(conversationId),
       );
       if (updated > 0) log.info(`backfilled chunks.bot_id for ${updated} conversation(s)`);
       if (unresolved > 0) log.warn(`${unresolved} conversation(s) with chunks have no known bot; left without one`);
@@ -1486,11 +1498,10 @@ export class Platform {
     const thread = await this.harness.snapshot(AppThread, conversationIdOf(conversationId), ctx);
     let botId = thread?.botId ?? '';
     if (!botId) {
-      const index = await this.harness.snapshot(AppThreadIndex, ctx);
-      const indexed = index?.threads[conversationId];
-      if (indexed?.botId) {
-        botId = indexed.botId;
-      } else {
+      // P-b（D178）：索引那一条改走主键点查，不再为了一个 botId 快照整份索引。
+      const indexed = await this.threads.thread(conversationId);
+      botId = indexed?.botId ?? '';
+      if (!botId) {
         // Fallback: resolve the conversation through the board, then private subagents, then cron runs. Three
         // indexed lookups instead of reading a page of each table and scanning it in JS (D136).
         const task = this.db.taskByConversation(conversationId);
@@ -1553,21 +1564,25 @@ export class Platform {
         );
     if (existing !== undefined) return { conversationId: conversationKey(existing), created: false };
 
+    let written: ThreadSummary | undefined;
     const conversation = await this.harness.createConversation(
       {
         ownership: { kind: 'task', taskId: input.runtimeTaskId },
-        init: (tx, id) =>
-          this.threads.applyThread(tx, id, {
+        init: async (tx, id) => {
+          written = await this.threads.applyThread(tx, id, {
             botId: bot.id,
             kind: 'task',
             title: input.title,
             // The board id, not the harness id: this is what the prompt renders as 「任务 #x」.
             taskId: input.boardTaskId,
             depth: input.depth,
-          }),
+          });
+        },
       },
       ctx,
     );
+    // 文档提交成功之后才写表（P-b）：两步之间崩溃，下一次启动的 `reconcileThreadIndex()` 用文档补回。
+    if (written) this.threads.recordThread(written);
     return { conversationId: conversationKey(conversation.id), created: true };
   }
 
@@ -1576,8 +1591,21 @@ export class Platform {
    * it and `botIdOf()` resolves through it — but it must never appear as a window in the sidebar (D53).
    */
   async listThreads(botId?: string) {
-    const threads = (await this.threads.threads()).filter((thread) => thread.kind === 'dm');
-    return botId ? threads.filter((thread) => thread.botId === botId) : threads;
+    // P-b（D178）：`WHERE kind = 'dm'` 在 SQL 里（不是快照后 JS 过滤）：不带 `botId` 时也只返回 DM，那 310 条
+    // task 线程不会再一次被推进响应。
+    return threadIndexRows(this.db.db, botId ? { kind: 'dm', botId } : { kind: 'dm' });
+  }
+
+  /**
+   * The one thread behind `GET /api/threads/:id`. Primary-key point query instead of "list every thread, then find":
+   * the route used to `listThreads()` the whole index just to name one window.
+   *
+   * **dms only**, because that is exactly what the route got before (`listThreads()` filters `kind === 'dm'`): a task's
+   * worker conversation must stay out of the sidebar (D53), and the field has always been `undefined` for it.
+   */
+  async thread(conversationId: string) {
+    const row = await this.threads.thread(conversationId);
+    return row?.kind === 'dm' ? row : undefined;
   }
 
   /**

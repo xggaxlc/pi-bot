@@ -2,6 +2,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { AgentDoc, configure } from '@earendil-works/pi-durable';
 import type { AgentChange, Conversation, ConversationId, Extension, Tx } from '@earendil-works/pi-durable';
 import type { Harness } from '@earendil-works/pi-durable';
+import type { DatabaseSync } from 'node:sqlite';
 import { DEFAULTS, PATHS } from '../config.js';
 import { createLogger } from '../log.js';
 import type { DomainStore } from '../domain/store.js';
@@ -12,6 +13,7 @@ import type { MemoryStore } from '../memory/store.js';
 import type { BotConfig, ModelRef, ThinkingLevel, ThreadKind } from '../domain/types.js';
 import { AppMemory, AppSkills, AppThread, AppThreadIndex } from './docs.js';
 import { conversationIdOf, conversationKey } from './ids.js';
+import { deleteThreadIndexRows, setThreadIndexArchived, threadIndexRow, threadIndexRows, upsertThreadIndexRows } from './thread-index.js';
 import { renderSkillIndex } from '../domain/skills-index.js';
 import { renderCapabilityPrompt, rigidBehaviorGuidelines } from './capabilities.js';
 import { loadEnvironments, type RemoteEnvironmentConfig } from '../domain/environments.js';
@@ -95,6 +97,10 @@ export class ThreadService {
      * that set is live work, not legacy junk (D131).
      */
     private readonly referencedTaskConversations: () => Set<string>,
+    /**
+     * `bot.db` 的连接：`thread_index` 表在这里（P-b / D178）。读路径全部走它，写路径在文档提交之后同步。
+     */
+    private readonly db: DatabaseSync,
   ) {}
 
   /**
@@ -241,7 +247,7 @@ export class ThreadService {
   }
 
   /** Write the thread identity (and freeze the memory snapshot) in the caller's commit. */
-  async applyThread(tx: Tx, conversationId: ConversationId, init: ThreadInit): Promise<void> {
+  async applyThread(tx: Tx, conversationId: ConversationId, init: ThreadInit): Promise<ThreadSummary> {
     const bot = this.store.requireBot(init.botId);
     const snapshot = this.memory.snapshot(bot);
     // 历史字段：派活深度现在由看板任务链算（D36），DM 的文档深度恒为 0，不再参与任何计算。
@@ -290,6 +296,55 @@ export class ThreadService {
       createdAt: doc.createdAt,
       archived: false,
     };
+    // 返回刚写进文档的那一行，让调用方在自己的 commit 落地之后把它写进 `thread_index`（P-b / D178）。
+    return {
+      conversationId: conversationKey(conversationId),
+      botId: bot.id,
+      kind: init.kind,
+      taskId: init.taskId ?? '',
+      title: init.title,
+      depth,
+      createdAt: doc.createdAt,
+      archived: false,
+    };
+  }
+
+  /**
+   * 把刚提交的一条线程写进 `bot.db` 的 `thread_index`（P-b / D178）。**必须在写它的那次 commit 落地之后调**：
+   * 文档是权威、表是派生读模型，顺序反过来就会在崩溃时留下一条谁都读不到的行。
+   *
+   * 失败只 warn：提交已经成功，抛错等于告诉调用方「线程没建成」；表缺行由下一次启动的
+   * {@link reconcileThreadIndex} 用文档补。
+   */
+  recordThread(row: ThreadSummary): void {
+    try {
+      upsertThreadIndexRows(this.db, [row]);
+    } catch (error) {
+      log.warn(`writing thread ${row.conversationId} to thread_index failed`, error);
+    }
+  }
+
+  /**
+   * 启动补齐：把 `app.thread-index` 文档（写路径仍然在每次 commit 里更新它）同步进 SQL 表。
+   *
+   * 一次快照、336 行元数据，**不扫 entries**。表空（老库第一次升上来）就是灌一次全量；表里已经有行时这一步
+   * 修的是两步写之间的崩溃窗口（缺行 / `archived` 落后）。见 `thread-index.ts` 文件头第 3 条：这里 upsert、
+   * 不删行。
+   */
+  async reconcileThreadIndex(): Promise<{ entries: number; changed: number }> {
+    const index = await this.harness.snapshot(AppThreadIndex, this.background);
+    const rows: ThreadSummary[] = Object.values(index?.threads ?? {}).map((entry) => ({
+      conversationId: entry.conversationId,
+      botId: entry.botId,
+      kind: entry.kind as ThreadKind,
+      taskId: entry.taskId ?? '',
+      title: entry.title ?? '',
+      depth: entry.depth ?? 0,
+      createdAt: entry.createdAt ?? 0,
+      archived: entry.archived === true,
+    }));
+    const changed = upsertThreadIndexRows(this.db, rows);
+    return { entries: rows.length, changed };
   }
 
   /**
@@ -320,13 +375,15 @@ export class ThreadService {
    */
   async ensureAgentChange(conversationId: string): Promise<boolean> {
     try {
-      const botId = this.botIdOf(conversationId) ?? (await this.thread(conversationId))?.botId;
+      // P-b（D178）：身份从 `thread_index` 点条查——这条路每轮 run 都跑一次，以前每次快照整份索引只为拿
+      // kind / title / depth / taskId 四个字段。
+      const thread = await this.thread(conversationId);
+      const botId = this.botIdOf(conversationId) ?? thread?.botId;
       if (!botId) return false;
       const bot = this.store.getBot(botId);
       if (!bot) return false;
-      const thread = (await this.harness.snapshot(AppThreadIndex, this.background))?.threads[conversationId];
       const identity = {
-        kind: (thread?.kind ?? 'dm') as ThreadKind,
+        kind: thread?.kind ?? 'dm',
         title: thread?.title ?? bot.name,
         depth: thread?.depth ?? 0,
         taskId: thread?.taskId,
@@ -389,9 +446,12 @@ export class ThreadService {
 
   private async openDmThread(botId: string): Promise<Conversation> {
     const bot = this.store.requireBot(botId);
-    const index = await this.harness.snapshot(AppThreadIndex, this.background);
-    const existing = Object.values(index?.threads ?? {}).find(
-      (entry) => entry.botId === botId && entry.kind === 'dm' && !entry.archived,
+    // P-b（D178）：活的 dm 从 `thread_index` 点条查（`bot_id + kind + archived` 走 `idx_thread_index_bot`）。
+    // 这条路每发一条消息就跑一次，以前每次快照整份索引（生产上 64 KiB / 330 条）再在 JS 里 find。
+    // 旧行为是「文档里第一条活着的 dm」（重复 dm 在启动时已被归档，剩下多条时取文档插入顺序第一条 = 最早那条），
+    // 所以这里按 `createdAt` 升序取第一条。
+    const [existing] = threadIndexRows(this.db, { botId, kind: 'dm', archived: false }).sort(
+      (a, b) => a.createdAt - b.createdAt,
     );
     if (existing) {
       const conversation = await this.harness.conversation(conversationIdOf(existing.conversationId), this.background);
@@ -402,23 +462,31 @@ export class ThreadService {
         return conversation;
       }
     }
-    return this.harness.createConversation(
+    let written: ThreadSummary | undefined;
+    const conversation = await this.harness.createConversation(
       {
         ownership: { kind: 'ownerless' },
-        init: (tx, id) => this.applyThread(tx, id, { botId, kind: 'dm', title: bot.name }),
+        init: async (tx, id) => {
+          written = await this.applyThread(tx, id, { botId, kind: 'dm', title: bot.name });
+        },
       },
       this.background,
     );
+    // 文档提交成功之后才写表（P-b）：顺序反过来会在崩溃时留下一条谁都读不到的行。
+    if (written) this.recordThread(written);
+    return conversation;
   }
 
   /**
    * One-time cleanup for the race above (B3): a bot that ended up with more than one `kind: 'dm'` thread keeps
    * the oldest one that is not archived, and every other dm is archived — never deleted, the conversation data
    * stays readable. Idempotent: nothing is written when a bot has at most one live dm.
+   *
+   * P-b（D178）：候选行从 `thread_index` 里读（`WHERE kind = 'dm'`），不再快照整份索引再在 JS 里分组；
+   * 「扫得到全部 Bot」从来就不是“每只 Bot 一次快照”，是一张表一次扫描。
    */
   async archiveDuplicateDmThreads(): Promise<{ archived: number }> {
-    const index = await this.harness.snapshot(AppThreadIndex, this.background);
-    const entries = Object.values(index?.threads ?? {});
+    const entries = threadIndexRows(this.db, { kind: 'dm' });
     const byBot = new Map<string, typeof entries>();
     for (const entry of entries) {
       if (entry.kind !== 'dm') continue;
@@ -448,19 +516,26 @@ export class ThreadService {
         doc.archived = true;
       }
     }, this.background);
+    // 文档提交之后再写表（P-b）：两步之间崩溃，下一次启动的 `reconcileThreadIndex()` 用文档补回来。
+    setThreadIndexArchived(
+      this.db,
+      duplicates.map((duplicate) => duplicate.conversationId),
+      true,
+    );
     return { archived: duplicates.length };
   }
 
+  /** Every thread this process knows, newest first. P-b（D178）：读 `bot.db` 的 `thread_index`，不再快照文档。 */
   async threads(): Promise<ThreadSummary[]> {
-    const index = await this.harness.snapshot(AppThreadIndex, this.background);
-    const entries = Object.values(index?.threads ?? {});
+    const entries = threadIndexRows(this.db);
     this.botIds.clear();
     for (const entry of entries) this.botIds.set(entry.conversationId, entry.botId);
-    return entries.map((entry) => ({ ...entry, kind: entry.kind as ThreadKind })).sort((a, b) => b.createdAt - a.createdAt);
+    return entries;
   }
 
+  /** One thread by primary key — the `GET /api/threads/:id` path, once per request. */
   async thread(conversationId: string): Promise<ThreadSummary | undefined> {
-    return (await this.threads()).find((entry) => entry.conversationId === conversationId);
+    return threadIndexRow(this.db, conversationId);
   }
 
   /**
@@ -520,6 +595,8 @@ export class ThreadService {
       const doc = await tx.doc(AppThread, conversationIdOf(conversationId));
       doc.archived = archived;
     }, this.background);
+    // 文档提交之后再写表（P-b）：两步之间崩溃，下一次启动的 `reconcileThreadIndex()` 用文档补回来。
+    setThreadIndexArchived(this.db, [conversationId], archived);
   }
 
   /**
@@ -537,10 +614,10 @@ export class ThreadService {
    * Idempotent: the second call finds no archivable `kind: 'task'` entry and returns `{ hidden: 0 }`.
    */
   async hideLegacyTaskThreads(): Promise<{ hidden: number }> {
-    const index = await this.harness.snapshot(AppThreadIndex, this.background);
     const referenced = this.referencedTaskConversations();
-    const legacy = Object.values(index?.threads ?? {}).filter(
-      (entry) => entry.kind === 'task' && !referenced.has(entry.conversationId),
+    // P-b（D178）：候选行从 `thread_index` 里读（`WHERE kind = 'task'`），不再快照整份索引再在 JS 里过滤。
+    const legacy = threadIndexRows(this.db, { kind: 'task' }).filter(
+      (entry) => !referenced.has(entry.conversationId),
     );
     if (legacy.length === 0) return { hidden: 0 };
 
@@ -556,6 +633,9 @@ export class ThreadService {
       }
       return removed;
     }, this.background);
+    // 文档提交之后再写表（P-b）：两步之间崩溃，下一次启动的 `hideLegacyTaskThreads()`（先 reconcile）会再
+    // 看到这些行并把它们清掉——孤儿行只可能是 `kind = 'task'`，在侧栏与 `botIdOf()` 上都不可见。
+    if (hidden > 0) deleteThreadIndexRows(this.db, legacy.map((entry) => entry.conversationId));
 
     // Archiving is a courtesy for anyone reading the docs directly; a failure here must not undo the
     // index removal, so it is a separate commit with its own guard.
@@ -583,20 +663,19 @@ export class ThreadService {
    * that makes a *new* peer / machine / MCP status visible, which is exactly why the spec puts those reads here.
    */
   async refreshMemory(conversationId: string): Promise<void> {
-    const index = await this.harness.snapshot(AppThreadIndex, this.background);
-    const entry = index?.threads[conversationId];
-    if (!entry) return;
-    const bot = this.store.requireBot(entry.botId);
+    // P-b（D178）：身份从 `thread_index` 点条查，不再快照整份索引。
+    const thread = await this.thread(conversationId);
+    if (!thread) return;
+    const bot = this.store.requireBot(thread.botId);
     const snapshot = this.memory.snapshot(bot);
-    const thread = index?.threads[conversationId];
     const facts = this.liveFacts(bot);
     const agent = this.agentChangeFor(
       bot,
       {
-        kind: (thread?.kind ?? 'dm') as ThreadKind,
-        title: thread?.title ?? bot.name,
-        depth: thread?.depth ?? 0,
-        taskId: thread?.taskId,
+        kind: thread.kind ?? 'dm',
+        title: thread.title ?? bot.name,
+        depth: thread.depth ?? 0,
+        taskId: thread.taskId,
       },
       facts,
     );

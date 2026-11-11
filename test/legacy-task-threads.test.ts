@@ -39,6 +39,9 @@ async function addLegacyTaskThread(conversationId: string): Promise<void> {
       archived: false,
     };
   }, BACKGROUND_CONTEXT);
+  // P-b（D178）：读路径改成 `bot.db` 的 `thread_index` 之后，「只写了文档」的旧状态要过一次启动补齐才会出现在
+  // 表里。真实升级路径就是 `reconcileThreadIndex()`，所以夹具照它来——直接写表的话，这条用例就测不到补齐了。
+  await threads.reconcileThreadIndex();
 }
 
 type Row = Parameters<typeof platform.db.upsertTask>[0];

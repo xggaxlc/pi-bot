@@ -29,16 +29,18 @@ export function registerThreads(app: Hono, platform: Platform): void {
     const conversationId = c.req.param('conversationId');
     // `?taskId=` reads the work-order session (or a private subagent session) instead of the dm the card lives in.
     const taskId = c.req.query('taskId');
-    const [transcript, live, threads] = await Promise.all([
+    const [transcript, live, thread] = await Promise.all([
       // A task's interval is already bounded by the task itself, so it is never truncated; the chat window is.
       taskId
         ? platform.transcriptForTask(conversationId, taskId).then((entries) => ({ entries, truncated: false }))
         : platform.transcriptWindow(conversationId),
       platform.liveState(conversationId),
-      platform.listThreads(),
+      // P-b（D178）：按主键点查这一条，不再为了找一行把整份索引列出来。形状不变：仍是 dm 的那一条，task 会话
+      // 依旧是 `undefined`（`kind === 'dm'` 的过滤在 `Platform.thread` 里，与旧的 `listThreads()` 同口径，D53）。
+      platform.thread(conversationId),
     ]);
     return c.json({
-      thread: threads.find((thread) => thread.conversationId === conversationId),
+      thread,
       entries: transcript.entries,
       truncated: transcript.truncated,
       live,
