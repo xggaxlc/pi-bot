@@ -102,7 +102,7 @@ export interface BatchFlushPorts {
 export interface BatchFlushOutcome {
   readonly skipped: boolean;
   readonly scanned: number;
-  /** 这一扫真正交出去的**桶**数（不是条数）。 */
+  /** 这一扫真正交出去的行数（不是桶数：1 个桶 3 行 → `flushed=3`，与日志里的 `n=` 同一口径）。 */
   readonly flushed: number;
   /** 还没到 `flushAt` 的桶数。 */
   readonly pending: number;

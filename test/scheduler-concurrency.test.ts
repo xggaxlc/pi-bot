@@ -309,6 +309,11 @@ test('claiming the same (schedule_id, scheduled_at) twice yields one run row and
 });
 
 // ------------------------------------------------------- 全局上限
+//
+// 这一节钉的是「数一数 → 认领」这条闸门**判定出来的结果**，不是 `SchedulerService.serializeDueDecision()` 那条
+// 串行队列：那个窗口里没有任何 `await`，同一个事件循环上第二次判定插不进来，所以**把队列去掉这 6 条仍然全绿**
+// （QA 2026-11 验收实测，真进程 4 只计划同一瞬间自然到点也一样）。它是防御性冗余，口径见
+// `src/runtime/scheduler.ts` 里 `serializeDueDecision()` 的注释：别以为这条锁被这里的用例钉着。
 
 test('the global cap holds the fourth due plan back (no row, no next_run_at change) and a manual run is refused', async () => {
   const botId = await newBot('CapKappa');
