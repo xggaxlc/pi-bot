@@ -3317,3 +3317,20 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   1. `UPDATE scheduled_tasks SET enabled = 0, next_run_at = NULL WHERE schedule_kind = 'watch';`（**先停用，配置还在**），再 `pi-bot update` 回到旧版本；停用后旧代码不会选中它们，`resume` 也不会把它们变回 `watch`。
   2. `check_run_id` 列留着不 DROP（旧代码不读）；`app.routine` 的 `check` 相位若在窗口内正在跑，重启后旧代码读到 `{phase:'check'}` 会报「未知相位」——所以先停用再切版本，且切换前让在飞的检查跑完（`/health` 的 `schedules` 段能看到它占着名额）。
 - **风险**：最容易让 `watch` 变成「每 N 分钟白烧一次模型」的一处是**检查会话的线程 `taskId` 前缀**。`threads.ts` 是按 `taskId.startsWith('sched:')` 选 `thread/routine` 提示词段的，而「没异常就整段只写 `[SILENT]`」这句约定就在那段 md 里。把 key 写成 `sched-check:<id>`（看着更“干净”）就会让检查跑在工单口吻下，模型每次都会认真写结论 → 判定为“有内容” → 每 N 分钟照开一次主运行，等于把这项功能的收益全额退回去，而且**看不出错**（卡片、历史、健康检查全都正常）。同一处还有第二个坑：检查若用了 `sched:<scheduleId>`，`continue` 会把短会话当成上一轮的长会话接下去。
+
+### D183. 定时工具改名 `routine_*`：删 `schedule_task`（S-g）
+
+- **日期**：2026-11-11
+- **状态**：已实现，待评审（分支 `sg-routine-tools`；规格 `docs/refactor/10-spec-phase3.md` §6 的 S-g 段）
+- **背景**：`schedule_task` 是一个 `action` 分派的单入口工具（9 个动作共用一份 schema，描述 1009 字符）。P-d 把它整体延迟之后，模型要在一次 `tool_search` 里猜中「这一个工具能暂停」，而搜索命中的粒度是工具，不是 action。S-g 把它拆成 9 个工具，名字即语义。
+- **决定**：
+  1. **一一对应，不丢能力**：`list`→`routine_list`、`create`→`routine_create`、`update`→`routine_update`、`pause`/`resume`/`delete`→同名带前缀、`run`→`routine_run_now`、`runs`→`routine_history`、`cancel_run`→`routine_cancel_run`。
+  2. **只 `routine_list` 常驻，其余 8 个 `deferred: true`**（P-d 的机制）。`routine_list` 常驻是因为内核能力清单点了它的名（`src/runtime/capabilities.ts` 的「定时任务」行）；点过名的工具不许延迟，`test/prompt-resident-tools.test.ts` 就是这么判的。
+  3. **`schedule_task` 删掉，不留别名、不留兼容层**。旧名字只留在历史文档与本条决策里。
+  4. **worker 里的只读守卫留着**（`refuseInRoutineWorker`）：`thread.kind === 'task' && taskId.startsWith('sched:')` 时只放行 `routine_list` / `routine_history`，其余一律拒并返回原文案。判据从「按 action 判」变成「按工具名判」，语义一字未改。
+  5. **schema 一次带上 `context` 与 `watch`**（S-e / S-f 的产物）：`routine_create` 有 `context: fresh|continue`（只有创建能选，`routine_update` 没有这个字段），`kind` 接受 `watch`（时钟与 `every` 同形，`every` 就是 N 分钟）；`formatScheduleLine` 补上 `watch` 那一支与「检查中」状态（`checkRunId`）。
+  6. **描述改成中文，为的是 `tool_search`**：BM25 读描述与参数名/参数描述，中文可搜。`tool_search("暂停定时")` 能载入 `routine_pause`（两个词都在它的描述里）。
+- **提示词与预算**：`prompts/budget.json` 五个场景各 +270（实测 260 + 10）。这是**唯一一次上调**，理由是常驻集合真的多了一个工具：`routine_list` 的 schema 210 字符 + 能力清单那一行 49 字符。tools 段 24 → 25 个对象、13236 → 13447 字符；`schedule_task`（1009 字符）本来就已延迟、不在请求体里，延迟池从 9 个变 16 个。P-d 在 `budget.json` 里留的口子（「真要长过上限，就在这里改数并说明理由」）就是这条的依据。**替代方案（从别处砍掉等量文本）被否**：那要改与本项无关的提示词。
+- **验证**：快照里定时工具只有 `routine_list`；`tool_search("暂停定时")` 命中 `routine_pause`；worker 会话里 `routine_create` 被拒（`test/scheduler.test.ts` 的递归守卫用例，`routine_list` 放行）；**正控**：去掉任意一个 `routine_*` 的 `deferred` → `test/prompt-resident-tools.test.ts` 当场挂。
+- **回滚**：revert。已经加载进会话 `modelTools.add` 的新工具名，在旧代码上调用会失败——这是**可见的**（报 not available），不清库、无列可删、无 yaml。
+- **风险**：最容易漏的一处是**延迟的那 8 个没有搜索入口的兜底**——`tool_search` 是 `alwaysOn` 且不进 `plugins.json` 开关（P-d 定的），所以不会；但如果谁把 `routine_list` 也标成 `deferred`，模型手上就一个定时工具都没有，而且提示词那条能力行会指向一个当轮不存在的工具（门禁第一条会挂）。另一处是 `routine_create` 的 `context`：`update` 没有这个字段是有意的（S-e），拆工具时别顺手给它也加一个。

@@ -188,10 +188,18 @@ async function runOnce(botId: string, text: string): Promise<string> {
   return conversationId;
 }
 
-/** P-d 延迟的那一档（8 个 + P-c 漏下的 `env_list`）。R-e（D178）删掉四个 remote 文件工具后只剩这些。测试与门禁共用这一份名单。 */
+/** P-d 延迟的那一档（本文件关心其中几个）。R-e（D178）删掉四个 remote 文件工具后只剩这些；S-g 把 `schedule_task`
+ * 拆成 9 个 `routine_*`（只有 `routine_list` 常驻）。测试与门禁共用这一份名单。 */
 const DEFERRED_TOOLS = [
   'remote_bash',
-  'schedule_task',
+  'routine_create',
+  'routine_update',
+  'routine_pause',
+  'routine_resume',
+  'routine_delete',
+  'routine_run_now',
+  'routine_cancel_run',
+  'routine_history',
   'platform',
   'web_search',
   'web_fetch',
@@ -237,7 +245,7 @@ test('tool_search 把延迟工具载入下一次请求：搜索前没有 web_fet
   );
   assert.equal(after_.tools.length, before.tools.length + added.length, '新增数就是名单变长的长度');
   // 延迟的那一档仍然不在（没被搜索到的不会被一起挂上）。
-  for (const name of ['remote_bash', 'schedule_task', 'platform', 'cancel_task']) {
+  for (const name of ['remote_bash', 'routine_create', 'platform', 'cancel_task']) {
     assert.equal(after_.tools.includes(name), false, `${name} 没被搜索到，不该出现`);
   }
 

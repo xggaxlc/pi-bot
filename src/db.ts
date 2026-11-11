@@ -1602,7 +1602,7 @@ export class BotDb {
 
 
   /**
-   * Run history, newest first — the panel (`/api/schedules/:id/runs`, 30 rows) and `schedule_task` `action: 'runs'`
+   * Run history, newest first — the panel (`/api/schedules/:id/runs`, 30 rows) and `routine_history`
    * (10 rows) both come through here.
    *
    * **`skipped` never gets the whole window (G-46 / D157).** A task that overlaps every tick writes one `skipped` row per tick,

@@ -102,9 +102,10 @@ const scheduleTools = (
 
 type ToolResult = { output: { text: string }[]; isError?: boolean; details?: Record<string, unknown> };
 
-const callScheduleTool = (args: Record<string, unknown>, conversationId: string): Promise<ToolResult> =>
+/** S-g：定时计划不再是单个 `schedule_task`（`action` 分派），而是 9 个 `routine_*` 工具。按工具名取。 */
+const callRoutineTool = (name: string, args: Record<string, unknown>, conversationId: string): Promise<ToolResult> =>
   (
-    scheduleTools.find((t) => t.name === 'schedule_task') as unknown as {
+    scheduleTools.find((t) => t.name === name) as unknown as {
       execute: (a: unknown, api: unknown, c: unknown) => Promise<ToolResult>;
     }
   ).execute(
@@ -132,10 +133,10 @@ after(async () => {
   fs.rmSync(data, { recursive: true, force: true });
 });
 
-test('per-Bot schedule CRUD, REST bootstrap, and strict Bot isolation via schedule_task tool', async () => {
-  const createdByTool = await callScheduleTool(
+test('per-Bot schedule CRUD, REST bootstrap, and strict Bot isolation via routine_* tools', async () => {
+  const createdByTool = await callRoutineTool(
+    'routine_create',
     {
-      action: 'create',
       title: '每日晨报',
       prompt: '汇总昨日变更',
       kind: 'cron',
@@ -175,28 +176,28 @@ test('per-Bot schedule CRUD, REST bootstrap, and strict Bot isolation via schedu
   assert.ok(typeof boot.defaultTimezone === 'string' && boot.defaultTimezone.length > 0);
 
   // Alpha's `list` only sees Alpha's schedule, never Beta's.
-  const alphaList = await callScheduleTool({ action: 'list' }, alphaDm);
+  const alphaList = await callRoutineTool('routine_list', {}, alphaDm);
   assert.match(alphaList.output[0]!.text, /每日晨报/);
   assert.doesNotMatch(alphaList.output[0]!.text, /Beta 每小时检查/);
 
   // Alpha cannot pause, update, inspect runs, or delete Beta's schedule.
-  const crossPause = await callScheduleTool({ action: 'pause', id: betaScheduleId }, alphaDm);
+  const crossPause = await callRoutineTool('routine_pause', { id: betaScheduleId }, alphaDm);
   assert.equal(crossPause.isError, true);
   assert.match(crossPause.output[0]!.text, /不属于当前 Bot/);
 
-  const crossDelete = await callScheduleTool({ action: 'delete', id: betaScheduleId }, alphaDm);
+  const crossDelete = await callRoutineTool('routine_delete', { id: betaScheduleId }, alphaDm);
   assert.equal(crossDelete.isError, true);
 
-  const crossRuns = await callScheduleTool({ action: 'runs', id: betaScheduleId }, alphaDm);
+  const crossRuns = await callRoutineTool('routine_history', { id: betaScheduleId }, alphaDm);
   assert.equal(crossRuns.isError, true);
 
   // Alpha can pause and resume its own schedule.
-  const paused = await callScheduleTool({ action: 'pause', id: alphaScheduleId }, alphaDm);
+  const paused = await callRoutineTool('routine_pause', { id: alphaScheduleId }, alphaDm);
   assert.notEqual(paused.isError, true);
   assert.equal(platform.db.getScheduledTask(alphaScheduleId)!.enabled, false);
   assert.equal(platform.db.getScheduledTask(alphaScheduleId)!.nextRunAt, null);
 
-  const resumed = await callScheduleTool({ action: 'resume', id: alphaScheduleId }, alphaDm);
+  const resumed = await callRoutineTool('routine_resume', { id: alphaScheduleId }, alphaDm);
   assert.notEqual(resumed.isError, true);
   assert.equal(platform.db.getScheduledTask(alphaScheduleId)!.enabled, true);
   assert.ok((platform.db.getScheduledTask(alphaScheduleId)!.nextRunAt ?? 0) > Date.now());
@@ -408,14 +409,14 @@ test('recursion guard prevents mutating schedules from inside a scheduled worker
   assert.ok(completedWithWorker?.workerConversationId);
   const workerCid = completedWithWorker.workerConversationId;
 
-  // Read-only `list` is allowed inside the worker.
-  const listInside = await callScheduleTool({ action: 'list' }, workerCid);
+  // Read-only `routine_list` is allowed inside the worker.
+  const listInside = await callRoutineTool('routine_list', {}, workerCid);
   assert.notEqual(listInside.isError, true);
 
-  // Mutating `create` inside the worker is refused!
-  const createInside = await callScheduleTool(
+  // Mutating `routine_create` inside the worker is refused!
+  const createInside = await callRoutineTool(
+    'routine_create',
     {
-      action: 'create',
       title: '递归炸弹',
       prompt: '再建一个定时任务',
       kind: 'every',

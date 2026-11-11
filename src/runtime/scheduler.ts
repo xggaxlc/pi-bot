@@ -784,7 +784,7 @@ export class SchedulerService {
     }
 
     // S-e（D181）：**创建之外的路径不许把现有计划翻成 `continue`**。`update` / `resume`（= `update(id, {enabled:true})`）
-    // / `PATCH /api/schedules/:id` / `schedule_task` 的 update 全部走到这一行，所以守卫只要一行：
+    // / `PATCH /api/schedules/:id` / `routine_update` 的 update 全部走到这一行，所以守卫只要一行：
     // `context` 只从盘上那一行来，`patch` 上带着什么值都不读。
     // **正控**：把它改成 `((patch as { context?: ScheduledContext }).context ?? existing.context)`，
     // `test/schedule-context.test.ts` 的「update / resume 改不动 context」那条用例必须挂（实测：actual 'continue'）。
