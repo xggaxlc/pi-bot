@@ -4,8 +4,7 @@ import { Composer } from './Composer';
 import { ModelSelector } from './ModelSelector';
 import { Hint } from './Tooltip';
 import { FileText, X } from 'lucide-react';
-import { attachmentError, classifyFile, MAX_ATTACHMENTS, type AttachmentKind } from '../lib/attachments';
-import { MAX_IMAGE_EDGE, shrinkImage } from '../lib/imageShrink';
+import { attachmentError, classifyFile, MAX_ATTACHMENTS, MAX_IMAGE_EDGE, type AttachmentKind } from '../lib/attachments';
 import {
   EMPTY_ATTACHMENTS,
   readAttachments,
@@ -90,13 +89,18 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     setAttachError('');
     const notices: string[] = [];
     const prepared: Array<{ file: File; kind: AttachmentKind; shrunk: boolean }> = [];
+    // 图片压缩（解码 + canvas 重编码，`lib/imageShrink.ts` 约 7 KiB 源码）只在**真的选了图片**时用得上，
+    // 所以从首屏闭包搬到异步 chunk（perf/web-headroom，`docs/refactor/07-spec-web-batch2.md` §4.4）。
+    // 下载完就缓存，一批里多张图只解析一次；`await` 期间界面照旧（附件列表本来就等压缩完才出现）。
+    let shrink: typeof import('../lib/imageShrink').shrinkImage | null = null;
     for (const original of list) {
       const kind = classifyFile(original);
       let file = original;
       let shrunk = false;
       let note: string | undefined;
       if (kind === 'image') {
-        const result = await shrinkImage(original);
+        shrink ??= (await import('../lib/imageShrink')).shrinkImage;
+        const result = await shrink(original);
         file = result.file;
         shrunk = result.shrunk;
         note = result.note;

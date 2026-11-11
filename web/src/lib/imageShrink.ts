@@ -22,10 +22,10 @@
  * candidate: an opaque source also gets a jpeg candidate (re-encoding an already
  * well-compressed photo to webp often *grows* it) and the smallest of the two wins.
  */
-import { classifyFile, MAX_IMAGE_BYTES } from './attachments';
+import { classifyFile, MAX_IMAGE_BYTES, MAX_IMAGE_EDGE } from './attachments';
 
-/** Keep in step with src/attachments.ts (server-side ceiling). */
-export const MAX_IMAGE_EDGE = 2000;
+/** 代码里用的是同一个常量；对外仍从这里导出，避免老调用方改路径。 */
+export { MAX_IMAGE_EDGE };
 
 /** webp first: keeps transparency and usually wins for screenshots and flat art. */
 const WEBP_QUALITIES = [0.9, 0.8, 0.7];

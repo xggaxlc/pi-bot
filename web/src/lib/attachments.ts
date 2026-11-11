@@ -3,6 +3,12 @@ export const PASTE_FILE_CHARS = 4000;
 export const MAX_ATTACHMENTS = 8;
 /** Raw bytes whose base64 still fits the 4.5MB inline image cap. */
 export const MAX_IMAGE_BYTES = Math.floor(Math.floor(4.5 * 1024 * 1024) / 4) * 3;
+/**
+ * 边长上限（px）。放在这里而不是 `lib/imageShrink.ts`：输入框的「已压缩到 2000px 以内」提示要用它，
+ * 而 `imageShrink` 现在只在**真的选了图片**时动态 import（`ChatInputBar`），常量留在那个模块里就会把
+ * 整个 canvas 编码器留在首屏闭包里（perf/web-headroom，见 `docs/refactor/07-spec-web-batch2.md` §4.4）。
+ */
+export const MAX_IMAGE_EDGE = 2000;
 export const MAX_TEXT_BYTES = 8 * 1024 * 1024;
 export const MAX_DOCUMENT_BYTES = 30 * 1024 * 1024;
 
