@@ -5,7 +5,7 @@ import type { CreateScheduledTaskInput, UpdateScheduledTaskPatch } from './sched
 import type { MemoryScope, MemoryStore, MemoryView } from '../memory/store.js';
 import type { MemoryConfig } from '../memory/config.js';
 import type { Decision } from '../domain/security.js';
-import type { Skill, SkillReadResult } from '../domain/skills.js';
+import type { Skill, SkillFileListing, SkillFileReadResult, SkillReadResult } from '../domain/skills.js';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
 import type { EventBus } from './events.js';
@@ -211,6 +211,10 @@ export interface PluginServices {
   listSkills(botId: string): Skill[];
   /** A skill's body; `invalid` means the name was path-like and never touched the filesystem. */
   readSkill(botId: string, name: string): SkillReadResult;
+  /** Files next to a `SKILL.md`, for the listing `skill_read` appends (K-b). Not cached, never in the prompt. */
+  listSkillFiles(botId: string, name: string): SkillFileListing;
+  /** One helper file from a skill directory (K-b), with the same path rules `skill_save` will use (`files`). */
+  readSkillFile(botId: string, name: string, file: string): SkillFileReadResult;
 
   /** Expand a memory_search hit: a window of a conversation around one entry. */
   sessionRead(input: {
