@@ -44,9 +44,8 @@ const sourceCode = sourceText.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/
 /**
  * §1 的 DDL + §3.1 的五列，逐字对齐 `work-items-write.ts` 的 `createWorkItemsSchema()`。
  *
- * `status` 的 CHECK 是**七值**（多一个 `skipped`）：`scheduled_task_runs` 自 D151 起有第七个状态，
- * 扩 CHECK 是另一单的事（`work-items-map.ts` 的 `WORK_ITEM_STATUSES` 今天还是六值），写路径不改 DDL，
- * 所以夹具自己按真实取值建表——否则 `pruneRoutineRows` 的跳过池根本没有行可放。
+ * `status` 的 CHECK 是**七值**（含 `skipped`）：G-47 已落进 master（`WORK_ITEM_STATUSES` 也是七值），
+ * 夹具照它建表。写路径不改 DDL：扩 CHECK 属于 schema 那一单，这里一条语句都不建。
  */
 function createTable(db: DatabaseSync): void {
   db.exec(`
