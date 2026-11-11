@@ -739,7 +739,26 @@ export class WorkService {
       return { ok: false, message: `任务 #${task.id} 已结束（${task.status}），不能再取消。` };
     }
     if (!task.runtimeTaskId) {
-      this.deps.db.upsertTask({ ...task, status: 'cancelled', progress: '已取消（未启动）', updatedAt: Date.now(), completedAt: Date.now() });
+      // 排队阶段的取消也走 G1 的唯一终态写口（D170）：`upsertTask` 只改列，`work_item_events` 里会少一条
+      // `cancel` 审计。行通常还在 `queued`；「继续」那一轮是先 `failed→running`、等 `createTask` 回来才由
+      // `markStarted` 补 `runtime_task_id`（见 `continueTask`），中间这一小段是 `running` 且没有 harness
+      // 任务 id，同样落进这个分支——所以与 `failDispatch` 同一条口径：先试 `queued`，读到的状态已经是
+      // `running` 再试 `running`（顺带盖住「读之后 `open` 刚好把它翻成 running」的那一步）。
+      const at = Date.now();
+      const cancelAt = (from: 'queued' | 'running') =>
+        applyWorkStatus(this.deps.db.db, {
+          workId: task.id,
+          from,
+          to: 'cancelled',
+          now: at,
+          progress: '已取消（未启动）',
+        });
+      let outcome = cancelAt('queued');
+      if (!outcome.applied && outcome.row?.status === 'running') outcome = cancelAt('running');
+      if (!outcome.applied) {
+        // 被别的终态抢先（abort 相先落了取消）：不再写第二遍，也不谎称「已取消」。
+        return { ok: false, message: `任务 #${task.id} 已结束（${outcome.row?.status ?? '不存在'}），不能再取消。` };
+      }
       this.deps.events.publish({ type: 'task', data: this.deps.db.getTask(task.id)! });
       await this.cancelOwnedWork(task, input.reason, seen);
       return { ok: true, message: `任务 #${task.id} 已在排队阶段取消。` };
