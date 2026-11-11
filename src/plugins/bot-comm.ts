@@ -3,8 +3,11 @@ import type { JsonValue } from '@earendil-works/chord';
 import type { Submission } from '@earendil-works/pi-durable';
 import { arr, obj, opt, str, unknown } from '@earendil-works/pi-schema';
 import type { BoardTask, TaskStatus } from '../domain/types.js';
+import { readRemoteOutboundSource } from '../outbound-files.js';
+import type { OutboundSourceBytes } from '../outbound-files.js';
 import { AppThread } from '../runtime/docs.js';
 import { conversationKey } from '../runtime/ids.js';
+import { isLocalEnvId, resolveConversationEnvId } from '../runtime/conversation-env.js';
 import type { PluginServices } from '../runtime/services.js';
 import { stopAllMessage } from '../runtime/work.js';
 import { renderPrompt } from '../prompts/render.js';
@@ -247,11 +250,35 @@ export function createBotCommPlugin(services: PluginServices) {
         return { output: [{ type: 'text' as const, text: '无法确定当前 Bot，投递失败。' }], isError: true };
       }
       const conversationId = conversationKey(api.conversationId);
+      const rawPath = (args.path ?? '').trim();
+      // R-f：会话绑在远程机器上时，字节从那台机器的执行环境读（路径也按它的 cwd 判）。读不到就报错；
+      // **不**回头读本机同一路径 —— 那样会“投递成功”，而用户收到的是另一台机器上的同名文件，事后看不出来。
+      const envId = resolveConversationEnvId(thread.env, services.store.getBot(thread.botId)?.defaultEnv);
+      let source: OutboundSourceBytes | undefined;
+      if (!isLocalEnvId(envId)) {
+        if (!api.env) {
+          return {
+            output: [
+              {
+                type: 'text' as const,
+                text: `会话绑定在远程机器 "${envId}" 上，但没有可用的执行环境，投递失败（没有读取本机文件）。`,
+              },
+            ],
+            isError: true,
+          };
+        }
+        try {
+          source = await readRemoteOutboundSource({ env: api.env, root: api.env.cwd, rawPath, context: ctx });
+        } catch (error) {
+          return { output: [{ type: 'text' as const, text: error instanceof Error ? error.message : String(error) }], isError: true };
+        }
+      }
       const result = await services.sendFile({
         botId: thread.botId,
         conversationId,
-        rawPath: (args.path ?? '').trim(),
+        rawPath,
         caption: args.caption,
+        source,
       });
       return { output: [{ type: 'text' as const, text: result.message }], isError: !result.ok };
     },

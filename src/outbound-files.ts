@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { JsonValue } from '@earendil-works/chord';
+import type { Context, JsonValue } from '@earendil-works/chord';
+import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { botUploadsDir, ensureDir } from './config.js';
 import { isInside } from './domain/security.js';
 
@@ -353,6 +354,80 @@ export function readOutboundSource(source: ResolvedSource, maxBytes: number): Bu
   }
 }
 
+export interface RemoteOutboundSourceInput {
+  /** The conversation's execution environment — the machine the bytes must come from (R-f). */
+  env: ExecutionEnv;
+  /** That machine's working directory for this conversation (`api.env.cwd`); the root files must stay inside. */
+  root: string;
+  rawPath: string;
+  context: Context;
+}
+
+/**
+ * The bytes of one file **on the conversation's machine** (R-f).
+ *
+ * Same checks as the local path, with the one operation that cannot be local: the real path is resolved on that
+ * machine (`env.canonicalPath`), so a symlink is followed *there* and containment is judged against that machine's
+ * working directory with the same `isInside`. A path that leaves the root, names a directory, is empty or is larger
+ * than the single-file limit fails here, before anything is copied — and nothing here ever reads this server's
+ * filesystem, not even as a fallback: a remote session that cannot reach its machine must fail, not quietly deliver
+ * whatever happens to sit at the same path here (docs/refactor/10-spec-phase3.md §5).
+ */
+export async function readRemoteOutboundSource(input: RemoteOutboundSourceInput): Promise<OutboundSourceBytes> {
+  const raw = input.rawPath.trim();
+  if (!raw) throw new OutboundFileError('empty_path', 'path 不能为空：给出工作区内的文件路径。');
+  // 没有根就不知道该机器的工作区是什么：不能拿本进程的 cwd 去凑一个，那会把路径解析到本机。
+  if (!input.root) {
+    throw new OutboundFileError('outside_root', '这个会话的执行环境没有工作目录，无法判断文件是否在工作区内，没有投递。');
+  }
+  const shown = echoPath(raw);
+  const target = raw.startsWith('/') ? path.posix.resolve(raw) : path.posix.resolve(input.root, raw);
+  const canonical = await input.env.canonicalPath(target, input.context);
+  if (canonical.ok === false) {
+    const code = canonical.error.code === 'not_found' ? 'not_found' : 'not_regular';
+    throw new OutboundFileError(code, `读不到「${shown}」（${canonical.error.message || canonical.error.code}）。`);
+  }
+  // identity realpath: the path is already the machine's own real path, and this server's `realpath` knows nothing
+  // about it. `isInside` still normalises the trailing-separator comparison, so root-vs-target stays one rule.
+  if (!isInside(input.root, canonical.value, (value) => value)) {
+    throw new OutboundFileError(
+      'outside_root',
+      `只能投递工作区内的文件（${shown} 不在工作区里，或经由 .. / 软链接跳出去了）。`,
+    );
+  }
+  const name = path.posix.basename(canonical.value) || 'file';
+  const ext = path.posix.extname(name).toLowerCase();
+  // Refused extensions and the size ceiling go before the read, so a 3GB `.sh` is never pulled across the link.
+  const spec = classifyOutboundExt(ext, name);
+  const info = await input.env.fileInfo(canonical.value, input.context);
+  if (info.ok === false) {
+    throw new OutboundFileError('not_found', `读不到「${shown}」（${info.error.message || info.error.code}）。`);
+  }
+  if (info.value.kind !== 'file') {
+    throw new OutboundFileError('not_regular', `「${shown}」不是普通文件（目录 / 设备 / FIFO 都不行）。`);
+  }
+  if (info.value.size === 0) throw new OutboundFileError('empty_file', `「${shown}」是空文件，不能投递。`);
+  if (info.value.size > spec.maxBytes) {
+    throw new OutboundFileError(
+      'too_large',
+      `「${name}」${formatBytes(info.value.size)}，超过单文件上限 ${formatBytes(spec.maxBytes)}，不能投递。`,
+    );
+  }
+  const read = await input.env.readBinaryFile(canonical.value, input.context);
+  if (read.ok === false) {
+    throw new OutboundFileError('not_found', `读取「${shown}」失败（${read.error.message || read.error.code}），没有投递。`);
+  }
+  const bytes = Buffer.from(read.value);
+  if (bytes.length === 0) throw new OutboundFileError('empty_file', `「${shown}」是空文件，不能投递。`);
+  if (bytes.length > spec.maxBytes) {
+    throw new OutboundFileError(
+      'too_large',
+      `「${name}」${formatBytes(bytes.length)}，超过单文件上限 ${formatBytes(spec.maxBytes)}，不能投递。`,
+    );
+  }
+  return { name, ext, bytes };
+}
+
 /** Files already delivered in the round that is still running, plus their total size. */
 export interface RoundUsage {
   count: number;
@@ -455,6 +530,22 @@ export interface PrepareOutboundFileInput {
   uploadsDir?: string;
 }
 
+/** One file already read from the machine it lives on, ready to be validated, counted and stored. */
+export interface OutboundSourceBytes {
+  /** Basename, for display and for the extension check. */
+  name: string;
+  ext: string;
+  bytes: Buffer;
+}
+
+export interface PrepareOutboundBytesInput {
+  botId: string;
+  archived: boolean;
+  round: RoundUsage;
+  uploadsDir?: string;
+  source: OutboundSourceBytes;
+}
+
 /**
  * Everything up to (and including) the copy: resolve, validate, quota, then write the snapshot under uploads.
  *
@@ -468,14 +559,29 @@ export function prepareOutboundFile(input: PrepareOutboundFileInput): OutboundDe
   const source = resolveOutboundSource(input.root, input.rawPath);
   const spec = classifyOutboundExt(source.ext, source.name);
   const bytes = readOutboundSource(source, spec.maxBytes);
-  validateOutboundContent(spec, bytes, source.name);
-  assertRoundQuota(input.round, bytes.length);
+  return prepareOutboundBytes({ ...input, source: { name: source.name, ext: source.ext, bytes } });
+}
+
+/**
+ * The half after the bytes exist: type check, magic check, round quota, copy into uploads.
+ *
+ * Split out for R-d/R-f, where the bytes come from the conversation's machine instead of this one: validation and
+ * accounting must be the **same** code for both, or a remote delivery could skip the magic check or the quota.
+ */
+export function prepareOutboundBytes(input: PrepareOutboundBytesInput): OutboundDelivery {
+  const { source } = input;
+  if (input.archived) {
+    throw new OutboundFileError('archived', '这个会话已归档，不能再往里投递文件。请回到未归档的会话。');
+  }
+  const spec = classifyOutboundExt(source.ext, source.name);
+  validateOutboundContent(spec, source.bytes, source.name);
+  assertRoundQuota(input.round, source.bytes.length);
 
   const dir = ensureDir(input.uploadsDir ?? botUploadsDir(input.botId));
   const storedName = randomStoredName(source.ext);
   const destination = path.join(dir, storedName);
   try {
-    fs.writeFileSync(destination, bytes, { flag: 'wx' });
+    fs.writeFileSync(destination, source.bytes, { flag: 'wx' });
   } catch (error) {
     // A half-written copy must not stay behind: the caller reports the failure and writes no entry.
     removeQuietly(destination);
@@ -489,7 +595,7 @@ export function prepareOutboundFile(input: PrepareOutboundFileInput): OutboundDe
     kind: spec.kind,
     mime: spec.mime,
     ext: source.ext,
-    bytes: bytes.length,
+    bytes: source.bytes.length,
     url: `/api/bots/${encodeURIComponent(input.botId)}/uploads/${encodeURIComponent(storedName)}`,
     path: destination,
   };
