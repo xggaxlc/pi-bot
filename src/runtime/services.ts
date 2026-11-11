@@ -6,6 +6,7 @@ import type { MemoryScope, MemoryStore, MemoryView } from '../memory/store.js';
 import type { MemoryConfig } from '../memory/config.js';
 import type { Decision } from '../domain/security.js';
 import type { Skill, SkillFileListing, SkillFileReadResult, SkillReadResult } from '../domain/skills.js';
+import type { SkillSaveInput, SkillSaveResult } from '../domain/skill-save.js';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
 import type { EventBus } from './events.js';
@@ -215,6 +216,11 @@ export interface PluginServices {
   listSkillFiles(botId: string, name: string): SkillFileListing;
   /** One helper file from a skill directory (K-b), with the same path rules `skill_save` will use (`files`). */
   readSkillFile(botId: string, name: string, file: string): SkillFileReadResult;
+  /**
+   * Write one skill into this bot's private root (K-d) and log one `skill_events` row. Never touches the
+   * shared root, never deletes a file it was not given; returns the reason instead of throwing.
+   */
+  saveSkill(input: SkillSaveInput & { botId: string; conversationId?: string }): SkillSaveResult;
 
   /** Expand a memory_search hit: a window of a conversation around one entry. */
   sessionRead(input: {

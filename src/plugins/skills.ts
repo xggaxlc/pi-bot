@@ -1,5 +1,5 @@
 import { defineExtension, defineTool, section } from '@earendil-works/pi-durable';
-import { obj, opt, str } from '@earendil-works/pi-schema';
+import { arr, bool, obj, opt, str } from '@earendil-works/pi-schema';
 import { AppThread } from '../runtime/docs.js';
 import { SKILL_FILE_MAX_BYTES, SKILL_FILE_MAX_SEGMENTS } from '../domain/skills.js';
 import type { Skill, SkillFileListing } from '../domain/skills.js';
@@ -9,6 +9,13 @@ import type { PluginServices } from '../runtime/services.js';
 const INDEX_DESCRIPTION_LIMIT = 120;
 
 const clip = (text: string, limit?: number) => (limit && text.length > limit ? `${text.slice(0, limit)}…` : text);
+
+/**
+ * One sentence in the index and in `skill_save`'s own description (K-d §4). The prompt says "propose it", not
+ * "do it": saving is a user decision, and the same line in both places keeps the two from drifting apart.
+ * Zero visible skills still renders no section at all, so this costs nothing on a machine without skills.
+ */
+const SKILL_SAVE_HINT = '完成了一个以后会重复的多步流程时，提议用 skill_save 保存，不要自动保存。';
 
 /**
  * `- name (source[, hidden]): description` — the source tells the user whether a skill is bot-private or
@@ -129,6 +136,57 @@ export function createSkillsPlugin(services: PluginServices) {
   });
 
   /**
+   * The one write path into the skills directory (K-d). It writes the bot's private root only: the shared
+   * `~/.agents/skills` is the user's, and a save that lands there would edit somebody else's skill.
+   */
+  const skillSave = defineTool({
+    name: 'skill_save',
+    description: `保存一个技能到本 Bot 的私有技能目录，可带同目录文件。只写私有根，不动共享技能。${SKILL_SAVE_HINT}`,
+    parameters: obj({
+      name: str(),
+      description: str(),
+      body: str(),
+      files: opt(arr(obj({ path: str(), content: str() }))),
+      overwrite: opt(bool()),
+    }),
+    execute: async (rawArgs, api, ctx) => {
+      const args = rawArgs as {
+        name?: string;
+        description?: string;
+        body?: string;
+        files?: Array<{ path?: string; content?: string }>;
+        overwrite?: boolean;
+      };
+      const thread = await api.snapshot(AppThread, api.conversationId, ctx);
+      if (!thread?.botId) return { output: [{ type: 'text' as const, text: 'Error: 无法确定当前 Bot' }], isError: true };
+      const result = services.saveSkill({
+        botId: thread.botId,
+        conversationId: String(api.conversationId),
+        name: args.name ?? '',
+        description: args.description ?? '',
+        body: args.body ?? '',
+        files: (args.files ?? []).map((file) => ({
+          path: String(file?.path ?? ''),
+          content: String(file?.content ?? ''),
+        })),
+        overwrite: args.overwrite === true,
+      });
+      if (result.ok === false) {
+        return { output: [{ type: 'text' as const, text: result.message }], isError: true };
+      }
+      const lines = [
+        `${result.created ? '已新建' : '已覆盖'}技能 ${result.name}（${result.dir}），写入：${result.written.join('、')}。`,
+        result.overridesShared ? '共享目录里有同名技能：本 Bot 的索引从现在起用私有这份，共享文件没动。' : '',
+        '下一次渲染提示词时生效（索引按 SKILL.md 的 mtime 重扫）。',
+      ].filter(Boolean);
+      return {
+        output: [{ type: 'text' as const, text: lines.join('\n') }],
+        details: { name: result.name, dir: result.dir, written: result.written, created: result.created },
+      };
+    },
+  });
+
+  /**
    * The L4 index: names and descriptions only, never the bodies. It lives in this plugin (not in
    * `identity`) so the rendered prompt order is L0 instructions → memory → capability plugins →
    * skill index last, which is what memory_design.md §4.2 / architecture §5 prescribe.
@@ -140,10 +198,10 @@ export function createSkillsPlugin(services: PluginServices) {
     // and `skill_read` still reach them.
     const skills = services.listSkills(thread.botId).filter((skill) => !skill.hidden);
     if (skills.length === 0) return undefined;
-    return `可用技能（用 skill_read <name> 读取全文）：\n${skills
+    return `可用技能（用 skill_read <name> 读取全文）：\n${SKILL_SAVE_HINT}\n${skills
       .map((skill) => renderSkill(skill, INDEX_DESCRIPTION_LIMIT))
       .join('\n')}`;
   });
 
-  return defineExtension({ name: 'skills', tools: [skillList, skillRead], sections: [skillsIndex] });
+  return defineExtension({ name: 'skills', tools: [skillList, skillRead, skillSave], sections: [skillsIndex] });
 }

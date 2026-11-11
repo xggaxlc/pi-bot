@@ -45,14 +45,15 @@
 (48/2500 字符)
 </user-profile>
 
-=== system · skills（205 字符）===
+=== system · skills（248 字符）===
 <skills>
 可用技能（用 skill_read <name> 读取全文）：
+完成了一个以后会重复的多步流程时，提议用 skill_save 保存，不要自动保存。
 - snapshot-echo (agents): 把话原样说回去。用来验证技能索引在快照里出现。
 - snapshot-long (agents): 一个描述写得比较长的技能，用来验证技能索引里的描述截断（INDEX_DESCRIPTION_LIMIT）不会悄悄变化，也让这一段有稳定的长度可以进预算对账。
 </skills>
 
-=== system · instructions（1611 字符）===
+=== system · instructions（1652 字符）===
 <instructions>
 你是 快照助理（id: <BOT_ASSISTANT>）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。
 其他 Bot：
@@ -72,7 +73,7 @@
 - 技能扩展：skill_list/skill_read（查看与加载特定技能说明）
 - 联网与检索：web_search（联网搜索）、web_fetch（抓取网页纯文本内容）
 - 待办管理：todo_write/todo_read（查看与更新会话待办事项）
-- 扩展工具：stop_all_work（Stop **all** work this bot started: every work …）
+- 扩展工具：skill_save（保存一个技能到本 Bot 的私有技能目录，可带同目录文件）、stop_all_work（Stop **all** work this bot started: every work …）
 平台所有合法能力均通过上述工具提供。遇到建 Bot 或分组调用 platform，遇到定时任务调用 schedule_task。可以读平台源码来搞清楚行为（read / grep / bash 都行），但不要私自修改系统数据目录（`<DATA>` 下的 Bot 配置、记忆、runtime 数据库），除非用户明确要求；没有对应工具的能力，向用户如实说明。
 ## 投递文件
 - 要让用户看到图或文件（截图、生成的报告、日志、压缩包），用 send_file 投递；一次一个，只写进当前会话（用户 DM 或任务 / 定时任务的 worker 会话）。
@@ -82,7 +83,7 @@
 说话方式、汇报格式、工作流程都由 SOUL 决定，这里不预设。
 </instructions>
 
-=== tools（34 个，紧凑 JSON 18419 字符；下面是格式化后的同一份）===
+=== tools（35 个，紧凑 JSON 19093 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -665,16 +666,68 @@
     "type": "function",
     "function": {
       "name": "skill_read",
-      "description": "Read a SKILL.md by name. Names come from skill_list; a path is refused.",
+      "description": "Read a SKILL.md by name, followed by the files in its directory. Pass `file` to read one of those files instead. Names come from skill_list; a path is refused.",
       "parameters": {
         "type": "object",
         "properties": {
           "name": {
             "type": "string"
+          },
+          "file": {
+            "type": "string"
           }
         },
         "required": [
           "name"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "skill_save",
+      "description": "保存一个技能到本 Bot 的私有技能目录，可带同目录文件。只写私有根，不动共享技能。完成了一个以后会重复的多步流程时，提议用 skill_save 保存，不要自动保存。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "content": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "content"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "overwrite": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "body"
         ],
         "additionalProperties": false
       }

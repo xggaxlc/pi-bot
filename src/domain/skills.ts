@@ -35,6 +35,10 @@ export interface Skill {
    * "unavailable".
    */
   hidden: boolean;
+  /** Frontmatter `origin` — who wrote this file. `skill_save` writes `bot:<id>`; absent on hand-written skills. */
+  origin?: string;
+  /** Frontmatter `updated` (`YYYY-MM-DD`). Shown in the settings UI only: never in the prompt index. */
+  updated?: string;
 }
 
 /** The two roots as plain paths, for display. `skillRoots` may drop one of them when both point at the same place. */
@@ -83,6 +87,8 @@ export function skillsInRoot(root: SkillRoot): Skill[] {
       dir,
       file,
       hidden: meta.hidden === true,
+      ...(meta.origin ? { origin: meta.origin } : {}),
+      ...(meta.updated ? { updated: meta.updated } : {}),
     });
   }
   return skills;
@@ -116,6 +122,10 @@ export interface SkillEntry {
   hidden: boolean;
   /** Absolute directory of the skill — what the user copies to go and edit it. */
   dir: string;
+  /** `skill_save` writer (`bot:<id>`); the settings UI shows it, the prompt index does not. */
+  origin?: string;
+  /** Last save date (`YYYY-MM-DD`), same rule as `origin`. */
+  updated?: string;
   /** Private entry only: a shared skill of this name exists and is shadowed by this one. */
   overridesShared?: boolean;
   /** Shared entry only: the private skill that shadows it. */
@@ -154,6 +164,8 @@ export function skillCatalogFrom(
     source: skill.source,
     hidden: skill.hidden,
     dir: skill.dir,
+    ...(skill.origin ? { origin: skill.origin } : {}),
+    ...(skill.updated ? { updated: skill.updated } : {}),
     ...(sharedNames.has(skill.name) ? { overridesShared: true } : {}),
   }));
   const sharedEntries: SkillEntry[] = shared.map((skill) => ({
@@ -162,6 +174,8 @@ export function skillCatalogFrom(
     source: skill.source,
     hidden: skill.hidden,
     dir: skill.dir,
+    ...(skill.origin ? { origin: skill.origin } : {}),
+    ...(skill.updated ? { updated: skill.updated } : {}),
     ...(ownNames.has(skill.name) ? { overriddenBy: skill.name } : {}),
   }));
 
@@ -343,7 +357,7 @@ export function isPlainName(name: string): boolean {
  * skill disabled that way stays in `skill_list` and readable through `skill_read`, which is the explicit
  * invocation on a platform without the `/skill:` command.
  */
-export function parseFrontmatter(text: string): { name?: string; description?: string; hidden?: boolean } {
+export function parseFrontmatter(text: string): { name?: string; description?: string; hidden?: boolean; origin?: string; updated?: string } {
   const match = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
   if (!match) return {};
   let data: unknown;
@@ -360,7 +374,16 @@ export function parseFrontmatter(text: string): { name?: string; description?: s
   // `disable-model-invocation` is the upstream spelling of the same idea: only a real `true` counts, not the
   // mere presence of the key (`false`, `null`, a typo or a number all leave the skill enabled).
   const hidden = isOn(record.hidden) || isOn(record['disable-model-invocation']);
-  return { ...(name ? { name } : {}), ...(description ? { description } : {}), ...(hidden ? { hidden } : {}) };
+  // Provenance written by `skill_save` (K-d): displayed in the catalog, never in the prompt index.
+  const origin = typeof record.origin === 'string' ? record.origin.trim() : '';
+  const updated = typeof record.updated === 'string' ? record.updated.trim() : '';
+  return {
+    ...(name ? { name } : {}),
+    ...(description ? { description } : {}),
+    ...(hidden ? { hidden } : {}),
+    ...(origin ? { origin } : {}),
+    ...(updated ? { updated } : {}),
+  };
 }
 
 /** A frontmatter switch: `true` or the string `"true"`. Anything else — including a missing key — is off. */
