@@ -99,7 +99,7 @@
 | 把在途 v1 `migrate` 进 `await` | 相位对不上，运行被判 blocked 或重跑一遍 | 不写这条 `migrate`。演练见 §1.5 |
 | CAS 和事件分成两次提交，中间被杀 | 状态已是终态，事件没有；下次同一事件从旧状态 CAS，影响 0 行，事件永久缺 | 合成一个事务。缺的事件不补，看板以 `work_items.status` 为准 |
 | 本版就删旧定义 | 在途旧任务 blocked | 删定义不进 0.4.0。下一版删之前，在测试数据目录看非终态 kind，四种旧 kind 都是 0 才删 |
-| G4 在 C1-f2 D 之前合进发布 tag | 终态写进 `work_items`，看板仍读 `tasks`，像没派出去或状态冻住 | 发布 tag 的合并门见 §1.6。代码 revert 即可，新表留下，旧代码不读 |
+| G4b 在 C1-f2 D 之前合进发布 tag | 终态写进 `work_items`，看板仍读 `tasks`，像没派出去或状态冻住 | 发布 tag 的合并门见 §1.6。代码 revert 即可，新表留下，旧代码不读 |
 
 回滚不恢复 `bot.db` 备份（没有停机迁移）。`work_item_events` 留下。不碰 `settings.yaml` / `bot.yaml`。
 
@@ -120,14 +120,15 @@
 
 ### 1.6 工单
 
-四张同一天开工。前三张没有调用方，**能独立合并**。第四张是行为开关，**必须和前三张在同一个发布 tag**，并且 master 上 `db.ts` 的 `getTask` 已经读 `work_items`（C1-f2 D）。D 没合之前第四张可以开着 PR，不要进会发布的 tag。
+五张同一天开工：前三张没有调用方，G4 本刀零行为，**这四张都能独立合并**。第五张（G4b）是行为开关，**必须和前三张在同一个发布 tag**，并且 master 上 `db.ts` 的 `getTask` 已经读 `work_items`（C1-f2 D）。D 没合之前 G4b 可以开着 PR，不要进会发布的 tag。
 
 | 工单 | 文件 | 合并 |
 |---|---|---|
 | G1 `work-status` | 新建 `src/runtime/work-status.ts`、`test/work-status.test.ts`。临时 sqlite 自己建 `work_items`（DDL 从 `createWorkItemsSchema` 来），不碰 `BotDb` | 能独立合并 |
 | G2 `work-kind` | 新建 `src/runtime/work-kind.ts`、`test/work-kind.test.ts`。纯函数：01 §3.4 的四行策略；`routineClock()` 只转调 `scheduledRunClock`。不改 `scheduler.ts` | 能独立合并 |
 | G3 `work-task` | 新建 `src/runtime/work-task.ts`、`test/work-task.test.ts`。`defineTask` 名 `app.work`、`version: 1`、无 `migrate`。`await` 按 §1.3。终态走 G1，时钟走 G2。交付通过注入的 `deliverTerminal` / `deliverCancel` / `notifyRoutine`，默认测试用假实现。**不**在这里写 `report:` 字符串 | 能独立合并（不注册等于没人跑） |
-| G4 `work-wire` | 只改 `work.ts` 的三处 `createTask`（`:379`、`:565`、`:1247`）、`scheduler.ts:818` 的 `createTask`、`platform.ts:533-555` 的注册。数组**追加** `app.work`，四个旧定义保留。`notifyOwningBot` 从 `private` 改成可注入（`scheduler.ts:989` 的修饰符），函数体不动 | 必须与 G1–G3 同 tag；D 未合不进发布 tag |
+| G4 `work-wire` | 启动**无条件**建 `work_item_events`（`IF NOT EXISTS`，`backfilled` / `cleaned` 两条分支都建）；`markStarted` **只写 `runtime_task_id` 一列**（不改 `status` / `started_at`、不写事件、`changes=0` 返回 `false`）；注册表**追加** `app.work`（`platform.ts:533-555`），四个旧定义继续 `createTask`、版本不动、无 `migrate`；`notifyOwningBot` 维持 `private` | **零行为**，可独立合并；不必等 H4，也不必等 C1-f2 D 进发布 tag。回滚 = revert 这一刀 |
+| G4b `work-switch` | 换 `work.ts` 的 `:379` / `:565` / `:1247` 三处 `createTask` 与 `scheduler.ts:818`。**两道门**见下方裁定框：工单三处等 G3 的 `open→run→drain→report`；`scheduler.ts:818` 等 `report` 在 `apply` 之后有**独立 settle 口**（搬走 `finalizeRun` 的**调度账**，不含 `notifyOwningBot`），**不**把 `delivery.routine` 绑成整份 `finalizeRun` | 必须与 G1–G3 同 tag；**与 H4 要么都在同一个 tag，要么都不在**；C1-f2 D 未合不进发布 tag |
 
 > **G4 范围裁定（2026-11-11，PM + 架构师同信；不改 D162 终态）：本刀不换任何 `createTask`。**
 >
@@ -139,7 +140,7 @@
 >
 > **一条口径（别把它当第二写口）**：§2.2 只约束 `work_items.status`；`scheduled_task_runs` 在步骤 7 之前**仍然要写**（`listRuns` / 重叠判定 / `notifiedAt` 都靠它）；**禁止 `finalizeRun` 再调 `apply`**。
 
-G4 禁止改 `defineRunTask`、`notifyOwningBot` 的函数体、`writeReportCard`、`submitWake`。那些是 H4 的。（G4 连 `createTask` 也不换，见上框。）
+**G4 与 G4b 都禁止**改 `defineRunTask`、`notifyOwningBot` 的函数体、`writeReportCard`、`submitWake`。那些是 H4 的。
 
 ## 2. C1-h 送达账本 + 合并回执
 
@@ -265,9 +266,9 @@ requestId（都进 `work-ids.ts`）：
 | H1 `delivery-ids` | 只改 `src/runtime/work-ids.ts`（加前缀函数）。新建 `src/runtime/delivery-confirm.ts`、`test/delivery-confirm.test.ts`。确认函数是纯函数，吃「提交记录长什么样」，不连 harness | 能独立合并 |
 | H2 `delivery-batch` | 新建 `src/runtime/delivery-batch.ts`、`test/delivery-batch.test.ts`。只算桶和 `flushAt`，不 `submit` | 能独立合并 |
 | H3 `delivery-sweep` | 新建 `src/runtime/delivery-sweep.ts`、`test/delivery-sweep.test.ts`。timer、旗标、退避、`attempts` 抢占。不 import `platform.ts` | 能独立合并 |
-| H4 `delivery-wire` | 新建 `src/runtime/delivery-ledger.ts`（把 H1–H3 接成 `deliverTerminal` / `deliverCancel`）。改 `scheduler.ts` 的 `writeReportCard`（`:1043`）和 `submitWake`（`:1094`）：卡片两列同时间，叫醒改走确认函数。`platform.ts` 的 `start()` 加一行启动巡检。`work-task.ts` 只通过 G3 留下的注入点调用，不改相位结构 | 必须与 G4 同发布 tag。禁止改 `followScheduledRun` 的 409 条件，禁止改 `defineRunTask` |
+| H4 `delivery-wire` | 新建 `src/runtime/delivery-ledger.ts`（把 H1–H3 接成 `deliverTerminal` / `deliverCancel`）。改 `scheduler.ts` 的 `writeReportCard`（`:1043`）和 `submitWake`（`:1094`）：卡片两列同时间，叫醒改走确认函数。`platform.ts` 的 `start()` 加一行启动巡检。`work-task.ts` 只通过 G3 留下的注入点调用，不改相位结构 | 必须与 G4b 同发布 tag。禁止改 `followScheduledRun` 的 409 条件，禁止改 `defineRunTask` |
 
-G4 若先发布、H4 还没进同一个 tag：新 `app.work` 的取消 note 仍没有 `requestId`，重放叠两条。所以 **0.4.0 的 tag 里 G4 和 H4 要么都在，要么都不在。** H1 的 `reportCancelRequestId` 可以更早单独进 master，G3 不手写前缀字符串。
+G4b 若先发布、H4 还没进同一个 tag：新 `app.work` 的取消 note 仍没有 `requestId`，重放叠两条。所以 **0.4.0 的 tag 里 G4b 和 H4 要么都在，要么都不在。** G4 本刀零行为，可以先单独进 master。H1 的 `reportCancelRequestId` 可以更早单独进 master，G3 不手写前缀字符串。
 
 ## 3. C1-i 拆 `platform.ts`
 
@@ -386,12 +387,15 @@ git grep -n "collab-service" src/runtime/conversation-service.ts
 
 1. C1-f2 D 进 master（读写在 `work_items` 上）。
 2. G1、G2、G3、H1、H2、H3、I0 可以已经在 master 上，它们没有行为。
-3. **一个 tag 同时带上 G4 和 H4。** 只有 G4：取消回执重放叠两条 note，终态写口和回执各写一份。只有 H4：没有 `app.work` 可接，旧三个 `report` 又被改出合并，下一刀还要再搬，正是账本规格 §1 要避免的。
+3. 发布 tag 里 G4 / G4b / H4 的口径：
+   - **G4 零行为**，可单独进 master，也可单独进中间 tag。不接管终态。
+   - **G4b 与 H4 要么都在同一个 tag，要么都不在。** 只有 G4b：取消 note 没有 `requestId`，重放叠两条。只有 H4：没有新 `createTask` 可接。
+   - **0.4.0 若要宣称账本终态写口已接管**，tag 里必须同时有 G4、G4b、H4。只有 G4、没有 G4b 时：四个 `createTask` 仍走旧定义，`work_items` 的终态写口对工单、分身、定时都还没生效。发版说明照这句写，不要写成已全量接管。
 4. I1 → I2 → I3 在这个 tag 之后 rebase 再合。拆文件不进 0.4.0 也不挡 G/H 的行为。要放进同一个版本也可以，但不要插在 G3 和 G4 中间。
 
 00 写「C1-g 必须带 `migrate()`」。【建议】收窄：没有旧的 `app.work` 可迁，v1 不写 `migrate()`；四个旧定义版本不动。演练仍做，验的是旧定义不被误迁、新 `createTask` 才走 `app.work`（升级 → 重启 → 再升级，测试数据目录，不碰生产，不碰 `pi-bot-rehearse-data/`）。
 
-**最可能拖住 0.4.0 的是 C1-g，具体是 G4 加上 `routine_run` 的 `await`。** 它是唯一碰 durable 任务注册表的一步：旧定义必须留着，新定义的时钟必须是 `scheduledRunClock` 而不是满窗 `setTimer`，并且要等 C1-f2 D。写错就得再发一版把 #180 搬回去，在途 `app.work` 还不能直接 revert。C1-h 的合并窗测试全部能离线判定。C1-i 有方法名 diff 挡住行为漂移，而且可以晚于 0.4.0。
+**最可能拖住 0.4.0 的是 C1-g，具体是 G4b 加上 `routine_run` 的 `await`。** G4 只把没人 `createTask` 的定义追加进注册表，**不产生在途 `app.work`**，零行为、可先单独进 master；真正改行为的是 G4b：旧定义必须留着，新定义的时钟必须是 `scheduledRunClock` 而不是满窗 `setTimer`，并且要等 C1-f2 D。写错就得再发一版把 #180 搬回去，在途 `app.work` 还不能直接 revert。C1-h 的合并窗测试全部能离线判定。C1-i 有方法名 diff 挡住行为漂移，而且可以晚于 0.4.0。
 
 没有必须另拍的产品选择。D162 把上面的收窄锁上。要推翻的只有两处，推翻就改 D162，不要在实现 PR 里静默换：
 
