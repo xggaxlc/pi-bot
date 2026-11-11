@@ -39,16 +39,137 @@ function textOrNull(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null;
 }
 
-/** 可选整数列：`undefined` / `null` / 非数一律写 NULL（`node:sqlite` 不接受 `undefined` 当参数）。 */
-function intOrNull(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? Math.trunc(value) : null;
+/** 可选数列：`undefined` / `null` / 非数一律写 NULL（`node:sqlite` 不接受 `undefined` 当参数）。 */
+function numberOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
-/** §3.1 的五列 + `status` 之外，三个 `upsert*` 共用的参数收口：调用方给的对象可能缺可选字段。 */
-type Row = WorkItemRow;
+/** `turns` / `resume_round` 这类整数列：同一个口子，顺手截掉小数。 */
+function intOrNull(value: unknown): number | null {
+  const number = numberOrNull(value);
+  return number === null ? null : Math.trunc(number);
+}
 
+/**
+ * 「来源会话对上唯一一行」的候选：与 `resolveWorkItemParents` / `resolveParent`（`work-items-map.ts`）同一条规则。
+ *
+ * `LIMIT 2` 就够判断「唯一 / 多候选」——多候选一个都不挂（不挑最新的一行当父）。
+ */
+function parentCandidates(db: DatabaseSync, sessionConversationId: string, excludeId: string): string[] {
+  const rows = db
+    .prepare('SELECT id FROM work_items WHERE session_conversation_id = ? AND id <> ? ORDER BY id LIMIT 2')
+    .all(sessionConversationId, excludeId) as unknown as { id: unknown }[];
+  return rows.map((row) => String(row.id));
+}
+
+/**
+ * 沿 `start` 的父链往上走，绕回 `targetId` 就是环（与 `work-items-map.ts` 的 `chainReturnsTo` 同一条）。
+ *
+ * 中途 0 / 多候选就停：那边本来就不会挂上父，构不成绕回本行的环。走满 {@link PARENT_CHAIN_LIMIT} 条边仍不收敛
+ * 也当环（「不挂」比挂出一条 100 层的链安全）。
+ */
+function chainReturnsTo(db: DatabaseSync, start: string, targetId: string): boolean {
+  const seen = new Set<string>();
+  let current: string | null = start;
+  for (let step = 0; step <= PARENT_CHAIN_LIMIT; step += 1) {
+    if (current === null) return false;
+    if (current === targetId) return true;
+    if (seen.has(current)) return true;
+    seen.add(current);
+    const row = db.prepare('SELECT origin_conversation_id FROM work_items WHERE id = ?').get(current) as
+      | Pick<WorkItemRow, 'origin_conversation_id'>
+      | undefined;
+    const up = textOrNull(row?.origin_conversation_id);
+    if (up === null) return false;
+    const next = parentCandidates(db, up, current);
+    current = next.length === 1 ? next[0] : null;
+  }
+  return true;
+}
+
+/**
+ * 写入时算父链：`parent_work_id` = 「`session_conversation_id` 等于本行来源会话」的那一行的 id。
+ *
+ * 与回填（`resolveWorkItemParents`）三条一致：唯一候选才挂、0 / 多候选都不挂（不猜）、候选的父链绕回本行也不挂。
+ * 回填只跑一次，而切换之后新派的工单当场就要有父链（看板的 `depth`、`parent-terminal` 都读它），
+ * 不能「等下次启动重算」。来源会话与执行会话在插入后不变，所以同一行反复 upsert 得到的父链是稳定的。
+ */
+function assignmentParent(db: DatabaseSync, id: string, origin: string | null): string | null {
+  if (origin === null) return null;
+  const candidates = parentCandidates(db, origin, id);
+  if (candidates.length !== 1) return null;
+  return chainReturnsTo(db, candidates[0], id) ? null : candidates[0];
+}
+
+/**
+ * 写一张工单（`kind='assignment'`）。同一 id 第二次进来是 **UPDATE**，不是回填的 `DO NOTHING`。
+ *
+ * **永不覆盖**（UPDATE 列表里没有它们，理由逐条写在这里，免得下次有人「顺手补全」）：
+ *
+ * - `id` / `kind`：行身份。
+ * - `owner_bot_id` / `origin_conversation_id`（`fromBotId` / `fromConversationId`）：派单方与来源会话，
+ *   一次派单一个来源；后续每次状态写入都带着同样的值，覆盖只会让「谁派的、父链怎么接」随笔误改。
+ * - `executor_bot_id`（`toBotId`）：转派要新 id，不在原行上改（与今天 `db.ts` 的 `upsertTask` UPDATE 列表一致）。
+ * - `created_at`：工单的诞生时间；变化由 `updated_at` 表达。
+ * - `continue_of`：工单没有「继续」的来源（§4），这一行永远是 NULL。
+ * - `pending_change_id`：归 `setPendingChange` 所有（D55 一个会话一个令牌）。upsert 的入参里没有它，
+ *   若在这里覆盖就会把用户还没确认的改向令牌抹掉。
+ * - 定时运行专有的 `schedule_id` / `started_at` / `deadline_at` / `delivered_at` / `meta` / `scheduled_at` /
+ *   `skip_reason` / `woken_at`：工单这一行不带它们，INSERT 用列默认值（NULL / `'{}'`），UPDATE 不碰。
+ */
 export function upsertAssignment(db: DatabaseSync, task: BoardTask): void {
-  throw new Error('upsertAssignment: not implemented');
+  const origin = textOrNull(task.fromConversationId);
+  const parent = assignmentParent(db, task.id, origin);
+  db.prepare(
+    `INSERT INTO work_items (
+       id, kind, owner_bot_id, executor_bot_id, parent_work_id, origin_conversation_id, executor_dm_id,
+       session_conversation_id, runtime_task_id, status, continue_of, title, spec, progress, result, error,
+       turns, cost, priority, created_at, updated_at, completed_at, failure_reason, resume_round
+     ) VALUES (
+       ?, 'assignment', ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+     )
+     ON CONFLICT(id) DO UPDATE SET
+       parent_work_id = excluded.parent_work_id,
+       executor_dm_id = excluded.executor_dm_id,
+       session_conversation_id = excluded.session_conversation_id,
+       runtime_task_id = excluded.runtime_task_id,
+       status = excluded.status,
+       title = excluded.title,
+       spec = excluded.spec,
+       progress = excluded.progress,
+       result = excluded.result,
+       error = excluded.error,
+       turns = excluded.turns,
+       cost = excluded.cost,
+       priority = excluded.priority,
+       updated_at = excluded.updated_at,
+       completed_at = excluded.completed_at,
+       failure_reason = excluded.failure_reason,
+       resume_round = excluded.resume_round`,
+  ).run(
+    task.id,
+    task.fromBotId,
+    task.toBotId,
+    parent,
+    origin,
+    textOrNull(task.conversationId),
+    textOrNull(task.taskConversationId),
+    textOrNull(task.runtimeTaskId),
+    task.status,
+    task.title,
+    task.spec ?? '',
+    task.progress ?? '',
+    task.result ?? '',
+    task.error ?? '',
+    intOrNull(task.turns),
+    numberOrNull(task.cost),
+    task.priority ?? null,
+    intOrNull(task.createdAt),
+    intOrNull(task.updatedAt),
+    intOrNull(task.completedAt),
+    task.failureReason ?? '',
+    intOrNull(task.resumeRound) ?? 0,
+  );
 }
 
 export function claimAssignmentContinue(
@@ -70,6 +191,3 @@ export function upsertRoutineRow(db: DatabaseSync, run: ScheduledTaskRun): boole
 export function pruneRoutineRows(db: DatabaseSync, keepPerSchedule: number): number {
   throw new Error('pruneRoutineRows: not implemented');
 }
-
-/** 骨架阶段的占位：让 `Row` 这个类型别名在实现填完之前不被 TS 判成未使用。 */
-export type WorkItemWriteRow = Row;
