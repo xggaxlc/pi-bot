@@ -220,6 +220,13 @@ curl -s http://localhost:<qa-port>/health   # 期望 {"status":"ok",...}
 
 失败即中止，不会留下半更新状态。**`pi-bot update` 现在会自动回滚**（D138 / P-h）：在途检查不过就不动手；探活失败时自动退回升级前的 commit、恢复 `VACUUM INTO` 备份、重启并再探一次活，回滚没成功时给出可照做的手动步骤。手动步骤（自动回滚也失败时）：`git log --oneline -5` 定位、回到上一个已知良好的 tag、再跑一次 `pi-bot update`（或按 `AGENTS.local.md` 重启服务）并复核 `/health`。
 
-**回滚/降级有额外前置**：手工退回旧版本时，`runtime.db` 里 `status <> 'terminal'` 必须为空（含 `waiting`/`sleeping`），否则旧版本会把在途分身判失败并丢掉结果（G-29/G-30）。
+**回滚/降级有额外前置**：手工退回旧版本时，`runtime.db` 里 `status <> 'terminal'` 必须为空（含 `waiting`/`sleeping`），否则旧版本会把在途分身判失败并丢掉结果（G-29/G-30）。**怎么查**（与升级 preflight 共用同一个判据，不另写一套）：
+
+```bash
+npm run upgrade:rollback-check                 # 数据目录默认 PI_BOT_DATA，再默认 ~/.pi-bot
+npm run upgrade:rollback-check -- --data DIR   # 多实例 / 演练副本显式给
+```
+
+退出码 `0` 可以回滚；`1` 有在途工作（逐条列 id + 工单/分身/定时运行 + status + Bot + 标题，并给「取消还是等结束」）；`2` **无法确认**（`runtime.db` 缺失或读不出来）。第 2 种在升级方向会放行（D138：还有 `VACUUM INTO` 备份兜底），回滚没有保险，所以这里拒绝——`runtime.db` 读不到时不要回滚。顺序是**先停服务 → 再跑本命令 → 再回退代码 → 起旧版本**：停着不会有新工作进来，先查后停会把结论漏掉。别处用同一道判据的地方：`pi-bot update` / 网页升级（`runUpgrade()`）、`npm run migrate:work-items` 的步骤 1（`--cleanup` 前也过它）、以及本命令；`--verify-only` 故意不读 `runtime.db`，`pi-bot doctor` 还没接（要接就调同一个函数，别再列状态）。
 
 **Agent 不得执行本节的任何动作**，包括在开发机上代跑。`scripts/release.sh` 是 macOS/launchd 时代遗留，未在 `AGENTS.local.md` 写明适用时不要跑。

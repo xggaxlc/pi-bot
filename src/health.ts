@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
+import { HEALTH_STALE_WORK_ITEMS, STALE_RUNNING_MIN_AGE_MS } from './runtime/stale-work.js';
 
 /**
  * One database probe result. `issue` is a category, never SQLite's own message: a raw error can contain the
@@ -38,6 +39,48 @@ export interface HealthMigrationState {
 }
 
 /**
+ * 一张「卡住但占着名额」的运行行，只放到 `/health` 里（G-31）。字段是给人看的最小集合：不包含路径 / 栈。
+ */
+export interface HealthStaleWorkItem {
+  kind: string;
+  id: string;
+  title: string;
+  botName: string | null;
+  /** 多久没动过（毫秒）。 */
+  ageMs: number;
+  /** `no_runtime_task` / `runtime_missing` / `runtime_blocked` / `sleep_overdue`。 */
+  reason: string;
+}
+
+/**
+ * `staleWork` 段：看板上写着 `running`、但 harness 那边已经没人能推进它的行（G-31）。
+ *
+ * 判据与阈值在 `src/runtime/stale-work.ts`（那是唯一一份，不在 `/health` 里重算）。这一段的职责只有「看得见」：
+ * 卡住的行不报错、不静默占着 `runtime.concurrency`，而是出现在这里、出现在 `/api/system/stale-work`、并写进日志。
+ *
+ * **`ok: false` 与 `total: 0` 不是一回事**：前者是「这次没查成」（harness 读不出来），后者才是「确实没有」。
+ */
+export interface HealthStaleWork {
+  ok: boolean;
+  /** 这一轮的时钟；`null` = 进程刚起来、第一轮还没跑过（「还没查」）。 */
+  checkedAt: number | null;
+  /** 候选行的年龄下界（`STALE_RUNNING_MIN_AGE_MS`）。 */
+  minAgeMs: number;
+  total: number;
+  items: HealthStaleWorkItem[];
+  error?: string;
+}
+
+/** 没有任何扫描时的默认值：没查过 ≠ 没有。 */
+export const UNPROBED_STALE_WORK: HealthStaleWork = {
+  ok: true,
+  checkedAt: null,
+  minAgeMs: STALE_RUNNING_MIN_AGE_MS,
+  total: 0,
+  items: [],
+};
+
+/**
  * Structured payload returned by the health check endpoints.
  */
 export interface HealthStatus {
@@ -51,6 +94,8 @@ export interface HealthStatus {
   version: string;
   /** Board tasks + subagents + scheduled runs that are queued or running right now. */
   tasks: { inFlight: number };
+  /** 看板说在跑、但已经没人能推进的行（G-31）。 */
+  staleWork: HealthStaleWork;
   backup: HealthBackupState;
   migrations: HealthMigrationState;
   checks: { db: HealthDbCheck; scheduler: 'up' | 'down' };
@@ -70,6 +115,8 @@ export interface HealthProbes {
    */
   db?: () => HealthDbCheck;
   scheduler?: () => 'up' | 'down';
+  /** 最近一轮「卡住的行」扫描（G-31）。必须是**内存快照**：请求路径上不开库、不 await harness。 */
+  staleWork?: () => HealthStaleWork;
 }
 
 /**
@@ -127,14 +174,20 @@ export function getHealthStatus(options: HealthOptions = {}): HealthStatus {
   const backup = probes.backup?.() ?? { at: null, ok: null };
   const migrations = probes.migrations?.() ?? { ok: true, version: 0, pending: [], failed: [] };
   const inFlight = Math.max(0, probes.inFlight?.() ?? 0);
+  const staleWork = probes.staleWork?.() ?? UNPROBED_STALE_WORK;
   // A deep check that failed is a degraded service; the plain endpoint only reports it (see the router).
-  const degraded = !db.ok || scheduler === 'down' || !migrations.ok;
+  //
+  // 卡住的行也算 degraded（G-31）：它永久占着 `runtime.concurrency`，永远不会有进展，只是**曾经**没人看得见。
+  // 注意这不会影响发布：`pi-bot update` 的 `waitForHealth()` 只读 HTTP 状态码，而 `/health` 默认永远 200
+  // （见 `createHealthRouter` 的注释）；`?deep=1` 才会 503，那是给人 / 监控看的。
+  const degraded = !db.ok || scheduler === 'down' || !migrations.ok || !staleWork.ok || staleWork.total > 0;
   return {
     status: degraded ? 'degraded' : 'ok',
     uptime: Math.round(process.uptime() * 1000) / 1000,
     timestamp: new Date(now()).toISOString(),
     version: options.version ?? getPackageVersion(),
     tasks: { inFlight },
+    staleWork,
     backup,
     migrations,
     checks: { db, scheduler },
@@ -156,6 +209,40 @@ function cachedDbProbe(probe: (() => HealthDbCheck) | undefined, ttlMs: number, 
     const value = probe();
     cached = { at, value };
     return value;
+  };
+}
+
+/**
+ * 把一轮扫描报告剪成 `/health` 的段落（G-31）：保留前几条 + 总数，正文不变大。
+ *
+ * 参数是结构类型，不是 `StaleRunningReport`：这里只借 `stale-work.ts` 的常量与阈值，不依赖平台对象，
+ * 也不在 `/health` 里重算判据。
+ */
+export function staleWorkSection(
+  report: {
+    ok: boolean;
+    checkedAt: number | null;
+    minAgeMs: number;
+    total: number;
+    items: readonly { kind: string; id: string; title: string; botName?: string | null; ageMs: number; reason: string }[];
+    error?: string;
+  },
+  limit: number = HEALTH_STALE_WORK_ITEMS,
+): HealthStaleWork {
+  return {
+    ok: report.ok,
+    checkedAt: report.checkedAt,
+    minAgeMs: report.minAgeMs,
+    total: report.total,
+    items: report.items.slice(0, Math.max(1, limit)).map((item) => ({
+      kind: item.kind,
+      id: item.id,
+      title: item.title,
+      botName: item.botName ?? null,
+      ageMs: item.ageMs,
+      reason: item.reason,
+    })),
+    ...(report.error === undefined ? {} : { error: report.error }),
   };
 }
 

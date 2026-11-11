@@ -223,6 +223,29 @@ export const SCHEDULED_RUN_BY_WORKER_SQL =
   'SELECT * FROM scheduled_task_runs WHERE worker_conversation_id = ? ORDER BY started_at DESC, id DESC LIMIT 1';
 
 /**
+ * One board row that says `running` but might have no worker behind it any more (G-31).
+ *
+ * `at` is the row's own last write: `tasks.updated_at` / `subagent_runs.updated_at`, and `scheduled_task_runs.started_at`
+ * for a scheduled run (that table has no `updated_at`).
+ */
+export interface StaleRunningCandidate {
+  kind: 'task' | 'subagent' | 'schedule';
+  id: string;
+  title: string;
+  botId: string;
+  runtimeTaskId: string | null;
+  at: number;
+}
+
+/**
+ * How many candidate rows one scan reads.
+ *
+ * A cap, not a page: the panel lists the oldest few and says how many more there are. 50 stuck rows is already a
+ * broken install; scanning thousands would turn a diagnostic into a load source.
+ */
+export const STALE_RUNNING_LIST_LIMIT = 50;
+
+/**
  * Our own tables, kept out of `runtime.db` because pi-durable requires one exclusive owner of its
  * storage and because the recall index must be rebuildable on its own.
  */
@@ -506,6 +529,45 @@ export class BotDb {
     const subagents = Number(row?.subagents ?? 0);
     const schedules = Number(row?.schedules ?? 0);
     return { tasks, subagents, schedules, total: tasks + subagents + schedules };
+  }
+
+  /**
+   * 看板上写着 `running`、但可能已经没人推进的行（G-31）。
+   *
+   * 只查三张源表（`bot.db`），**不碰 `runtime.db`**："还有没有 worker" 的判据在 harness 那边（`inspect()`），
+   * 由调用方把两边拼起来（`src/runtime/stale-work.ts`）。这条查询的作用只是把候选缩到「看着还在跑」的行，
+   * 三张表的 `status` 列都有索引；它每轮扫描（默认 60s）跑一次，不是请求热路径。
+   *
+   * `cutoff` 是「足够旧」的下界：新鲜的行可能是正在交接（先写看板、再建运行时任务），也可能只是刚写；
+   * 阈值与理由见 `STALE_RUNNING_MIN_AGE_MS`。定时运行没有 `updated_at`，用 `started_at`。
+   *
+   * 最多带回 `limit` 行（默认 `STALE_RUNNING_LIST_LIMIT`）：面板不需要一次列出上百条，`total` 由分类器
+   * 统计（候选被截断时报告 `truncated`）。
+   */
+  listStaleRunningCandidates(cutoff: number, limit: number = STALE_RUNNING_LIST_LIMIT): StaleRunningCandidate[] {
+    const rows = this.db
+      .prepare(
+        `SELECT 'task' AS kind, id, title, to_bot_id AS botId, runtime_task_id AS runtimeTaskId, updated_at AS at
+           FROM tasks WHERE status = 'running' AND updated_at <= ?
+         UNION ALL
+         SELECT 'subagent', id, title, bot_id, runtime_task_id, updated_at
+           FROM subagent_runs WHERE status = 'running' AND updated_at <= ?
+         UNION ALL
+         SELECT 'schedule', r.id, COALESCE(t.title, ''), r.bot_id, r.runtime_task_id, r.started_at
+           FROM scheduled_task_runs r LEFT JOIN scheduled_tasks t ON t.id = r.schedule_id
+          WHERE r.status = 'running' AND r.started_at <= ?
+         ORDER BY at ASC
+         LIMIT ?`,
+      )
+      .all(cutoff, cutoff, cutoff, limit) as unknown as StaleRunningCandidate[];
+    return rows.map((row) => ({
+      kind: row.kind,
+      id: String(row.id),
+      title: String(row.title ?? ''),
+      botId: String(row.botId ?? ''),
+      runtimeTaskId: row.runtimeTaskId == null ? null : String(row.runtimeTaskId),
+      at: Number(row.at),
+    }));
   }
 
   /**

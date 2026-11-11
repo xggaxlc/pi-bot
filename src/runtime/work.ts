@@ -4,6 +4,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { ConversationBusy } from '@earendil-works/pi-durable';
 import type { Conversation, Harness, Submission, TaskId } from '@earendil-works/pi-durable';
 import { DEFAULTS } from '../config.js';
+import { STALE_RUNNING_LIST_LIMIT } from '../db.js';
 import type { BotDb } from '../db.js';
 import { resolveSettings } from '../domain/settings.js';
 import type { DomainStore } from '../domain/store.js';
@@ -19,6 +20,8 @@ import type { ThreadService } from './threads.js';
 import { assignRequestId, changeRequestId, reportRequestId, subagentSteerRequestId, taskContinueRequestId } from './work-ids.js';
 import { parentWorkOrderIsTerminal } from './parent-terminal.js';
 import { renderPrompt } from '../prompts/render.js';
+import { HEALTH_STALE_WORK_ITEMS, STALE_RUNNING_MIN_AGE_MS, classifyStaleRunning } from './stale-work.js';
+import type { HarnessTaskView, StaleRunningReport } from './stale-work.js';
 import { TURN_LIMIT_REASON, failureCopy, turnLimitCopy, UNKNOWN_REASON } from './turn-limit.js';
 
 const log = createLogger('work');
@@ -1568,6 +1571,60 @@ export class WorkService {
       log.warn('subagent reconciliation failed', error);
     }
     return result;
+  }
+
+  /**
+   * 「看板说在跑、但已经没人能推进」的行（G-31）。判据、阈值与理由在 `src/runtime/stale-work.ts` 的文件头。
+   *
+   * 先查 `bot.db` 的候选（廉价、走 `status` 索引）；**没有候选就不读 harness**——这是常态，也是它敢每轮扫一次
+   * 的原因。`inspect()` 失败时返回 `ok:false`：不能说「没有」。
+   */
+  async staleRunningWork(options: { now?: number; minAgeMs?: number; limit?: number } = {}): Promise<StaleRunningReport> {
+    const now = options.now ?? Date.now();
+    const minAgeMs = options.minAgeMs ?? STALE_RUNNING_MIN_AGE_MS;
+    const limit = options.limit ?? HEALTH_STALE_WORK_ITEMS;
+    const candidates = this.deps.db.listStaleRunningCandidates(now - minAgeMs);
+    if (candidates.length === 0) {
+      return { ok: true, checkedAt: now, minAgeMs, total: 0, truncated: false, items: [] };
+    }
+    try {
+      const inspection = await this.deps.harness().inspect(ctx);
+      // 只要 id + 状态；`until` 是 `sleeping` 的唤醒时刻，`reason` 是 `blocked` 的原因（`task_too_old` 之类）。
+      const live: HarnessTaskView[] = inspection.tasks.map((task) => {
+        const state = task.state;
+        return {
+          id: String(task.record.id),
+          state:
+            state.kind === 'sleeping'
+              ? { kind: state.kind, until: state.until }
+              : state.kind === 'blocked'
+                ? { kind: state.kind, reason: state.reason }
+                : { kind: state.kind },
+        };
+      });
+      const botNames = new Map(this.deps.store.listBots().map((bot) => [bot.id, bot.name]));
+      const classified = classifyStaleRunning({ candidates, live, now, minAgeMs, botNames, limit });
+      return {
+        ok: true,
+        checkedAt: now,
+        minAgeMs,
+        total: classified.total,
+        // 候选行读满了库层上限：可能还有没看到的。
+        truncated: classified.truncated || candidates.length >= STALE_RUNNING_LIST_LIMIT,
+        items: classified.items,
+      };
+    } catch (error) {
+      log.warn('卡住的行扫描：读 harness 在跑任务失败（这次不能判断）', error);
+      return {
+        ok: false,
+        checkedAt: now,
+        minAgeMs,
+        total: 0,
+        truncated: false,
+        items: [],
+        error: errorMessage(error),
+      };
+    }
   }
 
   async tasks(): Promise<BoardTask[]> {
