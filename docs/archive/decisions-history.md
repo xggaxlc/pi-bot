@@ -2977,3 +2977,16 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：不在本决策里改代码；不把步骤 7 放进 `listen` 前；不改 CLI 的目录拒绝和 `--apply` 补插（那是人工与演练入口）。
 - **验证**：见 `docs/refactor/c1f2-plan.md` §6。本决策本身只改文档。
 - **风险与回滚**：水线变脏时服务起不来，要人换窗口前的 `bot.db` 或停机修复，不能靠补插自愈（补插不覆盖已有行）。回滚本决策 = revert 文档 PR，不动任何数据库。
+
+### D162. C1-g 的 `app.work` v1 直接带 S-c 的 `await`；C1-i 行数上界按 3252 行重估
+
+- **日期**：2026-11-11
+- **背景**：账本规格（基线 `ad336f2`）把 C1-g / C1-h / C1-i 写成「S-c 还没落地、`platform.ts` 2672 行」。#180 已经把「超时按真实起始算」做进 `app.scheduled_run` v1 的 `run` 相位（`scheduledRunClock()`，`scheduler.ts:121`），没有 `app.work`。phase2 规格 §1 仍写「S-c 在 C1-g 之后单独做，并且在途 v1 重启会续期」——后半句已被 `test/routine-timeout-restart.test.ts` 推翻。00 写 C1-g 必须带 `migrate()`。协作方法体在 `d569834` 上约 475 行，装不进规格的 ≤450；Platform 留下的部分也到不了 ≤1100，除非把 M-g / S-h 一起搬走。
+- **决定**：
+  1. **`app.work` v1 的 `routine_run` 第一次就带 `await`。** 时钟只调用 `scheduledRunClock()`，不在新文件里重写算术。等待用 `sleepUntil` 切片（`ROUTINE_AWAIT_SLICE_MS = 5_000`），禁止把 `scheduler.ts:1424` 的 `setTimer` 赛跑抄进来，也不先发一版 `setTimer` 再升 v2。`defineRunTask` 的函数体不动，在途 v1 不被 `migrate` 进 `await`。四个旧定义版本号不动、继续注册、不再 `createTask`。本版不删定义。不写 `migrate()`：没有旧的 `app.work` 可迁。演练仍做，验的是旧定义不被误迁。
+  2. **工单和分身的 `waitBounded` 不改。** 工单重启后续满一窗是既有行为，属于 C1-b。合成一份时钟不在 C1-g 里做。
+  3. **合并回执只接新的 `app.work`。** 不回改三个旧任务的 `report`。在途旧任务维持即时 `submit`。G4（改 `createTask`）和 H4（送达接线）进同一个发布 tag。C1-f2 的读写切换没进 master 之前，G4 不进会发布的 tag。
+  4. **C1-i 验收仍是公开方法名 diff 为空，不看行数。** 上界改为上传 ≤400、会话 ≤1100、协作 ≤750、Platform ≤1800。`stopAllWork` 留在 Platform。记忆和定时转发不在这一刀（M-g / S-h）。
+- **不做**：不在本决策里改运行时代码；不升 `app.scheduled_run`；不把 `delivered_at` 提前写成 `submit()` 的返回；不改「让它跟进」的 `notified_at` 判定（`scheduler.ts:1139`），步骤 7 之前卡片的 `notified_at` 与 `delivered_at` 写同一个时间。
+- **验证**：见 `docs/refactor/c1g-h-i-plan.md`。本决策本身只改文档。
+- **风险与回滚**：实现若把 `setTimer` 赛跑搬进 `app.work`，#180 在新运行上复现，要再发一版；在途 `app.work` 不能靠删定义回滚。回滚本决策 = revert 文档 PR，不动任何数据库。

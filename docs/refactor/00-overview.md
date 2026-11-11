@@ -175,7 +175,7 @@ flowchart TB
 | T-i、G-12 | 开发者视图“本轮提示词”（各段长度、本轮是否变化、缓存读写 token）；Bot 导出与“连同对话一起删除” | W-t | 低 | 08 §5、09 §2 |
 | W-r2、W-s、W-t、W-u | **前端（07）**：会话执行环境徽标与切换、watch 定时任务表单、开发者视图收口、长列表虚拟化（视实测） | R-d、R-f、S-f（W-api-9） | 心智变化 | 07-web §3 |
 
-**生产升级影响汇总**：只有 C1-f2（账本停机迁移）和 S-d（调度引擎切换）需要升级窗口，条件是没有在途工作：harness 任务非终态都算在途，**包括 `waiting` / `sleeping`**（D131.10 的教训），不只看 running。网页上的“升级”走本服务的 `POST /api/system/upgrade`，命令行 `pi-bot upgrade` 直接调 `runUpgrade()`，两条路都进同一个函数；P-h 把在途检查和自动备份放在 **`runUpgrade()` 本身**（只放在路由上会被 CLI 绕过）：有在途工作就拒绝升级并列出是哪些；没有在途工作时，先备份 `bot.db` 和 `runtime.db` 再升级。C1-f2 发版前还要用生产数据副本在测试环境演练一次迁移，逐表核对数量和状态。回滚 = 恢复备份 + 装回旧版本。C1-b、C1-e（分身加 drain）、C1-g、S-c 涉及 pi-durable 任务版本，必须带 `migrate()` 并在测试数据目录演练“升级→重启→再升级”；其余为普通发布。
+**生产升级影响汇总**：只有 C1-f2（账本停机迁移）和 S-d（调度引擎切换）需要升级窗口，条件是没有在途工作：harness 任务非终态都算在途，**包括 `waiting` / `sleeping`**（D131.10 的教训），不只看 running。网页上的“升级”走本服务的 `POST /api/system/upgrade`，命令行 `pi-bot upgrade` 直接调 `runUpgrade()`，两条路都进同一个函数；P-h 把在途检查和自动备份放在 **`runUpgrade()` 本身**（只放在路由上会被 CLI 绕过）：有在途工作就拒绝升级并列出是哪些；没有在途工作时，先备份 `bot.db` 和 `runtime.db` 再升级。C1-f2 发版前还要用生产数据副本在测试环境演练一次迁移，逐表核对数量和状态。回滚 = 恢复备份 + 装回旧版本。C1-b、C1-e（分身加 drain）涉及既有任务升版，必须带 `migrate()`。C1-g 是新 kind `app.work` v1，没有旧版可迁，不写 `migrate()`；四个旧定义版本不动（D162，见 [c1g-h-i-plan.md](c1g-h-i-plan.md)）。S-c 已在 `app.scheduled_run` v1 落地（#180），不升版。这些项都要在测试数据目录演练“升级→重启→再升级”；其余为普通发布。
 
 ## 6. 需要你拍板的决策清单
 
@@ -226,6 +226,7 @@ flowchart TB
 ## 8. 分册索引
 
 - [01 · Bot / 会话 / 协作 / 分身](01-bot-session-collab.md)
+- [C1-g / C1-h / C1-i 实施方案](c1g-h-i-plan.md)（D162）
 - [02 · 记忆系统](02-memory.md)
 - [03 · 定时任务系统](03-scheduler.md)
 - [04 · Skill 系统](04-skills.md)
