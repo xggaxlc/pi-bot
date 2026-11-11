@@ -338,23 +338,30 @@ function readLedger(dataDir: string): Ledger {
     // Every row, not just the live ones: a board row can still say `running` after its harness task
     // moved to `sleeping`, and the harness status is the one that decides. Cheaper than it looks —
     // these tables are one row per unit of work the user ever started.
+    //
+    // C1-f2 工单 D：看板搬到 `work_items` 了（旧 `tasks` / `subagent_runs` / `scheduled_task_runs`
+    // 在步骤 7 之后就不存在）。行映射同 `work-items-map.ts`：工单的 bot 是 `executor_bot_id`，
+    // 定时运行的标题优先取现计划的（被改过名），计划删了就用行上的快照。
     for (const row of readRows<BoardRow>(
       botDb,
-      `SELECT id, title, status, to_bot_id AS botId, runtime_task_id AS runtimeTaskId, created_at AS createdAt FROM tasks`,
+      `SELECT id, title, status, executor_bot_id AS botId, runtime_task_id AS runtimeTaskId, created_at AS createdAt
+         FROM work_items WHERE kind = 'assignment'`,
     ) ?? []) {
       if (row.runtimeTaskId) ledger.tasks.set(row.runtimeTaskId, row);
     }
     for (const row of readRows<SubagentRow>(
       botDb,
-      `SELECT id, title, status, bot_id AS botId, runtime_task_id AS runtimeTaskId, created_at AS createdAt FROM subagent_runs`,
+      `SELECT id, title, status, executor_bot_id AS botId, runtime_task_id AS runtimeTaskId, created_at AS createdAt
+         FROM work_items WHERE kind = 'subagent'`,
     ) ?? []) {
       if (row.runtimeTaskId) ledger.subagents.set(row.runtimeTaskId, row);
     }
     for (const row of readRows<ScheduleRunRow>(
       botDb,
-      `SELECT r.id AS id, t.title AS title, r.status AS status, r.bot_id AS botId,
-              r.runtime_task_id AS runtimeTaskId, r.started_at AS startedAt
-         FROM scheduled_task_runs r LEFT JOIN scheduled_tasks t ON t.id = r.schedule_id`,
+      `SELECT w.id AS id, COALESCE(t.title, w.title) AS title, w.status AS status, w.executor_bot_id AS botId,
+              w.runtime_task_id AS runtimeTaskId, w.started_at AS startedAt
+         FROM work_items w LEFT JOIN scheduled_tasks t ON t.id = w.schedule_id
+        WHERE w.kind = 'routine_run'`,
     ) ?? []) {
       if (row.runtimeTaskId) ledger.scheduleRuns.set(row.runtimeTaskId, row);
     }

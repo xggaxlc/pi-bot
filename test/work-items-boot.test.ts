@@ -529,6 +529,19 @@ test('phase=cleaned 且旧三表已 DROP：直接跳过，不把空表建回来'
     }
     // 第二次也一样（幂等）。
     assertLogged(runBoot(db, dir), 'phase=cleaned');
+    // 重启：`new BotDb()` 会再跑一次 `migrate()`。步骤 7 之后那三张表不能再被建回来（工单 D）。
+    const reopened = new BotDb(path.join(dir, 'bot.db'));
+    try {
+      for (const table of ['tasks', 'subagent_runs', 'scheduled_task_runs']) {
+        assert.equal(tableExists(reopened.db, table), false, `重启时 ${table} 不该被建回来`);
+      }
+      // 读全走 `work_items`：回填过的行还在看板上（否则清理完的第一次重启就像丢了历史）。
+      assert.ok(reopened.listTasks({ limit: 10 }).length > 0, '清理后看板仍读得到回填的行');
+      // seedLegacy 铺了两条运行（一条正常、一条 `skipped`）：跳过的行也在看板上，只是状态不同。
+      assert.equal(reopened.listScheduledTaskRuns({ limit: 10 }).length, 2, '定时运行也一样');
+    } finally {
+      reopened.close();
+    }
   } finally {
     db.close();
   }

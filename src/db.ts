@@ -237,8 +237,30 @@ export class BotDb {
     }
   }
 
+  /**
+   * 旧三表（`tasks` / `subagent_runs` / `scheduled_task_runs`）是不是已经被步骤 7 删掉了（C1-f2 工单 D）。
+   *
+   * 标记是账本里那一行 `work_ledger_meta.phase = 'cleaned'`（见 `work-items-write.ts` 的 `dropLegacyTables()`）。
+   * 表或行不在就按「还在」处理：老库没有账本，走的是同一条路，多建一次空表是 no-op。
+   */
+  private legacyBoardTablesDropped(): boolean {
+    try {
+      const row = this.db.prepare('SELECT phase FROM work_ledger_meta WHERE id = 1').get() as
+        | { phase?: string | null }
+        | undefined;
+      return row?.phase === 'cleaned';
+    } catch {
+      // 连 `work_ledger_meta` 都不存在：还没回填过，旧三表一定还在（不是吞错，是探测「这张表有没有」）。
+      return false;
+    }
+  }
+
   private migrate(): void {
-    this.db.exec(`
+    // 旧三表在步骤 7 之后就没了。`phase=cleaned` 时不再重建：建出来的空表会让看板看起来像「没有工单」，
+    // 也会让「已经清干净」这个标记变成假的（状态表见 `work-items-boot.ts` 表头）。
+    const legacy = !this.legacyBoardTablesDropped();
+    if (legacy) {
+      this.db.exec(`
       CREATE TABLE IF NOT EXISTS tasks (
         id TEXT PRIMARY KEY,
         title TEXT NOT NULL,
@@ -266,7 +288,10 @@ export class BotDb {
       );
       CREATE INDEX IF NOT EXISTS tasks_status ON tasks(status);
       CREATE INDEX IF NOT EXISTS tasks_to_bot ON tasks(to_bot_id);
+      `);
+    }
 
+    this.db.exec(`
       CREATE TABLE IF NOT EXISTS approvals (
         id TEXT PRIMARY KEY,
         bot_id TEXT NOT NULL,
@@ -338,7 +363,9 @@ export class BotDb {
       );
       CREATE INDEX IF NOT EXISTS scheduled_tasks_bot ON scheduled_tasks(bot_id);
       CREATE INDEX IF NOT EXISTS scheduled_tasks_due ON scheduled_tasks(enabled, next_run_at);
+    `);
 
+    if (legacy) this.db.exec(`
       CREATE TABLE IF NOT EXISTS scheduled_task_runs (
         id TEXT PRIMARY KEY,
         schedule_id TEXT NOT NULL,
@@ -364,7 +391,9 @@ export class BotDb {
       CREATE INDEX IF NOT EXISTS scheduled_task_runs_schedule ON scheduled_task_runs(schedule_id, started_at DESC);
       CREATE INDEX IF NOT EXISTS scheduled_task_runs_status ON scheduled_task_runs(status);
       -- 槽位唯一索引不在这里建：旧库要到 migrateScheduledDelivery() 里 ALTER 出 scheduled_at 之后才有这一列。
+    `);
 
+    this.db.exec(`
       -- 决定卡（C1-d / D148）：report_to_user 的 kind: 'decision' 写成功时插一行。
       -- 主键是 entry id（不带前缀）；幂等键 decision:<progressId> 只用在提问会话的 requestId 上。
       CREATE TABLE IF NOT EXISTS work_decisions (
@@ -385,12 +414,15 @@ export class BotDb {
 
     `);
 
-    this.dropTeamColumns();
-    this.migrateCollaborationV2();
-    this.migrateTurnLimitColumns();
-    this.migrateScheduledDelivery();
+    // 下面三步只改旧三表自己的形状：表都不在（`phase=cleaned`）就无事可做。
+    if (legacy) {
+      this.dropTeamColumns();
+      this.migrateCollaborationV2();
+      this.migrateTurnLimitColumns();
+    }
+    this.migrateScheduledDelivery(legacy);
     // Last: these index columns include one that `migrateCollaborationV2()` adds to old databases.
-    this.createHotPathIndexes();
+    this.createHotPathIndexes(legacy);
     // Stamped after every step above has run, so `/health` can tell an old file from an up-to-date one.
     this.db.exec(`PRAGMA user_version = ${BOT_DB_SCHEMA_VERSION}`);
   }
@@ -577,7 +609,7 @@ export class BotDb {
    *
    * 槽位唯一索引只能在这里建：`CREATE TABLE` 那段大 `exec` 在旧库上跑的时候 `scheduled_at` 这一列还不存在。
    */
-  private migrateScheduledDelivery(): void {
+  private migrateScheduledDelivery(legacy: boolean): void {
     const taskColumns = new Set(
       (this.db.prepare('PRAGMA table_info(scheduled_tasks)').all() as { name: string }[]).map((column) => column.name),
     );
@@ -585,6 +617,9 @@ export class BotDb {
       this.db.exec("ALTER TABLE scheduled_tasks ADD COLUMN deliver TEXT NOT NULL DEFAULT 'wake'");
       log.info("added scheduled_tasks.deliver (default 'wake')");
     }
+
+    // 运行表没了（步骤 7 之后）：`scheduled_tasks.deliver` 上面已经补过，这一半无事可做。
+    if (!legacy) return;
 
     const runColumns = new Set(
       (this.db.prepare('PRAGMA table_info(scheduled_task_runs)').all() as { name: string }[]).map(
@@ -625,7 +660,9 @@ export class BotDb {
    * behavioural gain. `tasks_to_bot` is now a prefix of `idx_tasks_to_bot_status`, so it is redundant — dropped when
    * someone is already touching the schema, not here.
    */
-  private createHotPathIndexes(): void {
+  private createHotPathIndexes(legacy: boolean): void {
+    // 这一整块都是旧三表的索引：表都没了就不建（`phase=cleaned`）。
+    if (!legacy) return;
     this.db.exec(`
       -- dispatchDepth + queuedHandoffs: "the live work in this work-order session, newest first".
       -- Expression index, so the statement must use EXECUTION_CONVERSATION_SQL verbatim.
