@@ -35,8 +35,8 @@ export interface PromptVars {
   readonly [key: string]: PromptScalar | PromptVars;
 }
 
-/** `kernel/identity`：至少一段 `/`，每段小写字母 / 数字 / 连字符。 */
-const NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)+$/;
+/** `kernel/identity`、`tools/assign_task`：至少一段 `/`，每段小写字母 / 数字 / 连字符 / 下划线（工具名是 snake_case）。 */
+const NAME_PATTERN = /^[a-z0-9_-]+(?:\/[a-z0-9_-]+)+$/;
 const PATH_PATTERN = /^[A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)*$/;
 const IF_LINE = /^\{\{#if ([A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)*)\}\}$/;
 const END_LINE = '{{/if}}';

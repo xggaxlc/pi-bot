@@ -25,6 +25,18 @@ const NO_VARIABLE = [
   'kernel/skills-index',
   'memory/guide',
   'thread/dm',
+  // §1.2 的 11 个工具描述（无变量）
+  'tools/assign_task',
+  'tools/cancel_subagent',
+  'tools/cancel_task',
+  'tools/get_task',
+  'tools/list_bots',
+  'tools/list_tasks',
+  'tools/message_task',
+  'tools/report_to_user',
+  'tools/send_file',
+  'tools/send_message',
+  'tools/spawn_subagent',
 ] as const;
 
 test('名单里的文件都在、剥掉末尾一个换行后非空', () => {

@@ -1,0 +1,1 @@
+Send a follow-up into a running work order's own session. mode=steer changes the plan at the next tool boundary, mode=followUp waits until the current turn ends, mode=interrupt withdraws a still-queued hand-off. The session is the executing bot's working context for this order.

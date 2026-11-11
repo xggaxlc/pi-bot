@@ -29,4 +29,16 @@ export const PROMPT_NAMES: readonly string[] = [
   'thread/routine',
   'thread/subagent',
   'thread/task',
+  // 提交 4：bot-comm 的 11 个工具描述（§1.2），无变量
+  'tools/assign_task',
+  'tools/message_task',
+  'tools/cancel_task',
+  'tools/spawn_subagent',
+  'tools/cancel_subagent',
+  'tools/list_tasks',
+  'tools/get_task',
+  'tools/send_message',
+  'tools/send_file',
+  'tools/report_to_user',
+  'tools/list_bots',
 ];
