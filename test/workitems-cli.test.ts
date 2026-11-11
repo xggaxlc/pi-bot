@@ -518,7 +518,7 @@ test('⑩ --dry-run 打步骤 5 摘要：四组数一行一组，可 grep', () =
   logged(outcome, 'rehearse: parent-candidates-many rows=1');
   // depth 分布 / work_items 索引数 / 源表三项行数
   logged(outcome, 'rehearse: tasks-depth depth1=5');
-  logged(outcome, 'rehearse: work-items-indexes n=9');
+  logged(outcome, 'rehearse: work-items-indexes n=10');
   logged(outcome, 'rehearse: source-rows tasks=5 subagent_runs=1 scheduled_task_runs=1');
   // 行首就是 `rehearse:`：切换日 `grep -E '^rehearse:'` 能直接用
   assert.ok(
@@ -546,8 +546,8 @@ test('⑪ --verify-only 也打步骤 5 摘要；无差额写「差额 0」', () 
   logged(outcome, 'rehearse: parent-candidates-one rows=1');
   logged(outcome, 'rehearse: dm-session rows=1');
   logged(outcome, 'rehearse: parent-candidates-many rows=1');
-  // 已经 --apply 过：索引数是 DDL 建的那 9 条（不含 TEXT 主键的 autoindex）
-  logged(outcome, 'rehearse: work-items-indexes n=9');
+  // 已经 --apply 过：索引数是 DDL 建的那 10 条（不含 TEXT 主键的 autoindex）
+  logged(outcome, 'rehearse: work-items-indexes n=10');
 
   // 「差额 0」：库里凑不出 9/63/62/66/105，用纯函数验这一支
   assert.equal(
