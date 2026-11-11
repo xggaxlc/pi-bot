@@ -3,11 +3,10 @@ import path from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context, JsonValue } from '@earendil-works/chord';
 import { Harness, createRegistry, InboxDoc, LiveDoc } from '@earendil-works/pi-durable';
-import type { Conversation, ConversationId, ConversationView, Cursor, EntryId, EntryRecord, EnvTarget, Extension, SubmissionDraft, SubmissionId, TaskId, Tx } from '@earendil-works/pi-durable';
+import type { Conversation, ConversationId, Cursor, EntryId, EntryRecord, EnvTarget, Extension, SubmissionDraft, SubmissionId, TaskId, Tx } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { PATHS, ensureDir } from '../config.js';
-import { ATTACHMENT_GUIDE_TEXT, ATTACHMENT_NOTE_MARK, displayMessage, modelContent, storeAttachments } from '../attachments.js';
-import type { IncomingFile, UserContent } from '../attachments.js';
+import type { IncomingFile } from '../attachments.js';
 import type { OutboundCode, OutboundSourceBytes } from '../outbound-files.js';
 import type { UploadsGcResult, UploadsUsage } from '../uploads-gc.js';
 import { BotDb } from '../db.js';
@@ -43,7 +42,6 @@ import type { PluginsFile } from '../domain/plugins.js';
 import { saveSecurityPolicy } from '../domain/security.js';
 import type { SecurityPolicy } from '../domain/security.js';
 import { getEnvironment, type EnvironmentHostKeyRecord } from '../domain/environments.js';
-import { renderPrompt } from '../prompts/render.js';
 import type { BotConfig, BoardTask, GlobalChange, ScheduledTask, ScheduledTaskRun, SubagentRun, TaskStatus } from '../domain/types.js';
 import type {
   WorkDecision,
@@ -72,12 +70,14 @@ import { createApprovals } from './approvals.js';
 import type { ApprovalInput, Decision, EvaluationInput } from './approvals.js';
 import { createMigrations } from './migrations.js';
 import { AppThread } from './docs.js';
-import { threadIndexBotId, threadIndexRows } from './thread-index.js';
+import { threadIndexBotId } from './thread-index.js';
 import type { ThreadDoc } from './docs.js';
 import { buildConversationEnv, resolveConversationEnvId } from './conversation-env.js';
 import { EventBus } from './events.js';
 import { SchedulerService, shouldDeliverRunResult, type CreateScheduledTaskInput, type ScheduledRunDelivery, type UpdateScheduledTaskPatch } from './scheduler.js';
 import { EnvironmentsPool } from './environments-pool.js';
+import { ConversationService } from './conversation-service.js';
+import type { QueuedInput } from './conversation-service.js';
 import { UploadsService } from './uploads-service.js';
 import type { DeleteAttachmentResult } from './uploads-service.js';
 export type { DeleteAttachmentResult } from './uploads-service.js';
@@ -86,12 +86,11 @@ import type { StopAllFailure, StopAllLeft, StopAllPreview, StopAllResult } from 
 import type { StaleRunningReport } from './stale-work.js';
 import { createSubagentTask } from './subagent.js';
 import { conversationIdOf, conversationKey, entryIdOf } from './ids.js';
-import { ModelManager, NoModelConfiguredError } from './models.js';
+import { ModelManager } from './models.js';
 import type { PluginServices } from './services.js';
 import { ThreadService } from './threads.js';
-import type { ThreadSummary } from './threads.js';
 import { createAssignmentResumeTask, createAssignmentTask } from './assignment.js';
-import { assignRequestId, isHandoffRequest, reportExhaustedRequestId, scheduledReportRequestId } from './work-ids.js';
+import { assignRequestId, reportExhaustedRequestId, scheduledReportRequestId } from './work-ids.js';
 import { stampOpenColumns } from './work-status.js';
 import { SCHED_NOTIFY_PREFIX, SCHED_REPORT_PREFIX } from './work-ids.js';
 import {
@@ -138,7 +137,7 @@ const RUNTIME_LOCK = path.join(PATHS.data, '.runtime.lock');
 const RESTART_GUARD = path.join(PATHS.data, '.runtime-restart');
 
 import type { LiveStateView, ThreadAttachment, ThreadEntry, ThreadListener } from './live-view.js';
-import { contextTokensOfEntries, countsAsUnread, createLiveView, QUEUED_FILE_LINE } from './live-view.js';
+import { contextTokensOfEntries, createLiveView } from './live-view.js';
 
 
 export type {
@@ -158,22 +157,6 @@ export type { HistoryPage, Topic, TopicsResult } from './thread-query.js';
 
 
 /** Board rows in these states are history: they must never set a dispatch depth (same four as assignment.ts). */
-
-/** 未读徽标的扫描粒度与页数上限：新到旧翻页，凑够 `limit` 条「有效回复」就停（见 `dmActivities`）。 */
-const UNREAD_SCAN_PAGE = 100;
-const UNREAD_SCAN_PAGES = 2;
-
-/**
- * One input waiting in a conversation's queue, snapshotted before an abort so it can be put back afterwards
- * (D118). `requestId` is what tells a hand-off (closed by the abort) from a message (replayed).
- */
-interface QueuedInput {
-  id: string;
-  mode: 'steer' | 'followUp';
-  content: UserContent;
-  entry?: { kind: string; data?: unknown };
-  requestId?: string;
-}
 
 /**
  * `report_to_user` / 决定卡的契约（C1-d / D148）。放模块级是因为它同时是校验器和测试的入口：
@@ -340,6 +323,8 @@ export class Platform {
   private services!: PluginServices;
   /** `send_file` / 删附件 / 上传目录 GC：实现全在 `uploads-service.ts`（C1-i 第一刀），`Platform` 只转发。 */
   private readonly uploads: UploadsService;
+  /** 会话侧的一切（归属 / 建会话 / 发消息 / 队列 / transcript / 订阅）：实现在 `conversation-service.ts`（C1-i 第二刀），`Platform` 只转发。 */
+  private readonly conversations: ConversationService;
 
   async scanEnvironmentHostKey(envId: string): Promise<{ lines: string[]; fingerprints: string[] }> {
     const env = getEnvironment(envId);
@@ -439,6 +424,28 @@ export class Platform {
       // `entryOf` is shared with `answerWorkDecision` (decision cards), so the single implementation stays on
       // `Platform` and is injected here.
       entryOf: (conversation, entryId) => this.entryOf(conversation, entryId),
+    });
+    this.conversations = new ConversationService({
+      db: this.db,
+      store: this.store,
+      models: this.models,
+      harness: () => this.harness,
+      // `threads` is only assigned by `start()`, so it is reached through a getter (same shape as `WorkService`).
+      get threads() {
+        return self.threads;
+      },
+      live: this.live,
+      threadQuery: this.threadQuery,
+      // 订阅表仍归 `Platform`：`stop()` 按原顺序扫一遍把它关掉，`test/subscribe.test.ts` 也直接摸它，本服务只往里写
+      // （同一个 Map 实例）。
+      subscriptions: this.subscriptions,
+      // 记忆蒸馏那半边：`resetThread` 只是它的一个调用方。
+      enqueueDmDistill: (conversationId, reason) => this.enqueueDmDistill(conversationId, reason),
+      // 审批留在 `Platform`（规格 §5）：`abort` 时要把等审批的提示拒掉。
+      releaseApprovals: (conversationId) => this.releaseApprovals(conversationId),
+      // 协作那半边（第三刀）：`abort` 前后要认出「只是排队中的派发」（D42 / D118）。
+      queuedHandoffs: (conversationId) => this.queuedHandoffs(conversationId),
+      markInterruptedHandoffs: (pending) => this.markInterruptedHandoffs(pending),
     });
     this.scheduler = new SchedulerService({
       db: this.db,
@@ -1505,53 +1512,20 @@ export class Platform {
     }
   }
 
+  // -------------------------------------- 会话（C1-i 第二刀）：实现全在 `conversation-service.ts`
+  // 名字 / 参数 / 返回值一字不变，这里只转发；原来的长篇说明随实现搬过去了。
   async whoIs(conversationId: string): Promise<{ bot: BotConfig; thread: ThreadDoc | undefined }> {
-    const thread = await this.harness.snapshot(AppThread, conversationIdOf(conversationId), ctx);
-    let botId = thread?.botId ?? '';
-    if (!botId) {
-      // P-b（D178）：索引那一条改走主键点查，不再为了一个 botId 快照整份索引。
-      const indexed = await this.threads.thread(conversationId);
-      botId = indexed?.botId ?? '';
-      if (!botId) {
-        // Fallback: resolve the conversation through the board, then private subagents, then cron runs. Three
-        // indexed lookups instead of reading a page of each table and scanning it in JS (D136).
-        const task = this.db.taskByConversation(conversationId);
-        if (task?.toBotId) {
-          botId = task.toBotId;
-        } else {
-          const subagent = this.db.subagentByConversation(conversationId);
-          if (subagent?.botId) {
-            botId = subagent.botId;
-          } else {
-            const matchingRun = this.db.scheduledRunByWorkerConversation(conversationId);
-            if (matchingRun?.botId) botId = matchingRun.botId;
-          }
-        }
-      }
-    }
-    const bot = this.store.getBot(botId);
-    if (!bot) throw new Error(`会话 ${conversationId} 不属于任何已知 Bot`);
-    return { bot, thread };
+    return await this.conversations.whoIs(conversationId);
   }
 
   async initThread(tx: Tx, conversationId: ConversationId, init: { botId: string; kind: 'dm' | 'task' | 'group'; title: string; taskId?: string; depth?: number }): Promise<void> {
-    await this.threads.applyThread(tx, conversationId, init);
+    return await this.conversations.initThread(tx, conversationId, init);
   }
 
   async ensureDmThread(botId: string): Promise<Conversation> {
-    return this.threads.ensureDmThread(botId);
+    return await this.conversations.ensureDmThread(botId);
   }
 
-  /**
-   * The conversation a task runs in (P1, D53): owned by the harness task, created through `applyThread` so the doc,
-   * the index, the agent config and the memory snapshot arrive together.
-   *
-   * Two safeguards, both about the owner edge being the one thing that cannot be repaired later:
-   * - the harness task must exist before the conversation is created (an owner that does not exist makes a
-   *   conversation nothing can abort, wait on or find again);
-   * - a replay finds the existing child by `ownerTaskId` instead of creating a second one — `open` may rerun after a
-   *   crash at any point.
-   */
   async createTaskWorkerConversation(input: {
     botId: string;
     boardTaskId: string;
@@ -1561,133 +1535,36 @@ export class Platform {
     /** Open a new conversation even though this task already owns one (`fresh: true`, D54). */
     fresh?: boolean;
   }): Promise<{ conversationId: string; created: boolean }> {
-    if (!(await this.harness.getTask(input.runtimeTaskId, ctx))) {
-      throw new Error(`任务 ${String(input.runtimeTaskId)} 不存在：worker 会话的 owner 必须是 harness 任务 id`);
-    }
-    const bot = this.store.requireBot(input.botId);
-
-    // A replay after a crash must find the child it already created; a deliberate `fresh` round must not.
-    const existing = input.fresh
-      ? undefined
-      : await this.harness.commit(
-          async (tx) => (await tx.scanConversations({ ownerTaskId: input.runtimeTaskId }, 1)).items[0]?.id,
-          ctx,
-        );
-    if (existing !== undefined) return { conversationId: conversationKey(existing), created: false };
-
-    let written: ThreadSummary | undefined;
-    const conversation = await this.harness.createConversation(
-      {
-        ownership: { kind: 'task', taskId: input.runtimeTaskId },
-        init: async (tx, id) => {
-          written = await this.threads.applyThread(tx, id, {
-            botId: bot.id,
-            kind: 'task',
-            title: input.title,
-            // The board id, not the harness id: this is what the prompt renders as 「任务 #x」.
-            taskId: input.boardTaskId,
-            depth: input.depth,
-          });
-        },
-      },
-      ctx,
-    );
-    // 文档提交成功之后才写表（P-b）：两步之间崩溃，下一次启动的 `reconcileThreadIndex()` 用文档补回。
-    if (written) this.threads.recordThread(written);
-    return { conversationId: conversationKey(conversation.id), created: true };
+    return await this.conversations.createTaskWorkerConversation(input);
   }
 
-  /**
-   * Threads the UI lists: **dms only**. A task's worker conversation (P1) stays in the index — the task detail reads
-   * it and `botIdOf()` resolves through it — but it must never appear as a window in the sidebar (D53).
-   */
   async listThreads(botId?: string) {
-    // P-b（D178）：`WHERE kind = 'dm'` 在 SQL 里（不是快照后 JS 过滤）：不带 `botId` 时也只返回 DM，那 310 条
-    // task 线程不会再一次被推进响应。
-    return threadIndexRows(this.db.db, botId ? { kind: 'dm', botId } : { kind: 'dm' });
+    return await this.conversations.listThreads(botId);
   }
 
-  /**
-   * The one thread behind `GET /api/threads/:id`. Primary-key point query instead of "list every thread, then find":
-   * the route used to `listThreads()` the whole index just to name one window.
-   *
-   * **dms only**, because that is exactly what the route got before (`listThreads()` filters `kind === 'dm'`): a task's
-   * worker conversation must stay out of the sidebar (D53), and the field has always been `undefined` for it.
-   */
   async thread(conversationId: string) {
-    const row = await this.threads.thread(conversationId);
-    return row?.kind === 'dm' ? row : undefined;
+    return await this.conversations.thread(conversationId);
   }
 
-  /**
-   * Entry seqs a sidebar unread badge needs, per bot: the newest `limit` entries a reader would actually see as a
-   * Bot reply, newest first. The watermark lives in the browser (localStorage), so this stays a pure read.
-   *
-   * Only `countsAsUnread()` qualifies — an assistant turn with real text, a cross-bot message, a scheduled-task
-   * report. User messages, tool calls/results, thinking-only turns, task cards and reset/compaction dividers are
-   * skipped: counting raw entries made one tool-heavy answer look like thirty unread messages.
-   *
-   * The scan runs newest-first and keeps paging past the tool noise (up to `UNREAD_SCAN_PAGES`) until it has
-   * `limit` replies. A single answer can leave dozens of thinking/tool entries in its wake, so a fixed
-   * "newest N entries" window would count almost nothing.
-   */
   async dmActivities(
     limit = 30,
   ): Promise<Array<{ botId: string; conversationId: string; latestSeq: number; recentSeqs: number[] }>> {
-    const threads = (await this.listThreads()).filter((thread) => !thread.archived);
-    const results = await Promise.all(
-      threads.map(async (thread) => {
-        const activity = { botId: thread.botId, conversationId: thread.conversationId, latestSeq: 0, recentSeqs: [] as number[] };
-        try {
-          const conversation = await this.harness.conversation(conversationIdOf(thread.conversationId), ctx);
-          if (!conversation) return activity;
-          const seqs: number[] = [];
-          let cursor: Cursor | undefined;
-          for (let page = 0; page < UNREAD_SCAN_PAGES && seqs.length < limit; page += 1) {
-            const chunk = await conversation.entries({ order: 'descending' }, UNREAD_SCAN_PAGE, cursor, ctx);
-            for (const record of chunk.items) {
-              if (!countsAsUnread(this.toThreadEntry(record))) continue;
-              seqs.push(Number(record.id));
-              if (seqs.length >= limit) break;
-            }
-            cursor = chunk.next;
-            if (!cursor) break;
-          }
-          activity.recentSeqs = seqs;
-          activity.latestSeq = seqs[0] ?? 0;
-        } catch (error) {
-          // One unreadable conversation must not take the whole sidebar down: the others still get badges.
-          log.warn(`reading recent entries of ${thread.conversationId} for unread badges failed`, error);
-        }
-        return activity;
-      }),
-    );
-    return results;
+    return await this.conversations.dmActivities(limit);
   }
 
   async archiveThread(conversationId: string, archived: boolean): Promise<void> {
-    await this.threads.markArchived(conversationId, archived);
+    return await this.conversations.archiveThread(conversationId, archived);
   }
 
   async refreshMemory(conversationId: string): Promise<void> {
     await this.threads.refreshMemory(conversationId);
   }
 
-  /**
-   * Start a new context. The memory snapshot is refreshed in the same step, because a reset is one
-   * of the moments where the prompt changes anyway (design §4.1) — so refreshing costs no cache hit.
-   */
+  // 会话侧的其余转发（同 `conversation-service.ts`）：重建上下文、发消息、是不是本 Bot 的 dm。
   async resetThread(conversationId: string, handoff?: string): Promise<void> {
-    // M-e: while the transcript still exists, distil what this dm is worth keeping (enqueued, not awaited).
-    await this.enqueueDmDistill(conversationId, 'reset');
-    await this.threads.refreshMemory(conversationId);
-    const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
-    if (!conversation) throw new Error(`会话不存在: ${conversationId}`);
-    await conversation.reset(handoff?.trim() ? handoff : undefined, ctx);
+    return await this.conversations.resetThread(conversationId, handoff);
   }
 
-  // ---------------------------------------------------------------- inputs
-  /** Submit user input and return immediately; the answer arrives through events. */
   async sendUserMessage(input: {
     botId: string;
     text: string;
@@ -1695,198 +1572,15 @@ export class Platform {
     threadId?: string;
     files?: IncomingFile[];
   }): Promise<{ conversationId: string; submissionId: string; interruptedTasks: number }> {
-    // Refuse **before** creating a DM or submitting anything (G-14, D152): a data directory with no provider
-    // configured used to accept the message and fail later inside the run with an English provider error, which
-    // is neither actionable nor visible at send time. `bot.model` still wins, so a bot pinned to a catalog id with
-    // no `models.json` keeps working exactly as before.
-    const bot = this.store.getBot(input.botId);
-    if (bot && !bot.model && !this.models.defaultModelRef()) throw new NoModelConfiguredError();
-    const conversation = input.threadId
-      ? await this.harness.conversation(conversationIdOf(input.threadId), ctx)
-      : await this.threads.ensureDmThread(input.botId);
-    if (!conversation) throw new Error(`会话不存在: ${input.threadId}`);
-    const conversationId = conversationKey(conversation.id);
-    this.subscribe(conversationId);
-    // A dm handed out by `ensureDmThread` already synced; a thread opened by id did not.
-    if (input.threadId) await this.threads.ensureAgentChange(conversationId);
-    // No memory refresh here on purpose (D47). The snapshot is what the provider's prompt cache keys on, so
-    // re-freezing it on every user message threw that cache away for nothing: a memory the bot just wrote is
-    // already visible to it in the tool result. Re-freezing happens at the moments the prompt changes anyway
-    // (reset, compaction, a settings/persona change, the user editing memory) and before a dispatch (D37).
-
-    // Interrupt stops the current run, then sends this text as a normal follow-up. Abort also
-    // drops anything still queued, so those items are put back behind the new message.
-    // A tool waiting on approval never goes idle, so those prompts are declined as abort starts.
-    const prepared = await this.prepareUserInput(input.botId, input.text, input.files ?? []);
-
-    if (input.mode === 'interrupt') {
-      // Stop the run and recover whatever the abort dropped (D118). The new text goes first, the recovered
-      // items behind it, in their original order.
-      const { interrupted, withdrawn } = await this.abortWithQueueRecovery(conversation, conversationId);
-      const submission = await conversation.submit(
-        {
-          type: 'input',
-          content: prepared.content,
-          whenBusy: 'followUp',
-          entry: { kind: 'app.chat', data: prepared.entry },
-        },
-        ctx,
-      );
-      await this.requeueWithdrawn(conversation, withdrawn, ctx);
-      await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
-      return { conversationId, submissionId: String(submission.id), interruptedTasks: interrupted.length };
-    }
-
-    const submission = await conversation.submit(
-      {
-        type: 'input',
-        content: prepared.content,
-        whenBusy: input.mode ?? 'followUp',
-        entry: { kind: 'app.chat', data: prepared.entry },
-      },
-      ctx,
-    );
-    return { conversationId, submissionId: String(submission.id), interruptedTasks: 0 };
+    return await this.conversations.sendUserMessage(input);
   }
 
-  /** The queued inputs abort is about to drop, including image parts a text-only copy would lose. */
-  private async snapshotQueuedInputs(conversationId: string): Promise<QueuedInput[]> {
-    const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
-    if (!conversation) return [];
-    const watch = await conversation.watch(ctx);
-    let items: Array<{ id?: number; mode?: string; content?: UserContent; entry?: { kind: string; data?: unknown } }>;
-    try {
-      const inbox = watch.value.docs['pi.inbox'] as { items?: typeof items } | undefined;
-      items = inbox?.items ?? [];
-    } finally {
-      await watch.stop();
-    }
-    // The request id lives on the submission, not on the inbox item (an inbox item is `{ id, mode, content,
-    // entry }`), so one inspection maps every queued item. Only the caller decides what it means.
-    const inspection = await this.harness.inspect(ctx);
-    const requestIdOf = new Map(inspection.submissions.map((submission) => [String(submission.id), submission.requestId]));
-    return items
-      .filter((item) => item && item.content !== undefined && item.id !== undefined)
-      .map((item) => ({
-        id: String(item.id),
-        mode: item.mode === 'steer' ? 'steer' as const : 'followUp' as const,
-        content: item.content as UserContent,
-        entry: item.entry,
-        requestId: requestIdOf.get(String(item.id)),
-      }));
+  async abortThread(conversationId: string): Promise<void> {
+    return await this.conversations.abortThread(conversationId);
   }
 
-  /**
-   * Which of the snapshotted items the abort actually dropped: `unanswered` with reason `aborted`.
-   *
-   * Ground truth per item instead of a `live.running` guess, so nothing is replayed twice: an item still `queued`
-   * was never withdrawn and must stay where it is.
-   */
-  private async withdrawnQueuedItems<T extends { id: string }>(items: T[]): Promise<T[]> {
-    const dropped: T[] = [];
-    for (const item of items) {
-      // `Harness.submission(id)` hands back an awaitable handle (`Tx` has no by-id read; it only has the
-      // request-key lookup). A conversation's inbox is short, so one call per item is fine.
-      const handle = await this.harness.submission(Number(item.id) as SubmissionId, ctx);
-      const record = await handle?.status(ctx);
-      if (record?.type === 'input' && record.status === 'unanswered' && record.reason === 'aborted') dropped.push(item);
-    }
-    return dropped;
-  }
-
-  private async prepareUserInput(botId: string, text: string, files: IncomingFile[]): Promise<{ content: UserContent; entry: JsonValue }> {
-    const saved = await storeAttachments(botId, files);
-    const modelText = text.startsWith('[来自系统真实用户本人]')
-      ? text
-      : `${renderPrompt('events/user-prefix')}\n${text}`;
-    const built = modelContent(modelText, saved);
-    const attachments: ThreadAttachment[] = saved.map((file) => ({
-      name: file.name,
-      kind: file.kind,
-      url: `/api/bots/${encodeURIComponent(botId)}/uploads/${encodeURIComponent(file.storedName)}`,
-    }));
-    // `at` is the transcript's own clock: storage keeps no timestamp, so the writer has to record one.
-    const entry: { [key: string]: JsonValue } = { author: 'user', text: displayMessage(text, saved), at: Date.now() };
-    if (attachments.length > 0) {
-      entry.attachments = attachments.map((file) => ({ name: file.name, kind: file.kind, url: file.url }));
-    }
-    return { content: built.content, entry };
-  }
-
-  /**
-   * Stop the conversation and put back everything the abort dropped that still has to arrive (D118).
-   *
-   * `Conversation.abort()` withdraws **every** queued input, not just the running round, so an abort that only
-   * calls it silently eats queued messages — a finished task's reply, a `message_task` instruction, a
-   * `send_message`, the user's own text. Both abort entry points (`sendUserMessage` interrupt mode and the stop
-   * button's `abortThread`) go through here, and each replays the result with `requeueWithdrawn`. A queued
-   * hand-off is the one exception: it is closed by `markInterruptedHandoffs` (D42), never replayed as text.
-   *
-   * Nothing is dropped when the conversation is idle: a stop button pressed on an idle dm must not withdraw
-   * whatever the queue happens to hold.
-   *
-   * @returns `withdrawn` in queue order, so the caller decides what goes back first (the interrupting text does).
-   */
-  private async abortWithQueueRecovery(
-    conversation: Conversation,
-    conversationId: string,
-    options: { queued?: QueuedInput[] } = {},
-  ): Promise<{ interrupted: BoardTask[]; withdrawn: QueuedInput[] }> {
-    const live = await this.liveState(conversationId);
-    // Snapshot whatever is queued; which items were actually dropped is read back after the abort, per item.
-    const queued = options.queued ?? (await this.snapshotQueuedInputs(conversationId));
-    // Which hand-offs are only *queued* has to be recorded before the abort: afterwards a withdrawn queued
-    // hand-off and an aborted in-flight one both read `unanswered` / `aborted`.
-    const pendingHandoffs = await this.queuedHandoffs(conversationId);
-    const stopping = live.running ? conversation.abort(ctx) : Promise.resolve();
-    // A tool waiting on approval never goes idle, so those prompts are declined as the abort starts.
-    if (live.running) this.releaseApprovals(conversationId);
-    await stopping;
-    const interrupted = await this.markInterruptedHandoffs(pendingHandoffs);
-    return { interrupted, withdrawn: await this.withdrawnQueuedItems(queued) };
-  }
-
-  /**
-   * Put withdrawn queued inputs back in the order given, keeping images, mode and the entry that carries their
-   * author/text. Hand-offs are skipped by design: their board row already says "撤回，任务未执行" (D42).
-   *
-   * `progress` (停全部) counts how many user messages made it back and whether one of them failed halfway: the
-   * withdrawn list only exists in memory, so the caller has to be told rather than left guessing (§4). Without it
-   * the behaviour is unchanged — an error propagates, as it always did.
-   */
-  private async requeueWithdrawn(
-    conversation: Conversation,
-    items: QueuedInput[],
-    context: Context,
-    progress?: { requeuedUserMessages: number; requeueFailed: boolean },
-  ): Promise<void> {
-    for (const item of items) {
-      if (isHandoffRequest(item.requestId)) continue;
-      if (isEmptyContent(item.content)) continue;
-      await conversation.submit(
-        {
-          type: 'input',
-          content: item.content,
-          whenBusy: item.mode,
-          entry: {
-            kind: item.entry?.kind ?? 'app.chat',
-            data: (item.entry?.data ?? { author: 'user' }) as JsonValue,
-          },
-        },
-        context,
-      );
-      if (progress && (item.entry?.kind ?? 'app.chat') === 'app.chat') progress.requeuedUserMessages += 1;
-    }
-  }
-
-  /**
-   * Whether `conversationId` is this bot's **dm** — the only entry point 「全部停止」 accepts (C1-c). A pure read:
-   * `ensureDmThread` would create an empty dm just to answer "no", and nothing is written before validation.
-   */
   async isBotDm(botId: string, conversationId: string): Promise<boolean> {
-    if (!conversationId) return false;
-    const threads = await this.listThreads(botId);
-    return threads.some((thread) => thread.conversationId === conversationId);
+    return await this.conversations.isBotDm(botId, conversationId);
   }
 
   /** What 「全部停止」 would stop, without touching anything. The confirm dialog lists exactly this (§1). */
@@ -1901,7 +1595,7 @@ export class Platform {
         subagents: initiated.subagents.map(toStopAllSubagent),
       },
       kept: initiated.kept,
-      queuedUserMessages: await this.queuedUserMessageCount(conversationId),
+      queuedUserMessages: await this.conversations.queuedUserMessageCount(conversationId),
       truncated: initiated.truncated,
     };
   }
@@ -1952,7 +1646,7 @@ export class Platform {
     } else {
       // The ordinary abort (never `background`), keeping the withdrawn queue in hand: it is replayed at the end, in
       // the original order (D118), so a stop still never eats a message.
-      ({ interrupted, withdrawn } = await this.abortWithQueueRecovery(conversation, conversationId));
+      ({ interrupted, withdrawn } = await this.conversations.abortWithQueueRecovery(conversation, conversationId));
     }
 
     const seen = new Set<string>();
@@ -2024,12 +1718,12 @@ export class Platform {
     // reports `requeueFailed` — the withdrawn list lives in memory, so retrying cannot recover the rest (§4).
     const progress = { requeuedUserMessages: 0, requeueFailed: false };
     try {
-      await this.requeueWithdrawn(conversation, withdrawn, ctx, progress);
+      await this.conversations.requeueWithdrawn(conversation, withdrawn, ctx, progress);
     } catch (error) {
       progress.requeueFailed = true;
       log.warn(`stop-all could not put every withdrawn input back into ${conversationId}`, error);
     }
-    await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
+    await this.conversations.noteInterruptedHandoffs(conversation, interrupted, ctx);
 
     const stoppedTaskRows = [...stoppedTasks.values()];
     const stoppedSubagentRows = [...stoppedSubagents.values()];
@@ -2039,7 +1733,7 @@ export class Platform {
       turn,
       truncated,
     });
-    if (text) await this.writeSystemNote(conversation, text);
+    if (text) await this.conversations.writeSystemNote(conversation, text);
 
     return {
       ok: true,
@@ -2059,489 +1753,70 @@ export class Platform {
     };
   }
 
-  /** Queued `app.chat` inputs — the user's own messages. Hand-offs, replies and `message_task` are not counted. */
-  private async queuedUserMessageCount(conversationId: string): Promise<number> {
-    const queued = await this.snapshotQueuedInputs(conversationId);
-    return queued.filter((item) => (item.entry?.kind ?? 'app.chat') === 'app.chat').length;
-  }
-
-  /** A display-only `app.note` — the same shape `noteInterruptedHandoffs` uses: visible in the chat, never an input. */
-  private async writeSystemNote(conversation: Conversation, text: string): Promise<void> {
-    await conversation.submit(
-      { type: 'write', entry: { kind: 'app.note', data: { text, level: 'warn', at: Date.now() } } },
-      ctx,
-    );
-  }
-
-  async abortThread(conversationId: string): Promise<void> {
-    const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
-    if (!conversation) return;
-    // The stop button stops the current round only. Queued hand-offs are closed (D42) and every other queued
-    // message is put back — a stop must not swallow a reply the user is waiting for (D118).
-    const { interrupted, withdrawn } = await this.abortWithQueueRecovery(conversation, conversationId);
-    await this.requeueWithdrawn(conversation, withdrawn, ctx);
-    await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
-  }
-
-  /**
-   * Say in the conversation itself that an abort dropped queued hand-offs — visible where the user is looking,
-   * and to the model on its next turn. An interrupt must never remove work silently.
-   */
-  private async noteInterruptedHandoffs(
-    conversation: Conversation,
-    interrupted: BoardTask[],
-    context: Context,
-  ): Promise<void> {
-    if (interrupted.length === 0) return;
-    await conversation.submit(
-      {
-        type: 'write',
-        entry: {
-          kind: 'app.note',
-          data: {
-            text: `用户打断：${interrupted.length} 个排队中的派发已被撤回，任务未执行（需要的话请重新派发）：${interrupted
-              .map((task) => `#${task.id}「${task.title}」`)
-              .join('、')}`,
-            level: 'warn',
-            at: Date.now(),
-          },
-        },
-      },
-      context,
-    );
-  }
-
+  // 队列四操作、transcript / 历史分页 / 主题、live 状态与订阅（同 `conversation-service.ts`）。
   async steerQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
-    const cid = conversationIdOf(conversationId);
-    return (
-      (await this.harness.commit(async (tx) => {
-        const inbox = await tx.doc(InboxDoc, cid);
-        const item = inbox.items.find((i: any) => String(i.id) === String(submissionId));
-        if (item && 'mode' in item) {
-          item.mode = 'steer';
-          return true;
-        }
-        return false;
-      }, ctx)) ?? false
-    );
+    return await this.conversations.steerQueueItem(conversationId, submissionId);
   }
 
-  /**
-   * Interrupt the current in-flight run and move this queued item to be executed immediately,
-   * keeping all other queued inputs in their original order behind it.
-   */
   async interruptQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
-    const cid = conversationIdOf(conversationId);
-    const conversation = await this.harness.conversation(cid, ctx);
-    if (!conversation) return false;
-
-    const queued = await this.snapshotQueuedInputs(conversationId);
-    const target = queued.find((item) => String(item.id) === String(submissionId));
-    if (!target) return false;
-
-    // Same abort + recovery as every other stop path (D118): the queue snapshot above is reused so the target
-    // is found in the same id space that gets withdrawn.
-    const { interrupted, withdrawn } = await this.abortWithQueueRecovery(conversation, conversationId, { queued });
-
-    const targetWithdrawn = withdrawn.find((item) => String(item.id) === String(submissionId));
-    if (!targetWithdrawn) {
-      // Target was not withdrawn (e.g. already placed or completed): put the others back where they were.
-      await this.requeueWithdrawn(conversation, withdrawn, ctx);
-      await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
-      return false;
-    }
-
-    // Submit target item first so it executes immediately as a followUp
-    await conversation.submit(
-      {
-        type: 'input',
-        content: targetWithdrawn.content,
-        whenBusy: 'followUp',
-        entry: {
-          kind: targetWithdrawn.entry?.kind ?? 'app.chat',
-          data: (targetWithdrawn.entry?.data ?? { author: 'user' }) as JsonValue,
-        },
-      },
-      ctx,
-    );
-
-    // Replay remaining withdrawn items behind the target
-    await this.requeueWithdrawn(
-      conversation,
-      withdrawn.filter((item) => String(item.id) !== String(submissionId)),
-      ctx,
-    );
-
-    await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
-    return true;
+    return await this.conversations.interruptQueueItem(conversationId, submissionId);
   }
 
-  /** Rewrite a queued input that has not been placed yet. Placed entries stay immutable. */
   async editQueueItem(
     conversationId: string,
     submissionId: string,
     text: string,
     options?: { removeImageNames?: string[]; removeImageUrls?: string[]; keepImageUrls?: string[] },
   ): Promise<boolean> {
-    const next = text.trim();
-    if (!next) return false;
-    const cid = conversationIdOf(conversationId);
-    return (
-      (await this.harness.commit(async (tx) => {
-        const inbox = await tx.doc(InboxDoc, cid);
-        const item = inbox.items.find((entry: { id: unknown }) => String(entry.id) === String(submissionId));
-        if (!item || !('content' in item)) return false;
-
-        const shouldKeep = (name: string, storedName: string, url?: string): boolean => {
-          if (options?.removeImageNames && options.removeImageNames.includes(name)) {
-            return false;
-          }
-          if (options?.removeImageUrls) {
-            const match = options.removeImageUrls.some(
-              (u) =>
-                (url && u === url) ||
-                (storedName && (u.includes(encodeURIComponent(storedName)) || u.includes(storedName))),
-            );
-            if (match) return false;
-          }
-          if (options?.keepImageUrls) {
-            const match = options.keepImageUrls.some(
-              (u) =>
-                (url && u === url) ||
-                (storedName && (u.includes(encodeURIComponent(storedName)) || u.includes(storedName))),
-            );
-            if (!match) return false;
-          }
-          return true;
-        };
-
-        const data = (item.entry?.data ?? undefined) as
-          | { text?: string; attachments?: ThreadAttachment[] }
-          | undefined;
-
-        if (Array.isArray(item.content)) {
-          let current = '';
-          for (const part of item.content) {
-            if (part?.type === 'text' && typeof part.text === 'string') {
-              current = part.text;
-              break;
-            }
-          }
-          const imageParts = item.content.filter(
-            (part: any) => part?.type === 'image',
-          ) as Array<{ type: 'image'; data: string; mimeType: string }>;
-
-          const at = current.indexOf(ATTACHMENT_NOTE_MARK);
-          if (at >= 0) {
-            const noteSection = current.slice(at);
-            const lines = noteSection.split('\n');
-            const keptLines: string[] = [];
-            const keptImageParts: Array<{ type: 'image'; data: string; mimeType: string }> = [];
-            const remainingFiles: Array<{ name: string; kind: 'image' | 'text' | 'file' }> = [];
-            let imgIdx = 0;
-
-            for (const line of lines) {
-              const match = QUEUED_FILE_LINE.exec(line.trim());
-              if (!match) continue;
-              const kind = match[1];
-              const name = (match[2] ?? '').trim();
-              const filePath = (match[5] ?? '').trim();
-              const storedName = path.basename(filePath);
-
-              if (kind === '图片') {
-                const imgPart = imageParts[imgIdx++];
-                if (shouldKeep(name, storedName)) {
-                  keptLines.push(line);
-                  if (imgPart) keptImageParts.push(imgPart);
-                  remainingFiles.push({ name, kind: 'image' });
-                }
-              } else {
-                keptLines.push(line);
-                remainingFiles.push({ name, kind: 'file' });
-              }
-            }
-
-            if (remainingFiles.length > 0) {
-              const display = displayMessage(next, remainingFiles);
-              const rewritten = `${display}${ATTACHMENT_NOTE_MARK}${ATTACHMENT_GUIDE_TEXT}\n${keptLines.join('\n')}`;
-              item.content = keptImageParts.length > 0 ? [{ type: 'text', text: rewritten }, ...keptImageParts] : rewritten;
-              if (data && typeof data === 'object') {
-                data.text = display;
-                if (data.attachments) {
-                  data.attachments = data.attachments.filter((att) => {
-                    if (att.kind !== 'image') return true;
-                    const stored = path.basename(att.url);
-                    return shouldKeep(att.name, stored, att.url);
-                  });
-                  if (data.attachments.length === 0) delete data.attachments;
-                }
-              }
-            } else {
-              item.content = next;
-              if (data && typeof data === 'object') {
-                data.text = next;
-                if (data.attachments) delete data.attachments;
-              }
-            }
-          } else {
-            let imgIdx = 0;
-            const keptImageParts: Array<{ type: 'image'; data: string; mimeType: string }> = [];
-            for (const imgPart of imageParts) {
-              const att = data?.attachments?.[imgIdx++];
-              const name = att?.name ?? '';
-              const stored = att?.url ? path.basename(att.url) : '';
-              if (shouldKeep(name, stored, att?.url)) {
-                keptImageParts.push(imgPart);
-              }
-            }
-            item.content = keptImageParts.length > 0 ? [{ type: 'text', text: next }, ...keptImageParts] : next;
-            if (data && typeof data === 'object') {
-              data.text = next;
-              if (data.attachments) {
-                data.attachments = data.attachments.filter((att) => {
-                  if (att.kind !== 'image') return true;
-                  const stored = path.basename(att.url);
-                  return shouldKeep(att.name, stored, att.url);
-                });
-                if (data.attachments.length === 0) delete data.attachments;
-              }
-            }
-          }
-        } else if (typeof item.content === 'string') {
-          item.content = keepAttachmentNote(item.content, next);
-          if (data && typeof data === 'object') data.text = next;
-        } else {
-          return false;
-        }
-        return true;
-      }, ctx)) ?? false
-    );
+    return await this.conversations.editQueueItem(conversationId, submissionId, text, options);
   }
 
   async cancelQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
-    const cid = conversationIdOf(conversationId);
-    return (
-      (await this.harness.commit(async (tx) => {
-        const inbox = await tx.doc(InboxDoc, cid);
-        const idx = inbox.items.findIndex((i: any) => String(i.id) === String(submissionId));
-        if (idx >= 0) {
-          inbox.items.splice(idx, 1);
-          return true;
-        }
-        return false;
-      }, ctx)) ?? false
-    );
+    return await this.conversations.cancelQueueItem(conversationId, submissionId);
   }
 
-  // ------------------------------------------------------------- transcript
-  /**
-   * The active context only. A reset or a compaction moves the head, so earlier entries stay in
-   * storage and in the recall index, but they are not this topic anymore.
-   */
   async transcript(conversationId: string, limit = TRANSCRIPT_LIMIT): Promise<ThreadEntry[]> {
-    return this.threadQuery.transcript(conversationId, limit);
+    return await this.conversations.transcript(conversationId, limit);
   }
 
-  /**
-   * The **current topic's** messages, for the chat window.
-   *
-   * Reads the raw history (`entries()`), not `context()`: `context()` is the segment the *model* sees, so a
-   * compaction would make everything before it disappear from the screen. Compaction is not a topic boundary
-   * — the user still wants to read what they and the bot said (D39); only `pi.reset` starts a new topic, so
-   * the window begins at the last reset entry and includes it (it renders as the divider).
-   *
-   * `truncated` says the topic is longer than `limit`: the newest `limit` entries are returned and the caller
-   * must tell the user that the older ones are not shown (never truncate silently). This limit does not
-   * contradict D25's "no scrolling across topics": topics are still separate, only long ones are windowed.
-   */
   async transcriptWindow(
     conversationId: string,
     limit = TRANSCRIPT_LIMIT,
   ): Promise<{ entries: ThreadEntry[]; truncated: boolean }> {
-    return this.threadQuery.transcriptWindow(conversationId, limit);
+    return await this.conversations.transcriptWindow(conversationId, limit);
   }
 
-  /**
-   * The current topic of the conversation a work order or a private subagent actually ran in (D131).
-   *
-   * A dedicated session has no reset, so the topic is the whole session. A historical row whose
-   * `taskConversationId` was backfilled from the dm shows that dm's current topic. Subagent ids are
-   * resolved the same way when they are not board rows.
-   */
   async transcriptForTask(conversationId: string, boardTaskId: string, limit = 200): Promise<ThreadEntry[]> {
-    const board = this.db.getTask(boardTaskId);
-    if (board) {
-      const target = executionConversationId(board) || conversationId;
-      return this.transcript(target, limit);
-    }
-    const run = this.db.getSubagent(boardTaskId);
-    if (run?.subagentConversationId) return this.transcript(run.subagentConversationId, limit);
-    return this.transcript(conversationId, limit);
+    return await this.conversations.transcriptForTask(conversationId, boardTaskId, limit);
   }
 
-  /**
-   * One page of the **raw** history, for the topic read-back view (PRD §14.6 M5). `transcript()` reads
-   * `context()`, so a reset or a compaction moves the head and hides everything before it; this reads
-   * `conversation.entries()`, which walks the whole committed history, so the entries a reset hid are
-   * still reachable.
-   *
-   * It is a display-only view: what it returns has no bearing on what the model sees, and nothing here
-   * writes. Changed visibility here never changes the active context.
-   *
-   * Scanning: no cursor and no `around` reads backwards from the newest entry (first page); a cursor
-   * continues in the direction it was issued for (`order` rides in the cursor); `around` scans forward
-   * from that entry, so the page starts at it — the reader lands on the first entry of a topic and reads
-   * on, instead of being shown the tail of the topic before it.
-   */
   async historyPage(
     conversationId: string,
     options: { limit: number; cursor?: Cursor; around?: string },
   ): Promise<{ ok: true; page: HistoryPage } | { ok: false; reason: 'conversation' | 'entry' }> {
-    return this.threadQuery.historyPage(conversationId, options);
+    return await this.conversations.historyPage(conversationId, options);
   }
 
-  /**
-   * Split the raw history into topics at `pi.reset` boundaries (PRD §14.6 / §14.5 M5, D25/D27).
-   *
-   * Raw history, not `context()`: a reset is exactly what ends a topic, so the view that lists topics has
-   * to see what the context no longer does. Read-only; nothing here changes what the model sees.
-   *
-   * Rules (D27):
-   * - a reset entry **starts** the segment it opens — it is that segment's first entry, never the tail of
-   *   the previous one;
-   * - a segment holding nothing but resets is merged into the newer one it directly precedes, so
-   *   consecutive resets do not produce empty topics;
-   * - the segment before the first reset is returned too (`index` 1);
-   * - the scan reads **newest first** and stops at `TOPIC_MAX_RECORDS`: what falls off is the oldest
-   *   history, never the tail the user is looking at, so `isCurrent` stays correct when `truncated`.
-   */
   async topics(conversationId: string, maxRecords = TOPIC_MAX_RECORDS): Promise<TopicsResult> {
-    return this.threadQuery.topics(conversationId, maxRecords);
+    return await this.conversations.topics(conversationId, maxRecords);
   }
 
   async liveState(conversationId: string): Promise<LiveStateView> {
-    const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
-    if (!conversation) {
-      return { conversationId, running: false, partial: '', partialThinking: '', tools: [], compactions: [], compactionFailure: null };
-    }
-    const watch = await conversation.watch(ctx);
-    const state = this.liveFrom(watch.value);
-    await watch.stop();
-    return state;
+    return await this.conversations.liveState(conversationId);
   }
 
-  /** Detach from a conversation's view, stopping its watch and clearing subscriptions. */
   unsubscribe(conversationId: string): void {
-    const existing = this.subscriptions.get(conversationId);
-    if (existing) {
-      existing.stop();
-    }
+    this.conversations.unsubscribe(conversationId);
   }
 
-  /** Attach to a conversation's view: entry appends, live state, and the recall index. */
   subscribe(conversationId: string, listener?: ThreadListener): () => void {
-    const existing = this.subscriptions.get(conversationId);
-    if (existing) {
-      if (listener) existing.listeners.add(listener);
-      return () => {
-        existing.listeners.delete(listener!);
-      };
-    }
-
-    const listeners = new Set<ThreadListener>();
-    if (listener) listeners.add(listener);
-    const seen = new Set<string>();
-    let stopped = false;
-    let watchHandle: { stop: () => Promise<unknown> } | undefined;
-
-    const subscription = {
-      listeners,
-      seen,
-      stop: () => {
-        stopped = true;
-        void watchHandle?.stop();
-        this.subscriptions.delete(conversationId);
-      },
-    };
-    this.subscriptions.set(conversationId, subscription);
-
-    // Opening a subscription awaits storage; a rejection here used to be an unhandled rejection (which ends
-    // the process on Node >= 15) and left the entry in `subscriptions` with no watch, so every later
-    // `subscribe()` for that conversation returned a zombie. Fail loudly, clean up, and let the next call retry.
-    void (async () => {
-      try {
-        const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
-        if (!conversation) {
-          if (this.subscriptions.get(conversationId) === subscription) this.subscriptions.delete(conversationId);
-          return;
-        }
-        // Seed the seen set and the index with what is already there.
-        const page = await conversation.entries({ order: 'descending' }, 200, undefined, ctx);
-        for (const record of page.items) {
-          seen.add(String(record.id));
-          this.indexEntry(conversationId, record);
-        }
-        const watch = await conversation.watch(ctx, { min: 50, max: 200 });
-        watchHandle = watch;
-        if (stopped) {
-          void watch.stop();
-          return;
-        }
-        const fresh = this.liveFrom(watch.value);
-        for (const target of listeners) target.onLive(fresh);
-
-        watch.start(async (call) => {
-          if (call.kind !== 'value') return;
-          // A throwing listener or index write must not escape as an unhandled rejection of the watch callback.
-          try {
-            const appended: ThreadEntry[] = [];
-            for (const record of call.value.entries) {
-              const id = String(record.id);
-              if (seen.has(id)) continue;
-              seen.add(id);
-              this.indexEntry(conversationId, record);
-              const entry = this.toThreadEntry(record);
-              if (entry) appended.push(entry);
-            }
-            if (appended.length > 0) {
-              for (const target of listeners) target.onEntries(appended);
-            }
-            const live = this.liveFrom(call.value);
-            for (const target of listeners) target.onLive(live);
-          } catch (error) {
-            log.warn(`thread subscription callback failed for ${conversationId}`, error);
-          }
-        });
-      } catch (error) {
-        log.warn(`thread subscription failed for ${conversationId}`, error);
-        // Only drop the entry this attempt created: a later `subscribe()` may already have replaced it.
-        if (this.subscriptions.get(conversationId) === subscription) this.subscriptions.delete(conversationId);
-        try {
-          await watchHandle?.stop();
-        } catch (stopError) {
-          log.warn('stopping a failed subscription failed', stopError);
-        }
-        watchHandle = undefined;
-      }
-    })();
-
-    return () => {
-      listeners.delete(listener!);
-      if (listeners.size === 0) subscription.stop();
-    };
-  }
-
-  private liveFrom(view: ConversationView): LiveStateView {
-    return this.live.liveFrom(view);
+    return this.conversations.subscribe(conversationId, listener);
   }
 
   private toThreadEntry(record: EntryRecord): ThreadEntry | undefined {
     return this.live.toThreadEntry(record);
   }
 
-  private indexEntry(conversationId: string, record: EntryRecord): void {
-    this.live.indexEntry(conversationId, record);
-  }
 
   private migrateLegacyConfig(): void {
     this.migrations.migrateLegacyConfig();
@@ -3747,16 +3022,3 @@ export class Platform {
     return dir;
   }
 }
-
-function isEmptyContent(content: UserContent): boolean {
-  if (typeof content === 'string') return content.trim().length === 0;
-  return content.length === 0;
-}
-
-/** The bubble shows the short text. The path note after the mark stays for the model. */
-function keepAttachmentNote(current: string, next: string): string {
-  const at = current.indexOf(ATTACHMENT_NOTE_MARK);
-  if (at < 0) return next;
-  return `${next}${current.slice(at)}`;
-}
-
