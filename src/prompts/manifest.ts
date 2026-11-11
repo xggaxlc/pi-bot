@@ -61,4 +61,8 @@ export const PROMPT_NAMES: readonly string[] = [
   'events/append',
   'events/assign-result',
   'events/spawn-result',
+  // 提交 9：scheduler.ts 的定时任务执行提示（§1.3 #31）
+  'events/routine',
+  'events/routine-trigger-manual',
+  'events/routine-trigger-scheduled',
 ];

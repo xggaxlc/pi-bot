@@ -170,3 +170,44 @@ test('追加要求 / 派单成功 / 开分身成功：与搬迁前逐字相同',
     '已启动分身 #sa1（「快照分身」）。它在后台跑，完成后会回到这个会话。现在收尾：对用户说一句「已转到后台，完成后会回来」，然后停止——不要接着做，也不要再调用工具。',
   );
 });
+
+test('定时任务触发：触发方式两种字 + 整段执行提示与搬迁前逐字相同', () => {
+  assert.equal(renderPrompt('events/routine-trigger-manual'), '手动立即触发');
+  assert.equal(
+    renderPrompt('events/routine-trigger-scheduled', { routine: { schedule: '每小时' } }),
+    '计划自动触发（每小时）',
+  );
+  const expected = [
+    '【定时任务触发】',
+    '任务名称：巡检一遍这个仓库',
+    '触发方式：计划自动触发（每小时）',
+    '当前时间：2026/11/11 10:00:00（Asia/Shanghai）',
+    '',
+    '任务内容：',
+    '看一遍 git status',
+    '',
+    '请独立完成上述任务。',
+    '',
+    '关于结果如何汇报（重要）：',
+    '- 一切正常、没有需要人处理的事：**不要输出任何内容**，直接结束本轮。空回复就是“静默”，平台不会向你的主对话投递任何消息。',
+    '- 一定要显式声明本次无需汇报：整条回复只写 `[SILENT]`（不要写字、不要写解释）。',
+    '- 有结论、有异常、有需要用户知道的变化：写清楚完整摘要，它会自动通知到你的主对话。',
+    '- 不要写“（无内容）”“（无异常，按约定静默）”这类占位文字——需要说话时就说清楚，不需要就空着。',
+  ].join('\n');
+  const rendered = renderPrompt('events/routine', {
+    routine: {
+      title: '巡检一遍这个仓库',
+      trigger: '计划自动触发（每小时）',
+      now: '2026/11/11 10:00:00',
+      timezone: 'Asia/Shanghai',
+      prompt: '看一遍 git status',
+    },
+  });
+  assert.equal(rendered, expected);
+  // 任务正文由用户写，里面的 {{ 不能被吃掉（渲染器单次替换）。
+  assert.ok(
+    renderPrompt('events/routine', {
+      routine: { title: 't', trigger: '手动立即触发', now: 'n', timezone: 'z', prompt: '照 {{routine.title}} 写' },
+    }).includes('照 {{routine.title}} 写'),
+  );
+});
