@@ -1,0 +1,10 @@
+/**
+ * 提示词文件名单（T-d，`docs/refactor/08-spec-prompt-move.md` §2.7）。
+ *
+ * `assertPrompts()` 只认这份名单：名单上的 `<包根>/prompts/<name>.md` 必须都在、剥掉末尾一个换行后非空，否则
+ * 进程起不来。名单以外的文件（例如 `prompts/budget.json`）允许存在于同一个目录。
+ *
+ * 加一个 `prompts/*.md` 就同时加一行名字，和调用点、文件在同一个提交里 —— 只删文件不删名字会让自检报「缺文件」，
+ * 只删名字不删文件则留下一份没人读的文本。
+ */
+export const PROMPT_NAMES: readonly string[] = [];

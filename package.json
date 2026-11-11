@@ -45,5 +45,23 @@
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
   },
-  "type": "module"
+  "type": "module",
+  "files": [
+    ".githooks",
+    ".github",
+    "AGENTS.local.example.md",
+    "AGENTS.md",
+    "CHANGELOG.md",
+    "README.md",
+    "bin",
+    "docs",
+    "prompts",
+    "scripts",
+    "src",
+    "templates",
+    "test",
+    "tsconfig.json",
+    "web",
+    "!web/node_modules"
+  ]
 }
