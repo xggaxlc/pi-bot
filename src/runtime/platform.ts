@@ -549,9 +549,13 @@ export class Platform {
       createWorker: async ({ botId, workId, title, runtimeTaskId }) => {
         // 工单的 depth 从行上读（`assignment.ts` 的 `boardTask?.depth ?? 1`）；定时运行 / 分身的行不在
         // `getTask` 的 kind 里，拿不到就是 1（与 `subagent.ts` 的 `depth: 1`、`sched:` 的 `depth: 1` 同值）。
+        // 定时运行沿用旧形状：`taskId` 是 `sched:<scheduleId>`（`app.work` 的 routine `open` 已把标题渲染成
+        // `[定时] …`）——提示词按 `taskId` 前缀选 `thread/routine`（`threads.ts` 的 `startsWith('sched:')`），
+        // 写成 runId 会渲染成工单口吻。
+        const run = this.db.getScheduledTaskRun(workId);
         const created = await this.createTaskWorkerConversation({
           botId,
-          boardTaskId: workId,
+          boardTaskId: run ? `sched:${run.scheduleId}` : workId,
           title,
           depth: this.db.getTask(workId)?.depth ?? 1,
           runtimeTaskId,

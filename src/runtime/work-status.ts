@@ -525,8 +525,11 @@ export function stampOpenColumns(
  * 1. **只碰 `runtime_task_id`**（外加 `updated_at` 这个记账列：`now` 只给它用）。`status` / `started_at` /
  *    `deadline_at` / `completed_at` / `failure_reason` / `resume_round` 一律不写，事件表也**不写**——
  *    它没有发生状态迁移。与 G3 的 `WorkTaskDeps.markStarted`（`open` 的四列落列）不是同一个东西，别混。
- * 2. **只在该行 `running`、且这一列还是空/NULL 时写**：第一次调用赢，之后 `changes === 0` 返回 `false`——
- *    幂等、只填一次，重放不会把更晚的 id 盖回旧的。调用方不用分辨「已经填过」和「行不在 running」。
+ * 2. **只在该行还没终态（`queued` / `running`）、且这一列还是空/NULL 时写**：第一次调用赢，之后
+ *    `changes === 0` 返回 `false`——幂等、只填一次，重放不会把更晚的 id 盖回旧的。调用方不用分辨「已经填过」
+ *    和「行已经终态」。`queued` 也要认（G4b-wire）：派发返回时行还是 `queued`（`queued→running` 是 `open` 的
+ *    `apply`），可这一列不写上，`open` 一抛错行就既没终态也没 harness id——`cancel_task` 会当成「还没启动」，
+ *    `reconcile` 也认不出该 abort 谁。
  * 3. 空 id 是**调用方 bug**，不是重放：抛错，不静默当 `false`——那等于把「id 没拿到」藏起来。
  */
 export function markStarted(db: DatabaseSync, workId: string, runtimeTaskId: string, now: number): boolean {
@@ -541,7 +544,7 @@ export function markStarted(db: DatabaseSync, workId: string, runtimeTaskId: str
     .prepare(
       `UPDATE work_items
           SET runtime_task_id = ?, updated_at = ?
-        WHERE id = ? AND status = 'running' AND (runtime_task_id IS NULL OR runtime_task_id = '')`,
+        WHERE id = ? AND status IN ('queued', 'running') AND (runtime_task_id IS NULL OR runtime_task_id = '')`,
     )
     .run(id, now, workId);
   return Number(result.changes) > 0;

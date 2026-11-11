@@ -203,8 +203,10 @@ test('an open-phase throw writes failed to the board instead of leaving it runni
   assert.equal(res.status, 200);
   const taskId = body.task!.id;
 
+  // G4b-wire 之后派发返回时行还是 `queued`（`queued→running` 是 `open` 里 `apply` 的活，不是同步 upsert），
+  // 所以这里等到终态而不是「等它离开 running」。
   let board = platform.db.getTask(taskId)!;
-  for (let attempt = 0; attempt < 60 && board.status === 'running'; attempt += 1) {
+  for (let attempt = 0; attempt < 60 && board.status !== 'failed'; attempt += 1) {
     await sleep(100);
     board = platform.db.getTask(taskId)!;
   }

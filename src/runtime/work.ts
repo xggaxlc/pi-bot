@@ -400,9 +400,13 @@ export class WorkService {
         });
         return String(id);
       }, ctx);
-      // 不再 upsert 把 `status` 写成 `running`：`queued→running` 是 `open` 里 `apply` 的活（第二个状态写口会绕过 CAS）。
-      // 行上的 `runtime_task_id` 也由那一次 `apply` 写；这里只补一句进度文案（窄写，不改状态）。
+      // 不 upsert `status`：`queued→running` 是 `open` 里 `apply` 的活（第二个状态写口会绕过 CAS）。
+      // `runtime_task_id` 得现在写（窄写、只这一列）：`open` 在建会话时抛错的话行还停在 `queued`，
+      // 没有 harness id 就既 abort 不了、`reconcile` 也认不出，只能永远挂着。
       log.info(`assignment ${taskId}: runtime task ${runtimeTaskId}`);
+      if (!markStarted(this.deps.db.db, taskId, runtimeTaskId, Date.now())) {
+        log.warn(`marking the runtime task ${runtimeTaskId} on ${taskId} failed: the column was already set`);
+      }
       this.noteProgress(taskId, '已派发，正在开工单会话');
     } catch (error) {
       this.failDispatch(taskId, error instanceof Error ? error.message : String(error));
@@ -1314,8 +1318,12 @@ export class WorkService {
         });
         return String(id);
       }, ctx);
-      // 不写 `status` / `runtime_task_id`：`queued→running` 连同这两个列都是 `open` 里 `apply` 的活（§1.2）。
+      // 不写 `status`（`queued→running` 是 `open` 里 `apply` 的活），但 `runtime_task_id` 现在就得落：
+      // `open` 抛错时行停在 `queued`，没有 harness id 就认不出该 abort 谁（与 `assignTask` 同一条）。
       log.info(`subagent ${input.runId}: runtime task ${runtimeTaskId}`);
+      if (!markStarted(this.deps.db.db, input.runId, runtimeTaskId, Date.now())) {
+        log.warn(`marking the runtime task ${runtimeTaskId} on ${input.runId} failed: the column was already set`);
+      }
     } catch (error) {
       this.failDispatch(input.runId, error instanceof Error ? error.message : String(error));
       return { ok: false, message: `启动分身失败：${error instanceof Error ? error.message : String(error)}` };
