@@ -79,8 +79,8 @@ import { EnvironmentsPool } from './environments-pool.js';
 import { ConversationService } from './conversation-service.js';
 import type { QueuedInput } from './conversation-service.js';
 import { UploadsService } from './uploads-service.js';
-import type { DeleteAttachmentResult } from './uploads-service.js';
-export type { DeleteAttachmentResult } from './uploads-service.js';
+import type { DeleteAttachmentResult, UploadsRetentionResult } from './uploads-service.js';
+export type { DeleteAttachmentResult, UploadsRetentionResult } from './uploads-service.js';
 import { WorkService, stopAllMessage, toStopAllSubagent, toStopAllTask } from './work.js';
 import type { StopAllFailure, StopAllLeft, StopAllPreview, StopAllResult } from './work.js';
 import type { StaleRunningReport } from './stale-work.js';
@@ -2363,6 +2363,18 @@ export class Platform {
     return this.uploads.runUploadsGcNow();
   }
 
+  /**
+   * P-e 后半（D180）：uploads 的保留策略一轮——先把过期 / 超配额的文件移进回收站，再物理删满 7 天的。
+   *
+   * 启动剪枝（`applyRetention`）只搬不删（`purge: false`）；物理删在 `MaintenanceService.runOnce` 里、
+   * 当轮备份**成功之后**才跑（备份失败就跳过物理删，与 `work_items_trash` 同一条口径）。不另起定时器。
+   */
+  async applyUploadsRetention(
+    options: { now?: number; purge?: boolean; backup?: () => Promise<void> | void } = {},
+  ): Promise<UploadsRetentionResult> {
+    return this.uploads.applyRetention(options);
+  }
+
 
   // -------------------------------------------------------------- security
   async evaluateCall(input: EvaluationInput): Promise<Decision> {
@@ -2926,6 +2938,8 @@ export class Platform {
     workItemsTrashed: number;
     /** P-e：这一轮从回收站里物理删掉的行数。 */
     workItemsPurged: number;
+    /** P-e 后半：这一轮从 `uploads/` 移进回收站的文件数。 */
+    uploadsTrashed: number;
     failures: string[];
   }> {
     const result = {
@@ -2935,6 +2949,7 @@ export class Platform {
       approvals: 0,
       workItemsTrashed: 0,
       workItemsPurged: 0,
+      uploadsTrashed: 0,
       failures: [] as string[],
     };
     const step = (label: string, run: () => void) => {
@@ -2971,6 +2986,13 @@ export class Platform {
     if (workItems.ok !== true) {
       result.ok = false;
       result.failures.push(...workItems.failures);
+    }
+    // P-e 后半（D180）：uploads 先进回收站。启动这一轮只搬不删（物理删要带当轮备份，见 `applyUploadsRetention`）。
+    const uploads = await this.applyUploadsRetention({ purge: false });
+    result.uploadsTrashed = uploads.trashed;
+    if (uploads.ok !== true) {
+      result.ok = false;
+      result.failures.push(...uploads.failures);
     }
     if (result.chunks || result.audit || result.approvals || scheduleRuns) {
       log.info(

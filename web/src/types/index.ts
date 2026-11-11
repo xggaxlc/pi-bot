@@ -346,6 +346,11 @@ export interface UploadsUsagePayload {
   quotaMb: number;
   quotaBytes: number;
   retentionDays: number;
+  /** 回收站（P-e 后半 / D180）：从 `uploads/` 移出来、还没物理删的文件数与字节数。 */
+  trashFiles: number;
+  trashBytes: number;
+  /** 回收站留多少天（到期才物理删）。 */
+  trashRetentionDays: number;
 }
 
 /** `GET /api/system/backup`（G-5 / D152）：最近一次每日备份。`at` 是最后一次**成功**的时间。 */

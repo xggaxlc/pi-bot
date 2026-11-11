@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { botUploadsDir } from './config.js';
 import { resolveSettings } from './domain/settings.js';
+import { moveUploadsToTrash } from './domain/uploads-trash.js';
+import type { MoveUploadsToTrashResult } from './domain/uploads-trash.js';
 import { createLogger } from './log.js';
 
 const log = createLogger('uploads-gc');
@@ -12,9 +14,11 @@ const log = createLogger('uploads-gc');
  *
  * Two things live here, and they are the same story from two ends:
  *
- * - **the sweep** (`UploadsGc`): retention + quota. It only ever deletes files, never touches the transcript —
- *   history is immutable (pi-durable appends, it does not edit), so "this attachment expired" is expressed by
- *   the file being gone and decided at read time (`isStoredUploadPresent`).
+ * - **the sweep** (`UploadsGc`): retention + quota. It only ever *moves* files out of `uploads/` into the trash
+ *   (`domain/uploads-trash.ts`, D180) — since P-e it never unlinks an original path. The trash keeps them 7 days,
+ *   and the daily round purges what is older. The transcript is never touched — history is immutable (pi-durable
+ *   appends, it does not edit), so "this attachment expired" is expressed by the file being gone from `uploads/`
+ *   and decided at read time (`isStoredUploadPresent`).
  * - **the presence check** (`isStoredUploadPresent`): what `live-view` asks per rendered attachment. One
  *   `readdir` per bot per `INDEX_TTL_MS`, plus a `stat` on a miss (a file written after the listing was built),
  *   instead of one `stat` per attachment per message. Explicit invalidation on delete/GC keeps it honest.
@@ -159,7 +163,7 @@ export interface CleanupOptions {
 }
 
 export interface CleanupPlan {
-  /** Oldest first: what the sweep unlinks. */
+  /** Oldest first: what the sweep moves out of `uploads/` (into the trash since D180). */
   remove: UploadEntry[];
   freedBytes: number;
   /** How many of them expired by age. */
@@ -292,6 +296,7 @@ export function uploadsGcPolicy(): UploadsGcPolicy {
 
 export interface UploadsGcResult {
   ok: boolean;
+  /** Files that left `uploads/`. Since D180 they went to `<data>/trash/uploads/`, not to `unlink`. */
   removed: number;
   freedBytes: number;
   failed: number;
@@ -310,6 +315,10 @@ export interface UploadsGcDeps {
   policy?: () => UploadsGcPolicy;
   dirOf?: (botId: string) => string;
   now?: () => number;
+  /** Data dir the trash lives under; defaults to `PATHS.data` (see `moveUploadsToTrash`). */
+  dataDir?: string;
+  /** Test seam for the move step; defaults to `moveUploadsToTrash`. */
+  trash?: (files: readonly UploadEntry[], now: number) => MoveUploadsToTrashResult;
 }
 
 /**
@@ -386,17 +395,21 @@ export class UploadsGc {
 
     result.byAge = plan.byAge;
     result.byQuota = plan.byQuota;
-    for (const file of plan.remove) {
-      try {
-        fs.unlinkSync(file.path);
+    // **Never `unlink` an original path** (D180): the file is renamed into `<data>/trash/uploads/<stamp>/<bot>/` and
+    // only the trash purge deletes it, 7 days later. A move that fails leaves the file where it was (the safe side).
+    if (plan.remove.length > 0) {
+      const at = this.deps.now ? this.deps.now() : Date.now();
+      const move =
+        this.deps.trash?.(plan.remove, at) ??
+        moveUploadsToTrash(plan.remove, { dataDir: this.deps.dataDir, now: at });
+      for (const entry of move.moved) {
         result.removed += 1;
-        result.freedBytes += Math.max(0, file.bytes);
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException)?.code;
-        // ENOENT: someone else removed it (a delete endpoint). Not a failure.
-        if (code === 'ENOENT') continue;
+        result.freedBytes += Math.max(0, entry.bytes);
+      }
+      // ENOENT (someone else removed it — a delete endpoint, a repeated sweep) is not a failure; anything else is.
+      for (const entry of move.failed) {
         result.failed += 1;
-        log.warn(`uploads gc: removing ${file.storedName} of bot ${file.botId} failed (${code ?? 'unknown'})`);
+        log.warn(`uploads gc: moving ${entry.storedName} of bot ${entry.botId} to the trash failed (${entry.error})`);
       }
     }
     // The listing changed under the presence index; every bot that lost a file must be re-read.
@@ -404,7 +417,7 @@ export class UploadsGc {
 
     if (result.removed > 0) {
       log.info(
-        `uploads gc: removed ${result.removed} file(s) (${plan.freedBytes} bytes) — ` +
+        `uploads gc: moved ${result.removed} file(s) to the trash (${plan.freedBytes} bytes) — ` +
           `${result.byAge} past ${policy.retentionDays} day(s), ${result.byQuota} over the ${policy.quotaMb} MB quota; ` +
           `${plan.keptBytes} bytes kept`,
       );
@@ -416,8 +429,8 @@ export class UploadsGc {
     }
     if (result.failed > 0) {
       result.ok = false;
-      result.error = `${result.failed} file(s) could not be removed`;
-      log.warn(`uploads gc: ${result.failed} file(s) could not be removed`);
+      result.error = `${result.failed} file(s) could not be moved to the trash`;
+      log.warn(`uploads gc: ${result.failed} file(s) could not be moved to the trash`);
     }
     return result;
   }

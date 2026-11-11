@@ -101,6 +101,9 @@ const maintenance = new MaintenanceService({
   botIds: () => platform.store.listBots().map((bot) => bot.id),
   // P-e 前半（D176）：终态工单 / 分身的回收站，跟 24 小时扫一起跑（启动时另有 `applyRetention()` 一次）。
   workItemRetention: () => platform.applyWorkItemRetention(),
+  // P-e 后半（D180）：uploads 的回收站（扫一轮 + 物理删满 7 天的）。`MaintenanceService` 把这一步排在当轮备份
+  // 成功之后，所以备份失败的那一轮一个文件都不会物理删；不另起定时器。
+  uploadsRetention: () => platform.applyUploadsRetention(),
 });
 maintenance.start();
 

@@ -88,6 +88,8 @@ export interface DailyBackupResult {
   /** Files this run deleted, with the rule that condemned each one. */
   removed: Array<{ file: string; reason: string }>;
   trashRemoved: string[];
+  /** P-e 后半：这一轮 uploads 的回收站扫描（`Platform.applyUploadsRetention` 的计数）。 */
+  uploadsRetention?: { trashed: number; purged: number; deferred: number; ok: boolean };
   error?: string;
   note?: string;
 }
@@ -108,6 +110,15 @@ export interface MaintenanceDeps {
    * 它自己已经逐步隔离、不抛；这里仍然 `catch`：一条保留策略不该让每日备份这一轮整体变红。
    */
   workItemRetention?: () => Promise<unknown> | unknown;
+  /**
+   * P-e 后半（D180）：uploads 的回收站扫描（扫一轮 + 物理删满 7 天的），由 `server.ts` 接到
+   * `Platform.applyUploadsRetention`。
+   *
+   * **排在当轮备份成功之后**（不是之前）：物理删要带一份备份，备份失败的那一轮根本走不到这里——
+   * 也就是「备份失败就跳过物理删」，而且是结构上成立的，不另写一个判据（与 `workItemRetention`
+   * 那一行分工不同：工单 / 分身的那一步必须在备份**之前**，否则当轮归档的就是扫描之前的库）。
+   */
+  uploadsRetention?: () => Promise<unknown> | unknown;
   /** Test seams. */
   backup?: typeof backupDatabases;
   tar?: typeof runTar;
@@ -418,6 +429,23 @@ export class MaintenanceService {
         now: () => now,
         retentionDays: TRASH_RETENTION_DAYS,
       }).removed;
+      // P-e 后半（D180）：uploads 回收站。**放在备份之后**：这一行跑到了，就说明当轮备份成功了；
+      // 备份失败的一轮会直接跳到下面的 catch，一个文件都不会物理删。自己失败不成这一轮的失败（文件还在回收站里）。
+      try {
+        const retention = (await this.deps.uploadsRetention?.()) as
+          | { trashed?: number; purged?: number; deferred?: number; ok?: boolean }
+          | undefined;
+        if (retention) {
+          result.uploadsRetention = {
+            trashed: Number(retention.trashed ?? 0),
+            purged: Number(retention.purged ?? 0),
+            deferred: Number(retention.deferred ?? 0),
+            ok: retention.ok !== false,
+          };
+        }
+      } catch (error) {
+        log.warn('uploads 保留（回收站）失败，这一轮跳过，下次再试', error);
+      }
       result.ok = true;
       result.outcome = 'done';
       result.durationMs = Math.round(performance.now() - started);

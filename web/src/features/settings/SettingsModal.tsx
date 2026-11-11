@@ -160,6 +160,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [restoring, setRestoring] = useState('');
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
+  /**
+   * 把附件保留天数调小时服务端要一句确认（P-e 后半 / D180）：409 的文案放这里，按「确认并保存」才会带
+   * `?confirm=1` 重发。只在有人点保存时出现——自动扫描永远不走这条路由，夜间不会弹窗。
+   */
+  const [retentionConfirm, setRetentionConfirm] = useState('');
   // 只在打开时取一次兜底名单：把这个依赖放进 effect 会让 App 的轮询把用户正在改的草稿重置掉。
   const allBotsRef = useRef(allBots);
   allBotsRef.current = allBots;
@@ -372,15 +377,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     return patch;
   };
 
-  const handleSave = async () => {
+  const handleSave = async (confirmRetention = false) => {
     setError('');
     setSaved(false);
+    setRetentionConfirm('');
     setSaving(true);
     try {
       const values = collectValuePatch();
       const modelPatch = collectModelPatch();
       if (Object.keys(values).length > 0) {
-        await api<SettingsPayload>('/api/settings', { method: 'PUT', body: { values } });
+        // `confirm=1` 只在这一种情况下带：上一次保存因为「把附件保留天数调小」而得到 409。
+        await api<SettingsPayload>(`/api/settings${confirmRetention ? '?confirm=1' : ''}`, {
+          method: 'PUT',
+          body: { values },
+        });
       }
       if (Object.keys(modelPatch).length > 0) {
         await api('/api/settings/model-compaction', { method: 'PUT', body: { modelCompaction: modelPatch } });
@@ -396,7 +406,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       if (Object.keys(values).length > 0 || Object.keys(modelPatch).length > 0) await load();
       setSaved(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存失败');
+      // 409 = 要把附件保留天数调小，服务端问了一次；不是错误，是一句待确认的话。
+      if ((err as { code?: string }).code === 'uploads.retention.confirm') {
+        setRetentionConfirm(err instanceof Error ? err.message : '确认要减少附件保留天数吗？');
+      } else {
+        setError(err instanceof Error ? err.message : '保存失败');
+      }
     } finally {
       setSaving(false);
     }
@@ -487,6 +502,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         {uploadsUsageError && (
           <p role="alert" className="mt-1 text-[11px] text-rose-600 leading-relaxed">
             {uploadsUsageError}
+          </p>
+        )}
+        {/* 回收站（P-e 后半 / D180）：一行只读，不新开版式。 */}
+        {uploadsUsage && (
+          <p className="mt-0.5 text-[10.5px] text-zinc-400 leading-relaxed" data-testid="uploads-trash">
+            回收站 {uploadsUsage.trashFiles} 个文件 · 保留 {uploadsUsage.trashRetentionDays} 天（到期物理删除）
           </p>
         )}
       </div>
@@ -805,7 +826,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {tab !== 'skills' && tab !== 'templates' && tab !== 'providers' && tab !== 'environments' && tab !== 'about' && (
           <div className="px-4 sm:px-6 py-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] border-t border-zinc-100 bg-[#fafafa] flex items-center justify-between gap-3">
             <div className="min-w-0 flex items-center gap-1.5 text-[11px]">
-              {error ? (
+              {retentionConfirm ? (
+                <>
+                  <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 text-amber-500" />
+                  <span className="text-amber-700 truncate" aria-label="需要确认">
+                    {retentionConfirm}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleSave(true)}
+                    disabled={saving}
+                    className="shrink-0 rounded-lg border border-amber-300 px-2 py-0.5 text-[10.5px] text-amber-800 hover:bg-amber-50 disabled:cursor-not-allowed"
+                  >
+                    确认并保存
+                  </button>
+                </>
+              ) : error ? (
                 <>
                   <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 text-red-500" />
                   <Hint label={clipHint(error)}>
