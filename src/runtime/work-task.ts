@@ -1344,7 +1344,11 @@ export function defineWorkTask(deps: WorkTaskDeps): WorkTask {
         outcome = deps.apply({ workId: input.workId, from: 'queued', to: 'cancelled', now: at });
       }
 
-      if (outcome.applied) {
+      // 与 `report` 同一条：CAS 命中 **或**行已经是目标终态（重放 / 别的取消写口先落）→ 仍交付。
+      // `cancelTask` / `cancelCurrentRun` 至今仍会自己先写一次 `cancelled`（旧写口，不在 G4b 范围），
+      // 只认 `applied` 会让这条取消 note 看运气；行是**别的**终态（已完成的工单被追取消）则不交付。
+      const alreadyCancelled = outcome.rejection?.status === 'cancelled';
+      if (outcome.applied || alreadyCancelled) {
         // 取消回执是 display-only 的 note（账本 §3.1）：不叫醒模型。工单 / 分身的收件人 / dm 随 input 带过去。
         try {
           await deps.delivery.cancel(
