@@ -26,7 +26,7 @@
 ### 远程执行环境池
 
 - 机器资产集中管理（`environments.yaml`），多个 Bot 动态感知。
-- `remote_bash` 是远程机器的唯一常驻入口（R-e / D178 之后远程只剩它和 `env_list`；会话绑了执行环境时，`read` / `write` / `edit` / `list_dir` 直接在那台机器上跑），工作目录（`cwd`）越界硬拦截。
+- `remote_bash` 是远程机器的唯一常驻入口（R-e / D179 之后远程只剩它和 `env_list`；会话绑了执行环境时，`read` / `write` / `edit` / `list_dir` 直接在那台机器上跑），工作目录（`cwd`）越界硬拦截。
 - 一键解析本机 `~/.ssh/config` 导入主机，自动探测私钥；**首次连接需要人工核对主机指纹**（展示 sha256 指纹，确认后才写入隔离的 `known_hosts`）。
 
 ### 模型与协议生态
