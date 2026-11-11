@@ -98,7 +98,7 @@ try {
  */
 const maintenance = new MaintenanceService({
   botIds: () => platform.store.listBots().map((bot) => bot.id),
-  // P-e 前半（D174）：终态工单 / 分身的回收站，跟 24 小时扫一起跑（启动时另有 `applyRetention()` 一次）。
+  // P-e 前半（D175）：终态工单 / 分身的回收站，跟 24 小时扫一起跑（启动时另有 `applyRetention()` 一次）。
   workItemRetention: () => platform.applyWorkItemRetention(),
 });
 maintenance.start();

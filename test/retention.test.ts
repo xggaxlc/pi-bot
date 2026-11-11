@@ -175,7 +175,7 @@ test('a failing prune is swallowed: start() still resolves and the platform keep
 });
 
 /*
- * P-e 前半（D174）：终态工单 / 分身先进回收站、满 7 天再物理删（`docs/refactor/10-spec-phase3.md` §4）。
+ * P-e 前半（D175）：终态工单 / 分身先进回收站、满 7 天再物理删（`docs/refactor/10-spec-phase3.md` §4）。
  *
  * 这六条用例钉的是**「删了不该删的」那一半**，不是「能删」那一半：
  *

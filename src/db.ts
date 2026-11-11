@@ -425,7 +425,7 @@ export class BotDb {
     this.migrateScheduledDelivery(legacy);
     // Last: these index columns include one that `migrateCollaborationV2()` adds to old databases.
     this.createHotPathIndexes(legacy);
-    // P-e 前半（D174）：终态工单 / 分身的回收站（`runtime/retention-trash.ts`）。
+    // P-e 前半（D175）：终态工单 / 分身的回收站（`runtime/retention-trash.ts`）。
     //
     // 纯增量表：旧代码不读它，`IF NOT EXISTS` 让每次 open 都是 no-op，所以**不 bump**
     // `BOT_DB_SCHEMA_VERSION`——那个号服务的是「旧代码读到会读错」的改动（`/health` 的 `migrations.version`

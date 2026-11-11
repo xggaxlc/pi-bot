@@ -102,7 +102,7 @@ export interface MaintenanceDeps {
   /** `bots/<id>/uploads` resolver; defaults to the real layout under `dataDir`. */
   dirOf?: (botId: string) => string;
   /**
-   * P-e 前半（D174）：终态工单 / 分身的回收站扫描，由 `server.ts` 接到
+   * P-e 前半（D175）：终态工单 / 分身的回收站扫描，由 `server.ts` 接到
    * `Platform.applyWorkItemRetention`。与 `pruneTrash`（Bot 目录）同一个 24 小时扫，不另起一条钟。
    *
    * 它自己已经逐步隔离、不抛；这里仍然 `catch`：一条保留策略不该让每日备份这一轮整体变红。
@@ -384,7 +384,7 @@ export class MaintenanceService {
     }
     this.running = true;
     try {
-      // P-e 前半（D174）：`work_items` / `work_items_trash` 的保留。放在备份之前，这一轮归档的就是扫描之后的库
+      // P-e 前半（D175）：`work_items` / `work_items_trash` 的保留。放在备份之前，这一轮归档的就是扫描之后的库
       // （刚搬进 trash 的行也在里面）。它自己失败不成这一轮的失败：下一轮再试，备份照跑。
       try {
         await this.deps.workItemRetention?.();

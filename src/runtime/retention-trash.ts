@@ -1,5 +1,5 @@
 /**
- * P-e 前半：终态工单 / 分身先进回收站，满 7 天再物理删（D174）。
+ * P-e 前半：终态工单 / 分身先进回收站，满 7 天再物理删（D175）。
  *
  * 规格 [10-spec-phase3.md](../../docs/refactor/10-spec-phase3.md) §4。**这一模块只碰 `bot.db` 的 `work_items`
  * 与它的回收站表**：不删会话正文（`runtime.db` 的 entry 没有 GC 合同），不碰 uploads（那是 P-e 后半），

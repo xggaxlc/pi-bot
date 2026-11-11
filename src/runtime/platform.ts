@@ -3487,7 +3487,7 @@ export class Platform {
   }
 
   /**
-   * P-e 前半（D174）：终态工单 / 分身的回收站。规格 `docs/refactor/10-spec-phase3.md` §4。
+   * P-e 前半（D175）：终态工单 / 分身的回收站。规格 `docs/refactor/10-spec-phase3.md` §4。
    *
    * 两步，各自独立（一步失败不跳过另一步，也不会让 `start()` / 24 小时扫因为一行数据停住）：
    *
@@ -3650,7 +3650,7 @@ export class Platform {
     step('scheduleRuns', () => {
       scheduleRuns = this.db.pruneScheduledTaskRuns();
     });
-    // P-e（D174）：工单 / 分身的回收站。异步（要先问 harness 哪些行还活着），所以不走上面的同步 `step`；
+    // P-e（D175）：工单 / 分身的回收站。异步（要先问 harness 哪些行还活着），所以不走上面的同步 `step`；
     // 它自己内部逐步隔离（备份失败不删、harness 读不到不搬），返回的失败并进同一份 `failures`。
     const workItems = await this.applyWorkItemRetention();
     result.workItemsTrashed = workItems.trashed;
