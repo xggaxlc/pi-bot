@@ -54,16 +54,12 @@ import { describeSchedule } from '../domain/cron.js';
 import { executionConversationId, WORK_PROGRESS_KINDS } from '../domain/types.js';
 import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
 import { closeAllMcpClients, initMcp } from '../plugins/mcp.js';
+import { MemoryService } from '../memory/service.js';
 import { MemoryStore } from '../memory/store.js';
 import { resolveMemoryConfig } from '../memory/config.js';
-import { createDmDistillTask, createMemoryDistillTask, dmDistillStateKey, distillStateKey } from '../memory/distill.js';
-import { CHUNKS_PER_CONVERSATION, MemoryDb } from '../memory/db.js';
-import {
-  appendJournalLine,
-  journalDayOfPath,
-  journalHitLine,
-  journalWithinWindow,
-} from '../memory/journal.js';
+import { createDmDistillTask, createMemoryDistillTask, dmDistillStateKey } from '../memory/distill.js';
+import { MemoryDb } from '../memory/db.js';
+import { appendJournalLine } from '../memory/journal.js';
 import type { MemoryScope } from '../memory/store.js';
 import { createLogger } from '../log.js';
 import { createApprovals } from './approvals.js';
@@ -225,6 +221,8 @@ export class Platform {
   private readonly conversations: ConversationService;
   /** 协作侧的一切（派单 / 插话 / 续跑 / 取消 / 分身 / 发消息 / 报进展 / 对账）：实现在 `collab-service.ts`（C1-i 第三刀），`Platform` 只转发。 */
   private readonly collab: CollabService;
+  /** 记忆的写路径 / 检索 / 展开：实现在 `memory/service.ts`（M-g），`Platform` 只转发。 */
+  private readonly memoryService: MemoryService;
 
   async scanEnvironmentHostKey(envId: string): Promise<{ lines: string[]; fingerprints: string[] }> {
     const env = getEnvironment(envId);
@@ -362,6 +360,21 @@ export class Platform {
       // 审批留在 `Platform`（规格 §5）。
       releaseApprovals: (conversationId) => this.releaseApprovals(conversationId),
     });
+    this.memoryService = new MemoryService({
+      store: this.store,
+      memory: this.memory,
+      memoryDb: this.memoryDb,
+      db: this.db,
+      // `harness` / `threads` / 蒸馏任务定义都由 `start()` 装上，走取值函数（同 `WorkService`）。
+      harness: () => this.harness,
+      memoryDistillTask: () => this.memoryDistillTask,
+      // 会话侧的两个读法（规格 §3：本文件不 import 会话服务）：`whoIs` 判归属，`listThreads` 扫 DM。
+      whoIs: (conversationId) => this.conversations.whoIs(conversationId),
+      listThreads: (botId) => this.conversations.listThreads(botId),
+      thread: (conversationId) => self.threads.thread(conversationId),
+      refreshMemory: (conversationId) => this.refreshMemory(conversationId),
+      toThreadEntry: (record) => this.toThreadEntry(record),
+    });
     this.scheduler = new SchedulerService({
       db: this.db,
       store: this.store,
@@ -438,21 +451,8 @@ export class Platform {
   }
 
   async saveUserProfile(text: string): Promise<void> {
-    // `writeUserProfile` already notifies ('settings') from inside the store; this wrapper is the write path the
-    // route calls, and it also pushes the change into the prompt.
-    this.store.writeUserProfile(text);
-    // `<user-profile>` renders `app.memory.user`, a **frozen** snapshot. Before D47 every user message re-froze
-    // it, so an edit reached the next turn by accident; now nothing would. Same loop as a bot change
-    // (`PATCH /api/bots/:id`): re-freeze every thread, warn and carry on when one fails.
-    for (const bot of this.store.listBots()) {
-      for (const thread of await this.listThreads(bot.id)) {
-        try {
-          await this.refreshMemory(thread.conversationId);
-        } catch (error) {
-          log.warn(`refreshing ${thread.conversationId} after a user-profile edit failed`, error);
-        }
-      }
-    }
+    // 实现搬进 `memory/service.ts`（M-g）：写 profile，再对每个 Bot 的 DM 重冻一次。
+    return await this.memoryService.saveUserProfile(text);
   }
 
   saveBotOverrides(botId: string, patch: Record<string, unknown>): Record<string, unknown> {
@@ -1363,28 +1363,7 @@ export class Platform {
    * distilled or when the board row did not settle as `completed`.
    */
   async scheduleTaskMemoryDistill(taskId: string): Promise<void> {
-    if (this.memoryDb.state(distillStateKey(taskId))) return;
-    const board = this.db.getTask(taskId);
-    if (!board || board.status !== 'completed' || !board.conversationId) return;
-    const ownerDm = board.conversationId;
-    try {
-      await this.harness.commit(
-        async (tx) => {
-          await tx.createTask(
-            this.memoryDistillTask,
-            { taskId },
-            {
-              ownership: { kind: 'conversation' },
-              conversationId: conversationIdOf(ownerDm),
-              background: true,
-            },
-          );
-        },
-        ctx,
-      );
-    } catch (error) {
-      log.warn(`scheduling memory distillation for task ${taskId} failed`, error);
-    }
+    return await this.memoryService.scheduleTaskMemoryDistill(taskId);
   }
 
   // --------------------------------------------------------------- threads
@@ -2174,8 +2153,7 @@ export class Platform {
 
   // ---------------------------------------------------------------- memory
   async memoryView(input: { conversationId: string; scope: MemoryScope }) {
-    const { bot } = await this.whoIs(input.conversationId);
-    return this.memory.read(input.scope, bot);
+    return await this.memoryService.memoryView(input);
   }
 
   async searchMemory(input: {
@@ -2192,92 +2170,13 @@ export class Platform {
      */
     via: 'tool' | 'http';
   }): Promise<string> {
-    const { bot } = await this.whoIs(input.conversationId);
-    const query = input.query.trim();
-    if (!query) return '请给出检索关键词。';
-    const limit = Math.min(Math.max(input.limit ?? 8, 1), 30);
-    const parts: string[] = [];
-    let docHits = 0;
-    let chunkHits = 0;
-
-    if (input.scope !== 'conversations') {
-      const memoryHits = this.searchMemoryDocs(query, bot, limit, input.since);
-      docHits = memoryHits.length;
-      if (memoryHits.length > 0) parts.push(`【记忆文件】\n${memoryHits.join('\n')}`);
-    }
-    if (input.scope !== 'memory') {
-      const hits = this.searchChunks(query, bot, limit, input.since);
-      chunkHits = hits.length;
-      if (hits.length > 0) parts.push(`【历史会话】\n${hits.join('\n')}`);
-    }
-
-    // Audit (D46): reads were invisible, so "did it check memory before dispatching" could not be answered.
-    // One row per search, in the same table as the writes. The counts ride in `source` and `before`/`after`
-    // stay **empty on purpose**: the query is user text and must never land in the database.
-    this.memoryDb.recordEvent({
-      scope: 'bot',
-      owner: bot.id,
-      op: 'search',
-      before: '',
-      after: '',
-      actor: bot.id,
-      source: `memory_search via=${input.via} hits=${docHits + chunkHits} docs=${docHits} chunks=${chunkHits} scope=${input.scope}`,
-      conversationId: input.conversationId,
-    });
-
-    if (parts.length > 0) return parts.join('\n\n');
-
-    // Nothing found: say so *and* say when the window is a possible reason (D47). Retention keeps the newest
-    // 2000 chunks per conversation (D43), so an old decision really can be unsearchable — without this line the
-    // bot cannot tell "we never talked about it" from "it fell out of the index".
-    const atLimit = this.memoryDb.conversationsAtChunkLimit(bot.id);
-    if (atLimit > 0) {
-      return (
-        `没有找到与「${query}」相关的记忆。\n` +
-        `（注意：这个 Bot 有 ${atLimit} 个会话的历史已到检索窗口上限——每会话只保留最近 ${CHUNKS_PER_CONVERSATION} 条，` +
-        `更早的内容搜不到；需要时用 session_read 读原始记录。）`
-      );
-    }
-    return `没有找到与「${query}」相关的记忆。`;
-  }
-
-  private searchMemoryDocs(query: string, bot: BotConfig, limit: number, since?: number): string[] {
-    const owners: { scope: string; owner: string }[] = [
-      { scope: 'user', owner: 'global' },
-      { scope: 'bot', owner: bot.id },
-    ];
-    const lines: string[] = [];
-    for (const hit of this.memoryDb.searchDocs(query, owners, limit, since)) {
-      // Journal files (M-d) get their own hit shape: the day, then the one line that matched. Older than the
-      // 90-day window stays on disk but is not searched (02-spec-memory §4).
-      const day = journalDayOfPath(hit.path);
-      if (day === undefined) {
-        lines.push(`· [${hit.scope}] ${path.basename(hit.path)}\n  ${hit.text.slice(0, 300).replace(/\n/g, ' ')}`);
-        continue;
-      }
-      if (!journalWithinWindow(day)) continue;
-      const line = journalHitLine(hit.text, query);
-      if (line) lines.push(`· [journal ${day}] ${line}`);
-    }
-    return lines;
-  }
-
-  private searchChunks(query: string, bot: BotConfig, limit: number, since?: number): string[] {
-    const scopes = [bot.id];
-    return this.memoryDb
-      .searchChunks(query, scopes, limit, since)
-      .sort((a, b) => b.ts - a.ts)
-      .slice(0, limit)
-      // `c<conversationId>#e<entryId>`: the two arguments `session_read` needs, written as one locator (M-b).
-      .map((hit) => `· [会话 c${hit.conversationId}#e${hit.entryId}] ${hit.text.slice(0, 400).replace(/\n/g, ' ')}`);
+    return await this.memoryService.searchMemory(input);
   }
 
   /**
    * Expand a search hit: a window of another conversation's transcript around one entry (M-b).
    *
-   * Reads the conversation's entries **by range** instead of calling `transcript()`: `transcript` only holds the
-   * current topic and is capped, so a hit older than either could never be opened — the anchor is looked up in the
-   * page that actually contains it, and a miss says so instead of silently showing the newest entries.
+   * 实现搬进 `memory/service.ts`（M-g）；按 entry 范围读的做法一字未改。
    */
   async sessionRead(input: {
     conversationId: string;
@@ -2285,44 +2184,7 @@ export class Platform {
     aroundEntryId?: string;
     window: number;
   }): Promise<string> {
-    if (!input.targetConversationId) return '需要 conversationId。';
-    const { bot } = await this.whoIs(input.conversationId);
-    const thread = await this.threads.thread(input.targetConversationId);
-    if (!thread) return `会话 ${input.targetConversationId} 不在可访问范围内。`;
-    if (thread.botId !== bot.id) return '这个会话不属于你，无法读取。';
-    const conversation = await this.harness.conversation(conversationIdOf(input.targetConversationId), ctx);
-    if (!conversation) return `会话 ${input.targetConversationId} 不在可访问范围内。`;
-
-    const size = Math.min(Math.max(input.window, 2), 60);
-    const half = Math.floor(size / 2);
-    const anchor = (input.aroundEntryId ?? '').trim();
-    if (!anchor) {
-      const page = await conversation.entries({ order: 'descending' }, size, undefined, ctx);
-      return this.renderEntryWindow([...page.items].reverse());
-    }
-
-    const id = Number(anchor);
-    if (!Number.isInteger(id) || id <= 0) return '没有找到该条目。';
-    const from = Math.max(1, id - half);
-    const page = await conversation.entries(
-      { order: 'ascending', minEntryId: entryIdOf(String(from)) },
-      size + half,
-      undefined,
-      ctx,
-    );
-    const slice = page.items.filter((record) => Number(record.id) <= id + half);
-    if (!slice.some((record) => Number(record.id) === id)) return '没有找到该条目。';
-    return this.renderEntryWindow(slice);
-  }
-
-  private renderEntryWindow(records: EntryRecord[]): string {
-    const lines: string[] = [];
-    for (const record of records) {
-      const entry = this.toThreadEntry(record);
-      if (!entry) continue;
-      lines.push(`[${entry.role}${entry.toolName ? `:${entry.toolName}` : ''}] ${entry.text.slice(0, 800)}`);
-    }
-    return lines.join('\n\n');
+    return await this.memoryService.sessionRead(input);
   }
 
   /**

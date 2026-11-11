@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+
+/**
+ * M-g 的对账（[规格 §3](../../docs/refactor/03-spec-phase2-rest.md)：对账是验收，不是约定）。
+ *
+ * 这里断言的是**公开面**，不是业务行为：把类体里两格缩进、非 `private` 的方法名（含 `get` / `set`）抽出来，
+ * 和搬移前 `232b842` 的清单逐名比对。搬走的方法在 `Platform` 上留一行转发，所以名字一个都不该少；
+ * `MemoryService` 只该多出搬过去的那五个。正文有没有改字由 `git diff -w` 看，不由本测试看。
+ *
+ * 抽取规则（规格 §3 给的那段 grep，去掉语句行）：
+ * - 只认**两格缩进**的行——方法内部的语句缩进更深，不会被抽进来；
+ * - `private` / `constructor` 不算公开面；
+ * - 语句行里 `for (` / `if (` / `return (` 这类也长成「名字 + 括号」，按关键字表剔掉。
+ */
+
+const repoRoot = path.resolve(import.meta.dirname, '..');
+
+/** 语句开头会出现、但永远不会是方法名的关键字。 */
+const STATEMENT_HEADS = new Set([
+  'if',
+  'for',
+  'while',
+  'switch',
+  'catch',
+  'return',
+  'const',
+  'let',
+  'var',
+  'await',
+  'new',
+  'throw',
+  'do',
+  'else',
+  'try',
+  'typeof',
+  'delete',
+  'void',
+  'yield',
+  'case',
+  'function',
+  'class',
+  'super',
+  'this',
+]);
+
+/** 类体两格缩进的方法 / 访问器声明。 */
+const MEMBER_LINE = /^ {2}(?:async )?(?:static )?(?!private\s)(?!constructor\s*\()(?:(?:get|set)\s+)?([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\(/;
+
+/** 一个源文件里「类体两格缩进、非 private」的方法名（排序 + 去重）。 */
+function publicMembers(relativePath: string): string[] {
+  const names = new Set<string>();
+  for (const line of fs.readFileSync(path.join(repoRoot, relativePath), 'utf8').split('\n')) {
+    const head = line.trimStart().split(/[\s(]/)[0];
+    if (STATEMENT_HEADS.has(head)) continue;
+    const match = MEMBER_LINE.exec(line);
+    if (match) names.add(match[1]);
+  }
+  return [...names].sort();
+}
+
+/** `platform.ts` 的公开面，搬移前（`232b842`）抽出来的那一份。`saveUserProfile` 这些名字还在，因为转发还在。 */
+const PLATFORM_PUBLIC = [
+  'abortThread', 'acceptEnvironmentHostKey', 'allowThresholdCompaction', 'answerWorkDecision',
+  'appendJournal', 'applyRetention', 'applyUploadsRetention', 'applyWorkItemRetention',
+  'archiveThread', 'assignTask', 'botStatuses', 'cancelQueueItem',
+  'cancelScheduledTaskRun', 'cancelSubagent', 'cancelTask', 'clearTaskDriver',
+  'closeEnvironmentConnection', 'continueTask', 'conversationBusy', 'createScheduledTask',
+  'createTaskWorkerConversation', 'decideApproval', 'decisionOf', 'deleteAttachment',
+  'deleteScheduledTask', 'deleteScheduledTasksForBot', 'dispatchDepth', 'dmActivities',
+  'editQueueItem', 'enqueueDmDistill', 'ensureDmThread', 'ensureHome',
+  'evaluateCall', 'flushReceiptBatches', 'followScheduledRun', 'forgetEnvironmentHostKey',
+  'getScheduledTask', 'getScheduledTaskRun', 'harnessInstance', 'historyPage',
+  'initThread', 'interruptQueueItem', 'isBotDm', 'lastUserMessage',
+  'listApprovals', 'listScheduledTaskRuns', 'listScheduledTasks', 'listSkillFiles',
+  'listSkills', 'listThreads', 'liveState', 'markGlobal',
+  'markTaskDriver', 'memoryView', 'messageTask', 'pauseScheduledTask',
+  'previewStopAll', 'probeEnvironment', 'readSkill', 'readSkillFile',
+  'reconcileBoardTasks', 'reconcileSubagentRuns', 'refreshMemory', 'reloadModels',
+  'reportToUser', 'requestApproval', 'resetThread', 'resumeScheduledTask',
+  'runUploadsGcNow', 'saveBotOverrides', 'saveCompactionSettings', 'saveGlobalSettings',
+  'saveModelCompaction', 'savePlugins', 'saveSecurity', 'saveSkill',
+  'saveUserProfile', 'scanEnvironmentHostKey', 'scheduleTaskMemoryDistill', 'searchMemory',
+  'sendBotMessage', 'sendFile', 'sendUserMessage', 'sessionRead',
+  'settleTasksOfDeletedBot', 'skillCatalog', 'staleRunningWork', 'start',
+  'startUploadsGc', 'steerQueueItem', 'stop', 'stopAllWork',
+  'subscribe', 'sweepReceiptsOnce', 'tasks', 'thread',
+  'threadService', 'topics', 'transcript', 'transcriptForTask',
+  'transcriptWindow', 'triggerScheduledTaskNow', 'unsubscribe', 'updateScheduledTask',
+  'updateTaskProgress', 'uploadsUsage', 'whoIs',
+];
+
+/** `MemoryStore` 一个字没动（规格 §3）：清单是搬移前的。 */
+const MEMORY_STORE_PUBLIC = [
+  'apply', 'deleteTopic', 'entriesRaw', 'fileFor',
+  'history', 'limitsFor', 'listTopicFiles', 'ownerFor',
+  'read', 'readTopic', 'reindex', 'replaceAll',
+  'setLimitResolver', 'setProvider', 'snapshot', 'undo',
+  'writeTopic',
+];
+
+/** 搬进 `memory/service.ts` 的五个；`searchMemoryDocs` / `searchChunks` 是 private，不在公开面上。 */
+const MEMORY_SERVICE_PUBLIC = [
+  'memoryView', 'saveUserProfile', 'scheduleTaskMemoryDistill', 'searchMemory',
+  'sessionRead',
+];
+
+test('Platform 的公开方法与搬移前逐名一致（M-g 只搬方法体，原处留转发）', () => {
+  assert.deepEqual(publicMembers('src/runtime/platform.ts'), PLATFORM_PUBLIC);
+});
+
+test('MemoryStore 的公开方法与搬移前逐名一致（本项不改 store）', () => {
+  assert.deepEqual(publicMembers('src/memory/store.ts'), MEMORY_STORE_PUBLIC);
+});
+
+test('MemoryService 的公开方法恰好是搬过去的那五个', () => {
+  const members = publicMembers('src/memory/service.ts');
+  assert.deepEqual(members, MEMORY_SERVICE_PUBLIC);
+  assert.equal(members.length, 5);
+});
+
+test('memory/service.ts 不回指 platform.ts，也不 import 任何会话 / 协作 / 上传服务（成环即失败）', () => {
+  const source = fs.readFileSync(path.join(repoRoot, 'src/memory/service.ts'), 'utf8');
+  const forbidden = ['platform', 'conversation-service', 'collab-service', 'uploads-service', 'work', 'scheduler'];
+  const specifiers = [...source.matchAll(/from '([^']+)'/g)].map((match) => match[1]);
+  for (const specifier of specifiers) {
+    const base = path.basename(specifier, '.js');
+    assert.ok(!forbidden.includes(base), `memory/service.ts 不该 import ${specifier}`);
+  }
+});
