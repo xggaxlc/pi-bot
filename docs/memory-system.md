@@ -311,9 +311,10 @@ SQLite FTS5 `trigram` 分词器天然支持中英文子串匹配，但**对少�
 | `src/memory/config.ts` | `resolveMemoryConfig`：按 `plugins.json → bot.yaml` 实时解析记忆配置 |
 | `src/memory/distill.ts` | `app.memory.distill`：任务完成后的 Hermes 记忆自动提炼（门控、轨迹抽取、`replace` 合并、`archive_to_topic` L3 归档与容量护栏） |
 | `src/memory/provider.ts` | 外部记忆扩展接口 `MemoryProvider` 类型定义 |
+| `src/memory/service.ts` | `MemoryService`：记忆的写路径（`saveUserProfile` 写档案 + 重冻每个 DM）、检索（`searchMemory` 含 `D46` 审计行）、展开（`sessionRead`）、任务后提炼的入队（`scheduleTaskMemoryDistill`）。M-g 从 `platform.ts` 纯搬移 |
 | `src/plugins/memory.ts` | 4 个记忆工具、3 个系统提示 Section、压缩前重冻快照 Hook |
 | `src/runtime/live-view.ts` | `indexEntry` / `flushIndexQueue` / `flushIndexNow`：对话流异步增量写入 `chunks` |
-| `src/runtime/platform.ts` | `searchMemory`、`sessionRead`、`refreshBeforeDispatch`、`scheduleTaskMemoryDistill`、`applyRetention` |
+| `src/runtime/platform.ts` | `refreshBeforeDispatch`、`applyRetention`、`refreshMemory`，以及 `memoryView` / `searchMemory` / `sessionRead` / `scheduleTaskMemoryDistill` 的转发（实现在 `src/memory/service.ts`） |
 | `test/memory-distill.test.ts` | 任务后自动提炼的 8 条单测与端到端 fake SSE 集成测试 |
 | `test/memory-capacity.test.ts` | D64 扩容迁移、零配额主题索引与密钥/FTS 清理、`archive_to_topic` 下沉防覆盖、UI 记忆路由回归测试 |
 | `test/memory-snapshot-dispatch.test.ts` | 跨 Bot 派活/发消息/追发指令前重冻快照回归测试 |
