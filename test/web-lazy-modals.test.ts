@@ -38,7 +38,7 @@ interface Wiring {
   source: string;
 }
 
-const SOURCES = ['App.tsx', 'components/ChatArea.tsx', 'components/inspector/CapabilitiesSection.tsx'];
+const SOURCES = ['App.tsx', 'components/ChatArea.tsx', 'components/Sidebar.tsx', 'components/inspector/CapabilitiesSection.tsx'];
 
 function collectWiring(sourceFile: string): Wiring[] {
   const source = readWebSource(sourceFile);
@@ -272,6 +272,13 @@ const MODAL_CASES: ModalCase[] = [
     exportName: 'TopicHistoryDialog',
     props: { open: true, onOpenChange: noop, conversationId: '1', topic: null, allBots: [BOT] },
     landmarks: ['只读', '加载更多'],
+  },
+  {
+    // 首屏还债第二轮（perf/web-headroom）：分组命名弹窗从首屏闭包搬到这里。
+    module: 'components/GroupNameModal',
+    exportName: 'GroupNameModal',
+    props: { open: true, onOpenChange: noop, mode: 'create', onSubmit: asyncNoop },
+    landmarks: ['新建文件夹 / 分组', '文件夹名称'],
   },
 ];
 

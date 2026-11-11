@@ -11,7 +11,6 @@ import {
 } from './lib/transcriptLoad';
 import { avatarDiffers } from './lib/avatar';
 import { TooltipProvider } from './components/Tooltip';
-import { GroupNameModal } from './components/GroupNameModal';
 import { ModalSkeleton } from './ui/ModalSkeleton';
 import {
   api,
@@ -66,6 +65,10 @@ const SettingsModal = lazy(() => import('./components/SettingsModal').then((m) =
 const EditBotModal = lazy(() => import('./components/EditBotModal').then((m) => ({ default: m.EditBotModal })));
 const CreateBotModal = lazy(() => import('./components/CreateBotModal').then((m) => ({ default: m.CreateBotModal })));
 const CloneBotModal = lazy(() => import('./components/CloneBotModal').then((m) => ({ default: m.CloneBotModal })));
+// 首屏还债第二轮：分组命名弹窗只有点了「新建 / 重命名分组」才会出现（perf/web-headroom）。
+const GroupNameModal = lazy(() =>
+  import('./components/GroupNameModal').then((m) => ({ default: m.GroupNameModal })),
+);
 
 // 服务端存的文本可能带 \r\n（浏览器 textarea 只给 \n），乐观去重前统一规范化
 const normalizeForCompare = (s: string) => s.replace(/\r\n?/g, '\n').replace(/\s+/g, ' ').trim();
@@ -1180,12 +1183,16 @@ export default function App() {
         ) : null}
 
         {/* 新建文件夹/分组 对话框 */}
-        <GroupNameModal
-          open={createGroupOpen}
-          onOpenChange={setCreateGroupOpen}
-          mode="create"
-          onSubmit={handleCreateGroup}
-        />
+        {createGroupOpen ? (
+          <Suspense fallback={<ModalSkeleton label="正在加载分组信息…" />}>
+            <GroupNameModal
+              open={createGroupOpen}
+              onOpenChange={setCreateGroupOpen}
+              mode="create"
+              onSubmit={handleCreateGroup}
+            />
+          </Suspense>
+        ) : null}
 
         {/* 克隆智能体 对话框 */}
         {cloningBot ? (
