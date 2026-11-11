@@ -7,7 +7,7 @@
  *
  * 中止级（`problems`，调用方给退出码 4 / 6）：行数、id 双向集合、status 分布、父链悬空 / 环、
  * `continue_of` 悬空、映射之后仍重复的执行会话、源行 `task_conversation_id = conversation_id`
- * 却留了执行会话、缺 `work_items` / 缺 `work_ledger_meta`。
+ * 却留了执行会话、缺 `work_items` / 缺 `work_ledger_meta`、C1-f2 §3.1 的五列与源行不一致。
  *
  * 只进报告（`report`，不中止）：`depth` 与父链条数不一致（源行 `depth>1` 的父常常已经不在了）、
  * `schedule_id` 悬空（计划可删，运行历史还在）、`approvals.task_id` / `audit.task_id` 指向没人认识的行。
@@ -30,7 +30,9 @@ export type VerifyProblemCode =
   | 'parent-cycle'
   | 'dangling-continue-of'
   | 'duplicate-session'
-  | 'dm-session-not-null';
+  | 'dm-session-not-null'
+  /** C1-f2 §3.1 的五列与源行不一致：回填没抄全，切读之后“继续” / 槽位会错（中止级）。 */
+  | 'five-column';
 
 export interface VerifyProblem {
   code: VerifyProblemCode;
@@ -110,6 +112,44 @@ interface WorkItemRow {
   scheduleId: string | null;
   continueOf: string | null;
   sessionConversationId: string | null;
+  /** C1-f2 §3.1 的五列，原样从 `work_items` 读出（比较前两边走同一个 `normalizeFiveColumn`）。 */
+  failureReason: unknown;
+  resumeRound: unknown;
+  scheduledAt: unknown;
+  skipReason: unknown;
+  wokenAt: unknown;
+}
+
+/** C1-f2 §3.1 的五列。 */
+const FIVE_COLUMNS = ['failure_reason', 'resume_round', 'scheduled_at', 'skip_reason', 'woken_at'] as const;
+type FiveColumn = (typeof FIVE_COLUMNS)[number];
+
+/** 源表没有这一列时 `work_items` 里的期望值（建表默认值）。 */
+const FIVE_COLUMN_DEFAULTS: Record<FiveColumn, string | number | null> = {
+  failure_reason: '',
+  resume_round: 0,
+  scheduled_at: null,
+  skip_reason: null,
+  woken_at: null,
+};
+
+/**
+ * 五列的规范形态：文本 `null → ''`、整数 `null → 0`（仅 `resume_round`）、其余 `null` 保留。
+ * 源侧与新表侧都走这一个函数，免得 `'30'` 与 `30` 被当成不一致；`skip_reason` 不在两值里就当没有
+ * （与 `toScheduledTaskRun()` / 映射层同一个口径）。
+ */
+function normalizeFiveColumn(column: FiveColumn, value: unknown): string | number | null {
+  switch (column) {
+    case 'failure_reason':
+      return value === null || value === undefined ? '' : String(value);
+    case 'resume_round':
+      return value === null || value === undefined ? 0 : Number(value);
+    case 'skip_reason':
+      return value === 'overlap' || value === 'restart-miss' ? value : null;
+    case 'scheduled_at':
+    case 'woken_at':
+      return value === null || value === undefined ? null : Number(value);
+  }
 }
 
 function tableExists(db: DatabaseSync, name: string): boolean {
@@ -172,8 +212,8 @@ export function sourceWatermark(db: DatabaseSync): SourceWatermarkRow[] {
   ];
 }
 
-/** 导出给 CLI：判断「旧表还在不在」是几种模式共用的第一个问题。 */
-export { tableExists as workItemsTableExists };
+/** 导出给 CLI / 启动闸门：判断「旧表 / 新表还在不在」是几种模式共用的第一个问题。 */
+export { tableExists as workItemsTableExists, tableExists as ledgerTableExists };
 
 function textOrNull(value: unknown): string | null {
   return value === null || value === undefined ? null : String(value);
@@ -210,6 +250,69 @@ function sampleOf(rows: readonly SourceRow[]): string[] {
   const head = Math.ceil(VERIFY_SAMPLE_LIMIT / 2);
   const tail = VERIFY_SAMPLE_LIMIT - head;
   return [...sorted.slice(0, head), ...sorted.slice(-tail)].map((row) => row.id);
+}
+
+function columnNamesOf(db: DatabaseSync, table: string): Set<string> {
+  return new Set(
+    (db.prepare(`PRAGMA table_info(${table})`).all() as unknown as { name: unknown }[]).map((row) => String(row.name)),
+  );
+}
+
+/** `work_items` 那一侧的五列，已归一化，可直接与源行比。 */
+function fiveColumnValuesOf(item: WorkItemRow): Record<FiveColumn, string | number | null> {
+  return {
+    failure_reason: normalizeFiveColumn('failure_reason', item.failureReason),
+    resume_round: normalizeFiveColumn('resume_round', item.resumeRound),
+    scheduled_at: normalizeFiveColumn('scheduled_at', item.scheduledAt),
+    skip_reason: normalizeFiveColumn('skip_reason', item.skipReason),
+    woken_at: normalizeFiveColumn('woken_at', item.wokenAt),
+  };
+}
+
+/** 一处不一致。`source` / `target` 是归一化之后的形态，报告里能直接看出差在哪。 */
+export interface FiveColumnMismatch {
+  id: string;
+  column: FiveColumn;
+  source: string | number | null;
+  target: string | number | null;
+}
+
+/**
+ * C1-f2 §3.1 的五列：源表 → `work_items` 逐行一致。**不一致就是步骤 5 失败**（exit 4），不只进报告：
+ * 回填漏了 `resume_round` 会把已经续过的轮次从 0 再计，漏了 `scheduled_at` 会让同一槽位重跑。
+ *
+ * 比法：源表有这一列就用源行的值，没这一列就用建表默认值（分身恒 `''` / 0 / NULL）。
+ * id 只在一侧的行不在这里报——那是 `id-set` 的事。
+ */
+function fiveColumnMismatches(db: DatabaseSync, items: ReadonlyMap<string, WorkItemRow>): FiveColumnMismatch[] {
+  const mismatches: FiveColumnMismatch[] = [];
+  const sources = [
+    { table: 'tasks', kind: 'assignment' },
+    { table: 'subagent_runs', kind: 'subagent' },
+    { table: 'scheduled_task_runs', kind: 'routine_run' },
+  ] as const;
+  for (const source of sources) {
+    if (!tableExists(db, source.table)) continue;
+    const columns = columnNamesOf(db, source.table);
+    const present = FIVE_COLUMNS.filter((column) => columns.has(column));
+    const rows = db
+      .prepare(`SELECT id${present.map((column) => `, ${column}`).join('')} FROM ${source.table}`)
+      .all() as unknown as Record<string, unknown>[];
+    for (const row of rows) {
+      const item = items.get(String(row.id));
+      if (item == null || item.kind !== source.kind) continue;
+      const target = fiveColumnValuesOf(item);
+      for (const column of FIVE_COLUMNS) {
+        const expected = columns.has(column)
+          ? normalizeFiveColumn(column, row[column])
+          : FIVE_COLUMN_DEFAULTS[column];
+        if (expected !== target[column]) {
+          mismatches.push({ id: item.id, column, source: expected, target: target[column] });
+        }
+      }
+    }
+  }
+  return mismatches;
 }
 
 /**
@@ -261,7 +364,9 @@ export function verifyWorkItems(db: DatabaseSync): VerifyResult {
   const itemRows = db
     .prepare(
       `SELECT id, kind, status, parent_work_id AS parent, schedule_id AS schedule,
-              continue_of AS continueOf, session_conversation_id AS session
+              continue_of AS continueOf, session_conversation_id AS session,
+              failure_reason AS failureReason, resume_round AS resumeRound,
+              scheduled_at AS scheduledAt, skip_reason AS skipReason, woken_at AS wokenAt
          FROM work_items`,
     )
     .all() as unknown as Record<string, unknown>[];
@@ -273,6 +378,11 @@ export function verifyWorkItems(db: DatabaseSync): VerifyResult {
     scheduleId: textOrNull(row.schedule),
     continueOf: textOrNull(row.continueOf),
     sessionConversationId: textOrNull(row.session),
+    failureReason: row.failureReason,
+    resumeRound: row.resumeRound,
+    scheduledAt: row.scheduledAt,
+    skipReason: row.skipReason,
+    wokenAt: row.wokenAt,
   }));
   const itemById = new Map(items.map((item) => [item.id, item]));
   const ids = new Set(itemById.keys());
@@ -345,6 +455,21 @@ export function verifyWorkItems(db: DatabaseSync): VerifyResult {
       });
     }
     report.samples.push({ table: source_.table, ids: sampleOf(source_.rows) });
+  }
+
+  // ---- 10：C1-f2 §3.1 的五列（中止级：回填没抄全就不能切读）
+  const columnMismatches = fiveColumnMismatches(db, itemById);
+  if (columnMismatches.length > 0) {
+    const columns = [...new Set(columnMismatches.map((item) => item.column))];
+    const sample = columnMismatches
+      .slice(0, 5)
+      .map((item) => `${item.id}.${item.column} 新表=${JSON.stringify(item.target)} 源=${JSON.stringify(item.source)}`)
+      .join('；');
+    problems.push({
+      code: 'five-column',
+      message: `${columnMismatches.length} 处五列与源行不一致（涉及 ${columns.join(', ')}）：${sample}`,
+      ids: [...new Set(columnMismatches.map((item) => item.id))].slice(0, VERIFY_SAMPLE_LIMIT),
+    });
   }
 
   // ---- 4：父链悬空 / 环；顺带算出每行的「父链边数 + 1」，给第 5 项用

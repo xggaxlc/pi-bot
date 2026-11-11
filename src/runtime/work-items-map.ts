@@ -29,6 +29,12 @@ export const WORK_ITEM_STATUSES: readonly WorkItemStatus[] = [
 export type WorkItemPriority = 'low' | 'normal' | 'high';
 
 /**
+ * `work_items.skip_reason` 只收这两值或 NULL（D151）。与 `toScheduledTaskRun()`（`src/db.ts`）同一个口径：
+ * 源行是别的字符串就当没有，不中止——它只影响「为什么跳过」这一句说明。
+ */
+export type ScheduledRunSkipReason = 'overlap' | 'restart-miss';
+
+/**
  * `work_items` 的一行，列名与 §1 的 DDL 逐字一致。
  *
  * 会话 / 任务 id 列在 DDL 里是 `TEXT`；源表（`tasks`）里会话 id 是整数，所以映射时 `String()`。
@@ -64,6 +70,17 @@ export interface WorkItem {
   updated_at: number;
   completed_at: number | null;
   meta: string;
+  // ---- C1-f2 §3.1 的五列：回填必须从源行抄，默认值只用于「源行没有这一列」的 kind
+  /** `tasks.failure_reason`（D146）；分身 / 定时运行恒 `''`。 */
+  failure_reason: string;
+  /** `tasks.resume_round`（D146）；分身 / 定时运行恒 0。 */
+  resume_round: number;
+  /** `scheduled_task_runs.scheduled_at`（D151 的槽位）；工单 / 分身恒 NULL。 */
+  scheduled_at: number | null;
+  /** `scheduled_task_runs.skip_reason`；工单 / 分身恒 NULL。 */
+  skip_reason: ScheduledRunSkipReason | null;
+  /** `scheduled_task_runs.woken_at`；工单 / 分身恒 NULL。 */
+  woken_at: number | null;
 }
 
 /** `tasks` 里映射要用的列。列在、值为 NULL 与「列不在」都是 `null`/`undefined`，按规格同样处理。 */
@@ -91,6 +108,9 @@ export interface TaskSourceRow {
   completed_at?: number | null;
   continue_of?: string | null;
   round?: number | null;
+  /** D146：撞轮次上限的原因与已续轮次。老库没有这两列时是 `undefined`，按默认值（`''` / 0）处理。 */
+  failure_reason?: string | null;
+  resume_round?: number | null;
   /** 只用于步骤 5 对账与 `depth>1` 父链判断，不落列。缺省当 1。 */
   depth?: number | null;
 }
@@ -146,6 +166,10 @@ export interface ScheduledRunSourceRow {
   result?: string | null;
   error?: string | null;
   notified_at?: number | null;
+  /** D151 / D157 的三列：槽位、「为什么跳过」、叫醒时间。老库没有这三列时按 NULL 处理。 */
+  scheduled_at?: number | null;
+  skip_reason?: string | null;
+  woken_at?: number | null;
 }
 
 /** 父链解析结果。`reason` 是给步骤 5 报告用的，调用方按它决定「报告」还是「中止」。 */
@@ -266,6 +290,11 @@ function priorityOf(value: unknown): WorkItemPriority | null {
   return value === 'low' || value === 'normal' || value === 'high' ? value : null;
 }
 
+/** `toScheduledTaskRun()` 同一个口径：只有这两个字符串算数，别的就当没有（不中止）。 */
+function toScheduledRunSkipReason(value: unknown): ScheduledRunSkipReason | null {
+  return value === 'overlap' || value === 'restart-miss' ? value : null;
+}
+
 /** 分身 / 定时运行共用的行级问题：必需 id 列与 status 六值。 */
 function commonRowProblems(
   row: Record<string, unknown>,
@@ -321,7 +350,7 @@ function taskRowProblems(row: TaskSourceRow, ctx: MapContext): ValidationError[]
   // 时间列只抄源行。缺就报错，绝不写 `Date.now()`：dry-run 与 apply 必须给同一个结果。
   if (!isInt(row?.created_at)) bad('row-invalid-timestamp', 'created_at', '缺 created_at（不写「现在」兜底）');
   if (!isInt(row?.updated_at)) bad('row-invalid-timestamp', 'updated_at', '缺 updated_at（不写「现在」兜底）');
-  for (const field of ['turns', 'round'] as const) {
+  for (const field of ['turns', 'round', 'resume_round'] as const) {
     const value = row?.[field];
     if (value != null && !isInt(value)) bad('row-invalid-number', field, `${field} 不是整数：${String(value)}`);
   }
@@ -381,6 +410,13 @@ export function mapTaskToWorkItem(taskRow: TaskSourceRow, ctx: MapContext = {}):
     updated_at: taskRow.updated_at as number,
     completed_at: optionalInt(taskRow.completed_at),
     meta: '{}',
+    // D146 的两列从源行抄；源表没有这两列时按建表默认值。`depth` 仍不落列。
+    failure_reason: isText(taskRow.failure_reason) ? taskRow.failure_reason : '',
+    resume_round: optionalInt(taskRow.resume_round) ?? 0,
+    // 工单没有槽位 / 跳过 / 叫醒的概念。
+    scheduled_at: null,
+    skip_reason: null,
+    woken_at: null,
   };
 }
 
@@ -425,6 +461,12 @@ export function mapSubagentRunToWorkItem(runRow: SubagentSourceRow): WorkItem {
     updated_at: runRow.updated_at as number,
     completed_at: optionalInt(runRow.completed_at),
     meta: '{}',
+    // 分身没有这五列的来源：D146 的两列取建表默认值，D151 的三列是 NULL。
+    failure_reason: '',
+    resume_round: 0,
+    scheduled_at: null,
+    skip_reason: null,
+    woken_at: null,
   };
 }
 
@@ -490,6 +532,12 @@ export function mapScheduledRunToWorkItem(runRow: ScheduledRunSourceRow): WorkIt
     updated_at: completedAt ?? startedAt,
     completed_at: completedAt,
     meta: JSON.stringify({ trigger: optionalText(runRow.trigger) }),
+    // D151 / D157 的三列从源行抄（槽位必须带上，否则切读之后槽位唯一索引认不出历次认领）。
+    failure_reason: '',
+    resume_round: 0,
+    scheduled_at: optionalInt(runRow.scheduled_at),
+    skip_reason: toScheduledRunSkipReason(runRow.skip_reason),
+    woken_at: optionalInt(runRow.woken_at),
   };
 }
 
@@ -506,6 +554,12 @@ function scheduledRunRowProblems(row: ScheduledRunSourceRow): ValidationError[] 
   }
   if (row?.notified_at != null && !isInt(row.notified_at)) {
     bad('row-invalid-timestamp', 'notified_at', `notified_at 不是整数：${String(row.notified_at)}`);
+  }
+  // C1-f2 §3.1 的两列：槽位与叫醒时间都是毫秒整数或 NULL。`skip_reason` 不在这里报：
+  // 它不在两值里就当没有（与 `toScheduledTaskRun()` 一致），不挡整次回填。
+  for (const field of ['scheduled_at', 'woken_at'] as const) {
+    const value = row?.[field];
+    if (value != null && !isInt(value)) bad('row-invalid-number', field, `${field} 不是整数：${String(value)}`);
   }
   if (row?.turns != null && !isInt(row.turns)) bad('row-invalid-number', 'turns', `turns 不是整数：${String(row.turns)}`);
   if (row?.cost != null && !(typeof row.cost === 'number' && Number.isFinite(row.cost))) {

@@ -1,0 +1,590 @@
+/**
+ * C1-f2 工单 A：启动闸门（`src/runtime/work-items-boot.ts`）+ 五列回填。
+ *
+ * 方案：`docs/refactor/c1f2-plan.md` §2 / §3.1 / §6.2 / §7 A。每个用例一个 `mkdtemp` 临时数据目录，
+ * 源表由 `BotDb` 的 `migrate()` 建好、行用手写 INSERT 铺；`runtime.db` 是最小形状（迁移只查 `tasks.status`）。
+ * **不打开生产库、不拷金样本**（方案 §7 A 的数据约束）。
+ *
+ * | # | 场景 | 期望 |
+ * |---|---|---|
+ * | N1 | 空库（旧三表 0 行、没有 `runtime.db`） | `phase=backfilled` 全 0，不备份、不读 `runtime.db` |
+ * | N2 | 有旧行、没有 `runtime.db` | exit 3，`work_ledger_meta` 不存在 |
+ * | N3 | 有旧行、harness 有非终态 | exit 3，没有新表 |
+ * | N4 | 有旧行、在途为空 | 提交；日志「未做步骤 7」；五列与源行一致；旧表行数不变 |
+ * | N5 | N4 之后再启动一次 | `migrated_at` 不变、行数不变、不再做一套备份、日志「跳过补插」 |
+ * | N6 | 源表水线变新 / 行数变了 | exit 5，不补插，已有行 status 不变 |
+ * | N7 | 表在、删掉 meta 行（旧三表还有行） | exit 5，不插入 |
+ * | — | 表在、无 meta、但旧三表 0 行 | 按空库首启补上 meta（§2 表头一行） |
+ * | — | `phase=cleaned` 且旧表已 DROP | 跳过，**不建空表** |
+ * | — | 按旧 DDL apply 过的副本（缺五列） | 跳过路径把五列 `ALTER` 回来（只补 schema、不碰数据） |
+ * | — | `verifyWorkItems()` 对五列不一致 | `ok=false` + `five-column`（步骤 5 会判失败 → exit 4） |
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+
+// 一次性数据目录，在 `src/config.ts` 读 `PATHS` 之前就位。
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-workitems-boot-'));
+process.env.PI_BOT_DATA = root;
+
+const { BotDb } = await import('../src/db.js');
+const { WorkItemsBootError, bootWorkItems } = await import('../src/runtime/work-items-boot.js');
+const { readLedgerMeta, verifyWorkItems } = await import('../src/runtime/work-items-verify.js');
+const { createWorkItemsSchema } = await import('../src/runtime/work-items-write.js');
+
+const T0 = 1_700_000_000_000;
+/** 固定的「现在」：比所有源行时间都晚，`migrated_at` 才稳定。 */
+const NOW = T0 + 1_000_000;
+
+type Row = Record<string, string | number | null>;
+
+function caseDir(name: string): string {
+  return fs.mkdtempSync(path.join(root, `${name}-`));
+}
+
+function openBot(dir: string): BotDb {
+  return new BotDb(path.join(dir, 'bot.db'));
+}
+
+function insert(db: DatabaseSync, table: string, row: Row): void {
+  const columns = Object.keys(row);
+  db.prepare(`INSERT INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`).run(
+    ...(columns.map((column) => row[column]) as (string | number | null)[]),
+  );
+}
+
+function rows(db: DatabaseSync, sql: string): Record<string, unknown>[] {
+  return db.prepare(sql).all() as unknown as Record<string, unknown>[];
+}
+
+function one<T extends Record<string, unknown>>(db: DatabaseSync, sql: string): T | undefined {
+  return db.prepare(sql).get() as unknown as T | undefined;
+}
+
+function tableExists(db: DatabaseSync, name: string): boolean {
+  return one(db, `SELECT name FROM sqlite_master WHERE type = 'table' AND name = '${name}'`) != null;
+}
+
+function workItem(db: DatabaseSync, id: string): Record<string, unknown> {
+  const row = one(db, `SELECT * FROM work_items WHERE id = '${id}'`);
+  assert.ok(row != null, `work_items 里没有 ${id}`);
+  return row as Record<string, unknown>;
+}
+
+/** `runtime.db` 的最小形状：迁移只查 `tasks.status`；`inFlight` 为真再塞一行 `running`。 */
+function writeRuntimeDb(dir: string, options: { inFlight?: boolean } = {}): void {
+  const db = new DatabaseSync(path.join(dir, 'runtime.db'));
+  try {
+    db.exec('CREATE TABLE tasks (id INTEGER PRIMARY KEY, conversation_id INTEGER, kind TEXT, status TEXT)');
+    const insertTask = db.prepare('INSERT INTO tasks (id, conversation_id, kind, status) VALUES (?, ?, ?, ?)');
+    insertTask.run(1, 2697, 'pi.agent', 'terminal');
+    if (options.inFlight === true) insertTask.run(2, 2725, 'pi.agent', 'running');
+  } finally {
+    db.close();
+  }
+}
+
+function backupFiles(dir: string): string[] {
+  const backupDir = path.join(dir, 'backups');
+  if (!fs.existsSync(backupDir)) return [];
+  return fs.readdirSync(backupDir).sort();
+}
+
+/** 一条形状与生产 `tasks` 行一致的源行（含 D146 的两列）。 */
+function taskRow(overrides: Row = {}): Row {
+  return {
+    id: 'tp',
+    title: '一张工单',
+    spec: '按规格做',
+    priority: 'normal',
+    status: 'completed',
+    from_bot_id: 'pi-bot-pm',
+    from_conversation_id: '2697',
+    to_bot_id: 'pi-bot-2',
+    conversation_id: '2725',
+    task_conversation_id: '3001',
+    pending_change_id: null,
+    runtime_task_id: 'rt-1',
+    depth: 1,
+    progress: '',
+    result: '完成',
+    error: '',
+    created_at: T0,
+    updated_at: T0 + 60_000,
+    completed_at: T0 + 60_000,
+    turns: 3,
+    cost: 0.5,
+    failure_reason: '',
+    resume_round: 0,
+    ...overrides,
+  };
+}
+
+function subagentRow(overrides: Row = {}): Row {
+  return {
+    id: 'sa1',
+    bot_id: 'pi-bot-2',
+    parent_conversation_id: '3001',
+    subagent_conversation_id: '3101',
+    runtime_task_id: 'rt-sa-1',
+    title: '一个分身',
+    spec: '查一下',
+    status: 'completed',
+    progress: '',
+    result: '好',
+    error: '',
+    created_at: T0,
+    updated_at: T0 + 30_000,
+    completed_at: T0 + 30_000,
+    turns: 2,
+    cost: 0.25,
+    continue_of: null,
+    round: 1,
+    ...overrides,
+  };
+}
+
+function planRow(overrides: Row = {}): Row {
+  return {
+    id: 'sc1',
+    bot_id: 'pi-bot-2',
+    title: '日报',
+    prompt: '写日报',
+    schedule_kind: 'cron',
+    cron_expr: '0 9 * * *',
+    timezone: 'Asia/Shanghai',
+    enabled: 1,
+    created_at: T0,
+    updated_at: T0,
+    ...overrides,
+  };
+}
+
+/** 一条定时运行；D151 / D157 的三列（槽位 / 跳过原因 / 叫醒时间）按需给。 */
+function runRow(overrides: Row = {}): Row {
+  return {
+    id: 'sr1',
+    schedule_id: 'sc1',
+    bot_id: 'pi-bot-2',
+    trigger: 'scheduled',
+    status: 'completed',
+    worker_conversation_id: '3201',
+    runtime_task_id: 'rt-sr-1',
+    started_at: T0 + 200_000,
+    completed_at: T0 + 210_000,
+    turns: 1,
+    cost: 0.1,
+    result: 'ok',
+    error: '',
+    notified_at: T0 + 212_000,
+    scheduled_at: T0 + 200_000,
+    skip_reason: null,
+    woken_at: null,
+    ...overrides,
+  };
+}
+
+/**
+ * 一份「切换日」形状的库：父工单 + 子工单（撞过轮次上限）+ 分身 + 计划与两条运行
+ * （一条 `skipped/overlap`、一条带 `woken_at` 且 `skip_reason` 是脏值）。
+ */
+function seedLegacy(db: BotDb): void {
+  insert(db.db, 'tasks', taskRow());
+  insert(
+    db.db,
+    'tasks',
+    taskRow({
+      id: 'tl',
+      title: '子工单（续过两轮）',
+      status: 'failed',
+      from_bot_id: 'pi-bot-2',
+      from_conversation_id: '3001',
+      to_bot_id: 'pi-bot-3',
+      conversation_id: '2726',
+      task_conversation_id: '3002',
+      runtime_task_id: 'rt-2',
+      depth: 2,
+      result: '',
+      completed_at: T0 + 120_000,
+      updated_at: T0 + 120_000,
+      turns: null,
+      cost: null,
+      failure_reason: 'turn_limit',
+      resume_round: 2,
+    }),
+  );
+  insert(db.db, 'subagent_runs', subagentRow());
+  insert(db.db, 'scheduled_tasks', planRow());
+  // 注意：D151 的 `status='skipped'` **不在** `work_items.status` 的六值里（G-42 会拦），
+  // 所以这里用六值内的 `failed` 验 `skip_reason` / `scheduled_at` / `woken_at` 的抄写。
+  // 生产库里目前没有 skipped 行；这个缺口已写进交付回执（不在本单范围）。
+  insert(
+    db.db,
+    'scheduled_task_runs',
+    runRow({ id: 'sr1', status: 'failed', skip_reason: 'overlap', result: '', completed_at: T0 + 210_000 }),
+  );
+  insert(
+    db.db,
+    'scheduled_task_runs',
+    runRow({
+      id: 'sr2',
+      worker_conversation_id: '3202',
+      started_at: T0 + 300_000,
+      completed_at: T0 + 310_000,
+      scheduled_at: T0 + 300_000,
+      notified_at: T0 + 312_000,
+      woken_at: T0 + 311_000,
+      // 两值之外：与 `toScheduledTaskRun()` 同一个口径，落列时当 NULL（不中止）。
+      skip_reason: 'weird',
+    }),
+  );
+}
+
+function legacyCounts(db: DatabaseSync): string {
+  return ['tasks', 'subagent_runs', 'scheduled_task_runs']
+    .map((table) => `${table}=${Number(one(db, `SELECT COUNT(*) AS n FROM ${table}`)?.n ?? 0)}`)
+    .join(' ');
+}
+
+/** 跑一次闸门，返回日志；抛错时让调用方自己断言（用 {@link bootErrorOf}）。 */
+function runBoot(db: BotDb, dir: string, options: { log?: string[] } = {}): string[] {
+  const lines = options.log ?? [];
+  bootWorkItems(db.db, { dataDir: dir, log: (line) => lines.push(line), now: () => NOW });
+  return lines;
+}
+
+function assertLogged(lines: readonly string[], needle: string): void {
+  assert.ok(
+    lines.some((line) => line.includes(needle)),
+    `日志里没有「${needle}」：\n${lines.join('\n')}`,
+  );
+}
+
+function bootErrorOf(run: () => void): WorkItemsBootError {
+  try {
+    run();
+  } catch (error) {
+    assert.ok(error instanceof WorkItemsBootError, `抛的不是 WorkItemsBootError：${String(error)}`);
+    return error;
+  }
+  assert.fail('应当抛 WorkItemsBootError，但它正常返回了');
+}
+
+// ---------------------------------------------------------------- N1
+
+test('N1 空库首启：只建空账本（不备份、不读 runtime.db、不做在途检查）', () => {
+  const dir = caseDir('n1');
+  const db = openBot(dir);
+  try {
+    const lines = runBoot(db, dir);
+    assertLogged(lines, '[c1f2] 旧三表无行；已写空 work_items；未做步骤 7');
+    const meta = readLedgerMeta(db.db);
+    assert.equal(meta?.phase, 'backfilled');
+    assert.deepEqual([meta?.tasks, meta?.subagents, meta?.runs], [0, 0, 0]);
+    assert.equal(meta?.migratedAt, NOW);
+    assert.equal(Number(one(db.db, 'SELECT COUNT(*) AS n FROM work_items')?.n), 0);
+    // 没有 runtime.db 也能起来 → 证明这条路没做步骤 1；没有备份产物 → 证明没做步骤 2。
+    assert.equal(fs.existsSync(path.join(dir, 'runtime.db')), false);
+    assert.deepEqual(backupFiles(dir), []);
+    // 第二次启动走跳过路径，不是再建一遍。
+    const again = runBoot(db, dir);
+    assertLogged(again, '跳过补插');
+    assert.equal(readLedgerMeta(db.db)?.migratedAt, NOW);
+  } finally {
+    db.close();
+  }
+});
+
+// ---------------------------------------------------------------- N2 / N3
+
+test('N2 有旧行、没有 runtime.db：exit 3，且没有留下新表', () => {
+  const dir = caseDir('n2');
+  const db = openBot(dir);
+  try {
+    insert(db.db, 'tasks', taskRow());
+    const error = bootErrorOf(() => runBoot(db, dir));
+    assert.equal(error.exitCode, 3);
+    assert.match(error.message, /\[c1f2\] 中止 exit=3/);
+    assert.match(error.message, /runtime\.db 不存在/);
+    assert.match(error.message, /下一步/);
+    assert.equal(tableExists(db.db, 'work_ledger_meta'), false);
+    assert.equal(tableExists(db.db, 'work_items'), false);
+  } finally {
+    db.close();
+  }
+});
+
+test('N3 有旧行、harness 有非终态：exit 3，且没有留下新表', () => {
+  const dir = caseDir('n3');
+  const db = openBot(dir);
+  try {
+    insert(db.db, 'tasks', taskRow());
+    writeRuntimeDb(dir, { inFlight: true });
+    const error = bootErrorOf(() => runBoot(db, dir));
+    assert.equal(error.exitCode, 3);
+    assert.match(error.message, /还有 1 项工作在途/);
+    assert.equal(tableExists(db.db, 'work_ledger_meta'), false);
+    assert.equal(tableExists(db.db, 'work_items'), false);
+  } finally {
+    db.close();
+  }
+});
+
+// ---------------------------------------------------------------- N4
+
+test('N4 有旧行、在途为空：提交；五列与源行一致；旧表行数不变', () => {
+  const dir = caseDir('n4');
+  const db = openBot(dir);
+  try {
+    seedLegacy(db);
+    const before = legacyCounts(db.db);
+    writeRuntimeDb(dir);
+    const lines = runBoot(db, dir);
+    assertLogged(lines, '[c1f2] 步骤 6 已提交；未做步骤 7（旧三表仍在，不 DROP）');
+    assertLogged(lines, '[c1f2] 步骤 2 备份完成');
+
+    const meta = readLedgerMeta(db.db);
+    assert.equal(meta?.phase, 'backfilled');
+    assert.deepEqual([meta?.tasks, meta?.subagents, meta?.runs], [2, 1, 2]);
+    assert.equal(meta?.migratedAt, NOW);
+    // 旧表冻结：回填不动它们一行。
+    assert.equal(legacyCounts(db.db), before);
+    // 步骤 7 没做：旧三表仍在。
+    for (const table of ['tasks', 'subagent_runs', 'scheduled_task_runs']) {
+      assert.equal(tableExists(db.db, table), true, `${table} 不该在启动路径里被 DROP`);
+    }
+    // 备份是步骤 2 的产物。
+    assert.ok(backupFiles(dir).some((name) => name.startsWith('bot-')));
+    assert.ok(backupFiles(dir).some((name) => name.startsWith('runtime-')));
+
+    // 五列往返（D146 的两列）：
+    const tl = workItem(db.db, 'tl');
+    assert.equal(tl.failure_reason, 'turn_limit');
+    assert.equal(tl.resume_round, 2);
+    // 工单没有槽位 / 跳过 / 叫醒的概念。
+    assert.equal(tl.scheduled_at, null);
+    assert.equal(tl.skip_reason, null);
+    assert.equal(tl.woken_at, null);
+    // 五列往返（D151 / D157 的三列 + skipped 的槽位）：
+    const skipped = workItem(db.db, 'sr1');
+    assert.equal(skipped.scheduled_at, T0 + 200_000);
+    assert.equal(skipped.skip_reason, 'overlap');
+    assert.equal(skipped.woken_at, null);
+    const woken = workItem(db.db, 'sr2');
+    assert.equal(woken.scheduled_at, T0 + 300_000);
+    assert.equal(woken.skip_reason, null, '两值之外的 skip_reason 落列时当 NULL');
+    assert.equal(woken.woken_at, T0 + 311_000);
+    // 分身没有这五列的来源，一律默认值。
+    const sa = workItem(db.db, 'sa1');
+    assert.equal(sa.failure_reason, '');
+    assert.equal(sa.resume_round, 0);
+    assert.equal(sa.scheduled_at, null);
+    assert.equal(sa.skip_reason, null);
+    assert.equal(sa.woken_at, null);
+  } finally {
+    db.close();
+  }
+});
+
+// ---------------------------------------------------------------- N5
+
+test('N5 N4 之后再启动一次：migrated_at 不变、行数不变、不再做一套备份', () => {
+  const dir = caseDir('n5');
+  const db = openBot(dir);
+  try {
+    seedLegacy(db);
+    writeRuntimeDb(dir);
+    runBoot(db, dir);
+    const migratedAt = readLedgerMeta(db.db)?.migratedAt;
+    const count = Number(one(db.db, 'SELECT COUNT(*) AS n FROM work_items')?.n);
+    const backups = backupFiles(dir);
+
+    const lines = runBoot(db, dir);
+    assertLogged(lines, '[c1f2] phase=backfilled；源表不新于 migrated_at；跳过补插；未做步骤 7');
+    assert.equal(readLedgerMeta(db.db)?.migratedAt, migratedAt);
+    assert.equal(Number(one(db.db, 'SELECT COUNT(*) AS n FROM work_items')?.n), count);
+    assert.deepEqual(backupFiles(dir), backups, '跳过路径不该再产一套备份');
+  } finally {
+    db.close();
+  }
+});
+
+// ---------------------------------------------------------------- N6 / N7
+
+test('N6 源表水线变新：exit 5，不补插，已有行 status 不变', () => {
+  const dir = caseDir('n6');
+  const db = openBot(dir);
+  try {
+    seedLegacy(db);
+    writeRuntimeDb(dir);
+    runBoot(db, dir);
+    const migratedAt = Number(readLedgerMeta(db.db)?.migratedAt);
+    // 模拟回滚期间旧代码又写了一次：旧行被改成 cancelled，时间比 migrated_at 晚 5 秒。
+    db.db
+      .prepare("UPDATE tasks SET status = 'cancelled', updated_at = ? WHERE id = 'tp'")
+      .run(migratedAt + 5_000);
+
+    const error = bootErrorOf(() => runBoot(db, dir));
+    assert.equal(error.exitCode, 5);
+    assert.match(error.message, /\[c1f2\] 中止 exit=5/);
+    assert.match(error.message, /晚于 migrated_at/);
+    // 不补插：新表里那行还是迁移当时的样子。
+    assert.equal(workItem(db.db, 'tp').status, 'completed');
+    assert.equal(readLedgerMeta(db.db)?.migratedAt, migratedAt);
+  } finally {
+    db.close();
+  }
+});
+
+test('N6b 源表行数与 meta 对不上：同样 exit 5', () => {
+  const dir = caseDir('n6b');
+  const db = openBot(dir);
+  try {
+    seedLegacy(db);
+    writeRuntimeDb(dir);
+    runBoot(db, dir);
+    insert(db.db, 'tasks', taskRow({ id: 'tnew', task_conversation_id: '4001', created_at: T0 + 1, updated_at: T0 + 1 }));
+    const error = bootErrorOf(() => runBoot(db, dir));
+    assert.equal(error.exitCode, 5);
+    assert.match(error.message, /tasks 现在 3 行，work_ledger_meta 记的是 2 行/);
+  } finally {
+    db.close();
+  }
+});
+
+test('N7 表在、删掉 meta 行（半截）：exit 5，不插入', () => {
+  const dir = caseDir('n7');
+  const db = openBot(dir);
+  try {
+    seedLegacy(db);
+    writeRuntimeDb(dir);
+    runBoot(db, dir);
+    const count = Number(one(db.db, 'SELECT COUNT(*) AS n FROM work_items')?.n);
+    db.db.exec('DELETE FROM work_ledger_meta');
+
+    const error = bootErrorOf(() => runBoot(db, dir));
+    assert.equal(error.exitCode, 5);
+    assert.match(error.message, /半截迁移|没有 id = 1 的行/);
+    assert.equal(readLedgerMeta(db.db), null);
+    assert.equal(Number(one(db.db, 'SELECT COUNT(*) AS n FROM work_items')?.n), count, '不补插，也不 DROP');
+  } finally {
+    db.close();
+  }
+});
+
+test('N7b 表在、无 meta、但旧三表 0 行：按空库首启补上 meta（不是半截）', () => {
+  const dir = caseDir('n7b');
+  const db = openBot(dir);
+  try {
+    // 等价于「上次启动只把 DDL 写完了」：表在、旧三表空、没有 meta 行。
+    db.db.exec('BEGIN IMMEDIATE');
+    createWorkItemsSchema(db.db);
+    db.db.exec('COMMIT');
+    assert.equal(readLedgerMeta(db.db), null);
+
+    const lines = runBoot(db, dir);
+    assertLogged(lines, '[c1f2] 旧三表无行；已写空 work_items；未做步骤 7');
+    assert.equal(readLedgerMeta(db.db)?.phase, 'backfilled');
+    assert.equal(readLedgerMeta(db.db)?.migratedAt, NOW);
+    // 没有备份产物：这条路不备份。
+    assert.deepEqual(backupFiles(dir), []);
+  } finally {
+    db.close();
+  }
+});
+
+// ---------------------------------------------------------------- cleaned / ALTER
+test('phase=cleaned 且旧三表已 DROP：直接跳过，不把空表建回来', () => {
+  const dir = caseDir('cleaned');
+  const db = openBot(dir);
+  try {
+    seedLegacy(db);
+    writeRuntimeDb(dir);
+    runBoot(db, dir);
+    // 模拟 --cleanup（步骤 7）：DROP 旧三表 + phase='cleaned'。
+    for (const table of ['tasks', 'subagent_runs', 'scheduled_task_runs']) db.db.exec(`DROP TABLE ${table}`);
+    db.db.exec("UPDATE work_ledger_meta SET phase = 'cleaned' WHERE id = 1");
+
+    const lines = runBoot(db, dir);
+    assertLogged(lines, '[c1f2] phase=cleaned；步骤 7 已完成；不补插');
+    for (const table of ['tasks', 'subagent_runs', 'scheduled_task_runs']) {
+      assert.equal(tableExists(db.db, table), false, `${table} 不该被建回来`);
+    }
+    // 第二次也一样（幂等）。
+    assertLogged(runBoot(db, dir), 'phase=cleaned');
+  } finally {
+    db.close();
+  }
+});
+
+test('按旧 DDL apply 过的副本（缺五列）：跳过路径把五列 ALTER 回来，且不碰数据', () => {
+  const dir = caseDir('alter');
+  const db = openBot(dir);
+  try {
+    // 一个 phase=backfilled、旧三表 0 行的库：等价于「用旧 DDL apply 过、之后没再迁移」。
+    db.db.exec('BEGIN IMMEDIATE');
+    createWorkItemsSchema(db.db);
+    db.db.exec('COMMIT');
+    db.db
+      .prepare(
+        "INSERT INTO work_ledger_meta (id, phase, tasks_n, subagent_n, routine_n, migrated_at) VALUES (1, 'backfilled', 0, 0, 0, ?)",
+      )
+      .run(NOW);
+    db.db.exec('DROP INDEX IF EXISTS idx_work_items_routine_slot');
+    for (const column of ['failure_reason', 'resume_round', 'scheduled_at', 'skip_reason', 'woken_at']) {
+      db.db.exec(`ALTER TABLE work_items DROP COLUMN ${column}`);
+    }
+    const columnsOf = (): string[] =>
+      rows(db.db, 'PRAGMA table_info(work_items)').map((row) => String(row.name));
+    assert.equal(columnsOf().includes('resume_round'), false);
+
+    const lines = runBoot(db, dir);
+    assertLogged(lines, '跳过补插');
+    const columns = columnsOf();
+    for (const column of ['failure_reason', 'resume_round', 'scheduled_at', 'skip_reason', 'woken_at']) {
+      assert.ok(columns.includes(column), `缺列 ${column}：${columns.join(', ')}`);
+    }
+    assert.equal(Number(one(db.db, 'SELECT COUNT(*) AS n FROM work_items')?.n), 0, '只补 schema，不写行');
+  } finally {
+    db.close();
+  }
+});
+
+// ---------------------------------------------------------------- 步骤 5 的五列对账
+
+test('verifyWorkItems：五列与源行不一致就判失败（步骤 5 → exit 4），不是只进报告', () => {
+  const dir = caseDir('verify');
+  const db = openBot(dir);
+  try {
+    seedLegacy(db);
+    writeRuntimeDb(dir);
+    runBoot(db, dir);
+    // 回填之后的正常状态必须是通过的（否则下面的失败断言没有意义）。
+    const good = verifyWorkItems(db.db);
+    assert.equal(good.ok, true, good.problems.map((problem) => problem.message).join('；'));
+
+    // D146 的一列被写掉：`claimTaskContinue` 会把轮次从 0 再计。
+    db.db.exec("UPDATE work_items SET resume_round = 0 WHERE id = 'tl'");
+    const missingRound = verifyWorkItems(db.db);
+    assert.equal(missingRound.ok, false);
+    const roundProblem = missingRound.problems.find((problem) => problem.code === 'five-column');
+    assert.ok(roundProblem != null, `没有 five-column：${missingRound.problems.map((item) => item.code).join(', ')}`);
+    assert.ok(roundProblem.ids.includes('tl'), roundProblem.message);
+    assert.match(roundProblem.message, /resume_round/);
+
+    // D151 的槽位被写掉：同一槽位会重跑。
+    db.db.exec("UPDATE work_items SET resume_round = 2 WHERE id = 'tl'");
+    db.db.exec("UPDATE work_items SET scheduled_at = NULL WHERE id = 'sr1'");
+    const missingSlot = verifyWorkItems(db.db);
+    assert.equal(missingSlot.ok, false);
+    const slotProblem = missingSlot.problems.find((problem) => problem.code === 'five-column');
+    assert.ok(slotProblem != null);
+    assert.match(slotProblem.message, /scheduled_at/);
+    assert.ok(slotProblem.ids.includes('sr1'));
+  } finally {
+    db.close();
+  }
+});
