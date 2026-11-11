@@ -2,6 +2,8 @@
 
 本文件按 `git log` 与 `INDEX` 核对；有疑问以代码与决策索引为准。
 
+下一次生产停机不是 0.4.0 那张窗口单。用户从 v0.2.0 一次到 0.6.0（D165）：交接单 [`release/rc-060.md`](release/rc-060.md)，Phase 3 划线 [`refactor/11-plan-060.md`](refactor/11-plan-060.md)。下面各 Phase 的「下一步」仍是写作当时的进度，不要拿它当窗口清单。
+
 只记**状态**和**下一步**。方案原文在 [`refactor/00-overview.md`](refactor/00-overview.md)：那边的 Phase 表仍是 v0.2.0 基线的方案，完成标记不全（例如结论第 9 点还写 G-2 / G-3「待评审」）。本轮不改那张表，完成与否以本文件为准。
 
 核对基线：`origin/master` @ `4f03c7c`（`git log --oneline v0.2.0..origin/master`，2026-11）。一项 = 00 表里的一个 PR 编号；00 没有、但已经合入的 D142 和撞轮次上限单列。W-g、W-h 的进展折叠、W-k 不重复计数，写在父项里。
