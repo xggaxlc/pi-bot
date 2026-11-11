@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { CalendarClock, Clock, Repeat, Timer, X } from 'lucide-react';
-import type { BotConfig, ScheduleKind, ScheduledTask } from '../types';
-import type { ScheduleDraftPayload } from '../lib/api';
-import { BotAvatarIcon } from './BotAvatarIcon';
+import type { BotConfig, ScheduleKind, ScheduledTask } from '../../types';
+import type { ScheduleDraftPayload } from '../../lib/api';
+import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 
 interface ScheduleTaskModalProps {
   open: boolean;

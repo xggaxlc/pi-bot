@@ -85,8 +85,8 @@ test('懒加载接线：9 个要求的重弹窗一个都不少（设置 / Bot �
     'components/CreateBotModal',
     'components/CloneBotModal',
     'components/MemoryManagerModal',
-    'components/ScheduleTaskModal',
-    'components/ScheduleRunsDialog',
+    'features/board/ScheduleTaskModal',
+    'features/board/ScheduleRunsDialog',
     'features/chat/BotHandoffDialog',
     'components/TopicHistoryDialog',
   ]) {
@@ -102,7 +102,7 @@ test('懒加载是真的延后：这些模块没有任何一处被静态 import�
     'features/inspector/CapabilitiesSection.tsx',
     'features/chat/ChatMessageList.tsx',
     'components/Sidebar.tsx',
-    'components/RightTaskPanel.tsx',
+    'features/board/RightTaskPanel.tsx',
   ];
   for (const file of files) {
     const source = readWebSource(file);
@@ -261,13 +261,13 @@ const MODAL_CASES: ModalCase[] = [
     landmarks: ['长期记忆管理', 'L1 事实条目', 'ALPHA'],
   },
   {
-    module: 'components/ScheduleTaskModal',
+    module: 'features/board/ScheduleTaskModal',
     exportName: 'ScheduleTaskModal',
     props: { open: true, onOpenChange: noop, bot: BOT, onSave: asyncNoop },
     landmarks: ['新建定时任务', '执行指令（Prompt）', 'ALPHA'],
   },
   {
-    module: 'components/ScheduleRunsDialog',
+    module: 'features/board/ScheduleRunsDialog',
     exportName: 'ScheduleRunsDialog',
     props: { open: true, onOpenChange: noop, schedule: SCHEDULE, allBots: [BOT] },
     landmarks: ['每天巡检', '暂无执行记录'],

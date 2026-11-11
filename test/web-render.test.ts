@@ -26,7 +26,7 @@ import { h, importWeb, renderUi } from './helpers/web.js';
 
 const { ChatMessageList } = await importWeb<{ ChatMessageList: any }>('features/chat/ChatMessageList');
 const { MessageRenderer } = await importWeb<{ MessageRenderer: any }>('features/chat/MessageRenderer');
-const { ScheduledReportCard } = await importWeb<{ ScheduledReportCard: any }>('components/ScheduledReportCard');
+const { ScheduledReportCard } = await importWeb<{ ScheduledReportCard: any }>('features/board/ScheduledReportCard');
 const { stackScheduledReports } = await importWeb<{
   stackScheduledReports: (entries: any[]) => {
     stacks: Map<number, { head: any; older: any[]; olderIndexes: number[] }>;

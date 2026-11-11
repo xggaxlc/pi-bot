@@ -1,5 +1,5 @@
 import React from 'react';
-import { ApprovalRequest } from '../types';
+import { ApprovalRequest } from '../../types';
 import { ShieldAlert, Check, X, ShieldCheck } from 'lucide-react';
 
 interface SafetyApprovalCardProps {

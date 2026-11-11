@@ -16,7 +16,7 @@ import { api } from '../../lib/api';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { ContextRing } from '../../components/ContextRing';
-import { RightTaskPanel } from '../../components/RightTaskPanel';
+import { RightTaskPanel } from '../board/RightTaskPanel';
 import { StopAllDialog } from './StopAllDialog';
 import { ChatMessageList } from './ChatMessageList';
 import { LiveBubble } from './LiveBubble';
@@ -67,10 +67,10 @@ const TextPreviewDialog = lazy(() =>
 const MessageDialog = lazy(() => import('../../components/MessageDialog').then((m) => ({ default: m.MessageDialog })));
 const ImageLightbox = lazy(() => import('../../components/ImageLightbox').then((m) => ({ default: m.ImageLightbox })));
 const ScheduleTaskModal = lazy(() =>
-  import('../../components/ScheduleTaskModal').then((m) => ({ default: m.ScheduleTaskModal })),
+  import('../board/ScheduleTaskModal').then((m) => ({ default: m.ScheduleTaskModal })),
 );
 const ScheduleRunsDialog = lazy(() =>
-  import('../../components/ScheduleRunsDialog').then((m) => ({ default: m.ScheduleRunsDialog })),
+  import('../board/ScheduleRunsDialog').then((m) => ({ default: m.ScheduleRunsDialog })),
 );
 
 /*

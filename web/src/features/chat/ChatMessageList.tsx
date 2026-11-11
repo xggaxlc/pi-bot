@@ -22,7 +22,7 @@ import {
   type DecisionPatch,
 } from '../../lib/decisionAnswer';
 import { answerWorkDecision, api } from '../../lib/api';
-import { SafetyApprovalCard } from '../../components/SafetyApprovalCard';
+import { SafetyApprovalCard } from '../board/SafetyApprovalCard';
 import {
   ChatEntryRow,
   buildChatEntryRows,

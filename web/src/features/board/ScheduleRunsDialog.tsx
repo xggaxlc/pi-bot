@@ -11,12 +11,12 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
-import type { BotConfig, ScheduledRunStatus, ScheduledTask, ScheduledTaskRun, ThreadEntry } from '../types';
-import { getScheduleRunEntries, listScheduleRuns } from '../lib/api';
-import { skipReasonLabel } from '../lib/scheduleRun';
-import { MessageRenderer } from '../features/chat/MessageRenderer';
-import { ToolExecutionCard } from '../features/chat/ToolExecutionCard';
-import { AttachmentList } from '../features/chat/AttachmentList';
+import type { BotConfig, ScheduledRunStatus, ScheduledTask, ScheduledTaskRun, ThreadEntry } from '../../types';
+import { getScheduleRunEntries, listScheduleRuns } from '../../lib/api';
+import { skipReasonLabel } from '../../lib/scheduleRun';
+import { MessageRenderer } from '../chat/MessageRenderer';
+import { ToolExecutionCard } from '../chat/ToolExecutionCard';
+import { AttachmentList } from '../chat/AttachmentList';
 
 interface ScheduleRunsDialogProps {
   open: boolean;

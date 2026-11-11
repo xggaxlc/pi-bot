@@ -15,16 +15,16 @@
  */
 import React, { useState } from 'react';
 import { AlertCircle, CalendarClock, ChevronDown, ChevronRight, Zap } from 'lucide-react';
-import type { BotConfig, ScheduledTask, ThreadEntry } from '../types';
-import { followScheduleRun } from '../lib/api';
+import type { BotConfig, ScheduledTask, ThreadEntry } from '../../types';
+import { followScheduleRun } from '../../lib/api';
 import {
   SCHEDULED_REPORT_PREVIEW_LINES,
   formatScheduleTime,
   isReportFailure,
   reportFirstLine,
   reportStatusLabel,
-} from '../lib/scheduleRun';
-import { MessageRenderer } from '../features/chat/MessageRenderer';
+} from '../../lib/scheduleRun';
+import { MessageRenderer } from '../chat/MessageRenderer';
 
 export interface ScheduledReportCardProps {
   entry: ThreadEntry;

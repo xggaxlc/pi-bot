@@ -13,8 +13,8 @@
  */
 import React, { useState } from 'react';
 import { Check, HelpCircle, Sparkles } from 'lucide-react';
-import type { WorkDecisionView } from '../lib/workDecision';
-import { CLOSED_TEXT, answerText, shouldSubmitDecision } from '../lib/workDecision';
+import type { WorkDecisionView } from '../../lib/workDecision';
+import { CLOSED_TEXT, answerText, shouldSubmitDecision } from '../../lib/workDecision';
 
 export interface DecisionCardProps {
   decision: WorkDecisionView;

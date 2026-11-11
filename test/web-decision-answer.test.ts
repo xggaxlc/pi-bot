@@ -38,7 +38,7 @@ const { applyDecisionPatches, answerOutcome, createDecisionGate, submitDecisionA
 }>('lib/decisionAnswer');
 
 const { toDecisionView } = await importWeb<{ toDecisionView: (entry: any) => any }>('lib/workDecision');
-const { DecisionCard } = await importWeb<{ DecisionCard: any }>('components/DecisionCard');
+const { DecisionCard } = await importWeb<{ DecisionCard: any }>('features/board/DecisionCard');
 
 const T0 = 1_700_000_000_000;
 
@@ -262,7 +262,7 @@ test('接线：组件走的是这条被测试驱动的路径（删掉闸 / 删�
   assert.match(source, /applyDecisionPatches\(entries, decisionPatches\)/, '渲染前盖上本地补丁');
   assert.equal(source.includes('answeringDecisionsRef'), false, '原来那个没被覆盖的裸 ref 闸已经删除');
 
-  const card = readWebSource('components/DecisionCard.tsx');
+  const card = readWebSource('features/board/DecisionCard.tsx');
   assert.match(card, /notice\?: string/, '卡片有地方显示结果话');
   assert.match(card, /data-decision-notice/, '提示节点可被断言');
 });

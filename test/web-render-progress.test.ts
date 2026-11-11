@@ -15,8 +15,8 @@ import test from 'node:test';
 import { h, importWeb, renderUi } from './helpers/web.js';
 
 const { ChatMessageList } = await importWeb<{ ChatMessageList: any }>('features/chat/ChatMessageList');
-const { WorkCard } = await importWeb<{ WorkCard: any }>('components/WorkCard');
-const { DecisionCard } = await importWeb<{ DecisionCard: any }>('components/DecisionCard');
+const { WorkCard } = await importWeb<{ WorkCard: any }>('features/board/WorkCard');
+const { DecisionCard } = await importWeb<{ DecisionCard: any }>('features/board/DecisionCard');
 const { buildWorkCardLayout } = await importWeb<{
   buildWorkCardLayout: (entries: any[], tasks?: any[]) => any;
 }>('lib/workCard');

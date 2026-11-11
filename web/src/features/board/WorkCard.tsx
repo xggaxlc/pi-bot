@@ -10,12 +10,12 @@
  */
 import React from 'react';
 import { ChevronDown, ChevronRight, Bot } from 'lucide-react';
-import type { BoardTask, BotConfig } from '../types';
-import { BotAvatarIcon } from './BotAvatarIcon';
-import { MessageRenderer } from '../features/chat/MessageRenderer';
+import type { BoardTask, BotConfig } from '../../types';
+import { BotAvatarIcon } from '../../components/BotAvatarIcon';
+import { MessageRenderer } from '../chat/MessageRenderer';
 import { DecisionCard } from './DecisionCard';
-import { StatusBadge } from '../ui/StatusBadge';
-import type { WorkCardView } from '../lib/workCard';
+import { StatusBadge } from '../../ui/StatusBadge';
+import type { WorkCardView } from '../../lib/workCard';
 
 export interface WorkCardProps {
   card: WorkCardView;
