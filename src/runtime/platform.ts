@@ -17,10 +17,11 @@ import {
   describeDelivery,
   parseBotFileRemoved,
   prepareOutboundFile,
+  prepareOutboundBytes,
   removeQuietly,
   roundUsage,
 } from '../outbound-files.js';
-import type { OutboundCode, OutboundDelivery, RoundUsage } from '../outbound-files.js';
+import type { OutboundCode, OutboundDelivery, OutboundSourceBytes, RoundUsage } from '../outbound-files.js';
 import { UploadsGc, invalidateUploadsIndex, parseUploadUrl, uploadsUsage } from '../uploads-gc.js';
 import type { UploadsGcResult, UploadsUsage } from '../uploads-gc.js';
 import { BotDb } from '../db.js';
@@ -2716,6 +2717,12 @@ export class Platform {
     conversationId: string;
     rawPath: string;
     caption?: string;
+    /**
+     * Bytes already read **from the conversation's machine** (R-f). Present only when the conversation runs on a
+     * remote environment: `send_file` then never resolves the path here, so a file of the same name on this server
+     * cannot be delivered by mistake. What follows (type / magic / quota / copy) is the same code either way.
+     */
+    source?: OutboundSourceBytes;
   }): Promise<{ ok: boolean; code: OutboundCode; message: string }> {
     const bot = this.store.getBot(input.botId);
     const conversation = await this.harness.conversation(conversationIdOf(input.conversationId), ctx);
@@ -2726,13 +2733,17 @@ export class Platform {
 
     let delivery: OutboundDelivery;
     try {
-      delivery = prepareOutboundFile({
-        botId: bot.id,
-        root: this.store.resolveCwd(bot),
-        rawPath: input.rawPath,
-        archived: thread?.archived === true,
-        round: await this.currentRoundUsage(conversation),
-      });
+      const archived = thread?.archived === true;
+      const round = await this.currentRoundUsage(conversation);
+      delivery = input.source
+        ? prepareOutboundBytes({ botId: bot.id, archived, round, source: input.source })
+        : prepareOutboundFile({
+            botId: bot.id,
+            root: this.store.resolveCwd(bot),
+            rawPath: input.rawPath,
+            archived,
+            round,
+          });
     } catch (error) {
       const failure =
         error instanceof OutboundFileError

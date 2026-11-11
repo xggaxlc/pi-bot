@@ -10,7 +10,7 @@ import type { SkillSaveInput, SkillSaveResult } from '../domain/skill-save.js';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
 import type { EventBus } from './events.js';
-import type { OutboundCode } from '../outbound-files.js';
+import type { OutboundCode, OutboundSourceBytes } from '../outbound-files.js';
 import type { EnvironmentsPool } from './environments-pool.js';
 import type { StopAllResult } from './work.js';
 
@@ -178,6 +178,8 @@ export interface PluginServices {
     conversationId: string;
     rawPath: string;
     caption?: string;
+    /** Bytes from the conversation's remote machine, when it runs on one (R-f). */
+    source?: OutboundSourceBytes;
   }): Promise<{ ok: boolean; code: OutboundCode; message: string }>;
 
   /** Security: decide a call, asking the user when the policy says `ask`. */
