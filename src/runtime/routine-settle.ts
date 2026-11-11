@@ -16,6 +16,10 @@
  *
  * ## 账只动一次
  *
+ * **调用方不能在事务里调。** 整段自带 `BEGIN IMMEDIATE`（含重入 / `already` 分支），嵌进别人的事务会在 SQLite 抛
+ * `cannot start a transaction within a transaction`。0.5.0 接线（`app.work` 的 `report` 之后调它）必须先落盘再调，
+ * 不要为了「原子」把 settle 塞进调用方的事务。
+ *
  * 整段在一个 `BEGIN IMMEDIATE` 里，幂等闸按 §2.3：只有计划行**还握着本 run 的 `running_run_id`** 时才写
  * `run_count` / `consecutive_failures` / `next_run_at`。`launchRun` 认领槽位时（`claimScheduledRunSlot`）已经把
  * `next_run_at` 推到下一次，所以这里那次重算是兜底：看到下一格已经在未来就不动，重入也不会连推两格。
