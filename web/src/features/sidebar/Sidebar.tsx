@@ -1,11 +1,11 @@
 import React, { lazy, Suspense, useMemo, useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
-import { BotAvatarIcon } from './BotAvatarIcon';
-import { PiBotLogo } from './PiBotLogo';
-import { ConfirmDialog } from './ConfirmDialog';
-import { ModalSkeleton } from '../ui/ModalSkeleton';
-import { BotConfig, BotGroup, ApprovalRequest, ScheduledTask } from '../types';
-import { UpdateBadgeDot, useUpdateBadge } from './UpdateBadge';
+import { BotAvatarIcon } from '../../components/BotAvatarIcon';
+import { PiBotLogo } from '../../components/PiBotLogo';
+import { ConfirmDialog } from '../dialogs/ConfirmDialog';
+import { ModalSkeleton } from '../../ui/ModalSkeleton';
+import { BotConfig, BotGroup, ApprovalRequest, ScheduledTask } from '../../types';
+import { UpdateBadgeDot, useUpdateBadge } from '../../components/UpdateBadge';
 import {
   CalendarClock,
   ChevronDown,
@@ -23,15 +23,15 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { Hint } from './Tooltip';
-import { UNREAD_COUNT_CAP } from '../lib/unread';
+import { Hint } from '../../components/Tooltip';
+import { UNREAD_COUNT_CAP } from '../../lib/unread';
 
 /*
  * 首屏还债第二轮（perf/web-headroom）：重命名分组弹窗只有点「重命名」才会出现，从首屏闭包里搬出去。
  * 约束同 App.tsx —— 只在 `open` 时挂载，挂载时包 `<Suspense>` + `ModalSkeleton`，不能白屏。
  */
 const GroupNameModal = lazy(() =>
-  import('./GroupNameModal').then((m) => ({ default: m.GroupNameModal })),
+  import('../../components/GroupNameModal').then((m) => ({ default: m.GroupNameModal })),
 );
 
 /**

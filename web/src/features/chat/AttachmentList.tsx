@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Download, File, FileArchive, FileCode2, FileText, Trash2 } from 'lucide-react';
 import type { ThreadAttachment } from '../../types';
 import { api } from '../../lib/api';
-import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { Hint } from '../../components/Tooltip';
 
 /**

@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { deleteProvider, listProviders, probeProvider } from '../../lib/api';
 import type { ProviderProbeResult, ProviderSummary } from '../../types';
-import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { EditProviderModal } from './EditProviderModal';
 import { findPresetById } from './presetProviders';
 

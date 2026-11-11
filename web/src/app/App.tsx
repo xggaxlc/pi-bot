@@ -1,16 +1,16 @@
 import React, { lazy, Suspense, useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { Sidebar } from './components/Sidebar';
-import { ChatArea } from './features/chat/ChatArea';
-import { orderEntries } from './lib/entryOrder';
+import { Sidebar } from '../features/sidebar/Sidebar';
+import { ChatArea } from '../features/chat/ChatArea';
+import { orderEntries } from '../lib/entryOrder';
 import {
   beginTranscriptSwitch,
   loadTranscript,
   nextTranscriptState,
   type TranscriptState,
-} from './lib/transcriptLoad';
-import { avatarDiffers } from './lib/avatar';
-import { TooltipProvider } from './components/Tooltip';
-import { ModalSkeleton } from './ui/ModalSkeleton';
+} from '../lib/transcriptLoad';
+import { avatarDiffers } from '../lib/avatar';
+import { TooltipProvider } from '../components/Tooltip';
+import { ModalSkeleton } from '../ui/ModalSkeleton';
 import {
   api,
   cancelScheduleRun,
@@ -21,15 +21,15 @@ import {
   runScheduleNow,
   updateSchedule,
   type ScheduleDraftPayload,
-} from './lib/api';
-import { classifyFile, displayMessage } from './lib/attachments';
-import { patchApprovalStatus, upsertApproval, upsertTask } from './lib/boardUpsert';
-import { useHashRoute } from './app/useHashRoute';
-import { mergeThreadEntries, normalizeForCompare, reduceScheduleEvent } from './store/reducers';
-import type { SettingsTab } from './store/route';
-import { actions, store } from './store/state';
-import { useSlice } from './store/useStore';
-import { markWatermark, readWatermarks, unreadCount, writeWatermarks } from './lib/unread';
+} from '../lib/api';
+import { classifyFile, displayMessage } from '../lib/attachments';
+import { patchApprovalStatus, upsertApproval, upsertTask } from '../lib/boardUpsert';
+import { useHashRoute } from './useHashRoute';
+import { mergeThreadEntries, normalizeForCompare, reduceScheduleEvent } from '../store/reducers';
+import type { SettingsTab } from '../store/route';
+import { actions, store } from '../store/state';
+import { useSlice } from '../store/useStore';
+import { markWatermark, readWatermarks, unreadCount, writeWatermarks } from '../lib/unread';
 import {
   BotAvatar,
   BotConfig,
@@ -46,7 +46,7 @@ import {
   SendMode,
   Topic,
   TopicsPayload,
-} from './types';
+} from '../types';
 
 function releaseTempMedia(item: ThreadEntry) {
   for (const attachment of item.attachments ?? []) {
@@ -65,13 +65,13 @@ function releaseTempMedia(item: ThreadEntry) {
  * 用 `.then((m) => ({ default: m.X }))` 而不是给每个组件文件加 default export：组件保持具名导出，
  * 现有 import（含测试）不受影响，chunk 名也仍然从模块文件名推出来（`SettingsModal-<hash>.js`）。
  */
-const SettingsModal = lazy(() => import('./features/settings/SettingsModal').then((m) => ({ default: m.SettingsModal })));
-const EditBotModal = lazy(() => import('./components/EditBotModal').then((m) => ({ default: m.EditBotModal })));
-const CreateBotModal = lazy(() => import('./components/CreateBotModal').then((m) => ({ default: m.CreateBotModal })));
-const CloneBotModal = lazy(() => import('./components/CloneBotModal').then((m) => ({ default: m.CloneBotModal })));
+const SettingsModal = lazy(() => import('../features/settings/SettingsModal').then((m) => ({ default: m.SettingsModal })));
+const EditBotModal = lazy(() => import('../components/EditBotModal').then((m) => ({ default: m.EditBotModal })));
+const CreateBotModal = lazy(() => import('../components/CreateBotModal').then((m) => ({ default: m.CreateBotModal })));
+const CloneBotModal = lazy(() => import('../components/CloneBotModal').then((m) => ({ default: m.CloneBotModal })));
 // 首屏还债第二轮：分组命名弹窗只有点了「新建 / 重命名分组」才会出现（perf/web-headroom）。
 const GroupNameModal = lazy(() =>
-  import('./components/GroupNameModal').then((m) => ({ default: m.GroupNameModal })),
+  import('../components/GroupNameModal').then((m) => ({ default: m.GroupNameModal })),
 );
 
 // 乐观去重的规则（`normalizeForCompare` / `textsMatch` / `TEMP_ENTRY_TTL_MS`）住在 `store/reducers.ts`：

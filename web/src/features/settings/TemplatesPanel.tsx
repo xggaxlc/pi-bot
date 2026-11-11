@@ -3,7 +3,7 @@ import { AlertCircle, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api } from '../../lib/api';
 import type { BotTemplateSummary } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
-import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { EditTemplateModal } from './EditTemplateModal';
 
 interface TemplatesPanelProps {

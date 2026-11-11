@@ -2,7 +2,7 @@ import React from 'react';
 import { PanelRightClose, Sparkles } from 'lucide-react';
 import type { BoardTask, BotConfig, LiveStateView, ModelInfo, ScheduledTask } from '../../types';
 import { Hint } from '../../components/Tooltip';
-import type { TopicsPanelData } from '../../components/TopicList';
+import type { TopicsPanelData } from '../sidebar/TopicList';
 import { RuntimeSection } from '../inspector/RuntimeSection';
 import { ScheduledTasksSection } from '../inspector/ScheduledTasksSection';
 import { SubagentsSection } from '../inspector/SubagentsSection';

@@ -48,7 +48,7 @@ const isComponentType = (value: unknown): boolean =>
   typeof value === 'function' ||
   (typeof value === 'object' && value !== null && typeof (value as { $$typeof?: unknown }).$$typeof === 'symbol');
 
-const SOURCES = ['App.tsx', 'features/chat/ChatArea.tsx', 'components/Sidebar.tsx', 'features/inspector/CapabilitiesSection.tsx'];
+const SOURCES = ['app/App.tsx', 'features/chat/ChatArea.tsx', 'features/sidebar/Sidebar.tsx', 'features/inspector/CapabilitiesSection.tsx'];
 
 function collectWiring(sourceFile: string): Wiring[] {
   const source = readWebSource(sourceFile);
@@ -84,11 +84,11 @@ test('懒加载接线：9 个要求的重弹窗一个都不少（设置 / Bot �
     'components/EditBotModal',
     'components/CreateBotModal',
     'components/CloneBotModal',
-    'components/MemoryManagerModal',
+    'features/dialogs/MemoryManagerModal',
     'features/board/ScheduleTaskModal',
     'features/board/ScheduleRunsDialog',
     'features/chat/BotHandoffDialog',
-    'components/TopicHistoryDialog',
+    'features/sidebar/TopicHistoryDialog',
   ]) {
     assert.ok(modules.has(required), `${required} 应当走 React.lazy（否则它整个进了首屏）`);
   }
@@ -97,11 +97,11 @@ test('懒加载接线：9 个要求的重弹窗一个都不少（设置 / Bot �
 test('懒加载是真的延后：这些模块没有任何一处被静态 import（否则 chunk 会随入口一起下）', () => {
   const lazyModules = [...new Set(allWiring.map((wiring) => wiring.module.split('/').pop()))];
   const files = [
-    'App.tsx',
+    'app/App.tsx',
     'features/chat/ChatArea.tsx',
     'features/inspector/CapabilitiesSection.tsx',
     'features/chat/ChatMessageList.tsx',
-    'components/Sidebar.tsx',
+    'features/sidebar/Sidebar.tsx',
     'features/board/RightTaskPanel.tsx',
   ];
   for (const file of files) {
@@ -114,7 +114,7 @@ test('懒加载是真的延后：这些模块没有任何一处被静态 import�
 });
 
 test('懒弹窗只在 open 时挂载（否则 React.lazy 的 chunk 一进页面就被拉下来）', () => {
-  const app = readWebSource('App.tsx');
+  const app = readWebSource('app/App.tsx');
   const chatArea = readWebSource('features/chat/ChatArea.tsx');
   const capabilities = readWebSource('features/inspector/CapabilitiesSection.tsx');
 
@@ -255,7 +255,7 @@ const MODAL_CASES: ModalCase[] = [
     landmarks: ['新智能体名称', 'ALPHA'],
   },
   {
-    module: 'components/MemoryManagerModal',
+    module: 'features/dialogs/MemoryManagerModal',
     exportName: 'MemoryManagerModal',
     props: { open: true, onOpenChange: noop, activeBot: BOT, conversationId: '1' },
     landmarks: ['长期记忆管理', 'L1 事实条目', 'ALPHA'],
@@ -279,7 +279,7 @@ const MODAL_CASES: ModalCase[] = [
     landmarks: ['执行目标 (Spec)', '立即中止', '一张工单'],
   },
   {
-    module: 'components/TopicHistoryDialog',
+    module: 'features/sidebar/TopicHistoryDialog',
     exportName: 'TopicHistoryDialog',
     props: { open: true, onOpenChange: noop, conversationId: '1', topic: null, allBots: [BOT] },
     landmarks: ['只读', '加载更多'],
@@ -293,21 +293,21 @@ const MODAL_CASES: ModalCase[] = [
   },
   {
     // 首屏还债第二轮：队列消息的全文预览弹窗。
-    module: 'components/TextPreviewDialog',
+    module: 'features/dialogs/TextPreviewDialog',
     exportName: 'TextPreviewDialog',
     props: { open: true, onOpenChange: noop, title: '排队中消息', content: '第一行\n第二行全文' },
     landmarks: ['排队中消息', '第二行全文'],
   },
   {
     // 首屏还债第二轮：Bot 间结构化消息 / 压缩摘要的全文弹窗（正文走 MessageRenderer）。
-    module: 'components/MessageDialog',
+    module: 'features/dialogs/MessageDialog',
     exportName: 'MessageDialog',
     props: { open: true, onOpenChange: noop, title: '收到 PM 的消息', content: '正文里的一行', allBots: [BOT] },
     landmarks: ['收到 PM 的消息', '正文里的一行'],
   },
   {
     // 首屏还债第二轮：图片大图查看（遮罩整屏，radix Dialog 负责 Esc 与焦点陷阱）。
-    module: 'components/ImageLightbox',
+    module: 'features/dialogs/ImageLightbox',
     exportName: 'ImageLightbox',
     props: {
       images: [{ url: '/shot-a.png', name: '截图一' }, { url: '/shot-b.png', name: '截图二' }],
@@ -371,7 +371,7 @@ test('G-20 每个懒加载弹窗的本体都能静态渲染：不抛错，并真
 test('G-20 反证：删掉一个必需 prop，这条渲染用例必须抛错（不是空壳断言）', async () => {
   // 负控：`MemoryManagerModal` 的 `activeBot` 是必需的（标题与 MEMORY.md 归属都读它）。删掉之后
   // renderToStaticMarkup 必须抛 —— 如果哪天这条变绿，说明上面的用例也测不出"缺 prop"了。
-  const imported = await importWeb<Record<string, unknown>>('components/MemoryManagerModal');
+  const imported = await importWeb<Record<string, unknown>>('features/dialogs/MemoryManagerModal');
   await assert.rejects(
     async () => {
       await renderUi(h(imported.MemoryManagerModal, { open: true, onOpenChange: noop, conversationId: '1' }));

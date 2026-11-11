@@ -14,7 +14,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { BotConfig, ScheduledTask } from '../../types';
-import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { Hint } from '../../components/Tooltip';
 import { InspectorSection } from './InspectorSection';
 

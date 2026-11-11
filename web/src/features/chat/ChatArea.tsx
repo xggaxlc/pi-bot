@@ -14,7 +14,7 @@ import {
 import type { ScheduleDraftPayload } from '../../lib/api';
 import { api } from '../../lib/api';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
-import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { ContextRing } from '../../components/ContextRing';
 import { RightTaskPanel } from '../board/RightTaskPanel';
 import { StopAllDialog } from './StopAllDialog';
@@ -29,7 +29,7 @@ import { useSlice } from '../../store/useStore';
 import { stoppableCount as countStoppableWork } from '../../lib/stoppableCount';
 import { classifyBotMessage, SUBAGENT_DONE_LEAD, WORKER_ROUND_LEAD, workerRoundOutcomeLabel } from '../../lib/botMessageKind';
 import { ChatInputBar } from './ChatInputBar';
-import type { TopicsPanelData } from '../../components/TopicList';
+import type { TopicsPanelData } from '../sidebar/TopicList';
 import { Hint } from '../../components/Tooltip';
 import {
   ArrowDown,
@@ -55,17 +55,17 @@ const BotHandoffDialog = lazy(() =>
   import('./BotHandoffDialog').then((m) => ({ default: m.BotHandoffDialog })),
 );
 const TopicHistoryDialog = lazy(() =>
-  import('../../components/TopicHistoryDialog').then((m) => ({ default: m.TopicHistoryDialog })),
+  import('../sidebar/TopicHistoryDialog').then((m) => ({ default: m.TopicHistoryDialog })),
 );
 /*
  * 首屏还债第二轮（perf/web-headroom）：下面三个都是「点开才出现」的浮层，从首屏闭包里搬出去。
  * 约束同上面那些 —— 只在需要时挂载，挂载时包 `<Suspense>` + `ModalSkeleton`，不能白屏。
  */
 const TextPreviewDialog = lazy(() =>
-  import('../../components/TextPreviewDialog').then((m) => ({ default: m.TextPreviewDialog })),
+  import('../dialogs/TextPreviewDialog').then((m) => ({ default: m.TextPreviewDialog })),
 );
-const MessageDialog = lazy(() => import('../../components/MessageDialog').then((m) => ({ default: m.MessageDialog })));
-const ImageLightbox = lazy(() => import('../../components/ImageLightbox').then((m) => ({ default: m.ImageLightbox })));
+const MessageDialog = lazy(() => import('../dialogs/MessageDialog').then((m) => ({ default: m.MessageDialog })));
+const ImageLightbox = lazy(() => import('../dialogs/ImageLightbox').then((m) => ({ default: m.ImageLightbox })));
 const ScheduleTaskModal = lazy(() =>
   import('../board/ScheduleTaskModal').then((m) => ({ default: m.ScheduleTaskModal })),
 );

@@ -300,7 +300,7 @@ test('切 Bot 进入加载态：旧记录 / 截断标记 / 运行指示 / 会话
 // ------------------------------------------------------------------ 组件接线（源码级守卫）
 
 test('App.tsx 的切 Bot 加载：清空逻辑只有一处（beginTranscriptSwitch）、有 loading/error 状态、不再静默吞异常', () => {
-  const source = readWebSource('App.tsx');
+  const source = readWebSource('app/App.tsx');
   const start = source.indexOf('const loadConversation = useCallback');
   assert.ok(start > 0, 'App.tsx 里应有可复用的 loadConversation');
   const body = source.slice(start, start + 4000);

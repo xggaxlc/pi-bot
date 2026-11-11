@@ -99,7 +99,7 @@ test('lastCheckedAt 是脏数据（NaN / Infinity）→ 当作没查过，查一
 const readSource = (relative: string): string => readWebSource(relative);
 
 test('侧栏：角标挂在版本号按钮内部，点击走同一个 onOpenSettings("about")', () => {
-  const sidebar = readSource('components/Sidebar.tsx');
+  const sidebar = readSource('features/sidebar/Sidebar.tsx');
   assert.equal(sidebar.split('useUpdateBadge()').length - 1, 1, '侧栏只该轮询一次');
   assert.match(sidebar, /\{hasUpdate && <UpdateBadgeDot \/>\}/, '角标应由 hasUpdate 控制渲染');
 
@@ -116,7 +116,7 @@ test('侧栏：角标挂在版本号按钮内部，点击走同一个 onOpenSett
 
 test('角标绝不触发升级：组件与侧栏都不碰 upgrade', () => {
   const badge = readSource('components/UpdateBadge.tsx');
-  const sidebar = readSource('components/Sidebar.tsx');
+  const sidebar = readSource('features/sidebar/Sidebar.tsx');
   for (const source of [badge, sidebar]) {
     assert.equal(source.includes('triggerUpgrade'), false, '角标只提示，不升级');
     assert.equal(source.includes('/api/system/upgrade'), false);
@@ -154,6 +154,6 @@ test('打开设置-关于真的落在「关于」（D126 顺手修的既有 bug�
   assert.match(openEffect.slice(0, 400), /setTab\(initialTabRef\.current \?\? 'general'\)/);
   assert.equal(modal.includes("    setTab('general');\n    setError('')"), false, '不许再把 tab 无条件重置成通用');
   // 不传 tab 的入口（侧栏齿轮）仍然回到通用。
-  const app = readSource('App.tsx');
+  const app = readSource('app/App.tsx');
   assert.match(app, /setSettingsTab\(\(tab \?\? 'general'\) as any\)/);
 });

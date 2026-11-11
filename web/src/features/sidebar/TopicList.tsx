@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { AlertCircle, ChevronDown, History, RefreshCw } from 'lucide-react';
-import type { Topic } from '../types';
+import type { Topic } from '../../types';
 
 export interface TopicsPanelData {
   topics: Topic[];

@@ -16,7 +16,7 @@ import {
   User,
   X,
 } from 'lucide-react';
-import type { BotConfig } from '../types';
+import type { BotConfig } from '../../types';
 import {
   applyMemoryOp,
   deleteMemoryTopic,
@@ -28,7 +28,7 @@ import {
   type MemoryEventItem,
   type MemoryScope,
   type MemoryScopePayload,
-} from '../lib/api';
+} from '../../lib/api';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { ConfirmDialog } from './ConfirmDialog';

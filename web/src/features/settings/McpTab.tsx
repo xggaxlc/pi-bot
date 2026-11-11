@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { deleteMcpServer, listMcpServers, testMcpServer } from '../../lib/api';
 import type { McpServerStatus } from '../../types';
-import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { EditMcpModal } from './EditMcpModal';
 
 export const McpTab: React.FC = () => {

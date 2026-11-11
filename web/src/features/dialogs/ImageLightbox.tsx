@@ -1,7 +1,7 @@
 import React from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { ChevronLeft, ChevronRight, ExternalLink, X } from 'lucide-react';
-import { Hint } from './Tooltip';
+import { Hint } from '../../components/Tooltip';
 
 export interface LightboxImage {
   url: string;
