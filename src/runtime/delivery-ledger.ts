@@ -289,8 +289,28 @@ export function toReceiptRecord(record: SubmissionRecord | undefined): ReceiptRe
   };
 }
 
-/** 账本要的外部能力。全部注入：本模块不 import `platform.ts` / `scheduler.ts`，测试用假实现。 */
-export interface DeliveryLedgerWiring {
+/**
+ * 按 requestId 读一条提交记录——巡检端口的 `record`（`ReceiptSweepPorts.record` 只拿得到 id）。
+ *
+ * 两条约定：
+ *
+ * 1. **解析不出会话就是 `undefined`，不是异常。** id 不认识（本单只认 `sched-report:`）、运行行 / Bot 已经不在，
+ *    都是「这条记录不存在」的正常答案；抛出去会让巡检把整行当成失败，每分钟记一条同样的错。
+ * 2. 记录本身由底座回答（接线方用 `harness.commit(tx => tx.submissionByRequest(...))` 包一层），`continue` 当
+ *    `undefined`（{@link toReceiptRecord}）。
+ */
+export function createReceiptRecordLookup(wiring: {
+  readonly conversationFor: (requestId: string) => Promise<string | undefined>;
+  readonly submission: (conversationId: string, requestId: string) => Promise<ReceiptRecord | undefined>;
+}): (requestId: string) => Promise<ReceiptRecord | undefined> {
+  return async (requestId) => {
+    const conversationId = await wiring.conversationFor(requestId);
+    if (conversationId === undefined || conversationId === '') return undefined;
+    return wiring.submission(conversationId, requestId);
+  };
+}
+
+/** 账本要的外部能力。全部注入：本模块不 import `platform.ts` / `scheduler.ts`，测试用假实现。 */export interface DeliveryLedgerWiring {
   readonly db: DatabaseSync;
   readonly now: () => number;
   /** 旧形状：真正把回执 / 卡片 / note 写进会话（`work-delivery.ts` 与平台注入的 routine 口）。 */
