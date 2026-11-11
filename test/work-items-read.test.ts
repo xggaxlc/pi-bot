@@ -62,9 +62,9 @@ const sourceCode = sourceText.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/
  * §1 的 DDL + §3.1 的五列（工单 A 合并前本文件自己建）。索引也是 §1 那八个加 §3.1 的
  * `idx_work_items_executor_dm_id`：读路径依赖哪条，用例 9 的 `EXPLAIN QUERY PLAN` 就验哪条。
  *
- * `status` 的 CHECK 比 §1 多一个 `'skipped'`：`scheduled_task_runs` 自 D151 起有第七个状态，而 §1 只写了六值
- * （`work-items-map.ts` 的 `WORK_ITEM_STATUSES` 也是六值 → 带 skipped 行的库今天过不了回填）。读侧必须能读，
- * 所以夹具按真实源行的取值建表；DDL / 写层的缺口给架构师，B 不改。
+ * `status` 的 CHECK 与 §1 一致（七值，含 `'skipped'`）：`scheduled_task_runs` 自 D151 起有第七个状态，
+ * G-47 起写层的 `WORK_ITEM_STATUSES` 与规格 §1 也已七值（之前带 skipped 行的库过不了回填）。读侧必须能读，
+ * 所以夹具按真实源行的取值建表。
  */
 function createTable(db: DatabaseSync): void {
   db.exec(`
@@ -442,8 +442,7 @@ test('7. 定时运行：trigger / scheduled_at / notified_at / skip_reason，tit
   assert.equal(readRoutineRun(asRow(row), '').title, '迁移时拄下来的标题');
 
   // skipped 行：skip_reason 只允许两值，其他读成 null；manual 之外的 trigger 读成 scheduled。
-  // skipped 行：手写，不经 `mapScheduledRunToWorkItem`——那里只认六值，`skipped` 会抛（见 `createTable` 的注释）。
-  // 真迁过来的形状就是「status='skipped' + 新三列 + 没有工人会话」。
+  // 手写，不经 `mapScheduledRunToWorkItem`：真迁过来的形状就是「status='skipped' + 新三列 + 没有工人会话」。
   insert(
     db,
     workItem({

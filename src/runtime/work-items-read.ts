@@ -83,9 +83,9 @@ export interface WorkItemRow {
   session_conversation_id: string | null;
   runtime_task_id: string | null;
   /**
-   * 六值（`tasks` 的 `WorkItemStatus`），**加 `'skipped'`**：`scheduled_task_runs` 自 D151（S-b）起有第七个状态，
-   * 而规格 §1 的 `work_items.status` CHECK 只写了六值、`work-items-map.ts` 的 `WORK_ITEM_STATUSES` 也是六值。
-   * 那是 A 的 DDL / 写层要补的（迁移带 skipped 行会被 G-42 判成越界），B 不改。读侧必须能把它原样读出来。
+   * 七值：`WorkItemStatus`（`tasks` 的六值）加 `'skipped'`。`scheduled_task_runs` 自 D151（S-b）起有第七个状态，
+   * G-47 起写层（A）已把它收进 `WORK_ITEM_STATUSES` 与规格 §1 的 `CHECK`；这里的显式并集与它一致（并集已冗余），
+   * 读侧必须能把它原样读出来。
    */
   status: WorkItemStatus | 'skipped';
   continue_of: string | null;
