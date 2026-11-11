@@ -21,6 +21,8 @@
 
 ## 1. G-4 外部内容隔离（PR A）
 
+> **R-e（D179，PR #231）之后**：`remote_read` / `remote_list_dir` 已删，本文下面三处提到它们的地方（本节表格两行、「不包」那句、`source` 允许值）只剩历史意义。现行代码里 `ExternalSource` 是 `web_fetch` / `web_search` / `mcp` / `remote_bash`。
+
 **包这些工具的正文**（第三方字节，不是我们写的报错句）：
 
 | 工具 | 包哪一次返回 | 不包 |

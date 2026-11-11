@@ -38,7 +38,7 @@
 | E2 | **没有“这个 Bot 用哪台机器”**：机器全局共享，所有 Bot 看到所有机器；“dev Bot 默认在 dev-vps 上干活”只能写进人设 | `RemoteEnvironmentConfig` 无 bot 绑定；BotConfig 无 env 字段 |
 | E3 | **自动信任主机密钥**：添加机器后点“测试连接”即写入 known_hosts，用户没看到指纹 | environments-pool.ts:139-149 |
 | E4 | **长命令无反馈**：remote_bash 流式输出到 `api.output`，但超时为空时一直等（见 S1） | remote-tools.ts:66、74-86 |
-| E5 | **技能/文件不跟着走**：技能脚本、`send_file` 产物都在服务器本地；远程上生成的文件要先 `remote_read` 回来 | 【推断】 |
+| E5 | **技能/文件不跟着走**：技能脚本、`send_file` 产物都在服务器本地；远程上生成的文件要先读回来（R-d 之后用会话绑的执行环境的 `read`；R-e / D179 已删掉 `remote_read`） | 【推断】 |
 
 ### 2.2 性能与稳定
 
@@ -108,7 +108,7 @@ Conversation.env?: envId         // 新：单个会话/工单可覆盖（派活�
 | R-b | 主机密钥默认不自动信任 + UI 指纹确认 | 已信任的 known_hosts 不变 | 回退 | 新加机器多一步确认 **已完成：分支 `fix/hostkey-manual-trust`，D139（后端与最小 UI 同 PR，理由见下）** |
 | R-c | `remote-environments` 移出每轮提示词 + `env_list` 工具 | 无 | 回退 | 提示词变短、更稳定 |
 | R-d | `Bot.defaultEnv` / 会话 `env` + `env` 回调路由到 `RemoteExecutionEnv` + UI 会话头部 | `bot.yaml` 新可选字段；缺省 local，行为不变 | 回退后字段被忽略 | 新能力（opt-in） |
-| R-e | 删除 `remote_read/write/edit/list_dir`，`remote_bash` 改 deferred | 无 | 回退 | 工具集变化（模型提示词） |
+| R-e | 删除 `remote_read/write/edit/list_dir`，`remote_bash` 改 deferred **已完成：PR #231，D179** | 无 | 回退 | 工具集变化（模型提示词）；快照零 diff |
 | R-f | `send_file` 远程源 + 连接状态 UI | 无 | 回退 | 新能力 |
 | R-g | 资源上限（`commandPrefix` ulimit，可配，默认关） | 无 | 关闭 | 无 |
 

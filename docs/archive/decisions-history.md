@@ -3244,3 +3244,18 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **验证**：`test/thread-index.test.ts` 三例——① A 的 `listThreads` 不含 B 的 dm，且响应字段集合钉死 8 个；② 两个 Bot 各一条重复 dm，一次 `archiveDuplicateDmThreads()` 归档 2 条、留下的是各自最早那条，归档标记写回 SQL（再跑一次 0）；③ 不调 `subscribe` 时写入的 entry 仍进 `chunks`（重启后由 SQL 里的行订阅上，两条 entry 都数得到，配正控/负控）。另改了 `test/legacy-task-threads.test.ts` 的夹具：只写文档的旧状态要过一次 `reconcileThreadIndex()` 才出现在表里（真实升级路径），而不是直接写表。实测（jp-arm，开发数据目录的副本里造 20 Bot / 20 dm / 310 被看板引用的 task / 79 归档，共 330 条、索引文档 49,598 字符）：`threads()` 读 **101.7 ms → 1.7 ms**，`threads()` 前后 RSS 307.1→307.3 MiB → 301.4→301.5 MiB，整次 `start()` 20.9 s → 19.3 s（差的是那 100 ms 读 + 噪声），`/api/threads` 前后 JSON 字段 diff 为空。
 - **回滚**：维持双写（文档在每个 commit 里照旧更新），所以 **revert 代码即可**，不需要恢复备份；`thread_index` 表留在 `bot.db` 里（旧代码不读它，不 DROP），下次升级前删不删都行。
 - **风险**：最可能「侧栏少一条线程」的一处是 **`openDmThread` 的活 dm 现在从表里查**：`recordThread` 只 warn，一旦写表失败（磁盘满 / `SQLITE_BUSY`）或崩在两步之间，这只 Bot 的 dm 行就不在表里——侧栏少一个窗口，而且下一次 `ensureDmThread` 会**再建一条 dm**（旧那条还在 `runtime.db` 里，历史看着像空了）。所以启动补齐是必需的（不是优化），并且它是 upsert（同时修 `archived`）。第二处是 `hideLegacyTaskThreads()`：它现在按表筛 `kind='task'`，表缺行会让该删的 legacy 行留在表里，但那只影响隐藏、不影响可见线程。
+### D179. 删掉 4 个 remote 文件工具，`remote_bash` 留下（R-e）
+
+- **日期**：2026-11-11
+- **状态**：已实现，待评审（分支 `feat/re-remote-tools`；PR #231；规格 `docs/refactor/10-spec-phase3.md` §5、计划 `docs/refactor/11-plan-060.md` §2.6）
+- **背景**：D169（R-d）之后会话可以绑执行环境，`read` / `write` / `edit` / `list_dir` 就在那台机器上跑；`remote_read` / `remote_write` / `remote_edit` / `remote_list_dir` 与它们功能重合，同一件事有两条路，模型按提示词也分不清该走哪条。P-d（D174）已经把这 4 个延迟——它们不在请求体里，删掉对当轮请求零影响，所以「先删再观察」没有额外代价。
+- **决定**：
+  1. **删这 4 个工具定义**，`remote_bash` 与 `env_list` 一字未改。`remote_bash` 仍是「临时看另一台机器」的唯一入口，机器参数照旧必填。
+  2. **`resolveRemotePath` 一起删**：它是这 4 条的路径沙箱（越界 / 反斜杠 / 盘符），删完零调用点（`grep` 核过）。会话绑了执行环境之后路径边界由执行环境的 `isInside` 管，不在工具层再留一份没人走的校验。
+  3. **`ExternalSource` 收窄成 `web_fetch` / `web_search` / `mcp` / `remote_bash`**；`capabilities.ts` 的「远程机器执行」那组只剩 `remote_bash`。deferred 的工具本来就不进那段提示词，删掉只是不留死配置。
+  4. **平台自己的探测 / 指纹确认 / known_hosts 校验一个字没动**：`probeEnvironment` / `scanEnvironmentHostKey` / `acceptEnvironmentHostKey` 一直直连 SSH（D139 的判据在 `environments-pool.ts`），**不许**改走「会话 env 上的 read」，也不把自动信任（`StrictHostKeyChecking=no` 之类）设回来，绑会话时不跳指纹。
+  5. **快照零 diff**：`npm run prompt:snapshot -- --update` 之后 5 份快照一字未变（assistant-dm 仍 24 个工具 / 13236 字符 / 合计 15845），紧接着不带 `--update` 再跑一次 exit 0。`prompts/budget.json` 只许下调，这次没有可下调的量，不动。
+  6. **判据是一条用例 + 正控**：全平台注册表里没有这 4 个、仍有 `remote_bash`；把 `remote_read` 临时塞回注册表，判据必须当场报出来——否则「没有」可能只是判据自己坏了（读不到注册表、名字对不上）。
+- **不做**：不动 R-d 的 env 路由（`src/runtime/conversation-env.ts` 仍 import `resolveRemoteEnvironment`）、不动执行环境实现、不动前端；不改 `prompts/kernel/remote-environments.md`（它只写 `remote_*` 通配，`remote_bash` / `env_list` 还在，门禁不红）。
+- **验证**：`test/remote-tools.test.ts`（注册 + 正控 + `remote_bash` 不依赖真 SSH）、`test/external-content.test.ts`（远程来源只剩 `remote_bash`）、`test/prompt-resident-tools.test.ts` 与 `test/tool-search-deferred.test.ts`（延迟名单 12 → 8）。四条门禁数字见 PR #231。
+- **回滚**：revert。无表、无迁移、无数据变更；`bot.yaml` 与会话文档一个字段没动，旧代码不读新东西。

@@ -5,7 +5,7 @@ import path from 'node:path';
 import test, { after } from 'node:test';
 
 /**
- * G-4 外部内容隔离：四个来源（web_fetch / web_search / MCP / remote_bash；R-e 删掉 remote_read 与 remote_list_dir 之后）
+ * G-4 外部内容隔离：四个来源（web_fetch / web_search / MCP / remote_bash；R-e 删掉那两个远程文件工具之后）
  * 的成功正文带标签、带一行提示、正文原样、标签只有一对。全部离线：抓取走注入的假 transport，
  * 搜索走 stub `fetch`，MCP 走假 client，远端走假 environmentsPool。
  */
