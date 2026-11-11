@@ -1,6 +1,7 @@
 # C1-g / C1-h / C1-i 规格 · 状态机、送达账本、拆文件
 
 > 基线 `origin/master` @ `ad336f2`。`src/runtime/platform.ts` 2672 行（`src/plugins/platform.ts` 267 行，不是拆分对象）。
+> 实施方案（基线 `d569834`，含 S-c 随 `routine_run` 的 `await` 搬迁）：[c1g-h-i-plan.md](c1g-h-i-plan.md)，决策 D162。本篇的行数和「S-c 还没落地」不要再当实现口径。
 > 列定义以 [迁移规格 §1–§2](01-spec-workitems-migration.md) 为准，这里不重列。设计原文：[01 §3.4 / §6](01-bot-session-collab.md)、[00](00-overview.md)、[C1-d](01-spec-report-to-user.md)、[定时直投](03-spec-scheduler.md)、[03 §3.3](03-scheduler.md)、[协作不变量](../architecture/collab.md)。
 > 不做：改路由形状、改前端、把 `turn_limit` 做成新 status、双写旧三表、新增决策编号。
 
