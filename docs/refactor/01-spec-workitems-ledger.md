@@ -180,6 +180,16 @@ C1-d 的 `app.work-progress`、`work_decisions`、`decision:<progressId>` 不写
 > `entryOf` **没搬**：它同时被 `answerWorkDecision`（决定卡）用，删附件只是第二个调用方，所以仍留在 `Platform`，以函数字段注入——`deleteAttachment` 里就变成 `this.deps.entryOf(...)`，函数体一字未改，也没有第二份实现。
 > `platform.ts` 4032 → **3720** 行（−312）。本节表格的「≤ 350 行」是 2672 行基线时的估计：424 里超出的是 import（30）、常量（12）、`DeleteAttachmentResult`（19）、依赖接口（14）、类壳与 `stop()`（13）——纯代码与文档 328 行仍在 350 以内，再压只能删注释，那就不叫纯搬移了。`Platform.stop()` 走 `this.uploads.stop()`，停机顺序不变（GC 仍在 `scheduler` / `receiptSweep` / `batchFlush` 之后）。
 
+> **落地注记（C1-i 第二刀 · 会话，PR #235）**：开单时 master 到 `d8aaff6`（第一刀已合），`platform.ts` 已 **3720 行**，本刀按这个数重新量。**未开新决策号**（同第一刀口径）。
+> 本刀只搬会话：会话归属（`whoIs`）、建会话（`initThread` / `ensureDmThread` / `createTaskWorkerConversation` / `listThreads` / `thread` / `dmActivities` / `archiveThread` / `resetThread`）、发消息（`sendUserMessage` 与它的队列快照 / 撤回 / 回放 / 占位输入）、`abortThread`、队列四操作（`steerQueueItem` / `interruptQueueItem` / `editQueueItem` / `cancelQueueItem`）、transcript / 历史分页 / 主题、live 状态与订阅 → `src/runtime/conversation-service.ts`。`Platform` 上 24 个公开方法只留一行转发，**公开方法 105 → 105、公开面（含 8 个公开字段）113 → 113、diff 为空**（D129 证明法）；私有方法少 10 个、私有字段多一个 `private readonly conversations`。
+> 函数体逐字搬移：34 个成员块 **826 行**（代码 + 文档）按替换表处理后与新文件逐行相等（重生成 diff 为空）。机械替换 57 处 + 5 处去 `private`：`this.harness` → `this.deps.harness()`（17）、`this.threads`（10）、`this.subscriptions`（8）、`this.db`（6）、`this.threadQuery`（4）、`this.store`（3）、`this.toThreadEntry(` → `this.deps.live.toThreadEntry(`（2）、`this.live.`（2）、`this.models` / `this.enqueueDmDistill` / `this.releaseApprovals` / `this.queuedHandoffs` / `this.markInterruptedHandoffs` 各 1。去 `private` 的五个（`abortWithQueueRecovery` / `requeueWithdrawn` / `noteInterruptedHandoffs` / `writeSystemNote` / `queuedUserMessageCount`）是 `Platform` 一侧（`previewStopAll` / `stopAllWork`）要调的。
+> **留在 `Platform` 但被会话侧调用的**（都以函数字段或同一实例注入，没有第二份实现）：审批 `releaseApprovals`、记忆蒸馏 `enqueueDmDistill`、协作的 `queuedHandoffs` / `markInterruptedHandoffs`（第三刀）、以及**订阅表本身**——`Platform.stop()` 按原顺序扫一遍关掉、`test/subscribe.test.ts` 也直接摸它，所以那个 `Map` 留在 `Platform`，服务只往里写。`toThreadEntry` 的包装同样留下（`renderEntryWindow` / `lastUserMessage` 还在用），服务里按 `thread-query.ts` 的成例直接走 `this.deps.live.toThreadEntry(...)`。
+> `previewStopAll` / `stopAllWork` **没搬**（本节表格的口径：它俩编排会话中止和协作取消）。它们调会话侧的 `liveState` / `abortWithQueueRecovery` / `requeueWithdrawn` / `noteInterruptedHandoffs` / `writeSystemNote` / `queuedUserMessageCount`，改走 `this.conversations.*`，**行为一字不变**（G-60 的 `fromOwnRun` 分支没动，`test/stop-all*.test.ts` 原样绿）。
+> `platform.ts` 3720 → **2982** 行（−738：−837 搬走，+120 转发与接线，−21 空行归一化）。`conversation-service.ts` **959 行**里，搬来的代码 + 文档 826 行，其余 133 是 import（37）、`log`/`ctx`（2）、扫描常量（3）、`QueuedInput`（11）、依赖接口（27）、类壳（3）、两个模块级小函数（11）、空行。本节表格的「≤ 900」是 2672 行基线时的估计：**搬走的 826 行在 900 以内**，959 超出的是这些壳。
+> 唯一对外可观察的差异：logger scope `platform` → `conversation`，四条 `log.warn` 换了前缀（`dmActivities` 一条、`subscribe` 三条）。
+
+
+
 ## 6. 测试
 
 时钟注入，不真等。
