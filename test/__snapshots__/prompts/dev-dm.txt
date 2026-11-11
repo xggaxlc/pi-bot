@@ -682,10 +682,14 @@
     "type": "function",
     "function": {
       "name": "skill_list",
-      "description": "List the skills this bot can use, with where each one came from.",
+      "description": "List skills; `query` filters name/desc.",
       "parameters": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "query": {
+            "type": "string"
+          }
+        },
         "additionalProperties": false
       }
     }

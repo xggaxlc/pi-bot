@@ -68,7 +68,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 - `identity`：`soul` 段读 Bot 的 `SOUL.md`；`workspace-rules` 段走 `src/domain/agents-md.ts`（T-k）：工作目录下依次找 `AGENTS.md`、`CLAUDE.md`，取第一个非空文件，按 `AGENTS.md` 顶部的「阅读约定」注入 —— 导语全文、带 `【必读】` 的章节全文、其余章节只留标题；存在 `AGENTS.local.md` 时整份追加。合计上限 8,000 字符，降级规则与缓存见下一节。
 - `memory`：`memory-guide` 段，正文在 `prompts/memory/guide.md`（T-d）：固定句不再埋在 `src/plugins/memory.ts`，标签仍由 `section()` 加（一层，不要手写第二层）。其中还有一句要求把通用坑写进旧版「已知坑」那一节（节号已经没了）。坑表现在在 [`pitfalls.md`](pitfalls.md)，AGENTS 只留索引。改正文会动提示词快照。
-- `skills`：技能索引。缓存见下一节，写入见「技能写入（K-d）」。
+- `skills`：技能索引。缓存见下一节，冻结与 30 个阈值见「技能索引冻结（K-f / K-g）」，写入见「技能读取与写入（K-d）」。
 
 路由不要调用插件的内部函数来绕过 Service。底座 API（pi-durable）不许猜：先读 `node_modules/@earendil-works/*/dist/**/*.d.ts`。曾经写过不存在的 `harness.submissionByRequest`，编译失败，live 崩溃，用户失联。
 
@@ -87,15 +87,27 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 `src/domain/skills-cache.ts`：`indexFor` / `catalogFor` 按根目录记住扫描结果。插件、`GET /api/skills/:botId` 与 platform 共用同一个 domain 层实例（不挂在 `Platform` 上）。校验键 = 根目录 `mtimeMs:size` + 根目录下每个条目 `SKILL.md` 的 `mtimeMs:size`（只 `statSync`，不 `readFile`）。**改索引逻辑（扫描规则、frontmatter 解析、根目录解析）必须同步改 `rootSignature`**，否则磁盘改动不会失效。`skill_read` 读正文不走缓存。基准：`npx tsx scripts/bench-skills.ts`（/tmp 造 80 个技能，冷/热 p50/p99）。
 
+## 技能索引冻结（K-f / K-g / T-l）
+
+`skills` 段**不再每轮扫盘**：索引在建会话 / reset / 压缩 / 改设置或人设 / 派活前渲染一次，写进 `app.skills.snapshot`（`src/runtime/docs.ts`，`version: 1`、`scope: 'conversation'`、`history: 'latest'`、`fork: 'current'`，初值 `text: ''`），段只读那份文本。写入口在 `ThreadService`：`applyThread`（建会话）与 `refreshMemory`（reset / 压缩 hook / 设置变化 / `refreshBeforeDispatch`）同一个 commit 里调 `freezeSkillIndex`；两处都只调一次 `renderSkillIndex`。渲染在 `src/domain/skills-index.ts`（domain 层，因为写快照的地方不是插件，两份文本不能各写一遍）。
+
+- **新技能要 reset 才进索引**（接受的行为）：磁盘上中途加的 `SKILL.md` 不改当前提示词；`skill_list` / `skill_read` 仍实时，模型要最新名单自己查。`skill_save` 的返回值也这么说。
+- **非 hidden 超过 30 个只列名字**（`04-skills.md` §3.2）：`> 30` 渲染 `- name (source)`，描述一个字符都不进提示词；`≤ 30` 仍是 `- name (source[, hidden]): 描述`（截断 120）。**名字清单与文本同一份快照**，所以两个形状都不是每轮现算。`SKILL_INDEX_NAME_ONLY_ABOVE = 30` 写死在 `src/domain/skills-index.ts`，**不进 `settings.yaml`**（它是提示词形状，不是部署参数）。
+- **目录读失败沿用上一份**：`renderSkillIndex` 先探一次根目录（每根一次 `readdir`，只在重画时发生）——`ENOENT` = 没有技能（正常）；`EACCES` / `ENOTDIR` / 链接成环 = 读失败，返回 `ok: false`，`freezeSkillIndex` 保留旧文本并 `log.warn`，**不写空段**（空段会让模型以为技能被卸掉）。读失败不推进 `takenAt`，目录修好之后下一次冻结点自愈。
+- **旧会话补冻一次**：`ensureAgentChange`（每次运行必经）看到 `takenAt === 0` 就在同一个 commit 里补冻。否则升级前建好的 DM 会一直渲染空段，看起来像技能全没了。补完之后 `takenAt > 0`，这段路径再也不扫盘。
+- **`skill_list(query?)`（K-g）**：不传时与之前逐字一致（全部技能、描述不截断、`hidden` 仍在 —— 索引不放 hidden，工具仍能读）。传了按名字与描述做大小写不敏感的子串匹配，空结果回 `(没有匹配「…」的技能)`。不是向量检索，也不碰 `skill_read` 的正文。
+- **T-l 预算**：`prompts/budget.json` 的 `sections.skills-index`（**不是** `scenarios`：五个场景夹具都没有技能，一个字符都不进快照）。量法是 `/tmp` 造 31 个技能、描述各 120 字，取只列名字那份 × 1.1 向上取整；实测全描述 4,383 / 只列名字 **601** → 预算 **662**。断言在 `test/skills-snapshot.test.ts`（改渲染要同时改这个数）。
+- 另一个容易忽略的约束：`skill_list` 的参数 schema 让每个场景的 tools 段 **+25 字符**，所以它的 description 同时缩了 25（净 0）；五个场景上限一个都没动，新增的只有 `sections.skills-index` 这一项。
+
 ## 技能读取与写入（K-b / K-c / K-d）
 
 发现规则不变：两个根（私有 `bots/<id>/skills` 先、共享 `~/.agents/skills` 后）、只扫一层、同名私有胜出。启用状态只活在 `SKILL.md` 的 frontmatter 里，不进 `bot.yaml` / `settings.yaml`。
 
 - **K-c 开关**：`hidden: true` 与上游 `disable-model-invocation: true` 是同一件事，都映射到 `Skill.hidden`；只有真正的 `true`（或字符串 `"true"`）算开，键存在但为 `false` / 其它类型仍进索引。隐藏 = 不进 `section('skills')`，`skill_list` / `skill_read` 照旧可读（没有 `/skill:` 命令，`skill_read` 就是显式调用）。缓存的 `rootSignature` 不用改：开关写在 `SKILL.md` 里，`mtimeMs:size` 本来就变。
 - **K-b 读**：`skill_read(name)` 在正文后追加 `## 同目录文件`（每行 `- 相对路径 (字节数)`，不含 `SKILL.md`，跳 `.git` / `node_modules`，逃出技能目录的符号链接不列，排序后最多 40 条 + 「还有 N 个未列出」）；`skill_read(name, file)` 只回该文件。`file` 必须是相对路径（无 `..` / 反斜杠 / 空字节、≤ 8 段），realpath 出界报 `isError` 不读盘，> 64KB 报错带真实字节数、**不截断**。清单每次 `readdir`，**不进**索引键 —— 改一个脚本不该击穿所有 Bot 的前缀缓存。嵌套 `组的子/SKILL.md` 只是文件，不是技能。
-- **K-d 写**：`src/domain/skill-save.ts` 是唯一写路径，只写 `bots/<botId>/skills/<name>/`。名字必须是 slug（`^[a-z0-9]+(-[a-z0-9]+)*$`，1–64）；正文 ≤ 32,000 字、描述折叠后 ≤ 300 字、`files` ≤ 20 个（路径同上，单个 ≤ 64KB）、合计 ≤ 256KB。私有根或目标目录是符号链接、或目标 realpath 不是 `skills/<name>` → 拒写。已有 `SKILL.md` 要 `overwrite: true`；覆盖只写点名文件，**不删**旧文件（没有 `skill_delete`）。写入顺序 helper 先、`SKILL.md` 最后（半截技能对发现不可见）；每个文件先写 `.kbd-save-*.tmp` 再 `rename`（同目录原子，读者只看到旧的或新的完整文件，`skillFileListing` 跳过这个前缀）；中途失败删掉本次新建的文件、已有文件不动。frontmatter 只写 `name` / `description` / `origin: bot:<id>` / `updated: YYYY-MM-DD`(UTC)，**不写 `hidden`**。`origin` / `updated` 只进 `GET /api/skills/:botId` 与 `SkillRow`，不进提示词索引行。审计落 `bot.db` 的 `skill_events`（`summary` ≤200 字、不含正文）。**不做**索引冻结：`SKILL.md` 的 `mtimeMs:size` 变了，下一次渲染自然重扫。
+- **K-d 写**：`src/domain/skill-save.ts` 是唯一写路径，只写 `bots/<botId>/skills/<name>/`。名字必须是 slug（`^[a-z0-9]+(-[a-z0-9]+)*$`，1–64）；正文 ≤ 32,000 字、描述折叠后 ≤ 300 字、`files` ≤ 20 个（路径同上，单个 ≤ 64KB）、合计 ≤ 256KB。私有根或目标目录是符号链接、或目标 realpath 不是 `skills/<name>` → 拒写。已有 `SKILL.md` 要 `overwrite: true`；覆盖只写点名文件，**不删**旧文件（没有 `skill_delete`）。写入顺序 helper 先、`SKILL.md` 最后（半截技能对发现不可见）；每个文件先写 `.kbd-save-*.tmp` 再 `rename`（同目录原子，读者只看到旧的或新的完整文件，`skillFileListing` 跳过这个前缀）；中途失败删掉本次新建的文件、已有文件不动。frontmatter 只写 `name` / `description` / `origin: bot:<id>` / `updated: YYYY-MM-DD`(UTC)，**不写 `hidden`**。`origin` / `updated` 只进 `GET /api/skills/:botId` 与 `SkillRow`，不进提示词索引行。审计落 `bot.db` 的 `skill_events`（`summary` ≤200 字、不含正文）。K-d 当时写的是「不做索引冻结」；**K-f 之后这句话不再成立**：索引按会话冻结，`mtimeMs:size` 缓存只服务「重画快照那一次」，保存完的技能要等下一次冻结点才进提示词（`skill_read` 立刻可读）。
 
-回滚：三项各自 revert。技能目录是用户的，**不要删**；`skill_events` 表留着，旧代码不读它。
+回滚：各项各自 revert（K-f / K-g 是一份 PR）。技能目录是用户的，**不要删**；`skill_events` 表留着，旧代码不读它；`app.skills.snapshot` 也多出来而已，旧代码不读它。
 
 ## 前端构建与静态资源
 
