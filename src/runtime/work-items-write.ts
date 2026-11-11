@@ -43,8 +43,10 @@ export type WorkItemsWriteErrorCode =
   | 'dangling-continue-of'
   | 'not-backfilled'
   | 'no-meta-row'
-  /** 源行 `status` 掉出六值（G-42）：数据问题，不是脚本错误；CLI 有单独文案。 */
-  | 'out-of-range-status';
+  /** 源行 `status` 掉出七值（G-42）：数据问题，不是脚本错误；CLI 有单独文案。 */
+  | 'out-of-range-status'
+  /** 库里的 `work_items` 是旧 DDL 建的（`CHECK` 六值，没有 `skipped`）：SQLite 改不了 `CHECK`，不重建表。 */
+  | 'stale-status-check';
 
 /** 需要人看清楚的坏数据：带上涉及的 id，不吞异常。 */
 export class WorkItemsWriteError extends Error {
@@ -128,7 +130,13 @@ export interface DropResult {
   alreadyCleaned: boolean;
 }
 
-/** §1 的 DDL，逐字对齐。`IF NOT EXISTS`：第二遍、以及“表在但 `work_ledger_meta` 不在”的守卫都靠它。 */
+/**
+ * §1 的 DDL，逐字对齐。`IF NOT EXISTS`：第二遍、以及“表在但 `work_ledger_meta` 不在”的守卫都靠它。
+ *
+ * `status` 七个值：`skipped` 是第七个，**只由定时运行产生**（`scheduled_task_runs.status='skipped'`，
+ * D151）。工单与分身不用这个词（`tasks` / `subagent_runs` 的 `CHECK` 仍是六值），也没人能在这里写入它——
+ * `status` 一律从源行原样抄。六值的老库不自修：见 {@link staleStatusCheckOf}。
+ */
 const WORK_ITEMS_DDL = `
   CREATE TABLE IF NOT EXISTS work_items (
     id TEXT PRIMARY KEY,
@@ -136,7 +144,7 @@ const WORK_ITEMS_DDL = `
     owner_bot_id TEXT NOT NULL, executor_bot_id TEXT NOT NULL, parent_work_id TEXT,
     origin_conversation_id TEXT, executor_dm_id TEXT, session_conversation_id TEXT,
     runtime_task_id TEXT,
-    status TEXT NOT NULL CHECK (status IN ('queued','running','completed','failed','cancelled','timeout')),
+    status TEXT NOT NULL CHECK (status IN ('queued','running','completed','failed','cancelled','timeout','skipped')),
     continue_of TEXT, round INTEGER,
     title TEXT NOT NULL, spec TEXT NOT NULL DEFAULT '', progress TEXT NOT NULL DEFAULT '',
     result TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', turns INTEGER, cost REAL,
@@ -388,6 +396,30 @@ function tableExists(db: DatabaseSync, name: string): boolean {
   return db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) != null;
 }
 
+/** `CREATE TABLE` 里 `status` 那条 `CHECK (status IN (…))` 的枚举清单。 */
+const STATUS_CHECK_LIST = /status\s+TEXT\s+NOT NULL\s+CHECK\s*\(\s*status\s+IN\s*\(([^)]*)\)/i;
+
+/**
+ * 库里已经存在的 `work_items` 是不是**旧 DDL**（`status` 的 `CHECK` 六值、没有 `skipped`）；是就返回旧的枚举清单。
+ *
+ * SQLite 改不了 `CHECK`，唯一的就地升级是「建新表 → 拷行 → DROP → RENAME」那套重建。本层**不做重建**，
+ * 只认出来并让调用方报一条人能照做的错——理由：生产今天根本没有 `work_items`（`phase` 没有，第一次启动按新 DDL 建），
+ * 会撞上这条的只有「用旧代码 apply 过的演练库」；在一个已有的 34 列表上搬行，搬错一列就是静默的数据错，
+ * 这件事不该发生在启动 / 迁移这种一个人盯着的路径上。
+ *
+ * 表不在、或 `CHECK` 认不出（更老的 DDL / 手改过的）→ `null`：交给 `CHECK` 自己判，不替不认识的形状新加拒绝。
+ */
+export function staleStatusCheckOf(db: DatabaseSync): string | null {
+  const row = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'work_items'")
+    .get() as { sql?: unknown } | undefined;
+  if (row?.sql == null) return null;
+  const match = STATUS_CHECK_LIST.exec(String(row.sql));
+  if (match == null) return null;
+  const list = match[1].trim();
+  return /'skipped'/.test(list) ? null : list;
+}
+
 function ledgerState(db: DatabaseSync): LedgerState {
   const workItemsExists = tableExists(db, 'work_items');
   if (!tableExists(db, 'work_ledger_meta')) return { workItemsExists, phase: null, metaRow: null };
@@ -438,7 +470,7 @@ function assertNoIdCollision(...sources: readonly { id: string }[][]): void {
 }
 
 /**
- * 源行 `status` 掉出六值（G-42）：`work_items.status` 的 `CHECK` 迟早会抛，但在写之前先查一遍，
+ * 源行 `status` 掉出七值（G-42）：`work_items.status` 的 `CHECK` 迟早会抛，但在写之前先查一遍，
  * 才能把**每一行**的 id 与值都列出来（映射层只抛第一条）。同一个文案在 CLI 里是「数据问题，不是脚本错误」。
  */
 function assertStatusesInRange(...sources: readonly { table: string; rows: readonly { id: string; status: string }[] }[]): void {
@@ -454,7 +486,7 @@ function assertStatusesInRange(...sources: readonly { table: string; rows: reado
   if (details.length === 0) return;
   throw new WorkItemsWriteError(
     'out-of-range-status',
-    `源数据有越界状态值（六值之外，共 ${details.length} 行）：${details.join('，')}`,
+    `源数据有越界状态值（七值之外，共 ${details.length} 行）：${details.join('，')}`,
     ids,
     details,
   );
@@ -577,6 +609,17 @@ export function backfillWorkItems(db: DatabaseSync, options: BackfillOptions = {
     throw new WorkItemsWriteError(
       'half-migrated',
       'work_items 在但 work_ledger_meta 没有 phase 行：半截迁移，先 DROP 新表或恢复备份，不补插',
+    );
+  }
+  // 写之前先看 `CHECK`：旧 DDL 建出来的表收不了 `skipped`，而 `INSERT` 只给一句
+  // `CHECK constraint failed: work_items`，看不出是表旧还是数据脏（G-42 的预检也管不到表形状）。
+  // 放在上面两个早返回之后：半截 / 已清理各有自己的诊断，不要被这条盖掉。
+  const staleStatusCheck = staleStatusCheckOf(db);
+  if (staleStatusCheck != null) {
+    throw new WorkItemsWriteError(
+      'stale-status-check',
+      `work_items 是旧 DDL（status 的 CHECK 还是六值：${staleStatusCheck}），skipped 行写不进去；`
+        + 'SQLite 改不了 CHECK，本次没有写库：先 DROP TABLE work_items; DROP TABLE work_ledger_meta; 再重跑（步骤 1–5 会按新 DDL 重建账本）',
     );
   }
 

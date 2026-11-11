@@ -277,6 +277,12 @@ export function printVerify(say: (line: string) => void, result: VerifyResult): 
     say(`[步骤 5] approvals / audit 的 task_id 指向 work_items 里没有的行：${result.report.danglingTaskRefs.length} 条（只报告）`);
     for (const row of result.report.danglingTaskRefs.slice(0, 20)) say(`  - ${row.table}#${row.id} → ${row.taskId}`);
   }
+  if (result.report.skipReasonInconsistent.length > 0) {
+    say(`[步骤 5] status 与 skip_reason 不自洽：${result.report.skipReasonInconsistent.length} 行（只报告，不中止）`);
+    for (const row of result.report.skipReasonInconsistent.slice(0, 20)) {
+      say(`  - ${row.id}: status=${row.status} skip_reason=${row.skipReason === null ? 'NULL' : JSON.stringify(row.skipReason)}（${row.problem}）`);
+    }
+  }
   say(result.ok ? '[步骤 5] 通过：没有中止级问题' : `[步骤 5] 不符：${result.problems.length} 项中止级问题`);
 }
 
@@ -469,10 +475,17 @@ export function runMigrate(request: MigrateRequest): MigrateOutcome {
       }
       // G-42：越界状态值是数据问题，不是脚本错误。单独一条文案，并把每一行的 id 与值列出来。
       if (error instanceof WorkItemsWriteError && error.code === 'out-of-range-status') {
-        say('[步骤 3–4] 源数据有越界状态值，这是数据问题，不是脚本错误（status 只收六值：queued / running / completed / failed / cancelled / timeout）');
+        say('[步骤 3–4] 源数据有越界状态值，这是数据问题，不是脚本错误（status 只收七值：queued / running / completed / failed / cancelled / timeout / skipped）');
         for (const detail of error.details.slice(0, 20)) say(`  - ${detail}`);
         if (error.details.length > 20) say(`  … 还有 ${error.details.length - 20} 行没打`);
         say('[步骤 5] 整次 ROLLBACK：库里没有留下 work_items / phase 行；修数据（或补回正常状态）后再跑');
+        return { kind: 'exit', outcome: finish(MIGRATE_EXIT.aborted, 'write') };
+      }
+      // 表形状旧（旧 DDL 的六值 CHECK）：SQLite 改不了 CHECK，就地升级只有「重建表」那一条路，
+      // 而本层不做重建（规格 §1）：报错里已经把要敲的两句写全，守卫在 BEGIN 之前，本次没写库。
+      if (error instanceof WorkItemsWriteError && error.code === 'stale-status-check') {
+        say(`[步骤 3–4] 中止（stale-status-check）：${error.message}`);
+        say('[步骤 5] 本次没有写库：库里与跑之前一样');
         return { kind: 'exit', outcome: finish(MIGRATE_EXIT.aborted, 'write') };
       }
       const code = error instanceof WorkItemsWriteError ? error.code : 'unexpected';

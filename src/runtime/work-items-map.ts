@@ -14,8 +14,15 @@
 /** `work_items.kind`（`CHECK` 三值）。 */
 export type WorkItemKind = 'assignment' | 'subagent' | 'routine_run';
 
-/** `work_items.status`，与 `tasks.status` 同词（`CHECK` 六值）。 */
-export type WorkItemStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'timeout';
+/**
+ * `work_items.status`，与 `tasks.status` 同词再**多一个 `skipped`**（`CHECK` 七值）。
+ *
+ * `skipped` 只由定时运行（`kind='routine_run'`）产生：`scheduled_task_runs.status='skipped'` 原样抄过来
+ * （D151 的两档，写口在 `src/runtime/scheduler.ts:672-702` 的 `overlap` 与 `:890-912` 的 `restart-miss`）。
+ * 工单与分身永远不用这个词（`tasks` / `subagent_runs` 的 `CHECK` 仍是六值），所以读侧看到 `skipped`
+ * 只有一种含义——「这一档没跑」，不必再看 `kind` 才知道怎么解释；`skip_reason` 只在这种行上有值。
+ */
+export type WorkItemStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'timeout' | 'skipped';
 
 export const WORK_ITEM_STATUSES: readonly WorkItemStatus[] = [
   'queued',
@@ -24,6 +31,7 @@ export const WORK_ITEM_STATUSES: readonly WorkItemStatus[] = [
   'failed',
   'cancelled',
   'timeout',
+  'skipped',
 ] as const;
 
 export type WorkItemPriority = 'low' | 'normal' | 'high';
@@ -295,7 +303,7 @@ function toScheduledRunSkipReason(value: unknown): ScheduledRunSkipReason | null
   return value === 'overlap' || value === 'restart-miss' ? value : null;
 }
 
-/** 分身 / 定时运行共用的行级问题：必需 id 列与 status 六值。 */
+/** 分身 / 定时运行共用的行级问题：必需 id 列与 status 七值。 */
 function commonRowProblems(
   row: Record<string, unknown>,
   requiredFields: readonly string[],
@@ -311,7 +319,7 @@ function commonRowProblems(
   }
   const status = row?.status;
   if (isText(status) === false || !WORK_ITEM_STATUSES.includes(status as WorkItemStatus)) {
-    bad('row-invalid-status', 'status', `status 不在六值里：${String(status)}`);
+    bad('row-invalid-status', 'status', `status 不在七值里：${String(status)}`);
   }
   return problems;
 }
@@ -344,7 +352,7 @@ function taskRowProblems(row: TaskSourceRow, ctx: MapContext): ValidationError[]
     bad('row-missing-field', 'conversation_id', '缺执行者 DM（conversation_id）；executor_dm_id 不接受 NULL');
   }
   if (isText(row?.status) === false || !WORK_ITEM_STATUSES.includes(row.status as WorkItemStatus)) {
-    bad('row-invalid-status', 'status', `status 不在六值里：${String(row?.status)}`);
+    bad('row-invalid-status', 'status', `status 不在七值里：${String(row?.status)}`);
   }
   if (isText(row?.title) === false) bad('row-missing-field', 'title', '缺 title；work_items.title 不接受 NULL');
   // 时间列只抄源行。缺就报错，绝不写 `Date.now()`：dry-run 与 apply 必须给同一个结果。
@@ -493,6 +501,9 @@ function subagentRowProblems(row: SubagentSourceRow): ValidationError[] {
  * §2：`created_at` 抄 `started_at`、`updated_at` 是 `COALESCE(completed_at, started_at)`、
  * `delivered_at` 抄 `notified_at`、`title` 来自 `scheduled_tasks`、`meta` 只留 `trigger`。
  * 执行会话是 `NULLIF(worker_conversation_id,'')`，同样没有「等于 DM」那条等式。
+ *
+ * `status` 原样抄：`skipped` 只在这条路上出现（`tasks` / `subagent_runs` 的 `CHECK` 没有这个词），
+ * 带 `skip_reason` 与 `scheduled_at` 一起进账本，读侧不必再回源表推断「为什么没跑」。
  */
 export function mapScheduledRunToWorkItem(runRow: ScheduledRunSourceRow): WorkItem {
   const [problem] = scheduledRunRowProblems(runRow);
@@ -656,7 +667,7 @@ function chainReturnsTo(
 /**
  * 输入预检。**不抛**：所有问题收进 `errors[]`，CLI 按它非 0 退出。
  *
- * 覆盖：路径缺失、库打不开（调用方传入的消息）、源行缺必需字段 / 状态不在六值里 / 优先级非法 /
+ * 覆盖：路径缺失、库打不开（调用方传入的消息）、源行缺必需字段 / 状态不在七值里 / 优先级非法 /
  * 时间戳缺失、`continue_of` 悬空。
  */
 export function validateInputs(inputs: MigrationInputs): ValidationResult {

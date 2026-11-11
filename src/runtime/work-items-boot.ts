@@ -42,7 +42,7 @@ import {
   type InFlightReport,
 } from '../cli/upgrade-guard.js';
 import { ensureBackup, type BackupOutcome } from '../cli/work-items-migrate.js';
-import { backfillWorkItems, createWorkItemsSchema, ensureWorkItemFiveColumns } from './work-items-write.js';
+import { backfillWorkItems, createWorkItemsSchema, ensureWorkItemFiveColumns, staleStatusCheckOf } from './work-items-write.js';
 import {
   assertWorkItemsVerified,
   ledgerTableExists,
@@ -154,6 +154,17 @@ export function bootWorkItems(db: DatabaseSync, opts: WorkItemsBootOptions): voi
   const workItemsExists = tableExists(db, 'work_items');
   const sourceRows =
     countRows(db, 'tasks') + countRows(db, 'subagent_runs') + countRows(db, 'scheduled_task_runs');
+
+  // 旧 DDL（六值 CHECK）建出来的 `work_items` 收不了 `skipped`。启动路径**不重建表**（理由见
+  // `staleStatusCheckOf`），但也不能默默带着一个「下次写入就炸」的库 listen：写一行日志。
+  // 真正拒绝在 `backfillWorkItems()`（本次会写行的那条路），这里只保证“不静默”。
+  const staleStatusCheck = staleStatusCheckOf(db);
+  if (staleStatusCheck != null) {
+    say(
+      `[c1f2] 注意：work_items 是旧 DDL（status 的 CHECK 还是六值：${staleStatusCheck}），收不了 skipped 行。`
+        + '本次不写库所以不修；要写之前先 DROP TABLE work_items; DROP TABLE work_ledger_meta; 再重启（SQLite 改不了 CHECK）',
+    );
+  }
 
   // ---- 5. phase=cleaned：步骤 7 已经做完，旧三表不在。**不再建空表**（建了会让看板像没有工单）。
   if (meta?.phase === 'cleaned') {

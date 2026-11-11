@@ -10,14 +10,16 @@
  * | N1 | 空库（旧三表 0 行、没有 `runtime.db`） | `phase=backfilled` 全 0，不备份、不读 `runtime.db` |
  * | N2 | 有旧行、没有 `runtime.db` | exit 3，`work_ledger_meta` 不存在 |
  * | N3 | 有旧行、harness 有非终态 | exit 3，没有新表 |
- * | N4 | 有旧行、在途为空 | 提交；日志「未做步骤 7」；五列与源行一致；旧表行数不变 |
+ * | N4 | 有旧行、在途为空 | 提交；日志「未做步骤 7」；五列与源行一致（含一条 `skipped`）；旧表行数不变 |
  * | N5 | N4 之后再启动一次 | `migrated_at` 不变、行数不变、不再做一套备份、日志「跳过补插」 |
  * | N6 | 源表水线变新 / 行数变了 | exit 5，不补插，已有行 status 不变 |
  * | N7 | 表在、删掉 meta 行（旧三表还有行） | exit 5，不插入 |
  * | — | 表在、无 meta、但旧三表 0 行 | 按空库首启补上 meta（§2 表头一行） |
  * | — | `phase=cleaned` 且旧表已 DROP | 跳过，**不建空表** |
  * | — | 按旧 DDL apply 过的副本（缺五列） | 跳过路径把五列 `ALTER` 回来（只补 schema、不碰数据） |
+ * | — | 表是旧 DDL（六值 `CHECK`） | 启动不重建表，但必须打一行日志（否则下次写入才炸） |
  * | — | `verifyWorkItems()` 对五列不一致 | `ok=false` + `five-column`（步骤 5 会判失败 → exit 4） |
+ * | — | `status='skipped'` 与 `skip_reason` 不自洽 | 只进 `report`，不挡步骤 5（写口不会产生这种行） |
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -33,7 +35,8 @@ process.env.PI_BOT_DATA = root;
 const { BotDb } = await import('../src/db.js');
 const { WorkItemsBootError, bootWorkItems } = await import('../src/runtime/work-items-boot.js');
 const { readLedgerMeta, verifyWorkItems } = await import('../src/runtime/work-items-verify.js');
-const { createWorkItemsSchema } = await import('../src/runtime/work-items-write.js');
+const { createWorkItemsSchema, staleStatusCheckOf } = await import('../src/runtime/work-items-write.js');
+const { useSixValueStatusCheck } = await import('./helpers/workitems-old-check.js');
 
 const T0 = 1_700_000_000_000;
 /** 固定的「现在」：比所有源行时间都晚，`migrated_at` 才稳定。 */
@@ -218,13 +221,23 @@ function seedLegacy(db: BotDb): void {
   );
   insert(db.db, 'subagent_runs', subagentRow());
   insert(db.db, 'scheduled_tasks', planRow());
-  // 注意：D151 的 `status='skipped'` **不在** `work_items.status` 的六值里（G-42 会拦），
-  // 所以这里用六值内的 `failed` 验 `skip_reason` / `scheduled_at` / `woken_at` 的抄写。
-  // 生产库里目前没有 skipped 行；这个缺口已写进交付回执（不在本单范围）。
+  // D151 的 `status='skipped'` 是 `work_items.status` 的第七值（只由定时运行产生）：这里就要它是真的，
+  // 否则「切负日源表里有跳过行」永远只是纸上的一句话。三列（`skip_reason` / `scheduled_at` / `woken_at`）
+  // 一起进账本，`sr2` 则守住「`skip_reason` 不在两值里就当 NULL」。
   insert(
     db.db,
     'scheduled_task_runs',
-    runRow({ id: 'sr1', status: 'failed', skip_reason: 'overlap', result: '', completed_at: T0 + 210_000 }),
+    runRow({
+      id: 'sr1',
+      status: 'skipped',
+      skip_reason: 'overlap',
+      worker_conversation_id: null,
+      runtime_task_id: null,
+      turns: null,
+      cost: null,
+      result: '',
+      completed_at: T0 + 210_000,
+    }),
   );
   insert(
     db.db,
@@ -370,6 +383,7 @@ test('N4 有旧行、在途为空：提交；五列与源行一致；旧表行�
     assert.equal(tl.woken_at, null);
     // 五列往返（D151 / D157 的三列 + skipped 的槽位）：
     const skipped = workItem(db.db, 'sr1');
+    assert.equal(skipped.status, 'skipped', '第七值原样进账本');
     assert.equal(skipped.scheduled_at, T0 + 200_000);
     assert.equal(skipped.skip_reason, 'overlap');
     assert.equal(skipped.woken_at, null);
@@ -584,6 +598,90 @@ test('verifyWorkItems：五列与源行不一致就判失败（步骤 5 → exit
     assert.ok(slotProblem != null);
     assert.match(slotProblem.message, /scheduled_at/);
     assert.ok(slotProblem.ids.includes('sr1'));
+  } finally {
+    db.close();
+  }
+});
+
+// ---------------------------------------------------------------- 旧 DDL 的六值 CHECK
+
+test('旧 DDL（status 六值 CHECK）：启动不重建表，但日志必须写明（不许静默坏在下次写入）', () => {
+  const dir = caseDir('stale-check');
+  const db = openBot(dir);
+  try {
+    seedLegacy(db);
+    writeRuntimeDb(dir);
+    // 「用旧代码 apply 过」的形状：phase=backfilled、行数指纹对得上，只是 CHECK 少一个 skipped。
+    db.db.exec('BEGIN IMMEDIATE');
+    createWorkItemsSchema(db.db);
+    db.db.exec('COMMIT');
+    useSixValueStatusCheck(db.db);
+    db.db
+      .prepare(
+        "INSERT INTO work_ledger_meta (id, phase, tasks_n, subagent_n, routine_n, migrated_at) VALUES (1, 'backfilled', 2, 1, 2, ?)",
+      )
+      .run(NOW);
+
+    const lines = runBoot(db, dir);
+    // 行为不变：水线干净就是跳过，不在这里做表重建。
+    assertLogged(lines, '跳过补插');
+    assert.equal(staleStatusCheckOf(db.db) != null, true, '启动路径不许偷偷重建表');
+    // 但要说话：否则第一次写 skipped 行时才炸在 `CHECK constraint failed` 上，没人知道是表旧。
+    assertLogged(lines, 'work_items 是旧 DDL');
+    assertLogged(lines, 'DROP TABLE work_items; DROP TABLE work_ledger_meta;');
+    assert.equal(readLedgerMeta(db.db)?.phase, 'backfilled', '跳过路径不写库');
+  } finally {
+    db.close();
+  }
+});
+
+// ---------------------------------------------------------------- 步骤 5：skipped 与 skip_reason
+
+test('verifyWorkItems：status 与 skip_reason 不自洽只进报告，不挡步骤 5', () => {
+  const dir = caseDir('skip-reason');
+  const db = openBot(dir);
+  try {
+    insert(db.db, 'scheduled_tasks', planRow());
+    const runOf = (id: string, slot: number, overrides: Row) =>
+      insert(
+        db.db,
+        'scheduled_task_runs',
+        runRow({
+          id,
+          scheduled_at: slot,
+          started_at: slot,
+          completed_at: slot,
+          notified_at: null,
+          worker_conversation_id: null,
+          runtime_task_id: null,
+          turns: null,
+          cost: null,
+          result: '',
+          ...overrides,
+        }),
+      );
+    // 写口产生的形状：skipped 必然带原因（scheduler.ts:672-702 / :890-912）。
+    runOf('sr_ok', T0 + 100_000, { status: 'skipped', skip_reason: 'overlap' });
+    // 手造 / 未知原因：skipped 但没原因（映射层按 NULL 落列），UI 落到「这次跳过」。
+    runOf('sr_no_reason', T0 + 200_000, { status: 'skipped', skip_reason: null });
+    // 反方向：不是 skipped 却带了原因（只有手改才会出现）。
+    runOf('sr_extra_reason', T0 + 300_000, { status: 'completed', skip_reason: 'overlap' });
+    // 两值之外的脏值：两侧都归一成 NULL，不算不自洽（与 toScheduledTaskRun() 同一个口径）。
+    runOf('sr_weird', T0 + 400_000, { status: 'failed', skip_reason: 'weird' });
+    writeRuntimeDb(dir);
+    runBoot(db, dir);
+
+    const result = verifyWorkItems(db.db);
+    // 只报告：`ok` 仍然是 true，步骤 5 不会被它挡住（否则又给切换日加了一个阻塞点）。
+    assert.equal(result.ok, true, result.problems.map((problem) => problem.message).join('；'));
+    assert.deepEqual(
+      result.report.skipReasonInconsistent.map((row) => `${row.id}:${row.problem}`),
+      ['sr_no_reason:skipped-without-reason', 'sr_extra_reason:reason-without-skipped'],
+    );
+    assert.ok(
+      result.report.notes.some((note) => note.includes('status 与 skip_reason 不自洽')),
+      result.report.notes.join('\n'),
+    );
   } finally {
     db.close();
   }
