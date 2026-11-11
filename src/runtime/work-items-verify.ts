@@ -7,13 +7,14 @@
  * `--cleanup` 把它当前置（规格步骤 7 的「步骤 5 再通过」）。
  *
  * 两种口径（{@link VerifyScope}）：`--apply` / `--dry-run` / `--verify-only` / 启动闸门问的是「迁移时刻对不对」，
- * 双向比；`--cleanup` 问的是「切换之后、DROP 之前源表的行是不是都还在」，**单向包含 + 只比 migrated 子集**
- * （G-54：切换后 `work_items` 只会长，双向比会让步骤 7 永远跑不动）。
+ * 双向比；`--cleanup` 问的只有一件事——**旧三表的每一行还在不在 `work_items` 里（按 `id` + `kind`）**
+ * （G-54：切换后 `work_items` 只会长，双向比会让步骤 7 永远跑不动；G-57：切换后被改过的旧行不是迁移错）。
  *
- * 中止级（`problems`，调用方给退出码 4 / 6）：行数、id 集合（migration 口径双向 / cleanup 口径单向）、
- * status 分布、父链悬空 / 环、`continue_of` 悬空、映射之后仍重复的执行会话、源行
- * `task_conversation_id = conversation_id` 却留了执行会话、缺 `work_items` / 缺 `work_ledger_meta`、
- * C1-f2 §3.1 的五列与源行不一致。
+ * 中止级（`problems`，调用方给退出码 4 / 6）：行数、id 集合（migration 口径双向 / cleanup 口径单向且按
+ * `(id, kind)`）、status 分布（**只 migration 口径**）、父链悬空 / 环、`continue_of` 悬空、映射之后仍重复的
+ * 执行会话、源行 `task_conversation_id = conversation_id` 却留了执行会话、缺 `work_items` / 缺
+ * `work_ledger_meta`、C1-f2 §3.1 的五列与源行不一致（**只 migration 口径**；cleanup 口径下它只进
+ * 「跳过 N 行」那条注，见 {@link VerifyResult.report}.cleanupDrift）。
  *
  * 只进报告（`report`，不中止）：`depth` 与父链条数不一致（源行 `depth>1` 的父常常已经不在了）、
  * `schedule_id` 悬空（计划可删，运行历史还在）、`approvals.task_id` / `audit.task_id` 指向没人认识的行、
@@ -97,6 +98,12 @@ export interface VerifyResult {
       skipReason: string | null;
       problem: 'skipped-without-reason' | 'reason-without-skipped';
     }[];
+    /**
+     * cleanup 口径下「不比」的漂移行（G-57）：两侧都有的 migrated 行里，`status` / §3.1 五列已经对不上的那些。
+     * 它们不是中止级（切换后被改过是常态），只用来写日志让别人在步骤 7 当天看得出「对账放过了几行真改动」。
+     * `rows` 去重（同一行可能 status 与五列都漂），`migration` 口径下永远是 `null`（那里是要中止的 `problems`）。
+     */
+    cleanupDrift: { rows: number; status: number; fiveColumn: number } | null;
     /** 跳过了哪几项、为什么（源表已清理等）。 */
     notes: string[];
   };
@@ -108,8 +115,12 @@ export interface VerifyResult {
  * - `migration`（默认）：**迁移时刻**对不对——源表与 `work_items` 双向 id 集合相等、逐状态计数相等、
  *   行数相等。`--apply` / `--dry-run` 的提交前钩子、`--verify-only`、启动闸门都用它（这几处库里还没有
  *   「切换后新写的行」，双向才是对的判据）。
- * - `cleanup`：**切换之后、DROP 之前**——源表 ⊆ `work_items`（源表每一行都要在新表里），逐状态计数只统计
- *   migrated 子集，新表多出来的行不参与。`--cleanup` 的前置用它（G-54）。
+ * - `cleanup`：**切换之后、DROP 之前**——只有一条判据：源表的每一行都还在 `work_items` 里，按
+ *   `(id, kind)` 两个键认（三张源表的 id 空间不共享，只比 id 会把跨 kind 的碰撞当成存在）。**不比**
+ *   status / `resume_round` / `scheduled_at` / `skip_reason` / `woken_at`（G-57）：迁移时刻对不对在
+ *   `--apply` 那一刻已经双向验过；之后再比，只会把切换后正常发生的变更（对旧工单点「继续」、旧定时任务
+ *   写槽位、新写口推进同一行）误判成错误——而步骤 7 当天没有「改代码走后门」这条路。`--cleanup` 的前置
+ *   用它（G-54 / G-57）。
  */
 export type VerifyScope = 'migration' | 'cleanup';
 
@@ -353,9 +364,10 @@ function fiveColumnMismatches(db: DatabaseSync, items: ReadonlyMap<string, WorkI
  *
  * 调用方不用自己判 `ok` 之外的细节——`problems` 非空就是「对账不符」，`report` 里是可以带着往前走的清单。
  *
- * `options.scope` 只改「行数 / id 集合 / status 分布」这三项的比法（见 {@link VerifyScope}）：
- * 其余七项（父链、`continue_of`、重复会话、五列…）在两种口径下完全一样——它们判的都是**行本身自洽**，
- * 与「新表多不多行」无关，放宽它们就等于漏掉真问题。
+ * `options.scope` 只改「行数 / id 集合 / status 分布 / §3.1 五列」这四项的比法（见 {@link VerifyScope}）：
+ * 其余七项（父链悬空与环、`continue_of`、重复会话、DM 会话没置空…）在两种口径下完全一样——它们判的是
+ * **行本身自洽**，与「新表多不多行」无关，放宽它们就等于漏掉真问题。五列是例外（G-57）：它比的是**可变列**，
+ * 切换之后本来就该变，所以 cleanup 口径下只计数、不中止。
  */
 export function verifyWorkItems(db: DatabaseSync, options: VerifyOptions = {}): VerifyResult {
   const scope: VerifyScope = options.scope ?? 'migration';
@@ -367,6 +379,7 @@ export function verifyWorkItems(db: DatabaseSync, options: VerifyOptions = {}): 
     danglingTaskRefs: [],
     samples: [],
     skipReasonInconsistent: [],
+    cleanupDrift: null,
     notes,
   };
   const empty: VerifyResult = {
@@ -380,8 +393,8 @@ export function verifyWorkItems(db: DatabaseSync, options: VerifyOptions = {}): 
 
   if (scope === 'cleanup') {
     notes.push(
-      'cleanup 口径：只要求「源表 ⊆ work_items」（源表每一行都还在），逐状态计数只比 migrated 子集；'
-        + '切换之后新写进 work_items 的行不参与对账（G-54）',
+      'cleanup 口径：只验「源表每一行都还在 work_items 里（按 id + kind）」；不比 status / resume_round / '
+        + '定时槽位列——迁移时刻对不对在 --apply 那一刻已经双向验过（G-57）',
     );
   }
 
@@ -457,6 +470,8 @@ export function verifyWorkItems(db: DatabaseSync, options: VerifyOptions = {}): 
   ] as const;
 
   // ---- 1 / 2 / 3：行数、id 集合、status 分布（比法取决于口径，见 VerifyScope）
+  // cleanup 口径下只累计「哪几行的 status 已经对不上」（G-57）：不中止，但要能写进日志。
+  const driftedStatusIds = new Set<string>();
   for (const source_ of sources) {
     if (source_.rows == null) {
       if (source_.metaCount != null && (byKind[source_.kind] ?? 0) !== source_.metaCount) {
@@ -472,12 +487,17 @@ export function verifyWorkItems(db: DatabaseSync, options: VerifyOptions = {}): 
     const sourceIds = new Set(source_.rows.map((row) => row.id));
     const workKindIds = new Set(items.filter((item) => item.kind === source_.kind).map((item) => item.id));
     if (scope === 'cleanup') {
-      // migrated 子集 = `work_items` 里 id 能在对应源表里找到的那些行。
-      // 为什么不是 `created_at <= migrated_at`：回填按规格「id 原样保留」（§0 / §1），迁移出来的行与源行
-      // 一一对应，而切换之后新派生的行由新代码生成新 id（`t…` / `sa…`）——源表里必然没有它。所以「id 在源表里」
-      // 恰好就是「迁移过来的那一批」，而且不依赖时钟：`--apply` 在 `phase='backfilled'` 之后再跑会把
-      // `migrated_at` 推到最新源行（`refreshMeta`），拿时间水线当判据会把「两次 apply 之间新代码写的行」
-      // 也算成 migrated → 又变成假红。
+      // 迁移对不对在 `--apply` 那一刻已经双向验过（D155 / D166）。切换之后只剩一个问题值得回答：
+      // **旧表这行还在新账本里吗**。`(id, kind)` 两个键都要：三张源表的 id 空间不共享，只比 id 会把
+      // 「同一个 id 挂在另一个 kind 上」当成存在，把一条真漏迁放过去。
+      //
+      // 不比 status / `resume_round` / 定时槽位列：切换之后 `work_items` 的 `status` / `resume_round` /
+      // `scheduled_at` 本来就该变（新写口推进同一行），旧代码回滚窗口里点「继续」也会改旧行——拿它们卡前置，
+      // 步骤 7 当天必红，而那一步不可回滚、也没有改代码的后门。
+      //
+      // migrated 子集按 **id 在源表里** 认，不按 `created_at <= migrated_at` 水线：`--apply` 在
+      // `phase='backfilled'` 之后再跑会把 `migrated_at` 推到最新源行（`refreshMeta`），水线判据会把「两次 apply
+      // 之间新代码写的行」也算成 migrated → 假红；回填「id 原样保留」+ 新代码生成新 id，id 判据与时钟无关。
       const migrated = items.filter((item) => item.kind === source_.kind && sourceIds.has(item.id));
       const missing = [...sourceIds].filter((id) => !workKindIds.has(id));
       if (missing.length > 0) {
@@ -487,12 +507,11 @@ export function verifyWorkItems(db: DatabaseSync, options: VerifyOptions = {}): 
           ids: missing.slice(0, VERIFY_SAMPLE_LIMIT),
         });
       }
-      const sourceStatus = statusCountsOf(source_.rows);
-      const targetStatus: Record<string, number> = {};
-      for (const item of migrated) bump(targetStatus, item.status);
-      pushStatusCountProblem(problems, source_.table, sourceStatus, targetStatus, '新表 migrated 子集');
-      // 行数不比：`work_items` 的总行数在切换之后只会长（新派单 / 新运行），拿它跟源表行数比必红。
-      // 源表的每一行都被 `missing` + `migrated` 覆盖了，migrated 行数 = 源表行数（有缺就是上面那条 id-set）。
+      // 漂移只统计两侧都有的 migrated 行（`missing` 已经在上一条报过，不在这里重复算）。
+      const sourceById = new Map(source_.rows.map((row) => [row.id, row]));
+      for (const item of migrated) {
+        if ((sourceById.get(item.id) as SourceRow).status !== item.status) driftedStatusIds.add(item.id);
+      }
       const extra = workKindIds.size - migrated.length;
       notes.push(
         `${source_.table}：migrated 子集 ${migrated.length} 行参与对账`
@@ -521,9 +540,19 @@ export function verifyWorkItems(db: DatabaseSync, options: VerifyOptions = {}): 
     report.samples.push({ table: source_.table, ids: sampleOf(source_.rows) });
   }
 
-  // ---- 10：C1-f2 §3.1 的五列（中止级：回填没抄全就不能切读）
+  // ---- 10：C1-f2 §3.1 的五列（migration 口径下是中止级：回填没抄全就不能切读；cleanup 口径下只计数）
   const columnMismatches = fiveColumnMismatches(db, itemById);
-  if (columnMismatches.length > 0) {
+  if (scope === 'cleanup') {
+    // G-57：cleanup 口径不比这五列。但要把「有多少行已经对不上」写进日志——步骤 7 那天人看数字才知道
+    // 对账放过了几行真改动，还是本来就没动过。去重（同一行可能 status 与五列都漂）。
+    const columnIds = new Set(columnMismatches.map((item) => item.id));
+    const driftIds = new Set([...driftedStatusIds, ...columnIds]);
+    report.cleanupDrift = { rows: driftIds.size, status: driftedStatusIds.size, fiveColumn: columnIds.size };
+    notes.push(
+      `跳过 ${driftIds.size} 行（切换后被修改的旧行不参与状态比对：status 改过 ${driftedStatusIds.size} 行、`
+        + `resume_round / 定时槽位等五列改过 ${columnIds.size} 行）`,
+    );
+  } else if (columnMismatches.length > 0) {
     const columns = [...new Set(columnMismatches.map((item) => item.column))];
     const sample = columnMismatches
       .slice(0, 5)

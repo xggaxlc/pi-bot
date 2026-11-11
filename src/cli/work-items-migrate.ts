@@ -12,8 +12,8 @@
  *                      并重跑步骤 5（已有行永不覆盖），日志写明「本次补插 N 行」
  *   --verify-only      只读对账：不开事务、不备份、不读 `runtime.db`；同样打步骤 5 摘要
  *   --cleanup          步骤 7：只读前置（对账 + 新行闸）→ 备份 → DROP 旧三表 + `phase='cleaned'`
- *                      对账走 cleanup 口径（源表 ⊆ `work_items` + 只比 migrated 子集，G-54）：
- *                      切换之后 `work_items` 只会长，双向比会让步骤 7 永远跑不动
+ *                      对账走 cleanup 口径：**只验「旧三表每一行都还在 `work_items` 里（按 id + kind）」**，
+ *                      不比 status / 五列（G-54：切换后 `work_items` 只会长；G-57：切换后被改过的旧行不是迁移错）
  *
  * 退出码（**该拒绝时必须非 0**，C 系列判据直接读这个）：
  *
@@ -557,8 +557,9 @@ export function runMigrate(request: MigrateRequest): MigrateOutcome {
     peek = openDb(botDbPath, { readOnly: true });
     meta = readLedgerMeta(peek);
     if (meta != null && meta.phase === 'backfilled') {
-      // cleanup 口径（G-54）：只问「源表的行是不是都还在这」，不再要求新表没有多余行——
-      // 切换之后新派单 / 新运行只写 `work_items`，双向比会让步骤 7 永远跑不动。
+      // cleanup 口径（G-54 / G-57）：只问「旧三表的每一行是不是都还在 `work_items` 里（按 id + kind）」。
+      // 迁移对不对在 `--apply` 那一刻已经双向验过；切换之后 `work_items` 只会长、被改过的旧行也不是迁移错，
+      // 拿双向 / 逐状态 / 五列卡这一步会让步骤 7 永远跑不动。
       pre = verifyWorkItems(peek, { scope: 'cleanup' });
       watermark = sourceWatermark(peek);
       rehearsal = rehearseSummary(peek);

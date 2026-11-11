@@ -3029,3 +3029,18 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：不在本决策里改运行时代码；不把 P-d 或 S-d 写成已经进 0.6.0（划线在 `docs/refactor/11-plan-060.md`，推荐都不进；要改划线先改交接单）；不把步骤 7 放进启动；不把空夹具的 3.905 s 当成生产 `runtime.db` 的预期。
 - **验证**：见 `docs/release/rc-060.md` 与 `docs/refactor/11-plan-060.md`。本决策本身只改文档。
 - **风险与回滚**：若仍按 0.4.0 的窗口单对 v0.2.0 的生产工作树跑脚本，脚本不存在，窗口在停机后才发现。回滚本决策 = revert 文档 PR，不动任何数据库。
+
+### D166. `--cleanup` 的前置只验「旧表每一行都在新账本」（G-57）
+
+- **日期**：2026-11-11
+- **状态**：已落地
+- **背景**：G-54（PR #197，`59d1e87`）把 `--cleanup` 前置的对账收窄成「源表 ⊆ `work_items` + 只比 `migrated` 子集」，步骤 7 不再永远跑不动。但 `migrated` 子集仍按**列**比：`status`、`resume_round`（点「继续」会 +1）、定时槽位相关列都在比较范围内。切换之后旧代码仍能写旧表（回滚窗口；`--apply` 之后是双向），观察期 7 天里「对旧工单点继续」「旧定时任务写槽位」都会让源行偏离迁移时快照 → 步骤 7 当天 `--cleanup` 前置 exit 6（卡 `status-count` / `five-column`），而那时已在执行窗口里，改代码走后门来不及。G-57 卡里原本倾向「迁移时快照」，PM 2026-11-11 推翻成更简单的口径。
+- **决定**：
+  1. **cleanup 口径只剩一个判据：旧三表的每一行都还在 `work_items` 里，按 `(id, kind)` 两个键认。** 缺一行就 exit 6（真漏迁，DROP 会删掉它）。两个键都要：`tasks` / `subagent_runs` / `scheduled_task_runs` 的 id 空间不共享，只比 `id` 会把跨 `kind` 的碰撞当成存在。
+  2. **`status` / `resume_round` / `scheduled_at` / `skip_reason` / `woken_at` 整列退出 cleanup 对账。** 理由：迁移对不对在 `--apply` 那一刻已经由步骤 5 双向验过（行数 + id 双向 + 逐状态计数 + 五列）；之后再比 `status` 只能证明「切换后没人动过」，而 `work_items` 的 `status` / `resume_round` / 定时槽位列在切换后**本来就该变**，旧代码在回滚窗口里点「继续」也是合法写入。**快照法（口径①）一分安全性都不多**，还要多一套基准（存哪里、`--apply` 重跑怎么刷新、回滚后怎么对齐），维护面换不来判据。
+  3. **保留结构性检查**：父链悬空 / 成环、`continue_of` 悬空、映射之后仍重复的执行会话、源行 `task_conversation_id = conversation_id` 却留了执行会话、缺 `work_items` / 缺 `work_ledger_meta`。它们判的是「行本身自洽」，与「新表多不多行」无关。
+  4. **cleanup 口径改打一行可 grep 的注**：`跳过 N 行（切换后被修改的旧行不参与状态比对：status 改过 X 行、resume_round / 定时槽位等五列改过 Y 行）`（`N` 按行去重，只统计两侧都有的 migrated 行）。`VerifyResult.report.cleanupDrift` 同时给这三个数。
+  5. **`migration` 口径一字不改**：`--apply` / `--dry-run` / `--verify-only` / 启动闸门仍然双向、仍然比 `status` 与五列（「迁移时刻对不对」的判据没变）。`--allow-newer-source` 的语义不变。
+- **不做**：不改「只读前置 → 备份 → DROP」的顺序；不手写 DROP、不加表 / 迁移 / `phase` 语义；不动「源表有晚于 `migrated_at` 的行」的新行闸（D155 决定 4 / G-41：真实旧代码写入会顺手刷 `updated_at`，仍停在 `cleanup-gate`，用 `--allow-newer-source` 显式放行）；`--cleanup` 不进 0.4.0（只到步骤 6），不在 0.4.0 分支上真跑。
+- **验证**：`test/workitems-cli.test.ts` ⑰–⑳ 新增：⑰ 观察期点「继续」（`failed→running` + `resume_round+1`）后 `--cleanup` exit 0 且日志写明跳过 1 行；⑱ 旧定时任务写槽位列（`scheduled_at` / `skip_reason` / `woken_at`）后仍 exit 0；⑲ `work_items` 那侧的 `status` / `resume_round` 在切换后变过也 exit 0（旧 ⑰ 的期望已翻转）；⑳ 同一个 id 换了 `kind` 仍然 exit 6、不 DROP。⑯（真漏迁仍 exit 6）与 ⑦（新行闸 6 与 `--allow-newer-source`）未动。先红后绿：改实现前同一组用例 `fail 3`（`status-count` + `five-column`，exit 6），改后 21/21 绿。门禁 `npm run typecheck && npm test` 全绿（1264 → **1267**）。
+- **风险与回滚**：① 放宽只到「不丢行」——真漏迁（含跨 `kind` 的 id 碰撞）仍然 exit 6，反向保护由 ⑯ / ⑳ 钉住；② 切换后被改过的旧行，其改动**不会**进 `work_items`（DROP 的是旧表的现值），这是口径② 明说的代价，日志里的「跳过 N 行」就是给人看这件事；③ 若要把 `status` / 五列加回 cleanup 口径，步骤 7 会重新变成观察期 7 天后必红——别为了「更严」加回去。回滚 = `git revert` 本 PR：只改对账口径与日志，不动数据；已经 `phase='cleaned'` 的库不受影响。
