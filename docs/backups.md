@@ -83,6 +83,18 @@ stamp 下的所有文件算一「份」：删就整份删，只删一半会留�
 - 过期：每日那一轮顺带 `pruneTrash()`，按**名字里的 stamp** 判断（不看 mtime —— `cp -a`、解包都会改 mtime）。
   单个删不掉只 warn，不影响其它条目。
 
+### uploads 的回收站（D180）
+
+保留期 / 配额清出来的附件不 `unlink`：`UploadsGc` 把它们 **rename** 进 `trash/uploads/<日期>/<botId>/<storedName>`，
+满 7 天才物理删。同一个 `trash/` 目录下，但和 Bot 回收站是两套（`pruneUploadsTrash` 只删过期的文件，不碰 `bots--*`）。
+
+- 只搬不拷：`rename` 在同一个文件系统里是原子的；搬失败文件留在 `uploads/`（安全的那一边），**没有** copy-then-delete。
+- 启动剪枝只搬不删；物理删在每日那一轮里、**排在备份成功之后** —— 备份失败的一轮一个文件都不会删。
+- 列 / 恢复：`GET /api/trash/uploads`（`bucket` / `botId` / `storedName` / `bytes` / `trashedAt` / `taken`，无路径）、
+  `POST /api/trash/uploads/restore`（同名 409 不覆盖）。
+- 把 `uploads.retentionDays` 调小且没带 `confirm=1` → 409，正文带「将多移出多少个文件」；自动扫不走这条。
+- 设置页的「回收站 N 个文件」= `GET /api/uploads/usage` 的 `trashFiles`，与 `listTrashedUploads()` 同源。
+
 **搬回来补不回的：**
 
 - 未完成工单已被结算（`routes/bots.ts` 删前调 `settleTasksOfDeletedBot`）。
