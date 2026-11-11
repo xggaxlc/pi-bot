@@ -85,6 +85,35 @@ sequenceDiagram
 
 **「让它跟进」**：`POST /api/schedules/:id/runs/:runId/follow` 把一条已经直投的运行补成一次叫醒（同 `sched-notify:<runId>`，所以重试不会叫醒两次）。计划不存在 / 运行不属于该计划 → 404；`notified_at` 为 `null`（静默运行，或卡片没写上）→ 409「这次没有送到聊天，不能跟进」；`woken_at` 已有 → 200 `{ followed: true }` 且不再提交；`submit` 抛错 → 500「没能让它跟进」，不写 `woken_at`。
 
+### 2.4.1 `watch`：先跑检查，有内容才创建主运行（S-f / D182）
+
+`kind: 'watch'` 是第四种调度：**时钟与 `every` 同形**（`every: '10m'` = 每 N 分钟一个检查点，N 存在这一行的 `every_ms` 上，**不进全局 `settings.yaml`**），但到点先跑一次**检查**，检查没内容就把这一档吞掉。
+
+```
+app.routine（每只启用计划一只，S-d）
+  wait  → sleepUntil(next_run_at)
+  到点  → 先认掉这一档（next_run_at 推到下一次）
+        → check 相位：同一个模型、同一条 prompt、另开一个短会话（sched:check:<id>）
+            ├─ 整段 [SILENT] / 空  → 回 wait，不创建主运行（只留一行检查记录，result 为空）
+            ├─ 有内容 + 主运行空闲 → launchRun(..., { slot })，主运行是**独立会话**
+            ├─ 有内容 + 主运行在跑 → 一行 skipped / overlap，不新开
+            └─ 抛错 / 超时        → 现有失败投递（卡片），**不是静默**
+```
+
+五条口径：
+
+1. **静默判定不新写一套**：`shouldDeliverRunResult`——**整段**就是 `[SILENT]` 才算；混着正文的那一行不算（`巡检完毕，一切正常 [SILENT]` 要开主运行）。
+2. **检查会话的两个前缀约束**：`taskId` 以 `sched:` 开头（`threads.ts` 按前缀选 `thread/routine` 提示词段，「没异常就整段只写 `[SILENT]`」这句在那段里；写成别的就等于每 N 分钟一次主运行），且**不等于** `sched:<scheduleId>`（否则 `continue` 会把短会话当成上一轮的长会话接下去）。它是 `kind: 'task'` 会话，`listThreads()` 只列 `dm`，所以永远不进侧栏。
+3. **检查也占一个并发名额**：`scheduled_tasks.check_run_id` + `countRunningScheduledTasks()` 把两列一起数；满 3 个时第 4 只连检查都不启动（`next_run_at` 不动、30 秒后再看，与其它 kind 同一道闸门）。
+4. **检查自己也有墙钟**：`timeoutMin` 与主运行同一个设置，过点按失败收尾。
+5. **回滚不能只 revert**：旧代码不认识 `watch`，留着行会被当普通计划。先把这些行停用再回退版本：
+
+```sql
+UPDATE scheduled_tasks SET enabled = 0, next_run_at = NULL WHERE schedule_kind = 'watch';
+```
+
+（`check_run_id` 列留着不 DROP，旧代码不读它。`app.routine` 的 checkpoint 在回退时若是 `{phase:'check'}`，旧代码会报未知相位——所以先停用、等检查跑完再切版本。）
+
 ### 2.1.1 静默语义与卡片的边界（D122 不变）
 
 `shouldDeliverRunResult` 不动：成功且正文为空、或整段只是 `[SILENT]`，**两步都不做**，`notified_at` 保持 `null`；失败 / 超时 / 取消一律出卡。`deliver` 不改变这条判定。

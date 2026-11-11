@@ -505,14 +505,23 @@ function taskCardOpenRequestId(workId: string): string {
  * 本文件不写句子。为什么搬而不是复用：老定义本版只剩「收尾在途」，下一版删；现在去抽它会同时改到 `setTimer` 那段，
  * 而方案 §1.1 明确禁止改 `defineRunTask` 的函数体。
  */
-function executionPromptOf(input: WorkTaskInput, routine: RoutineFields, at: number): string {
+/**
+ * 定时运行 / 检查执行提示（`prompts/events/routine.md`）。
+ *
+ * 导出的那半（S-f / D182）：`watch` 的检查与主运行必须是**同一条 prompt**，否则“检查说什么都不算数，得让主运行再说一遍”
+ * 的语意就不成立。两个调用方共用一个渲染函数，不各写一份。
+ */
+export function renderRoutineExecutionPrompt(
+  input: { title: string; prompt: string; timezone: string; scheduleSummary: string; trigger: 'scheduled' | 'manual' },
+  at: number,
+): string {
   const triggerLabel =
-    routine.trigger === 'manual'
+    input.trigger === 'manual'
       ? renderPrompt('events/routine-trigger-manual')
-      : renderPrompt('events/routine-trigger-scheduled', { routine: { schedule: routine.scheduleSummary } });
+      : renderPrompt('events/routine-trigger-scheduled', { routine: { schedule: input.scheduleSummary } });
   let formattedNow = new Date(at).toISOString();
   try {
-    formattedNow = new Date(at).toLocaleString('zh-CN', { timeZone: routine.timezone, hour12: false });
+    formattedNow = new Date(at).toLocaleString('zh-CN', { timeZone: input.timezone, hour12: false });
   } catch {
     // keep ISO fallback（时区字符串坏了不能让一次定时运行直接失败）
   }
@@ -521,10 +530,23 @@ function executionPromptOf(input: WorkTaskInput, routine: RoutineFields, at: num
       title: input.title,
       trigger: triggerLabel,
       now: formattedNow,
-      timezone: routine.timezone,
-      prompt: routine.prompt,
+      timezone: input.timezone,
+      prompt: input.prompt,
     },
   });
+}
+
+function executionPromptOf(input: WorkTaskInput, routine: RoutineFields, at: number): string {
+  return renderRoutineExecutionPrompt(
+    {
+      title: input.title,
+      prompt: routine.prompt,
+      timezone: routine.timezone,
+      scheduleSummary: routine.scheduleSummary,
+      trigger: routine.trigger,
+    },
+    at,
+  );
 }
 
 /** 进 `report` 相位。终态写库与交付都在 `report`，一个地方算一次幂等。 */

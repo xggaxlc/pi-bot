@@ -257,7 +257,11 @@ export interface SubagentRun {
   completedAt: number | null;
 }
 
-export type ScheduleKind = 'cron' | 'every' | 'at';
+/**
+ * `watch`（S-f / D182）：时钟与 `every` 同形（`everyMs` = 每 N 分钟一次），到点先跑检查、有内容才开主运行。
+ * 与 `domain/cron.ts` 的同名类型是**同一套取值**（历来是两份声明，两边都得改）。
+ */
+export type ScheduleKind = 'cron' | 'every' | 'at' | 'watch';
 
 /**
  * `skipped` is a run that never started: the previous run of the same schedule was still going (`overlap`), or the
@@ -315,6 +319,13 @@ export interface ScheduledTask {
    * 只在计划停用 / 删除 / 换上下次时间时被 abort 并重写。把两列当一个用，删一次计划就再也叫不醒它。
    */
   routineTaskId: string | null;
+  /**
+   * 正在跑的那一次**检查**（S-f / D182）；`null` = 没有检查在飞。
+   *
+   * **和 `runningRunId` 不是一回事**：检查不占主运行的槽位（主运行跑着的时候检查照跑），但**占一个并发名额**
+   * （`countRunningScheduledTasks()` 把两列一起数）。所以两列可以同时非空。
+   */
+  checkRunId?: string | null;
   nextRunAt: number | null;
   lastRunAt: number | null;
   lastStatus: ScheduledRunStatus | null;
