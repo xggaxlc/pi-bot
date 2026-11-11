@@ -3445,17 +3445,17 @@ export class Platform {
     return this.scheduler.getRun(runId);
   }
 
-  createScheduledTask(
+  async createScheduledTask(
     input: CreateScheduledTaskInput,
-  ): { ok: true; schedule: ScheduledTask } | { ok: false; message: string } {
+  ): Promise<{ ok: true; schedule: ScheduledTask } | { ok: false; message: string }> {
     return this.scheduler.create(input);
   }
 
-  updateScheduledTask(
+  async updateScheduledTask(
     id: string,
     patch: UpdateScheduledTaskPatch,
     actorBotId?: string,
-  ): { ok: true; schedule: ScheduledTask } | { ok: false; message: string } {
+  ): Promise<{ ok: true; schedule: ScheduledTask } | { ok: false; message: string }> {
     return this.scheduler.update(id, patch, actorBotId);
   }
 

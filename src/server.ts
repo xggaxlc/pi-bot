@@ -9,7 +9,8 @@ import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { streamSSE } from 'hono/streaming';
 import { DEFAULTS, PATHS } from './config.js';
-import { createHealthRouter, getHealthStatus, staleWorkSection } from './health.js';
+import { createHealthRouter, getHealthStatus, schedulesSection, staleWorkSection } from './health.js';
+import { startAlarmAuditLoop } from './runtime/alarm-audit.js';
 import type { HealthDbCheck, HealthProbes } from './health.js';
 import { findRepoRoot } from './cli/update.js';
 import { formatUptime } from './cli/status.js';
@@ -113,6 +114,13 @@ const staleWork = new StaleWorkMonitor({ collect: () => platform.staleRunningWor
 staleWork.start();
 
 /**
+ * 闹钟自检（S-d 收尾 / D175 的补完）：有启用的计划却没有一只活着的 `app.routine`，就会「永不触发」而不报错。
+ * 判据在 `SchedulerService.auditAlarms()`（与 G-31 的 `stale-work.ts` 同一分工：判据不在这里，这里只管隔一会儿问一次）；
+ * `/health.schedules` 只读它的内存快照。同样只 arm 一个 `unref()` 定时器，不挡监听。
+ */
+const alarmAudit = startAlarmAuditLoop({ collect: () => platform.scheduler.auditAlarms() });
+
+/**
  * `/health` 的数据源（G-6，D152）。每项都是 O(1) 内存读或一条计数查询；DB 探针最贵，由路由层缓存
  * （`HEALTH_DB_PROBE_TTL_MS`）。`migrations` 复用同一个探针读到的 `user_version`，不再自己开连接
  * （探针自己那条短连接与其毫秒级 busy_timeout 见 D156 / `BotDb.probeHealth()`）。
@@ -132,6 +140,8 @@ const healthProbes: HealthProbes = {
   migrations: () => migrationStatus(lastDbProbe.schemaVersion),
   scheduler: () => (platform.scheduler.isRunning() ? 'up' : 'down'),
   staleWork: () => staleWorkSection(staleWork.current()),
+  // S-d 收尾：有启用的计划却没闹钟。与卡住的行一样是**内存快照**（每 30s 由 scheduler 自己刷）。
+  schedules: () => schedulesSection(platform.scheduler.alarmHealth()),
   backup: () => {
     const state = maintenance.lastBackup();
     return { at: state?.at ?? null, ok: state?.ok ?? null, note: state?.note };
@@ -388,6 +398,7 @@ const shutdown = async (signal: string) => {
   log.info(`received ${signal}, shutting down`);
   maintenance.stop();
   staleWork.stop();
+  alarmAudit.stop();
   await platform.stop();
   process.exit(0);
 };

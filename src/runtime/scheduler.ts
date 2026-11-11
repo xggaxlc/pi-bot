@@ -46,6 +46,11 @@ function shortId(prefix: string): string {
   return `${prefix}_${randomBytes(4).toString('hex')}`;
 }
 
+/** 把抛出来的东西写成一句人话（给 `resume` / `create` 的回执用，不能再吞成 ok）。 */
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 /** `app.routine` 的任务名。它是 S-d 之后唯一的定时时钟：每只启用的计划一只，长期睡着。 */
 export const ROUTINE_TASK_NAME = 'app.routine';
 /**
@@ -203,6 +208,31 @@ export interface SchedulerDeps {
   minEveryMs?: number;
 }
 
+/**
+ * 一只「启用着、下次时间在未来、却没有活着的闹钟」的计划。`/health` 只放最小集合：没有路径、没有栈。
+ */
+export interface AlarmAuditItem {
+  id: string;
+  botId: string;
+  title: string;
+  /** 它本该被叫醒的时刻（`next_run_at`）。 */
+  nextRunAt: number;
+}
+
+/**
+ * 一轮闹钟自检的结果。`unknown` 与 `items` 空**不是一回事**：前者是「这一轮读不到，判不了」，后者才是「确实没有」。
+ */
+export interface AlarmAuditReport {
+  /** 这一轮的时钟；`null` = 进程刚起来、第一轮还没跑过。 */
+  checkedAt: number | null;
+  /** 分母：`enabled=1` 且 `next_run_at` 非空的计划数。 */
+  total: number;
+  /** 这些计划没有活着的闹钟：它们接下来的每一档都不会有人叫醒。 */
+  items: AlarmAuditItem[];
+  /** 这一轮判不了的数量（`inspect()` 读不到 / 抛错）。**不是** 0：不知道不等于没有。 */
+  unknown: number;
+}
+
 export interface CreateScheduledTaskInput extends ScheduleDraft {
   botId: string;
   title: string;
@@ -271,6 +301,15 @@ export class SchedulerService {
   readonly runTask: ScheduledRunTask;
   /** S-d：每只启用计划一只的闹钟（长期 `sleeping`）。 */
   readonly routineTask: RoutineTask;
+  /** 上一轮闹钟自检的结果（`/health` 只读它：请求路径上不 await harness、不开库）。 */
+  private alarmAudit: AlarmAuditReport = { checkedAt: null, total: 0, items: [], unknown: 0 };
+  /**
+   * `doEnsureRoutines()` 压成 `log.warn` 的单只计划失败（一只建不出来不能拖别的计划下水）。
+   *
+   * `resume()` / `create()` 必须把这只计划的失败**说出来**：留在 `log` 里，调用方照样会拿到 `ok`，于是
+   * 「已启用 + 下次时间在未来 + 没有闹钟」这种永久静默漏跑就又回来了。
+   */
+  private readonly ensureFailures = new Map<string, string>();
 
   constructor(private readonly deps: SchedulerDeps) {
     this.delivery = new RoutineDelivery({
@@ -364,6 +403,85 @@ export class SchedulerService {
   }
 
   /**
+   * 认这一次，并**核实这只计划真的有一只活着的闹钟**。`resume()` / `create()` 等它。
+   *
+   * 不能只 await `ensureRoutines()`：`doEnsureRoutines()` 为了不把别的计划拖下水，把单只计划的失败压成
+   * 一行 `log.warn`——只 await 的话，`resume()` 照样返回 `ok`，而那一行 `enabled=1` + `next_run_at` 在未来 +
+   * 没有活着的闹钟，中间每一档全漏，只有下次进程启动才认领回来。
+   *
+   * 返回空对象 = 闹钟在；`error` = 原因（直接拼进 `resume` / `create` 的回执，别写成「未知错误」）。
+   */
+  private async armRoutine(schedule: ScheduledTask): Promise<{ error?: string }> {
+    try {
+      await this.ensureRoutines();
+    } catch (error) {
+      return { error: messageOf(error) };
+    }
+    const failure = this.ensureFailures.get(schedule.id);
+    if (failure) return { error: failure };
+    const row = this.deps.db.getScheduledTask(schedule.id);
+    if (!row?.routineTaskId) return { error: '没有建出闹钟（harness 没给回任务 id）' };
+    return {};
+  }
+
+  /**
+   * 闹钟自检（S-d 收尾，D175 的补完）：每只 `enabled=1` 且 `next_run_at` 非空的计划，本该有一只活着的 `app.routine`。
+   *
+   * 判据刻意**只**看 `routine_task_id` 为空的那批：有缓存列的行不拿 `inspect()` 再核一遍——每档跑完那一列会被
+   * 换成新的一只，拿它当判据会周期性误报。缓存列为空、`inspect()` 里又找不到活着的任务，才是真的没人叫醒。
+   *
+   * `inspect()` 读不到（harness 正在关 / 库锁）**不能**算「没有」：那样是把故障变成误报。读不到就把这批计进
+   * `unknown`、`items` 留空——与 S-d 那条「读不到就当不知道相位」同一口径。
+   */
+  async auditAlarms(): Promise<AlarmAuditReport> {
+    const schedules = this.deps.db
+      .listScheduledTasks({ enabledOnly: true })
+      .filter((schedule) => schedule.nextRunAt !== null);
+    const unverified = schedules.filter((schedule) => !schedule.routineTaskId);
+    let live: Map<string, { id: string; dueAt: number | null }[]> | null = null;
+    try {
+      live = await this.liveRoutineTasks();
+    } catch (error) {
+      log.warn('auditing routine alarms failed (this round says nothing about the alarms)', error);
+      live = null;
+    }
+    const items: AlarmAuditItem[] = [];
+    let unknown = 0;
+    if (live === null) {
+      unknown = unverified.length;
+    } else {
+      for (const schedule of unverified) {
+        if ((live.get(schedule.id) ?? []).length > 0) continue;
+        items.push({
+          id: schedule.id,
+          botId: schedule.botId,
+          title: schedule.title,
+          nextRunAt: schedule.nextRunAt!,
+        });
+      }
+    }
+    const report: AlarmAuditReport = { checkedAt: this.now(), total: schedules.length, items, unknown };
+    this.alarmAudit = report;
+    if (items.length > 0) {
+      log.warn(
+        `${items.length} enabled schedule(s) have no live ${ROUTINE_TASK_NAME}: ` +
+          items.map((item) => `${item.id}@${item.nextRunAt}`).join(', '),
+      );
+    }
+    return report;
+  }
+
+  /**
+   * 上一轮自检的结果。`/health` 每轮只读这里：请求路径上不 await harness、不开库。
+   *
+   * 谁刷它：`src/runtime/alarm-audit.ts` 的巡检循环（`server.ts` 起的那个 `unref()` 定时器）、以及测试。
+   * 刷新**不放进 scheduler.ts 自己**：D175 之后这里一个进程定时器都没有（`test/routine-durable.test.ts` 的 E 用例）。
+   */
+  alarmHealth(): AlarmAuditReport {
+    return this.alarmAudit;
+  }
+
+  /**
    * 到点判定串行（S-d）：`MAX_CONCURRENT_SCHEDULED_RUNS` 是进程级闸门，四只闹钟同时醒时不能各自数到 0 就去抢。
    * 旧 `tick` 的串行是天然的（一个循环）；现在靠这条队列。工作只是几次库访问 + `createTask`，不含睡眠。
    */
@@ -381,6 +499,8 @@ export class SchedulerService {
       .listScheduledTasks({ enabledOnly: true })
       .filter((schedule) => schedule.nextRunAt !== null);
     if (schedules.length === 0) return 0;
+    // 上一轮的失败不留在这一轮里：`armRoutine()` 只信本轮写下的原因。
+    for (const schedule of schedules) this.ensureFailures.delete(schedule.id);
     const live = await this.liveRoutineTasks();
     let rearmed = 0;
     for (const schedule of schedules) {
@@ -399,6 +519,8 @@ export class SchedulerService {
         rearmed += 1;
       } catch (error) {
         // 建不出来不能把别的计划拖下水：这一只下一轮（或下一次启动）再试，日志里看得到原因。
+        // 同一条原因也记下来——`resume()` / `create()` 靠它把失败说给调用方（不能只留在日志里）。
+        this.ensureFailures.set(schedule.id, messageOf(error));
         log.warn(`creating the routine task of schedule ${schedule.id} failed`, error);
       }
     }
@@ -469,9 +591,9 @@ export class SchedulerService {
     return this.deps.db.getScheduledTaskRun(runId);
   }
 
-  create(
+  async create(
     input: CreateScheduledTaskInput,
-  ): { ok: true; schedule: ScheduledTask } | { ok: false; message: string } {
+  ): Promise<{ ok: true; schedule: ScheduledTask } | { ok: false; message: string }> {
     const bot = this.deps.store.getBot(input.botId);
     if (!bot) return { ok: false, message: `未知 Bot「${input.botId}」` };
     const title = input.title.trim();
@@ -521,15 +643,21 @@ export class SchedulerService {
     });
 
     this.publish(schedule.botId, schedule);
-    this.syncRoutine(schedule);
-    return { ok: true, schedule };
+    if (!schedule.enabled || schedule.nextRunAt === null) return { ok: true, schedule };
+    // 闹钟建不出来就别把这行留在「看起来启用着」：删掉它（与这次 create 没发生过一致），把原因说清楚。
+    // 否则 `enabled=1` + `next_run_at` 在未来 + 没有活着的闹钟，中间每一档全漏。
+    const armed = await this.armRoutine(schedule);
+    if (armed.error === undefined) return { ok: true, schedule };
+    this.deps.db.deleteScheduledTask(schedule.id);
+    this.publish(schedule.botId, undefined, schedule.id);
+    return { ok: false, message: `定时任务「${schedule.title}」没能建起来：${armed.error}` };
   }
 
-  update(
+  async update(
     id: string,
     patch: UpdateScheduledTaskPatch,
     actorBotId?: string,
-  ): { ok: true; schedule: ScheduledTask } | { ok: false; message: string } {
+  ): Promise<{ ok: true; schedule: ScheduledTask } | { ok: false; message: string }> {
     const existing = this.deps.db.getScheduledTask(id);
     if (!existing) return { ok: false, message: `定时任务 #${id} 不存在` };
     if (actorBotId && existing.botId !== actorBotId) {
@@ -614,8 +742,26 @@ export class SchedulerService {
     });
 
     this.publish(updated.botId, updated);
-    this.syncRoutine(updated);
-    return { ok: true, schedule: updated };
+    if (!updated.enabled || updated.nextRunAt === null) {
+      // 停用 / 下次时间清空：abort 语义与 S-d 一致（fire-and-forget，与 `pause()` 同一条路）。
+      this.syncRoutine(updated);
+      return { ok: true, schedule: updated };
+    }
+    // **等**这次 `ensureRoutines()`（不是 `void`）：`pause()` 已经把闹钟 abort 了，这次 ensure 万一抛错
+    // （DM 建不出、harness 正在关、库锁），返回 `ok` 就等于「已启用、其实没人叫醒」。
+    const armed = await this.armRoutine(updated);
+    if (armed.error === undefined) return { ok: true, schedule: updated };
+    // 闹钟没建起来就别留「启用 + 下次时间在未来 + 没闹钟」的半截行：恢复成改之前的启用状态与下次时间，
+    // `routine_task_id` 保留 ensure 留下的值（它可能刚把旧的那只 abort 了，别把旧指针写回去）。
+    const current = this.deps.db.getScheduledTask(id) ?? updated;
+    const restored = this.deps.db.upsertScheduledTask({
+      ...current,
+      enabled: existing.enabled,
+      nextRunAt: existing.nextRunAt,
+      updatedAt: now,
+    });
+    this.publish(restored.botId, restored);
+    return { ok: false, message: `定时任务「${restored.title}」没能启用：${armed.error}` };
   }
 
   /**
@@ -643,6 +789,8 @@ export class SchedulerService {
     id: string,
     actorBotId?: string,
   ): Promise<{ ok: true; schedule: ScheduledTask } | { ok: false; message: string }> {
+    // 与 UI 的「启用」同一条路（`PATCH /api/schedules/:id` → `update`），所以失败口径只有一份：
+    // `update()` 等到闹钟真的在才返回 `ok`，否则把行恢复原状并回失败。
     return this.update(id, { enabled: true }, actorBotId);
   }
 

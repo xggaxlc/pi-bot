@@ -20,7 +20,7 @@ export function registerSchedules(app: Hono, platform: Platform): void {
   app.post('/api/schedules', async (c) => {
     const body = (await parseJsonBody(c, {})) as Partial<CreateScheduledTaskInput>;
     if (!body.botId?.trim()) return c.json({ error: 'botId 必填' }, 400);
-    const result = platform.createScheduledTask({
+    const result = await platform.createScheduledTask({
       botId: body.botId.trim(),
       title: body.title ?? '',
       prompt: body.prompt ?? '',
@@ -43,7 +43,7 @@ export function registerSchedules(app: Hono, platform: Platform): void {
     const id = c.req.param('id');
     if (!platform.getScheduledTask(id)) return c.json({ error: '定时任务不存在' }, 404);
     const body = (await parseJsonBody(c, {})) as UpdateScheduledTaskPatch;
-    const result = platform.updateScheduledTask(id, body);
+    const result = await platform.updateScheduledTask(id, body);
     if (result.ok === false) return c.json({ error: result.message }, 400);
     return c.json(result.schedule);
   });
