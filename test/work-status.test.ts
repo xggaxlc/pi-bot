@@ -1,0 +1,503 @@
+/**
+ * G1 `applyWorkStatus`（`src/runtime/work-status.ts`）：`work_items` 状态迁移唯一写口。
+ *
+ * 规格：`docs/refactor/01-spec-workitems-ledger.md` §2.2 / §6 的 C1-g 七条；方案
+ * `docs/refactor/c1g-h-i-plan.md` §1.3 / §1.6。每个用例一个**临时 sqlite**（`mkdtemp`），DDL 从
+ * `createWorkItemsSchema()` 来 —— 不碰 `BotDb`、不碰生产库、不裸打开金样本。时钟全部注入（`now`），不真等。
+ *
+ * | # | 场景 | 期望 |
+ * |---|---|---|
+ * | 1 | queued → running → completed | 只有 `terminal:completed` 一条事件；`queued→running` 不写事件 |
+ * | 2 | 同一终态写两次 | 第二次 0 行：不产生第二行、事件仍一条、`created_at` / `updated_at` 不动 |
+ * | 3 | `applyWorkStatus` 写 `skipped` | 拒绝（合法表里没有这条），行不变、0 事件（§6 第 7 条） |
+ * | 4 | 终态互改 / 反向迁移 | 非法迁移拒（`completed→running`）；行已是终态时 CAS 0 行 |
+ * | 5 | 取消与超时同时 | 先写入的留下，后到的 0 行（§6 第 4 条） |
+ * | 6 | 事件插入失败（触发器） | **不吞错**：整次回滚，行停在 `running`；修好后能重跑且只有一条事件 |
+ * | 7 | `turn_limit` 的 failed 被 continue | `running`、`resume_round+1`、reason 仍是 `turn_limit`（§6 第 5 条） |
+ * | 8 | 没有 claim 就重放 running | 停在 `failed`、0 事件（§6 第 6 条）；分身行同样不被续 |
+ * | 9 | 字段不适用（`running→cancelled` 带 `result`） | 拒（`unused-field`），不静默丢参数 |
+ * | 10 | 事件表里已有同 key | 当成功返回（`eventReplayed`），UPDATE 仍提交，事件仍一条 |
+ * | 11 | 坏状态 / 坏 reason / 坏 `now` | 逐条拒，行不变 |
+ * | 12 | `createWorkItemEventsSchema()` 调两次 | 幂等 |
+ * | 13 | 源码 | 不发通知、不投卡片、不拼 `report:`（硬要求：那些是 G3 的注入点） |
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+
+// 一次性数据目录：`applyWorkStatus` 不读环境，但照仓库其他用例的习惯先钉住，免得将来接线时读到真数据。
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-work-status-'));
+process.env.PI_BOT_DATA = scratch;
+
+const { createWorkItemsSchema } = await import('../src/runtime/work-items-write.js');
+const { applyWorkStatus, createWorkItemEventsSchema, legalWorkTransition } = await import(
+  '../src/runtime/work-status.js'
+);
+
+const T0 = 1_700_000_000_000;
+let seq = 0;
+
+/** 一个用例一个库：账本 DDL 从 `createWorkItemsSchema()` 来，事件表从 G1 自己的 DDL 来。 */
+function freshDb(): DatabaseSync {
+  seq += 1;
+  const db = new DatabaseSync(path.join(scratch, `status-${seq}.db`));
+  createWorkItemsSchema(db);
+  createWorkItemEventsSchema(db);
+  return db;
+}
+
+/** 手写一行 `work_items`：写口只看列，不看 API。 */
+function seed(db: DatabaseSync, overrides: Record<string, unknown> = {}): void {
+  const row: Record<string, unknown> = {
+    id: 'w1',
+    kind: 'assignment',
+    owner_bot_id: 'pm',
+    executor_bot_id: 'dev',
+    status: 'queued',
+    title: '一张工作项',
+    created_at: T0,
+    updated_at: T0,
+    ...overrides,
+  };
+  const columns = Object.keys(row);
+  db.prepare(
+    `INSERT INTO work_items (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`,
+  ).run(...(Object.values(row) as (string | number | null)[]));
+}
+
+type AnyRow = Record<string, any>;
+
+function rowOf(db: DatabaseSync, id = 'w1'): AnyRow {
+  return db.prepare('SELECT * FROM work_items WHERE id = ?').get(id) as unknown as AnyRow;
+}
+
+function eventsOf(db: DatabaseSync): AnyRow[] {
+  return db
+    .prepare('SELECT work_id, event_key, from_status, to_status, at, detail FROM work_item_events ORDER BY id')
+    .all() as unknown as AnyRow[];
+}
+
+function countRows(db: DatabaseSync): number {
+  const row = db.prepare('SELECT COUNT(*) AS n FROM work_items').get() as unknown as { n: number };
+  return Number(row.n);
+}
+
+test('queued → running → completed：只有 terminal:completed 一条事件，queued→running 不写', () => {
+  const db = freshDb();
+  seed(db);
+
+  const running = applyWorkStatus(db, {
+    workId: 'w1',
+    from: 'queued',
+    to: 'running',
+    now: T0 + 1_000,
+    progress: '已派发，等待接单',
+    sessionConversationId: 'conv-9',
+    runtimeTaskId: 'rt-1',
+    startedAt: T0 + 1_000,
+    deadlineAt: T0 + 61_000,
+  });
+  assert.equal(running.applied, true);
+  assert.equal(running.event, undefined, 'queued→running 是唯一不写事件的那条');
+  assert.equal(running.eventReplayed, false);
+  assert.equal(running.row!.status, 'running');
+  assert.equal(running.row!.session_conversation_id, 'conv-9');
+  assert.equal(running.row!.runtime_task_id, 'rt-1');
+  assert.equal(running.row!.started_at, T0 + 1_000);
+  assert.equal(running.row!.deadline_at, T0 + 61_000);
+  assert.equal(running.row!.progress, '已派发，等待接单');
+  assert.equal(eventsOf(db).length, 0);
+
+  const done = applyWorkStatus(db, {
+    workId: 'w1',
+    from: 'running',
+    to: 'completed',
+    now: T0 + 5_000,
+    result: '交付完成',
+  });
+  assert.equal(done.applied, true);
+  assert.equal(done.eventReplayed, false);
+  assert.deepEqual(
+    { key: done.event!.eventKey, from: done.event!.fromStatus, to: done.event!.toStatus, at: done.event!.at },
+    { key: 'terminal:completed', from: 'running', to: 'completed', at: T0 + 5_000 },
+  );
+
+  const row = rowOf(db);
+  assert.equal(row.status, 'completed');
+  assert.equal(row.result, '交付完成');
+  assert.equal(row.failure_reason, '', 'completed 一律写空串（§2.1）');
+  assert.equal(row.completed_at, T0 + 5_000);
+  assert.equal(row.updated_at, T0 + 5_000);
+  assert.equal(row.created_at, T0, 'created_at 永不被写口改');
+
+  const events = eventsOf(db);
+  assert.deepEqual(
+    events.map((event) => event.event_key),
+    ['terminal:completed'],
+    '没有 queued→running 事件（§6 第 1 条）',
+  );
+  assert.equal(events[0].work_id, 'w1');
+});
+
+test('同一终态写两次：不产生第二行、事件仍一条、created_at / updated_at 不动', () => {
+  const db = freshDb();
+  seed(db, { status: 'running' });
+
+  const first = applyWorkStatus(db, {
+    workId: 'w1',
+    from: 'running',
+    to: 'completed',
+    now: T0 + 1_000,
+    result: '第一次',
+  });
+  assert.equal(first.applied, true);
+
+  const second = applyWorkStatus(db, {
+    workId: 'w1',
+    from: 'running',
+    to: 'completed',
+    now: T0 + 9_000,
+    result: '第二次',
+  });
+  assert.equal(second.applied, false);
+  assert.equal(second.rejection!.code, 'no-match');
+  assert.equal(second.rejection!.status, 'completed');
+  assert.equal(second.event, undefined);
+
+  const row = rowOf(db);
+  assert.equal(countRows(db), 1);
+  assert.equal(row.status, 'completed');
+  assert.equal(row.result, '第一次', '重放不改正文');
+  assert.equal(row.updated_at, T0 + 1_000);
+  assert.equal(row.completed_at, T0 + 1_000);
+  assert.equal(row.created_at, T0);
+  assert.equal(eventsOf(db).length, 1, '同一 event_key 不会有第二条');
+  assert.deepEqual(second.row, row, '被拒时交出的是当前行');
+});
+
+test('skipped 不进写口：拒绝，行不变、0 事件（§6 第 7 条）', () => {
+  const db = freshDb();
+  seed(db, { status: 'running' });
+
+  const out = applyWorkStatus(db, { workId: 'w1', from: 'running', to: 'skipped', now: T0 + 1_000 });
+  assert.equal(out.applied, false);
+  assert.equal(out.rejection!.code, 'skipped-not-allowed');
+  assert.equal(rowOf(db).status, 'running');
+  assert.equal(eventsOf(db).length, 0);
+});
+
+test('终态互改：completed → running 是非法迁移；行已终态时 CAS 0 行', () => {
+  const db = freshDb();
+  seed(db, { status: 'completed', completed_at: T0, result: 'ok' });
+
+  const illegal = applyWorkStatus(db, { workId: 'w1', from: 'completed', to: 'running', now: T0 + 1_000 });
+  assert.equal(illegal.rejection!.code, 'illegal-transition');
+  assert.match(illegal.rejection!.message, /completed → running/);
+
+  const replay = applyWorkStatus(db, { workId: 'w1', from: 'queued', to: 'running', now: T0 + 1_000 });
+  assert.equal(replay.rejection!.code, 'no-match');
+  assert.equal(replay.rejection!.status, 'completed');
+
+  assert.equal(rowOf(db).status, 'completed');
+  assert.equal(eventsOf(db).length, 0);
+});
+
+test('取消与超时同时：先写入的终态留下，后到的 0 行（§6 第 4 条）', () => {
+  const db = freshDb();
+  seed(db, { status: 'running' });
+
+  const timedOut = applyWorkStatus(db, {
+    workId: 'w1',
+    from: 'running',
+    to: 'timeout',
+    now: T0 + 60_000,
+    error: '任务执行超时',
+  });
+  assert.equal(timedOut.applied, true);
+  assert.equal(timedOut.event!.eventKey, 'terminal:timeout');
+
+  const cancelled = applyWorkStatus(db, {
+    workId: 'w1',
+    from: 'running',
+    to: 'cancelled',
+    now: T0 + 60_001,
+    progress: '已取消',
+  });
+  assert.equal(cancelled.applied, false);
+  assert.equal(cancelled.rejection!.code, 'no-match');
+
+  const row = rowOf(db);
+  assert.equal(row.status, 'timeout');
+  assert.equal(row.failure_reason, '');
+  assert.equal(row.progress, '', '改进度只属于赢家：输掉的那条一个字都没写');
+  assert.deepEqual(
+    eventsOf(db).map((event) => event.event_key),
+    ['terminal:timeout'],
+  );
+});
+
+test('事件写失败不吞错：整次回滚，行停在 running；修好后能重跑且只有一条事件', () => {
+  const db = freshDb();
+  seed(db, { status: 'running' });
+  db.exec(
+    "CREATE TRIGGER deny_event BEFORE INSERT ON work_item_events BEGIN SELECT RAISE(ABORT, 'event table is on fire'); END",
+  );
+
+  assert.throws(
+    () => applyWorkStatus(db, { workId: 'w1', from: 'running', to: 'completed', now: T0 + 1_000, result: 'ok' }),
+    /event table is on fire/,
+  );
+
+  const afterFailure = rowOf(db);
+  assert.equal(afterFailure.status, 'running', 'CAS 与事件在同一个 savepoint 里：事件没写成，状态也不许留');
+  assert.equal(afterFailure.completed_at, null);
+  assert.equal(afterFailure.result, '');
+  assert.equal(afterFailure.updated_at, T0);
+  assert.equal(eventsOf(db).length, 0);
+
+  db.exec('DROP TRIGGER deny_event');
+  const retry = applyWorkStatus(db, {
+    workId: 'w1',
+    from: 'running',
+    to: 'completed',
+    now: T0 + 2_000,
+    result: 'ok',
+  });
+  assert.equal(retry.applied, true);
+  assert.equal(rowOf(db).status, 'completed');
+  assert.equal(eventsOf(db).length, 1);
+});
+
+test('turn_limit 的 failed 被 continue：running、resume_round+1、reason 仍是 turn_limit（§6 第 5 条）', () => {
+  const db = freshDb();
+  seed(db, {
+    status: 'failed',
+    failure_reason: 'turn_limit',
+    completed_at: T0,
+    runtime_task_id: 'rt-old',
+    progress: '失败（run 阶段）',
+  });
+
+  const out = applyWorkStatus(db, { workId: 'w1', from: 'failed', to: 'running', now: T0 + 2_000 });
+  assert.equal(out.applied, true);
+  assert.equal(out.event!.eventKey, 'continue:1');
+  assert.equal(out.event!.fromStatus, 'failed');
+  assert.equal(out.event!.toStatus, 'running');
+
+  const row = rowOf(db);
+  assert.equal(row.status, 'running');
+  assert.equal(row.resume_round, 1);
+  assert.equal(row.failure_reason, 'turn_limit', 'reason 保持到下一轮 report 覆盖');
+  assert.equal(row.completed_at, null);
+  assert.equal(row.runtime_task_id, null, '停下的 harness 任务已终态：续跑的 id 等 createTask 回来再写');
+  assert.equal(row.progress, '继续中（第 1 轮）', '文案与 claimAssignmentContinue 一致');
+  assert.deepEqual(
+    eventsOf(db).map((event) => event.event_key),
+    ['continue:1'],
+  );
+
+  const again = applyWorkStatus(db, { workId: 'w1', from: 'failed', to: 'running', now: T0 + 3_000 });
+  assert.equal(again.applied, false, '双击的第二次 0 行，resume_round 不会加两次');
+  assert.equal(rowOf(db).resume_round, 1);
+  assert.equal(eventsOf(db).length, 1);
+});
+
+test('没有 claim 就重放 running：停在 failed、0 事件（§6 第 6 条）', () => {
+  const db = freshDb();
+  seed(db, { status: 'failed', failure_reason: 'provider_error', completed_at: T0 });
+
+  const out = applyWorkStatus(db, { workId: 'w1', from: 'failed', to: 'running', now: T0 + 2_000 });
+  assert.equal(out.applied, false);
+  assert.equal(out.rejection!.code, 'no-match');
+  assert.equal(rowOf(db).status, 'failed');
+  assert.equal(rowOf(db).resume_round, 0);
+  assert.equal(eventsOf(db).length, 0);
+});
+
+test('failed → running 只给 assignment：分身行（turn_limit）不被续', () => {
+  const db = freshDb();
+  seed(db, { kind: 'subagent', status: 'failed', failure_reason: 'turn_limit', completed_at: T0 });
+
+  const out = applyWorkStatus(db, { workId: 'w1', from: 'failed', to: 'running', now: T0 + 2_000 });
+  assert.equal(out.applied, false);
+  assert.equal(out.rejection!.code, 'no-match');
+  assert.equal(rowOf(db).status, 'failed');
+  assert.equal(eventsOf(db).length, 0);
+});
+
+test('字段不适用就拒（不静默丢参数）：running → cancelled 带 result', () => {
+  const db = freshDb();
+  seed(db, { status: 'running' });
+
+  const out = applyWorkStatus(db, {
+    workId: 'w1',
+    from: 'running',
+    to: 'cancelled',
+    now: T0 + 1_000,
+    result: '不该被写进去',
+  });
+  assert.equal(out.applied, false);
+  assert.equal(out.rejection!.code, 'unused-field');
+  assert.match(out.rejection!.message, /result/);
+  assert.equal(rowOf(db).status, 'running');
+  assert.equal(eventsOf(db).length, 0);
+});
+
+test('running → failed 落 D146 的原因与 error 原文，detail 进事件', () => {
+  const db = freshDb();
+  seed(db, { status: 'running' });
+
+  const out = applyWorkStatus(db, {
+    workId: 'w1',
+    from: 'running',
+    to: 'failed',
+    now: T0 + 7_000,
+    error: '模型服务出错：quota exceeded',
+    failureReason: 'provider_error',
+    progress: '模型服务出错',
+    detail: 'run 阶段',
+  });
+  assert.equal(out.applied, true);
+  assert.equal(out.event!.eventKey, 'terminal:failed');
+  assert.equal(out.event!.detail, 'run 阶段');
+
+  const row = rowOf(db);
+  assert.equal(row.status, 'failed');
+  assert.equal(row.failure_reason, 'provider_error');
+  assert.equal(row.error, '模型服务出错：quota exceeded');
+  assert.equal(row.progress, '模型服务出错');
+  assert.equal(row.completed_at, T0 + 7_000);
+});
+
+test('queued → failed 是 open-failed；queued / running 取消共用 cancel 事件名', () => {
+  const db = freshDb();
+  seed(db, { id: 'a', status: 'queued' });
+  seed(db, { id: 'b', status: 'running' });
+  seed(db, { id: 'c', status: 'queued' });
+
+  const openFailed = applyWorkStatus(db, {
+    workId: 'a',
+    from: 'queued',
+    to: 'failed',
+    now: T0 + 10,
+    error: '目标 Bot 不在',
+    failureReason: 'unknown',
+  });
+  assert.equal(openFailed.event!.eventKey, 'open-failed');
+  assert.equal(rowOf(db, 'a').failure_reason, 'unknown');
+
+  applyWorkStatus(db, { workId: 'b', from: 'running', to: 'cancelled', now: T0 + 20, progress: '已取消' });
+  applyWorkStatus(db, { workId: 'c', from: 'queued', to: 'cancelled', now: T0 + 30 });
+  assert.equal(rowOf(db, 'b').status, 'cancelled');
+  assert.equal(rowOf(db, 'c').status, 'cancelled');
+  assert.equal(rowOf(db, 'c').completed_at, T0 + 30);
+
+  assert.deepEqual(
+    eventsOf(db).map((event) => `${event.work_id}:${event.event_key}`),
+    ['a:open-failed', 'b:cancel', 'c:cancel'],
+  );
+});
+
+test('事件表里已有同 key：当成功返回，UPDATE 仍提交，事件仍一条', () => {
+  const db = freshDb();
+  seed(db, { status: 'running' });
+  // 人为造出「事件已在、行还没到终态」：只有这种局面才会撞唯一约束（正常路径一个 savepoint 内不可能）。
+  db.prepare(
+    "INSERT INTO work_item_events (work_id, event_key, from_status, to_status, at, detail) VALUES ('w1', 'terminal:completed', 'running', 'completed', ?, 'pre')",
+  ).run(T0);
+
+  const out = applyWorkStatus(db, {
+    workId: 'w1',
+    from: 'running',
+    to: 'completed',
+    now: T0 + 500,
+    result: 'ok',
+  });
+  assert.equal(out.applied, true);
+  assert.equal(out.eventReplayed, true);
+  assert.equal(out.event!.detail, 'pre', '交出去的是表里那一行');
+  assert.equal(rowOf(db).status, 'completed');
+  assert.equal(eventsOf(db).length, 1);
+});
+
+test('坏状态 / 坏 reason / 坏 now：逐条拒，行不变', () => {
+  const db = freshDb();
+  seed(db, { status: 'running' });
+
+  const badStatus = applyWorkStatus(db, {
+    workId: 'w1',
+    from: 'bogus' as never,
+    to: 'running',
+    now: T0 + 1,
+  });
+  assert.equal(badStatus.rejection!.code, 'unknown-status');
+
+  const badReason = applyWorkStatus(db, {
+    workId: 'w1',
+    from: 'running',
+    to: 'failed',
+    now: T0 + 1,
+    failureReason: 'nope' as never,
+  });
+  assert.equal(badReason.rejection!.code, 'bad-failure-reason');
+
+  const badNow = applyWorkStatus(db, { workId: 'w1', from: 'running', to: 'completed', now: Number.NaN });
+  assert.equal(badNow.rejection!.code, 'bad-timestamp');
+
+  const missing = applyWorkStatus(db, { workId: 'nope', from: 'queued', to: 'running', now: T0 + 1 });
+  assert.equal(missing.rejection!.code, 'not-found');
+  assert.equal(missing.row, undefined);
+
+  assert.equal(rowOf(db).status, 'running');
+  assert.equal(eventsOf(db).length, 0);
+});
+
+test('legalWorkTransition：§2.2 的八条都合法，反向与终态互改都不合法', () => {
+  const legal: Array<[string, string]> = [
+    ['queued', 'running'],
+    ['queued', 'failed'],
+    ['queued', 'cancelled'],
+    ['running', 'completed'],
+    ['running', 'failed'],
+    ['running', 'timeout'],
+    ['running', 'cancelled'],
+    ['failed', 'running'],
+  ];
+  for (const [from, to] of legal) {
+    assert.equal(legalWorkTransition(from as never, to as never), true, `${from} → ${to} 应当合法`);
+  }
+  const illegal: Array<[string, string]> = [
+    ['completed', 'running'],
+    ['cancelled', 'running'],
+    ['timeout', 'running'],
+    ['running', 'queued'],
+    ['failed', 'completed'],
+    ['queued', 'timeout'],
+    ['running', 'running'],
+    ['skipped', 'running'],
+  ];
+  for (const [from, to] of illegal) {
+    assert.equal(legalWorkTransition(from as never, to as never), false, `${from} → ${to} 不该合法`);
+  }
+});
+
+test('createWorkItemEventsSchema 幂等（第二遍不报错、行还在）', () => {
+  const db = freshDb();
+  seed(db, { status: 'running' });
+  applyWorkStatus(db, { workId: 'w1', from: 'running', to: 'completed', now: T0 + 1, result: 'ok' });
+  createWorkItemEventsSchema(db);
+  createWorkItemEventsSchema(db);
+  assert.equal(eventsOf(db).length, 1);
+});
+
+test('写口不发通知、不投卡片、不拼 request id（G1 只写库）', () => {
+  const source = fs.readFileSync(new URL('../src/runtime/work-status.ts', import.meta.url), 'utf8');
+  // 注释里点了名（「这些是 G3 的注入点」），所以只看代码。
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  for (const banned of ['report:', 'report-cancel:', 'report-batch:', 'deliverTerminal', 'deliverCancel', 'notifyRoutine', '.submit(']) {
+    assert.equal(code.includes(banned), false, `work-status.ts 的代码里不该出现 ${banned}`);
+  }
+});
