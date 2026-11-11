@@ -30,9 +30,10 @@ import type { WorkItemRow } from './work-items-read.js';
  * 父链上限：与 `work-items-read.ts` 的 `DEPTH_LIMIT` 同值（规格 §3.1 / 步骤 5 的环上限都是 100）。
  *
  * 这里另抄一个字面量而不是 import——那个是运行时常量，import 它就让写模块依赖读模块了（见文件头）。
- * 两处不等长的话，写路径挂上一条读路径会判成「超上限」的父链，测试 `test/work-items-mutate.test.ts` 钉住。
+ * 两处不等长的话，写路径挂上一条读路径会判成「超上限」的父链。导出它只为让
+ * `test/work-items-mutate.test.ts` 钉住两边相等（`DEPTH_LIMIT` 由测试运行时常量导入，写模块不 import 它）。
  */
-const PARENT_CHAIN_LIMIT = 100;
+export const PARENT_CHAIN_LIMIT = 100;
 
 /** 空串按「没有」处理（`work_items` 的空串会话 id 不是 id，与回填的 `conversationText()` 同一条）。 */
 function textOrNull(value: unknown): string | null {

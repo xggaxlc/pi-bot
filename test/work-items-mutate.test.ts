@@ -30,9 +30,10 @@ import test from 'node:test';
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-workitems-mutate-'));
 process.env.PI_BOT_DATA = data;
 
-const { claimAssignmentContinue, pruneRoutineRows, upsertAssignment, upsertRoutineRow, upsertSubagentRow } = await import(
-  '../src/runtime/work-items-mutate.js'
-);
+const { claimAssignmentContinue, pruneRoutineRows, upsertAssignment, upsertRoutineRow, upsertSubagentRow, PARENT_CHAIN_LIMIT } =
+  await import('../src/runtime/work-items-mutate.js');
+// 写模块的父链上限与读模块的 `DEPTH_LIMIT` 必须是同一个数（写模块自己不能 import 它，那条会变成运行依赖）。
+const { DEPTH_LIMIT } = await import('../src/runtime/work-items-read.js');
 
 const T0 = 1_700_000_000_000;
 
@@ -205,6 +206,7 @@ test('1. 源码守卫：只 import type、没有旧三表的写语句、没有 I
   // 三个 upsert 都是 ON CONFLICT(id) DO UPDATE（回填的 DO NOTHING 不是 upsert）。
   assert.equal((sourceCode.match(/ON CONFLICT\(id\) DO UPDATE/g) ?? []).length, 3);
   assert.match(sourceCode, /ON CONFLICT\(schedule_id, scheduled_at\)[\s\S]{0,120}DO NOTHING/);
+  assert.equal(PARENT_CHAIN_LIMIT, DEPTH_LIMIT, '父链上限两处同值');
 });
 
 test('2. N8 upsert 幂等：同 id 第二次是 UPDATE，永不覆盖的列不动，旧表一行没动', () => {
