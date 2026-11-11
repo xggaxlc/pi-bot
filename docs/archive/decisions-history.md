@@ -3279,3 +3279,20 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **验证**：`test/retention.test.ts` 新增 P-e 7~11 五条（① 先移后删：原路径消失的同时 trash 里有一份，第 6 天不删第 8 天才删；② 调小不带 confirm → 409 带 `additionalFiles=1`、设置没保存，`confirm=1` 才存，调大 / 调平 / 零损失不弹，自动扫不需要确认；③ `trashFiles` 与回收站实际文件数一致（正控：不是 0 对 0）；④ 能列、能移回、重复移回 404、备份失败一个都不物理删；⑤ 每日那一轮备份失败时 `uploadsRetention` 调用次数为 0、成功时为 1）。既有 11 条 P-e 前半用例与 `uploads-gc.test.ts` / `uploads-delete.test.ts` / `uploads-settings.test.ts` / `pending-attachments.test.ts` / `document-attachments.test.ts` 的断言一字未改。**正控**：把 `UploadsGc` 的 move 临时改回 `unlink`，「文件先出现在回收站」那条当场挂。体积：`check:web` 首屏 JS 合计 226.7 KiB 不变（预算 260），`SettingsModal` 懒加载 chunk 37.9 → 38.1 KiB gzip（预算 42），`web/budget.json` 与 `prompts/budget.json` 一个数没动。
 - **回滚**：revert。回收站目录留在 `<data>/trash/uploads/`（旧代码不读它，也不删它），要清就手动 `rm -rf`；设置项键名没变，`settings.yaml` 无需迁移。
 - **风险**：最容易「删了还在用的上传文件」的一处是 **`planUploadsCleanup` 的配额那一半**——它按**全平台合计**的超配额从最旧开始清，不看「这个文件是否还被某条历史消息引用、是否在某个排队中的 inbox 里」。保留期那一半至少有「文件属于哪个 Bot 是确定的」这层缓冲，配额那一半没有：一个 Bot 刚被 `send_file` 出来的大文件，可能因为另一个 Bot 的一次大批上传而在同一轮里被配额判死（好在现在它只是进回收站，7 天内 `POST /api/trash/uploads/restore` 还能捞回来——这正是本项要解决的事，也是它比 P-e 前半更值得做的地方）。
+
+### D181. `scheduled_tasks.context`：`continue` 复用同一只 routine 会话（S-e）
+
+- **日期**：2026-11-11
+- **状态**：已实现，待评审（分支 `se-context`；规格 `docs/refactor/10-spec-phase3.md` §6 的 S-e 段、计划 `docs/refactor/11-plan-060.md` 的「S-e → S-f → S-g」）
+- **背景**：E4（`docs/refactor/03-scheduler.md` §2.1）——每次定时运行都是一个新建即归档的 worker 会话，只拿到 `title + prompt + 当前时间`，「接着上次那份周报改」写不进 prompt。`continue` 就是让同一只计划跨次累积上下文；代价是会话变长、模型成本上升，所以默认不开。
+- **决定**（规格 §6 的六条，逐条落成代码）：
+  1. **一列**：`ALTER TABLE scheduled_tasks ADD COLUMN context TEXT NOT NULL DEFAULT 'fresh'`（`CREATE TABLE` 与 `migrateScheduledDelivery()` 两处同名同默认，`PRAGMA table_info` 缺列才 ALTER）。已有行读成 `fresh` = 它们一直以来的行为，不回填。
+  2. **只有显式 `continue`** 才复用：`create()` 写 `input.context === 'continue' ? 'continue' : 'fresh'`，其余任何值（含不传）都是 `fresh`。
+  3. **会话 id 写在 routine 自己的线程文档里**（`app.thread` 的 `taskId = 'sched:<scheduleId>'`；P-b 之后是 `thread_index` 的一行，本项给 `ThreadIndexQuery` 加了 `taskId` 下推），**不写进 DM**，也不新增表 / 列。复用的入口在 `Platform.createWorker`（`app.work` 的 routine `open` 调它）：`continue` 且找得到、且那只会话还活着 → 用它（顺手取消归档）；否则新建。压缩只动这个会话，摘要不进 DM，也不因此换新会话。
+  4. **运行表不当唯一来源**：`scheduled_task_runs` 每只计划只留最近 50 行（D157），停用一年再开会把它裁掉，`continue` 就会悄悄退回 `fresh`。
+  5. **创建之外的路径改不动它**：`UpdateScheduledTaskPatch` 里**没有** `context`（路由把 body cast 成它），`update()` / `resume()` 的写口只写 `const context = existing.context;` 这一行来的值。
+  6. **重叠仍按计划算**：`running_run_id` 与槽位唯一索引那两条一字未动，`context` 不参与判定——上一次还在跑时下一次到点照旧记一行 `skipped` / `overlap`，不并行开第二轮。
+- **不做**：不加表、不改 `app.routine` 的定义与相位、不碰 `delivery-*`、不碰提示词快照；`schedule_task` 工具不加 `context` 参数（工具面由 S-g 的 `routine_create(..., context?)` 补）；不做 UI 表单（W-s）。
+- **验证**：`test/schedule-context.test.ts` 两条（① `continue` 两轮 → 同一个 routine 会话、`thread_index` 里只有一行；`fresh` 两轮 → 两只会话、两行；② `PATCH {context:'continue'}` 与 `resume()` 都改不动，反方向（`continue` 被 patch 成 `fresh`）也一样，同一次 patch 的其他字段照旧生效）+ `test/db-migration.test.ts` 一条（老库首次启动补列、已有行读 `fresh`、第二次启动不重复 ALTER、列能存 `continue`、upsert 不带 context 写回 `fresh`）。**正控**：把 `update()` 的守卫改成 `(patch as {context?}).context ?? existing.context`，② 当场挂（`actual: 'continue'`）。既有 1390 例断言一字未改。
+- **回滚**：revert 代码，**列留着不 DROP**（旧代码不读它）。`continue` 用过的那个会话留在 `runtime.db` / `thread_index` 里，只是不再被下一次打开；要清就手动归档。
+- **风险**：最容易让 `continue` 悄悄退化成 `fresh` 的一处是**复用指针的来源**——如果从 `scheduled_task_runs`（每计划只留 50 行 / D157）或从「上一轮那个 run 任务名下的会话」去找，指针会在某次保留裁剪、或 `pause`→`resume` 换掉 `app.routine` 任务之后消失，于是每轮都新建会话、行为看起来完全正常（卡片照样到、运行行照样绿）。所以这里只认 routine 线程文档（`taskId = 'sched:<id>'`，没有裁剪路径），并且「找不到」与「找到了但会话没了」都走同一条可见的兜底（后者 `log.warn`），不静默。
