@@ -39,6 +39,7 @@
 | `scheduled_tasks` / `scheduled_task_runs` | 定时计划，以及一次运行。运行行上的 `worker_conversation_id` 是 `sched:` 会话；`scheduled_at` 是这次认领的槽位（幂等键） | 不要把这个字段抄回 `tasks`；不要用 `requestId` 当槽位幂等键 |
 | `approvals` | 一次工具审批 | — |
 | `audit` | 追加的审计行 | 不要为了「改决定」去更新旧行 |
+| `skill_events` | 一次 `skill_save`（K-d / D159）：`op`（目前只有 `save`）、`overwrite`、`conversation_id`、`summary`（≤200 字，**不含正文**） | 不要往 `summary` 或新列里存技能正文 / helper 文件；技能文件本身在 `bots/<id>/skills/`，这里只是日志 |
 
 热路径索引（C1-a / D137）在 `createHotPathIndexes()`，一条查询一个索引，名字 `idx_<table>_<columns>`。旧名字（`tasks_status` 等）留着，不为改名重建生产索引。
 

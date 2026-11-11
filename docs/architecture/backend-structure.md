@@ -56,7 +56,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 - `identity`：`soul` 段读 Bot 的 `SOUL.md`；`workspace-rules` 段走 `src/domain/agents-md.ts`（T-k）：工作目录下依次找 `AGENTS.md`、`CLAUDE.md`，取第一个非空文件，按 `AGENTS.md` 顶部的「阅读约定」注入 —— 导语全文、带 `【必读】` 的章节全文、其余章节只留标题；存在 `AGENTS.local.md` 时整份追加。合计上限 8,000 字符，降级规则与缓存见下一节。
 - `memory`：`memory-guide` 段。其中还有一句要求把通用坑写进旧版「已知坑」那一节（节号已经没了）。坑表现在在 [`pitfalls.md`](pitfalls.md)，AGENTS 只留索引。改插件正文会动提示词快照，本轮文档 PR 不动它。
-- `skills`：技能索引。缓存见下一节。
+- `skills`：技能索引。缓存见下一节，写入见「技能写入（K-d）」。
 
 路由不要调用插件的内部函数来绕过 Service。底座 API（pi-durable）不许猜：先读 `node_modules/@earendil-works/*/dist/**/*.d.ts`。曾经写过不存在的 `harness.submissionByRequest`，编译失败，live 崩溃，用户失联。
 
@@ -74,6 +74,16 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 ## 技能索引缓存（K-a）
 
 `src/domain/skills-cache.ts`：`indexFor` / `catalogFor` 按根目录记住扫描结果。插件、`GET /api/skills/:botId` 与 platform 共用同一个 domain 层实例（不挂在 `Platform` 上）。校验键 = 根目录 `mtimeMs:size` + 根目录下每个条目 `SKILL.md` 的 `mtimeMs:size`（只 `statSync`，不 `readFile`）。**改索引逻辑（扫描规则、frontmatter 解析、根目录解析）必须同步改 `rootSignature`**，否则磁盘改动不会失效。`skill_read` 读正文不走缓存。基准：`npx tsx scripts/bench-skills.ts`（/tmp 造 80 个技能，冷/热 p50/p99）。
+
+## 技能读取与写入（K-b / K-c / K-d）
+
+发现规则不变：两个根（私有 `bots/<id>/skills` 先、共享 `~/.agents/skills` 后）、只扫一层、同名私有胜出。启用状态只活在 `SKILL.md` 的 frontmatter 里，不进 `bot.yaml` / `settings.yaml`。
+
+- **K-c 开关**：`hidden: true` 与上游 `disable-model-invocation: true` 是同一件事，都映射到 `Skill.hidden`；只有真正的 `true`（或字符串 `"true"`）算开，键存在但为 `false` / 其它类型仍进索引。隐藏 = 不进 `section('skills')`，`skill_list` / `skill_read` 照旧可读（没有 `/skill:` 命令，`skill_read` 就是显式调用）。缓存的 `rootSignature` 不用改：开关写在 `SKILL.md` 里，`mtimeMs:size` 本来就变。
+- **K-b 读**：`skill_read(name)` 在正文后追加 `## 同目录文件`（每行 `- 相对路径 (字节数)`，不含 `SKILL.md`，跳 `.git` / `node_modules`，逃出技能目录的符号链接不列，排序后最多 40 条 + 「还有 N 个未列出」）；`skill_read(name, file)` 只回该文件。`file` 必须是相对路径（无 `..` / 反斜杠 / 空字节、≤ 8 段），realpath 出界报 `isError` 不读盘，> 64KB 报错带真实字节数、**不截断**。清单每次 `readdir`，**不进**索引键 —— 改一个脚本不该击穿所有 Bot 的前缀缓存。嵌套 `组的子/SKILL.md` 只是文件，不是技能。
+- **K-d 写**：`src/domain/skill-save.ts` 是唯一写路径，只写 `bots/<botId>/skills/<name>/`。名字必须是 slug（`^[a-z0-9]+(-[a-z0-9]+)*$`，1–64）；正文 ≤ 32,000 字、描述折叠后 ≤ 300 字、`files` ≤ 20 个（路径同上，单个 ≤ 64KB）、合计 ≤ 256KB。私有根或目标目录是符号链接、或目标 realpath 不是 `skills/<name>` → 拒写。已有 `SKILL.md` 要 `overwrite: true`；覆盖只写点名文件，**不删**旧文件（没有 `skill_delete`）。写入顺序 helper 先、`SKILL.md` 最后（半截技能对发现不可见）；每个文件先写 `.kbd-save-*.tmp` 再 `rename`（同目录原子，读者只看到旧的或新的完整文件，`skillFileListing` 跳过这个前缀）；中途失败删掉本次新建的文件、已有文件不动。frontmatter 只写 `name` / `description` / `origin: bot:<id>` / `updated: YYYY-MM-DD`(UTC)，**不写 `hidden`**。`origin` / `updated` 只进 `GET /api/skills/:botId` 与 `SkillRow`，不进提示词索引行。审计落 `bot.db` 的 `skill_events`（`summary` ≤200 字、不含正文）。**不做**索引冻结：`SKILL.md` 的 `mtimeMs:size` 变了，下一次渲染自然重扫。
+
+回滚：三项各自 revert。技能目录是用户的，**不要删**；`skill_events` 表留着，旧代码不读它。
 
 ## 前端构建与静态资源
 
