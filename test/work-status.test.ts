@@ -20,6 +20,9 @@
  * | 11 | 坏状态 / 坏 reason / 坏 `now` | 逐条拒，行不变 |
  * | 12 | `createWorkItemEventsSchema()` 调两次 | 幂等 |
  * | 13 | 源码 | 不发通知、不投卡片、不拼 `report:`（硬要求：那些是 G3 的注入点） |
+ * | 14 | `markStarted` 正常路 | 只写 `runtime_task_id`（+ `updated_at`）：status / started_at / deadline_at 不动、0 事件 |
+ * | 15 | `markStarted` 第二次 / 行不在 running / 行不在 | `false`，列保持第一次的值；都不写事件 |
+ * | 16 | `markStarted` 空 id / 坏 `now` | 抛错（调用方 bug 不当「没拿到」吞掉） |
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -33,7 +36,7 @@ const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-work-status-'));
 process.env.PI_BOT_DATA = scratch;
 
 const { createWorkItemsSchema } = await import('../src/runtime/work-items-write.js');
-const { applyWorkStatus, createWorkItemEventsSchema, legalWorkTransition } = await import(
+const { applyWorkStatus, createWorkItemEventsSchema, legalWorkTransition, markStarted } = await import(
   '../src/runtime/work-status.js'
 );
 
@@ -500,4 +503,87 @@ test('写口不发通知、不投卡片、不拼 request id（G1 只写库）', 
   for (const banned of ['report:', 'report-cancel:', 'report-batch:', 'deliverTerminal', 'deliverCancel', 'notifyRoutine', '.submit(']) {
     assert.equal(code.includes(banned), false, `work-status.ts 的代码里不该出现 ${banned}`);
   }
+});
+
+// ---------------------------------------------------------------- markStarted（G4 缺口②）
+
+/**
+ * 续跑轮的 `runtime_task_id`：窄写入，不是状态迁移。
+ *
+ * 这条函数的全部意义是「**只填一次**、只填那一列」：状态在 claim 的那一刻就已经是 `running` 了（`failed→running`），
+ * 新的 harness 任务 id 要等 `createTask` 回来才知道，而规格 §2.2 不给它开相位。所以它不许顺手改 status /
+ * started_at，也不许写事件——写了就是把「一次刷新」记成一次状态迁移。
+ */
+test('markStarted：只填 runtime_task_id 一次，不动 status / started_at，不写事件', () => {
+  const db = freshDb();
+  seed(db, { status: 'running', started_at: T0, deadline_at: T0 + 60_000 });
+
+  const first = markStarted(db, 'w1', 'rt-2', T0 + 5_000);
+  assert.equal(first, true, '第一次该赢');
+  const row = rowOf(db, 'w1');
+  assert.equal(row.runtime_task_id, 'rt-2');
+  assert.equal(row.updated_at, T0 + 5_000, 'now 只给记账列');
+  assert.equal(row.status, 'running', '不改 status');
+  assert.equal(row.started_at, T0, '不改 started_at');
+  assert.equal(row.deadline_at, T0 + 60_000, '不改 deadline_at');
+  assert.equal(row.completed_at, null);
+  assert.deepEqual(eventsOf(db), [], '没有状态迁移，就没有事件');
+
+  // 第二次（重放 / 迟到的第二个 id）：changes=0，一个字符都不改。
+  const second = markStarted(db, 'w1', 'rt-3', T0 + 6_000);
+  assert.equal(second, false);
+  const after = rowOf(db, 'w1');
+  assert.equal(after.runtime_task_id, 'rt-2', '只填一次：不把更晚的 id 盖回旧的');
+  assert.equal(after.updated_at, T0 + 5_000, '没写就不该动 updated_at');
+});
+
+test('markStarted：行不在 running / 行不存在时返回 false，列保持空', () => {
+  const db = freshDb();
+  seed(db, { id: 'queued', status: 'queued' });
+  seed(db, { id: 'failed', status: 'failed' });
+  seed(db, { id: 'done', status: 'completed' });
+
+  for (const id of ['queued', 'failed', 'done']) {
+    assert.equal(markStarted(db, id, 'rt-x', T0 + 1), false, `${id} 不该被写`);
+    assert.equal(rowOf(db, id).runtime_task_id, null);
+  }
+  assert.equal(markStarted(db, 'ghost', 'rt-x', T0 + 1), false, '行不存在也是 false，不是抛错');
+  assert.deepEqual(eventsOf(db), []);
+});
+
+test('markStarted：空 id 抛错（调用方没拿到 id，不当成「没有」）', () => {
+  const db = freshDb();
+  seed(db, { status: 'running' });
+  assert.throws(() => markStarted(db, 'w1', '', T0 + 1), /runtimeTaskId 不能为空/);
+  assert.throws(() => markStarted(db, 'w1', '   ', T0 + 1), /runtimeTaskId 不能为空/);
+  assert.throws(() => markStarted(db, 'w1', 'rt-1', Number.NaN), /now 不是有限数/);
+  assert.equal(rowOf(db, 'w1').runtime_task_id, null);
+});
+
+test('markStarted：续跑真流程（failed→running 清列 → createTask 回来后填一次）', () => {
+  const db = freshDb();
+  seed(db, {
+    kind: 'assignment',
+    status: 'failed',
+    failure_reason: 'turn_limit',
+    resume_round: 0,
+    runtime_task_id: 'rt-old',
+    started_at: T0,
+    completed_at: T0 + 1_000,
+  });
+
+  const claim = applyWorkStatus(db, { workId: 'w1', from: 'failed', to: 'running', now: T0 + 2_000 });
+  assert.equal(claim.applied, true);
+  assert.equal(claim.row!.runtime_task_id, null, 'claim 时新 id 还不知道，先清空');
+
+  assert.equal(markStarted(db, 'w1', 'rt-new', T0 + 2_100), true);
+  const row = rowOf(db, 'w1');
+  assert.equal(row.runtime_task_id, 'rt-new');
+  assert.equal(row.resume_round, 1);
+  assert.equal(row.failure_reason, 'turn_limit', 'reason 保持到下一轮 report 覆盖');
+  assert.deepEqual(
+    eventsOf(db).map((event) => event.event_key),
+    ['continue:1'],
+    'markStarted 自己不再写事件',
+  );
 });

@@ -11,11 +11,14 @@
  */
 import type { DatabaseSync } from 'node:sqlite';
 import { createWorkItemsSchema } from '../../src/runtime/work-items-write.js';
+import { createWorkItemEventsSchema } from '../../src/runtime/work-status.js';
 
 export function createEmptyLedger(db: DatabaseSync, now: number = Date.now()): void {
   db.exec('BEGIN IMMEDIATE');
   try {
     createWorkItemsSchema(db);
+    // 事件表也是空库首启的门（G4）：`bootWorkItems()` 无条件建它，这里跟上，夹具才真的“逐字一致”。
+    createWorkItemEventsSchema(db);
     db.prepare(
       `INSERT INTO work_ledger_meta (id, phase, tasks_n, subagent_n, routine_n, migrated_at)
        VALUES (1, 'backfilled', 0, 0, 0, ?)

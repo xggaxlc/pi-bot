@@ -34,6 +34,7 @@ process.env.PI_BOT_DATA = root;
 
 const { BotDb } = await import('../src/db.js');
 const { WorkItemsBootError, bootWorkItems } = await import('../src/runtime/work-items-boot.js');
+const { applyWorkStatus } = await import('../src/runtime/work-status.js');
 const { readLedgerMeta, verifyWorkItems } = await import('../src/runtime/work-items-verify.js');
 const { createWorkItemsSchema, staleStatusCheckOf } = await import('../src/runtime/work-items-write.js');
 const { useSixValueStatusCheck } = await import('./helpers/workitems-old-check.js');
@@ -421,6 +422,67 @@ test('N5 N4 之后再启动一次：migrated_at 不变、行数不变、不再�
     assert.equal(readLedgerMeta(db.db)?.migratedAt, migratedAt);
     assert.equal(Number(one(db.db, 'SELECT COUNT(*) AS n FROM work_items')?.n), count);
     assert.deepEqual(backupFiles(dir), backups, '跳过路径不该再产一套备份');
+  } finally {
+    db.close();
+  }
+});
+
+// ---------------------------------------------------------------- G4：事件表无条件建
+
+/**
+ * G4 的第一个接线缺口：`createWorkItemEventsSchema()` 必须被调一次，且**不能**只挂在建表路径上。
+ *
+ * 「存量库」这个形状是判据的全部意义所在：`phase=backfilled` 的分支直接 `return`，永远不会再跑
+ * `createWorkItemsSchema()`。所以用一个**已经 backfilled、但事件表被删掉**的库（= G4 之前建出来的库）
+ * 走一遍启动，事件表必须照样出现；否则第一次写终态就 `no such table`。负控（先证明不建真的会炸）
+ * 放在前面，免得这条用例将来退化成「什么都断言不了」。
+ */
+test('G4 存量库（phase=backfilled 的跳过路径）启动后也有 work_item_events；漏建则第一次写终态就 no such table', () => {
+  const dir = caseDir('g4-events');
+  const db = openBot(dir);
+  try {
+    // 1. 先做一个 backfilled 的库（空库首启），再把事件表删掉：这正是 G4 之前发布出去的库的形状。
+    runBoot(db, dir);
+    db.db.exec('DROP TABLE work_item_events');
+    assert.equal(tableExists(db.db, 'work_item_events'), false);
+
+    insert(db.db, 'work_items', {
+      id: 'sr-events',
+      kind: 'routine_run',
+      owner_bot_id: 'pi-bot-2',
+      executor_bot_id: 'pi-bot-2',
+      status: 'running',
+      title: '一次定时运行',
+      created_at: T0,
+      updated_at: T0,
+    });
+
+    // 2. 负控：表不在时，第一次写终态是真的会响地报错。这条不改，下面「启动之后就没事了」才有意义。
+    assert.throws(
+      () => applyWorkStatus(db.db, { workId: 'sr-events', from: 'running', to: 'completed', now: NOW, result: 'ok' }),
+      /no such table: work_item_events/,
+    );
+    assert.equal(workItem(db.db, 'sr-events').status, 'running', '失败的写入整次回滚，行停在 running');
+
+    // 3. 存量库启动：走 backfilled 的**跳过**分支（不跑建表），事件表仍然必须建出来。
+    const lines = runBoot(db, dir);
+    assertLogged(lines, '[c1f2] phase=backfilled；源表不新于 migrated_at；跳过补插；未做步骤 7');
+    assert.equal(tableExists(db.db, 'work_item_events'), true, '存量库启动后仍然没有事件表：终态写不进去');
+
+    // 4. 同一次写终态现在过得去，且只有一行事件。
+    const outcome = applyWorkStatus(db.db, {
+      workId: 'sr-events',
+      from: 'running',
+      to: 'completed',
+      now: NOW,
+      result: 'ok',
+    });
+    assert.equal(outcome.applied, true);
+    assert.equal(outcome.event?.eventKey, 'terminal:completed');
+    assert.deepEqual(
+      rows(db.db, 'SELECT work_id, event_key FROM work_item_events').map((row) => `${row.work_id}:${row.event_key}`),
+      ['sr-events:terminal:completed'],
+    );
   } finally {
     db.close();
   }

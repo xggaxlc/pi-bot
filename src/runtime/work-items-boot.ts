@@ -43,6 +43,7 @@ import {
 } from '../cli/upgrade-guard.js';
 import { ensureBackup, type BackupOutcome } from '../cli/work-items-migrate.js';
 import { backfillWorkItems, createWorkItemsSchema, ensureWorkItemFiveColumns, staleStatusCheckOf } from './work-items-write.js';
+import { createWorkItemEventsSchema } from './work-status.js';
 import {
   assertWorkItemsVerified,
   ledgerTableExists,
@@ -149,6 +150,13 @@ export function bootWorkItems(db: DatabaseSync, opts: WorkItemsBootOptions): voi
   const now = opts.now ?? Date.now;
   const checkInFlight = opts.checkInFlight ?? checkInFlightWork;
   const backup = opts.backup ?? ensureBackup;
+
+  // ---- 事件表（账本 §2.2 的 `work_item_events`）：**无条件**建，且必须在下面所有相位分支之前。
+  // 不能只挂在 `createWorkItemsSchema()` 旁边：`phase=backfilled` 的存量库直接 `return`（跳过补插），那条路
+  // 一辈子不会再跑建表；`phase=cleaned` 同样不建表，可那时 `work_items` 才是唯一账本。两种情况第一次写终态
+  // 都会响地报 `no such table: work_item_events` —— G1 为此单独导出 `createWorkItemEventsSchema()`。
+  // `IF NOT EXISTS` 幂等；只建表、不写数据、不动 `work_ledger_meta`，下面半截 exit 5 的判据都不受影响。
+  createWorkItemEventsSchema(db);
 
   const meta = readLedgerMeta(db);
   const workItemsExists = tableExists(db, 'work_items');

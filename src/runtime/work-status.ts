@@ -19,6 +19,8 @@
  * 4. **这里只写库。** 不发通知、不投卡片、不拼 `report:` / `report-cancel:` 之类的 request id：终态回执与叫醒
  *    由 G3 注入的 `deliverTerminal` / `deliverCancel` / `notifyRoutine` 做。本函数只交出「写了哪条事件」，
  *    让调用方按 §3 的送达账本决定怎么送。
+ * 5. **同态落列只有一个口子**：续跑轮的 `runtime_task_id` 走 {@link markStarted}（只写那一列），不为它给
+ *    `applyWorkStatus` 加相位——那条路没有状态迁移，也就不该有一行事件。
  *
  * 时钟一律由调用方给（`now`）：本文件不读 `Date.now()`，测试不真等。传了但这条迁移不用的字段**不静默丢掉**，
  * 直接拒（`unused-field`）——静默丢弃就是把「回执正文没写进去」变成一个人人看不见的坑。
@@ -458,4 +460,40 @@ export function applyWorkStatus(db: DatabaseSync, input: WorkStatusTransition): 
     }
     throw error;
   }
+}
+
+/**
+ * 续跑轮的 `runtime_task_id`：**窄写入**，不是状态迁移。
+ *
+ * 为什么需要它（G4 缺口的第二条）：`failed→running`（{@link applyWorkStatus}）在 harness 新任务 id **还没回来**
+ * 的时候就得提交——它是 claim 本身（规格 §2.2 的 `failed→running` 一格）；而同一条 `UPDATE` 的「副作用」列里
+ * 没有 `runtime_task_id` 的语义（那格写的是 `resume_round+1`），同态写入也不进 `applyWorkStatus`
+ * （同态只改 `progress` / `updated_at`）。所以补这一个窄函数，由接线方在 `createTask` 返回后调用一次，
+ * 而**不**给写口加一个相位。
+ *
+ * 三条口径：
+ *
+ * 1. **只碰 `runtime_task_id`**（外加 `updated_at` 这个记账列：`now` 只给它用）。`status` / `started_at` /
+ *    `deadline_at` / `completed_at` / `failure_reason` / `resume_round` 一律不写，事件表也**不写**——
+ *    它没有发生状态迁移。与 G3 的 `WorkTaskDeps.markStarted`（`open` 的四列落列）不是同一个东西，别混。
+ * 2. **只在该行 `running`、且这一列还是空/NULL 时写**：第一次调用赢，之后 `changes === 0` 返回 `false`——
+ *    幂等、只填一次，重放不会把更晚的 id 盖回旧的。调用方不用分辨「已经填过」和「行不在 running」。
+ * 3. 空 id 是**调用方 bug**，不是重放：抛错，不静默当 `false`——那等于把「id 没拿到」藏起来。
+ */
+export function markStarted(db: DatabaseSync, workId: string, runtimeTaskId: string, now: number): boolean {
+  const id = typeof runtimeTaskId === 'string' ? runtimeTaskId.trim() : '';
+  if (id === '') {
+    throw new Error('markStarted: runtimeTaskId 不能为空（空 id 不是「没有」，是调用方没拿到）');
+  }
+  if (!Number.isFinite(now)) {
+    throw new Error(`markStarted: now 不是有限数：${String(now)}`);
+  }
+  const result = db
+    .prepare(
+      `UPDATE work_items
+          SET runtime_task_id = ?, updated_at = ?
+        WHERE id = ? AND status = 'running' AND (runtime_task_id IS NULL OR runtime_task_id = '')`,
+    )
+    .run(id, now, workId);
+  return Number(result.changes) > 0;
 }

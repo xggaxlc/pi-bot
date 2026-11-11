@@ -90,6 +90,8 @@ import type { PluginServices } from './services.js';
 import { ThreadService } from './threads.js';
 import { createAssignmentResumeTask, createAssignmentTask } from './assignment.js';
 import { assignRequestId, isHandoffRequest } from './work-ids.js';
+import { applyWorkStatus } from './work-status.js';
+import { defineWorkTask, type WorkTask } from './work-task.js';
 import { acquireRuntimeLock, isStorageFailure, markSelfRestart, recentSelfRestart } from './runtime-lock.js';
 import type { RuntimeLock } from './runtime-lock.js';
 
@@ -300,6 +302,11 @@ export class Platform {
   /** The v1 continuation of a round-capped assignment (D146). */
   private assignmentResumeTask!: ReturnType<typeof createAssignmentResumeTask>;
   private subagentTask!: ReturnType<typeof createSubagentTask>;
+  /**
+   * `app.work` v1（C1-g G3 的定义，G4 追加进注册表）。本单**只注册、不创建**：四个 `createTask` 仍然用上面
+   * 那四个旧定义（[方案 §1.6 的「G4 范围裁定」](../../docs/refactor/c1g-h-i-plan.md)）。
+   */
+  private workTask!: WorkTask;
   private memoryDistillTask!: ReturnType<typeof createMemoryDistillTask>;
   private dmDistillTask!: ReturnType<typeof createDmDistillTask>;
   private storage!: Awaited<ReturnType<typeof openNodeSqliteStorage>>;
@@ -508,6 +515,36 @@ export class Platform {
     return saved;
   }
 
+  /**
+   * `app.work`（C1-g G3 的定义）的依赖表。
+   *
+   * **本单只追加注册表，不创建任务**（[方案 §1.6 的「G4 范围裁定」](../../docs/refactor/c1g-h-i-plan.md)）：
+   * 四个 `createTask` 仍然是旧定义。这张表里只有一行是真的——`apply`（G1 的唯一终态写口
+   * `applyWorkStatus`）；**墙钟不在表里**，G3 自己调 G2 的 `routineClock()`（转调 `scheduledRunClock()`）。
+   * 其余的口**现在没有调用方**，一律写成显式抛错：G4b 接线时逐条填，不让一个半成品悄悄跑起来，也不把
+   * 「没接线」偷成“静默不发回执”。`liveFailure` / `runStartedAt` / `now` 是可选口：不给就是「不看 / 用
+   * `Date.now()`」。
+   */
+  private buildWorkTask(): WorkTask {
+    const notWired = (port: string): never => {
+      throw new Error(
+        `app.work 的 ${port} 还没接线（G4b）：本单只把定义追加进注册表，四个 createTask 仍是旧定义`,
+      );
+    };
+    return defineWorkTask({
+      apply: (change) => applyWorkStatus(this.db.db, change),
+      markStarted: () => notWired('markStarted'),
+      createWorker: async () => notWired('createWorker'),
+      abortWorker: async () => notWired('abortWorker'),
+      transcript: async () => notWired('transcript'),
+      delivery: {
+        terminal: async () => notWired('delivery.terminal'),
+        cancel: async () => notWired('delivery.cancel'),
+        routine: async () => notWired('delivery.routine'),
+      },
+    });
+  }
+
   // ------------------------------------------------------------------ boot
   async start(): Promise<void> {
     // Before anything opens `runtime.db`: a SIGTERMed predecessor can still be inside a model call and commit
@@ -556,10 +593,13 @@ export class Platform {
       models: this.models,
       harness: () => this.harness,
     });
+    this.workTask = this.buildWorkTask();
     // SAFETY: an extension with only `tasks` is a valid Extension; the cast only satisfies the tool generic.
     const assignmentExtension = {
       name: 'assignments',
-      tasks: [this.assignmentTask, this.assignmentResumeTask, this.subagentTask, this.memoryDistillTask, this.dmDistillTask, this.scheduler.runTask],
+      // `this.workTask` 是**追加**（C1-g G4）：四个旧定义仍然在这里、版本不动、没有 `migrate()`。
+      // 本单没有一处 `createTask` 指向它，所以这行是零行为变化；真接线在 G4b。
+      tasks: [this.assignmentTask, this.assignmentResumeTask, this.subagentTask, this.memoryDistillTask, this.dmDistillTask, this.scheduler.runTask, this.workTask],
     } as unknown as Extension;
     this.registry.install(assignmentExtension);
 
