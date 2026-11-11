@@ -225,7 +225,9 @@ test('热路径不读同伴 / 机器 / MCP：新建 Bot、完成工单、改环�
   assert.notEqual(after, before, '冻结点会重算');
   assert.ok(after.includes(latePeer.id), '新同伴在冻结点后出现');
   assert.ok(after.includes('stable-box'), '机器清单在冻结点后出现');
-  assert.ok(after.includes('stable-mcp'), 'MCP server 在冻结点后出现');
+  // P-d（D174）：MCP 那一块提示词已经删了 —— 服务器清单**永远不进**提示词（会过时），
+  // MCP 工具全部 `deferred`，模型靠 `tool_search` 现场发现。这条反向断言就是那件事的钉子。
+  assert.equal(after.includes('stable-mcp'), false, 'MCP server 不再进提示词');
 });
 
 // ⑤ 改 workspace 只动 cwd 那一行
@@ -267,7 +269,6 @@ test('旧版冻结的 DM 提示词（带摘要、frozenAt=0）在下一次运行
     doc.frozenAt = 0;
     doc.frozenPeers = '';
     doc.frozenRemote = '';
-    doc.frozenMcp = '';
   }, ctx);
 
   assert.equal(await platform.threadService.ensureAgentChange(dm), true, '升级后第一次运行开始就重算');
@@ -279,8 +280,8 @@ test('旧版冻结的 DM 提示词（带摘要、frozenAt=0）在下一次运行
   assert.ok((doc?.frozenAt ?? 0) > 0, '冻结记录写回去了，下次不再重算');
 });
 
-// ⑦ 源码闸门：三个易变来源只允许在一个函数里读
-test('源码闸门：ensureAgentChange 那段里不出现四个易变来源', () => {
+// ⑦ 源码闸门：易变来源只允许在一个函数里读
+test('源码闸门：ensureAgentChange 那段里不出现易变来源', () => {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const source = fs.readFileSync(path.join(here, '../src/runtime/threads.ts'), 'utf8');
   assert.equal(source.includes('recentWorkDigest'), false, 'threads.ts 不再接摘要（D134）');
@@ -297,9 +298,11 @@ test('源码闸门：ensureAgentChange 那段里不出现四个易变来源', ()
   assert.equal(hotPath.split('this.liveFacts(').length - 1, 1, '热路径只允许一次 liveFacts（迁移）');
 
   const liveStart = source.indexOf('private liveFacts(');
-  assert.ok(liveStart > 0, 'liveFacts 是那三个来源的唯一入口');
+  assert.ok(liveStart > 0, 'liveFacts 是那两个来源的唯一入口');
   const liveBody = source.slice(liveStart, source.indexOf('\n  }\n', liveStart));
-  for (const call of ['listBots', 'loadEnvironments', 'renderMcpEnvironmentsPrompt']) {
+  // P-d（D174）：`renderMcpEnvironmentsPrompt` 连同 MCP 提示词块一起删了，所以这里只剩两个来源。
+  for (const call of ['listBots', 'loadEnvironments']) {
     assert.ok(liveBody.includes(call), `${call} 在 liveFacts 里读`);
   }
+  assert.equal(source.includes('renderMcpEnvironmentsPrompt'), false, 'MCP 提示词函数已删（P-d）');
 });

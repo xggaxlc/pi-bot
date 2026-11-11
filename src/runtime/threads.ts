@@ -15,7 +15,6 @@ import { conversationIdOf, conversationKey } from './ids.js';
 import { renderSkillIndex } from '../domain/skills-index.js';
 import { renderCapabilityPrompt, rigidBehaviorGuidelines } from './capabilities.js';
 import { loadEnvironments, type RemoteEnvironmentConfig } from '../domain/environments.js';
-import { listMcpServersStatus, sanitizeMcpToolName, type McpServerStatus } from '../plugins/mcp.js';
 import { renderPrompt } from '../prompts/render.js';
 
 const log = createLogger('threads');
@@ -43,37 +42,15 @@ export function renderRemoteEnvironmentsPrompt(environments: Record<string, Remo
   });
 }
 
-export function renderMcpEnvironmentsPrompt(servers?: McpServerStatus[]): string {
-  const list = servers ?? listMcpServersStatus();
-  if (list.length === 0) return '';
-
-  const serverLines = list.map((server) => {
-    const toolList =
-      server.tools.length > 0
-        ? server.tools.map((t) => sanitizeMcpToolName(server.name, t.name)).join(', ')
-        : '无可用工具';
-    const statusNote = server.connected
-      ? '已连接'
-      : server.error
-        ? `连接失败: ${server.error}`
-        : '未连接';
-    // 状态三种字（已连接 / 连接失败: … / 未连接）留在 TS 里当 `{{mcp.status}}` 的值，字不改。
-    return renderPrompt('kernel/mcp-server', {
-      mcp: { name: server.name, type: server.type, status: statusNote, tools: toolList },
-    });
-  });
-
-  return renderPrompt('kernel/mcp-environments', { mcp: { lines: serverLines.join('\n') } });
-}
-
 /**
- * The prompt facts whose **sources change while the process runs** (P-c / T-j, D168): the peer list, the configured
- * remote machines, and the MCP servers. Frozen as the **rendered blocks**, so a re-render is a string copy.
+ * The prompt facts whose **sources change while the process runs** (P-c / T-j, D168): the peer list and the configured
+ * remote machines. Frozen as the **rendered blocks**, so a re-render is a string copy.
+ *
+ * MCP 只剩「用到了再查」（P-d / D174）：服务器列表不再进提示词，MCP 工具全部 `deferred`，靠 `tool_search` 发现。
  */
 export interface PromptFacts {
   readonly peers: string;
   readonly remote: string;
-  readonly mcp: string;
 }
 
 export interface ThreadInit {
@@ -149,7 +126,6 @@ export class ThreadService {
     return {
       peers: peers ? [renderPrompt('kernel/peers'), peers].join('\n') : '',
       remote: renderRemoteEnvironmentsPrompt(loadEnvironments()),
-      mcp: renderMcpEnvironmentsPrompt(),
     };
   }
 
@@ -257,9 +233,7 @@ export class ThreadService {
       lines.push(facts.remote);
     }
 
-    if (facts.mcp) {
-      lines.push(facts.mcp);
-    }
+    // MCP 段已删（P-d / D174）：MCP 工具全部 `deferred`，用 `tool_search` 发现；那段冻结文本会过时。
 
     // 沟通风格：默认建议，写在这里而不是每个前台文案里，Bot 才能自己说出「收到了什么任务、在做什么」。
     lines.push(renderPrompt('kernel/conversation'));
@@ -287,7 +261,6 @@ export class ThreadService {
     doc.archived = false;
     doc.frozenPeers = facts.peers;
     doc.frozenRemote = facts.remote;
-    doc.frozenMcp = facts.mcp;
     doc.frozenAt = Date.now();
 
     // Freeze the memory snapshot now: the system prompt stays stable for the whole conversation.
@@ -363,7 +336,7 @@ export class ThreadService {
       // live for that one time. Every later run reads the copy.
       const doc = await this.harness.snapshot(AppThread, conversationIdOf(conversationId), this.background);
       const frozen: PromptFacts | undefined = doc?.frozenAt
-        ? { peers: doc.frozenPeers ?? '', remote: doc.frozenRemote ?? '', mcp: doc.frozenMcp ?? '' }
+        ? { peers: doc.frozenPeers ?? '', remote: doc.frozenRemote ?? '' }
         : undefined;
       const facts = frozen ?? this.liveFacts(bot);
       const change = this.agentChangeFor(bot, identity, facts);
@@ -384,7 +357,6 @@ export class ThreadService {
           const threadDoc = await tx.doc(AppThread, conversationIdOf(conversationId));
           threadDoc.frozenPeers = facts.peers;
           threadDoc.frozenRemote = facts.remote;
-          threadDoc.frozenMcp = facts.mcp;
           threadDoc.frozenAt = Date.now();
         }
         if (skillsMissing) await this.freezeSkillIndex(tx, conversationIdOf(conversationId), botId);
@@ -637,7 +609,6 @@ export class ThreadService {
       const threadDoc = await tx.doc(AppThread, conversationIdOf(conversationId));
       threadDoc.frozenPeers = facts.peers;
       threadDoc.frozenRemote = facts.remote;
-      threadDoc.frozenMcp = facts.mcp;
       threadDoc.frozenAt = Date.now();
       // A reset / compaction / settings change is one of the moments the prompt changes anyway (design §4.1), so
       // this is where a skill added to the disk reaches the prompt (K-f). Nothing else re-renders it.

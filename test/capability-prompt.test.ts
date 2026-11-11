@@ -61,8 +61,9 @@ test('renderCapabilityPrompt dynamically renders single and grouped tools', () =
   assert.ok(prompt.startsWith('## 当前可用能力与工具'));
   // Code & engineering category
   assert.ok(prompt.includes('- 代码与工程：bash（执行 shell 命令）、read/write/edit（文件读写与精确替换）、list_dir（列出目录树）'));
-  // Web search category
-  assert.ok(prompt.includes('- 联网与检索：web_search（联网搜索）、web_fetch（抓取网页纯文本内容）'));
+  // P-d（D174）：`deferred` 的工具**不进清单** —— 它们不在当轮请求里，名字写在这儿就是让模型去调一个它没有的工具。
+  assert.ok(!prompt.includes('web_search'), 'defers 的 web_search 不该出现在能力清单里');
+  assert.ok(!prompt.includes('联网与检索'));
   // Todo category
   assert.ok(prompt.includes('- 待办管理：todo_write/todo_read（查看与更新会话待办事项）'));
   // Other categories whose plugins are absent must not appear
@@ -138,12 +139,14 @@ test('full bot instructions include capability section before communication guid
   // Verify standard categories exist for default full-permission bot
   assert.ok(instructions.includes('- 任务协作：'), 'includes task collaboration');
   assert.ok(instructions.includes('assign_task（派发正式工单，在对方的工单会话里执行并自动回执）'));
-  assert.ok(instructions.includes('message_task（向进行中的工单会话补话或改需求）'));
-  assert.ok(instructions.includes('cancel_task（中止工单及其工单会话）'));
+  // P-d（D174）：`message_task` / `cancel_task` 改成延迟载入，**名字不许再出现在能力清单里** ——
+  // 写着名字、当轮又不提供，模型只会去调一个它没有的工具（那是 `unoffered`，不是能力）。
+  assert.equal(instructions.includes('message_task（'), false, '延迟工具不进清单');
+  assert.equal(instructions.includes('cancel_task（'), false, '延迟工具不进清单');
 
   assert.ok(instructions.includes('- 私有分身：'), 'includes private subagents');
   assert.ok(instructions.includes('spawn_subagent（在当前会话名下开一个私有分身，跑完自动回投）'));
-  assert.ok(instructions.includes('cancel_subagent（中止一个自己的私有分身）'));
+  assert.equal(instructions.includes('cancel_subagent（'), false, '延迟工具不进清单');
   assert.equal(instructions.includes('continue_in_background'), false);
   assert.equal(instructions.includes('message_worker'), false);
   assert.equal(instructions.includes('cancel_worker'), false);

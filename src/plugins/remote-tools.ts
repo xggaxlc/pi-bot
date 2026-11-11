@@ -60,8 +60,30 @@ export function resolveRemotePath(cwd: string, inputPath: string): string {
 }
 
 export function createRemoteTools(services: PluginServices) {
+  // 延迟载入（P-d）：机器清单仍写在提示词里（冻结点渲染），但「现在有哪几台可用」只能现场问——
+  // 提示词里的那份可能是建会话那一刻的。它自己也延迟：一个参数为空的工具对象在请求体里仍占 200+ 字符。
+  const envList = defineTool({
+    name: 'env_list',
+    description:
+      'List the remote machines configured for this deployment: id, name, working directory, and whether it is enabled. Use it before a remote_* call when you are not sure which machines exist.',
+    parameters: obj({}),
+    deferred: true,
+    execute: async () => {
+      const envs = Object.values(loadEnvironments());
+      if (envs.length === 0) {
+        return { output: [{ type: 'text' as const, text: '没有远程机器' }] };
+      }
+      const lines = envs.map(
+        (env) =>
+          `- ${env.id}（${env.name}）${env.enabled === false ? '（已停用）' : ''}: ${env.cwd}${env.description ? ` — ${env.description.trim()}` : ''}`,
+      );
+      return { output: [{ type: 'text' as const, text: lines.join('\n') }] };
+    },
+  });
+
   const remoteBash = defineTool({
     name: 'remote_bash',
+    deferred: true,
     description:
       'Execute a shell command on a specified remote machine. Returns combined stdout and stderr. Dangerous commands are gated by security. Output never falls back to host macOS.',
     parameters: obj({
@@ -153,6 +175,7 @@ export function createRemoteTools(services: PluginServices) {
 
   const remoteRead = defineTool({
     name: 'remote_read',
+    deferred: true,
     description:
       'Read the contents of a text file on a specified remote machine. Supports offset and limit for pagination. Never falls back to host macOS.',
     parameters: obj({
@@ -212,6 +235,7 @@ export function createRemoteTools(services: PluginServices) {
 
   const remoteWrite = defineTool({
     name: 'remote_write',
+    deferred: true,
     description:
       'Write content to a file on a specified remote machine. Automatically creates parent directories. Overwrites if it exists. Never falls back to host macOS.',
     parameters: obj({
@@ -252,6 +276,7 @@ export function createRemoteTools(services: PluginServices) {
 
   const remoteEdit = defineTool({
     name: 'remote_edit',
+    deferred: true,
     description:
       'Edit a text file on a specified remote machine using exact text replacement. Every edit must match uniquely. Never falls back to host macOS.',
     parameters: obj({
@@ -334,6 +359,7 @@ export function createRemoteTools(services: PluginServices) {
 
   const remoteListDir = defineTool({
     name: 'remote_list_dir',
+    deferred: true,
     description:
       'List files and directories at a path on a specified remote machine, skipping node_modules and .git. depth 1-3 controls recursion. Never falls back to host macOS.',
     parameters: obj({
@@ -407,6 +433,7 @@ export function createRemoteTools(services: PluginServices) {
   });
 
   return {
+    envList,
     remoteBash,
     remoteRead,
     remoteWrite,
@@ -420,6 +447,7 @@ export function createRemoteToolsPlugin(services: PluginServices) {
   return defineExtension({
     name: 'remote-tools',
     tools: [
+      tools.envList,
       tools.remoteBash,
       tools.remoteRead,
       tools.remoteWrite,

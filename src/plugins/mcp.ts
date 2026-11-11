@@ -134,6 +134,9 @@ export function mcpToolToDurableTool(
     name,
     description,
     parameters,
+    // 延迟载入（P-d / D174）：上游 `tool_search` 的描述里写的就是「MCP tool discovery, always use tool_search」。
+    // MCP 工具数量随服务器变，全常驻会把当轮请求体推到不可控；而且服务器断开时名字又变，前缀缓存也白攒。
+    deferred: true,
     execute: async (rawArgs): Promise<ToolExecutionResult> => {
       try {
         const args =

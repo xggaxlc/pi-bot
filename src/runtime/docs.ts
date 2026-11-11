@@ -31,7 +31,7 @@ export interface ThreadDoc extends JsonDoc {
   frozenAt: number;
   frozenPeers: string;
   frozenRemote: string;
-  frozenMcp: string;
+  // `frozenMcp` 曾经在这里（P-c）：MCP 那一块提示词已经删（P-d / D174），旧文档里残留的键没人读，不需要迁移。
   /**
    * Which machine this conversation's tools run on (R-d, D169): an id from `environments.yaml`, or `''` to follow
    * the bot's `defaultEnv` (and then `local`). Set from the UI (W-r2), read at the next tool call — there is no tool
@@ -63,7 +63,6 @@ export const AppThread = defineDoc<ThreadDoc>({
     frozenAt: 0,
     frozenPeers: '',
     frozenRemote: '',
-    frozenMcp: '',
     env: '',
   }),
   checkpointWhen: () => true,

@@ -84,6 +84,7 @@ const READ_ONLY_ACTIONS = new Set(['list', 'runs']);
 export function createSchedulePlugin(services: PluginServices) {
   const scheduleTool = defineTool({
     name: 'schedule_task',
+    deferred: true,
     description:
       'Manage scheduled tasks owned by THIS bot. Actions: ' +
       '`create` (create cron / fixed-interval `every` / one-shot `at` task), ' +

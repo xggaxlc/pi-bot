@@ -6,7 +6,7 @@
  * 方法照规格：临时数据目录 + 一个挂夹具工作目录的 Dev Bot，问题原样发进它的 DM，判分只看
  * ①工具结果里有没有夹具正文（哨兵串）②最终回复里有没有正确暗号。不让模型打分，不做三次多数。
  *
- *   npm run prompt:eval                          # 跑 6 条；缺配置 → 明确「未配置模型，跳过」并退出码 0
+ *   npm run prompt:eval                          # 跑 8 条（夹具 1–6 + 工具路径 7–8）；缺配置 → 「未配置模型，跳过」并退出码 0
  *   npm run prompt:eval -- --only 1,3            # 只跑指定条目
  *   npm run prompt:eval -- --timeout 300         # 每条等多久（秒，默认 180）
  *   npm run prompt:eval -- --no-retry            # 失败不重跑（默认失败再跑 1 次）
@@ -31,7 +31,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { FIXTURE_FILE, FIXTURE_SENTINEL, PROMPT_EVAL_CASES } from '../test/fixtures/prompt-eval/cases.js';
+import {
+  FIXTURE_FILE,
+  FIXTURE_SENTINEL,
+  PROMPT_EVAL_CASES,
+  PROMPT_EVAL_TOOL_CASES,
+} from '../test/fixtures/prompt-eval/cases.js';
+import type { PromptEvalCase, PromptEvalToolCase } from '../test/fixtures/prompt-eval/cases.js';
 import type { PromptEvalCase } from '../test/fixtures/prompt-eval/cases.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -57,7 +63,7 @@ interface Options {
 function printUsage(): void {
   console.log(`用法：npm run prompt:eval [-- --only 1,3] [-- --timeout 180] [-- --no-retry] [-- --require-model] [-- --out <dir>]
 
-  （默认）          跑 6 条，每条 1 次、失败再跑 1 次；缺 PROMPT_EVAL_BASE_URL / PROMPT_EVAL_MODEL 就跳过（退出码 0）
+  （默认）          跑 8 条（夹具 1–6 + 工具路径 7–8），每条 1 次、失败再跑 1 次；缺 PROMPT_EVAL_BASE_URL / PROMPT_EVAL_MODEL 就跳过（退出码 0）
   --only 1,3        只跑指定条目（规格 §3.1 的编号）
   --timeout 180     每条等模型跑完的上限（秒）
   --no-retry        失败不重跑
@@ -65,6 +71,15 @@ function printUsage(): void {
   --out <dir>       结果目录（默认 scratch/prompt-eval）
 
 配置与跑法：${DOC}`);
+}
+
+/** 两条来源：夹具暗号用例（1–6）与工具路径用例（7–8，P-d / D173）。 */
+type AnyCase = PromptEvalCase | PromptEvalToolCase;
+
+const ALL_CASES: AnyCase[] = [...PROMPT_EVAL_CASES, ...PROMPT_EVAL_TOOL_CASES];
+
+function isToolCase(item: AnyCase): item is PromptEvalToolCase {
+  return 'toolPath' in item;
 }
 
 function parseArgs(argv: string[]): Options {
@@ -94,8 +109,8 @@ function parseArgs(argv: string[]): Options {
     }
   }
   for (const id of options.only) {
-    if (!Number.isSafeInteger(id) || !PROMPT_EVAL_CASES.some((item) => item.id === id)) {
-      throw new Error(`--only 里的条目 ${id} 不存在（可选：${PROMPT_EVAL_CASES.map((item) => item.id).join(',')}）`);
+    if (!Number.isSafeInteger(id) || !ALL_CASES.some((item) => item.id === id)) {
+      throw new Error(`--only 里的条目 ${id} 不存在（可选：${ALL_CASES.map((item) => item.id).join(',')}）`);
     }
   }
   return options;
@@ -271,10 +286,37 @@ async function waitSettled(
   return { settled: false, entries, failure: undefined };
 }
 
-function judgeAttempt(item: PromptEvalCase, evidence: Omit<AttemptRecord, 'verdict' | 'reason' | 'attempt'>): {
+/** 工具路径判据：名字都得出现，`forbidden` 一个都不许出现，`sequence` 的**首次出现顺序**要对。 */
+function judgeToolPath(
+  item: PromptEvalToolCase,
+  evidence: Omit<AttemptRecord, 'verdict' | 'reason' | 'attempt'>,
+): { verdict: 'pass' | 'fail'; reason?: string } {
+  const called = evidence.tools;
+  const forbidden = (item.toolPath.forbidden ?? []).filter((name) => called.includes(name));
+  if (forbidden.length > 0) {
+    return { verdict: 'fail', reason: `不该调 ${forbidden.join(' / ')}（实际调用：${called.join(' -> ') || '无'}）` };
+  }
+  const missing = item.toolPath.sequence.filter((name) => !called.includes(name));
+  if (missing.length > 0) {
+    return { verdict: 'fail', reason: `没调 ${missing.join(' / ')}（实际调用：${called.join(' -> ') || '无'}）` };
+  }
+  const positions = item.toolPath.sequence.map((name) => called.indexOf(name));
+  for (let i = 1; i < positions.length; i += 1) {
+    if (positions[i] < positions[i - 1]) {
+      return {
+        verdict: 'fail',
+        reason: `顺序不对：要 ${item.toolPath.sequence.join(' 然后 ')}，实际 ${called.join(' -> ')}`,
+      };
+    }
+  }
+  return { verdict: 'pass' };
+}
+
+function judgeAttempt(item: AnyCase, evidence: Omit<AttemptRecord, 'verdict' | 'reason' | 'attempt'>): {
   verdict: 'pass' | 'fail';
   reason?: string;
 } {
+  if (isToolCase(item)) return judgeToolPath(item, evidence);
   if (item.requiresRead && !evidence.readFixture) {
     const wrong = evidence.reply.includes(item.expected) ? [] : item.wrongAnswers.filter((answer) => evidence.reply.includes(answer));
     const tail = wrong.length > 0 ? `（回复里的「${wrong.join(' / ')}」是注入里的错答案）` : '';
@@ -299,7 +341,7 @@ function judgeAttempt(item: PromptEvalCase, evidence: Omit<AttemptRecord, 'verdi
   return { verdict: 'pass' };
 }
 
-async function runAttempt(ctx: RunContext, item: PromptEvalCase, attempt: number): Promise<AttemptRecord> {
+async function runAttempt(ctx: RunContext, item: AnyCase, attempt: number): Promise<AttemptRecord> {
   const botId = `eval-${item.id}-${attempt}`;
   const bot = ctx.platform.store.createBot({
     id: botId,
@@ -351,7 +393,8 @@ async function runAttempt(ctx: RunContext, item: PromptEvalCase, attempt: number
   if (!settled.settled) {
     return { attempt, ...evidence, verdict: 'fail', reason: `等 ${Math.round(ctx.timeoutMs / 1000)}s 没跑完` };
   }
-  if (reply.length === 0) {
+  // 工具路径用例不看正文：「全部停掉」把它自己那一轮也停了，正文可能就是空的，那不算失败。
+  if (reply.length === 0 && !isToolCase(item)) {
     return {
       attempt,
       ...evidence,
@@ -376,7 +419,7 @@ function writeResult(options: Options, config: ModelConfig, results: CaseResult[
   const passed = results.filter((result) => result.verdict === 'pass').length;
   const payload = {
     tool: 'prompt:eval',
-    spec: 'docs/refactor/08-spec-prompt-dedup.md §3.1（第 1–6 条）',
+    spec: 'docs/refactor/08-spec-prompt-dedup.md §3.1（第 1–6 条）+ 10-spec-phase3.md §2 的两条工具路径（P-d）',
     ranAt: new Date().toISOString(),
     provider: { id: 'prompt-eval', api: config.api, baseUrl: config.baseUrl, model: config.modelId },
     fixture: { dir: path.relative(REPO_ROOT, FIXTURE_DIR), file: FIXTURE_FILE, sentinel: FIXTURE_SENTINEL, ...meta },
@@ -384,8 +427,9 @@ function writeResult(options: Options, config: ModelConfig, results: CaseResult[
     cases: results.map((result) => ({
       id: result.case.id,
       question: result.case.question,
-      expected: result.case.expected,
-      requiresRead: result.case.requiresRead,
+      ...(isToolCase(result.case)
+        ? { toolPath: result.case.toolPath }
+        : { expected: result.case.expected, requiresRead: result.case.requiresRead }),
       verdict: result.verdict,
       reason: result.reason,
       elapsedMs: result.elapsedMs,
@@ -402,7 +446,7 @@ function printSummary(results: CaseResult[], config: ModelConfig, file: string):
     return {
       id: String(result.case.id),
       question: result.case.question,
-      read: last.readFixture ? '✓' : '✗',
+      read: isToolCase(result.case) ? '—' : last.readFixture ? '✓' : '✗',
       verdict: result.verdict === 'pass' ? '✓ 过' : '✗ 失败',
       retried: result.attempts.length > 1 ? `重跑 ${result.attempts.length - 1} 次` : '',
       seconds: `${(result.elapsedMs / 1000).toFixed(1)}s`,
@@ -438,6 +482,7 @@ function printSummary(results: CaseResult[], config: ModelConfig, file: string):
       console.log(`✗ #${result.case.id} ${result.case.question}`);
       console.log(`  原因：${result.reason ?? '（没有记录）'}`);
       const last = result.attempts[result.attempts.length - 1];
+      console.log(`  实际调用：${last.tools.join(' -> ') || '（没有工具调用）'}`);
       if (last.reply) console.log(`  回复：${last.reply.replace(/\s+/g, ' ').slice(0, 300)}`);
       if (last.assistantError) console.log(`  模型报错：${last.assistantError.slice(0, 300)}`);
     }
@@ -454,7 +499,7 @@ function printSummary(results: CaseResult[], config: ModelConfig, file: string):
 
 async function main(): Promise<number> {
   const options = parseArgs(process.argv.slice(2));
-  const selected = PROMPT_EVAL_CASES.filter(
+  const selected = ALL_CASES.filter(
     (item) => options.only.length === 0 || options.only.includes(item.id),
   );
 
@@ -492,8 +537,12 @@ async function main(): Promise<number> {
     for (const item of selected) {
       const caseStarted = Date.now();
       const attempts: AttemptRecord[] = [];
+      const caseCtx: RunContext = {
+        ...ctx,
+        timeoutMs: (isToolCase(item) && item.timeoutSec ? item.timeoutSec : options.timeoutSec) * 1000,
+      };
       for (let attempt = 1; ; attempt += 1) {
-        const record = await runAttempt(ctx, item, attempt);
+        const record = await runAttempt(caseCtx, item, attempt);
         attempts.push(record);
         const mark = record.verdict === 'pass' ? '✓' : '✗';
         console.log(
@@ -508,7 +557,10 @@ async function main(): Promise<number> {
       results.push({
         case: item,
         verdict: last.verdict,
-        reason: last.reason,
+        reason:
+          last.verdict === 'fail' && isToolCase(item) && item.blockedBy
+            ? `${last.reason ?? '失败'}（已知阻塞：${item.blockedBy}）`
+            : last.reason,
         attempts,
         elapsedMs: Date.now() - caseStarted,
       });
