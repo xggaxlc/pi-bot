@@ -82,7 +82,12 @@ export interface WorkItemRow {
   executor_dm_id: string | null;
   session_conversation_id: string | null;
   runtime_task_id: string | null;
-  status: WorkItemStatus;
+  /**
+   * 六值（`tasks` 的 `WorkItemStatus`），**加 `'skipped'`**：`scheduled_task_runs` 自 D151（S-b）起有第七个状态，
+   * 而规格 §1 的 `work_items.status` CHECK 只写了六值、`work-items-map.ts` 的 `WORK_ITEM_STATUSES` 也是六值。
+   * 那是 A 的 DDL / 写层要补的（迁移带 skipped 行会被 G-42 判成越界），B 不改。读侧必须能把它原样读出来。
+   */
+  status: WorkItemStatus | 'skipped';
   continue_of: string | null;
   round: number | null;
   title: string;
@@ -276,15 +281,21 @@ export function readSubagent(row: WorkItemRow): SubagentRun {
 }
 
 /**
- * 一条 `kind='routine_run'` 的行 → `ScheduledTaskRun`（§3.2 的右表）。
+ * 一条 `kind='routine_run'` 的行 → `ScheduledTaskRun`，**多带一个 `title`**（§3.2 右表）。
  *
  * `title` 由调用方传：计划表 `scheduled_tasks` 不搬（规格 §2），读历史时仍 `LEFT JOIN` 现名；
- * 计划已删时 join 不到，就回退到行上迁移时拄下来的那个 `title`（`work_items.title`），不报错。
+ * 计划已删时 join 不到，就回退到行上迁移时拄下来的 `work_items.title`，不报错。
+ *
+ * `ScheduledTaskRun` 本身没有 `title`（`domain/types.ts`，今天面板拿的是 `schedule.title`），所以这里返回
+ * `ScheduledTaskRun & { title: string }`：多一个属性，按 `ScheduledTaskRun` 用的调用方一行不改；
+ * 健康面板（G-31 的 `StaleRunningCandidate.title`）与升级闸门的 ledger 需要它时也不用再 JOIN 一次。
+ *
  * `trigger` 在 `meta.trigger`（§2），不在列；`notifiedAt` ← `delivered_at`；`scheduledAt` / `skipReason` /
  * `wokenAt` 是 §3.1 的三列，A 未合时列不在，读成 `null`。
  */
-export function readRoutineRun(row: WorkItemRow, title: string): ScheduledTaskRun {
+export function readRoutineRun(row: WorkItemRow, title: string): ScheduledTaskRun & { title: string } {
   return {
+    title: textOf(title) || textOf(row.title),
     id: textOf(row.id),
     scheduleId: textOf(row.schedule_id),
     botId: textOf(row.owner_bot_id),

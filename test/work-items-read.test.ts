@@ -61,6 +61,10 @@ const sourceCode = sourceText.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/
 /**
  * §1 的 DDL + §3.1 的五列（工单 A 合并前本文件自己建）。索引也是 §1 那八个加 §3.1 的
  * `idx_work_items_executor_dm_id`：读路径依赖哪条，用例 9 的 `EXPLAIN QUERY PLAN` 就验哪条。
+ *
+ * `status` 的 CHECK 比 §1 多一个 `'skipped'`：`scheduled_task_runs` 自 D151 起有第七个状态，而 §1 只写了六值
+ * （`work-items-map.ts` 的 `WORK_ITEM_STATUSES` 也是六值 → 带 skipped 行的库今天过不了回填）。读侧必须能读，
+ * 所以夹具按真实源行的取值建表；DDL / 写层的缺口给架构师，B 不改。
  */
 function createTable(db: DatabaseSync): void {
   db.exec(`
@@ -70,7 +74,7 @@ function createTable(db: DatabaseSync): void {
       owner_bot_id TEXT NOT NULL, executor_bot_id TEXT NOT NULL, parent_work_id TEXT,
       origin_conversation_id TEXT, executor_dm_id TEXT, session_conversation_id TEXT,
       runtime_task_id TEXT,
-      status TEXT NOT NULL CHECK (status IN ('queued','running','completed','failed','cancelled','timeout')),
+      status TEXT NOT NULL CHECK (status IN ('queued','running','completed','failed','cancelled','timeout','skipped')),
       continue_of TEXT, round INTEGER,
       title TEXT NOT NULL, spec TEXT NOT NULL DEFAULT '', progress TEXT NOT NULL DEFAULT '',
       result TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', turns INTEGER, cost REAL,
@@ -333,6 +337,153 @@ test('5. executionConversationId：DM 与专属会话各命中一次，不互相
     ),
     [],
   );
+});
+
+test('6. 分身：continue_of / round 原样，subagentListSql 只命中 kind=subagent', () => {
+  const db = freshDb();
+  const subagentRow = (id: string, round: number, continueOf: string | null, session: string, at: number) =>
+    mapSubagentRunToWorkItem({
+      id,
+      bot_id: 'pi-bot-2',
+      parent_conversation_id: '2725',
+      subagent_conversation_id: session,
+      runtime_task_id: `rt-${id}`,
+      status: 'completed',
+      title: `第 ${round} 轮分身`,
+      spec: '跑一下',
+      progress: '',
+      result: '做完了',
+      error: '',
+      turns: 2,
+      cost: 0.1,
+      continue_of: continueOf,
+      round,
+      created_at: at,
+      updated_at: at + 1_000,
+      completed_at: at + 1_000,
+    }) as unknown as Record<string, unknown>;
+  insert(db, subagentRow('sa1', 1, null, '4001', T0));
+  insert(db, subagentRow('sa2', 2, 'sa1', '4002', T0 + 10_000));
+  // 同一个父会话上的一张工单：kind 过滤必须把它挡在外面。
+  insert(db, workItem({ id: 't-same-parent', origin_conversation_id: '2725' }));
+
+  const rows = rowsOf(db, subagentListSql({ parentConversationId: '2725' }));
+  assert.deepEqual(
+    rows.map((row) => String(row.id)),
+    ['sa2', 'sa1'],
+    '只有分身，且 created_at DESC',
+  );
+  const first = readSubagent(asRow(rows[1]));
+  assert.equal(first.continueOf, null, '第一轮没有 continue_of');
+  assert.equal(first.round, 1);
+  assert.equal(first.botId, 'pi-bot-2', 'owner 与 executor 都是 bot_id');
+  assert.equal(first.parentConversationId, '2725');
+  assert.equal(first.subagentConversationId, '4001');
+
+  const second = readSubagent(asRow(rows[0]));
+  assert.equal(second.continueOf, 'sa1', 'D149 的链原样读回');
+  assert.equal(second.round, 2);
+  assert.equal(second.subagentConversationId, '4002');
+
+  assert.deepEqual(
+    rowsOf(db, subagentListSql({ subagentConversationId: '4002' })).map((row) => String(row.id)),
+    ['sa2'],
+  );
+  assert.deepEqual(
+    rowsOf(db, subagentListSql({ botId: 'pi-bot-2', status: ['queued', 'running'] })).map((row) => String(row.id)),
+    [],
+    '全部 completed，两个状态都不命中',
+  );
+  assert.deepEqual(
+    rowsOf(db, subagentListSql({ botId: 'pi-bot-2', status: 'completed' })).map((row) => String(row.id)),
+    ['sa2', 'sa1'],
+  );
+});
+
+test('7. 定时运行：trigger / scheduled_at / notified_at / skip_reason，title 由调用方 JOIN 进来', () => {
+  const db = freshDb();
+  const run = mapScheduledRunToWorkItem({
+    id: 'sr_1',
+    schedule_id: 's1',
+    bot_id: 'pi-bot-2',
+    trigger: 'manual',
+    status: 'completed',
+    worker_conversation_id: '5001',
+    runtime_task_id: 'rt-c',
+    title: '迁移时拄下来的标题',
+    started_at: T0,
+    completed_at: T0 + 5_000,
+    notified_at: T0 + 6_000,
+    turns: 2,
+    cost: 0.1,
+    result: 'ok',
+    error: '',
+  }) as unknown as Record<string, unknown>;
+  insert(db, { ...run, scheduled_at: T0 - 1_000, woken_at: T0 + 7_000 });
+
+  const [row] = db.prepare('SELECT * FROM work_items WHERE id = ?').all('sr_1') as unknown as Record<string, unknown>[];
+  const mapped = readRoutineRun(asRow(row), '计划现在的名字');
+  assert.equal(mapped.title, '计划现在的名字', '计划改名后读新名字，不读迁移快照');
+  assert.equal(mapped.scheduleId, 's1');
+  assert.equal(mapped.botId, 'pi-bot-2');
+  assert.equal(mapped.trigger, 'manual', 'trigger 在 meta.trigger，不在列');
+  assert.equal(mapped.workerConversationId, '5001');
+  assert.equal(mapped.startedAt, T0);
+  assert.equal(mapped.completedAt, T0 + 5_000);
+  assert.equal(mapped.notifiedAt, T0 + 6_000, 'notifiedAt ← delivered_at');
+  assert.equal(mapped.scheduledAt, T0 - 1_000, '槽位');
+  assert.equal(mapped.skipReason, null);
+  assert.equal(mapped.wokenAt, T0 + 7_000);
+  assert.equal(mapped.runtimeTaskId, 'rt-c');
+  assert.equal(mapped.turns, 2);
+  assert.equal(mapped.result, 'ok');
+
+  // 计划已删：JOIN 不到，title 传空串 → 回退到行上的。
+  assert.equal(readRoutineRun(asRow(row), '').title, '迁移时拄下来的标题');
+
+  // skipped 行：skip_reason 只允许两值，其他读成 null；manual 之外的 trigger 读成 scheduled。
+  // skipped 行：手写，不经 `mapScheduledRunToWorkItem`——那里只认六值，`skipped` 会抛（见 `createTable` 的注释）。
+  // 真迁过来的形状就是「status='skipped' + 新三列 + 没有工人会话」。
+  insert(
+    db,
+    workItem({
+      id: 'sr_2',
+      kind: 'routine_run',
+      title: '',
+      status: 'skipped',
+      schedule_id: 's1',
+      session_conversation_id: null,
+      executor_dm_id: null,
+      origin_conversation_id: null,
+      runtime_task_id: null,
+      owner_bot_id: 'pi-bot-2',
+      executor_bot_id: 'pi-bot-2',
+      started_at: T0 + 20_000,
+      created_at: T0 + 20_000,
+      updated_at: T0 + 20_000,
+      completed_at: null,
+      meta: '{"trigger":"scheduled"}',
+      skip_reason: 'overlap',
+    }),
+  );
+  const [skippedRow] = db
+    .prepare('SELECT * FROM work_items WHERE id = ?')
+    .all('sr_2') as unknown as Record<string, unknown>[];
+  const skipped = readRoutineRun(asRow(skippedRow), '计划名');
+  assert.equal(skipped.status, 'skipped');
+  assert.equal(skipped.skipReason, 'overlap');
+  assert.equal(skipped.trigger, 'scheduled');
+  assert.equal(skipped.workerConversationId, null, 'skipped 没有工人会话');
+  assert.equal(skipped.scheduledAt, null, '手动 / 无槽位的是 null');
+  assert.equal(skipped.notifiedAt, null);
+
+  db.prepare("UPDATE work_items SET skip_reason = 'weird', meta = 'null' WHERE id = 'sr_2'").run();
+  const [weirdRow] = db
+    .prepare('SELECT * FROM work_items WHERE id = ?')
+    .all('sr_2') as unknown as Record<string, unknown>[];
+  const weird = readRoutineRun(asRow(weirdRow), '计划名');
+  assert.equal(weird.skipReason, null, '不在两值里就不报，读成 null');
+  assert.equal(weird.trigger, 'scheduled', 'meta 不是对象也不抛');
 });
 
 // __APPEND__
