@@ -17,7 +17,6 @@ import { BotAvatarIcon } from './BotAvatarIcon';
 import { ConfirmDialog } from './ConfirmDialog';
 import { ContextRing } from './ContextRing';
 import { RightTaskPanel } from './RightTaskPanel';
-import { QueuedMessageRow } from './QueuedMessageRow';
 import { StopAllDialog } from './StopAllDialog';
 import { ChatMessageList } from './ChatMessageList';
 import { LiveBubble } from './LiveBubble';
@@ -70,6 +69,19 @@ const ScheduleTaskModal = lazy(() =>
 );
 const ScheduleRunsDialog = lazy(() =>
   import('./ScheduleRunsDialog').then((m) => ({ default: m.ScheduleRunsDialog })),
+);
+
+/*
+ * 排队行也是「有排队消息才出现」的，所以同样搬出首屏。它比弹窗敏感：用户刚敲完回车就要看到自己的
+ * 消息进了队列，所以 fallback 必须是**同高同形的占位行**（见 `QueuedRowSkeleton`），不能拿一块白代。
+ */
+const QueuedMessageRow = lazy(() =>
+  import('./QueuedMessageRow').then((m) => ({ default: m.QueuedMessageRow })),
+);
+
+/** 排队行 chunk 没到时占位：与 `QueuedMessageRow` 的根节点同高（`py-1.5` + 一行文字），不跳版。 */
+const QueuedRowSkeleton: React.FC = () => (
+  <div className="h-8 animate-pulse rounded-xl border border-zinc-200/80 bg-zinc-100/70" aria-hidden="true" />
 );
 
 interface ChatAreaProps {
@@ -840,19 +852,25 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       queueExpanded ? 'max-h-36 sm:max-h-48 overflow-y-auto pr-0.5' : ''
                     }`}
                   >
-                    {displayedQueue.map((item) => (
-                      <QueuedMessageRow
-                        key={item.id}
-                        item={item}
-                        allBots={allBots}
-                        onSteerQueue={onSteerQueue}
-                        onInterruptQueue={onInterruptQueue}
-                        onCancelQueue={onCancelQueue}
-                        onSaveEdit={onEditQueue}
-                        onOpenLightbox={(images, index) => setLightbox({ images, index })}
-                        onPreviewFullText={(queueItem) => setPreviewQueueId(queueItem.id)}
-                      />
-                    ))}
+                    <Suspense
+                      fallback={displayedQueue.map((item) => (
+                        <QueuedRowSkeleton key={item.id} />
+                      ))}
+                    >
+                      {displayedQueue.map((item) => (
+                        <QueuedMessageRow
+                          key={item.id}
+                          item={item}
+                          allBots={allBots}
+                          onSteerQueue={onSteerQueue}
+                          onInterruptQueue={onInterruptQueue}
+                          onCancelQueue={onCancelQueue}
+                          onSaveEdit={onEditQueue}
+                          onOpenLightbox={(images, index) => setLightbox({ images, index })}
+                          onPreviewFullText={(queueItem) => setPreviewQueueId(queueItem.id)}
+                        />
+                      ))}
+                    </Suspense>
                   </div>
                 </div>
               );
