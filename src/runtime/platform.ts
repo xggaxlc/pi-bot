@@ -1084,7 +1084,11 @@ export class Platform {
       continueTask: (input) => platform.continueTask(input),
       cancelTask: (input) => platform.cancelTask(input),
       stopAllWork: (input) =>
-        platform.stopAllWork(input.botId, { conversationId: input.conversationId, reason: input.reason }),
+        platform.stopAllWork(input.botId, {
+          conversationId: input.conversationId,
+          reason: input.reason,
+          fromOwnRun: input.fromOwnRun,
+        }),
       isBotDm: (botId, conversationId) => platform.isBotDm(botId, conversationId),
       getTask: (taskId) => platform.db.getTask(taskId),
       listTasks: (filter) => platform.db.listTasks(filter),
@@ -1621,10 +1625,25 @@ export class Platform {
    *
    * Nothing throws for a single item: it lands in `failed` and the rest continues (§4). `options.beforeRescan` is a
    * test-only seam for the "work created during the stop" race — the HTTP route never passes it.
+   *
+   * `options.fromOwnRun` says the caller **is** the conversation's own round — `stop_all_work` called by the model
+   * (G-60). Step 1 then must not abort: `Conversation.abort()` only resolves once the scope is idle, and the tool task
+   * running this call is part of that scope, so the two wait for each other and the round never returns (measured:
+   * 4 minutes, one provider request). `{ background: true }` does not rescue it either — this file aborts through
+   * `BACKGROUND_CONTEXT`, so `abortConversation` would `waitForTask()` our own task too. The queue is therefore left
+   * where it is (nothing withdrawn, so there is nothing to lose: D118 holds by construction) and the round is ended
+   * at its own boundary by the tool result's `control.terminate` — no second model request. Approval prompts are still
+   * declined, or a sibling tool blocked on one would keep the round from ever reaching that boundary.
    */
   async stopAllWork(
     botId: string,
-    options: { conversationId: string; reason?: string; beforeRescan?: () => void | Promise<void> },
+    options: {
+      conversationId: string;
+      reason?: string;
+      beforeRescan?: () => void | Promise<void>;
+      /** The tool is running inside this conversation's own round: skip the self-abort (G-60). */
+      fromOwnRun?: boolean;
+    },
   ): Promise<StopAllResult> {
     const conversationId = options.conversationId;
     const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
@@ -1632,9 +1651,17 @@ export class Platform {
     const reason = (options.reason ?? '').trim() || '全部停止';
     const turn = (await this.liveState(conversationId)).running;
 
-    // 1. The current round, through the ordinary abort (never `background`), keeping the withdrawn queue in hand:
-    // it is replayed at the end, in the original order (D118), so a stop still never eats a message.
-    const { interrupted, withdrawn } = await this.abortWithQueueRecovery(conversation, conversationId);
+    // 1. The current round. From the round's own tool (G-60) this cannot be an abort — see the doc comment; the round
+    // ends through the tool result's `control.terminate` instead, and the queue is never touched.
+    let interrupted: BoardTask[] = [];
+    let withdrawn: QueuedInput[] = [];
+    if (options.fromOwnRun) {
+      if (turn) this.releaseApprovals(conversationId);
+    } else {
+      // The ordinary abort (never `background`), keeping the withdrawn queue in hand: it is replayed at the end, in
+      // the original order (D118), so a stop still never eats a message.
+      ({ interrupted, withdrawn } = await this.abortWithQueueRecovery(conversation, conversationId));
+    }
 
     const seen = new Set<string>();
     const seenSubagents = new Set<string>();
