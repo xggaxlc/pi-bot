@@ -68,6 +68,21 @@ sequenceDiagram
 
 **`deliver` 的默认值**：列默认 `'wake'`，只有 `SchedulerService.create()` 显式写 `'card'`。于是**升级不会改变任何已有计划的行为**，新计划才直投。读到不认识的 `deliver` 一律当 `'wake'`。改送达方式的界面留给 W-j，在那之前测试要 wake 就 `upsertScheduledTask({ …, deliver: 'wake' })`。
 
+### 2.4 运行上下文：`context`（S-e / D181）
+
+| 值 | 行为 |
+|---|---|
+| `fresh`（默认，也是这一列不存在时的行为） | 每次运行新建一个 routine 会话（`sched:<scheduleId>`），跑完归档。今天的行为不变。 |
+| `continue` | 复用同一只计划**上一次那个** routine 会话，跨次累积。压缩只动那个会话（pi-durable 的自动压缩），摘要不进 DM，也不因此换一个新会话。 |
+
+三条口径：
+
+1. **只有创建能选。** `POST /api/schedules` 的 body 带 `context: 'continue'`；`update` / `resume`（= `update(id, {enabled:true})`）/ `PATCH /api/schedules/:id` **一律改不动它**——守卫是 `SchedulerService.update()` 里的一行 `const context = existing.context;`，正控注释在同一处。工具面（`routine_create(..., context?)`）由 S-g 补。
+2. **会话 id 存在 routine 自己的线程文档里**（`app.thread`，`taskId = 'sched:<scheduleId>'`；P-b 之后读模型是 `thread_index` 的一行，`ThreadIndexQuery.taskId`），**不写进 DM**：这个 id 从来不以消息形式出现在主对话里。不拿运行表 `scheduled_task_runs` 当唯一来源——它每只计划只留最近 50 行，停用一年再开就把 `continue` 悄悄变成 `fresh`。
+3. **找不到就重新开一个**（会话已不在 `runtime.db` 里时 `log.warn` 一句），不静默复用坏指针；复用上一轮归档掉的会话时先取消归档。
+
+重叠仍然按计划算（「上一次还在跑时，下一次到点不并行再开一轮」）：`running_run_id` 非空 + 槽位去重那两条没变，`context` 不参与判定。回滚：revert 代码，**列留着不 DROP**；`continue` 用过的那个会话留在库里，只是不再被下一次打开。
+
 **「让它跟进」**：`POST /api/schedules/:id/runs/:runId/follow` 把一条已经直投的运行补成一次叫醒（同 `sched-notify:<runId>`，所以重试不会叫醒两次）。计划不存在 / 运行不属于该计划 → 404；`notified_at` 为 `null`（静默运行，或卡片没写上）→ 409「这次没有送到聊天，不能跟进」；`woken_at` 已有 → 200 `{ followed: true }` 且不再提交；`submit` 抛错 → 500「没能让它跟进」，不写 `woken_at`。
 
 ### 2.1.1 静默语义与卡片的边界（D122 不变）
@@ -131,6 +146,7 @@ sequenceDiagram
   - 归属与定义：`id`（`st_xxxxxxxx`）、`bot_id`、`title`、`prompt`、`created_by`（`'user' | 'bot'`）
   - 调度规格：`kind`（`'cron' | 'every' | 'at'`）、`cron_expr`、`every_ms`、`at_ms`、`timezone`（IANA 时区）
   - 投递：`deliver`（`'card' | 'wake'`，`TEXT NOT NULL DEFAULT 'wake'`；`create()` 写 `card`，旧行因此保持 wake）
+  - 上下文：`context`（`'fresh' | 'continue'`，`TEXT NOT NULL DEFAULT 'fresh'`，S-e / D181）。列新增之前的每一行都是 `fresh`——那正是它们一直以来的行为（每次一个新 routine 会话）
   - 运行态与统计：`enabled`、`delete_after_run`、`running_run_id`、`runtime_task_id`、`next_run_at`、`last_run_at`、`last_status`、`last_result`、`last_error`、`run_count`、`consecutive_failures`
   - 读出时由 `BotDb` 统一附带服务端计算好的中文人类可读摘要 `scheduleSummary`（如 `工作日 09:30`、`每 30 分钟`、`单次 · 2026-11-08 09:00`）。
 - **`scheduled_task_runs`**：每次触发的执行历史与通知审计表

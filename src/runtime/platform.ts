@@ -70,7 +70,7 @@ import { createApprovals } from './approvals.js';
 import type { ApprovalInput, Decision, EvaluationInput } from './approvals.js';
 import { createMigrations } from './migrations.js';
 import { AppThread } from './docs.js';
-import { threadIndexBotId } from './thread-index.js';
+import { threadIndexBotId, threadIndexRows } from './thread-index.js';
 import type { ThreadDoc } from './docs.js';
 import { buildConversationEnv, resolveConversationEnvId } from './conversation-env.js';
 import { EventBus } from './events.js';
@@ -560,6 +560,13 @@ export class Platform {
         // `[定时] …`）——提示词按 `taskId` 前缀选 `thread/routine`（`threads.ts` 的 `startsWith('sched:')`），
         // 写成 runId 会渲染成工单口吻。
         const run = this.db.getScheduledTaskRun(workId);
+        // S-e（D181）：**只有显式 `context = 'continue'`** 才把上一轮的 routine 会话接下去。
+        // `fresh` 走下面原样不动的那一行（新会话），所以两条路只有一个分叉、在同一个地方。
+        const schedule = run ? this.db.getScheduledTask(run.scheduleId) : undefined;
+        if (schedule && schedule.context === 'continue') {
+          const reused = await this.reuseRoutineConversation(schedule.id);
+          if (reused !== undefined) return { conversationId: reused };
+        }
         const created = await this.createTaskWorkerConversation({
           botId,
           boardTaskId: run ? `sched:${run.scheduleId}` : workId,
@@ -1451,6 +1458,35 @@ export class Platform {
     fresh?: boolean;
   }): Promise<{ conversationId: string; created: boolean }> {
     return await this.conversations.createTaskWorkerConversation(input);
+  }
+
+  /**
+   * S-e（D181）：`context = 'continue'` 的那一只 routine 会话——上一轮那个，接着用。
+   *
+   * **从哪找**：routine 会话的线程文档（`app.thread` 的 `taskId = 'sched:<scheduleId>'`；P-b 之后它的读模型是
+   * `thread_index` 的一行）。它建出来的时候就写着自己是哪只计划的会话，所以不需要新表、也不需要在 DM 里留任何
+   * 痕迹——`continue` 的会话 id 从来不以消息形式出现在主对话里。
+   *
+   * **为什么不用运行表**：`scheduled_task_runs` 每只计划只留最近 50 行（G-46 / D157）。停用一年再打开，最后一条
+   * 指向那个会话的行早被裁掉了，于是 `continue` 悄悄退回 `fresh`——正是这项功能最不该有的失败模式。文档/索引
+   * 没有裁剪路径（`hideLegacyTaskThreads()` 只清**没人指**的旧 task 行，而上一轮运行行一直指着它）。
+   *
+   * 三道兜底都是「重新开一个」，不静默复用坏指针：文档里没有 → `undefined`；文档有但会话已经不在 → `log.warn`
+   * 一句再 `undefined`；会话是上一轮跑完归档掉的那一只 → 先取消归档（这一轮要用它）。
+   *
+   * 不走 `createTaskWorkerConversation({ fresh })`：那个 `fresh` 说的是「同一个 owner 任务要不要新开一只」，
+   * 而 `continue` 跨的是**不同的** run 任务（每一轮一个 `app.work`，ownership 不可改）。
+   */
+  private async reuseRoutineConversation(scheduleId: string): Promise<string | undefined> {
+    const [row] = threadIndexRows(this.db.db, { kind: 'task', taskId: `sched:${scheduleId}` });
+    if (!row) return undefined;
+    const conversation = await this.harness.conversation(conversationIdOf(row.conversationId), ctx);
+    if (!conversation) {
+      log.warn(`routine conversation ${row.conversationId} of schedule ${scheduleId} is gone; opening a new one`);
+      return undefined;
+    }
+    if (row.archived) await this.archiveThread(row.conversationId, false);
+    return row.conversationId;
   }
 
   async listThreads(botId?: string) {

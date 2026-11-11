@@ -404,3 +404,49 @@ test('an old scheduler table gains deliver/scheduled_at/skip_reason/woken_at wit
   );
   again.close();
 });
+
+/**
+ * S-e（D181）：`scheduled_tasks.context`。老库（规格里 `D150_SCHEDULER_SQL` 那份 schema，连 `routine_task_id`
+ * 都没有）第一次启动要补列，而且**已有行读成 `fresh`**——那正是这一列不存在时的行为（每次一个新 routine 会话）。
+ */
+test('an old scheduler table gains context and every existing row reads as fresh', () => {
+  const file = path.join(data, 'scheduler-context.db');
+  const legacy = new DatabaseSync(file);
+  legacy.exec(D150_SCHEDULER_SQL);
+  legacy
+    .prepare(
+      `INSERT INTO scheduled_tasks (id, bot_id, title, prompt, schedule_kind, cron_expr, every_ms, at_ms, timezone,
+         enabled, delete_after_run, running_run_id, runtime_task_id, next_run_at, last_run_at, last_status,
+         last_result, last_error, run_count, consecutive_failures, created_by, created_at, updated_at)
+       VALUES ('st_ctx', 'a', '老计划', 'prompt', 'every', '', 300000, NULL, 'UTC', 1, 0, NULL, NULL, 1700000000000,
+         NULL, 'completed', 'ok', '', 1, 0, 'user', 1690000000000, 1690000000000)`,
+    )
+    .run();
+  legacy.close();
+
+  assert.equal(columnsOf(file, 'scheduled_tasks').includes('context'), false, 'the fixture really predates S-e');
+  assert.equal(columnsOf(file, 'scheduled_tasks').includes('routine_task_id'), false);
+
+  const db = new BotDb(file);
+  assert.ok(columnsOf(file, 'scheduled_tasks').includes('context'), 'first start adds the column');
+  assert.equal(db.getScheduledTask('st_ctx')!.context, 'fresh', 'a row written before the column means fresh');
+  db.close();
+
+  const again = new BotDb(file);
+  assert.equal(
+    columnsOf(file, 'scheduled_tasks').filter((column) => column === 'context').length,
+    1,
+    'the ALTER runs once',
+  );
+  const schedule = again.getScheduledTask('st_ctx')!;
+  assert.equal(schedule.context, 'fresh', 'a second start leaves the row alone');
+
+  // 列是真的能存 `continue`（不然「创建时显式 continue」就只是内存里的一个字段）。
+  again.upsertScheduledTask({ ...schedule, context: 'continue' });
+  assert.equal(again.getScheduledTask('st_ctx')!.context, 'continue');
+  // upsert 不带 context = fresh：测试夹具与旧调用不会被顺手改成继续。
+  const { context: _omitted, ...withoutContext } = again.getScheduledTask('st_ctx')!;
+  again.upsertScheduledTask({ ...withoutContext, title: '改过名' });
+  assert.equal(again.getScheduledTask('st_ctx')!.context, 'fresh');
+  again.close();
+});
