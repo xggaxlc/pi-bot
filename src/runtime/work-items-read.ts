@@ -442,4 +442,42 @@ export function assignmentByIdSql(id: string): SqlQuery {
   return assignmentSelectSql("kind = 'assignment' AND id = ?", [id], 1);
 }
 
-// __APPEND__
+// ---------------------------------------------------------------- SQL（subagent）
+
+/**
+ * `listSubagents()` 要跑的语句（§3.2 中表）：同样全部下推。
+ *
+ * 列对应：`botId` → `executor_bot_id`（= `owner_bot_id`，分身两列同值）、
+ * `parentConversationId` → `origin_conversation_id`、`subagentConversationId` → `session_conversation_id`。
+ * 分身没有 `depth`（`SubagentRun` 没这个字段），所以不加父链 CTE。
+ */
+export function subagentListSql(filter: SubagentQuery = {}): SqlQuery {
+  const where: string[] = ["kind = 'subagent'"];
+  const params: (string | number)[] = [];
+  if (filter.botId) {
+    where.push('executor_bot_id = ?');
+    params.push(filter.botId);
+  }
+  if (filter.parentConversationId) {
+    where.push('origin_conversation_id = ?');
+    params.push(filter.parentConversationId);
+  }
+  if (filter.subagentConversationId) {
+    where.push('session_conversation_id = ?');
+    params.push(filter.subagentConversationId);
+  }
+  if (filter.status) where.push(statusPredicate('status', filter.status, params));
+  if (filter.since !== undefined) {
+    where.push('created_at >= ?');
+    params.push(filter.since);
+  }
+  if (filter.until !== undefined) {
+    where.push('created_at <= ?');
+    params.push(filter.until);
+  }
+  return {
+    sql: `SELECT * FROM work_items WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT ${pageSize(filter.limit)}`,
+    params,
+  };
+}
+
