@@ -174,7 +174,7 @@ const WORK_ITEM_FIVE_COLUMN_ALTERS: readonly { column: string; sql: string }[] =
   { column: 'woken_at', sql: 'ALTER TABLE work_items ADD COLUMN woken_at INTEGER' },
 ];
 
-/** D137 的五个 + 替旧热路径的三个 + C1-f2 的槽位唯一索引，与回填同一事务。 */
+/** D137 的五个 + 替旧热路径的三个 + C1-f2 的槽位唯一索引 + §3.1 的 `executor_dm_id`，与回填同一事务。 */
 const WORK_ITEMS_INDEXES: readonly string[] = [
   'CREATE INDEX IF NOT EXISTS idx_work_items_executor_bot_id_status ON work_items(executor_bot_id, status)',
   'CREATE INDEX IF NOT EXISTS idx_work_items_owner_bot_id_status ON work_items(owner_bot_id, status)',
@@ -187,6 +187,9 @@ const WORK_ITEMS_INDEXES: readonly string[] = [
   // §3.1 的槽位唯一索引，与 scheduled_task_runs 那条同名同形（D151）：手动触发的 scheduled_at 是 NULL，不进索引。
   'CREATE UNIQUE INDEX IF NOT EXISTS idx_work_items_routine_slot\n'
     + "  ON work_items(schedule_id, scheduled_at) WHERE kind = 'routine_run' AND scheduled_at IS NOT NULL",
+  // §3.1：`whoIs()` 的 `taskByConversation`（`db.ts:215`）按招待会话查，现有八个索引里没有 `executor_dm_id`。
+  // 热路径，不是预建；partial 同 `kind='assignment'`：分身 / 定时运行没有 DM。改前 / 改后的 `EXPLAIN QUERY PLAN` 在 C1-f2 工单 C 的 PR 里。
+  "CREATE INDEX IF NOT EXISTS idx_work_items_executor_dm_id ON work_items(executor_dm_id) WHERE kind = 'assignment'",
 ];
 
 /** §1：只有一行（`id = 1`）。`phase` 是迁移版本，三个 `*_n` 是源库指纹，`migrated_at` 是时间。 */
