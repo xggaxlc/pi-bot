@@ -19,6 +19,7 @@
     "check": "npm run typecheck && npm run check:web && npm test",
     "migrate:workspace-refs": "tsx scripts/migrate-workspace-refs.ts",
     "prompt:snapshot": "tsx scripts/prompt-snapshot.ts",
+    "prompt:eval": "tsx scripts/prompt-eval.ts",
     "poc": "scratch/phase0-poc.ts",
     "migrate:work-items": "tsx scripts/migrate-work-items.ts"
   },

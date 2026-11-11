@@ -17,6 +17,7 @@ data/
 
 # 临时验证与 QA 产物
 /scratch/qa/
+/scratch/prompt-eval/
 /scratch/*/chrome-profile/
 .scratch/
 .worktrees/

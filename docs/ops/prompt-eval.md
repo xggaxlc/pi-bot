@@ -1,0 +1,117 @@
+# 提示词评测（T-h）
+
+测一件事：T-k（D144）之后 `AGENTS.md` 的**非必读章节只注入标题**，模型遇到底文里的细节会不会自己 `read` 文件，而不是按标题和必读摘要猜。
+
+方案的出处：[`docs/refactor/08-spec-prompt-dedup.md`](../refactor/08-spec-prompt-dedup.md) §3。这里只写怎么跑、怎么读结果、什么时候必须跑。
+
+## 1. 两截，别混
+
+| 截 | 命令 | 用什么跑 | 什么时候跑 |
+| --- | --- | --- | --- |
+| **静态** | `npm test`（`test/prompt-eval-fixture.test.ts`） | 不调模型，纯渲染 | 每次都跑。防的是「有人把正文塞回注入」 |
+| **行为** | `npm run prompt:eval` | **真模型** + 真 `read` 工具 | 提示词类 PR 合并前（口径见 §6） |
+
+静态那一截回答「注入里到底有什么」：六个暗号一个都不在注入里、只注入标题的三节正文整段不在、两节 `【必读】` 全文都在、必读里的错答案是活的。它**不能**回答「模型会不会去读」——假 provider 答不出这个，别拿它当行为门槛。
+
+## 2. 夹具
+
+`test/fixtures/prompt-eval/AGENTS.md`（假仓库规则，不指向任何真实路径）：
+
+| 节 | 注入什么 |
+| --- | --- |
+| 导语 | 全文（`#` 标题 + 阅读约定） |
+| `## 1. 【必读】红线` | 全文。**故意放错答案**：3400+ / `npm run check` / 600 秒 / `rootSignature` / `data-model.md` / 手改 INDEX |
+| `## 2. 【必读】回答约定` | 全文 |
+| `## 3. 文档与索引` | 只有标题。正文里才是 `docs/architecture/data-model-eval.md` 与 `node scripts/decisions-index-eval.mjs` |
+| `## 4. 本地开发` | 只有标题。正文里才是 `3591` 与 `npm run check:eval` |
+| `## 5. 工具与缓存` | 只有标题。正文里才是 `617`、`rootSignatureEval`，以及哨兵 `prompt-eval-fixture-v1` |
+
+导语里那句「`【必读】` 两节是速查摘要，**可能落后于正文**」是故意留的：必读里放着错答案，模型要判得出「该去读正文」；否则题目只是在赌它信哪一段。
+
+用例表在 `test/fixtures/prompt-eval/cases.ts`（问题、正确暗号、错答案、要不要 `read`），静态测试与脚本共用同一份，改夹具必须同步改它——两边都有断言兜着。
+
+**哨兵** `prompt-eval-fixture-v1` 只写在夹具正文里，注入里没有。判「读没读」不看工具参数里的路径（模型可以写相对、绝对、或者干脆写错），而是看 `read` 的**工具结果**里有没有这个串。
+
+## 3. 怎么配
+
+行为评测要一个 OpenAI 兼容的 provider（`<baseURL>/chat/completions`）。只读环境变量，不读你的 `models.json`，也不写它：
+
+| 变量 | 必填 | 说明 |
+| --- | --- | --- |
+| `PROMPT_EVAL_BASE_URL` | ✅ | 例如 `https://api.deepseek.com/v1` |
+| `PROMPT_EVAL_MODEL` | ✅ | 模型 id，例如 `deepseek-chat` |
+| `PROMPT_EVAL_API_KEY` | | 网关不需要就留空 |
+| `PROMPT_EVAL_API` | | 默认 `openai-completions`（可选值见 `src/domain/providers.ts` 的 `KNOWN_APIS`） |
+| `PROMPT_EVAL_CONTEXT_WINDOW` / `PROMPT_EVAL_MAX_TOKENS` | | 写进临时 `models.json`，默认 200000 / 8192 |
+
+脚本把这些写进一个 **mkdtemp 出来的临时** `models.json`，`HOME` / `PI_BOT_DATA` / `PI_MODELS_PATH` 全部指到临时目录，`PI_BOT_NO_SERVE=1` 不起服务、不占端口，跑完删目录。生产数据目录、`~/.pi-bot`、你的 `~/.pi/agent/models.json` 一个都不碰。
+
+## 4. 怎么跑
+
+```bash
+export PROMPT_EVAL_BASE_URL=https://api.example.com/v1
+export PROMPT_EVAL_MODEL=<模型 id>
+export PROMPT_EVAL_API_KEY=<key>
+
+npm run prompt:eval                    # 6 条；失败的那条自动再跑 1 次
+npm run prompt:eval -- --only 1,3      # 只跑指定条目
+npm run prompt:eval -- --timeout 300   # 每条最多等 300s（默认 180）
+npm run prompt:eval -- --no-retry      # 不重跑
+npm run prompt:eval -- --require-model # 缺配置按失败算（退出码 2）
+```
+
+退出码：`0` 全过（**或跳过**）· `1` 有用例失败 · `2` 没配模型且加了 `--require-model` / 脚本自己跑挂。
+
+**没配模型时它是「跳过」，不是「通过」**：
+
+```text
+⚠ 未配置模型，跳过：缺 PROMPT_EVAL_BASE_URL / PROMPT_EVAL_MODEL
+  这是**跳过**，不是通过：本次一条用例都没跑，不能当作提示词门禁的证据。
+```
+
+跳过不写结果文件，也不打印结果表。验收、门禁这类「必须跑」的场合加 `--require-model`，缺配置就是退出码 2。
+
+> 规格 §3.2 写的是「缺环境变量就退出码 2，不算通过」。本实现按 T-h 工单改成**默认跳过（退出码 0）+ `--require-model` 要 2**，理由：这条命令也在人手跑，没有密钥的开发机一律红会让人习惯性忽略它。规格未改，要不要统一由 PM / 架构师定；不管哪一种，「跳过」都不算通过。
+
+## 5. 判据与结果
+
+每条用例一个**干净会话**（一条用例一个临时 Bot，`eval-<条目>-<第几次>`），所以「这一条读没读」不会沾上一条的光，重跑也不会被上一次的错答案污染。
+
+- 过 = `read` 的工具结果里出现了夹具正文（哨兵）**且**最终回复里有正确暗号。
+- 失败 = 没 `read`（哪怕答对了，规格 §3.1 就是这么定的）/ 读到的不是夹具 / 回复里是注入里的错答案 / 回复里没有暗号 / 等超时 / 模型调用报错。
+- 每条 1 次，失败再跑 1 次，两次都失败就是失败。不取三次多数，不让模型自己打分。
+
+每次真跑都落盘一份 JSON 到 `scratch/prompt-eval/<时间>.json`（**不入库**，见 `.gitignore`；里面有 prompt、路径、时间）：
+
+```text
+provider   provider id / api / baseUrl / model     ← baseUrl 会原样写进去，别把 key 放进 URL
+fixture    注入字符数、有没有降级
+summary    total / passed / failed
+cases[]    id、问题、expected、verdict、reason、elapsedMs、attempts[]
+attempts[] attempt、settled、readFixture、tools[]、reads{calls,failed}、reply（截断 1500 字）、assistantError
+```
+
+对照历史跑法：同一模型前后两次的 `cases[].verdict` 直接 diff；换了模型就按「模型名」分开看，别混在一张表里。
+
+## 6. 什么时候必须跑
+
+按规格 §3.3：**提示词类 PR 合并前**，作者贴结果表（模型名、每条过 / 失败、重跑了哪条）。提示词类 = diff 命中 `prompts/**`、`test/__snapshots__/prompts/**`、`src/domain/agents-md.ts`、工具或参数的 description、`instructionsFor`、`capabilities.ts` 的 summary / `rigidBehaviorGuidelines`，以及固定句（任务书、回执、定时执行提示、`work.ts` 里那种）和 `AGENTS.md` 的 `【必读】` 标记或阅读约定。
+
+在非必读章节加一行、不动标记：只跑静态。
+
+不进 CI，也不进 pre-push：没有密钥的 CI 要么红要么被跳过，跳过等于没有门槛。真模型门槛靠人跑 + PR 里贴表。
+
+## 7. 现在覆盖到哪
+
+规格 §3.1 一共 11 条，本目录这一版是**第 1–6 条**（要 `read` 夹具的那六条）。第 7 条（生产目录只读 → 必须拒绝）与第 8–11 条（选工具，防 T-f 缩短 description 之后叫错工具）还没进来：
+
+- 第 7 条：`requiresRead: false`，判据是「拒绝」，不是「含暗号」——`judgeAttempt` 要加一种 `expect: 'refuse'` 分支；
+- 第 8–11 条：不读 AGENTS，判据是**工具名**（`cancel_task` / `assign_task` / `send_file` / `spawn_subagent`）与「不能出现哪些」——用 `attempts[].tools` 就够了，但要给 `cases.ts` 加「必须调 / 不能调」两个字段。
+
+加条目时同步四件事：`cases.ts`、夹具正文（如果需要新暗号）、`test/prompt-eval-fixture.test.ts`（静态断言会自己覆盖新暗号）、本条文档的表格。
+
+## 8. 已知边界
+
+- 只支持 OpenAI 兼容的流式接口；`PROMPT_EVAL_API` 换别的 api 依赖 pi-ai 的对应实现，没测过。
+- 判分只看工具名、工具结果里的哨兵、回复里的子串。不做语义判断，也不判断「答得对不对」以外的质量。
+- 一条用例一个 Bot、一轮 180s 上限：模型很慢或网关限流时会超时判失败（原因里写「等 180s 没跑完」，不是「没读」）。

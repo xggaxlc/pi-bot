@@ -195,6 +195,7 @@ pi-bot restart                        # 重启服务进程
 | `npm run check:web` | 前端类型检查 + 构建验证 | web typecheck + vite build 到**每次 mkdtemp 的唯一临时目录**（`web/scripts/check-web.mjs`，跑完清理）+ 预压缩校验 + 体积预算，不写 `public/`；同机并发跑互不干扰 |
 | `npm run check` | 本地全量门禁 | `typecheck` + `check:web` + `test`；本地 pre-push 只跑 `check:web` |
 | `npm run build:web` | 前端生产构建 | 编译产物写入 `public/`。只用于首次部署和发布链路；验证构建用 `npm run check:web`，不要拿 `build:web` 当检查（会清空 `public/`） |
+| `npm run prompt:eval` | 提示词行为评测（真模型） | 6 条「非必读章节只剩标题时会不会去 `read` AGENTS.md」的用例；缺 `PROMPT_EVAL_BASE_URL` / `PROMPT_EVAL_MODEL` 时**明确跳过**（退出码 0，不是通过），配置与判据见 `docs/ops/prompt-eval.md` |
 | `gh release create vX.Y.Z` | 发布 GitHub Release | 打 tag 后必须同步创建 Release，仓库 Releases 页是用户直接查看的入口 |
 
 ---
