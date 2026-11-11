@@ -10,7 +10,13 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-retention-'));
 process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
-const { platform } = await import('../src/server.js');
+const { app, platform } = await import('../src/server.js');
+const { botUploadsDir } = await import('../src/config.js');
+const { listTrashedUploads, moveUploadsToTrash, uploadsTrashRoot } = await import(
+  '../src/domain/uploads-trash.js'
+);
+const { writeGlobalSettings } = await import('../src/domain/settings.js');
+const { MaintenanceService } = await import('../src/runtime/maintenance.js');
 
 const CHUNKS_KEPT = 2000;
 const AUDIT_KEPT = 2000;
@@ -478,5 +484,249 @@ test('P-e 6: harness 读不到 = 这一轮不搬（绝不把「读不到」折�
     assert.equal(trashOf().length, 0);
   } finally {
     harness.inspect = original as typeof harness.inspect;
+  }
+});
+
+/*
+ * P-e 后半（D180）：uploads 先移进回收站、满 7 天才物理删；把保留天数调小要先确认
+ * （`docs/refactor/10-spec-phase3.md` §4 表格最后一行 + 后面三段）。
+ *
+ * 四条用例钉的是同一件事的两头：
+ *
+ * 7. **先移后删**：过期的那个文件从 `uploads/` 消失的同时出现在 `trash/uploads/<日期>/<botId>/`，
+ *    原路径不再存在；第 6 天还在回收站里，第 8 天才物理删。
+ * 8. **调小要确认**：不带 `confirm=1` → 409 且正文带「将多移出几个文件」、设置没保存；带 `confirm=1` 才存；
+ *    调大 / 调平不弹；自动扫永远不走这条路由（保留期就是 7 天时照样自己扫走，没有任何交互）。
+ * 9. **设置页那行**：`GET /api/uploads/usage` 的 `trashFiles` 与回收站里的实际文件数一致（正控：不是 0 对 0）。
+ * 10. **能列、能移回**：物理删之前从 `/api/trash/uploads` 能看到、能 `restore` 回 `uploads/`；备份失败的一轮
+ *     一个都不物理删（`deferred`），文件还在回收站里。
+ * 11. **每日那一轮的顺序**：uploads 保留排在备份之后——备份失败的那一轮走不到它（结构上就没有物理删），
+ *     备份成功的那一轮它真的跑了（正控）。
+ */
+
+const U_DAY = 24 * 60 * 60 * 1000;
+const U_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+/** `<32 hex>.png`：uploads 里的文件名就是这个形状。 */
+const uploadName = (tag: string): string => `${tag.padEnd(32, '0')}.png`;
+
+/** 在某个 Bot 的 uploads 里放一个文件，并把 mtime 往回拨（GC 的保留期判据只看 mtime）。 */
+function plantUpload(botId: string, name: string, ageDays: number): string {
+  const dir = botUploadsDir(botId);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, name);
+  fs.writeFileSync(file, U_PNG);
+  const stamp = new Date(Date.now() - ageDays * U_DAY);
+  fs.utimesSync(file, stamp, stamp);
+  return file;
+}
+
+const trashedOfBot = (botId: string) => listTrashedUploads().filter((entry) => entry.botId === botId);
+
+const putSettings = (values: Record<string, unknown>, query = '') =>
+  app.request(`/api/settings${query}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ values }),
+  });
+
+test('P-e 7: uploads 先移进回收站（原路径不再存在），满 7 天才物理删', async () => {
+  writeGlobalSettings({ 'uploads.retentionDays': 30, 'uploads.quotaMb': 2048 });
+  const bot = platform.store.createBot({ name: 'P-e uploads' });
+  const stale = plantUpload(bot.id, uploadName('pe-stale'), 40);
+  const fresh = plantUpload(bot.id, uploadName('pe-fresh'), 1);
+
+  const sweep = platform.runUploadsGcNow();
+  assert.equal(sweep.ok, true, JSON.stringify(sweep));
+  assert.ok(sweep.removed >= 1, `过期的那一个真的离开了 uploads/：${JSON.stringify(sweep)}`);
+  assert.equal(fs.existsSync(stale), false, '原路径不再存在（先移后删，不是直接 unlink）');
+
+  const trashed = trashedOfBot(bot.id);
+  assert.equal(trashed.length, 1, '文件**先出现在回收站**');
+  assert.equal(trashed[0]!.storedName, uploadName('pe-stale'));
+  assert.equal(fs.existsSync(trashed[0]!.path), true, '回收站里真的有一份字节');
+  assert.ok(trashed[0]!.path.startsWith(uploadsTrashRoot()), `回收站在 <data>/trash/uploads 下：${trashed[0]!.path}`);
+  assert.equal(fs.existsSync(fresh), true, '没过期的不动');
+
+  const now = Date.now();
+  const day6 = await platform.applyUploadsRetention({ now: now + 6 * U_DAY });
+  assert.equal(day6.purged, 0, '第 6 天不物理删');
+  assert.equal(fs.existsSync(trashed[0]!.path), true, '回收站里还在');
+
+  const day8 = await platform.applyUploadsRetention({ now: now + 8 * U_DAY });
+  assert.equal(day8.purged, 1, '第 8 天物理删');
+  assert.equal(fs.existsSync(trashed[0]!.path), false, '回收站里那份也没了');
+  assert.equal(fs.existsSync(fresh), true, '没到期的照旧不动');
+});
+
+test('P-e 8: 调小附件保留天数不带 confirm 得到 409（带将多移出的文件数），confirm=1 才保存', async () => {
+  writeGlobalSettings({ 'uploads.retentionDays': 30, 'uploads.quotaMb': 2048 });
+  const bot = platform.store.createBot({ name: 'P-e confirm' });
+  // 10 天前的：从 30 天调到 7 天会多移出它。5 天前的：不在差值里。
+  plantUpload(bot.id, uploadName('pe-age10'), 10);
+  plantUpload(bot.id, uploadName('pe-age5'), 5);
+
+  const refused = await putSettings({ 'uploads.retentionDays': 7 });
+  assert.equal(refused.status, 409, '调小且没有 confirm → 409');
+  const body = (await refused.json()) as {
+    error: string;
+    code: string;
+    current: number;
+    next: number;
+    additionalFiles: number;
+  };
+  assert.equal(body.code, 'uploads.retention.confirm');
+  assert.equal(body.current, 30);
+  assert.equal(body.next, 7);
+  assert.equal(body.additionalFiles, 1, '只会多移出 10 天前那一个（5 天前的不算）');
+  assert.match(body.error, /1 个文件/, '正文写着「将多移出多少个文件」');
+  assert.equal(
+    (await (await app.request('/api/settings')).json() as { values: Record<string, unknown> }).values[
+      'uploads.retentionDays'
+    ],
+    30,
+    '409 的那一次没有保存',
+  );
+
+  const confirmed = await putSettings({ 'uploads.retentionDays': 7 }, '?confirm=1');
+  assert.equal(confirmed.status, 200, '带 confirm=1 才真保存');
+  const saved = (await confirmed.json()) as { values: Record<string, unknown> };
+  assert.equal(saved.values['uploads.retentionDays'], 7);
+
+  // 调大 / 调平：一律不弹。
+  assert.equal((await putSettings({ 'uploads.retentionDays': 60 })).status, 200, '调大不弹');
+  assert.equal((await putSettings({ 'uploads.retentionDays': 60 })).status, 200, '调平也不弹');
+
+  // 一个文件都不会多移出时也不弹：那个 409 的正文只会是「会多移出 0 个文件」，纯噪音。
+  // （这只 Bot 里最老的是 10 天前，60 → 30 天的差值里一个文件都没有。）
+  const noLoss = await putSettings({ 'uploads.retentionDays': 30 });
+  assert.equal(noLoss.status, 200, '没有文件会多移出 → 直接保存');
+
+  // **自动扫永远不走这条确认**：保留期就是 5 天时，过期文件照样自己扫走，没有任何 409 / 交互。
+  writeGlobalSettings({ 'uploads.retentionDays': 5 });
+  const aged = plantUpload(bot.id, uploadName('pe-auto'), 9);
+  const sweep = platform.runUploadsGcNow();
+  assert.ok(sweep.removed >= 1, `自动扫自己走，不需要确认：${JSON.stringify(sweep)}`);
+  assert.equal(fs.existsSync(aged), false, '9 天前的文件（保留 5 天）被扫进回收站');
+});
+
+test('P-e 9: 设置页那行只读数字（trashFiles）与回收站里的实际文件数一致', async () => {
+  const bot = platform.store.createBot({ name: 'P-e usage' });
+  const now = Date.now();
+  for (const tag of ['pe-usage-a', 'pe-usage-b']) {
+    const name = uploadName(tag);
+    const file = plantUpload(bot.id, name, 1);
+    // 用注入的时钟搬进回收站：造两条「已经很旧的」条目（真实时钟搬的话也是同一件事，这里只为确定性）。
+    const moved = moveUploadsToTrash([{ botId: bot.id, storedName: name, path: file, bytes: U_PNG.length }], {
+      now: now - 20 * U_DAY,
+    });
+    assert.equal(moved.moved.length, 1);
+  }
+
+  const response = await app.request('/api/uploads/usage');
+  assert.equal(response.status, 200);
+  const usage = (await response.json()) as {
+    trashFiles: number;
+    trashBytes: number;
+    trashRetentionDays: number;
+  };
+  const actual = listTrashedUploads();
+  assert.ok(actual.length >= 2, '正控：回收站里此刻真的有文件（不是 0 对 0）');
+  assert.equal(usage.trashFiles, actual.length, '接口给的条数与回收站里的文件数一致');
+  assert.equal(usage.trashBytes, actual.reduce((sum, entry) => sum + entry.bytes, 0));
+  assert.equal(usage.trashRetentionDays, 7, '回收站保留 7 天');
+});
+
+test('P-e 10: 能列、能移回；备份失败的一轮一个都不物理删', async () => {
+  // 回收站是全局的（所有 Bot 一个目录）：先清空，这一条的数才是这一条的。
+  fs.rmSync(uploadsTrashRoot(), { recursive: true, force: true });
+  const bot = platform.store.createBot({ name: 'P-e restore' });
+  const name = uploadName('pe-restore');
+  const file = plantUpload(bot.id, name, 40);
+  const now = Date.now();
+  // 注入时钟搬进回收站：这条已经「在回收站里 30 天」，下一轮该被物理删。
+  const moved = moveUploadsToTrash([{ botId: bot.id, storedName: name, path: file, bytes: U_PNG.length }], {
+    now: now - 30 * U_DAY,
+  });
+  assert.equal(moved.moved.length, 1);
+  assert.equal(fs.existsSync(file), false);
+
+  const failed = await platform.applyUploadsRetention({
+    now,
+    backup: async () => {
+      throw new Error('backup exploded');
+    },
+  });
+  assert.equal(failed.ok, false, '备份失败要报出来');
+  assert.equal(failed.purged, 0, '备份失败 → 一个都不物理删');
+  assert.equal(failed.deferred, 1, '记成 deferred，下一轮再试');
+  assert.match(failed.failures.join('; '), /backup exploded/);
+  assert.equal(trashedOfBot(bot.id).length, 1, '文件还在回收站里');
+
+  // 能列（接口，不给绝对路径）
+  const listed = await app.request('/api/trash/uploads');
+  assert.equal(listed.status, 200);
+  const listBody = (await listed.json()) as {
+    entries: Array<{ bucket: string; botId: string; storedName: string; trashedAt: number; taken: boolean }>;
+    retentionDays: number;
+  };
+  const entry = listBody.entries.find((item) => item.botId === bot.id && item.storedName === name);
+  assert.ok(entry, '回收站列表里有它');
+  assert.equal(entry!.taken, false, '目标没有同名文件，可以恢复');
+  assert.equal(listBody.retentionDays, 7);
+  assert.equal(JSON.stringify(listBody).includes(uploadsTrashRoot()), false, '接口不返回绝对路径');
+
+  // 能移回（物理删之前）
+  const restored = await app.request('/api/trash/uploads/restore', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ bucket: entry!.bucket, botId: bot.id, storedName: name }),
+  });
+  assert.equal(restored.status, 200, await restored.text());
+  assert.equal(fs.existsSync(path.join(botUploadsDir(bot.id), name)), true, '移回了 uploads/');
+  assert.equal(trashedOfBot(bot.id).length, 0, '回收站里那条没了');
+
+  // 再恢复一次：已经不在回收站里 → 404，不是 200（可重复点击但不假装成功）。
+  const again = await app.request('/api/trash/uploads/restore', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ bucket: entry!.bucket, botId: bot.id, storedName: name }),
+  });
+  assert.equal(again.status, 404);
+});
+
+test('P-e 11: 每日那一轮里 uploads 保留排在备份之后 —— 备份失败的一轮走不到物理删', async () => {
+  const maintData = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-pe-maint-'));
+  let calls = 0;
+  const run = async (fail: boolean) => {
+    const service = new MaintenanceService({
+      dataDir: maintData,
+      // P-e 后半：这一步**排在备份之后**，所以备份失败的一轮根本走不到它。
+      uploadsRetention: () => {
+        calls += 1;
+        return { ok: true, trashed: 0, purged: 0, deferred: 0, failures: [] };
+      },
+      backup: (async () => {
+        if (fail) throw new Error('backup exploded');
+        return { files: [] };
+      }) as never,
+      tar: (async () => {}) as never,
+    });
+    return service.runOnce({ force: true });
+  };
+  try {
+    const failed = await run(true);
+    assert.equal(failed.ok, false, '备份失败的那一轮本来就该是失败的');
+    assert.equal(calls, 0, '备份失败 → 走不到 uploads 那一步（结构上就没有物理删）');
+
+    const done = await run(false);
+    assert.equal(done.ok, true, done.error);
+    assert.equal(calls, 1, '正控：备份成功的那一轮真的跑了 uploads 保留');
+    assert.deepEqual(done.uploadsRetention, { trashed: 0, purged: 0, deferred: 0, ok: true });
+  } finally {
+    fs.rmSync(maintData, { recursive: true, force: true });
   }
 });

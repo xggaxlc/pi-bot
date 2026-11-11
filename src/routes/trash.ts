@@ -37,25 +37,6 @@ export function registerTrash(app: Hono, platform: Platform): void {
   });
 
   /**
-   * 恢复：把 `trash/<dirname>` 搬回 `bots/<botId>`。
-   * 目标已存在 → 409（绝不覆盖）；`dirname` 不合法或不存在 → 404；搬失败 → 500 且两个目录都不动。
-   */
-  app.post('/api/trash/:dirname/restore', (c) => {
-    const dirname = c.req.param('dirname');
-    try {
-      const entry = restoreFromTrash(dirname);
-      // 搬回来的是磁盘上的 Bot；让所有窗口立刻看到它，而不是等下一次轮询（`markGlobal` 与 store 的写入口同一套事件）。
-      platform.markGlobal('bots');
-      return c.json({ ok: true, botId: entry.botId });
-    } catch (error) {
-      if (error instanceof TrashEntryNotFoundError) return c.json({ error: error.message }, 404);
-      if (error instanceof TrashRestoreConflictError) return c.json({ error: error.message }, 409);
-      const message = error instanceof Error ? error.message : String(error);
-      return c.json({ error: `恢复失败，回收站里的目录没有改动：${message}` }, 500);
-    }
-  });
-
-  /**
    * 上传文件的回收站（P-e 后半，D180）：列出 `trash/uploads/` 里的文件，能一个个移回。
    *
    * 与 Bot 回收站保持同一形：只给 id / 名字 / 大小 / 时间，**不给绝对路径**。`bucket` 是「进回收站的时间」
@@ -99,4 +80,24 @@ export function registerTrash(app: Hono, platform: Platform): void {
       return c.json({ error: `恢复失败，回收站里的文件没有改动：${message}` }, 500);
     }
   });
+
+  /**
+   * 恢复：把 `trash/<dirname>` 搬回 `bots/<botId>`。
+   * 目标已存在 → 409（绝不覆盖）；`dirname` 不合法或不存在 → 404；搬失败 → 500 且两个目录都不动。
+   */
+  app.post('/api/trash/:dirname/restore', (c) => {
+    const dirname = c.req.param('dirname');
+    try {
+      const entry = restoreFromTrash(dirname);
+      // 搬回来的是磁盘上的 Bot；让所有窗口立刻看到它，而不是等下一次轮询（`markGlobal` 与 store 的写入口同一套事件）。
+      platform.markGlobal('bots');
+      return c.json({ ok: true, botId: entry.botId });
+    } catch (error) {
+      if (error instanceof TrashEntryNotFoundError) return c.json({ error: error.message }, 404);
+      if (error instanceof TrashRestoreConflictError) return c.json({ error: error.message }, 409);
+      const message = error instanceof Error ? error.message : String(error);
+      return c.json({ error: `恢复失败，回收站里的目录没有改动：${message}` }, 500);
+    }
+  });
+
 }
