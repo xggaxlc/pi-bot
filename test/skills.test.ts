@@ -13,6 +13,7 @@ process.env.HOME = home;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { createSkillsPlugin } = await import('../src/plugins/skills.js');
+const { renderSkillIndex } = await import('../src/domain/skills-index.js');
 const { botSkillsDir } = await import('../src/config.js');
 const { Platform } = await import('../src/runtime/platform.js');
 
@@ -148,13 +149,26 @@ const list = async () => {
 };
 const read = (name: string) => tool('skill_read')({ name }, fakeApi, undefined);
 const readFile = (name: string, file: string) => tool('skill_read')({ name, file }, fakeApi, undefined);
+/**
+ * K-f 之后 `skills` 段只读会话上的冻结快照，不自己扫盘。这里把同一份渲染（`domain/skills-index.ts`）当成快照喂进去，
+ * 所以本文件仍然测的是「内容」：描述截断、hidden 不过滤、折叠成一行。冻结本身（中途写文件不变、reset 才变）在
+ * `test/skills-snapshot.test.ts`。
+ */
+const frozenText = () => {
+  const rendered = renderSkillIndex(botId);
+  assert.equal(rendered.ok, true, 'fixture 里的技能目录必须读得出来');
+  return rendered.ok ? rendered.index.text : '';
+};
 const index = async () => {
   const render = plugin.sections![0].render as unknown as (
     input: unknown,
     ctx: unknown,
   ) => Promise<string | undefined>;
   return (
-    (await render({ conversationId: 1, read: { snapshot: async () => ({ botId }) } }, undefined)) ?? ''
+    (await render(
+      { conversationId: 1, read: { snapshot: async () => ({ text: frozenText() }) } },
+      undefined,
+    )) ?? ''
   ).split('\n');
 };
 
