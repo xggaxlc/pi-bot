@@ -10,8 +10,9 @@ import { resolveSettings } from '../domain/settings.js';
 import type { PluginMeta } from '../domain/plugins.js';
 import type { MemoryStore } from '../memory/store.js';
 import type { BotConfig, ModelRef, ThinkingLevel, ThreadKind } from '../domain/types.js';
-import { AppMemory, AppThread, AppThreadIndex } from './docs.js';
+import { AppMemory, AppSkills, AppThread, AppThreadIndex } from './docs.js';
 import { conversationIdOf, conversationKey } from './ids.js';
+import { renderSkillIndex } from '../domain/skills-index.js';
 import { renderCapabilityPrompt, rigidBehaviorGuidelines } from './capabilities.js';
 import { loadEnvironments, type RemoteEnvironmentConfig } from '../domain/environments.js';
 import { listMcpServersStatus, sanitizeMcpToolName, type McpServerStatus } from '../plugins/mcp.js';
@@ -295,6 +296,10 @@ export class ThreadService {
     memory.bot = snapshot.bot;
     memory.takenAt = snapshot.takenAt;
 
+    // Same freeze for the skills index (K-f): the `skills` section reads this doc and never lists the skill
+    // directories itself, so two turns in a row send byte-identical text.
+    await this.freezeSkillIndex(tx, conversationId, bot.id);
+
     // The stored agent choices: model, thinking level, plugins, cwd, turn cap, tool filter.
     await configure(tx, conversationId, this.agentChangeFor(bot, { ...init, depth }, facts));
 
@@ -337,7 +342,7 @@ export class ThreadService {
    * process. That is the contract `runtime.maxTurns` already had, now extended to the cwd.
    *
    * The check is the idempotency: `configure(tx, cid, change)` takes no key, so equal stored values mean no commit
-   * at all — two doc reads are the whole cost otherwise. Best-effort: a failed reconfigure only warns, it must never
+   * at all — a few doc reads are the whole cost otherwise. Best-effort: a failed reconfigure only warns, it must never
    * block the run.
    */
   async ensureAgentChange(conversationId: string): Promise<boolean> {
@@ -367,15 +372,22 @@ export class ThreadService {
       const stale = current?.cwd !== expected.cwd;
       const turnsStale = current?.maxTurns !== expected.maxTurns;
       const instructionsStale = current?.instructions !== expected.instructions;
-      if (!stale && !turnsStale && !instructionsStale && frozen) return false;
+      // A conversation created before K-f carries no skills snapshot either, and its section would render nothing at
+      // all. Freeze it once here — the one place every run passes through — instead of on each turn: after this write
+      // `takenAt` is non-zero and the section never touches the disk again.
+      const skills = await this.harness.snapshot(AppSkills, conversationIdOf(conversationId), this.background);
+      const skillsMissing = !skills?.takenAt;
+      if (!stale && !turnsStale && !instructionsStale && frozen && !skillsMissing) return false;
       await this.harness.commit(async (tx) => {
         await configure(tx, conversationIdOf(conversationId), expected);
-        if (frozen) return;
-        const threadDoc = await tx.doc(AppThread, conversationIdOf(conversationId));
-        threadDoc.frozenPeers = facts.peers;
-        threadDoc.frozenRemote = facts.remote;
-        threadDoc.frozenMcp = facts.mcp;
-        threadDoc.frozenAt = Date.now();
+        if (!frozen) {
+          const threadDoc = await tx.doc(AppThread, conversationIdOf(conversationId));
+          threadDoc.frozenPeers = facts.peers;
+          threadDoc.frozenRemote = facts.remote;
+          threadDoc.frozenMcp = facts.mcp;
+          threadDoc.frozenAt = Date.now();
+        }
+        if (skillsMissing) await this.freezeSkillIndex(tx, conversationIdOf(conversationId), botId);
       }, this.background);
       return true;
     } catch (error) {
@@ -627,7 +639,29 @@ export class ThreadService {
       threadDoc.frozenRemote = facts.remote;
       threadDoc.frozenMcp = facts.mcp;
       threadDoc.frozenAt = Date.now();
+      // A reset / compaction / settings change is one of the moments the prompt changes anyway (design §4.1), so
+      // this is where a skill added to the disk reaches the prompt (K-f). Nothing else re-renders it.
+      await this.freezeSkillIndex(tx, conversationIdOf(conversationId), bot.id);
     }, this.background);
+  }
+
+  /**
+   * Render the skills index once and write it onto this conversation's `app.skills.snapshot` (K-f).
+   *
+   * A directory that exists but cannot be listed keeps the **previous** text: writing `''` would drop the whole
+   * section and tell the model its skills were removed, which is worse than a stale index.
+   */
+  private async freezeSkillIndex(tx: Tx, conversationId: ConversationId, botId: string): Promise<void> {
+    const rendered = renderSkillIndex(botId);
+    if (rendered.ok === false) {
+      log.warn(`skills index for ${botId} could not be rendered, keeping the previous snapshot: ${rendered.reason}`);
+      return;
+    }
+    const doc = await tx.doc(AppSkills, conversationId);
+    doc.text = rendered.index.text;
+    doc.count = rendered.index.count;
+    doc.namesOnly = rendered.index.namesOnly;
+    doc.takenAt = Date.now();
   }
 
   /** `BACKGROUND_CONTEXT`: nothing we open is cancellable by a request. */

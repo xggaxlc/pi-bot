@@ -1,29 +1,10 @@
 import { defineExtension, defineTool, section } from '@earendil-works/pi-durable';
 import { arr, bool, obj, opt, str } from '@earendil-works/pi-schema';
-import { AppThread } from '../runtime/docs.js';
+import { AppSkills, AppThread } from '../runtime/docs.js';
 import { SKILL_FILE_MAX_BYTES, SKILL_FILE_MAX_SEGMENTS } from '../domain/skills.js';
-import type { Skill, SkillFileListing } from '../domain/skills.js';
+import type { SkillFileListing } from '../domain/skills.js';
+import { SKILL_SAVE_HINT, renderSkillLine } from '../domain/skills-index.js';
 import type { PluginServices } from '../runtime/services.js';
-import { renderPrompt } from '../prompts/render.js';
-
-/** Prompt budget: the index lists ~80 skills on a normal machine, so a description gets one clipped line. */
-const INDEX_DESCRIPTION_LIMIT = 120;
-
-const clip = (text: string, limit?: number) => (limit && text.length > limit ? `${text.slice(0, limit)}…` : text);
-
-/**
- * One sentence in the index and in `skill_save`'s own description (K-d §4). The prompt says "propose it", not
- * "do it": saving is a user decision, and the same line in both places keeps the two from drifting apart.
- * Zero visible skills still renders no section at all, so this costs nothing on a machine without skills.
- */
-const SKILL_SAVE_HINT = '完成了一个以后会重复的多步流程时，提议用 skill_save 保存，不要自动保存。';
-
-/**
- * `- name (source[, hidden]): description` — the source tells the user whether a skill is bot-private or
- * shared, and `hidden` explains why a skill the user knows about is missing from the prompt index.
- */
-const renderSkill = (skill: Skill, limit?: number) =>
-  `- ${skill.name} (${skill.source}${skill.hidden ? ', hidden' : ''}): ${clip(skill.description, limit) || '（无描述）'}`;
 
 /**
  * The `## 同目录文件` block `skill_read` appends (K-b). It is a tool result, never part of the prompt index,
@@ -118,20 +99,43 @@ export function createSkillsPlugin(services: PluginServices) {
 
   const skillList = defineTool({
     name: 'skill_list',
-    description: 'List the skills this bot can use, with where each one came from.',
-    parameters: obj({}),
-    execute: async (_args, api, ctx) => {
+    // The old sentence was 64 characters; `query` 的参数 schema 占 25（`{"query":{"type":"string"}}`），所以这句话
+    // 只能留 39 字，否则五个场景的长度预算都要上调 —— T-l 禁止为了这件事动别的项（`prompts/budget.json`）。
+    description: 'List skills; `query` filters name/desc.',
+    parameters: obj({ query: opt(str()) }),
+    execute: async (rawArgs, api, ctx) => {
       const thread = await api.snapshot(AppThread, api.conversationId, ctx);
       if (!thread?.botId) return { output: [{ type: 'text' as const, text: 'Error: 无法确定当前 Bot' }], isError: true };
       const skills = services.listSkills(thread.botId);
+      // No `query`: exactly what it always returned — every skill, hidden ones included, descriptions uncut. The
+      // prompt index leaves `hidden` out; the tool is where a skill the user knows about stays reachable (K-c).
+      const query = String((rawArgs as { query?: string } | undefined)?.query ?? '').trim();
+      if (!query) {
+        return {
+          output: [
+            {
+              type: 'text' as const,
+              text: skills.length > 0 ? skills.map((skill) => renderSkillLine(skill)).join('\n') : '(没有技能)',
+            },
+          ],
+          details: { count: skills.length },
+        };
+      }
+      // A plain case-insensitive substring match over the name and the description (K-g). Not a vector search, not
+      // the helper-file listing: the point is to fetch the description an index of more than 30 skills left out.
+      const needle = query.toLowerCase();
+      const hits = skills.filter(
+        (skill) =>
+          skill.name.toLowerCase().includes(needle) || skill.description.toLowerCase().includes(needle),
+      );
       return {
         output: [
           {
             type: 'text' as const,
-            text: skills.length > 0 ? skills.map((skill) => renderSkill(skill)).join('\n') : '(没有技能)',
+            text: hits.length > 0 ? hits.map((skill) => renderSkillLine(skill)).join('\n') : `(没有匹配「${query}」的技能)`,
           },
         ],
-        details: { count: skills.length },
+        details: { count: hits.length, query },
       };
     },
   });
@@ -178,7 +182,9 @@ export function createSkillsPlugin(services: PluginServices) {
       const lines = [
         `${result.created ? '已新建' : '已覆盖'}技能 ${result.name}（${result.dir}），写入：${result.written.join('、')}。`,
         result.overridesShared ? '共享目录里有同名技能：本 Bot 的索引从现在起用私有这份，共享文件没动。' : '',
-        '下一次渲染提示词时生效（索引按 SKILL.md 的 mtime 重扫）。',
+        // K-f: the prompt index is frozen, so a save is readable at once (`skill_read`) but does not enter the index
+        // until the next freeze point. Saying so here is what K-d's contract referred to.
+        '本会话现在就能 skill_read 它；提示词里的技能索引要等下一次重置（或压缩 / 改设置）才更新。',
       ].filter(Boolean);
       return {
         output: [{ type: 'text' as const, text: lines.join('\n') }],
@@ -188,20 +194,17 @@ export function createSkillsPlugin(services: PluginServices) {
   });
 
   /**
-   * The L4 index: names and descriptions only, never the bodies. It lives in this plugin (not in
-   * `identity`) so the rendered prompt order is L0 instructions → memory → capability plugins →
-   * skill index last, which is what memory_design.md §4.2 / architecture §5 prescribe.
+   * The L4 index, read from this conversation's frozen snapshot (K-f). The text was rendered when the conversation
+   * was created or last re-frozen (`domain/skills-index.ts`), and a skill added to the disk since then does **not**
+   * appear here — `skill_list` does, which is the way to ask for the current list. It lives in this plugin (not in
+   * `identity`) so the rendered prompt order is L0 instructions → memory → capability plugins → skill index last,
+   * which is what memory_design.md §4.2 / architecture §5 prescribe.
    */
   const skillsIndex = section('skills', async (input, ctx) => {
-    const thread = await input.read.snapshot(AppThread, input.conversationId, ctx);
-    if (!thread?.botId) return undefined;
-    // `hidden: true` skills stay out of the prompt: the model is not steered toward them, but `skill_list`
-    // and `skill_read` still reach them.
-    const skills = services.listSkills(thread.botId).filter((skill) => !skill.hidden);
-    if (skills.length === 0) return undefined;
-    return `${renderPrompt('kernel/skills-index')}\n${SKILL_SAVE_HINT}\n${skills
-      .map((skill) => renderSkill(skill, INDEX_DESCRIPTION_LIMIT))
-      .join('\n')}`;
+    const doc = await input.read.snapshot(AppSkills, input.conversationId, ctx);
+    // Empty covers both "no skills" and "never frozen": an empty section renders nothing, and the freeze points
+    // (create / reset / compaction / settings change / before a dispatch) fill it in before the next run.
+    return doc?.text.trim() ? doc.text : undefined;
   });
 
   return defineExtension({ name: 'skills', tools: [skillList, skillRead, skillSave], sections: [skillsIndex] });

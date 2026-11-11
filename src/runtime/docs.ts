@@ -90,6 +90,37 @@ export const AppMemory = defineDoc<MemorySnapshotDoc>({
   checkpointWhen: () => true,
 });
 
+/**
+ * The frozen skills index of one conversation (`app.skills.snapshot`, K-f). It holds the **rendered** section
+ * text, not the skill list: `skills` section returns it verbatim and never scans the skill directories, so the
+ * prompt prefix stays byte-identical between two turns (that is what keeps the provider prompt cache hitting).
+ *
+ * Written in the same commit as `app.memory.snapshot` — when the thread is created (`ThreadService.applyThread`)
+ * and when it is re-frozen (`refreshMemory`: reset, compaction, a settings/persona change, before a dispatch).
+ * A skill added to the disk mid-conversation does not reach the prompt until one of those moments; `skill_list`
+ * and `skill_read` stay live, so the model can still ask.
+ */
+export interface SkillsSnapshotDoc extends JsonDoc {
+  /** The ready-to-render section text; `''` means this conversation has no skills section at all. */
+  text: string;
+  /** How many non-hidden skills it lists (0 with `text: ''`). */
+  count: number;
+  /** A **names-only** index (more than 30 visible skills, K-g) rather than name + clipped description. */
+  namesOnly: boolean;
+  /** When it was rendered. `0` = never frozen yet (a conversation from before K-f); kept as-is on a read failure. */
+  takenAt: number;
+}
+
+export const AppSkills = defineDoc<SkillsSnapshotDoc>({
+  kind: 'app.skills.snapshot',
+  version: 1,
+  scope: 'conversation',
+  history: 'latest',
+  fork: 'current',
+  initial: () => ({ text: '', count: 0, namesOnly: false, takenAt: 0 }),
+  checkpointWhen: () => true,
+});
+
 export interface ThreadIndexEntry extends JsonDoc {
   conversationId: string;
   botId: string;

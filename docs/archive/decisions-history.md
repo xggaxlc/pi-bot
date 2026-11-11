@@ -3100,3 +3100,20 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：不改 `cancelCurrentRun` / `cancelScheduledTaskRun` / abort 相各自的写口（各是各的单子）；不碰 `platform.ts` / `scheduler.ts` / `work-task.ts` / `delivery-*.ts`；不加表、不加迁移、不动 `phase`；「已在跑的工单取消」（有 `runtime_task_id`，走 abort 相）一行没动。
 - **验证**（PR #217）：`test/cancel-queued-phase.test.ts` 3 例——① 排队阶段取消后 `work_item_events` 恰一条 `cancel`（`queued->cancelled`），且该行 `completed_at` 与事件 `at` 是同一个注入时钟（证明状态与事件出自同一次 `applyWorkStatus`）；② 同一条再取消一次：`ok:false` + 「已结束（cancelled）」，事件仍是一条；③ 没有 `runtime_task_id` 但已在 `running` 的行（继续轮空档）同样落终态 + 一条 `cancel`（`running->cancelled`）。**先红后绿**：stash 掉实现跑同一组，3 例全挂（0 条事件）；恢复后 3/3 绿。`test/cancel-queued.test.ts` / `work-transitions.test.ts` / `work-wire.test.ts` 的既有断言一条没改。门禁 `npm run typecheck && npm test` 1316 → **1319**（mac，全量 1m47s，测试 107s；`1ba05a0` 那版基线是 1300，rebase 到 `5bc94f8` 后含 PR #216 的 16 例）。
 - **风险与回滚**：revert 本 PR 就回到旧写口——状态仍正确，只是账本又可能缺 `cancel`。`src/runtime/work.ts` 的改动只有这一处（`git diff origin/master -- src/runtime/work.ts` = 1 hunk / +20 −1），无表结构、无迁移、无数据影响，不需要重跑任何迁移。
+
+### D171. 技能索引按会话冻结；非 hidden 超过 30 个只列名字（K-f / K-g / T-l）
+
+- **日期**：2026-11-11
+- **状态**：已落地
+- **背景**：`skills` 段每次请求都把 `bots/<id>/skills` 与 `~/.agents/skills` 扫一遍再拼进 system：K-a 的 mtime 缓存只省掉 YAML 解析，装或删一个技能仍然改写整条对话的前缀。`docs/refactor/04-skills.md` §3.2 还定了「技能 > 30 个时索引只放名字」，那一半从没实现，`skill_list` 也没有过滤参数，所以技能一多，模型和人都看不清有哪些。规格与排期见 `refactor/10-spec-phase3.md` §3、`11-plan-060.md` §1.1。
+- **决定**：
+  1. **索引冻结**：新文档 `app.skills.snapshot`（`version: 1`、`scope: 'conversation'`、`history: 'latest'`、`fork: 'current'`，初值 `text: ''`），存的是**已经渲染好的段文本**，不是技能列表对象。`skills` 段只读这份文档，冻结期间一次盘都不扫（实测：连续两次渲染 `skillIndexCache.scanCount()` 不变）。
+  2. **冻结点与记忆快照同一批**：建会话（`ThreadService.applyThread`）与 `refreshMemory`（reset、压缩 hook、改设置 / 人设、`refreshBeforeDispatch`）。渲染只有一处：`src/domain/skills-index.ts` 的 `renderSkillIndex`。**接受的行为**：磁盘上中途新加的技能要 reset（或上述任一冻结点）才进索引；`skill_list` / `skill_read` 仍实时，模型要最新名单自己查。
+  3. **旧会话补冻一次**：`ensureAgentChange`（每次运行必经）看到 `takenAt === 0` 就在同一个 commit 里补冻。不做这一步，升级前建好的 DM 会一直渲染空段，看起来像技能全被卸掉。
+  4. **超过 30 个只列名字**（K-g）：非 hidden **> 30** 的冻结文本是 `- name (source)`，描述一个字符都不进提示词；**≤ 30** 仍是 `- name (source[, hidden]): 描述`（截断 120）。名字清单与文本在**同一份快照**里，所以两种形状都不是每轮现算。`SKILL_INDEX_NAME_ONLY_ABOVE = 30` 写死在 `src/domain/skills-index.ts`，**不进 `settings.yaml`**。
+  5. **目录读失败沿用上一份**：`EACCES` / `ENOTDIR` / 链接成环 → 保留上一份文本并 `log.warn`，**不写空段**（空段会改前缀，也会让模型以为技能被卸掉）；`ENOENT` 仍是「没有技能」。读失败不推进 `takenAt`，目录修好之后下一次冻结点自愈。
+  6. **`skill_list(query?)`**：不传时与之前**逐字一致**（全部技能、描述不截断、`hidden` 仍在 —— 索引不放 hidden，工具仍能读）；传了按名字 + 描述做大小写不敏感子串匹配，空结果回 `(没有匹配「…」的技能)`。不是向量检索，不改 `skill_read`。
+  7. **T-l 预算**：`/tmp` 造 31 个技能、描述各 120 字，实测**全描述 4,383** / **只列名字 601**，预算 = `ceil(601 × 1.1)` = **662**，写进 `prompts/budget.json` 新增的 `sections.skills-index`（它不放进 `scenarios`：五个场景夹具都没有技能，一个字符都不进快照）。**只加这一项，五个场景上限一个都没动** —— `skill_list` 的 `query` schema 让每个场景 tools 段 +25，同一 PR 把 description 缩了 25 抵掉（净 0），没有借预算。
+- **不做**：不动 `rootSignature` / `SkillIndexCache` 的键、不动 `hidden`、不动 `skill_read` 的 `file`、不加 `skill_save`（D159）、不改 `settings.yaml`、不引入向量检索、**不在冻结期扫描兜底**（那会把 K-f 白做）、不动迁移闸门与 `phase`。生产技能个数【待测】，本文不填假数字。
+- **验证**：`test/skills-snapshot.test.ts` 六例 —— 冻结（中途写盘不变 / reset 才变 / 冻结期零扫盘）、目录读失败沿用上一份且 warn、30/31 边界、快照带 31 个名字、`skill_list` 逐字 + `query` 过滤、T-l 预算（两个长度都打印）。`npm run prompt:snapshot` 五个场景 tools 段净 0 字符（description −25、`query` schema +25），system 段不变。门禁见 PR。
+- **风险与回滚**：revert。多出来的文档与字段旧代码不读（`app.skills.snapshot`）；行为回到每轮扫盘。冻结期改技能看不到 → `skill_list` 实时兜底；索引形状变化只影响提示词，不影响 `skill_read` / `skill_save` 与技能目录。`skill_list` 的 `query` 是可选项，旧调用零影响。
