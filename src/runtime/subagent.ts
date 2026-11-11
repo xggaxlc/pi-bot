@@ -408,8 +408,9 @@ function note(services: PluginServices, runId: string, progress: string): void {
   services.db.upsertSubagent({ ...row, progress, updatedAt: Date.now() });
 }
 
-async function readAnswer(
-  services: PluginServices,
+/** 会话里最后一条助手文本；入参收窄成 `conversationById` 一个成员，**函数体没动**（G3b 的 `app.work` 也调它）。 */
+export async function readAnswer(
+  services: Pick<PluginServices, 'conversationById'>,
   conversationId: string,
   ctx: import('@earendil-works/chord').Context,
 ): Promise<string> {
@@ -418,8 +419,12 @@ async function readAnswer(
   return sessionAnswer((query, cursor) => conversation.entries(query, ENTRY_PAGE, cursor, ctx));
 }
 
-/** Same meaning as `assignment.ts`: a live run, or a steer/followUp still in the inbox. A missing probe is "idle". */
-async function sessionBusy(services: PluginServices, conversationId: string): Promise<boolean> {
+/** Same meaning as `assignment.ts`: a live run, or a steer/followUp still in the inbox. A missing probe is "idle".
+ * 入参收窄同上：`app.work` 的相位拿不到整份 `PluginServices`，函数体没动。 */
+export async function sessionBusy(
+  services: Pick<PluginServices, 'conversationBusy'>,
+  conversationId: string,
+): Promise<boolean> {
   if (!services.conversationBusy) return false;
   try {
     return await services.conversationBusy(conversationId);
@@ -434,7 +439,8 @@ type Waitable = {
   abort: (ctx: import('@earendil-works/chord').Context) => Promise<'aborted' | 'already_placed' | 'settled'>;
 };
 
-async function waitBounded(
+/** 等这一提交结算，墙钟从 `startedAt` 算（下限 1ms）。**函数体没动**：G3b 的 `app.work` 相位经注入端口调这一份。 */
+export async function waitBounded(
   submission: Waitable,
   runtime: { setTimer: (fn: () => void, ms: number) => () => void; now: () => number },
   ctx: import('@earendil-works/chord').Context,

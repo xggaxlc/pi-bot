@@ -677,7 +677,10 @@ type Waitable = {
   abort: (ctx: import('@earendil-works/chord').Context) => Promise<'aborted' | 'already_placed' | 'settled' | 'not_found' | string>;
 };
 
-async function waitBounded(
+/**
+ * 等这一提交结算，最多等整窗（不读 `startedAt`）。**函数体没动**：G3b 的 `app.work` 相位经注入端口调这一份。
+ */
+export async function waitBounded(
   submission: Waitable,
   runtime: { setTimer: (fn: () => void, ms: number) => () => void },
   ctx: import('@earendil-works/chord').Context,
@@ -719,7 +722,16 @@ async function stopSession(
   }
 }
 
-async function sessionBusy(services: PluginServices, conversationId: string): Promise<boolean> {
+/**
+ * 会话还忙吗（D131）。
+ *
+ * 入参收窄成 `conversationBusy` 一个成员，**函数体没动**：G3b 的 `app.work` 相位也调这一份（它拿不到整份
+ * `PluginServices`），不再写第二份同样的探针。
+ */
+export async function sessionBusy(
+  services: Pick<PluginServices, 'conversationBusy'>,
+  conversationId: string,
+): Promise<boolean> {
   if (!services.conversationBusy) return false;
   try {
     return await services.conversationBusy(conversationId);
@@ -729,8 +741,9 @@ async function sessionBusy(services: PluginServices, conversationId: string): Pr
   }
 }
 
-async function readSessionAnswer(
-  services: PluginServices,
+/** 会话里最后一条助手文本；入参收窄同上（只用到 `conversationById`）。 */
+export async function readSessionAnswer(
+  services: Pick<PluginServices, 'conversationById'>,
   conversationId: string,
   ctx: import('@earendil-works/chord').Context,
 ): Promise<string> {

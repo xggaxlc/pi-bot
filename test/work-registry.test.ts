@@ -35,7 +35,7 @@ function definition() {
   };
   return defineWorkTask({
     apply: () => ({ applied: false, eventReplayed: false }),
-    markStarted: () => notWired('markStarted'),
+    stampOpenColumns: () => notWired('stampOpenColumns'),
     createWorker: async () => notWired('createWorker'),
     abortWorker: async () => notWired('abortWorker'),
     transcript: async () => notWired('transcript'),
