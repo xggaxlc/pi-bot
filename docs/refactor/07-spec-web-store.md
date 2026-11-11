@@ -206,3 +206,14 @@ PR2 与 PR3 之间允许并存的只有「会话仍在 App、看板已在 store�
 1. **C7-4 的路径用 hash 落地，还是另做 history + `serveStatic` fallback。** 本规格推荐 hash：不改 `src/server.ts:274`，刷新仍停在同一个 Bot，自写解析仍 ≤ 100 行。否决的话先合并 fallback（§3.3 的 404 约束），再改 §3.2 的路径表。
 
 回滚：本篇是文档。撤回 PR 即可。没有数据、没有配置、没有服务端改动。
+
+## 10. 落地注记（PR2–PR4，2026-11-11）
+
+- **落地形态**：`web/src/store/` = `createStore.ts`（42 行）+ `state.ts`（六片 + 单例 + 只换该片的 `actions`）+ `reducers.ts`（纯函数：entries 合并、conversationId 门、schedule 合并）+ `useStore.ts`（`useSlice` = `useSyncExternalStore`）+ `route.ts`（85 行 hash 解析）；接线在 `web/src/app/useHashRoute.ts`（72 行）。
+- **与 §2.2 的两处差**：① `useSlice` 多一个 `shallowEqual` 导出（订阅多个标量时不想每次重渲染）；② `ui.work` 存的是**整行**而不是只存 `workId` —— 分身行 / 入口卡合成的行不在 `board.tasks` 里，只靠 id 反查会把详情弹窗关掉；刷新后 hash 只带回 id，那时才从看板行反查。
+- **与 §3.2 的一处差**：除了 `hashchange`，store → hash 的 effect 在同一次解析后**补一次回写** —— 未知 botId 被换成 `bots[0]` 时 `activeBotId` 可能没变，那个 effect 的依赖不动就不会再写，地址栏会一直挂着坏链接（真浏览器 CDP 验证抓到的）。
+- **§4.1 的最终树**：`app/`（App + hash 接线）、`features/{inspector,settings,chat,board,sidebar,dialogs}/`、`store/`、`lib/` / `ui/` / `copy/` / `types/` 不动；`components/` 只剩跨 feature 的通用件 12 个。搬移是 5 个提交（7 / 17 / 14 / 7 / 9 个文件），全部 `git mv` + 同提交改引用。
+- **§6 的实测数字**：首屏 224.7 → **226.7 KiB**（预算 260 未改）、入口 58.0 → 60.0 KiB、最大懒加载 37.8 → 37.9 KiB、CSS 11.3 不变；`npm test` 1300 → **1321**（新增 `test/web-store.test.ts` 18 条 + `web-polling` 的 schedule 3 条）；`test:empty-home` 1321 绿。
+- **§7 的浏览器那一条**：用一次性 CDP（Chrome headless + 仓库已有的 `ws`，不进 `test/`）验的，11/11 通过；其中「刷新后仍是 hash 里的 Bot」是真浏览器结论，不是源码推断。
+- **决策号**：本篇落地记为 **D173**（开工时 `origin/master` 最大是 D168；干活期间 D169（R-d/R-f）、D170（G-59）、D171（T-l skills 索引）、D172（H4b 回执合并桶）先后被并行 PR #216 / #217 / #219 / #218 占掉，所以本条顺延到 D173）。
+

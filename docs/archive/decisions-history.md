@@ -3132,3 +3132,26 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：不改在途旧定义 `app.assignment` / `app.subagent_run`；不改前端和提示词预算；不回放历史行补 `receipt`。
 - **验证**：方案与断言在 `docs/refactor/c1h-h4b-plan.md` §6。本决策不改代码。
 - **风险与回滚**：实现期回滚 = revert。旧巡检只认 `receipt='required'`、不认 kind；已经写出 `receipt_id` 的在途工单行在旧代码上会误走定时重交。首选重新部署，不在 revert 时自动改 SQL。详见方案 §7。
+
+### D173. 前端状态收进自写 store，路由用 hash（W-f PR2–PR4）
+
+- **日期**：2026-11-11
+- **状态**：已落地
+- **背景**：`07-spec-web-store.md` 把 W-f 拆成四个 PR（PR1 只改测试入口，已合并）。基线 `origin/master@1ba05a0` 上 `App.tsx` **1211 行**、`web/src` 里 **319 个 `useState`（App 自己 32 个）**，看板 / 审批 / 会话三组状态都在组件里；**没有路由**——刷新总是落到 `bots[0]`，设置页签与工作详情全丢，链接没法指向某个 Bot。`src/server.ts:365` 的 `serveStatic` 后面没有「未知路径回写 index.html」的中间件，history 路径会 404。首屏 gzip 预算 260 KiB、改造前实测 **224.7 KiB**（余量约 12%），没有位置再塞一个状态库或 router。
+- **决定**：
+  1. **自写 store，不引 zustand / immer / react-router。** `web/src/store/createStore.ts`（42 行）+ React 18.3.1 自带的 `useSyncExternalStore`；`set(recipe)` 只换被改的那一片，recipe 返回**同一个引用**就不通知（StrictMode 双跑靠这条去重）。store 模块禁止 import React 组件，否则懒加载弹窗会被倒灌进入口 chunk。
+  2. **六片**：`session`（bootstrap 投影 + `activeBotId`）、`threads`（会话 / 时间线 / 拉取状态 / 话题）、`board`（tasks / schedules / defaultTimezone）、`approvals`、`subagents`（**按 Bot 分桶** `runsByBotId`，不进首屏）、`ui`（设置页签 `null`=关、`work`、移动侧栏、跳到定时任务那一次请求）。
+  3. **selector 只能返回片上已有引用或标量**，过滤一律放组件的 `useMemo`；`s => s.board.tasks.filter(...)` 会让 `getSnapshot` 每次都变，React 直接报错并无限重渲染。
+  4. **路由用 hash**：`#/b/:botId`、`#/b/:id/settings/:tab`、`#/b/:id/work/:workId`。解析 / 序列化在 `store/route.ts`（85 行，纯函数、node 单测），接线在 `app/useHashRoute.ts`（72 行）。空 hash 与未知 botId 都退回 `bots[0]` 然后 `replace` 成规范形态；**bootstrap 之前不写 hash**，否则刷新时深链接会被清成空串。不改 `serveStatic`、不做 history fallback。
+  5. **`ui.work` 存整行而不是只存 workId**：分身行、入口卡合成的行不在 `board.tasks` 里，只靠 id 反查会把详情弹窗关掉；刷新后 hash 只带回 id，那时才从看板行反查，反查不到就退回会话层（随后 hash 段被摘掉）。
+  6. **`schedule` 事件补 `updatedAt` 比较**（与 `task` 同一把尺子）：一条早发晚到的旧 payload 不再把刚改的 cron / 开关盖回去。这是 W-f 唯一允许的行为差异。
+  7. **目录按 feature 重排**：`web/src/{app,store,features/{inspector,settings,chat,board,sidebar,dialogs},lib,ui,copy,types}`；`components/` 只留跨 feature 的通用件（头像 / 图标 / 徽标 / Tooltip / ErrorBoundary / 表单弹窗）。**不留旧路径 re-export**，避免两套入口。每提交 ≤ 20 个文件，搬家与引用改写同提交。
+  8. **不迁的**：设置页内部表单、记忆编辑、行内草稿、编辑/新建/克隆/分组弹窗——它们不是服务端投影（§2.3「永远不迁」）。
+- **不做**：不引第三方状态库 / router；不改 `src/server.ts`（不加 index.html fallback，`/assets/*.js` 缺失仍要 404）；不改 `web/budget.json`；不做 W-q 的 `sinceSeq`（断线重连仍是全量重拉）；不拆 W-c 的气泡与 memo；不换 `WorkItemView`；不动设置页 `useState`。
+- **验证**：
+  - 门禁 `npm run typecheck && npm run check:web && npm test` 全绿，**1321 条**（基线 1300 + 新增 21：`test/web-store.test.ts` 18 条 + `test/web-polling.test.ts` 的 schedule 3 条）；`npm run test:empty-home` 同样 1321 绿。
+  - `check:web` 四项（改造前 → 后）：入口 **58.0 → 60.0 KiB**（预算 240）、首屏 JS 合计 **224.7 → 226.7 KiB**（预算 260，未上调；PM 现场提示的首屏硬线 231.4 还剩 4.7 KiB）、CSS 11.3 KiB 不变（预算 13）、最大懒加载 **37.8 → 37.9 KiB**（预算 42）。
+  - **真浏览器**（一次性 CDP：Chrome headless + `ws`，不进 `test/`）11/11：打开 `#/b/<非首个 bot>` 拉的是它的会话、**刷新后仍是它**、空 hash 被 `replace` 成首个 Bot、未知 botId 被换成规范 hash、无导航死循环、`#/b/x/settings/mcp` 打开设置弹窗。抓到并修掉一条：`hashchange` 解析出的规范值与地址栏不一致时地址栏不会被回写（state→hash 那个 effect 的依赖没变），现在 sync 里补一次写回。
+  - `grep -rl "'../web/src" test` 仍为 **0**；`git diff -M` 里 54 个文件全是 rename。
+- **风险与回滚**：逐 PR revert（PR2 / PR3 / PR4a–e 各自独立）。无数据、无配置、无服务端改动。已知遗留：① 断线期间漏掉的 entries 只靠「第二次 `connected` 全量重拉当前 thread」兜，仍不补差量（W-q）；② hash 只保 bot / 设置页签 / 工作详情，表单草稿仍走 `lib/drafts.ts`；③ 首屏余量只剩 4.7 KiB，后续改动不要再往首屏加静态 import。
+
