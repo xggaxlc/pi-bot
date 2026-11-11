@@ -23,9 +23,9 @@ import { createLogger } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
 import { conversationIdOf } from './ids.js';
 import { parentWorkOrderIsTerminal } from './parent-terminal.js';
-import { TURN_LIMIT_NO_TEXT, TURN_LIMIT_REASON, failureCopy } from './turn-limit.js';
+import { TURN_LIMIT_NO_TEXT, TURN_LIMIT_REASON, failureCopy, type FailureReason } from './turn-limit.js';
 import { reportCopyRequestId, reportRequestId, subagentReportRequestId } from './work-ids.js';
-import type { WorkDelivery, WorkDeliveryPorts } from './work-task.js';
+import type { WorkDelivery, WorkDeliveryPorts, WorkTerminalStatus } from './work-task.js';
 
 const log = createLogger('work-delivery');
 const ctx: Context = BACKGROUND_CONTEXT;
@@ -44,12 +44,124 @@ export interface WorkDeliveryWiring {
   routine: (delivery: WorkDelivery) => Promise<void>;
 }
 
-export function createWorkDeliveryPorts(wiring: WorkDeliveryWiring): WorkDeliveryPorts {
+/**
+ * 三条交付口 + H4b 的 {@link holdTerminal}。
+ *
+ * `hold` 与 `terminal` 的差别只有一件：**不交父会话那条 input**。可合并的工单 / 分身在 `report` 相位改由刷桶器
+ * 交（`delivery-batch-flush.ts`，D172 方案 §2.2），但 DM 卡 / `progress` / 蒸馏 / journal 仍要当场做——否则它们
+ * 都要等一个窗口（最长 120 秒），重放时还会多一份迟到的单条 input。
+ */
+export type WorkDeliveryShapes = WorkDeliveryPorts & {
+  /** 终态交付里「父会话 input 以外」的那几步（DM 卡、`progress`、蒸馏、journal）。 */
+  hold(delivery: WorkDelivery): Promise<void>;
+};
+
+export function createWorkDeliveryPorts(wiring: WorkDeliveryWiring): WorkDeliveryShapes {
   return {
     terminal: (delivery) => deliverTerminal(wiring, delivery),
     cancel: (delivery) => deliverCancel(wiring, delivery),
     routine: (delivery) => wiring.routine(delivery),
+    hold: (delivery) => holdTerminal(wiring, delivery),
   };
+}
+
+/**
+ * 回执正文的材料（标题句 + 正文）。工单 / 分身两套标题句都从这里出：`report` 相位的单条回执与刷桶器的批条目
+ * 用的是**同一份**文案（批里的 `text` 就是它截断 500，账本 §3.3）。
+ */
+export interface ReceiptCopyInput {
+  readonly kind: 'assignment' | 'subagent';
+  readonly workId: string;
+  readonly status: WorkTerminalStatus;
+  readonly title: string;
+  readonly result: string;
+  /** `work_items.error`：失败时给 `failureCopy` 兜底的那句原文（`provider_error` 用得上）。 */
+  readonly error?: string;
+  readonly failureReason?: FailureReason;
+  readonly turns?: number;
+  readonly maxTurns?: number;
+  /** 执行会话里的实时失败原文（`liveFailure`）；`provider_error` 的 `errorText` 取它。 */
+  readonly errorText?: string;
+}
+
+/**
+ * 回执正文：标题句 + 正文，**不含页脚**（页脚是「单条回执」与「批」各一句，见 `receiptFooterOf`）。
+ *
+ * 与旧 `reportWorkOrder` / `subagent.report` 的拼法逐字相同——这是用户看得见的那几行，别顺手改。
+ */
+export function receiptCopyOf(input: ReceiptCopyInput): string {
+  if (input.kind === 'subagent') {
+    const vars = { run: { id: input.workId, title: input.title } };
+    const header =
+      input.status === 'completed'
+        ? renderPrompt('events/subagent-header-completed', vars)
+        : input.status === 'timeout'
+          ? renderPrompt('events/subagent-header-timeout', vars)
+          : renderPrompt('events/subagent-header-failed', vars);
+    const body = input.result.trim() || renderPrompt('events/subagent-empty');
+    return `${header}\n\n${body}`;
+  }
+  const failure =
+    input.status === 'failed'
+      ? failureCopy({
+          failureReason: input.failureReason,
+          turns: input.turns,
+          maxTurns: input.maxTurns,
+          errorText: input.errorText,
+        })
+      : undefined;
+  const header =
+    input.status === 'completed'
+      ? renderPrompt('events/task-header-completed', { task: { id: input.workId, title: input.title } })
+      : input.status === 'timeout'
+        ? renderPrompt('events/task-header-timeout', { task: { id: input.workId, title: input.title } })
+        : failure?.header
+          ? // 命名失败的标题是动态文本（turn_limit 的文案在 `turn-limit.ts`），留在 TS。
+            `[任务 #${input.workId} ${failure.header}] ${input.title}`
+          : renderPrompt('events/task-header-failed', { task: { id: input.workId, title: input.title } });
+  const text = input.result.trim();
+  const body = failure
+    ? text
+      ? `${text}\n\n${failure.error}`
+      : input.failureReason === TURN_LIMIT_REASON
+        ? `${TURN_LIMIT_NO_TEXT}\n\n${failure.error}`
+        : failure.error
+    : text || renderPrompt('events/task-empty');
+  return `${header}\n\n${body}`;
+}
+
+/** 一条 `WorkDelivery` 的正文材料（相位带过来的那一份，不改写）。 */
+export function copyInputOf(delivery: WorkDelivery): ReceiptCopyInput {
+  return {
+    kind: delivery.kind === 'subagent' ? 'subagent' : 'assignment',
+    workId: delivery.workId,
+    status: delivery.status,
+    title: delivery.title,
+    result: delivery.result,
+    error: delivery.error,
+    ...(delivery.failureReason === undefined ? {} : { failureReason: delivery.failureReason }),
+    ...(delivery.turns === undefined ? {} : { turns: delivery.turns }),
+    ...(delivery.maxTurns === undefined ? {} : { maxTurns: delivery.maxTurns }),
+    ...(delivery.errorText === undefined ? {} : { errorText: delivery.errorText }),
+  };
+}
+
+/**
+ * hold：终态交付里**只做父会话 input 以外**的那几步（`delivery-batch-flush.ts` 会交那一条）。
+ *
+ * 定时运行没有 hold 分支：它的回执不进桶（`delivery.routine` 一个字不改）。
+ */
+async function holdTerminal(wiring: WorkDeliveryWiring, delivery: WorkDelivery): Promise<void> {
+  switch (delivery.kind) {
+    case 'assignment':
+      await assignmentSides(wiring, delivery, receiptCopyOf(copyInputOf(delivery)));
+      return;
+    case 'subagent':
+      await subagentSides(wiring, delivery);
+      return;
+    default:
+      await wiring.routine(delivery);
+  }
 }
 
 /** 终态回执：工单 → 派单方会话 + 执行方 dm 卡；分身 → 父会话；定时 → 平台注入的 routine 口。 */
@@ -99,24 +211,7 @@ async function deliverCancel(wiring: WorkDeliveryWiring, delivery: WorkDelivery)
 /** 工单的回执正文：标题 / 正文 / 页脚三段，与旧 `reportWorkOrder` 拼法逐字相同。 */
 async function deliverAssignment(wiring: WorkDeliveryWiring, delivery: WorkDelivery): Promise<void> {
   const task = wiring.db.getTask(delivery.workId);
-  const failure = failureOf(delivery);
-  const header =
-    delivery.status === 'completed'
-      ? renderPrompt('events/task-header-completed', { task: { id: delivery.workId, title: delivery.title } })
-      : delivery.status === 'timeout'
-        ? renderPrompt('events/task-header-timeout', { task: { id: delivery.workId, title: delivery.title } })
-        : failure?.header
-          ? // 命名失败的标题是动态文本（turn_limit 的文案在 `turn-limit.ts`），留在 TS。
-            `[任务 #${delivery.workId} ${failure.header}] ${delivery.title}`
-          : renderPrompt('events/task-header-failed', { task: { id: delivery.workId, title: delivery.title } });
-  const text = delivery.result.trim();
-  const body = failure
-    ? text
-      ? `${text}\n\n${failure.error}`
-      : delivery.failureReason === TURN_LIMIT_REASON
-        ? `${TURN_LIMIT_NO_TEXT}\n\n${failure.error}`
-        : failure.error
-    : text || renderPrompt('events/task-empty');
+  const copy = receiptCopyOf(copyInputOf(delivery));
 
   // 轮次让回执的 requestId 跟着走：续跑轮复用第一轮的 id 会被底座去重，派单方永远看不到第二条。
   const round = task?.resumeRound ?? 0;
@@ -125,7 +220,7 @@ async function deliverAssignment(wiring: WorkDeliveryWiring, delivery: WorkDeliv
     await parent.submit(
       {
         type: 'input',
-        content: `${header}\n\n${body}\n\n${renderPrompt('events/task-footer')}`,
+        content: `${copy}\n\n${renderPrompt('events/task-footer')}`,
         whenBusy: 'followUp',
         requestId: reportRequestId(delivery.workId, round),
         entry: {
@@ -133,7 +228,7 @@ async function deliverAssignment(wiring: WorkDeliveryWiring, delivery: WorkDeliv
           data: {
             from: task?.toBotId ?? '',
             to: delivery.fromBotId ?? '',
-            text: `${header}\n\n${body}`,
+            text: copy,
             direction: 'reply',
             taskId: delivery.workId,
             at: Date.now(),
@@ -143,6 +238,19 @@ async function deliverAssignment(wiring: WorkDeliveryWiring, delivery: WorkDeliv
       ctx,
     );
   }
+  await assignmentSides(wiring, delivery, copy);
+}
+
+/**
+ * 工单终态里「父会话 input 以外」的三步：执行方 dm 的卡片、完成时的记忆蒸馏、`progress` 文案。
+ *
+ * `copy` 是这条回执的正文（`receiptCopyOf`）：卡片摘要用它的前 500 个字符，与旧形状同值。
+ */
+async function assignmentSides(wiring: WorkDeliveryWiring, delivery: WorkDelivery, copy: string): Promise<void> {
+  const task = wiring.db.getTask(delivery.workId);
+  const failure = failureOf(delivery);
+  const round = task?.resumeRound ?? 0;
+  const body = copy.slice(copy.indexOf('\n\n') + 2);
 
   // 执行方 dm 拿一张 display card（`type:'write'`），不叫醒它：工作已经在工单会话里做完了。
   const dm = await parentOf(wiring, delivery.dmConversationId);
@@ -194,18 +302,11 @@ async function deliverSubagent(wiring: WorkDeliveryWiring, delivery: WorkDeliver
   } else {
     const parent = await parentOf(wiring, parentCid);
     if (parent) {
-      const vars = { run: { id: delivery.workId, title: delivery.title } };
-      const header =
-        delivery.status === 'completed'
-          ? renderPrompt('events/subagent-header-completed', vars)
-          : delivery.status === 'timeout'
-            ? renderPrompt('events/subagent-header-timeout', vars)
-            : renderPrompt('events/subagent-header-failed', vars);
-      const body = delivery.result.trim() || renderPrompt('events/subagent-empty');
+      const copy = receiptCopyOf(copyInputOf(delivery));
       await parent.submit(
         {
           type: 'input',
-          content: `${header}\n\n${body}\n\n${renderPrompt('events/subagent-footer')}`,
+          content: `${copy}\n\n${renderPrompt('events/subagent-footer')}`,
           whenBusy: 'followUp',
           requestId: subagentReportRequestId(delivery.workId),
           entry: {
@@ -213,7 +314,7 @@ async function deliverSubagent(wiring: WorkDeliveryWiring, delivery: WorkDeliver
             data: {
               from: delivery.botId,
               to: delivery.botId,
-              text: `${header}\n\n${body}`,
+              text: copy,
               direction: 'reply',
               taskId: delivery.workId,
               notice: 'subagent-done',
@@ -226,7 +327,11 @@ async function deliverSubagent(wiring: WorkDeliveryWiring, delivery: WorkDeliver
       );
     }
   }
+  await subagentSides(wiring, delivery);
+}
 
+/** 分身终态里「父会话 input 以外」的两步：完成时的 journal 一句、`progress` 文案。 */
+async function subagentSides(wiring: WorkDeliveryWiring, delivery: WorkDelivery): Promise<void> {
   if (delivery.status === 'completed' && delivery.result.trim()) {
     try {
       wiring.appendJournal?.({

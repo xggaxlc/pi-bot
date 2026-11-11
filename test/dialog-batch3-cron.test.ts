@@ -496,28 +496,23 @@ test('同一 schedule 连续两次触发：run / worker 会话 / 回执各自独
   assert.ok(releaseOne('child:', { kind: 'answer', text: '第一轮子任务做完' }), 'first session is held');
   assert.ok(releaseOne('child:', { kind: 'answer', text: '第二轮子任务做完' }), 'second session is held');
   await waitFor('both child rows settled', () => childRows().every((row) => row.status === 'completed'));
-  // 回执是 report 相位在结算之后才提交的，落盘时间跟机器负载走：等它到达，不再赌一个固定 1.5 s（BATCH3-6 在重载下
-  // 会从 13.5 s 拖到 15 s+，回执还没提交完就断言 = 假红）。下面的断言本身一字未改。
-  await waitFor('both receipts land in the DM', async () => {
-    const texts = await textsOf(ownerDm);
-    return [firstRow, secondRow].every(
-      (row) => texts.filter((text) => text.startsWith(`[任务 #${row.id} 完成]`)).length === 1,
-    );
-  });
+  // H4b（D172）：两条子在同一个来源会话（owner DM）的同一个窗口里完成，回执会合成**一条** `[本窗口 N 项回执]`。
+  // 测试不能真等 60 秒窗口，把窗口拨过去（下面的断言按「正文里含这一条」数，单条桶仍是原形状）。
+  await platform.flushReceiptBatches({ now: Date.now() + 130_000 });
 
   // Each child's receipt — and only its own — lands in the DM; neither archived worker conversation receives one.
   const dmTexts = await textsOf(ownerDm);
   for (const row of [firstRow, secondRow]) {
     assert.equal(
-      dmTexts.filter((text) => text.startsWith(`[任务 #${row.id} 完成]`)).length,
+      dmTexts.filter((text) => text.includes(`[任务 #${row.id} 完成]`)).length,
       1,
       `task #${row.id} reports to the DM exactly once`,
     );
   }
   assert.equal(
     dmTexts.filter((text) => /\[任务 #t[^\]]+ 完成\]/.test(text)).length,
-    2,
-    'two child tasks, two receipts in the DM — no cross-chaining, no duplicates',
+    1,
+    'two child tasks of one window = one merged receipt in the DM — no cross-chaining, no duplicates',
   );
   for (const cid of [firstRun.workerConversationId!, secondRun.workerConversationId!]) {
     const texts = await textsOf(cid);
