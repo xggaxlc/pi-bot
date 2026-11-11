@@ -349,7 +349,7 @@ export class SchedulerService {
   private running = false;
   /** `ensureRoutines()` 的进程内串行锁：并发 `create` / `resume` 不能各建一只闹钟。 */
   private ensureQueue: Promise<unknown> = Promise.resolve();
-  /** 到点判定的进程内串行锁：全局上限要求「数一数 → 认领」之间没人插队。 */
+  /** 到点判定的进程内串行锁：**防御性冗余**（当前没有用例能证伪它），见 `serializeDueDecision()`。 */
   private dueQueue: Promise<unknown> = Promise.resolve();
   /** 投递半边（卡片 / 叫醒 / 运行行收尾 / 静默判定）。构造在前，`runTask` 的相位会用到它。 */
   private readonly delivery: RoutineDelivery;
@@ -537,8 +537,20 @@ export class SchedulerService {
   }
 
   /**
-   * 到点判定串行（S-d）：`MAX_CONCURRENT_SCHEDULED_RUNS` 是进程级闸门，四只闹钟同时醒时不能各自数到 0 就去抢。
-   * 旧 `tick` 的串行是天然的（一个循环）；现在靠这条队列。工作只是几次库访问 + `createTask`，不含睡眠。
+   * 到点判定串行（S-d）：`MAX_CONCURRENT_SCHEDULED_RUNS` 是进程级闸门，四只闹钟同时醒时不该各自数到 0 就去抢。
+   * 旧 `tick` 的串行是天然的（一个循环）；换引擎时显式补了这条队列。
+   *
+   * **现状：防御性冗余，无用例可证伪。** 闸门的判据是「数一数（`countRunningScheduledTasks()`）→ 认领
+   * （`claimScheduledRunSlot()`）」，这两步之间**没有任何 `await`**（都是同步的库调用 + 纯计算），所以同一事件循环里
+   * 第二次判定根本插不进来：把这里的队列去掉（`return work()`），`test/scheduler-concurrency.test.ts` 仍全绿，真进程
+   * 演练（4 只计划同一瞬间自然到点、每次模型 6s）有锁无锁都只起 3 个。注意 pi-durable **不**替我们串行相位
+   * （`#start()` 不 await，跨任务的相位可以并发），顶住的是上面那个「窗口里没有 await」。
+   *
+   * 保留它只为将来：一旦有人在这个窗口里加了 `await`（或判定搬到多线程 / 多进程），这条队列就是唯一的保障。
+   * 那时才该补一条能红的用例；在那之前别以为它被用例钉着。工作只是几次库访问 + `createTask`，不含睡眠。
+   *
+   * S-f 之后 `watch` 的闸门是同一个口径（`inFlightOthersOf()` → 同步推 `next_run_at` = 认领），但**检查任务真正建出来**
+   * 在锁外的 `check` 相位：那一段本来就不由这条队列兼，不要把 watch 的名额寄在这里。
    */
   private serializeDueDecision<T>(work: () => Promise<T>): Promise<T> {
     const run = this.dueQueue.then(work, work);
@@ -1512,8 +1524,8 @@ export class SchedulerService {
             await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'completed', result: {} } }), ctx);
           };
 
-          // 四类判定在**进程内串行**里判完：全局上限（「已有 ≥3 个在跑就等」）只有在「数一数 → 认领」之间
-          // 没有别人插队时才成立（旧 `tick` 是靠它自己串行天然的）。锁里不放任何 `sleepUntil`：一睡就卡住别人。
+          // 四类判定在**进程内串行**里判完（这条队列当前是防御性的：窗口里没有 `await`，本来就插不进别人，
+          // 详见 `serializeDueDecision()`）。锁里不放任何 `sleepUntil`：一睡就卡住别人。
           const decision = await this.serializeDueDecision(async (): Promise<RoutineDecision> => {
             const schedule = this.deps.db.getScheduledTask(scheduleId);
             const now = this.now();
