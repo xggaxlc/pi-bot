@@ -3213,3 +3213,17 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：不删 `runtime.db` 的 entry / 不删会话正文；不新增日志清理（日志在 stdout，不在库里）；不碰 uploads（P-e 后半：先移到 `<data>/trash/uploads/<日期>/`、7 天后 unlink、调小天数要 `confirm=1` 否则 409）；不做恢复 API / 设置页（同样在后半）；不动 `sleeping` 的 `app.routine`（它不是 `work_items` 行）。
 - **验证**：`test/retention.test.ts` +6 例（原有 5 条断言一字未改）：① 运行中 / 排队中 / 看板终态但 harness `sleeping`·`waiting` / 90 天内刚终态 → 零删除，并且**同一次调用**里对照组真的搬了 100 条（正控：0 不是「压根没跑」）；② 89 天 vs 91 天同一次调用，89 天一行不动；③ 620 条 → 120 条进 trash（原表没有、trash 有整行 JSON、`trashed_at` 是本轮时钟、剩下 500 条）；④ 满 7 天才物理删（当轮 0、第 6 天 0、第 8 天 100，且删前恰好备份一次、没东西删就不备份）；⑤ 备份抛错 → 物理删 0 条 + `deferred 1` + `ok=false`，但搬行照跑 100 条；⑥ `inspect()` 抛错 → 一条都不搬。门禁数字见 PR。
 - **风险与回滚**：revert 即可。`work_items_trash` 旧代码不读（表留在库里，不 DROP），搬进去的行可以手工插回 `work_items`；`backups/retention/` 是新增目录，旧代码不扫。最可能「删了不该删的」的一处是**谓词的白名单与 harness 判据**，不是 7 天：`status` 白名单少写一个终态只是少删，写成黑名单就会把新状态当终态；harness 那一半读失败若被吞成「没有在跑」，一次 `inspect()` 故障就能把还在 `sleeping` 的工单搬走。两处都有用例（① 的 sleeping/waiting 与 ⑥）。
+
+### D177. 「全部停止」的自调用路径不再等自己：跳过本会话 abort + 工具结果 `terminate`（G-60）
+
+- **日期**：2026-11-11
+- **状态**：已实现，待评审（分支 `fix/g60-stopall-selflock`；缺陷登记 `docs/refactor/09-gaps.md` G-60）
+- **背景**：模型在 DM 里自己调 `stop_all_work` 会把**发起停止的这一轮**挂死：`Platform.stopAllWork` 第一步无条件 `await conversation.abort(ctx)`，而 `Conversation.abort()` 的合同是「撤掉排队输入、标记并**等到 idle** 才 resolve」——正在执行这个工具的那只 tool task 就是它要等的那批 work 之一，自己等自己。实测这一轮永远 `running=true`、provider 只收到 1 次请求、4 分钟不返回，会话里只有 user 那条（assistant 的 tool-call 条目都没落）；别的活确实停了，所以用户看到的是「都停了，但这条消息一直转圈」。界面按钮那条路没事：调用方不在那一轮里。`test/stop-all.test.ts` 全程只覆盖按钮路径，所以一直没红。
+- **决定**：
+  1. **自调用路径不 abort 本会话**：`stopAllWork` 新增 `fromOwnRun`，只有 `stop_all_work` 工具传 `true`。跳过的仅仅是一句 `abortWithQueueRecovery`；两步扫描（`listInitiated` → `stopInitiated` → 再扫一次）、子代理、下游递归取消、`failed` / `left` / `kept` / 系统提示全保留。
+  2. **`{ background: true }` 不采用**：`platform.ts` 用的是 `BACKGROUND_CONTEXT`（不可取消），`abortConversation` 在 `background` 下会 `waitForTask()` 到每一只它标记过的任务终态——包括我们自己的 tool task，自锁一模一样；而且 `background` 还会跨边界打到同一条 dm 上的定时运行。
+  3. **队列一条不动**（D118 的更强写法）：没撤回就没有可丢的。这条路上不再有「撤回 → 按原序回放」这一步，因为压根不需要回放。
+  4. **这一轮停在自己的边界上**：`stop_all_work` 的工具结果带 `control.terminate: true`（pi-durable 的 post-tools 控制，一轮里每个结果都为 true 才生效），交付结果之后**不再要第二次模型请求**。不靠模型自己收尾——「已经停掉了，但你还在等这一轮」正是这个 bug 的另一半。审批提示照旧 decline，否则兄弟工具卡在审批上会让这一轮永远走不到边界。
+  5. **按钮那条路一个字没改**：HTTP 路由不传 `fromOwnRun`，仍然 `abortWithQueueRecovery` + 回放。
+- **验证**：`test/stop-all-self-call.test.ts`（真 harness + 脚本化 provider，模型在第一次请求里真的调 `stop_all_work`）两条：①工具调用 2 秒内返回 ②返回后 `running === false` 且 provider 只收到 1 次请求 ③工单与分身已 `cancelled` 且真的打到运行时 ④排队的两条用户消息一条不少、原序、随后按原序被处理。正控：把 `fromOwnRun` 分支改回无条件 `abort` → ①②③④ 全挂（工具结果永远不出现）；只去掉 `control.terminate` → ②挂（多一次模型请求）；改成 `{ background: true }` → 同样自锁。
+- **回滚**：revert 本 PR 即可。无表、无迁移、无数据变更；界面上「全部停止」按钮的行为本来就没动，旧代码上只是模型自调用重新变回卡住（即修复前现状）。
