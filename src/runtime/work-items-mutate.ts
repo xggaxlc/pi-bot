@@ -354,6 +354,60 @@ export function upsertRoutineRow(db: DatabaseSync, run: ScheduledTaskRun): boole
   return Number(result.changes ?? 0) > 0;
 }
 
+/**
+ * 保留（D43 / G-46 / D157）：每个计划**两个池各留 `keepPerSchedule` 行**，外加清掉父计划已不存在的孤儿运行。
+ * `running` 不进任何池。返回删掉的行数。
+ *
+ * 两个池，因为「跳过不是结果」：一个每 tick 都撞上自己上一轮的长时间任务会一小时写 60 条 `skipped`，
+ * 把真实结果挤出同一个 `started_at` 窗口（G-46 的原报）。所以：
+ *
+ * - **真实池** = `status NOT IN ('running','skipped')`，按 `started_at DESC`（运行发生的时刻）排序；
+ * - **跳过池** = `status = 'skipped'`，按**槽位** `COALESCE(scheduled_at, started_at) DESC` 排：`scheduled_at`
+ *   是没跑成的那个 `next_run_at`，`started_at` 只是「什么时候发现的」（overlap 是 tick 时刻，`restart-miss`
+ *   是**重启**时刻），一串 skips 可能共享一个 `started_at`。
+ *
+ * 两条语句不相交（`= 'skipped'` vs `NOT IN ('running','skipped')`），合起来覆盖除 `running` 之外的所有行，
+ * 所以同一个窗口再跑一次什么都不删。未知状态落进真实池（安全默认：不能变成永不清理的垃圾）。
+ * 语句与 `db.ts` 的 `pruneScheduledTaskRuns` 逐字对应，只多了 `kind = 'routine_run'`。
+ */
 export function pruneRoutineRows(db: DatabaseSync, keepPerSchedule: number): number {
-  throw new Error('pruneRoutineRows: not implemented');
+  if (!Number.isFinite(keepPerSchedule) || keepPerSchedule < 0) return 0;
+  const keep = Math.trunc(keepPerSchedule);
+  let removed = 0;
+  // 孤儿：计划行已经不在了。`schedule_id` 为 NULL 的运行行不会被这句删掉（`NOT IN` 遇 NULL 不成真）——
+  // 真实写入永远带 `schedule_id`（`scheduled_tasks.id`），这条只为旧行 / 手写行。
+  const orphan = db
+    .prepare(
+      `DELETE FROM work_items
+        WHERE kind = 'routine_run' AND status <> 'running'
+          AND schedule_id NOT IN (SELECT id FROM scheduled_tasks)`,
+    )
+    .run();
+  removed += Number(orphan.changes ?? 0);
+
+  const realPool = db.prepare(
+    `DELETE FROM work_items
+      WHERE kind = 'routine_run' AND schedule_id = ?
+        AND status NOT IN ('running', 'skipped') AND id NOT IN (
+          SELECT id FROM work_items
+           WHERE kind = 'routine_run' AND schedule_id = ? AND status NOT IN ('running', 'skipped')
+           ORDER BY started_at DESC, id DESC LIMIT ?
+        )`,
+  );
+  const skippedPool = db.prepare(
+    `DELETE FROM work_items
+      WHERE kind = 'routine_run' AND schedule_id = ? AND status = 'skipped' AND id NOT IN (
+          SELECT id FROM work_items
+           WHERE kind = 'routine_run' AND schedule_id = ? AND status = 'skipped'
+           ORDER BY COALESCE(scheduled_at, started_at) DESC, started_at DESC, id DESC LIMIT ?
+        )`,
+  );
+
+  const scheduleIds = db.prepare('SELECT id FROM scheduled_tasks').all() as unknown as { id: unknown }[];
+  for (const schedule of scheduleIds) {
+    const id = String(schedule.id);
+    removed += Number(realPool.run(id, id, keep).changes ?? 0);
+    removed += Number(skippedPool.run(id, id, keep).changes ?? 0);
+  }
+  return removed;
 }
