@@ -210,6 +210,12 @@ export function markReceiptExhausted(db: DatabaseSync, workId: string): boolean 
   return Number(result.changes ?? 0) > 0;
 }
 
+/** 一行是哪个 kind（只给 `apply` 判 `receipt` 键用）。行不在 → `undefined`。 */
+export function workItemKindOf(db: DatabaseSync, workId: string): string | undefined {
+  const row = db.prepare('SELECT kind FROM work_items WHERE id = ?').get(workId) as { kind?: unknown } | undefined;
+  return typeof row?.kind === 'string' ? row.kind : undefined;
+}
+
 /** 一行现在的 `receipt` 状态（交付之后要不要确认，先问它）。 */
 export function readReceiptState(db: DatabaseSync, workId: string): ReceiptStateOfRow | undefined {
   const row = db.prepare('SELECT meta FROM work_items WHERE id = ?').get(workId) as
@@ -310,17 +316,21 @@ export function createReceiptRecordLookup(wiring: {
   };
 }
 
-/** 账本要的外部能力。全部注入：本模块不 import `platform.ts` / `scheduler.ts`，测试用假实现。 */export interface DeliveryLedgerWiring {
+/** 账本要的外部能力。全部注入：本模块不 import `platform.ts` / `scheduler.ts`，测试用假实现。 */
+export interface DeliveryLedgerWiring {
   readonly db: DatabaseSync;
   readonly now: () => number;
   /** 旧形状：真正把回执 / 卡片 / note 写进会话（`work-delivery.ts` 与平台注入的 routine 口）。 */
   readonly shape: WorkDeliveryPorts;
   /** 终态迁移要不要带 `receipt` 键（按行的 kind / 结果判，见 {@link receiptForTransition}）。 */
   readonly receiptOf: (change: WorkStatusTransition, kind: string | undefined) => ReceiptState | undefined;
-  /** 这一行现在是不是 `routine_run`（读口，只给 `apply` 判 kind 用）。 */
-  readonly kindOf: (workId: string) => string | undefined;
-  /** 这条交付的回执 id 与它落在哪个会话；解析不出来就 `undefined`（不猜）。 */
-  readonly ticketOf: (delivery: WorkDelivery) => { readonly requestId: string; readonly conversationId?: string } | undefined;
+  /**
+   * 这条交付的回执 id 与它落在哪个会话；解析不出来就 `undefined`（不猜）。异步是因为要拿 DM 会话，
+   * 而本模块不 import `platform.ts`。
+   */
+  readonly ticketOf: (
+    delivery: WorkDelivery,
+  ) => Promise<{ readonly requestId: string; readonly conversationId?: string } | undefined>;
   /** 读一条提交记录；**不存在的 id 返回 `undefined`**（别把「没有」变成抛错）。 */
   readonly record: (input: {
     readonly conversationId: string;
@@ -347,28 +357,32 @@ export interface DeliveryLedger {
 /**
  * 把账本接到三条交付口上。
  *
- * `terminal` / `cancel` 先走旧形状（正文、卡片、journal、progress 一个字不改），**然后**按 H1 确认：
- * 记录进了转录才写 `delivered_at`；没有记录 / 还在排队 / 死过一次就什么都不写，留给巡检（它有自己的退避与
- * `:re`）。`routine` 直通——定时卡片与叫醒的确认在 `scheduler.ts` 里（那里的 `submitWake` 走同一个
- * {@link confirmReceipt}），本模块不重复。
+ * 三条口都是「先走旧形状（正文、卡片、journal、progress 一个字不改），**然后**按 H1 确认」：记录进了转录才写
+ * `delivered_at`；没有记录 / 还在排队 / 死过一次就什么都不写，留给巡检（它有自己的退避与 `:re`）。
+ *
+ * 定时运行的 `receipt_id` 在交付**之前**记下（`shape.routine` 里就包含那次卡片提交）：交付抛错时巡检还能靠它
+ * 重交；静默运行不取 ticket（不为一条不发的东西建 DM）。
  */
 export function createDeliveryLedger(wiring: DeliveryLedgerWiring): DeliveryLedger {
-  const confirmAfterDelivery = async (delivery: WorkDelivery): Promise<void> => {
+  const confirmAfterDelivery = async (
+    delivery: WorkDelivery,
+    ticket?: { readonly requestId: string; readonly conversationId?: string },
+  ): Promise<void> => {
     const state = readReceiptState(wiring.db, delivery.workId);
     // 账本只管带 `receipt` 键的行：不带键的是「本单不记账」的 kind（文件头），连确认都不该有副作用。
-    if (state?.receipt === undefined) return;
-    const ticket = wiring.ticketOf(delivery);
-    if (ticket?.conversationId === undefined) return;
+    if (state?.receipt !== 'required') return;
+    const resolved = ticket ?? (await wiring.ticketOf(delivery));
+    if (resolved?.conversationId === undefined) return;
     // 第一次交付的 id 记下来：巡检重交要用，且「有了就不再换 id」。
-    setReceiptId(wiring.db, delivery.workId, ticket.requestId);
-    const record = await wiring.record({ conversationId: ticket.conversationId, requestId: ticket.requestId });
-    const verdict = confirmReceipt({ requestId: ticket.requestId, record, now: wiring.now() });
+    setReceiptId(wiring.db, delivery.workId, resolved.requestId);
+    const record = await wiring.record({ conversationId: resolved.conversationId, requestId: resolved.requestId });
+    const verdict = confirmReceipt({ requestId: resolved.requestId, record, now: wiring.now() });
     if (verdict.action === 'stamp') stampDelivered(wiring.db, delivery.workId, verdict.deliveredAt);
   };
 
   return {
     apply: (change) =>
-      applyWithReceipt(wiring.db, change, wiring.receiptOf(change, wiring.kindOf(change.workId))),
+      applyWithReceipt(wiring.db, change, wiring.receiptOf(change, workItemKindOf(wiring.db, change.workId))),
     ports: {
       terminal: async (delivery) => {
         await wiring.shape.terminal(delivery);
@@ -378,7 +392,17 @@ export function createDeliveryLedger(wiring: DeliveryLedgerWiring): DeliveryLedg
         await wiring.shape.cancel(delivery);
         await confirmAfterDelivery(delivery);
       },
-      routine: (delivery) => wiring.shape.routine(delivery),
+      routine: async (delivery) => {
+        // 静默运行没有 ticket（不为一条不发的东西建 DM）；要送的那种先记 id，再交。
+        const state = readReceiptState(wiring.db, delivery.workId);
+        let ticket: { readonly requestId: string; readonly conversationId?: string } | undefined;
+        if (state?.receipt === 'required') {
+          ticket = await wiring.ticketOf(delivery);
+          if (ticket !== undefined) setReceiptId(wiring.db, delivery.workId, ticket.requestId);
+        }
+        await wiring.shape.routine(delivery);
+        await confirmAfterDelivery(delivery, ticket);
+      },
     },
     sweep: {
       pending: async () => pendingReceipts(wiring.db),
