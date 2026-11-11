@@ -21,7 +21,7 @@ import {
 } from '../domain/cron.js';
 import { resolveSettings } from '../domain/settings.js';
 import type { DomainStore } from '../domain/store.js';
-import type { ScheduledRunStatus, ScheduledTask, ScheduledTaskRun } from '../domain/types.js';
+import type { ScheduledContext, ScheduledRunStatus, ScheduledTask, ScheduledTaskRun } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
 import { lastAssistantText } from './assignment.js';
@@ -240,6 +240,11 @@ export interface CreateScheduledTaskInput extends ScheduleDraft {
   enabled?: boolean;
   deleteAfterRun?: boolean;
   createdBy?: 'user' | 'bot';
+  /**
+   * 运行上下文（S-e / D181）。**只有创建能选**：不传 = `fresh`（每次新会话，也就是旧行为）；
+   * 只有字面量 `'continue'` 才复用上一轮的 routine 会话。`update` / `resume` / HTTP PATCH 都不看这个字段。
+   */
+  context?: ScheduledContext;
 }
 
 export interface UpdateScheduledTaskPatch extends ScheduleDraft {
@@ -247,6 +252,8 @@ export interface UpdateScheduledTaskPatch extends ScheduleDraft {
   prompt?: string;
   enabled?: boolean;
   deleteAfterRun?: boolean;
+  // 这里**没有** `context`，是有意的（S-e / D181）：创建之外的路子不许把现有计划翻成 `continue`。
+  // 路由把请求体 cast 成这个类型，所以线上就算带着 `context` 也进不到 `update()` 的写口。
 }
 
 async function extractRunStatsAndAnswer(
@@ -626,6 +633,8 @@ export class SchedulerService {
       // New plans deliver a card and nothing else (S-a / D151 / C3-1). Existing rows keep the `'wake'` default, so an
       // upgrade never changes what an already-running schedule does behind the user's back.
       deliver: 'card',
+      // 只有创建能定上下文（S-e / D181）：不传 / 传别的 = `fresh`，只有字面量 `'continue'` 才复用 routine 会话。
+      context: input.context === 'continue' ? 'continue' : 'fresh',
       runningRunId: null,
       runtimeTaskId: null,
       // 闹钟由 `start()` / `resume` 的 `ensureRoutines()` 建，`create()` 不在这里建（`createTask` 是异步的）。
@@ -726,10 +735,17 @@ export class SchedulerService {
       }
     }
 
+    // S-e（D181）：**创建之外的路径不许把现有计划翻成 `continue`**。`update` / `resume`（= `update(id, {enabled:true})`）
+    // / `PATCH /api/schedules/:id` / `schedule_task` 的 update 全部走到这一行，所以守卫只要一行：
+    // `context` 只从盘上那一行来，`patch` 上带着什么值都不读。
+    // **正控**：把它改成 `((patch as { context?: ScheduledContext }).context ?? existing.context)`，
+    // `test/schedule-context.test.ts` 的「update / resume 改不动 context」两条用例必须挂。
+    const context = existing.context;
     const updated = this.deps.db.upsertScheduledTask({
       ...existing,
       title: title.slice(0, 120),
       prompt,
+      context,
       kind: spec.kind,
       cronExpr: spec.cronExpr,
       everyMs: spec.everyMs,

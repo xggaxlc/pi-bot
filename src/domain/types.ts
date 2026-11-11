@@ -278,6 +278,17 @@ export type ScheduledRunSkipReason = 'overlap' | 'restart-miss';
  */
 export type ScheduledDelivery = 'card' | 'wake';
 
+/**
+ * 定时运行的上下文（S-e / D181）：下一次到点是**新开一个会话**，还是接着上一次那个往下跑。
+ *
+ * - `fresh`（默认，也就是这一列不存在时每一行的行为）：每次运行一个新建即归档的 worker 会话。
+ * - `continue`：复用同一只计划上一次的 routine 会话，跨次累积；压缩只动那个会话，摘要不进 DM。
+ *
+ * **只有创建时能选。** `update` / `resume` / `PATCH /api/schedules/:id` 都改不动它
+ * （守卫在 `SchedulerService.update()`，一条注释说明了去掉它哪条用例会挂）。
+ */
+export type ScheduledContext = 'fresh' | 'continue';
+
 /** Per-bot scheduled task persisted in `bot.db` (`scheduled_tasks`). */
 export interface ScheduledTask {
   id: string;
@@ -316,6 +327,8 @@ export interface ScheduledTask {
   updatedAt: number;
   /** Result delivery mode (S-a / D151). Every row written before the column existed reads as `wake`. */
   deliver: ScheduledDelivery;
+  /** Run context (S-e / D181). Every row written before the column existed reads as `fresh`. */
+  context: ScheduledContext;
 }
 
 /** Execution history row for one trigger of a `ScheduledTask` (`scheduled_task_runs`). */

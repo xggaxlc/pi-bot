@@ -47,6 +47,11 @@ export interface ThreadIndexQuery {
   kind?: ThreadKind;
   botId?: string;
   archived?: boolean;
+  /**
+   * 文档上写的看板任务 id（S-e / D181 加的）。定时运行的 routine 会话用 `sched:<scheduleId>` 作 key，
+   * “上一轮那个会话”就是靠这一列找回来的——不是一个新表、也没写进 DM。
+   */
+  taskId?: string;
 }
 
 /**
@@ -109,6 +114,10 @@ export function threadIndexRows(db: DatabaseSync, query: ThreadIndexQuery = {}):
   if (query.archived !== undefined) {
     where.push('archived = ?');
     params.push(query.archived ? 1 : 0);
+  }
+  if (query.taskId !== undefined) {
+    where.push('task_id = ?');
+    params.push(query.taskId);
   }
   const sql = `SELECT ${COLUMNS} FROM thread_index ${where.length ? `WHERE ${where.join(' AND ')} ` : ''}${ORDER}`;
   return (db.prepare(sql).all(...params) as Record<string, unknown>[]).map(mapRow);

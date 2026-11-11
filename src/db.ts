@@ -4,7 +4,7 @@ import { PATHS } from './config.js';
 import { createLogger } from './log.js';
 import { describeSchedule } from './domain/cron.js';
 import type { Decision } from './domain/security.js';
-import type { TaskStatus, BoardTask, ScheduleKind, ScheduledDelivery, ScheduledRunStatus, ScheduledTask, ScheduledTaskRun, SubagentRun, WorkDecision, WorkDecisionAnswer } from './domain/types.js';
+import type { TaskStatus, BoardTask, ScheduleKind, ScheduledContext, ScheduledDelivery, ScheduledRunStatus, ScheduledTask, ScheduledTaskRun, SubagentRun, WorkDecision, WorkDecisionAnswer } from './domain/types.js';
 import { openDb, type OpenDbOptions } from './util/db.js';
 import { renderPrompt } from './prompts/render.js';
 import {
@@ -350,6 +350,9 @@ export class BotDb {
         delete_after_run INTEGER NOT NULL DEFAULT 0,
         -- 结果投递方式（S-a / D151）：'card' | 'wake'。默认 wake：列新增之前的旧行全都读成 wake。
         deliver TEXT NOT NULL DEFAULT 'wake',
+        -- 运行上下文（S-e / D181）：'fresh' 每次新开一个 routine 会话，'continue' 复用同一只。
+        -- 列新增之前写下的每一行都是「每次新会话」，所以默认值就是旧行为。
+        context TEXT NOT NULL DEFAULT 'fresh',
         running_run_id TEXT,
         runtime_task_id TEXT,
         routine_task_id TEXT,
@@ -636,6 +639,12 @@ export class BotDb {
     if (!taskColumns.has('routine_task_id')) {
       this.db.exec('ALTER TABLE scheduled_tasks ADD COLUMN routine_task_id TEXT');
       log.info('added scheduled_tasks.routine_task_id');
+    }
+    // S-e（D181）：运行上下文。旧行读成 `fresh` 就是它们一直以来的行为（每次一个新会话），所以只补列、不回填。
+    // 回滚口径：revert 代码，**列留着不 DROP**（旧代码不读它，留着零影响）。
+    if (!taskColumns.has('context')) {
+      this.db.exec("ALTER TABLE scheduled_tasks ADD COLUMN context TEXT NOT NULL DEFAULT 'fresh'");
+      log.info("added scheduled_tasks.context (default 'fresh')");
     }
 
     // 运行表没了（步骤 7 之后）：`scheduled_tasks.deliver` 上面已经补过，这一半无事可做。
@@ -1272,17 +1281,26 @@ export class BotDb {
    * path — writes `'wake'`, which is exactly what every row written before the column existed means. Only
    * `SchedulerService.create()` explicitly asks for `'card'`.
    */
+  /**
+   * `deliver` / `context` 是可选的（D151 / D181）：不知道这两件事的调用方（测试夹具、旧路径）写下的行就是
+   * `'wake'` + `'fresh'`，与这两列不存在时每一行的含义完全一致。只有 `SchedulerService.create()` 显式传值。
+   */
   upsertScheduledTask(
-    task: Omit<ScheduledTask, 'scheduleSummary' | 'deliver'> & { scheduleSummary?: string; deliver?: ScheduledDelivery },
+    task: Omit<ScheduledTask, 'scheduleSummary' | 'deliver' | 'context'> & {
+      scheduleSummary?: string;
+      deliver?: ScheduledDelivery;
+      /** 缺省 = `fresh`（列不存在时的行为）。`update` 传 `existing.context`，所以只有创建能改它。 */
+      context?: ScheduledContext;
+    },
   ): ScheduledTask {
     this.db
       .prepare(
         `INSERT INTO scheduled_tasks (
            id, bot_id, title, prompt, schedule_kind, cron_expr, every_ms, at_ms, timezone,
-           enabled, delete_after_run, deliver, running_run_id, runtime_task_id, routine_task_id, next_run_at,
+           enabled, delete_after_run, deliver, context, running_run_id, runtime_task_id, routine_task_id, next_run_at,
            last_run_at, last_status, last_result, last_error, run_count, consecutive_failures,
            created_by, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            title = excluded.title,
            prompt = excluded.prompt,
@@ -1294,6 +1312,7 @@ export class BotDb {
            enabled = excluded.enabled,
            delete_after_run = excluded.delete_after_run,
            deliver = excluded.deliver,
+           context = excluded.context,
            running_run_id = excluded.running_run_id,
            runtime_task_id = excluded.runtime_task_id,
            routine_task_id = excluded.routine_task_id,
@@ -1319,6 +1338,7 @@ export class BotDb {
         task.enabled ? 1 : 0,
         task.deleteAfterRun ? 1 : 0,
         task.deliver === 'card' ? 'card' : 'wake',
+        task.context === 'continue' ? 'continue' : 'fresh',
         task.runningRunId ?? null,
         task.runtimeTaskId ?? null,
         task.routineTaskId ?? null,
@@ -1864,6 +1884,8 @@ function toScheduledTask(row: Record<string, unknown>): ScheduledTask {
     updatedAt: Number(row.updated_at),
     // 旧库 / 旧行上的任何意外值都读成 `wake`——那正是这一列不存在时的行为。
     deliver: String(row.deliver ?? '') === 'card' ? 'card' : 'wake',
+    // 同一条口径（S-e / D181）：只有字面量 `continue` 才是继续，其余一律 `fresh`。
+    context: String(row.context ?? '') === 'continue' ? 'continue' : 'fresh',
   };
 }
 
