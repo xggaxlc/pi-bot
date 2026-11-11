@@ -13,7 +13,7 @@ import { BotAvatarIcon } from './BotAvatarIcon';
 import { BotConfig } from '../types';
 import { Hint } from './Tooltip';
 
-interface MessageRendererProps {
+export interface MessageRendererProps {
   content: string;
   isStreaming?: boolean;
   allBots?: BotConfig[];
@@ -90,14 +90,42 @@ export function resolveMessageStreamingState(params: {
   };
 }
 
-export const MessageRenderer: React.FC<MessageRendererProps> = ({
+/**
+ * `MessageRenderer` 的 memo 比较（W-c 第二刀，`07-spec-web-batch2` §2 第 2 条）。
+ *
+ * 这个组件以前是普通函数组件：父组件一重画（流式 token 是主路径，还有每 1.5s 的轮询），每条历史消息
+ * 都要重新解析一遍 markdown —— 正文一个字都没变也一样。现在只有这四样内容 + 一份 `bots` 内容指纹变了
+ * 才重画：
+ *
+ * - `content` / `thinking`：真正画出来的文字；
+ * - `showThinking` / `isStreaming`：决定思考卡与呼吸指示器的分支；
+ * - `allBots`：比**内容**（`botsSignature`），不比数组引用 —— 轮询会给出内容相同的新数组，用引用比
+ *   等于没有 memo（和 markdown 元素映射同一个理由，见 `buildMarkdownComponents`）。
+ *
+ * `onSelectBot` **刻意不进比较**：回调身份不该拆 memo。它已经被 `onSelectBotRef` 接住（点击时读最新值），
+ * 所以即使这次比较返回 true、组件没重画，点击也打得到当前的处理函数。
+ */
+export function messageRendererPropsEqual(
+  prev: MessageRendererProps,
+  next: MessageRendererProps,
+): boolean {
+  return (
+    prev.content === next.content &&
+    (prev.thinking ?? '') === (next.thinking ?? '') &&
+    (prev.showThinking ?? true) === (next.showThinking ?? true) &&
+    (prev.isStreaming ?? false) === (next.isStreaming ?? false) &&
+    botsSignature(prev.allBots) === botsSignature(next.allBots)
+  );
+}
+
+function MessageRendererImpl({
   content,
   isStreaming = false,
   allBots = [],
   onSelectBot,
   showThinking = true,
   thinking,
-}) => {
+}: MessageRendererProps) {
   const {
     mainContent,
     reasoningText,
@@ -187,7 +215,10 @@ export const MessageRenderer: React.FC<MessageRendererProps> = ({
       ) : null}
     </div>
   );
-};
+}
+
+/** memo 壳：比较逻辑在 {@link messageRendererPropsEqual}（导出的纯粹函数，根测试直接跑）。 */
+export const MessageRenderer = React.memo(MessageRendererImpl, messageRendererPropsEqual);
 
 /** 代码块容器的内联样式（`SyntaxHighlighter.customStyle` 与纯文本兜底的 `<pre>` 共用，保证两种渲染外观一致）。 */
 const CODE_BLOCK_STYLE: React.CSSProperties = {

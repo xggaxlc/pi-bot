@@ -177,6 +177,49 @@ test('第一刀：列表的 live 指纹只看不随 token 变的那几项', asyn
   assert.equal('partial' in (narrow as any), false, '窄化对象里没有 partial');
 });
 
+// ═════════════════════════════════════════════════ 第二刀：MessageRenderer 的 memo
+
+test('第二刀：正文没变就不重画 Markdown —— 只有 content / thinking / 开关 / bots 内容能拆 memo', async () => {
+  const { messageRendererPropsEqual } = await importWeb<{
+    messageRendererPropsEqual: (prev: any, next: any) => boolean;
+  }>('components/MessageRenderer');
+
+  const bots = [{ id: 'bot-a', name: '豆见' }];
+  const base = {
+    content: '正文',
+    thinking: '想了一下',
+    showThinking: true,
+    isStreaming: false,
+    allBots: bots,
+    onSelectBot: () => {},
+  };
+
+  // 父组件重画：数组和回调都是新对象，但内容一样 → 不重画（返回 true = 跳过）。
+  assert.equal(
+    messageRendererPropsEqual(base, { ...base, allBots: [{ id: 'bot-a', name: '豆见' }], onSelectBot: () => {} }),
+    true,
+    'allBots 比内容、onSelectBot 不进比较',
+  );
+
+  // 真正影响渲染结果的四样东西：变一个就重画。
+  assert.equal(messageRendererPropsEqual(base, { ...base, content: '正文！' }), false, 'content 变了');
+  assert.equal(messageRendererPropsEqual(base, { ...base, thinking: '又想了一下' }), false, 'thinking 变了');
+  assert.equal(messageRendererPropsEqual(base, { ...base, showThinking: false }), false, 'showThinking 变了');
+  assert.equal(messageRendererPropsEqual(base, { ...base, isStreaming: true }), false, 'isStreaming 变了');
+  assert.equal(
+    messageRendererPropsEqual(base, { ...base, allBots: [{ id: 'bot-a', name: 'AI对话采集' }] }),
+    false,
+    'bot 改名会改变 @提及药丸，必须重画',
+  );
+
+  // 缺省值与显式默认值等价（组件里 `showThinking = true` / `isStreaming = false`）。
+  assert.equal(
+    messageRendererPropsEqual({ content: 'x' }, { content: 'x', showThinking: true, isStreaming: false }),
+    true,
+    '缺省值为默认值的 props 不算变化',
+  );
+});
+
 // ═════════════════════════════════════════════════ 接线钉（源码级）
 
 test('第一刀：气泡不在列表里画 —— 列表源码不再读 partial / partialThinking / tools', () => {
@@ -189,4 +232,11 @@ test('第一刀：气泡不在列表里画 —— 列表源码不再读 partial 
   assert.match(area, /<LiveBubble/, '气泡由 ChatArea 直接渲染（列表的兄弟）');
   assert.match(area, /narrowChatLiveBanner\(liveState\)/, '列表拿的是窄化对象');
   assert.match(area, /\[liveBannerKey\]/, '窄化对象按内容指纹 memo，否则每渲染都是新对象');
+
+  const renderer = readWebSource('components/MessageRenderer.tsx');
+  assert.match(
+    renderer,
+    /export const MessageRenderer = React\.memo\(MessageRendererImpl, messageRendererPropsEqual\)/,
+    '第二刀：渲染器外壳走 memo，比较函数同导出',
+  );
 });
