@@ -12,12 +12,13 @@ const { BACKGROUND_CONTEXT } = await import('@earendil-works/chord/context');
 const { ROUTINE_AWAIT_SLICE_MS, defineWorkTask, routineExecRequestId, timeoutTextOf } = await import(
   '../src/runtime/work-task.js'
 );
-// 真的那一个：G3 不重写算术，测试也就拿它当参考实现（时钟是注入的）。
+// 真的那两个：G3 不重写算术，测试也就拿它们当参考实现（时钟是注入的 `now`）。
 const { runTimeoutMs, scheduledRunClock } = await import('../src/runtime/scheduler.js');
 type WorkTaskDeps = import('../src/runtime/work-task.js').WorkTaskDeps;
 type WorkDelivery = import('../src/runtime/work-task.js').WorkDelivery;
-type WorkTerminalWrite = import('../src/runtime/work-task.js').WorkTerminalWrite;
+type WorkLedgerWrite = import('../src/runtime/work-task.js').WorkLedgerWrite;
 type WorkLedgerOutcome = import('../src/runtime/work-task.js').WorkLedgerOutcome;
+type WorkStatusTransition = import('../src/runtime/work-status.js').WorkStatusTransition;
 
 after(() => {
   fs.rmSync(data, { recursive: true, force: true });
@@ -68,7 +69,7 @@ interface HarnessOptions {
   submission?: Submission;
   liveFailure?: string;
   /** 覆盖 `ledger.apply` 的返回（默认永远命中）。 */
-  applyImpl?: (change: WorkTerminalWrite) => WorkLedgerOutcome;
+  applyImpl?: (change: WorkStatusTransition) => WorkLedgerOutcome;
   /** 让某个交付口抛错。 */
   deliveryThrows?: 'routine' | 'terminal' | 'cancel';
 }
@@ -78,7 +79,7 @@ function harness(options: HarnessOptions = {}) {
   const commits: Commit[] = [];
   const slept: number[] = [];
   const submitted: Array<{ requestId?: string; content?: string }> = [];
-  const applied: WorkTerminalWrite[] = [];
+  const applied: WorkLedgerWrite[] = [];
   const delivered: Array<{ port: 'routine' | 'terminal' | 'cancel'; delivery: WorkDelivery }> = [];
   const aborted: string[] = [];
   const started: unknown[] = [];
@@ -93,8 +94,6 @@ function harness(options: HarnessOptions = {}) {
     markStarted: (change) => {
       started.push(change);
     },
-    // 注入真的 scheduledRunClock：G3 里没有任何一行剩余时间算术。
-    clock: scheduledRunClock,
     createWorker: async (input) => {
       createdWorkers.push(input);
       return { conversationId: WORKER_CID };
@@ -343,6 +342,18 @@ test('await：剩余不足一个切片时只睡到 deadline', async () => {
   await h.runPhase('await', h.awaitCheckpoint({ startedAt, deadlineAt: startedAt + TIMEOUT_MS }));
 
   assert.deepEqual(h.slept, [startedAt + TIMEOUT_MS], '剩 2 秒就睡 2 秒，不越过 deadline');
+});
+
+test('await：剩余时间就是 routineClock 那一份（G3 不重写算术）', async () => {
+  const startedAt = T0 - 10 * 60_000;
+  const checkpoint = { phase: 'await', workerConversationId: WORKER_CID, startedAt, deadlineAt: startedAt + TIMEOUT_MS, submitted: true };
+  const reference = scheduledRunClock(checkpoint, TIMEOUT_MS, T0);
+  const h = harness({ now: T0, submission: { status: 'placed' } });
+
+  await h.runPhase('await', checkpoint);
+
+  assert.equal(reference.remainingMs, 5 * 60_000, '10 分钟前开始的 15 分钟窗口只剩 5 分钟');
+  assert.deepEqual(h.slept, [Math.min(T0 + ROUTINE_AWAIT_SLICE_MS, reference.deadlineAt)]);
 });
 
 test('await：旧 checkpoint 没有时间戳时只补写一次，第二次不续期', async () => {

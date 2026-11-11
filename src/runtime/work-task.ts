@@ -10,7 +10,7 @@
  *
  * 三条写歪了就要返工的口径：
  *
- * 1. **墙钟只用注入的 `clock`**（G2 的 `routineClock()`，转调 `scheduledRunClock()`）。本文件里没有一行
+ * 1. **墙钟只走 G2 的 `routineClock()`**（转调 `scheduledRunClock()`）。本文件里没有一行
  *    「剩余 = deadline − now」的算术：重启后按**真实起始时刻**算剩余、旧 checkpoint 只补写一次、过点不补跑，
  *    这三条全在那一份实现里，`test/routine-timeout-restart.test.ts` 的断言锁着。
  * 2. **等待只用 `sleepUntil` 切片**（{@link ROUTINE_AWAIT_SLICE_MS}）：提交、检查、睡一片、相位返回，harness
@@ -18,6 +18,8 @@
  *    是「重启续满一个窗」的唯一来源（#180 修掉的那个 bug），抄进来就是返工；也不先发一版 `setTimer` 再升 v2。
  * 3. **终态只有一条出路**：注入的 `ledger.apply`（G1 的 `applyWorkStatus`）。本文件不拼 `report:` /
  *    `report-cancel:` 这类 request id、不投卡片、不写回执正文——回执与叫醒走注入的 `delivery.*`（H4 接线）。
+ * 4. **kind 差异只查 G2 的策略表**（`workKindPolicy()`）：执行会话身份、回执目标从那四行里读，不在相位里写
+ *    `kind === 'routine_run'` 的分支。
  *
  * 本文件**不注册**（注册在 G4 的 `platform.ts`）。不注册等于没人跑，这是对的：G3 落地时行为为零。
  */
@@ -37,6 +39,8 @@ import { renderPrompt } from '../prompts/render.js';
 import { lastAssistantText } from './assignment.js';
 import { conversationIdOf } from './ids.js';
 import type { FailureReason } from './turn-limit.js';
+import { routineClock, workKindPolicy, type WorkKind } from './work-kind.js';
+import type { WorkStatusOutcome, WorkStatusTransition } from './work-status.js';
 import type { WorkItemStatus } from './work-items-map.js';
 
 const log = createLogger('work');
@@ -49,8 +53,7 @@ const log = createLogger('work');
  */
 export const ROUTINE_AWAIT_SLICE_MS = 5_000;
 
-/** 三种工作项（`work_items.kind`）。v1 只接第三种，见文件头。 */
-export type WorkKind = 'assignment' | 'subagent' | 'routine_run';
+/** 三种工作项（`work_items.kind`）。v1 只接 `routine_run`，见文件头；类型本身是 G2 那张策略表的键。 */
 
 /** 能进 `report` 的四个终态。`skipped` 不经过状态机（D151 由定时运行直接落列）。 */
 export type WorkTerminalStatus = Extract<WorkItemStatus, 'completed' | 'failed' | 'timeout' | 'cancelled'>;
@@ -123,25 +126,11 @@ export interface WorkDelivery {
 }
 
 /**
- * G1 `applyWorkStatus` 的入参：本文件只用到这几个字段，字段名与 `WorkStatusTransition`（`work-status.ts`）
- * 逐字对齐——G4 接线时直接把 `applyWorkStatus.bind(null, db)` 传进来，不用适配。
+ * G1 `applyWorkStatus` 的入参 / 返回。接线方把第一个参数（`DatabaseSync`）绑掉再传进来；
+ * 本文件不碰库，也不在这里重列字段表。
  */
-export interface WorkTerminalWrite {
-  workId: string;
-  from: WorkItemStatus;
-  to: WorkItemStatus;
-  now: number;
-  result?: string;
-  error?: string;
-  failureReason?: FailureReason;
-}
-
-/** G1 `WorkStatusOutcome` 里本文件要读的两项（其余字段不关心）。 */
-export interface WorkLedgerOutcome {
-  /** 行真的被改了。`false` 时 `rejection` 一定有。 */
-  applied: boolean;
-  rejection?: { code?: string; status?: WorkItemStatus };
-}
+export type WorkLedgerWrite = WorkStatusTransition;
+export type WorkLedgerOutcome = WorkStatusOutcome;
 
 /**
  * `open` 的非状态落列：`session_conversation_id` / `runtime_task_id` / `started_at` / `deadline_at`。
@@ -160,17 +149,9 @@ export interface WorkStarted {
 }
 
 /**
- * 定时运行的墙钟（G2 `routineClock()` 的形状，与 `scheduledRunClock()` 逐字一致）。
- *
- * G3 不实现它、也不在本文件里补算：接线方传 G2 那一个，测试传真的 `scheduledRunClock`。
+ * 定时运行的墙钟只走 G2 的 `routineClock()`（转调 `scheduledRunClock()`）：G3 不实现它、也不补算。
+ * 测试用真的 `routineClock`（时钟用注入的 `now`），所以那四条 S-c 断言在这里也成立。
  */
-export type WorkClock = (
-  checkpoint: { startedAt?: number; deadlineAt?: number },
-  timeoutMs: number,
-  now: number,
-  fallbackStartedAt?: number,
-) => { startedAt: number; deadlineAt: number; remainingMs: number; stamped: boolean };
-
 /** 交付三件套（H4 接线；测试用假实现）。三个都**不**写库、不改状态。 */
 export interface WorkDeliveryPorts {
   /** 终态回执：工单 / 分身投父会话（C1-h 的合并与送达账本在这里面）。 */
@@ -187,11 +168,9 @@ export interface WorkDeliveryPorts {
  */
 export interface WorkTaskDeps {
   /** G1 的唯一终态写口（`applyWorkStatus`，第一个参数由接线方绑定）。 */
-  apply(change: WorkTerminalWrite): WorkLedgerOutcome;
+  apply(change: WorkLedgerWrite): WorkLedgerOutcome;
   /** `open` 的非状态落列，见 {@link WorkStarted}。 */
   markStarted(started: WorkStarted): void;
-  /** G2 的 `routineClock()`。 */
-  clock: WorkClock;
   /** 建 / 复用执行会话（`Platform.createTaskWorkerConversation`）。 */
   createWorker(input: {
     botId: string;
@@ -326,8 +305,8 @@ async function readAnswer(
  * 终态写入的字段按账本 §2.2 的「副作用」列逐个给：写口对不在该迁移字段表里的参数直接拒（`unused-field`），
  * 所以 `completed` 不带 `error`、`failed` 不带 `result`。`failed` 的原因今天只有 `unknown`（定时运行不分类模型错误）。
  */
-function terminalWriteOf(workId: string, checkpoint: ReportCheckpoint, at: number): WorkTerminalWrite {
-  const base: WorkTerminalWrite = { workId, from: 'running', to: checkpoint.status, now: at };
+function terminalWriteOf(workId: string, checkpoint: ReportCheckpoint, at: number): WorkLedgerWrite {
+  const base: WorkLedgerWrite = { workId, from: 'running', to: checkpoint.status, now: at };
   switch (checkpoint.status) {
     case 'completed':
       return { ...base, result: checkpoint.result };
@@ -400,8 +379,9 @@ export function defineWorkTask(deps: WorkTaskDeps): WorkTask {
       open: async (task, runtime, ctx) => {
         const input = task.input;
         // v1 只接定时运行（文件头）：工单 / 分身的 run/drain 还没搬过来，不能让它们排队跑起来。
-        if (input.kind !== 'routine_run') {
-          throw new Error(`app.work v1 只接 routine_run，收到 ${String(input.kind)}`);
+        // 判据来自 G2 的策略表（执行会话身份），不是相位里硬写一个 kind。
+        if (workKindPolicy(input.kind).session !== 'self-scheduled') {
+          throw new Error(`app.work v1 只接 routine_run（self-scheduled），收到 ${String(input.kind)}`);
         }
 
         // 起始时刻优先用 run 行上的那一个（`launchRun` 认领槽位的时刻）：这就是 S-c 说的「真实起始」，
@@ -448,8 +428,8 @@ export function defineWorkTask(deps: WorkTaskDeps): WorkTask {
         const workerCid = cp.workerConversationId;
         const timeoutMs = timeoutMsOf(input.timeoutMin);
 
-        // §1.3 第 1 条：剩余 / 起始 / deadline / stamped 全部来自注入的时钟，本文件不重算。
-        const clock = deps.clock(cp, timeoutMs, now(), deps.runStartedAt?.(input.runId));
+        // §1.3 第 1 条：剩余 / 起始 / deadline / stamped 全部来自 G2 的时钟，本文件不重算。
+        const clock = routineClock(cp, timeoutMs, now(), deps.runStartedAt?.(input.runId));
 
         const worker = await runtime.conversation(conversationIdOf(workerCid), ctx);
         if (!worker) {
@@ -565,7 +545,7 @@ export function defineWorkTask(deps: WorkTaskDeps): WorkTask {
         // 仍会再交付一次——挡重复的是 H4 里确定的 requestId（D42），不是这里的状态机。
         // `timeout` 是例外：它在 `await` 里已经写过（§1.3 第 2 条），这里 CAS 0 行、靠 alreadyTarget 交付。
         const delivery = deliveryOf(input, cp.workerConversationId, cp);
-        if (input.kind === 'routine_run') await deps.delivery.routine(delivery);
+        if (workKindPolicy(input.kind).receipt === 'owner-dm') await deps.delivery.routine(delivery);
         else await deps.delivery.terminal(delivery);
 
         await finish(runtime, ctx, cp.status);
