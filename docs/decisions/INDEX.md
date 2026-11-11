@@ -245,7 +245,7 @@ Phase 0 相关条目（D132–D138）按主线上的代码和正文核对。依�
 | --- | ---: | --- | --- |
 | D132 | 2481 | 已落地 | master 已有 src/routes/write-guard.ts。正文没有「状态」行，也没有「未落地」保留语，按主线上的代码判定。 |
 | D133 | 2494 | 已落地 | note 更正：C1-e 已由 PR #133 合入（合并提交 c1ea212），spawn_subagent 现有 continueId 参数；原注记「未落地」已过时。 |
-| D134 | 2509 | 已落地 | P-c/T-j（0.6.0，分支 feat/pc-tj）落地 D134：src/runtime/threads.ts 不再调用 recentWorkDigest，DM 提示词改成按需拉取（list_tasks / get_task）；摘要只在冻结点重算的 instructions 里彻底消失。见 D168。 |
+| D134 | 2509 | 已落地 | P-c/T-j（0.6.0，PR #215）落地 D134：src/runtime/threads.ts 不再调用 recentWorkDigest，DM 提示词改成按需拉取（list_tasks / get_task）；摘要只在冻结点重算的 instructions 里彻底消失。见 D168。 |
 | D135 | 2519 | 已落地 | 正文「状态」已写已落地。master 有 src/util/db.ts 的 openDb()，与正文一致。 |
 | D136 | 2535 | 已落地 | 正文没有「状态」行。master 有 tools.bashTimeoutSec（默认 600）和 src/plugins/tool-timeout.ts，与正文一致。 |
 | D137 | 2547 | 已落地 | 正文「状态」已写已落地。master 的 BotDb.createHotPathIndexes() 与正文一致。 |

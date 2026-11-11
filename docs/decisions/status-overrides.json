@@ -9,7 +9,7 @@
   },
   "D134": {
     "status": "已落地",
-    "note": "P-c/T-j（0.6.0，分支 feat/pc-tj）落地 D134：src/runtime/threads.ts 不再调用 recentWorkDigest，DM 提示词改成按需拉取（list_tasks / get_task）；摘要只在冻结点重算的 instructions 里彻底消失。见 D168。"
+    "note": "P-c/T-j（0.6.0，PR #215）落地 D134：src/runtime/threads.ts 不再调用 recentWorkDigest，DM 提示词改成按需拉取（list_tasks / get_task）；摘要只在冻结点重算的 instructions 里彻底消失。见 D168。"
   },
   "D135": {
     "status": "已落地",
