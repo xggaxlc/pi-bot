@@ -17,7 +17,7 @@
 | **调度模型** | `cron` 表达式、`every Xm/Xh` 间隔、`once` 单次时间 | 联合类型 `cron`（带 IANA 时区）/ `every`（毫秒间隔）/ `at`（单次时间戳） | 零依赖实现三态模型：`cron`（5 段 POSIX + `@daily`/`@weekdays` 宏 + IANA 时区）+ `every`（`>= 60s`）+ `at`（单次触发，可选 `deleteAfterRun`） |
 | **执行上下文** | 每次触发启动全新独立 Agent Session，不污染主聊天历史 | `sessionTarget: 'isolated'` 独立会话运行，避免撑爆主对话上下文窗口 | 复用 `pi-durable` 的后台任务基础设施（`app.scheduled_run`，`background: true`），每次触发创建归属该运行实例的独立 worker 会话（`sched:<scheduleId>`），跑完自动归档 |
 | **完成通知（核心）** | 通过 `deliver` 适配器把最终输出发回源平台会话（Telegram/CLI 等），但仅作静态消息投递 | `delivery.mode = 'announce'`，把子会话产出回传给主会话并唤醒主 Agent 汇报 | **强制主对话唤醒投递（`notifyOwningBot`）**：无论 `completed` / `failed` / `timeout`，一律向所属 Bot 的 `ensureDmThread(botId)` 提交 `type: 'input'` + `whenBusy: 'followUp'` + 幂等 `requestId: sched-notify:<runId>`，写入结构化 `app.scheduled-report` 条目并唤醒当前 Bot |
-| **防递归衍生** | 在定时子进程注入标记，禁止在定时执行期内再次调用 `cronjob` 创建新计划 | 隔离会话默认裁剪定时管理写权限 | `schedule_task` 工具内置会话级递归守卫：检测到 `thread.kind === 'task' && thread.taskId.startsWith('sched:')` 时仅放行只读 `list`/`runs`，拒绝一切新建/修改/触发/删除 |
+| **防递归衍生** | 在定时子进程注入标记，禁止在定时执行期内再次调用 `cronjob` 创建新计划 | 隔离会话默认裁剪定时管理写权限 | `routine_*` 工具内置会话级递归守卫：检测到 `thread.kind === 'task' && thread.taskId.startsWith('sched:')` 时仅放行只读的 `routine_list` / `routine_history`，拒绝一切新建/修改/触发/删除 |
 | **防重入与休眠恢复** | 文件锁避免同一任务并发重入；重启重算未来时间 | `runningAtMs` 互斥锁 + 休眠唤醒后合并错过的周期（不补跑风暴） | `runningRunId` 互斥锁阻止并发重叠；`computeNextRunAt` 自动合并离线错过的周期；启动对账 `reconcileScheduledTasks()` 回收中断运行并补发失败通知，超过 15 分钟的陈旧周期自动跳到下一个未来时间点 |
 
 ---
@@ -26,7 +26,7 @@
 
 ```mermaid
 sequenceDiagram
-    participant U as 用户 / Bot 工具(schedule_task)
+    participant U as 用户 / Bot 工具(routine_*)
     participant S as SchedulerService (动态定时器)
     participant DB as bot.db (scheduled_tasks / runs)
     participant H as pi-durable (app.scheduled_run)
@@ -197,19 +197,25 @@ UPDATE scheduled_tasks SET enabled = 0, next_run_at = NULL WHERE schedule_kind =
 
 ### 3.3 Bot 自管理工具（`src/plugins/schedule.ts`）
 
-内置 `alwaysOn: true` 插件 `schedule`，为每个 Bot 提供专属工具 `schedule_task`：
+内置 `alwaysOn: true` 插件 `schedule`，为每个 Bot 提供 9 个专属工具 `routine_*`（S-g / D183）。改名之前是一个单入口工具
+`schedule_task`（`action` 参数分派），两者一一对应、能力不丢：
 
+| 旧 `schedule_task` action | 现在 | 说明 |
+|---|---|---|
+| `list` | `routine_list`（**常驻**） | 列出当前 Bot 的所有定时任务、下次触发时间与上次状态 |
+| `create` | `routine_create`（延迟） | 创建 `cron` / `every` / `at` / `watch` 计划（带 `context`：`fresh` / `continue`） |
+| `update` | `routine_update`（延迟） | 修改名称、Prompt、计划表达式、时区或启用状态 |
+| `pause` / `resume` | `routine_pause` / `routine_resume`（延迟） | 暂停与恢复自动调度 |
+| `run` | `routine_run_now`（延迟） | 立即在后台独立会话执行一次 |
+| `runs` | `routine_history`（延迟） | 查询某个计划最近 10 次运行结果与主对话通知状态 |
+| `cancel_run` | `routine_cancel_run`（延迟） | 中止当前正在运行的实例 |
+| `delete` | `routine_delete`（延迟） | 删除定时任务 |
+
+- **除 `routine_list` 外全部 `deferred: true`**（P-d / D174）：它们不进当轮请求体，模型先 `tool_search`（如「暂停定时」→
+  `routine_pause`）载入，下一轮才可见。`routine_list` 常驻，是因为内核提示词的「定时任务」能力行点了它的名——
+  点过名的工具不许延迟（`test/prompt-resident-tools.test.ts`）。
 - **严格按 Bot 隔离**：通过 `services.whoIs(conversationId)` 自动绑定当前会话所属 `bot.id`，工具参数中**不提供 `botId` 字段**——任何 Bot 在结构上都不可能查看、暂停、触发或删除其他 Bot 的定时任务。
-- **支持动作**：
-  - `create`：创建 `cron` / `every` / `at` 定时任务
-  - `list`：列出当前 Bot 的所有定时任务、下次触发时间与上次状态
-  - `update`：修改名称、Prompt、计划表达式或时区
-  - `pause` / `resume`：暂停与恢复自动调度
-  - `run`：立即在后台独立会话执行一次
-  - `cancel_run`：中止当前正在运行的实例
-  - `delete`：删除定时任务
-  - `runs`：查询某个定时任务最近 10 次运行结果与主对话通知状态
-- **免审批直通**：`schedule_task` 仅操作当前 Bot 自己的计划表（与 `todo_write` 同级），不产生外部副作用审批弹窗；而定时任务真正执行时在 worker 会话里调用的 `shell` / `fs` / `web` 工具，仍完整遵循当前的安全策略。
+- **免审批直通**：`routine_*` 仅操作当前 Bot 自己的计划表（与 `todo_write` 同级），不产生外部副作用审批弹窗；而定时任务真正执行时在 worker 会话里调用的 `shell` / `fs` / `web` 工具，仍完整遵循当前的安全策略。
 
 ---
 
@@ -266,9 +272,9 @@ UPDATE scheduled_tasks SET enabled = 0, next_run_at = NULL WHERE schedule_kind =
 - `test/scheduler-cards.test.ts`（6 条，S-a）：卡片是 display-only（原始 entry 没有 `model`）、`deliver: 'card'` 不产生 assistant 回合、失败照样出卡、「让它跟进」两次只叫醒一轮且静默运行 409、回调 404 两种、**DM 正在长回合时卡片已经进转录且 abort 这一轮之后仍在一**、`deliver`/`runAt` 之前的老 entry 仍然投影成同一张卡。
 - `test/scheduler-concurrency.test.ts`（6 条，S-b）：上一次还在跑 → 一行 `skipped`/`overlap`（不建 worker、不动 `run_count`/`last_status`/`running_run_id`、`next_run_at` 推走、不重复记）；错过超过 15 分钟 → `restart-miss` 且不补跑（两次 reconcile 一行）；grace 以内 → 补跑一次且 `scheduled_at` 是过期的那个 `next_run_at`；`at` 不吃 grace；同一槽位认领两次只有一行 run / 一个 harness 任务；4 个同时到期时同时 `running` ≤ 3，第 4 个不写行不改 `next_run_at`、有空位后再跑，满员手动触发 400 且不新增 run。
 - `test/scheduler.test.ts`（端到端集成测试，本地 Fake OpenAI HTTP 探针）：
-  1. 多 Bot 创建、`/api/bootstrap` 返回、`schedule_task` 严格跨 Bot 隔离（Alpha 无法读/停/删 Beta 的任务）与启停恢复；
+  1. 多 Bot 创建、`/api/bootstrap` 返回、`routine_*` 严格跨 Bot 隔离（Alpha 无法读/停/删 Beta 的任务）与启停恢复；
   2. 到点自动调度 → 独立 worker 会话执行 → `notifiedAt` 落盘 → 所属 Bot 主对话收到 `scheduled-report` 条目（默认 `deliver: 'card'`，**不**叫醒）；另一条显式 `deliver: 'wake'` 的用例才断言模型被叫醒、且时间线上仍只有一张卡；worker 会话记录可查；
   3. 模型执行失败场景 → 状态记为 `failed`、`consecutiveFailures` 累加，且**主对话同样收到失败通知**（绝不静默失败）；
   4. 防重叠运行守卫（运行中二次触发返回 400）与 `POST /api/schedules/:id/cancel` 实时中止；
-  5. `sched:` worker 会话内部调用 `schedule_task` 的防递归守卫（允许 `list`，拦截 `create`）；
+  5. `sched:` worker 会话内部调用 `routine_create` 的防递归守卫（允许 `routine_list`，拦截 `routine_create`）；
   6. 启动对账 `reconcileScheduledTasks()` 回收崩溃残留运行并补发主对话通知、跳过陈旧过期周期，以及删除 Bot 时级联清理全部定时任务。

@@ -15,7 +15,7 @@
 | 协作（传话、工单、分身）的现行事实 | [`bot-collaboration-v2.md`](bot-collaboration-v2.md)（D131） | 改 `send_message` / `assign_task` / `spawn_subagent` 时 |
 | 其余产品行为 | [`prd-bot-messaging.md`](prd-bot-messaging.md)。其中 §7 / §8 / §14.4 已被协作 v2 取代 | 消息呈现、entry 契约变化时 |
 | 记忆现状 | [`memory-system.md`](memory-system.md) | 记忆写入、提炼、召回、快照变化时 |
-| 定时任务 | [`scheduled-tasks.md`](scheduled-tasks.md) | 调度、通知、`schedule_task` 或侧边栏变化时 |
+| 定时任务 | [`scheduled-tasks.md`](scheduled-tasks.md) | 调度、通知、`routine_*` 工具或侧边栏变化时 |
 | 备份与回收站 | [`backups.md`](backups.md) | 改保留期 / 备份内容 / 删 Bot 流程时 |
 | 决策 | [`decisions/INDEX.md`](decisions/INDEX.md)。原文 [`archive/decisions-history.md`](archive/decisions-history.md)，编号不重排 | 追加到原文末尾，再跑 `node scripts/decisions-index.mjs` |
 | 待办（历史清单，不是现行路线） | [`TODO.md`](TODO.md) | 不要往里新增未完成项；现行路线写 [`ROADMAP.md`](ROADMAP.md) |

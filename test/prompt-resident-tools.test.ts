@@ -106,10 +106,18 @@ test('system 里点过名的工具，必须在同一份快照的 tools 里（点
   assert.deepEqual(problems, [], `点过名的工具不许延迟：\n${problems.join('\n')}`);
 });
 
-test('延迟的那一档不在快照的请求体里（8 个 + env_list），常驻的那一档在', () => {
+test('延迟的那一档不在快照的请求体里（15 个 + env_list），常驻的那一档在', () => {
   const deferred = [
     'remote_bash',
-    'schedule_task',
+    // S-g：`schedule_task` 拆成 9 个 `routine_*`，只留 `routine_list` 常驻，其余 8 个延迟。
+    'routine_create',
+    'routine_update',
+    'routine_pause',
+    'routine_resume',
+    'routine_delete',
+    'routine_run_now',
+    'routine_cancel_run',
+    'routine_history',
     'platform',
     'web_search',
     'web_fetch',
@@ -118,7 +126,17 @@ test('延迟的那一档不在快照的请求体里（8 个 + env_list），常�
     'cancel_subagent',
     'env_list',
   ];
-  const resident = ['tool_search', 'stop_all_work', 'list_tasks', 'get_task', 'assign_task', 'spawn_subagent', 'send_file', 'bash'];
+  const resident = [
+    'tool_search',
+    'routine_list',
+    'stop_all_work',
+    'list_tasks',
+    'get_task',
+    'assign_task',
+    'spawn_subagent',
+    'send_file',
+    'bash',
+  ];
   for (const scenario of SCENARIOS) {
     const { system, tools } = readSnapshot(scenario);
     const offered = new Set(tools);

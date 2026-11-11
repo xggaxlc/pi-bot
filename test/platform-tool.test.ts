@@ -214,9 +214,13 @@ test('capability auto-reflection and rigid behavior guidelines in instructions',
   assert.ok(instructions.includes('tool_search'), '延迟工具的唯一入口写着');
   assert.equal(instructions.includes('遇到建 Bot 或分组调用 `platform`'), false, 'rigid 不再点名延迟工具');
 
-  // 2. 同上：`schedule_task` 也延迟了，那个「- 定时任务：」分组整个不出现
-  assert.equal(instructions.includes('schedule_task（管理属于你自己的定时任务）'), false);
-  assert.equal(instructions.includes('- 定时任务：'), false, '一个工具都没剩就不该有空分组');
+  // 2. 同上：`schedule_task` 拆成 9 个 `routine_*`（S-g），只有 `routine_list` 常驻，所以这个分组回来了，
+  //    且只列它一个——其余 8 个名字出现在提示词里就是让模型去调一个当轮没有的工具。
+  assert.equal(instructions.includes('routine_list（列出属于你自己的定时计划'), true, '常驻的那个要出现在清单里');
+  assert.equal(instructions.includes('- 定时任务：'), true);
+  for (const deferredName of ['routine_create', 'routine_update', 'routine_pause', 'routine_history']) {
+    assert.equal(instructions.includes(deferredName), false, `${deferredName} 延迟了就不许进清单`);
+  }
 
   // 3. Injected rigid behavior guidelines — and the data directory inside them is the **real** one (T-b):
   //    it used to be the literal `~/.pi-bot`, which is a lie as soon as `PI_BOT_DATA` points elsewhere.

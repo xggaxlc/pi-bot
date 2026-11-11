@@ -46,8 +46,10 @@ export const CAPABILITY_CATEGORIES: CapabilityCategory[] = [
   {
     id: 'scheduled-tasks',
     label: '定时任务',
+    // S-g：9 个 `routine_*` 里只有 `routine_list` 常驻，其余 `deferred`（P-d 那条延迟机制）。这里只写常驻的那个：
+    // 延迟的名字写进提示词就是让模型去调一个当轮没有的工具（`test/prompt-resident-tools.test.ts` 会挂）。
     items: [
-      { names: ['schedule_task'], summary: '管理属于你自己的定时任务' },
+      { names: ['routine_list'], summary: '列出属于你自己的定时计划；新建 / 改 / 触发先 tool_search' },
     ],
   },
   {

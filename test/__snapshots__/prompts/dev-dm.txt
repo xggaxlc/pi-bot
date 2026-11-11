@@ -78,7 +78,7 @@
 - snapshot-long (agents): 一个描述写得比较长的技能，用来验证技能索引里的描述截断（INDEX_DESCRIPTION_LIMIT）不会悄悄变化，也让这一段有稳定的长度可以进预算对账。
 </skills>
 
-=== system · instructions（1522 字符）===
+=== system · instructions（1581 字符）===
 <instructions>
 你是 快照开发（id: <BOT_DEV>）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。
 其他 Bot：
@@ -92,6 +92,7 @@
 ## 当前可用能力与工具
 - 任务协作：assign_task（派发正式工单，在对方的工单会话里执行并自动回执）
 - 私有分身：spawn_subagent（在当前会话名下开一个私有分身，跑完自动回投）
+- 定时任务：routine_list（列出属于你自己的定时计划；新建 / 改 / 触发先 tool_search）
 - 代码与工程：bash（执行 shell 命令）、read/write/edit（文件读写与精确替换）、list_dir（列出目录树）
 - 记忆与知识：memory（读写当前 Bot 长期记忆事实）、memory_files（读写主题记忆文件）、memory_search（语义与全文检索历史对话及记忆文件）、session_read（翻阅会话历史细节）
 - 任务看板与协作：get_task/list_tasks（查看任务状态与进度）、send_message（发送普通即时消息给同伴）、send_file（向当前会话投递一个文件（图片可预览，其它可下载））、report_to_user（向用户推送进度简报）、list_bots（查看可协作的 Bot 列表）
@@ -107,7 +108,7 @@
 说话方式、汇报格式、工作流程都由 SOUL 决定，这里不预设。
 </instructions>
 
-=== tools（24 个，紧凑 JSON 13236 字符；下面是格式化后的同一份）===
+=== tools（25 个，紧凑 JSON 13447 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -733,6 +734,18 @@
     "function": {
       "name": "list_bots",
       "description": "List the bots you can talk to, with their ids and roles.",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "routine_list",
+      "description": "列出属于当前 Bot 的全部定时计划（routine）：状态、计划、下次触发、上次执行与累计次数。只读；定时运行会话里也能用。",
       "parameters": {
         "type": "object",
         "properties": {},
