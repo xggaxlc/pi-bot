@@ -14,8 +14,10 @@ const {
   toProviderSummary,
 } = await import('../src/domain/providers.js');
 const { cleanUserMessageText, createLiveView } = await import('../src/runtime/live-view.js');
+import { importWeb } from './helpers/web.js';
+
 // W-w：前端不再自己剥前缀（`cleanDisplayMessage` 已删），只看视图层给它的文本。
-const { shouldRenderChatEntry } = await import('../web/src/components/ChatMessageList.js');
+const { shouldRenderChatEntry } = await importWeb('components/ChatMessageList');
 
 after(() => {
   fs.rmSync(testDir, { recursive: true, force: true });

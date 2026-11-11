@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { importWeb } from './helpers/web.js';
 
 // 附件桶是纯数据规则（不碰 React、不碰 URL.createObjectURL），根测试运行器能直接 import：
 // 文件里没有 DOM 类型的运行时依赖。与 test/drafts.test.ts 同一套做法。
@@ -11,7 +12,7 @@ const {
   removeAttachment,
   takeAttachments,
   writeAttachments,
-} = await import('../web/src/lib/pendingAttachments.js');
+} = await importWeb('lib/pendingAttachments');
 
 interface Pending {
   id: string;

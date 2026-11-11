@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { importWeb } from './helpers/web.js';
 
 // 1. Model Thinking & Selector Helpers
 const {
@@ -9,10 +10,10 @@ const {
   clampToModel,
   middleLevel,
   formatThinkingLabel,
-} = await import('../web/src/lib/modelThinking.js');
+} = await importWeb('lib/modelThinking');
 
 // 2. Bot Handoff Dialog Helpers
-const { describeHandoff } = await import('../web/src/components/BotHandoffDialog.js');
+const { describeHandoff } = await importWeb('components/BotHandoffDialog');
 
 // 3. MCP Config String Parsers
 const {
@@ -20,17 +21,17 @@ const {
   stringifyEnv,
   parseHeadersString,
   stringifyHeaders,
-} = await import('../web/src/components/settings/EditMcpModal.js');
+} = await importWeb('components/settings/EditMcpModal');
 
 // 4. API Client
-const { probeEnvironment } = await import('../web/src/lib/api.js');
+const { probeEnvironment } = await importWeb('lib/api');
 
 // 5. Bot Message Capsule & Modal Title Helpers
-const { describeBotMessage, shouldRenderChatEntry } = await import('../web/src/components/ChatMessageList.js');
-const { describeBotMessageTitle } = await import('../web/src/components/ChatArea.js');
+const { describeBotMessage, shouldRenderChatEntry } = await importWeb('components/ChatMessageList');
+const { describeBotMessageTitle } = await importWeb('components/ChatArea');
 
 // 6. Message Renderer Streaming & Thinking Helpers
-const { resolveMessageStreamingState, parseMessageContent } = await import('../web/src/components/MessageRenderer.js');
+const { resolveMessageStreamingState, parseMessageContent } = await importWeb('components/MessageRenderer');
 
 test('modelThinking: extreme edge cases and defensive fallbacks', () => {
   // Case A: 0 levels reported (empty array)

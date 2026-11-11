@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { importWeb } from './helpers/web.js';
 
 // The rendering predicate is a pure function in `web/src/lib/dispatchCollapse.ts`; the chat window calls it as
 // `if (isTaskDispatch && collapsesIntoDispatchCard(entry, prev)) return null;`. The root test runner imports it
 // directly (type-only imports are erased), so this is the real condition, not a copy of it.
-const { collapsesIntoDispatchCard, isDispatchToolEntry } = await import('../web/src/lib/dispatchCollapse.js');
+const { collapsesIntoDispatchCard, isDispatchToolEntry } = await importWeb('lib/dispatchCollapse');
 
 type Entry = {
   id: string;

@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import test from 'node:test';
 
-const { SPEC_COLLAPSED_MAX_PX, specToggleVisible } = await import('../web/src/lib/specCollapse.js');
+import { importWeb, readWebSource } from './helpers/web.js';
 
-const dialogSource = fs.readFileSync(path.join(process.cwd(), 'web/src/components/BotHandoffDialog.tsx'), 'utf8');
+const { SPEC_COLLAPSED_MAX_PX, specToggleVisible } = await importWeb('lib/specCollapse');
+
+const dialogSource = readWebSource('components/BotHandoffDialog.tsx');
 
 test('specToggleVisible: the toggle follows measured overflow, and never a character count', () => {
   // Nothing is hidden → a toggle would only change its own label (the reported bug).

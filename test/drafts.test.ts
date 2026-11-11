@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { importWeb } from './helpers/web.js';
 
 // 草稿规则是纯逻辑（Storage 可注入），根测试运行器能直接 import `web/src/lib/drafts.ts`：文件里只有类型位置
 // 提到 `Storage`，不需要 DOM。与 test/unread-indicators.test.ts 同一套做法。
-const { DRAFT_KEY_PREFIX, draftStorageKey, readDraft, writeDraft } = await import('../web/src/lib/drafts.js');
+const { DRAFT_KEY_PREFIX, draftStorageKey, readDraft, writeDraft } = await importWeb('lib/drafts');
 
 /** 最少够用的 `Storage`：只在内存里，且可以模拟隐私模式 / 配额写失败。 */
 class FakeStorage {
