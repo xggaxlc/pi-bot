@@ -57,6 +57,7 @@ import type {
   WorkDecisionOption,
   WorkProgressKind,
 } from '../domain/types.js';
+import { describeSchedule } from '../domain/cron.js';
 import { executionConversationId, WORK_PROGRESS_KINDS } from '../domain/types.js';
 import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
 import { closeAllMcpClients, initMcp } from '../plugins/mcp.js';
@@ -78,7 +79,7 @@ import { createMigrations } from './migrations.js';
 import { AppThread, AppThreadIndex } from './docs.js';
 import type { ThreadDoc } from './docs.js';
 import { EventBus } from './events.js';
-import { SchedulerService, type CreateScheduledTaskInput, type ScheduledRunDelivery, type UpdateScheduledTaskPatch } from './scheduler.js';
+import { SchedulerService, shouldDeliverRunResult, type CreateScheduledTaskInput, type ScheduledRunDelivery, type UpdateScheduledTaskPatch } from './scheduler.js';
 import { EnvironmentsPool } from './environments-pool.js';
 import { WorkService, stopAllMessage, toStopAllSubagent, toStopAllTask } from './work.js';
 import type { StopAllFailure, StopAllLeft, StopAllPreview, StopAllResult } from './work.js';
@@ -89,8 +90,18 @@ import { ModelManager, NoModelConfiguredError } from './models.js';
 import type { PluginServices } from './services.js';
 import { ThreadService } from './threads.js';
 import { createAssignmentResumeTask, createAssignmentTask } from './assignment.js';
-import { assignRequestId, isHandoffRequest } from './work-ids.js';
-import { applyWorkStatus, stampOpenColumns } from './work-status.js';
+import { assignRequestId, isHandoffRequest, reportExhaustedRequestId, scheduledReportRequestId } from './work-ids.js';
+import { stampOpenColumns } from './work-status.js';
+import { SCHED_REPORT_PREFIX } from './work-ids.js';
+import {
+  createDeliveryLedger,
+  createReceiptRecordLookup,
+  markReceiptExhausted,
+  receiptForTransition,
+  toReceiptRecord,
+  type DeliveryLedger,
+} from './delivery-ledger.js';
+import { createReceiptSweep, type ReceiptSweep } from './delivery-sweep.js';
 import { setWorkItemProgress } from './work-items-mutate.js';
 import { createWorkDeliveryPorts } from './work-delivery.js';
 import { defineWorkTask, type WorkDelivery, type WorkTask } from './work-task.js';
@@ -309,6 +320,13 @@ export class Platform {
    * 那四个旧定义（[方案 §1.6 的「G4 范围裁定」](../../docs/refactor/c1g-h-i-plan.md)）。
    */
   private workTask!: WorkTask;
+  /**
+   * H4 的送达账本：`app.work` 的 `apply`（终态写 + `receipt` 键同一次写）与交付三件套的确认，
+   * 以及回执巡检的库端口。`buildWorkTask()` 里建一次。
+   */
+  private workLedger!: DeliveryLedger;
+  /** 回执巡检（H3 的 `createReceiptSweep`）：`start()` 起、`stop()` 停。 */
+  private receiptSweep!: ReceiptSweep;
   private memoryDistillTask!: ReturnType<typeof createMemoryDistillTask>;
   private dmDistillTask!: ReturnType<typeof createDmDistillTask>;
   private storage!: Awaited<ReturnType<typeof openNodeSqliteStorage>>;
@@ -532,10 +550,10 @@ export class Platform {
    * - `createWorker` / `ensureDm` / `abortWorker` / `transcript` / `liveFailure` / `runStartedAt` / `session` /
    *   `maxTurnsOf` / `driver`：`Platform` 与 `WorkService` 已有能力的直连。
    * - `delivery.*`：`work-delivery.ts` 的薄适配器（工单 / 分身沿用旧回执形状）+ 定时运行的 settle / 现有通知。
-   *   后两行是 H4 的接管点，只在这里换绑定。
+   *   三条口外面包了一层 H4 的送达账本（`createDeliveryLedger`）：形状不变，交付之后按 H1 确认一次。
    */
   private buildWorkTask(): WorkTask {
-    const delivery = createWorkDeliveryPorts({
+    const shape = createWorkDeliveryPorts({
       db: this.db,
       harness: () => this.harness,
       scheduleTaskMemoryDistill: (taskId) => this.scheduleTaskMemoryDistill(taskId),
@@ -543,8 +561,37 @@ export class Platform {
       setProgress: (workId, progress, now) => this.noteWorkProgress(workId, progress, now),
       routine: (work) => this.deliverRoutineWork(work),
     });
+    const ledger = (this.workLedger = createDeliveryLedger({
+      db: this.db.db,
+      now: () => Date.now(),
+      shape,
+      // 只有 `routine_run` 的行带 `receipt` 键（本单边界，见 `delivery-ledger.ts` 文件头）；静默规则是 D122 那一句。
+      receiptOf: (change, kind) => receiptForTransition(change, kind, shouldDeliverRunResult),
+      ticketOf: (delivery) => this.receiptTicketOf(delivery),
+      record: ({ conversationId, requestId }) => this.submissionRecordOf(conversationId, requestId),
+      recordById: createReceiptRecordLookup({
+        conversationFor: (requestId) => this.receiptConversationOf(requestId),
+        submission: (conversationId, requestId) => this.submissionRecordOf(conversationId, requestId),
+      }),
+      resubmit: ({ workId }) => this.resubmitRoutineReceipt(workId),
+      exhaust: ({ workId, requestId }) => this.exhaustReceipt(workId, requestId),
+    }));
+    // 交付三件套：形状不变（`work-delivery.ts`），外面包一层账本的确认（`delivery-ledger.ts`）。
+    const delivery = ledger.ports;
+    this.receiptSweep = createReceiptSweep({
+      ...ledger.sweep,
+      now: () => Date.now(),
+      setTimer: (callback, delayMs) => {
+        const timer = setTimeout(() => void callback(), delayMs);
+        // “定时器不会被这一个人拖住服务退出”：与 `scheduler` 的 timer 同一条（进程退出时由 `stop()` 清）。
+        timer.unref?.();
+        return timer;
+      },
+      clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+      log: (message, error) => log.warn(message, error),
+    });
     return defineWorkTask({
-      apply: (change) => applyWorkStatus(this.db.db, change),
+      apply: (change) => ledger.apply(change),
       stampOpenColumns: (columns) => stampOpenColumns(this.db.db, columns),
       createWorker: async ({ botId, workId, title, runtimeTaskId }) => {
         // 工单的 depth 从行上读（`assignment.ts` 的 `boardTask?.depth ?? 1`）；定时运行 / 分身的行不在
@@ -600,6 +647,97 @@ export class Platform {
       },
       delivery,
     });
+  }
+
+  /**
+   * 一条回执落在哪个会话、用哪个 id（H4）。只认 `routine_run`：工单 / 分身的行不带 `receipt` 键，从来走不到这里。
+   *
+   * 回执 id 是卡片那个（`sched-report:<runId>`）：它比叫醒先交，也是 `delivered_at` 记账的那一条。
+   */
+  private async receiptTicketOf(
+    delivery: WorkDelivery,
+  ): Promise<{ requestId: string; conversationId: string } | undefined> {
+    if (delivery.kind !== 'routine_run' || delivery.runId === undefined) return undefined;
+    const bot = this.store.getBot(delivery.botId);
+    if (!bot) return undefined;
+    const dm = await this.ensureDmThread(bot.id);
+    return { requestId: scheduledReportRequestId(delivery.runId), conversationId: String(dm.id) };
+  }
+
+  /** `sched-report:<runId>` → 那个 Bot 的 DM（巡检的 `record` 端口只拿得到 id）。 */
+  private async receiptConversationOf(requestId: string): Promise<string | undefined> {
+    if (!requestId.startsWith(SCHED_REPORT_PREFIX)) return undefined;
+    const run = this.db.getScheduledTaskRun(requestId.slice(SCHED_REPORT_PREFIX.length));
+    const bot = run ? this.store.getBot(run.botId) : undefined;
+    if (!bot) return undefined;
+    return String((await this.ensureDmThread(bot.id)).id);
+  }
+
+  /** 底座的提交记录（不存在的 id → `undefined`，不抛）。 */
+  private async submissionRecordOf(
+    conversationId: string,
+    requestId: string,
+  ): Promise<ReturnType<typeof toReceiptRecord>> {
+    const record = await this.harness.commit(
+      async (tx) => await tx.submissionByRequest(conversationIdOf(conversationId), requestId),
+      ctx,
+    );
+    return toReceiptRecord(record);
+  }
+
+  /**
+   * 巡检的重交（H4）：拿运行行把 **同一条** 卡片 / 叫醒再交一次。
+   *
+   * 幂等不在这一层：`writeReportCard` / `submitWake` 的 requestId 是确定的（`sched-report:` / `sched-notify:`），
+   * 底座对同一个 id 交回第一条（D42），所以重跑 `deliverRunResult` 不会多一张卡片、多一次叫醒。
+   */
+  private async resubmitRoutineReceipt(workId: string): Promise<void> {
+    const run = this.db.getScheduledTaskRun(workId);
+    if (!run) throw new Error(`回执巡检：运行行 ${workId} 不在，重交不了`);
+    const schedule = this.db.getScheduledTask(run.scheduleId);
+    await this.scheduler.deliverRunResult({
+      scheduleId: run.scheduleId,
+      runId: run.id,
+      botId: run.botId,
+      // 运行行上没有标题（`scheduled_tasks` 才是标题的家）；计划行已删也不影响正文。
+      title: schedule?.title ?? run.scheduleId,
+      scheduleSummary: schedule ? describeSchedule(schedule) : '',
+      trigger: run.trigger,
+      workerConversationId: run.workerConversationId ?? '',
+      status: run.status,
+      result: run.result,
+      error: run.error,
+    });
+  }
+
+  /**
+   * 放弃一条回执（§2.3 的 `exhausted`）：写 `receipt=exhausted`，再投一条 display-only 的「没送到」note。
+   *
+   * 只写一次：note 用 H1 的 `report-exhausted:<workId>`，重放撞同一个 id 不会多一条；此后巡检不再捞它。
+   */
+  private async exhaustReceipt(workId: string, requestId: string): Promise<void> {
+    markReceiptExhausted(this.db.db, workId);
+    log.warn(`定时运行 ${workId} 的回执（${requestId}）15 分钟内没有落地，已标 exhausted`);
+    const run = this.db.getScheduledTaskRun(workId);
+    const bot = run ? this.store.getBot(run.botId) : undefined;
+    if (!bot) return;
+    const dm = await this.ensureDmThread(bot.id);
+    this.subscribe(String(dm.id));
+    await dm.submit(
+      {
+        type: 'write',
+        requestId: reportExhaustedRequestId(workId),
+        entry: {
+          kind: 'app.note',
+          data: {
+            text: `定时任务「${this.db.getScheduledTask(run.scheduleId)?.title ?? run.scheduleId}」的完成通知没能送到`,
+            level: 'warn',
+            at: Date.now(),
+          },
+        },
+      },
+      ctx,
+    );
   }
 
   /** 只改 `progress` 的窄写（终态已经是 `apply` 写的，这里不能再 `upsertTask` 整行写一遍）。 */
@@ -835,6 +973,8 @@ export class Platform {
     // locked table cannot keep the platform from starting — the same rule the reconciliation above follows.
     await this.applyRetention();
     this.scheduler.start();
+    // H4：回执巡检（30 秒首扫，其后 60 秒一次）。与 `scheduler.start()` 同一段：都是「启动之后才有的钟」。
+    this.receiptSweep.start();
     // Housekeeping again, but on a clock instead of once per boot: a long-running server would otherwise
     // never expire anything. `UploadsGc.runOnce` never throws, so this cannot take the service down.
     this.startUploadsGc();
@@ -855,6 +995,7 @@ export class Platform {
   async stop(): Promise<void> {
     this.environmentsPool.closeAll();
     this.scheduler.stop();
+    this.receiptSweep.stop();
     this.uploadsGc?.stop();
     for (const subscription of this.subscriptions.values()) subscription.stop();
     this.subscriptions.clear();

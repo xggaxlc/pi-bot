@@ -279,6 +279,14 @@ requestId（都进 `work-ids.ts`）：
 
 G4b 若先发布、H4 还没进同一个 tag：新 `app.work` 的取消 note 仍没有 `requestId`，重放叠两条。所以 **0.4.0 的 tag 里 G4b 和 H4 要么都在，要么都不在。** G4 本刀零行为，可以先单独进 master。H1 的 `reportCancelRequestId` 可以更早单独进 master，G3 不手写前缀字符串。
 
+### 2.8 落地注记（H1–H4，2026-11）
+
+- **H1 `delivery-ids` + H2 `delivery-batch` + H3 `delivery-sweep` 已进 master**：`work-ids.ts` 的 `report-cancel:` / `report-batch:` / `report-exhausted:` / `:re`，`delivery-confirm.ts`（确认函数）、`delivery-batch.ts`（只算桶与 `flushAt`）、`delivery-sweep.ts`（退避 / 抢占 / timer 注入）。三份都**零行为**（没人 import），各自能单独合并。
+- **H4 `delivery-wire` 接了三条**：① `delivery-ledger.ts` 是账本的库原语与交付后确认（`applyWithReceipt` = 终态写与 `receipt` 键同一个 savepoint、`pendingReceipts` 是巡检谓词、`claimReceipt` 是先抢后交的 CAS）；② `scheduler.ts` 的 `writeReportCard` 让 `notified_at` 与 `delivered_at` 同值（`work_items` 上是同一列），`submitWake` 的 `woken_at` 只在 `confirmReceipt` 判「进转录」之后写、排队只观察、原 id 死过一次才换一次 `:re`；③ `Platform.start()` 起巡检（30 秒首扫、其后 60 秒），`stop()` 停。`work-task.ts` **一行没改**：全部走 G3/G4b 留下的注入点（`platform.buildWorkTask()` 里把 `apply` 与 `delivery` 换成账本那两个）。
+- **H4 的边界（写清楚，别当成漏做）**：`receipt` 键本单只给 `routine_run` 的行。工单 / 分身的回执账本要先接 `delivery-batch.ts` 的合并桶（进程内 timer + 批 entry 形状 + 父会话回执），那是 C1-h 的另一半，不在 H4 的验收表里；它们今天仍靠确定 id（D42）只交一次，行上不写这个键 = 巡检不捞，与历史行同状态。`delivery-ledger.ts` 的 `terminal` / `cancel` 已经会「交付后确认 + 盖章」（带键的行才写账本），接桶时只换提交那一步。
+- **验收口径核对**：① 两个巡检抢同一行只有一个 `claim` 成功、`attempts` 只 0→1 一次（`test/delivery-ledger.test.ts` 第 6 条）；② `record()` 对不存在的 id 返回 `undefined` 不抛（第 7 条）；③ 走终态那次写之后 `receipt` 键在、`pendingReceipts` 捞得到，而裸 `applyWorkStatus` 的对照捞不到（第 1、2 条）；④ 重放 / 重启再扫不产生第二次提交（第 8 条）与卡片 / 叫醒都只有一条（`test/routine-delivery.test.ts` 第 2 条）。
+- **发布口径不变**：H4 与 G4b-wire 同 tag（D163，0.5.0）。
+
 ## 3. C1-i 拆 `platform.ts`
 
 ### 3.1 范围与不做
