@@ -243,4 +243,83 @@ function resolvedDepth(row: WorkItemRow): number {
   return optionalText(row.parent_work_id) === null ? 1 : DEPTH_UNRESOLVED;
 }
 
+// ---------------------------------------------------------------- 读（subagent / routine）
+
+/**
+ * 一条 `kind='subagent'` 的行 → `SubagentRun`（§3.2 的中表）。
+ *
+ * 分身不是跳 Bot 工单：owner 与 executor 都是 `bot_id`，所以两列值相同，这里读 `owner_bot_id`（与 §2、`toSubagent()`
+ * 一致）。`continue_of` / `round` 是 D149 的链：`continue_of` 空串与 NULL 都读成 `null`，`round` 缺失读成 1
+ * （第一轮），**不**把历史行抬成 2。
+ */
+export function readSubagent(row: WorkItemRow): SubagentRun {
+  return {
+    id: textOf(row.id),
+    botId: textOf(row.owner_bot_id),
+    parentConversationId: textOf(row.origin_conversation_id),
+    subagentConversationId: optionalText(row.session_conversation_id),
+    runtimeTaskId: optionalText(row.runtime_task_id),
+    continueOf: optionalText(row.continue_of),
+    round: intOr(row.round, 1),
+    title: textOf(row.title),
+    spec: textOf(row.spec),
+    status: String(row.status ?? '') as TaskStatus,
+    progress: textOf(row.progress),
+    result: textOf(row.result),
+    error: textOf(row.error),
+    turns: optionalInt(row.turns) ?? undefined,
+    cost: typeof row.cost === 'number' && Number.isFinite(row.cost) ? row.cost : undefined,
+    createdAt: intOr(row.created_at, 0),
+    updatedAt: intOr(row.updated_at, 0),
+    completedAt: optionalInt(row.completed_at),
+  };
+}
+
+/**
+ * 一条 `kind='routine_run'` 的行 → `ScheduledTaskRun`（§3.2 的右表）。
+ *
+ * `title` 由调用方传：计划表 `scheduled_tasks` 不搬（规格 §2），读历史时仍 `LEFT JOIN` 现名；
+ * 计划已删时 join 不到，就回退到行上迁移时拄下来的那个 `title`（`work_items.title`），不报错。
+ * `trigger` 在 `meta.trigger`（§2），不在列；`notifiedAt` ← `delivered_at`；`scheduledAt` / `skipReason` /
+ * `wokenAt` 是 §3.1 的三列，A 未合时列不在，读成 `null`。
+ */
+export function readRoutineRun(row: WorkItemRow, title: string): ScheduledTaskRun {
+  return {
+    id: textOf(row.id),
+    scheduleId: textOf(row.schedule_id),
+    botId: textOf(row.owner_bot_id),
+    trigger: triggerOf(row.meta),
+    status: String(row.status ?? '') as ScheduledRunStatus,
+    workerConversationId: optionalText(row.session_conversation_id),
+    runtimeTaskId: optionalText(row.runtime_task_id),
+    startedAt: intOr(row.started_at, intOr(row.created_at, 0)),
+    completedAt: optionalInt(row.completed_at),
+    turns: optionalInt(row.turns) ?? undefined,
+    cost: typeof row.cost === 'number' && Number.isFinite(row.cost) ? row.cost : undefined,
+    result: textOf(row.result),
+    error: textOf(row.error),
+    notifiedAt: optionalInt(row.delivered_at),
+    scheduledAt: optionalInt(row.scheduled_at),
+    skipReason: skipReasonOf(row.skip_reason),
+    wokenAt: optionalInt(row.woken_at),
+  };
+}
+
+/** `meta.trigger`：只认 `'manual'`，其余（含 meta 不是 JSON、缺列）都是 `'scheduled'`，与 `toScheduledTaskRun()` 同。 */
+function triggerOf(meta: unknown): ScheduledTaskRun['trigger'] {
+  if (typeof meta !== 'string' || meta === '') return 'scheduled';
+  try {
+    const parsed: unknown = JSON.parse(meta);
+    const trigger = parsed !== null && typeof parsed === 'object' ? (parsed as { trigger?: unknown }).trigger : null;
+    return trigger === 'manual' ? 'manual' : 'scheduled';
+  } catch {
+    return 'scheduled';
+  }
+}
+
+/** `skip_reason` 只允许两值（`domain/types.ts` 的 `ScheduledRunSkipReason`），其余读成 `null`。 */
+function skipReasonOf(value: unknown): ScheduledRunSkipReason | null {
+  return value === 'overlap' || value === 'restart-miss' ? value : null;
+}
+
 // __APPEND__
