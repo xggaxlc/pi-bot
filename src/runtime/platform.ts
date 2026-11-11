@@ -655,6 +655,7 @@ export class Platform {
       },
       clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
       log: (message, error) => log.warn(message, error),
+      info: (message) => log.info(message),
     });
     return defineWorkTask({
       apply: (change) => ledger.apply(change),

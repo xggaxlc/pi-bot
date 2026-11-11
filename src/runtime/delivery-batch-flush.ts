@@ -16,15 +16,12 @@
  *
  * 分桶只调 `bucketReceipts`，不复制窗口公式（`min(openedAt + 120_000, lastAt + 60_000)`）。
  */
-import { createLogger } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
 import { bucketReceipts, type BatchCandidate, type ReceiptBatch } from './delivery-batch.js';
 import { confirmReceipt, type ReceiptRecord } from './delivery-confirm.js';
 import { SWEEP_FIRST_DELAY_MS, SWEEP_INTERVAL_MS, nextReceiptCheckAt } from './delivery-sweep.js';
 import type { FailureReason } from './turn-limit.js';
 import { reportBatchRequestId, reportRequestId, subagentReportRequestId } from './work-ids.js';
-
-const log = createLogger('delivery-batch-flush');
 
 /** 批里每一条正文的长度上限（账本 §3.3 的 `text`，与执行方 dm 卡的摘要同值）。 */
 export const BATCH_ITEM_TEXT_LIMIT = 500;
@@ -97,6 +94,8 @@ export interface BatchFlushPorts {
   clearTimer(handle: unknown): void;
   /** 单桶失败时的出口，不静默。 */
   log?(message: string, error?: unknown): void;
+  /** 一行一件事的观测记录（方案 §5）：哪条回执进了哪个批、批里几条、结果如何。不打正文。 */
+  info?(message: string): void;
 }
 
 /** 一次扫描的结果。重叠被丢掉时 `scanned` 是 0，且这一次没读库。 */
@@ -277,7 +276,7 @@ export function createBatchFlusher(ports: BatchFlushPorts): BatchFlusher {
           // 整桶的收件人都不在：一条都发不出去（同一来源会话），整桶 waived。
           const all = bucket.items.map((one) => one.workId);
           ports.waive(all, 'no-origin');
-          for (const workId of all) log.warn(`waive work=${workId} reason=no-origin`);
+          for (const workId of all) ports.info?.(`waive work=${workId} reason=no-origin`);
           return 0;
         }
         dropped.push(row.workId);
@@ -289,7 +288,7 @@ export function createBatchFlusher(ports: BatchFlushPorts): BatchFlusher {
     if (dropped.length > 0) {
       // 分身的父工单已终态：这一行不再发，桶要**重新**算长度和 id（3 条掉 1 条就退回单条形状）。
       ports.waive(dropped, 'parent-terminal');
-      for (const workId of dropped) log.info(`waive work=${workId} reason=parent-terminal`);
+      for (const workId of dropped) ports.info?.(`waive work=${workId} reason=parent-terminal`);
       const remaining = bucket.items.filter((item) => texts.has(item.workId));
       if (remaining.length === 0) return 0;
       let flushed = 0;
@@ -329,12 +328,12 @@ export function createBatchFlusher(ports: BatchFlushPorts): BatchFlusher {
       const verdict = confirmReceipt({ requestId, record, now });
       if (verdict.action === 'stamp') {
         ports.stamp(workIds, verdict.deliveredAt);
-        log.info(`stamp requestId=${requestId} n=${ordered.length} deliveredAt=${verdict.deliveredAt}`);
+        ports.info?.(`stamp requestId=${requestId} n=${ordered.length} deliveredAt=${verdict.deliveredAt}`);
       } else if (verdict.action === 'observe') {
         ports.nextCheck(ordered, now);
         result = 'queued';
         const nextCheckAt = Math.max(...ordered.map((row) => nextReceiptCheckAt({ completedAt: row.completedAt, now })));
-        log.info(
+        ports.info?.(
           `flush origin=${origin} openedAt=${bucket.openedAt} flushAt=${bucket.flushAt} n=${ordered.length} ` +
             `ids=${workIds.join(',')} requestId=${requestId} result=queued nextCheckAt=${nextCheckAt}`,
         );
@@ -344,7 +343,7 @@ export function createBatchFlusher(ports: BatchFlushPorts): BatchFlusher {
       // id 已经写下了：确认失败只是「还没盖章」，巡检会按同一个 id 再看（不在这里改 id、不改回 NULL）。
       ports.log?.(`刷桶：${requestId} 提交之后确认失败`, error);
     }
-    log.info(
+    ports.info?.(
       `flush origin=${origin} openedAt=${bucket.openedAt} flushAt=${bucket.flushAt} n=${ordered.length} ` +
         `ids=${workIds.join(',')} requestId=${requestId} result=${result}`,
     );
@@ -374,7 +373,7 @@ export function createBatchFlusher(ports: BatchFlushPorts): BatchFlusher {
       if (noOrigin.length > 0) {
         // 来源会话没有（迁移留下的空列）：不进桶，永久放弃（规格 §2.3 的 `waived`）。
         ports.waive(noOrigin, 'no-origin');
-        for (const workId of noOrigin) log.warn(`waive work=${workId} reason=no-origin`);
+        for (const workId of noOrigin) ports.info?.(`waive work=${workId} reason=no-origin`);
       }
       let flushed = 0;
       let pending = 0;
@@ -396,7 +395,7 @@ export function createBatchFlusher(ports: BatchFlushPorts): BatchFlusher {
           flushed += await flushBucket(origin, bucket, group, now);
         }
       }
-      if (pending > 0) log.info(`pending origins=${pending} nextFlushAt=${nextFlushAt}`);
+      if (pending > 0) ports.info?.(`pending origins=${pending} nextFlushAt=${nextFlushAt}`);
       return { skipped: false, scanned: rows.length, flushed, pending };
     } finally {
       busy = false;
