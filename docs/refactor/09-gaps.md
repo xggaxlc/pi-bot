@@ -61,9 +61,10 @@
 | G-47 | ~~**P1**~~ **已修复** | 稳定 | `work_items.status` 的 `CHECK` 只有六值，而 0.3.0（D151）起定时任务会写 `scheduled_task_runs.status='skipped'`：切换日 G-42 的越界预检会整次 exit 5、回填中止（当时生产 0 行 skipped，是潜在缺口）→ **本 PR 已修**：第七值 `skipped`（只由定时运行产生）+ 预检 / 文案 / 规格同步 | 1 |
 | G-51 | P2 | 可维护 | `docs/release/rc-030.md` S15 的数字已过期（写 34 个 / 18159 字符、预算 21523…21775），发版提交实测 **35 个 / 19093**、预算 21984 / 22227 / 21811 / 22128 / 22223；而 S15 把「数字变了」写成**阻塞**，照字面核会得到假警报 → **已修**：改数字并注明来源提交与原因 | 2 |
 | G-52 | P3 | 可维护 | `rc-030.md` S5 没写 `/health` 的数据库探针有 **5 秒缓存**：占锁后立刻请求会拿到占锁前那拍 `ok:true`，看起来像「修复没生效」→ **已修**：手测步骤补「等 5.5 秒再请求」 | 3 |
-| G-53 | P2 | 可维护 | 演练 runbook §1.2 的**0 字节 `runtime.db`** 与 C1-f2 D 的启动闸门冲突：D 起闸门自己读 `runtime.db.tasks`，0 字节库报 `no such table: tasks` → `EXIT=3`，而 C13 期望 `/health` 200，**彩排会得到假 FAIL** → **已修**：C13 改用「schema 正确、`tasks` 零行」的库（空数据目录真起一次服务生成），0 字节只留给 C10 | 2 |
+| G-53 | P2 | 可维护 | 演练 runbook §1.2 的**0 字节 `runtime.db`** 与 C1-f2 D 的启动闸门冲突：D 起闸门自己读 `runtime.db.tasks`，0 字节库报 `no such table: tasks` → `EXIT=3`，而 C13 期望 `/health` 200，**彩排会得到假 FAIL** → **已修**：C13 改用「schema 正确、`tasks` 零行」的库（空数据目录真起一次服务生成），0 字节只留给 C10。**2026-11-11 QA 实测该修法有效**（C13 `/health` 200 + `status=ok` + 日志「未做步骤 7」；0 字节与缺文件仍 `EXIT=3`，详见演练 runbook §1.2） | 2 |
 | G-54 | **P1** | 稳定 | **阻塞步骤 7**：`--cleanup` 前置的步骤 5 对账是「活源表 vs 活 `work_items`」**双向 EXCEPT + 逐状态计数**。切换后只有 `work_items` 会长 → 迁移后跑 40 分钟的副本就报 6 项中止级不符、退出码 6；观察期 7 天后生产必然同样，**步骤 7 永远跑不动**。只有「`--apply` 完立刻 `--cleanup`」的空跑能过 → 待修：源表 ⊆ `work_items` + 只比 `migrated` 子集 | 1 |
 | G-55 | P3 | 可维护 | 退出码 `4` **至今没有任何端到端用例**（`grep -rn "exitCode, 4" test/ src/` 为空）；「父链成环」实测走 `5`（写层拒绝、整次回滚），而 runbook §1.4 把环列在 `4` → **已修文档**（环挪到 5、加一句别把「没见过 4」当「不会发生」），代码侧是否补 e2e 另定 | 3 |
+| G-56 | P3 | 可维护 | `rehearse: work-items-indexes n=8` 已过期：切窗作业单 §2 第 5 步的期望摘要块写 `n=8`，而实测与单测都是 **10**（`src/runtime/work-items-rehearse.ts` 的注释自己就写「只数 DDL 建的 10 条」，`test/workitems-cli.test.ts` 也断言 `n=10`），切换日照 8 对会以为摘要不对 → **已修**：作业单改 10；本文件 G-43 那行是当时的历史记录，保留并标注「当时 8，现 10」 | 3 |
 
 ---
 
@@ -425,7 +426,7 @@
 - `rehearse: parent-candidates-one rows=62`
 - `rehearse: dm-session rows=66`
 - `rehearse: parent-candidates-many rows=105`
-- `rehearse: tasks-depth depth1=270 depth2=2` / `rehearse: work-items-indexes n=8` / `rehearse: source-rows tasks=272 subagent_runs=9 scheduled_task_runs=79`
+- `rehearse: tasks-depth depth1=270 depth2=2` / `rehearse: work-items-indexes n=8`（**当时 8；后补的索引使其变为 10，见 G-56**） / `rehearse: source-rows tasks=272 subagent_runs=9 scheduled_task_runs=79`
 
 差额不为 0 时跟一行 `rehearse: diff <组> 差额 +3 …（金样本 …）` 加逐条名单（id + 原因），为 0 写「差额 0」。金样本数是**对照不是配额**：`c1f2-cutover-plan.md` §2 第 5 步仍然要求用 SQL 独立复核，脚本摘要不替代它。
 

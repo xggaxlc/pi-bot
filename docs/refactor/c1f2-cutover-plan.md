@@ -48,7 +48,7 @@ process.exit(2);
 python3 -c 'import os,shutil; d="/home/duwei/.pi-bot"; n=sum(os.path.getsize(d+"/"+x) for x in ("bot.db","runtime.db")); f=shutil.disk_usage(d).free; print(f"need={3*n} free={f}"); raise SystemExit(0 if f>=3*n else 2)'
 ```
 
-**P7 计时已填。** 窗口记录里有 §3 的两个中位数。空着就中止。
+**P7 计时已填。** 窗口记录里有 §3 的两个中位数（2026-11-11 实测：dry **1.374 s** / apply **1.723 s**，见 §3 的表）。空着就中止。
 **P8 备份。** 见 §2 第 2 步。产物：`$DATA/backups/bot-<stamp>.db`、`runtime-<stamp>.db`，以及 `$KEEP/bot.db`、`$KEEP/runtime.db`、`$KEEP/manifest.txt`。stamp 形如 `2026-11-11T10-20-30-123Z`。
 
 ## 2. 停机窗口
@@ -106,7 +106,7 @@ rehearse: parent-candidates-one rows=62               # 第四句：depth=1 且�
 rehearse: dm-session rows=66                          # 第三句：执行会话 = 执行者 DM
 rehearse: parent-candidates-many rows=105             # 来源会话落在重复 sid 上（候选父 ≥2），不是 62
 rehearse: tasks-depth depth1=270 depth2=2             # tasks.depth 分布
-rehearse: work-items-indexes n=8                      # work_items 的索引条数（不含 TEXT 主键 autoindex）
+rehearse: work-items-indexes n=10                     # work_items 的索引条数（不含 TEXT 主键 autoindex）；实测 10，旧写 8 已过期（G-56）
 rehearse: source-rows tasks=272 subagent_runs=9 scheduled_task_runs=79
 ```
 
@@ -165,9 +165,36 @@ journalctl --user -u pi-bot.service -n 200 --no-pager
 
 ## 3. 时间预算
 
-【待测】不在本篇填秒数。在 `$SRC` 上按 runbook §6，对**每次新解开**的 `$DRILL` 测 `--dry-run` 和 `--apply`，各三次。`--apply` 不要在同一份库上连跑（后两次只重校验，中位数会偏小）。中位数：`sort -n` 三次的 time 文件后 `sed -n '2p'`。命令：`/usr/bin/time -f '%e' -o "$DRILL/time.txt" npx tsx scripts/migrate-work-items.ts --dry-run`（在 `$SRC`、`PI_BOT_DATA=$DRILL` 下；`--apply` 把文件名换成另一组）。
+**【实测 2026-11-11，两个中位数已填，P7 可过。】** 机器 **jp-arm**（4 vCPU / 23 GB，Node v24.22.2，代码 `origin/master` @ `0e4a0c8`）。副本 = 金样本 `bot.db`（**2543616 B**）+ 解开的 `config.tgz` + G-53 修好的 `runtime.db` 夹具（**122880 B**，pi-durable schema v2、`tasks` 0 行）。**每次重新解一份副本**，同一命令各跑 3 次；中位数 = 3 个数排序后取第 2 个（`sort -n | sed -n '2p'`）。测量基线 `0e4a0c8`；`0e4a0c8..fe51ba9` 的 13 个提交只新增 `src/runtime/work-task.ts`（未接进迁移 / 启动路径），`scripts/`、`src/cli/`、`src/runtime/work-items-*`、`package*.json` 都没动，换基不影响本表。
 
-放弃线：某一步超过自己中位数的 3 倍，或整窗超过 30 分钟，立即 §4。中位数未填则不许开窗。30 分钟含 `build:web`，lockfile 有变时还含生产目录的 `npm ci`。到点不再等。
+下表每个秒数与字节都是【实测】（没有估算）；机器、副本大小与次数见上句。
+
+| 步骤 | 各次（秒）【实测】 | 中位数（秒）【实测】 | 同轮判据 |
+| --- | --- | --- | --- |
+| `--dry-run` | 1.206 / 1.374 / 1.649 | **1.374** | 3 次退出码都是 0；`bot.db` 2543616 → 2543616 B（0 变化）；跑完没有 `work_items` |
+| `--apply` | 1.626 / 1.723 / 1.866 | **1.723** | 3 次退出码都是 0；`bot.db` 2543616 → **4857856 B**；`phase=backfilled`；`integrity_check=ok` |
+| 启动 → `/health` 200 | 3.405 / 4.035 / 3.905 | **3.905** | 只记录、不设门槛。冷启动（首启跑完步骤 1–6 才 `listen`），`status=ok` |
+
+`runtime.db` 三次 `--apply` 前后：**字节 122880 → 122880、mtime 不变、sha256 不变**——这是判据，3/3 PASS。迁移会在副本里**新建**两个旁车文件（`runtime.db-wal` 0 B、`runtime.db-shm` 32768 B）：`-wal` 是 0 字节，§2 第 1 步的 `-s` 检查（非空才算失败）不受影响；主文件字节与 mtime 仍是「没被迁移改过」。
+
+**测法与偏差。** jp-arm 没有 `/usr/bin/time`，墙钟用 `process.hrtime.bigint()` 包住 `npx tsx scripts/migrate-work-items.ts <mode>` 的 spawn，语义同 `/usr/bin/time -f '%e'` 的 elapsed：**含 `npx`/`tsx` 启动开销**。空跑 `npx tsx -e 'process.exit(0)'` 三次是 625 / 624 / 637 ms，所以脚本本体约 dry 0.75 s、apply 1.10 s。复现脚本（QA 机，不入库）：`/home/ubuntu/verify-scripts/qa-timing/measure-migrate.mjs`、`startup-measure.mjs`，原始结果 JSON 在同目录 `report/`。`--apply` 必须在**每次新解的副本**上跑：同一份连跑三次，后两次只重校验，中位数会偏小（本表 3 次都是新副本）。
+
+重测（换机器时照这个跑，每换一份新副本跑一次）：
+
+```bash
+# 有 /usr/bin/time 的机器（本单在 jp-arm 上不可用）：
+/usr/bin/time -f '%e' -o "$DRILL/time.txt" npx tsx scripts/migrate-work-items.ts --dry-run
+# jp-arm：用 date 取纳秒差，等价于 elapsed（含 npx tsx 启动）
+s=$(date +%s%N); ( cd "$SRC" && PI_BOT_DATA="$DRILL" npx tsx scripts/migrate-work-items.ts --dry-run ); e=$(date +%s%N); echo "dry=$(( (e-s)/1000000 ))ms"
+```
+
+启动→`/health` 200 本单的测法：spawn `node --import tsx src/server.ts`（`PI_BOT_DATA` 指副本、`PI_BOT_PORT` 指空闲端口），从 spawn 到第一次 `GET /health` 拿到 200 且 `status=ok`。比 `systemctl --user start` 少一层 systemd 开销，开窗时按「只会更慢」算。
+
+**旧数字保留，不覆盖。** `c1f2-plan.md` 里记的副本演练是 dry **985 ms** / apply **1251 ms**（委派说明的读数，未注明是否含 `npx tsx` 启动，副本与机器条件也没记）。本表的两个中位数更大，条件差异：(1) 本表**含**约 0.63 s 的 npx+tsx 启动；(2) 夹具按 G-53 换成 schema 正确的 `runtime.db`。两个数都留：预算按本表（更保守、可复现）算，旧数只作历史参照。
+
+**启动 3.905 s 是下限，不是生产预期。** 夹具的 `runtime.db` 是**空会话**（0 thread）；生产那份约 268 MB 且有会话，`reindexThreads` 要订阅每条线程并读最新 200 条 entry，`listen` 之前的耗时只多不少。开窗时不许把 3.905 s 当生产数字，也不许据此调 30 分钟的整窗预算。
+
+放弃线：某一步超过自己中位数的 3 倍（dry > 4.12 s、apply > 5.17 s），或整窗超过 30 分钟，立即 §4。中位数已填（上表）。30 分钟含 `build:web`，lockfile 有变时还含生产目录的 `npm ci`。到点不再等。
 
 ## 4. 回滚
 
