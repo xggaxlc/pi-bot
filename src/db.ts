@@ -7,6 +7,28 @@ import type { Decision } from './domain/security.js';
 import type { TaskStatus, BoardTask, ScheduleKind, ScheduledDelivery, ScheduledRunStatus, ScheduledTask, ScheduledTaskRun, SubagentRun, WorkDecision, WorkDecisionAnswer } from './domain/types.js';
 import { openDb, type OpenDbOptions } from './util/db.js';
 import { renderPrompt } from './prompts/render.js';
+import {
+  EXECUTION_CONVERSATION_SQL as WORK_ITEM_EXECUTION_SQL,
+  assignmentByIdSql,
+  assignmentListSql,
+  readAssignment,
+  readRoutineRun,
+  readSubagent,
+  subagentListSql,
+  type WorkItemRow,
+} from './runtime/work-items-read.js';
+import {
+  claimAssignmentContinue,
+  deleteRoutineRow,
+  deleteRoutineRowsOfBot,
+  deleteRoutineRowsOfSchedule,
+  insertRoutineRowIfSlotFree,
+  pruneRoutineRows,
+  setPendingChangeId,
+  upsertAssignment,
+  upsertRoutineRow,
+  upsertSubagentRow,
+} from './runtime/work-items-mutate.js';
 
 const log = createLogger('db');
 
@@ -127,100 +149,47 @@ function pageSize(limit: number | undefined, fallback: number = BOARD_PAGE): num
 }
 
 /** `status = ?` for one value, `status IN (?, ?)` for several — one bound parameter per value. */
-function statusClause(column: string, status: TaskStatus | TaskStatus[], params: SqlValue[]): string {
-  const statuses = Array.isArray(status) ? status : [status];
-  // An empty list means "no status matches" (the JS filter this replaced returned nothing for an empty set);
-  // `IN ()` is a syntax error, so say it as a constant predicate instead.
-  if (statuses.length === 0) return '1 = 0';
-  for (const value of statuses) params.push(value);
-  return statuses.length === 1 ? `${column} = ?` : `${column} IN (${statuses.map(() => '?').join(', ')})`;
-}
-
 /**
  * The statement `listTasks()` runs.
+ *
+ * C1-f2 工单 D：SQL 本体搬到读模块（`work-items-read.ts` 的 `assignmentListSql`）—— `tasks` 换成 `work_items`
+ * 之后，过滤列改名（`from_bot_id` → `owner_bot_id` 等）、执行会话要用两支索引的 `OR`、`depth` 由父链算而不是读列。
+ * 这里保留同名导出与签名：调用方（`work.ts` / `platform.ts`）与“用真语句做 EXPLAIN”的测试一行不改。
  *
  * Exported so a test can `EXPLAIN QUERY PLAN` the **same** text the server sends: asserting an index against a
  * re-typed copy of the query would prove nothing.
  */
 export function taskQuerySql(filter: TaskQuery = {}): SqlQuery {
-  const where: string[] = [];
-  const params: SqlValue[] = [];
-  if (filter.botId) {
-    where.push('(to_bot_id = ? OR from_bot_id = ?)');
-    params.push(filter.botId, filter.botId);
-  }
-  if (filter.fromBotId) {
-    where.push('from_bot_id = ?');
-    params.push(filter.fromBotId);
-  }
-  if (filter.fromConversationId) {
-    where.push('from_conversation_id = ?');
-    params.push(filter.fromConversationId);
-  }
-  if (filter.executionConversationId) {
-    where.push(`${EXECUTION_CONVERSATION_SQL} = ?`);
-    params.push(filter.executionConversationId);
-  }
-  if (filter.taskConversationId) {
-    where.push('task_conversation_id = ?');
-    params.push(filter.taskConversationId);
-  }
-  if (filter.status) where.push(statusClause('status', filter.status, params));
-  if (filter.since !== undefined) {
-    where.push('created_at >= ?');
-    params.push(filter.since);
-  }
-  if (filter.until !== undefined) {
-    where.push('created_at <= ?');
-    params.push(filter.until);
-  }
-  const predicate = where.length > 0 ? ` WHERE ${where.join(' AND ')}` : '';
-  return { sql: `SELECT * FROM tasks${predicate} ORDER BY created_at DESC LIMIT ${pageSize(filter.limit)}`, params };
+  return assignmentListSql(filter);
 }
 
 /** The statement `listSubagents()` runs — exported for the same reason as {@link taskQuerySql}. */
 export function subagentQuerySql(filter: SubagentQuery = {}): SqlQuery {
-  const where: string[] = [];
-  const params: SqlValue[] = [];
-  if (filter.botId) {
-    where.push('bot_id = ?');
-    params.push(filter.botId);
-  }
-  if (filter.parentConversationId) {
-    where.push('parent_conversation_id = ?');
-    params.push(filter.parentConversationId);
-  }
-  if (filter.subagentConversationId) {
-    where.push('subagent_conversation_id = ?');
-    params.push(filter.subagentConversationId);
-  }
-  if (filter.status) where.push(statusClause('status', filter.status, params));
-  if (filter.since !== undefined) {
-    where.push('created_at >= ?');
-    params.push(filter.since);
-  }
-  if (filter.until !== undefined) {
-    where.push('created_at <= ?');
-    params.push(filter.until);
-  }
-  const predicate = where.length > 0 ? ` WHERE ${where.join(' AND ')}` : '';
-  return { sql: `SELECT * FROM subagent_runs${predicate} ORDER BY created_at DESC LIMIT ${pageSize(filter.limit)}`, params };
+  return subagentListSql(filter);
 }
 
 /**
  * `taskByConversation()` — the `whoIs()` fallback for a conversation the thread index does not know. Exported so a
  * test can `EXPLAIN QUERY PLAN` the statement the server really runs (D136).
+ *
+ * C1-f2 工单 D：表换成 `work_items`（`kind='assignment'`），执行会话用读模块导出的一段 SQL
+ * （`EXECUTION_CONVERSATION_SQL`）：有工单会话用它，没有才回退执行者 DM，且两支各走一条索引
+ * （`idx_work_items_session_conversation_id` / `idx_work_items_executor_dm_id` 的 `MULTI-INDEX OR`）。
+ * 两个占位符是同一个会话 id，按出现顺序绑两次。
+ *
+ * 不包父链 CTE：`whoIs` 只读 botId 与执行会话，`depth` 在单行读里按「无父 = 1 / 有父 = 2」降级
+ * （`readAssignment` 已说明降级规则）。
  */
 export const TASK_BY_CONVERSATION_SQL =
-  'SELECT * FROM tasks WHERE conversation_id = ? OR task_conversation_id = ? ORDER BY created_at DESC LIMIT 1';
+  `SELECT * FROM work_items WHERE kind = 'assignment' AND ${WORK_ITEM_EXECUTION_SQL} ORDER BY created_at DESC LIMIT 1`;
 
 /** `subagentByConversation()` — the second half of the `whoIs()` fallback. */
 export const SUBAGENT_BY_CONVERSATION_SQL =
-  'SELECT * FROM subagent_runs WHERE subagent_conversation_id = ? ORDER BY created_at DESC LIMIT 1';
+  "SELECT * FROM work_items WHERE kind = 'subagent' AND session_conversation_id = ? ORDER BY created_at DESC LIMIT 1";
 
 /** `scheduledRunByWorkerConversation()` — the cron half of the `whoIs()` fallback. */
 export const SCHEDULED_RUN_BY_WORKER_SQL =
-  'SELECT * FROM scheduled_task_runs WHERE worker_conversation_id = ? ORDER BY started_at DESC, id DESC LIMIT 1';
+  "SELECT * FROM work_items WHERE kind = 'routine_run' AND session_conversation_id = ? ORDER BY started_at DESC, id DESC LIMIT 1";
 
 /**
  * One board row that says `running` but might have no worker behind it any more (G-31).
@@ -517,11 +486,13 @@ export class BotDb {
    * a board with 100k finished rows costs the same as an empty one.
    */
   countInFlightWork(): { tasks: number; subagents: number; schedules: number; total: number } {
+    // 前两个 COUNT 改到 `work_items` 的 assignment / subagent；**第三个不动**：它数的是
+    // `scheduled_tasks.running_run_id IS NOT NULL`，不是运行表（§3.2）。
     const row = this.db
       .prepare(
         `SELECT
-           (SELECT COUNT(*) FROM tasks WHERE status IN ('queued','running')) AS tasks,
-           (SELECT COUNT(*) FROM subagent_runs WHERE status IN ('queued','running')) AS subagents,
+           (SELECT COUNT(*) FROM work_items WHERE kind = 'assignment' AND status IN ('queued','running')) AS tasks,
+           (SELECT COUNT(*) FROM work_items WHERE kind = 'subagent' AND status IN ('queued','running')) AS subagents,
            (SELECT COUNT(*) FROM scheduled_tasks WHERE running_run_id IS NOT NULL) AS schedules`,
       )
       .get() as { tasks?: number; subagents?: number; schedules?: number } | undefined;
@@ -530,6 +501,7 @@ export class BotDb {
     const schedules = Number(row?.schedules ?? 0);
     return { tasks, subagents, schedules, total: tasks + subagents + schedules };
   }
+
 
   /**
    * 看板上写着 `running`、但可能已经没人推进的行（G-31）。
@@ -547,15 +519,15 @@ export class BotDb {
   listStaleRunningCandidates(cutoff: number, limit: number = STALE_RUNNING_LIST_LIMIT): StaleRunningCandidate[] {
     const rows = this.db
       .prepare(
-        `SELECT 'task' AS kind, id, title, to_bot_id AS botId, runtime_task_id AS runtimeTaskId, updated_at AS at
-           FROM tasks WHERE status = 'running' AND updated_at <= ?
+        `SELECT 'task' AS kind, id, title, executor_bot_id AS botId, runtime_task_id AS runtimeTaskId, updated_at AS at
+           FROM work_items WHERE kind = 'assignment' AND status = 'running' AND updated_at <= ?
          UNION ALL
-         SELECT 'subagent', id, title, bot_id, runtime_task_id, updated_at
-           FROM subagent_runs WHERE status = 'running' AND updated_at <= ?
+         SELECT 'subagent', id, title, executor_bot_id, runtime_task_id, updated_at
+           FROM work_items WHERE kind = 'subagent' AND status = 'running' AND updated_at <= ?
          UNION ALL
-         SELECT 'schedule', r.id, COALESCE(t.title, ''), r.bot_id, r.runtime_task_id, r.started_at
-           FROM scheduled_task_runs r LEFT JOIN scheduled_tasks t ON t.id = r.schedule_id
-          WHERE r.status = 'running' AND r.started_at <= ?
+         SELECT 'schedule', r.id, COALESCE(t.title, ''), r.executor_bot_id, r.runtime_task_id, r.started_at
+           FROM work_items r LEFT JOIN scheduled_tasks t ON t.id = r.schedule_id
+          WHERE r.kind = 'routine_run' AND r.status = 'running' AND r.started_at <= ?
          ORDER BY at ASC
          LIMIT ?`,
       )
@@ -569,6 +541,7 @@ export class BotDb {
       at: Number(row.at),
     }));
   }
+
 
   /**
    * The two continuation columns (D146), added the same way `task_conversation_id` was: `PRAGMA table_info(tasks)`
@@ -831,47 +804,14 @@ export class BotDb {
 
   // ------------------------------------------------------------------ tasks
   upsertTask(task: BoardTask): BoardTask {
-    this.db
-      .prepare(
-        `INSERT INTO tasks (id, title, spec, priority, status, from_bot_id, from_conversation_id, to_bot_id,
-           conversation_id, task_conversation_id,
-           runtime_task_id, depth, progress, result, error, created_at, updated_at, completed_at, turns, cost,
-           failure_reason, resume_round)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET title=excluded.title, spec=excluded.spec, priority=excluded.priority,
-           status=excluded.status, conversation_id=excluded.conversation_id,
-           task_conversation_id=excluded.task_conversation_id,
-           runtime_task_id=excluded.runtime_task_id, depth=excluded.depth, progress=excluded.progress,
-           result=excluded.result, error=excluded.error, updated_at=excluded.updated_at,
-           completed_at=excluded.completed_at, turns=excluded.turns, cost=excluded.cost,
-           failure_reason=excluded.failure_reason, resume_round=excluded.resume_round`,
-      )
-      .run(
-        task.id,
-        task.title,
-        task.spec,
-        task.priority,
-        task.status,
-        task.fromBotId,
-        task.fromConversationId,
-        task.toBotId,
-        task.conversationId,
-        task.taskConversationId ?? null,
-        task.runtimeTaskId,
-        task.depth,
-        task.progress,
-        task.result,
-        task.error,
-        task.createdAt,
-        task.updatedAt,
-        task.completedAt,
-        task.turns ?? null,
-        task.cost ?? null,
-        task.failureReason ?? '',
-        task.resumeRound ?? 0,
-      );
+    // C1-f2 工单 D：读写同一版切到 `work_items`（不双写，方案 §4）。语句在 `work-items-mutate.ts` 的
+    // `upsertAssignment`：同一 id 第二次是 **UPDATE**，不是回填的 `ON CONFLICT DO NOTHING`——继续、改进度、
+    // 收口全押在这上面。`depth` 不再落列（§3.1）：`parent_work_id` 在写入时按「来源会话对上唯一一行」算好，
+    // 读的时候数边。调用方（`work.ts` / `assignment.ts` / `subagent.ts`）一行不改。
+    upsertAssignment(this.db, task);
     return task;
   }
+
 
   /**
    * Claim one continuation of a task that stopped at its tool-round cap (D146), atomically.
@@ -885,22 +825,11 @@ export class BotDb {
    * is written once `createTask` returns.
    */
   claimTaskContinue(taskId: string): { claimed: boolean; round: number } {
-    const row = this.db
-      .prepare(
-        `UPDATE tasks
-            SET status = 'running',
-                resume_round = resume_round + 1,
-                completed_at = NULL,
-                progress = '继续中（第 ' || (resume_round + 1) || ' 轮）',
-                runtime_task_id = NULL,
-                updated_at = ?
-          WHERE id = ? AND status = 'failed' AND failure_reason = 'turn_limit'
-      RETURNING resume_round`,
-      )
-      .get(Date.now(), taskId) as { resume_round?: number } | undefined;
-    if (!row) return { claimed: false, round: 0 };
-    return { claimed: true, round: Number(row.resume_round ?? 0) };
+    // 语句在 `work-items-mutate.ts` 的 `claimAssignmentContinue`（多一个 `kind = 'assignment'`）。
+    // 「改 0 行 = 没抢到」的语义不变：`WHERE` 就是幂等闸，不先 SELECT 再 UPDATE。
+    return claimAssignmentContinue(this.db, taskId, Date.now());
   }
+
 
   /**
    * The token of the direction change still waiting in the work-order session (D55).
@@ -909,29 +838,43 @@ export class BotDb {
    * must never reach either. One session, one token.
    */
   pendingChange(taskId: string): string | undefined {
-    const row = this.db.prepare('SELECT pending_change_id FROM tasks WHERE id = ?').get(taskId) as
-      | { pending_change_id: string | null }
-      | undefined;
+    const row = this.db
+      .prepare("SELECT pending_change_id FROM work_items WHERE id = ? AND kind = 'assignment'")
+      .get(taskId) as { pending_change_id: string | null } | undefined;
     const token = row?.pending_change_id;
     return token === null || token === undefined || token === '' ? undefined : String(token);
   }
 
+
   setPendingChange(taskId: string, token: string | null): void {
-    this.db.prepare('UPDATE tasks SET pending_change_id = ? WHERE id = ?').run(token, taskId);
+    // 令牌归这一句所有：`upsertAssignment` 的 UPDATE 不碰 `pending_change_id`（D55，一个会话一个令牌）。
+    setPendingChangeId(this.db, taskId, token);
   }
 
+
   getTask(id: string): BoardTask | undefined {
-    const row = this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as Record<string, unknown> | undefined;
-    return row ? toTask(row) : undefined;
+    // `assignmentByIdSql`：`LIMIT 1` 的父链 CTE，顺带算 `depth`（不落列，§3.1）。
+    const { sql, params } = assignmentByIdSql(id);
+    const row = this.db.prepare(sql).get(...params) as Record<string, unknown> | undefined;
+    return row ? readAssignment(row as unknown as WorkItemRow) : undefined;
   }
+
 
   /** Board rows whose harness task id is `runtimeTaskId`. No migration: the column already exists. */
   tasksByRuntimeId(runtimeTaskId: string): BoardTask[] {
-    const rows = this.db
-      .prepare('SELECT * FROM tasks WHERE runtime_task_id = ? ORDER BY created_at DESC')
-      .all(runtimeTaskId) as Record<string, unknown>[];
-    return rows.map(toTask);
+    // 先取 id 再逐行走 `getTask()`：父链只爬一条（`LIMIT 1` 的种子），`depth` 与看板读到的是同一个数。
+    // `idx_work_items_runtime_task_id` 命中通常就一行。
+    const ids = this.db
+      .prepare("SELECT id FROM work_items WHERE kind = 'assignment' AND runtime_task_id = ? ORDER BY created_at DESC")
+      .all(runtimeTaskId) as unknown as { id: unknown }[];
+    const tasks: BoardTask[] = [];
+    for (const entry of ids) {
+      const task = this.getTask(String(entry.id));
+      if (task) tasks.push(task);
+    }
+    return tasks;
   }
+
 
   /**
    * Board rows, newest first. Every filter is pushed down to `WHERE … ORDER BY created_at DESC LIMIT n` (D136).
@@ -942,8 +885,9 @@ export class BotDb {
   listTasks(filter: TaskQuery = {}): BoardTask[] {
     const { sql, params } = taskQuerySql(filter);
     const rows = this.db.prepare(sql).all(...params) as Record<string, unknown>[];
-    return rows.map(toTask);
+    return rows.map((row) => readAssignment(row as unknown as WorkItemRow));
   }
+
 
   /**
    * The newest board row that ran in `conversationId` — its work-order session, else its executor dm (D53/D131).
@@ -953,15 +897,19 @@ export class BotDb {
     const row = this.db.prepare(TASK_BY_CONVERSATION_SQL).get(conversationId, conversationId) as
       | Record<string, unknown>
       | undefined;
-    return row ? toTask(row) : undefined;
+    return row ? readAssignment(row as unknown as WorkItemRow) : undefined;
   }
+
 
   countRunning(botId: string): number {
     const row = this.db
-      .prepare("SELECT COUNT(*) AS n FROM tasks WHERE to_bot_id = ? AND status IN ('queued','running')")
+      .prepare(
+        "SELECT COUNT(*) AS n FROM work_items WHERE kind = 'assignment' AND executor_bot_id = ? AND status IN ('queued','running')",
+      )
       .get(botId) as { n: number } | undefined;
     return row?.n ?? 0;
   }
+
 
   /**
    * The last few work orders this bot executed, as a prompt digest (D131). One line each, conclusion clipped,
@@ -970,8 +918,8 @@ export class BotDb {
   recentWorkDigest(botId: string, limit = 5): string {
     const rows = this.db
       .prepare(
-        `SELECT id, title, status, result FROM tasks
-         WHERE to_bot_id = ? AND status NOT IN ('queued', 'running')
+        `SELECT id, title, status, result FROM work_items
+         WHERE kind = 'assignment' AND executor_bot_id = ? AND status NOT IN ('queued', 'running')
          ORDER BY COALESCE(completed_at, updated_at) DESC
          LIMIT ?`,
       )
@@ -987,67 +935,40 @@ export class BotDb {
     ].join('\n');
   }
 
+
   // ------------------------------------------------------------ subagents
   upsertSubagent(run: SubagentRun): SubagentRun {
-    // `continue_of` / `round` are written on INSERT only: an update carries the same row forward, and rewriting the
-    // chain from a spread would let a stale copy re-point it (D149).
-    this.db
-      .prepare(
-        `INSERT INTO subagent_runs (
-           id, bot_id, parent_conversation_id, subagent_conversation_id, runtime_task_id,
-           title, spec, status, progress, result, error, created_at, updated_at, completed_at, turns, cost,
-           continue_of, round
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
-           subagent_conversation_id=excluded.subagent_conversation_id,
-           runtime_task_id=excluded.runtime_task_id,
-           status=excluded.status, progress=excluded.progress, result=excluded.result, error=excluded.error,
-           updated_at=excluded.updated_at, completed_at=excluded.completed_at, turns=excluded.turns, cost=excluded.cost`,
-      )
-      .run(
-        run.id,
-        run.botId,
-        run.parentConversationId,
-        run.subagentConversationId,
-        run.runtimeTaskId,
-        run.title,
-        run.spec,
-        run.status,
-        run.progress,
-        run.result,
-        run.error,
-        run.createdAt,
-        run.updatedAt,
-        run.completedAt,
-        run.turns ?? null,
-        run.cost ?? null,
-        // A row built before D149 (a test double, a fixture) has neither field: `continue_of` NULL and `round` 1 is
-        // exactly what those rows mean, so a partial object never has to be filled in by the caller.
-        run.continueOf ?? null,
-        run.round ?? 1,
-      );
+    // `continue_of` / `round` 只在 INSERT 写：UPDATE 带着同一行走，重写链会让一个过期的副本把链重指（D149）。
+    // 语句在 `work-items-mutate.ts` 的 `upsertSubagentRow`（`kind='subagent'`）。
+    upsertSubagentRow(this.db, run);
     return run;
   }
 
+
   getSubagent(id: string): SubagentRun | undefined {
-    const row = this.db.prepare('SELECT * FROM subagent_runs WHERE id = ?').get(id) as Record<string, unknown> | undefined;
-    return row ? toSubagent(row) : undefined;
+    const row = this.db
+      .prepare("SELECT * FROM work_items WHERE id = ? AND kind = 'subagent'")
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? readSubagent(row as unknown as WorkItemRow) : undefined;
   }
+
 
   /** Private subagent runs, newest first. Filters pushed down to SQL for the same reason as `listTasks` (D136). */
   listSubagents(filter: SubagentQuery = {}): SubagentRun[] {
     const { sql, params } = subagentQuerySql(filter);
     const rows = this.db.prepare(sql).all(...params) as Record<string, unknown>[];
-    return rows.map(toSubagent);
+    return rows.map((row) => readSubagent(row as unknown as WorkItemRow));
   }
+
 
   /** The newest private subagent whose own session is `conversationId` (the `whoIs()` fallback). */
   subagentByConversation(conversationId: string): SubagentRun | undefined {
     const row = this.db.prepare(SUBAGENT_BY_CONVERSATION_SQL).get(conversationId) as
       | Record<string, unknown>
       | undefined;
-    return row ? toSubagent(row) : undefined;
+    return row ? readSubagent(row as unknown as WorkItemRow) : undefined;
   }
+
 
   /**
    * The round that continues `id` (`continue_of = ?`), newest first (D149).
@@ -1058,17 +979,23 @@ export class BotDb {
    */
   subagentContinuedBy(id: string): SubagentRun | undefined {
     const row = this.db
-      .prepare('SELECT * FROM subagent_runs WHERE continue_of = ? ORDER BY created_at DESC LIMIT 1')
+      .prepare(
+        "SELECT * FROM work_items WHERE kind = 'subagent' AND continue_of = ? ORDER BY created_at DESC LIMIT 1",
+      )
       .get(id) as Record<string, unknown> | undefined;
-    return row ? toSubagent(row) : undefined;
+    return row ? readSubagent(row as unknown as WorkItemRow) : undefined;
   }
+
 
   countRunningSubagents(botId: string): number {
     const row = this.db
-      .prepare("SELECT COUNT(*) AS n FROM subagent_runs WHERE bot_id = ? AND status IN ('queued','running')")
+      .prepare(
+        "SELECT COUNT(*) AS n FROM work_items WHERE kind = 'subagent' AND executor_bot_id = ? AND status IN ('queued','running')",
+      )
       .get(botId) as { n: number } | undefined;
     return row?.n ?? 0;
   }
+
 
   /**
    * Every conversation a board row, a private subagent or a recent cron run still points at (D131) — the set
@@ -1084,27 +1011,29 @@ export class BotDb {
     const add = (value: unknown): void => {
       if (typeof value === 'string' && value !== '') live.add(value);
     };
-    const tasks = this.db.prepare('SELECT conversation_id, task_conversation_id FROM tasks').all() as {
-      conversation_id: string | null;
-      task_conversation_id: string | null;
-    }[];
-    for (const row of tasks) {
-      add(row.conversation_id);
-      add(row.task_conversation_id);
+    // 工单两个会话列都算（执行者 DM 与专属工单会话），与今天 `conversation_id` / `task_conversation_id` 同一条。
+    const assignments = this.db
+      .prepare("SELECT executor_dm_id, session_conversation_id FROM work_items WHERE kind = 'assignment'")
+      .all() as { executor_dm_id: string | null; session_conversation_id: string | null }[];
+    for (const row of assignments) {
+      add(row.executor_dm_id);
+      add(row.session_conversation_id);
     }
-    for (const row of this.db.prepare('SELECT subagent_conversation_id FROM subagent_runs').all() as {
-      subagent_conversation_id: string | null;
-    }[]) {
-      add(row.subagent_conversation_id);
-    }
+    const subagents = this.db
+      .prepare("SELECT session_conversation_id FROM work_items WHERE kind = 'subagent'")
+      .all() as { session_conversation_id: string | null }[];
+    for (const row of subagents) add(row.session_conversation_id);
     // Same window the legacy prune used: the runs list the UI shows (D43 retention keeps 50 per schedule).
-    for (const row of this.db
-      .prepare('SELECT worker_conversation_id FROM scheduled_task_runs ORDER BY started_at DESC, id DESC LIMIT ?')
-      .all(pageSize(scheduledRunLimit, 5_000)) as { worker_conversation_id: string | null }[]) {
-      add(row.worker_conversation_id);
-    }
+    const runs = this.db
+      .prepare(
+        `SELECT session_conversation_id FROM work_items WHERE kind = 'routine_run'
+         ORDER BY started_at DESC, id DESC LIMIT ?`,
+      )
+      .all(pageSize(scheduledRunLimit, 5_000)) as { session_conversation_id: string | null }[];
+    for (const row of runs) add(row.session_conversation_id);
     return live;
   }
+
 
   // -------------------------------------------------------------- approvals
   createApproval(approval: ApprovalRequest): ApprovalRequest {
@@ -1426,60 +1355,34 @@ export class BotDb {
   }
 
   deleteScheduledTask(id: string): boolean {
-    this.db.prepare('DELETE FROM scheduled_task_runs WHERE schedule_id = ?').run(id);
+    deleteRoutineRowsOfSchedule(this.db, id);
     const res = this.db.prepare('DELETE FROM scheduled_tasks WHERE id = ?').run(id);
     return Number(res.changes ?? 0) > 0;
   }
 
+
   deleteScheduledTasksByBot(botId: string): number {
-    this.db.prepare('DELETE FROM scheduled_task_runs WHERE bot_id = ?').run(botId);
+    deleteRoutineRowsOfBot(this.db, botId);
     const res = this.db.prepare('DELETE FROM scheduled_tasks WHERE bot_id = ?').run(botId);
     return Number(res.changes ?? 0);
   }
 
+
   upsertScheduledTaskRun(run: ScheduledTaskRun): ScheduledTaskRun {
-    this.db
-      .prepare(
-        `INSERT INTO scheduled_task_runs (
-           id, schedule_id, bot_id, trigger, status, worker_conversation_id, runtime_task_id,
-           started_at, completed_at, turns, cost, result, error, notified_at,
-           scheduled_at, skip_reason, woken_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
-           status = excluded.status,
-           worker_conversation_id = excluded.worker_conversation_id,
-           runtime_task_id = excluded.runtime_task_id,
-           completed_at = excluded.completed_at,
-           turns = excluded.turns,
-           cost = excluded.cost,
-           result = excluded.result,
-           error = excluded.error,
-           notified_at = excluded.notified_at,
-           scheduled_at = excluded.scheduled_at,
-           skip_reason = excluded.skip_reason,
-           woken_at = excluded.woken_at`,
-      )
-      .run(
-        run.id,
-        run.scheduleId,
-        run.botId,
-        run.trigger,
-        run.status,
-        run.workerConversationId ?? null,
-        run.runtimeTaskId ?? null,
-        run.startedAt,
-        run.completedAt ?? null,
-        run.turns ?? null,
-        run.cost ?? null,
-        run.result,
-        run.error,
-        run.notifiedAt ?? null,
-        run.scheduledAt ?? null,
-        run.skipReason ?? null,
-        run.wokenAt ?? null,
+    // 语句在 `work-items-mutate.ts` 的 `upsertRoutineRow`（`kind='routine_run'`，`meta` 只放 `trigger`，
+    // `delivered_at` ← `notified_at`，`created_at` 首插用 `started_at` 此后不变）。
+    const written = upsertRoutineRow(this.db, run);
+    if (!written) {
+      // 槽位 `(schedule_id, scheduled_at)` 已被**另一行**占着。今天这条会撞 `idx_scheduled_task_runs_slot` 的
+      // UNIQUE 约束抛错；写模块把它做成返回值（槽位冲突不能吃成「成功」），这里必须把它再抛出去——
+      // 返回一行其实没写进去的结果会让调用方以为运行已经在册。
+      throw new Error(
+        `定时运行槽位已被占用：schedule_id=${run.scheduleId} scheduled_at=${run.scheduledAt ?? 'null'}（行 id ${run.id} 没写进去）`,
       );
+    }
     return this.getScheduledTaskRun(run.id)!;
   }
+
 
   /**
    * Write one run row **only if its `(schedule_id, scheduled_at)` slot is free** (S-b / D151).
@@ -1490,43 +1393,20 @@ export class BotDb {
    * trigger writes `scheduledAt: null`, which the partial index excludes, so it always gets a fresh row.
    */
   insertScheduledTaskRunIfSlotFree(run: ScheduledTaskRun): boolean {
-    const res = this.db
-      .prepare(
-        `INSERT OR IGNORE INTO scheduled_task_runs (
-           id, schedule_id, bot_id, trigger, status, worker_conversation_id, runtime_task_id,
-           started_at, completed_at, turns, cost, result, error, notified_at,
-           scheduled_at, skip_reason, woken_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        run.id,
-        run.scheduleId,
-        run.botId,
-        run.trigger,
-        run.status,
-        run.workerConversationId ?? null,
-        run.runtimeTaskId ?? null,
-        run.startedAt,
-        run.completedAt ?? null,
-        run.turns ?? null,
-        run.cost ?? null,
-        run.result,
-        run.error,
-        run.notifiedAt ?? null,
-        run.scheduledAt ?? null,
-        run.skipReason ?? null,
-        run.wokenAt ?? null,
-      );
-    return Number(res.changes ?? 0) > 0;
+    // `ON CONFLICT DO NOTHING`（主键与槽位索引都算「没写进去」），与今天 `INSERT OR IGNORE` 同语义：
+    // `true` = 这次调用创建了这一行，`false` = 槽位（或 id）已经有人占了。
+    return insertRoutineRowIfSlotFree(this.db, run);
   }
+
 
   /** The run that claimed `(scheduleId, scheduledAt)`, if any — the inverse lookup of the slot index. */
   scheduledRunBySlot(scheduleId: string, scheduledAt: number): ScheduledTaskRun | undefined {
     const row = this.db
-      .prepare('SELECT * FROM scheduled_task_runs WHERE schedule_id = ? AND scheduled_at = ?')
+      .prepare("SELECT * FROM work_items WHERE kind = 'routine_run' AND schedule_id = ? AND scheduled_at = ?")
       .get(scheduleId, scheduledAt) as Record<string, unknown> | undefined;
-    return row ? toScheduledTaskRun(row) : undefined;
+    return row ? readRoutineRun(row as unknown as WorkItemRow, '') : undefined;
   }
+
 
   /**
    * Claim a scheduled slot and advance the plan, in one `BEGIN IMMEDIATE` (S-b / D151).
@@ -1543,6 +1423,9 @@ export class BotDb {
     enabled: boolean;
     now: number;
   }): { claimed: true; run: ScheduledTaskRun; schedule: ScheduledTask } | { claimed: false; run: ScheduledTaskRun } {
+    // 事务结构不动（读槽位 → 插运行行 → 改计划）：C1-f2 只把「运行行」那一半换成 `work_items`
+    // （`insertScheduledTaskRunIfSlotFree` / `scheduledRunBySlot` / `deleteRoutineRow`），`scheduled_tasks` 的
+    // UPDATE 留在计划表上——计划不搬（规格 §2）。
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const scheduledAt = input.run.scheduledAt ?? null;
@@ -1580,7 +1463,7 @@ export class BotDb {
         .run(input.nextRunAt ?? null, input.enabled ? 1 : 0, input.run.id, input.now, input.run.scheduleId);
       if (Number(updated.changes ?? 0) === 0) {
         // No such plan any more: the run row we just wrote is an orphan, so put it back to the way it was.
-        this.db.prepare('DELETE FROM scheduled_task_runs WHERE id = ?').run(input.run.id);
+        deleteRoutineRow(this.db, input.run.id);
         this.db.exec('COMMIT');
         return { claimed: false, run: input.run };
       }
@@ -1596,10 +1479,14 @@ export class BotDb {
     }
   }
 
+
   getScheduledTaskRun(id: string): ScheduledTaskRun | undefined {
-    const row = this.db.prepare('SELECT * FROM scheduled_task_runs WHERE id = ?').get(id) as Record<string, unknown> | undefined;
-    return row ? toScheduledTaskRun(row) : undefined;
+    const row = this.db
+      .prepare("SELECT * FROM work_items WHERE id = ? AND kind = 'routine_run'")
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? readRoutineRun(row as unknown as WorkItemRow, '') : undefined;
   }
+
 
   /**
    * Run history, newest first — the panel (`/api/schedules/:id/runs`, 30 rows) and `schedule_task` `action: 'runs'`
@@ -1619,28 +1506,34 @@ export class BotDb {
   listScheduledTaskRuns(filter: { scheduleId?: string; botId?: string; status?: ScheduledRunStatus; limit?: number } = {}): ScheduledTaskRun[] {
     const limit = filter.limit ?? (filter.scheduleId ? 50 : 200);
     const rowsOf = (sql: string, ...params: (string | number)[]) =>
-      (this.db.prepare(sql).all(...params) as Record<string, unknown>[]).map(toScheduledTaskRun);
+      (this.db.prepare(sql).all(...params) as Record<string, unknown>[]).map((row) =>
+        readRoutineRun(row as unknown as WorkItemRow, ''),
+      );
 
     let runs: ScheduledTaskRun[];
     if (!filter.scheduleId) {
-      runs = rowsOf('SELECT * FROM scheduled_task_runs ORDER BY started_at DESC, id DESC LIMIT ?', limit);
+      runs = rowsOf(
+        "SELECT * FROM work_items WHERE kind = 'routine_run' ORDER BY started_at DESC, id DESC LIMIT ?",
+        limit,
+      );
     } else if (filter.status) {
       runs = rowsOf(
-        'SELECT * FROM scheduled_task_runs WHERE schedule_id = ? ORDER BY started_at DESC, id DESC LIMIT ?',
+        `SELECT * FROM work_items WHERE kind = 'routine_run' AND schedule_id = ?
+         ORDER BY started_at DESC, id DESC LIMIT ?`,
         filter.scheduleId,
         limit,
       );
     } else {
       const real = rowsOf(
-        `SELECT * FROM scheduled_task_runs
-         WHERE schedule_id = ? AND status <> 'skipped'
+        `SELECT * FROM work_items
+         WHERE kind = 'routine_run' AND schedule_id = ? AND status <> 'skipped'
          ORDER BY started_at DESC, id DESC LIMIT ?`,
         filter.scheduleId,
         limit,
       );
       const skipped = rowsOf(
-        `SELECT * FROM scheduled_task_runs
-         WHERE schedule_id = ? AND status = 'skipped'
+        `SELECT * FROM work_items
+         WHERE kind = 'routine_run' AND schedule_id = ? AND status = 'skipped'
          ORDER BY started_at DESC, id DESC LIMIT ?`,
         filter.scheduleId,
         Math.ceil(limit / 2),
@@ -1655,6 +1548,7 @@ export class BotDb {
     });
   }
 
+
   /**
    * The newest cron run executed in `conversationId` (a `sched:` worker session) — the `whoIs()` fallback.
    *
@@ -1666,8 +1560,9 @@ export class BotDb {
     const row = this.db.prepare(SCHEDULED_RUN_BY_WORKER_SQL).get(conversationId) as
       | Record<string, unknown>
       | undefined;
-    return row ? toScheduledTaskRun(row) : undefined;
+    return row ? readRoutineRun(row as unknown as WorkItemRow, '') : undefined;
   }
+
 
   // ------------------------------------------------- work decisions + progress rate (C1-d)
 
@@ -1802,41 +1697,13 @@ export class BotDb {
    * query, so the next prune of an existing database applies it.
    */
   pruneScheduledTaskRuns(keepPerSchedule = SCHEDULE_RUNS_PER_TASK): number {
-    if (keepPerSchedule < 0) return 0;
-    let removed = 0;
-    const orphanRes = this.db
-      .prepare(
-        `DELETE FROM scheduled_task_runs
-         WHERE status <> 'running' AND schedule_id NOT IN (SELECT id FROM scheduled_tasks)`,
-      )
-      .run();
-    removed += Number(orphanRes.changes ?? 0);
-
-    const realPool = this.db.prepare(
-      `DELETE FROM scheduled_task_runs
-       WHERE schedule_id = ? AND status NOT IN ('running', 'skipped') AND id NOT IN (
-         SELECT id FROM scheduled_task_runs
-         WHERE schedule_id = ? AND status NOT IN ('running', 'skipped')
-         ORDER BY started_at DESC, id DESC LIMIT ?
-       )`,
-    );
-    const skippedPool = this.db.prepare(
-      `DELETE FROM scheduled_task_runs
-       WHERE schedule_id = ? AND status = 'skipped' AND id NOT IN (
-         SELECT id FROM scheduled_task_runs
-         WHERE schedule_id = ? AND status = 'skipped'
-         ORDER BY COALESCE(scheduled_at, started_at) DESC, started_at DESC, id DESC LIMIT ?
-       )`,
-    );
-
-    const scheduleIds = this.db.prepare('SELECT id FROM scheduled_tasks').all() as { id: string }[];
-    for (const { id } of scheduleIds) {
-      removed += Number(realPool.run(id, id, keepPerSchedule).changes ?? 0);
-      removed += Number(skippedPool.run(id, id, keepPerSchedule).changes ?? 0);
-    }
-    return removed;
+    // 语句搬到 `work-items-mutate.ts` 的 `pruneRoutineRows`：同样两池（真实池按 `started_at`、
+    // skipped 池按槽位 `COALESCE(scheduled_at, started_at)`）、`kind='routine_run'`、孤儿一并清，阈值不变
+    // （D43 / G-46 / D157）。`keep < 0` 仍然什么都不删。
+    return pruneRoutineRows(this.db, keepPerSchedule);
   }
 }
+
 
 export interface ApprovalRequest {
   id: string;
@@ -1863,63 +1730,6 @@ export interface AuditEntry {
   capability: string;
   decision: string;
   detail: string;
-}
-
-function toTask(row: Record<string, unknown>): BoardTask {
-  return {
-    id: String(row.id),
-    title: String(row.title),
-    spec: String(row.spec),
-    priority: String(row.priority) as BoardTask['priority'],
-    status: String(row.status) as TaskStatus,
-    fromBotId: String(row.from_bot_id),
-    fromConversationId: String(row.from_conversation_id),
-    toBotId: String(row.to_bot_id),
-    conversationId: row.conversation_id === null ? null : String(row.conversation_id),
-    taskConversationId:
-      row.task_conversation_id === null || row.task_conversation_id === undefined || row.task_conversation_id === ''
-        ? undefined
-        : String(row.task_conversation_id),
-    runtimeTaskId: row.runtime_task_id === null ? null : String(row.runtime_task_id),
-    depth: Number(row.depth),
-    progress: String(row.progress),
-    result: String(row.result),
-    error: String(row.error),
-    createdAt: Number(row.created_at),
-    updatedAt: Number(row.updated_at),
-    completedAt: row.completed_at === null ? null : Number(row.completed_at),
-    turns: row.turns === null ? undefined : Number(row.turns),
-    cost: row.cost === null ? undefined : Number(row.cost),
-    failureReason: String(row.failure_reason ?? ''),
-    resumeRound: Number(row.resume_round ?? 0),
-  };
-}
-
-function toSubagent(row: Record<string, unknown>): SubagentRun {
-  return {
-    id: String(row.id),
-    botId: String(row.bot_id),
-    parentConversationId: String(row.parent_conversation_id),
-    subagentConversationId:
-      row.subagent_conversation_id === null || row.subagent_conversation_id === undefined || row.subagent_conversation_id === ''
-        ? null
-        : String(row.subagent_conversation_id),
-    runtimeTaskId: row.runtime_task_id === null || row.runtime_task_id === undefined ? null : String(row.runtime_task_id),
-    continueOf:
-      row.continue_of === null || row.continue_of === undefined || row.continue_of === '' ? null : String(row.continue_of),
-    round: row.round === null || row.round === undefined ? 1 : Number(row.round),
-    title: String(row.title),
-    spec: String(row.spec),
-    status: String(row.status) as TaskStatus,
-    progress: String(row.progress ?? ''),
-    result: String(row.result ?? ''),
-    error: String(row.error ?? ''),
-    turns: row.turns === null || row.turns === undefined ? undefined : Number(row.turns),
-    cost: row.cost === null || row.cost === undefined ? undefined : Number(row.cost),
-    createdAt: Number(row.created_at),
-    updatedAt: Number(row.updated_at),
-    completedAt: row.completed_at === null || row.completed_at === undefined ? null : Number(row.completed_at),
-  };
 }
 
 function toApproval(row: Record<string, unknown>): ApprovalRequest {
@@ -1999,35 +1809,6 @@ function toWorkDecision(row: Record<string, unknown>): WorkDecision {
         ? undefined
         : { ...(optionId ? { optionId } : {}), ...(text ? { text } : {}), at: answeredAt },
     createdAt: Number(row.created_at),
-  };
-}
-
-function toScheduledTaskRun(row: Record<string, unknown>): ScheduledTaskRun {
-  return {
-    id: String(row.id),
-    scheduleId: String(row.schedule_id),
-    botId: String(row.bot_id),
-    trigger: String(row.trigger) === 'manual' ? 'manual' : 'scheduled',
-    status: String(row.status) as ScheduledRunStatus,
-    workerConversationId:
-      row.worker_conversation_id === null || row.worker_conversation_id === undefined
-        ? null
-        : String(row.worker_conversation_id),
-    runtimeTaskId:
-      row.runtime_task_id === null || row.runtime_task_id === undefined ? null : String(row.runtime_task_id),
-    startedAt: Number(row.started_at),
-    completedAt: row.completed_at === null || row.completed_at === undefined ? null : Number(row.completed_at),
-    turns: row.turns === null || row.turns === undefined ? undefined : Number(row.turns),
-    cost: row.cost === null || row.cost === undefined ? undefined : Number(row.cost),
-    result: String(row.result ?? ''),
-    error: String(row.error ?? ''),
-    notifiedAt: row.notified_at === null || row.notified_at === undefined ? null : Number(row.notified_at),
-    scheduledAt: row.scheduled_at === null || row.scheduled_at === undefined ? null : Number(row.scheduled_at),
-    skipReason:
-      row.skip_reason === 'overlap' || row.skip_reason === 'restart-miss'
-        ? row.skip_reason
-        : null,
-    wokenAt: row.woken_at === null || row.woken_at === undefined ? null : Number(row.woken_at),
   };
 }
 

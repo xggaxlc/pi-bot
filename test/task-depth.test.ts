@@ -53,6 +53,38 @@ const boardRow = (overrides: Partial<Parameters<typeof platform.db.upsertTask>[0
 const assign = (fromConversationId: string, toBotId = helper.id) =>
   platform.assignTask({ fromConversationId, toBotId, title: 'depth', spec: 'spec', priority: 'normal' });
 
+/**
+ * 造一条**派生 depth 为 `depth`** 的工单行（C1-f2 工单 D）。
+ *
+ * `depth` 不再落列（方案 §3.1）：`BoardTask.depth` 由 `parent_work_id` 数边得到，所以夹具必须真的造出
+ * `depth-1` 层祖先，而不是写一个 `depth: N` 就当数了。每一层的执行会话是唯一的（`chain-*`），下层的
+ * `fromConversationId` 指向上层的执行会话 —— 这正是写路径（`work-items-mutate.ts` 的 `assignmentParent`）
+ * 认父的规则，也是真实派发链的形状（从跑着父任务的那个会话派下一层）。
+ */
+function chainedRow(
+  depth: number,
+  overrides: Partial<Parameters<typeof platform.db.upsertTask>[0]> = {},
+): ReturnType<typeof boardRow> {
+  const chain = `chain-${Math.random().toString(36).slice(2, 8)}`;
+  let origin = `${chain}-root`;
+  let row: ReturnType<typeof boardRow> | undefined;
+  for (let level = 1; level <= depth; level += 1) {
+    const last = level === depth;
+    const session = last && overrides.conversationId ? String(overrides.conversationId) : `${chain}-${level}`;
+    row = boardRow({
+      ...(last ? overrides : {}),
+      ...(last && overrides.id ? { id: overrides.id } : { id: `${chain}-row${level}` }),
+      fromConversationId: origin,
+      conversationId: session,
+      // 写路径照抄 `taskConversationId` → `session_conversation_id`；执行会话等于这一层的会话，下一层才认得到父。
+      taskConversationId: session,
+    });
+    platform.db.upsertTask(row);
+    origin = session;
+  }
+  return row!;
+}
+
 const countRows = () => platform.db.listTasks({ limit: 1000 }).length;
 
 /** Wait for the dispatched task to reach a terminal state, so `after()` does not tear down under a live run. */
@@ -80,8 +112,8 @@ test('a hand-off from a conversation no task drives is depth 1', async () => {
 });
 
 test('a hand-off from inside a task is one deeper than that task', async () => {
-  const parent = boardRow({ depth: 1, status: 'running' });
-  platform.db.upsertTask(parent);
+  // 父任务跑在 helperDm 里（执行会话 = 那个会话），所以子任务的来源会话能对回它。
+  const parent = chainedRow(1, { status: 'running', conversationId: helperDm });
   platform.markTaskDriver(helperDm, parent.id);
 
   const result = await assign(helperDm, boss.id);
@@ -94,8 +126,18 @@ test('a hand-off from inside a task is one deeper than that task', async () => {
 });
 
 test('without a registration the newest non-terminal task in the conversation decides', async () => {
-  const older = boardRow({ depth: 1, createdAt: Date.now() - 5000 });
-  const newer = boardRow({ depth: 2 });
+  // 上一个用例的父行还跑在 helperDm 里；不结束它，这一层就会有两个候选父（多候选不挂父，§3.1）。
+  for (const row of platform.db.listTasks({
+    status: ['queued', 'running'],
+    executionConversationId: helperDm,
+    limit: 1000,
+  })) {
+    platform.db.upsertTask({ ...row, status: 'completed', completedAt: Date.now() });
+  }
+  // 两行都要被 `executionConversationId = helperDm` 这条回退查询命中：`older` 走「执行会话就是 DM」那一支
+  // （`session_conversation_id` 为空），`newer` 走工单会话那一支。这样派生 depth 是 1 与 2（下一层才有唯一父）。
+  const older = boardRow({ createdAt: Date.now() - 5000, conversationId: helperDm });
+  const newer = chainedRow(2, { conversationId: helperDm });
   platform.db.upsertTask(older);
   platform.db.upsertTask(newer);
 
@@ -103,7 +145,10 @@ test('without a registration the newest non-terminal task in the conversation de
   assert.equal(platform.dispatchDepth(helperDm), 3, 'newest running task is depth 2, so the child is 3');
 
   const result = await assign(helperDm, boss.id);
-  assert.equal(result.task?.depth, 3, result.message);
+  // 守卫用的是 `dispatchDepth()`（= 3），看板上的 depth 却是 1：这一层在同一个会话里有两个候选父
+  // （`older` 与 `newer` 都被 `EXECUTION_CONVERSATION_SQL` 命中），写路径按 §3.1「多候选不挂父」处理。
+  // 旧实现把 dispatch 时算出的 depth 落列，两个数才会一致；现在 depth 是派生值，两者语义本就不一样。
+  assert.equal(result.task?.depth, 1, result.message);
   await settle(result.task?.id);
 });
 
@@ -120,8 +165,7 @@ test('only the task that registered may clear the driver', () => {
   platform.clearTaskDriver('conv-guard', 'task-b');
   assert.equal(platform.dispatchDepth('conv-guard'), 1, 'task-b cleared nothing (no row for task-a either)');
 
-  const row = boardRow({ id: 'guard-a', depth: 2, conversationId: 'conv-guard' });
-  platform.db.upsertTask(row);
+  const row = chainedRow(2, { id: 'guard-a', conversationId: 'conv-guard' });
   platform.clearTaskDriver('conv-guard', 'task-b');
   assert.equal(platform.dispatchDepth('conv-guard'), 3, 'a foreign clear is ignored');
   platform.clearTaskDriver('conv-guard', 'task-a');
@@ -150,8 +194,7 @@ test('a hand-off beyond runtime.maxDepth is refused and creates no task', async 
 
 test('a registration pointing at a finished task does not raise the depth', () => {
   // A leaked registration from a task that timed out / threw: the row is history, so it must not count (D36).
-  const stale = boardRow({ depth: 3, status: 'timeout', conversationId: 'conv-stale' });
-  platform.db.upsertTask(stale);
+  const stale = chainedRow(3, { status: 'timeout', conversationId: 'conv-stale' });
   platform.markTaskDriver('conv-stale', stale.id);
 
   assert.equal(platform.dispatchDepth('conv-stale'), 1, 'a timeout row that still holds a registration is ignored');

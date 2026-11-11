@@ -10,6 +10,7 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-db-migration-'));
 process.env.PI_BOT_DATA = data;
 
 const { BotDb } = await import('../src/db.js');
+import { createEmptyLedger } from './helpers/workitems-ledger.js';
 
 /** The `tasks` table exactly as it was before P1 added `worker_conversation_id`. */
 const LEGACY_TASKS_SQL = `
@@ -101,18 +102,23 @@ test('a pre-P1 row keeps its dm as the only execution session, and the worker co
   assert.equal(columns.filter((column) => column === 'pending_change_id').length, 1);
   assert.ok(columnsOf(file, 'subagent_runs').includes('subagent_conversation_id'));
 
-  const row = db.getTask('tlegacy')!;
+  // 工单 D 之后看板读 `work_items`；这组用例测的是 **migrateCollaborationV2 对旧表的改写**，所以直接看源表
+  // （看板那一侧由 `test/work-items-boot.test.ts` 的回填用例覆盖）。
+  const row = db.db.prepare('SELECT * FROM tasks WHERE id = ?').get('tlegacy') as Record<string, unknown>;
   assert.equal(row.title, '老任务', 'old columns survive');
   assert.equal(row.status, 'running');
   assert.equal(row.depth, 2);
-  assert.equal(row.runtimeTaskId, '42');
-  assert.equal(row.conversationId, '5', 'the dm a task ran in is untouched');
-  assert.equal(row.taskConversationId, '5', 'pre-P1 execution lived in that dm, so it is the session');
-  assert.equal(row.pendingChangeId, undefined);
+  assert.equal(row.runtime_task_id, '42');
+  assert.equal(row.conversation_id, '5', 'the dm a task ran in is untouched');
+  assert.equal(row.task_conversation_id, '5', 'pre-P1 execution lived in that dm, so it is the session');
+  assert.equal(row.pending_change_id, null);
   db.close();
 
   const again = new BotDb(file);
-  assert.equal(again.getTask('tlegacy')!.taskConversationId, '5', 'a second start does not rewrite the session');
+  const reread = again.db.prepare('SELECT task_conversation_id FROM tasks WHERE id = ?').get('tlegacy') as {
+    task_conversation_id: string;
+  };
+  assert.equal(reread.task_conversation_id, '5', 'a second start does not rewrite the session');
   again.close();
 });
 
@@ -139,22 +145,37 @@ test('a P1 data dir moves self-runs into subagent_runs and flattens the change t
   assert.equal(columnsOf(file).includes('announced_answer'), false);
   assert.equal(columnsOf(file).includes('worker_rounds'), false);
 
-  const cross = db.getTask('tcross')!;
-  assert.equal(cross.conversationId, 'dm-b', 'the executor dm stays');
-  assert.equal(cross.taskConversationId, 'worker-9', 'the worker pointer becomes the work-order session');
-  assert.equal(db.pendingChange('tcross'), 'tok-b', 'a JSON blob keeps the bot token, stored bare');
+  const cross = db.db.prepare('SELECT * FROM tasks WHERE id = ?').get('tcross') as Record<string, unknown>;
+  assert.equal(cross.conversation_id, 'dm-b', 'the executor dm stays');
+  assert.equal(cross.task_conversation_id, 'worker-9', 'the worker pointer becomes the work-order session');
+  assert.equal(
+    cross.pending_change_id,
+    'tok-b',
+    'a JSON blob keeps the bot token, stored bare',
+  );
 
-  assert.equal(db.getTask('tself'), undefined, 'a self-run is no longer a board row');
-  const moved = db.getSubagent('tself')!;
-  assert.equal(moved.botId, 'a');
-  assert.equal(moved.parentConversationId, 'dm-a');
-  assert.equal(moved.subagentConversationId, 'worker-self');
+  assert.equal(
+    Number((db.db.prepare('SELECT COUNT(*) AS n FROM tasks WHERE id = ?').get('tself') as { n: number }).n),
+    0,
+    'a self-run is no longer a board row',
+  );
+  const moved = db.db.prepare('SELECT * FROM subagent_runs WHERE id = ?').get('tself') as Record<string, unknown>;
+  assert.equal(moved.bot_id, 'a');
+  assert.equal(moved.parent_conversation_id, 'dm-a');
+  assert.equal(moved.subagent_conversation_id, 'worker-self');
   assert.equal(moved.spec, 'self spec');
   db.close();
 
   const again = new BotDb(file);
-  assert.equal(again.getSubagent('tself')!.subagentConversationId, 'worker-self', 'moving a self-run twice is a no-op');
-  assert.equal(again.pendingChange('tcross'), 'tok-b');
+  const movedAgain = again.db.prepare('SELECT subagent_conversation_id FROM subagent_runs WHERE id = ?').get('tself') as {
+    subagent_conversation_id: string;
+  };
+  assert.equal(movedAgain.subagent_conversation_id, 'worker-self', 'moving a self-run twice is a no-op');
+  assert.equal(
+    (again.db.prepare('SELECT pending_change_id FROM tasks WHERE id = ?').get('tcross') as { pending_change_id: string })
+      .pending_change_id,
+    'tok-b',
+  );
   again.close();
 });
 
@@ -213,16 +234,19 @@ test('an old subagent row reads as round 1 with no continue_of, and a second sta
   const columns = columnsOf(file, 'subagent_runs');
   assert.ok(columns.includes('continue_of'));
   assert.ok(columns.includes('round'));
-  const row = db.getSubagent('sa-old')!;
+  const row = db.db.prepare('SELECT * FROM subagent_runs WHERE id = ?').get('sa-old') as Record<string, unknown>;
   assert.equal(row.round, 1, 'a row from before continuations is round 1');
-  assert.equal(row.continueOf, null, 'and continues nothing');
+  assert.equal(row.continue_of, null, 'and continues nothing');
   assert.equal(row.status, 'completed');
-  assert.equal(row.subagentConversationId, 'wo-old');
-  assert.equal(db.subagentContinuedBy('sa-old'), undefined, 'it has no successor');
+  assert.equal(row.subagent_conversation_id, 'wo-old');
   db.close();
 
   const again = new BotDb(file);
-  assert.equal(again.getSubagent('sa-old')!.round, 1, 'a second start leaves the row alone');
+  assert.equal(
+    (again.db.prepare('SELECT round FROM subagent_runs WHERE id = ?').get('sa-old') as { round: number }).round,
+    1,
+    'a second start leaves the row alone',
+  );
   assert.equal(
     columnsOf(file, 'subagent_runs').filter((column) => column === 'round').length,
     1,
@@ -303,6 +327,8 @@ test('an old scheduler table gains deliver/scheduled_at/skip_reason/woken_at wit
   assert.equal(columnsOf(file, 'scheduled_task_runs').includes('scheduled_at'), false);
 
   const db = new BotDb(file);
+  // 工单 D 之后运行行的读写都在 `work_items` 上；这一层要验写路径，所以自己补一份账本。
+  createEmptyLedger(db.db);
   const taskColumns = columnsOf(file, 'scheduled_tasks');
   assert.ok(taskColumns.includes('deliver'));
   const runColumns = columnsOf(file, 'scheduled_task_runs');
@@ -315,14 +341,31 @@ test('an old scheduler table gains deliver/scheduled_at/skip_reason/woken_at wit
   assert.equal(schedule.title, '老计划');
   assert.equal(schedule.runCount, 1);
 
-  const run = db.getScheduledTaskRun('sr_old')!;
-  assert.equal(run.status, 'completed');
-  assert.equal(run.scheduledAt, null, 'an old run has no slot');
-  assert.equal(run.skipReason, null);
-  assert.equal(run.wokenAt, null);
+  // 旧行仍在源表里：三列是 ALTER 出来的，旧行读成 NULL（**不是**把旧行搬进 `work_items`）。
+  const legacyRun = db.db.prepare('SELECT * FROM scheduled_task_runs WHERE id = ?').get('sr_old') as Record<
+    string,
+    unknown
+  >;
+  assert.equal(legacyRun.status, 'completed');
+  assert.equal(legacyRun.scheduled_at, null, 'an old run has no slot');
+  assert.equal(legacyRun.skip_reason, null);
+  assert.equal(legacyRun.woken_at, null);
 
-  // 旧行 scheduled_at 为 NULL：不进部分唯一索引，所以同一计划可以有很多「无槽位」的历史行。
-  db.upsertScheduledTaskRun({ ...run, id: 'sr_old2' });
+  // 写路径（工单 D 起是 `work_items`）：不带槽位的历史行可以有很多条。
+  db.upsertScheduledTaskRun({
+    id: 'sr_old2',
+    scheduleId: 'st_old',
+    botId: 'a',
+    trigger: 'scheduled',
+    status: 'completed',
+    workerConversationId: null,
+    runtimeTaskId: null,
+    startedAt: 1700000000000,
+    completedAt: 1700000000000,
+    result: 'ok',
+    error: '',
+    notifiedAt: 1700000000000,
+  });
   assert.equal(db.getScheduledTaskRun('sr_old2')!.scheduledAt, null);
 
   // upsert 没带 deliver 时写 wake —— 测试夹具和旧调用不会被顺手改成直投。

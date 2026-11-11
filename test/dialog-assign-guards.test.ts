@@ -77,6 +77,33 @@ const assign = (args: Record<string, unknown>, fromConversationId: string): Prom
 
 const countRows = () => platform.db.listTasks({ limit: 1000 }).length;
 
+/**
+ * 造一条**派生 depth 为 `depth`**、执行会话为 `conversationId` 的工单链，返回最外层那行（C1-f2 工单 D）。
+ *
+ * `BoardTask.depth` 不落列（方案 §3.1），由 `parent_work_id` 数边：夹具必须真的造出 `depth-1` 层祖先。
+ * 不能直接改写真派出去的那行：`assignment.ts` 在派发后会把 `taskConversationId` 写成自己的工单会话
+ * （并改写 status），夹具写进去的值会被盖掉——所以「上一层的 driver」用这里的行，而不是上一次派发的那行。
+ */
+function chainRow(conversationId: string, depth: number): Row {
+  const tag = `chain-${Math.random().toString(36).slice(2, 8)}`;
+  let origin = `${tag}-root`;
+  let row = boardRow({});
+  for (let level = 1; level <= depth; level += 1) {
+    const last = level === depth;
+    const session = last ? conversationId : `${tag}-${level}`;
+    row = boardRow({
+      id: last ? `${tag}-top` : `${tag}-${level}`,
+      fromConversationId: origin,
+      conversationId: session,
+      // 执行会话 = 这一层的会话，下层的 `fromConversationId` 才对得回父。
+      taskConversationId: session,
+    });
+    platform.db.upsertTask(row);
+    origin = session;
+  }
+  return row;
+}
+
 /** Wait for an accepted hand-off to reach a terminal state, so nothing is still running when the next case starts. */
 async function settle(taskId: string | null | undefined): Promise<void> {
   if (!taskId) return;
@@ -143,12 +170,12 @@ test('超过 runtime.maxDepth：先调小上限再构造链条，第三层被拒
     const level1Id = level1.details!.taskId!;
     assert.equal(platform.db.getTask(level1Id)!.depth, 1, 'the first hand-off of a chain is depth 1');
 
-    // That task ran in beta's dm. Its run has already ended (no model), so mark the row live again: `running` with a
-    // registered driver is exactly the state a *running* task leaves, and it is what the depth of the next hand-off
-    // is computed from.
-    platform.db.upsertTask({ ...platform.db.getTask(level1Id)!, status: 'running', completedAt: null });
-    platform.markTaskDriver(betaDm, level1Id);
-    drivers.push([betaDm, level1Id]);
+    // The driver of beta's dm: a task of derived depth 1 that runs **in** betaDm — the state a running task leaves
+    // for the next hand-off. It is a fixture row, not `level1Id`: the runner rewrites the real row's work-order
+    // session after dispatch (see `chainRow`), so a synthetic one is the only stable shape here.
+    const driver1 = chainRow(betaDm, 1);
+    platform.markTaskDriver(betaDm, driver1.id);
+    drivers.push([betaDm, driver1.id]);
 
     // Level 2 is still inside the limit, so it must be accepted (the guard is a limit, not a blanket refusal).
     const level2 = await assign({ to: gamma.id, title: '二层', spec: '二层 spec' }, betaDm);
@@ -156,9 +183,9 @@ test('超过 runtime.maxDepth：先调小上限再构造链条，第三层被拒
     const level2Id = level2.details!.taskId!;
     assert.equal(platform.db.getTask(level2Id)!.depth, 2, 'one level deeper than the task that dispatched it');
 
-    platform.db.upsertTask({ ...platform.db.getTask(level2Id)!, status: 'running', completedAt: null });
-    platform.markTaskDriver(gammaDm, level2Id);
-    drivers.push([gammaDm, level2Id]);
+    const driver2 = chainRow(gammaDm, 2);
+    platform.markTaskDriver(gammaDm, driver2.id);
+    drivers.push([gammaDm, driver2.id]);
 
     // Level 3 is over the limit: refused, and nothing is written.
     const before = countRows();
@@ -180,6 +207,11 @@ test('超过 runtime.maxDepth：先调小上限再构造链条，第三层被拒
     await settle(level2Id);
   } finally {
     for (const [conversationId, taskId] of drivers) platform.clearTaskDriver(conversationId, taskId);
+    // `chainRow` 造的行也是 `running`，会占着目标的并发槽（下一个用例要独占一个）。
+    for (const row of platform.db.listTasks({ limit: 1000 })) {
+      if (!row.id.startsWith('chain-') || !['queued', 'running'].includes(row.status)) continue;
+      platform.db.upsertTask({ ...row, status: 'completed', completedAt: Date.now() });
+    }
     writeGlobalSettings({ 'runtime.maxDepth': null, 'runtime.concurrency': null });
   }
 });

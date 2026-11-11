@@ -22,6 +22,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 const { createHealthRouter, getHealthStatus, HEALTH_DB_PROBE_TTL_MS } = await import('../src/health.js');
 const { createCrashHandlers, describeCrashKind } = await import('../src/runtime/crash.js');
 const { BotDb, BOT_DB_SCHEMA_VERSION } = await import('../src/db.js');
+import { createEmptyLedger } from './helpers/workitems-ledger.js';
 const { migrationStatus, recordMigration, resetMigrationStatus } = await import(
   '../src/runtime/migration-status.js'
 );
@@ -212,12 +213,14 @@ test('BotDb.probeHealth：能读能写时 ok，库关掉后 ok:false 且只给�
 
 test('BotDb.countInFlightWork：终态不算在途，三条计数各自归位', () => {
   const db = new BotDb();
+  // 读写在工单 D 之后都打在 `work_items` 上；直接 `new BotDb()` 的夹具自己补一次空账本（生产的
+  // `bootWorkItems()` 做的是同一件事，见 `test/helpers/workitems-ledger.ts`）。
+  createEmptyLedger(db.db);
   assert.deepEqual(db.countInFlightWork(), { tasks: 0, subagents: 0, schedules: 0, total: 0 });
   const now = Date.now();
   const insert = db.db.prepare(
-    `INSERT INTO tasks (id, title, spec, priority, status, from_bot_id, from_conversation_id, to_bot_id,
-       created_at, updated_at)
-     VALUES (?, ?, 'x', 'normal', ?, 'a', 'c1', 'b', ?, ?)`,
+    `INSERT INTO work_items (id, kind, owner_bot_id, executor_bot_id, title, spec, status, created_at, updated_at)
+     VALUES (?, 'assignment', 'a', 'b', ?, 'x', ?, ?, ?)`,
   );
   for (const [id, status] of [
     ['t-queued', 'queued'],

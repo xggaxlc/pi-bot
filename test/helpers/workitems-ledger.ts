@@ -1,0 +1,29 @@
+/**
+ * 一张只带账本的 `bot.db`（C1-f2 工单 D）。
+ *
+ * 生产里 `work_items` / `work_ledger_meta` 由 `Platform.start()` 里的 `bootWorkItems()` 建（方案 §1.2）。
+ * 直接 `new BotDb()` 的夹具没有那条启动路径，而读写自工单 D 起都打在 `work_items` 上，所以在这里补同一步：
+ * 调写模块的 `createWorkItemsSchema()`（**不是**第二套 DDL）+ 一行 `phase=backfilled` 全 0 的 meta，
+ * 与 `bootWorkItems()` 的「空库首启」逐字一致（`test/work-items-boot.test.ts` 的 N1 钉的就是那个形状）。
+ *
+ * 不要往这种库里再插旧三表（`tasks` / `subagent_runs` / `scheduled_task_runs`）的行然后指望看板读得到：
+ * 那是**回填**的活（`backfillWorkItems` / `bootWorkItems`），不是接线之后读路径的活。
+ */
+import type { DatabaseSync } from 'node:sqlite';
+import { createWorkItemsSchema } from '../../src/runtime/work-items-write.js';
+
+export function createEmptyLedger(db: DatabaseSync, now: number = Date.now()): void {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    createWorkItemsSchema(db);
+    db.prepare(
+      `INSERT INTO work_ledger_meta (id, phase, tasks_n, subagent_n, routine_n, migrated_at)
+       VALUES (1, 'backfilled', 0, 0, 0, ?)
+       ON CONFLICT(id) DO NOTHING`,
+    ).run(now);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
