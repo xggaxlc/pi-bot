@@ -81,6 +81,7 @@ npm run prompt:snapshot
 | 「全部停止」的「不停定时运行」用 stub 验 | 没有真 background task 就造不出「在跑」，误杀也照样绿。见 `test/stop-all-scheduled.test.ts` |
 | 「全部停止」写成整树 `abort({background:true})` | 会连带停定时运行，且看板/分身行停在「进行中」；逐项走 `cancelTask`/`cancelSubagent`（D147） |
 | 「全部停止」的按钮数字 / 工具文案与事实不符 | 按钮数字只数**本 Bot 自己发起的**工单（别人派来的 inbound 不算，分身也不进数字），口径照搬 `listInitiated` 的任务一半（`web/src/lib/stoppableCount.ts`），别再写回 `toBotId === 本 Bot \|\| fromBotId === 本 Bot`（G-24）；「停没停对话回合」只读平台**动手前**的 `StopAllResult.turn`，不能用「一项都没停所以肯定停了这一轮」反推（G-25） |
+| 延迟工具（`deferred`）又被提示词点名 | 模型会去调一个当轮没有的工具。能力清单跳过滤掉的那一档，`prompts/kernel/*.md` 里不许写它们的名字；门禁 `test/prompt-resident-tools.test.ts`。见 D174 |
 | `bash` 未传 `timeout` | 默认 600s（D136）。长任务显式传秒数，别改全局 |
 | 会话绑了远程机器（`app.thread.env` / `bot.yaml` 的 `defaultEnv`）后仍按本机路径想问题 | `bash` / `read` / `write` / `edit` / `list_dir` / `send_file` 全在**那台机器**上、调用里**没有 `machine` 参数**；远程失败（没配 / 停用 / 未知主机 / 断线）一律报错，**绝不落回本机**。`remote_bash` 仍是「临时看另一台」。见 D169 |
 | 手工回滚 / 降级直接 `git` 回退 + 重启 | 升级有在途闸门、回滚没有：旧版本把在途分身判 `failed` + `orphaned(task_too_old)`，**父会话收不到通知**。回滚前跑 `npm run upgrade:rollback-check`（复用 `checkInFlightWork()`，不要另写状态列表）；它退出 2（缺 `runtime.db` / 读失败）**不算通过**。真的留下了「看板 `running`、运行时没人推进」的行时，`/health.staleWork` 与 `GET /api/system/stale-work` 必须能看见（判据/阈值在 `src/runtime/stale-work.ts`），**不要把这种行做成静默容忍**。见 G-29/G-30/G-31 + `pitfalls.md` |

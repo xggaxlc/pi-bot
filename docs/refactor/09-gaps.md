@@ -4,12 +4,13 @@
 > 范围：00–08 没覆盖的问题。每项都对照代码核实过；**查过、没发现实际问题的方向不列**（见 §3）。
 > 标注：【事实】读代码 / 实测；【推断】未运行验证；【待测】需实测（给测法）。实测都在临时数据目录、进程内 `app.request()` 完成，没有起监听端口，也没有连任何实例。
 > 档位：**体验 / 稳定（含安全）/ 可维护**；优先级 P0（Phase 0 就做）> P1 > P2 > P3。
-> 修订：第 2 轮 review——G-1 已由 PR #92 修复（D132），遗留风险拆成 G-1a/b/c；G-2、G-3 进 Phase 0；G-3、G-6 措辞修正；补“路径穿越已核实不存在”（见 [review-response-r2.md](review-response-r2.md)）。r3（2026-11-10）：并入 QA 验收发现的 G-15…G-19（对照 origin/master @ 61e3766 复核行号；建议相对 QA 草稿有取舍，见各条）。r4（2026-11-11）：并入 QA 验收 Phase 1 批次发现的 G-20…G-28（T-k / W-b / W-d / C1-c / C1-d 验收产出；行号对照 origin/master @ f7b1e04）。r5（2026-11-11）：G-23 / G-24 / G-25 标已修复（PR #157，`38d707e`）。r6（2026-11-11）：补 G-45（P3，停止文案不抽集中模块）。r7（2026-11-11）：G-54 标已修复（PR #197，`59d1e87`）；补 **G-57**（P2，观察期内改动旧行会让 `--cleanup` 前置在步骤 7 当天中止，绑步骤 7 之前）。r8（2026-11-11）：G-57 已修（PR #207 / D166，口径改成只验 `(id, kind)` 存在）；补 **G-58**（P3，新行闸不改，步骤 7 当天用 `--allow-newer-source` + 人工确认来路）。r8（2026-11-11）：G-57 标已修复（D166）——cleanup 口径只验「旧表每一行都在新账本（按 `(id, kind)`）」，`status` / `resume_round` / 定时槽位列退出对账；PM 推翻本卡原来「倾向口径①（迁移时快照）」。r9（2026-11-11）：G-59 标已修复（D170，PR #217）——「排队阶段取消」改走 `applyWorkStatus`，账本不再缺 `cancel`。
+> 修订：第 2 轮 review——G-1 已由 PR #92 修复（D132），遗留风险拆成 G-1a/b/c；G-2、G-3 进 Phase 0；G-3、G-6 措辞修正；补“路径穿越已核实不存在”（见 [review-response-r2.md](review-response-r2.md)）。r3（2026-11-10）：并入 QA 验收发现的 G-15…G-19（对照 origin/master @ 61e3766 复核行号；建议相对 QA 草稿有取舍，见各条）。r4（2026-11-11）：并入 QA 验收 Phase 1 批次发现的 G-20…G-28（T-k / W-b / W-d / C1-c / C1-d 验收产出；行号对照 origin/master @ f7b1e04）。r5（2026-11-11）：G-23 / G-24 / G-25 标已修复（PR #157，`38d707e`）。r6（2026-11-11）：补 G-45（P3，停止文案不抽集中模块）。r7（2026-11-11）：G-54 标已修复（PR #197，`59d1e87`）；补 **G-57**（P2，观察期内改动旧行会让 `--cleanup` 前置在步骤 7 当天中止，绑步骤 7 之前）。r8（2026-11-11）：G-57 已修（PR #207 / D166，口径改成只验 `(id, kind)` 存在）；补 **G-58**（P3，新行闸不改，步骤 7 当天用 `--allow-newer-source` + 人工确认来路）。r8（2026-11-11）：G-57 标已修复（D166）——cleanup 口径只验「旧表每一行都在新账本（按 `(id, kind)`）」，`status` / `resume_round` / 定时槽位列退出对账；PM 推翻本卡原来「倾向口径①（迁移时快照）」。r9（2026-11-11）：G-59 标已修复（D170，PR #217）——「排队阶段取消」改走 `applyWorkStatus`，账本不再缺 `cancel`。r10（2026-11-11）：补 **G-60**（P1）——模型在 DM 里调 `stop_all_work` 会自锁（`await conversation.abort()` 等的是正在跑这个工具的那一轮），P-d 的「全部停掉」评测撞出来的。
 
 ## 0. 按优先级排序
 
 | # | 优先级 | 档位 | 一句话 | Phase |
 |---|---|---|---|---|
+| G-60 | P1 | 稳定 | 模型在 DM 里调 `stop_all_work` 会自锁（`await conversation.abort()` 等的是正在跑这个工具的那一轮）：这一轮永远「进行中」，其它工作确实停了 | 0.7.0 |
 | G-1 | ~~P0~~ **已修复** | 稳定（安全） | 本地 API 接受跨站的“简单请求”：任意网页能替你给 Bot 发消息、建 Bot、触发升级 → **PR #92 已修**（D132，`91ed0ad`：写请求 Origin 与 Host 一致 + 只收 `application/json`） | 0（已完成） |
 | G-1a | P2 | 稳定（安全） | 遗留：DNS rebinding 能绕过写请求闸门，也能读 GET | 2 |
 | G-1b、G-1c | P3 | 稳定（安全） | 遗留：局域网内 GET 仍可读；无 `Origin` 的非浏览器调用不鉴权（用户当前接受） | 按需 |
@@ -520,6 +521,22 @@
 **验收。** `test/cancel-queued-phase.test.ts` 3 例：排队阶段取消后事件表恰一条 `cancel`（`queued->cancelled`，且行 `completed_at` 与事件 `at` 同一个注入时钟）；再取消一次仍是一条；`running` 且没有 `runtime_task_id` 的行同样一条 `cancel`。改实现前 3 例全红（0 条事件），改后 3/3 绿；门禁 1316 → 1319（rebase 到 `5bc94f8`；`1ba05a0` 那版基线 1300）。
 
 **残余（不在本单）。** 其它取消路径仍各自写状态：`cancelCurrentRun`（定时运行）、abort 相。要全收敛得一条一条来，别把「取消」当成一次能改完的事。
+
+## 2k. P-d 验收揭出来的（G-60）
+
+> 本 PR（P-d / D174）做「全部停掉」那条评测时撞上的，**不是** P-d 引入的：`origin/master@ccf5488` 上同一个 repro 一样挂。
+
+### G-60 模型在 DM 里调 `stop_all_work` 会把自己的这一轮挂死 — P1（待修）
+
+**现象（【事实】实测）。** 机器人自己（不是用户点界面）在 DM 里调 `stop_all_work`：这一轮永远 `running=true`，会话里**只有 user 那条**（assistant 的 tool-call 条目都没落）、provider 只收到 1 次请求、之后 4 分钟不返回。别的活儿确实停了，所以用户看到的是「都停了，但这条消息一直转圈」。
+
+**原因（【事实】读代码）。** `Platform.stopAllWork` 第一步是 `abortWithQueueRecovery(conversation, …)`，里面 `await conversation.abort(ctx)`；`Conversation.abort()` 的合同是「withdraw queued inputs, abort the ordinary ownership scope, and **wait until it is idle**」。而发起这次调用的 tool task 正属于这个会话的 ordinary owned work —— 它在等 `stopAllWork` 返回，`stopAllWork` 在等它结束。典型自锁。
+
+**为什么一直没红。** `test/stop-all.test.ts` 走的是 `platform.stopAllWork(...)`（界面上「全部停止」那条路），从头到尾没有「模型调用这个工具」的用例；`stop_all_work` 的工具描述还写着「Only from the bot's own main conversation」，把这条路径限制在了必然会自锁的场景里。
+
+**测法（复现，20 行）。** 脚本化 provider 第一次请求回一个 `stop_all_work` 的 tool_call，之后每 1s 打 `liveState(cid).running` + transcript：永远是 `running=true`、`providerRequests=1`。本 PR 的 `scratch/qa/pd-stopall.ts` 就是它（被 ignore，不进库），`test/fixtures/prompt-eval/cases.ts` 的 #8 是同一个 repro 的常驻版本。
+
+**可能的修法（不在本 PR）。** 三选一，都得先拍板：① 工具执行里对自己所在会话的 abort 改成「不等待」（`background: true` 或干脆不 abort 本轮，只停其它工作，让这一轮正常收尾并把结果回给模型）；② `stopAllWork` 增加「调用来自本会话的工具」这一入参，跳过第一步的 abort；③ 工具描述改成禁止在 DM 里调用、只允许界面按钮。倾向 ①：用户按「全部停止」时当前这一轮也该停，那条路继续 `await`；工具那条路本来就要把结果返回给模型。
 
 ## 3. 查过、没发现实际问题的方向（不列为待办）
 

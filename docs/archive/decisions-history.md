@@ -3155,3 +3155,28 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - `grep -rl "'../web/src" test` 仍为 **0**；`git diff -M` 里 54 个文件全是 rename。
 - **风险与回滚**：逐 PR revert（PR2 / PR3 / PR4a–e 各自独立）。无数据、无配置、无服务端改动。已知遗留：① 断线期间漏掉的 entries 只靠「第二次 `connected` 全量重拉当前 thread」兜，仍不补差量（W-q）；② hash 只保 bot / 设置页签 / 工作详情，表单草稿仍走 `lib/drafts.ts`；③ 首屏余量只剩 4.7 KiB，后续改动不要再往首屏加静态 import。
 
+### D174. 12 个工具延迟载入 + `tool_search` 常驻（P-d 落地）；MCP 提示词块删除，`env_list` 补做
+
+- **日期**：2026-11-11
+- **状态**：已落地（PR #PRNUM，未合并：等 0.6.0 的 tag 打完）
+- **背景**：`docs/refactor/10-spec-phase3.md` §2。基线 `origin/master@c420f32` 的 `assistant-dm` 快照是 **35 个工具 / 紧凑 JSON 19093 字符**（规格里写的 34 / 17677 是 `abc3dc0` 的数，K-f 之后多了 `skill_save`，不要拿旧数当现状）。规格要的 12 个工具对象按同一份紧凑 JSON 合计 **6492 字符**（本次实测对上了）。P-c 已经删掉「近期工单」那条易变来源，但工具段还是每轮全量：谁在里面加一个工具，前缀就变一次。延迟载入是唯一能让「工具存在」和「工具每轮都进请求体」分开的机制。
+- **决定**：
+  1. **13 个工具改成 `deferred: true`**：规格的 12 个（`remote_bash` / `remote_read` / `remote_write` / `remote_edit` / `remote_list_dir` / `schedule_task` / `platform` / `web_search` / `web_fetch` / `message_task` / `cancel_task` / `cancel_subagent`）+ **`env_list`**。描述、参数 schema 一个字节没改。`env_list` 不是 P-c 的遗留产物：D168 决定 5 把它推给 PM 裁决，三个选项里的「推到 P-d 与 MCP 块一起做」就是本条——它一出生就是延迟的（参数为空的工具对象仍要占 200+ 字符，见 D168 的实测）。
+  2. **`tool_search` 常驻，`{ id: 'tool-search', alwaysOn: true }`**（`src/plugins/index.ts`）：`alwaysOn` 因此它不参与 `plugins.json` 的判定，那里写 `off` 也照样装——关掉它等于把延迟的那一档藏死。它没有 prompt section，所以段的顺序一个都没动；工具顺序上它排第一（注册表顺序 = extension 顺序）。描述用上游固定英文（338 字符），不随工具增减改写。
+  3. **能力清单只列当轮真的提供的工具**：`renderCapabilityPrompt` 跳过 `deferred` 的工具。名字写着、当轮又不提供，是最坏的形状——模型会去调一个它没有的工具。延迟那一档的介绍交给 `prompts/kernel/rigid.md` 里那句：「工具列表里没有的能力，先 `tool_search`（名字或用途）；查到的从下一轮可用。没有结果就告诉用户做不到，不要编调用。」**不附延迟工具目录**（规格明确要求）。
+  4. **`prompts/kernel/rigid.md` 里两处点名词删掉**：原文「遇到建 Bot 或分组调用 `platform`，遇到定时任务调用 `schedule_task`」——这两个这轮都不在请求体里，留着就是叫模型去调没提供的工具。改成上面那句 `tool_search` 的入口，其余（读源码、不许动数据目录）一字未改。
+  5. **MCP 提示词块删掉，MCP 工具一律 `deferred`**（同一个 PR，规格第 5 条）：`prompts/kernel/mcp-environments.md`、`prompts/kernel/mcp-server.md`、`renderMcpEnvironmentsPrompt`、`PromptFacts.mcp`、`app.thread` 的 `frozenMcp` 全删。上游 `tool_search` 的描述里本来就写着「MCP tool discovery, always use `tool_search`」，块与 deferred 必须同一 PR：只删块不装搜索，模型两头都找不到。
+  6. **不加自动 `addTools`**：模型直接调用未提供的工具时由底座记 `unoffered` 并回 `Tool X is not available`，**不因此把工具挂上**。一次幻觉不许变成永久授权。这条现在有测试钉住（见验证 3）。
+  7. **门禁 `test/prompt-resident-tools.test.ts`**：从快照里读**实际发给模型的** system 全文 + tools 数组，名字表来自**真注册表**（`platform.extensions`，不是快照里的 tools——延迟的工具本来就不在那儿）。凡是文本里点了名的，必须在同一份快照的 tools 里，对不上就失败。反向验过：往 `rigid.md` 里加一句「比如 `web_fetch`」→ 门禁立刻红（`assistant-dm: 提示词点了名但这一轮没提供 -> web_fetch`），抹掉又绿。
+- **不做**：不自己写加载器（用 pi-durable 的 `deferred` + `tool_search`）；不按「这一轮像什么」换名单（两档，所有会话种类共用）；不动常驻那一档（`bash`/`read`/`write`/`edit`/`list_dir`、四个 memory、`session_read`、`skill_list`/`skill_read`/`skill_save`、`assign_task`/`spawn_subagent`/`send_message`/`send_file`/`report_to_user`/`stop_all_work`/`list_tasks`/`get_task`/`list_bots`、两个 todo、`tool_search`）；不做 R-e（四个 `remote_*` 文件工具都还在，只是延迟）；不改 `prompts/budget.json` 的上调方向（本次是下调，见验证 2）。
+- **验证**（PR #PRNUM）：
+  1. **载入链（真的请求体，不是桩）**：`test/tool-search-deferred.test.ts` 用脚本化 provider 抓同一会话相邻两次请求——搜索前 24 个工具（无 `web_fetch`），`tool_search("fetch a web page url")` 之后 26 个，`+web_fetch +web_search`；常驻的一个没少（差集为空）。同一会话的下一轮仍在（加载写进 `modelTools.add`，压缩后也在）。
+  2. **`npm run prompt:snapshot`（不加 `--update`）exit 0**，五个场景全部在预算内。tools 段 **19093 → 13236 字符**（−5857：−12 个对象 6492、+`tool_search` 646、少 11 个逗号）；对象数 **35 → 24**。五个场景合计：`assistant-dm` 21994→15845、`dev-dm` 22237→16088、`subagent` 21821→15668、`work-order` 22138→15985、`routine` 22223→16070。`prompts/budget.json` 按「新实测 + 10」**下调**（15855 / 16098 / 15678 / 15995 / 16080），棘轮只往下。
+  3. **`unoffered` 不落地成权限**：同一个文件里第二条用例——模型直接调 `web_fetch`（当轮没有它）→ 下一轮请求里 tool result 是 `Tool web_fetch is not available`，且**工具名单长度一个都没变**（没有自动 `addTools`）。
+  4. **两条（实为三条）行为评测**（`npm run prompt:eval`，真模型 `home/zcode/GLM-5.3`，magpie 网关）：#7「查个网页」→ `tool_search` → `web_fetch`（**过**，第 1 次就过）；#9「这台机器上配了哪些远程机器」→ `tool_search` → `env_list`（**过**，第 1 次用了 bash、第 2 次走对，见风险 ②）；#8「把你手上的活全停掉」→ **红**，原因是 G-60 的死锁（master 上就有，与 P-d 无关，见风险 ①）。
+  5. 全量门禁：`typecheck` / `check:web` / `npm test` / `test:empty-home` 四个数字写在本 PR 正文里（`flock` 串行跑）。
+- **风险与回滚**：
+  - **① `stop_all_work` 在自己的会话里死锁（G-60，master 就有，本 PR 不修）**：`Platform.stopAllWork` 第一步 `await conversation.abort(ctx)`，而 `Conversation.abort()` 的合同是「等到 idle」——正在执行这个工具的 tool task 就是它要等的那批 live work，互相等。脚本化 provider 的 repro 4 分钟不返回，`origin/master@ccf5488` 上一样；`test/stop-all.test.ts` 直接调 `platform.stopAllWork`，从来没走「模型调工具」这条路，所以一直没红。影响：模型在 DM 里自己「全部停掉」时这一轮卡住（其它工作确实停了）。已登记 `docs/refactor/09-gaps.md` G-60，评测 #8 保留为「已知阻塞」（超时压到 45s），修好那天自己变绿。
+  - **② `bash` 会抢答「查个网页」**：`bash` + curl 也能读网页，实测 4 次里 1 次模型直接 curl、没走 web_fetch（`--only 7` 第一次那轮）。这不是 P-d 的缺陷（`bash` 常驻是规矩），但**别把 #7 当「模型一定先搜索」的证据**；`env_list` 那条（#9）没有常驻替代物，才是干净的正向样本。
+  - **③ 冻结的机器清单仍然点名一个类**：`prompts/kernel/remote-environments.md` 里有 `remote_*` 通配（不是具体工具名，所以门禁不拦）。模型第一轮看到「必须用对应的 `remote_*` 工具」而它们都不在——它得先 `tool_search`。这是有意的（先搜再用），但如果实际用下来模型屡屡直接调 `remote_bash` 吃 `unoffered`，下一刀应该把那句话改成点名 `tool_search`，或干脆等 R-e 把机器段一起删。
+  - **回滚 = revert 本 PR**。会话里已经写下的 `modelTools.add`（`tool_search` 加载过的）在旧代码上调用会失败，可见、不清库。无表、无 yaml、无迁移；`app.thread` 上残留的 `frozenMcp` 键旧代码只写不读（`initial()` 里已没有它），不需要迁移。

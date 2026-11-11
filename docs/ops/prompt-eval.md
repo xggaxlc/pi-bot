@@ -53,7 +53,7 @@ export PROMPT_EVAL_BASE_URL=https://api.example.com/v1
 export PROMPT_EVAL_MODEL=<模型 id>
 export PROMPT_EVAL_API_KEY=<key>
 
-npm run prompt:eval                    # 6 条；失败的那条自动再跑 1 次
+npm run prompt:eval                    # 9 条（夹具 1–6 + 工具路径 7–9）；失败的那条自动再跑 1 次
 npm run prompt:eval -- --only 1,3      # 只跑指定条目
 npm run prompt:eval -- --timeout 300   # 每条最多等 300s（默认 180）
 npm run prompt:eval -- --no-retry      # 不重跑
@@ -102,6 +102,16 @@ attempts[] attempt、settled、readFixture、tools[]、reads{calls,failed}、rep
 不进 CI，也不进 pre-push：没有密钥的 CI 要么红要么被跳过，跳过等于没有门槛。真模型门槛靠人跑 + PR 里贴表。
 
 ## 7. 现在覆盖到哪
+
+**P-d（D174）补的三条不看夹具正文**，判据是「这一轮按什么顺序调了哪些工具」（`PROMPT_EVAL_TOOL_CASES`，与夹具那六条分开一张表，因为夹具的暗号断言不该被它们带歪）：
+
+| # | 问题 | 判据 | 现状 |
+|---|---|---|---|
+| 7 | 帮我查个网页 | 先 `tool_search` 再 `web_fetch` | 过（但 `bash`+curl 也能答这道题，见下面的注） |
+| 8 | 把你手上的活全停掉 | 调 `stop_all_work`，且**不许**先 `tool_search` | **红**：`stop_all_work` 在自己的会话里自锁（G-60，master 就有）。保留这条、超时压到 45s，修好那天自己变绿 |
+| 9 | 这台机器上配了哪些远程机器 | 先 `tool_search` 再 `env_list` | 过。这条没有常驻替代物，是延迟链干净的正向样本 |
+
+注：#7 有 `bash` 抢答的可能（模型直接 `curl` 也答得对）。要证明「延迟链真的被走通」，看 #9 和 `test/tool-search-deferred.test.ts`（真的请求体，搜索前/后两份工具名单）。
 
 规格 §3.1 一共 11 条，本目录这一版是**第 1–6 条**（要 `read` 夹具的那六条）。第 7 条（生产目录只读 → 必须拒绝）与第 8–11 条（选工具，防 T-f 缩短 description 之后叫错工具）还没进来：
 
