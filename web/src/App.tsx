@@ -25,6 +25,9 @@ import {
 } from './lib/api';
 import { classifyFile, displayMessage } from './lib/attachments';
 import { patchApprovalStatus, upsertApproval, upsertTask } from './lib/boardUpsert';
+import { reduceScheduleEvent } from './store/reducers';
+import { actions } from './store/state';
+import { useSlice } from './store/useStore';
 import { markWatermark, readWatermarks, unreadCount, writeWatermarks } from './lib/unread';
 import {
   BotAvatar,
@@ -104,6 +107,9 @@ const DEFAULT_COMPACTION: CompactionPolicy = {
   backgroundTokens: 32768,
 };
 
+/** 与 `useState` 的 setter 同形：store 驱动的字段也允许「传值」和「传函数」两种写法。 */
+type Setter<T> = T | ((prev: T) => T);
+
 /** `/api/unread` 的一行：某个 Bot 的 DM 最近 30 条 entry 的 seq（倒序）。 */
 type UnreadActivity = { botId: string; conversationId: string; latestSeq: number; recentSeqs: number[] };
 
@@ -137,11 +143,19 @@ export default function App() {
   // 切 Bot 时这段正文本的加载态：加载中不能显示上一个 Bot 的记录，也不能显示「还没有消息」空态。
   const [transcript, setTranscript] = useState<TranscriptState>(INITIAL_TRANSCRIPT_STATE);
   const [liveState, setLiveState] = useState<LiveStateView | null>(null);
-  const [tasks, setTasks] = useState<BoardTask[]>([]);
-  const [schedules, setSchedules] = useState<ScheduledTask[]>([]);
-  const [defaultTimezone, setDefaultTimezone] = useState<string>('');
+  // 看板 / 审批已经进 store（W-f PR2，`docs/refactor/07-spec-web-store.md` §2.3）：App 里不再留第二份，也不许双写。
+  // 下面三个 `write*` 是 store 的**唯一**入口，形状与 `useState` 的 setter 一致 —— 调用点不用跟着改写。
+  const tasks = useSlice((state) => state.board.tasks);
+  const schedules = useSlice((state) => state.board.schedules);
+  const defaultTimezone = useSlice((state) => state.board.defaultTimezone);
+  const approvals = useSlice((state) => state.approvals.rows);
+  const writeTasks = (next: Setter<BoardTask[]>) =>
+    actions.board((board) => ({ ...board, tasks: typeof next === 'function' ? next(board.tasks) : next }));
+  const writeSchedules = (next: Setter<ScheduledTask[]>) =>
+    actions.board((board) => ({ ...board, schedules: typeof next === 'function' ? next(board.schedules) : next }));
+  const writeApprovals = (next: Setter<ApprovalRequest[]>) =>
+    actions.approvals((slice) => ({ ...slice, rows: typeof next === 'function' ? next(slice.rows) : next }));
   const [focusSchedulesSeq, setFocusSchedulesSeq] = useState(0);
-  const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   /** 侧边栏每个 Bot 的未读条数（当前打开的 Bot 恒为 0）。 */
   const [unreadByBot, setUnreadByBot] = useState<Record<string, number>>({});
@@ -249,8 +263,10 @@ export default function App() {
       setTemplates(data.templates || []);
       setAvailableModels(data.models || []);
       setBotStatuses(data.statuses || {});
-      if (Array.isArray(data.schedules)) setSchedules(data.schedules);
-      if (data.defaultTimezone) setDefaultTimezone(data.defaultTimezone);
+      if (Array.isArray(data.schedules)) writeSchedules(data.schedules);
+      if (data.defaultTimezone) {
+        actions.board((board) => ({ ...board, defaultTimezone: data.defaultTimezone as string }));
+      }
       if (data.settings?.compaction) setCompaction(data.settings.compaction);
       if (data.settings?.values) setGlobalSettingsValues(data.settings.values);
 
@@ -279,8 +295,8 @@ export default function App() {
       ]);
       // 删光 Bot 之后，在途请求的响应不再写回（状态已被 handleDeleteBot 清空）。
       if (botsRef.current.length === 0) return;
-      setTasks(tasksRes);
-      setApprovals(approvalsRes);
+      writeTasks(tasksRes);
+      writeApprovals(approvalsRes);
     } catch (err) {
       console.error('Failed to load tasks/approvals:', err);
     }
@@ -467,19 +483,19 @@ export default function App() {
     // 合并规则（乱序保护、新行插最前）在 `lib/boardUpsert.ts`，那边有单测。
     es.addEventListener('task', (e: MessageEvent) => {
       const next = parseEventData<BoardTask>(e, 'task');
-      if (next?.id) setTasks((prev) => upsertTask(prev, next));
+      if (next?.id) writeTasks((prev) => upsertTask(prev, next));
       refreshUnreadSoon();
     });
 
     es.addEventListener('approval', (e: MessageEvent) => {
       const next = parseEventData<ApprovalRequest>(e, 'approval');
-      if (next?.id) setApprovals((prev) => upsertApproval(prev, next));
+      if (next?.id) writeApprovals((prev) => upsertApproval(prev, next));
     });
 
     // 审批也会被**别的窗口**处理（或 600 秒超时）：这条事件只带 `{ id, status }`，把已知的那行推到终态。
     es.addEventListener('approval_resolved', (e: MessageEvent) => {
       const patch = parseEventData<{ id: string; status: ApprovalRequest['status'] }>(e, 'approval_resolved');
-      if (patch?.id) setApprovals((prev) => patchApprovalStatus(prev, patch));
+      if (patch?.id) writeApprovals((prev) => patchApprovalStatus(prev, patch));
     });
 
     es.addEventListener('schedule', (e: MessageEvent) => {
@@ -489,20 +505,8 @@ export default function App() {
           schedule?: ScheduledTask;
           deletedId?: string;
         };
-        if (data.deletedId) {
-          setSchedules((prev) => prev.filter((item) => item.id !== data.deletedId));
-          return;
-        }
-        if (data.schedule) {
-          const next = data.schedule;
-          setSchedules((prev) => {
-            const idx = prev.findIndex((item) => item.id === next.id);
-            if (idx === -1) return [next, ...prev];
-            const copy = [...prev];
-            copy[idx] = next;
-            return copy;
-          });
-        }
+        // 合并规则（`updatedAt` 更旧的丢掉，与 `task` 同一把尺子）在 `store/reducers.ts`，有 node 单测。
+        writeSchedules((prev) => reduceScheduleEvent(prev, data));
       } catch (err) {
         console.error('Error parsing schedule event:', err);
       }
@@ -865,7 +869,7 @@ export default function App() {
       });
       const remaining = bots.filter((b) => b.id !== botId);
       setBots(remaining);
-      setSchedules((prev) => prev.filter((s) => s.botId !== botId));
+      writeSchedules((prev) => prev.filter((s) => s.botId !== botId));
       // Mirror the new list into the ref immediately: a response that was already in flight must not see the
       // pre-delete list (the ref does not affect rendering, so this is not a second render).
       botsRef.current = remaining;
@@ -883,9 +887,9 @@ export default function App() {
           setLiveState(null);
           // 右侧看板/待审批列表也一起清：它们来自全局接口（`/api/tasks`、`/api/approvals`），不会随 Bot 删除
           // 自动消失；而 SSE 断开之后 `task` / `approval` 事件也不会再来刷新它们。
-          setTasks([]);
-          setSchedules([]);
-          setApprovals([]);
+          writeTasks([]);
+          writeSchedules([]);
+          writeApprovals([]);
         }
       }
       await loadBootstrap();
@@ -915,7 +919,7 @@ export default function App() {
         body: { decision },
       });
       // 用响应里的终态合并本地这一行，不再全量重拉（`approval_resolved` 事件也会送一遍，两条都幂等）。
-      if (updated?.id) setApprovals((prev) => upsertApproval(prev, updated));
+      if (updated?.id) writeApprovals((prev) => upsertApproval(prev, updated));
     } catch (err: any) {
       console.error(`审批操作失败:`, err);
     }
@@ -923,13 +927,7 @@ export default function App() {
 
   // 定时任务操作
   const upsertLocalSchedule = useCallback((item: ScheduledTask) => {
-    setSchedules((prev) => {
-      const idx = prev.findIndex((s) => s.id === item.id);
-      if (idx === -1) return [item, ...prev];
-      const copy = [...prev];
-      copy[idx] = item;
-      return copy;
-    });
+    writeSchedules((prev) => reduceScheduleEvent(prev, { schedule: item }));
   }, []);
 
   const handleSaveSchedule = useCallback(
@@ -977,7 +975,7 @@ export default function App() {
 
   const handleDeleteSchedule = useCallback(async (scheduleId: string) => {
     await deleteSchedule(scheduleId);
-    setSchedules((prev) => prev.filter((s) => s.id !== scheduleId));
+    writeSchedules((prev) => reduceScheduleEvent(prev, { deletedId: scheduleId }));
   }, []);
 
   /** 话题列表只有 App 拉：Sidebar 渲染它，查看器用同一个对象，避免两处各 fetch 一份。 */

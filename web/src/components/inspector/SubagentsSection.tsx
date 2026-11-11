@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useCallback, useEffect, useState, useMemo } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -12,6 +12,8 @@ import {
 import type { BoardTask, BotConfig, SubagentRun } from '../../types';
 import { api } from '../../lib/api';
 import { pageVisible, pollIntervalMs } from '../../lib/pollSchedule';
+import { setSubagentRuns } from '../../store/state';
+import { useSlice } from '../../store/useStore';
 import { BotAvatarIcon } from '../BotAvatarIcon';
 import { InspectorSection } from './InspectorSection';
 
@@ -119,6 +121,9 @@ const SubagentRunsPoller: React.FC<SubagentRunsPollerProps> = ({ botId, active, 
   return null;
 };
 
+/** 还没拉过（或这个 Bot 没有分身）：用同一个空数组，selector 才能保持引用稳定。 */
+const EMPTY_RUNS: SubagentRun[] = [];
+
 export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
   tasks,
   allBots,
@@ -127,18 +132,24 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
   botBusy = false,
 }) => {
   const [showArchived, setShowArchived] = useState(false);
-  // 收起分区后轮询器会被卸载（这是 W-d 的目的），`runs` 就停在最后一次快照上：
-  // 头部徽标因此是「最后已知」而不是实时值，重新展开会立刻拉一次。
-  const [runs, setRuns] = useState<SubagentRun[]>([]);
 
   const activeBotId = activeBot?.id ?? null;
+  // 分身缓存已经抬进 store（W-f PR2，`07-spec-web-store.md` §2.1 `subagents.byBotId`）：按 Bot 分桶，
+  // 切 Bot 天然不会把上一个 Bot 的分身算到这个头上；收起分区后停在最后一次快照上（「最后已知」而不是实时值），
+  // 重新展开会立刻拉一次。
+  const runs = useSlice(
+    (state) => (activeBotId ? state.subagents.runsByBotId[activeBotId] : undefined) ?? EMPTY_RUNS,
+  );
+  // 回写入口。引用必须稳定：`SubagentRunsPoller` 把 `onRuns` 放在 effect 依赖里，每次渲染换一个就会重新拉一次。
+  const handleRuns = useCallback(
+    (list: SubagentRun[]) => {
+      if (activeBotId) setSubagentRuns(activeBotId, list);
+    },
+    [activeBotId],
+  );
+
   // 有东西在动吗：分身运行/排队中，或当前会话正在生成。决定用 15 秒还是 60 秒那一档（见 `lib/pollSchedule`）。
   const busy = botBusy || runs.some((run) => run.status === 'running' || run.status === 'queued');
-
-  // 切 Bot 时先清空：不能把上一个 Bot 的分身算到这一个头上（轮询器按 botId 重建，会立刻拉一次）。
-  useEffect(() => {
-    setRuns([]);
-  }, [activeBotId]);
 
   const subagentTasks = useMemo(() => runs.map(asBoardTask), [runs]);
 
@@ -343,7 +354,7 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
     >
       <div className="space-y-2.5">
         {/* 只有展开时才会被渲染 —— 收起即停止轮询（见 `SubagentRunsPoller`）。 */}
-        {activeBotId && <SubagentRunsPoller botId={activeBotId} active={busy} onRuns={setRuns} />}
+        {activeBotId && <SubagentRunsPoller botId={activeBotId} active={busy} onRuns={handleRuns} />}
         {/* 活跃中的子 Agent 列表 */}
         {activeTasks.length > 0 ? (
           <div className="space-y-2">
