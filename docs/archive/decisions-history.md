@@ -3117,3 +3117,18 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：不动 `rootSignature` / `SkillIndexCache` 的键、不动 `hidden`、不动 `skill_read` 的 `file`、不加 `skill_save`（D159）、不改 `settings.yaml`、不引入向量检索、**不在冻结期扫描兜底**（那会把 K-f 白做）、不动迁移闸门与 `phase`。生产技能个数【待测】，本文不填假数字。
 - **验证**：`test/skills-snapshot.test.ts` 六例 —— 冻结（中途写盘不变 / reset 才变 / 冻结期零扫盘）、目录读失败沿用上一份且 warn、30/31 边界、快照带 31 个名字、`skill_list` 逐字 + `query` 过滤、T-l 预算（两个长度都打印）。`npm run prompt:snapshot` 五个场景 tools 段净 0 字符（description −25、`query` schema +25），system 段不变。门禁见 PR。
 - **风险与回滚**：revert。多出来的文档与字段旧代码不读（`app.skills.snapshot`）；行为回到每轮扫盘。冻结期改技能看不到 → `skill_list` 实时兜底；索引形状变化只影响提示词，不影响 `skill_read` / `skill_save` 与技能目录。`skill_list` 的 `query` 是可选项，旧调用零影响。
+
+### D172. H4b 按来源会话合并工单/分身回执；先写 receipt，刷桶器交第一条；不进 0.6.0
+
+- **日期**：2026-11-11
+- **状态**：已定方向（方案，代码未写。索引四档没有「已定方向」，生成结果会落在「未知」）
+- **背景**：H4（v0.5.0）只给 `routine_run` 写 `meta.receipt`。工单 / 分身仍在终态当时把父会话 input 交出去，靠确定性 requestId（D42）只交一次，巡检不捞。`delivery-batch.ts` 已能算桶和 `flushAt`，没有调用方。账本规格 §3.3 要求按来源会话合并，`report` 相位不得睡觉。0.6.0 是 v0.2.0 的停机窗口（D167、`docs/refactor/11-plan-060.md`），本项没有 DDL。编号：开工时 master 最大是 D169；写文档期间 PR #217 把 D170 给了 G-59、PR #219 把 D171 给了 K-f/K-g，本条顺延为 D172。
+- **决定**：
+  1. **桶的键是 `work_items` 的来源会话列**（工单的 `fromConversationId`、分身的 `parentConversationId` 都写在这一列）。不按 `workId`，也不按 `(workId, round)`。一行可合并终态最多一条回执；`turn_limit` 不进桶。长度 ≥2 用 `report-batch:<来源会话>:<openedAt>`，且不再发各条自己的 input。长度 1 仍用原来的 `report:` / `subagent-report:`。
+  2. **先与终态同一次写 `receipt=required`，第一条由新的刷桶器在 `flushAt` 提交。** 父会话忙不推迟 `flushAt`（硬顶 120 秒就是为了这个）。忙只让这次 `submit` 以 `whenBusy:'followUp'` 落成 `queued`：不写 `delivered_at`，写 `next_check_at`。进程在 flush 前被杀：重启后按 `completed_at` 重算同一条规则，不从「现在」再量 60 秒。
+  3. **现成巡检仍不发第一条**（没有 `receipt_id` 就跳过）。有了 `receipt_id` 之后沿用「先抢后交」：确认、排队观察、一次 `:re`、放弃。`record` / `resubmit` / `exhaust` 必须认出工单 / 分身，禁止落到 `resubmitRoutineReceipt`。共享一个批 id 的行一起标 `exhausted`，display-only note 只写一条。这是相对账本 §3.2「每行一条 `report-exhausted:<workId>`」的收窄。
+  4. **不改 `routine_run`，不改 `scheduler.ts` 的卡片 / 叫醒，不重写账本原语的函数体，不加表、不加列。** 取消不进桶，本项不补 `report-cancel:`。执行方 DM 的 `report-copy`、progress、蒸馏、分身 journal 仍在 `report` 相位当场做。
+  5. **进 0.7.0，不进 0.6.0。** 行为是父会话少轮次，和停机窗口当天要核对的「迁移是否丢了工单」分不清。没有 DDL，不需要那次停机。行为 PR 等 0.6.0 tag 打出后再合，除非另有书面决定。
+- **不做**：不改在途旧定义 `app.assignment` / `app.subagent_run`；不改前端和提示词预算；不回放历史行补 `receipt`。
+- **验证**：方案与断言在 `docs/refactor/c1h-h4b-plan.md` §6。本决策不改代码。
+- **风险与回滚**：实现期回滚 = revert。旧巡检只认 `receipt='required'`、不认 kind；已经写出 `receipt_id` 的在途工单行在旧代码上会误走定时重交。首选重新部署，不在 revert 时自动改 SQL。详见方案 §7。
