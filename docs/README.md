@@ -10,6 +10,7 @@
 | 架构现状（协作、数据、路由、坑） | [`architecture/`](architecture/README.md) | 改了对应行为时同 PR 改 |
 | 要做的事（Phase 0–3 状态） | [`ROADMAP.md`](ROADMAP.md) | 阶段状态变了时。方案原文仍是 [`refactor/`](refactor/00-overview.md) |
 | 开发、worktree、门禁、发布的通用步骤 | [`ops/dev-workflow.md`](ops/dev-workflow.md) | 流程变化时 |
+| 提示词评测（真模型）怎么配、怎么跑、结果怎么看 | [`ops/prompt-eval.md`](ops/prompt-eval.md) | 改夹具 / 脚本 / 判据时 |
 | 对外介绍、安装、命令 | [`README.md`](../README.md) | 特性或命令变化时 |
 | 协作（传话、工单、分身）的现行事实 | [`bot-collaboration-v2.md`](bot-collaboration-v2.md)（D131） | 改 `send_message` / `assign_task` / `spawn_subagent` 时 |
 | 其余产品行为 | [`prd-bot-messaging.md`](prd-bot-messaging.md)。其中 §7 / §8 / §14.4 已被协作 v2 取代 | 消息呈现、entry 契约变化时 |
