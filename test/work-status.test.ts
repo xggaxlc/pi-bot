@@ -510,7 +510,8 @@ test('写口不发通知、不投卡片、不拼 request id（G1 只写库）', 
 /**
  * 续跑轮的 `runtime_task_id`：窄写入，不是状态迁移。
  *
- * 这条函数的全部意义是「**只填一次**、只填那一列」：状态在 claim 的那一刻就已经是 `running` 了（`failed→running`），
+ * 这条函数的全部意义是「**只填一次**、只填那一列」：状态在 claim 的那一刻就已经是 `running` 了（`failed→running`；
+ * 派发那条路更早，行还是 `queued`，见下面第二条用例），
  * 新的 harness 任务 id 要等 `createTask` 回来才知道，而规格 §2.2 不给它开相位。所以它不许顺手改 status /
  * started_at，也不许写事件——写了就是把「一次刷新」记成一次状态迁移。
  */
@@ -537,13 +538,20 @@ test('markStarted：只填 runtime_task_id 一次，不动 status / started_at�
   assert.equal(after.updated_at, T0 + 5_000, '没写就不该动 updated_at');
 });
 
-test('markStarted：行不在 running / 行不存在时返回 false，列保持空', () => {
+test('markStarted：queued 也写（派发返回时行还没 running），终态 / 行不存在返回 false', () => {
   const db = freshDb();
   seed(db, { id: 'queued', status: 'queued' });
   seed(db, { id: 'failed', status: 'failed' });
   seed(db, { id: 'done', status: 'completed' });
 
-  for (const id of ['queued', 'failed', 'done']) {
+  // G4b-wire：`assignTask` / `startSubagent` 拿到 `createTask` 的 id 时行还是 `queued`（`queued→running` 是
+  // `open` 里 `apply` 的活）。这一列不写上，`open` 一抛错行就既没终态也没 harness id——`cancel_task` 会当成
+  // 「还没启动」、`reconcile` 也认不出该 abort 谁。所以 `queued` 必须写，而且照样只填一列。
+  assert.equal(markStarted(db, 'queued', 'rt-q', T0 + 1), true, 'queued 要写');
+  assert.equal(rowOf(db, 'queued').runtime_task_id, 'rt-q');
+  assert.equal(rowOf(db, 'queued').status, 'queued', '不改 status');
+
+  for (const id of ['failed', 'done']) {
     assert.equal(markStarted(db, id, 'rt-x', T0 + 1), false, `${id} 不该被写`);
     assert.equal(rowOf(db, id).runtime_task_id, null);
   }
