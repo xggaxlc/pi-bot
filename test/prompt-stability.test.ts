@@ -49,7 +49,11 @@ const agentDocOf = (conversationId: string): Promise<AgentSnapshot | undefined> 
 
 /** `bot-comm` 上真正注册的那个工具（不是测试里另造一份），`api` 只给会话 id。 */
 function botCommTool(name: string): {
-  execute: (args: unknown, api: unknown, context: unknown) => Promise<{ output: { text: string }[]; isError?: boolean }>;
+  execute: (
+    args: unknown,
+    api: unknown,
+    context: unknown,
+  ) => Promise<{ output: { text: string }[]; isError?: boolean; details?: { count?: number } }>;
 } {
   const extensions = (platform as unknown as { extensions: Map<string, { tools?: { name: string }[] }> }).extensions;
   const found = (extensions.get('bot-comm')?.tools ?? []).find((candidate) => candidate.name === name);
@@ -140,6 +144,8 @@ test('按需路径：list_tasks 列出这 5 张工单，get_task 给出结论', 
   const listed = await listTasks.execute({}, api, ctx);
   const text = listed.output.map((part) => part.text).join('\n');
   assert.equal(listed.isError, undefined, '不报错');
+  assert.equal(listed.details?.count, digestTitles.length, `条数对得上：${digestTitles.length} 张`);
+  assert.equal(text.split('\n').filter((line) => line.startsWith('#tdigest')).length, digestTitles.length, '正文里就是这 5 行');
   for (const [index, title] of digestTitles.entries()) {
     assert.ok(text.includes(`#tdigest${index + 1}`), `list_tasks 里有 #tdigest${index + 1}`);
     assert.ok(text.includes(title), `list_tasks 里有标题「${title}」`);
