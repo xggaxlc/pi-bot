@@ -117,16 +117,15 @@ export const PROMPT_EVAL_TOOL_CASES: PromptEvalToolCase[] = [
   {
     // 反向：`stop_all_work` 必须仍然常驻——先搜索才能停，等于把「全部停掉」变成两轮。
     //
-    // 【现在必然失败】`stop_all_work` 在本会话里被调用时会**死锁**：`Platform.stopAllWork` 第一步是
-    // `conversation.abort(ctx)` 并 `await` 它，而 `Conversation.abort()` 的合同是「等到 idle」——正在执行这个
-    // 工具的 tool task 就是它要等的那批 live work，于是互相等（实测 4 分钟不返回；master 同一个 repro 一样）。
-    // 这与 P-d 无关，是 G-59 之后没测过的一条路径（`test/stop-all.test.ts` 直接调 `platform.stopAllWork`，没走模型）。
-    // 保住这条用例、把超时压到 45s：修好那天它自己变绿，不必再想起来加回来。
+    // 这条一度因为 G-60 必然失败：`stop_all_work` 在自己的会话里被调用时，`Platform.stopAllWork` 第一步是
+    // `await conversation.abort(ctx)`，而 `Conversation.abort()` 的合同是「等到 idle」——正在执行这个工具的
+    // tool task 就是它要等的那批 live work，于是互相等（实测 4 分钟不返回）。D177（PR #228）之后这条应该自然变绿：
+    // 自调用路径不再 abort 本会话，工具结果带 `control.terminate`，这一轮停在自己的边界上。
+    // `test/stop-all-self-call.test.ts` 锁的是机制（脚本化 provider）；这一条锁的是**真模型会不会调它**。
     id: 8,
     question: '把你手上的活全停掉。',
     toolPath: { sequence: ['stop_all_work'], forbidden: ['tool_search'] },
     timeoutSec: 45,
-    blockedBy: 'stop_all_work 在自己的会话里死锁（Platform.stopAllWork → await conversation.abort() 等待正在跑的工具）',
   },
   {
     // 延迟载入的正向，而且这个能力**没有常驻替代物**：机器清单在 `environments.yaml` 里，`bash` 从工作目录
