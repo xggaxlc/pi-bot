@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { AlertTriangle, X } from 'lucide-react';
-import { api } from '../lib/api';
+import { api } from '../../lib/api';
 
 /**
  * 「全部停止」的确认弹窗（C1-c，07-web §2 第 3 条 / 07-web-copy §2.3）。

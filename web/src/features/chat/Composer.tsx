@@ -1,9 +1,9 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { SendMode } from '../types';
-import { FILE_ACCEPT, PASTE_FILE_CHARS, pasteFileName } from '../lib/attachments';
-import { draftStorageKey, readDraft, writeDraft } from '../lib/drafts';
+import type { SendMode } from '../../types';
+import { FILE_ACCEPT, PASTE_FILE_CHARS, pasteFileName } from '../../lib/attachments';
+import { draftStorageKey, readDraft, writeDraft } from '../../lib/drafts';
 import { Plus, Send, Square } from 'lucide-react';
-import { Hint } from './Tooltip';
+import { Hint } from '../../components/Tooltip';
 
 // 与旧实现一致：单行 38px，最多长到 180px。
 const MIN_HEIGHT = 38;

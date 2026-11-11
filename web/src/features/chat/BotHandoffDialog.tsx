@@ -12,8 +12,8 @@ import {
   ChevronDown,
   StopCircle,
 } from 'lucide-react';
-import { BotConfig, BoardTask, SubagentRun, ThreadEntry, TaskStatus } from '../types';
-import { BotAvatarIcon } from './BotAvatarIcon';
+import { BotConfig, BoardTask, SubagentRun, ThreadEntry, TaskStatus } from '../../types';
+import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { MessageRenderer } from './MessageRenderer';
 import { AttachmentList } from './AttachmentList';
 import { ToolExecutionCard } from './ToolExecutionCard';
@@ -24,9 +24,9 @@ import {
   resolveExecutionTarget,
   selectExecutionView,
   type OptimisticInstruction,
-} from '../lib/taskExecutionView';
-import { api } from '../lib/api';
-import { SPEC_COLLAPSED_MAX_PX, specToggleVisible } from '../lib/specCollapse';
+} from '../../lib/taskExecutionView';
+import { api } from '../../lib/api';
+import { SPEC_COLLAPSED_MAX_PX, specToggleVisible } from '../../lib/specCollapse';
 
 function isSubagentId(id: string | undefined): boolean {
   return Boolean(id && id.startsWith('sa'));

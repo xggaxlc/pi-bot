@@ -12,7 +12,7 @@ import React from 'react';
 import { ChevronDown, ChevronRight, Bot } from 'lucide-react';
 import type { BoardTask, BotConfig } from '../types';
 import { BotAvatarIcon } from './BotAvatarIcon';
-import { MessageRenderer } from './MessageRenderer';
+import { MessageRenderer } from '../features/chat/MessageRenderer';
 import { DecisionCard } from './DecisionCard';
 import { StatusBadge } from '../ui/StatusBadge';
 import type { WorkCardView } from '../lib/workCard';

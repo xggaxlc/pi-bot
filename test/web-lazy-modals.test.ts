@@ -48,7 +48,7 @@ const isComponentType = (value: unknown): boolean =>
   typeof value === 'function' ||
   (typeof value === 'object' && value !== null && typeof (value as { $$typeof?: unknown }).$$typeof === 'symbol');
 
-const SOURCES = ['App.tsx', 'components/ChatArea.tsx', 'components/Sidebar.tsx', 'features/inspector/CapabilitiesSection.tsx'];
+const SOURCES = ['App.tsx', 'features/chat/ChatArea.tsx', 'components/Sidebar.tsx', 'features/inspector/CapabilitiesSection.tsx'];
 
 function collectWiring(sourceFile: string): Wiring[] {
   const source = readWebSource(sourceFile);
@@ -87,7 +87,7 @@ test('懒加载接线：9 个要求的重弹窗一个都不少（设置 / Bot �
     'components/MemoryManagerModal',
     'components/ScheduleTaskModal',
     'components/ScheduleRunsDialog',
-    'components/BotHandoffDialog',
+    'features/chat/BotHandoffDialog',
     'components/TopicHistoryDialog',
   ]) {
     assert.ok(modules.has(required), `${required} 应当走 React.lazy（否则它整个进了首屏）`);
@@ -98,9 +98,9 @@ test('懒加载是真的延后：这些模块没有任何一处被静态 import�
   const lazyModules = [...new Set(allWiring.map((wiring) => wiring.module.split('/').pop()))];
   const files = [
     'App.tsx',
-    'components/ChatArea.tsx',
+    'features/chat/ChatArea.tsx',
     'features/inspector/CapabilitiesSection.tsx',
-    'components/ChatMessageList.tsx',
+    'features/chat/ChatMessageList.tsx',
     'components/Sidebar.tsx',
     'components/RightTaskPanel.tsx',
   ];
@@ -115,7 +115,7 @@ test('懒加载是真的延后：这些模块没有任何一处被静态 import�
 
 test('懒弹窗只在 open 时挂载（否则 React.lazy 的 chunk 一进页面就被拉下来）', () => {
   const app = readWebSource('App.tsx');
-  const chatArea = readWebSource('components/ChatArea.tsx');
+  const chatArea = readWebSource('features/chat/ChatArea.tsx');
   const capabilities = readWebSource('features/inspector/CapabilitiesSection.tsx');
 
   // 每个挂载点都必须写成 `{cond ? (<Suspense …>…) : null}`，并且包了 Suspense + 骨架。
@@ -273,7 +273,7 @@ const MODAL_CASES: ModalCase[] = [
     landmarks: ['每天巡检', '暂无执行记录'],
   },
   {
-    module: 'components/BotHandoffDialog',
+    module: 'features/chat/BotHandoffDialog',
     exportName: 'BotHandoffDialog',
     props: { open: true, onOpenChange: noop, task: TASK, fromBot: BOT, toBot: PEER, allBots: [BOT, PEER] },
     landmarks: ['执行目标 (Spec)', '立即中止', '一张工单'],
@@ -318,7 +318,7 @@ const MODAL_CASES: ModalCase[] = [
   },
   {
     // 首屏还债第二轮：排队消息行（内联，不是弹窗；导出是 `React.memo` 的对象）。
-    module: 'components/QueuedMessageRow',
+    module: 'features/chat/QueuedMessageRow',
     exportName: 'QueuedMessageRow',
     dialog: false,
     props: {

@@ -10,27 +10,27 @@ import {
   ThreadAttachment,
   ThreadEntry,
   Topic,
-} from '../types';
-import type { ScheduleDraftPayload } from '../lib/api';
-import { api } from '../lib/api';
-import { BotAvatarIcon } from './BotAvatarIcon';
-import { ConfirmDialog } from './ConfirmDialog';
-import { ContextRing } from './ContextRing';
-import { RightTaskPanel } from './RightTaskPanel';
+} from '../../types';
+import type { ScheduleDraftPayload } from '../../lib/api';
+import { api } from '../../lib/api';
+import { BotAvatarIcon } from '../../components/BotAvatarIcon';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { ContextRing } from '../../components/ContextRing';
+import { RightTaskPanel } from '../../components/RightTaskPanel';
 import { StopAllDialog } from './StopAllDialog';
 import { ChatMessageList } from './ChatMessageList';
 import { LiveBubble } from './LiveBubble';
-import { chatLiveBannerKey, narrowChatLiveBanner } from '../lib/liveBanner';
-import { pickCompactionHint } from '../lib/compactionHint';
-import { ModalSkeleton } from '../ui/ModalSkeleton';
-import { resolveTranscriptView } from '../lib/transcriptLoad';
-import { closeWork, openWork } from '../store/state';
-import { useSlice } from '../store/useStore';
-import { stoppableCount as countStoppableWork } from '../lib/stoppableCount';
-import { classifyBotMessage, SUBAGENT_DONE_LEAD, WORKER_ROUND_LEAD, workerRoundOutcomeLabel } from '../lib/botMessageKind';
+import { chatLiveBannerKey, narrowChatLiveBanner } from '../../lib/liveBanner';
+import { pickCompactionHint } from '../../lib/compactionHint';
+import { ModalSkeleton } from '../../ui/ModalSkeleton';
+import { resolveTranscriptView } from '../../lib/transcriptLoad';
+import { closeWork, openWork } from '../../store/state';
+import { useSlice } from '../../store/useStore';
+import { stoppableCount as countStoppableWork } from '../../lib/stoppableCount';
+import { classifyBotMessage, SUBAGENT_DONE_LEAD, WORKER_ROUND_LEAD, workerRoundOutcomeLabel } from '../../lib/botMessageKind';
 import { ChatInputBar } from './ChatInputBar';
-import type { TopicsPanelData } from './TopicList';
-import { Hint } from './Tooltip';
+import type { TopicsPanelData } from '../../components/TopicList';
+import { Hint } from '../../components/Tooltip';
 import {
   ArrowDown,
   CalendarClock,
@@ -55,22 +55,22 @@ const BotHandoffDialog = lazy(() =>
   import('./BotHandoffDialog').then((m) => ({ default: m.BotHandoffDialog })),
 );
 const TopicHistoryDialog = lazy(() =>
-  import('./TopicHistoryDialog').then((m) => ({ default: m.TopicHistoryDialog })),
+  import('../../components/TopicHistoryDialog').then((m) => ({ default: m.TopicHistoryDialog })),
 );
 /*
  * 首屏还债第二轮（perf/web-headroom）：下面三个都是「点开才出现」的浮层，从首屏闭包里搬出去。
  * 约束同上面那些 —— 只在需要时挂载，挂载时包 `<Suspense>` + `ModalSkeleton`，不能白屏。
  */
 const TextPreviewDialog = lazy(() =>
-  import('./TextPreviewDialog').then((m) => ({ default: m.TextPreviewDialog })),
+  import('../../components/TextPreviewDialog').then((m) => ({ default: m.TextPreviewDialog })),
 );
-const MessageDialog = lazy(() => import('./MessageDialog').then((m) => ({ default: m.MessageDialog })));
-const ImageLightbox = lazy(() => import('./ImageLightbox').then((m) => ({ default: m.ImageLightbox })));
+const MessageDialog = lazy(() => import('../../components/MessageDialog').then((m) => ({ default: m.MessageDialog })));
+const ImageLightbox = lazy(() => import('../../components/ImageLightbox').then((m) => ({ default: m.ImageLightbox })));
 const ScheduleTaskModal = lazy(() =>
-  import('./ScheduleTaskModal').then((m) => ({ default: m.ScheduleTaskModal })),
+  import('../../components/ScheduleTaskModal').then((m) => ({ default: m.ScheduleTaskModal })),
 );
 const ScheduleRunsDialog = lazy(() =>
-  import('./ScheduleRunsDialog').then((m) => ({ default: m.ScheduleRunsDialog })),
+  import('../../components/ScheduleRunsDialog').then((m) => ({ default: m.ScheduleRunsDialog })),
 );
 
 /*

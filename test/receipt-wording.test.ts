@@ -7,8 +7,8 @@ import type { ThreadEntry } from './helpers/web-types.js';
 const { classifyBotMessage, workerRoundOutcomeLabel, WORKER_ROUND_LEAD } = await importWeb(
   'lib/botMessageKind',
 );
-const { describeBotMessage } = await importWeb('components/ChatMessageList');
-const { describeBotMessageTitle } = await importWeb('components/ChatArea');
+const { describeBotMessage } = await importWeb('features/chat/ChatMessageList');
+const { describeBotMessageTitle } = await importWeb('features/chat/ChatArea');
 
 const SELF = 'bot-self';
 const PEER = 'bot-peer';

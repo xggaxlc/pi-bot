@@ -1,7 +1,7 @@
 import React from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
-import { MessageRenderer } from './MessageRenderer';
+import { MessageRenderer } from '../features/chat/MessageRenderer';
 import type { BotConfig } from '../types';
 
 interface MessageDialogProps {

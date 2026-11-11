@@ -6,7 +6,7 @@ import { importWeb, readWebSource } from './helpers/web.js';
 // Pure helpers only — this file asserts on source strings, not on rendered output: real rendering lives in
 // `test/web-render.test.ts` (W-c0, `react-dom/server`). 下面两条路径都走 `helpers/web`，与渲染测试同一个入口。
 const { botsSignature } = await importWeb<{ botsSignature: (bots?: { id: string; name: string }[]) => string }>(
-  'components/MessageRenderer',
+  'features/chat/MessageRenderer',
 );
 const { modelKey, modelPathPrefix, modelLabel } = await importWeb<{
   modelKey: (model?: any) => string;
@@ -45,7 +45,7 @@ test('botsSignature keys the markdown component map on content, not on array ide
 });
 
 test('MessageRenderer never passes an inline `components` literal to ReactMarkdown', () => {
-  const source = webSrc('components/MessageRenderer.tsx');
+  const source = webSrc('features/chat/MessageRenderer.tsx');
 
   // The bug: `components={{ code() {} }}` inside JSX made every entry a new element *type* on every render, so React
   // unmounted + remounted each `CodeBlock` (and SyntaxHighlighter re-tokenized the snippet) once per poll.

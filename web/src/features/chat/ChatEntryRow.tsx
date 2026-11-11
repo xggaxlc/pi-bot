@@ -25,34 +25,34 @@ import type {
   ScheduledTask,
   ThreadAttachment,
   ThreadEntry,
-} from '../types';
-import type { DecisionAnswerInput } from '../lib/decisionAnswer';
-import { toDecisionView } from '../lib/workDecision';
-import type { WorkCardLayout, WorkCardView } from '../lib/workCard';
-import type { ScheduledReportStack, ScheduledReportStacks } from '../lib/scheduled-report-stack';
+} from '../../types';
+import type { DecisionAnswerInput } from '../../lib/decisionAnswer';
+import { toDecisionView } from '../../lib/workDecision';
+import type { WorkCardLayout, WorkCardView } from '../../lib/workCard';
+import type { ScheduledReportStack, ScheduledReportStacks } from '../../lib/scheduled-report-stack';
 import {
   collapsesIntoDispatchCard,
   isDispatchFailure,
   isDispatchToolEntry,
-} from '../lib/dispatchCollapse';
+} from '../../lib/dispatchCollapse';
 import {
   classifyBotMessage,
   SUBAGENT_DONE_LEAD,
   WORKER_ROUND_LEAD,
   workerRoundOutcomeLabel,
-} from '../lib/botMessageKind';
-import { isLegacyTaskReport } from '../lib/legacyTaskRef';
-import { BotAvatarIcon } from './BotAvatarIcon';
+} from '../../lib/botMessageKind';
+import { isLegacyTaskReport } from '../../lib/legacyTaskRef';
+import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { BotHandoffBanner } from './BotHandoffBanner';
 import { ToolExecutionCard } from './ToolExecutionCard';
-import { WorkCard } from './WorkCard';
-import { DecisionCard } from './DecisionCard';
-import { ScheduledReportCard } from './ScheduledReportCard';
-import { StatusBadge } from '../ui/StatusBadge';
+import { WorkCard } from '../../components/WorkCard';
+import { DecisionCard } from '../../components/DecisionCard';
+import { ScheduledReportCard } from '../../components/ScheduledReportCard';
+import { StatusBadge } from '../../ui/StatusBadge';
 import { MessageRenderer } from './MessageRenderer';
 import { AttachmentList } from './AttachmentList';
 import { MessageCopyButton } from './MessageCopyButton';
-import { Hint, clipHint } from './Tooltip';
+import { Hint, clipHint } from '../../components/Tooltip';
 import {
   AlertCircle,
   Bot,

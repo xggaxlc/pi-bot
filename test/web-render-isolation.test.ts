@@ -40,7 +40,7 @@ const entry = (over: Record<string, unknown>): any => {
 };
 
 const messageList = async (entries: any[], extra: Record<string, unknown> = {}): Promise<any> => {
-  const { ChatMessageList } = await importWeb<{ ChatMessageList: any }>('components/ChatMessageList');
+  const { ChatMessageList } = await importWeb<{ ChatMessageList: any }>('features/chat/ChatMessageList');
   return h(ChatMessageList, {
     entries,
     activeBot: BOT,
@@ -58,7 +58,7 @@ const occurrences = (haystack: string, needle: string): number => haystack.split
 // ═════════════════════════════════════════════════ 第一刀：流式气泡搬出列表
 
 test('第一刀：live 的 token 输入（partial / partialThinking / tools）进不了列表', async () => {
-  const { ChatMessageList } = await importWeb<{ ChatMessageList: any }>('components/ChatMessageList');
+  const { ChatMessageList } = await importWeb<{ ChatMessageList: any }>('features/chat/ChatMessageList');
   assert.ok(ChatMessageList, '列表组件在');
 
   const entries = [
@@ -91,7 +91,7 @@ test('第一刀：live 的 token 输入（partial / partialThinking / tools）�
 });
 
 test('第一刀：同一份 token 输入在 LiveBubble 里恰好画一次', async () => {
-  const { LiveBubble } = await importWeb<{ LiveBubble: any }>('components/LiveBubble');
+  const { LiveBubble } = await importWeb<{ LiveBubble: any }>('features/chat/LiveBubble');
 
   const html = await renderUi(
     h(LiveBubble, {
@@ -111,7 +111,7 @@ test('第一刀：同一份 token 输入在 LiveBubble 里恰好画一次', asyn
   assert.equal(occurrences(html, '终端命令调用'), 1, '跑过的工具画一张卡（工具卡的正文默认折着，只断言卡片本身）');
 
   // 不跑 / 有阻塞压缩时气泡不画（条件原样搬过来的）。
-  const { LiveBubble: Bubble } = await importWeb<{ LiveBubble: any }>('components/LiveBubble');
+  const { LiveBubble: Bubble } = await importWeb<{ LiveBubble: any }>('features/chat/LiveBubble');
   const idle = await renderUi(
     h(Bubble, { running: false, partial: 'TOKEN', activeBot: BOT, allBots: [BOT], showThinking: true, showTools: false, onSelectBot: () => {} }),
   );
@@ -182,7 +182,7 @@ test('第一刀：列表的 live 指纹只看不随 token 变的那几项', asyn
 test('第二刀：正文没变就不重画 Markdown —— 只有 content / thinking / 开关 / bots 内容能拆 memo', async () => {
   const { messageRendererPropsEqual } = await importWeb<{
     messageRendererPropsEqual: (prev: any, next: any) => boolean;
-  }>('components/MessageRenderer');
+  }>('features/chat/MessageRenderer');
 
   const bots = [{ id: 'bot-a', name: '豆见' }];
   const base = {
@@ -223,17 +223,17 @@ test('第二刀：正文没变就不重画 Markdown —— 只有 content / thin
 // ═════════════════════════════════════════════════ 接线钉（源码级）
 
 test('第一刀：气泡不在列表里画 —— 列表源码不再读 partial / partialThinking / tools', () => {
-  const list = readWebSource('components/ChatMessageList.tsx');
+  const list = readWebSource('features/chat/ChatMessageList.tsx');
   assert.equal(list.includes('liveState.partial'), false, '列表不再读 partial');
   assert.equal(list.includes('liveState.partialThinking'), false, '列表不再读 partialThinking');
   assert.equal(list.includes('liveState.tools'), false, '列表不再读 liveState.tools');
 
-  const area = readWebSource('components/ChatArea.tsx');
+  const area = readWebSource('features/chat/ChatArea.tsx');
   assert.match(area, /<LiveBubble/, '气泡由 ChatArea 直接渲染（列表的兄弟）');
   assert.match(area, /narrowChatLiveBanner\(liveState\)/, '列表拿的是窄化对象');
   assert.match(area, /\[liveBannerKey\]/, '窄化对象按内容指纹 memo，否则每渲染都是新对象');
 
-  const renderer = readWebSource('components/MessageRenderer.tsx');
+  const renderer = readWebSource('features/chat/MessageRenderer.tsx');
   assert.match(
     renderer,
     /export const MessageRenderer = React\.memo\(MessageRendererImpl, messageRendererPropsEqual\)/,
@@ -267,7 +267,7 @@ async function rowHarness() {
   const { buildChatEntryRows, chatEntryRowPropsEqual } = await importWeb<{
     buildChatEntryRows: (params: any) => any[];
     chatEntryRowPropsEqual: (prev: any, next: any) => boolean;
-  }>('components/ChatEntryRow');
+  }>('features/chat/ChatEntryRow');
   const { buildWorkCardLayout } = await importWeb<{ buildWorkCardLayout: (entries: any[], tasks: any[]) => any }>(
     'lib/workCard',
   );
@@ -377,7 +377,7 @@ const BASE_TIMELINE = timeline();
 
 test('第三刀：行模型是纯函数 —— 同一份 entries 再算一遍，没变的行还是同一个 entry', async () => {
   const { buildChatEntryRows } = await importWeb<{ buildChatEntryRows: (params: any) => any[] }>(
-    'components/ChatEntryRow',
+    'features/chat/ChatEntryRow',
   );
   const { buildWorkCardLayout } = await importWeb<{ buildWorkCardLayout: (entries: any[], tasks: any[]) => any }>(
     'lib/workCard',
@@ -425,7 +425,7 @@ test('第三刀：行模型是纯函数 —— 同一份 entries 再算一遍，
 test('第三刀：同一个 entry 引用不变 → 行不重画（token / 追加 / 任务事件各数一次）', async () => {
   const { propsFor, changedIndexes, workCardLayout, reportLayout } = await rowHarness();
   const { messageRendererPropsEqual } = await importWeb<{ messageRendererPropsEqual: (a: any, b: any) => boolean }>(
-    'components/MessageRenderer',
+    'features/chat/MessageRenderer',
   );
 
   const entries = BASE_TIMELINE;
@@ -484,7 +484,7 @@ test('第三刀：同一个 entry 引用不变 → 行不重画（token / 追加
 test('第三刀：行比较函数的判定面（什么变了才重画）', async () => {
   const { chatEntryRowPropsEqual } = await importWeb<{
     chatEntryRowPropsEqual: (prev: any, next: any) => boolean;
-  }>('components/ChatEntryRow');
+  }>('features/chat/ChatEntryRow');
   const { propsFor } = await rowHarness();
   const rows = propsFor({ entries: timeline(), tasks: [boardTask()] });
   const target = rows[4]; // 工作卡锚点（派单工具那条）
@@ -518,12 +518,12 @@ test('第三刀：行比较函数的判定面（什么变了才重画）', async
 });
 
 test('第三刀：接线 —— 列表按行模型渲染，行体不在列表里', () => {
-  const list = readWebSource('components/ChatMessageList.tsx');
+  const list = readWebSource('features/chat/ChatMessageList.tsx');
   assert.match(list, /buildChatEntryRows\(\{/, '行模型由纯函数算');
   assert.match(list, /<ChatEntryRow/, '列表只拼 props');
   assert.match(list, /chatEntryRowKey|row\.rowKey/, '行 key 来自行身份');
 
-  const row = readWebSource('components/ChatEntryRow');
+  const row = readWebSource('features/chat/ChatEntryRow');
   assert.match(row, /React\.memo\(function ChatEntryRow/, '行是 memo 组件');
   assert.match(row, /export function chatEntryRowPropsEqual/, '比较函数导出（测试直接跑）');
   assert.match(row, /prev\.entry\.id !== next\.entry\.id \|\| prev\.entry\.seq !== next\.entry\.seq/, '行身份 = id + seq');

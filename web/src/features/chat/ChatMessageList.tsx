@@ -6,32 +6,32 @@ import {
   ScheduledTask,
   ThreadAttachment,
   ThreadEntry,
-} from '../types';
-import type { ChatLiveBanner } from '../lib/liveBanner';
-import { BotAvatarIcon } from './BotAvatarIcon';
-import { StatusBadge } from '../ui/StatusBadge';
-import { buildWorkCardLayout } from '../lib/workCard';
-import { stackScheduledReports } from '../lib/scheduled-report-stack';
-import { toDecisionView } from '../lib/workDecision';
-import type { WorkDecisionView } from '../lib/workDecision';
+} from '../../types';
+import type { ChatLiveBanner } from '../../lib/liveBanner';
+import { BotAvatarIcon } from '../../components/BotAvatarIcon';
+import { StatusBadge } from '../../ui/StatusBadge';
+import { buildWorkCardLayout } from '../../lib/workCard';
+import { stackScheduledReports } from '../../lib/scheduled-report-stack';
+import { toDecisionView } from '../../lib/workDecision';
+import type { WorkDecisionView } from '../../lib/workDecision';
 import {
   applyDecisionPatches,
   createDecisionGate,
   submitDecisionAnswer,
   type DecisionAnswerInput,
   type DecisionPatch,
-} from '../lib/decisionAnswer';
-import { answerWorkDecision, api } from '../lib/api';
-import { SafetyApprovalCard } from './SafetyApprovalCard';
+} from '../../lib/decisionAnswer';
+import { answerWorkDecision, api } from '../../lib/api';
+import { SafetyApprovalCard } from '../../components/SafetyApprovalCard';
 import {
   ChatEntryRow,
   buildChatEntryRows,
   formatEntryTimestamp,
   type ChatEntryRowModel,
 } from './ChatEntryRow';
-import { legacyTaskRefId } from '../lib/legacyTaskRef';
-import { Hint } from './Tooltip';
-import { compactionHintText, pickCompactionHint } from '../lib/compactionHint';
+import { legacyTaskRefId } from '../../lib/legacyTaskRef';
+import { Hint } from '../../components/Tooltip';
+import { compactionHintText, pickCompactionHint } from '../../lib/compactionHint';
 import { AlertTriangle, Zap, X } from 'lucide-react';
 
 /**

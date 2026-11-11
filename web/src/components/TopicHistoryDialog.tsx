@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog';
 import { AlertCircle, CalendarClock, ChevronDown, ListChecks, MessageSquareText, RefreshCw, StickyNote, Wrench, X } from 'lucide-react';
 import { api } from '../lib/api';
-import { MessageRenderer } from './MessageRenderer';
-import { AttachmentList } from './AttachmentList';
+import { MessageRenderer } from '../features/chat/MessageRenderer';
+import { AttachmentList } from '../features/chat/AttachmentList';
 import type { BotConfig, HistoryPage, ThreadEntry, Topic } from '../types';
 
 interface TopicHistoryDialogProps {

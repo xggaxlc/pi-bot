@@ -1,8 +1,8 @@
 import React from 'react';
-import { BotAvatarIcon } from './BotAvatarIcon';
-import { BotConfig } from '../types';
+import { BotAvatarIcon } from '../../components/BotAvatarIcon';
+import { BotConfig } from '../../types';
 import { MessageSquareText } from 'lucide-react';
-import { Hint } from './Tooltip';
+import { Hint } from '../../components/Tooltip';
 
 interface BotHandoffBannerProps {
   targetBot?: BotConfig;

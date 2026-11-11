@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Copy, Check } from 'lucide-react';
-import { Hint } from './Tooltip';
-import { cleanMessageText } from '../lib/messageText';
+import { Hint } from '../../components/Tooltip';
+import { cleanMessageText } from '../../lib/messageText';
 
 export interface MessageCopyButtonProps {
   text: string;

@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
 import { Download, File, FileArchive, FileCode2, FileText, Trash2 } from 'lucide-react';
-import type { ThreadAttachment } from '../types';
-import { api } from '../lib/api';
-import { ConfirmDialog } from './ConfirmDialog';
-import { Hint } from './Tooltip';
+import type { ThreadAttachment } from '../../types';
+import { api } from '../../lib/api';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { Hint } from '../../components/Tooltip';
 
 /**
  * 统一的附件展示，用户上传（`attachments.ts` 方向）和 Bot 主动投递（`send_file` / `app.bot-file`）用同一份渲染：

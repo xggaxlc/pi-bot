@@ -5,7 +5,7 @@ import { importWeb, readWebSource } from './helpers/web.js';
 
 const { SPEC_COLLAPSED_MAX_PX, specToggleVisible } = await importWeb('lib/specCollapse');
 
-const dialogSource = readWebSource('components/BotHandoffDialog.tsx');
+const dialogSource = readWebSource('features/chat/BotHandoffDialog.tsx');
 
 test('specToggleVisible: the toggle follows measured overflow, and never a character count', () => {
   // Nothing is hidden → a toggle would only change its own label (the reported bug).

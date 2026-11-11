@@ -12,8 +12,8 @@
  * 渲染条件原样搬过来：`running` 且**没有阻塞压缩**（这一轮正等着压缩时，气泡不出现，提示条说明原因）。
  */
 import React from 'react';
-import type { BotConfig, LiveStateView } from '../types';
-import { BotAvatarIcon } from './BotAvatarIcon';
+import type { BotConfig, LiveStateView } from '../../types';
+import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { MessageRenderer } from './MessageRenderer';
 import { ToolExecutionCard } from './ToolExecutionCard';
 

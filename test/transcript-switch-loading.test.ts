@@ -346,7 +346,7 @@ test('ChatArea.tsx：加载 / 失败 / 有数据三态的渲染由 resolveTransc
   assert.equal(resolveTranscriptView({ loading: false, error: undefined, hasEntries: true }).kind, 'chat');
 
   // 接线：两个状态组件必须真的挂在这个函数的结论上，而不是挂在另一份自己算的条件上。
-  const source = readWebSource('components/ChatArea.tsx');
+  const source = readWebSource('features/chat/ChatArea.tsx');
   assert.match(source, /const transcriptView = resolveTranscriptView\(\{/);
   assert.match(
     source,

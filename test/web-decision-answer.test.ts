@@ -256,7 +256,7 @@ test('补丁只动决定卡：没有补丁时原样返回同一个数组', () =>
 });
 
 test('接线：组件走的是这条被测试驱动的路径（删掉闸 / 删掉补丁就红）', () => {
-  const source = readWebSource('components/ChatMessageList.tsx');
+  const source = readWebSource('features/chat/ChatMessageList.tsx');
   assert.match(source, /createDecisionGate\(\)/, '重入闸是被测试驱动的那个实现');
   assert.match(source, /submitDecisionAnswer\(\{/, '回答走 submitDecisionAnswer');
   assert.match(source, /applyDecisionPatches\(entries, decisionPatches\)/, '渲染前盖上本地补丁');

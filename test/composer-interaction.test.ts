@@ -6,7 +6,7 @@ const {
   isTouchDevice,
   getComposerActionState,
   decideEnterKeyAction,
-} = await importWeb('components/Composer');
+} = await importWeb('features/chat/Composer');
 
 test('isTouchDevice: detects touch environments and falls back safely', () => {
   const origWindow = globalThis.window;

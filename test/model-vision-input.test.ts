@@ -17,7 +17,7 @@ const { cleanUserMessageText, createLiveView } = await import('../src/runtime/li
 import { importWeb } from './helpers/web.js';
 
 // W-w：前端不再自己剥前缀（`cleanDisplayMessage` 已删），只看视图层给它的文本。
-const { shouldRenderChatEntry } = await importWeb('components/ChatMessageList');
+const { shouldRenderChatEntry } = await importWeb('features/chat/ChatMessageList');
 
 after(() => {
   fs.rmSync(testDir, { recursive: true, force: true });

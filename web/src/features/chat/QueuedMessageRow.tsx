@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import type { BotConfig, QueuedSubmission, ThreadAttachment } from '../types';
+import type { BotConfig, QueuedSubmission, ThreadAttachment } from '../../types';
 import { Clock, Pencil, X, Zap } from 'lucide-react';
-import { Hint } from './Tooltip';
+import { Hint } from '../../components/Tooltip';
 
 export interface QueuedMessageRowProps {
   item: QueuedSubmission;

@@ -24,7 +24,7 @@ import {
   reportFirstLine,
   reportStatusLabel,
 } from '../lib/scheduleRun';
-import { MessageRenderer } from './MessageRenderer';
+import { MessageRenderer } from '../features/chat/MessageRenderer';
 
 export interface ScheduledReportCardProps {
   entry: ThreadEntry;

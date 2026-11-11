@@ -24,8 +24,8 @@ import test from 'node:test';
 
 import { h, importWeb, renderUi } from './helpers/web.js';
 
-const { ChatMessageList } = await importWeb<{ ChatMessageList: any }>('components/ChatMessageList');
-const { MessageRenderer } = await importWeb<{ MessageRenderer: any }>('components/MessageRenderer');
+const { ChatMessageList } = await importWeb<{ ChatMessageList: any }>('features/chat/ChatMessageList');
+const { MessageRenderer } = await importWeb<{ MessageRenderer: any }>('features/chat/MessageRenderer');
 const { ScheduledReportCard } = await importWeb<{ ScheduledReportCard: any }>('components/ScheduledReportCard');
 const { stackScheduledReports } = await importWeb<{
   stackScheduledReports: (entries: any[]) => {

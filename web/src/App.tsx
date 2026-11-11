@@ -1,6 +1,6 @@
 import React, { lazy, Suspense, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { Sidebar } from './components/Sidebar';
-import { ChatArea } from './components/ChatArea';
+import { ChatArea } from './features/chat/ChatArea';
 import { orderEntries } from './lib/entryOrder';
 import {
   beginTranscriptSwitch,
