@@ -2990,3 +2990,15 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **不做**：不在本决策里改运行时代码；不升 `app.scheduled_run`；不把 `delivered_at` 提前写成 `submit()` 的返回；不改「让它跟进」的 `notified_at` 判定（`scheduler.ts:1139`），步骤 7 之前卡片的 `notified_at` 与 `delivered_at` 写同一个时间。
 - **验证**：见 `docs/refactor/c1g-h-i-plan.md`。本决策本身只改文档。
 - **风险与回滚**：实现若把 `setTimer` 赛跑搬进 `app.work`，#180 在新运行上复现，要再发一版；在途 `app.work` 不能靠删定义回滚。回滚本决策 = revert 文档 PR，不动任何数据库。
+
+### D163. G4b 换 `createTask` 进 0.5.0；`finalizeRun` 的调度账与通知分开
+
+- **日期**：2026-11-11
+- **背景**：D162 把「改 `createTask` 的 G4」和 H4 放进同一个发布 tag，并认为这是拖住 0.4.0 的一步。开工前 G4 已收成零行为（不换 `createTask`），换定义改叫 G4b。`app.work` v1 在 `fe51ba9` 只接 `routine_run`（`open` 对其它 kind 抛错）。`finalizeRun` 同时写运行终态、计划表和通知；G3 的 `report` 只有 `apply` 和注入的 delivery。热路径的运行行已经在 `work_items`（`kind='routine_run'`），不是旧表 `scheduled_task_runs`。
+- **决定**：
+  1. **G3b 补 `run` / `drain`，仍是 `app.work` v1，不升版本、不写 `migrate()`、不换 `createTask`。** routine 继续 `open → await → report`。工单 / 分身用 `open → run → drain → report`，墙钟仍走各自的 `waitBounded`，不收成 `await`。工单撞 `turn_limit` 是同一行再起一轮（`apply(failed→running)` 只调一次，禁止再叠 `claimAssignmentContinue`）；分身续用仍是新行 + `reusedConversationId`。不实现 `assign_task(continueId)`。
+  2. **`settleRoutine` 只含调度账**（`scheduled_tasks` 的 `next_run_at` / `enabled` / `running_run_id` / `runtime_task_id` / `last_*` / `run_count` / `consecutive_failures`，以及 `deleteAfterRun` 的删除）、运行行上 `apply` 不写的 `turns` / `cost`、归档会话、`armTimer()`。不调用 `applyWorkStatus`，不调用 `notifyOwningBot`，不写 journal。`delivery.routine` 是静默判定 + 现有通知 + journal，不是整份 `finalizeRun`。`run_count` 与 `next_run_at` 的兜底重算只在本 run 仍握着 `running_run_id` 时做一次。
+  3. **G3b-phases 与 G4b-settle 可进 0.4.0。G4b-wire 进 0.5.0，与 H4 同一个 tag，不进 0.4.0。** 0.4.0 发版说明不宣称账本终态写口已接管工单 / 分身 / 定时。D162 的时钟口径（切片、不把 `setTimer` 赛跑抄进 `await`、不改工单 `waitBounded`）不变。D162 第 3 条里「G4 改 `createTask`」的那个 G4，按后来的裁定改指 G4b-wire。
+- **不做**：不在本决策里改运行时代码；不把 `delivery.routine` 绑成 `finalizeRun`；不恢复对旧表 `scheduled_task_runs` 的插入；不改「让它跟进」的 `notifiedAt` 判定；不修 `deleteAfterRun` 之后 `deliver` 默认成 `wake`（现行为，另开刀）。
+- **验证**：见 `docs/refactor/c1g-g4b-plan.md`。本决策本身只改文档。
+- **风险与回滚**：若实现把 G4b-wire 打进 0.4.0，在途 `app.work` 不能靠删定义回滚，定时可能停在 `running_run_id` 上。回滚本决策 = revert 文档 PR，不动任何数据库。
