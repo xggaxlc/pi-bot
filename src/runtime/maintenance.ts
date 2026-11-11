@@ -101,6 +101,13 @@ export interface MaintenanceDeps {
   quotaMb?: () => number;
   /** `bots/<id>/uploads` resolver; defaults to the real layout under `dataDir`. */
   dirOf?: (botId: string) => string;
+  /**
+   * P-e 前半（D174）：终态工单 / 分身的回收站扫描，由 `server.ts` 接到
+   * `Platform.applyWorkItemRetention`。与 `pruneTrash`（Bot 目录）同一个 24 小时扫，不另起一条钟。
+   *
+   * 它自己已经逐步隔离、不抛；这里仍然 `catch`：一条保留策略不该让每日备份这一轮整体变红。
+   */
+  workItemRetention?: () => Promise<unknown> | unknown;
   /** Test seams. */
   backup?: typeof backupDatabases;
   tar?: typeof runTar;
@@ -377,6 +384,13 @@ export class MaintenanceService {
     }
     this.running = true;
     try {
+      // P-e 前半（D174）：`work_items` / `work_items_trash` 的保留。放在备份之前，这一轮归档的就是扫描之后的库
+      // （刚搬进 trash 的行也在里面）。它自己失败不成这一轮的失败：下一轮再试，备份照跑。
+      try {
+        await this.deps.workItemRetention?.();
+      } catch (error) {
+        log.warn('P-e 保留扫描（工单 / 分身回收站）失败，这一轮跳过，下次再试', error);
+      }
       // A `*.tar.tmp` left by a killed process is never a usable artifact; drop it before this round adds its own
       // (G-35). Recorded in `removed` so "what was deleted and why" stays auditable on both outcomes.
       result.removed.push(...this.sweepArchiveTemps());

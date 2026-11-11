@@ -27,6 +27,15 @@ import type { UploadsGcResult, UploadsUsage } from '../uploads-gc.js';
 import { BotDb } from '../db.js';
 import type { ApprovalRequest } from '../db.js';
 import { bootWorkItems } from './work-items-boot.js';
+import { backupDatabases } from '../cli/upgrade-guard.js';
+import {
+  LIVE_HARNESS_STATES,
+  WORK_ITEM_TRASH_RETENTION_DAYS,
+  moveWorkItemsToTrash,
+  pruneWorkItemTrash,
+  selectWorkItemTrashCandidates,
+} from './retention-trash.js';
+import type { WorkItemRetentionResult } from './retention-trash.js';
 import { DomainStore } from '../domain/store.js';
 import {
   collapseWhitespace,
@@ -3478,6 +3487,116 @@ export class Platform {
   }
 
   /**
+   * P-e 前半（D174）：终态工单 / 分身的回收站。规格 `docs/refactor/10-spec-phase3.md` §4。
+   *
+   * 两步，各自独立（一步失败不跳过另一步，也不会让 `start()` / 24 小时扫因为一行数据停住）：
+   *
+   * 1. **物理删**：trash 里 `trashed_at` 满 7 天的行。删之前 `VACUUM INTO` 一份 `bot.db`（留 2 份）；
+   *    备份失败这一轮一条都不删（`deferred`），下一轮再试。
+   * 2. **搬进 trash**：每 Bot 终态行超过 500 的溢出部分，且 `completed_at` 早于 90 天，且 harness 里不活着。
+   *    harness 读不到 = 这一轮不搬（`liveHarnessTaskIds()` 抛错 → 整个 step 记失败），绝不「读不到就当没有」。
+   *
+   * 不碰 `routine_run`（定时运行有自己的每计划 50 条窗口），不删会话正文（`runtime.db` 没有 GC 合同）。
+   */
+  async applyWorkItemRetention(
+    options: {
+      now?: number;
+      /** 注入点：harness 里还活着的任务 id。缺省读 `inspect()`；测试与 24 小时扫可以显式给。 */
+      liveHarnessTaskIds?: ReadonlySet<string>;
+      /** 注入点：物理删除之前的备份。缺省 `VACUUM INTO` 到 `<data>/backups/retention/`。 */
+      backup?: () => Promise<void> | void;
+    } = {},
+  ): Promise<WorkItemRetentionResult> {
+    const now = options.now ?? Date.now();
+    const result: WorkItemRetentionResult = {
+      ok: true,
+      trashed: 0,
+      purged: 0,
+      deferred: 0,
+      candidates: 0,
+      failures: [],
+    };
+    const step = async (label: string, run: () => Promise<void> | void): Promise<void> => {
+      try {
+        await run();
+      } catch (error) {
+        result.ok = false;
+        const message = error instanceof Error ? error.message : String(error);
+        result.failures.push(`${label}: ${message}`);
+        log.warn(`retention: ${label} failed`, error);
+      }
+    };
+    // 1）物理删：只读 trash 表，不需要 harness。
+    await step('workItemsTrash', async () => {
+      const pruned = await pruneWorkItemTrash(this.db.db, {
+        now,
+        backup: options.backup ?? (() => this.backupBeforeWorkItemPurge(now)),
+      });
+      result.purged = pruned.removed.length;
+      result.deferred = pruned.deferred;
+      // 备份失败不是抛错（行还在，什么都没丢），但它是**要报出来的失败**：否则「备份一直失败、一条都没删」
+      // 会在 `/health` 与日志里静静躺着。
+      if (pruned.deferred > 0) {
+        result.ok = false;
+        result.failures.push(`workItemsTrash: 备份失败，${pruned.deferred} 条过期行这一轮没有物理删：${pruned.error ?? 'unknown'}`);
+      }
+    });
+    // 2）搬进 trash：先按年龄 + 条数选，再按 harness 状态排。
+    await step('workItemsRetention', async () => {
+      const picked = selectWorkItemTrashCandidates(this.db.db, { now });
+      result.candidates = picked.candidates.length;
+      if (picked.candidates.length === 0) return;
+      const live = options.liveHarnessTaskIds ?? (await this.liveHarnessTaskIds());
+      const movable = picked.candidates.filter((row) => row.runtimeTaskId === null || !live.has(row.runtimeTaskId));
+      if (movable.length === 0) return;
+      const moved = moveWorkItemsToTrash(
+        this.db.db,
+        movable.map((row) => row.id),
+        { now },
+      );
+      result.trashed = moved.moved.length;
+      log.info(
+        `retention: ${moved.moved.length} 条终态工单 / 分身移进回收站（保留 ${WORK_ITEM_TRASH_RETENTION_DAYS} 天），` +
+          `涉及 ${picked.perBot.length} 个 Bot，跳过 ${picked.candidates.length - movable.length} 条 harness 仍在推进的`,
+      );
+    });
+    return result;
+  }
+
+  /**
+   * harness 里还能推进的任务 id（`LIVE_HARNESS_STATES`）。读失败就抛：调用方把整步记为失败、这一轮一条都不搬。
+   *
+   * 只取 id + `state.kind`，与 `staleRunningWork()` 同一份判据来源（`inspect()`），不另开一条读法。
+   */
+  private async liveHarnessTaskIds(): Promise<Set<string>> {
+    const inspection = await this.harness.inspect(ctx);
+    const live = new Set<string>();
+    for (const task of inspection.tasks) {
+      if ((LIVE_HARNESS_STATES as readonly string[]).includes(task.state.kind)) live.add(String(task.record.id));
+    }
+    return live;
+  }
+
+  /**
+   * 物理删回收站行之前的那一份 `bot.db`（规格 §4：「第一次物理删除之前 `VACUUM INTO`，留最近 2 份；备份失败就跳过物理删除」）。
+   *
+   * 目录是 `<data>/backups/retention`：**不能**和升级备份（`backups/`，按份数留 5）或每日备份（`backups/daily`，
+   * 按天数留 7）混放——`pruneBackups` 扫它拿到的整个目录，三种保留策略混在一起会互相删对方的文件。
+   * 走 `backupDatabases`（`VACUUM INTO` + 子进程 `integrity_check`），与升级 / 每日备份同一条路径。
+   */
+  private async backupBeforeWorkItemPurge(now: number): Promise<void> {
+    const report = await backupDatabases({
+      dataDir: PATHS.data,
+      dir: path.join(PATHS.data, 'backups', 'retention'),
+      targets: ['bot.db'],
+      keep: 2,
+      cleanupOnFailure: true,
+      now: () => now,
+    });
+    if (report.files.length === 0) throw new Error('bot.db 的备份文件为空，这一轮不物理删');
+  }
+
+  /**
    * Retention (D43). Three tables grow without bound and none of them is a source of truth: `memory.db`'s
    * `chunks` (a derived search index — rebuildable from the transcript), `bot.db`'s `audit` (a log) and its
    * answered `approvals` (history). Trim them once per start.
@@ -3490,9 +3609,21 @@ export class Platform {
     chunks: number;
     audit: number;
     approvals: number;
+    /** P-e：这一轮搬进回收站的工单 / 分身行数（`retention-trash.ts`）。 */
+    workItemsTrashed: number;
+    /** P-e：这一轮从回收站里物理删掉的行数。 */
+    workItemsPurged: number;
     failures: string[];
   }> {
-    const result = { ok: true, chunks: 0, audit: 0, approvals: 0, failures: [] as string[] };
+    const result = {
+      ok: true,
+      chunks: 0,
+      audit: 0,
+      approvals: 0,
+      workItemsTrashed: 0,
+      workItemsPurged: 0,
+      failures: [] as string[],
+    };
     const step = (label: string, run: () => void) => {
       try {
         run();
@@ -3519,6 +3650,15 @@ export class Platform {
     step('scheduleRuns', () => {
       scheduleRuns = this.db.pruneScheduledTaskRuns();
     });
+    // P-e（D174）：工单 / 分身的回收站。异步（要先问 harness 哪些行还活着），所以不走上面的同步 `step`；
+    // 它自己内部逐步隔离（备份失败不删、harness 读不到不搬），返回的失败并进同一份 `failures`。
+    const workItems = await this.applyWorkItemRetention();
+    result.workItemsTrashed = workItems.trashed;
+    result.workItemsPurged = workItems.purged;
+    if (workItems.ok !== true) {
+      result.ok = false;
+      result.failures.push(...workItems.failures);
+    }
     if (result.chunks || result.audit || result.approvals || scheduleRuns) {
       log.info(
         `retention: pruned ${result.chunks} chunk(s) across ${conversations} conversation(s), ` +
