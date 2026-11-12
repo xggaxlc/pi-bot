@@ -19,6 +19,7 @@ import {
 } from './runtime/work-items-read.js';
 import { createWorkItemTrashSchema } from './runtime/retention-trash.js';
 import { createThreadIndexSchema } from './runtime/thread-index.js';
+import { createUsageSchema } from './runtime/usage-ledger.js';
 import {
   claimAssignmentContinue,
   deleteRoutineRow,
@@ -442,6 +443,9 @@ export class BotDb {
     // 同一条口径：纯增量表，旧代码不读它，`IF NOT EXISTS` 让每次 open 都是 no-op，所以**不 bump**
     // `BOT_DB_SCHEMA_VERSION`。表里的行由文档补齐（`ThreadService.reconcileThreadIndex()`，启动时一次）。
     createThreadIndexSchema(this.db);
+    // G-7 / R-01 段 1：`usage_daily` + `usage_cursor`（`runtime/usage-ledger.ts`）。同一条纯增量口径：
+    // 旧代码不读这两张表，`IF NOT EXISTS` 让每次 open 都是 no-op，不 bump `BOT_DB_SCHEMA_VERSION`。
+    createUsageSchema(this.db);
     // Stamped after every step above has run, so `/health` can tell an old file from an up-to-date one.
     this.db.exec(`PRAGMA user_version = ${BOT_DB_SCHEMA_VERSION}`);
   }
