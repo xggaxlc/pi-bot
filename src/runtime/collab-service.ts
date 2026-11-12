@@ -6,7 +6,7 @@ import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BoardTask, BotConfig, WorkDecisionOption, WorkProgressKind } from '../domain/types.js';
 import { executionConversationId, WORK_PROGRESS_KINDS } from '../domain/types.js';
-import { createLogger } from '../log.js';
+import { createLogger, runWithLogContext } from '../log.js';
 import { AppThread } from './docs.js';
 import type { ThreadDoc } from './docs.js';
 import { conversationIdOf, conversationKey } from './ids.js';
@@ -378,6 +378,14 @@ export class CollabService {
    * `result`, `blocked` and `decision` always write: they are milestones, and dropping one loses information.
    */
   async reportToUser(input: ReportToUserInput, options: { now?: number } = {}): Promise<ReportToUserResult> {
+    // R-15（D205）：报进度 / 结果写出的日志带 `botId` 与来源会话；工单 / 分身那一层还会在下面把 `taskId`
+    // 套上去（内层合并，不覆盖）。
+    return await runWithLogContext({ botId: input.fromBotId, conversationId: String(input.conversationId) }, () =>
+      this.reportToUserInScope(input, options),
+    );
+  }
+
+  private async reportToUserInScope(input: ReportToUserInput, options: { now?: number } = {}): Promise<ReportToUserResult> {
     const now = options.now ?? Date.now();
     const checked = checkReport(input);
     if ('message' in checked) return { ok: false, code: 'bad_args', message: checked.message };

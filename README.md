@@ -189,6 +189,7 @@ pi-bot restart                        # 重启服务进程
 | `pi-bot status` | 探活与状态检测 | 查看运行时 PID 锁状态、端口占用与运行时间 |
 | `pi-bot doctor` | 系统依赖自检 | 自动检测 Node、sharp 原生库、核心数据库与环境权限 |
 | `pi-bot logs -f` | 实时日志追踪 | 实时追踪后台服务日志流 |
+| `pi-bot logs --work <id>` | 按工单 / 会话筛日志 | 只留日志行里 `taskId` / `conversationId` 等于该 id 的行（`-n` 先切片再过滤；不匹配消息正文） |
 | `pi-bot restart` | 优雅重启服务 | 自动向系统守护发送平滑重启信号 |
 | `npm test` | 全量自动化测试 | 自动带 `PI_BOT_TEST=1` 物理防护隔离生产目录 |
 | `npm run typecheck` | 后端类型检查 | 覆盖 `src/` 与测试代码，**不覆盖 `web/`** |

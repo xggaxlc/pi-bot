@@ -46,7 +46,8 @@ import {
   type TaskId,
   type TaskRuntime,
 } from '@earendil-works/pi-durable';
-import { createLogger } from '../log.js';
+import { createLogger, runWithLogContext } from '../log.js';
+import type { LogContext } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
 import {
   ENTRY_PAGE,
@@ -1161,6 +1162,53 @@ async function openRoutine(
   );
 }
 
+/** 执行会话 id 在四种 checkpoint 里的字段名（`wait` / `report` 是 `workerConversationId`，`run` / `drain` 是 `sessionConversationId`）。 */
+function workerConversationOf(state: WorkTaskCheckpoint): string | undefined {
+  if (state.phase === 'await' || state.phase === 'report') return state.workerConversationId;
+  if (state.phase === 'run' || state.phase === 'drain') return state.sessionConversationId;
+  return undefined;
+}
+
+/**
+ * R-15（D205）：一行工作项的日志作用域。
+ *
+ * `taskId` = 行 id（`workId`），`traceId` 与它同值（规格 §5「有任务 id 时 traceId 就用它」），`botId` = 执行方，
+ * `conversationId` = 执行会话 —— `open` 相位里会话还没建，所以那时只有前三个；`await` / `report` 相位补上它。
+ */
+function workLogScope(subject: { input: WorkTaskInput; state: WorkTaskCheckpoint }): LogContext {
+  return {
+    botId: subject.input.botId,
+    taskId: subject.input.workId,
+    traceId: subject.input.workId,
+    conversationId: workerConversationOf(subject.state),
+  };
+}
+
+/**
+ * 把 `app.work` 的相位与 `abort` 包进 `workLogScope`。
+ *
+ * 包在定义**外面**而不是每条相位里各写一次：相位体是从旧任务定义搬过来的逐字代码，多包一层 `runWithLogContext`
+ * 就要整体缩进，diff 会变成整段变色（C1-i 的验收就靠逐字比对）。这里对相位体零侵入：判断作用域要的两样东西
+ * `task.input` / `task.state.checkpoint` 包装层都拿得到。
+ */
+function withWorkLogScope(task: WorkTask): WorkTask {
+  type Phase = (subject: { input: WorkTaskInput; state: WorkTaskCheckpoint }, runtime: never, ctx: Context) => Promise<unknown>;
+  const scope =
+    (handler: Phase) =>
+    (subject: { input: WorkTaskInput; state: WorkTaskCheckpoint }, runtime: never, ctx: Context): Promise<unknown> =>
+      runWithLogContext(workLogScope(subject), () => handler(subject, runtime, ctx));
+
+  const phases: Record<string, unknown> = {};
+  for (const [name, handler] of Object.entries(task.definition.phases)) {
+    phases[name] = scope(handler as unknown as Phase);
+  }
+  const { definition } = task;
+  return {
+    ...task,
+    definition: { ...definition, phases, abort: scope(definition.abort as unknown as Phase) },
+  } as unknown as WorkTask;
+}
+
 /** 定义 `app.work` v1。**不注册**：注册表在 `platform.ts`，G4 追加。 */
 export function defineWorkTask(deps: WorkTaskDeps): WorkTask {
   const now = (): number => (deps.now ? deps.now() : Date.now());
@@ -1178,7 +1226,7 @@ export function defineWorkTask(deps: WorkTaskDeps): WorkTask {
     await runtime.sleepUntil(Math.min(now() + ROUTINE_AWAIT_SLICE_MS, deadlineAt), checkpoint, ctx);
   };
 
-  return defineTask<WorkTaskInput, WorkTaskCheckpoint, WorkTaskResult, object>({
+  const task = defineTask<WorkTaskInput, WorkTaskCheckpoint, WorkTaskResult, object>({
     name: 'app.work',
     version: 1,
     /**
@@ -1436,6 +1484,7 @@ export function defineWorkTask(deps: WorkTaskDeps): WorkTask {
       );
     },
   });
+  return withWorkLogScope(task);
 }
 
 export type { WorkRuntime };
