@@ -7,7 +7,7 @@
     "cssGzipKb": 11.4,
     "largestLazyChunkJsGzipKb": 56.7
   },
-  "_lazyChunkNote": "最大的懒加载 chunk 现在是 vendor-markdown（56.7）：它从首屏挪出来，由 main.tsx 启动即预取、与聊天记录并行下载，不是点开某个弹窗才下的那种懒加载。原先 42 的线是给 SettingsModal（38.5）这类弹窗定的。",
+  "_lazyChunkNote": "lazyChunkJsGzipKb 这笔预算（42 → 63）对应的是启动即预下载的 vendor-markdown（实测 56.7）：它从首屏挪出来，由 main.tsx 启动时就开始下载、与聊天记录并行，不是点开才加载的包。原先 42 的线是给 SettingsModal（38.5）这类点开才加载的弹窗定的。",
   "entryJsGzipKb": 72,
   "initialJsGzipKb": 168,
   "cssGzipKb": 13,
