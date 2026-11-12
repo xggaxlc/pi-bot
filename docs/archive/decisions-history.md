@@ -3909,6 +3909,37 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **回滚**：revert 本单（纯前端 + 测试 + 文档：一个新模块、一个新测试、两处文档；无表、无列、无接口、无事件、无配置）。段 2 若已引用 `parseMemoryMeta`，先合段 2 再一起回滚，否则段 2 会 import 不到。
 - **风险**：① 「同源」是靠一条测试守的，不是靠类型：后端若把 `ENTRY_META_SOURCE` 拆成两段拼接、或换个声明写法，指纹那条会红（**红是好事**，提醒两处一起改），但抓不到就退化成「指纹失效」而不是「不一致」——所以后端那行尽量保持一行 `String.raw`。② 传**整份文件**进来时 `body` 会把 `<!-- topics -->` 索引段一起切掉（与 `bodyLength` 一致）；段 2 要逐条渲染就该喂 `splitEntries` 的结果，那不是本模块的事。③ 「只有 day」这类半截注释在前端既不剥、也不显示日期 —— 真实数据不会出现；若以后放宽后端正则，这里必须同步（同一条指纹会提醒）。
 
+### D211. 「页面刚打开就发消息，助手回复已落库、页面一直停在『正在生成回复…』」：首屏加载只增不删 + `connected` 按 seq 增量补拉
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `fix/lost-reply`；现场来自 PR #275 / D206 的冒烟记录）
+- **背景**：R-16 的 `scripts/smoke-web.mjs` 作者在写冒烟时发现：页面刚打开就发消息，**5 次里 2 次**助手回复已经落库（`runtime.db` 里那条 `pi.assistant`），页面却一直停在「正在生成回复…」。他给出的判断是「客户端在那个窗口里换过一次 EventSource，重连后第一条 `connected` 被当握手跳过、不补拉」，冒烟因此改成「等到空会话文案再发」——那是**绕开**，不是修好。人工打字要几秒踩不到，机器和手快的用户会踩。
+- **真因（实测，不是照着那句判断改的）**：`web/src/app/App.tsx` 的**首屏加载结果是整表替换**（`onLoaded`：`setEntries(orderEntries(result.entries))` + `setLiveState(result.live)`）。真浏览器 + 脚本化模型打出来的时间线（`console.info` 临时插桩，`performance.now()`）：
+  ```
+  onStart  3540  切 Bot → 窗口清空，发出 GET /api/threads/:cid
+  post     3680  用户按 Enter → POST 先回，conversationId 到手
+  open     3682  客户端这才建 SSE
+  snapshot 3690  entries=[user]，live.running=true
+  entries  3749  ← 助手回复经 SSE 到达（pi.assistant, seq 6）
+  live     3755  running=false
+  onLoaded 3759  ← 140ms 之前发出的首屏加载这才回来：entries=[user]，live.running=true
+  ```
+  最后一行把已经显示的回复擦掉、把「正在生成回复…」按回去，而库里那条回复一直都在。**两个数据源抢同一格状态、谁后到谁赢**，而后到的那个读的是更早的库。
+  第二个口子（同一类，PM 指的 R-08 缺口）：`connected` 只说「从这一刻起事件会送到你」。服务端 `src/server.ts` 的 `/api/events` 是**先读快照、再 `platform.subscribe`**，这一小段里写进去的 entry 谁也推不到；`platform.subscribe` 里 `seen` 记过之后**永不重发**；断线期间更是整段没人送。原先首连的 `connected` 被当握手**跳过**，而首连恰恰是漏得最狠的那一次。
+- **决定**：
+  1. 规则搬进 `web/src/lib/transcriptSync.ts`（纯函数、零 DOM）：`applyTranscriptEntries`（按 id **并集**，复用 `mergeThreadEntries` 的乐观气泡认领 / 超时）、`applyTranscriptLoad`（加载结果并集 + 第二条的来源顺序判据）、`transcriptWatermark`（本地最大 `seq`，忽略乐观气泡的 `MAX_SAFE_INTEGER`）、`catchUpPath` / `catchUpCursor`（服务端 `decodeHistoryCursor` 同形的 base64url `{after, order:'ascending'}`）。
+  2. **首屏加载只增不删**：`onLoaded` 走 `applyTranscriptLoad`；这个会话的 SSE 已经送过 `snapshot` / `live` 的话，加载结果里的 `live` **丢掉**（`LiveStateView` 没序号，比不了新旧，只能比来源顺序）。SSE 还没说话时它照写 —— 那是切 Bot 之后 `live` 的唯一来源。
+  3. **每一次 `connected`（含首连）按水位增量补拉**：`GET /api/threads/:cid/entries?cursor=<after=水位, order=ascending>&limit=200`（复用已有路由，**不新增后端接口、不改 `/api/events`、不改 `activity` / `task` 事件**），一页不够就带服务端给的 `prevCursor` 往新翻，封顶 5 页。
+  4. 重连（第 2+ 条 `connected`）原有的全量对齐（bootstrap + 看板/审批 + 详情）保留：`live` 只能从详情读，补拉只带 entry；`refreshTranscript` 的 entries 也改成并集。
+  5. `scripts/smoke-web.mjs` 的「等 ready 再发」**一个字不改**：那是正确的做法，本单是让用户秒发也不丢。
+- **不做**：不改 `/api/events` 的推送语义（`activity` / `task` 事件不动）；不改 `/api/unread` 的返回结构；不做 `GET /api/events?sinceSeq=`（W-q 的服务端半边，SSE 断点续传另立项）；不改 `budget.json`（首屏 230.2 → 230.7 KiB / 260）；不加后端接口、不加表、不改配置。
+- **验证**：
+  - `test/web-lost-reply.test.ts`（8 例，零 DOM、`importWeb('lib/transcriptSync')`）：正控按**上面那条实测时序**喂（snapshot → entries → live → 迟到的 onLoaded），断言回复还在、`live.running` 仍是 false；正控二断线期间落库的 `pi.assistant` 经水位补拉出现；反控两条（补拉的 cursor 必须是 `{after: 水位, order:'ascending'}` = 增量，不是整页重拉；同一页送两遍 / 带着已经显示过的那条都不许出现两条一样的）+ 水位忽略乐观气泡 + 两条 App 接线断言（`connected` 的补拉排在 `first` 早退**之前**、`onLoaded` 不许再整表替换）。**同一用例连跑 10 次：10/10 全绿**（每次 8 pass / 0 fail）。
+  - **突变对照**（每次只红一条）：M1 把 `applyTranscriptLoad` 恢复成「只在首连时整表替换 + live 照写」→ 正控红；M2 把 `catchUpPath` 改成整页 `GET /api/threads/:cid` → 反控（增量）红；M3 只去掉 live 的来源顺序守卫 → 正控红；M4 把 App 里补拉移到 `if (first) return;` 之后（= 首连跳过）→ 接线用例红。
+  - **真浏览器现场**（worktree + 独立数据目录 + 端口 3241，裸 CDP，`/tmp` 的一次性脚本，不进仓库）：`#chat-input` 与模型列表一就绪就**立刻**发（不等「还没有消息」）。修前 **13 次里 2 次**卡死（页面只剩用户那条 + 「正在生成回复…」，而 `/api/threads/:cid` 已有 2 条）；修后 **10/10 + 30/30 全绿**（新增「出现后再等 900ms 复查：MARK 还在、没有转圈」的判据，防止「先渲染后擦掉」被算成绿）。
+  - 门禁五条见 PR 描述。
+- **回滚**：revert 本 PR（`web/src/lib/transcriptSync.ts` 新文件 + `App.tsx` 的接线 + 一个测试 + 文档三条）。无表、无迁移、无配置、无依赖、无服务端改动；老 bundle 行为 = 现状。
+- **风险**：① 补拉在 `live` 上仍然帮不了忙 —— 重连后如果 `platform.subscribe` 复用了已有订阅，新 listener 拿不到当前 `live`（这条是既有口子，靠第 2 条只覆盖了首屏加载那条路径）；② 一次重连最多 5 页 × 200 条，断线极久时仍可能补不全（超出的部分只能靠切 Bot 重进）；③ 每次 `connected` 多打一个**很小的** GET（通常返回空页），换来的是首连不再漏；④ 前端只按 id 并集，不比较同一 id 的字段新旧（durable 的 entry 不可变，只有 tombstone 追加，与既有 `entries` 事件同口径）。
 ### D214. 步骤 7 的「旧表每一行都在」加显式数目开关 `--allow-pruned-source=<N>`；`--verify-only` 在 cleaned 库上不再 exit 4
 
 - **日期**：2026-11-12
