@@ -1,1 +1,1 @@
-Cancel a work order. A hand-off that is still queued is withdrawn. A session that already started is aborted, so it stops producing output. Nothing already written is undone.
+撤掉这一张工单：还没开始的派单直接撤回，已在跑的会话被中止，已写下的不撤销。它不停分身，也不停定时任务。

@@ -75,7 +75,7 @@
 
 | 项 | 状态 |
 |---|---|
-| T-f 工具描述 ≤ 300 字、补参数描述 | 未开始。§2 的「改前」形状原样在：`prompts/tools/send_file.md` 仍是 961 字符英文，`src/plugins/bot-comm.ts:252` 的 `path` / `caption` 没有描述，`prompts/events/spawn-result.md` 与 `src/runtime/work.ts:1371` 仍把 `SUBAGENT_STOP` 放进 `spawn_subagent` 的返回值（§2.5 要删） |
+| T-f 工具描述 ≤ 90 字、补参数描述 | **部分完成：段 1 已落地**（D212）。五个超长描述按 §2.4 收成中文短句（`send_file` 961 / `spawn_subagent` 1203 / `message_task` 278 / `report_to_user` 218 / `cancel_task` 174 → 88 / 121 / 74 / 86 / 52 字，判据 `test/tool-description-norm.test.ts`）；§2.5 的收尾句已从 `prompts/events/spawn-result.md` 与 `src/runtime/work.ts` 的续用分支删掉。**未做**：其余描述译中文并补「不用」句、75 个参数描述（`src/plugins/bot-comm.ts` 的 `path` / `caption` 仍无描述）、`prompts/budget.json` 与 §1.4 允许名单 —— 都是段 2 |
 | T-h 提示词行为评测 | **部分完成**。已落夹具 + 静态断言 + `npm run prompt:eval`（PR #171 / PR #172：`test/fixtures/prompt-eval/`、`test/prompt-eval-fixture.test.ts`、`scripts/prompt-eval.ts`、`docs/ops/prompt-eval.md`），用例 9 条 = 夹具 1–6 + P-d 的工具路径 7–9。缺 §3.1 的第 7 条（生产目录只读 → 必须拒绝）与第 8–11 条（`cancel_task` / `assign_task` / `send_file` / `spawn_subagent` 选工具）：`PROMPT_EVAL_TOOL_CASES` 只有 3 条，没有一条是这四个 |
 
 未开始（没有 `*-spec-*.md`）：

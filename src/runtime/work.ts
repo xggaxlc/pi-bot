@@ -30,8 +30,12 @@ import type { WorkTask, WorkTaskInput } from './work-task.js';
 const log = createLogger('work');
 const ctx: Context = BACKGROUND_CONTEXT;
 
-/** What every `spawn_subagent` answer ends with: the work is in the background, so the model must stop here. */
+/** 续用一轮（`continueId`）的返回头：整句在 `prompts/events/spawn-result.md`，这里只留动态那半。 */
 const SUBAGENT_IN_BACKGROUND = '它在后台跑，完成后会回到这个会话。';
+/**
+ * 插话的返回末尾（D149）。**不再**接在 `spawn_subagent` 的返回值上：T-f §2.5（D212）把「说一句然后停」从工具
+ * 返回值里删了，那句话只留工具描述（§2.4 的 spawn 句）与 DM 的 system；插话不归 §2.5 管。
+ */
 const SUBAGENT_STOP = '现在收尾：对用户说一句「已转到后台，完成后会回来」，然后停止——不要接着做，也不要再调用工具。';
 
 /** `Error.message` only: a failure in a stop-all report never carries a stack (§4). */
@@ -1367,9 +1371,9 @@ export class WorkService {
     const head = input.continueOf
       ? // 续用一轮的开头是动态拼的（轮次号、父 runId），不在 §1.3 的搬迁表里，留在 TS。
         `已在分身 #${input.continueOf} 的会话里开第 ${input.round} 轮 #${input.runId}（「${input.title}」）。` +
-        SUBAGENT_IN_BACKGROUND +
-        SUBAGENT_STOP
-      : // 新开一轮的整句在 md 里（#29）：其中「它在后台跑…」与「现在收尾…」与插话共用同一份文案。
+        SUBAGENT_IN_BACKGROUND
+      : // 新开一轮的整句在 md 里（#29）：其中「它在后台跑…」那半与插话共用同一份文案。
+        // §2.5（D212）之后返回值只有事实，不再跟 SUBAGENT_STOP。
         renderPrompt('events/spawn-result', { run: { id: input.runId, title: input.title } });
     return { ok: true, runId: input.runId, message: head };
   }

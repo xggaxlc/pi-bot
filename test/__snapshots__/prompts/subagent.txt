@@ -80,7 +80,7 @@
 说话方式、汇报格式、工作流程都由 SOUL 决定，这里不预设。
 </instructions>
 
-=== tools（25 个，紧凑 JSON 13447 字符；下面是格式化后的同一份）===
+=== tools（25 个，紧凑 JSON 11344 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -562,7 +562,7 @@
     "type": "function",
     "function": {
       "name": "spawn_subagent",
-      "description": "Open a private subagent of your own and return at once. It runs in its own session and posts the result back into this conversation when the turn ends. Other bots cannot see it or talk to it.\n\nUse it when finishing here would block this conversation (reading and writing a lot of code, running builds or tests, or two reviews that can run in parallel). spec must be self-contained — the goal, what is already done, what is left, and the relevant files: the subagent cannot see this conversation.\n\nAfter calling it, say one line to the user (\"已转到后台，完成后会回来\") and stop: do not keep working, and do not call more tools.\n\nRefused inside a subagent session and inside a scheduled-task worker. There, finish in this turn, or assign_task the work to another bot.\n\ncontinueId, when set, must be a runId this conversation already opened. A finished run starts another round in the same session and returns a new runId. A run that has not finished is steered instead (no new runId); if it is busy the platform queues the text and the reply says so. Stop after either call, the same way as a fresh spawn. Refused for a run opened elsewhere, a deleted session, or a work-order id — use message_task for a work order.",
+      "description": "开一个自己的私有分身并立刻返回，跑完把结果送回这个会话。用来把会卡住当前窗口的多步活挪走。分身会话和定时执行里不要调用，当场做完或改用 assign_task。spec 必须自包含。调用之后对用户说一句“已转到后台，完成后会回来”，然后停止。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -654,7 +654,7 @@
     "type": "function",
     "function": {
       "name": "send_file",
-      "description": "Deliver **one** file from your workspace into the conversation you are running in (the user dm, or a task / scheduled-run worker conversation) so the user can actually see it. Images are shown inline with a lightbox; every other allowed type becomes a download card. The file is copied to the bot’s uploads directory and a display-only entry is written — the bytes do **not** go into the model context, and you do not get the file’s content back.\n\npath: relative to your working directory, or an absolute path inside it. Symlinks, directories, empty files, secrets (.env/.pem/.key/…), executables and scripts are refused, and the content has to match the extension. Limits: images 15MB, text 8MB, pdf/zip 30MB; at most 8 files and 40MB per round.\n\ncaption: optional short line shown above the file (max 500 chars).\n\nOnly say “上图 / 附件 / 截图见上” after this tool returned success — a delivery that failed wrote nothing and the user would be looking at an empty chat.",
+      "description": "把工作目录里的一个文件投进当前会话，让用户看图或下载。不要用它读文件或往别的会话送。路径须在工作目录内，软链、目录、空文件、密钥、可执行文件和脚本会被拒；大小与类型上限见参数。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -676,7 +676,7 @@
     "type": "function",
     "function": {
       "name": "report_to_user",
-      "description": "向用户报一条短进展，不结束当前回合。kind 省略时是 progress，只能是 progress、result、decision、blocked、plan_change。在主会话里写到这条聊天；在工单或分身会话里写到上一级会话的工作卡，不直接写到用户的聊天。decision 要带 2 到 4 个 options（label，最多一个 recommended）。定时运行里不要用 decision。level 已废弃，传了也会被忽略。",
+      "description": "推一条进展，不结束这一轮。DM 里写进这段对话；工单或分身里写到上一级会话的工作卡。定时运行写进自己的会话，且不能用 decision。kind 省略是 progress。",
       "parameters": {
         "type": "object",
         "properties": {
