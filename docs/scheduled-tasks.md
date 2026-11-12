@@ -250,7 +250,7 @@ UPDATE scheduled_tasks SET enabled = 0, next_run_at = NULL WHERE schedule_kind =
    - 每条：标题 / Bot / `scheduleSummary`（cron 再露表达式）/ 状态 / 下次触发 / 上次执行 / 累计次数 / 送达方式（只读）。
    - 三条动作各只发一次请求：暂停 / 恢复 = `PATCH /api/schedules/:id`（`enabled: false / true`），立即运行 = `POST …/run`；返回的行就地并回列表，不重拉。**已暂停的那张按钮写「恢复」**。
    - 送达方式**不给控件**：`PATCH` 的 patch 类型（`ScheduleDraft`）里没有 `deliver`，创建时固定 `'card'`。
-   - 运行记录（`GET …/runs?limit=30`）**只在展开时拉**：进页面 0 条、收起不拉、已拉过的不重拉。策略在 `web/src/lib/scheduleRun.ts` 的 `createScheduleTabStore`（可单测），页面是独立的懒加载 chunk（`web/src/features/settings/ScheduleTab.tsx`，2.6 KiB gz）。
+   - 运行记录（`GET …/runs?limit=30`）**只在展开时拉**：进页面 0 条、收起不拉、已拉过的不重拉。策略在 `web/src/lib/scheduleTab.ts` 的 `createScheduleTabStore`（可单测；**不要**放进 `lib/scheduleRun.ts` —— 那个文件在入口 chunk 里），页面是独立的懒加载 chunk（`web/src/features/settings/ScheduleTab.tsx`，3.3 KiB gz）。
 
 ---
 

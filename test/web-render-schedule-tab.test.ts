@@ -31,7 +31,7 @@ const lib = await importWeb<{
   scheduleNextLabel: (task: any) => string;
   scheduleStateLabel: (task: any) => string;
   scheduleToggleLabel: (enabled: boolean) => string;
-}>('lib/scheduleRun');
+}>('lib/scheduleTab');
 
 const BOTS = [
   { id: 'bot-dj7z', name: '豆见' },

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { AlertCircle, CalendarClock, ChevronDown, History, Pause, Play, RefreshCw } from 'lucide-react';
+import { formatScheduleTime, reportStatusLabel, skipReasonLabel } from '../../lib/scheduleRun';
 import {
   createScheduleTabStore,
   scheduleDeliverLabel,
@@ -7,11 +8,8 @@ import {
   scheduleNextLabel,
   scheduleStateLabel,
   scheduleToggleLabel,
-  formatScheduleTime,
-  reportStatusLabel,
-  skipReasonLabel,
-} from '../../lib/scheduleRun';
-import type { ScheduleAction, ScheduleRunsEntry, ScheduleTabState } from '../../lib/scheduleRun';
+} from '../../lib/scheduleTab';
+import type { ScheduleAction, ScheduleRunsEntry, ScheduleTabState } from '../../lib/scheduleTab';
 import type { ScheduledTask } from '../../types';
 
 /**
