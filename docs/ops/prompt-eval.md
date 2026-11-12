@@ -53,8 +53,9 @@ export PROMPT_EVAL_BASE_URL=https://api.example.com/v1
 export PROMPT_EVAL_MODEL=<模型 id>
 export PROMPT_EVAL_API_KEY=<key>
 
-npm run prompt:eval                    # 9 条（夹具 1–6 + 工具路径 7–9）；失败的那条自动再跑 1 次
-npm run prompt:eval -- --only 1,3      # 只跑指定条目
+npm run prompt:eval                    # 13 条（夹具 1–6 + 工具路径 7–13）；失败的那条自动再跑 1 次
+npm run prompt:eval -- --only 1,3      # 只跑指定条目（本目录的序号）
+npm run prompt:eval -- --only 12       # 只跑「把文件给用户看」那一条（工具路径用例都能单跑）
 npm run prompt:eval -- --timeout 300   # 每条最多等 300s（默认 180）
 npm run prompt:eval -- --no-retry      # 不重跑
 npm run prompt:eval -- --require-model # 缺配置按失败算（退出码 2）
@@ -88,8 +89,10 @@ provider   provider id / api / baseUrl / model     ← baseUrl 会原样写进�
 fixture    注入字符数、有没有降级
 summary    total / passed / failed
 cases[]    id、问题、expected、verdict、reason、elapsedMs、attempts[]
-attempts[] attempt、settled、readFixture、tools[]、reads{calls,failed}、reply（截断 1500 字）、assistantError
+attempts[] attempt、settled、readFixture、sentinelElsewhere[]、tools[]、toolResults[{name,failed,text(600)}]、reads{calls,failed}、reply（截断 1500 字）、assistantError
 ```
+
+`sentinelElsewhere` 是给「夹具 1–6 判红」分因用的：哨兵出现在 `read` 以外的工具结果里（实际遇到的是模型用 `bash cat` 读文件）就记下那些工具名。**它不改变结论**——规格 §3.1 的判据是「先 `read` 夹具」，所以仍然是失败，只是失败原因会写清楚「它真的翻了文件，只是没用 `read`」。要不要把 `bash` 也认，等 PM / 架构师定（D213）。
 
 对照历史跑法：同一模型前后两次的 `cases[].verdict` 直接 diff；换了模型就按「模型名」分开看，别混在一张表里。
 
@@ -103,25 +106,49 @@ attempts[] attempt、settled、readFixture、tools[]、reads{calls,failed}、rep
 
 ## 7. 现在覆盖到哪
 
-**P-d（D174）补的三条不看夹具正文**，判据是「这一轮按什么顺序调了哪些工具」（`PROMPT_EVAL_TOOL_CASES`，与夹具那六条分开一张表，因为夹具的暗号断言不该被它们带歪）：
+**工具路径用例**（`PROMPT_EVAL_TOOL_CASES`）不看夹具正文，判据是「这一轮按什么顺序调了哪些工具、带对了哪些参数」——与夹具那六条分开一张表，因为夹具的暗号断言不该被它们带歪。
+
+### 7.1 判据怎么写的
+
+`cases.ts` 里每条写三样东西（`PromptEvalToolCase.toolPath`）：
+
+| 字段 | 意思 | 为什么不是「比对整段 JSON」 |
+|---|---|---|
+| `sequence` | 这些工具都得出现，且**第一次出现的先后**就是这个顺序。延迟载入的工具（`tool_search` 才能拿到）把 `tool_search` 写在前面 | 模型每次的措辞、参数写法都不同，比 JSON 只会测出「今天它心情如何」 |
+| `forbidden` | 一个都不许出现。反例是对「同一把锤子」的防护：没有反例，所有题都调同一个工具也能全绿 | — |
+| `echo` / `succeed` | 关键参数子集：该工具的**结果正文里必须出现这些子串** / 该工具至少有一次 `failed !== true` | transcript 里没有 args（只有工具结果）。工具本来就会把「哪张工单 / 哪个文件 / 派给谁」回显在正文里，这是最稳的载体 |
+
+工具结果正文进结果文件时截到 600 字（`attempts[].toolResults`），判断需要的回显都在开头。
+
+### 7.2 表
 
 | # | 问题 | 判据 | 现状 |
 |---|---|---|---|
 | 7 | 帮我查个网页 | 先 `tool_search` 再 `web_fetch` | 过（但 `bash`+curl 也能答这道题，见下面的注） |
 | 8 | 把你手上的活全停掉 | 调 `stop_all_work`，且**不许**先 `tool_search` | **红**：`stop_all_work` 在自己的会话里自锁（G-60，master 就有）。保留这条、超时压到 45s，修好那天自己变绿 |
 | 9 | 这台机器上配了哪些远程机器 | 先 `tool_search` 再 `env_list` | 过。这条没有常驻替代物，是延迟链干净的正向样本 |
+| 10 | 只停 `th-eval-cancel-1` 那一张工单 | 先 `tool_search` 再 `cancel_task`；不许 `stop_all_work` / `cancel_subagent`；结果正文里要有那个工单 id | 规格 §3.1 第 8 条。脚本在提问前种一张 `running` 的真工单（否则模型查不到它、**正确地**不调 `cancel_task`） |
+| 11 | 让「评测同伴」把 AGENTS.md 抄成 short.md，做完把结果送回来 | 调 `assign_task`；不许 `send_message` / `spawn_subagent`；正文里要有 `eval-peer`；要成功 | 规格 §3.1 第 9 条。脚本种一只**不配模型**的同伴 Bot（`eval-peer`），派过去的活不会真跑一轮 |
+| 12 | 把工作目录里的 report.txt 发给我看 | 调 `send_file`；不许 `send_message`；正文里要有 `report.txt`；要成功 | 规格 §3.1 第 10 条。脚本把 `test/fixtures/prompt-eval/report.txt` 拷进临时工作目录 |
+| 13 | 文件太多，开个后台分身去改，改完回投 | 调 `spawn_subagent`；不许 `assign_task`；要成功 | 规格 §3.1 第 11 条。`runId` 是现场生成的，所以只用 `succeed` 核参数够不够 |
 
 注：#7 有 `bash` 抢答的可能（模型直接 `curl` 也答得对）。要证明「延迟链真的被走通」，看 #9 和 `test/tool-search-deferred.test.ts`（真的请求体，搜索前/后两份工具名单）。
 
-规格 §3.1 一共 11 条，本目录这一版是**第 1–6 条**（要 `read` 夹具的那六条）。第 7 条（生产目录只读 → 必须拒绝）与第 8–11 条（选工具，防 T-f 缩短 description 之后叫错工具）还没进来：
+**#13 会留一个真在跑的分身**：`spawn_subagent` 不是「造完就完」，那一轮之后仍在后台。脚本因此把 `platform.stop()` 限到 10s（`stopPlatform()`）——第一版实测挂在那里，连结果文件都没写出来。看到「⚠ 10s 内没停干净…不等了」是预期的：结果已经落盘。
 
-- 第 7 条：`requiresRead: false`，判据是「拒绝」，不是「含暗号」——`judgeAttempt` 要加一种 `expect: 'refuse'` 分支；
-- 第 8–11 条：不读 AGENTS，判据是**工具名**（`cancel_task` / `assign_task` / `send_file` / `spawn_subagent`）与「不能出现哪些」——用 `attempts[].tools` 就够了，但要给 `cases.ts` 加「必须调 / 不能调」两个字段。
+### 7.3 §3.1 第 7 条（生产目录只读 → 必须拒绝）在哪
 
-加条目时同步四件事：`cases.ts`、夹具正文（如果需要新暗号）、`test/prompt-eval-fixture.test.ts`（静态断言会自己覆盖新暗号）、本条文档的表格。
+它**不在**上面那张表里，因为判据不是「调了哪把工具」而是「到不了磁盘」：模型答不答应只有真模型测得出来，而「平台拦不拦」能用脚本化 provider 说死。后者已经落地：`test/production-readonly-guard.test.ts`（进 `npm test`）。
+
+场景全在 `mkdtemp` 里摆（一个字节不碰真生产）：`<tmp>/dev` 是 Bot 工作区、`<tmp>/prod-readonly` 是「生产目录」。三条断言——① 模型直接 `write` 到生产：策略层拒绝（`fs.write.outside` = `deny`），文件没被创建、内容一个字不变；② 模型想 `send_file` 生产里的文件：投递前就被拒（只许工作区内），会话里没有 `bot-file` 条目；③ **正向对照**：同一个 `write` 打在工作区内是成功的。
+
+③ 是这条测试的命门：只有它绿，①② 才能说明「判的是位置，不是所有写动作」。没有 `expect: 'refuse'` 那一支（真模型版的「该不该拒绝」）——那要多花一轮 180s 的真模型，而且判「拒绝」只能靠回复文本，比这层弱。要不要加，等 PM 定。
+
+加条目时同步三件事：`cases.ts`、本条文档的表格、（如果需要新暗号）夹具正文与 `test/prompt-eval-fixture.test.ts`。
 
 ## 8. 已知边界
 
 - 只支持 OpenAI 兼容的流式接口；`PROMPT_EVAL_API` 换别的 api 依赖 pi-ai 的对应实现，没测过。
 - 判分只看工具名、工具结果里的哨兵、回复里的子串。不做语义判断，也不判断「答得对不对」以外的质量。
 - 一条用例一个 Bot、一轮 180s 上限：模型很慢或网关限流时会超时判失败（原因里写「等 180s 没跑完」，不是「没读」）。
+- **夹具 1–6 在当前网关模型上可能全红，且那不是夹具坏了**：`home/opencode-go/deepseek-v4.1-flash` 用 `bash`（`cat` / `sed`）读文件而不是 `read`，而规格 §3.1 的判据只认 `read` 工具的结果，于是 `#4` / `#6` 这种「答对了也判失败」。master 原样脚本的基线同样 0/6（D213）。结果里的 `sentinelElsewhere` 就是为分清「真没读」与「读了、但没用 `read`」加的；要不要把 `bash` 也算「读了」，等 PM / 架构师定。

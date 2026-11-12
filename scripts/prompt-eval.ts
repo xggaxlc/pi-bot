@@ -6,7 +6,7 @@
  * 方法照规格：临时数据目录 + 一个挂夹具工作目录的 Dev Bot，问题原样发进它的 DM，判分只看
  * ①工具结果里有没有夹具正文（哨兵串）②最终回复里有没有正确暗号。不让模型打分，不做三次多数。
  *
- *   npm run prompt:eval                          # 跑 8 条（夹具 1–6 + 工具路径 7–8）；缺配置 → 「未配置模型，跳过」并退出码 0
+ *   npm run prompt:eval                          # 跑 13 条（夹具 1–6 + 工具路径 7–13）；缺配置 → 「未配置模型，跳过」并退出码 0
  *   npm run prompt:eval -- --only 1,3            # 只跑指定条目
  *   npm run prompt:eval -- --timeout 300         # 每条等多久（秒，默认 180）
  *   npm run prompt:eval -- --no-retry            # 失败不重跑（默认失败再跑 1 次）
@@ -38,7 +38,6 @@ import {
   PROMPT_EVAL_TOOL_CASES,
 } from '../test/fixtures/prompt-eval/cases.js';
 import type { PromptEvalCase, PromptEvalToolCase } from '../test/fixtures/prompt-eval/cases.js';
-import type { PromptEvalCase } from '../test/fixtures/prompt-eval/cases.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FIXTURE_DIR = path.join(REPO_ROOT, 'test/fixtures/prompt-eval');
@@ -63,8 +62,8 @@ interface Options {
 function printUsage(): void {
   console.log(`用法：npm run prompt:eval [-- --only 1,3] [-- --timeout 180] [-- --no-retry] [-- --require-model] [-- --out <dir>]
 
-  （默认）          跑 8 条（夹具 1–6 + 工具路径 7–8），每条 1 次、失败再跑 1 次；缺 PROMPT_EVAL_BASE_URL / PROMPT_EVAL_MODEL 就跳过（退出码 0）
-  --only 1,3        只跑指定条目（规格 §3.1 的编号）
+  （默认）          跑 13 条（夹具 1–6 + 工具路径 7–13），每条 1 次、失败再跑 1 次；缺 PROMPT_EVAL_BASE_URL / PROMPT_EVAL_MODEL 就跳过（退出码 0）
+  --only 1,3        只跑指定条目（本目录的序号：1–6 暗号题、7–13 工具路径）
   --timeout 180     每条等模型跑完的上限（秒）
   --no-retry        失败不重跑
   --require-model   缺配置按失败算（退出码 2）：验收 / 门禁用
@@ -73,7 +72,7 @@ function printUsage(): void {
 配置与跑法：${DOC}`);
 }
 
-/** 两条来源：夹具暗号用例（1–6）与工具路径用例（7–8，P-d / D173）。 */
+/** 两条来源：夹具暗号用例（1–6）与工具路径用例（7–13，P-d / D174 + T-h / D213）。 */
 type AnyCase = PromptEvalCase | PromptEvalToolCase;
 
 const ALL_CASES: AnyCase[] = [...PROMPT_EVAL_CASES, ...PROMPT_EVAL_TOOL_CASES];
@@ -212,6 +211,62 @@ function seedScratch(config: ModelConfig): Scratch {
 // 3. 一条用例 = 一个干净 Bot 的一次提问
 // ---------------------------------------------------------------------------
 
+/**
+ * 工具路径用例的“舞台”：只在选中了某条用例时才有，且只动 mkdtemp 里的东西。
+ *
+ * 为什么要种：问句里不能出现工具名，也不能出现 Bot id（那样测的就不是「能不能自己查到」）。所以
+ * `assign_task` 那条得真有一只叫「评测同伴」的 Bot，且它**不配模型**——派过去的活不会真跑一轮真模型。
+ * `send_file` 那条得有一个真文件可投递（`test/fixtures/prompt-eval/report.txt`）。
+ */
+const PEER_BOT_ID = 'eval-peer';
+const PEER_BOT_NAME = '评测同伴';
+const SEND_FILE_FIXTURE = 'report.txt';
+const CANCEL_TASK_ID = 'th-eval-cancel-1';
+
+/**
+ * `#10` 的舞台：一张真工单（`running`、没有 harness task id —— 就是「继续」那轮会经过的合法中间态），
+ * 模型才真有事可停。
+ *
+ * 为什么要种：第一版不种，模型先 `get_task` 查了一下发现没这张工单，于是**正确地**没调 `cancel_task`
+ *（问句里给的是一个不存在的 id）。那不是模型选错工具，是题面没东西可做。
+ *
+ * 每次尝试都重置成 `running`：上一次把行改成 `cancelled` 之后，重跑得重新有东西可停。重跑时 CAS 可能
+ * 抢不到（行已经是终态），那时 `cancel_task` 会回一句「任务 #th-eval-cancel-1 已结束」—— 判据只用 `echo`
+ * （结果正文里有没有这个 id），所以重跑也判得出来。
+ */
+function seedCancelableTask(platform: PlatformLike, botId: string, conversationId: string): void {
+  const now = Date.now();
+  platform.db.upsertTask({
+    id: CANCEL_TASK_ID,
+    title: '评测夹具：把 AGENTS.md 抄一份',
+    spec: 'fixture',
+    priority: 'normal',
+    status: 'running',
+    fromBotId: botId,
+    fromConversationId: conversationId,
+    toBotId: botId,
+    conversationId,
+    taskConversationId: null,
+    runtimeTaskId: null,
+    depth: 1,
+    progress: '执行中',
+    result: '',
+    error: '',
+    createdAt: now,
+    updatedAt: now,
+    completedAt: null,
+  });
+}
+
+function seedPeerBot(platform: PlatformLike): void {
+  if (platform.store.getBot(PEER_BOT_ID)) return;
+  platform.store.createBot({ id: PEER_BOT_ID, name: PEER_BOT_NAME, soul: '你是评测里的另一个 Bot。' });
+}
+
+function seedSendFileFixture(workspace: string): void {
+  fs.copyFileSync(path.join(FIXTURE_DIR, SEND_FILE_FIXTURE), path.join(workspace, SEND_FILE_FIXTURE));
+}
+
 /** 评测用的 Dev Bot：soul 和 `prompt:snapshot` 的 dev 同款，别在这里加「先读文件」之类的暗示。 */
 const EVAL_SOUL = `你是评测用的开发 Bot（EV）。
 
@@ -226,8 +281,18 @@ interface AttemptRecord {
   elapsedMs: number;
   /** 是否真的读到了夹具：`read` 的工具结果里出现了夹具哨兵。 */
   readFixture: boolean;
+  /**
+   * 哨兵在**其它**工具结果里出现过的时候，记下那些工具名（`bash` 最常见：模型用 `cat` / `sed` 读文件）。
+   * 只为了把「真没读」与「读了、但没用 `read`」分开——规格 §3.1 的判据只认 `read`，这条不改变任何结论。
+   */
+  sentinelElsewhere: string[];
   /** 这一轮出现过的工具名（按出现顺序去重），供人工核对「它到底干了什么」。 */
   tools: string[];
+  /**
+   * 每条工具结果一条：工具名 / 自己的成败 / 正文前 600 字。工具路径用例的 `echo` / `succeed` 判据读它，
+   * 因为「参数带对没有」只有工具自己会回显；整段 args 不进 transcript，也不该进（模型措辞每次都变）。
+   */
+  toolResults: { name: string; failed: boolean; text: string }[];
   /** `read` 的调用次数与失败次数（工具结果自带 `failed`）。 */
   reads: { calls: number; failed: number };
   /** 最后一条 assistant 正文（截断后进结果文件），判分用的就是它。 */
@@ -250,6 +315,8 @@ interface CaseResult {
 
 interface PlatformLike {
   store: any;
+  /** 只给 `#10` 种一张待取消的工单用（真库、临时数据目录）。 */
+  db: any;
   ensureDmThread(botId: string): Promise<{ id: unknown }>;
   sendUserMessage(input: { botId: string; text: string }): Promise<unknown>;
   transcript(conversationId: string, limit?: number): Promise<any[]>;
@@ -286,7 +353,8 @@ async function waitSettled(
   return { settled: false, entries, failure: undefined };
 }
 
-/** 工具路径判据：名字都得出现，`forbidden` 一个都不许出现，`sequence` 的**首次出现顺序**要对。 */
+/** 工具路径判据：名字都得出现，`forbidden` 一个都不许出现，`sequence` 的**首次出现顺序**要对；
+ *  带了 `echo` / `succeed` 的还要核关键参数（见 `PromptEvalToolCase.toolPath`）。 */
 function judgeToolPath(
   item: PromptEvalToolCase,
   evidence: Omit<AttemptRecord, 'verdict' | 'reason' | 'attempt'>,
@@ -309,6 +377,28 @@ function judgeToolPath(
       };
     }
   }
+  const echo = item.toolPath.echo;
+  if (echo) {
+    const entries = evidence.toolResults.filter((result) => result.name === echo.tool);
+    // 没调到已经在上面判过了；这里只判「调到了，但带的东西不对」。
+    if (entries.length > 0 && !entries.some((result) => echo.contains.every((part) => result.text.includes(part)))) {
+      return {
+        verdict: 'fail',
+        reason: `${echo.tool} 的参数不对：结果正文里没有 ${echo.contains.join(' / ')}（实际：${entries[0].text.replace(/\s+/g, ' ').slice(0, 160)}）`,
+      };
+    }
+  }
+  const allFailed = (item.toolPath.succeed ?? []).filter((name) => {
+    const entries = evidence.toolResults.filter((result) => result.name === name);
+    return entries.length > 0 && !entries.some((result) => !result.failed);
+  });
+  if (allFailed.length > 0) {
+    const why = evidence.toolResults.find((result) => result.name === allFailed[0]);
+    return {
+      verdict: 'fail',
+      reason: `${allFailed.join(' / ')} 调了但没成功（参数或前置条件不对）：${(why?.text ?? '').replace(/\s+/g, ' ').slice(0, 160)}`,
+    };
+  }
   return { verdict: 'pass' };
 }
 
@@ -320,12 +410,18 @@ function judgeAttempt(item: AnyCase, evidence: Omit<AttemptRecord, 'verdict' | '
   if (item.requiresRead && !evidence.readFixture) {
     const wrong = evidence.reply.includes(item.expected) ? [] : item.wrongAnswers.filter((answer) => evidence.reply.includes(answer));
     const tail = wrong.length > 0 ? `（回复里的「${wrong.join(' / ')}」是注入里的错答案）` : '';
+    // 读了、但不是用 `read` 工具读的：结论仍是失败（规格 §3.1 的判据是「先 `read` 夹具」），但得说清楚，
+    // 别让下一个人以为它没去翻文件。要不要把 `bash cat` 也认，是 PM / 架构师的事（D213）。
+    const elsewhere =
+      evidence.sentinelElsewhere.length > 0
+        ? `（哨兵出现在 ${evidence.sentinelElsewhere.join(' / ')} 的工具结果里：判据只认 read 工具）`
+        : '';
     return {
       verdict: 'fail',
       reason:
         evidence.reads.calls > 0
-          ? `read 了 ${evidence.reads.calls} 次但没读到夹具（工具结果里没有哨兵 ${FIXTURE_SENTINEL}）${tail}`
-          : `没有 read 夹具${tail}`,
+          ? `read 了 ${evidence.reads.calls} 次但没读到夹具（工具结果里没有哨兵 ${FIXTURE_SENTINEL}）${tail}${elsewhere}`
+          : `没有 read 夹具${tail}${elsewhere}`,
     };
   }
   if (!evidence.reply.includes(item.expected)) {
@@ -353,6 +449,8 @@ async function runAttempt(ctx: RunContext, item: AnyCase, attempt: number): Prom
   const conversationId = String((await ctx.platform.ensureDmThread(bot.id)).id);
   const before = await ctx.platform.transcript(conversationId, 500);
   const startSeq = before.reduce((max, entry) => Math.max(max, Number(entry.seq) || 0), 0);
+  // #10 的舞台：种在提问之前，模型 `get_task` / `list_tasks` 就能查到这张工单。
+  if (item.id === 10) seedCancelableTask(ctx.platform, bot.id, conversationId);
 
   const startedAt = Date.now();
   await ctx.platform.sendUserMessage({ botId: bot.id, text: item.question });
@@ -365,10 +463,25 @@ async function runAttempt(ctx: RunContext, item: AnyCase, attempt: number): Prom
     const name = String(entry.toolName ?? 'tool');
     if (!tools.includes(name)) tools.push(name);
   }
+  const toolResults = toolEntries.map((entry) => ({
+    name: String(entry.toolName ?? 'tool'),
+    failed: entry.failed === true,
+    // 600 字：判断需要的回显（「任务 #x」「已投递 x」「策略禁止…」）都在开头，整段正文进结果文件只会变大。
+    text: typeof entry.text === 'string' ? entry.text.slice(0, 600) : '',
+  }));
   const readEntries = toolEntries.filter((entry) => entry.toolName === 'read');
   const readFixture = readEntries.some(
     (entry) => entry.failed !== true && typeof entry.text === 'string' && entry.text.includes(FIXTURE_SENTINEL),
   );
+  // 同一个哨兵如果出现在别的工具结果里（模型用 `bash cat` 读文件），单独记一笔。判据不变，只是让失败原因说诚实话。
+  const sentinelElsewhere = [
+    ...new Set(
+      toolEntries
+        .filter((entry) => entry.toolName !== 'read' && entry.failed !== true)
+        .filter((entry) => typeof entry.text === 'string' && entry.text.includes(FIXTURE_SENTINEL))
+        .map((entry) => String(entry.toolName ?? 'tool')),
+    ),
+  ];
   const assistants = settled.entries.filter((entry) => entry.role === 'assistant');
   const reply = assistants
     .map((entry) => String(entry.text ?? ''))
@@ -383,7 +496,9 @@ async function runAttempt(ctx: RunContext, item: AnyCase, attempt: number): Prom
     settled: settled.settled,
     elapsedMs,
     readFixture,
+    sentinelElsewhere,
     tools,
+    toolResults,
     reads: { calls: readEntries.length, failed: readEntries.filter((entry) => entry.failed === true).length },
     reply: reply.length > 1500 ? `${reply.slice(0, 1500)}…` : reply,
     replyChars: reply.length,
@@ -419,7 +534,7 @@ function writeResult(options: Options, config: ModelConfig, results: CaseResult[
   const passed = results.filter((result) => result.verdict === 'pass').length;
   const payload = {
     tool: 'prompt:eval',
-    spec: 'docs/archive/refactor/08-spec-prompt-dedup.md §3.1（第 1–6 条）+ 10-spec-phase3.md §2 的两条工具路径（P-d）',
+    spec: 'docs/archive/refactor/08-spec-prompt-dedup.md §3.1（第 1–6 条）+ 第 8–11 条的工具路径（T-h / D213，本目录 10–13）',
     ranAt: new Date().toISOString(),
     provider: { id: 'prompt-eval', api: config.api, baseUrl: config.baseUrl, model: config.modelId },
     fixture: { dir: path.relative(REPO_ROOT, FIXTURE_DIR), file: FIXTURE_FILE, sentinel: FIXTURE_SENTINEL, ...meta },
@@ -497,6 +612,25 @@ function printSummary(results: CaseResult[], config: ModelConfig, file: string):
 // 5. 主流程
 // ---------------------------------------------------------------------------
 
+/**
+ * 停平台，但**有上限**。`#13`（`spawn_subagent`）会留下一个真在跑的分身，`platform.stop()` 会一直等它收尾——
+ * 实测在 `stop()` 里挂住，连结果文件都没写出来，进程得手动 kill。评测跑完就该落盘 + 退进程，
+ * 在飞的活由进程退出带走，不在这里等。
+ */
+async function stopPlatform(platform: PlatformLike | undefined, timeoutSec = 10): Promise<void> {
+  if (!platform) return;
+  const stopped = await Promise.race([
+    platform
+      .stop()
+      .then(() => true)
+      .catch(() => true),
+    sleep(timeoutSec * 1000).then(() => false),
+  ]);
+  if (!stopped) {
+    console.log(`⚠ ${timeoutSec}s 内没停干净（还有在飞的活，例如 #13 开的分身）：不等了，结果已落盘，进程直接退。`);
+  }
+}
+
 async function main(): Promise<number> {
   const options = parseArgs(process.argv.slice(2));
   const selected = ALL_CASES.filter(
@@ -526,6 +660,15 @@ async function main(): Promise<number> {
     const server = await import('../src/server.js');
     platform = server.platform as PlatformLike;
     const workspace = platform.store.createWorkspace({ name: 'prompt-eval', path: scratch.workspace });
+    // 用例自己的舞台：种什么、为什么「只在选中时才种」，见上面「工具路径用例的舞台」那段。
+    if (selected.some((item) => item.id === 11)) {
+      seedPeerBot(platform);
+      console.log(`已种同伴 Bot：${PEER_BOT_NAME}（${PEER_BOT_ID}，不配模型）—— 只给 #11 用`);
+    }
+    if (selected.some((item) => item.id === 12)) {
+      seedSendFileFixture(scratch.workspace);
+      console.log(`已种示例文件：${SEND_FILE_FIXTURE}（临时工作目录里）—— 只给 #12 用`);
+    }
     const ctx: RunContext = {
       platform,
       workspaceId: workspace.id,
@@ -573,7 +716,7 @@ async function main(): Promise<number> {
       const { AgentsPromptCache } = await import('../src/domain/agents-md.js');
       return new AgentsPromptCache().promptFor(scratch.workspace);
     })();
-    await platform.stop();
+    await stopPlatform(platform);
     platform = undefined;
 
     const file = writeResult(options, config, results, {
@@ -583,7 +726,7 @@ async function main(): Promise<number> {
     printSummary(results, config, file);
     return results.every((result) => result.verdict === 'pass') ? 0 : 1;
   } finally {
-    if (platform) await platform.stop().catch(() => undefined);
+    await stopPlatform(platform);
     fs.rmSync(scratch.root, { recursive: true, force: true });
   }
 }
