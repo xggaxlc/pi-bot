@@ -180,6 +180,33 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 - **入口**：`POST /api/tasks/:id/continue`（body 可空）与 `message_task` 的窄放行（只在 `failed && failure_reason==='turn_limit'`，正文不进会话）。前端按钮在 `web/src/features/board/WorkCard.tsx`（`data-work-continue`，折叠态、「打开详情」旁边），点击走 `web/src/features/chat/ChatMessageList.tsx` 的 `continueWork`，幂等不靠前端。`provider_error` 的「重试」（重新派同一 spec）**未做**，见 D146 决定 11。失败原因同时写成卡上的文字（`data-work-failure`，只给有 `failure_reason` 的行），不只放在徐标 tooltip 里。
 - **取消与对账**：取消续跑这一轮要 `abortTask` + `conversation.abort`（**不带** `background`）；`reconcileBoardTasks()` 对「`running` + resume 任务已不在 + `failure_reason='turn_limit'`」改回 `failed`、保留 reason、不 abort 工单会话。
 
+## 备用模型：什么时候切、什么时候不切（G-8 / R-14 段 2 / D201）
+
+`bot.yaml` 的 `fallbackModel`（字段口径见 [`data-model.md`](data-model.md) 的同名一节）只在**一种**情形下被用上：主模型
+**服务不可用**，而且这个会话**还没有助手消息**。三件事分开说。
+
+- **什么时候算「主模型宕了」**：看 `pi.live.runFailure = { reason: 'model_error', detail }` 的 `detail`（provider 原话）。
+  `classifyModelFailure()`（`src/runtime/model-fallback.ts`）把它分成三类，**额度与鉴权先判**：它们常以 429 + 限流文案
+  出现，先看状态码会把「钱包空了」当成「服务挂了」。
+  - 可切：429 / 500 / 502 / 503 / 504 / 520 / 524、`overloaded`、`server_busy`、`rate limit`、`timed out` / `timeout`、
+    `ECONNRESET` / `ECONNREFUSED` / `fetch failed` / `socket hang up` 这类传输层失败。
+  - **不可切**：`insufficient_quota` / `billing` / `quota exceeded` / 余额不足 / `"code":1308`、401 / 402 / 403 与鉴权文案、
+    上下文溢出、`aborted`（用户自己按的停止）。这几类**连标记都不置**：换模型还是那把钥匙。
+  - `turn_limit` / `no_model` / 用户中止不是 `model_error`，本来就不在这个判据里。
+- **什么时候切**：在 `threads.ts` —— `applyThread`（新建会话）与 `ensureAgentChange`（每次 run 开始）**配置 `pi.agent` 的那一次**。
+  不在失败的那一轮里换（规格 §3）：底座先 `appendAssistant` 再标 `model_error`，中途换模型转录里已经有一条主模型的了，
+  思考档与窗口也对不上。「再试一次」= 下一次 run 用备用模型跑，不是自动重试（我们不包自己的重试循环）。
+- **哪些会话不切**：**已经有助手消息的会话**（判据与 `live-view` 的 `isError` 同一口径：`stopReason === 'error'` 或带
+  `errorMessage` 的那条不算「聊起来过」）。换了会让前后模型错位，用户看到的思考档 / 行为也会突变。
+- **切了之后改哪些东西**：① `pi.agent.model` = 备用模型（**真实用的**那个，不记主模型）；② `pi.agent.thinkingLevel` 按
+  **备用模型**的上限重钳（`effectiveThinkingLevel`，例如主模型支持 `xhigh`、备用只到 `medium` 就写 `medium`）；
+  ③ 时间线一条 `app.note`：`主模型不可用，这个会话用 <provider>/<modelId>。`（人话，不贴 provider 原文）。
+  切过就**留在**备用模型上，不因为后面的成功又改回主模型；`refreshMemory`（reset / 压缩 / 改设置）也带着当前模型。
+- **标记**：`FallbackMarks` —— 进程内、按 Bot 一份、10 分钟。它只让**新建的**会话（工单 / 定时 worker / 还没聊起来的 DM）
+  生在备用模型上；仍绑在主模型上的会话正常跑完一轮就清掉。重启即没，不进库、不进 `bot.yaml`。
+- **反控**：没配（或目录里解析不到）`fallbackModel` 时，`ensureAgentChange` 写回的仍是 `cwd` / `maxTurns` / `instructions`
+  三个字段，模型一个字节都不碰 —— 与 D194 之前完全一致。
+
 ## 外部内容标记与网络出口防护（D150）
 
 G-4 与 G-9 是同一份改动（PR #136，规格 [`../archive/refactor/09-spec-g4-g14.md`](../archive/refactor/09-spec-g4-g14.md) §1 / §4）：一个管「第三方字节进上下文时有边界」，一个管「`web_fetch` 不出内网」。两件事各只有一个实现文件，别在调用方再拼一份。

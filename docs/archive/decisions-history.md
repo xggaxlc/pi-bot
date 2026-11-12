@@ -3650,3 +3650,30 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   **体积**（`origin/master @ d816d3b` 与分支各跑一次 `check:web` 对拍）：新 chunk `ScheduleTab` 9.3 KiB → gz **3.3 KiB** / br 2.8 KiB；`SettingsModal` 38.3 → **38.4 KiB**；入口 **62.1 → 62.1 KiB**、首屏合计 **228.9 → 228.9 KiB**（都持平）、CSS 11.3 / 13（不变）、最大懒加载 38.4 / 42.0（**余 3.6 KiB**）—— `ScheduleTab` 在产物里是 `lazy`，不在 initial 列表里。第一版把状态机放进 `lib/scheduleRun.ts` 时入口比基线 +0.8 KiB，已搬出（见决定 6）。五条门禁（typecheck / check:web / `npm test` / `test:empty-home` / `prompt:snapshot`）见 PR。
 - **回滚**：revert 本单两个提交（纯前端：无表、无列、无接口、无事件）。旧 bundle 不认这个页签 —— hash 里的 `settings/schedule` 会被 `parseHash` 当成没写，退回 `general`。
 - **风险**：① 全局页与侧栏 `ScheduledTasksSection` 是两套视图：侧栏按 Bot、可编辑 / 删除 / 停止，恢复那颗按钮写的是「启用」，全局页写「恢复」。词不统一是既成事实，本单没动侧栏（改动面控制），要统一另开单。② 列表是打开时的一次快照：不轮询、不接 SSE（`schedule` 事件只喂 App 的 store，没进设置弹窗），所以别处触发的运行/暂停不会自动出现，得点「刷新」。③ 运行记录只给最近 30 条（接口上限 100），没有分页。④ 窄屏下三个数字行靠 `truncate`，长标题 / 长 Bot 名会省略。
+
+### D201. 备用模型真的切了：判据、切换时机、切了之后改哪些东西（G-8 / R-14 段 2）
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `feat/fallback-model-2`；规格 `docs/specs/remaining-work-plan.md` 的 R-14，段 1 = D194 已合，段 3 = 设置页 UI 未做）
+- **背景**：段 1 只把 `BotConfig.fallbackModel` 存住读回，**没有任何读取方**。段 2 要回答三件事：主模型什么时候算「宕了」、哪些会话允许换、换过之后 `pi.agent` 里哪些值跟着改。
+- **决定**：
+  1. **判据只看一段文字**：`pi.live.runFailure = { reason: 'model_error', detail }` 的 `detail`（provider 原话；pi-ai 已经把各家厂商的报错摊平成一句）。分类顺序是**额度与鉴权先判** —— 它们常以 429 + 限流文案出现，文本里同样有 `429` / `rate limit`，先看状态码会把「钱包空了」当成「服务挂了」。不可切：`insufficient_quota` / `billing` / 余额不足 / `"code":1308` / 401 / 402 / 403 / 鉴权文案 / 窗口溢出 / `aborted`；可切：429 / 5xx（500 / 502 / 503 / 504 / 520 / 524）、过载、限流、超时、连接失败（`ECONNRESET` 等）。纯函数 `classifyModelFailure()`，在 `src/runtime/model-fallback.ts`。
+  2. **切换点在 `threads.ts`，不在失败的那一轮里**。规格 §3 已经写死「不存在本轮换模型接着答」：底座先 `appendAssistant` 再标 `model_error`，中途换模型转录里已经有一条主模型的了。所以判据在下一次 run 开始时**按需**读一次（`ensureAgentChange`），换完这一轮才用备用模型 —— 「再试一次」用的是备用模型，不是自动重试（不包自己的重试循环）。
+  3. **只有「还没有助手消息」的会话才换**。判据是**有没有一条真正产出了内容的助手条目**（`stopReason !== 'error'` 且无 `errorMessage`，与 `live-view` 的 `isError` 同一口径）：一次失败也会写一条助手条目，把它算成「已有助手消息」会让备用模型永远切不上 —— 而它恰恰是要救的那种会话。翻页上限（2×100 条）内找不到就按「聊起来过」算（宁可不切，也不动一个真在用的会话）。
+  4. **切了之后改三样**：① `pi.agent.model` 写成**真实用的**那个（备用）；② `pi.agent.thinkingLevel` 按**备用模型**的上限重钳（`effectiveThinkingLevel(bot, 备用)`，`xhigh` → `medium` 这类）；③ 时间线一条 `app.note`：`主模型不可用，这个会话用 <provider>/<modelId>。` —— 人话，不贴 provider 原文（原文已经在「模型服务出错：…」那句里）。
+  5. **切过就留在备用上**，不因为后面成功又改回主模型（规格 §3）；`refreshMemory`（reset / 压缩 / 改设置这些冻结点）也带上当前模型，否则它写回整个 `AgentChange` 时会顺手改回去。
+  6. **进程内标记**（`FallbackMarks`，按 Bot 一份、10 分钟）：让**新建的**会话（工单 / 定时 worker / 还没聊起来的 DM）生在备用模型上。只在**可切**的错误之后置；额度 / 鉴权**不置**（置了等于让后面的新会话白白生在备用上，再用同一句错误失败一次）；仍然绑在主模型上的会话正常跑完一轮（没有 `runFailure`、有成功的助手消息）就清。
+  7. **没配 / 目录里解析不到 `fallbackModel` = 不启用**：一个额外读都不做，`ensureAgentChange` 写回的仍是今天那三个字段（模型不碰）—— 这就是反控 A「逐字一致」的落点。解析不到（目录里没这个模型）也不能切：写进 `pi.agent` 会让之后每一轮都报错。
+  8. **不回写 `bot.yaml`**：切换是运行时行为，配置只有用户能改。
+- **不做**：段 3（设置页 UI）；规格 §3 里「备用模型换了 provider 时配额也算可切」**没有实现** —— 按本单工单的口径，额度与鉴权一律不切。理由：配置面只有一个 `fallbackModel` 字符串，「同 provider 才不切」会让「切不切」取决于用户把备用配在了哪家，行为更难解释，也和反控 C 的用例冲突。第三個模型 / 跨 Bot 全局开关 / 失败轮中途换模型都不做。
+- **验证**：`test/fallback-model.test.ts`（扩展现有文件；段 1 那 5 条一条未改，只加了脚本化 provider + 自己的 `HOME` / `PI_MODELS_PATH`）新增 6 条，真 harness + 真路由（`POST /api/bots/:id/messages`）：
+  ① **切换**：新会话主模型不可用 → 失败那一轮**不**改配置、没有 note；下一轮起 `pi.agent.model = fake/fb-spare`、`thinkingLevel` 从 `xhigh` 钳到 `medium`、时间线一条「主模型不可用，这个会话用 fake/fb-spare。」、provider 收到的请求真的落在 `fb-spare`；标记置上之后**新建的工单会话**直接生在备用模型上（模型 / 思考档 / 同一句话）；
+  ② **反控 A**：没配 `fallbackModel` → 模型 / 思考档 / 时间线 / 标记全都不动，每次都还打 `fb-main`；工单线上 `failure_reason` 仍是 `provider_error`、`error` 仍是「模型服务出错：…」；
+  ③ **反控 B**：已经聊起来（有成功的助手消息）的会话 + provider 挂了 → 不换、不留 note、还打 `fb-main`；
+  ④ **反控 C**：429 + `insufficient_quota` → 不换、不置标记（`fallbackActive() === false`）；
+  ⑤ **判据**：`503 Service Unavailable` / 过载 / `ECONNREFUSED` 可切，`insufficient_quota` / 401 / 402 / 窗口溢出不可切。
+  **突变对照**两次：① 去掉「只在没有助手消息时」这条限定（任何会话都换）→ 反控 B 红（`换模型会让前后模型错位，这种会话不许换`），其余绿；② 去掉「额度类不换」（先判可切再判额度）→ 反控 C 红（`额度类不换：换模型还是那把钥匙`）+ 判据那条红，还原后 11/11 绿。
+  **真实例**（worktree + 独立数据目录 `/home/ubuntu/pi-bot-wt-data/g8-fallback-2` + 端口 3231 + 脚本化 provider **真返回 503**）：bot `g8` 配 `fake/fb-main` + `thinkingLevel: xhigh` + `fallbackModel: fake/fb-spare`。第一条消息：provider 收到 **4 次** `fb-main`（1 + 三次重试），`pi.agent` 仍是 base 的 `{"model":{"provider":"fake","modelId":"fb-main"},"thinkingLevel":"xhigh"}`，时间线**没有** note。第二条消息：provider 只收到 **1 次 `fb-spare`**，`pi.agent` 落库成
+  `{"model":{"provider":"fake","modelId":"fb-spare"},"thinkingLevel":"medium", …}`（`document_revisions` 的 seq 18 base），时间线那条 note 的原话是 `主模型不可用，这个会话用 fake/fb-spare。`，助手答 `备用模型答复。`。
+- **回滚**：revert 本 PR（一个新文件 + `threads.ts` / `platform.ts` 两处接线 + 测试 + 文档；无表、无迁移、无配置，`bot.yaml` 不新增键）。回滚后 `fallbackModel` 又变回「只存不用」，段 1 的读写不受影响。
+- **风险**：① 标记只在内存里：重启后「主模型宕了」要等下一次失败才发现（已经切到备用的会话仍是备用，不受影响）；② 判据是文本匹配，provider 换文案就可能漏判 / 误判（漏判 = 不切，安全方向；误判 = 多切一次，额度类先判把最常见的那种挡掉）；③ 配了 `fallbackModel` 的 Bot 每次 run 开始多一次 `pi.live` 快照（没配的一个额外读都不做）；④ 切过去之后 `pi.agent.thinkingLevel` 与 `bot.yaml` 里写的不再相同 —— 文档记的是真用的值，UI 读的也是它。
