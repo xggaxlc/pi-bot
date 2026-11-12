@@ -177,6 +177,28 @@ grep -E '^  (async )?[A-Za-z].*\(' src/runtime/platform.ts | grep -v '^  private
 > **没做的两步**：`routine-service.ts`（CRUD / ensure / `routine_task_id` / reconcile 里「run 已不活」那一支）与 `routine-task.ts`（`app.routine` 的 `defineTask` 与 `wait`）都以 S-d 合入后的形状为基线。现在搬 `tick` / `armTimer` / 过期对账正好撞上 S-d 的删除，本节开头那句「方法清单马上作废」就是这个。S-d 落地后照下面的 2 / 3 步接着搬，第 1 步不用重做。
 >
 > 不在本项新开决策号：本文件 §0 的「不做」已列了「新决策编号」，纯搬移不改约定。
+>
+> **落地注记（S-h 第二、三刀，本 PR）**：第 1 步已随 PR #225 合并，本 PR 做剩下的两步。
+>
+> 开单时 `scheduler.ts` 已经是 **2052 行**：S-d 的 `app.routine`、S-e 的 `context`、S-f 的 `check` 相位与 `check_run_id`、S-d 收尾的 `armRoutine` / `auditAlarms` 全在里面。本节上面那张「15 个公开方法」的表与「`launchRun` 已删」的说法**都已过时**（`launchRun` 被 S-f 的检查相位与手动触发重新用到，还在）。所以基线方法清单是重新导出的，不是照抄；实际公开面仍是 18 个（多出 `ensureRoutines` / `pokeRoutines` / `auditAlarms` / `alarmHealth` / `isRunning` / `followScheduledRun` / `settleWorkRun` / `deliverRunResult` 中的若干，`tick` / `armTimer` 不在其中）。
+>
+> 落地形状：
+>
+> - `src/runtime/routine-service.ts`（972 行）：`list` / `get` / `listRuns` / `getRun` / `create` / `update` / `pause` / `resume` / `cancelCurrentRun` / `delete` / `deleteForBot` / `triggerNow` / `reconcileScheduledTasks` / `ensureRoutines` / `pokeRoutines` / `auditAlarms` / `alarmHealth` 的实现，连同 `ensure` 家族（`armRoutine` / `doEnsureRoutines` / `liveRoutineTasks` / `createRoutineTask` / `abortRoutineTask`）、`launchRun`、`writeRestartMiss`、`recordOverlapSkip`、`specOf`、`routine_task_id` 的写口。`create` 的空标题 / 空 prompt 校验与文案**原样留在 service**（没有搬到别处）。
+> - `src/runtime/routine-task.ts`（623 行）：`app.routine` 的 `wait` 与 **`check`** 两个相位（本文件写 §4 时只有 `wait`；S-f 加了 `check`，两个都搬了），连同 `serializeDueDecision`、`inFlightOthersOf`、`releaseCheckSlot`、`disableMissingBot`、`readCheckAnswer`、`settleWatchCheck`，以及常量（`ROUTINE_TASK_NAME` / `ROUTINE_GATE_RETRY_MS` / `RESTART_CATCHUP_GRACE_MS` / `MAX_CONCURRENT_SCHEDULED_RUNS` / `WATCH_CHECK_SLICE_MS`）、`RoutineInput` / `RoutineCheckpoint` / `RoutineTask` / `RoutineDecision`、`pickRoutine`、检查会话的 `sched:check:` key。**`app.scheduled_run` 的 `defineRunTask` 没跟过去**：它仍在调度器里给在途任务收尾（`test/work-registry.test.ts` 的守卫还锁着它）。
+> - `src/runtime/scheduler.ts`（2052 → 782 行）：只剩构造、`now` / `timeoutMinFor` / `publish`（三个文件共用同一个时钟与事件口）、18 个公开方法的一行转发、投递那三个薄口与 `defineRunTask`。
+>
+> 机械替换只有四类（清单由 `gen.py` 打印，逐字对账由 `verify.py` 打印）：① 时钟 / 事件 / 超时改注入（`this.now()` / `this.publish(` / `this.timeoutMinFor(`）；② 依赖方向改注入（`this.launchRun` / `writeRestartMiss` / `recordOverlapSkip` / `specOf` / `renderRoutineExecutionPrompt` / `shortId` / `shouldDeliverRunResult` / `deliverRunResult` / `this.routineTask`）；③ 网关要调的四个方法去掉 `private`（`launchRun` / `writeRestartMiss` / `recordOverlapSkip` / `specOf`）；④ `shortId` 导出。函数体逐字未改：866（service）+ 517（task）= **1383 行**按块对账，**0 失败、外观 0 残留**。
+>
+> 一处**必须记住**的注入方式：外观给 service / task 的依赖是**晚绑定**（getter / 箭头），不是构造时快照。`test/scheduler-alarm-health.test.ts` 的 `withBrokenHarness` 会在构造之后换掉 `deps.harness`；快照会绕过那次替换，A / D 两条用例当场变红（实测过）。
+>
+> 为什么两步合成一个 commit：第 2 步（service）要 `import { pickRoutine, ROUTINE_TASK_NAME, MAX_CONCURRENT_SCHEDULED_RUNS, RESTART_CATCHUP_GRACE_MS } from './routine-task.js'`，而 service 不能被 task 反向 import —— 这些常量 / 类型必须在 service 落地之前先离开 `scheduler.ts`。真要拆成「只有 service 搬走」的中间态，还得留四条临时 shim（相位暂留在外观里时要调 service 的 `launchRun` 等），下一刀再整块删掉。评审按文件看即可：`routine-service.ts` = 第 2 步，`routine-task.ts` = 第 3 步。
+>
+> 公开面 diff 为空（对照搬之前的 18 个公开方法；`platform.ts` / `services.ts` / `routes/` 的 import 一行没动）；`SILENT_MARKER` / `shouldDeliverRunResult` / `ScheduledRunDelivery` / 五个常量 / `AlarmAuditItem|Report` / `Create|UpdateScheduledTaskInput` 都从 `scheduler.js` 原样再导出。
+>
+> 体积：2052 → 782 + 971 + 622 = **2375（+323）**＝新壳子 367 行（三份 import 与文件头 148、两个依赖接口 58、构造与字段 75、18 条转发 86）− 原地被替换掉的 import 段与类声明 44 行。差值全在壳子上，函数体逐字、行数不变。
+>
+> 日志分类不变（仍是 `scheduler`）：搬移不改日志口径。随文件走的那条源码守卫只有一条：`test/work-registry.test.ts` 的 G4b-wire（`tx.createTask(this.deps.workTask(),` 现在在 `routine-service.ts` 的 `launchRun` 里），只换了 `source()` 读哪个文件，断言一字未改。回滚：revert 本 PR；不动 `routine_task_id` / `check_run_id` 两列。
 
 S-d 合入后的公开方法才是基线：`start` `stop` `list` `get` `listRuns` `getRun` `create` `update` `pause` `resume` `cancelCurrentRun` `delete` `deleteForBot` `triggerNow` `reconcileScheduledTasks`。`tick` 和 `armTimer` 不在清单里。今天测试直接调 `platform.scheduler.tick()`（`test/scheduler.test.ts:222`），在 S-d 改成「把 `next_run_at` 拨到过去并等 `app.routine` 醒来」，不留到 S-h。
 
