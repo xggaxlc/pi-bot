@@ -88,6 +88,7 @@ import { conversationIdOf, conversationKey, entryIdOf } from './ids.js';
 import { ModelManager } from './models.js';
 import type { PluginServices } from './services.js';
 import { ThreadService } from './threads.js';
+import { createUsagePost, type UsagePost } from './usage-post.js';
 import { createAssignmentResumeTask, createAssignmentTask } from './assignment.js';
 import { assignRequestId, reportExhaustedRequestId, scheduledReportRequestId } from './work-ids.js';
 import { stampOpenColumns } from './work-status.js';
@@ -195,6 +196,8 @@ export class Platform {
   private receiptSweep!: ReceiptSweep;
   /** H4b 的刷桶器：可合并的工单 / 分身回执按「来源会话 + 窗口」合成一条（D172）。 */
   private batchFlush!: BatchFlusher;
+  /** G-7 用量采集（R-01 段 2）：按会话串行的「读 `pi.usage` 差量 → 写 `usage_daily`」，`usage-post.ts` 建一次。 */
+  private readonly usagePost: UsagePost;
   private memoryDistillTask!: ReturnType<typeof createMemoryDistillTask>;
   private dmDistillTask!: ReturnType<typeof createDmDistillTask>;
   private storage!: Awaited<ReturnType<typeof openNodeSqliteStorage>>;
@@ -274,6 +277,8 @@ export class Platform {
     // (routes, `Approvals.rememberAllow`, `deleteGroup`'s member rewrite), so nothing can silently skip it (D45).
     this.store.setChangeListener((what) => this.markGlobal(what));
     this.db = new BotDb();
+    // G-7 用量采集（R-01 段 2）：`harness` 要等 `start()`，所以走取值函数；`bot.db` 在构造函数里就有了。
+    this.usagePost = createUsagePost({ db: this.db, harness: () => this.harness });
     this.memoryDb = new MemoryDb();
     this.memory = new MemoryStore(this.memoryDb, null, (bot) => resolveMemoryConfig(bot).limits);
     this.migrations = createMigrations({ store: this.store });
@@ -569,7 +574,11 @@ export class Platform {
     // 蒸馏 / journal 仍当场做；其余（`turn_limit` / 取消 / 定时）走今天的 `ledger.ports.terminal`。
     const delivery: WorkDeliveryPorts = {
       terminal: (work) => this.deliverTerminalWork(work, ledger, shape),
-      cancel: (work) => ledger.ports.cancel(work),
+      // G-7：取消也是这一轮的终态（`afterRun` 在 abort 时不跑），花费照记；游标保证不重复。
+      cancel: async (work) => {
+        await this.usagePost(work.workerConversationId);
+        await ledger.ports.cancel(work);
+      },
       routine: (work) => ledger.ports.routine(work),
     };
     this.receiptSweep = createReceiptSweep({
@@ -818,6 +827,9 @@ export class Platform {
     ledger: DeliveryLedger,
     shape: WorkDeliveryShapes,
   ): Promise<void> {
+    // G-7 的工单 / 分身挂点：`afterRun` 只覆盖「正常答完」的一轮，失败 / 撞轮次上限 / 模型报错的那一轮靠这里补记
+    // （否则会话不再跑，那段花费就永远不入账）。重放安全：游标是幂等键。
+    await this.usagePost(delivery.workerConversationId);
     if (delivery.kind !== 'routine_run' && this.holdsReceipt(delivery)) {
       const row = this.db.db.prepare('SELECT completed_at FROM work_items WHERE id = ?').get(delivery.workId) as
         | { completed_at?: unknown }
@@ -1032,6 +1044,8 @@ export class Platform {
    * 2. `deliverRunResult(...)` → 静默判定 + `notifyOwningBot`（卡片 / 叫醒）+ journal 一句。
    */
   private async deliverRoutineWork(work: WorkDelivery): Promise<void> {
+    // G-7 的定时运行挂点：completed / failed / cancelled 都经过这里（`afterRun` 不覆盖失败与中止）。
+    await this.usagePost(work.workerConversationId);
     const info: ScheduledRunDelivery = {
       scheduleId: work.scheduleId ?? '',
       runId: work.runId ?? work.workId,
@@ -1357,6 +1371,10 @@ export class Platform {
       environmentsPool: this.environmentsPool,
       whoIs: (conversationId) => platform.whoIs(conversationId),
       botIdOf: (conversationId) => platform.threads.botIdOf(conversationId),
+      // 收口返回值不给插件层用（`Promise<void>`）：闹钟 / 工单的收尾只关心「记过了」。
+      recordUsage: async (conversationId) => {
+        await platform.usagePost(conversationId);
+      },
       assignTask: (input) => platform.assignTask(input),
       messageTask: (input) => platform.messageTask(input),
       continueTask: (input) => platform.continueTask(input),

@@ -56,6 +56,20 @@
 
 `usage_daily` 一天一个 Bot 一个模型一行（`PRIMARY KEY (day, bot_id, model)`）：四列 token（`input` / `output` / `cache_read` / `cache_write`）、`cost`、`calls`（**助手响应次数**，不是会话数）、`estimated`（这一天这个模型有没有一笔不是供应商实报，`MAX` 累积）。`day` 按 `resolveDefaultTimezone()` 切，改时区不重分历史行，也不回填。`usage_cursor` 每个会话一行：`models` 是上次读到的整份 `pi.usage.models` JSON，`last_entry_id` 是水位。pi-durable 只给会话级累积文档（没有 usage 事件流），采集只能靠「这次减上次」，游标就是幂等键 —— 同一次 commit 之后再读差量恒为 0。负差量（`replace` / 回滚 / 压缩重写）只 warn、该笔不入账、游标照常推进；`pi.usage.tools` 桶**不进表**（没有模型身份）。两张都是纯增量表（`IF NOT EXISTS`，不 bump `BOT_DB_SCHEMA_VERSION`），写法与判据在 [`src/runtime/usage-ledger.ts`](../../src/runtime/usage-ledger.ts)。
 
+#### 采集挂点（R-01 段 2 / D197）：什么时候写、为什么必须是差量
+
+`pi.usage` 是**会话级累积文档**（键 `provider/modelId`，压缩调用的花费也在里面），pi-durable **没有** usage 事件流或回调 —— 所以采集只能「结束时读一次、和游标做差」，写口只有一个函数：`recordUsageDelta()`（[`src/runtime/usage-ledger.ts`](../../src/runtime/usage-ledger.ts)）。三个入口都只在「这一轮已经结束、文档已是最新值」的那一刻调它：
+
+| 入口 | 挂点 | 覆盖的收尾 |
+|---|---|---|
+| DM（以及任意一轮正常结束） | `generation` 的 `afterRun` 钩子，[`src/plugins/usage.ts`](../../src/plugins/usage.ts)，挂在 `alwaysOn` 的 `platform` 扩展上 | 答完的一轮（answer / terminate） |
+| 工单 / 分身 | `Platform.deliverTerminalWork` 与 `delivery.cancel`（[`src/runtime/platform.ts`](../../src/runtime/platform.ts)） | 终态与取消（失败 / 撞轮次上限 / 模型报错） |
+| 定时运行 | `Platform.deliverRoutineWork` | `completed` / `failed` / `cancelled` |
+
+为什么两条腿都要：`afterRun` 在**失败与中止时不跑**（pi-durable 的口径），只靠它会让「跑挂了的那一轮」的花费永远不入账（会话再也不跑，游标永远不前进）。所以任务 / 定时的终态口再补一次 —— **重复读同一个会话是安全的**，游标就是幂等键，第二次读的差量恒为 0。
+
+为什么必须是差量而不是「这一轮的花费」：文档是累积值，没有事件流可切；「重叠的两次读」与「重放的收尾」都得靠游标挡住，否则同一段花费会被记两遍。写入包在 [`src/runtime/usage-post.ts`](../../src/runtime/usage-post.ts) 里：一次 `runtime.db` 的 commit 里读 `app.thread` 拿 `bot_id`、再调差量函数（`recordUsageDelta` 自带 `BEGIN IMMEDIATE` 写 `bot.db`，**不能**再嵌进调用方的 `bot.db` 事务）；同一会话的入账按 promise 链串行（差量在 `BEGIN IMMEDIATE` 之前读游标，并发会各读一次旧水位）；失败只 `warn`，绝不影响收尾。`day` 取的是**入账那一刻**的墙钟，所以跨零点才收尾的一轮落在次日那行。
+
 ### 用量视图（R-03 / D193）：读哪个接口、两个标记的语义
 
 设置 · 「数据」页签里的「用量」区块只读一条接口：`GET /api/usage?from=&to=&botId=`（R-02 / D191，`src/routes/settings.ts`）→ `{ timezone, from, to, botId?, rows[], total }`，一天一行倒序，行与 `total` 都带 `totalTokens` / `cacheHitRatio`。前端不算第二套数字（[`web/src/lib/usage.ts`](../../web/src/lib/usage.ts) 只做格式化，组件在 [`UsageSection.tsx`](../../web/src/features/settings/UsageSection.tsx)）。

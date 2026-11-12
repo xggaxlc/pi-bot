@@ -3587,3 +3587,25 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **验证**：`test/unread-activity.test.ts` 4 例，**真起监听端口 + 真读 SSE 字节流**（不是 stub `events.publish`）：① 助手回复落库 → 收到 `activity`，行里的未读按前端公式 0→1，且与 `/api/unread` 的行逐字相同；② 反控——用户自己发的 `app.chat` 已落库（provider 被闸门卡住）却不推 `activity`；③ 工单 `queued→running` 推 `reason:'task'`（两行）、回执入库推 `reason:'entry'`；④ `/api/unread` 结构回归。**突变对照**：把追加回调的 `countsAsUnread` 判据去掉（用户说的话也发）→ ② 红（`自己说的话不推 activity`）；把助手那个挂点删掉 → ① 红（`timed out waiting for 助手回复的 activity`）。**真实例**（worktree + 独立数据目录 + 端口 3228 + 假 provider）：`curl -sN /api/events` 收到 `event: activity` / `data: {"bots":[{"botId":"r07",...}],"total":1,"reason":"entry"}` 与派发工单时的 `reason":"task"`（两行，执行方 0 未读 + 派单方 1 未读）。
 - **回滚**：revert 本 PR（一个事件 + 几个挂点 + 一个测试 + 文档；无表、无迁移、无配置）。段 1 期间「谁听」仍是前端轮询，所以回滚没有兼容问题；回滚后 `activity` 只是没人发也没人听。
 - **风险**：① 事件不持久：丢了就是「亮得晚一点」，段 2 之后靠重连整拉补齐；② 每发一条要为一到两只 Bot 扫一次最近条目（`ConversationService.dmActivity`，与轮询里的一行同价），工单状态变化一次最多两行；③ 「任务状态」那条推的是**可能变了**（执行方那一行常常没变），宁可多发一条也不漏。
+### D197. G-7 用量采集接线：三个入口一个差量函数，`afterRun` 钩子 + 两个终态口
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `feat/usage-wiring`；拆单 `docs/specs/remaining-work-plan.md` §2 的 R-01 段 2）
+- **背景**：段 1（D188）只落了 `usage_daily` / `usage_cursor` 与 `recordUsageDelta()` 的骨架，**当时没有任何地方调它**——账本永远是空的，而 R-02（`GET /api/usage`）与 R-03（用量视图）已经在读这两张表，所以整条 G-7 卡在「有表没数」上。要挂的入口有三个：DM 一轮、工单 / 分身会话一轮、定时运行一轮。难点不在写表，在**读哪个时刻**：`pi.usage` 是会话级累积文档，没有事件流，只能在「一轮已经结束、文档已是最新值」时读一次再做差。
+- **决定**：
+  1. **DM 用 `generation` 的 `afterRun` 钩子**（`src/plugins/usage.ts`）。它是 pi-durable 里唯一「答案已提交、输入已 `done`」的时机，也是 DM 唯一看得见的收口——DM 的 run 循环在 pi-durable 里，平台没有自己的「DM 轮末」回调。钩子**不请求 run-end task**（返回 `undefined`）：那会让这一轮一直忙到任务终态，是别的语义。
+  2. **挂在 `alwaysOn` 的 `platform` 扩展里，不新开插件 id**。`afterRun` 是按 agent 文档里存的**扩展名**、在当前注册表里解析的（`agentHooks`），而 `platform` 每个已存在会话的 agent 文档里本来就有它；新开一个 id 的话，老会话要等下一次重冻（reset / 压缩 / 改设置）才选上它——「上线当天一条都没记上」。
+  3. **失败 / 中止的那一轮靠终态口补**：`afterRun` 在 abort / 失败时不跑，只靠它会让「跑挂了那一轮」的花费永远不入账（会话再也不跑，游标永不前进）。所以 `Platform.deliverTerminalWork` + `delivery.cancel`（工单 / 分身）与 `Platform.deliverRoutineWork`（定时：`completed` / `failed` / `cancelled`）各调一次同一个函数。**重复读同一个会话是安全的**——游标就是幂等键，第二次读差量恒为 0。
+  4. **写入包在 `src/runtime/usage-post.ts`**：一次 `runtime.db` 的 commit 里读 `app.thread` 拿 `bot_id`、再调差量函数；同一会话按 promise 链**串行**（差量在 `BEGIN IMMEDIATE` **之前**读游标，两个并发调用会各读一次旧水位、把同一段花费记两遍）；失败只 `warn` 并返回 `undefined`，绝不影响结算。
+  5. **不进调用方的事务**：`recordUsageDelta` 自带 `BEGIN IMMEDIATE`（写 `bot.db`）。这里只把它包在**另一个库**（`runtime.db`）的 commit 里，是两个连接两个文件，所以不会撞 SQLite 的「transaction within a transaction」。
+  6. `PluginServices.recordUsage?` 是可选口（与 `enqueueDmDistill?` 同一条口径）：单元测试的假 `PluginServices` 不必实现。
+- **不加公开方法**：`Platform` 的公开面被 `test/mg-memory-service.test.ts` 逐个钉死（M-g 的不变量），所以收口是私有字段 `usagePost`（`createUsagePost()` 建一次），三处直接调它；`PluginServices.recordUsage?` 那条口也转调它。测试要重放收口时按 `compaction-gate.test.ts` 的先例从字段上取。
+- **不改**：`usage-ledger.ts` 的差量 / 游标 / 负差量逻辑一行没动（`git diff origin/master -- src/runtime/usage-ledger.ts` 为空）；表结构、`BOT_DB_SCHEMA_VERSION`、`GET /api/usage`、前端、`web/` 全不动。
+- **验证**（`test/usage-wiring.test.ts`，脚本化 provider，不打真 provider；每请求固定 `usage`，断的是算术不是「大约」）：
+  ① DM 一轮 → 一行，`calls = 1`、四个 token 列按 provider 报的值；② **重放**同一轮的收口两次 → `calls` 与四列 token 都不动、游标不前进；③ 第二轮 → 差量**累加**到同一行（不是覆盖）、游标前进；④ 一轮里真发生压缩（`Conversation.compact()`，`keepRecentTokens=1` 才切得出 cut）→ 压缩那次调用也进差量（`calls` 1→2）；⑤ 定时运行（`triggerNow`）→ 另一个入口也出一行；⑥ 分身 / 工单 → `deliverTerminalWork` 也出一行（这一例只钉不变式 `input === calls × 单次 input`，因为回执还会在父 DM 再跑一轮）。
+  **突变对照**：把「读游标做差」改成「直接累加整份 `UsageDoc`」→ ② 红（`calls 不能被重放加一遍`），连带 ③④⑤ 红（6 例里 4 红）；还原后全绿。把压缩那笔排除掉（`pi.compaction` 不计数）→ 只有 ④ 红（`压缩那次调用算一次响应`）；还原后 6/6 绿。
+  **真实例**（worktree + 独立数据目录 `/home/ubuntu/pi-bot-wt-data/usage-wiring` + 端口 3227，`magpie/home/opencode-go/deepseek-v4.1-flash`，`node:sqlite` 只读查表）：第一条 DM 跑完后 `usage_daily` 是
+  `{"day":"2026-11-12","bot_id":"bot-97vg","model":"magpie/home/opencode-go/deepseek-v4.1-flash","input":4914,"output":43,"cache_read":0,"cache_write":0,"cost":0.0007629,"calls":1,"estimated":1}`，`usage_cursor.last_entry_id = 16`；
+  第二条消息（这一轮里带了一次工具调用，所以是 2 次助手响应）之后**同一行**累加成 `input 5470 / output 132 / cache_read 9472 / cache_write 0 / cost 0.000928116 / calls 3`，`last_entry_id` 前进到 `24`。两次都是同一行（主键 `(day, bot_id, model)`），没有新行、没有覆盖。
+- **回滚**：revert 本提交即可（无表、无列、无版本号变更）。`usage_daily` 里已经记下的行**不要删**——它们是真实花费；旧代码本来就不读这两张表。
+- **风险**：① `afterRun` 不覆盖失败轮，靠终态口补；如果某条 run 既没走到终态交付、之后这个会话又再也不跑（例如进程在交付前崩溃），那段花费要等下一次成功的一轮才入账——差量会补回来，但 `day` 是补记那天的。② 压缩**重试**掉的尝试仍只有花费没有 entry，`calls` 因此是「至少」（D188 的口径，本段没动）。③ 取消 / 中止的账记在「那一刻」的墙钟上，跨零点时可能落在次日行。④ `estimated` 在真实例上是 1：这个网关不回报 provider 侧实价，`cost` 是按目录价估的（`MAX(estimated)` 的口径，D188 第 6 条）。

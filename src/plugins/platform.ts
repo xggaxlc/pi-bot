@@ -1,6 +1,7 @@
 import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { obj, opt, str } from '@earendil-works/pi-schema';
 import type { PluginServices } from '../runtime/services.js';
+import { createUsageHook } from './usage.js';
 
 interface PlatformToolArgs {
   action?: string;
@@ -264,5 +265,8 @@ export function createPlatformPlugin(services: PluginServices) {
   return defineExtension({
     name: 'platform',
     tools: [platformTool],
+    // G-7 用量采集（R-01 段 2）：`generation` 的 `afterRun`。挂在 `platform` 这个 alwaysOn 扩展上，是为了让**已经
+    // 存在的会话**（agent 文档里只存扩展名）当天就带上它，见 `usage.ts` 文件头第 1 条。
+    hooks: [createUsageHook(services)],
   });
 }
