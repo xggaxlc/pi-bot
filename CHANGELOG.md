@@ -12,6 +12,7 @@
 
 - **恶意网页不能再借域名读你本机的接口**：DNS rebinding（把自己的域名先解析到自己、再解析到你的机器，页面与目标就成了「同源」）以前能读到所有 GET 接口，含对话流。现在本机只认自己的名字与 IP 直连，别的 `Host` 一律 **421**，响应体里直接写着当前放行清单和「怎么加」。
 - **默认不用配置**：本机 hostname、它的 FQDN、`<短名>.local`（macOS 的 Bonjour 名）与 `localhost` 自动放行；用 IP（局域网 / Tailscale / `127.0.0.1`）访问完全不变。
+- **主模型挂了，会话会自动换到备用模型**：Bot 配了 `fallbackModel` 时，主模型返回服务不可用（5xx / 限流 / 超时 / 连接失败）之后，**还没有聊起来**的会话会改用备用模型再跑一次，时间线里留一句「主模型不可用，这个会话用 X。」。已经很长的对话**不换**（换了前后模型会错位）；额度与鉴权类错误（`insufficient_quota` / 401 / 402）也**不换**——那不是备用模型能救的。
 
 ### 升级须知
 
@@ -24,6 +25,7 @@
 
 ### 内部
 
+- **备用模型的运行时切换（G-8 / R-14 段 2，D201）**：判据 `classifyModelFailure()`（`src/runtime/model-fallback.ts`，只看 `pi.live.runFailure.detail`，额度 / 鉴权先判）；切换点在 `threads.ts` 的 `applyThread` / `ensureAgentChange`，只换「还没有助手消息」的会话，切了改三样（`pi.agent.model`、按新模型重钳的 `thinkingLevel`、一条 `app.note`）；进程内标记 `FallbackMarks`（按 Bot、10 分钟）让新建的工单 / 定时 worker 生在备用模型上。`bot.yaml` 不回写，没配时一个额外读都不做。
 - `src/routes/host-guard.ts`（G-1a，D185）：挂在所有路由之前的 Host 白名单中间件，静态资源与 `/api/*` 都过，命中不了 → 421 + 可照着做的响应体；`/health` / `/healthz` 豁免。默认集合在进程内算一次（`os.hostname()` + `hostname -f` / `hostname -d` 解析 FQDN，拿不到就只用短名、不抛）+ `PI_BOT_ALLOWED_HOSTS`；IP 字面量（含 IPv6、带端口）一律放行。启动时把实际集合打进日志，421 时照着加即可。
 - 与 D132 的写请求闸门是**两层**：先判 Host（这道）、再判 Origin 与 Content-Type。没有 `Host` 头的请求（进程内 `app.request()`、手工 HTTP/1.0）放行 —— 浏览器与 rebinding 都造不出这种请求。
 - 用例：`test/server-host-guard.test.ts` 10 例（FQDN 正控 2 例、`evil.example.com` 反控、大小写 / 端口、`PI_BOT_ALLOWED_HOSTS`、`/health` 豁免、静态资源与写请求同样过闸、无 Host 头、规范化细节）。`test/server-write-guard.test.ts` 只补了 `PI_BOT_ALLOWED_HOSTS` 一行环境变量，并把两条「Host 带路径 / userinfo」的期望从 403 改成 421（畸形 Host 先被这道闸拒，仍然拒、仍然不建 Bot）。
