@@ -258,8 +258,14 @@ function buildCard(taskId: string, items: GroupItem[], taskRow: BoardTask | unde
     };
   });
 
-  const status =
-    taskRow?.status ?? [...ordered].reverse().map((item) => stageStatus(item.entry, item.kind)).find((value) => value !== undefined) ?? 'running';
+  // 看板行在，就以行为准（它由 SSE 实时刷新，D187 之后 `queued→running` 也会推）。行不在（历史数据 / 刚建好还没拉
+  // 到 / 事件在路上）只能看时间线，但**「排队中」不能这么来**：它只是派发那一刻写进卡里的快照，派单已经落了地，
+  // 这句话就不再是「现在的状态」。所以派发成功过的卡不显示 `queued`——否则一张正在跑 55 分钟的工单会一直挂着
+  // 「排队中」（D187 的现场）。
+  const fromTimeline =
+    [...ordered].reverse().map((item) => stageStatus(item.entry, item.kind)).find((value) => value !== undefined) ?? 'running';
+  const dispatched = ordered.some((item) => item.kind === 'dispatch' && !item.entry.failed);
+  const status = taskRow?.status ?? (fromTimeline === 'queued' && dispatched ? 'running' : fromTimeline);
 
   const peerBotId =
     direction === 'subagent'

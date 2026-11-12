@@ -154,6 +154,7 @@ function harness(options: Options = {}) {
   const created: Array<Record<string, unknown>> = [];
   const dmEnsured: string[] = [];
   const started: unknown[] = [];
+  const boardStarted: string[] = [];
   const drivers: Array<{ conversationId: string; workId: string; registered: boolean }> = [];
   const aborted: string[] = [];
   const delivered: Array<{ port: 'routine' | 'terminal' | 'cancel'; delivery: WorkDelivery }> = [];
@@ -200,6 +201,9 @@ function harness(options: Options = {}) {
     apply: (change) => {
       applied.push(change);
       return applyWorkStatus(db, change);
+    },
+    boardStarted: (workId) => {
+      boardStarted.push(workId);
     },
     stampOpenColumns: (columns) => {
       started.push(columns);
@@ -293,6 +297,7 @@ function harness(options: Options = {}) {
     created,
     dmEnsured,
     started,
+    boardStarted,
     drivers,
     aborted,
     delivered,
@@ -398,6 +403,7 @@ test('工单 open：建工单会话 + queued→running（不写 deadline_at，�
   assert.equal(row.started_at, T0, 'started_at 与 checkpoint 的 startedAt 是同一绝对时刻');
   assert.equal(row.deadline_at, null, '这套钟不读 deadline_at：写了就是假的截止时间');
   assert.deepEqual(h.events(), [], 'queued→running 不写事件（账本 §2.2）');
+  assert.deepEqual(h.boardStarted, [ASSIGNMENT_ID], '翻成 running 之后喊一声：SSE 靠它推给窗口（D187）');
 
   assert.deepEqual(h.commits, [
     {
@@ -428,6 +434,7 @@ test('工单 open 重放：apply 命中 0 行但行已是 running → 当成功�
   assert.equal(h.applied[0].from, 'queued');
   assert.equal(h.applied[0].to, 'running');
   assert.equal(rowCount(h.db), 1, '不插第二行');
+  assert.deepEqual(h.boardStarted, [ASSIGNMENT_ID], '重放也照发：上一次推送可能落在断线里（幂等：客户端按 id 合并）');
   assert.equal(h.commits.length, 1, '死在 apply 与 commit 之间：重放补上 run');
   assert.equal((h.commits[0].checkpoint as Record<string, unknown>).phase, 'run');
 });
