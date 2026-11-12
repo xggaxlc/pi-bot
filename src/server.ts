@@ -1,4 +1,5 @@
 import child_process from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -49,7 +50,7 @@ import { installCrashHandlers } from './runtime/crash.js';
 import { DAILY_KEEP, DAILY_KEEP_DAYS, MaintenanceService } from './runtime/maintenance.js';
 import { StaleWorkMonitor } from './runtime/stale-work.js';
 import { migrationStatus } from './runtime/migration-status.js';
-import { createLogger } from './log.js';
+import { createLogger, runWithLogContext } from './log.js';
 
 const log = createLogger('server');
 const app = new Hono();
@@ -76,6 +77,13 @@ log.info(`Host 白名单：${[...defaultAllowedHosts(), ...extraAllowedHosts].jo
 
 // 写请求闸门（G-1，D132）：必须在所有路由之前注册。跨站 Origin → 403，非 JSON 请求体 → 415；GET / SSE 不受影响。
 app.use('*', writeGuard({ allowedOrigins: parseAllowedOrigins(process.env.PI_BOT_ALLOWED_ORIGINS) }));
+
+// 请求级 traceId（R-15 / D205）：一条 HTTP 请求一个 `randomBytes(4)` 的十六进制串，跟在这条请求的每一行日志后面，
+// 这样一次点击产生的多行（路由 / 服务 / 交付）能串起来。
+//
+// 只放 traceId，**不放** botId / conversationId：这两个要由服务入口在真的知道会话之后进作用域，闸门日志（421）
+// 因此跟以前一样没有会话字段。位置在 hostGuard / writeGuard 之后：被闸门挡掉的请求连 traceId 都不该有。
+app.use('*', (c, next) => runWithLogContext({ traceId: randomBytes(4).toString('hex') }, next));
 
 // /api/* 的 JSON 走 gzip（Hono 的默认过滤正则对 `text/event-stream` 有负向前瞻，SSE 既不会被压缩也不会被缓冲；
 // 小于 1KB 的响应、206、已带 Content-Encoding 的响应也都会跳过）。静态资源不经过这里：它们由文件末尾的
