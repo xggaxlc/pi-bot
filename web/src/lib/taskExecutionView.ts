@@ -60,18 +60,58 @@ export interface TraceOptions {
 }
 
 /**
+ * What a trace entry's bubble actually draws.
+ *
+ * This used to be **two independent conditions**: `hasText` decided the body, a separate `hasThinking` decided
+ * whether the bubble exists at all. An assistant turn with a thinking block but no text therefore rendered a
+ * bordered bubble with an avatar, a timestamp and nothing inside it (one real worker transcript had 18 of them in
+ * 62 entries — see `test/web-render-handoff-bubble.test.ts`). One judgement now feeds both: whenever there is something to draw,
+ * it is handed to `MessageRenderer`, whose own thinking card is the render outlet for a thinking-only turn.
+ */
+export interface MessageBodyPlan {
+  /** Hand `content` / `thinking` to `MessageRenderer`: there is a body (text, thinking, or both). */
+  renderer: boolean;
+  /** Body text for `MessageRenderer`. Empty string for a thinking-only turn. */
+  content: string;
+  /** Structured thinking for `MessageRenderer`; `undefined` when the operator turned thinking display off. */
+  thinking?: string;
+  /** An error line to draw instead, when the turn produced no body at all. */
+  error: string | null;
+}
+
+/**
+ * What a trace entry's bubble draws.
+ *
+ * {@link isTraceEntry} and this function must stay in agreement: an entry admitted to the trace with nothing to
+ * draw *is* the empty bubble. `error` is the last resort — the main chat renders it
+ * (`ChatEntryRow`: `entry.error || entry.text || …`), so the console must not swallow it either.
+ */
+export function describeMessageBody(entry: ThreadEntry, options: TraceOptions = {}): MessageBodyPlan {
+  const content = entry.text ?? '';
+  const thinking = options.showThinking ? (entry.thinking ?? '').trim() : '';
+  const hasBody = Boolean(content.trim()) || Boolean(thinking);
+  return {
+    renderer: hasBody,
+    content,
+    thinking: thinking || undefined,
+    error: hasBody ? null : (entry.error ?? '').trim() || null,
+  };
+}
+
+/**
  * Whether an entry is a row of the execution trace at all (before the hand-off is taken out).
  *
- * Same rules the dialog used inline before: anything with nothing to render is dropped, and a thinking-only turn
- * counts as empty when thinking is off.
+ * Anything with nothing to render is dropped, and a thinking-only turn counts as empty when thinking is off —
+ * see {@link describeMessageBody}, which the bubble uses so the two can never disagree.
  */
 export function isTraceEntry(entry: ThreadEntry, options: TraceOptions = {}): boolean {
   if (entry.role === 'tool') return Boolean(options.showTools);
   const hasText = Boolean(entry.text?.trim());
   const hasAttachments = Boolean(entry.attachments && entry.attachments.length > 0);
   if (entry.role === 'assistant') {
-    const hasThinking = Boolean(options.showThinking && entry.thinking?.trim());
-    return hasText || hasThinking || hasAttachments || Boolean(entry.error);
+    // Same judgement the bubble uses: admitted to the trace ⇒ it has a body to draw.
+    const body = describeMessageBody(entry, options);
+    return body.renderer || body.error !== null || hasAttachments;
   }
   if (entry.role === 'bot-message' || entry.role === 'user') return hasText || hasAttachments;
   // Bot 主动投递的文件（`send_file`）：图 / 文件卡本身就是内容，没有 caption 也要显示。
