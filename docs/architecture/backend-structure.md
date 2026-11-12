@@ -41,6 +41,45 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 - `server.ts` 留着：`onError`、bootstrap、system（version / update-status / upgrade / models）、`GET /api/events`（SSE）、`app.route('/', createHealthRouter())`、两条 `app.use`、`serve()`、`shutdown`，以及**末尾的 `export { app, platform }`**（测试从 `../src/server.js` 拿它）；`parseJsonBody` 由 server.ts 再导出，外部 import 路径不变。
 - 拆分史：Step 1 线程与消息（`threads.ts`）→ Step 2 Bot / 分组 / 模板 / 技能 / 环境 / 工作目录 → Step 3 settings / providers / mcp / tasks / schedules / approvals / audit / memory / plugins。搬家证明方法见 D129（方法+路径清单 diff 必须为空）。
 
+## SSE 事件清单（`GET /api/events`，D45 / R-07）
+
+一条连接同时带**当前会话**与**全局**事件（D45）：一个页面永远只需要一个 `EventSource`。帧是标准 SSE——
+`event:` 是事件名，`data:` 是 JSON。带 `?conversationId=` 时会话级的那几条才有；不带就是「只看全局」的侧栏连接。
+
+| 事件 | 何时发 | 事件体 |
+|---|---|---|
+| `connected` | 流建立后的第一帧 | `{ at, conversationId }` |
+| `snapshot` | 带 `?conversationId=` 时，紧接 `connected` | `{ conversationId, entries, truncated, live }` |
+| `entries` | 该会话有新 entry 落库 | `{ conversationId, entries }` |
+| `live` | 该会话的运行态变了 | `LiveStateView` |
+| `ping` | 20 秒一次 keep-alive（`data: 1`；客户端断线靠它认出连接已死） | — |
+| `task` | 看板行变化：派发 / `queued→running`（D187）/ 进度 / 结算 | `BoardTask` |
+| `schedule` | 定时计划增删改 | `{ botId, schedule?, deletedId? }` |
+| `approval` | 出现一条待审批 | `ApprovalRequest` |
+| `approval_resolved` | 审批收尾 | `{ id, status }` |
+| `notice` | 运行时错误提示 | `{ level, message }` |
+| `global` | 别处改了 app 级数据（`bots` / `groups` / `settings`），客户端只需重拉 bootstrap | `{ what, revision }` |
+| `activity` | **侧栏未读可能变了**（R-07 段 1 / D198） | 见下 |
+
+### `activity`（R-07 / D198）
+
+侧栏未读以前是前端每 60 秒拉一次 `/api/unread`；现在由写路径推。形状与口径都在
+`src/runtime/events.ts`（`DmActivity` / `ActivityEvent`），发布在 `Platform.noteEntryActivity` /
+`noteWorkActivity` / `noteActivity`，最后都落到 `publishActivity`。
+
+- **事件体**：`{ bots: DmActivity[], total: number, reason: 'entry' | 'task' }`。
+  `bots` 是**受影响** Bot 的未读行，与 `/api/unread` 的行**同形**——`{ botId, conversationId, latestSeq, recentSeqs }`，
+  客户端直接替换本地那一行，再用本窗口的水线重算，就与「刚好拉了一次轮询」完全等价；
+  `total` 是这次带了几行（= `bots.length`）；`reason` 说明为什么发。
+- **没有「未读几条」**：已读水线只存在浏览器（localStorage），服务端不存，所以这里给的是**行**，不是计数。
+- **挂点**：① 一条**算未读**的 entry（`countsAsUnread()`：有正文的助手轮次 / 跨 Bot 消息 / 定时结果卡 / Bot 发来的文件）
+  落到某个 **dm** 上——助手一轮结束、工单回执入库（回执是父会话里的 `app.bot-message`）都走这条，钩子在
+  `ConversationService.subscribe` 的追加回调里（`onUnreadAppended`）；② 工单状态变化（`queued→running` / 终态 /
+  续跑的 `failed→running`，即 `ledger.apply` 的 CAS 命中）推 `reason:'task'`。
+- **只推 dm**：工作会话 / 定时 worker 没有侧栏行（D53），它们的 entry 变化推了也是假的。
+- **不持久**：事件只是快路径。`/api/unread` 仍在、语义与形状一字未改（老页面与断线重连都靠它），段 2 摘掉轮询之后
+  由「重连时整拉一次」兜住丢失的事件。
+
 ## 提示词文件（T-d）
 
 进模型的**固定句**在 `prompts/`，不在 TS 字符串里；`src/prompts/render.ts` 的 `renderPrompt(name, vars)` 负责取值与替换。口径来自 [`../archive/refactor/08-spec-prompt-move.md`](../archive/refactor/08-spec-prompt-move.md)（38 条纯搬家、0 条改措辞）。

@@ -3569,3 +3569,21 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **验证**：`test/bot-export.test.ts` 4 例（四类内容、块数 = 库内 `entries`、假 key 反控、404 固定 `code`、文件名合法）；`test/trash.test.ts` +1 例钉住保留期现状。**突变对照**：① 把 `exportedBotYaml` 的白名单去掉（原样导出 `bot.yaml`）→ 反控红（`bot.yaml 里出现了假 key`）；② 把会话反查改成 `conversations where bot_id = ?` → 正控红（`no such column: bot_id`）。**真实例**（worktree + 独立数据目录 + 端口 3226）：`unzip -t` 无误，11 个文件 / 4555 字节；`dm-2.md` 3 块 = 库内 3、`session-15.md` 2 块 = 库内 2；不存在的 id → 404 `bot_not_found`。
 - **回滚**：revert 本 PR（纯读路由 + `src/util/zip.ts` + `src/runtime/bot-export.ts` + 一个测试文件 + 文档）。无表、无迁移、无配置；旧代码本来就没有这条路由。
 - **风险**：① 导出在内存里拼整个 zip（页上限 20 万条会报错中止，不静默截断）；② 没有 `data.text` 的 entry 只能摊平 model messages 或原样给 JSON；③ `bot.yaml` 的 plugins / overrides 段不带，搬家后要在设置里重配；④ 附件与共享技能不在本段范围。
+### D198. 侧栏未读从 60 秒轮询改成推送：SSE `activity` 事件（R-07 段 1）
+
+- **日期**：2026-11-12
+- **状态**：段 1 已实现，待评审（分支 `feat/activity-event`）。**段 2（摘掉前端轮询）不在本单**：`web/` 一个字未动。
+- **背景**：侧栏未读是前端每 60 秒拉一次 `GET /api/unread`（`src/routes/threads.ts:26`，`App.tsx` 的 `refreshUnread`）——一条回复最多等一分钟才亮，白烧请求，而且和 SSE 已经在推的东西重复。这条路由本身是**纯读**：已读水线只存在浏览器 localStorage，服务端不存任何读状态（这也是它慢得起的原因），所以缺的只是「谁知道它变了」。
+- **决定**：
+  1. 新 SSE 事件 `activity`，事件体 `{ bots: DmActivity[], total: number, reason: 'entry' | 'task' }`（形状在 `src/runtime/events.ts`）。`bots` 是**受影响** Bot 的未读行，与 `/api/unread` 的行**同形**（`botId` / `conversationId` / `latestSeq` / `recentSeqs`）——客户端替换本地那一行、用本窗口的水线重算，与「刚好拉了一次轮询」完全等价。`total` = `bots.length`，`reason` 说明为什么发。**不发空壳**：让前端自己猜要么得再拉一次，要么得复制 `countsAsUnread()` 的判据。
+  2. **四个挂点，一个发布口**（全部走 `events.publish`，与 D187 的 `task` 事件同一个模式，不另造广播机制）：
+     - 一条**算未读**的 entry 落到 dm 上 → `ConversationService.subscribe` 的追加回调 `onUnreadAppended` → `Platform.noteEntryActivity`。这一条同时覆盖「助手一轮结束」（`pi.assistant` 落库）与「工单回执入库」（回执是父会话里的 `app.bot-message`）。
+     - 工单状态变化（`queued→running`、终态、续跑的 `failed→running`）→ `app.work` 的 `ledger.apply` 包一层：CAS 命中（`outcome.applied`）→ `Platform.noteWorkActivity`。受影响的两行 = 执行方（那一行在跑）+ 派单方（它等回执）。
+     - 旧写口（`WorkService.markRunning` / `markSettled` / `markCancelled` / `markFailed`，服务在途旧任务与 `continueTask` / `failDispatch`）同样各补一句 `notifyStatusChange`，所以两条写路径都有声音。
+  3. `/api/unread` **保留**，语义与返回结构一字不改（老页面、断线重连、段 2 之后的兜底都靠它）。
+  4. 订阅面补一个洞：`Platform.ensureDmThread` 给**新建的 dm** 也建订阅（幂等）。否则「从没被打开过、由派发建出来的 dm」上的第一条回复 / 第一条回执根本没人看，事件会静默丢掉——段 2 摘掉轮询之后那就是「红点永远不亮」。
+  5. 顺手修一处真的悬空：SSE 路由的 20 秒 keep-alive 循环在客户端断开后**不会结束**——`writeSSE` 在 socket 已销毁时不保证抛（@hono/node-server 那层会一直挂着），`onAbort` 只退订、循环照旧转。改成 abort 与 sleep 竞速并清掉定时器（否则每关一个标签页留一个永不 settle 的 handler；开着 SSE 的测试进程也退不出去）。
+- **不做**：不动 `web/`（段 2）；不改 `/api/unread` 的返回结构；不改侧栏 UI（R-08）；不加数据库列；`activity` 不进库（事件不是账本，丢了由 `/api/unread` 与重连整拉兜住）。
+- **验证**：`test/unread-activity.test.ts` 4 例，**真起监听端口 + 真读 SSE 字节流**（不是 stub `events.publish`）：① 助手回复落库 → 收到 `activity`，行里的未读按前端公式 0→1，且与 `/api/unread` 的行逐字相同；② 反控——用户自己发的 `app.chat` 已落库（provider 被闸门卡住）却不推 `activity`；③ 工单 `queued→running` 推 `reason:'task'`（两行）、回执入库推 `reason:'entry'`；④ `/api/unread` 结构回归。**突变对照**：把追加回调的 `countsAsUnread` 判据去掉（用户说的话也发）→ ② 红（`自己说的话不推 activity`）；把助手那个挂点删掉 → ① 红（`timed out waiting for 助手回复的 activity`）。**真实例**（worktree + 独立数据目录 + 端口 3228 + 假 provider）：`curl -sN /api/events` 收到 `event: activity` / `data: {"bots":[{"botId":"r07",...}],"total":1,"reason":"entry"}` 与派发工单时的 `reason":"task"`（两行，执行方 0 未读 + 派单方 1 未读）。
+- **回滚**：revert 本 PR（一个事件 + 几个挂点 + 一个测试 + 文档；无表、无迁移、无配置）。段 1 期间「谁听」仍是前端轮询，所以回滚没有兼容问题；回滚后 `activity` 只是没人发也没人听。
+- **风险**：① 事件不持久：丢了就是「亮得晚一点」，段 2 之后靠重连整拉补齐；② 每发一条要为一到两只 Bot 扫一次最近条目（`ConversationService.dmActivity`，与轮询里的一行同价），工单状态变化一次最多两行；③ 「任务状态」那条推的是**可能变了**（执行方那一行常常没变），宁可多发一条也不漏。

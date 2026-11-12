@@ -32,6 +32,11 @@
 | 8 | 取消 / 继续 / 续跑撤销 | `work.ts:748`（排队期取消）、`542`（`failed→running`）、`644`（继续没开起来） | 见左 | ✅ | 唯一的两条「回到 `running`」路径 |
 | 9 | 对账（执行方 Bot 已删 / 续跑任务没了） | `work.ts:1479 / 1546 / 1576` 的 `upsertTask` | 直接写 `failed`（**不走 `applyWorkStatus`**） | ✅ | 故意的例外：对账要整行纠正，且只写终态 |
 
+> **R-07（D198）之后**：`deps.apply` 的 CAS 命中（上表 3 / 7 两条主路径，以及任何走 `applyWithReceipt` 的迁移）还会推一条
+> SSE `activity`（`{ bots, total, reason: 'task' }`，受影响的两行 = 执行方 + 派单方）。它只服务「侧栏那一行可能要变」，
+> 不改本表任何一条状态口径，也不写 `work_item_events`；对账那几条（第 9 行，直接 `upsertTask`）不经过 `apply`，
+> 所以不推。事件清单见 [`backend-structure.md`](backend-structure.md#sse-事件清单get-apieventsd45--r-07)。
+
 ## 4. UI 读 `status` 的所有路径
 
 | # | 入口 | 代码 | 形状 |
