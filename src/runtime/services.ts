@@ -276,6 +276,13 @@ export interface PluginServices {
    * Optional so unit-test stubs need not implement it.
    */
   enqueueDmDistill?(conversationId: string, reason: 'compact' | 'reset'): Promise<void>;
+  /**
+   * G-7 用量采集（R-01 段 2）：把这个会话 `pi.usage` 的**增量**记进 `usage_daily`（游标挡重复）。
+   *
+   * 幂等、永不抛：同一个会话调几次都只入账一次，失败只 log（记账失败不能拖垮收尾）。`afterRun` 钩子
+   * （`plugins/usage.ts`）与工单 / 定时的终态口都调它。可选，单元测试的假 `PluginServices` 不必实现。
+   */
+  recordUsage?(conversationId: string): Promise<void>;
 
   // --------------------------------------------------------- scheduled tasks
   listScheduledTasks(botId: string): ScheduledTask[];
