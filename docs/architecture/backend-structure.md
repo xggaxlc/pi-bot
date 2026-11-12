@@ -11,6 +11,25 @@
 
 插件只提供工具和提示词段，不注册路由。路由模块不写业务：不补参数校验、不重排 `if`、不改 `await` 顺序。Service 之间的目标边界在 [`../archive/refactor/00-overview.md`](../archive/refactor/00-overview.md)（Collab → Memory/Env，Routine → Collab，不反向）；那是方案，不是已经拆完的现状。现状仍是 `Platform` 上的方法加 `src/routes/*`。
 
+### `Platform` 的组成（`src/runtime/platform.ts`）
+
+`Platform` 是组合根：构造函数建各个服务并接线，`start()` / `stop()` 按固定顺序起停，其余公开方法基本是一行转发。
+公开方法清单由 `test/mg-memory-service.test.ts` 锁住，加删名字要改那张表。编排的实现在这些模块里：
+
+| 模块 | 管什么 |
+| --- | --- |
+| `conversation-service.ts` | 会话归属、建会话、发消息、队列、transcript、订阅 |
+| `collab-service.ts` / `work.ts` | 派单、插话、续跑、取消、分身、传话、报进展、启动对账 |
+| `work-runtime.ts` / `work-receipts.ts` | `app.work` 的依赖表（`buildWorkTask()`）、送达账本、回执巡检与刷桶器、回执重交与放弃 |
+| `stop-all.ts` | 「全部停止」的预览与执行 |
+| `retention-service.ts` | 删 Bot 会话级联、回收站清库、终态工单回收站、启动保留 |
+| `compaction-gate.ts` | 交给 harness 的压缩策略与每个 Bot 的阈值闸 |
+| `platform-boot.ts` | `start()` 的各段：runtime 锁、注册表与任务定义、开 harness、线程目录、启动修复、存储坏掉后自重启 |
+| `memory/service.ts`、`uploads-service.ts`、`scheduler.ts`、`thread-query.ts` | 记忆、附件、定时任务、只读线程视图 |
+
+新编排写进对应模块，不要再往 `platform.ts` 里加方法体。依赖一律以函数字段注入，调用时再取：`harness` / `services` /
+`threads` 要等 `start()` 之后才有，指回 `Platform` 同名方法的那些也照此办理，测试对 `Platform` 方法的替换才能生效。
+
 ## 命令
 
 AGENTS 只留交付门禁。其余命令原来在同一节：
