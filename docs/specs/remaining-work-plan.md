@@ -431,3 +431,21 @@ R-13 的产出：把 R-01…R-18 的**现状**按 master 上的提交与文件�
 
 - 本文 §9 第 3 项与 §9.1 第 4 项写的「回收站现在 30 天」与代码不符：`src/domain/trash.ts:22` 的 `TRASH_RETENTION_DAYS` 是 **7 天**，D195 正文那处已由 `3ff4c45` 改成「代码里是 7 天」，这里同步。
 - `docs/ROADMAP.md` 与 `docs/archive/refactor/00-overview.md` 的过期状态按本表改：G-2 / G-3 不再写「待评审」，M-b…M-e、W-c / W-e / W-w、S-a / S-b、T-d、G-5 / G-6 / G-14、G-7 三件套、W-j、W-n 都记成已落地。
+
+## 12. Phase 1 三行九项的复核（2026-11-13）
+
+R-13 收口时留了一处空白：`docs/ROADMAP.md` 的 Phase 1 表里 `K-b / K-c / K-d`、`T-e / T-f / T-h`、`C1-h` 三行只写「规格已就绪、实现未开始」，没逐条核过。本节按 `origin/master` @ `7ad24de`（2026-11-13）补上结论。判据同 §11：**代码与用例都在 master** 才算「已落地」；规格里有明确条目没实现的记「部分完成」并写明缺哪一段。
+
+规格出处：[`04-spec-skills.md`](../archive/refactor/04-spec-skills.md)（K 三项）、[`08-spec-prompt-dedup.md`](../archive/refactor/08-spec-prompt-dedup.md)（T 三项）、[`01-spec-workitems-ledger.md`](../archive/refactor/01-spec-workitems-ledger.md) §3（C1-h）。
+
+| 项 | 结论 | 证据（文件 / commit / PR） | 缺口 |
+|---|---|---|---|
+| K-b 技能文件清单 | **已落地** | commit `4691357`（PR #170）：`skill_read` 的 `file` 参数在 `src/plugins/skills.ts:52`，路径规则 `isSkillRelativePath()` 在 `src/domain/skills.ts:305`，清单与 40 条截断在 `src/domain/skills.ts:297-298`；用例 `test/skills.test.ts` 的五条（`K-b:` 前缀，:265 / :278 / :292 / :319 / :328） | 无 |
+| K-c frontmatter 兼容 | **已落地** | commit `16e3f16`（PR #170）：`src/domain/skills.ts:358` 起同时认 `hidden` 与 `disable-model-invocation`（只有真正的 `true` 算关）；用例 `test/skills.test.ts:237` / `:254` | 无 |
+| K-d `skill_save` | **已落地** | commits `59b8d26` + `8ad373c`（PR #170，D159）：写路径 `src/domain/skill-save.ts`，工具 `src/plugins/skills.ts:148`，`skill_events` 建表 `src/db.ts:328`，`SkillRow` 显示 `origin` / `updated`（`web/src/features/settings/SkillRow.tsx:95`）；用例 `test/skill-save.test.ts` 9 条 | 无。路由仍是只读 `GET /api/skills/:botId`——规格 §4 本来就不改路由，不算缺口 |
+| T-e 去重 | **未开始** | 规格 §1.4 的唯一交付物 `test/prompt-dedup.test.ts` 不存在（`grep -rl prompt-dedup test scripts` 0 命中）；`test/__snapshots__/prompts/*.txt` 里「已转到后台，完成后会回来」与「上图 / 附件 / 截图见上」两串仍同时出现在 system 与工具 description。T-e 本身一字不删（规格测算省 0） | 整项。开工只需加那一个不变量测试，不改提示词 |
+| T-f 工具描述规范 | **未开始** | 规格 §2.1 的「改前」形状原样在：`prompts/tools/send_file.md` 仍是 961 字符英文（§2.4 目标 90 字中文）；`src/plugins/bot-comm.ts:252` 的 `path` / `caption` 没有描述（§2.2 第 4 条）；§2.5 要删的收尾句还在 `prompts/events/spawn-result.md` 与 `src/runtime/work.ts:1371`。`prompts/budget.json` 最近两次改动的理由行是 P-d（D174）与 S-g（D183），没有一条是 T-f | 整项：五个超长 description 收到 §2.4 的句子、其余 28 个译中文并补「不用」句、75 个参数描述、删返回值里的收尾句、预算与 §1.4 允许名单一起改 |
+| T-h 提示词行为评测 | **部分完成** | 已落：`test/fixtures/prompt-eval/`、`test/prompt-eval-fixture.test.ts`（静态，进 `npm test`）、`scripts/prompt-eval.ts` + `npm run prompt:eval`、`docs/ops/prompt-eval.md`，退出码「缺配置退出 0 / `--require-model` 退出 2」（PR #171 / PR #172）。用例 9 条 = 夹具 1–6 + P-d 的工具路径 7–9（`1e6c089`） | 规格 §3.1 的第 7 条（生产目录只读 → 必须拒绝）与第 8–11 条（`cancel_task` / `assign_task` / `send_file` / `spawn_subagent` 四个选工具用例）没有对应用例：`PROMPT_EVAL_TOOL_CASES` 只有 3 条，且都不是这四个 |
+| C1-h 送达账本 | **已落地** | PR #213（H4，D162）：`src/runtime/delivery-ledger.ts`（`applyWithReceipt` / `pendingReceipts` / `claimReceipt`、`receipt` 四值 `required` / `silent` / `waived` / `exhausted`）、`delivery-confirm.ts`、`delivery-sweep.ts`（30 s 首扫 + 其后 60 s、退避 60/120/240 封顶 15 min、`:re` 只一次、放弃写 display-only `report-exhausted:`）；PR #230（H4b，D172）：`delivery-batch-flush.ts` 按来源会话合并桶，`flushAt = min(openedAt+120s, lastAt+60s)`；PR #233：来源会话不在 / 分身父工单已终态走 `waived` / `exhausted`。用例 `test/delivery-ledger.test.ts`（10 条）、`test/delivery-sweep.test.ts`、`test/delivery-confirm.test.ts`、`test/delivery-batch-flush.test.ts`、`test/delivery-batch.test.ts` | 无。规格 §3.4 里「步骤 7 之后」的条件属于 C1-f2，不是本项 |
+
+落到 `docs/ROADMAP.md` 的改动（只动与事实不符的行）：`K-b / K-c / K-d` 与 `C1-h` 移进 Phase 1「已落地」（14 → 16 项）；`T-e / T-f / T-h` 那一行拆成三行按上述三档记；`W-m` 行里「依赖的 K-b / K-d 也仍未落地」改成已落地（暂缓的理由只有 D195）；「下一步」第 2、3 条的 Phase 1 剩余清单同步。
