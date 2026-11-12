@@ -302,3 +302,39 @@ test('铁律：卡片与详情里没有第二套判定，也没有路由字符�
   assert.match(continueSource, /\/api\/tasks\/\$\{/);
   assert.match(continueSource, /\/api\/bots\/\$\{/);
 });
+
+// ─────────────────────────────────── 接线：卡片标题进详情（懒加载）
+
+test('接线：卡片标题是进详情的入口，详情点开之前不进 DOM', async () => {
+  const { ChatEntryRow } = await importWeb<{ ChatEntryRow: any }>('features/chat/ChatEntryRow');
+  const html = await renderUi(
+    h(ChatEntryRow, {
+      entry: {
+        id: 'e1',
+        conversationId: 'conv-1',
+        kind: 'app.task-card',
+        role: 'task-card',
+        taskId: 't1',
+        title: '写周报',
+        text: '写周报',
+        ts: T0,
+        seq: 1,
+      },
+      rowKey: 'e1',
+      workCard: workCard({ status: 'running' }),
+      task: boardTask({ status: 'running' }),
+      activeBot: BOT,
+      allBots: [BOT, PEER],
+      onSelectBot: () => {},
+      onToggleReport: () => {},
+      onToggleWorkCard: () => {},
+      onContinueWork: () => {},
+      onAnswerDecision: () => {},
+    }),
+  );
+
+  assert.equal(count(html, 'data-work-card='), 1, '行里画的是工作卡');
+  assert.equal(count(html, 'data-work-open='), 1, '标题是一个能进详情的按钮（行把 `onOpenCard` 接上了）');
+  assert.equal(count(html, 'data-work-interject='), 1, '运行中的卡给「插话」');
+  assert.equal(count(html, 'data-work-detail='), 0, '详情是懒加载的，点开之前不进 DOM');
+});

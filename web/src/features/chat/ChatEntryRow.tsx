@@ -470,36 +470,36 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
     const cardPeerBot = workCard.peerBotId ? botById(allBots, workCard.peerBotId) : undefined;
     return (
       <>
-      <WorkCard
-        card={workCard}
-        task={task}
-        peerBot={cardPeerBot}
-        allBots={allBots}
-        onSelectBot={onSelectBot}
-        expanded={workCardExpanded}
-        onToggle={() => onToggleWorkCard(workCard.taskId)}
-        onOpenDetail={() =>
-          openWorkDetail({
-            card: workCard,
-            entry,
-            task,
-            activeBot,
-            allBots,
-            onSelectTask,
-            onOpenHandoff,
-          })
-        }
-        onOpenCard={() => setDetailOpen(true)}
-        onInterject={() => setDetailOpen(true)}
-        onContinue={() => onContinueWork(workCard.taskId)}
-        continuePending={continuePending}
-        continueError={continueError}
-        showId={showTools}
-        showThinking={showThinking}
-        onAnswerDecision={(progressId, answer) => onAnswerDecision(workCard.taskId, progressId, answer)}
-        decisionPending={decisionPending}
-        decisionNotices={decisionNotices}
-      />
+        <WorkCard
+          card={workCard}
+          task={task}
+          peerBot={cardPeerBot}
+          allBots={allBots}
+          onSelectBot={onSelectBot}
+          expanded={workCardExpanded}
+          onToggle={() => onToggleWorkCard(workCard.taskId)}
+          onOpenDetail={() =>
+            openWorkDetail({
+              card: workCard,
+              entry,
+              task,
+              activeBot,
+              allBots,
+              onSelectTask,
+              onOpenHandoff,
+            })
+          }
+          onOpenCard={() => setDetailOpen(true)}
+          onInterject={() => setDetailOpen(true)}
+          onContinue={() => onContinueWork(workCard.taskId)}
+          continuePending={continuePending}
+          continueError={continueError}
+          showId={showTools}
+          showThinking={showThinking}
+          onAnswerDecision={(progressId, answer) => onAnswerDecision(workCard.taskId, progressId, answer)}
+          decisionPending={decisionPending}
+          decisionNotices={decisionNotices}
+        />
       {detailOpen ? (
         <Suspense fallback={null}>
           <WorkCardDetail
