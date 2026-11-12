@@ -1,0 +1,98 @@
+/**
+ * G-7 用量采集接线（R-01 段 2）：把一次 run 结束后的 `pi.usage` **差量**送进 `usage_daily`（段 1 的
+ * `recordUsageDelta`）。本文件只负责「什么时候读、读谁的、出错了怎么办」，差量 / 游标逻辑一个字都不在这里。
+ *
+ * ## 为什么是这个时机
+ *
+ * `pi.usage` 是**会话级累积文档**（不是事件流），所以采集只能「结束时读一次、和游标做差」。三个入口的收口点：
+ *
+ * 1. **任意一轮正常结束**：`generation` 的 `afterRun` 钩子（`src/plugins/usage.ts`）。DM 只有这一处能看见——
+ *    它的 run 循环在 pi-durable 里，平台没有自己的「DM 轮末」回调。
+ * 2. **工单 / 分身的终态**：`Platform.deliverTerminalWork` / 取消口。`afterRun` 在失败 / 中止时**不跑**，
+ *    所以那一笔花费要靠这里补上（否则会话再也不跑，这段花费就永远不入账）。
+ * 3. **定时运行的终态**：`Platform.deliverRoutineWork`（completed / failed / cancelled 都走）。
+ *
+ * 2 / 3 与 1 会重复读同一个会话：**这是安全的**，游标就是幂等键，第二次读的差量恒为 0（段 1 的判据）。
+ *
+ * ## 三条纪律
+ *
+ * 1. **不进调用方的事务**：`recordUsageDelta` 自带 `BEGIN IMMEDIATE`（写 `bot.db`）。这里只把它包在一层
+ *    **`runtime.db` 的 commit** 里（差集是两个连接、两个文件），所以不会撞 SQLite 的嵌套事务。
+ * 2. **同一会话串行**：差量在 `BEGIN IMMEDIATE` 之前读游标，两个并发调用会各读一次旧水位、把同一段花费记两遍。
+ *    本文件按 `conversationId` 串成一条 promise 链，重叠的收口排队，不并发读游标。
+ * 3. **绝不影响收尾**：用量是账，不是业务。任何失败只 `warn` 一行，返回 `undefined`——工单 / 定时结算不能因为
+ *    记不上账而失败。
+ */
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import type { Harness } from '@earendil-works/pi-durable';
+import type { BotDb } from '../db.js';
+import { createLogger } from '../log.js';
+import { AppThread } from './docs.js';
+import { conversationIdOf } from './ids.js';
+import { recordUsageDelta, type UsageDeltaResult } from './usage-ledger.js';
+
+const log = createLogger('usage');
+
+export interface UsagePostDeps {
+  /** `bot.db`：两张用量表在里面（`usage_daily` / `usage_cursor`）。 */
+  readonly db: BotDb;
+  /** 取当前 Harness（`start()` 之后才有，所以是取值函数）。 */
+  readonly harness: () => Harness;
+  /** 测试注入假时钟；默认 `Date.now`（`day` 就是按它切出来的）。 */
+  readonly now?: () => number;
+}
+
+/** 一次入账的结果；`undefined` = 没记（会话还没有 `app.thread`，或者记的时候出错了）。 */
+export type UsagePost = (conversationId: string) => Promise<UsageDeltaResult | undefined>;
+
+/**
+ * 造一个「按会话串行」的入账函数。返回的函数**永不 reject**（见文件头第 3 条）。
+ */
+export function createUsagePost(deps: UsagePostDeps): UsagePost {
+  const chains = new Map<string, Promise<unknown>>();
+
+  const post: UsagePost = (conversationId) => {
+    const previous = chains.get(conversationId) ?? Promise.resolve();
+    // `catch` 一下上一条：它失败了不该把后面排队的全部带塌。
+    const run = previous.catch(() => undefined).then(() => postOne(deps, conversationId));
+    chains.set(conversationId, run);
+    void run.then(
+      () => {
+        if (chains.get(conversationId) === run) chains.delete(conversationId);
+      },
+      () => {
+        if (chains.get(conversationId) === run) chains.delete(conversationId);
+      },
+    );
+    return run;
+  };
+  return post;
+}
+
+async function postOne(deps: UsagePostDeps, conversationId: string): Promise<UsageDeltaResult | undefined> {
+  if (!conversationId) return undefined;
+  try {
+    // 一次 commit 里做两件事：读 `app.thread` 拿 `bot_id`（日表按 Bot 分行），再读 `pi.usage` 做差。
+    // `recordUsageDelta` 只读这个事务里的文档、写的是另一个库，所以不会和 `runtime.db` 的事务互相咬住。
+    const result = await deps.harness().commit(async (tx) => {
+      const thread = await tx.doc(AppThread, conversationIdOf(conversationId));
+      const botId = typeof thread.botId === 'string' ? thread.botId : '';
+      if (!botId) {
+        log.warn(`usage is not posted: conversation ${conversationId} has no app.thread botId`);
+        return undefined;
+      }
+      return await recordUsageDelta({
+        db: deps.db.db,
+        tx,
+        conversationId,
+        botId,
+        ...(deps.now === undefined ? {} : { now: deps.now() }),
+      });
+    }, BACKGROUND_CONTEXT);
+    return result ?? undefined;
+  } catch (error) {
+    // 记账失败不是收尾失败（文件头第 3 条）：下一轮读到的累积值里还有这一段，游标没动，它会被再算一次。
+    log.warn(`posting usage for conversation ${conversationId} failed`, error);
+    return undefined;
+  }
+}
