@@ -3334,3 +3334,18 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **验证**：快照里定时工具只有 `routine_list`；`tool_search("暂停定时")` 命中 `routine_pause`；worker 会话里 `routine_create` 被拒（`test/scheduler.test.ts` 的递归守卫用例，`routine_list` 放行）；**正控**：去掉任意一个 `routine_*` 的 `deferred` → `test/prompt-resident-tools.test.ts` 当场挂。
 - **回滚**：revert。已经加载进会话 `modelTools.add` 的新工具名，在旧代码上调用会失败——这是**可见的**（报 not available），不清库、无列可删、无 yaml。
 - **风险**：最容易漏的一处是**延迟的那 8 个没有搜索入口的兜底**——`tool_search` 是 `alwaysOn` 且不进 `plugins.json` 开关（P-d 定的），所以不会；但如果谁把 `routine_list` 也标成 `deferred`，模型手上就一个定时工具都没有，而且提示词那条能力行会指向一个当轮不存在的工具（门禁第一条会挂）。另一处是 `routine_create` 的 `context`：`update` 没有这个字段是有意的（S-e），拆工具时别顺手给它也加一个。
+
+### D184. G-4 / G-5 / G-6 复核：三条 P1 维持现状，不再单独立项
+
+- **日期**：2026-11-12
+- **状态**：已落地
+- **背景**：`docs/archive/refactor/09-gaps.md` 的优先级表仍把 G-4 / G-5 / G-6 写成未修 P1，排期表也还把它们放在 Phase 1。对照 origin/master @ `79df22dce4066bb54801934f1749b2c3fba2beeb`，三条的原建议都已经有实现（D150 / D152 / D153，探活与归档的后遗症 D156）。本条只记录复核结论，不改运行时代码。全文与行号在 [`docs/specs/g4-g6-review.md`](../specs/g4-g6-review.md)。
+- **决定**：
+  1. **G-4 不做。** 网页、搜索、MCP、远端命令的成功正文已经由 `wrapExternal` 包进边界（`src/plugins/external-content.ts`）。不再往 system prompt / AGENTS 加「不可信内容」声明：那句话每次请求都在，离字节远，而且工作区里的 `AGENTS.md` / `SOUL.md` 本身就是指令。不再把本机 `bash` / `read` 包进去：那些输出里大量是我们自己的命令结果和仓库规则，包进去模型会连工具报错一起不信。工作区外的读维持 `fs.read.outside: ask`，不另加标记。
+  2. **C9-1 收口为不做。** 不新增 `guarded` 预设，不在「读过外部内容的同一轮」把 `shell` 从 allow 改成 ask。`standard` 仍是 `shell: allow` / `network: allow` / `shell.dangerous: ask`。标记降低提示注入的成功率，不是沙箱。
+  3. **G-5 不做。** 每日 `VACUUM INTO`（`bot.db` / `memory.db` / `runtime.db` + `bots/` 归档，7 份且 7 天）和删 Bot `rename` 进 `trash/<id>--<stamp>` 已在主线。不新做异地副本。G-37（归档无空间上限，P2）与 G-38（`last.json` 写不进时面板可能仍显示上一轮成功，P3）不并回本条。
+  4. **G-6 不做。** `unhandledRejection` 记日志、进程留下；`uncaughtException` 记日志、尽力停止、退出码 1。`/health` 默认永远 200，`?deep=1` 失败才 503。不查「上次模型调用是否成功」，调度器仍看 `isRunning()`，不改成「N 秒内心跳」。仓库继续不提交 unit 文件，`Restart=on-failure` 只留在 `docs/ops/README.md`。
+- **不做**：不改 `src/`、`web/`、`prompts/`、`prompts/budget.json`。不补「真模型是否照做注入」的评测（现有 `test/prompt-eval-fixture.test.ts` 只钉提示词段落，不打模型）。不把 `server.ts` / `crash.ts` 里把 G-6 误写成 D152 的注释算进本条——那是注释笔误，决策号以 D153 为准，另开代码 PR 再改。
+- **验证**：本提交只有文档。`node scripts/decisions-index.mjs --check` 与 `node scripts/check-docs-links.mjs` 必须过。代码侧的回归仍是既有用例：`test/external-content.test.ts`、`test/daily-backup.test.ts`、`test/trash.test.ts`、`test/health-crash.test.ts`。本条不新增用例。
+- **回滚**：revert 本提交。没有表、没有列、没有配置。回滚之后缺口表会重新把三条显示成未修 P1，代码行为不变。
+- **风险**：最容易误读成「这三条从没做过」。实现分别在 D150、D152、D153；本条是复核收口。另一处是把「不做 system prompt」理解成「可以删掉工具结果上的标记」——标记留着，删标记会让 `test/external-content.test.ts` 变红，那不是本条允许的。
