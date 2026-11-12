@@ -126,8 +126,16 @@ export interface ThreadEntry {
   /** `app.bot-message`: sending / receiving bot id. */
   from?: string;
   to?: string;
-  /** `app.bot-message`: 'request' = a task hand-off, 'reply' = the executor's result coming back. */
+  /**
+   * `app.bot-message`: which way the message goes. `'reply' = the executor's result coming back; `'request' = a
+   * message *to* this bot — a hand-off **or** a plain `send_message`. Whether it creates work is `handoff` (D189).
+   */
   direction?: 'request' | 'reply';
+  /**
+   * `app.bot-message` only: this request is a **hand-off** — it names the work it creates (`data.taskId`).
+   * Written by the server; a plain `send_message` has no flag and must never become a work card (D189).
+   */
+  handoff?: boolean;
   /**
    * `app.bot-message` only: a platform notice rather than a message between two bots.
    *

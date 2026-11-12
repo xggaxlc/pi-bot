@@ -116,7 +116,8 @@ export const WorkCard: React.FC<WorkCardProps> = ({
                 </>
               )}
             </div>
-            <StatusBadge status={card.status} hint={task?.error || undefined} />
+            {/* 不知道状态就不画徽标（D189）：以前这里落到 StatusBadge 的 `?? running`，凭空一个「进行中」。 */}
+            {card.status ? <StatusBadge status={card.status} hint={task?.error || undefined} /> : null}
           </div>
 
           <div className="text-xs font-medium text-zinc-900 truncate mb-1">{card.title}</div>
