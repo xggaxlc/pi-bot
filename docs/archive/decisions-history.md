@@ -3383,3 +3383,40 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **验证**：`test/upgrade-guard.test.ts` 新增 5 条（真库形状的两只闹钟 → `blocked:false` / `total:0`；只放行 `app.routine`+`wait`，`run` 相位 / 别的 kind / 解不出的 kind / 没有相位都照旧算在途；`normalizeTaskKind`；`isRoutineAlarm` 两种编码；拒绝清单里的 kind 不带引号）。**突变对照**：把 `isRoutineAlarm` 改回 `row.kind === 'app.routine'` → 2 条挂（16/18）；`git checkout` 还原 → 18/18 绿。
 - **回滚**：revert 本条。旧代码只是回到「闹钟也挡升级」，不丢数据、不改库、不删列。
 - **风险**：durable 若改成存裸值，归一化照样成立（解不出字符串原样返回）。真正的风险在反方向——**以后读 `tasks.kind` / `tasks.request_id` 的新代码**忘了解码就会踩同一个坑（`request_id` 列存的是 `JSON.stringify(requestId)`，`submissions.request_id` 已经在测试里吃过这个亏）。
+
+### D187. 工单卡片停在「排队中」：`queued→running` 落库了却没人推给 UI
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `fix/task-status-sync`）
+- **背景**：生产现场（Dave 截图 + `/api/tasks` 只读核对）——工单 `tmwd1glk7xfn`（P0 闸门那条，执行方 `pi-bot-2`，
+  执行会话 `191134`）的卡片徽标一直显示「排队中」，而执行会话从 12:19 起连续产出 253 条 entries（id 191146→194244），
+  13:14:52 才变成 `completed`。同一时刻 `/api/tasks` 对另外两张在跑的单返回 `status:'running'`，三张卡片却全是
+  「排队中」，卡片上的进度文案还是派发那句「已派发，正在开工单会话」。
+- **先纠正一处误判**：`updated_at` **没有**停在创建时刻——那一行 `started_at = created_at + 228 ms`，
+  `session_conversation_id=191134` 也只能由 `apply(queued→running)` 写入，所以状态翻转**已经落库**了
+  （`updated_at` 与 `started_at` 同为 12:19:19.4，分钟粒度看起来一样）。运行期间 `updated_at` 不再变是设计
+  （`stale-work.ts:14`：`running` 行只在开始/收尾各写一次）。所以这不是「没写库」，是「写了没人说」。
+- **根因**：`openAssignment` 的 `apply(queued→running)`（`work-task.ts`）**不发任何 SSE**。账本 §2.2 规定这条迁移不写
+  `work_item_events`，写口本身也不发通知（`work-status.ts` 第 4 条），于是：派发时客户端收到 `status='queued'` 的行 →
+  200 ms 后行翻成 `running` 但没有任何事件 → `GET /api/tasks` 只在挂载时拉一次（`App.tsx:317`）→ 徽标停在「排队中」
+  直到整页刷新。前端还有第二层：缺看板行时 `workCard.ts` 用「最新一条带状态的 entry」，而派发时写进卡里的
+  `status:'queued'`（`work.ts:421`）是**写卡那一刻的快照**，之后没人改它。
+- **决定**：
+  1. `WorkTaskDeps` 加 `boardStarted?(workId)`：`openAssignment` 在 `queued→running` 落库并 commit 之后喊一次；
+     `platform.ts` 接线成 `getTask(workId)` → `events.publish({type:'task'})`。重放（CAS 0 行当成功）也照发，幂等
+     （客户端按 id 合并且 `updatedAt` 更旧的丢掉）。
+  2. 前端兜底：`buildCard` 算出的时间线状态是 `queued`、而组里有成功的派发阶段时，改判 `running`——派单已经落地，
+     卡里那句 `queued` 就不再是「现在的状态」。缺行、事件丢了、别的窗口刚打开，都不再显示「排队中」。
+  3. **不改** `applyWorkStatus`：写口只管写库 + 审计事件，通知归调用方（第 4 条口径）。**不改** `queuedHandoffs`
+     （`collab-service.ts:237`）：那是 durable 输入还没被消费，只服务「停止」那条路，与徽标无关，两套「排队」不混。
+  4. 分身 `open`（`work-task.ts` 的 `openSubagent`）**不喊**：`/api/tasks` 只列 `kind='assignment'`，分身行没有读者；
+     前端兜底那层已经覆盖了它的卡片。
+- **验证**：`test/work-task-assignment.test.ts`（工单 `open` 落库后 `boardStarted` 恰好 `[ASSIGNMENT_ID]`，重放同样一次；
+  26/26）；`test/web-render-workcard.test.ts` 两条新用例——真库形状（看板行 `running` + 执行会话有 entries）徽标必须是
+  「进行中」且全页不含「排队中」，以及缺行时也不许拿快照的 `queued` 冒充现状（18/18）。门禁四条 + `prompt:snapshot`
+  见 PR。文档：[`docs/architecture/task-status-sync.md`](../architecture/task-status-sync.md)。
+- **回滚**：revert。没有表、没有列、没有事件表变更；老窗口只是回到「要刷新才准」。
+- **风险**：① `boardStarted` 是**可选**口子，接线漏了会静默退化成今天的样子——所以用例钉在「必须被调到」上，不是钉在
+  「不报错」。② 前端那条兜底会让「派发完立刻看卡片」的一瞬间从「排队中」变成「进行中」：正常路径里这个窗口只有
+  ~200 ms，但派发后 `open` 建会话失败时，行会是 `failed`（有推送，徽标跟着行走），不会被兜底盖成「进行中」——
+  兜底只在**没有看板行**时生效，有行时永远以行为准。

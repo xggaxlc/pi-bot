@@ -328,6 +328,16 @@ export interface WorkTaskDeps {
    * 分身**不**注册 driver（它的会话不接受 `message_task`）。
    */
   driver?(conversationId: string, workId: string, registered: boolean): void;
+  /**
+   * 工单行刚翻成 `running`（`queued→running` 落库之后）。
+   *
+   * **为什么需要它**：那条迁移按账本 §2.2 不写 `work_item_events`，接线方（`platform.ts`）也没有别的地方会
+   * 推送它——所以不在这里喊一声，已经连着的窗口就一直显示派发时那一刻的行（`status='queued'`），直到整页刷新
+   * （D187）。`applyWorkStatus` 只写库、不发通知（写口第 4 条），通知归调用方：就是这里。
+   *
+   * 只给工单调：`/api/tasks` 只列 `kind='assignment'` 的行，分身 / 定时运行的行没有这个读者。
+   */
+  boardStarted?(workId: string): void;
   /** 注入的墙钟。默认 `Date.now()`；测试给假时钟，不真等。 */
   now?(): number;
   delivery: WorkDeliveryPorts;
@@ -744,6 +754,9 @@ async function openAssignment(
     failureReason: '',
   };
   await runtime.commit(() => ({ status: 'running' as const, checkpoint }), ctx);
+  // 行已经是 `running` 了（上面那次 `apply` 自己提交过），但**没有任何事件会把它送出去**：先喊一声，再进 run。
+  // 放在 commit 之后：走到这里这一轮确实要跑，推出去的 `running` 不是空话；重放（0 行当成功）也照发，幂等。
+  deps.boardStarted?.(workId);
 
   // Display-only（与 `assignment.ts` 的 open 同一张卡、同一个 requestId）：执行方 dm 保持空闲。
   try {

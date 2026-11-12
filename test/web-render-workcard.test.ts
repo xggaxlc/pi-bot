@@ -155,6 +155,37 @@ test('看板行（SSE 实时刷新）优先于 entry 里的历史状态', () => 
   assert.equal(withRow.cards[0].title, '写周报');
 });
 
+// D187：生产现场——工单 `tmwd1glk7xfn` 跑了 55 分钟，卡片徽标一直「排队中」。
+// 两件事同时成立：① 派发那一刻写进卡里的 `status` 是 `queued`，之后再没人改它；② 客户端手里那行看板是旧的
+// （`queued→running` 当时不推 SSE）。下面两条各钉一半：有条目就得显示「进行中」，缺行时也不能拿快照冒充现状。
+test('D187 真库形状：看板行已是 running + 执行会话有 entries → 徽标不是「排队中」', async () => {
+  const entries = [dispatchTool(), outboundCard('queued'), progress()];
+  const row = {
+    id: 't1',
+    title: '写周报',
+    status: 'running',
+    progress: '已派发，正在开工单会话',
+    fromBotId: BOT.id,
+    toBotId: PEER.id,
+    updatedAt: T0,
+  };
+
+  assert.equal(buildWorkCardLayout(entries, [row]).cards[0].status, 'running', '有行以行为准');
+
+  const html = await renderUi(list(entries, { tasks: [row] }));
+  assert.equal(html.includes('排队中'), false, '行在跑就不许出现「排队中」');
+  assert.match(html, /进行中/);
+});
+
+test('D187 行还没拉到时也不拿快照说「排队中」：派单已落地就以时间线判', async () => {
+  const entries = [dispatchTool(), outboundCard('queued')];
+  assert.equal(buildWorkCardLayout(entries).cards[0].status, 'running', '卡里那句 queued 只是写卡那一刻的快照');
+
+  const html = await renderUi(list(entries));
+  assert.equal(html.includes('排队中'), false);
+  assert.match(html, /进行中/);
+});
+
 test('回执里的 roundStatus 决定成败：unanswered → 没完成，cancelled → 已停止', async () => {
   const failed = await renderUi(list([dispatchTool(), reply('t1', 'unanswered')]));
   assert.match(failed, /没完成/);

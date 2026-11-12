@@ -607,6 +607,12 @@ export class Platform {
       runStartedAt: (runId) => this.db.getScheduledTaskRun(runId)?.startedAt,
       session: this.services,
       maxTurnsOf: async (conversationId) => (await this.liveState(conversationId)).maxTurns,
+      boardStarted: (workId) => {
+        // D187：`queued→running` 不写事件（账本 §2.2），所以由这里把它推给已连接的窗口——否则工单卡片的徽标
+        // 一直停在派发那一刻的「排队中」，直到整页刷新（`/api/tasks` 早就已经是 running 了，只是没人问它）。
+        const board = this.db.getTask(workId);
+        if (board) this.events.publish({ type: 'task', data: board });
+      },
       driver: (conversationId, workId, registered) => {
         // `message_task` 靠它把插话递进工单会话（分身不注册 driver，相位不会调到这里）。
         if (registered) this.work.markTaskDriver(conversationId, workId);

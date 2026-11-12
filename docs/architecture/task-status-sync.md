@@ -1,0 +1,87 @@
+# 工单状态：谁写、谁推、谁读（D187）
+
+> 现场：工单卡片的徽标长时间显示「排队中」，实际执行方会话已经跑了 55 分钟。
+> 本文把「工单状态」的**唯一真相源**、所有写它的路径、以及 UI 读到它的路径列成表，并标出 D187 修掉的那一处漏写。
+
+## 1. 一句话
+
+`work_items.status` 是唯一真相源；它**只在 `applyWorkStatus` 里变**。UI 看到的每一个状态都来自两个入口之一：
+`GET /api/tasks`（整份快照）或 SSE `type:'task'`（一行增量）。**行变了但没人推 = 已经连着的窗口永远停在旧值**，
+直到整页刷新。D187 的现场就是 `queued→running` 这一格：库翻了，事件没有。
+
+## 2. 唯一真相源
+
+| 层 | 位置 | 作用 |
+|---|---|---|
+| 表 | `work_items`（`src/runtime/work-items-write.ts` 的 DDL） | 一行一次派发 / 一次定时运行 / 一个分身 |
+| 状态列 | `work_items.status`：`queued / running / completed / failed / cancelled / timeout / skipped` | `skipped` 只由定时运行直接落列（D151），写口拒绝 |
+| 唯一状态写口 | `applyWorkStatus`（`src/runtime/work-status.ts:322`） | CAS（`WHERE id=? AND status=?`）+ 事件同一 SAVEPOINT；每条迁移都写 `updated_at` |
+| 时间 | 调用方给 `now` | 写口不读墙钟；`started_at` / `completed_at` 只在指定迁移里写 |
+
+## 3. 写 `status` 的所有路径
+
+| # | 触发 | 代码 | 迁移 | 推给 UI？ | 备注 |
+|---|---|---|---|---|---|
+| 1 | 派发（`assign_task` / 手动派单） | `src/runtime/work.ts:376`（`upsertTask` 插行） | 插入即 `queued` | ✅ `work.ts:377` | 行生下来就是 `queued`，`progress='排队中'` |
+| 2 | 派发后补 `runtime_task_id` | `markStarted`（`src/runtime/work-status.ts:546`） | 无（只写该列 + `updated_at`） | ✅ `work.ts:410` 的 `noteProgress` | 故意不 upsert `status`：`queued→running` 是 `open` 的活 |
+| 3 | **`open` 开工（建执行会话）** | `src/runtime/work-task.ts:739`（`openAssignment` 的 `deps.apply`） | **`queued→running`** | **❌ → D187 补上**：`work-task.ts:759` 调 `deps.boardStarted`，接线在 `platform.ts:610` → SSE `type:'task'` | 不写 `work_item_events`（账本 §2.2） |
+| 4 | 分身 open | `work-task.ts:818 / 842` | `queued→running` | ❌ 不推 | `/api/tasks` 不含 `kind='subagent'`，没有读者（见 §6） |
+| 5 | 开工失败 | `work-task.ts:696`（`failOpen`）+ `work.ts:1025/1027`（派发没建起来） | `queued→failed` / `running→failed` | ✅ `work.ts:1044` 等 | 写 `open-failed` 事件 |
+| 6 | 进展（一句人话） | `setWorkItemProgress`（`work-items-mutate.ts:225`）→ `work.ts:1006` / `platform.ts:950` | 无（只写 `progress` + `updated_at`） | ✅ | 派发那句「已派发，正在开工单会话」走这里 |
+| 7 | 终态 | `delivery-ledger.ts:458` 的 `applyWithReceipt`（经 `deps.apply`） | `running→completed/failed/timeout/cancelled` | ✅ `work.ts:762 / 809` 等 | 回执记账与状态同一个事务 |
+| 8 | 取消 / 继续 / 续跑撤销 | `work.ts:748`（排队期取消）、`542`（`failed→running`）、`644`（继续没开起来） | 见左 | ✅ | 唯一的两条「回到 `running`」路径 |
+| 9 | 对账（执行方 Bot 已删 / 续跑任务没了） | `work.ts:1479 / 1546 / 1576` 的 `upsertTask` | 直接写 `failed`（**不走 `applyWorkStatus`**） | ✅ | 故意的例外：对账要整行纠正，且只写终态 |
+
+## 4. UI 读 `status` 的所有路径
+
+| # | 入口 | 代码 | 形状 |
+|---|---|---|---|
+| 1 | 首屏快照 | `GET /api/tasks`（`src/routes/tasks.ts:8`）→ `platform.tasks()` → `collab.tasks()` | 整份数组，`App.tsx:317` 的 `loadTasksAndApprovals` 只在挂载时拉一次 |
+| 2 | 增量 | SSE `type:'task'`（`src/runtime/*` 的 `events.publish`）→ `App.tsx:536` 的监听 → `upsertTask`（`web/src/lib/boardUpsert.ts`） | 一行，按 id 合并（`updatedAt` 更旧的丢掉） |
+| 3 | 卡片徽标（工作卡） | `web/src/lib/workCard.ts:268` 的 `status`：**有看板行就以行为准**，否则看时间线 | `WorkCard.tsx:119` 的 `StatusBadge` |
+| 4 | 卡片徽标（旧 task-card 行） | `web/src/features/chat/ChatEntryRow.tsx:588`：`task?.status ?? entry.status` | 没有 `taskId` 的历史数据走这条 |
+| 5 | 看板 / 检查器 | `web/src/features/board/*`、`inspector/*` | 同一份 `tasks` |
+
+**关键点**：3 和 4 的兜底都是「entry 里的 `status`」——那是**写卡那一刻的快照**，不是现状。派发时
+`work.ts:421` 写进卡里的是 `getTask(taskId)?.status ?? 'queued'`，之后没有任何东西再改这张卡。
+
+## 5. 这次漏写的那一处
+
+`openAssignment` 里 `apply(queued→running)` 落库之后**没有任何 `events.publish`**（`work-task.ts` 的注释只交代
+「不写 `work_item_events`」，账本口径只管审计事件，不管 UI）。于是：
+
+1. 窗口在派发时收到 `type:'task'`（`status='queued'`）→ 卡片显示「排队中」；
+2. 200 ms 后 `open` 把行翻成 `running`：**库变了，事件没有**；
+3. 之后 55 分钟没有任何东西会再推这行（`running` 期间只有 `progress` 窄写，而它由 `platform.ts:950` /
+   `work.ts:1006` 推——那两个入口只在派发、收尾、插话时触发）；
+4. `GET /api/tasks` 只在挂载时拉一次 → 徽标一直停在「排队中」。
+
+D187 的修法：`open` 落库之后喊一声（`WorkTaskDeps.boardStarted`，接线在 `platform.ts:610`），把新鲜的整行推给
+SSE；同时前端兜底——**缺行时不再拿快照的 `queued` 冒充现状**（`workCard.ts:265`：组里有成功的派发阶段就不显示
+`queued`）。两层各自独立有效：后端治「行变了没人说」，前端治「拿旧快照当现状」。
+
+## 6. 三套「排队」，不要混
+
+| 概念 | 位置 | 会不会画在卡片徽标上 |
+|---|---|---|
+| 工单还没开工（`work_items.status='queued'`） | `work_items.status` | ✅ 就是徽标那个「排队中」。正常只存在 ~200 ms（派发 → `open`） |
+| durable 输入还没被消费（`submission.status='queued'`） | `collab-service.ts:237` 的 `queuedHandoffs()` | ❌ 只在「停止」这条路上用：撤掉还没落进转录的派发，把对应的工单行关掉（`conversation-service.ts:416`），从不渲染 |
+| 会话输入排队（`QueuedSubmission`） | `src/runtime/live-view.ts:515` | ❌ 输入框上方那一条「排队中」的待发消息，与工单无关 |
+
+三者都是「还没轮到你」，但**读者不同、写者不同、寿命不同**。徽标只认第一行；D187 之后它必须与
+「执行会话是否真的在跑」一致（行由 `open` 写，`open` 就是建执行会话那一步）。
+
+## 7. 重启 / 刷新之后靠什么恢复
+
+- **刷新**：`GET /api/tasks` 直接读 `work_items`，永远是现状——这也是当时「PM 查到 running、用户看到排队中」的原因。
+- **重启**：行在库里，状态不丢。启动对账（`work.ts` 的 `reconcile*`）只处理「执行方 Bot 已删 / 续跑任务没了」，
+  正常在跑的工单不动。
+- **`updated_at` 不会随运行推进而变**：这是设计（`src/runtime/stale-work.ts:14`）——`running` 行只在开始与收尾
+  各写一次，判活跃看执行会话的 entries，不看 `updated_at`。所以「`updated_at` 停在开工那一刻」不是 bug，
+  「徽标停在排队中」是（缺推送 + 拿快照当现状）。
+
+## 8. 回归
+
+- `test/work-task-assignment.test.ts`：工单 `open` 落库后 `boardStarted` 恰好喊一次（重放也喊，幂等）。
+- `test/web-render-workcard.test.ts`：真库形状（行 `running` + 执行会话有 entries）徽标不是「排队中」；
+  缺行时也不许拿快照的 `queued` 冒充现状。
