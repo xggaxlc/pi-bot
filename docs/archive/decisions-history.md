@@ -3705,3 +3705,57 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - **突变对照两次**：① 把「重建不复用残留行」改回复用残留行 → C 红；② 把默认行为改成「不传参数也删」→ A 红（两次都还原后重新全绿）。
 - **回滚**：revert 本 PR（10 个源文件 + 2 个测试 + 3 处文档）。`purged_at` 是**新列**（老库 `ALTER TABLE ADD COLUMN`，不 bump schema version），回滚后代码不认它、列留着无害（SQLite 不能删列）。已经物理删掉的正文回不来 —— 那是勾选的语义；执行前有回收站目录与每日备份（`docs/backups.md`）。
 - **风险**：① 活进程内的缓存残余（决定 8，重启即消失）；② `runtime.db` 的删除不经过依赖库事务，中途崩溃 = 整体回滚（不会半删）；③ 过期清理是「库行 + 目录」两步：库行失败则目录保留，但**目录名里的 stamp 是唯一的重试令牌** —— 手工删过目录的老条目会一直 `blocked` 并逐轮报日志（有意：让漏的看得见）；④ 闭包深度上限 8，更深的会话链不会被牵进来（现实形状最多两层）。
+### D203. 工作卡上的「停止这一条」：判定收进 `lib/workStop`，后端一行没改（R-12）
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `feat/stop-single`；拆单 `docs/specs/remaining-work-plan.md` 的 R-12）
+- **背景**：W-g 的「两档停止」只落地了一档 —— D147 的「全部停止」（会话头部 + 预览弹窗）早在 C1-c 就有，而**单条**那一档（07-web-ux §3.4「工作卡上的『停止』只停这一项」）一直没入口。R-12 在拆单里被标成「规格缺口」，理由是 07-web-ux §3.4 只写了交互，没定接口形状 / 回执写给谁 / 与 `stopAllWork` 的并发。开工前核实了三件事，缺口因此消失：
+  1. **路由早就在**：`src/routes/tasks.ts` 的 `POST /api/tasks/:id/cancel`（自 588f2f9 起），编排是 `Platform.cancelTask` → `CollabService.cancelTask` → `WorkService.cancelTask`：落终态走唯一写口 `applyWorkStatus`（`queued→cancelled` / `running→cancelled`），然后 `cancelOwnedWork` 沿**目标行自己的工单会话**（`taskConversationId`）扫它派出去的下游、以及挂在那条会话上的分身。这正是 07-web-ux §3.4 说的「按 `parent_work_id` 级联」。
+  2. **失败也回 200**：`{ ok: false, message }`，`test/cancel-queued-phase.test.ts`（G-59 / D170）钉着这个形状 —— 改状态码就会动到那两条用例，本单不动。
+  3. **前端一个调用都没有**：`web/src` 里 grep 不到 cancel/stop 的任务路由（只有 `cancelScheduleRun`）。所以缺的是**入口**，不是接口。
+- **决定**：
+  1. **后端零改动**。不加路由、不改 `applyWorkStatus`、不碰 `stopAllWork`（那是「全停」，语义一字未动）。本单的「后端」工作就是**用真路由验证**已有编排单条停止时不级联兄弟行（见「验证」第 1 条）。
+  2. **判定放进新文件 `web/src/lib/workStop.ts`**，与 R-06/D190 对「插话 / 继续交代」的处理同形：`stopState()` 是唯一判据（`queued` / `running` 才给入口，四个终态一律 `null` —— 后端对它们只回「已结束，不能再取消」），`stopAffordance()` 把动作 + 文案（`STOP_LABELS.stop = '停止这一条'`）+ 路由三者绑在一起，`cardStopAffordance()` 只做适配（没有看板行 / 分身卡 / 状态未知 → `null`）。**卡片里不写第二份 `status === …`**。
+  3. **路由字符串只有一处**：`stopPath(taskId)`。`runWorkStop()` 直接调 `api()`，不从 `api.ts` 加 `stopTask()` —— 那会形成 `api.ts ↔ workStop.ts` 的循环 import（`continue.ts` 能被 `api.ts` 引用是因为它不反向引 `api`）。
+  4. **`ok` 只认响应体**：这条路由失败也是 HTTP 200（见背景第 2 条），所以 `runWorkStop` 明确把 `{ok:false}` 当失败、把服务端原话带回去画在卡上，不吞。
+  5. **重入闸复用 `createWorkGestureGate()`**（`lib/workGesture` 的同一个工厂，`Set` 语义：同一个 tick 里的两次点击都读得到最新集合）。闸在 `runWorkStop` 里，不在组件里 —— 组件只持有实例、用 `onStart` 置灰按钮。
+  6. **卡片**：`WorkCard` 加一颗按钮（`data-work-stop`），在飞写「停止中…」并置灰，失败原因单独一行（`role="alert"`，`data-work-stop-error`）；接线走 `ChatEntryRow`（行 memo 的比较表加 `stopPending` / `stopError` / `onStopWork` 三项）与 `ChatMessageList`（状态 + 闸的持有者），行本身随 SSE 的 `task` 事件变成「已停止」，不本地改状态。
+  7. **`stoppableCount` 不改代码**：行一落 `cancelled` 就不在 `IN_FLIGHT` 里，数字自己归零。用真行把这件事钉住（而不是改函数去「减一」）。
+- **不做**：不改 `continue.ts` / `continueAffordance()`（D190）；不改 `stop_all_work` 的语义与文案；不动 `prompts/budget.json` 与 `web/budget.json`；不给分身卡加停止（`POST /api/subagents/:id/cancel` 是另一条路由）；不在 `WorkCardDetail`（详情弹窗）里加入口（本单只做卡片）；不做「撤销」toast（取消本来就不可撤销，07-web-ux §4 的 toast 撤销只覆盖可撤销动作）；不加确认框（§4 明确「停止单个任务直接做」）。
+- **验证**：`test/stop-single.test.ts`（新，5 例，全部走真路由 / 真行，不 stub 编排）——
+  ① **正控**：同一会话三条 `running`（各带自己的 `runtimeTaskId`），停中间那条 → 目标 `cancelled`、`progress = 已取消：用户停止`、另外两条仍 `running` 且 `progress` 未动，而且**只有目标那只运行时任务收到 abort**；同时 `stoppableTaskCount` 从 3 → 2。
+  ② **inbound**：别人派给我的一行（`toBotId` = 我）+ 它在自己工单会话里派出去的下游 → 停 inbound：目标与下游都 `cancelled`（D131 的 parent 级联照旧）、两只运行时任务都被 abort；`stoppableCount` 停前 1（inbound 自己不计入，G-24 口径）→ 停后 **0**。再点一次回 `ok:false`「已结束」，行不写第二遍。
+  ③ **前端闸**：同一个 tick 点两下 → 只打一次请求、`onStart` 只回调一次、第二次 `{sent:false, skipped:true}`；第一次落地后再点照常发（闸不是永久锁死）。
+  ④ **200 + `ok:false`** 不算成功，原话带出来。
+  ⑤ **渲染**（`renderUi` 真渲染）：`running` / `queued` 各有恰好一颗 `data-work-stop` 且文案是「停止这一条」；`completed` / `failed` / `cancelled` / `timeout`、分身卡、状态未知（D189）、没有看板行、父组件没接动作 —— 七种情形都是 0 颗；在飞写「停止中…」、失败原因画在卡上。
+  **突变对照（实测，两次都还原后复跑全绿）**：
+  - 把取消路由改成「顺手把同会话其它 `running` 也停掉」→ ① **红**（1 挂 4 过）。这正是本单存在的意义：单条停止只影响目标行。
+  - 去掉 `runWorkStop` 里的重入闸 → ③ **红**（断言写在 `await` 之前，闸一没就当场 2 次请求，不是等超时）。
+  **「全部停止」回归**：`test/stop-all.test.ts` / `stop-all-scheduled.test.ts` / `stop-all-self-call.test.ts` / `stop-order.test.ts` / `stoppable-count.test.ts` / `web-render-stop-all.test.ts` 一条没改、全绿（`npm test` 全量见 PR）。
+  **五条门禁**（mac，asdf node 24.22.1）：`typecheck` / `check:web` / `npm test` / `test:empty-home`（带三个 `GIT_CONFIG_*`）/ `prompt:snapshot` —— 数字见 PR 回执。
+  **体积**：`check:web` 入口 62.8 KiB、首屏 JS 合计 **229.5 KiB / 260**（余 30.5 KiB）、CSS 11.3 KiB、最大懒加载 38.4 KiB（`SettingsModal`）。相对 D199 记录的 228.9 KiB 是 +0.6 KiB，`web/budget.json` 一个数没动。
+- **回滚**：revert 本单（纯前端 + 文档：`lib/workStop.ts` 新文件、`WorkCard` / `ChatEntryRow` / `ChatMessageList` 三个文件、一个测试、两份文档）。无表、无列、无接口、无事件、无预算变更；旧前端不认这颗按钮，后端路由本来就在，回滚后只是又没人调它。
+- **风险**：① 单条停止对 **inbound** 行同样可见（§3.4 第 5 条要求每条「别人派来的」都能单独停止），点下去会真的停掉别人派给我的活且没有确认框 —— 按 §4「停止单个任务直接做」的口径，但它确实影响另一个 Bot 的产出；② 卡片底部按钮到 3 颗（插话/继续 + 停止 + 打开详情），07-web-ux §4 的「工作卡最多 2 个，其余收进 ⋯」本单没做（收 ⋯ 要新弹层，改动面更大）；③ 详情弹窗（`WorkCardDetail`）还没有停止入口，从卡片点进详情后要回到卡片才能停；④ 后端对 `running` 且**没有** `runtimeTaskId` 的行（「继续」轮的空档）走的是排队阶段那条分支，`progress` 会写成「已取消（未启动）」—— 文案与真实状态略有出入（G-59 既有行为，本单没动）。
+### D207. 开发者视图里的「本轮提示词」：读转录里 provider 收到的那一份，不在前端重拼（R-18 / T-i）
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `feat/prompt-preview`；拆单 `docs/specs/remaining-work-plan.md` §5.1 的 R-18）
+- **背景**：T-i 一直没有实施步骤（`10-spec-phase3.md` 覆盖到 P-c / T-j，`ROADMAP.md` 的「未开始（这份规格没写实施步骤）」点名了它），所以 R-18 要自己补设计。要解决的是一个具体的排查动作：怀疑「模型没照我说的做」/「上下文串了」时，得能看见**这一轮到底发了什么正文**，而不是看气泡里那句被剥过前缀的显示文本。08-prompts §173 还顺带要了「按段列出名称、长度、本轮是否变化」——本单先给「本轮正文 + 长度 + 哪一轮」，按段拆是改提示词组装之后的事（本单不动组装）。
+- **决定**：
+  1. **正文只有一个来源**：转录里那条 entry 的 `model[0].content`。pi-durable 每轮都要把它重放给模型，所以它就是 provider 真正收到的那一份；界面上那句（`record.data.text`）是剥过 `[来自系统真实用户本人]：` 前缀与附件引导语的**另一份真相**（`cleanUserMessageText`）。服务端不拼、前端不拼、谁都不许「按约定重装一遍那么像的东西」。
+  2. **不写库、不写日志、不进 `entries`**：正文本来就在转录里（每一轮都要重放给模型），本单只读。没有新表、没有新列、没有进程内缓存 —— 重启之后照样能看。
+  3. **「最近一轮」= 按 `seq` 倒序第一条 `app.*` 且 `model[0].role === 'user'` 的 entry**。`pi.reset` / `pi.compaction` 的 `model` 里也有 user 消息，但那是运行时簿记（交接语 / 摘要），不是谁这一轮说的，所以只认 `app.*`（用户输入 `app.chat`、Bot 之间 `app.bot-message`、定时叫醒等）。这条判据也顺带覆盖了每一条输入路径（DM、Bot 消息、工单交接、定时运行），不必在十几个 `type: 'input'` 的提交点各挂一次钩子。
+  4. **单独一条路由** `GET /api/threads/:conversationId/prompt-preview`，不塞进 `/api/threads/:conversationId`：正文可以很大，而普通聊天页一个字节都不需要它 —— 单独一条才有「开发者视图关着 = 0 请求」这条判据。空态也是 200：`empty: 'no-round'`（这个会话还没有任何一轮）/ `'unavailable'`（会话不存在或读失败），**不 500**（正在跑的会话不该因为「看不了提示词」被打成错误）。翻页上限 50 条 × 20 页（一条长工具输出能把输入压得很深，但不必读完整份会话）。
+  5. **开发者视图开关就用已有的 `ui.showTools`**，不新开持久化字段（规格约束）：`App.tsx` 的 `activeShowTools` → `ChatArea` 的 `showTools` → `RightTaskPanel` → `RuntimeSection` → `PromptPreviewSection`。关着时组件 `return null`（DOM 里没有，不是 `hidden`），**而且不拉接口**（`RuntimeSection` 的 effect 先看这个开关）。
+  6. **「这是哪一轮」三件旁证**：entry 序号 `#seq`、时间（`data.at`，`0` 就是记录里没时间，如实写「时间未知」）、字符数（08-prompts §173 要的长度）。三者都在 `promptPreviewLabel()` 里，纯函数，测试直接调它。
+  7. **新增一个 `Platform` 公开方法** `promptPreview()`：M-g 的公开面守卫（`test/mg-memory-service.test.ts`）随之加一个名字并写明来由 —— 那是有意的刹车，一次公开面变化必须在改的人眼前显形。
+- **不做**：不改 system prompt 的组装逻辑（只读）；不改 `prompts/budget.json`；不做按段（名称 / 本轮是否变化）拆解，也不显示 provider 返回的缓存读写 token（那是 G-7 用量账本的活，R-01/R-02 已经在读 `pi.usage`）；不把提示词写进数据库、日记、记忆或日志（**这是查看功能，不是留档**）；不动 `/api/threads/:cid` 的返回形状。
+- **验证**（`test/prompt-preview.test.ts`，4 例，脚本化 provider 真跑两轮）：
+  ① **同一次请求内对拍**：provider 在本地 `http` 服务端把**它收到的**最后一条 user 消息抄下来，接口返回的正文与它逐字相同（两轮都对拍，第二轮顺带证明「最近一轮」不是第一轮）；同一份正文渲染进开发者视图后与它逐字相同（DOM 级对拍，`<i>` / `&` 原样转义显示）；并且断言模型正文 **≠** 用户写的那句（模型那份带前缀、界面那份不带 —— 不许拿显示文本顶替）。
+  ② **反控**：`developerMode: false` 时渲染结果里没有「本轮提示词」、没有正文、连容器 `prompt-preview` 都没有。
+  ③ **哪一轮**：`promptPreviewLabel()` 里有 `#seq`、有 `YYYY-MM-DD HH:MM:SS`、有 `${length} 字符`，且两轮的标签不相同；`seq` 第二轮严格大于第一轮。
+  ④ **空态**：新建的 DM → 200 + `empty: 'no-round'`，渲染出「这个会话还没有跑过任何一轮」且不画正文块；不存在的会话 → 200 + `'unavailable'`；读失败 → 错误行照实画出来。
+  **突变对照实测**：① 拆掉 `PromptPreviewSection` 的 `if (!developerMode) return null`（普通视图也渲染这段）→ 反控 **1 例红**（`普通视图里不该有这一段`），其余 3 绿；② 前端把内部前缀剥掉自己重拼一份「近似」文本 → **逐字对拍 1 例红**（`开发者视图里的正文必须与 provider 收到的逐字相同`），顺带反控也红（正文变了但仍被渲染）；③ 服务端改拿 `record.data.text`（界面那份）顶替模型正文 → **接口级逐字对拍 1 例红**（`第一轮：接口正文与 provider 收到的必须逐字相同`）。三条还原后 4/4 绿。
+- **门禁**（mac，`~/MyProjects/pi-bot-wt/tip-preview`，rebase 到 `origin/master @ 776cc8c`）：`typecheck` / `check:web` / `npm test` / `test:empty-home` / `prompt:snapshot` 五条全过（`npm test` / `test:empty-home` 各 **1529 例全绿**）。体积（基线 `776cc8c` 与本分支同机各跑一次 `check:web` 对拍）：入口 **62.1 → 62.8 KiB**、首屏合计 **228.9 → 229.6 / 260 KiB（余 30.4）**、CSS 11.3 / 13、最大懒加载 38.4 / 42 —— `web/budget.json` 一个数没动。
+- **回滚**：revert 本 PR（后端一条路由 + 一个只读方法 + `live-view` 里两个纯函数；前端一个纯展示组件 + 四个文件的接线；一个测试；文档）。无表、无列、无迁移、无配置、无 `budget.json` 变更；回滚后前端不再请求那条路由，旧 bundle 也不会（多一条没人调的路由而已）。
+- **风险**：① 「最近一轮」是**按 entry 扫**出来的，如果将来出现一种新的输入 kind 不以 `app.` 开头，它会看不见（判据写成「只认 `app.*`」，宁可漏一种也不把 `pi.reset` 的交接语当成一轮）；② 正文原样渲染，一轮的正文可能很长（`<pre>` 限高滚动，但 DOM 里是全文）—— 排查场景要的就是全文，不做截断，也不做「下载」；③ 订的是「正文」不是「完整 prompt」：system prompt 的段、工具表、历史消息都不在里面；④ 前端只在 `RuntimeSection`（底座运行监控）里出现，那一块默认收起，所以要手动展开才看得到。

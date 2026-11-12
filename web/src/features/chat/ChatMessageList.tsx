@@ -22,6 +22,8 @@ import {
   type DecisionPatch,
 } from '../../lib/decisionAnswer';
 import { answerWorkDecision, continueTask } from '../../lib/api';
+import { runWorkStop } from '../../lib/workStop';
+import { createWorkGestureGate } from '../../lib/workGesture';
 import { SafetyApprovalCard } from '../board/SafetyApprovalCard';
 import {
   ChatEntryRow,
@@ -209,6 +211,39 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
       });
     }
   }, []);
+  /**
+   * 「停止这一条」的在飞与失败（R-12）。
+   *
+   * 重入闸在手势层（`lib/workStop` 的 `runWorkStop`，与 `workGesture` 用同一个 `createWorkGestureGate`
+   * 工厂）：同一个 tick 里的两次点击，第二次直接不发请求。这里只把结果画出来 —— 行本身随 SSE 的
+   * `task` 事件变成「已停止」，不本地改状态。
+   */
+  const [stoppingWork, setStoppingWork] = useState<Record<string, boolean>>({});
+  const [stopError, setStopError] = useState<Record<string, string>>({});
+  const [stopGate] = useState(() => createWorkGestureGate());
+  const stopWork = useCallback(
+    async (taskId: string) => {
+      const result = await runWorkStop({
+        taskId,
+        gate: stopGate,
+        onStart: () => setStoppingWork((prev) => ({ ...prev, [taskId]: true })),
+      });
+      // 被闸挡下的那次点击不动状态：它没发请求，另一只在飞的点击还挂着置灰。
+      if (!result.sent) return;
+      setStoppingWork((prev) => {
+        const next = { ...prev };
+        delete next[taskId];
+        return next;
+      });
+      setStopError((prev) => {
+        const next = { ...prev };
+        if (result.ok) delete next[taskId];
+        else next[taskId] = result.message ?? '没停下来，稍后再试。';
+        return next;
+      });
+    },
+    [stopGate],
+  );
 
   // 展开态的回调必须是稳定引用：行 memo 逐项比较 props，箭头函数会让每一行都重画（W-c 第三刀）。
   const toggleReport = useCallback((key: string) => {
@@ -362,6 +397,8 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
           reportExpanded={expandedReports[row.rowKey] ?? false}
           continuePending={row.workCard ? continuingWork[row.workCard.taskId] ?? false : undefined}
           continueError={row.workCard ? continueError[row.workCard.taskId] : undefined}
+          stopPending={row.workCard ? stoppingWork[row.workCard.taskId] ?? false : undefined}
+          stopError={row.workCard ? stopError[row.workCard.taskId] : undefined}
           decisionPending={answeringDecisions}
           decisionNotices={decisionNotices}
           onSelectBot={onSelectBot}
@@ -374,6 +411,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
           onToggleReport={toggleReport}
           onToggleWorkCard={toggleWorkCard}
           onContinueWork={continueWork}
+          onStopWork={stopWork}
           onAnswerDecision={answerDecision}
         />
       ))}

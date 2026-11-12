@@ -920,6 +920,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           activeBot={activeBot}
           liveState={liveState}
           availableModels={availableModels}
+          developerMode={showTools}
           conversationId={liveState?.conversationId || entries[0]?.conversationId || null}
           onSelectTask={(task) => {
             openWork(task);

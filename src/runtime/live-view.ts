@@ -227,6 +227,56 @@ export function countsAsUnread(entry: ThreadEntry | undefined): boolean {
   return entry.role === 'bot-message' || entry.role === 'scheduled-report' || entry.role === 'bot-file';
 }
 
+/**
+ * 开发者视图（T-i / R-18）要的那一轮提示词：**最近一条发给模型的用户消息**，以及它属于哪一轮。
+ *
+ * 正文逐字取自转录里那条 entry 的 `model[0].content` —— pi-durable 每轮都要把它重放给模型，所以它就是
+ * provider 真正收到的那一份。前端 / 服务端都**不许**照着拼一遍（两份真相一定会漂）。
+ *
+ * 这是**查看**，不是留档：这里不写库、不写日志，读的就是转录里本来就有的东西。
+ */
+export interface PromptPreviewView {
+  conversationId: string;
+  /**
+   * 空态。`no-round` = 这个会话还没有任何一轮（新建的 DM）；`unavailable` = 会话不存在或读不出来。
+   * 两种空态都是 200（看图的功能不该把一个正在跑的会话打成 500）。
+   */
+  empty?: 'no-round' | 'unavailable';
+  /** 那一轮发给模型的正文（`model[0].content` 的文本部分），原样，不裁切。 */
+  text?: string;
+  /** 那一轮的时间（ms，与 `ThreadEntry.ts` 同一份 `data.at` 口径）；`0` = 记录里没有时间。 */
+  at: number;
+  /** 那一轮在会话里的 entry 序号（严格递增）—— 与 `at` 一起说明「这是哪一轮」。 */
+  seq?: number;
+  /** 谁发起的：`user` = 用户在输入框写的，`bot` = Bot 之间发来的，`system` = 平台注入（定时叫醒等）。 */
+  origin?: 'user' | 'bot' | 'system';
+}
+
+/** 一轮提示词的来源，按它落成的 entry kind 判（与 `QueuedSubmission.origin` 同一组三桶）。 */
+export function promptOriginOf(kind: string): 'user' | 'bot' | 'system' {
+  if (kind === 'app.chat') return 'user';
+  if (kind === 'app.bot-message') return 'bot';
+  return 'system';
+}
+
+/**
+ * 一条 entry → 本轮提示词，`undefined` 表示这条不是某一轮的输入。
+ *
+ * 只认 `app.*`：`pi.reset` / `pi.compaction` 的 `model` 里也有 user 消息，但那是运行时的簿记（交接语 / 摘要），
+ * 不是谁「这一轮说的」。
+ */
+export function promptPreviewOf(
+  record: EntryRecord,
+): Omit<PromptPreviewView, 'conversationId' | 'empty'> | undefined {
+  if (typeof record.kind !== 'string' || !record.kind.startsWith('app.')) return undefined;
+  const message = (record.model as ReadonlyArray<{ role?: unknown; content?: unknown }> | undefined)?.[0];
+  if (!message || message.role !== 'user') return undefined;
+  // 模型正文就是这条 entry 的 `model[0].content`；界面上那份（`record.data.text`）是剥过前缀的另一份真相。
+  const promptBody = extractText(message.content);
+  if (!promptBody) return undefined;
+  return { text: promptBody, at: entryTime(record), seq: Number(record.id), origin: promptOriginOf(record.kind) };
+}
+
 export interface QueuedSubmission {
   id: string;
   text: string;
