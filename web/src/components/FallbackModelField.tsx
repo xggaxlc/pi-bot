@@ -1,0 +1,47 @@
+import React from 'react';
+import { FALLBACK_MODEL_EXAMPLE, FALLBACK_MODEL_HINTS } from '../lib/fallbackModel';
+
+interface FallbackModelFieldProps {
+  value: string;
+  /** 校验失败的提示；空表示这一格没问题。 */
+  error?: string;
+  onChange: (value: string) => void;
+}
+
+/**
+ * 「备用模型」输入框 + 三句说明（R-14 段 3 / G-8）。只做展示：
+ * 校验与提交在 `lib/fallbackModel.ts`，弹窗负责把输入框的值传进来、把错误传回来。
+ *
+ * 单独成文件是为了让根测试能直接渲染**错误态**（`renderUi` 不跑 effect、不点按钮，
+ * 弹窗里那份状态在服务端渲染时永远是初始值）。
+ */
+export const FallbackModelField: React.FC<FallbackModelFieldProps> = ({ value, error, onChange }) => (
+  <div>
+    <label htmlFor="edit-bot-fallback-model" className="block font-medium text-zinc-700 mb-1">
+      备用模型
+    </label>
+    <input
+      id="edit-bot-fallback-model"
+      name="fallbackModel"
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      placeholder={FALLBACK_MODEL_EXAMPLE}
+      spellCheck={false}
+      autoCapitalize="off"
+      autoComplete="off"
+      aria-invalid={error ? true : undefined}
+      aria-describedby="edit-bot-fallback-model-hint"
+      className="w-full px-3 py-2 rounded-xl border border-zinc-200 bg-zinc-50/60 text-xs font-mono outline-none focus-visible:border-zinc-400 focus-visible:ring-2 focus-visible:ring-zinc-100 placeholder:text-zinc-400"
+    />
+    <ul id="edit-bot-fallback-model-hint" className="mt-1 space-y-0.5 text-[11px] text-zinc-400 leading-relaxed">
+      {FALLBACK_MODEL_HINTS.map((hint) => (
+        <li key={hint}>{hint}</li>
+      ))}
+    </ul>
+    {error && (
+      <p role="alert" className="mt-1 text-[11px] text-red-600 leading-relaxed">
+        {error}
+      </p>
+    )}
+  </div>
+);

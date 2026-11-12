@@ -42,6 +42,11 @@ export interface BotConfig {
   title: string;
   avatar: BotAvatar;
   model?: ModelRef;
+  /**
+   * 备用模型（R-14 / G-8）：主模型服务不可用时新会话改用它。存的是模型引用字符串 —— `<provider>/<modelId>`，
+   * 形如 `home/opencode-go/deepseek-v4.1-flash`。缺省 = 不启用（`bot.yaml` 里没有这个键）。
+   */
+  fallbackModel?: string;
   thinkingLevel?: ThinkingLevel;
   group?: string | null;
   workspace?: string | null;

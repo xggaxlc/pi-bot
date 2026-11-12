@@ -3861,6 +3861,36 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - **T-e 门禁**：改前 `test/prompt-dedup.test.ts` 5 例里 **4 红** —— 子串栏抓到 `对用户说一句「已转到后台，完成后`（17 字）、允许名单里 `上图` 那条过期、「指到源文件」那条夹具失效；按决定 3/4/7 处理后 **5 例全绿**。
 - **回滚**：revert 本 PR（5 个工具描述 md + 1 个 events md + `work.ts` 两处 + 1 个新测试 + T-e 门禁的夹具/名单两处 + 文档）。无表、无列、无接口、无依赖；快照跟着回到 13447。
 - **风险**：① 参数细节（`send_file` 的大小 / 类型、`spawn_subagent` 的 `continueId`、`message_task` 的三个 mode）现在从描述里拿掉了、参数描述还没补 —— 段 2 之前模型看得见的信息比改前少一截；② 121 与工单的「≤90」不一致，按规格 §2.4 走，要压到 90 得先改规格那张表；③ 收尾句从返回值删掉之后，「说完就停」只剩描述与 DM 的 system 两处，非 DM 会话靠描述；④ 动了刚合的 T-e 门禁文件的夹具与过期名单（判据没动），review 要看这一处。
+### D208. 备用模型在设置页可编辑：空值不写键、形状当场拦、保存后回读（G-8 / R-14 段 3）
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `feat/fallback-model-3`；段 1 = D194、段 2 = D201 已合）
+- **背景**：段 1 把 `fallbackModel` 存住读回，段 2 让它真的切，但配置面只有手改 `bot.yaml` 一条路。段 3 补设置页的输入框，同时把段 1 那个坑（`BOT_FIELDS` 漏加 → 存得进、读不回）在 UI 侧也兜一层。
+- **决定**：
+  1. **空值 = 不启用，而且真的不写**。从来没配过 + 输入框留空 → PATCH 体里**没有** `fallbackModel` 这个键：不写空串（那会让 `bot.yaml` 多一行空键，读回来还得再洗一次）。配过又清空 → 提交 `fallbackModel: null`，`saveBot()` 把 `null` 归一成 `undefined`，键从 yaml 里消失 —— 不传这个键的话用户就**关不掉**备用模型（PATCH 会保留旧值），只能手改文件。
+  2. **形状校验在发请求之前**。只认 `provider/modelId`：至少一段斜杠、每段非空、整串不含空白；前后空白按 `saveBot()` 的口径 trim 掉。**不查目录**：前端没有模型目录，而段 2 的 `ensureAgentChange` 本来就在「目录里解析不到」时不启用、也不写进 `pi.agent`；在这里查目录只会把「目录还没加载完」变成一次误报。不合法当场在输入框下面显示一句人话，PATCH 与设置 PUT **一个都不发**。
+  3. **保存后 `GET` 回读**。两次写成功之后再 `GET /api/bots/:id`，与这次要写的值逐字比较（清空时两边都必须是「没有」）。不一致就不关弹窗，给「服务端可能没存住，请再保存一次」。这条是给段 1 的 `BOT_FIELDS` / `getBot()` 兜底：服务端把字段吞了，用户当场看见，而不是下次打开发现「我配的没了」。
+  4. **三句说明就是验收文本**：「只在新会话里生效：主模型服务不可用时（比如一直返回 503），新开的会话改用它；已经在聊的对话不会中途换模型。」「额度用完、鉴权失败不会切：换一个模型救不了这两种情况，先把主模型的额度或密钥修好。」「填 provider/modelId，例如 `home/opencode-go/deepseek-v4.1-flash`。留空 = 不启用备用模型。」放在 `web/src/lib/fallbackModel.ts` 的常量里，测试逐句断言它们出现在 DOM 中 —— 文案被删或被改口，测试会红。
+  5. **逻辑不写在弹窗里**。校验、提交体、回读都在新文件 `web/src/lib/fallbackModel.ts`，三个请求由调用方注入；弹窗只负责把输入框的值传进去、把错误显示出来。原因：`renderUi` 不跑 effect、也点不了按钮，写死在 `EditBotModal` 里的提交路径根本到不了；抽出来之后「发了几个请求」是可数的。
+  6. **输入框单独一个组件**（`web/src/components/FallbackModelField.tsx`）只为让**错误态**也能渲染（弹窗里那份状态在服务端渲染时永远是初始值）。它是懒加载 chunk 的一部分（`EditBotModal` 经 `React.lazy` 挂载），不进首屏，`budget.json` 一个数没动。
+- **不做**：不改 `src/runtime/model-fallback.ts` 的判据（段 2 已定）；不改 `BOT_FIELDS` / `getBot()`（段 1 已定）；不加后端接口，也不在服务端再校验一次形状（UI 是唯一入口，后端保持「脏值当没配」的既有口径）；不改 `budget.json`；不把这一块挪进首屏。
+- **验证**：`test/web-render-fallback-field.test.ts`（新，10 例，零 DOM：`renderUi` + 注入的记账桩）。四类输入各守在 `saveBotFromEditor` 的调用点上：
+  ① **反控**：留空 + 从来没配过 → PATCH 体里 `'fallbackModel' in body === false`，`fallbackModelPatch('', null)` 与 `('   ', undefined)` 都是 `{}`；
+  ② **合法值**：`home/opencode-go/deepseek-v4.1-flash` → 提交体带该字段，回读逐字相同、`ok:true`；两侧空白被 trim；
+  ③ **非法值**：缺斜杠 / 含空格 / 空段（`home//x`、`/x`、`x/`）→ `reason:'fallback'` + 一句人话，`ops()` 为**空数组**（一个请求都不发）；
+  ④ **清空已配的值**：提交体里 `'fallbackModel' in body === true` 且值为 `null`，回读确认键没了。
+  另外还守：回读不一致（服务端吞掉字段）/ 回读自己失败 → `reason:'readback'`，不当成保存成功；三句说明与 placeholder 出现在 DOM；错误态有 `role="alert"` + `aria-invalid`；`EditBotModal` 本体（SSR）里确实有这个输入框与三句说明。
+  **突变对照**两次：① `fallbackModelPatch` 的「从来没有 → `{}`」改成 `{ fallbackModel: '' }` → 反控那条红（9 过 1 挂），还原；② `fallbackModelError` 开头 `return undefined`（去掉形状校验）→ 非法值那条与错误态那条红（8 过 2 挂），还原 → 10/10 绿。
+  **体积**（同一 worktree 两次 `vite build --outDir /tmp/...` 对拍，`origin/master@776cc8c` 与分支）：`EditBotModal` 16.7 KiB / gz 5.1 KiB → **19.2 KiB / gz 6.2 KiB**（+2.8 KiB / +1.07 KiB，增量是那三句中文说明 + 校验与回读逻辑）；入口 `index` **63.86 KiB gz，不变**；`SettingsModal`（最大的懒加载 chunk）39.58 KiB gz 不变，预算上限 42 KiB 余 2.4 KiB。
+  **真实例**（worktree `g8-fallback-3` + 独立数据目录 `/home/ubuntu/pi-bot-wt-data/g8-fallback-3` + 端口 3238，`bot g8b`；用 `saveBotFromEditor` 走**真的 HTTP**，逐条打印提交体 / 请求序列 / 回读值 / `bot.yaml`）：
+  ① 留空（从来没配过）→ `PATCH /api/bots/g8b` 的体里**没有** `fallbackModel` 键，`GET` 回读 `null`，`bot.yaml` 里没有这一行；
+  ② 合法值 `home/opencode-go/deepseek-v4.1-flash` → 体里带该字段，回读逐字相同，`bot.yaml` 多出 `fallbackModel: home/opencode-go/deepseek-v4.1-flash`；
+  ③ 缺斜杠（`deepseek-v4.1-flash`）/ 含空格（`home/opencode-go/deep seek`）→ 这一轮 **HTTP 请求数 0**，提示原话分别是「要写成 provider/modelId 的形式，例如 home/opencode-go/deepseek-v4.1-flash。」「备用模型不能包含空格，要写成 provider/modelId 的形式。」，`bot.yaml` 没动；
+  ④ 清空已配的值 → 体里 `fallbackModel: null`，回读 `null`，`bot.yaml` 那一行消失。
+  另外从跑着的服务里取构建产物 `assets/EditBotModal-wxVJEi5E.js`（HTTP 200，19,613 B），三句说明与那个例子逐字在 chunk 里。
+  **门禁**（五条，按工单原文串行跑，`flock /tmp/pi-bot-gates.lock` + `nice -n 10`；全部跑在 rebase 到 `origin/master@776cc8c` 之后的工作树上，总墙钟 20m46s）：`npm run typecheck` exit 0（1m58s）、`npm run check:web` exit 0（18s；预算四项全绿：入口 62.1 / 240、首屏合计 228.9 / 260、CSS 11.3 / 13、最大懒加载 38.4 / 42，单位 KiB gzip）、`npm test` **1535/1535 pass / 0 fail**（405.7s）、`npm run test:empty-home` **1535/1535 pass**（341.3s）、`npm run prompt:snapshot` 5 个场景与快照一致且全部在预算内。
+- **回滚**：revert 本 PR（纯前端：3 个新文件 + `EditBotModal.tsx` / `web/src/types` 两处接线 + 文档；无表、无迁移、无接口、`bot.yaml` 不新增键）。回滚后 `fallbackModel` 又回到「只能手改 yaml」，段 1 / 段 2 不受影响。
+- **风险**：① 形状只查「像不像」，不查「在不在目录里」——填一个目录里没有的值照样保存成功、回读也一致，只是永远不生效（段 2 的口径：解析不到就不启用）；② 保存一次从 2 个请求变成 3 个（多一次回读 GET）；③ 清空依赖后端「`null` 归一成 `undefined`」这条段 1 定的口径，后端若改成把 `null` 存成空值，UI 会在回读时当场红；④ 说明文字是常量、跟着 bundle 走，改文案要重新构建（不是服务端可配的文案）。
 ### D202. 记忆条目的前端解析与后端 `bodyLength` 同源：一条正则、一条流水线（W-l 段 1）
 
 - **日期**：2026-11-12
