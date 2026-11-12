@@ -25,6 +25,7 @@ import { pickCompactionHint } from '../../lib/compactionHint';
 import { ModalSkeleton } from '../../ui/ModalSkeleton';
 import { resolveTranscriptView } from '../../lib/transcriptLoad';
 import { closeWork, openWork } from '../../store/state';
+import { totalUnread } from '../../lib/unread';
 import { useSlice } from '../../store/useStore';
 import { stoppableCount as countStoppableWork } from '../../lib/stoppableCount';
 import { classifyBotMessage, SUBAGENT_DONE_LEAD, WORKER_ROUND_LEAD, workerRoundOutcomeLabel } from '../../lib/botMessageKind';
@@ -320,6 +321,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   // 工作详情开着哪一张现在在 store（W-f PR3，`ui.work`）：hash `#/b/:id/work/:workId` 与它双向同步，刷新还能打开同一层。
   // `null` = 关着 —— 不再另有一个 `handoffOpen` boolean（两个状态总要一起改，是 bug 的温床）。
   const currentHandoffTask = useSlice((state) => state.ui.work);
+  // 标题栏的总未读（R-08）：所有 Bot 未读行数之和，与侧栏逐行同一个数（当前打开的 Bot 恒为 0）。
+  const unreadTotal = useSlice((state) => totalUnread(state.unread.byBotId));
   const handoffOpen = currentHandoffTask !== null;
   const [stopAllOpen, setStopAllOpen] = useState(false);
 
@@ -606,6 +609,19 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         </div>
 
         <div className="flex items-center gap-1 sm:gap-1.5 flex-shrink-0">
+          {/* 标题栏未读数（R-08）：只在 > 0 时出现 —— 0 条不该在标题栏留一个空壳。 */}
+          {unreadTotal > 0 && (
+            <Hint label={`其他智能体还有 ${unreadTotal} 条未读 · 在侧栏切过去看`}>
+              <span
+                role="status"
+                aria-label={`其他智能体 ${unreadTotal} 条未读`}
+                data-unread-total={unreadTotal}
+                className="shrink-0 whitespace-nowrap px-1.5 py-0.5 rounded-md text-[11px] font-medium tabular-nums text-rose-700 border border-rose-200/80 bg-rose-50"
+              >
+                {unreadTotal} 条未读
+              </span>
+            </Hint>
+          )}
           {turns !== null && (
             <Hint
               label={`本次回复已用 ${turns} 个工具轮次${maxTurns !== null ? ` / 上限 ${maxTurns}` : ''}`}
