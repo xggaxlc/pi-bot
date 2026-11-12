@@ -90,6 +90,9 @@ test('注册表：四个旧定义仍在 tasks 数组里，app.work 与 app.routi
 test('G4b-wire 换的四处：work.ts 三处 + scheduler.ts 一处都指向 app.work', () => {
   const work = source('src/runtime/work.ts');
   const scheduler = source('src/runtime/scheduler.ts');
+  // S-h 第二刀（规格 §4）：定时运行那处 `createTask` 在 `launchRun` 里，它整块搬去了 `routine-service.ts`。
+  // 锁的对象跟着文件走，断言本身不变。
+  const routineService = source('src/runtime/routine-service.ts');
 
   assert.equal(
     (work.match(/tx\.createTask\(this\.deps\.workTask\(\),/g) ?? []).length,
@@ -100,7 +103,7 @@ test('G4b-wire 换的四处：work.ts 三处 + scheduler.ts 一处都指向 app.
     assert.equal(work.includes(`tx.createTask(${old}`), false, `${old} 还在被 createTask 用：换口没换完`);
   }
   assert.equal(
-    (scheduler.match(/tx\.createTask\(this\.deps\.workTask\(\),/g) ?? []).length,
+    (routineService.match(/tx\.createTask\(this\.deps\.workTask\(\),/g) ?? []).length,
     1,
     'scheduler.ts 的定时运行要走 app.work',
   );
