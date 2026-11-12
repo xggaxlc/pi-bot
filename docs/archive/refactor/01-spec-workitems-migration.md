@@ -134,7 +134,13 @@ WHERE COALESCE(w.origin_conversation_id, '') <> '';
 > 在新表里，**漏迁照样中止**）② 逐状态计数只比 migrated 子集（`work_items` 里 id 在对应源表里的行）③ 行数不比。
 > `--apply` / `--dry-run` / `--verify-only` / 启动闸门的步骤 5 **仍是双向**（`verifyWorkItems` 的 `scope: 'migration'`，
 > 那几处库里还没有「切换后新写的行」）。父链 / `continue_of` / 重复会话 / §3.1 五列两种口径完全一致。
-> 样例：`test/workitems-cli.test.ts` ⑮–⑱。
+> 样例：`test/workitems-cli.test.ts` ⑮–⑱。>
+>
+> D214（2026-11-12）在 G-54 后面补了两个口子：① **裁剪缺口**——`pruneRoutineRows()` 只剪 `work_items`、旧表冻结，
+> 「旧表 ⊆ 新表」这条前置会随每次重启变红（生产实测 558 / 540，32 行全在 `scheduled_task_runs`）；现在只有
+> `--allow-pruned-source=<N>`（N = 三张表的总缺口数；逐行清单在拒绝与放行时都打）能放行，不带或数目不对一律退出 6。
+> ② **`--verify-only` 在 `phase='cleaned'` 上不再 exit 4**：旧三表已 DROP = 无源可比，不再拿 `work_ledger_meta`
+> 的死指纹去比会继续增长 / 被剪小的账本。判据与样例：`c1f-drill-runbook.md` §1.4、`test/migrate-work-items-gate.test.ts`。
 
 | 步 | 前置 | 做什么 | 成功 | 失败时库的状态 | 回滚 |
 |---|---|---|---|---|---|
