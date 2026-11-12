@@ -60,7 +60,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 - **压缩阈值是例外**：`global(compaction.triggerTokens，默认 400000) → 按模型(settings.yaml **顶层** `modelCompaction: { "<provider>/<modelId>": tokens }`) → 运行时 90% 窗口兜底`。**Bot 级不覆盖压缩**（模型可在会话内切换，per-bot 阈值会漂移，见 D14）。
 - `modelCompaction` 与 `keys` 平级，**不要塞进 `keys` 子树**；读写走 `readModelCompaction()` / `writeModelCompaction()` / `triggerTokensForModel()`。
 - **新增设置 = 加一条 spec**，不要在每个 UI 里手写字段。
-- `src/domain/store.ts` 的 `BOT_FIELDS` 白名单必须包含 `overrides`，否则保存 Bot 会抹掉覆盖值。
+- `src/domain/store.ts` 的 `BOT_FIELDS` 白名单必须包含 `overrides`，否则保存 Bot 会抹掉覆盖值。新增 Bot 字段同理：`BOT_FIELDS` 与 `getBot()` 两处都要加，漏一处就是「改个名字这个字段就没了」。`fallbackModel`（R-14，可选）：缺省 = 不启用备用模型，见 [`data-model.md`](data-model.md) 的「`bot.yaml` 的 `fallbackModel`」。
 
 ## 插件边界
 

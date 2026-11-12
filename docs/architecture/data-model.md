@@ -156,3 +156,11 @@ durable 日志只追加。删除附件靠追加 `app.bot-file-removed` tombstone
 - 老数据：`npm run migrate:workspace-refs`，默认 dry-run，`-- --apply` 才写盘，写前把 `bot.yaml` 备份到 `<data>/backup/`。**不在启动时自动跑。**
 
 为什么要迁：旧值是路径时 `getWorkspace()` 查不到，Bot 会一直在自己的 home 里跑，读不到仓库的 `AGENTS.md`，审批根和 `send_file` 根也是错的。
+
+## `bot.yaml` 的 `fallbackModel`（R-14 第 1 段，可选）
+
+存的是**模型引用字符串**（`<provider>/<modelId>`，或目录里的裸 id），解析走 `ModelManager.resolve()`。读写在 `src/domain/store.ts`：`BOT_FIELDS` 白名单 + `getBot()` 两处，缺一处就是「改个名字这个字段就没了」。
+
+- **缺省 = 不启用备用模型**。没配时 `getBot()` 返回 `undefined`，保存任何其它字段都**不会**把这个键写进 `bot.yaml`（不造默认值、不写迁移、不改老文件）。
+- **脏值当没配**：空串、纯空白、不是字符串（手写 `fallbackModel: 123`）一律读作 `undefined`，**读取时不改文件**；下一次保存自然把那一行丢掉 —— 与 `pinned: "yes"` / `defaultEnv: " "` 同一口径。写口再收口一次，路由把请求体摊进 `BotConfig` 时非字符串不会落盘。
+- **本段不改行为**：没有任何读取方，主模型 503 时真正切备用是第 2 段（线程层），UI 是第 3 段。
