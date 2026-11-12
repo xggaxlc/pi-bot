@@ -61,7 +61,12 @@ function publicMembers(relativePath: string): string[] {
   return [...names].sort();
 }
 
-/** `platform.ts` 的公开面，搬移前（`232b842`）抽出来的那一份。`saveUserProfile` 这些名字还在，因为转发还在。 */
+/**
+ * `platform.ts` 的公开面，搬移前（`232b842`）抽出来的那一份。`saveUserProfile` 这些名字还在，因为转发还在。
+ *
+ * R-18（D207）**加**了 `promptPreview`：开发者视图的一轮提示词读取，M-g 之后新增的公开方法。加名字要改这里，
+ * 这是有意的刹车 —— 一次公开面变化必须在改的人眼前显形。
+ */
 const PLATFORM_PUBLIC = [
   'abortThread', 'acceptEnvironmentHostKey', 'allowThresholdCompaction', 'answerWorkDecision',
   'appendJournal', 'applyRetention', 'applyUploadsRetention', 'applyWorkItemRetention',
@@ -77,7 +82,7 @@ const PLATFORM_PUBLIC = [
   'listApprovals', 'listScheduledTaskRuns', 'listScheduledTasks', 'listSkillFiles',
   'listSkills', 'listThreads', 'liveState', 'markGlobal',
   'markTaskDriver', 'memoryView', 'messageTask', 'pauseScheduledTask',
-  'previewStopAll', 'probeEnvironment', 'readSkill', 'readSkillFile',
+  'previewStopAll', 'probeEnvironment', 'promptPreview', 'readSkill', 'readSkillFile',
   'reconcileBoardTasks', 'reconcileSubagentRuns', 'refreshMemory', 'reloadModels',
   'reportToUser', 'requestApproval', 'resetThread', 'resumeScheduledTask',
   'runUploadsGcNow', 'saveBotOverrides', 'saveCompactionSettings', 'saveGlobalSettings',

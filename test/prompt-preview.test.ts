@@ -1,0 +1,293 @@
+/**
+ * R-18（T-i，D207）：开发者视图里的「本轮提示词」。
+ *
+ * 四条判据（工单 §要做的第 3 条）：
+ *   1. **同一次请求内对拍**：provider 侧看到的正文、`/api/threads/:cid/prompt-preview` 返回的正文、以及画在
+ *      开发者视图里的正文，三者逐字相同。比的是**同一次跑**里的那一份（provider 在 `http` 服务端把收到的
+ *      最后一条 user 消息抄下来），不是自己照着拼一遍再比 —— 那比的是两次拼接，永远绿。
+ *   2. **反控**：`developerMode` 关着时，这段内容不在渲染结果里（普通视图的 DOM 里一个字节都没有）。
+ *   3. 开发者视图开着一轮之后有内容，且能看出是**哪一轮**（`#seq` + 时间）。
+ *   4. 没有历史 / 会话不可读 → 明确空态，**不是 500**、不炸渲染。
+ *
+ * 模型是脚本化 provider（本地 `http` + openai-completions SSE），不打任何真 provider。
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after } from 'node:test';
+
+import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-prompt-preview-'));
+const data = path.join(root, 'data');
+fs.mkdirSync(data, { recursive: true });
+
+/** 两轮的正文都带标记，方便断言「显示的是最近一轮」。`<b>` / `&` 用来验证正文原样（不被当成 HTML）。 */
+const ROUND_1 = 'R-18 第一轮：<b>原文</b> & 100% 逐字';
+const ROUND_2 = 'R-18 第二轮：<i>照抄</i> & 别重拼';
+/** 模型侧正文的前缀（`prompts/events/user-prefix.md`，由 `prepareUserInput` 拼在用户输入前面）。 */
+const USER_PREFIX = '[来自系统真实用户本人]';
+
+// ------------------------------------------------------------------ scripted provider
+let requestSeq = 0;
+/** 每次请求 provider 实际收到的最后一条 user 消息正文（= modelText 那一份）。 */
+const seenUserTexts: string[] = [];
+
+const lastUserText = (body: unknown): string => {
+  const messages = (body as { messages?: { role?: string; content?: unknown }[] })?.messages ?? [];
+  const users = messages.filter((message) => message.role === 'user');
+  const last = users[users.length - 1];
+  const content = last?.content;
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content.map((part) => (typeof part === 'string' ? part : (part as { text?: string }).text ?? '')).join('\n');
+  }
+  return '';
+};
+
+const provider = http.createServer((req, res) => {
+  let raw = '';
+  req.on('data', (part) => (raw += part));
+  req.on('end', () => {
+    if (res.destroyed || res.writableEnded) return;
+    requestSeq += 1;
+    const seq = requestSeq;
+    let body: unknown = {};
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      // 保持 {}：答案不依赖它
+    }
+    seenUserTexts.push(lastUserText(body));
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+    const chunk = (delta: unknown, finish: string | null) =>
+      res.write(
+        `data: ${JSON.stringify({
+          id: 'chatcmpl-scripted',
+          object: 'chat.completion.chunk',
+          created: 1,
+          model: 'scripted-1',
+          choices: [{ index: 0, delta, finish_reason: finish }],
+        })}\n\n`,
+      );
+    chunk({ role: 'assistant', content: `第 ${seq} 次响应` }, null);
+    chunk({}, 'stop');
+    res.write(
+      `data: ${JSON.stringify({
+        id: 'chatcmpl-scripted',
+        object: 'chat.completion.chunk',
+        created: 1,
+        model: 'scripted-1',
+        choices: [],
+        usage: { prompt_tokens: 1200, completion_tokens: 120, total_tokens: 1320 },
+      })}\n\n`,
+    );
+    res.write('data: [DONE]\n\n');
+    res.end();
+  });
+});
+await new Promise<void>((resolve) => provider.listen(0, '127.0.0.1', () => resolve()));
+const providerPort = (provider.address() as import('node:net').AddressInfo).port;
+
+const modelsPath = path.join(root, 'models.json');
+fs.writeFileSync(
+  modelsPath,
+  JSON.stringify({
+    $schema: 'https://pi.agent/models.json',
+    providers: {
+      scripted: {
+        name: 'Scripted provider',
+        api: 'openai-completions',
+        apiKey: 'plain-test-key',
+        baseUrl: `http://127.0.0.1:${providerPort}/v1`,
+        models: [{ id: 'scripted-1', name: 'Scripted 1', contextWindow: 200000, maxTokens: 4096 }],
+      },
+    },
+  }),
+  { mode: 0o600 },
+);
+
+process.env.PI_BOT_DATA = data;
+process.env.PI_BOT_NO_SERVE = '1';
+process.env.PI_MODELS_PATH = modelsPath;
+
+const { app, platform } = await import('../src/server.js');
+
+type Preview = {
+  conversationId: string;
+  empty?: 'no-round' | 'unavailable';
+  text?: string;
+  at: number;
+  seq?: number;
+  origin?: 'user' | 'bot' | 'system';
+};
+
+after(async () => {
+  await platform.stop();
+  provider.close();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+// ------------------------------------------------------------------ helpers
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function waitFor(label: string, check: () => boolean | Promise<boolean>, ms = 30_000): Promise<void> {
+  const start = Date.now();
+  for (;;) {
+    if (await check()) return;
+    if (Date.now() - start > ms) assert.fail(`超时：${label}`);
+    await sleep(25);
+  }
+}
+
+/** 一轮跑完：答案进转录 **且** 这只 Bot 回到 idle（`afterRun` 钩子在 run 结束前跑完）。 */
+async function waitRound(botId: string, conversationId: string, needle: string): Promise<void> {
+  await waitFor(`「${needle}」这一轮跑完`, async () => {
+    const entries = await platform.transcript(conversationId, 200);
+    return entries.some((entry) => entry.text.includes(needle)) && platform.botStatuses()[botId] === 'idle';
+  });
+}
+
+let botSeq = 0;
+async function newBot(label: string): Promise<{ botId: string; dmId: string }> {
+  botSeq += 1;
+  const bot = platform.store.createBot({
+    name: `${label}-${botSeq}`,
+    model: { provider: 'scripted', modelId: 'scripted-1' },
+  });
+  const dm = await platform.ensureDmThread(bot.id);
+  return { botId: bot.id, dmId: String(dm.id) };
+}
+
+async function previewOf(conversationId: string): Promise<{ status: number; body: Preview }> {
+  const res = await app.request(`http://localhost/api/threads/${encodeURIComponent(conversationId)}/prompt-preview`);
+  return { status: res.status, body: (await res.json()) as Preview };
+}
+
+/** React 的文本转义（`renderToStaticMarkup` 的输出里正文是转义过的）。 */
+const escapeHtml = (text: string): string =>
+  text.replace(/[&<>]/g, (ch) => (ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : '&gt;'));
+
+const { PromptPreviewSection, promptPreviewLabel } = await importWeb<{
+  PromptPreviewSection: any;
+  promptPreviewLabel: (preview: Preview | null | undefined) => string;
+}>('features/inspector/PromptPreviewSection');
+
+const render = (props: Record<string, unknown>): Promise<string> => renderUi(h(PromptPreviewSection, props));
+
+// ------------------------------------------------------------------ 1. 逐字对拍
+/** 用例 1/2 共用同一只 Bot 与同一只 DM（第二轮才有「最近一轮」可言）。 */
+const dmCase = { botId: '', dmId: '', firstSeq: 0 };
+
+test('同一次请求内对拍：接口返回的正文与 provider 收到的逐字相同，且是最近一轮', async () => {
+  const { botId, dmId } = await newBot('PREVIEW-DM');
+  dmCase.botId = botId;
+  dmCase.dmId = dmId;
+
+  // ---- 第一轮
+  const firstExpected = requestSeq + 1;
+  await platform.sendUserMessage({ botId, text: ROUND_1 });
+  await waitRound(botId, dmId, `第 ${firstExpected} 次响应`);
+
+  const provider1 = seenUserTexts[seenUserTexts.length - 1]!;
+  assert.ok(provider1.includes(ROUND_1), `provider 应该收到第一轮正文：${JSON.stringify(provider1.slice(0, 80))}`);
+
+  const first = await previewOf(dmId);
+  assert.equal(first.status, 200);
+  assert.equal(first.body.text, provider1, '第一轮：接口正文与 provider 收到的必须逐字相同');
+  assert.equal(first.body.origin, 'user');
+  assert.ok((first.body.seq ?? 0) > 0, '要带 entry 序号（说明是哪一轮）');
+  assert.ok(first.body.at > 0, '要带时间（说明是哪一轮）');
+  dmCase.firstSeq = first.body.seq ?? 0;
+
+  // ---- 第二轮
+  const secondExpected = requestSeq + 1;
+  await platform.sendUserMessage({ botId, text: ROUND_2 });
+  await waitRound(botId, dmId, `第 ${secondExpected} 次响应`);
+
+  /** provider 侧看到的那一份（同一个请求里抄下来的，不是这里重新拼的）。 */
+  const providerText = seenUserTexts[seenUserTexts.length - 1]!;
+
+  const second = await previewOf(dmId);
+  assert.equal(second.status, 200);
+  assert.equal(second.body.text, providerText, '接口正文与 provider 收到的必须逐字相同');
+  assert.ok(providerText.includes(ROUND_2), 'provider 收到的应该是第二轮的正文');
+  assert.equal(providerText.includes(ROUND_1), false, '第二轮不该还带着第一轮');
+
+  // 不是「前端那份」：用户看到的正文是剥掉前缀的干净文本，模型那份带前缀（两条路不许混）。
+  assert.notEqual(second.body.text, ROUND_2, '模型正文 ≠ 气泡里显示的正文（不许拿显示文本顶替）');
+  assert.ok(second.body.text!.startsWith(USER_PREFIX), `模型正文应以 user-prefix 开头：${JSON.stringify(second.body.text!.slice(0, 40))}`);
+  assert.ok(second.body.text!.endsWith(ROUND_2), '模型正文末尾就是用户写的那句');
+
+  // 最近一轮：序号必须往后走（同一条 entry 不算新的一轮）。
+  assert.ok((second.body.seq ?? 0) > dmCase.firstSeq, '第二轮的 entry 序号应该大于第一轮');
+
+  // ---- 开发者视图里画的是同一份（DOM 级对拍）
+  const markup = await render({ developerMode: true, preview: second.body });
+  assert.ok(
+    markup.includes(escapeHtml(providerText)),
+    `开发者视图里的正文必须与 provider 收到的逐字相同：\n--- provider ---\n${providerText}\n--- DOM ---\n${markup}`,
+  );
+  assert.ok(markup.includes('本轮提示词'), '开发者视图里要有这一段');
+
+  // ---- 哪一轮：时间 + 序号（两者都在标签里，且标签与画出来的正文对应）
+  const label = promptPreviewLabel(second.body);
+  assert.ok(markup.includes(label), `标签应该在渲染结果里：${label}`);
+  assert.match(label, new RegExp(`#${second.body.seq}\\b`), '标签里要有轮次（entry）号');
+  assert.match(label, /\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/, '标签里要有时间');
+  assert.match(label, new RegExp(`${providerText.length} 字符`), '标签里要有字符数（段长度）');
+  assert.ok(label !== promptPreviewLabel(first.body), '两轮的标签不该一模一样');
+});
+
+// ------------------------------------------------------------------ 2. 反控：普通视图
+test('反控：开发者视图关着时，这段内容不在渲染结果里', async () => {
+  const { body } = await previewOf(dmCase.dmId);
+  assert.ok(body.text, '前提：这一轮已经有正文');
+
+  const off = await render({ developerMode: false, preview: body });
+  assert.equal(off.includes('本轮提示词'), false, '普通视图里不该有这一段');
+  assert.equal(off.includes(escapeHtml(body.text!)), false, '普通视图里不该有提示词正文');
+  assert.equal(off.includes(ROUND_2), false);
+  assert.equal(off.includes('prompt-preview'), false, '连容器都不该渲染');
+});
+
+// ------------------------------------------------------------------ 3. 空态
+test('空态：还没有任何一轮 → 200 + 明确空态；会话不可读 → 200，渲染不炸', async () => {
+  const { dmId } = await newBot('PREVIEW-EMPTY');
+  const fresh = await previewOf(dmId);
+  assert.equal(fresh.status, 200, '空会话不是错误');
+  assert.equal(fresh.body.empty, 'no-round');
+  assert.equal(fresh.body.text, undefined, '没有正文时不许编一个空串充数');
+  assert.equal(fresh.body.at, 0);
+
+  const emptyMarkup = await render({ developerMode: true, preview: fresh.body });
+  assert.ok(emptyMarkup.includes('这个会话还没有跑过任何一轮'), `空态要有一句人话：${emptyMarkup}`);
+  assert.equal(emptyMarkup.includes('prompt-preview-text'), false, '空态不画正文块');
+
+  const missing = await previewOf('conv-does-not-exist');
+  assert.equal(missing.status, 200, '会话不存在也不是 500');
+  assert.equal(missing.body.empty, 'unavailable');
+
+  const missingMarkup = await render({ developerMode: true, preview: missing.body });
+  assert.ok(missingMarkup.includes('读不到这一轮的提示词'), `不可读要有一句人话：${missingMarkup}`);
+
+  // 读失败（服务端给了 error）也不炸，错误行照实画出来。
+  const failed = await render({ developerMode: true, preview: null, error: 'HTTP 502' });
+  assert.ok(failed.includes('读取本轮提示词失败'), failed);
+  assert.ok(failed.includes('HTTP 502'), failed);
+});
+
+// ------------------------------------------------------------------ 4. 接线
+test('接线：开发者视图开关就是已有的 ui.showTools，普通视图拿不到这个 prop', async () => {
+  const chatArea = readWebSource('features/chat/ChatArea');
+  assert.match(chatArea, /developerMode=\{showTools\}/, 'ChatArea 要把 showTools 当开发者视图开关传下去');
+
+  const runtime = readWebSource('features/inspector/RuntimeSection');
+  assert.match(runtime, /developerMode=\{developerMode\}/, 'RuntimeSection 只按这个开关渲染本轮提示词');
+  assert.match(runtime, /prompt-preview/, 'RuntimeSection 要真的去拉这条路由');
+
+  const panel = readWebSource('features/board/RightTaskPanel');
+  assert.match(panel, /developerMode=\{developerMode\}/, 'RightTaskPanel 不许自己发明开关');
+});
