@@ -8,6 +8,13 @@ import {
   nextTranscriptState,
   type TranscriptState,
 } from '../lib/transcriptLoad';
+import {
+  CATCH_UP_MAX_PAGES,
+  applyTranscriptEntries,
+  applyTranscriptLoad,
+  catchUpPath,
+  transcriptWatermark,
+} from '../lib/transcriptSync';
 import { avatarDiffers } from '../lib/avatar';
 import { TooltipProvider } from '../components/Tooltip';
 import { ModalSkeleton } from '../ui/ModalSkeleton';
@@ -26,7 +33,7 @@ import { classifyFile, displayMessage } from '../lib/attachments';
 import { patchApprovalStatus, upsertApproval, upsertTask } from '../lib/boardUpsert';
 import { deleteBot } from '../lib/botData';
 import { useHashRoute } from './useHashRoute';
-import { mergeThreadEntries, normalizeForCompare, reduceScheduleEvent } from '../store/reducers';
+import { normalizeForCompare, reduceScheduleEvent } from '../store/reducers';
 import type { SettingsTab } from '../store/route';
 import {
   actions,
@@ -219,6 +226,11 @@ export default function App() {
 
   // SSE EventSource ref
   const eventSourceRef = useRef<EventSource | null>(null);
+  /**
+   * 这个会话的 SSE **有没有送过权威当前态**（`snapshot` / `live` 事件落地时置成该会话 id）。
+   * 首屏加载比它早发出的话，加载结果里的 `live` 一律丢掉 —— 见 `lib/transcriptSync.ts` 的 `applyTranscriptLoad`。
+   */
+  const sseLiveRef = useRef<string | null>(null);
 
   // 已经没有 Bot 了吗？直接读 store：`loadTasksAndApprovals` 是 `useCallback([])`，用 ref 才能对在途请求可见
   // （否则删除前发出、删除后才落地的响应会把旧行写回来）。
@@ -342,10 +354,19 @@ export default function App() {
         setConversationId(started.conversationId);
       },
       onLoaded: (result) => {
+        // 只增不删（W-q / D211）：这一次加载可能是 140ms 之前发出的，期间 SSE 已经把助手回复推进来了
+        // —— 整表替换会把回复擦掉、把 `live.running` 按回 true，页面永远停在「正在生成回复…」。
+        const threads = store.get().threads;
+        const window = applyTranscriptLoad(
+          { entries: threads.entries, truncated: threads.truncated, live: threads.live },
+          result,
+          sseLiveRef.current,
+          Date.now(),
+        );
         setConversationId(result.conversationId);
-        setEntries(orderEntries(result.entries));
-        setTranscriptTruncated(result.truncated);
-        setLiveState(result.live);
+        setEntries(window.entries);
+        setTranscriptTruncated(window.truncated);
+        setLiveState(window.live);
         setTranscript((prev) => nextTranscriptState(prev, { type: 'success' }));
       },
       onIdle: () => {
@@ -401,17 +422,63 @@ export default function App() {
         `/api/threads/${encodeURIComponent(cid)}`,
       );
       if (!isCurrent()) return;
-      actions.threads((threads) => ({
-        ...threads,
-        entries: orderEntries(detail.entries ?? []),
-        truncated: Boolean(detail.truncated),
-        live: detail.live ?? null,
-      }));
+      actions.threads((threads) => {
+        // entries 只并集、不整表替换：这一拉在途时 `entries` 事件可能先到（重连后紧接着就写库），替换会把它擦掉。
+        const absorbed = applyTranscriptEntries(threads, detail.entries ?? [], Date.now());
+        for (const item of absorbed.dropped) releaseTempMedia(item);
+        return {
+          ...threads,
+          entries: absorbed.window.entries,
+          truncated: Boolean(detail.truncated),
+          live: detail.live ?? null,
+        };
+      });
     } catch (err) {
       // 补偿失败不打扰用户：界面留着旧内容，下一次事件 / 下一次重连还会再试。
       console.error('Failed to refresh transcript after reconnect:', err);
     }
   }, [loadConversation]);
+
+  /**
+   * 一条连接上「我们从这一刻开始收事件」的那一刻，按本地水位**增量补拉**一次（W-q / D211）。
+   *
+   * `connected` 说的是「从这一刻起事件会送到你」，**不是**「你手里的已经是最新的」：服务端先读快照、再订阅，
+   * 这一小段里写进去的 entry 谁也推不到（DROP 在 `platform.subscribe` 的 `seen` 里，第二次也不会补发）；
+   * 断线期间更是整段没人送。所以**每一次**都补（含首连），起点是本地已经渲染到的最大 `seq`。
+   *
+   * 用 `/api/threads/:cid/entries?cursor=<after>&limit=` 而不是 `GET /api/threads/:cid`：后者是整页重拉
+   * （多读一整个窗口，还会把 `live` 一起带回来），补拉只需要「我错过的那些」。
+   */
+  const catchUpTranscript = useCallback(async (cid: string) => {
+    const botId = store.get().session.activeBotId;
+    if (!botId) return;
+    let path = catchUpPath(cid, transcriptWatermark(store.get().threads.entries));
+    try {
+      for (let page = 0; page < CATCH_UP_MAX_PAGES; page += 1) {
+        const result = await api<{ entries: ThreadEntry[]; prevCursor?: string | null }>(path);
+        // 过期响应丢掉：这期间用户可能已经切走（与 `loadConversation` 共用同一把尺子）。
+        if (store.get().threads.conversationId !== cid || store.get().session.activeBotId !== botId) return;
+        const incoming = result?.entries ?? [];
+        if (incoming.length > 0) {
+          const absorbed = applyTranscriptEntries(store.get().threads, incoming, Date.now());
+          for (const item of absorbed.dropped) releaseTempMedia(item);
+          setEntries(absorbed.window.entries);
+        }
+        // 一页就够（`prevCursor` 为空），或者服务端连一条都没给：到此为止，别空转。
+        if (!result?.prevCursor || incoming.length === 0) return;
+        path = catchUpPath(cid, 0, result.prevCursor);
+      }
+    } catch (err) {
+      // 补拉失败不打扰用户：界面留着已有内容，下一次重连会再补（与 `refreshTranscript` 同一口径）。
+      console.error('Failed to catch up the transcript after connect:', err);
+    }
+  }, []);
+
+  // SSE effect 只跟着 `conversationId` 重建；用 ref 取最新的补偿实现（与 `loadBootstrapRef` 同一个理由）。
+  const catchUpTranscriptRef = useRef(catchUpTranscript);
+  useEffect(() => {
+    catchUpTranscriptRef.current = catchUpTranscript;
+  }, [catchUpTranscript]);
 
   // SSE effect 只跟着 `conversationId` 重建；用 ref 取最新的补偿实现（与 `loadBootstrapRef` 同一个理由）。
   const refreshTranscriptRef = useRef(refreshTranscript);
@@ -437,6 +504,8 @@ export default function App() {
         const data = JSON.parse(e.data);
         if (data && data.conversationId === conversationId) {
           const incoming: ThreadEntry[] = data.entries || [];
+          // 这一格现在有过权威当前态了：之后到岸的首屏加载结果只当补充（见 `applyTranscriptLoad`）。
+          sseLiveRef.current = conversationId;
           setEntries(orderEntries(incoming));
           setTranscriptTruncated(Boolean(data.truncated));
           setLiveState(data.live || null);
@@ -458,9 +527,10 @@ export default function App() {
 
           // 合并规则（按 id 合并 + 乐观气泡被认领 / 超时丢弃）在 `store/reducers.ts`，有 node 单测；
           // 这里只负责撤销被丢掉那些临时气泡的 blob 附件（副作用不进 reducer）。
-          const merged = mergeThreadEntries(store.get().threads.entries, incoming, Date.now());
-          for (const item of merged.dropped) releaseTempMedia(item);
-          setEntries(merged.entries);
+          sseLiveRef.current = conversationId;
+          const absorbed = applyTranscriptEntries(store.get().threads, incoming, Date.now());
+          for (const item of absorbed.dropped) releaseTempMedia(item);
+          setEntries(absorbed.window.entries);
         }
       } catch (err) {
         console.error('Error parsing entries event:', err);
@@ -470,6 +540,7 @@ export default function App() {
     es.addEventListener('live', (e: MessageEvent) => {
       try {
         const data = JSON.parse(e.data) as LiveStateView;
+        sseLiveRef.current = conversationId;
         setLiveState((prev) => {
           if (!data) return null;
           // 保留尚未同步回来的本地乐观排队项
@@ -546,19 +617,22 @@ export default function App() {
       }, 250);
     });
 
-    // 断线重连补偿：EventSource 会自己重连，但**不补发**错过的全局事件（手机切后台、服务重启、切 Bot）。
-    // 每次（重）连上服务端都会发一条 `connected`；第一条是本次连接的握手（页面刚 bootstrap 过，跳过），
-    // 之后的每一条都意味着「中间漏过东西」，值得重拉一次：bootstrap + 看板/审批的全量对齐 + **当前会话**。
-    // 最后一项是 PR3 补的：漏掉的 `entries` / `snapshot` 没有第二次机会（W-q 的 `sinceSeq` 之前，这是唯一的安全网）。
+    // 连接建立的补偿：EventSource 会自己重连，但**不补发**错过的全局事件（手机切后台、服务重启、切 Bot）。
+    // 每次（重）连上服务端都会发一条 `connected`。
+    //
+    // **`connected` 不等于「已经同步」**（W-q / D211）：它只说「从这一刻起事件会送到你」。服务端是先读快照、
+    // 再订阅（`src/server.ts` 的 `/api/events`），这一段里写进去的 entry 谁也推不到；断线期间更是整段没人送。
+    // 所以**首连也要补**（原先首连被当握手跳过，正好是漏得最狠的那一次：页面刚打开就发消息）。
     let sawConnected = false;
     es.addEventListener('connected', () => {
-      if (!sawConnected) {
-        sawConnected = true;
-        return;
-      }
+      const first = !sawConnected;
+      sawConnected = true;
+      // 会话正文：按本地水位增量补（每次连接都补，含首连）。
+      void catchUpTranscriptRef.current(conversationId);
+      if (first) return;
+      // 其余是「重连才需要」的全量对齐：bootstrap + 看板/审批 + 运行态（`live` 只能从详情读，补拉只带 entry）。
       void loadBootstrapRef.current();
       void loadTasksAndApprovals();
-      // 会话内容也要补：断线期间的 entries 不会重发，而重连后不会再送 snapshot（PR3）。
       void refreshTranscriptRef.current();
     });
 
@@ -566,6 +640,8 @@ export default function App() {
       if (bootstrapTimer) clearTimeout(bootstrapTimer);
       es.close();
       eventSourceRef.current = null;
+      // 这条连接不再是这个会话的「权威当前态」来源：清掉标记，下次首屏加载的 `live` 还能落地。
+      if (sseLiveRef.current === conversationId) sseLiveRef.current = null;
     };
   }, [conversationId, loadTasksAndApprovals, refreshUnread]);
 
