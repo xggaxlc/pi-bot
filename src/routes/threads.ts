@@ -48,6 +48,16 @@ export function registerThreads(app: Hono, platform: Platform): void {
   });
 
   /**
+   * 开发者视图的「本轮提示词」（T-i / R-18）：最近一轮实际发给模型的正文，只读。
+   *
+   * 为什么单独一条路由、而不是塞进 `/api/threads/:conversationId`：这段正文可以很大，而普通聊天页一个字节都
+   * 不需要它 —— 单独一条，才有「开发者视图关着 = 0 字节」这条判据。空态（还没有任何一轮 / 会话不可读）也是 200。
+   */
+  app.get('/api/threads/:conversationId/prompt-preview', async (c) =>
+    c.json(await platform.promptPreview(c.req.param('conversationId'))),
+  );
+
+  /**
    * Storage cursors are opaque JSON objects; base64url keeps them URL-safe and opaque to the caller.
    * The route never interprets them beyond a shape check — direction rides inside the cursor.
    */

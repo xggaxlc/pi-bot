@@ -131,19 +131,24 @@ import type { RuntimeLock } from './runtime-lock.js';
 const log = createLogger('platform');
 const ctx: Context = BACKGROUND_CONTEXT;
 
+/** 一轮提示词的翻页：一页 50 条、最多 20 页（R-18）。工具输出能把一条输入压得很深，但不必读完整份会话。 */
+const PROMPT_PREVIEW_PAGE = 50;
+const PROMPT_PREVIEW_SCAN_PAGES = 20;
+
 /** Pid file for the single owner of `runtime.db` (see `runtime-lock.ts`). */
 const RUNTIME_LOCK = path.join(PATHS.data, '.runtime.lock');
 /** Timestamp of the last self-restart, so a permanently failing storage does not become a restart storm. */
 const RESTART_GUARD = path.join(PATHS.data, '.runtime-restart');
 
-import type { LiveStateView, ThreadAttachment, ThreadEntry, ThreadListener } from './live-view.js';
-import { contextTokensOfEntries, createLiveView } from './live-view.js';
+import type { LiveStateView, PromptPreviewView, ThreadAttachment, ThreadEntry, ThreadListener } from './live-view.js';
+import { contextTokensOfEntries, createLiveView, promptPreviewOf } from './live-view.js';
 
 
 export type {
   CompactionFailureView,
   CompactionView,
   LiveStateView,
+  PromptPreviewView,
   QueuedSubmission,
   ThreadAttachment,
   ThreadEntry,
@@ -2290,6 +2295,36 @@ export class Platform {
    * "user" means exactly what the UI shows. A read failure is logged and treated as "no user words": the only cost of
    * an empty answer is a missing `pin`, never a failed write (M-c).
    */
+  /**
+   * 开发者视图的「本轮提示词」（T-i / R-18）：最近一条发给模型的用户消息正文，逐字取自转录
+   * （`promptPreviewOf`，读的是 `model[0].content` —— provider 收到的那一份）。
+   *
+   * 三条约束：**只读**（不拼、不存、不进日志，正文本来就在转录里，每轮都要重放给模型）；拿不到就是明确空态
+   * （`empty`），绝不 500；翻页有上限 —— 一条长长的工具输出后面可能压着几十条 entry，这里翻到底也只是
+   * 「没有」而不是把整个会话读完。
+   */
+  async promptPreview(conversationId: string): Promise<PromptPreviewView> {
+    const empty = (reason: 'no-round' | 'unavailable'): PromptPreviewView => ({ conversationId, at: 0, empty: reason });
+    try {
+      const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
+      if (!conversation) return empty('unavailable');
+      let cursor: Cursor | undefined;
+      for (let page = 0; page < PROMPT_PREVIEW_SCAN_PAGES; page += 1) {
+        const chunk = await conversation.entries({ order: 'descending' }, PROMPT_PREVIEW_PAGE, cursor, ctx);
+        for (const record of chunk.items) {
+          const found = promptPreviewOf(record);
+          if (found) return { conversationId, ...found };
+        }
+        cursor = chunk.next;
+        if (!cursor) break;
+      }
+      return empty('no-round');
+    } catch (error) {
+      log.warn(`reading the prompt preview of ${conversationId} failed`, error);
+      return empty('unavailable');
+    }
+  }
+
   async lastUserMessage(conversationId: string): Promise<string> {
     try {
       const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
