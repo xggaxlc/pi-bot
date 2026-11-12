@@ -4050,3 +4050,19 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - 门禁（本分支）：见下面的四条（`npm run typecheck` / `npm run check:web` / `npm test`（1628 例，含本单新增的 4 例）/ `npm run test:empty-home`（1628 例）四条全绿）。
 - **回滚**：revert 本 PR（`test/fixtures/prompt-eval/cases.ts` 的 `gate` 字段、`scripts/prompt-eval.ts`、新增的 `scripts/prompt-eval-gate.ts` 与 `test/prompt-eval-gate.test.ts`、`docs/ops/prompt-eval.md` / `docs/ROADMAP.md` / 本条）。门禁回到「全量 13 条决定退出码」。无表、无迁移、无依赖，不改任何线上路径。
 - **风险**：① 边界是我划的：1–6 判「对模型敏感」、7–13 判「不敏感」，将来换代也可能让 blocking 翻面——那时该做的是看判据本身，不是重新分档；② 默认全量跑仍是 13 条（贵），只跑门禁要记得加 `--gate-only`；③ 观测档的数字随模型 / 网关漂移，基线只对记录的那个模型有效；④ 「observational 不卡门禁」意味着这六条**真的**可以长期红着没人管，只能靠 PR 里贴表的人自觉——若哪天需要它重新变成门槛，得先修 `bash cat` 那一类判据（PM 已明确不放宽，所以等价于「这六条短期内只是趋势」）。
+
+### D218. 日志按天切分走实例时区（修正 D158.4）
+
+- **日期**：2026-11-13
+- **状态**：已实现，待评审（分支 `feat/journal-instance-timezone`，PR #291；依赖 #288 的 `locale.timezone` / `resolveInstanceTimezone()`）
+- **背景**：D158.4 规定 journal 文件名用 UTC 日期，UTC+8 会在本地 08:00 才换天：本地凌晨 0–8 点的记录落进前一天的文件，行首 `HH:MM` 也是 UTC 时间。
+- **决定**：
+  1. 文件名日期和行首 `HH:MM` 按 `locale.timezone`；空或无效退回系统时区；每写一行现读设置（改设置不用重启，同一行的文件名与时间前缀不会不一致）。
+  2. 行尾 `m:` 仍是 UTC 瞬时（ISO）。
+  3. L1 条目 `m:YYYY-MM-DD`（M-c）仍按 UTC，本决定不动。
+  4. 已有 UTC 日期文件不迁移；改时区当天同一本地日可能分在两个文件。
+  5. 90 天检索按文件名的日历日判断，下界 `journalDay(now-90d)`、上界 `journalDay(now)`，都用实例时区；更早的文件留盘不删。
+- **不做**：不改 D158 原文；不重命名 / 合并旧 journal 文件；不动 `src/memory/store.ts` 的条目元数据日期；不碰 `prompts/events/user-prefix.md`。
+- **验证**：`test/memory-journal-timezone.test.ts`（UTC+8 在本地 00:00 换天而不是 UTC 00:00；`UTC` / `America/New_York` 各自在本地午夜换天；跨本地午夜两行落两个文件；设置项现读与清空；检索窗口上下界，含 UTC+8 本地 00:00–07:59 仍能检索到本地当天文件；端到端 `searchMemory` 命中本地当天文件）。`TZ=Asia/Shanghai` / `UTC` / `America/Los_Angeles` 下 `test/memory-*.test.ts` 都全绿。
+- **回滚**：revert 本 PR。按本地日期写出的 journal 文件留着即可（旧代码按 UTC 解析文件名，最多差一天），**不要删** `journal/` 目录。
+- **风险**：① 改时区当天会出现同一本地日分两个文件（第 4 条，接受）；② 检索窗口边界按实例时区算，改时区后窗口边界随之平移最多一天。

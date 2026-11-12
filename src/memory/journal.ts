@@ -74,11 +74,22 @@ export function journalDayOfPath(file: string): string | undefined {
   return JOURNAL_FILE.exec(path.basename(file))?.[1];
 }
 
-/** Whether a journal day is still inside the retrieval window; an unparsable day is never searched. */
-export function journalWithinWindow(day: string, now: number = Date.now()): boolean {
-  const at = Date.parse(`${day}T00:00:00Z`);
-  if (!Number.isFinite(at)) return false;
-  return at >= now - JOURNAL_RETENTION_DAYS * 86_400_000;
+/**
+ * Whether a journal day is inside the retrieval window (D218.5). Compared as **calendar days in the instance
+ * timezone** — the same calendar the file names are written in: lower bound `journalDay(now - 90d)`, upper bound
+ * `journalDay(now)`, both inclusive. (Parsing the name as UTC midnight was wrong once names became local days: in
+ * UTC+8 between local 00:00 and 07:59 "today" is one day ahead of the UTC date.) Files outside the window stay on
+ * disk; they are just not searched. An unparsable day is never searched.
+ */
+export function journalWithinWindow(
+  day: string,
+  now: number = Date.now(),
+  timeZone: string = resolveInstanceTimezone(),
+): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(Date.parse(`${day}T00:00:00Z`))) return false;
+  const oldest = journalDay(now - JOURNAL_RETENTION_DAYS * 86_400_000, timeZone);
+  const newest = journalDay(now, timeZone);
+  return day >= oldest && day <= newest;
 }
 
 /**

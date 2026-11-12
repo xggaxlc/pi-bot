@@ -18,7 +18,7 @@ process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
-const { appendJournalLine, journalDay, journalFile, utcDay } = await import('../src/memory/journal.js');
+const { appendJournalLine, journalDay, journalFile, journalWithinWindow, utcDay } = await import('../src/memory/journal.js');
 const { writeGlobalSettings } = await import('../src/domain/settings.js');
 const { resolveDefaultTimezone } = await import('../src/domain/cron.js');
 const { botMemoryDir } = await import('../src/config.js');
@@ -94,4 +94,36 @@ test('不传时区时读设置 locale.timezone（每次现读），清空后跟�
 
   writeGlobalSettings({ 'locale.timezone': null });
   assert.equal(journalDay(LOCAL_MIDNIGHT), journalDay(LOCAL_MIDNIGHT, resolveDefaultTimezone()));
+});
+
+test('D218.5 检索窗口：按实例时区的日历日比，下界 journalDay(now-90d)、上界 journalDay(now)', () => {
+  // UTC+8 本地 2026-01-05 00:30 / 07:59：本地「今天」比 UTC 日期（01-04）大一天，当天文件仍要能检索到。
+  for (const now of [Date.UTC(2026, 0, 4, 16, 30), Date.UTC(2026, 0, 4, 23, 59)]) {
+    assert.equal(journalWithinWindow('2026-01-05', now, UTC8), true, '本地今天的文件在窗口内');
+    assert.equal(journalWithinWindow('2026-01-04', now, UTC8), true);
+    assert.equal(journalWithinWindow('2026-01-06', now, UTC8), false, '上界：本地明天不在窗口内');
+  }
+  const now = Date.UTC(2026, 0, 4, 16, 30); // now - 90d = 2025-10-06T16:30Z = 本地 2025-10-07
+  assert.equal(journalWithinWindow('2025-10-07', now, UTC8), true, '下界含当天');
+  assert.equal(journalWithinWindow('2025-10-06', now, UTC8), false, '下界之前不搜');
+  // 同一时刻按 UTC 算：今天是 01-04，01-05 是「明天」。
+  assert.equal(journalWithinWindow('2026-01-04', now, 'UTC'), true);
+  assert.equal(journalWithinWindow('2026-01-05', now, 'UTC'), false);
+  // 解析不了的日期一律不搜。
+  for (const bad of ['', 'abc', '2026-1-5', '2026-13-45']) assert.equal(journalWithinWindow(bad, now, UTC8), false, bad);
+});
+
+test('D218.5 端到端：时区设成 UTC+8 时，本地今天的 journal 文件能被检索到', async () => {
+  writeGlobalSettings({ 'locale.timezone': UTC8 });
+  try {
+    const bot = platform.store.createBot({ name: 'JournalWindowBot' });
+    assert.equal(appendJournalLine({ botId: bot.id, text: '本地今天 journaltodayneedle', src: 'tool' }), true);
+    assert.ok(fs.existsSync(path.join(botMemoryDir(bot.id), 'journal', `${journalDay(Date.now(), UTC8)}.md`)));
+    platform.memory.reindex();
+    const dm = String((await platform.ensureDmThread(bot.id)).id);
+    const hit = await platform.searchMemory({ conversationId: dm, query: 'journaltodayneedle', scope: 'memory', via: 'tool' });
+    assert.match(hit, new RegExp(`· \\[journal ${journalDay(Date.now(), UTC8)}\\] .*journaltodayneedle`), hit);
+  } finally {
+    writeGlobalSettings({ 'locale.timezone': null });
+  }
 });
