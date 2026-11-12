@@ -11,6 +11,8 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-write-guard-'));
 process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 process.env.PI_BOT_ALLOWED_ORIGINS = 'https://bot-host.example.ts.net, not-an-origin';
+// G-1a / D185：Host 白名单闸门在写请求闸门之前，MagicDNS 名字要先登记，否则这里测的是 421 而不是 403。
+process.env.PI_BOT_ALLOWED_HOSTS = 'bot-host.example.ts.net';
 
 const { app, platform } = await import('../src/server.js');
 const { normalizeOrigin, parseAllowedOrigins, writeGuard } = await import('../src/routes/write-guard.js');
@@ -80,14 +82,20 @@ test('跨站 Origin 一律 403，且不建 Bot（含端口不一致、Origin: nu
     ['http://[2001:db8::2]:3210', '[2001:db8::1]:3210'],
     ['null', '192.0.2.10:3210'],
     ['file://', '192.0.2.10:3210'],
-    ['http://192.0.2.10:3210', '192.0.2.10:3210/evil'],
-    ['http://192.0.2.10:3210', 'evil.example@192.0.2.10:3210'],
   ];
   for (const [origin, host] of cases) {
     const res = await createBot({ 'content-type': JSON_TYPE, origin, host });
     assert.equal(res.status, 403, `${origin} vs ${host}`);
     const body = (await res.json()) as { code: string };
     assert.equal(body.code, 'forbidden_origin');
+  }
+  assert.equal(platform.store.listBots().length, before);
+
+  // 带路径 / userinfo 的 Host 根本不是一个主机名：G-1a 的 Host 闸门（D185）在写请求闸门**之前**就拒了，
+  // 状态码因此从 403 变成 421（仍然拒、仍然没建 Bot，安全属性不变）。
+  for (const host of ['192.0.2.10:3210/evil', 'evil.example@192.0.2.10:3210']) {
+    const res = await createBot({ 'content-type': JSON_TYPE, origin: 'http://192.0.2.10:3210', host });
+    assert.equal(res.status, 421, host);
   }
   assert.equal(platform.store.listBots().length, before);
 });
