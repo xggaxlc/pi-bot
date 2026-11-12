@@ -3677,3 +3677,34 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   `{"model":{"provider":"fake","modelId":"fb-spare"},"thinkingLevel":"medium", …}`（`document_revisions` 的 seq 18 base），时间线那条 note 的原话是 `主模型不可用，这个会话用 fake/fb-spare。`，助手答 `备用模型答复。`。
 - **回滚**：revert 本 PR（一个新文件 + `threads.ts` / `platform.ts` 两处接线 + 测试 + 文档；无表、无迁移、无配置，`bot.yaml` 不新增键）。回滚后 `fallbackModel` 又变回「只存不用」，段 1 的读写不受影响。
 - **风险**：① 标记只在内存里：重启后「主模型宕了」要等下一次失败才发现（已经切到备用的会话仍是备用，不受影响）；② 判据是文本匹配，provider 换文案就可能漏判 / 误判（漏判 = 不切，安全方向；误判 = 多切一次，额度类先判把最常见的那种挡掉）；③ 配了 `fallbackModel` 的 Bot 每次 run 开始多一次 `pi.live` 快照（没配的一个额外读都不做）；④ 切过去之后 `pi.agent.thinkingLevel` 与 `bot.yaml` 里写的不再相同 —— 文档记的是真用的值，UI 读的也是它。
+### D203. 工作卡上的「停止这一条」：判定收进 `lib/workStop`，后端一行没改（R-12）
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `feat/stop-single`；拆单 `docs/specs/remaining-work-plan.md` 的 R-12）
+- **背景**：W-g 的「两档停止」只落地了一档 —— D147 的「全部停止」（会话头部 + 预览弹窗）早在 C1-c 就有，而**单条**那一档（07-web-ux §3.4「工作卡上的『停止』只停这一项」）一直没入口。R-12 在拆单里被标成「规格缺口」，理由是 07-web-ux §3.4 只写了交互，没定接口形状 / 回执写给谁 / 与 `stopAllWork` 的并发。开工前核实了三件事，缺口因此消失：
+  1. **路由早就在**：`src/routes/tasks.ts` 的 `POST /api/tasks/:id/cancel`（自 588f2f9 起），编排是 `Platform.cancelTask` → `CollabService.cancelTask` → `WorkService.cancelTask`：落终态走唯一写口 `applyWorkStatus`（`queued→cancelled` / `running→cancelled`），然后 `cancelOwnedWork` 沿**目标行自己的工单会话**（`taskConversationId`）扫它派出去的下游、以及挂在那条会话上的分身。这正是 07-web-ux §3.4 说的「按 `parent_work_id` 级联」。
+  2. **失败也回 200**：`{ ok: false, message }`，`test/cancel-queued-phase.test.ts`（G-59 / D170）钉着这个形状 —— 改状态码就会动到那两条用例，本单不动。
+  3. **前端一个调用都没有**：`web/src` 里 grep 不到 cancel/stop 的任务路由（只有 `cancelScheduleRun`）。所以缺的是**入口**，不是接口。
+- **决定**：
+  1. **后端零改动**。不加路由、不改 `applyWorkStatus`、不碰 `stopAllWork`（那是「全停」，语义一字未动）。本单的「后端」工作就是**用真路由验证**已有编排单条停止时不级联兄弟行（见「验证」第 1 条）。
+  2. **判定放进新文件 `web/src/lib/workStop.ts`**，与 R-06/D190 对「插话 / 继续交代」的处理同形：`stopState()` 是唯一判据（`queued` / `running` 才给入口，四个终态一律 `null` —— 后端对它们只回「已结束，不能再取消」），`stopAffordance()` 把动作 + 文案（`STOP_LABELS.stop = '停止这一条'`）+ 路由三者绑在一起，`cardStopAffordance()` 只做适配（没有看板行 / 分身卡 / 状态未知 → `null`）。**卡片里不写第二份 `status === …`**。
+  3. **路由字符串只有一处**：`stopPath(taskId)`。`runWorkStop()` 直接调 `api()`，不从 `api.ts` 加 `stopTask()` —— 那会形成 `api.ts ↔ workStop.ts` 的循环 import（`continue.ts` 能被 `api.ts` 引用是因为它不反向引 `api`）。
+  4. **`ok` 只认响应体**：这条路由失败也是 HTTP 200（见背景第 2 条），所以 `runWorkStop` 明确把 `{ok:false}` 当失败、把服务端原话带回去画在卡上，不吞。
+  5. **重入闸复用 `createWorkGestureGate()`**（`lib/workGesture` 的同一个工厂，`Set` 语义：同一个 tick 里的两次点击都读得到最新集合）。闸在 `runWorkStop` 里，不在组件里 —— 组件只持有实例、用 `onStart` 置灰按钮。
+  6. **卡片**：`WorkCard` 加一颗按钮（`data-work-stop`），在飞写「停止中…」并置灰，失败原因单独一行（`role="alert"`，`data-work-stop-error`）；接线走 `ChatEntryRow`（行 memo 的比较表加 `stopPending` / `stopError` / `onStopWork` 三项）与 `ChatMessageList`（状态 + 闸的持有者），行本身随 SSE 的 `task` 事件变成「已停止」，不本地改状态。
+  7. **`stoppableCount` 不改代码**：行一落 `cancelled` 就不在 `IN_FLIGHT` 里，数字自己归零。用真行把这件事钉住（而不是改函数去「减一」）。
+- **不做**：不改 `continue.ts` / `continueAffordance()`（D190）；不改 `stop_all_work` 的语义与文案；不动 `prompts/budget.json` 与 `web/budget.json`；不给分身卡加停止（`POST /api/subagents/:id/cancel` 是另一条路由）；不在 `WorkCardDetail`（详情弹窗）里加入口（本单只做卡片）；不做「撤销」toast（取消本来就不可撤销，07-web-ux §4 的 toast 撤销只覆盖可撤销动作）；不加确认框（§4 明确「停止单个任务直接做」）。
+- **验证**：`test/stop-single.test.ts`（新，5 例，全部走真路由 / 真行，不 stub 编排）——
+  ① **正控**：同一会话三条 `running`（各带自己的 `runtimeTaskId`），停中间那条 → 目标 `cancelled`、`progress = 已取消：用户停止`、另外两条仍 `running` 且 `progress` 未动，而且**只有目标那只运行时任务收到 abort**；同时 `stoppableTaskCount` 从 3 → 2。
+  ② **inbound**：别人派给我的一行（`toBotId` = 我）+ 它在自己工单会话里派出去的下游 → 停 inbound：目标与下游都 `cancelled`（D131 的 parent 级联照旧）、两只运行时任务都被 abort；`stoppableCount` 停前 1（inbound 自己不计入，G-24 口径）→ 停后 **0**。再点一次回 `ok:false`「已结束」，行不写第二遍。
+  ③ **前端闸**：同一个 tick 点两下 → 只打一次请求、`onStart` 只回调一次、第二次 `{sent:false, skipped:true}`；第一次落地后再点照常发（闸不是永久锁死）。
+  ④ **200 + `ok:false`** 不算成功，原话带出来。
+  ⑤ **渲染**（`renderUi` 真渲染）：`running` / `queued` 各有恰好一颗 `data-work-stop` 且文案是「停止这一条」；`completed` / `failed` / `cancelled` / `timeout`、分身卡、状态未知（D189）、没有看板行、父组件没接动作 —— 七种情形都是 0 颗；在飞写「停止中…」、失败原因画在卡上。
+  **突变对照（实测，两次都还原后复跑全绿）**：
+  - 把取消路由改成「顺手把同会话其它 `running` 也停掉」→ ① **红**（1 挂 4 过）。这正是本单存在的意义：单条停止只影响目标行。
+  - 去掉 `runWorkStop` 里的重入闸 → ③ **红**（断言写在 `await` 之前，闸一没就当场 2 次请求，不是等超时）。
+  **「全部停止」回归**：`test/stop-all.test.ts` / `stop-all-scheduled.test.ts` / `stop-all-self-call.test.ts` / `stop-order.test.ts` / `stoppable-count.test.ts` / `web-render-stop-all.test.ts` 一条没改、全绿（`npm test` 全量见 PR）。
+  **五条门禁**（mac，asdf node 24.22.1）：`typecheck` / `check:web` / `npm test` / `test:empty-home`（带三个 `GIT_CONFIG_*`）/ `prompt:snapshot` —— 数字见 PR 回执。
+  **体积**：`check:web` 入口 62.8 KiB、首屏 JS 合计 **229.5 KiB / 260**（余 30.5 KiB）、CSS 11.3 KiB、最大懒加载 38.4 KiB（`SettingsModal`）。相对 D199 记录的 228.9 KiB 是 +0.6 KiB，`web/budget.json` 一个数没动。
+- **回滚**：revert 本单（纯前端 + 文档：`lib/workStop.ts` 新文件、`WorkCard` / `ChatEntryRow` / `ChatMessageList` 三个文件、一个测试、两份文档）。无表、无列、无接口、无事件、无预算变更；旧前端不认这颗按钮，后端路由本来就在，回滚后只是又没人调它。
+- **风险**：① 单条停止对 **inbound** 行同样可见（§3.4 第 5 条要求每条「别人派来的」都能单独停止），点下去会真的停掉别人派给我的活且没有确认框 —— 按 §4「停止单个任务直接做」的口径，但它确实影响另一个 Bot 的产出；② 卡片底部按钮到 3 颗（插话/继续 + 停止 + 打开详情），07-web-ux §4 的「工作卡最多 2 个，其余收进 ⋯」本单没做（收 ⋯ 要新弹层，改动面更大）；③ 详情弹窗（`WorkCardDetail`）还没有停止入口，从卡片点进详情后要回到卡片才能停；④ 后端对 `running` 且**没有** `runtimeTaskId` 的行（「继续」轮的空档）走的是排队阶段那条分支，`progress` 会写成「已取消（未启动）」—— 文案与真实状态略有出入（G-59 既有行为，本单没动）。
