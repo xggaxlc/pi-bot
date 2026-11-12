@@ -16,6 +16,7 @@ import {
   Database,
   Info,
   Server,
+  CalendarClock,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import type { BotConfig, BotTemplateSummary, BackupStatusPayload, CompactionPolicy, SecurityPayload, SecurityPolicy, SettingSpec, SettingsPayload, TrashPayload, UploadsUsagePayload } from '../../types';
@@ -64,7 +65,19 @@ interface SettingsModalProps {
   onTabChange?: (tab: TabId) => void;
 }
 
-type TabId = 'general' | 'providers' | 'environments' | 'mcp' | 'context' | 'limits' | 'security' | 'skills' | 'templates' | 'data' | 'about';
+type TabId =
+  | 'general'
+  | 'providers'
+  | 'environments'
+  | 'mcp'
+  | 'context'
+  | 'limits'
+  | 'schedule'
+  | 'security'
+  | 'skills'
+  | 'templates'
+  | 'data'
+  | 'about';
 
 const TABS: Array<{ id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'general', label: '通用', icon: SlidersHorizontal },
@@ -73,6 +86,7 @@ const TABS: Array<{ id: TabId; label: string; icon: React.ComponentType<{ classN
   { id: 'mcp', label: 'MCP 服务', icon: Boxes },
   { id: 'context', label: '上下文', icon: Gauge },
   { id: 'limits', label: '运行限制', icon: Timer },
+  { id: 'schedule', label: '定时任务', icon: CalendarClock },
   { id: 'security', label: '安全', icon: ShieldAlert },
   { id: 'skills', label: '技能', icon: Sparkles },
   { id: 'templates', label: '模板', icon: LayoutTemplate },
@@ -85,6 +99,12 @@ const TABS: Array<{ id: TabId; label: string; icon: React.ComponentType<{ classN
  * 把表格塞进来会直接吃掉「最大懒加载 chunk」的余量（`web/budget.json` 不许上调）。
  */
 const UsageSection = lazy(() => import('./UsageSection').then((m) => ({ default: m.UsageSection })));
+
+/**
+ * 全局定时任务页（R-09 / D199）：整页是自己的 chunk。设置弹窗本体已经是 38.3 KiB 的懒加载块，
+ * 把一张跨 Bot 的总表塞进来会顶穿「最大懒加载 chunk」的余量（`web/budget.json` 不许上调）。
+ */
+const ScheduleTab = lazy(() => import('./ScheduleTab').then((m) => ({ default: m.ScheduleTab })));
 
 /** 上下文 tab 里单独摆放的两个键，其余同组项进「高级」。 */
 const PINNED_CONTEXT_KEYS = ['compaction.enabled', 'compaction.triggerTokens'];
@@ -715,6 +735,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   }}
                   onChanged={() => void onTemplatesChanged?.()}
                 />
+              ) : tab === 'schedule' ? (
+                // 全局定时任务总表（R-09 / D199）：不依赖 settings payload，整页在自己的 chunk 里。
+                <Suspense fallback={<p className="text-[11px] text-zinc-400">正在读定时任务…</p>}>
+                  <ScheduleTab bots={bots} />
+                </Suspense>
               ) : loading && !payload ? (
                 <div className="h-full flex items-center justify-center text-zinc-400">读取设置中…</div>
               ) : loadError ? (
@@ -836,7 +861,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          {tab !== 'skills' && tab !== 'templates' && tab !== 'providers' && tab !== 'environments' && tab !== 'about' && (
+          {tab !== 'skills' && tab !== 'templates' && tab !== 'providers' && tab !== 'environments' && tab !== 'about' && tab !== 'schedule' && (
           <div className="px-4 sm:px-6 py-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] border-t border-zinc-100 bg-[#fafafa] flex items-center justify-between gap-3">
             <div className="min-w-0 flex items-center gap-1.5 text-[11px]">
               {retentionConfirm ? (

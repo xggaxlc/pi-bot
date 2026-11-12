@@ -1,0 +1,310 @@
+import React, { useEffect, useMemo, useSyncExternalStore } from 'react';
+import { AlertCircle, CalendarClock, ChevronDown, History, Pause, Play, RefreshCw } from 'lucide-react';
+import {
+  createScheduleTabStore,
+  scheduleDeliverLabel,
+  scheduleLastLabel,
+  scheduleNextLabel,
+  scheduleStateLabel,
+  scheduleToggleLabel,
+  formatScheduleTime,
+  reportStatusLabel,
+  skipReasonLabel,
+} from '../../lib/scheduleRun';
+import type { ScheduleAction, ScheduleRunsEntry, ScheduleTabState } from '../../lib/scheduleRun';
+import type { ScheduledTask } from '../../types';
+
+/**
+ * W-j 全局定时任务页（R-09 / D199）：设置里的一个**页签**，把那四条现成路由画成一张跨 Bot 的总表。
+ *
+ * 两层结构（同 `UsageSection`，不是为了分层而分层）：
+ * - `ScheduleTableView` 是纯展示：状态进、HTML 出，**没有 effect、不发请求** —— 单测用
+ *   `renderToStaticMarkup` 直接喂状态就能钉住显示口径（`test/web-render-schedule-tab.test.ts`）。
+ * - `ScheduleTab` 只是把 `lib/scheduleRun` 的 store 接到 React 上：什么时候发请求全在 store 里，
+ *   所以「展开前没有 `/runs`、展开后恰好一次」是**可测的行为**而不是注释里的承诺。
+ *
+ * 整个文件在 `SettingsModal` 里是 `lazy(() => import('./ScheduleTab'))` 的独立 chunk：
+ * 设置弹窗本体已是 38.3 KiB（预算 42.0），块级新页面不能再往里塞。
+ *
+ * 送达方式只显示一行字，**没有控件**：`PATCH` 的 patch 类型里没有 `deliver`（见 `lib/scheduleRun`）。
+ */
+
+/** 某一行计划所属 Bot 的名字：`/api/schedules` 只给 `botId`，名字由设置弹窗的 `/api/bots` 带下来。 */
+export interface ScheduleBotOption {
+  id: string;
+  name: string;
+}
+
+export interface ScheduleTableViewProps {
+  state: ScheduleTabState;
+  bots?: readonly ScheduleBotOption[];
+  /** 三个回调都由连服务那层接；不传就是纯展示（单测）。 */
+  onReload?: () => void;
+  onToggleRuns?: (id: string) => void;
+  onAction?: (id: string, action: ScheduleAction) => void;
+}
+
+const STATE_BADGE: Record<string, string> = {
+  执行中: 'bg-blue-50 text-blue-700 border-blue-200/70',
+  启用中: 'bg-emerald-50 text-emerald-700 border-emerald-200/70',
+};
+
+const META_ROW = 'flex items-center justify-between gap-2 tabular-nums';
+const ACTION_BUTTON =
+  'inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[10.5px] font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0';
+
+/** 一行「标签 + 值」（下次触发 / 上次执行 / 累计次数）。 */
+const Meta: React.FC<{ label: string; value: string; testId?: string }> = ({ label, value, testId }) => (
+  <div className={META_ROW} data-testid={testId}>
+    <span className="flex-shrink-0 text-zinc-400">{label}</span>
+    <span className="truncate text-zinc-700 font-medium">{value}</span>
+  </div>
+);
+
+/** 展开后的运行记录：三种状态各一句人话，都不占版式。 */
+const RunsList: React.FC<{ entry?: ScheduleRunsEntry; timezone: string }> = ({ entry, timezone }) => {
+  if (!entry || entry.status === 'loading') {
+    return (
+      <p className="text-[10.5px] text-zinc-400" data-testid="schedule-runs-loading">
+        正在读运行记录…
+      </p>
+    );
+  }
+  if (entry.status === 'error') {
+    return (
+      <p role="alert" className="text-[10.5px] text-rose-600" data-testid="schedule-runs-error">
+        {entry.error}
+      </p>
+    );
+  }
+  if (entry.runs.length === 0) {
+    return (
+      <p className="text-[10.5px] text-zinc-400" data-testid="schedule-runs-empty">
+        还没有运行记录。
+      </p>
+    );
+  }
+  return (
+    <ul className="space-y-0.5" data-testid="schedule-runs">
+      {entry.runs.map((run) => {
+        const failed = run.status === 'failed' || run.status === 'timeout';
+        return (
+          <li key={run.id} className="flex items-center justify-between gap-2 text-[10.5px] tabular-nums">
+            <span className="truncate text-zinc-600">
+              {formatScheduleTime(run.scheduledAt ?? run.startedAt, timezone) || '时间未知'}
+              <span className="ml-1 text-[9.5px] text-zinc-400">{run.trigger === 'manual' ? '手动' : '定时'}</span>
+            </span>
+            <span className={failed ? 'text-rose-600' : 'text-zinc-500'}>
+              {reportStatusLabel(run.status)}
+              {run.status === 'skipped' ? `（${skipReasonLabel(run.skipReason)}）` : ''}
+            </span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+};
+
+/**
+ * 纯展示层：状态进、HTML 出（没有 effect、不发请求，SSR 能直接渲染）。连服务的是 {@link ScheduleTab}。
+ */
+export const ScheduleTableView: React.FC<ScheduleTableViewProps> = ({
+  state,
+  bots = [],
+  onReload,
+  onToggleRuns,
+  onAction,
+}) => {
+  return (
+    <div className="space-y-3" data-testid="schedule-section">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <h3 className="font-medium text-zinc-800">定时任务</h3>
+          <p className="mt-1 text-[11px] text-zinc-400 leading-relaxed">
+            所有 Bot 的计划都在这里。暂停只停自动触发，不影响「立即运行」；运行记录在展开时才读。
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => onReload?.()}
+          className="flex shrink-0 items-center gap-1 rounded-lg border border-zinc-200 px-2 py-1 text-[11px] text-zinc-600 hover:bg-zinc-50"
+        >
+          <RefreshCw className="h-3 w-3" />
+          刷新
+        </button>
+      </div>
+
+      {state.status === 'loading' ? (
+        <p className="text-[11px] text-zinc-400" data-testid="schedule-loading">
+          正在读定时任务…
+        </p>
+      ) : state.status === 'error' ? (
+        <div className="flex items-start gap-1.5" data-testid="schedule-error">
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-rose-500" />
+          <div className="min-w-0">
+            <p role="alert" className="text-[11px] leading-relaxed text-rose-600">
+              {state.listError}
+            </p>
+            <button
+              type="button"
+              onClick={() => onReload?.()}
+              className="mt-1 rounded-lg border border-zinc-200 px-2 py-0.5 text-[10.5px] text-zinc-700 hover:bg-zinc-50"
+            >
+              重新读取
+            </button>
+          </div>
+        </div>
+      ) : state.plans.length === 0 ? (
+        <div
+          className="flex flex-col items-center rounded-xl border border-dashed border-zinc-200 bg-zinc-50/60 px-3 py-4 text-center"
+          data-testid="schedule-empty"
+        >
+          <CalendarClock className="mb-1 h-5 w-5 text-zinc-300" />
+          <p className="text-xs font-medium text-zinc-600">还没有任何定时计划。</p>
+          <p className="mt-0.5 text-[10.5px] leading-relaxed text-zinc-400">
+            在侧栏 Bot 的「定时任务」里点「新建」，或直接在聊天里说「每天早上 9 点帮我巡检并汇报」。
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-2" data-testid="schedule-list">
+          {state.plans.map((plan) => (
+            <ScheduleRow
+              key={plan.id}
+              plan={plan}
+              botName={bots.find((bot) => bot.id === plan.botId)?.name ?? plan.botId}
+              expanded={state.expandedId === plan.id}
+              runs={state.runs[plan.id]}
+              busy={state.busyId === plan.id}
+              actionError={state.actionError?.id === plan.id ? state.actionError.text : ''}
+              onToggleRuns={onToggleRuns}
+              onAction={onAction}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+/** 一张计划卡：标题 / Bot / 计划 / 状态 / 三个数字 / 三条动作 / 展开的运行记录。 */
+const ScheduleRow: React.FC<{
+  plan: ScheduledTask;
+  botName: string;
+  expanded: boolean;
+  runs?: ScheduleRunsEntry;
+  busy: boolean;
+  actionError: string;
+  onToggleRuns?: (id: string) => void;
+  onAction?: (id: string, action: ScheduleAction) => void;
+}> = ({ plan, botName, expanded, runs, busy, actionError, onToggleRuns, onAction }) => {
+  const status = scheduleStateLabel(plan);
+  return (
+    <div
+      className={`space-y-1.5 rounded-xl border p-2.5 ${
+        plan.enabled ? 'border-zinc-200 bg-white' : 'border-zinc-200/60 bg-zinc-50/70'
+      }`}
+      data-testid="schedule-row"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex items-center gap-1.5">
+            <span className="truncate text-xs font-medium text-zinc-900">{plan.title}</span>
+            <span className="shrink-0 rounded bg-zinc-100 px-1 py-0.5 text-[9.5px] text-zinc-500">{botName}</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+            <span className="rounded bg-zinc-100/90 px-1.5 py-0.5 font-medium text-zinc-700">
+              {plan.scheduleSummary}
+            </span>
+            {plan.kind === 'cron' && (
+              <span className="font-mono text-[10px] text-zinc-400">{plan.cronExpr}</span>
+            )}
+            <span className="text-[10px] text-zinc-400">{scheduleDeliverLabel(plan.deliver)}</span>
+          </div>
+        </div>
+        <span
+          className={`shrink-0 whitespace-nowrap rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${
+            STATE_BADGE[status] ?? 'border-zinc-200/60 bg-zinc-100 text-zinc-500'
+          }`}
+        >
+          {status}
+        </span>
+      </div>
+
+      <div className="space-y-0.5 rounded-lg border border-zinc-100 bg-zinc-50/90 px-2 py-1.5 text-[10.5px]">
+        <Meta label="下次触发" value={scheduleNextLabel(plan)} testId="schedule-next" />
+        <Meta label="上次执行" value={scheduleLastLabel(plan)} testId="schedule-last" />
+        <Meta label="累计次数" value={`${plan.runCount} 次`} testId="schedule-count" />
+      </div>
+
+      <div className="flex items-center justify-between gap-2 border-t border-zinc-100 pt-1.5">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onAction?.(plan.id, plan.enabled ? 'pause' : 'resume')}
+            className={`${ACTION_BUTTON} text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900`}
+            data-testid="schedule-toggle"
+          >
+            {plan.enabled ? <Pause className="h-2.5 w-2.5" /> : <Play className="h-2.5 w-2.5" />}
+            <span>{scheduleToggleLabel(plan.enabled)}</span>
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onAction?.(plan.id, 'run')}
+            className={`${ACTION_BUTTON} bg-zinc-100 text-zinc-700 hover:bg-zinc-200/80`}
+            data-testid="schedule-run"
+          >
+            <RefreshCw className="h-2.5 w-2.5" />
+            <span>立即运行</span>
+          </button>
+        </div>
+        <button
+          type="button"
+          onClick={() => onToggleRuns?.(plan.id)}
+          aria-expanded={expanded}
+          className="inline-flex shrink-0 items-center gap-1 rounded-lg px-1.5 py-1 text-[10.5px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800"
+          data-testid="schedule-runs-toggle"
+        >
+          <History className="h-3 w-3" />
+          <span>运行记录</span>
+          <ChevronDown className={`h-3 w-3 transition-transform ${expanded ? 'rotate-180' : ''}`} />
+        </button>
+      </div>
+
+      {actionError && (
+        <p role="alert" className="text-[10.5px] leading-relaxed text-rose-600" data-testid="schedule-action-error">
+          {actionError}
+        </p>
+      )}
+
+      {expanded && (
+        <div className="rounded-lg border border-zinc-100 bg-white px-2 py-1.5">
+          <RunsList entry={runs} timezone={plan.timezone} />
+        </div>
+      )}
+    </div>
+  );
+};
+
+/**
+ * 连服务的那一层：`useSyncExternalStore` 把 store 的快照接到 React 上，**没有别的状态**。
+ * 挂载时只 `start()`（一次 `GET /api/schedules`）；`/runs` 只有点了「运行记录」才会发。
+ */
+export const ScheduleTab: React.FC<{ bots?: readonly ScheduleBotOption[] }> = ({ bots = [] }) => {
+  const store = useMemo(() => createScheduleTabStore(), []);
+  const state = useSyncExternalStore(store.subscribe, store.get, store.get);
+  useEffect(() => {
+    void store.start();
+  }, [store]);
+
+  return (
+    <ScheduleTableView
+      state={state}
+      bots={bots}
+      onReload={() => void store.start()}
+      onToggleRuns={(id) => void store.toggleRuns(id)}
+      onAction={(id, action) => void store.act(id, action)}
+    />
+  );
+};

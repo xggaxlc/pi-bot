@@ -152,6 +152,12 @@ export async function continueTask(taskId: string): Promise<ContinueTaskResult> 
   return api<ContinueTaskResult>(continuePath(taskId), { method: 'POST' });
 }
 
+/** `GET /api/schedules`：跨 Bot 的一张总表（R-09）；传 `botId` 就只有那一个 Bot 的。 */
+export function listSchedules(botId?: string): Promise<ScheduledTask[]> {
+  const query = botId ? `?botId=${encodeURIComponent(botId)}` : '';
+  return api<ScheduledTask[]>(`/api/schedules${query}`);
+}
+
 export function createSchedule(payload: ScheduleDraftPayload & { botId: string; title: string; prompt: string }): Promise<ScheduledTask> {
   return api<ScheduledTask>('/api/schedules', {
     method: 'POST',
