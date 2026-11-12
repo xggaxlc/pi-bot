@@ -3882,7 +3882,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 ### D216. W-l 段 2：记忆页只读（`MemoryTab`）；journal 的注释在后端剥、倒序在展示层（R-10）
 
 - **日期**：2026-11-12
-- **状态**：已实现，待评审（分支 `feat/memory-tab`；拆单 `docs/specs/remaining-work-plan.md` 的 R-10 段 2，段 1 是 D202）
+- **状态**：已实现，待评审（分支 `feat/memory-tab` / PR #284；拆单 `docs/specs/remaining-work-plan.md` 的 R-10 段 2，段 1 是 D202）
 - **背景**：段 1（D202）把「怎么解析 / 怎么剥 / 怎么数」收成 `web/src/lib/memoryMeta.ts` 的三个纯函数，页面本身没做：设置里没有「记忆」页签，`MEMORY.md` 的日期 / 来源 / pin 在界面上看不见，`journal/*.md` 连入口都没有。落地时撞上两个规格没写死的口子：
   1. **journal 一条 HTTP 面都没有**：`GET /api/memory/:scope` 读的是 L1 主文件（`fileFor()`）、`…/topics/:name` 被 `safeTopicName` 的 `basename` 挡在 `topics/` 里、`/api/memory-search` 要 query 且只返回拼好的一段文字、`GET /api/bots/:id` 也只给主文件。
   2. **journal 行的注释不是 L1 条目那个形状**：`appendJournalLine()` 写的是 `<!-- m:2026-11-12T14:50:00.000Z src:ui -->`，而段 1 的正则（= 后端 `ENTRY_META_SOURCE`）要求 `m:<day>` 之后直接 `\s+src:` —— 所以 `stripMemoryMeta()` 对 journal 行**匹配不上**，只靠它做不到「注释原文不进 DOM」。
