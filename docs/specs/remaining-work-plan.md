@@ -33,7 +33,7 @@
 | R-11 | W-m 技能页（来源 / 文件清单 / `skill_save` 产物标记 / 提升审批）（**D195：暂缓**） | ~~P3~~ **暂缓** | 1.5 人日 | **K-b / K-d 未实现**（现在只有 `GET /api/skills/:botId` 一条只读路由，`src/routes/skills.ts:12`） | 待 K-b/K-d 定；预估 `web/src/features/settings/SkillsTab.tsx`、`src/routes/skills.ts` | 依赖未齐，**不排期**；K-b 落地后按「来源枚举 + 文件清单条数 + 提升需审批卡确认」三条写判据 | 07-web W-m、04-spec-skills |
 | R-12 | W-g 剩余：单条停止（第二档） | P2 | 1.0 人日（2 段） | 规格缺口，见 §3.5 | `web/src/features/board/WorkCard.tsx`、`web/src/lib/stoppableCount.ts`、`src/routes/tasks.ts`、`test/stop-single.test.ts`（新） | 单条停只影响目标行：同会话另外两条 `running` 仍是 `running`；inbound 行停完后 `stoppableCount` 归零；「全部停止」现有用例不改 | 07-web-ux §3.4、07-web W-g |
 | R-13 | 状态收口：把已落地的项写回 ROADMAP / 00-overview | P2 | 0.5 人日（1 段） | — | `docs/ROADMAP.md`、`docs/archive/refactor/00-overview.md` | `ROADMAP.md` 里不再出现「M-b…M-e 未开始」「W-c/W-e/W-w 未开始」；`00-overview.md` 第 29 行不再写 G-2/G-3「待评审」；`node scripts/check-docs-links.mjs` 0 broken | 本篇 §7 |
-| R-14 | G-8 备用模型 `fallbackModel` | P2 | 2.0 人日（3 段） | — | `src/domain/types.ts`、`src/domain/store.ts`（`BOT_FIELDS`）、`src/runtime/threads.ts`、`test/fallback-model.test.ts`（新） | ① 没配这个键时 `bot.yaml` 不多字段、行为与现在逐字一致；② 新会话 + 主模型 503 → `pi.agent.model` 是备用，思考档被重钳，时间线有那句 note；③ **已有助手消息的会话不换**、`failure_reason` 仍是 `provider_error`；④ 同 provider 的 `insufficient_quota` / 401 不置标记；⑤ 保存 Bot 其它字段后 `fallbackModel` 还在（这条最容易漏：`BOT_FIELDS` 白名单 + `getBot` 显式解析） | 09-spec-g7-g13 §3 |
+| R-14 | G-8 备用模型 `fallbackModel` | P2 | 2.0 人日（3 段） | 分段落地：**段 1 = 配置面（D194，已合）**；**段 2 = 线程层切换（D201，已合，判据与切换点见 [`architecture/backend-structure.md`](../architecture/backend-structure.md) 的「备用模型：什么时候切、什么时候不切」）**；**段 3 = 设置页 UI 未做** | `src/domain/types.ts`、`src/domain/store.ts`（`BOT_FIELDS`）、`src/runtime/threads.ts`、`test/fallback-model.test.ts`（新） | ① 没配这个键时 `bot.yaml` 不多字段、行为与现在逐字一致；② 新会话 + 主模型 503 → `pi.agent.model` 是备用，思考档被重钳，时间线有那句 note；③ **已有助手消息的会话不换**、`failure_reason` 仍是 `provider_error`；④ 同 provider 的 `insufficient_quota` / 401 不置标记；⑤ 保存 Bot 其它字段后 `fallbackModel` 还在（这条最容易漏：`BOT_FIELDS` 白名单 + `getBot` 显式解析） | 09-spec-g7-g13 §3 |
 | R-15 | G-11 日志关联（`botId` / `conversationId` / `taskId` / `traceId`） | P3 | 1.5 人日（3 段） | —（C1-i 已合，入口已在 `collab-service.ts` 等） | `src/log.ts`、`src/cli/index.ts`、`src/cli/logs.ts`、4 个 Service 入口的包裹、`test/log-context.test.ts`（新） | ① 用户发一条消息时那行日志带 `botId` + `conversationId`；② `host-guard` 拒绝日志**不带**这两个字段；③ 未设 `PI_BOT_LOG_FORMAT` 时行首仍是 `[时间] LEVEL`；④ `logs --work <id>` 能滤出该会话、滤不出正文里只是提到这个 id 的行；⑤ `extra` 为 `Error` 时栈还在、JSON 里没有钥匙字段 | 09-spec-g7-g13 §5 |
 | R-16 | G-13 浏览器端到端冒烟（CDP，不引 Playwright） | P3 | 1.0 人日（2 段） | — | `scripts/smoke-web.mjs`（新）、`package.json`（`smoke:web`）、`docs/release/*` 发版清单 | ① 找不到 Chrome 退出码 **2**；② 起临时数据目录 + 脚本化模型，`/health` 200 之后才开浏览器；③ `#chat-input` 送出后 20 秒内页面出现 `smoke-ok`；④ 超时/未捕获异常 → 退出码 1；⑤ `finally` 里三个进程都退出、端口立刻可再绑；⑥ 不写 git 钩子、不改 `ci.yml`、不加 devDependency | 09-spec-g7-g13 §6 |
 | R-17 | G-12 数据导出 + 删除级联（两半，见 §5.3） | **P2** | 2.5 人日（3 段） | ~~删除范围待拍板~~ **已拍板（D195）** | `src/routes/bots.ts`、`src/domain/store.ts`、`src/runtime/threads.ts`、`src/domain/db.ts`、`web/src/features/settings/*`、`test/delete-bot-cascade.test.ts`（新）、`test/bot-export.test.ts`（新） | ① 删除后 `runtime.db` 该 bot 的 conversation 行 = 0、`thread_index` 行 = 0、`work_items.from/to` 行数按拍板口径（见 §5.3）对得上；② 同一 id 重建 Bot 后对话为空；③ 导出 zip 里含 SOUL / 记忆 / 技能 / 会话 Markdown，条目数与库内对得上；④ 反向对照：不勾「连对话一起删」时两个库的行**仍在** | 09-gaps §G-12、10-spec-phase3 |
@@ -305,7 +305,7 @@ R-03 / R-06 / R-08 / R-09 / R-10 都会往 `web/src` 加代码。规矩沿用 [0
 |---|---|---|---|---|
 | 1 | **C9-2 每日预算**：要不要做、默认开还是关、超限只拦后台工作还是连 DM 一起拦 | **做，默认关，只拦新的后台工作**（DM 照常），见 §2.4 | R-04 | R-04 不排期；R-01…R-03 不受影响 |
 | 2 | **G-12 删除口径**：「删除 Bot」要不要默认连 `runtime.db` 会话一起删？还是加一个勾选项？回收站清空时要不要连带清库？ | **默认不删正文，但加「连同对话一起删」的勾选项；同一 id 重建时不允许接回旧对话**——具体开关是让 `ensureDmThread` 不复用残留的 `thread_index` 行（实测「历史复活」的全部原因就是它），再按口径批处理 `work_items` / `thread_index`（**标记，不是物理删**，账本要留） | R-17 段 1 / 段 2 | R-17 只能做导出那一半，删除级联不动 |
-| 3 | **G-12 保留期**：删掉的 Bot 的会话在库里留多久（跟着 `TRASH_RETENTION_DAYS`？还是永久？） | 跟回收站同一天数（现在 30 天），过期随 `MaintenanceService` 清库 | R-17 段 1 | 同上 |
+| 3 | **G-12 保留期**：删掉的 Bot 的会话在库里留多久（跟着 `TRASH_RETENTION_DAYS`？还是永久？） | 跟回收站同一天数（`TRASH_RETENTION_DAYS`，代码里是 7 天），过期随 `MaintenanceService` 清库 | R-17 段 1 | 同上 |
 | 4 | **W-m 要不要做**：它阻塞在 K-b / K-d 上，而后两项一直没排 | **先不做**，等 K-b / K-d 进 master 再开 | R-11 | R-11 一直挂起（不占排期） |
 | 5 | **W-g 单条停止要不要做**（规格缺口，见 §3.5） | **要**，但先让架构师补三行接口形状；否则开发只能自己发明 | R-12 | R-12 不排期 |
 | 6 | **G-13 冒烟放不放发版门槛** | **不放**（退出码 2 = 没跑），只作为发版前人工跑一次 | R-16 | 若放进门槛，没装 Chrome 的机器会卡住发版 |
@@ -319,7 +319,7 @@ R-03 / R-06 / R-08 / R-09 / R-10 都会往 `web/src` 加代码。规矩沿用 [0
 | 1 | **C9-2 每日预算**（原 R-04） | **不做**。用户原话：「不做了 不要搞这么复杂」 | R-04 从排期里撤掉，不写代码；`usage_daily` 只读不拦，R-01…R-03 照旧 |
 | 2 | **W-m 技能页**（原 R-11） | **暂缓**。用户「我不知道要做什么」= 没有需求；前置 K-b / K-d 也没实现 | 不排期；等 K-b / K-d 进 master 且用户提出具体诉求再开 |
 | 3 | **G-12 删除口径**（原 R-17 拍板项） | **做**。用户「可以」 | 导出 zip + 删除时**显式勾选**「连同对话一起删」，**默认不删**；同一 id 重建后**不接回旧对话**（不复用残留 `thread_index` 行）；按 §9 原建议的口径批处理（**标记位，不物理删**，账本要留） |
-| 4 | **G-12 保留期** | 跟回收站同一天数（现在 30 天），过期随 `MaintenanceService` 清库 | 同上，R-17 段 1 补「过期清理时 DB 行一并处理」的实测 |
+| 4 | **G-12 保留期** | 跟回收站同一天数（`TRASH_RETENTION_DAYS`，代码里是 7 天），过期随 `MaintenanceService` 清库 | 同上，R-17 段 1 补「过期清理时 DB 行一并处理」的实测 |
 
 ## 10. 附录
 
@@ -399,3 +399,33 @@ curl -s -X DELETE http://127.0.0.1:3227/api/bots/g12probe -H 'Origin: http://127
 | 没有 Playwright | `web/package.json:29-40`、`package.json:43-48`、`.githooks/pre-push` |
 | 删 Bot 只移目录 | `src/routes/bots.ts:190-212`、`src/domain/store.ts:313` |
 | 回收站过期清理不碰库行（`runtime.db` / `bot.db` 原样） | R-17 段 1 实测，本文 §10.2 末；`test/trash.test.ts` 钉住 |
+
+## 11. 收口（2026-11-12）
+
+R-13 的产出：把 R-01…R-18 的**现状**按 master 上的提交与文件逐条核过（基线 `origin/master` @ `4e3921c`，R-09 合并之后），写成一张表。状态四档：**已完成** / **部分完成（写明剩哪段）** / **不做** / **暂缓**。判「已完成」要求代码与用例都在 master；只有代码、没有用例的不算。
+
+| 单号 | 现状（`4e3921c`） | 依据 |
+|---|---|---|
+| R-01 | **已完成**（段 1 + 段 2 接线；DM 走同一个钩子） | 段 1 `dc393ef`（#254：建表 + 差量，D187 / D188）；段 2 `47aba97`（#264：`afterRun` 钩子 + 工单 / 定时两个终态口，D197）；DM 由 `src/plugins/usage.ts` 的 `afterRun` 覆盖（pi-durable 里没有别的 DM 轮末回调）；`test/usage-daily.test.ts` |
+| R-02 | **已完成** | `b034266`（#258，D191）：`GET /api/usage`；`test/usage-api.test.ts` |
+| R-03 | **已完成** | `9bf65c8`（#261，D193）：`web/src/features/settings/UsageSection.tsx`、`web/src/lib/usage.ts`；`test/web-render-usage.test.ts` |
+| R-04 | **不做**（D195） | 没有实现提交；`usage_daily` 只读不拦 |
+| R-05 | **已完成** | `60ed15d`（#255）+ `7af3e01`（#256，口径收窄，D190）：`web/src/lib/continue.ts`、`test/continue-state.test.ts` |
+| R-06 | **已完成** | `91e1a96`（#259，D192）：`WorkCardDetail.tsx`、`web/src/lib/workGesture.ts`、`test/web-render-workdetail.test.ts` |
+| R-07 | **已完成**（两段） | 段 1 `daa7e1e`（#265：SSE `activity`，D198）；段 2 并进 R-08 `8f71179`（#266：摘掉未读轮询，D200）；`test/unread-activity.test.ts` |
+| R-08 | **已完成** | `8f71179`（#266，D200）：`web/src/lib/unread.ts` 的 `botStatusOf()` / `totalUnread()`、侧栏三态徽标、标题栏总未读；`test/web-render-sidebar-status.test.ts` |
+| R-09 | **已完成** | `69b435a`（#267，D199）：`web/src/features/settings/ScheduleTab.tsx`、`web/src/lib/scheduleTab.ts`；`test/web-render-schedule-tab.test.ts` |
+| R-10 | **未开始** | `web/src/features/settings/` 没有 `MemoryTab.tsx`，`web/src/lib/memoryMeta.ts` 也不存在；后端 `GET /api/memory/:scope` 已有 |
+| R-11 | **暂缓**（D195） | 没有实现提交；D195 写明不排期 |
+| R-12 | **未开始**（规格缺口仍在） | `web/src/features/board/{WorkCard,WorkCardDetail,RightTaskPanel}.tsx` 里没有停止动作；`web/src/lib/stoppableCount.ts` 只算「全部停止」按钮上的数字。`POST /api/tasks/:id/cancel` 已在 `src/routes/tasks.ts:94`，那是 C1-c 留下的接口，不等于这一单做完 —— 缺的是入口与 §3.5 那三行口径 |
+| R-13 | **本单** | 本 PR |
+| R-14 | **部分完成**：段 1 + 段 2（剩段 3：设置页 UI） | 段 1 `234c7b6` + `620770c`（#262，D194）：`BotConfig.fallbackModel` + `BOT_FIELDS` / `getBot`；段 2 `04128fa` + `5ef8605`（#268，D201，2026-11-12 才合）：`threads.ts` 的切换——判据 `classifyModelFailure()`、只在配置 `pi.agent` 那一次换、已有助手消息的会话不换；两段各有用例（`test/fallback-model.test.ts`）。段 3 未做：设置页里给 Bot 选备用模型 |
+| R-15 | **未开始** | `src/log.ts` 没有 `botId` / `conversationId` / `taskId` / `traceId` 字段；`test/log-context.test.ts` 不存在 |
+| R-16 | **未开始** | `scripts/smoke-web.mjs` 不存在，`package.json` 没有 `smoke:web` |
+| R-17 | **部分完成**：段 1 / 3（导出那一半） | `e11baf4`（#263，D196）：`GET /api/bots/:id/export`；`test/bot-export.test.ts`。剩：删除级联（勾选项、`thread_index` / `work_items` 的标记位、同 id 重建不接回旧对话）——`test/delete-bot-cascade.test.ts` 不存在 |
+| R-18 | **未开始** | `src/routes/threads.ts` 没有本轮提示词的读口；`test/prompt-preview.test.ts` 不存在 |
+
+同一天顺手改掉的两处旧事实（不是新决策）：
+
+- 本文 §9 第 3 项与 §9.1 第 4 项写的「回收站现在 30 天」与代码不符：`src/domain/trash.ts:22` 的 `TRASH_RETENTION_DAYS` 是 **7 天**，D195 正文那处已由 `3ff4c45` 改成「代码里是 7 天」，这里同步。
+- `docs/ROADMAP.md` 与 `docs/archive/refactor/00-overview.md` 的过期状态按本表改：G-2 / G-3 不再写「待评审」，M-b…M-e、W-c / W-e / W-w、S-a / S-b、T-d、G-5 / G-6 / G-14、G-7 三件套、W-j、W-n 都记成已落地。

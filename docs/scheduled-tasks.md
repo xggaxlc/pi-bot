@@ -230,7 +230,7 @@ UPDATE scheduled_tasks SET enabled = 0, next_run_at = NULL WHERE schedule_kind =
      - 任务标题、`Bot 自建` 标识、实时运行态徽章（`执行中` / `启用中` / `已暂停` / `单次已执行`）；
      - 服务端结构化摘要 `scheduleSummary` + 原始 Cron 表达式 + IANA 时区；
      - **下次触发精确时间与倒计时**、**上次执行时间与结果状态**（完成 / 失败 / 超时 / 已中止）及累计执行次数；
-     - 一键操作栏：`运行` / `停止`、`暂停` / `启用`、`历史运行记录`（打开 `ScheduleRunsDialog` 查看每次运行的通知时间戳与独立 worker 会话完整日志）、`编辑`（打开 `ScheduleTaskModal`）、`删除`（带 `ConfirmDialog` 二次确认）。
+     - 一键操作栏：`运行` / `停止`、`暂停` / `恢复`、`历史运行记录`（打开 `ScheduleRunsDialog` 查看每次运行的通知时间戳与独立 worker 会话完整日志）、`编辑`（打开 `ScheduleTaskModal`）、`删除`（带 `ConfirmDialog` 二次确认）。
      - `ScheduleRunsDialog` 里 `skipped` 单独一个灰色的「跳过」徽标（**不要**落到「执行失败」），并带原因：`overlap` →「上一次还在跑，这次跳过」、`restart-miss` →「停机超过 15 分钟，这次不补跑」、未知 →「这次跳过」；时间列优先显示 `scheduledAt`（那才是「这次该跑的时间」）。
 2. **聊天区顶栏快捷入口（`ChatArea`）**
    - 顶栏常驻 `定时` 胶囊按钮（带启用数 / 执行中脉冲指示），无论右侧栏是否折叠，一眼可见当前 Bot 的定时任务数量，点击即展开右侧检查器并自动定位到「定时任务」区块。

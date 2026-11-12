@@ -4,9 +4,9 @@
 
 下一次生产停机不是 0.4.0 那张窗口单。用户从 v0.2.0 一次到 0.6.0（D165）：交接单 [`release/rc-060.md`](release/rc-060.md)，Phase 3 划线 [`archive/refactor/11-plan-060.md`](archive/refactor/11-plan-060.md)。下面各 Phase 的「下一步」仍是写作当时的进度，不要拿它当窗口清单。
 
-只记**状态**和**下一步**。方案原文在 [`archive/refactor/00-overview.md`](archive/refactor/00-overview.md)：那边的 Phase 表仍是 v0.2.0 基线的方案，完成标记不全（例如结论第 9 点还写 G-2 / G-3「待评审」）。本轮不改那张表，完成与否以本文件为准。
+只记**状态**和**下一步**。方案原文在 [`archive/refactor/00-overview.md`](archive/refactor/00-overview.md)：那边的 Phase 表仍是 v0.2.0 基线的方案，完成标记不全。2026-11-12 只把结论第 9 点里 G-2 / G-3 的「待评审」改成已完成（D141 / D138），别处不动；完成与否以本文件为准。
 
-核对基线：`origin/master` @ `4f03c7c`（`git log --oneline v0.2.0..origin/master`，2026-11）。一项 = 00 表里的一个 PR 编号；00 没有、但已经合入的 D142 和撞轮次上限单列。W-g、W-h 的进展折叠、W-k 不重复计数，写在父项里。
+核对基线：`origin/master` @ `4e3921c`（`git log --oneline v0.2.0..origin/master`，2026-11-12）。一项 = 00 表里的一个 PR 编号；00 没有、但已经合入的 D142 和撞轮次上限单列。W-g、W-h 的进展折叠、W-k 不重复计数，写在父项里。R-13 收口只改了下面点到的那几行，没点到的行仍以代码与 `INDEX` 为准。
 
 回滚：纯文档，revert 本 PR。没有数据迁移。
 
@@ -14,7 +14,7 @@
 
 ## Phase 0 · 稳
 
-已落地 17 项：
+已落地 20 项：
 
 | 项 | 状态 |
 |---|---|
@@ -35,19 +35,19 @@
 | W-d 轮询收敛 + 按 payload upsert | 已落地。PR #119 |
 | W-b 拆包 + 体积预算 | 已落地。PR #118，D145（决策号不是 D143） |
 | D142 `workspace` 存 id | 已落地。PR #112 |
+| W-c 渲染隔离三刀 | 已落地。PR #169：流式气泡搬出列表、正文 memo、时间线拆 `ChatEntryRow` 行级 memo |
+| W-e 文案 P0（G-23 / G-24 / G-25） | 已落地。PR #157：计数与文案收在 `web/src/lib/stoppableCount.ts` |
+| W-w 不再解析给模型看的文本 | 已落地。PR #164：服务端只认 `isDispatch`，客户端解析进 `web/src/lib/legacyTaskRef.ts` |
 
-未开始 4 项（00 / 07 有方案行，没有 `*-spec-*.md`，`v0.2.0..4f03c7c` 没有对应实现提交）：
+未开始 1 项（00 有方案行，没有 `*-spec-*.md`，`v0.2.0..4e3921c` 没有对应实现提交）：
 
 | 项 | 状态 |
 |---|---|
-| W-c 渲染隔离三刀 | 未开始。方案 [`archive/refactor/07-web.md`](archive/refactor/07-web.md) Phase 0 |
-| W-e 文案 P0 | 未开始。同上。G-23 / G-24 / G-25 归这项，不单独立项 |
-| W-w 不再解析给模型看的文本 | 未开始。同上 |
 | T-c 用户消息带当前时间 | 未开始。方案在 00 的 Phase 0 表。`src/runtime/threads.ts` 没有这个头 |
 
 ## Phase 1 · 顺
 
-已落地 8 项：
+已落地 14 项：
 
 | 项 | 状态 |
 |---|---|
@@ -59,18 +59,20 @@
 | G-4 外部内容标记 | 已落地。PR #136，D150 |
 | G-9 `web_fetch` 内网防护 | 已落地。PR #136，D150。与 G-4 同一 PR |
 | D-c 决策索引 | 已落地。PR #102。00 放在本阶段，Phase 0 窗口里就合了 |
+| M-b / M-c / M-d / M-e 记忆四项 | 已落地。PR #168，D158：检索命中带 `c<id>#e<id>`、条目元数据 `<!-- m:… -->`、每日 journal、DM 蒸馏 |
+| S-a / S-b 定时结果直投、并发与错过 | 已落地。D151：投递半边在 `src/runtime/routine-delivery.ts`，结果卡是 `ScheduledReportCard.tsx` |
+| G-5 / G-6 / G-14 备份 / 崩溃可观测 / 没配模型 | 已落地。D152 / D153 / D154：`MaintenanceService`、`/health` 深检查、`no_model` 错误码。规格是 [`archive/refactor/09-spec-g4-g14.md`](archive/refactor/09-spec-g4-g14.md)（同文件的 G-4 / G-9 是 PR #136） |
+| T-d 提示词搬家 | 已落地：`src/prompts/render.ts` / `manifest.ts` 与 `prompts/*.md` 都在 master。剩下的是同一份规格里的 T-e / T-f / T-h 去重 |
+| W-j 定时结果卡与全局页 | 已落地。结果卡随 S-a / S-b（D151）；全局页是 R-09，PR #267，D199 |
+| W-n 侧栏状态与未读推送 | 已落地。R-07 段 1 PR #265（SSE `activity`，D198）+ R-08 PR #266（三态徽标 / 标题栏总未读，D200） |
 
 规格已就绪、实现未开始：
 
 | 项 | 规格 |
 |---|---|
-| S-a / S-b 定时结果直投、并发与错过 | [`archive/refactor/03-spec-scheduler.md`](archive/refactor/03-spec-scheduler.md)（文档 PR #120）。本篇 S-a = 直投，S-b = 并发；00 把字母对调了 |
-| M-b / M-c / M-d / M-e | [`archive/refactor/02-spec-memory.md`](archive/refactor/02-spec-memory.md)（文档 PR #122） |
 | K-b / K-c / K-d | [`archive/refactor/04-spec-skills.md`](archive/refactor/04-spec-skills.md)（文档 PR #124） |
-| T-d 提示词搬家 | [`archive/refactor/08-spec-prompt-move.md`](archive/refactor/08-spec-prompt-move.md)（文档 PR #114）。master 上没有 `src/prompts/` |
 | T-e / T-f / T-h | [`archive/refactor/08-spec-prompt-dedup.md`](archive/refactor/08-spec-prompt-dedup.md)（文档 PR #129） |
 | C1-h 送达账本 | [`archive/refactor/01-spec-workitems-ledger.md`](archive/refactor/01-spec-workitems-ledger.md)（文档 PR #131，与 C1-g / C1-i 同一份）。排在 C1-f2 之后，不进当前这一刀 |
-| G-5 / G-6 / G-14 | [`archive/refactor/09-spec-g4-g14.md`](archive/refactor/09-spec-g4-g14.md)（文档 PR #125）。同文件里的 G-4 / G-9 已落地，不要把整份规格当成没做 |
 
 未开始（没有 `*-spec-*.md`）：
 
@@ -79,14 +81,14 @@
 | C1-b 截止时间落盘 | 未开始。00 有这项；迁移规格只提到列，没有单独的实施规格 |
 | T-g 行为规范与术语 | 未开始。T-k 已交付，顺序上可以写，但没有实施规格。去重规格写明不做 T-g |
 | W-i 继续交代 | **已落地**（R-05 / R-06，D190 / D192）：卡片与详情只消费 `continueAffordance()` —— 运行中给「插话」、`failed + turn_limit` 给「继续交代」。`completed` 的续跑（`continueId` / D133）仍未做 |
-| W-j 定时结果卡与全局页 | 未开始。依赖 S-a / S-b |
-| W-l 记忆页 | 未开始。依赖 M-c / M-d |
-| W-m 技能页 | 未开始。依赖 K-b / K-d |
-| W-n 侧栏状态 | 未开始 |
+| W-l 记忆页 | 未开始（R-10）。依赖的 M-c / M-d 已落地、`GET /api/memory/:scope` 也已有，可以直接开工 |
+| W-m 技能页 | **暂缓**（D195：用户没有需求，不做半成品页面）。依赖的 K-b / K-d 也仍未落地 |
 
 ## Phase 2 · 整
 
 D-d **部分已落地**（提前）：PR #116。做了 [`architecture/collab.md`](architecture/collab.md)、[`data-model.md`](architecture/data-model.md)、[`backend-structure.md`](architecture/backend-structure.md)、[`pitfalls.md`](architecture/pitfalls.md) 和本文件。没有把 `memory-system.md`、`scheduled-tasks.md`、`prd-bot-messaging.md`、`bot-collaboration-v2.md` 并进 `architecture/`。剩下的跟改到那块的代码 PR 走，不要再开纯搬家的大文档 PR。见 [`architecture/README.md`](architecture/README.md)。
+
+**G-7 用量三件套已落地**（R-01 / R-02 / R-03）：`usage_daily` / `usage_cursor` 与差量函数（PR #254，D187 / D188）、`GET /api/usage`（PR #258，D191）、设置 · 「数据」页签里的用量视图（PR #261，D193），采集接在 `afterRun` 钩子与两个终态口上（PR #264，D197）。日预算那半已由 D195 定为**不做**。
 
 规格已就绪、实现未开始：
 
@@ -95,9 +97,9 @@ D-d **部分已落地**（提前）：PR #116。做了 [`architecture/collab.md`
 | C1-f / C1-f2 `work_items` 迁移与停机切换 | [`archive/refactor/01-spec-workitems-migration.md`](archive/refactor/01-spec-workitems-migration.md)（文档 PR #127）。实现进度：**A/B/C/D 四张已全部进 master**（启动闸门 + 回填五列 #175、读映射 #177、写语句 #179、**接线 #184**）；`skipped` 七值 #178。副本彩排（N12）已 PASS；**步骤 7（`--cleanup`）与停机窗口未做**，且 `--cleanup` 的前置对账在切换后必报不符（G-54，先修才能跑步骤 7）。§3 两个中位数 **2026-11-11 已实测**（jp-arm：dry 1.374 s / apply 1.723 s，启动→200 3.905 s，见作业单 §3）。发版与停机交接：[`release/rc-040.md`](release/rc-040.md)（D164：第 8 步不按副本逐状态全等） |
 | C1-g 通用 `app.work`；C1-i 拆 `platform.ts` | [`archive/refactor/01-spec-workitems-ledger.md`](archive/refactor/01-spec-workitems-ledger.md)（文档 PR #131）。实现进度：G1 / G2 已进 master（PR #186）；G3（`app.work` v1 的 routine 路径）已进 master（PR #188）；G3b-phases（工单 / 分身的 `open → run → drain → report`，零行为）已进 master（PR #200）。工单 / 分身相位与 `finalizeRun` 拆解见 [`archive/refactor/c1g-g4b-plan.md`](archive/refactor/c1g-g4b-plan.md)（D163）：G3b-phases 与 settle 抽函数可进 0.4.0；**换 `createTask` 的 G4b-wire 与 H4 同 tag，进 0.5.0，不进 0.4.0** |
 | S-c / S-d、M-g、S-h、P-b | [`archive/refactor/03-spec-phase2-rest.md`](archive/refactor/03-spec-phase2-rest.md)（文档 PR #135） |
-| G-1a、G-7、G-8、G-10b、G-11、G-13 | [`archive/refactor/09-spec-g7-g13.md`](archive/refactor/09-spec-g7-g13.md)（文档 PR #134） |
+| G-1a、G-8、G-10b、G-11、G-13 | [`archive/refactor/09-spec-g7-g13.md`](archive/refactor/09-spec-g7-g13.md)（文档 PR #134） |
 | W-f store + 路由 + 测试路径 | [`archive/refactor/07-spec-web-store.md`](archive/refactor/07-spec-web-store.md)（文档 PR #130） |
-| 剩余全部工作的拆单清单（R-01…R-18） | [`specs/remaining-work-plan.md`](specs/remaining-work-plan.md)（文档 PR；基线 3901608。G-7 / W-g…W-n / G-8 / G-11 / G-12 / G-13 / T-i 的实施粒度、验收判据与派单顺序） |
+| 剩余全部工作的拆单清单（R-01…R-18） | [`specs/remaining-work-plan.md`](specs/remaining-work-plan.md)（文档 PR；G-7 / W-g…W-n / G-8 / G-11 / G-12 / G-13 / T-i 的实施粒度、验收判据与派单顺序）。**§11 是 2026-11-12 的收口表**：R-01…R-18 每张单在 `4e3921c` 上的现状，逐条带提交与文件证据 |
 
 未开始（只有 07 的方案行）：W-o 工作树、W-p 统一状态枚举、W-q SSE 断点续传。见 [`archive/refactor/07-web.md`](archive/refactor/07-web.md) Phase 2。
 
@@ -135,7 +137,7 @@ D-e **已提前落地**：PR #115（`【必读】` 标记）+ PR #116（AGENTS �
 推荐顺序，不要并行开账本：
 
 1. **发版前**先修 G-27，再修 G-26。开发做，QA 按 `09-gaps.md` 的复现再验一次。不新编号。
-2. **Phase 1 剩余**按这个顺序：S-a / S-b → W-c、W-e、W-w（Phase 0 剩的前端，不挡后端）→ T-d → T-f（T-e、T-h 跟 T-f 同一份规格，一起做）→ M-b…M-e、K-b…K-d → G-5 / G-6 / G-14。
-3. **不进这一刀**：T-g（没有规格）、C1-b（没有规格）、C1-h（等 C1-f2）、W-i / W-j / W-l / W-m / W-n（后端还没齐，或没有规格）。W-i 的后端已经在，想做可以排在 S-a 之后，不挡发版。
+2. **Phase 1 剩余**按这个顺序：T-f（T-e、T-h 跟 T-f 同一份规格，一起做）→ K-b…K-d。已落地、不再排：S-a / S-b、W-c / W-e / W-w、T-d、M-b…M-e、G-5 / G-6 / G-14（见上表）。
+3. **不进这一刀**：T-g（没有规格）、C1-b（没有规格）、C1-h（等 C1-f2）、W-l（R-10，未开工）、W-m（D195 暂缓）。W-i / W-j / W-n 已落地：R-05 / R-06 / R-09 与 R-07 段 1 / R-08。
 4. **Phase 2** 从 C1-f 的实现加演练开始。演练报告通过之前不动 C1-f2，也不先拆 `platform.ts`。
 5. **Phase 3** 放在 C1-f2 之后。D-e 已经做完。入口是 `10-spec-phase3.md` 的 P-c / T-j，不是再开一轮文档搬家。
