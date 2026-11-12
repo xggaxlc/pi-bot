@@ -83,12 +83,14 @@ npm run prompt:snapshot
 | 「全部停止」的按钮数字 / 工具文案与事实不符 | 按钮数字只数**本 Bot 自己发起的**工单（别人派来的 inbound 不算，分身也不进数字），口径照搬 `listInitiated` 的任务一半（`web/src/lib/stoppableCount.ts`），别再写回 `toBotId === 本 Bot \|\| fromBotId === 本 Bot`（G-24）；「停没停对话回合」只读平台**动手前**的 `StopAllResult.turn`，不能用「一项都没停所以肯定停了这一轮」反推（G-25） |
 | 延迟工具（`deferred`）又被提示词点名 | 模型会去调一个当轮没有的工具。能力清单跳过滤掉的那一档，`prompts/kernel/*.md` 里不许写它们的名字；门禁 `test/prompt-resident-tools.test.ts`。见 D174 |
 | `bash` 未传 `timeout` | 默认 600s（D136）。长任务显式传秒数，别改全局 |
+| `remote_bash` 漏 `machine` 参数 | `machine` 与 `command` 是**两个独立必填参数**；写长 heredoc / 多行脚本时最容易只给 `command`（一次任务里撞过 5 次校验失败）。多行内容先 `remote_write` 成文件再执行，或把 `machine=` 写在最前面 |
 | 会话绑了远程机器（`app.thread.env` / `bot.yaml` 的 `defaultEnv`）后仍按本机路径想问题 | `bash` / `read` / `write` / `edit` / `list_dir` / `send_file` 全在**那台机器**上、调用里**没有 `machine` 参数**；远程失败（没配 / 停用 / 未知主机 / 断线）一律报错，**绝不落回本机**。`remote_bash` 仍是「临时看另一台」。见 D169 |
 | 手工回滚 / 降级直接 `git` 回退 + 重启 | 升级有在途闸门、回滚没有：旧版本把在途分身判 `failed` + `orphaned(task_too_old)`，**父会话收不到通知**。回滚前跑 `npm run upgrade:rollback-check`（复用 `checkInFlightWork()`，不要另写状态列表）；它退出 2（缺 `runtime.db` / 读失败）**不算通过**。真的留下了「看板 `running`、运行时没人推进」的行时，`/health.staleWork` 与 `GET /api/system/stale-work` 必须能看见（判据/阈值在 `src/runtime/stale-work.ts`），**不要把这种行做成静默容忍**。见 G-29/G-30/G-31 + `pitfalls.md` |
 | 消息没有 `data.at` | `ts = 0`；排序用 `seq`，禁止 `Date.now()` 回填 |
 | 改技能索引 | 必须同步改 `rootSignature`，否则缓存不失效 |
 | 删终态工单 / 分身（保留策略） | 终态是**白名单**（`completed` / `failed` / `cancelled` / `timeout`），`routine_run` 不进这个窗口；`pending` / `running` / `waiting` / `sleeping` / `completing` 都算活着，`inspect()` 读不到就**这一轮一条都不搬**；先搬 `work_items_trash`（整行 JSON）满 7 天才物理删，删前 `VACUUM INTO` 到 `backups/retention/`，备份失败不删。判据只在 `src/runtime/retention-trash.ts`，`runtime.db` 的 entry 与 uploads 都不许在这里删。见 D176 + `pitfalls.md` |
 | 删 uploads 文件（保留期 / 配额 / 调小天数） | **不许 `unlink` 原始路径**：`UploadsGc` 只 `rename` 进 `<data>/trash/uploads/<日期>/<botId>/<name>`，满 7 天由 `pruneUploadsTrash` 物理删（启动剪枝只搬不删；每日那一轮排在备份成功之后，备份失败就不删）。`GET /api/trash/uploads` 能列、`POST /api/trash/uploads/restore` 能移回（同名 409 不覆盖）。把 `uploads.retentionDays` 调小且没 `confirm=1` → **409**（带将多移出的文件数），自动扫永远不走这条。设置项键名与默认值（30 天 / 2048 MB）不变。见 D180 + `pitfalls.md` |
+| 回执合并桶的来源会话没了（被删 / 迁移遗留） | 不要在巡检里只抛错：那一行会**既不变 `waived` 也不变 `exhausted`**，每 60 秒一条日志、父会话永远收不到，用户也看不见。收口成 `exhausted` + 一条 display-only note（投到该回执主人的 DM）；行本身都不在（id 不属于工单/分身）才是部署不一致，照旧抛。见 D172 + PR #233 |
 | 技能段每次请求扫盘 / 新技能没 reset 就看不见（K-f） | 索引按会话冻结，`skills` 段**不许再扫盘**；非 hidden >30 只列名字，阈值写死在 `src/domain/skills-index.ts`；目录读失败沿用上一份、不写空段。见 D171 + `pitfalls.md` |
 | 给技能目录加写入口（`skill_save`） | 校验全过才落盘、helper 先写 `SKILL.md` 最后（半截技能对发现不可见）、失败只删本次新建的、覆盖不删没点名的旧文件；只写 `bots/<id>/skills/<name>`，共享根与 `hidden` 不碰，审计只写 `skill_events`。读的 `file` 与写的 `files` 共用 `isSkillRelativePath`，别再写一套。回滚 = revert，**不删技能目录**。见 D159 + `pitfalls.md` |
 | 撞轮次上限却报成「运行未产出结果」 | 别数 `pi.generation` 条数。读 `settled.reason === 'turn_limit'` → `tasks.failure_reason`，文案与「继续」见 D146 + `docs/architecture/pitfalls.md` |
