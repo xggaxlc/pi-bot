@@ -162,3 +162,8 @@ G-4 与 G-9 是同一份改动（PR #136，规格 [`../archive/refactor/09-spec-
 - **顺手修的前缀**：`src/runtime/approvals.ts` 的 `startsWith('mcp__')` 改成 `mcp_` —— 工具名是 `mcp_<server>_<tool>`，之前谁也命中不了，strict 预设的 `network` 规则对 MCP 完全为空。
 
 **能挡什么、挡不住什么**：见 D150 决定 7/8。标记与防护都是**降低**提示注入成功率，不是沙箱：standard 预设下模型仍能直接跑 shell；工作区 `read` / 本地 `bash` 读到的恶意 README 不包；`PI_BOT_ALLOW_PRIVATE_FETCH=1` 打开时防护整段跳过；公网服务器再去请求内网也挡不住。
+
+
+## 用量账本（G-7 / R-01）
+
+`src/runtime/usage-ledger.ts`：`createUsageSchema()`（`migrate()` 里调，老库 `IF NOT EXISTS` 原地补）与 `recordUsageDelta()`（一次 run 结束时按会话游标算 `pi.usage` 的差量，写 `bot.db` 的 `usage_daily` / `usage_cursor`）。表的分工见 [`data-model.md`](data-model.md)，规格 `docs/specs/remaining-work-plan.md` §2。
