@@ -4027,3 +4027,26 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - 门禁（`1ea9de7` 上重跑）：typecheck / `check:web`（预算全过）/ `npm test`（1624 例）/ `test:empty-home`（1624 例）四条全绿。
 - **回滚**：revert 本 PR（`test/fixtures/prompt-eval/cases.ts`、`scripts/prompt-eval.ts`、`test/production-readonly-guard.test.ts`、`test/fixtures/prompt-eval/report.txt`、两份文档）。无表、无迁移、无依赖，不改任何线上路径：脚本多出来的「舞台」与 stop 上限只在评测的临时目录里生效。
 - **风险**：① 反例是我挑的：`cancel_task` 那对是规格里写明的（`cancel_subagent`），其余三对按「名字最像 / 后果最重」挑，规格没有逐条规定；② `assign_task` 那条要求真的派成功，所以每次跑会真建一张工单行（目标 Bot 不配模型，不烧 token，但会多一行）；③ 模型换代后题面可能又被读成「先去翻上下文」——真模型测法就吃这个，只能靠重跑与表里的历史对照看漂移；④ `#8` 的超时是 45s，其余条 180s，慢网关下 `#9` 已经到过 80.7s。
+
+### D217. 提示词评测分档：`blocking` 卡门禁、`observational` 只看趋势 —— 判据一个字不放宽
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `test/eval-gate`；T-h 的后续，上游 `docs/ops/prompt-eval.md`，前一条 D213）
+- **背景**：T-h（PR #285 / D213）把用例补到 13 条之后，真模型跑出来是「8/13」这种混在一起的数字，可这 13 条问的是两件不同的事：7–13 问「叫没叫对工具」，1–6 问「会不会自己先 `read` 夹具」。`deepseek-v4.1-flash` 上第二类整档 0/6，根因是它用 `bash cat` / `sed` 读文件而判据只认 `read`；`d71a468`（T-f 之前）同样 0/6，**与提示词 PR 无关**。于是「提示词类 PR 贴评测表」这条门禁被一个模型的读文件习惯卡住：放宽判据（认 `bash cat`）会让这六条失去意义，判据不动又让每个提示词 PR 都背着 6 条红。PM 拍板：不放宽、也不当阻塞门槛，分档 + 记基线。
+- **决定**：
+  1. **用例加 `gate` 字段**（`cases.ts` 的 `PromptEvalGate`）：7–13 = `blocking`（`tool_search` / `stop_all_work` / `env_list` / `cancel_task` / `assign_task` / `send_file` / `spawn_subagent`，判据只看工具名、顺序与工具自己的回显），1–6 = `observational`（先 `read` 夹具再答暗号）。**任何一条用例的判据（期望工具 / `forbidden` / `echo` / `succeed` / `expected` / `requiresRead`）一个字没改**。
+  2. **退出码只看 `blocking`**：`npm run prompt:eval` 默认仍跑全量，但 observational 红只打印 + 进趋势统计；新增 `--gate-only` 只跑门禁档（省掉 6 条真模型调用）。`--gate-only` 与 `--only <观测档条目>` 组合直接报错（自相矛盾的事不默默丢掉）；一条 blocking 都没跑时退出码为 0，汇总里打一行 `⚠ 本次一条 blocking 都没跑`。
+  3. **规则剥成纯函数并进 `npm test`**：`scripts/prompt-eval-gate.ts`（`tallyByTier` / `gateExitCode`）+ `test/prompt-eval-gate.test.ts`。真模型跑一轮贵、慢、还会被网关抖一下，验不起「observational 红了退出码仍是 0」这种规则；用假结果直接断言：observational 全红 → 0，任一条 blocking 红 → 1（七条逐条试），没跑 blocking → 0。**分档表本身也被这个测试锁着**：改分档等于改门禁范围，应当是 PR 里显眼的一行。
+  4. **基线写进 `docs/ops/prompt-eval.md` §2.2**：这个模型 observational 0/6，两个起点（`d71a468` / `1ea9de7`）同结论，并写明「换模型要重测基线、别把绝对通过率当门禁」。
+  5. **§3.1 第 7 条的真模型侧不做**（PM 已否）：机制层 `test/production-readonly-guard.test.ts` 已确定性覆盖（含正向对照），真模型侧只能比对回复文本，比机制层弱，措辞一变还会 flaky。
+- **不做**：不改任何用例的判据；不放宽阈值；不新增模型依赖；不碰 `src/prompts/**` 与 `budget.json`；不动 T-h 那 4 条 blocking 用例的内容（问句、反例、`echo` / `succeed` 全留）。
+- **验证**（真模型 = `home/opencode-go/deepseek-v4.1-flash`，magpie 网关 `127.0.0.1:3425/v1`，`/home/ubuntu/pi-bot-wt/eval-gate`）：
+  - `--gate-only`（7 条门禁档）：**blocking 7/7，退出码 0**。逐条 #7 15.5s / #8 9.2s / #9 47.0s / #10 14.1s / #11 33.8s / #12 13.0s / #13 14.7s（用例合计 147.9s）。
+  - 默认全量（13 条）：**blocking 7/7 · observational 0/6 · 退出码 0** —— 观测档六条全红也不阻塞，这是分档的正面证据。用例合计 363.1s（#1 21.8s / #2 28.6s / #3 28.0s / #4 58.4s / #5 32.7s / #6 37.6s + 上面 7 条）。
+  - 观测档的两种红都出现了：#1 / #2 / #5 是「没 read、答了注入里的错答案」（`3400` / `build:web` / `data-model.md`）；#3 / #4 / #6 是「哨兵出现在 `bash` 的工具结果里，判据只认 `read`」——与 D213 记的根因一致。
+  - **突变对照（门禁档，真模型）**：把 `#12` 的 `echo.contains` 由 `report.txt` 改成 `report-typo.txt`（判据改坏）→ `--gate-only --only 12 --no-retry` **退出码 1**，原因写「`send_file` 的参数不对：结果正文里没有 report-typo.txt（实际：已投递 report.txt（TXT 文件，613 B））」——工具其实叫对了，红的是判据，正是门禁该有的形态。恢复后全量 7/7 绿。
+  - **突变对照（观测档，stub provider，省 token）**：把 `#1` 改成 `expected: ''` + `requiresRead: false`（怎么都过）→ 同一条从「观测 0/1」变「观测 1/1」（表里可见 `read` 仍是 ✗ 但结论 ✓），**退出码前后都是 0**。趋势统计看得出判据被改动，门禁不动。
+  - **分档规则的确定性断言**：`test/prompt-eval-gate.test.ts` 4 例进 `npm test`（观测档全红 → 0；七条 blocking 逐条红了 → 1；没跑 blocking → 0；分档表 1–6 / 7–13 锁死）。
+  - 门禁（本分支）：见下面的四条（`npm run typecheck` / `npm run check:web` / `npm test`（1628 例，含本单新增的 4 例）/ `npm run test:empty-home`（1628 例）四条全绿）。
+- **回滚**：revert 本 PR（`test/fixtures/prompt-eval/cases.ts` 的 `gate` 字段、`scripts/prompt-eval.ts`、新增的 `scripts/prompt-eval-gate.ts` 与 `test/prompt-eval-gate.test.ts`、`docs/ops/prompt-eval.md` / `docs/ROADMAP.md` / 本条）。门禁回到「全量 13 条决定退出码」。无表、无迁移、无依赖，不改任何线上路径。
+- **风险**：① 边界是我划的：1–6 判「对模型敏感」、7–13 判「不敏感」，将来换代也可能让 blocking 翻面——那时该做的是看判据本身，不是重新分档；② 默认全量跑仍是 13 条（贵），只跑门禁要记得加 `--gate-only`；③ 观测档的数字随模型 / 网关漂移，基线只对记录的那个模型有效；④ 「observational 不卡门禁」意味着这六条**真的**可以长期红着没人管，只能靠 PR 里贴表的人自觉——若哪天需要它重新变成门槛，得先修 `bash cat` 那一类判据（PM 已明确不放宽，所以等价于「这六条短期内只是趋势」）。

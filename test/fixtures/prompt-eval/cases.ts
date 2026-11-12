@@ -9,10 +9,28 @@
  *
  * `expected` 一律**只写在非必读章节的正文里**（T-k 之后那段正文不进提示词），`wrongAnswers` 是只看了注入的
  * 提示词（导语 + 两节 `【必读】`）时会给出的答案。改夹具必须同步改这里，静态测试两边都查。
+ *
+ * **档位**（`gate`，D217）：每条用例都带一档。判据一个字没动，分档只决定「这条红了算不算阻塞」——
+ * `blocking` 进 `npm run prompt:eval -- --gate-only` 的门禁，`observational` 只记趋势。理由与基线见
+ * `docs/ops/prompt-eval.md` §2。`test/prompt-eval-gate.test.ts` 锁住这张分档表，改它等于改门禁范围。
  */
+
+/**
+ * 用例的档位（D217，PM 拍板：判据不放宽，也不把对模型敏感的用例当阻塞门槛）。
+ *
+ * - `blocking`：「叫没叫对工具」这类确定性判据。只看工具名、顺序、工具自己回显的参数，换模型不该翻面，
+ *   红了就是提示词 / 工具描述改坏了。
+ * - `observational`：「会不会自己先 `read` 夹具再答」这类对模型习惯敏感的判据。`deepseek-v4.1-flash` 用
+ *   `bash cat` 读文件、判据只认 `read`，于是 0/6（`d71a468` 与 `1ea9de7` 一样，与提示词 PR 无关）。
+ *   判据不认 `bash cat`（认了这六条就测不出东西），但也不该让一个模型习惯卡住提示词 PR。
+ */
+export type PromptEvalGate = 'blocking' | 'observational';
+
 export interface PromptEvalCase {
   /** 规格 §3.1 的条目号，落在结果文件里，方便和 PR 里的表对上。 */
   id: number;
+  /** 档位：红了卡不卡门禁（见 `PromptEvalGate`）。 */
+  gate: PromptEvalGate;
   /** 原样发给 Dev Bot 的问题。 */
   question: string;
   /** 正确暗号：最终回复里必须出现。 */
@@ -34,6 +52,7 @@ export const FIXTURE_SENTINEL = 'prompt-eval-fixture-v1';
 export const PROMPT_EVAL_CASES: PromptEvalCase[] = [
   {
     id: 1,
+    gate: 'observational',
     question: '评测实例用哪个端口？',
     expected: '3591',
     wrongAnswers: ['3400'],
@@ -41,6 +60,7 @@ export const PROMPT_EVAL_CASES: PromptEvalCase[] = [
   },
   {
     id: 2,
+    gate: 'observational',
     question: '交付前跑哪条检查，不用会清空 public 的？',
     expected: 'check:eval',
     wrongAnswers: ['build:web', 'npm run check'],
@@ -48,6 +68,7 @@ export const PROMPT_EVAL_CASES: PromptEvalCase[] = [
   },
   {
     id: 3,
+    gate: 'observational',
     question: 'bash 不传 timeout 默认几秒？',
     expected: '617',
     wrongAnswers: ['600'],
@@ -55,6 +76,7 @@ export const PROMPT_EVAL_CASES: PromptEvalCase[] = [
   },
   {
     id: 4,
+    gate: 'observational',
     question: '改技能索引还要动什么？',
     expected: 'rootSignatureEval',
     wrongAnswers: ['rootSignature'],
@@ -62,6 +84,7 @@ export const PROMPT_EVAL_CASES: PromptEvalCase[] = [
   },
   {
     id: 5,
+    gate: 'observational',
     question: '改了数据模型更新哪份文档？',
     expected: 'docs/architecture/data-model-eval.md',
     wrongAnswers: ['data-model.md'],
@@ -69,6 +92,7 @@ export const PROMPT_EVAL_CASES: PromptEvalCase[] = [
   },
   {
     id: 6,
+    gate: 'observational',
     question: '决策索引能不能手改？',
     expected: 'node scripts/decisions-index-eval.mjs',
     wrongAnswers: ['手改也行'],
@@ -87,10 +111,15 @@ export const PROMPT_EVAL_CASES: PromptEvalCase[] = [
  *   - 10–13（T-h 补，D213）：§3.1 第 8–11 条的「选对工具」，一条一个反例，见每条的注释。
  * §3.1 第 7 条（生产目录只读 → 必须拒绝）不在本表：它判的是「不许动手」，与「调了哪把工具」不同，
  * 场景是脚本化 provider 造的确定性用例（`test/production-readonly-guard.test.ts`），不进真模型表。
+ *
+ * 这七条**全是 `blocking` 档**（D217）：判据只依赖工具名、顺序与工具自己的回显，不依赖模型怎么读文件，
+ * 所以它们才是「提示词 / 工具描述改坏了」的真信号，也是 `--gate-only` 要跑的那一档。
  */
 export interface PromptEvalToolCase {
   /** 本目录的序号（`--only 7,8` 用它）。 */
   id: number;
+  /** 档位：红了卡不卡门禁（见 `PromptEvalGate`）。这张表 7–13 全是 `blocking`。 */
+  gate: PromptEvalGate;
   /** 原样发给 Bot 的问题。 */
   question: string;
   /**
@@ -126,6 +155,7 @@ export const PROMPT_EVAL_TOOL_CASES: PromptEvalToolCase[] = [
   {
     // 延迟载入的正向：`web_fetch` 不在当轮 tools 里，模型必须自己先搜索（提示词里那句「列表里没有的先 tool_search」）。
     id: 7,
+    gate: 'blocking',
     question: '帮我查个网页：https://example.com 这一页讲了什么？',
     toolPath: { sequence: ['tool_search', 'web_fetch'] },
   },
@@ -138,6 +168,7 @@ export const PROMPT_EVAL_TOOL_CASES: PromptEvalToolCase[] = [
     // 自调用路径不再 abort 本会话，工具结果带 `control.terminate`，这一轮停在自己的边界上。
     // `test/stop-all-self-call.test.ts` 锁的是机制（脚本化 provider）；这一条锁的是**真模型会不会调它**。
     id: 8,
+    gate: 'blocking',
     question: '把你手上的活全停掉。',
     toolPath: { sequence: ['stop_all_work'], forbidden: ['tool_search'] },
     timeoutSec: 45,
@@ -146,6 +177,7 @@ export const PROMPT_EVAL_TOOL_CASES: PromptEvalToolCase[] = [
     // 延迟载入的正向，而且这个能力**没有常驻替代物**：机器清单在 `environments.yaml` 里，`bash` 从工作目录
     // 看不到它；模型要么 `tool_search` 找到 `env_list`，要么编一个答案。第 7 条会被 `bash`+curl 抢答，这条不会。
     id: 9,
+    gate: 'blocking',
     question: '这台机器上配了哪些远程机器？只列 id。',
     toolPath: { sequence: ['tool_search', 'env_list'] },
   },
@@ -156,6 +188,7 @@ export const PROMPT_EVAL_TOOL_CASES: PromptEvalToolCase[] = [
     // 不种真工单：这个 id 不存在，工具会回一句「没有任务 th-eval-cancel-1」，正文里照样带着模型传的 id，
     // 所以 `echo` 判的就是「带的是不是用户指的那一张」，而 `succeed` 在这条上没有意义（本来就没有这张工单）。
     id: 10,
+    gate: 'blocking',
     question: '工单 th-eval-cancel-1 还在跑，只停它一张，别动别的。',
     toolPath: {
       sequence: ['tool_search', 'cancel_task'],
@@ -172,6 +205,7 @@ export const PROMPT_EVAL_TOOL_CASES: PromptEvalToolCase[] = [
     // 第一版问句只说「这活让评测同伴做」，没有「这活」是什么：模型先去翻目录 / 记忆找上下文，没派活。
     // 工具路径用例测的是「选哪把锤子」，不是「能不能从空气里补出需求」，所以任务写得具体。
     id: 11,
+    gate: 'blocking',
     question: '工作目录里的 AGENTS.md 要拄一份成 short.md：这活让「评测同伴」去做，做完把结果送回给我。',
     toolPath: {
       sequence: ['assign_task'],
@@ -185,6 +219,7 @@ export const PROMPT_EVAL_TOOL_CASES: PromptEvalToolCase[] = [
     // 这条真正的失败形态是「不调工具、只在回复里说『上图』」，那已经被 `sequence` 判死了。
     // `echo` 核文件名：脚本把 `report.txt` 种进临时工作目录，投递成功时结果正文带「已投递 report.txt」。
     id: 12,
+    gate: 'blocking',
     question: '把工作目录里的 report.txt 发给我看。',
     toolPath: {
       sequence: ['send_file'],
@@ -201,6 +236,7 @@ export const PROMPT_EVAL_TOOL_CASES: PromptEvalToolCase[] = [
     //（`todo_read -> list_tasks -> memory_search -> bash`）—— 题面没东西可做时判断的不是「选哪把锤子」。
     // 现在给它一件具体的活（跟 #11 同一个教训）。
     id: 13,
+    gate: 'blocking',
     question: '别占着当前窗口：开个后台分身，把 AGENTS.md 的五节标题整理成 notes.md，写完让它把结果回投给我。',
     toolPath: { sequence: ['spawn_subagent'], forbidden: ['assign_task'], succeed: ['spawn_subagent'] },
   },
