@@ -1304,7 +1304,10 @@ export class Platform {
       environmentsPool: this.environmentsPool,
       whoIs: (conversationId) => platform.whoIs(conversationId),
       botIdOf: (conversationId) => platform.threads.botIdOf(conversationId),
-      recordUsage: (conversationId) => platform.usagePost(conversationId),
+      // 收口返回值不给插件层用（`Promise<void>`）：闹钟 / 工单的收尾只关心「记过了」。
+      recordUsage: async (conversationId) => {
+        await platform.usagePost(conversationId);
+      },
       assignTask: (input) => platform.assignTask(input),
       messageTask: (input) => platform.messageTask(input),
       continueTask: (input) => platform.continueTask(input),
