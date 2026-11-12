@@ -354,13 +354,31 @@ app.get('/api/events', async (c) => {
 
     await send('connected', { at: Date.now(), conversationId: conversationId ?? null });
 
+    // 客户端断了这条流要**真的结束**：`writeSSE` 在 socket 已经销毁时不保证抛（@hono/node-server 那一层会一直悬着），
+    // 只退订而让循环继续转，就变成「每关一个标签页留一个永不 settle 的 handler」。开着 SSE 的测试进程也因此退不出去。
+    let closed = false;
+    let stopWait: (() => void) | undefined;
     stream.onAbort(() => {
+      closed = true;
+      stopWait?.();
       unsubscribeThread?.();
       unsubscribeEvents();
     });
 
-    while (true) {
-      await stream.sleep(20_000);
+    // 20 秒一次的 keep-alive（浏览器 / 反代靠它认出连接还活着）。等待本身可被 abort 打断，且定时器会清掉：
+    // 留一个 20 秒的 timer 在那儿，进程就不会及时退出。
+    while (!closed) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          stopWait = undefined;
+          resolve();
+        }, 20_000);
+        stopWait = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+      if (closed) break;
       try {
         await stream.writeSSE({ event: 'ping', data: '1' });
       } catch {

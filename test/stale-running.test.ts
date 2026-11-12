@@ -104,6 +104,7 @@ function makeWorkService(db: InstanceType<typeof BotDb>, inspect: () => Promise<
     db,
     store: { listBots: () => [{ id: 'b-to', name: '豆见' }] },
     harness: () => ({ inspect }),
+    noteActivity() {},
   } as never);
 }
 

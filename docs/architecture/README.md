@@ -9,7 +9,7 @@
 | 协作不变量（传话、工单、分身、回执、停止、工作卡） | [`collab.md`](collab.md)。状态机全文仍是 [`../bot-collaboration-v2.md`](../bot-collaboration-v2.md) |
 | 工单状态谁写、谁推、谁读（徽标与执行状态为什么会对不上） | [`task-status-sync.md`](task-status-sync.md)（D187） |
 | 三库、entry kinds、任务表与分身表 | [`data-model.md`](data-model.md) |
-| 路由、设置、插件边界、构建命令 | [`backend-structure.md`](backend-structure.md) |
+| 路由、设置、插件边界、SSE 事件清单（含 `activity`）、构建命令 | [`backend-structure.md`](backend-structure.md) |
 | 坑的现象与原因（原 AGENTS 已知坑全表） | [`pitfalls.md`](pitfalls.md) |
 | 记忆 | [`../memory-system.md`](../memory-system.md)（未迁） |
 | 定时任务 | [`../scheduled-tasks.md`](../scheduled-tasks.md)（未迁） |

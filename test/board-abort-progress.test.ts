@@ -32,8 +32,11 @@ async function runAbort(row: Row): Promise<Row> {
   const rows = new Map<string, Row>([[row.id, row]]);
   const db = {
     getTask: (id: string) => rows.get(id),
+    // Return the row like `BotDb.upsertTask` does: `markCancelled` / `markFailed` 的 `notifyStatusChange(next)`
+    // （R-07 的 `activity`）读的就是它。
     upsertTask: (next: Row) => {
       rows.set(next.id, next);
+      return next;
     },
   };
   // The abort phase no longer writes the row itself (D48 step 2): it calls a transition, so the stub services has
@@ -55,6 +58,7 @@ async function runAbort(row: Row): Promise<Row> {
       throw new Error('not used by the abort phase');
     },
     refreshBeforeDispatch: async () => {},
+    noteActivity() {},
   } as never);
   const services = {
     getTask: db.getTask,
