@@ -185,9 +185,7 @@ export function createSchedulePlugin(services: PluginServices) {
     name: 'routine_create',
     // S-g：除 `routine_list` 外全部延迟（P-d），模型先 `tool_search` 载入。
     deferred: true,
-    description:
-      '创建一个定时计划（routine）：cron 表达式 / 固定间隔 every / 一次性 at / watch（每 N 分钟检查一次，有内容才开主运行）。' +
-      '需要 title、prompt 与 kind。定时运行会话里不能创建。',
+    description: '创建一个定时计划。cron / every / at / watch 怎么写、必填哪些参数见参数说明；定时运行会话里不能创建。',
     parameters: obj({
       title: str({ description: '计划标题，一句话说明这次要做什么' }),
       prompt: str({ description: '每次触发时发给 worker 会话的完整指令' }),

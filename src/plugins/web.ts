@@ -204,8 +204,11 @@ async function acquireSearchSlot(): Promise<boolean> {
 const webSearch = defineTool({
   name: 'web_search',
   deferred: true,
-  description: 'Search the web. Returns titles, URLs and snippets. Follow up with web_fetch to read a page.',
-  parameters: obj({ query: str(), count: opt(str()) }),
+  description: '联网搜索，返回标题、链接与摘要；要读正文再用 web_fetch。',
+  parameters: obj({
+    query: str({ description: '搜索词。' }),
+    count: opt(str({ description: '最多几条，1–10，默认 6。' })),
+  }),
   execute: async (rawArgs, _api, _ctx) => {
     const args = rawArgs as SearchArgs;
     const query = (args.query ?? '').trim();
@@ -326,8 +329,11 @@ const fetchTool = (options: GuardedFetchOptions) =>
   defineTool({
     name: 'web_fetch',
     deferred: true,
-    description: 'Fetch a URL and return its readable text (HTML is stripped). Use for documentation pages.',
-    parameters: obj({ url: str(), maxChars: opt(str()) }),
+    description: '抓一个 URL 的正文（去掉 HTML 标签）。读文档页用它；先 web_search 找链接。',
+    parameters: obj({
+      url: str({ description: '要抓的网址，必须 http:// 或 https:// 开头。' }),
+      maxChars: opt(str({ description: '最多返回多少字符，500–100000，默认 20000。' })),
+    }),
     execute: async (rawArgs, _api, _ctx) => {
       const args = rawArgs as FetchArgs;
       const target = (args.url ?? '').trim();

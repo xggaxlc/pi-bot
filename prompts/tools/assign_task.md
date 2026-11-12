@@ -1,1 +1,1 @@
-Create a task for another bot and start it in its own thread. Returns at once with the task id; the result comes back to this conversation as a follow-up.
+派一张工单给另一个 Bot，在它自己的窗口里跑完并自动回执；派完立刻返回，结果会回到这个会话。
