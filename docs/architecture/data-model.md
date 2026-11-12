@@ -180,10 +180,11 @@ durable 日志只追加。删除附件靠追加 `app.bot-file-removed` tombstone
 
 为什么要迁：旧值是路径时 `getWorkspace()` 查不到，Bot 会一直在自己的 home 里跑，读不到仓库的 `AGENTS.md`，审批根和 `send_file` 根也是错的。
 
-## `bot.yaml` 的 `fallbackModel`（R-14 第 1 段，可选）
+## `bot.yaml` 的 `fallbackModel`（R-14，可选）
 
 存的是**模型引用字符串**（`<provider>/<modelId>`，或目录里的裸 id），解析走 `ModelManager.resolve()`。读写在 `src/domain/store.ts`：`BOT_FIELDS` 白名单 + `getBot()` 两处，缺一处就是「改个名字这个字段就没了」。
 
 - **缺省 = 不启用备用模型**。没配时 `getBot()` 返回 `undefined`，保存任何其它字段都**不会**把这个键写进 `bot.yaml`（不造默认值、不写迁移、不改老文件）。
 - **脏值当没配**：空串、纯空白、不是字符串（手写 `fallbackModel: 123`）一律读作 `undefined`，**读取时不改文件**；下一次保存自然把那一行丢掉 —— 与 `pinned: "yes"` / `defaultEnv: " "` 同一口径。写口再收口一次，路由把请求体摊进 `BotConfig` 时非字符串不会落盘。
 - **生效条件（R-14 段 2 / D201）**：只在**还没有助手消息的会话**上生效，而且只救「服务不可用」类错误（429 / 5xx / 过载 / 限流 / 超时 / 连接失败）。额度与鉴权类（`insufficient_quota` / 401 / 402 / 403 / 余额不足）与窗口溢出**不切、也不置标记** —— 换模型还是那把钥匙、那个窗口。切换发生在**下一次 run 开始前**（`threads.ts` 的 `ensureAgentChange`），不是失败的那一轮里；切了之后 `pi.agent.model` 记备用模型、思考档按备用模型的上限重钳、时间线留一条 `app.note`「主模型不可用，这个会话用 X。」。**`bot.yaml` 不回写**（切换是运行时行为）。判据与实现见 [`backend-structure.md`](backend-structure.md) 的「备用模型：什么时候切、什么时候不切」。
+- **设置页可编辑（R-14 段 3 / D208）**：`web/src/components/EditBotModal.tsx` 里的「备用模型」输入框，逻辑在 `web/src/lib/fallbackModel.ts`（校验 / 提交体 / 保存后回读，三个请求由调用方注入，所以「发了几个请求」在测试里是可数的）。**空值 = 不启用，而且真的不写**：从来没配过 + 留空 → PATCH 体里**没有**这个键（不写空串）；配过又清空 → 提交 `fallbackModel: null`，`saveBot()` 归一成 `undefined`，键从 yaml 消失（不传这个键用户就关不掉备用模型）。形状只认 `provider/modelId`（至少一段斜杠、每段非空、不含空白），不合法当场提示、**一个请求都不发**；前端**不查模型目录** —— 存不存在由段 2 的 `ensureAgentChange` 判定，解析不到就不启用。保存后再 `GET /api/bots/:id` 回读，值没回来就报错、不关弹窗（`BOT_FIELDS` / `getBot()` 漏一处的那个坑，UI 侧也兼一层）。
