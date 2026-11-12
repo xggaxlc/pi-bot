@@ -3457,3 +3457,17 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **验证**：`test/web-render-workcard.test.ts` 18 → 23 例 —— 反控（`send_message` 形态，两种 payload：`taskId:'37'` 的旧形状与空 `taskId` 的新形状 → 0 张卡，全页没有「未命名任务」/「进行中」）、反控-卡片形状（只剩派单、无行无回执 → 卡片在、`status === undefined`、无徽标）、正控 A（派单 + 看板行 `running` → 「进行中」，出站与入站各一次）、正控 B（无行、派单工具结果 + 回执 → 状态取回执终态）、历史卡（只有回执、无行 → 仍显示）。既有 18 例的断言一条未改，只有 `request` 夹具补了 `handoff: true`（它代表真派单，D189 之后这就是「真」的定义）。突变对照见 PR：把 dispatch 分支改回恒 `running` → 反控红；还原 → 绿。
 - **回滚**：revert 本提交（无表、无列、无迁移）。回滚之后历史库里的普通消息会重新长卡。
 - **风险**：① `handoff` 是新字段：**旧前端 + 新服务端**（或反之）的短窗口里，旧前端仍按 `direction` 判，幽灵卡可能闪一下；② 派发后、看板行到达前的一瞬（SSE 先 entries 后 tasks），卡片会**没有徽标**而不是「进行中」——这是有意的（与 D44 同一条口径：没有证据就不下结论）；③「消息」这个兜底标题只在历史数据里出现，正常路径都有结构化标题。
+### D190. 「继续交代」的判定收窄成 `failed && failureReason === 'turn_limit'`，`completed` 不给入口
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `fix/continue-turn-limit`；R-05 的口径收窄，拆单 `docs/specs/remaining-work-plan.md` §2）
+- **背景**：R-05（PR #255）按规格把 `failed|completed` 都判成 `'continue'`，同时用 `continueCaveat()` 写了一句「后端只认 `turn_limit`」的免责说明。但后端 `continueTask()` 的抢占是 `applyWorkStatus({from:'failed', to:'running'})`（`src/runtime/work.ts:542`），非 `turn_limit` 的失败回 400「不是轮次上限停住的」；`WorkCard.tsx` 的 D146 按钮判据本来就是 `status === 'failed' && failureReason === 'turn_limit'`。两处答案不一致，卡片会摆出一个点了必拒的按钮。
+- **决定**：
+  1. `continueState()` 只在 `status === 'failed' && failureReason === 'turn_limit'` 时回 `'continue'`；其它失败原因（`provider_error` / `unknown` / 空串 / 字段缺失）回 `null`。`running` → `'interject'`、`cancelled` / `queued` / `timeout` → `null` 均不变。
+  2. `completed` 回 `null`。「给已经结束的工单再收一句话」要的是 07-web-ux §3.3 的 `continueId` / D133 那条路由，另开一单，本单不凭空造路由。
+  3. `continueCaveat()` 不再当免责说明，只留一句正向口径「只有轮次上限停住的工单能接着跑。」（`continueAffordance().caveat` 仍然只在 `'continue'` 时出现）。
+  4. 判据与 `WorkCard.tsx` 的 D146 按钮一致：R-06 接卡片入口时两处不该有两种答案。
+- **不做**：不改后端、不加 `completed` 的续跑路由、不动 `WorkCard.tsx`（R-06）、不新增 `cancelled` / `timeout` 的手势。
+- **验证**：`test/continue-state.test.ts` 9 例（`running` / `failed+turn_limit` / `completed` / `cancelled` / `queued|timeout` / 失败原因反控 / 两条突变对照 / 路由复用）。**突变对照实测**：把 `case 'failed'` 改成直接 `return 'continue'`（去掉 `turn_limit` 判定）→ 7/9、失败原因反控与它的突变对照两条红；还原 → 9/9。五条门禁见 PR。
+- **回滚**：revert 本提交。只是前端纯函数的判据，没有表、没有事件、没有接口变化。
+- **风险**：`completed` 与非 `turn_limit` 的 `failed` 从此在这套判定里没有任何手势（`failed + provider_error` 连「插话」也不给——后端 `messageTask` 对终态也只放行 `turn_limit`），用户想再交代一句只能新开一单。这是本单刻意留的口子，D133 那条路由落地后改回一行。
