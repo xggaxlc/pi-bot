@@ -3437,3 +3437,17 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **验证**：`test/usage-daily.test.ts` 5 例 —— ③ 重放两次 `calls` 与四列 token 不变；④ 负差量只 warn（数 stderr 行数）、不入账、已有行不变、游标仍推进；⑤ 压缩条目的 `calls` 与 token 都进差量、`tools` 桶没写成行；另加「老库 `DROP` 两张表后再 open 自己补齐」与「同一时刻两个时区是两天」。**突变对照**：负差量改成直接相加 → ④ 红（4/5）；游标改成每次都加 → ③④ 红（3/5）；还原后 5/5。
 - **回滚**：revert 本提交，然后 `DROP TABLE usage_daily; DROP TABLE usage_cursor;`。旧代码不读这两张表，`work_items.cost` 不动。
 - **风险**：① `calls` 少算**压缩重试**掉的尝试（只有花费、没有 entry），所以它是「至少」；② 压缩模型与响应模型不同的配置下，压缩那一次 `calls` 会记到花费最大的桶（同 Bot 合计不受影响）；③ 游标 JSON 读不出来时只重写基线、这一批不入账 —— 宁丢一笔，也不把整份累积值再加一遍。
+### D190. 「继续交代」的判定收窄成 `failed && failureReason === 'turn_limit'`，`completed` 不给入口
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `fix/continue-turn-limit`；R-05 的口径收窄，拆单 `docs/specs/remaining-work-plan.md` §2）
+- **背景**：R-05（PR #255）按规格把 `failed|completed` 都判成 `'continue'`，同时用 `continueCaveat()` 写了一句「后端只认 `turn_limit`」的免责说明。但后端 `continueTask()` 的抢占是 `applyWorkStatus({from:'failed', to:'running'})`（`src/runtime/work.ts:542`），非 `turn_limit` 的失败回 400「不是轮次上限停住的」；`WorkCard.tsx` 的 D146 按钮判据本来就是 `status === 'failed' && failureReason === 'turn_limit'`。两处答案不一致，卡片会摆出一个点了必拒的按钮。
+- **决定**：
+  1. `continueState()` 只在 `status === 'failed' && failureReason === 'turn_limit'` 时回 `'continue'`；其它失败原因（`provider_error` / `unknown` / 空串 / 字段缺失）回 `null`。`running` → `'interject'`、`cancelled` / `queued` / `timeout` → `null` 均不变。
+  2. `completed` 回 `null`。「给已经结束的工单再收一句话」要的是 07-web-ux §3.3 的 `continueId` / D133 那条路由，另开一单，本单不凭空造路由。
+  3. `continueCaveat()` 不再当免责说明，只留一句正向口径「只有轮次上限停住的工单能接着跑。」（`continueAffordance().caveat` 仍然只在 `'continue'` 时出现）。
+  4. 判据与 `WorkCard.tsx` 的 D146 按钮一致：R-06 接卡片入口时两处不该有两种答案。
+- **不做**：不改后端、不加 `completed` 的续跑路由、不动 `WorkCard.tsx`（R-06）、不新增 `cancelled` / `timeout` 的手势。
+- **验证**：`test/continue-state.test.ts` 9 例（`running` / `failed+turn_limit` / `completed` / `cancelled` / `queued|timeout` / 失败原因反控 / 两条突变对照 / 路由复用）。**突变对照实测**：把 `case 'failed'` 改成直接 `return 'continue'`（去掉 `turn_limit` 判定）→ 7/9、失败原因反控与它的突变对照两条红；还原 → 9/9。五条门禁见 PR。
+- **回滚**：revert 本提交。只是前端纯函数的判据，没有表、没有事件、没有接口变化。
+- **风险**：`completed` 与非 `turn_limit` 的 `failed` 从此在这套判定里没有任何手势（`failed + provider_error` 连「插话」也不给——后端 `messageTask` 对终态也只放行 `turn_limit`），用户想再交代一句只能新开一单。这是本单刻意留的口子，D133 那条路由落地后改回一行。
