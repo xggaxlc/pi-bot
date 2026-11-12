@@ -539,6 +539,18 @@ export class ThreadService {
   }
 
   /**
+   * The bot's live dm row **without creating one** (R-07 / D198): an `activity` event fired by a work-order status
+   * change needs that bot's unread row, and the bot may never have talked. Same pick as {@link openDmThread} — of
+   * the live dms, the oldest (duplicates are archived at boot, so in practice there is exactly one).
+   */
+  async dmThread(botId: string): Promise<ThreadSummary | undefined> {
+    const [existing] = threadIndexRows(this.db, { botId, kind: 'dm', archived: false }).sort(
+      (a, b) => a.createdAt - b.createdAt,
+    );
+    return existing;
+  }
+
+  /**
    * The owning bot of a thread, read synchronously from the cache `threads()` fills. `undefined` until the
    * index has been read once (or when the conversation is not in it) — callers must treat that as unknown.
    */

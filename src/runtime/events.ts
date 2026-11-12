@@ -3,6 +3,30 @@ import type { ApprovalRequest } from '../db.js';
 import type { BoardTask, GlobalChange, ScheduledTask } from '../domain/types.js';
 
 /**
+ * Sidebar unread for one bot: the newest entries a reader would actually see as a reply (newest first). This is
+ * the row `/api/unread` returns and the row an `activity` event carries — one shape, two delivery paths (R-07).
+ */
+export interface DmActivity {
+  botId: string;
+  conversationId: string;
+  latestSeq: number;
+  recentSeqs: number[];
+}
+
+/** Why an `activity` fired: an unread-worthy entry landed, or a work order changed status. */
+export type ActivityReason = 'entry' | 'task';
+
+/**
+ * 侧栏可能变了。`bots` 是**受影响** Bot 的未读行（与 `/api/unread` 的行同形，直接拿来更新本地数字），
+ * `total` 是行数。已读水线在浏览器里，服务端不存，所以这里不可能给出「真正未读几条」——只给行。
+ */
+export interface ActivityEvent {
+  bots: DmActivity[];
+  total: number;
+  reason: ActivityReason;
+}
+
+/**
  * The bus carries **global** facts only. Per-conversation entries / live state do not ride here: they go through
  * `Platform.subscribe(conversationId)` and reach the client on the same SSE stream (D45).
  *
@@ -16,7 +40,9 @@ export type PlatformEvent =
   | { type: 'approval_resolved'; data: { id: string; status: string } }
   | { type: 'notice'; data: { level: 'info' | 'warn' | 'error'; message: string } }
   /** Something a *different* window must refresh; `revision` is monotonic so a client can order/ignore dupes. */
-  | { type: 'global'; data: { what: GlobalChange; revision: number } };
+  | { type: 'global'; data: { what: GlobalChange; revision: number } }
+  /** R-07（D198）：一个 Bot 的侧栏未读行变了，省掉前端每 60 秒一次 `/api/unread`。 */
+  | { type: 'activity'; data: ActivityEvent };
 
 /** Fan-out for SSE. Nothing here is durable: the transcript is, events are just the fast path. */
 export class EventBus {

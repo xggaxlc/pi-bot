@@ -242,6 +242,11 @@ export interface WorkDeps {
   ensureDmThread(botId: string): Promise<Conversation>;
   /** D37's re-freeze hook, owned by `Platform` (it also serves bot messages). */
   refreshBeforeDispatch(conversationId: string): Promise<void>;
+  /**
+   * R-07（D198）：状态变了，让侧栏知道。同步签名、平台侧 fire-and-forget —— 这里的状态写手很多是同步的，
+   * 一个「只是提示」的事件不该把它们变成 async。
+   */
+  noteActivity(botIds: string[]): void;
 }
 
 export class WorkService {
@@ -1010,6 +1015,14 @@ export class WorkService {
   }
 
   /**
+   * R-07（D198）：这次状态变化影响到的侧栏行 = 执行方（它那一行在跑）+ 派单方（它等回执 / 等你处理）。
+   * 事件是提示不是账本，所以接口吞掉失败由平台那边 warn。
+   */
+  private notifyStatusChange(task: BoardTask): void {
+    this.deps.noteActivity([task.toBotId, task.fromBotId]);
+  }
+
+  /**
    * 派发没建起任务：行还停在 `queued`（`open` 没进来过）就 `queued→failed`；`open` 抢先把它翻成 `running`
    * 就再试 `running→failed`（与 `work-task.ts` 的 `failOpen` 同一条）。行已是别的终态则不动。
    */
@@ -1056,6 +1069,7 @@ export class WorkService {
       updatedAt: Date.now(),
     });
     this.deps.events.publish({ type: 'task', data: next });
+    this.notifyStatusChange(next);
   }
 
   markSettled(
@@ -1120,6 +1134,7 @@ export class WorkService {
       runtimeTaskId: input.runtimeTaskId,
     });
     this.deps.events.publish({ type: 'task', data: next });
+    this.notifyStatusChange(next);
   }
 
   /** The `abort` phase. A row `cancelTask` already annotated keeps its progress. */
@@ -1136,6 +1151,7 @@ export class WorkService {
       completedAt: Date.now(),
     });
     this.deps.events.publish({ type: 'task', data: next });
+    this.notifyStatusChange(next);
   }
 
   markFailed(taskId: string, phase: 'open' | 'run' | 'drain', error: unknown): void {
@@ -1150,6 +1166,7 @@ export class WorkService {
       completedAt: Date.now(),
     });
     this.deps.events.publish({ type: 'task', data: next });
+    this.notifyStatusChange(next);
   }
 
   /**

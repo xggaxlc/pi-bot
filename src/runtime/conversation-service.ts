@@ -27,6 +27,7 @@ import { conversationIdOf, conversationKey } from './ids.js';
 import { countsAsUnread, QUEUED_FILE_LINE } from './live-view.js';
 import type { createLiveView } from './live-view.js';
 import type { LiveStateView, ThreadAttachment, ThreadEntry, ThreadListener } from './live-view.js';
+import type { DmActivity } from './events.js';
 import type { ModelManager } from './models.js';
 import { NoModelConfiguredError } from './models.js';
 import { threadIndexRows } from './thread-index.js';
@@ -79,6 +80,11 @@ export interface ConversationServiceDeps {
   releaseApprovals: (conversationId: string) => void;
   queuedHandoffs: (conversationId: string) => Promise<Array<{ row: BoardTask; submissionId: number }>>;
   markInterruptedHandoffs: (pending: Array<{ row: BoardTask; submissionId: number }>) => Promise<BoardTask[]>;
+  /**
+   * R-07（D198）：一条**算未读**的 entry 落到了这个会话上。平台据此推 `activity`，前端就不用轮询
+   * `/api/unread`。只在追加时叫，回填/续读历史不会（`subscribe` 的 seed 段不经过这里）。
+   */
+  onUnreadAppended: (conversationId: string) => void;
 }
 
 /** 会话侧的一切：归属、建会话、发消息、队列、transcript 与订阅（C1-i 第二刀，纯搬移）。 */
@@ -211,38 +217,41 @@ export class ConversationService {
    * `limit` replies. A single answer can leave dozens of thinking/tool entries in its wake, so a fixed
    * "newest N entries" window would count almost nothing.
    */
-  async dmActivities(
-    limit = 30,
-  ): Promise<Array<{ botId: string; conversationId: string; latestSeq: number; recentSeqs: number[] }>> {
+  async dmActivities(limit = 30): Promise<DmActivity[]> {
     const threads = (await this.listThreads()).filter((thread) => !thread.archived);
-    const results = await Promise.all(
-      threads.map(async (thread) => {
-        const activity = { botId: thread.botId, conversationId: thread.conversationId, latestSeq: 0, recentSeqs: [] as number[] };
-        try {
-          const conversation = await this.deps.harness().conversation(conversationIdOf(thread.conversationId), ctx);
-          if (!conversation) return activity;
-          const seqs: number[] = [];
-          let cursor: Cursor | undefined;
-          for (let page = 0; page < UNREAD_SCAN_PAGES && seqs.length < limit; page += 1) {
-            const chunk = await conversation.entries({ order: 'descending' }, UNREAD_SCAN_PAGE, cursor, ctx);
-            for (const record of chunk.items) {
-              if (!countsAsUnread(this.deps.live.toThreadEntry(record))) continue;
-              seqs.push(Number(record.id));
-              if (seqs.length >= limit) break;
-            }
-            cursor = chunk.next;
-            if (!cursor) break;
-          }
-          activity.recentSeqs = seqs;
-          activity.latestSeq = seqs[0] ?? 0;
-        } catch (error) {
-          // One unreadable conversation must not take the whole sidebar down: the others still get badges.
-          log.warn(`reading recent entries of ${thread.conversationId} for unread badges failed`, error);
+    return await Promise.all(threads.map((thread) => this.dmActivity(thread.conversationId, thread.botId, limit)));
+  }
+
+  /**
+   * One bot's unread row (R-07 / D198): the same row `/api/unread` returns, and the row an `activity` event
+   * carries, so a client can drop it into its own map and recompute exactly like a poll would have.
+   *
+   * `botId` comes from the caller — the event path already knows it, so this never enumerates the whole index.
+   */
+  async dmActivity(conversationId: string, botId: string, limit = 30): Promise<DmActivity> {
+    const activity: DmActivity = { botId, conversationId, latestSeq: 0, recentSeqs: [] };
+    try {
+      const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
+      if (!conversation) return activity;
+      const seqs: number[] = [];
+      let cursor: Cursor | undefined;
+      for (let page = 0; page < UNREAD_SCAN_PAGES && seqs.length < limit; page += 1) {
+        const chunk = await conversation.entries({ order: 'descending' }, UNREAD_SCAN_PAGE, cursor, ctx);
+        for (const record of chunk.items) {
+          if (!countsAsUnread(this.deps.live.toThreadEntry(record))) continue;
+          seqs.push(Number(record.id));
+          if (seqs.length >= limit) break;
         }
-        return activity;
-      }),
-    );
-    return results;
+        cursor = chunk.next;
+        if (!cursor) break;
+      }
+      activity.recentSeqs = seqs;
+      activity.latestSeq = seqs[0] ?? 0;
+    } catch (error) {
+      // One unreadable conversation must not take the whole sidebar down: the others still get badges.
+      log.warn(`reading recent entries of ${conversationId} for unread badges failed`, error);
+    }
+    return activity;
   }
 
   async archiveThread(conversationId: string, archived: boolean): Promise<void> {
@@ -911,6 +920,8 @@ export class ConversationService {
             }
             if (appended.length > 0) {
               for (const target of listeners) target.onEntries(appended);
+              // R-07（D198）：侧栏未读只跟「算未读」的那几条有关。哪只会话有侧栏行由平台判断（dm 才有）。
+              if (appended.some((entry) => countsAsUnread(entry))) this.deps.onUnreadAppended(conversationId);
             }
             const live = this.liveFrom(call.value);
             for (const target of listeners) target.onLive(live);
