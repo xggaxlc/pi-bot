@@ -7,9 +7,13 @@ import type { CompactionPolicy } from '../domain/compaction.js';
 import { effectiveRules, loadSecurityPolicy, SECURITY_PRESETS } from '../domain/security.js';
 import { readModelCompaction, resolveSettings, SETTINGS, getSpec } from '../domain/settings.js';
 import { UPLOADS_TRASH_RETENTION_DAYS, trashedUploadsUsage } from '../domain/uploads-trash.js';
+import { createLogger } from '../log.js';
 import type { Platform } from '../runtime/platform.js';
+import { readUsageDaily, resolveUsageWindow } from '../runtime/usage-ledger.js';
 import { listAllUploads } from '../uploads-gc.js';
 import { parseJsonBody } from './http.js';
+
+const log = createLogger('usage');
 
 /** `uploads.retentionDays` 调小时，请求可以带的确认标记（query 或 body）。 */
 const RETENTION_CONFIRM_CODE = 'uploads.retention.confirm';
@@ -85,6 +89,38 @@ export function registerSettings(app: Hono, platform: Platform): void {
       trashBytes: trash.bytes,
       trashRetentionDays: UPLOADS_TRASH_RETENTION_DAYS,
     });
+  });
+
+  /**
+   * G-7 用量（R-02）：`GET /api/usage?from=YYYY-MM-DD&to=YYYY-MM-DD&botId=`（09-spec §2 的接口形状）。
+   *
+   * `rows` 一天一行（`day` 倒序），`total` 是各列求和（09-spec §2 说「不要按 Bot 过滤成另一条路由」，`botId` 只是
+   * 筛选器，不换分组）。`totalTokens` / `cacheHitRatio` 由这些列算出来、不落库。窗口默认最近 7 天闭区间，
+   * 按服务端时区切天，`timezone` / `from` / `to` 原样带回去（调用方不用猜实际窗口）。
+   *
+   * 两种失败分开：参数错 → 400 + 固定 `code`；读失败 → 500 + 固定 `code`，**正文不含 SQLite 原文**
+   * （`SQLITE_BUSY` / `no such table: usage_daily` 之类只进日志，G-16 的教训）。
+   */
+  app.get('/api/usage', (c) => {
+    const resolved = resolveUsageWindow({ from: c.req.query('from'), to: c.req.query('to') });
+    // `=== false` 而不是 `!resolved.ok`：根 tsconfig 是 `strict: false`，布尔字面量的可辨识联合在那里不窄化。
+    if (resolved.ok === false) return c.json({ error: resolved.error, code: resolved.code }, 400);
+    const botId = (c.req.query('botId') ?? '').trim() || undefined;
+    try {
+      const { rows, total } = readUsageDaily({
+        db: platform.db.db,
+        from: resolved.window.from,
+        to: resolved.window.to,
+        ...(botId === undefined ? {} : { botId }),
+      });
+      return c.json({ ...resolved.window, ...(botId === undefined ? {} : { botId }), rows, total });
+    } catch (error) {
+      log.error('usage query failed', error);
+      return c.json(
+        { error: '用量数据暂时读不出来，请稍后再试（详情见服务端日志）', code: 'usage_unavailable' },
+        500,
+      );
+    }
   });
 
   app.put('/api/settings', async (c) => {
