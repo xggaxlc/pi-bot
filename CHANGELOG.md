@@ -6,6 +6,55 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。由 `runUpgrade()` 读取并展示（G-10a）。
 
+## v0.7.0 — 2026-11-12
+
+### 用户可见
+
+- **一个窗口里的多条回执合成一条**：同一段对话里陆续完成的工单 / 分身，不再一条条往对话框里刷，而是合并成一条「本窗口 N 项回执」（窗口 60 秒、最长不超过 120 秒）。取消、失败、轮次上限这类**不进合并**，仍然当场各自投递。
+- **「把活全停掉」不再卡死**：以前模型在对话里调这个工具会自锁——其它工作确实停了，但发起停止的这一轮永远显示「进行中」。现在几秒内正常结束。
+- **常用工具变少了，其它按需搜**：常驻工具从 35 个降到 25 个，模型需要别的能力时先搜一次（`tool_search`）。提示词更短，首轮更快、更省。
+- **定时任务三件事**：
+  - 重启不再靠「每 30 秒扫一次」追时间——到点由持久化任务唤醒，**重启前后不重不漏**；
+  - 新增 `watch` 计划：到点**先跑一次检查，没事就不开主运行**（只回一行「检查完毕，一切正常」），省钱；
+  - `continue` 可以让计划**复用上一轮那个会话**，上下文不再每轮清零。
+- **定时工具改名**：原来的 `schedule_task`（带 9 个 action）拆成 `routine_list` / `routine_create` / `routine_update` / `routine_pause` / `routine_resume` / `routine_delete` / `routine_run_now` / `routine_history` / `routine_cancel_run`。`routine_list` 常驻，其余按需载入。
+- **删掉 4 个远程文件工具**：`remote_read` / `remote_write` / `remote_edit` / `remote_list_dir` 移除。会话绑了执行环境时，直接用 `read` / `write` / `edit` / `list_dir` 在那台机器上干活；`remote_bash` 保留。
+- **删除变得更可挽回**：
+  - 工单 / 分身进入终态后先进回收站，**满 7 天**才物理删（可恢复）；
+  - 上传文件到期也**先移进 `<data>/trash/uploads/`**，7 天后再删，期间可以捞回来；
+  - 把「附件保留天数」调小时会**要求确认**并告诉你将多移出多少个文件，不再静默生效。
+- **启动更快、侧栏更稳**：线程索引从「每次读整份文档」改成数据库表（读一次 101.7ms → 1.7ms，整次启动 20.9s → 19.3s）。
+
+### 升级须知
+
+- **本版不需要停机窗口**：只加列、加表，启动时自动补；已经跑过 0.6.0 迁移的库是普通升级。
+- **有 `watch` 计划在跑检查时不能升级**：那一轮检查算在途工作，等它跑完（最多一个检查超时）。
+- **回滚注意**：如果建过 `watch` 计划，**回滚前先停用它们** ——
+  `sqlite3 "$PI_BOT_DATA/bot.db" "UPDATE scheduled_tasks SET enabled=0, next_run_at=NULL WHERE schedule_kind='watch';"`
+  再回退版本。旧代码没有「看见 `watch` 就拒绝」的逻辑，留着行会被当成普通计划。`context` / `check_run_id` 列留着不删。
+- **工具的旧名字不再可用**：记忆、自定义提示词里写着 `schedule_task` 的地方要改成 `routine_*`；`remote_read` / `remote_write` / `remote_edit` / `remote_list_dir` 已删除，改用会话绑定执行环境的 `read` / `write` / `edit` / `list_dir`。
+- **默认值没变**：附件保留 30 天 / 2048 MB 不变；工单与分身要**同时**超过 90 天且该 Bot 终态多于 500 条才会进回收站。
+- **提示词预算这次上调了 270 字符**（五个场景各一次）：`routine_list` 按规格必须常驻，常驻一个工具就要带它的 schema。这是本仓唯一一次上调，理由写在 `prompts/budget.json`。
+- **超过 10 分钟的命令会被杀**：`bash` / `remote_bash` 默认 600 秒（与上一版一致，长任务要显式传 `timeout`）。
+
+### 内部
+
+- **D172 / H4b**（#230、#233）：工单与分身的可合并终态回执进桶，按**来源会话**合并；60 秒 debounce、120 秒硬顶；刷桶器交第一条，巡检只补已有 `receipt_id` 的行；来源会话不在了收口成 `exhausted` 并留一条可见 note。
+- **D174 / P-d**（#226）：13 个低频工具改延迟载入 + `tool_search` 常驻，工具段 19093 → 13236 字符。
+- **D175 / S-d**（#227、#229）：删掉进程内 `timer` / `armTimer` / `tick`，唤醒改用 `app.routine` 的 `sleepUntil`；`/health` 增加 `schedules` 段（「有启用的计划却没闹钟」告警）。
+- **D176 / D180 / P-e**（#224、#236）：`work_items_trash` 与 `trash/uploads/` 两级回收站；物理删前备份、备份失败就跳过；调小保留天数走 409 确认。
+- **D177 / G-60**（#228）：工具内「全部停止」不再自锁——不自 abort 本会话 + 工具结果带 `control.terminate` 停在工具边界。
+- **D178 / P-b**（#232）：`bot.db.thread_index` 投影表，`AppThreadIndex` 文档仍为权威、SQL 为读模型；订阅那半边留给后续。
+- **D179 / R-e**（#231）：删 4 个远程文件工具，`ExternalSource` 收窄。
+- **D181 / S-e**（#238）：`scheduled_tasks.context`（`fresh` / `continue`），创建之外不许翻。
+- **D182 / S-f**（#240）：`watch` 的 `check` 相位（`check_run_id`），静默判定复用 `shouldDeliverRunResult`。
+- **D183 / S-g**（#241）：9 个 `routine_*` 工具，`schedule_task` 删除不留别名。
+- **G-61**（#244）：`watch` 的名额闸门被 `wait → check` 的 `await` 穿透（真漏，4 只同时到点能起 4 个检查）；改成占位前在同一个同步段里再数一次。
+- **C1-i 三刀**（#234、#235、#237）：`platform.ts` 4032 → 2676，上传 / 会话 / 协作搬进 `uploads-service.ts`（487）、`conversation-service.ts`（959）、`collab-service.ts`（547）；公开面 116 → 116，diff 为空。
+- **M-g**（#239）：`MemoryService` 搬到 `src/memory/service.ts`（274），`platform.ts` → 2574。
+- **S-h 第 2/3 步**（#243）：`scheduler.ts` 1607 → 782，拆出 `routine-service.ts`（971）与 `routine-task.ts`（640，含 `wait` 与 `check` 两个相位）。
+- **D-f**（#245）：`docs/refactor/` 整目录归档到 `docs/archive/refactor/`（42 份），原处只留对照表；`check-docs-links` 604 条 0 broken。
+
 ## v0.6.0 — 2026-11-12
 
 ### 用户可见

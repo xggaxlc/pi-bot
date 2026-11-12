@@ -69,3 +69,11 @@
 
 - 一个任务只做一个可验证的点。Tester 不 mock 整站、不起整站 E2E。
 - `maxTurns` 默认 200，墙钟 180 分钟。撞 `turn_limit` 用 continue，不重派。
+
+## 定时任务（0.7.0 之后）
+
+- **没有进程定时器**：`scheduler.ts` 里不许出现 `setTimeout` / `clearTimeout` / `armTimer`。到点靠每只启用计划一只 `app.routine`（`wait` 相位 + `sleepUntil`），升序认领在 `ensureRoutines`。`alarm-audit.ts` 里那个 30 秒巡检是**唯一**允许的 `setTimeout`，且必须 `unref()`。
+- **`routine_task_id` 与 `runtime_task_id` 不是一回事**：前者是这只计划的闹钟，后者是「这一次运行」。`pause`/`delete` abort 闹钟并清列；`resume`/`create` 必须 `await` ensure 并核实列写上了，**失败不许回 ok**（否则界面显示已启用、实际每档静默漏跑）。
+- **`watch` 的名额在同一个同步段里数**：判定（`inFlightOthersOf`）与占位（`setCheckRunId`）之间跨 `await` 会让 4 只同时到点的计划都过闸（G-61，已修）。改这段时别在两者之间插入 `await`。
+- **`continue` 的会话指针只认 routine 自己的线程文档**：从 `scheduled_task_runs`（每计划只留 50 行）找会被保留裁剪吃掉，然后静默退回 `fresh`——卡片照到、运行行照绿、列照写 `continue`，看不出坏了。`hideLegacyTaskThreads()` 判「有没有人指」只取最新 5000 条 `routine_run`，稀跑计划仍有理论风险（未修，见 D181）。
+- **回执合并桶**（D172）：一个窗口多条回执合成一条；取消 / 失败 / 轮次上限 / 定时直投**不进桶**，也不推别人的 `flushAt`。来源会话不在了要收口成 `exhausted` + note（见 AGENTS 坑表）。
