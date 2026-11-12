@@ -74,7 +74,7 @@ export function assertBotIdAvailable(id: string, taken: Set<string>): void {
   }
 }
 
-const BOT_FIELDS = ['id', 'name', 'title', 'avatar', 'model', 'thinkingLevel', 'group', 'workspace', 'plugins', 'security', 'approvalMode', 'overrides', 'defaultEnv', 'maxDepth', 'pinned', 'createdAt', 'updatedAt'];
+const BOT_FIELDS = ['id', 'name', 'title', 'avatar', 'model', 'fallbackModel', 'thinkingLevel', 'group', 'workspace', 'plugins', 'security', 'approvalMode', 'overrides', 'defaultEnv', 'maxDepth', 'pinned', 'createdAt', 'updatedAt'];
 
 function slug(value: string, prefix = 'bot'): string {
   const cleaned = value
@@ -242,6 +242,10 @@ export class DomainStore {
       title: raw.title ?? '',
       avatar: raw.avatar ?? { icon: 'bot', color: '#10b981', shape: 'squircle' as BotShape },
       model: raw.model,
+      // R-14 / G-8：备用模型可选。没配、空串、或不是字符串（手写坏的 yaml）都算「没配」—— 不造默认值，
+      // 也不在读取时修文件，与 `defaultEnv` 同一口径。
+      fallbackModel:
+        typeof raw.fallbackModel === 'string' && raw.fallbackModel.trim() ? raw.fallbackModel.trim() : undefined,
       thinkingLevel: raw.thinkingLevel,
       group: raw.group ?? null,
       workspace: raw.workspace ?? null,
@@ -276,6 +280,9 @@ export class DomainStore {
     const next: BotConfig = {
       ...bot,
       pinned: bot.pinned === true ? true : undefined,
+      // 写口收口一次（同 `pinned`）：路由把请求体直接摊进 `BotConfig`，非字符串的脏值不许落到 `bot.yaml`。
+      fallbackModel:
+        typeof bot.fallbackModel === 'string' && bot.fallbackModel.trim() ? bot.fallbackModel.trim() : undefined,
       updatedAt: Date.now(),
     };
     const persisted: Record<string, unknown> = {};

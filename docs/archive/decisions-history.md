@@ -3505,6 +3505,22 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **回滚**：revert 本提交（无表、无列、无迁移）。回滚后卡片退回 D146 那个「继续」按钮，`ChatMessageList` 手拼的那条路由复活。
 - **风险**：① 「继续」与「继续交代」两个词在界面里并存过一次，本单之后统一叫「继续交代」——`01-spec-turn-limit` §107 那句「未推翻就按『继续』实现」被 R-06 / D192 推翻；② 详情是新入口，与「打开详情 →」的工单控制台并存，用户可能分不清，PR 里留了两种收敛方案等 PM 拍板；③ 插话需要 `taskConversationId`，老行没有这一列时不给按钮（宁缺不猜）。
 
+### D194. 备用模型的配置面：`BotConfig.fallbackModel`（R-14 第 1 段）
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `feat/fallback-model-1`；上游是 `docs/archive/refactor/09-spec-g7-g13.md` §3 的 G-8，本段只做字段与存取）
+- **背景**：主模型因为额度耗尽 / 402 / 403 真的停过工，用户只能手改配置。备用模型要在主模型不可用时顶上去（第 2 段），所以先得让 `bot.yaml` 有一个存得住、读得回、保存别的字段不会被抹掉的字段 —— `saveBot` 只持久化 `BOT_FIELDS` 名单内的键，名单外的改一次名字就消失（K-c 的教训）。
+- **决定**：
+  1. **形状是字符串**（`<provider>/<modelId>`，或目录里的裸 id），不是 `ModelRef` 对象。`ModelManager.resolve()` 本来就接受字符串，段 2 也只是拿一个值去 resolve；存字符串少一层「provider 与 modelId 打架」的校验，也不用把目录探测提前到保存时。规格 §3 那句「形状与 ModelRef 相同」按派单方的指定偏离，理由记在这里。
+  2. **`BOT_FIELDS` 与 `getBot()` 两处都加**。只加白名单不加解析 = 写进去的是 `undefined`，被既有循环过滤掉，表现成「永远没配」；只加解析不加白名单 = 读得到、改个名字就没了。
+  3. **没配不写**：`getBot()` 读不到就是 `undefined`，`saveBot` 沿用既有「只写非空值」的循环，所以 `bot.yaml` 不多一行；不造默认值、不动 schema 版本、不改老文件。
+  4. **脏值当没配**：空串 / 纯空白 / 非字符串（手写 `fallbackModel: 123`）读作 `undefined`，**读取时不改文件**；写口（`saveBot` 的 `next`）再收口一次，因为 PATCH 路由是把请求体直接摊进 `BotConfig` 的。与 `pinned` / `defaultEnv` 同一口径：不返回 400、不修文件。
+  5. **本段不改行为**：没有任何读取方。`threads.ts`、模型选择、重试、前端一字未动。
+- **不做**：不碰第 2 段（重试耗尽后的 503 判定、进程内「主模型宕了」标记、`applyThread` 换模型）与第 3 段（UI 表单）；不加默认值；`AppThread` 不升版本（备用模型不落线程记录）。
+- **验证**：`test/fallback-model.test.ts` 5 条 —— ①**反控**：没配 → `getBot().fallbackModel === undefined` 且 `bot.yaml` 里没有这一行，改 `name` 再存也不会长出来；②配 `"home/opencode-go/deepseek-v4.1-flash"` → 读出来逐字相同（含新的 `DomainStore` 冷读）；③**往返**：`fallbackModel` 与 `thinkingLevel` / `defaultEnv` / `overrides` 一起配好，只 PATCH `name` → 五项都还在；④手写 `fallbackModel: 123` → 不崩、读作没配，下一次保存把脏行丢掉；⑤空串 / 纯空白 → 读作没配，写口给非字符串也不落盘。**突变对照**两次：从 `BOT_FIELDS` 删掉 `fallbackModel` → 往返用例红；把「没配不写」改成「总是写一个默认值」→ 反控红。
+- **回滚**：revert。旧代码读 yaml 时忽略未知键，下一次按 `BOT_FIELDS` 保存就把它丢掉；无表、无迁移、无前端状态。
+- **风险**：①`BOT_FIELDS` 漏加是最阴的坏法 —— 读出来永远是「没配」，看起来像用户从没设置过；②`readYaml<Partial<BotConfig>>` 是造型断言不是校验，手写 yaml 里的数字 / 对象会被当成字符串传下去，所以必须 `typeof === 'string'` 收口，否则段 2 拿到 `123` 会在 `resolve()` 里静默变 `undefined`，运行时表现是「配了备用模型但不生效」；③第 2 段真正切换时不要回写 `bot.yaml`（本段只保证读得到）。
+
 ### D195. 三件拍板：日预算不做、技能页暂缓、删 Bot 做「导出 + 显式勾选连对话删」（R-04 / R-11 / R-17）
 
 - **日期**：2026-11-12

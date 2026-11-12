@@ -35,6 +35,12 @@ export interface BotConfig {
   title: string;
   avatar: BotAvatar;
   model?: ModelRef;
+  /**
+   * 备用模型（R-14 / G-8 第 1 段）：主模型不可用时（重试耗尽的 503 一类错误）新会话改用它。存的是模型引用
+   * 字符串 —— `<provider>/<modelId>`，或目录里的裸 id，解析交给 `ModelManager.resolve()`。
+   * 不配 = 不启用备用模型；`bot.yaml` 里没有这个键时**不要凭空写一个默认值**。
+   */
+  fallbackModel?: string;
   thinkingLevel?: ThinkingLevel;
   /**
    * Sidebar folder. A group is only a name: it does not share memory or assign tasks.
