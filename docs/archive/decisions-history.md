@@ -3553,3 +3553,19 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   **体积**：新 chunk `UsageSection` 2.6 KiB gz，`SettingsModal` 38.1 → 38.3 KiB（预算 42.0，余 3.7 KiB），首屏合计 226.8 / 260 不变、入口 60.1 / 240 不变、CSS 11.3 / 13 不变。五条门禁（typecheck / check:web / `npm test` 1465 例 / `test:empty-home` 1465 例 / `prompt:snapshot`）见 PR。
 - **回滚**：revert 本提交（纯前端：无表、无接口、无事件）。旧 bundle 本来就不读这条路由。
 - **风险**：① 8 列在窄屏靠 `overflow-x-auto` 横滚（设置弹窗小屏只有一列宽）；② `cost` 是浮点累加，显示端按 <1 美元 4 位 / 否则 2 位格式化，合计与各行相加可能有 1e-17 级差；③ 估算标记只到「这一天」，接口不回来「哪几个模型是估的」；④ 筛选一改就发请求、没有防抖（日期框一次只触发一次 `change`，眼下够用）。
+### D196. Bot 导出：只读 zip 路由，会话经 `thread_index` / `work_items` 反查，`bot.yaml` 白名单重写（R-17 段 1）
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `feat/bot-export`；D195 第 3 条的前半）
+- **背景**：D195 把 R-17 定成两半，段 1 只做导出。拆单 §10.1 / §10.2 的实测留了两个反查坑：`runtime.db` 的 `conversations` 表没有 `bot_id` 列；工单会话的 `owner_conversation_id` / `owner_task_id` 指向**派单方**而不是执行方。导出要按 Bot 找会话，两条都不能踩。
+- **决定**：
+  1. 路由 `GET /api/bots/:id/export`：`application/zip` + `Content-Disposition: attachment; filename="bot-export-<id>-<YYYY-MM-DD>.zip"`；文件名只留 `[A-Za-z0-9._-]`，包内一个同名顶层目录（Windows 解压不会散一地）。
+  2. 会话集合 = `bot.db.thread_index.bot_id` ∪ `work_items.session_conversation_id`（`executor_bot_id` = 该 Bot）。两支都要：索引会清死行、账本永远在。
+  3. 正文走 harness 的 `conversation.entries({order:'ascending'})` 分页；**不自己打开 `runtime.db`**（`docs/architecture/data-model.md` 的红线）。每条 entry 一个 `## n.` 块，块数 = 条目数，README 里逐会话对账。
+  4. `bot.yaml` **白名单重写**（不复制原文件）：id / name / title / avatar / model（只留 provider / modelId）/ thinkingLevel / group / workspace / defaultEnv / maxDepth / pinned / approvalMode / createdAt / updatedAt；`plugins` / `overrides` / `security` 整段不导出；再递归剔 `api[_-]?key|secret|token|password|passwd|credential|authorization|cookie`。
+  5. zip 自己写（`src/util/zip.ts`，deflate + CRC32，ZIP32），**不新增依赖**：`node:zlib` 已经有 deflate，差的只是头部编排。
+  6. 保留期：实测 `MaintenanceService.runOnce()` 的过期清理只删磁盘目录，`runtime.db` / `bot.db` 的行一条不动，所以「到期自动清库」今天不成立；段 1 只写 `test/trash.test.ts` 钉住现状，段 2 再做（D195：标记位、不物理删）。`TRASH_RETENTION_DAYS` 实际是 **7 天**，D195 正文的「30 天」与代码不一致，以代码为准。
+- **不做**：不改 `DELETE /api/bots/:id` / `deleteBot` / `moveBotToTrash`；不改前端（勾选框与导出按钮是段 3）；不加数据库列、不做物理删除；不导出整库、`uploads/` 附件与共享技能（`~/.agents/skills`）。
+- **验证**：`test/bot-export.test.ts` 4 例（四类内容、块数 = 库内 `entries`、假 key 反控、404 固定 `code`、文件名合法）；`test/trash.test.ts` +1 例钉住保留期现状。**突变对照**：① 把 `exportedBotYaml` 的白名单去掉（原样导出 `bot.yaml`）→ 反控红（`bot.yaml 里出现了假 key`）；② 把会话反查改成 `conversations where bot_id = ?` → 正控红（`no such column: bot_id`）。**真实例**（worktree + 独立数据目录 + 端口 3226）：`unzip -t` 无误，11 个文件 / 4555 字节；`dm-2.md` 3 块 = 库内 3、`session-15.md` 2 块 = 库内 2；不存在的 id → 404 `bot_not_found`。
+- **回滚**：revert 本 PR（纯读路由 + `src/util/zip.ts` + `src/runtime/bot-export.ts` + 一个测试文件 + 文档）。无表、无迁移、无配置；旧代码本来就没有这条路由。
+- **风险**：① 导出在内存里拼整个 zip（页上限 20 万条会报错中止，不静默截断）；② 没有 `data.text` 的 entry 只能摊平 model messages 或原样给 JSON；③ `bot.yaml` 的 plugins / overrides 段不带，搬家后要在设置里重配；④ 附件与共享技能不在本段范围。
