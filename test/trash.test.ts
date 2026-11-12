@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-trash-'));
 process.env.PI_BOT_DATA = ROOT;
@@ -167,4 +168,47 @@ test('DELETE /api/bots/:id 后目录进回收站，恢复接口能把它搬回�
     method: 'POST',
   });
   assert.equal(missing.status, 404);
+});
+
+/**
+ * R-17 段 1 的实测钉在这里（D195 第 4 条的「保留期」那一半）。
+ *
+ * **现状**：`pruneTrash()` 只 `rmSync` 回收站目录，`runtime.db` 的会话 / 正文与 `bot.db` 的 `thread_index` 一行都不动。
+ * 也就是说「删掉的 Bot 过期后自动清库」**今天不成立** —— 本用例钉的是这个现状，段 2 改清理逻辑时必须改它。
+ */
+test('回收站过期清理只删磁盘目录，不碰 runtime.db 的正文与 thread_index 的行（R-17 段 1 现状）', async () => {
+  const bot = platform.store.createBot({ name: 'Prune Me', soul: '# 会被清理的 Bot\n' });
+  const conversation = await platform.ensureDmThread(bot.id);
+  await platform.harnessInstance.commit(async (tx) => {
+    await tx.appendEntry(conversation.id, {
+      kind: 'app.chat',
+      model: [{ role: 'user', content: [{ type: 'text', text: 'prune me' }] }],
+      data: { text: 'prune me', author: 'user' },
+    } as never);
+  }, BACKGROUND_CONTEXT);
+
+  const deleted = await app.request(`http://localhost/api/bots/${encodeURIComponent(bot.id)}`, { method: 'DELETE' });
+  assert.equal(deleted.status, 200);
+
+  // 把目录名里的 stamp 做旧：保留期按名字算，不看 mtime。
+  const entry = listTrash({ dataDir: ROOT }).find((candidate) => candidate.botId === bot.id);
+  assert.ok(entry, '删除后回收站里应该有这只 Bot');
+  const oldName = `${bot.id}--${new Date(Date.now() - (TRASH_RETENTION_DAYS + 2) * DAY)
+    .toISOString()
+    .replace(/[:.]/g, '-')}`;
+  const trashRootDir = trashRoot({ dataDir: ROOT });
+  fs.renameSync(path.join(trashRootDir, entry.dirname), path.join(trashRootDir, oldName));
+
+  const before = await platform.transcript(String(conversation.id));
+  assert.equal(before.length, 1);
+
+  const pruned = pruneTrash({ dataDir: ROOT, retentionDays: TRASH_RETENTION_DAYS });
+  assert.deepEqual(pruned.removed, [oldName], '过期目录应该被删掉');
+  assert.equal(fs.existsSync(path.join(trashRootDir, oldName)), false);
+
+  const after = await platform.transcript(String(conversation.id));
+  assert.equal(after.length, 1, '段 1 现状：runtime.db 的正文一条没删');
+  assert.equal(after[0]?.text, 'prune me');
+  const threads = await platform.listThreads(bot.id);
+  assert.equal(threads.length, 1, '段 1 现状：thread_index 的行还在（段 2 才处理）');
 });

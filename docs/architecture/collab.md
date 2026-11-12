@@ -39,6 +39,20 @@
 
 全部停止**不走** `abort(ctx, { background: true })`：整树 abort 会连带停掉以 `background: true` 挂在同一条 DM 上的定时运行，也不收尾看板行与分身行。它按工作树**显式逐项**调 `cancelTask` / `cancelSubagent`（共用同一个 `seen`，所以下游不会重复取消），最后再扫一遍补上停止过程中新派出的工作。入口只接受该 Bot 的 DM：跨 Bot 的请求 400，工具从工单/分身/`sched:` 会话调用一律拒绝。细节见 [`../archive/refactor/01-spec-stop-all.md`](../archive/refactor/01-spec-stop-all.md) 与 D147。
 
+### 导出（R-17 段 1，D196）
+
+`GET /api/bots/:id/export` 是只读导出：SOUL / 记忆 / 技能 / 会话 Markdown 打成一个 zip（`application/zip` +
+`Content-Disposition: attachment; filename="bot-export-<id>-<YYYY-MM-DD>.zip"`，文件名只用 `[A-Za-z0-9._-]`）。
+三条口径：
+
+- **会话集合** = `bot.db.thread_index.bot_id` ∪ `work_items.session_conversation_id`（`executor_bot_id` 是它）。
+  `runtime.db` 的 `conversations` 表没有 `bot_id` 列，工单会话的 `owner_conversation_id` / `owner_task_id` 指向**派单方**，
+  按 Bot 查会直接撞 `no such column`（拆单 §10.1 / §10.2 的实测）。
+- **正文**走 harness 的 `conversation.entries()`（不自己开 `runtime.db`）：一个会话一个 Markdown，每条 entry 一个
+  `## n.` 块，块数 = 条目数，README 里逐会话对账。
+- **`bot.yaml` 白名单重写**：`plugins` / `overrides` / `security` 整段不导出，任何 `apiKey` / `token` / `password`
+  也不出现（`src/runtime/bot-export.ts` 的 `exportedBotYaml`）。不导出整库、附件（`uploads/`）与共享技能。
+
 ## 空值
 
 `conversationId` 是 `string | null`，`taskConversationId` 是 `?: string`（SQL 的 `NULL` 读成 `undefined`）。`strictNullChecks` 关着，`row.taskConversationId === null` 编译器不报错，但永远为假。判断「有没有工单会话」写 `if (!x)` 或 `=== undefined`。

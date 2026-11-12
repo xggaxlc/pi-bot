@@ -103,6 +103,11 @@ stamp 下的所有文件算一「份」：删就整份删，只删一半会留�
 - 会话不在 Bot 目录里：`runtime.db` / `bot.db` 从来没被 `deleteBot` 碰过，所以同 id 搬回去 DM 还在；结算过的
   工单和删掉的定时任务不会复活。
 
+**过期清理也不碰库行**（R-17 段 1 实测，2026-11-12，D196）：`MaintenanceService` 的每日一轮会把 `trash/` 里超过
+`TRASH_RETENTION_DAYS`（**代码里是 7 天**）的目录 `rmSync` 掉，`runtime.db` 的 conversations / entries / documents、
+`bot.db` 的 `thread_index` / `work_items` **一行不动**。所以「删掉的 Bot 到期自动清库」今天**不成立**，是已知口子
+（段 2 按 D195 用标记位处理，不物理删）。钉在 `test/trash.test.ts` 的「回收站过期清理只删磁盘目录…」那一例。
+
 ## 恢复一份每日备份（手工）
 
 ```bash

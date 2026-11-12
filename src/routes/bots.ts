@@ -5,7 +5,12 @@ import { loadCompactionSettings } from '../domain/compaction.js';
 import { BotIdExistsError, BotIdInvalidError, TemplateExistsError, WorkspaceRefInvalidError } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
 import type { Platform } from '../runtime/platform.js';
+import { buildBotExport, exportFileName } from '../runtime/bot-export.js';
+import { createZip } from '../util/zip.js';
+import { createLogger } from '../log.js';
 import { parseJsonBody, templateFailure } from './http.js';
+
+const log = createLogger('bot-export');
 
 export function registerBots(app: Hono, platform: Platform): void {
   function botPayload(bot: BotConfig) {
@@ -185,6 +190,38 @@ export function registerBots(app: Hono, platform: Platform): void {
 
     const saved = platform.store.getBot(id) ?? next;
     return c.json(botPayload(saved));
+  });
+
+  /**
+   * 导出这只 Bot（R-17 段 1 / G-12，D195）：SOUL / 记忆 / 技能 / 会话 Markdown 打成一个 zip。
+   *
+   * 只读路由：业务在 `runtime/bot-export.ts`，这里只判「Bot 在不在」与写响应头。错误正文只给固定 `code`——
+   * 500 的正文可能是 SQLite 原文（G-16 的教训），客户端不该看到。
+   */
+  app.get('/api/bots/:id/export', async (c) => {
+    const id = c.req.param('id');
+    const bot = platform.store.getBot(id);
+    if (!bot) return c.json({ error: 'Bot 不存在', code: 'bot_not_found' }, 404);
+    const at = Date.now();
+    let zip: Buffer;
+    try {
+      const bundle = await buildBotExport({
+        bot,
+        db: platform.db.db,
+        harness: platform.harnessInstance,
+        now: () => at,
+      });
+      zip = createZip(bundle.files, { now: new Date(at) });
+    } catch (error) {
+      log.error(`导出 Bot ${id} 失败`, error);
+      return c.json({ error: '导出失败', code: 'export_failed' }, 500);
+    }
+    return c.body(new Uint8Array(zip), 200, {
+      'Content-Type': 'application/zip',
+      'Content-Disposition': `attachment; filename="${exportFileName(id, at)}"`,
+      'Content-Length': String(zip.length),
+      'Cache-Control': 'no-store',
+    });
   });
 
   app.delete('/api/bots/:id', async (c) => {

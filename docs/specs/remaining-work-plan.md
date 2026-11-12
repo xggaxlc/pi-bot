@@ -368,7 +368,17 @@ curl -s -X DELETE http://127.0.0.1:3227/api/bots/g12probe -H 'Origin: http://127
 
 **同 id 重建后的复活**：`POST /api/bots {"id":"g12probe"}` → 200；`GET /api/bots/g12probe/thread` → `{"conversationId":"2"}`（旧 DM）；`GET /api/threads/2` → 200，返回旧条目 `app.chat "hi"` 与旧 `app.task-card`。
 
-**没覆盖到的**：回收站过期清理（`MaintenanceService`，`TRASH_RETENTION_DAYS`）时 DB 行是否一并处理 —— 这一条本轮没测，R-17 段 1 要补，否则「过期自动清」会变成新的假承诺。
+**回收站过期清理（R-17 段 1 补测，2026-11-12）**：**只删磁盘目录，DB 行一行不动。** 方法与数字：
+
+- 一次性数据目录（`/tmp/g12retain-*`，jp-arm），建 Bot → 2 条 DM 正文 + 1 个工单会话（3 条 entry）+ `thread_index` 2 行
+  + `work_items` 1 行 → `DELETE /api/bots/<id>` → 把回收站目录名里的 stamp 改成 `TRASH_RETENTION_DAYS + 2` 天前 →
+  跑**真实入口** `new MaintenanceService({dataDir}).runOnce({force: true})`。
+- 结果：`trashRemoved = ["<id>--2026-11-03T09-01-48-172Z"]`，目录没了；`conversations` 2 / `entries` 3 / `documents` 15 /
+  `thread_index` 2 / `work_items` 1，**删前、删后、过期清理后三个时刻完全一致**。
+- 所以 D195 第 4 条「过期随 `MaintenanceService` 清库」**今天不成立**：清理逻辑在段 2，段 1 只用
+  `test/trash.test.ts` 的「回收站过期清理只删磁盘目录…」把现状钉住，别让它变成新的假承诺。
+- 顺带核实：`TRASH_RETENTION_DAYS` 在代码里是 **7 天**（`src/domain/trash.ts:22`），D195 正文写的「现在 30 天」与
+  代码不一致，以代码为准。
 
 ### 10.3 本篇的核实清单（都在 3901608 上逐条对过）
 
@@ -388,3 +398,4 @@ curl -s -X DELETE http://127.0.0.1:3227/api/bots/g12probe -H 'Origin: http://127
 | 日志没有关联字段、`logs` 没有 `--work` | `src/log.ts:6-11`、`src/cli/logs.ts` |
 | 没有 Playwright | `web/package.json:29-40`、`package.json:43-48`、`.githooks/pre-push` |
 | 删 Bot 只移目录 | `src/routes/bots.ts:190-212`、`src/domain/store.ts:313` |
+| 回收站过期清理不碰库行（`runtime.db` / `bot.db` 原样） | R-17 段 1 实测，本文 §10.2 末；`test/trash.test.ts` 钉住 |
