@@ -191,6 +191,7 @@ T-d 把 `GUIDE` 原样搬到 `prompts/memory/guide.md`（[08-spec #4](08-spec-pr
 2. 02 §3.2 的注释没有 pin。本篇用可选的 `pin` 落实「不许丢掉用户明确要求记住的事实」，不另加列。
 3. `GUIDE` 里的 80% 纪律，工具路径今天不执行。本篇在 `apply` 里对非 UI 的 `add` 拒绝，而不是只写在提示词里。
 4. 交互稿没有记忆小节。本篇不改前端；W-l 读的就是这份注释和 journal 文件，不另做 HTTP 资源。
+   > 后记（D216 / W-l 段 2）：SPA 读不到磁盘上的 `journal/*.md`，所以补了一条**只读**的 `GET /api/memory/:scope/journal`。profile 那半仍然只用既有的 `GET /api/memory/:scope` —— 「不另做 HTTP 资源」在 journal 这一处不成立。
 5. 启动时无条件 `rebuildIndexes()` 改为有变化或自愈才做。这是修镜像，不是 M-f。
 
 ## 12. 待拍板

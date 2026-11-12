@@ -26,6 +26,7 @@ export const SETTINGS_TABS = [
   'templates',
   'data',
   'about',
+  'memory',
 ] as const;
 
 export type SettingsTab = (typeof SETTINGS_TABS)[number];

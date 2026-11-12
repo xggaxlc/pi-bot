@@ -17,6 +17,7 @@ import {
   Info,
   Server,
   CalendarClock,
+  Brain,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import type { BotConfig, BotTemplateSummary, BackupStatusPayload, CompactionPolicy, SecurityPayload, SecurityPolicy, SettingSpec, SettingsPayload, TrashPayload, UploadsUsagePayload } from '../../types';
@@ -77,7 +78,8 @@ type TabId =
   | 'skills'
   | 'templates'
   | 'data'
-  | 'about';
+  | 'about'
+  | 'memory';
 
 const TABS: Array<{ id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'general', label: '通用', icon: SlidersHorizontal },
@@ -92,6 +94,7 @@ const TABS: Array<{ id: TabId; label: string; icon: React.ComponentType<{ classN
   { id: 'templates', label: '模板', icon: LayoutTemplate },
   { id: 'data', label: '数据', icon: Database },
   { id: 'about', label: '关于', icon: Info },
+  { id: 'memory', label: '记忆', icon: Brain },
 ];
 
 /**
@@ -105,6 +108,12 @@ const UsageSection = lazy(() => import('./UsageSection').then((m) => ({ default:
  * 把一张跨 Bot 的总表塞进来会顶穿「最大懒加载 chunk」的余量（`web/budget.json` 不许上调）。
  */
 const ScheduleTab = lazy(() => import('./ScheduleTab').then((m) => ({ default: m.ScheduleTab })));
+
+/**
+ * 记忆页（R-10 段 2 / D216）：整页是自己的 chunk。设置弹窗本体已是 38.4 KiB 的懒加载块（预算 42.0），
+ * 把一页条目 + 时间线塞进来会顶穿「最大懒加载 chunk」的余量（`web/budget.json` 不许上调）。
+ */
+const MemoryTab = lazy(() => import('./MemoryTab').then((m) => ({ default: m.MemoryTab })));
 
 /** 上下文 tab 里单独摆放的两个键，其余同组项进「高级」。 */
 const PINNED_CONTEXT_KEYS = ['compaction.enabled', 'compaction.triggerTokens'];
@@ -740,6 +749,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <Suspense fallback={<p className="text-[11px] text-zinc-400">正在读定时任务…</p>}>
                   <ScheduleTab bots={bots} />
                 </Suspense>
+              ) : tab === 'memory' ? (
+                // 记忆页（R-10 / D216）：只读页面，不依赖 settings payload，整页在自己的 chunk 里。
+                <Suspense fallback={<p className="text-[11px] text-zinc-400">正在读记忆…</p>}>
+                  <MemoryTab botId={activeBot?.id ?? null} botName={activeBot?.name} />
+                </Suspense>
               ) : loading && !payload ? (
                 <div className="h-full flex items-center justify-center text-zinc-400">读取设置中…</div>
               ) : loadError ? (
@@ -861,7 +875,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          {tab !== 'skills' && tab !== 'templates' && tab !== 'providers' && tab !== 'environments' && tab !== 'about' && tab !== 'schedule' && (
+          {tab !== 'skills' && tab !== 'templates' && tab !== 'providers' && tab !== 'environments' && tab !== 'about' && tab !== 'schedule' && tab !== 'memory' && (
           <div className="px-4 sm:px-6 py-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] border-t border-zinc-100 bg-[#fafafa] flex items-center justify-between gap-3">
             <div className="min-w-0 flex items-center gap-1.5 text-[11px]">
               {retentionConfirm ? (
