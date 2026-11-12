@@ -53,6 +53,12 @@
 - **`bot.yaml` 白名单重写**：`plugins` / `overrides` / `security` 整段不导出，任何 `apiKey` / `token` / `password`
   也不出现（`src/runtime/bot-export.ts` 的 `exportedBotYaml`）。不导出整库、附件（`uploads/`）与共享技能。
 
+**前端入口**（R-17 段 3 / D209）：侧栏 Bot 菜单 →「导出智能体」→ 懒加载的导出弹窗
+（`web/src/features/dialogs/BotDataDialogs.tsx`）→ 点「导出（下载 zip）」打这条路由，浏览器直接下载。
+**文件名只用响应头里那个**（`web/src/lib/botData.ts` 的 `exportFileName` 解析 `Content-Disposition`），
+前端**不另拼** —— 两处拼必然不一致（日期取哪个时区、id 怎么清洗）。失败（500 / 404 / 断网）在弹窗里留一行
+服务端原话，不静默关窗。
+
 ### 删除级联（R-17 段 2，D204）
 
 `DELETE /api/bots/:id` 默认只把 Bot 移进回收站（行为与 D196 之前逐字一致，响应 `{"ok":true}`）。带
@@ -72,6 +78,14 @@
   目录当重试令牌。
 - **残余**：pi-durable 的 `CachedStorage` 缓存 conversation 记录且没有失效入口，所以行删掉之后**当前进程**还可能
   拿到旧记录，直到重启；四条读路径把 `StorageRequestError: Unknown conversation` 当「没有正文」，别的错误照旧抛。
+
+**前端入口**（R-17 段 3 / D209）：侧栏 Bot 菜单 →「删除智能体」→ 懒加载的删除弹窗，里面一个勾选框
+「**同时删除这个 Bot 的对话记录（不可恢复）**」，**默认不勾**（默认值只住在 `DeleteBotDialog` 里，调用方没有口子
+改；关掉弹窗复位）。不勾时的请求与 D204 之前**逐字相同**（`DELETE /api/bots/<id>`，同一个 `api()` 通道，URL 里
+一个字都不提 `purgeConversations`）；勾了才拼 `?purgeConversations=1`，按钮换成「删除并清空对话」并多一句
+「找不回来」的说明（不勾时这段 DOM 里没有，不是 `hidden`）。URL 与文案的唯一来源是 `web/src/lib/botData.ts`。
+删除失败（后端 500 / 4xx）留在弹窗里显示服务端原话 —— `App.handleDeleteBot` 现在把异常往上传，不再只
+`console.error`。
 
 ## 空值
 

@@ -328,6 +328,20 @@ const MODAL_CASES: ModalCase[] = [
     },
     landmarks: ['排队中的一条消息'],
   },
+  {
+    // R-17 段 3（D209）：删除弹窗加了「连对话一起删」的勾选（默认不勾），从侧栏搬进懒加载 chunk。
+    module: 'features/dialogs/BotDataDialogs',
+    exportName: 'DeleteBotDialog',
+    props: { open: true, onOpenChange: noop, bot: BOT, onDelete: asyncNoop },
+    landmarks: ['删除智能体「ALPHA」', '同时删除这个 Bot 的对话记录（不可恢复）'],
+  },
+  {
+    // R-17 段 3（D209）：导出入口 —— 只读 zip，文件名只认服务端响应头。
+    module: 'features/dialogs/BotDataDialogs',
+    exportName: 'ExportBotDialog',
+    props: { open: true, onOpenChange: noop, bot: BOT },
+    landmarks: ['导出智能体「ALPHA」', '不含密钥'],
+  },
 ];
 
 test('G-20 每个懒加载弹窗的本体都能静态渲染：不抛错，并真的渲染出 role="dialog" 与关键地标', async () => {

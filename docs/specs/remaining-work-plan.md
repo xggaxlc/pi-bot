@@ -428,9 +428,9 @@ R-13 的产出：把 R-01…R-18 的**现状**按 master 上的提交与文件�
 | R-14 | **部分完成**：段 1 + 段 2（剩段 3：设置页 UI） | 段 1 `234c7b6` + `620770c`（#262，D194）：`BotConfig.fallbackModel` + `BOT_FIELDS` / `getBot`；段 2 `04128fa` + `5ef8605`（#268，D201，2026-11-12 才合）：`threads.ts` 的切换——判据 `classifyModelFailure()`、只在配置 `pi.agent` 那一次换、已有助手消息的会话不换；两段各有用例（`test/fallback-model.test.ts`）。段 3 未做：设置页里给 Bot 选备用模型 |
 | R-15 | **未开始** | `src/log.ts` 没有 `botId` / `conversationId` / `taskId` / `traceId` 字段；`test/log-context.test.ts` 不存在 |
 | R-16 | **未开始** | `scripts/smoke-web.mjs` 不存在，`package.json` 没有 `smoke:web` |
-| R-17 | **部分完成**：段 1 / 2（导出 + 删除级联）；剩段 3（设置页的勾选框） | 段 1 `e11baf4`（#263，D196）：`GET /api/bots/:id/export`；`test/bot-export.test.ts`。段 2 本 PR（D204）：`DELETE /api/bots/:id?purgeConversations=1` —— `thread_index` / `work_items` 打 `purged_at`、`runtime.db` 正文物理删、回收站过期清理接库行；`test/delete-bot-cascade.test.ts` |
+| R-17 | **已完成**：段 1 / 2 / 3（导出 + 删除级联 + 前端入口） | 段 1 `e11baf4`（#263，D196）：`GET /api/bots/:id/export`；`test/bot-export.test.ts`。段 2（D204）：`DELETE /api/bots/:id?purgeConversations=1` —— `thread_index` / `work_items` 打 `purged_at`、`runtime.db` 正文物理删、回收站过期清理接库行；`test/delete-bot-cascade.test.ts`。段 3 本 PR（D209，纯前端）：侧栏 Bot 菜单加「导出智能体」+ 删除弹窗加「同时删除这个 Bot 的对话记录（不可恢复）」**默认不勾**；`web/src/lib/botData.ts`、`web/src/features/dialogs/BotDataDialogs.tsx`、`test/web-render-bot-delete.test.ts`（12 例） |
 | R-18 | **未开始** | `src/routes/threads.ts` 没有本轮提示词的读口；`test/prompt-preview.test.ts` 不存在 |
-| R-17 | **部分完成**：段 1 / 3（导出那一半） | `e11baf4`（#263，D196）：`GET /api/bots/:id/export`；`test/bot-export.test.ts`。剩：删除级联（勾选项、`thread_index` / `work_items` 的标记位、同 id 重建不接回旧对话）——`test/delete-bot-cascade.test.ts` 不存在 |
+| R-17 | **已完成**（这一行是合并时留下的旧记录；三段全在，见上面那条 R-17） | 段 1 `e11baf4`（#263，D196）；段 2 D204；段 3 见上条（D209） |
 | R-18 | **已完成**（本单，待评审） | D207：`src/routes/threads.ts` 的 `GET /api/threads/:conversationId/prompt-preview` + `Platform.promptPreview()`（`src/runtime/platform.ts`，判定在 `src/runtime/live-view.ts` 的 `promptPreviewOf()`）、`web/src/features/inspector/PromptPreviewSection.tsx`；判据 `test/prompt-preview.test.ts`（provider 侧 / 接口 / DOM 三方逐字对拍） |
 
 同一天顺手改掉的两处旧事实（不是新决策）：
