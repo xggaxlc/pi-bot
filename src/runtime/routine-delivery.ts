@@ -1,7 +1,7 @@
 /**
  * 定时运行的**投递**半边：卡片、叫醒、运行行收尾、静默判定。
  *
- * 从 `scheduler.ts` 整块搬来（S-h 第一刀，规格 `docs/refactor/03-spec-phase2-rest.md` §4）。函数体逐字未改，
+ * 从 `scheduler.ts` 整块搬来（S-h 第一刀，规格 `docs/archive/refactor/03-spec-phase2-rest.md` §4）。函数体逐字未改，
  * 只有三类机械替换（清单由 `sh-move-extract.mjs` 打印）：类改名 `SchedulerService.` → `RoutineDelivery.`、
  * 时钟改注入 `this.now()` → `this.deps.now()`、网关要调的三个方法去掉 `private`。
  *

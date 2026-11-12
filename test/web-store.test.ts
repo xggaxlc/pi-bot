@@ -1,5 +1,5 @@
 /**
- * W-f · store 的纯函数单测（`docs/refactor/07-spec-web-store.md` §2 / §7）。
+ * W-f · store 的纯函数单测（`docs/archive/refactor/07-spec-web-store.md` §2 / §7）。
  *
  * 这一层不需要 jsdom：`createStore` 是 60 行的手写 store，六片的写入是 `store/reducers.ts` 里的纯函数。
  * 规格要求 node 测的就是这些规则 —— 「乱序的 schedule 事件不覆盖新状态」「终态审批不复活」「snapshot 的

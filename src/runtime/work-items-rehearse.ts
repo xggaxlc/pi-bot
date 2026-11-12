@@ -1,8 +1,8 @@
 /**
  * 步骤 5 摘要（G-43）：`--dry-run` / `--verify-only` 也要能一眼读到切换日人工核对的那几组数。
  *
- * 四组数来自 `docs/refactor/c1f2-cutover-plan.md` §2 第 5 步「人工核对」的那几条 SQL（金样本
- * `docs/refactor/c1f-duplicate-conversations.md`，sha256 前缀 `07b02020`）：
+ * 四组数来自 `docs/archive/refactor/c1f2-cutover-plan.md` §2 第 5 步「人工核对」的那几条 SQL（金样本
+ * `docs/archive/refactor/c1f-duplicate-conversations.md`，sha256 前缀 `07b02020`）：
  *
  *   1. `dup-conversations`      重复执行会话：组数 / 行数（金样本 9 组 / 63 行；cutover 第一句）
  *   2. `parent-candidates-one`  `depth=1` 且候选父恰好 1（金样本 62；cutover 第四句）——唯一的候选父
@@ -24,7 +24,7 @@ import type { DatabaseSync } from 'node:sqlite';
 /** 明细清单的打印上限，与步骤 5 的抽样上限同一个口径。 */
 export const REHEARSE_DETAIL_LIMIT = 20;
 
-/** 金样本的对照数：`docs/refactor/c1f-duplicate-conversations.md`（sha256 前缀 `07b02020`）。 */
+/** 金样本的对照数：`docs/archive/refactor/c1f-duplicate-conversations.md`（sha256 前缀 `07b02020`）。 */
 export const REHEARSE_BASELINE = {
   dupGroups: 9,
   dupRows: 63,

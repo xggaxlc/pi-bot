@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 提示词黄金快照 + 长度预算（`docs/refactor/08-prompts.md` §4 / §5 T-a）。
+ * 提示词黄金快照 + 长度预算（`docs/archive/refactor/08-prompts.md` §4 / §5 T-a）。
  *
  * 用本机的假 provider（`openai-completions` 流式接口，不调真模型、不花钱、不联网）在临时数据目录里跑 5 个场景，
  * 把每个场景**实际发给模型的** system（按段拆开）与 tools 序列化到 `test/__snapshots__/prompts/<场景>.txt`。

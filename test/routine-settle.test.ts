@@ -1,5 +1,5 @@
 /**
- * G4b-settle：`settleRoutine` 的幂等闸与调度账（方案 `docs/refactor/c1g-g4b-plan.md` §2.3 / §3.1 A7–A10）。
+ * G4b-settle：`settleRoutine` 的幂等闸与调度账（方案 `docs/archive/refactor/c1g-g4b-plan.md` §2.3 / §3.1 A7–A10）。
  *
  * 每个用例一个 `mkdtemp` 下的一次性 `bot.db`（真 `BotDb` + 真 sqlite + 假时钟），不连模型、不等墙钟。
  * 「`apply` 已经把运行行写成终态」这一步由夹具直接 `upsertScheduledTaskRun` 模拟——settle 看到的终态就是

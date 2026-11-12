@@ -1,8 +1,8 @@
 /**
  * 送达账本（C1-h 工单 H4）：把 H1 的确认函数、H2 的桶、H3 的巡检接到真库与真交付口上。
  *
- * 方案：[c1g-h-i-plan.md](../../docs/refactor/c1g-h-i-plan.md) §2.3 / §2.4；规格：
- * [账本 §3](../../docs/refactor/01-spec-workitems-ledger.md)。本模块只做三件事：
+ * 方案：[c1g-h-i-plan.md](../../docs/archive/refactor/c1g-h-i-plan.md) §2.3 / §2.4；规格：
+ * [账本 §3](../../docs/archive/refactor/01-spec-workitems-ledger.md)。本模块只做三件事：
  *
  * 1. **`meta` 的四个键**（§2.3）：`receipt` / `receipt_id` / `receipt_attempts` / `next_check_at` 的窄读窄写。
  *    `work_items` 上不加列、不加表、不加迁移——`delivered_at` 早就在 DDL 里。

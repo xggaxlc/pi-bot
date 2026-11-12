@@ -2,7 +2,7 @@
 
 > 基线 `origin/master` @ `7ada305`。行号都是这份。只覆盖检索定位（M-b）、条目元数据（M-c）、journal（M-d）、DM 蒸馏（M-e）。
 > 不做：M-f 提交观察者、M-g `MemoryService` 搬移、M-h 审计裁剪、向量检索、外部 provider。不新编号。
-> 设计原文：[02 §3–§6](02-memory.md)。现状不要在本篇重述，见 [memory-system §3–§6](../memory-system.md)。决策沿用 [00 的 C2-1 / C2-2](00-overview.md)（建议项，未被否就照做）。
+> 设计原文：[02 §3–§6](02-memory.md)。现状不要在本篇重述，见 [memory-system §3–§6](../../memory-system.md)。决策沿用 [00 的 C2-1 / C2-2](00-overview.md)（建议项，未被否就照做）。
 > 展示不在本篇：[07 交互稿](07-web-interaction-draft.md) 写明 Phase 1 不做记忆页。日期、来源、日志页是 [07-web 的 W-l](07-web.md) 和 [07-web-ux §3.7](07-web-ux.md)，依赖 M-c / M-d，另开前端 PR。
 
 ## 0. 结论
@@ -20,7 +20,7 @@
 
 ## 1. 现状对账
 
-机制见 [memory-system §3–§6](../memory-system.md)。下面只钉本基线的行，避免和那份文档各写一遍。
+机制见 [memory-system §3–§6](../../memory-system.md)。下面只钉本基线的行，避免和那份文档各写一遍。
 
 | 事 | 现在 | 行 |
 |---|---|---|

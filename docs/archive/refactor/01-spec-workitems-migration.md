@@ -3,7 +3,7 @@
 > 基线 `origin/master` @ `29df86e`。只覆盖账本迁移与演练，不含 C1-g 状态机、C1-h 合并回执、C1-i 拆文件。
 > 不做：双写、启动时自动 DROP、改 `runtime.db`、本篇不跑迁移也不复制生产库。
 > 决策沿用 C1-4（停机一次性迁移，不双写）、D24（不留兼容层）、D135 / D137 / D138。不新编号。
-> 设计原文：[01 §3.3 / §4](01-bot-session-collab.md)、[00 Phase 2](00-overview.md)、[data-model](../architecture/data-model.md)。
+> 设计原文：[01 §3.3 / §4](01-bot-session-collab.md)、[00 Phase 2](00-overview.md)、[data-model](../../architecture/data-model.md)。
 
 ## 0. 结论
 

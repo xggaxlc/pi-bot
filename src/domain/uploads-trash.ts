@@ -10,7 +10,7 @@ const log = createLogger('uploads-trash');
 /**
  * 上传文件的回收站（P-e 后半，D180）。
  *
- * 规格 [10-spec-phase3.md](../../docs/refactor/10-spec-phase3.md) §4 的 uploads 那一行：**先移到
+ * 规格 [10-spec-phase3.md](../../docs/archive/refactor/10-spec-phase3.md) §4 的 uploads 那一行：**先移到
  * `<data>/trash/uploads/<日期>/`，7 天后才 unlink**。到了这里，「自动清理」不再是不可逆的：文件离开
  * `bots/<id>/uploads/` 之后还活 7 天，期间能列、能移回。
  *

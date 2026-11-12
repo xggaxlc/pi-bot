@@ -1,5 +1,5 @@
 /**
- * 一个手写的 store（W-f，`docs/refactor/07-spec-web-store.md` §2.2）。
+ * 一个手写的 store（W-f，`docs/archive/refactor/07-spec-web-store.md` §2.2）。
  *
  * 为什么不引 zustand / immer / react-router：首屏 gzip 预算 260 KiB、W-f 的验收是 **< 240 KiB**，
  * 改造前实测 224.7 KiB，余量全给第三方状态库就没了；React 18.3.1 自带 `useSyncExternalStore`，

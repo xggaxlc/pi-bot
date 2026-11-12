@@ -90,7 +90,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     const notices: string[] = [];
     const prepared: Array<{ file: File; kind: AttachmentKind; shrunk: boolean }> = [];
     // 图片压缩（解码 + canvas 重编码，`lib/imageShrink.ts` 约 7 KiB 源码）只在**真的选了图片**时用得上，
-    // 所以从首屏闭包搬到异步 chunk（perf/web-headroom，`docs/refactor/07-spec-web-batch2.md` §4.4）。
+    // 所以从首屏闭包搬到异步 chunk（perf/web-headroom，`docs/archive/refactor/07-spec-web-batch2.md` §4.4）。
     // 下载完就缓存，一批里多张图只解析一次；`await` 期间界面照旧（附件列表本来就等压缩完才出现）。
     let shrink: typeof import('../../lib/imageShrink').shrinkImage | null = null;
     for (const original of list) {

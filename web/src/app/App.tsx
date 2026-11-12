@@ -180,7 +180,7 @@ export default function App() {
 
   // hash ⇄ store（`web/src/app/useHashRoute.ts`）：刷新后仍停在同一个 Bot / 设置页签 / 工作详情，链接可分享。
   useHashRoute();
-  // 看板 / 审批已经进 store（W-f PR2，`docs/refactor/07-spec-web-store.md` §2.3）：App 里不再留第二份，也不许双写。
+  // 看板 / 审批已经进 store（W-f PR2，`docs/archive/refactor/07-spec-web-store.md` §2.3）：App 里不再留第二份，也不许双写。
   // 下面三个 `write*` 是 store 的**唯一**入口，形状与 `useState` 的 setter 一致 —— 调用点不用跟着改写。
   const tasks = useSlice((state) => state.board.tasks);
   const schedules = useSlice((state) => state.board.schedules);

@@ -32,7 +32,7 @@
 | `timeout` | `任务执行超时` | `执行超时` |
 | 其它 `failed` | `运行未产出结果` | `执行中断或失败` |
 
-超时两句是 `work.ts` 现在的兜底，一个字不改。这不是 [D136](../archive/decisions-history.md)。D136 只属于 `bash` / `remote_bash`：`超时 600s，已终止进程组（命令及其子进程一起被杀）。需要更长时间请显式传 timeout 参数。` 工单墙钟不要套这句，也不要另写第三种超时。
+超时两句是 `work.ts` 现在的兜底，一个字不改。这不是 [D136](../decisions-history.md)。D136 只属于 `bash` / `remote_bash`：`超时 600s，已终止进程组（命令及其子进程一起被杀）。需要更长时间请显式传 timeout 参数。` 工单墙钟不要套这句，也不要另写第三种超时。
 
 回执标题只改轮次这一支。完成仍是 `[任务 #<id> 完成]`，墙钟仍是 `[任务 #<id> 超时]`。轮次用 `[任务 #<id> 未完成：已达轮次上限] <title>`。有助手文本就保留，空一行再接 `error`；没有文本则第一行是 `（这一轮没有写成文本，停在工具结果上）`。
 
@@ -44,7 +44,7 @@
 
 C1-e 不用 `type:'continue'`，是因为续用要送进新 spec，会话停在回答上会 `nothing_to_answer`。轮次上限相反：工具已经跑完，上下文停在工具结果上，类型定义写明 continue 从这些结果接着答。补一条用户消息，模型就会当新任务重读文件。那条假设对本路径不成立；C1-e 文件不改，以这篇为准。
 
-[D133](../archive/decisions-history.md) 的「工单用 `message_task`」保留工具名。终态今天一律拒绝。放行只限 `failed` 且 `failure_reason==='turn_limit'`：忽略 mode 和正文，调用 `continueTask`。回复写明正文没有进会话；追加要求等回到 `running` 再发（现有 steer / followUp）。不要在终态上把正文提交成 `input`。
+[D133](../decisions-history.md) 的「工单用 `message_task`」保留工具名。终态今天一律拒绝。放行只限 `failed` 且 `failure_reason==='turn_limit'`：忽略 mode 和正文，调用 `continueTask`。回复写明正文没有进会话；追加要求等回到 `running` 再发（现有 steer / followUp）。不要在终态上把正文提交成 `input`。
 
 按钮不走 `POST /api/tasks/:id/message`（`text` 必填）。走 `POST /api/tasks/:id/continue`，body 可空，同一个 `continueTask`。
 
@@ -59,7 +59,7 @@ round ≥ 1 的回执不能再用 `report:<id>` / `report-copy:<id>`，否则被
 
 对账：`running`、harness 任务已 `terminal`、且 `failure_reason='turn_limit'` 的行，改回 `failed`，reason 保留，error 用第 2 节的轮次句，不 abort 工单会话。`staleAssignment` 不要把 `app.assignment_resume` 当成旧版 assignment。
 
-按钮在 [W-h0](07-web.md) 的 `WorkCard` 上。委派方、执行方两张都放，折叠态就在「打开详情」旁边，文案 `继续`。只在 `failed && failure_reason==='turn_limit'` 时渲染。超时、其它失败、完成、取消、进行中、分身卡都不渲染。不叫「重试」（[D140](../archive/decisions-history.md)），也不叫「继续交代」（W-i 的分身输入框）。DM 不另做横幅。连点靠上面的 UPDATE，不靠前端。
+按钮在 [W-h0](07-web.md) 的 `WorkCard` 上。委派方、执行方两张都放，折叠态就在「打开详情」旁边，文案 `继续`。只在 `failed && failure_reason==='turn_limit'` 时渲染。超时、其它失败、完成、取消、进行中、分身卡都不渲染。不叫「重试」（[D140](../decisions-history.md)），也不叫「继续交代」（W-i 的分身输入框）。DM 不另做横幅。连点靠上面的 UPDATE，不靠前端。
 
 `nothing_to_answer` 按未知失败结算，清空 `failure_reason`，不要自动再 continue。
 

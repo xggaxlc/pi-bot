@@ -19,7 +19,7 @@ G-13 不要塞进「下一个前端 PR」。浏览器起不来和渲染测试失
 
 ## 1. G-1a DNS rebinding（单独 PR）
 
-**和 D132 不是同一件事。** D132（[decisions-history.md](../archive/decisions-history.md)）的 `writeGuard`（`src/routes/write-guard.ts:80-91`，挂在 `src/server.ts:57`）只看写请求：`Origin` 的 host:port 与 `Host` 一致就放行。rebinding 之后这两个头都是攻击者的域名，比较是通过的。GET（含 `/api/events`）根本不进这道闸。Origin 闸门防的是「另一个网站」，Host 白名单防的是「这个名字我们认不认」。
+**和 D132 不是同一件事。** D132（[decisions-history.md](../decisions-history.md)）的 `writeGuard`（`src/routes/write-guard.ts:80-91`，挂在 `src/server.ts:57`）只看写请求：`Origin` 的 host:port 与 `Host` 一致就放行。rebinding 之后这两个头都是攻击者的域名，比较是通过的。GET（含 `/api/events`）根本不进这道闸。Origin 闸门防的是「另一个网站」，Host 白名单防的是「这个名字我们认不认」。
 
 **改哪个文件。** `src/routes/write-guard.ts` 加 `hostGuard`；`src/server.ts:57` 在写闸门**之前**挂到 `*`。不要塞进 `writeGuard` 的写方法分支，否则 GET 仍裸奔。`src/cli/status.ts:70` 的探活 URL 不用改（它已经是 `127.0.0.1`）。
 

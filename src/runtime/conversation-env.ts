@@ -15,7 +15,7 @@ import { resolveRemoteEnvironment } from '../plugins/remote-tools.js';
  * **Nothing here falls back to the local machine.** An unknown or disabled id throws before an env exists, and a
  * broken connection throws out of the operation instead of being retried on this server: "the command ran on the
  * server" turning into "it actually ran here" is invisible afterwards, and a failed remote read turning into a local
- * write is worse. The failure table is in docs/refactor/10-spec-phase3.md §5.
+ * write is worse. The failure table is in docs/archive/refactor/10-spec-phase3.md §5.
  */
 
 /** The one id that means "this server", accepted in `bot.yaml` and in `app.thread`. */

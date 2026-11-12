@@ -144,7 +144,7 @@ interface StopAllResult {
 | `conversationId` 缺失或不是该 Bot 的 DM | 400，看板、分身、队列都不变 |
 | 某一项 `cancelTask` / `cancelSubagent` 抛错 | 200，该项进 `failed`（`error` 用 `Error.message`，不给栈），其余继续。已经是终态的返回值不算失败，跳过 |
 | 取消过程中新建的工作 | 第 4 步补扫取消，进 `stopped`。补扫期间再生的进 `left`，不报 5xx |
-| 重复调用（已经停干净，DM 空闲） | 200，`stopped` 三个数组为空，`failed` 为空，不写第二条 note。空闲 DM 不 `abort`，队列不动（[D118](../archive/decisions-history.md) 第 4 条） |
+| 重复调用（已经停干净，DM 空闲） | 200，`stopped` 三个数组为空，`failed` 为空，不写第二条 note。空闲 DM 不 `abort`，队列不动（[D118](../decisions-history.md) 第 4 条） |
 | 重投中途抛错 | 200，`requeueFailed: true`，`requeuedUserMessages` 是已经放回去的用户消息数。withdrawn 列表只在内存里，重试补不回来。不要为此改 D118，也不要做持久化补投 |
 | 两次 POST 重叠 | 不加锁。两次都 200；同一行只会被成功取消一次 |
 
@@ -171,7 +171,7 @@ interface StopAllResult {
 | `WorkService.cancelTask`（`work.ts`，含 `seen`） | 复用。不改工具 `cancel_task` 的参数和文案 |
 | `WorkService.cancelSubagent` | 复用。`fromBotId` 传本 Bot，权限判断不变 |
 | `cancelOwnedWork` | 复用，当作下游取消。不删会话匹配，不改它的 `limit: 500` / `200`。按 `parent_work_id` 递归是 C1-f2 的事，本 PR 不建 `work_items` |
-| `abortWithQueueRecovery` / `requeueWithdrawn` / `markInterruptedHandoffs` / `noteInterruptedHandoffs` | 原样调用。[D118](../archive/decisions-history.md) 的重投规则一行不改：非派发项按原 `mode` / `entry` 重投，派发不重投，空闲不 abort。不要给重投补上原来的 `requestId` |
+| `abortWithQueueRecovery` / `requeueWithdrawn` / `markInterruptedHandoffs` / `noteInterruptedHandoffs` | 原样调用。[D118](../decisions-history.md) 的重投规则一行不改：非派发项按原 `mode` / `entry` 重投，派发不重投，空闲不 abort。不要给重投补上原来的 `requestId` |
 | `abortThread` | 不改。停这一轮仍只停当前回合 |
 | `queuedHandoffs` | 不改。它只匹配 `executionConversationId === 被停会话`。现行外派工单的执行会话不在 DM 上，DM abort 不会把它们收成 `failed`；终态来自后面的 `cancelTask`。执行会话就是 DM 的历史行仍由 D42 收成 `failed` |
 

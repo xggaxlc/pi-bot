@@ -14,7 +14,7 @@ const UPSTREAM_TIMEOUT = /timed out after [\d.]+ seconds?/i;
 /**
  * `bash` runs in the conversation's working directory; dangerous commands are gated by `security`.
  *
- * Two things the upstream tool does not do, both from docs/refactor/05-remote-env.md §3.3 (R-a, decision C5-3):
+ * Two things the upstream tool does not do, both from docs/archive/refactor/05-remote-env.md §3.3 (R-a, decision C5-3):
  * a call without `timeout` gets `tools.bashTimeoutSec` (default 600s) instead of waiting forever, and a timeout reads
  * as「超时 600s，已终止进程组」rather than the bare abort text. `execute` is the only seam upstream offers
  * (`BashToolOptions` has `commandPrefix`/`prepare` and no timeout), so the default is filled in on the way in.

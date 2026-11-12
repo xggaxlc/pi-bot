@@ -1,5 +1,5 @@
 /**
- * 应用状态：六片 + 一个单例 store（W-f，`docs/refactor/07-spec-web-store.md` §2.1）。
+ * 应用状态：六片 + 一个单例 store（W-f，`docs/archive/refactor/07-spec-web-store.md` §2.1）。
  *
  * 片的划分就是「谁跟谁一起变」：
  * - `session`  首屏 `/api/bootstrap` 的投影（bots / groups / models / statuses / templates / version /

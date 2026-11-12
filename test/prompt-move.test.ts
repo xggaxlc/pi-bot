@@ -6,7 +6,7 @@ import test from 'node:test';
 import { assertPrompts, renderPrompt, resetPromptCache } from '../src/prompts/render.js';
 
 /**
- * 搬迁表的逐条核对（T-d，`docs/refactor/08-spec-prompt-move.md`）。
+ * 搬迁表的逐条核对（T-d，`docs/archive/refactor/08-spec-prompt-move.md`）。
  *
  * 分两半：
  *

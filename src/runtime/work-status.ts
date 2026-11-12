@@ -1,8 +1,8 @@
 /**
  * `work_items` 的状态迁移**唯一**写口（C1-g 工单 G1）。
  *
- * 方案：[c1g-h-i-plan.md](../../docs/refactor/c1g-h-i-plan.md) §1.3 / §1.6；规格：
- * [账本 §2.2 / §6](../../docs/refactor/01-spec-workitems-ledger.md)。本模块**只交函数**——不注册任务、
+ * 方案：[c1g-h-i-plan.md](../../docs/archive/refactor/c1g-h-i-plan.md) §1.3 / §1.6；规格：
+ * [账本 §2.2 / §6](../../docs/archive/refactor/01-spec-workitems-ledger.md)。本模块**只交函数**——不注册任务、
  * 不改 `platform.ts`、不改旧三表、不接线（接线是 G4）。调用方（G3 的 `app.work`）只许从这里改 `status`。
  *
  * 四条口径写歪了就会留下**无法对账**的半态，先放在这里：

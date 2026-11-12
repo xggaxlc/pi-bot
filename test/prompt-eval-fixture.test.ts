@@ -1,7 +1,7 @@
 /**
  * T-h 静态断言：`test/fixtures/prompt-eval/AGENTS.md` 经 T-k 的「按章节注入」之后，注入的到底是哪几段。
  *
- * 四条不变量（`docs/refactor/08-spec-prompt-dedup.md` §3.2「静态，进 `npm test`」）：
+ * 四条不变量（`docs/archive/refactor/08-spec-prompt-dedup.md` §3.2「静态，进 `npm test`」）：
  *   ① 六个暗号一个都不在 `workspace-rules` 里——它们只写在非必读章节的正文里，而正文只注入标题；
  *   ② 只注入标题的三节：标题在、正文整段不在；
  *   ③ 两节 `【必读】` 全文都在（含故意放进去的错答案）；

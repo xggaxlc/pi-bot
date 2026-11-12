@@ -1,8 +1,8 @@
 /**
  * 回执巡检：谁还欠着一条回执、什么时候再看一眼（C1-h 工单 H3）。
  *
- * 方案：[c1g-h-i-plan.md](../../docs/refactor/c1g-h-i-plan.md) §2.4 的巡检段与 §2.5；规格：
- * [账本 §3.2](../../docs/refactor/01-spec-workitems-ledger.md) / §6 的 C1-h 第 2、3、9 条。本模块只交**纯函数**与一个
+ * 方案：[c1g-h-i-plan.md](../../docs/archive/refactor/c1g-h-i-plan.md) §2.4 的巡检段与 §2.5；规格：
+ * [账本 §3.2](../../docs/archive/refactor/01-spec-workitems-ledger.md) / §6 的 C1-h 第 2、3、9 条。本模块只交**纯函数**与一个
  * 只认注入端口的小 runner：不 import `platform.ts`、不碰 `DatabaseSync`、不读时钟（`now` 由端口给）。
  *
  * 三件事分开写，谁也别替谁决定：

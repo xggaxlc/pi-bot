@@ -1,7 +1,7 @@
 /**
  * C1-f 中段：`work_items` 回填 / 幂等 / 回滚 / 清理（`src/runtime/work-items-write.ts`）。
  *
- * 规格 `docs/refactor/01-spec-workitems-migration.md` §1–§3。每个用例一个 `mkdtemp` 临时库，
+ * 规格 `docs/archive/refactor/01-spec-workitems-migration.md` §1–§3。每个用例一个 `mkdtemp` 临时库，
  * 源表由 `BotDb` 的 `migrate()` 建好，行用手写 INSERT 铺——迁移看的是库里的列，不是 API。
  *
  * | # | 场景 | 期望 |

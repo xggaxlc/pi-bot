@@ -2,7 +2,7 @@
 
 > 基线 `b59d744`。本文件所有统计均为本次在快照上实测（`wc`、`grep`）。
 
-> **D-b 已落地（见 [`docs/README.md`](../README.md)）**：开发流程在 `docs/ops/dev-workflow.md`；早期调研与旧架构稿在 `docs/archive/`。下面的现状清单和迁移表仍是基线快照里的旧路径，不要按旧路径再移动一次。`docs/refactor/` 本轮不归档。
+> **D-b 已落地（见 [`docs/README.md`](../../README.md)）**：开发流程在 `docs/ops/dev-workflow.md`；早期调研与旧架构稿在 `docs/archive/`。下面的现状清单和迁移表仍是基线快照里的旧路径，不要按旧路径再移动一次。`docs/refactor/` 本轮不归档。
 
 ## 0. 结论
 

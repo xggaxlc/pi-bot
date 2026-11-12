@@ -2,7 +2,7 @@
  * 步骤 5 对账（C1-f 后段）：`work_items` 对旧三表 / `work_ledger_meta` 的九项核对 + 一项只报告
  * （`status='skipped'` 与 `skip_reason` 的对应）。
  *
- * 规格：`docs/refactor/01-spec-workitems-migration.md` §3 步骤 5。这一层**只读、不写**：
+ * 规格：`docs/archive/refactor/01-spec-workitems-migration.md` §3 步骤 5。这一层**只读、不写**：
  * `--verify-only` 直接用它；`--apply` 把它挂在写层的提交前钩子上（不符就整次 ROLLBACK）；
  * `--cleanup` 把它当前置（规格步骤 7 的「步骤 5 再通过」）。
  *
@@ -722,7 +722,7 @@ export function verifyWorkItems(db: DatabaseSync, options: VerifyOptions = {}): 
   //
   // 为什么只报告、不中止：源行里 `skip_reason` 不在两值里时映射层就当 NULL（与 `toScheduledTaskRun()`
   // 同一个口径），产品也对未知原因有兼容——`skipReasonLabel` 的未知分支落到「这次跳过」
-  // （`docs/refactor/03-spec-scheduler.md:64`）。拿它卡步骤 5 等于给一条装饰性数据加一个切换日阻塞点。
+  // （`docs/archive/refactor/03-spec-scheduler.md:64`）。拿它卡步骤 5 等于给一条装饰性数据加一个切换日阻塞点。
   // 读的是**归一化之后**的新表值（不是源行原文）：`five-column` 已经保证它与源行一致，
   // 所以这里不会在脏值上误报，也不会重复报同一件事。
   for (const item of items) {

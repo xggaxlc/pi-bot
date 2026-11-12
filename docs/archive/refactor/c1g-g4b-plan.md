@@ -2,7 +2,7 @@
 
 > 基线 `origin/master` @ `fe51ba9`。任务单写的 `3c05c6f` 之后，master 又合入了 #188（G3，`app.work` v1 的 routine 路径）、#190 / #191（G4 / G4b 发布门口径）。`scheduler.ts` / `work.ts` / `assignment.ts` / `subagent.ts` 相对 `3c05c6f` 没有行为 diff；行号以 `fe51ba9` 为准。
 > G4 的窄函数 `markStarted` **还不在 master**，在 `feat/work-g4`（本篇按那个签名写，合入后以 master 为准）。
-> 上位方案：[c1g-h-i-plan.md](c1g-h-i-plan.md) §1.3 / §1.6 裁定框。决策：[D162](../archive/decisions-history.md)、[D163](../archive/decisions-history.md)。
+> 上位方案：[c1g-h-i-plan.md](c1g-h-i-plan.md) §1.3 / §1.6 裁定框。决策：[D162](../decisions-history.md)、[D163](../decisions-history.md)。
 > 只出文档。每条标【事实】或【建议】。不写未测的耗时 / 行数以外的数字；行号都是本基线读到的。
 
 ## 0. 结论

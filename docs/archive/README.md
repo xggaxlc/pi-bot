@@ -7,7 +7,7 @@
 | [`decisions-history.md`](decisions-history.md) | `docs/DECISIONS.md` | 现行条目看 [`../decisions/INDEX.md`](../decisions/INDEX.md)。编号不重排 |
 | [`session-model-design.md`](session-model-design.md) | `docs/session-model-design.md` | [`../prd-bot-messaging.md`](../prd-bot-messaging.md)、[`../bot-collaboration-v2.md`](../bot-collaboration-v2.md) |
 | [`architecture_review.md`](architecture_review.md) | `docs/architecture_review.md` | 协作见 [`../bot-collaboration-v2.md`](../bot-collaboration-v2.md)；架构正文等待 D-d |
-| [`architecture-roadmap.md`](architecture-roadmap.md) | `docs/architecture-roadmap.md` | 同上。未完成项仍在 [`../TODO.md`](../TODO.md) 与 [`../refactor/`](../refactor/00-overview.md) |
+| [`architecture-roadmap.md`](architecture-roadmap.md) | `docs/architecture-roadmap.md` | 同上。未完成项仍在 [`../TODO.md`](../TODO.md) 与 [`refactor/`](refactor/00-overview.md) |
 | [`architecture-v0.1-review.md`](architecture-v0.1-review.md) | `docs/architecture-v0.1-review.md` | 历史评审，无单独的现行替代 |
 | [`memory_design.md`](memory_design.md) | `docs/memory_design.md` | [`../memory-system.md`](../memory-system.md) |
 | [`memory_implementation_notes.md`](memory_implementation_notes.md) | `docs/memory_implementation_notes.md` | [`../memory-system.md`](../memory-system.md) |

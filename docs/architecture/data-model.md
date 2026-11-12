@@ -54,7 +54,7 @@
 
 ### `work_items` 与 `work_ledger_meta`（C1-f，尚未上线）
 
-规格以 [`../refactor/01-spec-workitems-migration.md`](../refactor/01-spec-workitems-migration.md) §1 为准；`src/db.ts` 里还没有这两张表，**建表 / 回填只在停机迁移时发生，启动不调用**。至今落地的有行映射纯函数 [`src/runtime/work-items-map.ts`](../../src/runtime/work-items-map.ts)（C1-f 前半：三张源表 → `work_items` 行）、写入层 [`src/runtime/work-items-write.ts`](../../src/runtime/work-items-write.ts)（C1-f 中段：`backfillWorkItems()` 单事务建表 + 回填 + 索引 + 父链 + meta，`dropLegacyTables()` 是步骤 7），以及 CLI（C1-f 后段：`npm run migrate:work-items`，默认只报告 / `--apply` / `--verify-only` / `--cleanup` + 退出码矩阵 + 拒绝已知数据目录，见 D155）。步骤 5 的九项对账在 [`src/runtime/work-items-verify.ts`](../../src/runtime/work-items-verify.ts)，`--verify-only`、`--apply` 的提交前钩子、`--cleanup` 的前置共用同一份。
+规格以 [`../archive/refactor/01-spec-workitems-migration.md`](../archive/refactor/01-spec-workitems-migration.md) §1 为准；`src/db.ts` 里还没有这两张表，**建表 / 回填只在停机迁移时发生，启动不调用**。至今落地的有行映射纯函数 [`src/runtime/work-items-map.ts`](../../src/runtime/work-items-map.ts)（C1-f 前半：三张源表 → `work_items` 行）、写入层 [`src/runtime/work-items-write.ts`](../../src/runtime/work-items-write.ts)（C1-f 中段：`backfillWorkItems()` 单事务建表 + 回填 + 索引 + 父链 + meta，`dropLegacyTables()` 是步骤 7），以及 CLI（C1-f 后段：`npm run migrate:work-items`，默认只报告 / `--apply` / `--verify-only` / `--cleanup` + 退出码矩阵 + 拒绝已知数据目录，见 D155）。步骤 5 的九项对账在 [`src/runtime/work-items-verify.ts`](../../src/runtime/work-items-verify.ts)，`--verify-only`、`--apply` 的提交前钩子、`--cleanup` 的前置共用同一份。
 
 一行是什么：`tasks`、`subagent_runs`、`scheduled_task_runs` 三张表将来合成的一张工作账本，用 `kind`（`'assignment' | 'subagent' | 'routine_run'`）区分来源。`id` 原样保留（工单 `t…`、分身 `sa…`、定时运行 `sr_…`），不重排、不补前缀。
 
@@ -69,7 +69,7 @@
 
 **`session_conversation_id` 可以为 NULL**，三种来路：
 
-1. v2 升级把还空着的执行会话回填成了执行者 DM（`db.ts` 的 `migrateCollaborationV2`），同一 DM 上于是有多张工单。迁移时 `task_conversation_id = conversation_id` 的行写 NULL —— 路线 B，事实见 [`../refactor/c1f-duplicate-conversations.md`](../refactor/c1f-duplicate-conversations.md)。不新造会话 id，也不 `UPDATE` 旧表。执行方 DM 仍在 `executor_dm_id`。
+1. v2 升级把还空着的执行会话回填成了执行者 DM（`db.ts` 的 `migrateCollaborationV2`），同一 DM 上于是有多张工单。迁移时 `task_conversation_id = conversation_id` 的行写 NULL —— 路线 B，事实见 [`../archive/refactor/c1f-duplicate-conversations.md`](../archive/refactor/c1f-duplicate-conversations.md)。不新造会话 id，也不 `UPDATE` 旧表。执行方 DM 仍在 `executor_dm_id`。
 2. 映射之后仍然重复的执行会话写 NULL（重复检查打在映射后的列上，不打在源列上）。
 3. 源列本来就空。
 

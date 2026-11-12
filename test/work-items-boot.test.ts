@@ -1,7 +1,7 @@
 /**
  * C1-f2 工单 A：启动闸门（`src/runtime/work-items-boot.ts`）+ 五列回填。
  *
- * 方案：`docs/refactor/c1f2-plan.md` §2 / §3.1 / §6.2 / §7 A。每个用例一个 `mkdtemp` 临时数据目录，
+ * 方案：`docs/archive/refactor/c1f2-plan.md` §2 / §3.1 / §6.2 / §7 A。每个用例一个 `mkdtemp` 临时数据目录，
  * 源表由 `BotDb` 的 `migrate()` 建好、行用手写 INSERT 铺；`runtime.db` 是最小形状（迁移只查 `tasks.status`）。
  * **不打开生产库、不拷金样本**（方案 §7 A 的数据约束）。
  *

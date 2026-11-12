@@ -2,7 +2,7 @@
 
 > 基线 `origin/master` @ `d569834`（#180，S-c 已合入）。只出文档，不改运行时代码。
 > 设计原文：[01-spec-workitems-ledger.md](01-spec-workitems-ledger.md)（那篇基线 `ad336f2`，`platform.ts` 2672 行，且假定 `app.work` 已在、S-c 还没落地）、[01 §3.4 / §6](01-bot-session-collab.md)、[00 Phase 2](00-overview.md)、[03-spec-phase2-rest.md §1](03-spec-phase2-rest.md)、[03 §3.2–§3.3](03-scheduler.md)。
-> 决策：[D162](../archive/decisions-history.md)。每条结论标【事实】或【建议】。不写未测的行数以外的数字；行数都是本基线 `wc -l` 或按方法边界加总。
+> 决策：[D162](../decisions-history.md)。每条结论标【事实】或【建议】。不写未测的行数以外的数字；行数都是本基线 `wc -l` 或按方法边界加总。
 
 ## 0. 结论
 

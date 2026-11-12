@@ -1,7 +1,7 @@
 /**
  * `work_items` 回填（C1-f 中段）：建表 + 回填 + 索引 + 父链 + `work_ledger_meta`，**一个事务**。
  *
- * 规格：`docs/refactor/01-spec-workitems-migration.md` §1–§3。这一层有 IO（打开好的 `bot.db` 连接由调用方给），
+ * 规格：`docs/archive/refactor/01-spec-workitems-migration.md` §1–§3。这一层有 IO（打开好的 `bot.db` 连接由调用方给），
  * 行映射仍是 `work-items-map.ts` 的纯函数。CLI 入口（`--dry-run` / `--apply` / `--cleanup`、退出码矩阵、
  * 拒绝已知数据目录）不在本模块，也不进启动路径——本单只交函数。
  *

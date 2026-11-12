@@ -1,7 +1,7 @@
 /**
  * H4b `delivery-batch-flush`：工单 / 分身回执的合并桶（`src/runtime/delivery-batch-flush.ts`，D172）。
  *
- * 方案：`docs/refactor/c1h-h4b-plan.md` §2.3 / §6；规格：`docs/refactor/01-spec-workitems-ledger.md` §3.3。
+ * 方案：`docs/archive/refactor/c1h-h4b-plan.md` §2.3 / §6；规格：`docs/archive/refactor/01-spec-workitems-ledger.md` §3.3。
  * 真 sqlite（临时文件，DDL 从 `createWorkItemsSchema()` 来）+ 假底座（按 requestId 记住提交记录：没有 / `queued` /
  * 有 entry / 已死）+ 注入时钟。不真等。
  *

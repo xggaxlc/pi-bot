@@ -11,7 +11,7 @@ import { renderPrompt } from '../prompts/render.js';
 /**
  * Rules for when to write and when not to; fixed text, part of every prompt.
  *
- * The text lives in `prompts/memory/guide.md` (T-d, `docs/refactor/08-spec-prompt-move.md` §1.1 #4) and is loaded
+ * The text lives in `prompts/memory/guide.md` (T-d, `docs/archive/refactor/08-spec-prompt-move.md` §1.1 #4) and is loaded
  * through `renderPrompt`:固定句不再埋在 TS 里，改措辞只动 md。
  *
  * The file carries **no tag of its own**: `section('memory-guide', …)` below already wraps it as

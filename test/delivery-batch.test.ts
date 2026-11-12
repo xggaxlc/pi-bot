@@ -1,7 +1,7 @@
 /**
  * H2 `delivery-batch`：合并回执的分桶与 `flushAt`（`src/runtime/delivery-batch.ts`）。
  *
- * 方案：`docs/refactor/c1g-h-i-plan.md` §2.4；规格：`docs/refactor/01-spec-workitems-ledger.md` §3.3 / §6 的
+ * 方案：`docs/archive/refactor/c1g-h-i-plan.md` §2.4；规格：`docs/archive/refactor/01-spec-workitems-ledger.md` §3.3 / §6 的
  * C1-h 第 4–7 条。**纯函数**：没有假时钟、没有库——时间只是行上的 `completedAt`，本模块一个时间函数都不调。
  *
  * | # | 场景 | 期望 |

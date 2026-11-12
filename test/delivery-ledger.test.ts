@@ -1,7 +1,7 @@
 /**
  * H4 `delivery-ledger`：账本的库原语与「交付之后确认」（`src/runtime/delivery-ledger.ts`）。
  *
- * 方案：`docs/refactor/c1g-h-i-plan.md` §2.3 / §2.4；规格：`docs/refactor/01-spec-workitems-ledger.md` §3。真 sqlite
+ * 方案：`docs/archive/refactor/c1g-h-i-plan.md` §2.3 / §2.4；规格：`docs/archive/refactor/01-spec-workitems-ledger.md` §3。真 sqlite
  * （临时文件，DDL 从 `createWorkItemsSchema()` 来）+ 假 harness + 注入时钟。
  *
  * | # | 场景 | 期望 |

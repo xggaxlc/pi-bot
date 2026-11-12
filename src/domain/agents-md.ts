@@ -4,7 +4,7 @@ import { createLogger } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
 
 /**
- * 工作目录规则（`workspace-rules` 段）的解析、渲染与缓存 —— T-k / P-g / C8-3，`docs/refactor/08-prompts.md` §3.7。
+ * 工作目录规则（`workspace-rules` 段）的解析、渲染与缓存 —— T-k / P-g / C8-3，`docs/archive/refactor/08-prompts.md` §3.7。
  *
  * 以前 `plugins/identity.ts` 把 `AGENTS.md` **整份**塞进提示词：实测 14,757 字符 / 约 7.2k token，占挂仓库
  * Bot 的 system 的 67%，其中的目录、命令表、坑表对模型当轮多半没用。现在照抄 `AGENTS.md` 顶部的「阅读约定」：

@@ -1,5 +1,5 @@
 /**
- * hash ⇄ store 的接线（W-f PR3，`docs/refactor/07-spec-web-store.md` §3.2 / §4.1 的 `app/`）。
+ * hash ⇄ store 的接线（W-f PR3，`docs/archive/refactor/07-spec-web-store.md` §3.2 / §4.1 的 `app/`）。
  *
  * 为什么只有这 3 个 effect：路由的规则（怎么解析、怎么序列化、未知 botId 怎么办）全在 `store/route.ts` 与
  * `store/state.ts` 的 `applyRoute` 里，那些是纯函数、有 node 单测。这里只做「谁在什么时候问一次」。

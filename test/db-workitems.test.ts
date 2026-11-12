@@ -1,7 +1,7 @@
 /**
  * C1-f2 工单 D：`BotDb` 的看板读写全部落在 `work_items` 上（N8 经 `BotDb` 再验一遍）。
  *
- * 方案 `docs/refactor/c1f2-plan.md` §4 / §7 D。工单 C 的 `work-items-mutate.test.ts` 验的是「语句对不对」，
+ * 方案 `docs/archive/refactor/c1f2-plan.md` §4 / §7 D。工单 C 的 `work-items-mutate.test.ts` 验的是「语句对不对」，
  * 这里验的是「`BotDb` 那层编排有没有把语句接错、有没有还在写旧三表」——尤其是**不双写**：
  * 旧三表那三行是手工铺的，任何一个 `upsert*` 之后它们的行数与内容都必须一字不动。
  *

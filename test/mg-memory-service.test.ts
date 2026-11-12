@@ -4,7 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 /**
- * M-g 的对账（[规格 §3](../../docs/refactor/03-spec-phase2-rest.md)：对账是验收，不是约定）。
+ * M-g 的对账（[规格 §3](../../docs/archive/refactor/03-spec-phase2-rest.md)：对账是验收，不是约定）。
  *
  * 这里断言的是**公开面**，不是业务行为：把类体里两格缩进、非 `private` 的方法名（含 `get` / `set`）抽出来，
  * 和搬移前 `232b842` 的清单逐名比对。搬走的方法在 `Platform` 上留一行转发，所以名字一个都不该少；

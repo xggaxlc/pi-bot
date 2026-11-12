@@ -1,6 +1,6 @@
 # C1-f2 实施方案 · 启动接线与读写切换
 
-> 基线 `origin/master` @ `6cbe32c`。只出文档，不改运行时代码。规格：[01-spec-workitems-migration.md](01-spec-workitems-migration.md)。停机作业单：[c1f2-cutover-plan.md](c1f2-cutover-plan.md)。演练判据：[c1f-drill-runbook.md](c1f-drill-runbook.md)。决策：[D161](../archive/decisions-history.md)（INDEX 最大号当时是 D160）。
+> 基线 `origin/master` @ `6cbe32c`。只出文档，不改运行时代码。规格：[01-spec-workitems-migration.md](01-spec-workitems-migration.md)。停机作业单：[c1f2-cutover-plan.md](c1f2-cutover-plan.md)。演练判据：[c1f-drill-runbook.md](c1f-drill-runbook.md)。决策：[D161](../decisions-history.md)（INDEX 最大号当时是 D160）。
 >
 > 每条结论标【事实】或【建议】。时间与行数只引用已有出处，不外推。
 
