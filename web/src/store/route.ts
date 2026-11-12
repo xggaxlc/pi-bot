@@ -20,6 +20,7 @@ export const SETTINGS_TABS = [
   'mcp',
   'context',
   'limits',
+  'schedule',
   'security',
   'skills',
   'templates',

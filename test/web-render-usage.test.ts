@@ -214,14 +214,15 @@ test('加载态：一句话，不占版式', async () => {
   assert.ok(!html.includes('data-testid="usage-error"'));
 });
 
-test('不新增 tab：`TABS` 仍是 11 项，用量只挂在 `data` 页签里', () => {
+test('页签数守卫：`TABS` 12 项（11 + R-09 的「定时任务」），用量仍挂在 `data` 页签里', () => {
   const modal = readWebSource('features/settings/SettingsModal.tsx');
   const from = modal.indexOf('const TABS');
   const to = modal.indexOf('];', from);
   assert.ok(from >= 0 && to > from, 'TABS 定义要能抓出来');
   const tabs = modal.slice(from, to);
 
-  assert.equal(countOf(tabs, "{ id: '"), 11, 'TABS 不许新增一项（用量进 data 页签）');
+  // 11 → 12 是 R-09 / D199 的「定时任务」页签，唯一的增量。新增页签必须先改这条断言并在 PR 里写明。
+  assert.equal(countOf(tabs, "{ id: '"), 12, '页签数变了：要么是误加，要么请同步改这条断言并写明从几到几');
   assert.ok(tabs.includes("id: 'data'"), 'data 页签还在');
   assert.ok(!tabs.includes("'usage'"), '没有新增 usage 页签');
   assert.ok(modal.includes('<UsageSection bots={bots} />'), '用量区块挂在 data 页签里');

@@ -3530,7 +3530,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   1. **R-04（C9-2 每日预算与超限排队）不做。** 理由：用户口径是「不要搞这么复杂」。`usage_daily` 从此是**只读观测**，不做拦截、不做排队；R-01…R-03 的语义不受影响（它们本来也只读）。以后要拦再单开，不改已有表结构。
   2. **R-11（W-m 技能页）暂缓，不排期。** 「我不知道要做什么」= 当前没有需求；它的前置 K-b / K-d（技能来源 / 文件清单 / 提升审批）也一直没进 master，现在只有一条只读 `GET /api/skills/:botId`。**不做半成品页面**，等真实诉求出现再开。
   3. **R-17（G-12）做，范围就两半**：① 导出 zip（SOUL / 记忆 / 技能 / 会话 Markdown，条目数与库内对得上）；② 删除 Bot 时**显式勾选项**「连同对话一起删」，**默认不删正文**。勾了才按 §10.1 / §10.2 的口径处理 `thread_index` + `work_items`（**标记位，不物理删**，账本要留），并保证**同一 id 重建后不接回旧对话**——实测「历史复活」的全部原因就是 `ensureDmThread` 复用了残留的 `thread_index` 行。
-  4. **保留期**：删掉的 Bot 会话跟回收站同一天数（`TRASH_RETENTION_DAYS`，现在 30 天），过期随 `MaintenanceService` 清库；R-17 段 1 要补一条「过期清理时 DB 行一并处理」的实测，否则会变成新的假承诺。
+  4. **保留期**：删掉的 Bot 会话跟回收站同一天数（`TRASH_RETENTION_DAYS`，代码里是 7 天 —— 本处早先写的「30 天」与实现不符，由 D196 的实测纠正），过期随 `MaintenanceService` 清库；R-17 段 1 要补一条「过期清理时 DB 行一并处理」的实测，否则会变成新的假承诺。
 - **不做**：不给 R-04 留开关、不给技能页做占位 UI、不做物理删除（账本必须可审计）、不把冒烟放进发版门槛（§9 第 6 项维持「不放」）。
 - **验证**：拆单文档 §1 总表与 §9.1 已同步（R-04 标「不做」、R-11 标「暂缓」、R-17 的依赖改成「已拍板」）；`node scripts/decisions-index.mjs --check` 与 `node scripts/check-docs-links.mjs` 通过。
 - **风险**：① 没有日预算，用量跑飞时只有事后可见（`/api/usage` 与用量视图），没有阻断——这是用户明确接受的取舍；② R-11 暂缓意味着技能页在可预见期内没有 UI，技能仍只能靠文件与 `skill_save` 管理。
@@ -3630,3 +3630,23 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   **门禁**：`typecheck` / `check:web` / `npm test` / `test:empty-home` / `prompt:snapshot` 五条全绿；首屏 JS（gzip）见 `check:web` 的 budget 输出，仍在 `web/budget.json` 的 260 KiB 线内。
 - **回滚**：revert 本 PR（`web/src` 五个文件 + 一个新文件 + 一个 store 片 + 一个测试 + 文档；无后端改动、无表、无迁移、无配置）。回滚后 `activity` 事件没人听，前端回到 15 秒轮询那一版（同一提交里一起还原）。
 - **风险**：① **切 Bot 会重建 SSE** → 每次切 Bot 一次整拉（有意的：换 Bot 时本来就该是最新的；不切就 0 次）；② 事件不持久：丢一条要等下一次重连整拉才补上（D198 第 1 条风险的消费端，现在只有这一层兜底）；③ 「本窗口第一次见到某只 Bot 就把历史记成已读」这条老规则还在（换浏览器 / 新建 Bot 不会一上来挂 30+），与轮询时代等价，不是本单引入；④ `unread` 是第七片，`test/web-store.test.ts` 的冻结形状断言随之从 6 改 7 —— 那一行以后再加片就得改，是有意的刹车。
+### D199. W-j 全局定时任务页：设置里的第 12 个页签，三条动作各一次请求、运行记录只在展开时拉
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `feat/schedule-tab`；拆单 `docs/specs/remaining-work-plan.md` §2 的 R-09）
+- **背景**：W-j 的**结果卡**早在 S-a/S-b（D151）就落地了，但缺的是一张**跨 Bot 的总表**：侧栏 `ScheduledTasksSection` 只画当前 Bot、且卡片里塞了编辑/删除/停止/历史弹窗，不适合当全局页。后端四条路由（`GET /api/schedules`、`PATCH /api/schedules/:id`、`POST …/run`、`GET …/runs`）早就在，本单一个接口都不加。拆单只写了「进设置、加一个 `TabId`」，没定三件事：文案（`paused` 那条写什么）、动作会不会顺手重拉列表、运行记录什么时候拉。
+- **决定**：
+  1. **位置**：设置里的一个页签（`TABS` 11 → 12，第 7 项「定时任务」，图标 `CalendarClock`），`store/route.ts` 的 `SETTINGS_TABS` 同步加一项，`#/b/<id>/settings/schedule` 刷新能直达。R-03 的页签数守卫断言同步从 11 改成 12，失败消息改成「写明从几到几」——那条断言是「不许偷偷加 tab」，不是「永远不许加」。
+  2. **列**：标题 / 所属 Bot / 计划（`scheduleSummary`，cron 再露表达式）/ 状态 / 下次触发 / 上次执行 / 累计次数 / 送达方式（只读）。数据是 `GET /api/schedules`（不传 `botId` = 全部）；Bot 名字用设置弹窗**已有的** `/api/bots` 结果带下来，不为这一页另发一次请求。
+  3. **三条动作 = 恰好一次请求**：暂停 / 恢复是同一条 `PATCH /api/schedules/:id`（`enabled: false / true`），立即运行是 `POST /api/schedules/:id/run`。响应里带回来的 `schedule` **就地并回列表**，不重拉列表 —— 否则一次点击两个请求，也把「每条动作只打一次路由」这条验收做没了。已暂停的那张卡按钮写**「恢复」**（`scheduleToggleLabel`，随 `enabled` 翻转）。失败不吞：这一行下面多一条红色错误行，别的卡不受牵连。
+  4. **送达方式只展示、不给控件**：`UpdateScheduledTaskPatch extends ScheduleDraft`，而 `ScheduleDraft` 里没有 `deliver`（创建时固定写 `'card'`），PATCH 改不了。所以页面只显示「只写一张卡片 / 写完卡片再叫醒 Bot」一行字 —— 不画一个点了不会生效的开关。
+  5. **运行记录只在展开时拉**：`GET /api/schedules/:id/runs?limit=30`。进页面 **0 条** `/runs`；点开才拉、恰好一次；收起不发；同一份记录再展开用缓存（上次失败则重试）。这条策略在 `createScheduleTabStore` 里，不在组件里，所以可数（见「验证」）。
+  6. **两层结构**：`ScheduleTableView` 纯展示（状态进 / HTML 出，没有 effect、不发请求，SSR 直接可渲染）+ `ScheduleTab` 连服务（`useSyncExternalStore` 接 store 快照，组件里没有别的状态）。状态机与动作放**新文件** `web/src/lib/scheduleTab.ts`，只被这个懒加载页引用 —— 第一版按拆单挂进 `lib/scheduleRun.ts`，实测入口 chunk 比同基线 **+0.8 KiB**（那个文件被时间线上的 `ScheduledReportCard` 静态引用，在入口图里），搬出来之后入口与首屏合计都跟基线持平。
+  7. **独立懒加载 chunk**：`SettingsModal` 里 `lazy(() => import('./ScheduleTab'))` + `Suspense`。设置弹窗本体 38.3 → 38.4 KiB（只多一行接线），新 chunk 3.3 KiB gz；`web/budget.json` 一个数没动。
+- **不做**：不加后端接口、不改后端、不碰 `ScheduledReportCard` 与它的测试（一条都不许改）；不做删除 / 停止 / 编辑（侧栏已有，全局页只做拆单点名的三条动作）；不做分页（接口给最近 30 条）；不把送达方式做成开关；不动 `budget.json`。
+- **验证**：`test/web-render-schedule-tab.test.ts` 15 例 —— 3 条计划（1 条 `paused`）都列出来且 `paused` 那张写「恢复」、其余写「暂停」（反控）；三条动作各只打一次对应路由（`globalThis.fetch` 记账桩数 url / method / body：`PATCH {"enabled":false}`、`PATCH {"enabled":true}`、`POST /run` 无 body，且 `act()` 前后只多一条请求）；动作失败有错误行、错误没有正文时也有人话（反控：不许空 catch）；进页面 0 条 `/runs`、展开恰好 1 条、收起不拉、再展开不重拉（反控）；三态（加载 / 读失败 / 有记录）与空列表一句人话；页签接线（lazy 正则 + 不许静态 import + 有 `Suspense` + TABS / SETTINGS_TABS 各一项）；容器 SSR 不炸且首帧不发请求。
+  **突变对照实测**：① 把 `scheduleToggleLabel` 写反（`enabled ? '恢复' : '暂停'`）→ 「paused 那条的按钮是「恢复」」1 例红（14 过 1 挂），还原 → 15/15 绿。② 在 store 的 `start()` 里补一句「进页面就把每条的运行记录拉下来」→ 「运行记录只在展开时拉」1 例红（`进页面只拉一次列表`：多出 3 条 `/runs` 请求），还原 → 15/15 绿。
+  **真实例**（worktree `/home/ubuntu/pi-bot-wt/wj-schedule` + 独立数据目录 + 端口 3229，建 3 条计划并暂停其中一条，headless Chrome 走 CDP 读 DOM 与 Network）：三张卡依次是 `半小时巡检 | 每 30 分钟 | 启用中 | 下次触发 11月12日 19:09 | 从未执行 | 0 次 | 暂停`、`晨间巡检 | 工作日 09:00 | 0 9 * * 1-5 | 启用中 | 下次触发 11月13日 09:00 | 暂停`、`周报汇总 | 每周五 18:00 | **已暂停** | 下次触发 —（已暂停） | **恢复**`；进页面时 `/api/schedules` 一条、`/runs` **0 条**，点开「运行记录」后**恰好一条** `GET /api/schedules/st_4bcccf3c/runs?limit=30`（展开区显示「还没有运行记录。」）；点「暂停」→ `PATCH /api/schedules/st_aaa6794c {"enabled":false}` 且按钮变「恢复」，点「恢复」→ `PATCH … {"enabled":true}` 且按钮变回「暂停」，点「立即运行」→ `POST /api/schedules/st_4bcccf3c/run`（无 body）、没有错误行；控制台除一条 Chrome 的 meta 弃用警告外无异常。
+  **体积**（`origin/master @ d816d3b` 与分支各跑一次 `check:web` 对拍）：新 chunk `ScheduleTab` 9.3 KiB → gz **3.3 KiB** / br 2.8 KiB；`SettingsModal` 38.3 → **38.4 KiB**；入口 **62.1 → 62.1 KiB**、首屏合计 **228.9 → 228.9 KiB**（都持平）、CSS 11.3 / 13（不变）、最大懒加载 38.4 / 42.0（**余 3.6 KiB**）—— `ScheduleTab` 在产物里是 `lazy`，不在 initial 列表里。第一版把状态机放进 `lib/scheduleRun.ts` 时入口比基线 +0.8 KiB，已搬出（见决定 6）。五条门禁（typecheck / check:web / `npm test` / `test:empty-home` / `prompt:snapshot`）见 PR。
+- **回滚**：revert 本单两个提交（纯前端：无表、无列、无接口、无事件）。旧 bundle 不认这个页签 —— hash 里的 `settings/schedule` 会被 `parseHash` 当成没写，退回 `general`。
+- **风险**：① 全局页与侧栏 `ScheduledTasksSection` 是两套视图：侧栏按 Bot、可编辑 / 删除 / 停止，恢复那颗按钮写的是「启用」，全局页写「恢复」。词不统一是既成事实，本单没动侧栏（改动面控制），要统一另开单。② 列表是打开时的一次快照：不轮询、不接 SSE（`schedule` 事件只喂 App 的 store，没进设置弹窗），所以别处触发的运行/暂停不会自动出现，得点「刷新」。③ 运行记录只给最近 30 条（接口上限 100），没有分页。④ 窄屏下三个数字行靠 `truncate`，长标题 / 长 Bot 名会省略。
