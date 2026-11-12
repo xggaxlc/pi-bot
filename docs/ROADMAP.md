@@ -109,7 +109,7 @@ D-e **已提前落地**：PR #115（`【必读】` 标记）+ PR #116（AGENTS �
 
 规格已就绪、实现未开始：[`archive/refactor/10-spec-phase3.md`](archive/refactor/10-spec-phase3.md)（文档 PR #137），覆盖 P-c / T-j、P-d、K-f / K-g（含 T-l）、P-e、R-d / R-e / R-f、S-e / S-f / S-g、D-f。D134（近期工作摘要搬出 DM）仍是「已定方向，未落地」，随 T-j。
 
-未开始（这份规格没写实施步骤）：G-12 导出与删除、W-r2 / W-s / W-t / W-u。（**T-i 已落地**：R-18 / D207 —— 开发者视图的「底座运行监控」里能看到本轮提示词。）方案在 00 的 Phase 3 表和 [`archive/refactor/07-web.md`](archive/refactor/07-web.md)。
+**G-12 导出与删除已落地**（R-17 三段：D196 导出 zip / D204 删除级联 / D209 前端入口）。未开始（这份规格没写实施步骤）：W-r2 / W-s / W-t / W-u。（**T-i 已落地**：R-18 / D207 —— 开发者视图的「底座运行监控」里能看到本轮提示词。）方案在 00 的 Phase 3 表和 [`archive/refactor/07-web.md`](archive/refactor/07-web.md)。
 
 ## 已知缺口（G-15…G-28）
 

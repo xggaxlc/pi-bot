@@ -11,6 +11,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Download,
   FolderInput,
   FolderPlus,
   MoreVertical,
@@ -32,6 +33,18 @@ import { UNREAD_COUNT_CAP } from '../../lib/unread';
  */
 const GroupNameModal = lazy(() =>
   import('../../components/GroupNameModal').then((m) => ({ default: m.GroupNameModal })),
+);
+
+/*
+ * R-17 段 3（D209）：两个 Bot 数据弹窗也只有点菜单时才会出现 —— 删除确认（带「连对话一起删」的勾选，
+ * **默认不勾**）与导出 zip。约束同 `GroupNameModal`：只在 `open` 时挂载，挂载时包 `<Suspense>` +
+ * `ModalSkeleton`，不能白屏；首屏只剩不到 30 KiB 余量，所以它们不能进首屏闭包。
+ */
+const DeleteBotDialog = lazy(() =>
+  import('../dialogs/BotDataDialogs').then((m) => ({ default: m.DeleteBotDialog })),
+);
+const ExportBotDialog = lazy(() =>
+  import('../dialogs/BotDataDialogs').then((m) => ({ default: m.ExportBotDialog })),
 );
 
 /**
@@ -118,7 +131,8 @@ interface SidebarProps {
   onMoveBot: (botId: string, targetGroupId: string | null) => Promise<void>;
   onEditBot: (bot: BotConfig) => void;
   onCloneBot: (bot: BotConfig) => void;
-  onDeleteBot: (botId: string) => Promise<void>;
+  /** 第二个参数是删除弹窗的勾选（R-17 段 3 / D209）：不传 = 与以前逐字相同。 */
+  onDeleteBot: (botId: string, options?: { purgeConversations?: boolean }) => Promise<void>;
   onDeleteGroup?: (groupId: string) => Promise<void>;
   onRenameGroup?: (groupId: string, name: string) => Promise<void>;
   onToggleBotPin: (botId: string, pinned: boolean) => Promise<void> | void;
@@ -155,6 +169,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [userToggledGroups, setUserToggledGroups] = useState<Record<string, boolean>>({});
   const [showHidden, setShowHidden] = useState(false);
   const [botToDelete, setBotToDelete] = useState<BotConfig | null>(null);
+  const [botToExport, setBotToExport] = useState<BotConfig | null>(null);
   const [groupToDelete, setGroupToDelete] = useState<BotGroup | null>(null);
   const [groupToRename, setGroupToRename] = useState<BotGroup | null>(null);
 
@@ -436,6 +451,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 >
                   <Copy className="w-3.5 h-3.5 text-zinc-400" />
                   <span>克隆智能体</span>
+                </DropdownMenu.Item>
+
+                {/* 导出（R-17 段 3 / D209）：只读 zip，弹窗里再说清「不含密钥」 */}
+                <DropdownMenu.Item
+                  onClick={() => setBotToExport(bot)}
+                  className="w-full flex items-center gap-2 px-3 py-1.5 rounded-xl cursor-pointer hover:bg-zinc-50 text-zinc-700 outline-none"
+                >
+                  <Download className="w-3.5 h-3.5 text-zinc-400" />
+                  <span>导出智能体</span>
                 </DropdownMenu.Item>
 
                 {/* 删除 */}
@@ -728,22 +752,32 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
 
-      {/* 删除智能体确认弹窗 */}
-      <ConfirmDialog
-        open={Boolean(botToDelete)}
-        onOpenChange={(open) => {
-          if (!open) setBotToDelete(null);
-        }}
-        title={`删除智能体「${botToDelete?.name}」`}
-        description="确定要删除该智能体吗？此操作将彻底移除该智能体配置，无法撤销。"
-        confirmText="确认删除"
-        onConfirm={async () => {
-          if (botToDelete) {
-            await onDeleteBot(botToDelete.id);
-            setBotToDelete(null);
-          }
-        }}
-      />
+      {/* 删除智能体确认弹窗（R-17 段 3 / D209）：懒加载；里面那个「连对话一起删」的勾选**默认不勾** */}
+      {botToDelete ? (
+        <Suspense fallback={<ModalSkeleton label="正在加载删除确认…" />}>
+          <DeleteBotDialog
+            open
+            onOpenChange={(open) => {
+              if (!open) setBotToDelete(null);
+            }}
+            bot={botToDelete}
+            onDelete={onDeleteBot}
+          />
+        </Suspense>
+      ) : null}
+
+      {/* 导出智能体（R-17 段 3 / D209）：懒加载；文件名用服务端 `Content-Disposition` 里的那个 */}
+      {botToExport ? (
+        <Suspense fallback={<ModalSkeleton label="正在准备导出…" />}>
+          <ExportBotDialog
+            open
+            onOpenChange={(open) => {
+              if (!open) setBotToExport(null);
+            }}
+            bot={botToExport}
+          />
+        </Suspense>
+      ) : null}
 
       {/* 重命名分组弹窗（首屏还债第二轮：点开才加载，perf/web-headroom） */}
       {onRenameGroup && groupToRename ? (

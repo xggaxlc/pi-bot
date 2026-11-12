@@ -24,6 +24,7 @@ import {
 } from '../lib/api';
 import { classifyFile, displayMessage } from '../lib/attachments';
 import { patchApprovalStatus, upsertApproval, upsertTask } from '../lib/boardUpsert';
+import { deleteBot } from '../lib/botData';
 import { useHashRoute } from './useHashRoute';
 import { mergeThreadEntries, normalizeForCompare, reduceScheduleEvent } from '../store/reducers';
 import type { SettingsTab } from '../store/route';
@@ -880,12 +881,10 @@ export default function App() {
     }
   };
 
-  // 删除 Bot
-  const handleDeleteBot = async (botId: string) => {
+  // 删除 Bot（R-17 段 3 / D209：`purgeConversations` 来自删除弹窗的勾选，默认不勾 = 与以前逐字相同）
+  const handleDeleteBot = async (botId: string, options?: { purgeConversations?: boolean }) => {
     try {
-      await api(`/api/bots/${encodeURIComponent(botId)}`, {
-        method: 'DELETE',
-      });
+      await deleteBot(botId, options?.purgeConversations === true);
       const remaining = bots.filter((b) => b.id !== botId);
       setBots(remaining);
       writeSchedules((prev) => prev.filter((s) => s.botId !== botId));
@@ -913,6 +912,8 @@ export default function App() {
       await loadBootstrap();
     } catch (err: any) {
       console.error(`删除失败:`, err);
+      // 往上抛：删除弹窗要留一行原因（Bot 还在原地，静默关掉会让人以为删掉了）。
+      throw err;
     }
   };
 

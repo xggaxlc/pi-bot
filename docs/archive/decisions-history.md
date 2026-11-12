@@ -3759,3 +3759,28 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **门禁**（mac，`~/MyProjects/pi-bot-wt/tip-preview`，rebase 到 `origin/master @ 776cc8c`）：`typecheck` / `check:web` / `npm test` / `test:empty-home` / `prompt:snapshot` 五条全过（`npm test` / `test:empty-home` 各 **1529 例全绿**）。体积（基线 `776cc8c` 与本分支同机各跑一次 `check:web` 对拍）：入口 **62.1 → 62.8 KiB**、首屏合计 **228.9 → 229.6 / 260 KiB（余 30.4）**、CSS 11.3 / 13、最大懒加载 38.4 / 42 —— `web/budget.json` 一个数没动。
 - **回滚**：revert 本 PR（后端一条路由 + 一个只读方法 + `live-view` 里两个纯函数；前端一个纯展示组件 + 四个文件的接线；一个测试；文档）。无表、无列、无迁移、无配置、无 `budget.json` 变更；回滚后前端不再请求那条路由，旧 bundle 也不会（多一条没人调的路由而已）。
 - **风险**：① 「最近一轮」是**按 entry 扫**出来的，如果将来出现一种新的输入 kind 不以 `app.` 开头，它会看不见（判据写成「只认 `app.*`」，宁可漏一种也不把 `pi.reset` 的交接语当成一轮）；② 正文原样渲染，一轮的正文可能很长（`<pre>` 限高滚动，但 DOM 里是全文）—— 排查场景要的就是全文，不做截断，也不做「下载」；③ 订的是「正文」不是「完整 prompt」：system prompt 的段、工具表、历史消息都不在里面；④ 前端只在 `RuntimeSection`（底座运行监控）里出现，那一块默认收起，所以要手动展开才看得到。
+
+### D209. G-12 的前端入口（R-17 段 3）：导出只认响应头的文件名，删除的「连对话一起删」默认不勾
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `feat/delete-cascade-ui`；拆单 `docs/specs/remaining-work-plan.md` 的 R-17 段 3）
+- **背景**：段 1（D196）/ 段 2（D204）把两条路由做完了，但界面上一个入口都没有 —— 用户点不到导出，删除确认框里也没有那个勾选，于是「默认不删对话」这条口径只活在文档和 `curl` 里。本单只补前端入口：**后端一个字节没动**（核过两条路由，没发现缺东西）。
+- **决定**：
+  1. **两颗入口都放在侧栏的 Bot 菜单**里（克隆下面加「导出智能体」，删除上面）：Bot 列表是用户找「这只 Bot 还能干啥」的地方，别再新造一个数据管理页。
+  2. **导出文件名只认响应头**：`GET /api/bots/:id/export` 的 `Content-Disposition` 里那个名字（段 1 的 `bot-export-<id>-<YYYY-MM-DD>.zip`）就是最终要用的名字，`<a download>` 直接用它。前端**不另拼** —— 两处拼必然不一致（日期取谁的时区、id 怎么清洗），而且没有一种拼法能让测试证明服务端将来改名之后前端还跟得上。解析认 `filename="x"` / `filename=x` / `filename*=UTF-8''x` 三种形状（后两种是给代理改写留的）；一个头都没有时才兜底 `bot-export-<id>.zip`，并把 `fromHeader: false` 交回界面照实显示，不假装是服务端给的。
+  3. **「同时删除这个 Bot 的对话记录（不可恢复）」默认不勾，而且默认值只住在弹窗里**：`DeleteBotDialog` 的 `useState(false)`，**没有** `defaultPurge` 这类口子，关掉弹窗就复位。不勾时请求与今天**逐字相同** —— 走的就是原来那个 `api()` 通道、URL 是 `/api/bots/<id>`，连请求头都没变（D204 的反控「不传参数 = 今天的行为不变」在请求层也成立）；勾了才拼 `?purgeConversations=1`。URL 与按钮文案的唯一来源是 `web/src/lib/botData.ts`（`deleteBotPath` / `deleteButtonText`）。
+  4. **危险态只在勾了之后出现**：按钮文案换「删除并清空对话」，并多一句「找不回来」。不勾时这段 DOM 里**没有**（不是 `hidden`），因为默认态多一个字都会让人以为默认就会删对话。
+  5. **两个弹窗都懒加载**：`lazy(() => import('../dialogs/BotDataDialogs'))` + `Suspense` + `ModalSkeleton`，只在点开菜单时挂载。首屏 JS 只剩 29–30 KiB 余量（`web/budget.json` 的 260 KiB），这两个弹窗没有理由进首屏闭包。
+  6. **删除失败要留在弹窗里**：`App.handleDeleteBot` 原来把异常 `console.error` 吞掉就关窗，现在往上传（`throw`），弹窗显示服务端原话 —— Bot 还在原地，静默关掉会让人以为删掉了。
+- **不做**：不改后端（两条路由已就绪）；不改 `budget.json`；不动 `EditBotModal.tsx`（另一单正在改它加「备用模型」输入，所以新弹窗另开 `web/src/features/dialogs/BotDataDialogs.tsx`，不挤进那个文件）。
+- **验证**（`test/web-render-bot-delete.test.ts`，12 例）：基座是 `test/helpers/web.ts` 的 `renderToStaticMarkup`（不跑 effect、不处理点击）+ `installSsrDialogPortal()`（Radix 的 `Portal` 在服务端恒 null），所以分两层 —— 显示由**受控视图**断言，请求由**记账 fetch 桩**数。
+  ① **默认态渲染的是真的 `DeleteBotDialog`**（不是视图）：`data-purge-intent="0"`、checkbox 上**没有** `checked`、按钮是「确认删除」、危险说明与它的容器一个字都不出现；
+  ② **反控 A**：从渲染出来的默认态**读**意图，再喂给 `deleteBot()` → `DELETE /api/bots/bot-dj7z`，URL 逐字不含 `purgeConversations`、没有 body、只发一次；
+  ③ **正控 B**：勾了 → `?purgeConversations=1` + 按钮「删除并清空对话」+ 危险说明出现；
+  ④ **导出**：只打一次 `GET /api/bots/:id/export`，假 DOM 记忆桩断言 `<a download>` 用的名字**等于响应头那个**，并显式断言它 ≠ 两个「前端自己拼」的名字；
+  ⑤ **失败不空 `catch`**：删除 500 / 404、导出 500 / 404 都抛出服务端原话，界面上有一行可断言的错误；导出失败**不触发下载**（半个 zip 也不给）。
+  **突变对照实测**（跑完已还原，SHA 逐字校验）：① 把「默认不勾」改成默认勾上 → **2 红**（默认态用例 + 反控 A，正是要求的那一条）；② 导出文件名改成前端自己拼 → **1 红**（「文件名用响应头里的那个」）。
+- **门禁**（mac，asdf node 24.22.1，worktree `~/MyProjects/pi-bot-wt/g12-cascade-ui`，base `origin/master @ 1d01845`）：`typecheck` / `check:web` / `npm test`（**1551 例全绿**）/ `test:empty-home`（带三个 `GIT_CONFIG_*`，**1551 例全绿**）/ `prompt:snapshot`（5 个场景与快照一致）五条全过。
+  **体积**（同机对拍：`git archive origin/master` 解到 `/tmp` 单独跑一次 `check:web` 当基线）：入口 **63.5 → 64.3 KiB**（+0.8）、首屏 JS 合计 **230.2 → 231.0 / 260 KiB（余 29.0）**、CSS 11.3 → 11.4 / 13、最大懒加载 38.4 / 42 不动；新增懒加载 chunk `BotDataDialogs` **2.3 KiB**（gzip）。`web/budget.json` 一个数没动。
+- **回滚**：revert 本单（纯前端 + 测试 + 文档：`lib/botData.ts`、`features/dialogs/BotDataDialogs.tsx` 两个新文件，`Sidebar` / `App` 两个文件的接线，一个测试文件，collab / 决策 / 拆单 / ROADMAP 四处文档）。无表、无列、无接口、无事件、无预算变更；后端两条路由本来就在，回滚后只是又没人调它们。
+- **风险**：① 导出放了**两步**（点菜单 → 点弹窗里的导出）——那是为了给「500 / 404」留一行错误，菜单点完就关、错误没处显示；② 文件名解析多认了两种头形状，服务端只发第一种，多余那两种是给代理改写留的路；③ 大 Bot 导出时服务端要现打 zip，界面只有「正在打包…」一个忙态，没有进度条也没有应用层超时（超时交给浏览器 / 反向代理）；④ 勾了之后清理是**物理删正文**（D204 口径），所以回收站里的这个 Bot 再也恢复不出对话 —— 弹窗只说「不可恢复」，没有逐条列出会删掉什么。
