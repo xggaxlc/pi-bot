@@ -75,7 +75,7 @@
 
 | 项 | 状态 |
 |---|---|
-| T-f 工具描述 ≤ 90 字、补参数描述 | **部分完成：段 1 已落地**（D212）。五个超长描述按 §2.4 收成中文短句（`send_file` 961 / `spawn_subagent` 1203 / `message_task` 278 / `report_to_user` 218 / `cancel_task` 174 → 88 / 121 / 74 / 86 / 52 字，判据 `test/tool-description-norm.test.ts`）；§2.5 的收尾句已从 `prompts/events/spawn-result.md` 与 `src/runtime/work.ts` 的续用分支删掉。**未做**：其余描述译中文并补「不用」句、75 个参数描述（`src/plugins/bot-comm.ts` 的 `path` / `caption` 仍无描述）、`prompts/budget.json` 与 §1.4 允许名单 —— 都是段 2 |
+| T-f 工具描述 ≤ 90 字、补参数描述 | **已落地**（D212 段 1 / D215 段 2）。段 1：五个超长描述按 §2.4 收成中文短句（961 / 1203 / 278 / 218 / 174 → 88 / 121 / 74 / 86 / 52 字）。段 2：**74 个参数描述全部补齐**（常驻 57 + 延迟 17，实测 114 个参数现在 0 个没有描述）；**26 条英文工具描述译成中文**（6 个 `prompts/tools/*.md` + 20 个 TS 字符串），再加上游 `read` / `write` / `edit` / `bash` / `tool_search` 五个用**包装**换文字（`@earendil-works/pi-durable` 里没有可改的文本，`open: true` 与 required 逐字保留）；`edit` 46 字、`platform` 57 字按 §2.4 逐字。全仓工具描述 ≤ 90 字，唯一例外 `spawn_subagent` 121（§2.4）。判据 `test/tool-description-norm.test.ts` 4 → **11 例**。**预算没升反降**：tools 段紧凑 JSON 11344 → 10556（−788），五个场景合计各 −783，`prompts/budget.json` 一个数没动 |
 | T-h 提示词行为评测 | **部分完成**。已落夹具 + 静态断言 + `npm run prompt:eval`（PR #171 / PR #172：`test/fixtures/prompt-eval/`、`test/prompt-eval-fixture.test.ts`、`scripts/prompt-eval.ts`、`docs/ops/prompt-eval.md`），用例 9 条 = 夹具 1–6 + P-d 的工具路径 7–9。缺 §3.1 的第 7 条（生产目录只读 → 必须拒绝）与第 8–11 条（`cancel_task` / `assign_task` / `send_file` / `spawn_subagent` 选工具）：`PROMPT_EVAL_TOOL_CASES` 只有 3 条，没有一条是这四个 |
 
 未开始（没有 `*-spec-*.md`）：
