@@ -218,13 +218,20 @@ R-03 / R-06 / R-08 / R-09 / R-10 都会往 `web/src` 加代码。规矩沿用 [0
 |---|---|---|
 | `runtime.db` | 会话文档 + entries（pi-durable 的 `conversations` 与 entry 表） | **全部残留**。这是 Bot 的 DM 与它所有 worker 会话的正文 |
 | `bot.db` | `thread_index`（P-b / D178） | **残留**。`listThreads(botId)` 仍能列出死 Bot 的线程；`collab-service.ts:305` 正是靠它去找要 decline 的审批 |
-| `bot.db` | `work_items`（C1-f2 之后唯一账本） | **残留**。只被 `settle` 改成终态，行还在 |
+| `bot.db` | `work_items`（C1-f2 之后唯一账本） | **残留**。`settle` 只把未完成的翻成 `failed` 并写 progress「失败（执行方已删除）」，行不删 |
+| `bot.db` | `scheduled_tasks` | **确实被删**（DELETE 路由先调 `deleteScheduledTasksForBot`）——这是唯一真的会被清的一类 |
 | `bot.db` | `usage_daily`（R-01 之后） | 会残留 —— R-01 设计时就要按 `bot_id` 可删想清楚 |
-| `<数据>/uploads/` | 该 Bot 上传的文件 | 需要单独确认（`uploads-gc.ts` 走的是回收站那条路），R-17 段 1 里核对 |
+| `<数据>/uploads/` | 该 Bot 上传的文件 | **已核实**：随 `bots/<id>/` 整目录一起进 `trash/`（`trash/<id>--<时间>/uploads/…` 仍在），没有落在原路径 |
 
 **影响**：① 隐私上，删了 Bot 对话还在盘上，且「回收站清空」只清 `<数据>/trash/`，不碰两个库；② 功能上，**同一个 id 重建 Bot（`createBot` 的 `assertBotIdAvailable` 只看目录）会把旧对话原样接回来**——用户看到的是「刚建的 Bot 里有一堆不认识的历史」。这不像 P3，**建议按 P2 做**。
 
-**实测**：派单前已用一个一次性数据目录实测过完整流程（建 Bot → 发消息 → 删 Bot → 重开库复查），结果与上表一致：删除后 `runtime.db` 里该 Bot 的会话行数**不为 0**，`bot.db` 的 `thread_index` / `work_items` 行数也不变，`trash/` 下多一份目录。数字见 §10 的实测附录。
+**实测两轮，结论一致**（一次性数据目录，数字见 §10.1 / §10.2）：
+
+- 删完之后计数**一条不少**：`runtime.db` 的 conversations / entries / submissions / tasks / documents，`bot.db` 的 `thread_index` / `work_items`。
+- **重启不回收**：新进程启动只打一行 `thread_index reconciled: N entry(s)`，那是把孤儿的 `thread_index` 行**重写**一遍，不是清掉。
+- `GET /api/bots` 里已经没有这个 Bot（404），但库里全在。
+- **孤儿会污染「按 Bot 聚合」的统计**：`work_items.executor_bot_id` / `thread_index.bot_id` 仍指向已删 Bot，用量 / 成本 / 进度按 bot 分组时都会把它们算进去。**这条直接影响 R-01**：`usage_daily` 的 `bot_id` 必须按「Bot 可删、行可清」设计，否则删掉的 Bot 的用量永远留在表里。
+- 还有**只增不减**的一侧：结算未完成工单时会往会话里**补写** entry（第一轮 entries 6 → 8），所以「删 Bot」不会让行数下降，方向可能是反的。
 
 ## 6. G-8 / G-11 / G-13
 
@@ -296,7 +303,7 @@ R-03 / R-06 / R-08 / R-09 / R-10 都会往 `web/src` 加代码。规矩沿用 [0
 | # | 事项 | 建议 | 影响哪张单 | 不拍板的后果 |
 |---|---|---|---|---|
 | 1 | **C9-2 每日预算**：要不要做、默认开还是关、超限只拦后台工作还是连 DM 一起拦 | **做，默认关，只拦新的后台工作**（DM 照常），见 §2.4 | R-04 | R-04 不排期；R-01…R-03 不受影响 |
-| 2 | **G-12 删除口径**：「删除 Bot」要不要默认连 `runtime.db` 会话一起删？还是加一个勾选项？回收站清空时要不要连带清库？ | **默认不删正文，但加「连同对话一起删」的勾选项；同一 id 重建时不允许接回旧对话**（更保守，也修掉实际 bug） | R-17 段 1 / 段 2 | R-17 只能做导出那一半，删除级联不动 |
+| 2 | **G-12 删除口径**：「删除 Bot」要不要默认连 `runtime.db` 会话一起删？还是加一个勾选项？回收站清空时要不要连带清库？ | **默认不删正文，但加「连同对话一起删」的勾选项；同一 id 重建时不允许接回旧对话**——具体开关是让 `ensureDmThread` 不复用残留的 `thread_index` 行（实测「历史复活」的全部原因就是它），再按口径批处理 `work_items` / `thread_index`（**标记，不是物理删**，账本要留） | R-17 段 1 / 段 2 | R-17 只能做导出那一半，删除级联不动 |
 | 3 | **G-12 保留期**：删掉的 Bot 的会话在库里留多久（跟着 `TRASH_RETENTION_DAYS`？还是永久？） | 跟回收站同一天数（现在 30 天），过期随 `MaintenanceService` 清库 | R-17 段 1 | 同上 |
 | 4 | **W-m 要不要做**：它阻塞在 K-b / K-d 上，而后两项一直没排 | **先不做**，等 K-b / K-d 进 master 再开 | R-11 | R-11 一直挂起（不占排期） |
 | 5 | **W-g 单条停止要不要做**（规格缺口，见 §3.5） | **要**，但先让架构师补三行接口形状；否则开发只能自己发明 | R-12 | R-12 不排期 |
@@ -331,7 +338,29 @@ curl -s -X DELETE http://127.0.0.1:3227/api/bots/g12probe -H 'Origin: http://127
 
 > 注意：`bot_id` 不在 `runtime.db` 的 `conversations` 表里（该表只有 `id / owner_conversation_id / owner_task_id / record`），Bot 与会话的映射在 `bot.db.thread_index`（P-b / D178）。所以「runtime.db 里有没有该 Bot 的会话」必须**经 `thread_index` 反查**，直接 `select … where bot_id = …` 会报 `no such column`。R-17 的实现和它的用例都要按这个走。
 
-### 10.2 本篇的核实清单（都在 3901608 上逐条对过）
+### 10.2 实测二：带工单会话 + 定时任务的完整形状
+
+第一轮只有 DM，结论「残留」已经成立；第二轮把形状做全（建 Bot → 发 DM → 派一张工单给另一只 Bot 执行 → 建一条定时任务 → 删 Bot → 新进程重开库）：
+
+| 表（库） | 判定谓词 | 删前 | 删后 | 新进程重开库后 |
+|---|---|---|---|---|
+| `runtime.db` `conversations` | `id` / `owner_conversation_id` ∈ 该 Bot 的会话集 | 2 | **2** | **2** |
+| `runtime.db` `entries` | 同上 | 5 | **5** | **5** |
+| `runtime.db` `submissions` | 同上 | 4 | **4** | **4** |
+| `runtime.db` `tasks`（durable 轮次） | 同上 | 3 | **3** | **3** |
+| `runtime.db` `documents` | `scope_kind ∈ (conversation, session)` 且 `owner_id` ∈ 会话集 | 16 | **16** | **16** |
+| `bot.db` `thread_index` | `bot_id = 'g12probe'` | 2 | **2** | **2** |
+| `bot.db` `work_items` | `executor_bot_id` / `owner_bot_id` | 1（`running`） | **1（`failed`，progress=「失败（执行方已删除）」）** | **1** |
+| `bot.db` `scheduled_tasks` | `bot_id` | 1 | **0** ✅ | 0 |
+| `bots/g12probe/` | 文件系统 | 存在（含 `uploads/g12-note.txt`） | 不存在；整目录在 `trash/g12probe--…/`，`uploads/` 也在里面 | 同 |
+
+**一条反查上的坑，R-17 的实现和用例都要按这个走**：工单会话（worker）的 `conversations.owner_conversation_id` / `owner_task_id` 指向的是**派单方**的会话与任务（这轮是 `12` / `25`），**不是**执行方。想从 `runtime.db` 找出「某只 Bot 的会话」，只能经 `bot.db.thread_index.bot_id`，或经 `work_items.session_conversation_id`。直接在 `conversations` 上找 `bot_id` 会报 `no such column`（该表只有 `id / owner_conversation_id / owner_task_id / record`）。
+
+**同 id 重建后的复活**：`POST /api/bots {"id":"g12probe"}` → 200；`GET /api/bots/g12probe/thread` → `{"conversationId":"2"}`（旧 DM）；`GET /api/threads/2` → 200，返回旧条目 `app.chat "hi"` 与旧 `app.task-card`。
+
+**没覆盖到的**：回收站过期清理（`MaintenanceService`，`TRASH_RETENTION_DAYS`）时 DB 行是否一并处理 —— 这一条本轮没测，R-17 段 1 要补，否则「过期自动清」会变成新的假承诺。
+
+### 10.3 本篇的核实清单（都在 3901608 上逐条对过）
 
 | 结论 | 核在哪 |
 |---|---|
