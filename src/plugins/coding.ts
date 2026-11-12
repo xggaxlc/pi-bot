@@ -1,15 +1,70 @@
 import path from 'node:path';
 import { createEditTool, createReadTool, createWriteTool } from '@earendil-works/pi-durable/tools';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
-import { obj, opt, str } from '@earendil-works/pi-schema';
+import { arr, num, obj, opt, str } from '@earendil-works/pi-schema';
 
 /**
  * File tools. Path containment is *not* checked here: every call goes through the `security`
  * plugin's `beforeTool` hook, which knows the bot, the policy and the real workspace root.
+ *
+ * 上游那三个（`read` / `write` / `edit`，来自 `@earendil-works/pi-durable/tools`）在本仓库只换**文字**：
+ * description 与每个参数的 `description` 改成中文短句（T-f 段 2，D215）。校验相关的关键字逐字保留 —— 包括
+ * `open: true`（允许额外参数）—— 改注解不改接受什么；`defineTool()` 是恒等函数，包装后仍走上游的 `execute`。
+ * 不改 `node_modules`：那样 `npm ci` 一次就没了（规格 §2.2 把这三个点名为「仓库里没有文本」的那一档）。
  */
-export const readTool = createReadTool();
-export const writeTool = createWriteTool();
-export const editTool = createEditTool();
+const upstreamRead = createReadTool();
+
+export const readTool: typeof upstreamRead = {
+  ...upstreamRead,
+  // 说清干什么 + 什么时候不用；截断口径（2000 行 / 50KB）与续读方式见参数。
+  description: '读一个文件的内容（文本或图片）。不要用它改文件，也不要拿它列目录；读不完就用 offset 续读。',
+  parameters: obj(
+    {
+      path: str({ description: '文件路径，相对工作目录或绝对路径。' }),
+      offset: opt(num({ description: '从第几行开始读，从 1 数。' })),
+      limit: opt(num({ description: '最多读几行；省略读到 2000 行或 50KB 为止。' })),
+    },
+    { open: true },
+  ),
+};
+
+const upstreamWrite = createWriteTool();
+
+export const writeTool: typeof upstreamWrite = {
+  ...upstreamWrite,
+  description: '写一个文件：不存在就创建，存在就整篇覆盖，父目录自动建。只改几行用 edit。',
+  parameters: obj(
+    {
+      path: str({ description: '文件路径，相对工作目录或绝对路径。' }),
+      content: str({ description: '要写进去的整篇内容。' }),
+    },
+    { open: true },
+  ),
+};
+
+const upstreamEdit = createEditTool();
+
+export const editTool: typeof upstreamEdit = {
+  ...upstreamEdit,
+  // 规格 §2.4 定的 46 字。
+  description: '用精确替换改一个文件。两处改动碰在一起时合成一次替换，不要交叠。路径和每处替换的约束见参数。',
+  parameters: obj(
+    {
+      path: str({ description: '要改的文件路径，相对工作目录或绝对路径。' }),
+      edits: arr(
+        obj(
+          {
+            oldText: str({ description: '要被替换掉的原文，必须在原文件里唯一。' }),
+            newText: str({ description: '替换成的新文本。' }),
+          },
+          { open: true },
+        ),
+        { description: '一处或多处替换，都对着原文件匹配，不要交叠或嵌套；相邻的改动合并成一次。' },
+      ),
+    },
+    { open: true },
+  ),
+};
 
 interface ListArgs {
   path?: string;
@@ -18,9 +73,11 @@ interface ListArgs {
 
 const listDir = defineTool({
   name: 'list_dir',
-  description:
-    'List files and directories at a path (relative to the working directory), skipping node_modules and .git. depth 1-3 controls recursion.',
-  parameters: obj({ path: opt(str()), depth: opt(str()) }),
+  description: '列一个目录下的文件与目录（跳过 node_modules、.git）。看单个文件的内容用 read。',
+  parameters: obj({
+    path: opt(str({ description: '目录路径，相对工作目录，默认当前目录。' })),
+    depth: opt(str({ description: '递归层数 1–3，默认 1。' })),
+  }),
   execute: async (rawArgs, api, ctx) => {
     const args = rawArgs as ListArgs;
     const env = api.env;

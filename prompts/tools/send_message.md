@@ -1,1 +1,1 @@
-Send a one-way note into another bot's main thread. Both windows keep a copy. The reply is not sent back automatically — use assign_task when you need a delivery.
+给另一个 Bot 的主会话发一条单向消息，两边各留一份。对方不会自动回复；要它交付用 assign_task。

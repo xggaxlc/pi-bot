@@ -1,1 +1,1 @@
-Read one task: status, progress, result, error.
+查一张工单：状态、进度、结果、错误。只想看列表用 list_tasks。

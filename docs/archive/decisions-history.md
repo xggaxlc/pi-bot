@@ -3861,6 +3861,36 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - **T-e 门禁**：改前 `test/prompt-dedup.test.ts` 5 例里 **4 红** —— 子串栏抓到 `对用户说一句「已转到后台，完成后`（17 字）、允许名单里 `上图` 那条过期、「指到源文件」那条夹具失效；按决定 3/4/7 处理后 **5 例全绿**。
 - **回滚**：revert 本 PR（5 个工具描述 md + 1 个 events md + `work.ts` 两处 + 1 个新测试 + T-e 门禁的夹具/名单两处 + 文档）。无表、无列、无接口、无依赖；快照跟着回到 13447。
 - **风险**：① 参数细节（`send_file` 的大小 / 类型、`spawn_subagent` 的 `continueId`、`message_task` 的三个 mode）现在从描述里拿掉了、参数描述还没补 —— 段 2 之前模型看得见的信息比改前少一截；② 121 与工单的「≤90」不一致，按规格 §2.4 走，要压到 90 得先改规格那张表；③ 收尾句从返回值删掉之后，「说完就停」只剩描述与 DM 的 system 两处，非 DM 会话靠描述；④ 动了刚合的 T-e 门禁文件的夹具与过期名单（判据没动），review 要看这一处。
+### D208. 备用模型在设置页可编辑：空值不写键、形状当场拦、保存后回读（G-8 / R-14 段 3）
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `feat/fallback-model-3`；段 1 = D194、段 2 = D201 已合）
+- **背景**：段 1 把 `fallbackModel` 存住读回，段 2 让它真的切，但配置面只有手改 `bot.yaml` 一条路。段 3 补设置页的输入框，同时把段 1 那个坑（`BOT_FIELDS` 漏加 → 存得进、读不回）在 UI 侧也兜一层。
+- **决定**：
+  1. **空值 = 不启用，而且真的不写**。从来没配过 + 输入框留空 → PATCH 体里**没有** `fallbackModel` 这个键：不写空串（那会让 `bot.yaml` 多一行空键，读回来还得再洗一次）。配过又清空 → 提交 `fallbackModel: null`，`saveBot()` 把 `null` 归一成 `undefined`，键从 yaml 里消失 —— 不传这个键的话用户就**关不掉**备用模型（PATCH 会保留旧值），只能手改文件。
+  2. **形状校验在发请求之前**。只认 `provider/modelId`：至少一段斜杠、每段非空、整串不含空白；前后空白按 `saveBot()` 的口径 trim 掉。**不查目录**：前端没有模型目录，而段 2 的 `ensureAgentChange` 本来就在「目录里解析不到」时不启用、也不写进 `pi.agent`；在这里查目录只会把「目录还没加载完」变成一次误报。不合法当场在输入框下面显示一句人话，PATCH 与设置 PUT **一个都不发**。
+  3. **保存后 `GET` 回读**。两次写成功之后再 `GET /api/bots/:id`，与这次要写的值逐字比较（清空时两边都必须是「没有」）。不一致就不关弹窗，给「服务端可能没存住，请再保存一次」。这条是给段 1 的 `BOT_FIELDS` / `getBot()` 兜底：服务端把字段吞了，用户当场看见，而不是下次打开发现「我配的没了」。
+  4. **三句说明就是验收文本**：「只在新会话里生效：主模型服务不可用时（比如一直返回 503），新开的会话改用它；已经在聊的对话不会中途换模型。」「额度用完、鉴权失败不会切：换一个模型救不了这两种情况，先把主模型的额度或密钥修好。」「填 provider/modelId，例如 `home/opencode-go/deepseek-v4.1-flash`。留空 = 不启用备用模型。」放在 `web/src/lib/fallbackModel.ts` 的常量里，测试逐句断言它们出现在 DOM 中 —— 文案被删或被改口，测试会红。
+  5. **逻辑不写在弹窗里**。校验、提交体、回读都在新文件 `web/src/lib/fallbackModel.ts`，三个请求由调用方注入；弹窗只负责把输入框的值传进去、把错误显示出来。原因：`renderUi` 不跑 effect、也点不了按钮，写死在 `EditBotModal` 里的提交路径根本到不了；抽出来之后「发了几个请求」是可数的。
+  6. **输入框单独一个组件**（`web/src/components/FallbackModelField.tsx`）只为让**错误态**也能渲染（弹窗里那份状态在服务端渲染时永远是初始值）。它是懒加载 chunk 的一部分（`EditBotModal` 经 `React.lazy` 挂载），不进首屏，`budget.json` 一个数没动。
+- **不做**：不改 `src/runtime/model-fallback.ts` 的判据（段 2 已定）；不改 `BOT_FIELDS` / `getBot()`（段 1 已定）；不加后端接口，也不在服务端再校验一次形状（UI 是唯一入口，后端保持「脏值当没配」的既有口径）；不改 `budget.json`；不把这一块挪进首屏。
+- **验证**：`test/web-render-fallback-field.test.ts`（新，10 例，零 DOM：`renderUi` + 注入的记账桩）。四类输入各守在 `saveBotFromEditor` 的调用点上：
+  ① **反控**：留空 + 从来没配过 → PATCH 体里 `'fallbackModel' in body === false`，`fallbackModelPatch('', null)` 与 `('   ', undefined)` 都是 `{}`；
+  ② **合法值**：`home/opencode-go/deepseek-v4.1-flash` → 提交体带该字段，回读逐字相同、`ok:true`；两侧空白被 trim；
+  ③ **非法值**：缺斜杠 / 含空格 / 空段（`home//x`、`/x`、`x/`）→ `reason:'fallback'` + 一句人话，`ops()` 为**空数组**（一个请求都不发）；
+  ④ **清空已配的值**：提交体里 `'fallbackModel' in body === true` 且值为 `null`，回读确认键没了。
+  另外还守：回读不一致（服务端吞掉字段）/ 回读自己失败 → `reason:'readback'`，不当成保存成功；三句说明与 placeholder 出现在 DOM；错误态有 `role="alert"` + `aria-invalid`；`EditBotModal` 本体（SSR）里确实有这个输入框与三句说明。
+  **突变对照**两次：① `fallbackModelPatch` 的「从来没有 → `{}`」改成 `{ fallbackModel: '' }` → 反控那条红（9 过 1 挂），还原；② `fallbackModelError` 开头 `return undefined`（去掉形状校验）→ 非法值那条与错误态那条红（8 过 2 挂），还原 → 10/10 绿。
+  **体积**（同一 worktree 两次 `vite build --outDir /tmp/...` 对拍，`origin/master@776cc8c` 与分支）：`EditBotModal` 16.7 KiB / gz 5.1 KiB → **19.2 KiB / gz 6.2 KiB**（+2.8 KiB / +1.07 KiB，增量是那三句中文说明 + 校验与回读逻辑）；入口 `index` **63.86 KiB gz，不变**；`SettingsModal`（最大的懒加载 chunk）39.58 KiB gz 不变，预算上限 42 KiB 余 2.4 KiB。
+  **真实例**（worktree `g8-fallback-3` + 独立数据目录 `/home/ubuntu/pi-bot-wt-data/g8-fallback-3` + 端口 3238，`bot g8b`；用 `saveBotFromEditor` 走**真的 HTTP**，逐条打印提交体 / 请求序列 / 回读值 / `bot.yaml`）：
+  ① 留空（从来没配过）→ `PATCH /api/bots/g8b` 的体里**没有** `fallbackModel` 键，`GET` 回读 `null`，`bot.yaml` 里没有这一行；
+  ② 合法值 `home/opencode-go/deepseek-v4.1-flash` → 体里带该字段，回读逐字相同，`bot.yaml` 多出 `fallbackModel: home/opencode-go/deepseek-v4.1-flash`；
+  ③ 缺斜杠（`deepseek-v4.1-flash`）/ 含空格（`home/opencode-go/deep seek`）→ 这一轮 **HTTP 请求数 0**，提示原话分别是「要写成 provider/modelId 的形式，例如 home/opencode-go/deepseek-v4.1-flash。」「备用模型不能包含空格，要写成 provider/modelId 的形式。」，`bot.yaml` 没动；
+  ④ 清空已配的值 → 体里 `fallbackModel: null`，回读 `null`，`bot.yaml` 那一行消失。
+  另外从跑着的服务里取构建产物 `assets/EditBotModal-wxVJEi5E.js`（HTTP 200，19,613 B），三句说明与那个例子逐字在 chunk 里。
+  **门禁**（五条，按工单原文串行跑，`flock /tmp/pi-bot-gates.lock` + `nice -n 10`；全部跑在 rebase 到 `origin/master@776cc8c` 之后的工作树上，总墙钟 20m46s）：`npm run typecheck` exit 0（1m58s）、`npm run check:web` exit 0（18s；预算四项全绿：入口 62.1 / 240、首屏合计 228.9 / 260、CSS 11.3 / 13、最大懒加载 38.4 / 42，单位 KiB gzip）、`npm test` **1535/1535 pass / 0 fail**（405.7s）、`npm run test:empty-home` **1535/1535 pass**（341.3s）、`npm run prompt:snapshot` 5 个场景与快照一致且全部在预算内。
+- **回滚**：revert 本 PR（纯前端：3 个新文件 + `EditBotModal.tsx` / `web/src/types` 两处接线 + 文档；无表、无迁移、无接口、`bot.yaml` 不新增键）。回滚后 `fallbackModel` 又回到「只能手改 yaml」，段 1 / 段 2 不受影响。
+- **风险**：① 形状只查「像不像」，不查「在不在目录里」——填一个目录里没有的值照样保存成功、回读也一致，只是永远不生效（段 2 的口径：解析不到就不启用）；② 保存一次从 2 个请求变成 3 个（多一次回读 GET）；③ 清空依赖后端「`null` 归一成 `undefined`」这条段 1 定的口径，后端若改成把 `null` 存成空值，UI 会在回读时当场红；④ 说明文字是常量、跟着 bundle 走，改文案要重新构建（不是服务端可配的文案）。
 ### D202. 记忆条目的前端解析与后端 `bodyLength` 同源：一条正则、一条流水线（W-l 段 1）
 
 - **日期**：2026-11-12
@@ -3902,3 +3932,74 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - **五条门禁**（`flock -w 2400 /tmp/pi-bot-gates.lock nice -n 10`）：`typecheck` 退出 0；`check:web` 通过（四行数字见上）；`npm test` **1589 例全过**（422.1 s）；`test:empty-home` **1589 例全过**（348.3 s）；`prompt:snapshot` 「5 个场景与快照一致，全部在预算内」（14012 / 14255 / 13835 / 14152 / 14237，预算 16125 / 16368 / 15948 / 16265 / 16350）。
 - **回滚**：revert 本 PR（1 个新组件、2 个新测试、4 处接线、1 条只读路由、文档若干）。无表、无列、无迁移、无依赖变更；`MEMORY.md` / `journal/*.md` 一个字节没动；旧前端不认识这条路由也不受影响。
 - **风险**：① 页面是「打开时读一次」的只读视图，没有实时刷新（记忆被写后要手动「重新读取」或重开页签）—— 与 `MemoryManagerModal` 一致，本单没做订阅；② `src` 的人话映射是前端一张小表（`tool` → 「Bot 工具」…），后端新增取值会原样显示（不崩、不翻译）；③ 判据 ④ 在 journal 一侧依赖后端那条 `journalHitLine`：有人把路由改回返回原始文本，或把 `appendJournalLine` 的时间戳改成 `m:<day>`，`test/memory-journal-route.test.ts` 会红（前者红在「不许出接口」，后者红在夹具断言），别只改一侧；④ 页签按工单要求加在 `TABS` **末尾**，侧栏里「记忆」排在「关于」后面 —— 想挪位置只改数组顺序（`SETTINGS_TABS` 与页面无关，但 `test/web-render-usage.test.ts` 的页签数守卫要跟着看）。
+### D211. 「页面刚打开就发消息，助手回复已落库、页面一直停在『正在生成回复…』」：首屏加载只增不删 + `connected` 按 seq 增量补拉
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `fix/lost-reply`；现场来自 PR #275 / D206 的冒烟记录）
+- **背景**：R-16 的 `scripts/smoke-web.mjs` 作者在写冒烟时发现：页面刚打开就发消息，**5 次里 2 次**助手回复已经落库（`runtime.db` 里那条 `pi.assistant`），页面却一直停在「正在生成回复…」。他给出的判断是「客户端在那个窗口里换过一次 EventSource，重连后第一条 `connected` 被当握手跳过、不补拉」，冒烟因此改成「等到空会话文案再发」——那是**绕开**，不是修好。人工打字要几秒踩不到，机器和手快的用户会踩。
+- **真因（实测，不是照着那句判断改的）**：`web/src/app/App.tsx` 的**首屏加载结果是整表替换**（`onLoaded`：`setEntries(orderEntries(result.entries))` + `setLiveState(result.live)`）。真浏览器 + 脚本化模型打出来的时间线（`console.info` 临时插桩，`performance.now()`）：
+  ```
+  onStart  3540  切 Bot → 窗口清空，发出 GET /api/threads/:cid
+  post     3680  用户按 Enter → POST 先回，conversationId 到手
+  open     3682  客户端这才建 SSE
+  snapshot 3690  entries=[user]，live.running=true
+  entries  3749  ← 助手回复经 SSE 到达（pi.assistant, seq 6）
+  live     3755  running=false
+  onLoaded 3759  ← 140ms 之前发出的首屏加载这才回来：entries=[user]，live.running=true
+  ```
+  最后一行把已经显示的回复擦掉、把「正在生成回复…」按回去，而库里那条回复一直都在。**两个数据源抢同一格状态、谁后到谁赢**，而后到的那个读的是更早的库。
+  第二个口子（同一类，PM 指的 R-08 缺口）：`connected` 只说「从这一刻起事件会送到你」。服务端 `src/server.ts` 的 `/api/events` 是**先读快照、再 `platform.subscribe`**，这一小段里写进去的 entry 谁也推不到；`platform.subscribe` 里 `seen` 记过之后**永不重发**；断线期间更是整段没人送。原先首连的 `connected` 被当握手**跳过**，而首连恰恰是漏得最狠的那一次。
+- **决定**：
+  1. 规则搬进 `web/src/lib/transcriptSync.ts`（纯函数、零 DOM）：`applyTranscriptEntries`（按 id **并集**，复用 `mergeThreadEntries` 的乐观气泡认领 / 超时）、`applyTranscriptLoad`（加载结果并集 + 第二条的来源顺序判据）、`transcriptWatermark`（本地最大 `seq`，忽略乐观气泡的 `MAX_SAFE_INTEGER`）、`catchUpPath` / `catchUpCursor`（服务端 `decodeHistoryCursor` 同形的 base64url `{after, order:'ascending'}`）。
+  2. **首屏加载只增不删**：`onLoaded` 走 `applyTranscriptLoad`；这个会话的 SSE 已经送过 `snapshot` / `live` 的话，加载结果里的 `live` **丢掉**（`LiveStateView` 没序号，比不了新旧，只能比来源顺序）。SSE 还没说话时它照写 —— 那是切 Bot 之后 `live` 的唯一来源。
+  3. **每一次 `connected`（含首连）按水位增量补拉**：`GET /api/threads/:cid/entries?cursor=<after=水位, order=ascending>&limit=200`（复用已有路由，**不新增后端接口、不改 `/api/events`、不改 `activity` / `task` 事件**），一页不够就带服务端给的 `prevCursor` 往新翻，封顶 5 页。
+  4. 重连（第 2+ 条 `connected`）原有的全量对齐（bootstrap + 看板/审批 + 详情）保留：`live` 只能从详情读，补拉只带 entry；`refreshTranscript` 的 entries 也改成并集。
+  5. `scripts/smoke-web.mjs` 的「等 ready 再发」**一个字不改**：那是正确的做法，本单是让用户秒发也不丢。
+- **不做**：不改 `/api/events` 的推送语义（`activity` / `task` 事件不动）；不改 `/api/unread` 的返回结构；不做 `GET /api/events?sinceSeq=`（W-q 的服务端半边，SSE 断点续传另立项）；不改 `budget.json`（首屏 230.2 → 230.7 KiB / 260）；不加后端接口、不加表、不改配置。
+- **验证**：
+  - `test/web-lost-reply.test.ts`（8 例，零 DOM、`importWeb('lib/transcriptSync')`）：正控按**上面那条实测时序**喂（snapshot → entries → live → 迟到的 onLoaded），断言回复还在、`live.running` 仍是 false；正控二断线期间落库的 `pi.assistant` 经水位补拉出现；反控两条（补拉的 cursor 必须是 `{after: 水位, order:'ascending'}` = 增量，不是整页重拉；同一页送两遍 / 带着已经显示过的那条都不许出现两条一样的）+ 水位忽略乐观气泡 + 两条 App 接线断言（`connected` 的补拉排在 `first` 早退**之前**、`onLoaded` 不许再整表替换）。**同一用例连跑 10 次：10/10 全绿**（每次 8 pass / 0 fail）。
+  - **突变对照**（每次只红一条）：M1 把 `applyTranscriptLoad` 恢复成「只在首连时整表替换 + live 照写」→ 正控红；M2 把 `catchUpPath` 改成整页 `GET /api/threads/:cid` → 反控（增量）红；M3 只去掉 live 的来源顺序守卫 → 正控红；M4 把 App 里补拉移到 `if (first) return;` 之后（= 首连跳过）→ 接线用例红。
+  - **真浏览器现场**（worktree + 独立数据目录 + 端口 3241，裸 CDP，`/tmp` 的一次性脚本，不进仓库）：`#chat-input` 与模型列表一就绪就**立刻**发（不等「还没有消息」）。修前 **13 次里 2 次**卡死（页面只剩用户那条 + 「正在生成回复…」，而 `/api/threads/:cid` 已有 2 条）；修后 **10/10 + 30/30 全绿**（新增「出现后再等 900ms 复查：MARK 还在、没有转圈」的判据，防止「先渲染后擦掉」被算成绿）。
+  - 门禁五条见 PR 描述。
+- **回滚**：revert 本 PR（`web/src/lib/transcriptSync.ts` 新文件 + `App.tsx` 的接线 + 一个测试 + 文档三条）。无表、无迁移、无配置、无依赖、无服务端改动；老 bundle 行为 = 现状。
+- **风险**：① 补拉在 `live` 上仍然帮不了忙 —— 重连后如果 `platform.subscribe` 复用了已有订阅，新 listener 拿不到当前 `live`（这条是既有口子，靠第 2 条只覆盖了首屏加载那条路径）；② 一次重连最多 5 页 × 200 条，断线极久时仍可能补不全（超出的部分只能靠切 Bot 重进）；③ 每次 `connected` 多打一个**很小的** GET（通常返回空页），换来的是首连不再漏；④ 前端只按 id 并集，不比较同一 id 的字段新旧（durable 的 entry 不可变，只有 tombstone 追加，与既有 `entries` 事件同口径）。
+### D214. 步骤 7 的「旧表每一行都在」加显式数目开关 `--allow-pruned-source=<N>`；`--verify-only` 在 cleaned 库上不再 exit 4
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `feat/allow-pruned-source`，rebase 到 `origin/master@83f27b2`；编号：PM 预留 D214——开工时 master 最大是 D210，写文档期间 master 又合入 D212 / D208 / D202（并行单），D214 仍空闲；两次 rebase 的 `decisions-history` / `INDEX` 冲突按 PM 口径「保留两边条目 + 脚本重生成」处理）
+- **背景**：G-54 / G-57 之后 `--cleanup` 的前置是 cleanup 口径——「旧三表每一行都还在 `work_items` 里（按 `(id, kind)`）」。这条前置会被**保留窗口**撑破：`pruneRoutineRows()`（`src/runtime/work-items-mutate.ts`，`SCHEDULE_RUNS_PER_TASK = 50`，每计划**每池**留 50 行，`platform.start()` 每次跑）**只 DELETE `work_items`**，旧三表切换后冻结、没有任何代码剪它们。于是「`--apply` → 观察 7 天 → `--cleanup`」这条路天然变红，且**每重启一次缺口更大**。QA 独立复核（`docs/ops/cleanup-audit-2026-11-12.md` §2.1 / §4）实测：生产快照旧三表 **558** / 账本 **540**，**32 行全在 `scheduled_task_runs`**（同一计划 `st_c5108754` 最早那批 78 completed 里的 32 条），在副本上起一次实例 `work_items` 又从 540 → 538；`--cleanup` exit 6。同一份复核还抓到 **P2**：`--cleanup` 之后 `--verify-only` 永久 exit 4——`work_ledger_meta` 的 `tasks_n/subagent_n/routine_n` 是回填那一刻的死指纹，而账本会继续新增（切换后新派单 +8 assignment）也会被保留窗口剪小（-32 routine_run），两个方向都在动。两条路摆在桌上：手工 anti-join 剪旧表（QA §4 第 4 步实测能过）或改口径；PM 否掉前者。
+- **决定**：
+  1. **加显式数目开关 `--allow-pruned-source=<N>`「仅 `--cleanup`」**，语义是「源表比账本多 N 行，且这 N 行逐行可解释」。**N 是三张表的总缺口数**（跨表缺口只报一张表的数同样拒绝）。`N = 0` 与「没给」是两件事：前者要求「确实没有缺口」，后者是「没放行」。非法值（非整数 / 负数）、配非 `--cleanup` 的模式 → 退出 `2`。
+  2. **不带开关 + 有缺口 → 拒绝（`6`，停在 `verify`），并把多出来的行逐行打出来**：`  - <表>#<主键>（<计划 / 触发 / 开始时间 / 状态>）`，**行数 = 缺口数**，末尾给「逐行确认后用 `--allow-pruned-source=<N>` 重跑」。逐行清单由 `verifyWorkItems()` 收进 `report.prunedSource`（`PrunedSourceRow[]`：`table` / `kind` / `id` / `label`），打印在 CLI（`prunedSourceLines()`）。**只报数字不算数**——这一屏是「确认这 N 行真的只是保留窗口剪掉的」的唯一凭据。
+  3. **带了且 `N` 正好等于总缺口 → 放行**，清单照打（写进切换记录），步骤 5 多一条注 `源表比 work_items 多 N 行，已用 --allow-pruned-source=N 显式放行`；**带了但数字对不上（多报 / 少报 / 库里其实没缺口）→ 一样拒绝**，日志写实际缺口与差多少（`多报了 X 行` / `少报了 X 行`），停在 `verify`（缺口本身报的 `id-set`）或 `cleanup-gate`（参数对不上但没有缺口可报）。判据在 `verifyWorkItems({ scope:'cleanup', allowPrunedSource })`——放行口只有一个地方，CLI 只是把它打出来。
+  4. **P2：旧三表都不在 = 这一半校验通过**（`allSourceTablesGone`），只打一条 `旧三表已删除，无源可比：…（phase=cleaned）`，`printVerify` 那行改成 `源表已清理，无源可比（work_ledger_meta 指纹只显示、不比）`。**不**改成「cleanup 时把当时的 `work_items` 计数写进 meta」（QA P2 建议的另一半）：那要动 `work_ledger_meta` 的语义与回填/补插两条写路径，而 cleaned 之后账本本来就会变，指纹留着的价值只剩「显示给人看」。结构检查（父链 / `continue_of` / 重复会话 / `skipped` 与 `skip_reason`）在 cleaned 库上照旧跑——它们判的是行本身自洽，与源表无关。
+  5. **不动 `pruneRoutineRows()`**（行为、50 行阈值、两个池都不动），**不动 `work_ledger_meta`**，**不动 `migration` 口径**（`--apply` / `--dry-run` / `--verify-only` 在旧表还在时仍是双向、仍是 4）。P2 的改动只落在「源表不存在」这一支。
+- **不做**：不手工 anti-join 剪旧表（缺口会长、每删一次都是一次不可审计的写，且删的是那批历史唯一的剩余记录）；不把口径放宽成「源表可以随便多」（真漏迁长着一模一样的形状）；不改 `--allow-newer-source`（新行闸是另一道闸，D155 决定 4 / G-41）；本单不真跑 `--cleanup`（那要等生产升级后另找窗口，QA 的 P0-2 在途闸也没消）。QA 的 **P3**（cleaned 库上 `--apply` 仍先过在途检查）同样不在本单。
+- **验证**：
+  - 新测试 `test/migrate-work-items-gate.test.ts` **7 例**：① 有缺口 + 不带开关 → 6 / 不 DROP，逐行清单**行数等于缺口数**且每行带 `schedule_id` / `trigger` / `started_at` / `status`；② 有缺口 + 正确数 → 0 / DROP / 清单照打 + `⚠️` 一句；③ 多报（+1）、少报（−1）、跨两张表只报一张的数 → 都 6 / 不 DROP / 写出实际缺口；④ 无缺口不带开关 → 0（回归），无缺口却带 `=3` → 6（`cleanup-gate`）；⑤ `--cleanup` 之后 `--verify-only` → **0**（P2 回归）+「旧三表已删除，无源可比」；⑥ CLI 进程级：`=N` 生效、`=abc` / 缺值 / `=-1` / 配 `--verify-only` → 2；⑦ 反控自检（只报数字的输出认不出逐行清单）。
+  - **突变对照**（每条只红对应的那一例、其余 6 例绿）：M1 把 `prunedSourceLines()` 里逐行的 `for` 删掉 → ① 红；M2 把 `allowPrunedSource === prunedRows.length` 改成 `!= null` → ③ 红；M3 把「表不在 = 跳过」改回「与 `work_ledger_meta` 指纹比」 → ⑤ 红。
+  - 门禁（mac，`w7-gate` worktree）：`npm run typecheck` ✅；`npm run check:web` ✅（入口 64.2 / 240 KiB、首屏 231.0 / 260 KiB、CSS 11.4 / 13 KiB、最大懒加载 38.4 / 42 KiB，预算一条没动）；`npm test` **1593 pass / 0 fail**（167 s；基线 `83f27b2` 1586 + 本单新增 7 例，既有用例一条未改）；`npm run test:empty-home` **1593 pass / 0 fail**（165 s）。rebase 前在 `d71a468` 上是 1564、`848b5cf` 上是 1569（同一条分支跑的三次）；`node scripts/check-docs-links.mjs` 706 链接 0 断。既有 `test/workitems-cli.test.ts` ㉑＋`work-items-boot` / `workitems-write` / `work-items-mutate` 55 例单跑全绿（cleanup 口径与 migration 口径都没松）。
+- **风险与回滚**：revert 本 PR（三个源文件 + 一个新测试 + 五处文档）。无表、无列、无数据迁移；`report.prunedSource` 是新增字段（旧代码不读）。行为变化只有两处：① `--cleanup` 在「有缺口」时从**一律拒绝**变成「带对数目才放行」——不带开关的老命令一字不变（仍 6）；② `--verify-only` 在**旧三表已不存在**的库上从 4 → 0。风险：`--allow-pruned-source=N` 是唯一能放过「源表有行、账本没有」的口子，所以拒掉的两种情形（不带、数目不对）都必须继续 exit 6——`test/migrate-work-items-gate.test.ts` ①③ 与「跨两张表只报一张」那一步就是钉这个的。
+
+### D215. T-f 段 2：74 个参数描述补齐、26 条英文工具描述译中文，上游五个只换文字 —— 预算不升反降
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `feat/tf-tool-desc-2`；T-f 段 2，上游 `docs/archive/refactor/08-spec-prompt-dedup.md` §2.2 / §2.4，段 1 = D212）
+- **背景**：段 1 把 5 个超长描述收成中文短句时，把参数细节从描述里拿掉（`send_file` 的大小 / 类型、`spawn_subagent` 的 `continueId`、`message_task` 的三个 mode），参数描述却还没补 —— 模型可见的信息比改前少一截（D212 风险 ①）。本单补这个洞，并把 §2.2 的其余条款一次做完。
+- **决定**：
+  1. **74 个参数各补一句中文描述**（规格 §2.1 写 75）：常驻 57 + 延迟 17。差的那一个是工具集合变了 —— 基线之后 `schedule_task` 拆成 9 个 `routine_*`，那 9 个本来就带参数描述；总数从 99 涨到 114，缺的按实测是 74。现在 114 个参数 0 个没有描述。要求是「填什么 + 边界」，不是复述类型。
+  2. **26 条英文工具描述译成中文**：`prompts/tools/` 6 个 md（`assign_task` / `cancel_subagent` / `get_task` / `list_bots` / `list_tasks` / `send_message`）+ `src/plugins/**` 20 个 TS 字符串（`memory` / `memory_files` / `memory_search` / `session_read` / `list_dir` / `todo_write` / `todo_read` / `skill_list` / `skill_read` / `stop_all_work` / `env_list` / `remote_bash` / `web_search` / `web_fetch` / `platform` / `read` / `write` / `edit` / `bash` / `tool_search`）。风格同段 1：只说什么时候用 / 什么时候不用，参数细节进 schema。
+  3. **上限收到 90 字**（工单口径，规格 §2.2 写的是 300）：`spawn_subagent` 121 是唯一例外（§2.4 定稿，理由写进测试的例外表并被一条测试反查）。因此 `routine_create` 的 113 字也收到 48 字 —— 它的动作 / 必填清单在 10 个参数描述里本来就有。
+  4. **上游五个只换文字**：`read` / `write` / `edit` / `bash` 来自 `@earendil-works/pi-durable/tools`，`tool_search` 来自 `.../tool-search`，仓库里没有它们的文本。做法是**包装**：spread 原工具后只覆盖 `description` 与参数的 `description`，`open: true`（允许额外参数）/ `required` / `execute` / `callers` / `replay` 一个字不动。不改 `node_modules`（`npm ci` 一次就没了）。
+  5. **`edit` 46 字、`platform` 57 字逐字等于规格 §2.4**（`platform` 的动作清单挪进 `action` 的参数描述）。
+  6. **`send_file.path` 把段 1 拿掉的大小 / 类型限制写回来**：图片 ≤15MB、文本 ≤8MB、pdf/zip ≤30MB、单轮 ≤8 个 / 合计 ≤40MB，以及软链 / 目录 / 空文件 / 密钥 / 可执行 / 脚本会被拒。工具描述里仍然是一句「见参数」。
+  7. **判据从 4 例扩到 11 例**（`test/tool-description-norm.test.ts`）：新增 ≤ 90 + 例外表反查、每个参数非空描述（递归到 `items` 里的嵌套参数）、`send_file` 的限制在参数里、`continueId` / `mode` 三值、上游包装后 schema 仍开着、§2.4 两句逐字。名字表读真注册表（`platform.extensions`），不是快照里那 25 个 —— 延迟的 16 个工具同样要过。
+  8. **`prompts/budget.json` 一个数没动**：英文译中文省下的比参数描述花掉的多，tools 段紧凑 JSON **11344 → 10556**（−788 字符），五个场景合计各 **−783**。规格 §2.6 预写的「超了就上调预算」没有发生。
+- **不做**：不改工具行为 / 参数名 / 类型 / required（包装只换注解，`test/tool-description-norm.test.ts` 有一例盯着 `open: true` 与 `required`）；不改 `test/prompt-dedup.test.ts` 的判据与阈值（12 / 10），也没加允许名单；不动 `prompts/kernel/**` 与 `src/prompts/**` 的 system 段；不 bump 版本、不打 tag。
+- **验证**（mac，asdf node 24.22.1，worktree `~/MyProjects/pi-bot-wt/tf-tools-2`，rebase 到 `origin/master @ aeee6a2`）：
+  - **数字**：参数 74 补 + 13 译（含 `edit.edits[]` 的 `oldText` / `newText` 两个嵌套的）；工具描述 26 译 + 1 收窄。快照逐场景（改前 → 改后）：`assistant-dm` 14012 → 13229、`dev-dm` 14255 → 13472、`subagent` 13835 → 13052、`work-order` 14152 → 13369、`routine` 14237 → 13454，**各 −783**；其中 tools 段 11344 → 10556（−788），system 段 2688 → 2693 那一类各 **+5**（能力清单的 `- 扩展工具：` 行会抄 `tool_search` 描述的第一句，它从 `# Tool discovery` 变成中文短句）。
+  - **T-e 门禁**：改前 5 例里 **1 红** —— 子串栏抓到 `会话里执行并自动回执`（10 字）同时出现在新写的 `assign_task` 描述与能力清单 summary 行（`CAPABILITY_CATEGORIES` 是手写摘要，不是 `extractToolSummary()`，机器派生豁免不管它）。**改文案**（「在它自己的窗口里跑完并自动回执」）后 **5 例全绿**，阈值与名单一个没动。
+  - **突变对照**（两次，各自只红对应那一条，还原后复跑全绿）：① 清空 `memory.action` 的 `description` → 「每个参数都有非空 description」红，指名 `memory.action`；② 把 `send_file.path` 描述里的 `15MB` / `40MB` / `软链` 删掉 → 「send_file 的限制在参数里」红。
+  - **门禁**（五条，mac，asdf node 24.22.1）：`npm run typecheck` ✅；`npm run check:web` ✅（入口 64.2 / 240 KiB、首屏 231.0 / 260 KiB、CSS 11.4 KiB、最大懒加载 38.4 / 42 KiB，`web/budget.json` 没动）；`npm test` **1600 例全绿**（166 s）；`test:empty-home`（带三个 `GIT_CONFIG_*`）**1600 例全绿**；`npm run prompt:snapshot` 5 个场景与快照一致、全部在预算内（13229 / 13472 / 13052 / 13369 / 13454，上限 16125 / 16368 / 15948 / 16265 / 16350）。另跑 T-e 门禁 `npx tsx --test test/prompt-dedup.test.ts`：**5/5 绿**。
+- **回滚**：revert 本 PR（6 个 `prompts/tools/*.md` + 13 个 `src/plugins/*.ts` + 1 个测试 + 5 份快照 + 文档）。无表、无列、无接口、无依赖；`prompts/budget.json` 没动，所以回滚后也不会有「预算对不上」。工具 schema 的注解变了，但接受什么没变。
+- **风险**：① 上游五个工具的参数 schema 由本仓库**复制**了一份（只为了加中文注解）—— 上游升级改参数时这里不会自动跟，`test/tool-description-norm.test.ts` 的 `required` 那一例是唯一的安全网，升级 `pi-durable` 时要顺手核；② 描述短了，行为约束（例如 `bash` 的截断口径、`read` 的续读）现在更多靠参数描述与工具结果本身；③ `stop_all_work` 的 477 字英文压到 66 字中文：含下游 / 只在主会话 / 不停定时 / 不停别人派来的 / 不可撤销都在，原文那句「这一轮也停」没写进去（那是 `control.terminate` 的做法，工具结果里会说）；④ 快照变了 5 份，PM 合并时要确认没有别的分支在同一段上改描述（`tf-tools-*` 之外应该没有）。

@@ -1,1 +1,1 @@
-List tasks of this bot, or of every bot. Filter by status to see what is running, done or stuck.
+列本 Bot 的工单，scope=all 列全部；按 status 过滤能看哪些在跑、已完成或卡住。

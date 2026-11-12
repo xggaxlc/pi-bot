@@ -197,6 +197,9 @@ DROP 之后**不能靠回滚代码恢复看板**：`phase='cleaned'` 守卫是 `
 
 ### P0-1 对账口径与保留窗口打架 → `--cleanup` exit 6
 
+> **【已修：D214】** 选了 B 之后那一半里的「显式开关」：`--allow-pruned-source=<N>`（逐行清单 + 数目对不上也拒绝），
+> 手工剪旧表那条路（下面 A）否掉。判据见 `docs/archive/refactor/c1f-drill-runbook.md` §1.4 的 D214 段。
+
 `work-items-verify.ts` 的 cleanup 口径要求「旧三表每一行都还在 `work_items`（按 id + kind）」，
 但 `pruneRoutineRows()` 每次启动只剪账本、不剪旧表（§2.1），所以**迁移之后只要重启过一次，缺口就出现**，
 高频计划（保留窗口 50）尤其明显。今天 32 行，且会随重启继续变大。
@@ -221,6 +224,8 @@ DROP 之后**不能靠回滚代码恢复看板**：`phase='cleaned'` 守卫是 `
 「`--apply` 之后尽快 `--cleanup`，中间不要重启服务」。
 
 ### P2 cleanup 之后 `--verify-only` 永久 exit 4
+
+> **【已修：D214】** 走「cleaned 相位下不比行数」那条：旧三表不在 = 这一半校验通过，只打一条「旧三表已删除，无源可比」。
 
 `work_ledger_meta` 的 `tasks_n/subagent_n/routine_n` 是回填时刻的指纹；cleaned 相位下 verify 拿它跟**现在的**
 `work_items` 比，而账本会继续新增（+8 assignment）和被剪（-32 routine_run）→ 永远不符。

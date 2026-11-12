@@ -20,8 +20,14 @@
  * `schedule_id` 悬空（计划可删，运行历史还在）、`approvals.task_id` / `audit.task_id` 指向没人认识的行、
  * `status='skipped'` 与 `skip_reason` 不自洽（见 {@link verifyWorkItems} 第 11 项）。
  *
- * 清理之后（`phase='cleaned'`，三张旧表已 DROP）能查的只有新表：行数改与 `work_ledger_meta` 的三个指纹比，
- * id 集合与 status 分布无从对比，写进 `notes` —— 既不当成通过，也不当成失败。
+ * 清理之后（`phase='cleaned'`，三张旧表已 DROP）**旧表不存在 = 这一半校验通过**（D214）：原来「行数改与
+ * `work_ledger_meta` 三个指纹比」在 cleaned 相位上是永久的假红——账本会继续新增（切换后新派单）也被保留窗口
+ * 剪小（`pruneRoutineRows()`），指纹是回填那一刻的死数，两个方向都在动。现在只写一条注
+ * 「旧三表已删除，无源可比」，剩下的结构检查（父链 / `continue_of` / 重复会话）照旧跑。
+ *
+ * 裁剪缺口（{@link VerifyResult.report}.prunedSource，cleanup 口径，D214）：`pruneRoutineRows()` 只剪
+ * `work_items`、不剪旧表，所以「源表比账本多 N 行」随每次重启变大，且**多出来的行逐行可解释**（该计划保留窗口
+ * 之外的那批）。默认仍然拒绝（真漏迁也长这样）；`--allow-pruned-source=N` 显式带数目才放行，N 对不上照样拒绝。
  */
 import type { DatabaseSync } from 'node:sqlite';
 
@@ -65,6 +71,20 @@ export interface VerifyDepthMismatch {
   chainDepth: number;
 }
 
+/**
+ * 源表里「比 `work_items` 多出来」的一行（cleanup 口径）。逐行打给人看：表名 + 主键 + 一个能认出这行的字段。
+ * 真实来源只有一种——`pruneRoutineRows()` 按「每计划每池 50 行」把 `work_items` 剪掉，旧表冻结不剪（D214）。
+ */
+export interface PrunedSourceRow {
+  table: 'tasks' | 'subagent_runs' | 'scheduled_task_runs';
+  /** `work_items` 那一侧的 kind。 */
+  kind: 'assignment' | 'subagent' | 'routine_run';
+  /** 主键（源表的 `id`，与 `work_items.id` 同一个写法）。 */
+  id: string;
+  /** 能认出这行的字段，已格式化：工单 / 分身给标题 + Bot + 状态，定时运行给计划 + 触发 + 开始时间。 */
+  label: string;
+}
+
 export interface VerifyResult {
   ok: boolean;
   problems: VerifyProblem[];
@@ -104,6 +124,12 @@ export interface VerifyResult {
      * `rows` 去重（同一行可能 status 与五列都漂），`migration` 口径下永远是 `null`（那里是要中止的 `problems`）。
      */
     cleanupDrift: { rows: number; status: number; fiveColumn: number } | null;
+    /**
+     * cleanup 口径下「源表有、`work_items` 没有」的行，**逐行**（D214）。为空不代表没缺口——`migration` 口径
+     * 下永远是空数组（那里双向比，差额在 `problems` 的 `row-count` / `id-set` 里）；cleanup 口径下无论放不放行
+     * 都收在这里，好让调用方逐行打出来。
+     */
+    prunedSource: PrunedSourceRow[];
     /** 跳过了哪几项、为什么（源表已清理等）。 */
     notes: string[];
   };
@@ -120,13 +146,22 @@ export interface VerifyResult {
  *   status / `resume_round` / `scheduled_at` / `skip_reason` / `woken_at`（G-57）：迁移时刻对不对在
  *   `--apply` 那一刻已经双向验过；之后再比，只会把切换后正常发生的变更（对旧工单点「继续」、旧定时任务
  *   写槽位、新写口推进同一行）误判成错误——而步骤 7 当天没有「改代码走后门」这条路。`--cleanup` 的前置
- *   用它（G-54 / G-57）。
+ *   用它（G-54 / G-57）。缺口（源表比账本多出来的行）默认仍然中止；`--allow-pruned-source=N`
+ *   （{@link VerifyOptions}）是唯一的放行口。
  */
 export type VerifyScope = 'migration' | 'cleanup';
 
 export interface VerifyOptions {
   /** 默认 `migration`，语义见 {@link VerifyScope}。 */
   scope?: VerifyScope;
+  /**
+   * `--allow-pruned-source=<N>`：cleanup 口径下允许「源表比 `work_items` 多 N 行」（D214）。
+   *
+   * 只有一种缺口是可解释的：`pruneRoutineRows()` 按「每计划每池 50 行」剪掉的那些 `routine_run`（旧表冻结不剪，
+   * 所以缺口随重启变大）。真漏迁长着一模一样的形状，所以**必须显式带数目**，不带 / 数字对不上都照旧拒绝。
+   * `N = 0` 与「参数没给」是两件事：前者要求「确实没有缺口」，后者是「没放行」。
+   */
+  allowPrunedSource?: number;
 }
 
 /** 对账用的错误：写层/CLI 的提交前钩子用它把「不符」和「写失败」分开。 */
@@ -296,6 +331,39 @@ function sampleOf(rows: readonly SourceRow[]): string[] {
   return [...sorted.slice(0, head), ...sorted.slice(-tail)].map((row) => row.id);
 }
 
+/** `2026-11-12 03:25:53 UTC`：与 CLI 的 `iso()` 同一个格式（别只改其中一处）。 */
+function isoUtc(value: unknown): string {
+  const ms = Number(value);
+  if (!Number.isFinite(ms)) return 'n/a';
+  return new Date(ms).toISOString().replace('T', ' ').replace('Z', ' UTC');
+}
+
+/**
+ * 缺口清单里的「一个能认出这行的字段」（D214）。刻意只读一行、只取几个短字段：
+ * 人拿它回原始表 `SELECT` 就能对上是哪条，不需要把整行历史搬进日志。
+ */
+function describeSourceRow(
+  db: DatabaseSync,
+  table: PrunedSourceRow['table'],
+  id: string,
+): string {
+  const one = (sql: string): Record<string, unknown> | undefined =>
+    db.prepare(sql).get(id) as unknown as Record<string, unknown> | undefined;
+  if (table === 'scheduled_task_runs') {
+    const row = one(
+      'SELECT schedule_id AS scheduleId, bot_id AS botId, trigger, status, started_at AS startedAt FROM scheduled_task_runs WHERE id = ?',
+    );
+    if (row == null) return '（源行读不到）';
+    return `schedule_id=${String(row.scheduleId)} bot_id=${String(row.botId)} trigger=${String(row.trigger)} started_at=${isoUtc(row.startedAt)} status=${String(row.status)}`;
+  }
+  const row =
+    table === 'tasks'
+      ? one('SELECT title, to_bot_id AS botId, status, created_at AS createdAt FROM tasks WHERE id = ?')
+      : one('SELECT title, bot_id AS botId, status, created_at AS createdAt FROM subagent_runs WHERE id = ?');
+  if (row == null) return '（源行读不到）';
+  return `title=${JSON.stringify(String(row.title))} bot_id=${String(row.botId)} status=${String(row.status)} created_at=${isoUtc(row.createdAt)}`;
+}
+
 function columnNamesOf(db: DatabaseSync, table: string): Set<string> {
   return new Set(
     (db.prepare(`PRAGMA table_info(${table})`).all() as unknown as { name: unknown }[]).map((row) => String(row.name)),
@@ -380,6 +448,7 @@ export function verifyWorkItems(db: DatabaseSync, options: VerifyOptions = {}): 
     samples: [],
     skipReasonInconsistent: [],
     cleanupDrift: null,
+    prunedSource: [],
     notes,
   };
   const empty: VerifyResult = {
@@ -464,24 +533,34 @@ export function verifyWorkItems(db: DatabaseSync, options: VerifyOptions = {}): 
       : null;
 
   const sources = [
-    { kind: 'assignment', table: 'tasks', rows: tasks, metaCount: metaCounts?.tasks },
-    { kind: 'subagent', table: 'subagent_runs', rows: subagents, metaCount: metaCounts?.subagents },
-    { kind: 'routine_run', table: 'scheduled_task_runs', rows: runs, metaCount: metaCounts?.runs },
+    { kind: 'assignment', table: 'tasks', rows: tasks },
+    { kind: 'subagent', table: 'subagent_runs', rows: subagents },
+    { kind: 'routine_run', table: 'scheduled_task_runs', rows: runs },
   ] as const;
+
+  // D214（P2）：旧三表全不在 = 已跑过 `--cleanup`，**无源可比**，这一半直接算过。
+  const allSourceTablesGone = tasks == null && subagents == null && runs == null;
+  if (allSourceTablesGone) {
+    notes.push(
+      `旧三表已删除，无源可比：跳过行数 / id 集合 / status 分布 / 五列，只查 work_items 自身的形状（phase=${phase ?? 'null'}）`,
+    );
+  }
 
   // ---- 1 / 2 / 3：行数、id 集合、status 分布（比法取决于口径，见 VerifyScope）
   // cleanup 口径下只累计「哪几行的 status 已经对不上」（G-57）：不中止，但要能写进日志。
   const driftedStatusIds = new Set<string>();
+  // cleanup 口径下「源表有、work_items 没有」的行（D214）：先收着，循环完了才知道总数（`--allow-pruned-source` 的 N 是总数）。
+  const prunedRows: PrunedSourceRow[] = [];
+  const gapByTable: { table: PrunedSourceRow['table']; kind: PrunedSourceRow['kind']; ids: string[] }[] = [];
   for (const source_ of sources) {
     if (source_.rows == null) {
-      if (source_.metaCount != null && (byKind[source_.kind] ?? 0) !== source_.metaCount) {
-        problems.push({
-          code: 'row-count',
-          message: `${source_.table} 已清理：kind=${source_.kind} 有 ${byKind[source_.kind] ?? 0} 行，work_ledger_meta 指纹是 ${source_.metaCount}`,
-          ids: [],
-        });
+      // D214（P2）：表不在 = 这一半无从比，**不当失败**。原来这里拿 `byKind` 与 `work_ledger_meta` 的指纹比，
+      // 而指纹是回填那一刻的死数：cleaned 之后账本会继续新增（新派单进 assignment）也会被保留窗口剪小
+      // （`pruneRoutineRows()` 剪 routine_run）——两个方向都会动，于是 `--verify-only` 永久 exit 4。
+      // 不报缺口，也不假装「比过且相等」：三张表全不在时上面已经写了一条总注。
+      if (!allSourceTablesGone) {
+        notes.push(`${source_.table} 已清理：跳过行数 / id 双向 EXCEPT / status 分布（不与 work_ledger_meta 指纹比）`);
       }
-      notes.push(`${source_.table} 已清理：跳过 id 双向 EXCEPT 与 status 分布，行数改与 work_ledger_meta 比`);
       continue;
     }
     const sourceIds = new Set(source_.rows.map((row) => row.id));
@@ -501,11 +580,17 @@ export function verifyWorkItems(db: DatabaseSync, options: VerifyOptions = {}): 
       const migrated = items.filter((item) => item.kind === source_.kind && sourceIds.has(item.id));
       const missing = [...sourceIds].filter((id) => !workKindIds.has(id));
       if (missing.length > 0) {
-        problems.push({
-          code: 'id-set',
-          message: `${source_.table} 有 ${missing.length} 行在 work_items(kind=${source_.kind}) 里找不到：真的漏迁，DROP 会把它们删掉`,
-          ids: missing.slice(0, VERIFY_SAMPLE_LIMIT),
-        });
+        // 缺口（D214）：默认中止（真漏迁也长这个形状），只有 `--allow-pruned-source=<总数>` 能放行。
+        // 逐行清单无论如何都收进 report：拒绝的时候要打给人看，放行的时候要能写进切换记录。
+        gapByTable.push({ table: source_.table, kind: source_.kind, ids: missing });
+        for (const id of missing) {
+          prunedRows.push({
+            table: source_.table,
+            kind: source_.kind,
+            id,
+            label: describeSourceRow(db, source_.table, id),
+          });
+        }
       }
       // 漂移只统计两侧都有的 migrated 行（`missing` 已经在上一条报过，不在这里重复算）。
       const sourceById = new Map(source_.rows.map((row) => [row.id, row]));
@@ -538,6 +623,25 @@ export function verifyWorkItems(db: DatabaseSync, options: VerifyOptions = {}): 
     }
     pushStatusCountProblem(problems, source_.table, statusCountsOf(source_.rows), workStatus[source_.kind] ?? {}, '新表');
     report.samples.push({ table: source_.table, ids: sampleOf(source_.rows) });
+  }
+
+  // ---- 裁剪缺口汇总（D214）：总数对上了才放行，否则按表报中止级（文案与旧版一字不差，
+  //      逐行的行清单由调用方打：`report.prunedSource`）。
+  report.prunedSource = prunedRows;
+  if (prunedRows.length > 0) {
+    if (options.allowPrunedSource === prunedRows.length) {
+      notes.push(
+        `源表比 work_items 多 ${prunedRows.length} 行，已用 --allow-pruned-source=${prunedRows.length} 显式放行（逐行清单在日志里）`,
+      );
+    } else {
+      for (const gap of gapByTable) {
+        problems.push({
+          code: 'id-set',
+          message: `${gap.table} 有 ${gap.ids.length} 行在 work_items(kind=${gap.kind}) 里找不到：真的漏迁，DROP 会把它们删掉`,
+          ids: gap.ids.slice(0, VERIFY_SAMPLE_LIMIT),
+        });
+      }
+    }
   }
 
   // ---- 10：C1-f2 §3.1 的五列（migration 口径下是中止级：回填没抄全就不能切读；cleanup 口径下只计数）

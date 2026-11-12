@@ -29,10 +29,10 @@ export function createBotCommPlugin(services: PluginServices) {
     name: 'assign_task',
     description: renderPrompt('tools/assign_task'),
     parameters: obj({
-      to: str(),
-      title: str(),
-      spec: str(),
-      priority: opt(str()),
+      to: str({ description: '目标 Bot id，list_bots 里能查。' }),
+      title: str({ description: '一句话标题。' }),
+      spec: str({ description: '任务书，必须自包含：要什么、验收标准、相关路径。' }),
+      priority: opt(str({ description: 'low / normal / high，默认 normal。' })),
     }),
     execute: async (rawArgs, api, _ctx) => {
       const args = rawArgs as { to?: string; title?: string; spec?: string; priority?: string };
@@ -61,7 +61,15 @@ export function createBotCommPlugin(services: PluginServices) {
     name: 'message_task',
     deferred: true,
     description: renderPrompt('tools/message_task'),
-    parameters: obj({ taskId: str(), text: str(), mode: opt(str()) }),
+    parameters: obj({
+      taskId: str({ description: '工单 id。' }),
+      text: str({ description: '要追加的话，可以借此改需求。' }),
+      mode: opt(
+        str({
+          description: 'steer 在下一个工具边界改计划；followUp 等这一轮结束再说；interrupt 撤回还没开始的派单。默认 steer。',
+        }),
+      ),
+    }),
     execute: async (rawArgs, api, _ctx) => {
       const args = rawArgs as { taskId?: string; text?: string; mode?: string };
       const mode = args.mode === 'followUp' || args.mode === 'interrupt' ? args.mode : 'steer';
@@ -82,7 +90,10 @@ export function createBotCommPlugin(services: PluginServices) {
     // 说清它到底做了什么：撤得掉的是「排队中的派发」，撤不掉的是已经开跑的那一轮（实测过：以前界面说
     // 已取消，执行方照样跑完并产出结果）。
     description: renderPrompt('tools/cancel_task'),
-    parameters: obj({ taskId: str(), reason: opt(str()) }),
+    parameters: obj({
+      taskId: str({ description: '工单 id。' }),
+      reason: opt(str({ description: '可选，撤销的原因。' })),
+    }),
     execute: async (rawArgs, api, _ctx) => {
       const args = rawArgs as { taskId?: string; reason?: string };
       const thread = await services.whoIs(conversationKey(api.conversationId));
@@ -97,9 +108,10 @@ export function createBotCommPlugin(services: PluginServices) {
 
   const stopAllWork = defineTool({
     name: 'stop_all_work',
+    // 中文比英文紧凑：五条边界（含下游 / 只在主会话 / 不停定时 / 不停别人的 / 不可撤销）都留在这 90 字里。
     description:
-      'Stop **all** work this bot started: every work order it dispatched (their downstream work orders and subagents included) and its own private subagents. The current round of this conversation is stopped too. Scheduled runs keep going — this does not pause routines, and work orders other bots sent to this bot are not touched. Not undoable; the same thing the user\'s 「全部停止」 button runs. Only from the bot\'s own main conversation, and only when the user asked to stop everything.',
-    parameters: obj({ reason: opt(str()) }),
+      '停掉本 Bot 发起的全部工单与分身，含它们的下游。只在主会话、用户要求全部停止时用；不停定时任务，不停别人派来的，不可撤销。',
+    parameters: obj({ reason: opt(str({ description: '可选，记下来的停止原因。' })) }),
     execute: async (rawArgs, api, _ctx) => {
       const args = rawArgs as { reason?: string };
       const conversationId = conversationKey(api.conversationId);
@@ -146,7 +158,12 @@ export function createBotCommPlugin(services: PluginServices) {
   const spawnSubagent = defineTool({
     name: 'spawn_subagent',
     description: renderPrompt('tools/spawn_subagent'),
-    parameters: obj({ spec: str(), title: opt(str()), done: opt(str()), continueId: opt(str()) }),
+    parameters: obj({
+      spec: str({ description: '自包含的任务说明：目标、现状、相关文件；分身看不到当前会话。' }),
+      title: opt(str({ description: '一句话标题，显示在工作卡上。' })),
+      done: opt(str({ description: '做完的判据，写给分身看。' })),
+      continueId: opt(str({ description: '要继续的分身 runId；在同一个分身会话里接着做就填它。' })),
+    }),
     execute: async (rawArgs, api, _ctx) => {
       const args = rawArgs as { spec?: string; title?: string; done?: string; continueId?: string };
       const result = await services.spawnSubagent({
@@ -168,7 +185,10 @@ export function createBotCommPlugin(services: PluginServices) {
     name: 'cancel_subagent',
     deferred: true,
     description: renderPrompt('tools/cancel_subagent'),
-    parameters: obj({ runId: str(), reason: opt(str()) }),
+    parameters: obj({
+      runId: str({ description: '分身 id，spawn_subagent 返回的 sa… 那一串。' }),
+      reason: opt(str({ description: '可选，停掉的原因。' })),
+    }),
     execute: async (rawArgs, api, _ctx) => {
       const args = rawArgs as { runId?: string; reason?: string };
       const thread = await services.whoIs(conversationKey(api.conversationId));
@@ -184,7 +204,10 @@ export function createBotCommPlugin(services: PluginServices) {
   const listTasks = defineTool({
     name: 'list_tasks',
     description: renderPrompt('tools/list_tasks'),
-    parameters: obj({ status: opt(str()), scope: opt(str()) }),
+    parameters: obj({
+      status: opt(str({ description: 'queued / running / completed / failed / cancelled / timeout；省略列全部。' })),
+      scope: opt(str({ description: 'all 列全部 Bot 的，省略只列自己的。' })),
+    }),
     execute: async (rawArgs, api, ctx) => {
       const args = rawArgs as { status?: string; scope?: string };
       const { bot } = await services.whoIs(conversationKey(api.conversationId));
@@ -209,7 +232,7 @@ export function createBotCommPlugin(services: PluginServices) {
   const getTask = defineTool({
     name: 'get_task',
     description: renderPrompt('tools/get_task'),
-    parameters: obj({ taskId: str() }),
+    parameters: obj({ taskId: str({ description: '工单 id。' }) }),
     execute: async (rawArgs) => {
       const args = rawArgs as { taskId?: string };
       const task = services.getTask((args.taskId ?? '').trim());
@@ -232,7 +255,11 @@ export function createBotCommPlugin(services: PluginServices) {
   const sendMessage = defineTool({
     name: 'send_message',
     description: renderPrompt('tools/send_message'),
-    parameters: obj({ to: str(), text: str(), mode: opt(str()) }),
+    parameters: obj({
+      to: str({ description: '目标 Bot id。' }),
+      text: str({ description: '消息正文。' }),
+      mode: opt(str({ description: 'steer 立刻改计划，followUp 等这一轮结束；默认 steer。' })),
+    }),
     execute: async (rawArgs, api, _ctx) => {
       const args = rawArgs as { to?: string; text?: string; mode?: string };
       const thread = await services.whoIs(conversationKey(api.conversationId));
@@ -249,7 +276,14 @@ export function createBotCommPlugin(services: PluginServices) {
   const sendFile = defineTool({
     name: 'send_file',
     description: renderPrompt('tools/send_file'),
-    parameters: obj({ path: str(), caption: opt(str()) }),
+    parameters: obj({
+      // 段 1 从描述里删掉的大小与类型限制，在这里说全（D212 风险 ①，规格 §2.2 第 2 条）。
+      path: str({
+        description:
+          '相对工作目录的路径；软链、目录、空文件、密钥、可执行文件与脚本会被拒；图片 ≤15MB、文本 ≤8MB、pdf/zip ≤30MB，单轮 ≤8 个、合计 ≤40MB。',
+      }),
+      caption: opt(str({ description: '可选的说明文字，显示在文件上方，最多 500 字。' })),
+    }),
     execute: async (rawArgs, api, ctx) => {
       const args = rawArgs as { path?: string; caption?: string };
       // The tool writes into the conversation it is running in — never into the user dm on behalf of a worker
@@ -297,10 +331,14 @@ export function createBotCommPlugin(services: PluginServices) {
     name: 'report_to_user',
     description: renderPrompt('tools/report_to_user'),
     parameters: obj({
-      text: str(),
-      kind: opt(str()),
-      options: opt(arr(unknown())),
-      level: opt(str()),
+      text: str({ description: '一条进展的正文，几句话。' }),
+      kind: opt(str({ description: 'progress（默认）/ result / decision / blocked / plan_change。' })),
+      options: opt(
+        arr(unknown(), {
+          description: 'decision 用的 2–4 个选项，每项 {label, recommended?}，最多一个 recommended。',
+        }),
+      ),
+      level: opt(str({ description: '已废弃，传了也会被忽略。' })),
     }),
     execute: async (rawArgs, api, ctx) => {
       const args = rawArgs as {

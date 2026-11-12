@@ -8,6 +8,8 @@
  * npm run migrate:work-items -- --apply               # 步骤 1 在途 → 步骤 2 备份 → 步骤 3–5 提交
  * npm run migrate:work-items -- --verify-only         # 只读对账（不备份、不读 runtime.db）
  * npm run migrate:work-items -- --cleanup             # 步骤 7：只读前置 → 备份 → DROP 旧三表 + phase='cleaned'
+ * npm run migrate:work-items -- --cleanup --allow-pruned-source=32
+ *                                                    # 源表比账本多 32 行（裁剪缺口，逐行已核对）才放行
  * npm run migrate:work-items -- --data /path/to/data  # 不用 PI_BOT_DATA 时显式给
  * ```
  *
@@ -20,7 +22,7 @@
  * | 3 | 在途工作没清：`runtime.db` 缺失、读失败、`status <> 'terminal'` 非空 | 先取消 / 等结束；缺文件时先确认数据目录对不对 |
  * | 4 | 对账不符（步骤 5 的九项里有中止级的） | 按输出里 ✗ 的 id 查源表；不要改源表，不要手 DROP |
  * | 5 | 迁移中止 / 回滚 / 备份失败 / 写层拒绝（撞 id、重复会话、半截迁移…） | 库里没留半截；修掉原因再跑，日志里有 code |
- * | 6 | cleanup 前置不满足（没回填、对账没过、源表有晚于 `migrated_at` 的新行） | 先 `--apply` 补插并刷新 `migrated_at`；确认不需要才 `--allow-newer-source` |
+ * | 6 | cleanup 前置不满足（没回填、对账没过、源表有晚于 `migrated_at` 的新行、裁剪缺口没放行 / 数目对不上） | 先 `--apply` 补插并刷新 `migrated_at`；确认不需要才 `--allow-newer-source`；缺口逐行核对后 `--allow-pruned-source=<N>` |
  *
  * **不进启动路径**：`listen` 之前没有任何代码调用迁移；步骤 7 只由人显式跑，且它是唯一不可回滚点。
  */
@@ -35,6 +37,7 @@ const USAGE = [
   '  --cleanup               步骤 7：DROP 旧三表 + phase=cleaned（不可回滚）。前置：对账通过、源表没有新行',
   '  --data <dir>            数据目录；默认 PI_BOT_DATA，再默认 ~/.pi-bot',
   '  --allow-newer-source    仅 --cleanup：允许源表有晚于 migrated_at 的行（默认拒绝）',
+  '  --allow-pruned-source=<N>  仅 --cleanup：源表比 work_items 多 N 行（裁剪缺口）才放行；不带或数目不对都拒绝',
   '  --i-know-what-im-doing  跳过已知数据目录的拒绝（只给演练副本用）',
   '',
   '迁移只碰 <data>/bot.db（runtime.db 只用只读连接），不改三张源表；步骤 7 只由 --cleanup 做，不进启动路径。',
@@ -45,6 +48,7 @@ interface ParsedArgs {
   mode: MigrateMode;
   data?: string;
   allowNewerSource: boolean;
+  allowPrunedSource?: number;
   allowRefusedDataDir: boolean;
   help: boolean;
 }
@@ -62,6 +66,7 @@ function parseArgs(argv: readonly string[]): ParseResult {
   const picked: MigrateMode[] = [];
   let data: string | undefined;
   let allowNewerSource = false;
+  let allowPrunedSource: number | undefined;
   let allowRefusedDataDir = false;
   let help = false;
 
@@ -74,6 +79,18 @@ function parseArgs(argv: readonly string[]): ParseResult {
     }
     if (arg === '--allow-newer-source') {
       allowNewerSource = true;
+      continue;
+    }
+    if (arg === '--allow-pruned-source' || arg.startsWith('--allow-pruned-source=')) {
+      const raw = arg === '--allow-pruned-source' ? argv[index + 1] : arg.slice('--allow-pruned-source='.length);
+      if (raw == null || raw === '' || raw.startsWith('--')) {
+        return { ok: false, error: '--allow-pruned-source 后面要跟一个非负整数（源表比 work_items 多出来的行数）' };
+      }
+      if (arg === '--allow-pruned-source') index += 1;
+      if (!/^[0-9]+$/.test(raw)) {
+        return { ok: false, error: `--allow-pruned-source 只收非负整数（收到 ${JSON.stringify(raw)}）` };
+      }
+      allowPrunedSource = Number(raw);
       continue;
     }
     if (arg === '--i-know-what-im-doing') {
@@ -105,7 +122,13 @@ function parseArgs(argv: readonly string[]): ParseResult {
   if (allowNewerSource && picked[0] !== 'cleanup') {
     return { ok: false, error: '--allow-newer-source 只对 --cleanup 有意义' };
   }
-  return { ok: true, args: { mode: picked[0] ?? 'report', data, allowNewerSource, allowRefusedDataDir, help } };
+  if (allowPrunedSource != null && picked[0] !== 'cleanup') {
+    return { ok: false, error: '--allow-pruned-source 只对 --cleanup 有意义' };
+  }
+  return {
+    ok: true,
+    args: { mode: picked[0] ?? 'report', data, allowNewerSource, allowPrunedSource, allowRefusedDataDir, help },
+  };
 }
 
 const parsed = parseArgs(process.argv.slice(2));
@@ -123,6 +146,7 @@ const outcome = runMigrate({
   dataDir: resolveMigrateDataDir(parsed.args.data),
   mode: parsed.args.mode,
   allowNewerSource: parsed.args.allowNewerSource,
+  allowPrunedSource: parsed.args.allowPrunedSource,
   allowRefusedDataDir: parsed.args.allowRefusedDataDir,
   deps: { log: (line) => console.log(line) },
 });

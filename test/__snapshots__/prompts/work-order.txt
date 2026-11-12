@@ -78,7 +78,7 @@
 - snapshot-long (agents): 一个描述写得比较长的技能，用来验证技能索引里的描述截断（INDEX_DESCRIPTION_LIMIT）不会悄悄变化，也让这一段有稳定的长度可以进预算对账。
 </skills>
 
-=== system · instructions（1478 字符）===
+=== system · instructions（1483 字符）===
 <instructions>
 你是 快照开发（id: <BOT_DEV>）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。
 其他 Bot：
@@ -96,7 +96,7 @@
 - 任务看板与协作：get_task/list_tasks（查看任务状态与进度）、send_message（发送普通即时消息给同伴）、send_file（向当前会话投递一个文件（图片可预览，其它可下载））、report_to_user（向用户推送进度简报）、list_bots（查看可协作的 Bot 列表）
 - 技能扩展：skill_list/skill_read（查看与加载特定技能说明）
 - 待办管理：todo_write/todo_read（查看与更新会话待办事项）
-- 扩展工具：tool_search（# Tool discovery）、skill_save（保存一个技能到本 Bot 的私有技能目录，可带同目录文件）、stop_all_work（Stop **all** work this bot started: every work …）
+- 扩展工具：tool_search（先搜再调：按关键词搜出这一轮还没提供的工具（延迟载入的、MCP 的），下一轮就能直接调用）、skill_save（保存一个技能到本 Bot 的私有技能目录，可带同目录文件）、stop_all_work（停掉本 Bot 发起的全部工单与分身，含它们的下游）
 平台所有合法能力均通过上述工具提供。工具列表里没有的能力，先 `tool_search`（名字或用途）；查到的从下一轮可用。没有结果就告诉用户做不到，不要编调用。可以读平台源码来搞清楚行为（read / grep / bash 都行），但不要私自修改系统数据目录（`<DATA>` 下的 Bot 配置、记忆、runtime 数据库），除非用户明确要求。
 ## 投递文件
 - 要让用户看到图或文件（截图、生成的报告、日志、压缩包），用 send_file 投递；一次一个，只写进当前会话（用户 DM 或任务 / 定时任务的 worker 会话）。
@@ -106,23 +106,23 @@
 说话方式、汇报格式、工作流程都由 SOUL 决定，这里不预设。
 </instructions>
 
-=== tools（25 个，紧凑 JSON 11344 字符；下面是格式化后的同一份）===
+=== tools（25 个，紧凑 JSON 10556 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
     "function": {
       "name": "tool_search",
-      "description": "# Tool discovery\n\nSearches over deferred tool metadata with BM25 and exposes matching tools for the next model call.\n\nSome of the tools, such as tools of MCP servers, may not have been provided to you upfront, and you should use this tool (`tool_search`) to search for the required tools. For MCP tool discovery, always use `tool_search`.",
+      "description": "先搜再调：按关键词搜出这一轮还没提供的工具（延迟载入的、MCP 的），下一轮就能直接调用。",
       "parameters": {
         "type": "object",
         "properties": {
           "query": {
             "type": "string",
-            "description": "Search query for deferred tools."
+            "description": "要搜的关键词，不能为空。"
           },
           "limit": {
             "type": "number",
-            "description": "Maximum number of tools to return. Defaults to 8."
+            "description": "最多返回几个工具，默认 8。"
           }
         },
         "required": [
@@ -135,24 +135,29 @@
     "type": "function",
     "function": {
       "name": "memory",
-      "description": "Long-term memory (L1). action=view lists entries; add/replace/remove edit exactly one entry. scope: user | bot. replace/remove match a unique entry by substring in old_text.",
+      "description": "读写本 Bot 的长期记忆（L1）。view 列条目；add / replace / remove 各改一条 —— 只有跨会话仍然成立的事实才值得记。",
       "parameters": {
         "type": "object",
         "properties": {
           "action": {
-            "type": "string"
+            "type": "string",
+            "description": "view 列条目；add 新增；replace 替换；remove 删除。"
           },
           "scope": {
-            "type": "string"
+            "type": "string",
+            "description": "user 全部 Bot 共享，bot 只自己可见；默认 bot。"
           },
           "content": {
-            "type": "string"
+            "type": "string",
+            "description": "要写进去的事实，一条一个，短而具体。"
           },
           "oldText": {
-            "type": "string"
+            "type": "string",
+            "description": "replace / remove 用来定位旧条目的片段，必须在条目里唯一。"
           },
           "old_text": {
-            "type": "string"
+            "type": "string",
+            "description": "oldText 的别名，两者填一个。"
           }
         },
         "required": [
@@ -166,48 +171,61 @@
     "type": "function",
     "function": {
       "name": "memory_files",
-      "description": "Topic memory files (L3): view / create / str_replace / insert / delete / rename inside one scope (user | bot). The MEMORY.md topic index is maintained automatically.",
+      "description": "按作用域读写主题记忆文件（L3）：view / create / str_replace / insert / delete / rename；MEMORY.md 索引自动维护。",
       "parameters": {
         "type": "object",
         "properties": {
           "command": {
-            "type": "string"
+            "type": "string",
+            "description": "view 读；create 新建；str_replace 替换；insert 插入；delete 删除；rename 改名。"
           },
           "scope": {
-            "type": "string"
+            "type": "string",
+            "description": "user 或 bot，默认 bot。"
           },
           "path": {
-            "type": "string"
+            "type": "string",
+            "description": "主题文件名，如 topics/pi-bot-web.md。"
           },
           "old_str": {
-            "type": "string"
+            "type": "string",
+            "description": "str_replace 要替换掉的原文。"
           },
           "oldStr": {
-            "type": "string"
+            "type": "string",
+            "description": "old_str 的别名，两者填一个。"
           },
           "new_str": {
-            "type": "string"
+            "type": "string",
+            "description": "str_replace 换成的新文本。"
           },
           "newStr": {
-            "type": "string"
+            "type": "string",
+            "description": "new_str 的别名，两者填一个。"
           },
           "insert_line": {
-            "type": "string"
+            "type": "string",
+            "description": "insert：新内容插在这一行之后。"
           },
           "insertLine": {
-            "type": "string"
+            "type": "string",
+            "description": "insert_line 的别名，两者填一个。"
           },
           "new_path": {
-            "type": "string"
+            "type": "string",
+            "description": "rename 的新文件名。"
           },
           "newPath": {
-            "type": "string"
+            "type": "string",
+            "description": "new_path 的别名，两者填一个。"
           },
           "file_text": {
-            "type": "string"
+            "type": "string",
+            "description": "create 的正文。"
           },
           "fileText": {
-            "type": "string"
+            "type": "string",
+            "description": "file_text 的别名，两者填一个。"
           }
         },
         "required": [
@@ -222,21 +240,25 @@
     "type": "function",
     "function": {
       "name": "memory_search",
-      "description": "Search memory files and past conversations (L2+L3). Use it to recall an earlier decision instead of guessing. `since` (ISO date or epoch ms) restricts to newer hits. A conversation hit carries a `c<conversationId>#e<entryId>` locator: split it into `session_read` `conversationId` / `entryId` to expand that hit.",
+      "description": "检索记忆文件与历史对话（L2+L3）。拿不准以前定过什么时先搜，不要猜；命中会话会给定位串，交给 session_read 展开。",
       "parameters": {
         "type": "object",
         "properties": {
           "query": {
-            "type": "string"
+            "type": "string",
+            "description": "要检索的内容，自然语言问题也行。"
           },
           "scope": {
-            "type": "string"
+            "type": "string",
+            "description": "all / conversations / memory，默认 all。"
           },
           "limit": {
-            "type": "string"
+            "type": "string",
+            "description": "最多几条，默认 8。"
           },
           "since": {
-            "type": "string"
+            "type": "string",
+            "description": "只看这之后更新的：ISO 日期或毫秒时间戳。"
           }
         },
         "required": [
@@ -250,18 +272,21 @@
     "type": "function",
     "function": {
       "name": "session_read",
-      "description": "Read a window of the transcript around an entry, e.g. to expand a memory_search hit. entryId is the `#e…` part of a hit locator (`c<conversationId>#e<entryId>`); omit it to read the newest entries.",
+      "description": "读某条记录附近的会话原文，用来展开 memory_search 的命中；不给 entryId 就读最新的几条。",
       "parameters": {
         "type": "object",
         "properties": {
           "conversationId": {
-            "type": "string"
+            "type": "string",
+            "description": "要翻的会话 id，来自命中的定位串。"
           },
           "entryId": {
-            "type": "string"
+            "type": "string",
+            "description": "定位串里的 #e 部分；省略读最新。"
           },
           "window": {
-            "type": "string"
+            "type": "string",
+            "description": "前后各读几条，默认 12，范围 2–60。"
           }
         },
         "required": [
@@ -275,21 +300,21 @@
     "type": "function",
     "function": {
       "name": "read",
-      "description": "Read the contents of a file. Supports text files and images (jpg, png, gif, webp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+      "description": "读一个文件的内容（文本或图片）。不要用它改文件，也不要拿它列目录；读不完就用 offset 续读。",
       "parameters": {
         "type": "object",
         "properties": {
           "path": {
             "type": "string",
-            "description": "Path to the file to read (relative or absolute)"
+            "description": "文件路径，相对工作目录或绝对路径。"
           },
           "offset": {
             "type": "number",
-            "description": "Line number to start reading from (1-indexed)"
+            "description": "从第几行开始读，从 1 数。"
           },
           "limit": {
             "type": "number",
-            "description": "Maximum number of lines to read"
+            "description": "最多读几行；省略读到 2000 行或 50KB 为止。"
           }
         },
         "required": [
@@ -302,17 +327,17 @@
     "type": "function",
     "function": {
       "name": "write",
-      "description": "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.",
+      "description": "写一个文件：不存在就创建，存在就整篇覆盖，父目录自动建。只改几行用 edit。",
       "parameters": {
         "type": "object",
         "properties": {
           "path": {
             "type": "string",
-            "description": "Path to the file to write (relative or absolute)"
+            "description": "文件路径，相对工作目录或绝对路径。"
           },
           "content": {
             "type": "string",
-            "description": "Content to write to the file"
+            "description": "要写进去的整篇内容。"
           }
         },
         "required": [
@@ -326,13 +351,13 @@
     "type": "function",
     "function": {
       "name": "edit",
-      "description": "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.",
+      "description": "用精确替换改一个文件。两处改动碰在一起时合成一次替换，不要交叠。路径和每处替换的约束见参数。",
       "parameters": {
         "type": "object",
         "properties": {
           "path": {
             "type": "string",
-            "description": "Path to the file to edit (relative or absolute)"
+            "description": "要改的文件路径，相对工作目录或绝对路径。"
           },
           "edits": {
             "type": "array",
@@ -341,11 +366,11 @@
               "properties": {
                 "oldText": {
                   "type": "string",
-                  "description": "Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call."
+                  "description": "要被替换掉的原文，必须在原文件里唯一。"
                 },
                 "newText": {
                   "type": "string",
-                  "description": "Replacement text for this targeted edit."
+                  "description": "替换成的新文本。"
                 }
               },
               "required": [
@@ -353,7 +378,7 @@
                 "newText"
               ]
             },
-            "description": "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead."
+            "description": "一处或多处替换，都对着原文件匹配，不要交叠或嵌套；相邻的改动合并成一次。"
           }
         },
         "required": [
@@ -367,15 +392,17 @@
     "type": "function",
     "function": {
       "name": "list_dir",
-      "description": "List files and directories at a path (relative to the working directory), skipping node_modules and .git. depth 1-3 controls recursion.",
+      "description": "列一个目录下的文件与目录（跳过 node_modules、.git）。看单个文件的内容用 read。",
       "parameters": {
         "type": "object",
         "properties": {
           "path": {
-            "type": "string"
+            "type": "string",
+            "description": "目录路径，相对工作目录，默认当前目录。"
           },
           "depth": {
-            "type": "string"
+            "type": "string",
+            "description": "递归层数 1–3，默认 1。"
           }
         },
         "additionalProperties": false
@@ -386,17 +413,17 @@
     "type": "function",
     "function": {
       "name": "bash",
-      "description": "Execute a bash command in the current working directory. Returns combined stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.",
+      "description": "在当前工作目录跑一条 shell 命令，返回合并后的 stdout 与 stderr；输出只留最后 2000 行 / 50KB，全文另存临时文件。改文件不要用它，用 edit。",
       "parameters": {
         "type": "object",
         "properties": {
           "command": {
             "type": "string",
-            "description": "Bash command to execute"
+            "description": "要执行的 shell 命令。"
           },
           "timeout": {
             "type": "number",
-            "description": "Timeout in seconds (optional, no default timeout)"
+            "description": "超时秒数，省略用设置里的默认值（600 秒）。"
           }
         },
         "required": [
@@ -409,7 +436,7 @@
     "type": "function",
     "function": {
       "name": "todo_write",
-      "description": "Replace the todo list of this conversation. Keep it short (≤10 items). Exactly one item may be in_progress at a time.",
+      "description": "整份替换本会话的待办清单：最多 10 条，同时只能有一条 in_progress。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -419,17 +446,20 @@
               "type": "object",
               "properties": {
                 "text": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "待办内容。"
                 },
                 "status": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "pending / in_progress / completed，默认 pending。"
                 }
               },
               "required": [
                 "text"
               ],
               "additionalProperties": false
-            }
+            },
+            "description": "整份清单，按顺序传。"
           }
         },
         "required": [
@@ -443,7 +473,7 @@
     "type": "function",
     "function": {
       "name": "todo_read",
-      "description": "Read the todo list of this conversation.",
+      "description": "读本会话的待办清单。",
       "parameters": {
         "type": "object",
         "properties": {},
@@ -455,12 +485,13 @@
     "type": "function",
     "function": {
       "name": "skill_list",
-      "description": "List skills; `query` filters name/desc.",
+      "description": "列出技能；query 按名称与描述过滤。",
       "parameters": {
         "type": "object",
         "properties": {
           "query": {
-            "type": "string"
+            "type": "string",
+            "description": "按名称或描述过滤，省略列全部。"
           }
         },
         "additionalProperties": false
@@ -471,15 +502,17 @@
     "type": "function",
     "function": {
       "name": "skill_read",
-      "description": "Read a SKILL.md by name, followed by the files in its directory. Pass `file` to read one of those files instead. Names come from skill_list; a path is refused.",
+      "description": "读一个技能：按名字返回 SKILL.md 与目录里的文件；file 指定读其中一个。名字来自 skill_list，传路径会被拒。",
       "parameters": {
         "type": "object",
         "properties": {
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "技能目录名，来自 skill_list。"
           },
           "file": {
-            "type": "string"
+            "type": "string",
+            "description": "技能目录里的文件名；省略读 SKILL.md。"
           }
         },
         "required": [
@@ -498,13 +531,16 @@
         "type": "object",
         "properties": {
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "技能目录名，单个名字，不含路径分隔符。"
           },
           "description": {
-            "type": "string"
+            "type": "string",
+            "description": "一句话说明什么时候用这个技能。"
           },
           "body": {
-            "type": "string"
+            "type": "string",
+            "description": "SKILL.md 的正文（markdown）。"
           },
           "files": {
             "type": "array",
@@ -512,10 +548,12 @@
               "type": "object",
               "properties": {
                 "path": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "相对技能目录的文件名。"
                 },
                 "content": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "这个文件的内容。"
                 }
               },
               "required": [
@@ -523,10 +561,12 @@
                 "content"
               ],
               "additionalProperties": false
-            }
+            },
+            "description": "可带同目录附件：path 与 content。"
           },
           "overwrite": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "同名技能已存在时是否覆盖，默认 false。"
           }
         },
         "required": [
@@ -542,21 +582,25 @@
     "type": "function",
     "function": {
       "name": "assign_task",
-      "description": "Create a task for another bot and start it in its own thread. Returns at once with the task id; the result comes back to this conversation as a follow-up.",
+      "description": "派一张工单给另一个 Bot，在它自己的窗口里跑完并自动回执；派完立刻返回，结果会回到这个会话。",
       "parameters": {
         "type": "object",
         "properties": {
           "to": {
-            "type": "string"
+            "type": "string",
+            "description": "目标 Bot id，list_bots 里能查。"
           },
           "title": {
-            "type": "string"
+            "type": "string",
+            "description": "一句话标题。"
           },
           "spec": {
-            "type": "string"
+            "type": "string",
+            "description": "任务书，必须自包含：要什么、验收标准、相关路径。"
           },
           "priority": {
-            "type": "string"
+            "type": "string",
+            "description": "low / normal / high，默认 normal。"
           }
         },
         "required": [
@@ -572,12 +616,13 @@
     "type": "function",
     "function": {
       "name": "stop_all_work",
-      "description": "Stop **all** work this bot started: every work order it dispatched (their downstream work orders and subagents included) and its own private subagents. The current round of this conversation is stopped too. Scheduled runs keep going — this does not pause routines, and work orders other bots sent to this bot are not touched. Not undoable; the same thing the user's 「全部停止」 button runs. Only from the bot's own main conversation, and only when the user asked to stop everything.",
+      "description": "停掉本 Bot 发起的全部工单与分身，含它们的下游。只在主会话、用户要求全部停止时用；不停定时任务，不停别人派来的，不可撤销。",
       "parameters": {
         "type": "object",
         "properties": {
           "reason": {
-            "type": "string"
+            "type": "string",
+            "description": "可选，记下来的停止原因。"
           }
         },
         "additionalProperties": false
@@ -593,16 +638,20 @@
         "type": "object",
         "properties": {
           "spec": {
-            "type": "string"
+            "type": "string",
+            "description": "自包含的任务说明：目标、现状、相关文件；分身看不到当前会话。"
           },
           "title": {
-            "type": "string"
+            "type": "string",
+            "description": "一句话标题，显示在工作卡上。"
           },
           "done": {
-            "type": "string"
+            "type": "string",
+            "description": "做完的判据，写给分身看。"
           },
           "continueId": {
-            "type": "string"
+            "type": "string",
+            "description": "要继续的分身 runId；在同一个分身会话里接着做就填它。"
           }
         },
         "required": [
@@ -616,15 +665,17 @@
     "type": "function",
     "function": {
       "name": "list_tasks",
-      "description": "List tasks of this bot, or of every bot. Filter by status to see what is running, done or stuck.",
+      "description": "列本 Bot 的工单，scope=all 列全部；按 status 过滤能看哪些在跑、已完成或卡住。",
       "parameters": {
         "type": "object",
         "properties": {
           "status": {
-            "type": "string"
+            "type": "string",
+            "description": "queued / running / completed / failed / cancelled / timeout；省略列全部。"
           },
           "scope": {
-            "type": "string"
+            "type": "string",
+            "description": "all 列全部 Bot 的，省略只列自己的。"
           }
         },
         "additionalProperties": false
@@ -635,12 +686,13 @@
     "type": "function",
     "function": {
       "name": "get_task",
-      "description": "Read one task: status, progress, result, error.",
+      "description": "查一张工单：状态、进度、结果、错误。只想看列表用 list_tasks。",
       "parameters": {
         "type": "object",
         "properties": {
           "taskId": {
-            "type": "string"
+            "type": "string",
+            "description": "工单 id。"
           }
         },
         "required": [
@@ -654,18 +706,21 @@
     "type": "function",
     "function": {
       "name": "send_message",
-      "description": "Send a one-way note into another bot's main thread. Both windows keep a copy. The reply is not sent back automatically — use assign_task when you need a delivery.",
+      "description": "给另一个 Bot 的主会话发一条单向消息，两边各留一份。对方不会自动回复；要它交付用 assign_task。",
       "parameters": {
         "type": "object",
         "properties": {
           "to": {
-            "type": "string"
+            "type": "string",
+            "description": "目标 Bot id。"
           },
           "text": {
-            "type": "string"
+            "type": "string",
+            "description": "消息正文。"
           },
           "mode": {
-            "type": "string"
+            "type": "string",
+            "description": "steer 立刻改计划，followUp 等这一轮结束；默认 steer。"
           }
         },
         "required": [
@@ -685,10 +740,12 @@
         "type": "object",
         "properties": {
           "path": {
-            "type": "string"
+            "type": "string",
+            "description": "相对工作目录的路径；软链、目录、空文件、密钥、可执行文件与脚本会被拒；图片 ≤15MB、文本 ≤8MB、pdf/zip ≤30MB，单轮 ≤8 个、合计 ≤40MB。"
           },
           "caption": {
-            "type": "string"
+            "type": "string",
+            "description": "可选的说明文字，显示在文件上方，最多 500 字。"
           }
         },
         "required": [
@@ -707,17 +764,21 @@
         "type": "object",
         "properties": {
           "text": {
-            "type": "string"
+            "type": "string",
+            "description": "一条进展的正文，几句话。"
           },
           "kind": {
-            "type": "string"
+            "type": "string",
+            "description": "progress（默认）/ result / decision / blocked / plan_change。"
           },
           "options": {
             "type": "array",
-            "items": {}
+            "items": {},
+            "description": "decision 用的 2–4 个选项，每项 {label, recommended?}，最多一个 recommended。"
           },
           "level": {
-            "type": "string"
+            "type": "string",
+            "description": "已废弃，传了也会被忽略。"
           }
         },
         "required": [
@@ -731,7 +792,7 @@
     "type": "function",
     "function": {
       "name": "list_bots",
-      "description": "List the bots you can talk to, with their ids and roles.",
+      "description": "列出可以对话的 Bot，含 id 与角色。派活或发消息前先用它拿 id。",
       "parameters": {
         "type": "object",
         "properties": {},

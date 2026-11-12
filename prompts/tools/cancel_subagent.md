@@ -1,1 +1,1 @@
-Stop one of your own private subagents. runId is the id spawn_subagent returned (it starts with sa). This does not cancel a work order — use cancel_task for that.
+停掉自己的一个私有分身。runId 是 spawn_subagent 返回的 id（以 sa 开头）；停工单用 cancel_task。
