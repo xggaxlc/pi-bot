@@ -35,6 +35,7 @@
 - **工具的旧名字不再可用**：记忆、自定义提示词里写着 `schedule_task` 的地方要改成 `routine_*`；`remote_read` / `remote_write` / `remote_edit` / `remote_list_dir` 已删除，改用会话绑定执行环境的 `read` / `write` / `edit` / `list_dir`。
 - **默认值没变**：附件保留 30 天 / 2048 MB 不变；工单与分身要**同时**超过 90 天且该 Bot 终态多于 500 条才会进回收站。
 - **提示词预算这次上调了 270 字符**（五个场景各一次）：`routine_list` 按规格必须常驻，常驻一个工具就要带它的 schema。这是本仓唯一一次上调，理由写在 `prompts/budget.json`。
+- **超过 10 分钟的命令会被杀**：`bash` / `remote_bash` 默认 600 秒（与上一版一致，长任务要显式传 `timeout`）。
 
 ### 内部
 
