@@ -5,7 +5,7 @@ import path from 'node:path';
 import test, { after } from 'node:test';
 
 /**
- * M-d (02-spec-memory §4): one append-only journal file per Bot per UTC day. It never enters a prompt; it is read
+ * M-d (02-spec-memory §4): one append-only journal file per Bot per day (instance timezone). It never enters a prompt; it is read
  * back through the document index (M-b), where it shows up as `· [journal YYYY-MM-DD] <line>`.
  */
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-journal-'));
@@ -13,7 +13,7 @@ process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
-const { journalFile, MAX_JOURNAL_LINE_CHARS, appendJournalLine } = await import('../src/memory/journal.js');
+const { journalDay, journalFile, MAX_JOURNAL_LINE_CHARS, appendJournalLine } = await import('../src/memory/journal.js');
 const { botMemoryDir } = await import('../src/config.js');
 
 const created = platform.store.createBot({ name: 'JournalBot' });
@@ -35,7 +35,7 @@ test('a successful L1 write appends exactly one journal line; an "already exists
   const first = journalLines();
   assert.equal(first.length, 1, JSON.stringify(first));
   assert.match(first[0]!, /^\d{2}:\d{2} 记忆 add：生产端口是 3210。 <!-- m:\d{4}-\d{2}-\d{2}T[\d:.]+Z src:tool -->$/);
-  assert.ok(journalFile(bot.id).endsWith(`${new Date().toISOString().slice(0, 10)}.md`), 'file name is the UTC day');
+  assert.ok(journalFile(bot.id).endsWith(`${journalDay()}.md`), 'file name is the day in the instance timezone');
 
   // Same body again: the store answers "already exists" before `persist`, so no second line and no second audit row.
   const again = platform.memory.apply('bot', { action: 'add', content: '生产端口是 3210。' }, bot, tool);

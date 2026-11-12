@@ -127,7 +127,7 @@
 | `USER.md` | `user` 作用域 L1，所有 Bot 共享 | 每条正文后跟 `<!-- m:YYYY-MM-DD src:… [pin] -->` |
 | `bots/<id>/memory/MEMORY.md` | `bot` 作用域 L1 | 同上；`<!-- topics -->` 之后是主题索引，不占配额 |
 | `bots/<id>/memory/topics/*.md` | L3 主题文件 | 单篇 8000 字符、最多 50 篇 |
-| `bots/<id>/memory/journal/YYYY-MM-DD.md` | 每天一行的时间线（UTC） | **只追加**、不进提示词；检索只扫文件名在 90 天内的 |
+| `bots/<id>/memory/journal/YYYY-MM-DD.md` | 每天一个文件的时间线（日期按实例时区 `locale.timezone`，空 = 系统时区；行尾 `m:` 仍是 UTC 时刻） | **只追加**、不进提示词；检索只扫文件名在 90 天内的 |
 
 条目的元数据注释是仓库写的，不是模型写的：`m` 是写入日、`src` 是 `ui` / `tool` / `review` / `dm` / `task/<id>` 等、`pin` 表示「用户明确要求记住」。模型看到的正文和 `bodyLength` 都把注释剥掉（`stripEntryMeta` / `entryBody`），所以加注释既不占配额也不改提示词字节。回滚 M-c 前先跑 `scripts/strip-memory-meta.mjs`（默认 dry-run）。
 
