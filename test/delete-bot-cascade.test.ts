@@ -1,0 +1,358 @@
+/**
+ * R-17 段 2（D204）：删 Bot 的级联。规格 `docs/specs/remaining-work-plan.md` §10.2，拍板 D195 第 3 条。
+ *
+ * 四条，按「反控 → 正控」排：
+ *
+ * - **A 反控**：`DELETE /api/bots/:id` 不传参数 —— 两个库的行**一行都不动**，与今天逐字一致。
+ * - **B 正控**：`?purgeConversations=1` —— `thread_index` / `work_items` 打标记、`runtime.db` 的正文物理删。
+ * - **C 正控（核心验收）**：同一个 id 重建 —— `GET /api/bots/:id/thread` 必须是**新会话**，旧正文读不回来。
+ * - **C2**：标记不会被「文档重写」抹掉（`reconcileThreadIndex` 的 upsert 不赋值 `purged_at`），所以 C 在重启
+ *   之后仍然成立。
+ * - **D**：回收站过期清理 —— 库行跟着目录一起处理；有轮次在跑时目录留着当重试令牌。
+ *
+ * 「这个 Bot 的会话」有两条来源，B 各造一个：DM（`thread_index.bot_id`）与工单会话
+ * （`work_items.session_conversation_id`）。只按 `thread_index` 找会漏掉后者，只按前者删会让最后那个会话
+ * 留在库里 —— §10.2 的实测坑。
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import test, { after } from 'node:test';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+
+const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-cascade-'));
+process.env.PI_BOT_DATA = ROOT;
+process.env.PI_BOT_NO_SERVE = '1';
+// 干净的 models.json：本文件不跑模型，只关心删除的级联（同 `trash.test.ts`）。
+process.env.PI_MODELS_PATH = path.join(ROOT, 'models.json');
+fs.writeFileSync(process.env.PI_MODELS_PATH, JSON.stringify({ providers: {} }));
+
+const { app, platform } = await import('../src/server.js');
+const { countPurgedThreadIndexRows, upsertThreadIndexRows } = await import('../src/runtime/thread-index.js');
+const { TRASH_RETENTION_DAYS, listTrash, pruneTrash, trashRoot } = await import('../src/domain/trash.js');
+
+after(async () => {
+  await platform.stop();
+  fs.rmSync(ROOT, { recursive: true, force: true });
+});
+
+const DAY = 24 * 60 * 60 * 1000;
+
+/** `runtime.db` 的第二条连接：这些断言要数「库里还剩几行」，走平台 API 是看不到的（整套改动就是这个原因）。 */
+function runtimeDb(): DatabaseSync {
+  const db = new DatabaseSync(path.join(ROOT, 'runtime.db'));
+  db.exec('PRAGMA busy_timeout = 5000');
+  return db;
+}
+
+function count(db: DatabaseSync, sql: string, ...params: Array<string | number>): number {
+  const row = db.prepare(sql).get(...params) as { n?: unknown } | undefined;
+  return Number(row?.n ?? 0);
+}
+
+/** 一条用户消息，落在一个会话里（`transcript` 读得回来的最小形状）。 */
+async function say(conversationId: number, text: string): Promise<void> {
+  await platform.harnessInstance.commit(async (tx) => {
+    await tx.appendEntry(conversationId, {
+      kind: 'app.chat',
+      model: [{ role: 'user', content: [{ type: 'text', text }] }],
+      data: { text, author: 'user' },
+    } as never);
+  }, BACKGROUND_CONTEXT);
+}
+
+/** 一条「这只 Bot 执行过」的工单账本行，指向一只真的工单会话。 */
+function insertWorkItem(input: {
+  id: string;
+  executorBotId: string;
+  ownerBotId: string;
+  sessionConversationId: string;
+  status?: string;
+}): void {
+  platform.db.db
+    .prepare(
+      `INSERT INTO work_items
+         (id, kind, owner_bot_id, executor_bot_id, session_conversation_id, status, title, created_at, updated_at)
+       VALUES (?, 'assignment', ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      input.id,
+      input.ownerBotId,
+      input.executorBotId,
+      input.sessionConversationId,
+      input.status ?? 'completed',
+      '级联用例的工单',
+      Date.now(),
+      Date.now(),
+    );
+}
+
+/** 一只「新 Bot + DM + 一条正文」的样板，返回它的 dm 会话 id。 */
+async function botWithDm(name: string): Promise<{ botId: string; conversationId: string }> {
+  const bot = platform.store.createBot({ name, soul: `# ${name}\n` });
+  const conversation = await platform.ensureDmThread(bot.id);
+  await say(conversation.id, 'hello cascade');
+  return { botId: bot.id, conversationId: String(conversation.id) };
+}
+
+test('A 反控：不传 purgeConversations —— 两个库的行一行不动，响应与今天逐字一致', async () => {
+  const { botId, conversationId } = await botWithDm('Cascade Keep');
+  const worker = await platform.harnessInstance.createConversation({ ownership: { kind: 'ownerless' } }, BACKGROUND_CONTEXT);
+  await say(worker.id, 'worker body');
+  insertWorkItem({ id: 'w-keep', executorBotId: botId, ownerBotId: 'someone-else', sessionConversationId: String(worker.id) });
+
+  // 删之前先数一遍：默认删除的判据是「这些数字一个都没变」，不是猜一个份数。
+  const ids: [number, number] = [Number(conversationId), Number(worker.id)];
+  const before = (() => {
+    const db = runtimeDb();
+    try {
+      return {
+        conversations: count(db, 'SELECT COUNT(*) AS n FROM conversations WHERE id IN (?, ?)', ...ids),
+        entries: count(db, 'SELECT COUNT(*) AS n FROM entries WHERE conversation_id IN (?, ?)', ...ids),
+        documents: count(
+          db,
+          "SELECT COUNT(*) AS n FROM documents WHERE scope_kind = 'conversation' AND owner_id IN (?, ?)",
+          ...ids,
+        ),
+      };
+    } finally {
+      db.close();
+    }
+  })();
+  assert.equal(before.conversations, 2, '样板没造全');
+  assert.equal(before.entries, 2);
+  assert.ok(before.documents > 0, '样板没造全：会话作用域的文档一份都没有');
+
+  const res = await app.request(`http://localhost/api/bots/${encodeURIComponent(botId)}`, { method: 'DELETE' });
+  assert.equal(res.status, 200);
+  // 反控的另一半：响应形状一字不改（多一个 `purge` 字段就不算「逐字一致」）。
+  assert.deepEqual(await res.json(), { ok: true });
+
+  const db = runtimeDb();
+  try {
+    assert.equal(count(db, 'SELECT COUNT(*) AS n FROM conversations WHERE id IN (?, ?)', ...ids), before.conversations);
+    assert.equal(count(db, 'SELECT COUNT(*) AS n FROM entries WHERE conversation_id IN (?, ?)', ...ids), before.entries);
+    assert.equal(
+      count(db, "SELECT COUNT(*) AS n FROM documents WHERE scope_kind = 'conversation' AND owner_id IN (?, ?)", ...ids),
+      before.documents,
+      '默认删除连文档都不该动（§10.1 的形状：行数一条不少）',
+    );
+  } finally {
+    db.close();
+  }
+  assert.equal((await platform.transcript(conversationId)).length, 1, '正文还在');
+  assert.equal((await platform.listThreads(botId)).length, 1, 'thread_index 的行还在');
+  assert.equal(countPurgedThreadIndexRows(platform.db.db), 0, '默认删除不打标记');
+  const item = platform.db.db.prepare('SELECT purged_at AS purgedAt FROM work_items WHERE id = ?').get('w-keep') as {
+    purgedAt?: number;
+  };
+  assert.equal(Number(item.purgedAt ?? 0), 0, '默认删除不标记 work_items');
+});
+
+test('B 正控：传 purgeConversations=1 —— thread_index / work_items 打标记，runtime.db 的正文物理删', async () => {
+  const { botId, conversationId } = await botWithDm('Cascade Purge');
+  const worker = await platform.harnessInstance.createConversation({ ownership: { kind: 'ownerless' } }, BACKGROUND_CONTEXT);
+  await say(worker.id, 'worker body');
+  // 工单会话只经 `work_items` 才认得出来（`conversations` 表没有 bot_id，§10.2）。
+  insertWorkItem({ id: 'w-purge', executorBotId: botId, ownerBotId: 'someone-else', sessionConversationId: String(worker.id) });
+
+  const res = await app.request(
+    `http://localhost/api/bots/${encodeURIComponent(botId)}?purgeConversations=1`,
+    { method: 'DELETE' },
+  );
+  assert.equal(res.status, 200);
+  const payload = (await res.json()) as {
+    ok: boolean;
+    purge: {
+      botId: string;
+      conversationIds: string[];
+      threadIndexRows: number;
+      threadIndexEntries: number;
+      workItems: number;
+      runtime: { conversationIds: string[]; deferred: string[]; entries: number; conversations: number; documents: number };
+    };
+  };
+  assert.equal(payload.ok, true);
+  assert.equal(payload.purge.botId, botId);
+  assert.deepEqual(payload.purge.conversationIds, [conversationId, String(worker.id)].sort((a, b) => Number(a) - Number(b)));
+  assert.equal(payload.purge.threadIndexRows, 1, 'DM 那一行被标记');
+  assert.equal(payload.purge.threadIndexEntries, 1, '文档里的条目被摘掉');
+  assert.equal(payload.purge.workItems, 1, '工单账本行被标记');
+  assert.equal(payload.purge.runtime.conversations, 2, 'DM + 工单会话都删了');
+  assert.equal(payload.purge.runtime.entries, 2);
+  assert.deepEqual(payload.purge.runtime.deferred, []);
+
+  // bot.db：行还在（账本要留），但都带标记。
+  assert.equal(countPurgedThreadIndexRows(platform.db.db) >= 1, true);
+  const thread = platform.db.db
+    .prepare('SELECT purged_at AS purgedAt FROM thread_index WHERE conversation_id = ?')
+    .get(conversationId) as { purgedAt?: number } | undefined;
+  assert.ok(Number(thread?.purgedAt ?? 0) > 0, 'thread_index 的行应当带 purged_at 而不是被删');
+  const item = platform.db.db.prepare('SELECT purged_at AS purgedAt FROM work_items WHERE id = ?').get('w-purge') as
+    | { purgedAt?: number }
+    | undefined;
+  assert.ok(Number(item?.purgedAt ?? 0) > 0, 'work_items 的行应当带 purged_at 而不是被删');
+
+  // runtime.db：正文与文档都真的没了。
+  const db = runtimeDb();
+  try {
+    for (const table of ['conversations', 'entries', 'submissions'] as const) {
+      const column = table === 'conversations' ? 'id' : 'conversation_id';
+      assert.equal(
+        count(db, `SELECT COUNT(*) AS n FROM ${table} WHERE ${column} IN (?, ?)`, Number(conversationId), Number(worker.id)),
+        0,
+        `${table} 应当一行不剩`,
+      );
+    }
+    assert.equal(
+      count(db, "SELECT COUNT(*) AS n FROM documents WHERE scope_kind = 'conversation' AND owner_id IN (?, ?)", Number(conversationId), Number(worker.id)),
+      0,
+      '会话作用域的文档应当删干净',
+    );
+    assert.equal(
+      count(
+        db,
+        'SELECT COUNT(*) AS n FROM document_revisions WHERE document_id NOT IN (SELECT id FROM documents)',
+      ),
+      0,
+      '不能留下指向已删文档的修订行（孤儿）',
+    );
+  } finally {
+    db.close();
+  }
+  assert.deepEqual(await platform.transcript(conversationId), [], '正文读不回来了');
+  assert.deepEqual(await platform.transcript(String(worker.id)), [], '工单会话的正文也读不回来了');
+  assert.equal((await platform.listThreads(botId)).length, 0, '侧栏里没有这一条了');
+
+  // 参数解析：认识的真/假词之外一律 400，不猜。
+  const bad = platform.store.createBot({ name: 'Cascade Bad Flag', soul: '# x\n' });
+  const rejected = await app.request(
+    `http://localhost/api/bots/${encodeURIComponent(bad.id)}?purgeConversations=maybe`,
+    { method: 'DELETE' },
+  );
+  assert.equal(rejected.status, 400);
+  assert.equal(platform.store.getBot(bad.id)?.id, bad.id, '400 时 Bot 不能被删掉');
+});
+
+test('C 核心验收：同一个 id 重建 —— GET /api/bots/:id/thread 返回新会话，旧正文读不回来', async () => {
+  const bot = platform.store.createBot({ name: 'Cascade Rebuild', soul: '# 旧的\n' });
+  const oldDm = String((await platform.ensureDmThread(bot.id)).id);
+  await say(Number(oldDm), 'old conversation body');
+
+  const removed = await app.request(
+    `http://localhost/api/bots/${encodeURIComponent(bot.id)}?purgeConversations=1`,
+    { method: 'DELETE' },
+  );
+  assert.equal(removed.status, 200);
+
+  // 同一个 id 重建：这是 §10.2 里「历史复活」的那一步。
+  const recreated = await app.request('http://localhost/api/bots', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: bot.id, name: 'Cascade Rebuild', soul: '# 新的\n' }),
+  });
+  assert.equal(recreated.status, 200);
+
+  const thread = await app.request(`http://localhost/api/bots/${encodeURIComponent(bot.id)}/thread`);
+  assert.equal(thread.status, 200);
+  const { conversationId } = (await thread.json()) as { conversationId: string };
+  assert.notEqual(conversationId, oldDm, '重建后接回了旧会话（§10.2 的那个 bug）');
+  assert.deepEqual(await platform.transcript(conversationId), [], '新会话应当从空白开始');
+
+  // 旧会话：正文读不回来，线程接口也不再认它。
+  assert.deepEqual(await platform.transcript(oldDm), []);
+  const old = await app.request(`http://localhost/api/threads/${oldDm}`);
+  assert.equal(old.status, 200);
+  const oldPayload = (await old.json()) as { thread?: unknown; entries: unknown[] };
+  assert.equal(oldPayload.thread, undefined, '标记过的 thread_index 行不许再被当成 dm');
+  assert.deepEqual(oldPayload.entries, []);
+});
+
+test('C2 标记不被文档重写抹掉：reconcile 的 upsert 不会复活被标记的行', async () => {
+  const bot = platform.store.createBot({ name: 'Cascade Upsert', soul: '# x\n' });
+  const oldDm = String((await platform.ensureDmThread(bot.id)).id);
+  await say(Number(oldDm), 'body before purge');
+  const removed = await app.request(
+    `http://localhost/api/bots/${encodeURIComponent(bot.id)}?purgeConversations=1`,
+    { method: 'DELETE' },
+  );
+  assert.equal(removed.status, 200);
+
+  // 模拟「文档里还有这一条」：崩溃窗口、或者一本在清理之前拍的备份被恢复。启动补齐会把它 upsert 回表里。
+  upsertThreadIndexRows(platform.db.db, [
+    {
+      conversationId: oldDm,
+      botId: bot.id,
+      kind: 'dm',
+      taskId: '',
+      title: 'Cascade Upsert',
+      depth: 0,
+      createdAt: Date.now(),
+      archived: false,
+    },
+  ]);
+  const row = platform.db.db.prepare('SELECT purged_at AS purgedAt FROM thread_index WHERE conversation_id = ?').get(oldDm) as
+    | { purgedAt?: number }
+    | undefined;
+  assert.ok(Number(row?.purgedAt ?? 0) > 0, 'upsert 把「已清」抹成了「没清」——同 id 重建就会复活');
+
+  const recreated = await app.request('http://localhost/api/bots', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: bot.id, name: 'Cascade Upsert', soul: '# x\n' }),
+  });
+  assert.equal(recreated.status, 200);
+  const fresh = String((await platform.ensureDmThread(bot.id)).id);
+  assert.notEqual(fresh, oldDm, '被标记的行又被当成了「活着的 dm」');
+});
+
+test('D 回收站过期清理：库行跟着目录一起处理；有轮次在跑时目录留着当重试令牌', async () => {
+  const bot = platform.store.createBot({ name: 'Cascade Trash', soul: '# x\n' });
+  const dm = String((await platform.ensureDmThread(bot.id)).id);
+  await say(Number(dm), 'trash body');
+
+  const removed = await app.request(`http://localhost/api/bots/${encodeURIComponent(bot.id)}`, { method: 'DELETE' });
+  assert.equal(removed.status, 200);
+
+  // 造一个「还没到终态」的 durable 任务，挂在 DM 上：这个会话这一轮不许被清。
+  const db = runtimeDb();
+  const busyTask = 9_000_000 + Math.floor(Math.random() * 100_000);
+  db.prepare(
+    `INSERT INTO tasks (id, conversation_id, kind, status, abort_requested, background, record)
+     VALUES (?, ?, 'run', 'running', 0, 0, '{}')`,
+  ).run(busyTask, Number(dm));
+  db.close();
+
+  const entry = listTrash({ dataDir: ROOT }).find((candidate) => candidate.botId === bot.id);
+  assert.ok(entry, '删除后回收站里应该有这只 Bot');
+  const first = await platform.applyTrashRetention([entry!]);
+  assert.equal(first.ok, true, first.failures.join(';'));
+  assert.deepEqual(first.blocked, [entry!.dirname], '有轮次在跑 → 这一轮不批准删目录');
+  assert.equal((await platform.transcript(dm)).length, 1, '被 deferred 的会话正文不能删');
+  const kept = pruneTrash({
+    dataDir: ROOT,
+    now: () => Date.now() + (TRASH_RETENTION_DAYS + 2) * DAY,
+    filter: (candidate) => !first.blocked.includes(candidate.dirname),
+  });
+  assert.equal(kept.removed.includes(entry!.dirname), false, '目录被删了，库行就再没有第二次机会');
+  assert.equal(fs.existsSync(path.join(trashRoot({ dataDir: ROOT }), entry!.dirname)), true);
+
+  // 轮次落定之后再来一遍：这次会话与正文一起清掉。
+  const settle = runtimeDb();
+  settle.prepare("UPDATE tasks SET status = 'terminal' WHERE id = ?").run(busyTask);
+  settle.close();
+  const second = await platform.applyTrashRetention([entry!]);
+  assert.equal(second.ok, true, second.failures.join(';'));
+  assert.deepEqual(second.blocked, []);
+  assert.deepEqual(await platform.transcript(dm), [], '过期条目对应的正文应当删掉');
+  assert.equal((await platform.listThreads(bot.id)).length, 0);
+  const after = runtimeDb();
+  try {
+    assert.equal(count(after, 'SELECT COUNT(*) AS n FROM conversations WHERE id = ?', Number(dm)), 0);
+    assert.equal(count(after, 'SELECT COUNT(*) AS n FROM tasks WHERE conversation_id = ?', Number(dm)), 0);
+  } finally {
+    after.close();
+  }
+});

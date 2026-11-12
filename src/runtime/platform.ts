@@ -67,6 +67,9 @@ import type { ApprovalInput, Decision, EvaluationInput } from './approvals.js';
 import { createMigrations } from './migrations.js';
 import { AppThread } from './docs.js';
 import { threadIndexBotId, threadIndexRows } from './thread-index.js';
+import { botConversationIds, markWorkItemsPurged, purgeRuntimeConversations } from './delete-cascade.js';
+import type { BotPurgeResult } from './delete-cascade.js';
+import type { TrashEntry } from '../domain/trash.js';
 import type { ThreadDoc } from './docs.js';
 import { buildConversationEnv, resolveConversationEnvId } from './conversation-env.js';
 import { EventBus } from './events.js';
@@ -2487,6 +2490,108 @@ export class Platform {
 
   get harnessInstance(): Harness {
     return this.harness;
+  }
+
+  /**
+   * R-17 段 2（D204）：删 Bot 时勾了「连同对话一起删」的级联。口径与理由见 `delete-cascade.ts` 的头注。
+   *
+   * 四步，顺序有意义，每一步都可重试（全部幂等）：
+   *
+   * 1. **算会话集**：`thread_index.bot_id` ∪ `work_items`（它执行过的会话）—— 不能在 `conversations` 上找
+   *    `bot_id`，那张表没有这一列（§10.2）。
+   * 2. **先标记**（`bot.db`）：标记是「同 id 重建不复活」的唯一依据，必须写在正文消失之前。
+   * 3. **再摘线程索引文档**（`app.thread-index`）：权威在文档那边，走 harness 的 commit。
+   * 4. **最后删正文**（`runtime.db`）：一个事务；有轮次在跑的会话进 `deferred`，这一轮不动它们。
+   *    `beforeDelete` 里摘订阅与召回索引——`watch.stop()` 会读会话，不能等它没了再停。
+   *
+   * `createdBefore` 只给回收站过期清理用（见 {@link applyTrashRetention}）。
+   */
+  async purgeBotConversations(
+    botId: string,
+    options: { at?: number; createdBefore?: number } = {},
+  ): Promise<BotPurgeResult> {
+    const at = options.at ?? Date.now();
+    const set = botConversationIds(this.db.db, botId, { createdBefore: options.createdBefore });
+    const workItems = markWorkItemsPurged(this.db.db, {
+      botId,
+      conversationIds: set.conversationIds,
+      at,
+      createdBefore: options.createdBefore,
+    });
+    const threads = await this.threads.forgetThreads(set.conversationIds, at);
+    const runtime = purgeRuntimeConversations({
+      file: PATHS.runtimeDb,
+      conversationIds: set.conversationIds,
+      beforeDelete: (victims) => {
+        for (const conversationId of victims) {
+          this.conversations.unsubscribe(conversationId);
+          this.memoryDb.forgetConversation(conversationId);
+        }
+      },
+    });
+    if (runtime.conversationIds.length > 0 || threads.rows > 0) {
+      log.info(
+        `删 Bot 级联 ${botId}：thread_index 标记 ${threads.rows} 行 / 文档摘掉 ${threads.entries} 条 / ` +
+          `work_items 标记 ${workItems} 行 / runtime.db 删 ${runtime.conversationIds.length} 个会话`,
+      );
+    }
+    return {
+      botId,
+      at,
+      conversationIds: set.conversationIds,
+      fromThreadIndex: set.fromThreadIndex,
+      fromWorkItems: set.fromWorkItems,
+      threadIndexRows: threads.rows,
+      threadIndexEntries: threads.entries,
+      workItems,
+      runtime,
+    };
+  }
+
+  /**
+   * R-17 段 2（D204）：回收站过期清理时把库行一并处理（D195 第 4 条「过期随 `MaintenanceService` 清库」）。
+   *
+   * **按 `created_at < 条目的删除时间` 收**，不按「这个 id 现在有没有 Bot」。理由两个方向都对：
+   * 同 id 重建出来的新 Bot，它的行都晚于删除时间，跟着旧条目一起清就会把**活 Bot 的对话**删掉；反过来，
+   * 早于删除时间的行只可能属于被删的那一个，所以「这个 id 重建过」也不用整只跳过——跳过就等于把这批行
+   * 永远留成孤儿（§10.1 的按 Bot 聚合污染就是这么来的）。
+   *
+   * 一条失败不影响其他条目；有会话还带着未终态的轮次时，那一条进 `blocked`，调用方（`MaintenanceService`）
+   * 会把它的目录留着当重试的令牌。
+   */
+  async applyTrashRetention(entries: readonly TrashEntry[]): Promise<{
+    ok: boolean;
+    purged: number;
+    blocked: string[];
+    failures: string[];
+  }> {
+    const result: { ok: boolean; purged: number; blocked: string[]; failures: string[] } = {
+      ok: true,
+      purged: 0,
+      blocked: [],
+      failures: [],
+    };
+    for (const entry of entries) {
+      try {
+        const purge = await this.purgeBotConversations(entry.botId, {
+          at: Date.now(),
+          createdBefore: entry.deletedAt,
+        });
+        if (purge.runtime.deferred.length > 0) {
+          result.blocked.push(entry.dirname);
+          result.failures.push(`${entry.dirname}: ${purge.runtime.deferred.length} 个会话还有轮次在跑`);
+          continue;
+        }
+        result.purged += 1;
+      } catch (error) {
+        result.ok = false;
+        const message = error instanceof Error ? error.message : String(error);
+        result.failures.push(`${entry.dirname}: ${message}`);
+        result.blocked.push(entry.dirname);
+        log.warn(`回收站：${entry.dirname} 的库行清理失败，这一轮先不删目录`, error);
+      }
+    }
+    return result;
   }
 
   /**

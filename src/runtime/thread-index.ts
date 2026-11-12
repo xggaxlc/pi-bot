@@ -23,6 +23,12 @@
  *    的值写回去，而不是撞主键就跳过。反过来，**这里不删行**：文档读失败 / 被回滚时按「文档少了几条」删表，
  *    会把整个侧栏删空；孤儿行（只可能是 `kind = 'task'`，`hideLegacyTaskThreads()` 的崩溃窗口）在任何读路径
  *    上都看不见，下一次启动的 `hideLegacyTaskThreads()` 会顺手清掉。
+ *
+ * 4. **`purged_at`（R-17 段 2 / D204）不是「归档」**。删 Bot 时勾了「连同对话一起删」，行**留着但打标记**
+ *    （`purged_at`，epoch ms，`0` = 没清过）：账本要留、可审计，而所有读路径一律当它不存在。
+ *    它不能复用 `archived`：`archived` 是文档的派生值，启动补齐（第 3 条）会把文档里的值写回来，
+ *    标记会被抹掉、那一行会「复活」。`purged_at` 故意不在 `UPSERT_SQL` 的赋值列表里——文档重写多少次
+ *    都抹不掉它，这也是「同 id 重建不接回旧对话」在重启之后仍然成立的原因。
  */
 import type { DatabaseSync } from 'node:sqlite';
 import type { ThreadKind } from '../domain/types.js';
@@ -74,11 +80,30 @@ export function createThreadIndexSchema(db: DatabaseSync): void {
       title TEXT NOT NULL DEFAULT '',
       depth INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL,
-      archived INTEGER NOT NULL DEFAULT 0
+      archived INTEGER NOT NULL DEFAULT 0,
+      -- R-17 段 2（D204）：被「连同对话一起删」清理掉的时间，0 = 没清过。旧代码不读这一列，留着无害。
+      purged_at INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS idx_thread_index_bot
       ON thread_index (bot_id, kind, archived, created_at);
   `);
+  ensureThreadIndexPurgedColumn(db);
+}
+
+/**
+ * 老库补 `purged_at`（R-17 段 2 / D204）。`CREATE TABLE IF NOT EXISTS` 对已经存在的表是 no-op，所以新列
+ * 只能靠 `ALTER`。同 `work_items` 那五列的口径：`PRAGMA table_info` 缺了才加，加过就是空操作 —— 因此
+ * **不 bump** `BOT_DB_SCHEMA_VERSION`（旧代码不 SELECT 这一列，读到多一列不会读错）。
+ */
+export function ensureThreadIndexPurgedColumn(db: DatabaseSync): void {
+  const columns = new Set(
+    (db.prepare(`PRAGMA table_info(${THREAD_INDEX_TABLE})`).all() as unknown as { name: unknown }[]).map((row) =>
+      String(row.name),
+    ),
+  );
+  if (!columns.has('purged_at')) {
+    db.exec(`ALTER TABLE ${THREAD_INDEX_TABLE} ADD COLUMN purged_at INTEGER NOT NULL DEFAULT 0`);
+  }
 }
 
 /** `sqlite_master` 里有没有这张表（老库、还没跑 `migrate()` 的夹具按「没有」处理）。 */
@@ -101,7 +126,9 @@ function mapRow(row: Record<string, unknown>): ThreadIndexRow {
 
 /** 满足条件的行，按侧栏顺序（`created_at DESC` + id tie-break）。条件全部下推。 */
 export function threadIndexRows(db: DatabaseSync, query: ThreadIndexQuery = {}): ThreadIndexRow[] {
-  const where: string[] = [];
+  // R-17 段 2（D204）：标记过的行不在任何读路径上——侧栏、`ensureDmThread` 的「活着的 dm」、`whoIs`、
+  // 重复 dm 清理都不该再看见它。要审计走 SQL（`purged_at <> 0`），那是另一种读法。
+  const where: string[] = ['purged_at = 0'];
   const params: Array<string | number> = [];
   if (query.kind !== undefined) {
     where.push('kind = ?');
@@ -125,7 +152,10 @@ export function threadIndexRows(db: DatabaseSync, query: ThreadIndexQuery = {}):
 
 /** 一条线程（主键点查）——`GET /api/threads/:id` 与 `botIdOf` 的那条路，不再快照整份索引。 */
 export function threadIndexRow(db: DatabaseSync, conversationId: string): ThreadIndexRow | undefined {
-  const row = db.prepare(`SELECT ${COLUMNS} FROM thread_index WHERE conversation_id = ?`).get(conversationId) as
+  // 标记过的行按「没有」处理：`GET /api/threads/<id>` 之类拿不到它，与侧栏的可见性同一条口径（D204）。
+  const row = db
+    .prepare(`SELECT ${COLUMNS} FROM thread_index WHERE conversation_id = ? AND purged_at = 0`)
+    .get(conversationId) as
     | Record<string, unknown>
     | undefined;
   return row ? mapRow(row) : undefined;
@@ -133,7 +163,9 @@ export function threadIndexRow(db: DatabaseSync, conversationId: string): Thread
 
 /** 只要 botId 的版本（`chunks.bot_id` 回填用）：少解一半列。 */
 export function threadIndexBotId(db: DatabaseSync, conversationId: string): string | undefined {
-  const row = db.prepare('SELECT bot_id AS botId FROM thread_index WHERE conversation_id = ?').get(conversationId) as
+  const row = db
+    .prepare('SELECT bot_id AS botId FROM thread_index WHERE conversation_id = ? AND purged_at = 0')
+    .get(conversationId) as
     | { botId?: string | null }
     | undefined;
   return row?.botId ? String(row.botId) : undefined;
@@ -145,6 +177,18 @@ export function countThreadIndexRows(db: DatabaseSync): number {
   return Number(row?.n ?? 0);
 }
 
+/**
+ * `purged_at` **不在 `ThreadIndexRow` 里**（R-17 段 2 / D204）：它是账本上的审计标记，不是「一行线程」的字段。
+ * 读路径一律在 SQL 里带 `WHERE purged_at = 0`（见 {@link threadIndexRows}），写路径（{@link upsertThreadIndexRows}）
+ * 的赋值列表也不含它 —— 所以文档重写抹不掉「已清」，而 `GET /api/threads` 的 JSON 形状一个字段都没变。
+ * 要审计/断言走 {@link countPurgedThreadIndexRows} 或直接 SQL。
+ */
+export type ThreadIndexWriteRow = ThreadIndexRow;
+
+/**
+ * 写一行（upsert）。**`purged_at` 故意不在赋值列表里**（R-17 段 2 / D204）：文档重写（启动补齐、
+ * 崩溃窗口修复）多少次都不能把「已清」抹回「没清」，否则同 id 重建就会接回旧对话。
+ */
 const UPSERT_SQL = `INSERT INTO thread_index
   (conversation_id, bot_id, kind, task_id, title, depth, created_at, archived)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -163,7 +207,7 @@ const UPSERT_SQL = `INSERT INTO thread_index
  *
  * 一批时走一个事务：启动补齐 336 行不要 336 次提交。**不要在别的事务里调它**——SQLite 不支持嵌套 `BEGIN`。
  */
-export function upsertThreadIndexRows(db: DatabaseSync, rows: readonly ThreadIndexRow[]): number {
+export function upsertThreadIndexRows(db: DatabaseSync, rows: readonly ThreadIndexWriteRow[]): number {
   if (rows.length === 0) return 0;
   if (rows.length === 1) return runUpsert(db, rows[0]!);
   db.exec('BEGIN IMMEDIATE');
@@ -178,7 +222,7 @@ export function upsertThreadIndexRows(db: DatabaseSync, rows: readonly ThreadInd
   }
 }
 
-function runUpsert(db: DatabaseSync, row: ThreadIndexRow): number {
+function runUpsert(db: DatabaseSync, row: ThreadIndexWriteRow): number {
   const result = db
     .prepare(UPSERT_SQL)
     .run(row.conversationId, row.botId, row.kind, row.taskId, row.title, row.depth, row.createdAt, row.archived ? 1 : 0);
@@ -191,6 +235,26 @@ export function setThreadIndexArchived(db: DatabaseSync, conversationIds: readon
   let changed = 0;
   for (const conversationId of conversationIds) changed += Number(stmt.run(archived ? 1 : 0, conversationId).changes ?? 0);
   return changed;
+}
+
+/**
+ * 标记（R-17 段 2 / D204）：删 Bot 时勾了「连同对话一起删」，`thread_index` 的行**不删**，只写下清理时间。
+ *
+ * 幂等：`WHERE purged_at = 0` 让第二次、第三次重试都不改动（清理时间不会被改晚）；`changes` 只在第一次为真。
+ * **不做物理删**：这行是审计与用量归因的一部分（D195 第 3 条），而它的正文（对话）在 `runtime.db`，
+ * 已由 `delete-cascade.ts` 那一侧真删。
+ */
+export function markThreadIndexPurged(db: DatabaseSync, conversationIds: readonly string[], at: number): number {
+  const stmt = db.prepare('UPDATE thread_index SET purged_at = ? WHERE conversation_id = ? AND purged_at = 0');
+  let changed = 0;
+  for (const conversationId of conversationIds) changed += Number(stmt.run(at, conversationId).changes ?? 0);
+  return changed;
+}
+
+/** 标记过的行数。正常的读路径看不见它们，所以审计 / 用例只能这么数。 */
+export function countPurgedThreadIndexRows(db: DatabaseSync): number {
+  const row = db.prepare('SELECT COUNT(*) AS n FROM thread_index WHERE purged_at <> 0').get() as { n?: number } | undefined;
+  return Number(row?.n ?? 0);
 }
 
 /** 删行（`hideLegacyTaskThreads` 的第二步：文档里已经删掉的条目，表里也删掉）。 */

@@ -53,6 +53,26 @@
 - **`bot.yaml` 白名单重写**：`plugins` / `overrides` / `security` 整段不导出，任何 `apiKey` / `token` / `password`
   也不出现（`src/runtime/bot-export.ts` 的 `exportedBotYaml`）。不导出整库、附件（`uploads/`）与共享技能。
 
+### 删除级联（R-17 段 2，D204）
+
+`DELETE /api/bots/:id` 默认只把 Bot 移进回收站（行为与 D196 之前逐字一致，响应 `{"ok":true}`）。带
+`?purgeConversations=1` 才连对话一起清（真值 `1/true/yes/on`、假值 `0/false/no/off`，别的字符串 **400** 且不删 Bot）。
+口径与导出那节**同一套会话集合**（`thread_index` ∪ `work_items` + `owner_conversation_id` 闭包），分两侧处理：
+
+- **`bot.db` 的账本侧 = 标记位，不删行**：`thread_index.purged_at` / `work_items.purged_at`（epoch ms，`0` = 没清过）。
+  账本要留（D195 第 3 条），正文不在这里。`thread_index` 的**所有**读路径都带 `purged_at = 0`，所以同 id 重建时
+  `ensureDmThread` 找不到活行、**新建**一条会话 —— 「重建接回旧对话」就是这么没的。`purged_at` 不在 UPSERT 的
+  赋值列表里，文档重写与启动补齐都抹不掉它。
+- **`runtime.db` 的正文侧 = 物理删**：`conversations` / `entries` / `submissions` / `tasks` / `documents` /
+  `document_revisions`，一次 `BEGIN IMMEDIATE` 提交（`src/runtime/delete-cascade.ts`）。依赖库没有
+  `deleteConversation`，也没有任何「可见性」列 —— 标记位在那侧表达不了「已删」，`GET /api/threads/<id>` 照旧
+  把正文交出去；要正文消失只能真删。非终态 task 的会话进 `deferred`（正文留着），下一轮清理再来。
+- **回收站过期清理**（`MaintenanceService.sweepTrash()`）：**先库行、后目录**，`createdBefore = entry.deletedAt`
+  收窄到「删除时刻之前建的会话」（同 id 重建的新行必须留下）。库行抛错或条目 `blocked` → 这一轮一个目录都不删，
+  目录当重试令牌。
+- **残余**：pi-durable 的 `CachedStorage` 缓存 conversation 记录且没有失效入口，所以行删掉之后**当前进程**还可能
+  拿到旧记录，直到重启；四条读路径把 `StorageRequestError: Unknown conversation` 当「没有正文」，别的错误照旧抛。
+
 ## 空值
 
 `conversationId` 是 `string | null`，`taskConversationId` 是 `?: string`（SQL 的 `NULL` 读成 `undefined`）。`strictNullChecks` 关着，`row.taskConversationId === null` 编译器不报错，但永远为假。判断「有没有工单会话」写 `if (!x)` 或 `=== undefined`。

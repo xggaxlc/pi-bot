@@ -66,10 +66,12 @@ function publicMembers(relativePath: string): string[] {
  *
  * R-18（D207）**加**了 `promptPreview`：开发者视图的一轮提示词读取，M-g 之后新增的公开方法。加名字要改这里，
  * 这是有意的刹车 —— 一次公开面变化必须在改的人眼前显形。
+ *
+ * R-17 段 2（D204）加了两个：`purgeBotConversations`（删 Bot 的级联）与 `applyTrashRetention`（回收站过期清理接库行）。
  */
 const PLATFORM_PUBLIC = [
   'abortThread', 'acceptEnvironmentHostKey', 'allowThresholdCompaction', 'answerWorkDecision',
-  'appendJournal', 'applyRetention', 'applyUploadsRetention', 'applyWorkItemRetention',
+  'appendJournal', 'applyRetention', 'applyTrashRetention', 'applyUploadsRetention', 'applyWorkItemRetention',
   'archiveThread', 'assignTask', 'botStatuses', 'cancelQueueItem',
   'cancelScheduledTaskRun', 'cancelSubagent', 'cancelTask', 'clearTaskDriver',
   'closeEnvironmentConnection', 'continueTask', 'conversationBusy', 'createScheduledTask',
@@ -82,7 +84,7 @@ const PLATFORM_PUBLIC = [
   'listApprovals', 'listScheduledTaskRuns', 'listScheduledTasks', 'listSkillFiles',
   'listSkills', 'listThreads', 'liveState', 'markGlobal',
   'markTaskDriver', 'memoryView', 'messageTask', 'pauseScheduledTask',
-  'previewStopAll', 'probeEnvironment', 'promptPreview', 'readSkill', 'readSkillFile',
+  'previewStopAll', 'probeEnvironment', 'promptPreview', 'purgeBotConversations', 'readSkill', 'readSkillFile',
   'reconcileBoardTasks', 'reconcileSubagentRuns', 'refreshMemory', 'reloadModels',
   'reportToUser', 'requestApproval', 'resetThread', 'resumeScheduledTask',
   'runUploadsGcNow', 'saveBotOverrides', 'saveCompactionSettings', 'saveGlobalSettings',

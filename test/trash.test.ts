@@ -20,6 +20,8 @@ process.env.PI_MODELS_PATH = path.join(ROOT, 'models.json');
 fs.writeFileSync(process.env.PI_MODELS_PATH, JSON.stringify({ providers: {} }));
 
 const { app, platform } = await import('../src/server.js');
+const { MaintenanceService } = await import('../src/runtime/maintenance.js');
+const { countPurgedThreadIndexRows } = await import('../src/runtime/thread-index.js');
 const {
   TRASH_RETENTION_DAYS,
   TrashEntryNotFoundError,
@@ -171,12 +173,18 @@ test('DELETE /api/bots/:id 后目录进回收站，恢复接口能把它搬回�
 });
 
 /**
- * R-17 段 1 的实测钉在这里（D195 第 4 条的「保留期」那一半）。
+ * R-17 段 2（D204）：回收站过期清理**连同库行一起处理**。
  *
- * **现状**：`pruneTrash()` 只 `rmSync` 回收站目录，`runtime.db` 的会话 / 正文与 `bot.db` 的 `thread_index` 一行都不动。
- * 也就是说「删掉的 Bot 过期后自动清库」**今天不成立** —— 本用例钉的是这个现状，段 2 改清理逻辑时必须改它。
+ * 段 1 的那一版钉的是现状（「只删磁盘目录，DB 行一行不动」），而且是有用的：它挡住了「过期后自动清库」
+ * 变成一句假承诺。本段把清理接上之后，钉子必须拔掉——留着它反而钉死了旧行为。**这是有意的修改**，不是
+ * 为了让测试变绿。
+ *
+ * 跑的是**真实入口**：`new MaintenanceService(...).runOnce({ force: true })`，deps 与 `server.ts` 同一套接线
+ * （`botRetention` → `Platform.applyTrashRetention`）。过期靠**注入时钟**造，不改目录名：条目名里的 stamp
+ * 就是删除时刻，而库行的时间也是真的，两边必须对得上才能验「只清早于删除时间的行」这条判据
+ * （同 id 重建之后，新 Bot 的行必须留下）。
  */
-test('回收站过期清理只删磁盘目录，不碰 runtime.db 的正文与 thread_index 的行（R-17 段 1 现状）', async () => {
+test('回收站过期清理把库行一起处理：目录没了、runtime.db 正文没了、thread_index 标记（R-17 段 2）', async () => {
   const bot = platform.store.createBot({ name: 'Prune Me', soul: '# 会被清理的 Bot\n' });
   const conversation = await platform.ensureDmThread(bot.id);
   await platform.harnessInstance.commit(async (tx) => {
@@ -190,25 +198,31 @@ test('回收站过期清理只删磁盘目录，不碰 runtime.db 的正文与 t
   const deleted = await app.request(`http://localhost/api/bots/${encodeURIComponent(bot.id)}`, { method: 'DELETE' });
   assert.equal(deleted.status, 200);
 
-  // 把目录名里的 stamp 做旧：保留期按名字算，不看 mtime。
-  const entry = listTrash({ dataDir: ROOT }).find((candidate) => candidate.botId === bot.id);
-  assert.ok(entry, '删除后回收站里应该有这只 Bot');
-  const oldName = `${bot.id}--${new Date(Date.now() - (TRASH_RETENTION_DAYS + 2) * DAY)
-    .toISOString()
-    .replace(/[:.]/g, '-')}`;
-  const trashRootDir = trashRoot({ dataDir: ROOT });
-  fs.renameSync(path.join(trashRootDir, entry.dirname), path.join(trashRootDir, oldName));
-
+  // 反控（同一只 Bot、同一个用例）：不传 `purgeConversations` 删除时，库行一行不动。
   const before = await platform.transcript(String(conversation.id));
   assert.equal(before.length, 1);
+  assert.equal((await platform.listThreads(bot.id)).length, 1);
 
-  const pruned = pruneTrash({ dataDir: ROOT, retentionDays: TRASH_RETENTION_DAYS });
-  assert.deepEqual(pruned.removed, [oldName], '过期目录应该被删掉');
-  assert.equal(fs.existsSync(path.join(trashRootDir, oldName)), false);
+  const entry = listTrash({ dataDir: ROOT }).find((candidate) => candidate.botId === bot.id);
+  assert.ok(entry, '删除后回收站里应该有这只 Bot');
+  const trashRootDir = trashRoot({ dataDir: ROOT });
 
-  const after = await platform.transcript(String(conversation.id));
-  assert.equal(after.length, 1, '段 1 现状：runtime.db 的正文一条没删');
-  assert.equal(after[0]?.text, 'prune me');
-  const threads = await platform.listThreads(bot.id);
-  assert.equal(threads.length, 1, '段 1 现状：thread_index 的行还在（段 2 才处理）');
+  // 时钟拨到过期之后：保留期按目录名里的 stamp 算，不看 mtime。
+  const later = Date.now() + (TRASH_RETENTION_DAYS + 2) * DAY;
+  const service = new MaintenanceService({
+    dataDir: ROOT,
+    botIds: () => platform.store.listBots().map((candidate) => candidate.id),
+    quotaMb: () => 2048,
+    now: () => later,
+    // 与 `server.ts` 同一套接线。
+    botRetention: (entries) => platform.applyTrashRetention(entries),
+  });
+  const result = await service.runOnce({ force: true });
+  assert.equal(result.ok, true, result.error ?? result.note);
+  assert.equal(result.trashRemoved.includes(entry!.dirname), true, `过期目录应该被删掉：${JSON.stringify(result.trashRemoved)}`);
+  assert.equal(fs.existsSync(path.join(trashRootDir, entry!.dirname)), false);
+
+  assert.deepEqual(await platform.transcript(String(conversation.id)), [], 'runtime.db 的正文应当删掉');
+  assert.equal((await platform.listThreads(bot.id)).length, 0, 'thread_index 的行应当被标记（读路径看不见）');
+  assert.ok(countPurgedThreadIndexRows(platform.db.db) >= 1, '标记位没写下去');
 });

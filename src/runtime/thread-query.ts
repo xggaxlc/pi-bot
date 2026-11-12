@@ -14,6 +14,7 @@ import type { Context } from '@earendil-works/chord';
 import type { Conversation, Cursor, EntryId, EntryRecord, Harness } from '@earendil-works/pi-durable';
 import { createLogger } from '../log.js';
 import { conversationIdOf, entryIdOf } from './ids.js';
+import { isUnknownConversation } from './delete-cascade.js';
 import type { createLiveView } from './live-view.js';
 import type { ThreadEntry } from './live-view.js';
 
@@ -112,6 +113,29 @@ export class ThreadQuery {
   }
 
   /**
+   * 读一页 entries；**会话已经不在库里**时给 `undefined`（R-17 段 2 / D204），别的错误照旧抛。
+   *
+   * 为什么需要它：删 Bot 时勾了「连同对话一起删」之后，行在 `runtime.db` 里已经没了，但本进程的
+   * `CachedStorage` 可能还留着那条会话记录（pi-durable 没有删除 API，缓存也没有失效入口），于是
+   * `conversation()` 还给得出手、读到 entries 才抛 `StorageRequestError: Unknown conversation: N`。
+   * 重启之后这种会话连 `conversation()` 都拿不到，走各方法自己的早退——两条路给同一个答案：没有正文。
+   * 这不是吞错：会话不存在与「没有条目」在显示层是同一件事，而**别的**错误（拿不到库、超时）继续抛。
+   */
+  private async entriesPage(
+    conversation: Conversation,
+    query: Parameters<Conversation['entries']>[0],
+    limit: number,
+    cursor: Cursor | undefined,
+  ): Promise<Awaited<ReturnType<Conversation['entries']>> | undefined> {
+    try {
+      return await conversation.entries(query, limit, cursor, ctx);
+    } catch (error) {
+      if (!isUnknownConversation(error)) throw error;
+      return undefined;
+    }
+  }
+
+  /**
    * The active context only. A reset or a compaction moves the head, so earlier entries stay in
    * storage and in the recall index, but they are not this topic anymore.
    */
@@ -148,7 +172,9 @@ export class ThreadQuery {
     // Hard cap: 50 pages × 200 = 10,000 records. Only a topic longer than that is cut by it; nothing older
     // than the topic boundary is scanned anyway, because the scan stops as soon as the reset is seen.
     for (let page = 0; page < TRANSCRIPT_MAX_PAGES; page += 1) {
-      const chunk = await conversation.entries({ order: 'descending' }, TRANSCRIPT_PAGE, cursor, ctx);
+      const chunk = await this.entriesPage(conversation, { order: 'descending' }, TRANSCRIPT_PAGE, cursor);
+      // 会话不在库里了（见 `entriesPage` 的注释）：没有正文可返回。
+      if (!chunk) return { entries: [], truncated: false };
       const resetAt = chunk.items.findIndex((record) => record.kind === 'pi.reset');
       if (resetAt >= 0) {
         // The reset starts this topic and belongs to it; everything older is another topic.
@@ -234,7 +260,13 @@ export class ThreadQuery {
       anchor !== undefined ? 'ascending' : options.cursor?.order === 'ascending' ? 'ascending' : 'descending';
     const cursor = anchor === undefined ? options.cursor : undefined;
 
-    const page = await conversation.entries(anchor === undefined ? { order } : { order, minEntryId: anchor }, limit, cursor, ctx);
+    const page = await this.entriesPage(
+      conversation,
+      anchor === undefined ? { order } : { order, minEntryId: anchor },
+      limit,
+      cursor,
+    );
+    if (!page) return { ok: false, reason: 'conversation' };
     const records = page.items;
     // Bounds are inclusive, so a real anchor is the first record of such a scan. Anything else means that
     // id is not an entry of this conversation — including an id past the end, which scans to nothing.
@@ -319,7 +351,8 @@ export class ThreadQuery {
     for (;;) {
       const remaining = maxRecords - scanned;
       if (remaining <= 0) break;
-      const chunk = await conversation.entries({ order: 'descending' }, Math.min(TOPIC_PAGE, remaining), cursor, ctx);
+      const chunk = await this.entriesPage(conversation, { order: 'descending' }, Math.min(TOPIC_PAGE, remaining), cursor);
+      if (!chunk) return { ok: false, reason: 'conversation' };
       for (const record of chunk.items) {
         scanned += 1;
         const id = String(record.id);

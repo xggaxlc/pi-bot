@@ -159,19 +159,26 @@ const WORK_ITEMS_DDL = `
     resume_round INTEGER NOT NULL DEFAULT 0,
     scheduled_at INTEGER,
     skip_reason TEXT,
-    woken_at INTEGER
+    woken_at INTEGER,
+    -- R-17 段 2（D204）：删 Bot 时勾了「连同对话一起删」的标记（epoch ms，0 = 没清过）。行不删，账本要留。
+    purged_at INTEGER NOT NULL DEFAULT 0
   )`;
 
 /**
- * §3.1 的五列：`ALTER TABLE` 只能一列一条。默认值只用于「演练库已经按旧 DDL apply 过」——
- * 生产第一次启动走回填，五列从源行抄（`mapTaskToWorkItem` / `mapScheduledRunToWorkItem`）。
+ * §3.1 的五列**加上** R-17 段 2（D204）的 `purged_at`：`ALTER TABLE` 只能一列一条。默认值只用于
+ * 「演练库已经按旧 DDL apply 过」——生产第一次启动走回填，五列从源行抄（`mapTaskToWorkItem` /
+ * `mapScheduledRunToWorkItem`）；`purged_at` 的默认值 `0` 就是「这个 Bot 没被清过」，不需要回填。
+ *
+ * 常量改了名（`…_FIVE_…` → `…_LEDGER_…`）是因为它已经不止五列；`ensureWorkItemFiveColumns()` 的
+ * **函数名保留**：三个调用点用的是「缺列就补」这件事，加一列不改变它。
  */
-const WORK_ITEM_FIVE_COLUMN_ALTERS: readonly { column: string; sql: string }[] = [
+const WORK_ITEM_LEDGER_COLUMN_ALTERS: readonly { column: string; sql: string }[] = [
   { column: 'failure_reason', sql: "ALTER TABLE work_items ADD COLUMN failure_reason TEXT NOT NULL DEFAULT ''" },
   { column: 'resume_round', sql: 'ALTER TABLE work_items ADD COLUMN resume_round INTEGER NOT NULL DEFAULT 0' },
   { column: 'scheduled_at', sql: 'ALTER TABLE work_items ADD COLUMN scheduled_at INTEGER' },
   { column: 'skip_reason', sql: 'ALTER TABLE work_items ADD COLUMN skip_reason TEXT' },
   { column: 'woken_at', sql: 'ALTER TABLE work_items ADD COLUMN woken_at INTEGER' },
+  { column: 'purged_at', sql: 'ALTER TABLE work_items ADD COLUMN purged_at INTEGER NOT NULL DEFAULT 0' },
 ];
 
 /** D137 的五个 + 替旧热路径的三个 + C1-f2 的槽位唯一索引 + §3.1 的 `executor_dm_id`，与回填同一事务。 */
@@ -219,8 +226,9 @@ export function createWorkItemsSchema(db: DatabaseSync): void {
 }
 
 /**
- * §3.1 的五列：`PRAGMA table_info` 缺了就 `ALTER`。新库走 `CREATE TABLE` 已经有列，这里是空操作；
- * 只对「已经按旧 DDL apply 过」的演练库有意义。列顺序不保证与 `CREATE TABLE` 一致。
+ * §3.1 的五列 + R-17 段 2（D204）的 `purged_at`：`PRAGMA table_info` 缺了就 `ALTER`。新库走
+ * `CREATE TABLE` 已经有列，这里是空操作；只对「已经按旧 DDL apply 过」的演练库有意义。
+ * 列顺序不保证与 `CREATE TABLE` 一致。
  *
  * 单独导出：启动闸门在「水线干净 → 跳过」那条路上也要补一次——只补 schema、不碰数据，
  * 否则一个按旧 DDL apply 过的副本会在切读之后读到不存在的列。
@@ -231,7 +239,7 @@ export function ensureWorkItemFiveColumns(db: DatabaseSync): void {
       String(row.name),
     ),
   );
-  for (const alter of WORK_ITEM_FIVE_COLUMN_ALTERS) {
+  for (const alter of WORK_ITEM_LEDGER_COLUMN_ALTERS) {
     if (!columns.has(alter.column)) db.exec(alter.sql);
   }
 }

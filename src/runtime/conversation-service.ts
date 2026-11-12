@@ -23,6 +23,7 @@ import { createLogger } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
 import { AppThread } from './docs.js';
 import type { ThreadDoc } from './docs.js';
+import { isUnknownConversation } from './delete-cascade.js';
 import { conversationIdOf, conversationKey } from './ids.js';
 import { countsAsUnread, QUEUED_FILE_LINE } from './live-view.js';
 import type { createLiveView } from './live-view.js';
@@ -839,10 +840,18 @@ export class ConversationService {
     if (!conversation) {
       return { conversationId, running: false, partial: '', partialThinking: '', tools: [], compactions: [], compactionFailure: null };
     }
-    const watch = await conversation.watch(ctx);
-    const state = this.liveFrom(watch.value);
-    await watch.stop();
-    return state;
+    // R-17 段 2（D204）：被「连同对话一起删」清掉的会话，本进程缓存里可能还有记录（见
+    // `isUnknownConversation`），`watch` 会抛 `Unknown conversation` —— 那是「没有这条会话」，给空状态；
+    // 别的错误照旧抛。
+    try {
+      const watch = await conversation.watch(ctx);
+      const state = this.liveFrom(watch.value);
+      await watch.stop();
+      return state;
+    } catch (error) {
+      if (!isUnknownConversation(error)) throw error;
+      return { conversationId, running: false, partial: '', partialThinking: '', tools: [], compactions: [], compactionFailure: null };
+    }
   }
 
   /** Detach from a conversation's view, stopping its watch and clearing subscriptions. */
