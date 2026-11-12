@@ -515,7 +515,7 @@ export class Platform {
       terminal: (work) => this.deliverTerminalWork(work, ledger, shape),
       // G-7：取消也是这一轮的终态（`afterRun` 在 abort 时不跑），花费照记；游标保证不重复。
       cancel: async (work) => {
-        await this.postUsage(work.workerConversationId);
+        await this.usagePost(work.workerConversationId);
         await ledger.ports.cancel(work);
       },
       routine: (work) => ledger.ports.routine(work),
@@ -762,7 +762,7 @@ export class Platform {
   ): Promise<void> {
     // G-7 的工单 / 分身挂点：`afterRun` 只覆盖「正常答完」的一轮，失败 / 撞轮次上限 / 模型报错的那一轮靠这里补记
     // （否则会话不再跑，那段花费就永远不入账）。重放安全：游标是幂等键。
-    await this.postUsage(delivery.workerConversationId);
+    await this.usagePost(delivery.workerConversationId);
     if (delivery.kind !== 'routine_run' && this.holdsReceipt(delivery)) {
       const row = this.db.db.prepare('SELECT completed_at FROM work_items WHERE id = ?').get(delivery.workId) as
         | { completed_at?: unknown }
@@ -968,18 +968,6 @@ export class Platform {
   }
 
   /**
-   * G-7 用量采集（R-01 段 2）：把这个会话 `pi.usage` 的增量记进 `usage_daily`。
-   *
-   * 点是三处（`usage-post.ts` 文件头）：`generation.afterRun` 钩子（`plugins/usage.ts`，DM 只有这一处看得见）、
-   * 工单 / 分身的终态与取消口、定时运行的终态口。都调它——**幂等**，同一段花费读第二遍差量恒为 0。
-   *
-   * 永不抛：`createUsagePost` 内部已把失败降级成一行 `warn`（记账失败不能拖垮结算）。
-   */
-  async postUsage(conversationId: string): Promise<void> {
-    await this.usagePost(conversationId);
-  }
-
-  /**
    * 定时运行的交付（`delivery.routine`）：**先结算，再通知**。
    *
    * 两段都是 `SchedulerService` 的薄口，本方法不实现任何一样：
@@ -990,7 +978,7 @@ export class Platform {
    */
   private async deliverRoutineWork(work: WorkDelivery): Promise<void> {
     // G-7 的定时运行挂点：completed / failed / cancelled 都经过这里（`afterRun` 不覆盖失败与中止）。
-    await this.postUsage(work.workerConversationId);
+    await this.usagePost(work.workerConversationId);
     const info: ScheduledRunDelivery = {
       scheduleId: work.scheduleId ?? '',
       runId: work.runId ?? work.workId,
@@ -1316,7 +1304,7 @@ export class Platform {
       environmentsPool: this.environmentsPool,
       whoIs: (conversationId) => platform.whoIs(conversationId),
       botIdOf: (conversationId) => platform.threads.botIdOf(conversationId),
-      recordUsage: (conversationId) => platform.postUsage(conversationId),
+      recordUsage: (conversationId) => platform.usagePost(conversationId),
       assignTask: (input) => platform.assignTask(input),
       messageTask: (input) => platform.messageTask(input),
       continueTask: (input) => platform.continueTask(input),

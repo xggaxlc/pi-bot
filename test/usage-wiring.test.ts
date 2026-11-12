@@ -128,6 +128,12 @@ process.env.PI_BOT_NO_SERVE = '1';
 process.env.PI_MODELS_PATH = modelsPath;
 
 const { platform } = await import('../src/server.js');
+/**
+ * 收口本身（`AppThread` 读 + 差量函数）挂在 `Platform` 的私有字段 `usagePost` 上：M-g 的用例把 `Platform` 的公开方法
+ * 逐个钉死（`test/mg-memory-service.test.ts`），所以这里不为测试加一个公开方法，按 `compaction-gate.test.ts` 的先例
+ * 从字段上取——测的是**真**收口，不是复制一份。
+ */
+const usagePost = (platform as unknown as { usagePost: (conversationId: string) => Promise<unknown> }).usagePost;
 const { conversationIdOf } = await import('../src/runtime/ids.js');
 const ctx = BACKGROUND_CONTEXT;
 const PROVIDER = 'scripted';
@@ -235,8 +241,8 @@ test('重放同一轮的收口：游标挡住，calls 与四个 token 列都不�
   const cursorBefore = cursorOf(dmCase.dmId)!;
 
   // 收尾跑两次 = 同一轮被重放两次（`afterRun` 与 `deliverTerminalWork` 就是这么叠加的）。
-  await platform.postUsage(dmCase.dmId);
-  await platform.postUsage(dmCase.dmId);
+  await usagePost(dmCase.dmId);
+  await usagePost(dmCase.dmId);
 
   const after = usageRows(dmCase.botId)[0]!;
   assert.equal(after.calls, before.calls, 'calls 不能被重放加一遍');
@@ -288,7 +294,7 @@ test('一轮里发生压缩：压缩那次调用也进差量（calls > 1）', as
   const compacting = await conversation!.compact(undefined, ctx);
   await platform.harnessInstance.waitForTask(compacting, ctx);
 
-  await platform.postUsage(dmId);
+  await usagePost(dmId);
 
   const rows = usageRows(botId);
   assert.equal(rows.length, 1);
