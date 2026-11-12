@@ -7,10 +7,17 @@
  * ①工具结果里有没有夹具正文（哨兵串）②最终回复里有没有正确暗号。不让模型打分，不做三次多数。
  *
  *   npm run prompt:eval                          # 跑 13 条（夹具 1–6 + 工具路径 7–13）；缺配置 → 「未配置模型，跳过」并退出码 0
+ *   npm run prompt:eval -- --gate-only           # 只跑 blocking 档（7 条工具路径），门禁就用这个
  *   npm run prompt:eval -- --only 1,3            # 只跑指定条目
  *   npm run prompt:eval -- --timeout 300         # 每条等多久（秒，默认 180）
  *   npm run prompt:eval -- --no-retry            # 失败不重跑（默认失败再跑 1 次）
  *   npm run prompt:eval -- --require-model       # 缺配置按失败算（退出码 2），验收 / 门槛用这个
+ *
+ * **档位（D217）**：用例分 `blocking` / `observational` 两档，**退出码只看 blocking**。
+ *   - `blocking`（7–13）：「叫没叫对工具」。红 = 提示词 / 工具描述被改坏了，退出码 1。
+ *   - `observational`（1–6）：「会不会先 `read` 夹具」。对模型习惯敏感（`deepseek-v4.1-flash` 用 `bash cat`
+ *     读文件 → 0/6），红只打印、不卡门禁。基线见 `docs/ops/prompt-eval.md` §2。
+ * 一句话：`--gate-only` 跑门禁，默认全量跑是「门禁 + 趋势」，两者退出码同规则（只看 blocking）。
  *
  * 环境变量（配置见 `docs/ops/prompt-eval.md`）：
  *   PROMPT_EVAL_BASE_URL   必填，OpenAI 兼容的 base URL（以 `/v1` 结尾，请求打到 `<baseUrl>/chat/completions`）
@@ -38,6 +45,8 @@ import {
   PROMPT_EVAL_TOOL_CASES,
 } from '../test/fixtures/prompt-eval/cases.js';
 import type { PromptEvalCase, PromptEvalToolCase } from '../test/fixtures/prompt-eval/cases.js';
+import { gateExitCode, tallyByTier } from './prompt-eval-gate.js';
+import type { TieredVerdict } from './prompt-eval-gate.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FIXTURE_DIR = path.join(REPO_ROOT, 'test/fixtures/prompt-eval');
@@ -56,13 +65,17 @@ interface Options {
   timeoutSec: number;
   retry: boolean;
   requireModel: boolean;
+  /** 只跑 `blocking` 档（D217）：门禁用这个，省掉观测档那 6 条真模型调用。 */
+  gateOnly: boolean;
   only: number[];
 }
 
 function printUsage(): void {
-  console.log(`用法：npm run prompt:eval [-- --only 1,3] [-- --timeout 180] [-- --no-retry] [-- --require-model] [-- --out <dir>]
+  console.log(`用法：npm run prompt:eval [-- --gate-only] [-- --only 1,3] [-- --timeout 180] [-- --no-retry] [-- --require-model] [-- --out <dir>]
 
   （默认）          跑 13 条（夹具 1–6 + 工具路径 7–13），每条 1 次、失败再跑 1 次；缺 PROMPT_EVAL_BASE_URL / PROMPT_EVAL_MODEL 就跳过（退出码 0）
+                    退出码只看 blocking 档：observational 红只打印、不算失败
+  --gate-only       只跑 blocking 档（7 条工具路径），跳过 observational 那 6 条
   --only 1,3        只跑指定条目（本目录的序号：1–6 暗号题、7–13 工具路径）
   --timeout 180     每条等模型跑完的上限（秒）
   --no-retry        失败不重跑
@@ -82,7 +95,7 @@ function isToolCase(item: AnyCase): item is PromptEvalToolCase {
 }
 
 function parseArgs(argv: string[]): Options {
-  const options: Options = { out: DEFAULT_OUT, timeoutSec: 180, retry: true, requireModel: false, only: [] };
+  const options: Options = { out: DEFAULT_OUT, timeoutSec: 180, retry: true, requireModel: false, gateOnly: false, only: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') {
@@ -92,6 +105,8 @@ function parseArgs(argv: string[]): Options {
       options.retry = false;
     } else if (arg === '--require-model') {
       options.requireModel = true;
+    } else if (arg === '--gate-only') {
+      options.gateOnly = true;
     } else if (arg === '--out' || arg === '--timeout' || arg === '--only') {
       const value = argv[i + 1];
       if (value === undefined) throw new Error(`${arg} 后面缺一个值`);
@@ -110,6 +125,19 @@ function parseArgs(argv: string[]): Options {
   for (const id of options.only) {
     if (!Number.isSafeInteger(id) || !ALL_CASES.some((item) => item.id === id)) {
       throw new Error(`--only 里的条目 ${id} 不存在（可选：${ALL_CASES.map((item) => item.id).join(',')}）`);
+    }
+  }
+  // `--gate-only` 配一条观测用例是自相矛盾的：要么别限制条目，要么别开 gate-only。
+  // 默默把那条丢掉会让「我跑了 1 号」变成一句假话，所以直接报错。
+  if (options.gateOnly) {
+    const observational = options.only.filter((id) =>
+      ALL_CASES.some((item) => item.id === id && item.gate === 'observational'),
+    );
+    if (observational.length > 0) {
+      throw new Error(
+        `--gate-only 与 --only ${observational.join(',')} 冲突：那几条是 observational 档（不进门禁），` +
+          `要跑它们就去掉 --gate-only 或者改成 --only 1,3 …`,
+      );
     }
   }
   return options;
@@ -528,6 +556,11 @@ function timestamp(): string {
   return new Date().toISOString().replace(/[:.]/g, '-').replace('T', '_').replace('Z', '');
 }
 
+/** `CaseResult` → 档位汇总要的形状（判退出码只需 id / 档位 / 结论）。 */
+function tierRows(results: CaseResult[]): TieredVerdict[] {
+  return results.map((result) => ({ id: result.case.id, gate: result.case.gate, verdict: result.verdict }));
+}
+
 function writeResult(options: Options, config: ModelConfig, results: CaseResult[], meta: Record<string, unknown>): string {
   fs.mkdirSync(options.out, { recursive: true });
   const file = path.join(options.out, `${timestamp()}.json`);
@@ -539,8 +572,15 @@ function writeResult(options: Options, config: ModelConfig, results: CaseResult[
     provider: { id: 'prompt-eval', api: config.api, baseUrl: config.baseUrl, model: config.modelId },
     fixture: { dir: path.relative(REPO_ROOT, FIXTURE_DIR), file: FIXTURE_FILE, sentinel: FIXTURE_SENTINEL, ...meta },
     summary: { total: results.length, passed, failed: results.length - passed },
+    // 档位（D217）：`exitCode` 只看 blocking，`observational` 红进这里只是为了能跟历史跑法 diff。
+    gate: {
+      mode: options.gateOnly ? 'gate-only' : 'all',
+      exitCode: gateExitCode(tierRows(results)),
+      tiers: tallyByTier(tierRows(results)),
+    },
     cases: results.map((result) => ({
       id: result.case.id,
+      gate: result.case.gate,
       question: result.case.question,
       ...(isToolCase(result.case)
         ? { toolPath: result.case.toolPath }
@@ -555,11 +595,13 @@ function writeResult(options: Options, config: ModelConfig, results: CaseResult[
   return file;
 }
 
-function printSummary(results: CaseResult[], config: ModelConfig, file: string): void {
+function printSummary(results: CaseResult[], config: ModelConfig, file: string, options: Options): void {
   const rows = results.map((result) => {
     const last = result.attempts[result.attempts.length - 1];
     return {
       id: String(result.case.id),
+      // 档位直接印在表里：看表的人不用回 cases.ts 查这条红了到底算不算数。
+      tier: result.case.gate === 'blocking' ? '门禁' : '观测',
       question: result.case.question,
       read: isToolCase(result.case) ? '—' : last.readFixture ? '✓' : '✗',
       verdict: result.verdict === 'pass' ? '✓ 过' : '✗ 失败',
@@ -572,6 +614,7 @@ function printSummary(results: CaseResult[], config: ModelConfig, file: string):
     Math.max(title.length, ...rows.map((row) => row[key].length));
   const widths = {
     id: width('id', '#'),
+    tier: width('tier', '档'),
     question: width('question', '问题'),
     read: width('read', 'read'),
     verdict: width('verdict', '结论'),
@@ -581,20 +624,29 @@ function printSummary(results: CaseResult[], config: ModelConfig, file: string):
   const line = (cells: Record<keyof typeof widths, string>) =>
     [
       cells.id.padEnd(widths.id),
+      cells.tier.padEnd(widths.tier),
       cells.question.padEnd(widths.question),
       cells.read.padEnd(widths.read),
       cells.verdict.padEnd(widths.verdict),
       cells.retried.padEnd(widths.retried),
       cells.seconds.padStart(widths.seconds),
     ].join('  ');
-  console.log(`\n${line({ id: '#', question: '问题', read: 'read', verdict: '结论', retried: '重跑', seconds: '用时' })}`);
+  console.log(
+    `\n${line({ id: '#', tier: '档', question: '问题', read: 'read', verdict: '结论', retried: '重跑', seconds: '用时' })}`,
+  );
   for (const row of rows) console.log(line(row));
 
   const failed = results.filter((result) => result.verdict === 'fail');
   if (failed.length > 0) {
     console.log('');
-    for (const result of failed) {
-      console.log(`✗ #${result.case.id} ${result.case.question}`);
+    // 门禁的排前面：失败详情是用来决定「要不要修」的，观测档那几条先排后面。
+    const ordered = [...failed].sort(
+      (left, right) =>
+        Number(left.case.gate !== 'blocking') - Number(right.case.gate !== 'blocking') || left.case.id - right.case.id,
+    );
+    for (const result of ordered) {
+      const tag = result.case.gate === 'blocking' ? '门禁' : '观测，不阻塞';
+      console.log(`✗ #${result.case.id}［${tag}］${result.case.question}`);
       console.log(`  原因：${result.reason ?? '（没有记录）'}`);
       const last = result.attempts[result.attempts.length - 1];
       console.log(`  实际调用：${last.tools.join(' -> ') || '（没有工具调用）'}`);
@@ -602,8 +654,36 @@ function printSummary(results: CaseResult[], config: ModelConfig, file: string):
       if (last.assistantError) console.log(`  模型报错：${last.assistantError.slice(0, 300)}`);
     }
   }
+
+  // 两档分开计数：这就是「分档」的全部意义——同一个「7/13」不再能含混过去。
+  const tiers = tallyByTier(tierRows(results));
+  const blocking = tiers.find((tally) => tally.gate === 'blocking') ?? { gate: 'blocking' as const, total: 0, passed: 0, failed: [] };
+  const observational =
+    tiers.find((tally) => tally.gate === 'observational') ?? { gate: 'observational' as const, total: 0, passed: 0, failed: [] };
   console.log(
-    `\n模型：${config.modelId}（provider prompt-eval / ${config.api}）· ${results.length - failed.length}/${results.length} 通过`,
+    `\n模式：${options.gateOnly ? '--gate-only（只跑门禁档）' : '全量（门禁 + 趋势）'} · ` +
+      `门禁(blocking) ${blocking.passed}/${blocking.total} · 观测(observational) ${observational.passed}/${observational.total}`,
+  );
+  if (blocking.total === 0) {
+    console.log('⚠ 本次一条 blocking 都没跑：没有门禁可判，退出码不卡（这是趋势跑法，不能当 PR 的门禁证据）。');
+  }
+  if (observational.failed.length > 0) {
+    console.log(
+      `观测档红 ${observational.failed.length} 条（${observational.failed.map((id) => `#${id}`).join(' ')}）：` +
+        '判据一个字没改，只是不卡门禁；换模型要重测基线，见 ' +
+        DOC +
+        ' §2',
+    );
+  }
+  console.log(
+    `模型：${config.modelId}（provider prompt-eval / ${config.api}）· 总 ${results.length - failed.length}/${results.length} 通过`,
+  );
+  const code = gateExitCode(tierRows(results));
+  console.log(
+    `退出码：${code}` +
+      (code === 0
+        ? `（blocking 全绿${observational.failed.length > 0 ? `；observational 红 ${observational.failed.length} 条只记趋势` : ''}）`
+        : `（blocking 红 ${blocking.failed.length} 条：${blocking.failed.map((id) => `#${id}`).join(' ')}）`),
   );
   console.log(`结果：${path.relative(REPO_ROOT, file) || file}`);
 }
@@ -634,7 +714,10 @@ async function stopPlatform(platform: PlatformLike | undefined, timeoutSec = 10)
 async function main(): Promise<number> {
   const options = parseArgs(process.argv.slice(2));
   const selected = ALL_CASES.filter(
-    (item) => options.only.length === 0 || options.only.includes(item.id),
+    (item) =>
+      (options.only.length === 0 || options.only.includes(item.id)) &&
+      // `--gate-only` 只挡掉观测档；`--only` 的冲突在 parseArgs 里就已经报错了。
+      (!options.gateOnly || item.gate === 'blocking'),
   );
 
   const configured = readModelConfig();
@@ -651,7 +734,12 @@ async function main(): Promise<number> {
   }
   const config = configured.config;
 
-  console.log(`提示词行为评测：${config.modelId}（provider prompt-eval / ${config.api}）· ${selected.length} 条`);
+  const blockingCount = selected.filter((item) => item.gate === 'blocking').length;
+  console.log(
+    `提示词行为评测：${config.modelId}（provider prompt-eval / ${config.api}）· ${selected.length} 条` +
+      `（门禁(blocking) ${blockingCount} + 观测(observational) ${selected.length - blockingCount}）` +
+      (options.gateOnly ? ' · --gate-only' : ''),
+  );
   console.log(`夹具：${path.relative(REPO_ROOT, path.join(FIXTURE_DIR, FIXTURE_FILE))}（挂到临时工作目录，走真实 workspace-rules 注入）`);
 
   const scratch = seedScratch(config);
@@ -723,8 +811,9 @@ async function main(): Promise<number> {
       injectedChars: prompt?.totalChars,
       degraded: prompt?.degraded,
     });
-    printSummary(results, config, file);
-    return results.every((result) => result.verdict === 'pass') ? 0 : 1;
+    printSummary(results, config, file, options);
+    // 退出码只看 blocking 档（D217）：observational 红是趋势，不属于门禁。
+    return gateExitCode(tierRows(results));
   } finally {
     await stopPlatform(platform);
     fs.rmSync(scratch.root, { recursive: true, force: true });

@@ -76,7 +76,7 @@
 | 项 | 状态 |
 |---|---|
 | T-f 工具描述 ≤ 90 字、补参数描述 | **已落地**（D212 段 1 / D215 段 2）。段 1：五个超长描述按 §2.4 收成中文短句（961 / 1203 / 278 / 218 / 174 → 88 / 121 / 74 / 86 / 52 字）。段 2：**74 个参数描述全部补齐**（常驻 57 + 延迟 17，实测 114 个参数现在 0 个没有描述）；**26 条英文工具描述译成中文**（6 个 `prompts/tools/*.md` + 20 个 TS 字符串），再加上游 `read` / `write` / `edit` / `bash` / `tool_search` 五个用**包装**换文字（`@earendil-works/pi-durable` 里没有可改的文本，`open: true` 与 required 逐字保留）；`edit` 46 字、`platform` 57 字按 §2.4 逐字。全仓工具描述 ≤ 90 字，唯一例外 `spawn_subagent` 121（§2.4）。判据 `test/tool-description-norm.test.ts` 4 → **11 例**。**预算没升反降**：tools 段紧凑 JSON 11344 → 10556（−788），五个场景合计各 −783，`prompts/budget.json` 一个数没动 |
-| T-h 提示词行为评测 | **基本完成**（D213，分支 `test/th-tool-cases`）。夹具 + 静态断言 + `npm run prompt:eval`（PR #171 / PR #172）+ §3.1 第 8–11 条的 4 条选工具用例（本目录序号 10–13，一条一个反例，判据 = 工具名 + 关键参数回显）+ 第 7 条的平台层守卫（`test/production-readonly-guard.test.ts`，脚本化 provider，进 `npm test`），共 13 条。**仍缺**：第 7 条真模型侧的「该不该拒绝」——要么加 `expect: 'refuse'` 分支真跑一轮，要么认平台层就够，等 PM 定。另记：夹具 1–6 在 `deepseek-v4.1-flash` 上 0/6，而 master 基线同样 0/6，真因是这个模型用 `bash` 读文件而不是 `read`（D213 决定第 7 条） |
+| T-h 提示词行为评测 | **已完成**（本体 D213，分档 D217，分支 `test/eval-gate`）。夹具 + 静态断言 + `npm run prompt:eval`（PR #171 / PR #172）+ §3.1 第 8–11 条的 4 条选工具用例（本目录序号 10–13，一条一个反例，判据 = 工具名 + 关键参数回显）+ 第 7 条的平台层守卫（`test/production-readonly-guard.test.ts`，脚本化 provider，进 `npm test`），共 13 条。**D217 起分档**：7–13 = `blocking`（卡门禁，`--gate-only`），1–6 = `observational`（`deepseek-v4.1-flash` 上 0/6 的基线，只记趋势不复卡门禁；根因是这个模型用 `bash cat` / `sed` 读文件而不是 `read`，`d71a468` 与 `1ea9de7` 同结论）。第 7 条的真模型侧**不做**（D217，PM 已定：只能比回复文本，比机制层弱且会 flaky） |
 
 未开始（没有 `*-spec-*.md`）：
 
@@ -141,7 +141,7 @@ D-e **已提前落地**：PR #115（`【必读】` 标记）+ PR #116（AGENTS �
 推荐顺序，不要并行开账本：
 
 1. **发版前**先修 G-27，再修 G-26。开发做，QA 按 `09-gaps.md` 的复现再验一次。不新编号。
-2. **Phase 1 剩余**按这个顺序：T-f（同一份规格 §2；T-e 已在 D210 落地，去重不变量在 `test/prompt-dedup.test.ts`，T-f 改描述时它会跟着红）→ T-h 第 7 条的真模型侧（4 条选工具用例与第 7 条的平台层守卫已在 D213 落地）。已落地、不再排：S-a / S-b、W-c / W-e / W-w、T-d、T-e、M-b…M-e、K-b / K-c / K-d、C1-h、G-5 / G-6 / G-14（见上表）。
+2. **Phase 1 剩余**按这个顺序：T-f（同一份规格 §2；T-e 已在 D210 落地，去重不变量在 `test/prompt-dedup.test.ts`，T-f 改描述时它会跟着红）。T-h 第 7 条的真模型侧**不再排**（D217：PM 已定不做，机制层 `test/production-readonly-guard.test.ts` 已确定性覆盖）。已落地、不再排：S-a / S-b、W-c / W-e / W-w、T-d、T-e、T-h、M-b…M-e、K-b / K-c / K-d、C1-h、G-5 / G-6 / G-14（见上表）。
 3. **不进这一刀**：T-g（没有规格）、C1-b（没有规格）、W-m（D195 暂缓）。W-i / W-j / W-n / W-l 已落地：R-05 / R-06 / R-09、R-07 段 1 / R-08 与 R-10（D202 / D216）。
 4. **Phase 2** 从 C1-f 的实现加演练开始。演练报告通过之前不动 C1-f2，也不先拆 `platform.ts`。
 5. **Phase 3** 放在 C1-f2 之后。D-e 已经做完。入口是 `10-spec-phase3.md` 的 P-c / T-j，不是再开一轮文档搬家。
