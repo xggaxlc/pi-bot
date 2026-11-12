@@ -70,11 +70,8 @@ const ALLOWED: readonly AllowedRepeat[] = [
     reason:
       'K-d §4 有意共用常量 SKILL_SAVE_HINT（src/domain/skills-index.ts:30）：索引那句与 skill_save 的描述逐字同源，就是为了不许说法漂移；删 system 那句会让索引不再提示保存技能，删 description 那句是改工具描述（T-f 的范围）',
   },
-  {
-    text: '上图 / 附件 / 截图见上',
-    reason:
-      '规格 §1.2 逐条论证过两处都留：system 那句（prompts/kernel/send-file.md）覆盖所有有 send_file 的会话，description 那句（prompts/tools/send_file.md）是英文上下文里的同一句；收掉 description 那一句属于 T-f §2.4 改工具描述，T-e 一行不动',
-  },
+  // 「上图 / 附件 / 截图见上」那条在 T-f 段 1（D212）删掉了：§2.4 把 `prompts/tools/send_file.md` 里那句收掉，
+  // 只剩 `prompts/kernel/send-file.md` 一处，重复消失后这条名单条目就过期了（`允许名单不是摆设` 会把它抓出来）。
 ];
 
 // -----------------------------------------------------------------------------
@@ -452,9 +449,15 @@ test('允许名单不是摆设：每条豁免都仍被检出、两边都还在�
 });
 
 test('失败信息能指到源文件:行号（红了要能直接去删，不用再 grep）', () => {
-  const picture = sourceHits('上图 / 附件 / 截图见上').join('\n');
-  assert.match(picture, /prompts\/kernel\/send-file\.md:\d+/, picture);
-  assert.match(picture, /prompts\/tools\/send_file\.md:\d+/, picture);
+  // 「上图 / 附件 / 截图见上」原本是这条用例的夹具（`prompts/kernel/send-file.md` 与 `send_file` 的
+  // description 各一份）。T-f 段 1（D212）按规格 §2.4 / §2.6 把 description 那一份收掉了，重复随之消失 ——
+  // 夹具换成一份合成副本，报告里两侧仍然要能指到快照的文件:行号。
+  const sentence = '派生夹具：这一句话是故意在系统提示与工具描述里各写一份的。';
+  const dir = copyWith({
+    'assistant-dm': (text) => injectIntoDescription(injectIntoSection(text, 'instructions', sentence), 'send_file', sentence),
+  });
+  const picture = report('合成副本里的重复：', disallowed(readSnapshots(dir)));
+  assert.match(picture, /test\/__snapshots__\/prompts\/assistant-dm\.txt:\d+/, picture);
 
   // 共用常量那一条：原文只在常量定义里写一次，description 是 `${SKILL_SAVE_HINT}` 拼出来的 ——
   // 这正是它进允许名单的理由（K-d §4），所以这里顺带把「还在共用同一个常量」也锁住。

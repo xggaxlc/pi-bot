@@ -1,1 +1,1 @@
-向用户报一条短进展，不结束当前回合。kind 省略时是 progress，只能是 progress、result、decision、blocked、plan_change。在主会话里写到这条聊天；在工单或分身会话里写到上一级会话的工作卡，不直接写到用户的聊天。decision 要带 2 到 4 个 options（label，最多一个 recommended）。定时运行里不要用 decision。level 已废弃，传了也会被忽略。
+推一条进展，不结束这一轮。DM 里写进这段对话；工单或分身里写到上一级会话的工作卡。定时运行写进自己的会话，且不能用 decision。kind 省略是 progress。
