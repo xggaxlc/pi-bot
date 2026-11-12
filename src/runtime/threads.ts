@@ -1,6 +1,6 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { AgentDoc, configure } from '@earendil-works/pi-durable';
-import type { AgentChange, Conversation, ConversationId, Extension, Tx } from '@earendil-works/pi-durable';
+import { AgentDoc, AssistantEntry, LiveDoc, configure } from '@earendil-works/pi-durable';
+import type { AgentChange, Conversation, ConversationId, Cursor, EntryRecord, Extension, Tx } from '@earendil-works/pi-durable';
 import type { Harness } from '@earendil-works/pi-durable';
 import type { DatabaseSync } from 'node:sqlite';
 import { DEFAULTS, PATHS } from '../config.js';
@@ -18,8 +18,14 @@ import { renderSkillIndex } from '../domain/skills-index.js';
 import { renderCapabilityPrompt, rigidBehaviorGuidelines } from './capabilities.js';
 import { loadEnvironments, type RemoteEnvironmentConfig } from '../domain/environments.js';
 import { renderPrompt } from '../prompts/render.js';
+import { FallbackMarks, classifyModelFailure, fallbackNoteText } from './model-fallback.js';
+import { MODEL_ERROR_REASON } from './turn-limit.js';
 
 const log = createLogger('threads');
+
+/** 翻多少页找「这个会话聊起来过没有」：一页 100 条，两页还全是失败的会话基本不存在。 */
+const ASSISTANT_SCAN_PAGES = 2;
+const ASSISTANT_SCAN_PAGE = 100;
 
 /** 提示词里描述「本机」时用真实平台，不要写死某个 OS：pi-bot 在 macOS / Linux 上都跑。 */
 function platformLabel(): string {
@@ -92,6 +98,8 @@ export class ThreadService {
     private readonly supportedThinkingLevels: (ref: ModelRef | string | undefined) => ThinkingLevel[],
     /** Snap a level onto what the ref's model supports; unchanged when it cannot be resolved. */
     private readonly clampThinkingLevel: (ref: ModelRef | string | undefined, level: ThinkingLevel) => ThinkingLevel,
+    /** `<provider>/<modelId>`（或目录里的裸 id）→ 目录里的引用；不在目录里就是 `undefined`（G-8 备用模型）。 */
+    private readonly resolveModel: (ref: string) => ModelRef | undefined,
     /**
      * Conversation ids some board row, subagent run, or cron worker still points at. A `kind: 'task'` thread in
      * that set is live work, not legacy junk (D131).
@@ -108,6 +116,107 @@ export class ThreadService {
    * conversation's bot without waiting on the index. `liveFrom()` needs exactly that: it must stay sync.
    */
   private readonly botIds = new Map<string, string>();
+
+  /**
+   * 「主模型宕了」的标记（G-8 / R-14 段 2）。按 Bot 一份，只在进程里，重启即没。
+   *
+   * 它只决定**还没有助手消息的会话**生在哪个模型上；已经在用的会话一个都不改（规格 §3）。写入点是
+   * `modelChoiceFor()`，读点是 `applyThread()`。
+   */
+  private readonly fallbackMarks = new FallbackMarks();
+
+  /** 目录里解析不到的备用模型只警告一次，不每轮刷日志。 */
+  private readonly warnedFallback = new Set<string>();
+
+  /** 这个 Bot 的主模型现在算不算「宕了」（用例读它来断言「额度类不置标记」）。 */
+  fallbackActive(botId: string): boolean {
+    return this.fallbackMarks.active(botId);
+  }
+
+  /**
+   * `bot.fallbackModel` → 目录里的引用。没配、或配了但目录里没有 → `undefined`（= 不启用）。
+   *
+   * 解析不了不能当「切过去」：`configure` 会写进一个模型目录里不存在的模型，之后每一轮都报错，比不切更糟。
+   */
+  private fallbackRef(bot: BotConfig): ModelRef | undefined {
+    const raw = bot.fallbackModel?.trim();
+    if (!raw) return undefined;
+    const ref = this.resolveModel(raw);
+    if (ref) return ref;
+    const key = `${bot.id}\u0000${raw}`;
+    if (!this.warnedFallback.has(key)) {
+      this.warnedFallback.add(key);
+      log.warn(`bot ${bot.id} 的备用模型「${raw}」不在模型目录里，按没配备用模型处理`);
+    }
+    return undefined;
+  }
+
+  /**
+   * 上一次 run 是怎么结束的（只有 `model_error` 才带得动判据）。
+   *
+   * `pi.live.runFailure` 会一直留到下一次 run 开始（底座的 `startRun` 才清它），所以 run 开始前读到的正是
+   * 「上一轮为什么失败」——这就是「再试一次」要用的那个信号，不需要我们包一层自己的重试循环。
+   */
+  private async lastModelError(conversationId: string): Promise<string | undefined> {
+    const live = await this.harness.snapshot(LiveDoc, conversationIdOf(conversationId), this.background);
+    const failure = live?.runFailure;
+    if (!failure || failure.reason !== MODEL_ERROR_REASON) return undefined;
+    return typeof failure.detail === 'string' ? failure.detail : '';
+  }
+
+  /**
+   * 这个会话「聊起来」过没有：有没有一条真正产出了内容的助手消息。
+   *
+   * 判据与界面一致（`live-view` 的 `isError`）：`stopReason === 'error'` 或带 `errorMessage` 的助手条目**不算**。
+   * 一次失败也会往转录里写一条助手条目（底座先 `appendAssistant` 再标 `model_error`），把它算成「已有助手消息」
+   * 会让备用模型永远切不上去 —— 而它恰恰就是我们要救的那种会话。
+   *
+   * 翻到上限还没找到，按「聊起来过」算：宁可这次不切，也不去动一个真在用的会话。
+   */
+  private async hasSuccessfulAssistant(conversationId: string): Promise<boolean> {
+    const conversation = await this.harness.conversation(conversationIdOf(conversationId), this.background);
+    if (!conversation) return false;
+    let cursor: Cursor | undefined;
+    for (let page = 0; page < ASSISTANT_SCAN_PAGES; page += 1) {
+      const chunk = await conversation.entries({ order: 'ascending' }, ASSISTANT_SCAN_PAGE, cursor, this.background);
+      if (chunk.items.some(isSuccessfulAssistant)) return true;
+      cursor = chunk.next;
+      if (!cursor) return false;
+    }
+    return true;
+  }
+
+  /**
+   * 这个会话这一轮该用哪个模型（G-8）。`model: undefined` = 主模型（Bot 自己的 / 目录默认）。
+   *
+   * 三条判据，顺序就是这个顺序：
+   * 1. 没配（或目录里解析不到）`fallbackModel` → 主模型，**一个额外读都不做**；
+   * 2. 这个会话已经在备用模型上 → 还是备用（切过就留着，不换回主模型）；
+   * 3. 主模型宕了（上一轮是可切的服务不可用类 `model_error`）**而且**这个会话还没有助手消息 → 备用，否则主模型。
+   *
+   * 「主模型宕了」这个标记只在这一处写：上一轮是**可切的**错误才置（额度 / 鉴权 / 窗口溢出不置）；仍绑在
+   * 主模型上的会话正常跑完一轮且没有 `runFailure` 就清（主模型回来了，新会话该回到主模型上）。
+   */
+  private async modelChoiceFor(
+    bot: BotConfig,
+    conversationId: string,
+    storedModel: ModelRef | undefined,
+  ): Promise<{ model: ModelRef | undefined; useFallback: boolean; switched: boolean }> {
+    const fallback = this.fallbackRef(bot);
+    if (!fallback) return { model: undefined, useFallback: false, switched: false };
+    if (sameModel(storedModel, fallback)) return { model: fallback, useFallback: true, switched: false };
+    const detail = await this.lastModelError(conversationId);
+    const switchable = detail !== undefined && classifyModelFailure(detail) === 'switchable';
+    if (switchable) this.fallbackMarks.mark(bot.id);
+    if (!this.fallbackMarks.active(bot.id)) return { model: undefined, useFallback: false, switched: false };
+    if (!(await this.hasSuccessfulAssistant(conversationId))) {
+      return { model: fallback, useFallback: true, switched: true };
+    }
+    // 已经聊起来了：不换。但它正常跑完一轮就说明主模型回来了。
+    const onMain = storedModel === undefined || sameModel(storedModel, bot.model ?? this.defaultModel());
+    if (detail === undefined && onMain) this.fallbackMarks.clear(bot.id);
+    return { model: undefined, useFallback: false, switched: false };
+  }
 
   /** Plugins for this bot, resolved through global → bot. */
   extensionsFor(bot: BotConfig): Extension[] {
@@ -141,9 +250,10 @@ export class ThreadService {
     thread: { kind: ThreadKind; title: string; depth: number; taskId?: string },
     /** Omitted at a freeze point, where the volatile facts are read live (see `liveFacts`). */
     facts: PromptFacts = this.liveFacts(bot),
+    /** 真正要用的模型；缺省是 Bot 自己的主模型。只有备用模型（G-8）会传进来。 */
+    model: ModelRef | undefined = bot.model ?? this.defaultModel(),
   ): AgentChange {
     const extensions = this.extensionsFor(bot);
-    const model = bot.model ?? this.defaultModel();
     // Resolve the working directory **once** and feed the same string to both the agent and its prompt (T-b, 08
     // §1.3): the cwd the tools run in and the "当前工作目录" line the model reads cannot disagree, because there is
     // only one lookup behind them. `workspace-rules` reads `input.agent.cwd`, so it follows the same value.
@@ -151,6 +261,8 @@ export class ThreadService {
     // 所有 Bot 拿到同一套工具：派活/改口/中止对每个 Bot 都一样。
     return {
       model,
+      // 思考档按**真正要用的那个模型**重钳（G-8）：备用模型的上限比主模型低时（比如只到 `medium`），
+      // 写进 `pi.agent` 的必须是钳过的值，不是 `bot.yaml` 里那个主模型才支持的档。
       thinkingLevel: this.effectiveThinkingLevel(bot, model),
       extensions,
       cwd,
@@ -280,7 +392,17 @@ export class ThreadService {
     await this.freezeSkillIndex(tx, conversationId, bot.id);
 
     // The stored agent choices: model, thinking level, plugins, cwd, turn cap, tool filter.
-    await configure(tx, conversationId, this.agentChangeFor(bot, { ...init, depth }, facts));
+    // G-8：主模型宕了（标记有效）时，新建的会话直接生在备用模型上，并留一句话说明为什么 —— 新会话没有助手消息，
+    // 换模型不会造成前后错位，这正是标记唯一的用处。
+    const fallback = this.fallbackRef(bot);
+    const useFallback = fallback && this.fallbackMarks.active(bot.id) ? fallback : undefined;
+    await configure(tx, conversationId, this.agentChangeFor(bot, { ...init, depth }, facts, useFallback));
+    if (useFallback) {
+      await tx.appendEntry(conversationId, {
+        kind: 'app.note',
+        data: { text: fallbackNoteText(useFallback), level: 'warn', at: Date.now() },
+      });
+    }
 
     // Seed the sync cache too: a conversation created in this process is resolvable immediately.
     this.botIds.set(conversationKey(conversationId), bot.id);
@@ -396,20 +518,38 @@ export class ThreadService {
         ? { peers: doc.frozenPeers ?? '', remote: doc.frozenRemote ?? '' }
         : undefined;
       const facts = frozen ?? this.liveFacts(bot);
-      const change = this.agentChangeFor(bot, identity, facts);
-      const expected = { cwd: change.cwd, maxTurns: change.maxTurns, instructions: change.instructions };
       const current = await this.harness.snapshot(AgentDoc, conversationIdOf(conversationId), this.background);
+      // G-8 备用模型（R-14 段 2）：只在**这个会话还没有助手消息**、而且主模型确实宕了（上一轮是可切的服务不可用类
+      // 错误）时，把它换到备用模型上。换过就留在备用上，不因为后面的成功又改回主模型。
+      // 没配（或目录里解析不到）备用模型的 Bot 走的是同一行代码，一个额外读都不做：反控 A 就是这条。
+      const choice = await this.modelChoiceFor(bot, conversationId, current?.model);
+      const change = this.agentChangeFor(bot, identity, facts, choice.model);
+      const expected = { cwd: change.cwd, maxTurns: change.maxTurns, instructions: change.instructions };
       const stale = current?.cwd !== expected.cwd;
       const turnsStale = current?.maxTurns !== expected.maxTurns;
       const instructionsStale = current?.instructions !== expected.instructions;
+      // 模型只在**会话里已经写过一个模型**时才比：启动回填出来的旧会话没有 `pi.agent.model`，拿主模型去「补齐」
+      // 会改掉它实际上一直在用的模型（规格 §3：「启动回填也不碰」）。
+      const modelStale = current?.model !== undefined && !sameModel(current.model, change.model);
       // A conversation created before K-f carries no skills snapshot either, and its section would render nothing at
       // all. Freeze it once here — the one place every run passes through — instead of on each turn: after this write
       // `takenAt` is non-zero and the section never touches the disk again.
       const skills = await this.harness.snapshot(AppSkills, conversationIdOf(conversationId), this.background);
       const skillsMissing = !skills?.takenAt;
-      if (!stale && !turnsStale && !instructionsStale && frozen && !skillsMissing) return false;
+      if (!stale && !turnsStale && !instructionsStale && !modelStale && !choice.switched && frozen && !skillsMissing) {
+        return false;
+      }
+      // 没走备用模型的会话交的仍是今天的三个字段（`expected`）：一个字节都不变，模型不碰。
+      const write = choice.useFallback ? change : expected;
       await this.harness.commit(async (tx) => {
-        await configure(tx, conversationIdOf(conversationId), expected);
+        await configure(tx, conversationIdOf(conversationId), write);
+        // 真换了模型才留那句话：每次 run 都写一条会把时间线刷成广告。
+        if (choice.switched) {
+          await tx.appendEntry(conversationIdOf(conversationId), {
+            kind: 'app.note',
+            data: { text: fallbackNoteText(choice.model as ModelRef), level: 'warn', at: Date.now() },
+          });
+        }
         if (!frozen) {
           const threadDoc = await tx.doc(AppThread, conversationIdOf(conversationId));
           threadDoc.frozenPeers = facts.peers;
@@ -681,6 +821,12 @@ export class ThreadService {
     const bot = this.store.requireBot(thread.botId);
     const snapshot = this.memory.snapshot(bot);
     const facts = this.liveFacts(bot);
+    // 一个冻结点不能把已经切到备用模型的会话改回主模型（G-8）：它写的是整个 `AgentChange`，包括模型。
+    const fallback = this.fallbackRef(bot);
+    const current = fallback
+      ? await this.harness.snapshot(AgentDoc, conversationIdOf(conversationId), this.background)
+      : undefined;
+    const keepFallback = fallback && sameModel(current?.model, fallback) ? fallback : undefined;
     const agent = this.agentChangeFor(
       bot,
       {
@@ -690,6 +836,7 @@ export class ThreadService {
         taskId: thread.taskId,
       },
       facts,
+      keepFallback,
     );
     await this.harness.commit(async (tx) => {
       await configure(tx, conversationIdOf(conversationId), agent);
@@ -728,4 +875,24 @@ export class ThreadService {
 
   /** `BACKGROUND_CONTEXT`: nothing we open is cancellable by a request. */
   private readonly background = BACKGROUND_CONTEXT;
+}
+
+/** 两个模型引用指向同一个模型？（任一方缺省 = 不是。） */
+function sameModel(a: ModelRef | undefined, b: ModelRef | undefined): boolean {
+  if (!a || !b) return false;
+  return a.provider === b.provider && a.modelId === b.modelId;
+}
+
+/**
+ * 一条助手条目算不算「真正产出了内容」。
+ *
+ * 与界面一个口径（`live-view` 的 `isError`）：`stopReason === 'error'` 或带 `errorMessage` 的都不算 —— 一次失败
+ * 也会写一条助手条目（底座先 `appendAssistant` 再标 `model_error`），把它算成「已有助手消息」会让备用模型永远切不上。
+ */
+function isSuccessfulAssistant(entry: EntryRecord): boolean {
+  if (!AssistantEntry.is(entry)) return false;
+  const messages = (entry.model ?? []) as readonly { role?: string; stopReason?: string; errorMessage?: string }[];
+  return messages.some(
+    (message) => message.role === 'assistant' && message.stopReason !== 'error' && !(message.errorMessage ?? '').trim(),
+  );
 }

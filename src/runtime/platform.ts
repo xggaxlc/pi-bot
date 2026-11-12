@@ -1218,6 +1218,9 @@ export class Platform {
       // Model capabilities come from the catalog, and both lookups are pure: `agentChangeFor` stays sync.
       (ref) => this.models.supportedThinkingLevels(ref),
       (ref, level) => this.models.clampThinkingLevel(ref, level),
+      // G-8 备用模型：`fallbackModel` 是一个模型引用字符串，解析成目录里的 `{provider, modelId}`。解析不到（目录里
+      // 没有这个模型、或写错了）就按没配处理，绝不把不存在的模型写进 `pi.agent`。
+      (ref) => this.models.resolve(ref),
       // Which task threads are still alive: a board row's dm, its work-order session, a private subagent
       // session, or a cron worker (D131). Read at call time — the board changes while the process runs. Two id
       // columns per row, not `SELECT *`: the prune needs the ids and nothing else (D136).
