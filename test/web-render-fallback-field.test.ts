@@ -179,7 +179,7 @@ test('非法值（缺斜杠 / 含空格 / 空段）→ 当场报错，并且一�
     'deepseek-v4.1-flash',
     'home/opencode-go/deep seek',
     'home//deepseek-v4.1-flash',
-    '/home/opencode-go',
+    '/home/opencode-go', // deploy-facts: allow（模型 id 片段，不是路径）
     'home/opencode-go/',
   ];
   for (const draft of bad) {

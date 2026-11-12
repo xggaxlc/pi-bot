@@ -390,9 +390,19 @@ test('⑤ 对账不符（一行只在新表）：--apply / --verify-only 都退�
 });
 
 test('⑥ 拒绝生产 / dev / 演练金样本目录：退出 2，且不碰文件', () => {
-  // 三个路径各一条：前两个只问判定函数（脚本是在 jp-arm 上跑的，不能让一个回归真的打开 dev 目录）
-  assert.ok(refuseKnownDataDir('/home/duwei/.pi-bot') != null, '生产目录没被拒绝');
-  assert.ok(refuseKnownDataDir('/home/ubuntu/pi-bot-dev-data') != null, 'dev 数据目录没被拒绝');
+  // 三个路径各一条：前两个只问判定函数（不能让一个回归真的打开 dev 目录）
+  assert.ok(refuseKnownDataDir('/home/user/.pi-bot') != null, '生产目录没被拒绝');
+  assert.ok(refuseKnownDataDir('/home/user/pi-bot-dev-data') != null, 'dev 数据目录没被拒绝');
+  // 本机额外登记的目录走环境变量，仓库里不写真实路径
+  const prevRefuse = process.env.PI_BOT_MIGRATE_REFUSE_DIRS;
+  process.env.PI_BOT_MIGRATE_REFUSE_DIRS = ['/srv/example/data', '/srv/example/other'].join(path.delimiter);
+  try {
+    assert.ok(refuseKnownDataDir('/srv/example/other') != null, '环境变量登记的目录没被拒绝');
+    assert.equal(refuseKnownDataDir('/srv/example/scratch'), null, '没登记的目录被误拒');
+  } finally {
+    if (prevRefuse === undefined) delete process.env.PI_BOT_MIGRATE_REFUSE_DIRS;
+    else process.env.PI_BOT_MIGRATE_REFUSE_DIRS = prevRefuse;
+  }
   // 第三条走完整 CLI：名字里带 pi-bot-rehearse-data 的目录，内容由本用例自己造
   const rehearse = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-rehearse-data-'));
   const botDb = path.join(rehearse, 'bot.db');
