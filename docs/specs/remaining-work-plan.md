@@ -417,7 +417,7 @@ R-13 的产出：把 R-01…R-18 的**现状**按 master 上的提交与文件�
 | R-09 | **已完成** | `69b435a`（#267，D199）：`web/src/features/settings/ScheduleTab.tsx`、`web/src/lib/scheduleTab.ts`；`test/web-render-schedule-tab.test.ts` |
 | R-10 | **未开始** | `web/src/features/settings/` 没有 `MemoryTab.tsx`，`web/src/lib/memoryMeta.ts` 也不存在；后端 `GET /api/memory/:scope` 已有 |
 | R-11 | **暂缓**（D195） | 没有实现提交；D195 写明不排期 |
-| R-12 | **未开始**（规格缺口仍在） | `web/src/features/board/{WorkCard,WorkCardDetail,RightTaskPanel}.tsx` 里没有停止动作；`web/src/lib/stoppableCount.ts` 只算「全部停止」按钮上的数字。`POST /api/tasks/:id/cancel` 已在 `src/routes/tasks.ts:94`，那是 C1-c 留下的接口，不等于这一单做完 —— 缺的是入口与 §3.5 那三行口径 |
+| R-12 | **已完成**（2026-11-12，PR #269） | D203：判定 / 文案 / 路由收在 `web/src/lib/workStop.ts` 一处，`WorkCard` 出「停止这一条」（`data-work-stop`），`test/stop-single.test.ts` 5 例（含「三条 running 停中间那条、另外两条仍 running」的正控与两次突变对照）。**复用既有的 `POST /api/tasks/:id/cancel`，后端一行没改** —— §3.5 问的三件事落地形状：接口就是这条老路由、回执写看板行 `progress`、与 `stopAllWork` 是两条独立写口（单条只碰目标子树）；口径写进 `docs/bot-collaboration-v2.md` |
 | R-13 | **本单** | 本 PR |
 | R-14 | **部分完成**：段 1 + 段 2（剩段 3：设置页 UI） | 段 1 `234c7b6` + `620770c`（#262，D194）：`BotConfig.fallbackModel` + `BOT_FIELDS` / `getBot`；段 2 `04128fa` + `5ef8605`（#268，D201，2026-11-12 才合）：`threads.ts` 的切换——判据 `classifyModelFailure()`、只在配置 `pi.agent` 那一次换、已有助手消息的会话不换；两段各有用例（`test/fallback-model.test.ts`）。段 3 未做：设置页里给 Bot 选备用模型 |
 | R-15 | **未开始** | `src/log.ts` 没有 `botId` / `conversationId` / `taskId` / `traceId` 字段；`test/log-context.test.ts` 不存在 |
