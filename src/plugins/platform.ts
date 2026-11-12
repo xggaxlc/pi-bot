@@ -16,20 +16,15 @@ export function createPlatformPlugin(services: PluginServices) {
   const platformTool = defineTool({
     name: 'platform',
     deferred: true,
-    description:
-      'Platform management tool. Manage bots, groups, and inspect available models. Actions: ' +
-      '`bots.create` (create a new bot, optionally with explicit id [auto-generated if omitted], from template or with custom soul/group), ' +
-      '`bots.update` (update an existing bot config, soul, or group with live reload), ' +
-      '`groups.list` (list all bot groups), ' +
-      '`groups.create` (create a new bot group), ' +
-      '`models.list` (list available model catalog and global default model).',
+    // 规格 §2.4 定的 57 字：动作清单挪进 `action` 的参数描述。
+    description: '管理 Bot、分组，并查看模型目录。不要用它派工单或发消息。每个 action 做什么、必填哪些参数，见参数说明。',
     parameters: obj({
-      action: str(),
-      name: opt(str()),
-      id: opt(str()),
-      template: opt(str()),
-      soul: opt(str()),
-      group: opt(str()),
+      action: str({ description: 'bots.create / bots.update / groups.list / groups.create / models.list。' }),
+      name: opt(str({ description: 'Bot 名称。' })),
+      id: opt(str({ description: 'Bot id，省略则自动生成。' })),
+      template: opt(str({ description: '模板名，来自 templates 目录。' })),
+      soul: opt(str({ description: '这个 Bot 的人格设定正文。' })),
+      group: opt(str({ description: '分组名，必须是已有分组。' })),
     }),
     execute: async (rawArgs): Promise<ToolExecutionResult<any>> => {
       const args = rawArgs as PlatformToolArgs;

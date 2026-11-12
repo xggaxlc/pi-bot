@@ -19,10 +19,15 @@ function render(items: TodoItem[]): string {
  */
 const todoWrite = defineTool({
   name: 'todo_write',
-  description:
-    'Replace the todo list of this conversation. Keep it short (≤10 items). Exactly one item may be in_progress at a time.',
+  description: '整份替换本会话的待办清单：最多 10 条，同时只能有一条 in_progress。',
   parameters: obj({
-    items: arr(obj({ text: str(), status: opt(str()) })),
+    items: arr(
+      obj({
+        text: str({ description: '待办内容。' }),
+        status: opt(str({ description: 'pending / in_progress / completed，默认 pending。' })),
+      }),
+      { description: '整份清单，按顺序传。' },
+    ),
   }),
   execute: async (rawArgs, api, ctx) => {
     const args = rawArgs as WriteArgs;
@@ -47,7 +52,7 @@ const todoWrite = defineTool({
 
 const todoRead = defineTool({
   name: 'todo_read',
-  description: 'Read the todo list of this conversation.',
+  description: '读本会话的待办清单。',
   parameters: obj({}),
   execute: async (_args, api, ctx) => {
     const doc = await api.snapshot(AppTodos, api.conversationId, ctx);

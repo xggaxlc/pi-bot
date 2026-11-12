@@ -25,8 +25,7 @@ export function createRemoteTools(services: PluginServices) {
   // 提示词里的那份可能是建会话那一刻的。它自己也延迟：一个参数为空的工具对象在请求体里仍占 200+ 字符。
   const envList = defineTool({
     name: 'env_list',
-    description:
-      'List the remote machines configured for this deployment: id, name, working directory, and whether it is enabled. Use it before a remote_* call when you are not sure which machines exist.',
+    description: '列出这个部署配置的远程机器：id、名称、工作目录、是否启用。不确定有哪些机器可用时先查它。',
     parameters: obj({}),
     deferred: true,
     execute: async () => {
@@ -45,8 +44,7 @@ export function createRemoteTools(services: PluginServices) {
   const remoteBash = defineTool({
     name: 'remote_bash',
     deferred: true,
-    description:
-      'Execute a shell command on a specified remote machine. Returns combined stdout and stderr. Dangerous commands are gated by security. Output never falls back to host macOS.',
+    description: '在指定的远程机器上执行 shell 命令，返回合并后的 stdout 与 stderr；危险命令由安全策略拦，不会退回本机执行。',
     parameters: obj({
       machine: str({ description: '目标远程机器 ID（如 dev-vps）' }),
       command: str({ description: '在远程机器上执行的 Shell 命令' }),

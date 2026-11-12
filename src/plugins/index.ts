@@ -1,4 +1,5 @@
 import type { Extension } from '@earendil-works/pi-durable';
+import { num, obj, opt, str } from '@earendil-works/pi-schema';
 import { createToolSearchExtension } from '@earendil-works/pi-durable/tool-search';
 import type { PluginMeta } from '../domain/plugins.js';
 import type { PluginServices } from '../runtime/services.js';
@@ -58,7 +59,23 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
   const add = (extension: Extension) => extensions.set(extension.name, extension);
 
   // Same order as PLUGIN_META (see the comment there): the search entry, L0 instructions, memory, then capabilities.
-  add(createToolSearchExtension());
+  // T-f 段 2（D215）：延迟工具的入口只换**文字**（中文短句 + 参数说明）。`callers: ['model']` / schema 的
+  // `open: true` 等字段由 `...tool` 原样带过来 —— 包装不改行为，也不改「哪些工具是延迟的」。
+  const search = createToolSearchExtension();
+  add({
+    ...search,
+    tools: (search.tools ?? []).map((tool) => ({
+      ...tool,
+      description: '先搜再调：按关键词搜出这一轮还没提供的工具（延迟载入的、MCP 的），下一轮就能直接调用。',
+      parameters: obj(
+        {
+          query: str({ description: '要搜的关键词，不能为空。' }),
+          limit: opt(num({ description: '最多返回几个工具，默认 8。' })),
+        },
+        { open: true },
+      ),
+    })),
+  });
   add(createIdentityPlugin(services));
   add(createMemoryPlugin(services));
   add(createSecurityPlugin(services));

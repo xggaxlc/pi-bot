@@ -1,1 +1,1 @@
-List the bots you can talk to, with their ids and roles.
+列出可以对话的 Bot，含 id 与角色。派活或发消息前先用它拿 id。
