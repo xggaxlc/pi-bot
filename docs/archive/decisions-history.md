@@ -3349,3 +3349,24 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **验证**：本提交只有文档。`node scripts/decisions-index.mjs --check` 与 `node scripts/check-docs-links.mjs` 必须过。代码侧的回归仍是既有用例：`test/external-content.test.ts`、`test/daily-backup.test.ts`、`test/trash.test.ts`、`test/health-crash.test.ts`。本条不新增用例。
 - **回滚**：revert 本提交。没有表、没有列、没有配置。回滚之后缺口表会重新把三条显示成未修 P1，代码行为不变。
 - **风险**：最容易误读成「这三条从没做过」。实现分别在 D150、D152、D153；本条是复核收口。另一处是把「不做 system prompt」理解成「可以删掉工具结果上的标记」——标记留着，删标记会让 `test/external-content.test.ts` 变红，那不是本条允许的。
+
+### D185. Host 白名单闸门：DNS rebinding 读不到 GET（G-1a）
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `feat/host-allowlist`；缺口表 `docs/archive/refactor/09-gaps.md` 的 G-1a）
+- **背景**：G-1（D132）只比写请求的 `Origin` 与 `Host` 是否一致。DNS rebinding 的攻击页把这个比较也满足了 —— 它的 `Origin` 与 `Host` 都是自己的域名，只是这个域名先解析到自己、再解析到本机；而 GET（含 `/api/events` 的对话流）根本不经过那道闸门。
+- **决定**：
+  1. **只认「本机自己的名字」，不认网段**：`src/routes/host-guard.ts` 挂在所有路由之前（静态资源与 `/api/*` 都过），命中不了 → **421**。不新增配置文件项，不加令牌（令牌是 G-1c 那条）。
+  2. **默认集合必须含 `os.hostname()` 与它的 FQDN**：生产机在 tailnet 里，用户可能用 MagicDNS 名访问 UI，只配「IP 字面量 + localhost」会让升级后直接 421。FQDN 用 `hostname -f`、再退 `hostname -d` 拼出来；拿不到就只用短名，**不抛**。另外自动放行 `<短名>.local`（macOS 的 Bonjour 名，仍是同一条机器）与 `localhost`。
+  3. **IP 字面量一律放行**：rebinding 必须借一个域名；地址本身就是 IP 的请求不可能是 rebinding，而 IP 直连是生产 / 局域网 / Tailscale 的常规用法（C9-3：监听所有网卡不变）。
+  4. **`PI_BOT_ALLOWED_HOSTS` 追加**：**只按逗号分隔**（不按空白 —— 写 `"my host"` 会被拆成两个名字悄悄放行），可带端口；比较前两边都规范化：小写、去端口、去 FQDN 末尾的点。
+  5. **421 的响应体是给人看的**：`{ error, code:'host_not_allowed', host, allowedHosts, hint }`，`hint` 直接写当前放行清单 + 环境变量名 + 可照抄的示例 + 「如果你是用域名访问，把域名加进 PI_BOT_ALLOWED_HOSTS 后重启」。启动日志同样打一行实际集合。
+  6. **`/health` 与 `/healthz` 豁免**：`runUpgrade()` 的探活走 `127.0.0.1`（本来就会过），但外部监控可能用任何名字访问；这一段的正文没有路径 / pid，也没有能改状态的动作，豁免不漏东西。不豁免反而会出现「监控红、服务其实正常」的假警报。
+  7. **没有 `Host` 头时放行**：真实 HTTP/1.1 与 HTTP/2 一定带 Host（或 `:authority`），缺它的只有进程内 `app.request()`（既有 262 处调用）与手工 HTTP/1.0 客户端 —— rebinding 造不出这种请求。所以既不 fail-closed，也不去改那 262 处用例。
+  8. **畸形 Host（带路径 / userinfo / 查询串）→ 421**：不是一个主机名就不认。副作用是 `test/server-write-guard.test.ts` 里两条这种期望从 403 变成 421（仍然拒、仍然不建 Bot）。
+- **不做**：不改监听地址（C9-3）；不加访问令牌 / cookie 登录（G-1c）；不做局域网 GET 鉴权（G-1b，用户当前接受）；不改写请求闸门自身的口径（D132 一字未动）；不按 Host 放行 `OPTIONS` 预检特例（前端同源、服务端没有 CORS）。
+- **验证**：`test/server-host-guard.test.ts` 10 例 —— 默认集合含短名 / FQDN / `<短名>.local` / `localhost`（真机 + 注入 `bot-host.example.ts.net` 两支）、**正控**（本机真实 FQDN 与短名各自的 `Host: <name>:3210` → 200）、**反控**（`Host: evil.example.com` → 421，且响应体含放行清单 / `PI_BOT_ALLOWED_HOSTS` / 示例 / 域名那句）、大小写与端口、环境变量生效、`/health` `/healthz` 豁免、静态资源与写请求同样过闸、无 Host 头放行、规范化细节。
+- **真实实例（jp-arm，端口 3215，真 `curl -H 'Host: …'`）**：`tokyo-arm:3215` / `TOKYO-ARM.local:3215` / `100.87.183.58:3215` → 200；`evil.example.com` 与 `evil.example.com:3215` → 421；`/health` 带恶意 Host → 200；`POST /api/bots` 带恶意 Host → 421。另起一个带 `PI_BOT_ALLOWED_HOSTS='bot.example.ts.net, not a host'` 的实例 → `bot.example.ts.net:3215` / `BOT.example.TS.net` → 200，非法项在启动日志里一行 warn。
+- **突变对照**：把 `resolveDefaultAllowedHosts()` 退回「只 localhost」（即本项修之前建议的「IP 字面量 + localhost」）→ **5 例当场红**（两条 FQDN 正控、反控里的放行清单断言、默认集合用例、大小写用例），还原后 10/10 绿。既有 `test/server-write-guard.test.ts` 只动了一行环境变量与两条畸形 Host 的期望。
+- **回滚**：revert。没有表、没有列、没有配置迁移；`PI_BOT_ALLOWED_HOSTS` 留在部署环境里也无害（旧代码不读）。回滚后 G-1a 的 DNS rebinding 缺口回来。
+- **风险**：最容易漏的一处是**默认集合漏了 FQDN 或 `.local`** —— 表现是「升级后用户用域名打不开 UI」，而测试若只测 IP 会一路绿，所以正控必须同时有「本机真实 FQDN」与「注入带域名的 hostname」两支。第二处是环境变量按空白拆分：写错的人以为放行了一个名字，实际悄悄放行了几个短名（本条把它钉成只按逗号拆）。
