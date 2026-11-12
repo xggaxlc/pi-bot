@@ -18,7 +18,7 @@
  *
  * 显示规则一行都没改：每个分支的判定、文案、class 都是从 `ChatMessageList` 原样搬过来的。
  */
-import React from 'react';
+import React, { Suspense, useState } from 'react';
 import type {
   BoardTask,
   BotConfig,
@@ -46,6 +46,14 @@ import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { BotHandoffBanner } from './BotHandoffBanner';
 import { ToolExecutionCard } from './ToolExecutionCard';
 import { WorkCard } from '../board/WorkCard';
+
+/**
+ * 工作详情（R-06）：**懒加载**。它带弹窗、输入框和手势请求，不该进首屏包（`web/budget.json` 的
+ * `initialJsGzipKb`）；`BotHandoffDialog` 走的是同一条路子（`ChatArea` 里 `lazy(() => import(...))`）。
+ */
+const WorkCardDetail = React.lazy(() =>
+  import('../board/WorkCardDetail').then((mod) => ({ default: mod.WorkCardDetail })),
+);
 import { DecisionCard } from '../board/DecisionCard';
 import { ScheduledReportCard } from '../board/ScheduledReportCard';
 import { StatusBadge } from '../../ui/StatusBadge';
@@ -456,36 +464,54 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
   onContinueWork,
   onAnswerDecision,
 }: ChatEntryRowProps) {
+  // 详情的开关在行自己身上：卡片点开的是「这项工作」（R-06），与看板里那行控制台（`onOpenDetail`）不是同一个入口。
+  const [detailOpen, setDetailOpen] = useState(false);
   if (workCard) {
+    const cardPeerBot = workCard.peerBotId ? botById(allBots, workCard.peerBotId) : undefined;
     return (
-      <WorkCard
-        card={workCard}
-        task={task}
-        peerBot={workCard.peerBotId ? botById(allBots, workCard.peerBotId) : undefined}
-        allBots={allBots}
-        onSelectBot={onSelectBot}
-        expanded={workCardExpanded}
-        onToggle={() => onToggleWorkCard(workCard.taskId)}
-        onOpenDetail={() =>
-          openWorkDetail({
-            card: workCard,
-            entry,
-            task,
-            activeBot,
-            allBots,
-            onSelectTask,
-            onOpenHandoff,
-          })
-        }
-        onContinue={() => onContinueWork(workCard.taskId)}
-        continuePending={continuePending}
-        continueError={continueError}
-        showId={showTools}
-        showThinking={showThinking}
-        onAnswerDecision={(progressId, answer) => onAnswerDecision(workCard.taskId, progressId, answer)}
-        decisionPending={decisionPending}
-        decisionNotices={decisionNotices}
-      />
+      <>
+        <WorkCard
+          card={workCard}
+          task={task}
+          peerBot={cardPeerBot}
+          allBots={allBots}
+          onSelectBot={onSelectBot}
+          expanded={workCardExpanded}
+          onToggle={() => onToggleWorkCard(workCard.taskId)}
+          onOpenDetail={() =>
+            openWorkDetail({
+              card: workCard,
+              entry,
+              task,
+              activeBot,
+              allBots,
+              onSelectTask,
+              onOpenHandoff,
+            })
+          }
+          onOpenCard={() => setDetailOpen(true)}
+          onInterject={() => setDetailOpen(true)}
+          onContinue={() => onContinueWork(workCard.taskId)}
+          continuePending={continuePending}
+          continueError={continueError}
+          showId={showTools}
+          showThinking={showThinking}
+          onAnswerDecision={(progressId, answer) => onAnswerDecision(workCard.taskId, progressId, answer)}
+          decisionPending={decisionPending}
+          decisionNotices={decisionNotices}
+        />
+      {detailOpen ? (
+        <Suspense fallback={null}>
+          <WorkCardDetail
+            open
+            onOpenChange={setDetailOpen}
+            card={workCard}
+            task={task}
+            peerBot={cardPeerBot}
+          />
+        </Suspense>
+      ) : null}
+      </>
     );
   }
 

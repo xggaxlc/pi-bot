@@ -3487,3 +3487,20 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **验证**：`test/usage-api.test.ts` 8 例 —— 日历日算术（跨月 / 跨年 / 闰日）、默认 7 天闭区间 + `timezone`（第 8 天必须被排除）、按天聚合 + `totalTokens` 四列相加、零分母 `null`（行与 `total` 各一条）、`?botId=` 只筛不换分组、`from` / `to` 非法两条 + `from > to`（同一天与空串是正控）、读失败 body 形状（`DROP TABLE` 造错，断言不含 `SQLITE_` / `no such table` / 表名，补回表后恢复 200）。**突变对照**：零分母改成返回 `0` → 必须红；去掉 `from > to` 的 400 → 必须红。
 - **回滚**：revert 本提交。没有表结构变更（表是 R-01 的），旧前端不读这条路由。
 - **风险**：① 接口只到「一天一行」，按模型看用量得另开一条路由（R-03 不要求，别顺手加）；② `cost` 是浮点累加，跨模型 / 跨 Bot 求和有 1e-17 级噪声，显示端格式化；③ `botId` 不校验存在性；④ 窗口没有上限（几万天也是索引扫描），真成问题再钳。
+
+### D192. 卡片与详情只消费 `continueAffordance()`：D146 的「继续」就是「继续交代」，合并成一个入口（R-06）
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `feat/work-detail`；R-06，拆单 `docs/specs/remaining-work-plan.md` §1）
+- **背景**：R-05（PR #255）落地 `web/src/lib/continue.ts` 的 `continueAffordance()`，D190（PR #256）把判定收窄成 `failed && failureReason === 'turn_limit'`。卡上那个 D146 的「继续」按钮（`WorkCard.tsx` 的 `canContinue`）判据**逐字相同**，打的是同一条 `POST /api/tasks/:id/continue`（`continueTask()` → `continuePath()`），所以它们是**同一件事**，不是一件活的两个入口。再分叉一次，就会重新造出「按钮点了必拒」。
+- **决定**：
+  1. **合并，不并列**：`WorkCard.tsx` 删掉 `status === 'failed' && failureReason === 'turn_limit'` 那行判据，改由 `lib/workGesture.ts` 的 `workAffordance()` 适配 `continueAffordance()`。卡上因此只剩**一个**手势入口：`'interject'` → 「插话」，`'continue'` → 「继续交代」，`null` → 两个都不画。
+  2. **适配器只做过滤，不判状态**：`workAffordance()` 只挡四种「目标不存在」的情形 —— 没有看板行（凑不出 id / 执行方 / 工单会话）、分身卡（D131，不是工单）、状态未知（D189）、插话却没有 `taskConversationId`（`threadId` 缺省会把话递进 DM）。**没有**任何 `status === …`，判定仍然只在 `continue.ts` 一处。
+  3. **文案同源**：`CONTINUE_LABELS` 是唯一文案来源。卡片窄，「继续交代」的动词与后缀是两个文本节点（`splitGestureLabel()`，卡与详情共用），既有断言 `>继续<` 因此不动 —— R-06 要求 `test/web-render-workcard.test.ts` 的 12 例一条不改。
+  4. **详情是新组件，不是新判据**：`features/board/WorkCardDetail.tsx`（懒加载 chunk，2.3 KiB gzip）在 `ChatEntryRow` 里点卡片标题或「插话」打开，内容是阶段时间线 + 那一个手势。它与卡片共用 `workAffordance()`；「打开详情 →」仍然开原来的工单控制台 `BotHandoffDialog`（spec / 工具轨迹 / 追加指示都在那边），两个入口不是同一种东西。
+  5. **请求只有一处**：`runWorkGesture()`。`'continue'` → `continueTask(taskId)`（无 body）；`'interject'` → `POST {affordance.path}` 带 `{ mode: 'steer', threadId, text }`。路由字符串只在 `continue.ts`；`ChatMessageList.continueWork` 里原来手拼的 `/api/tasks/${id}/continue` 一并换成 `continueTask()`。
+  6. **失败不吞**：结果里的 `message`（服务端原话优先）由调用方画成卡上 `role="alert"` 的错误行；连点由 `createWorkGestureGate()` 挡（真正的幂等仍是后端那条同步 `UPDATE`）。
+- **不做**：不改后端、不加 `completed` 的续跑路由（D190 仍成立）、不给 `cancelled` / `timeout` 手势、不动 `BotHandoffDialog` 的「追加指示」输入框、不动 `web/budget.json`。
+- **验证**：`test/web-render-workdetail.test.ts` 9 例（两态 + `provider_error` + 适配器同答案 + 点一次一次请求 + 连点一次 + 失败错误行 + 源码级铁律守卫 + 一条「卡片标题进详情」的接线）；`test/web-render-workcard.test.ts` 23 → 24 例（既有断言一条未改，只加了「运行中给插话 / `provider_error` 两个都不给」）。**突变对照实测**：把 `workAffordance()` 换成组件内自写的 `card.status === 'completed' ? 'interject' : 'continue'` → 6 条红（含「`failed + provider_error` 两个都不显示」在卡上与详情里的两条断言）；还原 → 32/32 绿。五条门禁与体积数字见 PR。
+- **回滚**：revert 本提交（无表、无列、无迁移）。回滚后卡片退回 D146 那个「继续」按钮，`ChatMessageList` 手拼的那条路由复活。
+- **风险**：① 「继续」与「继续交代」两个词在界面里并存过一次，本单之后统一叫「继续交代」——`01-spec-turn-limit` §107 那句「未推翻就按『继续』实现」被 R-06 / D192 推翻；② 详情是新入口，与「打开详情 →」的工单控制台并存，用户可能分不清，PR 里留了两种收敛方案等 PM 拍板；③ 插话需要 `taskConversationId`，老行没有这一列时不给按钮（宁缺不猜）。

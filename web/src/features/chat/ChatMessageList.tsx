@@ -21,7 +21,7 @@ import {
   type DecisionAnswerInput,
   type DecisionPatch,
 } from '../../lib/decisionAnswer';
-import { answerWorkDecision, api } from '../../lib/api';
+import { answerWorkDecision, continueTask } from '../../lib/api';
 import { SafetyApprovalCard } from '../board/SafetyApprovalCard';
 import {
   ChatEntryRow,
@@ -188,10 +188,8 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
     continuingRef.current = { ...continuingRef.current, [taskId]: true };
     setContinuingWork((prev) => ({ ...prev, [taskId]: true }));
     try {
-      await api<{ ok: boolean; message: string; already?: boolean }>(
-        `/api/tasks/${encodeURIComponent(taskId)}/continue`,
-        { method: 'POST' },
-      );
+      // 路由由 `lib/continue.ts` 的 `continuePath()` 拼（`continueTask`）—— R-06 起「继续交代」只有那一处拼路径。
+      await continueTask(taskId);
       // 行本身随 SSE 的 `task` 事件刷新（App 的看板状态），这里不本地改状态。
       setContinueError((prev) => {
         const next = { ...prev };
