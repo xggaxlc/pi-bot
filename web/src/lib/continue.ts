@@ -5,15 +5,14 @@
  * 只消费 `continueAffordance()` 一个返回值——判定、按钮文案、调用目标三者同源，卡片里不再写第二套
  * status 判断或路由字符串。
  *
- * 规格（`remaining-work-plan` R-05）给的三条，加上 `queued` / `timeout` 两个由实现判的：
- * - `running`   → `'interject'`：「插话」，把一句新要求递进这项工作的工单会话。
- * - `failed` / `completed` → `'continue'`：「继续交代」，让同一项工作接着跑。
- * - `cancelled` → `null`。
- * - `queued` / `timeout` → `null`（理由写在 `continueState()` 的分支注释里）。
+ * 判定（D190 收窄后）：
+ * - `running` → `'interject'`：「插话」，把一句新要求递进这项工作的工单会话。
+ * - `failed` + `failureReason === 'turn_limit'` → `'continue'`：「继续交代」，让同一项工作接着跑。
+ * - `failed` 的其它失败原因 → `null`：后端只接撞轮次上限的那一种，别的点下去是 400。
+ * - `completed` / `cancelled` / `queued` / `timeout` → `null`（理由见 `continueState()` 的分支注释）。
  *
- * **与 D146 那个「继续」按钮不是一回事**：`WorkCard.tsx` 上已有的「继续」只服务「撞轮次上限」
- * （`failed && failureReason === 'turn_limit'`），按规格 §3.3 不合并；本模块是 W-i 的判定。
- * `continueCaveat()` 把两处口径不一致的情形标出来（后端只接 turn_limit 的续跑），要不要收窄由 PM 定。
+ * **与 D146 的「继续」按钮现在是同一个判据**：`WorkCard.tsx` 那个按钮的条件就是
+ * `status === 'failed' && failureReason === 'turn_limit'`，本模块与之对齐（D190）。
  */
 import type { BoardTask } from '../types';
 
@@ -58,22 +57,26 @@ export interface ContinueAffordance {
    * 表示插进当前工具轮。`'continue'` 没有 body——那条路由不收指令（`src/routes/tasks.ts:83`）。
    */
   body?: { mode: 'steer'; threadId?: string };
-  /** 后端可能不接的情形，见 {@link continueCaveat}。 */
+  /** 「继续交代」旁边那句口径说明，见 {@link continueCaveat}（别的动作没有）。 */
   caveat?: string;
 }
 
 /** 这张卡现在能做什么。`null` = 两个手势都不给。 */
-export function continueState(task: Pick<BoardTask, 'status'>): ContinueAction | null {
+export function continueState(task: Pick<BoardTask, 'status' | 'failureReason'>): ContinueAction | null {
   switch (task.status) {
     // 这一轮在跑：能做的只有插话。`message_task` 把正文递进工单会话（`src/runtime/work.ts:446`），
     // 前端等价物是 `POST /api/bots/:botId/messages` + `{threadId, mode:'steer'}`。
     case 'running':
       return 'interject';
-    // 规格给的就是「继续交代」。注意后端只接 `failed && failure_reason === 'turn_limit'` 的续跑
-    // （`src/runtime/work.ts:542` 那条 CAS），别的组合点下去是 400——不藏起来，见 `continueCaveat()`。
+    // 只有撞轮次上限停住的那一种能接着跑（D190）：后端的抢占 CAS 是 `from:'failed', to:'running'`
+    // （`src/runtime/work.ts:542`），`messageTask` 对终态也只放行 `failed + turn_limit`（同文件 446 行），
+    // 别的失败原因点下去是 400。判据与 `WorkCard.tsx` 的 D146 按钮一致。
     case 'failed':
+      return task.failureReason === 'turn_limit' ? 'continue' : null;
+    // 已完成的行不给「继续交代」（D190）：后端没有「给已经结束的工单再收一句话」的入口——那是
+    // 07-web-ux §3.3 的 `continueId` / D133，另开一单。这里先回 `null`，不摆一个必被拒的按钮。
     case 'completed':
-      return 'continue';
+      return null;
     // 用户自己停的：不给「接着跑」的入口（规格 R-05 明确）。
     case 'cancelled':
       return null;
@@ -82,8 +85,7 @@ export function continueState(task: Pick<BoardTask, 'status'>): ContinueAction |
     case 'queued':
       return null;
     // **与 `cancelled` 同类，不是与 `failed` 同类**：超时是墙钟到点的结算，不是模型自己停手。
-    // 续跑 CAS 只认 `from:'failed'`，`messageTask` 对终态也只放行 `failed + turn_limit`
-    // （`src/runtime/work.ts:446` 的第一个分支），所以点「继续交代」只会拿到「不是轮次上限停住的」。
+    // 续跑 CAS 只认 `from:'failed'`，`messageTask` 对终态也只放行 `failed + turn_limit`，所以没有入口。
     case 'timeout':
       return null;
     default:
@@ -92,21 +94,13 @@ export function continueState(task: Pick<BoardTask, 'status'>): ContinueAction |
 }
 
 /**
- * 规格里那两个「点了后端会拒绝」的情形，一句话原因（卡片当副标题用，也可以不显示）。
+ * 「继续交代」旁边那句话，一句（`continueAffordance()` 的 `caveat`）。
  *
- * 这不是第二套判定：`continueState()` 已经答了「显示哪个手势」，这里只答「这个手势后端接不接」，
- * 依据只有一条——`continueTask()` 的 CAS 是 `from:'failed' AND failure_reason='turn_limit'`
- * （`src/runtime/work.ts:542`），`messageTask` 对终态也只放行这一种（同文件 446 行那个分支）。
- * 若要收窄成「只有 turn_limit 才显示」，改 `continueState()` 一行 + 测试一条即可。
+ * D190 收窄之后**不再有「点了后端会拒」的情形**：能出现 `'continue'` 的只有 `failed && turn_limit`，
+ * 正是后端唯一认的组合。所以这里不是免责说明，只是一句正向口径——顺便说明为什么别处没有这个按钮。
  */
 export function continueCaveat(task: Pick<BoardTask, 'status' | 'failureReason'>): string | undefined {
-  if (task.status === 'completed') {
-    return '这项已经完成了：后端目前只能从「撞轮次上限」的没完成状态接着跑。';
-  }
-  if (task.status === 'failed' && (task.failureReason ?? '') !== 'turn_limit') {
-    return '这次停下的原因不是轮次上限，后端不能接着跑。';
-  }
-  return undefined;
+  return continueState(task) === 'continue' ? '只有轮次上限停住的工单能接着跑。' : undefined;
 }
 
 /**
