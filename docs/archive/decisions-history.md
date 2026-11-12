@@ -3821,3 +3821,21 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   **真实例**（worktree + 独立数据目录 + 端口 3235，真 HTTP 发一条消息 / 停一轮 / 派一张工单）：`logs --work <会话>` 只留该会话的行，`logs --work <工单>` 只留该工单的行，`421` 那行两个字段都没有。
 - **回滚**：revert 本 PR（`src/log.ts`、`src/cli/{index,logs}.ts`、`src/server.ts`、三个 Service + `app.work` 的包裹、一个新测试、文档）。无表、无迁移、无配置、无依赖；旧日志行照旧能读，`--work` 消失只是过滤退化成全量。
 - **风险**：① ALS **不跨 tick**：底座阶段恢复后作用域就没了，所以带上下文的只有这四个入口的同步段（规格明写接受，「多一个都不包」）；② 工单的 `open` 相位里执行会话还没建，那一段只有 `botId` / `taskId` / `traceId`；③ 每行只在有作用域时变长（+40~90 字节），作用域外一个字没变；④ `--work` 只认我们自己拼的那段 JSON —— 别人往 `extra` 里塞的花括号内容也在这行里，但那种行不会凭空造出 `"conversationId":"…"` 键值（`Error` 的字段不进 JSON 这条就是为此）。
+### D210. T-e 提示词去重不变量：一条门禁盯着「同一句话发两遍」，提示词一个字节没动（T-e）
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `test/prompt-dedup`；规格 `docs/archive/refactor/08-spec-prompt-dedup.md` §1）
+- **背景**：T-e 在规格里叫「去重」，但 §0 的实测结论是**省 0**（§1.2 的两条引语两处都留）。这一项唯一真正的交付物是 §1.4 那个 `test/prompt-dedup.test.ts`：让「同一段话不许在 system 与工具 description 里各有一份」这条不变量能自动跑。落地前全仓没有这个文件（`grep -rl prompt-dedup test` 0 命中），谁往提示词里再抄一遍都没人拦；而 T-d 把工具描述搬成中文之后，这个风险是实打实变大了的（见决定 6）。
+- **决定**：
+  1. **判据只读黄金快照**（`test/__snapshots__/prompts/*.txt`），五份各自单独看，不拼成一篇。不重跑脚本、不起服务、不读 `prompts/**`：快照是「实际发给模型的请求体」的归一化副本，它是否与代码同步由 `prompt-snapshot.test.ts` 管，这边只管重复。
+  2. **两栏、三个方向**。整句栏：按 `。！？` 与换行切句、去掉列表符、≥ 12 字、两边逐字相同，查 system↔description / system↔system / description↔description；子串栏：含汉字、连续 ≥ 10 字，只查 system↔description。**参数（parameter）的 description 不进任何一栏** —— 每个 schema 单独读，`path` 那种同一句在三处是必须的重复（§1.3）。阈值沿用 §1.1，实测后没放宽：9 会抓到 `spawn_subagent` 的「已转到后台，完成后**会**回来」与 DM system 的「已转到后台，完成后回来」这种差一个字的近邻句。
+  3. **允许名单两条 + 一条算出来的**。`ALLOWED` 里是 `上图 / 附件 / 截图见上`（§1.2 两处都留，收 description 那句归 T-f §2.4）与 `SKILL_SAVE_HINT`（K-d §4 有意共用常量，`src/domain/skills-index.ts:30`），每条一句理由。能力清单行的 `（summary）` **不进名单**：它由 `extractToolSummary()` 从同一份 description 的第一句机械拼出来，判据是算的 —— 重复串在该工具 summary 里、且被全角括号包着出现在 system 里；手抄进别处的没有这层括号，照样红。
+  4. **名单不许腐坏**。一条测试反查每条豁免：「还检得出来吗」「两边都还在吗」，过期就红并告诉人删哪一条；同时断言「能力清单那条判据真在用」和「现状至少检出 1 处重复」，防止检测器坏了却显示一片绿。
+  5. **失败信息指到源文件:行号**：报 `system · skills ↔ description · skill_save`、快照行号，以及 `prompts/**` / `src/**` 里那句的 `文件:行号`（例如 `prompts/kernel/send-file.md:3` 与 `prompts/tools/send_file.md:7`）—— 红了要能直接去删，不用再 grep。
+  6. **六个用例里有一个是反控**：往快照的**临时副本**里粘重复（system↔description、两段 system、两个 description 各一句暗号），检测器三个方向都必须红，且副本里不许冒出别的命中；真实快照与 `prompts/**` 一个字节不动。
+  7. **实测与规格 §1.2 的差异照实记进规格**（§1.4 末）：`已转到后台，完成后会回来` 这条已经**不重复**了（system 侧现在是「已转到后台，完成后回来」，共同子串 9 字），另有两处是 T-d 之后才露出来的（能力清单 summary、`SKILL_SAVE_HINT`）。一个字没删，全部记进名单/判据。
+- **不做**：不改 `prompts/**` 与 `src/prompts/**` 一行（T-e 的红线）；不动 `prompts/budget.json`，`npm run prompt:snapshot` 必须逐字不变；不引新依赖；不加配置文件（名单写死在测试里）；不删 §1.2 那两处；不改回执 / 静默 / 任务书；不顺手缩短任何 description（那是 T-f）。
+- **验证**：`test/prompt-dedup.test.ts`（5 例，纯读文件，约 300 ms）：① 整句栏三个方向 0 处；② 子串栏 0 处；③ 允许名单反查 + 「检测器没瞎」；④ 源文件行号能指到 `prompts/kernel/send-file.md` / `prompts/tools/send_file.md` / `src/domain/skills-index.ts`，并锁住「`skill_save` 的描述仍由 `SKILL_SAVE_HINT` 拼出」（名单那条理由的依据）；⑤ 反控三个方向各红、副本里不多报。**突变对照（实测，还原后复跑全绿）**：① 关掉 `ALLOWED` 判定（`false && …`）→ ① 与 ② 同时红，报出的正是 §1.4 记的那几处（子串栏 10 处 = 2 条 × 5 个场景、整句栏 5 处 = 1 条 × 5 个场景，每条都带两侧源文件行号）；② 把名单里 `上图` 那条改成改过的措辞 → ③ 红（「豁免对不上」）。
+- **门禁**（mac，asdf node 24.22.1，worktree `~/MyProjects/pi-bot-wt/prompt-dedup`，rebase 到 `origin/master @ d71a468`）：`typecheck` / `check:web`（入口 64.3 KiB、首屏 231.0 / 260 KiB、CSS 11.4 / 13、最大懒加载 38.4 / 42；`web/budget.json` 一个数没动）/ `npm test`（**1562 例全绿**）/ `test:empty-home`（带三个 `GIT_CONFIG_*`，**1562 例全绿**）/ `prompt:snapshot`（5 个场景与快照一致、全部在预算内，即**逐字不变**）五条全过。
+- **回滚**：revert 本 PR（一个新增测试文件 + 规格 §1.4 / §0、`ROADMAP`、拆单 §12 三处文档）。提示词、预算、快照、依赖、配置一律没动，回滚后只是又没人盯着这条不变量。
+- **风险**：① 它读快照，快照过期时会读到旧世界 —— 那种情况先红的是 `prompt-snapshot.test.ts`，两条一起看；② 只认「逐字 / 连续 ≥ 10 字」：改写过的近义句（§1.3 那些「同义不是同一句」）它拦不住，那是有意的（判多了会逼人为了绿灯改措辞）；③ T-f 把 33 个 description 译成中文后，能力清单行会给每个工具抄一遍第一句 —— 现在算机器生成的重复（豁免），但若 T-f 之后改成手写摘要，这条不变量会成片红，届时由 T-f 的 PR 决定改生成规则还是扩名单。
