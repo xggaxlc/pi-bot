@@ -6,6 +6,8 @@ import type { BotConfig, BotSettingsPayload, SecurityPayload, SecurityPreset, Se
 import { AvatarColorPicker } from './AvatarColorPicker';
 import { DEFAULT_BOT_COLOR, DEFAULT_BOT_ICON } from '../lib/botIcons';
 import { CopyPath, SkillRow } from '../features/settings/SkillRow';
+import { FallbackModelField } from './FallbackModelField';
+import { saveBotFromEditor } from '../lib/fallbackModel';
 
 /** 全局安全策略的中文名：Bot 编辑面板要告诉用户「跟随全局」到底跟随的是什么。 */
 const SECURITY_PRESET_LABELS: Record<SecurityPreset, string> = {
@@ -48,6 +50,12 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
    * 点了没有效果的开关只会制造新的困惑。
    */
   const [approvalMode, setApprovalMode] = useState<'inherit' | 'off'>('inherit');
+  /** 备用模型的输入框草稿（空串 = 不启用）。 */
+  const [fallbackDraft, setFallbackDraft] = useState('');
+  /** 打开弹窗时读到的备用模型：用来区分「从来没配」与「要清掉」（后者得显式写 null）。 */
+  const [loadedFallback, setLoadedFallback] = useState('');
+  /** 备用模型这一格自己的错误提示（形状不对）；弹窗底部的 `error` 留给保存失败。 */
+  const [fallbackError, setFallbackError] = useState('');
   /** 全局安全策略 preset，只用于「跟随全局（当前：…）」这类只读提示；读不到时为 null。 */
   const [globalSecurityPreset, setGlobalSecurityPreset] = useState<SecurityPreset | null>(null);
   /** 当前 Bot 的并发任务上限（输入框草稿：数字字符串，留空表示跟随全局）。 */
@@ -80,6 +88,10 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
     setColor(bot.avatar?.color || DEFAULT_BOT_COLOR);
     setConcurrencyDraft('');
     setGlobalConcurrency(2);
+    setFallbackError('');
+    // 列表里的值先垫上（读详情之前就别让用户看到一个假的空值），详情回来后再对一次。
+    setFallbackDraft(bot.fallbackModel ?? '');
+    setLoadedFallback(bot.fallbackModel ?? '');
 
     // 只读提示用：全局安全策略。用户需要看到「跟随全局」到底跟随的是什么。
     api<SecurityPayload>('/api/security')
@@ -110,6 +122,8 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
         setMemoryLimit(detail.memory?.limit ?? 0);
         // 老 bot.yaml 里可能存着 `approvalMode: default`，读入时后端已归一化成 undefined（跟随全局）。
         setApprovalMode(detail.approvalMode === 'off' ? 'off' : 'inherit');
+        setFallbackDraft(detail.fallbackModel ?? '');
+        setLoadedFallback(detail.fallbackModel ?? '');
       });
 
     const loadBotSettings = api<BotSettingsPayload>(`/api/bots/${encodeURIComponent(bot.id)}/settings`)
@@ -216,11 +230,19 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
 
     setSaving(true);
     setError('');
+    setFallbackError('');
     try {
-      await Promise.all([
-        api(`/api/bots/${encodeURIComponent(bot.id)}`, {
-          method: 'PATCH',
-          body: {
+      // 校验、提交、保存后回读都在 `lib/fallbackModel.ts`：备用模型不合法时**一个请求都不发**，
+      // 回读发现服务端把字段丢了（段 1 那个 `BOT_FIELDS` 坑）就当场报错、不关弹窗。
+      const saved = await saveBotFromEditor(
+        {
+          patchBot: (body) => api(`/api/bots/${encodeURIComponent(bot.id)}`, { method: 'PATCH', body }),
+          saveSettings: (body) =>
+            api(`/api/bots/${encodeURIComponent(bot.id)}/settings`, { method: 'PUT', body }),
+          readBot: () => api<BotEditorPayload>(`/api/bots/${encodeURIComponent(bot.id)}`),
+        },
+        {
+          bot: {
             name: trimmedName,
             avatar: { icon, color, shape: 'squircle' },
             soul,
@@ -229,10 +251,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
             // 用户选了「跟随全局」却清不掉覆盖。`null` 落到 saveBot 里被跳过，等于删掉该字段。
             approvalMode: approvalMode === 'off' ? 'off' : null,
           },
-        }),
-        api(`/api/bots/${encodeURIComponent(bot.id)}/settings`, {
-          method: 'PUT',
-          body: {
+          settings: {
             overrides: {
               'runtime.concurrency': concurrencyValue,
               'ui.showThinking':
@@ -245,8 +264,15 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                   : showToolsDraft === 'show',
             },
           },
-        }),
-      ]);
+          fallbackDraft,
+          loadedFallback,
+        },
+      );
+      if (!saved.ok) {
+        if (saved.reason === 'fallback') setFallbackError(saved.error);
+        else setError(saved.error);
+        return;
+      }
       await onSaved();
       onOpenChange(false);
     } catch (err) {
@@ -344,6 +370,15 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                       <span className="block text-[10.5px] text-zinc-400">当前会话还没有指定模型，走全局默认。</span>
                     )}
                   </p>
+
+                  <FallbackModelField
+                    value={fallbackDraft}
+                    error={fallbackError}
+                    onChange={(next) => {
+                      setFallbackDraft(next);
+                      if (fallbackError) setFallbackError('');
+                    }}
+                  />
 
                   <div>
                     <label htmlFor="edit-bot-soul" className="block font-medium text-zinc-700 mb-1">人设（SOUL）</label>
