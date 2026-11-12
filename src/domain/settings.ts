@@ -27,6 +27,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PATHS, botDir } from '../config.js';
 import { readYaml, writeYaml } from '../util/files.js';
+import { isValidTimezone, resolveDefaultTimezone } from './cron.js';
 
 /** Settings panel tabs. Every spec belongs to exactly one group. */
 export type SettingsGroup = 'general' | 'context' | 'limits' | 'security' | 'data' | 'about';
@@ -58,12 +59,17 @@ export interface SettingSpec {
    * hide a real mistake (an operator asking for a negative retention is not asking for "1 day").
    */
   outOfRange?: 'clamp' | 'reject';
+  /** Extra check for `type: 'string'`. `'timezone'`: empty, or a valid IANA name (bad names answer 400). */
+  format?: 'timezone';
 }
 
 /** The registry. Add a spec here and the global file, the bot overrides and the UI all know it. */
 export const SETTINGS: SettingSpec[] = [
   // Picked for a conversation with no model of its own; the chat window can still switch per session.
   { key: 'model.default', group: 'general', label: '全局默认模型', hint: '新会话用它；聊天窗口里可临时切换到别的模型。留空 = 自动挑选。', type: 'string', default: '', overridable: false },
+  // Instance timezone for the "current time" stamped on dm user messages (prompts/events/user-prefix.md).
+  // Empty = follow the system timezone (`resolveDefaultTimezone()`); read through `resolveInstanceTimezone()`.
+  { key: 'locale.timezone', group: 'general', label: '时区', hint: 'IANA 时区名，如 Asia/Shanghai、UTC、America/New_York。私聊时告诉 Bot 的当前时间按它换算；留空 = 跟随服务器系统时区。', type: 'string', default: '', overridable: false, format: 'timezone' },
   { key: 'ui.showThinking', group: 'general', label: '展示思考过程', hint: '是否在聊天中展示模型的深度思考折叠卡片。关闭后仅展示最终正文回复。', type: 'boolean', default: true, overridable: true },
   { key: 'ui.showTools', group: 'general', label: '展示工具调用', hint: '是否在聊天中展示工具调用的执行卡片。关闭后主时间线保持清爽，仅展示最终回复内容。', type: 'boolean', default: false, overridable: true },
   { key: 'runtime.maxTurns', group: 'limits', label: '单次回复工具轮次上限', hint: '防止模型陷入死循环的断路器，不是工作流预算', type: 'int', default: 200, overridable: true, min: 1, max: 2000 },
@@ -170,6 +176,13 @@ function coerceValue(spec: SettingSpec, raw: unknown): SettingValue {
     }
     case 'string': {
       if (typeof raw !== 'string') throw new Error(`${spec.label}（${spec.key}）需要是字符串`);
+      if (spec.format === 'timezone') {
+        const trimmed = raw.trim();
+        if (trimmed && !isValidTimezone(trimmed)) {
+          throw new Error(`${spec.label}（${spec.key}）不是有效的 IANA 时区：「${trimmed}」（示例：Asia/Shanghai、UTC、America/New_York）`);
+        }
+        return trimmed;
+      }
       return raw;
     }
     default:
@@ -257,6 +270,16 @@ function readGlobalState(): { values: Record<string, SettingValue>; explicit: Re
 /** Effective global settings: stored value, else legacy `compaction` field, else `default`. */
 export function readGlobalSettings(): Record<string, SettingValue> {
   return readGlobalState().values;
+}
+
+/**
+ * The instance timezone: `locale.timezone` when set (validated on write; a hand-edited bad value already fell
+ * back to `''` in `readGlobalState`), else the system timezone. Read per call, so a change in the settings
+ * screen applies to the next message without a restart.
+ */
+export function resolveInstanceTimezone(): string {
+  const stored = readGlobalSettings()['locale.timezone'];
+  return typeof stored === 'string' && stored.trim() ? stored.trim() : resolveDefaultTimezone();
 }
 
 /**

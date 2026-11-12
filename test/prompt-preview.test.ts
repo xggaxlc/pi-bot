@@ -219,6 +219,12 @@ test('同一次请求内对拍：接口返回的正文与 provider 收到的逐�
   // 不是「前端那份」：用户看到的正文是剥掉前缀的干净文本，模型那份带前缀（两条路不许混）。
   assert.notEqual(second.body.text, ROUND_2, '模型正文 ≠ 气泡里显示的正文（不许拿显示文本顶替）');
   assert.ok(second.body.text!.startsWith(USER_PREFIX), `模型正文应以 user-prefix 开头：${JSON.stringify(second.body.text!.slice(0, 40))}`);
+  // 当前时间在 user 消息开头（标签那一行），不在 system 里：`时间 星期，IANA 时区`。
+  assert.match(
+    second.body.text!,
+    /^\[来自系统真实用户本人\]（当前时间：\d{4}\/\d{1,2}\/\d{1,2} \d{2}:\d{2}:\d{2} 周[日一二三四五六]，[^）\n]+）：\n/,
+    '模型正文第一行应带当前时间与时区',
+  );
   assert.ok(second.body.text!.endsWith(ROUND_2), '模型正文末尾就是用户写的那句');
 
   // 最近一轮：序号必须往后走（同一条 entry 不算新的一轮）。
