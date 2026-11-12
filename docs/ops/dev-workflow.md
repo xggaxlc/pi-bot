@@ -54,7 +54,7 @@ npm test                                           # PI_BOT_TEST=1 tsx --test te
 
 **改 `web/` 必须跑 `npm run check:web`**：根目录 `npm run typecheck` 不覆盖 `web/`，前端类型检查只能靠这条。`check:web` 的实现是 `web/scripts/check-web.mjs`：每次用 `mkdtemp` 拿一个**唯一**临时目录（`/tmp/pi-bot-web-check-XXXXXX`），成功即删、失败保留并打印路径（`--keep` 强制保留）。构建产物只落 `/tmp`，**不碰仓库的 `public/`**，同机多个 worktree / Bot 同时跑也互不干扰（以前是固定的 `/tmp/pi-bot-web-check`，后启动的会把前一个的产物删掉，QA 验收时被别的 gate 清空过）。
 
-**改了提示词或工具描述，必须跑 `npm run prompt:snapshot -- --update` 并把快照 diff 提进 PR**：这条用假 provider（不调真模型、不花钱）跑 5 个场景，把实际发给模型的 system（按段）与 tools 写进 `test/__snapshots__/prompts/*.txt`。reviewer 靠这份 diff 看「到底改了哪句话、长了多少字符」；长度超 `prompts/budget.json` 的上限脚本直接失败（口径见 `docs/refactor/08-prompts.md` §4）。提示词没改时 `npm test` 里的 `test/prompt-snapshot.test.ts` 会替你确认快照没漂。
+**改了提示词或工具描述，必须跑 `npm run prompt:snapshot -- --update` 并把快照 diff 提进 PR**：这条用假 provider（不调真模型、不花钱）跑 5 个场景，把实际发给模型的 system（按段）与 tools 写进 `test/__snapshots__/prompts/*.txt`。reviewer 靠这份 diff 看「到底改了哪句话、长了多少字符」；长度超 `prompts/budget.json` 的上限脚本直接失败（口径见 `docs/archive/refactor/08-prompts.md` §4）。提示词没改时 `npm test` 里的 `test/prompt-snapshot.test.ts` 会替你确认快照没漂。
 
 单文件跑测试：`PI_BOT_TEST=1 npx tsx --test test/<name>.test.ts`
 

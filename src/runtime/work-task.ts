@@ -1,8 +1,8 @@
 /**
  * 通用工作项状态机 `app.work` v1（C1-g 工单 G3 / G3b）。
  *
- * 方案：[c1g-h-i-plan.md](../../docs/refactor/c1g-h-i-plan.md) §1（尤其 §1.3 的 `await` 相位）、§1.6 的 G3 行；
- * 规格：[账本 §2](../../docs/refactor/01-spec-workitems-ledger.md)；决策 D162。
+ * 方案：[c1g-h-i-plan.md](../../docs/archive/refactor/c1g-h-i-plan.md) §1（尤其 §1.3 的 `await` 相位）、§1.6 的 G3 行；
+ * 规格：[账本 §2](../../docs/archive/refactor/01-spec-workitems-ledger.md)；决策 D162。
  *
  * **三条路径，一个定义（仍是 v1）**：
  *
@@ -103,7 +103,7 @@ export type WorkTerminalStatus = Extract<WorkItemStatus, 'completed' | 'failed' 
  * 某个 `kind` 不用的字段**缺席**，不填空串凑数；相位入口用 {@link requireText} / {@link routineFieldsOf} 验
  * 本 kind 的必填字段（缺了就在 `open` / `run` 入口抛错，与今天「非 self-scheduled 直接抛」同一个位置）。
  *
- * 字段来源是 [c1g-g4b-plan.md](../../docs/refactor/c1g-g4b-plan.md) §1.5 的三张对照表：工单 / 续跑 / 分身。
+ * 字段来源是 [c1g-g4b-plan.md](../../docs/archive/refactor/c1g-g4b-plan.md) §1.5 的三张对照表：工单 / 续跑 / 分身。
  */
 export interface WorkTaskInput {
   /** `work_items.id`：唯一终态写口按它 CAS。工单 `t…`、分身 `sa…`、定时运行 `sr…`。 */

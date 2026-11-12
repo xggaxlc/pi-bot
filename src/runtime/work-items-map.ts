@@ -1,8 +1,8 @@
 /**
  * `work_items` 行映射（C1-f 前半 + 中段）。
  *
- * 规格：`docs/refactor/01-spec-workitems-migration.md` §2 / 步骤 5，路线 B 见
- * `docs/refactor/c1f-duplicate-conversations.md`。这里只有把三张源表（`tasks` / `subagent_runs` /
+ * 规格：`docs/archive/refactor/01-spec-workitems-migration.md` §2 / 步骤 5，路线 B 见
+ * `docs/archive/refactor/c1f-duplicate-conversations.md`。这里只有把三张源表（`tasks` / `subagent_runs` /
  * `scheduled_task_runs`）的行摊成 `work_items` 行的纯逻辑：**不打开数据库、不读环境变量、不看时钟**。
  * 时间列一律抄源行，缺就报错——没有 `Date.now()` 兜底，因为 dry-run 与 apply 必须给同一个结果。
  *

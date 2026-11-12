@@ -1,7 +1,7 @@
 /**
  * P-b（D178）：线程索引从「一份 `app.thread-index` 文档 + 每次快照后 JS 过滤」改成 `bot.db` 的 `thread_index` 表。
  *
- * 规格 [03-spec-phase2-rest.md](../../docs/refactor/03-spec-phase2-rest.md) §5。**这一模块只碰 `bot.db` 的
+ * 规格 [03-spec-phase2-rest.md](../../docs/archive/refactor/03-spec-phase2-rest.md) §5。**这一模块只碰 `bot.db` 的
  * `thread_index`**：不碰 `runtime.db` 里的文档（写路径仍然在 harness 的 commit 里更新 `app.thread-index` 与
  * `app.thread`，见 `ThreadService`），也不碰订阅（`reindexThreads` 的 `subscribe` 那一刀归 M-f）。
  *

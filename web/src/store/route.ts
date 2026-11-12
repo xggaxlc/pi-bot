@@ -1,5 +1,5 @@
 /**
- * hash 路由（W-f，`docs/refactor/07-spec-web-store.md` §3.2）—— 纯函数，node 单测直接测。
+ * hash 路由（W-f，`docs/archive/refactor/07-spec-web-store.md` §3.2）—— 纯函数，node 单测直接测。
  *
  * 只认三种 hash，其它一律当成「没有路由」：
  *

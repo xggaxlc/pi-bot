@@ -1,8 +1,8 @@
 /**
  * 合并回执的分桶（C1-h 工单 H2）。
  *
- * 方案：[c1g-h-i-plan.md](../../docs/refactor/c1g-h-i-plan.md) §2.4；规格：
- * [账本 §3.3](../../docs/refactor/01-spec-workitems-ledger.md)。本模块**只算桶和 `flushAt`**：不 `submit`、
+ * 方案：[c1g-h-i-plan.md](../../docs/archive/refactor/c1g-h-i-plan.md) §2.4；规格：
+ * [账本 §3.3](../../docs/archive/refactor/01-spec-workitems-ledger.md)。本模块**只算桶和 `flushAt`**：不 `submit`、
  * 不读库、不读时钟（`now` 只在调用方判「到点没有」时用，这里一个时间函数都不调）。
  *
  * 窗口规则只有一条式子：

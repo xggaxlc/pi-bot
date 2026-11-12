@@ -1,8 +1,8 @@
 /**
  * `work_items` → 看板 / 分身 / 定时运行的反向映射（C1-f2 工单 B）。
  *
- * 方案：`docs/refactor/c1f2-plan.md` §3.2（列对应）与 §7 B（签名）。规格：
- * `docs/refactor/01-spec-workitems-migration.md` §1–§2。分工：本模块**只读**——纯函数加 SQL 字符串，
+ * 方案：`docs/archive/refactor/c1f2-plan.md` §3.2（列对应）与 §7 B（签名）。规格：
+ * `docs/archive/refactor/01-spec-workitems-migration.md` §1–§2。分工：本模块**只读**——纯函数加 SQL 字符串，
  * 不打开数据库、不写库、不开事务、不在 `read*` 里补插。接线工单 D 拿这里的 SQL 与 `read*` 换掉今天打在
  * `tasks` / `subagent_runs` / `scheduled_task_runs` 上的那几句；调用方（`work.ts` / `assignment.ts` /
  * `scheduler.ts` / `subagent.ts`）一行不改，因为 `BoardTask` / `SubagentRun` / `ScheduledTaskRun`

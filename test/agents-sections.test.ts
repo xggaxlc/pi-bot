@@ -1,5 +1,5 @@
 /**
- * T-k / P-g / C8-3：`workspace-rules` 段的按章节注入（`docs/refactor/08-prompts.md` §3.7）。
+ * T-k / P-g / C8-3：`workspace-rules` 段的按章节注入（`docs/archive/refactor/08-prompts.md` §3.7）。
  *
  * 规则照抄仓库 `AGENTS.md` 顶部的「阅读约定」：
  *   ① 带 `【必读】` 的章节全文注入（章节范围 = 标题到下一个同级或更高级标题之前）；

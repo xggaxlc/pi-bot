@@ -1,7 +1,7 @@
 /**
  * C1-f2 工单 C：`work_items` 的写语句（`src/runtime/work-items-mutate.ts`）。
  *
- * 方案 `docs/refactor/c1f2-plan.md` §4 / §7 C；门禁 N8 / N9 / N10 的库级断言——直接调 mutate，
+ * 方案 `docs/archive/refactor/c1f2-plan.md` §4 / §7 C；门禁 N8 / N9 / N10 的库级断言——直接调 mutate，
  * **不经 `BotDb`**（接线是工单 D）。
  *
  * 每个用例一个 `DatabaseSync(':memory:')`，只有本进程内存里的表；并发那个用例用 `mkdtemp` 下的一次性文件库

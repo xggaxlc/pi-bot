@@ -17,4 +17,4 @@
 
 [`../archive/`](../archive/README.md) 里的旧架构稿只读，不要当成现状。总表见 [`../README.md`](../README.md)。
 
-还没建、也不要在没改对应代码时单独补的空文件：`overview.md`、`memory.md`、`scheduler.md`、`skills.md`、`remote-env.md`。06 的目标结构里有它们；内容现在分别在 refactor/00、`memory-system.md`、`scheduled-tasks.md`、技能缓存段（`pitfalls.md` / `backend-structure.md`）、D139（红线 + `pitfalls.md`）。合并进这些文件名留给改到那块代码的 PR，避免两份「现状」。
+还没建、也不要在没改对应代码时单独补的空文件：`overview.md`、`memory.md`、`scheduler.md`、`skills.md`、`remote-env.md`。06 的目标结构里有它们；内容现在分别在 archive/refactor/00、`memory-system.md`、`scheduled-tasks.md`、技能缓存段（`pitfalls.md` / `backend-structure.md`）、D139（红线 + `pitfalls.md`）。合并进这些文件名留给改到那块代码的 PR，避免两份「现状」。

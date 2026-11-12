@@ -1,7 +1,7 @@
 /**
  * C1-f2 工单 A：启动闸门（`bootWorkItems`）。
  *
- * 方案：`docs/refactor/c1f2-plan.md` §1.2 / §2 / §7 A；规格 `docs/refactor/01-spec-workitems-migration.md` §3。
+ * 方案：`docs/archive/refactor/c1f2-plan.md` §1.2 / §2 / §7 A；规格 `docs/archive/refactor/01-spec-workitems-migration.md` §3。
  * 调用位置（工单 D 接线）：`Platform.start()` 拿到 runtime 锁之后、`models.init()` 之前；抛错就**不要 listen**。
  * **master 上还没有调用方**，所以本单合并不改变生产行为（生产行为与今天完全相同）。
  *
@@ -198,7 +198,7 @@ export function bootWorkItems(db: DatabaseSync, opts: WorkItemsBootOptions): voi
       5,
       '半截迁移检查',
       'work_items 在，但 work_ledger_meta 没有 id = 1 的行（上次迁移没提交完），旧三表还有行',
-      `不要让它自己补插：先确认没有 work_ledger_meta 行，再 DROP TABLE work_items 后重启（下次启动会重跑步骤 1–5），或按 docs/refactor/c1f2-cutover-plan.md §4 换回窗口前的 bot.db（数据目录 ${dataDir}）`,
+      `不要让它自己补插：先确认没有 work_ledger_meta 行，再 DROP TABLE work_items 后重启（下次启动会重跑步骤 1–5），或按 docs/archive/refactor/c1f2-cutover-plan.md §4 换回窗口前的 bot.db（数据目录 ${dataDir}）`,
     );
   }
 
@@ -235,7 +235,7 @@ function createEmptyLedger(
         4,
         '空账本对账（步骤 5）',
         error.message,
-        '这是建表 / 索引 / meta 形状的问题，不是数据问题：先按 docs/refactor/c1f2-plan.md §3.1 核对五列与索引，再重启',
+        '这是建表 / 索引 / meta 形状的问题，不是数据问题：先按 docs/archive/refactor/c1f2-plan.md §3.1 核对五列与索引，再重启',
       );
     }
     throw bootFailure(
@@ -364,7 +364,7 @@ function runWatermarkGate(db: DatabaseSync, meta: LedgerMeta, say: (line: string
       5,
       '水线检查',
       'work_ledger_meta 说 phase=backfilled，但 work_items 表不在（半态）',
-      '按 docs/refactor/c1f2-cutover-plan.md §4 换回窗口前的 bot.db，或 DROP work_ledger_meta 后重启重跑步骤 1–5',
+      '按 docs/archive/refactor/c1f2-cutover-plan.md §4 换回窗口前的 bot.db，或 DROP work_ledger_meta 后重启重跑步骤 1–5',
     );
   }
   // 只补 schema、不碰数据：按旧 DDL apply 过的副本（缺五列）在这里补齐，否则切读之后读不到列。
@@ -390,7 +390,7 @@ function runWatermarkGate(db: DatabaseSync, meta: LedgerMeta, say: (line: string
       5,
       '水线检查（源表比迁移新）',
       `${problems.join('；')}。旧代码在迁移之后又写过旧表，补插修不了已有行的 status`,
-      '停进程，按 docs/refactor/c1f2-cutover-plan.md §4 换回窗口前的 bot.db，或先停机做一次人工对过的修复再启动；不要在启动路径里「尽量补上」',
+      '停进程，按 docs/archive/refactor/c1f2-cutover-plan.md §4 换回窗口前的 bot.db，或先停机做一次人工对过的修复再启动；不要在启动路径里「尽量补上」',
     );
   }
   say('[c1f2] phase=backfilled；源表不新于 migrated_at；跳过补插；未做步骤 7');

@@ -37,7 +37,7 @@
 - **停这一轮**：输入框的停止按钮 → `POST /api/threads/:cid/abort` → `abortThread` → `abortWithQueueRecovery`（普通 `abort(ctx)`，**不带** `background`）。只停当前回合；排队中的用户消息按 D118 重投，排队中的派发按 D42 收成 `failed`。语义不变。
 - **全部停止**：`GET /api/bots/:id/stop-all/preview` + `POST /api/bots/:id/stop-all`，与工具 `stop_all_work` **同一实现**（`Platform.stopAllWork`，列举在 `WorkService.listInitiated`）。停的是：这一轮回答 + 这个 Bot 发起的全部工单（**含下游**）+ 它自己的分身。**不停**：定时运行（C1-1 = B）、别人派给它的工单（列在 `kept.inbound`，可以单停）。**不可撤销**：停完只能重新派发，界面文案必须写明这一点。
 
-全部停止**不走** `abort(ctx, { background: true })`：整树 abort 会连带停掉以 `background: true` 挂在同一条 DM 上的定时运行，也不收尾看板行与分身行。它按工作树**显式逐项**调 `cancelTask` / `cancelSubagent`（共用同一个 `seen`，所以下游不会重复取消），最后再扫一遍补上停止过程中新派出的工作。入口只接受该 Bot 的 DM：跨 Bot 的请求 400，工具从工单/分身/`sched:` 会话调用一律拒绝。细节见 [`../refactor/01-spec-stop-all.md`](../refactor/01-spec-stop-all.md) 与 D147。
+全部停止**不走** `abort(ctx, { background: true })`：整树 abort 会连带停掉以 `background: true` 挂在同一条 DM 上的定时运行，也不收尾看板行与分身行。它按工作树**显式逐项**调 `cancelTask` / `cancelSubagent`（共用同一个 `seen`，所以下游不会重复取消），最后再扫一遍补上停止过程中新派出的工作。入口只接受该 Bot 的 DM：跨 Bot 的请求 400，工具从工单/分身/`sched:` 会话调用一律拒绝。细节见 [`../archive/refactor/01-spec-stop-all.md`](../archive/refactor/01-spec-stop-all.md) 与 D147。
 
 ## 空值
 

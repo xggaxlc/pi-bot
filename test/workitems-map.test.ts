@@ -1,7 +1,7 @@
 /**
  * C1-f 前半：`work_items` 行映射纯函数（`src/runtime/work-items-map.ts`）。
  *
- * 规格 §2 / 步骤 5，路线 B 见 `docs/refactor/c1f-duplicate-conversations.md`。这里一条都不碰真库：
+ * 规格 §2 / 步骤 5，路线 B 见 `docs/archive/refactor/c1f-duplicate-conversations.md`。这里一条都不碰真库：
  * 源行是手写的 `tasks` 形状，`runtime.db` / `bot.db` 的路径只作为字符串传给 `validateInputs`。
  *
  * | # | 场景 | 期望 |

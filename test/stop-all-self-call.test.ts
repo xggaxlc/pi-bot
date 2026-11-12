@@ -7,7 +7,7 @@ import test, { after } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 
 /**
- * G-60（`docs/refactor/09-gaps.md` 2k）：**模型在 DM 里调 `stop_all_work` 会自锁**。
+ * G-60（`docs/archive/refactor/09-gaps.md` 2k）：**模型在 DM 里调 `stop_all_work` 会自锁**。
  *
  * 出事的是「发起停止的这一轮」：`Platform.stopAllWork` 第一步曾无条件
  * `await conversation.abort(ctx)`，而 `Conversation.abort()` 的合同是「撤掉排队输入、把这一轮标记中止，**等到

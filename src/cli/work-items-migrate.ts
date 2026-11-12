@@ -1,8 +1,8 @@
 /**
  * C1-f 的迁移 CLI（`scripts/migrate-work-items.ts` 是薄壳：解析参数、打印、`process.exit`）。
  *
- * 规格：`docs/refactor/01-spec-workitems-migration.md` §3 步骤 1–7；退出码矩阵与拒绝目录见
- * `docs/refactor/c1f-drill-runbook.md`「退出码」一节与决策 D155。
+ * 规格：`docs/archive/refactor/01-spec-workitems-migration.md` §3 步骤 1–7；退出码矩阵与拒绝目录见
+ * `docs/archive/refactor/c1f-drill-runbook.md`「退出码」一节与决策 D155。
  *
  * 四种模式，**默认只报告**：
  *

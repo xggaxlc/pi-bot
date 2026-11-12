@@ -1,7 +1,7 @@
 /**
  * G3b：`app.work` 补上工单 / 分身的 `open → run → drain → report`（C1-g，零行为）。
  *
- * 准绳：[c1g-g4b-plan.md](../../docs/refactor/c1g-g4b-plan.md) §1.2（每个相位存什么、崩溃从哪恢复）、
+ * 准绳：[c1g-g4b-plan.md](../../docs/archive/refactor/c1g-g4b-plan.md) §1.2（每个相位存什么、崩溃从哪恢复）、
  * §1.3（`drain`、`continueId` 的两种语义）、§1.4（续跑轮）、§3.1（A1–A6）。
  *
  * 这里钉的是**相位本身**，不是它还没接上的那三条 `createTask`（G4b-wire）。所以：

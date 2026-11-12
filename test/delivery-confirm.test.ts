@@ -2,7 +2,7 @@
  * H1 `delivery-ids`：送达账本用的 requestId 前缀 + 确认函数（`src/runtime/work-ids.ts`、
  * `src/runtime/delivery-confirm.ts`）。
  *
- * 方案：`docs/refactor/c1g-h-i-plan.md` §2.3；规格：`docs/refactor/01-spec-workitems-ledger.md` §3.1 / §6 的 C1-h
+ * 方案：`docs/archive/refactor/c1g-h-i-plan.md` §2.3；规格：`docs/archive/refactor/01-spec-workitems-ledger.md` §3.1 / §6 的 C1-h
  * 第 1–3 条。**纯函数**：没有临时目录、没有 sqlite、没有假时钟之外的注入——`now` 是参数，读它的次数就是把
  * 「不该读时钟」变成一条可执行的断言。
  *

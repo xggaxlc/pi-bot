@@ -1,7 +1,7 @@
 /**
  * H3 `delivery-sweep`：回执巡检的退避、抢占、timer 与旗标（`src/runtime/delivery-sweep.ts`）。
  *
- * 方案：`docs/refactor/c1g-h-i-plan.md` §2.4 巡检段 / §2.5；规格：`docs/refactor/01-spec-workitems-ledger.md` §3.2 /
+ * 方案：`docs/archive/refactor/c1g-h-i-plan.md` §2.4 巡检段 / §2.5；规格：`docs/archive/refactor/01-spec-workitems-ledger.md` §3.2 /
  * §6 的 C1-h 第 2、3、9 条。**纯函数 + 注入端口**：假时钟、假库、假 timer，一条真时间都不等（`fire()` 手动触发，
  * 每次 fire 的 `delayMs` 就是「下一次隔多久」的可观测形式）。
  *

@@ -371,7 +371,7 @@ export interface RemoteOutboundSourceInput {
  * working directory with the same `isInside`. A path that leaves the root, names a directory, is empty or is larger
  * than the single-file limit fails here, before anything is copied — and nothing here ever reads this server's
  * filesystem, not even as a fallback: a remote session that cannot reach its machine must fail, not quietly deliver
- * whatever happens to sit at the same path here (docs/refactor/10-spec-phase3.md §5).
+ * whatever happens to sit at the same path here (docs/archive/refactor/10-spec-phase3.md §5).
  */
 export async function readRemoteOutboundSource(input: RemoteOutboundSourceInput): Promise<OutboundSourceBytes> {
   const raw = input.rawPath.trim();

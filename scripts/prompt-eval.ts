@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * T-h 提示词行为评测（真模型）：`docs/refactor/08-spec-prompt-dedup.md` §3.1 / §3.2 / §3.3。
+ * T-h 提示词行为评测（真模型）：`docs/archive/refactor/08-spec-prompt-dedup.md` §3.1 / §3.2 / §3.3。
  *
  * 测的是一件事：T-k 之后**非必读章节只注入标题**，模型遇到底文里的细节会不会自己 `read` 夹具。
  * 方法照规格：临时数据目录 + 一个挂夹具工作目录的 Dev Bot，问题原样发进它的 DM，判分只看
@@ -419,7 +419,7 @@ function writeResult(options: Options, config: ModelConfig, results: CaseResult[
   const passed = results.filter((result) => result.verdict === 'pass').length;
   const payload = {
     tool: 'prompt:eval',
-    spec: 'docs/refactor/08-spec-prompt-dedup.md §3.1（第 1–6 条）+ 10-spec-phase3.md §2 的两条工具路径（P-d）',
+    spec: 'docs/archive/refactor/08-spec-prompt-dedup.md §3.1（第 1–6 条）+ 10-spec-phase3.md §2 的两条工具路径（P-d）',
     ranAt: new Date().toISOString(),
     provider: { id: 'prompt-eval', api: config.api, baseUrl: config.baseUrl, model: config.modelId },
     fixture: { dir: path.relative(REPO_ROOT, FIXTURE_DIR), file: FIXTURE_FILE, sentinel: FIXTURE_SENTINEL, ...meta },

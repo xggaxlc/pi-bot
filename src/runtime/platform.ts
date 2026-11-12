@@ -182,7 +182,7 @@ export class Platform {
   private subagentTask!: ReturnType<typeof createSubagentTask>;
   /**
    * `app.work` v1（C1-g G3 的定义，G4 追加进注册表）。本单**只注册、不创建**：四个 `createTask` 仍然用上面
-   * 那四个旧定义（[方案 §1.6 的「G4 范围裁定」](../../docs/refactor/c1g-h-i-plan.md)）。
+   * 那四个旧定义（[方案 §1.6 的「G4 范围裁定」](../../docs/archive/refactor/c1g-h-i-plan.md)）。
    */
   private workTask!: WorkTask;
   /**
@@ -466,7 +466,7 @@ export class Platform {
    * `app.work`（C1-g G3 的定义）的依赖表。
    *
    * **G4b-wire 起五个 `createTask` 都指向它**：工单首轮 / 工单续跑 / 分身 / 定时运行（三处 `work.ts` +
-   * `scheduler.ts`）。方案：[c1g-g4b-plan.md](../../docs/refactor/c1g-g4b-plan.md) §1.5 的三张对照表、§2 的
+   * `scheduler.ts`）。方案：[c1g-g4b-plan.md](../../docs/archive/refactor/c1g-g4b-plan.md) §1.5 的三张对照表、§2 的
    * settle 口。四个旧定义仍在注册表里，只服务在途旧任务（删定义不在 0.5.0）。
    *
    * 这张表里**没有一行是新逻辑**，全部是现有方法的转调：
@@ -1031,7 +1031,7 @@ export class Platform {
         }
       },
     });
-    // C1-f2 工单 D：启动闸门。位置是硬要求（`docs/refactor/c1f2-plan.md` §1.2）：**runtime 锁之后**
+    // C1-f2 工单 D：启动闸门。位置是硬要求（`docs/archive/refactor/c1f2-plan.md` §1.2）：**runtime 锁之后**
     // （两个进程不能同时迁移），**`models.init()` 之前**（它要读 Bot 配置，迁移失败就不该继续）。
     // 更要紧的是比 `reconcileBoardTasks` / `scheduler.start()` 早——那两段会写看板与运行行，
     // 放在 `listen` 正前方的话它们已经写过旧表了。失败抛 `WorkItemsBootError`，`server.ts` 按 exitCode 退出，
@@ -2357,7 +2357,7 @@ export class Platform {
   }
 
   /**
-   * P-e 前半（D176）：终态工单 / 分身的回收站。规格 `docs/refactor/10-spec-phase3.md` §4。
+   * P-e 前半（D176）：终态工单 / 分身的回收站。规格 `docs/archive/refactor/10-spec-phase3.md` §4。
    *
    * 两步，各自独立（一步失败不跳过另一步，也不会让 `start()` / 24 小时扫因为一行数据停住）：
    *

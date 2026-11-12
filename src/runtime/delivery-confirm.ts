@@ -1,8 +1,8 @@
 /**
  * 送达确认：一条回执的 requestId 到底**落地了没有**（C1-h 工单 H1）。
  *
- * 方案：[c1g-h-i-plan.md](../../docs/refactor/c1g-h-i-plan.md) §2.3 的确认表；规格：
- * [账本 §3.1](../../docs/refactor/01-spec-workitems-ledger.md)。本模块**只交纯函数**：吃「提交记录长什么样」，
+ * 方案：[c1g-h-i-plan.md](../../docs/archive/refactor/c1g-h-i-plan.md) §2.3 的确认表；规格：
+ * [账本 §3.1](../../docs/archive/refactor/01-spec-workitems-ledger.md)。本模块**只交纯函数**：吃「提交记录长什么样」，
  * 吐「账本该做什么」，不连 harness、不读库、不读时钟（`now` 由调用方给）。
  *
  * 三条口径写歪了就会**重复回执**或**丢回执**：

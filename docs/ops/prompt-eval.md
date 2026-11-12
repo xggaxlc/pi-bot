@@ -2,7 +2,7 @@
 
 测一件事：T-k（D144）之后 `AGENTS.md` 的**非必读章节只注入标题**，模型遇到底文里的细节会不会自己 `read` 文件，而不是按标题和必读摘要猜。
 
-方案的出处：[`docs/refactor/08-spec-prompt-dedup.md`](../refactor/08-spec-prompt-dedup.md) §3。这里只写怎么跑、怎么读结果、什么时候必须跑。
+方案的出处：[`docs/archive/refactor/08-spec-prompt-dedup.md`](../archive/refactor/08-spec-prompt-dedup.md) §3。这里只写怎么跑、怎么读结果、什么时候必须跑。
 
 ## 1. 两截，别混
 

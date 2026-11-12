@@ -1,8 +1,8 @@
 /**
  * C1-f 后段：迁移 CLI（`src/cli/work-items-migrate.ts` + `scripts/migrate-work-items.ts`）。
  *
- * 规格 `docs/refactor/01-spec-workitems-migration.md` §3 步骤 1–7 / §7 #8；退出码矩阵见脚本头注释与
- * `docs/refactor/c1f-drill-runbook.md`。每个用例一个 `mkdtemp` 数据目录，夹具由 `BotDb` 建表后手写 INSERT。
+ * 规格 `docs/archive/refactor/01-spec-workitems-migration.md` §3 步骤 1–7 / §7 #8；退出码矩阵见脚本头注释与
+ * `docs/archive/refactor/c1f-drill-runbook.md`。每个用例一个 `mkdtemp` 数据目录，夹具由 `BotDb` 建表后手写 INSERT。
  *
  * | # | 场景 | 期望 |
  * |---|---|---|

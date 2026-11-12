@@ -1,7 +1,7 @@
 /**
  * 定时任务的**计划与闹钟**半边：CRUD、`app.routine` 的认领（ensure）、闹钟自检、到点判定与开跑。
  *
- * 从 `scheduler.ts` 整块搬来（S-h 第二刀，规格 `docs/refactor/03-spec-phase2-rest.md` §4）。函数体逐字未改，
+ * 从 `scheduler.ts` 整块搬来（S-h 第二刀，规格 `docs/archive/refactor/03-spec-phase2-rest.md` §4）。函数体逐字未改，
  * 只有清单里的机械替换（清单由 `gen.py` 打印）：时钟 / 事件 / 超时改注入 `this.now()` → `this.deps.now()`、
  * 网关要调的三个方法（`launchRun` / `writeRestartMiss` / `recordOverlapSkip`）去掉 `private`、
  * `this.routineTask` → `this.deps.routineTask()`（定义由 `routine-task.ts` 建，取函数是为了绕开构造顺序）。

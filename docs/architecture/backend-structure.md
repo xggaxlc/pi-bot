@@ -9,7 +9,7 @@
 - 数据目录：`PI_BOT_DATA`，默认 `~/.pi-bot`。三库分工见 [`data-model.md`](data-model.md)。
 - 端口：`PI_BOT_PORT`，默认 **3210**。开发实例不要用这个端口。
 
-插件只提供工具和提示词段，不注册路由。路由模块不写业务：不补参数校验、不重排 `if`、不改 `await` 顺序。Service 之间的目标边界在 [`../refactor/00-overview.md`](../refactor/00-overview.md)（Collab → Memory/Env，Routine → Collab，不反向）；那是方案，不是已经拆完的现状。现状仍是 `Platform` 上的方法加 `src/routes/*`。
+插件只提供工具和提示词段，不注册路由。路由模块不写业务：不补参数校验、不重排 `if`、不改 `await` 顺序。Service 之间的目标边界在 [`../archive/refactor/00-overview.md`](../archive/refactor/00-overview.md)（Collab → Memory/Env，Routine → Collab，不反向）；那是方案，不是已经拆完的现状。现状仍是 `Platform` 上的方法加 `src/routes/*`。
 
 ## 命令
 
@@ -43,7 +43,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 ## 提示词文件（T-d）
 
-进模型的**固定句**在 `prompts/`，不在 TS 字符串里；`src/prompts/render.ts` 的 `renderPrompt(name, vars)` 负责取值与替换。口径来自 [`../refactor/08-spec-prompt-move.md`](../refactor/08-spec-prompt-move.md)（38 条纯搬家、0 条改措辞）。
+进模型的**固定句**在 `prompts/`，不在 TS 字符串里；`src/prompts/render.ts` 的 `renderPrompt(name, vars)` 负责取值与替换。口径来自 [`../archive/refactor/08-spec-prompt-move.md`](../archive/refactor/08-spec-prompt-move.md)（38 条纯搬家、0 条改措辞）。
 
 - **目录**：`kernel/`（每次请求的 system 段：`identity` / `cwd` / `peers` / `rigid` / `skills-index` / `capabilities-header` / `recent-work` / `send-file` / `conversation` / `workspace-preamble` / `remote-*` / `mcp-*`）、`thread/`（`routine` / `subagent` / `task` / `dm`）、`tools/`（`bot-comm` 的 11 个工具描述）、`events/`（按事件写进对话的文字）、`memory/`（`guide` 与工作记忆提炼器的 system 提示）。`prompts/budget.json` 是长度预算，不是模板。
 - **名单**：`src/prompts/manifest.ts` 列全部名字。`assertPrompts()` 挂在 `server.ts` 的 `if (!PI_BOT_NO_SERVE)` **之前**（所以 `import './server.ts'` 的测试也会自检）：缺文件、或剥换行后为空，把缺的路径一次列全并抛错，进程非 0 —— 不要渲染成空段继续跑。加一个 md 就同时加名字、调用点，同一个提交。
@@ -74,7 +74,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 ## 工作目录规则注入（T-k / P-g / C8-3）
 
-实现在 `src/domain/agents-md.ts`，口径来自 [`../refactor/08-prompts.md`](../refactor/08-prompts.md) §3.7，标记约定写在仓库根 `AGENTS.md` 顶部的「阅读约定」。
+实现在 `src/domain/agents-md.ts`，口径来自 [`../archive/refactor/08-prompts.md`](../archive/refactor/08-prompts.md) §3.7，标记约定写在仓库根 `AGENTS.md` 顶部的「阅读约定」。
 
 - **解析**（`parseAgentsDoc`）：拆成「`#` 标题 / 导语 / 顶层章节」。顶层章节 = 最浅的那一级标题，更深的 `###` 留在父章节正文里；fenced code block 里的 `#` 不算标题（`AGENTS.md` 的示例里常有 `# 注释`）。
 - **渲染**（`renderWorkspacePrompt`）：`# 标题行 + 导语 + 【必读】章节全文 + 其余章节标题`，按文档顺序用空行拼接；超限时末尾加一行「（其余章节因超预算省略，见 `AGENTS.md`，文件名随主文件）」。
@@ -115,7 +115,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 - `web/vite.config.ts` 的 `emptyOutDir: true`：`public/` 必须只放构建产物（不要提交任何被跟踪文件）。`public/assets` 里的旧 hash 由它清掉。
 - **前端构建产物必须带 `.gz` / `.br`，缺了构建就失败**（W-a）：`web/scripts/precompress.mjs <outDir>` 在 `vite build` 之后跑（`build:web` 和 `check:web` 都接了），对 `assets/*.js|css` 与 `index.html` 生成预压缩文件并校验齐全。`serveStatic({ precompressed: true })` 找不到 `.gz`/`.br` 时会**静默回退**到未压缩、不报错，所以校验只能放在构建里。脚本只认参数里的 outDir（不要硬编码 `../public`）；只校验不生成用 `--verify`。验证构建一律 `npm run check:web`（产物落在它自己 `mkdtemp` 出来的唯一临时目录，成功即删、失败保留，`--keep` 强制保留）。
-- **前端体积有预算，超了构建就失败**（W-b）：`web/scripts/budget.mjs <outDir>` 读 `web/budget.json`，卡四项 gzip —— **入口 chunk**、**首屏 JS 合计**（入口 + 静态 import 的闭包；只卡入口的话把代码挪进 vendor chunk 就能骗过去）、**CSS**、**最大的单个懒加载 chunk**。`build:web` 与 `check:web` 都接了，超了非零退出。加语言 / 加弹窗 / 加依赖之后体积涨了过不去，先看 `docs/refactor/07-web-perf.md` §3 的 F2/F3，别先改 `budget.json`。
+- **前端体积有预算，超了构建就失败**（W-b）：`web/scripts/budget.mjs <outDir>` 读 `web/budget.json`，卡四项 gzip —— **入口 chunk**、**首屏 JS 合计**（入口 + 静态 import 的闭包；只卡入口的话把代码挪进 vendor chunk 就能骗过去）、**CSS**、**最大的单个懒加载 chunk**。`build:web` 与 `check:web` 都接了，超了非零退出。加语言 / 加弹窗 / 加依赖之后体积涨了过不去，先看 `docs/archive/refactor/07-web-perf.md` §3 的 F2/F3，别先改 `budget.json`。
 - **`check:web` 用唯一 outDir**（W-b 修）：`web/scripts/check-web.mjs` 用 `fs.mkdtempSync('/tmp/pi-bot-web-check-XXXXXX')`，同机多个 worktree / Bot 并发跑互不干扰。以前写死 `/tmp/pi-bot-web-check`，后启动的 `rm -rf` 会让前一个构建 ENOENT，或把 QA 正在验收的产物清空（响应半截）。**不要**再把 outDir 写回固定路径。
 - 安全区 padding：`.pt-safe` / `.pb-safe` 会覆盖同名方向 padding。与 `p-*` 共用时写成 `pt-[calc(1rem_+_env(safe-area-inset-top,0px))]`（`calc` 里 `+` 两侧必须有空格，Tailwind 用下划线转义）。
 - 图片：客户端降采样到 2000px 内；**压完不比原图小就回退原图**；GIF 超限阻断不静默丢帧；服务端 sharp 兜底自动降采样至 2000px 盒内并剥离 EXIF。
@@ -141,7 +141,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 ## 外部内容标记与网络出口防护（D150）
 
-G-4 与 G-9 是同一份改动（PR #136，规格 [`../refactor/09-spec-g4-g14.md`](../refactor/09-spec-g4-g14.md) §1 / §4）：一个管「第三方字节进上下文时有边界」，一个管「`web_fetch` 不出内网」。两件事各只有一个实现文件，别在调用方再拼一份。
+G-4 与 G-9 是同一份改动（PR #136，规格 [`../archive/refactor/09-spec-g4-g14.md`](../archive/refactor/09-spec-g4-g14.md) §1 / §4）：一个管「第三方字节进上下文时有边界」，一个管「`web_fetch` 不出内网」。两件事各只有一个实现文件，别在调用方再拼一份。
 
 **标记 —— `src/plugins/external-content.ts`**
 
@@ -156,7 +156,7 @@ G-4 与 G-9 是同一份改动（PR #136，规格 [`../refactor/09-spec-g4-g14.m
 - `web_fetch` 走 `guardedFetch`；`web_search` 仍走全局 `fetch`（目标 URL 是写死的厂商地址，不走这套，但结果按 G-4 包）。
 - **为什么不用全局 `fetch`**：Node 24 的内置 `fetch` **静默忽略** `lookup` / `connect`（实测一次都没回调，不报错），把外部 `undici` 的 `Agent` 传给 `dispatcher` 直接报 `invalid onRequestStart method`（外部 undici 与内置的 dispatcher 协议不兼容）。只有 `node:http(s)` 的 `lookup` 选项能把「判过的地址」钉到连接上，所以重定向与 gzip / deflate / br 解压自己写。**不要**为了少写几十行改回 `fetch`。
 - **判定顺序**：① 内网名字（`localhost` / `*.localhost` / `*.local` / `*.internal`，大小写与末尾的点归一化）与 IP 字面量先判，禁止的**不发请求、不解析 DNS** —— 字面量必须在这一步判，`net.connect` 拿到字面量时不会调 `lookup`，连接层的检查会被绕过；十进制 / 十六进制 / 短写法由 WHATWG URL 先规范化成点分四段，`net-guard` 自己也有一份解析，不依赖 URL 的行为。② 其余名字走**一次** `dns.lookup({ all: true })`：任一地址落在拒绝段就整次拒绝（不挑一个公网地址去连），通过时把这份清单交回连接层（`http.request` 的 `lookup` → `net.connect`），连接用的就是判过的地址。③ 手动跟重定向，**最多 5 跳**，每跳用 `new URL(location, current)` 重做 ①②；没有 `Location` 的 3xx 与超过 5 跳都算失败，重定向正文不交给模型。
-- **拦截清单的出处只有一处**：`net-guard.ts` 的 `BLOCKED_IPV4`（13 条 CIDR：`0/8`、`10/8`、`127/8`、`100.64/10`、`169.254/16`、`172.16/12`、`192.168/16`、`192.0.0.0/24`、`192.0.2.0/24`、`198.51.100.0/24`、`203.0.113.0/24`、`224/4`、`240/4`，含云元数据 `169.254.169.254`）+ `isBlockedIp` 的 IPv6 8 条（`::`、`::1`、`fc00::/7`、`fe80::/10`、`ff00::/8`、NAT64 `64:ff9b::/96`、IPv4-mapped `::ffff:0:0/96`、IPv4-compatible `::/96`）+ `isBlockedHostname` 的 4 类名字，共 25 条。规格原文在 [`../refactor/09-spec-g4-g14.md`](../refactor/09-spec-g4-g14.md) §4「拒绝的地址」。**改这里就是改策略**，别再在别处写一份主机名正则：旧实现的 `startsWith('fc')` / `'fd'` 会把 `fc.example.com` 误判成内网，也挡不住 302 到 `127.0.0.1`。
+- **拦截清单的出处只有一处**：`net-guard.ts` 的 `BLOCKED_IPV4`（13 条 CIDR：`0/8`、`10/8`、`127/8`、`100.64/10`、`169.254/16`、`172.16/12`、`192.168/16`、`192.0.0.0/24`、`192.0.2.0/24`、`198.51.100.0/24`、`203.0.113.0/24`、`224/4`、`240/4`，含云元数据 `169.254.169.254`）+ `isBlockedIp` 的 IPv6 8 条（`::`、`::1`、`fc00::/7`、`fe80::/10`、`ff00::/8`、NAT64 `64:ff9b::/96`、IPv4-mapped `::ffff:0:0/96`、IPv4-compatible `::/96`）+ `isBlockedHostname` 的 4 类名字，共 25 条。规格原文在 [`../archive/refactor/09-spec-g4-g14.md`](../archive/refactor/09-spec-g4-g14.md) §4「拒绝的地址」。**改这里就是改策略**，别再在别处写一份主机名正则：旧实现的 `startsWith('fc')` / `'fd'` 会把 `fc.example.com` 误判成内网，也挡不住 302 到 `127.0.0.1`。
 - **上限**：响应正文 4 MB（超了断开，按 `抓取失败：…` 返回）、请求超时 30 秒、`Accept-Encoding: identity`（真压缩了也能解）。`details.url` 是跟随重定向后的**最终** URL，不是入参。
 - **`PI_BOT_ALLOW_PRIVATE_FETCH=1`** 整段跳过判定（含 `lookup`，所以 `http://localhost:3000` 这种解析到内网的名字也能抓）。**只给本地开发**（抓本机文档服务 / 本地 API），**生产不要设**；测试里用它要记得在 `after()` 清掉。它不是「换个值就安全」的开关，只是一个让人能自测的口子。
 - **顺手修的前缀**：`src/runtime/approvals.ts` 的 `startsWith('mcp__')` 改成 `mcp_` —— 工具名是 `mcp_<server>_<tool>`，之前谁也命中不了，strict 预设的 `network` 规则对 MCP 完全为空。

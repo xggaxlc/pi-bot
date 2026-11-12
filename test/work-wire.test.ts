@@ -1,7 +1,7 @@
 /**
  * G4b-wire：五个 `createTask` 换到 `app.work` 之后，行为层面必须成立的那几条。
  *
- * 准绳：[c1g-g4b-plan.md](../../docs/refactor/c1g-g4b-plan.md) §1.5（四处换口的字段对照）、§1.2（各相位的终态写口）、
+ * 准绳：[c1g-g4b-plan.md](../../docs/archive/refactor/c1g-g4b-plan.md) §1.5（四处换口的字段对照）、§1.2（各相位的终态写口）、
  * §2（settle 的时机与幂等）、§2.3（`run_count` / `next_run_at` 只动一次）。
  *
  * 分两段：

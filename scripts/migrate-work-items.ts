@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * `work_items` 迁移 CLI（C1-f）。规格 `docs/refactor/01-spec-workitems-migration.md` §3 步骤 1–7；
- * 演练判据 `docs/refactor/c1f-drill-runbook.md`；决策 D155。
+ * `work_items` 迁移 CLI（C1-f）。规格 `docs/archive/refactor/01-spec-workitems-migration.md` §3 步骤 1–7；
+ * 演练判据 `docs/archive/refactor/c1f-drill-runbook.md`；决策 D155。
  *
  * ```
  * npm run migrate:work-items                          # 默认只报告（--dry-run）：步骤 3–5 在事务里跑完就 ROLLBACK

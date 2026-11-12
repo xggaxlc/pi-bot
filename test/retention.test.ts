@@ -181,7 +181,7 @@ test('a failing prune is swallowed: start() still resolves and the platform keep
 });
 
 /*
- * P-e 前半（D176）：终态工单 / 分身先进回收站、满 7 天再物理删（`docs/refactor/10-spec-phase3.md` §4）。
+ * P-e 前半（D176）：终态工单 / 分身先进回收站、满 7 天再物理删（`docs/archive/refactor/10-spec-phase3.md` §4）。
  *
  * 这六条用例钉的是**「删了不该删的」那一半**，不是「能删」那一半：
  *
@@ -489,7 +489,7 @@ test('P-e 6: harness 读不到 = 这一轮不搬（绝不把「读不到」折�
 
 /*
  * P-e 后半（D180）：uploads 先移进回收站、满 7 天才物理删；把保留天数调小要先确认
- * （`docs/refactor/10-spec-phase3.md` §4 表格最后一行 + 后面三段）。
+ * （`docs/archive/refactor/10-spec-phase3.md` §4 表格最后一行 + 后面三段）。
  *
  * 四条用例钉的是同一件事的两头：
  *

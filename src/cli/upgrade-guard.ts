@@ -10,7 +10,7 @@ import { createLogger } from '../log.js';
 const log = createLogger('upgrade-guard');
 
 /**
- * Upgrade insurance (P-h / G-3 / G-10a, `docs/refactor/00-overview.md` §5, `09-gaps.md` §1).
+ * Upgrade insurance (P-h / G-3 / G-10a, `docs/archive/refactor/00-overview.md` §5, `09-gaps.md` §1).
  *
  * One upgrade pipeline has three ways to hurt the person who started it, and each one is a separate
  * problem here:

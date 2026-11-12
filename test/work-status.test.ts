@@ -1,8 +1,8 @@
 /**
  * G1 `applyWorkStatus`（`src/runtime/work-status.ts`）：`work_items` 状态迁移唯一写口。
  *
- * 规格：`docs/refactor/01-spec-workitems-ledger.md` §2.2 / §6 的 C1-g 七条；方案
- * `docs/refactor/c1g-h-i-plan.md` §1.3 / §1.6。每个用例一个**临时 sqlite**（`mkdtemp`），DDL 从
+ * 规格：`docs/archive/refactor/01-spec-workitems-ledger.md` §2.2 / §6 的 C1-g 七条；方案
+ * `docs/archive/refactor/c1g-h-i-plan.md` §1.3 / §1.6。每个用例一个**临时 sqlite**（`mkdtemp`），DDL 从
  * `createWorkItemsSchema()` 来 —— 不碰 `BotDb`、不碰生产库、不裸打开金样本。时钟全部注入（`now`），不真等。
  *
  * | # | 场景 | 期望 |

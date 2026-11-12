@@ -1,8 +1,8 @@
 /**
  * 刷桶器（C1-h 工单 H4b，D172）：把可合并的工单 / 分身回执攒进一个窗口，一次交给来源会话。
  *
- * 方案：[c1h-h4b-plan.md](../../docs/refactor/c1h-h4b-plan.md) §2.3 / §5；规格：
- * [账本 §3.3](../../docs/refactor/01-spec-workitems-ledger.md)。本模块**只认注入端口**：读候选行、提交、确认、
+ * 方案：[c1h-h4b-plan.md](../../docs/archive/refactor/c1h-h4b-plan.md) §2.3 / §5；规格：
+ * [账本 §3.3](../../docs/archive/refactor/01-spec-workitems-ledger.md)。本模块**只认注入端口**：读候选行、提交、确认、
  * 改 `meta`、时钟、timer、日志。不 import `platform.ts` / `scheduler.ts`，也不读墙钟（`now` 由端口给）。
  *
  * 三条不变量，写歪了就是**重投**或**漏一条**：

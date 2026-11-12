@@ -1,7 +1,7 @@
 /**
  * C1-f2 工单 B：`work_items` → 看板 / 分身 / 定时运行的反向映射（`src/runtime/work-items-read.ts`）。
  *
- * 方案 `docs/refactor/c1f2-plan.md` §3.2 / §7 B。工单 A 的五列（`failure_reason` / `resume_round` /
+ * 方案 `docs/archive/refactor/c1f2-plan.md` §3.2 / §7 B。工单 A 的五列（`failure_reason` / `resume_round` /
  * `scheduled_at` / `skip_reason` / `woken_at`）还没合进 master 时，本文件的 `createTable()` 直接用 §3.1 的 DDL
  * 自己建表——不阻塞，也不顺手改 A 的 DDL。
  *
