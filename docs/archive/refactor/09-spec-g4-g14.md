@@ -2,7 +2,7 @@
 
 > 基线 `origin/master` @ `3fb6a46`。行号以这棵树为准；[09-gaps.md](09-gaps.md) 里的行号已经漂了（例如删 Bot 现在在 `src/domain/store.ts:301`，不在 218）。
 > 本篇只定这五项。不改代码、不新编号。C9-1（`guarded` 预设）维持 09 的「先不做」。
-> 服务单元不进仓库（D-a / D-b）：自动重启只写成 [docs/ops/README.md](../ops/README.md) 的建议，不提交 unit 文件。
+> 服务单元不进仓库（D-a / D-b）：自动重启只写成 [docs/ops/README.md](../../ops/README.md) 的建议，不提交 unit 文件。
 
 ## 0. 结论
 

@@ -2,7 +2,7 @@
 
 > 基线 `origin/master` @ `a2d3c26`。只覆盖这一次实现：工具、写入、决定回答 API、`test/report-to-user.test.ts`。
 > 不做：前端工作卡（W-h）、提示词搬家（T-d / T-f）、分身续用（C1-e）、送达账本（C1-h）。不新编号。
-> 设计原文：[01 §3.1 / C1-d 行](01-bot-session-collab.md)、[00 的 C1-d 行](00-overview.md)。卡片怎么画以 [07 交互稿](07-web-interaction-draft.md) 为准（[D140](../archive/decisions-history.md)）。冲突见 §9。
+> 设计原文：[01 §3.1 / C1-d 行](01-bot-session-collab.md)、[00 的 C1-d 行](00-overview.md)。卡片怎么画以 [07 交互稿](07-web-interaction-draft.md) 为准（[D140](../decisions-history.md)）。冲突见 §9。
 
 ## 0. 结论
 

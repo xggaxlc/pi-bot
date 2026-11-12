@@ -3,7 +3,7 @@
 > 基线：分支从 `origin/master` @ `64a2143` 切出。指定的 `25998c4` 是它的第一父提交；中间只合并了 #108（提示词），`subagent.ts`、`assignment.ts`、`subagent_runs` 未改。
 > 只覆盖这一次实现：`spawn_subagent` 的 `continueId`、`app.subagent_run` v2、`subagent_runs` 两列、`test/subagent-continue.test.ts`。
 > 不做：新工具、常驻分身、`message_subagent`、工单续用、T-d 提示词搬家、前端 W-i、全部停止（C1-c 的代码本基线还没有）。不新编号。
-> 设计原文：[01 §3.4 与 C1-e 行](01-bot-session-collab.md)、[00 的 C1-e 行](00-overview.md)、[D133](../archive/decisions-history.md)。D131 的传话语义不动。
+> 设计原文：[01 §3.4 与 C1-e 行](01-bot-session-collab.md)、[00 的 C1-e 行](00-overview.md)、[D133](../decisions-history.md)。D131 的传话语义不动。
 
 ## 0. 结论
 

@@ -156,7 +156,7 @@ curl -sf http://127.0.0.1:3210/health; echo
 期望：merge 成功；`public/index.html` 在；JSON 含 `"status":"ok"`，`version` 等于该 tag 的 `package.json`。`build:web` 会清空 `public/`。它失败：不要 start，`git -C "$REPO" reset --hard "$OLD"` 后启动旧代码。真库还没迁，不要恢复 `$KEEP`。不要改跑 `pi-bot update`（核对前就会重启，失败时按 D138 两份库一起盖掉）。
 **8. 真库复验。Dave 跑 `qro`，架构师看。**
 
-> **D164 覆盖本步的通过条件。** 服务在 `listen` 之前会跑启动对账，停机超过 15 分钟还会写下 `skipped` / `restart-miss`，并按每计划每池 50 条清理定时运行。这些只变 `work_items`、不变旧三表的差额，**不要**当成与 `$REVIEW` 不一致而去 §4。通过 / 不通过以 [`docs/release/rc-040.md`](../release/rc-040.md) 的「窗口后验证」为准。下面的 SQL 仍要跑，用来出数字，不再要求与 `$REVIEW` 逐状态全等。
+> **D164 覆盖本步的通过条件。** 服务在 `listen` 之前会跑启动对账，停机超过 15 分钟还会写下 `skipped` / `restart-miss`，并按每计划每池 50 条清理定时运行。这些只变 `work_items`、不变旧三表的差额，**不要**当成与 `$REVIEW` 不一致而去 §4。通过 / 不通过以 [`docs/release/rc-040.md`](../../release/rc-040.md) 的「窗口后验证」为准。下面的 SQL 仍要跑，用来出数字，不再要求与 `$REVIEW` 逐状态全等。
 
 第 6 步从 `ok` 那句起的 SQL，库换成 `$DATA/bot.db`。再：
 
