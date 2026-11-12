@@ -449,3 +449,5 @@ R-13 收口时留了一处空白：`docs/ROADMAP.md` 的 Phase 1 表里 `K-b / K
 | C1-h 送达账本 | **已落地** | PR #213（H4，D162）：`src/runtime/delivery-ledger.ts`（`applyWithReceipt` / `pendingReceipts` / `claimReceipt`、`receipt` 四值 `required` / `silent` / `waived` / `exhausted`）、`delivery-confirm.ts`、`delivery-sweep.ts`（30 s 首扫 + 其后 60 s、退避 60/120/240 封顶 15 min、`:re` 只一次、放弃写 display-only `report-exhausted:`）；PR #230（H4b，D172）：`delivery-batch-flush.ts` 按来源会话合并桶，`flushAt = min(openedAt+120s, lastAt+60s)`；PR #233：来源会话不在 / 分身父工单已终态走 `waived` / `exhausted`。用例 `test/delivery-ledger.test.ts`（10 条）、`test/delivery-sweep.test.ts`、`test/delivery-confirm.test.ts`、`test/delivery-batch-flush.test.ts`、`test/delivery-batch.test.ts` | 无。规格 §3.4 里「步骤 7 之后」的条件属于 C1-f2，不是本项 |
 
 落到 `docs/ROADMAP.md` 的改动（只动与事实不符的行）：`K-b / K-c / K-d` 与 `C1-h` 移进 Phase 1「已落地」（14 → 16 项）；`T-e / T-f / T-h` 那一行拆成三行按上述三档记；`W-m` 行里「依赖的 K-b / K-d 也仍未落地」改成已落地（暂缓的理由只有 D195）；「下一步」第 2、3 条的 Phase 1 剩余清单同步。
+
+**本节没动的三处（同一批事实，但不是这九项）：** 本文 §1 总表的 R-11 行、§3.1 第 127 行、§9 第 4 项仍写「K-b / K-d 未实现」——那是 R-11（W-m 技能页）的阻塞判断，W-m 由 D195 暂缓，与本节结论不冲突，但字面已过期。改不改由 PM 定；若改，口径是「K-b / K-d 已落地（PR #170），W-m 仍按 D195 暂缓」。
