@@ -3437,6 +3437,26 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **验证**：`test/usage-daily.test.ts` 5 例 —— ③ 重放两次 `calls` 与四列 token 不变；④ 负差量只 warn（数 stderr 行数）、不入账、已有行不变、游标仍推进；⑤ 压缩条目的 `calls` 与 token 都进差量、`tools` 桶没写成行；另加「老库 `DROP` 两张表后再 open 自己补齐」与「同一时刻两个时区是两天」。**突变对照**：负差量改成直接相加 → ④ 红（4/5）；游标改成每次都加 → ③④ 红（3/5）；还原后 5/5。
 - **回滚**：revert 本提交，然后 `DROP TABLE usage_daily; DROP TABLE usage_cursor;`。旧代码不读这两张表，`work_items.cost` 不动。
 - **风险**：① `calls` 少算**压缩重试**掉的尝试（只有花费、没有 entry），所以它是「至少」；② 压缩模型与响应模型不同的配置下，压缩那一次 `calls` 会记到花费最大的桶（同 Bot 合计不受影响）；③ 游标 JSON 读不出来时只重写基线、这一批不入账 —— 宁丢一笔，也不把整份累积值再加一遍。
+
+### D189. 普通 `send_message` 不许变成一张「进行中」的空卡：`byTaskId` 不是工作 id，没有事实就不画徽标
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `fix/workcard-phantom`）
+- **背景**：西启负责人报的 bug（生产只读核查，`runtime.db` entries id `86885`）：某工单被叫停后，它用 `send_message` 给开发 Bot 发了一条暂停通知，主聊天里却长出一张标题「未命名任务」、状态永远「进行中」的卡，而真工单 `tmwab6ulqfyq` 是 `cancelled`、全局没有 running。现场那条 entry 是
+  `{kind:'app.bot-message', data:{from:'bot-sv5h', to:'bot-i3tb', direction:'request', text:'【暂停】…'}, byTaskId:86874}` ——**`data` 里没有 `taskId`**，`byTaskId` 是跑这次工具调用的**运行时**任务 id，不是任何工单的 id。
+- **真因（分类还是分组）**：是**分组**，分类只是跟着错。
+  1. `live-view.ts` 的 bot-message 分支写成 `taskId: data.taskId ?? base.taskId`，普通消息因此借到了 `byTaskId`，`workGroupKey()` 于是返回一个「工作 id」——幽灵卡的**诞生点**在这里。
+  2. `workStageKind()` 看到 `direction:'request'` 就当 `dispatch`。它本身不算错（真派单也长这样），但**光靠 direction 分不开**「派单」和「传话」：`send_message` 投递时写的正是 `direction:'request'`。
+  3. `buildCard()` 两处兜底把错放大：状态 `?? 'running'`（没有看板行、没有回执 → 只能判 running）、标题 `?? '未命名任务'`。另外 `StatusBadge` 自己对未知状态也 `?? TONES.running`，是第二个「凭空进行中」的入口。
+- **决定**：
+  1. **工作 id 只由写入口给**：`live-view.ts` 的 `app.bot-message` 取 `data.taskId`，**不再回退 `byTaskId`**（回执 / 派单 / 分身通知的每个写入口都显式写了 `data.taskId`，`send_message` 一个都没写）。同时给 entry 加结构化 `handoff`（= `direction:'request'` 且带 `data.taskId`）。
+  2. **前端只认 `handoff` 建派单阶段**：`workStageKind` 里 `direction:'request'` 不再自动等于 dispatch；没有 flag 就是不参与聚合的普通消息（照旧画一行「收到来自 … 的消息」）。两层各挡一次：历史库里那些 `byTaskId` 还在 record 里的老 entry、以及以后任何新数据，都不会再长卡。
+  3. **没有事实就没有状态**：`stageStatus` 的 dispatch 分支不再返回 `running`（只保留 `failed`）；`buildCard` 去掉 `?? 'running'`，`WorkCardView.status` 变成可选；`StatusBadge` 对 `undefined` 渲染 `null`。卡上**不画徽标**，也不填一个假的。
+  4. **不编名字**：`buildCard` 的标题兜底改成「消息」（`ChatEntryRow` 的 `task-card` 兜底改成「一项工作」），全仓不再出现「未命名任务」。
+  5. **不许误伤**：判据是有没有活过的痕迹（派单工具结果 / `app.task-card` / 回执 / round 终态），不是看板里现在还有没有那一行 —— 行被清理 / 裁剪、只剩时间线的历史卡照旧显示。
+- **验证**：`test/web-render-workcard.test.ts` 18 → 23 例 —— 反控（`send_message` 形态，两种 payload：`taskId:'37'` 的旧形状与空 `taskId` 的新形状 → 0 张卡，全页没有「未命名任务」/「进行中」）、反控-卡片形状（只剩派单、无行无回执 → 卡片在、`status === undefined`、无徽标）、正控 A（派单 + 看板行 `running` → 「进行中」，出站与入站各一次）、正控 B（无行、派单工具结果 + 回执 → 状态取回执终态）、历史卡（只有回执、无行 → 仍显示）。既有 18 例的断言一条未改，只有 `request` 夹具补了 `handoff: true`（它代表真派单，D189 之后这就是「真」的定义）。突变对照见 PR：把 dispatch 分支改回恒 `running` → 反控红；还原 → 绿。
+- **回滚**：revert 本提交（无表、无列、无迁移）。回滚之后历史库里的普通消息会重新长卡。
+- **风险**：① `handoff` 是新字段：**旧前端 + 新服务端**（或反之）的短窗口里，旧前端仍按 `direction` 判，幽灵卡可能闪一下；② 派发后、看板行到达前的一瞬（SSE 先 entries 后 tasks），卡片会**没有徽标**而不是「进行中」——这是有意的（与 D44 同一条口径：没有证据就不下结论）；③「消息」这个兜底标题只在历史数据里出现，正常路径都有结构化标题。
 ### D190. 「继续交代」的判定收窄成 `failed && failureReason === 'turn_limit'`，`completed` 不给入口
 
 - **日期**：2026-11-12

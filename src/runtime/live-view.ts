@@ -141,6 +141,11 @@ export interface ThreadEntry {
   to?: string;
   direction?: 'request' | 'reply';
   /**
+   * `app.bot-message` only: this request is a **hand-off** — it names the work it creates (`data.taskId`).
+   * A plain `send_message` is also `direction: 'request'`; it names no work and sets no flag (D189).
+   */
+  handoff?: boolean;
+  /**
    * `app.bot-message` only: what kind of message this is, when it is not an ordinary bot-to-bot message.
    *
    * `'worker-round'` = a historical self-addressed wake-up「后台回合结束」kept so old transcripts still render.
@@ -688,14 +693,22 @@ export function createLiveView(deps: LiveViewDeps) {
         notice?: string;
         roundStatus?: string;
       };
+      // The work a message belongs to is named by **the writer** (`data.taskId`), never by `byTaskId`: the latter
+      // is the runtime task that happened to *run* the call, so a plain `send_message` sent from inside a turn
+      // inherited it, the timeline grouped the message under an id that names no work, and a phantom card appeared
+      // (D189). Every writer of a real bot-message — hand-off request, receipt, subagent notice — sets `data.taskId`.
+      const taskId = typeof data.taskId === 'string' && data.taskId ? data.taskId : undefined;
+      const direction = data.direction === 'reply' ? 'reply' : data.direction === 'request' ? 'request' : undefined;
       return {
         ...base,
         role: 'bot-message',
         text: data.text ?? '',
         from: data.from,
         to: data.to,
-        direction: data.direction === 'reply' ? 'reply' : data.direction === 'request' ? 'request' : undefined,
-        taskId: data.taskId ?? base.taskId,
+        direction,
+        taskId,
+        // A hand-off is the only bot-message that *creates* work: a request that names the task it dispatches.
+        handoff: direction === 'request' && taskId !== undefined ? true : undefined,
         // Structured classification for the platform's own wake-up notices (D123): the transcript renderer must never
         // have to match 「[任务 #x 后台一轮结束]」 to know what it is looking at.
         notice: data.notice === 'worker-round' || data.notice === 'subagent-done' ? data.notice : undefined,
