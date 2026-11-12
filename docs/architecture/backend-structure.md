@@ -166,4 +166,4 @@ G-4 与 G-9 是同一份改动（PR #136，规格 [`../archive/refactor/09-spec-
 
 ## 用量账本（G-7 / R-01）
 
-`src/runtime/usage-ledger.ts`：`createUsageSchema()`（`migrate()` 里调，老库 `IF NOT EXISTS` 原地补）与 `recordUsageDelta()`（一次 run 结束时按会话游标算 `pi.usage` 的差量，写 `bot.db` 的 `usage_daily` / `usage_cursor`）。表的分工见 [`data-model.md`](data-model.md)，规格 `docs/specs/remaining-work-plan.md` §2。
+`src/runtime/usage-ledger.ts`：`createUsageSchema()`（`migrate()` 里调，老库 `IF NOT EXISTS` 原地补）与 `recordUsageDelta()`（一次 run 结束时按会话游标算 `pi.usage` 的差量，写 `bot.db` 的 `usage_daily` / `usage_cursor`）。表的分工见 [`data-model.md`](data-model.md)，规格 `docs/specs/remaining-work-plan.md` §2。读侧同文件：`resolveUsageWindow()` / `readUsageDaily()` / `sumUsageCounters()` 供 `GET /api/usage`（R-02 / D191）；设置 · 数据页签里的用量视图（R-03 / D193）只读这条接口，`cacheHitRatio === null` 显示 `—`、`estimated` 显示「估算」的语义见 data-model 的对应小节。

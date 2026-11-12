@@ -56,6 +56,15 @@
 
 `usage_daily` 一天一个 Bot 一个模型一行（`PRIMARY KEY (day, bot_id, model)`）：四列 token（`input` / `output` / `cache_read` / `cache_write`）、`cost`、`calls`（**助手响应次数**，不是会话数）、`estimated`（这一天这个模型有没有一笔不是供应商实报，`MAX` 累积）。`day` 按 `resolveDefaultTimezone()` 切，改时区不重分历史行，也不回填。`usage_cursor` 每个会话一行：`models` 是上次读到的整份 `pi.usage.models` JSON，`last_entry_id` 是水位。pi-durable 只给会话级累积文档（没有 usage 事件流），采集只能靠「这次减上次」，游标就是幂等键 —— 同一次 commit 之后再读差量恒为 0。负差量（`replace` / 回滚 / 压缩重写）只 warn、该笔不入账、游标照常推进；`pi.usage.tools` 桶**不进表**（没有模型身份）。两张都是纯增量表（`IF NOT EXISTS`，不 bump `BOT_DB_SCHEMA_VERSION`），写法与判据在 [`src/runtime/usage-ledger.ts`](../../src/runtime/usage-ledger.ts)。
 
+### 用量视图（R-03 / D193）：读哪个接口、两个标记的语义
+
+设置 · 「数据」页签里的「用量」区块只读一条接口：`GET /api/usage?from=&to=&botId=`（R-02 / D191，`src/routes/settings.ts`）→ `{ timezone, from, to, botId?, rows[], total }`，一天一行倒序，行与 `total` 都带 `totalTokens` / `cacheHitRatio`。前端不算第二套数字（[`web/src/lib/usage.ts`](../../web/src/lib/usage.ts) 只做格式化，组件在 [`UsageSection.tsx`](../../web/src/features/settings/UsageSection.tsx)）。
+
+- **`cacheHitRatio === null` 显示 `—`**：分母是 prompt token（`input + cacheRead + cacheWrite`），为 0 说明这段窗口里没有调用 —— 不是「命中率 0%」。`0.0%` 只在真的有调用、一次没命中时出现，两者不许合并成一个分支。
+- **`estimated === 1` 显示「估算」**：这一天里至少有一笔不是供应商实报，花费与用量是按目录价估的（`MAX(estimated)`，与写侧同一口径），不能当精确值展示。
+
+窗口默认最近 7 天、闭区间、含今天，按服务端时区切天：前端两个日期留空就不带 `from` / `to`，标题里直接显示响应回带的**实际生效**窗口，不自己算日期（否则跨零点 / 时区会和日表对不上）。失败按 `code` 分支（`invalid_from` / `invalid_to` / `invalid_range` / `usage_unavailable`），500 的 SQLite 原文只进服务端日志。
+
 ### `work_items` 与 `work_ledger_meta`（C1-f，尚未上线）
 
 规格以 [`../archive/refactor/01-spec-workitems-migration.md`](../archive/refactor/01-spec-workitems-migration.md) §1 为准；`src/db.ts` 里还没有这两张表，**建表 / 回填只在停机迁移时发生，启动不调用**。至今落地的有行映射纯函数 [`src/runtime/work-items-map.ts`](../../src/runtime/work-items-map.ts)（C1-f 前半：三张源表 → `work_items` 行）、写入层 [`src/runtime/work-items-write.ts`](../../src/runtime/work-items-write.ts)（C1-f 中段：`backfillWorkItems()` 单事务建表 + 回填 + 索引 + 父链 + meta，`dropLegacyTables()` 是步骤 7），以及 CLI（C1-f 后段：`npm run migrate:work-items`，默认只报告 / `--apply` / `--verify-only` / `--cleanup` + 退出码矩阵 + 拒绝已知数据目录，见 D155）。步骤 5 的九项对账在 [`src/runtime/work-items-verify.ts`](../../src/runtime/work-items-verify.ts)，`--verify-only`、`--apply` 的提交前钩子、`--cleanup` 的前置共用同一份。
