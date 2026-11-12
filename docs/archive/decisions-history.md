@@ -3777,3 +3777,22 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **验证**：`npm run smoke:web` 真跑 —— 通过时 `页面出现 smoke-ok（发送后 0.3–0.5 s）`、`脚本化模型收到 1 次请求`、`端口 N 已释放（当场重新 listen 成功）`、`临时目录已删除`，退出码 0（连跑 6 次 6/6）；`CHROME_PATH=/tmp/definitely-no-chrome-here` → 退出码 **2**；`-- --timeout 0.2` → 退出码 **1**（`发送后页面没有出现 smoke-ok（等了 200ms）`）；`-- --timeout 1` 真实回复 0.3 s，仍 0（**时长门禁的对照要用 0.2，不是 1**）。
 - **回滚**：revert 本 PR（一个脚本 + `package.json` 一行 + 文档；无依赖、无表、无迁移、无配置、无服务端改动）。没有任何自动路径调用它。
 - **风险**：① 冒烟的「绿」只覆盖「一次发送 + 一条文本回复」，不覆盖流式渲染中途、附件、审批；② 依赖 Chrome 的 headless 行为，Chrome 大版本升级时 `Input.dispatchKeyEvent` 的语义要重新核（脚本里对「按钮仍 disabled」有显式失败信息，不会静默）；③ 第 4 条记录的「刚打开就发会丢回复」是**前端既有窗口**，本单没改前端，只是让冒烟不踩它；④ `vite build` 自动兜底只在缺产物时触发，构建失败按退出码 1 报，不会当成「没跑」。
+### D205. 日志关联：`botId` / `conversationId` / `taskId` / `traceId` 随行 + `logs --work`（R-15）
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `feat/log-context`；拆单 `docs/specs/remaining-work-plan.md` 的 R-15，上游 `docs/archive/refactor/09-spec-g7-g13.md` §5）
+- **背景**：排查「这条日志是哪只 Bot、哪个会话、哪个工单打的」今天只能靠肉眼认 scope 与消息正文，`src/log.ts` 的 `emit` 只有 `[时间] LEVEL scope: message` + `format(extra)`，`pi-bot logs` 也只有 `-f` / `-n`。规格 §5 定的是「字段随行、过滤按 id」，且**不新增 info 行**（一天的行数不变，只是每行长一截）。
+- **决定**：
+  1. **上下文走 `AsyncLocalStorage`**（`src/log.ts` 的 `runWithLogContext(ctx, fn)`），24 处 `createLogger` 一个都不改：`emit` 每行读一次当前作用域，四个键（`botId` / `conversationId` / `taskId` / `traceId`）有才写、空串不写。内层作用域**合并**到外层而不是覆盖（`sendUserMessage` 先只知道 `botId`，解析出会话后再套一层补 `conversationId`），这条是靠 `test/log-context.test.ts` 的「合并」断言锁住的。
+  2. **默认格式一个字没动**：行首仍是 `[时间] LEVEL scope: message`，上下文只是尾部多一段 key-value JSON（`{"botId":"…","conversationId":"42"}`）。`extra` 是 `Error` / 字符串时**跟在**这段 JSON 后面，绝不揉进同一个对象 —— 错误对象上可能挂着请求配置（钥匙）；`extra` 本身是普通对象时 ids 放前、同名键以调用方传入的为准。`PI_BOT_LOG_FORMAT=json` 才把整行换成一个 `{time,level,scope,message,…ids}` 对象，其它值（含 `JSON`）一律当没设。
+  3. **只包四个入口，多一个都不包**（规格 §5；底座阶段在新 tick 上恢复，中间件一路传下去也到不了模型调用）：`ConversationService.sendUserMessage`（用户发消息）、`abortThread`（停这一轮）、`CollabService.reportToUser`（report 相位）、`app.work` 的 `open` / `await` / `report`（工单 open/run/report + 定时运行的 open 都在这里）。`app.work` 那处包在**任务定义外面**（`withWorkLogScope`）：相位体是从旧定义逐字搬过来的，在每条相位里加一层就要整体缩进，diff 会整段变色；包装层只看 `task.input` / `task.state.checkpoint`，对相位体零侵入。作用域里的 `taskId` = 行 id（`workId`），`traceId` 与它同值（规格「有任务 id 时 traceId 就用它」）。
+  4. **HTTP 中间件只放 `traceId`**（`randomBytes(4)` 的十六进制），**不放** bot / 会话，且位置在 `hostGuard` / `writeGuard` **之后** —— 闸门日志（421）因此连 `traceId` 都没有，`/health` 之类的豁免路径也不进作用域。
+  5. **`pi-bot logs --work <id>`**：只匹配日志行里 `"taskId":"<id>"` 或 `"conversationId":"<id>"` 的**整段**键值，不把整行当子串（`"conversationId":"142"` 不匹配 `42`；正文里写的 id、正文里转义的 `\"conversationId\":\"42\"` 都不匹配）。顺序是**先 `-n` 切片再过滤**（`-n 50 --work X` = 最近 50 行里属于 X 的），`-f` 跟随也过滤，半个行会攒到下一块再判。一行都没命中时打一句 `[pi-bot]` 提示，不静默返回空。
+- **不做**：`journalctl` 接入（生产走 journald 时 `--work` 够不着，`locateLogFile` 本来也找不到 journal，规格已接受）；不做全局 ALS 传播（不做「把作用域塞进底座」）；不加 JSON 默认、不动颜色、不加日志轮转；不碰 `usage-ledger` / `platform.ts` 的调度逻辑。
+- **发现（写进这里，免得下一个人再查一遍）**：**发送路径今天一行日志都不打**（实测 `platform.sendUserMessage()` 全程 stdout/stderr **0 行**）。所以规格 §5 那条「用户发一条消息时，**既有的那行日志**带 botId + conversationId」在现状下没有既有行可依，而「不新增 info 行」又是同一条规格的硬约束 —— 用例 `a` 取的是发送期间**唯一能打出来**的那行（Bot 技能目录坏掉时 `ensureAgentChange` 已有的 warn），断言的是「作用域在发送期间是活的」，不是那行的文案；把外层 `botId` 拿掉（突变 M3）它立刻红。要真正的「一条消息一行日志」得先改规格。
+- **验证**（`test/log-context.test.ts`，6 例，真平台 + 临时数据目录）：
+  ① 用户发一条消息 → 抓到的日志行同时带 `"botId"` 与 `"conversationId"`，且这行能被 `lineMatchesWork(line, 该会话)` 命中；② 反控：`Host: not-this-host.example.test` → 421，那行拒绝日志**没有** `botId` / `conversationId`（也没有 `traceId`）；③ 不设 `PI_BOT_LOG_FORMAT` 时行首仍是 `[时间] LEVEL`，无上下文时一个字不多、有上下文时尾部多一段 JSON，空串键不出现，内层与外层合并（`currentLogContext()` 对拍）；④ `logs --work 42` 从 6 行里**只**滤出两行（会话 42 / 工单 42），滤不出 `"conversationId":"142"`、正文提到 42、正文里转义的 JSON；⑤ `extra` 是 `Error` 时栈还在，`request.authorization` 与 `"request"` 都不进日志。
+  **突变对照实测**（每条都只红对应的那一例，其余 5 例绿）：M1 把 host-guard 那条 421 日志也包上上下文 → ② 红；M2 把 `--work` 改成整行子串匹配 → ④ 红；M3 把发送入口外层作用域的 `botId` 拿掉 → ① 红。
+  **真实例**（worktree + 独立数据目录 + 端口 3235，真 HTTP 发一条消息 / 停一轮 / 派一张工单）：`logs --work <会话>` 只留该会话的行，`logs --work <工单>` 只留该工单的行，`421` 那行两个字段都没有。
+- **回滚**：revert 本 PR（`src/log.ts`、`src/cli/{index,logs}.ts`、`src/server.ts`、三个 Service + `app.work` 的包裹、一个新测试、文档）。无表、无迁移、无配置、无依赖；旧日志行照旧能读，`--work` 消失只是过滤退化成全量。
+- **风险**：① ALS **不跨 tick**：底座阶段恢复后作用域就没了，所以带上下文的只有这四个入口的同步段（规格明写接受，「多一个都不包」）；② 工单的 `open` 相位里执行会话还没建，那一段只有 `botId` / `taskId` / `traceId`；③ 每行只在有作用域时变长（+40~90 字节），作用域外一个字没变；④ `--work` 只认我们自己拼的那段 JSON —— 别人往 `extra` 里塞的花括号内容也在这行里，但那种行不会凭空造出 `"conversationId":"…"` 键值（`Error` 的字段不进 JSON 这条就是为此）。
