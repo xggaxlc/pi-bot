@@ -1,13 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
 import type { Components } from 'react-markdown';
-import remarkGfm from 'remark-gfm';
-// 深路径而不是包名的桶文件：桶文件 re-export 了 `Light` / `LightAsync` / `PrismAsync*`，会把 `lowlight` +
-// `highlight.js` 也拖进包体（W-b 实测）。语言注册在 `lib/codeLanguages.ts`，那里 import 的是同一个模块。
-import SyntaxHighlighter from 'react-syntax-highlighter/dist/esm/prism-light';
-// 深路径而不是 `…/styles/prism` 的桶文件：桶里有 40 多个主题，靠 tree-shaking 甩掉它们不如根本不引用。
-import vscDarkPlus from 'react-syntax-highlighter/dist/esm/styles/prism/vsc-dark-plus';
-import { resolveCodeLanguage } from '../../lib/codeLanguages';
+// markdown / 高亮的重库**不在这里静态 import**：它们经 `lib/markdownRuntime` 按需加载（首屏瘦身），拿不到时按
+// `React.lazy` 语义挂起，绝不先画纯文本再替换（替换那一下高度会跳，打断滚动跟随）。见 `lib/markdownRuntime.ts`。
+import { readMarkdownRuntime } from '../../lib/markdownRuntime';
 import { Check, Copy, ChevronDown, ChevronRight, Sparkles, FileCode } from 'lucide-react';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { BotConfig } from '../../types';
@@ -126,6 +121,8 @@ function MessageRendererImpl({
   showThinking = true,
   thinking,
 }: MessageRendererProps) {
+  // 先取库再用任何 hook：没加载完就在这里挂起（throw promise），不会出现「hooks 只跑了一半」。
+  const { ReactMarkdown, remarkPlugins } = readMarkdownRuntime();
   const {
     mainContent,
     reasoningText,
@@ -206,7 +203,7 @@ function MessageRendererImpl({
       {mainContent ? (
         <div className="prose prose-zinc min-w-0 text-zinc-800 [overflow-wrap:anywhere]">
           <ReactMarkdown
-            remarkPlugins={[remarkGfm]}
+            remarkPlugins={remarkPlugins}
             components={components}
           >
             {mainContent}
@@ -230,6 +227,8 @@ const CODE_BLOCK_STYLE: React.CSSProperties = {
 };
 
 const CodeBlock: React.FC<{ language: string; value: string }> = ({ language, value }) => {
+  // 只会在 `MessageRenderer` 已经拿到库之后渲染，这里必然是同步返回。
+  const { SyntaxHighlighter, codeStyle, resolveCodeLanguage } = readMarkdownRuntime();
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // 只有已注册语言才交给 refractor；判不出来（mermaid / toml / text / 空标签…）走纯文本，不抛异常（W-b）。
@@ -288,7 +287,7 @@ const CodeBlock: React.FC<{ language: string; value: string }> = ({ language, va
         {resolvedLanguage ? (
           <SyntaxHighlighter
             language={resolvedLanguage}
-            style={vscDarkPlus}
+            style={codeStyle}
             customStyle={CODE_BLOCK_STYLE}
             wrapLongLines={false}
           >

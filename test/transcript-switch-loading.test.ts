@@ -355,7 +355,7 @@ test('ChatArea.tsx：加载 / 失败 / 有数据三态的渲染由 resolveTransc
   );
   assert.match(
     source,
-    /transcriptView\.kind === 'error' \? \(\s*<TranscriptErrorState message=\{transcriptView\.message\} onRetry=\{onRetryTranscript\} \/>/,
+    /transcriptView\.kind === 'error' \? \(\s*<TranscriptErrorState message=\{transcriptView\.message\} onRetry=\{retryTranscriptView\} \/>/,
     'error 分支渲染错误态并带上文案/重试',
   );
   assert.doesNotMatch(source, /resolveTranscriptPane\(/, '「渲染哪一块」只在一个地方决定');
