@@ -221,7 +221,7 @@ UPDATE scheduled_tasks SET enabled = 0, next_run_at = NULL WHERE schedule_kind =
 
 ## 4. Bot Chat 侧边栏与前端可视化设计
 
-围绕「在 Bot Chat 侧边栏清晰准确地看到定时任务」的要求，前端在三处协同呈现，并由 `/api/events` 的 `schedule` SSE 事件实时驱动（零轮询）：
+围绕「在 Bot Chat 侧边栏清晰准确地看到定时任务」的要求，前端在四处协同呈现（前三处由 `/api/events` 的 `schedule` SSE 事件实时驱动、零轮询；第四处是设置里的全局总表，打开时的一快照 + 手动刷新）：
 
 1. **右侧检查器侧边栏（`RightTaskPanel` → `ScheduledTasksSection`）**
    - 宽屏桌面端默认展开（折叠状态持久化在 `localStorage`），严格过滤当前选中的 `activeBot`。
@@ -245,6 +245,12 @@ UPDATE scheduled_tasks SET enabled = 0, next_run_at = NULL WHERE schedule_kind =
    - **跟进按钮**：仅 `deliver === 'card'` 且 `completed` 且正文非空；点下去调 `POST /api/schedules/:id/runs/:runId/follow`，成功变「已让 Bot 跟进」不可再点，失败变「没能让它跟进 · 重试」。
    - **归并**（只在渲染层，不改 entry、不改未读）：时间线上同一 `scheduleId` 的可见卡片，中间只隔着 `tool` / `divider` 时收成一叠；头是最后一条（最大 `seq`），用它的状态与正文；展开后较早的每条一行（`{时间} · {状态词} · {首行最多 40 字}`），标题「此前 N 次」；夹了 `user` / `assistant` / `bot-message` / `note` / `task-card` 就断开。纯函数在 `web/src/lib/scheduled-report-stack.ts`。
    - 「执行记录」按钮保留，一键打开本次 `ScheduleRunsDialog` 执行轨迹。
+5. **设置 · 「定时任务」页签（全局总表，R-09 / D199）**
+   - 跨 Bot 的一张表：`GET /api/schedules`（不带 `botId` = 全部），Bot 名由设置弹窗已有的 `/api/bots` 带下来。
+   - 每条：标题 / Bot / `scheduleSummary`（cron 再露表达式）/ 状态 / 下次触发 / 上次执行 / 累计次数 / 送达方式（只读）。
+   - 三条动作各只发一次请求：暂停 / 恢复 = `PATCH /api/schedules/:id`（`enabled: false / true`），立即运行 = `POST …/run`；返回的行就地并回列表，不重拉。**已暂停的那张按钮写「恢复」**。
+   - 送达方式**不给控件**：`PATCH` 的 patch 类型（`ScheduleDraft`）里没有 `deliver`，创建时固定 `'card'`。
+   - 运行记录（`GET …/runs?limit=30`）**只在展开时拉**：进页面 0 条、收起不拉、已拉过的不重拉。策略在 `web/src/lib/scheduleRun.ts` 的 `createScheduleTabStore`（可单测），页面是独立的懒加载 chunk（`web/src/features/settings/ScheduleTab.tsx`，2.6 KiB gz）。
 
 ---
 
