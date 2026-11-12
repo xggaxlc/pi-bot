@@ -97,6 +97,7 @@ D-d **部分已落地**（提前）：PR #116。做了 [`architecture/collab.md`
 | S-c / S-d、M-g、S-h、P-b | [`archive/refactor/03-spec-phase2-rest.md`](archive/refactor/03-spec-phase2-rest.md)（文档 PR #135） |
 | G-1a、G-7、G-8、G-10b、G-11、G-13 | [`archive/refactor/09-spec-g7-g13.md`](archive/refactor/09-spec-g7-g13.md)（文档 PR #134） |
 | W-f store + 路由 + 测试路径 | [`archive/refactor/07-spec-web-store.md`](archive/refactor/07-spec-web-store.md)（文档 PR #130） |
+| 剩余全部工作的拆单清单（R-01…R-18） | [`specs/remaining-work-plan.md`](specs/remaining-work-plan.md)（文档 PR；基线 3901608。G-7 / W-g…W-n / G-8 / G-11 / G-12 / G-13 / T-i 的实施粒度、验收判据与派单顺序） |
 
 未开始（只有 07 的方案行）：W-o 工作树、W-p 统一状态枚举、W-q SSE 断点续传。见 [`archive/refactor/07-web.md`](archive/refactor/07-web.md) Phase 2。
 
