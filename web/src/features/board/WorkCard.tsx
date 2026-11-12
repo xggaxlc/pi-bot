@@ -16,6 +16,7 @@ import { MessageRenderer } from '../chat/MessageRenderer';
 import { DecisionCard } from './DecisionCard';
 import { StatusBadge } from '../../ui/StatusBadge';
 import type { WorkCardView } from '../../lib/workCard';
+import { splitGestureLabel, workAffordance } from '../../lib/workGesture';
 
 export interface WorkCardProps {
   card: WorkCardView;
@@ -29,11 +30,15 @@ export interface WorkCardProps {
   expanded?: boolean;
   onToggle?: () => void;
   onOpenDetail?: () => void;
+  /** 点卡片本体进「工作详情」（R-06 的 `WorkCardDetail`，懒加载）。不传就只有下面那条「打开详情」链接。 */
+  onOpenCard?: () => void;
+  /** 「插话」：这一轮还在跑，点开详情里的输入框（与卡片共用同一个 `workAffordance()`，不另判一次）。 */
+  onInterject?: () => void;
   /**
-   * 「继续」：撞上工具轮次上限的工单从同一会话接着跑（D146）。
+   * 「继续交代」：撞上工具轮次上限的工单从同一会话接着跑（D146）。
    *
-   * 只在 `failed && failureReason === 'turn_limit'` 时渲染（规格 §3）：超时、其它失败、完成、取消、进行中、
-   * 分身卡都不渲染。名字就叫「继续」——「重试」是 D140 明确不做的，「继续交代」是 W-i 分身输入框的词。
+   * 渲染与否**只看 `continueAffordance()`**（D190 / R-06）：那是这个判据的唯一来源，别再在这里写一份
+   * `status === …`。文案同样来自它（`CONTINUE_LABELS`）；「重试」是 D140 明确不做的。
    */
   onContinue?: () => void;
   /** 这一轮的继续请求在飞：按钮置灰，连点不会开两轮（真正的幂等在后端那条同步 UPDATE）。 */
@@ -70,6 +75,8 @@ export const WorkCard: React.FC<WorkCardProps> = ({
   expanded = false,
   onToggle,
   onOpenDetail,
+  onOpenCard,
+  onInterject,
   onContinue,
   continuePending = false,
   continueError,
@@ -82,7 +89,12 @@ export const WorkCard: React.FC<WorkCardProps> = ({
   const subagent = card.direction === 'subagent';
   const lead = card.direction === 'inbound' ? '来自' : '交给';
   const peerName = peerBot?.name ?? card.peerBotId;
-  const canContinue = !subagent && card.status === 'failed' && task?.failureReason === 'turn_limit' && Boolean(onContinue);
+  // 「插话 / 继续交代」的**唯一来源**是 `continueAffordance()`（D190 / R-06）：这里只把回调接上，
+  // 不再自己判 status —— 以前那行 `status === 'failed' && failureReason === '…'` 就是同一个判据的第二份。
+  const affordance = workAffordance(card, task);
+  const gesture = affordance ? splitGestureLabel(affordance.label) : null;
+  const canContinue = affordance?.action === 'continue' && Boolean(onContinue);
+  const canInterject = affordance?.action === 'interject' && Boolean(onInterject);
   // The named failure (D146) is shown as text, not only in the badge's tooltip: a provider quota / rate-limit
   // message has to be readable at a glance, and 「运行未产出结果」 is exactly what this line replaces.
   const failureText =
@@ -120,7 +132,21 @@ export const WorkCard: React.FC<WorkCardProps> = ({
             {card.status ? <StatusBadge status={card.status} hint={task?.error || undefined} /> : null}
           </div>
 
-          <div className="text-xs font-medium text-zinc-900 truncate mb-1">{card.title}</div>
+          <div className="text-xs font-medium text-zinc-900 truncate mb-1">
+            {onOpenCard ? (
+              <button
+                type="button"
+                onClick={onOpenCard}
+                data-work-open=""
+                title="打开这项工作的详情"
+                className="max-w-full truncate text-left hover:text-zinc-600 hover:underline transition-colors cursor-pointer"
+              >
+                {card.title}
+              </button>
+            ) : (
+              card.title
+            )}
+          </div>
           {card.latest ? <p className="text-[11px] text-zinc-500 line-clamp-2 mb-1">{card.latest}</p> : null}
           {failureText ? (
             <p className="text-[11px] text-rose-600 line-clamp-3 break-words mb-1" data-work-failure="">
@@ -140,6 +166,19 @@ export const WorkCard: React.FC<WorkCardProps> = ({
 
             <span className="flex items-center gap-2 min-w-0">
               {showId ? <span className="truncate text-zinc-400">#{card.taskId}</span> : null}
+              {/* 手势入口只有一个：`continueAffordance()` 说是什么就画什么（D190 / R-06）。 */}
+              {canInterject ? (
+                <button
+                  type="button"
+                  onClick={onInterject}
+                  data-work-interject=""
+                  title="这一轮还在跑：把一句话递进它的工单会话（并进当前工具轮）"
+                  className="text-zinc-500 hover:text-zinc-800 hover:underline transition-colors cursor-pointer flex-shrink-0"
+                >
+                  {gesture?.verb}
+                  {gesture?.rest ? <span className="text-zinc-400">{gesture.rest}</span> : null}
+                </button>
+              ) : null}
               {canContinue ? (
                 <button
                   type="button"
@@ -149,7 +188,14 @@ export const WorkCard: React.FC<WorkCardProps> = ({
                   title={continueError || '从这一轮停下的地方接着跑（不重派、不新建会话）'}
                   className="text-zinc-500 hover:text-zinc-800 hover:underline transition-colors cursor-pointer flex-shrink-0 disabled:opacity-50 disabled:cursor-default disabled:no-underline"
                 >
-                  {continuePending ? '继续中…' : '继续'}
+                  {continuePending ? (
+                    '继续中…'
+                  ) : (
+                    <>
+                      {gesture?.verb}
+                      {gesture?.rest ? <span className="text-zinc-400">{gesture.rest}</span> : null}
+                    </>
+                  )}
                 </button>
               ) : null}
               {onOpenDetail ? (
