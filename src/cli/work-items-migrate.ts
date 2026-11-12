@@ -14,6 +14,11 @@
  *   --cleanup          步骤 7：只读前置（对账 + 新行闸）→ 备份 → DROP 旧三表 + `phase='cleaned'`
  *                      对账走 cleanup 口径：**只验「旧三表每一行都还在 `work_items` 里（按 id + kind）」**，
  *                      不比 status / 五列（G-54：切换后 `work_items` 只会长；G-57：切换后被改过的旧行不是迁移错）
+ *                      源表比账本多出来的行默认拒绝（真漏迁也长这个形状）；只有 `--allow-pruned-source=<N>`
+ *                      带对上数目才放行，且逐行打出来（D214，见 {@link prunedSourceLines}）
+ *
+ *   --verify-only 在已 `--cleanup` 的库上**不再 exit 4**（D214 / P2）：旧三表已 DROP = 无源可比，
+ *   行数也不与 `work_ledger_meta` 的死指纹比（账本会继续新增、也会被保留窗口剪小）。
  *
  * 退出码（**该拒绝时必须非 0**，C 系列判据直接读这个）：
  *
@@ -22,7 +27,7 @@
  *   3  在途工作没清：`runtime.db` 缺失、读失败、`status <> 'terminal'` 非空
  *   4  对账不符（`--verify-only` / `--apply` / `--report` 的步骤 5）
  *   5  迁移中止 / 回滚 / 备份失败 / `--apply` 写层拒绝（撞 id、重复会话、半截迁移…）
- *   6  cleanup 前置不满足（没回填、对账没过、源表有晚于 `migrated_at` 的新行）
+ *   6  cleanup 前置不满足（没回填、对账没过、源表有晚于 `migrated_at` 的新行、裁剪缺口没放行 / 数目对不上）
  *
  * 步骤 1 的判定比 D138 严：`checkInFlightWork` 在文件缺失 / 读失败时返回 `blocked=false`（后者带 `error`），
  * 迁移把这两种都当失败。**没有**「跳过在途检查」的开关。
@@ -48,6 +53,7 @@ import {
   sourceWatermark,
   verifyWorkItems,
   WorkItemsVerifyError,
+  type PrunedSourceRow,
   type VerifyProblem,
   type VerifyResult,
 } from '../runtime/work-items-verify.js';
@@ -185,6 +191,12 @@ export interface MigrateRequest {
   mode: MigrateMode;
   /** `--allow-newer-source`：`--cleanup` 时允许源表有晚于 `migrated_at` 的行。默认不给。 */
   allowNewerSource?: boolean;
+  /**
+   * `--allow-pruned-source=<N>`：`--cleanup` 时允许「源表比 `work_items` 多 N 行」（D214）。
+   * 缺口是 `pruneRoutineRows()` 每计划每池留 50 行造成的（旧表冻结不剪），真漏迁长着一模一样的形状，
+   * 所以必须显式带数目；不带或数目对不上都拒绝。语义见 `VerifyOptions.allowPrunedSource`。
+   */
+  allowPrunedSource?: number;
   /** `--i-know-what-im-doing`：跳过已知数据目录的拒绝。只给演练副本用。 */
   allowRefusedDataDir?: boolean;
   deps?: MigrateDeps;
@@ -253,6 +265,53 @@ export function problemLine(problem: VerifyProblem): string {
   return `[步骤 5] ✗ ${problem.message}${ids}`;
 }
 
+/**
+ * 裁剪缺口（D214）：源表比 `work_items` 多出来的行，**逐行**打出来，再给一句该怎么办。
+ *
+ * 为什么逐行：这一屏是「确认这 N 行真的只是保留窗口剪掉的」的唯一凭据——只报一个数字等于让人凭猜。
+ * 行首统一是 `  - `，表名 + 主键 + 一个能认出这行的字段（工单 / 分身给标题，定时运行给计划 + 开始时间）。
+ *
+ * 三种情形：没带参数（拒绝）、数目对（放行、清单写进切换记录）、数目不对（拒绝，并写出差多少）。
+ * `requested` 给了但库里根本没缺口（实际 0）也是「数目不对」，也拒绝——这个开关只对真缺口有意义。
+ */
+export function prunedSourceLines(
+  rows: readonly PrunedSourceRow[],
+  requested: number | undefined,
+): string[] {
+  const total = rows.length;
+  if (total === 0) {
+    if (requested == null) return [];
+    return [
+      `[步骤 7] 拒绝：--allow-pruned-source=${requested}，但源表与 work_items 没有缺口（实际 0 行）`,
+      '[步骤 7] 这个开关只在「源表比账本多 N 行」时才有意义；确认没用错参数后不带它重跑',
+    ];
+  }
+  const lines: string[] = [];
+  if (requested === total) {
+    lines.push(
+      `[步骤 7] ⚠️ --allow-pruned-source=${total}：源表比 work_items 多 ${total} 行，已显式放行（逐行清单如下，写进切换记录）`,
+    );
+  } else {
+    lines.push(`[步骤 7] 源表比 work_items 多 ${total} 行（逐行清单如下，共 ${total} 行）`);
+  }
+  for (const row of rows) lines.push(`  - ${row.table}#${row.id}（${row.label}）`);
+  if (requested === total) return lines;
+  if (requested == null) {
+    lines.push(`[步骤 7] 拒绝：源表比账本多 ${total} 行，且没有 --allow-pruned-source 显式放行（默认拒绝）`);
+  } else {
+    const delta = requested - total;
+    lines.push(
+      `[步骤 7] 拒绝：--allow-pruned-source=${requested} 与实际缺口 ${total} 行不符`
+        + `（${delta > 0 ? `多报了 ${delta}` : `少报了 ${-delta}`} 行）`,
+    );
+  }
+  lines.push(
+    '[步骤 7] 缺口来源：pruneRoutineRows() 每计划每池只留 50 行、只剪 work_items，旧表冻结不剪（缺口随重启变大）',
+  );
+  lines.push(`[步骤 7] 逐行确认上面这些行都是保留窗口剪掉的旧运行（不是漏迁）之后，用 --allow-pruned-source=${total} 重跑`);
+  return lines;
+}
+
 /** 步骤 5 的打印：中止级在前，只报告的清单在后，逐条带 id。 */
 export function printVerify(say: (line: string) => void, result: VerifyResult): void {
   const source = result.counts.source;
@@ -261,7 +320,9 @@ export function printVerify(say: (line: string) => void, result: VerifyResult): 
     say(`[步骤 5] 源表：tasks=${source.tasks} subagent_runs=${source.subagents} scheduled_task_runs=${source.runs}`);
   } else if (result.counts.meta != null) {
     const meta = result.counts.meta;
-    say(`[步骤 5] 源表已清理，改与指纹比：tasks=${meta.tasks} subagent=${meta.subagents} routine=${meta.runs}`);
+    say(
+      `[步骤 5] 源表已清理，无源可比（work_ledger_meta 指纹只显示、不比）：tasks=${meta.tasks} subagent=${meta.subagents} routine=${meta.runs}`,
+    );
   }
   for (const note of result.report.notes) say(`[步骤 5] 注：${note}`);
   for (const problem of result.problems) say(problemLine(problem));
@@ -560,7 +621,8 @@ export function runMigrate(request: MigrateRequest): MigrateOutcome {
       // cleanup 口径（G-54 / G-57）：只问「旧三表的每一行是不是都还在 `work_items` 里（按 id + kind）」。
       // 迁移对不对在 `--apply` 那一刻已经双向验过；切换之后 `work_items` 只会长、被改过的旧行也不是迁移错，
       // 拿双向 / 逐状态 / 五列卡这一步会让步骤 7 永远跑不动。
-      pre = verifyWorkItems(peek, { scope: 'cleanup' });
+      // 缺口（D214）的放行数目也在这里给：三张表的总数只有 verify 数得准。
+      pre = verifyWorkItems(peek, { scope: 'cleanup', allowPrunedSource: request.allowPrunedSource });
       watermark = sourceWatermark(peek);
       rehearsal = rehearseSummary(peek);
     }
@@ -583,13 +645,18 @@ export function runMigrate(request: MigrateRequest): MigrateOutcome {
     return finish(MIGRATE_EXIT.ok, 'done');
   }
   verify = pre;
-  if (pre == null || !pre.ok) {
-    if (pre != null) printVerify(say, pre);
+  // 裁剪缺口（D214）：逐行清单不管放不放行都打——放行时它是切换记录，拒绝时它是让人能逐行确认的凭据。
+  const gapRows = pre?.report.prunedSource ?? [];
+  const gapRequested = request.allowPrunedSource;
+  // 带了参数却对不上数（含「库里没缺口却带了 5」）：参数本身就不成立，当步骤 7 的闸拒绝。
+  const gapNumberMismatch = gapRequested != null && gapRequested !== gapRows.length;
+  if (pre != null) printVerify(say, pre);
+  for (const line of prunedSourceLines(gapRows, gapRequested)) say(line);
+  if (pre == null || !pre.ok || gapNumberMismatch) {
     if (rehearsal != null) printRehearseSummary(say, rehearsal);
     say('[步骤 7] 拒绝：步骤 5 对账没通过（规格步骤 7 的前置「步骤 5 再通过」）');
-    return finish(MIGRATE_EXIT.cleanupBlocked, 'verify');
+    return finish(MIGRATE_EXIT.cleanupBlocked, pre == null || !pre.ok ? 'verify' : 'cleanup-gate');
   }
-  printVerify(say, pre);
   if (rehearsal != null) printRehearseSummary(say, rehearsal);
 
   // 新行闸（PM 加的那条）：源表里若有晚于 migrated_at 的行，DROP 会把它们删掉且不进 work_items。
