@@ -143,6 +143,8 @@ test('工作卡按 entry.taskId 聚合：正文里写另一个工单号不会换
         kind: 'app.bot-message',
         taskId: 'tA',
         direction: 'request',
+        // 真派单（服务端在 `data.taskId` 上标 `handoff`）：D189 之后普通 `send_message` 不再建卡。
+        handoff: true,
         from: PEER.id,
         to: BOT.id,
         text: '[任务 #tB] 别人的活',

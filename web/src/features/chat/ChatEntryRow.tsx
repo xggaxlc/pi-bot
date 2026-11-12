@@ -401,12 +401,14 @@ function openWorkDetail(params: {
     return;
   }
   const activeBotId = activeBot?.id ?? '';
+  // 合成行只为了打开详情（这一项活在时间线上，看板里没有行）。状态**可能未知**：如实留空，别编一个——
+  // 详情面板 / 弹窗会按 id 自己取（D189）。
   onSelectTask?.({
     id: card.taskId,
     title: card.title,
     spec: '',
     priority: 'normal',
-    status: card.status,
+    status: card.status as BoardTask['status'],
     fromBotId: card.direction === 'inbound' ? card.peerBotId ?? '' : activeBotId,
     fromConversationId: entry.conversationId,
     toBotId: card.direction === 'inbound' ? activeBotId : card.peerBotId ?? '',
@@ -578,7 +580,8 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
     const peerId = inbound ? entry.from || task?.fromBotId : entry.to || task?.toBotId;
     const targetBot = botById(allBots, peerId);
     const targetName = targetBot?.name || peerId || '智能体';
-    const title = entry.title || entry.text || task?.title || '未命名任务';
+    // 没有名字就叫它一项工作，不编「未命名任务」（D189）。
+    const title = entry.title || entry.text || task?.title || '一项工作';
     const delivered = entry.phase === 'delivered';
     const lead = inbound
       ? delivered

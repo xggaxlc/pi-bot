@@ -10,6 +10,8 @@
  * - 组内第一条 entry 的位置画卡，其余的 entry 不再单独成行；状态取**最新一条**带状态的事件
  *   （看板行 `tasks` 有这行时以它为准，它由 SSE 实时刷新）。
  * - 没有 `taskId` 的历史 entry 一律不参与聚合，继续走旧渲染器（C7-14 / 07-web §4 第 2 条）。
+ * - 只有服务端标了 `handoff` 的 `app.bot-message`（真派单）才算一项工作：普通 `send_message` 也带
+ *   `direction: 'request'`，但它不是活，不能建卡（D189）。
  *
  * 这里是**纯函数**：不碰 React、不碰网络，根测试（`test/web-render-workcard.test.ts`）直接跑它 + 渲染断言。
  * Phase 1 的 W-h 会把数据源换成 `WorkItemView`（`work_items.id`），组件形状不变。
@@ -45,7 +47,10 @@ export interface WorkCardView {
   direction: WorkDirection;
   /** 对方 Bot（派给谁 / 谁派来的）；分身为空 */
   peerBotId?: string;
-  status: BoardTask['status'];
+  /**
+   * 状态。`undefined` = **不知道**（看板行没有、时间线上也没有终态）：卡上不画状态徽标，绝不默认成「进行中」（D189）。
+   */
+  status?: BoardTask['status'];
   /** 折叠态那句「最新」：最后一个有内容的阶段 */
   latest: string;
   /** 展开态：各阶段按时间线顺序 */
@@ -99,8 +104,11 @@ export function workStageKind(entry: ThreadEntry): WorkStageKind | undefined {
     case 'bot-message':
       if (entry.notice === 'subagent-done') return 'reply';
       if (entry.notice === 'worker-round') return 'round';
-      // request 是工单会话里那条派单（别人派给我），reply 是回执（我派出去的活回来了）。
-      return entry.direction === 'reply' ? 'reply' : 'dispatch';
+      // reply 是回执（我派出去的活回来了）。request 有两种：真派单（别人派给我，服务端标了 `handoff`）和
+      // 普通消息 `send_message` —— 后者也带 `direction: 'request'`，但它不是一项工作：折进卡就会凭空造出
+      // 一张「进行中」的空卡（D189 的现场）。判定只认服务端写好的 `handoff`，不猜正文、不猜 id 形状。
+      if (entry.direction === 'reply') return 'reply';
+      return entry.handoff === true ? 'dispatch' : undefined;
     case 'note':
       // `report_to_user` 的进展 / 平台的「已取消」通知。注意：DM 里的 `app.note` 没有 `byTaskId`
       // （写它的是不带任务作用域的 write，实测），所以它正常不会出现在卡里；只有工单会话里那份带 id。
@@ -200,7 +208,9 @@ function entryDirection(entry: ThreadEntry, kind: WorkStageKind): WorkDirection 
  */
 function stageStatus(entry: ThreadEntry, kind: WorkStageKind): BoardTask['status'] | undefined {
   if (kind === 'card') return asWorkStatus(entry.status);
-  if (kind === 'dispatch') return entry.failed ? 'failed' : 'running';
+  // 派单只说「交出去了」，**不宣布它正在跑**：没有回执、也没有看板行时，这张卡就是不知道状态（D189）。
+  // 失败仍然只看工具结果自己（D44）。
+  if (kind === 'dispatch') return entry.failed ? 'failed' : undefined;
   if (kind === 'reply' || kind === 'round') {
     switch (entry.roundStatus) {
       case 'done':
@@ -262,8 +272,8 @@ function buildCard(taskId: string, items: GroupItem[], taskRow: BoardTask | unde
   // 到 / 事件在路上）只能看时间线，但**「排队中」不能这么来**：它只是派发那一刻写进卡里的快照，派单已经落了地，
   // 这句话就不再是「现在的状态」。所以派发成功过的卡不显示 `queued`——否则一张正在跑 55 分钟的工单会一直挂着
   // 「排队中」（D187 的现场）。
-  const fromTimeline =
-    [...ordered].reverse().map((item) => stageStatus(item.entry, item.kind)).find((value) => value !== undefined) ?? 'running';
+  // 时间线上没有任何终态时 `fromTimeline` 是 `undefined`：**状态未知**，不拿 'running' 顶上（D189）。
+  const fromTimeline = [...ordered].reverse().map((item) => stageStatus(item.entry, item.kind)).find((value) => value !== undefined);
   const dispatched = ordered.some((item) => item.kind === 'dispatch' && !item.entry.failed);
   const status = taskRow?.status ?? (fromTimeline === 'queued' && dispatched ? 'running' : fromTimeline);
 
@@ -279,7 +289,9 @@ function buildCard(taskId: string, items: GroupItem[], taskRow: BoardTask | unde
     firstNonEmpty(ordered.map((item) => item.entry.title)) ??
     firstNonEmpty([taskRow?.title]) ??
     firstNonEmpty([splitHeader(replyText).head]) ??
-    '未命名任务';
+    // 没有名字就不编一个（D189）：以前这里兜 '未命名任务'，于是任何一条被判成工作的消息都长出了这张假卡。
+    // 真要留一张卡（历史数据只剩正文）就叫「消息」，它至少是真话。
+    '消息';
 
   const latestStage = [...stages].reverse().find((stage) => stage.summary);
   // 进展的正文（`report_to_user` 写的就是「进展：…」这种人话）已经自带前缀就不再加一遍。
@@ -301,6 +313,8 @@ function buildCard(taskId: string, items: GroupItem[], taskRow: BoardTask | unde
  * 1. 只有「强信号」阶段（派单 / task-card / 回执）能建卡；`app.note` 这类进展只能**挂到已有的卡上**。
  *    否则一条孤立的系统通知（它的 `taskId` 可能只是跑它的那个运行时任务 id）会凭空造出一张空卡。
  * 2. 不同 `taskId` 永不合并（并行派活各一张卡）。
+ * 3. 状态只认事实：看板行 / 回执 / round 终态。什么都没有时状态是 `undefined`，卡上**不画徽标** ——
+ *    以前这里兜底成 `running`，于是被叫停的工单旁边那条普通消息永远挂着「进行中」（D189）。
  */
 export function buildWorkCardLayout(entries: ThreadEntry[], tasks: BoardTask[] = []): WorkCardLayout {
   const taskRows = new Map(tasks.map((task) => [task.id, task]));

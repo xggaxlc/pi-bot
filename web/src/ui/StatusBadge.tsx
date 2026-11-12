@@ -27,13 +27,18 @@ const TONES: Record<WorkStatus, Tone> = {
 };
 
 export interface StatusBadgeProps {
-  status: BoardTask['status'];
+  /**
+   * 缺省（`undefined`）= **不知道状态**：本组件渲染 `null`，绝不拿「进行中」兜底（D189）。
+   */
+  status?: BoardTask['status'];
   className?: string;
   /** 覆盖悬停提示；缺省用 `copy/status.ts` 的一句话。 */
   hint?: string;
 }
 
 export const StatusBadge: React.FC<StatusBadgeProps> = ({ status, className = '', hint }) => {
+  // 不知道状态就别画：说白了比编一个「进行中」好（D189）。
+  if (!status) return null;
   const tone = TONES[status] ?? TONES.running;
   return (
     <span

@@ -256,6 +256,8 @@ test('用户自己说的话不会被卡片吞掉（`message_task` 的追加要�
     role: 'bot-message',
     taskId: 't1',
     direction: 'request',
+    // 真派单：服务端在 `data.taskId` 上标的 `handoff`（D189 之后普通 `send_message` 没有这个标）。
+    handoff: true,
     from: BOT.id,
     to: PEER.id,
     text: '把周报写了',
@@ -420,4 +422,80 @@ test('失败原因写成卡上的文字，不只藏在徽标 tooltip 里（D146 
   // 没有名字的失败不重复：卡片上已经有「执行中断或失败」，再贴一行只会更吵。
   const plain = await renderCard({ task: boardTask({ failureReason: '', error: '运行未产出结果' }) });
   assert.equal((plain.match(/data-work-failure=/g) ?? []).length, 0);
+});
+
+// ────────────────────── g. D189：普通 send_message 不许变成一张「进行中」的空卡
+
+/**
+ * 现场（生产实测）：`send_message` 在自己的 DM 里留了一份只显示的副本，而那次工具调用跑在一个运行时任务里，
+ * 于是 entry 拿到了 `byTaskId`（一个不代表任何工作的数字 id）。渲染层把它当工作 id 分组、当派单分类，
+ * 再靠兜底状态 `running` + 兜底标题「未命名任务」，用户就看到一张永远「进行中」的卡 —— 而真工单早已 cancelled。
+ */
+const pausedTaskId = 'tmwab6ulqfyq';
+const pauseMessage = (over: Record<string, unknown> = {}) =>
+  entry({
+    kind: 'app.bot-message',
+    role: 'bot-message',
+    from: PEER.id,
+    to: BOT.id,
+    direction: 'request',
+    text: `【暂停】批量上传下单表那个任务（#${pausedTaskId}）已被叫停，先别继续推进。`,
+    ...over,
+  });
+
+const pausedRow = {
+  id: pausedTaskId,
+  title: '批量上传下单表',
+  status: 'cancelled',
+  fromBotId: BOT.id,
+  toBotId: PEER.id,
+};
+
+test('反控：普通 send_message 不建卡 —— 整页没有「未命名任务」也没有「进行中」', async () => {
+  // 两种 payload 都要挡住：① 旧服务端把 `byTaskId` 写进了 `taskId`（生产库里那条历史 entry 就长这样）；
+  // ② 新服务端：`taskId` 为空、也没有 `handoff`。两种都退回旧的「收到来自 … 的消息」一行。
+  for (const legacy of [true, false]) {
+    const html = await renderUi(list([pauseMessage(legacy ? { taskId: '37' } : {})], { tasks: [pausedRow] }));
+    assert.equal(countCards(html), 0, `普通消息不建卡（legacy=${legacy}）`);
+    assert.match(html, /收到来自/, '退回旧的一行消息');
+    assert.equal(html.includes('未命名任务'), false, '不许再出现「未命名任务」');
+    assert.equal(html.includes('进行中'), false, '不许凭空挂「进行中」');
+  }
+});
+
+test('反控（卡片形状）：只剩派单、既没有看板行也没有回执 → 卡片不画状态徽标', async () => {
+  const html = await renderUi(list([dispatchTool()]));
+  assert.equal(countCards(html), 1, '派单工具结果是强信号，卡片还在');
+  assert.match(html, /写周报/);
+  assert.equal(html.includes('进行中'), false, '派单只说明交出去了，不宣布「进行中」');
+  assert.equal(buildWorkCardLayout([dispatchTool()]).cards[0].status, undefined, '状态是 undefined，不是假的 running');
+});
+
+test('正控 A：真派单 + 看板行 running → 卡片在、徽标是「进行中」', async () => {
+  const tasks = [{ id: 't1', title: '写周报', status: 'running', fromBotId: BOT.id, toBotId: PEER.id }];
+
+  const outbound = await renderUi(list([dispatchTool()], { tasks }));
+  assert.equal(countCards(outbound), 1, '派活方那张卡还在');
+  assert.match(outbound, /进行中/);
+
+  // 执行方那侧：工单会话里收到的派单（带 `handoff`）同样要能建卡 —— 别把真卡一起干掉。
+  const inbound = await renderUi(list([pauseMessage({ taskId: 't1', handoff: true })], { tasks }));
+  assert.equal(countCards(inbound), 1, '收到派单 → 一张卡');
+  assert.match(inbound, /进行中/);
+  assert.match(inbound, /来自/, '方向是「来自」而不是「交给」');
+});
+
+test('正控 B：没有看板行，派单工具结果 + 回执 → 卡片在、状态取回执的终态', async () => {
+  const html = await renderUi(list([dispatchTool(), reply('t1', 'cancelled')]));
+  assert.equal(countCards(html), 1);
+  assert.match(html, /已停止/, '终态来自回执的 roundStatus');
+  assert.equal(html.includes('进行中'), false);
+});
+
+test('历史卡：工作项行早被清理、时间线里只剩回执 → 卡片仍然显示', async () => {
+  // D189 的「不许误伤」：判据是有没有活过的痕迹（回执 / task-card 行），不是看板里现在还有没有那一行。
+  const html = await renderUi(list([reply()]));
+  assert.equal(countCards(html), 1);
+  assert.match(html, /写周报/, '标题取自回执的表头');
+  assert.match(html, /已完成/);
 });
