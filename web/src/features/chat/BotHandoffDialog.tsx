@@ -854,7 +854,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                     disabled={cancelling}
                     onClick={() => void handleCancelTask()}
                     className="h-10 px-3.5 rounded-xl border border-rose-200/80 bg-rose-50 hover:bg-rose-100 text-rose-600 hover:text-rose-700 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 disabled:opacity-50 sm:order-1"
-                    title="立即中止当前工单或分身"
+                    title="立即中止当前任务或分身"
                   >
                     {cancelling ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />

@@ -315,6 +315,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [resetting, setResetting] = useState(false);
+  /** 「开启新话题」失败的原因：确认框保持打开，原因显示在框里（不弹浏览器原生弹窗）。 */
+  const [resetError, setResetError] = useState('');
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
 
@@ -454,8 +456,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const handleConfirmReset = async () => {
     if (resetting) return;
     setResetting(true);
+    setResetError('');
     try {
       await onResetThread();
+    } catch (err) {
+      setResetError(`开启新话题失败: ${err instanceof Error ? err.message : String(err)}`);
+      // 抛回 `ConfirmDialog`：它在 onConfirm 失败时不关框，用户能看到原因并重试。
+      throw err;
     } finally {
       setResetting(false);
     }
@@ -1059,7 +1066,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       {/* 开启新话题（重置上下文）二次确认 */}
       <ConfirmDialog
         open={confirmResetOpen}
-        onOpenChange={setConfirmResetOpen}
+        onOpenChange={(open) => {
+          setConfirmResetOpen(open);
+          if (!open) setResetError('');
+        }}
         title="开启新话题"
         description={
           <>
@@ -1067,6 +1077,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             <span className="block text-zinc-500">· 当前上下文将被清空，智能体将开始新的对话。</span>
             <span className="block text-zinc-500">· 历史消息仍保存在当前话题中，可随时在左侧查看。</span>
             <span className="block">· 记忆不受影响。</span>
+            {resetError && (
+              <span role="alert" className="block mt-2 text-red-600 break-words">
+                {resetError}
+              </span>
+            )}
           </>
         }
         confirmText="开启新话题"

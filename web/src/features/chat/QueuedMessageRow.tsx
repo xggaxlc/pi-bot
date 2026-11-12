@@ -18,6 +18,10 @@ export interface QueuedMessageRowProps {
   onOpenLightbox?: (images: ThreadAttachment[], index: number) => void;
 }
 
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
 /**
  * 独立排队消息项（性能隔离）：
  * isEditing、editDraft、待删图片状态收敛在组件内部。
@@ -37,6 +41,8 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
   const [editDraft, setEditDraft] = useState(item.text);
   const [draftImages, setDraftImages] = useState<ThreadAttachment[]>([]);
   const [saving, setSaving] = useState(false);
+  /** 编辑 / 打断失败的原因，显示在这条排队消息下面（`role="alert"`），不弹浏览器原生弹窗。 */
+  const [actionError, setActionError] = useState('');
 
   React.useEffect(() => {
     if (!isEditing) {
@@ -52,6 +58,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
   };
 
   const handleCancelEdit = () => {
+    setActionError('');
     setIsEditing(false);
     setEditDraft(item.text);
     setDraftImages((item.attachments ?? []).filter((a) => a.kind === 'image' && Boolean(a.url)));
@@ -65,6 +72,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
     const trimmed = editDraft.trim();
     if (!trimmed || !onSaveEdit || saving) return;
     setSaving(true);
+    setActionError('');
     try {
       const keepImageUrls = draftImages.map((img) => img.url);
       const removedUrls = (item.attachments ?? [])
@@ -75,10 +83,21 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
         removeImageUrls: removedUrls.length > 0 ? removedUrls : undefined,
       });
       setIsEditing(false);
-    } catch {
+    } catch (err) {
       // 失败保留编辑态供重试
+      setActionError(`修改排队消息失败: ${errorText(err)}`);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleInterrupt = async () => {
+    if (!onInterruptQueue) return;
+    setActionError('');
+    try {
+      await onInterruptQueue(item.id);
+    } catch (err) {
+      setActionError(`打断排队消息失败: ${errorText(err)}`);
     }
   };
 
@@ -138,6 +157,9 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
           rows={2}
           className="w-full bg-zinc-50 border border-zinc-200 rounded-lg px-2.5 py-1.5 text-xs text-zinc-800 outline-none resize-y"
         />
+        {actionError && (
+          <p role="alert" className="px-0.5 text-[11px] text-red-600 break-words">{actionError}</p>
+        )}
         <div className="flex justify-end gap-1.5">
           <button
             type="button"
@@ -176,7 +198,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
   const shownImages = queueImages.slice(0, 3);
   const extraImageCount = queueImages.length - shownImages.length;
 
-  return (
+  const row = (
     <div className="rounded-xl border border-zinc-200/80 bg-white px-2.5 py-1.5 shadow-2xs flex items-center gap-2 text-xs">
       {shownImages.length > 0 && (
         <div className="flex items-center gap-1 flex-shrink-0">
@@ -292,7 +314,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
                 <button
                   type="button"
                   disabled={pending}
-                  onClick={() => onInterruptQueue(item.id)}
+                  onClick={() => void handleInterrupt()}
                   className="px-2 py-0.5 text-[11px] text-amber-800 hover:bg-amber-50 rounded-full disabled:opacity-40 font-medium whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   打断
@@ -316,6 +338,14 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
           </>
         )}
       </div>
+    </div>
+  );
+
+  if (!actionError) return row;
+  return (
+    <div className="space-y-1">
+      {row}
+      <p role="alert" className="px-2.5 text-[11px] text-red-600 break-words">{actionError}</p>
     </div>
   );
 });

@@ -494,7 +494,7 @@ export function checkInFlightWork(options: CheckInFlightOptions): InFlightReport
         id: task.id,
         runtimeTaskId,
         type: 'task',
-        label: '工单',
+        label: '任务',
         status: row.status,
         botId: task.botId,
         botName: nameOf(task.botId),
@@ -553,7 +553,7 @@ export function checkInFlightWork(options: CheckInFlightOptions): InFlightReport
     items: items.slice(0, Math.max(1, limit)),
     message:
       `有 ${total} 项工作还在途（running / waiting / sleeping 都算），升级会重启服务并中断它们。` +
-      '请先取消或等它们结束：工单用 cancel_task，分身在侧栏「分身」里取消，定时运行等它跑完。',
+      '请先取消或等它们结束：任务在任务卡片上取消，分身在侧栏「分身」里取消，定时运行等它跑完。',
   };
 }
 

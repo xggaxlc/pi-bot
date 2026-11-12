@@ -440,7 +440,7 @@ async function settleRun(
   const { dmConversationId, taskConversationId, startedAt, handle } = target;
   if (waited.timedOut) {
     await stopSession(handle, ctx, input.taskId);
-    services.updateTaskProgress(input.taskId, `超时（${input.timeoutMin} 分钟，工单会话已中止）`);
+    services.updateTaskProgress(input.taskId, `超时（${input.timeoutMin} 分钟，任务会话已中止）`);
     await runtime.commit(
       () => ({
         status: 'running',
@@ -511,7 +511,7 @@ async function drainWorkOrder(
   if (Date.now() - checkpoint.startedAt >= timeoutMs) {
     const handle = await services.conversationById(checkpoint.taskConversationId);
     if (handle) await stopSession(handle, ctx, input.taskId);
-    services.updateTaskProgress(input.taskId, `超时（${input.timeoutMin} 分钟，工单会话已中止）`);
+    services.updateTaskProgress(input.taskId, `超时（${input.timeoutMin} 分钟，任务会话已中止）`);
     await runtime.commit(
       () => ({
         status: 'running',
@@ -537,7 +537,7 @@ async function drainWorkOrder(
   // A named failure is carried, never recomputed: a stopped run that left half a sentence out is still stopped.
   const status: TaskStatus = copy ? 'failed' : answer.trim() ? 'completed' : 'failed';
   if (status === 'failed') {
-    services.updateTaskProgress(input.taskId, copy?.progress ?? '未完成: 工单会话没有产出文本');
+    services.updateTaskProgress(input.taskId, copy?.progress ?? '未完成: 任务会话没有产出文本');
   }
   await runtime.commit(
     () => ({

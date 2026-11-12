@@ -365,7 +365,7 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
             <Sparkles className="w-5 h-5 text-zinc-300 mb-1" />
             <p className="text-xs text-zinc-500 font-medium">当前无运行中的私有分身</p>
             <p className="text-[10.5px] text-zinc-400 mt-0.5 max-w-[210px]">
-              用 spawn_subagent 把耗时或可并行的工作转到后台后，分身会在这里追踪。
+              让 Bot 把耗时或可并行的工作交给分身在后台做，分身会在这里追踪。
             </p>
           </div>
         )}
