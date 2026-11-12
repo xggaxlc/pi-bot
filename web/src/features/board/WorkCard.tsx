@@ -17,6 +17,7 @@ import { DecisionCard } from './DecisionCard';
 import { StatusBadge } from '../../ui/StatusBadge';
 import type { WorkCardView } from '../../lib/workCard';
 import { splitGestureLabel, workAffordance } from '../../lib/workGesture';
+import { cardStopAffordance } from '../../lib/workStop';
 
 export interface WorkCardProps {
   card: WorkCardView;
@@ -45,6 +46,17 @@ export interface WorkCardProps {
   continuePending?: boolean;
   /** 继续没开起来时的一句话（来自 `POST /api/tasks/:id/continue` 的 400）。 */
   continueError?: string;
+  /**
+   * 「停止这一条」（R-12）：只停这一项 —— 同一个会话里别的在跑的工作一行都不碰。
+   *
+   * 渲染与否**只看 `cardStopAffordance()`**（`lib/workStop`）：那是这个判据的唯一来源，别再在这里写一份
+   * `status === …`。「全部停止」是另一档（`stopAllWork`），不从这张卡走。
+   */
+  onStop?: () => void;
+  /** 这一条的停止请求在飞：按钮置灰（连点只有一次请求 —— 闸在 `lib/workStop`）。 */
+  stopPending?: boolean;
+  /** 没停下来时的一句话（服务端原话）。 */
+  stopError?: string;
   /** 开发者视图：显示 `#taskId`。用户视图不出现内部 id（07-web §5）。 */
   showId?: boolean;
   showThinking?: boolean;
@@ -80,6 +92,9 @@ export const WorkCard: React.FC<WorkCardProps> = ({
   onContinue,
   continuePending = false,
   continueError,
+  onStop,
+  stopPending = false,
+  stopError,
   showId = false,
   showThinking,
   onAnswerDecision,
@@ -95,6 +110,9 @@ export const WorkCard: React.FC<WorkCardProps> = ({
   const gesture = affordance ? splitGestureLabel(affordance.label) : null;
   const canContinue = affordance?.action === 'continue' && Boolean(onContinue);
   const canInterject = affordance?.action === 'interject' && Boolean(onInterject);
+  // 「停止这一条」的判定同样来自 lib（`cardStopAffordance`）：这里只把回调接上。
+  const stop = cardStopAffordance(card, task);
+  const canStop = Boolean(stop && onStop);
   // The named failure (D146) is shown as text, not only in the badge's tooltip: a provider quota / rate-limit
   // message has to be readable at a glance, and 「运行未产出结果」 is exactly what this line replaces.
   const failureText =
@@ -198,6 +216,18 @@ export const WorkCard: React.FC<WorkCardProps> = ({
                   )}
                 </button>
               ) : null}
+              {canStop ? (
+                <button
+                  type="button"
+                  onClick={onStop}
+                  disabled={stopPending}
+                  data-work-stop=""
+                  title={stopError || '只停这一项：同一个会话里别的在跑的工作不受影响'}
+                  className="text-zinc-500 hover:text-zinc-800 hover:underline transition-colors cursor-pointer flex-shrink-0 disabled:opacity-50 disabled:cursor-default disabled:no-underline"
+                >
+                  {stopPending ? '停止中…' : stop?.label}
+                </button>
+              ) : null}
               {onOpenDetail ? (
                 <button
                   type="button"
@@ -212,6 +242,11 @@ export const WorkCard: React.FC<WorkCardProps> = ({
           {continueError && canContinue ? (
             <p role="alert" className="mt-1 text-[11px] text-red-500 break-words">
               {continueError}
+            </p>
+          ) : null}
+          {stopError && canStop ? (
+            <p role="alert" data-work-stop-error="" className="mt-1 text-[11px] text-red-500 break-words">
+              {stopError}
             </p>
           ) : null}
         </div>
