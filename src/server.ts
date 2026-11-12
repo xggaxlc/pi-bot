@@ -113,6 +113,8 @@ const maintenance = new MaintenanceService({
   // P-e 后半（D180）：uploads 的回收站（扫一轮 + 物理删满 7 天的）。`MaintenanceService` 把这一步排在当轮备份
   // 成功之后，所以备份失败的那一轮一个文件都不会物理删；不另起定时器。
   uploadsRetention: () => platform.applyUploadsRetention(),
+  // R-17 段 2（D204）：回收站过期时把库行一起处理（`runtime.db` 正文 + `bot.db` 标记）。
+  botRetention: (entries) => platform.applyTrashRetention(entries),
 });
 maintenance.start();
 

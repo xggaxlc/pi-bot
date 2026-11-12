@@ -13,7 +13,14 @@ import type { MemoryStore } from '../memory/store.js';
 import type { BotConfig, ModelRef, ThinkingLevel, ThreadKind } from '../domain/types.js';
 import { AppMemory, AppSkills, AppThread, AppThreadIndex } from './docs.js';
 import { conversationIdOf, conversationKey } from './ids.js';
-import { deleteThreadIndexRows, setThreadIndexArchived, threadIndexRow, threadIndexRows, upsertThreadIndexRows } from './thread-index.js';
+import {
+  deleteThreadIndexRows,
+  markThreadIndexPurged,
+  setThreadIndexArchived,
+  threadIndexRow,
+  threadIndexRows,
+  upsertThreadIndexRows,
+} from './thread-index.js';
 import { renderSkillIndex } from '../domain/skills-index.js';
 import { renderCapabilityPrompt, rigidBehaviorGuidelines } from './capabilities.js';
 import { loadEnvironments, type RemoteEnvironmentConfig } from '../domain/environments.js';
@@ -444,6 +451,32 @@ export class ThreadService {
     } catch (error) {
       log.warn(`writing thread ${row.conversationId} to thread_index failed`, error);
     }
+  }
+
+  /**
+   * R-17 段 2（D204）：删 Bot 时勾了「连同对话一起删」，把这几条线程从**两份**索引里摘掉。
+   *
+   * 两步的顺序与写路径同一条（`applyThread` → `recordThread`）：**先文档、后表**。
+   *
+   * - 文档（`app.thread-index`，权威）里删条目，走 harness 的 commit。它是 session 作用域的**一份**文档，
+   *   `runtime.db` 侧按会话删 `documents` 也删不到它（owner 是 session 而不是会话），所以必须单独摘。
+   *   不摘的话：标题这些元数据还留着，而且下次启动的 `reconcileThreadIndex()` 会把行补回表里。
+   * - 表里**只标记**（`markThreadIndexPurged`），行留着给审计；标记不在 upsert 的赋值列表里，所以
+   *   「补回表里」那一步即使发生也抹不掉它——同 id 重建仍然不会接回旧对话（这是本段的核心验收）。
+   */
+  async forgetThreads(conversationKeys: readonly string[], at: number): Promise<{ entries: number; rows: number }> {
+    if (conversationKeys.length === 0) return { entries: 0, rows: 0 };
+    const keys = new Set(conversationKeys);
+    let entries = 0;
+    await this.harness.commit(async (tx) => {
+      const index = await tx.doc(AppThreadIndex);
+      for (const key of keys) {
+        if (index.threads[key] === undefined) continue;
+        delete index.threads[key];
+        entries += 1;
+      }
+    }, this.background);
+    return { entries, rows: markThreadIndexPurged(this.db, [...keys], at) };
   }
 
   /**

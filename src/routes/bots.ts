@@ -6,11 +6,26 @@ import { BotIdExistsError, BotIdInvalidError, TemplateExistsError, WorkspaceRefI
 import type { BotConfig } from '../domain/types.js';
 import type { Platform } from '../runtime/platform.js';
 import { buildBotExport, exportFileName } from '../runtime/bot-export.js';
+import type { BotPurgeResult } from '../runtime/delete-cascade.js';
 import { createZip } from '../util/zip.js';
 import { createLogger } from '../log.js';
 import { parseJsonBody, templateFailure } from './http.js';
 
 const log = createLogger('bot-export');
+
+/**
+ * `?purgeConversations=` 的解析（R-17 段 2 / D204）。
+ *
+ * 缺省 = `false`（不传参数 = 今天的行为）。认识的真 / 假词表之外一律 `undefined`，调用方 400：
+ * 猜错的方向只有一个——把「我没说要删」执行成删。所以这里不 `Boolean(value)`。
+ */
+function parsePurgeFlag(value: string | undefined): boolean | undefined {
+  if (value === undefined) return false;
+  const normalized = value.trim().toLowerCase();
+  if (['1', 'true', 'yes', 'on'].includes(normalized)) return true;
+  if (['0', 'false', 'no', 'off'].includes(normalized)) return false;
+  return undefined;
+}
 
 export function registerBots(app: Hono, platform: Platform): void {
   function botPayload(bot: BotConfig) {
@@ -224,14 +239,42 @@ export function registerBots(app: Hono, platform: Platform): void {
     });
   });
 
+  /**
+   * 删 Bot。**不传 `purgeConversations` 时行为与今天逐字一致**：目录进回收站，两个库一行不动
+   * （R-17 段 2 / D204 的反控就是这一条）。
+   *
+   * `?purgeConversations=1` 才走「连同对话一起删」：`thread_index` / `work_items` 打标记（账本要留），
+   * `runtime.db` 的正文物理删。为什么不给正文也留标记位，见 `delete-cascade.ts` 的
+   * `purgeRuntimeConversations()` 头注。
+   *
+   * 顺序：结算工单 → 删定时任务 → **清理对话** → 目录进回收站。清理失败就 500 且目录**不动**：那句话
+   * 是真的（Bot 还在原处），而重试是安全的（标记不覆盖已标记的行、DELETE 已删的行是 no-op）。
+   */
   app.delete('/api/bots/:id', async (c) => {
     const id = c.req.param('id');
     const bot = platform.store.getBot(id);
     if (!bot) return c.json({ error: 'Bot 不存在' }, 404);
+    const purge = parsePurgeFlag(c.req.query('purgeConversations'));
+    if (purge === undefined) {
+      return c.json(
+        { error: `purgeConversations 只接受 1/true/yes/on 或 0/false/no/off：${c.req.query('purgeConversations')}` },
+        400,
+      );
+    }
     // D119: a deleted executor will never finish its work-order session, so its unfinished tasks must be settled
     // here — before the bot is gone (the notice names it), and so the concurrency quota is clean if the same id is re-created.
     await platform.settleTasksOfDeletedBot({ botId: id, botName: bot.name });
     await platform.deleteScheduledTasksForBot(id);
+    let purged: BotPurgeResult | undefined;
+    if (purge) {
+      try {
+        purged = await platform.purgeBotConversations(id);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        log.error(`清理 Bot ${id} 的对话失败`, error);
+        return c.json({ error: `清理对话失败，Bot 仍保留在原处（重试是安全的）：${message}` }, 500);
+      }
+    }
     try {
       // G-5 / D152: the directory moves into `trash/`. A failed move leaves the bot in place, so the caller must
       // see it: a 200 here while the bot is still listed would look like the settle above already committed.
@@ -240,7 +283,8 @@ export function registerBots(app: Hono, platform: Platform): void {
       const message = error instanceof Error ? error.message : String(error);
       return c.json({ error: `删除失败，Bot 仍保留在原处：${message}` }, 500);
     }
-    return c.json({ ok: true });
+    // 没传参数时响应与今天逐字一致：`{"ok":true}`。
+    return purge ? c.json({ ok: true, purge: purged }) : c.json({ ok: true });
   });
 
   /**

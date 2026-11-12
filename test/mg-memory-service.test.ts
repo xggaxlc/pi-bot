@@ -62,9 +62,10 @@ function publicMembers(relativePath: string): string[] {
 }
 
 /** `platform.ts` 的公开面，搬移前（`232b842`）抽出来的那一份。`saveUserProfile` 这些名字还在，因为转发还在。 */
+// R-17 段 2（D204）加了两个：`purgeBotConversations`（删 Bot 的级联）与 `applyTrashRetention`（回收站过期清理接库行）。
 const PLATFORM_PUBLIC = [
   'abortThread', 'acceptEnvironmentHostKey', 'allowThresholdCompaction', 'answerWorkDecision',
-  'appendJournal', 'applyRetention', 'applyUploadsRetention', 'applyWorkItemRetention',
+  'appendJournal', 'applyRetention', 'applyTrashRetention', 'applyUploadsRetention', 'applyWorkItemRetention',
   'archiveThread', 'assignTask', 'botStatuses', 'cancelQueueItem',
   'cancelScheduledTaskRun', 'cancelSubagent', 'cancelTask', 'clearTaskDriver',
   'closeEnvironmentConnection', 'continueTask', 'conversationBusy', 'createScheduledTask',
@@ -77,7 +78,7 @@ const PLATFORM_PUBLIC = [
   'listApprovals', 'listScheduledTaskRuns', 'listScheduledTasks', 'listSkillFiles',
   'listSkills', 'listThreads', 'liveState', 'markGlobal',
   'markTaskDriver', 'memoryView', 'messageTask', 'pauseScheduledTask',
-  'previewStopAll', 'probeEnvironment', 'readSkill', 'readSkillFile',
+  'previewStopAll', 'probeEnvironment', 'purgeBotConversations', 'readSkill', 'readSkillFile',
   'reconcileBoardTasks', 'reconcileSubagentRuns', 'refreshMemory', 'reloadModels',
   'reportToUser', 'requestApproval', 'resetThread', 'resumeScheduledTask',
   'runUploadsGcNow', 'saveBotOverrides', 'saveCompactionSettings', 'saveGlobalSettings',

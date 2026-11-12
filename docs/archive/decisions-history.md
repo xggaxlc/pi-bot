@@ -3677,3 +3677,31 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   `{"model":{"provider":"fake","modelId":"fb-spare"},"thinkingLevel":"medium", …}`（`document_revisions` 的 seq 18 base），时间线那条 note 的原话是 `主模型不可用，这个会话用 fake/fb-spare。`，助手答 `备用模型答复。`。
 - **回滚**：revert 本 PR（一个新文件 + `threads.ts` / `platform.ts` 两处接线 + 测试 + 文档；无表、无迁移、无配置，`bot.yaml` 不新增键）。回滚后 `fallbackModel` 又变回「只存不用」，段 1 的读写不受影响。
 - **风险**：① 标记只在内存里：重启后「主模型宕了」要等下一次失败才发现（已经切到备用的会话仍是备用，不受影响）；② 判据是文本匹配，provider 换文案就可能漏判 / 误判（漏判 = 不切，安全方向；误判 = 多切一次，额度类先判把最常见的那种挡掉）；③ 配了 `fallbackModel` 的 Bot 每次 run 开始多一次 `pi.live` 快照（没配的一个额外读都不做）；④ 切过去之后 `pi.agent.thinkingLevel` 与 `bot.yaml` 里写的不再相同 —— 文档记的是真用的值，UI 读的也是它。
+- **风险**：① 全局页与侧栏 `ScheduledTasksSection` 是两套视图：侧栏按 Bot、可编辑 / 删除 / 停止，恢复那颗按钮写的是「启用」，全局页写「恢复」。词不统一是既成事实，本单没动侧栏（改动面控制），要统一另开单。② 列表是打开时的一次快照：不轮询、不接 SSE（`schedule` 事件只喂 App 的 store，没进设置弹窗），所以别处触发的运行/暂停不会自动出现，得点「刷新」。③ 运行记录只给最近 30 条（接口上限 100），没有分页。④ 窄屏下三个数字行靠 `truncate`，长标题 / 长 Bot 名会省略。
+
+### D204. 删 Bot 的级联清理：账本侧打标记位、正文侧物理删，同 id 重建不复活（R-17 段 2）
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `feat/delete-cascade`；拆单 `docs/specs/remaining-work-plan.md` §10.2 / §10.3）
+- **背景**：D195 第 3 条把「删 Bot」定成「导出（段 1，D196 已合）+ 显式勾选『连同对话一起删』」，第 4 条要求回收站过期清理把库行一起处理。段 1 落地时只移目录，`runtime.db` / `bot.db` 的行一行没动（§10.2 实测），于是留下两条真实的坑：① 同 id 重建 → `GET /api/bots/:id/thread` 接回**旧** dm（`ensureDmThread` 复用了 `thread_index` 里残留的行）；② 回收站目录 7 天后删了，正文与索引行永久留下。
+- **决定**：
+  1. **`DELETE /api/bots/:id?purgeConversations=1` 是唯一的级联入口**，参数缺省 = 今天的行为逐字不变（只移目录、行一行不动）。真值只认 `1/true/yes/on`、假值只认 `0/false/no/off`，**别的字符串一律 400 且不删 Bot**（不猜）。
+  2. **两种口径按「这张表是不是账本」分**：
+     - `bot.db` 的 `thread_index` / `work_items` = **标记位** `purged_at`（epoch ms，`0` = 没清过），**不物理删**：它们是审计与用量归因的源（D195 第 3 条），正文不在这里。
+     - `runtime.db` 的正文侧 = **物理删**（`conversations` / `entries` / `submissions` / `tasks` / `documents` / `document_revisions`，一次 `BEGIN IMMEDIATE` 提交）。理由：依赖库没有 `deleteConversation`、也没有任何「可见性」列，读路径全按 id 直读 —— 标记位在那一侧表达不了「已删」，`GET /api/threads/<id>` 照旧把正文交出去。要「正文消失」只能真删。
+  3. **会话集合怎么算**（§10.2 的坑）：`thread_index.bot_id = ?` ∪ `work_items` 里 `executor_bot_id = ?` 的 `session_conversation_id` / `executor_dm_id`，再向 `runtime.db` 的 `owner_conversation_id` 求一次闭包（深度上限 8）。**不能**在 `conversations` 上找 `bot_id` —— 那张表只有 `id / owner_conversation_id / owner_task_id / record`。
+  4. **重建不复活（本段核心）**：`thread_index` 的**所有**读路径都加 `purged_at = 0`（侧栏、`whoIs`、`ensureDmThread` 找活 dm、重复 dm 清理），所以同 id 重建时 `ensureDmThread` 找不到活行 → 新建一条会话。`purged_at` **故意不在 UPSERT 的赋值列表里**：文档重写、启动补齐都抹不掉标记，重启之后仍然不复活。
+  5. **有轮次在跑的会话不删**：非终态 task 的会话进 `deferred`，正文留着（正在跑的轮次不该撞上「会话没了」），下一轮清理再来。删 Bot 的顺序是**先结算再清**：结算工单 → 删定时任务 → purge（可选）→ 移目录。
+  6. **回收站过期清理接库行**：`MaintenanceService` 新增 `botRetention` 依赖，`sweepTrash()` **先库行、后目录**；逐条把回收站条目的 `deletedAt` 当 `createdBefore` 传下去（同 id 重建的**新** Bot 行必须留下，只清旧行）。库行这步抛错、或有条目 `blocked` → **这一轮一个目录都不删**：目录是重试令牌，删了库行就没第二次机会。
+  7. **失败语义**：purge 抛错 → 500 且 Bot 目录**不动**；重试幂等（已标行不重复覆盖、`DELETE` 已删行是 no-op）。
+  8. **已知残余（本进程内）**：pi-durable 的 `CachedStorage` 缓存 conversation 记录，而它没有删除 API、缓存也没有失效入口 —— 行删掉之后**当前进程**的 `conversation(id)` 可能还返回旧记录，直到重启。所以四条读路径（`transcriptWindow` / `historyPage` / `topics` / `liveState`）把 `StorageRequestError: Unknown conversation` 当「没有正文」（`isUnknownConversation`），别的错误照旧抛；重启后这种会话连 `conversation()` 都拿不到，走各自的早退。磁盘上正文确实没了（另开连接 / 重启后都验过），「重建不复活」也不受它影响（那条走我们自己的 `thread_index`）。
+- **不做**：不改导出（段 1 已合）；不做前端勾选框（段 3）；不物理删 `thread_index` / `work_items`（账本要留）；不碰用量账本（`usage-ledger`）。
+- **验证**：`test/delete-bot-cascade.test.ts`（新，5 例）+ `test/trash.test.ts`（**有意改写** 1 例：原来那条「回收站过期清理只删磁盘目录、DB 行原样」钉的是段 1 现状，本段把它换成真实入口 `MaintenanceService.runOnce({force:true})` + 断言库行一起清）。
+  - **A 反控**：不传参数 → 响应与今天逐字一致（`{"ok":true}`）、`conversations` / `entries` / `documents` / `purged_at` 计数删前删后一致。
+  - **B 正控**：传 `=1` → `thread_index` / `work_items` 打标记 + `runtime.db` 正文物理删；非法 flag → 400 且 Bot 还在。
+  - **C 核心**：同 id 重建 → `GET /api/bots/:id/thread` 返回**新**会话，旧会话 `GET /api/threads/<old>` 200 且 `entries: []`。
+  - **C2**：重建之后跑一次索引重写 / UPSERT，标记不被抹掉。
+  - **D 回收站**：过期条目 → 库行跟目录一起清；有非终态任务时 `blocked`、目录保留。
+  - **突变对照两次**：① 把「重建不复用残留行」改回复用残留行 → C 红；② 把默认行为改成「不传参数也删」→ A 红（两次都还原后重新全绿）。
+- **回滚**：revert 本 PR（10 个源文件 + 2 个测试 + 3 处文档）。`purged_at` 是**新列**（老库 `ALTER TABLE ADD COLUMN`，不 bump schema version），回滚后代码不认它、列留着无害（SQLite 不能删列）。已经物理删掉的正文回不来 —— 那是勾选的语义；执行前有回收站目录与每日备份（`docs/backups.md`）。
+- **风险**：① 活进程内的缓存残余（决定 8，重启即消失）；② `runtime.db` 的删除不经过依赖库事务，中途崩溃 = 整体回滚（不会半删）；③ 过期清理是「库行 + 目录」两步：库行失败则目录保留，但**目录名里的 stamp 是唯一的重试令牌** —— 手工删过目录的老条目会一直 `blocked` 并逐轮报日志（有意：让漏的看得见）；④ 闭包深度上限 8，更深的会话链不会被牵进来（现实形状最多两层）。

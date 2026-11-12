@@ -375,8 +375,12 @@ curl -s -X DELETE http://127.0.0.1:3227/api/bots/g12probe -H 'Origin: http://127
   跑**真实入口** `new MaintenanceService({dataDir}).runOnce({force: true})`。
 - 结果：`trashRemoved = ["<id>--2026-11-03T09-01-48-172Z"]`，目录没了；`conversations` 2 / `entries` 3 / `documents` 15 /
   `thread_index` 2 / `work_items` 1，**删前、删后、过期清理后三个时刻完全一致**。
-- 所以 D195 第 4 条「过期随 `MaintenanceService` 清库」**今天不成立**：清理逻辑在段 2，段 1 只用
-  `test/trash.test.ts` 的「回收站过期清理只删磁盘目录…」把现状钉住，别让它变成新的假承诺。
+- 上面这一整段的数字是**段 1 落地时**的现状；**段 2（D204）已经接上**：`MaintenanceService.sweepTrash()` 现在
+  **先库行、后目录** —— 库行 = `thread_index` / `work_items` 打 `purged_at` 标记 + `runtime.db` 正文物理删；
+  库行那步抛错或条目 `blocked` 时这一轮一个目录都不删（目录是重试令牌）。`createdBefore = entry.deletedAt`
+  收窄到「删除时刻之前建的会话」，同 id 重建的新 Bot 行不会被旧条目的清理顺手带走。
+  所以 D195 第 4 条「过期随 `MaintenanceService` 清库」**成立**。`test/trash.test.ts` 那条「回收站过期清理只删
+  磁盘目录、DB 行原样」的用例是**有意改写**的（它钉的是段 1 现状）：换成真实入口 + 断言库行一起清。
 - 顺带核实：`TRASH_RETENTION_DAYS` 在代码里是 **7 天**（`src/domain/trash.ts:22`），D195 正文写的「现在 30 天」与
   代码不一致，以代码为准。
 
@@ -398,7 +402,7 @@ curl -s -X DELETE http://127.0.0.1:3227/api/bots/g12probe -H 'Origin: http://127
 | 日志没有关联字段、`logs` 没有 `--work` | `src/log.ts:6-11`、`src/cli/logs.ts` |
 | 没有 Playwright | `web/package.json:29-40`、`package.json:43-48`、`.githooks/pre-push` |
 | 删 Bot 只移目录 | `src/routes/bots.ts:190-212`、`src/domain/store.ts:313` |
-| 回收站过期清理不碰库行（`runtime.db` / `bot.db` 原样） | R-17 段 1 实测，本文 §10.2 末；`test/trash.test.ts` 钉住 |
+| 回收站过期清理**曾**不碰库行（段 1）；段 2 / D204 已接上：先库行后目录、失败保留目录 | R-17 段 1 实测见本文 §10.2 末；段 2 改写 `test/trash.test.ts` |
 
 ## 11. 收口（2026-11-12）
 
@@ -422,7 +426,7 @@ R-13 的产出：把 R-01…R-18 的**现状**按 master 上的提交与文件�
 | R-14 | **部分完成**：段 1 + 段 2（剩段 3：设置页 UI） | 段 1 `234c7b6` + `620770c`（#262，D194）：`BotConfig.fallbackModel` + `BOT_FIELDS` / `getBot`；段 2 `04128fa` + `5ef8605`（#268，D201，2026-11-12 才合）：`threads.ts` 的切换——判据 `classifyModelFailure()`、只在配置 `pi.agent` 那一次换、已有助手消息的会话不换；两段各有用例（`test/fallback-model.test.ts`）。段 3 未做：设置页里给 Bot 选备用模型 |
 | R-15 | **未开始** | `src/log.ts` 没有 `botId` / `conversationId` / `taskId` / `traceId` 字段；`test/log-context.test.ts` 不存在 |
 | R-16 | **未开始** | `scripts/smoke-web.mjs` 不存在，`package.json` 没有 `smoke:web` |
-| R-17 | **部分完成**：段 1 / 3（导出那一半） | `e11baf4`（#263，D196）：`GET /api/bots/:id/export`；`test/bot-export.test.ts`。剩：删除级联（勾选项、`thread_index` / `work_items` 的标记位、同 id 重建不接回旧对话）——`test/delete-bot-cascade.test.ts` 不存在 |
+| R-17 | **部分完成**：段 1 / 2（导出 + 删除级联）；剩段 3（设置页的勾选框） | 段 1 `e11baf4`（#263，D196）：`GET /api/bots/:id/export`；`test/bot-export.test.ts`。段 2 本 PR（D204）：`DELETE /api/bots/:id?purgeConversations=1` —— `thread_index` / `work_items` 打 `purged_at`、`runtime.db` 正文物理删、回收站过期清理接库行；`test/delete-bot-cascade.test.ts` |
 | R-18 | **未开始** | `src/routes/threads.ts` 没有本轮提示词的读口；`test/prompt-preview.test.ts` 不存在 |
 
 同一天顺手改掉的两处旧事实（不是新决策）：

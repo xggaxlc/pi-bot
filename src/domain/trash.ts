@@ -180,15 +180,49 @@ export interface TrashPruneResult {
  * A failure on one entry is reported and the rest continue: a read-only entry must not keep the other
  * expired bots on disk forever.
  */
-export function pruneTrash(
+export function trashCutoff(
   options: TrashOptions & { now?: () => number; retentionDays?: number } = {},
-): TrashPruneResult {
+): number {
   const now = options.now ? options.now() : Date.now();
   const retentionDays = options.retentionDays ?? TRASH_RETENTION_DAYS;
-  const cutoff = now - retentionDays * 24 * 60 * 60 * 1000;
+  return now - retentionDays * 24 * 60 * 60 * 1000;
+}
+
+/** 过期判据只有这一处：名字里的 stamp（不是 mtime）早于 / 等于 `cutoff`。 */
+function isExpired(entry: TrashEntry, cutoff: number): boolean {
+  return entry.deletedAt <= cutoff;
+}
+
+/**
+ * 已经过期、下一轮会被 `pruneTrash()` 删掉的条目（R-17 段 2 / D204）。
+ *
+ * 为什么要在删目录**之前**单独取一遍：过期清理现在要「目录 + 库行」一起处理，而库行那一步需要 `botId`
+ * 与删除时间（`deletedAt`），`pruneTrash()` 只回目录名。判据与 `pruneTrash()` 共用同一个 `cutoff`。
+ */
+export function expiredTrashEntries(
+  options: TrashOptions & { now?: () => number; retentionDays?: number } = {},
+): TrashEntry[] {
+  const cutoff = trashCutoff(options);
+  return listTrash(options).filter((entry) => isExpired(entry, cutoff));
+}
+
+export interface TrashPruneOptions extends TrashOptions {
+  now?: () => number;
+  retentionDays?: number;
+  /**
+   * 收窄候选（R-17 段 2 / D204）：返回 `false` 的条目不删，记进 `kept`。
+   *
+   * 调用方用它把「库行这一轮没处理完」的条目留在原处当重试的令牌——目录一旦删了，库行就再也没有第二次机会。
+   */
+  filter?: (entry: TrashEntry) => boolean;
+}
+
+export function pruneTrash(options: TrashPruneOptions = {}): TrashPruneResult {
+  const cutoff = trashCutoff(options);
+  const retentionDays = options.retentionDays ?? TRASH_RETENTION_DAYS;
   const result: TrashPruneResult = { removed: [], kept: 0, removedBytes: 0 };
   for (const entry of listTrash(options)) {
-    if (entry.deletedAt > cutoff) {
+    if (!isExpired(entry, cutoff) || (options.filter !== undefined && !options.filter(entry))) {
       result.kept += 1;
       continue;
     }

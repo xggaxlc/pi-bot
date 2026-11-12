@@ -2,7 +2,8 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PATHS, ensureDir } from '../config.js';
-import { TRASH_RETENTION_DAYS, pruneTrash } from '../domain/trash.js';
+import { TRASH_RETENTION_DAYS, expiredTrashEntries, pruneTrash } from '../domain/trash.js';
+import type { TrashEntry } from '../domain/trash.js';
 import { createLogger } from '../log.js';
 import { fsStamp, readJson, writeTextAtomic } from '../util/files.js';
 import { backupDatabases } from '../cli/upgrade-guard.js';
@@ -119,6 +120,14 @@ export interface MaintenanceDeps {
    * 那一行分工不同：工单 / 分身的那一步必须在备份**之前**，否则当轮归档的就是扫描之前的库）。
    */
   uploadsRetention?: () => Promise<unknown> | unknown;
+  /**
+   * R-17 段 2（D204）：回收站**过期**条目的库行清理，由 `server.ts` 接到 `Platform.applyTrashRetention`。
+   *
+   * 传进去的是这一轮真的过期的条目（`expiredTrashEntries`），回来的 `blocked` 是「库行这一轮没处理完」
+   * 的目录名：那些目录**不删**，留到下一轮再试——目录是库行清理唯一的重试令牌，删了就再也没有第二次机会。
+   * 这一步抛错时整轮不删任何回收站目录（同一条道理）。
+   */
+  botRetention?: (entries: readonly TrashEntry[]) => Promise<unknown> | unknown;
   /** Test seams. */
   backup?: typeof backupDatabases;
   tar?: typeof runTar;
@@ -347,6 +356,49 @@ export class MaintenanceService {
     this.timer.unref?.();
   }
 
+  /**
+   * 回收站的过期清理：**先库行、后目录**（R-17 段 2 / D204）。
+   *
+   * 顺序反过来就是本段要修的坑：目录删了、库行还在，`runtime.db` 的正文与 `thread_index` 的行就再也没有
+   * 清理的机会（§10.2 实测的「只删磁盘目录，DB 行一行不动」）。
+   *
+   * 库行那一步失败 / 有条目被 `blocked`（还有轮次在跑）时**这一轮一个目录都不删**，`pruneTrash` 的
+   * `filter` 把那些条目留在原处当重试令牌。成功路径与失败路径都用它：一条目录都不允许在没有库行结论的
+   * 情况下消失。成功路径的语义是「库行清完 → 目录删掉」，失败路径证明的是「删目录这件事不依赖当轮备份，
+   * 但库行清不干净就不删目录」。
+   */
+  private async sweepTrash(now: number): Promise<string[]> {
+    const expired = expiredTrashEntries({
+      dataDir: this.dataDir,
+      now: () => now,
+      retentionDays: TRASH_RETENTION_DAYS,
+    });
+    const blocked = new Set<string>();
+    if (expired.length > 0 && this.deps.botRetention) {
+      try {
+        const outcome = (await this.deps.botRetention(expired)) as
+          | { ok?: boolean; purged?: number; blocked?: string[]; failures?: string[] }
+          | undefined;
+        for (const dirname of outcome?.blocked ?? []) blocked.add(dirname);
+        if (outcome?.ok === false || blocked.size > 0) {
+          log.warn(
+            `回收站：${expired.length} 个过期条目里有 ${blocked.size} 个库行没处理完，` +
+              `这一轮先不删它们的目录（下次再试）：${(outcome?.failures ?? []).join('；').slice(0, 300)}`,
+          );
+        }
+      } catch (error) {
+        log.warn('回收站：过期条目的库行清理失败，这一轮一个目录都不删，下次再试', error);
+        return [];
+      }
+    }
+    return pruneTrash({
+      dataDir: this.dataDir,
+      now: () => now,
+      retentionDays: TRASH_RETENTION_DAYS,
+      filter: (entry) => !blocked.has(entry.dirname),
+    }).removed;
+  }
+
   private nextDelay(): number {
     const state = this.lastBackup();
     if (!state) return 0;
@@ -424,11 +476,7 @@ export class MaintenanceService {
         keepDays: DAILY_KEEP_DAYS,
         now: () => now,
       }).removed;
-      result.trashRemoved = pruneTrash({
-        dataDir: this.dataDir,
-        now: () => now,
-        retentionDays: TRASH_RETENTION_DAYS,
-      }).removed;
+      result.trashRemoved = await this.sweepTrash(now);
       // P-e 后半（D180）：uploads 回收站。**放在备份之后**：这一行跑到了，就说明当轮备份成功了；
       // 备份失败的一轮会直接跳到下面的 catch，一个文件都不会物理删。自己失败不成这一轮的失败（文件还在回收站里）。
       try {
@@ -493,11 +541,7 @@ export class MaintenanceService {
         });
         result.removed.push(...pruned.removed);
         result.removed.push(...this.sweepArchiveTemps());
-        result.trashRemoved = pruneTrash({
-          dataDir: this.dataDir,
-          now: () => now,
-          retentionDays: TRASH_RETENTION_DAYS,
-        }).removed;
+        result.trashRemoved = await this.sweepTrash(now);
       } catch (cleanupError) {
         log.warn('每日备份：失败后清理旧文件也失败了，下次再试', cleanupError);
       }
