@@ -6,6 +6,28 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。由 `runUpgrade()` 读取并展示（G-10a）。
 
+## v0.7.1 — 待发
+
+### 用户可见
+
+- **恶意网页不能再借域名读你本机的接口**：DNS rebinding（把自己的域名先解析到自己、再解析到你的机器，页面与目标就成了「同源」）以前能读到所有 GET 接口，含对话流。现在本机只认自己的名字与 IP 直连，别的 `Host` 一律 **421**，响应体里直接写着当前放行清单和「怎么加」。
+- **默认不用配置**：本机 hostname、它的 FQDN、`<短名>.local`（macOS 的 Bonjour 名）与 `localhost` 自动放行；用 IP（局域网 / Tailscale / `127.0.0.1`）访问完全不变。
+
+### 升级须知
+
+- **以前用域名 / MagicDNS 名访问 UI 的，升级后第一次可能见到 421**：默认只放行「本机自己的名字 + IP 直连」。如果你是用某个域名打开界面（tailnet 的 MagicDNS 名、反向代理的自定义域名等），把**访问时地址栏里那个名字**加进环境变量 `PI_BOT_ALLOWED_HOSTS`（逗号分隔，可带端口，比较时忽略端口与大小写）后重启 pi-bot：
+  `PI_BOT_ALLOWED_HOSTS=bot.example.ts.net,my-mac.local`
+  本机 hostname 与它的 FQDN **已经自动放行**，不用登记。
+- **用 IP 访问的（含 `127.0.0.1`、局域网 IP、Tailscale IP）不受影响**，不需要改任何东西。
+- **`/health` 与 `/healthz` 豁免**：升级探活与外部监控照旧（它们的 Host 不可控）。
+- **脚本 / 监控 / 反向代理也看一眼**：用 `http://<名字>:3210/api/...` 调接口的，那个名字同样要登记（Host 是它发出去的）。
+
+### 内部
+
+- `src/routes/host-guard.ts`（G-1a，D185）：挂在所有路由之前的 Host 白名单中间件，静态资源与 `/api/*` 都过，命中不了 → 421 + 可照着做的响应体；`/health` / `/healthz` 豁免。默认集合在进程内算一次（`os.hostname()` + `hostname -f` / `hostname -d` 解析 FQDN，拿不到就只用短名、不抛）+ `PI_BOT_ALLOWED_HOSTS`；IP 字面量（含 IPv6、带端口）一律放行。启动时把实际集合打进日志，421 时照着加即可。
+- 与 D132 的写请求闸门是**两层**：先判 Host（这道）、再判 Origin 与 Content-Type。没有 `Host` 头的请求（进程内 `app.request()`、手工 HTTP/1.0）放行 —— 浏览器与 rebinding 都造不出这种请求。
+- 用例：`test/server-host-guard.test.ts` 10 例（FQDN 正控 2 例、`evil.example.com` 反控、大小写 / 端口、`PI_BOT_ALLOWED_HOSTS`、`/health` 豁免、静态资源与写请求同样过闸、无 Host 头、规范化细节）。`test/server-write-guard.test.ts` 只补了 `PI_BOT_ALLOWED_HOSTS` 一行环境变量，并把两条「Host 带路径 / userinfo」的期望从 403 改成 421（畸形 Host 先被这道闸拒，仍然拒、仍然不建 Bot）。
+
 ## v0.7.0 — 2026-11-12
 
 ### 用户可见

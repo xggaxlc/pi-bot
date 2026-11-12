@@ -37,6 +37,7 @@ import { registerThreads } from './routes/threads.js';
 import { registerTrash } from './routes/trash.js';
 import { registerWorkspaces } from './routes/workspaces.js';
 import { registerWorkDecisions } from './routes/work-decisions.js';
+import { defaultAllowedHosts, hostGuard, parseAllowedHosts } from './routes/host-guard.js';
 import { parseAllowedOrigins, writeGuard } from './routes/write-guard.js';
 import { loadCompactionSettings } from './domain/compaction.js';
 import { resolveSettings } from './domain/settings.js';
@@ -64,6 +65,14 @@ app.onError((err, c) => {
   log.error('unhandled route error', err);
   return c.json({ error: err.message || 'Internal Server Error', code: 'internal_error' }, 500);
 });
+
+// Host 白名单（G-1a，D185）：同样在所有路由之前。DNS rebinding 的攻击页 `Origin` 与 `Host` 是同一个攻击者域名，
+// 写请求闸门看不出异常、GET 更是完全不经它 —— 只有「Host 必须是本机自己的名字」这一条挡得住，命中不了 → 421。
+// 默认集合 = 本机 hostname / FQDN / `<短名>.local` / localhost，IP 字面量一律放行；`/health` 与 `/healthz` 豁免
+// （升级探活与外部监控的 Host 不可控）。启动时把实际集合打进日志，421 时照着加 `PI_BOT_ALLOWED_HOSTS` 就行。
+const extraAllowedHosts = parseAllowedHosts(process.env.PI_BOT_ALLOWED_HOSTS);
+app.use('*', hostGuard({ allowedHosts: extraAllowedHosts }));
+log.info(`Host 白名单：${[...defaultAllowedHosts(), ...extraAllowedHosts].join(', ')}（IP 直连一律放行；/health 豁免）`);
 
 // 写请求闸门（G-1，D132）：必须在所有路由之前注册。跨站 Origin → 403，非 JSON 请求体 → 415；GET / SSE 不受影响。
 app.use('*', writeGuard({ allowedOrigins: parseAllowedOrigins(process.env.PI_BOT_ALLOWED_ORIGINS) }));
