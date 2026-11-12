@@ -3370,3 +3370,16 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **突变对照**：把 `resolveDefaultAllowedHosts()` 退回「只 localhost」（即本项修之前建议的「IP 字面量 + localhost」）→ **5 例当场红**（两条 FQDN 正控、反控里的放行清单断言、默认集合用例、大小写用例），还原后 10/10 绿。既有 `test/server-write-guard.test.ts` 只动了一行环境变量与两条畸形 Host 的期望。
 - **回滚**：revert。没有表、没有列、没有配置迁移；`PI_BOT_ALLOWED_HOSTS` 留在部署环境里也无害（旧代码不读）。回滚后 G-1a 的 DNS rebinding 缺口回来。
 - **风险**：最容易漏的一处是**默认集合漏了 FQDN 或 `.local`** —— 表现是「升级后用户用域名打不开 UI」，而测试若只测 IP 会一路绿，所以正控必须同时有「本机真实 FQDN」与「注入带域名的 hostname」两支。第二处是环境变量按空白拆分：写错的人以为放行了一个名字，实际悄悄放行了几个短名（本条把它钉成只按逗号拆）。
+### D186. 升级在途闸门：`runtime.db.tasks.kind` 是 JSON 编码的，比较前必须归一化（G-alarm）
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `fix/inflight-kind-quote`）
+- **背景**：S-d（D174）要让「睡着的定时闹钟」不算在途，`isRoutineAlarm()` 判 `row.kind === 'app.routine' && row.phase === 'wait'`。但 pi-durable 的 `tasks.kind` 列存的是 **JSON 编码后的字符串**（`"app.routine"`，前后各一个双引号；生产实测 length 13、hex `226170702E726F7574696E6522`。durable 的 `dist/storage/store/tables.js` 写明 `kind` 与 `request_id` 是索引列里「不许有损」的两个，按 Durable 的 JSON 编码落盘）。等值比较恒为假 → **0.7.0 上只要有一只启用中的定时计划，升级闸门就永久拒绝**：UI「设置 → 关于 → 立即一键平滑升级」、`pi-bot update`、`migrate:work-items --cleanup` 的步骤 1 全被拒。生产实测 8 只 `app.routine` + `sleeping` + `phase=wait` 全部被当成在途。
+- **决定**：
+  1. 新增 `normalizeTaskKind(raw)`：`JSON.parse` 出字符串就用解析结果，失败 / 非字符串**原样返回**。它只解码，不判断「该不该放行」。
+  2. `isRoutineAlarm` 与拒绝清单里展示 kind 的三处（`type` / `label` / `title`）都走它。
+  3. **夹具按 durable 的写法存**：`test/upgrade-guard.test.ts` 的 `makeDataDir` 默认 `JSON.stringify(kind)`，另开 `rawKind` / `record` 两个口子给老库与怪值。存裸值的夹具测的是一种真库不存在的形状——S-d 的排除逻辑因此在测试里「看起来生效」而真库恒假。
+  4. **同族排查**（`grep -rn "kind === 'app\.\|kind === 'pi\." src/`）：其余命中全是 entry record（`record.kind`）、文档（`docs.ts`）或 `bot.db` 的列，不读 `runtime.db.tasks.kind`。唯一同族的是 `upgrade-guard.ts` 里 `pi.agent` 那一支：归一化后仍恒假——`pi.agent` 是 durable 的**文档** kind（`dist/harness/agent.js` 的 `AgentDoc`），`tasks.kind` 的实际取值只有 `app.assignment` / `app.memory.distill` / `app.memory.distill-dm` / `app.routine` / `app.scheduled_run` / `app.self_run` / `app.subagent_run` / `app.work` / `pi.compaction` / `pi.generation` / `pi.tool`。**这一支不改**（只影响拒绝清单的标签，不影响闸门），留给架构师定「dm 回合」该认哪个 kind（`pi.generation` 是候选）。
+- **验证**：`test/upgrade-guard.test.ts` 新增 5 条（真库形状的两只闹钟 → `blocked:false` / `total:0`；只放行 `app.routine`+`wait`，`run` 相位 / 别的 kind / 解不出的 kind / 没有相位都照旧算在途；`normalizeTaskKind`；`isRoutineAlarm` 两种编码；拒绝清单里的 kind 不带引号）。**突变对照**：把 `isRoutineAlarm` 改回 `row.kind === 'app.routine'` → 2 条挂（16/18）；`git checkout` 还原 → 18/18 绿。
+- **回滚**：revert 本条。旧代码只是回到「闹钟也挡升级」，不丢数据、不改库、不删列。
+- **风险**：durable 若改成存裸值，归一化照样成立（解不出字符串原样返回）。真正的风险在反方向——**以后读 `tasks.kind` / `tasks.request_id` 的新代码**忘了解码就会踩同一个坑（`request_id` 列存的是 `JSON.stringify(requestId)`，`submissions.request_id` 已经在测试里吃过这个亏）。

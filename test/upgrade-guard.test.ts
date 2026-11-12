@@ -38,7 +38,9 @@ const {
   changedLockfiles,
   checkInFlightWork,
   formatInFlightReport,
+  isRoutineAlarm,
   lockfileFingerprints,
+  normalizeTaskKind,
   pruneBackups,
   readUpgradeNotes,
   verifyBackupFile,
@@ -65,7 +67,12 @@ interface HarnessTaskSeed {
   id: number;
   /** Real harness statuses only: the `tasks.status` CHECK constraint rejects anything else. */
   status: 'pending' | 'running' | 'waiting' | 'sleeping' | 'completing' | 'terminal';
+  /** 解码后的任务 kind（pi-bot 传给 durable 的那个值，如 `app.routine`）。默认按 durable 的写法存成 JSON 编码。 */
   kind?: string;
+  /** 直接写进 `tasks.kind` 列的原文：老库 / 最小形状，以及不是合法 JSON 的怪值。 */
+  rawKind?: string;
+  /** 任务的 `record` 单元格，默认 `{ id }`。`app.routine` 的相位在 `state.checkpoint.phase` 里。 */
+  record?: unknown;
   conversationId?: number;
 }
 
@@ -155,9 +162,12 @@ async function makeDataDir(seed: DataDirSeed = {}): Promise<string> {
           insert.run(
             task.id,
             task.conversationId ?? 1,
-            task.kind ?? 'pi.agent',
+            // pi-durable 的 `tasks.kind` 是 **JSON 编码**过的字符串（`"app.routine"`，前后带引号；见 durable 的
+            // `dist/storage/store/tables.js`）。夹具按它的写法来 —— 存裸值等于测一种真库里不存在的形状，
+            // G-alarm 那个 `row.kind === 'app.routine'` 恒假就是这么漏过去的。
+            task.rawKind ?? JSON.stringify(task.kind ?? 'pi.agent'),
             task.status,
-            JSON.stringify({ id: task.id }),
+            JSON.stringify(task.record ?? { id: task.id }),
           );
         }
       } finally {
@@ -814,4 +824,100 @@ test('旧调用方兼容: UpgradeReport 仍然带 ok / message / version，CLI �
   assert.equal(res.version, '0.3.0');
   assert.equal(res.finished, true);
   assert.ok(res.steps.length > 0);
+});
+
+// ---------------------------------------------------------------- G-alarm：`tasks.kind` 是 JSON 编码的
+
+/** 生产 runtime.db 里一只 `app.routine` 的 `record`（190523 那一行的形状，逐字段照抄）。 */
+function alarmRecord(phase: string, dueAt = 1_794_459_600_000): Record<string, unknown> {
+  return {
+    id: 1,
+    conversationId: 1,
+    kind: 'app.routine',
+    version: 1,
+    input: { scheduleId: 'st_72b13060' },
+    background: true,
+    abortRequested: false,
+    state: { status: 'sleeping', checkpoint: { phase, dueAt }, until: dueAt },
+    startedAt: 1_794_455_331_726,
+  };
+}
+
+test('在途检查: 真库的 kind 是 JSON 编码的 `"app.routine"` —— 睡着的闹钟不拦升级（S-d 回归）', async () => {
+  // 生产实测：`tasks.kind` 存的是 `"app.routine"`（前后各一个双引号，length 13、hex 226170702E726F7574696E6522）。
+  // 拿它跟 `'app.routine'` 等值比较恒为假，于是每只启用的定时计划都把升级永久拒掉。
+  const dataDir = await makeDataDir({
+    tasks: [
+      { id: 21, status: 'sleeping', kind: 'app.routine', record: alarmRecord('wait') },
+      { id: 22, status: 'sleeping', kind: 'app.routine', record: alarmRecord('wait') },
+    ],
+  });
+
+  const raw = new DatabaseSync(path.join(dataDir, 'runtime.db'));
+  try {
+    const stored = raw.prepare('SELECT kind FROM tasks WHERE id = 21').get() as { kind: string };
+    assert.equal(stored.kind, '"app.routine"', '夹具必须写 durable 的真实形状：JSON 编码的字符串');
+    assert.equal(stored.kind.length, 13, '生产那一列的长度就是 13（含两个引号）');
+  } finally {
+    raw.close();
+  }
+
+  const report = checkInFlightWork({ dataDir });
+  assert.equal(report.blocked, false, '只有睡着的闹钟时不该拦升级');
+  assert.equal(report.total, 0);
+  assert.equal(report.items.length, 0);
+  assert.equal(report.message, '没有在途工作（harness 任务只有睡着的定时闹钟）');
+});
+
+test('在途检查: 归一化只放行 app.routine + wait —— 别的相位 / 别的 kind / 解不出来的照旧算在途', async () => {
+  const dataDir = await makeDataDir({
+    tasks: [
+      // 同一个任务换到 run 相位：正在建 routine_run，照旧拒绝。
+      { id: 31, status: 'sleeping', kind: 'app.routine', record: alarmRecord('run') },
+      // 别的 kind 的 sleeping（工单 drain 之类）照旧算在途。
+      { id: 32, status: 'sleeping', kind: 'app.assignment' },
+      // 解不出来的 kind（老库 / 最小形状的怪值）：不能因为「不像闹钟」就当它没事。
+      { id: 33, status: 'sleeping', rawKind: '{not json', record: alarmRecord('wait') },
+      // 没有相位可读的 app.routine（record 里没有 checkpoint）：照旧算在途。
+      { id: 34, status: 'sleeping', kind: 'app.routine' },
+    ],
+  });
+
+  const report = checkInFlightWork({ dataDir });
+  assert.equal(report.blocked, true);
+  assert.equal(report.total, 4);
+  assert.deepEqual(
+    report.items.map((item) => item.runtimeTaskId),
+    ['31', '32', '33', '34'],
+  );
+});
+
+test('normalizeTaskKind: 解 durable 的 JSON 编码；解不出字符串就原样返回（不丢、也不放行）', () => {
+  assert.equal(normalizeTaskKind('"app.routine"'), 'app.routine');
+  assert.equal(normalizeTaskKind('"pi.tool"'), 'pi.tool');
+  assert.equal(normalizeTaskKind('app.routine'), 'app.routine', '老库 / 最小形状的裸值照旧认');
+  assert.equal(normalizeTaskKind('{not json'), '{not json', '解析失败原样返回：它不等于任何已知 kind，因此算在途');
+  assert.equal(normalizeTaskKind('123'), '123', '能解析但不是字符串：原样返回');
+  assert.equal(normalizeTaskKind('null'), 'null');
+  assert.equal(normalizeTaskKind(''), '');
+});
+
+test('isRoutineAlarm: 两种编码都认，并且只认 wait 相位', () => {
+  assert.equal(isRoutineAlarm({ kind: '"app.routine"', phase: 'wait' }), true, '真库形状');
+  assert.equal(isRoutineAlarm({ kind: 'app.routine', phase: 'wait' }), true, '老库 / 最小形状');
+  assert.equal(isRoutineAlarm({ kind: '"app.routine"', phase: 'run' }), false, 'run / check 相位是在干活');
+  assert.equal(isRoutineAlarm({ kind: '"app.routine"', phase: 'check' }), false);
+  assert.equal(isRoutineAlarm({ kind: '"app.routine"', phase: null }), false, '读不到相位 = 不知道，算在途');
+  assert.equal(isRoutineAlarm({ kind: '"app.assignment"', phase: 'wait' }), false);
+  assert.equal(isRoutineAlarm({ kind: '{not json', phase: 'wait' }), false);
+});
+
+test('在途检查: 拒绝清单里展示的 kind 是解码后的（用户不该看到 `"pi.tool"` 的引号）', async () => {
+  const dataDir = await makeDataDir({ tasks: [{ id: 41, status: 'running', kind: 'pi.tool' }] });
+  const report = checkInFlightWork({ dataDir });
+  assert.equal(report.blocked, true);
+  const item = report.items[0]!;
+  assert.equal(item.type, 'runtime');
+  assert.equal(item.label, '运行时任务');
+  assert.equal(item.title, '会话 1 · pi.tool');
 });

@@ -400,6 +400,27 @@ interface HarnessTaskRow {
 }
 
 /**
+ * `runtime.db.tasks.kind` 的归一化。
+ *
+ * pi-durable 在这一列存的是**JSON 编码后的字符串**（`"app.routine"`，前后各一个双引号；生产实测
+ * length 13、hex `226170702E726F7574696E6522`）。见 durable 的 `dist/storage/store/tables.js`：
+ * 索引列按 Durable 的 JSON 编码落盘（`kind` 与 `request_id` 是不许有损的那两个）。所以拿这一列跟
+ * `'app.routine'` 等值比较**恒为假**——S-d 的「睡着的闹钟不算在途」曾因此完全没生效（G-alarm）。
+ *
+ * 解不出字符串就**原样返回**：老库 / 最小形状的裸值（`app.routine`）照样能用，而不是合法 JSON 的怪值
+ * 也不等于任何已知 kind，调用方照旧把它算在途。**不吞、不猜**：这里只解码，不判断「该不该放行」。
+ */
+export function normalizeTaskKind(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') return '';
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return typeof parsed === 'string' ? parsed : raw;
+  } catch {
+    return raw;
+  }
+}
+
+/**
  * 一行 harness 任务是不是 S-d 的**闹钟**（`app.routine` 且 `phase=wait`）。
  *
  * 它是长期 `sleeping` 的：到下一次触发可能要等一天。不排除它，每只启用的计划都会让以后每一次升级永远被
@@ -407,7 +428,7 @@ interface HarnessTaskRow {
  * 工单 drain 的 `sleeping`、在跑的定时运行，照旧拒绝。
  */
 export function isRoutineAlarm(row: { kind: string; phase?: string | null }): boolean {
-  return row.kind === 'app.routine' && row.phase === 'wait';
+  return normalizeTaskKind(row.kind) === 'app.routine' && row.phase === 'wait';
 }
 
 /**
@@ -511,15 +532,16 @@ export function checkInFlightWork(options: CheckInFlightOptions): InFlightReport
     }
     // A harness task the board does not know: a dm turn (`pi.agent`), a tool task, or a task whose
     // board row was written by a newer version. Still in flight, so still listed — with its kind.
+    const kind = normalizeTaskKind(row.kind);
     return {
       id: runtimeTaskId,
       runtimeTaskId,
-      type: row.kind === 'pi.agent' ? 'turn' : 'runtime',
-      label: row.kind === 'pi.agent' ? '对话回合' : '运行时任务',
+      type: kind === 'pi.agent' ? 'turn' : 'runtime',
+      label: kind === 'pi.agent' ? '对话回合' : '运行时任务',
       status: row.status,
       botId: null,
       botName: null,
-      title: `会话 ${row.conversation_id} · ${row.kind}`,
+      title: `会话 ${row.conversation_id} · ${kind}`,
       createdAt: null,
     };
   });
