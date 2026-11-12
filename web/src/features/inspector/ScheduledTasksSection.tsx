@@ -354,12 +354,12 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                           <button
                             type="button"
                             disabled={isBusy}
-                            aria-label={schedule.enabled ? '暂停任务' : '启用任务'}
+                            aria-label={schedule.enabled ? '暂停任务' : '恢复任务'}
                             onClick={() => handleToggle(schedule)}
                             className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
                           >
                             <Pause className="w-2.5 h-2.5 shrink-0" />
-                            <span>{schedule.enabled ? '暂停' : '启用'}</span>
+                            <span>{schedule.enabled ? '暂停' : '恢复'}</span>
                           </button>
                         </Hint>
                       </div>
