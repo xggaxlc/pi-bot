@@ -11,11 +11,12 @@
  *
  * 渲染条件原样搬过来：`running` 且**没有阻塞压缩**（这一轮正等着压缩时，气泡不出现，提示条说明原因）。
  */
-import React from 'react';
+import React, { useState } from 'react';
+import { ChevronDown, ChevronRight, Wrench } from 'lucide-react';
 import type { BotConfig, LiveStateView } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { MessageRenderer } from './MessageRenderer';
-import { ToolExecutionCard } from './ToolExecutionCard';
+import { getToolLabel } from '../../lib/processGroup';
 
 export interface LiveBubbleProps {
   /** 这一轮是否在跑。 */
@@ -35,9 +36,65 @@ export interface LiveBubbleProps {
   onSelectBot: (botId: string) => void;
 }
 
+function LiveToolsSummary({ tools }: { tools: NonNullable<LiveStateView['tools']> }) {
+  const [open, setOpen] = useState(false);
+  const runningTool = [...tools].reverse().find((t) => t.status === 'running');
+  const doneCount = tools.filter((t) => t.status !== 'running').length;
+
+  let summaryText: string;
+  if (runningTool) {
+    const label = getToolLabel(runningTool.name);
+    summaryText = doneCount > 0 ? `${label} 执行中…（已完成 ${doneCount} 项）` : `${label} 执行中…`;
+  } else if (tools.length === 1) {
+    summaryText = `${getToolLabel(tools[0].name)} 完成`;
+  } else {
+    summaryText = `已执行 ${tools.length} 项操作`;
+  }
+
+  return (
+    <div className="mt-2 pt-2 border-t border-zinc-200/70 text-xs select-none">
+      <button
+        type="button"
+        onClick={() => setOpen((prev) => !prev)}
+        className="inline-flex items-center gap-1.5 py-0.5 text-zinc-500 hover:text-zinc-800 transition-colors cursor-pointer text-left"
+      >
+        <Wrench className={`w-3.5 h-3.5 text-zinc-400 flex-shrink-0 ${runningTool ? 'animate-pulse text-amber-500' : ''}`} />
+        <span className="font-medium truncate">{summaryText}</span>
+        {open ? <ChevronDown className="w-3.5 h-3.5 text-zinc-400" /> : <ChevronRight className="w-3.5 h-3.5 text-zinc-400" />}
+      </button>
+
+      {open && (
+        <div className="mt-1.5 ml-1.5 pl-3 border-l-2 border-zinc-200/80 space-y-1.5 max-h-52 overflow-y-auto">
+          {tools.map((t) => (
+            <div key={t.callId} className="space-y-1">
+              <div className="flex items-center gap-1.5 text-zinc-600">
+                <span className="font-medium">{getToolLabel(t.name)}</span>
+                <span
+                  className={`text-[10px] px-1.5 py-0.2 rounded ${
+                    t.status === 'running'
+                      ? 'text-amber-600 bg-amber-50 animate-pulse'
+                      : 'text-emerald-600 bg-emerald-50'
+                  }`}
+                >
+                  {t.status === 'running' ? '执行中' : '完成'}
+                </span>
+              </div>
+              {t.output && (
+                <div className="p-2 rounded-lg bg-zinc-900 text-zinc-300 font-mono text-[11px] leading-relaxed max-h-36 overflow-auto whitespace-pre-wrap break-all select-text">
+                  {t.output}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /**
  * 只在 `running` 时有输出。`React.memo` 用默认浅比较：props 全是原始值 / 稳定引用，父组件因为别的原因
- * （排队项展开、弹窗开关）重画时这里跳过；token 来了 `partial` 变了才真重画 —— 这正是要的那一次。
+ * （排队项展开、弹窗开关）重画时这里跳过；token 来了 `partial`变了才真重画 —— 这正是要的那一次。
  */
 export const LiveBubble = React.memo(function LiveBubble({
   running,
@@ -74,18 +131,7 @@ export const LiveBubble = React.memo(function LiveBubble({
             showThinking={showThinking}
           />
 
-          {showTools && tools && tools.length > 0 && (
-            <div className="mt-2 space-y-1">
-              {tools.map((t) => (
-                <ToolExecutionCard
-                  key={t.callId}
-                  toolName={t.name}
-                  text={t.output || '正在运行中…'}
-                  status={t.status === 'running' ? 'running' : 'success'}
-                />
-              ))}
-            </div>
-          )}
+          {showTools && tools && tools.length > 0 && <LiveToolsSummary tools={tools} />}
         </div>
       </div>
     </div>

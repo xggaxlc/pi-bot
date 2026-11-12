@@ -31,6 +31,11 @@ import { toDecisionView } from '../../lib/workDecision';
 import type { WorkCardLayout, WorkCardView } from '../../lib/workCard';
 import type { ScheduledReportStack, ScheduledReportStacks } from '../../lib/scheduled-report-stack';
 import {
+  processGroupEqual,
+  type ProcessGroupLayout,
+  type ProcessGroupView,
+} from '../../lib/processGroup';
+import {
   collapsesIntoDispatchCard,
   isDispatchFailure,
   isDispatchToolEntry,
@@ -44,6 +49,7 @@ import {
 import { isLegacyTaskReport } from '../../lib/legacyTaskRef';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { BotHandoffBanner } from './BotHandoffBanner';
+import { ProcessStepGroup } from './ProcessStepGroup';
 import { ToolExecutionCard } from './ToolExecutionCard';
 import { WorkCard } from '../board/WorkCard';
 
@@ -82,7 +88,9 @@ export interface ChatEntryRowModel {
   index: number;
   /** 这一行画成的工作卡（`buildWorkCardLayout` 的锚点行才有）。 */
   workCard?: WorkCardView;
-  /** 不画：已被工作卡覆盖，或者已经折进上一张定时汇报卡。 */
+  /** 这一行画成的中间过程折叠组（`buildProcessGroupLayout` 的锚点行才有）。 */
+  processGroup?: ProcessGroupView;
+  /** 不画：已被工作卡覆盖，或者已经折进上一张定时汇报卡 / 过程组。 */
   hidden: boolean;
   /** 定时汇报叠（这一叠的头那一行才有）。 */
   reportStack?: ScheduledReportStack;
@@ -125,8 +133,9 @@ export function buildChatEntryRows(params: {
   shownEntries: readonly ThreadEntry[];
   workCards: WorkCardLayout;
   reportStacks: ScheduledReportStacks;
+  processGroups?: ProcessGroupLayout;
 }): ChatEntryRowModel[] {
-  const { entries, shownEntries, workCards, reportStacks } = params;
+  const { entries, shownEntries, workCards, reportStacks, processGroups } = params;
   return shownEntries.map((entry, index) => {
     const isTaskDispatch = entry.role === 'note' || isDispatchToolEntry(entry);
     return {
@@ -134,7 +143,11 @@ export function buildChatEntryRows(params: {
       rowKey: chatEntryRowKey(entry, index),
       index,
       workCard: workCards.anchors.get(index),
-      hidden: workCards.hidden.has(index) || reportStacks.folded.has(index),
+      processGroup: processGroups?.anchors.get(index),
+      hidden:
+        workCards.hidden.has(index) ||
+        reportStacks.folded.has(index) ||
+        Boolean(processGroups?.hidden.has(index)),
       reportStack: reportStacks.stacks.get(index),
       // 折叠判定只对「可能是那张重复卡」的行跑（正文不动，仍是要不要画的规则，不在这里改）。
       collapsedIntoPrev: isTaskDispatch && collapsesIntoDispatchCard(entry, entries[index - 1]),
@@ -285,7 +298,9 @@ export interface ChatEntryRowProps {
   rowKey: string;
   /** 这一行画成的工作卡（锚点行）。 */
   workCard?: WorkCardView;
-  /** 不画：被工作卡覆盖 / 折进上一张定时汇报卡。 */
+  /** 这一行画成的中间过程折叠组（锚点行）。 */
+  processGroup?: ProcessGroupView;
+  /** 不画：被工作卡覆盖 / 折进上一张定时汇报卡 / 过程组。 */
   hidden?: boolean;
   /** 定时汇报叠（头那一行）。 */
   reportStack?: ScheduledReportStack;
@@ -352,6 +367,7 @@ export function chatEntryRowPropsEqual(prev: ChatEntryRowProps, next: ChatEntryR
   return (
     prev.rowKey === next.rowKey &&
     prev.workCard === next.workCard &&
+    processGroupEqual(prev.processGroup, next.processGroup) &&
     prev.hidden === next.hidden &&
     prev.reportStack === next.reportStack &&
     prev.collapsedIntoPrev === next.collapsedIntoPrev &&
@@ -444,6 +460,7 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
   entry,
   rowKey,
   workCard,
+  processGroup,
   hidden = false,
   reportStack,
   collapsedIntoPrev = false,
@@ -530,6 +547,10 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
   }
 
   if (hidden) return null;
+
+  if (processGroup) {
+    return <ProcessStepGroup group={processGroup} />;
+  }
 
   if (entry.role === 'work-progress') {
     // 没折进卡里的进展 / 决定卡（主会话里的 `dm:<id>` 决定就是这样，没有工作卡可挂）。

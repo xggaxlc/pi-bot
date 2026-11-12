@@ -12,6 +12,7 @@ import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { StatusBadge } from '../../ui/StatusBadge';
 import { buildWorkCardLayout } from '../../lib/workCard';
 import { stackScheduledReports } from '../../lib/scheduled-report-stack';
+import { buildProcessGroupLayout } from '../../lib/processGroup';
 import { toDecisionView } from '../../lib/workDecision';
 import type { WorkDecisionView } from '../../lib/workDecision';
 import {
@@ -279,6 +280,10 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
    * 见 `applyDecisionPatches`），这样和行模型的下标对得上。
    */
   const reportStacks = useMemo(() => stackScheduledReports(shownEntries), [shownEntries]);
+  const processGroups = useMemo(() => {
+    const preHidden = new Set<number>([...workCards.hidden, ...reportStacks.folded]);
+    return buildProcessGroupLayout(shownEntries, preHidden, { showThinking, showTools });
+  }, [shownEntries, workCards.hidden, reportStacks.folded, showThinking, showTools]);
   /**
    * 行模型（W-c 第三刀）：哪一行画成什么，全在这个纯函数里算好 —— 父组件的 map 里只剩拼 props。
    * `entries` 是原始数组：派单折叠要看「上一条」，而补丁只换内容不增删，两个数组下标一一对应。
@@ -288,6 +293,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
     shownEntries,
     workCards,
     reportStacks,
+    processGroups,
   });
 
   const findTaskForEntry = (entry: ThreadEntry): BoardTask | undefined => {
@@ -381,6 +387,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
           entry={row.entry}
           rowKey={row.rowKey}
           workCard={row.workCard}
+          processGroup={row.processGroup}
           hidden={row.hidden}
           reportStack={row.reportStack}
           collapsedIntoPrev={row.collapsedIntoPrev}
