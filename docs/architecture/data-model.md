@@ -52,6 +52,10 @@
 
 定时投递与槽位（S-a / S-b，D151）：`scheduled_tasks.deliver TEXT NOT NULL DEFAULT 'wake'`（`'card' | 'wake'`；`create()` 写 `card`，旧行因此保持 wake）；`scheduled_task_runs` 加 `scheduled_at INTEGER`（认领的 `next_run_at`，手动触发为 `NULL`）、`skip_reason TEXT`（只有 `skipped` 才有值：`'overlap' | 'restart-miss'`）、`woken_at INTEGER`（叫醒 input 被接收的时间）。幂等键是 `(schedule_id, scheduled_at)`，靠部分唯一索引 `idx_scheduled_task_runs_slot ON (schedule_id, scheduled_at) WHERE scheduled_at IS NOT NULL` 落地（`INSERT OR IGNORE` 撞它就是 `changes === 0`，没有异常）；手动触发的 `NULL` 不在索引里，所以每次新行。迁移在 `migrateScheduledDelivery()`：`PRAGMA table_info` + 缺列才 `ALTER`，索引在 ALTER 之后建。回滚不 `DROP COLUMN`（旧代码不读新列）。
 
+### 用量账本 `usage_daily` / `usage_cursor`（G-7 / R-01）
+
+`usage_daily` 一天一个 Bot 一个模型一行（`PRIMARY KEY (day, bot_id, model)`）：四列 token（`input` / `output` / `cache_read` / `cache_write`）、`cost`、`calls`（**助手响应次数**，不是会话数）、`estimated`（这一天这个模型有没有一笔不是供应商实报，`MAX` 累积）。`day` 按 `resolveDefaultTimezone()` 切，改时区不重分历史行，也不回填。`usage_cursor` 每个会话一行：`models` 是上次读到的整份 `pi.usage.models` JSON，`last_entry_id` 是水位。pi-durable 只给会话级累积文档（没有 usage 事件流），采集只能靠「这次减上次」，游标就是幂等键 —— 同一次 commit 之后再读差量恒为 0。负差量（`replace` / 回滚 / 压缩重写）只 warn、该笔不入账、游标照常推进；`pi.usage.tools` 桶**不进表**（没有模型身份）。两张都是纯增量表（`IF NOT EXISTS`，不 bump `BOT_DB_SCHEMA_VERSION`），写法与判据在 [`src/runtime/usage-ledger.ts`](../../src/runtime/usage-ledger.ts)。
+
 ### `work_items` 与 `work_ledger_meta`（C1-f，尚未上线）
 
 规格以 [`../archive/refactor/01-spec-workitems-migration.md`](../archive/refactor/01-spec-workitems-migration.md) §1 为准；`src/db.ts` 里还没有这两张表，**建表 / 回填只在停机迁移时发生，启动不调用**。至今落地的有行映射纯函数 [`src/runtime/work-items-map.ts`](../../src/runtime/work-items-map.ts)（C1-f 前半：三张源表 → `work_items` 行）、写入层 [`src/runtime/work-items-write.ts`](../../src/runtime/work-items-write.ts)（C1-f 中段：`backfillWorkItems()` 单事务建表 + 回填 + 索引 + 父链 + meta，`dropLegacyTables()` 是步骤 7），以及 CLI（C1-f 后段：`npm run migrate:work-items`，默认只报告 / `--apply` / `--verify-only` / `--cleanup` + 退出码矩阵 + 拒绝已知数据目录，见 D155）。步骤 5 的九项对账在 [`src/runtime/work-items-verify.ts`](../../src/runtime/work-items-verify.ts)，`--verify-only`、`--apply` 的提交前钩子、`--cleanup` 的前置共用同一份。

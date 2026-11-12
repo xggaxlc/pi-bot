@@ -3420,3 +3420,20 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   「不报错」。② 前端那条兜底会让「派发完立刻看卡片」的一瞬间从「排队中」变成「进行中」：正常路径里这个窗口只有
   ~200 ms，但派发后 `open` 建会话失败时，行会是 `failed`（有推送，徽标跟着行走），不会被兜底盖成「进行中」——
   兜底只在**没有看板行**时生效，有行时永远以行为准。
+### D188. G-7 用量账本：先落 `usage_daily` / `usage_cursor` 的骨架，采集挂点留给下一段
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `feat/usage-daily`；拆单 `docs/specs/remaining-work-plan.md` §2 的 R-01 段 1）
+- **背景**：G-7 的原方案（`09-spec-g7-g13.md` §2）假定「挂到那时唯一的 run 结束点」并且跟 C1-f2 同一个 PR 进。但 0.7.0 上 run 结束点有三个（`settleAssignmentRun` / `settleRoutine` / DM 轮末），C1-f2 与 C1-i 都已合，那条约束作废。更关键的是 pi-durable 只把用量记成**会话级累积文档** `pi.usage`（`UsageDoc`，键 `provider/modelId`，压缩调用的花费也在里面），**没有**事件流或回调 —— 「读一次就知道这一轮花了多少」做不到，必须有水位（游标）才能算差量。
+- **决定**：
+  1. **两张表进 `bot.db`**（不放 `runtime.db`）：`usage_daily` 照抄 09-spec §2 的建表语句，一字不改；新增 `usage_cursor`（`conversation_id` 主键、`models` 整份 JSON、`last_entry_id` 水位、`updated_at`）。`models` 存**整份** `Usage` 而不是只存四列，以后要多记 `cacheWrite1h` / `reasoning` 时不用改表。
+  2. **建表是 `runtime/usage-ledger.ts` 的 `createUsageSchema()`，由 `migrate()` 调**（与 `work_items_trash` / `thread_index` 同一条口径）：纯增量表、`IF NOT EXISTS`、**不 bump `BOT_DB_SCHEMA_VERSION`**、老库不停机原地补齐。
+  3. **幂等键是游标，不是 entry 区间**。`recordUsageDelta()` 读 `tx.doc(UsageDoc, cid)`，按 `models` 逐键减游标里的同键值；差量全零 = 这一笔已经入过账。重放（同一 run 的收尾跑两次）因此天然幂等，不用去猜 run 的区间。
+  4. **`calls` = 助手响应次数**：扫 `(last_entry_id, latest]` 的 entry，助手响应用 entry 自带的 `provider` / `model` 归桶（与 `recordUsage` 拼键的方式一致）。`pi.compaction` 条目**没有模型名**，它的条数归到本批花费最大的那个桶 —— 压缩用的就是本会话的模型，真机上不偏，同 Bot 的日内合计也不受影响。
+  5. **负差量只 warn、该桶不入账、游标照常推进**（09-spec §2）。这是「不把整天加爆」的唯一保证，也是必须在单元测试里钉住的失败路径。
+  6. **`estimated` 取 `cost.totalFromProvider ? 0 : 1`**，日表行取 `MAX(estimated, excluded.estimated)`。pi-durable 的 `addUsage()` 不刷新这个标记，所以桶上的值天然是「这个桶至今有没有估算过」。
+  7. `day` 按 `resolveDefaultTimezone()` 切（不是 UTC 日期）；`tools` 桶不进表。
+- **不做**：不挂三个 run 结束点（段 2 / 段 3）、不做 `GET /api/usage`（R-02）、不做 UI（R-03）、不做预算（R-04，等 C9-2 拍板）。不回填历史，不建逐次明细表。
+- **验证**：`test/usage-daily.test.ts` 5 例 —— ③ 重放两次 `calls` 与四列 token 不变；④ 负差量只 warn（数 stderr 行数）、不入账、已有行不变、游标仍推进；⑤ 压缩条目的 `calls` 与 token 都进差量、`tools` 桶没写成行；另加「老库 `DROP` 两张表后再 open 自己补齐」与「同一时刻两个时区是两天」。**突变对照**：负差量改成直接相加 → ④ 红（4/5）；游标改成每次都加 → ③④ 红（3/5）；还原后 5/5。
+- **回滚**：revert 本提交，然后 `DROP TABLE usage_daily; DROP TABLE usage_cursor;`。旧代码不读这两张表，`work_items.cost` 不动。
+- **风险**：① `calls` 少算**压缩重试**掉的尝试（只有花费、没有 entry），所以它是「至少」；② 压缩模型与响应模型不同的配置下，压缩那一次 `calls` 会记到花费最大的桶（同 Bot 合计不受影响）；③ 游标 JSON 读不出来时只重写基线、这一批不入账 —— 宁丢一笔，也不把整份累积值再加一遍。
