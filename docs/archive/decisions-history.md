@@ -3759,3 +3759,21 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **门禁**（mac，`~/MyProjects/pi-bot-wt/tip-preview`，rebase 到 `origin/master @ 776cc8c`）：`typecheck` / `check:web` / `npm test` / `test:empty-home` / `prompt:snapshot` 五条全过（`npm test` / `test:empty-home` 各 **1529 例全绿**）。体积（基线 `776cc8c` 与本分支同机各跑一次 `check:web` 对拍）：入口 **62.1 → 62.8 KiB**、首屏合计 **228.9 → 229.6 / 260 KiB（余 30.4）**、CSS 11.3 / 13、最大懒加载 38.4 / 42 —— `web/budget.json` 一个数没动。
 - **回滚**：revert 本 PR（后端一条路由 + 一个只读方法 + `live-view` 里两个纯函数；前端一个纯展示组件 + 四个文件的接线；一个测试；文档）。无表、无列、无迁移、无配置、无 `budget.json` 变更；回滚后前端不再请求那条路由，旧 bundle 也不会（多一条没人调的路由而已）。
 - **风险**：① 「最近一轮」是**按 entry 扫**出来的，如果将来出现一种新的输入 kind 不以 `app.` 开头，它会看不见（判据写成「只认 `app.*`」，宁可漏一种也不把 `pi.reset` 的交接语当成一轮）；② 正文原样渲染，一轮的正文可能很长（`<pre>` 限高滚动，但 DOM 里是全文）—— 排查场景要的就是全文，不做截断，也不做「下载」；③ 订的是「正文」不是「完整 prompt」：system prompt 的段、工具表、历史消息都不在里面；④ 前端只在 `RuntimeSection`（底座运行监控）里出现，那一块默认收起，所以要手动展开才看得到。
+### D206. R-16 浏览器冒烟：裸 CDP + 系统 Chrome，找不到浏览器退出码 2，`/health` 200 之后才开浏览器
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `feat/smoke-web`；R-16 / G-13，上游 `docs/refactor/09-spec-g7-g13.md` §6）
+- **背景**：要一条「真浏览器里发一句话、20 秒内看到回复」的冒烟，但**不引 Playwright**（W-c0 已定过渲染测试不添依赖，CI 也没有缓存浏览器的额度）。本机 mac 有 Chrome；jp-arm 上不一定有，所以「没装浏览器」必须是**退出码 2**（发版清单记「没跑」，不记绿），不能抛栈。实现只有 `scripts/smoke-web.mjs` + 一条 npm script，新依赖 0（`ws` 本来就是运行时依赖）。
+- **决定**：
+  1. **裸 CDP**：`--remote-debugging-port=0` + 读 `<user-data-dir>/DevToolsActivePort` 拿端口与浏览器 ws；用 `Target.createTarget` / `Target.attachToTarget(flatten)` 开页，`Runtime.evaluate` 轮询 DOM。不走 `/json/new`（新版 Chrome 只认 PUT，多一层兼容判断不值当）。
+  2. **`/health` 200 之后才开浏览器**（顺序写死，不并行）。依据是冷启动要跑迁移与建库；实测这台机器服务 listen 在 0.9–1.5 s，Chrome 从起进程到首次导航约 1.0–1.4 s，自然时序下并行改法**碰巧**也是绿的 —— 但把服务启动人为推迟 2 s 仍能靠 Chrome 自己的重试过，推迟 10 s 就 3/3 红（页面停在错误页、没有 `#chat-input`）。顺序是给慢机器/冷启动留的确定性，不是给这台机器的时间差。
+  3. **输入用逐字符 `Input.dispatchKeyEvent`，不是 `Input.insertText`**。实测本机 Chrome 的 `insertText` 只改 textarea 的 DOM 值、不触发 React 的 `onChange`：受控组件的 state 还是空串，Enter 进 `submit()` 时看不到内容，于是**什么都不发**（输入框留着字、页面没有任何新消息）。读 DOM 的 `value` 判断「输入成功」会骗人，所以判据用<strong>发送按钮的 `disabled`</strong>（`!hasContent` 的投影），仍不成立才退到「原生 setter + input 事件」。
+  4. **就绪判据取「空会话文案」，不是「输入框出现」**。输入框在 bootstrap 之前就在；会话还没建好就发消息会掉进 SSE 的空档：实测 5 次里 2 次助手回复**已经落库**（`runtime.db` 里那条 `pi.assistant`）而页面一直停在「正在生成回复…」——客户端在那个窗口里换过一次 EventSource，重连后的第一条 `connected` 被当握手跳过、不补拉。人工操作踩不到（打字要几秒），机器会。等「这是与 X 的对话，还没有消息。」（只有 `transcriptView.kind === 'ready'` 之后才渲染）再发，6/6 绿。
+  5. **退出码三分**：`0` 通过；`1` 任何失败（`/health` 不到 200、`#chat-input` 找不到、页面未捕获异常、20 秒没看到 `smoke-ok`、端口没释放）；`2` 没有 Chrome/Chromium。**`CHROME_PATH` 显式给了却不可用也算 2，不偷偷换一个** —— 否则「把 CHROME_PATH 指到不存在路径」那条对照会静默变成一次通过。
+  6. **`finally` 里三个进程都收**（脚本化模型 / pi-bot / Chrome），Chrome 先走 CDP `Browser.close`，再 `SIGTERM`→`SIGKILL`，最后按 `--user-data-dir` 扫一遍残留子进程（zygote/crashpad），然后**当场在同一个端口上再 `listen` 一次**当作释放证据；端口绑不回来就是失败（退出码 1）。临时目录只在通过时删，失败留着（`server.log` / `chrome.log` / `page-dump.txt` / 截图）。
+  7. **`public/` 是 gitignore 的构建物**：缺 `public/index.html` 时脚本自己跑一次 `vite build`（输出默认就是 `../public`），这样新 worktree 上一条命令能跑；`--no-build` 可关。构建只在**跑冒烟的那台机器**上写仓库自己的 `public/`，不碰生产。
+  8. **`--timeout <秒>`**（默认 20）与 **`--keep`** 两个开关：前者就是规格要求的「超时必须真的会退 1」的可注入实现。
+- **不做**：不进 CI、不进 `.githooks/pre-push`、不加 devDependency、不写任何 git 钩子；不测派工单 / 工作卡 / 全部停止（那三件分别由 `test/web-render-workcard.test.ts` 与 C1-c 的用例守）；不把截图提交进仓库。
+- **验证**：`npm run smoke:web` 真跑 —— 通过时 `页面出现 smoke-ok（发送后 0.3–0.5 s）`、`脚本化模型收到 1 次请求`、`端口 N 已释放（当场重新 listen 成功）`、`临时目录已删除`，退出码 0（连跑 6 次 6/6）；`CHROME_PATH=/tmp/definitely-no-chrome-here` → 退出码 **2**；`-- --timeout 0.2` → 退出码 **1**（`发送后页面没有出现 smoke-ok（等了 200ms）`）；`-- --timeout 1` 真实回复 0.3 s，仍 0（**时长门禁的对照要用 0.2，不是 1**）。
+- **回滚**：revert 本 PR（一个脚本 + `package.json` 一行 + 文档；无依赖、无表、无迁移、无配置、无服务端改动）。没有任何自动路径调用它。
+- **风险**：① 冒烟的「绿」只覆盖「一次发送 + 一条文本回复」，不覆盖流式渲染中途、附件、审批；② 依赖 Chrome 的 headless 行为，Chrome 大版本升级时 `Input.dispatchKeyEvent` 的语义要重新核（脚本里对「按钮仍 disabled」有显式失败信息，不会静默）；③ 第 4 条记录的「刚打开就发会丢回复」是**前端既有窗口**，本单没改前端，只是让冒烟不踩它；④ `vite build` 自动兜底只在缺产物时触发，构建失败按退出码 1 报，不会当成「没跑」。
