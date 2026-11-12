@@ -131,6 +131,8 @@
 
 条目的元数据注释是仓库写的，不是模型写的：`m` 是写入日、`src` 是 `ui` / `tool` / `review` / `dm` / `task/<id>` 等、`pin` 表示「用户明确要求记住」。模型看到的正文和 `bodyLength` 都把注释剥掉（`stripEntryMeta` / `entryBody`），所以加注释既不占配额也不改提示词字节。回滚 M-c 前先跑 `scripts/strip-memory-meta.mjs`（默认 dry-run）。
 
+前端记忆页（W-l）解析同一段注释：`web/src/lib/memoryMeta.ts` 的正则**逐字复刻** `ENTRY_META_SOURCE`，`parseMemoryMeta(text).body` 走 `bodyLength` 同一条流水线（切掉末尾 `<!-- topics -->` 段 → 剥注释 → 不 trim），`memoryBodyLength` 与 `bodyLength` 同口径。`test/memory-meta-parse.test.ts` 把前端正则与后端那行字面量逐字比、并按长度对拍 `bodyLength` —— **改规则必须两处同时改**，否则前端显示的「多大」会与后端的配额 / 淘汰判断各说一套。
+
 ## Entry kinds
 
 `platform.toThreadEntry` 认 kind，不认正文。**禁止**用正则推断发给谁。
