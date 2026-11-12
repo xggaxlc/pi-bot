@@ -199,7 +199,8 @@ export class RoutineTaskDefinition {
    * 那时才该补一条能红的用例；在那之前别以为它被用例钉着。工作只是几次库访问 + `createTask`，不含睡眠。
    *
    * S-f 之后 `watch` 的闸门是同一个口径（`inFlightOthersOf()` → 同步推 `next_run_at` = 认领），但**检查任务真正建出来**
-   * 在锁外的 `check` 相位：那一段本来就不由这条队列兼，不要把 watch 的名额寄在这里。
+   * 在锁外的 `check` 相位：那一段本来就不由这条队列兼，不要把 watch 的名额寄在这里。名额落在那里的
+   * 「占位前再数一次」上（G-61：数 + 占同一个同步段，跨 `await` 的部分不再参与判定）。
    */
   private serializeDueDecision<T>(work: () => Promise<T>): Promise<T> {
     const run = this.dueQueue.then(work, work);
@@ -347,7 +348,24 @@ export class RoutineTaskDefinition {
             return;
           }
           // 名额在 `wait` 判过了，这里把它占住：检查也占一个（`countRunningScheduledTasks` 两列一起数）。
-          if (schedule.checkRunId !== cp.checkRunId) this.deps.db.setCheckRunId(scheduleId, cp.checkRunId);
+          //
+          // G-61：`wait` 那道判定（`inFlightOthersOf()`）与这一行占位之间隔着 `wait` → `check` 的 `runtime.commit()`，
+          // 四只 `watch` 同时自然到点时，四只判定都能在这次 `await` 之前数到 0 —— 于是四个模型一起被拉起来。
+          // 所以占位之前**在同一个同步段里再数一次**：数（`countRunningScheduledTasks()`）与占（`setCheckRunId()`）
+          // 之间没有 `await`，单线程里插不进别的判定，占住的人最多 3 个。满了就**不抢**：不写 `skipped`、不动
+          // `next_run_at`，留在 `check` 相位睡 30 秒再看一眼（与 `wait` 里那道闸门同一口径，这一档的检查不丢）。
+          if (schedule.checkRunId !== cp.checkRunId) {
+            const others = this.inFlightOthersOf(schedule);
+            if (others >= MAX_CONCURRENT_SCHEDULED_RUNS) {
+              log.info(
+                `routine ${String(runtime.taskId)}: watch check ${cp.checkRunId} of ${scheduleId} waits for a free ` +
+                  `slot (${others} in flight)`,
+              );
+              await runtime.sleepUntil(this.deps.now() + ROUTINE_GATE_RETRY_MS, cp, ctx);
+              return;
+            }
+            this.deps.db.setCheckRunId(scheduleId, cp.checkRunId);
+          }
 
           if (this.deps.now() >= cp.deadlineAt) {
             await this.settleWatchCheck(
