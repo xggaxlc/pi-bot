@@ -3451,3 +3451,19 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **验证**：`test/continue-state.test.ts` 9 例（`running` / `failed+turn_limit` / `completed` / `cancelled` / `queued|timeout` / 失败原因反控 / 两条突变对照 / 路由复用）。**突变对照实测**：把 `case 'failed'` 改成直接 `return 'continue'`（去掉 `turn_limit` 判定）→ 7/9、失败原因反控与它的突变对照两条红；还原 → 9/9。五条门禁见 PR。
 - **回滚**：revert 本提交。只是前端纯函数的判据，没有表、没有事件、没有接口变化。
 - **风险**：`completed` 与非 `turn_limit` 的 `failed` 从此在这套判定里没有任何手势（`failed + provider_error` 连「插话」也不给——后端 `messageTask` 对终态也只放行 `turn_limit`），用户想再交代一句只能新开一单。这是本单刻意留的口子，D133 那条路由落地后改回一行。
+### D191. G-7 用量接口 `GET /api/usage`：一天一行 + 两个派生值不落库，读失败换固定 `code`
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `feat/usage-api`；拆单 `docs/specs/remaining-work-plan.md` §1 的 R-02）
+- **背景**：09-spec §2 只写了「`GET /api/usage?from&to` 返回行，默认最近 7 天，闭区间，带 `timezone`」与「`from` / `to` 非法或 `from > to` 是 400」。R-01 把表落成 `(day, bot_id, model)` 之后还有四件事没定：聚合到哪一层、两个派生值的分母、`total` 从哪来、读失败怎么表达。R-03 的 UI 判据（7 行、`cacheHitRatio: null` 显示 `—`、估算标记）要等这条接口的形状冻结。
+- **决定**：
+  1. 读侧函数跟写侧同文件：`src/runtime/usage-ledger.ts` 新增 `resolveUsageWindow()` / `readUsageDaily()` / `sumUsageCounters()`，**差量与游标一行不改**；路由进 `src/routes/settings.ts`（设置屏那条线，紧挨 `/api/uploads/usage`），`src/server.ts` 不用动。
+  2. **一天一行**：`GROUP BY day` + `ORDER BY day DESC`。`?botId=` 只筛 Bot、不换分组（09-spec §2「不要按 Bot 过滤成另一条路由」）；未知 Bot 是空结果，不是 404 —— 它是筛选器，不是路径参数。
+  3. 响应 `{ timezone, from, to, botId?, rows, total }`：`from` / `to` 是**实际生效**的窗口（默认窗口也回带），调用方不用自己猜「最近 7 天」是哪 7 天。
+  4. `totalTokens = input + output + cacheRead + cacheWrite`；`cacheHitRatio = cacheRead / (input + cacheRead + cacheWrite)`（分母是 prompt token，与 `live-view.ts` 的 `promptTokensOf` 同口径，`output` 不进分母）。**分母 0 → `null`**：那是「这段窗口没有调用」，不是「命中率 0%」。两个派生值只在读时算、不落库（09-spec §2）。
+  5. `total` 是**各行相加**，`total.cacheHitRatio` 用求和后的分子分母重算、不是各行比例的均值（均值会被空闲天拉偏）；`estimated` 取 `MAX` —— 窗口内只要有一笔不是实报就是 1。
+  6. 错误形状：参数错 400（`invalid_from` / `invalid_to` / `invalid_range`），读失败 500（`usage_unavailable`，固定中文正文，SQLite 原文只进日志 —— G-16 的教训）。空串 `?from=` / `?to=` 按「没给」处理。
+- **不做**：不改差量 / 游标（R-01 段 2）、不加 UI（R-03）、不做预算（R-04）、不新增 tab、不改 `budget.json`。
+- **验证**：`test/usage-api.test.ts` 8 例 —— 日历日算术（跨月 / 跨年 / 闰日）、默认 7 天闭区间 + `timezone`（第 8 天必须被排除）、按天聚合 + `totalTokens` 四列相加、零分母 `null`（行与 `total` 各一条）、`?botId=` 只筛不换分组、`from` / `to` 非法两条 + `from > to`（同一天与空串是正控）、读失败 body 形状（`DROP TABLE` 造错，断言不含 `SQLITE_` / `no such table` / 表名，补回表后恢复 200）。**突变对照**：零分母改成返回 `0` → 必须红；去掉 `from > to` 的 400 → 必须红。
+- **回滚**：revert 本提交。没有表结构变更（表是 R-01 的），旧前端不读这条路由。
+- **风险**：① 接口只到「一天一行」，按模型看用量得另开一条路由（R-03 不要求，别顺手加）；② `cost` 是浮点累加，跨模型 / 跨 Bot 求和有 1e-17 级噪声，显示端格式化；③ `botId` 不校验存在性；④ 窗口没有上限（几万天也是索引扫描），真成问题再钳。
