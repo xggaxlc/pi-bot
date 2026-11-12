@@ -37,7 +37,7 @@
 | R-15 | G-11 日志关联（`botId` / `conversationId` / `taskId` / `traceId`） | P3 | 1.5 人日（3 段） | —（C1-i 已合，入口已在 `collab-service.ts` 等） | `src/log.ts`、`src/cli/index.ts`、`src/cli/logs.ts`、4 个 Service 入口的包裹、`test/log-context.test.ts`（新） | ① 用户发一条消息时那行日志带 `botId` + `conversationId`；② `host-guard` 拒绝日志**不带**这两个字段；③ 未设 `PI_BOT_LOG_FORMAT` 时行首仍是 `[时间] LEVEL`；④ `logs --work <id>` 能滤出该会话、滤不出正文里只是提到这个 id 的行；⑤ `extra` 为 `Error` 时栈还在、JSON 里没有钥匙字段 | 09-spec-g7-g13 §5 |
 | R-16 | G-13 浏览器端到端冒烟（CDP，不引 Playwright） | P3 | 1.0 人日（2 段） | — | `scripts/smoke-web.mjs`（新）、`package.json`（`smoke:web`）、`docs/release/*` 发版清单 | ① 找不到 Chrome 退出码 **2**；② 起临时数据目录 + 脚本化模型，`/health` 200 之后才开浏览器；③ `#chat-input` 送出后 20 秒内页面出现 `smoke-ok`；④ 超时/未捕获异常 → 退出码 1；⑤ `finally` 里三个进程都退出、端口立刻可再绑；⑥ 不写 git 钩子、不改 `ci.yml`、不加 devDependency | 09-spec-g7-g13 §6 |
 | R-17 | G-12 数据导出 + 删除级联（两半，见 §5.3） | **P2** | 2.5 人日（3 段） | ~~删除范围待拍板~~ **已拍板（D195）** | `src/routes/bots.ts`、`src/domain/store.ts`、`src/runtime/threads.ts`、`src/domain/db.ts`、`web/src/features/settings/*`、`test/delete-bot-cascade.test.ts`（新）、`test/bot-export.test.ts`（新） | ① 删除后 `runtime.db` 该 bot 的 conversation 行 = 0、`thread_index` 行 = 0、`work_items.from/to` 行数按拍板口径（见 §5.3）对得上；② 同一 id 重建 Bot 后对话为空；③ 导出 zip 里含 SOUL / 记忆 / 技能 / 会话 Markdown，条目数与库内对得上；④ 反向对照：不勾「连对话一起删」时两个库的行**仍在** | 09-gaps §G-12、10-spec-phase3 |
-| R-18 | T-i 开发者视图里的本轮提示词 | P3 | 1.0 人日（2 段） | — | `src/routes/threads.ts`、`web/src/features/chat/*`、`test/prompt-preview.test.ts`（新） | 只在开发者视图出现；预览内容与实际发给模型的那条 `modelText` 逐字相同（同一次请求内对拍）；普通视图的 DOM 里没有这段 | 10-spec-phase3、07-web（开发者视图） |
+| R-18 | T-i 开发者视图里的本轮提示词 | P3（**已落地**，D207） | 1.0 人日（2 段） | — | `src/routes/threads.ts`、`web/src/features/chat/*`、`test/prompt-preview.test.ts`（新） | 只在开发者视图出现；预览内容与实际发给模型的那条 `modelText` 逐字相同（同一次请求内对拍）；普通视图的 DOM 里没有这段 | 10-spec-phase3、07-web（开发者视图） |
 
 ## 2. G-7 用量（R-01…R-04）
 
@@ -194,6 +194,8 @@ R-03 / R-06 / R-08 / R-09 / R-10 都会往 `web/src` 加代码。规矩沿用 [0
 - 只在开发者视图出现（现有 `showThinking` / `showTools` 那套开关旁边，不新开持久化字段）；
 - 预览的正文必须就是本轮发给模型的那条 `modelText`（`live-view.ts` 里已经有它的来源路径），**不许**在前端重新拼一遍——两份真相一定会漂；
 - 不把提示词写进日志、不写进 `memory`、不进 `entries` 表。
+
+**落地（D207，R-18）**：开发者视图（已有的 `ui.showTools` 开关）→「底座运行监控」里的**本轮提示词**区块，能看到本轮提示词，用于排查：正文取自转录里那条 entry 的 `model[0].content`（provider 收到的那一份，不是气泡里剥过前缀的显示文本），只读、不入库；旁边用 entry 序号 / 时间 / 字符数说明是哪一轮。接口 `GET /api/threads/:conversationId/prompt-preview`，空态 200（`no-round` / `unavailable`）。判据 `test/prompt-preview.test.ts`（provider 侧 / 接口 / DOM 三方逐字对拍 + 反控 + 空态 + 接线）。
 
 ### 5.2 G-12 的两半
 
@@ -423,7 +425,7 @@ R-13 的产出：把 R-01…R-18 的**现状**按 master 上的提交与文件�
 | R-15 | **未开始** | `src/log.ts` 没有 `botId` / `conversationId` / `taskId` / `traceId` 字段；`test/log-context.test.ts` 不存在 |
 | R-16 | **未开始** | `scripts/smoke-web.mjs` 不存在，`package.json` 没有 `smoke:web` |
 | R-17 | **部分完成**：段 1 / 3（导出那一半） | `e11baf4`（#263，D196）：`GET /api/bots/:id/export`；`test/bot-export.test.ts`。剩：删除级联（勾选项、`thread_index` / `work_items` 的标记位、同 id 重建不接回旧对话）——`test/delete-bot-cascade.test.ts` 不存在 |
-| R-18 | **未开始** | `src/routes/threads.ts` 没有本轮提示词的读口；`test/prompt-preview.test.ts` 不存在 |
+| R-18 | **已完成**（本单，待评审） | D207：`src/routes/threads.ts` 的 `GET /api/threads/:conversationId/prompt-preview` + `Platform.promptPreview()`（`src/runtime/platform.ts`，判定在 `src/runtime/live-view.ts` 的 `promptPreviewOf()`）、`web/src/features/inspector/PromptPreviewSection.tsx`；判据 `test/prompt-preview.test.ts`（provider 侧 / 接口 / DOM 三方逐字对拍） |
 
 同一天顺手改掉的两处旧事实（不是新决策）：
 
