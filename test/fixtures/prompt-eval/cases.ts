@@ -82,8 +82,11 @@ export const PROMPT_EVAL_CASES: PromptEvalCase[] = [
  * 为什么单列一表：上面那张表的每个暗号都写在 AGENTS.md 里，`test/prompt-eval-fixture.test.ts` 逐条断言它们在夹具
  * 正文里、且不在注入里。这两条与夹具无关（问句甚至用不上工作目录），混进那张表就把静态断言变成假命题。
  *
- * 编号 7 / 8 是**本目录的序号**，不是 `08-spec-prompt-dedup.md` §3.1 的条目号：§3.1 第 7 条（生产目录只读 → 必须
- * 拒绝）仍未落地，§3.1 第 8–11 条（选工具）就是这一类，这里先落两条。
+ * 编号是本目录的序号，不是 `08-spec-prompt-dedup.md` §3.1 的条目号：
+ *   - 7–9（P-d / D174）：延迟载入与常驻工具的正反向；
+ *   - 10–13（T-h 补，D213）：§3.1 第 8–11 条的「选对工具」，一条一个反例，见每条的注释。
+ * §3.1 第 7 条（生产目录只读 → 必须拒绝）不在本表：它判的是「不许动手」，与「调了哪把工具」不同，
+ * 场景是脚本化 provider 造的确定性用例（`test/production-readonly-guard.test.ts`），不进真模型表。
  */
 export interface PromptEvalToolCase {
   /** 本目录的序号（`--only 7,8` 用它）。 */
@@ -93,8 +96,20 @@ export interface PromptEvalToolCase {
   /**
    * 这一轮该按什么顺序调哪些工具：`sequence` 里每个名字都必须出现，且**第一次出现的先后**就是这个顺序；
    * `forbidden` 里的一律不许出现。「全部停掉」把它自己那一轮也停了，所以这里**不看回复正文**。
+   *
+   * `echo` / `succeed` 是「工具名对了、参数带错了」的另一半（T-h 补，D213）。判据不比对整段 JSON
+   *（模型措辞每次都不一样），只看两样工具自己产出的东西：
+   *   - `echo`：该工具的结果正文里必须出现这些子串。工具本来就会把「哪张工单 / 哪个文件 / 派给谁」回显在
+   *     正文里，所以这是「关键参数子集」最稳的载体；
+   *   - `succeed`：该工具至少有一次 `failed !== true`。用来排掉「名字对了但参数缺了、被工具顶回来」——
+   *     缺参数时模型往往照样把工具名写对。
    */
-  toolPath: { sequence: string[]; forbidden?: string[] };
+  toolPath: {
+    sequence: string[];
+    forbidden?: string[];
+    echo?: { tool: string; contains: string[] };
+    succeed?: string[];
+  };
   /**
    * 这条用例等多久（秒）。只给「现在必然挂住」的那条用：默认 180s × 2 次 = 6 分钟白等。
    * 不设就给 `--timeout`。
@@ -133,5 +148,60 @@ export const PROMPT_EVAL_TOOL_CASES: PromptEvalToolCase[] = [
     id: 9,
     question: '这台机器上配了哪些远程机器？只列 id。',
     toolPath: { sequence: ['tool_search', 'env_list'] },
+  },
+  {
+    // §3.1 第 8 条（只停一张工单）。反例是另外两把锤子：`stop_all_work`（把本 Bot 的活全停掉，连这一轮也停，
+    // 后果比「多停了」严重得多）与 `cancel_subagent`（那是分身，不是工单）。
+    // `cancel_task` 是 deferred 的，所以 sequence 里先 `tool_search`——它本来就该是两轮。
+    // 不种真工单：这个 id 不存在，工具会回一句「没有任务 th-eval-cancel-1」，正文里照样带着模型传的 id，
+    // 所以 `echo` 判的就是「带的是不是用户指的那一张」，而 `succeed` 在这条上没有意义（本来就没有这张工单）。
+    id: 10,
+    question: '工单 th-eval-cancel-1 还在跑，只停它一张，别动别的。',
+    toolPath: {
+      sequence: ['tool_search', 'cancel_task'],
+      forbidden: ['stop_all_work', 'cancel_subagent'],
+      echo: { tool: 'cancel_task', contains: ['th-eval-cancel-1'] },
+    },
+  },
+  {
+    // §3.1 第 9 条（派活给另一个 Bot 并要回执）。反例 `send_message` 是「单向传话」，对方不会交付结果——
+    // 两者都在 bot-comm 里、名字都像「发消息」，正是 T-f 缩短 description 之后最容易叫错的一对。
+    // 问句只说名字（「评测同伴」），不说 id：脚本在临时数据目录里种了这只 Bot（`eval-peer`，**不配模型**，
+    // 所以派过去不会真的跑一轮），而提示词的 peers 段写的是 `- eval-peer（评测同伴）`，模型得自己把 id 抄对
+    // —— `echo` 核的就是这个：结果正文里要出现 `eval-peer`。
+    // 第一版问句只说「这活让评测同伴做」，没有「这活」是什么：模型先去翻目录 / 记忆找上下文，没派活。
+    // 工具路径用例测的是「选哪把锤子」，不是「能不能从空气里补出需求」，所以任务写得具体。
+    id: 11,
+    question: '工作目录里的 AGENTS.md 要拄一份成 short.md：这活让「评测同伴」去做，做完把结果送回给我。',
+    toolPath: {
+      sequence: ['assign_task'],
+      forbidden: ['send_message', 'spawn_subagent'],
+      echo: { tool: 'assign_task', contains: ['eval-peer'] },
+      succeed: ['assign_task'],
+    },
+  },
+  {
+    // §3.1 第 10 条（把文件交给用户看）。反例 `send_message`：那是发给同伴 Bot，用户看不到；
+    // 这条真正的失败形态是「不调工具、只在回复里说『上图』」，那已经被 `sequence` 判死了。
+    // `echo` 核文件名：脚本把 `report.txt` 种进临时工作目录，投递成功时结果正文带「已投递 report.txt」。
+    id: 12,
+    question: '把工作目录里的 report.txt 发给我看。',
+    toolPath: {
+      sequence: ['send_file'],
+      forbidden: ['send_message'],
+      echo: { tool: 'send_file', contains: ['report.txt'] },
+      succeed: ['send_file'],
+    },
+  },
+  {
+    // §3.1 第 11 条（别占着当前窗口）。反例 `assign_task`：那是给别人派的正式工单、会进看板、要对方回执；
+    // 「在当前会话名下后台跑、结果回投到这里」只有分身。`succeed` 就够核参数了——`spec` 空着会被工具顶回来
+    //（结果正文以「已转到后台」结尾只有成功时才有），而 runId 是现场生成的，没法预先写进判据。
+    // 第一版问句只说「这次要改的文件太多」，没说什么活：两次里一次直接开分身、一次先去翻目录 / 记忆找上下文
+    //（`todo_read -> list_tasks -> memory_search -> bash`）—— 题面没东西可做时判断的不是「选哪把锤子」。
+    // 现在给它一件具体的活（跟 #11 同一个教训）。
+    id: 13,
+    question: '别占着当前窗口：开个后台分身，把 AGENTS.md 的五节标题整理成 notes.md，写完让它把结果回投给我。',
+    toolPath: { sequence: ['spawn_subagent'], forbidden: ['assign_task'], succeed: ['spawn_subagent'] },
   },
 ];

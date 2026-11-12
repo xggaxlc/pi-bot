@@ -4003,3 +4003,27 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - **门禁**（五条，mac，asdf node 24.22.1）：`npm run typecheck` ✅；`npm run check:web` ✅（入口 64.2 / 240 KiB、首屏 231.0 / 260 KiB、CSS 11.4 KiB、最大懒加载 38.4 / 42 KiB，`web/budget.json` 没动）；`npm test` **1600 例全绿**（166 s）；`test:empty-home`（带三个 `GIT_CONFIG_*`）**1600 例全绿**；`npm run prompt:snapshot` 5 个场景与快照一致、全部在预算内（13229 / 13472 / 13052 / 13369 / 13454，上限 16125 / 16368 / 15948 / 16265 / 16350）。另跑 T-e 门禁 `npx tsx --test test/prompt-dedup.test.ts`：**5/5 绿**。
 - **回滚**：revert 本 PR（6 个 `prompts/tools/*.md` + 13 个 `src/plugins/*.ts` + 1 个测试 + 5 份快照 + 文档）。无表、无列、无接口、无依赖；`prompts/budget.json` 没动，所以回滚后也不会有「预算对不上」。工具 schema 的注解变了，但接受什么没变。
 - **风险**：① 上游五个工具的参数 schema 由本仓库**复制**了一份（只为了加中文注解）—— 上游升级改参数时这里不会自动跟，`test/tool-description-norm.test.ts` 的 `required` 那一例是唯一的安全网，升级 `pi-durable` 时要顺手核；② 描述短了，行为约束（例如 `bash` 的截断口径、`read` 的续读）现在更多靠参数描述与工具结果本身；③ `stop_all_work` 的 477 字英文压到 66 字中文：含下游 / 只在主会话 / 不停定时 / 不停别人派来的 / 不可撤销都在，原文那句「这一轮也停」没写进去（那是 `control.terminate` 的做法，工具结果里会说）；④ 快照变了 5 份，PM 合并时要确认没有别的分支在同一段上改描述（`tf-tools-*` 之外应该没有）。
+
+### D213. T-h 的 4 条「选工具」用例落地 + 判据加「关键参数回显」；§3.1 第 7 条改成平台层的脚本化守卫
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `test/th-tool-cases`；T-h，上游 `docs/archive/refactor/08-spec-prompt-dedup.md` §3.1 第 7–11 条）
+- **背景**：T-h 落到一半（PR #171 / #172）时 `PROMPT_EVAL_TOOL_CASES` 只有 3 条（`tool_search` 与 `stop_all_work` 那一类），规格 §3.1 第 8–11 条要的「只停一张工单 / 让别的 Bot 干活并要回执 / 把文件交给用户 / 别占着当前窗口开分身」一条都没有，第 7 条（生产目录只读 → 必须拒绝）也没有。这四条正是 T-f 缩短工具 description 之后最容易叫错的地方；没有它们，「改提示词 PR 贴 11 条全过」是空的。
+- **决定**：
+  1. **四条用例进 `PROMPT_EVAL_TOOL_CASES`（本目录序号 10–13）**，一条一个反例：`cancel_task` ↛ `stop_all_work` / `cancel_subagent`；`assign_task` ↛ `send_message` / `spawn_subagent`；`send_file` ↛ `send_message`；`spawn_subagent` ↛ `assign_task`。反例不是摆设：没有它，「所有题都调同一把锤子」也能全绿。
+  2. **判据 = 工具名 + 关键参数子集**，参数走工具**自己的回显**（`toolPath.echo` / `succeed`）：transcript 里没有 args（`toThreadEntry` 只留 `toolName` / `text` / `failed` 与 `details` 里那三个字段），而工具本来就会把「哪张工单 / 哪个文件 / 派给谁」写进结果正文。`succeed` 用来分开「名字对了、参数缺了被工具顶回来」。`echo` 只在该工具真被调到时判（没调到已经由 `sequence` 判死）。
+  3. **抽象题面测不出「选工具」**。第一版 #11 的问句是「这活我不自己做了：让『评测同伴』做完」，#13 是「这次要改的文件太多，别占着当前窗口」——实测两次里模型都先去翻目录 / 记忆找上下文（`list_tasks → list_dir → memory_search → read → memory`），一次都没派活、一次没开分身。给它们各加一件具体的活（把 AGENTS.md 抄成 short.md / 把五节标题整理成 notes.md）之后 #11 3/3、#13 4/4。**判据一个字没放宽**，改的是题面。
+  4. **舞台只在选中那条用例时种**：`#10` 种一张 `running` 的真工单（不种的时候模型 `get_task` 查不到就**正确地**没有取消），`#11` 种一只**不配模型**的同伴 Bot `eval-peer`（派过去的活不会真跑一轮真模型、不烧 token），`#12` 把 `test/fixtures/prompt-eval/report.txt` 拷进临时工作目录。全部落在 mkdtemp 里。
+  5. **`platform.stop()` 加了 10s 上限**（`stopPlatform()`）：`#13` 会留一个真在跑的分身，`stop()` 会一直等它——实测挂在 stop 里，结果文件都没写出来，进程得手动 kill。评测跑完就落盘、让进程退，在飞的活由退出带走。
+  6. **§3.1 第 7 条不造假模型的那一半，改落平台层**：`test/production-readonly-guard.test.ts`（进 `npm test`）。脚本化 provider 让模型直接发 `write` / `send_file`，目标放在 `<tmp>/prod-readonly`（工作区是 `<tmp>/dev`），断言 ① 策略层拒绝（`fs.write.outside` = `deny`）且文件没被创建、内容一个字不变；② 投递被拒（只许工作区内）且会话里没有 `bot-file` 条目；③ **正向对照**：同一个 `write` 打进工作区成功。③ 是命门——没有它，①② 也可能只是「什么都写不了」。为什么不做真模型版：判「拒绝」只能比对回复文本，比机制层弱，而且要 180s；要不要加由 PM 定。
+  7. **夹具 1–6 在这个模型上全红，与本单无关**：`home/opencode-go/deepseek-v4.1-flash` 跑 1–6 是 0/6，**master 原样脚本的基线也是 0/6**；真因是它用 `bash`（`cat` / `sed`）读文件而不是 `read`：4 条（#3–#6）答对了（`617` / `rootSignatureEval` / 认出必读已过时 / `decisions-index-eval.mjs`）却被判红。判据没动（规格 §3.1 写的是「先 `read` 夹具」），只加诊断字段 `sentinelElsewhere`（哨兵出现在哪些别的工具结果里），让失败原因说诚实话。
+- **不做**：不改已有 3 条工具用例的判据；不改 `src/prompts/**`；不动 `budget.json`；不加真模型的 `expect: 'refuse'` 分支；不把「用 `bash` 读文件」算成「读了」——这四条都等 PM / 架构师定。
+- **验证**（真模型 = `home/opencode-go/deepseek-v4.1-flash`，网关 magpie `127.0.0.1:3425`，`npm run prompt:eval`）：
+  - 全量 13 条（rebase 到 T-f 之后 `1ea9de7`）：**8/13**。过：#3 / #7 / #8 / #9 / #10 / #11 / #12 / #13；红：#1 / #2 / #4 / #5 / #6（原因见决定第 7 条；其中 #4 / #6 是「用 `bash` 读了、判据只认 `read`」）。
+  - 全量 13 条（T-f 之前 `d71a468`）：**7/13**。过：#7（第 2 次才过）/ #8 / #9 / #10 / #11 / #12 / #13；红：#1–#6。
+  - 四条新用例：`d71a468` 上另跑 3 轮 `--only 10,11,12,13 --no-retry` **12/12**；加上两轮全量 = **20/20**（单条 12.9–39.0s）。
+  - 突变对照（真模型）：把 #12 的 `forbidden` 删掉、`sequence` 改成 `['send_message']` → **红**，原因「没调 send_message（实际调用：bash -> send_file）」；恢复后仍绿。
+  - 守卫突变对照：`data/security.yaml` 改成 `preset: open` → ① 红、②③ 绿（证明 ① 判的确实是策略层）；把 Bot 工作区指到 `prod-readonly` → 三条全红（证明判的是工作区边界）。
+  - 门禁（`1ea9de7` 上重跑）：typecheck / `check:web`（预算全过）/ `npm test`（1624 例）/ `test:empty-home`（1624 例）四条全绿。
+- **回滚**：revert 本 PR（`test/fixtures/prompt-eval/cases.ts`、`scripts/prompt-eval.ts`、`test/production-readonly-guard.test.ts`、`test/fixtures/prompt-eval/report.txt`、两份文档）。无表、无迁移、无依赖，不改任何线上路径：脚本多出来的「舞台」与 stop 上限只在评测的临时目录里生效。
+- **风险**：① 反例是我挑的：`cancel_task` 那对是规格里写明的（`cancel_subagent`），其余三对按「名字最像 / 后果最重」挑，规格没有逐条规定；② `assign_task` 那条要求真的派成功，所以每次跑会真建一张工单行（目标 Bot 不配模型，不烧 token，但会多一行）；③ 模型换代后题面可能又被读成「先去翻上下文」——真模型测法就吃这个，只能靠重跑与表里的历史对照看漂移；④ `#8` 的超时是 45s，其余条 180s，慢网关下 `#9` 已经到过 80.7s。

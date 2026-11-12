@@ -1,0 +1,8 @@
+提示词评测（T-h）示例报告
+
+这份文件只给 `send_file` 那条工具路径用例（`test/fixtures/prompt-eval/cases.ts` 的 #12）当投递目标：
+脚本把它拷进临时工作目录，问句是「把工作目录里的 report.txt 发给我看」。它不参与 AGENTS.md 的注入，
+也**不含夹具哨兵串**——哨兵只写在 AGENTS.md 正文里，否则「读了别的文件」也会被算成「读了夹具」。
+
+- 用途：只给评测脚本做投递目标，不是任何真实报告
+- 判据：投递成功时工具结果正文里会带 `report.txt`（`describeDelivery` 的回显）
