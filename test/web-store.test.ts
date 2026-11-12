@@ -1,7 +1,8 @@
 /**
  * W-f · store 的纯函数单测（`docs/archive/refactor/07-spec-web-store.md` §2 / §7）。
  *
- * 这一层不需要 jsdom：`createStore` 是 60 行的手写 store，六片的写入是 `store/reducers.ts` 里的纯函数。
+ * 这一层不需要 jsdom：`createStore` 是 60 行的手写 store，各片的写入是 `store/reducers.ts` 里的纯函数
+ *（`unread` 那片是 D200 加的，写入在 `lib/unread.ts`）。
  * 规格要求 node 测的就是这些规则 —— 「乱序的 schedule 事件不覆盖新状态」「终态审批不复活」「snapshot 的
  * conversationId 对不上就丢」「乐观气泡被真条目认领 / 超时丢弃」。渲染（`renderUi`）不在这里。
  *
@@ -97,7 +98,7 @@ test('createStore: 通知过程中退订（组件卸载）不打乱这一轮', (
   assert.deepEqual(seen, ['a', 'b', 'b'], '第一个订阅者已经退订');
 });
 
-// ------------------------------------------------------------------ 六片的引用纪律
+// ------------------------------------------------------------------ 各片的引用纪律
 
 test('actions: 只换这一片，其它片保持原引用（订阅者靠引用决定要不要重渲染）', () => {
   resetStore();
@@ -129,10 +130,12 @@ test('setSubagentRuns: 按 Bot 分桶，切 Bot 不会把上一个 Bot 的分身
   assert.equal(store.get().subagents, before, '同一个数组再写一次不换引用（轮询器每次都给新数组，这里只挡同引用）');
 });
 
-test('INITIAL_STATE 是冻结形状的起点：六片都在，ui 默认什么都不开', () => {
+test('INITIAL_STATE 是冻结形状的起点：七片都在，ui 默认什么都不开', () => {
   resetStore();
   const state = store.get();
-  assert.deepEqual(Object.keys(state).sort(), ['approvals', 'board', 'session', 'subagents', 'threads', 'ui']);
+  // 加一片要改这一行（有意的刹车）：`unread` 是 R-08 / D200 加进来的第七片。
+  assert.deepEqual(Object.keys(state).sort(), ['approvals', 'board', 'session', 'subagents', 'threads', 'ui', 'unread']);
+  assert.deepEqual(state.unread, { rows: {}, marks: {}, byBotId: {} });
   assert.equal(state.ui.settingsTab, null);
   assert.equal(state.ui.work, null);
   assert.deepEqual(state.board.tasks, []);

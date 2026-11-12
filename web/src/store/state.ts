@@ -1,5 +1,5 @@
 /**
- * 应用状态：六片 + 一个单例 store（W-f，`docs/archive/refactor/07-spec-web-store.md` §2.1）。
+ * 应用状态：七片 + 一个单例 store（W-f 的六片 + R-08 / D200 的 `unread`，`docs/archive/refactor/07-spec-web-store.md` §2.1）。
  *
  * 片的划分就是「谁跟谁一起变」：
  * - `session`  首屏 `/api/bootstrap` 的投影（bots / groups / models / statuses / templates / version /
@@ -8,6 +8,7 @@
  * - `board`    看板：tasks、schedules、默认时区。
  * - `approvals` 待审批行。
  * - `subagents` 分身缓存，**按 Bot 分桶**（检查器展开才拉，不进首屏）。
+ * - `unread`   侧栏未读（R-08 / D200）：本地已知的行 + 本窗口的已读水线 + 每只 Bot 的条数。
  * - `ui`       壳层里值得记住的开合：设置页签（`null` = 关着）、工作详情、移动侧栏、跳到定时任务那一次请求。
  *
  * 与 hash 双向同步的只有 `activeBotId` / `settingsTab` / `ui.work.id` 这三样（§2.1 / §3.2）。
