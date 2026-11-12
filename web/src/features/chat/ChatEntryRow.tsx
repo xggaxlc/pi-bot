@@ -310,6 +310,9 @@ export interface ChatEntryRowProps {
   /** 「继续」在飞 / 失败（D146）。 */
   continuePending?: boolean;
   continueError?: string;
+  /** 「停止这一条」在飞 / 失败（R-12）。 */
+  stopPending?: boolean;
+  stopError?: string;
   /** 决定卡的在飞态与结果话（`progressId → …`）。 */
   decisionPending?: Record<string, boolean>;
   decisionNotices?: Record<string, string>;
@@ -325,6 +328,8 @@ export interface ChatEntryRowProps {
   onToggleReport: (rowKey: string) => void;
   onToggleWorkCard: (taskId: string) => void;
   onContinueWork: (taskId: string) => void;
+  /** 工作卡上的「停止这一条」（R-12）：只停这一项。不给就不画按钮。 */
+  onStopWork?: (taskId: string) => void;
   onAnswerDecision: (workId: string, progressId: string, answer: DecisionAnswerInput) => void;
 }
 
@@ -360,6 +365,8 @@ export function chatEntryRowPropsEqual(prev: ChatEntryRowProps, next: ChatEntryR
     prev.reportExpanded === next.reportExpanded &&
     prev.continuePending === next.continuePending &&
     prev.continueError === next.continueError &&
+    prev.stopPending === next.stopPending &&
+    prev.stopError === next.stopError &&
     prev.decisionPending === next.decisionPending &&
     prev.decisionNotices === next.decisionNotices &&
     prev.onSelectBot === next.onSelectBot &&
@@ -372,6 +379,7 @@ export function chatEntryRowPropsEqual(prev: ChatEntryRowProps, next: ChatEntryR
     prev.onToggleReport === next.onToggleReport &&
     prev.onToggleWorkCard === next.onToggleWorkCard &&
     prev.onContinueWork === next.onContinueWork &&
+    prev.onStopWork === next.onStopWork &&
     prev.onAnswerDecision === next.onAnswerDecision &&
     botsContentKey(prev.allBots) === botsContentKey(next.allBots)
   );
@@ -450,6 +458,8 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
   reportExpanded = false,
   continuePending = false,
   continueError,
+  stopPending = false,
+  stopError,
   decisionPending,
   decisionNotices,
   onSelectBot,
@@ -462,6 +472,7 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
   onToggleReport,
   onToggleWorkCard,
   onContinueWork,
+  onStopWork,
   onAnswerDecision,
 }: ChatEntryRowProps) {
   // 详情的开关在行自己身上：卡片点开的是「这项工作」（R-06），与看板里那行控制台（`onOpenDetail`）不是同一个入口。
@@ -494,6 +505,9 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
           onContinue={() => onContinueWork(workCard.taskId)}
           continuePending={continuePending}
           continueError={continueError}
+          onStop={onStopWork ? () => onStopWork(workCard.taskId) : undefined}
+          stopPending={stopPending}
+          stopError={stopError}
           showId={showTools}
           showThinking={showThinking}
           onAnswerDecision={(progressId, answer) => onAnswerDecision(workCard.taskId, progressId, answer)}

@@ -177,6 +177,8 @@ sequenceDiagram
 | **工单协作** | `assign_task` | `(to, title, spec, priority?)` | 跨 Bot 派发正式工单；**直接在独立 Task Session 启动**，结果自动回投当前会话（cron 派活仍按 D121 回投所属 Bot DM） |
 | **工单协作** | `message_task` | `(taskId, text, mode?)` | 向运行中的工单追加/修改要求；**直接打入该工单的 Task Session**（支持 `foldChange` 折叠排队旧指令） |
 | **工单协作** | `cancel_task` | `(taskId, reason?)` | 中止工单；因 Task Session 归属 `app.assignment`，调用 `abortTask` **真正毫秒级中断执行** |
+> **停止的两档（R-12 / D203）**：工作卡上的「停止这一条」走 `POST /api/tasks/:id/cancel`，**只影响目标行**（以及它自己工单会话里派出去的下游，D131）——同一个会话里别的 `running` 工单一行都不碰，**不级联**；要一次停掉这个 Bot 发起的全部工作（含下游与分身）是「全部停止」（`stop_all_work`，D147）。
+
 | **私有分身** | `spawn_subagent` | `(title, spec, done?)` | *(替代原 `continue_in_background`)* 在当前 Bot 名下开启独立后台子会话执行耗时或并行子工作，跑完自动回投父会话。（可选保留 `cancel_subagent(id)` 供主动叫停分身） |
 
 > **直接下线的冗余工具**：
