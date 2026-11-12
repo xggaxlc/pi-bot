@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
   Cpu,
@@ -79,6 +79,12 @@ const TABS: Array<{ id: TabId; label: string; icon: React.ComponentType<{ classN
   { id: 'data', label: '数据', icon: Database },
   { id: 'about', label: '关于', icon: Info },
 ];
+
+/**
+ * 用量视图（R-03 / D193）：自己的 chunk。设置弹窗本体只多这一行接线 —— `SettingsModal` 已经是懒加载 chunk，
+ * 把表格塞进来会直接吃掉「最大懒加载 chunk」的余量（`web/budget.json` 不许上调）。
+ */
+const UsageSection = lazy(() => import('./UsageSection').then((m) => ({ default: m.UsageSection })));
 
 /** 上下文 tab 里单独摆放的两个键，其余同组项进「高级」。 */
 const PINNED_CONTEXT_KEYS = ['compaction.enabled', 'compaction.triggerTokens'];
@@ -592,6 +598,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {trashError}
           </p>
         )}
+      </div>
+
+      {/* 用量（R-03 / D193）：懒加载 chunk，挂在「数据」页签里，不新增 tab。 */}
+      <div className="border-t border-zinc-100 pt-4">
+        <Suspense fallback={<p className="text-[11px] text-zinc-400">正在读用量…</p>}>
+          <UsageSection bots={bots} />
+        </Suspense>
       </div>
     </div>
   );
