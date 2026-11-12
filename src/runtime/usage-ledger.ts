@@ -398,3 +398,223 @@ export async function recordUsageDelta(input: UsageDeltaInput): Promise<UsageDel
   });
   return { day, timezone, rows, skipped, entryId };
 }
+
+/* --------------------------------------------------------------------------------------------------- *
+ * 读侧（R-02，`GET /api/usage`）：窗口解析 + 按天聚合。上面的差量 / 游标逻辑一行都不碰。
+ *
+ * 三条口径：
+ *
+ * 1. **默认最近 7 天、闭区间、含今天**（09-spec §2）。按 `resolveDefaultTimezone()` 切天，与写侧同一个函数，
+ *    所以「今天」在跨零点那一刻与日表落在同一天。响应把 `timezone` / 实际生效的 `from` / `to` 带回去，
+ *    调用方不用自己猜窗口。
+ * 2. **`totalTokens` 与 `cacheHitRatio` 算完不落库**（09-spec §2）：表里只有四列原始 token，两个派生值只在这里
+ *    算一次，避免两套数字。`cacheHitRatio` 的分子是 `cacheRead`，分母是 **prompt token** = `input + cacheRead +
+ *    cacheWrite`（与 `live-view.ts` 的 `promptTokensOf` 同一个口径；`output` 不进分母，它不是塞进上下文的量）。
+ *    分母为 0 时返回 **`null`**：那是「这段窗口里没有调用」，不是「命中率 0%」。
+ * 3. **按天聚合**：日表的主键是 `(day, bot_id, model)`，接口按 `day` 求和（`?botId=` 只筛 Bot，不换分组）。
+ *    `estimated` 取 `MAX`：这一天里只要有一笔不是实报就算估算（与写侧的 `MAX(estimated, excluded.estimated)` 同一口径）。
+ * --------------------------------------------------------------------------------------------------- */
+
+/** `from` / `to` 的固定错误码（前端按码分支，不要去匹配中文）。 */
+export type UsageWindowErrorCode = 'invalid_from' | 'invalid_to' | 'invalid_range';
+
+export interface UsageWindow {
+  /** 服务端时区名（`resolveDefaultTimezone()`），写侧切天用的是同一个。 */
+  timezone: string;
+  /** `YYYY-MM-DD`，闭区间。 */
+  from: string;
+  to: string;
+}
+
+export type UsageWindowResult =
+  | { ok: true; window: UsageWindow }
+  | { ok: false; code: UsageWindowErrorCode; error: string };
+
+/** 严格的日历日：`2026-02-31` 与 `2026-2-1` 都不是合法输入。 */
+const USAGE_DAY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** 默认窗口长度（含今天）。 */
+export const USAGE_DEFAULT_DAYS = 7;
+
+/** `YYYY-MM-DD` → 同一天；不是合法日历日 → `undefined`。 */
+export function parseUsageDay(value: string): string | undefined {
+  const match = USAGE_DAY_PATTERN.exec(value.trim());
+  if (match === null) return undefined;
+  const [, year, month, day] = match;
+  const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
+  // 越界（2 月 30 日 / 13 月）会被 `Date.UTC` 进位到下个月，回读三个分量就能识破。
+  if (
+    date.getUTCFullYear() !== Number(year) ||
+    date.getUTCMonth() !== Number(month) - 1 ||
+    date.getUTCDate() !== Number(day)
+  ) {
+    return undefined;
+  }
+  return `${year}-${month}-${day}`;
+}
+
+/** 日历日加减（纯日期字符串，用 UTC 中午算，没有夏令时问题）。 */
+export function shiftUsageDay(day: string, deltaDays: number): string {
+  const parsed = parseUsageDay(day);
+  if (parsed === undefined) throw new Error(`not a day: ${day}`);
+  const [year, month, date] = parsed.split('-').map(Number);
+  return new Date(Date.UTC(year, month - 1, date, 12) + deltaDays * 86_400_000).toISOString().slice(0, 10);
+}
+
+/**
+ * 解析 `?from=` / `?to=`，没给的补上默认窗口（最近 {@link USAGE_DEFAULT_DAYS} 天，闭区间，含今天）。
+ *
+ * 空串按「没给」处理：`?from=&to=` 是拼 URL 时最常见的产物，把它当成格式错误只会让调用方去修一个不存在的 bug。
+ * 其余情况一律 400 的那三种：`from` 格式错 / `to` 格式错 / `from > to`。日期字符串是定长 ISO，字典序即时间序。
+ */
+export function resolveUsageWindow(
+  raw: { from?: string | undefined; to?: string | undefined },
+  options: { now?: number; timezone?: string } = {},
+): UsageWindowResult {
+  const timezone =
+    options.timezone !== undefined && isValidTimezone(options.timezone)
+      ? options.timezone.trim()
+      : resolveDefaultTimezone();
+  const today = usageDayOf(options.now ?? Date.now(), timezone);
+  const given = (value: string | undefined): string | undefined => {
+    const trimmed = value?.trim() ?? '';
+    return trimmed === '' ? undefined : trimmed;
+  };
+  const rawFrom = given(raw.from);
+  const rawTo = given(raw.to);
+  const from = rawFrom === undefined ? shiftUsageDay(today, -(USAGE_DEFAULT_DAYS - 1)) : parseUsageDay(rawFrom);
+  if (from === undefined) {
+    return { ok: false, code: 'invalid_from', error: `from 不是合法的日期（要 YYYY-MM-DD，收到 ${String(rawFrom)}）` };
+  }
+  const to = rawTo === undefined ? today : parseUsageDay(rawTo);
+  if (to === undefined) {
+    return { ok: false, code: 'invalid_to', error: `to 不是合法的日期（要 YYYY-MM-DD，收到 ${String(rawTo)}）` };
+  }
+  if (from > to) {
+    return { ok: false, code: 'invalid_range', error: `from 不能晚于 to（收到 ${from} > ${to}）` };
+  }
+  return { ok: true, window: { timezone, from, to } };
+}
+
+/** 接口一行里的数字列：日表的列 + 两个算出来的派生值（不落库）。 */
+export interface UsageCounters {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  cost: number;
+  calls: number;
+  /** 这一天里只要有一笔不是实报就是 1（`MAX`，与写侧同一口径）。 */
+  estimated: number;
+  /** `input + output + cacheRead + cacheWrite`（09-spec §2 的「总 token」，与 pi-ai 的 `totalTokens` 同式）。 */
+  totalTokens: number;
+  /** `cacheRead / (input + cacheRead + cacheWrite)`；分母为 0 时是 `null`（不是 `0`、不是 `NaN`）。 */
+  cacheHitRatio: number | null;
+}
+
+/** 一天。 */
+export interface UsageDayRow extends UsageCounters {
+  day: string;
+}
+
+export interface UsageQuery {
+  /** `bot.db`（`platform.db.db`）。只读。 */
+  readonly db: DatabaseSync;
+  readonly from: string;
+  readonly to: string;
+  /** 只筛这一个 Bot；不换分组（行仍是按天）。 */
+  readonly botId?: string;
+}
+
+/** 一行 SQL 的原始结果（`SUM` 可能给 `NULL`，`REAL` 的 `cost` 只有它可能是小数）。 */
+interface RawUsageDayRow {
+  day: string;
+  input: number | null;
+  output: number | null;
+  cache_read: number | null;
+  cache_write: number | null;
+  cost: number | null;
+  calls: number | null;
+  estimated: number | null;
+}
+
+function finite(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
+/** 四个 token 列 + 两个派生值。分母为 0 → `null`，这是本函数存在的唯一理由。 */
+function countersOfRow(row: RawUsageDayRow): UsageCounters {
+  const input = finite(row.input);
+  const output = finite(row.output);
+  const cacheRead = finite(row.cache_read);
+  const cacheWrite = finite(row.cache_write);
+  const prompt = input + cacheRead + cacheWrite;
+  return {
+    input,
+    output,
+    cacheRead,
+    cacheWrite,
+    cost: finite(row.cost),
+    calls: finite(row.calls),
+    estimated: finite(row.estimated),
+    totalTokens: input + output + cacheRead + cacheWrite,
+    cacheHitRatio: prompt > 0 ? cacheRead / prompt : null,
+  };
+}
+
+/** 窗口内各列求和。`cacheHitRatio` **由求和的分子分母重算**，不是各行比例的均值（均值会被空闲天拉偏）。 */
+export function sumUsageCounters(rows: readonly UsageCounters[]): UsageCounters {
+  const totals: UsageCounters = {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    cost: 0,
+    calls: 0,
+    estimated: 0,
+    totalTokens: 0,
+    cacheHitRatio: null,
+  };
+  for (const row of rows) {
+    totals.input += row.input;
+    totals.output += row.output;
+    totals.cacheRead += row.cacheRead;
+    totals.cacheWrite += row.cacheWrite;
+    totals.cost += row.cost;
+    totals.calls += row.calls;
+    totals.estimated = Math.max(totals.estimated, row.estimated);
+  }
+  const prompt = totals.input + totals.cacheRead + totals.cacheWrite;
+  totals.totalTokens = totals.input + totals.output + totals.cacheRead + totals.cacheWrite;
+  totals.cacheHitRatio = prompt > 0 ? totals.cacheRead / prompt : null;
+  return totals;
+}
+
+/**
+ * 读窗口内的日表，按天聚合（`ORDER BY day DESC`，最新的一天在最前）。
+ *
+ * 读失败**不在这里兜**：`usage_daily` 读不出来（表被删、库忙、文件坏）是路由那一层的事 —— 它要把 SQLite 原文
+ * 咽下去、换成固定 `code`（G-16 的教训）。这里让异常照常抛，不吞、不静默返回空行（空行会被读成「这段时间没花钱」）。
+ */
+export function readUsageDaily(query: UsageQuery): { rows: UsageDayRow[]; total: UsageCounters } {
+  const where = ['day >= ?', 'day <= ?'];
+  const params: string[] = [query.from, query.to];
+  if (query.botId !== undefined) {
+    where.push('bot_id = ?');
+    params.push(query.botId);
+  }
+  const raw = query.db
+    .prepare(
+      `SELECT day,
+         SUM(input) AS input, SUM(output) AS output,
+         SUM(cache_read) AS cache_read, SUM(cache_write) AS cache_write,
+         SUM(cost) AS cost, SUM(calls) AS calls, MAX(estimated) AS estimated
+       FROM ${USAGE_DAILY_TABLE}
+       WHERE ${where.join(' AND ')}
+       GROUP BY day
+       ORDER BY day DESC`,
+    )
+    .all(...params) as unknown as RawUsageDayRow[];
+  const rows = raw.map((row) => ({ day: String(row.day), ...countersOfRow(row) }));
+  return { rows, total: sumUsageCounters(rows) };
+}
