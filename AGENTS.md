@@ -84,6 +84,7 @@ npm run prompt:snapshot
 | 延迟工具（`deferred`）又被提示词点名 | 模型会去调一个当轮没有的工具。能力清单跳过滤掉的那一档，`prompts/kernel/*.md` 里不许写它们的名字；门禁 `test/prompt-resident-tools.test.ts`。见 D174 |
 | `bash` 未传 `timeout` | 默认 600s（D136）。长任务显式传秒数，别改全局 |
 | `remote_bash` 漏 `machine` 参数 | `machine` 与 `command` 是**两个独立必填参数**；写长 heredoc / 多行脚本时最容易只给 `command`（一次任务里撞过 5 次校验失败）。多行内容先 `remote_write` 成文件再执行，或把 `machine=` 写在最前面 |
+| 拿 `runtime.db.tasks.kind` 做等值比较 | durable 这一列存的是 **JSON 编码**的字符串（`"app.routine"`，带引号）；裸值比较恒假，夹具也容易存成裸值骗过自己。先过 `normalizeTaskKind()`。见 D186 + `pitfalls.md` |
 | 会话绑了远程机器（`app.thread.env` / `bot.yaml` 的 `defaultEnv`）后仍按本机路径想问题 | `bash` / `read` / `write` / `edit` / `list_dir` / `send_file` 全在**那台机器**上、调用里**没有 `machine` 参数**；远程失败（没配 / 停用 / 未知主机 / 断线）一律报错，**绝不落回本机**。`remote_bash` 仍是「临时看另一台」。见 D169 |
 | 手工回滚 / 降级直接 `git` 回退 + 重启 | 升级有在途闸门、回滚没有：旧版本把在途分身判 `failed` + `orphaned(task_too_old)`，**父会话收不到通知**。回滚前跑 `npm run upgrade:rollback-check`（复用 `checkInFlightWork()`，不要另写状态列表）；它退出 2（缺 `runtime.db` / 读失败）**不算通过**。真的留下了「看板 `running`、运行时没人推进」的行时，`/health.staleWork` 与 `GET /api/system/stale-work` 必须能看见（判据/阈值在 `src/runtime/stale-work.ts`），**不要把这种行做成静默容忍**。见 G-29/G-30/G-31 + `pitfalls.md` |
 | 消息没有 `data.at` | `ts = 0`；排序用 `seq`，禁止 `Date.now()` 回填 |
