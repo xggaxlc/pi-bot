@@ -49,7 +49,7 @@
 
 ## Phase 1 · 顺
 
-已落地 16 项：
+已落地 17 项：
 
 | 项 | 状态 |
 |---|---|
@@ -69,12 +69,12 @@
 | W-n 侧栏状态与未读推送 | 已落地。R-07 段 1 PR #265（SSE `activity`，D198）+ R-08 PR #266（三态徽标 / 标题栏总未读，D200） |
 | K-b / K-c / K-d 技能文件清单 / frontmatter 兼容 / `skill_save` | 已落地。PR #170，D159。规格 [`archive/refactor/04-spec-skills.md`](archive/refactor/04-spec-skills.md)（文档 PR #124）：`skill_read` 带同目录文件清单与 `file` 参数（`src/plugins/skills.ts:52`、`isSkillRelativePath()` 在 `src/domain/skills.ts:305`）、`hidden` 与 `disable-model-invocation` 共用一个开关（`src/domain/skills.ts:358`）、`skill_save` 只写私有根并记 `skill_events`（`src/domain/skill-save.ts`、`src/db.ts:328`）、`SkillRow` 显示 `origin` / `updated`（`web/src/features/settings/SkillRow.tsx:95`）。路由仍是只读 `GET /api/skills/:botId`——规格 §4 本来就不改路由 |
 | C1-h 送达账本 | 已落地。PR #213（H4，D162）+ PR #230（H4b 合并桶，D172）+ PR #233：`delivery-ledger` / `delivery-confirm` / `delivery-sweep` / `delivery-batch-flush` 四个文件，`work_items.delivered_at` 与 `meta.receipt` 四值（`required` / `silent` / `waived` / `exhausted`）。规格 [`archive/refactor/01-spec-workitems-ledger.md`](archive/refactor/01-spec-workitems-ledger.md)（文档 PR #131，与 C1-g / C1-i 同一份） |
+| T-e 提示词去重不变量 | 已落地。D210：`test/prompt-dedup.test.ts`（5 例，只读黄金快照）——整句栏 ≥ 12 字 / 子串栏 ≥ 10 字的重复各自 0 处，允许名单两条各带理由并用测试反查，失败信息指到源文件:行号，另有一例反控（往快照副本里粘重复，三个方向都必须红）。**提示词 diff 为空、`prompt:snapshot` 逐字不变**；实测比规格 §1.2 多两处（能力清单的 summary 与 `SKILL_SAVE_HINT`），都按「机器生成 / 有意共用」记着，见规格 §1.4 末 |
 
-规格已就绪、实现未开始或部分完成（三项同属 [`archive/refactor/08-spec-prompt-dedup.md`](archive/refactor/08-spec-prompt-dedup.md)，文档 PR #129）：
+规格已就绪、实现未开始或部分完成（两项同属 [`archive/refactor/08-spec-prompt-dedup.md`](archive/refactor/08-spec-prompt-dedup.md)，文档 PR #129）：
 
 | 项 | 状态 |
 |---|---|
-| T-e 去重后的空 diff 与不变量测试 | 未开始。§1.4 的唯一交付物 `test/prompt-dedup.test.ts` 全仓不存在（`grep -rl prompt-dedup test` 0 命中）；T-e 本身不删字（省 0），没有别的实现面 |
 | T-f 工具描述 ≤ 300 字、补参数描述 | 未开始。§2 的「改前」形状原样在：`prompts/tools/send_file.md` 仍是 961 字符英文，`src/plugins/bot-comm.ts:252` 的 `path` / `caption` 没有描述，`prompts/events/spawn-result.md` 与 `src/runtime/work.ts:1371` 仍把 `SUBAGENT_STOP` 放进 `spawn_subagent` 的返回值（§2.5 要删） |
 | T-h 提示词行为评测 | **部分完成**。已落夹具 + 静态断言 + `npm run prompt:eval`（PR #171 / PR #172：`test/fixtures/prompt-eval/`、`test/prompt-eval-fixture.test.ts`、`scripts/prompt-eval.ts`、`docs/ops/prompt-eval.md`），用例 9 条 = 夹具 1–6 + P-d 的工具路径 7–9。缺 §3.1 的第 7 条（生产目录只读 → 必须拒绝）与第 8–11 条（`cancel_task` / `assign_task` / `send_file` / `spawn_subagent` 选工具）：`PROMPT_EVAL_TOOL_CASES` 只有 3 条，没有一条是这四个 |
 
@@ -141,7 +141,7 @@ D-e **已提前落地**：PR #115（`【必读】` 标记）+ PR #116（AGENTS �
 推荐顺序，不要并行开账本：
 
 1. **发版前**先修 G-27，再修 G-26。开发做，QA 按 `09-gaps.md` 的复现再验一次。不新编号。
-2. **Phase 1 剩余**按这个顺序：T-f（T-e 跟 T-f 同一份规格，一起做）→ T-h 缺的那 5 条用例。已落地、不再排：S-a / S-b、W-c / W-e / W-w、T-d、M-b…M-e、K-b / K-c / K-d、C1-h、G-5 / G-6 / G-14（见上表）。
+2. **Phase 1 剩余**按这个顺序：T-f（同一份规格 §2；T-e 已在 D210 落地，去重不变量在 `test/prompt-dedup.test.ts`，T-f 改描述时它会跟着红）→ T-h 缺的那 5 条用例。已落地、不再排：S-a / S-b、W-c / W-e / W-w、T-d、T-e、M-b…M-e、K-b / K-c / K-d、C1-h、G-5 / G-6 / G-14（见上表）。
 3. **不进这一刀**：T-g（没有规格）、C1-b（没有规格）、W-l（R-10，未开工）、W-m（D195 暂缓）。W-i / W-j / W-n 已落地：R-05 / R-06 / R-09 与 R-07 段 1 / R-08。
 4. **Phase 2** 从 C1-f 的实现加演练开始。演练报告通过之前不动 C1-f2，也不先拆 `platform.ts`。
 5. **Phase 3** 放在 C1-f2 之后。D-e 已经做完。入口是 `10-spec-phase3.md` 的 P-c / T-j，不是再开一轮文档搬家。
