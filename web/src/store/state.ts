@@ -1,5 +1,5 @@
 /**
- * 应用状态：六片 + 一个单例 store（W-f，`docs/archive/refactor/07-spec-web-store.md` §2.1）。
+ * 应用状态：七片 + 一个单例 store（W-f 的六片 + R-08 / D200 的 `unread`，`docs/archive/refactor/07-spec-web-store.md` §2.1）。
  *
  * 片的划分就是「谁跟谁一起变」：
  * - `session`  首屏 `/api/bootstrap` 的投影（bots / groups / models / statuses / templates / version /
@@ -8,6 +8,7 @@
  * - `board`    看板：tasks、schedules、默认时区。
  * - `approvals` 待审批行。
  * - `subagents` 分身缓存，**按 Bot 分桶**（检查器展开才拉，不进首屏）。
+ * - `unread`   侧栏未读（R-08 / D200）：本地已知的行 + 本窗口的已读水线 + 每只 Bot 的条数。
  * - `ui`       壳层里值得记住的开合：设置页签（`null` = 关着）、工作详情、移动侧栏、跳到定时任务那一次请求。
  *
  * 与 hash 双向同步的只有 `activeBotId` / `settingsTab` / `ui.work.id` 这三样（§2.1 / §3.2）。
@@ -15,6 +16,14 @@
  */
 
 import { INITIAL_TRANSCRIPT_STATE, type TranscriptState } from '../lib/transcriptLoad';
+import {
+  foldUnread,
+  pruneUnread,
+  readWatermarks,
+  writeWatermarks,
+  type UnreadRow,
+  type UnreadState,
+} from '../lib/unread';
 import type {
   ApprovalRequest,
   BoardTask,
@@ -81,6 +90,13 @@ export interface SubagentsSlice {
   runsByBotId: Record<string, SubagentRun[]>;
 }
 
+/**
+ * 侧栏未读（R-08 / D200）。三样东西必须一起变，所以是一片：
+ * - `rows`：本地已知的未读行（`/api/unread` 的整表，或 `activity` 事件替换后的结果）；
+ * - `marks`：本窗口的已读水线。**只**存在浏览器本地：`localStorage` 是持久层，这一格是内存里的那份；
+ * - `byBotId`：算好的条数（当前打开的 Bot 恒 0）。侧栏与标题栏都读它，不各自再算一遍。
+ */
+export type UnreadSlice = UnreadState;
 export interface UiSlice {
   /** `null` = 设置关着；非空 = 开着并停在该页签（hash `#/b/:id/settings/:tab`）。 */
   settingsTab: SettingsTab | null;
@@ -100,6 +116,7 @@ export interface AppState {
   board: BoardSlice;
   approvals: ApprovalsSlice;
   subagents: SubagentsSlice;
+  unread: UnreadSlice;
   ui: UiSlice;
 }
 
@@ -129,6 +146,7 @@ export const INITIAL_STATE: AppState = {
   board: { tasks: [], schedules: [], defaultTimezone: '' },
   approvals: { rows: [] },
   subagents: { runsByBotId: {} },
+  unread: { rows: {}, marks: {}, byBotId: {} },
   ui: { settingsTab: null, work: null, mobileMenuOpen: false, focusSchedulesSeq: 0 },
 };
 
@@ -208,4 +226,77 @@ export function applyRoute(route: Route): void {
     if (session === state.session && state.ui.settingsTab === route.settingsTab && state.ui.work === work) return state;
     return { ...state, session, ui: { ...state.ui, settingsTab: route.settingsTab, work } };
   });
+}
+
+// ------------------------------------------------------------------ 未读（R-08 / D200）
+//
+// 服务端只给「每只 Bot 的 DM 最近 entry seq」（`/api/unread` 的行，`activity` 事件里也是同一个形状）；
+// 「读到哪了」是本窗口自己的事，只存在 `localStorage`。三个入口都很薄，规则全在 `lib/unread.ts` 的纯函数里：
+// `applyUnreadRows()`（整表 / 推送）、`markActiveBotRead()`（切 Bot）、`pruneUnreadBots()`（别的窗口删了 Bot）。
+
+/** 两个记录逐键比较：值相同（`rows` 比引用、`marks` / `byBotId` 比数字）就算这一片没变，订阅者不被通知。 */
+function sameRecord(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  return keys.every((key) => a[key] === b[key]);
+}
+
+const sameUnread = (a: UnreadState, b: UnreadState): boolean =>
+  sameRecord(a.rows, b.rows) && sameRecord(a.marks, b.marks) && sameRecord(a.byBotId, b.byBotId);
+
+/** 写回 `localStorage`。`writeWatermarks` 自己吞掉配额 / 隐私模式的失败：徽标不是别的东西依赖的状态。 */
+function persistMarks(previous: Record<string, number>): void {
+  const marks = store.get().unread.marks;
+  if (marks !== previous) writeWatermarks(marks);
+}
+
+/**
+ * 首屏把 `localStorage` 里的水线读回内存（一次）。不读就等于把「已经读过」的记录丢掉 —— 每只 Bot 都会按满窗算。
+ * 必须在第一次 `applyUnreadRows(…, { replaceAll: true })` **之前**调用（`App` 的挂载 effect 早于 SSE 建连）。
+ */
+export function hydrateUnread(storage?: Storage): void {
+  const marks = readWatermarks(storage);
+  const before = store.get().unread.marks;
+  store.set((state) =>
+    sameRecord(state.unread.marks, marks) ? state : { ...state, unread: { ...state.unread, marks } },
+  );
+  persistMarks(before);
+}
+
+/**
+ * 收到一批未读行：**替换行 + 用本窗口水线重算**（`foldUnread()`），然后把水线写回 `localStorage`。
+ *
+ * `replaceAll: true` = 整表（`GET /api/unread`）；`false` = 只替换 `rows` 里出现的这些 Bot（`activity` 事件）。
+ * 两条路走同一个函数，所以「推送」与「刚好又拉了一次」算出来的数字逐字相同。
+ */
+export function applyUnreadRows(rows: readonly UnreadRow[], options: { replaceAll?: boolean } = {}): void {
+  const before = store.get().unread.marks;
+  store.set((state) => {
+    const unread = foldUnread({
+      ...state.unread,
+      incoming: rows,
+      replaceAll: options.replaceAll ?? false,
+      activeBotId: state.session.activeBotId,
+    });
+    return sameUnread(state.unread, unread) ? state : { ...state, unread };
+  });
+  persistMarks(before);
+}
+
+/**
+ * 切 Bot / 会话就绪：把当前 Bot 的水线推到它最新的 seq（消息就在眼前），所有条数按新水线重算。
+ * 只重算、不拉取 —— 红点要毫秒级消退，不能等下一次事件。
+ */
+export function markActiveBotRead(): void {
+  applyUnreadRows([], { replaceAll: false });
+}
+
+/** 别的窗口删了 Bot：丢掉不在清单里的行与水线（残留会让侧栏徽标与标题栏总数挂着幽灵数字）。 */
+export function pruneUnreadBots(botIds: readonly string[]): void {
+  const before = store.get().unread.marks;
+  store.set((state) => {
+    const unread = pruneUnread(state.unread, botIds, state.session.activeBotId);
+    return unread === state.unread ? state : { ...state, unread };
+  });
+  persistMarks(before);
 }

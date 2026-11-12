@@ -5,6 +5,10 @@
  * per-window state that nobody else can know about, so it lives in `localStorage` as a watermark per bot — the
  * newest entry seq that this window has already shown. Everything below is pure (except the two storage helpers,
  * which swallow every failure) so the rules are testable without React or a DOM.
+ *
+ * 两条来路（R-07 / R-08，D198 / D200）：`GET /api/unread` 的**整表**，和 SSE `activity` 事件里「受影响的那几只
+ * Bot」的行 —— 两者同形（`UnreadRow`），所以合并规则只有一条：**替换行 + 用本窗口水线重算**（`foldUnread()`）。
+ * 推送算出来的数字因此与「刚好又拉了一次」逐字相同，不存在第二套口径。
  */
 
 export const UNREAD_STORAGE_KEY = 'pibot:last_read_watermarks';
@@ -97,4 +101,86 @@ export function unreadCount(activity: BotActivity, watermark: number | undefined
   const count = activity.recentSeqs.filter((seq) => seq > mark).length;
   if (count > 0) return count;
   return activity.latestSeq > mark ? 1 : 0;
+}
+
+/** `GET /api/unread` 的一行，也是 `activity` 事件 `bots[]` 的一行（**同形**，两条投递路径）。 */
+export interface UnreadRow extends BotActivity {
+  botId: string;
+  conversationId: string;
+}
+
+/** 未读表的三样东西：本地已知的行、本窗口的水线、算好的条数（store 的 `unread` 片就是它）。 */
+export interface UnreadState {
+  rows: Record<string, UnreadRow>;
+  marks: Record<string, number>;
+  byBotId: Record<string, number>;
+}
+
+export interface FoldUnreadInput extends UnreadState {
+  incoming: readonly UnreadRow[];
+  /**
+   * `true`：`incoming` 是整表（`GET /api/unread`）→ 本地表换成它；
+   * `false`：`incoming` 只有**受影响**的 Bot（`activity`）→ 逐行替换，其它行留着。
+   */
+  replaceAll: boolean;
+  /** 当前打开的 Bot：消息就在眼前，水线推到最新、条数恒为 0。 */
+  activeBotId: string | null;
+}
+
+/**
+ * 收到一批行之后的新表：**替换行 + 重算条数**，不做别的。
+ *
+ * 条数仍走 `unreadCount()`（与轮询时同一个函数、同一份水线），所以「事件推来的」与「刚好又拉了一次」相等。
+ * 本窗口第一次见到某只 Bot（没有水线）时把它的现有历史记成已读：否则换一个浏览器打开，每只没点开过的 Bot
+ * 都挂一个「30+」，这个标记就没意义了。`activity` 也走这条规则 —— 等价性优先于「新 Bot 也亮一下」。
+ */
+export function foldUnread({ rows, marks, incoming, replaceAll, activeBotId }: FoldUnreadInput): UnreadState {
+  const nextRows: Record<string, UnreadRow> = replaceAll ? {} : { ...rows };
+  const nextMarks: Record<string, number> = { ...marks };
+  for (const row of incoming) {
+    nextRows[row.botId] = row;
+    if (!(row.botId in nextMarks)) nextMarks[row.botId] = row.latestSeq;
+  }
+  if (activeBotId && nextRows[activeBotId]) {
+    nextMarks[activeBotId] = Math.max(nextMarks[activeBotId], nextRows[activeBotId].latestSeq);
+  }
+  return { rows: nextRows, marks: nextMarks, byBotId: countRows(nextRows, nextMarks, activeBotId) };
+}
+
+/**
+ * 丢掉已经不存在的 Bot 的行与水线（别的窗口删了 Bot）：残留的行会让侧栏徽标与标题栏总数挂着幽灵数字。
+ *
+ * 水线也一起丢：同一个 id 重建的 Bot 会话是空的、seq 从 1 重来，留着旧水线（比新 seq 大）会让它永远不亮。
+ * 没有可丢的就返回同一个对象（订阅者一次也不被通知）。
+ */
+export function pruneUnread(state: UnreadState, keepBotIds: readonly string[], activeBotId: string | null): UnreadState {
+  const keep = new Set(keepBotIds);
+  const rows = Object.fromEntries(Object.entries(state.rows).filter(([botId]) => keep.has(botId)));
+  const marks = Object.fromEntries(Object.entries(state.marks).filter(([botId]) => keep.has(botId)));
+  const before = Object.keys(state.rows).length + Object.keys(state.marks).length;
+  const after = Object.keys(rows).length + Object.keys(marks).length;
+  if (before === after) return state;
+  return { rows, marks, byBotId: countRows(rows, marks, activeBotId) };
+}
+
+/** 标题栏那个数字：所有已知 Bot 的条数之和（逐行已把当前打开的 Bot 归零；负数与脏数据按 0，与侧栏同口径）。 */
+export function totalUnread(byBotId: Record<string, number>): number {
+  let total = 0;
+  for (const count of Object.values(byBotId)) {
+    total += Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+  }
+  return total;
+}
+
+/** 行 + 水线 → 每只 Bot 的条数（`foldUnread` / `pruneUnread` 共用；口径只在 `unreadCount()` 里）。 */
+function countRows(
+  rows: Record<string, UnreadRow>,
+  marks: Record<string, number>,
+  activeBotId: string | null,
+): Record<string, number> {
+  const byBotId: Record<string, number> = {};
+  for (const [botId, row] of Object.entries(rows)) {
+    byBotId[botId] = botId === activeBotId ? 0 : unreadCount(row, marks[botId]);
+  }
+  return byBotId;
 }

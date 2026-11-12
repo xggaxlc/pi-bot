@@ -122,7 +122,7 @@ CREATE TABLE usage_cursor (
 | W-j 的**结果卡** | **已落地**（S-a/S-b，D151） | `web/src/features/board/ScheduledReportCard.tsx`、`web/src/lib/scheduled-report-stack.ts` |
 | W-h 的**进展折叠** | **已落地**（C1-d 那一半） | `workCard.ts` 的 `WorkStageKind` 含 `'progress'` / `'round'`，`work-progress` 挂到已有卡上 |
 | W-i 继续交代 | **未做** | `WorkCard.tsx:85` 的 `canContinue` 只覆盖 `failureReason === 'turn_limit'`（撞轮次上限），不是 W-i；前端 grep 不到 `continueId` |
-| W-n 侧栏状态 / activity 事件 | **未做** | 只有 `GET /api/unread`（`src/routes/threads.ts:26`）+ 前端 60 秒轮询；`src/server.ts` 里没有 `activity` 事件名 |
+| W-n 侧栏状态 / activity 事件 | **已落地**（R-07 段 1 / D198 + R-08 / D200） | 后端在写路径推 SSE `activity`（`src/runtime/platform.ts` 的 `publishActivity`）；前端在 `web/src/lib/unreadFeed.ts` 收（`activity` 替换行 + 重连整拉），侧栏三态徽标 `botStatusOf()`、标题栏 `totalUnread()` |
 | W-l 记忆页 | **未做** | `web/src/features/settings/` 里没有 Memory* 文件；后端 `GET /api/memory/:scope` 已有 |
 | W-m 技能页 | **未做且阻塞** | 只有 `GET /api/skills/:botId`（`src/routes/skills.ts:12`），没有来源 / 文件清单 / 提升审批；K-b、K-d 未实现 |
 | W-g 的两档停止 | **一半** | 预览弹窗 + 回执已随 C1-c/D147 落地（`StopAllDialog.tsx` 读 `/api/bots/:id/stop-all/preview`）；**单条停止没有入口**（`WorkCard.tsx` / `RightTaskPanel.tsx` 里 grep 不到停止动作） |

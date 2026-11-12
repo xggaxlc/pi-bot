@@ -3609,3 +3609,24 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   第二条消息（这一轮里带了一次工具调用，所以是 2 次助手响应）之后**同一行**累加成 `input 5470 / output 132 / cache_read 9472 / cache_write 0 / cost 0.000928116 / calls 3`，`last_entry_id` 前进到 `24`。两次都是同一行（主键 `(day, bot_id, model)`），没有新行、没有覆盖。
 - **回滚**：revert 本提交即可（无表、无列、无版本号变更）。`usage_daily` 里已经记下的行**不要删**——它们是真实花费；旧代码本来就不读这两张表。
 - **风险**：① `afterRun` 不覆盖失败轮，靠终态口补；如果某条 run 既没走到终态交付、之后这个会话又再也不跑（例如进程在交付前崩溃），那段花费要等下一次成功的一轮才入账——差量会补回来，但 `day` 是补记那天的。② 压缩**重试**掉的尝试仍只有花费没有 entry，`calls` 因此是「至少」（D188 的口径，本段没动）。③ 取消 / 中止的账记在「那一刻」的墙钟上，跨零点时可能落在次日行。④ `estimated` 在真实例上是 1：这个网关不回报 provider 侧实价，`cost` 是按目录价估的（`MAX(estimated)` 的口径，D188 第 6 条）。
+
+### D200. 侧栏 Bot 状态徽标 + 标题栏未读数 + 摘掉未读轮询（R-08 / R-07 段 2）
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `feat/sidebar-status`；拆单 `docs/specs/remaining-work-plan.md` 的 R-08）
+- **背景**：D198（R-07 段 1）已经把 `activity` 事件推到写路径上，但**没人听**：前端仍是每 15 秒拉一次 `/api/unread`（落地时的间隔，规格写的 60 秒），`task` / `global` 事件后还各补一次去抖重拉（800ms）。侧栏也只有「N 条未读」一个数字，没有「这只 Bot 现在什么状态」的可读信号 —— 空闲、在跑、需要你处理三件事在人眼里都是「没说话」。
+- **决定**：
+  1. **摘掉轮询**：`web/src/app/App.tsx` 删掉 `UNREAD_POLL_MS`（15 秒）、那条 `setInterval`，以及 `task` / `global` 之后那次去抖补拉（`UNREAD_SSE_DEBOUNCE_MS`）。未读只剩两条来路，接线收进新文件 `web/src/lib/unreadFeed.ts` 的 `attachUnreadFeed()`：① `activity` → **替换行 + 用本窗口水线重算**（不拉取、不重连）；② `connected` → **每次（重）连上整拉一次** `/api/unread`（第一次是首屏的首拉，之后是断线兜底：EventSource 会自己重连，但断开期间的 `activity` 不补发）。**这条链上一个定时器都没有** —— 空闲 60 秒 `/api/unread` 请求数 = 0。
+  2. **口径不许有第二份**：行的合并与计数全在 `lib/unread.ts` 的 `foldUnread()`，它复用轮询时代就有的 `unreadCount()`（同一份水线、同一个函数）；`activity` 的行**原样收下**（`parseActivityRows()` 只做形状校验，坏行只丢那一行），不自己重算 `latestSeq` / `recentSeqs`。所以「事件推来的数字」与「刚好又拉了一次」逐字相同。
+  3. **未读进 store 成第七片** `unread: { rows, marks, byBotId }`：端点从 `App.tsx` 的 `useState` + `useRef` 挪进 `state.ts`（`hydrateUnread()` / `applyUnreadRows()` / `markActiveBotRead()` / `pruneUnreadBots()`）。三条理由：a) 侧栏与标题栏读**同一份**数；b) 单测能把一条事件对象**直接喂给 store** 再断言 0 → 1（不需要 DOM、不需要浏览器）；c) 已读水线首屏从 `localStorage` 一次读回内存，`localStorage` 退回「持久层」这一个职责。
+  4. **侧栏三态徽标**：`botStatusOf(unread, running)` —— 有未读 → 「需要你处理」；否则看板上有 `running` 工作项 → 「在跑」；都不满足 → 「空闲」。「需要你处理」优先（一只 Bot 可以同时在跑又有未读，这时先让人看未读）。判据与文案是纯导出（`botStatusOf()` / `BOT_STATUS_LABEL`），DOM 上带 `data-bot-status` 便于取证；`running` 沿用已有的 `runningBotIds`（看板 `status === 'running'` + 定时 `runningRunId`），不新起一路轮询。
+  5. **标题栏未读数**：`totalUnread(byBotId)`，**只在 > 0 时渲染**（0 条不留空壳），数字等于侧栏逐行之和（当前打开的 Bot 恒 0，所以它就是「别处还有多少条」）。
+  6. **别的窗口删了 Bot**：bootstrap 回来后 `pruneUnreadBots()` 把它的行**与水线一起**丢掉。只丢行不丢水线会埋一个死锁：同 id 重建的 Bot 会话是空的、seq 从 1 重来，旧水线比新 seq 大，那只 Bot 就永远不亮。
+- **不做**：`/api/unread` 路由与返回结构一字不改（老页面 + 断线兜底仍靠它）；不碰 `SettingsModal.tsx` / `features/settings/`（R-09 在改那里）；不加定时器、不加依赖、不动 `web/budget.json`；不做交互稿里那个「需要你处理」**列表层**（`features/inbox/NeedsYouList`，一行 = 一条未回答的决定 / 一条失败的工作）—— 本单只做**徽标判据**，列表层等有数据源再排。
+- **验证**（`test/web-render-sidebar-status.test.ts`，9 例，`renderUi` 真渲染）：
+  ① 三只 Bot（空闲 / 在跑 / 需要你处理）→ `>空闲<` / `>在跑<` / `>需要你处理<` 各出现一次，`data-bot-status` 三个值各一次；② 标题栏总数 0 时不渲染 `data-unread-total`，收到一条 `activity` 后为 1 才出现；③ 一条 `activity` 事件把 `byBotId` 从 0 推到 1，且 `fetch` 计数为 **0**；④ `connected` 两次（首连 + 重连）→ `pull` 恰好 2 次（重连补 1 次）、`activity` 不拉；⑤ 接线里 `setTimeout` / `setInterval` 计数 0，且 `App.tsx` 里没有 `UNREAD_POLL_MS`；⑥ 没有 Bot / 没有行时不渲染空壳。
+  **突变对照**：把「`connected` 整拉一次」删掉 → ④ 红（其余 8 例绿）；把「有未读」判成「在跑」→ ①② 红（其余 7 例绿）。
+  **真实例**（worktree + 独立数据目录 `/home/ubuntu/pi-bot-wt-data/wn-sidebar` + 端口 3230 + 假 provider + headless Chrome/CDP）：页面加载后侧栏是 `豆见 | 空闲`、`AI对话采集 | 在跑`、`北京国贸公寓 | 空闲`；页面开着时给第三只 Bot 发一条消息（助手回复落库 → `activity`）→ `北京国贸公寓 | 需要你处理 | 1`，标题栏出现 `1 条未读`；整段期间 `/api/unread` 的请求数 **1**（只有 `connected` 那次），**空闲 60 秒 0 次**。
+  **门禁**：`typecheck` / `check:web` / `npm test` / `test:empty-home` / `prompt:snapshot` 五条全绿；首屏 JS（gzip）见 `check:web` 的 budget 输出，仍在 `web/budget.json` 的 260 KiB 线内。
+- **回滚**：revert 本 PR（`web/src` 五个文件 + 一个新文件 + 一个 store 片 + 一个测试 + 文档；无后端改动、无表、无迁移、无配置）。回滚后 `activity` 事件没人听，前端回到 15 秒轮询那一版（同一提交里一起还原）。
+- **风险**：① **切 Bot 会重建 SSE** → 每次切 Bot 一次整拉（有意的：换 Bot 时本来就该是最新的；不切就 0 次）；② 事件不持久：丢一条要等下一次重连整拉才补上（D198 第 1 条风险的消费端，现在只有这一层兜底）；③ 「本窗口第一次见到某只 Bot 就把历史记成已读」这条老规则还在（换浏览器 / 新建 Bot 不会一上来挂 30+），与轮询时代等价，不是本单引入；④ `unread` 是第七片，`test/web-store.test.ts` 的冻结形状断言随之从 6 改 7 —— 那一行以后再加片就得改，是有意的刹车。

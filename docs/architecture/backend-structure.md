@@ -79,6 +79,8 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 - **只推 dm**：工作会话 / 定时 worker 没有侧栏行（D53），它们的 entry 变化推了也是假的。
 - **不持久**：事件只是快路径。`/api/unread` 仍在、语义与形状一字未改（老页面与断线重连都靠它），段 2 摘掉轮询之后
   由「重连时整拉一次」兜住丢失的事件。
+- **谁在听**（R-08 / D200）：`web/src/lib/unreadFeed.ts` 的 `attachUnreadFeed()` —— `activity` 只**替换行 + 用本窗口
+  水线重算**（不拉取、不重连），`connected` 时**整拉一次** `/api/unread`。这条链上没有定时器：空闲 60 秒的请求数是 0。
 
 ## 提示词文件（T-d）
 

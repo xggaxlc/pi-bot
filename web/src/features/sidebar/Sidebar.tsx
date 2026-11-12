@@ -57,6 +57,44 @@ export const sumUnread = (
   activeBotId: string | null,
 ): number => bots.reduce((total, bot) => total + unreadOfBot(bot.id, unreadByBot, activeBotId), 0);
 
+/** 侧栏每只 Bot 的状态（R-08 / W-n）：需要你处理 > 在跑 > 空闲。 */
+export type BotStatus = 'idle' | 'running' | 'needs-you';
+
+/** 三种状态的徽标文案。文案就是判据的名字：读屏与测试都按它断言。 */
+export const BOT_STATUS_LABEL: Record<BotStatus, string> = {
+  idle: '空闲',
+  running: '在跑',
+  'needs-you': '需要你处理',
+};
+
+/** 徽标配色（文案在 `BOT_STATUS_LABEL`；颜色只是加速辨认，不是判据）。 */
+const BOT_STATUS_CLASS: Record<BotStatus, string> = {
+  idle: 'bg-white/70 text-zinc-500 border-zinc-200/90',
+  running: 'bg-emerald-50 text-emerald-700 border-emerald-200/80',
+  'needs-you': 'bg-rose-50 text-rose-700 border-rose-200/80',
+};
+
+/**
+ * 一只 Bot 的状态。判据只有两条（R-08 规格）：
+ * - 有未读（本窗口还没看过的助手回复 / 回执 = 侧栏那一行 > 0）→ **需要你处理**；
+ * - 否则看板上有 `running` 的工作项 → **在跑**；
+ * - 都不满足 → **空闲**。
+ *
+ * 「需要你处理」优先于「在跑」：一只 Bot 可以同时在跑又有未读，这时先让人看未读。
+ */
+export function botStatusOf(unread: number, running: boolean): BotStatus {
+  if (unread > 0) return 'needs-you';
+  return running ? 'running' : 'idle';
+}
+
+/** 徽标上的一句话（`title`）：把判据说出来，不只靠颜色。 */
+export const botStatusHint = (status: BotStatus, unread: number): string =>
+  status === 'needs-you'
+    ? `需要你处理：${formatUnreadCount(unread)} 条未读`
+    : status === 'running'
+      ? '在跑：看板上有正在执行的工作'
+      : '空闲：没有未读，也没有在跑的工作';
+
 interface SidebarProps {
   version?: string;
   bots: BotConfig[];
@@ -207,6 +245,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const isActive = bot.id === activeBotId;
     const running = isBotActive(bot.id);
     const unread = unreadOfBot(bot.id, unreadByBot, activeBotId);
+    const status = botStatusOf(unread, running);
     const unreadLabel = `${formatUnreadCount(unread)} 条未读`;
 
     const pendingApprovalsCount = pendingApprovalsByBotId.get(bot.id) ?? 0;
@@ -242,6 +281,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="flex-1 min-w-0">
             <div className="text-xs font-medium flex min-w-0 items-center gap-1.5">
               <span className="min-w-0 truncate">{bot.name}</span>
+              {/* 状态徽标（R-08）：空闲 / 在跑 / 需要你处理。文案在 `BOT_STATUS_LABEL`，判据在 `botStatusOf()`。 */}
+              <span
+                data-bot-status={status}
+                title={botStatusHint(status, unread)}
+                className={`shrink-0 whitespace-nowrap px-1.5 py-0.2 rounded-full text-[10px] font-medium border ${BOT_STATUS_CLASS[status]}`}
+              >
+                {BOT_STATUS_LABEL[status]}
+              </span>
               {unread > 0 && (
                 // 只靠颜色不行：`aria-label` 把条数说出来，读到红色也读得到数字。
                 <span
