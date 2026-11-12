@@ -33,6 +33,8 @@ export interface RightTaskPanelProps {
   availableModels?: ModelInfo[];
   /** 当前激活会话 ID，用于拉取 Bot 记忆用量。 */
   conversationId?: string | null;
+  /** 开发者视图开关（`ui.showTools`）：关着时「本轮提示词」不渲染、也不拉。 */
+  developerMode?: boolean;
 }
 
 export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
@@ -54,6 +56,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
   liveState,
   availableModels = [],
   conversationId,
+  developerMode = false,
 }) => {
   if (!open) return null;
 
@@ -142,6 +145,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
             liveState={liveState}
             activeBot={activeBot}
             availableModels={availableModels}
+            developerMode={developerMode}
           />
 
           {/* 第 5 位：TopicsSection（历史话题） */}

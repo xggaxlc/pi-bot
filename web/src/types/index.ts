@@ -245,6 +245,25 @@ export interface LiveStateView {
   compactionFailure?: { id?: string; trigger: string; error: string } | null;
 }
 
+/**
+ * 开发者视图的「本轮提示词」（T-i / R-18）：服务端从转录里读回的、最近一轮实际发给模型的正文。
+ *
+ * 前端**只显示**这一个字段，不拼、不裁、不修饰 —— 逐字对拍靠的就是这一条（`test/prompt-preview.test.ts`）。
+ */
+export interface PromptPreviewView {
+  conversationId: string;
+  /** 空态：`no-round` = 这个会话还没有跑过任何一轮；`unavailable` = 会话不可读。此时 `text` 缺省。 */
+  empty?: 'no-round' | 'unavailable';
+  /** 那一轮发给模型的正文（原样）。 */
+  text?: string;
+  /** 那一轮的时间（ms）；`0` = 记录里没有时间。 */
+  at: number;
+  /** 那一轮在会话里的 entry 序号（严格递增）。 */
+  seq?: number;
+  /** 谁发起的：用户 / 另一个 Bot / 平台注入。 */
+  origin?: 'user' | 'bot' | 'system';
+}
+
 export type TaskStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'timeout';
 
 export interface BoardTask {

@@ -1,13 +1,20 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Activity, AlertTriangle, Cpu, Gauge, RefreshCw, Zap } from 'lucide-react';
-import type { BotConfig, LiveStateView, ModelInfo, ThinkingLevel } from '../../types';
+import type { BotConfig, LiveStateView, ModelInfo, PromptPreviewView, ThinkingLevel } from '../../types';
+import { api } from '../../lib/api';
 import { formatTokens } from '../../components/ContextRing';
 import { InspectorSection } from './InspectorSection';
+import { PromptPreviewSection } from './PromptPreviewSection';
 
 interface RuntimeSectionProps {
   liveState?: LiveStateView | null;
   activeBot?: BotConfig | null;
   availableModels?: ModelInfo[];
+  /**
+   * 开发者视图开关（`ui.showTools`）。关着时「本轮提示词」既不发请求也不渲染 —— 普通视图的 DOM 里
+   * 一个字节都没有（判据：`test/prompt-preview.test.ts` 的反控）。
+   */
+  developerMode?: boolean;
 }
 
 const THINKING_LABELS: Record<ThinkingLevel, string> = {
@@ -24,6 +31,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
   liveState,
   activeBot,
   availableModels = [],
+  developerMode = false,
 }) => {
   const isRunning = Boolean(liveState?.running);
   const tokens = liveState?.contextTokens ?? 0;
@@ -57,6 +65,40 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
   // 压缩状态
   const activeCompactions = liveState?.compactions ?? [];
   const compactionFailure = liveState?.compactionFailure;
+
+  // 本轮提示词（T-i / R-18）：只在开发者视图里拉。一轮跑完（`running` 真→假）重拉一次 —— 那时提示词才换成新的。
+  const [promptPreview, setPromptPreview] = useState<PromptPreviewView | null>(null);
+  const [promptLoading, setPromptLoading] = useState(false);
+  const [promptError, setPromptError] = useState<string | null>(null);
+  const conversationId = liveState?.conversationId;
+  useEffect(() => {
+    if (!developerMode || !conversationId) {
+      setPromptPreview(null);
+      setPromptError(null);
+      setPromptLoading(false);
+      return undefined;
+    }
+    let cancelled = false;
+    setPromptLoading(true);
+    api<PromptPreviewView>(`/api/threads/${encodeURIComponent(conversationId)}/prompt-preview`)
+      .then((data) => {
+        if (cancelled) return;
+        setPromptPreview(data);
+        setPromptError(null);
+      })
+      .catch((error: Error) => {
+        // 不吞：这一块自己说明读失败，别的监控不受牵连。
+        if (cancelled) return;
+        setPromptPreview(null);
+        setPromptError(error?.message || '读取本轮提示词失败');
+      })
+      .finally(() => {
+        if (!cancelled) setPromptLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [developerMode, conversationId, isRunning]);
 
   return (
     <InspectorSection
@@ -165,6 +207,14 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
             </span>
           </div>
         </div>
+
+        {/* 5. 本轮提示词（只在开发者视图里出现） */}
+        <PromptPreviewSection
+          developerMode={developerMode}
+          preview={promptPreview}
+          loading={promptLoading}
+          error={promptError}
+        />
 
         {/* 4. 上下文压缩监控状态 */}
         <div className="pt-2 border-t border-zinc-100">
