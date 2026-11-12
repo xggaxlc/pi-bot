@@ -291,6 +291,32 @@ export function getMemoryScope(scope: MemoryScope, conversationId: string): Prom
   );
 }
 
+/** journal 的一天。`lines` 已由后端剥掉行尾注释（见 `src/routes/memory.ts` 的 journal 路由）。 */
+export interface MemoryJournalDay {
+  day: string;
+  lines: string[];
+}
+
+export interface MemoryJournalPayload {
+  scope: MemoryScope;
+  /** `…/memory/journal` 的绝对路径：空态里告诉人「看哪儿」。 */
+  dir: string;
+  /** 按天升序；页面要倒序，排序在展示层（`MemoryTab` 的 `sortJournalByDayDesc`）。 */
+  days: MemoryJournalDay[];
+}
+
+/** 记忆页（W-l）的 journal 只读面：没有它就没有「按日期浏览」这一半。 */
+export function getMemoryJournal(scope: MemoryScope, conversationId: string): Promise<MemoryJournalPayload> {
+  return api<MemoryJournalPayload>(
+    `/api/memory/${encodeURIComponent(scope)}/journal?conversationId=${encodeURIComponent(conversationId)}`,
+  );
+}
+
+/** Bot 的唯一 DM 会话 id（`ensureDmThread` 幂等）：记忆路由只认 `conversationId`，不认 botId。 */
+export function getBotThreadId(botId: string): Promise<{ conversationId: string }> {
+  return api<{ conversationId: string }>(`/api/bots/${encodeURIComponent(botId)}/thread`);
+}
+
 export function saveMemoryRaw(
   scope: MemoryScope,
   conversationId: string,

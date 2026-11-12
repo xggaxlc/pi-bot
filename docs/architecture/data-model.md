@@ -133,6 +133,8 @@
 
 前端记忆页（W-l）解析同一段注释：`web/src/lib/memoryMeta.ts` 的正则**逐字复刻** `ENTRY_META_SOURCE`，`parseMemoryMeta(text).body` 走 `bodyLength` 同一条流水线（切掉末尾 `<!-- topics -->` 段 → 剥注释 → 不 trim），`memoryBodyLength` 与 `bodyLength` 同口径。`test/memory-meta-parse.test.ts` 把前端正则与后端那行字面量逐字比、并按长度对拍 `bodyLength` —— **改规则必须两处同时改**，否则前端显示的「多大」会与后端的配额 / 淘汰判断各说一套。
 
+记忆页本体（W-l 段 2，`web/src/features/settings/MemoryTab.tsx`，D216）消费的就是段 1 这三个函数：条目只画 `parseMemoryMeta().body`，`day` / `src` / `pin` 从同一次解析里拿，字符数走 `memoryBodyLength`（不另算一遍）。`journal/*.md` 由 `GET /api/memory/:scope/journal` 这条只读路由读出来 —— journal 行的注释是 `m:<ISO 时间戳> src:<src>`（`appendJournalLine` 写的，与 L1 条目的 `m:<day> src:<src>` 不是一个形状），由后端 `journalHitLine` 剥掉，**前端不另写一份剥离规则**。
+
 ## Entry kinds
 
 `platform.toThreadEntry` 认 kind，不认正文。**禁止**用正则推断发给谁。

@@ -288,6 +288,7 @@ SQLite FTS5 `trigram` 分词器天然支持中英文子串匹配，但**对少�
 | 接口 / 组件 | 说明 |
 |---|---|
 | `GET /api/memory/:scope?conversationId=...` | 读取指定会话视角下的 `user` 或 `bot` 记忆详情、用量、主题文件列表与最近变更历史 `history` |
+| `GET /api/memory/:scope/journal?conversationId=...` | 记忆页的 journal 只读面（D216）：按天列出 `journal/*.md`（升序返回，倒序由页面决定），行尾注释已由 `journalHitLine` 剥掉；空目录返回 `days: []`，不建目录 |
 | `POST /api/memory/:scope/op` | UI 对单条 L1 记忆执行结构化 `add \| replace \| remove`（`source = 'ui'`），立即重冻对应会话快照 |
 | `PUT /api/memory/:scope` | UI 整篇编辑保存（`source = 'ui'`），自动同步 `<!-- topics -->` 索引并重冻快照 |
 | `GET / PUT / DELETE /api/memory/:scope/topics/:name` | UI 读取、创建/修改、删除 L3 `topics/*.md` 主题文件，同步 FTS 与 `<!-- topics -->` 索引 |
@@ -297,6 +298,7 @@ SQLite FTS5 `trigram` 分词器天然支持中英文子串匹配，但**对少�
 | `POST /api/threads/:id/refresh-memory` | 手动强制重冻单个会话的 `AppMemory` 快照 |
 | `web/src/features/inspector/CapabilitiesSection.tsx` | 右侧检查器「记忆与能力」面板，实时展示当前 Bot 的 L1 记忆字符进度条、条目数与 L3 主题数，点击打开管理弹窗 |
 | `web/src/features/dialogs/MemoryManagerModal.tsx` | 长期记忆可视化管理弹窗：支持 `Bot 记忆 / 用户档案` 切换、L1 卡片增删改与整篇编辑、L3 `topics/*.md` 编辑管理、变更历史一键回滚 |
+| `web/src/features/settings/MemoryTab.tsx` | 设置 · 「记忆」页签（R-10 段 2 / D216）：**只读**页面 —— L1 条目显示 `day` / `src` / `pin` 与字符数（正文一律是剥掉注释后的文本，注释原文不进 DOM），journal 按日期倒序、空目录给空态。编辑仍然只在 `MemoryManagerModal` 里 |
 
 ---
 

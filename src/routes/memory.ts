@@ -1,9 +1,13 @@
 // 记忆路由（D129 Step 3）：原 src/server.ts 的 `// ---- memory` 段整段搬来，行为不变。
 // 约定：这里只做路由注册，不含业务逻辑；路径、方法、状态码、query 名、请求/响应形状与搬家前逐字一致。
+import fs from 'node:fs';
+import path from 'node:path';
 import type { Hono } from 'hono';
 import { createLogger } from '../log.js';
+import { JOURNAL_DIR, journalDayOfPath, journalHitLine } from '../memory/journal.js';
 import type { MemoryOp, MemoryScope } from '../memory/store.js';
 import type { Platform } from '../runtime/platform.js';
+import { readText } from '../util/files.js';
 import { parseJsonBody } from './http.js';
 
 // 与 server.ts 同一个 logger 名字，日志行内容不变。
@@ -57,6 +61,52 @@ export function registerMemory(app: Hono, platform: Platform): void {
         maxTopics: limits.maxTopics,
         history: platform.memory.history(scope, bot),
       });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+
+  /**
+   * 记忆页（W-l 段 2 / R-10）的 journal 只读面：`bots/<id>/memory/journal/YYYY-MM-DD.md` 按天列出来。
+   *
+   * 为什么要这一条，老的四条都不行：`GET /api/memory/:scope` 读的是 L1 主文件（`fileFor()`），
+   * `…/topics/:name` 只认 `topics/` 下的文件名（`safeTopicName` 先 `basename`，`../journal/…` 走不出去），
+   * `/api/memory-search` 要 query 而且只返回拼好的一段文字，`GET /api/bots/:id` 只给主文件 —— 没有一条能
+   * 按天列出 journal。
+   *
+   * 这里只做两件别人不该重复的事：**列出**这些天、**剥掉每行末尾的注释**。剥注释复用
+   * `src/memory/journal.ts` 的 `journalHitLine`（journal 注释的唯一剥离规则，认的是
+   * `m:<ISO 时间戳> src:<src>`；与 L1 条目的 `m:<day> src:<src>` 不是一个形状，**别在前端另写一份**）。
+   * 条目日期 / 来源 / pin 的解析仍然只有前端 `web/src/lib/memoryMeta.ts` 一处。
+   * 顺序按天升序：页面要倒序，排序是展示层的事。
+   */
+  app.get('/api/memory/:scope/journal', async (c) => {
+    const scope = c.req.param('scope') as MemoryScope;
+    if (scope !== 'user' && scope !== 'bot') return c.json({ error: '未知作用域' }, 400);
+    const conversationId = c.req.query('conversationId');
+    if (!conversationId) return c.json({ error: 'conversationId 必填' }, 400);
+    try {
+      const { bot } = await platform.whoIs(conversationId);
+      // journal 与主文件同一个父目录（`store.fileFor()` 给的是 MEMORY.md / USER.md 的路径）。
+      const dir = path.join(path.dirname(platform.memory.fileFor(scope, bot)), JOURNAL_DIR);
+      let names: string[] = [];
+      try {
+        names = fs.readdirSync(dir);
+      } catch {
+        names = []; // 目录不存在 = 还没写过任何一天，不是错误（也不替它建目录）。
+      }
+      const days = names
+        .map((name) => ({ name, day: journalDayOfPath(path.join(dir, name)) }))
+        .filter((entry): entry is { name: string; day: string } => entry.day !== undefined)
+        .sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0))
+        .map(({ name, day }) => ({
+          day,
+          lines: readText(path.join(dir, name), '')
+            .split('\n')
+            .map((line) => journalHitLine(line, '') ?? '')
+            .filter((line) => line.length > 0),
+        }));
+      return c.json({ scope, dir, days });
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
     }

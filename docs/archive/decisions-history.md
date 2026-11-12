@@ -3909,6 +3909,29 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **回滚**：revert 本单（纯前端 + 测试 + 文档：一个新模块、一个新测试、两处文档；无表、无列、无接口、无事件、无配置）。段 2 若已引用 `parseMemoryMeta`，先合段 2 再一起回滚，否则段 2 会 import 不到。
 - **风险**：① 「同源」是靠一条测试守的，不是靠类型：后端若把 `ENTRY_META_SOURCE` 拆成两段拼接、或换个声明写法，指纹那条会红（**红是好事**，提醒两处一起改），但抓不到就退化成「指纹失效」而不是「不一致」——所以后端那行尽量保持一行 `String.raw`。② 传**整份文件**进来时 `body` 会把 `<!-- topics -->` 索引段一起切掉（与 `bodyLength` 一致）；段 2 要逐条渲染就该喂 `splitEntries` 的结果，那不是本模块的事。③ 「只有 day」这类半截注释在前端既不剥、也不显示日期 —— 真实数据不会出现；若以后放宽后端正则，这里必须同步（同一条指纹会提醒）。
 
+### D216. W-l 段 2：记忆页只读（`MemoryTab`）；journal 的注释在后端剥、倒序在展示层（R-10）
+
+- **日期**：2026-11-12
+- **状态**：已实现，待评审（分支 `feat/memory-tab` / PR #284；拆单 `docs/specs/remaining-work-plan.md` 的 R-10 段 2，段 1 是 D202）
+- **背景**：段 1（D202）把「怎么解析 / 怎么剥 / 怎么数」收成 `web/src/lib/memoryMeta.ts` 的三个纯函数，页面本身没做：设置里没有「记忆」页签，`MEMORY.md` 的日期 / 来源 / pin 在界面上看不见，`journal/*.md` 连入口都没有。落地时撞上两个规格没写死的口子：
+  1. **journal 一条 HTTP 面都没有**：`GET /api/memory/:scope` 读的是 L1 主文件（`fileFor()`）、`…/topics/:name` 被 `safeTopicName` 的 `basename` 挡在 `topics/` 里、`/api/memory-search` 要 query 且只返回拼好的一段文字、`GET /api/bots/:id` 也只给主文件。
+  2. **journal 行的注释不是 L1 条目那个形状**：`appendJournalLine()` 写的是 `<!-- m:2026-11-12T14:50:00.000Z src:ui -->`，而段 1 的正则（= 后端 `ENTRY_META_SOURCE`）要求 `m:<day>` 之后直接 `\s+src:` —— 所以 `stripMemoryMeta()` 对 journal 行**匹配不上**，只靠它做不到「注释原文不进 DOM」。
+- **决定**：
+  1. **profile 复用既有路由**：`GET /api/memory/:scope?conversationId=…` 的 `text` 就是带注释的原文，前端用 `parseMemoryMeta()` 逐条拆出 `{day,src,pinned}` 与正文；整份字符数用 `memoryBodyLength()` 现算（与后端 `bodyLength` 同口径，页面上的「x / limit」与后端配额判断不会各说一套）。
+  2. **journal 新增一条只读路由** `GET /api/memory/:scope/journal`（`src/routes/memory.ts`）：用 `journalDayOfPath` 认文件名（不认的跳过）、按天升序返回原始行、目录缺失返回 `days: []` 且**不建目录**。**为什么新造**：老四条都读不到 journal（见背景 1），这一处没有可复用的对象；路由只读、不加写口、`src/memory/**` 一行没动。
+  3. **注释剥离分层，规则仍然只有一条**：L1 条目在前端剥（`parseMemoryMeta`）；journal 行在**后端**剥，复用 `src/memory/journal.ts` 的 `journalHitLine`（journal 注释唯一的剥离规则，检索命中行也用它）。前端**不新增任何正则 / 剥离逻辑**。于是判据 ④ 在两层各有一条用例钉着：前端 `test/web-render-memory-tab.test.ts`（`m:<day>` 形状）、后端 `test/memory-journal-route.test.ts`（真 ISO 形状，响应里 `<!--` / `src:` 一个都不许有）。
+  4. **排序在展示层**：接口升序（数据口径），页面 `sortJournalByDayDesc()` 倒序（展示口径）——「按日期倒序」是页面的判据，不靠后端给什么顺序。
+  5. **页面结构照既有惯例**：`MemoryTabView` 纯展示（三态进、HTML 出，SSR 可测）+ `MemoryTab` 连服务（`/api/bots/:id/thread` 拿会话 id → 并发拉 profile 与 journal）。整页是设置的第 13 个页签，走 `lazy(() => import('./MemoryTab'))` 独立 chunk；`SETTINGS_TABS`（hash 路由）同步加 `'memory'`，`test/web-render-usage.test.ts` 的页签数守卫 12 → 13（那条断言自己写着「新增页签必须先改这条断言」）。
+  6. **缺省口径**：`src` 为空（M-c 之前的老条目根本没有注释）显示 `—` 不是 `undefined`；journal 空目录给一句人话 + 目录路径；半截注释（只有 day / 只有 src）按段 1 的拍板「不算注释、不剥、不崩」，页面照常渲染。
+- **不做**：不给记忆页加编辑（编辑仍在 `MemoryManagerModal`，本单是**只读**页）；不做 `user` / `bot` 作用域切换（规格说 profile = `MEMORY.md` 主文件，那就是 bot 作用域；`USER.md` 已有自己的入口）；不改 `src/memory/**`；不改 `web/budget.json`（没有上调）；不碰 `prompts/**`。
+- **验证**（jp-arm，worktree `/home/ubuntu/pi-bot-wt/memory-tab`，rebase 到 `origin/master @ 335d2b2`）：
+  - **判据 ④ 的实测**（`test/web-render-memory-tab.test.ts`）：DOM 里不含 `<!-- m:`、不含 `src:tool`、不含 `<!-- topics -->`（夹具含 `<!-- m:2026-11-10 src:tool pin -->` 与一段 `<!-- topics -->` 索引）。**SSR 会把 `<` 转义成 `&lt;`**，所以断言前先还原实体 —— 不还原的话一份脏 DOM 也会「通过」（假绿），这条写在用例头里。
+  - **突变对照两次**：① 把条目那次 `parseMemoryMeta()` 换成直接画原文 → 判据 ④ 那例红（`注释进了 DOM：<div …`）、`pin` 那例也红（`0 !== 1`），7 过 2 挂；还原 → 9/9 绿。② 把 `sortJournalByDayDesc()` 的比较反过来 → 只有倒序那例红（断言消息 `新的在上面`，actual / expected 正好互换），8 过 1 挂；还原 → 9/9 绿。
+  - **首屏 A/B**（同一 worktree，改动前的干净树 vs 改动后）：入口 **64.3 → 64.3** KiB、首屏 JS 合计 **231.0 → 231.0** KiB、CSS **11.4 → 11.4** KiB、最大懒加载 **38.4 → 38.5** KiB（设置弹窗只多一行 `lazy` + 一个分支）。新页面是独立 chunk：`MemoryTab-*.js` 6700 B / gz 2635 B（2.6 KiB）。`web/budget.json` 一个数没动。
+  - **真实例**（3244，真 HTTP，不是 mock）：`POST /api/memory/bot/op` 写两条 → `MEMORY.md` 原文是 `生产端口是 3210。 <!-- m:2026-11-12 src:ui pin -->\n§\n…`（used=24），`GET /api/memory/bot/journal` 返回 `days=2`（`2026-11-11, 2026-11-12` 升序），整个响应 `含 <!-- : false 含 src: : false`，手写那天的行是 `["09:02 手写的一天"]`。
+  - **五条门禁**（`flock -w 2400 /tmp/pi-bot-gates.lock nice -n 10`）：`typecheck` 退出 0；`check:web` 通过（四行数字见上）；`npm test` **1589 例全过**（422.1 s）；`test:empty-home` **1589 例全过**（348.3 s）；`prompt:snapshot` 「5 个场景与快照一致，全部在预算内」（14012 / 14255 / 13835 / 14152 / 14237，预算 16125 / 16368 / 15948 / 16265 / 16350）。
+- **回滚**：revert 本 PR（1 个新组件、2 个新测试、4 处接线、1 条只读路由、文档若干）。无表、无列、无迁移、无依赖变更；`MEMORY.md` / `journal/*.md` 一个字节没动；旧前端不认识这条路由也不受影响。
+- **风险**：① 页面是「打开时读一次」的只读视图，没有实时刷新（记忆被写后要手动「重新读取」或重开页签）—— 与 `MemoryManagerModal` 一致，本单没做订阅；② `src` 的人话映射是前端一张小表（`tool` → 「Bot 工具」…），后端新增取值会原样显示（不崩、不翻译）；③ 判据 ④ 在 journal 一侧依赖后端那条 `journalHitLine`：有人把路由改回返回原始文本，或把 `appendJournalLine` 的时间戳改成 `m:<day>`，`test/memory-journal-route.test.ts` 会红（前者红在「不许出接口」，后者红在夹具断言），别只改一侧；④ 页签按工单要求加在 `TABS` **末尾**，侧栏里「记忆」排在「关于」后面 —— 想挪位置只改数组顺序（`SETTINGS_TABS` 与页面无关，但 `test/web-render-usage.test.ts` 的页签数守卫要跟着看）。
 ### D211. 「页面刚打开就发消息，助手回复已落库、页面一直停在『正在生成回复…』」：首屏加载只增不删 + `connected` 按 seq 增量补拉
 
 - **日期**：2026-11-12

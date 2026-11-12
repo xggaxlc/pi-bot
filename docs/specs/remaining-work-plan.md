@@ -29,7 +29,7 @@
 | R-07 | W-n 未读改推送：`activity` 事件替代 60 秒轮询 | P2 | 1.0 人日（2 段） | — | `src/runtime/live-view.ts`、`src/server.ts`（SSE 事件名）、`web/src/store/createStore.ts`、`web/src/lib/unread.ts`、`test/unread-activity.test.ts`（新） | ① 空闲 60 秒，`/api/unread` 请求数为 **0**（stub fetch 计数，`pollSchedule.ts` 的定时器不再排这个）；② 一条助手回复后侧栏未读数 +1，**不重连** SSE；③ `/api/unread` 路由保留（回归：老页面仍能拿数） | 07-web W-n、07-web-ux |
 | R-08 | W-n 侧栏 Bot 状态 + 需要你处理 + 标题栏未读数 | P2 | 1.0 人日（2 段） | R-07 | `web/src/features/sidebar/*`、`web/src/App.tsx`、`test/web-render-sidebar-status.test.ts`（新） | `renderUi`：给 3 个 Bot（空闲 / 在跑 / 需要你处理）断言三种徽标文案；标题栏未读数只在总数 > 0 时出现；无数据时不渲染空壳 | 07-web W-n |
 | R-09 | W-j 全局定时任务页（暂停 / 恢复 / 立即运行 / 送达方式） | P2 | 1.5 人日（3 段） | —（S-a/S-b 已合，D151） | `web/src/features/settings/ScheduleTab.tsx`（新）、`SettingsModal.tsx`、`web/src/lib/scheduleRun.ts`、`test/web-render-schedule-tab.test.ts`（新） | ① `renderUi` 列出 3 条计划，`paused` 那条的按钮是「恢复」不是「暂停」；② 四个动作各只打一次对应路由（stub 计数），`/api/schedules/:id/runs` 只在展开时拉；③ 结果卡（`ScheduledReportCard`）现有测试不改 | 07-web W-j |
-| R-10 | W-l 记忆页（profile / journal / 条目日期与来源） | P2 | 2.0 人日（3 段） | —（**M-b/c/d 已全部落地**，见 §7） | `web/src/features/settings/MemoryTab.tsx`（新）、`web/src/lib/memoryMeta.ts`（新）、`SettingsModal.tsx`、`test/memory-meta-parse.test.ts`（新）、`test/web-render-memory-tab.test.ts`（新） | ① `<!-- m:2026-11-10 src:tool pin -->` 解析成 `{day,src,pinned}`，`src` 缺省不崩；② 剥注释后的正文与 `store.ts` 的 `bodyLength` 同口径（夹具对拍）；③ journal 页按日期倒序列出，空目录显示空态；④ 不把注释原文画进气泡 | 07-web W-l、02-spec-memory |
+| R-10 | W-l 记忆页（profile / journal / 条目日期与来源） | P2 | 2.0 人日（3 段） | 分段落地：**段 1 已合（D202，`335d2b2` / #276，`web/src/lib/memoryMeta.ts` 的解析 / 剥离纯函数）**；**段 2 已合（D216，`6b5eaad` / #284，`MemoryTab.tsx` 记忆页 + `GET /api/memory/:scope/journal`）** —— M-b/c/d 已全部落地，见 §7 | `web/src/features/settings/MemoryTab.tsx`（新）、`web/src/lib/memoryMeta.ts`（新）、`SettingsModal.tsx`、`test/memory-meta-parse.test.ts`（新）、`test/web-render-memory-tab.test.ts`（新） | ① `<!-- m:2026-11-10 src:tool pin -->` 解析成 `{day,src,pinned}`，`src` 缺省不崩；② 剥注释后的正文与 `store.ts` 的 `bodyLength` 同口径（夹具对拍）；③ journal 页按日期倒序列出，空目录显示空态；④ 不把注释原文画进气泡 | 07-web W-l、02-spec-memory |
 | R-11 | W-m 技能页（来源 / 文件清单 / `skill_save` 产物标记 / 提升审批）（**D195：暂缓**） | ~~P3~~ **暂缓** | 1.5 人日 | **K-b / K-d 未实现**（现在只有 `GET /api/skills/:botId` 一条只读路由，`src/routes/skills.ts:12`） | 待 K-b/K-d 定；预估 `web/src/features/settings/SkillsTab.tsx`、`src/routes/skills.ts` | 依赖未齐，**不排期**；K-b 落地后按「来源枚举 + 文件清单条数 + 提升需审批卡确认」三条写判据 | 07-web W-m、04-spec-skills |
 | R-12 | W-g 剩余：单条停止（第二档） | P2 | 1.0 人日（2 段） | 规格缺口，见 §3.5 | `web/src/features/board/WorkCard.tsx`、`web/src/lib/stoppableCount.ts`、`src/routes/tasks.ts`、`test/stop-single.test.ts`（新） | 单条停只影响目标行：同会话另外两条 `running` 仍是 `running`；inbound 行停完后 `stoppableCount` 归零；「全部停止」现有用例不改 | 07-web-ux §3.4、07-web W-g |
 | R-13 | 状态收口：把已落地的项写回 ROADMAP / 00-overview | P2 | 0.5 人日（1 段） | — | `docs/ROADMAP.md`、`docs/archive/refactor/00-overview.md` | `ROADMAP.md` 里不再出现「M-b…M-e 未开始」「W-c/W-e/W-w 未开始」；`00-overview.md` 第 29 行不再写 G-2/G-3「待评审」；`node scripts/check-docs-links.mjs` 0 broken | 本篇 §7 |
@@ -123,7 +123,7 @@ CREATE TABLE usage_cursor (
 | W-h 的**进展折叠** | **已落地**（C1-d 那一半） | `workCard.ts` 的 `WorkStageKind` 含 `'progress'` / `'round'`，`work-progress` 挂到已有卡上 |
 | W-i 继续交代 | **未做** | `WorkCard.tsx:85` 的 `canContinue` 只覆盖 `failureReason === 'turn_limit'`（撞轮次上限），不是 W-i；前端 grep 不到 `continueId` |
 | W-n 侧栏状态 / activity 事件 | **已落地**（R-07 段 1 / D198 + R-08 / D200） | 后端在写路径推 SSE `activity`（`src/runtime/platform.ts` 的 `publishActivity`）；前端在 `web/src/lib/unreadFeed.ts` 收（`activity` 替换行 + 重连整拉），侧栏三态徽标 `botStatusOf()`、标题栏 `totalUnread()` |
-| W-l 记忆页 | **未做** | `web/src/features/settings/` 里没有 Memory* 文件；后端 `GET /api/memory/:scope` 已有 |
+| W-l 记忆页 | **已落地**（R-10 段 2 / D216） | `web/src/features/settings/MemoryTab.tsx`（设置第 13 个页签）：条目画 `parseMemoryMeta().body` 与 `day` / `src` / `pin`，journal 按日倒序、空目录给空态；profile 复用既有 `GET /api/memory/:scope`，journal 走新增的只读面 `GET /api/memory/:scope/journal`（行尾注释由后端 `journalHitLine` 剥）；`test/web-render-memory-tab.test.ts` + `test/memory-journal-route.test.ts` |
 | W-m 技能页 | **未做且阻塞** | 只有 `GET /api/skills/:botId`（`src/routes/skills.ts:12`），没有来源 / 文件清单 / 提升审批；K-b、K-d 未实现 |
 | W-g 的两档停止 | **一半** | 预览弹窗 + 回执已随 C1-c/D147 落地（`StopAllDialog.tsx` 读 `/api/bots/:id/stop-all/preview`）；**单条停止没有入口**（`WorkCard.tsx` / `RightTaskPanel.tsx` 里 grep 不到停止动作） |
 
@@ -394,10 +394,10 @@ curl -s -X DELETE http://127.0.0.1:3227/api/bots/g12probe -H 'Origin: http://127
 | `Usage.cost.totalFromProvider` 是「实报」标志 | `node_modules/@earendil-works/pi-ai/dist/types.d.ts:285-315` |
 | 上下文环 = `input+cacheRead+cacheWrite`，与用量总 token 不同式 | `src/runtime/live-view.ts:302-303` |
 | `cost` 今天只写 `work_items` 一列 | `src/runtime/routine-settle.ts:183-191` |
-| 设置页已有 11 个页签（含 `data`） | `web/src/features/settings/SettingsModal.tsx:69` |
+| 设置页已有 13 个页签（含 `data` / `schedule` / `memory`） | `web/src/features/settings/SettingsModal.tsx` 的 `TABS`；页签数守卫在 `test/web-render-usage.test.ts` |
 | M-b / M-c / M-d / M-e 已落地 | `src/memory/service.ts:219`、`src/memory/store.ts:98-122`、`src/memory/journal.ts:86`、`src/memory/distill.ts:880` |
 | W-c / W-e / W-w / W-f / W-h0 / W-k / W-j（卡）已落地 | `web/src/features/chat/{LiveBubble,ChatEntryRow}.tsx`、`web/src/lib/{stoppableCount,legacyTaskRef,workCard,workDecision}.ts`、`web/src/store/*`、`web/src/features/board/{WorkCard,DecisionCard,ScheduledReportCard}.tsx` |
-| W-i / W-n / W-l 未做；W-m 阻塞 | `WorkCard.tsx:85` 的 `canContinue` 只覆盖 `turn_limit`；`src/routes/threads.ts:26` 只有轮询式 `/api/unread`、`src/server.ts` 无 `activity` 事件；`web/src/features/settings/` 无 Memory*；`src/routes/skills.ts:12` 只有 `GET` |
+| W-i 未做；W-n / W-l 已落地；W-m 阻塞 | `WorkCard.tsx:85` 的 `canContinue` 只覆盖 `turn_limit`（W-i 仍未做）；W-n 见 R-07 / R-08（SSE `activity`）；W-l 见 R-10（`web/src/features/settings/MemoryTab.tsx`）；`src/routes/skills.ts:12` 只有 `GET` |
 | G-2 已修（D141 / PR #108） | `test/resolve-cwd.test.ts` |
 | G-3 已修（D138 / P-h） | `src/cli/update.ts:330`、`:568`、`:580`、`:655`、`:700`；`test/upgrade-guard.test.ts` |
 | `fallbackModel` 不存在 | `grep -rn fallbackModel src/` → 无结果 |
@@ -421,7 +421,7 @@ R-13 的产出：把 R-01…R-18 的**现状**按 master 上的提交与文件�
 | R-07 | **已完成**（两段） | 段 1 `daa7e1e`（#265：SSE `activity`，D198）；段 2 并进 R-08 `8f71179`（#266：摘掉未读轮询，D200）；`test/unread-activity.test.ts` |
 | R-08 | **已完成** | `8f71179`（#266，D200）：`web/src/lib/unread.ts` 的 `botStatusOf()` / `totalUnread()`、侧栏三态徽标、标题栏总未读；`test/web-render-sidebar-status.test.ts` |
 | R-09 | **已完成** | `69b435a`（#267，D199）：`web/src/features/settings/ScheduleTab.tsx`、`web/src/lib/scheduleTab.ts`；`test/web-render-schedule-tab.test.ts` |
-| R-10 | **未开始** | `web/src/features/settings/` 没有 `MemoryTab.tsx`，`web/src/lib/memoryMeta.ts` 也不存在；后端 `GET /api/memory/:scope` 已有 |
+| R-10 | **已完成**（两段） | 段 1 `335d2b2`（#276，D202）：`web/src/lib/memoryMeta.ts` —— `MEMORY_META_SOURCE` 逐字复刻后端 `ENTRY_META_SOURCE`，`parseMemoryMeta` / `stripMemoryMeta` / `memoryBodyLength` 与 `bodyLength` 同一条流水线，`test/memory-meta-parse.test.ts` 9 例；段 2 `6b5eaad`（#284，D216）：`web/src/features/settings/MemoryTab.tsx`（设置第 13 个页签，独立懒加载 chunk）、`SettingsModal.tsx` / `store/route.ts` 接线、`GET /api/memory/:scope/journal` 只读路由（复用 `journalHitLine` 剥 journal 行注释，不另写规则）、`test/web-render-usage.test.ts` 的页签数守卫 12 → 13；`test/web-render-memory-tab.test.ts` 9 例 + `test/memory-journal-route.test.ts` 4 例 |
 | R-11 | **暂缓**（D195） | 没有实现提交；D195 写明不排期 |
 | R-12 | **已完成**（2026-11-12，PR #269） | D203：判定 / 文案 / 路由收在 `web/src/lib/workStop.ts` 一处，`WorkCard` 出「停止这一条」（`data-work-stop`），`test/stop-single.test.ts` 5 例（含「三条 running 停中间那条、另外两条仍 running」的正控与两次突变对照）。**复用既有的 `POST /api/tasks/:id/cancel`，后端一行没改** —— §3.5 问的三件事落地形状：接口就是这条老路由、回执写看板行 `progress`、与 `stopAllWork` 是两条独立写口（单条只碰目标子树）；口径写进 `docs/bot-collaboration-v2.md` |
 | R-13 | **本单** | 本 PR |
