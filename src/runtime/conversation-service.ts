@@ -19,7 +19,7 @@ import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BoardTask, BotConfig } from '../domain/types.js';
 import { executionConversationId } from '../domain/types.js';
-import { createLogger } from '../log.js';
+import { createLogger, runWithLogContext } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
 import { AppThread } from './docs.js';
 import type { ThreadDoc } from './docs.js';
@@ -281,58 +281,64 @@ export class ConversationService {
     threadId?: string;
     files?: IncomingFile[];
   }): Promise<{ conversationId: string; submissionId: string; interruptedTasks: number }> {
-    // Refuse **before** creating a DM or submitting anything (G-14, D152): a data directory with no provider
-    // configured used to accept the message and fail later inside the run with an English provider error, which
-    // is neither actionable nor visible at send time. `bot.model` still wins, so a bot pinned to a catalog id with
-    // no `models.json` keeps working exactly as before.
-    const bot = this.deps.store.getBot(input.botId);
-    if (bot && !bot.model && !this.deps.models.defaultModelRef()) throw new NoModelConfiguredError();
-    const conversation = input.threadId
-      ? await this.deps.harness().conversation(conversationIdOf(input.threadId), ctx)
-      : await this.deps.threads.ensureDmThread(input.botId);
-    if (!conversation) throw new Error(`会话不存在: ${input.threadId}`);
-    const conversationId = conversationKey(conversation.id);
-    this.subscribe(conversationId);
-    // A dm handed out by `ensureDmThread` already synced; a thread opened by id did not.
-    if (input.threadId) await this.deps.threads.ensureAgentChange(conversationId);
-    // No memory refresh here on purpose (D47). The snapshot is what the provider's prompt cache keys on, so
-    // re-freezing it on every user message threw that cache away for nothing: a memory the bot just wrote is
-    // already visible to it in the tool result. Re-freezing happens at the moments the prompt changes anyway
-    // (reset, compaction, a settings/persona change, the user editing memory) and before a dispatch (D37).
+    // R-15（D205）：这次发送写出的每一行日志都带 `botId`；会话要到下面才解析出来，所以先开一层只带 botId 的
+    // 作用域，拿到 conversationId 之后再套一层（内层与外层**合并**）。`threadId` 由调用方给时外层就已经两个都有。
+    return await runWithLogContext({ botId: input.botId, conversationId: input.threadId }, async () => {
+      // Refuse **before** creating a DM or submitting anything (G-14, D152): a data directory with no provider
+      // configured used to accept the message and fail later inside the run with an English provider error, which
+      // is neither actionable nor visible at send time. `bot.model` still wins, so a bot pinned to a catalog id with
+      // no `models.json` keeps working exactly as before.
+      const bot = this.deps.store.getBot(input.botId);
+      if (bot && !bot.model && !this.deps.models.defaultModelRef()) throw new NoModelConfiguredError();
+      const conversation = input.threadId
+        ? await this.deps.harness().conversation(conversationIdOf(input.threadId), ctx)
+        : await this.deps.threads.ensureDmThread(input.botId);
+      if (!conversation) throw new Error(`会话不存在: ${input.threadId}`);
+      const conversationId = conversationKey(conversation.id);
+      return await runWithLogContext({ conversationId }, async () => {
+        this.subscribe(conversationId);
+        // A dm handed out by `ensureDmThread` already synced; a thread opened by id did not.
+        if (input.threadId) await this.deps.threads.ensureAgentChange(conversationId);
+        // No memory refresh here on purpose (D47). The snapshot is what the provider's prompt cache keys on, so
+        // re-freezing it on every user message threw that cache away for nothing: a memory the bot just wrote is
+        // already visible to it in the tool result. Re-freezing happens at the moments the prompt changes anyway
+        // (reset, compaction, a settings/persona change, the user editing memory) and before a dispatch (D37).
 
-    // Interrupt stops the current run, then sends this text as a normal follow-up. Abort also
-    // drops anything still queued, so those items are put back behind the new message.
-    // A tool waiting on approval never goes idle, so those prompts are declined as abort starts.
-    const prepared = await this.prepareUserInput(input.botId, input.text, input.files ?? []);
+        // Interrupt stops the current run, then sends this text as a normal follow-up. Abort also
+        // drops anything still queued, so those items are put back behind the new message.
+        // A tool waiting on approval never goes idle, so those prompts are declined as abort starts.
+        const prepared = await this.prepareUserInput(input.botId, input.text, input.files ?? []);
 
-    if (input.mode === 'interrupt') {
-      // Stop the run and recover whatever the abort dropped (D118). The new text goes first, the recovered
-      // items behind it, in their original order.
-      const { interrupted, withdrawn } = await this.abortWithQueueRecovery(conversation, conversationId);
-      const submission = await conversation.submit(
-        {
-          type: 'input',
-          content: prepared.content,
-          whenBusy: 'followUp',
-          entry: { kind: 'app.chat', data: prepared.entry },
-        },
-        ctx,
-      );
-      await this.requeueWithdrawn(conversation, withdrawn, ctx);
-      await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
-      return { conversationId, submissionId: String(submission.id), interruptedTasks: interrupted.length };
-    }
+        if (input.mode === 'interrupt') {
+          // Stop the run and recover whatever the abort dropped (D118). The new text goes first, the recovered
+          // items behind it, in their original order.
+          const { interrupted, withdrawn } = await this.abortWithQueueRecovery(conversation, conversationId);
+          const submission = await conversation.submit(
+            {
+              type: 'input',
+              content: prepared.content,
+              whenBusy: 'followUp',
+              entry: { kind: 'app.chat', data: prepared.entry },
+            },
+            ctx,
+          );
+          await this.requeueWithdrawn(conversation, withdrawn, ctx);
+          await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
+          return { conversationId, submissionId: String(submission.id), interruptedTasks: interrupted.length };
+        }
 
-    const submission = await conversation.submit(
-      {
-        type: 'input',
-        content: prepared.content,
-        whenBusy: input.mode ?? 'followUp',
-        entry: { kind: 'app.chat', data: prepared.entry },
-      },
-      ctx,
-    );
-    return { conversationId, submissionId: String(submission.id), interruptedTasks: 0 };
+        const submission = await conversation.submit(
+          {
+            type: 'input',
+            content: prepared.content,
+            whenBusy: input.mode ?? 'followUp',
+            entry: { kind: 'app.chat', data: prepared.entry },
+          },
+          ctx,
+        );
+        return { conversationId, submissionId: String(submission.id), interruptedTasks: 0 };
+      });
+    });
   }
 
   /** The queued inputs abort is about to drop, including image parts a text-only copy would lose. */
@@ -490,13 +496,16 @@ export class ConversationService {
   }
 
   async abortThread(conversationId: string): Promise<void> {
-    const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
-    if (!conversation) return;
-    // The stop button stops the current round only. Queued hand-offs are closed (D42) and every other queued
-    // message is put back — a stop must not swallow a reply the user is waiting for (D118).
-    const { interrupted, withdrawn } = await this.abortWithQueueRecovery(conversation, conversationId);
-    await this.requeueWithdrawn(conversation, withdrawn, ctx);
-    await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
+    // R-15（D205）：停这一轮写出的日志带会话；`botId` 由线程缓存顺手带上（没有就不写空串）。
+    return await runWithLogContext({ conversationId, botId: this.deps.threads.botIdOf(conversationId) }, async () => {
+      const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
+      if (!conversation) return;
+      // The stop button stops the current round only. Queued hand-offs are closed (D42) and every other queued
+      // message is put back — a stop must not swallow a reply the user is waiting for (D118).
+      const { interrupted, withdrawn } = await this.abortWithQueueRecovery(conversation, conversationId);
+      await this.requeueWithdrawn(conversation, withdrawn, ctx);
+      await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
+    });
   }
 
   /**

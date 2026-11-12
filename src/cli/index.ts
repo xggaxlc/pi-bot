@@ -23,6 +23,8 @@ pi-bot CLI - 生产运维与多平台守护管理工具 (v${CLI_VERSION})
                        选项:
                          -f, --follow     实时跟踪新增日志
                          -n <number>      显示末尾行数 (默认: 50)
+                         --work <id>      只看该工单 / 会话的日志（匹配日志行里的
+                                          taskId / conversationId 键值，不匹配消息正文）
   start                通过平台守护启动服务 (macOS launchctl / Linux systemd)
   stop                 停止服务并等待运行时锁优雅释放
   restart              优雅重启服务
@@ -132,6 +134,7 @@ export async function main(args: string[]): Promise<void> {
     case 'logs': {
       let lines = 50;
       let follow = false;
+      let work: string | undefined;
 
       for (let i = 1; i < args.length; i++) {
         if (args[i] === '-f' || args[i] === '--follow') {
@@ -140,12 +143,16 @@ export async function main(args: string[]): Promise<void> {
           const n = parseInt(args[i + 1], 10);
           if (!Number.isNaN(n)) lines = n;
           i++;
+        } else if (args[i] === '--work' && args[i + 1]) {
+          work = args[i + 1];
+          i++;
         }
       }
 
       const logPath = locateLogFile();
-      console.log(`--- pi-bot 日志追踪 [${logPath ?? '未指定'}] ---`);
-      await tailLogs({ lines, follow });
+      const scopeText = work ? `，只看 --work ${work}` : '';
+      console.log(`--- pi-bot 日志追踪 [${logPath ?? '未指定'}]${scopeText} ---`);
+      await tailLogs({ lines, follow, work });
       if (follow) {
         // Keep process alive for tail
         await new Promise(() => {});

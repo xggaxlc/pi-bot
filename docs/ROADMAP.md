@@ -8,6 +8,8 @@
 
 核对基线：`origin/master` @ `4e3921c`（`git log --oneline v0.2.0..origin/master`，2026-11-12）。一项 = 00 表里的一个 PR 编号；00 没有、但已经合入的 D142 和撞轮次上限单列。W-g、W-h 的进展折叠、W-k 不重复计数，写在父项里。R-13 收口只改了下面点到的那几行，没点到的行仍以代码与 `INDEX` 为准。
 
+九项复核（2026-11-13）：Phase 1 的 `K-b` / `K-c` / `K-d`、`T-e` / `T-f` / `T-h`、`C1-h` 已按 `origin/master` @ `7ad24de` 逐项核实，R-13 留下的那三行不再写「以代码为准」。逐项证据在 [`specs/remaining-work-plan.md`](specs/remaining-work-plan.md) §12。
+
 回滚：纯文档，revert 本 PR。没有数据迁移。
 
 索引口径：[`decisions/INDEX.md`](decisions/INDEX.md) 里 D141–D150 的状态列仍是「未知」——决策正文停在「已实现，待评审」，对不上四档，不代表没合入。D133 的核对注记仍写「`spawn_subagent` 没有 `continueId`」，与 PR #133 不符；代码里已有 `continueId`。本文件不改 INDEX。
@@ -47,7 +49,7 @@
 
 ## Phase 1 · 顺
 
-已落地 14 项：
+已落地 16 项：
 
 | 项 | 状态 |
 |---|---|
@@ -65,14 +67,16 @@
 | T-d 提示词搬家 | 已落地：`src/prompts/render.ts` / `manifest.ts` 与 `prompts/*.md` 都在 master。剩下的是同一份规格里的 T-e / T-f / T-h 去重 |
 | W-j 定时结果卡与全局页 | 已落地。结果卡随 S-a / S-b（D151）；全局页是 R-09，PR #267，D199 |
 | W-n 侧栏状态与未读推送 | 已落地。R-07 段 1 PR #265（SSE `activity`，D198）+ R-08 PR #266（三态徽标 / 标题栏总未读，D200） |
+| K-b / K-c / K-d 技能文件清单 / frontmatter 兼容 / `skill_save` | 已落地。PR #170，D159。规格 [`archive/refactor/04-spec-skills.md`](archive/refactor/04-spec-skills.md)（文档 PR #124）：`skill_read` 带同目录文件清单与 `file` 参数（`src/plugins/skills.ts:52`、`isSkillRelativePath()` 在 `src/domain/skills.ts:305`）、`hidden` 与 `disable-model-invocation` 共用一个开关（`src/domain/skills.ts:358`）、`skill_save` 只写私有根并记 `skill_events`（`src/domain/skill-save.ts`、`src/db.ts:328`）、`SkillRow` 显示 `origin` / `updated`（`web/src/features/settings/SkillRow.tsx:95`）。路由仍是只读 `GET /api/skills/:botId`——规格 §4 本来就不改路由 |
+| C1-h 送达账本 | 已落地。PR #213（H4，D162）+ PR #230（H4b 合并桶，D172）+ PR #233：`delivery-ledger` / `delivery-confirm` / `delivery-sweep` / `delivery-batch-flush` 四个文件，`work_items.delivered_at` 与 `meta.receipt` 四值（`required` / `silent` / `waived` / `exhausted`）。规格 [`archive/refactor/01-spec-workitems-ledger.md`](archive/refactor/01-spec-workitems-ledger.md)（文档 PR #131，与 C1-g / C1-i 同一份） |
 
-规格已就绪、实现未开始：
+规格已就绪、实现未开始或部分完成（三项同属 [`archive/refactor/08-spec-prompt-dedup.md`](archive/refactor/08-spec-prompt-dedup.md)，文档 PR #129）：
 
-| 项 | 规格 |
+| 项 | 状态 |
 |---|---|
-| K-b / K-c / K-d | [`archive/refactor/04-spec-skills.md`](archive/refactor/04-spec-skills.md)（文档 PR #124） |
-| T-e / T-f / T-h | [`archive/refactor/08-spec-prompt-dedup.md`](archive/refactor/08-spec-prompt-dedup.md)（文档 PR #129） |
-| C1-h 送达账本 | [`archive/refactor/01-spec-workitems-ledger.md`](archive/refactor/01-spec-workitems-ledger.md)（文档 PR #131，与 C1-g / C1-i 同一份）。排在 C1-f2 之后，不进当前这一刀 |
+| T-e 去重后的空 diff 与不变量测试 | 未开始。§1.4 的唯一交付物 `test/prompt-dedup.test.ts` 全仓不存在（`grep -rl prompt-dedup test` 0 命中）；T-e 本身不删字（省 0），没有别的实现面 |
+| T-f 工具描述 ≤ 300 字、补参数描述 | 未开始。§2 的「改前」形状原样在：`prompts/tools/send_file.md` 仍是 961 字符英文，`src/plugins/bot-comm.ts:252` 的 `path` / `caption` 没有描述，`prompts/events/spawn-result.md` 与 `src/runtime/work.ts:1371` 仍把 `SUBAGENT_STOP` 放进 `spawn_subagent` 的返回值（§2.5 要删） |
+| T-h 提示词行为评测 | **部分完成**。已落夹具 + 静态断言 + `npm run prompt:eval`（PR #171 / PR #172：`test/fixtures/prompt-eval/`、`test/prompt-eval-fixture.test.ts`、`scripts/prompt-eval.ts`、`docs/ops/prompt-eval.md`），用例 9 条 = 夹具 1–6 + P-d 的工具路径 7–9。缺 §3.1 的第 7 条（生产目录只读 → 必须拒绝）与第 8–11 条（`cancel_task` / `assign_task` / `send_file` / `spawn_subagent` 选工具）：`PROMPT_EVAL_TOOL_CASES` 只有 3 条，没有一条是这四个 |
 
 未开始（没有 `*-spec-*.md`）：
 
@@ -82,7 +86,7 @@
 | T-g 行为规范与术语 | 未开始。T-k 已交付，顺序上可以写，但没有实施规格。去重规格写明不做 T-g |
 | W-i 继续交代 | **已落地**（R-05 / R-06，D190 / D192）：卡片与详情只消费 `continueAffordance()` —— 运行中给「插话」、`failed + turn_limit` 给「继续交代」。`completed` 的续跑（`continueId` / D133）仍未做 |
 | W-l 记忆页 | 未开始（R-10）。依赖的 M-c / M-d 已落地、`GET /api/memory/:scope` 也已有，可以直接开工 |
-| W-m 技能页 | **暂缓**（D195：用户没有需求，不做半成品页面）。依赖的 K-b / K-d 也仍未落地 |
+| W-m 技能页 | **暂缓**（D195：用户没有需求，不做半成品页面）。依赖的 K-b / K-d 已落地（PR #170），暂缓的理由只是 D195，不是后端没齐 |
 
 ## Phase 2 · 整
 
@@ -137,7 +141,7 @@ D-e **已提前落地**：PR #115（`【必读】` 标记）+ PR #116（AGENTS �
 推荐顺序，不要并行开账本：
 
 1. **发版前**先修 G-27，再修 G-26。开发做，QA 按 `09-gaps.md` 的复现再验一次。不新编号。
-2. **Phase 1 剩余**按这个顺序：T-f（T-e、T-h 跟 T-f 同一份规格，一起做）→ K-b…K-d。已落地、不再排：S-a / S-b、W-c / W-e / W-w、T-d、M-b…M-e、G-5 / G-6 / G-14（见上表）。
-3. **不进这一刀**：T-g（没有规格）、C1-b（没有规格）、C1-h（等 C1-f2）、W-l（R-10，未开工）、W-m（D195 暂缓）。W-i / W-j / W-n 已落地：R-05 / R-06 / R-09 与 R-07 段 1 / R-08。
+2. **Phase 1 剩余**按这个顺序：T-f（T-e 跟 T-f 同一份规格，一起做）→ T-h 缺的那 5 条用例。已落地、不再排：S-a / S-b、W-c / W-e / W-w、T-d、M-b…M-e、K-b / K-c / K-d、C1-h、G-5 / G-6 / G-14（见上表）。
+3. **不进这一刀**：T-g（没有规格）、C1-b（没有规格）、W-l（R-10，未开工）、W-m（D195 暂缓）。W-i / W-j / W-n 已落地：R-05 / R-06 / R-09 与 R-07 段 1 / R-08。
 4. **Phase 2** 从 C1-f 的实现加演练开始。演练报告通过之前不动 C1-f2，也不先拆 `platform.ts`。
 5. **Phase 3** 放在 C1-f2 之后。D-e 已经做完。入口是 `10-spec-phase3.md` 的 P-c / T-j，不是再开一轮文档搬家。
