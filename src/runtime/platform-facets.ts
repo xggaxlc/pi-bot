@@ -4,7 +4,7 @@ import type { Cursor, EntryRecord, Harness } from '@earendil-works/pi-durable';
 import { HostKeyChangedError } from '@earendil-works/pi-env';
 import type { BotDb } from '../db.js';
 import { getEnvironment, type EnvironmentHostKeyRecord } from '../domain/environments.js';
-import { resolvePluginIds } from '../domain/plugins.js';
+import { resolvePluginIds, type PluginMeta } from '../domain/plugins.js';
 import { promoteAuditSummary, promotePrivateSkill } from '../domain/skill-promote.js';
 import type { SkillPromoteInput, SkillPromoteResult } from '../domain/skill-promote.js';
 import { savePrivateSkill } from '../domain/skill-save.js';
@@ -31,7 +31,6 @@ import { resolveMemoryConfig } from '../memory/config.js';
 import type { MemoryDb } from '../memory/db.js';
 import { createDmDistillTask, dmDistillStateKey } from '../memory/distill.js';
 import { appendJournalLine } from '../memory/journal.js';
-import { PLUGIN_META } from '../plugins/index.js';
 import { AppThread } from './docs.js';
 import { EnvironmentsPool, HostKeyMismatchError } from './environments-pool.js';
 import { conversationIdOf } from './ids.js';
@@ -238,6 +237,8 @@ export async function enqueueDmDistill(
     store: DomainStore;
     memoryDb: MemoryDb;
     dmDistillTask: ReturnType<typeof createDmDistillTask>;
+    /** `PLUGIN_META`，由 `platform.ts` 注入：本文件不直接 import `plugins/index`，免得多出一条 platform 环。 */
+    knownPlugins: PluginMeta[];
   },
   conversationId: string,
   reason: 'compact' | 'reset',
@@ -247,7 +248,7 @@ export async function enqueueDmDistill(
     if (!thread || thread.kind !== 'dm') return;
     const bot = deps.store.getBot(thread.botId);
     if (!bot) return;
-    if (!resolvePluginIds({ bot, known: PLUGIN_META }).includes('memory')) return;
+    if (!resolvePluginIds({ bot, known: deps.knownPlugins }).includes('memory')) return;
     const config = resolveMemoryConfig(bot);
     if (config.autoReview !== 'review' && config.autoReview !== 'both') return;
     const conversation = await deps.harness.conversation(conversationIdOf(conversationId), ctx);

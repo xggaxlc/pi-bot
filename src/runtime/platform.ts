@@ -39,7 +39,7 @@ import type {
   ScheduledTaskRun,
 } from '../domain/types.js';
 import type { WorkDecisionAnswer, WorkDecisionClosedReason } from '../domain/types.js';
-import { buildExtensions } from '../plugins/index.js';
+import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
 import { closeAllMcpClients, initMcp } from '../plugins/mcp.js';
 import { MemoryService } from '../memory/service.js';
 import { MemoryStore } from '../memory/store.js';
@@ -700,6 +700,7 @@ export class Platform {
         store: this.store,
         memoryDb: this.memoryDb,
         dmDistillTask: this.dmDistillTask,
+        knownPlugins: PLUGIN_META,
       },
       conversationId,
       reason,

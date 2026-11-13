@@ -27,12 +27,16 @@ import {
 import { assignRequestId, subagentSpecRequestId, taskContinueRequestId } from './work-ids.js';
 import { workKindPolicy } from './work-kind.js';
 import {
-  awaitPhase,
-  openRoutine,
-  renderRoutineExecutionPrompt,
-  routineExecRequestId,
+  requireText,
+  timeoutMsOf,
+  timeoutTextOf,
+  toReport,
   type AwaitCheckpoint,
-} from './work-phase-routine.js';
+  type ReportCheckpoint,
+  type RunCheckpoint,
+  type WorkPhaseEnv,
+} from './work-phase-common.js';
+import { awaitPhase, openRoutine, renderRoutineExecutionPrompt, routineExecRequestId } from './work-phase-routine.js';
 import type {
   WorkDelivery,
   WorkLedgerOutcome,
@@ -44,9 +48,19 @@ import type {
   WorkTaskDeps,
   WorkTaskInput,
   WorkTerminalStatus,
-} from './work-task.js';
+} from './work-task-types.js';
 
-export { awaitPhase, renderRoutineExecutionPrompt, routineExecRequestId, type AwaitCheckpoint };
+export { awaitPhase, renderRoutineExecutionPrompt, routineExecRequestId };
+export {
+  requireText,
+  timeoutMsOf,
+  timeoutTextOf,
+  toReport,
+  type AwaitCheckpoint,
+  type ReportCheckpoint,
+  type RunCheckpoint,
+  type WorkPhaseEnv,
+};
 
 const log = createLogger('work');
 
@@ -63,48 +77,9 @@ const TASK_FAILED_NO_RESULT = '运行未产出结果';
 const TASK_TIMEOUT_TEXT = '任务执行超时';
 const SUBAGENT_TIMEOUT_TEXT = '分身执行超时';
 
-/** `report` 相位的 checkpoint（不带 `phase`，由 {@link toReport} 补）。 */
-export type ReportCheckpoint = Omit<Extract<WorkTaskCheckpoint, { phase: 'report' }>, 'phase'>;
-
-/** `run` / `drain` 的 checkpoint：两者的字段完全一样。 */
-export type RunCheckpoint = Extract<WorkTaskCheckpoint, { phase: 'run' | 'drain' }>;
-
-/** 相位执行器所需的注入环境（由 `defineWorkTask` 构造）。 */
-export interface WorkPhaseEnv {
-  deps: WorkTaskDeps;
-  now: () => number;
-  sleepSlice: (
-    runtime: WorkRuntime,
-    checkpoint: AwaitCheckpoint,
-    deadlineAt: number,
-    ctx: Context,
-  ) => Promise<void>;
-}
-
-/** `timeoutMin` 的毫秒版，与 `scheduler.runTimeoutMs()` 同一个式子（下限 1 分钟）。 */
-export function timeoutMsOf(timeoutMin: number): number {
-  return Math.max(1, timeoutMin) * 60_000;
-}
-
-/** 超时收尾的错误文案：与 `defineRunTask` 的收尾逐字一致。 */
-export function timeoutTextOf(timeoutMin: number): string {
-  return `超过单任务墙钟上限（${timeoutMin} 分钟）`;
-}
-
 /** 行上的 inbound 卡（display-only）：requestId 与 `assignment.ts` 逐字一致，重放不插第二条。 */
 function taskCardOpenRequestId(workId: string): string {
   return `task-card:${workId}:open`;
-}
-
-/**
- * 本 kind 的必填字段：缺席就在相位入口抛错（不填空串凑数，也不静默用默认值）。
- */
-export function requireText(input: WorkTaskInput, key: keyof WorkTaskInput): string {
-  const value = input[key];
-  if (typeof value !== 'string' || value === '') {
-    throw new Error(`app.work：${String(input.kind)} 的 input 缺少 ${String(key)}`);
-  }
-  return value;
 }
 
 /** 只把真有的字段写进去：checkpoint / delivery 里不出现 `undefined`（落盘与 `deepEqual` 都干净）。 */
@@ -182,14 +157,6 @@ async function settleCarryOf(
     return carry;
   }
   return { failureReason: UNKNOWN_REASON };
-}
-
-/** 进 `report` 相位。终态写库与交付都在 `report`，一个地方算一次幂等。 */
-export async function toReport(runtime: WorkRuntime, ctx: Context, checkpoint: ReportCheckpoint): Promise<void> {
-  await runtime.commit(
-    () => ({ status: 'running' as const, checkpoint: { phase: 'report' as const, ...checkpoint } }),
-    ctx,
-  );
 }
 
 /**
