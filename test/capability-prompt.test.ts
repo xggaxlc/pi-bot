@@ -226,14 +226,14 @@ test('定时执行会话（sched:）的能力清单不列会被拒的工具，ro
   );
   const dm = String(platform.threadService.agentChangeFor(config, { kind: 'dm', title: 'x', depth: 0 }).instructions);
 
-  for (const refused of ['spawn_subagent（', 'stop_all_work（']) {
+  for (const refused of ['spawn_subagent（', 'stop_all_work（', 'assign_task（']) {
     assert.ok(dm.includes(refused), `DM 仍列 ${refused}`);
     assert.equal(routine.includes(refused), false, `sched: 会话不列 ${refused}`);
   }
   assert.ok(routine.includes('routine_list（只读查看你自己的定时任务；这里不能新建、修改或触发）'));
   assert.equal(routine.includes('新建 / 改 / 触发先 tool_search'), false);
   assert.ok(dm.includes('routine_list（列出属于你自己的定时任务；新建 / 改 / 触发先 tool_search）'));
-  // assign_task 代码不拒（D121），清单照列；不派活是提示词层的约定（thread/routine.md）。
-  assert.ok(routine.includes('assign_task（'));
+  // assign_task 在 sched: 会话里由代码拒（D230，取代 D121 的放行），清单不列；get_task / list_tasks 照列。
+  assert.ok(routine.includes('get_task/list_tasks（'));
   assert.ok(routine.includes('巡检类') && routine.includes('执行类'));
 });
