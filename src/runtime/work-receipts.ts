@@ -185,7 +185,7 @@ export class WorkReceipts {
     }
     const origin = rows.find((row) => row.originConversationId !== undefined)?.originConversationId;
     const parent = origin === undefined ? undefined : await this.deps.harness().conversation(conversationIdOf(origin), ctx);
-    if (parent === undefined) {
+    if (origin === undefined || parent === undefined) {
       // 来源会话不在了（两种面：迁移遗留的空列，或批交出去之后来源会话被删）——这条回执**不可能**再送达。
       // 就地收口成 `exhausted` + 一条 display-only 的「没送到」，**不抛**：抛出去只会让巡检每分钟记一条同样的错，
       // 行还停在 `required`（既到不了 15 分钟那一档，也不留任何用户可见的痕迹，H4b 收尾）。
@@ -299,7 +299,8 @@ export class WorkReceipts {
     markReceiptExhausted(this.deps.db.db, workId);
     log.warn(`定时运行 ${workId} 的回执（${requestId}）15 分钟内没有落地，已标 exhausted`);
     const run = this.deps.db.getScheduledTaskRun(workId);
-    const bot = run ? this.deps.store.getBot(run.botId) : undefined;
+    if (!run) return;
+    const bot = this.deps.store.getBot(run.botId);
     if (!bot) return;
     const dm = await this.deps.ensureDmThread(bot.id);
     this.deps.subscribe(String(dm.id));

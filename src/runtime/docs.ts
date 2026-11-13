@@ -43,7 +43,7 @@ export interface ThreadDoc extends JsonDoc {
    * (`checkRecordVersion` throws for `version < definition.version` without a `migrate`), for a field whose absence
    * already means the right thing. Measured on a real `runtime.db`, see docs/decisions D169.
    */
-  env?: string;
+  env: string;
 }
 
 export const AppThread = defineDoc<ThreadDoc>({

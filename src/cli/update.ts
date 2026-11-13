@@ -461,59 +461,43 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
       const logFd = fs.openSync(logFile, 'a');
       const binScript = path.join(targetDir, 'bin/pi-bot.mjs');
 
-      let child: child_process.ChildProcess;
+      let child: child_process.ChildProcess | undefined;
       let usedSystemdScope = false;
+      const spawnDetached = (command: string, args: string[]) =>
+        child_process.spawn(command, args, {
+          cwd: targetDir,
+          detached: true,
+          stdio: ['ignore', logFd, logFd],
+          env: {
+            ...process.env,
+            ...(isSingleDir ? {} : { PI_BOT_LIVE_DIR: liveDir }),
+            PI_BOT_PORT: String(port),
+            PI_BOT_DATA: dataDir,
+          },
+        });
 
       // Linux systemd cgroup 逃逸隔离：
       // 在 Linux 下如果检测到 systemd-run，使用 transient scope 逃逸隔离 pi-bot.service 的 cgroup
       if (hasSystemdRun()) {
         try {
           const unitName = `pibot-upgrade-${Date.now()}`;
-          child = child_process.spawn(
-            'systemd-run',
-            [
-              '--user',
-              '--scope',
-              `--unit=${unitName}`,
-              process.execPath,
-              binScript,
-              'upgrade',
-              '--foreground',
-            ],
-            {
-              cwd: targetDir,
-              detached: true,
-              stdio: ['ignore', logFd, logFd],
-              env: {
-                ...process.env,
-                ...(isSingleDir ? {} : { PI_BOT_LIVE_DIR: liveDir }),
-                PI_BOT_PORT: String(port),
-                PI_BOT_DATA: dataDir,
-              },
-            },
-          );
+          child = spawnDetached('systemd-run', [
+            '--user',
+            '--scope',
+            `--unit=${unitName}`,
+            process.execPath,
+            binScript,
+            'upgrade',
+            '--foreground',
+          ]);
           usedSystemdScope = true;
         } catch {
           // fallback to regular detached spawn
         }
       }
 
-      if (!usedSystemdScope) {
-        child = child_process.spawn(
-          process.execPath,
-          [binScript, 'upgrade', '--foreground'],
-          {
-            cwd: targetDir,
-            detached: true,
-            stdio: ['ignore', logFd, logFd],
-            env: {
-              ...process.env,
-              ...(isSingleDir ? {} : { PI_BOT_LIVE_DIR: liveDir }),
-              PI_BOT_PORT: String(port),
-              PI_BOT_DATA: dataDir,
-            },
-          },
-        );
+      if (!child) {
+        child = spawnDetached(process.execPath, [binScript, 'upgrade', '--foreground']);
       }
 
       child.unref();
