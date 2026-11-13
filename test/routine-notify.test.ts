@@ -306,7 +306,7 @@ test('4. if_needed + notify:true：卡片 + 叫醒，叫醒提示词把修复留
   assert.match(card!.text ?? '', /队列积压 12 条/);
   await waitFor(() => wakesFor(schedule.id).length === 1, 'wake reaches the model');
   const wake = wakesFor(schedule.id)[0]!;
-  assert.match(wake.lastUser, /耗时的开后台任务或分身去做/);
+  assert.match(wake.lastUser, /耗时的开分身或派任务去做/);
   // D227：叫醒提示词不再假设每条都是巡检。
   assert.match(wake.lastUser, /巡检类只做了检查、没有修复；执行类已在那一轮做完能做的/);
   assert.match(wake.lastUser, /不要把长活放回定时任务里/);

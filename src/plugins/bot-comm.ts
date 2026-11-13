@@ -112,7 +112,7 @@ export function createBotCommPlugin(services: PluginServices) {
           output: [
             {
               type: 'text' as const,
-              text: '全部停止只能从主会话调用。要停当前任务用 cancel_task，要停一个分身用 cancel_subagent。',
+              text: '全部停止只能从主对话调用。要停当前任务用 cancel_task，要停一个分身用 cancel_subagent。',
             },
           ],
           isError: true,

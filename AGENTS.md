@@ -42,6 +42,7 @@
 | 路由、设置、构建 | `docs/architecture/backend-structure.md` |
 | 坑的现象与原因 | `docs/architecture/pitfalls.md`（本文件 §5 只留索引） |
 | 其他产品行为 | `docs/prd-bot-messaging.md` |
+| 提示词用语 / 哪条规则写在哪 | `docs/architecture/prompts.md`（术语表即 `test/prompt-terms.test.ts` 的数据源） |
 | 记忆 | `docs/memory-system.md` |
 | 定时任务 | `docs/scheduled-tasks.md` |
 | 备份与回收站 | `docs/backups.md` |

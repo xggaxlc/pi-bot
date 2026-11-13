@@ -1,6 +1,9 @@
 /**
- * 术语门禁（D227）：模型看得见的文字里不许出现已废弃的叫法。模型会把提示词里的词原样说给用户，所以
- * 「工单」这类旧词一旦混进提示词，界面上统一成「任务」也白搭。
+ * 术语门禁（D227 起，D228 改成读术语表）：模型看得见的文字里不许出现已废弃的叫法。模型会把提示词里的词原样
+ * 说给用户，所以一个概念只许有一个名字。
+ *
+ * **禁用词表不写在这里**：从 `docs/architecture/prompts.md` 的「禁用写法」表读（「门禁 = 是」的行）。术语表是唯一
+ * 来源，加一个词只改那张表。
  *
  * 扫三处，都是「真正发给模型的」：
  *   1. `prompts/**\/*.md`（固定句的唯一来源）；
@@ -8,7 +11,7 @@
  *   3. 黄金快照里的 system 段（渲染后的提示词）。夹具自己写的段（soul / workspace-rules / user-profile /
  *      skills）是测试数据，不算产品文案，跳过。
  *
- * 加禁用词：往 FORBIDDEN 里加一行「旧词 → 该用的词」。日志、注释、运维 CLI 输出不在范围内。
+ * 日志、注释、运维 CLI 输出、界面文案不在范围内。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -17,10 +20,9 @@ import path from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const FORBIDDEN: Record<string, string> = { 工单: '任务' };
-
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SNAPSHOTS = path.join(REPO_ROOT, 'test/__snapshots__/prompts');
+const GLOSSARY = path.join(REPO_ROOT, 'docs/architecture/prompts.md');
 const FIXTURE_SECTIONS = new Set(['soul', 'workspace-rules', 'user-profile', 'skills']);
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-terms-home-'));
@@ -36,19 +38,52 @@ after(async () => {
   fs.rmSync(data, { recursive: true, force: true });
 });
 
+interface Forbidden {
+  word: string;
+  instead: string;
+  pattern: RegExp;
+}
+
+/**
+ * 读术语表的「禁用写法」表：`| 禁用写法 | 改用 | 门禁 |`，只收门禁以「是」开头的行。
+ * 纯 ASCII 的词（`DM`）按整词匹配，`DMs` / `dm:` 这类标识不算；中文词按子串匹配。
+ */
+function readForbidden(): Forbidden[] {
+  const text = fs.readFileSync(GLOSSARY, 'utf-8');
+  const start = text.indexOf('## 禁用写法');
+  const end = text.indexOf('\n## ', start + 1);
+  const table = text.slice(start, end < 0 ? undefined : end);
+  const rows: Forbidden[] = [];
+  for (const line of table.split('\n')) {
+    const cells = line.split('|').map((cell) => cell.trim());
+    if (cells.length < 5 || !cells[3]!.startsWith('是')) continue;
+    const word = cells[1]!;
+    const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = /^[\x20-\x7e]+$/.test(word) ? new RegExp(`(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_])`, 'g') : new RegExp(escaped, 'g');
+    rows.push({ word, instead: cells[2]!, pattern });
+  }
+  return rows;
+}
+
+const FORBIDDEN = readForbidden();
+
 /** 一段文字里命中的禁用词，格式化成「<来源>: 「旧词」→ 改成「新词」：…上下文…」。 */
 function hits(where: string, text: string): string[] {
   const found: string[] = [];
-  for (const [word, instead] of Object.entries(FORBIDDEN)) {
-    let at = text.indexOf(word);
-    while (at >= 0) {
+  for (const { word, instead, pattern } of FORBIDDEN) {
+    for (const match of text.matchAll(pattern)) {
+      const at = match.index ?? 0;
       const context = text.slice(Math.max(0, at - 12), at + word.length + 12).replace(/\s+/g, ' ');
       found.push(`${where}: 「${word}」→ 改成「${instead}」：…${context}…`);
-      at = text.indexOf(word, at + word.length);
     }
   }
   return found;
 }
+
+test('术语表读得到：禁用写法表里至少有「工单」和「主会话」', () => {
+  const words = FORBIDDEN.map((row) => row.word);
+  assert.ok(words.includes('工单') && words.includes('主会话'), `术语表没读到禁用写法：${JSON.stringify(words)}`);
+});
 
 function walk(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {

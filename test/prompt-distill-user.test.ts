@@ -35,8 +35,8 @@ const EXPECTED: Record<string, string> = {
   taskNormal: '执行 Bot：Dev (dev)\n任务标题：修 bug\n任务要求：\n把 X 修好\n\n工具执行轨迹（共 2 次实质调用，其中报错 1 次）：\n1. [OK] bash(cmd="ls") -> a\n2. [ERROR] read(path="x") -> err\n\n任务最终结论：\n修好了\n\n--- 当前 Bot 记忆（bots/dev/memory/MEMORY.md）---\n当前容量：100/1000 字符（10%）。同主题单条请用 "replace" 合并；同模块积累 ≥2 条细节可优先用 "archive_to_topic" 下沉至主题文件。\n[1] a\n\n[2] b\n\n--- 现有 L3 主题文件索引（topics/*.md，不占 L1 容量）---\n（当前尚无主题文件）\n\n请仅输出一个 JSON 对象（none / add / replace / archive_to_topic）：',
   taskNear: '执行 Bot：Dev (dev)\n任务标题：修 bug\n任务要求：\n把 X 修好\n\n工具执行轨迹（共 2 次实质调用，其中报错 1 次）：\n1. [OK] bash(cmd="ls") -> a\n2. [ERROR] read(path="x") -> err\n\n任务最终结论：\n（无）\n\n--- 当前 Bot 记忆（bots/dev/memory/MEMORY.md）---\n⚠️ 容量已达 900/1000 字符（90% >= 80%）：禁止输出 action="add"，仅允许 "none"、"replace" 或 "archive_to_topic"（推荐将同模块多条归档至主题文件释放 L1 空间）。\n[1] a\n\n--- 现有 L3 主题文件索引（topics/*.md，不占 L1 容量）---\n- t.md\n\n请仅输出一个 JSON 对象（none / add / replace / archive_to_topic）：',
   taskEmpty: '执行 Bot：Dev (dev)\n任务标题：修 bug\n任务要求：\n把 X 修好\n\n工具执行轨迹（共 0 次实质调用，其中报错 0 次）：\n\n\n任务最终结论：\n修好了\n\n--- 当前 Bot 记忆（bots/dev/memory/MEMORY.md）---\n当前容量：0/1000 字符（0%）。同主题单条请用 "replace" 合并；同模块积累 ≥2 条细节可优先用 "archive_to_topic" 下沉至主题文件。\n（当前为空）\n\n--- 现有 L3 主题文件索引（topics/*.md，不占 L1 容量）---\n- x.md\n\n请仅输出一个 JSON 对象（none / add / replace / archive_to_topic）：',
-  dmNormal: 'Bot：Dev\n触发原因：上下文压缩\n\n## Bot 现有记忆（仅 bot 作用域，按序号引用）\n[1] a\n当前容量：10/1000 字符。\n\n## 这条私聊最近 2 条正文（按时间顺序）\n用户：记住我用 pnpm\nBot：好\n\n请仅输出一个 JSON 对象。',
-  dmNear: 'Bot：Dev\n触发原因：上下文重置\n\n## Bot 现有记忆（仅 bot 作用域，按序号引用）\n（空）\n⚠️ 容量已达 900/1000（≥80%）：禁止 add，只能 replace 或不动。\n\n## 这条私聊最近 2 条正文（按时间顺序）\n用户：记住我用 pnpm\nBot：好\n\n请仅输出一个 JSON 对象。',
+  dmNormal: 'Bot：Dev\n触发原因：上下文压缩\n\n## Bot 现有记忆（仅 bot 作用域，按序号引用）\n[1] a\n当前容量：10/1000 字符。\n\n## 这条主对话最近 2 条正文（按时间顺序）\n用户：记住我用 pnpm\nBot：好\n\n请仅输出一个 JSON 对象。',
+  dmNear: 'Bot：Dev\n触发原因：上下文重置\n\n## Bot 现有记忆（仅 bot 作用域，按序号引用）\n（空）\n⚠️ 容量已达 900/1000（≥80%）：禁止 add，只能 replace 或不动。\n\n## 这条主对话最近 2 条正文（按时间顺序）\n用户：记住我用 pnpm\nBot：好\n\n请仅输出一个 JSON 对象。',
 };
 
 test('任务提炼的 user 提示：搬进 md 之后逐字不变', () => {

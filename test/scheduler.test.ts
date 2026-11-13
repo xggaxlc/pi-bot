@@ -317,7 +317,7 @@ test("deliver: 'wake' keeps the old behaviour: the same card, then a wake-up inp
   const wakePrompt = seenPrompts.slice(promptsBefore).find((body) => body.includes('[定时任务已完成]'));
   assert.ok(wakePrompt, 'the wake-up input reaches the model');
   assert.match(wakePrompt!, /巡检类只做了检查、没有修复/);
-  assert.match(wakePrompt!, /耗时的开后台任务或分身去做/);
+  assert.match(wakePrompt!, /耗时的开分身或派任务去做/);
   assert.match(wakePrompt!, /不要把长活放回定时任务里/);
 
   const dmEntries = await platform.transcript(alphaDm);

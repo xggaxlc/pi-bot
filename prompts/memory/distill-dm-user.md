@@ -5,7 +5,7 @@ Bot：{{bot.name}}
 {{memory.entries}}
 {{memory.capacity}}
 
-## 这条私聊最近 {{window.count}} 条正文（按时间顺序）
+## 这条主对话最近 {{window.count}} 条正文（按时间顺序）
 {{window.lines}}
 
 请仅输出一个 JSON 对象。

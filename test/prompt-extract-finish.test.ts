@@ -23,9 +23,9 @@ process.env.PI_BOT_NO_SERVE = '1';
 const { platform } = await import('../src/server.js');
 const { SKILL_SAVE_HINT } = await import('../src/domain/skills-index.js');
 
-// 搬迁前 `src/memory/distill.ts` 里的字面量，逐字抄来。改这里就是改行为。
+// 搬迁前 `src/memory/distill.ts` 里的字面量，逐字抄来。改这里就是改行为（D228：「私聊」按术语表改成「主对话」）。
 const EXPECTED_DM_DISTILL = [
-  '你是「会话记忆提炼器」：一个 Bot 与用户的私聊即将被压缩或重置，你只在这条私聊的正文里找出**以后还用得上**的东西。',
+  '你是「会话记忆提炼器」：一个 Bot 与用户的主对话即将被压缩或重置，你只在这条主对话的正文里找出**以后还用得上**的东西。',
   '',
   '## 输出（严格一个 JSON 对象，不要代码块、不要解释）',
   '{"journal":"一行结论（<=150字，写清现象/根因/做法）","profile":{"action":"none"}}',

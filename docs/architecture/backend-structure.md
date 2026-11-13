@@ -123,6 +123,8 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 ## 提示词文件（T-d）
 
+用语与规则归属见 [`prompts.md`](prompts.md)（术语表、禁用写法、每条规则只说一次）。
+
 进模型的**固定句**在 `prompts/`，不在 TS 字符串里；`src/prompts/render.ts` 的 `renderPrompt(name, vars)` 负责取值与替换。口径来自 [`../archive/refactor/08-spec-prompt-move.md`](../archive/refactor/08-spec-prompt-move.md)（38 条纯搬家、0 条改措辞）。
 
 - **目录**：`kernel/`（每次请求的 system 段：`identity` / `cwd` / `peers` / `rigid` / `skills-index` / `capabilities-header` / `capabilities`（能力清单的分类与说明表，`capabilities.ts` 只解析）/ `recent-work` / `send-file` / `conversation` / `workspace-preamble` / `remote-*`）、`thread/`（`routine` / `subagent` / `task` / `dm`）、`tools/`（本仓库自己的工具描述，一个工具一个文件、文件名 = 工具名；P1 起 `platform` 也搬了，一个内联的都不剩，`test/prompt-extract-finish.test.ts` 盯着「新工具不许再内联」）、`events/`（按事件写进对话的文字）、`memory/`（`guide`、工作记忆提炼器与会话（DM）记忆提炼器的 system / user 提示与容量提示）。`prompts/budget.json` 是长度预算，不是模板。
