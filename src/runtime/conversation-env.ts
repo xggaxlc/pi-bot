@@ -1,9 +1,10 @@
 import { ExecutionError, FileError } from '@earendil-works/pi-durable/env';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
-import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { HostKeyChangedError, HostKeyUnknownError } from '@earendil-works/pi-env';
 import type { RemoteEnvironmentConfig } from '../domain/environments.js';
 import { resolveRemoteEnvironment } from '../plugins/remote-tools.js';
+import { GuardedLocalEnv } from './sandbox.js';
+import type { LocalGuard } from './sandbox.js';
 
 /**
  * Which machine a conversation's tools run on (R-d, D169).
@@ -40,16 +41,27 @@ export interface ConversationEnvDeps {
    * How "this machine" is built. Production leaves it out (`NodeExecutionEnv`); tests replace it with a counting
    * wrapper, which is how "the local env was never touched" is measured instead of assumed.
    */
-  local?: (cwd: string) => ExecutionEnv;
+  local?: (cwd: string, guard?: LocalGuard) => ExecutionEnv;
+  /** Which bot the local shell runs for (D233): its uploads directory and whether it may use SSH. */
+  guard?: LocalGuard;
 }
 
-export function defaultLocalEnv(cwd: string): ExecutionEnv {
-  return new NodeExecutionEnv({ cwd });
+/**
+ * "This machine" (D233): `NodeExecutionEnv` with `exec` wrapped — the shell gets a scrubbed environment (no API keys,
+ * no `SSH_AUTH_SOCK` unless the bot allows SSH) and runs inside the blacklist sandbox when one is available. File
+ * operations are untouched; their hard boundary is judged in `approvals.ts` before the tool runs.
+ */
+export function defaultLocalEnv(cwd: string, guard?: LocalGuard): ExecutionEnv {
+  return new GuardedLocalEnv(cwd, guard);
 }
 
-/** Build the environment one conversation's tools run in. Throws for an unusable machine; never substitutes local. */
+/**
+ * Build the environment one conversation's tools run in. Throws for an unusable machine; never substitutes local.
+ * A remote machine is never sandboxed or scrubbed here: the server process itself holds the SSH connection (D169),
+ * and what runs over there is that machine's business.
+ */
 export function buildConversationEnv(envId: string, cwd: string, deps: ConversationEnvDeps): ExecutionEnv {
-  if (isLocalEnvId(envId)) return (deps.local ?? defaultLocalEnv)(cwd);
+  if (isLocalEnvId(envId)) return (deps.local ?? defaultLocalEnv)(cwd, deps.guard);
   // `resolveRemoteEnvironment` is the same resolver `remote_bash` uses: unknown id or `enabled: false` throws there,
   // with the list of configured machines in the message. Deliberately outside any `catch`.
   const config = resolveRemoteEnvironment(envId);

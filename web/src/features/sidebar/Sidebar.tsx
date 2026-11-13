@@ -1,4 +1,5 @@
 import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { SandboxWarningButton, useSandboxWarning } from '../../components/SandboxWarning';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import {
   ChevronDown,
@@ -191,6 +192,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   // 有没有新版本（只是提示，不触发升级）；节奏与缓存策略见 `lib/updateBadge.ts`。
   const hasUpdate = useUpdateBadge();
+  // D233：本机命令沙箱不可用时的全局提示（点进「设置 → 安全」看修复办法）。
+  const sandboxWarning = useSandboxWarning();
 
   const sortedGroups = useMemo(() => sortSidebarGroups(groups), [groups]);
   const hiddenBots = useMemo(() => bots.filter((b) => b.hidden), [bots]);
@@ -620,6 +623,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
               desktopCollapsed ? 'flex-col gap-1.5' : 'justify-between',
             )}
           >
+            {sandboxWarning && (
+              <SandboxWarningButton
+                level={sandboxWarning}
+                collapsed={desktopCollapsed}
+                onClick={() => {
+                  onOpenSettings('security');
+                  onCloseMobile?.();
+                }}
+              />
+            )}
             <Hint label={hasUpdate ? '有新版本可更新 · 查看版本信息与更新' : '查看版本信息与更新'}>
               <button
                 type="button"

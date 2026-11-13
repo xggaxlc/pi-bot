@@ -11,7 +11,7 @@ import type { Context } from '@earendil-works/chord';
 import { Harness, createRegistry } from '@earendil-works/pi-durable';
 import type { EnvTarget, Extension } from '@earendil-works/pi-durable';
 import type { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
-import { PATHS } from '../config.js';
+import { PATHS, botUploadsDir } from '../config.js';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
 import { createLogger } from '../log.js';
@@ -153,11 +153,15 @@ export async function openPlatformHarness(
         const threadDoc = await readThreadDocFor(target, context);
         let botId = deps.threads()?.botIdOf(String(target.conversationId));
         if (!botId) botId = typeof threadDoc?.botId === 'string' ? threadDoc.botId : undefined;
-        const envId = resolveConversationEnvId(threadDoc?.env, botId ? deps.store.getBot(botId)?.defaultEnv : undefined);
+        const bot = botId ? deps.store.getBot(botId) : undefined;
+        const envId = resolveConversationEnvId(threadDoc?.env, bot?.defaultEnv);
+        // D233: the local shell runs for this bot — its uploads come back read-only in the sandbox, and only a bot with
+        // `sandbox.allowSsh` gets `SSH_AUTH_SOCK` and `~/.ssh`.
+        const guard = { botId, uploads: botId ? botUploadsDir(botId) : undefined, allowSsh: bot?.sandbox?.allowSsh === true };
         // Deliberately no try/catch from here on: an unknown / disabled machine, an unconfirmed host key or a dropped
         // SSH connection must fail the call where it happens. Wrapping it and answering `NodeExecutionEnv` would run
         // the command on this server while the model believes it ran on the other one (D169).
-        return buildConversationEnv(envId, target.cwd ?? process.cwd(), { pool: deps.environmentsPool });
+        return buildConversationEnv(envId, target.cwd ?? process.cwd(), { pool: deps.environmentsPool, guard });
       },
       settings: () => ({
         toolExecution: 'parallel' as const,

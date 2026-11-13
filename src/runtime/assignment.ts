@@ -13,6 +13,7 @@ import {
 import { TURN_LIMIT_NO_TEXT, TURN_LIMIT_REASON, MODEL_ERROR_REASON, PROVIDER_ERROR_REASON, UNKNOWN_REASON, failureCopy, parseTurnLimitTurns } from './turn-limit.js';
 import { createLogger } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
+import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
 
 const log = createLogger('assignment');
 
@@ -217,7 +218,8 @@ export function createAssignmentTask(services: PluginServices) {
             {
               type: 'input',
               content: renderPrompt('events/task-spec', {
-                task: { fromBotId: task.input.fromBotId, id: task.input.taskId, spec: task.input.spec },
+                // D233：同伴写的正文里伪造的来源标记降级；进 entry 的原文不动。
+                task: { fromBotId: task.input.fromBotId, id: task.input.taskId, spec: neutralizeIdentityPrefixes(task.input.spec) },
               }),
               whenBusy: 'followUp',
               requestId: assignRequestId(task.input.taskId),
@@ -603,7 +605,8 @@ async function reportWorkOrder(
           ? // 命名失败的标题是动态文本（turn_limit 的文案在 turn-limit.ts），不在 §1.3 的搬迁表里，留在 TS。
             `[任务 #${input.taskId} ${failure.header}] ${input.title}`
           : renderPrompt('events/task-header-failed', taskVars);
-  const text = answer.trim();
+  // D233：交付正文是对方写的，伪造的来源标记降级。
+  const text = neutralizeIdentityPrefixes(answer.trim());
   const body = failure
     ? text
       ? `${text}\n\n${failure.error}`

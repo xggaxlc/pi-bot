@@ -51,6 +51,9 @@ import { DAILY_KEEP, DAILY_KEEP_DAYS, MaintenanceService } from './runtime/maint
 import { StaleWorkMonitor } from './runtime/stale-work.js';
 import { migrationStatus } from './runtime/migration-status.js';
 import { createLogger, runWithLogContext } from './log.js';
+import { sandboxStartupLine, sandboxStatus } from './runtime/sandbox.js';
+import { detectSandbox } from './runtime/sandbox-detect.js';
+import { loadSecurityPolicy } from './domain/security.js';
 
 const log = createLogger('server');
 const app = new Hono();
@@ -154,6 +157,7 @@ let lastDbProbe: HealthDbCheck = {
   ms: 0,
   schemaVersion: BOT_DB_SCHEMA_VERSION,
 };
+const SANDBOX_HEALTH_REPROBE_MS = 10 * 60_000;
 const healthProbes: HealthProbes = {
   inFlight: () => platform.db.countInFlightWork().total,
   db: () => {
@@ -168,6 +172,17 @@ const healthProbes: HealthProbes = {
   backup: () => {
     const state = maintenance.lastBackup();
     return { at: state?.at ?? null, ok: state?.ok ?? null, note: state?.note };
+  },
+  // D233：沙箱现状。缓存超过 10 分钟就在这次请求里真探一次（起一个 bwrap，几毫秒）；只给分类，不给路径。
+  sandbox: () => {
+    const status = sandboxStatus(loadSecurityPolicy(), detectSandbox({ maxAgeMs: SANDBOX_HEALTH_REPROBE_MS }));
+    return {
+      mode: status.mode,
+      available: status.available,
+      ...(status.kind ? { kind: status.kind } : {}),
+      ...(status.source ? { source: status.source } : {}),
+      ...(status.problem ? { problem: status.problem } : {}),
+    };
   },
 };
 
@@ -423,6 +438,14 @@ app.use('/*', serveStatic({ root: './public', precompressed: true }));
 // 挂在 listen 之前（不是 try/catch 后继续），`import './server.ts'` 的测试也会跑到；进程宁可非 0 起不来，
 // 也不要带着一段空提示词安静地跑。
 assertPrompts();
+
+// D233：启动时真跑一次沙箱探测并说一次现状（不可用时不阻止启动；`required` 时本机 bash 会拒绝执行）。
+{
+  const line = sandboxStartupLine(sandboxStatus());
+  if (line.level === 'error') log.error(line.text);
+  else if (line.level === 'warn') log.warn(line.text);
+  else log.info(line.text);
+}
 
 const port = DEFAULTS.port;
 // In-process tests import this module and drive `app.request()` directly; listening would try to bind the

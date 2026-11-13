@@ -2,6 +2,12 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { detectSandboxNow, problemText } from '../runtime/sandbox-detect.js';
+import { sandboxFix } from '../runtime/sandbox-fix.js';
+import { parse as parseYaml } from 'yaml';
+import { parseSandboxMode } from '../domain/sandbox-mode.js';
+import type { SandboxFix, SandboxMode } from '../contracts/settings.js';
+import type { SandboxDetection } from '../runtime/sandbox-detect.js';
 
 export interface DoctorResult {
   allOk: boolean;
@@ -16,6 +22,56 @@ export interface DoctorResult {
     message: string;
   };
   port: { ok: boolean; port: number; inUse: boolean; message: string };
+  /** D233：命令沙箱。只告警，不计入 `allOk`（没有沙箱也能跑，只是防护弱一些；`required` 时本机 bash 会拒绝执行）。 */
+  sandbox: { ok: boolean; kind?: string; source?: string; problem?: string; mode?: SandboxMode; message: string; fix?: SandboxFix };
+}
+
+/** 真跑一次探测（不用服务进程的缓存）；`mode` 读 `security.yaml`，读不到按 `auto`。 */
+/** 直接读 `<数据目录>/security.yaml` 的 `sandbox`（doctor 不加载 `config.ts`）；读不到按 `auto`。 */
+export function readSandboxMode(dataDir: string): SandboxMode {
+  try {
+    const raw = parseYaml(fs.readFileSync(path.join(dataDir, 'security.yaml'), 'utf8')) as { sandbox?: unknown } | null;
+    return parseSandboxMode(raw?.sandbox);
+  } catch {
+    return 'auto';
+  }
+}
+
+export function checkSandbox(detect: () => SandboxDetection = detectSandboxNow, mode: () => SandboxMode = () => 'auto'): DoctorResult['sandbox'] {
+  const detection = detect();
+  let current: SandboxMode = 'auto';
+  try {
+    current = mode();
+  } catch {
+    /* 读不到配置：按缺省 */
+  }
+  if (current === 'off') return { ok: false, mode: current, kind: detection.kind, message: '命令沙箱已在 security.yaml 里关闭（sandbox: off），本机 shell 只剩命令文本拦截' };
+  if (detection.available) {
+    const which = detection.kind === 'bwrap' ? `bwrap，${detection.source === 'bundled' ? '自带' : '系统'} ${detection.bin}` : detection.kind;
+    return { ok: true, mode: current, kind: detection.kind, source: detection.source, message: `命令沙箱可用（${which}）：本机 shell 看不到数据目录与密钥目录` };
+  }
+  const fix = sandboxFix(detection);
+  const consequence = current === 'required' ? 'security.yaml 要求必须有沙箱（sandbox: required），本机 bash 会全部拒绝执行' : '本机 shell 只剩命令文本拦截';
+  return {
+    ok: false,
+    mode: current,
+    kind: detection.kind,
+    problem: detection.problem,
+    message: `命令沙箱不可用（${problemText(detection.problem)}），${consequence}：${detection.reason}`,
+    ...(fix ? { fix } : {}),
+  };
+}
+
+/** doctor 文字版的修复步骤（缩进两格，命令再缩进）。 */
+export function formatSandboxFix(fix: SandboxFix): string[] {
+  const lines = [`   ${fix.summary}`];
+  fix.steps.forEach((step, index) => {
+    lines.push(`   ${index + 1}. ${step.title}`);
+    if (step.commands) for (const line of step.commands.split('\n')) lines.push(`        ${line}`);
+    if (step.note) lines.push(`      （${step.note}）`);
+  });
+  if (fix.links?.length) lines.push(`   参考：${fix.links.join('  ')}`);
+  return lines;
 }
 
 export function compareSemver(v1: string, v2: string): number {
@@ -163,6 +219,7 @@ export async function runDoctor(options?: {
   const sharpResult = await checkSharp();
   const dataDirResult = checkDataDir(dataDir);
   const portResult = await checkPort(port);
+  const sandboxResult = checkSandbox(detectSandboxNow, () => readSandboxMode(dataDir));
 
   const allOk = nodeResult.ok && sharpResult.ok && (dataDirResult.ok || !dataDirResult.exists) && portResult.ok;
 
@@ -172,5 +229,6 @@ export async function runDoctor(options?: {
     sharp: sharpResult,
     dataDir: dataDirResult,
     port: portResult,
+    sandbox: sandboxResult,
   };
 }

@@ -118,6 +118,61 @@ export type SecurityPreset = 'strict' | 'standard' | 'open';
 
 export interface SecurityPolicy {
   preset: SecurityPreset;
+  /**
+   * 本机命令沙箱（D233）。三选一，天然互斥：
+   * - `auto`（缺省，不写）：能起就用；起不来只清洗环境变量 + 命令文本里的硬禁区拦截，并在网页上告警。
+   * - `required`：必须有沙箱；起不来时本机 `bash` 直接拒绝执行，不退回命令文本拦截。
+   * - `off`：关掉（排障用）。
+   * `security.yaml` 在硬禁区里，Bot 的工具改不了，只能网页设置页或人工改。旧写法 `sandbox: false` 读作 `off`。
+   */
+  sandbox?: SandboxMode;
+}
+
+export type SandboxMode = 'auto' | 'required' | 'off';
+
+/**
+ * 起不来的原因分类（D233 补充）：
+ * `missing` 没有 bwrap；`bundled-invalid` 自带的 bwrap 校验失败；`apparmor` Ubuntu 23.10+ 的 AppArmor 不让建 user namespace；
+ * `container` 跑在容器里；`userns-disabled` 内核关了非特权 user namespace；`unsupported` 平台不支持；`other` 其他。
+ */
+export type SandboxProblem = 'missing' | 'bundled-invalid' | 'apparmor' | 'container' | 'userns-disabled' | 'unsupported' | 'other';
+
+/** 一条修复步骤：说明 + 可直接复制的命令（可选）。 */
+export interface SandboxFixStep {
+  title: string;
+  commands?: string;
+  note?: string;
+}
+
+export interface SandboxFix {
+  summary: string;
+  steps: SandboxFixStep[];
+  /** 参考资料（官方文档等）。 */
+  links?: string[];
+}
+
+/** 本机命令沙箱的现状（D233），`GET /api/security` 附带，只读。 */
+export interface SandboxStatus {
+  /** `security.yaml` 的模式。 */
+  mode: SandboxMode;
+  /** `mode !== 'off'`。 */
+  enabled: boolean;
+  /** 这台机器能不能起沙箱（最近一次真跑探测的结果）。 */
+  available: boolean;
+  /** `required` 且起不来：本机 bash 现在全部拒绝执行。 */
+  blocking: boolean;
+  kind?: 'bwrap' | 'seatbelt';
+  /** bwrap 用的是系统的还是自带的。 */
+  source?: 'system' | 'bundled';
+  /** 实际用的（或探测失败的）二进制路径。 */
+  bin?: string;
+  /** 不可用时的分类与原文。 */
+  problem?: SandboxProblem;
+  reason?: string;
+  /** 不可用时的修复办法。 */
+  fix?: SandboxFix;
+  /** 这次探测的时间（毫秒时间戳）。 */
+  checkedAt?: number;
 }
 
 /** A bot's own override: preset override, everything else inherited. */
@@ -134,4 +189,5 @@ export interface SecurityPayload {
     dangerousPatterns: string[];
   };
   presets: Record<SecurityPreset, Record<Capability, Decision>>;
+  sandbox?: SandboxStatus;
 }
