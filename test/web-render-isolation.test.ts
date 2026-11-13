@@ -528,3 +528,33 @@ test('第三刀：接线 —— 列表按行模型渲染，行体不在列表里
   assert.match(row, /export function chatEntryRowPropsEqual/, '比较函数导出（测试直接跑）');
   assert.match(row, /prev\.entry\.id !== next\.entry\.id \|\| prev\.entry\.seq !== next\.entry\.seq/, '行身份 = id + seq');
 });
+
+test('ChatEntryRow 拆分后各分支静态渲染行为不变', async () => {
+  const { ChatEntryRow } = await importWeb<{ ChatEntryRow: any }>('features/chat/ChatEntryRow');
+  const { propsFor } = await rowHarness();
+
+  const entries = [
+    entry({ role: 'user', text: '用户提问正文' }),
+    entry({ role: 'assistant', text: '助手回复正文', error: '模型超时' }),
+    entry({ role: 'work-progress', progressKind: 'blocked', text: '等待环境就绪' }),
+    entry({ role: 'bot-message', kind: 'app.bot-message', from: BOT.id, to: PEER.id, text: '请帮我核对' }),
+    entry({ role: 'task-card', taskId: 't-card', cardDirection: 'outbound', to: PEER.id, title: '核对账单', status: 'running' }),
+    entry({ role: 'divider', kind: 'app.compaction', text: '## 摘要\n已压缩' }),
+  ];
+
+  const rows = propsFor({ entries });
+  const htmls = await Promise.all(rows.map((props) => renderUi(h(ChatEntryRow, props))));
+
+  assert.ok(htmls[0]!.includes('用户提问正文'));
+  assert.ok(htmls[1]!.includes('模型调用失败') && htmls[1]!.includes('模型超时'));
+  assert.ok(htmls[2]!.includes('卡住了') && htmls[2]!.includes('等待环境就绪'));
+  assert.ok(htmls[3]!.includes('已发消息给') && htmls[3]!.includes(PEER.name));
+  // 带 taskId 的 task-card 在 buildWorkCardLayout 下折成 WorkCardRow；不传 workCard 时直接走 TaskCardEntryRow。
+  assert.ok(htmls[4]!.includes('核对账单'));
+  const standaloneCardHtml = await renderUi(h(ChatEntryRow, { ...rows[4]!, workCard: undefined }));
+  assert.ok(standaloneCardHtml.includes('派发任务给') && standaloneCardHtml.includes('核对账单'));
+  assert.ok(htmls[5]!.includes('上下文已压缩 · 查看摘要'));
+
+  const hiddenHtml = await renderUi(h(ChatEntryRow, { ...rows[0]!, hidden: true }));
+  assert.equal(hiddenHtml, '', 'hidden 行不渲染');
+});

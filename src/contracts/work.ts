@@ -1,0 +1,162 @@
+export type TaskStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'timeout';
+
+/** One unit of work a bot hands to another bot. */
+export interface BoardTask {
+  id: string;
+  title: string;
+  spec: string;
+  priority: 'low' | 'normal' | 'high';
+  status: TaskStatus;
+  fromBotId: string;
+  fromConversationId: string;
+  toBotId: string;
+  /**
+   * The executor's **dm** — the conversation the UI opens as this bot's main window (D1).
+   * Status cards and the recent-work digest land here. The work itself runs in `taskConversationId`.
+   */
+  conversationId: string | null;
+  /**
+   * The work order's own session (v2). Created when the assignment opens, owned by that harness task.
+   * Empty only until `open` finishes. Reads that ask "where did this task run" go through
+   * `executionConversationId()`.
+   */
+  taskConversationId?: string;
+  /** pi-durable task id of `app.assignment`. */
+  runtimeTaskId: string | null;
+  depth: number;
+  progress: string;
+  result: string;
+  error: string;
+  createdAt: number;
+  updatedAt: number;
+  completedAt: number | null;
+  /** Turns used and spend reported by the runtime, when known. */
+  turns?: number;
+  cost?: number;
+  /**
+   * Why this round delivered nothing, when the runtime named a reason (D146).
+   *
+   * `'turn_limit'` — the run hit the conversation's tool-round cap, so the row is `failed` but **can be continued in
+   * the same work-order session** (`WorkService.continueTask`). `'provider_error'` — the provider refused the request
+   * (quota / rate limit / config) and its own words are in `error`; readable, not continuable. `'unknown'` — settled
+   * unanswered for any other reason. Empty string (and an absent field, for rows written before the column existed)
+   * means: not a settled failure at all (completed / timeout / cancelled).
+   */
+  failureReason?: string;
+  /**
+   * How many times this work order has been resumed after `turn_limit` (D146).
+   *
+   * 0 for a task that never hit the cap. The claim that resumes a round increments it, and its value keys that
+   * round's `task-continue:` / `report:` / `report-copy:` request ids.
+   */
+  resumeRound?: number;
+}
+
+/**
+ * The conversation a task actually **runs in**: its work-order session once `open` has created one, else the
+ * executor's dm (a historical row, or a row that has not started).
+ *
+ * Two different questions share this row (D53, narrowed by D131): `conversationId` answers "which chat does the
+ * user see for this bot" (the UI opens it, D1 — never repurpose it), `taskConversationId` answers "where did the
+ * work happen". Read paths ask the second question, so they go through here.
+ */
+export function executionConversationId(task: {
+  taskConversationId?: string;
+  conversationId?: string | null;
+}): string | null {
+  return task.taskConversationId || task.conversationId || null;
+}
+
+/**
+ * One private subagent (`spawn_subagent`). Not a board task: other bots cannot address it, and it never shares
+ * the `tasks` table with cross-bot work orders (D131).
+ */
+export interface SubagentRun {
+  id: string;
+  botId: string;
+  /** The conversation that called `spawn_subagent` — a dm or a work-order session. */
+  parentConversationId: string;
+  /** The subagent's own session. Empty until `open` creates it. */
+  subagentConversationId: string | null;
+  runtimeTaskId: string | null;
+  /**
+   * The run this row continues (D149): `continueId` of the round before it, `null` for a first round. Rows are
+   * chained, never forked, so the tip is the only one `spawn_subagent` accepts.
+   */
+  continueOf: string | null;
+  /** 1 for a first round, then the previous round + 1. A continuation never reuses a number. */
+  round: number;
+  title: string;
+  spec: string;
+  status: TaskStatus;
+  progress: string;
+  result: string;
+  error: string;
+  turns?: number;
+  cost?: number;
+  createdAt: number;
+  updatedAt: number;
+  completedAt: number | null;
+}
+
+/**
+ * `report_to_user` 的进展种类（C1-d / D148）。省略即 `progress`。
+ *
+ * `progress` / `plan_change` 按工作限频（60 秒），`result` / `decision` / `blocked` 永不进窗口。
+ */
+export type WorkProgressKind = 'progress' | 'result' | 'decision' | 'blocked' | 'plan_change';
+
+export const WORK_PROGRESS_KINDS: readonly WorkProgressKind[] = ['progress', 'result', 'decision', 'blocked', 'plan_change'];
+
+/** 决定卡上的一个选项。`id` 由平台补齐（`o1`…`o4`），`recommended` 最多一个。 */
+export interface WorkDecisionOption {
+  id: string;
+  label: string;
+  recommended?: true;
+}
+
+/** 用户对某张决定卡的回答。只有一种形态：选了某一项，或者写了一句（1–200 字）。 */
+export interface WorkDecisionAnswer {
+  optionId?: string;
+  text?: string;
+  at: number;
+}
+
+/**
+ * 决定卡为什么不能再答。
+ *
+ * `superseded` 是行上的持久字段（同一项工作又挂了一张新卡）；其余三种按工作当前状态**现算**，
+ * 所以工作后来变回可答时不用回写数据库。已回答的卡永远不关闭（留痕优先）。
+ */
+export type WorkDecisionClosedReason = 'stopped' | 'failed' | 'timeout' | 'superseded';
+
+/** `work_decisions` 一行：一张决定卡 + 它的答案（未回答时 `answer` 为空）。 */
+export interface WorkDecision {
+  /** 决定卡所在的 entry id（`app.work-progress` 的主键，不带任何前缀）。 */
+  progressId: string;
+  /** 这项工作：工单 id / 分身 id / 定时运行 id / 主会话决定是 `dm:<会话 id>`。 */
+  workId: string;
+  /** 卡片画在哪个会话。 */
+  parentConversationId: string;
+  /** 提问的会话：回答送到这里（`submit` 一条 input）。 */
+  askerConversationId: string;
+  /** 只有 `superseded` 会落库，其余关闭原因现算（见 `WorkDecisionClosedReason`）。 */
+  superseded: boolean;
+  answer?: WorkDecisionAnswer;
+  createdAt: number;
+}
+
+export interface ApprovalRequest {
+  id: string;
+  botId: string;
+  conversationId: string;
+  taskId: string | null;
+  tool: string;
+  capability: string;
+  args: Record<string, unknown>;
+  reason: string;
+  status: 'pending' | 'allowed' | 'denied' | 'expired';
+  createdAt: number;
+  decidedAt?: number | null;
+  decidedBy?: string | null;
+}

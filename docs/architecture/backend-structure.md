@@ -21,6 +21,9 @@
 | `conversation-service.ts` | 会话归属、建会话、发消息、队列、transcript、订阅 |
 | `collab-service.ts` / `work.ts` | 派单、插话、续跑、取消、分身、传话、报进展、启动对账 |
 | `work-runtime.ts` / `work-receipts.ts` | `app.work` 的依赖表（`buildWorkTask()`）、送达账本、回执巡检与刷桶器、回执重交与放弃 |
+| `work-decisions.ts` | 决定卡（`report_to_user` / D148）的状态投影与回答投递（`workStatusOf`、`decisionClosedReason`、`decisionOf`、`answerWorkDecision`） |
+| `platform-services.ts` | 把平台内部服务装配成插件层的 `PluginServices`（`buildPluginServices()`） |
+| `activity-feed.ts` | 侧栏未读推送（`noteEntryActivity`、`noteActivity`、`noteWorkActivity`、`publishActivity`） |
 | `stop-all.ts` | 「全部停止」的预览与执行 |
 | `retention-service.ts` | 删 Bot 会话级联、回收站清库、终态工单回收站、启动保留 |
 | `compaction-gate.ts` | 交给 harness 的压缩策略与每个 Bot 的阈值闸 |
@@ -30,12 +33,16 @@
 新编排写进对应模块，不要再往 `platform.ts` 里加方法体。依赖一律以函数字段注入，调用时再取：`harness` / `services` /
 `threads` 要等 `start()` 之后才有，指回 `Platform` 同名方法的那些也照此办理，测试对 `Platform` 方法的替换才能生效。
 
-### 拆分后的仓储、提炼与弹窗模块
+### 拆分后的契约、仓储、提炼与前端模块
 
+- **`src/contracts/*`（前后端共享契约）**：纯 TypeScript 模块（`index.ts`、`bot.ts`、`environments.ts`、`mcp.ts`、`memory.ts`、`providers.ts`、`schedule.ts`、`settings.ts`、`system.ts`、`thread.ts`、`work.ts`），禁止引入 `node:*`、`hono` 或 `@earendil-works/*`。统一后端与前端的 DTO 及共享常量（如 `src/contracts/memory.ts` 中的 `ENTRY_META_SOURCE`、`MEMORY_LIMITS`、`PIN_REQUEST`、`CAPACITY_REPLACE_ONLY_RATIO`）；后端域模块与前端 `web/src/types/index.ts`、`web/src/lib/memoryMeta.ts` 均从此单一数据源重导出。
 - **`src/db.ts` 与 `src/db/*`**：`BotDb` 保留 DDL（`BOT_DB_SCHEMA_VERSION = 2`）、`migrate()`、`probeHealth()` 与公开方法签名；按表拆分仓储到 `src/db/approvals.ts`（`approvals`）、`src/db/audit.ts`（`audit` / `skill_events`）、`src/db/decisions.ts`（`work_decisions` / 进展限频）、`src/db/schedules.ts`（`scheduled_tasks` / `routine_run`），并由 `src/db.ts` 委托与重导出。
 - **`src/memory/distill.ts` 与同级模块**：轨迹抽取、entry 过滤与共享模型调用辅助在 `src/memory/distill-trace.ts`，DM 记忆提炼在 `src/memory/distill-dm.ts`，任务提炼与全部公开符号重导出留在 `src/memory/distill.ts`。
 - **`src/runtime/session-probe.ts`**：汇总会话探活、有界等待与助手回复提取（`waitSubmissionBounded`、`sessionBusy`、`readSessionAnswer`、`readSessionProviderError`、`readFirstAssistantAnswer`、`lastAssistantText`），供 `assignment.ts`、`subagent.ts`、`routine-task.ts`、`work-task.ts`、`scheduler.ts` 复用；旧任务定义各自的 `waitBounded` 时窗语义保持不变。
-- **前端弹窗子模块**：`web/src/features/settings/EditProviderModal.tsx` 的表单 hook 与分区组件放在 `web/src/features/settings/provider/`，`web/src/features/dialogs/MemoryManagerModal.tsx` 的状态 hook 与面板组件放在 `web/src/features/dialogs/memory/`，顶层弹窗导出名与懒加载边界不变。
+- **前端壳层、弹窗与聊天区子模块**：
+  - 应用壳层：`web/src/app/App.tsx` 的 store 写入、bootstrap、SSE 订阅与操作 hooks 拆至 `web/src/app/{appStore,useAppBootstrap,useAppEvents,useBotActions,useHashRoute,useScheduleActions,useThreadActions,useUnreadAndTasks}.ts`。
+  - 设置与弹窗：`web/src/features/settings/SettingsModal.tsx` 保留弹窗壳与无障碍边界，表单状态、页签列表与轻量页签拆至 `web/src/features/settings/modal/{tabs,useSettingsForm,SettingsTabContent,SettingsFooter,TabSkeleton,GeneralTab,ContextTab,LimitsTab,DataTab}.tsx|ts`（`ProvidersTab`、`EnvironmentsTab`、`McpTab`、`SecurityTab`、`SkillsTab`、`TemplatesPanel`、`AboutTab`、`ScheduleTab`、`MemoryTab` 通过 `React.lazy` + `TabSkeleton` 懒加载）；`web/src/features/settings/EditProviderModal.tsx` 的表单 hook 与分区组件放在 `web/src/features/settings/provider/`，`web/src/features/dialogs/MemoryManagerModal.tsx` 的状态 hook 与面板组件放在 `web/src/features/dialogs/memory/`，顶层弹窗导出名与懒加载边界不变。
+  - 聊天区与时间线：`web/src/features/chat/ChatArea.tsx` 拆出 `web/src/features/chat/area/{ChatAreaModals,ChatHeaderBar,QueuedMessagesPanel,TranscriptStates,chatTitles,useChatAreaController,useChatScrollFollow,useInspectorPanel}.tsx|ts` 与 `web/src/ui/InspectorSkeleton.tsx`（`RightTaskPanel` 与 `StopAllDialog` 按需懒加载）；`web/src/features/chat/ChatEntryRow.tsx` 保留公开导出与 `React.memo` 比较边界，行模型与分支渲染拆至 `web/src/features/chat/entry/{rowModel,MessageBubbleRow,StructuredEntryRows,WorkCardRow}.tsx|ts`。
 
 ## 命令
 
@@ -62,7 +69,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 - **一个域一个文件**，每个导出 `export function registerX(app: Hono, platform: Platform): void`（没有 `await` 就返回 `void`），`server.ts` 原位只留一行 `registerX(app, platform)` + 段 banner。
 - **模块里只注册路由，不写业务逻辑**。加一条路由 = 在对应域模块里加，不要新建「大杂烩」文件。**路径 / 方法 / 状态码 / query 名 / 请求响应形状 / 错误文案一律不改**（拆分时的约束；新路由按新需求写，但不要顺便改旧的）。
-- **共享 HTTP 工具放 `src/routes/http.ts`**（现为 `parseJsonBody`、`templateFailure`）。**路由模块不许 import `server.ts`**（会成环）；需要 `platform` 就从 `registerX` 的参数拿。
+- **共享 HTTP 工具与请求体校验放 `src/routes/http.ts`**（`parseJsonBody`、`CodedHttpException`、`templateFailure`）：`parseJsonBody` 在保留无 schema 兼容重载（`parseJsonBody<T>(c, fallback?)`）的同时，支持传入 `@earendil-works/pi-schema` 的 `Schema` 或已编译 `Validator`（通过 `WeakMap` 缓存编译结果），维持 `Malformed JSON: ...` 400 / 空请求体 `fallback` / 404 先于 body 校验等原有契约；校验失败抛 `CodedHttpException(400, message, code)`，由 `src/server.ts` 的 `app.onError` 透传自定义 `.code`（默认 `bad_request`）。接受多余或遗留字段的接口显式使用 `{ open: true }`。**路由模块不许 import `server.ts`**（会成环）；需要 `platform` 就从 `registerX` 的参数拿。
 - **写请求闸门**（D132）：`src/routes/write-guard.ts` 在 `server.ts` 里于所有路由之前 `app.use`。写请求（POST/PUT/PATCH/DELETE）跨站 Origin → 403，带体但不是 `application/json` → 415。新增接受 multipart / 二进制体的接口，必须在 `MULTIPART_ROUTES` 登记；前端写请求一律走 `api()`（自带 JSON 头）。测试里的写请求带体时要带 `content-type: application/json`。额外允许的来源用环境变量 `PI_BOT_ALLOWED_ORIGINS`（逗号分隔的完整 origin，默认空）。
 - `server.ts` 留着：`onError`、bootstrap、system（version / update-status / upgrade / models）、`GET /api/events`（SSE）、`app.route('/', createHealthRouter())`、两条 `app.use`、`serve()`、`shutdown`，以及**末尾的 `export { app, platform }`**（测试从 `../src/server.js` 拿它）；`parseJsonBody` 由 server.ts 再导出，外部 import 路径不变。
 - 拆分史：Step 1 线程与消息（`threads.ts`）→ Step 2 Bot / 分组 / 模板 / 技能 / 环境 / 工作目录 → Step 3 settings / providers / mcp / tasks / schedules / approvals / audit / memory / plugins。搬家证明方法见 D129（方法+路径清单 diff 必须为空）。

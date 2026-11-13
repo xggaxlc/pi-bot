@@ -85,16 +85,55 @@ test('聊天区闸门：库没到算加载态，到了一次性挂载并瞬时�
   const source = readWebSource('features/chat/ChatArea.tsx');
   assert.match(source, /loading: transcriptLoading \|\| markdownRuntime\.status === 'loading'/);
   assert.match(source, /markdownRuntimeError \? MARKDOWN_RUNTIME_LOAD_ERROR/);
-  assert.match(source, /const markdownJustReady = markdownReady && !lastMarkdownReadyRef\.current;/);
-  assert.match(source, /activeBot\?\.id, markdownReady\]\);/, '贴底 effect 依赖库就绪');
+  const scrollSource = readWebSource('features/chat/area/useChatScrollFollow.ts');
+  assert.match(scrollSource, /const markdownJustReady = markdownReady && !lastMarkdownReadyRef\.current;/);
+  assert.match(scrollSource, /activeBotId, markdownReady\]\);/, '贴底 effect 依赖库就绪');
 });
 
-test('检查器默认收起；用户开 / 关过就按记住的来', async () => {
+test('检查器默认收起；用户开 / 关过就按记住的来（且首屏不挂载工作台本体）', async () => {
   const { resolveInitialInspectorOpen } = await importWeb<any>('lib/inspectorDefault');
   assert.equal(resolveInitialInspectorOpen(null), false);
   assert.equal(resolveInitialInspectorOpen('true'), true);
   assert.equal(resolveInitialInspectorOpen('false'), false);
-  const source = readWebSource('features/chat/ChatArea.tsx');
-  assert.equal(/innerWidth\s*>=\s*1100/.test(source), false, '不再按屏宽默认展开');
-  assert.match(source, /resolveInitialInspectorOpen\(localStorage\.getItem\('pi-right-inspector-open'\)\)/);
+
+  const areaSource = readWebSource('features/chat/ChatArea.tsx');
+  const inspectorHook = readWebSource('features/chat/area/useInspectorPanel.ts');
+  assert.equal(/innerWidth\s*>=\s*1100/.test(areaSource), false, '不再按屏宽默认展开');
+  assert.equal(/innerWidth\s*>=\s*1100/.test(inspectorHook), false, '不再按屏宽默认展开');
+  assert.match(inspectorHook, /resolveInitialInspectorOpen\(localStorage\.getItem\('pi-right-inspector-open'\)\)/);
+
+  // 行为级 SSR 断言：默认收起时，ChatArea 首屏不渲染 RightTaskPanel 内容，且 InspectorSkeleton 可独立渲染。
+  const { InspectorSkeleton } = await importWeb<any>('ui/InspectorSkeleton');
+  const skeletonHtml = await renderUi(h(InspectorSkeleton));
+  assert.ok(skeletonHtml.includes('role="status"'));
+  assert.ok(skeletonHtml.includes('正在加载工作台…'));
+
+  const { ChatArea } = await importWeb<any>('features/chat/ChatArea');
+  const noop = () => {};
+  const asyncNoop = async () => {};
+  const originalError = console.error;
+  console.error = (...args: unknown[]) => {
+    if (typeof args[0] === 'string' && args[0].includes('useLayoutEffect does nothing on the server')) return;
+    originalError(...args);
+  };
+  let chatHtml = '';
+  try {
+    chatHtml = await renderUi(
+      h(ChatArea, {
+        activeBot: { id: 'bot-a', name: 'ALPHA', icon: 'robot', color: 'emerald', group: 'default', soul: '', model: { provider: 'fake', modelId: 'fake-1' } },
+        allBots: [],
+        availableModels: [],
+        entries: [],
+        liveState: null,
+        tasks: [],
+        onSendMessage: asyncNoop,
+        onResetThread: asyncNoop,
+        onSelectBot: noop,
+        onUpdateBot: asyncNoop,
+      }),
+    );
+  } finally {
+    console.error = originalError;
+  }
+  assert.equal(chatHtml.includes('后台任务 · 协作 · 定时 · 运行状态'), false, '默认收起时首屏不挂载工作台面板');
 });

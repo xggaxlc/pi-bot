@@ -1,9 +1,22 @@
 // MCP 服务路由（D129 Step 3）：原 src/server.ts 的 `// ---- mcp` 段整段搬来，行为不变。
 // 约定：这里只做路由注册，不含业务逻辑；路径、方法、状态码、query 名、请求/响应形状与搬家前逐字一致。
 import type { Hono } from 'hono';
+import { arr, map, obj, opt, str } from '@earendil-works/pi-schema';
 import { listMcpServersStatus, removeMcpServer, testMcpServer, upsertMcpServer } from '../plugins/mcp.js';
 import type { Platform } from '../runtime/platform.js';
 import { parseJsonBody } from './http.js';
+
+const mcpServerSchema = obj(
+  {
+    command: opt(str()),
+    args: opt(arr(str())),
+    env: opt(map(str())),
+    cwd: opt(str()),
+    url: opt(str()),
+    headers: opt(map(str())),
+  },
+  { open: true },
+);
 
 export function registerMcp(app: Hono, platform: Platform): void {
   app.get('/api/mcp', (c) => {
@@ -17,7 +30,7 @@ export function registerMcp(app: Hono, platform: Platform): void {
       return c.json({ error: '无效的 MCP 服务 ID，只允许英文字母、数字、下划线与连字符' }, 400);
     }
 
-    const body = (await parseJsonBody(c)) as any;
+    const body = await parseJsonBody(c, mcpServerSchema);
 
     const isStdio = typeof body.command === 'string' && body.command.trim().length > 0;
     const isSse = typeof body.url === 'string' && body.url.trim().length > 0;
@@ -26,7 +39,7 @@ export function registerMcp(app: Hono, platform: Platform): void {
     }
 
     try {
-      const status = await upsertMcpServer(id, body);
+      const status = await upsertMcpServer(id, body as Parameters<typeof upsertMcpServer>[1]);
       return c.json(status);
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);

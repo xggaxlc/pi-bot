@@ -12,40 +12,25 @@ import type { Tool as McpTool } from '@earendil-works/pi-mcp';
 import { PATHS } from '../config.js';
 import { createLogger } from '../log.js';
 import { wrapLlmBlocks } from './external-content.js';
+import type {
+  McpConfigFile,
+  McpHttpServerConfig,
+  McpServerConfig,
+  McpServerStatus,
+  McpStdioServerConfig,
+  McpToolDetails,
+} from '../contracts/mcp.js';
+
+export type {
+  McpConfigFile,
+  McpHttpServerConfig,
+  McpServerConfig,
+  McpServerStatus,
+  McpStdioServerConfig,
+  McpToolDetails,
+};
 
 const log = createLogger('mcp');
-
-export interface McpStdioServerConfig {
-  command: string;
-  args?: string[];
-  env?: Record<string, string>;
-  cwd?: string;
-}
-
-export interface McpHttpServerConfig {
-  url: string;
-  headers?: Record<string, string>;
-}
-
-export type McpServerConfig = McpStdioServerConfig | McpHttpServerConfig;
-
-export interface McpConfigFile {
-  mcpServers?: Record<string, McpServerConfig>;
-  [key: string]: unknown;
-}
-
-export interface McpServerStatus {
-  name: string;
-  type: 'stdio' | 'sse';
-  command?: string;
-  args?: string[];
-  env?: Record<string, string>;
-  url?: string;
-  headers?: Record<string, string>;
-  connected: boolean;
-  error?: string;
-  tools: Array<{ name: string; description?: string }>;
-}
 
 /** Resolves path to mcp.json, respecting PI_MCP_CONFIG_PATH override. */
 export function resolveMcpConfigPath(): string {
@@ -106,13 +91,6 @@ export function sanitizeMcpToolName(serverName: string, toolName: string): strin
   const cleanServer = serverName.replace(/[^a-zA-Z0-9_-]/g, '_');
   const cleanTool = toolName.replace(/[^a-zA-Z0-9_-]/g, '_');
   return `mcp_${cleanServer}_${cleanTool}`;
-}
-
-export interface McpToolDetails {
-  server: string;
-  tool: string;
-  isError: boolean;
-  error?: string;
 }
 
 /**

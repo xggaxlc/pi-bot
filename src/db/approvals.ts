@@ -1,25 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite';
+import type { ApprovalRequest } from '../contracts/work.js';
+
+export type { ApprovalRequest };
 
 /**
  * Retention (D43). Answered approvals are history: they grow forever and are not the source of anything.
  * Pending approvals are *never* trimmed here (they expire at start instead).
  */
 export const TERMINAL_APPROVALS = 500;
-
-export interface ApprovalRequest {
-  id: string;
-  botId: string;
-  conversationId: string;
-  taskId: string | null;
-  tool: string;
-  capability: string;
-  args: Record<string, unknown>;
-  reason: string;
-  status: 'pending' | 'allowed' | 'denied' | 'expired';
-  createdAt: number;
-  decidedAt?: number | null;
-  decidedBy?: string | null;
-}
 
 export function toApproval(row: Record<string, unknown>): ApprovalRequest {
   let args: Record<string, unknown> = {};

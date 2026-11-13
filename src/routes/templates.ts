@@ -1,10 +1,25 @@
 // 模板路由（D129 Step 2）：原 src/server.ts 的 templates 段整段搬来，行为不变。
 // 约定：这里只做路由注册，不含业务逻辑；路径、方法、状态码、query 名、请求/响应形状与搬家前逐字一致。
 import type { Hono } from 'hono';
+import { nullable, obj, oneOf, opt, str, unknown } from '@earendil-works/pi-schema';
 import { TemplateNotFoundError } from '../domain/store.js';
 import type { BotConfig, ThinkingLevel } from '../domain/types.js';
 import type { Platform } from '../runtime/platform.js';
 import { parseJsonBody, templateFailure } from './http.js';
+
+const templateBodySchema = obj(
+  {
+    name: opt(unknown()),
+    title: opt(nullable(str())),
+    description: opt(nullable(str())),
+    avatar: opt(obj({}, { open: true })),
+    thinkingLevel: opt(oneOf(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const)),
+    plugins: opt(obj({}, { open: true })),
+    security: opt(obj({}, { open: true })),
+    soul: opt(unknown()),
+  },
+  { open: true },
+);
 
 export function registerTemplates(app: Hono, platform: Platform): void {
   /** `GET /api/templates` — list all templates. Same list as `bootstrap.templates`. */
@@ -22,7 +37,7 @@ export function registerTemplates(app: Hono, platform: Platform): void {
 
   /** `POST /api/templates` — create a new template with an auto-generated unique ID. */
   app.post('/api/templates', async (c) => {
-    const body = ((await parseJsonBody(c, {})) || {}) as {
+    const body = (await parseJsonBody(c, templateBodySchema, { fallback: {}, code: 'template_invalid' })) as {
       name?: string;
       title?: string;
       description?: string;
@@ -69,7 +84,7 @@ export function registerTemplates(app: Hono, platform: Platform): void {
   /** `PUT /api/templates/:id` — update an existing template. id is immutable. */
   app.put('/api/templates/:id', async (c) => {
     const id = c.req.param('id');
-    const body = ((await parseJsonBody(c, {})) || {}) as {
+    const body = (await parseJsonBody(c, templateBodySchema, { fallback: {}, code: 'template_invalid' })) as {
       name?: string;
       title?: string;
       description?: string;

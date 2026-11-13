@@ -214,32 +214,35 @@ test('加载态：一句话，不占版式', async () => {
   assert.ok(!html.includes('data-testid="usage-error"'));
 });
 
-test('页签数守卫：`TABS` 13 项（12 + R-10 的「记忆」），用量仍挂在 `data` 页签里', () => {
-  const modal = readWebSource('features/settings/SettingsModal.tsx');
-  const from = modal.indexOf('const TABS');
-  const to = modal.indexOf('];', from);
-  assert.ok(from >= 0 && to > from, 'TABS 定义要能抓出来');
-  const tabs = modal.slice(from, to);
+const { TABS } = await importWeb<{ TABS: Array<{ id: string; label: string }> }>('features/settings/modal/tabs');
 
+test('页签数守卫：`TABS` 13 项（12 + R-10 的「记忆」），用量仍挂在 `data` 页签里', () => {
   // 11 → 12 是 R-09 / D199 的「定时任务」；12 → 13 是 R-10 段 2 / D216 的「记忆」（`MemoryTab`，只读页）。
   // 新增页签必须先改这条断言并在 PR 里写明从几到几。
-  assert.equal(countOf(tabs, "{ id: '"), 13, '页签数变了：要么是误加，要么请同步改这条断言并写明从几到几');
-  assert.ok(tabs.includes("id: 'data'"), 'data 页签还在');
-  assert.ok(!tabs.includes("'usage'"), '没有新增 usage 页签');
-  assert.ok(modal.includes('<UsageSection bots={bots} />'), '用量区块挂在 data 页签里');
+  assert.equal(TABS.length, 13, '页签数变了：要么是误加，要么请同步改这条断言并写明从几到几');
+  const ids = TABS.map((item) => item.id);
+  assert.ok(ids.includes('data'), 'data 页签还在');
+  assert.ok(!ids.includes('usage'), '没有新增 usage 页签');
+
+  const dataTab = readWebSource('features/settings/modal/DataTab.tsx');
+  assert.ok(dataTab.includes('<UsageSection bots={bots} />'), '用量区块挂在 data 页签里');
 });
 
 test('懒加载接线：用量视图是独立 chunk，不是设置弹窗的静态依赖', () => {
   const modal = readWebSource('features/settings/SettingsModal.tsx');
+  const tabContent = readWebSource('features/settings/modal/SettingsTabContent.tsx');
+  const dataTab = readWebSource('features/settings/modal/DataTab.tsx');
   const section = readWebSource('features/settings/UsageSection.tsx');
 
   assert.match(
-    modal,
-    /const UsageSection = lazy\(\(\) => import\('\.\/UsageSection'\)\.then\(\(m\) => \(\{ default: m\.UsageSection \}\)\)\);/,
+    dataTab,
+    /const UsageSection = lazy\(\(\) => import\('\.\.\/UsageSection'\)\.then\(\(m\) => \(\{ default: m\.UsageSection \}\)\)\);/,
     '必须走 React.lazy（否则表格进设置弹窗那个 chunk，最大懒加载体积顶到预算硬线）',
   );
-  assert.doesNotMatch(modal, /import\s*\{[^}]*\bUsageSection\b[^}]*\}\s*from\s*'\.\/UsageSection'/, '不许静态 import');
-  assert.match(modal, /<Suspense fallback=/, 'lazy 组件外面必须有 Suspense（chunk 还没下完时给一行字）');
+  for (const src of [modal, tabContent, dataTab]) {
+    assert.doesNotMatch(src, /import\s*\{[^}]*\bUsageSection\b[^}]*\}\s*from/, '不许静态 import UsageSection');
+  }
+  assert.match(dataTab, /<Suspense fallback=/, 'lazy 组件外面必须有 Suspense（chunk 还没下完时给一行字）');
 
   // 展示层不发请求：请求只在连服务的那一层（`api(` 只出现在 UsageSection 里）。
   assert.equal(countOf(section, 'api<UsagePayload>'), 1, '只有连服务那层发一次请求');

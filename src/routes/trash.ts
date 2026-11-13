@@ -1,6 +1,7 @@
 // 回收站路由（G-5 / D152）：列出被删除的 Bot，把一个搬回 `bots/<id>`。
 // 约定同 `routes/bots.ts`：这里只做参数校验与状态码，搬目录的逻辑在 `domain/trash.ts`。
 import type { Hono } from 'hono';
+import { obj, opt, unknown } from '@earendil-works/pi-schema';
 import {
   TrashEntryNotFoundError,
   TrashRestoreConflictError,
@@ -18,6 +19,15 @@ import {
 import type { Platform } from '../runtime/platform.js';
 import { invalidateUploadsIndex, isStoredUploadPresent } from '../uploads-gc.js';
 import { parseJsonBody } from './http.js';
+
+const restoreUploadSchema = obj(
+  {
+    bucket: opt(unknown()),
+    botId: opt(unknown()),
+    storedName: opt(unknown()),
+  },
+  { open: true },
+);
 
 export function registerTrash(app: Hono, platform: Platform): void {
   /**
@@ -60,7 +70,7 @@ export function registerTrash(app: Hono, platform: Platform): void {
    * 目标已有同名文件 → 409（绝不覆盖）；参数不合法或文件已不在 → 404；搬失败 → 500 且两边都不动。
    */
   app.post('/api/trash/uploads/restore', async (c) => {
-    const body = (await parseJsonBody(c, {})) as { bucket?: unknown; botId?: unknown; storedName?: unknown };
+    const body = await parseJsonBody(c, restoreUploadSchema, { fallback: {} });
     const bucket = typeof body.bucket === 'string' ? body.bucket : '';
     const botId = typeof body.botId === 'string' ? body.botId : '';
     const storedName = typeof body.storedName === 'string' ? body.storedName : '';

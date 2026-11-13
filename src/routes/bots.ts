@@ -1,6 +1,7 @@
 // Bot 域路由（D129 Step 2）：原 src/server.ts 的 `// ---- bots` 段整段搬来，行为不变。
 // 约定：这里只做路由注册，不含业务逻辑；路径、方法、状态码、query 名、请求/响应形状与搬家前逐字一致。
 import type { Hono } from 'hono';
+import { bool, nullable, num, obj, oneOf, opt, str, union, unknown } from '@earendil-works/pi-schema';
 import { loadCompactionSettings } from '../domain/compaction.js';
 import { BotIdExistsError, BotIdInvalidError, TemplateExistsError, WorkspaceRefInvalidError } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
@@ -12,6 +13,66 @@ import { createLogger } from '../log.js';
 import { parseJsonBody, templateFailure } from './http.js';
 
 const log = createLogger('bot-export');
+
+const modelRefSchema = obj(
+  {
+    provider: str(),
+    // 真实 DTO 是 `ModelRef { provider, modelId }`（`src/contracts/bot.ts`），`bot.yaml` 存的也是 `modelId`。
+    // 写成 `id` 会让 UI 换模型（`ModelSelector` 发 `{provider, modelId}`）每次都被这张 schema 判成 400。
+    modelId: str(),
+  },
+  { open: true },
+);
+
+const createBotSchema = obj(
+  {
+    name: opt(str()),
+    id: opt(unknown()),
+    title: opt(str()),
+    avatar: opt(obj({}, { open: true })),
+    soul: opt(str()),
+    model: opt(union([str(), modelRefSchema])),
+    thinkingLevel: opt(oneOf(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const)),
+    group: opt(nullable(str())),
+    workspace: opt(nullable(unknown())),
+    template: opt(str()),
+  },
+  { open: true },
+);
+
+const updateBotSchema = obj(
+  {
+    name: opt(str()),
+    title: opt(str()),
+    avatar: opt(nullable(obj({}, { open: true }))),
+    soul: opt(str()),
+    memory: opt(str()),
+    model: opt(nullable(union([str(), modelRefSchema]))),
+    fallbackModel: opt(nullable(union([str(), modelRefSchema]))),
+    defaultEnv: opt(nullable(str())),
+    thinkingLevel: opt(nullable(oneOf(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const))),
+    approvalMode: opt(nullable(str())),
+    pinned: opt(unknown()),
+    group: opt(nullable(str())),
+    workspace: opt(nullable(unknown())),
+    plugins: opt(nullable(obj({}, { open: true }))),
+    security: opt(nullable(obj({}, { open: true }))),
+    overrides: opt(nullable(obj({}, { open: true }))),
+    maxDepth: opt(nullable(num())),
+  },
+  { open: true },
+);
+
+const stopAllSchema = obj({
+  conversationId: opt(str()),
+  reason: opt(str()),
+});
+
+const cloneBotSchema = obj({
+  name: opt(str()),
+  copyMemory: opt(bool()),
+  copySkills: opt(bool()),
+});
 
 /**
  * `?purgeConversations=` 的解析（R-17 段 2 / D204）。
@@ -61,7 +122,7 @@ export function registerBots(app: Hono, platform: Platform): void {
   });
 
   app.post('/api/bots', async (c) => {
-    const body = (await parseJsonBody(c)) as {
+    const body = (await parseJsonBody(c, createBotSchema)) as {
       name?: string;
       id?: string;
       title?: string;
@@ -129,7 +190,7 @@ export function registerBots(app: Hono, platform: Platform): void {
     const id = c.req.param('id');
     const existing = platform.store.getBot(id);
     if (!existing) return c.json({ error: 'Bot 不存在' }, 404);
-    const body = (await parseJsonBody(c)) as Partial<BotConfig> & {
+    const body = (await parseJsonBody(c, updateBotSchema)) as Partial<BotConfig> & {
       soul?: string;
       memory?: string;
       model?: BotConfig['model'] | string | null;
@@ -310,7 +371,7 @@ export function registerBots(app: Hono, platform: Platform): void {
   app.post('/api/bots/:id/stop-all', async (c) => {
     const id = c.req.param('id');
     if (!platform.store.getBot(id)) return c.json({ error: 'Bot 不存在' }, 404);
-    const body = (await parseJsonBody(c)) as { conversationId?: string; reason?: string };
+    const body = await parseJsonBody(c, stopAllSchema);
     const conversationId = typeof body.conversationId === 'string' ? body.conversationId.trim() : '';
     if (!(await platform.isBotDm(id, conversationId))) {
       return c.json({ error: '全部停止只作用于这个 Bot 的主会话' }, 400);
@@ -329,7 +390,7 @@ export function registerBots(app: Hono, platform: Platform): void {
   });
 
   app.post('/api/bots/:id/clone', async (c) => {
-    const body = (await parseJsonBody(c)) as { name?: string; copyMemory?: boolean; copySkills?: boolean };
+    const body = await parseJsonBody(c, cloneBotSchema);
     if (!body.name?.trim()) return c.json({ error: 'name 必填' }, 400);
     try {
       return c.json(

@@ -6,8 +6,35 @@ import type { MemoryDb } from './db.js';
 import type { BotConfig } from '../domain/types.js';
 import type { MemoryProvider } from './provider.js';
 import { appendJournalLine, utcDay } from './journal.js';
+import {
+  CAPACITY_REPLACE_ONLY_RATIO,
+  ENTRY_META_SOURCE,
+  MEMORY_LIMITS,
+  PIN_REQUEST,
+  type EntryMeta,
+  type MemoryActor,
+  type MemoryEvent,
+  type MemoryLimits,
+  type MemoryOp,
+  type MemoryResult,
+  type MemoryScope,
+  type MemoryView,
+} from '../contracts/memory.js';
 
-export type MemoryScope = 'user' | 'bot';
+export {
+  CAPACITY_REPLACE_ONLY_RATIO,
+  ENTRY_META_SOURCE,
+  MEMORY_LIMITS,
+  PIN_REQUEST,
+  type EntryMeta,
+  type MemoryActor,
+  type MemoryEvent,
+  type MemoryLimits,
+  type MemoryOp,
+  type MemoryResult,
+  type MemoryScope,
+  type MemoryView,
+};
 
 /**
  * Ops that carry a before/after pair and may be undone. `edit` is the whole-file save (`replaceAll`, what
@@ -20,96 +47,8 @@ export function isUndoableMemoryOp(op: string): boolean {
   return UNDOABLE_OPS.has(op) || op.startsWith('topic:') || op.startsWith('topic-delete:');
 }
 
-export interface MemoryEvent {
-  id: number;
-  ts: number;
-  scope: MemoryScope;
-  owner: string;
-  op: string;
-  before: string;
-  after: string;
-  actor: string;
-  source: string;
-  conversationId: string | null;
-}
-
-export interface MemoryView {
-  scope: MemoryScope;
-  owner: string;
-  file: string;
-  text: string;
-  entries: string[];
-  used: number;
-  limit: number;
-  rev: number;
-  topics: string[];
-}
-
-export type MemoryOp =
-  | { action: 'add'; content: string }
-  | { action: 'replace'; oldText: string; content: string }
-  | { action: 'remove'; oldText: string }
-  | { action: 'view' };
-
-export interface MemoryActor {
-  botId: string;
-  conversationId?: string | null;
-  /** `tool` (the model wrote it), `ui` (the user edited), `review` / `flush` (background consolidation), `dm` (M-e). */
-  source: 'tool' | 'ui' | 'review' | 'flush' | 'dm';
-  /**
-   * The user message this write answers, for `memory add`/`replace` from the tool (M-c). Only used to decide whether
-   * the entry earns a `pin`: the user asked to remember it. Absent for every background writer.
-   */
-  userText?: string;
-  /**
-   * The caller already decided this write must be pinned (the dm path verifies the user's words itself, M-e). Only
-   * `apply` reads it; nothing else can set it.
-   */
-  pin?: boolean;
-}
-
-export interface MemoryResult {
-  ok: boolean;
-  message: string;
-  view: MemoryView;
-}
-
-export interface MemoryLimits {
-  user: number;
-  bot: number;
-  topicFile: number;
-  maxTopics: number;
-}
-
-/** Defaults (D64); a plugin config may override them globally or per bot. */
-export const MEMORY_LIMITS: MemoryLimits = {
-  user: 2500,
-  bot: 4500,
-  topicFile: 8000,
-  maxTopics: 50,
-};
-
 const ENTRY_SEPARATOR = '\n§\n';
 const TOPICS_MARKER = '<!-- topics -->';
-
-/**
- * Per-entry metadata (M-c, 02-spec-memory §3). One trailing HTML comment per entry, invisible to the model:
- *
- * `偏好中文回复。 <!-- m:2026-11-10 src:tool pin -->`
- *
- * `m` is the write day (UTC), `src` who wrote it, `pin` marks a fact the user explicitly asked to remember —
- * automatic distillation may not touch a pinned entry. Old entries without a comment simply have no metadata.
- */
-export interface EntryMeta {
-  m: string;
-  src: string;
-  pin: boolean;
-}
-
-const ENTRY_META_SOURCE = String.raw`[ \t]*<!--\s*m:(\d{4}-\d{2}-\d{2})\s+src:([^\s>]+)(?:\s+(pin))?\s*-->`;
-
-/** The user asked to remember this — the only way a `source=tool` write earns a pin. */
-export const PIN_REQUEST = /记住|记一下|以后都|别忘了|请记得|remember that|don't forget/i;
 
 /** Anything with a `<!-- m:… -->` comment stripped: what the model reads and what counts against the limit. */
 export function stripEntryMeta(text: string): string {
@@ -126,9 +65,6 @@ export function entryMeta(entry: string): EntryMeta | undefined {
 export function entryBody(entry: string): string {
   return stripEntryMeta(entry).trim();
 }
-
-/** `≥80%` blocks a non-UI `add` (02-spec §6); `distill.ts` uses the same ratio for its own choice. */
-export const CAPACITY_REPLACE_ONLY_RATIO = 0.8;
 
 /** Keys that must never reach a memory file. */
 const SECRET_PATTERNS: { name: string; pattern: RegExp }[] = [

@@ -409,20 +409,32 @@ test('列表读失败也走 store 的那一句（服务端 500 → 页面一句�
   }
 });
 
-test('页签接线：独立懒加载 chunk + Suspense，不静态 import；hash 路由认得这个页签', () => {
+const { TABS } = await importWeb<{ TABS: Array<{ id: string; label: string }> }>('features/settings/modal/tabs');
+const { TabSkeleton } = await importWeb<{ TabSkeleton: any }>('features/settings/modal/TabSkeleton');
+
+test('页签接线：独立懒加载 chunk + Suspense，不静态 import；hash 路由认得这个页签', async () => {
   const modal = readWebSource('features/settings/SettingsModal.tsx');
+  const tabContent = readWebSource('features/settings/modal/SettingsTabContent.tsx');
   const route = readWebSource('store/route.ts');
 
   assert.match(
-    modal,
-    /const ScheduleTab = lazy\(\(\) => import\('\.\/ScheduleTab'\)\.then\(\(m\) => \(\{ default: m\.ScheduleTab \}\)\)\);/,
+    tabContent,
+    /const ScheduleTab = lazy\(\(\) => import\('\.\.\/ScheduleTab'\)\.then\(\(m\) => \(\{ default: m\.ScheduleTab \}\)\)\);/,
     '必须走 React.lazy（否则整张总表进设置弹窗那个 chunk，最大懒加载体积顶到预算硬线）',
   );
-  assert.doesNotMatch(modal, /import\s*\{[^}]*\bScheduleTab\b[^}]*\}\s*from\s*'\.\/ScheduleTab'/, '不许静态 import');
-  assert.match(modal, /<Suspense fallback=\{<p className="text-\[11px\] text-zinc-400">正在读定时任务…<\/p>\}>/);
-  assert.ok(modal.includes('<ScheduleTab bots={bots} />'), '总表挂在 schedule 页签里');
-  assert.ok(modal.includes("{ id: 'schedule', label: '定时任务', icon: CalendarClock }"), 'TABS 里要有一项');
+  for (const src of [modal, tabContent]) {
+    assert.doesNotMatch(src, /import\s*\{[^}]*\bScheduleTab\b[^}]*\}\s*from/, '不许静态 import');
+  }
+  assert.match(tabContent, /<Suspense fallback=\{<TabSkeleton label="正在读定时任务…" \/>\}>/);
+  assert.ok(tabContent.includes('<ScheduleTab bots={form.bots} />'), '总表挂在 schedule 页签里');
+  assert.ok(
+    TABS.some((item) => item.id === 'schedule' && item.label === '定时任务'),
+    'TABS 里要有一项 schedule',
+  );
   assert.ok(route.includes("'schedule'"), 'SETTINGS_TABS 也要有一项，否则 #/b/<id>/settings/schedule 回不来');
+
+  const skeletonHtml = await renderUi(h(TabSkeleton, { label: '正在读定时任务…' }));
+  assert.ok(skeletonHtml.includes('role="status"') && skeletonHtml.includes('正在读定时任务…'));
 });
 
 test('容器能静态渲染（SSR 不炸），首帧是加载态且不发请求', async () => {

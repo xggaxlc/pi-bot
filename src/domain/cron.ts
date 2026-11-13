@@ -8,36 +8,21 @@
  *   - `at`: one-shot wall-clock timestamp (`atMs` epoch milliseconds).
  */
 
-/**
- * `watch`（S-f / D182）：时钟与 `every` 同形（`everyMs` = 每 N 分钟一次），语义不同——到点先跑一次**检查**，
- * 检查没内容就把这一档吞掉、不创建主运行。N 就存在这一行上，不进全局 `settings.yaml`。
- */
-export type ScheduleKind = 'cron' | 'every' | 'at' | 'watch';
+import {
+  MAX_EVERY_MS,
+  MIN_EVERY_MS,
+  type ScheduleDraft,
+  type ScheduleKind,
+  type ScheduleSpec,
+} from '../contracts/schedule.js';
 
-/** Minimum interval for recurring `every` schedules (1 minute) to prevent runaway tight loops. */
-export const MIN_EVERY_MS = 60_000;
-/** Maximum interval (365 days). */
-export const MAX_EVERY_MS = 365 * 24 * 60 * 60 * 1000;
-
-export interface ScheduleSpec {
-  kind: ScheduleKind;
-  cronExpr: string;
-  everyMs: number | null;
-  atMs: number | null;
-  timezone: string;
-}
-
-export interface ScheduleDraft {
-  kind?: string;
-  cronExpr?: string;
-  /** Optional shorthand such as `"30m"`, `"2h"`, `"1d"`, or raw milliseconds. */
-  every?: string | number;
-  everyMs?: number | null;
-  /** Optional ISO-8601 timestamp, relative `"in 30m"`, or epoch milliseconds. */
-  at?: string | number;
-  atMs?: number | null;
-  timezone?: string;
-}
+export {
+  MAX_EVERY_MS,
+  MIN_EVERY_MS,
+  type ScheduleDraft,
+  type ScheduleKind,
+  type ScheduleSpec,
+};
 
 interface ParsedCron {
   minutes: Set<number>;

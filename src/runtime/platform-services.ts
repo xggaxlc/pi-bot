@@ -1,0 +1,188 @@
+/**
+ * 把平台内部各域服务装配成插件层的 `PluginServices`（原 `Platform.buildServices()`）。
+ *
+ * 从 `platform.ts` 原样搬出（映射表一行不改，接收者从 `platform.*` 换成传入的依赖接口）。
+ */
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import type { Context } from '@earendil-works/chord';
+import type { Harness } from '@earendil-works/pi-durable';
+import type { BotDb } from '../db.js';
+import type { DomainStore } from '../domain/store.js';
+import { createLogger } from '../log.js';
+import { resolveMemoryConfig } from '../memory/config.js';
+import type { MemoryStore } from '../memory/store.js';
+import type { CollabService } from './collab-service.js';
+import type { EnvironmentsPool } from './environments-pool.js';
+import type { EventBus } from './events.js';
+import { conversationIdOf } from './ids.js';
+import type { LiveStateView } from './live-view.js';
+import type { ModelManager } from './models.js';
+import type { PluginServices } from './services.js';
+import type { ThreadIndexRow } from './thread-index.js';
+import type { ThreadService } from './threads.js';
+import type { UsagePost } from './usage-post.js';
+import type { StopAllResult, WorkService } from './work.js';
+
+// 日志仍记在 `platform` 名下：搬家不改任何一行日志的来源。
+const log = createLogger('platform');
+const ctx: Context = BACKGROUND_CONTEXT;
+
+type PlatformForwardedServices = Pick<
+  Required<PluginServices>,
+  | 'whoIs'
+  | 'assignTask'
+  | 'messageTask'
+  | 'continueTask'
+  | 'cancelTask'
+  | 'isBotDm'
+  | 'updateTaskProgress'
+  | 'conversationBusy'
+  | 'sendBotMessage'
+  | 'reportToUser'
+  | 'sendFile'
+  | 'evaluateCall'
+  | 'requestApproval'
+  | 'searchMemory'
+  | 'memoryView'
+  | 'listSkills'
+  | 'readSkill'
+  | 'listSkillFiles'
+  | 'readSkillFile'
+  | 'saveSkill'
+  | 'promoteSkill'
+  | 'sessionRead'
+  | 'lastUserMessage'
+  | 'markTaskDriver'
+  | 'clearTaskDriver'
+  | 'allowThresholdCompaction'
+  | 'initThread'
+  | 'ensureDmThread'
+  | 'createTaskWorkerConversation'
+  | 'scheduleTaskMemoryDistill'
+  | 'enqueueDmDistill'
+  | 'appendJournal'
+  | 'listScheduledTasks'
+  | 'listScheduledTaskRuns'
+  | 'createScheduledTask'
+  | 'updateScheduledTask'
+  | 'pauseScheduledTask'
+  | 'resumeScheduledTask'
+  | 'triggerScheduledTaskNow'
+  | 'cancelScheduledTaskRun'
+  | 'deleteScheduledTask'
+>;
+
+export interface PlatformServiceHost extends PlatformForwardedServices {
+  stopAllWork(
+    botId: string,
+    options: { conversationId: string; reason?: string; fromOwnRun?: boolean },
+  ): Promise<StopAllResult>;
+  refreshMemory(conversationId: string): Promise<void>;
+  liveState(conversationId: string): Promise<LiveStateView>;
+  listThreads(botId?: string): Promise<ThreadIndexRow[]>;
+}
+
+export interface BuildPluginServicesDeps {
+  readonly platform: PlatformServiceHost;
+  readonly store: DomainStore;
+  readonly db: BotDb;
+  readonly memory: MemoryStore;
+  readonly events: EventBus;
+  readonly environmentsPool: EnvironmentsPool;
+  readonly models: ModelManager;
+  readonly work: WorkService;
+  readonly collab: CollabService;
+  readonly usagePost: UsagePost;
+  /** `start()` 之后才有：取值函数。 */
+  threads(): ThreadService;
+  /** `start()` 之后才有：取值函数。 */
+  harness(): Harness;
+}
+
+export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServices {
+  const { platform } = deps;
+  return {
+    store: deps.store,
+    db: deps.db,
+    memory: deps.memory,
+    events: deps.events,
+    environmentsPool: deps.environmentsPool,
+    whoIs: (conversationId) => platform.whoIs(conversationId),
+    botIdOf: (conversationId) => deps.threads().botIdOf(conversationId),
+    // 收口返回值不给插件层用（`Promise<void>`）：闹钟 / 工单的收尾只关心「记过了」。
+    recordUsage: async (conversationId) => {
+      await deps.usagePost(conversationId);
+    },
+    assignTask: (input) => platform.assignTask(input),
+    messageTask: (input) => platform.messageTask(input),
+    continueTask: (input) => platform.continueTask(input),
+    cancelTask: (input) => platform.cancelTask(input),
+    stopAllWork: (input) =>
+      platform.stopAllWork(input.botId, {
+        conversationId: input.conversationId,
+        reason: input.reason,
+        fromOwnRun: input.fromOwnRun,
+      }),
+    isBotDm: (botId, conversationId) => platform.isBotDm(botId, conversationId),
+    getTask: (taskId) => deps.db.getTask(taskId),
+    listTasks: (filter) => deps.db.listTasks(filter),
+    updateTaskProgress: (taskId, progress) => platform.updateTaskProgress(taskId, progress),
+    markTaskRunning: (taskId, input) => deps.work.markRunning(taskId, input),
+    markTaskSettled: (taskId, input) => deps.work.markSettled(taskId, input),
+    markTaskCancelled: (taskId) => deps.work.markCancelled(taskId),
+    markTaskFailed: (taskId, phase, error) => deps.work.markFailed(taskId, phase, error),
+    conversationBusy: (conversationId) => platform.conversationBusy(conversationId),
+    spawnSubagent: (input) => deps.collab.spawnSubagent(input),
+    cancelSubagent: (input) => deps.collab.cancelSubagent(input),
+    sendBotMessage: (input) => platform.sendBotMessage(input),
+    reportToUser: (input) => platform.reportToUser(input),
+    sendFile: (input) => platform.sendFile(input),
+    evaluateCall: (input) => platform.evaluateCall(input),
+    requestApproval: (input) => platform.requestApproval(input),
+    searchMemory: (input) => platform.searchMemory(input),
+    memoryView: (input) => platform.memoryView(input),
+    listSkills: (botId) => platform.listSkills(botId),
+    readSkill: (botId, name) => platform.readSkill(botId, name),
+    listSkillFiles: (botId, name) => platform.listSkillFiles(botId, name),
+    readSkillFile: (botId, name, file) => platform.readSkillFile(botId, name, file),
+    saveSkill: (input) => platform.saveSkill(input),
+    promoteSkill: (input) => platform.promoteSkill(input),
+    sessionRead: (input) => platform.sessionRead(input),
+    lastUserMessage: (conversationId) => platform.lastUserMessage(conversationId),
+    refreshThreadMemory: (conversationId) => platform.refreshMemory(conversationId),
+    markTaskDriver: (conversationId, taskId) => platform.markTaskDriver(conversationId, taskId),
+    clearTaskDriver: (conversationId, taskId) => platform.clearTaskDriver(conversationId, taskId),
+    allowThresholdCompaction: (conversationId) => platform.allowThresholdCompaction(conversationId),
+    maxTurnsOf: async (conversationId) => (await platform.liveState(conversationId)).maxTurns,
+    memoryConfig: (bot) => resolveMemoryConfig(bot),
+    initThread: (tx, conversationId, init) => platform.initThread(tx, conversationId, init),
+    ensureDmThread: (botId) => platform.ensureDmThread(botId),
+    conversationById: async (conversationId) =>
+      deps.harness().conversation(conversationIdOf(conversationId), ctx),
+    createTaskWorkerConversation: (input) => platform.createTaskWorkerConversation(input),
+    scheduleTaskMemoryDistill: (taskId) => platform.scheduleTaskMemoryDistill(taskId),
+    enqueueDmDistill: (conversationId, reason) => platform.enqueueDmDistill(conversationId, reason),
+    appendJournal: (input) => platform.appendJournal(input),
+    listScheduledTasks: (botId) => platform.listScheduledTasks(botId),
+    listScheduledTaskRuns: (scheduleId, limit) => platform.listScheduledTaskRuns(scheduleId, limit),
+    createScheduledTask: (input) => platform.createScheduledTask(input),
+    updateScheduledTask: (id, patch, actorBotId) => platform.updateScheduledTask(id, patch, actorBotId),
+    pauseScheduledTask: (id, actorBotId) => platform.pauseScheduledTask(id, actorBotId),
+    resumeScheduledTask: (id, actorBotId) => platform.resumeScheduledTask(id, actorBotId),
+    triggerScheduledTaskNow: (id, actorBotId) => platform.triggerScheduledTaskNow(id, actorBotId),
+    cancelScheduledTaskRun: (id, actorBotId) => platform.cancelScheduledTaskRun(id, actorBotId),
+    deleteScheduledTask: (id, actorBotId) => platform.deleteScheduledTask(id, actorBotId),
+    listModels: () => deps.models.list(),
+    defaultModelRef: () => deps.models.defaultModelRef(),
+    refreshBotThreads: async (botId: string) => {
+      const threads = await platform.listThreads(botId);
+      for (const thread of threads) {
+        try {
+          await platform.refreshMemory(thread.conversationId);
+        } catch (e) {
+          log.warn(`refreshing memory for ${thread.conversationId} failed`, e);
+        }
+      }
+    },
+  };
+}

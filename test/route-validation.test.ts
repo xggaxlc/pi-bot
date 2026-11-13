@@ -1,0 +1,501 @@
+import './helpers/hermetic-models.js';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after } from 'node:test';
+import { Hono } from 'hono';
+import { HTTPException } from 'hono/http-exception';
+import { compile, obj, opt, str } from '@earendil-works/pi-schema';
+
+const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-route-validation-'));
+process.env.PI_BOT_DATA = data;
+process.env.PI_BOT_NO_SERVE = '1';
+
+const { app, platform } = await import('../src/server.js');
+const { parseJsonBody, CodedHttpException } = await import('../src/routes/http.js');
+
+after(async () => {
+  await platform.stop();
+  fs.rmSync(data, { recursive: true, force: true });
+});
+
+function jsonReq(urlPath: string, method: string, body: unknown) {
+  return app.request(`http://localhost${urlPath}`, {
+    method,
+    headers: { 'content-type': 'application/json' },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  });
+}
+
+function emptyReq(urlPath: string, method: string) {
+  return app.request(`http://localhost${urlPath}`, {
+    method,
+    headers: { 'content-type': 'application/json' },
+    body: '',
+  });
+}
+
+test('parseJsonBody backwards-compatible overloads, WeakMap caching, compiled Validator, and error codes', async () => {
+  const mini = new Hono();
+  mini.onError((err, c) => {
+    if (err instanceof HTTPException) {
+      const customCode = (err as HTTPException & { code?: string }).code;
+      const code = customCode || (err.status === 400 ? 'bad_request' : 'http_error');
+      return c.json({ error: err.message, code }, err.status);
+    }
+    return c.json({ error: err.message }, 500);
+  });
+
+  const closedSchema = obj({ name: str(), tag: opt(str()) });
+  const compiledValidator = compile(obj({ id: str() }));
+
+  mini.post('/legacy-raw', async (c) => c.json(await parseJsonBody(c)));
+  mini.post('/legacy-fallback', async (c) => c.json(await parseJsonBody(c, { ok: true })));
+  mini.post('/legacy-empty-obj-fallback', async (c) => c.json(await parseJsonBody(c, {})));
+  mini.post('/schema', async (c) => c.json(await parseJsonBody(c, closedSchema)));
+  mini.post('/schema-options', async (c) =>
+    c.json(
+      await parseJsonBody(c, closedSchema, {
+        fallback: { name: 'default-name' },
+        code: 'custom_validation_error',
+      }),
+    ),
+  );
+  mini.post('/validator', async (c) => c.json(await parseJsonBody(c, compiledValidator)));
+  mini.post('/coded-exception', () => {
+    throw new CodedHttpException(400, 'explicit coded error', 'explicit_code');
+  });
+
+  // Backwards-compatible fallback `{}` and non-empty fallback
+  const rFallback = await mini.request('http://localhost/legacy-fallback', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '   ',
+  });
+  assert.equal(rFallback.status, 200);
+  assert.deepEqual(await rFallback.json(), { ok: true });
+
+  const rEmptyObj = await mini.request('http://localhost/legacy-empty-obj-fallback', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '',
+  });
+  assert.equal(rEmptyObj.status, 200);
+  assert.deepEqual(await rEmptyObj.json(), {});
+
+  // Malformed JSON still raises 400 Malformed JSON even when fallback is provided
+  const rMalformedWithFallback = await mini.request('http://localhost/legacy-fallback', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{bad json',
+  });
+  assert.equal(rMalformedWithFallback.status, 400);
+  const malformedPayload = (await rMalformedWithFallback.json()) as { error: string; code: string };
+  assert.equal(malformedPayload.code, 'bad_request');
+  assert.match(malformedPayload.error, /^Malformed JSON:/);
+
+  const rLegacyRawMalformed = await mini.request('http://localhost/legacy-raw', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{bad json',
+  });
+  assert.equal(rLegacyRawMalformed.status, 400);
+
+  // Schema repeated calls hit WeakMap cache cleanly and enforce closed object
+  for (let i = 0; i < 2; i += 1) {
+    const ok = await mini.request('http://localhost/schema', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: `alpha-${i}`, tag: 't' }),
+    });
+    assert.equal(ok.status, 200);
+  }
+
+  const badExtra = await mini.request('http://localhost/schema', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'alpha', extra: 1 }),
+  });
+  assert.equal(badExtra.status, 400);
+  assert.equal(((await badExtra.json()) as { code: string }).code, 'bad_request');
+
+  // Empty body with schema + options.fallback + custom code
+  const emptyWithSchemaFallback = await mini.request('http://localhost/schema-options', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '',
+  });
+  assert.equal(emptyWithSchemaFallback.status, 200);
+  assert.deepEqual(await emptyWithSchemaFallback.json(), { name: 'default-name' });
+
+  const invalidWithCustomCode = await mini.request('http://localhost/schema-options', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 123 }),
+  });
+  assert.equal(invalidWithCustomCode.status, 400);
+  assert.equal(((await invalidWithCustomCode.json()) as { code: string }).code, 'custom_validation_error');
+
+  // Compiled validator path
+  const valOk = await mini.request('http://localhost/validator', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id: 'abc' }),
+  });
+  assert.equal(valOk.status, 200);
+  const valBad = await mini.request('http://localhost/validator', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id: 99 }),
+  });
+  assert.equal(valBad.status, 400);
+
+  const coded = await mini.request('http://localhost/coded-exception', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  });
+  assert.equal(coded.status, 400);
+  assert.deepEqual(await coded.json(), { error: 'explicit coded error', code: 'explicit_code' });
+});
+
+test('resource-lookup-before-body 404 ordering is preserved across routes', async () => {
+  // Missing bot -> 404 even with invalid body types
+  const patchMissingBot = await jsonReq('/api/bots/no-such-bot', 'PATCH', { thinkingLevel: 'bogus' });
+  assert.equal(patchMissingBot.status, 404);
+
+  const stopAllMissingBot = await jsonReq('/api/bots/no-such-bot/stop-all', 'POST', { conversationId: 123 });
+  assert.equal(stopAllMissingBot.status, 404);
+
+  const botSettingsMissing = await jsonReq('/api/bots/no-such-bot/settings', 'PUT', []);
+  assert.equal(botSettingsMissing.status, 404);
+
+  const botMsgMissing = await jsonReq('/api/bots/no-such-bot/messages', 'POST', { text: 123 });
+  assert.equal(botMsgMissing.status, 404);
+
+  // Missing environment -> 404 even with invalid body
+  const envAcceptMissing = await jsonReq('/api/environments/no-such-env/accept', 'POST', { lines: 123 });
+  assert.equal(envAcceptMissing.status, 404);
+
+  const envProbeMissing = await jsonReq('/api/environments/no-such-env/probe', 'POST', { autoAccept: 'yes' });
+  assert.equal(envProbeMissing.status, 404);
+
+  // Disabled environment -> 400 environment_disabled before body validation
+  const putEnv = await jsonReq('/api/environments/disabled-env', 'PUT', {
+    name: 'Disabled',
+    host: 'example.com',
+    port: 22,
+    user: 'ubuntu',
+    cwd: '/home/ubuntu',
+    enabled: false,
+  });
+  assert.equal(putEnv.status, 200);
+  const envProbeDisabled = await jsonReq('/api/environments/disabled-env/probe', 'POST', { autoAccept: 'yes' });
+  assert.equal(envProbeDisabled.status, 400);
+  assert.equal(((await envProbeDisabled.json()) as { code?: string }).code, 'environment_disabled');
+
+  // Missing schedule -> 404 before body validation
+  const patchMissingSched = await jsonReq('/api/schedules/no-such-sched', 'PATCH', { enabled: 'not-bool' });
+  assert.equal(patchMissingSched.status, 404);
+});
+
+test('route schemas validate invalid payloads while keeping pinned domain copy, error codes, and open objects', async () => {
+  const createBotRes = await jsonReq('/api/bots', 'POST', { name: 'RouteTester' });
+  assert.equal(createBotRes.status, 200);
+  const bot = (await createBotRes.json()) as { id: string };
+
+  // Malformed JSON on real route
+  const badJsonRes = await jsonReq('/api/bots', 'POST', '{not-valid-json');
+  assert.equal(badJsonRes.status, 400);
+  const badJsonPayload = (await badJsonRes.json()) as { error: string; code: string };
+  assert.equal(badJsonPayload.code, 'bad_request');
+  assert.match(badJsonPayload.error, /^Malformed JSON:/);
+
+  // bots.ts
+  const badBotIdType = await jsonReq('/api/bots', 'POST', { name: 'X', id: 123 });
+  assert.equal(badBotIdType.status, 400);
+  assert.equal(((await badBotIdType.json()) as { error: string }).error, 'id 必须是字符串');
+
+  const patchBotOpen = await jsonReq(`/api/bots/${bot.id}`, 'PATCH', {
+    approvalMode: null,
+    pinned: 'true',
+    legacyUnknownKey: 'ignored',
+  });
+  assert.equal(patchBotOpen.status, 200);
+
+  const patchBotBadThinking = await jsonReq(`/api/bots/${bot.id}`, 'PATCH', { thinkingLevel: 'bogus' });
+  assert.equal(patchBotBadThinking.status, 400);
+
+  // 换模型：真实 DTO 是 `{provider, modelId}`（`ModelRef`，见 `src/contracts/bot.ts`、`bot.yaml`）。
+  // 回归点：这张 schema 曾把字段写成 `id`，于是 UI 每次换模型都被判 400（`ModelSelector` 发的是 modelId）。
+  const patchBotModel = await jsonReq(`/api/bots/${bot.id}`, 'PATCH', { model: { provider: 'pi-test', modelId: '1' } });
+  assert.equal(patchBotModel.status, 200);
+  const botAfterModel = (await (await app.request(`http://localhost/api/bots/${bot.id}`)).json()) as {
+    model?: { provider: string; modelId: string };
+  };
+  assert.deepEqual(botAfterModel.model, { provider: 'pi-test', modelId: '1' });
+
+  // 错的形状（`{provider, id}`）必须被拒，不能静默写进 `bot.yaml`
+  const patchBotModelWrongShape = await jsonReq(`/api/bots/${bot.id}`, 'PATCH', {
+    model: { provider: 'pi-test', id: '1' },
+  });
+  assert.equal(patchBotModelWrongShape.status, 400);
+
+  const stopAllBadType = await jsonReq(`/api/bots/${bot.id}/stop-all`, 'POST', { conversationId: 123 });
+  assert.equal(stopAllBadType.status, 400);
+
+  const cloneBadType = await jsonReq(`/api/bots/${bot.id}/clone`, 'POST', { name: 'C', copyMemory: 'yes' });
+  assert.equal(cloneBadType.status, 400);
+
+  // threads.ts: POST /api/bots/:id/messages catches should not turn 400 HTTPException into 500
+  const msgEmpty = await jsonReq(`/api/bots/${bot.id}/messages`, 'POST', {});
+  assert.equal(msgEmpty.status, 400);
+  assert.equal(((await msgEmpty.json()) as { error: string }).error, '请输入文字或添加文件');
+
+  const msgBadText = await jsonReq(`/api/bots/${bot.id}/messages`, 'POST', { text: 123 });
+  assert.equal(msgBadText.status, 400);
+  assert.equal(((await msgBadText.json()) as { code: string }).code, 'bad_request');
+
+  const msgBadMode = await jsonReq(`/api/bots/${bot.id}/messages`, 'POST', { text: 'hi', mode: 'bad-mode' });
+  assert.equal(msgBadMode.status, 400);
+  assert.equal(((await msgBadMode.json()) as { code: string }).code, 'bad_request');
+
+  const queueBad = await jsonReq('/api/threads/1/queue/sub-1', 'PATCH', { removeImageNames: 'not-array' });
+  assert.equal(queueBad.status, 400);
+
+  const archiveBad = await jsonReq('/api/threads/1/archive', 'POST', { archived: 'yes' });
+  assert.equal(archiveBad.status, 400);
+
+  const resetBad = await jsonReq('/api/threads/1/reset', 'POST', { handoff: 123 });
+  assert.equal(resetBad.status, 400);
+
+  // approvals.ts
+  const approvalBad = await jsonReq('/api/approvals/no-such-id', 'POST', { decision: 'maybe' });
+  assert.equal(approvalBad.status, 400);
+  const approvalExtra = await jsonReq('/api/approvals/no-such-id', 'POST', { decision: 'allow', extra: 1 });
+  assert.equal(approvalExtra.status, 400);
+  const approvalMissing = await jsonReq('/api/approvals/no-such-id', 'POST', {});
+  assert.equal(approvalMissing.status, 404);
+
+  // groups.ts
+  const groupBadType = await jsonReq('/api/groups', 'POST', { name: 123 });
+  assert.equal(groupBadType.status, 400);
+  const groupPatchEmpty = await jsonReq('/api/groups/g1', 'PATCH', {});
+  assert.equal(groupPatchEmpty.status, 400);
+  assert.equal(((await groupPatchEmpty.json()) as { error: string }).error, '必须提供 name 或 pinned');
+  const groupPatchExtra = await jsonReq('/api/groups/g1', 'PATCH', { name: 'g', extra: true });
+  assert.equal(groupPatchExtra.status, 400);
+
+  // workspaces.ts
+  const wsBadType = await jsonReq('/api/workspaces', 'POST', { name: 123, path: '/tmp' });
+  assert.equal(wsBadType.status, 400);
+  const wsMissing = await jsonReq('/api/workspaces', 'POST', {});
+  assert.equal(wsMissing.status, 400);
+  assert.equal(((await wsMissing.json()) as { error: string }).error, 'name 和 path 必填');
+
+  // plugins.ts
+  const pluginsBadScope = await jsonReq('/api/plugins', 'PUT', { web_fetch: { scope: 'invalid' } });
+  assert.equal(pluginsBadScope.status, 400);
+  const pluginsEmptyOk = await jsonReq('/api/plugins', 'PUT', {});
+  assert.equal(pluginsEmptyOk.status, 200);
+
+  // mcp.ts
+  const mcpBadArgs = await jsonReq('/api/mcp/demo-mcp', 'PUT', { command: 'node', args: 'not-array' });
+  assert.equal(mcpBadArgs.status, 400);
+  const mcpMissingEndpoint = await jsonReq('/api/mcp/demo-mcp', 'PUT', {});
+  assert.equal(mcpMissingEndpoint.status, 400);
+  assert.equal(
+    ((await mcpMissingEndpoint.json()) as { error: string }).error,
+    'MCP 服务配置必须提供有效的 command 命令行或 url 端点',
+  );
+
+  // providers.ts
+  const provBadModelsType = await jsonReq('/api/providers/custom-p', 'PUT', { models: 'not-array' });
+  assert.equal(provBadModelsType.status, 400);
+  const provBadModelItem = await jsonReq('/api/providers/custom-p', 'PUT', { models: [{}] });
+  assert.equal(provBadModelItem.status, 400);
+  assert.equal(((await provBadModelItem.json()) as { error: string }).error, '每个模型配置必须包含有效的 id');
+  const provBadApi = await jsonReq('/api/providers/custom-p', 'PUT', { api: 'bogus-api', models: [{ id: 'm1' }] });
+  assert.equal(provBadApi.status, 400);
+  assert.match(((await provBadApi.json()) as { error: string }).error, /不支持的 API 协议类型/);
+  const provProbeBad = await jsonReq('/api/providers/openai/probe', 'POST', { baseUrl: 123 });
+  assert.equal(provProbeBad.status, 400);
+
+  // environments.ts
+  const putEnabledEnv = await jsonReq('/api/environments/enabled-env', 'PUT', {
+    name: 'Enabled',
+    host: 'example.com',
+    port: 22,
+    user: 'ubuntu',
+    cwd: '/home/ubuntu',
+    enabled: true,
+  });
+  assert.equal(putEnabledEnv.status, 200);
+
+  const envArrayBody = await jsonReq('/api/environments/enabled-env', 'PUT', []);
+  assert.equal(envArrayBody.status, 400);
+
+  const envInvalidCwd = await jsonReq('/api/environments/enabled-env', 'PUT', {
+    name: 'BadCwd',
+    host: 'example.com',
+    port: 22,
+    user: 'ubuntu',
+    cwd: 'relative/path',
+  });
+  assert.equal(envInvalidCwd.status, 400);
+  assert.match(((await envInvalidCwd.json()) as { error: string }).error, /工作目录 \(cwd\) 必须是绝对路径/);
+
+  const acceptInvalidType = await jsonReq('/api/environments/enabled-env/accept', 'POST', { lines: 123 });
+  assert.equal(acceptInvalidType.status, 400);
+  assert.equal(((await acceptInvalidType.json()) as { code?: string }).code, 'invalid_lines');
+
+  const acceptEmpty = await emptyReq('/api/environments/enabled-env/accept', 'POST');
+  assert.equal(acceptEmpty.status, 400);
+  assert.equal(((await acceptEmpty.json()) as { code?: string }).code, 'invalid_lines');
+
+  const probeBadAutoAccept = await jsonReq('/api/environments/enabled-env/probe', 'POST', { autoAccept: 'yes' });
+  assert.equal(probeBadAutoAccept.status, 400);
+
+  // templates.ts
+  const tplEmpty = await emptyReq('/api/templates', 'POST');
+  assert.equal(tplEmpty.status, 400);
+  assert.deepEqual(await tplEmpty.json(), { error: '模板名称不能为空', code: 'template_invalid' });
+
+  const tplBadThinking = await jsonReq('/api/templates', 'POST', {
+    name: 'T',
+    soul: 'S',
+    thinkingLevel: 'bogus',
+  });
+  assert.equal(tplBadThinking.status, 400);
+  assert.equal(((await tplBadThinking.json()) as { code?: string }).code, 'template_invalid');
+
+  const tplPutBadThinking = await jsonReq('/api/templates/builtin:dev', 'PUT', {
+    name: 'T',
+    soul: 'S',
+    thinkingLevel: 'bogus',
+  });
+  assert.equal(tplPutBadThinking.status, 400);
+  assert.equal(((await tplPutBadThinking.json()) as { code?: string }).code, 'template_invalid');
+
+  // schedules.ts (including PR #299 deliver + context on PATCH)
+  const schedBadDeliver = await jsonReq('/api/schedules', 'POST', {
+    botId: bot.id,
+    title: 'Bad deliver',
+    prompt: 'hi',
+    kind: 'every',
+    every: '5m',
+    deliver: 'invalid_deliver',
+  });
+  assert.equal(schedBadDeliver.status, 400);
+
+  const schedCreate = await jsonReq('/api/schedules', 'POST', {
+    botId: bot.id,
+    title: 'Good schedule',
+    prompt: 'hi',
+    kind: 'every',
+    every: '5m',
+    deliver: 'if_needed',
+    extraCreateField: true,
+  });
+  assert.equal(schedCreate.status, 200);
+  const createdSched = (await schedCreate.json()) as { id: string; deliver: string; context: string };
+  assert.equal(createdSched.deliver, 'if_needed');
+
+  const schedPatchIgnoreContext = await jsonReq(`/api/schedules/${createdSched.id}`, 'PATCH', {
+    title: 'Updated schedule',
+    deliver: 'card',
+    context: 'continue',
+    extraPatchField: 123,
+  });
+  assert.equal(schedPatchIgnoreContext.status, 200);
+
+  const schedPatchBadEnabled = await jsonReq(`/api/schedules/${createdSched.id}`, 'PATCH', {
+    enabled: 'nope',
+  });
+  assert.equal(schedPatchBadEnabled.status, 400);
+
+  // settings.ts
+  const settingsBadConfirm = await jsonReq('/api/settings', 'PUT', { confirm: 'yes' });
+  assert.equal(settingsBadConfirm.status, 400);
+
+  const settingsBadValues = await jsonReq('/api/settings', 'PUT', { values: 'not-object' });
+  assert.equal(settingsBadValues.status, 400);
+  assert.equal(((await settingsBadValues.json()) as { error: string }).error, 'values 必须是对象');
+
+  const settingsOpenOk = await jsonReq('/api/settings', 'PUT', { unknownSettingField: 'ignored' });
+  assert.equal(settingsOpenOk.status, 200);
+
+  const modelCompactionBad = await jsonReq('/api/settings/model-compaction', 'PUT', { modelCompaction: 'not-object' });
+  assert.equal(modelCompactionBad.status, 400);
+  assert.equal(
+    ((await modelCompactionBad.json()) as { error: string }).error,
+    'modelCompaction 必须是对象（值为 null 表示删除该模型）',
+  );
+
+  const botSettingsBad = await jsonReq(`/api/bots/${bot.id}/settings`, 'PUT', { overrides: 'not-object' });
+  assert.equal(botSettingsBad.status, 400);
+  assert.equal(
+    ((await botSettingsBad.json()) as { error: string }).error,
+    'overrides 必须是对象（空对象表示清空全部覆盖）',
+  );
+
+  const securityBadPreset = await jsonReq('/api/security', 'PUT', { preset: 'unsafe' });
+  assert.equal(securityBadPreset.status, 400);
+
+  const securityValidOpen = await jsonReq('/api/security', 'PUT', { preset: 'standard', extraField: true });
+  assert.equal(securityValidOpen.status, 200);
+
+  const userProfileBad = await jsonReq('/api/user-profile', 'PUT', { text: 123 });
+  assert.equal(userProfileBad.status, 400);
+
+  const userProfileExtra = await jsonReq('/api/user-profile', 'PUT', { text: 'hello', extra: 1 });
+  assert.equal(userProfileExtra.status, 400);
+
+  // tasks.ts
+  const taskBadPriority = await jsonReq('/api/tasks', 'POST', {
+    fromBotId: bot.id,
+    toBotId: bot.id,
+    title: 't',
+    spec: 's',
+    priority: 'urgent',
+  });
+  assert.equal(taskBadPriority.status, 400);
+
+  const taskMissingFields = await jsonReq('/api/tasks', 'POST', {});
+  assert.equal(taskMissingFields.status, 400);
+  assert.equal(((await taskMissingFields.json()) as { error: string }).error, 'fromBotId / toBotId / title / spec 必填');
+
+  const taskMessageBadMode = await jsonReq('/api/tasks/t-1/message', 'POST', { text: 'hi', mode: 'bad' });
+  assert.equal(taskMessageBadMode.status, 400);
+
+  const taskCancelBadReason = await jsonReq('/api/tasks/t-1/cancel', 'POST', { reason: 123 });
+  assert.equal(taskCancelBadReason.status, 400);
+
+  const subagentCancelEmpty = await emptyReq('/api/subagents/sa-1/cancel', 'POST');
+  assert.equal(subagentCancelEmpty.status, 404);
+
+  // memory.ts
+  const memUndoBad = await jsonReq('/api/memory/undo', 'POST', { eventId: 'not-num' });
+  assert.equal(memUndoBad.status, 400);
+
+  const memUndoEmpty = await jsonReq('/api/memory/undo', 'POST', {});
+  assert.equal(memUndoEmpty.status, 400);
+  assert.equal(((await memUndoEmpty.json()) as { error: string }).error, 'eventId 必填');
+
+  const memOpBadAction = await jsonReq('/api/memory/bot/op', 'POST', { conversationId: '1', action: 'bogus' });
+  assert.equal(memOpBadAction.status, 400);
+  assert.equal(((await memOpBadAction.json()) as { error: string }).error, 'action 仅支持 add | replace | remove');
+
+  // trash.ts
+  const trashBadArray = await jsonReq('/api/trash/uploads/restore', 'POST', []);
+  assert.equal(trashBadArray.status, 400);
+
+  const trashMissingFields = await emptyReq('/api/trash/uploads/restore', 'POST');
+  assert.equal(trashMissingFields.status, 400);
+  assert.equal(((await trashMissingFields.json()) as { error: string }).error, 'bucket / botId / storedName 都必须给');
+
+  // work-decisions.ts
+  const decisionBadType = await jsonReq('/api/work/w-1/decisions/1', 'POST', { optionId: 123 });
+  assert.equal(decisionBadType.status, 400);
+});

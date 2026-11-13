@@ -1,22 +1,18 @@
 # ROADMAP
 
-本文件按 `git log` 与 `INDEX` 核对；有疑问以代码与决策索引为准。
+本文件按 `git log`、`CHANGELOG.md` 与 `INDEX` 核对；有疑问以代码与决策索引为准。
 
-下一次生产停机不是 0.4.0 那张窗口单。用户从 v0.2.0 一次到 0.6.0（D165）：交接单 [`release/rc-060.md`](release/rc-060.md)，Phase 3 划线 [`archive/refactor/11-plan-060.md`](archive/refactor/11-plan-060.md)。下面各 Phase 的「下一步」仍是写作当时的进度，不要拿它当窗口清单。
+当前主线已到达 **`v0.7.1` + PR #288–#300**（`master` 基线 2026-11-13，`v0.4.0` / `v0.5.0` / `v0.6.0` / `v0.7.0` / `v0.7.1` 均已发布；`0.6.0` 停机迁移交接单见 [`release/rc-060.md`](release/rc-060.md)，Phase 3 划线见 [`archive/refactor/11-plan-060.md`](archive/refactor/11-plan-060.md)）。下面各节已按现行代码同步，不再保留旧基线 `4e3921c` 的过期「未开始」表述。
 
-只记**状态**和**下一步**。方案原文在 [`archive/refactor/00-overview.md`](archive/refactor/00-overview.md)：那边的 Phase 表仍是 v0.2.0 基线的方案，完成标记不全。2026-11-12 只把结论第 9 点里 G-2 / G-3 的「待评审」改成已完成（D141 / D138），别处不动；完成与否以本文件为准。
+只记**状态**和**下一步**。方案原文在 [`archive/refactor/00-overview.md`](archive/refactor/00-overview.md)：那边的 Phase 表仍是 v0.2.0 基线的方案，完成标记不全（2026-11-12 只更新了结论第 9 点里的 G-2 / G-3，其余保持归档只读）；完成与否以本文件为准。
 
-核对基线：`origin/master` @ `4e3921c`（`git log --oneline v0.2.0..origin/master`，2026-11-12）。一项 = 00 表里的一个 PR 编号；00 没有、但已经合入的 D142 和撞轮次上限单列。W-g、W-h 的进展折叠、W-k 不重复计数，写在父项里。R-13 收口只改了下面点到的那几行，没点到的行仍以代码与 `INDEX` 为准。
-
-九项复核（2026-11-13）：Phase 1 的 `K-b` / `K-c` / `K-d`、`T-e` / `T-f` / `T-h`、`C1-h` 已按 `origin/master` @ `7ad24de` 逐项核实，R-13 留下的那三行不再写「以代码为准」。逐项证据在 [`specs/remaining-work-plan.md`](specs/remaining-work-plan.md) §12。
+历史口径：W-g、W-h 的进展折叠、W-k 不重复计数，写在父项里；R-01…R-18 的细粒度拆单与实证见 [`specs/remaining-work-plan.md`](specs/remaining-work-plan.md) §11 / §12；所有决策索引见 [`decisions/INDEX.md`](decisions/INDEX.md)（已收录至 D220，不手改 INDEX，由脚本生成）。
 
 回滚：纯文档，revert 本 PR。没有数据迁移。
 
-索引口径：[`decisions/INDEX.md`](decisions/INDEX.md) 里 D141–D150 的状态列仍是「未知」——决策正文停在「已实现，待评审」，对不上四档，不代表没合入。D133 的核对注记仍写「`spawn_subagent` 没有 `continueId`」，与 PR #133 不符；代码里已有 `continueId`。本文件不改 INDEX。
-
 ## Phase 0 · 稳
 
-已落地 20 项：
+**全部 21 项已落地**（含原未开始的 `T-c`，已于 PR #288 合入）：
 
 | 项 | 状态 |
 |---|---|
@@ -25,123 +21,123 @@
 | R-a `bash` / `remote_bash` 默认 600s | 已落地。PR #95，D136 |
 | C1-a 热路径查询下推 + 索引 | 已落地。PR #97，D137 |
 | K-a 技能索引按 mtime 缓存 | 已落地。PR #96 |
-| P-h / G-3 / G-10a 升级保险 | 已落地。PR #98，D138。`CHANGELOG.md` 骨架同 PR；v0.3.0 草稿是 PR #139，仍标「待发」，不是 G-10b |
+| P-h / G-3 / G-10a 升级保险 | 已落地。PR #98，D138。`CHANGELOG.md` 骨架同 PR |
 | R-b / W-r1 主机密钥人工确认 | 已落地。PR #101，D139。W-r1 只做了最小确认，不做美化 |
-| D-a / D-b 部署信息分离 + 文档骨架 | 已落地。PR #99 |
+| D-a / D-b 部署信息分离 + 文档骨架 | 已落地。PR #99；PR #289 补充 `check:deploy-facts` 门禁 |
 | G-1 写请求 Origin + Content-Type 闸门 | 已落地。PR #92，D132 |
 | T-a 提示词快照与长度预算 | 已落地。PR #100 |
 | T-b / G-2 提示词小修；没挂工作目录的 Bot 用自己的 home | 已落地。PR #108，D141 |
+| T-c 用户消息带当前时间 | 已落地。**PR #288**：私聊用户消息开头补当前时间（星期 + 时区，取 `locale.timezone`，留空跟随系统） |
 | W-a 静态资源预压缩 | 已落地。PR #104 |
 | W-c0 前端渲染测试基座 | 已落地。PR #103 |
 | W-h0 一项工作一张卡（按 `entry.taskId`） | 已落地。PR #110 |
 | W-d 轮询收敛 + 按 payload upsert | 已落地。PR #119 |
-| W-b 拆包 + 体积预算 | 已落地。PR #118，D145（决策号不是 D143） |
+| W-b 拆包 + 体积预算 | 已落地。PR #118，D145；**PR #292** 补 markdown / 代码高亮按需预加载并校准 `web/budget.json` |
 | D142 `workspace` 存 id | 已落地。PR #112 |
-| W-c 渲染隔离三刀 | 已落地。PR #169：流式气泡搬出列表、正文 memo、时间线拆 `ChatEntryRow` 行级 memo |
-| W-e 文案 P0（G-23 / G-24 / G-25） | 已落地。PR #157：计数与文案收在 `web/src/lib/stoppableCount.ts` |
+| W-c 渲染隔离三刀 | 已落地。PR #169；**PR #293** 补充过程组聚合与 `LiveBubble` 等待态 |
+| W-e 文案 P0（G-23 / G-24 / G-25） | 已落地。PR #157：计数与文案收在 `web/src/lib/stoppableCount.ts`；**PR #290** 统一面向用户的「任务 / 分身」文案 |
 | W-w 不再解析给模型看的文本 | 已落地。PR #164：服务端只认 `isDispatch`，客户端解析进 `web/src/lib/legacyTaskRef.ts` |
-
-未开始 1 项（00 有方案行，没有 `*-spec-*.md`，`v0.2.0..4e3921c` 没有对应实现提交）：
-
-| 项 | 状态 |
-|---|---|
-| T-c 用户消息带当前时间 | 未开始。方案在 00 的 Phase 0 表。`src/runtime/threads.ts` 没有这个头 |
 
 ## Phase 1 · 顺
 
-已落地 17 项：
+已落地 22 项：
 
 | 项 | 状态 |
 |---|---|
-| C1-c 全部停止 | 已落地。PR #128，D147。预览弹窗 `StopAllDialog` 同 PR（W-g 的可用部分）。文案和计数见 G-23…G-25，不把 C1-c 打回未做 |
-| C1-d `report_to_user` 改实现 | 已落地。PR #132，D148。同 PR 接上工作卡进展折叠（W-h 的这一半）和决定卡（W-k）。切 `WorkItemView` 未做，依赖 C1-f2。回答后界面不刷新是 G-27 |
-| C1-e 分身续用与插话 | 已落地。PR #133，D149。W-i 的「继续交代」已由 R-05 / R-06 接到卡片与详情上（D192，与那个「继续」是同一个入口） |
-| 撞轮次上限 | 已落地。PR #126，D146。00 的 Phase 表没有这一行，是 Phase 1 补上的 |
+| C1-c 全部停止 | 已落地。PR #128，D147；G-60 自调用防死锁 PR #228，D177；真实 cron 不误杀测试 `test/stop-all-scheduled.test.ts` |
+| C1-d `report_to_user` 改实现 | 已落地。PR #132，D148。同 PR 接上工作卡进展折叠（W-h 的这一半）和决定卡（W-k） |
+| C1-e 分身续用与插话 | 已落地。PR #133，D149。W-i 的「继续交代」已由 R-05 / R-06 接到卡片与详情上（D192） |
+| 撞轮次上限 | 已落地。PR #126，D146 |
 | T-k / P-g AGENTS 按章节注入，上限 8,000 | 已落地。PR #123，D144 |
-| G-4 外部内容标记 | 已落地。PR #136，D150 |
-| G-9 `web_fetch` 内网防护 | 已落地。PR #136，D150。与 G-4 同一 PR |
-| D-c 决策索引 | 已落地。PR #102。00 放在本阶段，Phase 0 窗口里就合了 |
-| M-b / M-c / M-d / M-e 记忆四项 | 已落地。PR #168，D158：检索命中带 `c<id>#e<id>`、条目元数据 `<!-- m:… -->`、每日 journal、DM 蒸馏 |
-| S-a / S-b 定时结果直投、并发与错过 | 已落地。D151：投递半边在 `src/runtime/routine-delivery.ts`，结果卡是 `ScheduledReportCard.tsx` |
-| G-5 / G-6 / G-14 备份 / 崩溃可观测 / 没配模型 | 已落地。D152 / D153 / D154：`MaintenanceService`、`/health` 深检查、`no_model` 错误码。规格是 [`archive/refactor/09-spec-g4-g14.md`](archive/refactor/09-spec-g4-g14.md)（同文件的 G-4 / G-9 是 PR #136） |
-| T-d 提示词搬家 | 已落地：`src/prompts/render.ts` / `manifest.ts` 与 `prompts/*.md` 都在 master。剩下的是同一份规格里的 T-e / T-f / T-h 去重 |
-| W-j 定时结果卡与全局页 | 已落地。结果卡随 S-a / S-b（D151）；全局页是 R-09，PR #267，D199 |
-| W-n 侧栏状态与未读推送 | 已落地。R-07 段 1 PR #265（SSE `activity`，D198）+ R-08 PR #266（三态徽标 / 标题栏总未读，D200） |
-| K-b / K-c / K-d 技能文件清单 / frontmatter 兼容 / `skill_save` | 已落地。PR #170，D159。规格 [`archive/refactor/04-spec-skills.md`](archive/refactor/04-spec-skills.md)（文档 PR #124）：`skill_read` 带同目录文件清单与 `file` 参数（`src/plugins/skills.ts:52`、`isSkillRelativePath()` 在 `src/domain/skills.ts:305`）、`hidden` 与 `disable-model-invocation` 共用一个开关（`src/domain/skills.ts:358`）、`skill_save` 只写私有根并记 `skill_events`（`src/domain/skill-save.ts`、`src/db.ts:328`）、`SkillRow` 显示 `origin` / `updated`（`web/src/features/settings/SkillRow.tsx:95`）。路由仍是只读 `GET /api/skills/:botId`——规格 §4 本来就不改路由 |
-| C1-h 送达账本 | 已落地。PR #213（H4，D162）+ PR #230（H4b 合并桶，D172）+ PR #233：`delivery-ledger` / `delivery-confirm` / `delivery-sweep` / `delivery-batch-flush` 四个文件，`work_items.delivered_at` 与 `meta.receipt` 四值（`required` / `silent` / `waived` / `exhausted`）。规格 [`archive/refactor/01-spec-workitems-ledger.md`](archive/refactor/01-spec-workitems-ledger.md)（文档 PR #131，与 C1-g / C1-i 同一份） |
-| T-e 提示词去重不变量 | 已落地。D210：`test/prompt-dedup.test.ts`（5 例，只读黄金快照）——整句栏 ≥ 12 字 / 子串栏 ≥ 10 字的重复各自 0 处，允许名单两条各带理由并用测试反查，失败信息指到源文件:行号，另有一例反控（往快照副本里粘重复，三个方向都必须红）。**提示词 diff 为空、`prompt:snapshot` 逐字不变**；实测比规格 §1.2 多两处（能力清单的 summary 与 `SKILL_SAVE_HINT`），都按「机器生成 / 有意共用」记着，见规格 §1.4 末 |
+| G-4 外部内容标记 | 已落地。PR #136，D150；D184 复核维持现状 |
+| G-9 `web_fetch` 内网防护 | 已落地。PR #136，D150 |
+| D-c 决策索引 | 已落地。PR #102，持续由 `scripts/decisions-index.mjs` 维护（已至 D220） |
+| M-b / M-c / M-d / M-e 记忆四项 | 已落地。PR #168，D158；**PR #291**（D218）修正 journal 按实例时区切天与检索 |
+| S-a / S-b 定时结果直投、并发与错过 | 已落地。D151；**PR #299**（D220）改为 `routine_complete` 结构化收尾、删除 `[SILENT]`、新增 `if_needed`（「有问题才通知」）送达 |
+| G-5 / G-6 / G-14 备份 / 崩溃可观测 / 没配模型 | 已落地。D152 / D153 / D154（[`archive/refactor/09-spec-g4-g14.md`](archive/refactor/09-spec-g4-g14.md)）；D184 复核维持现状 |
+| T-d 提示词搬家 | 已落地。PR #160+，提示词集中于 `prompts/*.md` 与 `src/prompts/` |
+| T-e 提示词去重不变量 | 已落地。PR #279，D210（`test/prompt-dedup.test.ts`） |
+| T-f 工具描述 ≤ 90 字、补参数描述与提示词抽离收尾 | 已落地。PR #280 / #283（D212 / D215）+ **PR #295**（DM 提炼器与其余工具描述抽入 `prompts/tools/*.md` / `prompts/memory/distill-dm-system.md`，`memory` 参数只留 camelCase） |
+| T-h 提示词行为评测 | 已落地。PR #171 / #172 / #285 / #286（D213 / D217：`blocking` 7–13 卡门禁、`observational` 1–6 只看趋势） |
+| W-i 继续交代 | 已落地。PR #255 / #256 / #259（R-05 / R-06，D190 / D192）；仅运行中插话与 `failed + turn_limit` 可继续，`completed` 的 `continueId` 续跑未做 |
+| W-j 定时结果卡与全局页 | 已落地。结果卡随 S-a / S-b（D151）；全局页 PR #267，D199 |
+| W-l 记忆页 | 已落地。PR #276 / #284（R-10，D202 / D216） |
+| W-n 侧栏状态与未读推送 | 已落地。PR #265（R-07，D198）+ PR #266（R-08，D200） |
+| K-b / K-c / K-d 技能文件清单 / frontmatter 兼容 / `skill_save` | 已落地。PR #170，D159（[`archive/refactor/04-spec-skills.md`](archive/refactor/04-spec-skills.md)） |
+| K-e 私有技能提升为实例共享（`skill_promote`） | 已落地。**PR #297**，D219（每次触发 `skill.promote` 审批，显式 deny 仍拒绝） |
+| C1-h 送达账本 | 已落地。PR #213（H4，D162）+ PR #230（H4b 合并桶，D172）+ PR #233（[`archive/refactor/01-spec-workitems-ledger.md`](archive/refactor/01-spec-workitems-ledger.md)） |
 
-规格已就绪、实现未开始或部分完成（两项同属 [`archive/refactor/08-spec-prompt-dedup.md`](archive/refactor/08-spec-prompt-dedup.md)，文档 PR #129）：
-
-| 项 | 状态 |
-|---|---|
-| T-f 工具描述 ≤ 90 字、补参数描述 | **已落地**（D212 段 1 / D215 段 2）。段 1：五个超长描述按 §2.4 收成中文短句（961 / 1203 / 278 / 218 / 174 → 88 / 121 / 74 / 86 / 52 字）。段 2：**74 个参数描述全部补齐**（常驻 57 + 延迟 17，实测 114 个参数现在 0 个没有描述）；**26 条英文工具描述译成中文**（6 个 `prompts/tools/*.md` + 20 个 TS 字符串），再加上游 `read` / `write` / `edit` / `bash` / `tool_search` 五个用**包装**换文字（`@earendil-works/pi-durable` 里没有可改的文本，`open: true` 与 required 逐字保留）；`edit` 46 字、`platform` 57 字按 §2.4 逐字。全仓工具描述 ≤ 90 字，唯一例外 `spawn_subagent` 121（§2.4）。判据 `test/tool-description-norm.test.ts` 4 → **11 例**。**预算没升反降**：tools 段紧凑 JSON 11344 → 10556（−788），五个场景合计各 −783，`prompts/budget.json` 一个数没动 |
-| T-h 提示词行为评测 | **已完成**（本体 D213，分档 D217，分支 `test/eval-gate`）。夹具 + 静态断言 + `npm run prompt:eval`（PR #171 / PR #172）+ §3.1 第 8–11 条的 4 条选工具用例（本目录序号 10–13，一条一个反例，判据 = 工具名 + 关键参数回显）+ 第 7 条的平台层守卫（`test/production-readonly-guard.test.ts`，脚本化 provider，进 `npm test`），共 13 条。**D217 起分档**：7–13 = `blocking`（卡门禁，`--gate-only`），1–6 = `observational`（`deepseek-v4.1-flash` 上 0/6 的基线，只记趋势不复卡门禁；根因是这个模型用 `bash cat` / `sed` 读文件而不是 `read`，`d71a468` 与 `1ea9de7` 同结论）。第 7 条的真模型侧**不做**（D217，PM 已定：只能比回复文本，比机制层弱且会 flaky） |
-
-未开始（没有 `*-spec-*.md`）：
+未开始 / 不做 / 暂缓（3 项）：
 
 | 项 | 状态 |
 |---|---|
 | C1-b 截止时间落盘 | 未开始。00 有这项；迁移规格只提到列，没有单独的实施规格 |
-| T-g 行为规范与术语 | 未开始。T-k 已交付，顺序上可以写，但没有实施规格。去重规格写明不做 T-g |
-| W-i 继续交代 | **已落地**（R-05 / R-06，D190 / D192）：卡片与详情只消费 `continueAffordance()` —— 运行中给「插话」、`failed + turn_limit` 给「继续交代」。`completed` 的续跑（`continueId` / D133）仍未做 |
-| W-l 记忆页 | **已落地**（R-10 两段，D202 / D216）：设置 · 「记忆」页签列出 L1 条目（日期 / 来源 / pin / 字符数）与按日倒序的 journal，注释原文不进 DOM；后端只加了 `GET /api/memory/:scope/journal` 一条只读路由 |
-| W-m 技能页 | **暂缓**（D195：用户没有需求，不做半成品页面）。依赖的 K-b / K-d 已落地（PR #170），暂缓的理由只是 D195，不是后端没齐 |
+| T-g 行为规范与术语 | 不做。去重规格（[`archive/refactor/08-spec-prompt-dedup.md`](archive/refactor/08-spec-prompt-dedup.md)）写明不做 T-g |
+| W-m 技能页 | 暂缓（D195：用户没有需求，不做半成品页面）。依赖的 K-b / K-d / K-e 均已落地 |
 
 ## Phase 2 · 整
 
-D-d **部分已落地**（提前）：PR #116。做了 [`architecture/collab.md`](architecture/collab.md)、[`data-model.md`](architecture/data-model.md)、[`backend-structure.md`](architecture/backend-structure.md)、[`pitfalls.md`](architecture/pitfalls.md) 和本文件。没有把 `memory-system.md`、`scheduled-tasks.md`、`prd-bot-messaging.md`、`bot-collaboration-v2.md` 并进 `architecture/`。剩下的跟改到那块的代码 PR 走，不要再开纯搬家的大文档 PR。见 [`architecture/README.md`](architecture/README.md)。
+已落地（含主线与本批收尾）：
 
-**G-7 用量三件套已落地**（R-01 / R-02 / R-03）：`usage_daily` / `usage_cursor` 与差量函数（PR #254，D187 / D188）、`GET /api/usage`（PR #258，D191）、设置 · 「数据」页签里的用量视图（PR #261，D193），采集接在 `afterRun` 钩子与两个终态口上（PR #264，D197）。日预算那半已由 D195 定为**不做**。
-
-规格已就绪、实现未开始：
-
-| 项 | 规格 |
+| 项 | 状态 |
 |---|---|
-| C1-f / C1-f2 `work_items` 迁移与停机切换 | [`archive/refactor/01-spec-workitems-migration.md`](archive/refactor/01-spec-workitems-migration.md)（文档 PR #127）。实现进度：**A/B/C/D 四张已全部进 master**（启动闸门 + 回填五列 #175、读映射 #177、写语句 #179、**接线 #184**）；`skipped` 七值 #178。副本彩排（N12）已 PASS；**步骤 7（`--cleanup`）与停机窗口未做**，且 `--cleanup` 的前置对账在切换后必报不符（G-54，先修才能跑步骤 7）。§3 两个中位数 **2026-11-11 已实测**（{dev-host}：dry 1.374 s / apply 1.723 s，启动→200 3.905 s，见作业单 §3）。发版与停机交接：[`release/rc-040.md`](release/rc-040.md)（D164：第 8 步不按副本逐状态全等） |
-| C1-g 通用 `app.work`；C1-i 拆 `platform.ts` | [`archive/refactor/01-spec-workitems-ledger.md`](archive/refactor/01-spec-workitems-ledger.md)（文档 PR #131）。实现进度：G1 / G2 已进 master（PR #186）；G3（`app.work` v1 的 routine 路径）已进 master（PR #188）；G3b-phases（工单 / 分身的 `open → run → drain → report`，零行为）已进 master（PR #200）。工单 / 分身相位与 `finalizeRun` 拆解见 [`archive/refactor/c1g-g4b-plan.md`](archive/refactor/c1g-g4b-plan.md)（D163）：G3b-phases 与 settle 抽函数可进 0.4.0；**换 `createTask` 的 G4b-wire 与 H4 同 tag，进 0.5.0，不进 0.4.0** |
-| S-c / S-d、M-g、S-h、P-b | [`archive/refactor/03-spec-phase2-rest.md`](archive/refactor/03-spec-phase2-rest.md)（文档 PR #135） |
-| G-1a、G-8、G-10b、G-11、G-13 | [`archive/refactor/09-spec-g7-g13.md`](archive/refactor/09-spec-g7-g13.md)（文档 PR #134） |
-| W-f store + 路由 + 测试路径 | [`archive/refactor/07-spec-web-store.md`](archive/refactor/07-spec-web-store.md)（文档 PR #130） |
-| 剩余全部工作的拆单清单（R-01…R-18） | [`specs/remaining-work-plan.md`](specs/remaining-work-plan.md)（文档 PR；G-7 / W-g…W-n / G-8 / G-11 / G-12 / G-13 / T-i 的实施粒度、验收判据与派单顺序）。**§11 是 2026-11-12 的收口表**：R-01…R-18 每张单在 `4e3921c` 上的现状，逐条带提交与文件证据 |
+| C1-f / C1-f2 `work_items` 迁移、停机切换与自动步骤 7 | **已落地**。[`archive/refactor/01-spec-workitems-migration.md`](archive/refactor/01-spec-workitems-migration.md)：A/B/C/D 四张（#175 / #177 / #179 / #184）、`skipped`（#178）、`--allow-pruned-source`（#281，D214）已随 `0.4.0`–`0.6.0` 上线；**PR #296** 将旧三表兼容迁至 `src/db-legacy-board.ts`、新装不再建旧三表（`BOT_DB_SCHEMA_VERSION = 2`）、并在 `work-items-boot.ts` 接入启动自动步骤 7（`--cleanup`）。发版历史交接单见 [`release/rc-040.md`](release/rc-040.md) / [`release/rc-060.md`](release/rc-060.md) |
+| C1-g 通用 `app.work` | **已落地**。G1–G4b（#186 / #188 / #200 / v0.5.0 G4b-wire）全部切换完毕，5 处 `createTask` 指向 `app.work`（[`archive/refactor/c1g-g4b-plan.md`](archive/refactor/c1g-g4b-plan.md)）。注册表里仍保留 4 个旧定义服务在途旧任务收尾 |
+| C1-i 拆 `platform.ts` 与运行时模块化 | **已落地**。PR #234 / #235 / #237 拆出 `uploads-service.ts` / `conversation-service.ts` / `collab-service.ts`；**PR #294** 拆出 `platform-boot.ts` / `work-runtime.ts` / `work-receipts.ts` / `stop-all.ts` / `compaction-gate.ts` / `retention-service.ts`；**PR #300** 开启 TS `strict: true` 并拆分 `db/*`、`memory/distill-*.ts`、`runtime/session-probe.ts`；本批继续将 `buildServices()`、`work-decisions.ts`、`activity-feed.ts` 抽离，`Platform` 111 个公开成员一字不变 |
+| S-c / S-d / M-g / S-h | **已落地**（[`archive/refactor/03-spec-phase2-rest.md`](archive/refactor/03-spec-phase2-rest.md)）：S-c 超时落盘（`app.work` / `routine-task.ts`）、S-d `app.routine`（PR #227 / #229，D175）+ `routine_complete`（PR #299，D220）、M-g `MemoryService`（PR #239）、S-h `scheduler.ts` 拆分（PR #243） |
+| P-b 线程索引改 SQL | **SQL 半边已落地**：`bot.db.thread_index` 投影表（PR #232，D178）。按需订阅那半边仍未做 |
+| D-d 文档治理 | **部分已落地**：PR #116 建 [`architecture/collab.md`](architecture/collab.md)、[`data-model.md`](architecture/data-model.md)、[`backend-structure.md`](architecture/backend-structure.md)、[`pitfalls.md`](architecture/pitfalls.md) 与本文件（见 [`architecture/README.md`](architecture/README.md)）；`memory-system.md` 等不独立搬家，随代码 PR 就地更新 |
+| G-1a Host 白名单闸门 | **已落地**。PR #250，D185（`src/routes/host-guard.ts`） |
+| G-7 用量三件套 | **已落地**。R-01 / R-02 / R-03（PR #254 / #258 / #261 / #264；D188 / D191 / D193 / D197）。R-04 日预算已由 D195 定为**不做** |
+| G-8 备用模型 `fallbackModel` | **已落地**。PR #262 / #268 / #278（D194 / D201 / D208） |
+| G-11 日志关联 | **已落地**。PR #273，D205（`botId` / `conversationId` / `taskId` / `traceId` + `logs --work`） |
+| G-13 浏览器冒烟 | **已落地**。PR #275，D206（`npm run smoke:web`） |
+| W-f 前端 store + 路由 + 测试路径 | **已落地**（D173，[`archive/refactor/07-spec-web-store.md`](archive/refactor/07-spec-web-store.md)）；**PR #300** 及本批继续拆解重弹窗与聊天壳层 |
+| W-q SSE 增量补拉 | **主问题已修复**：首屏只增不删 + `connected` 按 `seq` 增量补拉（PR #282，D211） |
 
-未开始（只有 07 的方案行）：W-o 工作树、W-p 统一状态枚举、W-q SSE 断点续传。见 [`archive/refactor/07-web.md`](archive/refactor/07-web.md) Phase 2。
+未开始：
+
+| 项 | 说明 |
+|---|---|
+| P-b 剩余（按需订阅） | `reindexThreads` 仍全量订阅已知线程，按需订阅未做 |
+| G-10b 依赖大版本升级流程 | [`archive/refactor/09-spec-g7-g13.md`](archive/refactor/09-spec-g7-g13.md) §4 |
+| W-o 工作树、W-p 统一状态枚举 | 见 [`archive/refactor/07-web.md`](archive/refactor/07-web.md) Phase 2 |
 
 ## Phase 3 · 快
 
-D-e **已提前落地**：PR #115（`【必读】` 标记）+ PR #116（AGENTS 压短，细节改链接）。当时提前是因为注入整份 AGENTS 会先撑破 T-k 的 8,000 上限；T-k 现已落地（PR #123）。
+[`archive/refactor/10-spec-phase3.md`](archive/refactor/10-spec-phase3.md) 覆盖项已基本落地：
 
-规格已就绪、实现未开始：[`archive/refactor/10-spec-phase3.md`](archive/refactor/10-spec-phase3.md)（文档 PR #137），覆盖 P-c / T-j、P-d、K-f / K-g（含 T-l）、P-e、R-d / R-e / R-f、S-e / S-f / S-g、D-f。D134（近期工作摘要搬出 DM）仍是「已定方向，未落地」，随 T-j。
+| 项 | 状态 |
+|---|---|
+| D-e / D-f 文档压短与归档 | **已落地**。PR #115 / #116（`【必读】` + 8,000 上限）+ PR #245（`docs/refactor/` 归档至 `docs/archive/refactor/`） |
+| P-c / T-j 提示词稳定化（移除近期工单摘要） | **已落地**。PR #215，D168（落地 D134） |
+| P-d 低频工具延迟载入 | **已落地**。PR #226，D174（`tool_search` 常驻） |
+| K-f / K-g（含 T-l）技能索引冻结与查询 | **已落地**。D171（`app.skills.snapshot`、>30 只列名字、`skill_list` 支持 `query`） |
+| P-e 保留策略与两级回收站 | **已落地**。PR #224 / #236，D176 / D180（`work_items_trash` + `trash/uploads/`） |
+| R-d / R-e / R-f 会话绑定远程环境 | **已落地**。D169 / D179（删 4 个远程文件工具，保留 `remote_bash`） |
+| S-e / S-f / S-g `continue` / `watch` / `routine_*` | **已落地**。PR #238 / #240 / #241（D181 / D182 / D183）+ PR #299（D220 `routine_complete`） |
+| G-12 导出与删除级联 | **已落地**。PR #263 / #271 / #277（R-17，D196 / D204 / D209） |
+| T-i 开发者视图本轮提示词 | **已落地**。PR #272（R-18，D207） |
+| W-r2 / W-s / W-t / W-u | **未开始**。方案见 [`archive/refactor/00-overview.md`](archive/refactor/00-overview.md) 与 [`archive/refactor/07-web.md`](archive/refactor/07-web.md)（PR #298 已顺手清理误提交的 `web/node_modules` 符号链接） |
 
-**G-12 导出与删除已落地**（R-17 三段：D196 导出 zip / D204 删除级联 / D209 前端入口）。未开始（这份规格没写实施步骤）：W-r2 / W-s / W-t / W-u。（**T-i 已落地**：R-18 / D207 —— 开发者视图的「底座运行监控」里能看到本轮提示词。）方案在 00 的 Phase 3 表和 [`archive/refactor/07-web.md`](archive/refactor/07-web.md)。
+## 已知缺口
 
-## 已知缺口（G-15…G-28）
+历史全表见 [`archive/refactor/09-gaps.md`](archive/refactor/09-gaps.md)（G-1…G-60）。到 `v0.7.1` + PR #300 为止，关键体验与稳定性缺口（G-1a、G-20、G-23…G-28、G-30 / G-31、G-54 / G-57、G-59、G-60）均已修复并有回归测试守卫。仍待按需处理的小项：
 
-出处 [`archive/refactor/09-gaps.md`](archive/refactor/09-gaps.md)（G-15…G-19 在 §2 后，G-20…G-28 在 §2b，文档 PR #113 / #138）。G-1…G-14 的完成情况在上面各 Phase，这里不重复。
-
-发版前必须修的只有两条。推荐这个取舍：G-27 是用户点了决定卡却像没点上；G-26 是 C1-c「不停定时运行」这条核心约束，现有测试删了实现也不会红。其余要么要已接受的局域网调用面、要么要超出现有数据量、要么只是文案和测试缝，不挡 v0.3.0。
-
-| 项 | 发版 | 依据 |
+| 项 | 级别 | 说明 |
 |---|---|---|
-| G-27 决定卡回答后不刷新 | **发版前必须修** | 按钮闪一下又变回可点，要刷新才出现「你选择了…」。C1-d 的可见部分是坏的 |
-| G-26 `stop-all` 测试守不住定时运行 | **发版前必须修** | 用例 stub 了 `abortTask`。真误杀 cron，测试仍绿 |
-| G-20 懒加载弹窗不渲染本体 | 发版后补 | 测试缺口，不是用户路径已坏。QA 已在浏览器点开过设置和新建 Bot |
-| G-15 在途检查的错误不进警告 | 可带着发 | D138 已决定读失败放行；缺的是提示，不是闸门本身 |
-| G-16 非法 `status` 当空列表 | 可带着发 | 正常界面不发非法值 |
-| G-17 先截 500 行再过滤 | 可带着发 | 单用户看板到不了这个量 |
-| G-18 技能缓存键 `mtime+size` | 可带着发 | 只漏同秒同大小的描述改写 |
-| G-19 `accept` 信任客户端回传的 known_hosts 行 | 可带着发 | 调用方已经能打本机 / 局域网 API（G-1c 已接受），不是新的远程面。不升为发版门槛 |
-| G-21 首屏体积余量薄 | 可带着发 | 预算门禁仍绿。下一批前端再还，不许只改数字 |
-| G-22 体积数字三套 | 可带着发 | 不影响运行 |
-| G-23 / G-24 / G-25 全部停止的文案和计数 | 可带着发 | 不会误停。修的时候并进 W-e |
-| G-28 连点测试守的不是真闸 | 可带着发 | 组件里的闸还在。修 G-27 时可以顺手补，不单列必须 |
+| G-1b / G-1c 局域网 GET / 无 Origin 调用不鉴权 | P3 | 局域网个人场景当前可接受，需要收紧时再加可选访问令牌 |
+| G-15 在途检查读失败不进警告 | P2 | D138 已决读失败放行；缺 CLI / 关于页提示 |
+| G-16 / G-17 `GET /api/tasks` 状态校验与 500 行截断 | P2 | 非法 `status` 返回空数组、500 原文、先截 500 行再过滤 |
+| G-18 技能缓存键 `mtime+size` | P3 | 仅漏同秒同大小的描述改写 |
+| G-19 `accept` 信任客户端回传的 `known_hosts` 行 | P2 | 调用方已有局域网写接口权限，未升为阻塞项 |
+| G-21 / G-22 首屏体积余量与统计口径 | P2 / P3 | `web/budget.json` 已于 PR #292 校准（实测 64.8 / 72 KiB 入口、152.3 / 168 KiB 首屏）；正随前端拆包继续降载 |
+| G-37 / G-38 / G-44 / G-45 归档上限 / 日志统计 / 文案分散 | P2 / P3 | 不影响运行正确性 |
+| G-58 `--cleanup` 新行闸 | P3 | 故意保留的保护闸，仅在旧库出现新写入时用 `--allow-newer-source` 人工核对 |
 
 ## 下一步
 
-推荐顺序，不要并行开账本：
-
-1. **发版前**先修 G-27，再修 G-26。开发做，QA 按 `09-gaps.md` 的复现再验一次。不新编号。
-2. **Phase 1 剩余**按这个顺序：T-f（同一份规格 §2；T-e 已在 D210 落地，去重不变量在 `test/prompt-dedup.test.ts`，T-f 改描述时它会跟着红）。T-h 第 7 条的真模型侧**不再排**（D217：PM 已定不做，机制层 `test/production-readonly-guard.test.ts` 已确定性覆盖）。已落地、不再排：S-a / S-b、W-c / W-e / W-w、T-d、T-e、T-h、M-b…M-e、K-b / K-c / K-d、C1-h、G-5 / G-6 / G-14（见上表）。
-3. **不进这一刀**：T-g（没有规格）、C1-b（没有规格）、W-m（D195 暂缓）。W-i / W-j / W-n / W-l 已落地：R-05 / R-06 / R-09、R-07 段 1 / R-08 与 R-10（D202 / D216）。
-4. **Phase 2** 从 C1-f 的实现加演练开始。演练报告通过之前不动 C1-f2，也不先拆 `platform.ts`。
-5. **Phase 3** 放在 C1-f2 之后。D-e 已经做完。入口是 `10-spec-phase3.md` 的 P-c / T-j，不是再开一轮文档搬家。
+1. **当前收整（Phase 2 收尾）**：在 TS `strict: true`（PR #300）基线上完成剩余模块拆分与前端首屏降载（`platform.ts` 内部辅助提取、共享契约与路由校验、前端壳层与聊天区拆分），并由集成方同步更新 [`architecture/backend-structure.md`](architecture/backend-structure.md)。
+2. **清理窗口到期后的遗留移除**：确认生产无在途旧任务后，在下一大版本按 [`archive/refactor/c1g-g4b-plan.md`](archive/refactor/c1g-g4b-plan.md) 移除注册表里保留的 4 个旧任务定义（`assignmentTask` / `assignmentResumeTask` / `subagentTask` / `scheduler.runTask`）。
+3. **暂缓 / 不再排期**：`T-g`（规格写明不做）、`R-04` 日预算（D195 不做）、`W-m` 技能页（D195 暂缓）、`G-1b / G-1c`（按需）。
+4. **后续按需排期**：`C1-b`（截止时间落盘，需先补实施规格）、`completed` 任务的 `continueId` 续跑、`P-b` 按需线程订阅、`G-10b`（依赖大版本升级流程）、`G-15`–`G-19` 低优缺口，以及前端 `W-o` / `W-p` / `W-r2`–`W-u`。

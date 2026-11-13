@@ -1,0 +1,264 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  BoardTask,
+  BotConfig,
+  LiveStateView,
+  ScheduledTask,
+  SendMode,
+  ThreadAttachment,
+  ThreadEntry,
+  Topic,
+} from '../../../types';
+import { api } from '../../../lib/api';
+import { openWork } from '../../../store/state';
+import { stoppableCount as countStoppableWork } from '../../../lib/stoppableCount';
+import type { TopicsPanelData } from '../../sidebar/TopicList';
+
+export interface UseChatAreaControllerParams {
+  activeBot: BotConfig | null;
+  allBots: BotConfig[];
+  entries: ThreadEntry[];
+  liveState: LiveStateView | null;
+  tasks: BoardTask[];
+  schedules: ScheduledTask[];
+  topicsPanel?: TopicsPanelData;
+  onSendMessage: (text: string, mode?: SendMode, files?: File[]) => Promise<void>;
+  onResetThread: () => Promise<void>;
+  onAbortThread?: () => Promise<void>;
+  snapToBottomForSend: () => void;
+  setRunsDialogTarget: (target: { scheduleId: string; runId?: string | null } | null) => void;
+  runsDialogTarget: { scheduleId: string; runId?: string | null } | null;
+}
+
+/**
+ * 封装 `ChatArea` 的弹窗开关、工单/话题打开动作、重置/中止/发送回调与派生指标，
+ * 让 `ChatArea.tsx` 保持轻量级布局外壳。
+ */
+export function useChatAreaController({
+  activeBot,
+  allBots,
+  entries,
+  liveState,
+  tasks,
+  schedules,
+  topicsPanel,
+  onSendMessage,
+  onResetThread,
+  onAbortThread,
+  snapToBottomForSend,
+  setRunsDialogTarget,
+  runsDialogTarget,
+}: UseChatAreaControllerParams) {
+  const [previewQueueId, setPreviewQueueId] = useState<string | null>(null);
+  const [queueExpanded, setQueueExpanded] = useState(false);
+  const [lightbox, setLightbox] = useState<{ entryId?: string; images?: ThreadAttachment[]; index: number } | null>(null);
+  const [previewBotMessage, setPreviewBotMessage] = useState<ThreadEntry | null>(null);
+  const [previewCompaction, setPreviewCompaction] = useState<ThreadEntry | null>(null);
+  const [dismissedCompactionError, setDismissedCompactionError] = useState<string | null>(null);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [resetError, setResetError] = useState('');
+  const [stopAllOpen, setStopAllOpen] = useState(false);
+  const [openTopic, setOpenTopic] = useState<Topic | null>(null);
+
+  const openTopicIndex =
+    openTopic && topicsPanel?.topics
+      ? topicsPanel.topics.findIndex((item) => item.id === openTopic.id)
+      : -1;
+  const openTopicNextId =
+    openTopicIndex >= 0 && topicsPanel?.topics
+      ? topicsPanel.topics[openTopicIndex + 1]?.id ?? null
+      : null;
+
+  const effectiveTopicsPanel = useMemo(() => {
+    if (!topicsPanel) return undefined;
+    return {
+      ...topicsPanel,
+      onOpenTopic: (topic: Topic) => {
+        setOpenTopic(topic);
+        topicsPanel.onOpenTopic?.(topic);
+      },
+    };
+  }, [topicsPanel]);
+
+  const previewQueueItem = previewQueueId
+    ? liveState?.queue?.find((item) => item.id === previewQueueId) ?? null
+    : null;
+
+  const lightboxImages = useMemo(() => {
+    if (!lightbox) return [];
+    if (lightbox.images) return lightbox.images;
+    const pick = (attachments?: ThreadAttachment[]) =>
+      (attachments ?? []).filter((item) => item.kind === 'image' && item.url);
+    const fromEntry = entries.find((entry) => entry.id === lightbox.entryId);
+    if (fromEntry) return pick(fromEntry.attachments);
+    const fromQueue = liveState?.queue?.find((item) => item.id === lightbox.entryId);
+    return pick(fromQueue?.attachments);
+  }, [lightbox, entries, liveState?.queue]);
+
+  const handleSendMessage = useCallback(async (text: string, mode?: SendMode, files?: File[]) => {
+    snapToBottomForSend();
+    await onSendMessage(text, mode, files);
+  }, [onSendMessage, snapToBottomForSend]);
+
+  const handleAbort = useCallback(async () => {
+    if (onAbortThread) {
+      await onAbortThread();
+      return;
+    }
+    const cid = liveState?.conversationId || entries[0]?.conversationId;
+    if (cid) {
+      await api(`/api/threads/${encodeURIComponent(cid)}/abort`, { method: 'POST' }).catch((err) =>
+        console.error('Abort thread failed:', err)
+      );
+    }
+  }, [onAbortThread, liveState?.conversationId, entries]);
+
+  const handleConfirmReset = useCallback(async () => {
+    if (resetting) return;
+    setResetting(true);
+    setResetError('');
+    try {
+      await onResetThread();
+    } catch (err) {
+      setResetError(`开启新话题失败: ${err instanceof Error ? err.message : String(err)}`);
+      throw err;
+    } finally {
+      setResetting(false);
+    }
+  }, [onResetThread, resetting]);
+
+  const botById = useCallback((id?: string) => (id ? allBots.find((b) => b.id === id) : undefined), [allBots]);
+
+  const stopAllConversationId = liveState?.conversationId || entries[0]?.conversationId || '';
+  const stoppableCount = useMemo(
+    () =>
+      activeBot
+        ? countStoppableWork({
+            botId: activeBot.id,
+            conversationId: stopAllConversationId,
+            tasks,
+            turn: Boolean(liveState?.running),
+          })
+        : 0,
+    [activeBot, stopAllConversationId, tasks, liveState?.running],
+  );
+
+  // 行级 memo 要求越过行边界的回调身份稳定，tasks 通过 ref 读。
+  const tasksRef = useRef(tasks);
+  useEffect(() => {
+    tasksRef.current = tasks;
+  }, [tasks]);
+
+  const findTaskForEntry = useCallback((entry: ThreadEntry) => {
+    if (!entry.taskId) return null;
+    return tasksRef.current.find((t) => t.id === entry.taskId) ?? null;
+  }, []);
+
+  const handleOpenHandoff = useCallback((entry: ThreadEntry, targetBot?: BotConfig) => {
+    const task = findTaskForEntry(entry);
+    if (task) {
+      openWork(task);
+      return;
+    }
+    const fromBotId = entry.from ?? '';
+    const toBotId = entry.to ?? targetBot?.id ?? '';
+    const isRecord = (fromBotId === '' && toBotId === '') || fromBotId === toBotId;
+    openWork({
+      id: 'handoff',
+      title: entry.title ?? (isRecord ? '工作记录' : '跨智能体协作传话'),
+      spec: entry.text,
+      result: '',
+      priority: 'normal',
+      status: 'completed',
+      fromBotId,
+      fromConversationId: '',
+      toBotId,
+      conversationId: null,
+      runtimeTaskId: null,
+      depth: 1,
+      progress: '已完成',
+      error: '',
+      createdAt: entry.ts,
+      updatedAt: entry.ts,
+      completedAt: entry.ts,
+    });
+  }, [findTaskForEntry]);
+
+  const handleSelectTask = useCallback((task: BoardTask) => openWork(task), []);
+  const handleOpenRunsDialog = useCallback((scheduleId: string, runId?: string | null) => {
+    setRunsDialogTarget({ scheduleId, runId });
+  }, [setRunsDialogTarget]);
+  const handleOpenLightbox = useCallback(
+    (options: { entryId?: string; images?: ThreadAttachment[]; index: number }) => setLightbox(options),
+    [],
+  );
+  const handleOpenBotMessage = useCallback((entry: ThreadEntry) => setPreviewBotMessage(entry), []);
+  const handleOpenCompaction = useCallback((entry: ThreadEntry) => setPreviewCompaction(entry), []);
+  const handleDismissCompactionError = useCallback((err: string) => setDismissedCompactionError(err), []);
+
+  const turns = liveState?.running === true && typeof liveState.turns === 'number' ? liveState.turns : null;
+  const maxTurns = typeof liveState?.maxTurns === 'number' && liveState.maxTurns > 0 ? liveState.maxTurns : null;
+  const turnBudgetTight = turns !== null && maxTurns !== null && turns / maxTurns >= 0.8;
+  const contextTokens =
+    typeof liveState?.contextTokens === 'number' && liveState.contextTokens >= 0 ? liveState.contextTokens : null;
+  const contextWindow =
+    typeof liveState?.contextWindow === 'number' && liveState.contextWindow > 0 ? liveState.contextWindow : null;
+
+  const activeBotSchedules = useMemo(
+    () => (activeBot ? schedules.filter((s) => s.botId === activeBot.id) : []),
+    [schedules, activeBot]
+  );
+  const enabledBotSchedulesCount = activeBotSchedules.filter((s) => s.enabled).length;
+  const runningBotSchedulesCount = activeBotSchedules.filter((s) => Boolean(s.runningRunId)).length;
+  const runsDialogSchedule = runsDialogTarget
+    ? schedules.find((s) => s.id === runsDialogTarget.scheduleId) ?? null
+    : null;
+
+  return {
+    setPreviewQueueId,
+    queueExpanded,
+    setQueueExpanded,
+    lightbox,
+    setLightbox,
+    lightboxImages,
+    previewQueueItem,
+    previewBotMessage,
+    setPreviewBotMessage,
+    previewCompaction,
+    setPreviewCompaction,
+    dismissedCompactionError,
+    confirmResetOpen,
+    setConfirmResetOpen,
+    resetting,
+    resetError,
+    setResetError,
+    stopAllOpen,
+    setStopAllOpen,
+    openTopic,
+    setOpenTopic,
+    openTopicNextId,
+    effectiveTopicsPanel,
+    handleSendMessage,
+    handleAbort,
+    handleConfirmReset,
+    botById,
+    stopAllConversationId,
+    stoppableCount,
+    handleOpenHandoff,
+    handleSelectTask,
+    handleOpenRunsDialog,
+    handleOpenLightbox,
+    handleOpenBotMessage,
+    handleOpenCompaction,
+    handleDismissCompactionError,
+    turns,
+    maxTurns,
+    turnBudgetTight,
+    contextTokens,
+    contextWindow,
+    enabledBotSchedulesCount,
+    runningBotSchedulesCount,
+    runsDialogSchedule,
+  };
+}

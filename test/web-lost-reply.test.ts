@@ -138,16 +138,21 @@ test('水位忽略乐观气泡（seq 是 MAX_SAFE_INTEGER），否则补拉永�
   assert.equal(transcriptWatermark([]), 0);
 });
 
-// ------------------------------------------------------------------ 接线：规则真的在 App 里被调用
+// ------------------------------------------------------------------ 接线：规则真的在 App / useAppEvents 里被调用
 
 test('App 的 connected 处理器对首连也补拉（不许再当成握手跳过）', () => {
-  const source = readWebSource('app/App');
-  const handler = source.slice(source.indexOf("es.addEventListener('connected'"), source.indexOf("es.addEventListener('connected'") + 900);
+  const eventsSource = readWebSource('app/useAppEvents.ts');
+  const handler = eventsSource.slice(
+    eventsSource.indexOf("es.addEventListener('connected'"),
+    eventsSource.indexOf("es.addEventListener('connected'") + 900,
+  );
   assert.ok(handler.includes('catchUpTranscriptRef.current(conversationId)'), 'connected 里必须补拉');
   assert.ok(
     handler.indexOf('catchUpTranscriptRef.current(conversationId)') < handler.indexOf('if (first) return;'),
     '补拉必须排在 `first` 早退**之前**：首连漏的那一次最狠',
   );
+  const appSource = readWebSource('app/App.tsx');
+  assert.match(appSource, /useAppEvents\(/, 'App.tsx 必须挂载 useAppEvents');
 });
 
 test('App 的首屏 onLoaded 走 applyTranscriptLoad（不是整表替换）', () => {

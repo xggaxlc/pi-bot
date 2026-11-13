@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Hono } from 'hono';
+import { num, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { createLogger } from '../log.js';
 import { JOURNAL_DIR, journalDayOfPath, journalHitLine } from '../memory/journal.js';
 import type { MemoryOp, MemoryScope } from '../memory/store.js';
@@ -12,6 +13,33 @@ import { parseJsonBody } from './http.js';
 
 // 与 server.ts 同一个 logger 名字，日志行内容不变。
 const log = createLogger('server');
+
+const undoMemorySchema = obj({
+  eventId: opt(num()),
+  conversationId: opt(str()),
+  scope: opt(oneOf(['user', 'bot'] as const)),
+});
+
+const replaceMemorySchema = obj({
+  conversationId: opt(str()),
+  text: opt(str()),
+});
+
+const opMemorySchema = obj({
+  conversationId: opt(str()),
+  action: opt(str()),
+  content: opt(str()),
+  oldText: opt(str()),
+});
+
+const writeTopicSchema = obj({
+  conversationId: opt(str()),
+  text: opt(str()),
+});
+
+const deleteTopicSchema = obj({
+  conversationId: opt(str()),
+});
 
 export function registerMemory(app: Hono, platform: Platform): void {
   async function refreshAfterUiMemoryChange(scope: MemoryScope, conversationId?: string): Promise<void> {
@@ -33,7 +61,7 @@ export function registerMemory(app: Hono, platform: Platform): void {
   }
 
   app.post('/api/memory/undo', async (c) => {
-    const body = (await parseJsonBody(c)) as { eventId?: number; conversationId?: string; scope?: MemoryScope };
+    const body = await parseJsonBody(c, undoMemorySchema);
     if (!body.eventId) return c.json({ error: 'eventId 必填' }, 400);
     const result = platform.memory.undo(body.eventId, {
       botId: 'user',
@@ -113,7 +141,7 @@ export function registerMemory(app: Hono, platform: Platform): void {
   });
 
   app.put('/api/memory/:scope', async (c) => {
-    const body = (await parseJsonBody(c)) as { conversationId?: string; text?: string };
+    const body = await parseJsonBody(c, replaceMemorySchema);
     if (!body.conversationId) return c.json({ error: 'conversationId 必填' }, 400);
     const scope = c.req.param('scope') as MemoryScope;
     if (scope !== 'user' && scope !== 'bot') return c.json({ error: '未知作用域' }, 400);
@@ -137,12 +165,7 @@ export function registerMemory(app: Hono, platform: Platform): void {
   app.post('/api/memory/:scope/op', async (c) => {
     const scope = c.req.param('scope') as MemoryScope;
     if (scope !== 'user' && scope !== 'bot') return c.json({ error: '未知作用域' }, 400);
-    const body = ((await parseJsonBody(c, {})) || {}) as {
-      conversationId?: string;
-      action?: string;
-      content?: string;
-      oldText?: string;
-    };
+    const body = await parseJsonBody(c, opMemorySchema, { fallback: {} });
     if (!body.conversationId) return c.json({ error: 'conversationId 必填' }, 400);
     let op: MemoryOp;
     if (body.action === 'add') op = { action: 'add', content: body.content ?? '' };
@@ -196,7 +219,7 @@ export function registerMemory(app: Hono, platform: Platform): void {
     const scope = c.req.param('scope') as MemoryScope;
     if (scope !== 'user' && scope !== 'bot') return c.json({ error: '未知作用域' }, 400);
     const name = c.req.param('name');
-    const body = ((await parseJsonBody(c, {})) || {}) as { conversationId?: string; text?: string };
+    const body = await parseJsonBody(c, writeTopicSchema, { fallback: {} });
     if (!body.conversationId) return c.json({ error: 'conversationId 必填' }, 400);
     try {
       const { bot } = await platform.whoIs(body.conversationId);
@@ -224,7 +247,7 @@ export function registerMemory(app: Hono, platform: Platform): void {
     const scope = c.req.param('scope') as MemoryScope;
     if (scope !== 'user' && scope !== 'bot') return c.json({ error: '未知作用域' }, 400);
     const name = c.req.param('name');
-    const body = ((await parseJsonBody(c, {})) || {}) as { conversationId?: string };
+    const body = await parseJsonBody(c, deleteTopicSchema, { fallback: {} });
     const conversationId = c.req.query('conversationId') || body.conversationId;
     if (!conversationId) return c.json({ error: 'conversationId 必填' }, 400);
     try {

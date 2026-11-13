@@ -1,6 +1,7 @@
 // 远程运行环境（SSH / pi-env）路由（D129 Step 2）：原 src/server.ts 的 environments 段整段搬来，行为不变。
 // 约定：这里只做路由注册，不含业务逻辑；路径、方法、状态码、query 名、请求/响应形状与搬家前逐字一致。
 import type { Hono } from 'hono';
+import { arr, bool, obj, opt, str } from '@earendil-works/pi-schema';
 import { HostKeyChangedError, HostKeyUnknownError, SshError } from '@earendil-works/pi-env';
 import {
   deleteEnvironment,
@@ -16,6 +17,22 @@ import {
 import type { Platform } from '../runtime/platform.js';
 import { HostKeyConfirmationRequiredError } from '../runtime/environments-pool.js';
 import { parseJsonBody } from './http.js';
+
+const upsertEnvironmentSchema = obj({}, { open: true });
+
+const acceptHostKeySchema = obj(
+  {
+    lines: opt(arr(str())),
+  },
+  { open: true },
+);
+
+const probeEnvironmentSchema = obj(
+  {
+    autoAccept: opt(bool()),
+  },
+  { open: true },
+);
 
 export function registerEnvironments(app: Hono, platform: Platform): void {
   function maskEnvironment(env: RemoteEnvironmentConfig) {
@@ -46,7 +63,7 @@ export function registerEnvironments(app: Hono, platform: Platform): void {
 
   app.put('/api/environments/:id', async (c) => {
     const id = c.req.param('id');
-    const body = ((await parseJsonBody(c, {})) || {}) as Partial<RemoteEnvironmentConfig>;
+    const body = (await parseJsonBody(c, upsertEnvironmentSchema, { fallback: {} })) as Partial<RemoteEnvironmentConfig>;
     const existing = getEnvironment(id);
     const candidate = {
       ...(existing?.identityFile ? { identityFile: existing.identityFile } : {}),
@@ -95,7 +112,11 @@ export function registerEnvironments(app: Hono, platform: Platform): void {
   app.post('/api/environments/:id/accept', async (c) => {
     const id = c.req.param('id');
     if (!getEnvironment(id)) return c.json({ error: '运行环境不存在' }, 404);
-    const body = ((await parseJsonBody(c, {})) || {}) as { lines?: string[] };
+    const body = await parseJsonBody(c, acceptHostKeySchema, {
+      fallback: {},
+      code: 'invalid_lines',
+      message: '缺少主机密钥行 (lines)',
+    });
     if (!Array.isArray(body.lines) || body.lines.length === 0) {
       return c.json({ error: '缺少主机密钥行 (lines)', code: 'invalid_lines' }, 400);
     }
@@ -129,7 +150,7 @@ export function registerEnvironments(app: Hono, platform: Platform): void {
     if (existing.enabled === false) {
       return c.json({ error: '远程机器已停用', code: 'environment_disabled' }, 400);
     }
-    const body = ((await parseJsonBody(c, {})) || {}) as { autoAccept?: boolean };
+    const body = await parseJsonBody(c, probeEnvironmentSchema, { fallback: {} });
     try {
       // 默认 **不** 自动信任未知主机密钥（D138）：没有显式 autoAccept=true 就必须人工核对指纹。
       const result = await platform.probeEnvironment(id, {

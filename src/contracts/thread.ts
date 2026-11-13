@@ -1,0 +1,265 @@
+import type { ScheduledDelivery } from './schedule.js';
+import type {
+  WorkDecisionAnswer,
+  WorkDecisionClosedReason,
+  WorkDecisionOption,
+  WorkProgressKind,
+} from './work.js';
+
+export type ThreadKind = 'dm' | 'task' | 'group';
+
+export type SendMode = 'steer' | 'followUp' | 'interrupt';
+
+export interface ThreadAttachment {
+  name: string;
+  kind: 'image' | 'text' | 'file';
+  url: string;
+  /** Size in bytes when the writer recorded one (`send_file` does; user uploads predate it). Display only. */
+  bytes?: number;
+}
+
+export interface ThreadEntry {
+  id: string;
+  conversationId: string;
+  /** 原始 entry kind：`app.chat` / `app.bot-message` / `pi.reset` …；压缩摘要折行记为 `app.compaction`。 */
+  kind: string;
+  /**
+   * Structured entries: bot-to-bot messages, task cards, context resets and compaction summaries come with
+   * their own role instead of being re-parsed from text. `divider` + `kind === 'app.compaction'` is the
+   * collapsible compaction summary line.
+   */
+  role:
+    | 'user'
+    | 'assistant'
+    | 'tool'
+    | 'note'
+    | 'system'
+    | 'bot-message'
+    | 'task-card'
+    | 'scheduled-report'
+    | 'divider'
+    | 'bot-file'
+    | 'work-progress';
+  text: string;
+  toolName?: string;
+  /**
+   * `tool` only: this tool result is a hand-off between bots (`assign_task`).
+   *
+   * The verdict is decided **here and only here** — the server compares the tool name (a protocol field it already
+   * has) and the UI reads this boolean. Absent = false (old fixtures, old payloads).
+   */
+  isDispatch?: boolean;
+  /**
+   * Wall-clock time in ms, or **0 when unknown**. Read from the entry's own `data.at` (what this app writes);
+   * entries written before that field existed, and entries the harness writes itself (`pi.reset`,
+   * `pi.compaction`, assistant output), have no time — it is never invented. Display only: order by `seq`.
+   */
+  ts: number;
+  /**
+   * `Number(record.id)`. Entry ids are allocated from a strictly increasing counter, so this is the
+   * durable ordering key: chronological across restarts, unlike `ts`.
+   */
+  seq: number;
+  taskId?: string;
+  /**
+   * `tool` only: the tool result's own verdict (`isError`). This is the **only** failure signal the UI may use —
+   * "no matching board row yet" is a race, not a failure (D44). Absent on every other role.
+   */
+  failed?: boolean;
+  /** `tool` / `app.scheduled-report`: dispatched task or schedule title, from structured fields (never parsed from text). */
+  title?: string;
+  /**
+   * `app.compaction` only: the `seq` of the first entry the compaction **kept** (`record.head`). A compaction
+   * summary is appended at the tail but describes a boundary further up, so the UI sorts it by this key to draw
+   * the hairline where the context was actually cut (D39). Absent when the head is unknown or outside the window
+   * (old data, truncated topic): the divider then keeps its own place, which is the tail.
+   */
+  anchorSeq?: number;
+  /** `app.bot-message`: sending and receiving bot of the message. */
+  from?: string;
+  to?: string;
+  /**
+   * `app.bot-message`: which way the message goes. `'reply'` = the executor's result coming back; `'request'` = a
+   * message *to* this bot — a hand-off **or** a plain `send_message`. Whether it creates work is `handoff` (D189).
+   */
+  direction?: 'request' | 'reply';
+  /**
+   * `app.bot-message` only: this request is a **hand-off** — it names the work it creates (`data.taskId`).
+   * A plain `send_message` is also `direction: 'request'`; it names no work and sets no flag (D189).
+   */
+  handoff?: boolean;
+  /**
+   * `app.bot-message` only: what kind of message this is, when it is not an ordinary bot-to-bot message.
+   *
+   * `'worker-round'` = a historical self-addressed wake-up「后台回合结束」kept so old transcripts still render.
+   * `'subagent-done'` = a private subagent posting its result back to the parent (D131). Neither is a hand-off,
+   * so the UI branches on this field instead of matching a text prefix (D123).
+   */
+  notice?: 'worker-round' | 'subagent-done';
+  /** `app.bot-message` + `notice: 'worker-round'`: how that round ended. */
+  roundStatus?: 'done' | 'unanswered' | 'cancelled';
+  /** `app.task-card` / `app.scheduled-report`: task status at write time or run outcome. */
+  status?: string;
+  /** `app.task-card`: who the card is for. `outbound` is the delegator, `inbound` is the executor. */
+  cardDirection?: 'inbound' | 'outbound';
+  /** `app.task-card`: `delivered` marks the executor's completion card. */
+  phase?: string;
+  /** `app.task-card`: short conclusion on a delivery card. */
+  summary?: string;
+  /** `app.scheduled-report`: structured metadata for scheduled task completion notifications. */
+  scheduleId?: string;
+  runId?: string;
+  scheduleSummary?: string;
+  trigger?: 'scheduled' | 'manual';
+  workerConversationId?: string;
+  /**
+   * `app.scheduled-report` only: how this run actually reached the chat (S-a / D151, D220).
+   * `card` = 直投、不叫醒；`wake` = 卡片 + 叫醒；`if_needed` = 有问题才通知且已送达并叫醒。
+   * **缺省 = 写入于该字段之前**：UI 不渲染送达行，也不渲染跟进按钮。
+   */
+  deliver?: ScheduledDelivery;
+  /** `app.scheduled-report` only: 计划触发时间（被认领的 `next_run_at`；手动触发是开始时间）。缺省用 `ts`。 */
+  runAt?: number;
+  error?: string;
+  attachments?: ThreadAttachment[];
+  /**
+   * `work-progress` only: the work this entry belongs to — a work order id, a private subagent id, a scheduled run
+   * id, or `dm:<conversationId>` for a decision asked in the bot's main chat (D148).
+   */
+  workId?: string;
+  /**
+   * `work-progress` only: what kind of report this is. Empty when the writer stored a kind this build does not know
+   * — the entry is still projected (never dropped), it just draws as a plain progress line.
+   */
+  progressKind?: WorkProgressKind;
+  /** `work-progress` + `progressKind: 'decision'`: the 2–4 buttons the platform accepted (ids filled in). */
+  options?: WorkDecisionOption[];
+  /** `work-progress` + `progressKind: 'decision'`: always true — the platform adds「其他…」itself (D148). */
+  allowCustom?: boolean;
+  /**
+   * `work-progress` + `progressKind: 'decision'`: the answer, looked up from `work_decisions` at projection time.
+   * It is **not** in the entry: an entry cannot be edited, so the card's own state lives in its own row (D148).
+   */
+  answeredWith?: WorkDecisionAnswer;
+  /** `work-progress` + `progressKind: 'decision'`: why the card can no longer be answered (absent = answerable). */
+  closedReason?: WorkDecisionClosedReason;
+  /**
+   * `assistant` only: the model's structured reasoning, taken from the response's `type: 'thinking'` blocks
+   * (pi-ai `ThinkingContent`) in the order the model produced them. Never mixed into `text`, never indexed
+   * into memory (`indexEntry`) — the UI renders it as a collapsible card of its own.
+   *
+   * Redacted blocks (`redacted === true`) are skipped, and `thinkingSignature` is never forwarded: it is an
+   * opaque provider payload, and for a redacted block it *is* the encrypted reasoning. Absent when the
+   * response reasoned about nothing.
+   */
+  thinking?: string;
+}
+
+/**
+ * 开发者视图（T-i / R-18）要的那一轮提示词：**最近一条发给模型的用户消息**，以及它属于哪一轮。
+ */
+export interface PromptPreviewView {
+  conversationId: string;
+  /**
+   * 空态。`no-round` = 这个会话还没有任何一轮（新建的 DM）；`unavailable` = 会话不存在或读不出来。
+   */
+  empty?: 'no-round' | 'unavailable';
+  /** 那一轮发给模型的正文（`model[0].content` 的文本部分），原样，不裁切。 */
+  text?: string;
+  /** 那一轮的时间（ms，与 `ThreadEntry.ts` 同一份 `data.at` 口径）；`0` = 记录里没有时间。 */
+  at: number;
+  /** 那一轮在会话里的 entry 序号（严格递增）—— 与 `at` 一起说明「这是哪一轮」。 */
+  seq?: number;
+  /** 谁发起的：`user` = 用户在输入框写的，`bot` = Bot 之间发来的，`system` = 平台注入（定时叫醒等）。 */
+  origin?: 'user' | 'bot' | 'system';
+}
+
+export interface QueuedSubmission {
+  id: string;
+  text: string;
+  mode: 'steer' | 'followUp';
+  /**
+   * Who wrote it: `user` typed it in the composer, `bot` is a bot-to-bot message (request or reply) admitted
+   * as an input, `system` is anything else. Optional to tolerate legacy snapshots; defaults to `'user'` in UI.
+   */
+  origin?: 'user' | 'bot' | 'system';
+  /** Sender bot id when `origin === 'bot'`. */
+  from?: string;
+  /** Image attachments of a queued input, so the UI can show thumbnails before it is placed. */
+  attachments?: ThreadAttachment[];
+}
+
+/** One compaction the runtime is running, shaped from pi-durable's `CompactionStatus`. */
+export interface CompactionView {
+  /** The compaction task's id. */
+  id?: string;
+  /** Why it runs: `manual` (`compact()`), a `threshold` in generation preparation, or a context `overflow`. */
+  trigger: 'manual' | 'threshold' | 'overflow' | string;
+  /** A generation waits for it — the run the user is watching is blocked on this compaction. */
+  blocking?: boolean;
+  /** Attempt count, so a UI can say it is retrying. */
+  attempt?: number;
+  /** A scheduled retry's delay end, and why the last attempt failed. */
+  retryAt?: number;
+  error?: string;
+}
+
+/** The newest compaction that failed since one last succeeded (`LiveState.compactionFailure`). */
+export interface CompactionFailureView {
+  id?: string;
+  trigger: 'manual' | 'threshold' | 'overflow' | string;
+  error: string;
+}
+
+export interface LiveStateView {
+  conversationId: string;
+  running: boolean;
+  partial: string;
+  /**
+   * Reasoning blocks of the in-flight generation, same extraction and same redaction rule as
+   * `ThreadEntry.thinking`. Empty when the run is not reasoning (or does not expose it).
+   */
+  partialThinking?: string;
+  failure?: string;
+  tools: { callId: string; name: string; status: string; output?: string }[];
+  queue?: QueuedSubmission[];
+  /** Tool rounds this run has taken. Resets to 0 on every run. */
+  turns?: number;
+  /** The conversation's cap, so a UI can show `turns/maxTurns`. */
+  maxTurns?: number;
+  /** Prompt tokens of the last model response (input + cacheRead + cacheWrite) ≈ the context in use. */
+  contextTokens?: number;
+  /** The conversation model's context window; absent when the catalog does not know it. */
+  contextWindow?: number;
+  /** Compactions in flight, in task id order; empty when none. */
+  compactions?: CompactionView[];
+  /** The newest compaction failure, kept after the task ends so a UI can explain a retry. */
+  compactionFailure?: CompactionFailureView | null;
+}
+
+/** `GET /api/threads/:cid/topics` 里的一段（两次 `pi.reset` 之间）。`id` 是段首 entry id。 */
+export interface Topic {
+  /** 段首 entry id：`pi.reset` 那条，最老一段是它扫到的最旧 entry。可直接当 `?around=` 用。 */
+  id: string;
+  /** 从 1 开始，按时间正序（1 = 最老）。 */
+  index: number;
+  /** 段内最早一条的时间；老数据没有时间戳时为 null（不要编造）。 */
+  startedAt: number | null;
+  entryCount: number;
+  /** 段内第一条非空文本（优先用户消息）的摘要。 */
+  preview: string;
+  isCurrent: boolean;
+}
+
+export interface TopicsPayload {
+  topics: Topic[];
+  /** 扫描到上限就停了：更早的话题没列出来。 */
+  truncated: boolean;
+}
+
+/** `GET /api/threads/:cid/entries`：`entries` 恒按时间正序；`nextCursor` 往旧，`prevCursor` 往新。 */
+export interface HistoryPage<TCursor = string> {
+  readonly entries: ThreadEntry[];
+  readonly nextCursor: TCursor | null;
+  readonly prevCursor: TCursor | null;
+}

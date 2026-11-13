@@ -1,0 +1,48 @@
+import type React from 'react';
+import {
+  Boxes,
+  Brain,
+  CalendarClock,
+  Cpu,
+  Database,
+  Gauge,
+  Info,
+  LayoutTemplate,
+  Server,
+  ShieldAlert,
+  SlidersHorizontal,
+  Sparkles,
+  Timer,
+} from 'lucide-react';
+import type { SettingsTab } from '../../../store/route';
+
+export type TabId = SettingsTab;
+
+export const TABS: Array<{ id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  { id: 'general', label: '通用', icon: SlidersHorizontal },
+  { id: 'providers', label: '模型厂商', icon: Cpu },
+  { id: 'environments', label: '远程机器', icon: Server },
+  { id: 'mcp', label: 'MCP 服务', icon: Boxes },
+  { id: 'context', label: '上下文', icon: Gauge },
+  { id: 'limits', label: '运行限制', icon: Timer },
+  { id: 'schedule', label: '定时任务', icon: CalendarClock },
+  { id: 'security', label: '安全', icon: ShieldAlert },
+  { id: 'skills', label: '技能', icon: Sparkles },
+  { id: 'templates', label: '模板', icon: LayoutTemplate },
+  { id: 'data', label: '数据', icon: Database },
+  { id: 'about', label: '关于', icon: Info },
+  { id: 'memory', label: '记忆', icon: Brain },
+];
+
+export const TABS_WITHOUT_FOOTER = new Set<TabId>([
+  'skills',
+  'templates',
+  'providers',
+  'environments',
+  'about',
+  'schedule',
+  'memory',
+]);
+
+/** 上下文 tab 里单独摆放的两个键，其余同组项进「高级」。 */
+export const PINNED_CONTEXT_KEYS = ['compaction.enabled', 'compaction.triggerTokens'];

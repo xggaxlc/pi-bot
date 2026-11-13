@@ -1,0 +1,220 @@
+import React, { Suspense, lazy } from 'react';
+import type {
+  BackupStatusPayload,
+  BotConfig,
+  SettingSpec,
+  SettingsPayload,
+  TrashPayload,
+  UploadsUsagePayload,
+} from '../../../types';
+import { SettingControl, displayValue } from '../SettingControl';
+
+/**
+ * 用量视图（R-03 / D193）：自己的 chunk。设置弹窗本体不直接打包，保持与 `SettingsModal` 解耦。
+ */
+const UsageSection = lazy(() => import('../UsageSection').then((m) => ({ default: m.UsageSection })));
+
+/** 占用展示（数据 tab）：与后端 `formatBytes` 同一个口径，只用来给人看。 */
+export const formatUsageBytes = (bytes: number): string => {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 102.4) / 10} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${Math.round(bytes / (1024 * 102.4)) / 10} MB`;
+  return `${Math.round(bytes / (1024 * 1024 * 102.4)) / 10} GB`;
+};
+
+/** 备份 / 删除时间：本机时区的 `YYYY-MM-DD HH:MM`，不显示秒（这一列只需要「什么时候」）。 */
+export const formatBackupTime = (at: number): string => {
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return '时间未知';
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(
+    date.getMinutes(),
+  )}`;
+};
+
+interface DataTabProps {
+  specs: SettingSpec[];
+  drafts: Record<string, string | boolean>;
+  sources?: SettingsPayload['sources'];
+  disabled: boolean;
+  onDraftChange: (key: string, next: string | boolean) => void;
+  uploadsUsage: UploadsUsagePayload | null;
+  uploadsUsageError: string;
+  onReloadUploadsUsage: () => void;
+  backupState: BackupStatusPayload | null;
+  backupError: string;
+  trash: TrashPayload | null;
+  trashError: string;
+  restoring: string;
+  onReloadMaintenance: () => void;
+  onRestoreFromTrash: (dirname: string) => void;
+  bots: BotConfig[];
+}
+
+export const DataTab: React.FC<DataTabProps> = ({
+  specs,
+  drafts,
+  sources,
+  disabled,
+  onDraftChange,
+  uploadsUsage,
+  uploadsUsageError,
+  onReloadUploadsUsage,
+  backupState,
+  backupError,
+  trash,
+  trashError,
+  restoring,
+  onReloadMaintenance,
+  onRestoreFromTrash,
+  bots,
+}) => (
+  <div className="space-y-4">
+    <div>
+      <h3 className="font-medium text-zinc-800">附件存储</h3>
+      <p className="mt-1 text-[11px] text-zinc-400 leading-relaxed">
+        Bot 投递的文件和用户上传的附件都落在各自 Bot 的 uploads 目录。超过保留期、或总量超过配额的会被自动清理；
+        清理只删磁盘文件，聊天记录不改，只是不再显示已经不存在的附件。
+      </p>
+    </div>
+    <div className="space-y-4">
+      {specs.map((spec) => (
+        <SettingControl
+          key={spec.key}
+          spec={spec}
+          draft={drafts[spec.key] ?? displayValue(spec, spec.default)}
+          overridden={sources?.[spec.key] === 'global'}
+          disabled={disabled}
+          onChange={(next) => onDraftChange(spec.key, next)}
+        />
+      ))}
+    </div>
+    {specs.length === 0 && (
+      <p className="text-[11px] text-zinc-400">服务端没有 `data` 分组的设置项。</p>
+    )}
+    <div className="rounded-xl border border-zinc-200/80 bg-[#fafafa] px-3 py-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs text-zinc-600">当前占用</span>
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-medium text-zinc-800 tabular-nums" aria-label="uploads 当前占用">
+            {uploadsUsage ? formatUsageBytes(uploadsUsage.totalBytes) : uploadsUsageError ? '读取失败' : '读取中…'}
+          </span>
+          <button
+            type="button"
+            onClick={onReloadUploadsUsage}
+            className="text-[11px] text-zinc-500 hover:text-zinc-800 underline decoration-dotted"
+          >
+            刷新
+          </button>
+        </div>
+      </div>
+      {uploadsUsage && (
+        <p className="mt-1 text-[10.5px] text-zinc-400 leading-relaxed">
+          {uploadsUsage.totalFiles} 个文件 · 上限 {formatUsageBytes(uploadsUsage.quotaBytes)}（{uploadsUsage.quotaMb} MB）· 保留{' '}
+          {uploadsUsage.retentionDays} 天
+        </p>
+      )}
+      {uploadsUsageError && (
+        <p role="alert" className="mt-1 text-[11px] text-rose-600 leading-relaxed">
+          {uploadsUsageError}
+        </p>
+      )}
+      {/* 回收站（P-e 后半 / D180）：一行只读，不新开版式。 */}
+      {uploadsUsage && (
+        <p className="mt-0.5 text-[10.5px] text-zinc-400 leading-relaxed" data-testid="uploads-trash">
+          回收站 {uploadsUsage.trashFiles} 个文件 · 保留 {uploadsUsage.trashRetentionDays} 天（到期物理删除）
+        </p>
+      )}
+    </div>
+
+    {/* 每日备份（G-5 / D152）：只显示时间与结果，不显示路径。 */}
+    <div className="rounded-xl border border-zinc-200/80 bg-[#fafafa] px-3 py-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs text-zinc-600">最近备份</span>
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-medium text-zinc-800 tabular-nums" data-testid="last-backup">
+            {backupState
+              ? backupState.at
+                ? `${formatBackupTime(backupState.at)}${backupState.ok === false ? '（上次尝试失败）' : ''}`
+                : '从未'
+              : backupError
+                ? '读取失败'
+                : '读取中…'}
+          </span>
+          <button
+            type="button"
+            onClick={onReloadMaintenance}
+            className="text-[11px] text-zinc-500 hover:text-zinc-800 underline decoration-dotted"
+          >
+            刷新
+          </button>
+        </div>
+      </div>
+      {backupState && (
+        <p className="mt-1 text-[10.5px] text-zinc-400 leading-relaxed">
+          每天一次 · 保留 {backupState.retention.keep} 份 / {backupState.retention.keepDays} 天
+          {backupState.includesUploads === false ? ' · 不含上传文件（已超配额）' : ''}
+        </p>
+      )}
+      {backupState?.note && <p className="mt-1 text-[10.5px] text-amber-700 leading-relaxed">{backupState.note}</p>}
+      {backupError && (
+        <p role="alert" className="mt-1 text-[11px] text-rose-600 leading-relaxed">
+          {backupError}
+        </p>
+      )}
+    </div>
+
+    {/* 回收站（G-5 / D152）：只有 id 和删除时间，没有路径；过保留期自动删。 */}
+    <div className="rounded-xl border border-zinc-200/80 bg-[#fafafa] px-3 py-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs text-zinc-600">回收站</span>
+        <span className="text-[10.5px] text-zinc-400">
+          {trash ? `${trash.entries.length} 项 · 保留 ${trash.retentionDays} 天` : '读取中…'}
+        </span>
+      </div>
+      {trash && trash.entries.length === 0 && (
+        <p className="mt-1 text-[10.5px] text-zinc-400 leading-relaxed">
+          没有删除的 Bot。删除会移到这里，不直接删文件。
+        </p>
+      )}
+      {trash && trash.entries.length > 0 && (
+        <ul className="mt-1.5 space-y-1">
+          {trash.entries.map((entry) => (
+            <li key={entry.dirname} className="flex items-center justify-between gap-2">
+              <span className="min-w-0 truncate text-[11px] text-zinc-700">
+                {entry.botId}
+                <span className="ml-1.5 text-[10.5px] text-zinc-400">{formatBackupTime(entry.deletedAt)}</span>
+              </span>
+              <button
+                type="button"
+                disabled={entry.idTaken || restoring === entry.dirname}
+                onClick={() => onRestoreFromTrash(entry.dirname)}
+                className={`shrink-0 rounded-lg border px-2 py-0.5 text-[10.5px] ${
+                  entry.idTaken || restoring === entry.dirname
+                    ? 'cursor-not-allowed border-zinc-200 text-zinc-300'
+                    : 'border-zinc-300 text-zinc-700 hover:bg-zinc-100'
+                }`}
+                title={entry.idTaken ? '同 id 的 Bot 已存在，不能恢复' : '把这个 Bot 恢复到 bots/<id>'}
+              >
+                {restoring === entry.dirname ? '恢复中…' : '恢复'}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {trashError && (
+        <p role="alert" className="mt-1 text-[11px] text-rose-600 leading-relaxed">
+          {trashError}
+        </p>
+      )}
+    </div>
+
+    {/* 用量（R-03 / D193）：懒加载 chunk，挂在「数据」页签里，不新增 tab。 */}
+    <div className="border-t border-zinc-100 pt-4">
+      <Suspense fallback={<p className="text-[11px] text-zinc-400">正在读用量…</p>}>
+        <UsageSection bots={bots} />
+      </Suspense>
+    </div>
+  </div>
+);

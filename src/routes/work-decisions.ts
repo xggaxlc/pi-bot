@@ -3,17 +3,23 @@
 // 这里只有路由：校验、幂等（`BEGIN IMMEDIATE` + 表主键）、把回答送进提问会话都在 `Platform.answerWorkDecision`。
 // 与现有写路由一样只过 `write-guard`（Origin + Content-Type），没有用户令牌。
 import type { Hono } from 'hono';
+import { obj, opt, str } from '@earendil-works/pi-schema';
 import type { Platform } from '../runtime/platform.js';
 import { parseJsonBody } from './http.js';
 
+const answerWorkDecisionSchema = obj({
+  optionId: opt(str()),
+  text: opt(str()),
+});
+
 export function registerWorkDecisions(app: Hono, platform: Platform): void {
   app.post('/api/work/:id/decisions/:progressId', async (c) => {
-    const body = (await parseJsonBody(c, {})) as { optionId?: unknown; text?: unknown };
+    const body = await parseJsonBody(c, answerWorkDecisionSchema, { fallback: {} });
     const result = await platform.answerWorkDecision({
       workId: c.req.param('id'),
       progressId: c.req.param('progressId'),
-      optionId: typeof body.optionId === 'string' ? body.optionId : undefined,
-      text: typeof body.text === 'string' ? body.text : undefined,
+      optionId: body.optionId,
+      text: body.text,
     });
     return c.json(result.body, result.status as 200);
   });

@@ -17,7 +17,8 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-memory-meta-'));
 process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
-const { bodyLength, stripEntryMeta } = await import('../src/memory/store.js');
+const { ENTRY_META_SOURCE: CONTRACT_META_SOURCE } = await import('../src/contracts/memory.js');
+const { bodyLength, ENTRY_META_SOURCE: STORE_META_SOURCE, stripEntryMeta } = await import('../src/memory/store.js');
 const { MEMORY_META_SOURCE, memoryBodyLength, parseMemoryMeta, stripMemoryMeta } = await importWeb<{
   MEMORY_META_SOURCE: string;
   memoryBodyLength: (text: string) => number;
@@ -39,11 +40,14 @@ const PLAIN = '没有注释的正文，两行\n第二行';
 const CONTROL =
   '这段正文里出现 <!-- note --> 和一个空的 <!-- m: --> 标记，都是手写的，不许当成元数据，也不许吞掉前面的字。';
 
-test('规则指纹：前端正则与后端 ENTRY_META_SOURCE 逐字相同', () => {
+test('规则指纹：前后端共用 src/contracts/memory.ts 的 ENTRY_META_SOURCE 单一来源', () => {
+  assert.strictEqual(STORE_META_SOURCE, CONTRACT_META_SOURCE);
+  assert.strictEqual(MEMORY_META_SOURCE, CONTRACT_META_SOURCE);
+
   const backend = fs.readFileSync(path.join(repoRoot, 'src/memory/store.ts'), 'utf8');
-  const found = /const ENTRY_META_SOURCE = String\.raw`([^`]+)`;/.exec(backend);
-  assert.ok(found, '后端 store.ts 里找不到 ENTRY_META_SOURCE —— 前端这条指纹该跟着后端一起改');
-  assert.equal(MEMORY_META_SOURCE, found[1], '前端复刻的正则与后端不一致：改规则必须两处同时改');
+  const frontend = fs.readFileSync(path.join(repoRoot, 'web/src/lib/memoryMeta.ts'), 'utf8');
+  assert.equal(/ENTRY_META_SOURCE\s*=\s*String\.raw`/.test(backend), false);
+  assert.equal(/MEMORY_META_SOURCE\s*=\s*String\.raw`/.test(frontend), false);
 });
 
 test('完整注释：三项都解析出来，正文不含注释，且与 bodyLength 等长', () => {
