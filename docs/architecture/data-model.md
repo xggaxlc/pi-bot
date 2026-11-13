@@ -133,7 +133,7 @@
 
 条目的元数据注释是仓库写的，不是模型写的：`m` 是写入日、`src` 是 `ui` / `tool` / `review` / `dm` / `task/<id>` 等、`pin` 表示「用户明确要求记住」。模型看到的正文和 `bodyLength` 都把注释剥掉（`stripEntryMeta` / `entryBody`），所以加注释既不占配额也不改提示词字节。回滚 M-c 前先跑 `scripts/strip-memory-meta.mjs`（默认 dry-run）。
 
-前端记忆页（W-l）解析同一段注释：`web/src/lib/memoryMeta.ts` 的正则**逐字复刻** `ENTRY_META_SOURCE`，`parseMemoryMeta(text).body` 走 `bodyLength` 同一条流水线（切掉末尾 `<!-- topics -->` 段 → 剥注释 → 不 trim），`memoryBodyLength` 与 `bodyLength` 同口径。`test/memory-meta-parse.test.ts` 把前端正则与后端那行字面量逐字比、并按长度对拍 `bodyLength` —— **改规则必须两处同时改**，否则前端显示的「多大」会与后端的配额 / 淘汰判断各说一套。
+前端记忆页（W-l）解析同一段注释：`web/src/lib/memoryMeta.ts` **直接 import** `src/contracts/memory.ts` 的 `ENTRY_META_SOURCE`（前后端同一份事实来源，仓库里没有第二份字面量），`parseMemoryMeta(text).body` 走 `bodyLength` 同一条流水线（切掉末尾 `<!-- topics -->` 段 → 剥注释 → 不 trim），`memoryBodyLength` 与 `bodyLength` 同口径。`test/memory-meta-parse.test.ts` 断言前端拿到的就是那个字符串、任一侧再写一份 `String.raw` 副本就变红，并按长度对拍 `bodyLength` —— 规则改一处两边同时生效，前端显示的「多大」不会与后端的配额 / 淘汰判断各说一套。
 
 记忆页本体（W-l 段 2，`web/src/features/settings/MemoryTab.tsx`，D216）消费的就是段 1 这三个函数：条目只画 `parseMemoryMeta().body`，`day` / `src` / `pin` 从同一次解析里拿，字符数走 `memoryBodyLength`（不另算一遍）。`journal/*.md` 由 `GET /api/memory/:scope/journal` 这条只读路由读出来 —— journal 行的注释是 `m:<ISO 时间戳> src:<src>`（`appendJournalLine` 写的，与 L1 条目的 `m:<day> src:<src>` 不是一个形状），由后端 `journalHitLine` 剥掉，**前端不另写一份剥离规则**。
 

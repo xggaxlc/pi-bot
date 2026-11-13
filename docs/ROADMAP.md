@@ -51,7 +51,7 @@
 | T-k / P-g AGENTS 按章节注入，上限 8,000 | 已落地。PR #123，D144 |
 | G-4 外部内容标记 | 已落地。PR #136，D150；D184 复核维持现状 |
 | G-9 `web_fetch` 内网防护 | 已落地。PR #136，D150 |
-| D-c 决策索引 | 已落地。PR #102，持续由 `scripts/decisions-index.mjs` 维护（已至 D220） |
+| D-c 决策索引 | 已落地。PR #102，持续由 `scripts/decisions-index.mjs` 维护（已至 D221） |
 | M-b / M-c / M-d / M-e 记忆四项 | 已落地。PR #168，D158；**PR #291**（D218）修正 journal 按实例时区切天与检索 |
 | S-a / S-b 定时结果直投、并发与错过 | 已落地。D151；**PR #299**（D220）改为 `routine_complete` 结构化收尾、删除 `[SILENT]`、新增 `if_needed`（「有问题才通知」）送达 |
 | G-5 / G-6 / G-14 备份 / 崩溃可观测 / 没配模型 | 已落地。D152 / D153 / D154（[`archive/refactor/09-spec-g4-g14.md`](archive/refactor/09-spec-g4-g14.md)）；D184 复核维持现状 |

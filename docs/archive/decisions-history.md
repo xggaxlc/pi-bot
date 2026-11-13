@@ -4159,3 +4159,22 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **验证**：新增 `test/routine-notify.test.ts`（真值表与在途纯函数、工具只在 `sched:` 可用、`notify:false` 时 DM 零条目、`if_needed` 卡片 + 叫醒、在途不重复叫醒 + 回执 waived + 结束后恢复、主对话聊别的不算在途、空气泡、三档 UI 文案、src / prompts 无 `[SILENT]` 特判）；改写 `scheduler` / `scheduler-cards` / `watch-check` / `watch-gate-race` / `usage-wiring` / `delivery-ledger` / `delivery-batch-flush` / `prompt-move` 中依赖 `[SILENT]` 与旧默认的断言；prompt 快照只有 routine 场景变化（多一个工具），在预算内。
 - **回滚**：revert。已写入的 `deliver = 'if_needed'` 行旧代码读成 `wake`（旧读库对未知值的回落），行为是「每次有结果都卡片 + 叫醒」；如需精确恢复先 `UPDATE scheduled_tasks SET deliver = 'card' WHERE deliver = 'if_needed';`。`meta.notify` / `wake_requested_at` / `followup_suppressed_*` 旧代码不读，留着即可。
 
+### D221. 懒加载挂载点一律包 `ErrorBoundary`；检查器锚点等目标挂载后再滚（有上限）
+
+- **日期**：2026-11-13
+- **状态**：已实现，待评审（分支 `fix/fu-301`，PR #302；上游 #301 的 3 条 review 跟进）
+- **背景**：
+  - #301 把 `RightTaskPanel` / `StopAllDialog` 拆成懒加载后，`Suspense` + 骨架只兜「还在下载」。版本更新后旧页面点开这些入口时 `import()` 404 / 断网，rejection 在渲染时从 `React.lazy` 抛出来，最近的上层边界是**根** → 用户看到整页白。设置页签早就有一层 `ErrorBoundary`，其余挂载点一个都没有。
+  - 同一次改动把「点定时任务入口 → 滚到 `#inspector-scheduled-tasks`」写成一次性 60ms `setTimeout`：首次点的时候面板 chunk 还在路上、元素不在 DOM 里，于是**静默不滚**（面板开了，但没停在用户点的地方）。
+- **决定**：
+  1. **每个懒加载挂载点都包一层 `<ErrorBoundary title="…模块加载异常">`，位置在 `<Suspense>` 外面，作用域只到那一个挂载点**（不许挪到页面层：那样一挂就换掉整页）。本单补齐 7 处：`App.tsx` 的 5 个懒弹窗（设置 / 编辑 Bot / 新建 Bot / 分组 / 克隆）+ `ChatArea` 的工作台面板 + `ChatAreaModals` 的「全部停止」。
+  2. **锚点滚动改成「等挂载 + 有上限的重试」**：`scrollToInspectorSection()` 首次 60ms 试，之后每 60ms 重试，`SCROLL_MAX_ATTEMPTS = 40`（≈2.4s）到点**安静放弃且不抛错**；卸载 / 再次打开会 `cancel()` 上一轮（不留定时器）。锚点 id 抽成 `INSPECTOR_SCHEDULES_SECTION_ID` 常量，测试钉住它与 `RightTaskPanel` 里的那个 `id` 一致。
+  3. **测试**：新增 `test/web-error-boundary.test.ts`（7 处结构 + 边界内只有那一个懒加载组件 + 兜底渲染出标题 / 原始错误 / 「重试加载」+ 无错时透传）、`test/web-inspector-scroll.test.ts`（chunk 晚到仍滚 / 元素永远不存在按默认上限放弃 / 取消 / 接线）；`test/web-lazy-modals.test.ts` 的挂载点形状放宽到「允许外面多一层边界」。
+  4. 顺手收掉两处**过时说法**：`web/src/lib/memoryMeta.ts` 顶部注释、`docs/architecture/data-model.md` 与 `docs/memory-system.md` 里「前端正则逐字复刻后端 `ENTRY_META_SOURCE`、改规则必须两处同时改」——实现早已改成共享 `src/contracts/memory.ts` 的单一事实来源。`test/web-render-bot-delete.test.ts` 补一条接线断言（`await executeDeleteBot(botId, options,`）：原来只钉了 App→hook 与 hook→lib 两头，中间这一环是空的。
+- **发现的限制**（写进代码注释与本条）：
+  - **React 18 的 Fizz 不跑 error boundary**（实测：`renderToPipeableStream` 里子组件 throw → 直接 `onShellError`），所以 SSR 只能测「包没包边界」与「兜底长什么样」，「真的捕获」由 React 保证；整页白的真浏览器回归得靠冒烟脚本。
+  - **`React.lazy` 会缓存失败的 rejection**：兜底上的「重试加载」只救渲染期错误，chunk 404 真要重下得刷新页面。要不要做 `lazyWithRetry`（导入失败重试一次 + 版本探测）另开单。
+- **不做**：`ChatAreaModals` 里其余 7 个懒弹窗（交接详情 / 话题历史 / 全文预览 ×2 / 定时表单 / 运行记录 / 大图）同样没兜底，本单按派单只补了「全部停止」；`web/budget.json` 不动（体积不是本单目标）。
+- **验证**：`npm run typecheck`、`npm run check:web`、`npm test`、`npm run test:empty-home` 全绿；每条改动各有突变对照 —— 去掉边界 / 让兜底分支失效 → 作用域、兜底用例红；`SCROLL_MAX_ATTEMPTS = 1` → 「chunk 晚到」红；`= Number.POSITIVE_INFINITY` → 「元素永远不存在」超时红 + 接线常数断言红；hook 把 `options` 丢掉 → 删除接线断言红。
+- **回滚**：revert。无数据 / 迁移改动，旧代码不读新加的常量。
+

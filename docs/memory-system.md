@@ -96,7 +96,7 @@ flowchart TD
 核心记忆文件由两部分拼装而成（`src/memory/store.ts`）：
 
 1. **正文条目区**：多条独立记忆之间以 `\n§\n`（独立一行的 `§`）分隔。
-   - **容量计费口径**：`bodyLength(text)` **只计算正文条目区字符数（完全剔除末尾 `<!-- topics -->` 索引段）**；超限写入直接报错返回（如 `超过上限：当前 4410/4500，这次会变成 4560`），迫使调用方合并或下沉至 L3 主题文件，绝不静默截断。前端记忆页（W-l）的 `memoryBodyLength` / `parseMemoryMeta` 与它**同源**（`web/src/lib/memoryMeta.ts`，正则逐字复刻、流水线一致），`test/memory-meta-parse.test.ts` 按长度对拍。
+   - **容量计费口径**：`bodyLength(text)` **只计算正文条目区字符数（完全剔除末尾 `<!-- topics -->` 索引段）**；超限写入直接报错返回（如 `超过上限：当前 4410/4500，这次会变成 4560`），迫使调用方合并或下沉至 L3 主题文件，绝不静默截断。前端记忆页（W-l）的 `memoryBodyLength` / `parseMemoryMeta` 与它**同源**（`web/src/lib/memoryMeta.ts` 直接 import `src/contracts/memory.ts` 的 `ENTRY_META_SOURCE`，流水线一致），`test/memory-meta-parse.test.ts` 按长度对拍。
    - **分隔符防注入**：任何写入在落盘前都会将内容中夹带的 `\n+§\n+` 归一化为普通换行，防止单次 `add`/`replace` 偷渡多条记录。
 2. **主题文件自动索引区（`<!-- topics -->`）**：当 `topics/` 下存在 `.md` 文件时，`MemoryStore.syncTopicIndex()` 自动在文件末尾维护索引段（不计入 L1 字符配额）：
 

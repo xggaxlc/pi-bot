@@ -11,12 +11,15 @@ import type {
 import type { ScheduleDraftPayload } from '../../../lib/api';
 import { ConfirmDialog } from '../../dialogs/ConfirmDialog';
 import { ModalSkeleton } from '../../../ui/ModalSkeleton';
+import { ErrorBoundary } from '../../../components/ErrorBoundary';
 import { closeWork } from '../../../store/state';
 import { describeBotMessageTitle } from './chatTitles';
 
 /*
  * 拆包（W-b，07-web-perf F3）：重弹窗按需加载。约束同 App.tsx —— **只在 `open` 时挂载**
  *（`React.lazy` 是“首次渲染时才下载”），每次挂载包一层 `<Suspense>` + `ModalSkeleton` 兜底。
+ * 挂载点外面再包一层 `<ErrorBoundary>`（D221，chunk 404 / 断网不许整页白）—— 本单只补了「全部停止」，
+ * 其余几个弹窗的兜底见 PR #301 的跟进清单。
  */
 const BotHandoffDialog = lazy(() =>
   import('../BotHandoffDialog').then((m) => ({ default: m.BotHandoffDialog })),
@@ -277,16 +280,18 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
 
       {/* 全部停止（C1-c）：先列清单再确认，按需懒加载 */}
       {stopAllDialogOpen ? (
-        <Suspense fallback={<ModalSkeleton label="正在加载停止确认…" />}>
-          <StopAllDialog
-            open={stopAllOpen}
-            onOpenChange={onStopAllOpenChange}
-            botId={activeBot!.id}
-            botName={activeBot!.name}
-            botNameById={(id) => botById(id)?.name}
-            conversationId={stopAllConversationId}
-          />
-        </Suspense>
+        <ErrorBoundary title="停止确认弹窗加载异常">
+          <Suspense fallback={<ModalSkeleton label="正在加载停止确认…" />}>
+            <StopAllDialog
+              open={stopAllOpen}
+              onOpenChange={onStopAllOpenChange}
+              botId={activeBot!.id}
+              botName={activeBot!.name}
+              botNameById={(id) => botById(id)?.name}
+              conversationId={stopAllConversationId}
+            />
+          </Suspense>
+        </ErrorBoundary>
       ) : null}
 
       {/* 图片放大预览 */}

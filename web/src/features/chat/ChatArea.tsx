@@ -23,6 +23,7 @@ import { ChatInputBar } from './ChatInputBar';
 import type { TopicsPanelData } from '../sidebar/TopicList';
 import { Hint } from '../../components/Tooltip';
 import { InspectorSkeleton } from '../../ui/InspectorSkeleton';
+import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { ArrowDown } from 'lucide-react';
 import { TranscriptErrorState, TranscriptLoadingState } from './area/TranscriptStates';
 import { useChatScrollFollow } from './area/useChatScrollFollow';
@@ -37,6 +38,9 @@ export { describeBotMessageTitle } from './area/chatTitles';
 /**
  * 右侧工作台（W-b / headroom）：默认收起（`resolveInitialInspectorOpen(null) === false`），
  * 只有用户展开面板或点定时任务入口时才下载它的 chunk。
+ *
+ * 挂载点包了一层 `<ErrorBoundary>`（D221）：chunk 404 / 断网时 `import()` 的 rejection 会从 `React.lazy`
+ * 里抛出来，没边界就冒到根、整页白；有了边界只把这一块换成错误卡片，对话区照旧可用。
  */
 const RightTaskPanel = lazy(() =>
   import('../board/RightTaskPanel').then((m) => ({ default: m.RightTaskPanel })),
@@ -310,39 +314,41 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
         {/* 右侧折叠面板 (按需懒加载) */}
         {rightPanelOpen ? (
-          <Suspense fallback={<InspectorSkeleton />}>
-            <RightTaskPanel
-              open={rightPanelOpen}
-              onClose={() => updateRightPanelOpen(false)}
-              tasks={tasks}
-              allBots={allBots}
-              activeBot={activeBot}
-              liveState={liveState}
-              availableModels={availableModels}
-              developerMode={showTools}
-              conversationId={activeConversationId}
-              onSelectTask={(task) => {
-                openWork(task);
-              }}
-              schedules={schedules}
-              onCreateSchedule={() => {
-                setEditingSchedule(null);
-                setScheduleModalOpen(true);
-              }}
-              onEditSchedule={(schedule: ScheduledTask) => {
-                setEditingSchedule(schedule);
-                setScheduleModalOpen(true);
-              }}
-              onOpenScheduleRuns={(schedule: ScheduledTask) => {
-                setRunsDialogTarget({ scheduleId: schedule.id });
-              }}
-              onToggleScheduleEnabled={onToggleScheduleEnabled}
-              onRunScheduleNow={onRunScheduleNow}
-              onCancelScheduleRun={onCancelScheduleRun}
-              onDeleteSchedule={onDeleteSchedule}
-              topicsPanel={ctrl.effectiveTopicsPanel}
-            />
-          </Suspense>
+          <ErrorBoundary title="工作台面板加载异常">
+            <Suspense fallback={<InspectorSkeleton />}>
+              <RightTaskPanel
+                open={rightPanelOpen}
+                onClose={() => updateRightPanelOpen(false)}
+                tasks={tasks}
+                allBots={allBots}
+                activeBot={activeBot}
+                liveState={liveState}
+                availableModels={availableModels}
+                developerMode={showTools}
+                conversationId={activeConversationId}
+                onSelectTask={(task) => {
+                  openWork(task);
+                }}
+                schedules={schedules}
+                onCreateSchedule={() => {
+                  setEditingSchedule(null);
+                  setScheduleModalOpen(true);
+                }}
+                onEditSchedule={(schedule: ScheduledTask) => {
+                  setEditingSchedule(schedule);
+                  setScheduleModalOpen(true);
+                }}
+                onOpenScheduleRuns={(schedule: ScheduledTask) => {
+                  setRunsDialogTarget({ scheduleId: schedule.id });
+                }}
+                onToggleScheduleEnabled={onToggleScheduleEnabled}
+                onRunScheduleNow={onRunScheduleNow}
+                onCancelScheduleRun={onCancelScheduleRun}
+                onDeleteSchedule={onDeleteSchedule}
+                topicsPanel={ctrl.effectiveTopicsPanel}
+              />
+            </Suspense>
+          </ErrorBoundary>
         ) : null}
       </div>
 

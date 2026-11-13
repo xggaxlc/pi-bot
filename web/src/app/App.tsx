@@ -9,6 +9,7 @@ import {
 import { applyTranscriptLoad } from '../lib/transcriptSync';
 import { TooltipProvider } from '../components/Tooltip';
 import { ModalSkeleton } from '../ui/ModalSkeleton';
+import { ErrorBoundary } from '../components/ErrorBoundary';
 import { api } from '../lib/api';
 import { useHashRoute } from './useHashRoute';
 import { store } from '../store/state';
@@ -37,6 +38,9 @@ import { useScheduleActions } from './useScheduleActions';
  * 拆包：重的弹窗按需加载（W-b，07-web-perf F3）。
  * 1. `React.lazy` 只在第一次真正渲染时才去下载 chunk，所以每个懒弹窗都在 `open` 时才挂载。
  * 2. 每次挂载都包一层 `<Suspense fallback={<ModalSkeleton ... />}>`。
+ * 3. 骨架外面再包一层 `<ErrorBoundary>`（D221）：chunk 404 / 断网时 `import()` 的 rejection 会从
+ *    `React.lazy` 里抛出来，**没有边界就一路冒到根、整页白**。边界只管这一个挂载点，失败时只把这块
+ *    换成可读的错误卡片，页面其余部分照常可用。
  */
 const SettingsModal = lazy(() => import('../features/settings/SettingsModal').then((m) => ({ default: m.SettingsModal })));
 const EditBotModal = lazy(() => import('../components/EditBotModal').then((m) => ({ default: m.EditBotModal })));
@@ -268,81 +272,91 @@ export default function App() {
         />
 
         {settingsOpen ? (
-          <Suspense fallback={<ModalSkeleton label="正在加载设置…" />}>
-            <SettingsModal
-              open={settingsOpen}
-              onOpenChange={setSettingsOpen}
-              initialTab={settingsTab ?? 'general'}
-              onTabChange={setSettingsTab}
-              activeBot={activeBot}
-              allBots={bots}
-              availableModels={availableModels}
-              compaction={compaction}
-              onSaveCompaction={threadActions.handleSaveCompaction}
-              onUpdateBot={botActions.handleUpdateBot}
-              templates={templates}
-              onTemplatesChanged={loadBootstrap}
-              onProvidersChanged={loadBootstrap}
-              onUseTemplate={(template) => {
-                setSettingsTab(null);
-                setCreateBotTemplateId(template.id);
-                setCreateBotOpen(true);
-              }}
-            />
-          </Suspense>
+          <ErrorBoundary title="设置模块加载异常">
+            <Suspense fallback={<ModalSkeleton label="正在加载设置…" />}>
+              <SettingsModal
+                open={settingsOpen}
+                onOpenChange={setSettingsOpen}
+                initialTab={settingsTab ?? 'general'}
+                onTabChange={setSettingsTab}
+                activeBot={activeBot}
+                allBots={bots}
+                availableModels={availableModels}
+                compaction={compaction}
+                onSaveCompaction={threadActions.handleSaveCompaction}
+                onUpdateBot={botActions.handleUpdateBot}
+                templates={templates}
+                onTemplatesChanged={loadBootstrap}
+                onProvidersChanged={loadBootstrap}
+                onUseTemplate={(template) => {
+                  setSettingsTab(null);
+                  setCreateBotTemplateId(template.id);
+                  setCreateBotOpen(true);
+                }}
+              />
+            </Suspense>
+          </ErrorBoundary>
         ) : null}
 
         {editingBot ? (
-          <Suspense fallback={<ModalSkeleton label="正在加载 Bot 设置…" />}>
-            <EditBotModal
-              bot={editingBot}
-              open={Boolean(editingBot)}
-              onOpenChange={(open) => {
-                if (!open) setEditingBot(null);
-              }}
-              onSaved={loadBootstrap}
-            />
-          </Suspense>
+          <ErrorBoundary title="Bot 设置模块加载异常">
+            <Suspense fallback={<ModalSkeleton label="正在加载 Bot 设置…" />}>
+              <EditBotModal
+                bot={editingBot}
+                open={Boolean(editingBot)}
+                onOpenChange={(open) => {
+                  if (!open) setEditingBot(null);
+                }}
+                onSaved={loadBootstrap}
+              />
+            </Suspense>
+          </ErrorBoundary>
         ) : null}
 
         {createBotOpen ? (
-          <Suspense fallback={<ModalSkeleton label="正在加载新建 Bot…" />}>
-            <CreateBotModal
-              open={createBotOpen}
-              onOpenChange={(next) => {
-                setCreateBotOpen(next);
-                if (!next) setCreateBotTemplateId(null);
-              }}
-              groups={groups}
-              templates={templates}
-              initialTemplateId={createBotTemplateId}
-              onCreate={botActions.handleCreateBot}
-            />
-          </Suspense>
+          <ErrorBoundary title="新建 Bot 模块加载异常">
+            <Suspense fallback={<ModalSkeleton label="正在加载新建 Bot…" />}>
+              <CreateBotModal
+                open={createBotOpen}
+                onOpenChange={(next) => {
+                  setCreateBotOpen(next);
+                  if (!next) setCreateBotTemplateId(null);
+                }}
+                groups={groups}
+                templates={templates}
+                initialTemplateId={createBotTemplateId}
+                onCreate={botActions.handleCreateBot}
+              />
+            </Suspense>
+          </ErrorBoundary>
         ) : null}
 
         {createGroupOpen ? (
-          <Suspense fallback={<ModalSkeleton label="正在加载分组信息…" />}>
-            <GroupNameModal
-              open={createGroupOpen}
-              onOpenChange={setCreateGroupOpen}
-              mode="create"
-              onSubmit={botActions.handleCreateGroup}
-            />
-          </Suspense>
+          <ErrorBoundary title="分组信息模块加载异常">
+            <Suspense fallback={<ModalSkeleton label="正在加载分组信息…" />}>
+              <GroupNameModal
+                open={createGroupOpen}
+                onOpenChange={setCreateGroupOpen}
+                mode="create"
+                onSubmit={botActions.handleCreateGroup}
+              />
+            </Suspense>
+          </ErrorBoundary>
         ) : null}
 
         {cloningBot ? (
-          <Suspense fallback={<ModalSkeleton label="正在加载克隆…" />}>
-            <CloneBotModal
-              open={Boolean(cloningBot)}
-              onOpenChange={(open) => {
-                if (!open) setCloningBot(null);
-              }}
-              bot={cloningBot}
-              onClone={botActions.handleCloneBot}
-            />
-          </Suspense>
+          <ErrorBoundary title="克隆模块加载异常">
+            <Suspense fallback={<ModalSkeleton label="正在加载克隆…" />}>
+              <CloneBotModal
+                open={Boolean(cloningBot)}
+                onOpenChange={(open) => {
+                  if (!open) setCloningBot(null);
+                }}
+                bot={cloningBot}
+                onClone={botActions.handleCloneBot}
+              />
+            </Suspense>
+          </ErrorBoundary>
         ) : null}
       </div>
     </TooltipProvider>

@@ -77,6 +77,7 @@ npm run prompt:snapshot
 | 从模型正文里解析出结构（系统前缀 / `[任务 #…]` / 正文里的 `#id` / 工具名） | 正文只是**显示内容**：判定一律看结构化字段（`entry.taskId`、服务端算好的 `isDispatch`、`notice` / `direction`）。工具名对照只在 `src/runtime/live-view.ts` 一处（`DISPATCH_TOOL_NAME`），前端 `lib/dispatchCollapse` 里不出现工具名字面量；用户消息的前缀 / 附件引导语 / 旧「图片：」行只在服务端 `cleanUserMessageText` 剔一次（前端的 `cleanDisplayMessage` 已删，再剔一遍会把真正文吃掉）；老任务报告的 `[任务 #` 只服务**没有 `taskId`** 的旧数据（`web/src/lib/legacyTaskRef.ts`）。见 W-w + `docs/archive/refactor/07-spec-web-batch2.md` §3 |
 | 测试读机器上的 `~/.pi/agent/models.json` | 「本地绿、CI 红」的典型：CI 的 `HOME` 没有这个文件。要模型目录的测试静态 `import './helpers/hermetic-models.js'`（钉到 `test/fixtures/models.json`）；提交前跑 `npm run test:empty-home`。见 `docs/ops/dev-workflow.md` §2.2 |
 | `React.lazy` 具名导出写错 | `.then` 里导出名写错 tsc/vite 都不报，首次点开白屏；接线必须有测试 |
+| 懒加载挂载点没有 `ErrorBoundary` | chunk 404 / 断网时 `import()` 的 rejection 从 `React.lazy` 冒到根，**整页白**（骨架只管「下载中」）。7 个挂载点都包一层 `<ErrorBoundary title=…>`（D221）。见 `pitfalls.md` |
 | 懒加载弹窗只测接线（`typeof === 'function'`） | 本体在 SSR 下是空字符串（Radix `Dialog.Portal` 没落点）；测本体要 `installSsrDialogPortal()` + `role="dialog"`。见 `pitfalls.md` |
 | 「全部停止」的「不停定时运行」用 stub 验 | 没有真 background task 就造不出「在跑」，误杀也照样绿。见 `test/stop-all-scheduled.test.ts` |
 | 「全部停止」写成整树 `abort({background:true})` | 会连带停定时运行，且看板/分身行停在「进行中」；逐项走 `cancelTask`/`cancelSubagent`（D147） |

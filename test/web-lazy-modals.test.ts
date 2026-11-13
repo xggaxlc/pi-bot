@@ -8,7 +8,8 @@
  * 1. 从 `App.tsx` / `ChatArea.tsx` / `inspector/CapabilitiesSection.tsx` 的源码里把每条 `React.lazy` 接线抓出来，
  *    逐条 `importWeb` 那个模块，断言它**真的有那个具名导出**、而且导出的东西是组件（函数 / 带 render 的类）。
  * 2. 断言懒加载是**真的延后**的：`lazy()` 的模块名不在入口的静态 import 里（源码层面），并且每个懒弹窗的挂载点
- *    都被 `open` 条件包住（`{open ? <Suspense>…` 形态），否则一进页面就把 9 个 chunk 全拉下来、白拆。
+ *    都被 `open` 条件包住（`{open ? <Suspense>…` 形态，外面还可以有一层 `ErrorBoundary`，见 D221），否则一进
+ *    页面就把 9 个 chunk 全拉下来、白拆。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -145,7 +146,8 @@ test('懒弹窗只在 open 时挂载（否则 React.lazy 的 chunk 一进页面�
     [capabilities, 'memoryModalOpen'],
   ];
   for (const [source, condition] of sites) {
-    const pattern = new RegExp(`\\{${condition}\\s*\\?\\s*\\(\\s*\\n?\\s*<Suspense`);
+    // D221：挂载点外面多了一层 `<ErrorBoundary>`（chunk 404 不许整页白），Suspense 仍必须在里面。
+    const pattern = new RegExp(`\\{${condition}\\s*\\?\\s*\\(\\s*\\n?\\s*(?:<ErrorBoundary\\b[^>]*>\\s*\\n?\\s*)?<Suspense`);
     assert.match(source, pattern, `${condition} 的弹窗应当是 \`{${condition} ? <Suspense …>\` 条件挂载`);
   }
   // 骨架不能省：白屏是“不能白屏”那条验收的直接对照。
