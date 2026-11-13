@@ -111,7 +111,7 @@ type ToolContext = Parameters<NonNullable<ToolRegistration['execute']>>[2];
 const READ_ONLY_IN_ROUTINE_WORKER = new Set(['routine_list', 'routine_history']);
 
 const WORKER_REFUSAL =
-  '不能在定时任务执行会话内部新建、修改、触发或删除定时计划（防止递归衍生）。请在最终回复里说明建议调整的计划，回到主对话后再决策。';
+  '不能在定时任务执行会话内部新建、修改、触发或删除定时任务（防止递归衍生）。把建议怎么调整写进 routine_complete 的 summary（notify: true），交给主对话决定。';
 
 /**
  * 递归衍生守卫（Hermes Agent 那套思路）：定时运行 worker 可以看计划，但从自动运行里改计划一律拒。
@@ -141,7 +141,7 @@ function requiredId(rawArgs: unknown): { id: string } | { error: ToolResult } {
       output: [
         {
           type: 'text' as const,
-          text: '这个工具需要提供定时计划 id（可先用 routine_list 查看当前 Bot 的计划）。',
+          text: '这个工具需要提供定时任务 id（可先用 routine_list 查看当前 Bot 的定时任务）。',
         },
       ],
       isError: true,
@@ -150,7 +150,7 @@ function requiredId(rawArgs: unknown): { id: string } | { error: ToolResult } {
 }
 
 /** 除 `routine_list` / `routine_create` 之外的工具都只有这一个参数，抽出来免得 7 份 schema 各写一遍。 */
-const idParameters = () => obj({ id: str({ description: '定时计划 id（routine_list 可以查）' }) });
+const idParameters = () => obj({ id: str({ description: '定时任务 id（routine_list 可以查）' }) });
 
 /**
  * 定时计划（routine）的全部工具。S-g 把旧的单入口 `schedule_task`（`action` 参数分派）拆成 9 个同名步骤的工具，
@@ -201,16 +201,16 @@ export function createSchedulePlugin(services: PluginServices) {
     deferred: true,
     description: renderPrompt('tools/routine_create'),
     parameters: obj({
-      title: str({ description: '计划标题，一句话说明这次要做什么' }),
-      prompt: str({ description: '每次触发时发给 worker 会话的完整指令' }),
+      title: str({ description: '定时任务的标题，一句话说明要做什么' }),
+      prompt: str({ description: '每次触发时发给执行会话的完整指令' }),
       kind: opt(str({ description: 'cron / every / at / watch；不传时按给的时间字段推断' })),
       cronExpr: opt(str({ description: 'kind=cron：5 段 cron 表达式，如 "0 9 * * 1-5"' })),
       every: opt(str({ description: 'kind=every / watch：固定间隔，如 "30m"、"2h"' })),
       at: opt(str({ description: 'kind=at：一次性触发时间，ISO 时间或 "in 30m"' })),
       timezone: opt(str({ description: 'IANA 时区，默认取平台设置的时区' })),
       enabled: opt(bool({ description: '创建后是否立即启用，默认启用' })),
-      deleteAfterRun: opt(bool({ description: 'kind=at：跑完自动删除这只计划' })),
-      context: opt(str({ description: '运行上下文：fresh（默认，每次新会话）/ continue（复用上一轮的 routine 会话）' })),
+      deleteAfterRun: opt(bool({ description: 'kind=at：跑完自动删除这个定时任务' })),
+      context: opt(str({ description: '运行上下文：fresh（默认，每次新会话）/ continue（复用上一次的执行会话）' })),
       deliver: opt(str({ description: '送达方式：if_needed（默认，有问题才通知：没事主对话零消息，有事送卡片并叫醒你跟进）/ wake（每次有结果都送卡片并叫醒）/ card（只送卡片，不叫醒）' })),
     }),
     execute: async (rawArgs, api, ctx) => {
@@ -277,7 +277,7 @@ export function createSchedulePlugin(services: PluginServices) {
     deferred: true,
     description: renderPrompt('tools/routine_update'),
     parameters: obj({
-      id: str({ description: '定时计划 id（routine_list 可以查）' }),
+      id: str({ description: '定时任务 id（routine_list 可以查）' }),
       title: opt(str({ description: '新的标题' })),
       prompt: opt(str({ description: '新的触发指令' })),
       kind: opt(str({ description: '新的调度类型：cron / every / at / watch' })),

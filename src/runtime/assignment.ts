@@ -207,7 +207,7 @@ export function createAssignmentTask(services: PluginServices) {
         let registered = false;
         try {
           const handle = await runtime.conversation(conversationIdOf(taskConversationId), ctx);
-          if (!handle) throw new Error(`工单会话丢失: ${taskConversationId}`);
+          if (!handle) throw new Error(`任务会话丢失: ${taskConversationId}`);
           const targetId = services.getTask(task.input.taskId)?.toBotId ?? '';
 
           services.updateTaskProgress(task.input.taskId, '执行中');
@@ -322,7 +322,7 @@ export function createAssignmentResumeTask(services: PluginServices) {
         let registered = false;
         try {
           const handle = await runtime.conversation(conversationIdOf(taskConversationId), ctx);
-          if (!handle) throw new Error(`工单会话丢失: ${taskConversationId}`);
+          if (!handle) throw new Error(`任务会话丢失: ${taskConversationId}`);
           services.markTaskDriver(taskConversationId, task.input.taskId);
           registered = true;
 
@@ -616,7 +616,7 @@ async function reportWorkOrder(
       {
         type: 'input',
         // 拼接仍是 `${header}\n\n${body}\n\n${footer}`；页脚是「汇报」，不是分身的「汇总」。
-        content: `${header}\n\n${body}\n\n${renderPrompt('events/task-footer')}`,
+        content: `${header}\n\n${body}\n\n${renderPrompt('events/receipt-footer')}`,
         whenBusy: 'followUp',
         requestId: reportRequestId(input.taskId, round),
         entry: {

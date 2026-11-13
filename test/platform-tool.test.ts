@@ -216,7 +216,7 @@ test('capability auto-reflection and rigid behavior guidelines in instructions',
 
   // 2. 同上：`schedule_task` 拆成 9 个 `routine_*`（S-g），只有 `routine_list` 常驻，所以这个分组回来了，
   //    且只列它一个——其余 8 个名字出现在提示词里就是让模型去调一个当轮没有的工具。
-  assert.equal(instructions.includes('routine_list（列出属于你自己的定时计划'), true, '常驻的那个要出现在清单里');
+  assert.equal(instructions.includes('routine_list（列出属于你自己的定时任务'), true, '常驻的那个要出现在清单里');
   assert.equal(instructions.includes('- 定时任务：'), true);
   for (const deferredName of ['routine_create', 'routine_update', 'routine_pause', 'routine_history']) {
     assert.equal(instructions.includes(deferredName), false, `${deferredName} 延迟了就不许进清单`);

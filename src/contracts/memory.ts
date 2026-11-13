@@ -95,6 +95,9 @@ export const PIN_REQUEST = /记住|记一下|以后都|别忘了|请记得|remem
 /** `≥80%` blocks a non-UI `add` (02-spec §6); `distill.ts` uses the same ratio for its own choice. */
 export const CAPACITY_REPLACE_ONLY_RATIO = 0.8;
 
+/** 同一个阈值的百分数，提示词里的 `{{memory.replaceOnlyPct}}` 只从这里取（D228：md 里不写死 80）。口径是「达到」（`>=`）。 */
+export const CAPACITY_REPLACE_ONLY_PCT = Math.round(CAPACITY_REPLACE_ONLY_RATIO * 100);
+
 /** Frontend-facing parsed memory entry metadata. */
 export interface MemoryEntryMeta {
   /** 写入日，原样返回：`YYYY-MM-DD`，UTC 口径由写入方决定。 */

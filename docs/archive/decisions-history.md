@@ -4283,3 +4283,57 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - 门禁（jp-arm，`nice -n 10`）：`npm run typecheck` 1.19s；`npm run check:web` 18.8s（入口 59.5 / 首屏合计 147.0 / CSS 11.5 / 最大懒加载 56.7 KiB，全在预算内）；`npm test` **1738 tests / 1738 pass / 0 fail**，286s（`--test-concurrency=8`，D225 记的基线是 322s）。`test:empty-home` 按 D223 不再每单跑。
   - **顺带踩到一个平台级坑**：`check:deploy-facts` 的 mDNS 规则把 JS 里「specifier 点 local」（读 `import` specifier 字段）当成 `xxx.local` 主机名，`npm run check:deploy-facts` 与 `test/deploy-facts.test.ts` 一起红。已改成解构取值。建议进 AGENTS §7：凡是要访问带 `local` 字段的对象，先解构，别写点号。
 - **回滚**：revert。只动 `test/**` 与 `package.json` 的 devDependencies，不碰产品代码、不碰 `web/budget.json`、无数据/配置迁移。`oxc-parser` 是原生模块（napi），装不上的表现是 `npm ci` 失败而不是测试假绿；生产 `npm ci --omit=dev` 不装它，所以回滚也不影响线上。
+
+### D227. 定时任务分「巡检类 / 执行类」两类（提示词层分类，不加字段）；定时会话口径统一；模型可见的「工单」改「任务」并加术语门禁
+
+- **日期**：2026-11-13
+- **状态**：已实现，待评审（分支 `fix/prompt-p0`）
+- **背景**：
+  - D220 的提示词把**每一个**定时任务都当成巡检：「这一轮只做简短的检查和汇报，不要做耗时的修复」。可「每天写日报」「定时整理 / 同步」这类任务本身就是活，按 D220 的口径它们会被告知「这一轮别干活」。
+  - 提示词审计发现定时会话里的指令互相打架：`spawn_subagent` 的描述和 `sched:` 里开分身被拒的提示都说「当场做完 / 改用 `assign_task`」，改计划被拒时说「在最终回复里说明」（D220 之前的口径），能力清单里还列着在那里必被拒的 `spawn_subagent` / `stop_all_work`，`routine_list` 那行还写着「新建 / 改 / 触发先 tool_search」。
+  - 模型看得见的文字里还有约 28 处「工单」（`prompts/` 15 处 + 代码里的参数说明 / 返回提示），其中「## 近期工单」这类标题会被原样说给用户；界面早已统一叫「任务」。记忆指南（注入每个部署的每个 Bot）里写着「应进入 AGENTS §7，由 PM 改文档」，节号早没了，也不是每个部署都有 PM。
+- **决定**：
+  1. **两类定时任务，由 worker 按任务内容自己判断**：要求检查 / 监控 / 盯着有没有问题的是**巡检类**，行为与 D220 完全相同（只检查和汇报，修复交主对话）；要求产出或完成一件事（写日报、整理、同步）的是**执行类**，在这一轮做完。
+     - 两类都用 `routine_complete` 收尾，送达真值表不变（失败 / 超时 / 取消一律投递）。执行类做完、没什么要说 → `notify:false`；结果需要用户看到或只做完一部分 → `notify:true`，剩余部分写进 summary，由主对话接手。
+     - **防叠规则不变**：两类都不开分身、不 `assign_task`、不改定时计划。活太大一轮放不下，就做能做的、剩下的交主对话。`assign_task` 只是提示词层禁止（代码不拒，D121 的「回执改投 DM」照常兜底）。
+     - 叫醒主对话的提示词（`events/routine-wake`）不再假设每条都是巡检。
+  2. **不加计划字段**：分类只在提示词层（`thread/routine` + `events/routine`）。将来如果出现「分错类」的实证，再加显式字段（如 `scheduled_tasks.kind`，建计划时由用户 / Bot 选），那时提示词从「自己判断」改成「读字段」。
+  3. **定时会话口径统一**：`spawn_subagent` 描述、`work-subagent.ts` 的拒绝文案、`schedule.ts` 的 `WORKER_REFUSAL` 都改成「写进 `routine_complete` 的 summary（`notify:true`）交给主对话」。能力清单新增按会话改写（`CapabilityView`）：`sched:` 会话去掉**代码里确实会拒**的工具（`spawn_subagent`、`stop_all_work`、改计划的 7 个 `routine_*`——后者本来就是 `deferred`，列上是防将来改常驻），`routine_list` 换成只读口径。
+  4. **术语**：模型可见的「工单」全部改成「任务」（`prompts/` 15 处；代码里能力清单、`taskId` 参数说明、`message_task` / `spawn_subagent` / `stop_all_work` / `platform` 的返回与描述、子任务取消原因、两处「会话丢失」报错）。日志、注释、运维 CLI 输出不在范围内。快照夹具里的工单标题「快照工单」→「快照任务」。
+  5. **记忆指南**去掉「AGENTS §7 / PM」：改成「在交付里写明，由用户决定是否写进共享文档或用户记忆」。工作记忆提炼器去掉「Hermes 学习循环」这个对模型没意义的内部代号。
+  6. **术语门禁** `test/prompt-terms.test.ts`（进 `npm test`）：禁用词表（先只有「工单」→「任务」）扫 `prompts/**/*.md`、真注册表里每个工具（含延迟工具）的描述与参数说明、五个场景快照里渲染后的 system 段（夹具段 soul / workspace-rules / user-profile / skills 除外）。失败信息带文件名 / 工具名.参数路径 / 上下文。
+- **取舍**：
+  - 分类靠模型判断，可能分错：把执行类当巡检，后果是只汇报不干活（会送到主对话，用户能看见）；把巡检当执行，后果是在 worker 里修，仍受「不开分身、不派活、做不完交主对话」约束，叠跑风险与 D220 之前相比是收紧的。所以先不加字段。
+  - 定时会话的**请求体**里 `spawn_subagent` / `stop_all_work` 的 schema 仍在（只是不进能力清单）：按会话裁请求体会动所有场景的工具前缀缓存，收益不大，不在本单做。
+- **验证**：
+  - 快照字符数（system + tools，按 `npm run prompt:snapshot` 口径）：assistant-dm 12836 → 12830、dev-dm 13079 → 13073、subagent 12659 → 12653、work-order 12976 → 12970、routine 13550 → 13566；全部在 `prompts/budget.json` 内，预算不动。
+  - `npm run check` 全绿：deploy-facts 856 个文件 0 命中、`tsc` 0 错、`check:web` 通过、oxlint 0 error（1 条 master 上已有的 warning）、`npm test` **1747 / 1747 pass**。
+  - 新增 `test/prompt-terms.test.ts`（3 例）与 `capability-prompt` 里的 `sched:` 用例；突变对照：把「工单」写回 `prompts/tools/get_task.md` → md 与注册表两例红；写回 `get_task` 的 `taskId` 参数说明 → 注册表一例红，并指名 `tool get_task.parameters.taskId`。
+- **回滚**：revert。纯提示词 / 文案 / 测试，无数据与配置迁移。
+
+### D228. 提示词术语表作为门禁唯一数据源；规则只在 `thread/*.md` 说一次，事件只带内容；模型可见文字全部进 `prompts/`
+
+- **日期**：2026-11-13
+- **状态**：已实现，待评审（分支 `fix/prompt-p1`）
+- **背景**：D227 之后的提示词审计（P1 项）：
+  - 同一个概念有多种叫法：主对话 / DM / 主会话 / 主窗口 / 私聊 / 这段对话；定时任务 / 定时计划 / 定时运行 / 定时执行；`send-file` 里还有「worker 会话」。模型照抄给用户，界面上又只有一种叫法。
+  - 同一条规则说两遍：任务 / 分身的 spec 事件末尾重复 `thread/task.md`、`thread/subagent.md` 的交付规则；定时任务的巡检 / 执行与 `routine_complete` 规则一半在 `events/routine`、一半在 `thread/routine`；「已转到后台，完成后回来」在 DM 与 `spawn_subagent` 各写一遍；任务回执页脚是「汇报或决定」、分身是「汇总，或决定」。
+  - 记忆 80% 阈值在 5 处写死（还有一处写成 `>=`，另一处写 `≥`），代码常量是 `CAPACITY_REPLACE_ONLY_RATIO = 0.8`。
+  - 能力清单、记忆提炼的 user 提示、`platform` 工具描述仍是 TS 里的字符串，`prompts/` 不是唯一来源。
+  - 执行方不知道自己看不到发起方的对话；消息开头的标记没有解释；没有「别对用户报工具名 / 内部 id」这条。
+- **决定**：
+  1. **术语表 `docs/architecture/prompts.md`** 定标准叫法（主对话、定时任务、分身、任务、交付、汇报），其中「禁用写法」表就是 `test/prompt-terms.test.ts` 的数据源（测试解析该表，不再在测试里另写一份词表）；ASCII 词（`DM`）按整词匹配。「巡检」只保留为 D227 的定时任务类别名。`AGENTS.md` 文档地图与 `backend-structure.md` 链过去。
+  2. **规则归属**：行为规则只写在 `prompts/thread/*.md`（system，每轮都在）；`events/*-spec`、`events/routine` 只带标题 / 触发 / 内容。回执页脚统一为 `events/receipt-footer.md`（任务、分身、批量回执共用）。「已转到后台」只留在 `spawn_subagent` 描述里。`routine_complete` 的用法写在工具描述 + `thread/routine.md` 两处。
+  3. **阈值变量化**：新增 `CAPACITY_REPLACE_ONLY_PCT`（由 RATIO 算出），提示词用 `{{memory.replaceOnlyPct}}`，比较一律写 `≥`，与 `store.ts` 的 `>=` 判定一致。
+  4. **搬家**：能力清单（`kernel/capabilities.md`，`## 分类` + `- 工具名：一句话` 由 TS 解析）、定时会话的能力清单改写、6 份记忆提炼 user 提示、`platform` 工具描述进 `prompts/`；搬家单独一个提交，快照逐字不变，提炼提示由 `test/prompt-distill-user.test.ts` 对照搬家前的输出。
+  5. **事件进快照**：subagent / work-order / routine 三个场景追加 `=== event · first-user ===` 段（不计预算，时区归一成 `<TZ>`），`prompt-dedup` 把它当一段 system 扫，thread 规则抄回事件会红（反控用例）。DM 场景的首条是用户正文，不收。
+  6. **预算规则**改成「实测 × 1.05 向上取整」并收紧到 13638 / 13893 / 13509 / 13872 / 14534。
+  7. 补的指引：任务 / 分身执行方看不到发起方对话（任务：对方补充会追加进来，缺信息在交付里说清楚）；`assign_task.spec` 写明对方看不到当前会话；`kernel/conversation.md` 解释所有消息标记并要求不对用户报工具名与内部 id；`events/routine-wake` 去掉未定义的「后台任务」。
+- **取舍**：
+  - `MIN_SHARED_RUN` 重测：9 只会多抓「定时任务的执行会话」「 shell 命令」这类术语固定叫法（术语统一的必然结果），保持 10。
+  - 不改：停止全部工作的返回「N 个后台任务」（界面的停止对话框也这么叫，要改得一起改）；`collab-service.ts` 里 `[来自 X 的消息]` 后面那句引导仍在 TS；`routes/bots.ts` 给界面的「主会话」报错不是模型可见文字。
+  - 定时任务的 system 因收下规则变长（routine +89），但每次触发的首条事件少了同样的内容，单轮总量下降。
+- **验证**：
+  - 快照字符数（system + tools）：assistant-dm 12830 → 12988、dev-dm 13073 → 13231、subagent 12653 → 12865、work-order 12970 → 13211、routine 13566 → 13841；全部在新预算内。
+  - `npm run check` 全绿：deploy-facts 870 个文件 0 命中、`tsc` 0 错、`check:web` 通过、oxlint 0 error（1 条 master 上已有的 warning）、`npm test` **1765 / 1765 pass**。
+- **回滚**：revert。纯提示词 / 文案 / 测试 / 预算数字，无数据与配置迁移。

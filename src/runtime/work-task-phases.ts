@@ -793,7 +793,7 @@ async function runAssignment(
   let registered = false;
   try {
     const handle = await runtime.conversation(conversationIdOf(conversationId), ctx);
-    if (!handle) throw new Error(`工单会话丢失: ${conversationId}`);
+    if (!handle) throw new Error(`任务会话丢失: ${conversationId}`);
     deps.driver?.(conversationId, input.workId, true);
     registered = true;
 

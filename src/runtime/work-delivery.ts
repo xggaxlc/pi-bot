@@ -85,7 +85,7 @@ export interface ReceiptCopyInput {
 }
 
 /**
- * 回执正文：标题句 + 正文，**不含页脚**（页脚是「单条回执」与「批」各一句，见 `receiptFooterOf`）。
+ * 回执正文：标题句 + 正文，**不含页脚**（页脚三种回执共用一句，见 `receiptFooter`）。
  *
  * 与旧 `reportWorkOrder` / `subagent.report` 的拼法逐字相同——这是用户看得见的那几行，别顺手改。
  */
@@ -220,7 +220,7 @@ async function deliverAssignment(wiring: WorkDeliveryWiring, delivery: WorkDeliv
     await parent.submit(
       {
         type: 'input',
-        content: `${copy}\n\n${renderPrompt('events/task-footer')}`,
+        content: `${copy}\n\n${renderPrompt('events/receipt-footer')}`,
         whenBusy: 'followUp',
         requestId: reportRequestId(delivery.workId, round),
         entry: {
@@ -306,7 +306,7 @@ async function deliverSubagent(wiring: WorkDeliveryWiring, delivery: WorkDeliver
       await parent.submit(
         {
           type: 'input',
-          content: `${copy}\n\n${renderPrompt('events/subagent-footer')}`,
+          content: `${copy}\n\n${renderPrompt('events/receipt-footer')}`,
           whenBusy: 'followUp',
           requestId: subagentReportRequestId(delivery.workId),
           entry: {
