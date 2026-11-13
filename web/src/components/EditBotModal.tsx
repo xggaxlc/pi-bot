@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { ChevronDown, Palette, Pencil, RefreshCw } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { BookOpen, Bot, ChevronDown, Palette, Pencil, RefreshCw, Shield, SlidersHorizontal } from 'lucide-react';
 import { api } from '../lib/api';
 import type { BotConfig, BotSettingsPayload, SecurityPayload, SecurityPreset, SettingsPayload, SkillCatalog, WorkspaceConfig } from '../types';
 import { AvatarColorPicker } from './AvatarColorPicker';
@@ -17,6 +17,20 @@ const SECURITY_PRESET_LABELS: Record<SecurityPreset, string> = {
   standard: '标准',
   strict: '严格',
 };
+
+type EditBotTab = 'basic' | 'persona' | 'runtime' | 'security';
+
+const EDIT_BOT_TABS: ReadonlyArray<{
+  id: EditBotTab;
+  label: string;
+  shortLabel: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'basic', label: '基础信息', shortLabel: '基础', icon: Bot },
+  { id: 'persona', label: '人设与记忆', shortLabel: '人设记忆', icon: BookOpen },
+  { id: 'runtime', label: '模型与运行', shortLabel: '模型运行', icon: SlidersHorizontal },
+  { id: 'security', label: '安全与技能', shortLabel: '安全技能', icon: Shield },
+];
 
 interface BotEditorPayload extends BotConfig {
   soul?: string;
@@ -40,6 +54,8 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [activeTab, setActiveTab] = useState<EditBotTab>('basic');
+  const tabRefs = useRef<Partial<Record<EditBotTab, HTMLButtonElement | null>>>({});
   const [name, setName] = useState('');
   const [icon, setIcon] = useState(DEFAULT_BOT_ICON);
   const [color, setColor] = useState(DEFAULT_BOT_COLOR);
@@ -98,6 +114,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
     let cancelled = false;
     setLoading(true);
     setError('');
+    setActiveTab('basic');
     setName(bot.name ?? '');
     setIcon(bot.avatar?.icon || DEFAULT_BOT_ICON);
     setColor(bot.avatar?.color || DEFAULT_BOT_COLOR);
@@ -246,11 +263,26 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
     };
   }, [open, bot?.id, skillsReload]);
 
+  const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
+    const count = EDIT_BOT_TABS.length;
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % count;
+    else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + count) % count;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = count - 1;
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const nextTab = EDIT_BOT_TABS[nextIndex].id;
+    setActiveTab(nextTab);
+    tabRefs.current[nextTab]?.focus();
+  };
+
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!bot || saving || loading) return;
     const trimmedName = name.trim();
     if (!trimmedName) {
+      setActiveTab('basic');
       setError('名称不能为空');
       return;
     }
@@ -260,6 +292,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
     if (concurrencyTrimmed !== '') {
       const parsed = Number(concurrencyTrimmed);
       if (!Number.isInteger(parsed) || parsed < 1 || parsed > 10) {
+        setActiveTab('runtime');
         setError('并发任务上限必须是 1 到 10 之间的整数，或留空跟随全局');
         return;
       }
@@ -268,6 +301,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
 
     const fbInvalid = fallbackModelError(fallbackDraft);
     if (fbInvalid) {
+      setActiveTab('runtime');
       setFallbackError(fbInvalid);
       return;
     }
@@ -336,8 +370,12 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
         },
       );
       if (!saved.ok) {
-        if (saved.reason === 'fallback') setFallbackError(saved.error);
-        else setError(saved.error);
+        if (saved.reason === 'fallback') {
+          setActiveTab('runtime');
+          setFallbackError(saved.error);
+        } else {
+          setError(saved.error);
+        }
         return;
       }
       await onSaved();
@@ -353,8 +391,11 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
     <DialogShell
       open={open}
       onOpenChange={onOpenChange}
-      maxWidthClassName="max-w-[560px]"
-      contentClassName="max-h-[90dvh] flex flex-col overflow-hidden overscroll-contain max-sm:top-auto max-sm:bottom-0 max-sm:left-0 max-sm:right-0 max-sm:translate-x-0 max-sm:translate-y-0 max-sm:w-full max-sm:max-w-none max-sm:rounded-t-2xl max-sm:rounded-b-none max-sm:animate-sheet-bottom"
+      maxWidthClassName="max-w-[44rem]"
+      contentClassName="sm:w-[min(92vw,44rem)] sm:h-[min(86dvh,600px)] flex flex-col overflow-hidden overscroll-contain max-sm:top-auto max-sm:bottom-0 max-sm:left-0 max-sm:right-0 max-sm:translate-x-0 max-sm:translate-y-0 max-sm:w-full max-sm:max-w-none max-sm:h-[88dvh] max-sm:max-h-[92dvh] max-sm:rounded-t-2xl max-sm:rounded-b-none max-sm:animate-sheet-bottom"
+      headerClassName="max-sm:px-4 max-sm:py-3"
+      bodyClassName="max-sm:px-4 max-sm:py-3.5"
+      footerClassName="max-sm:px-4 max-sm:py-3 max-sm:rounded-b-none max-sm:pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))]"
       title={
         <span className="flex items-center gap-2.5">
           <span className="w-7 h-7 rounded-xl bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--text-primary)]">
@@ -363,420 +404,530 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
           <span>编辑智能体</span>
         </span>
       }
-      description={<span id="edit-bot-description">名称、头像、人设和记忆。ID 不能改。</span>}
+      description={<span id="edit-bot-description">按分区配置基础信息、人设记忆、模型运行与安全技能。ID 不可修改。</span>}
+      subheader={
+        <div className="px-4 sm:px-5 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/70">
+          <div
+            role="tablist"
+            aria-label="编辑智能体分区"
+            className="grid grid-cols-4 gap-1 p-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]"
+          >
+            {EDIT_BOT_TABS.map((item, idx) => {
+              const Icon = item.icon;
+              const selected = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  ref={(el) => {
+                    tabRefs.current[item.id] = el;
+                  }}
+                  type="button"
+                  role="tab"
+                  id={`edit-bot-tab-${item.id}`}
+                  aria-selected={selected}
+                  aria-controls={`edit-bot-panel-${item.id}`}
+                  tabIndex={selected ? 0 : -1}
+                  onClick={() => setActiveTab(item.id)}
+                  onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                  className={`inline-flex items-center justify-center gap-1.5 min-h-8 sm:min-h-7 px-1.5 sm:px-2.5 py-1 rounded-[calc(var(--radius-md)-2px)] text-[11.5px] sm:text-xs font-medium whitespace-nowrap transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]/40 ${
+                    selected
+                      ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-xs border border-[var(--border-subtle)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent'
+                  }`}
+                >
+                  <Icon className="hidden sm:inline-block w-3.5 h-3.5 shrink-0" />
+                  <span className="sm:hidden truncate">{item.shortLabel}</span>
+                  <span className="hidden sm:inline truncate">{item.label}</span>
+                  {item.id === 'security' && skills && skills.counts.private > 0 && (
+                    <span className="hidden sm:inline-flex items-center justify-center rounded-full bg-[var(--bg-surface-2)] px-1.5 py-0 text-[10px] font-mono text-[var(--text-secondary)]">
+                      {skills.counts.private}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      }
       footer={
-        <>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => onOpenChange(false)}
-          >
-            取消
-          </Button>
-          <Button
-            type="submit"
-            form="edit-bot-form"
-            variant="primary"
-            size="sm"
-            loading={saving}
-            disabled={loading}
-          >
-            {saving ? '保存中…' : '保存'}
-          </Button>
-        </>
+        <div className="w-full space-y-2">
+          {error && (
+            <p role="alert" className="text-[11.5px] text-rose-600 dark:text-rose-400 leading-snug">
+              {error}
+            </p>
+          )}
+          <div className="flex items-center justify-end gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => onOpenChange(false)}
+            >
+              取消
+            </Button>
+            <Button
+              type="submit"
+              form="edit-bot-form"
+              variant="primary"
+              size="sm"
+              loading={saving}
+              disabled={loading}
+            >
+              {saving ? '保存中…' : '保存'}
+            </Button>
+          </div>
+        </div>
       }
     >
-      <form id="edit-bot-form" onSubmit={handleSubmit} className="space-y-4 text-xs pb-4">
+      <form id="edit-bot-form" noValidate onSubmit={handleSubmit} className="text-xs pb-2">
         {loading ? (
-          <p className="py-8 text-center text-[var(--text-muted)]">正在读取…</p>
+          <p className="py-12 text-center text-[var(--text-muted)]">正在读取…</p>
         ) : (
           <>
-            <div>
-              <label htmlFor="edit-bot-name" className="block font-medium text-[var(--text-primary)] mb-1">名称</label>
-              <input
-                id="edit-bot-name"
-                name="name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                maxLength={80}
-                required
-                autoFocus
-                autoComplete="off"
-                className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] transition-colors"
-              />
-            </div>
+            {/* 1. 基础信息 */}
+            <div
+              role="tabpanel"
+              id="edit-bot-panel-basic"
+              aria-labelledby="edit-bot-tab-basic"
+              hidden={activeTab !== 'basic'}
+              className={activeTab === 'basic' ? 'space-y-4' : 'hidden'}
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-[1fr_11.5rem] gap-3">
+                <div>
+                  <label htmlFor="edit-bot-name" className="block font-medium text-[var(--text-primary)] mb-1">
+                    名称
+                  </label>
+                  <input
+                    id="edit-bot-name"
+                    name="name"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    maxLength={80}
+                    aria-required="true"
+                    autoFocus
+                    autoComplete="off"
+                    className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] transition-colors"
+                  />
+                </div>
 
-            {/* 头像与主题色 */}
-            <div>
-              <label className="block font-medium text-[var(--text-primary)] mb-1 flex items-center gap-1.5">
-                <Palette className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-                <span>头像与主题色</span>
-              </label>
-              <AvatarColorPicker
-                icon={icon}
-                color={color}
-                botName={name}
-                onChangeIcon={setIcon}
-                onChangeColor={setColor}
-              />
-            </div>
+                <div>
+                  <label htmlFor="edit-bot-id" className="block font-medium text-[var(--text-primary)] mb-1">
+                    ID
+                  </label>
+                  <input
+                    id="edit-bot-id"
+                    name="id"
+                    value={bot?.id ?? ''}
+                    readOnly
+                    spellCheck={false}
+                    autoCapitalize="off"
+                    className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-xs font-mono text-[var(--text-muted)]"
+                  />
+                </div>
+              </div>
 
-            <div>
-              <label htmlFor="edit-bot-id" className="block font-medium text-[var(--text-primary)] mb-1">ID</label>
-              <input
-                id="edit-bot-id"
-                name="id"
-                value={bot?.id ?? ''}
-                readOnly
-                spellCheck={false}
-                autoCapitalize="off"
-                className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-xs font-mono text-[var(--text-muted)]"
-              />
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label htmlFor="edit-bot-workspace" className="font-medium text-[var(--text-primary)]">
-                  工作区目录（Workspace）
+              {/* 头像与主题色 */}
+              <div>
+                <label className="block font-medium text-[var(--text-primary)] mb-1 flex items-center gap-1.5">
+                  <Palette className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                  <span>头像与主题色</span>
                 </label>
-                {workspaceDraft.trim() !== '' && (
-                  <button
-                    type="button"
-                    onClick={() => setWorkspaceDraft('')}
-                    className="text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline cursor-pointer"
-                  >
-                    恢复默认私有目录
-                  </button>
-                )}
+                <AvatarColorPicker
+                  icon={icon}
+                  color={color}
+                  botName={name}
+                  onChangeIcon={setIcon}
+                  onChangeColor={setColor}
+                />
               </div>
-              {effectiveCwd && (
-                <div className="mb-1.5 flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] px-2.5 py-1.5 text-[11px]">
-                  <span className="min-w-0 truncate text-[var(--text-secondary)]">
-                    当前生效：<code className="font-mono text-[var(--text-primary)]">{effectiveCwd}</code>
-                  </span>
-                  <CopyPath value={effectiveCwd} />
+
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                  <label htmlFor="edit-bot-workspace" className="font-medium text-[var(--text-primary)]">
+                    工作区目录（Workspace）
+                  </label>
+                  {workspaceDraft.trim() !== '' && (
+                    <button
+                      type="button"
+                      onClick={() => setWorkspaceDraft('')}
+                      className="text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline cursor-pointer"
+                    >
+                      恢复默认私有目录
+                    </button>
+                  )}
                 </div>
-              )}
-              <input
-                id="edit-bot-workspace"
-                name="workspace"
-                value={workspaceDraft}
-                onChange={(e) => setWorkspaceDraft(e.target.value)}
-                placeholder={`留空使用默认私有目录（bots/${bot?.id ?? 'id'}/home），或填本机目录路径`}
-                spellCheck={false}
-                autoCapitalize="off"
-                autoComplete="off"
-                className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] placeholder:font-sans placeholder:text-[var(--text-muted)] transition-colors"
+                {effectiveCwd && (
+                  <div className="mb-1.5 flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] px-2.5 py-1.5 text-[11px] min-w-0">
+                    <span className="min-w-0 flex-1 truncate text-[var(--text-secondary)]">
+                      当前生效：<code className="font-mono text-[var(--text-primary)]">{effectiveCwd}</code>
+                    </span>
+                    <CopyPath value={effectiveCwd} className="max-w-[45%] shrink-0" />
+                  </div>
+                )}
+                <input
+                  id="edit-bot-workspace"
+                  name="workspace"
+                  value={workspaceDraft}
+                  onChange={(e) => setWorkspaceDraft(e.target.value)}
+                  placeholder={`留空使用默认私有目录（bots/${bot?.id ?? 'id'}/home），或填本机目录路径`}
+                  spellCheck={false}
+                  autoCapitalize="off"
+                  autoComplete="off"
+                  className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] placeholder:font-sans placeholder:text-[var(--text-muted)] transition-colors"
+                />
+                {workspaces.length > 0 && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10.5px] text-[var(--text-muted)]">已有工作区：</span>
+                    {workspaces.map((ws) => {
+                      const active = workspaceDraft.trim() === ws.path || workspaceDraft.trim() === ws.id;
+                      return (
+                        <button
+                          key={ws.id}
+                          type="button"
+                          onClick={() => setWorkspaceDraft(ws.path)}
+                          title={ws.path}
+                          className={`min-h-7 sm:min-h-6 px-2 py-0.5 rounded-md border text-[10.5px] font-mono cursor-pointer transition-colors ${
+                            active
+                              ? 'border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] text-[var(--text-primary)]'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                          }`}
+                        >
+                          {ws.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                <p className="mt-1 text-[11px] text-[var(--text-muted)] leading-relaxed">
+                  Bot 执行命令、相对路径读写文件与 send_file 发送文件的默认目录；若目录下有 AGENTS.md 会自动加载。留空则使用该 Bot 独立的私有目录。
+                </p>
+              </div>
+            </div>
+
+            {/* 2. 人设与记忆 */}
+            <div
+              role="tabpanel"
+              id="edit-bot-panel-persona"
+              aria-labelledby="edit-bot-tab-persona"
+              hidden={activeTab !== 'persona'}
+              className={activeTab === 'persona' ? 'space-y-4' : 'hidden'}
+            >
+              <div>
+                <label htmlFor="edit-bot-soul" className="block font-medium text-[var(--text-primary)] mb-1">
+                  人设（SOUL）
+                </label>
+                <textarea
+                  id="edit-bot-soul"
+                  name="soul"
+                  value={soul}
+                  onChange={(e) => setSoul(e.target.value)}
+                  rows={5}
+                  className="box-border w-full p-3 pb-5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] leading-relaxed outline-none min-h-[8rem] h-40 sm:h-44 resize-y focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] transition-colors"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label htmlFor="edit-bot-memory" className="font-medium text-[var(--text-primary)]">
+                    记忆
+                  </label>
+                  {memoryLimit > 0 && (
+                    <span className="text-[11px] text-[var(--text-muted)] font-mono">{memory.length}/{memoryLimit}</span>
+                  )}
+                </div>
+                <textarea
+                  id="edit-bot-memory"
+                  name="memory"
+                  value={memory}
+                  onChange={(e) => setMemory(e.target.value)}
+                  rows={5}
+                  aria-describedby="edit-bot-memory-hint"
+                  className="box-border w-full p-3 pb-5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] leading-relaxed outline-none min-h-[8rem] h-40 sm:h-44 resize-y focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] transition-colors"
+                />
+                <p id="edit-bot-memory-hint" className="mt-1 text-[11px] text-[var(--text-muted)] leading-relaxed">
+                  这是这个 Bot 的记忆文件。保存会按你写的内容整份替换。清空再保存，等于删掉这些记忆。新话题和压缩不会删记忆。
+                </p>
+              </div>
+            </div>
+
+            {/* 3. 模型与运行 */}
+            <div
+              role="tabpanel"
+              id="edit-bot-panel-runtime"
+              aria-labelledby="edit-bot-tab-runtime"
+              hidden={activeTab !== 'runtime'}
+              className={activeTab === 'runtime' ? 'space-y-4' : 'hidden'}
+            >
+              <Surface variant="inset" className="px-3 py-2 text-[11px] text-[var(--text-secondary)] leading-relaxed">
+                <p>
+                  模型：跟随全局（{globalModel || '自动'}） · 可在对话窗口临时切换
+                  {bot?.model ? (
+                    <span className="block text-[10.5px] text-[var(--text-muted)]">
+                      当前会话模型：{bot.model.provider}/{bot.model.modelId}（在对话窗口切换）
+                    </span>
+                  ) : (
+                    <span className="block text-[10.5px] text-[var(--text-muted)]">当前会话还没有指定模型，走全局默认。</span>
+                  )}
+                </p>
+              </Surface>
+
+              <FallbackModelField
+                value={fallbackDraft}
+                error={fallbackError}
+                onChange={(next) => {
+                  setFallbackDraft(next);
+                  if (fallbackError) setFallbackError('');
+                }}
               />
-              {workspaces.length > 0 && (
-                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                  <span className="text-[10.5px] text-[var(--text-muted)]">已有工作区：</span>
-                  {workspaces.map((ws) => {
-                    const active = workspaceDraft.trim() === ws.path || workspaceDraft.trim() === ws.id;
-                    return (
+
+              <div className="border-t border-[var(--border-subtle)] pt-3.5 space-y-3.5">
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                    <label htmlFor="edit-bot-concurrency" className="font-medium text-[var(--text-primary)]">
+                      并发任务上限
+                    </label>
+                    {concurrencyDraft !== '' && (
                       <button
-                        key={ws.id}
                         type="button"
-                        onClick={() => setWorkspaceDraft(ws.path)}
-                        title={ws.path}
-                        className={`px-2 py-0.5 rounded-md border text-[10.5px] font-mono cursor-pointer transition-colors ${
-                          active
-                            ? 'border-[var(--accent-brand)] bg-[var(--accent-brand-subtle)] text-[var(--text-primary)]'
-                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-                        }`}
+                        onClick={() => setConcurrencyDraft('')}
+                        className="text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline cursor-pointer"
                       >
-                        {ws.name}
+                        重置为跟随全局（默认 {globalConcurrency}）
                       </button>
-                    );
-                  })}
-                </div>
-              )}
-              <p className="mt-1 text-[11px] text-[var(--text-muted)] leading-relaxed">
-                Bot 执行命令、相对路径读写文件与 send_file 发送文件的默认目录；若目录下有 AGENTS.md 会自动加载。留空则使用该 Bot 独立的私有目录。
-              </p>
-            </div>
-
-            <Surface variant="inset" className="px-3 py-2 text-[11px] text-[var(--text-secondary)] leading-relaxed">
-              <p>
-                模型：跟随全局（{globalModel || '自动'}） · 可在对话窗口临时切换
-                {bot?.model ? (
-                  <span className="block text-[10.5px] text-[var(--text-muted)]">
-                    当前会话模型：{bot.model.provider}/{bot.model.modelId}（在对话窗口切换）
-                  </span>
-                ) : (
-                  <span className="block text-[10.5px] text-[var(--text-muted)]">当前会话还没有指定模型，走全局默认。</span>
-                )}
-              </p>
-            </Surface>
-
-            <FallbackModelField
-              value={fallbackDraft}
-              error={fallbackError}
-              onChange={(next) => {
-                setFallbackDraft(next);
-                if (fallbackError) setFallbackError('');
-              }}
-            />
-
-            <div>
-              <label htmlFor="edit-bot-soul" className="block font-medium text-[var(--text-primary)] mb-1">人设（SOUL）</label>
-              <textarea
-                id="edit-bot-soul"
-                name="soul"
-                value={soul}
-                onChange={(e) => setSoul(e.target.value)}
-                rows={5}
-                className="box-border w-full p-3 pb-6 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] leading-relaxed outline-none h-44 sm:h-52 resize-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] transition-colors"
-              />
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label htmlFor="edit-bot-memory" className="font-medium text-[var(--text-primary)]">记忆</label>
-                {memoryLimit > 0 && (
-                  <span className="text-[11px] text-[var(--text-muted)] font-mono">{memory.length}/{memoryLimit}</span>
-                )}
-              </div>
-              <textarea
-                id="edit-bot-memory"
-                name="memory"
-                value={memory}
-                onChange={(e) => setMemory(e.target.value)}
-                rows={6}
-                aria-describedby="edit-bot-memory-hint"
-                className="box-border w-full p-3 pb-6 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] leading-relaxed outline-none h-44 sm:h-52 resize-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] transition-colors"
-              />
-              <p id="edit-bot-memory-hint" className="mt-1 text-[11px] text-[var(--text-muted)] leading-relaxed">
-                这是这个 Bot 的记忆文件。保存会按你写的内容整份替换。清空再保存，等于删掉这些记忆。新话题和压缩不会删记忆。
-              </p>
-            </div>
-
-            <fieldset className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 space-y-2">
-              <legend className="px-1 font-medium text-[var(--text-primary)]">审批</legend>
-              <label className="flex items-start gap-2 cursor-pointer">
-                <input
-                  type="radio"
-                  name="approvalMode"
-                  value="inherit"
-                  className="mt-0.5 accent-[var(--accent-brand)]"
-                  checked={approvalMode === 'inherit'}
-                  onChange={() => setApprovalMode('inherit')}
-                />
-                <span className="min-w-0">
-                  <span className="block font-medium text-[var(--text-primary)]">
-                    跟随全局
-                    {globalSecurityPreset && (
-                      <span className="ml-1 font-normal text-[var(--text-secondary)]">
-                        （当前：{SECURITY_PRESET_LABELS[globalSecurityPreset]}）
-                      </span>
                     )}
-                  </span>
-                  <span className="block text-[11px] text-[var(--text-muted)]">
-                    不覆盖这个 Bot 的审批行为，完全按全局安全策略执行。
-                  </span>
-                  {globalSecurityPreset === 'open' && (
-                    <span className="mt-0.5 block text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
-                      当前全局已开启全量免审批，所有工具操作直接放行，无需在此单独设置。
-                    </span>
-                  )}
-                </span>
-              </label>
-              <label className="flex items-start gap-2 cursor-pointer">
-                <input
-                  type="radio"
-                  name="approvalMode"
-                  value="off"
-                  className="mt-0.5 accent-[var(--accent-brand)]"
-                  checked={approvalMode === 'off'}
-                  onChange={() => setApprovalMode('off')}
-                />
-                <span className="min-w-0">
-                  <span className="block font-medium text-[var(--text-primary)]">强制不审批（直接放行）</span>
-                  <span className="block text-[11px] text-[var(--text-muted)]">
-                    需要询问的操作直接放行；明确拒绝的操作仍然拒绝。
-                  </span>
-                  {globalSecurityPreset === 'open' && (
-                    <span className="mt-0.5 block text-[11px] text-[var(--text-muted)]">
-                      全局已经是开放模式，这个选项和「跟随全局」效果相同。
-                    </span>
-                  )}
-                </span>
-              </label>
-            </fieldset>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-[11rem_1fr] sm:items-center gap-1.5 sm:gap-3">
+                    <input
+                      id="edit-bot-concurrency"
+                      name="concurrency"
+                      type="number"
+                      min={1}
+                      max={10}
+                      step={1}
+                      value={concurrencyDraft}
+                      onChange={(e) => setConcurrencyDraft(e.target.value)}
+                      placeholder={`跟随全局（默认 ${globalConcurrency}）`}
+                      className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] placeholder:text-[var(--text-muted)] transition-colors"
+                    />
+                    <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                      该 Bot 同时执行的任务上限（1–10），留空跟随全局（当前：{globalConcurrency}）。
+                    </p>
+                  </div>
+                </div>
 
-            <div>
-              <label className="flex items-start gap-2 cursor-pointer">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 mb-1">
+                      <label htmlFor="edit-bot-show-thinking" className="font-medium text-[var(--text-primary)]">
+                        思考过程展示
+                      </label>
+                      {showThinkingDraft !== 'inherit' && (
+                        <button
+                          type="button"
+                          onClick={() => setShowThinkingDraft('inherit')}
+                          className="text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline cursor-pointer"
+                        >
+                          重置（默认{globalShowThinking ? '展示' : '隐藏'}）
+                        </button>
+                      )}
+                    </div>
+                    <div className="relative">
+                      <select
+                        id="edit-bot-show-thinking"
+                        value={showThinkingDraft}
+                        onChange={(e) => setShowThinkingDraft(e.target.value as 'inherit' | 'show' | 'hide')}
+                        className="w-full min-h-9 appearance-none px-3 py-1.5 pr-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
+                      >
+                        <option value="inherit">跟随全局（默认：{globalShowThinking ? '展示' : '隐藏'}）</option>
+                        <option value="show">强制展示思考过程</option>
+                        <option value="hide">强制隐藏思考过程</option>
+                      </select>
+                      <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    </div>
+                    <p className="mt-1 text-[11px] text-[var(--text-muted)] leading-relaxed">
+                      是否在聊天中展示深度思考折叠卡片。
+                    </p>
+                  </div>
+
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 mb-1">
+                      <label htmlFor="edit-bot-show-tools" className="font-medium text-[var(--text-primary)]">
+                        工具调用展示
+                      </label>
+                      {showToolsDraft !== 'inherit' && (
+                        <button
+                          type="button"
+                          onClick={() => setShowToolsDraft('inherit')}
+                          className="text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline cursor-pointer"
+                        >
+                          重置（默认{globalShowTools ? '展示' : '隐藏'}）
+                        </button>
+                      )}
+                    </div>
+                    <div className="relative">
+                      <select
+                        id="edit-bot-show-tools"
+                        value={showToolsDraft}
+                        onChange={(e) => setShowToolsDraft(e.target.value as 'inherit' | 'show' | 'hide')}
+                        className="w-full min-h-9 appearance-none px-3 py-1.5 pr-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
+                      >
+                        <option value="inherit">跟随全局（默认：{globalShowTools ? '展示' : '隐藏'}）</option>
+                        <option value="show">强制展示工具调用</option>
+                        <option value="hide">强制隐藏工具调用</option>
+                      </select>
+                      <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    </div>
+                    <p className="mt-1 text-[11px] text-[var(--text-muted)] leading-relaxed">
+                      是否在聊天中展示工具调用卡片。
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* 4. 安全与技能 */}
+            <div
+              role="tabpanel"
+              id="edit-bot-panel-security"
+              aria-labelledby="edit-bot-tab-security"
+              hidden={activeTab !== 'security'}
+              className={activeTab === 'security' ? 'space-y-4' : 'hidden'}
+            >
+              <fieldset className="space-y-2">
+                <legend className="font-medium text-[var(--text-primary)] mb-1">审批</legend>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <label
+                    className={`flex items-start gap-2 rounded-xl border p-3 cursor-pointer transition-colors ${
+                      approvalMode === 'inherit'
+                        ? 'border-[var(--accent-brand)]/50 bg-[var(--accent-brand-soft)]/50'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="approvalMode"
+                      value="inherit"
+                      className="mt-0.5 accent-[var(--accent-brand)] shrink-0"
+                      checked={approvalMode === 'inherit'}
+                      onChange={() => setApprovalMode('inherit')}
+                    />
+                    <span className="min-w-0">
+                      <span className="block font-medium text-[var(--text-primary)]">
+                        跟随全局
+                        {globalSecurityPreset && (
+                          <span className="ml-1 font-normal text-[var(--text-secondary)]">
+                            （{SECURITY_PRESET_LABELS[globalSecurityPreset]}）
+                          </span>
+                        )}
+                      </span>
+                      <span className="block text-[11px] text-[var(--text-muted)] leading-relaxed mt-0.5">
+                        不覆盖审批行为，按全局安全策略执行。
+                      </span>
+                      {globalSecurityPreset === 'open' && (
+                        <span className="mt-1 block text-[11px] text-emerald-600 dark:text-emerald-400 font-medium leading-relaxed">
+                          全局已开启全量免审批，所有工具直接放行。
+                        </span>
+                      )}
+                    </span>
+                  </label>
+
+                  <label
+                    className={`flex items-start gap-2 rounded-xl border p-3 cursor-pointer transition-colors ${
+                      approvalMode === 'off'
+                        ? 'border-[var(--accent-brand)]/50 bg-[var(--accent-brand-soft)]/50'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="approvalMode"
+                      value="off"
+                      className="mt-0.5 accent-[var(--accent-brand)] shrink-0"
+                      checked={approvalMode === 'off'}
+                      onChange={() => setApprovalMode('off')}
+                    />
+                    <span className="min-w-0">
+                      <span className="block font-medium text-[var(--text-primary)]">强制不审批（直接放行）</span>
+                      <span className="block text-[11px] text-[var(--text-muted)] leading-relaxed mt-0.5">
+                        需要询问的操作直接放行；明确拒绝的仍然拒绝。
+                      </span>
+                      {globalSecurityPreset === 'open' && (
+                        <span className="mt-1 block text-[11px] text-[var(--text-muted)] leading-relaxed">
+                          与当前全局开放模式效果相同。
+                        </span>
+                      )}
+                    </span>
+                  </label>
+                </div>
+              </fieldset>
+
+              <label className="flex items-start gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 cursor-pointer hover:border-[var(--border-strong)] transition-colors">
                 <input
                   type="checkbox"
                   name="allowSsh"
-                  className="mt-0.5 accent-[var(--accent-brand)]"
+                  className="mt-0.5 accent-[var(--accent-brand)] shrink-0"
                   checked={allowSsh}
                   onChange={(e) => setAllowSsh(e.target.checked)}
                 />
                 <span className="min-w-0">
                   <span className="block font-medium text-[var(--text-primary)]">允许使用 SSH</span>
-                  <span className="block text-[11px] text-[var(--text-muted)] leading-relaxed">
+                  <span className="block text-[11px] text-[var(--text-muted)] leading-relaxed mt-0.5">
                     打开后，这个 Bot 在本机命令行里能用你的 SSH 身份（ssh-agent 与 ~/.ssh），可以 SSH 方式 git push / pull
                     或 ssh 到别的机器。只给确实要推代码的 Bot 打开。设置页「远程机器」那条路不受这个开关影响。
                   </span>
                 </span>
               </label>
-            </div>
 
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label htmlFor="edit-bot-concurrency" className="font-medium text-[var(--text-primary)]">
-                  并发任务上限
-                </label>
-                {concurrencyDraft !== '' && (
-                  <button
-                    type="button"
-                    onClick={() => setConcurrencyDraft('')}
-                    className="text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline cursor-pointer"
-                  >
-                    重置为跟随全局（默认 {globalConcurrency}）
-                  </button>
-                )}
-              </div>
-              <input
-                id="edit-bot-concurrency"
-                name="concurrency"
-                type="number"
-                min={1}
-                max={10}
-                step={1}
-                value={concurrencyDraft}
-                onChange={(e) => setConcurrencyDraft(e.target.value)}
-                placeholder={`跟随全局（默认 ${globalConcurrency}）`}
-                className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] placeholder:text-[var(--text-muted)] transition-colors"
-              />
-              <p className="mt-1 text-[11px] text-[var(--text-muted)] leading-relaxed">
-                该 Bot 同时执行的任务上限（范围 1–10）。留空则跟随全局设置（当前：{globalConcurrency}）。
-              </p>
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label htmlFor="edit-bot-show-thinking" className="font-medium text-[var(--text-primary)]">
-                  思考过程展示
-                </label>
-                {showThinkingDraft !== 'inherit' && (
-                  <button
-                    type="button"
-                    onClick={() => setShowThinkingDraft('inherit')}
-                    className="text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline cursor-pointer"
-                  >
-                    重置为跟随全局（默认 {globalShowThinking ? '展示' : '隐藏'}）
-                  </button>
-                )}
-              </div>
-              <div className="relative">
-                <select
-                  id="edit-bot-show-thinking"
-                  value={showThinkingDraft}
-                  onChange={(e) => setShowThinkingDraft(e.target.value as 'inherit' | 'show' | 'hide')}
-                  className="w-full h-9 appearance-none px-3 py-1.5 pr-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
-                >
-                  <option value="inherit">跟随全局设置（当前默认：{globalShowThinking ? '展示' : '隐藏'}）</option>
-                  <option value="show">强制展示思考过程</option>
-                  <option value="hide">强制隐藏思考过程</option>
-                </select>
-                <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              </div>
-              <p className="mt-1 text-[11px] text-[var(--text-muted)] leading-relaxed">
-                是否在聊天中展示该 Bot 的深度思考折叠卡片。
-              </p>
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label htmlFor="edit-bot-show-tools" className="font-medium text-[var(--text-primary)]">
-                  工具调用展示
-                </label>
-                {showToolsDraft !== 'inherit' && (
-                  <button
-                    type="button"
-                    onClick={() => setShowToolsDraft('inherit')}
-                    className="text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline cursor-pointer"
-                  >
-                    重置为跟随全局（默认 {globalShowTools ? '展示' : '隐藏'}）
-                  </button>
-                )}
-              </div>
-              <div className="relative">
-                <select
-                  id="edit-bot-show-tools"
-                  value={showToolsDraft}
-                  onChange={(e) => setShowToolsDraft(e.target.value as 'inherit' | 'show' | 'hide')}
-                  className="w-full h-9 appearance-none px-3 py-1.5 pr-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
-                >
-                  <option value="inherit">跟随全局设置（当前默认：{globalShowTools ? '展示' : '隐藏'}）</option>
-                  <option value="show">强制展示工具调用</option>
-                  <option value="hide">强制隐藏工具调用</option>
-                </select>
-                <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              </div>
-              <p className="mt-1 text-[11px] text-[var(--text-muted)] leading-relaxed">
-                是否在聊天中展示该 Bot 的工具调用卡片（如执行终端命令、查看任务详情等）。
-              </p>
-            </div>
-
-            <section className="space-y-2 border-t border-[var(--border-subtle)] pt-4" aria-labelledby="edit-bot-skills">
-              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <h3 id="edit-bot-skills" className="font-medium text-[var(--text-primary)]">技能</h3>
-                  {skills && (
-                    <span className="rounded-full bg-[var(--bg-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
-                      私有 {skills.counts.private}
-                    </span>
-                  )}
+              <section className="space-y-2 border-t border-[var(--border-subtle)] pt-3.5" aria-labelledby="edit-bot-skills">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <h3 id="edit-bot-skills" className="font-medium text-[var(--text-primary)]">技能</h3>
+                    {skills && (
+                      <span className="rounded-full bg-[var(--bg-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                        私有 {skills.counts.private}
+                      </span>
+                    )}
+                  </div>
+                  {skills && <CopyPath value={skills.roots.private} />}
                 </div>
-                {skills && <CopyPath value={skills.roots.private} />}
-              </div>
 
-              {skillsLoading && !skills ? (
-                <div className="space-y-1.5">
-                  {[0, 1].map((row) => (
-                    <div key={row} className="h-8 rounded-xl bg-[var(--bg-surface-2)] animate-pulse" />
-                  ))}
-                </div>
-              ) : skillsError ? (
-                <p className="flex flex-wrap items-center gap-2 text-[11px] text-rose-600 dark:text-rose-400">
-                  {skillsError}
-                  <button
-                    type="button"
-                    onClick={() => setSkillsReload((n) => n + 1)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 py-0.5 text-[10.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                  >
-                    <RefreshCw className="w-3 h-3" />
-                    重试
-                  </button>
+                {skillsLoading && !skills ? (
+                  <div className="space-y-1.5">
+                    {[0, 1].map((row) => (
+                      <div key={row} className="h-8 rounded-xl bg-[var(--bg-surface-2)] animate-pulse" />
+                    ))}
+                  </div>
+                ) : skillsError ? (
+                  <p className="flex flex-wrap items-center gap-2 text-[11px] text-rose-600 dark:text-rose-400">
+                    {skillsError}
+                    <button
+                      type="button"
+                      onClick={() => setSkillsReload((n) => n + 1)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 py-0.5 text-[10.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      重试
+                    </button>
+                  </p>
+                ) : (skills?.private.length ?? 0) === 0 ? (
+                  <p className="rounded-xl border border-dashed border-[var(--border-subtle)] px-3 py-3.5 text-center text-[10.5px] leading-relaxed text-[var(--text-muted)]">
+                    这个 Bot 还没有私有技能。把{' '}
+                    <span className="font-mono break-all">{skills?.roots.private ?? '~/.pi-bot/bots/<id>/skills'}/&lt;name&gt;/SKILL.md</span>{' '}
+                    放进去即可，下次对话自动生效。
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+                    {skills?.private.map((skill) => (
+                      <SkillRow key={skill.name} skill={skill} />
+                    ))}
+                  </div>
+                )}
+                <p className="text-[10.5px] leading-relaxed text-[var(--text-muted)]">
+                  只读展示：技能是磁盘上的目录，这里不新建也不删除。同名的会覆盖共享技能。
                 </p>
-              ) : (skills?.private.length ?? 0) === 0 ? (
-                <p className="rounded-xl border border-dashed border-[var(--border-subtle)] px-3 py-4 text-center text-[10.5px] leading-relaxed text-[var(--text-muted)]">
-                  这个 Bot 还没有私有技能。把{' '}
-                  <span className="font-mono break-all">{skills?.roots.private ?? '~/.pi-bot/bots/<id>/skills'}/&lt;name&gt;/SKILL.md</span>{' '}
-                  放进去即可，下次对话自动生效。
-                </p>
-              ) : (
-                <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-                  {skills?.private.map((skill) => (
-                    <SkillRow key={skill.name} skill={skill} />
-                  ))}
-                </div>
-              )}
-              <p className="text-[10.5px] leading-relaxed text-[var(--text-muted)]">
-                只读展示：技能是磁盘上的目录，这里不新建也不删除。同名的会覆盖共享技能。
-              </p>
-            </section>
+              </section>
+            </div>
           </>
-        )}
-
-        {error && (
-          <p role="alert" className="text-[12px] text-rose-600 dark:text-rose-400">
-            {error}
-          </p>
         )}
       </form>
     </DialogShell>

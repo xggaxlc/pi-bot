@@ -8,10 +8,14 @@ export interface DialogShellProps {
   onOpenChange: (open: boolean) => void;
   title?: React.ReactNode;
   description?: React.ReactNode;
+  subheader?: React.ReactNode;
   children: React.ReactNode;
   footer?: React.ReactNode;
   maxWidthClassName?: string;
   contentClassName?: string;
+  headerClassName?: string;
+  bodyClassName?: string;
+  footerClassName?: string;
   hideCloseButton?: boolean;
 }
 
@@ -20,10 +24,14 @@ export const DialogShell: React.FC<DialogShellProps> = ({
   onOpenChange,
   title,
   description,
+  subheader,
   children,
   footer,
   maxWidthClassName = 'max-w-lg',
   contentClassName,
+  headerClassName,
+  bodyClassName,
+  footerClassName,
   hideCloseButton = false,
 }) => (
   <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -38,7 +46,12 @@ export const DialogShell: React.FC<DialogShellProps> = ({
         )}
       >
         {(title !== undefined || !hideCloseButton) && (
-          <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-4 flex-shrink-0">
+          <div
+            className={cn(
+              'flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-4 flex-shrink-0',
+              headerClassName,
+            )}
+          >
             <div className="min-w-0 flex-1">
               {title !== undefined && (
                 <Dialog.Title className="text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
@@ -64,9 +77,17 @@ export const DialogShell: React.FC<DialogShellProps> = ({
             )}
           </div>
         )}
-        <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
+        {subheader && <div className="flex-shrink-0">{subheader}</div>}
+        <div className={cn('flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-4', bodyClassName)}>
+          {children}
+        </div>
         {footer !== undefined && (
-          <div className="flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-3 rounded-b-[var(--radius-xl)] flex-shrink-0">
+          <div
+            className={cn(
+              'flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-3 rounded-b-[var(--radius-xl)] flex-shrink-0',
+              footerClassName,
+            )}
+          >
             {footer}
           </div>
         )}
