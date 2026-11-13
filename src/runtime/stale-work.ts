@@ -61,7 +61,7 @@ export const STALE_RUNNING_REASON_LABEL: Record<StaleRunningReason, string> = {
 export const CLEAR_ACTION_BY_KIND: Record<StaleWorkKind, string> = {
   task: '任务：在任务卡片上点「取消」',
   subagent: '分身：侧栏「分身」里取消',
-  schedule: '定时运行：等它跑完（或到计划里停掉下一次）',
+  schedule: '定时任务：等这次执行跑完（或在定时任务里停掉下一次）',
 };
 
 /** `/health` 之前的第一份状态：还没查过 ≠ 没有。 */

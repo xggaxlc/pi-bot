@@ -5,13 +5,16 @@
  * **禁用词表不写在这里**：从 `docs/architecture/prompts.md` 的「禁用写法」表读（「门禁 = 是」的行）。术语表是唯一
  * 来源，加一个词只改那张表。
  *
- * 扫三处，都是「真正发给模型的」：
+ * 扫四处：
  *   1. `prompts/**\/*.md`（固定句的唯一来源）；
  *   2. 真注册表里每个工具的 description 与参数 description（含延迟工具，取法同 `prompt-resident-tools`）；
  *   3. 黄金快照里的 system 段（渲染后的提示词）。夹具自己写的段（soul / workspace-rules / user-profile /
- *      skills）是测试数据，不算产品文案，跳过。
+ *      skills）是测试数据，不算产品文案，跳过；
+ *   4. `src/**\/*.ts` 里的**每个字符串字面量与模板字符串片段**（oxc 解析，注释不算）。工具的返回值、拒绝提示、
+ *      抛给模型的错误都是代码里的字符串，没法从注册表取，只能按源码扫；日志、运维 CLI、HTTP 错误也一并扫进来，
+ *      因为它们和模型看到的句子常常是同一个常量，分开管只会漏。
  *
- * 日志、注释、运维 CLI 输出、界面文案不在范围内。
+ * 注释、`web/src` 的界面文案不在范围内（界面另有用语约定）。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -19,6 +22,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
+
+import { parseSync } from 'oxc-parser';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SNAPSHOTS = path.join(REPO_ROOT, 'test/__snapshots__/prompts');
@@ -135,4 +140,52 @@ test('五个场景渲染出来的 system 不含禁用词（夹具段除外）', 
     }
   }
   assert.deepEqual(problems, [], `渲染后的提示词里有禁用词：\n${problems.join('\n')}`);
+});
+
+/** 一个 TS 文件里所有字符串字面量与模板片段的 `[行号, 文本]`。 */
+function stringLiterals(file: string): [number, string][] {
+  const text = fs.readFileSync(file, 'utf-8');
+  const { program, errors } = parseSync(file, text);
+  assert.equal(errors.length, 0, `${file} 解析失败：${errors.map((error) => error.message).join('; ')}`);
+  const out: [number, string][] = [];
+  const lineOf = (offset: number) => text.slice(0, offset).split('\n').length;
+  const visit = (node: unknown): void => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (const child of node) visit(child);
+      return;
+    }
+    const n = node as { type?: string; value?: unknown; start?: number };
+    if (n.type === 'Literal' && typeof n.value === 'string') out.push([lineOf(n.start ?? 0), n.value]);
+    else if (n.type === 'TemplateElement') {
+      const value = n.value as { cooked?: string | null; raw: string };
+      out.push([lineOf(n.start ?? 0), value.cooked ?? value.raw]);
+    }
+    for (const [key, child] of Object.entries(n)) if (key !== 'type') visit(child);
+  };
+  visit(program);
+  return out;
+}
+
+test('src/ 里的字符串（工具返回值、拒绝提示、错误、日志）不含禁用词', () => {
+  const files = walk(path.join(REPO_ROOT, 'src')).filter((file) => file.endsWith('.ts'));
+  assert.ok(files.length > 100, `src/ 看起来没读到（只有 ${files.length} 个 ts）`);
+  const problems: string[] = [];
+  let literals = 0;
+  for (const file of files) {
+    for (const [line, text] of stringLiterals(file)) {
+      literals += 1;
+      problems.push(...hits(`${path.relative(REPO_ROOT, file)}:${line}`, text));
+    }
+  }
+  assert.ok(literals > 5000, `字符串字面量看起来没收全（只有 ${literals} 个）`);
+  assert.deepEqual(problems, [], `代码里的字符串有禁用词：\n${problems.join('\n')}`);
+});
+
+test('源码扫描真的能抓到：模板字符串里的旧词会命中', () => {
+  const sample = path.join(home, 'sample.ts');
+  fs.writeFileSync(sample, "// 注释里的工单不算\nexport const a = (n: number) => `已停止：${n} 个后台任务`;\n");
+  const found = stringLiterals(sample).flatMap(([line, text]) => hits(`sample.ts:${line}`, text));
+  assert.equal(found.length, 1, JSON.stringify(found));
+  assert.match(found[0]!, /^sample\.ts:2: 「后台任务」/);
 });

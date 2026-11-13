@@ -7,6 +7,7 @@ import type { DomainStore } from '../domain/store.js';
 import type { BoardTask, BotConfig, WorkDecisionOption, WorkProgressKind } from '../domain/types.js';
 import { executionConversationId, WORK_PROGRESS_KINDS } from '../domain/types.js';
 import { createLogger, runWithLogContext } from '../log.js';
+import { renderPrompt } from '../prompts/render.js';
 import { AppThread } from './docs.js';
 import type { ThreadDoc } from './docs.js';
 import { conversationIdOf, conversationKey } from './ids.js';
@@ -319,12 +320,15 @@ export class CollabService {
     if (input.fromBotId === target.id) return { ok: false, message: '不能给自己发消息。' };
     const conversation = await this.deps.threads.ensureDmThread(target.id);
     await this.refreshBeforeDispatch(String(conversation.id));
-    const guidance =
-      '这是一条单向传话，你的回复不会自动回到对方。要回话请用 send_message；要对方交付一份结果请用 assign_task。';
+    // 标记里放显示名给模型转述，括号里的 id 是 send_message 回话要填的 `to`（与「其他 Bot」清单同一个写法）。
+    const sender = this.deps.store.getBot(input.fromBotId);
+    const content = renderPrompt('events/bot-message', {
+      message: { fromName: sender?.name || input.fromBotId, fromBotId: input.fromBotId, text: input.text },
+    });
     await conversation.submit(
       {
         type: 'input',
-        content: `[来自 ${input.fromBotId} 的消息]\n${input.text}\n\n${guidance}`,
+        content,
         whenBusy: input.mode,
         entry: {
           kind: 'app.bot-message',

@@ -38,7 +38,7 @@ export const SETTINGS: SettingSpec[] = [
   { key: 'model.default', group: 'general', label: '全局默认模型', hint: '新会话用它；聊天窗口里可临时切换到别的模型。留空 = 自动挑选。', type: 'string', default: '', overridable: false },
   // Instance timezone for the "current time" stamped on dm user messages (prompts/events/user-prefix.md).
   // Empty = follow the system timezone (`resolveDefaultTimezone()`); read through `resolveInstanceTimezone()`.
-  { key: 'locale.timezone', group: 'general', label: '时区', hint: 'IANA 时区名，如 Asia/Shanghai、UTC、America/New_York。私聊时告诉 Bot 的当前时间按它换算；留空 = 跟随服务器系统时区。', type: 'string', default: '', overridable: false, format: 'timezone' },
+  { key: 'locale.timezone', group: 'general', label: '时区', hint: 'IANA 时区名，如 Asia/Shanghai、UTC、America/New_York。告诉 Bot 的当前时间按它换算；留空 = 跟随服务器系统时区。', type: 'string', default: '', overridable: false, format: 'timezone' },
   { key: 'ui.showThinking', group: 'general', label: '展示思考过程', hint: '是否在聊天中展示模型的深度思考折叠卡片。关闭后仅展示最终正文回复。', type: 'boolean', default: true, overridable: true },
   { key: 'ui.showTools', group: 'general', label: '展示工具调用', hint: '是否在聊天中展示工具调用的执行卡片。关闭后主时间线保持清爽，仅展示最终回复内容。', type: 'boolean', default: false, overridable: true },
   { key: 'runtime.maxTurns', group: 'limits', label: '单次回复工具轮次上限', hint: '防止模型陷入死循环的断路器，不是工作流预算', type: 'int', default: 200, overridable: true, min: 1, max: 2000 },

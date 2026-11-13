@@ -33,7 +33,9 @@ if (!scenario) {
   process.exit(2);
 }
 
-const root = fs.mkdtempSync(path.join(os.tmpdir(), `pi-bot-race-${scenario}-`));
+// The parent passes its own scratch dir: a child that ends without running its exit hooks (some scenarios end on a
+// hard exit) still leaves nothing behind in /tmp, because the parent removes the whole dir.
+const root = fs.mkdtempSync(path.join(process.env.PI_BOT_RACE_SCRATCH || os.tmpdir(), `pi-bot-race-${scenario}-`));
 const data = path.join(root, 'data');
 fs.mkdirSync(data, { recursive: true });
 const log = (...args: unknown[]) => console.error('[child]', ...args);

@@ -231,7 +231,7 @@ function rejectOf(input: WorkStatusTransition): WorkStatusRejection | undefined 
   if (to === 'skipped') {
     return {
       code: 'skipped-not-allowed',
-      message: 'skipped 只由定时运行直接落列（D151）：写口不为它开迁移，行不变',
+      message: 'skipped 只由定时任务的执行直接落列（D151）：写口不为它开迁移，行不变',
     };
   }
   if (!legalWorkTransition(from, to)) {

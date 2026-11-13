@@ -225,6 +225,8 @@ export interface WorkTaskDeps {
   createWorker(input: {
     botId: string;
     workId: string;
+    /** 哪种工作要这个会话：`routine_run` 必须查得到运行行（查不到会退成普通任务口吻，接线方要记一条 warn）。 */
+    kind: WorkKind;
     title: string;
     runtimeTaskId: TaskId<WorkTaskResult>;
   }): Promise<{ conversationId: string }>;

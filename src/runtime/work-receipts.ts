@@ -181,7 +181,7 @@ export class WorkReceipts {
     const rows = flushRowsByReceiptId(this.deps.db.db, base);
     if (rows.length === 0) {
       // 行都不在：这条 id 根本不属于工单 / 分身（部署不一致）。照旧抛，那不是「收不了口」而是要看人。
-      throw new Error(`回执巡检：${requestId} 找不到对应的工单 / 分身行，重交不了`);
+      throw new Error(`回执巡检：${requestId} 找不到对应的任务 / 分身行，重交不了`);
     }
     const origin = rows.find((row) => row.originConversationId !== undefined)?.originConversationId;
     const parent = origin === undefined ? undefined : await this.deps.harness().conversation(conversationIdOf(origin), ctx);
@@ -256,7 +256,7 @@ export class WorkReceipts {
     }
     const rows = flushRowsByReceiptId(this.deps.db.db, base);
     const workIds = exhaustReceiptsByRequestId(this.deps.db.db, base);
-    log.warn(`工单 / 分身的回执（${requestId}）${why}，已标 exhausted（${workIds.length} 行）`);
+    log.warn(`任务 / 分身的回执（${requestId}）${why}，已标 exhausted（${workIds.length} 行）`);
     const origin = rows.find((row) => row.originConversationId !== undefined)?.originConversationId;
     const parent = origin === undefined ? undefined : await this.deps.harness().conversation(conversationIdOf(origin), ctx);
     // 父会话拿不到（空列，或那个会话已经不在了）：note 改投这条回执主人的 dm。方案 §2.3 的「不投 owner DM」说的是
@@ -298,7 +298,7 @@ export class WorkReceipts {
   /** 定时运行的那一条（H4 的旧实现，一行不改；只换了个名字）。 */
   async exhaustRoutineReceipt(workId: string, requestId: string): Promise<void> {
     markReceiptExhausted(this.deps.db.db, workId);
-    log.warn(`定时运行 ${workId} 的回执（${requestId}）15 分钟内没有落地，已标 exhausted`);
+    log.warn(`定时任务执行 ${workId} 的回执（${requestId}）15 分钟内没有落地，已标 exhausted`);
     const run = this.deps.db.getScheduledTaskRun(workId);
     if (!run) return;
     const bot = this.deps.store.getBot(run.botId);

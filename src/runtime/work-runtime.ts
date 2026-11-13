@@ -75,6 +75,11 @@ export interface WorkRuntimeDeps {
   appendJournal(input: { botId: string; text: string; src: string; onceKey?: string }): boolean;
   /** R-07（D198）：一次工单状态变化，推侧栏 `activity`。 */
   noteWorkActivity(workId: string): void;
+  /**
+   * `app.work` 的墙钟（定时任务执行的超时判定、各相位落的时间戳）。不给 = `Date.now()`。
+   * 调用时才取，测试可以在跑到一半时把钟往前拨（`Platform` 的 `workClock`），不用真等一分钟。
+   */
+  now?(): number;
 }
 
 export class WorkRuntime {
@@ -208,6 +213,7 @@ export class WorkRuntime {
       info: (message) => log.info(message),
     });
     return defineWorkTask({
+      now: () => (this.deps.now ? this.deps.now() : Date.now()),
       apply: (change) => {
         const outcome = ledger.apply(change);
         // R-07（D198）：CAS 真的命中了才算一次状态变化（`queued→running` / 终态 / 续跑的 `failed→running`）。
@@ -216,13 +222,18 @@ export class WorkRuntime {
         return outcome;
       },
       stampOpenColumns: (columns) => stampOpenColumns(this.deps.db.db, columns),
-      createWorker: async ({ botId, workId, title, runtimeTaskId }) => {
+      createWorker: async ({ botId, workId, kind, title, runtimeTaskId }) => {
         // 工单的 depth 从行上读（`assignment.ts` 的 `boardTask?.depth ?? 1`）；定时运行 / 分身的行不在
         // `getTask` 的 kind 里，拿不到就是 1（与 `subagent.ts` 的 `depth: 1`、`sched:` 的 `depth: 1` 同值）。
         // 定时运行沿用旧形状：`taskId` 是 `sched:<scheduleId>`（`app.work` 的 routine `open` 已把标题渲染成
         // `[定时] …`）——提示词按 `taskId` 前缀选 `thread/routine`（`threads.ts` 的 `startsWith('sched:')`），
         // 写成 runId 会渲染成工单口吻。
         const run = this.deps.db.getScheduledTaskRun(workId);
+        if (kind === 'routine_run' && !run) {
+          // 查不到运行行就只能按 `workId` 开会话：提示词会退成 thread/task（任务口吻），定时任务的规则全丢。
+          // 正常路径不会走到这里（运行行先于 app.work 落库），走到了就是账本缺行，留一条 warn 给排查。
+          log.warn(`定时任务执行 ${workId} 找不到运行行，执行会话按普通任务开（提示词不是定时任务口吻）`, { workId, botId });
+        }
         // S-e（D181）：**只有显式 `context = 'continue'`** 才把上一轮的 routine 会话接下去。
         // `fresh` 走下面原样不动的那一行（新会话），所以两条路只有一个分叉、在同一个地方。
         const schedule = run ? this.deps.db.getScheduledTask(run.scheduleId) : undefined;
@@ -404,7 +415,7 @@ export class WorkRuntime {
       });
       if (settled.retry) {
         // 坑还握着本 run、运行行却仍是 `running`：账一个数不动，让 harness 重走 `report`（§2.3 第 4 条）。
-        throw new Error(`定时运行 ${info.runId} 的运行行还没到终态，结算推迟`);
+        throw new Error(`定时任务执行 ${info.runId} 的运行行还没到终态，结算推迟`);
       }
     } else if (work.kind === 'routine_run') {
       // 取消：清坑不 +1（取消不是「这一格跑完了」）。

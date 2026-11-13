@@ -2,7 +2,8 @@
  * 面向用户的文案与提示方式（用户可见处说「任务」「分身」，不出现「工单」和工具名；失败不弹浏览器原生弹窗）。
  *
  * - 源码扫描：`web/src` 里没有 `alert(` 调用；非注释行里没有「工单」和 `spawn_subagent` 这类工具名
- *   （`ToolExecutionCard` 的 `case 'assign_task'` 是按工具名分支取中文标签，不是显示文本，单独放过）。
+ *   （`ToolExecutionCard` 的 `case 'assign_task'` 与 `lib/processGroup.ts` 的 `TOOL_LABELS` 键是按工具名取中文标签，
+ *   不是显示文本，单独放过）。
  * - 渲染断言：安全审批卡显示 Bot 名字（找不到才退回 id）；卡住面板把看板行叫「任务」，清法里没有工具名。
  * - 发送失败文案：有码走对照表，没码是「发送失败」+ 原文。
  */
@@ -69,6 +70,8 @@ test('web/src 的非注释代码里没有「工单」和工具名', () => {
     const rel = path.relative(webSrcRoot, file);
     for (const { line, text } of codeLines(fs.readFileSync(file, 'utf8'))) {
       if (text.includes('工单')) hits.push(`${rel}:${line} 工单`);
+      // 工具名 → 中文标签的对照表本身（`TOOL_LABELS` 的键）就是工具名，不是显示文本。
+      if (rel === path.join('lib', 'processGroup.ts') && /^\s*[a-z_]+: '[^']*',$/.test(text)) continue;
       for (const tool of ['spawn_subagent', 'cancel_task', 'message_task', 'cancel_subagent', 'stop_all_work']) {
         if (text.includes(tool)) hits.push(`${rel}:${line} ${tool}`);
       }

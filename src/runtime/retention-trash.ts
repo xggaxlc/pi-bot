@@ -298,7 +298,7 @@ export async function pruneWorkItemTrash(
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       log.warn(
-        `回收站：删除 ${expired.length} 条过期工单 / 分身之前备份失败，这一轮不删（行还在 trash 里）：${message}`,
+        `回收站：删除 ${expired.length} 条过期任务 / 分身之前备份失败，这一轮不删（行还在 trash 里）：${message}`,
         error,
       );
       return { removed: [], kept, deferred: expired.length, error: message };
@@ -321,7 +321,7 @@ export async function pruneWorkItemTrash(
     throw error;
   }
   log.info(
-    `回收站：物理删除 ${removed.length} 条超过 ${retentionDays} 天的工单 / 分身（id ${removed[0]} … ${removed[removed.length - 1]}）`,
+    `回收站：物理删除 ${removed.length} 条超过 ${retentionDays} 天的任务 / 分身（id ${removed[0]} … ${removed[removed.length - 1]}）`,
   );
   return { removed, kept, deferred: 0 };
 }

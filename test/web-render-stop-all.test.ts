@@ -78,7 +78,7 @@ test('the §5.2 example: turn + 2 tasks (one to 开发) + 1 subagent + 1 inbound
     }),
   });
 
-  assert.ok(html.includes('会停止：这一轮回答、2 个任务（含交给 开发 的 1 个）、1 个后台任务。'), html);
+  assert.ok(html.includes('会停止：这一轮回答、2 个任务（含交给 开发 的 1 个）、1 个分身。'), html);
   assert.ok(html.includes('不会停：定时任务；别人派给 架构师 的 1 个任务（可以单独停）。'), html);
   assert.ok(html.includes('排队中的消息会保留。'), html);
   // G-23：派活方的内部 id 一个都不许出现，名字只用人看得懂的那个。
@@ -123,7 +123,7 @@ test('a running round with no work orders says 这一轮回答 and never 「0 �
   const html = await render({ preview: preview({ turn: true }) });
   assert.ok(html.includes('会停止：这一轮回答。'), html);
   assert.equal(html.includes('0 个任务'), false);
-  assert.equal(html.includes('0 个后台任务'), false);
+  assert.equal(html.includes('0 个分身'), false);
   // 第三句是固定的，与 queue 里有没有消息无关（07-web-copy §5.2）。
   assert.ok(html.includes('排队中的消息会保留。'), html);
 });

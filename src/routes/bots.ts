@@ -360,7 +360,7 @@ export function registerBots(app: Hono, platform: Platform): void {
     if (!platform.store.getBot(id)) return c.json({ error: 'Bot 不存在' }, 404);
     const conversationId = (c.req.query('conversationId') ?? '').trim();
     if (!(await platform.isBotDm(id, conversationId))) {
-      return c.json({ error: '全部停止只作用于这个 Bot 的主会话' }, 400);
+      return c.json({ error: '全部停止只作用于这个 Bot 的主对话' }, 400);
     }
     try {
       return c.json(await platform.previewStopAll(id, conversationId));
@@ -375,7 +375,7 @@ export function registerBots(app: Hono, platform: Platform): void {
     const body = await parseJsonBody(c, stopAllSchema);
     const conversationId = typeof body.conversationId === 'string' ? body.conversationId.trim() : '';
     if (!(await platform.isBotDm(id, conversationId))) {
-      return c.json({ error: '全部停止只作用于这个 Bot 的主会话' }, 400);
+      return c.json({ error: '全部停止只作用于这个 Bot 的主对话' }, 400);
     }
     try {
       return c.json(

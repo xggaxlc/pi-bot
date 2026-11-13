@@ -4,7 +4,7 @@
  *
  * 用本机的假 provider（`openai-completions` 流式接口，不调真模型、不花钱、不联网）在临时数据目录里跑 5 个场景，
  * 把每个场景**实际发给模型的** system（按段拆开）与 tools 序列化到 `test/__snapshots__/prompts/<场景>.txt`。
- * 路径 / Bot id / 工单 id / 定时任务 id / 时间在写入前都换成占位符，所以快照与机器、与运行时刻无关。
+ * 路径 / Bot id / 任务 id / 定时任务 id / 时间在写入前都换成占位符，所以快照与机器、与运行时刻无关。
  *
  *   npm run prompt:snapshot                    # 默认：比对（不一致 / 超预算 → 退出码 1 + 可读 diff）
  *   npm run prompt:snapshot -- --update        # 改了提示词或工具描述之后重写快照，把 diff 提进 PR
@@ -37,7 +37,7 @@ const SCENARIO_SUMMARY: Record<ScenarioName, string> = {
   'assistant-dm': '助理 DM：没挂工作目录的 Bot，与用户的直接对话',
   'dev-dm': 'Dev DM：挂了一个代码仓库工作目录（含 AGENTS.md + AGENTS.local.md）的 Bot',
   subagent: '分身会话：助理开一个私有分身，分身自己的对话',
-  'work-order': '工单会话：助理派一张工单给 Dev，Dev 的工单会话',
+  'work-order': '任务会话：助理派一个任务给 Dev，Dev 的任务会话',
   routine: '定时运行：Dev 的定时任务被手动触发，worker 会话',
 };
 
@@ -48,7 +48,7 @@ const PLACEHOLDERS = [
   '<HOME> 家目录',
   '<WORK> 临时根目录',
   '<BOT_ASSISTANT> / <BOT_DEV> Bot id',
-  '<TASK_ID> 工单 id',
+  '<TASK_ID> 任务 id',
   '<SUBAGENT_ID> 分身 id',
   '<SCHEDULE_ID> 定时任务 id',
   '<TS> 时间戳',
@@ -310,7 +310,7 @@ interface DriveInput {
   only: ScenarioName[];
   /** 挂给 Dev Bot 的仓库工作目录（外面建好、里面放着 AGENTS.md）。 */
   workspace: string;
-  /** 场景跑完后要替换掉的动态 id（工单 / 分身 / 定时任务）。 */
+  /** 场景跑完后要替换掉的动态 id（任务 / 分身 / 定时任务）。 */
   dynamicIds: { value: string; placeholder: string }[];
 }
 
@@ -344,7 +344,7 @@ async function driveScenarios(input: DriveInput): Promise<DriveResult> {
     model,
     soul: `你是快照开发（SD）。
 
-- 按工单改代码，改完自测。
+- 按任务改代码，改完自测。
 - 交付回执带可核实证据。
 `,
   });
@@ -393,7 +393,7 @@ async function driveScenarios(input: DriveInput): Promise<DriveResult> {
       title: '快照任务',
       spec: 'SNAPSHOT-M4-WORK-ORDER 把结论写在任务会话里',
     });
-    if (assigned.ok === false) throw new Error(`派工单失败：${assigned.message}`);
+    if (assigned.ok === false) throw new Error(`派任务失败：${assigned.message}`);
     if (assigned.task?.id) dynamicIds.push({ value: assigned.task.id, placeholder: '<TASK_ID>' });
   });
 

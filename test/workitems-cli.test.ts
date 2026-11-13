@@ -215,7 +215,7 @@ function makeRehearseDataDir(name: string): string {
     // 同一组重复会话：两张工单共用 5000
     insert(db.db, 'tasks', taskRow({ id: 'ta', from_conversation_id: '900', conversation_id: '100', task_conversation_id: '5000', runtime_task_id: 'rt-ta' }));
     insert(db.db, 'tasks', taskRow({ id: 'tb', from_conversation_id: '900', conversation_id: '101', task_conversation_id: '5000', runtime_task_id: 'rt-tb', updated_at: T0 + 1000 }));
-    // 执行会话 = 执行者 DM
+    // 执行会话 = 执行者主对话
     insert(db.db, 'tasks', taskRow({ id: 'tm', from_conversation_id: '900', conversation_id: '6000', task_conversation_id: '6000', runtime_task_id: 'rt-tm' }));
     // 候选父恰好 1：唯一候选是上面那张「会话 = DM」的行
     insert(db.db, 'tasks', taskRow({ id: 'tc1', status: 'failed', from_bot_id: 'pi-bot-2', from_conversation_id: '6000', to_bot_id: 'pi-bot-3', conversation_id: '300', task_conversation_id: '7000', runtime_task_id: 'rt-tc1' }));
@@ -548,8 +548,8 @@ test('⑩ --dry-run 打步骤 5 摘要：四组数一行一组，可 grep', () =
     outcome.messages.some((line) => line.startsWith('rehearse: diff dm-session 差额 ')),
     `没有差额那一行：\n${outcome.messages.join('\n')}`,
   );
-  logged(outcome, '- tm 执行会话 = 执行者 DM');
-  logged(outcome, '- tc2 来源会话 5000 上有 2 张工单');
+  logged(outcome, '- tm 执行会话 = 执行者主对话');
+  logged(outcome, '- tc2 来源会话 5000 上有 2 个任务');
   // dry-run 仍然没写库
   assert.deepEqual(tables(dir).filter((name) => name === 'work_items'), []);
 });

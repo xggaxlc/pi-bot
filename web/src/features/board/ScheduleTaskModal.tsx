@@ -123,7 +123,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
 
   const showFieldError = (field: string) => submitted || Boolean(touched[field]);
   const titleError = !title.trim() ? '请填写任务名称' : '';
-  const promptError = !prompt.trim() ? '请填写定时执行的指令内容' : '';
+  const promptError = !prompt.trim() ? '请填写定时任务的指令内容' : '';
   const scheduleError =
     kind === 'cron' && !cronExpr.trim()
       ? '请填写 5 段 Cron 表达式'

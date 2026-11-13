@@ -83,7 +83,7 @@ function harness(options: HarnessOptions = {}) {
   const delivered: Array<{ port: 'routine' | 'terminal' | 'cancel'; delivery: WorkDelivery }> = [];
   const aborted: string[] = [];
   const started: unknown[] = [];
-  const createdWorkers: Array<{ botId: string; workId: string; title: string; runtimeTaskId: unknown }> = [];
+  const createdWorkers: Array<{ botId: string; workId: string; kind: string; title: string; runtimeTaskId: unknown }> = [];
 
   const deps: WorkTaskDeps = {
     now: () => clock.now,
@@ -237,7 +237,7 @@ test('open：建执行会话、落 started_at/deadline_at、进 await（submitte
   await h.runPhase('open');
 
   assert.deepEqual(h.createdWorkers, [
-    { botId: 'pi-bot-2', workId: WORK_ID, title: '[定时] 早报', runtimeTaskId: 7001 },
+    { botId: 'pi-bot-2', workId: WORK_ID, kind: 'routine_run', title: '[定时] 早报', runtimeTaskId: 7001 },
   ]);
   assert.deepEqual(h.started, [
     {
