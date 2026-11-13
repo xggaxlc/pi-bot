@@ -416,6 +416,12 @@ test('接线：App 的删除函数把「勾没勾」原样交给 lib/botData，�
 
   assert.match(botActions, /import \{ deleteBot \} from '\.\.\/lib\/botData';/, '删除请求只从 lib/botData 拿（URL 只有一个来源）');
   assert.match(app, /onDeleteBot=\{botActions\.handleDeleteBot\}/, 'App 必须把 useBotActions.handleDeleteBot 接给侧栏');
+  // 中间这一环以前是空的：App→hook 与 hook→lib 两头都钉了，「hook 真的在调那个纯函数」没人管。
+  assert.match(
+    botActions,
+    /await executeDeleteBot\(botId, options,/,
+    'handleDeleteBot 必须把「勾没勾」原样交给纯函数 executeDeleteBot（不然上面两条可以同时绿而功能是死的）',
+  );
 
   // 行为验证：不传 purgeConversations 时请求不带参数；传 true 时带 ?purgeConversations=1；删光最后一只 Bot 清空 store；500 抛错。
   resetStore();

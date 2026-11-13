@@ -11,8 +11,9 @@
  * **与后端同口径是硬要求**：这里剥完剩下的正文，长度必须与 `src/memory/store.ts` 的 `bodyLength(text)`
  * 一模一样 —— 否则前端显示的「多大」与后端的配额 / 淘汰判断会各说一套。所以：
  *
- * 1. 规则只有一条，就是 {@link MEMORY_META_SOURCE}，**逐字**复刻后端 `ENTRY_META_SOURCE`（同一字符串，
- *    `test/memory-meta-parse.test.ts` 里把两边的字面量直接比）。改这里必须同时改后端那位。
+ * 1. 规则只有一条，就是 {@link MEMORY_META_SOURCE}。**它不是抄来的**：前后端共用同一份事实来源
+ *    `src/contracts/memory.ts` 的 `ENTRY_META_SOURCE`（前端 `import` 的就是那一份，仓库里没有第二份字面量），
+ *    `test/memory-meta-parse.test.ts` 断言两边拿到的就是同一个字符串、任一侧再写一份 `String.raw` 副本就变红。
  * 2. `body` 走后端同一条流水线：先切掉末尾的 `<!-- topics -->` 索引段，再全局剥注释，**不 trim** ——
  *    正文里的换行、缩进、行尾空格都照留，`bodyLength` 就是这么数的。
  * 3. 一个注释只有长成 `m:<day> src:<src> [pin]` 才算注释。`<!-- note -->`、`<!---->`、只有 `m:` 没有
