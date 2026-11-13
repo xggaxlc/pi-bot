@@ -119,8 +119,8 @@ const VENDOR_GROUPS: ReadonlyArray<{
   },
 ];
 
-/** `manualChunks`：把 node_modules 归到上面的 vendor chunk，其余（业务代码）留在默认 chunk。 */
-function manualChunks(id: string): string | undefined {
+/** 把一个模块 id 归到哪个 vendor chunk（业务代码返回 `undefined`，留在默认 chunk）。 */
+function vendorGroupOf(id: string): string | undefined {
   const pkg = packageNameOf(id);
   if (!pkg) return undefined;
   // 首屏还债（候选 A，07-spec-web-batch2 §4.1）：`tailwind-merge` 只被懒加载的 `MemoryManagerModal`
@@ -131,6 +131,24 @@ function manualChunks(id: string): string | undefined {
     if (group.prefixes?.some((prefix) => pkg.startsWith(prefix))) return group.name;
   }
   return 'vendor-misc';
+}
+
+/**
+ * rolldown 的分组配置（D224 换 `rolldown-vite` 时从 `manualChunks` 迁过来）。
+ *
+ * `manualChunks` 被 rolldown 当作 deprecated 兼容层接收，实测行为不等价：它会把
+ * `vendor-markdown` / `vendor-highlight` 变成**入口的静态 import**（首屏 JS 216 KiB，预算红），
+ * 也就是把按需加载的 markdown/高亮又拖回了首屏。所以用原生 `advancedChunks`：
+ * 一组一个 `test(id)`，语义与原来的「按包名归组」一一对应。
+ */
+function vendorChunkGroups() {
+  return VENDOR_GROUPS.map((group) => ({
+    name: group.name,
+    test: (id: string) => vendorGroupOf(id) === group.name,
+  })).concat({
+    name: 'vendor-misc',
+    test: (id: string) => vendorGroupOf(id) === 'vendor-misc',
+  });
 }
 
 export default defineConfig({
@@ -172,7 +190,7 @@ export default defineConfig({
     // 代码里正则找 `import` 可靠）。产物在 `<outDir>/.vite/manifest.json`，不进 `assets/`。
     manifest: true,
     rollupOptions: {
-      output: { manualChunks },
+      output: { advancedChunks: { groups: vendorChunkGroups() } },
     },
   },
 });
