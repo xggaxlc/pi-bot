@@ -559,7 +559,9 @@ export function checkInFlightWork(options: CheckInFlightOptions): InFlightReport
 
 /** One-liner the CLI prints and the dialog shows: what blocks the upgrade, item by item. */
 export function formatInFlightReport(report: InFlightReport, options: { limit?: number } = {}): string[] {
-  if (!report.blocked) return [report.message];
+  if (!report.blocked) {
+    return report.error ? [`${report.message}（原因：${report.error}）`] : [report.message];
+  }
   const limit = Math.max(1, options.limit ?? IN_FLIGHT_LIST_LIMIT);
   // The cap is applied here, not only in `checkInFlightWork()`: a caller that wants a shorter list (the
   // dialog) must get one, and the "N more" line has to count against what was actually printed.

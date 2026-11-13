@@ -2,11 +2,11 @@
 
 本文件按 `git log`、`CHANGELOG.md` 与 `INDEX` 核对；有疑问以代码与决策索引为准。
 
-当前主线已到达 **`v0.7.1` + PR #288–#300**（`master` 基线 2026-11-13，`v0.4.0` / `v0.5.0` / `v0.6.0` / `v0.7.0` / `v0.7.1` 均已发布；`0.6.0` 停机迁移交接单见 [`release/rc-060.md`](release/rc-060.md)，Phase 3 划线见 [`archive/refactor/11-plan-060.md`](archive/refactor/11-plan-060.md)）。下面各节已按现行代码同步，不再保留旧基线 `4e3921c` 的过期「未开始」表述。
+当前主线已到达 **`v0.7.1` + PR #288–#307 + Phase 4 收口**（`master` 基线 2026-11-13，`v0.4.0` / `v0.5.0` / `v0.6.0` / `v0.7.0` / `v0.7.1` 均已发布；PR #301–#305 完成架构拆分与清理，PR #306–#307 升级 TS 7.0 / rolldown-vite / oxlint / oxc-parser AST 检查，Phase 4 完成 `src/` 与 `web/src/` `as any` 清零及 G-15/G-16/G-17 修复；`0.6.0` 停机迁移交接单见 [`release/rc-060.md`](release/rc-060.md)，Phase 3 划线见 [`archive/refactor/11-plan-060.md`](archive/refactor/11-plan-060.md)）。下面各节已按现行代码同步，不再保留旧基线 `4e3921c` 的过期「未开始」表述。
 
 只记**状态**和**下一步**。方案原文在 [`archive/refactor/00-overview.md`](archive/refactor/00-overview.md)：那边的 Phase 表仍是 v0.2.0 基线的方案，完成标记不全（2026-11-12 只更新了结论第 9 点里的 G-2 / G-3，其余保持归档只读）；完成与否以本文件为准。
 
-历史口径：W-g、W-h 的进展折叠、W-k 不重复计数，写在父项里；R-01…R-18 的细粒度拆单与实证见 [`specs/remaining-work-plan.md`](specs/remaining-work-plan.md) §11 / §12；所有决策索引见 [`decisions/INDEX.md`](decisions/INDEX.md)（已收录至 D220，不手改 INDEX，由脚本生成）。
+历史口径：W-g、W-h 的进展折叠、W-k 不重复计数，写在父项里；R-01…R-18 的细粒度拆单与实证见 [`specs/remaining-work-plan.md`](specs/remaining-work-plan.md) §11 / §12；所有决策索引见 [`decisions/INDEX.md`](decisions/INDEX.md)（已收录至 D226，不手改 INDEX，由脚本生成）。
 
 回滚：纯文档，revert 本 PR。没有数据迁移。
 
@@ -51,7 +51,7 @@
 | T-k / P-g AGENTS 按章节注入，上限 8,000 | 已落地。PR #123，D144 |
 | G-4 外部内容标记 | 已落地。PR #136，D150；D184 复核维持现状 |
 | G-9 `web_fetch` 内网防护 | 已落地。PR #136，D150 |
-| D-c 决策索引 | 已落地。PR #102，持续由 `scripts/decisions-index.mjs` 维护（已至 D221） |
+| D-c 决策索引 | 已落地。PR #102，持续由 `scripts/decisions-index.mjs` 维护（已至 D226） |
 | M-b / M-c / M-d / M-e 记忆四项 | 已落地。PR #168，D158；**PR #291**（D218）修正 journal 按实例时区切天与检索 |
 | S-a / S-b 定时结果直投、并发与错过 | 已落地。D151；**PR #299**（D220）改为 `routine_complete` 结构化收尾、删除 `[SILENT]`、新增 `if_needed`（「有问题才通知」）送达 |
 | G-5 / G-6 / G-14 备份 / 崩溃可观测 / 没配模型 | 已落地。D152 / D153 / D154（[`archive/refactor/09-spec-g4-g14.md`](archive/refactor/09-spec-g4-g14.md)）；D184 复核维持现状 |
@@ -122,13 +122,11 @@
 
 ## 已知缺口
 
-历史全表见 [`archive/refactor/09-gaps.md`](archive/refactor/09-gaps.md)（G-1…G-60）。到 `v0.7.1` + PR #300 为止，关键体验与稳定性缺口（G-1a、G-20、G-23…G-28、G-30 / G-31、G-54 / G-57、G-59、G-60）均已修复并有回归测试守卫。仍待按需处理的小项：
+历史全表见 [`archive/refactor/09-gaps.md`](archive/refactor/09-gaps.md)（G-1…G-60）。到 `v0.7.1` + PR #307 + Phase 4 收口为止，关键体验与稳定性缺口（G-1a、G-15、G-16 / G-17、G-20、G-23…G-28、G-30 / G-31、G-54 / G-57、G-59、G-60）均已修复并有回归测试守卫（其中 G-15、G-16 / G-17 已在 Phase 4 修复）。仍待按需处理的小项：
 
 | 项 | 级别 | 说明 |
 |---|---|---|
 | G-1b / G-1c 局域网 GET / 无 Origin 调用不鉴权 | P3 | 局域网个人场景当前可接受，需要收紧时再加可选访问令牌 |
-| G-15 在途检查读失败不进警告 | P2 | D138 已决读失败放行；缺 CLI / 关于页提示 |
-| G-16 / G-17 `GET /api/tasks` 状态校验与 500 行截断 | P2 | 非法 `status` 返回空数组、500 原文、先截 500 行再过滤 |
 | G-18 技能缓存键 `mtime+size` | P3 | 仅漏同秒同大小的描述改写 |
 | G-19 `accept` 信任客户端回传的 `known_hosts` 行 | P2 | 调用方已有局域网写接口权限，未升为阻塞项 |
 | G-21 / G-22 首屏体积余量与统计口径 | P2 / P3 | `web/budget.json` 已于 PR #292 校准（实测 64.8 / 72 KiB 入口、152.3 / 168 KiB 首屏）；正随前端拆包继续降载 |
@@ -137,7 +135,7 @@
 
 ## 下一步
 
-1. **当前收整（Phase 2 收尾）**：在 TS `strict: true`（PR #300）基线上完成剩余模块拆分与前端首屏降载（`platform.ts` 内部辅助提取、共享契约与路由校验、前端壳层与聊天区拆分），并由集成方同步更新 [`architecture/backend-structure.md`](architecture/backend-structure.md)。
+1. **已完成（Phase 4 收口）**：`src/` 与 `web/src/` 内 `as any` 已清零（0 条）；`G-15`（升级预检读失败进 CLI / 关于页警告）与 `G-16 / G-17`（`GET /api/tasks` 状态校验、读失败隔离及 SQL 下推）已修复。
 2. **清理窗口到期后的遗留移除**：确认生产无在途旧任务后，在下一大版本按 [`archive/refactor/c1g-g4b-plan.md`](archive/refactor/c1g-g4b-plan.md) 移除注册表里保留的 4 个旧任务定义（`assignmentTask` / `assignmentResumeTask` / `subagentTask` / `scheduler.runTask`）。
 3. **暂缓 / 不再排期**：`T-g`（规格写明不做）、`R-04` 日预算（D195 不做）、`W-m` 技能页（D195 暂缓）、`G-1b / G-1c`（按需）。
-4. **后续按需排期**：`C1-b`（截止时间落盘，需先补实施规格）、`completed` 任务的 `continueId` 续跑、`P-b` 按需线程订阅、`G-10b`（依赖大版本升级流程）、`G-15`–`G-19` 低优缺口，以及前端 `W-o` / `W-p` / `W-r2`–`W-u`。
+4. **后续按需排期**：`C1-b`（截止时间落盘，需先补实施规格）、`completed` 任务的 `continueId` 续跑、`P-b` 按需线程订阅、`G-10b`（依赖大版本升级流程）、`G-18` / `G-19` 低优缺口，以及前端 `W-o` / `W-p` / `W-r2`–`W-u`。

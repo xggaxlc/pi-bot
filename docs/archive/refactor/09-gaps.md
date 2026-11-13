@@ -4,7 +4,7 @@
 > 范围：00–08 没覆盖的问题。每项都对照代码核实过；**查过、没发现实际问题的方向不列**（见 §3）。
 > 标注：【事实】读代码 / 实测；【推断】未运行验证；【待测】需实测（给测法）。实测都在临时数据目录、进程内 `app.request()` 完成，没有起监听端口，也没有连任何实例。
 > 档位：**体验 / 稳定（含安全）/ 可维护**；优先级 P0（Phase 0 就做）> P1 > P2 > P3。
-> 修订：第 2 轮 review——G-1 已由 PR #92 修复（D132），遗留风险拆成 G-1a/b/c；G-2、G-3 进 Phase 0；G-3、G-6 措辞修正；补“路径穿越已核实不存在”（见 [review-response-r2.md](review-response-r2.md)）。r3（2026-11-10）：并入 QA 验收发现的 G-15…G-19（对照 origin/master @ 61e3766 复核行号；建议相对 QA 草稿有取舍，见各条）。r4（2026-11-11）：并入 QA 验收 Phase 1 批次发现的 G-20…G-28（T-k / W-b / W-d / C1-c / C1-d 验收产出；行号对照 origin/master @ f7b1e04）。r5（2026-11-11）：G-23 / G-24 / G-25 标已修复（PR #157，`38d707e`）。r6（2026-11-11）：补 G-45（P3，停止文案不抽集中模块）。r7（2026-11-11）：G-54 标已修复（PR #197，`59d1e87`）；补 **G-57**（P2，观察期内改动旧行会让 `--cleanup` 前置在步骤 7 当天中止，绑步骤 7 之前）。r8（2026-11-11）：G-57 已修（PR #207 / D166，口径改成只验 `(id, kind)` 存在）；补 **G-58**（P3，新行闸不改，步骤 7 当天用 `--allow-newer-source` + 人工确认来路）。r8（2026-11-11）：G-57 标已修复（D166）——cleanup 口径只验「旧表每一行都在新账本（按 `(id, kind)`）」，`status` / `resume_round` / 定时槽位列退出对账；PM 推翻本卡原来「倾向口径①（迁移时快照）」。r9（2026-11-11）：G-59 标已修复（D170，PR #217）——「排队阶段取消」改走 `applyWorkStatus`，账本不再缺 `cancel`。r10（2026-11-11）：补 **G-60**（P1）——模型在 DM 里调 `stop_all_work` 会自锁（`await conversation.abort()` 等的是正在跑这个工具的那一轮），P-d 的「全部停掉」评测撞出来的。r11（2026-11-11）：G-60 标已修复（D177，PR #228）——自调用路径不再 abort 本会话（`fromOwnRun`），工具结果带 `control.terminate`，这一轮停在自己的边界上；按钮那条路没动。r12（2026-11-12）：G-4 / G-5 / G-6 复核关闭（D184，见 [g4-g6-review.md](../../specs/g4-g6-review.md)）。优先级表改标已复核关闭；各条下面的「证据」仍是当时的行号快照，不要再当现状。r13（2026-11-12）：G-1a 已修（D185）——Host 白名单闸门（默认含本机 hostname 与 FQDN，`PI_BOT_ALLOWED_HOSTS` 追加，其余 421，`/health` 豁免）；G-1b / G-1c 仍不做。
+> 修订：第 2 轮 review——G-1 已由 PR #92 修复（D132），遗留风险拆成 G-1a/b/c；G-2、G-3 进 Phase 0；G-3、G-6 措辞修正；补“路径穿越已核实不存在”（见 [review-response-r2.md](review-response-r2.md)）。r3（2026-11-10）：并入 QA 验收发现的 G-15…G-19（对照 origin/master @ 61e3766 复核行号；建议相对 QA 草稿有取舍，见各条）。r4（2026-11-11）：并入 QA 验收 Phase 1 批次发现的 G-20…G-28（T-k / W-b / W-d / C1-c / C1-d 验收产出；行号对照 origin/master @ f7b1e04）。r5（2026-11-11）：G-23 / G-24 / G-25 标已修复（PR #157，`38d707e`）。r6（2026-11-11）：补 G-45（P3，停止文案不抽集中模块）。r7（2026-11-11）：G-54 标已修复（PR #197，`59d1e87`）；补 **G-57**（P2，观察期内改动旧行会让 `--cleanup` 前置在步骤 7 当天中止，绑步骤 7 之前）。r8（2026-11-11）：G-57 已修（PR #207 / D166，口径改成只验 `(id, kind)` 存在）；补 **G-58**（P3，新行闸不改，步骤 7 当天用 `--allow-newer-source` + 人工确认来路）。r8（2026-11-11）：G-57 标已修复（D166）——cleanup 口径只验「旧表每一行都在新账本（按 `(id, kind)`）」，`status` / `resume_round` / 定时槽位列退出对账；PM 推翻本卡原来「倾向口径①（迁移时快照）」。r9（2026-11-11）：G-59 标已修复（D170，PR #217）——「排队阶段取消」改走 `applyWorkStatus`，账本不再缺 `cancel`。r10（2026-11-11）：补 **G-60**（P1）——模型在 DM 里调 `stop_all_work` 会自锁（`await conversation.abort()` 等的是正在跑这个工具的那一轮），P-d 的「全部停掉」评测撞出来的。r11（2026-11-11）：G-60 标已修复（D177，PR #228）——自调用路径不再 abort 本会话（`fromOwnRun`），工具结果带 `control.terminate`，这一轮停在自己的边界上；按钮那条路没动。r12（2026-11-12）：G-4 / G-5 / G-6 复核关闭（D184，见 [g4-g6-review.md](../../specs/g4-g6-review.md)）。优先级表改标已复核关闭；各条下面的「证据」仍是当时的行号快照，不要再当现状。r13（2026-11-12）：G-1a 已修（D185）——Host 白名单闸门（默认含本机 hostname 与 FQDN，`PI_BOT_ALLOWED_HOSTS` 追加，其余 421，`/health` 豁免）；G-1b / G-1c 仍不做。r14（2026-11-13）：G-15 / G-16 / G-17 已在 Phase 4 修复——`inFlight.error` 写入升级报告并在 CLI 与关于页显示警告；`GET /api/tasks` 增加 `status` 白名单 400、读失败 500 隔离及前端错误态；SQL 下推 `status`/`botId` 并修正 `src/db.ts` D136→D137 注释。
 
 ## 0. 按优先级排序
 
@@ -27,9 +27,9 @@
 | G-12 | P3 | 体验 | 没有数据导出；删除 Bot 后它在 `runtime.db` 里的会话是否残留【待测】 | 3 |
 | G-13 | P3 | 可维护 | 没有浏览器端到端冒烟（后端有脚本化模型的对话测试，前端只有 3 个组件级测试） | 2 |
 | G-14 | P3 | 体验 | 首次使用没配模型时直接发消息会怎样【待测】 | 1 |
-| G-15 | P2 | 稳定 | 在途检查读 `runtime.db` 失败时放行（D138 已决），但 `inFlight.error` 不进 CLI / 关于页警告 | 1 |
-| G-16 | P2 | 体验 | `GET /api/tasks` 非法 `status` 回 200 空数组；读失败 500 带 SQLite 原文，前端当成没有工单 | 1 |
-| G-17 | P2 | 可维护 | `GET /api/tasks` 先取最新 500 行再在 JS 里过滤，超过 500 条时按状态筛选会漏 | 1 |
+| G-15 | ~~P2~~ **已修复**（Phase 4） | 稳定 | 在途检查读 `runtime.db` 失败时放行（D138 已决），但 `inFlight.error` 不进 CLI / 关于页警告 | 1 |
+| G-16 | ~~P2~~ **已修复**（Phase 4） | 体验 | `GET /api/tasks` 非法 `status` 回 200 空数组；读失败 500 带 SQLite 原文，前端当成没有工单 | 1 |
+| G-17 | ~~P2~~ **已修复**（Phase 4） | 可维护 | `GET /api/tasks` 先取最新 500 行再在 JS 里过滤，超过 500 条时按状态筛选会漏 | 1 |
 | G-18 | P3 | 稳定 | 技能索引缓存键是 `mtimeMs:size`，同 mtime 同 size 的改写会漏；影响只到描述行 | 按需 |
 | G-19 | P2 | 稳定（安全） | `accept` 把客户端回传的 known_hosts 行直接写入，不跟服务端扫描比对 | 1 |
 | G-20 | P2 | 可维护 | 懒加载弹窗只验「chunk 能加载 + 具名导出存在」，不渲染本体：弹窗内部崩（缺 prop / hook 顺序 / 缺 Provider）抓不到 | 1 |
@@ -204,7 +204,7 @@
 
 **建议（Phase 1，视测试结果）。** 聊天框在没有可用模型时直接显示“先配置模型”的引导卡，而不是发出去再报错。
 
-### G-15 在途检查读失败时放行，错误不进警告 — P2
+### G-15 在途检查读失败时放行，错误不进警告 — ~~P2~~ **已修复**（Phase 4）
 
 **证据。** `checkInFlightWork()`（`src/cli/upgrade-guard.ts:355`）读 `runtime.db` 失败时返回 `{blocked:false, total:0, items:[], message, error}`（:371-380）。文件不存在是另一条放行（:361-363），没有 `error` 字段。注释写明流水线把读失败当成没拦住（:91）。`runUpgrade()` 只在 `blocked` 时拒绝；否则 `addStep('preflight', true, inFlight.message)`（`src/cli/update.ts:438-448`），`error` 不进步骤文本。`formatInFlightReport()` 在未拦截时只返回 `message`（upgrade-guard.ts:465）。网页类型 `UpgradeResult.inFlight` 没有 `error` 字段（`web/src/types/index.ts:659-664`）；关于页只在 `blocked` 时把升级标成失败（`web/src/components/settings/AboutTab.tsx:118-123`）。CLI 的 `upgrade` 分支只打印 `res.message` 和 `onProgress`（`src/cli/index.ts:213-246`），不读 `inFlight.error`。`skipPreflight` 只是内部选项（update.ts:67），没有 `--force`。放行是 D138 第 1 条的明确选择（读失败不该把人卡死，备份是剩下的保险），不是漏实现。【事实：读代码，本轮未重跑升级】
 
@@ -214,7 +214,7 @@
 
 **优先级。** P2。放行是已决行为，缺的是告诉人闸门没跑成。
 
-### G-16 `GET /api/tasks` 非法 status 当空列表，读失败把 SQLite 原文给前端 — P2
+### G-16 `GET /api/tasks` 非法 status 当空列表，读失败把 SQLite 原文给前端 — ~~P2~~ **已修复**（Phase 4）
 
 **证据。** `src/routes/tasks.ts:8-17`：`status` / `botId` 原样拿来和行比较，没有白名单，没有 400。对不上就滤成 `[]`，HTTP 200。读数在 `platform.tasks()` → `work.tasks()`（`src/runtime/work.ts:910-911`，`listTasks({ limit: 500 })`），路由自己不 catch。未处理异常走 `app.onError`：先记日志，再 500 且 `error` 是 `err.message`（`src/server.ts:52-53`）。缺表时这句就是 SQLite 原文（QA 看到的 `no such table: tasks`；本轮未重放 HTTP）。前端 `loadTasksAndApprovals` 对这个请求 `.catch(() => [])`（`web/src/App.tsx:239`），失败和「没有工单」长得一样。`TaskStatus` 是 `queued | running | completed | failed | cancelled | timeout`（`src/domain/types.ts:87`）。【事实：读代码。缺表时的具体文案本轮未重放】
 
@@ -224,7 +224,7 @@
 
 **优先级。** P2。
 
-### G-17 `GET /api/tasks` 仍在截断之后用 JS 过滤 — P2
+### G-17 `GET /api/tasks` 仍在截断之后用 JS 过滤 — ~~P2~~ **已修复**（Phase 4）
 
 **证据。** 路由不把 query 交给 `TaskQuery`：`platform.tasks()`（`src/routes/tasks.ts:11`，实现在 `src/runtime/platform.ts:2455-2456`）固定调 `listTasks({ limit: 500 })`（`src/runtime/work.ts:910-911`），再在 JS 里比 `status` / `botId`（tasks.ts:12-16）。500 这个上限不在路由文件里。`TaskQuery` 已经能下推 `botId`、`status`、`limit`（`src/db.ts:46-66`；SQL 在 :114-116、:134、:144），这是 D137。`db.ts:42` 和 :566 的注释写成 D136，和决策索引不一致（索引里 D136 是 bash 超时，D137 才是下推）；:324 的索引注释写的是 D137。派活、停止这些热路径已经走下推，**这条 HTTP 没有改**。`3a4231d`（D137）之后没有提交动过这个过滤。【事实：读代码】
 

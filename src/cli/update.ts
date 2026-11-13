@@ -441,7 +441,13 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
       const detail = lines.map((line) => (line.startsWith('  ') ? line : `${line}`)).join('\n');
       return finish(false, `拒绝升级：${detail}`);
     }
-    addStep('preflight', true, inFlight.message);
+    const preflightMsg = inFlight.error
+      ? `⚠️ ${inFlight.message}（原因：${inFlight.error}）`
+      : inFlight.message;
+    if (inFlight.error) {
+      progress('preflight', preflightMsg);
+    }
+    addStep('preflight', true, preflightMsg);
   }
 
   // Handle detached execution request. The gate above already ran, so a refusal never leaves a stray

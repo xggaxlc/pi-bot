@@ -212,7 +212,7 @@ export default function App() {
             setFocusSchedulesSeq((n) => n + 1);
           }}
           onOpenSettings={(tab) => {
-            setSettingsTab((tab ?? 'general') as any);
+            setSettingsTab(tab ?? 'general');
           }}
           onCreateBot={() => setCreateBotOpen(true)}
           onCreateGroup={() => setCreateGroupOpen(true)}

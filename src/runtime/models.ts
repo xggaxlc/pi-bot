@@ -178,11 +178,14 @@ export class ModelManager {
     if (!isReasoning) {
       return ['off'];
     }
-    const customLevels = (model as any).thinkingLevels;
-    if (Array.isArray(customLevels) && customLevels.length > 0) {
+    const customLevels =
+      'thinkingLevels' in model && Array.isArray(model.thinkingLevels)
+        ? model.thinkingLevels.filter((l): l is string => typeof l === 'string')
+        : undefined;
+    if (customLevels && customLevels.length > 0) {
       return [
         'off',
-        ...customLevels.filter((l: string) => l.toLowerCase() !== 'off'),
+        ...customLevels.filter((l) => l.toLowerCase() !== 'off'),
       ] as ThinkingLevel[];
     }
     const configured =

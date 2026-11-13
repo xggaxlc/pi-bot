@@ -1,7 +1,7 @@
 // 模型厂商路由（D129 Step 3）：原 src/server.ts 的 `// ---- providers` 段整段搬来，行为不变。
 // 约定：这里只做路由注册，不含业务逻辑；路径、方法、状态码、query 名、请求/响应形状与搬家前逐字一致。
 import type { Hono } from 'hono';
-import { arr, map, nullable, obj, opt, str, unknown } from '@earendil-works/pi-schema';
+import { arr, map, nullable, obj, opt, str, unknown, type Static } from '@earendil-works/pi-schema';
 import {
   deleteProvider,
   fetchProviderModels,
@@ -12,6 +12,8 @@ import {
   readModelsJson,
   saveProvider,
   toProviderSummary,
+  type ProviderModelInput,
+  type ProviderProbeInput,
 } from '../domain/providers.js';
 import type { Platform } from '../runtime/platform.js';
 import { parseJsonBody } from './http.js';
@@ -40,6 +42,19 @@ const providerConnectionSchema = obj(
   { open: true },
 );
 
+function isProviderModelInput(m: unknown): m is ProviderModelInput {
+  return Boolean(m && typeof m === 'object' && 'id' in m && typeof m.id === 'string' && m.id.trim());
+}
+
+function toConnectionInput(body: Static<typeof providerConnectionSchema>): ProviderProbeInput {
+  return {
+    baseUrl: body.baseUrl,
+    apiKey: body.apiKey ?? undefined,
+    api: body.api,
+    headers: body.headers,
+  };
+}
+
 export function registerProviders(app: Hono, platform: Platform): void {
   app.get('/api/providers', (c) => {
     const providers = listProviders(undefined, platform.models);
@@ -53,7 +68,7 @@ export function registerProviders(app: Hono, platform: Platform): void {
       return c.json({ error: '无效的厂商 ID，只允许英文字母、数字、下划线与连字符' }, 400);
     }
 
-    const body = (await parseJsonBody(c, saveProviderSchema)) as any;
+    const body = await parseJsonBody(c, saveProviderSchema);
 
     if (body.api && !KNOWN_APIS.has(body.api)) {
       return c.json(
@@ -70,14 +85,15 @@ export function registerProviders(app: Hono, platform: Platform): void {
         );
       }
       for (const m of body.models) {
-        if (!m || typeof m !== 'object' || !m.id || typeof m.id !== 'string' || !m.id.trim()) {
+        if (!isProviderModelInput(m)) {
           return c.json({ error: '每个模型配置必须包含有效的 id' }, 400);
         }
       }
     }
 
     try {
-      saveProvider(id, body);
+      const models = body.models?.filter(isProviderModelInput);
+      saveProvider(id, { ...body, models });
       await platform.reloadModels();
       const summary = toProviderSummary(id, readModelsJson().providers?.[id] || {}, platform.models);
       return c.json(summary);
@@ -105,22 +121,28 @@ export function registerProviders(app: Hono, platform: Platform): void {
     const id = decodeURIComponent(rawId || '').trim();
     if (!id) return c.json({ ok: false, status: 400, error: '厂商 ID 不能为空' }, 400);
 
-    const body = (await parseJsonBody(c, providerConnectionSchema, { fallback: {} })) as any;
-    const result = await probeProvider(id, body);
+    const body = await parseJsonBody(c, providerConnectionSchema, { fallback: {} });
+    const result = await probeProvider(id, toConnectionInput(body));
     return c.json(result);
   });
 
   app.post('/api/providers/fetch-models', async (c) => {
-    const body = (await parseJsonBody(c, providerConnectionSchema, { fallback: {} })) as any;
-    const result = await fetchProviderModels(body);
+    const body = await parseJsonBody(c, providerConnectionSchema, { fallback: {} });
+    const result = await fetchProviderModels({
+      ...toConnectionInput(body),
+      providerId: body.providerId,
+    });
     return c.json(result);
   });
 
   app.post('/api/providers/:id/fetch-models', async (c) => {
     const rawId = c.req.param('id');
     const id = decodeURIComponent(rawId || '').trim();
-    const body = (await parseJsonBody(c, providerConnectionSchema, { fallback: {} })) as any;
-    const result = await fetchProviderModels({ ...body, providerId: id || undefined });
+    const body = await parseJsonBody(c, providerConnectionSchema, { fallback: {} });
+    const result = await fetchProviderModels({
+      ...toConnectionInput(body),
+      providerId: id || undefined,
+    });
     return c.json(result);
   });
 }

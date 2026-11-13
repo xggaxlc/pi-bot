@@ -51,12 +51,13 @@ export interface UpgradeResult {
   ok: boolean;
   message: string;
   version?: string;
-  /** 被拒时的在途清单：`ok:false` + `inFlight.blocked:true`，清单可能被截到 20 条（`total` 是真实总数）。 */
+  /** 被拒时的在途清单：`ok:false` + `inFlight.blocked:true`，清单可能被截到 20 条（`total` 是真实总数）；读失败放行时也会带 `error`。 */
   inFlight?: {
     blocked: boolean;
     total: number;
     items: UpgradeInFlightItem[];
     message: string;
+    error?: string;
   };
   /** 已经走过的步骤，`step` 是稳定 id（preflight / backup / pull / deps / typecheck / build / sync / restart / probe / rollback）。 */
   steps?: { step: string; ok: boolean; message: string }[];

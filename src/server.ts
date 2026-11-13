@@ -61,7 +61,7 @@ app.onError((err, c) => {
     const code = customCode || (err.status === 400 ? 'bad_request' : 'http_error');
     return c.json({ error: err.message, code }, err.status);
   }
-  if (err instanceof SyntaxError || (err as any)?.name === 'SyntaxError') {
+  if (err instanceof SyntaxError || err.name === 'SyntaxError') {
     return c.json({ error: `Malformed JSON: ${err.message}`, code: 'bad_request' }, 400);
   }
   log.error('unhandled route error', err);

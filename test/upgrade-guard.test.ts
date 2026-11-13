@@ -921,3 +921,95 @@ test('在途检查: 拒绝清单里展示的 kind 是解码后的（用户不该
   assert.equal(item.label, '运行时任务');
   assert.equal(item.title, '会话 1 · pi.tool');
 });
+
+test('G-15: runtime.db 读失败时保持 fail-open（带 error），不存在时无 error，formatInFlightReport 可读输出原因', async () => {
+  const missingDir = await makeDataDir({ withRuntimeDb: false });
+  const missingReport = checkInFlightWork({ dataDir: missingDir });
+  assert.equal(missingReport.blocked, false);
+  assert.equal(missingReport.error, undefined);
+  assert.deepEqual(formatInFlightReport(missingReport), [missingReport.message]);
+
+  const corruptDir = await makeDataDir({ withRuntimeDb: false });
+  fs.writeFileSync(path.join(corruptDir, 'runtime.db'), 'not a sqlite db', 'utf8');
+  const errorReport = checkInFlightWork({ dataDir: corruptDir });
+  assert.equal(errorReport.blocked, false);
+  assert.ok(errorReport.error && errorReport.error.length > 0, '读失败应带上 error');
+  const formatted = formatInFlightReport(errorReport);
+  assert.equal(formatted.length, 1);
+  assert.ok(formatted[0]!.includes(errorReport.error!), 'formatInFlightReport 应包含失败原因');
+});
+
+test('G-15: runUpgrade 在 runtime.db 读失败时放行、保留 inFlight.error，并在 preflight 步骤与进度带警告', async () => {
+  const dataDir = await makeDataDir({ withRuntimeDb: false });
+  fs.writeFileSync(path.join(dataDir, 'runtime.db'), 'corrupt sqlite bytes', 'utf8');
+  const targetDir = makePlainDir();
+  const progressMsgs: string[] = [];
+
+  const res = await runUpgrade({
+    targetDir,
+    dataDir,
+    skipPull: true,
+    skipDeps: true,
+    skipTypecheck: true,
+    skipBuild: true,
+    skipBackup: true,
+    skipRestart: true,
+    skipHealthProbe: true,
+    onProgress: (_step, _total, msg) => {
+      progressMsgs.push(msg);
+    },
+  });
+
+  assert.equal(res.ok, true, `读失败应按 D138 放行: ${res.message}`);
+  assert.equal(res.inFlight?.blocked, false);
+  assert.ok(res.inFlight?.error, 'UpgradeReport.inFlight 应保留 error');
+  const preflightStep = res.steps.find((s) => s.step === 'preflight');
+  assert.ok(preflightStep, '应记录 preflight 步骤');
+  assert.equal(preflightStep.ok, true);
+  assert.ok(preflightStep.message.includes('⚠️'), 'preflight 步骤应带警告标记');
+  assert.ok(preflightStep.message.includes(res.inFlight.error), 'preflight 步骤应包含具体 error');
+  assert.ok(
+    progressMsgs.some((m) => m.includes('⚠️') && m.includes(res.inFlight!.error!)),
+    'onProgress 应收到带具体原因的 preflight 警告',
+  );
+});
+
+test('G-15: CLI upgrade 在 --detach 与前台模式下均打印 inFlight.error 警告', async () => {
+  const { main } = await import('../src/cli/index.js');
+  const origWarn = console.warn;
+  const origLog = console.log;
+  const warnings: string[] = [];
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args.map(String).join(' '));
+  };
+  console.log = () => {};
+
+  const fakeResult = {
+    ok: true,
+    message: 'ok',
+    finished: true,
+    startedAt: Date.now(),
+    steps: [{ step: 'preflight', ok: true, message: '⚠️ fail-open' }],
+    inFlight: {
+      blocked: false,
+      total: 0,
+      items: [],
+      message: '在途检查没能读取 runtime.db，按“没有在途工作”继续；升级前的备份仍然有效',
+      error: 'file is not a database',
+    },
+  };
+
+  try {
+    await main(['upgrade', '--detach'], { runUpgrade: async () => fakeResult });
+    await main(['upgrade', '--foreground'], { runUpgrade: async () => fakeResult });
+  } finally {
+    console.warn = origWarn;
+    console.log = origLog;
+  }
+
+  assert.equal(warnings.length, 2, '两种模式各打印一条 CLI 警告');
+  for (const w of warnings) {
+    assert.ok(w.includes('runtime.db'), 'CLI 警告应提示未能读取 runtime.db');
+    assert.ok(w.includes('file is not a database'), 'CLI 警告应包含具体 error');
+  }
+});

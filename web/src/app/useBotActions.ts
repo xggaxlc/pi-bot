@@ -12,6 +12,7 @@ import {
   writeApprovals,
   writeSchedules,
   writeTasks,
+  writeTasksError,
 } from './appStore';
 
 // 删除 Bot（R-17 段 3 / D209：`purgeConversations` 来自删除弹窗的勾选，默认不勾）
@@ -38,6 +39,7 @@ export async function executeDeleteBot(
       setTranscriptTruncated(false);
       setLiveState(null);
       writeTasks([]);
+      writeTasksError(null);
       writeSchedules([]);
       writeApprovals([]);
     }
