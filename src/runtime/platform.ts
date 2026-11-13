@@ -16,7 +16,7 @@ import type { IncomingFile } from '../attachments.js';
 import type { OutboundCode, OutboundSourceBytes } from '../outbound-files.js';
 import type { UploadsGcResult, UploadsUsage } from '../uploads-gc.js';
 import { BotDb } from '../db.js';
-import type { ApprovalRequest } from '../db.js';
+import type { ApprovalRequest, TaskQuery } from '../db.js';
 import { bootWorkItems } from './work-items-boot.js';
 import type { WorkItemRetentionResult } from './retention-trash.js';
 import { DomainStore } from '../domain/store.js';
@@ -1369,8 +1369,8 @@ export class Platform {
     return await this.collab.staleRunningWork(options);
   }
 
-  async tasks(): Promise<BoardTask[]> {
-    return await this.collab.tasks();
+  async tasks(filter?: TaskQuery): Promise<BoardTask[]> {
+    return await this.collab.tasks(filter);
   }
 
 

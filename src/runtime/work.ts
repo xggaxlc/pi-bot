@@ -4,7 +4,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { ConversationBusy } from '@earendil-works/pi-durable';
 import type { Conversation, Harness, Submission } from '@earendil-works/pi-durable';
 import { DEFAULTS } from '../config.js';
-import type { BotDb } from '../db.js';
+import type { BotDb, TaskQuery } from '../db.js';
 import { resolveSettings } from '../domain/settings.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BoardTask, BotConfig, SubagentRun, TaskStatus } from '../domain/types.js';
@@ -827,7 +827,7 @@ export class WorkService {
     return queryStaleRunningWork(this.deps, options);
   }
 
-  async tasks(): Promise<BoardTask[]> {
-    return this.deps.db.listTasks({ limit: 500 });
+  async tasks(filter?: TaskQuery): Promise<BoardTask[]> {
+    return this.deps.db.listTasks({ ...filter, limit: filter?.limit ?? 500 });
   }
 }

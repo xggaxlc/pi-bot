@@ -77,6 +77,7 @@ export interface ThreadsSlice {
 
 export interface BoardSlice {
   tasks: BoardTask[];
+  tasksError: string | null;
   schedules: ScheduledTask[];
   defaultTimezone: string;
 }
@@ -143,7 +144,7 @@ export const INITIAL_STATE: AppState = {
     topicsLoading: false,
     topicsError: '',
   },
-  board: { tasks: [], schedules: [], defaultTimezone: '' },
+  board: { tasks: [], tasksError: null, schedules: [], defaultTimezone: '' },
   approvals: { rows: [] },
   subagents: { runsByBotId: {} },
   unread: { rows: {}, marks: {}, byBotId: {} },

@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { BoardTask, BotConfig } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
+import { useSlice } from '../../store/useStore';
 import { StatusBadge } from '../../ui/StatusBadge';
 import { InspectorSection } from './InspectorSection';
 
@@ -29,6 +30,7 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
   onSelectTask,
 }) => {
   const [showArchived, setShowArchived] = useState(false);
+  const tasksError = useSlice((state) => state.board.tasksError);
 
   // 跨 Bot 工单：当前 Bot 是发起方或执行方。私有分身不在这张表里。
   const collaborationTasks = useMemo(() => {
@@ -200,12 +202,26 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
       defaultOpen={true}
     >
       <div className="space-y-2.5">
+        {tasksError && (
+          <div
+            role="alert"
+            data-testid="collaborations-load-error"
+            className="py-3 px-2.5 flex items-start gap-2 rounded-xl bg-rose-50/70 border border-rose-200/70 text-rose-700"
+          >
+            <AlertCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <p className="text-xs font-medium">协作任务读取失败</p>
+              <p className="text-[10.5px] text-rose-600 break-words">{tasksError}</p>
+            </div>
+          </div>
+        )}
+
         {/* 活跃协作任务列表 */}
         {activeTasks.length > 0 ? (
           <div className="space-y-2">
             {activeTasks.map((task) => renderCollabCard(task, false))}
           </div>
-        ) : (
+        ) : !tasksError ? (
           <div className="py-4 px-2 flex flex-col items-center justify-center text-center rounded-xl bg-zinc-50/50 border border-dashed border-zinc-200/70">
             <Sparkles className="w-5 h-5 text-zinc-300 mb-1" />
             <p className="text-xs text-zinc-500 font-medium">当前没有进行中的协作任务</p>
@@ -213,7 +229,7 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
               当智能体之间互相派发任务时，协作进度会显示在这里。
             </p>
           </div>
-        )}
+        ) : null}
 
         {/* 历史归档折叠项 */}
         {archivedTasks.length > 0 && (

@@ -18,7 +18,32 @@ import {
   writeApprovals,
   writeSchedules,
   writeTasks,
+  writeTasksError,
 } from './appStore';
+
+export async function refreshTasksAndApprovals(): Promise<void> {
+  const [tasksResult, approvalsResult] = await Promise.allSettled([
+    api<BoardTask[]>('/api/tasks'),
+    api<ApprovalRequest[]>('/api/approvals'),
+  ]);
+  // 删光 Bot 之后，在途请求的响应不再写回（状态已被 handleDeleteBot 清空）。
+  if (store.get().session.bots.length === 0) return;
+
+  if (tasksResult.status === 'fulfilled') {
+    writeTasks(tasksResult.value);
+    writeTasksError(null);
+  } else {
+    console.error('Failed to load tasks:', tasksResult.reason);
+    const message = tasksResult.reason instanceof Error ? tasksResult.reason.message : '看板读取失败';
+    writeTasksError(message || '看板读取失败');
+  }
+
+  if (approvalsResult.status === 'fulfilled') {
+    writeApprovals(approvalsResult.value);
+  } else {
+    console.error('Failed to load approvals:', approvalsResult.reason);
+  }
+}
 
 export function useAppBootstrap(conversationId: string | null) {
   const loadBootstrap = useCallback(async () => {
@@ -50,20 +75,7 @@ export function useAppBootstrap(conversationId: string | null) {
     loadBootstrapRef.current = loadBootstrap;
   }, [loadBootstrap]);
 
-  const loadTasksAndApprovals = useCallback(async () => {
-    try {
-      const [tasksRes, approvalsRes] = await Promise.all([
-        api<BoardTask[]>('/api/tasks').catch(() => []),
-        api<ApprovalRequest[]>('/api/approvals').catch(() => []),
-      ]);
-      // 删光 Bot 之后，在途请求的响应不再写回（状态已被 handleDeleteBot 清空）。
-      if (store.get().session.bots.length === 0) return;
-      writeTasks(tasksRes);
-      writeApprovals(approvalsRes);
-    } catch (err) {
-      console.error('Failed to load tasks/approvals:', err);
-    }
-  }, []);
+  const loadTasksAndApprovals = useCallback(refreshTasksAndApprovals, []);
 
   useEffect(() => {
     loadBootstrap();

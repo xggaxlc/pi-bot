@@ -94,7 +94,7 @@ export interface SqlQuery {
 }
 
 /**
- * What a board query asks for. Every field is optional and every one is pushed down to `WHERE` (D136) — the board
+ * What a board query asks for. Every field is optional and every one is pushed down to `WHERE` (D137) — the board
  * used to be read whole and filtered in JS, which cost a full scan plus an object per row on paths that run on
  * every dispatch, stop and subagent report.
  */
@@ -169,7 +169,7 @@ export function subagentQuerySql(filter: SubagentQuery = {}): SqlQuery {
 
 /**
  * `taskByConversation()` — the `whoIs()` fallback for a conversation the thread index does not know. Exported so a
- * test can `EXPLAIN QUERY PLAN` the statement the server really runs (D136).
+ * test can `EXPLAIN QUERY PLAN` the statement the server really runs (D137).
  *
  * C1-f2 工单 D：表换成 `work_items`（`kind='assignment'`），执行会话用读模块导出的一段 SQL
  * （`EXECUTION_CONVERSATION_SQL`）：有工单会话用它，没有才回退执行者 DM，且两支各走一条索引
@@ -632,7 +632,7 @@ export class BotDb {
   }
 
   /**
-   * Board rows, newest first. Every filter is pushed down to `WHERE … ORDER BY created_at DESC LIMIT n` (D136).
+   * Board rows, newest first. Every filter is pushed down to `WHERE … ORDER BY created_at DESC LIMIT n` (D137).
    *
    * Callers that pass nothing get exactly what the old "read the whole table, filter in JS" version returned: same
    * ordering, same default page size, so this is invisible outside `bot.db`.
@@ -702,7 +702,7 @@ export class BotDb {
     return row ? readSubagent(row as unknown as WorkItemRow) : undefined;
   }
 
-  /** Private subagent runs, newest first. Filters pushed down to SQL for the same reason as `listTasks` (D136). */
+  /** Private subagent runs, newest first. Filters pushed down to SQL for the same reason as `listTasks` (D137). */
   listSubagents(filter: SubagentQuery = {}): SubagentRun[] {
     const { sql, params } = subagentQuerySql(filter);
     const rows = this.db.prepare(sql).all(...params) as Record<string, unknown>[];
@@ -747,7 +747,7 @@ export class BotDb {
    * `hideLegacyTaskThreads()` must never prune.
    *
    * Still every row, on purpose: narrowing this to non-terminal rows would drop the sessions of finished work out
-   * of the thread index, which is a **visible** change (their history would stop resolving). What changed (D136) is
+   * of the thread index, which is a **visible** change (their history would stop resolving). What changed (D137) is
    * the read: two id columns instead of `SELECT *`, and no `BoardTask`/`SubagentRun` per row — a 100k-row board no
    * longer pulls 100k rows' worth of `spec`/`result` text and builds 100k objects at every start.
    */

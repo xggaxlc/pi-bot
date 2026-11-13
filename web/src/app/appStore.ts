@@ -99,6 +99,9 @@ export const setSettingsOpen = (next: boolean) => {
 export const writeTasks = (next: Setter<BoardTask[]>) =>
   actions.board((board) => ({ ...board, tasks: typeof next === 'function' ? next(board.tasks) : next }));
 
+export const writeTasksError = (next: string | null) =>
+  actions.board((board) => (board.tasksError === next ? board : { ...board, tasksError: next }));
+
 export const writeSchedules = (next: Setter<ScheduledTask[]>) =>
   actions.board((board) => ({ ...board, schedules: typeof next === 'function' ? next(board.schedules) : next }));
 

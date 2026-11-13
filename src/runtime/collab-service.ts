@@ -2,7 +2,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context, JsonValue } from '@earendil-works/chord';
 import { InboxDoc, LiveDoc } from '@earendil-works/pi-durable';
 import type { Harness, SubmissionId } from '@earendil-works/pi-durable';
-import type { BotDb } from '../db.js';
+import type { BotDb, TaskQuery } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BoardTask, BotConfig, WorkDecisionOption, WorkProgressKind } from '../domain/types.js';
 import { executionConversationId, WORK_PROGRESS_KINDS } from '../domain/types.js';
@@ -549,7 +549,7 @@ export class CollabService {
     return this.deps.work.staleRunningWork(options);
   }
 
-  async tasks(): Promise<BoardTask[]> {
-    return this.deps.work.tasks();
+  async tasks(filter?: TaskQuery): Promise<BoardTask[]> {
+    return this.deps.work.tasks(filter);
   }
 }

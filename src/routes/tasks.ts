@@ -2,8 +2,22 @@
 // 约定：这里只做路由注册，不含业务逻辑；路径、方法、状态码、query 名、请求/响应形状与搬家前逐字一致。
 import type { Hono } from 'hono';
 import { obj, oneOf, opt, str } from '@earendil-works/pi-schema';
+import type { TaskStatus } from '../domain/types.js';
+import { createLogger } from '../log.js';
 import type { Platform } from '../runtime/platform.js';
 import { parseJsonBody } from './http.js';
+
+const log = createLogger('tasks');
+
+const VALID_TASK_STATUSES: readonly TaskStatus[] = [
+  'queued',
+  'running',
+  'completed',
+  'failed',
+  'cancelled',
+  'timeout',
+];
+const VALID_TASK_STATUS_SET = new Set<string>(VALID_TASK_STATUSES);
 
 const createTaskSchema = obj({
   fromBotId: opt(str()),
@@ -27,13 +41,26 @@ export function registerTasks(app: Hono, platform: Platform): void {
   app.get('/api/tasks', async (c) => {
     const status = c.req.query('status');
     const botId = c.req.query('botId');
-    const tasks = await platform.tasks();
-    return c.json(
-      tasks.filter(
-        (task) =>
-          (!status || task.status === status) && (!botId || task.toBotId === botId || task.fromBotId === botId),
-      ),
-    );
+    if (status !== undefined && status !== '' && !VALID_TASK_STATUS_SET.has(status)) {
+      return c.json(
+        {
+          error: `非法的 status 参数「${status}」，允许值为：${VALID_TASK_STATUSES.join(', ')}`,
+          code: 'invalid_status',
+          allowed: VALID_TASK_STATUSES,
+        },
+        400,
+      );
+    }
+    try {
+      const tasks = await platform.tasks({
+        status: status ? (status as TaskStatus) : undefined,
+        botId: botId || undefined,
+      });
+      return c.json(tasks);
+    } catch (err) {
+      log.error('GET /api/tasks failed', err);
+      return c.json({ error: '看板暂时不可用', code: 'board_unavailable' }, 500);
+    }
   });
 
   app.get('/api/tasks/:id', (c) => {
