@@ -30,7 +30,7 @@ function runScenario(scenario: string, timeoutMs = 180_000): Promise<ChildResult
   return new Promise((resolve, reject) => {
     const child = child_process.spawn(process.execPath, ['--import', 'tsx', childPath, scenario], {
       cwd: repoRoot,
-      env: { ...process.env, PI_BOT_TEST: '1' },
+      env: { ...process.env, PI_BOT_TEST: '1', PI_BOT_RACE_SCRATCH: parentData },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stdout = '';
