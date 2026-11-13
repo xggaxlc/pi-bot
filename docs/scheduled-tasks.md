@@ -3,7 +3,7 @@
 > 对应需求：`docs/TODO.md` #8、决策记录 `docs/archive/decisions-history.md` **D62**（投递与并发见 **D151**）。
 > 核心目标：
 > 1. **每个 Bot 拥有独立隔离的定时任务**（支持自然语言让 Bot 自建/自管，也支持用户在界面直接创建与管理）；
-> 2. **每次执行完毕（成功 / 失败 / 超时）结果必须可靠送达所属 Bot 的主对话**——默认是**一条可读的卡片**，不叫醒 Bot（`deliver: 'card'`）；老计划仍是「卡片 + 叫醒汇报」（`deliver: 'wake'`）；
+> 2. **每次执行完毕（成功 / 失败 / 超时）结果必须可靠送达所属 Bot 的主对话**——D220 起新计划默认「有问题才通知」（`deliver: 'if_needed'`：需要投递时卡片 + 叫醒，没事主对话零消息）；也可选只出卡片（`card`）或每次卡片 + 叫醒（`wake`），已有计划不迁移；
 > 3. **在 Bot Chat 侧边栏清晰、准确、实时地展示该 Bot 的所有定时任务状态、下次触发倒计时、上次结果与执行日志**；跳过与错过也要在执行记录里留下痕迹。
 
 ---
@@ -66,7 +66,7 @@ sequenceDiagram
 
 为什么要分两步：`write` 不唤醒 Bot（D41），所以「让用户看见结果」和「让 Bot 读到结果」是两件事。默认只做第一件——用户要的是卡片，不是一个转述卡片的助手回合。
 
-**`deliver` 的默认值**：列默认 `'wake'`，只有 `SchedulerService.create()` 显式写 `'card'`。于是**升级不会改变任何已有计划的行为**，新计划才直投。读到不认识的 `deliver` 一律当 `'wake'`。改送达方式的界面留给 W-j，在那之前测试要 wake 就 `upsertScheduledTask({ …, deliver: 'wake' })`。
+**`deliver` 的默认值**：列默认 `'wake'`；`RoutineService.create()` 不指定时写 `'if_needed'`（D220，之前是 `'card'`）。**升级不会改变任何已有计划的行为**。读到不认识的 `deliver` 一律当 `'wake'`。创建 / 编辑弹窗与 `routine_create` / `routine_update` 都能选三档（`POST` / `PATCH /api/schedules` 带 `deliver`）。
 
 ### 2.4 运行上下文：`context`（S-e / D181）
 
@@ -94,7 +94,7 @@ app.routine（每只启用计划一只，S-d）
   wait  → sleepUntil(next_run_at)
   到点  → 先认掉这一档（next_run_at 推到下一次）
         → check 相位：同一个模型、同一条 prompt、另开一个短会话（sched:check:<id>）
-            ├─ 整段 [SILENT] / 空  → 回 wait，不创建主运行（只留一行检查记录，result 为空）
+            ├─ notify:false / 空   → 回 wait，不创建主运行（只留一行检查记录，result = summary）
             ├─ 有内容 + 主运行空闲 → launchRun(..., { slot })，主运行是**独立会话**
             ├─ 有内容 + 主运行在跑 → 一行 skipped / overlap，不新开
             └─ 抛错 / 超时        → 现有失败投递（卡片），**不是静默**
@@ -102,8 +102,8 @@ app.routine（每只启用计划一只，S-d）
 
 五条口径：
 
-1. **静默判定不新写一套**：`shouldDeliverRunResult`——**整段**就是 `[SILENT]` 才算；混着正文的那一行不算（`巡检完毕，一切正常 [SILENT]` 要开主运行）。
-2. **检查会话的两个前缀约束**：`taskId` 以 `sched:` 开头（`threads.ts` 按前缀选 `thread/routine` 提示词段，「没异常就整段只写 `[SILENT]`」这句在那段里；写成别的就等于每 N 分钟一次主运行），且**不等于** `sched:<scheduleId>`（否则 `continue` 会把短会话当成上一轮的长会话接下去）。它是 `kind: 'task'` 会话，`listThreads()` 只列 `dm`，所以永远不进侧栏。
+1. **静默判定不新写一套**：`shouldDeliverRunResult`（D220）——检查调了 `routine_complete` 就只看 `notify`；没调就看正文是否为空。`[SILENT]` 不再是记号，写了也是普通正文、要开主运行。
+2. **检查会话的两个前缀约束**：`taskId` 以 `sched:` 开头（`threads.ts` 按前缀选 `thread/routine` 提示词段并加上 `routine_complete` 工具；写成别的就没有收尾工具，等于每 N 分钟一次主运行），且**不等于** `sched:<scheduleId>`（否则 `continue` 会把短会话当成上一轮的长会话接下去）。它是 `kind: 'task'` 会话，`listThreads()` 只列 `dm`，所以永远不进侧栏。
 3. **检查也占一个并发名额**：`scheduled_tasks.check_run_id` + `countRunningScheduledTasks()` 把两列一起数；满 3 个时第 4 只连检查都不启动（`next_run_at` 不动、30 秒后再看，与其它 kind 同一道闸门）。
 4. **检查自己也有墙钟**：`timeoutMin` 与主运行同一个设置，过点按失败收尾。
 5. **回滚不能只 revert**：旧代码不认识 `watch`，留着行会被当普通计划。先把这些行停用再回退版本：
@@ -114,9 +114,9 @@ UPDATE scheduled_tasks SET enabled = 0, next_run_at = NULL WHERE schedule_kind =
 
 （`check_run_id` 列留着不 DROP，旧代码不读它。`app.routine` 的 checkpoint 在回退时若是 `{phase:'check'}`，旧代码会报未知相位——所以先停用、等检查跑完再切版本。）
 
-### 2.1.1 静默语义与卡片的边界（D122 不变）
+### 2.1.1 静默语义与卡片的边界（D220）
 
-`shouldDeliverRunResult` 不动：成功且正文为空、或整段只是 `[SILENT]`，**两步都不做**，`notified_at` 保持 `null`；失败 / 超时 / 取消一律出卡。`deliver` 不改变这条判定。
+`shouldDeliverRunResult` 判「不投递」时（`notify:false`，或没调收尾工具且正文为空），**两步都不做**，`notified_at` 保持 `null`；失败 / 超时 / 取消一律出卡。三档 `deliver` 都受这条判定约束：`card` = 只出卡；`wake` = 出卡 + 叫醒；`if_needed`（新建默认）= 需要投递时出卡 + 叫醒，不需要时主对话零消息。
 
 ---
 
@@ -132,24 +132,24 @@ UPDATE scheduled_tasks SET enabled = 0, next_run_at = NULL WHERE schedule_kind =
 
 ---
 
-### 2.3 静默语义：空正文或 `[SILENT]` 就不投递（D122）
+### 2.3 结构化收尾：`routine_complete`（D220，取代 D122 的 `[SILENT]`）
 
-以前定时任务**没有办法表达「没事」**：模型写不出真正的空回复，只能写一句「（无内容——按约定静默）」，平台把这句当结果原样投递；或者正文纯空白 + 有 thinking 时留下一个空气泡。
+D122 让模型整条只写 `[SILENT]` 表达没事，实际模型常写成「无待处理反馈」这类句子，平台照样投递。D220 删掉这个记号（不留别名），改成执行会话里的工具 `routine_complete({ notify, summary })`：平台只读工具结果的 `details`，不解析句子。
 
-现在的约定（`shouldDeliverRunResult`）：
+| run 结局 | 收尾工具 | 是否投递到 DM |
+| --- | --- | --- |
+| `completed` | `notify: false` | **不投递**（`summary` 照样写进 `result`） |
+| `completed` | `notify: true` | 投递 |
+| `completed` | 没调，正文 trim 后为空 | **不投递** |
+| `completed` | 没调，任何其它正文（含 `[SILENT]`） | 原样投递（fail open） |
+| `failed` / `timeout` / `cancelled` | — | 一律投递（异常必须被看见）。**注**：面板「中止」（`cancelCurrentRun`）写 `cancelled` 但**不投递卡片**——中止是用户主动动作，不需要再告诉你一次 |
+| `skipped` | — | 不投递——这一档根本没开始跑 |
 
-| run 结局 | 是否投递到 DM |
-| --- | --- |
-| `completed` + 正文 trim 后为空 | **不投递** |
-| `completed` + 正文（整条）为 `[SILENT]`（大小写不敏感） | **不投递** |
-| `completed` + 任何其它正文 | 原样投递 |
-| `failed` / `timeout` / `cancelled` | 一律投递（异常必须被看见）。**注**：面板「中止」（`cancelCurrentRun`）写 `cancelled` 但**不投递卡片**——这是 2026-11-11 验收发现的口径差异，行为保持（中止是用户主动动作，不需要再告诉你一次），以脚注为准；若以后要统一，改投递逻辑并同时改本行（G-46 同一批发现） |
-| `skipped` | 不投递——这一档根本没开始跑 |
-
-- run 记录照常写（`status`、`result`、`completedAt` 都在），执行历史可查；`notifiedAt` 保持 `null`，因为确实没通知。
-- 没有兜底文案：空就是空，不再用「（定时任务执行完成，未返回正文）」凑一句话。
-- 注入给 Bot 的执行提示直接教这个约定：没异常就不要输出任何内容；要显式声明就整条只写 `[SILENT]`；有结论/异常才写摘要。
-- 前端不加特殊过滤：不投递就没有 entry，空气泡问题自然消失（同一件事不留两份真相）。
+- 工具只在 `sched:` 执行会话（主运行与 watch 检查）里提供，别处调用报错；`notify` 记在运行行 `meta.notify`。
+- run 记录照常写；`notifiedAt` 保持 `null`，因为确实没通知。没有兜底文案。
+- 执行提示只让 worker **做简短检查和汇报**，不在 worker 里做耗时修复：长活会跨过下一个触发点、和下一轮叠在一起。有问题就 `notify: true` 交给主对话；叫醒提示词要求在主对话里修，耗时的开后台任务或分身，不要把长活放回定时任务。
+- **上一次跟进还在进行时不重复叫醒**（只对计划自动触发）：同计划最近一次叫醒的 input 还排队 / 在跑，或那一轮 `assign_task` / `spawn_subagent` 派出的活还没终态 → 新巡检照跑、写历史，但不发卡片、不叫醒，运行行记 `followup_suppressed_by`，回执改 `waived`。主对话在和用户聊别的不算在进行；读不到状态按「不在进行」处理。
+- 叫醒之后主对话只想了一下、没写正文时，时间线不留空气泡（只有空白的正文按空处理；流式占位气泡不受影响）。
 
 ---
 
@@ -279,7 +279,7 @@ UPDATE scheduled_tasks SET enabled = 0, next_run_at = NULL WHERE schedule_kind =
 - `test/scheduler-concurrency.test.ts`（6 条，S-b）：上一次还在跑 → 一行 `skipped`/`overlap`（不建 worker、不动 `run_count`/`last_status`/`running_run_id`、`next_run_at` 推走、不重复记）；错过超过 15 分钟 → `restart-miss` 且不补跑（两次 reconcile 一行）；grace 以内 → 补跑一次且 `scheduled_at` 是过期的那个 `next_run_at`；`at` 不吃 grace；同一槽位认领两次只有一行 run / 一个 harness 任务；4 个同时到期时同时 `running` ≤ 3，第 4 个不写行不改 `next_run_at`、有空位后再跑，满员手动触发 400 且不新增 run。
 - `test/scheduler.test.ts`（端到端集成测试，本地 Fake OpenAI HTTP 探针）：
   1. 多 Bot 创建、`/api/bootstrap` 返回、`routine_*` 严格跨 Bot 隔离（Alpha 无法读/停/删 Beta 的任务）与启停恢复；
-  2. 到点自动调度 → 独立 worker 会话执行 → `notifiedAt` 落盘 → 所属 Bot 主对话收到 `scheduled-report` 条目（默认 `deliver: 'card'`，**不**叫醒）；另一条显式 `deliver: 'wake'` 的用例才断言模型被叫醒、且时间线上仍只有一张卡；worker 会话记录可查；
+  2. 到点自动调度 → 独立 worker 会话执行 → `notifiedAt` 落盘 → 所属 Bot 主对话收到 `scheduled-report` 条目（该用例显式 `deliver: 'card'`，**不**叫醒；新计划默认 `if_needed` 见 `test/routine-notify.test.ts`）；另一条显式 `deliver: 'wake'` 的用例才断言模型被叫醒、且时间线上仍只有一张卡；worker 会话记录可查；
   3. 模型执行失败场景 → 状态记为 `failed`、`consecutiveFailures` 累加，且**主对话同样收到失败通知**（绝不静默失败）；
   4. 防重叠运行守卫（运行中二次触发返回 400）与 `POST /api/schedules/:id/cancel` 实时中止；
   5. `sched:` worker 会话内部调用 `routine_create` 的防递归守卫（允许 `routine_list`，拦截 `routine_create`）；

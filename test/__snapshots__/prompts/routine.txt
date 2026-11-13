@@ -106,7 +106,7 @@
 说话方式、汇报格式、工作流程都由 SOUL 决定，这里不预设。
 </instructions>
 
-=== tools（26 个，紧凑 JSON 10643 字符；下面是格式化后的同一份）===
+=== tools（26 个，紧凑 JSON 10610 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -792,7 +792,7 @@
     "type": "function",
     "function": {
       "name": "routine_complete",
-      "description": "结束本次定时执行，并说明要不要找主对话。notify=false：没事，主对话收不到任何消息，summary 只进执行记录；notify=true：有问题，summary 会送到主对话，由主对话处理（这里不做耗时修复）。调用后直接结束本轮。",
+      "description": "收尾本轮巡检。notify=false 表示没事，不打扰任何人，summary 只记入历史；notify=true 表示有问题，summary 转给主对话处理。调用后直接停。",
       "parameters": {
         "type": "object",
         "properties": {

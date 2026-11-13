@@ -11,12 +11,12 @@
 
 | 项 | 条数 |
 | --- | ---: |
-| 主表（可解析的决策标题，一行一条） | 215 |
+| 主表（可解析的决策标题，一行一条） | 216 |
 | 同号补充（已并入主行，不另占行） | 9 |
 | 需人工校对（解析不成一条决策，没有丢掉） | 3 |
-| 合计 | 227 |
+| 合计 | 228 |
 
-合计 = 主表 + 补充段 + 需人工校对。最大编号 D219。
+合计 = 主表 + 补充段 + 需人工校对。最大编号 D220。
 
 ## 编号异常
 
@@ -33,12 +33,12 @@
 
 | 编号 | 说明 |
 | --- | --- |
-| D78 | 1–219 之间没有这个标题。正文 L89 提到它【待查】。 |
-| D93 | 1–219 之间没有这个标题，正文也没有提到。 |
-| D94 | 1–219 之间没有这个标题，正文也没有提到。 |
-| D96 | 1–219 之间没有这个标题，正文也没有提到。 |
-| D97 | 1–219 之间没有这个标题，正文也没有提到。 |
-| D143 | 1–219 之间没有这个标题，正文也没有提到。 |
+| D78 | 1–220 之间没有这个标题。正文 L89 提到它【待查】。 |
+| D93 | 1–220 之间没有这个标题，正文也没有提到。 |
+| D94 | 1–220 之间没有这个标题，正文也没有提到。 |
+| D96 | 1–220 之间没有这个标题，正文也没有提到。 |
+| D97 | 1–220 之间没有这个标题，正文也没有提到。 |
+| D143 | 1–220 之间没有这个标题，正文也没有提到。 |
 
 ### 同号补充（并入主行，不是重号）
 
@@ -181,102 +181,103 @@
 | D120 | 2026-11-09 | 后台轮次回执的归属只有一个来源：那条轮次真正所在的 worker 会话 | 已被 D131 取代 | [L2226](../archive/decisions-history.md#L2226) |
 | D121 | 2026-11-09 | cron 派活的回执归属：登记 Bot 的 DM，不是那次 run 的 worker 会话 | 未知 | [L2241](../archive/decisions-history.md#L2241) |
 | D122 | 2026-11-09 | 三处「看起来没事、其实一直在错」的修法：代码块闪烁 / 同名模型 / 定时任务的静默 | 未知 | [L2256](../archive/decisions-history.md#L2256) |
-| D123 | 2026-11-09 | 后台回合结束回执的文案：用结构化 `notice` 判别，不再按“跨 Bot 消息”渲染 | 未知 | [L2286](../archive/decisions-history.md#L2286) |
-| D124 | 2026-11-09 | Spec 折叠不是「排版不好看」而是从来没生效：`line-clamp` 对 Markdown 的块级内容无效，改用 `max-height` | 未知 | [L2301](../archive/decisions-history.md#L2301) |
-| D125 | 2026-11-09 | 人类操作者的追加指示进 worker 会话，Bot 的 `message_task` 仍进 dm：显式 `audience` 参数，默认 `bot` | 已被 D131 取代 | [L2324](../archive/decisions-history.md#L2324) |
-| D126 | 2026-11-09 | `update-status` 加进程内缓存（成功 10 分钟 / 失败 60 秒 + 在途去重），侧栏按同节奏提示「可更新」 | 未知 | [L2350](../archive/decisions-history.md#L2350) |
-| D127 | 2026-11-10 | 只拆 ThreadQuery 的只读一半：`transcript` / `transcriptWindow` / `historyPage` / `topics` 搬进 `thread-query.ts`，`transcriptForTask` 留在 `Platform` 等 P1 | 未知 | [L2372](../archive/decisions-history.md#L2372) |
-| D128 | 2026-11-10 | 压缩进行中发消息不再隐藏压缩提示：「选哪条 + 说什么」抽成纯函数，running 期间照旧显示后台压缩 | 未知 | [L2389](../archive/decisions-history.md#L2389) |
-| D129 | 2026-11-10 | `server.ts` 按路由域拆成 `src/routes/*.ts`：每模块只注册路由，共享工具进 `http.ts`，`export { app, platform }` 不动 | 未知 | [L2416](../archive/decisions-history.md#L2416) |
-| D130 | 2026-11-10 | `finish_task` 在 worker 会话里也能宣布：候选判定从「dm」放宽到「这条任务的 dm ∪ 它的 worker 会话」 | 已被 D131 取代 | [L2434](../archive/decisions-history.md#L2434) |
-| D131 | 2026-11-10 | 协作三层正交隔离：传话、工单会话、私有分身 | 未知 | [L2457](../archive/decisions-history.md#L2457) |
-| D132 | 2026-11-10 | 写请求统一过 Origin + Content-Type 闸门（G-1 的第一步），保持监听所有网卡 | 已落地 | [L2481](../archive/decisions-history.md#L2481) |
-| D133 | 2026-11-10 | 私有分身可续用：`spawn_subagent(continueId)` 复用同一会话，运行中等于插话（推翻 D131.3 的「一次性」） | 已落地 | [L2494](../archive/decisions-history.md#L2494) |
-| D134 | 2026-11-10 | 近期工作摘要搬出 DM 提示词（改 D131.2 的「DM 提示里附最近 5 条工单微摘要」） | 已落地 | [L2509](../archive/decisions-history.md#L2509) |
-| D135 | 2026-11-10 | 所有 SQLite 打开点收口到 `src/util/db.ts` 的 `openDb()`：WAL + `busy_timeout=5000` + `foreign_keys`（M-a） | 已落地 | [L2519](../archive/decisions-history.md#L2519) |
-| D136 | 2026-11-11 | `bash` / `remote_bash` 默认超时 600s（`tools.bashTimeoutSec`），超时文案写明「已终止进程组」 | 已落地 | [L2535](../archive/decisions-history.md#L2535) |
-| D137 | 2026-11-10 | 看板热路径查询下推 SQL + 索引（C1-a），索引统一命名 `idx_<table>_<cols>` | 已落地 | [L2547](../archive/decisions-history.md#L2547) |
-| D138 | 2026-11-11 | 升级保险（P-h / G-3 / G-10a）：在途检查 → 备份 → 按需装依赖 → 探活失败自动回滚，全部收在 `runUpgrade()` 里 | 已落地 | [L2566](../archive/decisions-history.md#L2566) |
-| D139 | 2026-11-10 | 新机器的主机密钥默认不自动信任（R-b）：未知主机回 `host_key_unknown` + sha256 指纹，人工核对后才写 known_hosts | 已落地 | [L2584](../archive/decisions-history.md#L2584) |
-| D140 | 2026-11-10 | 工作卡的两个交互取舍：回执行渲染时派生不入库；失败卡不放「重试」 | 未知 | [L2604](../archive/decisions-history.md#L2604) |
-| D141 | 2026-11-10 | 提示词 5 处小修（T-b）：memory-guide 单层标签、删死代码、数据目录用 `PATHS.data`、cwd 行与 agent cwd 同一个值、没挂工作目录的 Bot 用自己的 home（G-2 / C8-7） | 已落地 | [L2615](../archive/decisions-history.md#L2615) |
-| D142 | 2026-11-10 | `bot.yaml` 的 `workspace` 存工作目录 **id**：读取按 path 容错、写入拒绝坏值、迁移把老路径改成 id（不改 id 语义） | 已落地 | [L2633](../archive/decisions-history.md#L2633) |
-| D144 | 2026-11-10 | AGENTS.md 按章节注入（T-k / P-g / C8-3）：导语 + `【必读】` 全文 + 其余只留标题，`AGENTS.local.md` 共用 8,000 字符上限 | 已落地 | [L2648](../archive/decisions-history.md#L2648) |
-| D145 | 2026-11-10 | 前端拆包（W-b）：`PrismLight` 固定语言集 + 9 个重弹窗按需加载 + vendor chunk + 体积预算，`check:web` 改用唯一临时 outDir | 已落地 | [L2667](../archive/decisions-history.md#L2667) |
-| D146 | 2026-11-10 | 撞工具轮次上限要可见、可继续：`failure_reason` 列 + `type:'continue'` + 卡片「继续」（Phase 1 turn-limit） | 已落地 | [L2693](../archive/decisions-history.md#L2693) |
-| D147 | 2026-11-10 | 「全部停止」（C1-c）：显式逐项取消（工单含下游 + 分身），不停定时运行，入口只接受该 Bot 的 DM | 已落地 | [L2714](../archive/decisions-history.md#L2714) |
-| D148 | 2026-11-10 | `report_to_user` 改实现：子会话写上一级 `app.work-progress`、60 秒限频、决定卡的答案存 `work_decisions`（Phase 1 · C1-d） | 已落地 | [L2731](../archive/decisions-history.md#L2731) |
-| D149 | 2026-11-10 | 分身续用与插话（C1-e）：`continueId` 由尖端状态决定两种语义，`app.subagent_run` 升 v2 加 `drain` 与 `migrate()` | 已落地 | [L2748](../archive/decisions-history.md#L2748) |
-| D150 | 2026-11-10 | G-4/G-9：外部内容加机器可读标记 + web_fetch 内网防护（每跳重判 + 解析结果直接用于连接） | 已落地 | [L2768](../archive/decisions-history.md#L2768) |
-| D151 | 2026-11-10 | 定时任务结果直投 + 并发闸门与错过记录（Phase 1 · S-a / S-b） | 未知 | [L2787](../archive/decisions-history.md#L2787) |
-| D152 | 2026-11-10 | 每日备份 + 删 Bot 回收站（Phase 1 · G-5） | 已落地 | [L2814](../archive/decisions-history.md#L2814) |
-| D153 | 2026-11-10 | 崩溃可观测 + `/health` 深检查（Phase 1 · G-6） | 已落地 | [L2834](../archive/decisions-history.md#L2834) |
-| D154 | 2026-11-10 | 首用没有可用模型：空目录 + 结构化错误码 + 引导卡（Phase 1 · G-14） | 已落地 | [L2852](../archive/decisions-history.md#L2852) |
-| D155 | 2026-11-11 | `work_items` 迁移 CLI：默认只报告、退出码矩阵、拒绝已知数据目录、cleanup 新行闸（C1-f 后段） | 未知 | [L2867](../archive/decisions-history.md#L2867) |
-| D156 | 2026-11-11 | 探活不被慢库拖死 + 归档不留半成品 + `VACUUM INTO` 出主线程（Phase 1 · G-34 / G-35 / G-36） | 已落地 | [L2887](../archive/decisions-history.md#L2887) |
-| D157 | 2026-11-11 | 定时任务运行记录：真实运行与 `skipped` 分池保留（Phase 1 · G-46） | 未知 | [L2902](../archive/decisions-history.md#L2902) |
-| D158 | 2026-11-11 | 记忆四项（M-b 检索定位 / M-c 条目元数据 / M-d journal / M-e DM 蒸馏） | 未知 | [L2916](../archive/decisions-history.md#L2916) |
-| D159 | 2026-11-11 | 技能三项（K-b 文件清单 / K-c frontmatter 兼容 / K-d skill_save） | 未知 | [L2932](../archive/decisions-history.md#L2932) |
-| D160 | 2026-11-11 | 提示词搬家（T-d：38 条纯搬家，渲染逐字不变） | 未知 | [L2949](../archive/decisions-history.md#L2949) |
-| D161 | 2026-11-11 | C1-f2 启动接线：锁后、listen 前；脏水线拒绝启动；读写同一版切到 work_items | 未知 | [L2968](../archive/decisions-history.md#L2968) |
-| D162 | 2026-11-11 | C1-g 的 `app.work` v1 直接带 S-c 的 `await`；C1-i 行数上界按 3252 行重估 | 未知 | [L2981](../archive/decisions-history.md#L2981) |
-| D163 | 2026-11-11 | G4b 换 `createTask` 进 0.5.0；`finalizeRun` 的调度账与通知分开 | 未知 | [L2994](../archive/decisions-history.md#L2994) |
-| D164 | 2026-11-11 | 0.4.0 走停机窗口到步骤 6；第 8 步不按副本逐状态全等 | 未知 | [L3006](../archive/decisions-history.md#L3006) |
-| D165 | 2026-11-11 | 生产从 v0.2.0 一次窗口升到 0.6.0；步骤 7 的观察期从这次窗口起算 | 未知 | [L3019](../archive/decisions-history.md#L3019) |
-| D166 | 2026-11-11 | `--cleanup` 的前置只验「旧表每一行都在新账本」（G-57） | 已落地 | [L3033](../archive/decisions-history.md#L3033) |
-| D167 | 2026-11-11 | 0.6.0 窗口三裁定 + 清在途顺序 | 未知 | [L3048](../archive/decisions-history.md#L3048) |
-| D168 | 2026-11-11 | DM 提示词不再常驻近期工单摘要（T-j 落地 D134），易变提示词事实只在冻结点读 | 已落地 | [L3061](../archive/decisions-history.md#L3061) |
-| D169 | 2026-11-11 | 会话可以绑在一台远程机器上执行（R-d / R-f）；`app.thread` 不升版本 | 已落地 | [L3076](../archive/decisions-history.md#L3076) |
-| D170 | 2026-11-11 | 「排队阶段取消」也走唯一终态写口（G-59） | 已落地 | [L3091](../archive/decisions-history.md#L3091) |
-| D171 | 2026-11-11 | 技能索引按会话冻结；非 hidden 超过 30 个只列名字（K-f / K-g / T-l） | 已落地 | [L3104](../archive/decisions-history.md#L3104) |
-| D172 | 2026-11-11 | H4b 按来源会话合并工单/分身回执；先写 receipt，刷桶器交第一条；不进 0.6.0 | 未知 | [L3121](../archive/decisions-history.md#L3121) |
-| D173 | 2026-11-11 | 前端状态收进自写 store，路由用 hash（W-f PR2–PR4） | 已落地 | [L3136](../archive/decisions-history.md#L3136) |
-| D174 | 2026-11-11 | 12 个工具延迟载入 + `tool_search` 常驻（P-d 落地）；MCP 提示词块删除，`env_list` 补做 | 已落地 | [L3158](../archive/decisions-history.md#L3158) |
-| D175 | 2026-11-11 | 定时改用 durable 任务做闹钟：`app.routine` 换掉进程 `setTimeout`（S-d） | 未知 | [L3184](../archive/decisions-history.md#L3184) |
-| D176 | 2026-11-11 | 终态工单 / 分身先进同库回收站，满 7 天再物理删（P-e 前半） | 已落地 | [L3199](../archive/decisions-history.md#L3199) |
-| D177 | 2026-11-11 | 「全部停止」的自调用路径不再等自己：跳过本会话 abort + 工具结果 `terminate`（G-60） | 未知 | [L3217](../archive/decisions-history.md#L3217) |
-| D178 | 2026-11-11 | 线程索引从 `app.thread-index` 文档挪到 `bot.db.thread_index`（P-b，SQL 那一半） | 未知 | [L3231](../archive/decisions-history.md#L3231) |
-| D179 | 2026-11-11 | 删掉 4 个 remote 文件工具，`remote_bash` 留下（R-e） | 未知 | [L3247](../archive/decisions-history.md#L3247) |
-| D180 | 2026-11-11 | uploads 先进回收站再删；把保留天数调小要先确认（P-e 后半） | 未知 | [L3263](../archive/decisions-history.md#L3263) |
-| D181 | 2026-11-11 | `scheduled_tasks.context`：`continue` 复用同一只 routine 会话（S-e） | 未知 | [L3283](../archive/decisions-history.md#L3283) |
-| D182 | 2026-11-11 | `watch`：到点先跑检查，有内容才创建主运行（S-f） | 未知 | [L3300](../archive/decisions-history.md#L3300) |
-| D183 | 2026-11-11 | 定时工具改名 `routine_*`：删 `schedule_task`（S-g） | 未知 | [L3321](../archive/decisions-history.md#L3321) |
-| D184 | 2026-11-12 | G-4 / G-5 / G-6 复核：三条 P1 维持现状，不再单独立项 | 已落地 | [L3338](../archive/decisions-history.md#L3338) |
-| D185 | 2026-11-12 | Host 白名单闸门：DNS rebinding 读不到 GET（G-1a） | 未知 | [L3353](../archive/decisions-history.md#L3353) |
-| D186 | 2026-11-12 | 升级在途闸门：`runtime.db.tasks.kind` 是 JSON 编码的，比较前必须归一化（G-alarm） | 未知 | [L3373](../archive/decisions-history.md#L3373) |
-| D187 | 2026-11-12 | 工单卡片停在「排队中」：`queued→running` 落库了却没人推给 UI | 未知 | [L3387](../archive/decisions-history.md#L3387) |
-| D188 | 2026-11-12 | G-7 用量账本：先落 `usage_daily` / `usage_cursor` 的骨架，采集挂点留给下一段 | 未知 | [L3423](../archive/decisions-history.md#L3423) |
-| D189 | 2026-11-12 | 普通 `send_message` 不许变成一张「进行中」的空卡：`byTaskId` 不是工作 id，没有事实就不画徽标 | 未知 | [L3441](../archive/decisions-history.md#L3441) |
-| D190 | 2026-11-12 | 「继续交代」的判定收窄成 `failed && failureReason === 'turn_limit'`，`completed` 不给入口 | 未知 | [L3460](../archive/decisions-history.md#L3460) |
-| D191 | 2026-11-12 | G-7 用量接口 `GET /api/usage`：一天一行 + 两个派生值不落库，读失败换固定 `code` | 未知 | [L3474](../archive/decisions-history.md#L3474) |
-| D192 | 2026-11-12 | 卡片与详情只消费 `continueAffordance()`：D146 的「继续」就是「继续交代」，合并成一个入口（R-06） | 未知 | [L3491](../archive/decisions-history.md#L3491) |
-| D194 | 2026-11-12 | 备用模型的配置面：`BotConfig.fallbackModel`（R-14 第 1 段） | 未知 | [L3508](../archive/decisions-history.md#L3508) |
-| D195 | 2026-11-12 | 三件拍板：日预算不做、技能页暂缓、删 Bot 做「导出 + 显式勾选连对话删」（R-04 / R-11 / R-17） | 未知 | [L3524](../archive/decisions-history.md#L3524) |
-| D193 | 2026-11-12 | G-7 用量视图：设置 · 「数据」页签里的一个区块，`null` 显示 `—`、`estimated` 带「估算」，独立懒加载 chunk | 未知 | [L3537](../archive/decisions-history.md#L3537) |
-| D196 | 2026-11-12 | Bot 导出：只读 zip 路由，会话经 `thread_index` / `work_items` 反查，`bot.yaml` 白名单重写（R-17 段 1） | 未知 | [L3556](../archive/decisions-history.md#L3556) |
-| D198 | 2026-11-12 | 侧栏未读从 60 秒轮询改成推送：SSE `activity` 事件（R-07 段 1） | 未知 | [L3572](../archive/decisions-history.md#L3572) |
-| D197 | 2026-11-12 | G-7 用量采集接线：三个入口一个差量函数，`afterRun` 钩子 + 两个终态口 | 未知 | [L3590](../archive/decisions-history.md#L3590) |
-| D200 | 2026-11-12 | 侧栏 Bot 状态徽标 + 标题栏未读数 + 摘掉未读轮询（R-08 / R-07 段 2） | 未知 | [L3613](../archive/decisions-history.md#L3613) |
-| D199 | 2026-11-12 | W-j 全局定时任务页：设置里的第 12 个页签，三条动作各一次请求、运行记录只在展开时拉 | 未知 | [L3633](../archive/decisions-history.md#L3633) |
-| D201 | 2026-11-12 | 备用模型真的切了：判据、切换时机、切了之后改哪些东西（G-8 / R-14 段 2） | 未知 | [L3654](../archive/decisions-history.md#L3654) |
-| D204 | 2026-11-12 | 删 Bot 的级联清理：账本侧打标记位、正文侧物理删，同 id 重建不复活（R-17 段 2） | 未知 | [L3682](../archive/decisions-history.md#L3682) |
-| D203 | 2026-11-12 | 工作卡上的「停止这一条」：判定收进 `lib/workStop`，后端一行没改（R-12） | 未知 | [L3708](../archive/decisions-history.md#L3708) |
-| D207 | 2026-11-12 | 开发者视图里的「本轮提示词」：读转录里 provider 收到的那一份，不在前端重拼（R-18 / T-i） | 未知 | [L3739](../archive/decisions-history.md#L3739) |
-| D209 | 2026-11-12 | G-12 的前端入口（R-17 段 3）：导出只认响应头的文件名，删除的「连对话一起删」默认不勾 | 未知 | [L3763](../archive/decisions-history.md#L3763) |
-| D206 | 2026-11-12 | R-16 浏览器冒烟：裸 CDP + 系统 Chrome，找不到浏览器退出码 2，`/health` 200 之后才开浏览器 | 未知 | [L3787](../archive/decisions-history.md#L3787) |
-| D205 | 2026-11-12 | 日志关联：`botId` / `conversationId` / `taskId` / `traceId` 随行 + `logs --work`（R-15） | 未知 | [L3805](../archive/decisions-history.md#L3805) |
-| D210 | 2026-11-12 | T-e 提示词去重不变量：一条门禁盯着「同一句话发两遍」，提示词一个字节没动（T-e） | 未知 | [L3824](../archive/decisions-history.md#L3824) |
-| D212 | 2026-11-12 | T-f 段 1：五个超长工具描述收成中文短句，`spawn_subagent` 的返回值不再下指令 | 未知 | [L3843](../archive/decisions-history.md#L3843) |
-| D208 | 2026-11-12 | 备用模型在设置页可编辑：空值不写键、形状当场拦、保存后回读（G-8 / R-14 段 3） | 未知 | [L3864](../archive/decisions-history.md#L3864) |
-| D202 | 2026-11-12 | 记忆条目的前端解析与后端 `bodyLength` 同源：一条正则、一条流水线（W-l 段 1） | 未知 | [L3894](../archive/decisions-history.md#L3894) |
-| D216 | 2026-11-12 | W-l 段 2：记忆页只读（`MemoryTab`）；journal 的注释在后端剥、倒序在展示层（R-10） | 未知 | [L3912](../archive/decisions-history.md#L3912) |
-| D211 | 2026-11-12 | 「页面刚打开就发消息，助手回复已落库、页面一直停在『正在生成回复…』」：首屏加载只增不删 + `connected` 按 seq 增量补拉 | 未知 | [L3935](../archive/decisions-history.md#L3935) |
-| D214 | 2026-11-12 | 步骤 7 的「旧表每一行都在」加显式数目开关 `--allow-pruned-source=<N>`；`--verify-only` 在 cleaned 库上不再 exit 4 | 未知 | [L3966](../archive/decisions-history.md#L3966) |
-| D215 | 2026-11-12 | T-f 段 2：74 个参数描述补齐、26 条英文工具描述译中文，上游五个只换文字 —— 预算不升反降 | 未知 | [L3984](../archive/decisions-history.md#L3984) |
-| D213 | 2026-11-12 | T-h 的 4 条「选工具」用例落地 + 判据加「关键参数回显」；§3.1 第 7 条改成平台层的脚本化守卫 | 未知 | [L4007](../archive/decisions-history.md#L4007) |
-| D217 | 2026-11-12 | 提示词评测分档：`blocking` 卡门禁、`observational` 只看趋势 —— 判据一个字不放宽 | 未知 | [L4031](../archive/decisions-history.md#L4031) |
-| D218 | 2026-11-13 | 日志按天切分走实例时区（修正 D158.4） | 未知 | [L4054](../archive/decisions-history.md#L4054) |
-| D219 | 2026-11-13 | 技能提升为共享（K-e）：`skill_promote` + 实例共享根 `{data-dir}/skills`，`skill.promote` 永不静默放行（每次审批，显式 deny 仍拒绝） | 未知 | [L4070](../archive/decisions-history.md#L4070) |
+| D123 | 2026-11-09 | 后台回合结束回执的文案：用结构化 `notice` 判别，不再按“跨 Bot 消息”渲染 | 未知 | [L2288](../archive/decisions-history.md#L2288) |
+| D124 | 2026-11-09 | Spec 折叠不是「排版不好看」而是从来没生效：`line-clamp` 对 Markdown 的块级内容无效，改用 `max-height` | 未知 | [L2303](../archive/decisions-history.md#L2303) |
+| D125 | 2026-11-09 | 人类操作者的追加指示进 worker 会话，Bot 的 `message_task` 仍进 dm：显式 `audience` 参数，默认 `bot` | 已被 D131 取代 | [L2326](../archive/decisions-history.md#L2326) |
+| D126 | 2026-11-09 | `update-status` 加进程内缓存（成功 10 分钟 / 失败 60 秒 + 在途去重），侧栏按同节奏提示「可更新」 | 未知 | [L2352](../archive/decisions-history.md#L2352) |
+| D127 | 2026-11-10 | 只拆 ThreadQuery 的只读一半：`transcript` / `transcriptWindow` / `historyPage` / `topics` 搬进 `thread-query.ts`，`transcriptForTask` 留在 `Platform` 等 P1 | 未知 | [L2374](../archive/decisions-history.md#L2374) |
+| D128 | 2026-11-10 | 压缩进行中发消息不再隐藏压缩提示：「选哪条 + 说什么」抽成纯函数，running 期间照旧显示后台压缩 | 未知 | [L2391](../archive/decisions-history.md#L2391) |
+| D129 | 2026-11-10 | `server.ts` 按路由域拆成 `src/routes/*.ts`：每模块只注册路由，共享工具进 `http.ts`，`export { app, platform }` 不动 | 未知 | [L2418](../archive/decisions-history.md#L2418) |
+| D130 | 2026-11-10 | `finish_task` 在 worker 会话里也能宣布：候选判定从「dm」放宽到「这条任务的 dm ∪ 它的 worker 会话」 | 已被 D131 取代 | [L2436](../archive/decisions-history.md#L2436) |
+| D131 | 2026-11-10 | 协作三层正交隔离：传话、工单会话、私有分身 | 未知 | [L2459](../archive/decisions-history.md#L2459) |
+| D132 | 2026-11-10 | 写请求统一过 Origin + Content-Type 闸门（G-1 的第一步），保持监听所有网卡 | 已落地 | [L2483](../archive/decisions-history.md#L2483) |
+| D133 | 2026-11-10 | 私有分身可续用：`spawn_subagent(continueId)` 复用同一会话，运行中等于插话（推翻 D131.3 的「一次性」） | 已落地 | [L2496](../archive/decisions-history.md#L2496) |
+| D134 | 2026-11-10 | 近期工作摘要搬出 DM 提示词（改 D131.2 的「DM 提示里附最近 5 条工单微摘要」） | 已落地 | [L2511](../archive/decisions-history.md#L2511) |
+| D135 | 2026-11-10 | 所有 SQLite 打开点收口到 `src/util/db.ts` 的 `openDb()`：WAL + `busy_timeout=5000` + `foreign_keys`（M-a） | 已落地 | [L2521](../archive/decisions-history.md#L2521) |
+| D136 | 2026-11-11 | `bash` / `remote_bash` 默认超时 600s（`tools.bashTimeoutSec`），超时文案写明「已终止进程组」 | 已落地 | [L2537](../archive/decisions-history.md#L2537) |
+| D137 | 2026-11-10 | 看板热路径查询下推 SQL + 索引（C1-a），索引统一命名 `idx_<table>_<cols>` | 已落地 | [L2549](../archive/decisions-history.md#L2549) |
+| D138 | 2026-11-11 | 升级保险（P-h / G-3 / G-10a）：在途检查 → 备份 → 按需装依赖 → 探活失败自动回滚，全部收在 `runUpgrade()` 里 | 已落地 | [L2568](../archive/decisions-history.md#L2568) |
+| D139 | 2026-11-10 | 新机器的主机密钥默认不自动信任（R-b）：未知主机回 `host_key_unknown` + sha256 指纹，人工核对后才写 known_hosts | 已落地 | [L2586](../archive/decisions-history.md#L2586) |
+| D140 | 2026-11-10 | 工作卡的两个交互取舍：回执行渲染时派生不入库；失败卡不放「重试」 | 未知 | [L2606](../archive/decisions-history.md#L2606) |
+| D141 | 2026-11-10 | 提示词 5 处小修（T-b）：memory-guide 单层标签、删死代码、数据目录用 `PATHS.data`、cwd 行与 agent cwd 同一个值、没挂工作目录的 Bot 用自己的 home（G-2 / C8-7） | 已落地 | [L2617](../archive/decisions-history.md#L2617) |
+| D142 | 2026-11-10 | `bot.yaml` 的 `workspace` 存工作目录 **id**：读取按 path 容错、写入拒绝坏值、迁移把老路径改成 id（不改 id 语义） | 已落地 | [L2635](../archive/decisions-history.md#L2635) |
+| D144 | 2026-11-10 | AGENTS.md 按章节注入（T-k / P-g / C8-3）：导语 + `【必读】` 全文 + 其余只留标题，`AGENTS.local.md` 共用 8,000 字符上限 | 已落地 | [L2650](../archive/decisions-history.md#L2650) |
+| D145 | 2026-11-10 | 前端拆包（W-b）：`PrismLight` 固定语言集 + 9 个重弹窗按需加载 + vendor chunk + 体积预算，`check:web` 改用唯一临时 outDir | 已落地 | [L2669](../archive/decisions-history.md#L2669) |
+| D146 | 2026-11-10 | 撞工具轮次上限要可见、可继续：`failure_reason` 列 + `type:'continue'` + 卡片「继续」（Phase 1 turn-limit） | 已落地 | [L2695](../archive/decisions-history.md#L2695) |
+| D147 | 2026-11-10 | 「全部停止」（C1-c）：显式逐项取消（工单含下游 + 分身），不停定时运行，入口只接受该 Bot 的 DM | 已落地 | [L2716](../archive/decisions-history.md#L2716) |
+| D148 | 2026-11-10 | `report_to_user` 改实现：子会话写上一级 `app.work-progress`、60 秒限频、决定卡的答案存 `work_decisions`（Phase 1 · C1-d） | 已落地 | [L2733](../archive/decisions-history.md#L2733) |
+| D149 | 2026-11-10 | 分身续用与插话（C1-e）：`continueId` 由尖端状态决定两种语义，`app.subagent_run` 升 v2 加 `drain` 与 `migrate()` | 已落地 | [L2750](../archive/decisions-history.md#L2750) |
+| D150 | 2026-11-10 | G-4/G-9：外部内容加机器可读标记 + web_fetch 内网防护（每跳重判 + 解析结果直接用于连接） | 已落地 | [L2770](../archive/decisions-history.md#L2770) |
+| D151 | 2026-11-10 | 定时任务结果直投 + 并发闸门与错过记录（Phase 1 · S-a / S-b） | 未知 | [L2789](../archive/decisions-history.md#L2789) |
+| D152 | 2026-11-10 | 每日备份 + 删 Bot 回收站（Phase 1 · G-5） | 已落地 | [L2816](../archive/decisions-history.md#L2816) |
+| D153 | 2026-11-10 | 崩溃可观测 + `/health` 深检查（Phase 1 · G-6） | 已落地 | [L2836](../archive/decisions-history.md#L2836) |
+| D154 | 2026-11-10 | 首用没有可用模型：空目录 + 结构化错误码 + 引导卡（Phase 1 · G-14） | 已落地 | [L2854](../archive/decisions-history.md#L2854) |
+| D155 | 2026-11-11 | `work_items` 迁移 CLI：默认只报告、退出码矩阵、拒绝已知数据目录、cleanup 新行闸（C1-f 后段） | 未知 | [L2869](../archive/decisions-history.md#L2869) |
+| D156 | 2026-11-11 | 探活不被慢库拖死 + 归档不留半成品 + `VACUUM INTO` 出主线程（Phase 1 · G-34 / G-35 / G-36） | 已落地 | [L2889](../archive/decisions-history.md#L2889) |
+| D157 | 2026-11-11 | 定时任务运行记录：真实运行与 `skipped` 分池保留（Phase 1 · G-46） | 未知 | [L2904](../archive/decisions-history.md#L2904) |
+| D158 | 2026-11-11 | 记忆四项（M-b 检索定位 / M-c 条目元数据 / M-d journal / M-e DM 蒸馏） | 未知 | [L2918](../archive/decisions-history.md#L2918) |
+| D159 | 2026-11-11 | 技能三项（K-b 文件清单 / K-c frontmatter 兼容 / K-d skill_save） | 未知 | [L2934](../archive/decisions-history.md#L2934) |
+| D160 | 2026-11-11 | 提示词搬家（T-d：38 条纯搬家，渲染逐字不变） | 未知 | [L2951](../archive/decisions-history.md#L2951) |
+| D161 | 2026-11-11 | C1-f2 启动接线：锁后、listen 前；脏水线拒绝启动；读写同一版切到 work_items | 未知 | [L2970](../archive/decisions-history.md#L2970) |
+| D162 | 2026-11-11 | C1-g 的 `app.work` v1 直接带 S-c 的 `await`；C1-i 行数上界按 3252 行重估 | 未知 | [L2983](../archive/decisions-history.md#L2983) |
+| D163 | 2026-11-11 | G4b 换 `createTask` 进 0.5.0；`finalizeRun` 的调度账与通知分开 | 未知 | [L2996](../archive/decisions-history.md#L2996) |
+| D164 | 2026-11-11 | 0.4.0 走停机窗口到步骤 6；第 8 步不按副本逐状态全等 | 未知 | [L3008](../archive/decisions-history.md#L3008) |
+| D165 | 2026-11-11 | 生产从 v0.2.0 一次窗口升到 0.6.0；步骤 7 的观察期从这次窗口起算 | 未知 | [L3021](../archive/decisions-history.md#L3021) |
+| D166 | 2026-11-11 | `--cleanup` 的前置只验「旧表每一行都在新账本」（G-57） | 已落地 | [L3035](../archive/decisions-history.md#L3035) |
+| D167 | 2026-11-11 | 0.6.0 窗口三裁定 + 清在途顺序 | 未知 | [L3050](../archive/decisions-history.md#L3050) |
+| D168 | 2026-11-11 | DM 提示词不再常驻近期工单摘要（T-j 落地 D134），易变提示词事实只在冻结点读 | 已落地 | [L3063](../archive/decisions-history.md#L3063) |
+| D169 | 2026-11-11 | 会话可以绑在一台远程机器上执行（R-d / R-f）；`app.thread` 不升版本 | 已落地 | [L3078](../archive/decisions-history.md#L3078) |
+| D170 | 2026-11-11 | 「排队阶段取消」也走唯一终态写口（G-59） | 已落地 | [L3093](../archive/decisions-history.md#L3093) |
+| D171 | 2026-11-11 | 技能索引按会话冻结；非 hidden 超过 30 个只列名字（K-f / K-g / T-l） | 已落地 | [L3106](../archive/decisions-history.md#L3106) |
+| D172 | 2026-11-11 | H4b 按来源会话合并工单/分身回执；先写 receipt，刷桶器交第一条；不进 0.6.0 | 未知 | [L3123](../archive/decisions-history.md#L3123) |
+| D173 | 2026-11-11 | 前端状态收进自写 store，路由用 hash（W-f PR2–PR4） | 已落地 | [L3138](../archive/decisions-history.md#L3138) |
+| D174 | 2026-11-11 | 12 个工具延迟载入 + `tool_search` 常驻（P-d 落地）；MCP 提示词块删除，`env_list` 补做 | 已落地 | [L3160](../archive/decisions-history.md#L3160) |
+| D175 | 2026-11-11 | 定时改用 durable 任务做闹钟：`app.routine` 换掉进程 `setTimeout`（S-d） | 未知 | [L3186](../archive/decisions-history.md#L3186) |
+| D176 | 2026-11-11 | 终态工单 / 分身先进同库回收站，满 7 天再物理删（P-e 前半） | 已落地 | [L3201](../archive/decisions-history.md#L3201) |
+| D177 | 2026-11-11 | 「全部停止」的自调用路径不再等自己：跳过本会话 abort + 工具结果 `terminate`（G-60） | 未知 | [L3219](../archive/decisions-history.md#L3219) |
+| D178 | 2026-11-11 | 线程索引从 `app.thread-index` 文档挪到 `bot.db.thread_index`（P-b，SQL 那一半） | 未知 | [L3233](../archive/decisions-history.md#L3233) |
+| D179 | 2026-11-11 | 删掉 4 个 remote 文件工具，`remote_bash` 留下（R-e） | 未知 | [L3249](../archive/decisions-history.md#L3249) |
+| D180 | 2026-11-11 | uploads 先进回收站再删；把保留天数调小要先确认（P-e 后半） | 未知 | [L3265](../archive/decisions-history.md#L3265) |
+| D181 | 2026-11-11 | `scheduled_tasks.context`：`continue` 复用同一只 routine 会话（S-e） | 未知 | [L3285](../archive/decisions-history.md#L3285) |
+| D182 | 2026-11-11 | `watch`：到点先跑检查，有内容才创建主运行（S-f） | 未知 | [L3302](../archive/decisions-history.md#L3302) |
+| D183 | 2026-11-11 | 定时工具改名 `routine_*`：删 `schedule_task`（S-g） | 未知 | [L3323](../archive/decisions-history.md#L3323) |
+| D184 | 2026-11-12 | G-4 / G-5 / G-6 复核：三条 P1 维持现状，不再单独立项 | 已落地 | [L3340](../archive/decisions-history.md#L3340) |
+| D185 | 2026-11-12 | Host 白名单闸门：DNS rebinding 读不到 GET（G-1a） | 未知 | [L3355](../archive/decisions-history.md#L3355) |
+| D186 | 2026-11-12 | 升级在途闸门：`runtime.db.tasks.kind` 是 JSON 编码的，比较前必须归一化（G-alarm） | 未知 | [L3375](../archive/decisions-history.md#L3375) |
+| D187 | 2026-11-12 | 工单卡片停在「排队中」：`queued→running` 落库了却没人推给 UI | 未知 | [L3389](../archive/decisions-history.md#L3389) |
+| D188 | 2026-11-12 | G-7 用量账本：先落 `usage_daily` / `usage_cursor` 的骨架，采集挂点留给下一段 | 未知 | [L3425](../archive/decisions-history.md#L3425) |
+| D189 | 2026-11-12 | 普通 `send_message` 不许变成一张「进行中」的空卡：`byTaskId` 不是工作 id，没有事实就不画徽标 | 未知 | [L3443](../archive/decisions-history.md#L3443) |
+| D190 | 2026-11-12 | 「继续交代」的判定收窄成 `failed && failureReason === 'turn_limit'`，`completed` 不给入口 | 未知 | [L3462](../archive/decisions-history.md#L3462) |
+| D191 | 2026-11-12 | G-7 用量接口 `GET /api/usage`：一天一行 + 两个派生值不落库，读失败换固定 `code` | 未知 | [L3476](../archive/decisions-history.md#L3476) |
+| D192 | 2026-11-12 | 卡片与详情只消费 `continueAffordance()`：D146 的「继续」就是「继续交代」，合并成一个入口（R-06） | 未知 | [L3493](../archive/decisions-history.md#L3493) |
+| D194 | 2026-11-12 | 备用模型的配置面：`BotConfig.fallbackModel`（R-14 第 1 段） | 未知 | [L3510](../archive/decisions-history.md#L3510) |
+| D195 | 2026-11-12 | 三件拍板：日预算不做、技能页暂缓、删 Bot 做「导出 + 显式勾选连对话删」（R-04 / R-11 / R-17） | 未知 | [L3526](../archive/decisions-history.md#L3526) |
+| D193 | 2026-11-12 | G-7 用量视图：设置 · 「数据」页签里的一个区块，`null` 显示 `—`、`estimated` 带「估算」，独立懒加载 chunk | 未知 | [L3539](../archive/decisions-history.md#L3539) |
+| D196 | 2026-11-12 | Bot 导出：只读 zip 路由，会话经 `thread_index` / `work_items` 反查，`bot.yaml` 白名单重写（R-17 段 1） | 未知 | [L3558](../archive/decisions-history.md#L3558) |
+| D198 | 2026-11-12 | 侧栏未读从 60 秒轮询改成推送：SSE `activity` 事件（R-07 段 1） | 未知 | [L3574](../archive/decisions-history.md#L3574) |
+| D197 | 2026-11-12 | G-7 用量采集接线：三个入口一个差量函数，`afterRun` 钩子 + 两个终态口 | 未知 | [L3592](../archive/decisions-history.md#L3592) |
+| D200 | 2026-11-12 | 侧栏 Bot 状态徽标 + 标题栏未读数 + 摘掉未读轮询（R-08 / R-07 段 2） | 未知 | [L3615](../archive/decisions-history.md#L3615) |
+| D199 | 2026-11-12 | W-j 全局定时任务页：设置里的第 12 个页签，三条动作各一次请求、运行记录只在展开时拉 | 未知 | [L3635](../archive/decisions-history.md#L3635) |
+| D201 | 2026-11-12 | 备用模型真的切了：判据、切换时机、切了之后改哪些东西（G-8 / R-14 段 2） | 未知 | [L3656](../archive/decisions-history.md#L3656) |
+| D204 | 2026-11-12 | 删 Bot 的级联清理：账本侧打标记位、正文侧物理删，同 id 重建不复活（R-17 段 2） | 未知 | [L3684](../archive/decisions-history.md#L3684) |
+| D203 | 2026-11-12 | 工作卡上的「停止这一条」：判定收进 `lib/workStop`，后端一行没改（R-12） | 未知 | [L3710](../archive/decisions-history.md#L3710) |
+| D207 | 2026-11-12 | 开发者视图里的「本轮提示词」：读转录里 provider 收到的那一份，不在前端重拼（R-18 / T-i） | 未知 | [L3741](../archive/decisions-history.md#L3741) |
+| D209 | 2026-11-12 | G-12 的前端入口（R-17 段 3）：导出只认响应头的文件名，删除的「连对话一起删」默认不勾 | 未知 | [L3765](../archive/decisions-history.md#L3765) |
+| D206 | 2026-11-12 | R-16 浏览器冒烟：裸 CDP + 系统 Chrome，找不到浏览器退出码 2，`/health` 200 之后才开浏览器 | 未知 | [L3789](../archive/decisions-history.md#L3789) |
+| D205 | 2026-11-12 | 日志关联：`botId` / `conversationId` / `taskId` / `traceId` 随行 + `logs --work`（R-15） | 未知 | [L3807](../archive/decisions-history.md#L3807) |
+| D210 | 2026-11-12 | T-e 提示词去重不变量：一条门禁盯着「同一句话发两遍」，提示词一个字节没动（T-e） | 未知 | [L3826](../archive/decisions-history.md#L3826) |
+| D212 | 2026-11-12 | T-f 段 1：五个超长工具描述收成中文短句，`spawn_subagent` 的返回值不再下指令 | 未知 | [L3845](../archive/decisions-history.md#L3845) |
+| D208 | 2026-11-12 | 备用模型在设置页可编辑：空值不写键、形状当场拦、保存后回读（G-8 / R-14 段 3） | 未知 | [L3866](../archive/decisions-history.md#L3866) |
+| D202 | 2026-11-12 | 记忆条目的前端解析与后端 `bodyLength` 同源：一条正则、一条流水线（W-l 段 1） | 未知 | [L3896](../archive/decisions-history.md#L3896) |
+| D216 | 2026-11-12 | W-l 段 2：记忆页只读（`MemoryTab`）；journal 的注释在后端剥、倒序在展示层（R-10） | 未知 | [L3914](../archive/decisions-history.md#L3914) |
+| D211 | 2026-11-12 | 「页面刚打开就发消息，助手回复已落库、页面一直停在『正在生成回复…』」：首屏加载只增不删 + `connected` 按 seq 增量补拉 | 未知 | [L3937](../archive/decisions-history.md#L3937) |
+| D214 | 2026-11-12 | 步骤 7 的「旧表每一行都在」加显式数目开关 `--allow-pruned-source=<N>`；`--verify-only` 在 cleaned 库上不再 exit 4 | 未知 | [L3968](../archive/decisions-history.md#L3968) |
+| D215 | 2026-11-12 | T-f 段 2：74 个参数描述补齐、26 条英文工具描述译中文，上游五个只换文字 —— 预算不升反降 | 未知 | [L3986](../archive/decisions-history.md#L3986) |
+| D213 | 2026-11-12 | T-h 的 4 条「选工具」用例落地 + 判据加「关键参数回显」；§3.1 第 7 条改成平台层的脚本化守卫 | 未知 | [L4009](../archive/decisions-history.md#L4009) |
+| D217 | 2026-11-12 | 提示词评测分档：`blocking` 卡门禁、`observational` 只看趋势 —— 判据一个字不放宽 | 未知 | [L4033](../archive/decisions-history.md#L4033) |
+| D218 | 2026-11-13 | 日志按天切分走实例时区（修正 D158.4） | 未知 | [L4056](../archive/decisions-history.md#L4056) |
+| D219 | 2026-11-13 | 技能提升为共享（K-e）：`skill_promote` + 实例共享根 `{data-dir}/skills`，`skill.promote` 永不静默放行（每次审批，显式 deny 仍拒绝） | 未知 | [L4072](../archive/decisions-history.md#L4072) |
+| D220 | 2026-11-13 | 定时任务结构化收尾 `routine_complete` + 送达档 `if_needed`，删除 `[SILENT]`（修订 D122 C3） | 未知 | [L4134](../archive/decisions-history.md#L4134) |
 
 ## 需人工校对
 
@@ -294,22 +295,22 @@ Phase 0 相关条目（D132–D138）按主线上的代码和正文核对。依�
 
 | 编号 | 行 | 状态 | 依据 |
 | --- | ---: | --- | --- |
-| D132 | 2481 | 已落地 | master 已有 src/routes/write-guard.ts。正文没有「状态」行，也没有「未落地」保留语，按主线上的代码判定。 |
-| D133 | 2494 | 已落地 | note 更正：C1-e 已由 PR #133 合入（合并提交 c1ea212），spawn_subagent 现有 continueId 参数；原注记「未落地」已过时。 |
-| D134 | 2509 | 已落地 | P-c/T-j（0.6.0，PR #215）落地 D134：src/runtime/threads.ts 不再调用 recentWorkDigest，DM 提示词改成按需拉取（list_tasks / get_task）；摘要只在冻结点重算的 instructions 里彻底消失。见 D168。 |
-| D135 | 2519 | 已落地 | 正文「状态」已写已落地。master 有 src/util/db.ts 的 openDb()，与正文一致。 |
-| D136 | 2535 | 已落地 | 正文没有「状态」行。master 有 tools.bashTimeoutSec（默认 600）和 src/plugins/tool-timeout.ts，与正文一致。 |
-| D137 | 2547 | 已落地 | 正文「状态」已写已落地。master 的 BotDb.createHotPathIndexes() 与正文一致。 |
-| D138 | 2566 | 已落地 | 正文仍写「已实现，待评审」（写在合并前）。feat/upgrade-guard 已由 PR #98 合入当前 master，src/cli/upgrade-guard.ts 在主线上。原文不改，索引按主线判定为已落地。 |
-| D141 | 2615 | 已落地 | PR #108 已合入（合并提交 64a2143），src/domain/agents-md.ts 之外的五处小修在主线；索引按主线判定。 |
-| D142 | 2633 | 已落地 | PR #112 已合入（合并提交 dc6c632），src/domain/store.ts 的 resolveBotWorkspace 按 path 容错、写入口拒绝坏值、scripts/migrate-workspace-refs.mjs 存在。迁移脚本要发版后手动跑，但决定本身已落地。 |
-| D144 | 2648 | 已落地 | PR #123 已合入（合并提交 8f9b52f），src/domain/agents-md.ts 的 AGENTS_PROMPT_LIMIT=8000 与【必读】注入在主线。 |
-| D145 | 2667 | 已落地 | PR #118 已合入（合并提交 2b83bd9），web/budget.json、web/scripts/budget.mjs、唯一 outDir 的 check:web 都在主线。 |
-| D146 | 2693 | 已落地 | PR #126 已合入（合并提交 1903119），failure_reason 三值与卡片「继续」在主线。 |
-| D147 | 2714 | 已落地 | PR #128 已合入（合并提交 fc47e3a），全部停止的显式逐项取消在主线。 |
-| D148 | 2731 | 已落地 | PR #132 已合入（合并提交 f7b1e04），app.work-progress / work_decisions 在主线。 |
-| D149 | 2748 | 已落地 | PR #133 已合入（合并提交 c1ea212），app.subagent_run v2 与 continueId 在主线。 |
-| D150 | 2768 | 已落地 | PR #136 已合入（合并提交 09c05ef），src/plugins/external-content.ts 与 net-guard.ts 在主线。 |
+| D132 | 2483 | 已落地 | master 已有 src/routes/write-guard.ts。正文没有「状态」行，也没有「未落地」保留语，按主线上的代码判定。 |
+| D133 | 2496 | 已落地 | note 更正：C1-e 已由 PR #133 合入（合并提交 c1ea212），spawn_subagent 现有 continueId 参数；原注记「未落地」已过时。 |
+| D134 | 2511 | 已落地 | P-c/T-j（0.6.0，PR #215）落地 D134：src/runtime/threads.ts 不再调用 recentWorkDigest，DM 提示词改成按需拉取（list_tasks / get_task）；摘要只在冻结点重算的 instructions 里彻底消失。见 D168。 |
+| D135 | 2521 | 已落地 | 正文「状态」已写已落地。master 有 src/util/db.ts 的 openDb()，与正文一致。 |
+| D136 | 2537 | 已落地 | 正文没有「状态」行。master 有 tools.bashTimeoutSec（默认 600）和 src/plugins/tool-timeout.ts，与正文一致。 |
+| D137 | 2549 | 已落地 | 正文「状态」已写已落地。master 的 BotDb.createHotPathIndexes() 与正文一致。 |
+| D138 | 2568 | 已落地 | 正文仍写「已实现，待评审」（写在合并前）。feat/upgrade-guard 已由 PR #98 合入当前 master，src/cli/upgrade-guard.ts 在主线上。原文不改，索引按主线判定为已落地。 |
+| D141 | 2617 | 已落地 | PR #108 已合入（合并提交 64a2143），src/domain/agents-md.ts 之外的五处小修在主线；索引按主线判定。 |
+| D142 | 2635 | 已落地 | PR #112 已合入（合并提交 dc6c632），src/domain/store.ts 的 resolveBotWorkspace 按 path 容错、写入口拒绝坏值、scripts/migrate-workspace-refs.mjs 存在。迁移脚本要发版后手动跑，但决定本身已落地。 |
+| D144 | 2650 | 已落地 | PR #123 已合入（合并提交 8f9b52f），src/domain/agents-md.ts 的 AGENTS_PROMPT_LIMIT=8000 与【必读】注入在主线。 |
+| D145 | 2669 | 已落地 | PR #118 已合入（合并提交 2b83bd9），web/budget.json、web/scripts/budget.mjs、唯一 outDir 的 check:web 都在主线。 |
+| D146 | 2695 | 已落地 | PR #126 已合入（合并提交 1903119），failure_reason 三值与卡片「继续」在主线。 |
+| D147 | 2716 | 已落地 | PR #128 已合入（合并提交 fc47e3a），全部停止的显式逐项取消在主线。 |
+| D148 | 2733 | 已落地 | PR #132 已合入（合并提交 f7b1e04），app.work-progress / work_decisions 在主线。 |
+| D149 | 2750 | 已落地 | PR #133 已合入（合并提交 c1ea212），app.subagent_run v2 与 continueId 在主线。 |
+| D150 | 2770 | 已落地 | PR #136 已合入（合并提交 09c05ef），src/plugins/external-content.ts 与 net-guard.ts 在主线。 |
 
 ## 待人工校对清单
 
@@ -425,67 +426,68 @@ Phase 0 相关条目（D132–D138）按主线上的代码和正文核对。依�
 | D119 | 2209 | 未知 | 没有「状态」行，也没有指向其他编号的整条取代横幅 |
 | D121 | 2241 | 未知 | D131 写明只推翻 D121 的一部分：- 推翻了什么：D54（自主转后台）、D58 里「`message_task` 只能打 DM」那一半、D71（DM 自建 `app.self_run`）、D112 / D114 /… |
 | D122 | 2256 | 未知 | 没有「状态」行，也没有指向其他编号的整条取代横幅 |
-| D123 | 2286 | 未知 | 没有「状态」行，也没有指向其他编号的整条取代横幅 |
-| D124 | 2301 | 未知 | 没有「状态」行，也没有指向其他编号的整条取代横幅 |
-| D126 | 2350 | 未知 | 没有「状态」行，也没有指向其他编号的整条取代横幅 |
-| D127 | 2372 | 未知 | 部分取代，不把整条标成被取代：⚠️ 本条「等 P1 再改 `transcriptForTask`」已被 2026-11-10 D131 收口：它仍留在 `Platform`，但改成读工单会话… |
-| D128 | 2389 | 未知 | 没有「状态」行，也没有指向其他编号的整条取代横幅 |
-| D129 | 2416 | 未知 | 没有「状态」行，也没有指向其他编号的整条取代横幅 |
-| D131 | 2457 | 未知 | D133 写明只推翻 D131 的一部分：- 推翻了什么：D131.3 里「分身一次性、跑完即终态、不可寻址」的那部分，以及 `docs/bot-collaboration-v2.md` 里「分身是一次性自包含子任务」的说… D134 写明只推翻 D131 的一部分：- 推翻了什么：D131.2 最后一句（「DM 提示里附最近 5 条工单微摘要」）。D131.2 其余部分不变。`docs/bot-collaboration-v2.md` 里「更… |
-| D140 | 2604 | 未知 | 正文状态「已定方向（Phase 1 前端 W-g…W-n 按此实现；交互稿见 `docs/refactor/07-web-inte…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D151 | 2787 | 未知 | 正文状态「已实现，待评审（PR [#144]，分支 `feat/scheduler-cards`；规格 `docs/refacto…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D155 | 2867 | 未知 | 正文状态「已实现，待评审（分支 `feat/workitems-cli`；规格 `docs/refactor/01-spec-wo…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D157 | 2902 | 未知 | 正文状态「已实现，待评审」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D158 | 2916 | 未知 | 正文状态「已实现，待评审（分支 `feat/memory-mbe`；规格 `docs/refactor/02-spec-memor…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D159 | 2932 | 未知 | 正文状态「已实现，待评审」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D160 | 2949 | 未知 | 正文状态「已实现，待评审」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D161 | 2968 | 未知 | 没有「状态」行，也没有指向其他编号的整条取代横幅 |
-| D162 | 2981 | 未知 | 没有「状态」行，也没有指向其他编号的整条取代横幅 |
-| D163 | 2994 | 未知 | 没有「状态」行，也没有指向其他编号的整条取代横幅 |
-| D164 | 3006 | 未知 | 没有「状态」行，也没有指向其他编号的整条取代横幅 |
-| D165 | 3019 | 未知 | 没有「状态」行，也没有指向其他编号的整条取代横幅 |
-| D167 | 3048 | 未知 | 没有「状态」行，也没有指向其他编号的整条取代横幅 |
-| D172 | 3121 | 未知 | 正文状态「已定方向（方案，代码未写。索引四档没有「已定方向」，生成结果会落在「未知」）」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D175 | 3184 | 未知 | 正文状态「已实现，待评审（分支 `feat/sd-routine`；规格 `docs/refactor/03-spec-phase…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D177 | 3217 | 未知 | 正文状态「已实现，待评审（分支 `fix/g60-stopall-selflock`；缺陷登记 `docs/refactor/09…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D178 | 3231 | 未知 | 正文状态「已实现，待评审（分支 `pb-thread-index`；规格 `docs/refactor/03-spec-phase…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D179 | 3247 | 未知 | 正文状态「已实现，待评审（分支 `feat/re-remote-tools`；PR #231；规格 `docs/refactor/…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D180 | 3263 | 未知 | 正文状态「已实现，待评审（分支 `pe-uploads`；规格 `docs/refactor/10-spec-phase3.md`…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D181 | 3283 | 未知 | 正文状态「已实现，待评审（分支 `se-context`；规格 `docs/refactor/10-spec-phase3.md`…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D182 | 3300 | 未知 | 正文状态「已实现，待评审（分支 `sf-watch`；规格 `docs/refactor/10-spec-phase3.md` §…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D183 | 3321 | 未知 | 正文状态「已实现，待评审（分支 `sg-routine-tools`；规格 `docs/refactor/10-spec-phas…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D185 | 3353 | 未知 | 正文状态「已实现，待评审（分支 `feat/host-allowlist`；缺口表 `docs/archive/refactor/…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D186 | 3373 | 未知 | 正文状态「已实现，待评审（分支 `fix/inflight-kind-quote`）」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D187 | 3387 | 未知 | 正文状态「已实现，待评审（分支 `fix/task-status-sync`）」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D188 | 3423 | 未知 | 正文状态「已实现，待评审（分支 `feat/usage-daily`；拆单 `docs/specs/remaining-work-…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D189 | 3441 | 未知 | 正文状态「已实现，待评审（分支 `fix/workcard-phantom`）」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D190 | 3460 | 未知 | 正文状态「已实现，待评审（分支 `fix/continue-turn-limit`；R-05 的口径收窄，拆单 `docs/spe…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D191 | 3474 | 未知 | 正文状态「已实现，待评审（分支 `feat/usage-api`；拆单 `docs/specs/remaining-work-pl…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D192 | 3491 | 未知 | 正文状态「已实现，待评审（分支 `feat/work-detail`；R-06，拆单 `docs/specs/remaining-…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D194 | 3508 | 未知 | 正文状态「已实现，待评审（分支 `feat/fallback-model-1`；上游是 `docs/archive/refacto…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D195 | 3524 | 未知 | 正文状态「已决定（PM 执行，无代码改动；拆单文档 §9 的四个待决项一次收口）」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D193 | 3537 | 未知 | 正文状态「已实现，待评审（分支 `feat/usage-ui`；拆单 `docs/specs/remaining-work-pla…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D196 | 3556 | 未知 | 正文状态「已实现，待评审（分支 `feat/bot-export`；D195 第 3 条的前半）」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D198 | 3572 | 未知 | 正文状态「段 1 已实现，待评审（分支 `feat/activity-event`）。段 2（摘掉前端轮询）不在本单：`web/`…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D197 | 3590 | 未知 | 正文状态「已实现，待评审（分支 `feat/usage-wiring`；拆单 `docs/specs/remaining-work…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D200 | 3613 | 未知 | 正文状态「已实现，待评审（分支 `feat/sidebar-status`；拆单 `docs/specs/remaining-wo…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D199 | 3633 | 未知 | 正文状态「已实现，待评审（分支 `feat/schedule-tab`；拆单 `docs/specs/remaining-work…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D201 | 3654 | 未知 | 正文状态「已实现，待评审（分支 `feat/fallback-model-2`；规格 `docs/specs/remaining-…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D204 | 3682 | 未知 | 正文状态「已实现，待评审（分支 `feat/delete-cascade`；拆单 `docs/specs/remaining-wo…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D203 | 3708 | 未知 | 正文状态「已实现，待评审（分支 `feat/stop-single`；拆单 `docs/specs/remaining-work-…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D207 | 3739 | 未知 | 正文状态「已实现，待评审（分支 `feat/prompt-preview`；拆单 `docs/specs/remaining-wo…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D209 | 3763 | 未知 | 正文状态「已实现，待评审（分支 `feat/delete-cascade-ui`；拆单 `docs/specs/remaining…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D206 | 3787 | 未知 | 正文状态「已实现，待评审（分支 `feat/smoke-web`；R-16 / G-13，上游 `docs/refactor/09…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D205 | 3805 | 未知 | 正文状态「已实现，待评审（分支 `feat/log-context`；拆单 `docs/specs/remaining-work-…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D210 | 3824 | 未知 | 正文状态「已实现，待评审（分支 `test/prompt-dedup`；规格 `docs/archive/refactor/08-…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D212 | 3843 | 未知 | 正文状态「已实现，待评审（分支 `feat/tf-tool-desc-1`；T-f 段 1，上游 `docs/archive/re…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D208 | 3864 | 未知 | 正文状态「已实现，待评审（分支 `feat/fallback-model-3`；段 1 = D194、段 2 = D201 已合）」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D202 | 3894 | 未知 | 正文状态「已实现，待评审（分支 `feat/memory-meta`；拆单 R-10 的段 1，记忆页 `MemoryTab` 是…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D216 | 3912 | 未知 | 正文状态「已实现，待评审（分支 `feat/memory-tab` / PR #284；拆单 `docs/specs/remain…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D211 | 3935 | 未知 | 正文状态「已实现，待评审（分支 `fix/lost-reply`；现场来自 PR #275 / D206 的冒烟记录）」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D214 | 3966 | 未知 | 正文状态「已实现，待评审（分支 `feat/allow-pruned-source`，rebase 到 `origin/maste…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D215 | 3984 | 未知 | 正文状态「已实现，待评审（分支 `feat/tf-tool-desc-2`；T-f 段 2，上游 `docs/archive/re…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D213 | 4007 | 未知 | 正文状态「已实现，待评审（分支 `test/th-tool-cases`；T-h，上游 `docs/archive/refacto…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D217 | 4031 | 未知 | 正文状态「已实现，待评审（分支 `test/eval-gate`；T-h 的后续，上游 `docs/ops/prompt-eval…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D218 | 4054 | 未知 | 正文状态「已实现，待评审（分支 `feat/journal-instance-timezone`，PR #291；依赖 #288 …」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
-| D219 | 4070 | 未知 | 正文状态「已实现，待评审（分支 `feat/skill-promote`，基于 `refactor/split-platform`…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D123 | 2288 | 未知 | 没有「状态」行，也没有指向其他编号的整条取代横幅 |
+| D124 | 2303 | 未知 | 没有「状态」行，也没有指向其他编号的整条取代横幅 |
+| D126 | 2352 | 未知 | 没有「状态」行，也没有指向其他编号的整条取代横幅 |
+| D127 | 2374 | 未知 | 部分取代，不把整条标成被取代：⚠️ 本条「等 P1 再改 `transcriptForTask`」已被 2026-11-10 D131 收口：它仍留在 `Platform`，但改成读工单会话… |
+| D128 | 2391 | 未知 | 没有「状态」行，也没有指向其他编号的整条取代横幅 |
+| D129 | 2418 | 未知 | 没有「状态」行，也没有指向其他编号的整条取代横幅 |
+| D131 | 2459 | 未知 | D133 写明只推翻 D131 的一部分：- 推翻了什么：D131.3 里「分身一次性、跑完即终态、不可寻址」的那部分，以及 `docs/bot-collaboration-v2.md` 里「分身是一次性自包含子任务」的说… D134 写明只推翻 D131 的一部分：- 推翻了什么：D131.2 最后一句（「DM 提示里附最近 5 条工单微摘要」）。D131.2 其余部分不变。`docs/bot-collaboration-v2.md` 里「更… |
+| D140 | 2606 | 未知 | 正文状态「已定方向（Phase 1 前端 W-g…W-n 按此实现；交互稿见 `docs/refactor/07-web-inte…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D151 | 2789 | 未知 | 正文状态「已实现，待评审（PR [#144]，分支 `feat/scheduler-cards`；规格 `docs/refacto…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D155 | 2869 | 未知 | 正文状态「已实现，待评审（分支 `feat/workitems-cli`；规格 `docs/refactor/01-spec-wo…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D157 | 2904 | 未知 | 正文状态「已实现，待评审」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D158 | 2918 | 未知 | 正文状态「已实现，待评审（分支 `feat/memory-mbe`；规格 `docs/refactor/02-spec-memor…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D159 | 2934 | 未知 | 正文状态「已实现，待评审」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D160 | 2951 | 未知 | 正文状态「已实现，待评审」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D161 | 2970 | 未知 | 没有「状态」行，也没有指向其他编号的整条取代横幅 |
+| D162 | 2983 | 未知 | 没有「状态」行，也没有指向其他编号的整条取代横幅 |
+| D163 | 2996 | 未知 | 没有「状态」行，也没有指向其他编号的整条取代横幅 |
+| D164 | 3008 | 未知 | 没有「状态」行，也没有指向其他编号的整条取代横幅 |
+| D165 | 3021 | 未知 | 没有「状态」行，也没有指向其他编号的整条取代横幅 |
+| D167 | 3050 | 未知 | 没有「状态」行，也没有指向其他编号的整条取代横幅 |
+| D172 | 3123 | 未知 | 正文状态「已定方向（方案，代码未写。索引四档没有「已定方向」，生成结果会落在「未知」）」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D175 | 3186 | 未知 | 正文状态「已实现，待评审（分支 `feat/sd-routine`；规格 `docs/refactor/03-spec-phase…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D177 | 3219 | 未知 | 正文状态「已实现，待评审（分支 `fix/g60-stopall-selflock`；缺陷登记 `docs/refactor/09…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D178 | 3233 | 未知 | 正文状态「已实现，待评审（分支 `pb-thread-index`；规格 `docs/refactor/03-spec-phase…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D179 | 3249 | 未知 | 正文状态「已实现，待评审（分支 `feat/re-remote-tools`；PR #231；规格 `docs/refactor/…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D180 | 3265 | 未知 | 正文状态「已实现，待评审（分支 `pe-uploads`；规格 `docs/refactor/10-spec-phase3.md`…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D181 | 3285 | 未知 | 正文状态「已实现，待评审（分支 `se-context`；规格 `docs/refactor/10-spec-phase3.md`…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D182 | 3302 | 未知 | 正文状态「已实现，待评审（分支 `sf-watch`；规格 `docs/refactor/10-spec-phase3.md` §…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D183 | 3323 | 未知 | 正文状态「已实现，待评审（分支 `sg-routine-tools`；规格 `docs/refactor/10-spec-phas…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D185 | 3355 | 未知 | 正文状态「已实现，待评审（分支 `feat/host-allowlist`；缺口表 `docs/archive/refactor/…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D186 | 3375 | 未知 | 正文状态「已实现，待评审（分支 `fix/inflight-kind-quote`）」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D187 | 3389 | 未知 | 正文状态「已实现，待评审（分支 `fix/task-status-sync`）」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D188 | 3425 | 未知 | 正文状态「已实现，待评审（分支 `feat/usage-daily`；拆单 `docs/specs/remaining-work-…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D189 | 3443 | 未知 | 正文状态「已实现，待评审（分支 `fix/workcard-phantom`）」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D190 | 3462 | 未知 | 正文状态「已实现，待评审（分支 `fix/continue-turn-limit`；R-05 的口径收窄，拆单 `docs/spe…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D191 | 3476 | 未知 | 正文状态「已实现，待评审（分支 `feat/usage-api`；拆单 `docs/specs/remaining-work-pl…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D192 | 3493 | 未知 | 正文状态「已实现，待评审（分支 `feat/work-detail`；R-06，拆单 `docs/specs/remaining-…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D194 | 3510 | 未知 | 正文状态「已实现，待评审（分支 `feat/fallback-model-1`；上游是 `docs/archive/refacto…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D195 | 3526 | 未知 | 正文状态「已决定（PM 执行，无代码改动；拆单文档 §9 的四个待决项一次收口）」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D193 | 3539 | 未知 | 正文状态「已实现，待评审（分支 `feat/usage-ui`；拆单 `docs/specs/remaining-work-pla…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D196 | 3558 | 未知 | 正文状态「已实现，待评审（分支 `feat/bot-export`；D195 第 3 条的前半）」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D198 | 3574 | 未知 | 正文状态「段 1 已实现，待评审（分支 `feat/activity-event`）。段 2（摘掉前端轮询）不在本单：`web/`…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D197 | 3592 | 未知 | 正文状态「已实现，待评审（分支 `feat/usage-wiring`；拆单 `docs/specs/remaining-work…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D200 | 3615 | 未知 | 正文状态「已实现，待评审（分支 `feat/sidebar-status`；拆单 `docs/specs/remaining-wo…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D199 | 3635 | 未知 | 正文状态「已实现，待评审（分支 `feat/schedule-tab`；拆单 `docs/specs/remaining-work…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D201 | 3656 | 未知 | 正文状态「已实现，待评审（分支 `feat/fallback-model-2`；规格 `docs/specs/remaining-…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D204 | 3684 | 未知 | 正文状态「已实现，待评审（分支 `feat/delete-cascade`；拆单 `docs/specs/remaining-wo…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D203 | 3710 | 未知 | 正文状态「已实现，待评审（分支 `feat/stop-single`；拆单 `docs/specs/remaining-work-…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D207 | 3741 | 未知 | 正文状态「已实现，待评审（分支 `feat/prompt-preview`；拆单 `docs/specs/remaining-wo…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D209 | 3765 | 未知 | 正文状态「已实现，待评审（分支 `feat/delete-cascade-ui`；拆单 `docs/specs/remaining…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D206 | 3789 | 未知 | 正文状态「已实现，待评审（分支 `feat/smoke-web`；R-16 / G-13，上游 `docs/refactor/09…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D205 | 3807 | 未知 | 正文状态「已实现，待评审（分支 `feat/log-context`；拆单 `docs/specs/remaining-work-…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D210 | 3826 | 未知 | 正文状态「已实现，待评审（分支 `test/prompt-dedup`；规格 `docs/archive/refactor/08-…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D212 | 3845 | 未知 | 正文状态「已实现，待评审（分支 `feat/tf-tool-desc-1`；T-f 段 1，上游 `docs/archive/re…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D208 | 3866 | 未知 | 正文状态「已实现，待评审（分支 `feat/fallback-model-3`；段 1 = D194、段 2 = D201 已合）」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D202 | 3896 | 未知 | 正文状态「已实现，待评审（分支 `feat/memory-meta`；拆单 R-10 的段 1，记忆页 `MemoryTab` 是…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D216 | 3914 | 未知 | 正文状态「已实现，待评审（分支 `feat/memory-tab` / PR #284；拆单 `docs/specs/remain…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D211 | 3937 | 未知 | 正文状态「已实现，待评审（分支 `fix/lost-reply`；现场来自 PR #275 / D206 的冒烟记录）」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D214 | 3968 | 未知 | 正文状态「已实现，待评审（分支 `feat/allow-pruned-source`，rebase 到 `origin/maste…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D215 | 3986 | 未知 | 正文状态「已实现，待评审（分支 `feat/tf-tool-desc-2`；T-f 段 2，上游 `docs/archive/re…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D213 | 4009 | 未知 | 正文状态「已实现，待评审（分支 `test/th-tool-cases`；T-h，上游 `docs/archive/refacto…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D217 | 4033 | 未知 | 正文状态「已实现，待评审（分支 `test/eval-gate`；T-h 的后续，上游 `docs/ops/prompt-eval…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D218 | 4056 | 未知 | 正文状态「已实现，待评审（分支 `feat/journal-instance-timezone`，PR #291；依赖 #288 …」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D219 | 4072 | 未知 | 正文状态「已实现，待评审（分支 `feat/skill-promote`，基于 `refactor/split-platform`…」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |
+| D220 | 4134 | 未知 | 正文状态「已实现，待评审（分支 `feat/routine-notify`，草稿 PR #299）」对不上四档（已落地 / 已被取代 / 已废弃 / 未知） |

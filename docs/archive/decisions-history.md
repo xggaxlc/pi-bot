@@ -2275,6 +2275,8 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 #### C3 定时任务的「静默」：空正文 / `[SILENT]` 就不投递
 
+> **已被 D220 取代（仅 C3 这一段）**：`[SILENT]` 记号已删除，改为 `routine_complete({ notify, summary })` 结构化收尾；C1 / C2 不受影响。下文保留原样作为历史。
+
 - **语义**：`completed && result.trim() === ''` → **不投递**；整条正文（trim 后）等于 `[SILENT]`（大小写不敏感）→ 同样不投递；**失败/超时/取消一律投递**（定时任务存在的意义就是让异常被看见）。任何其它正文原样投递。
 - **记录不变**：run 行照常写 `status='completed'`、`result: ''`、`completedAt`；`notifiedAt` 保持 `null` —— "没有通知过"就是这轮的事实，不是待补的坑（崩溃恢复只重投 `failed` 的 run，因此不会被反复重投）。
 - **删掉兜底文案**：`notifyOwningBot` 原本把空正文替换成「（定时任务执行完成，未返回正文）」再投递。空就是空，不编文字。
@@ -4128,3 +4130,32 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
   （评审修正，同日：第 4 条从「覆盖成 `deny` 也强制 `ask`」改为「只把 `allow` 改回 `ask`，显式 `deny` 保持拒绝」；第 3 / 5 条加入审批前的只读预检；`skill_events.op` 用真正的 `'promote'`。）
 - **回滚**：revert。回滚后 `{data-dir}/skills` 里已经提升的技能不会再被读到（旧代码只认两处来源），**不要删**这个目录和 `{data-dir}/skill-backups/`，它们是用户的技能和备份。`skill_events` 里 `op = promote` 的行留着即可，旧代码不读。
+
+### D220. 定时任务结构化收尾 `routine_complete` + 送达档 `if_needed`，删除 `[SILENT]`（修订 D122 C3）
+
+- **日期**：2026-11-13
+- **状态**：已实现，待评审（分支 `feat/routine-notify`，草稿 PR #299）
+- **背景**：
+  - D122 C3 让模型「整条只写 `[SILENT]`」表达没事。实际模型常写成「无待处理反馈」「一切正常」这类句子，平台按正文投递，于是主对话每轮一张「一切正常」的卡；靠一个文本记号表达协议太魔法，也没法校验。
+  - 定时任务的 worker 里如果去做复杂修复，常常半小时都做不完；计划又是半小时一次，上一轮还没修完下一轮就来了，长活叠在一起。所以 worker 只该**检查 + 汇报**，修复交给主对话里的 Bot。
+- **决定**：
+  1. **删除 `[SILENT]`**：不留别名、不做兼容，它现在就是普通正文。成功且正文 trim 后为空 = 静默；失败 / 超时 / 取消一律投递。
+  2. **新工具 `routine_complete({ notify: boolean, summary: string })`**：
+     - 只在 `sched:` 执行会话（主运行与 watch 检查）的请求体里出现（独立扩展 `routine-worker`，不进 `PLUGIN_META`，其它场景提示词快照不变）；别处调用直接报错。
+     - 平台读**工具结果的 `details`**（最后一条成功的），不是模型写的句子：本次执行的 `result = summary`，`notify` 写入运行行 `meta.notify`。
+     - 投递真值表：非 `completed` → 投递；`notify:false` → 不投；`notify:true` → 投；没调工具 → 空正文不投、非空正文投（fail open，忘了调工具不能吞掉真问题）。不做任何 NLP 猜测。
+     - worker 提示词改为「只做简短检查和汇报，不在这里做耗时修复」。
+  3. **新送达档 `if_needed`（「有问题才通知」）**：需要投递时写卡片并叫醒主 Bot；不需要时主对话零消息。**新建计划默认 `if_needed`；已有计划不迁移**（仍是 `card` / `wake`）。创建 / 编辑弹窗、设置页、汇报卡片底栏三档文案分开。叫醒提示词改为：在主对话里修，耗时的开后台任务或分身，不要把长活放回定时任务、也不要再次执行这次巡检。
+  4. **上一次跟进还在进行时不重复叫醒**（只对计划自动触发；手动「立即运行」照常投递）：
+     - 判据：同计划最近一次叫醒过的运行（`meta.wake_requested_at`），它的叫醒 input（`sched-notify:<runId>` 及 `:re`）还 `queued` / `placed`，或已答完但那一轮 `assign_task`（`details.taskId`）/ `spawn_subagent`（`details.runId`）派出的活还 `queued` / `running`。
+     - 主对话在和用户聊别的**不算**：只看那条叫醒 input 自己和它派出的活。
+     - 命中时：新巡检照跑、照写执行记录，但不发卡片、不叫醒，运行行记 `meta.followup_suppressed_by` / `followup_suppressed_reason`，回执从 `required` 改为 `waived`（回执巡检不会补发）。读状态出错按「不在进行」处理（宁可多一张卡）。
+  5. **叫醒后不留空气泡**：只有空白的 assistant 正文按空处理（后端投影交 `''`，前端渲染判定与过程组都 trim）；流式占位气泡不受影响。
+  6. **watch**：同样不认 `[SILENT]`；检查 `notify:false` 或空正文 → 不开主运行（检查行记 summary 与 notify）；`notify:true` 或没调工具但有正文 → 开主运行。
+- **为什么 worker 不做长修复**：定时 worker 是每轮新建的短会话，墙钟与并发名额都按「一次检查」设计；长修复会跨过下一个触发点，和下一轮重叠（被 `overlap` 跳过或抢并发名额），修复的上下文也随 worker 会话归档而丢失。主对话有完整上下文、能派后台任务 / 分身、用户也看得见，所以修复放在那里；配合第 4 条，修复进行中不会被新的巡检反复叫醒。
+- **取舍**：
+  - 抑制只对计划自动触发生效；在途判定依赖叫醒提交状态与派活工具的结构化 `details`，主对话里用别的方式（比如 bash 后台进程）做的长活看不见。
+  - 设置页 / 弹窗遇到不认识的 `deliver` 值按 `wake` 显示（与后端读库同一口径）。
+- **验证**：新增 `test/routine-notify.test.ts`（真值表与在途纯函数、工具只在 `sched:` 可用、`notify:false` 时 DM 零条目、`if_needed` 卡片 + 叫醒、在途不重复叫醒 + 回执 waived + 结束后恢复、主对话聊别的不算在途、空气泡、三档 UI 文案、src / prompts 无 `[SILENT]` 特判）；改写 `scheduler` / `scheduler-cards` / `watch-check` / `watch-gate-race` / `usage-wiring` / `delivery-ledger` / `delivery-batch-flush` / `prompt-move` 中依赖 `[SILENT]` 与旧默认的断言；prompt 快照只有 routine 场景变化（多一个工具），在预算内。
+- **回滚**：revert。已写入的 `deliver = 'if_needed'` 行旧代码读成 `wake`（旧读库对未知值的回落），行为是「每次有结果都卡片 + 叫醒」；如需精确恢复先 `UPDATE scheduled_tasks SET deliver = 'card' WHERE deliver = 'if_needed';`。`meta.notify` / `wake_requested_at` / `followup_suppressed_*` 旧代码不读，留着即可。
+
