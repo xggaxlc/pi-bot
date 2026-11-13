@@ -1,0 +1,323 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after } from 'node:test';
+
+/**
+ * K-e / D219：`skill_promote` 把本 Bot 的私有技能**复制**到实例共享根 `{data-dir}/skills`。
+ *
+ * 审批走真的 security 插件钩子（`createSecurityPlugin(...).hooks[0].handlers.beforeTool`）+ 真的审批队列
+ * （`platform.listApprovals` / `decideApproval`），执行走真的工具 `execute` —— 和 harness 里的顺序一样：钩子放行了
+ * 才轮到 `execute`。所有路径都在临时 `HOME` / `PI_BOT_DATA` 下，真实的 `~/.agents/skills` 碰不到。
+ */
+const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-skill-promote-'));
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-skill-promote-home-'));
+process.env.PI_BOT_DATA = data;
+process.env.HOME = home;
+process.env.PI_BOT_NO_SERVE = '1';
+
+const { createSkillsPlugin } = await import('../src/plugins/skills.js');
+const { createSecurityPlugin } = await import('../src/plugins/security.js');
+const { botSkillsDir, PATHS } = await import('../src/config.js');
+const { Platform } = await import('../src/runtime/platform.js');
+const { saveSecurityPolicy, effectiveRules, SECURITY_PRESETS } = await import('../src/domain/security.js');
+
+const platform = new Platform();
+await platform.start();
+
+after(async () => {
+  saveSecurityPolicy({ preset: 'standard' });
+  await platform.stop();
+  fs.rmSync(data, { recursive: true, force: true });
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+const author = platform.store.createBot({ name: 'Author' });
+const reader = platform.store.createBot({ name: 'Reader' });
+const authorDm = await platform.ensureDmThread(author.id);
+const conversationId = String(authorDm.id);
+const privateRoot = botSkillsDir(author.id);
+const sharedRoot = PATHS.skills;
+const agentsRoot = path.join(home, '.agents', 'skills');
+
+function writeTree(root: string, files: Record<string, string>): void {
+  for (const [relative, content] of Object.entries(files)) {
+    const target = path.join(root, ...relative.split('/'));
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, content, 'utf-8');
+  }
+}
+
+/** relative path → content of every regular file under `root`; `{}` when it does not exist. */
+function readTree(root: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const walk = (dir: string, prefix: string) => {
+    if (!fs.existsSync(dir)) return;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const absolute = path.join(dir, entry.name);
+      const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) walk(absolute, relative);
+      else if (entry.isFile()) out[relative] = fs.readFileSync(absolute, 'utf-8');
+    }
+  };
+  walk(root, '');
+  return out;
+}
+
+const skillMd = (name: string, text: string) => ['---', `name: ${name}`, `description: ${text}`, '---', '', `# ${text}`, ''].join('\n');
+
+const PRIVATE_V1 = {
+  'SKILL.md': skillMd('deploy-flow', '发版流程 v1'),
+  'scripts/run.sh': '#!/bin/sh\necho v1\n',
+  'notes/old.md': '旧笔记\n',
+};
+writeTree(path.join(privateRoot, 'deploy-flow'), PRIVATE_V1);
+// The same name in ~/.agents/skills: an instance-shared copy must win it, and must never touch it.
+const AGENTS_COPY = { 'SKILL.md': skillMd('deploy-flow', 'agents 里的那份') };
+writeTree(path.join(agentsRoot, 'deploy-flow'), AGENTS_COPY);
+// Only in agents: not this bot's private skill, so it cannot be promoted.
+writeTree(path.join(agentsRoot, 'agents-only'), { 'SKILL.md': skillMd('agents-only', '只在 agents') });
+
+type ToolResult = { output: Array<{ text?: string }>; isError?: boolean; details?: Record<string, unknown> };
+const fakeApi = { conversationId: Number(conversationId), snapshot: async () => ({ botId: author.id }) } as never;
+const skillsPlugin = createSkillsPlugin(platform as never);
+const promoteTool = skillsPlugin.tools!.find((tool) => tool.name === 'skill_promote')!;
+const execute = promoteTool.execute as unknown as (args: Record<string, unknown>, api: unknown, ctx: unknown) => Promise<ToolResult>;
+const securityPlugin = createSecurityPlugin(platform as never);
+const beforeTool = (securityPlugin.hooks![0].handlers as {
+  beforeTool: (call: { id: string; name: string; arguments: Record<string, unknown> }, api: unknown) => Promise<{ block?: string } | undefined>;
+}).beforeTool;
+
+let callSeq = 0;
+/**
+ * One `skill_promote` call the way the harness runs it: the security hook first (it raises the approval card and
+ * waits), `execute` only when the hook let it through. `decide` answers the card the moment it appears.
+ */
+async function promoteThroughGate(
+  args: Record<string, unknown>,
+  decide: 'allow' | 'deny' | 'always',
+): Promise<{ asked: boolean; blocked?: string; result?: ToolResult }> {
+  callSeq += 1;
+  const before = new Set(platform.listApprovals('pending').map((approval) => approval.id));
+  let asked = false;
+  const answering = (async () => {
+    for (let i = 0; i < 200; i += 1) {
+      const fresh = platform.listApprovals('pending').find((approval) => !before.has(approval.id));
+      if (fresh) {
+        asked = true;
+        assert.equal(fresh.capability, 'skill.promote');
+        assert.equal(fresh.tool, 'skill_promote');
+        platform.decideApproval(fresh.id, decide);
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  })();
+  const verdict = await beforeTool(
+    { id: `call-${callSeq}`, name: 'skill_promote', arguments: args },
+    { conversationId: Number(conversationId), taskId: `task-${callSeq}` },
+  );
+  await answering;
+  if (verdict?.block) return { asked, blocked: verdict.block };
+  return { asked, result: await execute(args, fakeApi, undefined) };
+}
+
+const promoteEvents = () => platform.db.listSkillEvents(author.id).filter((event) => event.op === 'promote');
+const textOf = (result: ToolResult | undefined) => result?.output[0]?.text ?? '';
+
+test('skill.promote 在三个预设下都是 ask；open + Bot 覆盖 allow / deny 之后仍强制 ask', () => {
+  for (const preset of ['strict', 'standard', 'open'] as const) {
+    assert.equal(SECURITY_PRESETS[preset]['skill.promote'], 'ask', `${preset} 预设`);
+    assert.equal(effectiveRules({ preset }).rules['skill.promote'], 'ask', `${preset} 生效规则`);
+    for (const forced of ['allow', 'deny'] as const) {
+      const override = { preset: 'open' as const, rules: { 'skill.promote': forced } };
+      assert.equal(effectiveRules({ preset }, override).rules['skill.promote'], 'ask', `${preset} + 覆盖 ${forced}`);
+    }
+  }
+});
+
+test('evaluateCall：open、Bot 规则 allow、Bot「不审批」都仍是 ask，capabilityOf 映射到 skill.promote', async () => {
+  const ask = async () =>
+    platform.evaluateCall({ conversationId, taskId: 't-eval', tool: 'skill_promote', args: { name: 'deploy-flow', overwrite: true } });
+
+  saveSecurityPolicy({ preset: 'open' });
+  let verdict = await ask();
+  assert.equal(verdict.decision, 'ask');
+  assert.equal(verdict.capability, 'skill.promote');
+  assert.match(verdict.reason, /deploy-flow/);
+  assert.match(verdict.reason, /覆盖同名共享技能/);
+
+  saveSecurityPolicy({ preset: 'standard' });
+  const original = platform.store.getBot(author.id)!;
+  platform.store.saveBot({ ...original, security: { rules: { 'skill.promote': 'allow' } } });
+  verdict = await ask();
+  assert.equal(verdict.decision, 'ask', 'Bot 覆盖 allow 仍要审批');
+
+  platform.store.saveBot({ ...platform.store.getBot(author.id)!, approvalMode: 'off' });
+  verdict = await ask();
+  assert.equal(verdict.decision, 'ask', 'Bot「不审批」也不能改成 allow');
+
+  platform.store.saveBot({ ...original });
+});
+
+test('拒绝：钩子拦下，execute 不运行，实例共享根一字不写，也没有审计行', async () => {
+  saveSecurityPolicy({ preset: 'open' });
+  const outcome = await promoteThroughGate({ name: 'deploy-flow' }, 'deny');
+  assert.equal(outcome.asked, true, 'open 预设下也弹了审批');
+  assert.ok(outcome.blocked, '被拦下');
+  assert.match(outcome.blocked!, /skill\.promote/);
+  assert.equal(fs.existsSync(sharedRoot), false, '共享根连目录都没建');
+  assert.equal(fs.existsSync(PATHS.skillBackups), false);
+  assert.equal(promoteEvents().length, 0);
+});
+
+test('通过（open 预设下）：整目录复制进实例共享根，私有副本不动，agents 不动，审计一行不存正文', async () => {
+  saveSecurityPolicy({ preset: 'open' });
+  const outcome = await promoteThroughGate({ name: 'deploy-flow' }, 'allow');
+  assert.equal(outcome.asked, true);
+  assert.equal(outcome.blocked, undefined);
+  const result = outcome.result!;
+  assert.equal(result.isError, undefined, textOf(result));
+
+  assert.deepEqual(readTree(path.join(sharedRoot, 'deploy-flow')), PRIVATE_V1, '共享副本与私有逐字节相同');
+  assert.deepEqual(readTree(path.join(privateRoot, 'deploy-flow')), PRIVATE_V1, '私有副本保留、未改动');
+  assert.deepEqual(readTree(path.join(agentsRoot, 'deploy-flow')), AGENTS_COPY, '~/.agents/skills 未改动');
+
+  const text = textOf(result);
+  assert.match(text, /实例共享技能目录/);
+  assert.match(text, /本 Bot 仍优先用私有副本/);
+  assert.match(text, /其他 Bot 用共享版/);
+  assert.match(text, /需要用户自己删除或改名私有目录/);
+  assert.match(text, /~\/\.agents\/skills 里也有同名技能/);
+
+  const events = promoteEvents();
+  assert.equal(events.length, 1);
+  assert.equal(events[0].name, 'deploy-flow');
+  assert.equal(events[0].overwrite, 0);
+  assert.doesNotMatch(events[0].summary, /echo v1|# 发版流程/, '审计不存正文');
+
+  // 另一个 Bot：看得到实例共享那份（它盖住了 agents 的同名技能）。
+  const seen = platform.listSkills(reader.id).find((skill) => skill.name === 'deploy-flow');
+  assert.equal(seen?.source, 'shared');
+  // 本 Bot：仍是私有那份。
+  assert.equal(platform.listSkills(author.id).find((skill) => skill.name === 'deploy-flow')?.source, 'bot');
+
+  const catalog = platform.skillCatalog(reader.id);
+  const entries = catalog.shared.filter((entry) => entry.name === 'deploy-flow');
+  assert.deepEqual(entries.map((entry) => entry.source), ['shared', 'agents'], '实例共享排在 agents 前');
+  assert.equal(entries[0].overriddenBy, undefined);
+  assert.equal(entries[1].overriddenBy, 'deploy-flow');
+  assert.equal(entries[1].overriddenBySource, 'shared');
+  assert.equal(catalog.roots.shared, sharedRoot);
+  assert.equal(catalog.roots.agents, agentsRoot);
+});
+
+test('共享根已有同名、没有 overwrite：审批后拒绝，共享根和备份目录都不动', async () => {
+  saveSecurityPolicy({ preset: 'standard' });
+  const before = readTree(sharedRoot);
+  const outcome = await promoteThroughGate({ name: 'deploy-flow' }, 'allow');
+  assert.equal(outcome.asked, true);
+  assert.equal(outcome.result?.isError, true);
+  assert.match(textOf(outcome.result), /overwrite: true/);
+  assert.deepEqual(readTree(sharedRoot), before);
+  assert.equal(fs.existsSync(path.join(PATHS.skillBackups, 'promote')), false);
+  assert.equal(promoteEvents().length, 1);
+});
+
+test('「始终允许」对 skill.promote 不生效：这次放行，不写进 Bot 规则，下一次照样问', async () => {
+  saveSecurityPolicy({ preset: 'standard' });
+  writeTree(path.join(privateRoot, 'second-skill'), { 'SKILL.md': skillMd('second-skill', '第二个') });
+  writeTree(path.join(privateRoot, 'third-skill'), { 'SKILL.md': skillMd('third-skill', '第三个') });
+
+  const first = await promoteThroughGate({ name: 'second-skill' }, 'always');
+  assert.equal(first.asked, true);
+  assert.equal(first.result?.isError, undefined, textOf(first.result));
+  assert.equal(platform.store.getBot(author.id)!.security?.rules?.['skill.promote'], undefined, '没写进 bot.yaml');
+  const decided = platform.listApprovals().find((approval) => approval.capability === 'skill.promote' && approval.status === 'allowed');
+  assert.ok(decided);
+
+  const second = await promoteThroughGate({ name: 'third-skill' }, 'allow');
+  assert.equal(second.asked, true, '第二次仍然弹审批');
+  assert.equal(second.result?.isError, undefined, textOf(second.result));
+});
+
+test('overwrite: true：审批通过后先把旧目录备份到技能根以外，再替换，并返回改动摘要', async () => {
+  saveSecurityPolicy({ preset: 'standard' });
+  const oldShared = readTree(path.join(sharedRoot, 'deploy-flow'));
+  const PRIVATE_V2 = {
+    'SKILL.md': skillMd('deploy-flow', '发版流程 v2'),
+    'scripts/run.sh': '#!/bin/sh\necho v1\n',
+    'scripts/check.sh': '#!/bin/sh\necho check\n',
+  };
+  fs.rmSync(path.join(privateRoot, 'deploy-flow'), { recursive: true });
+  writeTree(path.join(privateRoot, 'deploy-flow'), PRIVATE_V2);
+
+  // Denied first: even with overwrite, nothing is backed up or replaced.
+  const denied = await promoteThroughGate({ name: 'deploy-flow', overwrite: true }, 'deny');
+  assert.ok(denied.blocked);
+  assert.deepEqual(readTree(path.join(sharedRoot, 'deploy-flow')), oldShared);
+  assert.equal(fs.existsSync(path.join(PATHS.skillBackups, 'promote')), false, '拒绝时没有备份');
+
+  const outcome = await promoteThroughGate({ name: 'deploy-flow', overwrite: true }, 'allow');
+  const result = outcome.result!;
+  assert.equal(result.isError, undefined, textOf(result));
+  assert.deepEqual(readTree(path.join(sharedRoot, 'deploy-flow')), PRIVATE_V2, '共享副本换成新版（没点名的旧文件不留）');
+
+  const backup = String(result.details?.backup ?? '');
+  assert.ok(backup.startsWith(path.join(PATHS.skillBackups, 'promote', 'deploy-flow-')), backup);
+  assert.ok(!backup.startsWith(sharedRoot + path.sep), '备份不在共享根里');
+  assert.deepEqual(readTree(backup), oldShared, '备份是旧版原样');
+
+  const text = textOf(result);
+  assert.match(text, /旧版已备份到/);
+  assert.match(text, /新增 scripts\/check\.sh/);
+  assert.match(text, /修改 SKILL\.md/);
+  assert.match(text, /删除 notes\/old\.md/);
+  assert.match(text, /未变 1 个/);
+
+  // 备份不会被当成技能：只有原来的那几个名字。
+  const sharedNames = platform.skillCatalog(reader.id).shared.filter((entry) => entry.source === 'shared').map((entry) => entry.name);
+  assert.deepEqual(sharedNames.sort(), ['deploy-flow', 'second-skill', 'third-skill']);
+  const last = promoteEvents()[0];
+  assert.equal(last.overwrite, 1);
+  assert.match(last.summary, /旧版备份到/);
+  assert.equal(fs.readdirSync(PATHS.skillBackups).includes('.staging'), false, '暂存目录清掉了');
+});
+
+test('拒写：不是本 Bot 的私有技能、名字不合法、技能里有符号链接、共享根 / 目标是符号链接', () => {
+  const promote = (name: string, overwrite = false) => platform.promoteSkill({ botId: author.id, name, overwrite });
+  const sharedBefore = readTree(sharedRoot);
+
+  let result = promote('agents-only');
+  assert.equal(result.ok, false);
+  assert.equal(result.ok === false && result.reason, 'missing');
+  result = promote('../etc');
+  assert.equal(result.ok === false && result.reason, 'invalid-name');
+
+  writeTree(path.join(privateRoot, 'linky'), { 'SKILL.md': skillMd('linky', '带链接') });
+  fs.writeFileSync(path.join(home, 'outside.txt'), '技能目录外的文件\n');
+  fs.symlinkSync(path.join(home, 'outside.txt'), path.join(privateRoot, 'linky', 'leak.txt'));
+  result = promote('linky');
+  assert.equal(result.ok === false && result.reason, 'symlink');
+
+  writeTree(path.join(privateRoot, 'target-link'), { 'SKILL.md': skillMd('target-link', '目标是链接') });
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-skill-promote-elsewhere-'));
+  fs.symlinkSync(elsewhere, path.join(sharedRoot, 'target-link'));
+  result = promote('target-link', true);
+  assert.equal(result.ok === false && result.reason, 'symlink');
+  assert.deepEqual(fs.readdirSync(elsewhere), [], '链接指向的目录没被写');
+  fs.rmSync(path.join(sharedRoot, 'target-link'));
+
+  // The whole shared root as a symlink.
+  const moved = `${sharedRoot}-real`;
+  fs.renameSync(sharedRoot, moved);
+  fs.symlinkSync(moved, sharedRoot);
+  result = promote('second-skill', true);
+  assert.equal(result.ok === false && result.reason, 'symlink');
+  fs.rmSync(sharedRoot);
+  fs.renameSync(moved, sharedRoot);
+  fs.rmSync(elsewhere, { recursive: true, force: true });
+
+  assert.deepEqual(readTree(sharedRoot), sharedBefore, '所有拒写都没动共享根');
+});

@@ -7,6 +7,7 @@ import type { MemoryConfig } from '../memory/config.js';
 import type { Decision } from '../domain/security.js';
 import type { Skill, SkillFileListing, SkillFileReadResult, SkillReadResult } from '../domain/skills.js';
 import type { SkillSaveInput, SkillSaveResult } from '../domain/skill-save.js';
+import type { SkillPromoteInput, SkillPromoteResult } from '../domain/skill-promote.js';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
 import type { EventBus } from './events.js';
@@ -229,6 +230,11 @@ export interface PluginServices {
    * shared root, never deletes a file it was not given; returns the reason instead of throwing.
    */
   saveSkill(input: SkillSaveInput & { botId: string; conversationId?: string }): SkillSaveResult;
+  /**
+   * Copy one of this bot's private skills into the instance-shared root (D219) and log one `skill_events` row
+   * (op `promote`). Called only after the `skill.promote` approval; the private copy is never touched.
+   */
+  promoteSkill(input: SkillPromoteInput & { botId: string; conversationId?: string }): SkillPromoteResult;
 
   /** Expand a memory_search hit: a window of a conversation around one entry. */
   sessionRead(input: {

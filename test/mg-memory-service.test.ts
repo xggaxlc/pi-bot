@@ -84,7 +84,7 @@ const PLATFORM_PUBLIC = [
   'listApprovals', 'listScheduledTaskRuns', 'listScheduledTasks', 'listSkillFiles',
   'listSkills', 'listThreads', 'liveState', 'markGlobal',
   'markTaskDriver', 'memoryView', 'messageTask', 'pauseScheduledTask',
-  'previewStopAll', 'probeEnvironment', 'promptPreview', 'purgeBotConversations', 'readSkill', 'readSkillFile',
+  'previewStopAll', 'probeEnvironment', 'promoteSkill', 'promptPreview', 'purgeBotConversations', 'readSkill', 'readSkillFile',
   'reconcileBoardTasks', 'reconcileSubagentRuns', 'refreshMemory', 'reloadModels',
   'reportToUser', 'requestApproval', 'resetThread', 'resumeScheduledTask',
   'runUploadsGcNow', 'saveBotOverrides', 'saveCompactionSettings', 'saveGlobalSettings',

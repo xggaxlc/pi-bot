@@ -15,7 +15,8 @@ export type Capability =
   | 'network'
   | 'bot.message'
   | 'memory.write.user'
-  | 'platform.write';
+  | 'platform.write'
+  | 'skill.promote';
 
 export const CAPABILITIES: Capability[] = [
   'fs.read.inside',
@@ -28,7 +29,15 @@ export const CAPABILITIES: Capability[] = [
   'bot.message',
   'memory.write.user',
   'platform.write',
+  'skill.promote',
 ];
+
+/**
+ * Capabilities that always ask, every time (D219): no preset — `open` included — no bot override, no bot-level
+ * 「不审批」 and no 「始终允许」 turns them into `allow`. A narrow exception to "open lets everything through":
+ * `skill.promote` writes the instance-shared skills root that every bot reads, so it must never happen silently.
+ */
+export const ALWAYS_ASK: ReadonlySet<Capability> = new Set<Capability>(['skill.promote']);
 
 export type Decision = 'allow' | 'ask' | 'deny';
 
@@ -47,6 +56,7 @@ export const SECURITY_PRESETS: Record<SecurityPreset, Record<Capability, Decisio
     'bot.message': 'allow',
     'memory.write.user': 'allow',
     'platform.write': 'deny',
+    'skill.promote': 'ask',
   },
   standard: {
     'fs.read.inside': 'allow',
@@ -59,6 +69,7 @@ export const SECURITY_PRESETS: Record<SecurityPreset, Record<Capability, Decisio
     'bot.message': 'allow',
     'memory.write.user': 'allow',
     'platform.write': 'ask',
+    'skill.promote': 'ask',
   },
   open: {
     'fs.read.inside': 'allow',
@@ -71,6 +82,8 @@ export const SECURITY_PRESETS: Record<SecurityPreset, Record<Capability, Decisio
     'bot.message': 'allow',
     'memory.write.user': 'allow',
     'platform.write': 'allow',
+    // D219: the one capability `open` does not let through.
+    'skill.promote': 'ask',
   },
 };
 
@@ -120,7 +133,8 @@ export function saveSecurityPolicy(policy: SecurityPolicy): void {
 /**
  * Global policy, then the bot's override.
  * When the global policy preset is 'open', it has absolute highest priority:
- * all capabilities are strictly allowed and no bot-level override can restrict it.
+ * all capabilities are strictly allowed and no bot-level override can restrict it —
+ * except the `ALWAYS_ASK` ones (D219), which are forced back to `ask` after both the preset and the override.
  */
 export function effectiveRules(
   policy: SecurityPolicy,
@@ -129,18 +143,24 @@ export function effectiveRules(
   if (policy.preset === 'open') {
     return {
       preset: 'open',
-      rules: { ...SECURITY_PRESETS.open },
+      rules: forceAlwaysAsk({ ...SECURITY_PRESETS.open }),
       dangerousPatterns: PROBLEMATIC,
     };
   }
   const preset = override?.preset ?? policy.preset;
   const baseRules = { ...SECURITY_PRESETS[preset] };
-  const rules = override?.rules ? { ...baseRules, ...override.rules } : baseRules;
+  const rules = forceAlwaysAsk(override?.rules ? { ...baseRules, ...override.rules } : baseRules);
   return {
     preset,
     rules,
     dangerousPatterns: PROBLEMATIC,
   };
+}
+
+/** `ALWAYS_ASK` wins over whatever a preset or a bot override says, `deny` included (D219: 「强制为 ask」). */
+function forceAlwaysAsk(rules: Record<Capability, Decision>): Record<Capability, Decision> {
+  for (const capability of ALWAYS_ASK) rules[capability] = 'ask';
+  return rules;
 }
 
 export function isDangerousCommand(command: string, patterns: string[]): boolean {

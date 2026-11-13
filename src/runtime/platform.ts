@@ -32,6 +32,8 @@ import type { Skill, SkillCatalog, SkillFileListing, SkillFileReadResult, SkillR
 import { skillIndexCache } from '../domain/skills-cache.js';
 import { savePrivateSkill } from '../domain/skill-save.js';
 import type { SkillSaveInput, SkillSaveResult } from '../domain/skill-save.js';
+import { promoteAuditSummary, promotePrivateSkill } from '../domain/skill-promote.js';
+import type { SkillPromoteInput, SkillPromoteResult } from '../domain/skill-promote.js';
 import { saveCompactionSettings } from '../domain/compaction.js';
 import type { CompactionPolicy } from '../domain/compaction.js';
 import { writeBotOverrides, writeGlobalSettings, writeModelCompaction } from '../domain/settings.js';
@@ -738,6 +740,7 @@ export class Platform {
       listSkillFiles: (botId, name) => platform.listSkillFiles(botId, name),
       readSkillFile: (botId, name, file) => platform.readSkillFile(botId, name, file),
       saveSkill: (input) => platform.saveSkill(input),
+      promoteSkill: (input) => platform.promoteSkill(input),
       sessionRead: (input) => platform.sessionRead(input),
       lastUserMessage: (conversationId) => platform.lastUserMessage(conversationId),
       refreshThreadMemory: (conversationId) => platform.refreshMemory(conversationId),
@@ -1389,8 +1392,8 @@ export class Platform {
     return skillIndexCache.indexFor(botId);
   }
 
-  /** `listSkills` plus the shadowing between the two roots, for the settings panel (`GET /api/skills/:botId`). */
-  skillCatalog(botId: string): SkillCatalog & { roots: { private: string; shared: string } } {
+  /** `listSkills` plus the shadowing between the three roots (D219), for the settings panel (`GET /api/skills/:botId`). */
+  skillCatalog(botId: string): SkillCatalog & { roots: { private: string; shared: string; agents: string } } {
     return { ...skillIndexCache.catalogFor(botId), roots: skillRootPaths(botId) };
   }
 
@@ -1429,6 +1432,27 @@ export class Platform {
       overwrite: !result.created,
       conversationId: conversationId ?? null,
       summary: `${result.created ? '新建' : '覆盖'}技能 ${result.name}（私有）：写入 ${result.written.join('、')}；描述「${description}」${result.overridesShared ? '；共享目录有同名技能，本 Bot 改用私有这份' : ''}`,
+    });
+    return result;
+  }
+
+  /**
+   * `skill_promote` (D219): copy a private skill into the instance-shared root, then one `skill_events` row
+   * (op `promote`). Symmetric to `saveSkill`: every check, the backup and the write live in
+   * `domain/skill-promote.ts`; only the audit row is here. Runs after the `skill.promote` approval.
+   */
+  promoteSkill(input: SkillPromoteInput & { botId: string; conversationId?: string }): SkillPromoteResult {
+    const { botId, conversationId, ...rest } = input;
+    const result = promotePrivateSkill({ botId, ...rest });
+    if (result.ok === false) return result;
+    this.db.recordSkillEvent({
+      botId,
+      name: result.name,
+      // `recordSkillEvent` still types `op` as `'save'` (db.ts is out of this PR's reach); the column is TEXT.
+      op: 'promote' as 'save',
+      overwrite: result.replaced,
+      conversationId: conversationId ?? null,
+      summary: promoteAuditSummary(result),
     });
     return result;
   }

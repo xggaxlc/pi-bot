@@ -2,18 +2,20 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { botSkillsDir } from '../config.js';
+import { botSkillsDir, PATHS } from '../config.js';
 
 /**
  * Skill discovery. One resolver for the tools, the prompt index and anything added later — the three used
  * to read the bot's own directory with three slightly different regexes, which is why a standard
  * `description: >` block lost its text.
  *
- * Exactly two sources, in priority order (an earlier root wins a name clash):
- *   bot     `~/.pi-bot/bots/<botId>/skills` — the only writable one
- *   agents  `~/.agents/skills`              — the standard user-level location
+ * Exactly three sources, fixed and not configurable, in priority order (an earlier root wins a name clash; D219,
+ * which extends D33's two):
+ *   bot     `{data-dir}/bots/<botId>/skills` — this bot's own; only `skill_save` writes here
+ *   shared  `{data-dir}/skills`              — instance-shared; only `skill_promote` (approved) or the user writes here
+ *   agents  `~/.agents/skills`               — the standard user-level location; read-only, pi-bot never writes it
  */
-export type SkillSource = 'bot' | 'agents';
+export type SkillSource = 'bot' | 'shared' | 'agents';
 
 export interface SkillRoot {
   source: SkillSource;
@@ -41,18 +43,25 @@ export interface Skill {
   updated?: string;
 }
 
-/** The two roots as plain paths, for display. `skillRoots` may drop one of them when both point at the same place. */
-export function skillRootPaths(botId: string): { private: string; shared: string } {
-  return { private: botSkillsDir(botId), shared: path.join(os.homedir(), '.agents', 'skills') };
+/** The three roots as plain paths, for display. `skillRoots` may drop one of them when two point at the same place. */
+export function skillRootPaths(botId: string): { private: string; shared: string; agents: string } {
+  return { private: botSkillsDir(botId), shared: PATHS.skills, agents: agentsSkillsDir() };
+}
+
+/** `~/.agents/skills`, read at call time (tests point `HOME` at a temp dir). pi-bot only ever reads it. */
+export function agentsSkillsDir(): string {
+  return path.join(os.homedir(), '.agents', 'skills');
 }
 
 export function skillRoots(input: { botId: string }): SkillRoot[] {
   const dirs = skillRootPaths(input.botId);
   const roots: SkillRoot[] = [
     { source: 'bot', dir: dirs.private },
-    { source: 'agents', dir: dirs.shared },
+    { source: 'shared', dir: dirs.shared },
+    { source: 'agents', dir: dirs.agents },
   ];
-  // A bot whose skills directory is a symlink to ~/.agents/skills would otherwise be scanned twice.
+  // Two roots that resolve to the same directory (a symlinked bot root, or `{data-dir}/skills` linked to
+  // ~/.agents/skills) would otherwise be scanned twice; the higher-priority source keeps it.
   const seen = new Set<string>();
   return roots.filter((root) => {
     const key = realpathOf(root.dir) ?? path.resolve(root.dir);
@@ -126,14 +135,20 @@ export interface SkillEntry {
   origin?: string;
   /** Last save date (`YYYY-MM-DD`), same rule as `origin`. */
   updated?: string;
-  /** Private entry only: a shared skill of this name exists and is shadowed by this one. */
+  /** Private entry only: a shared (`shared` or `agents`) skill of this name exists and is shadowed by this one. */
   overridesShared?: boolean;
-  /** Shared entry only: the private skill that shadows it. */
+  /** Shared entry only: the name of the higher-priority skill that shadows it. */
   overriddenBy?: string;
+  /**
+   * Shared entry only, set together with `overriddenBy`: which source wins — `bot` (a private skill of this bot) or
+   * `shared` (an instance-shared skill hiding an `agents` one, D219).
+   */
+  overriddenBySource?: 'bot' | 'shared';
 }
 
 export interface SkillCatalog {
   private: SkillEntry[];
+  /** Both shared sources, `shared` (instance) before `agents` for the same name; each entry carries its `source`. */
   shared: SkillEntry[];
   /** `private`/`shared` count every entry; `indexVisible` counts what the prompt index actually renders. */
   counts: { private: number; shared: number; indexVisible: number };
@@ -154,9 +169,18 @@ export function skillCatalogFrom(
   groups: readonly { source: SkillSource; skills: readonly Skill[] }[],
 ): SkillCatalog {
   const own = groups.filter((group) => group.source === 'bot').flatMap((group) => group.skills).sort(byName);
-  const shared = groups.filter((group) => group.source === 'agents').flatMap((group) => group.skills).sort(byName);
+  const instance = groups.filter((group) => group.source === 'shared').flatMap((group) => group.skills);
+  const agents = groups.filter((group) => group.source === 'agents').flatMap((group) => group.skills);
+  // Stable sort: for one name the instance-shared entry stays ahead of the agents one, the order they resolve in.
+  const shared = [...instance, ...agents].sort(byName);
   const ownNames = new Set(own.map((skill) => skill.name));
+  const instanceNames = new Set(instance.map((skill) => skill.name));
   const sharedNames = new Set(shared.map((skill) => skill.name));
+  const shadowOf = (skill: Skill): 'bot' | 'shared' | undefined => {
+    if (ownNames.has(skill.name)) return 'bot';
+    if (skill.source === 'agents' && instanceNames.has(skill.name)) return 'shared';
+    return undefined;
+  };
 
   const privateEntries: SkillEntry[] = own.map((skill) => ({
     name: skill.name,
@@ -168,16 +192,19 @@ export function skillCatalogFrom(
     ...(skill.updated ? { updated: skill.updated } : {}),
     ...(sharedNames.has(skill.name) ? { overridesShared: true } : {}),
   }));
-  const sharedEntries: SkillEntry[] = shared.map((skill) => ({
-    name: skill.name,
-    description: skill.description,
-    source: skill.source,
-    hidden: skill.hidden,
-    dir: skill.dir,
-    ...(skill.origin ? { origin: skill.origin } : {}),
-    ...(skill.updated ? { updated: skill.updated } : {}),
-    ...(ownNames.has(skill.name) ? { overriddenBy: skill.name } : {}),
-  }));
+  const sharedEntries: SkillEntry[] = shared.map((skill) => {
+    const shadow = shadowOf(skill);
+    return {
+      name: skill.name,
+      description: skill.description,
+      source: skill.source,
+      hidden: skill.hidden,
+      dir: skill.dir,
+      ...(skill.origin ? { origin: skill.origin } : {}),
+      ...(skill.updated ? { updated: skill.updated } : {}),
+      ...(shadow ? { overriddenBy: skill.name, overriddenBySource: shadow } : {}),
+    };
+  });
 
   return {
     private: privateEntries,

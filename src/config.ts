@@ -43,6 +43,16 @@ export const PATHS = {
   groups: path.join(DATA_DIR, 'groups.yaml'),
   workspaces: path.join(DATA_DIR, 'workspaces'),
   templates: path.join(DATA_DIR, 'templates'),
+  /**
+   * Instance-shared skills (D219): every bot on this instance sees them, below its own private skills and above
+   * `~/.agents/skills`. Only `skill_promote` (after an approval) or the user by hand writes here.
+   */
+  skills: path.join(DATA_DIR, 'skills'),
+  /**
+   * Where `skill_promote --overwrite` parks the shared directory it replaces (D219). Deliberately **outside** every
+   * skill root, so a backup is never discovered as a skill.
+   */
+  skillBackups: path.join(DATA_DIR, 'skill-backups'),
   /** pi-durable conversations, tasks, inboxes. One process owns this file. */
   runtimeDb: path.join(DATA_DIR, 'runtime.db'),
   /** Our own tables: task board, approvals, audit log. */

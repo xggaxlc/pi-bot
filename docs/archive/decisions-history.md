@@ -4050,3 +4050,56 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - 门禁（本分支）：见下面的四条（`npm run typecheck` / `npm run check:web` / `npm test`（1628 例，含本单新增的 4 例）/ `npm run test:empty-home`（1628 例）四条全绿）。
 - **回滚**：revert 本 PR（`test/fixtures/prompt-eval/cases.ts` 的 `gate` 字段、`scripts/prompt-eval.ts`、新增的 `scripts/prompt-eval-gate.ts` 与 `test/prompt-eval-gate.test.ts`、`docs/ops/prompt-eval.md` / `docs/ROADMAP.md` / 本条）。门禁回到「全量 13 条决定退出码」。无表、无迁移、无依赖，不改任何线上路径。
 - **风险**：① 边界是我划的：1–6 判「对模型敏感」、7–13 判「不敏感」，将来换代也可能让 blocking 翻面——那时该做的是看判据本身，不是重新分档；② 默认全量跑仍是 13 条（贵），只跑门禁要记得加 `--gate-only`；③ 观测档的数字随模型 / 网关漂移，基线只对记录的那个模型有效；④ 「observational 不卡门禁」意味着这六条**真的**可以长期红着没人管，只能靠 PR 里贴表的人自觉——若哪天需要它重新变成门槛，得先修 `bash cat` 那一类判据（PM 已明确不放宽，所以等价于「这六条短期内只是趋势」）。
+
+### D219. 技能提升为共享（K-e）：`skill_promote` + 实例共享根 `{data-dir}/skills`，`skill.promote` 每次都要审批
+
+- **日期**：2026-11-13
+- **状态**：已实现，待评审（分支 `feat/skill-promote`，基于 `refactor/split-platform`（PR #294）；方案 `docs/archive/refactor/04-skills.md` §3.1 / §3.2 / §6 的 K-e 行，落实 00-overview 的 C4-1 建议）
+- **背景**：D33 把技能来源收成两处（Bot 私有 → `~/.agents/skills`），D159 的 `skill_save` 只写私有根。一个 Bot 沉淀出来的技能别的 Bot 看不到，想共享只能手工拷目录（04 E3）。04 §3.2 要的是 `skill_promote(name)`：私有 → 共享，必须审批，因为共享技能会影响所有 Bot。C4-1 的建议是「两处都读，只写 `<PI_BOT_DATA>/skills`，`~/.agents/skills` 只读」。本条把这些拍板，D33 / D159 的原文不改。
+- **决定**：
+  1. **来源固定三处，不可配置**，优先级从高到低（同名时高的盖住低的）：
+     - `bot`：`{data-dir}/bots/<id>/skills`，只有 `skill_save` 写；
+     - `shared`：实例共享 `{data-dir}/skills`（`PATHS.skills`），只有 `skill_promote` 或用户手工写；
+     - `agents`：`~/.agents/skills`，只读，pi-bot 永远不写。
+
+     `SkillSource` 扩成 `'bot' | 'shared' | 'agents'`。`skill_list`、技能索引、`GET /api/skills/:botId` 都能看到 `shared` 来源：响应的 `shared` 数组里同时有 `shared` 和 `agents` 两种条目，同名时 `shared` 排在前面；`roots` 变成 `{ private, shared, agents }`。实例共享盖住 `agents` 的同名项时，那条 `agents` 条目带 `overriddenBy` + `overriddenBySource: 'shared'`，`agents` 目录本身不改、不删。两个根解析到同一目录时只扫一次，规则同 D33。D33 第 1 条（两处来源）就此扩展为三处。
+  2. **提升是复制**：私有那份保留，一个字节不改。工具结果写清楚四件事：已写进实例共享根；本 Bot 仍优先用私有副本；其他 Bot 用共享版；要让本 Bot 跟随共享版，得由用户自己删除或改名私有目录。本条不加 `skill_delete`。
+  3. **共享根已有同名**：
+     - 不带 `overwrite: true` 就拒绝，磁盘不动；
+     - 带 `overwrite: true` 时，先把旧目录整个移到技能根以外、不会被扫描的 `{data-dir}/skill-backups/promote/<name>-<timestamp>/`（`PATHS.skillBackups`，不用 `skills/` 下的子目录，免得被当成新技能），然后再替换，并返回改动摘要（新增 / 修改 / 删除 / 未变）。
+
+     新内容先在 `{data-dir}/skill-backups/.staging/` 里写完，再 `rename` 进共享根，所以半写的副本不会被发现。替换失败时，旧目录会被移回原位。
+  4. **新能力 `skill.promote`，永远是 `ask`**：
+     - `strict` / `standard` / `open` 三个预设都是 `ask`；
+     - `effectiveRules` 在 `open` 和 Bot 覆盖之后都强制写回 `ask`（覆盖成 `allow` 或 `deny` 都不行）；
+     - Bot「不审批」（`approvalMode: off`）不能把它变成 `allow`；
+     - 审批卡上点「始终允许」只放行这一次，不写进内存里的 `alwaysAllow`，也不写进 `bot.yaml` 的规则，下一次提升还要再点。
+     - `capabilityOf` 把工具 `skill_promote` 映射到 `skill.promote`，审批理由写技能名，覆盖时注明「旧版先备份」。
+
+     **这是对「open 一律放行」的窄例外**，名单在 `ALWAYS_ASK`，目前只有这一项。理由：共享根所有 Bot 可见，不能靠预设静默写入。**D159 对 `skill_save` 不做能力的立场不变**：私有根只影响本 Bot，`skill_save` 仍不进 `capabilityOf`。
+  5. **模块边界**：
+     - 实现在 `src/domain/skill-promote.ts`，对标 `skill-save.ts`，包括：
+       - 名字 slug 校验；
+       - 只提升本 Bot 私有根里已有的技能，拷整个目录（`SKILL.md` + 同目录文件）；
+       - 私有根、私有技能目录、共享根、目标目录任一是符号链接就拒绝；技能里有符号链接也拒绝，不静默漏文件；
+       - 体积上限与 `skill_save` 写入的上限相同（同目录文件 ≤ 20 个、单个 ≤ 64KB、≤ 8 层、合计 ≤ 256KB）；
+       - 审计 `skill_events` 一行，`op = promote`，只记名字、计数和备份路径，不存正文。
+     - `platform.ts` 只加一个与 `saveSkill` 对称的 `promoteSkill` 薄转发（domain + 审计行），插件走 `services.promoteSkill`。
+     - 第三来源的逻辑都在 `domain/skills.ts`（缓存、插件、测试跟着改），不堆进 `platform.ts`。
+     - **备份和写入都发生在审批通过之后**：审批在 security 插件的 `beforeTool` 里，`execute` 只有放行后才会跑，所以拒绝时共享根一字不写，也没有审计行。
+  6. **只做工具，不做网页按钮或技能页**（D195 仍然暂缓 W-m）。审批走现有审批卡。设置页「技能」tab 只把新来源显示出来：「实例共享」/「~/.agents」两种标签、两个根目录路径、「被实例共享同名覆盖」。
+     - 工具描述放在 `prompts/tools/skill_promote.md`。
+     - 工具是 `deferred`（经 `tool_search` 发现），常驻请求体不变，五个提示词快照和 `prompts/budget.json` 一个字节不动。
+- **不做**：不加 `skill_delete`；不改 `~/.agents/skills`；不做技能页或网页按钮（D195）；不改 `skill_save` 的能力立场（D159）；不改 D33 / D159 原文；不迁移已有数据（新根不存在就当空目录）。
+- **验证**：新增 `test/skill-promote.test.ts`，8 例，走真的 security 钩子 + 审批队列 + 工具 `execute`：
+  - 三个预设、`open` + 覆盖 `allow` / `deny` 之后都是 `ask`；
+  - `evaluateCall` 在 `open`、Bot 规则 `allow`、Bot「不审批」下都仍是 `ask`；
+  - 拒绝时 `execute` 不运行，共享根连目录都没建，也没有审计行；
+  - `open` 下通过后整目录逐字节复制，私有和 `agents` 都不动，另一个 Bot 看到的是 `shared`，`agents` 同名项带 `overriddenBySource: 'shared'`，审计一行不含正文；
+  - 同名且没有 `overwrite` 时，审批后被拒，磁盘不动；
+  - 「始终允许」不写进 Bot 规则，下一次照样弹审批；
+  - `overwrite: true` 被拒时不备份；通过后备份在技能根以外、内容是旧版原样，摘要里有新增 / 修改 / 删除 / 未变，备份不会被当成技能；
+  - 拒写场景：不是私有技能、名字不合法、技能里有符号链接、目标是符号链接、共享根是符号链接。
+
+  `test/security.test.ts` 里「open 下全部 allow」的断言改为 `skill.promote` 例外。
+- **回滚**：revert。回滚后 `{data-dir}/skills` 里已经提升的技能不会再被读到（旧代码只认两处来源），**不要删**这个目录和 `{data-dir}/skill-backups/`，它们是用户的技能和备份。`skill_events` 里 `op = promote` 的行留着即可，旧代码不读。

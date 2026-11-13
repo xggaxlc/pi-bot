@@ -3,7 +3,7 @@ import path from 'node:path';
 import { botUploadsDir } from '../config.js';
 import type { ApprovalRequest, BotDb } from '../db.js';
 import { getEnvironment } from '../domain/environments.js';
-import { CAPABILITIES, effectiveRules, isDangerousCommand, isInside, loadSecurityPolicy, PROBLEMATIC } from '../domain/security.js';
+import { ALWAYS_ASK, CAPABILITIES, effectiveRules, isDangerousCommand, isInside, loadSecurityPolicy, PROBLEMATIC } from '../domain/security.js';
 import type { Capability } from '../domain/security.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
@@ -81,11 +81,13 @@ export function createApprovals(deps: ApprovalsDeps) {
     reason: string;
   }): Promise<boolean> {
     const policy = loadSecurityPolicy();
-    if (policy.preset === 'open') return true;
+    // D219: an `ALWAYS_ASK` capability (`skill.promote`) asks under `open` too, and 「始终允许」 never skips it.
+    const alwaysAsk = ALWAYS_ASK.has(input.capability as Capability);
+    if (policy.preset === 'open' && !alwaysAsk) return true;
 
     const { bot } = await this.whoIs(input.conversationId);
     const rememberKey = `${bot.id}:${input.capability}`;
-    if (this.alwaysAllow.has(rememberKey)) return true;
+    if (!alwaysAsk && this.alwaysAllow.has(rememberKey)) return true;
 
     const id = `ap${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
     const approval: ApprovalRequest = {
@@ -133,12 +135,15 @@ export function createApprovals(deps: ApprovalsDeps) {
   decideApproval(id: string, decision: 'allow' | 'deny' | 'always'): ApprovalRequest | undefined {
     const pending = this.db.getApproval(id);
     if (!pending || pending.status !== 'pending') return pending;
-    if (decision === 'always') {
+    // D219: 「始终允许」 on an `ALWAYS_ASK` capability counts as this one approval only — nothing is remembered,
+    // in memory or in `bot.yaml`, so the next promote asks again.
+    const remember = decision === 'always' && !ALWAYS_ASK.has(pending.capability as Capability);
+    if (remember) {
       this.alwaysAllow.add(`${pending.botId}:${pending.capability}`);
       this.rememberAllow(pending.botId, pending.capability);
     }
     const status = decision === 'deny' ? 'denied' : 'allowed';
-    const updated = this.db.decideApproval(id, status, decision === 'always' ? 'always' : 'user');
+    const updated = this.db.decideApproval(id, status, remember ? 'always' : 'user');
     this.pendingApprovals.get(id)?.(decision !== 'deny');
     this.events.publish({ type: 'approval_resolved', data: { id, status } });
     return updated;
@@ -158,6 +163,7 @@ export function createApprovals(deps: ApprovalsDeps) {
   /** "始终允许" is a bot rule, so it survives a restart and applies to every chat of this bot. */
   rememberAllow(botId: string, capability: string): void {
     if (!CAPABILITIES.includes(capability as Capability)) return;
+    if (ALWAYS_ASK.has(capability as Capability)) return; // D219: never a standing rule
     const bot = this.store.getBot(botId);
     if (!bot) return;
     const rules = { ...(bot.security?.rules ?? {}), [capability]: 'allow' as const };
@@ -188,6 +194,20 @@ export function createApprovals(deps: ApprovalsDeps) {
         PROBLEMATIC,
         remote,
       );
+      // D219: the narrow exception to the paragraph above. `skill.promote` writes the instance-shared skills root
+      // every bot reads, so even `open` asks — every time.
+      if (capability && ALWAYS_ASK.has(capability)) {
+        this.db.audit({
+          botId: bot.id,
+          conversationId: input.conversationId,
+          taskId: input.taskId,
+          tool: input.tool,
+          capability,
+          decision: 'ask',
+          detail: reason,
+        });
+        return { decision: 'ask', capability, reason: reason || capability };
+      }
       return {
         decision: 'allow',
         capability: capability ?? 'none',
@@ -210,7 +230,8 @@ export function createApprovals(deps: ApprovalsDeps) {
 
     // Bot-level "不审批": skip the ask, keep an explicit deny.
     let decision = rules[capability] ?? 'ask';
-    if (bot.approvalMode === 'off' && decision === 'ask') decision = 'allow';
+    // D219: `ALWAYS_ASK` stays `ask` here too — 「不审批」 cannot turn a promote into a silent write.
+    if (bot.approvalMode === 'off' && decision === 'ask' && !ALWAYS_ASK.has(capability)) decision = 'allow';
 
     if (decision !== 'allow') {
       this.db.audit({
@@ -284,6 +305,14 @@ export function createApprovals(deps: ApprovalsDeps) {
       const action = String(args.action ?? 'view');
       if (action === 'view' || action === 'list' || action === 'read') return { capability: undefined, reason: '' };
       return { capability: 'memory.write.user', reason: '写入全局 USER.md' };
+    }
+
+    if (tool === 'skill_promote') {
+      const name = String(args.name ?? '').trim() || '?';
+      return {
+        capability: 'skill.promote',
+        reason: `提升技能 ${name} 到实例共享技能目录（所有 Bot 可见）${args.overwrite === true ? '；覆盖同名共享技能，旧版先备份' : ''}`,
+      };
     }
 
     if (tool === 'platform') {
