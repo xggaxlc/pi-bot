@@ -10,6 +10,7 @@ import {
 } from '../lib/transcriptLoad';
 import { applyTranscriptLoad } from '../lib/transcriptSync';
 import { TooltipProvider } from '../components/Tooltip';
+import { PiBotLogo } from '../components/PiBotLogo';
 import { ModalSkeleton } from '../ui/ModalSkeleton';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { api } from '../lib/api';
@@ -94,7 +95,8 @@ export default function App() {
   const transcriptSeqRef = useRef(0);
 
   const activeBot = bots.find((b) => b.id === activeBotId) || null;
-  const { loadBootstrap, loadBootstrapRef, loadTasksAndApprovals, loadTopics } = useAppBootstrap(conversationId);
+  const { loadBootstrap, loadBootstrapRef, loadTasksAndApprovals, loadTopics, bootstrapping, bootstrapError } =
+    useAppBootstrap(conversationId);
   const { refreshUnread, runningBotIds, activeShowThinking, activeShowTools } = useUnreadAndTasks({
     activeBotId,
     conversationId,
@@ -199,6 +201,62 @@ export default function App() {
         turn: Boolean(liveState?.running),
       })
     : 0;
+
+  if (bootstrapping) {
+    return (
+      <div
+        className="flex h-full h-[100dvh] w-full items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-primary)] font-sans select-none"
+        role="status"
+        aria-live="polite"
+      >
+        <div className="flex flex-col items-center gap-4 px-6 text-center animate-in fade-in">
+          <div className="relative flex items-center justify-center">
+            <span
+              aria-hidden="true"
+              className="absolute inset-0 -m-2 rounded-full bg-[var(--accent-brand-soft)] animate-ping"
+              style={{ animationDuration: '2s' }}
+            />
+            <div className="relative flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-[var(--shadow-sm)]">
+              <PiBotLogo size={26} />
+            </div>
+          </div>
+          <div className="space-y-1">
+            <div className="text-sm font-semibold tracking-tight text-[var(--text-primary)]">Pi-bot</div>
+            <div className="flex items-center justify-center gap-2 text-xs text-[var(--text-muted)]">
+              <span
+                aria-hidden="true"
+                className="h-3 w-3 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--accent-brand)]"
+              />
+              <span>正在载入工作区…</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (bootstrapError && bots.length === 0) {
+    return (
+      <div className="flex h-full h-[100dvh] w-full items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-primary)] font-sans px-6">
+        <div className="flex max-w-sm flex-col items-center gap-3 rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-6 text-center shadow-[var(--shadow-sm)]">
+          <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]">
+            <PiBotLogo size={24} />
+          </div>
+          <div className="space-y-1">
+            <div className="text-sm font-semibold text-[var(--text-primary)]">连接工作区失败</div>
+            <p className="text-xs text-[var(--text-muted)] leading-relaxed">{bootstrapError}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadBootstrap()}
+            className="mt-1 inline-flex items-center justify-center rounded-[var(--radius-md)] bg-[var(--accent-brand)] px-4 py-1.5 text-xs font-medium text-[var(--accent-brand-fg)] hover:brightness-110 transition-all cursor-pointer"
+          >
+            重新连接
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <TooltipProvider delayDuration={120} skipDelayDuration={300}>

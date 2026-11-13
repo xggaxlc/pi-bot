@@ -635,7 +635,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <span className="w-2 h-2 rounded-full bg-emerald-500 shadow-xs flex-shrink-0" />
                 {!desktopCollapsed && (
                   <span className="font-mono text-[11px] font-medium text-[var(--text-secondary)] group-hover:text-[var(--text-primary)] transition-colors">
-                    {version ? (version.startsWith('v') ? version : `v${version}`) : 'v0.1.0'}
+                    {version ? (version.startsWith('v') ? version : `v${version}`) : '已连接'}
                   </span>
                 )}
                 {/* 角标只是提示，点击行为与版本号一致（进入关于页由用户自己决定升不升）。 */}
