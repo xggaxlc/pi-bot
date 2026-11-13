@@ -36,7 +36,7 @@ const { CONTINUE_LABELS, continueAffordance, continueCaveat, continuePath, conti
   }>('lib/continue');
 
 /** 「继续交代」旁边那句话（`continueCaveat()` 的唯一输出），断言里只写这一份。 */
-const CONTINUE_NOTE = '只有轮次上限停住的工单能接着跑。';
+const CONTINUE_NOTE = '只有轮次上限停住的任务能接着跑。';
 
 /** 一行工单：只给判定读的五个字段，其余留空（`continueAffordance` 只读这五个）。 */
 function row(status: string, extra: Record<string, unknown> = {}): any {

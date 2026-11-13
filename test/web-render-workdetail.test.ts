@@ -139,7 +139,7 @@ test('failed + turn_limit 的卡显示「继续交代」，同一行不出现第
   const detail = await renderDetail({ task: boardTask({ failureReason: 'turn_limit' }) });
   assert.equal(count(detail, 'data-work-gesture="continue"'), 1);
   assert.match(textOf(detail), /继续交代/);
-  assert.match(textOf(detail), /只有轮次上限停住的工单能接着跑/, 'caveat 与判定同源（continueCaveat）');
+  assert.match(textOf(detail), /只有轮次上限停住的任务能接着跑/, 'caveat 与判定同源（continueCaveat）');
 });
 
 test('failed + provider_error 两个都不显示（D190：这个组合点下去后端必拒）', async () => {

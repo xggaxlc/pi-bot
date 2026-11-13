@@ -416,7 +416,7 @@ export class WorkService {
       if (!markStarted(this.deps.db.db, taskId, runtimeTaskId, Date.now())) {
         log.warn(`marking the runtime task ${runtimeTaskId} on ${taskId} failed: the column was already set`);
       }
-      this.noteProgress(taskId, '已派发，正在开工单会话');
+      this.noteProgress(taskId, '已派发，正在开任务会话');
     } catch (error) {
       this.failDispatch(taskId, error instanceof Error ? error.message : String(error));
       return { ok: false, message: `派发失败：${error instanceof Error ? error.message : String(error)}` };
@@ -568,7 +568,7 @@ export class WorkService {
     const dm = running.conversationId;
     if (!session || !dm) {
       this.revertContinue(running);
-      return { ok: false, message: `任务 #${task.id} 没有工单会话，无法继续。` };
+      return { ok: false, message: `任务 #${task.id} 没有任务会话，无法继续。` };
     }
     const conversationId = conversationIdOf(session);
     const requestId = taskContinueRequestId(task.id, round);
@@ -591,7 +591,7 @@ export class WorkService {
     }
     if (!admitted) {
       this.revertContinue(running);
-      return { ok: false, message: `任务 #${task.id} 的工单会话不在或正忙，这次没有继续；原因还在，可以再点一次。` };
+      return { ok: false, message: `任务 #${task.id} 的任务会话不在或正忙，这次没有继续；原因还在，可以再点一次。` };
     }
 
     const resolved = Number(resolveSettings(running.toBotId).values['runtime.taskTimeoutMin']);
@@ -655,7 +655,7 @@ export class WorkService {
       from: 'running',
       to: 'failed',
       now: Date.now(),
-      progress: '继续没开起来（工单会话不可用），可以再点一次',
+      progress: '继续没开起来（任务会话不可用），可以再点一次',
       error: row.error ?? '',
       failureReason: TURN_LIMIT_REASON,
     });
@@ -808,7 +808,7 @@ export class WorkService {
         handoff === 'aborted'
           ? '已取消（排队中的派发已撤回）'
           : handoff === 'already_placed'
-            ? '已取消（工单会话已中止）'
+            ? '已取消（任务会话已中止）'
             : input.reason
               ? `已取消：${input.reason}`
               : '已取消',
@@ -823,7 +823,7 @@ export class WorkService {
       return { ok: true, message: `任务 #${task.id} 已取消，排队中的派发已撤回（不会再被执行）。` };
     }
     if (handoff === 'already_placed') {
-      return { ok: true, message: `任务 #${task.id} 已取消，工单会话已中止（不会再产生产出）。` };
+      return { ok: true, message: `任务 #${task.id} 已取消，任务会话已中止（不会再产生产出）。` };
     }
     return { ok: true, message: `任务 #${task.id} 已中止。` };
   }

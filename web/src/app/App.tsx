@@ -114,14 +114,6 @@ type Setter<T> = T | ((prev: T) => T);
 // 未读的行（`/api/unread` 与 `activity` 事件同形）在 `lib/unread.ts`；接线在 `lib/unreadFeed.ts`。
 // 这里**没有**轮询间隔：W-n 把那条定时器摘掉了，空闲时 `/api/unread` 的请求数是 0。
 
-/**
- * 发送失败时按服务端错误码给文案（G-14，D152）。码在后端定，文案在前端定：一句中文 + 下一步做什么。
- * 没有码的错误还是「发送失败」+ 后端原文，不会被吞。
- */
-const SEND_ERROR_MESSAGES: Record<string, string> = {
-  no_model: '还没有可用的模型。请先在「设置 → 模型厂商」里添加一个，再发消息。',
-};
-
 export default function App() {
   // ------------------------------------------------------------------ store（W-f PR3）
   // 会话、时间线、壳层开合都在 `web/src/store/state.ts`：这里只订阅，组件里不再有第二份（§2.3 禁止双写）。
@@ -704,9 +696,7 @@ export default function App() {
       }
       // 发送本身不再重拉看板/审批：这一轮里新建或推进的任务都由 `task` 事件按 payload 合并进来（W-d）。
     } catch (err: any) {
-      // 服务端结构化错误码 → 能照做的文案（G-14，D152）。没有码就还是原来的「发送失败」+ 后端原文。
-      const code = typeof err?.code === 'string' ? err.code : '';
-      alert(SEND_ERROR_MESSAGES[code] ?? `发送失败: ${err.message || err}`);
+      // 失败原因由输入框下方的提示条显示（`ChatInputBar` 接住这个异常，文案在 `lib/sendError`），这里只回滚乐观项。
       setEntries((prev) => prev.filter((item) => {
         const drop = item.id.startsWith('temp-') && normalizeForCompare(item.text) === normalizeForCompare(shown);
         if (drop) releaseTempMedia(item);
@@ -787,32 +777,24 @@ export default function App() {
         }),
       };
     });
-    try {
-      await api(`/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}`, {
-        method: 'PATCH',
-        body: {
-          text: next,
-          keepImageUrls: options?.keepImageUrls,
-          removeImageNames: options?.removeImageNames,
-        },
-      });
-    } catch (err: any) {
-      alert(`修改排队消息失败: ${err.message || err}`);
-      throw err;
-    }
+    // 失败直接抛给 `QueuedMessageRow`：它在这条排队消息下面显示原因，并保留编辑态供重试。
+    await api(`/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}`, {
+      method: 'PATCH',
+      body: {
+        text: next,
+        keepImageUrls: options?.keepImageUrls,
+        removeImageNames: options?.removeImageNames,
+      },
+    });
   };
 
   const handleInterruptQueue = async (submissionId: string) => {
     if (!conversationId) return;
-    try {
-      await api(
-        `/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}/interrupt`,
-        { method: 'POST' },
-      );
-    } catch (err: any) {
-      alert(`打断排队消息失败: ${err.message || err}`);
-      throw err;
-    }
+    // 失败直接抛给 `QueuedMessageRow`，由它在这条排队消息下面显示原因。
+    await api(
+      `/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}/interrupt`,
+      { method: 'POST' },
+    );
   };
 
   const handleSaveCompaction = async (policy: CompactionPolicy) => {
@@ -826,20 +808,17 @@ export default function App() {
   // 重置话题
   const handleResetThread = async () => {
     if (!conversationId) return;
-    try {
-      await api(`/api/threads/${encodeURIComponent(conversationId)}/reset`, {
-        method: 'POST',
-        body: {},
-      });
-      setEntries([]);
-      // 新话题从空开始：上一个话题被截断过，「更早的消息未加载」不能留在空窗口上。
-      setTranscriptTruncated(false);
-      setLiveState(null);
-      // reset 开了一个新话题：侧边栏的列表要跟着重拉，否则「当前」还停在旧段上。
-      await loadTopics();
-    } catch (err: any) {
-      alert(`重置失败: ${err.message || err}`);
-    }
+    // 失败直接抛给 `ChatArea`：「开启新话题」确认框保持打开，并在框里显示原因。
+    await api(`/api/threads/${encodeURIComponent(conversationId)}/reset`, {
+      method: 'POST',
+      body: {},
+    });
+    setEntries([]);
+    // 新话题从空开始：上一个话题被截断过，「更早的消息未加载」不能留在空窗口上。
+    setTranscriptTruncated(false);
+    setLiveState(null);
+    // reset 开了一个新话题：侧边栏的列表要跟着重拉，否则「当前」还停在旧段上。
+    await loadTopics();
   };
 
   const handleAbortThread = async () => {

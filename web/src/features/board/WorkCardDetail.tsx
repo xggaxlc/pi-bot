@@ -157,7 +157,7 @@ export const WorkCardDetail: React.FC<WorkCardDetailProps> = ({
                   value={text}
                   onChange={(event) => setText(event.target.value)}
                   rows={2}
-                  placeholder={`插话给 ${peerName}（这一轮还在跑，这句话会递进它的工单会话）`}
+                  placeholder={`插话给 ${peerName}（这一轮还在跑，这句话会递进这个任务的会话）`}
                   className="flex-1 resize-none rounded-xl border border-zinc-200 px-3 py-2 text-xs text-zinc-800 focus:outline-none focus:ring-2 focus:ring-zinc-300"
                 />
                 <button

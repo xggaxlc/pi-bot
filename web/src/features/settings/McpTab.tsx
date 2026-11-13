@@ -102,12 +102,13 @@ export const McpTab: React.FC = () => {
     const s = confirmDeleteState.server;
     if (!s) return;
     setConfirmDeleteState((prev) => ({ ...prev, loading: true }));
+    setError(null);
     try {
       await deleteMcpServer(s.name);
       setConfirmDeleteState({ open: false, server: null, loading: false });
       await loadList(true);
     } catch (err) {
-      alert(err instanceof Error ? err.message : '删除失败');
+      setError(err instanceof Error ? err.message : '删除失败');
       setConfirmDeleteState((prev) => ({ ...prev, loading: false }));
     }
   };

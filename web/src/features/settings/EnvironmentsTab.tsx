@@ -133,6 +133,7 @@ export const EnvironmentsTab: React.FC = () => {
   const handleToggleEnabled = async (env: RemoteEnvironment) => {
     if (togglingId === env.id) return;
     setTogglingId(env.id);
+    setError(null);
     const nextEnabled = !env.enabled;
 
     if (!nextEnabled) {
@@ -157,7 +158,7 @@ export const EnvironmentsTab: React.FC = () => {
         cancelProbeFor(env.id);
       }
     } catch (err) {
-      alert(err instanceof Error ? err.message : '切换机器启用状态失败');
+      setError(err instanceof Error ? err.message : '切换机器启用状态失败');
     } finally {
       setTogglingId(null);
     }
@@ -166,7 +167,7 @@ export const EnvironmentsTab: React.FC = () => {
   // 触发测试连接
   const handleProbe = async (env: RemoteEnvironment) => {
     if (!env.enabled) {
-      alert('该机器处于停用状态，请先开启机器再测试连接');
+      setError('该机器处于停用状态，请先开启机器再测试连接');
       return;
     }
 
@@ -203,6 +204,7 @@ export const EnvironmentsTab: React.FC = () => {
     if (!challenge || challenge.lines.length === 0) return;
     if (acceptingId) return;
     setAcceptingId(env.id);
+    setError(null);
     try {
       const res = await acceptEnvironment(env.id, challenge.lines);
       if (res.hostKey) {
@@ -218,7 +220,7 @@ export const EnvironmentsTab: React.FC = () => {
       });
       await handleProbe(env);
     } catch (err) {
-      alert(err instanceof Error ? err.message : '接受主机指纹失败');
+      setError(err instanceof Error ? err.message : '接受主机指纹失败');
     } finally {
       setAcceptingId(null);
     }
@@ -247,13 +249,14 @@ export const EnvironmentsTab: React.FC = () => {
 
     cancelProbeFor(env.id);
     setConfirmState((prev) => ({ ...prev, loading: true }));
+    setError(null);
     try {
       await deleteEnvironment(env.id);
       cancelProbeFor(env.id);
       await loadEnvironmentsList(true);
       setConfirmState({ open: false, env: null, loading: false });
     } catch (err) {
-      alert(err instanceof Error ? err.message : '操作失败');
+      setError(err instanceof Error ? err.message : '删除机器失败');
       setConfirmState((prev) => ({ ...prev, loading: false }));
     }
   };
