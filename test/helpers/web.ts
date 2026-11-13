@@ -124,6 +124,12 @@ export function h(type: any, props?: any, ...children: any[]): any {
   return react().createElement(type, props, ...children);
 }
 
+/** 等 markdown / 高亮的按需模块加载完（与浏览器里 `main.tsx` 的启动预取对应）。 */
+export async function preloadMarkdownRuntime(): Promise<void> {
+  const { loadMarkdownRuntime } = await importWeb<{ loadMarkdownRuntime: () => Promise<unknown> }>('lib/markdownRuntime');
+  await loadMarkdownRuntime();
+}
+
 let ssrDialogPortalInstalled = false;
 
 /**
@@ -162,6 +168,10 @@ export function installSsrDialogPortal(): void {
  * 或者给组件加 prop —— 那是 W-c / W-h0 的事，本基座不做。
  */
 export async function renderUi(element: any): Promise<string> {
+  // markdown / 高亮是按需加载的（`web/src/lib/markdownRuntime.ts`）：`MessageRenderer` 拿不到库会按 `React.lazy`
+  // 语义挂起，而 `renderToStaticMarkup` 不等 Suspense。浏览器里由启动预取 + `ChatArea` 的加载闸门保证先到，
+  // 这里对应地先把库加载完再渲染。
+  await preloadMarkdownRuntime();
   reactDomServerModule ??= requireFromWeb()('react-dom/server');
   const { renderToStaticMarkup } = reactDomServerModule;
   const { TooltipProvider } = await importWeb<{ TooltipProvider: any }>('components/Tooltip');

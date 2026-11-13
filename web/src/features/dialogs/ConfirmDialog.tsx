@@ -26,7 +26,13 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   onConfirm,
 }) => {
   const handleConfirm = async () => {
-    await onConfirm();
+    try {
+      await onConfirm();
+    } catch {
+      // onConfirm 失败：保持打开（以前也是不关框），原因由调用方显示在 description 里；
+      // 这里接住只是不让它变成未处理的 Promise 拒绝。
+      return;
+    }
     onOpenChange(false);
   };
 

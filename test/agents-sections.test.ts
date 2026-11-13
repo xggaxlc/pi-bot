@@ -210,7 +210,7 @@ test('c2. 只超一点点：丢掉其余标题和 local，红线 + 导语完整�
 });
 
 test('d. 存在 AGENTS.local.md：整份追加，和 AGENTS 共用同一个上限', () => {
-  const small = `# 本部署\n\n- LOCAL-SMALL 开发机 jp-arm，端口 3211。\n`;
+  const small = `# 本部署\n\n- LOCAL-SMALL 开发机 dev-vps，端口 3211。\n`;
   const root = workspace('local', { 'AGENTS.md': DOC, [LOCAL_FILE]: small });
   const cache = new AgentsPromptCache({ windowMs: 0 });
   const prompt = cache.promptFor(root);
@@ -218,7 +218,7 @@ test('d. 存在 AGENTS.local.md：整份追加，和 AGENTS 共用同一个上�
   assert.equal(prompt.degraded, 'none');
   assert.deepEqual(prompt.files, ['AGENTS.md', LOCAL_FILE]);
   assert.match(prompt.text, /^（来自 AGENTS\.local\.md）$/m);
-  assert.ok(prompt.text.includes('LOCAL-SMALL 开发机 jp-arm'));
+  assert.ok(prompt.text.includes('LOCAL-SMALL 开发机 dev-vps'));
   assert.equal(prompt.totalChars, prompt.text.length);
   assert.equal(prompt.fullChars, prompt.totalChars);
 

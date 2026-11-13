@@ -34,7 +34,7 @@
 （来自 AGENTS.local.md）
 # 本部署
 
-- 开发机：jp-arm
+- 开发机：devbox
 - 开发端口：3211
 - 升级：用户自己在 Web UI 点
 </workspace-rules>
@@ -108,7 +108,7 @@
 说话方式、汇报格式、工作流程都由 SOUL 决定，这里不预设。
 </instructions>
 
-=== tools（25 个，紧凑 JSON 10556 字符；下面是格式化后的同一份）===
+=== tools（25 个，紧凑 JSON 10163 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -156,10 +156,6 @@
           "oldText": {
             "type": "string",
             "description": "replace / remove 用来定位旧条目的片段，必须在条目里唯一。"
-          },
-          "old_text": {
-            "type": "string",
-            "description": "oldText 的别名，两者填一个。"
           }
         },
         "required": [
@@ -189,45 +185,25 @@
             "type": "string",
             "description": "主题文件名，如 topics/pi-bot-web.md。"
           },
-          "old_str": {
+          "oldStr": {
             "type": "string",
             "description": "str_replace 要替换掉的原文。"
           },
-          "oldStr": {
-            "type": "string",
-            "description": "old_str 的别名，两者填一个。"
-          },
-          "new_str": {
+          "newStr": {
             "type": "string",
             "description": "str_replace 换成的新文本。"
           },
-          "newStr": {
-            "type": "string",
-            "description": "new_str 的别名，两者填一个。"
-          },
-          "insert_line": {
+          "insertLine": {
             "type": "string",
             "description": "insert：新内容插在这一行之后。"
           },
-          "insertLine": {
-            "type": "string",
-            "description": "insert_line 的别名，两者填一个。"
-          },
-          "new_path": {
+          "newPath": {
             "type": "string",
             "description": "rename 的新文件名。"
           },
-          "newPath": {
-            "type": "string",
-            "description": "new_path 的别名，两者填一个。"
-          },
-          "file_text": {
-            "type": "string",
-            "description": "create 的正文。"
-          },
           "fileText": {
             "type": "string",
-            "description": "file_text 的别名，两者填一个。"
+            "description": "create 的正文。"
           }
         },
         "required": [

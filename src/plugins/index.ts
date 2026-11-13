@@ -16,6 +16,7 @@ import { createPlatformPlugin } from './platform.js';
 import { createSecurityPlugin } from './security.js';
 import { createRemoteToolsPlugin } from './remote-tools.js';
 import { createMcpPlugin } from './mcp.js';
+import { renderPrompt } from '../prompts/render.js';
 
 /**
  * Order is significant three times over:
@@ -66,7 +67,7 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
     ...search,
     tools: (search.tools ?? []).map((tool) => ({
       ...tool,
-      description: '先搜再调：按关键词搜出这一轮还没提供的工具（延迟载入的、MCP 的），下一轮就能直接调用。',
+      description: renderPrompt('tools/tool_search'),
       parameters: obj(
         {
           query: str({ description: '要搜的关键词，不能为空。' }),

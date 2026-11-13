@@ -1,0 +1,100 @@
+/**
+ * markdown / 代码高亮按需加载（首屏瘦身）+ 检查器默认收起。
+ *
+ * 钉住：
+ * 1. 重库（`react-markdown` / `remark-gfm` / `react-syntax-highlighter` / `lib/codeLanguages`）只被
+ *    `features/chat/markdownRuntimeImpl.ts` 值 import，它又只经 `lib/markdownRuntime.ts` 动态 import —— 否则
+ *    `vendor-markdown` / `vendor-highlight` 会被拖回首屏闭包（`web/budget.json` 的首屏预算兜底，这里先在源码层红）。
+ * 2. **没有纯文本降级**：库没到时 `MessageRenderer` 按 `React.lazy` 语义挂起，`<Suspense>` 只画占位，正文一个字
+ *    都不出现；库到了才画 markdown（替换时高度会跳、打断滚动跟随，所以严禁「先纯文本再替换」）。
+ * 3. 聊天区闸门：库没到 = 加载态（骨架），到了一次性挂载列表并瞬时贴底。
+ * 4. 检查器默认收起，用户开 / 关过就按 localStorage 记住的来。
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import test from 'node:test';
+
+import { h, importWeb, react, readWebSource, renderUi, webRoot, webSrcRoot } from './helpers/web.js';
+
+const HEAVY = [/from 'react-markdown'/, /from 'remark-gfm'/, /from 'react-syntax-highlighter[^']*'/, /from '[./]*\/?lib\/codeLanguages'|from '\.\/codeLanguages'/];
+
+function walk(dir: string): string[] {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) return walk(full);
+    return /\.(ts|tsx)$/.test(entry.name) ? [full] : [];
+  });
+}
+
+test('重库只在 markdownRuntimeImpl 里值 import（type import 不算）', () => {
+  const offenders: string[] = [];
+  for (const file of walk(webSrcRoot)) {
+    const relative = path.relative(webSrcRoot, file);
+    if (relative === path.join('features', 'chat', 'markdownRuntimeImpl.ts')) continue;
+    for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+      if (!/^\s*import\s/.test(line) || /^\s*import\s+type\s/.test(line)) continue;
+      if (relative === path.join('lib', 'codeLanguages.ts') && /react-syntax-highlighter/.test(line)) continue;
+      if (HEAVY.some((pattern) => pattern.test(line))) offenders.push(`${relative}: ${line.trim()}`);
+    }
+  }
+  assert.deepEqual(offenders, [], '这些 import 会把 markdown / 高亮拖回首屏');
+
+  const runtime = readWebSource('lib/markdownRuntime.ts');
+  assert.match(runtime, /import\('\.\.\/features\/chat\/markdownRuntimeImpl'\)/, '只经动态 import 加载');
+  assert.match(readWebSource('main.tsx'), /loadMarkdownRuntime\(\)/, '启动即预取，与聊天记录请求并行');
+});
+
+test('库没到：MessageRenderer 挂起，Suspense 只画占位，正文一个字都不出现（不做纯文本降级）', async () => {
+  const runtime = await importWeb<any>('lib/markdownRuntime');
+  assert.equal(runtime.getMarkdownRuntimeState().status, 'loading', '本文件里此前没人加载过');
+
+  const { MessageRenderer } = await importWeb<any>('features/chat/MessageRenderer');
+  const { renderToStaticMarkup } = createRequire(path.join(webRoot, 'package.json'))('react-dom/server');
+  const { TooltipProvider } = await importWeb<any>('components/Tooltip');
+  const html = renderToStaticMarkup(
+    h(TooltipProvider, null,
+      h(react().Suspense, { fallback: h('div', { 'data-testid': 'md-placeholder' }) },
+        h(MessageRenderer, { content: '**独一无二的正文** 与 `code`' }))),
+  );
+  assert.match(html, /md-placeholder/, '挂起时只有占位');
+  assert.equal(html.includes('独一无二的正文'), false, `库没到时不得渲染纯文本：${html}`);
+
+  // readMarkdownRuntime 在加载中 throw 的是 promise（React.lazy 语义），不是 null / 降级对象。
+  let thrown: unknown;
+  try {
+    runtime.readMarkdownRuntime();
+  } catch (error) {
+    thrown = error;
+  }
+  assert.ok(thrown && typeof (thrown as Promise<unknown>).then === 'function', '加载中应 throw promise');
+  await thrown;
+  assert.equal(runtime.getMarkdownRuntimeState().status, 'ready');
+  assert.equal(runtime.readMarkdownRuntime(), await runtime.loadMarkdownRuntime(), '单例：同一份库');
+});
+
+test('库到了：同一个组件直接画 markdown 与代码高亮', async () => {
+  const { MessageRenderer } = await importWeb<any>('features/chat/MessageRenderer');
+  const html = await renderUi(h(MessageRenderer, { content: '**粗体** 正文\n\n```ts\nconst a: number = 1;\n```' }));
+  assert.match(html, /<strong>粗体<\/strong>/);
+  assert.match(html, /<span class="token" style="color:#569CD6">const<\/span>/, "已注册语言走 Prism 高亮");
+});
+
+test('聊天区闸门：库没到算加载态，到了一次性挂载并瞬时贴底；加载失败可重试', () => {
+  const source = readWebSource('features/chat/ChatArea.tsx');
+  assert.match(source, /loading: transcriptLoading \|\| markdownRuntime\.status === 'loading'/);
+  assert.match(source, /markdownRuntimeError \? MARKDOWN_RUNTIME_LOAD_ERROR/);
+  assert.match(source, /const markdownJustReady = markdownReady && !lastMarkdownReadyRef\.current;/);
+  assert.match(source, /activeBot\?\.id, markdownReady\]\);/, '贴底 effect 依赖库就绪');
+});
+
+test('检查器默认收起；用户开 / 关过就按记住的来', async () => {
+  const { resolveInitialInspectorOpen } = await importWeb<any>('lib/inspectorDefault');
+  assert.equal(resolveInitialInspectorOpen(null), false);
+  assert.equal(resolveInitialInspectorOpen('true'), true);
+  assert.equal(resolveInitialInspectorOpen('false'), false);
+  const source = readWebSource('features/chat/ChatArea.tsx');
+  assert.equal(/innerWidth\s*>=\s*1100/.test(source), false, '不再按屏宽默认展开');
+  assert.match(source, /resolveInitialInspectorOpen\(localStorage\.getItem\('pi-right-inspector-open'\)\)/);
+});

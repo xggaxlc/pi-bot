@@ -190,7 +190,7 @@ export const WorkCard: React.FC<WorkCardProps> = ({
                   type="button"
                   onClick={onInterject}
                   data-work-interject=""
-                  title="这一轮还在跑：把一句话递进它的工单会话（并进当前工具轮）"
+                  title="这一轮还在跑：把一句话递进这个任务的会话（并进当前工具轮）"
                   className="text-zinc-500 hover:text-zinc-800 hover:underline transition-colors cursor-pointer flex-shrink-0"
                 >
                   {gesture?.verb}

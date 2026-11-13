@@ -5,6 +5,7 @@ import { ModelSelector } from '../../components/ModelSelector';
 import { Hint } from '../../components/Tooltip';
 import { FileText, X } from 'lucide-react';
 import { attachmentError, classifyFile, MAX_ATTACHMENTS, MAX_IMAGE_EDGE, type AttachmentKind } from '../../lib/attachments';
+import { sendErrorMessage } from '../../lib/sendError';
 import {
   EMPTY_ATTACHMENTS,
   readAttachments,
@@ -174,7 +175,11 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
       }
     } catch (error) {
       bucketsRef.current = writeAttachments(bucketsRef.current, botId, snapshot);
-      if (currentBotIdRef.current === botId) setPendingFiles(snapshot);
+      if (currentBotIdRef.current === botId) {
+        setPendingFiles(snapshot);
+        // 发送失败的原因就近显示在输入框下方（与附件校验共用那条 `role="alert"` 提示），不弹浏览器原生弹窗。
+        setAttachError(sendErrorMessage(error));
+      }
       throw error;
     } finally {
       setSending(false);

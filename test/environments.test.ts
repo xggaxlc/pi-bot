@@ -828,7 +828,7 @@ test('sanitizeSshError: strips physical paths, home directories and provides fri
   // 1. 本地私钥物理路径与家目录脱敏
   const leakErr = new Error('Load key "/home/dev/.ssh/id_rsa": invalid format');
   const sanitized1 = sanitizeSshError(leakErr);
-  assert.doesNotMatch(sanitized1.message, /\/Users\/duwei/);
+  assert.doesNotMatch(sanitized1.message, /\/Users\/xxx/);
   assert.match(sanitized1.message, /<identity-file>/);
 
   // 2. 常见已知连接失败原因清洗为友好提示

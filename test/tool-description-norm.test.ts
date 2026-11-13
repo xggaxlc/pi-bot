@@ -190,9 +190,10 @@ test('每个参数都有非空 description（含 items 里的嵌套参数）', (
   const tools = registeredTools().filter((row) => row.extension !== 'mcp');
   for (const { tool } of tools) problems.push(...missingParameterDescriptions(tool.parameters?.properties, tool.name));
   assert.deepEqual(problems, [], `这些参数没有 description：\n${problems.join('\n')}`);
-  // 数字只用来发现「扫描器扫空了」：今天 41 个工具 / 114 个参数。只增不减，减了要在这里说明。
+  // 数字只用来发现「扫描器扫空了」：今天 41 个工具 / 108 个参数。只增不减，减了要在这里说明。
+  // 114 → 108：提示词抽离收尾去掉了 memory / memory_files 的 6 个 snake_case 别名参数（`test/memory-tool-params.test.ts`）。
   const total = tools.reduce((sum, row) => sum + Object.keys(row.tool.parameters?.properties ?? {}).length, 0);
-  assert.ok(total >= 114, `参数总数只有 ${total}，注册表或扫描器有问题`);
+  assert.ok(total >= 108, `参数总数只有 ${total}，注册表或扫描器有问题`);
 });
 
 test('send_file：大小与类型限制写在 path 的参数描述里（段 1 从描述里删掉的那部分）', () => {

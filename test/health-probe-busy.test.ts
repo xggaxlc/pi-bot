@@ -18,7 +18,7 @@ const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-health-probe-'));
 process.env.PI_BOT_DATA = ROOT;
 process.env.PI_BOT_NO_SERVE = '1';
 
-const { BotDb, HEALTH_PROBE_BUDGET_MS, HEALTH_PROBE_BUSY_TIMEOUT_MS } = await import('../src/db.js');
+const { BOT_DB_SCHEMA_VERSION, BotDb, HEALTH_PROBE_BUDGET_MS, HEALTH_PROBE_BUSY_TIMEOUT_MS } = await import('../src/db.js');
 const { createHealthRouter } = await import('../src/health.js');
 const { BUSY_TIMEOUT_MS, openDb } = await import('../src/util/db.js');
 
@@ -72,7 +72,7 @@ test('没有锁时探针仍然很快（独立连接的开销是微秒级）', ()
     const elapsed = performance.now() - started;
     assert.equal(probe.ok, true);
     assert.equal(probe.writable, true);
-    assert.equal(probe.schemaVersion, 1);
+    assert.equal(probe.schemaVersion, BOT_DB_SCHEMA_VERSION);
     assert.ok(elapsed < 100, `无锁探针 ${Math.round(elapsed)}ms：独立连接不该比原来的借用连接更贵`);
   } finally {
     db.close();

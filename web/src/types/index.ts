@@ -792,7 +792,7 @@ export interface UpgradeInFlightItem {
   /** 用户能操作的 id：工单 id、分身 run id、定时运行 id，或 harness 任务 id。 */
   id: string;
   type: 'task' | 'subagent' | 'schedule' | 'turn' | 'runtime';
-  /** `type` 的中文名（工单 / 分身 / 定时运行 / 对话回合 / 运行时任务）。 */
+  /** `type` 的中文名（任务 / 分身 / 定时运行 / 对话回合 / 运行时任务）。 */
   label: string;
   /** harness 状态：running / waiting / sleeping / pending / completing。 */
   status: string;

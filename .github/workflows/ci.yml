@@ -39,6 +39,13 @@ jobs:
         run: npm ci
         working-directory: web
 
+      # 部署事实扫描：真实主机名 / 个人家目录部署路径 / 真实内网地址不许入库。
+      # 通用正则在脚本里；具体名字可放仓库 secret DEPLOY_FACT_TERMS（逗号分隔），不设就只跑通用规则。
+      - name: Deploy facts check
+        run: npm run check:deploy-facts
+        env:
+          PI_BOT_DEPLOY_DENY: ${{ secrets.DEPLOY_FACT_TERMS }}
+
       - name: Typecheck
         run: npm run typecheck
 

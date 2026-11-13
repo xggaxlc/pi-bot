@@ -271,7 +271,7 @@ test('a run that times out clears its registration, so the dm can still dispatch
     ctx: unknown,
   ) => Promise<void>;
   await runPhase(task, runtime, BACKGROUND_CONTEXT);
-  assert.equal(rows.get(row.id)?.progress, '超时（1 分钟，工单会话已中止）', 'the timeout branch really ran');
+  assert.equal(rows.get(row.id)?.progress, '超时（1 分钟，任务会话已中止）', 'the timeout branch really ran');
 
   assert.equal(platform.dispatchDepth(lateDm), 1, 'the registration is cleared on the timeout path too');
   const dispatched = await assign(lateDm, boss.id);

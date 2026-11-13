@@ -48,7 +48,7 @@ function skillFileError(name: string, result: { reason: 'invalid' | 'missing' | 
 export function createSkillsPlugin(services: PluginServices) {
   const skillRead = defineTool({
     name: 'skill_read',
-    description: '读一个技能：按名字返回 SKILL.md 与目录里的文件；file 指定读其中一个。名字来自 skill_list，传路径会被拒。',
+    description: renderPrompt('tools/skill_read'),
     parameters: obj({
       name: str({ description: '技能目录名，来自 skill_list。' }),
       file: opt(str({ description: '技能目录里的文件名；省略读 SKILL.md。' })),
@@ -104,7 +104,7 @@ export function createSkillsPlugin(services: PluginServices) {
     name: 'skill_list',
     // The old sentence was 64 characters; `query` 的参数 schema 占 25（`{"query":{"type":"string"}}`），所以这句话
     // 只能留 39 字，否则五个场景的长度预算都要上调 —— T-l 禁止为了这件事动别的项（`prompts/budget.json`）。
-    description: '列出技能；query 按名称与描述过滤。',
+    description: renderPrompt('tools/skill_list'),
     parameters: obj({ query: opt(str({ description: '按名称或描述过滤，省略列全部。' })) }),
     execute: async (rawArgs, api, ctx) => {
       const thread = await api.snapshot(AppThread, api.conversationId, ctx);
@@ -149,7 +149,7 @@ export function createSkillsPlugin(services: PluginServices) {
    */
   const skillSave = defineTool({
     name: 'skill_save',
-    description: `保存一个技能到本 Bot 的私有技能目录，可带同目录文件。只写私有根，不动共享技能。${SKILL_SAVE_HINT}`,
+    description: renderPrompt('tools/skill_save', { hint: SKILL_SAVE_HINT }),
     parameters: obj({
       name: str({ description: '技能目录名，单个名字，不含路径分隔符。' }),
       description: str({ description: '一句话说明什么时候用这个技能。' }),

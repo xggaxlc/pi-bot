@@ -14,7 +14,7 @@
 3. **G-7 现在就能开工。** `09-spec-g7-g13.md` §2 写它「跟 C1-f2，不单独开 PR」，但 C1-f2（`work_items` 写路径 #184）和 C1-i（`platform.ts` 拆 Service #237）**都已进 master**，那条约束过期了。规格正文（表结构、口径、接口形状）仍然有效，本篇按 3901608 重指行号，拆成 R-01 / R-02 / R-03 三张单。
 4. **G-12 不是纯 P3。** 删 Bot 只把目录移进 `trash/`（`src/domain/store.ts:313` `deleteBot` → `moveBotToTrash`），**两个库里的行一条都不删**；删除路由（`src/routes/bots.ts:190-212`）只结算未完成的工单、删定时任务、移目录。`runtime.db` 的会话 / entry 与 `bot.db` 的 `work_items` / `thread_index` 原样留着。同一个 id 重建 Bot 会把旧对话接回来。建议升 P2，做法见 R-17。
 5. **G-13 不需要 Playwright。** 根 `package.json` 与 `web/package.json` 都没有 playwright / chromium 依赖；`09-spec-g7-g13.md` §6 的「系统 Chrome + CDP」仍是增量最小的方案，**新增依赖 0 个**，与「渲染测试不添依赖」的既有口径一致。
-6. **一波最多 2 单**（jp-arm 4 vCPU、门禁 flock 串行）。派单顺序见 §8。
+6. **一波最多 2 单**（{dev-host} 4 vCPU、门禁 flock 串行）。派单顺序见 §8。
 
 ## 1. 总表
 
@@ -276,8 +276,8 @@ R-03 / R-06 / R-08 / R-09 / R-10 都会往 `web/src` 加代码。规矩沿用 [0
 
 ### 8.1 硬约束
 
-- **jp-arm 4 vCPU，门禁 flock 串行**：同一时刻最多 **2 个** worktree 在跑门禁。超过 2 单并行时，第三个的 `npm test` 会排到 5 分钟以上，容易误判成卡死。
-- **每个任务独立 worktree**（`/home/ubuntu/pi-bot-wt/<slug>`）+ 独立数据目录 + 独立端口（3213+，3211 = dev 常驻、3212 = QA）。
+- **{dev-host} 4 vCPU，门禁 flock 串行**：同一时刻最多 **2 个** worktree 在跑门禁。超过 2 单并行时，第三个的 `npm test` 会排到 5 分钟以上，容易误判成卡死。
+- **每个任务独立 worktree**（`{worktree-dir}/<slug>`）+ 独立数据目录 + 独立端口（3213+，3211 = dev 常驻、3212 = QA）。
 - **纯文档单（R-13）可以插在任意两波之间**，它不跑门禁、不占端口。
 
 ### 8.2 三波
@@ -325,9 +325,9 @@ R-03 / R-06 / R-08 / R-09 / R-10 都会往 `web/src` 加代码。规矩沿用 [0
 
 ## 10. 附录
 
-### 10.1 G-12 实测（一次性数据目录，2026-11-12，jp-arm）
+### 10.1 G-12 实测（一次性数据目录，2026-11-12，{dev-host}）
 
-**方法**：`/home/ubuntu/pi-bot-wt/spec-remain`（3901608）上 `PI_BOT_DATA=/tmp/g12x PI_BOT_PORT=3227 node --import tsx src/server.ts`，`node:sqlite` 只读连接（`readOnly: true`，独立进程，不受服务进程缓存影响）计数。全程没碰 `pi-bot-dev-data`、`~/.pi-bot`。
+**方法**：`{worktree-dir}/spec-remain`（3901608）上 `PI_BOT_DATA=/tmp/g12x PI_BOT_PORT=3227 node --import tsx src/server.ts`，`node:sqlite` 只读连接（`readOnly: true`，独立进程，不受服务进程缓存影响）计数。全程没碰 `pi-bot-dev-data`、`~/.pi-bot`。
 
 | 时刻 | `thread_index` 行 | `runtime.db` conversations | `runtime.db` entries | conversation 作用域 documents |
 |---|---|---|---|---|
@@ -372,7 +372,7 @@ curl -s -X DELETE http://127.0.0.1:3227/api/bots/g12probe -H 'Origin: http://127
 
 **回收站过期清理（R-17 段 1 补测，2026-11-12）**：**只删磁盘目录，DB 行一行不动。** 方法与数字：
 
-- 一次性数据目录（`/tmp/g12retain-*`，jp-arm），建 Bot → 2 条 DM 正文 + 1 个工单会话（3 条 entry）+ `thread_index` 2 行
+- 一次性数据目录（`/tmp/g12retain-*`，{dev-host}），建 Bot → 2 条 DM 正文 + 1 个工单会话（3 条 entry）+ `thread_index` 2 行
   + `work_items` 1 行 → `DELETE /api/bots/<id>` → 把回收站目录名里的 stamp 改成 `TRASH_RETENTION_DAYS + 2` 天前 →
   跑**真实入口** `new MaintenanceService({dataDir}).runOnce({force: true})`。
 - 结果：`trashRemoved = ["<id>--2026-11-03T09-01-48-172Z"]`，目录没了；`conversations` 2 / `entries` 3 / `documents` 15 /

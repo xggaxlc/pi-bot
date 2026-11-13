@@ -2,6 +2,7 @@ import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { arr, obj, opt, str } from '@earendil-works/pi-schema';
 import { AppTodos } from '../runtime/docs.js';
 import type { TodoItem } from '../runtime/docs.js';
+import { renderPrompt } from '../prompts/render.js';
 
 interface WriteArgs {
   items?: { text?: string; status?: string }[];
@@ -19,7 +20,7 @@ function render(items: TodoItem[]): string {
  */
 const todoWrite = defineTool({
   name: 'todo_write',
-  description: '整份替换本会话的待办清单：最多 10 条，同时只能有一条 in_progress。',
+  description: renderPrompt('tools/todo_write'),
   parameters: obj({
     items: arr(
       obj({
@@ -52,7 +53,7 @@ const todoWrite = defineTool({
 
 const todoRead = defineTool({
   name: 'todo_read',
-  description: '读本会话的待办清单。',
+  description: renderPrompt('tools/todo_read'),
   parameters: obj({}),
   execute: async (_args, api, ctx) => {
     const doc = await api.snapshot(AppTodos, api.conversationId, ctx);

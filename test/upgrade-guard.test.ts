@@ -347,7 +347,7 @@ test('在途检查: sleeping / waiting 都算在途，并用工单标题和 Bot 
   const named = report.items.find((item) => item.runtimeTaskId === '7');
   assert.ok(named, '在途清单里要有 7 号任务');
   assert.equal(named.type, 'task');
-  assert.equal(named.label, '工单');
+  assert.equal(named.label, '任务');
   assert.equal(named.title, '夜间巡检');
   assert.equal(named.botName, '豆见');
   assert.equal(named.status, 'sleeping');

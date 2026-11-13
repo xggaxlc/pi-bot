@@ -882,19 +882,8 @@ export interface DmDistillDecision {
   profile: DmProfileDecision;
 }
 
-const DM_DISTILL_SYSTEM_PROMPT = [
-  '你是「会话记忆提炼器」：一个 Bot 与用户的私聊即将被压缩或重置，你只在这条私聊的正文里找出**以后还用得上**的东西。',
-  '',
-  '## 输出（严格一个 JSON 对象，不要代码块、不要解释）',
-  '{"journal":"一行结论（<=150字，写清现象/根因/做法）","profile":{"action":"none"}}',
-  '',
-  '- `journal`：这次对话里值得留在时间线上的一件事。没有就给空字符串。',
-  '- `profile`：**默认 `none`**。只有这两种情况才动 Bot 自己的长期记忆：',
-  '  1. `{"action":"replace","index":k,"content":"..."}`：条目 [k] 与新结论是同一件事，合并后更准确；',
-  '  2. `{"action":"add","content":"..."}`：仅在**用户明确要求记住**时才允许，系统会复核用户原话。',
-  '- 禁止：删除条目、归档到主题文件、写用户个人偏好到 `user` 作用域、任何密钥/Token、任务号/交付流水账。',
-  '- 宁缺毋滥：没有跨会话可复用的结论就返回 `{"journal":"","profile":{"action":"none"}}`。',
-].join('\n');
+// 固定句在 `prompts/memory/distill-dm-system.md`（提示词抽离收尾）；逐字搬运，措辞不改。
+const DM_DISTILL_SYSTEM_PROMPT = renderPrompt('memory/distill-dm-system');
 
 /** One user/assistant turn of the window, as the model sees it. Tool noise and bookkeeping are dropped. */
 function dmEntryOf(record: EntryRecord): { role: 'user' | 'assistant'; text: string } | undefined {

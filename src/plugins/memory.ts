@@ -27,17 +27,15 @@ function scopeError(scope: string): string {
 export function createMemoryPlugin(services: PluginServices) {
   const memoryTool = defineTool({
     name: 'memory',
-    description:
-      '读写本 Bot 的长期记忆（L1）。view 列条目；add / replace / remove 各改一条 —— 只有跨会话仍然成立的事实才值得记。',
+    description: renderPrompt('tools/memory'),
     parameters: obj({
       action: str({ description: 'view 列条目；add 新增；replace 替换；remove 删除。' }),
       scope: opt(str({ description: 'user 全部 Bot 共享，bot 只自己可见；默认 bot。' })),
       content: opt(str({ description: '要写进去的事实，一条一个，短而具体。' })),
       oldText: opt(str({ description: 'replace / remove 用来定位旧条目的片段，必须在条目里唯一。' })),
-      old_text: opt(str({ description: 'oldText 的别名，两者填一个。' })),
     }),
     execute: async (rawArgs, api, ctx) => {
-      const args = rawArgs as { action?: string; scope?: string; content?: string; oldText?: string; old_text?: string };
+      const args = rawArgs as { action?: string; scope?: string; content?: string; oldText?: string };
       const thread = await api.snapshot(AppThread, api.conversationId, ctx);
       if (!thread?.botId) return { output: [{ type: 'text' as const, text: 'Error: 无法确定当前 Bot' }], isError: true };
       const { bot } = await services.whoIs(conversationKey(api.conversationId));
@@ -47,7 +45,7 @@ export function createMemoryPlugin(services: PluginServices) {
       }
 
       const action = (args.action ?? 'view').toLowerCase();
-      const oldText = args.oldText ?? args.old_text ?? '';
+      const oldText = args.oldText ?? '';
       let op: MemoryOp;
       if (action === 'view') op = { action: 'view' };
       else if (action === 'add') op = { action: 'add', content: args.content ?? '' };
@@ -81,22 +79,16 @@ export function createMemoryPlugin(services: PluginServices) {
 
   const memoryFiles = defineTool({
     name: 'memory_files',
-    description:
-      '按作用域读写主题记忆文件（L3）：view / create / str_replace / insert / delete / rename；MEMORY.md 索引自动维护。',
+    description: renderPrompt('tools/memory_files'),
     parameters: obj({
       command: str({ description: 'view 读；create 新建；str_replace 替换；insert 插入；delete 删除；rename 改名。' }),
       scope: opt(str({ description: 'user 或 bot，默认 bot。' })),
       path: str({ description: '主题文件名，如 topics/pi-bot-web.md。' }),
-      old_str: opt(str({ description: 'str_replace 要替换掉的原文。' })),
-      oldStr: opt(str({ description: 'old_str 的别名，两者填一个。' })),
-      new_str: opt(str({ description: 'str_replace 换成的新文本。' })),
-      newStr: opt(str({ description: 'new_str 的别名，两者填一个。' })),
-      insert_line: opt(str({ description: 'insert：新内容插在这一行之后。' })),
-      insertLine: opt(str({ description: 'insert_line 的别名，两者填一个。' })),
-      new_path: opt(str({ description: 'rename 的新文件名。' })),
-      newPath: opt(str({ description: 'new_path 的别名，两者填一个。' })),
-      file_text: opt(str({ description: 'create 的正文。' })),
-      fileText: opt(str({ description: 'file_text 的别名，两者填一个。' })),
+      oldStr: opt(str({ description: 'str_replace 要替换掉的原文。' })),
+      newStr: opt(str({ description: 'str_replace 换成的新文本。' })),
+      insertLine: opt(str({ description: 'insert：新内容插在这一行之后。' })),
+      newPath: opt(str({ description: 'rename 的新文件名。' })),
+      fileText: opt(str({ description: 'create 的正文。' })),
     }),
     execute: async (rawArgs, api, ctx) => {
       const args = rawArgs as Record<string, string | undefined>;
@@ -118,13 +110,13 @@ export function createMemoryPlugin(services: PluginServices) {
         if (services.memory.readTopic(scope, name, bot)) {
           return { output: [{ type: 'text' as const, text: `Error: ${name} 已存在，请用 str_replace 或 insert` }], isError: true };
         }
-        const result = services.memory.writeTopic(scope, name, args.file_text ?? args.fileText ?? '', bot, actor);
+        const result = services.memory.writeTopic(scope, name, args.fileText ?? '', bot, actor);
         return { output: [{ type: 'text' as const, text: result.message }], isError: !result.ok };
       }
       if (command === 'str_replace') {
         const current = services.memory.readTopic(scope, name, bot);
-        const from = args.old_str ?? args.oldStr ?? '';
-        const to = args.new_str ?? args.newStr ?? '';
+        const from = args.oldStr ?? '';
+        const to = args.newStr ?? '';
         if (!current.includes(from)) {
           return { output: [{ type: 'text' as const, text: `Error: ${name} 中没有找到要替换的片段` }], isError: true };
         }
@@ -134,8 +126,8 @@ export function createMemoryPlugin(services: PluginServices) {
       if (command === 'insert') {
         const current = services.memory.readTopic(scope, name, bot);
         const lines = current.split('\n');
-        const at = Math.max(0, Math.min(Number(args.insert_line ?? args.insertLine ?? '0') || 0, lines.length));
-        lines.splice(at, 0, args.new_str ?? args.newStr ?? '');
+        const at = Math.max(0, Math.min(Number(args.insertLine ?? '0') || 0, lines.length));
+        lines.splice(at, 0, args.newStr ?? '');
         const result = services.memory.writeTopic(scope, name, lines.join('\n'), bot, actor);
         return { output: [{ type: 'text' as const, text: result.message }], isError: !result.ok };
       }
@@ -145,8 +137,8 @@ export function createMemoryPlugin(services: PluginServices) {
       }
       if (command === 'rename') {
         const current = services.memory.readTopic(scope, name, bot);
-        const next = args.new_path ?? args.newPath ?? '';
-        if (!next) return { output: [{ type: 'text' as const, text: 'Error: new_path 必填' }], isError: true };
+        const next = args.newPath ?? '';
+        if (!next) return { output: [{ type: 'text' as const, text: 'Error: newPath 必填' }], isError: true };
         const written = services.memory.writeTopic(scope, next, current, bot, actor);
         if (!written.ok) return { output: [{ type: 'text' as const, text: written.message }], isError: true };
         const removed = services.memory.deleteTopic(scope, name, bot, actor);
@@ -158,8 +150,7 @@ export function createMemoryPlugin(services: PluginServices) {
 
   const memorySearch = defineTool({
     name: 'memory_search',
-    description:
-      '检索记忆文件与历史对话（L2+L3）。拿不准以前定过什么时先搜，不要猜；命中会话会给定位串，交给 session_read 展开。',
+    description: renderPrompt('tools/memory_search'),
     parameters: obj({
       query: str({ description: '要检索的内容，自然语言问题也行。' }),
       scope: opt(str({ description: 'all / conversations / memory，默认 all。' })),
@@ -190,8 +181,7 @@ export function createMemoryPlugin(services: PluginServices) {
 
   const sessionRead = defineTool({
     name: 'session_read',
-    description:
-      '读某条记录附近的会话原文，用来展开 memory_search 的命中；不给 entryId 就读最新的几条。',
+    description: renderPrompt('tools/session_read'),
     parameters: obj({
       conversationId: str({ description: '要翻的会话 id，来自命中的定位串。' }),
       entryId: opt(str({ description: '定位串里的 #e 部分；省略读最新。' })),

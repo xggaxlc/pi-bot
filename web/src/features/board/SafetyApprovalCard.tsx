@@ -4,12 +4,15 @@ import { ShieldAlert, Check, X, ShieldCheck } from 'lucide-react';
 
 interface SafetyApprovalCardProps {
   approval: ApprovalRequest;
+  /** 申请方 Bot 的显示名；找不到这只 Bot 时才退回 `approval.botId`。 */
+  botName?: string;
   onDecide: (id: string, decision: 'allow' | 'deny' | 'always') => Promise<void>;
   loading?: boolean;
 }
 
 export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
   approval,
+  botName,
   onDecide,
   loading = false,
 }) => {
@@ -38,7 +41,7 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
         <div className="flex items-center gap-1.5 sm:gap-2 text-zinc-900 font-semibold text-xs sm:text-[13.5px] min-w-0">
           <ShieldAlert className="w-4 h-4 text-amber-600 flex-shrink-0" />
           <span className="truncate">
-            <strong className="font-semibold text-zinc-900">{approval.botId}</strong> 申请执行{' '}
+            <strong className="font-semibold text-zinc-900">{botName || approval.botId}</strong> 申请执行{' '}
             <code className="text-[11px] sm:text-xs bg-amber-100/80 text-amber-900 px-1.5 py-0.5 rounded-md font-mono">
               {approval.tool}
             </code>

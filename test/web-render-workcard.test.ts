@@ -164,7 +164,7 @@ test('D187 真库形状：看板行已是 running + 执行会话有 entries → 
     id: 't1',
     title: '写周报',
     status: 'running',
-    progress: '已派发，正在开工单会话',
+    progress: '已派发，正在开任务会话',
     fromBotId: BOT.id,
     toBotId: PEER.id,
     updatedAt: T0,

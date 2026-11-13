@@ -80,6 +80,8 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
 }) => {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [busyId, setBusyId] = useState<string | null>(null);
+  /** 卡片上按钮（启停 / 立即运行 / 中止）失败的原因，就近显示在那张卡上（同设置页 `ScheduleTab` 的 `actionError`）。 */
+  const [actionError, setActionError] = useState<{ id: string; message: string } | null>(null);
   const [deletingSchedule, setDeletingSchedule] = useState<ScheduledTask | null>(null);
   const [deletingLoading, setDeletingLoading] = useState(false);
 
@@ -111,10 +113,11 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
 
   const runAction = async (id: string, fn: () => Promise<void>) => {
     setBusyId(id);
+    setActionError(null);
     try {
       await fn();
     } catch (err) {
-      alert(err instanceof Error ? err.message : String(err));
+      setActionError({ id, message: err instanceof Error ? err.message : String(err) });
     } finally {
       setBusyId(null);
     }
@@ -318,6 +321,12 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                         {schedule.prompt}
                       </div>
                     )}
+
+                    {actionError?.id === schedule.id ? (
+                      <p role="alert" className="text-[10.5px] leading-relaxed text-rose-600" data-testid="schedule-action-error">
+                        {actionError.message}
+                      </p>
+                    ) : null}
 
                     {/* 第五行：快捷操作栏 */}
                     <div className="flex items-center justify-between pt-1 border-t border-zinc-100">

@@ -20,6 +20,7 @@ import {
 import { createWorkItemTrashSchema } from './runtime/retention-trash.js';
 import { createThreadIndexSchema } from './runtime/thread-index.js';
 import { createUsageSchema } from './runtime/usage-ledger.js';
+import { hasLegacyBoardTables, migrateLegacyBoardTables } from './db-legacy-board.js';
 import {
   claimAssignmentContinue,
   deleteRoutineRow,
@@ -53,11 +54,19 @@ export const BOARD_PAGE = 200;
 /**
  * `PRAGMA user_version` this build writes into `bot.db` after `migrate()`.
  *
- * Bumped by hand whenever `migrate()` has to add something to an existing file. It is what `/health`'s
- * `migrations.version` reports (G-6): a schema *older* than the code is the one state worth alerting on, and it
- * is invisible in the tables themselves (they exist either way).
+ * **Bump it with every structural change to `bot.db`** — a table, column or index added, dropped or changed,
+ * whether it lands in `migrate()` or in `bootWorkItems()` (which owns `work_items` / `work_ledger_meta` /
+ * `work_item_events`). `test/db-schema-version.test.ts` fingerprints the schema of a freshly booted data dir and
+ * fails when the fingerprint moves without a bump; `npm run db:schema-snapshot -- --update` records the new one.
+ * It is what `/health`'s `migrations.version` reports (G-6): a file stamped *older* than the code is the one state
+ * worth alerting on.
+ *
+ * History (append a line per bump):
+ * - 1: everything up to v0.7.1 (the number never moved while tables and columns were added).
+ * - 2: fresh installs no longer create `tasks` / `subagent_runs` / `scheduled_task_runs`; the ledger starts at
+ *   `phase=cleaned`, and old instances drop those tables at boot once step 7's gates pass (`work-items-boot.ts`).
  */
-export const BOT_DB_SCHEMA_VERSION = 1;
+export const BOT_DB_SCHEMA_VERSION = 2;
 
 /**
  * `busy_timeout` of the connection `/health` probes with (G-34), in ms.
@@ -86,16 +95,6 @@ export interface SqlQuery {
   sql: string;
   params: SqlValue[];
 }
-
-/**
- * The execution conversation of a board row, in SQL (D53/D131): the work-order session when it exists, else the
- * executor's dm — the same rule as `executionConversationId()` in `domain/types.ts`.
- *
- * It is one constant because `idx_tasks_execution_conversation` is an **expression index** built from this exact
- * text: SQLite only matches an expression index against a statement that spells the expression identically, so a
- * hand-written copy that differs by a space would silently fall back to a table scan.
- */
-const EXECUTION_CONVERSATION_SQL = `COALESCE(NULLIF(task_conversation_id, ''), conversation_id)`;
 
 /**
  * What a board query asks for. Every field is optional and every one is pushed down to `WHERE` (D136) — the board
@@ -241,58 +240,27 @@ export class BotDb {
   }
 
   /**
-   * 旧三表（`tasks` / `subagent_runs` / `scheduled_task_runs`）是不是已经被步骤 7 删掉了（C1-f2 工单 D）。
+   * 旧三表（`tasks` / `subagent_runs` / `scheduled_task_runs`）要不要迁（C1-f2 工单 D，规格步骤 7）。
    *
-   * 标记是账本里那一行 `work_ledger_meta.phase = 'cleaned'`（见 `work-items-write.ts` 的 `dropLegacyTables()`）。
-   * 表或行不在就按「还在」处理：老库没有账本，走的是同一条路，多建一次空表是 no-op。
+   * - `work_ledger_meta.phase = 'cleaned'`（步骤 7 做过）：不迁、也不重建。建出来的空表会让看板像「没有工单」，
+   *   也会让「已经清干净」这个标记变成假的（状态表见 `work-items-boot.ts` 表头）。
+   * - 库里一张旧表都没有（新装）：不迁。新装从第一次启动起就是终态布局，`bootWorkItems()` 直接写 `phase=cleaned`。
+   * - 其余（老库：还没回填，或回填了还没做步骤 7）：迁，见 `db-legacy-board.ts`。
    */
-  private legacyBoardTablesDropped(): boolean {
+  private legacyBoardTablesLive(): boolean {
     try {
       const row = this.db.prepare('SELECT phase FROM work_ledger_meta WHERE id = 1').get() as
         | { phase?: string | null }
         | undefined;
-      return row?.phase === 'cleaned';
+      if (row?.phase === 'cleaned') return false;
     } catch {
-      // 连 `work_ledger_meta` 都不存在：还没回填过，旧三表一定还在（不是吞错，是探测「这张表有没有」）。
-      return false;
+      // 连 `work_ledger_meta` 都不存在：还没回填过（不是吞错，是探测「这张表有没有」）。
     }
+    return hasLegacyBoardTables(this.db);
   }
 
   private migrate(): void {
-    // 旧三表在步骤 7 之后就没了。`phase=cleaned` 时不再重建：建出来的空表会让看板看起来像「没有工单」，
-    // 也会让「已经清干净」这个标记变成假的（状态表见 `work-items-boot.ts` 表头）。
-    const legacy = !this.legacyBoardTablesDropped();
-    if (legacy) {
-      this.db.exec(`
-      CREATE TABLE IF NOT EXISTS tasks (
-        id TEXT PRIMARY KEY,
-        title TEXT NOT NULL,
-        spec TEXT NOT NULL,
-        priority TEXT NOT NULL,
-        status TEXT NOT NULL,
-        from_bot_id TEXT NOT NULL,
-        from_conversation_id TEXT NOT NULL,
-        to_bot_id TEXT NOT NULL,
-        conversation_id TEXT,
-        task_conversation_id TEXT,
-        pending_change_id TEXT,
-        runtime_task_id TEXT,
-        depth INTEGER NOT NULL DEFAULT 0,
-        progress TEXT NOT NULL DEFAULT '',
-        result TEXT NOT NULL DEFAULT '',
-        error TEXT NOT NULL DEFAULT '',
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL,
-        completed_at INTEGER,
-        turns INTEGER,
-        cost REAL,
-        failure_reason TEXT NOT NULL DEFAULT '',
-        resume_round INTEGER NOT NULL DEFAULT 0
-      );
-      CREATE INDEX IF NOT EXISTS tasks_status ON tasks(status);
-      CREATE INDEX IF NOT EXISTS tasks_to_bot ON tasks(to_bot_id);
-      `);
-    }
+    const legacy = this.legacyBoardTablesLive();
 
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS approvals (
@@ -374,34 +342,6 @@ export class BotDb {
       CREATE INDEX IF NOT EXISTS scheduled_tasks_due ON scheduled_tasks(enabled, next_run_at);
     `);
 
-    if (legacy) this.db.exec(`
-      CREATE TABLE IF NOT EXISTS scheduled_task_runs (
-        id TEXT PRIMARY KEY,
-        schedule_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL,
-        trigger TEXT NOT NULL,
-        status TEXT NOT NULL,
-        worker_conversation_id TEXT,
-        runtime_task_id TEXT,
-        started_at INTEGER NOT NULL,
-        completed_at INTEGER,
-        turns INTEGER,
-        cost REAL,
-        result TEXT NOT NULL DEFAULT '',
-        error TEXT NOT NULL DEFAULT '',
-        notified_at INTEGER,
-        -- 本次认领的槽位 = 被认领的 next_run_at（S-b / D151）。手动触发写 NULL，不进唯一索引。
-        scheduled_at INTEGER,
-        -- 只有 status = 'skipped' 才有值：'overlap' | 'restart-miss'。
-        skip_reason TEXT,
-        -- 叫醒 input 被接收的时间；只有 wake 投递或手动「让它跟进」才会写。
-        woken_at INTEGER
-      );
-      CREATE INDEX IF NOT EXISTS scheduled_task_runs_schedule ON scheduled_task_runs(schedule_id, started_at DESC);
-      CREATE INDEX IF NOT EXISTS scheduled_task_runs_status ON scheduled_task_runs(status);
-      -- 槽位唯一索引不在这里建：旧库要到 migrateScheduledDelivery() 里 ALTER 出 scheduled_at 之后才有这一列。
-    `);
-
     this.db.exec(`
       -- 决定卡（C1-d / D148）：report_to_user 的 kind: 'decision' 写成功时插一行。
       -- 主键是 entry id（不带前缀）；幂等键 decision:<progressId> 只用在提问会话的 requestId 上。
@@ -423,28 +363,20 @@ export class BotDb {
 
     `);
 
-    // 下面三步只改旧三表自己的形状：表都不在（`phase=cleaned`）就无事可做。
-    if (legacy) {
-      this.dropTeamColumns();
-      this.migrateCollaborationV2();
-      this.migrateTurnLimitColumns();
-    }
-    this.migrateScheduledDelivery(legacy);
-    // Last: these index columns include one that `migrateCollaborationV2()` adds to old databases.
-    this.createHotPathIndexes(legacy);
+    this.migrateScheduledDelivery();
+    // 旧三表只在老库上还活着：建表、补列、一次性搬迁、热路径索引全在 `db-legacy-board.ts`，新装与步骤 7 之后都不进去。
+    if (legacy) migrateLegacyBoardTables(this.db);
     // P-e 前半（D176）：终态工单 / 分身的回收站（`runtime/retention-trash.ts`）。
     //
-    // 纯增量表：旧代码不读它，`IF NOT EXISTS` 让每次 open 都是 no-op，所以**不 bump**
-    // `BOT_DB_SCHEMA_VERSION`——那个号服务的是「旧代码读到会读错」的改动（`/health` 的 `migrations.version`
-    // 只把「比代码旧」当故障），这张表没有读者依赖它。老库第一次启动就在这里补上，不靠另一条迁移。
+    // 纯增量表：旧代码不读它，`IF NOT EXISTS` 让每次 open 都是 no-op。老库第一次启动就在这里补上，不靠另一条迁移。
     createWorkItemTrashSchema(this.db);
     // P-b（D178）：线程索引从 `app.thread-index` 文档挪到 `runtime/thread-index.ts` 的 `thread_index` 表。
     //
-    // 同一条口径：纯增量表，旧代码不读它，`IF NOT EXISTS` 让每次 open 都是 no-op，所以**不 bump**
-    // `BOT_DB_SCHEMA_VERSION`。表里的行由文档补齐（`ThreadService.reconcileThreadIndex()`，启动时一次）。
+    // 同一条口径：纯增量表，旧代码不读它，`IF NOT EXISTS` 让每次 open 都是 no-op。表里的行由文档补齐
+    // （`ThreadService.reconcileThreadIndex()`，启动时一次）。
     createThreadIndexSchema(this.db);
     // G-7 / R-01 段 1：`usage_daily` + `usage_cursor`（`runtime/usage-ledger.ts`）。同一条纯增量口径：
-    // 旧代码不读这两张表，`IF NOT EXISTS` 让每次 open 都是 no-op，不 bump `BOT_DB_SCHEMA_VERSION`。
+    // 旧代码不读这两张表，`IF NOT EXISTS` 让每次 open 都是 no-op。
     createUsageSchema(this.db);
     // Stamped after every step above has run, so `/health` can tell an old file from an up-to-date one.
     this.db.exec(`PRAGMA user_version = ${BOT_DB_SCHEMA_VERSION}`);
@@ -599,28 +531,6 @@ export class BotDb {
 
 
   /**
-   * The two continuation columns (D146), added the same way `task_conversation_id` was: `PRAGMA table_info(tasks)`
-   * first, then `ALTER TABLE … ADD COLUMN` with a `NOT NULL DEFAULT`, so an old board upgrades in place while the
-   * process keeps running. Both defaults are the "never hit the cap" answer, so every existing row reads as
-   * not-continuable without a backfill.
-   *
-   * No index: the only query that reads them is the continuation claim, and it goes by primary key (`id`).
-   */
-  private migrateTurnLimitColumns(): void {
-    const columns = new Set(
-      (this.db.prepare('PRAGMA table_info(tasks)').all() as { name: string }[]).map((column) => column.name),
-    );
-    if (!columns.has('failure_reason')) {
-      this.db.exec("ALTER TABLE tasks ADD COLUMN failure_reason TEXT NOT NULL DEFAULT ''");
-      log.info('added tasks.failure_reason');
-    }
-    if (!columns.has('resume_round')) {
-      this.db.exec('ALTER TABLE tasks ADD COLUMN resume_round INTEGER NOT NULL DEFAULT 0');
-      log.info('added tasks.resume_round');
-    }
-  }
-
-  /**
    * 定时任务的结果投递与槽位列（S-a / S-b，D151）。
    *
    * 和 `migrateTurnLimitColumns()` 一样：先 `PRAGMA table_info`，缺列才 `ALTER TABLE … ADD COLUMN`，所以旧
@@ -628,11 +538,9 @@ export class BotDb {
    *
    * - `scheduled_tasks.deliver` 默认 `'wake'`：列不存在时写下的每一行都是旧行为（先卡片、再叫醒），所以旧计划
    *   升级后语义不变，不需要回填；`create()` 显式写 `'card'`。
-   * - `scheduled_task_runs` 的三个列全可空：旧行的槽位未知（NULL），因此不进下面这个部分唯一索引。
-   *
-   * 槽位唯一索引只能在这里建：`CREATE TABLE` 那段大 `exec` 在旧库上跑的时候 `scheduled_at` 这一列还不存在。
+   * - `scheduled_task_runs` 那一半（三个可空列 + 槽位唯一索引）随旧三表搬进了 `db-legacy-board.ts`。
    */
-  private migrateScheduledDelivery(legacy: boolean): void {
+  private migrateScheduledDelivery(): void {
     const taskColumns = new Set(
       (this.db.prepare('PRAGMA table_info(scheduled_tasks)').all() as { name: string }[]).map((column) => column.name),
     );
@@ -657,227 +565,10 @@ export class BotDb {
       this.db.exec('ALTER TABLE scheduled_tasks ADD COLUMN check_run_id TEXT');
       log.info('added scheduled_tasks.check_run_id');
     }
-
-    // 运行表没了（步骤 7 之后）：`scheduled_tasks.deliver` 上面已经补过，这一半无事可做。
-    if (!legacy) return;
-
-    const runColumns = new Set(
-      (this.db.prepare('PRAGMA table_info(scheduled_task_runs)').all() as { name: string }[]).map(
-        (column) => column.name,
-      ),
-    );
-    if (!runColumns.has('scheduled_at')) {
-      this.db.exec('ALTER TABLE scheduled_task_runs ADD COLUMN scheduled_at INTEGER');
-      log.info('added scheduled_task_runs.scheduled_at');
-    }
-    if (!runColumns.has('skip_reason')) {
-      this.db.exec('ALTER TABLE scheduled_task_runs ADD COLUMN skip_reason TEXT');
-      log.info('added scheduled_task_runs.skip_reason');
-    }
-    if (!runColumns.has('woken_at')) {
-      this.db.exec('ALTER TABLE scheduled_task_runs ADD COLUMN woken_at INTEGER');
-      log.info('added scheduled_task_runs.woken_at');
-    }
-
-    // 幂等键就是这一条索引：同一 <schedule_id, scheduled_at> 只能存一行。手动触发写 NULL（`WHERE` 子句排除），
-    // 所以手动运行不受它管；`INSERT OR IGNORE` 撞上它时 `changes === 0`，没有异常。
-    this.db.exec(`
-      CREATE UNIQUE INDEX IF NOT EXISTS idx_scheduled_task_runs_slot
-        ON scheduled_task_runs(schedule_id, scheduled_at) WHERE scheduled_at IS NOT NULL;
-    `);
   }
 
-  /**
-   * Indexes for the hot-path queries (C1-a / D137). Every statement is idempotent, so this runs on each start.
-   *
-   * One index per statement that runs on a hot path — a dispatch (`countRunning`, `dispatchDepth`), a stop
-   * (`queuedHandoffs`, `cancelOwnedWork`), a subagent report (`parentWorkOrderIsTerminal`), and the `whoIs()`
-   * fallback that resolves a conversation back to its bot. Nothing speculative: a new query shape gets its index in
-   * the same change as the query, named `idx_<table>_<columns>`.
-   *
-   * The older names (`tasks_status`, `tasks_to_bot`, `subagent_runs_parent`, …) predate that convention and are left
-   * alone on purpose: renaming them would rebuild every index of the production board on the next start for no
-   * behavioural gain. `tasks_to_bot` is now a prefix of `idx_tasks_to_bot_status`, so it is redundant — dropped when
-   * someone is already touching the schema, not here.
-   */
-  private createHotPathIndexes(legacy: boolean): void {
-    // 这一整块都是旧三表的索引：表都没了就不建（`phase=cleaned`）。
-    if (!legacy) return;
-    this.db.exec(`
-      -- dispatchDepth + queuedHandoffs: "the live work in this work-order session, newest first".
-      -- Expression index, so the statement must use EXECUTION_CONVERSATION_SQL verbatim.
-      CREATE INDEX IF NOT EXISTS idx_tasks_execution_conversation ON tasks(${EXECUTION_CONVERSATION_SQL}, status);
-      -- countRunning / recentWorkDigest / settleTasksOfDeletedBot: "this executor's unfinished work".
-      CREATE INDEX IF NOT EXISTS idx_tasks_to_bot_status ON tasks(to_bot_id, status);
-      -- parentWorkOrderIsTerminal + the task branch of whoIs(): rows by their work-order session.
-      CREATE INDEX IF NOT EXISTS idx_tasks_task_conversation ON tasks(task_conversation_id);
-      -- The other half of whoIs(): a historical row executed in its executor dm.
-      CREATE INDEX IF NOT EXISTS idx_tasks_conversation ON tasks(conversation_id);
-      -- cancelOwnedWork: the children a work-order session dispatched.
-      CREATE INDEX IF NOT EXISTS idx_tasks_from_conversation ON tasks(from_conversation_id);
-      -- The board list: "newest 500" walked straight down the index instead of scanning and sorting the table.
-      CREATE INDEX IF NOT EXISTS idx_tasks_created_at ON tasks(created_at DESC);
 
-      -- countRunningSubagents / settleTasksOfDeletedBot: "this bot's unfinished private subagents".
-      CREATE INDEX IF NOT EXISTS idx_subagent_runs_bot_status ON subagent_runs(bot_id, status);
-      -- The subagent branch of whoIs(): a session back to its run.
-      CREATE INDEX IF NOT EXISTS idx_subagent_runs_subagent_conversation ON subagent_runs(subagent_conversation_id);
 
-      -- The cron branch of whoIs(): a sched: worker session back to its run.
-      CREATE INDEX IF NOT EXISTS idx_scheduled_task_runs_worker_conversation
-        ON scheduled_task_runs(worker_conversation_id);
-    `);
-  }
-
-  /**
-   * v2 collaboration schema (D131).
-   *
-   * A fresh database is born with `task_conversation_id` and `subagent_runs`. An older one still has the
-   * half-move columns (`worker_conversation_id`, the announcement pair, the round counter). Those are copied once
-   * and dropped: a work order's execution session is `task_conversation_id`, and a self-run (`from = to`) moves
-   * into `subagent_runs` so it stops pretending to be a cross-bot task.
-   */
-  private migrateCollaborationV2(): void {
-    const columnSet = (): Set<string> =>
-      new Set((this.db.prepare('PRAGMA table_info(tasks)').all() as { name: string }[]).map((column) => column.name));
-    const before = columnSet();
-    if (!before.has('task_conversation_id')) {
-      this.db.exec('ALTER TABLE tasks ADD COLUMN task_conversation_id TEXT');
-      log.info('added tasks.task_conversation_id');
-    }
-    if (!before.has('pending_change_id')) {
-      this.db.exec('ALTER TABLE tasks ADD COLUMN pending_change_id TEXT');
-      log.info('added tasks.pending_change_id');
-    }
-
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS subagent_runs (
-        id TEXT PRIMARY KEY,
-        bot_id TEXT NOT NULL,
-        parent_conversation_id TEXT NOT NULL,
-        subagent_conversation_id TEXT,
-        runtime_task_id TEXT,
-        title TEXT NOT NULL,
-        spec TEXT NOT NULL,
-        status TEXT NOT NULL,
-        progress TEXT NOT NULL DEFAULT '',
-        result TEXT NOT NULL DEFAULT '',
-        error TEXT NOT NULL DEFAULT '',
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL,
-        completed_at INTEGER,
-        turns INTEGER,
-        cost REAL,
-        continue_of TEXT,
-        round INTEGER NOT NULL DEFAULT 1
-      );
-      CREATE INDEX IF NOT EXISTS subagent_runs_bot ON subagent_runs(bot_id, created_at DESC);
-      CREATE INDEX IF NOT EXISTS subagent_runs_parent ON subagent_runs(parent_conversation_id);
-    `);
-
-    // The two continuation columns (D149), added the same way `tasks.task_conversation_id` was: `PRAGMA table_info`
-    // first, then `ALTER TABLE … ADD COLUMN`, so an old `bot.db` upgrades in place while the process keeps running.
-    // A second start is a no-op. `round` defaults to 1 and `continue_of` to NULL — exactly what every row written
-    // before continuations existed means, so nothing is backfilled. No index: the only query that reads them walks
-    // one run's own chain by `created_at`, already served by `idx_subagent_runs_subagent_conversation`.
-    const subagentColumns = new Set(
-      (this.db.prepare('PRAGMA table_info(subagent_runs)').all() as { name: string }[]).map((column) => column.name),
-    );
-    if (!subagentColumns.has('continue_of')) {
-      this.db.exec('ALTER TABLE subagent_runs ADD COLUMN continue_of TEXT');
-      log.info('added subagent_runs.continue_of');
-    }
-    if (!subagentColumns.has('round')) {
-      this.db.exec('ALTER TABLE subagent_runs ADD COLUMN round INTEGER NOT NULL DEFAULT 1');
-      log.info('added subagent_runs.round');
-    }
-
-    if (before.has('worker_conversation_id')) {
-      // Self-runs were board rows with from = to. They are private subagents now. Copy before the column they
-      // read disappears. `INSERT OR IGNORE` makes a second start a no-op if a row was already moved.
-      this.db.exec(`
-        INSERT OR IGNORE INTO subagent_runs (
-          id, bot_id, parent_conversation_id, subagent_conversation_id, runtime_task_id,
-          title, spec, status, progress, result, error, created_at, updated_at, completed_at, turns, cost
-        )
-        SELECT id, to_bot_id, from_conversation_id,
-               COALESCE(NULLIF(worker_conversation_id, ''), NULLIF(conversation_id, '')),
-               runtime_task_id, title, spec, status, progress, result, error,
-               created_at, updated_at, completed_at, turns, cost
-        FROM tasks
-        WHERE from_bot_id = to_bot_id;
-
-        DELETE FROM tasks WHERE from_bot_id = to_bot_id;
-
-        UPDATE tasks
-        SET task_conversation_id = COALESCE(
-          NULLIF(task_conversation_id, ''),
-          NULLIF(worker_conversation_id, ''),
-          NULLIF(conversation_id, '')
-        )
-        WHERE task_conversation_id IS NULL OR task_conversation_id = '';
-      `);
-    } else if (!before.has('task_conversation_id')) {
-      // Pre-P1 rows ran in the executor dm. That dm is the only execution conversation they have.
-      this.db.exec(`
-        UPDATE tasks
-        SET task_conversation_id = NULLIF(conversation_id, '')
-        WHERE task_conversation_id IS NULL OR task_conversation_id = '';
-      `);
-    }
-
-    for (const name of [
-      'announced_answer',
-      'announced_status',
-      'worker_message_id',
-      'worker_round_submission',
-      'worker_rounds',
-      'worker_conversation_id',
-    ]) {
-      if (!columnSet().has(name)) continue;
-      try {
-        this.db.exec(`ALTER TABLE tasks DROP COLUMN ${name}`);
-        log.info(`dropped tasks.${name}`);
-      } catch (error) {
-        log.warn(`drop tasks.${name} failed`, error);
-      }
-    }
-
-    // D125 stored two change tokens as JSON. One work-order session means one token, stored bare.
-    const jsonTokens = this.db
-      .prepare(`SELECT id, pending_change_id FROM tasks WHERE pending_change_id LIKE '{%'`)
-      .all() as { id: string; pending_change_id: string }[];
-    const flatten = this.db.prepare('UPDATE tasks SET pending_change_id = ? WHERE id = ?');
-    for (const row of jsonTokens) {
-      let token: string | null = null;
-      try {
-        const parsed = JSON.parse(row.pending_change_id) as Record<string, unknown>;
-        if (typeof parsed.bot === 'string') token = parsed.bot;
-        else if (typeof parsed.worker === 'string') token = parsed.worker;
-      } catch {
-        token = null;
-      }
-      flatten.run(token, row.id);
-    }
-  }
-
-  /**
-   * `team` is gone (DECISIONS D22/D23): the columns have no meaning, so they are dropped rather than left
-   * empty. Old rows keep everything else. Idempotent: nothing happens once the column is gone.
-   */
-  private dropTeamColumns(): void {
-    for (const table of ['tasks', 'approvals']) {
-      try {
-        const columns = this.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
-        if (!columns.some((column) => column.name === 'team_id')) continue;
-        this.db.exec(`ALTER TABLE ${table} DROP COLUMN team_id`);
-        log.info(`dropped ${table}.team_id`);
-      } catch (error) {
-        // SQLite < 3.35 or a column referenced by an index: keep the column and start anyway.
-        log.warn('drop team_id failed', error);
-      }
-    }
-  }
 
   // ------------------------------------------------------------------ tasks
   upsertTask(task: BoardTask): BoardTask {
