@@ -9,8 +9,12 @@ import { agentsSkillsDir, SKILL_FILE_MAX_BYTES, SKILL_FILE_MAX_SEGMENTS } from '
  * `skill_promote` (K-e / D219): copy one of this bot's private skills into the instance-shared root
  * `{data-dir}/skills`, which every bot on this instance reads (below its own private skills, above `~/.agents/skills`).
  *
- * This module only runs **after** the user approved the call (`skill.promote` always asks, D219): every check, the
- * backup of a replaced shared directory, and the write happen here, so a denied approval never reaches the disk.
+ * Two steps (D219):
+ *   - `precheckPromote` — read-only, runs **before** the approval card (from `evaluateCall`): an invalid name, a
+ *     skill missing from the private root, a symlink, a limit, or a same-named shared skill without `overwrite`
+ *     fails here, so the user is never asked to approve a call that would only be refused. It writes nothing.
+ *   - `promotePrivateSkill` — runs only **after** the user approved (`skill.promote` is never silently allowed). It
+ *     repeats every check (the disk may have changed while the card was open), then backs up and writes.
  *
  * Rules, all from D219:
  *   - Copy, never move: the private directory stays exactly as it was. This bot keeps preferring its private copy.
@@ -83,7 +87,85 @@ interface SourceFile {
   content: Buffer;
 }
 
+/** What the read-only checks found: everything the write needs, or why there is nothing to approve. */
+type Checked =
+  | { ok: true; name: string; source: string; files: SourceFile[]; sharedRoot: string; target: string; targetExists: boolean }
+  | Failure;
+
+/**
+ * The read-only part of a promote, run before the approval card (D219). Reads the private skill and `lstat`s the
+ * shared root / target; never creates, moves or removes anything. `ok: true` means "worth asking the user".
+ */
+export function precheckPromote(input: SkillPromoteInput & { botId: string }): { ok: true } | Failure {
+  const checked = check(input);
+  return checked.ok ? { ok: true } : checked;
+}
+
 export function promotePrivateSkill(input: SkillPromoteInput & { botId: string; now?: Date }): SkillPromoteResult {
+  const checked = check(input);
+  if (checked.ok === false) return checked;
+  const { name, source, files, sharedRoot, target, targetExists } = checked;
+
+  const now = input.now ?? new Date();
+  const backupsRoot = PATHS.skillBackups;
+  const stamp = now.toISOString().replace(/[:.]/g, '-');
+  const staging = path.join(backupsRoot, STAGING_DIR, `${name}-${stamp}-${crypto.randomBytes(3).toString('hex')}`);
+
+  // ---- stage the copy outside every skill root, so a half-written copy is never discovered.
+  try {
+    for (const file of files) {
+      const destination = path.join(staging, ...file.path.split('/'));
+      fs.mkdirSync(path.dirname(destination), { recursive: true });
+      fs.writeFileSync(destination, file.content);
+    }
+  } catch (error) {
+    removeQuietly(staging);
+    removeEmptyQuietly(path.join(backupsRoot, STAGING_DIR));
+    removeEmptyQuietly(backupsRoot);
+    return fail('write-failed', `写入暂存目录失败：${errorText(error)}。实例共享技能根未改动。`);
+  }
+
+  let backup: string | undefined;
+  let changes: SkillPromoteChanges | undefined;
+  try {
+    fs.mkdirSync(sharedRoot, { recursive: true });
+    if (targetExists) {
+      changes = diff(readTree(target), files);
+      backup = uniquePath(path.join(backupsRoot, PROMOTE_BACKUP_DIR, `${name}-${stamp}`));
+      fs.mkdirSync(path.dirname(backup), { recursive: true });
+      fs.renameSync(target, backup); // the backup: the old directory, moved whole, before anything replaces it
+    }
+    try {
+      fs.renameSync(staging, target);
+    } catch (error) {
+      if (backup) fs.renameSync(backup, target); // put the old shared skill back exactly where it was
+      throw error;
+    }
+  } catch (error) {
+    removeQuietly(staging);
+    return fail('write-failed', `写入实例共享技能根失败：${errorText(error)}。已有的共享技能未改动。`);
+  }
+  removeEmptyQuietly(path.join(backupsRoot, STAGING_DIR));
+  removeEmptyQuietly(backupsRoot); // a first promote with nothing to back up leaves no empty directory behind
+
+  const agentsDir = path.join(agentsSkillsDir(), name);
+  const shadowsAgents = fs.existsSync(path.join(agentsDir, 'SKILL.md')) && realpathOrUndefined(agentsDir) !== realpathOrUndefined(target);
+
+  return {
+    ok: true,
+    name,
+    source,
+    dir: target,
+    files: files.map((file) => file.path),
+    replaced: targetExists,
+    ...(backup ? { backup } : {}),
+    ...(changes ? { changes } : {}),
+    shadowsAgents,
+  };
+}
+
+/** Every check of a promote, read-only (`lstat` / `readdir` / `readFile`); shared by the precheck and the write. */
+function check(input: SkillPromoteInput & { botId: string }): Checked {
   const name = (input.name ?? '').trim();
   if (name.length > SKILL_NAME_MAX || !SKILL_NAME_PATTERN.test(name)) {
     return fail(
@@ -124,63 +206,7 @@ export function promotePrivateSkill(input: SkillPromoteInput & { botId: string; 
   if (targetLink && input.overwrite !== true) {
     return fail('exists', `实例共享技能里已有 ${name}；要覆盖请传 overwrite: true（旧版会先备份到技能目录以外）。磁盘未改动。`);
   }
-
-  const now = input.now ?? new Date();
-  const backupsRoot = PATHS.skillBackups;
-  const stamp = now.toISOString().replace(/[:.]/g, '-');
-  const staging = path.join(backupsRoot, STAGING_DIR, `${name}-${stamp}-${crypto.randomBytes(3).toString('hex')}`);
-
-  // ---- stage the copy outside every skill root, so a half-written copy is never discovered.
-  try {
-    for (const file of files) {
-      const destination = path.join(staging, ...file.path.split('/'));
-      fs.mkdirSync(path.dirname(destination), { recursive: true });
-      fs.writeFileSync(destination, file.content);
-    }
-  } catch (error) {
-    removeQuietly(staging);
-    removeEmptyQuietly(path.join(backupsRoot, STAGING_DIR));
-    removeEmptyQuietly(backupsRoot);
-    return fail('write-failed', `写入暂存目录失败：${errorText(error)}。实例共享技能根未改动。`);
-  }
-
-  let backup: string | undefined;
-  let changes: SkillPromoteChanges | undefined;
-  try {
-    fs.mkdirSync(sharedRoot, { recursive: true });
-    if (targetLink) {
-      changes = diff(readTree(target), files);
-      backup = uniquePath(path.join(backupsRoot, PROMOTE_BACKUP_DIR, `${name}-${stamp}`));
-      fs.mkdirSync(path.dirname(backup), { recursive: true });
-      fs.renameSync(target, backup); // the backup: the old directory, moved whole, before anything replaces it
-    }
-    try {
-      fs.renameSync(staging, target);
-    } catch (error) {
-      if (backup) fs.renameSync(backup, target); // put the old shared skill back exactly where it was
-      throw error;
-    }
-  } catch (error) {
-    removeQuietly(staging);
-    return fail('write-failed', `写入实例共享技能根失败：${errorText(error)}。已有的共享技能未改动。`);
-  }
-  removeEmptyQuietly(path.join(backupsRoot, STAGING_DIR));
-  removeEmptyQuietly(backupsRoot); // a first promote with nothing to back up leaves no empty directory behind
-
-  const agentsDir = path.join(agentsSkillsDir(), name);
-  const shadowsAgents = fs.existsSync(path.join(agentsDir, 'SKILL.md')) && realpathOrUndefined(agentsDir) !== realpathOrUndefined(target);
-
-  return {
-    ok: true,
-    name,
-    source,
-    dir: target,
-    files: files.map((file) => file.path),
-    replaced: Boolean(targetLink),
-    ...(backup ? { backup } : {}),
-    ...(changes ? { changes } : {}),
-    shadowsAgents,
-  };
+  return { ok: true, name, source, files, sharedRoot, target, targetExists: Boolean(targetLink) };
 }
 
 /**

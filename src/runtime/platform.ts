@@ -1448,8 +1448,7 @@ export class Platform {
     this.db.recordSkillEvent({
       botId,
       name: result.name,
-      // `recordSkillEvent` still types `op` as `'save'` (db.ts is out of this PR's reach); the column is TEXT.
-      op: 'promote' as 'save',
+      op: 'promote',
       overwrite: result.replaced,
       conversationId: conversationId ?? null,
       summary: promoteAuditSummary(result),

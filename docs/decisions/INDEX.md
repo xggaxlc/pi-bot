@@ -276,7 +276,7 @@
 | D215 | 2026-11-12 | T-f 段 2：74 个参数描述补齐、26 条英文工具描述译中文，上游五个只换文字 —— 预算不升反降 | 未知 | [L3984](../archive/decisions-history.md#L3984) |
 | D213 | 2026-11-12 | T-h 的 4 条「选工具」用例落地 + 判据加「关键参数回显」；§3.1 第 7 条改成平台层的脚本化守卫 | 未知 | [L4007](../archive/decisions-history.md#L4007) |
 | D217 | 2026-11-12 | 提示词评测分档：`blocking` 卡门禁、`observational` 只看趋势 —— 判据一个字不放宽 | 未知 | [L4031](../archive/decisions-history.md#L4031) |
-| D219 | 2026-11-13 | 技能提升为共享（K-e）：`skill_promote` + 实例共享根 `{data-dir}/skills`，`skill.promote` 每次都要审批 | 未知 | [L4054](../archive/decisions-history.md#L4054) |
+| D219 | 2026-11-13 | 技能提升为共享（K-e）：`skill_promote` + 实例共享根 `{data-dir}/skills`，`skill.promote` 永不静默放行（每次审批，显式 deny 仍拒绝） | 未知 | [L4054](../archive/decisions-history.md#L4054) |
 
 ## 需人工校对
 

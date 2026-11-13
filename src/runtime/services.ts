@@ -195,7 +195,7 @@ export interface PluginServices {
     taskId: string;
     tool: string;
     args: Record<string, unknown>;
-  }): Promise<{ decision: Decision; capability: string; reason: string }>;
+  }): Promise<{ decision: Decision; capability: string; reason: string; refused?: string }>;
   requestApproval(input: {
     conversationId: string;
     taskId: string;

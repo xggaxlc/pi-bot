@@ -3,6 +3,7 @@ import path from 'node:path';
 import { botUploadsDir } from '../config.js';
 import type { ApprovalRequest, BotDb } from '../db.js';
 import { getEnvironment } from '../domain/environments.js';
+import { precheckPromote } from '../domain/skill-promote.js';
 import { ALWAYS_ASK, CAPABILITIES, effectiveRules, isDangerousCommand, isInside, loadSecurityPolicy, PROBLEMATIC } from '../domain/security.js';
 import type { Capability } from '../domain/security.js';
 import type { DomainStore } from '../domain/store.js';
@@ -10,8 +11,52 @@ import type { BotConfig } from '../domain/types.js';
 import type { EventBus } from './events.js';
 import { isLocalEnvId, resolveConversationEnvId } from './conversation-env.js';
 
-/** What the security policy says about one tool call. */
-export type Decision = { decision: 'allow' | 'ask' | 'deny'; capability: string; reason: string };
+/**
+ * What the security policy says about one tool call. `refused` is set when a read-only precheck already knows the
+ * call would fail (D219, `skill_promote`): it is a `deny` with no approval card, and `refused` is the error text the
+ * model gets instead of 「策略禁止」.
+ */
+export type Decision = { decision: 'allow' | 'ask' | 'deny'; capability: string; reason: string; refused?: string };
+
+/**
+ * D219: the verdict for an `ALWAYS_ASK` capability, which `effectiveRules` already made `ask` or (explicit) `deny`.
+ * An explicit `deny` refuses without a card. Before an `ask`, the call's read-only precheck runs, so a call that could
+ * only fail (bad name, no such private skill, symlink, same-named shared skill without `overwrite`, …) is refused
+ * now instead of after the user clicked 「批准」. The precheck writes nothing; the backup and the write stay behind
+ * the approval, in the tool.
+ */
+function settleAlwaysAsk(
+  db: Pick<BotDb, 'audit'>,
+  botId: string,
+  input: { conversationId: string; taskId: string; tool: string; args: Record<string, unknown> },
+  capability: Capability,
+  reason: string,
+  ruled: 'allow' | 'ask' | 'deny',
+): Decision {
+  const row = { botId, conversationId: input.conversationId, taskId: input.taskId, tool: input.tool, capability };
+  if (ruled === 'deny') {
+    db.audit({ ...row, decision: 'deny', detail: reason });
+    return { decision: 'deny', capability, reason: reason || capability };
+  }
+  const refused = precheckAlwaysAsk(botId, input.tool, input.args);
+  if (refused) {
+    db.audit({ ...row, decision: 'deny', detail: `预检未通过（未弹审批）：${refused}` });
+    return { decision: 'deny', capability, reason: refused, refused };
+  }
+  db.audit({ ...row, decision: 'ask', detail: reason });
+  return { decision: 'ask', capability, reason: reason || capability };
+}
+
+/** The read-only precheck of an `ALWAYS_ASK` tool; the error text when the call can only fail, else `undefined`. */
+function precheckAlwaysAsk(botId: string, tool: string, args: Record<string, unknown>): string | undefined {
+  if (tool !== 'skill_promote') return undefined;
+  const checked = precheckPromote({
+    botId,
+    name: typeof args.name === 'string' ? args.name : '',
+    overwrite: args.overwrite === true,
+  });
+  return checked.ok === false ? checked.message : undefined;
+}
 
 /** Input of `evaluateCall`: one tool call, and where it came from. */
 export interface EvaluationInput {
@@ -195,18 +240,11 @@ export function createApprovals(deps: ApprovalsDeps) {
         remote,
       );
       // D219: the narrow exception to the paragraph above. `skill.promote` writes the instance-shared skills root
-      // every bot reads, so even `open` asks — every time.
+      // every bot reads, so even `open` never allows it silently: it asks every time — or refuses, when the bot
+      // explicitly denies it or the read-only precheck already knows it would fail.
       if (capability && ALWAYS_ASK.has(capability)) {
-        this.db.audit({
-          botId: bot.id,
-          conversationId: input.conversationId,
-          taskId: input.taskId,
-          tool: input.tool,
-          capability,
-          decision: 'ask',
-          detail: reason,
-        });
-        return { decision: 'ask', capability, reason: reason || capability };
+        const ruled = effectiveRules(policy, bot.security).rules[capability];
+        return settleAlwaysAsk(this.db, bot.id, input, capability, reason, ruled);
       }
       return {
         decision: 'allow',
@@ -227,11 +265,12 @@ export function createApprovals(deps: ApprovalsDeps) {
       remote,
     );
     if (!capability) return { decision: 'allow', capability: 'none', reason: '' };
+    // D219: ask (after a read-only precheck) or an explicit deny — 「不审批」 cannot turn a promote into a silent write.
+    if (ALWAYS_ASK.has(capability)) return settleAlwaysAsk(this.db, bot.id, input, capability, reason, rules[capability] ?? 'ask');
 
     // Bot-level "不审批": skip the ask, keep an explicit deny.
     let decision = rules[capability] ?? 'ask';
-    // D219: `ALWAYS_ASK` stays `ask` here too — 「不审批」 cannot turn a promote into a silent write.
-    if (bot.approvalMode === 'off' && decision === 'ask' && !ALWAYS_ASK.has(capability)) decision = 'allow';
+    if (bot.approvalMode === 'off' && decision === 'ask') decision = 'allow';
 
     if (decision !== 'allow') {
       this.db.audit({

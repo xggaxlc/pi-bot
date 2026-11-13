@@ -101,8 +101,9 @@ async function promoteThroughGate(
   callSeq += 1;
   const before = new Set(platform.listApprovals('pending').map((approval) => approval.id));
   let asked = false;
+  let settled = false;
   const answering = (async () => {
-    for (let i = 0; i < 200; i += 1) {
+    for (let i = 0; i < 200 && !settled; i += 1) {
       const fresh = platform.listApprovals('pending').find((approval) => !before.has(approval.id));
       if (fresh) {
         asked = true;
@@ -118,6 +119,7 @@ async function promoteThroughGate(
     { id: `call-${callSeq}`, name: 'skill_promote', arguments: args },
     { conversationId: Number(conversationId), taskId: `task-${callSeq}` },
   );
+  settled = true;
   await answering;
   if (verdict?.block) return { asked, blocked: verdict.block };
   return { asked, result: await execute(args, fakeApi, undefined) };
@@ -126,15 +128,19 @@ async function promoteThroughGate(
 const promoteEvents = () => platform.db.listSkillEvents(author.id).filter((event) => event.op === 'promote');
 const textOf = (result: ToolResult | undefined) => result?.output[0]?.text ?? '';
 
-test('skill.promote 在三个预设下都是 ask；open + Bot 覆盖 allow / deny 之后仍强制 ask', () => {
+test('skill.promote 在三个预设下都是 ask；Bot 覆盖 allow 被强制回 ask，覆盖 deny 保持 deny（含 open）', () => {
   for (const preset of ['strict', 'standard', 'open'] as const) {
     assert.equal(SECURITY_PRESETS[preset]['skill.promote'], 'ask', `${preset} 预设`);
     assert.equal(effectiveRules({ preset }).rules['skill.promote'], 'ask', `${preset} 生效规则`);
-    for (const forced of ['allow', 'deny'] as const) {
-      const override = { preset: 'open' as const, rules: { 'skill.promote': forced } };
-      assert.equal(effectiveRules({ preset }, override).rules['skill.promote'], 'ask', `${preset} + 覆盖 ${forced}`);
+    for (const overridePreset of [undefined, 'open'] as const) {
+      const allow = { preset: overridePreset, rules: { 'skill.promote': 'allow' as const } };
+      assert.equal(effectiveRules({ preset }, allow).rules['skill.promote'], 'ask', `${preset} + 覆盖 allow`);
+      const deny = { preset: overridePreset, rules: { 'skill.promote': 'deny' as const } };
+      assert.equal(effectiveRules({ preset }, deny).rules['skill.promote'], 'deny', `${preset} + 覆盖 deny`);
     }
   }
+  // 只有 skill.promote 的 deny 在 open 下被保留；其他能力在 open 下照旧全放行。
+  assert.equal(effectiveRules({ preset: 'open' }, { rules: { 'fs.write.outside': 'deny' } }).rules['fs.write.outside'], 'allow');
 });
 
 test('evaluateCall：open、Bot 规则 allow、Bot「不审批」都仍是 ask，capabilityOf 映射到 skill.promote', async () => {
@@ -159,6 +165,66 @@ test('evaluateCall：open、Bot 规则 allow、Bot「不审批」都仍是 ask�
   assert.equal(verdict.decision, 'ask', 'Bot「不审批」也不能改成 allow');
 
   platform.store.saveBot({ ...original });
+});
+
+test('Bot 显式 deny：evaluateCall 为 deny，不弹审批卡、不进审批队列、不写盘（standard 与 open 都一样）', async () => {
+  const original = platform.store.getBot(author.id)!;
+  platform.store.saveBot({ ...original, security: { rules: { 'skill.promote': 'deny' } } });
+  try {
+    for (const preset of ['standard', 'open'] as const) {
+      saveSecurityPolicy({ preset });
+      const pendingBefore = platform.listApprovals().length;
+      const verdict = await platform.evaluateCall({ conversationId, taskId: 't-deny', tool: 'skill_promote', args: { name: 'deploy-flow' } });
+      assert.equal(verdict.decision, 'deny', `${preset}：显式 deny 仍然拒绝`);
+      assert.equal(verdict.capability, 'skill.promote');
+      assert.equal(verdict.refused, undefined, '是策略拒绝，不是预检');
+
+      const outcome = await promoteThroughGate({ name: 'deploy-flow', overwrite: true }, 'allow');
+      assert.equal(outcome.asked, false, `${preset}：没有弹审批`);
+      assert.match(outcome.blocked ?? '', /策略禁止该操作（skill\.promote）/);
+      assert.equal(platform.listApprovals().length, pendingBefore, '审批队列没有新增');
+      assert.equal(fs.existsSync(sharedRoot), false, '共享根没建');
+      assert.equal(fs.existsSync(PATHS.skillBackups), false, '备份根没建');
+      assert.equal(promoteEvents().length, 0);
+    }
+  } finally {
+    platform.store.saveBot({ ...original });
+  }
+});
+
+test('只读预检：非法名 / 私有根没有 / 技能里有符号链接，在弹审批之前就报错，且预检本身不写盘', async () => {
+  writeTree(path.join(privateRoot, 'pre-linky'), { 'SKILL.md': skillMd('pre-linky', '预检用的链接') });
+  fs.writeFileSync(path.join(home, 'pre-outside.txt'), '技能目录外\n');
+  fs.symlinkSync(path.join(home, 'pre-outside.txt'), path.join(privateRoot, 'pre-linky', 'leak.txt'));
+  const cases: Array<[Record<string, unknown>, RegExp]> = [
+    [{ name: '../etc' }, /不合法/],
+    [{ name: 'Bad_Name' }, /不合法/],
+    [{ name: 'agents-only' }, /私有技能里没有 agents-only/],
+    [{ name: 'nope', overwrite: true }, /私有技能里没有 nope/],
+    [{ name: 'pre-linky' }, /leak\.txt 是符号链接/],
+  ];
+  try {
+    for (const preset of ['open', 'standard'] as const) {
+      saveSecurityPolicy({ preset });
+      for (const [args, message] of cases) {
+        const pendingBefore = platform.listApprovals().length;
+        const verdict = await platform.evaluateCall({ conversationId, taskId: 't-pre', tool: 'skill_promote', args });
+        assert.equal(verdict.decision, 'deny', `${preset} ${JSON.stringify(args)}`);
+        assert.match(verdict.refused ?? '', message);
+
+        const outcome = await promoteThroughGate(args, 'allow');
+        assert.equal(outcome.asked, false, `${preset} ${JSON.stringify(args)}：没弹审批`);
+        assert.match(outcome.blocked ?? '', message, '模型拿到的是预检的错误，不是「策略禁止」');
+        assert.doesNotMatch(outcome.blocked ?? '', /策略禁止/);
+        assert.equal(platform.listApprovals().length, pendingBefore);
+      }
+    }
+    assert.equal(fs.existsSync(sharedRoot), false, '预检没建共享根');
+    assert.equal(fs.existsSync(PATHS.skillBackups), false, '预检没建备份根');
+    assert.equal(promoteEvents().length, 0);
+  } finally {
+    fs.rmSync(path.join(privateRoot, 'pre-linky'), { recursive: true, force: true });
+  }
 });
 
 test('拒绝：钩子拦下，execute 不运行，实例共享根一字不写，也没有审计行', async () => {
@@ -213,14 +279,21 @@ test('通过（open 预设下）：整目录复制进实例共享根，私有副
   assert.equal(catalog.roots.agents, agentsRoot);
 });
 
-test('共享根已有同名、没有 overwrite：审批后拒绝，共享根和备份目录都不动', async () => {
-  saveSecurityPolicy({ preset: 'standard' });
-  const before = readTree(sharedRoot);
-  const outcome = await promoteThroughGate({ name: 'deploy-flow' }, 'allow');
-  assert.equal(outcome.asked, true);
-  assert.equal(outcome.result?.isError, true);
-  assert.match(textOf(outcome.result), /overwrite: true/);
-  assert.deepEqual(readTree(sharedRoot), before);
+test('共享根已有同名、没有 overwrite：弹审批之前就报错，共享根和备份目录都不动', async () => {
+  for (const preset of ['standard', 'open'] as const) {
+    saveSecurityPolicy({ preset });
+    const before = readTree(sharedRoot);
+    const pendingBefore = platform.listApprovals().length;
+    const outcome = await promoteThroughGate({ name: 'deploy-flow' }, 'allow');
+    assert.equal(outcome.asked, false, `${preset}：不让用户先点批准再拒绝`);
+    assert.equal(outcome.result, undefined, 'execute 没运行');
+    assert.match(outcome.blocked ?? '', /已有 deploy-flow.*overwrite: true/);
+    assert.equal(platform.listApprovals().length, pendingBefore);
+    assert.deepEqual(readTree(sharedRoot), before);
+  }
+  // 后备：直接调用（绕过钩子）时执行侧也照样拒绝。
+  const direct = platform.promoteSkill({ botId: author.id, name: 'deploy-flow' });
+  assert.equal(direct.ok === false && direct.reason, 'exists');
   assert.equal(fs.existsSync(path.join(PATHS.skillBackups, 'promote')), false);
   assert.equal(promoteEvents().length, 1);
 });

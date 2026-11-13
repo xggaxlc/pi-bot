@@ -33,9 +33,11 @@ export const CAPABILITIES: Capability[] = [
 ];
 
 /**
- * Capabilities that always ask, every time (D219): no preset — `open` included — no bot override, no bot-level
- * 「不审批」 and no 「始终允许」 turns them into `allow`. A narrow exception to "open lets everything through":
- * `skill.promote` writes the instance-shared skills root that every bot reads, so it must never happen silently.
+ * Capabilities that are never allowed silently (D219): no preset — `open` included — no bot override, no bot-level
+ * 「不审批」 and no 「始终允许」 turns them into `allow`; at best they `ask`, every time. An explicit `deny` (a bot
+ * override rule) still refuses without an approval card — the exception is "never silently allowed", not
+ * "never forbidden". A narrow exception to "open lets everything through": `skill.promote` writes the
+ * instance-shared skills root that every bot reads.
  */
 export const ALWAYS_ASK: ReadonlySet<Capability> = new Set<Capability>(['skill.promote']);
 
@@ -134,7 +136,8 @@ export function saveSecurityPolicy(policy: SecurityPolicy): void {
  * Global policy, then the bot's override.
  * When the global policy preset is 'open', it has absolute highest priority:
  * all capabilities are strictly allowed and no bot-level override can restrict it —
- * except the `ALWAYS_ASK` ones (D219), which are forced back to `ask` after both the preset and the override.
+ * except the `ALWAYS_ASK` ones (D219): after both the preset and the override, an `allow` is forced back to `ask`,
+ * and an explicit bot `deny` for one of them is kept — under `open` too — so it refuses without asking.
  */
 export function effectiveRules(
   policy: SecurityPolicy,
@@ -143,7 +146,7 @@ export function effectiveRules(
   if (policy.preset === 'open') {
     return {
       preset: 'open',
-      rules: forceAlwaysAsk({ ...SECURITY_PRESETS.open }),
+      rules: forceAlwaysAsk(keepAlwaysAskDeny({ ...SECURITY_PRESETS.open }, override)),
       dangerousPatterns: PROBLEMATIC,
     };
   }
@@ -157,9 +160,18 @@ export function effectiveRules(
   };
 }
 
-/** `ALWAYS_ASK` wins over whatever a preset or a bot override says, `deny` included (D219: 「强制为 ask」). */
+/** D219: an `ALWAYS_ASK` capability is never `allow` — an `allow` from a preset or an override becomes `ask`. `deny` stays `deny`. */
 function forceAlwaysAsk(rules: Record<Capability, Decision>): Record<Capability, Decision> {
-  for (const capability of ALWAYS_ASK) rules[capability] = 'ask';
+  for (const capability of ALWAYS_ASK) if (rules[capability] === 'allow') rules[capability] = 'ask';
+  return rules;
+}
+
+/**
+ * Under `open` a bot override is otherwise ignored; for an `ALWAYS_ASK` capability its explicit `deny` still counts
+ * (D219: forbidding stays possible). Only `deny` is taken — an override `allow`/`ask` changes nothing.
+ */
+function keepAlwaysAskDeny(rules: Record<Capability, Decision>, override?: SecurityOverride): Record<Capability, Decision> {
+  for (const capability of ALWAYS_ASK) if (override?.rules?.[capability] === 'deny') rules[capability] = 'deny';
   return rules;
 }
 
