@@ -92,10 +92,11 @@ export interface ThreadEntry {
    * `app.bot-message` only: what kind of message this is, when it is not an ordinary bot-to-bot message.
    *
    * `'worker-round'` = a historical self-addressed wake-up「后台回合结束」kept so old transcripts still render.
-   * `'subagent-done'` = a private subagent posting its result back to the parent (D131). Neither is a hand-off,
+   * `'subagent-done'` = a private subagent posting its result back to the parent (D131). `'work-batch'` = several
+   * receipts merged into one self-addressed delivery「[本窗口 N 项回执]」(D172 / D222). None of them is a hand-off,
    * so the UI branches on this field instead of matching a text prefix (D123).
    */
-  notice?: 'worker-round' | 'subagent-done';
+  notice?: 'worker-round' | 'subagent-done' | 'work-batch';
   /** `app.bot-message` + `notice: 'worker-round'`: how that round ended. */
   roundStatus?: 'done' | 'unanswered' | 'cancelled';
   /** `app.task-card` / `app.scheduled-report`: task status at write time or run outcome. */

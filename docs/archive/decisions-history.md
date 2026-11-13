@@ -4178,3 +4178,27 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 - **验证**：`npm run typecheck`、`npm run check:web`、`npm test`、`npm run test:empty-home` 全绿；每条改动各有突变对照 —— 去掉边界 / 让兜底分支失效 → 作用域、兜底用例红；`SCROLL_MAX_ATTEMPTS = 1` → 「chunk 晚到」红；`= Number.POSITIVE_INFINITY` → 「元素永远不存在」超时红 + 接线常数断言红；hook 把 `options` 丢掉 → 删除接线断言红。
 - **回滚**：revert。无数据 / 迁移改动，旧代码不读新加的常量。
 
+### D222. 批量任务回执不再渲染成「已发消息给 <自己>」（新增 `work-batch` 分类）
+
+- **日期**：2026-11-13
+- **状态**：已实现，待评审（分支 `fix/receipt-batch`，PR #303）
+- **背景**：
+  - D172 的桶把同一来源会话、同一窗口里的多份工单 / 分身回执合成**一条** input（`batchReceiptInput`：正文首行 `[本窗口 N 项回执]`，`notice: 'work-batch'`，`from === to === 收件的 Bot`，并且**故意不写 `taskId`** —— 写了会折成一张工作卡，把同窗其它项盖住）。
+  - 前端只认 `worker-round` / `subagent-done` 两种平台通知（D123），`work-batch` 落进「普通 bot 消息」分支：`isOutgoing` 为真、peer 取 `to`，于是那一行写成「已发消息给 pi-bot · PM」—— 两端是同一只 Bot，用户读成这只 Bot 在跟自己说话（原话「让人很疑惑」）。
+- **决定**：
+  1. 新增 `BotMessageKind = 'work-batch'`，判据是结构化字段 `notice === 'work-batch'`，**不看正文**（与 D123 同一纪律：正文是文案，文案会改）。它排在 `task-reply` 之前判：桶按设计不写 `taskId`，将来若写了，「交付给 X 的任务成果」也不是一整窗回执该说的话。
+  2. `notice` 的投影白名单（`src/runtime/live-view.ts` 的 `toThreadEntry`）加上 `work-batch`。这是**读路径**，不动投递：批量合并本身是对的，错的只是显示。白名单漏值 = 分类器永远看不到这个字段、界面却「看起来修好了」，所以测试里有一条专门钉它。
+  3. 行与全文弹窗标题统一说「收到 N 份任务回执」，两端都不出现 Bot 名字。N 分两级取：先读服务端写的表头 `[本窗口 N 项回执]`（它就是 `items.length`），表头被裁掉时退数每条回执自己的标题句 `[任务 #… …]` / `[分身 #… …]`；都数不出来就只说「收到任务回执」，**不编数字**。
+  4. 兜底不变量：`from` 非空且 `from === to` 的 bot-message 一律不落进「已发消息给 X」，退成中性的「平台通知」。依据是 `send_message` 明确拒绝发给自己（`collab-service.ts`：「不能给自己发消息」），所以真实的自投递只可能是平台通知；这条兜住「将来又多一种通知、前端还没认」的同一形状 bug。空 id（`from: ''`）仍按「未知 peer」走老措辞，不算自投递。
+  5. 行上的图标 / hint 与 D123 的两类通知统一（`isSystemNoticeKind()`）；「查看 →」保留，卡片仍可点开看全文。
+- **取舍**：
+  - N 没有结构化字段可用（`data.batch.items` 没有投影进 `ThreadEntry`），数 N 必须读正文。为了不让「读正文」变成分类依据，读正文只发生在**已经按 `notice` 认成 `work-batch`** 之后，且失败只影响数字、不影响分类。另一个选项是把 `batch.items` 投影出来，但那要往契约里加一层嵌套对象、前端多一个 `ThreadEntry` 字段，为一行措辞不值。
+  - 决定 4 是一处行为变化（未知 notice 的自投递：原来「已发消息给 <自己>」→ 现在「平台通知」）。它只在 `from === to` 时生效，而那个组合今天是平台专属，改动面可控。
+- **验证**：新增 `test/work-batch-wording.test.ts`（9 例）：
+  - 投影：`toThreadEntry` 透出 `notice: 'work-batch'`，分类正确；
+  - 分类：正控 `work-batch` / `worker-round` / `subagent-done` / `task-reply` / 普通消息；反控「同一段正文去掉 `notice` 仍是 `chat`」（不从正文猜）、`work-batch` 带 `taskId` 仍归批；
+  - 措辞：行「收到 2 份任务回执」、无「已发消息给」、无同一只 Bot 的名字；数不出来 → 「收到任务回执」；D123 的四种既有措辞逐条不变；弹窗标题同口径；空 id 的老 entry 仍「收到的消息」；
+  - 渲染：SSR 出来的行里有「收到 2 份任务回执」与「查看 →」，没有「已发消息给」、也没有同一只 Bot 的名字；普通 bot 消息仍「已发消息给 X」。
+  - 突变对照：去掉分类判据 → 5 例红（含 SSR 那条）；去掉投影白名单里的 `work-batch` → 投影那条红。
+  - 门禁：`npm run typecheck` / `npm run check:web` / `npm test` / `test:empty-home` 全绿；既有 `receipt-wording`、`web-components-robustness` 一字未改仍绿。
+- **回滚**：纯展示 + 读路径投影，revert 即可。库里已有的 `notice: 'work-batch'` 行不会因回滚消失，旧代码把它投影成 `undefined`，正是修复前的样子（「已发消息给 <自己>」）；不丢数据、不需要迁移。

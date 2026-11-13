@@ -564,8 +564,12 @@ export function createLiveView(deps: LiveViewDeps) {
         // A hand-off is the only bot-message that *creates* work: a request that names the task it dispatches.
         handoff: direction === 'request' && taskId !== undefined ? true : undefined,
         // Structured classification for the platform's own wake-up notices (D123): the transcript renderer must never
-        // have to match 「[任务 #x 后台一轮结束]」 to know what it is looking at.
-        notice: data.notice === 'worker-round' || data.notice === 'subagent-done' ? data.notice : undefined,
+        // have to match 「[任务 #x 后台一轮结束]」 to know what it is looking at. `work-batch` is the merged-receipt
+        // window (D172 / D222) — it has to survive this whitelist or the row renders as 「已发消息给 <自己>」.
+        notice:
+          data.notice === 'worker-round' || data.notice === 'subagent-done' || data.notice === 'work-batch'
+            ? data.notice
+            : undefined,
         roundStatus:
           data.roundStatus === 'done' || data.roundStatus === 'unanswered' || data.roundStatus === 'cancelled'
             ? data.roundStatus
