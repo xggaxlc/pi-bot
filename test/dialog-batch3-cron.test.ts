@@ -7,13 +7,11 @@
  * board row at all**. The tools a bot may call from inside it therefore resolve against a different world, and these
  * tests pin what that world actually does (D36 depth, D54 background rounds, D57 receipts):
  *
- *   - `assign_task` from a cron worker: dispatch succeeds, the depth is computed from the *board* chain (a cron run
- *     contributes none, so a first hop is depth 1) and is still capped by `runtime.maxDepth`;
- *   - the receipt of such a child task goes back to the owning bot's DM (D121). The cron worker conversation is
- *     archived when the run finishes;
+ *   - `assign_task` from a cron worker is refused before anything is written (D230, superseding D121's allowance):
+ *     a child task would outlive the run and overlap the next trigger. The main conversation a routine wakes may
+ *     still dispatch, and that receipt goes back to the DM like any DM dispatch;
  *   - `spawn_subagent` from a cron worker is refused: a scheduled run has no parent window to report a subagent to;
- *   - two consecutive triggers of one schedule get separate runs, separate worker conversations and never share a
- *     receipt;
+ *   - two consecutive triggers of one schedule get separate runs and separate worker conversations;
  *   - a failed or timed-out run converges (row final state, no quota leak) and the schedule can run again.
  *
  * The provider is the same scripted SSE server the batch-2 race fixture uses, in-process here: a scheduled run is a
@@ -177,7 +175,7 @@ fs.writeFileSync(
 process.env.PI_MODELS_PATH = modelsPath;
 
 const { app, platform } = await import('../src/server.js');
-const { writeGlobalSettings, writeBotOverrides } = await import('../src/domain/settings.js');
+const { writeBotOverrides } = await import('../src/domain/settings.js');
 const model = { provider: 'scripted', modelId: 'scripted-1' };
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -205,10 +203,6 @@ function release(key: string, reply: Reply): boolean {
 
 /** Held responses, by route key prefix — a hand-off key carries the board task id. */
 const hungKeys = (prefix: string) => [...hung.keys()].filter((key) => key.startsWith(prefix));
-const releaseOne = (prefix: string, reply: Reply): boolean => {
-  const key = hungKeys(prefix)[0];
-  return key === undefined ? false : release(key, reply);
-};
 
 const resetScript = (next: typeof script) => {
   counters.clear();
@@ -254,123 +248,106 @@ after(async () => {
   fs.rmSync(data, { recursive: true, force: true });
 });
 
-// ------------------------------------------------------------------ R7.1 depth + receipt ownership
-test('cron worker 调 assign_task：派得出去、深度按看板链算、回执落进 Bot 的 DM', async () => {
-  // `runtime.maxDepth` is global-only (`overridable: false`), so the ceiling is set on the global layer.
-  writeGlobalSettings({ 'runtime.maxDepth': 1 });
-  try {
-    const owner = platform.store.createBot({ name: 'CronOwner', model });
-    const child = platform.store.createBot({ name: 'CronChild', model });
-    const grandchild = platform.store.createBot({ name: 'CronGrandchild', model });
-    const ownerDm = String((await platform.ensureDmThread(owner.id)).id);
-    await platform.ensureDmThread(child.id);
+// ------------------------------------------------------------------ R7.1 assign_task refused (D230)
+test('cron worker 调 assign_task：被拒（D230），不建看板行、不开任务会话，运行照常收尾', async () => {
+  const owner = platform.store.createBot({ name: 'CronOwner', model });
+  const child = platform.store.createBot({ name: 'CronChild', model });
+  const ownerDm = String((await platform.ensureDmThread(owner.id)).id);
+  await platform.ensureDmThread(child.id);
 
-    resetScript((key, n) => {
-      if (key === 'cron') {
-        // First model request of the run: hand work to the child bot. Second one: its final answer.
-        return n === 1
-          ? {
-              kind: 'toolcalls',
-              calls: [{ name: 'assign_task', args: { to: child.id, title: 'BATCH3 子任务', spec: 'BATCH3-SUB 请做这一部分' } }],
-            }
-          : { kind: 'answer', text: '已把子任务派给子 Bot，本轮结束。' };
-      }
-      if (key.startsWith('child:')) {
-        // The child tries to hop one level further: depth 2 against maxDepth 1 must be refused.
-        return n === 1
-          ? {
-              kind: 'toolcalls',
-              calls: [
-                { name: 'assign_task', args: { to: grandchild.id, title: 'BATCH3 孙任务', spec: 'BATCH3-SUB2 再往下派' } },
-              ],
-            }
-          : { kind: 'hang' };
-      }
-      return { kind: 'answer', text: '好的' };
-    });
+  resetScript((key, n) => {
+    if (key === 'cron') {
+      return n === 1
+        ? {
+            kind: 'toolcalls',
+            calls: [{ name: 'assign_task', args: { to: child.id, title: 'BATCH3 子任务', spec: 'BATCH3-SUB 请做这一部分' } }],
+          }
+        : { kind: 'answer', text: '没派出去，本轮只做了检查。' };
+    }
+    return { kind: 'answer', text: '好的' };
+  });
 
-    const scheduleId = await createSchedule(owner.id, 'R7.1 派活链');
-    await triggerNow(scheduleId);
+  const scheduleId = await createSchedule(owner.id, 'R7.1 派活被拒');
+  await triggerNow(scheduleId);
+  await waitRunSettled(scheduleId, 1);
 
-    // The child's hand-off is held open so the timing of the cron run's own finish is not a race.
-    await waitFor('child hand-off in flight', () => hungKeys('child:').length === 1);
-    await waitRunSettled(scheduleId, 1);
+  const run = runsOf(scheduleId)[0]!;
+  assert.equal(run.status, 'completed');
+  const workerCid = run.workerConversationId!;
+  assert.ok(workerCid, 'a scheduled run always gets its own worker conversation');
+  const workerTexts = await textsOf(workerCid);
+  assert.ok(
+    workerTexts.some((text) => text.includes('定时任务的执行会话里不能派任务') && text.includes('routine_complete')),
+    `the refusal points at routine_complete: ${JSON.stringify(workerTexts.slice(-4))}`,
+  );
 
-    const run = runsOf(scheduleId)[0]!;
-    assert.equal(run.status, 'completed');
-    const workerCid = run.workerConversationId!;
-    assert.ok(workerCid, 'a scheduled run always gets its own worker conversation');
-    assert.notEqual(workerCid, ownerDm);
+  // Refused before anything is written: no board row from either side, the child never got a model request.
+  assert.equal(platform.db.listTasks({ botId: owner.id, limit: 500 }).length, 0);
+  assert.equal(platform.db.listTasks({ limit: 500 }).filter((row) => row.title === 'BATCH3 子任务').length, 0);
+  assert.equal(counters.get('child') ?? 0, 0);
+  assert.equal(hungKeys('child:').length, 0);
+  assert.equal(platform.db.countRunning(child.id), 0, 'no quota taken on the would-be executor');
 
-    // --- the dispatch itself
-    const rows = platform.db.listTasks({ limit: 500 });
-    const childRow = rows.find((row) => row.title === 'BATCH3 子任务');
-    assert.ok(childRow, `a cron worker must be able to dispatch: rows=${JSON.stringify(rows.map((r) => r.title))}`);
-    assert.equal(childRow.depth, 1, 'a cron run contributes no board depth, so its first hop is depth 1');
-    assert.equal(childRow.fromBotId, owner.id);
-    assert.equal(childRow.toBotId, child.id);
-    // D121: the delegator is the bot's DM, not the run's worker conversation — that one is archived when the run
-    // ends, so a receipt sent there would wake nobody and a scheduled task could never learn the result.
-    assert.equal(
-      childRow.fromConversationId,
-      ownerDm,
-      'the receipt is addressed to the owning bot DM, not to the archived cron worker conversation',
-    );
-    assert.equal(rows.filter((row) => row.title === 'BATCH3 孙任务').length, 0, 'depth 2 > maxDepth 1 must not create a row');
+  // The DM still learns about the run through the structured card.
+  assert.ok((await entriesOf(ownerDm)).some((entry) => entry.role === 'scheduled-report' && entry.runId === run.id));
+});
 
-    // --- the refusal is in the work-order session, not the executor dm (D131)
-    const childDm = String((await platform.ensureDmThread(child.id)).id);
-    const sessionId = platform.db.getTask(childRow.id)!.taskConversationId!;
-    assert.ok(sessionId, 'assign_task opens a work-order session');
-    assert.notEqual(sessionId, childDm, 'the session is not the executor dm');
-    await waitFor('work-order session noticed the refusal', async () =>
-      (await textsOf(sessionId)).some((text) => text.includes('协作链深度已达上限 1')),
-    );
-    assert.ok(
-      (await textsOf(sessionId)).some((text) => text.includes('协作链深度已达上限 1（当前 depth 2）')),
-      'the grand-child dispatch is refused by runtime.maxDepth, so a cron chain is not a way around it',
-    );
+// ------------------------------------------------------------------ R7.1b the woken main conversation may assign
+test('定时任务叫醒主对话后，主对话可以派任务：看板行挂在 DM，回执回到 DM', async () => {
+  const owner = platform.store.createBot({ name: 'WakeOwner', model });
+  const child = platform.store.createBot({ name: 'WakeChild', model });
+  const ownerDm = String((await platform.ensureDmThread(owner.id)).id);
+  await platform.ensureDmThread(child.id);
 
-    // --- the cron run is finished and its worker conversation archived; now let the child answer
-    const archivedAtFinish = platform.db.getTask(childRow.id);
-    assert.ok(archivedAtFinish, 'the child row survives its delegator finishing');
-    assert.ok(releaseOne('child:', { kind: 'answer', text: '子任务做完了' }), 'the held child round must be releasable');
-    await waitFor('child task settled', () => platform.db.getTask(childRow.id)?.status === 'completed');
-    await sleep(1500);
+  let wakeRounds = 0;
+  resetScript((key, n, first) => {
+    if (key === 'cron') {
+      return n === 1
+        ? {
+            kind: 'toolcalls',
+            calls: [{ name: 'routine_complete', args: { notify: true, summary: '队列里有 1 条失败，需要修' } }],
+          }
+        : { kind: 'answer', text: '队列里有 1 条失败，需要修' };
+    }
+    // Only this schedule's wake: an earlier test's routine may still be waking its own DM.
+    if (key === 'notify' && first.includes('R7.1b')) {
+      wakeRounds += 1;
+      // The wake round in the DM hands the repair to another bot — allowed: this is the main conversation.
+      return wakeRounds === 1
+        ? {
+            kind: 'toolcalls',
+            calls: [{ name: 'assign_task', args: { to: child.id, title: 'BATCH3 修复', spec: 'BATCH3-SUB 修掉那条失败' } }],
+          }
+        : { kind: 'answer', text: '已派给同伴去修。' };
+    }
+    if (key.startsWith('child:')) return { kind: 'answer', text: '修好了' };
+    return { kind: 'answer', text: '好的' };
+  });
 
-    // --- where the receipt actually went: the bot's DM, so the bot is woken and the user sees the answer
-    await waitFor(
-      'child receipt in the owning DM',
-      async () => (await entriesOf(ownerDm)).some((entry) => entry.text.startsWith(`[任务 #${childRow.id} 完成]`)),
-    );
-    const ownerDmEntries = await entriesOf(ownerDm);
-    const receipt = ownerDmEntries.find((entry) => entry.text.startsWith(`[任务 #${childRow.id} 完成]`));
-    assert.ok(
-      receipt,
-      `the child's receipt must wake the owning bot in its DM: ${JSON.stringify(ownerDmEntries.slice(-6).map((entry) => entry.text.slice(0, 80)))}`,
-    );
-    assert.match(receipt!.text, /子任务做完了/);
-    // The structured scheduled-report card is still there: both arrive in the same window.
-    assert.ok(
-      ownerDmEntries.some((entry) => entry.role === 'scheduled-report' && entry.runId === run.id),
-      'the DM gets the structured scheduled-report entry too',
-    );
+  const scheduleId = await createSchedule(owner.id, 'R7.1b 叫醒后派活');
+  assert.equal(platform.db.getScheduledTask(scheduleId)!.deliver, 'if_needed');
+  await triggerNow(scheduleId);
+  await waitRunSettled(scheduleId, 1);
+  const run = runsOf(scheduleId)[0]!;
+  assert.equal(run.status, 'completed');
 
-    // ...and the archived cron worker conversation never receives it (nobody is there to read it).
-    await sleep(1500);
-    const workerTexts = await textsOf(workerCid);
-    assert.equal(
-      workerTexts.filter((text) => text.startsWith(`[任务 #${childRow.id} 完成]`)).length,
-      0,
-      `the archived cron worker conversation must not receive the receipt: ${JSON.stringify(workerTexts.slice(-6))}`,
-    );
+  const repairRow = () =>
+    platform.db.listTasks({ fromBotId: owner.id, limit: 500 }).find((candidate) => candidate.title === 'BATCH3 修复');
+  await waitFor('the wake round dispatched', () => repairRow() !== undefined);
+  const row = repairRow()!;
+  assert.equal(row.fromBotId, owner.id);
+  assert.equal(row.toBotId, child.id);
+  assert.equal(row.fromConversationId, ownerDm, 'dispatched from the DM, so the receipt is addressed there');
+  assert.notEqual(row.fromConversationId, run.workerConversationId);
+  assert.equal(row.depth, 1);
 
-    // The cron worker conversation is a `task` thread, so it never shows up as a sidebar window.
-    const threads = (await platform.listThreads(owner.id)) as { conversationId: string; kind: string }[];
-    assert.equal(threads.filter((thread) => thread.conversationId === workerCid).length, 0);
-  } finally {
-    writeGlobalSettings({ 'runtime.maxDepth': null });
-  }
+  await waitFor('child task settled', () => platform.db.getTask(row.id)?.status === 'completed');
+  await platform.flushReceiptBatches({ now: Date.now() + 130_000 });
+  await waitFor('receipt in the DM', async () =>
+    (await textsOf(ownerDm)).some((text) => text.includes(`[任务 #${row.id} 完成]`)),
+  );
+  const workerTexts = await textsOf(run.workerConversationId!);
+  assert.equal(workerTexts.filter((text) => text.includes('完成]')).length, 0, 'the worker session never gets a receipt');
 });
 
 // ------------------------------------------------------------------ R7.2 spawn_subagent
@@ -416,7 +393,7 @@ test('cron worker 调 spawn_subagent：被拒，不建分身、不建看板行�
 });
 
 // ------------------------------------------------------------------ R7.3 two consecutive triggers
-test('同一 schedule 连续两次触发：run / worker 会话 / 回执各自独立，不串链', async () => {
+test('同一 schedule 连续两次触发：run / worker 会话各自独立，派活两次都被拒', async () => {
   const owner = platform.store.createBot({ name: 'TwiceOwner', model });
   const child = platform.store.createBot({ name: 'TwiceChild', model });
   await platform.ensureDmThread(owner.id);
@@ -424,17 +401,13 @@ test('同一 schedule 连续两次触发：run / worker 会话 / 回执各自独
 
   resetScript((key, n) => {
     if (key === 'cron') {
-      // Every run asks for its hand-off on the run's first model request (odd n), answers on the second.
+      // Every run asks for a hand-off on its first model request (odd n), answers on the second.
       return n % 2 === 1
         ? {
             kind: 'toolcalls',
             calls: [{ name: 'assign_task', args: { to: child.id, title: 'BATCH3 连续子任务', spec: 'BATCH3-SUB 连续两轮' } }],
           }
-        : { kind: 'answer', text: `第 ${Math.ceil(n / 2)} 轮已派活。` };
-    }
-    // Each hand-off runs in its own work-order session, so the two rounds do not share a queue.
-    if (key.startsWith('child:')) {
-      return n === 1 ? { kind: 'hang' } : { kind: 'answer', text: '第 ' + n + ' 轮子任务做完' };
+        : { kind: 'answer', text: `第 ${Math.ceil(n / 2)} 轮只做检查。` };
     }
     return { kind: 'answer', text: '好的' };
   });
@@ -443,15 +416,11 @@ test('同一 schedule 连续两次触发：run / worker 会话 / 回执各自独
   await triggerNow(scheduleId);
   await waitRunSettled(scheduleId, 1);
   const firstRun = runsOf(scheduleId)[0]!;
-  await waitFor('first child hand-off held', () => hungKeys('child:').length === 1);
-
   await triggerNow(scheduleId);
   await waitRunSettled(scheduleId, 2);
   const runs = runsOf(scheduleId);
-  // `listScheduledTaskRuns` is newest-first, so the second run is the one that is not `firstRun`.
   const secondRun = runs.find((candidate) => candidate.id !== firstRun.id)!;
 
-  // Two runs, two worker conversations: a replay must not reuse the archived worker of the previous run.
   assert.equal(runs.length, 2);
   assert.ok(firstRun.workerConversationId && secondRun.workerConversationId);
   assert.notEqual(
@@ -459,75 +428,18 @@ test('同一 schedule 连续两次触发：run / worker 会话 / 回执各自独
     secondRun.workerConversationId,
     'each trigger opens its own worker conversation (ownerTaskId is the run harness task, which is new every run)',
   );
-
   const schedule = platform.db.getScheduledTask(scheduleId)!;
   assert.equal(schedule.runCount, 2);
   assert.equal(schedule.runningRunId, null);
   assert.equal(schedule.consecutiveFailures, 0);
 
-  // Two board rows, each addressed to the **owning bot's DM** (D121: the run's worker conversation is archived when
-  // the run ends, so a receipt there wakes nobody). Both hand-offs target the same executor dm, so the second one is
-  // queued behind the first (`whenBusy: 'followUp'`) — one model request in flight at a time.
-  const ownerDm = String((await platform.ensureDmThread(owner.id)).id);
-  const childRows = () =>
-    platform.db
-      .listTasks({ limit: 500 })
-      .filter((row) => row.title === 'BATCH3 连续子任务')
-      // `listTasks` is newest-first; dispatch order is the run order, which is what the two rows mean here.
-      .sort((left, right) => left.createdAt - right.createdAt);
-  const rows = childRows();
-  assert.equal(rows.length, 2, 'each trigger dispatches its own child task');
-  // Both runs dispatch as the same bot, so ownership cannot be read from the conversation any more — it is asserted
-  // directly, and the rows stay distinguishable by identity and by the receipt each one produces.
-  for (const row of rows) {
-    assert.equal(row.fromConversationId, ownerDm, 'both rows report to the owning bot DM, not to the per-run workers');
-  }
-  const [firstRow, secondRow] = rows;
-  assert.ok(firstRow, 'run 1 dispatched its own row');
-  assert.ok(secondRow, 'run 2 dispatched its own row');
-  assert.notEqual(firstRow.id, secondRow.id);
-  assert.equal(firstRow.depth, 1);
-  assert.equal(secondRow.depth, 1, 'a second trigger starts a new chain, it does not inherit the previous depth');
-  await waitFor('both work-order sessions in flight', () => hungKeys('child:').length === 2);
-  assert.notEqual(firstRow.taskConversationId, secondRow.taskConversationId, 'each order has its own session');
-  assert.equal(firstRow.status, 'running');
-  assert.equal(secondRow.status, 'running');
-
-  assert.ok(releaseOne('child:', { kind: 'answer', text: '第一轮子任务做完' }), 'first session is held');
-  assert.ok(releaseOne('child:', { kind: 'answer', text: '第二轮子任务做完' }), 'second session is held');
-  await waitFor('both child rows settled', () => childRows().every((row) => row.status === 'completed'));
-  // H4b（D172）：两条子在同一个来源会话（owner DM）的同一个窗口里完成，回执会合成**一条** `[本窗口 N 项回执]`。
-  // 测试不能真等 60 秒窗口，把窗口拨过去（下面的断言按「正文里含这一条」数，单条桶仍是原形状）。
-  await platform.flushReceiptBatches({ now: Date.now() + 130_000 });
-
-  // Each child's receipt — and only its own — lands in the DM; neither archived worker conversation receives one.
-  const dmTexts = await textsOf(ownerDm);
-  for (const row of [firstRow, secondRow]) {
-    assert.equal(
-      dmTexts.filter((text) => text.includes(`[任务 #${row.id} 完成]`)).length,
-      1,
-      `task #${row.id} reports to the DM exactly once`,
-    );
-  }
-  assert.equal(
-    dmTexts.filter((text) => /\[任务 #t[^\]]+ 完成\]/.test(text)).length,
-    1,
-    'two child tasks of one window = one merged receipt in the DM — no cross-chaining, no duplicates',
-  );
+  // Neither run left a child behind to overlap the next trigger (D230).
+  assert.equal(platform.db.listTasks({ limit: 500 }).filter((row) => row.title === 'BATCH3 连续子任务').length, 0);
   for (const cid of [firstRun.workerConversationId!, secondRun.workerConversationId!]) {
     const texts = await textsOf(cid);
-    assert.equal(
-      texts.filter((text) => text.includes('完成]')).length,
-      0,
-      `archived cron worker ${cid} must not receive a child receipt`,
-    );
+    assert.equal(texts.filter((text) => text.includes('【定时任务触发】')).length, 1, 'its own execution prompt only');
+    assert.equal(texts.filter((text) => text.includes('定时任务的执行会话里不能派任务')).length, 1);
   }
-
-  // Each run's worker conversation holds exactly its own execution prompt.
-  const executionPrompts = async (cid: string) =>
-    (await textsOf(cid)).filter((text) => text.includes('【定时任务触发】')).length;
-  assert.equal(await executionPrompts(firstRun.workerConversationId!), 1);
-  assert.equal(await executionPrompts(secondRun.workerConversationId!), 1);
 });
 
 // ------------------------------------------------------------------ R7.4 failure convergence + quota
