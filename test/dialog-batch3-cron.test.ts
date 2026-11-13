@@ -336,7 +336,9 @@ test('cron worker 调 assign_task：派得出去、深度按看板链算、回�
     assert.ok(archivedAtFinish, 'the child row survives its delegator finishing');
     assert.ok(releaseOne('child:', { kind: 'answer', text: '子任务做完了' }), 'the held child round must be releasable');
     await waitFor('child task settled', () => platform.db.getTask(childRow.id)?.status === 'completed');
-    await sleep(1500);
+    // The receipt waits in the D172 merge window (60s after the last receipt). Flush it now instead of waiting on the
+    // real timer: what this test pins is *where* the receipt goes, not the window length (delivery-batch tests own that).
+    await platform.flushReceiptBatches({ now: Date.now() + 130_000 });
 
     // --- where the receipt actually went: the bot's DM, so the bot is woken and the user sees the answer
     await waitFor(
@@ -587,8 +589,8 @@ test('cron 运行失败：行终态收敛、schedule 不再锁定、不占并发
 
 // ------------------------------------------------------------------ R7.4 timeout convergence
 test(
-  'cron 运行超时：行终态为 timeout、锁释放、DM 收到失败卡、会话被中止（wall clock 至少 1 分钟）',
-  { timeout: 180_000 },
+  'cron 运行超时：行终态为 timeout、锁释放、DM 收到失败卡、会话被中止（墙钟拨过 1 分钟下限，不真等）',
+  { timeout: 60_000 },
   async () => {
     const owner = platform.store.createBot({ name: 'TimeoutOwner', model });
     const ownerDm = String((await platform.ensureDmThread(owner.id)).id);
@@ -604,7 +606,17 @@ test(
     // While the run is in flight it still holds no board row: quota is free for real work.
     assert.equal(platform.db.countRunning(owner.id), 0, 'a scheduled run never counts as a board row');
 
-    await waitRunSettled(scheduleId, 1);
+    // Move app.work's clock past the one-minute floor instead of waiting for it: the next 5s await slice sees no
+    // time left and takes the timeout path, exactly as it would after a real minute. `workClock` is private on
+    // purpose (no test hook on the public surface); it is read on every call.
+    const clock = platform as unknown as { workClock: () => number };
+    const realClock = clock.workClock;
+    clock.workClock = () => Date.now() + 61_000;
+    try {
+      await waitRunSettled(scheduleId, 1);
+    } finally {
+      clock.workClock = realClock;
+    }
     const run = runsOf(scheduleId)[0]!;
     assert.equal(run.status, 'timeout');
     assert.match(run.error, /超过单任务墙钟上限（1 分钟）/);

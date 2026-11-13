@@ -75,6 +75,11 @@ export interface WorkRuntimeDeps {
   appendJournal(input: { botId: string; text: string; src: string; onceKey?: string }): boolean;
   /** R-07（D198）：一次工单状态变化，推侧栏 `activity`。 */
   noteWorkActivity(workId: string): void;
+  /**
+   * `app.work` 的墙钟（定时任务执行的超时判定、各相位落的时间戳）。不给 = `Date.now()`。
+   * 调用时才取，测试可以在跑到一半时把钟往前拨（`Platform` 的 `workClock`），不用真等一分钟。
+   */
+  now?(): number;
 }
 
 export class WorkRuntime {
@@ -208,6 +213,7 @@ export class WorkRuntime {
       info: (message) => log.info(message),
     });
     return defineWorkTask({
+      now: () => (this.deps.now ? this.deps.now() : Date.now()),
       apply: (change) => {
         const outcome = ledger.apply(change);
         // R-07（D198）：CAS 真的命中了才算一次状态变化（`queued→running` / 终态 / 续跑的 `failed→running`）。

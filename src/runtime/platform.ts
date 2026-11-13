@@ -162,6 +162,11 @@ export class Platform {
   private workTask!: WorkTask;
   /** `app.work` 的接线、送达账本、回执巡检与刷桶器：实现在 `work-runtime.ts`，`Platform` 只在启停时碰它。 */
   private readonly workRuntime: WorkRuntime;
+  /**
+   * `app.work` 的墙钟（定时任务执行的超时判定用它），生产里永远是 `Date.now()`。不进公开面：只有测试会换掉它
+   * （`test/dialog-batch3-cron.test.ts` 把钟拨过 1 分钟下限，不真等），调用时才取，所以换了立刻生效。
+   */
+  private workClock: () => number = () => Date.now();
   /** 「全部停止」的预览与执行：实现在 `stop-all.ts`。 */
   private readonly stopAll: StopAll;
   /** 压缩策略与阈值闸：实现在 `compaction-gate.ts`。 */
@@ -415,6 +420,7 @@ export class Platform {
       scheduleTaskMemoryDistill: (taskId) => this.scheduleTaskMemoryDistill(taskId),
       appendJournal: (input) => this.appendJournal(input),
       noteWorkActivity: (workId) => this.activityFeed.noteWorkActivity(workId),
+      now: () => this.workClock(),
     });
     this.stopAll = new StopAll({
       db: this.db,
