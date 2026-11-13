@@ -1,5 +1,6 @@
 import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { obj, opt, str } from '@earendil-works/pi-schema';
+import { renderPrompt } from '../prompts/render.js';
 import type { PluginServices } from '../runtime/services.js';
 import { createUsageHook } from './usage.js';
 
@@ -17,7 +18,7 @@ export function createPlatformPlugin(services: PluginServices) {
     name: 'platform',
     deferred: true,
     // 规格 §2.4 定的 57 字：动作清单挪进 `action` 的参数描述。
-    description: '管理 Bot、分组，并查看模型目录。不要用它派任务或发消息。每个 action 做什么、必填哪些参数，见参数说明。',
+    description: renderPrompt('tools/platform'),
     parameters: obj({
       action: str({ description: 'bots.create / bots.update / groups.list / groups.create / models.list。' }),
       name: opt(str({ description: 'Bot 名称。' })),

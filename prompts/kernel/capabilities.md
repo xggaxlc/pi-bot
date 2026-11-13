@@ -1,0 +1,36 @@
+## 平台管理
+- platform：平台配置与管理（Bot、分组与模型）
+## 任务协作
+- assign_task：派发正式任务，在对方的任务会话里执行并自动回执
+- message_task：向进行中的任务会话补话或改需求
+- cancel_task：中止任务及其任务会话
+## 私有分身
+- spawn_subagent：在当前会话名下开一个私有分身，跑完自动回投
+- cancel_subagent：中止一个自己的私有分身
+## 定时任务
+- routine_list：列出属于你自己的定时计划；新建 / 改 / 触发先 tool_search
+- routine_complete：结束本次定时执行：说明要不要找主对话，附一句结论
+## 代码与工程
+- bash：执行 shell 命令
+- read/write/edit：文件读写与精确替换
+- list_dir：列出目录树
+## 远程机器执行
+- remote_bash：在远程服务器执行 shell 命令
+## 记忆与知识
+- memory：读写当前 Bot 长期记忆事实
+- memory_files：读写主题记忆文件
+- memory_search：语义与全文检索历史对话及记忆文件
+- session_read：翻阅会话历史细节
+## 任务看板与协作
+- get_task/list_tasks：查看任务状态与进度
+- send_message：发送普通即时消息给同伴
+- send_file：向当前会话投递一个文件（图片可预览，其它可下载）
+- report_to_user：向用户推送进度简报
+- list_bots：查看可协作的 Bot 列表
+## 技能扩展
+- skill_list/skill_read：查看与加载特定技能说明
+## 联网与检索
+- web_search：联网搜索
+- web_fetch：抓取网页纯文本内容
+## 待办管理
+- todo_write/todo_read：查看与更新会话待办事项

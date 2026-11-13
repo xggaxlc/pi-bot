@@ -10,6 +10,9 @@
 export const PROMPT_NAMES: readonly string[] = [
   // 提交 2：无变量、且在快照里的段（§1.1 的 #4 / #6 / #9 / #14 / #15 / #16 / #19 / #22）
   'kernel/capabilities-header',
+  // P1：能力清单的分类与说明表（原 capabilities.ts 的 CAPABILITY_CATEGORIES），sched: 会话里 routine_list 的只读说明
+  'kernel/capabilities',
+  'kernel/capabilities-routine-list',
   'kernel/conversation',
   'kernel/peers',
   'kernel/recent-work',
@@ -69,8 +72,14 @@ export const PROMPT_NAMES: readonly string[] = [
   'memory/distill-system',
   // 提示词抽离收尾：distill.ts 的会话（DM）记忆提炼器 system 提示（M-e），逐字搬运
   'memory/distill-dm-system',
+  // P1：两个提炼器的 user 提示与容量提示（原先在 distill-trace.ts 里用数组拼），逐字搬运
+  'memory/distill-user',
+  'memory/distill-capacity-near',
+  'memory/distill-capacity-normal',
+  'memory/distill-dm-user',
+  'memory/distill-dm-capacity-near',
+  'memory/distill-dm-capacity-normal',
   // 提示词抽离收尾：其余插件仍内联在 TS 里的工具描述（T-f 已改好文字，这里只搬家，逐字不变）。
-  // `platform` 的描述暂留在 src/plugins/platform.ts，单独再搬（避免和改 platform 的分支撞文件）。
   'tools/tool_search',
   'tools/memory',
   'tools/memory_files',
@@ -104,4 +113,6 @@ export const PROMPT_NAMES: readonly string[] = [
   'tools/routine_history',
   // D219：skill_promote 的工具描述
   'tools/skill_promote',
+  // P1：最后一个内联的工具描述（platform），逐字搬运
+  'tools/platform',
 ];

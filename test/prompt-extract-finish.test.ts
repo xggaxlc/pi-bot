@@ -55,10 +55,10 @@ after(async () => {
   fs.rmSync(data, { recursive: true, force: true });
 });
 
-/** 描述还内联在 TS 里的工具：只剩 `platform`（单独再搬）。MCP 的描述由外部服务器给，不归本仓库。 */
-const STILL_INLINE = new Set(['platform']);
+/** 描述还内联在 TS 里的工具：P1 搬完 `platform` 之后一个都不剩。MCP 的描述由外部服务器给，不归本仓库。 */
+const STILL_INLINE = new Set<string>();
 
-test('注册表里本仓库自己的工具，描述都来自 prompts/tools/<name>.md（platform 除外）', () => {
+test('注册表里本仓库自己的工具，描述都来自 prompts/tools/<name>.md', () => {
   const extensions = (platform as unknown as {
     extensions: Map<string, { name: string; tools?: { name: string; description?: string }[] }>;
   }).extensions;
