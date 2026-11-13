@@ -1,22 +1,8 @@
 import { PATHS } from '../config.js';
 import { readYaml, writeYaml } from '../util/files.js';
+import type { Capability, Decision, SecurityOverride, SecurityPolicy, SecurityPreset } from '../contracts/settings.js';
 
-/**
- * Capabilities are what a tool needs, not which tools a bot has. A plugin says "I need shell";
- * the policy says whether that is allowed, needs approval, or is forbidden.
- */
-export type Capability =
-  | 'fs.read.inside'
-  | 'fs.read.outside'
-  | 'fs.write.inside'
-  | 'fs.write.outside'
-  | 'shell'
-  | 'shell.dangerous'
-  | 'network'
-  | 'bot.message'
-  | 'memory.write.user'
-  | 'platform.write'
-  | 'skill.promote';
+export type { Capability, Decision, SecurityOverride, SecurityPolicy, SecurityPreset };
 
 export const CAPABILITIES: Capability[] = [
   'fs.read.inside',
@@ -40,10 +26,6 @@ export const CAPABILITIES: Capability[] = [
  * instance-shared skills root that every bot reads.
  */
 export const ALWAYS_ASK: ReadonlySet<Capability> = new Set<Capability>(['skill.promote']);
-
-export type Decision = 'allow' | 'ask' | 'deny';
-
-export type SecurityPreset = 'strict' | 'standard' | 'open';
 
 /** The three presets from the architecture review. */
 export const SECURITY_PRESETS: Record<SecurityPreset, Record<Capability, Decision>> = {
@@ -88,16 +70,6 @@ export const SECURITY_PRESETS: Record<SecurityPreset, Record<Capability, Decisio
     'skill.promote': 'ask',
   },
 };
-
-export interface SecurityPolicy {
-  preset: SecurityPreset;
-}
-
-/** A bot's own override: preset override, everything else inherited. */
-export interface SecurityOverride {
-  preset?: SecurityPreset;
-  rules?: Partial<Record<Capability, Decision>>;
-}
 
 export const PROBLEMATIC = [
   'rm -rf',

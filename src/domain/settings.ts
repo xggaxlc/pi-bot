@@ -28,40 +28,9 @@ import path from 'node:path';
 import { PATHS, botDir } from '../config.js';
 import { readYaml, writeYaml } from '../util/files.js';
 import { isValidTimezone, resolveDefaultTimezone } from './cron.js';
+import type { SettingSource, SettingSpec, SettingValue, SettingsGroup } from '../contracts/settings.js';
 
-/** Settings panel tabs. Every spec belongs to exactly one group. */
-export type SettingsGroup = 'general' | 'context' | 'limits' | 'security' | 'data' | 'about';
-
-export type SettingValue = number | boolean | string;
-
-export type SettingSource = 'default' | 'global' | 'bot';
-
-export interface SettingSpec {
-  /** Dotted path, e.g. `runtime.maxTurns`. Also the key in the global `keys` map. */
-  key: string;
-  group: SettingsGroup;
-  label: string;
-  /** One line shown under the label in the UI. */
-  hint?: string;
-  type: 'int' | 'boolean' | 'string' | 'enum';
-  /** `'k'` means the UI shows k tokens (1024) while the stored value is raw tokens. */
-  unit?: 'k' | 'min' | 'count' | '';
-  default: SettingValue;
-  /** Whether a bot may set its own value. */
-  overridable: boolean;
-  min?: number;
-  max?: number;
-  /** Allowed values when `type === 'enum'`. */
-  options?: Array<{ value: string; label: string }>;
-  /**
-   * What an int outside `min`/`max` means. Default `'clamp'` (the historical behaviour: a value that is close
-   * is rounded into range). `'reject'` makes the API answer 400 instead — used where a silent correction would
-   * hide a real mistake (an operator asking for a negative retention is not asking for "1 day").
-   */
-  outOfRange?: 'clamp' | 'reject';
-  /** Extra check for `type: 'string'`. `'timezone'`: empty, or a valid IANA name (bad names answer 400). */
-  format?: 'timezone';
-}
+export type { SettingSource, SettingSpec, SettingValue, SettingsGroup };
 
 /** The registry. Add a spec here and the global file, the bot overrides and the UI all know it. */
 export const SETTINGS: SettingSpec[] = [

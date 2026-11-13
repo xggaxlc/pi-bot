@@ -2,6 +2,31 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createLogger } from '../log.js';
+import type {
+  FetchedModel,
+  FetchModelsInput,
+  FetchModelsResult,
+  ModelsJsonFile,
+  ProbeResult,
+  ProviderInput,
+  ProviderModelInput,
+  ProviderProbeInput,
+  ProviderSummary,
+  ProviderSummaryModel,
+} from '../contracts/providers.js';
+
+export type {
+  FetchedModel,
+  FetchModelsInput,
+  FetchModelsResult,
+  ModelsJsonFile,
+  ProbeResult,
+  ProviderInput,
+  ProviderModelInput,
+  ProviderProbeInput,
+  ProviderSummary,
+  ProviderSummaryModel,
+};
 
 const log = createLogger('providers');
 
@@ -90,64 +115,6 @@ export function buildThinkingLevelMap(levels: string[]): Record<string, string |
     map[level] = normalized.has(level) ? level : null;
   }
   return map;
-}
-
-export interface ProviderModelInput {
-  id: string;
-  name?: string;
-  contextWindow?: number;
-  maxTokens?: number;
-  reasoning?: boolean;
-  input?: ('text' | 'image')[];
-  cost?: {
-    input?: number;
-    output?: number;
-    cacheRead?: number;
-    cacheWrite?: number;
-  };
-  compat?: Record<string, unknown>;
-  thinkingLevels?: string[];
-  thinkingLevelMap?: Record<string, string | null>;
-  [key: string]: unknown;
-}
-
-export interface ProviderInput {
-  name?: string;
-  api?: string;
-  baseUrl?: string;
-  apiKey?: string | null;
-  headers?: Record<string, string>;
-  compat?: Record<string, unknown>;
-  models?: ProviderModelInput[];
-  [key: string]: unknown;
-}
-
-export interface ProviderSummaryModel {
-  id: string;
-  name: string;
-  contextWindow?: number;
-  reasoning?: boolean;
-  input?: ('text' | 'image')[];
-  thinkingLevels?: string[];
-  thinkingLevelMap?: Record<string, string | null>;
-}
-
-export interface ProviderSummary {
-  id: string;
-  name: string;
-  api?: string;
-  baseUrl?: string;
-  hasKey: boolean;
-  apiKeyEnv?: string;
-  apiKeyMask?: string;
-  headers?: Record<string, string>;
-  models: ProviderSummaryModel[];
-}
-
-export interface ModelsJsonFile {
-  $schema?: string;
-  providers?: Record<string, Record<string, unknown>>;
-  [key: string]: unknown;
 }
 
 /** Resolves the path to models.json, respecting PI_MODELS_PATH override. */
@@ -431,19 +398,6 @@ export function deleteProvider(providerId: string, customPath?: string): boolean
   return true;
 }
 
-export interface ProviderProbeInput {
-  baseUrl?: string;
-  apiKey?: string;
-  api?: string;
-  headers?: Record<string, string>;
-}
-
-export interface ProbeResult {
-  ok: boolean;
-  status: number;
-  error?: string;
-}
-
 /**
  * Lightweight connectivity probe for a provider.
  * Does not modify any configuration files.
@@ -554,27 +508,6 @@ function defaultBaseUrl(providerId: string): string {
     default:
       return '';
   }
-}
-
-export interface FetchedModel {
-  id: string;
-  name: string;
-  contextWindow?: number;
-  reasoning: boolean;
-  input?: ('text' | 'image')[];
-  thinkingLevels?: string[];
-  thinkingLevelMap?: Record<string, string | null>;
-}
-
-export interface FetchModelsInput extends ProviderProbeInput {
-  providerId?: string;
-  api?: string;
-}
-
-export interface FetchModelsResult {
-  ok: boolean;
-  models?: FetchedModel[];
-  error?: string;
 }
 
 export function extractModelsFromResponse(raw: unknown): FetchedModel[] {

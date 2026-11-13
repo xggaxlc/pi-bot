@@ -1,6 +1,14 @@
 import type { StaleRunningCandidate } from '../db.js';
+import type {
+  StaleRunningItem,
+  StaleRunningReason,
+  StaleRunningReport,
+  StaleWorkKind,
+} from '../contracts/system.js';
 import { createLogger } from '../log.js';
 import type { Logger } from '../log.js';
+
+export type { StaleRunningItem, StaleRunningReason, StaleRunningReport, StaleWorkKind };
 
 const log = createLogger('stale-work');
 
@@ -42,8 +50,6 @@ export const STALE_WORK_FIRST_DELAY_MS = 5_000;
 /** `/health` 正文里最多列几条（其余只报 `total`）：健康检查的正文要小。 */
 export const HEALTH_STALE_WORK_ITEMS = 5;
 
-export type StaleRunningReason = 'no_runtime_task' | 'runtime_missing' | 'runtime_blocked' | 'sleep_overdue';
-
 export const STALE_RUNNING_REASON_LABEL: Record<StaleRunningReason, string> = {
   no_runtime_task: '没有运行时任务',
   runtime_missing: '运行时任务已不存在',
@@ -51,49 +57,12 @@ export const STALE_RUNNING_REASON_LABEL: Record<StaleRunningReason, string> = {
   sleep_overdue: '该唤醒却没人叫它',
 };
 
-/** 看板行说的那种工作。与 `InFlightWorkItem.type` 的前三种同义（回滚闸门的文案从这里取，别写两份）。 */
-export type StaleWorkKind = StaleRunningCandidate['kind'];
-
 /** 怎么清。与回滚闸门（`npm run upgrade:rollback-check`）共用同一句话。 */
 export const CLEAR_ACTION_BY_KIND: Record<StaleWorkKind, string> = {
   task: '任务：在任务卡片上点「取消」',
   subagent: '分身：侧栏「分身」里取消',
   schedule: '定时运行：等它跑完（或到计划里停掉下一次）',
 };
-
-export interface StaleRunningItem {
-  kind: StaleWorkKind;
-  id: string;
-  title: string;
-  botId: string;
-  botName: string | null;
-  runtimeTaskId: string | null;
-  /** 行的最后一次看板写入（定时运行是 `started_at`）。 */
-  at: number;
-  /** `checkedAt - at`：多久没动过了。 */
-  ageMs: number;
-  status: 'running';
-  reason: StaleRunningReason;
-  /** 一句人话证据，面板直接显示（不含路径 / 栈）。 */
-  detail: string;
-  /** 怎么清（与回滚闸门同一句）。 */
-  action: string;
-}
-
-export interface StaleRunningReport {
-  /** `false` = 这次没查成，`total` 的 0 不代表「没有」。 */
-  ok: boolean;
-  /** 这一轮的时钟；`null` 只在进程刚起来、第一轮还没跑过时出现（「还没查」）。 */
-  checkedAt: number | null;
-  /** 候选行的年龄下界（`STALE_RUNNING_MIN_AGE_MS`）。 */
-  minAgeMs: number;
-  /** 判定的条数（可能多于 `items.length`）。 */
-  total: number;
-  /** 候选行读满了一页，可能还有更多。 */
-  truncated: boolean;
-  items: StaleRunningItem[];
-  error?: string;
-}
 
 /** `/health` 之前的第一份状态：还没查过 ≠ 没有。 */
 export function unprobedStaleWork(minAgeMs = STALE_RUNNING_MIN_AGE_MS): StaleRunningReport {

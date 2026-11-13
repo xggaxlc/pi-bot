@@ -5,50 +5,19 @@ import path from 'node:path';
 import { stringify as stringifyYaml } from 'yaml';
 import { PATHS, ensureDir } from '../config.js';
 import { readYaml } from '../util/files.js';
+import type {
+  EnvironmentHostKeyRecord,
+  HostKeyFingerprint,
+  RemoteEnvironmentConfig,
+  SshConfigHost,
+} from '../contracts/environments.js';
 
-/**
- * 主机密钥指纹（sha256）：展示给人核对的那一份信息。
- * `fingerprint` 与 `ssh-keygen -lf <pubkey>` 的输出同形（`SHA256:<base64 无填充>`）。
- */
-export interface HostKeyFingerprint {
-  /** 算法，如 ED25519 / RSA / ECDSA */
-  algorithm: string;
-  /** sha256 指纹串 */
-  fingerprint: string;
-  /** 密钥位数（ED25519 恒为 256），无法确定时缺省 */
-  bits?: number;
-}
-
-/**
- * 人工核对并接受过的指纹记录（D138）。**只是审计与 UI 展示**：真正的信任判断仍以
- * `ssh/known_hosts` 为准，不要拿这条记录代替 known_hosts 做连接放行。
- */
-export interface EnvironmentHostKeyRecord {
-  fingerprints: HostKeyFingerprint[];
-  /** 接受时间，ISO 8601 */
-  acceptedAt: string;
-}
-
-export interface RemoteEnvironmentConfig {
-  id: string;
-  name: string;
-  description: string;
-  host: string;
-  port: number;
-  user: string;
-  identityFile?: string;
-  cwd: string;
-  enabled?: boolean;
-  hostKey?: EnvironmentHostKeyRecord;
-}
-
-export interface SshConfigHost {
-  alias: string;
-  host: string;
-  port: number;
-  user: string;
-  identityFile?: string;
-}
+export type {
+  EnvironmentHostKeyRecord,
+  HostKeyFingerprint,
+  RemoteEnvironmentConfig,
+  SshConfigHost,
+};
 
 export const ID_REGEX = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
