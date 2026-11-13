@@ -337,8 +337,8 @@ export function saveProvider(
     const existingModelsMap = new Map<string, Record<string, unknown>>();
     if (Array.isArray(existing.models)) {
       for (const em of existing.models) {
-        if (em && typeof em === 'object' && typeof (em as any).id === 'string') {
-          existingModelsMap.set((em as any).id, em as Record<string, unknown>);
+        if (em && typeof em === 'object' && 'id' in em && typeof em.id === 'string') {
+          existingModelsMap.set(em.id, em as Record<string, unknown>);
         }
       }
     }

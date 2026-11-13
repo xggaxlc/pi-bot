@@ -19,6 +19,7 @@ import { PiBotLogo } from '../../components/PiBotLogo';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { ModalSkeleton } from '../../ui/ModalSkeleton';
 import { BotConfig, BotGroup, ApprovalRequest, ScheduledTask } from '../../types';
+import type { SettingsTab } from '../../store/route';
 import { UpdateBadgeDot, useUpdateBadge } from '../../components/UpdateBadge';
 import { Hint } from '../../components/Tooltip';
 import {
@@ -81,7 +82,7 @@ interface SidebarProps {
   onCloseMobile?: () => void;
   onSelectBot: (botId: string) => void;
   onOpenSchedulesForBot?: (botId: string) => void;
-  onOpenSettings: (tab?: string) => void;
+  onOpenSettings: (tab?: SettingsTab) => void;
   onCreateBot: () => void;
   onCreateGroup: () => void;
   onMoveBot: (botId: string, targetGroupId: string | null) => Promise<void>;

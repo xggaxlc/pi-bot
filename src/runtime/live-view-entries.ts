@@ -457,12 +457,12 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
     const text = extractText(message.content);
     const thinking = extractThinking(message.content);
     const anyMsg = message as { errorMessage?: unknown; stopReason?: unknown };
+    const data = (record.data ?? {}) as { error?: unknown };
+    const dataError = typeof data.error === 'string' ? data.error.trim() : '';
     const errorMessage =
       typeof anyMsg.errorMessage === 'string' && anyMsg.errorMessage.trim()
         ? anyMsg.errorMessage.trim()
-        : typeof (record.data as any)?.error === 'string' && (record.data as any).error.trim()
-        ? (record.data as any).error.trim()
-        : undefined;
+        : dataError || undefined;
     const isError = anyMsg.stopReason === 'error' || Boolean(errorMessage);
 
     if (isError) {
@@ -590,8 +590,8 @@ export function extractText(content: unknown): string {
   if (typeof content === 'string') return content;
   if (!content) return '';
   if (typeof content === 'object' && !Array.isArray(content)) {
-    if ('text' in (content as any) && typeof (content as any).text === 'string') {
-      return (content as any).text;
+    if ('text' in content && typeof content.text === 'string') {
+      return content.text;
     }
     return '';
   }

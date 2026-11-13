@@ -43,7 +43,7 @@ export const McpTab: React.FC = () => {
 
   // Re-testing state
   const [testingName, setTestingName] = useState<string | null>(null);
-  const [testResultMsg, setTestResultMsg] = useState<Record<string, { ok: boolean; msg: string }>>({});
+  const [testResultMsg, setTestResultMsg] = useState<Record<string, { ok: boolean; msg: string } | undefined>>({});
 
   // Expanded tool list state for cards
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
@@ -69,7 +69,7 @@ export const McpTab: React.FC = () => {
 
   const handleTest = async (server: McpServerStatus) => {
     setTestingName(server.name);
-    setTestResultMsg((prev) => ({ ...prev, [server.name]: undefined as any }));
+    setTestResultMsg((prev) => ({ ...prev, [server.name]: undefined }));
     try {
       const res = await testMcpServer(server.name);
       if (res.ok) {
