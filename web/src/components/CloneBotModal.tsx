@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import * as Dialog from '@radix-ui/react-dialog';
-import { X, Copy } from 'lucide-react';
+import { Copy } from 'lucide-react';
 import { BotConfig } from '../types';
+import { DialogShell } from '../ui/DialogShell';
+import { Button } from '../ui/Button';
 
 interface CloneBotModalProps {
   open: boolean;
@@ -41,58 +42,53 @@ export const CloneBotModal: React.FC<CloneBotModalProps> = ({
   if (!bot) return null;
 
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 animate-in fade-in" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[90vw] max-w-[360px] bg-white rounded-2xl shadow-xl z-50 p-4 sm:p-5 border border-zinc-200 outline-none">
-          <div className="flex items-center justify-between pb-3 border-b border-zinc-100">
-            <Dialog.Title className="text-sm font-bold text-zinc-900 flex items-center gap-2">
-              <Copy className="w-4 h-4 text-emerald-600" />
-              <span>克隆智能体 ({bot.name})</span>
-            </Dialog.Title>
-            <Dialog.Close asChild>
-              <button
-                type="button"
-                className="p-1 rounded-full text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </Dialog.Close>
-          </div>
-
-          <form onSubmit={handleSubmit} className="mt-4 space-y-4 text-xs">
-            <div>
-              <label className="block font-semibold text-zinc-700 mb-1.5">新智能体名称</label>
-              <input
-                type="text"
-                autoFocus
-                required
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-zinc-200 bg-zinc-50 focus:bg-white focus:border-zinc-400 outline-none text-zinc-800"
-              />
-            </div>
-
-            <div className="pt-2 flex justify-end gap-2">
-              <Dialog.Close asChild>
-                <button
-                  type="button"
-                  className="px-3.5 py-1.5 rounded-xl border border-zinc-200 text-zinc-600 hover:bg-zinc-50 font-medium"
-                >
-                  取消
-                </button>
-              </Dialog.Close>
-              <button
-                type="submit"
-                disabled={loading || !name.trim()}
-                className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition-colors disabled:opacity-50"
-              >
-                {loading ? '克隆中…' : '克隆'}
-              </button>
-            </div>
-          </form>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+    <DialogShell
+      open={open}
+      onOpenChange={onOpenChange}
+      maxWidthClassName="max-w-[380px]"
+      contentClassName="max-sm:top-auto max-sm:bottom-0 max-sm:left-0 max-sm:right-0 max-sm:translate-x-0 max-sm:translate-y-0 max-sm:w-full max-sm:max-w-none max-sm:rounded-t-2xl max-sm:rounded-b-none max-sm:animate-sheet-bottom"
+      title={
+        <span className="flex items-center gap-2">
+          <Copy className="w-4 h-4 text-[var(--accent-brand)]" />
+          <span>克隆智能体 ({bot.name})</span>
+        </span>
+      }
+      footer={
+        <>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => onOpenChange(false)}
+          >
+            取消
+          </Button>
+          <Button
+            type="submit"
+            form="clone-bot-form"
+            variant="primary"
+            size="sm"
+            loading={loading}
+            disabled={!name.trim()}
+          >
+            {loading ? '克隆中…' : '克隆'}
+          </Button>
+        </>
+      }
+    >
+      <form id="clone-bot-form" onSubmit={handleSubmit} className="space-y-4 text-xs">
+        <div>
+          <label className="block font-semibold text-[var(--text-primary)] mb-1.5">新智能体名称</label>
+          <input
+            type="text"
+            autoFocus
+            required
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:border-[var(--border-strong)] focus:ring-2 focus:ring-[var(--border-subtle)] outline-none text-[var(--text-primary)] transition-colors"
+          />
+        </div>
+      </form>
+    </DialogShell>
   );
 };

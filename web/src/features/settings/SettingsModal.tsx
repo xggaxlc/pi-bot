@@ -3,7 +3,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { Cpu, X } from 'lucide-react';
 import type { BotConfig, BotTemplateSummary, CompactionPolicy } from '../../types';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
-import { TABS, TABS_WITHOUT_FOOTER, type TabId } from './modal/tabs';
+import { TABS, TAB_GROUPS, TABS_WITHOUT_FOOTER, type TabId } from './modal/tabs';
 import { useSettingsForm } from './modal/useSettingsForm';
 import { SettingsTabContent } from './modal/SettingsTabContent';
 import { SettingsFooter } from './modal/SettingsFooter';
@@ -45,12 +45,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const form = useSettingsForm({ open, initialTab, activeBot, allBots, onTabChange });
   const { tab, setTab } = form;
-  const activeTabLabel = TABS.find((t) => t.id === tab)?.label || '设置';
+  const activeTabMeta = TABS.find((t) => t.id === tab);
+  const activeTabLabel = activeTabMeta?.label || '设置';
+  const ActiveTabIcon = activeTabMeta?.icon ?? Cpu;
+  const tabById = new Map(TABS.map((item) => [item.id, item]));
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 transition-opacity animate-in fade-in duration-150" />
+        <Dialog.Overlay className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 transition-opacity animate-in fade-in duration-150" />
         <Dialog.Content
           onCloseAutoFocus={(event) => {
             if (form.handoffRef.current) {
@@ -58,19 +61,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               event.preventDefault();
             }
           }}
-          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[90vw] max-w-[760px] h-[86vh] max-h-[620px] bg-white rounded-2xl shadow-2xl z-50 flex flex-col overflow-hidden border border-zinc-200/90 outline-none animate-in zoom-in-95 duration-150 overscroll-contain"
+          className="fixed inset-0 sm:inset-auto sm:top-1/2 sm:left-1/2 sm:-translate-x-1/2 sm:-translate-y-1/2 w-full h-[100dvh] sm:w-[min(96vw,1080px)] sm:h-[min(92dvh,840px)] bg-[var(--bg-elevated)] text-[var(--text-primary)] sm:rounded-[var(--radius-xl)] shadow-[var(--shadow-lg)] z-50 flex flex-col overflow-hidden sm:border sm:border-[var(--border-subtle)] outline-none animate-dialog-in overscroll-contain"
         >
-          <div className="flex items-center justify-between px-4 sm:px-6 pt-4 sm:pt-5 pb-3 sm:pb-4 border-b border-zinc-100">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-xl bg-zinc-100 flex items-center justify-center text-zinc-700">
+          {/* Top workspace header */}
+          <div className="flex items-center justify-between px-4 sm:px-6 pt-[calc(0.875rem_+_env(safe-area-inset-top,0px))] sm:pt-4 pb-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex-shrink-0">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-8 h-8 rounded-[var(--radius-md)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] flex items-center justify-center shadow-[var(--shadow-xs)] shrink-0">
                 <Cpu className="w-4 h-4" />
               </div>
-              <div>
-                <Dialog.Title className="text-sm font-semibold text-zinc-900 tracking-tight leading-none">
+              <div className="min-w-0">
+                <Dialog.Title className="text-sm font-semibold text-[var(--text-primary)] tracking-tight leading-none">
                   平台设置
                 </Dialog.Title>
-                <Dialog.Description className="text-[11px] text-zinc-400 mt-1">
-                  全局生效；Bot 级覆盖在 Bot 编辑里改
+                <Dialog.Description className="text-[11px] text-[var(--text-muted)] mt-1 truncate">
+                  全局工作区配置 · Bot 级覆盖在对应 Bot 编辑中设置
                 </Dialog.Description>
               </div>
             </div>
@@ -78,7 +82,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <Dialog.Close asChild>
               <button
                 type="button"
-                className="rounded-full p-1.5 text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors"
+                className="rounded-[var(--radius-md)] p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
                 aria-label="关闭"
               >
                 <X className="w-4 h-4" />
@@ -86,72 +90,110 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </Dialog.Close>
           </div>
 
-          <div className="flex-1 flex flex-col sm:flex-row min-h-0">
-            <div className="flex sm:hidden gap-1 overflow-x-auto px-2 py-2 border-b border-zinc-100 select-none">
-              {TABS.map((item) => (
+          {/* Mobile flat scrollable tab pills */}
+          <div className="flex sm:hidden gap-1.5 overflow-x-auto px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] select-none flex-shrink-0">
+            {TABS.map((item) => {
+              const Icon = item.icon;
+              const active = tab === item.id;
+              return (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => setTab(item.id)}
-                  className={`shrink-0 whitespace-nowrap px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium transition-colors ${
-                    tab === item.id ? 'bg-zinc-900 text-white' : 'text-zinc-500 hover:bg-zinc-100'
+                  className={`shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-md)] text-[11.5px] font-medium transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] shadow-[var(--shadow-xs)]'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
                   }`}
                 >
-                  {item.label}
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{item.label}</span>
                 </button>
-              ))}
-            </div>
-
-            <div className="hidden sm:flex flex-col w-[132px] flex-shrink-0 border-r border-zinc-100 py-2 select-none">
-              {TABS.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setTab(item.id)}
-                    className={`mx-2 mb-0.5 flex items-center gap-2 px-2.5 py-2 rounded-lg text-[11.5px] font-medium text-left transition-colors ${
-                      tab === item.id
-                        ? 'bg-zinc-100 text-zinc-900'
-                        : 'text-zinc-500 hover:bg-zinc-50 hover:text-zinc-700'
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5" />
-                    <span className="truncate">{item.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 py-4 text-xs">
-              <ErrorBoundary key={tab} title={`${activeTabLabel}模块加载异常`}>
-                <SettingsTabContent
-                  form={form}
-                  activeBot={activeBot}
-                  templates={templates}
-                  onTemplatesChanged={onTemplatesChanged}
-                  onProvidersChanged={onProvidersChanged}
-                  onUseTemplate={onUseTemplate}
-                />
-              </ErrorBoundary>
-            </div>
+              );
+            })}
           </div>
 
-          {!TABS_WITHOUT_FOOTER.has(tab) && (
-            <SettingsFooter
-              retentionConfirm={form.retentionConfirm}
-              error={form.error}
-              saved={form.saved}
-              saving={form.saving}
-              disabled={
-                form.saving ||
-                (tab === 'security'
-                  ? form.securityLoading || Boolean(form.securityError)
-                  : form.loading || Boolean(form.loadError))
-              }
-              onSave={(confirm) => void form.handleSave(confirm)}
-            />
-          )}
+          <div className="flex-1 flex flex-col sm:flex-row min-h-0">
+            {/* Desktop categorized sidebar */}
+            <nav
+              aria-label="设置分类导航"
+              className="hidden sm:flex flex-col w-[224px] flex-shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] py-3 px-2.5 overflow-y-auto space-y-4 select-none"
+            >
+              {TAB_GROUPS.map((group) => (
+                <div key={group.title} className="space-y-1">
+                  <div className="px-2.5 pb-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    {group.title}
+                  </div>
+                  {group.tabIds.map((id) => {
+                    const item = tabById.get(id);
+                    if (!item) return null;
+                    const Icon = item.icon;
+                    const active = tab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setTab(item.id)}
+                        className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[var(--radius-md)] text-[12px] font-medium text-left transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[var(--shadow-xs)]'
+                            : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        <Icon
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            active ? 'text-[var(--accent-brand)]' : 'text-[var(--text-muted)]'
+                          }`}
+                        />
+                        <span className="truncate">{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
+            </nav>
+
+            {/* Right main content pane + sticky save footer */}
+            <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-[var(--bg-canvas)]/40">
+              <div className="hidden sm:flex items-center gap-2 px-7 pt-5 pb-3 border-b border-[var(--border-subtle)]/60 flex-shrink-0">
+                <ActiveTabIcon className="w-4 h-4 text-[var(--accent-brand)] shrink-0" />
+                <h2 className="text-[14px] font-semibold text-[var(--text-primary)] tracking-tight">
+                  {activeTabLabel}
+                </h2>
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-7 py-5 text-xs">
+                <div className="max-w-3xl mx-auto">
+                  <ErrorBoundary key={tab} title={`${activeTabLabel}模块加载异常`}>
+                    <SettingsTabContent
+                      form={form}
+                      activeBot={activeBot}
+                      templates={templates}
+                      onTemplatesChanged={onTemplatesChanged}
+                      onProvidersChanged={onProvidersChanged}
+                      onUseTemplate={onUseTemplate}
+                    />
+                  </ErrorBoundary>
+                </div>
+              </div>
+
+              {!TABS_WITHOUT_FOOTER.has(tab) && (
+                <SettingsFooter
+                  retentionConfirm={form.retentionConfirm}
+                  error={form.error}
+                  saved={form.saved}
+                  saving={form.saving}
+                  disabled={
+                    form.saving ||
+                    (tab === 'security'
+                      ? form.securityLoading || Boolean(form.securityError)
+                      : form.loading || Boolean(form.loadError))
+                  }
+                  onSave={(confirm) => void form.handleSave(confirm)}
+                />
+              )}
+            </div>
+          </div>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

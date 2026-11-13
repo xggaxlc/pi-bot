@@ -118,22 +118,33 @@ export const WorkCard: React.FC<WorkCardProps> = ({
   const failureText =
     !subagent && card.status === 'failed' && (task?.failureReason ?? '') !== '' ? (task?.error ?? '').trim() : '';
 
+  const accentBar =
+    card.status === 'failed'
+      ? 'border-l-[3px] border-l-rose-500'
+      : card.status === 'timeout'
+        ? 'border-l-[3px] border-l-amber-500'
+        : card.status === 'completed'
+          ? 'border-l-[3px] border-l-emerald-500'
+          : card.status === 'running' || card.status === 'queued'
+            ? 'border-l-[3px] border-l-sky-500'
+            : 'border-l-[3px] border-l-[var(--border-strong)]';
+
   return (
     <>
-      <div className="my-2 pl-10 flex justify-start max-w-full min-w-0" data-work-card="">
-      <div className="border border-zinc-200 bg-white shadow-2xs overflow-hidden max-w-xl max-w-full min-w-0 rounded-2xl w-full">
+      <div className="my-2 pl-11 flex justify-start max-w-full min-w-0" data-work-card="">
+      <div className={`border border-[var(--border-subtle)] ${accentBar} bg-[var(--bg-elevated)] shadow-2xs overflow-hidden max-w-xl max-w-full min-w-0 rounded-2xl w-full`}>
         <div className="p-3">
           <div className="flex items-center justify-between gap-2 mb-1.5">
             <div className="flex items-center gap-1.5 min-w-0">
               {subagent ? (
-                <span className="inline-flex items-center gap-1 text-xs font-semibold text-zinc-700 truncate">
-                  <Bot className="w-3 h-3 text-zinc-400 shrink-0" />
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--text-primary)] truncate">
+                  <Bot className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
                   <span>后台处理</span>
                 </span>
               ) : (
                 <>
-                  <span className="text-[11px] font-medium text-zinc-400 flex-shrink-0">{lead}</span>
-                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-zinc-700 truncate">
+                  <span className="text-[11px] font-medium text-[var(--text-muted)] flex-shrink-0">{lead}</span>
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--text-primary)] truncate">
                     {peerName ? (
                       <>
                         <BotAvatarIcon avatar={peerBot?.avatar} name={peerName} size="xs" />
@@ -150,14 +161,14 @@ export const WorkCard: React.FC<WorkCardProps> = ({
             {card.status ? <StatusBadge status={card.status} hint={task?.error || undefined} /> : null}
           </div>
 
-          <div className="text-xs font-medium text-zinc-900 truncate mb-1">
+          <div className="text-xs font-medium text-[var(--text-primary)] truncate mb-1">
             {onOpenCard ? (
               <button
                 type="button"
                 onClick={onOpenCard}
                 data-work-open=""
                 title="打开这项工作的详情"
-                className="max-w-full truncate text-left hover:text-zinc-600 hover:underline transition-colors cursor-pointer"
+                className="max-w-full truncate text-left hover:text-[var(--text-secondary)] hover:underline transition-colors cursor-pointer"
               >
                 {card.title}
               </button>
@@ -165,25 +176,26 @@ export const WorkCard: React.FC<WorkCardProps> = ({
               card.title
             )}
           </div>
-          {card.latest ? <p className="text-[11px] text-zinc-500 line-clamp-2 mb-1">{card.latest}</p> : null}
+          {card.latest ? <p className="text-[11px] text-[var(--text-secondary)] line-clamp-2 mb-1">{card.latest}</p> : null}
           {failureText ? (
-            <p className="text-[11px] text-rose-600 line-clamp-3 break-words mb-1" data-work-failure="">
+            <p className="text-[11px] text-rose-600 dark:text-rose-400 line-clamp-3 break-words mb-1" data-work-failure="">
               {failureText}
             </p>
           ) : null}
 
-          <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400">            <button
+          <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+            <button
               type="button"
               onClick={onToggle}
               aria-expanded={expanded}
-              className="flex items-center gap-0.5 hover:text-zinc-700 transition-colors cursor-pointer select-none"
+              className="flex items-center gap-0.5 hover:text-[var(--text-primary)] transition-colors cursor-pointer select-none"
             >
               {expanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
               <span>{expanded ? '收起' : `${card.stages.length} 条记录`}</span>
             </button>
 
-            <span className="flex items-center gap-2 min-w-0">
-              {showId ? <span className="truncate text-zinc-400">#{card.taskId}</span> : null}
+            <span className="flex items-center gap-1.5 min-w-0">
+              {showId ? <span className="truncate text-[var(--text-muted)] font-mono">#{card.taskId}</span> : null}
               {/* 手势入口只有一个：`continueAffordance()` 说是什么就画什么（D190 / R-06）。 */}
               {canInterject ? (
                 <button
@@ -191,10 +203,10 @@ export const WorkCard: React.FC<WorkCardProps> = ({
                   onClick={onInterject}
                   data-work-interject=""
                   title="这一轮还在跑：把一句话递进这个任务的会话（并进当前工具轮）"
-                  className="text-zinc-500 hover:text-zinc-800 hover:underline transition-colors cursor-pointer flex-shrink-0"
+                  className="px-2 py-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer flex-shrink-0"
                 >
                   {gesture?.verb}
-                  {gesture?.rest ? <span className="text-zinc-400">{gesture.rest}</span> : null}
+                  {gesture?.rest ? <span className="text-[var(--text-muted)]">{gesture.rest}</span> : null}
                 </button>
               ) : null}
               {canContinue ? (
@@ -204,14 +216,14 @@ export const WorkCard: React.FC<WorkCardProps> = ({
                   disabled={continuePending}
                   data-work-continue=""
                   title={continueError || '从这一轮停下的地方接着跑（不重派、不新建会话）'}
-                  className="text-zinc-500 hover:text-zinc-800 hover:underline transition-colors cursor-pointer flex-shrink-0 disabled:opacity-50 disabled:cursor-default disabled:no-underline"
+                  className="px-2 py-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer flex-shrink-0 disabled:opacity-50 disabled:cursor-default"
                 >
                   {continuePending ? (
                     '继续中…'
                   ) : (
                     <>
                       {gesture?.verb}
-                      {gesture?.rest ? <span className="text-zinc-400">{gesture.rest}</span> : null}
+                      {gesture?.rest ? <span className="text-[var(--text-muted)]">{gesture.rest}</span> : null}
                     </>
                   )}
                 </button>
@@ -223,7 +235,7 @@ export const WorkCard: React.FC<WorkCardProps> = ({
                   disabled={stopPending}
                   data-work-stop=""
                   title={stopError || '只停这一项：同一个会话里别的在跑的工作不受影响'}
-                  className="text-zinc-500 hover:text-zinc-800 hover:underline transition-colors cursor-pointer flex-shrink-0 disabled:opacity-50 disabled:cursor-default disabled:no-underline"
+                  className="px-2 py-0.5 rounded-full border border-rose-300/60 dark:border-rose-700/60 bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 transition-colors cursor-pointer flex-shrink-0 disabled:opacity-50 disabled:cursor-default"
                 >
                   {stopPending ? '停止中…' : stop?.label}
                 </button>
@@ -232,7 +244,7 @@ export const WorkCard: React.FC<WorkCardProps> = ({
                 <button
                   type="button"
                   onClick={onOpenDetail}
-                  className="text-zinc-500 hover:text-zinc-800 hover:underline transition-colors cursor-pointer flex-shrink-0"
+                  className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline transition-colors cursor-pointer flex-shrink-0"
                 >
                   打开详情 →
                 </button>
@@ -240,28 +252,28 @@ export const WorkCard: React.FC<WorkCardProps> = ({
             </span>
           </div>
           {continueError && canContinue ? (
-            <p role="alert" className="mt-1 text-[11px] text-red-500 break-words">
+            <p role="alert" className="mt-1 text-[11px] text-rose-600 dark:text-rose-400 break-words">
               {continueError}
             </p>
           ) : null}
           {stopError && canStop ? (
-            <p role="alert" data-work-stop-error="" className="mt-1 text-[11px] text-red-500 break-words">
+            <p role="alert" data-work-stop-error="" className="mt-1 text-[11px] text-rose-600 dark:text-rose-400 break-words">
               {stopError}
             </p>
           ) : null}
         </div>
 
         {expanded && (
-          <ol className="border-t border-zinc-100 bg-zinc-50/60 divide-y divide-zinc-100">
+          <ol className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/60 divide-y divide-[var(--border-subtle)]/70">
             {card.stages.map((stage) => (
               <li key={stage.entryId} className="px-3 py-2" data-work-stage="">
-                <div className="flex items-center gap-2 text-[10.5px] text-zinc-400">
-                  <span className="font-medium text-zinc-500">{stage.label}</span>
+                <div className="flex items-center gap-2 text-[10.5px] text-[var(--text-muted)]">
+                  <span className="font-medium text-[var(--text-secondary)]">{stage.label}</span>
                   {clock(stage.at) ? <span className="tabular-nums">{clock(stage.at)}</span> : null}
                 </div>
                 {stage.text ? (
                   stage.kind === 'reply' ? (
-                    <div className="mt-0.5 text-zinc-700">
+                    <div className="mt-0.5 text-[var(--text-primary)]">
                       <MessageRenderer
                         content={stage.text}
                         allBots={allBots}
@@ -270,7 +282,7 @@ export const WorkCard: React.FC<WorkCardProps> = ({
                       />
                     </div>
                   ) : (
-                    <p className="mt-0.5 text-[11.5px] text-zinc-600 whitespace-pre-wrap break-words line-clamp-6">
+                    <p className="mt-0.5 text-[11.5px] text-[var(--text-secondary)] whitespace-pre-wrap break-words line-clamp-6">
                       {stage.text}
                     </p>
                   )

@@ -46,9 +46,9 @@ export const WorkProgressEntryRow: React.FC<{
     );
   }
   return (
-    <div className="my-1.5 pl-10 flex justify-start max-w-full min-w-0" data-work-progress="">
-      <p className="text-[11.5px] text-zinc-500 whitespace-pre-wrap break-words max-w-xl">
-        <span className="text-zinc-400 mr-1">{PROGRESS_LABEL[entry.progressKind ?? 'progress'] ?? '进展'}</span>
+    <div className="my-1.5 pl-11 flex justify-start max-w-full min-w-0" data-work-progress="">
+      <p className="text-xs text-[var(--text-secondary)] whitespace-pre-wrap break-words max-w-[760px]">
+        <span className="text-[var(--text-muted)] mr-1.5 font-medium">{PROGRESS_LABEL[entry.progressKind ?? 'progress'] ?? '进展'}</span>
         {entry.text}
       </p>
     </div>
@@ -69,8 +69,8 @@ export const BotMessageEntryRow: React.FC<{
   );
 
   return (
-    <div className="my-2 pl-10 flex justify-start max-w-full min-w-0">
-      <div className="border border-zinc-200 bg-white shadow-2xs overflow-hidden max-w-xl max-w-full min-w-0 rounded-2xl">
+    <div className="my-2 pl-11 flex justify-start max-w-full min-w-0">
+      <div className="border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-xs overflow-hidden max-w-xl max-w-full min-w-0 rounded-[var(--radius-lg)]">
         <Hint
           label={
             kind === 'work-batch' ? '查看这几份回执' : isSystemNoticeKind(kind) ? '查看这一轮的回执' : '查看消息全文'
@@ -80,21 +80,21 @@ export const BotMessageEntryRow: React.FC<{
             type="button"
             onClick={() => onOpenBotMessage?.(entry)}
             aria-haspopup="dialog"
-            className="group w-full flex flex-wrap items-center gap-x-1.5 gap-y-1 px-3.5 py-1.5 text-xs text-zinc-500 hover:bg-zinc-50 transition-colors select-none cursor-pointer text-left"
+            className="group w-full flex flex-wrap items-center gap-x-1.5 gap-y-1 px-3.5 py-2 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] transition-colors select-none cursor-pointer text-left"
           >
             {isSystemNoticeKind(kind) ? (
               // A system notice (round end / merged receipts): neither a send nor an incoming message.
-              <Bot className="w-3 h-3 text-zinc-400 group-hover:text-zinc-600 transition-colors shrink-0" />
+              <Bot className="w-3.5 h-3.5 text-[var(--text-muted)] group-hover:text-[var(--text-primary)] transition-colors shrink-0" />
             ) : isOutgoing ? (
-              <Send className="w-3 h-3 text-zinc-400 group-hover:text-zinc-600 transition-colors shrink-0" />
+              <Send className="w-3.5 h-3.5 text-[var(--text-muted)] group-hover:text-[var(--text-primary)] transition-colors shrink-0" />
             ) : (
-              <MessageSquareText className="w-3 h-3 text-zinc-400 group-hover:text-zinc-600 transition-colors shrink-0" />
+              <MessageSquareText className="w-3.5 h-3.5 text-[var(--text-muted)] group-hover:text-[var(--text-primary)] transition-colors shrink-0" />
             )}
 
-            <span className="font-normal text-[11.5px] text-zinc-400 whitespace-nowrap">{lead}</span>
+            <span className="font-normal text-[11.5px] text-[var(--text-muted)] whitespace-nowrap">{lead}</span>
 
             {peerName && (
-              <span className="inline-flex items-center gap-1 font-medium text-zinc-700 text-xs shrink-0 whitespace-nowrap">
+              <span className="inline-flex items-center gap-1 font-medium text-[var(--text-primary)] text-xs shrink-0 whitespace-nowrap">
                 <BotAvatarIcon
                   avatar={peerBot?.avatar}
                   name={peerName}
@@ -104,9 +104,9 @@ export const BotMessageEntryRow: React.FC<{
               </span>
             )}
 
-            {tail && <span className="font-normal text-[11.5px] text-zinc-400 whitespace-nowrap">{tail}</span>}
+            {tail && <span className="font-normal text-[11.5px] text-[var(--text-muted)] whitespace-nowrap">{tail}</span>}
 
-            <span className="ml-1 text-[11px] text-zinc-400 group-hover:text-zinc-600 transition-colors whitespace-nowrap shrink-0">
+            <span className="ml-1 text-[11px] text-[var(--text-muted)] group-hover:text-[var(--text-primary)] transition-colors whitespace-nowrap shrink-0">
               查看 →
             </span>
           </button>
@@ -116,7 +116,7 @@ export const BotMessageEntryRow: React.FC<{
   );
 };
 
-/** 未折叠进 WorkCard 的独立工单卡片条目。 */
+/** 未折叠进 WorkCard 的独立协作任务卡片条目。 */
 export const TaskCardEntryRow: React.FC<{
   entry: ThreadEntry;
   task?: BoardTask;
@@ -138,10 +138,18 @@ export const TaskCardEntryRow: React.FC<{
       : '正在处理来自'
     : '派发任务给';
   const badge = task?.status ?? asTaskStatus(entry.status);
+  const accentBar =
+    badge === 'completed'
+      ? 'border-l-emerald-500'
+      : badge === 'failed'
+        ? 'border-l-rose-500'
+        : badge === 'running'
+          ? 'border-l-sky-500'
+          : 'border-l-[var(--border-strong)]';
 
   return (
-    <div className="my-2 pl-10 flex justify-start max-w-full min-w-0">
-      <div className="border border-zinc-200 bg-white shadow-2xs overflow-hidden max-w-xl max-w-full min-w-0 rounded-2xl w-full">
+    <div className="my-2 pl-11 flex justify-start max-w-full min-w-0">
+      <div className={`border border-[var(--border-subtle)] border-l-[3px] ${accentBar} bg-[var(--bg-elevated)] shadow-xs overflow-hidden max-w-xl max-w-full min-w-0 rounded-[var(--radius-lg)] w-full`}>
         <Hint label={taskId ? `查看协作任务 #${taskId}` : '查看协作任务详情'}>
           <button
             type="button"
@@ -172,12 +180,12 @@ export const TaskCardEntryRow: React.FC<{
                 onOpenHandoff?.(entry, targetBot);
               }
             }}
-            className="w-full text-left p-3 hover:bg-zinc-50/70 transition-colors cursor-pointer"
+            className="group w-full text-left p-3 hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
           >
             <div className="flex items-center justify-between gap-2 mb-1.5">
               <div className="flex items-center gap-1.5 min-w-0">
-                <span className="text-[11px] font-medium text-zinc-400 flex-shrink-0">{lead}</span>
-                <span className="inline-flex items-center gap-1 text-xs font-semibold text-zinc-700 truncate">
+                <span className="text-[11px] font-medium text-[var(--text-muted)] flex-shrink-0">{lead}</span>
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--text-primary)] truncate">
                   <BotAvatarIcon avatar={targetBot?.avatar} name={targetName} size="xs" />
                   <span>{targetName}</span>
                 </span>
@@ -185,18 +193,18 @@ export const TaskCardEntryRow: React.FC<{
               <StatusBadge status={badge} />
             </div>
 
-            <div className="text-xs font-medium text-zinc-900 truncate mb-1">
+            <div className="text-[12.5px] font-medium text-[var(--text-primary)] truncate mb-1">
               {title}
             </div>
             {entry.summary ? (
-              <p className="text-[11px] text-zinc-500 line-clamp-2 mb-1">{entry.summary}</p>
+              <p className="text-[11.5px] text-[var(--text-secondary)] line-clamp-2 mb-1">{entry.summary}</p>
             ) : null}
 
-            <div className="flex items-center justify-between text-[11px] text-zinc-400">
-              <span className="truncate">
+            <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+              <span className="truncate font-mono">
                 {taskId ? `#${taskId}` : ''}
               </span>
-              <span className="text-zinc-300 group-hover:text-zinc-500 transition-colors flex-shrink-0">
+              <span className="text-[var(--text-muted)] group-hover:text-[var(--text-primary)] transition-colors flex-shrink-0">
                 打开详情 →
               </span>
             </div>
@@ -221,13 +229,13 @@ export const CompactionDividerRow: React.FC<{
       <button
         type="button"
         onClick={() => onOpenCompaction?.(entry)}
-        className="group w-full flex items-center gap-3 py-2 my-2 select-none cursor-pointer rounded-lg hover:bg-zinc-50/80 transition-colors"
+        className="group w-full flex items-center gap-3 py-2 my-2 select-none cursor-pointer rounded-[var(--radius-md)] hover:bg-[var(--bg-hover)] px-2 transition-colors"
       >
-        <div className="flex-1 h-px bg-zinc-200 group-hover:bg-zinc-300 transition-colors" />
-        <span className="flex-shrink-0 text-center text-[11px] text-zinc-400 group-hover:text-zinc-600 transition-colors">
+        <div className="flex-1 h-px bg-[var(--border-subtle)] group-hover:bg-[var(--border-strong)] transition-colors" />
+        <span className="flex-shrink-0 text-center text-[11px] text-[var(--text-muted)] group-hover:text-[var(--text-primary)] transition-colors">
           上下文已压缩 · 查看摘要
         </span>
-        <div className="flex-1 h-px bg-zinc-200 group-hover:bg-zinc-300 transition-colors" />
+        <div className="flex-1 h-px bg-[var(--border-subtle)] group-hover:bg-[var(--border-strong)] transition-colors" />
       </button>
     </Hint>
   );
@@ -258,19 +266,19 @@ export const LegacyTaskReportRow: React.FC<{
   const titleLine = entry.text.split('\n')[0] || '后台协作任务已完成';
 
   return (
-    <div className="my-1.5 pl-10 max-w-xl">
-      <div className="border border-zinc-200 bg-white rounded-xl shadow-2xs overflow-hidden">
+    <div className="my-1.5 pl-11 max-w-xl">
+      <div className="border border-[var(--border-subtle)] bg-[var(--bg-elevated)] rounded-[var(--radius-lg)] shadow-xs overflow-hidden">
         <div
           onClick={() => onToggleReport(rowKey)}
-          className="flex items-center justify-between p-2.5 bg-zinc-50/50 hover:bg-zinc-50 cursor-pointer select-none transition-colors"
+          className="flex items-center justify-between p-2.5 bg-[var(--bg-surface-2)]/50 hover:bg-[var(--bg-hover)] cursor-pointer select-none transition-colors"
         >
           <div className="flex items-center gap-2 overflow-hidden pr-2">
             {expanded ? (
-              <ChevronDown className="w-3.5 h-3.5 text-zinc-400 flex-shrink-0" />
+              <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] flex-shrink-0" />
             ) : (
-              <ChevronRight className="w-3.5 h-3.5 text-zinc-400 flex-shrink-0" />
+              <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] flex-shrink-0" />
             )}
-            <span className="text-xs font-semibold text-zinc-700 truncate">
+            <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
               {titleLine}
             </span>
           </div>
@@ -283,7 +291,7 @@ export const LegacyTaskReportRow: React.FC<{
                   e.stopPropagation();
                   onSelectTask?.(task);
                 }}
-                className="text-[11px] text-zinc-400 hover:text-zinc-600 flex items-center gap-1"
+                className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] flex items-center gap-1 cursor-pointer"
               >
                 <Maximize2 className="w-3 h-3" />
                 详情
@@ -293,7 +301,7 @@ export const LegacyTaskReportRow: React.FC<{
         </div>
 
         {expanded && (
-          <div className="p-3 bg-white border-t border-zinc-100 text-zinc-700 text-xs max-h-60 overflow-y-auto">
+          <div className="p-3 bg-[var(--bg-elevated)] border-t border-[var(--border-subtle)] text-[var(--text-primary)] text-xs max-h-60 overflow-y-auto">
             <MessageRenderer
               content={entry.text}
               allBots={allBots}

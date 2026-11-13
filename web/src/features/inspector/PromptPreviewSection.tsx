@@ -55,36 +55,36 @@ export const PromptPreviewSection: React.FC<PromptPreviewSectionProps> = ({
   const label = promptPreviewLabel(preview);
 
   return (
-    <div data-ui="prompt-preview" className="pt-2 border-t border-zinc-100 space-y-1.5">
+    <div data-ui="prompt-preview" className="pt-2 border-t border-[var(--border-subtle)] space-y-1.5">
       <div className="flex items-center justify-between gap-2 text-[11px]">
-        <span className="flex items-center gap-1 text-zinc-600 font-medium shrink-0">
-          <FileText className="w-3 h-3 text-zinc-400" />
+        <span className="flex items-center gap-1 text-[var(--text-secondary)] font-medium shrink-0">
+          <FileText className="w-3 h-3 text-[var(--text-muted)]" />
           本轮提示词
         </span>
-        <span className="font-mono text-[10px] text-zinc-500 truncate" data-ui="prompt-preview-meta">
+        <span className="font-mono text-[10px] text-[var(--text-muted)] truncate" data-ui="prompt-preview-meta">
           {label || (loading ? '读取中…' : '')}
         </span>
       </div>
 
       {error ? (
-        <div className="p-2 bg-rose-50 border border-rose-200/80 rounded-xl text-[10.5px] text-rose-900">
+        <div className="p-2 bg-rose-500/10 border border-rose-500/20 rounded-[var(--radius-md)] text-[10.5px] text-rose-700 dark:text-rose-300">
           读取本轮提示词失败：{error}
         </div>
       ) : text ? (
         <pre
           data-ui="prompt-preview-text"
-          className="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-zinc-50 border border-zinc-100 p-2 text-[10.5px] leading-relaxed text-zinc-700 font-mono"
+          className="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-2 text-[10.5px] leading-relaxed text-[var(--text-secondary)] font-mono"
         >
           {text}
         </pre>
       ) : loading ? (
-        <div className="text-[10.5px] text-zinc-400 px-0.5">读取中…</div>
+        <div className="text-[10.5px] text-[var(--text-muted)] px-0.5">读取中…</div>
       ) : preview?.empty === 'unavailable' ? (
-        <div className="p-2 bg-zinc-50 border border-zinc-100 rounded-xl text-[10.5px] text-zinc-500">
+        <div className="p-2 bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-[var(--radius-md)] text-[10.5px] text-[var(--text-muted)]">
           读不到这一轮的提示词（会话不可读）。
         </div>
       ) : (
-        <div className="p-2 bg-zinc-50 border border-zinc-100 rounded-xl text-[10.5px] text-zinc-500">
+        <div className="p-2 bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-[var(--radius-md)] text-[10.5px] text-[var(--text-muted)]">
           这个会话还没有跑过任何一轮。
         </div>
       )}

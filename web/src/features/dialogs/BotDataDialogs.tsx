@@ -1,10 +1,6 @@
 /**
  * Bot 数据的两条危险动作的弹窗（R-17 段 3 / D209）：**删除**（勾不勾「连对话一起删」）与**导出 zip**。
  *
- * 为什么单独一个文件、并且走懒加载：这两颗入口都藏在侧栏的 Bot 菜单里，只有点了菜单才会出现；首屏 JS 只剩
- * 30.4 KiB 余量（`web/budget.json` 一个数没动），所以与 `EditBotModal` 同一个做法 —— `Sidebar.tsx` 里
- * `lazy(() => import(…))` + `Suspense` + `ModalSkeleton`，只在 `open` 时挂载。
- *
  * 判据的形状（`test/web-render-bot-delete.test.ts`）：`renderToStaticMarkup` 不跑 effect、不处理点击，所以
  * - 「显示」交给两个**受控**视图（`DeleteBotView` / `ExportBotView`）：勾没勾直接由 prop 决定，好断言；
  * - 「点下去发什么请求」由 `lib/botData` 的纯函数 + 记账 fetch 桩来数。
@@ -14,8 +10,7 @@
  * `deleteBotPath()` —— 谁把默认改成勾上，那条「URL 里不许有 `purgeConversations`」的断言当场变红。
  */
 import React, { useState } from 'react';
-import * as Dialog from '@radix-ui/react-dialog';
-import { AlertTriangle, Download, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Download, Trash2 } from 'lucide-react';
 import {
   PURGE_LABEL,
   PURGE_WARNING,
@@ -23,8 +18,14 @@ import {
   exportBotZip,
   type BotExportFile,
 } from '../../lib/botData';
+import { cn } from '../../lib/utils';
+import { Button } from '../../ui/Button';
+import { DialogShell } from '../../ui/DialogShell';
+import { Surface } from '../../ui/Surface';
 
-/** 弹窗外壳：与 `ConfirmDialog` 同一套样式（两个弹窗都是危险动作，形态保持一致）。 */
+const MOBILE_SHEET_CLASS =
+  'max-sm:top-auto max-sm:bottom-0 max-sm:translate-y-0 max-sm:w-full max-sm:max-w-none max-sm:rounded-b-none max-sm:rounded-t-[var(--radius-xl)] max-sm:animate-sheet-bottom';
+
 interface ShellProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -37,55 +38,30 @@ interface ShellProps {
 }
 
 const Shell: React.FC<ShellProps> = ({ open, onOpenChange, title, tone, icon, children, footer }) => (
-  <Dialog.Root open={open} onOpenChange={onOpenChange}>
-    <Dialog.Portal>
-      <Dialog.Overlay className="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 animate-in fade-in duration-150" />
-      <Dialog.Content className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[92vw] max-w-sm bg-white rounded-2xl p-4 sm:p-5 shadow-2xl border border-zinc-200/90 z-50 animate-in zoom-in-95 duration-150 focus:outline-none">
-        <div className="flex items-start gap-3.5">
-          <div
-            className={`w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0 ${
-              tone === 'danger'
-                ? 'bg-rose-50 text-rose-600 border border-rose-100'
-                : 'bg-zinc-100 text-zinc-600 border border-zinc-200'
-            }`}
-          >
-            {icon}
-          </div>
-
-          <div className="flex-1 min-w-0 pt-0.5">
-            <Dialog.Title className="text-sm font-semibold text-zinc-900 tracking-tight">{title}</Dialog.Title>
-            {/* asChild + div：正文里有块级元素（勾选框那一行、错误行），不要塞进 Radix 默认的 <p> 里 */}
-            <Dialog.Description asChild>
-              <div className="text-xs text-zinc-500 mt-1.5 leading-relaxed">{children}</div>
-            </Dialog.Description>
-          </div>
-
-          <Dialog.Close asChild>
-            <button
-              type="button"
-              className="w-6 h-6 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-600 hover:bg-zinc-100 transition-colors -mr-1 -mt-1"
-              aria-label="关闭"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </Dialog.Close>
+  <DialogShell
+    open={open}
+    onOpenChange={onOpenChange}
+    maxWidthClassName="max-w-sm"
+    contentClassName={MOBILE_SHEET_CLASS}
+    title={
+      <div className="flex items-center gap-2.5">
+        <div
+          className={cn(
+            'w-8 h-8 rounded-[var(--radius-md)] flex items-center justify-center flex-shrink-0 border',
+            tone === 'danger'
+              ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20'
+              : 'bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border-[var(--border-subtle)]',
+          )}
+        >
+          {icon}
         </div>
-
-        <div className="flex items-center justify-end gap-2 mt-5 pt-3 border-t border-zinc-100">{footer}</div>
-      </Dialog.Content>
-    </Dialog.Portal>
-  </Dialog.Root>
-);
-
-const CancelButton: React.FC<{ onClick: () => void; disabled?: boolean }> = ({ onClick, disabled }) => (
-  <button
-    type="button"
-    onClick={onClick}
-    disabled={disabled}
-    className="px-3.5 py-1.5 rounded-xl text-xs font-medium text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 border border-zinc-200 transition-colors"
+        <span className="truncate">{title}</span>
+      </div>
+    }
+    footer={<div className="flex items-center justify-end gap-2 pb-safe">{footer}</div>}
   >
-    取消
-  </button>
+    <div className="text-xs text-[var(--text-secondary)] leading-relaxed">{children}</div>
+  </DialogShell>
 );
 
 // ------------------------------------------------------------------ 删除
@@ -121,22 +97,20 @@ export const DeleteBotView: React.FC<DeleteBotViewProps> = ({
     title={`删除智能体「${botName}」`}
     footer={
       <>
-        <CancelButton onClick={() => onOpenChange(false)} disabled={busy} />
-        <button
-          type="button"
+        <Button variant="outline" size="sm" onClick={() => onOpenChange(false)} disabled={busy}>
+          取消
+        </Button>
+        <Button
+          variant="danger"
+          size="sm"
+          loading={busy}
           data-testid="bot-delete-confirm"
           data-purge-intent={purgeConversations ? '1' : '0'}
           onClick={() => void onConfirm()}
-          disabled={busy}
-          className={`px-3.5 py-1.5 rounded-xl text-xs font-medium text-white transition-all shadow-xs flex items-center gap-1.5 ${
-            purgeConversations
-              ? 'bg-rose-700 hover:bg-rose-800 active:bg-rose-900 ring-1 ring-rose-300'
-              : 'bg-rose-600 hover:bg-rose-700 active:bg-rose-800'
-          } ${busy ? 'opacity-70 cursor-not-allowed' : ''}`}
+          className={purgeConversations ? 'ring-2 ring-rose-500/30' : undefined}
         >
-          {busy && <span className="w-3 h-3 border-2 border-white/40 border-t-white rounded-full animate-spin" />}
           <span>{deleteButtonText(purgeConversations)}</span>
-        </button>
+        </Button>
       </>
     }
   >
@@ -148,21 +122,25 @@ export const DeleteBotView: React.FC<DeleteBotViewProps> = ({
         checked={purgeConversations}
         onChange={(event) => onPurgeChange(event.target.checked)}
         disabled={busy}
-        className="mt-0.5 w-3.5 h-3.5 flex-shrink-0 rounded border-zinc-300 accent-rose-600 cursor-pointer"
+        className="mt-0.5 w-3.5 h-3.5 flex-shrink-0 rounded border-[var(--border-strong)] accent-rose-600 cursor-pointer"
       />
-      <span className="text-zinc-700">{PURGE_LABEL}</span>
+      <span className="text-[var(--text-primary)]">{PURGE_LABEL}</span>
     </label>
 
     {/* 危险说明**只有勾了才出现**（D209 §3）：默认态多一个字都会让人以为默认就会删对话 */}
     {purgeConversations ? (
-      <p data-testid="bot-delete-purge-warning" className="mt-2 flex items-start gap-1.5 text-rose-600">
+      <Surface
+        variant="inset"
+        data-testid="bot-delete-purge-warning"
+        className="mt-3 flex items-start gap-1.5 rounded-[var(--radius-md)] border-rose-500/25 bg-rose-500/10 px-3 py-2 text-rose-600 dark:text-rose-400"
+      >
         <AlertTriangle className="w-3.5 h-3.5 mt-0.5 flex-shrink-0" />
         <span>{PURGE_WARNING}</span>
-      </p>
+      </Surface>
     ) : null}
 
     {error ? (
-      <p data-testid="bot-delete-error" className="mt-2 text-rose-600">
+      <p data-testid="bot-delete-error" role="alert" className="mt-2.5 text-rose-600 dark:text-rose-400">
         {error}
       </p>
     ) : null}
@@ -255,34 +233,44 @@ export const ExportBotView: React.FC<ExportBotViewProps> = ({
       title={`导出智能体「${botName}」`}
       footer={
         <>
-          <CancelButton onClick={() => onOpenChange(false)} disabled={busy} />
+          <Button variant="outline" size="sm" onClick={() => onOpenChange(false)} disabled={busy}>
+            取消
+          </Button>
           <button
             type="button"
             data-testid="bot-export-start"
-            onClick={() => void onExport()}
             disabled={busy}
-            className={`px-3.5 py-1.5 rounded-xl text-xs font-medium text-white transition-all shadow-xs flex items-center gap-1.5 bg-zinc-900 hover:bg-zinc-800 ${
-              busy ? 'opacity-70 cursor-not-allowed' : ''
-            }`}
+            aria-busy={busy || undefined}
+            onClick={() => void onExport()}
+            className="inline-flex items-center justify-center font-medium select-none whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]/40 focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-canvas)] disabled:opacity-50 disabled:pointer-events-none cursor-pointer bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] border border-transparent shadow-xs hover:brightness-110 active:brightness-95 h-8 px-3 text-xs rounded-[var(--radius-sm)] gap-1.5"
           >
-            {busy && <span className="w-3 h-3 border-2 border-white/40 border-t-white rounded-full animate-spin" />}
+            {busy ? (
+              <span
+                className="size-3.5 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent opacity-80"
+                aria-hidden="true"
+              />
+            ) : null}
             <span>{busy ? '正在打包…' : '导出（下载 zip）'}</span>
           </button>
         </>
       }
     >
       <p>会把 SOUL、记忆、技能与全部会话 Markdown 打成一个 zip，浏览器直接下载。</p>
-      <p className="mt-1.5">不含密钥：任何 apiKey / token / password 都在服务端剔除了。</p>
+      <p className="mt-1.5 text-[var(--text-muted)]">不含密钥：任何 apiKey / token / password 都在服务端剔除了。</p>
 
       {saved ? (
-        <p data-testid="bot-export-saved" className="mt-2 text-emerald-700">
+        <Surface
+          variant="inset"
+          data-testid="bot-export-saved"
+          className="mt-3 rounded-[var(--radius-md)] border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-emerald-700 dark:text-emerald-300"
+        >
           已开始下载：{saved.filename}
           {saved.fromHeader ? '' : '（服务端没给文件名，用的是兜底名字）'}
-        </p>
+        </Surface>
       ) : null}
 
       {status === 'error' && error ? (
-        <p data-testid="bot-export-error" className="mt-2 text-rose-600">
+        <p data-testid="bot-export-error" role="alert" className="mt-2.5 text-rose-600 dark:text-rose-400">
           {error}
         </p>
       ) : null}

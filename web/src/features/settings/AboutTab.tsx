@@ -224,18 +224,18 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
   return (
     <div className="space-y-6 pb-6 select-text">
       {/* 1. 头部品牌与平台定位 */}
-      <div className="flex items-start gap-4 p-4 rounded-2xl bg-gradient-to-br from-zinc-50 to-zinc-100/60 border border-zinc-200/70">
+      <div className="flex items-start gap-4 p-4 rounded-[var(--radius-xl)] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-[var(--shadow-xs)]">
         <div className="flex-shrink-0">
           <PiBotLogo size={52} variant="badge" />
         </div>
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
-            <h2 className="text-lg font-bold text-zinc-900 tracking-tight">Pi-Bot</h2>
-            <span className="font-mono text-xs font-semibold px-2 py-0.5 rounded-full bg-zinc-200/80 text-zinc-800 border border-zinc-300/50">
+            <h2 className="text-lg font-bold text-[var(--text-primary)] tracking-tight">Pi-Bot</h2>
+            <span className="font-mono text-xs font-semibold px-2 py-0.5 rounded-full bg-[var(--bg-surface-2)] text-[var(--text-primary)] border border-[var(--border-subtle)]">
               {currentVer}
             </span>
           </div>
-          <p className="text-xs text-zinc-500 mt-1 leading-relaxed">
+          <p className="text-xs text-[var(--text-secondary)] mt-1 leading-relaxed">
             轻量、坚固的多智能体持久化协作平台。基于 durable 语义打造可靠的会话调度与原生运维。
           </p>
         </div>
@@ -243,14 +243,14 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
 
       {/* 2. 版本状态与一键平滑升级专区 */}
       <StaleWorkNotice report={staleWork} error={staleWorkError} />
-      <div className="rounded-2xl border border-zinc-200/80 bg-white p-5 shadow-xs space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-zinc-100">
+      <div className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 shadow-[var(--shadow-xs)] space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
           <div>
-            <h3 className="text-sm font-semibold text-zinc-900 flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-emerald-600" />
+            <h3 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
               版本状态与升级
             </h3>
-            <p className="text-[11px] text-zinc-400 mt-0.5">
+            <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
               支持一键脱钩平滑热重载，自动执行编译校验并优雅重连，无需手动登入终端。
             </p>
           </div>
@@ -260,9 +260,9 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
               type="button"
               disabled={checkingUpdate || upgrading}
               onClick={() => void handleCheckUpdate()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-700 bg-zinc-100 hover:bg-zinc-200/80 transition-colors disabled:opacity-50 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-md)] text-xs font-medium text-[var(--text-primary)] bg-[var(--bg-surface-2)] hover:bg-[var(--bg-hover)] transition-colors disabled:opacity-50 cursor-pointer"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin text-zinc-600' : ''}`} />
+              <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin text-[var(--text-secondary)]' : ''}`} />
               <span>{checkingUpdate ? '检查中...' : '检查更新'}</span>
             </button>
           </div>
@@ -270,13 +270,13 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
 
         {/* 版本状态卡片 - 5 种互斥状态 */}
         {statusKind === 'loading' && (
-          <div className="flex items-center gap-3 p-3.5 rounded-xl bg-zinc-50/80 border border-zinc-200/60">
-            <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-white border border-zinc-200 shadow-2xs shrink-0 text-zinc-500">
+          <div className="flex items-center gap-3 p-3.5 rounded-[var(--radius-lg)] bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
+            <div className="w-9 h-9 rounded-[var(--radius-md)] flex items-center justify-center bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-[var(--shadow-xs)] shrink-0 text-[var(--text-muted)]">
               <RefreshCw className="w-4 h-4 animate-spin" />
             </div>
             <div className="min-w-0">
-              <div className="text-xs font-medium text-zinc-800">正在检查最新版本…</div>
-              <p className="text-[11px] text-zinc-500 mt-0.5 break-words">
+              <div className="text-xs font-medium text-[var(--text-primary)]">正在检查最新版本…</div>
+              <p className="text-[11px] text-[var(--text-muted)] mt-0.5 break-words">
                 正在从远端获取最新提交信息
               </p>
             </div>
@@ -284,21 +284,21 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
         )}
 
         {statusKind === 'error' && (
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-amber-50/70 border border-amber-200/80">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-[var(--radius-lg)] bg-amber-500/10 border border-amber-500/25">
             <div className="flex items-start sm:items-center gap-3">
-              <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-white border border-amber-200 shadow-2xs shrink-0 text-amber-600">
+              <div className="w-9 h-9 rounded-[var(--radius-md)] flex items-center justify-center bg-[var(--bg-elevated)] border border-amber-500/25 shadow-[var(--shadow-xs)] shrink-0 text-amber-600 dark:text-amber-400">
                 <AlertCircle className="w-5 h-5" />
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-xs font-semibold text-amber-900">
+                  <span className="text-xs font-semibold text-amber-900 dark:text-amber-200">
                     检查更新失败
                   </span>
-                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-800 dark:text-amber-200 border border-amber-500/25">
                     检查异常
                   </span>
                 </div>
-                <p className="text-[11px] text-amber-700 mt-0.5 break-all">
+                <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5 break-all">
                   {updateResult?.error || '无法获取远端更新信息'}
                 </p>
               </div>
@@ -309,7 +309,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
                 type="button"
                 disabled={checkingUpdate || upgrading}
                 onClick={() => void handleCheckUpdate()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-amber-900 bg-amber-100 hover:bg-amber-200/80 transition-colors disabled:opacity-50 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-md)] text-xs font-medium text-amber-900 dark:text-amber-200 bg-amber-500/20 hover:bg-amber-500/30 transition-colors disabled:opacity-50 cursor-pointer"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
                 <span>重新检查</span>
@@ -319,21 +319,21 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
         )}
 
         {statusKind === 'non-git' && (
-          <div className="flex items-center justify-between p-3.5 rounded-xl bg-zinc-50/80 border border-zinc-200/60">
+          <div className="flex items-center justify-between p-3.5 rounded-[var(--radius-lg)] bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
             <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-white border border-zinc-200 shadow-2xs shrink-0 text-zinc-500">
+              <div className="w-9 h-9 rounded-[var(--radius-md)] flex items-center justify-center bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-[var(--shadow-xs)] shrink-0 text-[var(--text-muted)]">
                 <Layers className="w-5 h-5" />
               </div>
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-xs font-medium text-zinc-800">
+                  <span className="text-xs font-medium text-[var(--text-primary)]">
                     独立运行环境（非 Git 源码仓库）
                   </span>
-                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-zinc-100 text-zinc-600 border border-zinc-200">
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border border-[var(--border-subtle)]">
                     单包环境
                   </span>
                 </div>
-                <p className="text-[11px] text-zinc-400 mt-0.5">
+                <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
                   当前运行环境无 Git 仓库元数据，建议通过 npm、包管理器或镜像升级。
                 </p>
               </div>
@@ -342,21 +342,21 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
         )}
 
         {statusKind === 'has-update' && (
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-blue-50/60 border border-blue-200/70">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-[var(--radius-lg)] bg-sky-500/10 border border-sky-500/25">
             <div className="flex items-start sm:items-center gap-3">
-              <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-white border border-blue-200 shadow-2xs shrink-0 text-blue-600">
+              <div className="w-9 h-9 rounded-[var(--radius-md)] flex items-center justify-center bg-[var(--bg-elevated)] border border-sky-500/25 shadow-[var(--shadow-xs)] shrink-0 text-sky-600 dark:text-sky-400">
                 <ArrowUpCircle className="w-5 h-5 animate-pulse" />
               </div>
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-xs font-semibold text-blue-900">
+                  <span className="text-xs font-semibold text-sky-900 dark:text-sky-200">
                     发现可升级的新版本
                   </span>
-                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 border border-blue-200">
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-800 dark:text-sky-200 border border-sky-500/25">
                     新提交: {updateResult?.latestCommit || '最新'}
                   </span>
                 </div>
-                <p className="text-[11px] text-blue-700 mt-0.5">
+                <p className="text-[11px] text-sky-700 dark:text-sky-300 mt-0.5">
                   落后远程 master {updateResult?.commitsBehind ?? 0} 个提交
                 </p>
               </div>
@@ -366,7 +366,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
               <button
                 type="button"
                 onClick={() => void handleStartUpgrade()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 shadow-xs transition-colors cursor-pointer shrink-0 self-end sm:self-auto"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[var(--radius-md)] text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 shadow-[var(--shadow-xs)] transition-colors cursor-pointer shrink-0 self-end sm:self-auto"
               >
                 <ArrowUpCircle className="w-4 h-4" />
                 立即一键平滑升级
@@ -376,21 +376,21 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
         )}
 
         {statusKind === 'up-to-date' && (
-          <div className="flex items-center justify-between p-3.5 rounded-xl bg-zinc-50/80 border border-zinc-200/60">
+          <div className="flex items-center justify-between p-3.5 rounded-[var(--radius-lg)] bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
             <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-white border border-zinc-200 shadow-2xs shrink-0 text-emerald-600">
+              <div className="w-9 h-9 rounded-[var(--radius-md)] flex items-center justify-center bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-[var(--shadow-xs)] shrink-0 text-emerald-600 dark:text-emerald-400">
                 <CheckCircle2 className="w-5 h-5" />
               </div>
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-xs font-medium text-zinc-800">
+                  <span className="text-xs font-medium text-[var(--text-primary)]">
                     当前代码已是最新
                   </span>
-                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
                     已是最新
                   </span>
                 </div>
-                <p className="text-[11px] text-zinc-400 mt-0.5">
+                <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
                   当前已部署最新提交 ({versionInfo?.commit || '本地'})
                 </p>
               </div>
@@ -401,13 +401,13 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
         {/* 更新日志卡片 */}
         {statusKind === 'has-update' && Array.isArray(updateResult?.changelog) && updateResult.changelog.length > 0 && (
           <div className="space-y-2">
-            <div className="flex items-center justify-between text-xs font-medium text-zinc-700">
+            <div className="flex items-center justify-between text-xs font-medium text-[var(--text-secondary)]">
               <span className="flex items-center gap-1.5">
-                <GitCommit className="w-3.5 h-3.5 text-zinc-400" />
+                <GitCommit className="w-3.5 h-3.5 text-[var(--text-muted)]" />
                 待更新提交日志 ({updateResult.changelog.length})
               </span>
             </div>
-            <div className="p-3 bg-zinc-950 text-zinc-200 rounded-xl font-mono text-[11px] max-h-36 overflow-y-auto space-y-1.5 shadow-inner">
+            <div className="p-3 bg-zinc-950 text-zinc-200 rounded-[var(--radius-lg)] font-mono text-[11px] max-h-36 overflow-y-auto space-y-1.5 shadow-inner border border-[var(--border-subtle)]">
               {updateResult.changelog.map((line, idx) => (
                 <div key={idx} className="flex items-start gap-2 leading-relaxed">
                   <span className="text-emerald-400 select-none">›</span>
@@ -420,13 +420,13 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
 
         {/* 升级进行中 4 阶段步骤指示器 */}
         {upgrading && (
-          <div className="p-4 rounded-xl border border-emerald-200/80 bg-emerald-50/40 space-y-3.5 animate-in fade-in duration-200">
+          <div className="p-4 rounded-[var(--radius-lg)] border border-emerald-500/25 bg-emerald-500/10 space-y-3.5 animate-in fade-in duration-200">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <RefreshCw className="w-4 h-4 text-emerald-600 animate-spin" />
-                <span className="text-xs font-semibold text-emerald-900">平滑升级流水线执行中...</span>
+                <RefreshCw className="w-4 h-4 text-emerald-600 dark:text-emerald-400 animate-spin" />
+                <span className="text-xs font-semibold text-emerald-900 dark:text-emerald-200">平滑升级流水线执行中...</span>
               </div>
-              <span className="text-[11px] font-mono text-emerald-700">步骤 {upgradeStep} / 4</span>
+              <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300">步骤 {upgradeStep} / 4</span>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
@@ -436,35 +436,35 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
                 return (
                   <div
                     key={step.num}
-                    className={`p-2.5 rounded-lg border text-left transition-all ${
+                    className={`p-2.5 rounded-[var(--radius-md)] border text-left transition-all ${
                       isFinished
-                        ? 'bg-white border-emerald-300 shadow-2xs'
+                        ? 'bg-[var(--bg-elevated)] border-emerald-500/40 shadow-[var(--shadow-xs)]'
                         : isCurrent
-                        ? 'bg-white border-emerald-500 shadow-xs ring-1 ring-emerald-500/30'
-                        : 'bg-zinc-50/70 border-zinc-200/80 opacity-60'
+                        ? 'bg-[var(--bg-elevated)] border-emerald-500 shadow-[var(--shadow-sm)] ring-1 ring-emerald-500/30'
+                        : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] opacity-60'
                     }`}
                   >
                     <div className="flex items-center justify-between mb-1">
-                      <span className="text-[10px] font-mono font-bold text-zinc-400">0{step.num}</span>
+                      <span className="text-[10px] font-mono font-bold text-[var(--text-muted)]">0{step.num}</span>
                       {isFinished ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                       ) : isCurrent ? (
-                        <RefreshCw className="w-3 h-3 text-emerald-600 animate-spin" />
+                        <RefreshCw className="w-3 h-3 text-emerald-600 dark:text-emerald-400 animate-spin" />
                       ) : (
-                        <span className="w-2 h-2 rounded-full bg-zinc-300" />
+                        <span className="w-2 h-2 rounded-full bg-[var(--border-strong)]" />
                       )}
                     </div>
-                    <div className="text-xs font-semibold text-zinc-800">{step.title}</div>
-                    <div className="text-[10px] text-zinc-400 leading-tight mt-0.5">{step.desc}</div>
+                    <div className="text-xs font-semibold text-[var(--text-primary)]">{step.title}</div>
+                    <div className="text-[10px] text-[var(--text-muted)] leading-tight mt-0.5">{step.desc}</div>
                   </div>
                 );
               })}
             </div>
 
             {upgradeCompleted ? (
-              <div className="p-3 bg-emerald-100/80 border border-emerald-300 rounded-lg flex items-center justify-between text-xs text-emerald-900">
+              <div className="p-3 bg-emerald-500/15 border border-emerald-500/30 rounded-[var(--radius-md)] flex items-center justify-between text-xs text-emerald-900 dark:text-emerald-200">
                 <div className="flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
                   <span className="font-medium">升级完成并探活成功！页面将在 {countdown} 秒后自动刷新...</span>
                 </div>
                 <button
@@ -476,7 +476,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
                 </button>
               </div>
             ) : (
-              <p className="text-[11px] text-emerald-700 leading-relaxed">
+              <p className="text-[11px] text-emerald-700 dark:text-emerald-300 leading-relaxed">
                 升级在后台脱钩执行，守护进程重启时可能会短暂断开网络，重连成功后将自动就绪。
               </p>
             )}
@@ -486,14 +486,14 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
         {inFlightWarning && (
           <div
             role="status"
-            className="flex items-start gap-3 p-3.5 rounded-xl bg-amber-50/70 border border-amber-200/80"
+            className="flex items-start gap-3 p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 dark:bg-amber-950/40 dark:border-amber-800/60 dark:text-amber-200"
           >
-            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
             <div className="min-w-0">
-              <div className="text-xs font-semibold text-amber-900">
+              <div className="text-xs font-semibold text-amber-900 dark:text-amber-200">
                 在途工作预检未能读取 runtime.db，已按无在途工作继续升级（依赖备份兜底）
               </div>
-              <p className="text-[11px] text-amber-700 mt-0.5 break-all">
+              <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5 break-all">
                 原因：{inFlightWarning}
               </p>
             </div>
@@ -503,7 +503,9 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
         {upgradeError && (
           <div
             className={`p-3 rounded-lg border text-xs flex items-start gap-2 ${
-              upgradeBlocked === null ? 'bg-red-50 border-red-200 text-red-700' : 'bg-amber-50 border-amber-200 text-amber-800'
+              upgradeBlocked === null
+                ? 'bg-rose-500/10 border-rose-500/25 text-rose-700 dark:text-rose-300'
+                : 'bg-amber-50 border-amber-200 text-amber-900 dark:bg-amber-950/40 dark:border-amber-800/60 dark:text-amber-200'
             }`}
           >
             <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
@@ -519,94 +521,94 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
       </div>
 
       {/* 3. 系统环境概要卡片 */}
-      <div className="rounded-2xl border border-zinc-200/80 bg-white p-5 shadow-xs space-y-3.5">
-        <h3 className="text-sm font-semibold text-zinc-900 flex items-center gap-2">
-          <Layers className="w-4 h-4 text-zinc-700" />
+      <div className="rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 shadow-[var(--shadow-xs)] space-y-3.5">
+        <h3 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-2">
+          <Layers className="w-4 h-4 text-[var(--text-secondary)]" />
           系统环境概要
         </h3>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
           {/* 端口与 PID */}
-          <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/60 space-y-1">
-            <div className="flex items-center justify-between text-[11px] text-zinc-500 font-medium">
+          <div className="p-3 rounded-[var(--radius-lg)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1">
+            <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] font-medium">
               <span className="flex items-center gap-1.5">
-                <Network className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                <Network className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                 监听端口 / PID
               </span>
             </div>
-            <div className="font-mono text-xs font-semibold text-zinc-900 tracking-tight break-all select-all">
+            <div className="font-mono text-xs font-semibold text-[var(--text-primary)] tracking-tight break-all select-all">
               :{versionInfo?.port ?? 3210} / PID {versionInfo?.pid ?? '-'}
             </div>
           </div>
 
           {/* 运行时间 */}
-          <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/60 space-y-1">
-            <div className="flex items-center justify-between text-[11px] text-zinc-500 font-medium">
+          <div className="p-3 rounded-[var(--radius-lg)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1">
+            <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] font-medium">
               <span className="flex items-center gap-1.5">
-                <Clock className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                <Clock className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                 运行时间
               </span>
             </div>
-            <div className="font-mono text-xs font-semibold text-zinc-900 tracking-tight break-all select-all">
+            <div className="font-mono text-xs font-semibold text-[var(--text-primary)] tracking-tight break-all select-all">
               {versionInfo?.uptimeFormatted || '刚刚启动'}
             </div>
           </div>
 
           {/* Node.js 运行时 */}
-          <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/60 space-y-1">
-            <div className="flex items-center justify-between text-[11px] text-zinc-500 font-medium">
+          <div className="p-3 rounded-[var(--radius-lg)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1">
+            <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] font-medium">
               <span className="flex items-center gap-1.5">
-                <Cpu className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                <Cpu className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                 Node.js 运行时
               </span>
             </div>
-            <div className="font-mono text-xs font-semibold text-zinc-900 tracking-tight break-all select-all">
+            <div className="font-mono text-xs font-semibold text-[var(--text-primary)] tracking-tight break-all select-all">
               {versionInfo?.nodeVersion || '-'} ({versionInfo?.platform ?? '-'}-{versionInfo?.arch ?? '-'})
             </div>
           </div>
 
           {/* 当前提交 (Commit) */}
-          <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/60 space-y-1">
-            <div className="flex items-center justify-between text-[11px] text-zinc-500 font-medium">
+          <div className="p-3 rounded-[var(--radius-lg)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1">
+            <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] font-medium">
               <span className="flex items-center gap-1.5">
-                <GitCommit className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                <GitCommit className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                 当前提交 (Commit)
               </span>
               {versionInfo?.commit && (
                 <button
                   type="button"
                   onClick={() => copyToClipboard(versionInfo.commit, 'commit')}
-                  className="p-1 text-zinc-400 hover:text-zinc-600 rounded transition-colors cursor-pointer shrink-0"
+                  className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] rounded transition-colors cursor-pointer shrink-0"
                   title="复制 Commit Hash"
                 >
-                  {copiedKey === 'commit' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedKey === 'commit' ? <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                 </button>
               )}
             </div>
-            <div className="font-mono text-xs font-semibold text-zinc-900 tracking-tight break-all select-all">
+            <div className="font-mono text-xs font-semibold text-[var(--text-primary)] tracking-tight break-all select-all">
               {versionInfo?.commit ?? 'unknown'}
             </div>
           </div>
 
           {/* 数据持久化目录 (跨 2 列) */}
-          <div className="sm:col-span-2 p-3 rounded-xl bg-zinc-50 border border-zinc-200/60 space-y-1.5">
-            <div className="flex items-center justify-between text-[11px] text-zinc-500 font-medium">
+          <div className="sm:col-span-2 p-3 rounded-[var(--radius-lg)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] font-medium">
               <span className="flex items-center gap-1.5">
-                <HardDrive className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                <HardDrive className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
                 数据持久化目录 (PI_BOT_DATA)
               </span>
               {versionInfo?.dataDir && (
                 <button
                   type="button"
                   onClick={() => copyToClipboard(versionInfo.dataDir, 'dataDir')}
-                  className="p-1 text-zinc-400 hover:text-zinc-600 rounded transition-colors flex-shrink-0 cursor-pointer"
+                  className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] rounded transition-colors flex-shrink-0 cursor-pointer"
                   title="复制目录路径"
                 >
-                  {copiedKey === 'dataDir' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedKey === 'dataDir' ? <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                 </button>
               )}
             </div>
-            <div className="bg-white px-2.5 py-1.5 rounded-lg border border-zinc-200/60 font-mono text-xs text-zinc-800 break-all select-all">
+            <div className="bg-[var(--bg-elevated)] px-2.5 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] font-mono text-xs text-[var(--text-primary)] break-all select-all">
               {versionInfo?.dataDir || '~/.pi-bot'}
             </div>
           </div>

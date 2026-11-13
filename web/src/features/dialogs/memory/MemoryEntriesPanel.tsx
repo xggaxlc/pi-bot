@@ -1,6 +1,8 @@
 import React from 'react';
 import { Pencil, Plus, Save, Trash2 } from 'lucide-react';
 import type { MemoryScope } from '../../../lib/api';
+import { Button } from '../../../ui/Button';
+import { Surface } from '../../../ui/Surface';
 import { cn } from './memoryHelpers';
 
 interface MemoryEntriesPanelProps {
@@ -60,24 +62,29 @@ export const MemoryEntriesPanel: React.FC<MemoryEntriesPanelProps> = ({
   savingEntry,
   deleteError,
 }) => (
-  <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 sm:p-5 space-y-3">
+  <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 sm:p-5 space-y-3 bg-[var(--bg-canvas)]/40">
     {deleteError && (
-      <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+      <div className="rounded-[var(--radius-md)] border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-400">
         {deleteError}
       </div>
     )}
 
     {rawMode ? (
       <div className="space-y-3">
-        <div className="flex items-center justify-between text-xs text-zinc-500">
+        <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
           <span>
-            条目之间以单独一行 <code className="px-1 py-0.5 rounded bg-zinc-100 text-zinc-800">§</code> 分隔；末尾{' '}
-            <code className="px-1 py-0.5 rounded bg-zinc-100 text-zinc-800">&lt;!-- topics --&gt;</code> 索引会在保存后自动同步。
+            条目之间以单独一行{' '}
+            <code className="px-1 py-0.5 rounded bg-[var(--bg-surface-2)] text-[var(--text-primary)]">§</code>{' '}
+            分隔；末尾{' '}
+            <code className="px-1 py-0.5 rounded bg-[var(--bg-surface-2)] text-[var(--text-primary)]">&lt;!-- topics --&gt;</code>{' '}
+            索引会在保存后自动同步。
           </span>
           <span
             className={cn(
               'font-mono tabular-nums shrink-0',
-              rawDraft.trim().length > limit ? 'text-rose-600 font-semibold' : 'text-zinc-500',
+              rawDraft.trim().length > limit
+                ? 'text-rose-600 dark:text-rose-400 font-semibold'
+                : 'text-[var(--text-secondary)]',
             )}
           >
             {rawDraft.trim().length} / {limit} 字符
@@ -87,41 +94,37 @@ export const MemoryEntriesPanel: React.FC<MemoryEntriesPanelProps> = ({
           value={rawDraft}
           onChange={(e) => onRawDraftChange(e.target.value)}
           rows={16}
-          className="w-full rounded-xl border border-zinc-200 bg-zinc-50/40 p-3 text-xs font-mono text-zinc-800 leading-relaxed focus:outline-none focus:ring-2 focus:ring-zinc-900/10 focus:border-zinc-400"
+          className="w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-xs font-mono text-[var(--text-primary)] leading-relaxed focus:outline-none focus:border-[var(--border-strong)]"
           placeholder="输入长期记忆内容，多条之间用单独一行 § 分隔…"
         />
         {rawError && (
-          <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+          <div className="rounded-[var(--radius-sm)] border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-400">
             {rawError}
           </div>
         )}
         <div className="flex items-center justify-end gap-2">
-          <button
-            type="button"
-            onClick={onCancelRaw}
-            disabled={savingEntry}
-            className="px-3 py-1.5 rounded-xl text-xs font-medium text-zinc-600 hover:bg-zinc-100 border border-zinc-200 transition-colors cursor-pointer"
-          >
+          <Button variant="outline" size="sm" onClick={onCancelRaw} disabled={savingEntry}>
             取消
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
             onClick={onSaveRaw}
-            disabled={savingEntry || rawDraft.trim().length > limit}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-medium bg-zinc-900 text-white hover:bg-zinc-800 transition-colors cursor-pointer disabled:opacity-50"
+            loading={savingEntry}
+            disabled={rawDraft.trim().length > limit}
           >
             <Save className="size-3.5" />
             <span>{savingEntry ? '保存中…' : '保存全文'}</span>
-          </button>
+          </Button>
         </div>
       </div>
     ) : (
       <>
         {adding && (
-          <div className="rounded-xl border border-zinc-300 bg-zinc-50/70 p-3.5 space-y-2.5">
+          <Surface variant="elevated" className="p-3.5 space-y-2.5 border-[var(--border-strong)]">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-zinc-800">新增 L1 记忆条目</span>
-              <span className="font-mono text-[11px] text-zinc-500 tabular-nums">
+              <span className="font-medium text-[var(--text-primary)]">新增 L1 记忆条目</span>
+              <span className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
                 本条 {addDraft.trim().length} 字符
               </span>
             </div>
@@ -131,60 +134,50 @@ export const MemoryEntriesPanel: React.FC<MemoryEntriesPanelProps> = ({
               rows={3}
               autoFocus
               placeholder="写清现象、根因与正确做法（避免写一次性任务流水账或密钥）…"
-              className="w-full rounded-xl border border-zinc-200 bg-white p-2.5 text-xs text-zinc-800 leading-relaxed focus:outline-none focus:ring-2 focus:ring-zinc-900/10 focus:border-zinc-400"
+              className="w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 text-xs text-[var(--text-primary)] leading-relaxed focus:outline-none focus:border-[var(--border-strong)]"
             />
             {addError && (
-              <div className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs text-rose-700">
+              <div className="rounded-[var(--radius-sm)] border border-rose-500/25 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-600 dark:text-rose-400">
                 {addError}
               </div>
             )}
             <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={onCancelAdd}
-                disabled={savingEntry}
-                className="px-3 py-1 rounded-lg text-xs text-zinc-600 hover:bg-zinc-100 border border-zinc-200 cursor-pointer"
-              >
+              <Button variant="outline" size="xs" onClick={onCancelAdd} disabled={savingEntry}>
                 取消
-              </button>
-              <button
-                type="button"
-                onClick={onSaveAdd}
-                disabled={savingEntry}
-                className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-medium bg-zinc-900 text-white hover:bg-zinc-800 cursor-pointer disabled:opacity-50"
-              >
+              </Button>
+              <Button variant="primary" size="xs" onClick={onSaveAdd} loading={savingEntry}>
                 <Save className="size-3" />
                 <span>{savingEntry ? '写入中…' : '保存条目'}</span>
-              </button>
+              </Button>
             </div>
-          </div>
+          </Surface>
         )}
 
         {entries.length === 0 && !adding ? (
-          <div className="py-14 text-center space-y-3 rounded-2xl border border-dashed border-zinc-200 bg-zinc-50/40">
-            <p className="text-xs text-zinc-500">
+          <Surface
+            variant="inset"
+            className="py-14 text-center space-y-3 border-dashed border-[var(--border-strong)]"
+          >
+            <p className="text-xs text-[var(--text-secondary)]">
               当前还没有记录任何 {scope === 'bot' ? 'Bot 专属' : '全局用户'} 长期记忆条目。
             </p>
-            <button
-              type="button"
-              onClick={onStartAdd}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-medium bg-zinc-900 text-white hover:bg-zinc-800 transition-colors cursor-pointer"
-            >
+            <Button variant="primary" size="sm" onClick={onStartAdd}>
               <Plus className="size-3.5" />
               <span>新增第一条记忆</span>
-            </button>
-          </div>
+            </Button>
+          </Surface>
         ) : (
           entries.map((entry, idx) => {
             const isEditing = editingIndex === idx;
             return (
-              <div
+              <Surface
                 key={`${idx}-${entry.slice(0, 24)}`}
-                className="rounded-xl border border-zinc-200/80 bg-white p-3.5 space-y-2 hover:border-zinc-300 transition-colors"
+                variant="surface"
+                className="p-3.5 space-y-2 hover:border-[var(--border-strong)] transition-colors"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-[11px] text-zinc-400 font-mono tabular-nums">
-                    <span className="px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-700 font-semibold">
+                  <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)] font-mono tabular-nums">
+                    <span className="px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-[var(--bg-surface-2)] text-[var(--text-primary)] font-semibold">
                       #{idx + 1}
                     </span>
                     <span>{entry.length} 字符</span>
@@ -195,7 +188,7 @@ export const MemoryEntriesPanel: React.FC<MemoryEntriesPanelProps> = ({
                         type="button"
                         aria-label={`编辑第 ${idx + 1} 条记忆`}
                         onClick={() => onStartEdit(idx, entry)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition-colors cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
                       >
                         <Pencil className="size-3" />
                         <span>编辑</span>
@@ -204,7 +197,7 @@ export const MemoryEntriesPanel: React.FC<MemoryEntriesPanelProps> = ({
                         type="button"
                         aria-label={`删除第 ${idx + 1} 条记忆`}
                         onClick={() => onRequestDelete(entry)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] text-zinc-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] text-[11px] text-[var(--text-muted)] hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
                       >
                         <Trash2 className="size-3" />
                         <span>删除</span>
@@ -220,42 +213,32 @@ export const MemoryEntriesPanel: React.FC<MemoryEntriesPanelProps> = ({
                       onChange={(e) => onEditDraftChange(e.target.value)}
                       rows={4}
                       autoFocus
-                      className="w-full rounded-xl border border-zinc-200 bg-zinc-50/40 p-2.5 text-xs text-zinc-800 leading-relaxed focus:outline-none focus:ring-2 focus:ring-zinc-900/10 focus:border-zinc-400"
+                      className="w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 text-xs text-[var(--text-primary)] leading-relaxed focus:outline-none focus:border-[var(--border-strong)]"
                     />
                     {editError && (
-                      <div className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs text-rose-700">
+                      <div className="rounded-[var(--radius-sm)] border border-rose-500/25 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-600 dark:text-rose-400">
                         {editError}
                       </div>
                     )}
-                    <div className="flex items-center justify-between text-[11px] text-zinc-400 tabular-nums">
+                    <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] tabular-nums">
                       <span>修改后 {editDraft.trim().length} 字符</span>
                       <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={onCancelEdit}
-                          disabled={savingEntry}
-                          className="px-2.5 py-1 rounded-lg text-xs text-zinc-600 hover:bg-zinc-100 border border-zinc-200 cursor-pointer"
-                        >
+                        <Button variant="outline" size="xs" onClick={onCancelEdit} disabled={savingEntry}>
                           取消
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onSaveEdit(entry)}
-                          disabled={savingEntry}
-                          className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-medium bg-zinc-900 text-white hover:bg-zinc-800 cursor-pointer disabled:opacity-50"
-                        >
+                        </Button>
+                        <Button variant="primary" size="xs" onClick={() => onSaveEdit(entry)} loading={savingEntry}>
                           <Save className="size-3" />
                           <span>{savingEntry ? '保存中…' : '保存修改'}</span>
-                        </button>
+                        </Button>
                       </div>
                     </div>
                   </div>
                 ) : (
-                  <p className="text-xs text-zinc-800 whitespace-pre-wrap leading-relaxed">
+                  <p className="text-xs text-[var(--text-primary)] whitespace-pre-wrap leading-relaxed">
                     {entry}
                   </p>
                 )}
-              </div>
+              </Surface>
             );
           })
         )}

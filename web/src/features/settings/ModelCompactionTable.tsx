@@ -30,16 +30,16 @@ export const ModelCompactionTable: React.FC<ModelCompactionTableProps> = ({
 }) => {
   if (models.length === 0) {
     return (
-      <p className="text-[11px] text-zinc-400 leading-relaxed">
+      <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
         还没有 Bot 绑定模型，也没有按模型覆盖的记录。给 Bot 选模型后这里会出现对应行。
       </p>
     );
   }
 
   return (
-    <div className="overflow-hidden rounded-xl border border-zinc-200/90">
+    <div className="overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
       <table className="w-full text-[11.5px]">
-        <thead className="bg-zinc-50 text-zinc-500 select-none">
+        <thead className="bg-[var(--bg-surface-2)] text-[var(--text-secondary)] select-none">
           <tr>
             <th className="px-2.5 py-1.5 text-left font-medium">模型</th>
             <th className="px-2.5 py-1.5 text-right font-medium w-24">阈值(k)</th>
@@ -51,14 +51,14 @@ export const ModelCompactionTable: React.FC<ModelCompactionTableProps> = ({
             const draft = drafts[modelKey] ?? '';
             const overridden = saved[modelKey] !== undefined;
             return (
-              <tr key={modelKey} className="border-t border-zinc-100">
+              <tr key={modelKey} className="border-t border-[var(--border-subtle)]">
                 <td className="px-2.5 py-1.5">
                   <Hint label={modelKey}>
-                    <span aria-label={modelKey} className="block truncate max-w-[190px] font-mono text-[11px] text-zinc-700">
+                    <span aria-label={modelKey} className="block truncate max-w-[190px] font-mono text-[11px] text-[var(--text-primary)]">
                       {modelKey}
                     </span>
                   </Hint>
-                  {overridden && <span className="text-[10px] text-emerald-600">已覆盖</span>}
+                  {overridden && <span className="text-[10px] text-emerald-600 dark:text-emerald-400">已覆盖</span>}
                 </td>
                 <td className="px-2.5 py-1.5 text-right">
                   <input
@@ -70,7 +70,7 @@ export const ModelCompactionTable: React.FC<ModelCompactionTableProps> = ({
                     value={draft}
                     placeholder={formatTokensAsK(globalTokens)}
                     onChange={(e) => onChange(modelKey, e.target.value)}
-                    className="w-20 px-2 py-1 rounded-lg border border-zinc-200 bg-white text-right text-[11.5px] tabular-nums text-zinc-800 outline-none transition-colors focus:border-zinc-400 disabled:bg-zinc-50"
+                    className="w-20 px-2 py-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-right text-[11.5px] tabular-nums text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--border-strong)] disabled:opacity-60"
                   />
                 </td>
                 <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
@@ -79,7 +79,7 @@ export const ModelCompactionTable: React.FC<ModelCompactionTableProps> = ({
                       type="button"
                       disabled={disabled || (draft === '' && !overridden)}
                       onClick={() => onChange(modelKey, '')}
-                      className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[10.5px] text-zinc-500 hover:text-red-600 hover:bg-red-50 disabled:text-zinc-300 disabled:hover:bg-transparent disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
+                      className="inline-flex items-center gap-1 rounded-[var(--radius-md)] px-1.5 py-1 text-[10.5px] text-[var(--text-muted)] hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 disabled:opacity-40 disabled:hover:bg-transparent disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <Trash2 className="w-3 h-3" />
                       清除

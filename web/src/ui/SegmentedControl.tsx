@@ -1,0 +1,80 @@
+import React from 'react';
+import { cn } from '../lib/utils';
+
+export interface SegmentedOption<T extends string> {
+  value: T;
+  label: React.ReactNode;
+  icon?: React.ReactNode;
+  title?: string;
+  disabled?: boolean;
+}
+
+export interface SegmentedControlProps<T extends string> {
+  value: T;
+  onChange: (value: T) => void;
+  options: readonly SegmentedOption<T>[];
+  size?: 'xs' | 'sm' | 'md';
+  fullWidth?: boolean;
+  className?: string;
+  'aria-label'?: string;
+}
+
+const SIZE_CLASSES: Record<'xs' | 'sm' | 'md', string> = {
+  xs: 'h-6 px-2 text-[11px] gap-1',
+  sm: 'h-7 px-2.5 text-xs gap-1.5',
+  md: 'h-8 px-3 text-[13px] gap-1.5',
+};
+
+export function SegmentedControl<T extends string>({
+  value,
+  onChange,
+  options,
+  size = 'sm',
+  fullWidth = false,
+  className,
+  'aria-label': ariaLabel,
+}: SegmentedControlProps<T>): React.ReactElement {
+  return (
+    <div
+      role="radiogroup"
+      aria-label={ariaLabel}
+      className={cn(
+        'inline-flex items-center p-0.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]',
+        fullWidth && 'w-full',
+        className,
+      )}
+    >
+      {options.map((option) => {
+        const selected = option.value === value;
+        return (
+          <button
+            key={option.value}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            disabled={option.disabled}
+            title={option.title}
+            onClick={() => {
+              if (!option.disabled && !selected) {
+                onChange(option.value);
+              }
+            }}
+            className={cn(
+              'inline-flex items-center justify-center rounded-[calc(var(--radius-md)-2px)] font-medium whitespace-nowrap select-none transition-all cursor-pointer',
+              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]/40',
+              'disabled:opacity-45 disabled:pointer-events-none',
+              SIZE_CLASSES[size],
+              fullWidth && 'flex-1',
+              selected
+                ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-xs border border-[var(--border-subtle)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent',
+            )}
+          >
+            {option.icon && <span className="shrink-0 inline-flex items-center">{option.icon}</span>}
+            <span>{option.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}

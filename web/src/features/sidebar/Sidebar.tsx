@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useMemo } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import {
   ChevronDown,
@@ -7,22 +7,32 @@ import {
   Download,
   FolderInput,
   FolderPlus,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pencil,
   Pin,
   PinOff,
   Plus,
+  Search,
   Settings,
   Trash2,
   X,
 } from 'lucide-react';
+import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { PiBotLogo } from '../../components/PiBotLogo';
-import { ConfirmDialog } from '../dialogs/ConfirmDialog';
-import { ModalSkeleton } from '../../ui/ModalSkeleton';
-import { BotConfig, BotGroup, ApprovalRequest, ScheduledTask } from '../../types';
-import type { SettingsTab } from '../../store/route';
-import { UpdateBadgeDot, useUpdateBadge } from '../../components/UpdateBadge';
 import { Hint } from '../../components/Tooltip';
+import { UpdateBadgeDot, useUpdateBadge } from '../../components/UpdateBadge';
+import { cn } from '../../lib/utils';
+import type { SettingsTab } from '../../store/route';
+import { ApprovalRequest, BotConfig, BotGroup, ScheduledTask } from '../../types';
+import { Kbd } from '../../ui/Kbd';
+import { ModalSkeleton } from '../../ui/ModalSkeleton';
+import { ThemeSwitcher } from '../../ui/ThemeSwitcher';
+import { ConfirmDialog } from '../dialogs/ConfirmDialog';
+import { SidebarBotRow } from './SidebarBotRow';
+import { SidebarGroupRow } from './SidebarGroupRow';
 import {
+  botStatusOf,
   countPendingApprovals,
   groupSchedulesByBot,
   groupUnpinnedBots,
@@ -31,8 +41,6 @@ import {
   sumUnread,
   unreadOfBot,
 } from './sidebarHelpers';
-import { SidebarBotRow } from './SidebarBotRow';
-import { SidebarGroupRow } from './SidebarGroupRow';
 import { useSidebarDialogs } from './useSidebarDialogs';
 
 export {
@@ -44,6 +52,8 @@ export {
   botStatusOf,
   botStatusHint,
 } from './sidebarHelpers';
+
+const SIDEBAR_COLLAPSE_STORAGE_KEY = 'pibot:sidebar-collapsed';
 
 /*
  * 首屏还债第二轮（perf/web-headroom）：重命名分组弹窗只有点「重命名」才会出现，从首屏闭包里搬出去。
@@ -83,6 +93,7 @@ interface SidebarProps {
   onSelectBot: (botId: string) => void;
   onOpenSchedulesForBot?: (botId: string) => void;
   onOpenSettings: (tab?: SettingsTab) => void;
+  onOpenCommandPalette?: () => void;
   onCreateBot: () => void;
   onCreateGroup: () => void;
   onMoveBot: (botId: string, targetGroupId: string | null) => Promise<void>;
@@ -112,6 +123,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectBot,
   onOpenSchedulesForBot,
   onOpenSettings,
+  onOpenCommandPalette,
   onCreateBot,
   onCreateGroup,
   onMoveBot,
@@ -139,6 +151,44 @@ export const Sidebar: React.FC<SidebarProps> = ({
     toggleGroup,
   } = useSidebarDialogs(groups, activeBot);
 
+  const [searchQuery, setSearchQuery] = useState('');
+  const [desktopCollapsed, setDesktopCollapsed] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      if (window.localStorage.getItem(SIDEBAR_COLLAPSE_STORAGE_KEY) === '1') {
+        setDesktopCollapsed(true);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const toggleDesktopCollapse = () => {
+    setDesktopCollapsed((prev) => {
+      const next = !prev;
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(SIDEBAR_COLLAPSE_STORAGE_KEY, next ? '1' : '0');
+        } catch {
+          // Ignore storage errors
+        }
+      }
+      return next;
+    });
+  };
+
+  const triggerCommandPalette = () => {
+    if (onOpenCommandPalette) {
+      onOpenCommandPalette();
+      return;
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true }));
+    }
+  };
+
   // 有没有新版本（只是提示，不触发升级）；节奏与缓存策略见 `lib/updateBadge.ts`。
   const hasUpdate = useUpdateBadge();
 
@@ -151,11 +201,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const pendingApprovalsByBotId = useMemo(() => countPendingApprovals(approvals), [approvals]);
   const schedulesByBotId = useMemo(() => groupSchedulesByBot(schedules), [schedules]);
 
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filteredBots = useMemo(() => {
+    if (!normalizedQuery) return [];
+    return bots.filter((bot) => {
+      const hay = `${bot.name} ${bot.id} ${bot.title ?? ''}`.toLowerCase();
+      return hay.includes(normalizedQuery);
+    });
+  }, [bots, normalizedQuery]);
+
   const renderBotMenuItems = (bot: BotConfig) => (
     <>
       <DropdownMenu.Item
         onClick={() => void onToggleBotPin(bot.id, !bot.pinned)}
-        className="w-full flex items-center gap-2 px-3 py-1.5 rounded-xl cursor-pointer hover:bg-zinc-50 text-zinc-700 outline-none"
+        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] cursor-pointer hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] outline-none"
       >
         {bot.pinned ? (
           <>
@@ -164,7 +223,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </>
         ) : (
           <>
-            <Pin className="w-3.5 h-3.5 text-zinc-400" />
+            <Pin className="w-3.5 h-3.5 text-[var(--text-muted)]" />
             <span>置顶</span>
           </>
         )}
@@ -172,31 +231,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       <DropdownMenu.Item
         onClick={() => onEditBot(bot)}
-        className="w-full flex items-center gap-2 px-3 py-1.5 rounded-xl cursor-pointer hover:bg-zinc-50 text-zinc-700 outline-none"
+        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] cursor-pointer hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] outline-none"
       >
-        <Pencil className="w-3.5 h-3.5 text-zinc-400" />
+        <Pencil className="w-3.5 h-3.5 text-[var(--text-muted)]" />
         <span>编辑</span>
       </DropdownMenu.Item>
 
       <DropdownMenu.Sub>
-        <DropdownMenu.SubTrigger className="w-full flex items-center justify-between px-3 py-1.5 rounded-xl cursor-pointer hover:bg-zinc-50 text-zinc-700 outline-none">
+        <DropdownMenu.SubTrigger className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-[var(--radius-sm)] cursor-pointer hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] outline-none">
           <div className="flex items-center gap-2">
-            <FolderInput className="w-3.5 h-3.5 text-zinc-400" />
+            <FolderInput className="w-3.5 h-3.5 text-[var(--text-muted)]" />
             <span>移动到文件夹</span>
           </div>
-          <ChevronRight className="w-3.5 h-3.5 text-zinc-400" />
+          <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
         </DropdownMenu.SubTrigger>
 
         <DropdownMenu.Portal>
           <DropdownMenu.SubContent
             sideOffset={6}
-            className="w-44 bg-white rounded-2xl shadow-xl border border-zinc-200 p-1.5 z-50 text-xs animate-in fade-in-50 zoom-in-95 outline-none select-none"
+            className="w-44 bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-lg)] shadow-lg border border-[var(--border-subtle)] p-1.5 z-50 text-xs animate-in fade-in outline-none select-none"
           >
             <DropdownMenu.Item
               onClick={() => onMoveBot(bot.id, null)}
-              className={`flex items-center px-3 py-1.5 rounded-xl cursor-pointer hover:bg-zinc-50 outline-none ${
-                !bot.group ? 'font-semibold text-emerald-700 bg-emerald-50/50' : 'text-zinc-700'
-              }`}
+              className={cn(
+                'flex items-center px-2.5 py-1.5 rounded-[var(--radius-sm)] cursor-pointer hover:bg-[var(--bg-hover)] outline-none',
+                !bot.group
+                  ? 'font-semibold text-[var(--accent-brand)] bg-[var(--accent-brand-soft)]'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+              )}
             >
               未分组
             </DropdownMenu.Item>
@@ -205,9 +267,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <DropdownMenu.Item
                 key={g.id}
                 onClick={() => onMoveBot(bot.id, g.id)}
-                className={`flex items-center px-3 py-1.5 rounded-xl cursor-pointer hover:bg-zinc-50 outline-none truncate ${
-                  bot.group === g.id ? 'font-semibold text-emerald-700 bg-emerald-50/50' : 'text-zinc-700'
-                }`}
+                className={cn(
+                  'flex items-center px-2.5 py-1.5 rounded-[var(--radius-sm)] cursor-pointer hover:bg-[var(--bg-hover)] outline-none truncate',
+                  bot.group === g.id
+                    ? 'font-semibold text-[var(--accent-brand)] bg-[var(--accent-brand-soft)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+                )}
               >
                 {g.name}
               </DropdownMenu.Item>
@@ -218,24 +283,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       <DropdownMenu.Item
         onClick={() => onCloneBot(bot)}
-        className="w-full flex items-center gap-2 px-3 py-1.5 rounded-xl cursor-pointer hover:bg-zinc-50 text-zinc-700 outline-none"
+        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] cursor-pointer hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] outline-none"
       >
-        <Copy className="w-3.5 h-3.5 text-zinc-400" />
+        <Copy className="w-3.5 h-3.5 text-[var(--text-muted)]" />
         <span>克隆智能体</span>
       </DropdownMenu.Item>
 
       {/* 导出（R-17 段 3 / D209）：只读 zip，弹窗里再说清「不含密钥」 */}
       <DropdownMenu.Item
         onClick={() => setBotToExport(bot)}
-        className="w-full flex items-center gap-2 px-3 py-1.5 rounded-xl cursor-pointer hover:bg-zinc-50 text-zinc-700 outline-none"
+        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] cursor-pointer hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] outline-none"
       >
-        <Download className="w-3.5 h-3.5 text-zinc-400" />
+        <Download className="w-3.5 h-3.5 text-[var(--text-muted)]" />
         <span>导出智能体</span>
       </DropdownMenu.Item>
 
       <DropdownMenu.Item
         onClick={() => setBotToDelete(bot)}
-        className="w-full flex items-center gap-2 px-3 py-1.5 rounded-xl cursor-pointer hover:bg-red-50 text-red-600 outline-none"
+        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] cursor-pointer hover:bg-rose-500/10 text-rose-600 dark:text-rose-400 outline-none"
       >
         <Trash2 className="w-3.5 h-3.5" />
         <span>删除智能体</span>
@@ -269,157 +334,327 @@ export const Sidebar: React.FC<SidebarProps> = ({
     <>
       {/* 移动端遮罩层 */}
       <div
-        className={`fixed inset-0 bg-black/40 backdrop-blur-xs z-40 md:hidden transition-opacity duration-200 ${
-          mobileOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
-        }`}
+        className={cn(
+          'fixed inset-0 bg-black/45 backdrop-blur-xs z-40 md:hidden transition-opacity duration-200',
+          mobileOpen ? 'opacity-100' : 'opacity-0 pointer-events-none',
+        )}
         onClick={onCloseMobile}
         onTouchMove={(e) => e.preventDefault()}
         aria-hidden="true"
       />
 
       <aside
-        className={`fixed inset-y-0 left-0 z-50 w-[270px] max-w-[85vw] h-full h-[100dvh] bg-[#f5f5f7] flex flex-col border-r border-zinc-200/80 shadow-2xl transition-transform duration-200 ease-out md:static md:w-[250px] md:h-full md:shadow-none md:translate-x-0 select-none ${
-          mobileOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
-        }`}
+        className={cn(
+          'fixed inset-y-0 left-0 z-50 w-[272px] max-w-[85vw] h-full h-[100dvh] bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col border-r border-[var(--border-subtle)] shadow-lg transition-all duration-200 ease-out md:static md:h-full md:shadow-none md:translate-x-0 select-none',
+          desktopCollapsed ? 'md:w-[68px]' : 'md:w-[258px]',
+          mobileOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0',
+        )}
       >
         {/* 顶部品牌栏 */}
-        <div className="px-3.5 pt-[calc(0.75rem_+_env(safe-area-inset-top,0px))] pb-2.5 flex items-center justify-between border-b border-zinc-200/60 bg-white/70">
-          <div className="flex items-center gap-2">
+        <div
+          className={cn(
+            'px-3 pt-[calc(0.75rem_+_env(safe-area-inset-top,0px))] pb-2.5 flex items-center border-b border-[var(--border-subtle)]',
+            desktopCollapsed ? 'md:justify-center md:px-2' : 'justify-between',
+          )}
+        >
+          <div className={cn('flex items-center gap-2 min-w-0', desktopCollapsed && 'md:hidden')}>
             <PiBotLogo size={22} className="flex-shrink-0" />
-            <span className="font-bold text-sm tracking-tight text-zinc-900">Pi-bot</span>
-            <span className="text-xs text-zinc-400 font-normal ml-0.5">{allVisibleBots.length}</span>
+            <span className="font-semibold text-sm tracking-tight text-[var(--text-primary)] truncate">
+              Pi-bot
+            </span>
+            <span className="rounded-full bg-[var(--bg-surface-2)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)] tabular-nums">
+              {allVisibleBots.length}
+            </span>
           </div>
-          {onCloseMobile && (
-            <button
-              type="button"
-              onClick={onCloseMobile}
-              className="md:hidden p-1 rounded-lg text-zinc-400 hover:text-zinc-700 hover:bg-zinc-200/60 transition-colors"
-              aria-label="关闭侧边栏"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
-        </div>
 
-        {/* 智能体列表滚动区 */}
-        <div className="flex-1 overflow-y-auto px-2 py-3 space-y-4">
-          {pinnedBots.length > 0 && (
-            <div className="space-y-1">
-              <div className="px-2.5 py-1 text-[11px] font-semibold text-zinc-400 uppercase tracking-wider flex items-center justify-between">
-                <span className="flex items-center gap-1.5">
-                  <Pin className="w-3 h-3 text-amber-500 fill-amber-500" />
-                  <span>置顶</span>
-                </span>
-                <span className="text-[10px] font-normal">{pinnedBots.length}</span>
-              </div>
-              <div className="space-y-0.5">{pinnedBots.map((bot) => renderBotItem(bot))}</div>
-            </div>
-          )}
+          <div className="flex items-center gap-1">
+            {!desktopCollapsed && (
+              <Hint label="命令面板 (⌘K)">
+                <button
+                  type="button"
+                  onClick={triggerCommandPalette}
+                  aria-label="打开命令面板"
+                  className="hidden md:inline-flex items-center gap-1 px-1.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+                >
+                  <Kbd className="border-0 bg-transparent px-0 py-0 shadow-none">⌘K</Kbd>
+                </button>
+              </Hint>
+            )}
 
-          {sortedGroups.map((group) => {
-            const groupBots = groupMap.get(group.id) || groupMap.get(group.name) || [];
-            return (
-              <SidebarGroupRow
-                key={group.id}
-                group={group}
-                botCount={groupBots.length}
-                groupUnread={sumUnread(groupBots, unreadByBot, activeBotId)}
-                isCollapsed={isGroupCollapsed(group.id)}
-                onToggleCollapse={() => toggleGroup(group.id)}
-                onTogglePin={() => void onToggleGroupPin(group.id, !group.pinned)}
-                onRename={onRenameGroup ? () => setGroupToRename(group) : undefined}
-                onDelete={onDeleteGroup ? () => setGroupToDelete(group) : undefined}
-              >
-                {groupBots.map((bot) => renderBotItem(bot))}
-              </SidebarGroupRow>
-            );
-          })}
-
-          {ungroupedBots.length > 0 && (
-            <div className="space-y-1">
-              <div className="px-2.5 py-1 text-[11px] font-semibold text-zinc-400 uppercase tracking-wider flex items-center justify-between">
-                <span>全部智能体</span>
-                <span className="text-[10px] font-normal">{ungroupedBots.length}</span>
-              </div>
-              <div className="space-y-0.5">{ungroupedBots.map((bot) => renderBotItem(bot))}</div>
-            </div>
-          )}
-
-          {hiddenBots.length > 0 && (
-            <div className="pt-2">
+            <Hint label={desktopCollapsed ? '展开侧边栏' : '收起为窄栏'}>
               <button
                 type="button"
-                onClick={() => setShowHidden(!showHidden)}
-                className="w-full flex items-center justify-between px-2.5 py-1 text-xs text-zinc-400 hover:text-zinc-600 transition-colors"
+                onClick={toggleDesktopCollapse}
+                aria-label={desktopCollapsed ? '展开侧边栏' : '收起侧边栏'}
+                className="hidden md:inline-flex p-1.5 rounded-[var(--radius-sm)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
               >
-                <span>已隐藏 ({hiddenBots.length})</span>
-                <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showHidden ? 'rotate-180' : ''}`} />
+                {desktopCollapsed ? (
+                  <PanelLeftOpen className="w-4 h-4" />
+                ) : (
+                  <PanelLeftClose className="w-4 h-4" />
+                )}
               </button>
-              {showHidden && <div className="space-y-0.5 mt-1">{hiddenBots.map((bot) => renderBotItem(bot))}</div>}
-            </div>
-          )}
+            </Hint>
+
+            {onCloseMobile && (
+              <button
+                type="button"
+                onClick={onCloseMobile}
+                className="md:hidden p-1.5 rounded-[var(--radius-sm)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                aria-label="关闭侧边栏"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
         </div>
+
+        {/* 搜索过滤条（展开态显示） */}
+        {!desktopCollapsed && (
+          <div className="px-2.5 pt-2.5 pb-1">
+            <div className="relative flex items-center">
+              <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="筛选智能体…"
+                aria-label="筛选智能体"
+                className="w-full h-8 pl-8 pr-7 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--border-strong)] focus:bg-[var(--bg-elevated)] transition-colors"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="清除筛选"
+                  className="absolute right-2 p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* 桌面收起态：极简头像轨 */}
+        {desktopCollapsed ? (
+          <div className="hidden md:flex flex-1 flex-col items-center gap-2 overflow-y-auto py-3 px-2">
+            {allVisibleBots.map((bot) => {
+              const isActive = bot.id === activeBotId;
+              const running = isBotCurrentlyActive(
+                bot.id,
+                activeBotId,
+                isLiveRunning,
+                runningBotIds,
+                botStatuses,
+              );
+              const unread = unreadOfBot(bot.id, unreadByBot, activeBotId);
+              const status = botStatusOf(unread, running);
+              return (
+                <Hint key={bot.id} label={bot.name} side="right">
+                  <button
+                    type="button"
+                    onClick={() => onSelectBot(bot.id)}
+                    aria-label={bot.name}
+                    className={cn(
+                      'relative p-1.5 rounded-[var(--radius-md)] transition-all cursor-pointer border',
+                      isActive
+                        ? 'bg-[var(--bg-elevated)] border-[var(--border-strong)] shadow-xs'
+                        : 'border-transparent hover:bg-[var(--bg-hover)]',
+                    )}
+                  >
+                    <BotAvatarIcon avatar={bot.avatar} name={bot.name} size="md" />
+                    {status !== 'idle' && (
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          'absolute bottom-1 right-1 h-2.5 w-2.5 rounded-full ring-2 ring-[var(--bg-canvas)]',
+                          status === 'running' ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500',
+                        )}
+                      />
+                    )}
+                  </button>
+                </Hint>
+              );
+            })}
+          </div>
+        ) : (
+          /* 智能体列表滚动区 */
+          <div className="flex-1 overflow-y-auto px-2 py-2.5 space-y-4">
+            {normalizedQuery ? (
+              <div className="space-y-1">
+                <div className="px-2.5 py-1 text-[11px] font-semibold text-[var(--text-muted)] flex items-center justify-between">
+                  <span>搜索结果</span>
+                  <span className="text-[10px] font-normal tabular-nums">{filteredBots.length}</span>
+                </div>
+                {filteredBots.length === 0 ? (
+                  <p className="px-3 py-6 text-center text-xs text-[var(--text-muted)]">
+                    没有匹配的智能体
+                  </p>
+                ) : (
+                  <div className="space-y-0.5">{filteredBots.map((bot) => renderBotItem(bot))}</div>
+                )}
+              </div>
+            ) : (
+              <>
+                {pinnedBots.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="px-2 py-1 text-[11px] font-semibold text-[var(--text-muted)] uppercase tracking-wider flex items-center justify-between">
+                      <span className="flex items-center gap-1.5">
+                        <Pin className="w-3 h-3 text-amber-500 fill-amber-500" />
+                        <span>置顶</span>
+                      </span>
+                      <span className="text-[10px] font-normal tabular-nums">{pinnedBots.length}</span>
+                    </div>
+                    <div className="space-y-0.5">{pinnedBots.map((bot) => renderBotItem(bot))}</div>
+                  </div>
+                )}
+
+                {sortedGroups.map((group) => {
+                  const groupBots = groupMap.get(group.id) || groupMap.get(group.name) || [];
+                  return (
+                    <SidebarGroupRow
+                      key={group.id}
+                      group={group}
+                      botCount={groupBots.length}
+                      groupUnread={sumUnread(groupBots, unreadByBot, activeBotId)}
+                      isCollapsed={isGroupCollapsed(group.id)}
+                      onToggleCollapse={() => toggleGroup(group.id)}
+                      onTogglePin={() => void onToggleGroupPin(group.id, !group.pinned)}
+                      onRename={onRenameGroup ? () => setGroupToRename(group) : undefined}
+                      onDelete={onDeleteGroup ? () => setGroupToDelete(group) : undefined}
+                    >
+                      {groupBots.map((bot) => renderBotItem(bot))}
+                    </SidebarGroupRow>
+                  );
+                })}
+
+                {ungroupedBots.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="px-2 py-1 text-[11px] font-semibold text-[var(--text-muted)] uppercase tracking-wider flex items-center justify-between">
+                      <span>全部智能体</span>
+                      <span className="text-[10px] font-normal tabular-nums">{ungroupedBots.length}</span>
+                    </div>
+                    <div className="space-y-0.5">{ungroupedBots.map((bot) => renderBotItem(bot))}</div>
+                  </div>
+                )}
+
+                {hiddenBots.length > 0 && (
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowHidden(!showHidden)}
+                      className="w-full flex items-center justify-between px-2.5 py-1 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                    >
+                      <span>已隐藏 ({hiddenBots.length})</span>
+                      <ChevronDown
+                        className={cn('w-3.5 h-3.5 transition-transform', showHidden && 'rotate-180')}
+                      />
+                    </button>
+                    {showHidden && <div className="space-y-0.5 mt-1">{hiddenBots.map((bot) => renderBotItem(bot))}</div>}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
 
         {/* 底部真实系统状态与操作栏 */}
-        <div className="p-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] border-t border-zinc-200/70 bg-[#fafafa]/90 flex items-center justify-between">
-          <Hint label={hasUpdate ? '有新版本可更新 · 查看版本信息与更新' : '查看版本信息与更新'}>
-            <button
-              type="button"
-              onClick={() => {
-                onOpenSettings('about');
-                onCloseMobile?.();
-              }}
-              className="flex items-center gap-2 px-1.5 py-1 -ml-1 rounded-lg hover:bg-zinc-200/60 transition-colors text-left group cursor-pointer"
-            >
-              <span className="w-2 h-2 rounded-full bg-emerald-500 shadow-xs flex-shrink-0"></span>
-              <span className="font-mono text-[11.5px] font-medium text-zinc-600 group-hover:text-zinc-900 transition-colors">
-                {version ? (version.startsWith('v') ? version : `v${version}`) : 'v0.1.0'}
-              </span>
-              {/* 角标只是提示，点击行为与版本号一致（进入关于页由用户自己决定升不升）。 */}
-              {hasUpdate && <UpdateBadgeDot />}
-            </button>
-          </Hint>
+        <div
+          className={cn(
+            'p-2.5 pb-[calc(0.625rem_+_env(safe-area-inset-bottom,0px))] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 space-y-2',
+            desktopCollapsed && 'md:px-1.5',
+          )}
+        >
+          {!desktopCollapsed && (
+            <div className="flex items-center justify-between gap-1.5">
+              <ThemeSwitcher variant="compact" size="xs" />
 
-          <div className="flex items-center gap-1 text-zinc-400">
-            <Hint label="新建分组">
+              <div className="flex items-center gap-0.5 text-[var(--text-muted)]">
+                <Hint label="新建分组">
+                  <button
+                    aria-label="新建分组"
+                    type="button"
+                    onClick={() => {
+                      onCreateGroup();
+                      onCloseMobile?.();
+                    }}
+                    className="p-1.5 rounded-[var(--radius-sm)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                  >
+                    <FolderPlus className="w-3.5 h-3.5" />
+                  </button>
+                </Hint>
+                <Hint label="新建智能体">
+                  <button
+                    aria-label="新建智能体"
+                    type="button"
+                    onClick={() => {
+                      onCreateBot();
+                      onCloseMobile?.();
+                    }}
+                    className="p-1.5 rounded-[var(--radius-sm)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                </Hint>
+                <Hint label="平台与模型设置">
+                  <button
+                    aria-label="平台与模型设置"
+                    type="button"
+                    onClick={() => {
+                      onOpenSettings();
+                      onCloseMobile?.();
+                    }}
+                    className="p-1.5 rounded-[var(--radius-sm)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                  >
+                    <Settings className="w-3.5 h-3.5" />
+                  </button>
+                </Hint>
+              </div>
+            </div>
+          )}
+
+          <div
+            className={cn(
+              'flex items-center',
+              desktopCollapsed ? 'flex-col gap-1.5' : 'justify-between',
+            )}
+          >
+            <Hint label={hasUpdate ? '有新版本可更新 · 查看版本信息与更新' : '查看版本信息与更新'}>
               <button
-                aria-label="新建分组"
                 type="button"
                 onClick={() => {
-                  onCreateGroup();
+                  onOpenSettings('about');
                   onCloseMobile?.();
                 }}
-                className="p-1.5 rounded-lg hover:text-zinc-800 hover:bg-zinc-200/60 transition-colors cursor-pointer"
+                className={cn(
+                  'flex items-center gap-2 px-1.5 py-1 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] transition-colors text-left group cursor-pointer',
+                  desktopCollapsed ? 'justify-center' : '-ml-0.5',
+                )}
               >
-                <FolderPlus className="w-4 h-4" />
+                <span className="w-2 h-2 rounded-full bg-emerald-500 shadow-xs flex-shrink-0" />
+                {!desktopCollapsed && (
+                  <span className="font-mono text-[11px] font-medium text-[var(--text-secondary)] group-hover:text-[var(--text-primary)] transition-colors">
+                    {version ? (version.startsWith('v') ? version : `v${version}`) : 'v0.1.0'}
+                  </span>
+                )}
+                {/* 角标只是提示，点击行为与版本号一致（进入关于页由用户自己决定升不升）。 */}
+                {hasUpdate && <UpdateBadgeDot />}
               </button>
             </Hint>
-            <Hint label="新建智能体">
-              <button
-                aria-label="新建智能体"
-                type="button"
-                onClick={() => {
-                  onCreateBot();
-                  onCloseMobile?.();
-                }}
-                className="p-1.5 rounded-lg hover:text-zinc-800 hover:bg-zinc-200/60 transition-colors cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-              </button>
-            </Hint>
-            <Hint label="平台与模型设置">
-              <button
-                aria-label="平台与模型设置"
-                type="button"
-                onClick={() => {
-                  onOpenSettings();
-                  onCloseMobile?.();
-                }}
-                className="p-1.5 rounded-lg hover:text-zinc-800 hover:bg-zinc-200/60 transition-colors cursor-pointer"
-              >
-                <Settings className="w-4 h-4" />
-              </button>
-            </Hint>
+
+            {desktopCollapsed && (
+              <Hint label="平台与模型设置" side="right">
+                <button
+                  aria-label="平台与模型设置"
+                  type="button"
+                  onClick={() => onOpenSettings()}
+                  className="p-1.5 rounded-[var(--radius-sm)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                >
+                  <Settings className="w-4 h-4" />
+                </button>
+              </Hint>
+            )}
           </div>
         </div>
 

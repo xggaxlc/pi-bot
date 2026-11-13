@@ -1,6 +1,8 @@
 import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Sidebar } from '../features/sidebar/Sidebar';
 import { ChatArea } from '../features/chat/ChatArea';
+import { CommandPalette } from '../shell/CommandPalette';
+import { stoppableCount } from '../lib/stoppableCount';
 import {
   beginTranscriptSwitch,
   loadTranscript,
@@ -84,6 +86,9 @@ export default function App() {
   const [createBotTemplateId, setCreateBotTemplateId] = useState<string | null>(null);
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
   const [cloningBot, setCloningBot] = useState<BotConfig | null>(null);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [newTopicSeq, setNewTopicSeq] = useState(0);
+  const [stopAllSeq, setStopAllSeq] = useState(0);
 
   const sseLiveRef = useRef<string | null>(null);
   const transcriptSeqRef = useRef(0);
@@ -185,9 +190,19 @@ export default function App() {
   });
   const scheduleActions = useScheduleActions();
 
+  const activeConversationId = liveState?.conversationId || entries[0]?.conversationId || '';
+  const activeStoppableCount = activeBot
+    ? stoppableCount({
+        botId: activeBot.id,
+        conversationId: activeConversationId,
+        tasks,
+        turn: Boolean(liveState?.running),
+      })
+    : 0;
+
   return (
     <TooltipProvider delayDuration={120} skipDelayDuration={300}>
-      <div className="flex h-full h-[100dvh] w-full overflow-hidden bg-white text-zinc-900 font-sans relative">
+      <div className="flex h-full h-[100dvh] w-full overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)] font-sans relative">
         <Sidebar
           version={systemVersion}
           bots={bots}
@@ -214,6 +229,7 @@ export default function App() {
           onOpenSettings={(tab) => {
             setSettingsTab(tab ?? 'general');
           }}
+          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
           onCreateBot={() => setCreateBotOpen(true)}
           onCreateGroup={() => setCreateGroupOpen(true)}
           onMoveBot={botActions.handleMoveBot}
@@ -238,6 +254,8 @@ export default function App() {
           schedules={schedules}
           defaultTimezone={defaultTimezone}
           focusSchedulesSeq={focusSchedulesSeq}
+          openResetSeq={newTopicSeq}
+          openStopAllSeq={stopAllSeq}
           approvals={approvals}
           showThinking={activeShowThinking}
           showTools={activeShowTools}
@@ -261,6 +279,8 @@ export default function App() {
           onEditQueue={threadActions.handleEditQueue}
           onDecideApproval={threadActions.handleDecideApproval}
           onOpenProviders={() => setSettingsTab('providers')}
+          onOpenSettings={(tab) => setSettingsTab(tab ?? 'general')}
+          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
           topicsPanel={{
             topics,
             truncated: topicsTruncated,
@@ -358,6 +378,22 @@ export default function App() {
             </Suspense>
           </ErrorBoundary>
         ) : null}
+
+        <CommandPalette
+          open={commandPaletteOpen}
+          onOpenChange={setCommandPaletteOpen}
+          bots={bots}
+          activeBotId={activeBotId}
+          onSelectBot={(botId) => {
+            setActiveBotId(botId);
+            setMobileMenuOpen(false);
+          }}
+          onOpenSettings={(tab) => setSettingsTab(tab ?? 'general')}
+          onNewTopic={activeBot ? () => setNewTopicSeq((n) => n + 1) : undefined}
+          onStopAll={activeBot && activeStoppableCount > 0 ? () => setStopAllSeq((n) => n + 1) : undefined}
+          onCreateBot={() => setCreateBotOpen(true)}
+          onCreateGroup={() => setCreateGroupOpen(true)}
+        />
       </div>
     </TooltipProvider>
   );

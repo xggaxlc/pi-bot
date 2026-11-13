@@ -132,7 +132,7 @@ npx vite build --outDir /tmp/pi-bot-web-verify
 
 > **构建产物必须带 `.gz` / `.br`**：`vite build` 之后跑 `web/scripts/precompress.mjs <outDir>`（`build:web` 与 `check:web` 都已接上），它给 `assets/*.js|css` 和 `index.html` 生成预压缩文件，并校验齐全——缺一个 `.gz` 就以非零码退出。原因是 `serveStatic({ precompressed: true })` 找不到预压缩文件时会**静默回退到未压缩**、不报错（线上只会悄悄变慢）。脚本只认参数里的 outDir（`check:web` 传它自己 `mkdtemp` 出来的目录，`build` 传 `../public`），不要硬编码路径；只想校验不生成时加 `--verify`。
 
-> **体积预算（W-b）**：`web/scripts/budget.mjs <outDir>` 在预压缩之后跑（`build:web` 与 `check:web` 都接了），读 `web/budget.json` 校验四项 gzip 体积——**入口 chunk**、**首屏 JS 合计**（入口 + 静态 import 的 vendor chunk，防“把代码挪进 vendor 就骗过入口”）、**CSS**、**最大的单个懒加载 chunk**。任一项超了就以非零码退出，所以体积回涨会直接卡住构建。数值按“落地时实测 +10%”留余量；要调高就在 PR 里写清前后数字和理由。**⚠️ 是预警，不是失败**：口径是「**距上限不足 8%**」（`(limit - actual) / limit < 0.08`，四项共用），到达前一律 ✅；⚠️ 仍然退出 0，只有超预算才是 ❌ + 非零退出。
+> **体积预算（原 W-b，已被取代）**：阻塞构建的 `web/scripts/budget.mjs` 与 `web/budget.json` 门禁已移除；`build:web` 与 `check:web` 在 `vite build` 后仅保留 `precompress.mjs` 预压缩校验。
 
 开发数据目录可随时重置（里面只有 dev 的 Bot / 记忆 / SQLite）。目录以 `AGENTS.local.md` 为准，**不要**对生产数据目录执行：
 

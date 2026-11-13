@@ -334,17 +334,17 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
             />
           </div>
         )}
-        <h3 className="font-semibold text-zinc-800 text-sm mb-1">
+        <h3 className="font-semibold text-[var(--text-primary)] text-sm mb-1.5 tracking-tight">
           {allBots.length === 0 ? '还没有 Bot' : `向 ${activeBot?.name || '智能体'} 发起对话`}
         </h3>
-        <p className="text-xs text-zinc-400 max-w-sm leading-relaxed">
+        <p className="text-xs text-[var(--text-muted)] max-w-sm leading-relaxed">
           {allBots.length === 0
             ? '先在左侧创建一个 Bot，再开始对话。'
             : `这是与 ${activeBot?.name || '智能体'} 的对话，还没有消息。它执行的协作任务会记录在下方。`}
         </p>
         {recentBotTasks.length > 0 && (
           <div className="max-w-md w-full mt-6 space-y-1.5 text-left">
-            <div className="text-[11px] font-medium text-zinc-400 px-1">最近协作任务</div>
+            <div className="text-[11px] font-medium text-[var(--text-muted)] px-1">最近协作任务</div>
             {recentBotTasks.map((task) => {
               return (
                 <Hint key={task.id} label={task.title}>
@@ -352,11 +352,11 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
                     aria-label={task.title}
                     type="button"
                     onClick={() => onSelectTask?.(task)}
-                    className="w-full flex items-center gap-2 rounded-xl border border-zinc-200/70 bg-white hover:bg-zinc-50 px-3 py-2 text-xs transition-colors cursor-pointer"
+                    className="w-full flex items-center gap-2 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] px-3 py-2 text-xs transition-colors cursor-pointer shadow-xs"
                   >
                     <StatusBadge status={task.status} />
-                    <span className="flex-1 min-w-0 truncate text-zinc-700">{task.title}</span>
-                    <span className="flex-shrink-0 text-[10px] text-zinc-400 tabular-nums">
+                    <span className="flex-1 min-w-0 truncate text-[var(--text-primary)]">{task.title}</span>
+                    <span className="flex-shrink-0 text-[10px] text-[var(--text-muted)] tabular-nums">
                       {formatEntryTimestamp(task.createdAt)}
                     </span>
                   </button>
@@ -372,7 +372,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
   return (
     <>
       {transcriptTruncated && (
-        <div className="text-center text-[11px] text-zinc-400 select-none" role="note">
+        <div className="text-center text-[11px] text-[var(--text-muted)] select-none" role="note">
           更早的消息未加载（只显示当前话题最近的消息）
         </div>
       )}
@@ -429,10 +429,10 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
           }
         >
           <div
-            className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs select-none ${
+            className={`flex items-center gap-2 rounded-[var(--radius-lg)] border px-3 py-2 text-xs select-none ${
               compactionFailed
-                ? 'border-red-200 bg-red-50 text-red-700'
-                : 'border-amber-200 bg-amber-50 text-amber-700'
+                ? 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                : 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300'
             }`}
           >
             {compactionFailed ? (
@@ -449,7 +449,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
                 type="button"
                 onClick={() => onDismissCompactionError(compactionFailure.error)}
                 aria-label="忽略这条压缩失败"
-                className="ml-auto flex-shrink-0 rounded p-0.5 text-red-400 hover:text-red-700 hover:bg-red-100 transition-colors cursor-pointer"
+                className="ml-auto flex-shrink-0 rounded p-0.5 text-rose-500 hover:text-rose-700 dark:hover:text-rose-200 hover:bg-rose-500/15 transition-colors cursor-pointer"
               >
                 <X className="w-3 h-3" />
               </button>

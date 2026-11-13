@@ -123,12 +123,12 @@ export interface MemoryTabViewProps {
 }
 
 const RELOAD_BUTTON =
-  'inline-flex items-center gap-1 rounded-lg border border-zinc-200 px-2 py-0.5 text-[10.5px] text-zinc-600 hover:bg-white disabled:cursor-not-allowed';
+  'inline-flex items-center gap-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed cursor-pointer transition-colors';
 
 /** 一条 L1 条目：`day · src [已固定] … 字符数` + 剥掉注释之后的正文。 */
 const MemoryEntryRow: React.FC<{ entry: MemoryEntryView }> = ({ entry }) => (
-  <li className="rounded-lg border border-zinc-200/70 bg-white px-2.5 py-2" data-testid="memory-entry">
-    <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-zinc-500">
+  <li className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2" data-testid="memory-entry">
+    <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-[var(--text-muted)]">
       <span className="tabular-nums" data-testid="memory-entry-day">
         {entry.meta?.day ?? '—'}
       </span>
@@ -136,17 +136,17 @@ const MemoryEntryRow: React.FC<{ entry: MemoryEntryView }> = ({ entry }) => (
       <span data-testid="memory-entry-src">{sourceText(entry.meta?.src)}</span>
       {entry.meta?.pinned === true && (
         <span
-          className="rounded border border-amber-200/70 bg-amber-50 px-1 text-[10px] text-amber-700"
+          className="rounded border border-amber-500/25 bg-amber-500/15 px-1.5 text-[10px] text-amber-700 dark:text-amber-300"
           data-testid="memory-entry-pin"
         >
           已固定
         </span>
       )}
-      <span className="ml-auto tabular-nums text-zinc-400" data-testid="memory-entry-chars">
+      <span className="ml-auto tabular-nums text-[var(--text-muted)]" data-testid="memory-entry-chars">
         {entry.chars} 字
       </span>
     </div>
-    <p className="mt-1 whitespace-pre-wrap break-words text-[11.5px] leading-relaxed text-zinc-700">{entry.body}</p>
+    <p className="mt-1 whitespace-pre-wrap break-words text-[11.5px] leading-relaxed text-[var(--text-primary)]">{entry.body}</p>
   </li>
 );
 
@@ -163,7 +163,7 @@ export const MemoryTabView: React.FC<MemoryTabViewProps> = ({ state, botName, on
 
   if (state.status === 'loading') {
     return (
-      <p className="text-[11.5px] text-zinc-400" data-testid="memory-loading">
+      <p className="text-[11.5px] text-[var(--text-muted)]" data-testid="memory-loading">
         正在读记忆…
       </p>
     );
@@ -172,8 +172,8 @@ export const MemoryTabView: React.FC<MemoryTabViewProps> = ({ state, botName, on
   if (state.status === 'error') {
     return (
       <div className="flex flex-col items-center justify-center gap-2 py-8 text-center" data-testid="memory-error">
-        <AlertCircle className="w-4 h-4 text-red-500" />
-        <p className="text-[12px] text-red-600">{state.message}</p>
+        <AlertCircle className="w-4 h-4 text-rose-500" />
+        <p className="text-[12px] text-rose-600 dark:text-rose-400">{state.message}</p>
         {onReload && (
           <button type="button" onClick={onReload} className={RELOAD_BUTTON}>
             <RefreshCw className="w-3 h-3" />
@@ -188,12 +188,12 @@ export const MemoryTabView: React.FC<MemoryTabViewProps> = ({ state, botName, on
 
   return (
     <div className="space-y-4" data-testid="memory-tab">
-      <p className="text-[11px] text-zinc-500">{who}：L1 主文件按条目列出，下面是每天一行的时间线（journal）。</p>
+      <p className="text-[11px] text-[var(--text-secondary)]">{who}：L1 主文件按条目列出，下面是每天一行的时间线（journal）。</p>
 
-      <section className="rounded-xl border border-zinc-200/70 bg-[#fafafa] p-3" data-testid="memory-profile">
+      <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5" data-testid="memory-profile">
         <header className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-          <h3 className="text-[12.5px] font-semibold text-zinc-800">主文件 MEMORY.md</h3>
-          <span className="tabular-nums text-[11px] text-zinc-500" data-testid="memory-profile-chars">
+          <h3 className="text-[12.5px] font-semibold text-[var(--text-primary)]">主文件 MEMORY.md</h3>
+          <span className="tabular-nums text-[11px] text-[var(--text-muted)]" data-testid="memory-profile-chars">
             {profile.chars} / {profile.limit} 字符
           </span>
           {onReload && (
@@ -203,15 +203,15 @@ export const MemoryTabView: React.FC<MemoryTabViewProps> = ({ state, botName, on
             </button>
           )}
         </header>
-        <p className="mt-1 truncate text-[10.5px] text-zinc-400" title={profile.file}>
+        <p className="mt-1 truncate text-[10.5px] text-[var(--text-muted)]" title={profile.file}>
           {profile.file}
         </p>
         {profile.entries.length === 0 ? (
-          <p className="mt-2 text-[11.5px] text-zinc-500" data-testid="memory-profile-empty">
+          <p className="mt-2 text-[11.5px] text-[var(--text-secondary)]" data-testid="memory-profile-empty">
             这个 Bot 还没有 L1 记忆条目。主题索引段不计入字符数。
           </p>
         ) : (
-          <ul className="mt-2 space-y-1.5">
+          <ul className="mt-2.5 space-y-1.5">
             {profile.entries.map((entry, index) => (
               <MemoryEntryRow key={`${entry.meta?.day ?? 'legacy'}-${index}`} entry={entry} />
             ))}
@@ -219,40 +219,40 @@ export const MemoryTabView: React.FC<MemoryTabViewProps> = ({ state, botName, on
         )}
       </section>
 
-      <section className="rounded-xl border border-zinc-200/70 bg-[#fafafa] p-3" data-testid="memory-journal">
+      <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5" data-testid="memory-journal">
         <header className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-          <h3 className="text-[12.5px] font-semibold text-zinc-800">时间线（journal）</h3>
+          <h3 className="text-[12.5px] font-semibold text-[var(--text-primary)]">时间线（journal）</h3>
           {journal.length > 0 && (
-            <span className="tabular-nums text-[11px] text-zinc-500" data-testid="memory-journal-count">
+            <span className="tabular-nums text-[11px] text-[var(--text-muted)]" data-testid="memory-journal-count">
               {journal.length} 天
             </span>
           )}
         </header>
         {journal.length === 0 ? (
           <div className="mt-2" data-testid="memory-journal-empty">
-            <p className="text-[11.5px] text-zinc-500">
+            <p className="text-[11.5px] text-[var(--text-secondary)]">
               journal 还是空的 —— 这个 Bot 还没有写过任何一天的时间线。记忆写入、任务与定时收尾时各留一行。
             </p>
             {state.journalDir && (
-              <p className="mt-1 truncate text-[10.5px] text-zinc-400" title={state.journalDir}>
+              <p className="mt-1 truncate text-[10.5px] text-[var(--text-muted)]" title={state.journalDir}>
                 目录：{state.journalDir}
               </p>
             )}
           </div>
         ) : (
-          <div className="mt-2 space-y-2">
+          <div className="mt-2.5 space-y-2">
             {journal.map((day) => (
-              <div className="rounded-lg border border-zinc-200/70 bg-white px-2.5 py-2" data-testid="memory-journal-day" key={day.day}>
-                <h4 className="tabular-nums text-[11px] font-semibold text-zinc-700" data-testid="memory-journal-day-label">
+              <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2" data-testid="memory-journal-day" key={day.day}>
+                <h4 className="tabular-nums text-[11px] font-semibold text-[var(--text-primary)]" data-testid="memory-journal-day-label">
                   {day.day}
                 </h4>
                 {day.lines.length === 0 ? (
-                  <p className="mt-0.5 text-[11px] text-zinc-400">这一天还没有写下的行。</p>
+                  <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">这一天还没有写下的行。</p>
                 ) : (
-                  <ul className="mt-0.5 space-y-0.5">
+                  <ul className="mt-1 space-y-0.5">
                     {day.lines.map((line, index) => (
                       <li
-                        className="whitespace-pre-wrap break-words text-[11.5px] leading-relaxed text-zinc-600"
+                        className="whitespace-pre-wrap break-words text-[11.5px] leading-relaxed text-[var(--text-secondary)]"
                         data-testid="memory-journal-line"
                         key={`${day.day}-${index}`}
                       >

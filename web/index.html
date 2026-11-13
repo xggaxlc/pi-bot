@@ -5,12 +5,35 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/logo.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <meta name="theme-color" content="#f7f7f8" />
+    <meta name="theme-color" content="#f5f3ee" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <title>Pi-Bot</title>
+    <script>
+      (function () {
+        var mode = 'auto';
+        try {
+          var stored = localStorage.getItem('pibot:theme');
+          if (stored === 'light' || stored === 'dark' || stored === 'auto') {
+            mode = stored;
+          }
+        } catch (e) {}
+        var isDark =
+          mode === 'dark' ||
+          (mode === 'auto' &&
+            typeof window !== 'undefined' &&
+            typeof window.matchMedia === 'function' &&
+            window.matchMedia('(prefers-color-scheme: dark)').matches);
+        var root = document.documentElement;
+        root.classList.toggle('dark', isDark);
+        root.dataset.theme = mode;
+        root.style.colorScheme = isDark ? 'dark' : 'light';
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute('content', isDark ? '#111110' : '#f5f3ee');
+      })();
+    </script>
   </head>
-  <body class="bg-[#f7f7f8] text-[#1c1c1e] antialiased select-none font-sans overflow-hidden">
+  <body class="bg-[#f5f3ee] dark:bg-[#111110] text-[#181715] dark:text-[#f2f0ec] antialiased select-none font-sans overflow-hidden">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

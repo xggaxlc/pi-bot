@@ -112,18 +112,18 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
       <DropdownMenu.Trigger asChild>
         <button
           type="button"
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 transition-colors select-none outline-none group cursor-pointer max-w-full"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors select-none outline-none group cursor-pointer max-w-full"
         >
-          <Cpu className="w-3.5 h-3.5 text-zinc-400 group-hover:text-zinc-600 shrink-0" />
-          <span className="font-semibold text-zinc-800 truncate max-w-[110px] xs:max-w-[150px] sm:max-w-[200px]">
+          <Cpu className="w-3.5 h-3.5 text-[var(--text-muted)] group-hover:text-[var(--text-secondary)] shrink-0" />
+          <span className="font-semibold text-[var(--text-primary)] truncate max-w-[110px] xs:max-w-[150px] sm:max-w-[200px]">
             {currentModelName}
           </span>
           {currentHasThinking && (
-            <span className="text-[11px] text-zinc-400 font-normal shrink-0">
+            <span className="text-[11px] text-[var(--text-muted)] font-normal shrink-0">
               {formatThinkingLabel(currentThinking)}
             </span>
           )}
-          <ChevronUp className="w-3 h-3 text-zinc-400 group-hover:text-zinc-600 shrink-0" />
+          <ChevronUp className="w-3 h-3 text-[var(--text-muted)] group-hover:text-[var(--text-secondary)] shrink-0" />
         </button>
       </DropdownMenu.Trigger>
 
@@ -132,17 +132,17 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
           align="start"
           sideOffset={8}
           collisionPadding={12}
-          className="w-80 max-w-[calc(100vw-24px)] bg-white rounded-2xl shadow-xl border border-zinc-200 p-2 z-50 text-xs animate-in fade-in-50 zoom-in-95 outline-none select-none flex flex-col"
+          className="w-80 max-w-[calc(100vw-24px)] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-2xl shadow-[var(--shadow-lg)] border border-[var(--border-subtle)] p-2 z-50 text-xs animate-dialog-in outline-none select-none flex flex-col"
         >
           {/* 搜索框 */}
           <div className="relative mb-2 shrink-0">
-            <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2 shrink-0 pointer-events-none" />
+            <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 shrink-0 pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="搜索模型 (如 claude, gemini, nova)..."
-              className="w-full bg-zinc-50 border border-zinc-200 rounded-xl pl-8 pr-7 py-1.5 text-xs text-zinc-800 placeholder:text-zinc-400 outline-none focus:bg-white focus:border-zinc-300 transition-colors"
+              className="w-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-xl pl-8 pr-7 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--border-strong)] transition-colors"
               onClick={(e) => e.stopPropagation()}
               onKeyDown={(e) => {
                 if (e.key !== 'Escape') e.stopPropagation();
@@ -152,7 +152,8 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 p-0.5"
+                aria-label="清空搜索"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] p-0.5 cursor-pointer"
               >
                 <X className="w-3 h-3" />
               </button>
@@ -160,11 +161,11 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
           </div>
 
           {/* 标题 */}
-          <div className="px-2 py-1 text-[11px] font-semibold text-zinc-400 uppercase tracking-wider flex items-center justify-between shrink-0 select-none">
+          <div className="px-2 py-1 text-[11px] font-semibold text-[var(--text-muted)] uppercase tracking-wider flex items-center justify-between shrink-0 select-none">
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="truncate">模型与思考深度</span>
               {searchQuery && (
-                <span className="font-normal lowercase text-[10px] text-zinc-400 shrink-0">
+                <span className="font-normal lowercase text-[10px] text-[var(--text-muted)] shrink-0">
                   ({filteredModels.length})
                 </span>
               )}
@@ -172,7 +173,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
             <button
               type="button"
               onClick={() => handleOpenChange(false)}
-              className="text-[11px] text-zinc-500 hover:text-zinc-800 font-medium normal-case tracking-normal cursor-pointer py-0.5 px-1.5 rounded hover:bg-zinc-100 transition-colors shrink-0 whitespace-nowrap"
+              className="text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] font-medium normal-case tracking-normal cursor-pointer py-0.5 px-1.5 rounded hover:bg-[var(--bg-hover)] transition-colors shrink-0 whitespace-nowrap"
             >
               完成
             </button>
@@ -181,7 +182,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
           {/* 模型列表 */}
           <div className="space-y-1 max-h-[min(380px,calc(100vh-180px))] overflow-y-auto overscroll-contain pr-0.5 mt-1">
             {filteredModels.length === 0 ? (
-              <div className="px-3 py-6 text-center text-zinc-400 text-xs">
+              <div className="px-3 py-6 text-center text-[var(--text-muted)] text-xs">
                 未找到匹配的模型
               </div>
             ) : (
@@ -200,10 +201,10 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
                     key={key}
                     className={`rounded-xl border transition-all duration-150 overflow-hidden ${
                       isSelected
-                        ? 'bg-zinc-50/90 border-zinc-200/90'
+                        ? 'bg-[var(--bg-active)] border-[var(--border-strong)]'
                         : isExpanded
-                        ? 'bg-zinc-50/40 border-zinc-200/60'
-                        : 'bg-transparent border-transparent hover:bg-zinc-50 hover:border-zinc-100'
+                        ? 'bg-[var(--bg-surface)] border-[var(--border-subtle)]'
+                        : 'bg-transparent border-transparent hover:bg-[var(--bg-hover)] hover:border-[var(--border-subtle)]'
                     }`}
                   >
                     {/* 卡片头部行：模型名称与展开箭头 */}
@@ -214,7 +215,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
                       <div className="flex items-center gap-2 min-w-0 flex-1 mr-1">
                           <span
                             className={`truncate text-xs ${
-                              isSelected ? 'font-semibold text-zinc-900' : 'text-zinc-700'
+                              isSelected ? 'font-semibold text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'
                             }`}
                             // Two providers may expose the same model name; the id's provider prefix is what tells
                             // them apart (`Grok 4.7（cpa）` vs `Grok 4.7（grok）`). The `provider` field cannot do it:
@@ -224,24 +225,24 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
                             {modelLabel(model)}
                           </span>
                         {isSelected && hasThinking && (
-                          <span className="text-[10px] px-1.5 py-0.2 rounded bg-zinc-200/70 text-zinc-700 font-medium whitespace-nowrap shrink-0">
+                          <span className="text-[10px] px-1.5 py-0.2 rounded bg-[var(--bg-surface-2)] text-[var(--text-secondary)] font-medium whitespace-nowrap shrink-0">
                             {formatThinkingLabel(currentThinking)}
                           </span>
                         )}
                       </div>
 
                       <div className="flex items-center gap-1 shrink-0 whitespace-nowrap">
-                        {isSelected && <Check className="w-3.5 h-3.5 text-zinc-900 shrink-0 mr-0.5" />}
+                        {isSelected && <Check className="w-3.5 h-3.5 text-[var(--accent-brand)] shrink-0 mr-0.5" />}
                         {hasThinking && (
                           <button
                             type="button"
                             onClick={(e) => handleToggleExpand(e, model)}
-                            className="p-1 rounded-lg text-zinc-400 hover:text-zinc-700 hover:bg-zinc-200/60 transition-colors cursor-pointer"
+                            className="p-1 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-2)] transition-colors cursor-pointer"
                             title={isExpanded ? '收起思考深度' : '展开思考深度'}
                           >
                             <ChevronDown
                               className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
-                                isExpanded ? 'rotate-180 text-zinc-700' : ''
+                                isExpanded ? 'rotate-180 text-[var(--text-primary)]' : ''
                               }`}
                             />
                           </button>
@@ -251,23 +252,23 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
 
                     {/* 内联折叠展开区：思考深度选项 */}
                     {hasThinking && isExpanded && (
-                      <div className="px-2.5 pt-1.5 pb-2.5 border-t border-zinc-200/60 bg-white/60 animate-in fade-in-50 duration-150">
+                      <div className="px-2.5 pt-1.5 pb-2.5 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 duration-150">
                         {/* 提示：若所请求的思考等级不被支持 */}
                         {isSelected && thinkingUnsupported && requestedThinking && (
-                          <div className="mb-2 rounded-lg bg-amber-50/90 border border-amber-200/70 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-800">
+                          <div className="mb-2 rounded-lg bg-amber-500/10 border border-amber-500/25 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-700 dark:text-amber-300">
                             当前模型不支持 <span className="font-semibold">{formatThinkingLabel(requestedThinking)}</span>，实际使用{' '}
                             <span className="font-semibold">{formatThinkingLabel(currentThinking)}</span>
                           </div>
                         )}
 
                         {/* 标题说明 */}
-                        <div className="flex items-center justify-between text-[11px] font-medium text-zinc-500 mb-1.5 select-none">
+                        <div className="flex items-center justify-between text-[11px] font-medium text-[var(--text-secondary)] mb-1.5 select-none">
                           <div className="flex items-center gap-1">
                             <Sparkles className="w-3 h-3 text-amber-500 shrink-0" />
                             <span className="whitespace-nowrap shrink-0">思考深度</span>
                           </div>
                           {isSelected && (
-                            <span className="text-[10.5px] text-zinc-400 whitespace-nowrap shrink-0">
+                            <span className="text-[10.5px] text-[var(--text-muted)] whitespace-nowrap shrink-0">
                               {THINKING_LABELS[currentThinking] ?? currentThinking}
                             </span>
                           )}
@@ -288,8 +289,8 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
                                 title={THINKING_LABELS[level] ?? level}
                                 className={`px-2.5 py-1 rounded-lg text-[11px] whitespace-nowrap shrink-0 cursor-pointer transition-all duration-150 ${
                                   isLevelActive
-                                    ? 'bg-zinc-900 text-white shadow-xs font-semibold'
-                                    : 'bg-white text-zinc-600 border border-zinc-200 hover:bg-zinc-100 hover:text-zinc-900 active:bg-zinc-200'
+                                    ? 'bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] shadow-xs font-semibold'
+                                    : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] active:bg-[var(--bg-active)]'
                                 }`}
                               >
                                 {formatThinkingLabel(level)}

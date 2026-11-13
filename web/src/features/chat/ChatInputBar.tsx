@@ -34,6 +34,11 @@ export interface ChatInputBarProps {
   onBeforeSend?: () => void;
   /** 打开设置的「模型厂商」页：没配模型时引导卡上的按钮用它（G-14）。 */
   onOpenProviders?: () => void;
+  /** 斜杠快捷命令回调 */
+  onSlashNewTopic?: () => void;
+  onSlashStopAll?: () => void;
+  onSlashSchedule?: () => void;
+  onSlashSettings?: () => void;
 }
 
 export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
@@ -46,6 +51,10 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
   onOpenLightbox,
   onBeforeSend,
   onOpenProviders,
+  onSlashNewTopic,
+  onSlashStopAll,
+  onSlashSchedule,
+  onSlashSettings,
 }) => {
   /**
    * 待发附件按 Bot 分开存（`Map<botId, 附件[]>`），见 `lib/pendingAttachments.ts`。
@@ -204,7 +213,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
           return (
             <li
               key={item.id}
-              className="flex items-center gap-1.5 max-w-full rounded-xl border border-zinc-200 bg-zinc-50 pl-1 pr-1 py-1"
+              className="flex items-center gap-1.5 max-w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] pl-1 pr-1.5 py-1"
             >
               {item.previewUrl ? (
                 <Hint label="点击查看大图">
@@ -231,14 +240,14 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
                   </button>
                 </Hint>
               ) : (
-                <span className="w-8 h-8 rounded-lg bg-zinc-200 text-zinc-500 flex items-center justify-center">
+                <span className="w-8 h-8 rounded-lg bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center">
                   <FileText className="w-3.5 h-3.5" />
                 </span>
               )}
-              <span className="truncate max-w-[160px] text-[11px] text-zinc-700">{item.file.name}</span>
+              <span className="truncate max-w-[160px] text-[11px] text-[var(--text-primary)]">{item.file.name}</span>
               {item.shrunk && (
                 <Hint label={`已自动等比压缩到 ${MAX_IMAGE_EDGE}px 以内`}>
-                  <span className="shrink-0 rounded-full bg-emerald-50 px-1 text-[10px] leading-4 text-emerald-700">
+                  <span className="shrink-0 rounded-full bg-emerald-500/12 px-1.5 text-[10px] leading-4 text-emerald-700 dark:text-emerald-300">
                     已压缩
                   </span>
                 </Hint>
@@ -246,7 +255,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
               <button
                 type="button"
                 onClick={() => removePending(item.id)}
-                className="w-5 h-5 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-200"
+                className="w-5 h-5 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
                 aria-label={`移除 ${item.file.name}`}
               >
                 <X className="w-3 h-3" />
@@ -278,6 +287,10 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
         attachments={attachmentsNode}
         modelsAvailable={availableModels.length > 0}
         onOpenProviders={onOpenProviders}
+        onSlashNewTopic={onSlashNewTopic}
+        onSlashStopAll={onSlashStopAll}
+        onSlashSchedule={onSlashSchedule}
+        onSlashSettings={onSlashSettings}
         modelSelector={
           <ModelSelector
             activeBot={activeBot}
@@ -287,8 +300,11 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
         }
       />
 
-      <div className="flex items-center justify-end text-[10.5px] text-zinc-400 px-2 sm:px-4 pt-1.5 select-none">
-        <span>
+      <div className="flex items-center justify-between text-[10.5px] text-[var(--text-muted)] px-2 sm:px-3 pt-1.5 select-none">
+        <span className="hidden sm:inline font-mono opacity-80">
+          输入 / 查看快捷指令
+        </span>
+        <span className="ml-auto">
           <span className="hidden sm:inline">
             {running
               ? 'Enter 排队，Shift+Enter 换行'

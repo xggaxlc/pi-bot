@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { AlertCircle, ChevronDown, History, RefreshCw } from 'lucide-react';
+import { cn } from '../../lib/utils';
 import type { Topic } from '../../types';
 
 export interface TopicsPanelData {
@@ -46,33 +47,33 @@ export const TopicList: React.FC<TopicListProps> = ({
   const shown = topics.slice(0, rowLimit);
 
   return (
-    <div className="min-w-0 overflow-hidden rounded-xl border border-zinc-200/70 bg-white">
+    <div className="min-w-0 overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
       <button
         type="button"
         onClick={() => setOpen((prev) => !prev)}
         aria-expanded={open}
-        className="flex w-full min-w-0 items-center gap-1.5 px-2.5 py-2 text-[11px] text-zinc-500 transition-colors hover:bg-zinc-50"
+        className="flex w-full min-w-0 items-center gap-1.5 px-2.5 py-2 text-[11px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] cursor-pointer"
       >
-        <History className="h-3 w-3 flex-shrink-0 text-zinc-400" />
+        <History className="h-3 w-3 flex-shrink-0 text-[var(--text-muted)]" />
         <span className="min-w-0 flex-1 truncate text-left font-medium">历史话题</span>
-        <span className="flex-shrink-0 rounded-full bg-zinc-100 px-1.5 py-0.5 text-[10px] tabular-nums text-zinc-600">
+        <span className="flex-shrink-0 rounded-full bg-[var(--bg-surface-2)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]">
           {topics.length}
         </span>
         <ChevronDown
-          className={`h-3 w-3 flex-shrink-0 text-zinc-400 transition-transform ${open ? 'rotate-180' : ''}`}
+          className={cn('h-3 w-3 flex-shrink-0 text-[var(--text-muted)] transition-transform', open && 'rotate-180')}
         />
       </button>
 
       {open && (
-        <div className="space-y-0.5 border-t border-zinc-100 px-1 py-1">
+        <div className="space-y-0.5 border-t border-[var(--border-subtle)] px-1 py-1">
           {loading && topics.length === 0 ? (
             <div className="space-y-1 px-1 py-1">
               {[0, 1, 2].map((row) => (
-                <div key={row} className="h-8 animate-pulse rounded-lg bg-zinc-100" />
+                <div key={row} className="h-8 animate-pulse rounded-[var(--radius-sm)] bg-[var(--bg-surface-2)]" />
               ))}
             </div>
           ) : error ? (
-            <div className="flex min-w-0 flex-col items-start gap-1 px-1.5 py-1.5 text-[10.5px] text-red-600">
+            <div className="flex min-w-0 flex-col items-start gap-1 px-1.5 py-1.5 text-[10.5px] text-rose-600 dark:text-rose-400">
               <span className="inline-flex min-w-0 items-center gap-1">
                 <AlertCircle className="h-3 w-3 flex-shrink-0" />
                 话题列表加载失败
@@ -80,14 +81,14 @@ export const TopicList: React.FC<TopicListProps> = ({
               <button
                 type="button"
                 onClick={onReload}
-                className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 px-2 py-0.5 text-[10.5px] text-zinc-700 hover:bg-zinc-100"
+                className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
               >
                 <RefreshCw className="h-2.5 w-2.5" />
                 重试
               </button>
             </div>
           ) : shown.length === 0 ? (
-            <p className="px-1.5 py-2 text-center text-[10.5px] text-zinc-400">还没有历史话题</p>
+            <p className="px-1.5 py-2 text-center text-[10.5px] text-[var(--text-muted)]">还没有历史话题</p>
           ) : (
             <>
               {shown.map((topic) => {
@@ -101,29 +102,30 @@ export const TopicList: React.FC<TopicListProps> = ({
                       if (!topic.isCurrent) onOpenTopic(topic);
                     }}
                     title={topic.preview || `话题 ${topic.index}`}
-                    className={`flex w-full min-w-0 flex-col gap-0.5 rounded-lg px-1.5 py-1 text-left text-[11px] transition-colors ${
+                    className={cn(
+                      'flex w-full min-w-0 flex-col gap-0.5 rounded-[var(--radius-sm)] px-1.5 py-1 text-left text-[11px] transition-colors',
                       topic.isCurrent
-                        ? 'cursor-default bg-emerald-50/60 text-zinc-500'
-                        : 'cursor-pointer text-zinc-600 hover:bg-zinc-50'
-                    }`}
+                        ? 'cursor-default bg-[var(--accent-brand-soft)] text-[var(--text-secondary)]'
+                        : 'cursor-pointer text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',
+                    )}
                   >
                     <span className="flex w-full min-w-0 items-center gap-1">
-                      <span className="flex-shrink-0 font-mono text-[10px] tabular-nums text-zinc-400">
+                      <span className="flex-shrink-0 font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
                         #{topic.index}
                       </span>
                       {topic.isCurrent && (
-                        <span className="flex-shrink-0 rounded-full bg-emerald-100 px-1 py-px text-[9px] font-medium text-emerald-700">
+                        <span className="flex-shrink-0 rounded-full bg-[var(--accent-brand-soft)] px-1.5 py-px text-[9px] font-medium text-[var(--accent-brand)]">
                           当前
                         </span>
                       )}
                       {stamp && (
-                        <span className="flex-shrink-0 text-[9.5px] tabular-nums text-zinc-400">{stamp}</span>
+                        <span className="flex-shrink-0 text-[9.5px] tabular-nums text-[var(--text-muted)]">{stamp}</span>
                       )}
-                      <span className="ml-auto flex-shrink-0 text-[9.5px] tabular-nums text-zinc-400">
+                      <span className="ml-auto flex-shrink-0 text-[9.5px] tabular-nums text-[var(--text-muted)]">
                         {topic.entryCount} 条
                       </span>
                     </span>
-                    <span className="w-full min-w-0 truncate text-[10.5px] text-zinc-500">
+                    <span className="w-full min-w-0 truncate text-[10.5px] text-[var(--text-secondary)]">
                       {topic.preview || '（无预览）'}
                     </span>
                   </button>
@@ -134,13 +136,13 @@ export const TopicList: React.FC<TopicListProps> = ({
                 <button
                   type="button"
                   onClick={() => setRowLimit(topics.length)}
-                  className="w-full rounded-lg px-1.5 py-1 text-left text-[10.5px] text-zinc-500 hover:bg-zinc-50"
+                  className="w-full rounded-[var(--radius-sm)] px-1.5 py-1 text-left text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                 >
                   显示更多（还有 {topics.length - rowLimit} 条）
                 </button>
               )}
 
-              {truncated && <p className="px-1.5 py-1 text-[10px] text-zinc-400">更早的话题未列出</p>}
+              {truncated && <p className="px-1.5 py-1 text-[10px] text-[var(--text-muted)]">更早的话题未列出</p>}
             </>
           )}
         </div>

@@ -1,6 +1,7 @@
 import React from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { ChevronDown, MoreVertical, Pencil, Pin, PinOff, Trash2 } from 'lucide-react';
+import { cn } from '../../lib/utils';
 import { BotGroup } from '../../types';
 import { formatUnreadCount } from './sidebarHelpers';
 
@@ -32,26 +33,25 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
 
   return (
     <div className="space-y-1">
-      <div className="w-full flex items-center justify-between px-2.5 py-1 text-xs font-semibold text-zinc-500 hover:text-zinc-800 transition-colors group">
+      <div className="w-full flex items-center justify-between px-2 py-1 text-[11px] font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors group">
         <button
           type="button"
           onClick={onToggleCollapse}
           className="flex items-center gap-1.5 flex-1 min-w-0 text-left cursor-pointer"
         >
-          {group.pinned && <Pin className="w-3.5 h-3.5 text-amber-500 fill-amber-500 shrink-0" />}
-          <span className="truncate">{group.name}</span>
+          {group.pinned && <Pin className="w-3 h-3 text-amber-500 fill-amber-500 shrink-0" />}
+          <span className="truncate tracking-wide">{group.name}</span>
           {groupUnread > 0 && (
-            // 与 Bot 行徽标同款（rose 底白字圆角），字号/高度适配标题行；aria-label + title 兜底读屏与长按提示。
             <span
               role="status"
               aria-label={groupUnreadLabel}
               title={groupUnreadLabel}
-              className="min-w-[14px] h-[15px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-semibold leading-[15px] text-center tabular-nums shrink-0"
+              className="min-w-[15px] h-[15px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-semibold leading-[15px] text-center tabular-nums shrink-0"
             >
               {formatUnreadCount(groupUnread)}
             </span>
           )}
-          <span className="text-[10px] text-zinc-400 font-normal">{botCount}</span>
+          <span className="text-[10px] text-[var(--text-muted)] font-normal tabular-nums">{botCount}</span>
         </button>
 
         <div className="flex items-center gap-0.5">
@@ -61,7 +61,7 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
                 aria-label="分组操作"
                 title="分组操作"
                 type="button"
-                className="w-5 h-5 rounded-md flex items-center justify-center opacity-0 group-hover:opacity-100 hover:bg-zinc-200/80 text-zinc-400 hover:text-zinc-700 transition-all cursor-pointer"
+                className="w-5 h-5 rounded-[var(--radius-xs)] flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-all cursor-pointer"
               >
                 <MoreVertical className="w-3 h-3" />
               </button>
@@ -70,11 +70,11 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
               <DropdownMenu.Content
                 align="end"
                 sideOffset={4}
-                className="w-36 bg-white rounded-xl shadow-xl border border-zinc-200 p-1 z-50 text-xs animate-in fade-in-50 zoom-in-95 outline-none select-none"
+                className="w-36 bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-md)] shadow-lg border border-[var(--border-subtle)] p-1 z-50 text-xs animate-in fade-in outline-none select-none"
               >
                 <DropdownMenu.Item
                   onClick={onTogglePin}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg cursor-pointer hover:bg-zinc-50 text-zinc-700 outline-none"
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] cursor-pointer hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] outline-none"
                 >
                   {group.pinned ? (
                     <>
@@ -83,7 +83,7 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
                     </>
                   ) : (
                     <>
-                      <Pin className="w-3.5 h-3.5 text-zinc-400" />
+                      <Pin className="w-3.5 h-3.5 text-[var(--text-muted)]" />
                       <span>置顶分组</span>
                     </>
                   )}
@@ -92,9 +92,9 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
                 {onRename && (
                   <DropdownMenu.Item
                     onClick={onRename}
-                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg cursor-pointer hover:bg-zinc-50 text-zinc-700 outline-none"
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] cursor-pointer hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] outline-none"
                   >
-                    <Pencil className="w-3.5 h-3.5 text-zinc-400" />
+                    <Pencil className="w-3.5 h-3.5 text-[var(--text-muted)]" />
                     <span>重命名分组</span>
                   </DropdownMenu.Item>
                 )}
@@ -102,7 +102,7 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
                 {onDelete && (
                   <DropdownMenu.Item
                     onClick={onDelete}
-                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg cursor-pointer hover:bg-red-50 text-red-600 outline-none"
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] cursor-pointer hover:bg-rose-500/10 text-rose-600 dark:text-rose-400 outline-none"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     <span>删除分组</span>
@@ -115,9 +115,10 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
           <button
             type="button"
             onClick={onToggleCollapse}
-            className="p-0.5 text-zinc-400 hover:text-zinc-600 cursor-pointer"
+            aria-label={isCollapsed ? `展开 ${group.name}` : `折叠 ${group.name}`}
+            className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
           >
-            <ChevronDown className={`w-3.5 h-3.5 transition-transform ${isCollapsed ? '-rotate-90' : ''}`} />
+            <ChevronDown className={cn('w-3.5 h-3.5 transition-transform', isCollapsed && '-rotate-90')} />
           </button>
         </div>
       </div>
@@ -125,7 +126,7 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
       {!isCollapsed && (
         <div className="space-y-0.5">
           {botCount === 0 ? (
-            <div className="px-3 py-2 text-[11px] text-zinc-400 italic">
+            <div className="px-3 py-2 text-[11px] text-[var(--text-muted)] italic">
               暂无智能体（可通过右上角菜单移入）
             </div>
           ) : (

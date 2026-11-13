@@ -43,19 +43,19 @@ export interface ScheduleTableViewProps {
 }
 
 const STATE_BADGE: Record<string, string> = {
-  执行中: 'bg-blue-50 text-blue-700 border-blue-200/70',
-  启用中: 'bg-emerald-50 text-emerald-700 border-emerald-200/70',
+  执行中: 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/25',
+  启用中: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/25',
 };
 
 const META_ROW = 'flex items-center justify-between gap-2 tabular-nums';
 const ACTION_BUTTON =
-  'inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[10.5px] font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0';
+  'inline-flex items-center gap-1 rounded-[var(--radius-md)] px-2 py-1 text-[10.5px] font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0';
 
 /** 一行「标签 + 值」（下次触发 / 上次执行 / 累计次数）。 */
 const Meta: React.FC<{ label: string; value: string; testId?: string }> = ({ label, value, testId }) => (
   <div className={META_ROW} data-testid={testId}>
-    <span className="flex-shrink-0 text-zinc-400">{label}</span>
-    <span className="truncate text-zinc-700 font-medium">{value}</span>
+    <span className="flex-shrink-0 text-[var(--text-muted)]">{label}</span>
+    <span className="truncate text-[var(--text-primary)] font-medium">{value}</span>
   </div>
 );
 
@@ -63,21 +63,21 @@ const Meta: React.FC<{ label: string; value: string; testId?: string }> = ({ lab
 const RunsList: React.FC<{ entry?: ScheduleRunsEntry; timezone: string }> = ({ entry, timezone }) => {
   if (!entry || entry.status === 'loading') {
     return (
-      <p className="text-[10.5px] text-zinc-400" data-testid="schedule-runs-loading">
+      <p className="text-[10.5px] text-[var(--text-muted)]" data-testid="schedule-runs-loading">
         正在读运行记录…
       </p>
     );
   }
   if (entry.status === 'error') {
     return (
-      <p role="alert" className="text-[10.5px] text-rose-600" data-testid="schedule-runs-error">
+      <p role="alert" className="text-[10.5px] text-rose-600 dark:text-rose-400" data-testid="schedule-runs-error">
         {entry.error}
       </p>
     );
   }
   if (entry.runs.length === 0) {
     return (
-      <p className="text-[10.5px] text-zinc-400" data-testid="schedule-runs-empty">
+      <p className="text-[10.5px] text-[var(--text-muted)]" data-testid="schedule-runs-empty">
         还没有运行记录。
       </p>
     );
@@ -88,11 +88,11 @@ const RunsList: React.FC<{ entry?: ScheduleRunsEntry; timezone: string }> = ({ e
         const failed = run.status === 'failed' || run.status === 'timeout';
         return (
           <li key={run.id} className="flex items-center justify-between gap-2 text-[10.5px] tabular-nums">
-            <span className="truncate text-zinc-600">
+            <span className="truncate text-[var(--text-secondary)]">
               {formatScheduleTime(run.scheduledAt ?? run.startedAt, timezone) || '时间未知'}
-              <span className="ml-1 text-[9.5px] text-zinc-400">{run.trigger === 'manual' ? '手动' : '定时'}</span>
+              <span className="ml-1 text-[9.5px] text-[var(--text-muted)]">{run.trigger === 'manual' ? '手动' : '定时'}</span>
             </span>
-            <span className={failed ? 'text-rose-600' : 'text-zinc-500'}>
+            <span className={failed ? 'text-rose-600 dark:text-rose-400' : 'text-[var(--text-muted)]'}>
               {reportStatusLabel(run.status)}
               {run.status === 'skipped' ? `（${skipReasonLabel(run.skipReason)}）` : ''}
             </span>
@@ -117,15 +117,15 @@ export const ScheduleTableView: React.FC<ScheduleTableViewProps> = ({
     <div className="space-y-3" data-testid="schedule-section">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <h3 className="font-medium text-zinc-800">定时任务</h3>
-          <p className="mt-1 text-[11px] text-zinc-400 leading-relaxed">
+          <h3 className="text-xs font-semibold text-[var(--text-primary)]">定时任务</h3>
+          <p className="mt-1 text-[11px] text-[var(--text-muted)] leading-relaxed">
             所有 Bot 的计划都在这里。暂停只停自动触发，不影响「立即运行」；运行记录在展开时才读。
           </p>
         </div>
         <button
           type="button"
           onClick={() => onReload?.()}
-          className="flex shrink-0 items-center gap-1 rounded-lg border border-zinc-200 px-2 py-1 text-[11px] text-zinc-600 hover:bg-zinc-50"
+          className="flex shrink-0 items-center gap-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
         >
           <RefreshCw className="h-3 w-3" />
           刷新
@@ -133,20 +133,20 @@ export const ScheduleTableView: React.FC<ScheduleTableViewProps> = ({
       </div>
 
       {state.status === 'loading' ? (
-        <p className="text-[11px] text-zinc-400" data-testid="schedule-loading">
+        <p className="text-[11px] text-[var(--text-muted)]" data-testid="schedule-loading">
           正在读定时任务…
         </p>
       ) : state.status === 'error' ? (
         <div className="flex items-start gap-1.5" data-testid="schedule-error">
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-rose-500" />
           <div className="min-w-0">
-            <p role="alert" className="text-[11px] leading-relaxed text-rose-600">
+            <p role="alert" className="text-[11px] leading-relaxed text-rose-600 dark:text-rose-400">
               {state.listError}
             </p>
             <button
               type="button"
               onClick={() => onReload?.()}
-              className="mt-1 rounded-lg border border-zinc-200 px-2 py-0.5 text-[10.5px] text-zinc-700 hover:bg-zinc-50"
+              className="mt-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[10.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
             >
               重新读取
             </button>
@@ -154,17 +154,17 @@ export const ScheduleTableView: React.FC<ScheduleTableViewProps> = ({
         </div>
       ) : state.plans.length === 0 ? (
         <div
-          className="flex flex-col items-center rounded-xl border border-dashed border-zinc-200 bg-zinc-50/60 px-3 py-4 text-center"
+          className="flex flex-col items-center rounded-[var(--radius-lg)] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-5 text-center"
           data-testid="schedule-empty"
         >
-          <CalendarClock className="mb-1 h-5 w-5 text-zinc-300" />
-          <p className="text-xs font-medium text-zinc-600">还没有任何定时计划。</p>
-          <p className="mt-0.5 text-[10.5px] leading-relaxed text-zinc-400">
+          <CalendarClock className="mb-1 h-5 w-5 text-[var(--text-muted)] opacity-60" />
+          <p className="text-xs font-medium text-[var(--text-secondary)]">还没有任何定时计划。</p>
+          <p className="mt-0.5 text-[10.5px] leading-relaxed text-[var(--text-muted)]">
             在侧栏 Bot 的「定时任务」里点「新建」，或直接在聊天里说「每天早上 9 点帮我巡检并汇报」。
           </p>
         </div>
       ) : (
-        <div className="space-y-2" data-testid="schedule-list">
+        <div className="space-y-2.5" data-testid="schedule-list">
           {state.plans.map((plan) => (
             <ScheduleRow
               key={plan.id}
@@ -198,49 +198,51 @@ const ScheduleRow: React.FC<{
   const status = scheduleStateLabel(plan);
   return (
     <div
-      className={`space-y-1.5 rounded-xl border p-2.5 ${
-        plan.enabled ? 'border-zinc-200 bg-white' : 'border-zinc-200/60 bg-zinc-50/70'
+      className={`space-y-2 rounded-[var(--radius-lg)] border p-3 shadow-[var(--shadow-xs)] ${
+        plan.enabled
+          ? 'border-[var(--border-subtle)] bg-[var(--bg-elevated)]'
+          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]'
       }`}
       data-testid="schedule-row"
     >
       <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0 space-y-0.5">
+        <div className="min-w-0 space-y-1">
           <div className="flex items-center gap-1.5">
-            <span className="truncate text-xs font-medium text-zinc-900">{plan.title}</span>
-            <span className="shrink-0 rounded bg-zinc-100 px-1 py-0.5 text-[9.5px] text-zinc-500">{botName}</span>
+            <span className="truncate text-xs font-medium text-[var(--text-primary)]">{plan.title}</span>
+            <span className="shrink-0 rounded bg-[var(--bg-surface-2)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-secondary)]">{botName}</span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
-            <span className="rounded bg-zinc-100/90 px-1.5 py-0.5 font-medium text-zinc-700">
+            <span className="rounded bg-[var(--bg-surface-2)] px-1.5 py-0.5 font-medium text-[var(--text-secondary)]">
               {plan.scheduleSummary}
             </span>
             {plan.kind === 'cron' && (
-              <span className="font-mono text-[10px] text-zinc-400">{plan.cronExpr}</span>
+              <span className="font-mono text-[10px] text-[var(--text-muted)]">{plan.cronExpr}</span>
             )}
-            <span className="text-[10px] text-zinc-400">{scheduleDeliverLabel(plan.deliver)}</span>
+            <span className="text-[10px] text-[var(--text-muted)]">{scheduleDeliverLabel(plan.deliver)}</span>
           </div>
         </div>
         <span
-          className={`shrink-0 whitespace-nowrap rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${
-            STATE_BADGE[status] ?? 'border-zinc-200/60 bg-zinc-100 text-zinc-500'
+          className={`shrink-0 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+            STATE_BADGE[status] ?? 'border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-muted)]'
           }`}
         >
           {status}
         </span>
       </div>
 
-      <div className="space-y-0.5 rounded-lg border border-zinc-100 bg-zinc-50/90 px-2 py-1.5 text-[10.5px]">
+      <div className="space-y-0.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[10.5px]">
         <Meta label="下次触发" value={scheduleNextLabel(plan)} testId="schedule-next" />
         <Meta label="上次执行" value={scheduleLastLabel(plan)} testId="schedule-last" />
         <Meta label="累计次数" value={`${plan.runCount} 次`} testId="schedule-count" />
       </div>
 
-      <div className="flex items-center justify-between gap-2 border-t border-zinc-100 pt-1.5">
+      <div className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2">
         <div className="flex items-center gap-1">
           <button
             type="button"
             disabled={busy}
             onClick={() => onAction?.(plan.id, plan.enabled ? 'pause' : 'resume')}
-            className={`${ACTION_BUTTON} text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900`}
+            className={`${ACTION_BUTTON} text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]`}
             data-testid="schedule-toggle"
           >
             {plan.enabled ? <Pause className="h-2.5 w-2.5" /> : <Play className="h-2.5 w-2.5" />}
@@ -250,7 +252,7 @@ const ScheduleRow: React.FC<{
             type="button"
             disabled={busy}
             onClick={() => onAction?.(plan.id, 'run')}
-            className={`${ACTION_BUTTON} bg-zinc-100 text-zinc-700 hover:bg-zinc-200/80`}
+            className={`${ACTION_BUTTON} bg-[var(--bg-surface-2)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]`}
             data-testid="schedule-run"
           >
             <RefreshCw className="h-2.5 w-2.5" />
@@ -261,7 +263,7 @@ const ScheduleRow: React.FC<{
           type="button"
           onClick={() => onToggleRuns?.(plan.id)}
           aria-expanded={expanded}
-          className="inline-flex shrink-0 items-center gap-1 rounded-lg px-1.5 py-1 text-[10.5px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800"
+          className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-md)] px-2 py-1 text-[10.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
           data-testid="schedule-runs-toggle"
         >
           <History className="h-3 w-3" />
@@ -271,13 +273,13 @@ const ScheduleRow: React.FC<{
       </div>
 
       {actionError && (
-        <p role="alert" className="text-[10.5px] leading-relaxed text-rose-600" data-testid="schedule-action-error">
+        <p role="alert" className="text-[10.5px] leading-relaxed text-rose-600 dark:text-rose-400" data-testid="schedule-action-error">
           {actionError}
         </p>
       )}
 
       {expanded && (
-        <div className="rounded-lg border border-zinc-100 bg-white px-2 py-1.5">
+        <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2">
           <RunsList entry={runs} timezone={plan.timezone} />
         </div>
       )}

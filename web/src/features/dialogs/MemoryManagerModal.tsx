@@ -1,6 +1,7 @@
 import React from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { AlertCircle } from 'lucide-react';
+import { cn } from '../../lib/utils';
 import type { BotConfig } from '../../types';
 import { ConfirmDialog } from './ConfirmDialog';
 import { MemoryCapacityTabs } from './memory/MemoryCapacityTabs';
@@ -31,8 +32,14 @@ export const MemoryManagerModal: React.FC<MemoryManagerModalProps> = ({
     <>
       <Dialog.Root open={open} onOpenChange={onOpenChange}>
         <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 overscroll-contain animate-in fade-in duration-150" />
-          <Dialog.Content className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[96vw] sm:w-[95vw] max-w-3xl h-[90dvh] sm:h-[84dvh] bg-white rounded-2xl shadow-2xl border border-zinc-200/90 z-50 flex flex-col overflow-hidden overscroll-contain animate-in zoom-in-95 duration-150 focus:outline-none">
+          <Dialog.Overlay className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 overscroll-contain animate-in fade-in" />
+          <Dialog.Content
+            className={cn(
+              'fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[96vw] sm:w-[95vw] max-w-3xl h-[90dvh] sm:h-[84dvh]',
+              'max-sm:top-auto max-sm:bottom-0 max-sm:translate-y-0 max-sm:w-full max-sm:rounded-b-none max-sm:rounded-t-[var(--radius-xl)]',
+              'bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] shadow-lg border border-[var(--border-subtle)] z-50 flex flex-col overflow-hidden overscroll-contain animate-dialog-in focus:outline-none',
+            )}
+          >
             <MemoryModalHeader
               botName={activeBot.name}
               scope={m.scope}
@@ -63,7 +70,7 @@ export const MemoryManagerModal: React.FC<MemoryManagerModalProps> = ({
             />
 
             {m.loadError ? (
-              <div className="p-6 flex items-center gap-2 text-xs text-rose-600">
+              <div className="p-6 flex items-center gap-2 text-xs text-rose-600 dark:text-rose-400">
                 <AlertCircle className="size-4 shrink-0" />
                 <span>{m.loadError}</span>
               </div>

@@ -29,12 +29,12 @@ export const HandoffInstructionBar: React.FC<HandoffInstructionBarProps> = ({
   onSend,
   onCancel,
 }) => (
-  <div className="border-t border-zinc-200/80 bg-white/95 backdrop-blur-xs p-3 sm:p-4 select-none">
+  <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-xs p-3 sm:p-4 select-none">
     <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
       {/* 追加输入框：移动端排在上方独占整行，桌面端位于中间 flex-1 */}
       {subagent ? (
         <div className="order-1 sm:order-2 flex-1 relative min-w-0 w-full">
-          <p className="rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-xs text-zinc-500">
+          <p className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)]">
             私有分身不可追加指示。需要改方向就中止它，再开一个新的。
           </p>
         </div>
@@ -52,7 +52,7 @@ export const HandoffInstructionBar: React.FC<HandoffInstructionBarProps> = ({
                 ? '追加补充要求或纠偏指示 (Enter 发送, Shift+Enter 换行)…'
                 : '当前任务已完结，不可再追加指示'
             }
-            className="w-full resize-none rounded-xl border border-zinc-200 bg-white px-3.5 py-2.5 text-xs text-zinc-800 placeholder-zinc-400 focus:border-zinc-400 focus:outline-none focus:ring-1 focus:ring-zinc-400 disabled:bg-zinc-50 disabled:text-zinc-400 transition-all max-h-24 overflow-y-auto"
+            className="w-full resize-none rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-brand)]/25 disabled:bg-[var(--bg-surface-2)] disabled:text-[var(--text-muted)] transition-all max-h-24 overflow-y-auto"
           />
         </div>
       )}
@@ -65,7 +65,7 @@ export const HandoffInstructionBar: React.FC<HandoffInstructionBarProps> = ({
             type="button"
             disabled={cancelling}
             onClick={onCancel}
-            className="h-10 px-3.5 rounded-xl border border-rose-200/80 bg-rose-50 hover:bg-rose-100 text-rose-600 hover:text-rose-700 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 disabled:opacity-50 sm:order-1"
+            className="h-10 px-3.5 rounded-[var(--radius-md)] border border-rose-500/25 bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 disabled:opacity-50 sm:order-1"
             title="立即中止当前任务或分身"
           >
             {cancelling ? (
@@ -76,7 +76,7 @@ export const HandoffInstructionBar: React.FC<HandoffInstructionBarProps> = ({
             <span>立即中止</span>
           </button>
         ) : (
-          <div className="h-10 px-3 rounded-xl border border-zinc-200/70 bg-zinc-50 text-zinc-400 text-xs font-medium flex items-center gap-1.5 shrink-0 sm:order-1">
+          <div className="h-10 px-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-muted)] text-xs font-medium flex items-center gap-1.5 shrink-0 sm:order-1">
             <CheckCircle2 className="w-3.5 h-3.5" />
             <span>任务已完结</span>
           </div>
@@ -87,7 +87,7 @@ export const HandoffInstructionBar: React.FC<HandoffInstructionBarProps> = ({
           type="button"
           disabled={subagent || !isActive || sending || !instructionText.trim()}
           onClick={onSend}
-          className="h-10 px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:bg-zinc-200 disabled:text-zinc-400 disabled:cursor-not-allowed shrink-0 sm:order-3"
+          className="h-10 px-4 rounded-[var(--radius-md)] bg-[var(--accent-brand)] hover:brightness-110 text-[var(--accent-brand-fg)] text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer disabled:bg-[var(--bg-surface-2)] disabled:text-[var(--text-muted)] disabled:cursor-not-allowed shrink-0 sm:order-3"
         >
           {sending ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -100,7 +100,7 @@ export const HandoffInstructionBar: React.FC<HandoffInstructionBarProps> = ({
     </div>
 
     {actionError && (
-      <p className="mt-1.5 text-[11px] text-rose-500 flex items-center gap-1">
+      <p className="mt-1.5 text-[11px] text-rose-600 dark:text-rose-400 flex items-center gap-1">
         <AlertCircle className="w-3 h-3 shrink-0" />
         <span>{actionError}</span>
       </p>

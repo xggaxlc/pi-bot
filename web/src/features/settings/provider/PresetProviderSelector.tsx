@@ -13,12 +13,12 @@ export const ProviderModeTabs: React.FC<ProviderModeTabsProps> = ({
   onSelectPresetMode,
   onSelectCustomMode,
 }) => (
-  <div className="flex items-center p-1 bg-zinc-100 rounded-xl">
+  <div className="flex items-center p-1 bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] rounded-xl">
     <button
       type="button"
       onClick={onSelectPresetMode}
       className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-medium transition-all flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
-        mode === 'preset' ? 'bg-white text-zinc-900 shadow-2xs' : 'text-zinc-600 hover:text-zinc-900'
+        mode === 'preset' ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-xs)]' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
       }`}
     >
       <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0" />
@@ -28,7 +28,7 @@ export const ProviderModeTabs: React.FC<ProviderModeTabsProps> = ({
       type="button"
       onClick={onSelectCustomMode}
       className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-medium transition-all flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
-        mode === 'custom' ? 'bg-white text-zinc-900 shadow-2xs' : 'text-zinc-600 hover:text-zinc-900'
+        mode === 'custom' ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-xs)]' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
       }`}
     >
       <Server className="w-3.5 h-3.5 text-purple-500 shrink-0" />
@@ -56,19 +56,19 @@ export const PresetProviderSelector: React.FC<PresetProviderSelectorProps> = ({
 }) => (
   <div className="space-y-2.5">
     <div className="relative">
-      <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+      <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
       <input
         type="text"
         value={searchQuery}
         onChange={(e) => onSearchChange(e.target.value)}
         placeholder="即时搜索厂商（如 DeepSeek, Claude, Gemini, 通义千问, Groq）..."
-        className="w-full h-8 pl-8 pr-8 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-400 focus:ring-1 focus:ring-zinc-200 transition-all"
+        className="w-full h-8 pl-8 pr-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] transition-all"
       />
       {searchQuery && (
         <button
           type="button"
           onClick={() => onSearchChange('')}
-          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 p-0.5"
+          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] p-0.5 cursor-pointer"
         >
           <X className="w-3.5 h-3.5" />
         </button>
@@ -76,7 +76,7 @@ export const PresetProviderSelector: React.FC<PresetProviderSelectorProps> = ({
     </div>
 
     {filteredPresets.length > 0 ? (
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto p-0.5 border border-zinc-100 rounded-xl bg-zinc-50/50">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto p-1 border border-[var(--border-subtle)] rounded-xl bg-[var(--bg-surface-2)]">
         {filteredPresets.map((preset) => {
           const isSelected = selectedPreset?.id === preset.id;
           return (
@@ -84,22 +84,22 @@ export const PresetProviderSelector: React.FC<PresetProviderSelectorProps> = ({
               key={preset.id}
               type="button"
               onClick={() => onSelectPreset(preset)}
-              className={`text-left p-2 rounded-lg border transition-all flex flex-col justify-between ${
+              className={`text-left p-2 rounded-lg border transition-all flex flex-col justify-between cursor-pointer ${
                 isSelected
-                  ? 'bg-white border-zinc-900 ring-1 ring-zinc-900 shadow-2xs'
-                  : 'bg-white/80 border-zinc-200/80 hover:border-zinc-300 hover:bg-white'
+                  ? 'bg-[var(--bg-surface)] border-[var(--accent-brand)] ring-1 ring-[var(--accent-brand)] shadow-[var(--shadow-xs)]'
+                  : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
               }`}
             >
               <div className="flex items-center justify-between gap-1 w-full">
-                <span className="font-semibold text-zinc-900 text-xs truncate">{preset.name}</span>
-                <span className="px-1 py-0.2 rounded text-[9.5px] bg-zinc-100 text-zinc-600 font-mono shrink-0 whitespace-nowrap">
+                <span className="font-semibold text-[var(--text-primary)] text-xs truncate">{preset.name}</span>
+                <span className="px-1 py-0.2 rounded text-[9.5px] bg-[var(--bg-surface-2)] text-[var(--text-secondary)] font-mono shrink-0 whitespace-nowrap">
                   {preset.id}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-1 mt-1 w-full">
-                <span className="text-[10.5px] text-zinc-500 truncate whitespace-nowrap">{preset.tag}</span>
+                <span className="text-[10.5px] text-[var(--text-muted)] truncate whitespace-nowrap">{preset.tag}</span>
                 {isSelected && (
-                  <span className="w-3.5 h-3.5 rounded-full bg-zinc-900 text-white flex items-center justify-center shrink-0">
+                  <span className="w-3.5 h-3.5 rounded-full bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] flex items-center justify-center shrink-0">
                     <Check className="w-2.5 h-2.5" />
                   </span>
                 )}
@@ -109,14 +109,14 @@ export const PresetProviderSelector: React.FC<PresetProviderSelectorProps> = ({
         })}
       </div>
     ) : (
-      <div className="p-4 rounded-xl border border-dashed border-zinc-200 bg-zinc-50 text-center space-y-2">
-        <p className="text-zinc-500 text-xs">
-          未找到与「<span className="text-zinc-800 font-medium">{searchQuery}</span>」匹配的预设厂商
+      <div className="p-4 rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-center space-y-2">
+        <p className="text-[var(--text-muted)] text-xs">
+          未找到与「<span className="text-[var(--text-primary)] font-medium">{searchQuery}</span>」匹配的预设厂商
         </p>
         <button
           type="button"
           onClick={() => onSwitchToCustom(searchQuery)}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 transition-colors shadow-2xs whitespace-nowrap shrink-0 cursor-pointer"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 transition-opacity shadow-[var(--shadow-xs)] whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5 shrink-0" />
           <span>切换为「自定义端点 / Ollama」接入</span>
@@ -125,17 +125,17 @@ export const PresetProviderSelector: React.FC<PresetProviderSelectorProps> = ({
     )}
 
     {selectedPreset && (
-      <div className="px-3 py-2 rounded-xl bg-zinc-50 border border-zinc-200/80 flex items-center justify-between gap-2">
+      <div className="px-3 py-2 rounded-xl bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] flex items-center justify-between gap-2">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
-            <span className="font-semibold text-zinc-900 text-xs whitespace-nowrap">
+            <span className="font-semibold text-[var(--text-primary)] text-xs whitespace-nowrap">
               已选厂商：{selectedPreset.name}
             </span>
-            <span className="px-1.5 py-0.2 rounded text-[10px] bg-sky-50 text-sky-700 border border-sky-100 font-medium whitespace-nowrap shrink-0">
+            <span className="px-1.5 py-0.2 rounded text-[10px] bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200/60 dark:border-sky-800/60 font-medium whitespace-nowrap shrink-0">
               {selectedPreset.tag}
             </span>
           </div>
-          <p className="text-[11px] text-zinc-500 truncate mt-0.5">{selectedPreset.description}</p>
+          <p className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">{selectedPreset.description}</p>
         </div>
       </div>
     )}

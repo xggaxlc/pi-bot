@@ -1,8 +1,8 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { SendMode } from '../../types';
 import { FILE_ACCEPT, PASTE_FILE_CHARS, pasteFileName } from '../../lib/attachments';
 import { draftStorageKey, readDraft, writeDraft } from '../../lib/drafts';
-import { Plus, Send, Square } from 'lucide-react';
+import { Clock, OctagonX, Plus, RotateCcw, Send, Settings2, Square, Upload } from 'lucide-react';
 import { Hint } from '../../components/Tooltip';
 
 // 与旧实现一致：单行 38px，最多长到 180px。
@@ -104,11 +104,24 @@ interface ComposerProps {
   modelsAvailable?: boolean;
   /** 引导卡上的按钮：打开设置的「模型厂商」页。未传则不渲染按钮，卡片仍是可读的。 */
   onOpenProviders?: () => void;
+  /** 斜杠快捷命令回调（不传则对应命令不拦截普通发送）。 */
+  onSlashNewTopic?: () => void;
+  onSlashStopAll?: () => void;
+  onSlashSchedule?: () => void;
+  onSlashSettings?: () => void;
   /**
    * 当前 Bot 的 id。草稿按它分开存（`pibot:draft:<botId>`），切换 Bot 不会把上一个 Bot 的草稿带过去。
    * 没有 activeBot 时为空：文字只留在内存里，发送按钮不可用，行为与旧实现一致。
    */
   draftKey?: string;
+}
+
+interface SlashCommandItem {
+  command: string;
+  label: string;
+  description: string;
+  icon: React.ReactNode;
+  run: () => void;
 }
 
 /**
@@ -129,9 +142,15 @@ export const Composer: React.FC<ComposerProps> = ({
   modelSelector,
   modelsAvailable = true,
   onOpenProviders,
+  onSlashNewTopic,
+  onSlashStopAll,
+  onSlashSchedule,
+  onSlashSettings,
   draftKey,
 }) => {
   const [text, setText] = useState(() => readDraft(draftKey));
+  const [slashDismissed, setSlashDismissed] = useState(false);
+  const [slashIndex, setSlashIndex] = useState(0);
   // 记住当前 `text` 属于哪个 Bot。ChatInputBar 不会随 Bot 切换卸载，所以草稿必须显式换手。
   const currentKeyRef = useRef<string | undefined>(draftKey);
   const textRef = useRef(text);
@@ -204,9 +223,83 @@ export const Composer: React.FC<ComposerProps> = ({
     });
   };
 
+  const slashCommands = useMemo<SlashCommandItem[]>(() => {
+    const items: SlashCommandItem[] = [];
+    if (onSlashNewTopic) {
+      items.push({
+        command: '/new',
+        label: '新话题',
+        description: '开启一个全新的对话上下文',
+        icon: <RotateCcw className="w-3.5 h-3.5" />,
+        run: onSlashNewTopic,
+      });
+    }
+    if (onSlashStopAll) {
+      items.push({
+        command: '/stop',
+        label: '全部停止',
+        description: '停止当前所有进行中的工作',
+        icon: <OctagonX className="w-3.5 h-3.5" />,
+        run: onSlashStopAll,
+      });
+    }
+    if (onSlashSchedule) {
+      items.push({
+        command: '/schedule',
+        label: '定时任务',
+        description: '查看并管理自动化定时任务',
+        icon: <Clock className="w-3.5 h-3.5" />,
+        run: onSlashSchedule,
+      });
+    }
+    if (onSlashSettings) {
+      items.push({
+        command: '/settings',
+        label: '设置',
+        description: '配置模型厂商与偏好设置',
+        icon: <Settings2 className="w-3.5 h-3.5" />,
+        run: onSlashSettings,
+      });
+    }
+    return items;
+  }, [onSlashNewTopic, onSlashStopAll, onSlashSchedule, onSlashSettings]);
+
+  const slashQuery = useMemo(() => {
+    if (!text.startsWith('/') || text.includes('\n') || text.includes(' ')) return null;
+    if (text.indexOf('/', 1) !== -1) return null;
+    return text.toLowerCase();
+  }, [text]);
+
+  const filteredSlashCommands = useMemo(() => {
+    if (slashQuery === null || slashCommands.length === 0) return [];
+    if (slashQuery === '/') return slashCommands;
+    return slashCommands.filter(
+      (item) =>
+        item.command.startsWith(slashQuery) ||
+        item.label.toLowerCase().includes(slashQuery.slice(1)),
+    );
+  }, [slashCommands, slashQuery]);
+
+  const slashOpen = !slashDismissed && filteredSlashCommands.length > 0;
+  const activeSlashIndex =
+    filteredSlashCommands.length > 0
+      ? Math.min(slashIndex, filteredSlashCommands.length - 1)
+      : 0;
+
+  const executeSlashCommand = (item: SlashCommandItem) => {
+    writeDraft(draftKey, '');
+    setText('');
+    setSlashDismissed(false);
+    setSlashIndex(0);
+    resetHeight();
+    item.run();
+  };
+
   const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const value = e.target.value;
     setText(value);
+    setSlashDismissed(false);
+    setSlashIndex(0);
     // 边打边存：草稿要能扛住刷新，不能只在切 Bot 时才落盘。
     writeDraft(draftKey, value);
     adjustHeight();
@@ -236,6 +329,31 @@ export const Composer: React.FC<ComposerProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (slashOpen && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setSlashIndex((prev) => (prev + 1) % filteredSlashCommands.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setSlashIndex((prev) => (prev - 1 + filteredSlashCommands.length) % filteredSlashCommands.length);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setSlashDismissed(true);
+        return;
+      }
+      if ((e.key === 'Tab' || e.key === 'Enter') && !e.shiftKey) {
+        const picked = filteredSlashCommands[activeSlashIndex];
+        if (picked) {
+          e.preventDefault();
+          executeSlashCommand(picked);
+          return;
+        }
+      }
+    }
     if (e.key !== 'Enter') return;
     const action = decideEnterKeyAction({
       isTouch: isTouchDevice(),
@@ -277,16 +395,16 @@ export const Composer: React.FC<ComposerProps> = ({
   };
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-2 relative">
       {modelsAvailable === false && (
         <div
           data-testid="no-model-guide"
-          className="rounded-2xl border border-amber-200 bg-amber-50/70 px-3 py-2.5 text-amber-900"
+          className="rounded-2xl border border-amber-300/70 dark:border-amber-700/60 bg-amber-50/80 dark:bg-amber-950/40 px-3.5 py-2.5 text-amber-900 dark:text-amber-100"
         >
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
               <p className="text-xs font-medium">还没有可用的模型</p>
-              <p className="mt-0.5 text-[11px] leading-relaxed text-amber-800">
+              <p className="mt-0.5 text-[11px] leading-relaxed text-amber-800 dark:text-amber-200/90">
                 先在设置 → 模型厂商里添加一个，再来聊天。
               </p>
             </div>
@@ -294,7 +412,7 @@ export const Composer: React.FC<ComposerProps> = ({
               <button
                 type="button"
                 onClick={onOpenProviders}
-                className="shrink-0 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100"
+                className="shrink-0 rounded-lg border border-amber-300 dark:border-amber-700 bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-amber-900 dark:text-amber-100 hover:bg-amber-100/70 dark:hover:bg-amber-900/40 transition-colors cursor-pointer"
               >
                 去设置
               </button>
@@ -302,145 +420,198 @@ export const Composer: React.FC<ComposerProps> = ({
           </div>
         </div>
       )}
-      <div
-        className={`relative flex flex-col bg-white rounded-3xl border shadow-xs transition-all p-2.5 ${
-          dragging
-            ? 'border-emerald-400 ring-2 ring-emerald-100'
-            : 'border-zinc-200/90 focus-within:border-zinc-300 focus-within:shadow-sm'
-        }`}
-      onDragOver={(event) => {
-        if (!event.dataTransfer?.types.includes('Files')) return;
-        event.preventDefault();
-        setDragging(true);
-      }}
-      onDragLeave={(event) => {
-        if (event.currentTarget.contains(event.relatedTarget as Node)) return;
-        setDragging(false);
-      }}
-      onDrop={(event) => {
-        if (!event.dataTransfer?.files?.length) return;
-        event.preventDefault();
-        setDragging(false);
-        onFiles(Array.from(event.dataTransfer.files));
-      }}
-    >
-      {attachments}
 
-      <div className="w-full">
-        <label htmlFor="chat-input" className="sr-only">
-          {placeholder ?? '发消息'}
-        </label>
-        <textarea
-          id="chat-input"
-          ref={textareaRef}
-          rows={1}
-          value={text}
-          onChange={handleChange}
-          onPaste={handlePaste}
-          onKeyDown={handleKeyDown}
-          placeholder={placeholder}
-          className="w-full bg-transparent border-0 outline-none text-[15px] sm:text-[13.5px] text-zinc-800 placeholder:text-zinc-400 px-3 py-2 resize-none min-h-[38px] max-h-[180px] leading-relaxed"
-        />
-      </div>
-
-      <div className="flex items-center justify-between pt-1 border-t border-zinc-100/80 mt-1 pl-1 gap-2">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            accept={FILE_ACCEPT}
-            tabIndex={-1}
-            className="sr-only"
-            onChange={(event) => {
-              onFiles(Array.from(event.target.files ?? []));
-              event.target.value = '';
-            }}
-          />
-          <Hint label="添加图片、文档或文件">
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="w-7 h-7 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors flex-shrink-0 cursor-pointer"
-              aria-label="添加图片、文档或文件"
-            >
-              <Plus className="w-4 h-4" />
-            </button>
-          </Hint>
-          {modelSelector}
-        </div>
-
-        <div className="flex items-center gap-1.5 flex-shrink-0">
-          {!running ? (
-            /* 状态 A：Bot 空闲（!running）：单一发送按钮（有文本时绿色高亮，空时灰色不可点） */
-            <Hint label="发送">
+      {slashOpen && (
+        <div
+          role="listbox"
+          aria-label="快捷指令"
+          data-testid="slash-command-menu"
+          className="absolute left-0 right-0 bottom-full mb-2 z-30 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-lg p-1.5"
+        >
+          <div className="px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
+            快捷指令 · ↑↓ 选择，Enter 执行
+          </div>
+          {filteredSlashCommands.map((item, idx) => {
+            const active = idx === activeSlashIndex;
+            return (
               <button
+                key={item.command}
                 type="button"
-                onClick={() => void submit()}
-                disabled={!hasContent || sending || modelsAvailable === false}
-                aria-label="发送"
-                className={`w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all ${
-                  hasContent && !sending && modelsAvailable !== false
-                    ? 'bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white shadow-xs cursor-pointer'
-                    : 'bg-zinc-100 text-zinc-300 cursor-not-allowed'
+                role="option"
+                aria-selected={active}
+                onMouseEnter={() => setSlashIndex(idx)}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                }}
+                onClick={() => executeSlashCommand(item)}
+                className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-left transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
                 }`}
               >
-                <Send className="w-3.5 h-3.5" />
-                <span className="sr-only">发送</span>
+                <span className="w-6 h-6 rounded-lg bg-[var(--bg-surface-2)] text-[var(--text-secondary)] flex items-center justify-center shrink-0">
+                  {item.icon}
+                </span>
+                <span className="font-mono text-xs font-medium text-[var(--text-primary)] shrink-0">
+                  {item.command}
+                </span>
+                <span className="text-xs font-medium text-[var(--text-primary)] shrink-0">
+                  {item.label}
+                </span>
+                <span className="text-[11px] text-[var(--text-muted)] truncate">
+                  {item.description}
+                </span>
               </button>
-            </Hint>
-          ) : !hasContent ? (
-            /* 状态 B：Bot 运行中且输入框无内容（running && !hasContent）：单一【停止生成】按钮（黑色/深灰底色圆形，居右，点击终止当前轮次） */
-            <Hint label="停止生成">
+            );
+          })}
+        </div>
+      )}
+
+      <div
+        className={`relative flex flex-col bg-[var(--bg-elevated)] rounded-[var(--radius-xl)] border transition-all p-2.5 ${
+          dragging
+            ? 'border-emerald-500 ring-2 ring-emerald-500/20 shadow-md'
+            : 'border-[var(--border-subtle)] shadow-[var(--shadow-sm)] focus-within:border-[var(--border-strong)] focus-within:shadow-[var(--shadow-md)]'
+        }`}
+        onDragOver={(event) => {
+          if (!event.dataTransfer?.types.includes('Files')) return;
+          event.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={(event) => {
+          if (event.currentTarget.contains(event.relatedTarget as Node)) return;
+          setDragging(false);
+        }}
+        onDrop={(event) => {
+          if (!event.dataTransfer?.files?.length) return;
+          event.preventDefault();
+          setDragging(false);
+          onFiles(Array.from(event.dataTransfer.files));
+        }}
+      >
+        {dragging && (
+          <div className="pointer-events-none absolute inset-1 z-20 rounded-2xl border-2 border-dashed border-emerald-500/70 bg-emerald-500/10 backdrop-blur-[1px] flex items-center justify-center gap-2 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+            <Upload className="w-4 h-4" />
+            <span>松开以上传文件</span>
+          </div>
+        )}
+
+        {attachments}
+
+        <div className="w-full">
+          <label htmlFor="chat-input" className="sr-only">
+            {placeholder ?? '发消息'}
+          </label>
+          <textarea
+            id="chat-input"
+            ref={textareaRef}
+            rows={1}
+            value={text}
+            onChange={handleChange}
+            onPaste={handlePaste}
+            onKeyDown={handleKeyDown}
+            placeholder={placeholder}
+            className="w-full bg-transparent border-0 outline-none text-[15px] sm:text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] px-3 py-2 resize-none min-h-[38px] max-h-[180px] leading-relaxed"
+          />
+        </div>
+
+        <div className="flex items-center justify-between pt-1.5 border-t border-[var(--border-subtle)]/70 mt-1 pl-1 gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept={FILE_ACCEPT}
+              tabIndex={-1}
+              className="sr-only"
+              onChange={(event) => {
+                onFiles(Array.from(event.target.files ?? []));
+                event.target.value = '';
+              }}
+            />
+            <Hint label="添加图片、文档或文件">
               <button
                 type="button"
-                onClick={() => void onAbort?.()}
-                aria-label="停止生成"
-                className="w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all bg-zinc-800 hover:bg-zinc-900 active:bg-black text-white shadow-xs cursor-pointer"
+                onClick={() => fileInputRef.current?.click()}
+                className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors flex-shrink-0 cursor-pointer"
+                aria-label="添加图片、文档或文件"
               >
-                <Square className="w-3 h-3 fill-current" />
-                <span className="sr-only">停止生成</span>
+                <Plus className="w-4 h-4" />
               </button>
             </Hint>
-          ) : (
-            /* 状态 C：Bot 运行中且用户输入了内容（running && hasContent）：双按钮并存，权责分明 */
-            <>
-              {/* 辅助按钮：【停止生成】（中性浅灰，随时可叫停） */}
+            {modelSelector}
+          </div>
+
+          <div className="flex items-center gap-1.5 flex-shrink-0">
+            {!running ? (
+              /* 状态 A：Bot 空闲（!running）：单一发送按钮（有文本时主题强调色高亮，空时灰色不可点） */
+              <Hint label="发送">
+                <button
+                  type="button"
+                  onClick={() => void submit()}
+                  disabled={!hasContent || sending || modelsAvailable === false}
+                  aria-label="发送"
+                  className={`w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all ${
+                    hasContent && !sending && modelsAvailable !== false
+                      ? 'bg-[var(--accent-brand)] hover:opacity-90 active:opacity-80 text-[var(--accent-brand-fg)] shadow-xs cursor-pointer'
+                      : 'bg-[var(--bg-surface-2)] text-[var(--text-muted)]/60 cursor-not-allowed'
+                  }`}
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span className="sr-only">发送</span>
+                </button>
+              </Hint>
+            ) : !hasContent ? (
+              /* 状态 B：Bot 运行中且输入框无内容（running && !hasContent）：单一【停止生成】按钮 */
               <Hint label="停止生成">
                 <button
                   type="button"
                   onClick={() => void onAbort?.()}
                   aria-label="停止生成"
-                  className="w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all bg-zinc-100 hover:bg-zinc-200 active:bg-zinc-300 text-zinc-700 cursor-pointer"
+                  className="w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all bg-[var(--text-primary)] hover:opacity-90 text-[var(--bg-surface)] shadow-xs cursor-pointer"
                 >
                   <Square className="w-3 h-3 fill-current" />
                   <span className="sr-only">停止生成</span>
                 </button>
               </Hint>
-              {/* 主操作按钮：【排队发送】（醒目琥珀色，带提示“加入排队”，点击入队绝不掐死当前 Bot） */}
-              <Hint label="加入排队">
-                <button
-                  type="button"
-                  onClick={() => void submit('followUp')}
-                  disabled={sending || modelsAvailable === false}
-                  aria-label="加入排队"
-                  className={`w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all ${
-                    sending
-                      ? 'bg-amber-300 text-white cursor-not-allowed'
-                      : 'bg-amber-500 hover:bg-amber-600 active:bg-amber-700 text-white shadow-xs cursor-pointer'
-                  }`}
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  <span className="sr-only">加入排队</span>
-                </button>
-              </Hint>
-            </>
-          )}
+            ) : (
+              /* 状态 C：Bot 运行中且用户输入了内容（running && hasContent）：双按钮并存，权责分明 */
+              <>
+                <Hint label="停止生成">
+                  <button
+                    type="button"
+                    onClick={() => void onAbort?.()}
+                    aria-label="停止生成"
+                    className="w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all bg-[var(--bg-surface-2)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] border border-[var(--border-subtle)] cursor-pointer"
+                  >
+                    <Square className="w-3 h-3 fill-current" />
+                    <span className="sr-only">停止生成</span>
+                  </button>
+                </Hint>
+                <Hint label="加入排队">
+                  <button
+                    type="button"
+                    onClick={() => void submit('followUp')}
+                    disabled={sending || modelsAvailable === false}
+                    aria-label="加入排队"
+                    className={`w-8 h-8 sm:w-7 sm:h-7 rounded-full flex items-center justify-center transition-all ${
+                      sending
+                        ? 'bg-amber-400/60 text-white cursor-not-allowed'
+                        : 'bg-amber-500 hover:bg-amber-600 active:bg-amber-700 text-white shadow-xs cursor-pointer'
+                    }`}
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span className="sr-only">加入排队</span>
+                  </button>
+                </Hint>
+              </>
+            )}
+          </div>
         </div>
-      </div>
-      {attachError && (
-        <p role="alert" className="px-2 pt-1.5 text-[11px] text-red-600">{attachError}</p>
-      )}
+        {attachError && (
+          <p role="alert" className="px-2 pt-1.5 text-[11px] text-rose-600 dark:text-rose-400">{attachError}</p>
+        )}
       </div>
     </div>
   );

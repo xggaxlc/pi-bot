@@ -107,7 +107,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
         <Dialog.Overlay className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 animate-in fade-in transition-opacity" />
         <Dialog.Content
           aria-describedby={undefined}
-          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] max-w-[720px] h-[88vh] h-[88dvh] max-h-[760px] bg-white rounded-3xl shadow-2xl z-50 flex flex-col overflow-hidden border border-zinc-200 outline-none animate-in zoom-in-95"
+          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] max-w-[720px] h-[88vh] h-[88dvh] max-h-[760px] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] shadow-lg z-50 flex flex-col overflow-hidden border border-[var(--border-subtle)] outline-none animate-dialog-in"
         >
           {/* 对话框标题（满足无障碍要求同时作为控制台 Header） */}
           <Dialog.Title className="sr-only">
@@ -115,17 +115,17 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
           </Dialog.Title>
 
           {/* 顶部 Header：清晰的从属单实体结构 [Avatar] Dev 2 · 任务执行 + 状态徽标 */}
-          <div className="pt-4 pb-3.5 px-4 sm:px-6 flex items-center justify-between border-b border-zinc-100 select-none bg-white">
+          <div className="pt-4 pb-3.5 px-4 sm:px-6 flex items-center justify-between border-b border-[var(--border-subtle)] select-none bg-[var(--bg-surface)]">
             <div className="flex items-center gap-3 min-w-0">
               <BotAvatarIcon avatar={executorBot?.avatar} name={executorName} size="md" />
               <div className="flex flex-col min-w-0">
                 <div className="flex items-center gap-2 min-w-0">
-                  <span className="font-bold text-sm text-zinc-900 truncate">
+                  <span className="font-bold text-sm text-[var(--text-primary)] truncate">
                     {executorName} · 任务执行
                   </span>
                   <HandoffStatusBadge status={current.status} />
                 </div>
-                <div className="text-[11px] text-zinc-400 truncate">
+                <div className="text-[11px] text-[var(--text-muted)] truncate">
                   任务 #{current.id.slice(0, 12)}
                   {current.title ? ` · ${current.title}` : ''}
                 </div>
@@ -135,7 +135,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
             <Dialog.Close asChild>
               <button
                 type="button"
-                className="w-8 h-8 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors shrink-0 cursor-pointer"
+                className="w-8 h-8 rounded-[var(--radius-sm)] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors shrink-0 cursor-pointer"
                 aria-label="关闭控制台"
               >
                 <X className="w-4 h-4" />
@@ -146,17 +146,17 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
           {/* 工作流内容透视区：初始 Spec -> 思考过程 -> 工具折叠轨迹 -> 中途追加 -> 最终结论 */}
           <div
             ref={scrollContainerRef}
-            className="flex-1 overflow-y-auto overflow-x-hidden min-w-0 px-3.5 sm:px-6 py-4 space-y-4 bg-zinc-50/40"
+            className="flex-1 overflow-y-auto overflow-x-hidden min-w-0 px-3.5 sm:px-6 py-4 space-y-4 bg-[var(--bg-canvas)]/55"
           >
             {/* 1. 初始执行目标卡片 (Spec) */}
-            <div className="rounded-2xl border border-zinc-200/90 bg-white p-4 shadow-2xs space-y-2 min-w-0 break-words">
+            <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 shadow-xs space-y-2 min-w-0 break-words">
               <div className="flex items-center justify-between text-xs min-w-0">
-                <div className="flex items-center gap-1.5 font-semibold text-zinc-700 min-w-0">
-                  <Target className="w-4 h-4 text-emerald-600 shrink-0" />
+                <div className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)] min-w-0">
+                  <Target className="w-4 h-4 text-[var(--accent-brand)] shrink-0" />
                   <span className="truncate">执行目标 (Spec)</span>
                 </div>
                 {specPanel === 'spec' && (
-                  <span className="text-[10.5px] text-zinc-400 shrink-0">{formatTime(current.createdAt)}</span>
+                  <span className="text-[10.5px] text-[var(--text-muted)] shrink-0">{formatTime(current.createdAt)}</span>
                 )}
               </div>
 
@@ -165,7 +165,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                   <div className="relative min-w-0">
                     <div
                       ref={specBodyRef}
-                      className="text-xs text-zinc-700 leading-relaxed transition-all min-w-0 break-words overflow-hidden"
+                      className="text-xs text-[var(--text-primary)] leading-relaxed transition-all min-w-0 break-words overflow-hidden"
                       // A real height limit: `line-clamp` cannot clamp markdown's block content (D124).
                       style={specExpanded ? undefined : { maxHeight: SPEC_COLLAPSED_MAX_PX }}
                     >
@@ -174,7 +174,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                     {!specExpanded && specOverflows && (
                       <div
                         aria-hidden="true"
-                        className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-white via-white/70 to-transparent rounded-b-xl"
+                        className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-[var(--bg-elevated)] via-[var(--bg-elevated)]/75 to-transparent rounded-b-[var(--radius-md)]"
                       />
                     )}
                   </div>
@@ -182,7 +182,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                     <button
                       type="button"
                       onClick={() => setSpecExpanded(!specExpanded)}
-                      className="text-[11px] font-medium text-emerald-700 hover:text-emerald-800 hover:underline transition-colors cursor-pointer pt-0.5 inline-flex items-center gap-0.5"
+                      className="text-[11px] font-medium text-[var(--accent-brand)] hover:underline transition-colors cursor-pointer pt-0.5 inline-flex items-center gap-0.5"
                     >
                       <span>{specExpanded ? '收起目标说明' : '展开查看完整目标'}</span>
                       {specExpanded ? (
@@ -194,17 +194,17 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                   )}
                 </div>
               ) : specPanel === 'waiting' ? (
-                <div className="flex items-center gap-2 py-1 text-xs text-zinc-400 min-w-0">
+                <div className="flex items-center gap-2 py-1 text-xs text-[var(--text-muted)] min-w-0">
                   <Clock className="w-3.5 h-3.5 shrink-0" />
                   <span className="min-w-0 break-words">等待执行启动</span>
                 </div>
               ) : specPanel === 'loading' ? (
-                <div className="flex items-center gap-2 py-1 text-xs text-zinc-400 min-w-0">
+                <div className="flex items-center gap-2 py-1 text-xs text-[var(--text-muted)] min-w-0">
                   <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                   <span className="min-w-0 break-words">正在加载执行流轨迹…</span>
                 </div>
               ) : (
-                <div className="text-xs text-zinc-400 py-1">（本次执行未记录首条指令）</div>
+                <div className="text-xs text-[var(--text-muted)] py-1">（本次执行未记录首条指令）</div>
               )}
             </div>
 

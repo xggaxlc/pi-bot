@@ -29,22 +29,22 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 animate-in fade-in" />
+        <Dialog.Overlay className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 animate-in fade-in" />
         <Dialog.Content
-          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[95vw] sm:w-[90vw] max-w-[620px] max-h-[90vh] max-h-[90dvh] bg-white rounded-2xl shadow-2xl z-50 flex flex-col overflow-hidden border border-zinc-200/90 outline-none overscroll-contain text-xs"
+          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[95vw] sm:w-[90vw] max-w-[620px] max-h-[90vh] max-h-[90dvh] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-2xl shadow-[var(--shadow-lg)] z-50 flex flex-col overflow-hidden border border-[var(--border-subtle)] outline-none overscroll-contain text-xs"
           aria-describedby="edit-provider-description"
         >
           {/* Header */}
-          <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 border-b border-zinc-100 flex-shrink-0">
+          <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 border-b border-[var(--border-subtle)] flex-shrink-0">
             <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-zinc-100 flex items-center justify-center text-zinc-700">
+              <div className="w-8 h-8 rounded-lg bg-[var(--bg-surface-2)] flex items-center justify-center text-[var(--text-secondary)]">
                 {isCreate ? <Plus className="w-4 h-4" /> : <Pencil className="w-4 h-4" />}
               </div>
               <div>
-                <Dialog.Title className="text-sm font-semibold text-zinc-900 tracking-tight leading-none">
+                <Dialog.Title className="text-sm font-semibold text-[var(--text-primary)] tracking-tight leading-none">
                   {isCreate ? '添加模型厂商' : `编辑厂商：${provider?.name || provider?.id}`}
                 </Dialog.Title>
-                <p id="edit-provider-description" className="text-[11px] text-zinc-500 mt-1">
+                <p id="edit-provider-description" className="text-[11px] text-[var(--text-muted)] mt-1">
                   {isCreate
                     ? '配置主流官方大模型或私有 OpenAI / Ollama 兼容端点'
                     : '修改该厂商的 API 密钥、端点地址与模型定义'}
@@ -54,7 +54,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
             <Dialog.Close asChild>
               <button
                 type="button"
-                className="w-7 h-7 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-600 hover:bg-zinc-100 transition-colors"
+                className="w-7 h-7 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
                 aria-label="关闭"
               >
                 <X className="w-4 h-4" />
@@ -65,7 +65,7 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
           {/* Form */}
           <form onSubmit={form.handleSubmit} className="flex-1 overflow-y-auto px-4 sm:px-5 py-3.5 space-y-3.5">
             {form.error && (
-              <div className="flex items-start gap-2 p-2.5 rounded-lg bg-red-50 border border-red-200/80 text-red-700 text-xs leading-relaxed animate-in fade-in">
+              <div className="flex items-start gap-2 p-2.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200/80 dark:border-red-900/60 text-red-700 dark:text-red-300 text-xs leading-relaxed animate-in fade-in">
                 <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
                 <div className="flex-1 break-all">{form.error}</div>
               </div>

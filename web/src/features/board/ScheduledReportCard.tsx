@@ -48,9 +48,9 @@ export interface ScheduledReportCardProps {
 type FollowState = 'idle' | 'pending' | 'done' | 'error';
 
 function statusBadgeClass(failed: boolean, status?: string | null): string {
-  if (failed) return 'bg-rose-50 text-rose-700 border-rose-200/80';
-  if (status === 'completed') return 'bg-emerald-50 text-emerald-700 border-emerald-200/80';
-  return 'bg-zinc-100 text-zinc-600 border-zinc-200';
+  if (failed) return 'bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/25';
+  if (status === 'completed') return 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25';
+  return 'bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border-[var(--border-subtle)]';
 }
 
 export const ScheduledReportCard: React.FC<ScheduledReportCardProps> = ({
@@ -102,21 +102,25 @@ export const ScheduledReportCard: React.FC<ScheduledReportCardProps> = ({
           ? '没能让它跟进 · 重试'
           : '让 Bot 跟进';
 
+  const accentBar = failed
+    ? 'border-l-[3px] border-l-rose-500'
+    : status === 'completed'
+      ? 'border-l-[3px] border-l-emerald-500'
+      : 'border-l-[3px] border-l-[var(--border-strong)]';
+
   return (
-    <div className="my-2 pl-10 max-w-xl" data-scheduled-report="">
+    <div className="my-2 pl-11 max-w-xl" data-scheduled-report="">
       <div
-        className={`rounded-xl border overflow-hidden text-xs shadow-2xs ${
-          failed ? 'border-rose-200/80 bg-rose-50/40' : 'border-zinc-200/90 bg-white'
-        }`}
+        className={`rounded-2xl border border-[var(--border-subtle)] ${accentBar} bg-[var(--bg-elevated)] overflow-hidden text-xs shadow-2xs`}
       >
         <div className="flex items-center justify-between gap-2 px-3 py-2">
           <div className="flex items-center gap-2 min-w-0 flex-1 text-left">
             {failed ? (
-              <AlertCircle className="w-3.5 h-3.5 text-rose-600 flex-shrink-0" />
+              <AlertCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 flex-shrink-0" />
             ) : (
-              <CalendarClock className="w-3.5 h-3.5 text-emerald-600 flex-shrink-0" />
+              <CalendarClock className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
             )}
-            <span className="font-medium text-zinc-900 truncate">
+            <span className="font-medium text-[var(--text-primary)] truncate">
               {title}
               {when ? ` · ${when}` : ''}
             </span>
@@ -129,18 +133,18 @@ export const ScheduledReportCard: React.FC<ScheduledReportCardProps> = ({
               {reportStatusLabel(status)}
             </span>
             {entry.scheduleSummary && (
-              <span className="hidden sm:inline text-[10.5px] text-zinc-400 truncate">
+              <span className="hidden sm:inline text-[10.5px] text-[var(--text-muted)] truncate">
                 · {entry.scheduleSummary}
               </span>
             )}
           </div>
 
-          <div className="flex items-center gap-2 text-[11px] text-zinc-400 flex-shrink-0">
+          <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)] flex-shrink-0">
             {entry.scheduleId && onOpenRuns && (
               <button
                 type="button"
                 onClick={() => onOpenRuns(entry.scheduleId as string, entry.runId)}
-                className="text-zinc-600 hover:text-zinc-900 hover:underline font-medium cursor-pointer"
+                className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline font-medium cursor-pointer"
               >
                 执行记录
               </button>
@@ -149,7 +153,7 @@ export const ScheduledReportCard: React.FC<ScheduledReportCardProps> = ({
               <button
                 type="button"
                 onClick={onToggle}
-                className="flex items-center gap-0.5 hover:text-zinc-700 cursor-pointer"
+                className="flex items-center gap-0.5 hover:text-[var(--text-primary)] cursor-pointer"
               >
                 <span>
                   {expanded
@@ -165,7 +169,7 @@ export const ScheduledReportCard: React.FC<ScheduledReportCardProps> = ({
         </div>
 
         {expanded ? (
-          <div className="p-3 bg-zinc-50/60 border-t border-zinc-100 text-zinc-800 text-xs max-h-64 overflow-y-auto">
+          <div className="p-3 bg-[var(--bg-surface-2)]/60 border-t border-[var(--border-subtle)] text-[var(--text-primary)] text-xs max-h-64 overflow-y-auto">
             <MessageRenderer
               content={text}
               allBots={allBots}
@@ -175,13 +179,13 @@ export const ScheduledReportCard: React.FC<ScheduledReportCardProps> = ({
           </div>
         ) : (
           text.trim().length > 0 && (
-            <div className="px-3 pb-2 text-xs text-zinc-700 whitespace-pre-wrap break-words">{preview}</div>
+            <div className="px-3 pb-2 text-xs text-[var(--text-secondary)] whitespace-pre-wrap break-words">{preview}</div>
           )
         )}
 
         {/* 送达那一行：缺失 `deliver` 的旧 entry 不渲染（也不给跟进按钮）。 */}
         {entry.deliver && (
-          <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-t border-zinc-100 text-[11px] text-zinc-500">
+          <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-t border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)]">
             <span>{reportDeliverLabel(entry.deliver)}</span>
             {canFollow && (
               <button
@@ -191,10 +195,10 @@ export const ScheduledReportCard: React.FC<ScheduledReportCardProps> = ({
                 onClick={() => void followNow()}
                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10.5px] font-medium shrink-0 transition-colors ${
                   follow === 'done'
-                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80 cursor-default'
+                    ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25 cursor-default'
                     : follow === 'error'
-                      ? 'bg-white text-rose-700 border-rose-200 hover:bg-rose-50 cursor-pointer'
-                      : 'bg-white text-zinc-700 border-zinc-200 hover:bg-zinc-50 hover:text-zinc-900 cursor-pointer disabled:opacity-60'
+                      ? 'bg-[var(--bg-surface)] text-rose-700 dark:text-rose-300 border-rose-500/30 hover:bg-rose-500/10 cursor-pointer'
+                      : 'bg-[var(--bg-surface-2)] text-[var(--text-primary)] border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-60'
                 }`}
               >
                 <Zap className="w-2.5 h-2.5 shrink-0" />
@@ -206,20 +210,20 @@ export const ScheduledReportCard: React.FC<ScheduledReportCardProps> = ({
 
         {/* 归并：更早的同一计划汇报，一行一次。失败的旧条也留在这叠里，不另占一行。 */}
         {expanded && older.length > 0 && (
-          <div className="px-3 py-2 border-t border-zinc-100 bg-zinc-50/60">
-            <div className="text-[10.5px] font-medium text-zinc-400 mb-1">此前 {older.length} 次</div>
+          <div className="px-3 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/60">
+            <div className="text-[10.5px] font-medium text-[var(--text-muted)] mb-1">此前 {older.length} 次</div>
             <ul className="space-y-1">
               {older.map((run, index) => (
                 <li
                   key={run.id || `${entry.id}-older-${index}`}
-                  className="flex items-center gap-1.5 text-[11px] text-zinc-500 min-w-0"
+                  className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] min-w-0"
                 >
                   <span className="tabular-nums shrink-0">
                     {formatScheduleTime(run.runAt ?? run.ts, timeZone) || '—'}
                   </span>
                   <span className="shrink-0">·</span>
                   <span
-                    className={`shrink-0 ${isReportFailure(run.status) ? 'text-rose-600' : ''}`}
+                    className={`shrink-0 ${isReportFailure(run.status) ? 'text-rose-600 dark:text-rose-400' : ''}`}
                   >
                     {reportStatusLabel(run.status)}
                   </span>

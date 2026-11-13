@@ -120,13 +120,13 @@ export const McpTab: React.FC = () => {
   return (
     <div className="space-y-4">
       {/* Top Description & Action Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-zinc-100">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
         <div>
-          <h2 className="text-sm font-semibold text-zinc-900 tracking-tight flex items-center gap-1.5">
-            <Boxes className="w-4 h-4 text-zinc-700" />
+          <h2 className="text-sm font-semibold text-[var(--text-primary)] tracking-tight flex items-center gap-1.5">
+            <Boxes className="w-4 h-4 text-[var(--text-secondary)]" />
             <span>模型上下文协议 (MCP) 服务</span>
           </h2>
-          <p className="text-[11.5px] text-zinc-500 mt-0.5 leading-relaxed">
+          <p className="text-[11.5px] text-[var(--text-muted)] mt-0.5 leading-relaxed">
             挂载外部任意 MCP Server（本地 Stdio 或远程 SSE 端点），自动将其暴露的工具注册为 Bot 原生能力。
           </p>
         </div>
@@ -136,7 +136,7 @@ export const McpTab: React.FC = () => {
             type="button"
             onClick={() => loadList(true)}
             disabled={refreshing || loading}
-            className="p-1.5 rounded-lg border border-zinc-200 text-zinc-600 hover:bg-zinc-100 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+            className="p-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             title="刷新服务列表"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
@@ -147,7 +147,7 @@ export const McpTab: React.FC = () => {
               setEditingServer(null);
               setModalOpen(true);
             }}
-            className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-medium flex items-center gap-1.5 shadow-xs transition-colors whitespace-nowrap shrink-0"
+            className="px-3 py-1.5 rounded-lg bg-[var(--accent-brand)] hover:opacity-90 text-[var(--accent-brand-fg)] text-xs font-medium flex items-center gap-1.5 shadow-[var(--shadow-xs)] transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>添加 MCP 服务</span>
@@ -157,15 +157,15 @@ export const McpTab: React.FC = () => {
 
       {/* Error alert */}
       {error && (
-        <div className="p-3 bg-red-50 border border-red-200 rounded-xl flex items-center justify-between gap-2 text-red-700 text-xs">
+        <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-xl flex items-center justify-between gap-2 text-red-700 dark:text-red-300 text-xs">
           <div className="flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 text-red-500 shrink-0" />
+            <AlertCircle className="w-4 h-4 text-red-500 dark:text-red-400 shrink-0" />
             <span>{error}</span>
           </div>
           <button
             type="button"
             onClick={() => loadList(true)}
-            className="underline hover:no-underline font-medium text-xs shrink-0"
+            className="underline hover:no-underline font-medium text-xs shrink-0 cursor-pointer"
           >
             重试
           </button>
@@ -174,19 +174,19 @@ export const McpTab: React.FC = () => {
 
       {/* Loading state */}
       {loading ? (
-        <div className="py-12 flex flex-col items-center justify-center gap-2 text-zinc-400">
+        <div className="py-12 flex flex-col items-center justify-center gap-2 text-[var(--text-muted)]">
           <Loader2 className="w-5 h-5 animate-spin" />
           <span className="text-xs">加载 MCP 服务中…</span>
         </div>
       ) : servers.length === 0 ? (
         /* Empty State */
-        <div className="py-12 px-4 border border-dashed border-zinc-200 rounded-2xl flex flex-col items-center justify-center text-center bg-zinc-50/50">
-          <div className="w-10 h-10 rounded-2xl bg-zinc-100 flex items-center justify-center text-zinc-400 mb-3">
+        <div className="py-12 px-4 border border-dashed border-[var(--border-subtle)] rounded-2xl flex flex-col items-center justify-center text-center bg-[var(--bg-surface-2)]">
+          <div className="w-10 h-10 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--text-muted)] mb-3">
             <Boxes className="w-5 h-5" />
           </div>
-          <h3 className="text-xs font-medium text-zinc-800">暂未配置 MCP 服务</h3>
-          <p className="text-[11px] text-zinc-400 max-w-sm mt-1 mb-4 leading-relaxed">
-            点击上方按钮添加你的第一个 MCP 服务，或直接在对话中让 Bot 帮你修改 <code className="bg-zinc-200/60 px-1 py-0.5 rounded text-zinc-700">~/.pi-bot/mcp.json</code> 代配。
+          <h3 className="text-xs font-medium text-[var(--text-primary)]">暂未配置 MCP 服务</h3>
+          <p className="text-[11px] text-[var(--text-muted)] max-w-sm mt-1 mb-4 leading-relaxed">
+            点击上方按钮添加你的第一个 MCP 服务，或直接在对话中让 Bot 帮你修改 <code className="bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-1 py-0.5 rounded text-[var(--text-primary)]">~/.pi-bot/mcp.json</code> 代配。
           </p>
           <button
             type="button"
@@ -194,7 +194,7 @@ export const McpTab: React.FC = () => {
               setEditingServer(null);
               setModalOpen(true);
             }}
-            className="px-3.5 py-1.5 rounded-lg bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 transition-colors shadow-xs"
+            className="px-3.5 py-1.5 rounded-lg bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 transition-opacity shadow-[var(--shadow-xs)] cursor-pointer"
           >
             立即添加
           </button>
@@ -212,19 +212,19 @@ export const McpTab: React.FC = () => {
             return (
               <div
                 key={s.name}
-                className="border border-zinc-200 rounded-2xl p-4 bg-white shadow-2xs hover:border-zinc-300 transition-all space-y-3"
+                className="border border-[var(--border-subtle)] rounded-2xl p-4 bg-[var(--bg-surface)] shadow-[var(--shadow-xs)] hover:border-[var(--border-strong)] transition-all space-y-3"
               >
                 {/* Card Header */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                   <div className="flex items-center gap-2 min-w-0">
-                    <div className="w-7 h-7 rounded-lg bg-zinc-100 text-zinc-700 flex items-center justify-center shrink-0">
+                    <div className="w-7 h-7 rounded-lg bg-[var(--bg-surface-2)] text-[var(--text-secondary)] flex items-center justify-center shrink-0">
                       {isStdio ? <Terminal className="w-3.5 h-3.5" /> : <Globe className="w-3.5 h-3.5" />}
                     </div>
                     <div className="min-w-0 flex items-center gap-2">
-                      <span className="font-semibold text-xs text-zinc-900 truncate">
+                      <span className="font-semibold text-xs text-[var(--text-primary)] truncate">
                         {s.name}
                       </span>
-                      <span className="px-1.5 py-0.5 rounded-md bg-zinc-100 text-[10px] font-mono text-zinc-600 border border-zinc-200/60 shrink-0">
+                      <span className="px-1.5 py-0.5 rounded-md bg-[var(--bg-surface-2)] text-[10px] font-mono text-[var(--text-secondary)] border border-[var(--border-subtle)] shrink-0">
                         {isStdio ? 'stdio 命令行' : 'sse 远程端点'}
                       </span>
                     </div>
@@ -233,12 +233,12 @@ export const McpTab: React.FC = () => {
                   {/* Status Indicator */}
                   <div className="flex items-center gap-2 shrink-0">
                     {s.connected ? (
-                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/60 whitespace-nowrap shrink-0">
+                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/70 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60 whitespace-nowrap shrink-0">
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
                         <span>已连接 ({tools.length} 个工具)</span>
                       </span>
                     ) : (
-                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium bg-rose-50 text-rose-700 border border-rose-200/60 whitespace-nowrap shrink-0">
+                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium bg-rose-50 text-rose-700 border border-rose-200/70 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800/60 whitespace-nowrap shrink-0">
                         <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
                         <span>未连接</span>
                       </span>
@@ -247,8 +247,8 @@ export const McpTab: React.FC = () => {
                 </div>
 
                 {/* Command or URL snippet */}
-                <div className="px-3 py-2 rounded-xl bg-zinc-50 border border-zinc-100 font-mono text-[11px] text-zinc-700 break-all select-all flex items-center gap-2">
-                  <span className="text-zinc-400 select-none">$</span>
+                <div className="px-3 py-2 rounded-xl bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] font-mono text-[11px] text-[var(--text-primary)] break-all select-all flex items-center gap-2">
+                  <span className="text-[var(--text-muted)] select-none">$</span>
                   <span className="truncate">
                     {isStdio
                       ? `${s.command || ''} ${(s.args || []).join(' ')}`.trim()
@@ -258,8 +258,8 @@ export const McpTab: React.FC = () => {
 
                 {/* Error Banner if any */}
                 {s.error && !s.connected && (
-                  <div className="p-2.5 bg-rose-50/60 border border-rose-100 rounded-xl flex items-start gap-2 text-rose-700 text-[11px]">
-                    <AlertTriangle className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" />
+                  <div className="p-2.5 bg-rose-50/70 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-900/60 rounded-xl flex items-start gap-2 text-rose-700 dark:text-rose-300 text-[11px]">
+                    <AlertTriangle className="w-3.5 h-3.5 text-rose-500 dark:text-rose-400 shrink-0 mt-0.5" />
                     <span className="break-all">{s.error}</span>
                   </div>
                 )}
@@ -269,14 +269,14 @@ export const McpTab: React.FC = () => {
                   <div
                     className={`p-2.5 rounded-xl border flex items-start gap-2 text-[11px] ${
                       testMsg.ok
-                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                        : 'bg-rose-50 border-rose-200 text-rose-800'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800 dark:bg-emerald-950/50 dark:border-emerald-800/60 dark:text-emerald-300'
+                        : 'bg-rose-50 border-rose-200 text-rose-800 dark:bg-rose-950/50 dark:border-rose-800/60 dark:text-rose-300'
                     }`}
                   >
                     {testMsg.ok ? (
-                      <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                      <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                     ) : (
-                      <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+                      <AlertCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
                     )}
                     <span className="break-all">{testMsg.msg}</span>
                   </div>
@@ -288,30 +288,30 @@ export const McpTab: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => toggleToolsExpand(s.name)}
-                      className="text-[11px] font-medium text-zinc-600 hover:text-zinc-900 flex items-center gap-1 transition-colors"
+                      className="text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center gap-1 transition-colors cursor-pointer"
                     >
                       {isToolsExpanded ? (
-                        <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
+                        <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
                       ) : (
-                        <ChevronRight className="w-3.5 h-3.5 text-zinc-400" />
+                        <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
                       )}
                       <span>已注册的原生工具 ({tools.length})</span>
                     </button>
 
                     {isToolsExpanded && (
-                      <div className="flex flex-wrap gap-1.5 p-2 bg-zinc-50 rounded-xl border border-zinc-100 text-[11px] max-h-56 overflow-y-auto overscroll-contain">
+                      <div className="flex flex-wrap gap-1.5 p-2 bg-[var(--bg-surface-2)] rounded-xl border border-[var(--border-subtle)] text-[11px] max-h-56 overflow-y-auto overscroll-contain">
                         {tools.map((t) => (
                           <div
                             key={t.name}
-                            className="group relative inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white border border-zinc-200/80 text-zinc-800 hover:border-zinc-400 transition-colors shadow-2xs"
+                            className="group relative inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors shadow-[var(--shadow-xs)]"
                             title={t.description || t.name}
                           >
-                            <Wrench className="w-3 h-3 text-zinc-400" />
-                            <span className="font-mono text-[10.5px] font-medium text-zinc-700">
+                            <Wrench className="w-3 h-3 text-[var(--text-muted)]" />
+                            <span className="font-mono text-[10.5px] font-medium text-[var(--text-primary)]">
                               {t.name}
                             </span>
                             {t.description && (
-                              <span className="text-zinc-400 text-[10px] max-w-[120px] truncate hidden sm:inline">
+                              <span className="text-[var(--text-muted)] text-[10px] max-w-[120px] truncate hidden sm:inline">
                                 · {t.description}
                               </span>
                             )}
@@ -323,17 +323,17 @@ export const McpTab: React.FC = () => {
                 )}
 
                 {/* Actions Footer */}
-                <div className="pt-2 border-t border-zinc-100 flex items-center justify-end gap-1.5">
+                <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center justify-end gap-1.5">
                   <button
                     type="button"
                     onClick={() => handleTest(s)}
                     disabled={isTesting}
-                    className="px-2.5 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 rounded-lg flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                    className="px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] rounded-lg flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 cursor-pointer"
                   >
                     {isTesting ? (
-                      <Loader2 className="w-3 h-3 animate-spin text-zinc-500" />
+                      <Loader2 className="w-3 h-3 animate-spin text-[var(--text-muted)]" />
                     ) : (
-                      <RefreshCw className="w-3 h-3 text-zinc-500" />
+                      <RefreshCw className="w-3 h-3 text-[var(--text-muted)]" />
                     )}
                     <span>测试连接</span>
                   </button>
@@ -344,9 +344,9 @@ export const McpTab: React.FC = () => {
                       setEditingServer(s);
                       setModalOpen(true);
                     }}
-                    className="px-2.5 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 rounded-lg flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
+                    className="px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] rounded-lg flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <Pencil className="w-3 h-3 text-zinc-500" />
+                    <Pencil className="w-3 h-3 text-[var(--text-muted)]" />
                     <span>编辑</span>
                   </button>
 
@@ -359,9 +359,9 @@ export const McpTab: React.FC = () => {
                         loading: false,
                       });
                     }}
-                    className="px-2.5 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 rounded-lg flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
+                    className="px-2.5 py-1 text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <Trash2 className="w-3 h-3 text-rose-500" />
+                    <Trash2 className="w-3 h-3 text-rose-500 dark:text-rose-400" />
                     <span>删除</span>
                   </button>
                 </div>

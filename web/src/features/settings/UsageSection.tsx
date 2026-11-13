@@ -44,7 +44,7 @@ const COLUMNS = ['日期', '输入', '输出', '缓存读', '缓存写', '调用
 const HEAD_CLASS = 'px-2.5 py-1.5 font-medium';
 const NUM_CELL = 'px-2.5 py-1.5 text-right tabular-nums whitespace-nowrap';
 const FILTER_INPUT =
-  'rounded-lg border border-zinc-200 bg-white px-2 py-1 text-[11px] text-zinc-800 outline-none transition-colors focus:border-zinc-400';
+  'rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--border-strong)]';
 
 export interface UsageTableViewProps {
   view: UsageView;
@@ -85,8 +85,8 @@ export const UsageTableView: React.FC<UsageTableViewProps> = ({ view, bots = [],
     <div className="space-y-3" data-testid="usage-section">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <h3 className="font-medium text-zinc-800">用量</h3>
-          <p className="mt-1 text-[11px] text-zinc-400 leading-relaxed">
+          <h3 className="text-xs font-semibold text-[var(--text-primary)]">用量</h3>
+          <p className="mt-1 text-[11px] text-[var(--text-muted)] leading-relaxed">
             按天汇总的 token、调用次数与花费
             {payload ? `（${payload.from} ~ ${payload.to} · 时区 ${payload.timezone}）` : ''}。
             带「估算」标记的那天至少有一笔不是供应商实报，是按目录价估的。
@@ -95,7 +95,7 @@ export const UsageTableView: React.FC<UsageTableViewProps> = ({ view, bots = [],
         <button
           type="button"
           onClick={() => onReload?.()}
-          className="shrink-0 flex items-center gap-1 rounded-lg border border-zinc-200 px-2 py-1 text-[11px] text-zinc-600 hover:bg-zinc-50"
+          className="shrink-0 flex items-center gap-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
         >
           <RefreshCw className="w-3 h-3" />
           刷新
@@ -103,7 +103,7 @@ export const UsageTableView: React.FC<UsageTableViewProps> = ({ view, bots = [],
       </div>
 
       {/* 筛选：两个日期留空 = 服务端默认窗口（最近 7 天，闭区间，含今天）。 */}
-      <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-500">
+      <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-secondary)]">
         <label className="flex items-center gap-1">
           从
           <input
@@ -143,14 +143,14 @@ export const UsageTableView: React.FC<UsageTableViewProps> = ({ view, bots = [],
         <button
           type="button"
           onClick={() => change({ from: '', to: '' })}
-          className="rounded-lg border border-zinc-200 px-2 py-1 text-[11px] text-zinc-600 hover:bg-zinc-50"
+          className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
         >
           最近 7 天
         </button>
       </div>
 
       {view.status === 'loading' && (
-        <p className="text-[11px] text-zinc-400" data-testid="usage-loading">
+        <p className="text-[11px] text-[var(--text-muted)]" data-testid="usage-loading">
           正在读用量…
         </p>
       )}
@@ -160,7 +160,7 @@ export const UsageTableView: React.FC<UsageTableViewProps> = ({ view, bots = [],
         <div
           role="alert"
           data-testid="usage-error"
-          className="flex items-start gap-1.5 rounded-xl border border-rose-200 bg-rose-50/60 px-3 py-2 text-[11px] text-rose-700"
+          className="flex items-start gap-1.5 rounded-[var(--radius-lg)] border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-700 dark:text-rose-300"
         >
           <AlertCircle className="mt-0.5 w-3.5 h-3.5 flex-shrink-0" />
           <div className="min-w-0">
@@ -168,7 +168,7 @@ export const UsageTableView: React.FC<UsageTableViewProps> = ({ view, bots = [],
             <button
               type="button"
               onClick={() => onReload?.()}
-              className="ml-2 underline decoration-dotted text-rose-700 hover:text-rose-900"
+              className="ml-2 underline decoration-dotted text-rose-700 dark:text-rose-300 hover:opacity-80 cursor-pointer"
             >
               重试
             </button>
@@ -178,15 +178,15 @@ export const UsageTableView: React.FC<UsageTableViewProps> = ({ view, bots = [],
 
       {/* 空态：一句人话，不画空表。 */}
       {view.status === 'ready' && rows.length === 0 && (
-        <p className="text-[11px] text-zinc-400 leading-relaxed" data-testid="usage-empty">
+        <p className="text-[11px] text-[var(--text-muted)] leading-relaxed" data-testid="usage-empty">
           这段时间没有用量记录。跑一轮对话或一次后台工作之后，这里会出现当天的行。
         </p>
       )}
 
       {view.status === 'ready' && rows.length > 0 && payload && (
-        <div className="overflow-x-auto rounded-xl border border-zinc-200/90">
+        <div className="overflow-x-auto rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
           <table className="w-full text-[11.5px]" data-testid="usage-table">
-            <thead className="bg-zinc-50 text-zinc-500 select-none">
+            <thead className="bg-[var(--bg-surface-2)] text-[var(--text-secondary)] select-none">
               <tr>
                 {COLUMNS.map((label, index) => (
                   <th key={label} className={`${HEAD_CLASS} ${index === 0 ? 'text-left' : 'text-right'}`}>
@@ -197,13 +197,13 @@ export const UsageTableView: React.FC<UsageTableViewProps> = ({ view, bots = [],
             </thead>
             <tbody>
               {rows.map((row) => (
-                <tr key={row.day} className="border-t border-zinc-100" data-testid="usage-row">
+                <tr key={row.day} className="border-t border-[var(--border-subtle)]" data-testid="usage-row">
                   <td className="px-2.5 py-1.5 whitespace-nowrap">
-                    <span className="tabular-nums text-zinc-700">{row.day}</span>
+                    <span className="tabular-nums text-[var(--text-primary)]">{row.day}</span>
                     {row.estimated === 1 && (
                       <Hint label={USAGE_ESTIMATED_HINT}>
                         <span
-                          className="ml-1.5 rounded-md bg-amber-50 px-1 py-0.5 text-[10px] text-amber-700"
+                          className="ml-1.5 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300"
                           data-testid="usage-estimated"
                         >
                           估算
@@ -216,7 +216,7 @@ export const UsageTableView: React.FC<UsageTableViewProps> = ({ view, bots = [],
               ))}
             </tbody>
             <tfoot>
-              <tr className="border-t border-zinc-200 bg-[#fafafa] text-zinc-700" data-testid="usage-total">
+              <tr className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)]" data-testid="usage-total">
                 <td className="px-2.5 py-1.5 font-medium whitespace-nowrap">合计</td>
                 <UsageRowCells row={payload.total} />
               </tr>

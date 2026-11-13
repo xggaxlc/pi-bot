@@ -28,6 +28,8 @@ export interface UseChatAreaControllerParams {
   snapToBottomForSend: () => void;
   setRunsDialogTarget: (target: { scheduleId: string; runId?: string | null } | null) => void;
   runsDialogTarget: { scheduleId: string; runId?: string | null } | null;
+  openResetSeq?: number;
+  openStopAllSeq?: number;
 }
 
 /**
@@ -48,6 +50,8 @@ export function useChatAreaController({
   snapToBottomForSend,
   setRunsDialogTarget,
   runsDialogTarget,
+  openResetSeq = 0,
+  openStopAllSeq = 0,
 }: UseChatAreaControllerParams) {
   const [previewQueueId, setPreviewQueueId] = useState<string | null>(null);
   const [queueExpanded, setQueueExpanded] = useState(false);
@@ -143,6 +147,22 @@ export function useChatAreaController({
         : 0,
     [activeBot, stopAllConversationId, tasks, liveState?.running],
   );
+
+  const lastResetSeqRef = useRef(openResetSeq);
+  useEffect(() => {
+    if (openResetSeq > lastResetSeqRef.current && activeBot) {
+      setConfirmResetOpen(true);
+    }
+    lastResetSeqRef.current = openResetSeq;
+  }, [openResetSeq, activeBot]);
+
+  const lastStopAllSeqRef = useRef(openStopAllSeq);
+  useEffect(() => {
+    if (openStopAllSeq > lastStopAllSeqRef.current && activeBot && stoppableCount > 0) {
+      setStopAllOpen(true);
+    }
+    lastStopAllSeqRef.current = openStopAllSeq;
+  }, [openStopAllSeq, activeBot, stoppableCount]);
 
   // 行级 memo 要求越过行边界的回调身份稳定，tasks 通过 ref 读。
   const tasksRef = useRef(tasks);
