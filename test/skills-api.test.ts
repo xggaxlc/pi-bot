@@ -13,7 +13,7 @@ process.env.HOME = home;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { app, platform } = await import('../src/server.js');
-const { botSkillsDir } = await import('../src/config.js');
+const { botSkillsDir, PATHS } = await import('../src/config.js');
 
 const bot = platform.store.createBot({ name: 'Skill Api' });
 
@@ -35,18 +35,19 @@ writeSkill(sharedRoot, 'gamma', ['---', 'name: gamma', 'description: 普通的 g
 type SkillEntry = {
   name: string;
   description: string;
-  source: 'bot' | 'agents';
+  source: 'bot' | 'shared' | 'agents';
   hidden: boolean;
   dir: string;
   overridesShared?: boolean;
   overriddenBy?: string;
+  overriddenBySource?: 'bot' | 'shared';
 };
 type Payload = {
   botId: string;
   private: SkillEntry[];
   shared: SkillEntry[];
   counts: { private: number; shared: number; indexVisible: number };
-  roots: { private: string; shared: string };
+  roots: { private: string; shared: string; agents: string };
   error?: string;
   code?: string;
 };
@@ -93,7 +94,35 @@ test('GET /api/skills/:botId splits the two roots and shows shadowing both ways'
 
   // indexVisible = private and non-hidden (alpha) + shared and non-hidden and not shadowed (gamma).
   assert.deepEqual(body.counts, { private: 1, shared: 3, indexVisible: 2 });
-  assert.deepEqual(body.roots, { private: privateRoot, shared: sharedRoot });
+  assert.deepEqual(body.roots, { private: privateRoot, shared: PATHS.skills, agents: sharedRoot });
+});
+
+test('D219：实例共享根 {data-dir}/skills 是第三个来源，排在 agents 前面并盖住它的同名项', async () => {
+  const instanceRoot = PATHS.skills;
+  writeSkill(instanceRoot, 'gamma', ['---', 'name: gamma', 'description: 实例共享的 gamma。', '---', '', '# instance gamma'].join('\n'));
+  writeSkill(instanceRoot, 'delta', ['---', 'name: delta', 'description: 只在实例共享。', '---', '', '# delta'].join('\n'));
+  try {
+    const { status, body } = await get(bot.id);
+    assert.equal(status, 200);
+    assert.deepEqual(
+      body.shared.map((skill) => ({ name: skill.name, source: skill.source, by: skill.overriddenBy, from: skill.overriddenBySource })),
+      [
+        { name: 'alpha', source: 'agents', by: 'alpha', from: 'bot' },
+        { name: 'beta', source: 'agents', by: undefined, from: undefined },
+        { name: 'delta', source: 'shared', by: undefined, from: undefined },
+        { name: 'gamma', source: 'shared', by: undefined, from: undefined },
+        { name: 'gamma', source: 'agents', by: 'gamma', from: 'shared' },
+      ],
+    );
+    // alpha（私有）+ delta + gamma（实例共享）进索引；agents 的 gamma 被盖住，beta 隐藏。
+    assert.deepEqual(body.counts, { private: 1, shared: 5, indexVisible: 3 });
+    const index = platform.listSkills(bot.id).map((skill) => `${skill.name}:${skill.source}`).sort();
+    assert.deepEqual(index, ['alpha:bot', 'beta:agents', 'delta:shared', 'gamma:shared']);
+    // agents 那份没被改动。
+    assert.match(fs.readFileSync(path.join(sharedRoot, 'gamma', 'SKILL.md'), 'utf-8'), /普通的 gamma/);
+  } finally {
+    fs.rmSync(instanceRoot, { recursive: true, force: true });
+  }
 });
 
 test('GET /api/skills/:botId is 404 for an unknown bot', async () => {

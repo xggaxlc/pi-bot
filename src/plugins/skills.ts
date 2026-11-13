@@ -205,6 +205,63 @@ export function createSkillsPlugin(services: PluginServices) {
   });
 
   /**
+   * `skill_promote` (K-e / D219): copy one private skill into the instance-shared root `{data-dir}/skills`. The
+   * security plugin never lets it through silently (`skill.promote` is `ALWAYS_ASK`: not `open`, a bot override,
+   * 「不审批」 or 「始终允许」 makes it `allow`). Before the card, a read-only precheck refuses a call that could only
+   * fail (bad name, no such private skill, symlink, same name without `overwrite`); an explicit bot `deny` refuses
+   * without a card. So `execute` is reached only after an approval — and that is where the backup and the write
+   * happen (the checks run again there). Deferred: found through `tool_search`, not in every request.
+   */
+  const skillPromote = defineTool({
+    name: 'skill_promote',
+    deferred: true,
+    description: renderPrompt('tools/skill_promote'),
+    parameters: obj({
+      name: str({ description: '要提升的私有技能目录名，来自 skill_list 里 (bot) 的那些。' }),
+      overwrite: opt(bool({ description: '实例共享里已有同名技能时是否覆盖（旧版先备份），默认 false。' })),
+    }),
+    execute: async (rawArgs, api, ctx) => {
+      const args = rawArgs as { name?: string; overwrite?: boolean };
+      const thread = await api.snapshot(AppThread, api.conversationId, ctx);
+      if (!thread?.botId) return { output: [{ type: 'text' as const, text: 'Error: 无法确定当前 Bot' }], isError: true };
+      const result = services.promoteSkill({
+        botId: thread.botId,
+        conversationId: String(api.conversationId),
+        name: args.name ?? '',
+        overwrite: args.overwrite === true,
+      });
+      if (result.ok === false) {
+        return { output: [{ type: 'text' as const, text: result.message }], isError: true };
+      }
+      const lines = [
+        `已把技能 ${result.name} 复制到实例共享技能目录（${result.dir}），共 ${result.files.length} 个文件。`,
+        `本 Bot 仍优先用私有副本（${result.source}，未改动），其他 Bot 用共享版。要让本 Bot 也跟随共享版，需要用户自己删除或改名私有目录。`,
+      ];
+      if (result.replaced && result.changes) {
+        const { added, changed, removed, unchanged } = result.changes;
+        const list = (label: string, paths: string[]) => (paths.length ? `${label} ${paths.join('、')}` : '');
+        lines.push(
+          `覆盖了原有的同名共享技能，旧版已备份到 ${result.backup}。改动：${
+            [list('新增', added), list('修改', changed), list('删除', removed)].filter(Boolean).join('；') || '内容相同'
+          }${unchanged ? `；未变 ${unchanged} 个` : ''}。`,
+        );
+      }
+      if (result.shadowsAgents) lines.push('~/.agents/skills 里也有同名技能：实例共享版会盖住它，那份没动。');
+      lines.push('其他 Bot 现在就能 skill_read 它；它们提示词里的技能索引要等各自下一次重置（或压缩 / 改设置）才更新。');
+      return {
+        output: [{ type: 'text' as const, text: lines.join('\n') }],
+        details: {
+          name: result.name,
+          dir: result.dir,
+          files: result.files,
+          replaced: result.replaced,
+          ...(result.backup ? { backup: result.backup } : {}),
+        },
+      };
+    },
+  });
+
+  /**
    * The L4 index, read from this conversation's frozen snapshot (K-f). The text was rendered when the conversation
    * was created or last re-frozen (`domain/skills-index.ts`), and a skill added to the disk since then does **not**
    * appear here — `skill_list` does, which is the way to ask for the current list. It lives in this plugin (not in
@@ -218,5 +275,5 @@ export function createSkillsPlugin(services: PluginServices) {
     return doc?.text.trim() ? doc.text : undefined;
   });
 
-  return defineExtension({ name: 'skills', tools: [skillList, skillRead, skillSave], sections: [skillsIndex] });
+  return defineExtension({ name: 'skills', tools: [skillList, skillRead, skillSave, skillPromote], sections: [skillsIndex] });
 }

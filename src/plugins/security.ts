@@ -22,6 +22,8 @@ export function createSecurityPlugin(services: PluginServices) {
           // In open mode or any allowed decision, pass through directly with zero prompts.
           if (verdict.decision === 'allow') return undefined;
           if (verdict.decision === 'deny') {
+            // D219: a read-only precheck already knew the call would fail — its error, not 「策略禁止」, and no card.
+            if (verdict.refused) return { block: verdict.refused };
             return { block: `策略禁止该操作（${verdict.capability}）：${verdict.reason}` };
           }
 

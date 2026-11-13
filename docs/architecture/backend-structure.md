@@ -161,7 +161,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 ## 技能读取与写入（K-b / K-c / K-d）
 
-发现规则不变：两个根（私有 `bots/<id>/skills` 先、共享 `~/.agents/skills` 后）、只扫一层、同名私有胜出。启用状态只活在 `SKILL.md` 的 frontmatter 里，不进 `bot.yaml` / `settings.yaml`。
+发现规则：三个根，固定不可配（D219，扩展 D33）——私有 `bots/<id>/skills` 先（只有 `skill_save` 写）、实例共享 `{data-dir}/skills`（`PATHS.skills`，只有经审批的 `skill_promote` 或用户手工写）居中、`~/.agents/skills` 最后（只读，pi-bot 永不写）；只扫一层、同名高优先级胜出。`skill_promote` 是复制（私有保留），覆盖同名共享技能要 `overwrite: true`，旧目录先移到技能根以外的 `{data-dir}/skill-backups/promote/`；能力 `skill.promote` 永不静默放行：任何预设（含 `open`）、Bot 覆盖 `allow`、「不审批」、「始终允许」下都每次要审批，Bot 显式 `deny` 照样拒绝；名字不合法、私有根没有、符号链接、同名没带 `overwrite` 这类只读能判定的失败在弹审批之前就报错。实现在 `src/domain/skill-promote.ts`。启用状态只活在 `SKILL.md` 的 frontmatter 里，不进 `bot.yaml` / `settings.yaml`。
 
 - **K-c 开关**：`hidden: true` 与上游 `disable-model-invocation: true` 是同一件事，都映射到 `Skill.hidden`；只有真正的 `true`（或字符串 `"true"`）算开，键存在但为 `false` / 其它类型仍进索引。隐藏 = 不进 `section('skills')`，`skill_list` / `skill_read` 照旧可读（没有 `/skill:` 命令，`skill_read` 就是显式调用）。缓存的 `rootSignature` 不用改：开关写在 `SKILL.md` 里，`mtimeMs:size` 本来就变。
 - **K-b 读**：`skill_read(name)` 在正文后追加 `## 同目录文件`（每行 `- 相对路径 (字节数)`，不含 `SKILL.md`，跳 `.git` / `node_modules`，逃出技能目录的符号链接不列，排序后最多 40 条 + 「还有 N 个未列出」）；`skill_read(name, file)` 只回该文件。`file` 必须是相对路径（无 `..` / 反斜杠 / 空字节、≤ 8 段），realpath 出界报 `isError` 不读盘，> 64KB 报错带真实字节数、**不截断**。清单每次 `readdir`，**不进**索引键 —— 改一个脚本不该击穿所有 Bot 的前缀缓存。嵌套 `组的子/SKILL.md` 只是文件，不是技能。

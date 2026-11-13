@@ -94,8 +94,9 @@ export const SkillsTab: React.FC<{ botId: string | null }> = ({ botId }) => {
       </div>
 
       <p className="text-[11px] leading-relaxed text-zinc-400">
-        所有 Bot 共享的技能，来自 <span className="font-mono">{data?.roots.shared ?? '~/.agents/skills'}</span>
-        （只读）。每个 Bot 自己的私有技能在它的编辑面板里。
+        所有 Bot 共享的技能，来自实例共享目录 <span className="font-mono">{data?.roots.shared ?? '数据目录/skills'}</span>
+        （Bot 提升技能时经你批准写入，或你手工放入）和 <span className="font-mono">{data?.roots.agents ?? '~/.agents/skills'}</span>
+        （只读）；同名时实例共享优先。每个 Bot 自己的私有技能在它的编辑面板里。
       </p>
 
       <section className="space-y-1.5">
@@ -104,18 +105,23 @@ export const SkillsTab: React.FC<{ botId: string | null }> = ({ botId }) => {
             <h4 className="text-[11px] font-medium text-zinc-600">共享</h4>
             <span className="rounded-full bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-500">只读</span>
           </div>
-          {data && <CopyPath value={data.roots.shared} />}
+          {data && (
+            <span className="flex flex-wrap items-center gap-1.5">
+              <CopyPath value={data.roots.shared} />
+              <CopyPath value={data.roots.agents} />
+            </span>
+          )}
         </div>
 
         {shared.length === 0 ? (
           <p className="rounded-xl border border-dashed border-zinc-200 px-3 py-6 text-center text-[11px] leading-relaxed text-zinc-400">
-            这里还没有共享技能。把技能放进 <span className="font-mono">{data?.roots.shared ?? '~/.agents/skills'}</span>
+            这里还没有共享技能。把技能放进 <span className="font-mono">{data?.roots.shared ?? '数据目录/skills'}</span>
             /&lt;name&gt;/SKILL.md 即可，所有 Bot 下次对话就能用。
           </p>
         ) : (
           <div className="divide-y divide-zinc-100 overflow-hidden rounded-xl border border-zinc-200/90">
             {shared.map((skill) => (
-              <SkillRow key={skill.name} skill={skill} />
+              <SkillRow key={`${skill.source}:${skill.name}`} skill={skill} />
             ))}
           </div>
         )}

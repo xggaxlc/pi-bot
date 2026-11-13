@@ -78,7 +78,7 @@ export const SkillRow: React.FC<{ skill: SkillEntry }> = ({ skill }) => {
         <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1">
           <span className="max-w-full truncate font-mono text-[11.5px] text-zinc-800">{skill.name}</span>
           <span className={`${chip} ${own ? 'bg-zinc-900 text-white' : 'bg-zinc-100 text-zinc-600'}`}>
-            {own ? '私有' : '共享'}
+            {own ? '私有' : skill.source === 'shared' ? '实例共享' : '~/.agents'}
           </span>
           {skill.hidden && (
             <span className={`${chip} bg-amber-50 text-amber-700`} title="不参与自动调用">
@@ -89,7 +89,9 @@ export const SkillRow: React.FC<{ skill: SkillEntry }> = ({ skill }) => {
             <span className="text-[10.5px] text-amber-700">覆盖共享同名项</span>
           )}
           {skill.overriddenBy && (
-            <span className="text-[10.5px] text-zinc-500">被私有同名覆盖</span>
+            <span className="text-[10.5px] text-zinc-500">
+              {skill.overriddenBySource === 'shared' ? '被实例共享同名覆盖' : '被私有同名覆盖'}
+            </span>
           )}
           {/* K-d: who saved this file and when. Absent on hand-written skills, so the row stays as it was. */}
           {skill.origin && (

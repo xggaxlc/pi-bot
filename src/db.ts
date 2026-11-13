@@ -870,13 +870,13 @@ export class BotDb {
 
   // ------------------------------------------------------------------ audit
   /**
-   * One line per `skill_save` (K-d). `summary` is a sentence about the save — never the body, never a
+   * One line per `skill_save` (K-d) or `skill_promote` (op `promote`, D219). `summary` is a sentence about the save — never the body, never a
    * helper's bytes: this is a log, not a backup.
    */
   recordSkillEvent(entry: {
     botId: string;
     name: string;
-    op: 'save';
+    op: 'save' | 'promote';
     overwrite: boolean;
     conversationId?: string | null;
     summary: string;

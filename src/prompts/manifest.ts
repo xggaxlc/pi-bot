@@ -98,4 +98,6 @@ export const PROMPT_NAMES: readonly string[] = [
   'tools/routine_run_now',
   'tools/routine_cancel_run',
   'tools/routine_history',
+  // D219：skill_promote 的工具描述
+  'tools/skill_promote',
 ];

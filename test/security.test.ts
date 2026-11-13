@@ -87,9 +87,9 @@ test('effectiveRules derives correct rules for each preset and respects bot over
   assert.equal(res3.rules['fs.write.outside'], 'allow');
   assert.equal(res3.rules['fs.read.outside'], 'allow');
   assert.equal(res3.rules['network'], 'allow');
-  // All capabilities in open mode are allow
+  // All capabilities in open mode are allow — except `skill.promote`, which always asks (D219).
   for (const cap of Object.keys(res3.rules)) {
-    assert.equal(res3.rules[cap as keyof typeof res3.rules], 'allow');
+    assert.equal(res3.rules[cap as keyof typeof res3.rules], cap === 'skill.promote' ? 'ask' : 'allow');
   }
 });
 
@@ -189,7 +189,9 @@ test('global open preset overrides bot-level strict security and rules (absolute
   const effective = effectiveRules(openPolicy, strictBotOverride);
   assert.equal(effective.preset, 'open', 'Effective preset must remain open despite strict bot override');
   for (const cap of CAPABILITIES) {
-    assert.equal(effective.rules[cap], 'allow', `Capability ${cap} must be allow under open policy`);
+    // D219: `skill.promote` is the one narrow exception — it asks even under open (see test/skill-promote.test.ts).
+    const expected = cap === 'skill.promote' ? 'ask' : 'allow';
+    assert.equal(effective.rules[cap], expected, `Capability ${cap} must be ${expected} under open policy`);
   }
 
   // Also verify that in non-open mode (standard), bot override rules work as expected

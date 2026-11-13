@@ -10,7 +10,8 @@ import { collapseWhitespace, isSkillRelativePath, skillRootPaths, SKILL_FILE_MAX
  * The skill directory is the user's disk. Everything about a save is checked before the first byte is
  * written — name, limits, symlinks, realpath — and a save that fails halfway removes only the files it just
  * created, so a broken tool call cannot eat an existing skill. There is no `skill_delete` and no write to
- * `~/.agents/skills`: a shared skill of the same name stays untouched, the private copy just wins the name.
+ * either shared root (`{data-dir}/skills`, `~/.agents/skills`): a shared skill of the same name stays untouched, the
+ * private copy just wins the name. Copying a private skill into the instance-shared root is `skill-promote.ts`.
  */
 
 /** Skill directory names are slugs: lowercase a-z, digits, single dashes, 1–64 characters. */
@@ -104,9 +105,12 @@ export function savePrivateSkill(input: SkillSaveInput & { botId: string }): Ski
     return fail('exists', `技能 ${name} 已有私有 SKILL.md；要覆盖请传 overwrite: true（没点名的旧文件不会被删）。`);
   }
 
-  const sharedDir = path.join(skillRootPaths(input.botId).shared, name);
-  const overridesShared =
-    fs.existsSync(path.join(sharedDir, 'SKILL.md')) && realpathOrUndefined(sharedDir) !== realpathOrUndefined(dir);
+  // Either shared source counts (D219): instance-shared `{data-dir}/skills` or the read-only `~/.agents/skills`.
+  const roots = skillRootPaths(input.botId);
+  const overridesShared = [roots.shared, roots.agents].some((sharedRoot) => {
+    const sharedDir = path.join(sharedRoot, name);
+    return fs.existsSync(path.join(sharedDir, 'SKILL.md')) && realpathOrUndefined(sharedDir) !== realpathOrUndefined(dir);
+  });
 
   const content = renderSkillFile({ name, description, body, botId: input.botId });
 
