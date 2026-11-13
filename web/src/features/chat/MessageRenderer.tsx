@@ -373,18 +373,28 @@ function buildMarkdownComponents(allBots: BotConfig[], onSelectBot?: (botId: str
     },
     table({ children }) {
       return (
-        <div className="my-3 overflow-x-auto rounded-[var(--radius-md)] border border-[var(--border-subtle)]">
-          <table className="w-full text-left text-xs border-collapse">
-            {children}
-          </table>
+        <div className="my-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] overflow-hidden bg-[var(--bg-surface)]">
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-max text-left text-xs border-collapse">
+              {children}
+            </table>
+          </div>
         </div>
       );
     },
     th({ children }) {
-      return <th className="bg-[var(--bg-surface-2)] px-3 py-2 font-semibold text-[var(--text-primary)] border-b border-[var(--border-subtle)]">{children}</th>;
+      return (
+        <th className="bg-[var(--bg-surface-2)] px-3 py-2 font-semibold text-[var(--text-primary)] whitespace-nowrap">
+          {children}
+        </th>
+      );
     },
     td({ children }) {
-      return <td className="px-3 py-2 border-b border-[var(--border-subtle)] text-[var(--text-secondary)]">{children}</td>;
+      return (
+        <td className="px-3 py-2 text-[var(--text-secondary)] min-w-[6.5rem] max-w-[22rem] align-top">
+          {children}
+        </td>
+      );
     },
     a({ href, children }) {
       return (

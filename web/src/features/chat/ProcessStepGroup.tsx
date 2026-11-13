@@ -10,6 +10,8 @@ import {
   Wrench,
 } from 'lucide-react';
 import { getToolLabel, type ProcessGroupItem, type ProcessGroupView } from '../../lib/processGroup';
+import type { BotConfig } from '../../types';
+import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 
 function ToolStepIcon({ toolName }: { toolName?: string }) {
   switch (toolName) {
@@ -92,15 +94,54 @@ function formatGroupSummary(group: ProcessGroupView): string {
   return `${thinkingCount} 段思考过程`;
 }
 
+function ThinkingDetailRow({ item }: { item: ProcessGroupItem }) {
+  const [detailOpen, setDetailOpen] = useState(false);
+
+  return (
+    <div className="min-w-0 relative pl-3">
+      <span
+        aria-hidden="true"
+        className="absolute left-[-5px] top-[11px] w-2 h-2 rounded-full bg-amber-500/80 border border-[var(--bg-surface)]"
+      />
+      <button
+        type="button"
+        onClick={() => setDetailOpen((prev) => !prev)}
+        className="w-full flex items-center justify-between gap-2 py-1 px-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] transition-colors text-left cursor-pointer"
+      >
+        <div className="flex items-center gap-1.5 min-w-0 text-xs text-[var(--text-secondary)]">
+          <Sparkles className="w-3.5 h-3.5 text-amber-500/90 flex-shrink-0" />
+          <span className="font-medium text-[var(--text-primary)] truncate">思考过程</span>
+        </div>
+        <span className="inline-flex items-center gap-0.5 text-[11px] text-[var(--text-muted)] flex-shrink-0">
+          <span>{detailOpen ? '收起' : '详情'}</span>
+          {detailOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+        </span>
+      </button>
+
+      {detailOpen && (
+        <div className="mt-1 p-2.5 rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border border-[var(--border-subtle)] font-mono text-xs leading-relaxed max-h-48 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] select-text">
+          {item.text}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export interface ProcessStepGroupProps {
   group: ProcessGroupView;
+  /** 当此过程组是本轮助手回复的第一个可见块时，由它承载头像与名字，避免总结条悬在头像上方。 */
+  turnHeader?: {
+    activeBot: BotConfig | null;
+    timestampLabel?: string;
+    streaming?: boolean;
+  };
 }
 
 /**
  * 时间线上的「中间过程折叠组」：把连续的 thinking-only 回合与工具调用收拢为一行轻量时间线轨道摘要，
  * 避免每个中间步骤单独占一个头像气泡或厚重卡片。
  */
-export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({ group }) => {
+export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({ group, turnHeader }) => {
   const [open, setOpen] = useState(false);
 
   const singleItem = group.items.length === 1 ? group.items[0] : null;
@@ -125,8 +166,8 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({ group }) => 
       ? ` · ${group.toolLabels.slice(0, 3).join('、')}${group.toolLabels.length > 3 ? '…' : ''}`
       : '';
 
-  return (
-    <div className="pl-11 pr-2 my-0.5 min-w-0 select-none" data-process-group="">
+  const groupBody = (
+    <div className={turnHeader ? 'min-w-0 select-none' : 'pl-11 pr-2 my-0.5 min-w-0 select-none'} data-process-group="">
       <button
         type="button"
         onClick={() => setOpen((prev) => !prev)}
@@ -175,19 +216,7 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({ group }) => 
           ) : (
             group.items.map((item) =>
               item.kind === 'thinking' ? (
-                <div key={item.key} className="py-1 pl-3 relative space-y-0.5">
-                  <span
-                    aria-hidden="true"
-                    className="absolute left-[-5px] top-[9px] w-2 h-2 rounded-full bg-amber-500/80 border border-[var(--bg-surface)]"
-                  />
-                  <div className="flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
-                    <Sparkles className="w-3 h-3 text-amber-500/90" />
-                    <span>思考过程</span>
-                  </div>
-                  <div className="text-xs text-[var(--text-secondary)] whitespace-pre-wrap [overflow-wrap:anywhere] font-mono max-h-48 overflow-y-auto select-text">
-                    {item.text}
-                  </div>
-                </div>
+                <ThinkingDetailRow key={item.key} item={item} />
               ) : (
                 <ToolDetailRow key={item.key} item={item} />
               ),
@@ -195,6 +224,39 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({ group }) => 
           )}
         </div>
       )}
+    </div>
+  );
+
+  if (!turnHeader) return groupBody;
+
+  return (
+    <div className="flex items-start gap-3">
+      <div className="mt-0.5 select-none shrink-0">
+        <BotAvatarIcon
+          avatar={turnHeader.activeBot?.avatar}
+          name={turnHeader.activeBot?.name || 'Bot'}
+          size="md"
+        />
+      </div>
+      <div className="flex-1 min-w-0 max-w-[760px] space-y-1">
+        <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)] select-none">
+          <span className="font-semibold text-[var(--text-primary)]">
+            {turnHeader.activeBot?.name || '智能体'}
+          </span>
+          {turnHeader.streaming ? (
+            <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--accent-brand)]">
+              <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-brand)] animate-pulse" />
+              <span>输出中</span>
+            </span>
+          ) : turnHeader.timestampLabel ? (
+            <>
+              <span className="text-[10px]">·</span>
+              <span className="tabular-nums">{turnHeader.timestampLabel}</span>
+            </>
+          ) : null}
+        </div>
+        {groupBody}
+      </div>
     </div>
   );
 };

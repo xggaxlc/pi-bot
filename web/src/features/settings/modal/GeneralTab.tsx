@@ -13,6 +13,36 @@ interface GeneralTabProps {
   onDraftChange: (key: string, next: string | boolean) => void;
 }
 
+const FALLBACK_TIMEZONES = [
+  'Asia/Shanghai',
+  'Asia/Hong_Kong',
+  'Asia/Taipei',
+  'Asia/Tokyo',
+  'Asia/Seoul',
+  'Asia/Singapore',
+  'UTC',
+  'America/New_York',
+  'America/Chicago',
+  'America/Los_Angeles',
+  'Europe/London',
+  'Europe/Berlin',
+  'Europe/Paris',
+  'Australia/Sydney',
+];
+
+function getTimezoneOptions(): string[] {
+  try {
+    const intl = Intl as unknown as { supportedValuesOf?: (key: string) => string[] };
+    if (typeof intl.supportedValuesOf === 'function') {
+      const all = intl.supportedValuesOf('timeZone');
+      if (all.length > 0) return all;
+    }
+  } catch {
+    // ignore and use fallback
+  }
+  return FALLBACK_TIMEZONES;
+}
+
 export const GeneralTab: React.FC<GeneralTabProps> = ({
   specs,
   drafts,
@@ -21,6 +51,38 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   disabled,
   onDraftChange,
 }) => {
+  const timezoneOptions = React.useMemo(() => getTimezoneOptions(), []);
+
+  const renderTimezone = (spec: SettingSpec) => {
+    const value = String(drafts[spec.key] ?? '');
+    const known = value === '' || timezoneOptions.includes(value);
+    return (
+      <div key={spec.key} className="space-y-1.5">
+        <label htmlFor="setting-locale-timezone" className="text-xs font-medium text-[var(--text-primary)]">
+          {spec.label}
+        </label>
+        <div className="relative">
+          <select
+            id="setting-locale-timezone"
+            value={value}
+            disabled={disabled}
+            onChange={(e) => onDraftChange(spec.key, e.target.value)}
+            className="w-full h-9 appearance-none px-3 py-1.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] cursor-pointer hover:border-[var(--border-strong)] transition-colors disabled:opacity-60"
+          >
+            <option value="">跟随服务器系统时区</option>
+            {timezoneOptions.map((tz) => (
+              <option key={tz} value={tz}>
+                {tz}
+              </option>
+            ))}
+            {value && !known && <option value={value}>{value}</option>}
+          </select>
+          <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+        </div>
+        {spec.hint && <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">{spec.hint}</p>}
+      </div>
+    );
+  };
   const renderModelDefault = (spec: SettingSpec) => {
     const value = String(drafts[spec.key] ?? '');
     const known = models.some((model) => `${model.provider}/${model.id}` === value);
@@ -89,6 +151,8 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
           {specs.map((spec) =>
             spec.key === 'model.default' ? (
               renderModelDefault(spec)
+            ) : spec.key === 'locale.timezone' ? (
+              renderTimezone(spec)
             ) : (
               <SettingControl
                 key={spec.key}

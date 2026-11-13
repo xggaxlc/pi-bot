@@ -1,6 +1,6 @@
 import React from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Cpu, X } from 'lucide-react';
+import { ChevronDown, Cpu, X } from 'lucide-react';
 import type { BotConfig, BotTemplateSummary, CompactionPolicy } from '../../types';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { TABS, TAB_GROUPS, TABS_WITHOUT_FOOTER, type TabId } from './modal/tabs';
@@ -90,27 +90,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </Dialog.Close>
           </div>
 
-          {/* Mobile flat scrollable tab pills */}
-          <div className="flex sm:hidden gap-1.5 overflow-x-auto px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] select-none flex-shrink-0">
-            {TABS.map((item) => {
-              const Icon = item.icon;
-              const active = tab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setTab(item.id)}
-                  className={`shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-md)] text-[11.5px] font-medium transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] shadow-[var(--shadow-xs)]'
-                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
+          {/* Mobile grouped tab selector (replaces horizontal scroll bar) */}
+          <div className="relative flex sm:hidden items-center justify-between px-4 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] select-none flex-shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <ActiveTabIcon className="w-4 h-4 text-[var(--accent-brand)] shrink-0" />
+              <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                {activeTabLabel}
+              </span>
+            </div>
+            <div className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--text-secondary)] shrink-0">
+              <span>切换</span>
+              <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+            </div>
+            <select
+              aria-label="切换设置分组"
+              value={tab}
+              onChange={(e) => setTab(e.target.value as TabId)}
+              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+            >
+              {TAB_GROUPS.map((group) => (
+                <optgroup key={group.title} label={group.title}>
+                  {group.tabIds.map((id) => {
+                    const item = tabById.get(id);
+                    if (!item) return null;
+                    return (
+                      <option key={item.id} value={item.id}>
+                        {item.label}
+                      </option>
+                    );
+                  })}
+                </optgroup>
+              ))}
+            </select>
           </div>
 
           <div className="flex-1 flex flex-col sm:flex-row min-h-0">
@@ -155,7 +166,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {/* Right main content pane + sticky save footer */}
             <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-[var(--bg-canvas)]/40">
-              <div className="hidden sm:flex items-center gap-2 px-7 pt-5 pb-3 border-b border-[var(--border-subtle)]/60 flex-shrink-0">
+              <div className="hidden sm:flex items-center gap-2 px-7 pt-5 pb-3 border-b border-[var(--border-subtle)] flex-shrink-0">
                 <ActiveTabIcon className="w-4 h-4 text-[var(--accent-brand)] shrink-0" />
                 <h2 className="text-[14px] font-semibold text-[var(--text-primary)] tracking-tight">
                   {activeTabLabel}

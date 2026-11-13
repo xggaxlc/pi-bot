@@ -1,5 +1,5 @@
-import React from 'react';
-import { AlertCircle, CheckCircle2, Plus, Sparkles, Trash2 } from 'lucide-react';
+import React, { useState } from 'react';
+import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, Plus, Sparkles, Trash2 } from 'lucide-react';
 import {
   CONTEXT_PILLS,
   formatContextPillLabel,
@@ -21,6 +21,14 @@ interface ModelListEditorProps {
   ) => void;
 }
 
+function formatCompactContext(raw: string): string {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return '默认上下文';
+  if (n >= 1000000) return `${Math.round((n / 1000000) * 10) / 10}M`;
+  if (n >= 1000) return `${Math.round(n / 1000)}k`;
+  return String(n);
+}
+
 export const ModelListEditor: React.FC<ModelListEditorProps> = ({
   models,
   fetchingModels,
@@ -30,7 +38,14 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
   onAddModel,
   onRemoveModel,
   onModelChange,
-}) => (
+}) => {
+  const [advancedOpenMap, setAdvancedOpenMap] = useState<Record<string, boolean>>({});
+
+  const toggleAdvanced = (key: string) => {
+    setAdvancedOpenMap((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  return (
   <div className="pt-1">
     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
       <div>
@@ -75,102 +90,136 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
       </div>
     )}
 
-    <div className="space-y-2">
-      {models.map((model, idx) => (
-        <div
-          key={model.key}
-          className="p-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] space-y-2"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold text-[var(--text-muted)]">模型 #{idx + 1}</span>
-            {models.length > 1 && (
-              <button
-                type="button"
-                onClick={() => onRemoveModel(idx)}
-                className="text-[var(--text-muted)] hover:text-red-600 dark:hover:text-red-400 p-0.5 rounded transition-colors cursor-pointer"
-                title="删除此模型"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
+    <div className="space-y-1.5">
+      {models.map((model, idx) => {
+        const advOpen = Boolean(advancedOpenMap[model.key]);
+        return (
+          <div
+            key={model.key}
+            className="p-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] space-y-1.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                <span className="text-[11px] font-semibold text-[var(--text-muted)] shrink-0">#{idx + 1}</span>
+                <span className="px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[10px] font-mono text-[var(--text-secondary)]">
+                  {formatCompactContext(model.contextWindow)}
+                </span>
+                {model.vision && (
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                    视觉
+                  </span>
+                )}
+                {model.reasoning && (
+                  <span className="px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/20 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                    思考{model.thinkingLevels && model.thinkingLevels.length > 0 ? ` · ${model.thinkingLevels.join('/')}` : ''}
+                  </span>
+                )}
+              </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <input
-              type="text"
-              value={model.id}
-              onChange={(e) => onModelChange(idx, 'id', e.target.value)}
-              placeholder="模型 ID (如 qwen2.5-72b)"
-              className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] placeholder:font-sans focus:outline-none focus:border-[var(--border-strong)] font-mono"
-            />
-            <input
-              type="text"
-              value={model.name}
-              onChange={(e) => onModelChange(idx, 'name', e.target.value)}
-              placeholder="显示名称 (如 Qwen 2.5 72B)"
-              className="w-full h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)]"
-            />
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="text-xs font-medium text-[var(--text-muted)] whitespace-nowrap shrink-0">
-                上下文:
-              </span>
-              <input
-                type="number"
-                value={model.contextWindow}
-                onChange={(e) => onModelChange(idx, 'contextWindow', e.target.value)}
-                placeholder="131072"
-                className="w-20 h-7 px-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] font-mono focus:outline-none focus:border-[var(--border-strong)]"
-              />
-              <div className="flex items-center gap-1">
-                {CONTEXT_PILLS.map((t) => (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => toggleAdvanced(model.key)}
+                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                >
+                  <span>高级设置</span>
+                  {advOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                </button>
+                {models.length > 1 && (
                   <button
-                    key={t}
                     type="button"
-                    onClick={() => onModelChange(idx, 'contextWindow', String(t))}
-                    className="px-1.5 py-0.5 text-[10px] font-mono bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] rounded transition-colors cursor-pointer"
-                    title={`${t} tokens`}
+                    onClick={() => onRemoveModel(idx)}
+                    className="text-[var(--text-muted)] hover:text-red-600 dark:hover:text-red-400 p-0.5 rounded transition-colors cursor-pointer"
+                    title="删除此模型"
                   >
-                    {formatContextPillLabel(t)}
+                    <Trash2 className="w-3.5 h-3.5" />
                   </button>
-                ))}
+                )}
               </div>
             </div>
 
-            <div className="flex items-center gap-3">
-              <label className="flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 select-none">
-                <input
-                  type="checkbox"
-                  checked={model.vision}
-                  onChange={(e) => onModelChange(idx, 'vision', e.target.checked)}
-                  className="rounded border-[var(--border-strong)] accent-[var(--accent-brand)] h-3.5 w-3.5 cursor-pointer"
-                />
-                <span className="text-xs font-medium text-[var(--text-secondary)]">支持图片/视觉 (Vision)</span>
-              </label>
-
-              <label className="flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 select-none">
-                <input
-                  type="checkbox"
-                  checked={model.reasoning}
-                  onChange={(e) => onModelChange(idx, 'reasoning', e.target.checked)}
-                  className="rounded border-[var(--border-strong)] accent-[var(--accent-brand)] h-3.5 w-3.5 cursor-pointer"
-                />
-                <span className="text-xs font-medium text-[var(--text-secondary)]">深度思考模型</span>
-              </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+              <input
+                type="text"
+                value={model.id}
+                onChange={(e) => onModelChange(idx, 'id', e.target.value)}
+                placeholder="模型 ID (如 qwen2.5-72b)"
+                className="w-full h-7 px-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] placeholder:font-sans focus:outline-none focus:border-[var(--border-strong)] font-mono"
+              />
+              <input
+                type="text"
+                value={model.name}
+                onChange={(e) => onModelChange(idx, 'name', e.target.value)}
+                placeholder="显示名称 (如 Qwen 2.5 72B)"
+                className="w-full h-7 px-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)]"
+              />
             </div>
+
+            {advOpen && (
+              <div className="pt-1.5 mt-1 border-t border-[var(--border-subtle)] space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[11px] font-medium text-[var(--text-muted)] whitespace-nowrap shrink-0">
+                      上下文:
+                    </span>
+                    <input
+                      type="number"
+                      value={model.contextWindow}
+                      onChange={(e) => onModelChange(idx, 'contextWindow', e.target.value)}
+                      placeholder="131072"
+                      className="w-20 h-6 px-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-primary)] font-mono focus:outline-none focus:border-[var(--border-strong)]"
+                    />
+                    <div className="flex items-center gap-1">
+                      {CONTEXT_PILLS.map((t) => (
+                        <button
+                          key={t}
+                          type="button"
+                          onClick={() => onModelChange(idx, 'contextWindow', String(t))}
+                          className="px-1.5 py-0.5 text-[10px] font-mono bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] rounded transition-colors cursor-pointer"
+                          title={`${t} tokens`}
+                        >
+                          {formatContextPillLabel(t)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-3">
+                    <label className="flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 select-none">
+                      <input
+                        type="checkbox"
+                        checked={model.vision}
+                        onChange={(e) => onModelChange(idx, 'vision', e.target.checked)}
+                        className="rounded border-[var(--border-strong)] accent-[var(--accent-brand)] h-3.5 w-3.5 cursor-pointer"
+                      />
+                      <span className="text-[11px] font-medium text-[var(--text-secondary)]">支持图片/视觉 (Vision)</span>
+                    </label>
+
+                    <label className="flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 select-none">
+                      <input
+                        type="checkbox"
+                        checked={model.reasoning}
+                        onChange={(e) => onModelChange(idx, 'reasoning', e.target.checked)}
+                        className="rounded border-[var(--border-strong)] accent-[var(--accent-brand)] h-3.5 w-3.5 cursor-pointer"
+                      />
+                      <span className="text-[11px] font-medium text-[var(--text-secondary)]">深度思考模型</span>
+                    </label>
+                  </div>
+                </div>
+
+                {model.thinkingLevels && model.thinkingLevels.length > 0 && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)]">
+                      支持档位: {model.thinkingLevels.join(', ')}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
-
-          {model.thinkingLevels && model.thinkingLevels.length > 0 && (
-            <div className="flex items-center gap-1.5 pt-0.5">
-              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)]">
-                支持档位: {model.thinkingLevels.join(', ')}
-              </span>
-            </div>
-          )}
-        </div>
-      ))}
+        );
+      })}
     </div>
   </div>
-);
+  );
+};

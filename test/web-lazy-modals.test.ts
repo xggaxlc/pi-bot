@@ -77,7 +77,6 @@ const SSR_COVERED_ELSEWHERE: Record<string, string> = {
   'features/chat/entry/WorkCardRow.tsx#WorkCardDetail': 'test/web-render-workdetail.test.ts',
   'features/settings/modal/DataTab.tsx#UsageSection': 'test/web-render-usage.test.ts',
   'features/settings/modal/SettingsTabContent.tsx#ScheduleTab': 'test/web-render-schedule-tab.test.ts',
-  'features/settings/modal/SettingsTabContent.tsx#MemoryTab': 'test/web-render-memory-tab.test.ts',
 };
 
 /**

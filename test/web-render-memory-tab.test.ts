@@ -22,7 +22,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { h, importWeb, renderUi } from './helpers/web.js';
-import { assertSettingsTabWiring } from './helpers/settings-tabs.js';
 
 const { MemoryTab, MemoryTabView, memoryEntriesOf, sortJournalByDayDesc } = await importWeb<{
   MemoryTab: any;
@@ -191,24 +190,6 @@ test('半截注释（只有 day / 只有 src）：不算注释、不剥、不崩
   assert.ok(decodeEntities(html).includes('只有 src 的半截注释'));
   // 段 1 拍板「不剥」：这里**不断言**注释消失，只断言它没把页面搞崩、没吞掉正文。
   assert.ok(html.includes('data-testid="memory-entry-src">—<'), '半截注释不产生 meta，src 仍是 —');
-});
-
-// --------------------------------------------------------------------------- 接线
-
-const { TABS } = await importWeb<{ TABS: Array<{ id: string; label: string }> }>('features/settings/modal/tabs');
-
-test('页签接线：独立懒加载 chunk + Suspense，不静态 import；hash 路由认得这个页签', () => {
-  // D226：四项一次查完（见 helpers/settings-tabs.ts），不再逐行钉源码排版。
-  assertSettingsTabWiring({
-    tabId: 'memory',
-    tag: 'MemoryTab',
-    module: 'features/settings/MemoryTab',
-    why: '否则整页进设置弹窗那个 chunk，最大懒加载体积顶到预算硬线',
-  });
-  assert.ok(
-    TABS.some((item) => item.id === 'memory' && item.label === '记忆'),
-    'TABS 里要有一项 memory',
-  );
 });
 
 // --------------------------------------------------------------------------- 容器

@@ -39,6 +39,10 @@ export interface ChatEntryRowModel {
   collapsedIntoPrev: boolean;
   /** 这一行显示的时间（`entry.ts` 为 0 时按时间线顺序回溯）。 */
   displayTs: number;
+  /** 这一行是本轮助手输出的首个可见块（如过程组），需要由它承载 Bot 头像与名字。 */
+  showTurnHeader?: boolean;
+  /** 本轮前面已经有过带头像的块，隐藏重复的 Bot 头像与名字。 */
+  hideBubbleHeader?: boolean;
 }
 
 export interface ChatEntryRowProps {
@@ -55,6 +59,12 @@ export interface ChatEntryRowProps {
   reportStack?: ScheduledReportStack;
   /** 派单已折进上一条（旧数据）。 */
   collapsedIntoPrev?: boolean;
+  /** 本轮前面已经有过带头像的块，隐藏重复的 Bot 头像与名字。 */
+  hideBubbleHeader?: boolean;
+  /** 本行过程组是本轮助手输出的首个可见块，由它承载 Bot 头像与名字。 */
+  showTurnHeader?: boolean;
+  /** 当前流式回合仍在进行中（紧随此过程组之后）。 */
+  turnStreaming?: boolean;
   /** 这一行显示的时间（父组件按 {@link resolveEntryDisplayTs} 算好）。 */
   displayTs?: number;
   /** 看板上这一行的工单（`entry.taskId` 对上的那条，或旧数据从表头认出来的）。 */
@@ -133,7 +143,7 @@ export function buildChatEntryRows(params: {
   processGroups?: ProcessGroupLayout;
 }): ChatEntryRowModel[] {
   const { entries, shownEntries, workCards, reportStacks, processGroups } = params;
-  return shownEntries.map((entry, index) => {
+  const built: ChatEntryRowModel[] = shownEntries.map((entry, index) => {
     const isTaskDispatch = entry.role === 'note' || isDispatchToolEntry(entry);
     return {
       entry,
@@ -151,6 +161,61 @@ export function buildChatEntryRows(params: {
       displayTs: entry.ts && entry.ts > 0 ? entry.ts : resolveEntryDisplayTs(entries, index),
     };
   });
+
+  let inAssistantTurn = false;
+  for (const row of built) {
+    if (row.workCard) {
+      inAssistantTurn = false;
+      continue;
+    }
+    if (row.hidden) continue;
+    if (row.processGroup) {
+      if (!inAssistantTurn) {
+        row.showTurnHeader = true;
+        inAssistantTurn = true;
+      }
+      continue;
+    }
+    const role = row.entry.role;
+    if (role === 'assistant' || role === 'bot-file') {
+      if (inAssistantTurn) {
+        row.hideBubbleHeader = true;
+      } else {
+        inAssistantTurn = true;
+      }
+      continue;
+    }
+    if (role === 'tool') continue;
+    inAssistantTurn = false;
+  }
+
+  return built;
+}
+
+/**
+ * 判断时间线尾部是否已经处在当前 Bot 回复轮次中（已画过过程组或助手气泡），
+ * 用来决定流式 `LiveBubble` 是否需要隐藏重复头像与名字。
+ */
+export function hasActiveTurnHeader(
+  entries: readonly ThreadEntry[],
+  options: { showThinking: boolean; showTools: boolean },
+): boolean {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    if (e.taskId) return false;
+    const role = e.role;
+    if (role === 'assistant') {
+      if (e.text.trim() || e.error || (options.showThinking && e.thinking)) return true;
+      continue;
+    }
+    if (role === 'tool') {
+      if (options.showTools) return true;
+      continue;
+    }
+    if (role === 'bot-file') return true;
+    return false;
+  }
+  return false;
 }
 
 const KNOWN_TASK_STATUSES: BoardTask['status'][] = [

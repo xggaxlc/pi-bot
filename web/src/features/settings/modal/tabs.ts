@@ -1,7 +1,6 @@
 import type React from 'react';
 import {
   Boxes,
-  Brain,
   CalendarClock,
   Cpu,
   Database,
@@ -31,7 +30,6 @@ export const TABS: Array<{ id: TabId; label: string; icon: React.ComponentType<{
   { id: 'templates', label: '模板', icon: LayoutTemplate },
   { id: 'data', label: '数据', icon: Database },
   { id: 'about', label: '关于', icon: Info },
-  { id: 'memory', label: '记忆', icon: Brain },
 ];
 
 export const TAB_GROUPS: Array<{ title: string; tabIds: TabId[] }> = [
@@ -39,7 +37,7 @@ export const TAB_GROUPS: Array<{ title: string; tabIds: TabId[] }> = [
   { title: '模型与算力', tabIds: ['providers', 'context', 'limits'] },
   { title: '自动化与能力', tabIds: ['schedule', 'skills', 'templates', 'mcp'] },
   { title: '环境与安全', tabIds: ['environments', 'security'] },
-  { title: '记忆与数据', tabIds: ['memory', 'data'] },
+  { title: '数据管理', tabIds: ['data'] },
 ];
 
 export const TABS_WITHOUT_FOOTER = new Set<TabId>([
@@ -49,7 +47,6 @@ export const TABS_WITHOUT_FOOTER = new Set<TabId>([
   'environments',
   'about',
   'schedule',
-  'memory',
 ]);
 
 /** 上下文 tab 里单独摆放的两个键，其余同组项进「高级」。 */

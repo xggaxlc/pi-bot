@@ -15,7 +15,7 @@
  * （不跑 effect、不处理点击，见 `test/helpers/web.ts`），受控组件让测试能直接断言两种形态。
  */
 import React, { useState } from 'react';
-import { AlertCircle, CalendarClock, ChevronDown, ChevronRight, Zap } from 'lucide-react';
+import { AlertCircle, CalendarClock, ChevronRight, Zap } from 'lucide-react';
 import type { BotConfig, ScheduledTask, ThreadEntry } from '../../types';
 import { followScheduleRun } from '../../lib/api';
 import {
@@ -27,6 +27,7 @@ import {
 } from '../../lib/scheduleRun';
 import { MessageRenderer } from '../chat/MessageRenderer';
 import { reportDeliverLabel } from '../../lib/scheduleDeliver';
+import { DialogShell } from '../../ui/DialogShell';
 
 export interface ScheduledReportCardProps {
   entry: ThreadEntry;
@@ -58,13 +59,14 @@ export const ScheduledReportCard: React.FC<ScheduledReportCardProps> = ({
   older = [],
   schedule,
   expanded = false,
-  onToggle,
+  onToggle: _onToggle,
   onOpenRuns,
   allBots,
   onSelectBot,
   showThinking,
 }) => {
   const [follow, setFollow] = useState<FollowState>('idle');
+  const [detailOpen, setDetailOpen] = useState(false);
 
   const status = entry.status ?? undefined;
   const failed = isReportFailure(status);
@@ -149,27 +151,25 @@ export const ScheduledReportCard: React.FC<ScheduledReportCardProps> = ({
                 执行记录
               </button>
             )}
-            {expandable && onToggle && (
+            {expandable && (
               <button
                 type="button"
-                onClick={onToggle}
+                onClick={() => setDetailOpen(true)}
                 className="flex items-center gap-0.5 hover:text-[var(--text-primary)] cursor-pointer"
               >
                 <span>
-                  {expanded
-                    ? '收起'
-                    : hasMoreLines
-                      ? '展开剩余'
-                      : `展开此前 ${older.length} 次`}
+                  {hasMoreLines
+                    ? '展开剩余'
+                    : `展开此前 ${older.length} 次`}
                 </span>
-                {expanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                <ChevronRight className="w-3 h-3" />
               </button>
             )}
           </div>
         </div>
 
         {expanded ? (
-          <div className="p-3 bg-[var(--bg-surface-2)]/60 border-t border-[var(--border-subtle)] text-[var(--text-primary)] text-xs max-h-64 overflow-y-auto">
+          <div className="p-3 bg-[var(--bg-surface-2)]/60 border-t border-[var(--border-subtle)] text-[var(--text-primary)] text-xs">
             <MessageRenderer
               content={text}
               allBots={allBots}
@@ -235,6 +235,70 @@ export const ScheduledReportCard: React.FC<ScheduledReportCardProps> = ({
           </div>
         )}
       </div>
+
+      {detailOpen && (
+        <DialogShell
+          open={detailOpen}
+          onOpenChange={setDetailOpen}
+          maxWidthClassName="max-w-2xl"
+          title={
+            <div className="flex items-center gap-2 min-w-0">
+              {failed ? (
+                <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+              ) : (
+                <CalendarClock className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              )}
+              <span className="truncate">
+                {title}
+                {when ? ` · ${when}` : ''}
+              </span>
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-medium border shrink-0 whitespace-nowrap ${statusBadgeClass(
+                  failed,
+                  status,
+                )}`}
+              >
+                {reportStatusLabel(status)}
+              </span>
+            </div>
+          }
+          description={entry.scheduleSummary || undefined}
+        >
+          <div className="space-y-4 text-xs">
+            <MessageRenderer
+              content={text}
+              allBots={allBots}
+              onSelectBot={onSelectBot}
+              showThinking={showThinking}
+            />
+            {older.length > 0 && (
+              <div className="pt-3 border-t border-[var(--border-subtle)]">
+                <div className="text-[11px] font-medium text-[var(--text-muted)] mb-2">此前 {older.length} 次</div>
+                <ul className="space-y-1.5">
+                  {older.map((run, index) => (
+                    <li
+                      key={run.id || `${entry.id}-modal-older-${index}`}
+                      className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] min-w-0"
+                    >
+                      <span className="tabular-nums shrink-0">
+                        {formatScheduleTime(run.runAt ?? run.ts, timeZone) || '—'}
+                      </span>
+                      <span className="shrink-0">·</span>
+                      <span
+                        className={`shrink-0 ${isReportFailure(run.status) ? 'text-rose-600 dark:text-rose-400' : ''}`}
+                      >
+                        {reportStatusLabel(run.status)}
+                      </span>
+                      <span className="shrink-0">·</span>
+                      <span className="truncate text-[var(--text-muted)]">{reportFirstLine(run.text) || '（无正文）'}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        </DialogShell>
+      )}
     </div>
   );
 };

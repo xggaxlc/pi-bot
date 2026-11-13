@@ -239,7 +239,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
 
       <aside
         style={{ '--inspector-w': `${width}px` } as React.CSSProperties}
-        className={`relative fixed inset-y-0 right-0 z-50 w-[340px] max-w-[85vw] h-full h-[100dvh] flex flex-col bg-[var(--bg-surface)] text-[var(--text-primary)] border-l border-[var(--border-subtle)] shadow-[var(--shadow-lg)] animate-in slide-in-from-right duration-200 md:static md:w-[var(--inspector-w,360px)] md:max-w-none md:shadow-none md:z-20 md:flex-shrink-0 select-none ${resizing ? 'transition-none' : 'md:transition-[width] md:duration-100'}`}
+        className={`fixed inset-y-0 right-0 z-50 w-[340px] max-w-[85vw] h-[100dvh] flex flex-col bg-[var(--bg-surface)] text-[var(--text-primary)] border-l border-[var(--border-subtle)] shadow-[var(--shadow-lg)] animate-in slide-in-from-right duration-200 md:relative md:inset-auto md:h-full md:w-[var(--inspector-w,360px)] md:max-w-none md:shadow-none md:z-20 md:flex-shrink-0 select-none ${resizing ? 'transition-none' : 'md:transition-[width] md:duration-100'}`}
       >
         {/* 桌面端左边缘拖拽调宽手柄 */}
         <div

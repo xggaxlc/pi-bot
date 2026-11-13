@@ -16,7 +16,6 @@ const SkillsTab = lazy(() => import('../SkillsTab').then((m) => ({ default: m.Sk
 const TemplatesPanel = lazy(() => import('../TemplatesPanel').then((m) => ({ default: m.TemplatesPanel })));
 const AboutTab = lazy(() => import('../AboutTab').then((m) => ({ default: m.AboutTab })));
 const ScheduleTab = lazy(() => import('../ScheduleTab').then((m) => ({ default: m.ScheduleTab })));
-const MemoryTab = lazy(() => import('../MemoryTab').then((m) => ({ default: m.MemoryTab })));
 
 interface SettingsTabContentProps {
   form: ReturnType<typeof useSettingsForm>;
@@ -88,13 +87,6 @@ export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
     return (
       <Suspense fallback={<TabSkeleton label="正在读定时任务…" />}>
         <ScheduleTab bots={form.bots} />
-      </Suspense>
-    );
-  }
-  if (tab === 'memory') {
-    return (
-      <Suspense fallback={<TabSkeleton label="正在读记忆…" />}>
-        <MemoryTab botId={activeBot?.id ?? null} botName={activeBot?.name} />
       </Suspense>
     );
   }

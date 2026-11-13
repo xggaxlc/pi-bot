@@ -13,6 +13,7 @@ export interface MessageBubbleRowProps {
   activeBot: BotConfig | null;
   allBots: BotConfig[];
   showThinking: boolean;
+  hideHeader?: boolean;
   onSelectBot: (botId: string) => void;
   onOpenLightbox?: (options: { entryId?: string; images?: ThreadAttachment[]; index: number }) => void;
 }
@@ -24,6 +25,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
   activeBot,
   allBots,
   showThinking,
+  hideHeader = false,
   onSelectBot,
   onOpenLightbox,
 }) => {
@@ -58,7 +60,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
 
         {displayText ? (
           <div className="flex flex-col items-end max-w-[min(85%,600px)]">
-            <div className="min-w-0 max-w-full px-4 py-2.5 rounded-[var(--radius-xl)] rounded-tr-[var(--radius-xs)] bg-[var(--bg-user-bubble)] text-[var(--text-user-bubble,var(--text-primary))] border border-[var(--border-subtle)] shadow-xs whitespace-pre-wrap text-[14px] leading-[1.6] break-words font-sans select-text">
+            <div className="min-w-0 max-w-full px-4 py-2.5 rounded-[var(--radius-xl)] rounded-tr-[var(--radius-xs)] bg-[var(--bg-user-bubble)] text-[var(--text-user-bubble,var(--text-primary))] border border-[var(--border-user-bubble,var(--border-subtle))] shadow-xs whitespace-pre-wrap text-[14px] leading-[1.6] break-words font-sans select-text">
               {displayText}
             </div>
             <div className="flex items-center pt-1 px-0.5 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity justify-end">
@@ -71,23 +73,27 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
   }
 
   return (
-    <div className="group flex items-start gap-3">
-      <div className="mt-0.5 select-none shrink-0">
-        <BotAvatarIcon
-          avatar={activeBot?.avatar}
-          name={activeBot?.name || 'Bot'}
-          size="md"
-        />
-      </div>
+    <div className={hideHeader ? 'group flex items-start pl-11' : 'group flex items-start gap-3'}>
+      {!hideHeader && (
+        <div className="mt-0.5 select-none shrink-0">
+          <BotAvatarIcon
+            avatar={activeBot?.avatar}
+            name={activeBot?.name || 'Bot'}
+            size="md"
+          />
+        </div>
+      )}
 
       <div className="flex-1 min-w-0 max-w-[760px] space-y-1.5">
-        <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] select-none">
-          <span className="font-semibold text-[var(--text-primary)]">
-            {activeBot?.name || '智能体'}
-          </span>
-          <span className="text-[10px]">·</span>
-          <span className="tabular-nums">{formattedTs}</span>
-        </div>
+        {!hideHeader && (
+          <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] select-none">
+            <span className="font-semibold text-[var(--text-primary)]">
+              {activeBot?.name || '智能体'}
+            </span>
+            <span className="text-[10px]">·</span>
+            <span className="tabular-nums">{formattedTs}</span>
+          </div>
+        )}
 
         {entry.attachments && entry.attachments.length > 0 && (
           <AttachmentList

@@ -376,7 +376,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
           更早的消息未加载（只显示当前话题最近的消息）
         </div>
       )}
-      {rows.map((row) => (
+      {rows.map((row, idx) => (
         <ChatEntryRow
           key={row.rowKey}
           entry={row.entry}
@@ -386,6 +386,12 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
           hidden={row.hidden}
           reportStack={row.reportStack}
           collapsedIntoPrev={row.collapsedIntoPrev}
+          showTurnHeader={row.showTurnHeader}
+          turnStreaming={
+            Boolean(row.showTurnHeader && liveState?.running) &&
+            !rows.slice(idx + 1).some((later) => !later.hidden)
+          }
+          hideBubbleHeader={row.hideBubbleHeader}
           displayTs={row.displayTs}
           // 工作卡看的是看板行（卡片自己已经按 `tasks` 合并过状态）；其余分支按 `entry.taskId` 找，
           // 没有 `taskId` 的旧数据才退回表头（`lib/legacyTaskRef`）。

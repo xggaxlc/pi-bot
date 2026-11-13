@@ -368,16 +368,16 @@ export const EnvironmentsTab: React.FC = () => {
             return (
               <div
                 key={env.id}
-                className={`rounded-2xl border transition-all flex flex-col gap-3 text-xs p-4 shadow-[var(--shadow-xs)] ${
+                className={`rounded-[var(--radius-lg)] border transition-all flex flex-col gap-2 text-xs p-3 shadow-[var(--shadow-xs)] ${
                   env.enabled
                     ? 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'
                     : 'border-[var(--border-subtle)] bg-[var(--bg-surface-2)] opacity-80'
                 }`}
               >
                 {/* 标题区与操作栏 */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-semibold text-[var(--text-primary)] text-sm whitespace-nowrap">
+                    <span className="font-semibold text-[var(--text-primary)] text-xs whitespace-nowrap">
                       {env.name}
                     </span>
 
@@ -421,23 +421,23 @@ export const EnvironmentsTab: React.FC = () => {
                   </div>
 
                   {/* 右上三键操作栏 + 开关 (Enabled Switch) */}
-                  <div className="flex items-center gap-2 flex-wrap self-start sm:self-center shrink-0">
+                  <div className="flex items-center gap-1.5 flex-wrap self-start sm:self-center shrink-0">
                     {/* 1. 测试连接 (Probe) */}
                     <button
                       type="button"
                       onClick={() => void handleProbe(env)}
                       disabled={isProbing || !env.enabled}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
                       title={env.enabled ? '探测机器连通性与运行时状态' : '机器已停用'}
                     >
                       {env.enabled && isProbing ? (
                         <>
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--text-muted)] shrink-0" />
+                          <Loader2 className="w-3 h-3 animate-spin text-[var(--text-muted)] shrink-0" />
                           <span>握手中...</span>
                         </>
                       ) : (
                         <>
-                          <Radio className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                          <Radio className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
                           <span>测试连接</span>
                         </>
                       )}
@@ -450,10 +450,10 @@ export const EnvironmentsTab: React.FC = () => {
                         setEditingEnv(env);
                         setEditModalOpen(true);
                       }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                       title="编辑配置"
                     >
-                      <Pencil className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                      <Pencil className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
                       <span>编辑</span>
                     </button>
 
@@ -467,10 +467,10 @@ export const EnvironmentsTab: React.FC = () => {
                           loading: false,
                         })
                       }
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 hover:border-rose-200 dark:hover:border-rose-800/60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 hover:border-rose-200 dark:hover:border-rose-800/60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                       title="删除这台远程机器"
                     >
-                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                      <Trash2 className="w-3 h-3 shrink-0" />
                       <span>删除</span>
                     </button>
 

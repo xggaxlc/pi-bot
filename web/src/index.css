@@ -9,7 +9,8 @@
     --bg-surface: #fcfbf8;
     --bg-surface-2: #efece6;
     --bg-elevated: #ffffff;
-    --bg-user-bubble: #ebe7df;
+    --bg-user-bubble: #e3f2eb;
+    --border-user-bubble: rgba(5, 150, 105, 0.22);
     --bg-hover: rgba(24, 23, 21, 0.045);
     --bg-active: rgba(24, 23, 21, 0.08);
 
@@ -67,7 +68,8 @@
     --bg-surface: #181816;
     --bg-surface-2: #21201d;
     --bg-elevated: #252421;
-    --bg-user-bubble: #292723;
+    --bg-user-bubble: #162e24;
+    --border-user-bubble: rgba(16, 185, 129, 0.26);
     --bg-hover: rgba(242, 240, 236, 0.06);
     --bg-active: rgba(242, 240, 236, 0.11);
 
@@ -200,14 +202,22 @@
 .prose table {
   width: 100%;
   border-collapse: collapse;
-  margin: 0.75rem 0;
+  margin: 0;
   font-size: 0.875em;
 }
 .prose th,
 .prose td {
-  border: 1px solid var(--border-subtle);
-  padding: 0.4rem 0.65rem;
+  border-bottom: 1px solid var(--border-subtle);
+  border-right: 1px solid var(--border-subtle);
+  padding: 0.45rem 0.7rem;
   text-align: left;
+}
+.prose th:last-child,
+.prose td:last-child {
+  border-right: 0;
+}
+.prose tbody tr:last-child td {
+  border-bottom: 0;
 }
 .prose th {
   background: var(--bg-surface-2);
@@ -231,11 +241,11 @@
 @keyframes pibot-scale-in {
   from {
     opacity: 0;
-    transform: translateY(4px) scale(0.985);
+    scale: 0.985;
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    scale: 1;
   }
 }
 

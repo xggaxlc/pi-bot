@@ -217,10 +217,10 @@ test('加载态：一句话，不占版式', async () => {
 
 const { TABS } = await importWeb<{ TABS: Array<{ id: string; label: string }> }>('features/settings/modal/tabs');
 
-test('页签数守卫：`TABS` 13 项（12 + R-10 的「记忆」），用量仍挂在 `data` 页签里', () => {
-  // 11 → 12 是 R-09 / D199 的「定时任务」；12 → 13 是 R-10 段 2 / D216 的「记忆」（`MemoryTab`，只读页）。
+test('页签数守卫：`TABS` 12 项（已移除全局设置里的 `memory` 页签），用量仍挂在 `data` 页签里', () => {
+  // 11 → 12 是 R-09 / D199 的「定时任务」；12 → 13 曾是 R-10 的「记忆」，现已从全局设置移除。
   // 新增页签必须先改这条断言并在 PR 里写明从几到几。
-  assert.equal(TABS.length, 13, '页签数变了：要么是误加，要么请同步改这条断言并写明从几到几');
+  assert.equal(TABS.length, 12, '页签数变了：要么是误加，要么请同步改这条断言并写明从几到几');
   const ids = TABS.map((item) => item.id);
   assert.ok(ids.includes('data'), 'data 页签还在');
   assert.ok(!ids.includes('usage'), '没有新增 usage 页签');

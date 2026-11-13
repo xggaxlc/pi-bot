@@ -33,6 +33,8 @@ export interface LiveBubbleProps {
   allBots: BotConfig[];
   showThinking: boolean;
   showTools: boolean;
+  /** 本轮前面已经有带头像的 ProcessStepGroup 时隐藏重复头像与名字。 */
+  hideHeader?: boolean;
   onSelectBot: (botId: string) => void;
 }
 
@@ -113,30 +115,35 @@ export const LiveBubble = React.memo(function LiveBubble({
   allBots,
   showThinking,
   showTools,
+  hideHeader = false,
   onSelectBot,
 }: LiveBubbleProps) {
   if (!running || blockingCompaction) return null;
 
   return (
-    <div className="flex items-start gap-3" data-live-bubble="">
-      <div className="mt-0.5 select-none shrink-0">
-        <BotAvatarIcon
-          avatar={activeBot?.avatar}
-          name={activeBot?.name || 'Bot'}
-          size="md"
-        />
-      </div>
+    <div className={hideHeader ? 'flex items-start pl-11' : 'flex items-start gap-3'} data-live-bubble="">
+      {!hideHeader && (
+        <div className="mt-0.5 select-none shrink-0">
+          <BotAvatarIcon
+            avatar={activeBot?.avatar}
+            name={activeBot?.name || 'Bot'}
+            size="md"
+          />
+        </div>
+      )}
 
       <div className="flex-1 min-w-0 max-w-[760px] space-y-1.5">
-        <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)] select-none">
-          <span className="font-semibold text-[var(--text-primary)]">
-            {activeBot?.name || '智能体'}
-          </span>
-          <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--accent-brand)]">
-            <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-brand)] animate-pulse" />
-            <span>输出中</span>
-          </span>
-        </div>
+        {!hideHeader && (
+          <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)] select-none">
+            <span className="font-semibold text-[var(--text-primary)]">
+              {activeBot?.name || '智能体'}
+            </span>
+            <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--accent-brand)]">
+              <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-brand)] animate-pulse" />
+              <span>输出中</span>
+            </span>
+          </div>
+        )}
 
         {/* Editorial borderless streaming stream */}
         <div className="w-full min-w-0 text-[14.5px] leading-[1.65] text-[var(--text-primary)]">
