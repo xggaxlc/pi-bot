@@ -96,11 +96,12 @@ export interface CapabilityView {
  * - `routine_*` 里除 `routine_list` / `routine_history` 外全拒（`schedule.ts` 的 `refuseInRoutineWorker`）——
  *   它们本来就是 `deferred`、不进清单，列在这里是为了将来谁把其中一个改成常驻时也不会被点名。
  *
- * `assign_task` **不在这里**：代码不拒（D121，回执改投 DM），只由提示词要求定时执行别派活（D227）。
+ * - `assign_task`：`work.ts` 的 `assignTask` 对 `sched:` 直接拒（D230，取代 D121 的「允许、回执改投 DM」）；
  */
 export const ROUTINE_SESSION_CAPABILITY_VIEW: CapabilityView = {
   omit: new Set([
     'spawn_subagent',
+    'assign_task',
     'stop_all_work',
     'routine_create',
     'routine_update',

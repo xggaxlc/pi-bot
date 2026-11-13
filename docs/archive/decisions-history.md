@@ -4337,3 +4337,38 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - 快照字符数（system + tools）：assistant-dm 12830 → 12988、dev-dm 13073 → 13231、subagent 12653 → 12865、work-order 12970 → 13211、routine 13566 → 13841；全部在新预算内。
   - `npm run check` 全绿：deploy-facts 870 个文件 0 命中、`tsc` 0 错、`check:web` 通过、oxlint 0 error（1 条 master 上已有的 warning）、`npm test` **1765 / 1765 pass**。
 - **回滚**：revert。纯提示词 / 文案 / 测试 / 预算数字，无数据与配置迁移。
+
+### D229. Phase 5 备份与主机密钥补漏（G-19 / G-37 / G-38）：部分取代 D152.4/6/7，补充 D139.3；归档排除只认 Bot 顶层
+
+- **日期**：2026-11-13
+- **状态**：已实现，待合并（PR [#311](https://github.com/xggaxlc/pi-bot/pull/311)，分支 `refactor/phase5-security-and-backup`）
+- **背景**：#311 改了 D152 写死的几条备份行为、在 D139 的接受流程上加了服务端校验，但没记决策。评审还实测出一个真漏：降级为仅元数据时 `--exclude=bots/*/home` 在 GNU tar 下不锚定、`*` 跨 `/`，`bots/<id>/skills/foo/home/` 这类深层同名目录也被排掉，而自检只查 `^bots/[^/]+/home`，照样报 `ok:true`。`bots/<id>/memory/uploads/` 同理（排除 uploads 时）。bsdtar 的 `*` 同样跨 `/`（本机编译 bsdtar 3.7.7 复现）。
+- **决定**：
+  1. **部分取代 D152.4（80% 口径）**：除了 `uploads/` 超 `uploads.quotaMb` 的 80%，**整棵 `bots/`**（含 `home/`，`lstat` 统计、不跟符号链接，`measureBots`）超过同一配额的 80% 也排除 `uploads/`。这是**借用** `uploads.quotaMb` 当整棵 `bots/` 的尺子——它本来只是上传配额，没有另设配置项；以后若要单独的「备份体积上限」再加字段。
+  2. **新增磁盘余量检查**：三个库拷完之后，`statfs` 剩余空间 `< 2 ×`（`DISK_FREE_MULTIPLIER`）预计归档体积，或排除 `uploads/` 后仍超 80% → **降级为仅元数据**：每个 Bot **顶层**的 `home/` 与 `uploads/` 都不进包；原因写进日志、`daily-state.json` 的 `note` 与 API。拿不到 `statfs` 时跳过余量检查并记日志。
+  3. **排除只认 Bot 顶层，不用通配**：要排除时，逐个列出每个 `bots/<id>/` 下要保留的顶层条目（空 Bot 目录列它自己；`bots/` 下的散文件 / 符号链接原样列），NUL 分隔写进临时清单，`tar -cf … -C <data> --null -T <清单>`。GNU tar 与 bsdtar 同一条命令行，没有 argv 长度问题。不需要排除时照旧 `tar … bots`。
+  4. **自检能查出「少了」**：排除生效时，`tar -tf` 结果里不能有顶层 `home/` / `uploads/`；并且异步遍历 `bots/`（跳过被排除的顶层），每个目录 / 文件 / 符号链接都必须在包里。tar 开始后才 ctime 变化的（新建、改名）不算；路径里有非可打印 ASCII 或反斜杠的不比（`tar -t` 会转义，C locale 下中文变八进制）；socket / FIFO 不比（tar 本来就跳过）。缺了 → 这一轮失败、归档删除、1 小时后重试。
+  5. **部分取代 D152.6/7（状态文件位置）**：状态文件从 `backups/daily/last.json` 移到 `backups/daily-state.json`（在 `daily/` 外：`daily/` 只读时失败的一轮也能记下来，G-38）。内容口径不变。**一次性兼容**：新文件不存在时读旧的 `daily/last.json`（升级后不多跑一轮、`/health` 不闪「没有备份」）；新文件写成功后删除旧文件。
+  6. **补充 D139.3（接受主机密钥）**：`POST /api/environments/:id/accept` 不再信任客户端回传的行：服务端实时重扫一次，两边去空白、去重、排序后**逐行严格比对**，只把服务端扫到的行写进 `known_hosts`。重扫失败 / 结果为空 / 多给 / 少给 / 伪造 → 409 `host_key_mismatch`，不写任何东西；主机密钥变化仍是 `host_key_changed`。前端收到 `host_key_mismatch` 时清掉过期的确认块并自动重新探测，让用户核对新指纹。
+  7. D152、D139 原文不改，以本条为准。
+- **已知残留**：
+  - `POST /api/environments/:id/probe` 仍接受 `autoAccept: true`（`src/routes/environments.ts`），能绕过人工核对；本轮不改，后续要么只留给 CLI、要么在路由层拒绝。
+  - `measureBots` 在主线程同步遍历整棵 `bots/`（含 `home/`）：10 万文件约 235ms，`home/` 里有 `node_modules` 会到秒级。和 G-36 同类，后续挪到子进程或改异步。
+  - 一个 Bot 目录里只有被排除的 `home/` / `uploads/` 时，仅元数据的归档里不会有这个 Bot 的目录项（没有内容可备）。
+- **验证**：`npm run check` 全绿（deploy-facts 870 个文件 0 命中、`tsc` 0 错、`check:web` 通过、oxlint 0 error、`npm test` **1777 / 1777 pass**）。新增 `test/daily-backup.test.ts` 4 例：仅元数据时 `skills/foo/home`、`skills/foo/uploads`、`memory/uploads`、符号链接、空目录、空 Bot 都在包里且顶层 `home/` / `uploads/` 不在；只排除 uploads 时顶层 `home/` 与 `memory/uploads` 保留；用修之前的 `--exclude` 命令行跑，自检判失败且不留归档；升级后读旧 `last.json`、写新文件后删旧文件。`daily-backup.test.ts` 在 GNU tar 1.35 与 bsdtar 3.7.7、`C.UTF-8` 与 `C` locale 下都 19/19 通过。
+- **回滚**：revert。旧代码读 `daily/last.json`：若已被删，回滚后第一次启动会多跑一轮备份，不丢数据。
+
+### D230. 定时任务的执行会话里代码拒 `assign_task`（取代 D121 的放行，落实 D227 的防叠）
+
+- **日期**：2026-11-13
+- **状态**：已实现，待评审（分支 `feat/routine-no-assign`）
+- **背景**：D227 规定巡检类、执行类两类定时任务都不开分身、不派任务，免得一轮里派出去的活和下一次触发叠在一起。`spawn_subagent` 早就由代码拒（`spawnSubagentRun` 对 `sched:`），`assign_task` 却只有 `thread/routine.md` 一句话拦着；代码沿用 D121：允许派，把派单方改写成 Bot 的 DM。模型不听提示词时，派出去的任务照样会跨轮运行。
+- **决定**：
+  1. **`WorkService.assignTask` 对 `sched:` 会话直接拒**：判据与 `spawnSubagentRun` 相同（`thread.taskId` 以 `sched:` 开头，主运行会话和 `watch` 的检查会话 `sched:check:` 都算），在任何写入之前返回，不建看板行、不开任务会话、不占对方并发。拒绝文案（模型可见，术语按 D228）：「定时任务的执行会话里不能派任务。执行类的活在这一轮做完能做的；做不完的、要修的、需要别的 Bot 接手的，写进 routine_complete 的 summary（notify: true）交给主对话。」放在 `WorkService` 而不是工具层，工具和界面两条派单入口都过这一道（界面派单走 DM，不受影响）。
+  2. **被叫醒的主对话照常可以派**：D220 的 `if_needed` / `wake` 叫醒的是 Bot 的 DM，不是 `sched:` 会话，不受影响；回执按普通 DM 派单回到 DM。D220 的「上一次修复还在进行」本来就看主对话这一轮派出去的活。
+  3. **能力清单不列 `assign_task`**：`ROUTINE_SESSION_CAPABILITY_VIEW.omit` 加上它（D227 的原则：只去掉代码确实会拒的）。`tools/assign_task.md` 补一句「定时任务里不能用，剩下的交主对话」，与 `spawn_subagent` 描述对齐。工具本身仍在请求里（工具集不按会话类型裁，见 D121 第 4 条的取舍）。
+  4. **删除 `receiptConversation()`**：它只在派发时把 `sched:` 的派单方改写成 DM；第 1 条之后这条分支不可达。**旧数据兼容**：D121 时期由定时任务派出、还没收尾的任务，看板行的 `fromConversationId` 在派发时就已经写成 DM，回执、合并回执、停止全部工作都按普通 DM 派单处理，删掉它不影响这些行。
+  5. **不拦**：`message_task`（给已有任务追加话；对「因工具轮数上限停下」的任务会接着跑一轮，属于已有任务的续跑，不是新派；它是 `deferred`，定时会话要先 `tool_search` 才拿得到）、`send_message`（单向传话，不建任务）。真出现定时任务借这两条绕路再收紧。
+  6. D121 原文不改；它的第 1 条（cron 派活登记 DM）由本条取代，其余（为什么不让 worker 会话别归档等）仍是背景。
+- **测试**：`test/dialog-batch3-cron.test.ts` R7.1 从「cron 派得出去、回执落 DM」改成「cron 派活被拒、不建看板行、对方没收到请求、运行照常收尾」；新增 R7.1b「定时任务 `notify:true` 叫醒主对话后，主对话派任务成功，看板行挂 DM，回执回到 DM，执行会话收不到」；R7.3 两次触发改成「各自独立、两次派活都被拒、没有子任务留下」。原 R7.1 里「深度按看板链算、受 `runtime.maxDepth` 限制」那段随之删除——深度上限由 DM 派单的既有测试覆盖。`capability-prompt.test.ts` 改为断言定时会话清单不列 `assign_task`。
+- **回滚**：revert。恢复 D121 行为（定时任务能派，派单方改写成 DM）。无数据、配置迁移。

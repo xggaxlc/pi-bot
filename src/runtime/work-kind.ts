@@ -37,7 +37,7 @@ export type WorkSessionIdentity = 'executor-task' | 'self-subagent' | 'self-sche
 /**
  * 回执目标（策略表第二行）：
  *
- * - `delegator`：派单方会话（`cron` 派活回 DM，D121）。
+ * - `delegator`：派单方会话（定时任务的执行会话不派活，D230；D121 时期的旧行派单方已是 DM）。
  * - `parent`：父会话（分身的回执落在这里）。
  * - `owner-dm`：Bot 自己的 DM，**静默规则 D122 只在这一列上生效**（成功且不需要找人（D220：`routine_complete({notify:false})` 或空正文）时不投卡片）。
  */
@@ -65,7 +65,7 @@ export interface WorkKindPolicy {
  * | | assignment | subagent | routine_run |
  * |---|---|---|---|
  * | 执行会话身份 | 执行方 Bot，工单会话 | 同 Bot，分身会话 | 同 Bot，定时会话 |
- * | 回执目标 | 派单方会话（cron 派活回 DM，D121） | 父会话 | Bot DM（静默规则 D122） |
+ * | 回执目标 | 派单方会话（定时任务不派活，D230） | 父会话 | Bot DM（静默规则 D122） |
  * | 是否可续用 | 是（`continueId`） | 是（`continueId`） | 否 |
  * | 能否再开分身 | 能 | 否 | 否（现状） |
  */

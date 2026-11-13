@@ -108,7 +108,7 @@
 说话方式、汇报格式、工作流程都由 SOUL 决定，这里不预设。
 </instructions>
 
-=== tools（25 个，紧凑 JSON 10179 字符；下面是格式化后的同一份）===
+=== tools（25 个，紧凑 JSON 10196 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -560,7 +560,7 @@
     "type": "function",
     "function": {
       "name": "assign_task",
-      "description": "派一个任务给另一个 Bot，在它自己的窗口里跑完并自动回执；派完立刻返回，结果会回到这个会话。",
+      "description": "派一个任务给另一个 Bot，在它自己的窗口里跑完并自动回执；派完立刻返回，结果会回到这个会话。定时任务里不能用，剩下的交主对话。",
       "parameters": {
         "type": "object",
         "properties": {

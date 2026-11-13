@@ -198,7 +198,7 @@ export const EnvironmentsTab: React.FC = () => {
     }
   };
 
-  // 人工核对指纹后接受主机密钥（D138）：接受成功才继续原来的连接测试
+  // 人工核对指纹后接受主机密钥（D139）：接受成功才继续原来的连接测试
   const handleAcceptHostKey = async (env: RemoteEnvironment) => {
     const challenge = probeResults[env.id]?.hostKey;
     if (!challenge || challenge.lines.length === 0) return;
@@ -221,6 +221,16 @@ export const EnvironmentsTab: React.FC = () => {
       await handleProbe(env);
     } catch (err) {
       setError(err instanceof Error ? err.message : '接受主机指纹失败');
+      // 409 host_key_mismatch（D229）：卡片上的指纹已过期，再点也只会继续 409。清掉旧的待确认块并重新探测，
+      // 让用户核对服务端此刻扫到的新指纹。
+      if ((err as { code?: unknown } | null)?.code === 'host_key_mismatch') {
+        setProbeResults((prev) => {
+          const next = { ...prev };
+          delete next[env.id];
+          return next;
+        });
+        void handleProbe(env);
+      }
     } finally {
       setAcceptingId(null);
     }
@@ -396,7 +406,7 @@ export const EnvironmentsTab: React.FC = () => {
                       </span>
                     )}
 
-                    {/* 人工核对过的主机指纹（D138） */}
+                    {/* 人工核对过的主机指纹（D139） */}
                     {env.hostKey && (
                       <span
                         className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap shrink-0"
@@ -503,7 +513,7 @@ export const EnvironmentsTab: React.FC = () => {
                   </div>
                 </div>
 
-                {/* 未知主机：展示指纹等人工核对（D138）。未确认前不显示“已连接”。 */}
+                {/* 未知主机：展示指纹等人工核对（D139）。未确认前不显示“已连接”。 */}
                 {isHostKeyPending && (
                   <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 space-y-2">
                     <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-800">

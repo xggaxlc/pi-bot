@@ -78,7 +78,7 @@
 - snapshot-long (agents): 一个描述写得比较长的技能，用来验证技能索引里的描述截断（INDEX_DESCRIPTION_LIMIT）不会悄悄变化，也让这一段有稳定的长度可以进预算对账。
 </skills>
 
-=== system · instructions（1921 字符）===
+=== system · instructions（1884 字符）===
 <instructions>
 你是 快照开发（id: <BOT_DEV>）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。
 其他 Bot：
@@ -91,7 +91,7 @@
 两类都不开分身、不派任务给别的 Bot，也不新建、修改或触发定时任务：定时任务会按时再次触发，长活会和下一次叠在一起。活太大一轮做不完，就做完能做的，剩下的交给主对话。
 结束时调用 `routine_complete`：没有需要用户知道的事就 `notify: false`，主对话收不到任何消息，结论只进执行记录；有问题、有没做完的部分或结果需要用户看到就 `notify: true`，在 `summary` 里写清结果或问题、影响和建议，由主对话里的你接手。调用之后直接结束本轮，不要用正文表达“一切正常”。
 ## 当前可用能力与工具
-- 任务协作：assign_task（派发正式任务，在对方的任务会话里执行并自动回执）、get_task/list_tasks（查看任务状态与进度）
+- 任务协作：get_task/list_tasks（查看任务状态与进度）
 - 定时任务：routine_list（只读查看你自己的定时任务；这里不能新建、修改或触发）、routine_complete（收尾这一次执行：说明要不要找主对话，附一句结论）
 - 代码与工程：bash（执行 shell 命令）、read/write/edit（文件读写与精确替换）、list_dir（列出目录树）
 - 记忆与知识：memory（读写当前 Bot 长期记忆事实）、memory_files（读写主题记忆文件）、memory_search（语义与全文检索历史对话及记忆文件）、session_read（翻阅会话历史细节）
@@ -109,7 +109,7 @@
 说话方式、汇报格式、工作流程都由 SOUL 决定，这里不预设。
 </instructions>
 
-=== tools（26 个，紧凑 JSON 10629 字符；下面是格式化后的同一份）===
+=== tools（26 个，紧凑 JSON 10646 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -561,7 +561,7 @@
     "type": "function",
     "function": {
       "name": "assign_task",
-      "description": "派一个任务给另一个 Bot，在它自己的窗口里跑完并自动回执；派完立刻返回，结果会回到这个会话。",
+      "description": "派一个任务给另一个 Bot，在它自己的窗口里跑完并自动回执；派完立刻返回，结果会回到这个会话。定时任务里不能用，剩下的交主对话。",
       "parameters": {
         "type": "object",
         "properties": {

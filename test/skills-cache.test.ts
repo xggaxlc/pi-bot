@@ -161,3 +161,43 @@ test('a private skill still wins over the shared skill of the same name', () => 
   );
   assert.deepEqual(catalog.counts, { private: 1, shared: 2, indexVisible: 2 });
 });
+
+test('a same-size rewrite that keeps mtime is not noticed (the cache key is mtimeMs:size by contract)', () => {
+  const file = skillFile(privateRoot, 'alpha');
+  const descriptionOf = () => cache.indexFor(botId).find((skill) => skill.name === 'alpha')?.description;
+  writeSkill(privateRoot, 'alpha', 'old-desc-aaaa');
+  // Pin mtime to a whole millisecond so a Date round-trip restores it exactly (Date has no sub-ms part).
+  const pinnedAt = new Date(Math.floor(Date.now() / 1000) * 1000 - 60_000);
+  fs.utimesSync(file, pinnedAt, pinnedAt);
+  assert.equal(descriptionOf(), 'old-desc-aaaa');
+  const before = fs.statSync(file);
+
+  // Same byte length, then restore the original timestamps: mtimeMs and size match the cached key exactly.
+  writeSkill(privateRoot, 'alpha', 'new-desc-bbbb');
+  fs.utimesSync(file, before.atime, before.mtime);
+  const after = fs.statSync(file);
+  assert.equal(after.size, before.size);
+  assert.equal(after.mtimeMs, before.mtimeMs);
+
+  const counter = countSkillReads();
+  try {
+    const scans = cache.scanCount();
+    assert.equal(descriptionOf(), 'old-desc-aaaa', 'cache hit: the stale description is the documented limit');
+    assert.equal(counter.reads(), 0, 'no SKILL.md read');
+    assert.equal(cache.scanCount(), scans, 'no rescan');
+
+    // Moving mtime forward invalidates the key.
+    const next = new Date(before.mtimeMs + 5000);
+    fs.utimesSync(file, next, next);
+    assert.equal(descriptionOf(), 'new-desc-bbbb', 'mtime moved: rescanned');
+    assert.equal(cache.scanCount(), scans + 1);
+
+    // Changing the byte length invalidates it too, even with mtime pinned back.
+    const pinned = fs.statSync(file);
+    writeSkill(privateRoot, 'alpha', 'new-desc-longer');
+    fs.utimesSync(file, pinned.atime, pinned.mtime);
+    assert.equal(descriptionOf(), 'new-desc-longer', 'size changed: rescanned');
+  } finally {
+    counter.stop();
+  }
+});
