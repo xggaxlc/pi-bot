@@ -323,7 +323,11 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
     running: liveState?.running,
   });
 
-  if (entries.length === 0 && (!liveState || !liveState.running)) {
+  const hasVisibleRow = rows.some(
+    (row) => !row.hidden && (row.entry.role !== 'divider' || row.entry.kind === 'app.compaction'),
+  );
+
+  if (!hasVisibleRow && (!liveState || !liveState.running)) {
     return (
       <div className="h-full flex flex-col items-center justify-center text-center p-8 select-none">
         {activeBot && (

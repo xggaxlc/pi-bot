@@ -51,28 +51,30 @@ function ToolDetailRow({ item }: { item: ProcessGroupItem }) {
   const [detailOpen, setDetailOpen] = useState(false);
 
   return (
-    <div className="min-w-0 relative pl-3">
-      <span
-        aria-hidden="true"
-        className={`absolute left-[-5px] top-[11px] w-2 h-2 rounded-full border border-[var(--bg-surface)] ${
-          item.failed ? 'bg-rose-500' : 'bg-[var(--border-strong)]'
-        }`}
-      />
-      <button
-        type="button"
-        onClick={() => setDetailOpen((prev) => !prev)}
-        className="w-full flex items-center justify-between gap-2 py-1 px-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] transition-colors text-left cursor-pointer"
-      >
-        <div className="flex items-center gap-1.5 min-w-0 text-xs text-[var(--text-secondary)]">
-          <ToolStepIcon toolName={item.toolName} />
-          <span className="font-medium text-[var(--text-primary)] truncate">{getToolLabel(item.toolName)}</span>
-          <StatusTag failed={item.failed} />
-        </div>
-        <span className="inline-flex items-center gap-0.5 text-[11px] text-[var(--text-muted)] flex-shrink-0">
-          <span>{detailOpen ? '收起' : '详情'}</span>
-          {detailOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-        </span>
-      </button>
+    <div className="min-w-0 pl-3">
+      <div className="relative">
+        <span
+          aria-hidden="true"
+          className={`absolute left-[-5px] top-1/2 -translate-y-1/2 w-2 h-2 rounded-full border border-[var(--bg-surface)] ${
+            item.failed ? 'bg-rose-500' : 'bg-[var(--border-strong)]'
+          }`}
+        />
+        <button
+          type="button"
+          onClick={() => setDetailOpen((prev) => !prev)}
+          className="w-full flex items-center justify-between gap-2 py-1 px-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] transition-colors text-left cursor-pointer"
+        >
+          <div className="flex items-center gap-1.5 min-w-0 text-xs text-[var(--text-secondary)]">
+            <ToolStepIcon toolName={item.toolName} />
+            <span className="font-medium text-[var(--text-primary)] truncate">{getToolLabel(item.toolName)}</span>
+            <StatusTag failed={item.failed} />
+          </div>
+          <span className="inline-flex items-center gap-0.5 text-[11px] text-[var(--text-muted)] flex-shrink-0">
+            <span>{detailOpen ? '收起' : '详情'}</span>
+            {detailOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+          </span>
+        </button>
+      </div>
 
       {detailOpen && (
         <div className="mt-1 p-2.5 rounded-[var(--radius-md)] bg-[#191816] text-stone-300 border border-[var(--border-subtle)] font-mono text-[11px] leading-relaxed max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
@@ -98,25 +100,27 @@ function ThinkingDetailRow({ item }: { item: ProcessGroupItem }) {
   const [detailOpen, setDetailOpen] = useState(false);
 
   return (
-    <div className="min-w-0 relative pl-3">
-      <span
-        aria-hidden="true"
-        className="absolute left-[-5px] top-[11px] w-2 h-2 rounded-full bg-amber-500/80 border border-[var(--bg-surface)]"
-      />
-      <button
-        type="button"
-        onClick={() => setDetailOpen((prev) => !prev)}
-        className="w-full flex items-center justify-between gap-2 py-1 px-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] transition-colors text-left cursor-pointer"
-      >
-        <div className="flex items-center gap-1.5 min-w-0 text-xs text-[var(--text-secondary)]">
-          <Sparkles className="w-3.5 h-3.5 text-amber-500/90 flex-shrink-0" />
-          <span className="font-medium text-[var(--text-primary)] truncate">思考过程</span>
-        </div>
-        <span className="inline-flex items-center gap-0.5 text-[11px] text-[var(--text-muted)] flex-shrink-0">
-          <span>{detailOpen ? '收起' : '详情'}</span>
-          {detailOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-        </span>
-      </button>
+    <div className="min-w-0 pl-3">
+      <div className="relative">
+        <span
+          aria-hidden="true"
+          className="absolute left-[-5px] top-1/2 -translate-y-1/2 w-2 h-2 rounded-full bg-amber-500/80 border border-[var(--bg-surface)]"
+        />
+        <button
+          type="button"
+          onClick={() => setDetailOpen((prev) => !prev)}
+          className="w-full flex items-center justify-between gap-2 py-1 px-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] transition-colors text-left cursor-pointer"
+        >
+          <div className="flex items-center gap-1.5 min-w-0 text-xs text-[var(--text-secondary)]">
+            <Sparkles className="w-3.5 h-3.5 text-amber-500/90 flex-shrink-0" />
+            <span className="font-medium text-[var(--text-primary)] truncate">思考过程</span>
+          </div>
+          <span className="inline-flex items-center gap-0.5 text-[11px] text-[var(--text-muted)] flex-shrink-0">
+            <span>{detailOpen ? '收起' : '详情'}</span>
+            {detailOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+          </span>
+        </button>
+      </div>
 
       {detailOpen && (
         <div className="mt-1 p-2.5 rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border border-[var(--border-subtle)] font-mono text-xs leading-relaxed max-h-48 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] select-text">
@@ -129,6 +133,8 @@ function ThinkingDetailRow({ item }: { item: ProcessGroupItem }) {
 
 export interface ProcessStepGroupProps {
   group: ProcessGroupView;
+  /** 齐左对齐（无左侧头像列，如协作任务详情弹窗），不加 `pl-11` 缩进。 */
+  flush?: boolean;
   /** 当此过程组是本轮助手回复的第一个可见块时，由它承载头像与名字，避免总结条悬在头像上方。 */
   turnHeader?: {
     activeBot: BotConfig | null;
@@ -141,7 +147,7 @@ export interface ProcessStepGroupProps {
  * 时间线上的「中间过程折叠组」：把连续的 thinking-only 回合与工具调用收拢为一行轻量时间线轨道摘要，
  * 避免每个中间步骤单独占一个头像气泡或厚重卡片。
  */
-export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({ group, turnHeader }) => {
+export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({ group, flush = false, turnHeader }) => {
   const [open, setOpen] = useState(false);
 
   const singleItem = group.items.length === 1 ? group.items[0] : null;
@@ -167,11 +173,14 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({ group, turnH
       : '';
 
   const groupBody = (
-    <div className={turnHeader ? 'min-w-0 select-none' : 'pl-11 pr-2 my-0.5 min-w-0 select-none'} data-process-group="">
+    <div
+      className={turnHeader || flush ? 'min-w-0 select-none' : 'pl-11 pr-2 my-0.5 min-w-0 select-none'}
+      data-process-group=""
+    >
       <button
         type="button"
         onClick={() => setOpen((prev) => !prev)}
-        className="inline-flex items-center gap-1.5 max-w-full py-1 px-2.5 -ml-2 rounded-[var(--radius-sm)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer text-left"
+        className={`inline-flex items-center gap-1.5 max-w-full py-1 px-2.5 ${flush ? '' : '-ml-2'} rounded-[var(--radius-sm)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer text-left`}
       >
         {renderLeadIcon()}
         {isSingleTool ? (
