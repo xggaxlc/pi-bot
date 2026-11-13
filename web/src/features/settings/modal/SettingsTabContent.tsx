@@ -1,0 +1,202 @@
+import React, { Suspense, lazy } from 'react';
+import { AlertCircle } from 'lucide-react';
+import type { BotConfig, BotTemplateSummary } from '../../../types';
+import { TabSkeleton } from './TabSkeleton';
+import { GeneralTab } from './GeneralTab';
+import { ContextTab } from './ContextTab';
+import { LimitsTab } from './LimitsTab';
+import { DataTab } from './DataTab';
+import type { useSettingsForm } from './useSettingsForm';
+
+const ProvidersTab = lazy(() => import('../ProvidersTab').then((m) => ({ default: m.ProvidersTab })));
+const EnvironmentsTab = lazy(() => import('../EnvironmentsTab').then((m) => ({ default: m.EnvironmentsTab })));
+const McpTab = lazy(() => import('../McpTab').then((m) => ({ default: m.McpTab })));
+const SecurityTab = lazy(() => import('../SecurityTab').then((m) => ({ default: m.SecurityTab })));
+const SkillsTab = lazy(() => import('../SkillsTab').then((m) => ({ default: m.SkillsTab })));
+const TemplatesPanel = lazy(() => import('../TemplatesPanel').then((m) => ({ default: m.TemplatesPanel })));
+const AboutTab = lazy(() => import('../AboutTab').then((m) => ({ default: m.AboutTab })));
+const ScheduleTab = lazy(() => import('../ScheduleTab').then((m) => ({ default: m.ScheduleTab })));
+const MemoryTab = lazy(() => import('../MemoryTab').then((m) => ({ default: m.MemoryTab })));
+
+interface SettingsTabContentProps {
+  form: ReturnType<typeof useSettingsForm>;
+  activeBot?: BotConfig | null;
+  templates: BotTemplateSummary[];
+  onTemplatesChanged?: () => void | Promise<void>;
+  onProvidersChanged?: () => void | Promise<void>;
+  onUseTemplate?: (template: BotTemplateSummary) => void;
+}
+
+export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
+  form,
+  activeBot,
+  templates,
+  onTemplatesChanged,
+  onProvidersChanged,
+  onUseTemplate,
+}) => {
+  const { tab } = form;
+
+  if (tab === 'providers') {
+    return (
+      <Suspense fallback={<TabSkeleton label="正在加载模型厂商…" />}>
+        <ProvidersTab
+          onProvidersChanged={async () => {
+            if (onProvidersChanged) await onProvidersChanged();
+            form.reloadModels();
+          }}
+        />
+      </Suspense>
+    );
+  }
+  if (tab === 'environments') {
+    return (
+      <Suspense fallback={<TabSkeleton label="正在加载远程机器…" />}>
+        <EnvironmentsTab />
+      </Suspense>
+    );
+  }
+  if (tab === 'mcp') {
+    return (
+      <Suspense fallback={<TabSkeleton label="正在加载 MCP 服务…" />}>
+        <McpTab />
+      </Suspense>
+    );
+  }
+  if (tab === 'skills') {
+    return (
+      <Suspense fallback={<TabSkeleton label="正在加载技能…" />}>
+        <SkillsTab botId={activeBot?.id ?? null} />
+      </Suspense>
+    );
+  }
+  if (tab === 'templates') {
+    return (
+      <Suspense fallback={<TabSkeleton label="正在加载模板…" />}>
+        <TemplatesPanel
+          templates={templates}
+          onUseTemplate={(template) => {
+            form.handoffRef.current = true;
+            onUseTemplate?.(template);
+          }}
+          onChanged={() => void onTemplatesChanged?.()}
+        />
+      </Suspense>
+    );
+  }
+  if (tab === 'schedule') {
+    return (
+      <Suspense fallback={<TabSkeleton label="正在读定时任务…" />}>
+        <ScheduleTab bots={form.bots} />
+      </Suspense>
+    );
+  }
+  if (tab === 'memory') {
+    return (
+      <Suspense fallback={<TabSkeleton label="正在读记忆…" />}>
+        <MemoryTab botId={activeBot?.id ?? null} botName={activeBot?.name} />
+      </Suspense>
+    );
+  }
+  if (tab === 'about') {
+    return (
+      <Suspense fallback={<TabSkeleton label="正在加载关于…" />}>
+        <AboutTab />
+      </Suspense>
+    );
+  }
+  if (form.loading && !form.payload) {
+    return <div className="h-full flex items-center justify-center text-zinc-400">读取设置中…</div>;
+  }
+  if (form.loadError) {
+    return (
+      <div className="h-full flex flex-col items-center justify-center gap-2 text-center">
+        <AlertCircle className="w-4 h-4 text-red-500" />
+        <p className="text-[12px] text-red-600">{form.loadError}</p>
+        <button
+          type="button"
+          onClick={() => void form.load()}
+          className="px-3 py-1.5 rounded-xl border border-zinc-200 text-[11.5px] text-zinc-700 hover:bg-zinc-50 whitespace-nowrap shrink-0"
+        >
+          重新读取
+        </button>
+      </div>
+    );
+  }
+  if (tab === 'context') {
+    return (
+      <ContextTab
+        specByKey={form.specByKey}
+        advancedSpecs={form.advancedContextSpecs}
+        drafts={form.drafts}
+        sources={form.payload?.sources}
+        overrideModels={form.overrideModels}
+        overrideDrafts={form.overrideDrafts}
+        savedModelCompaction={form.payload?.modelCompaction ?? {}}
+        triggerTokens={form.triggerTokens}
+        activeWindow={form.activeWindow}
+        disabled={form.saving || form.loading}
+        onDraftChange={form.setDraft}
+        onOverrideChange={form.setOverrideDraft}
+      />
+    );
+  }
+  if (tab === 'limits') {
+    return (
+      <LimitsTab
+        specs={form.limitSpecs}
+        drafts={form.drafts}
+        sources={form.payload?.sources}
+        disabled={form.saving || form.loading}
+        onDraftChange={form.setDraft}
+      />
+    );
+  }
+  if (tab === 'general') {
+    return (
+      <GeneralTab
+        specs={form.generalSpecs}
+        drafts={form.drafts}
+        sources={form.payload?.sources}
+        models={form.models}
+        disabled={form.saving || form.loading}
+        onDraftChange={form.setDraft}
+      />
+    );
+  }
+  if (tab === 'security') {
+    return (
+      <Suspense fallback={<TabSkeleton label="正在加载安全设置…" />}>
+        <SecurityTab
+          policy={form.securityDraft}
+          presets={form.securityPayload?.presets ?? null}
+          loading={form.securityLoading}
+          error={form.securityError}
+          disabled={form.saving}
+          onChange={form.updateSecurityDraft}
+          onRetry={() => void form.loadSecurity()}
+        />
+      </Suspense>
+    );
+  }
+  return (
+    <DataTab
+      specs={form.dataSpecs}
+      drafts={form.drafts}
+      sources={form.payload?.sources}
+      disabled={form.saving || form.loading}
+      onDraftChange={form.setDraft}
+      uploadsUsage={form.uploadsUsage}
+      uploadsUsageError={form.uploadsUsageError}
+      onReloadUploadsUsage={() => void form.loadUploadsUsage()}
+      backupState={form.backupState}
+      backupError={form.backupError}
+      trash={form.trash}
+      trashError={form.trashError}
+      restoring={form.restoring}
+      onReloadMaintenance={() => void form.loadMaintenance()}
+      onRestoreFromTrash={(dirname) => void form.restoreFromTrash(dirname)}
+      bots={form.bots}
+    />
+  );
+};

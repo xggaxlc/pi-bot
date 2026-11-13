@@ -397,15 +397,73 @@ test('接线：两颗入口都在侧栏 Bot 菜单里，都走 React.lazy（不�
   assert.match(sidebar, /fallback=\{<ModalSkeleton label="正在准备导出…" \/>\}/);
 });
 
-test('接线：App 的删除函数把「勾没勾」原样交给 lib/botData，并且失败要抛出来', () => {
+const { executeDeleteBot } = await importWeb<{
+  executeDeleteBot: (
+    botId: string,
+    options: { purgeConversations?: boolean } | undefined,
+    context: { bots: any[]; activeBotId: string | null; loadBootstrap: () => Promise<void> },
+  ) => Promise<void>;
+}>('app/useBotActions');
+
+const { resetStore, store } = await importWeb<{
+  resetStore: () => void;
+  store: { get: () => any };
+}>('store/state');
+
+test('接线：App 的删除函数把「勾没勾」原样交给 lib/botData，清掉关联状态并且失败要抛出来', async () => {
+  const botActions = readWebSource('app/useBotActions.ts');
   const app = readWebSource('app/App.tsx');
 
-  assert.match(app, /import \{ deleteBot \} from '\.\.\/lib\/botData';/, '删除请求只从 lib/botData 拿（URL 只有一个来源）');
-  assert.match(
-    app,
-    /const handleDeleteBot = async \(botId: string, options\?: \{ purgeConversations\?: boolean \}\)/,
-    '删除函数要收这个选项',
-  );
-  assert.match(app, /await deleteBot\(botId, options\?\.purgeConversations === true\)/, '默认 false：没传就是今天的行为');
-  assert.match(app, /throw err;/, '失败要往上抛（弹窗才能显示原因，不许静默失败）');
+  assert.match(botActions, /import \{ deleteBot \} from '\.\.\/lib\/botData';/, '删除请求只从 lib/botData 拿（URL 只有一个来源）');
+  assert.match(app, /onDeleteBot=\{botActions\.handleDeleteBot\}/, 'App 必须把 useBotActions.handleDeleteBot 接给侧栏');
+
+  // 行为验证：不传 purgeConversations 时请求不带参数；传 true 时带 ?purgeConversations=1；删光最后一只 Bot 清空 store；500 抛错。
+  resetStore();
+  let bootstrapReloads = 0;
+  const stubOk = stubFetch(() => ({ status: 200, body: { ok: true } }));
+  try {
+    await executeDeleteBot('bot-dj7z', undefined, {
+      bots: [{ id: 'bot-dj7z', name: '豆见' }],
+      activeBotId: 'bot-dj7z',
+      loadBootstrap: async () => {
+        bootstrapReloads += 1;
+      },
+    });
+    assert.equal(stubOk.calls.length, 1);
+    assert.equal(stubOk.calls[0].url, '/api/bots/bot-dj7z');
+    assert.equal(stubOk.calls[0].method, 'DELETE');
+    assert.equal(bootstrapReloads, 1);
+    assert.equal(store.get().session.activeBotId, null);
+    assert.deepEqual(store.get().threads.entries, []);
+
+    await executeDeleteBot(
+      'bot-dj7z',
+      { purgeConversations: true },
+      {
+        bots: [{ id: 'bot-dj7z', name: '豆见' }, { id: 'bot-other', name: '其他' }],
+        activeBotId: 'bot-dj7z',
+        loadBootstrap: async () => {},
+      },
+    );
+    assert.equal(stubOk.calls[1].url, '/api/bots/bot-dj7z?purgeConversations=1');
+    assert.equal(store.get().session.activeBotId, 'bot-other');
+  } finally {
+    stubOk.restore();
+  }
+
+  const stubFail = stubFetch(() => ({ status: 500, body: { error: '删除失败：磁盘满' } }));
+  try {
+    await assert.rejects(
+      () =>
+        executeDeleteBot('bot-dj7z', undefined, {
+          bots: [{ id: 'bot-dj7z', name: '豆见' }],
+          activeBotId: 'bot-dj7z',
+          loadBootstrap: async () => {},
+        }),
+      /删除失败：磁盘满/,
+      '失败要往上抛（弹窗才能显示原因，不许静默失败）',
+    );
+  } finally {
+    stubFail.restore();
+  }
 });

@@ -273,11 +273,34 @@ test('接线里不排任何定时器（空闲 60 秒 0 次请求的结构保证�
   }
 });
 
-test('`App.tsx` 里没有未读轮询了（定时器不许加回来）', () => {
-  const source = readWebSource('app/App.tsx');
-  assert.ok(!source.includes('UNREAD_POLL_MS'), '未读轮询间隔常量应该已经删掉');
-  assert.ok(!/setInterval\([^)]*refreshUnread/.test(source), '不再排 /api/unread 的定时器');
-  assert.ok(source.includes('attachUnreadFeed('), 'SSE 上的未读接线应该在 App 里');
+const { computeRunningBotIds } = await importWeb<{
+  computeRunningBotIds: (tasks: any[], schedules: any[]) => Set<string>;
+}>('app/useUnreadAndTasks');
+
+test('`web/src/app/` 里没有未读轮询了（定时器不许加回来），且 runningBotIds 合并任务与定时运行', () => {
+  const appFiles = ['app/App.tsx', 'app/useAppEvents.ts', 'app/useUnreadAndTasks.ts', 'app/useAppBootstrap.ts'];
+  for (const file of appFiles) {
+    const source = readWebSource(file);
+    assert.ok(!source.includes('UNREAD_POLL_MS'), `${file} 不许再有未读轮询间隔常量`);
+    assert.ok(!/setInterval\([^)]*refreshUnread/.test(source), `${file} 不许排 /api/unread 的定时器`);
+  }
+  const eventsSource = readWebSource('app/useAppEvents.ts');
+  const appSource = readWebSource('app/App.tsx');
+  assert.ok(eventsSource.includes('attachUnreadFeed('), 'SSE 上的未读接线应该在 useAppEvents 里');
+  assert.match(appSource, /useAppEvents\(/, 'App.tsx 必须挂载 useAppEvents');
+
+  // 行为验证：runningBotIds 合并运行中的看板任务与正在跑的定时任务
+  const ids = computeRunningBotIds(
+    [
+      { toBotId: 'bot-running', status: 'running' },
+      { toBotId: 'bot-done', status: 'completed' },
+    ],
+    [
+      { botId: 'bot-sched', runningRunId: 'run-1' },
+      { botId: 'bot-idle', runningRunId: null },
+    ],
+  );
+  assert.deepEqual([...ids].sort(), ['bot-running', 'bot-sched']);
 });
 
 // ------------------------------------------------------------------ 无数据不渲染空壳

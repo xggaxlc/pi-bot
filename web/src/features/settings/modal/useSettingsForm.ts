@@ -1,0 +1,397 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { api } from '../../../lib/api';
+import type {
+  BackupStatusPayload,
+  BotConfig,
+  SecurityPayload,
+  SecurityPolicy,
+  SettingSpec,
+  SettingsPayload,
+  TrashPayload,
+  UploadsUsagePayload,
+} from '../../../types';
+import { displayValue, formatTokensAsK, toStoredValue } from '../SettingControl';
+import { PINNED_CONTEXT_KEYS, type TabId } from './tabs';
+
+const modelKeyOf = (ref?: { provider: string; modelId: string } | null): string =>
+  ref ? `${ref.provider}/${ref.modelId}` : '';
+
+export interface UseSettingsFormOptions {
+  open: boolean;
+  initialTab?: TabId;
+  activeBot?: BotConfig | null;
+  allBots?: BotConfig[];
+  onTabChange?: (tab: TabId) => void;
+}
+
+export function useSettingsForm({
+  open,
+  initialTab,
+  activeBot,
+  allBots,
+  onTabChange,
+}: UseSettingsFormOptions) {
+  const [tab, setTab] = useState<TabId>(initialTab ?? 'general');
+
+  // 上报走 ref：父组件的回调每次渲染都是新函数，直接放进依赖会让这个 effect 每渲染一次就跑一遍。
+  const onTabChangeRef = useRef(onTabChange);
+  onTabChangeRef.current = onTabChange;
+  useEffect(() => {
+    onTabChangeRef.current?.(tab);
+  }, [tab]);
+
+  useEffect(() => {
+    if (open && initialTab) {
+      setTab(initialTab);
+    }
+  }, [open, initialTab]);
+
+  /**
+   * 从模板面板「建 Bot」会关掉本弹窗、立刻打开建 Bot 弹窗。此时 Radix 默认把焦点还给触发器，会把焦点从新建
+   * 弹窗里抢走 —— 只在这种情况下 preventDefault，正常 Esc 关闭保持默认行为。
+   */
+  const handoffRef = useRef(false);
+  const [payload, setPayload] = useState<SettingsPayload | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, string | boolean>>({});
+  const [overrideDrafts, setOverrideDrafts] = useState<Record<string, string>>({});
+  const [securityPayload, setSecurityPayload] = useState<SecurityPayload | null>(null);
+  const [securityDraft, setSecurityDraft] = useState<SecurityPolicy | null>(null);
+  const [securityLoading, setSecurityLoading] = useState(false);
+  const [securityError, setSecurityError] = useState('');
+  const [bots, setBots] = useState<BotConfig[]>([]);
+  const [modelWindows, setModelWindows] = useState<Record<string, number>>({});
+  /** `/api/models` 的原始列表：通用 tab 的默认模型下拉用它拼 `"<provider>/<id>"`。 */
+  const [models, setModels] = useState<Array<{ id: string; provider: string }>>([]);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [uploadsUsage, setUploadsUsage] = useState<UploadsUsagePayload | null>(null);
+  const [uploadsUsageError, setUploadsUsageError] = useState('');
+  /** 数据 tab：最近一次每日备份与回收站（G-5 / D152）。两者都是只读的旁路数据。 */
+  const [backupState, setBackupState] = useState<BackupStatusPayload | null>(null);
+  const [backupError, setBackupError] = useState('');
+  const [trash, setTrash] = useState<TrashPayload | null>(null);
+  const [trashError, setTrashError] = useState('');
+  const [restoring, setRestoring] = useState('');
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState('');
+  /**
+   * 把附件保留天数调小时服务端要一句确认（P-e 后半 / D180）：409 的文案放这里，按「确认并保存」才会带
+   * `?confirm=1` 重发。只在有人点保存时出现——自动扫描永远不走这条路由，夜间不会弹窗。
+   */
+  const [retentionConfirm, setRetentionConfirm] = useState('');
+  // 只在打开时取一次兜底名单：把这个依赖放进 effect 会让 App 的轮询把用户正在改的草稿重置掉。
+  const allBotsRef = useRef(allBots);
+  allBotsRef.current = allBots;
+  /** 打开时要落在哪个 tab。用 ref 读：把它放进「打开时」effect 的依赖里会连带重跑 `load()`。 */
+  const initialTabRef = useRef(initialTab);
+  initialTabRef.current = initialTab;
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setLoadError('');
+    try {
+      const data = await api<SettingsPayload>('/api/settings');
+      setPayload(data);
+      setDrafts(
+        Object.fromEntries(
+          data.schema.map((spec) => [spec.key, displayValue(spec, data.values[spec.key] ?? spec.default)]),
+        ),
+      );
+      setOverrideDrafts(
+        Object.fromEntries(
+          Object.entries(data.modelCompaction ?? {}).map(([modelKey, tokens]) => [modelKey, formatTokensAsK(tokens)]),
+        ),
+      );
+    } catch (err) {
+      // 设置读不到也要能把弹窗打开，至少让用户看到失败原因。
+      setLoadError(err instanceof Error ? err.message : '读取设置失败');
+      setPayload(null);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  /** 数据 tab 的占用统计：只读，失败不影响设置本身能不能改。 */
+  const loadUploadsUsage = useCallback(async () => {
+    setUploadsUsageError('');
+    try {
+      setUploadsUsage(await api<UploadsUsagePayload>('/api/uploads/usage'));
+    } catch (err) {
+      setUploadsUsage(null);
+      setUploadsUsageError(err instanceof Error ? err.message : '读取附件占用失败');
+    }
+  }, []);
+
+  /** 数据 tab 的备份状态与回收站：两个接口各自失败，互不牵连。 */
+  const loadMaintenance = useCallback(async () => {
+    setBackupError('');
+    setTrashError('');
+    try {
+      setBackupState(await api<BackupStatusPayload>('/api/system/backup'));
+    } catch (err) {
+      setBackupState(null);
+      setBackupError(err instanceof Error ? err.message : '读取备份状态失败');
+    }
+    try {
+      setTrash(await api<TrashPayload>('/api/trash'));
+    } catch (err) {
+      setTrash(null);
+      setTrashError(err instanceof Error ? err.message : '读取回收站失败');
+    }
+  }, []);
+
+  /** 从回收站恢复一个 Bot。成功后就地刷新列表，不关弹窗。 */
+  const restoreFromTrash = useCallback(
+    async (dirname: string) => {
+      setRestoring(dirname);
+      setTrashError('');
+      try {
+        await api(`/api/trash/${encodeURIComponent(dirname)}/restore`, { method: 'POST' });
+        await loadMaintenance();
+      } catch (err) {
+        setTrashError(err instanceof Error ? err.message : '恢复失败');
+      } finally {
+        setRestoring('');
+      }
+    },
+    [loadMaintenance],
+  );
+
+  const loadSecurity = useCallback(async () => {
+    setSecurityLoading(true);
+    setSecurityError('');
+    try {
+      const sec = await api<SecurityPayload>('/api/security');
+      setSecurityPayload(sec);
+      setSecurityDraft(sec.policy);
+    } catch (err) {
+      setSecurityError(err instanceof Error ? err.message : '读取安全设置失败');
+      setSecurityPayload(null);
+      setSecurityDraft(null);
+    } finally {
+      setSecurityLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    // 必须尊重调用方指定的 tab：「点击版本号看更新」给的就是 'about'。
+    setTab(initialTabRef.current ?? 'general');
+    setError('');
+    setSaved(false);
+    void load();
+    void loadSecurity();
+    void loadUploadsUsage();
+    void loadMaintenance();
+    // 两个旁路数据各自失败都不该挡住设置页：Bot 列表退回到 props，模型窗口未知就只显示阈值。
+    void api<BotConfig[]>('/api/bots')
+      .then(setBots)
+      .catch(() => setBots(allBotsRef.current ?? []));
+    void api<Array<{ id: string; provider: string; contextWindow?: number }>>('/api/models')
+      .then((list) => {
+        const windows: Record<string, number> = {};
+        for (const model of list) {
+          if (typeof model.contextWindow === 'number' && model.contextWindow > 0) {
+            windows[`${model.provider}/${model.id}`] = model.contextWindow;
+          }
+        }
+        setModelWindows(windows);
+        setModels(list.map((model) => ({ id: model.id, provider: model.provider })));
+      })
+      .catch(() => {
+        setModelWindows({});
+        setModels([]);
+      });
+  }, [open, load, loadSecurity, loadUploadsUsage, loadMaintenance]);
+
+  const reloadModels = useCallback(() => {
+    api<Array<{ id: string; provider: string }>>('/api/models')
+      .then((list) => setModels(Array.isArray(list) ? list : []))
+      .catch(() => {});
+  }, []);
+
+  const specByKey = useMemo(() => {
+    const map = new Map<string, SettingSpec>();
+    for (const spec of payload?.schema ?? []) map.set(spec.key, spec);
+    return map;
+  }, [payload]);
+
+  const contextSpecs = useMemo(
+    () => (payload?.schema ?? []).filter((spec) => spec.group === 'context'),
+    [payload],
+  );
+  const limitSpecs = useMemo(() => (payload?.schema ?? []).filter((spec) => spec.group === 'limits'), [payload]);
+  const generalSpecs = useMemo(() => (payload?.schema ?? []).filter((spec) => spec.group === 'general'), [payload]);
+  const dataSpecs = useMemo(() => (payload?.schema ?? []).filter((spec) => spec.group === 'data'), [payload]);
+  const advancedContextSpecs = useMemo(
+    () => contextSpecs.filter((spec) => !PINNED_CONTEXT_KEYS.includes(spec.key)),
+    [contextSpecs],
+  );
+
+  /** 表里出现的模型：已有覆盖的 + 各 Bot 正在用的，去重排序。 */
+  const overrideModels = useMemo(() => {
+    const keys = new Set<string>([...Object.keys(payload?.modelCompaction ?? {})]);
+    for (const bot of bots) {
+      const key = modelKeyOf(bot.model);
+      if (key) keys.add(key);
+    }
+    return [...keys].sort();
+  }, [payload, bots]);
+
+  // 模型窗口只用于提示，取当前打开的 Bot 的模型；没有就退到任意一个绑了模型的 Bot。
+  const activeModelKey = modelKeyOf(activeBot?.model) || modelKeyOf(bots.find((bot) => bot.model)?.model);
+  const activeWindow = activeModelKey ? modelWindows[activeModelKey] : undefined;
+
+  const triggerTokens = useMemo(() => {
+    const spec = specByKey.get('compaction.triggerTokens');
+    if (!spec) return 400_000;
+    try {
+      const stored = toStoredValue(spec, drafts[spec.key] ?? '');
+      return typeof stored === 'number' ? stored : 400_000;
+    } catch {
+      return 400_000;
+    }
+  }, [specByKey, drafts]);
+
+  const setDraft = useCallback((key: string, next: string | boolean) => {
+    setSaved(false);
+    setDrafts((prev) => ({ ...prev, [key]: next }));
+  }, []);
+
+  const setOverrideDraft = useCallback((modelKey: string, next: string) => {
+    setSaved(false);
+    setOverrideDrafts((prev) => ({ ...prev, [modelKey]: next }));
+  }, []);
+
+  const updateSecurityDraft = useCallback((next: SecurityPolicy) => {
+    setSaved(false);
+    setSecurityDraft(next);
+  }, []);
+
+  const collectValuePatch = (): Record<string, number | boolean | string> => {
+    if (!payload) return {};
+    const patch: Record<string, number | boolean | string> = {};
+    for (const spec of payload.schema) {
+      const draft = drafts[spec.key];
+      if (draft === undefined) continue;
+      const stored = toStoredValue(spec, draft);
+      const initial = payload.values[spec.key];
+      if (typeof stored === 'string') {
+        if (stored !== String(initial ?? '')) patch[spec.key] = stored;
+        continue;
+      }
+      if (typeof stored === 'boolean' || typeof initial === 'boolean') {
+        if (Boolean(stored) !== Boolean(initial)) patch[spec.key] = Boolean(stored);
+        continue;
+      }
+      if (Number(stored) !== Number(initial)) patch[spec.key] = Number(stored);
+    }
+    return patch;
+  };
+
+  const collectModelPatch = (): Record<string, number | null> => {
+    const patch: Record<string, number | null> = {};
+    for (const modelKey of overrideModels) {
+      const raw = (overrideDrafts[modelKey] ?? '').trim();
+      const current = payload?.modelCompaction?.[modelKey];
+      if (raw === '') {
+        // 留空 = 不覆盖；原本有覆盖的才需要发 `null` 删掉那一行。
+        if (current !== undefined) patch[modelKey] = null;
+        continue;
+      }
+      const tokens = Math.round(Number(raw) * 1000);
+      if (!Number.isFinite(tokens) || !Number.isInteger(tokens) || tokens <= 0) {
+        throw new Error(`${modelKey} 的阈值需要是正整数（k）`);
+      }
+      if (tokens !== current) patch[modelKey] = tokens;
+    }
+    return patch;
+  };
+
+  const handleSave = async (confirmRetention = false) => {
+    setError('');
+    setSaved(false);
+    setRetentionConfirm('');
+    setSaving(true);
+    try {
+      const values = collectValuePatch();
+      const modelPatch = collectModelPatch();
+      if (Object.keys(values).length > 0) {
+        // `confirm=1` 只在这一种情况下带：上一次保存因为「把附件保留天数调小」而得到 409。
+        await api<SettingsPayload>(`/api/settings${confirmRetention ? '?confirm=1' : ''}`, {
+          method: 'PUT',
+          body: { values },
+        });
+      }
+      if (Object.keys(modelPatch).length > 0) {
+        await api('/api/settings/model-compaction', { method: 'PUT', body: { modelCompaction: modelPatch } });
+      }
+      if (securityDraft && securityPayload) {
+        const isSecurityChanged = JSON.stringify(securityDraft) !== JSON.stringify(securityPayload.policy);
+        if (isSecurityChanged) {
+          const updated = await api<SecurityPolicy>('/api/security', { method: 'PUT', body: securityDraft });
+          setSecurityPayload((prev) => (prev ? { ...prev, policy: updated } : null));
+          setSecurityDraft(updated);
+        }
+      }
+      if (Object.keys(values).length > 0 || Object.keys(modelPatch).length > 0) await load();
+      setSaved(true);
+    } catch (err) {
+      // 409 = 要把附件保留天数调小，服务端问了一次；不是错误，是一句待确认的话。
+      if ((err as { code?: string }).code === 'uploads.retention.confirm') {
+        setRetentionConfirm(err instanceof Error ? err.message : '确认要减少附件保留天数吗？');
+      } else {
+        setError(err instanceof Error ? err.message : '保存失败');
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return {
+    tab,
+    setTab,
+    handoffRef,
+    payload,
+    drafts,
+    overrideDrafts,
+    securityPayload,
+    securityDraft,
+    securityLoading,
+    securityError,
+    bots,
+    models,
+    loading,
+    loadError,
+    saving,
+    uploadsUsage,
+    uploadsUsageError,
+    backupState,
+    backupError,
+    trash,
+    trashError,
+    restoring,
+    saved,
+    error,
+    retentionConfirm,
+    specByKey,
+    limitSpecs,
+    generalSpecs,
+    dataSpecs,
+    advancedContextSpecs,
+    overrideModels,
+    activeWindow,
+    triggerTokens,
+    load,
+    loadUploadsUsage,
+    loadMaintenance,
+    restoreFromTrash,
+    loadSecurity,
+    reloadModels,
+    setDraft,
+    setOverrideDraft,
+    updateSecurityDraft,
+    handleSave,
+  };
+}

@@ -1,0 +1,235 @@
+import { useCallback } from 'react';
+import { api, postMessage } from '../lib/api';
+import { classifyFile, displayMessage } from '../lib/attachments';
+import { upsertApproval } from '../lib/boardUpsert';
+import { normalizeForCompare } from '../store/reducers';
+import type { ApprovalRequest, CompactionPolicy, LiveStateView, SendMode, ThreadEntry } from '../types';
+import {
+  releaseTempMedia,
+  setCompaction,
+  setConversationId,
+  setEntries,
+  setLiveState,
+  setTranscriptTruncated,
+  writeApprovals,
+} from './appStore';
+
+export function useThreadActions(params: {
+  activeBotId: string | null;
+  conversationId: string | null;
+  liveState: LiveStateView | null;
+  loadTopics: () => Promise<void>;
+}) {
+  const { activeBotId, conversationId, liveState, loadTopics } = params;
+
+  const handleSendMessage = async (text: string, mode?: SendMode, files?: File[]) => {
+    if (!activeBotId) return;
+
+    const isRunning = Boolean(liveState && liveState.running);
+    const chosenMode: SendMode | undefined = mode || (isRunning ? 'followUp' : undefined);
+    const shown = displayMessage(
+      text,
+      (files ?? []).map((file) => ({
+        name: file.name,
+        kind: classifyFile(file) === 'image' ? ('image' as const) : ('text' as const),
+      })),
+    );
+
+    if (isRunning && chosenMode !== 'interrupt') {
+      const tempQueueId = `temp-queue-${Date.now()}`;
+      setLiveState((prev) => {
+        if (!prev) return prev;
+        const currentQueue = prev.queue || [];
+        return {
+          ...prev,
+          queue: [...currentQueue, { id: tempQueueId, text: shown, mode: chosenMode === 'steer' ? 'steer' : 'followUp' }],
+        };
+      });
+    } else {
+      const tempUserEntry: ThreadEntry = {
+        id: `temp-${Date.now()}`,
+        conversationId: conversationId || '',
+        kind: 'text',
+        role: 'user',
+        text: shown,
+        ts: Date.now(),
+        seq: Number.MAX_SAFE_INTEGER,
+        attachments: (files ?? [])
+          .filter((file) => classifyFile(file) === 'image')
+          .map((file) => ({
+            name: file.name,
+            kind: 'image' as const,
+            url: URL.createObjectURL(file),
+          })),
+      };
+      setEntries((prev) => [...prev, tempUserEntry]);
+      if (chosenMode === 'interrupt') {
+        setLiveState((prev) => (prev ? { ...prev, running: false, partial: '', tools: [] } : prev));
+      }
+    }
+
+    try {
+      const res = await postMessage(activeBotId, {
+        text,
+        mode: chosenMode,
+        threadId: conversationId || undefined,
+        files,
+      });
+
+      if (res?.conversationId && res.conversationId !== conversationId) {
+        setConversationId(res.conversationId);
+      }
+    } catch (err: unknown) {
+      setEntries((prev) =>
+        prev.filter((item) => {
+          const drop = item.id.startsWith('temp-') && normalizeForCompare(item.text) === normalizeForCompare(shown);
+          if (drop) releaseTempMedia(item);
+          return !drop;
+        }),
+      );
+      setLiveState((prev) => {
+        if (!prev?.queue) return prev;
+        return {
+          ...prev,
+          queue: prev.queue.filter(
+            (item) => !(item.id.startsWith('temp-queue-') && normalizeForCompare(item.text) === normalizeForCompare(shown)),
+          ),
+        };
+      });
+      throw err;
+    }
+  };
+
+  const handleSteerQueue = async (submissionId: string) => {
+    if (!conversationId) return;
+    setLiveState((prev) => {
+      if (!prev || !prev.queue) return prev;
+      return {
+        ...prev,
+        queue: prev.queue.map((item) => (item.id === submissionId ? { ...item, mode: 'steer' as const } : item)),
+      };
+    });
+    try {
+      await api(`/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}/steer`, {
+        method: 'POST',
+      });
+    } catch (err: unknown) {
+      console.error('Steer failed:', err);
+    }
+  };
+
+  const handleCancelQueue = async (submissionId: string) => {
+    if (!conversationId) return;
+    setLiveState((prev) => {
+      if (!prev || !prev.queue) return prev;
+      return {
+        ...prev,
+        queue: prev.queue.filter((item) => item.id !== submissionId),
+      };
+    });
+    try {
+      await api(`/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}`, {
+        method: 'DELETE',
+      });
+    } catch (err: unknown) {
+      console.error('Cancel queue failed:', err);
+    }
+  };
+
+  const handleEditQueue = async (
+    submissionId: string,
+    text: string,
+    options?: { keepImageUrls?: string[]; removeImageNames?: string[] },
+  ) => {
+    if (!conversationId) return;
+    const next = text.trim();
+    if (!next) return;
+    setLiveState((prev) => {
+      if (!prev?.queue) return prev;
+      return {
+        ...prev,
+        queue: prev.queue.map((item) => {
+          if (item.id !== submissionId) return item;
+          let attachments = item.attachments;
+          if (options?.keepImageUrls && attachments) {
+            attachments = attachments.filter((att) => options.keepImageUrls!.includes(att.url));
+          } else if (options?.removeImageNames && attachments) {
+            attachments = attachments.filter((att) => !options.removeImageNames!.includes(att.name));
+          }
+          return { ...item, text: next, attachments };
+        }),
+      };
+    });
+    await api(`/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}`, {
+      method: 'PATCH',
+      body: {
+        text: next,
+        keepImageUrls: options?.keepImageUrls,
+        removeImageNames: options?.removeImageNames,
+      },
+    });
+  };
+
+  const handleInterruptQueue = async (submissionId: string) => {
+    if (!conversationId) return;
+    await api(
+      `/api/threads/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(submissionId)}/interrupt`,
+      { method: 'POST' },
+    );
+  };
+
+  const handleSaveCompaction = useCallback(async (policy: CompactionPolicy) => {
+    const saved = await api<{ compaction: CompactionPolicy }>('/api/settings', {
+      method: 'PUT',
+      body: { compaction: policy },
+    });
+    setCompaction(saved.compaction);
+  }, []);
+
+  const handleResetThread = async () => {
+    if (!conversationId) return;
+    await api(`/api/threads/${encodeURIComponent(conversationId)}/reset`, {
+      method: 'POST',
+      body: {},
+    });
+    setEntries([]);
+    setTranscriptTruncated(false);
+    setLiveState(null);
+    await loadTopics();
+  };
+
+  const handleAbortThread = async () => {
+    if (!conversationId) return;
+    try {
+      await api(`/api/threads/${encodeURIComponent(conversationId)}/abort`, {
+        method: 'POST',
+      });
+    } catch (err: unknown) {
+      console.error('Abort thread failed:', err);
+    }
+  };
+
+  const handleDecideApproval = async (id: string, decision: 'allow' | 'deny' | 'always') => {
+    try {
+      const updated = await api<ApprovalRequest>(`/api/approvals/${encodeURIComponent(id)}`, {
+        method: 'POST',
+        body: { decision },
+      });
+      if (updated?.id) writeApprovals((prev) => upsertApproval(prev, updated));
+    } catch (err: unknown) {
+      console.error(`审批操作失败:`, err);
+    }
+  };
+
+  return {
+    handleSendMessage,
+    handleSteerQueue,
+    handleCancelQueue,
+    handleEditQueue,
+    handleInterruptQueue,
+    handleSaveCompaction,
+    handleResetThread,
+    handleAbortThread,
+    handleDecideApproval,
+  };
+}

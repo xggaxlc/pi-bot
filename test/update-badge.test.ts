@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { importWeb, readWebSource } from './helpers/web.js';
+import { h, importWeb, installSsrDialogPortal, readWebSource, renderUi } from './helpers/web.js';
 
 // 角标规则是纯函数（时间 / 隐藏状态全部从外面传进来），根测试运行器能直接 import `web/src/lib/updateBadge.ts`：
 // 这个文件只有类型位置，不碰 React、不碰 DOM。前端模块路径一律走 `helpers/web`（W-c0），W-f 重排目录时不用改这里。
@@ -146,14 +146,24 @@ test('关于页：「检查更新」按钮用 ?force=1，打开页面那一次�
   assert.match(api, /const query = options\.force \? '\?force=1' : '';/);
 });
 
-test('打开设置-关于真的落在「关于」（D126 顺手修的既有 bug：初始化 tab 被无条件冲回通用）', () => {
+test('打开设置-关于真的落在「关于」（D126 顺手修的既有 bug：初始化 tab 被无条件冲回通用）', async () => {
+  const formHook = readSource('features/settings/modal/useSettingsForm.ts');
   const modal = readSource('features/settings/SettingsModal.tsx');
-  // 「打开时」那个 effect 必须尊重调用方的 initialTab：它声明在 initialTab effect 之后，无条件 setTab('general')
-  // 会把刚设好的 'about' 盖掉 —— 侧栏版本号按钮在此之前从来没真的打开过关于页（浏览器实测确认）。
-  const openEffect = modal.slice(modal.indexOf('useEffect(() => {\n    if (!open) return;'));
+  assert.match(modal, /useSettingsForm\(\{ open, initialTab,/);
+  // 「打开时」那个 effect 必须尊重调用方的 initialTab：无条件 setTab('general') 会把刚设好的 'about' 盖掉。
+  const openEffect = formHook.slice(formHook.indexOf('useEffect(() => {\n    if (!open) return;'));
   assert.match(openEffect.slice(0, 400), /setTab\(initialTabRef\.current \?\? 'general'\)/);
-  assert.equal(modal.includes("    setTab('general');\n    setError('')"), false, '不许再把 tab 无条件重置成通用');
+  assert.equal(formHook.includes("    setTab('general');\n    setError('')"), false, '不许再把 tab 无条件重置成通用');
   // 不传 tab 的入口（侧栏齿轮）仍然回到通用。
   const app = readSource('app/App.tsx');
   assert.match(app, /setSettingsTab\(\(tab \?\? 'general'\) as any\)/);
+
+  // 行为验证（SSR）：initialTab='about' 时渲染的是「关于」页签（隐藏保存脚手架且不落回通用）。
+  installSsrDialogPortal();
+  const { SettingsModal } = await importWeb<{ SettingsModal: any }>('features/settings/SettingsModal');
+  const aboutHtml = await renderUi(
+    h(SettingsModal, { open: true, onOpenChange: () => {}, initialTab: 'about', allBots: [], availableModels: [] }),
+  );
+  assert.ok(aboutHtml.includes('正在加载关于…') || aboutHtml.includes('关于'), 'initialTab="about" 必须停在关于页签');
+  assert.ok(!aboutHtml.includes('读取设置中…'), 'about 页签不应落回 general 的加载态');
 });
