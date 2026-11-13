@@ -24,7 +24,8 @@
     "prompt:eval": "tsx scripts/prompt-eval.ts",
     "poc": "scratch/phase0-poc.ts",
     "migrate:work-items": "tsx scripts/migrate-work-items.ts",
-    "upgrade:rollback-check": "tsx scripts/rollback-check.ts"
+    "upgrade:rollback-check": "tsx scripts/rollback-check.ts",
+    "db:schema-snapshot": "tsx scripts/db-schema-snapshot.ts"
   },
   "keywords": [],
   "author": "",
