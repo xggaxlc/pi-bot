@@ -409,7 +409,7 @@ test('unknown bot is 404 and another bot\'s dm is 400 — and neither moves a ro
     body: JSON.stringify({ conversationId: betaDm }),
   });
   assert.equal(foreignDm.status, 400);
-  assert.deepEqual(await foreignDm.json(), { error: '全部停止只作用于这个 Bot 的主会话' });
+  assert.deepEqual(await foreignDm.json(), { error: '全部停止只作用于这个 Bot 的主对话' });
 
   const missing = await app.request(`/api/bots/${alpha.id}/stop-all`, {
     method: 'POST',
