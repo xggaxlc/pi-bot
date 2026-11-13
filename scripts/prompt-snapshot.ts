@@ -221,7 +221,7 @@ npm test            # 全量单测
  */
 const FIXTURE_AGENTS_LOCAL_MD = `# 本部署
 
-- 开发机：jp-arm
+- 开发机：devbox
 - 开发端口：3211
 - 升级：用户自己在 Web UI 点
 `;

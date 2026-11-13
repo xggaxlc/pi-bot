@@ -60,10 +60,11 @@ test('app.work 定义：name / version 1 / 没有 migrate()', () => {
 
 test('注册表：四个旧定义仍在 tasks 数组里，app.work 与 app.routine 是追加在尾部', () => {
   const platform = source('src/runtime/platform.ts');
-  const block = /const assignmentExtension = \{[\s\S]*?as unknown as Extension;/.exec(platform);
-  assert.ok(block != null, 'platform.ts 里找不到 assignmentExtension 的装配块');
+  // 装配块（`installTaskDefinitions`，实现在 `platform-boot.ts`）的入参数组仍写在 `start()` 里。
+  const block = /installTaskDefinitions\(this\.registry, \[[\s\S]*?\]\);/.exec(platform);
+  assert.ok(block != null, 'platform.ts 里找不到 installTaskDefinitions 的装配块');
 
-  const tasks = /tasks: \[([\s\S]*?)\]/.exec(block[0]);
+  const tasks = /\[([\s\S]*?)\]/.exec(block[0]);
   assert.ok(tasks != null, '装配块里找不到 tasks 数组');
   const entries = tasks[1]
     .split(',')
@@ -124,8 +125,10 @@ test('defineRunTask 仍是旧定义（函数体里没有 app.work）', () => {
 
 test('平台把每个口都接上（没有一处 leave-throwing 的占位）', () => {
   const platform = source('src/runtime/platform.ts');
-  assert.match(platform, /this\.workTask = this\.buildWorkTask\(\);/, 'start() 里没有构造 workTask');
-  const builder = /private buildWorkTask\(\): WorkTask \{[\s\S]*?\n  \}\n/.exec(platform);
+  assert.match(platform, /this\.workTask = this\.workRuntime\.buildWorkTask\(\);/, 'start() 里没有构造 workTask');
+  // `buildWorkTask()` 随接线一起搬进 `work-runtime.ts`（platform 拆分，方法体原样）。
+  const runtime = source('src/runtime/work-runtime.ts');
+  const builder = /\n  buildWorkTask\(\): WorkTask \{[\s\S]*?\n  \}\n/.exec(runtime);
   assert.ok(builder != null, '找不到 buildWorkTask() 的函数体');
   assert.equal(builder[0].includes('notWired'), false, 'G4b-wire 之后不该还有没接线的口');
   for (const port of [

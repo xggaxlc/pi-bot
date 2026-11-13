@@ -24,10 +24,10 @@
 |---|---|---|---|---|---|
 | 1 | 派发（`assign_task` / 手动派单） | `src/runtime/work.ts:376`（`upsertTask` 插行） | 插入即 `queued` | ✅ `work.ts:377` | 行生下来就是 `queued`，`progress='排队中'` |
 | 2 | 派发后补 `runtime_task_id` | `markStarted`（`src/runtime/work-status.ts:546`） | 无（只写该列 + `updated_at`） | ✅ `work.ts:410` 的 `noteProgress` | 故意不 upsert `status`：`queued→running` 是 `open` 的活 |
-| 3 | **`open` 开工（建执行会话）** | `src/runtime/work-task.ts:739`（`openAssignment` 的 `deps.apply`） | **`queued→running`** | **❌ → D187 补上**：`work-task.ts:759` 调 `deps.boardStarted`，接线在 `platform.ts:610` → SSE `type:'task'` | 不写 `work_item_events`（账本 §2.2） |
+| 3 | **`open` 开工（建执行会话）** | `src/runtime/work-task.ts:739`（`openAssignment` 的 `deps.apply`） | **`queued→running`** | **❌ → D187 补上**：`work-task.ts:759` 调 `deps.boardStarted`，接线在 `work-runtime.ts` 的 `buildWorkTask()` → SSE `type:'task'` | 不写 `work_item_events`（账本 §2.2） |
 | 4 | 分身 open | `work-task.ts:818 / 842` | `queued→running` | ❌ 不推 | `/api/tasks` 不含 `kind='subagent'`，没有读者（见 §6） |
 | 5 | 开工失败 | `work-task.ts:696`（`failOpen`）+ `work.ts:1025/1027`（派发没建起来） | `queued→failed` / `running→failed` | ✅ `work.ts:1044` 等 | 写 `open-failed` 事件 |
-| 6 | 进展（一句人话） | `setWorkItemProgress`（`work-items-mutate.ts:225`）→ `work.ts:1006` / `platform.ts:950` | 无（只写 `progress` + `updated_at`） | ✅ | 派发那句「已派发，正在开任务会话」走这里 |
+| 6 | 进展（一句人话） | `setWorkItemProgress`（`work-items-mutate.ts:225`）→ `work.ts:1006` / `work-runtime.ts` 的 `noteWorkProgress` | 无（只写 `progress` + `updated_at`） | ✅ | 派发那句「已派发，正在开任务会话」走这里 |
 | 7 | 终态 | `delivery-ledger.ts:458` 的 `applyWithReceipt`（经 `deps.apply`） | `running→completed/failed/timeout/cancelled` | ✅ `work.ts:762 / 809` 等 | 回执记账与状态同一个事务 |
 | 8 | 取消 / 继续 / 续跑撤销 | `work.ts:748`（排队期取消）、`542`（`failed→running`）、`644`（继续没开起来） | 见左 | ✅ | 唯一的两条「回到 `running`」路径 |
 | 9 | 对账（执行方 Bot 已删 / 续跑任务没了） | `work.ts:1479 / 1546 / 1576` 的 `upsertTask` | 直接写 `failed`（**不走 `applyWorkStatus`**） | ✅ | 故意的例外：对账要整行纠正，且只写终态 |
@@ -57,11 +57,11 @@
 
 1. 窗口在派发时收到 `type:'task'`（`status='queued'`）→ 卡片显示「排队中」；
 2. 200 ms 后 `open` 把行翻成 `running`：**库变了，事件没有**；
-3. 之后 55 分钟没有任何东西会再推这行（`running` 期间只有 `progress` 窄写，而它由 `platform.ts:950` /
+3. 之后 55 分钟没有任何东西会再推这行（`running` 期间只有 `progress` 窄写，而它由 `work-runtime.ts` 的 `noteWorkProgress` /
    `work.ts:1006` 推——那两个入口只在派发、收尾、插话时触发）；
 4. `GET /api/tasks` 只在挂载时拉一次 → 徽标一直停在「排队中」。
 
-D187 的修法：`open` 落库之后喊一声（`WorkTaskDeps.boardStarted`，接线在 `platform.ts:610`），把新鲜的整行推给
+D187 的修法：`open` 落库之后喊一声（`WorkTaskDeps.boardStarted`，接线在 `work-runtime.ts` 的 `buildWorkTask()`），把新鲜的整行推给
 SSE；同时前端兜底——**缺行时不再拿快照的 `queued` 冒充现状**（`workCard.ts:265`：组里有成功的派发阶段就不显示
 `queued`）。两层各自独立有效：后端治「行变了没人说」，前端治「拿旧快照当现状」。
 

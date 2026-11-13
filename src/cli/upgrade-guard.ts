@@ -612,7 +612,7 @@ export interface VacuumCopy {
  * The copy step, as a **short-lived child process** (G-36).
  *
  * `VACUUM INTO` reads and rewrites the whole database synchronously: on a 156.6 MB `bot.db` one call stopped the
- * event loop for **748.7 ms** (QA, jp-arm; the whole round was 766 ms against a 10 ms heartbeat). The daily pass
+ * event loop for **748.7 ms** (QA, dev box; the whole round was 766 ms against a 10 ms heartbeat). The daily pass
  * runs *inside the server*, so that pause was a pause of every chat request, every SSE stream and every `/health`
  * answer — and it grows with the file. The same work in a `node -e` child costs one spawn (~40 ms measured) and
  * leaves the main thread free.

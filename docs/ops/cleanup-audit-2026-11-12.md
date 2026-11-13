@@ -19,10 +19,10 @@
 | 项 | 值 |
 |---|---|
 | 复核对象 | `origin/master` @ `e27796d`（Merge PR #249） |
-| worktree | `/home/ubuntu/pi-bot-wt/qa-cleanup-audit`（`git worktree add -b qa/cleanup-audit origin/master`） |
-| 临时数据目录 | `/home/ubuntu/pi-bot-wt-data/qa-cleanup-audit`（复制品，禁止写生产） |
+| worktree | `{worktree-dir}/qa-cleanup-audit`（`git worktree add -b qa/cleanup-audit origin/master`） |
+| 临时数据目录 | `{worktree-data-dir}/qa-cleanup-audit`（复制品，禁止写生产） |
 | 端口 | 3216（起实例前 `ss -ltn` 确认空闲；跑完 kill） |
-| 生产数据 | 只读导出，未改 `/home/duwei/**`，未动 3210 |
+| 生产数据 | 只读导出，未改 `{prod-home}/**`，未动 3210 |
 
 本单**没有**复用主控的 `--verify-only` 结论；下面 §2 的对账、§3 的 grep、§4 的实跑都是独立做的。
 
@@ -35,8 +35,8 @@
 ```bash
 # 本机（生产宿主），13:04 +08:00
 mkdir -p /tmp/qa-cleanup-audit-export
-sqlite3 "file:/home/duwei/.pi-bot/bot.db?mode=ro"     ".backup /tmp/qa-cleanup-audit-export/bot.db"
-sqlite3 "file:/home/duwei/.pi-bot/runtime.db?mode=ro" ".backup /tmp/qa-cleanup-audit-export/runtime.db"
+sqlite3 "file:{prod-data-dir}/bot.db?mode=ro"     ".backup /tmp/qa-cleanup-audit-export/bot.db"
+sqlite3 "file:{prod-data-dir}/runtime.db?mode=ro" ".backup /tmp/qa-cleanup-audit-export/runtime.db"
 sha256sum /tmp/qa-cleanup-audit-export/*.db
 # 只取 runtime.db 的「在途」判定所需：tasks 表里 status <> 'terminal' 的 20 行
 sqlite3 /tmp/qa-cleanup-audit-export/runtime.db ".schema tasks" > runtime_tasks_schema.sql
@@ -55,13 +55,13 @@ sqlite3 /tmp/qa-cleanup-audit-export/runtime.db \
 
 - 生产库是 WAL 模式，`.backup` 会把 WAL 内容并进快照，所以导出件比源文件大；**sha256 指导出件**。源文件与 `-wal` 从头到尾没被写过。
 - `runtime-inflight.db` 只有 `tasks` 表 + 20 行：`running 10 / sleeping 7 / waiting 3`，用于「在途」判断。
-- 传输到 jp-arm 后 sha256 逐个比对一致（见 §4 第 0 步）。
+- 传输到 {dev-host} 后 sha256 逐个比对一致（见 §4 第 0 步）。
 
 ---
 
 ## 2. 独立对账（D166 cleanup 口径：`(id, kind)`）
 
-脚本：`/home/ubuntu/qa-cleanup-audit-data/reconcile.mjs`（`node:sqlite` 只读打开，js 见附录 A）。
+脚本：`{qa-scripts-dir}/reconcile.mjs`（`node:sqlite` 只读打开，js 见附录 A）。
 
 ```bash
 node reconcile.mjs bot.db runtime-inflight.db
@@ -156,7 +156,7 @@ DROP 之后**不能靠回滚代码恢复看板**：`phase='cleaned'` 守卫是 `
 
 ## 4. 临时库实跑（真 DROP + 端口 3216）
 
-数据目录 `/home/ubuntu/pi-bot-wt-data/qa-cleanup-audit`（生产 `bot.db` 副本 + 生产 `runtime.db` 副本 + `bots/` 等配置副本，22 MB）。
+数据目录 `{worktree-data-dir}/qa-cleanup-audit`（生产 `bot.db` 副本 + 生产 `runtime.db` 副本 + `bots/` 等配置副本，22 MB）。
 **隔离动作（只作用于副本）**：把副本 `runtime.db` 里 20 个非 terminal 任务标成 terminal（否则起实例会恢复执行 ⇒ 真调模型）；
 `submissions` 的 11 条 `queued/placed` 标 `done`；7 只 `scheduled_tasks` 全部停用。脚本：`neutralize.mjs` / `quiesce-boot.mjs`。
 
@@ -254,26 +254,26 @@ CLI 头注说「`phase='cleaned'` 上重跑 apply / cleanup 返回 0」，但步
 ```bash
 # 0) 生产只读导出（在生产宿主上）
 mkdir -p /tmp/qa-cleanup-audit-export
-sqlite3 "file:/home/duwei/.pi-bot/bot.db?mode=ro"     ".backup /tmp/qa-cleanup-audit-export/bot.db"
-sqlite3 "file:/home/duwei/.pi-bot/runtime.db?mode=ro" ".backup /tmp/qa-cleanup-audit-export/runtime.db"
+sqlite3 "file:{prod-data-dir}/bot.db?mode=ro"     ".backup /tmp/qa-cleanup-audit-export/bot.db"
+sqlite3 "file:{prod-data-dir}/runtime.db?mode=ro" ".backup /tmp/qa-cleanup-audit-export/runtime.db"
 sha256sum /tmp/qa-cleanup-audit-export/*.db
 
-# 1) jp-arm 上准备
-git -C /home/ubuntu/pi-bot-dev worktree add -b qa/cleanup-audit /home/ubuntu/pi-bot-wt/qa-cleanup-audit origin/master
-cd /home/ubuntu/pi-bot-wt/qa-cleanup-audit && npm ci
-mkdir -p /home/ubuntu/pi-bot-wt-data/qa-cleanup-audit
-# 把导出件 + 生产 bots/ 等配置放进临时目录；脚本在 /home/ubuntu/qa-cleanup-audit-data/
+# 1) {dev-host} 上准备
+git -C {dev-workspace} worktree add -b qa/cleanup-audit {worktree-dir}/qa-cleanup-audit origin/master
+cd {worktree-dir}/qa-cleanup-audit && npm ci
+mkdir -p {worktree-data-dir}/qa-cleanup-audit
+# 把导出件 + 生产 bots/ 等配置放进临时目录；脚本在 {qa-scripts-dir}/
 
 # 2) 对账（不需起服务）
-node /home/ubuntu/qa-cleanup-audit-data/reconcile.mjs <临时目录>/bot.db <临时目录>/runtime-inflight.db
+node {qa-scripts-dir}/reconcile.mjs <临时目录>/bot.db <临时目录>/runtime-inflight.db
 
 # 3) 复现 exit 6（生产快照原样）
 node --import tsx scripts/migrate-work-items.ts --cleanup --data <临时目录>; echo "exit=$?"   # → 6
 
 # 4) 复现「剪掉 32 行后能删」
-node /home/ubuntu/qa-cleanup-audit-data/prune-legacy.mjs <临时目录>/bot.db    # 133 -> 101
+node {qa-scripts-dir}/prune-legacy.mjs <临时目录>/bot.db    # 133 -> 101
 node --import tsx scripts/migrate-work-items.ts --cleanup --data <临时目录>; echo "exit=$?"   # → 0
-node /home/ubuntu/qa-cleanup-audit-data/check.mjs <临时目录>/bot.db           # 旧表全 false / phase=cleaned
+node {qa-scripts-dir}/check.mjs <临时目录>/bot.db           # 旧表全 false / phase=cleaned
 
 # 5) 起实例（先做隔离：见 neutralize.mjs / quiesce-boot.mjs）
 PI_BOT_DATA=<临时目录> PI_BOT_PORT=3216 node --import tsx src/server.ts &
@@ -282,7 +282,7 @@ curl -s "localhost:3216/api/tasks" -o /dev/null -w '%{http_code}\n'
 kill %1
 ```
 
-附录脚本（都在 `/home/ubuntu/qa-cleanup-audit-data/`）：`reconcile.mjs`（对账）、`prune-legacy.mjs`（anti-join 剪旧表）、
+附录脚本（都在 `{qa-scripts-dir}/`）：`reconcile.mjs`（对账）、`prune-legacy.mjs`（anti-join 剪旧表）、
 `check.mjs`（删后状态）、`neutralize.mjs`（副本 runtime 去在途）、`quiesce-boot.mjs`（副本关调度/队列）、`dig.mjs`（缺口明细）。
 
 ---

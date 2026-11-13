@@ -59,4 +59,4 @@
 1. 在对话里定下的方案，当天追加到 [`archive/decisions-history.md`](archive/decisions-history.md) 末尾（编号不重排、不补空号），并运行 `node scripts/decisions-index.mjs`。不要手改 [`decisions/INDEX.md`](decisions/INDEX.md)。被推翻的旧结论在原文里标注，不静默删除。单文件 ADR 还没启用。
 2. 协作以 `bot-collaboration-v2.md` 和 D131 为准，不变量摘要在 [`architecture/collab.md`](architecture/collab.md)。实现与文档不一致时，改代码或改文档，不要留两套事实。会让用户失联的规则写 AGENTS 红线；现象和原因写 [`architecture/pitfalls.md`](architecture/pitfalls.md)，并在 AGENTS 坑表留一行。
 3. 改了 Markdown 的相对链接或移动了文档，同 PR 运行 `node scripts/check-docs-links.mjs`，必须是 0 条失效。
-4. 不要把本部署的主机名、绝对路径、端口分配写进仓库。
+4. 不要把本部署的主机名、绝对路径、端口分配写进仓库。`npm run check:deploy-facts`（CI 与 pre-push 都跑）用通用规则拦个人家目录、`pi-bot` 部署目录、`*.local` / `*.ts.net` 主机名和非示例的内网地址；具体名字只登记在本机 gitignore 的 `.deploy-facts.local` 或 CI secret `DEPLOY_FACT_TERMS`，不入库。历史文档里的 `{prod-data-dir}`、`{prod-code-dir}`、`{dev-host}`、`{worktree-dir}` 这类花括号占位是脱敏后的写法，对应的真实值见 `AGENTS.local.md`。

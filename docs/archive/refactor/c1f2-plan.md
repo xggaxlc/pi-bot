@@ -22,7 +22,7 @@
 
 【事实】`src/` 里 `work_items` 只出现在 `work-items-*.ts`、`src/cli/work-items-migrate.ts`，以及 `src/runtime/work.ts:810` 的一行注释。`server.ts` 不调用迁移。`listen` 在 `src/server.ts:348-350`，且包在 `PI_BOT_NO_SERVE` 里。`import './server.ts'` 的测试会执行到 `assertPrompts()`（`:341-343`）和 `platform.start()`（`:75-76`），但不会 `listen`。
 
-【事实】`runMigrate()`（`src/cli/work-items-migrate.ts:352`）**不能**当启动入口。`refuseKnownDataDir()`（`:89-100`）拒绝 `/home/duwei/.pi-bot`、`/home/ubuntu/pi-bot-dev-data`、basename `.pi-bot`、路径里含 `pi-bot-rehearse-data`。生产数据目录正是被拒的那一个。作业单已经写了：脚本不指生产目录，真库步骤 1–6 走启动路径（`c1f2-cutover-plan.md` §「与规格的差异」第 1 条）。
+【事实】`runMigrate()`（`src/cli/work-items-migrate.ts:352`）**不能**当启动入口。`refuseKnownDataDir()`（`:89-100`）拒绝 `{prod-data-dir}`、`{dev-data-dir}`、basename `.pi-bot`、路径里含 `pi-bot-rehearse-data`。生产数据目录正是被拒的那一个。作业单已经写了：脚本不指生产目录，真库步骤 1–6 走启动路径（`c1f2-cutover-plan.md` §「与规格的差异」第 1 条）。
 
 【事实】`backfillWorkItems()`（`src/runtime/work-items-write.ts:485`）自己 `BEGIN IMMEDIATE`，要求调用方的连接不在事务里。`phase=cleaned` 当成功返回（`:489-507`）。表在但没有 meta 行则抛 `half-migrated`（`:510-514`）。`phase=backfilled` 时仍会 `INSERT … ON CONFLICT DO NOTHING`（`:544-552`），已有行不覆盖；只有 `refreshMeta && inserted > 0` 才改 meta（`:597-605`）。步骤 5 挂在 `options.verify`，在 meta 之后、COMMIT 之前（`:606-616`）。
 
@@ -75,7 +75,7 @@ try {
 
 ## 2. 什么时候跑
 
-【事实】规格 §3 原文：`phase=backfilled` → 只重跑步骤 5，不 INSERT。D155 把 CLI `--apply` 收成「补插新 id + 重跑步骤 5」，已有行永不覆盖（`work-items-write.ts:13-14`、`:544`）。委派说明里的副本演练是：补插 360 行，dry 985ms / apply 1251ms。本篇没有重测，也不用这个数估计生产库。生产墙钟沿用作业单 §3 的测法：对**每次新解开**的副本，`--dry-run` 与 `--apply` 各三次，`/usr/bin/time -f '%e'`，中位数取 `sort -n` 后的第二行。不要在同一份已经 apply 的库上连跑三次 apply（后两次几乎不写，中位数会偏小）。**（2026-11-11 已实测：见作业单 §3 的表，dry 1.374 s / apply 1.723 s；jp-arm 无 `/usr/bin/time`，改 `process.hrtime` 包 spawn，含 `npx tsx` 启动开销。985/1251 保留为历史读数。）**
+【事实】规格 §3 原文：`phase=backfilled` → 只重跑步骤 5，不 INSERT。D155 把 CLI `--apply` 收成「补插新 id + 重跑步骤 5」，已有行永不覆盖（`work-items-write.ts:13-14`、`:544`）。委派说明里的副本演练是：补插 360 行，dry 985ms / apply 1251ms。本篇没有重测，也不用这个数估计生产库。生产墙钟沿用作业单 §3 的测法：对**每次新解开**的副本，`--dry-run` 与 `--apply` 各三次，`/usr/bin/time -f '%e'`，中位数取 `sort -n` 后的第二行。不要在同一份已经 apply 的库上连跑三次 apply（后两次几乎不写，中位数会偏小）。**（2026-11-11 已实测：见作业单 §3 的表，dry 1.374 s / apply 1.723 s；{dev-host} 无 `/usr/bin/time`，改 `process.hrtime` 包 spawn，含 `npx tsx` 启动开销。985/1251 保留为历史读数。）**
 
 【建议】启动不要调用「每次都 apply」。四条路：
 
@@ -241,7 +241,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_work_items_routine_slot
 
 ### 6.2 副本上要新增的判据
 
-用临时目录或**新解开**的副本。不要写 `/home/ubuntu/pi-bot-rehearse-data/`（金样本只读，CLI 也会拒）。不要用 3210 / 3211 / 3212。端口从 3213 起取第一个空闲。
+用临时目录或**新解开**的副本。不要写 `{rehearse-data-dir}/`（金样本只读，CLI 也会拒）。不要用 3210 / 3211 / 3212。端口从 3213 起取第一个空闲。
 
 | # | 怎么做 | 通过 |
 |---|---|---|
@@ -305,7 +305,7 @@ export function pruneRoutineRows(db: DatabaseSync, keepPerSchedule: number): num
 - 不改：`server.ts`、`platform.ts`、`db.ts` 的方法体、`BotDb.migrate()`。
 - 行为：master 上没人调用 `bootWorkItems`，生产不变。
 - 门禁：N1–N7；已有 `test/workitems-*.test.ts` 仍绿；`npm run typecheck && npm test`。不跑 `check:web` 也可以，但 PR 门禁以仓库 CI 为准。
-- 数据：临时库。拒绝把测试指向 `~/.pi-bot`、`/home/duwei/.pi-bot`、`pi-bot-dev-data`、`pi-bot-rehearse-data`。
+- 数据：临时库。拒绝把测试指向 `~/.pi-bot`、`{prod-data-dir}`、`pi-bot-dev-data`、`pi-bot-rehearse-data`。
 
 ### B. 读映射
 

@@ -63,8 +63,8 @@
 | 入口 | 挂点 | 覆盖的收尾 |
 |---|---|---|
 | DM（以及任意一轮正常结束） | `generation` 的 `afterRun` 钩子，[`src/plugins/usage.ts`](../../src/plugins/usage.ts)，挂在 `alwaysOn` 的 `platform` 扩展上 | 答完的一轮（answer / terminate） |
-| 工单 / 分身 | `Platform.deliverTerminalWork` 与 `delivery.cancel`（[`src/runtime/platform.ts`](../../src/runtime/platform.ts)） | 终态与取消（失败 / 撞轮次上限 / 模型报错） |
-| 定时运行 | `Platform.deliverRoutineWork` | `completed` / `failed` / `cancelled` |
+| 工单 / 分身 | `WorkRuntime.deliverTerminalWork` 与 `delivery.cancel`（[`src/runtime/work-runtime.ts`](../../src/runtime/work-runtime.ts)） | 终态与取消（失败 / 撞轮次上限 / 模型报错） |
+| 定时运行 | `WorkRuntime.deliverRoutineWork` | `completed` / `failed` / `cancelled` |
 
 为什么两条腿都要：`afterRun` 在**失败与中止时不跑**（pi-durable 的口径），只靠它会让「跑挂了的那一轮」的花费永远不入账（会话再也不跑，游标永远不前进）。所以任务 / 定时的终态口再补一次 —— **重复读同一个会话是安全的**，游标就是幂等键，第二次读的差量恒为 0。
 

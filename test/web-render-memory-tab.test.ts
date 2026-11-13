@@ -52,7 +52,7 @@ const JOURNAL = [
 ];
 
 const profileOf = (text: string): any => ({
-  file: '/home/ubuntu/.pi-bot/bots/bot-dj7z/memory/MEMORY.md',
+  file: '/home/dev/.pi-bot/bots/bot-dj7z/memory/MEMORY.md',
   chars: memoryBodyLength(text),
   limit: 4500,
   entries: memoryEntriesOf(text),
@@ -62,7 +62,7 @@ const readyState = (over: Record<string, unknown> = {}): any => ({
   status: 'ready',
   profile: profileOf(PROFILE_TEXT),
   journal: JOURNAL,
-  journalDir: '/home/ubuntu/.pi-bot/bots/bot-dj7z/memory/journal',
+  journalDir: '/home/dev/.pi-bot/bots/bot-dj7z/memory/journal',
   ...over,
 });
 
