@@ -27,9 +27,9 @@ import { computeNextRunAt, type ScheduleSpec } from '../domain/cron.js';
 import type { DomainStore } from '../domain/store.js';
 import type { ScheduledRunStatus, ScheduledTask, ScheduledTaskRun } from '../domain/types.js';
 import { createLogger } from '../log.js';
-import { lastAssistantText } from './assignment.js';
 import { conversationIdOf } from './ids.js';
 import type { ScheduledRunDelivery } from './routine-delivery.js';
+import { readFirstAssistantAnswer } from './session-probe.js';
 
 const log = createLogger('scheduler');
 
@@ -522,17 +522,11 @@ export class RoutineTaskDefinition {
   ): Promise<string> {
     const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
     if (!conversation) return '';
-    if (answerId !== undefined) {
-      const page = await conversation.entries({ minEntryId: answerId, maxEntryId: answerId }, 1, undefined, ctx);
-      const exact = lastAssistantText(page.items[0]?.model ?? []);
-      if (exact.trim()) return exact.trim();
-    }
-    const all = await conversation.entries({ order: 'ascending' }, 200, undefined, ctx);
-    for (const record of all.items) {
-      const candidate = lastAssistantText(record.model ?? []);
-      if (candidate.trim()) return candidate.trim();
-    }
-    return '';
+    return readFirstAssistantAnswer(
+      async (id) => (await conversation.entries({ minEntryId: id, maxEntryId: id }, 1, undefined, ctx)).items,
+      async (limit) => (await conversation.entries({ order: 'ascending' }, limit, undefined, ctx)).items,
+      answerId,
+    );
   }
 
   /**
