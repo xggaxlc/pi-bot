@@ -41,16 +41,22 @@ VITE_API_TARGET=http://localhost:<dev-port> npm run dev:web
 门禁（提交前必过，一条命令跑全）：
 
 ```bash
-npm run check                                      # = typecheck + check:web + test
+npm run check                                      # = check:deploy-facts + typecheck + check:web + lint + test
 ```
 
 拆开跑：
 
 ```bash
 npm run typecheck                                  # tsc --noEmit（只覆盖 src/，不含 web/）
-npm run check:web                                  # 前端 tsc --noEmit + vite build 到唯一临时目录 + 预压缩校验 + 体积预算（约 20 秒）
+npm run check:web                                  # 前端 tsc --noEmit + vite build 到唯一临时目录 + 预压缩校验 + 体积预算（约 5 秒）
+npm run lint                                       # oxlint 全仓扫描（约 0.2 秒）；warning 只报，error 才非零退出
 npm test                                           # PI_BOT_TEST=1 tsx --test test/*.test.ts
 ```
+
+**单 PR 门禁 = `typecheck` + `check:web` + `lint` + `npm test`**（D224）。
+
+- `npm run test:empty-home` 与 `npm run prompt:snapshot`（**不带** `--update`）**不再「每单必跑」**，改成**合并到 `master` 前由 PM 跑一次**（有夜间门禁的机器上顺带每天跑）。理由是两条都慢（empty-home 会整套重跑一遍测试），而它们防的是「测试偷偷依赖了本机状态」和「提示词快照漂了」——这两类问题在合并点拦一次就够，没必要每个 PR 都付一遍时间。合并人发现红了照常打回，只是不再由单个 PR 的门禁兜。
+- 提示词改动仍然要 `npm run prompt:snapshot -- --update` 并提交快照 diff（见下），这条没变。
 
 **改 `web/` 必须跑 `npm run check:web`**：根目录 `npm run typecheck` 不覆盖 `web/`，前端类型检查只能靠这条。`check:web` 的实现是 `web/scripts/check-web.mjs`：每次用 `mkdtemp` 拿一个**唯一**临时目录（`/tmp/pi-bot-web-check-XXXXXX`），成功即删、失败保留并打印路径（`--keep` 强制保留）。构建产物只落 `/tmp`，**不碰仓库的 `public/`**，同机多个 worktree / Bot 同时跑也互不干扰（以前是固定的 `/tmp/pi-bot-web-check`，后启动的会把前一个的产物删掉，QA 验收时被别的 gate 清空过）。
 
@@ -68,7 +74,7 @@ npm test                                           # PI_BOT_TEST=1 tsx --test te
 
 ### 2.1 pre-push 钩子（本地门禁）
 
-仓库带一个 `.githooks/pre-push`：push 前跑 `npm run check:web`，失败即阻断 push（约 20 秒）。**每个 clone / worktree 各配一次**：
+仓库带一个 `.githooks/pre-push`：push 前跑部署事实扫描 + `npm run check:web`（失败即阻断 push，约 5 秒），最后跑一次 `npm run lint`（**只报告、不阻断**）。**每个 clone / worktree 各配一次**：
 
 ```bash
 cd <worktree-root>/<slug> && git config core.hooksPath .githooks
@@ -77,13 +83,14 @@ cd <worktree-root>/<slug> && git config core.hooksPath .githooks
 - `core.hooksPath` 写在共享的 `.git/config` 里，对同一个仓库的所有 worktree 生效；配之前确认这个工作区已经 `npm ci && (cd web && npm ci)`，否则钩子会以「web/ 依赖没装」阻断 push。
 - 缺 `npm` / 缺 `web/node_modules` 时钩子只打印安装提示并退出 1，不会崩。
 - 确认无碍时可临时跳过：`git push --no-verify`。纯文档改动、工作区没装 web 依赖时可以用；回执里要写明原因。
+- `npm run lint`（oxlint）**故意不阻断**：现在全仓 0 warning，但 lint 是提醒不是门禁，一个风格问题不该卡住推送。等 warning 能长期保持清零，再考虑给它加 `--deny-warnings` 并改成阻断（D224）。
 - CI 跑同一个脚本（`.github/workflows/ci.yml` 的 `Web typecheck and build (check:web)` 步骤），本地与 CI 口径一致；但 Actions 免费额度不稳（出现过 jobs = 0 的假失败），**门禁以本地为准**。
 
-### 2.2 CI 等价检查：空 HOME 跑一遍（防「靠机器状态绿」）
+### 2.2 CI 等价检查：空 HOME 跑一遍（防「靠机器状态绿」）——**合并前跑，不是每单跑**
 
 CI 的 `ubuntu-latest` runner 上 `HOME` 是个干净目录，开发机上却不是：任何**读 `$HOME` 下文件**的测试都会「本地绿、CI 红」。模型目录就是这么中枪的——`resolveModelsJsonPath()` 缺省读 `~/.pi/agent/models.json`，D152（G-14）之后「一个厂商都没配」是**产品正确行为**（目录为空、发送前抛 `NoModelConfiguredError`），于是 CI 上 4 条用例红、开发机上全绿。
 
-提交前（改过 `test/` 或 `src/runtime/models.ts` / `src/domain/providers.ts` 时**必跑**）：
+**什么时候跑**（D224 从「每单必跑」降级）：合并到 `master` 前由 PM 跑一次，另在有夜间门禁的机器上每天跑；单个 PR 不再强制。改过 `test/` 或 `src/runtime/models.ts` / `src/domain/providers.ts` 的 PR，作者建议自己先跑一遍，省得在合并点才发现：
 
 ```bash
 npm run test:empty-home                                                         # 全量，等价于 CI 的 HOME（每次 mkdtemp）
@@ -93,6 +100,24 @@ HOME=/tmp/emptyhome-test PI_BOT_TEST=1 npx tsx --test test/<name>.test.ts       
 - **不要**把这个 `HOME` 写进 `npm test` 的默认值：那会掩盖「测试依赖了机器状态」这条信息。依赖得由**测试自己声明**，而不是门禁统一喂一个空 HOME。
 - 依赖模型目录的测试写法：在 `await import('../src/server.js')` **之前**加一行 `import './helpers/hermetic-models.js'`——它把 `PI_MODELS_PATH` 钉到 `test/fixtures/models.json` 的**进程私有副本**（纯本地假厂商，不可达 baseUrl；副本是为了让 pi-coding-agent 的 `models-store.json` 落在临时目录而不是仓库里）；已经自己设置 `PI_MODELS_PATH` 的用例（`no-model-guidance` / `providers-api` / `trash` 等）不受影响，因为夹具只填**默认值**。
 - `test/models-hermetic.test.ts` 守着这条：它自己把 `HOME` 换成空目录再断言目录解析到夹具，并静态检查「凡是启动 app 又看模型目录的测试文件都必须显式给出目录」。新写的用例忘了带目录，普通 `npm test` 在开发机上就会红，不用等 CI。
+
+### 2.3 工具链（D224）
+
+三件跟「快」有关的工具，都是 2026-11 D223 调研后落地的（调研结论：**并发才是第一大时间口子，工具链不是**——先加了 `--test-concurrency=8`，一轮 464s → 322s；工具链把剩下的固定开销削到零头）：
+
+| 工具 | 现状 | 注意 |
+| --- | --- | --- |
+| TypeScript **7.0.2**（Go 原生版） | 根与 `web/` 都**钉死具体版本**（不写 `^`） | 根 `typecheck` 7.8s → 1.2s，`web/` 9.4s → 1.2s。`web/src/types/react-syntax-highlighter-types.d.ts` 是给 `react-syntax-highlighter/dist/esm/**` 深路径用的 shim：那些路径的类型只存在于 `@types` 的 ambient `declare module` 里，TS7 解析到真实 `.js` 后不再回落，会报 15 处 TS7016。**不许**用关 `noImplicitAny` 或 `declare module '…: any'` 来消灭它 |
+| `rolldown-vite` **7.3.1**（`vite` 走 npm alias） | `vite build` 6.65s → 1.80s，`check:web` 18.6s → 5.5s | vendor 分组用 **`advancedChunks`**，不是 `manualChunks`：rolldown 的 `manualChunks` 兼容层会把 `vendor-markdown` / `vendor-highlight` 变成入口的**静态 import**（首屏 JS 216 KiB，预算直接红），按需加载的 markdown/高亮被拖回首屏。改 `web/vite.config.ts` 之后必须看 `.vite/manifest.json` 里入口的 `imports` 只有 `vendor-react` / `vendor-radix` / `vendor-misc` + `rolldown-runtime` |
+| `oxlint` **1.93.0** | `npm run lint`，全仓 618 文件约 0.2 秒，pre-push 与 CI 都跑（**只报不拦**） | 见下 |
+
+**oxlint 替代不了这些，它们继续留着**：
+
+- `npm run check:deploy-facts`：真实主机名 / 部署路径 / 内网地址不许入库，是**仓库内容**的约定，跟 AST 无关。
+- `check-docs-links`（`npm test` 里的 docs 链接用例）：文档里的相对链接必须存在，oxlint 不看 markdown。
+- 源码正则类测试（`test/web-*.test.ts` 里大量 `readWebSource` + 正则）：它们钉的是**接线**（谁 import 谁、边界包没包、文案措辞），oxlint 的规则集里没有这些约定。
+
+**不允许**为了让 lint 数字好看而关整类规则。要保留一条 finding，就在那一行写 `// oxlint-disable-next-line <plugin>/<rule>` 并在上一行写清原因（现有 4 处：2 处 `no-this-alias`、1 处遍历中会删 key 的 `no-useless-spread`、3 处有意匹配控制字符的 `no-control-regex`）。
 
 探活：`curl -s http://localhost:<dev-port>/health` → `{"status":"ok",...,"version":"x.y.z"}`
 

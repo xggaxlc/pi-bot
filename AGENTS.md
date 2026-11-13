@@ -55,11 +55,14 @@
 ## 4. 常用命令
 
 ```bash
-npm run check          # typecheck + check:web + test；交付前必须绿
+npm run check          # typecheck + check:web + lint + test；单 PR 门禁，交付前必须绿
 npm run check:web      # 前端 tsc + vite 到 /tmp；不要用 build:web 当检查（会清空 public/）
+npm run lint           # oxlint 全仓扫描（约 0.2 秒）；warning 只报，error 才非零退出
 npm test               # PI_BOT_TEST=1
 npm run prompt:snapshot
 ```
+
+**单 PR 门禁 = `typecheck` + `check:web` + `lint` + `npm test`**（D224）。`npm run test:empty-home` 与 `npm run prompt:snapshot`（不带 `--update`）**不再是每单必跑**：这两个慢、且防的是「靠机器状态绿 / 提示词漂了」，改成**合并到 `master` 前由 PM 跑一次**（并在合并后跑一轮 `test:empty-home` 当夜间门禁）。单个 PR 因为没跑这两条被打回，不是约定。
 
 一个任务一个 worktree、一个分支、一个 PR。不在 `master` 上改，不在共用工作区切分支或 `npm ci`。谁写谁不合并自己的 PR。生产升级只由运维者按 `AGENTS.local.md` 执行。撞 `turn_limit` 用 continue，不重派。步骤见 `docs/ops/dev-workflow.md`；颗粒度见 `docs/architecture/pitfalls.md`。
 
