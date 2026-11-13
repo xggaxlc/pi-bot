@@ -18,6 +18,7 @@ import { ToolExecutionCard } from './ToolExecutionCard';
 import { ScheduledReportCard } from '../board/ScheduledReportCard';
 import {
   botsContentKey,
+  formatEntryTimestamp,
   resolveHandoffTarget,
   shouldRenderChatEntry,
   type ChatEntryRowProps,
@@ -60,6 +61,9 @@ export function chatEntryRowPropsEqual(prev: ChatEntryRowProps, next: ChatEntryR
     prev.hidden === next.hidden &&
     prev.reportStack === next.reportStack &&
     prev.collapsedIntoPrev === next.collapsedIntoPrev &&
+    prev.showTurnHeader === next.showTurnHeader &&
+    prev.turnStreaming === next.turnStreaming &&
+    prev.hideBubbleHeader === next.hideBubbleHeader &&
     prev.displayTs === next.displayTs &&
     prev.task === next.task &&
     prev.schedule === next.schedule &&
@@ -98,6 +102,9 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
   hidden = false,
   reportStack,
   collapsedIntoPrev = false,
+  showTurnHeader = false,
+  turnStreaming = false,
+  hideBubbleHeader = false,
   displayTs = 0,
   task,
   schedule,
@@ -157,7 +164,20 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
   if (hidden) return null;
 
   if (processGroup) {
-    return <ProcessStepGroup group={processGroup} />;
+    return (
+      <ProcessStepGroup
+        group={processGroup}
+        turnHeader={
+          showTurnHeader
+            ? {
+                activeBot,
+                timestampLabel: formatEntryTimestamp(displayTs),
+                streaming: turnStreaming,
+              }
+            : undefined
+        }
+      />
+    );
   }
 
   if (entry.role === 'work-progress') {
@@ -281,6 +301,7 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
       activeBot={activeBot}
       allBots={allBots}
       showThinking={showThinking}
+      hideHeader={hideBubbleHeader}
       onSelectBot={onSelectBot}
       onOpenLightbox={onOpenLightbox}
     />

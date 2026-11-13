@@ -516,7 +516,7 @@ export const Composer: React.FC<ComposerProps> = ({
           />
         </div>
 
-        <div className="flex items-center justify-between pt-1.5 border-t border-[var(--border-subtle)]/70 mt-1 pl-1 gap-2">
+        <div className="flex items-center justify-between pt-1.5 border-t border-[var(--border-subtle)] mt-1 pl-1 gap-2">
           <div className="flex items-center gap-1.5 min-w-0">
             <input
               ref={fileInputRef}

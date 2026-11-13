@@ -13,6 +13,7 @@ import type { ScheduleDraftPayload } from '../../lib/api';
 import type { SettingsTab } from '../../store/route';
 import { useVisualViewport } from '../../lib/visualViewport';
 import { ChatMessageList } from './ChatMessageList';
+import { hasActiveTurnHeader } from './entry/rowModel';
 import { LiveBubble } from './LiveBubble';
 import { chatLiveBannerKey, narrowChatLiveBanner } from '../../lib/liveBanner';
 import { pickCompactionHint } from '../../lib/compactionHint';
@@ -287,6 +288,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       allBots={allBots}
                       showThinking={showThinking}
                       showTools={showTools}
+                      hideHeader={hasActiveTurnHeader(entries, { showThinking, showTools })}
                       onSelectBot={onSelectBot}
                     />
                   </>

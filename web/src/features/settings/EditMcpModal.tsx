@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { upsertMcpServer } from '../../lib/api';
 import type { McpServerInput, McpServerStatus } from '../../types';
+import { SegmentedControl } from '../../ui/SegmentedControl';
 
 interface EditMcpModalProps {
   open: boolean;
@@ -366,40 +367,31 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                 </div>
 
                 {/* Protocol Type */}
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   <label className="block font-medium text-[var(--text-secondary)]">通信协议</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setType('stdio')}
-                      className={`p-2.5 rounded-xl border text-left flex items-start gap-2.5 transition-colors cursor-pointer ${
-                        type === 'stdio'
-                          ? 'border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] text-[var(--text-primary)]'
-                          : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-                      }`}
-                    >
-                      <Terminal className="w-4 h-4 mt-0.5 shrink-0 text-[var(--text-secondary)]" />
-                      <div>
-                        <div className="font-medium text-xs">Stdio (本地子进程)</div>
-                        <div className="text-[11px] text-[var(--text-muted)] mt-0.5">运行 npx、uvx、python 命令行</div>
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setType('sse')}
-                      className={`p-2.5 rounded-xl border text-left flex items-start gap-2.5 transition-colors cursor-pointer ${
-                        type === 'sse'
-                          ? 'border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] text-[var(--text-primary)]'
-                          : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-                      }`}
-                    >
-                      <Globe className="w-4 h-4 mt-0.5 shrink-0 text-[var(--text-secondary)]" />
-                      <div>
-                        <div className="font-medium text-xs">SSE (远程 HTTP 端点)</div>
-                        <div className="text-[11px] text-[var(--text-muted)] mt-0.5">连接远端服务器 MCP 端点</div>
-                      </div>
-                    </button>
-                  </div>
+                  <SegmentedControl<'stdio' | 'sse'>
+                    fullWidth
+                    size="md"
+                    value={type}
+                    onChange={(next) => setType(next)}
+                    options={[
+                      {
+                        value: 'stdio',
+                        label: 'Stdio · 本地子进程',
+                        icon: <Terminal className="w-3.5 h-3.5" />,
+                      },
+                      {
+                        value: 'sse',
+                        label: 'SSE · 远程 HTTP',
+                        icon: <Globe className="w-3.5 h-3.5" />,
+                      },
+                    ]}
+                  />
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    {type === 'stdio'
+                      ? '在本地拉起 npx、uvx、python 等命令行进程通信'
+                      : '通过 HTTP / SSE 连接远端服务器暴露的 MCP 端点'}
+                  </p>
                 </div>
 
                 {type === 'stdio' ? (

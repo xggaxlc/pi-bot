@@ -10,7 +10,8 @@ import {
   scheduleToggleLabel,
 } from '../../lib/scheduleTab';
 import type { ScheduleAction, ScheduleRunsEntry, ScheduleTabState } from '../../lib/scheduleTab';
-import type { ScheduledTask } from '../../types';
+import type { BotAvatar, ScheduledTask } from '../../types';
+import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 
 /**
  * W-j 全局定时任务页（R-09 / D199）：设置里的一个**页签**，把那四条现成路由画成一张跨 Bot 的总表。
@@ -31,6 +32,7 @@ import type { ScheduledTask } from '../../types';
 export interface ScheduleBotOption {
   id: string;
   name: string;
+  avatar?: BotAvatar;
 }
 
 export interface ScheduleTableViewProps {
@@ -164,20 +166,24 @@ export const ScheduleTableView: React.FC<ScheduleTableViewProps> = ({
           </p>
         </div>
       ) : (
-        <div className="space-y-2.5" data-testid="schedule-list">
-          {state.plans.map((plan) => (
-            <ScheduleRow
-              key={plan.id}
-              plan={plan}
-              botName={bots.find((bot) => bot.id === plan.botId)?.name ?? plan.botId}
-              expanded={state.expandedId === plan.id}
-              runs={state.runs[plan.id]}
-              busy={state.busyId === plan.id}
-              actionError={state.actionError?.id === plan.id ? state.actionError.text : ''}
-              onToggleRuns={onToggleRuns}
-              onAction={onAction}
-            />
-          ))}
+        <div className="space-y-2" data-testid="schedule-list">
+          {state.plans.map((plan) => {
+            const ownerBot = bots.find((bot) => bot.id === plan.botId);
+            return (
+              <ScheduleRow
+                key={plan.id}
+                plan={plan}
+                botName={ownerBot?.name ?? plan.botId}
+                botAvatar={ownerBot?.avatar}
+                expanded={state.expandedId === plan.id}
+                runs={state.runs[plan.id]}
+                busy={state.busyId === plan.id}
+                actionError={state.actionError?.id === plan.id ? state.actionError.text : ''}
+                onToggleRuns={onToggleRuns}
+                onAction={onAction}
+              />
+            );
+          })}
         </div>
       )}
     </div>
@@ -188,17 +194,18 @@ export const ScheduleTableView: React.FC<ScheduleTableViewProps> = ({
 const ScheduleRow: React.FC<{
   plan: ScheduledTask;
   botName: string;
+  botAvatar?: BotAvatar;
   expanded: boolean;
   runs?: ScheduleRunsEntry;
   busy: boolean;
   actionError: string;
   onToggleRuns?: (id: string) => void;
   onAction?: (id: string, action: ScheduleAction) => void;
-}> = ({ plan, botName, expanded, runs, busy, actionError, onToggleRuns, onAction }) => {
+}> = ({ plan, botName, botAvatar, expanded, runs, busy, actionError, onToggleRuns, onAction }) => {
   const status = scheduleStateLabel(plan);
   return (
     <div
-      className={`space-y-2 rounded-[var(--radius-lg)] border p-3 shadow-[var(--shadow-xs)] ${
+      className={`space-y-1.5 rounded-[var(--radius-lg)] border p-2.5 shadow-[var(--shadow-xs)] ${
         plan.enabled
           ? 'border-[var(--border-subtle)] bg-[var(--bg-elevated)]'
           : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]'
@@ -207,9 +214,12 @@ const ScheduleRow: React.FC<{
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 space-y-1">
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 flex-wrap">
             <span className="truncate text-xs font-medium text-[var(--text-primary)]">{plan.title}</span>
-            <span className="shrink-0 rounded bg-[var(--bg-surface-2)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-secondary)]">{botName}</span>
+            <span className="inline-flex items-center gap-1 shrink-0 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] pl-1 pr-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)]">
+              <BotAvatarIcon avatar={botAvatar} name={botName} size="xs" />
+              <span>{botName}</span>
+            </span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
             <span className="rounded bg-[var(--bg-surface-2)] px-1.5 py-0.5 font-medium text-[var(--text-secondary)]">
@@ -230,13 +240,13 @@ const ScheduleRow: React.FC<{
         </span>
       </div>
 
-      <div className="space-y-0.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[10.5px]">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-3 gap-y-0.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[10.5px]">
         <Meta label="下次触发" value={scheduleNextLabel(plan)} testId="schedule-next" />
         <Meta label="上次执行" value={scheduleLastLabel(plan)} testId="schedule-last" />
         <Meta label="累计次数" value={`${plan.runCount} 次`} testId="schedule-count" />
       </div>
 
-      <div className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2">
+      <div className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-1.5">
         <div className="flex items-center gap-1">
           <button
             type="button"
