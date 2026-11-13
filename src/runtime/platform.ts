@@ -15,6 +15,7 @@ import { PATHS, ensureDir } from '../config.js';
 import type { IncomingFile } from '../attachments.js';
 import type { OutboundCode, OutboundSourceBytes } from '../outbound-files.js';
 import type { UploadsGcResult, UploadsUsage } from '../uploads-gc.js';
+import { HostKeyChangedError } from '@earendil-works/pi-env';
 import { BotDb } from '../db.js';
 import type { ApprovalRequest, TaskQuery } from '../db.js';
 import { bootWorkItems } from './work-items-boot.js';
@@ -69,7 +70,7 @@ import type { TrashEntry } from '../domain/trash.js';
 import type { ThreadDoc } from './docs.js';
 import { EventBus } from './events.js';
 import { SchedulerService, type CreateScheduledTaskInput, type UpdateScheduledTaskPatch } from './scheduler.js';
-import { EnvironmentsPool } from './environments-pool.js';
+import { EnvironmentsPool, HostKeyMismatchError } from './environments-pool.js';
 import { ConversationService } from './conversation-service.js';
 import { UploadsService } from './uploads-service.js';
 import type { DeleteAttachmentResult, UploadsRetentionResult } from './uploads-service.js';
@@ -213,8 +214,23 @@ export class Platform {
   async acceptEnvironmentHostKey(envId: string, lines: readonly string[]): Promise<EnvironmentHostKeyRecord | undefined> {
     const env = getEnvironment(envId);
     if (!env) throw new Error(`运行环境不存在: ${envId}`);
-    await this.environmentsPool.acceptHostKey(env, lines);
-    // 指纹与接受时间由池在写 known_hosts 后落地（D138），这里读回给路由展示。
+    // G-19：不信任客户端回传的行，服务端实时再扫一次并逐行严格比对，只写服务端扫到的行。
+    let scanned: { lines: string[] };
+    try {
+      scanned = await this.environmentsPool.scanHostKey(env);
+    } catch (err) {
+      if (err instanceof HostKeyChangedError) throw err;
+      throw new HostKeyMismatchError(envId);
+    }
+    const norm = (xs: readonly string[]): string[] =>
+      [...new Set(xs.map((l) => l.trim()).filter((l) => l.length > 0))].sort();
+    const server = norm(scanned.lines);
+    const client = norm(lines);
+    if (server.length === 0 || server.length !== client.length || server.some((l, i) => l !== client[i])) {
+      throw new HostKeyMismatchError(envId);
+    }
+    await this.environmentsPool.acceptHostKey(env, scanned.lines);
+    // 指纹与接受时间由池在写 known_hosts 后落地（D139），这里读回给路由展示。
     return getEnvironment(envId)?.hostKey;
   }
 

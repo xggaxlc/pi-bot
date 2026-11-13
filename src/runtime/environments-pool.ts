@@ -21,15 +21,26 @@ import {
 
 export interface ProbeOptions {
   /**
-   * 未知主机是否自动信任（TOFU）。**默认 false**（D138）：新主机的密钥必须由人核对指纹后
+   * 未知主机是否自动信任（TOFU）。**默认 false**（D139）：新主机的密钥必须由人核对指纹后
    * 走 `POST /api/environments/:id/accept` 接受。只有 CLI 这类“已经由人当场确认”的调用方显式传 `true`。
    */
   autoAccept?: boolean;
 }
 
+/** accept 的行与服务端实时扫描结果不一致（或重扫失败）：路由译成 409 `host_key_mismatch`（G-19 / D139）。 */
+export class HostKeyMismatchError extends Error {
+  constructor(
+    readonly envId: string,
+    message = '提交的主机密钥与服务端当前扫描结果不一致或扫描失败，请重新扫描核对',
+  ) {
+    super(message);
+    this.name = 'HostKeyMismatchError';
+  }
+}
+
 /**
  * 未知主机且不允许自动信任时抛出：带上要展示给人核对的指纹与待接受的 known_hosts 行。
- * 路由层把它翻译成 409 `host_key_unknown`（D138）。
+ * 路由层把它翻译成 409 `host_key_unknown`（D139）。
  */
 export class HostKeyConfirmationRequiredError extends Error {
   constructor(
@@ -204,7 +215,7 @@ export class EnvironmentsPool {
           throw err;
         }
         if (!autoAccept) {
-          // 默认路径（D138）：不写 known_hosts，回指纹等人工确认。
+          // 默认路径（D139）：不写 known_hosts，回指纹等人工确认。
           throw await this.confirmationRequired(env, err);
         }
         const { lines } = await this.scanHostKey(env);
