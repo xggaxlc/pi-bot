@@ -1,4 +1,4 @@
-node_modules/
+node_modules
 dist/
 
 # Web 构建产物（由 npm run build:web 生成，不入库）
