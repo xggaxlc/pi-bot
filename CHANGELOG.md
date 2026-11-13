@@ -6,6 +6,36 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。由 `runUpgrade()` 读取并展示（G-10a）。
 
+## v0.9.0 — 2026-11-14
+
+### 用户可见
+
+- **界面换成 App 风格**：侧栏、对话区、右侧面板、设置、弹窗全部重做；浅色 / 深色可跟随系统（Auto），也可固定成 Light / Dark，切换即时生效、刷新不闪白。
+- **命令面板**：`⌘K`（Windows / Linux 是 `Ctrl+K`）打开，直接搜 Bot、跳设置、发指令。
+- **右侧任务面板改成三段式工作台**（动态 / 定时 / 运行与记忆），桌面端可拖拽调宽；设置从弹窗改成整页 5 分组视图；手机上的弹窗从底部滑出。
+- **输入坞更好用**：`/` 开头弹出常用指令，文件拖到页面任意位置即可上传；回复里的「想了什么、调了什么工具」显示成时间线步骤条。
+- **一批界面细节修好**：新话题不再整屏空白；历史与协作的过程分组统一、圆点和文字对齐；长用户消息与末尾的思考过程默认折叠；图片缩略图尺寸正常；Markdown 表格不再挤在一起；首屏先出加载画面再进工作区；手机端设置页签可以横向滑动。
+- **安全硬边界（新）**：Bot 读不到平台数据目录、`~/.pi`、`~/.ssh`、`~/.aws`、`~/.gnupg`，也进不了别的 Bot 的工作区；自己的上传目录只读。要看 SSH 的 Bot 需要在编辑弹窗里勾「允许使用 SSH」。被拦的访问会写审计，界面上不会弹审批。
+- **本机命令跑在沙箱里**：Linux / macOS 上都尽量用沙箱执行 bash，网络不隔离；「设置 → 安全」能看到沙箱状态、复制修复命令，还能选「必须有沙箱 / 自动 / 关掉」。
+- **搭档消息不会再冒充系统**：同伴消息、任务规格、回执里形如 `[来自…`、`[任务 #` 的前缀会显示成全角括号，不会被误当成系统指令。
+
+### 升级须知
+
+- **安全边界会开始拦东西**：数据目录、`~/.pi`、`~/.ssh`（除非该 Bot 勾了「允许使用 SSH」）、`~/.aws`、`~/.gnupg`、其他 Bot 的工作区，读和写都**直接拒绝**（不弹审批，审计记 `fs.hard_deny` / `shell.hard_deny`）。如果有 Bot 的任务依赖读这些路径，升级后会开始失败，升级前先确认。远端机器上的操作不受这条限制。
+- **本机 bash 不再继承全部环境变量**：`PI_*` 和名字像密钥的变量被剔除，`SSH_AUTH_SOCK` 只给勾了 SSH 的 Bot。依赖这些变量的脚本要改成显式传参。
+- **沙箱可能需要手动放行**：Ubuntu 23.10+ 的 AppArmor 会拦非特权 user namespace，此时侧栏会出现「沙箱不可用」警告，按提示执行一次 profile 命令即可（界面里能一键复制）；不想开也可以在「设置 → 安全」改成关掉。选「必须有沙箱」而沙箱不可用时，本机 bash 会被拒绝执行，`/health` 变 degraded。
+- **库结构不变**（仍是版本 2），启动只是清理遗留空表；0.6.0 之前没迁移过的旧库会被拒绝启动（这个实例早已在 2，不受影响）。
+- **超过 10 分钟的命令会被杀**：升级前会等在途命令收尾，单条超过 10 分钟的会被直接终止，别让长命令跑着的时候点升级。
+- **有在途工作不能升级**：照旧，先等生成 / 工具调用结束（或全部停止）再点升级。
+
+### 内部
+
+- #318 前端 Warm Neutral 全面重构：主题系统（Auto/Light/Dark + 防闪烁初始化）、命令面板、侧栏 / 对话舞台 / 右侧工作台 / 全工作区设置重写、移动端 `visualViewport` 软键盘适配；移除前端体积预算门禁（`web/budget.json`、`budget.mjs` 及 check-web 阻断步骤），`check:web` 只保留 tsc + vite build + precompress。
+- #319–#325 一批前端修复：布局 / 弹窗 / 设置 / Markdown 表格 / 实时回复头部、首屏加载画面、末尾思考与长消息折叠、图片缩略图、移动端设置页签、历史与交接过程分组、lightbox 对比度、新话题空态与协作结论卡片。
+- #324 **D233 提示词注入硬边界**：`NEVER_ALLOW` 硬禁区（realpath 判定，文件工具与 bash 命令文本都查，豁免自己的工作区读写、上传只读）、bash 环境变量白名单（`GuardedLocalEnv`，`inheritEnv:false`）、每 Bot `sandbox.allowSsh`（克隆不带过去）、黑名单沙箱（Linux bwrap / macOS sandbox-exec，网络不隔离，`--cap-drop ALL`，执行前 lstat + SHA256 校验）、自带静态 bwrap 0.13.1 + libcap 2.78（x64/arm64，`scripts/build-bwrap.sh` 可复现）、`security.yaml` 的 `sandbox` 改 `auto|required|off`、可用性分类检测（missing / bundled-invalid / userns-disabled / container / apparmor / other）+ 网页修复指引、伪造来源前缀中和（同伴消息 / 任务规格 / 分身 / 回执 / 定时任务 / 唤醒正文 / 执行者离开）、`resolveToolPath` 与 pi-durable 逐条对齐（`file://`、`~`、相对 `..`）、提炼提示词补外部内容不可提炼的约束。
+- #316 / #317 **D232 审计修复与清理**：`waitBounded` 按注入时钟算剩余墙钟；`continueTask` 补并发闸门与失败回滚；`work_item_events` 多轮终态键加 `:round` 后缀；`models.json` 按 mtime/size 缓存；`ConversationService.subscribe` 区分 pinned / SSE 订阅；MCP 并行连接（每服务器 15s 超时）与实时 client 解析；移除 0.6.0 前 `work_items` 迁移代码（`BOT_DB_SCHEMA_VERSION` 仍为 2）；拆出 `work-phase-routine` / `upgrade-backup` / `platform-facets`；环数 26 → 21（运行时 0）。
+- 文档同步：D232 / D233、决策 INDEX、ROADMAP、architecture/data-model、memory-system、backend-structure、pitfalls、AGENTS。
+
 ## v0.8.0 — 2026-11-13
 
 ### 用户可见
