@@ -15,6 +15,8 @@ const log = createLogger('maintenance');
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
+/** `measureBots`: how many `lstat` calls of one directory are in flight at once. */
+const MEASURE_STAT_BATCH = 64;
 
 /** How many daily backup sets are kept, this one included. */
 export const DAILY_KEEP = 7;
@@ -641,7 +643,7 @@ export class MaintenanceService {
     const quotaBytes = usage.quotaMb * 1024 * 1024;
     const ratio = quotaBytes > 0 ? usage.totalBytes / quotaBytes : 0;
     const limitBytes = quotaBytes * UPLOADS_ARCHIVE_MAX_RATIO;
-    const sizes = this.measureBots();
+    const sizes = await this.measureBots();
     const botsRatio = quotaBytes > 0 ? sizes.total / quotaBytes : 0;
     const overQuota = quotaBytes > 0 && (ratio > UPLOADS_ARCHIVE_MAX_RATIO || botsRatio > UPLOADS_ARCHIVE_MAX_RATIO);
     const includesUploads = !overQuota;
@@ -817,33 +819,51 @@ export class MaintenanceService {
     }
   }
 
-  /** Whole `bots/` size and the part outside `bots/<id>/uploads`. `lstat` only: symlinks are counted, never followed. */
-  private measureBots(): { total: number; withoutUploads: number } {
+  /**
+   * Whole `bots/` size and the part outside `bots/<id>/uploads`. `lstat` only: symlinks are counted, never followed.
+   *
+   * Async on purpose: a large `bots/` tree used to be walked with `readdirSync` + `lstatSync`, which stalled the
+   * event loop (HTTP, SSE, running work) for the whole walk. `fs.promises` runs each call on the libuv pool, and
+   * the `lstat`s of one directory go out in batches of `MEASURE_STAT_BATCH` so a wide directory does not queue
+   * thousands of requests at once. Same numbers as before: unreadable directories and entries that vanish
+   * mid-walk count as 0.
+   */
+  async measureBots(): Promise<{ total: number; withoutUploads: number }> {
     let total = 0;
     let withoutUploads = 0;
-    const walk = (dir: string, depth: number, inUploads: boolean): void => {
+    const walk = async (dir: string, depth: number, inUploads: boolean): Promise<void> => {
       let entries: fs.Dirent[];
       try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
+        entries = await fs.promises.readdir(dir, { withFileTypes: true });
       } catch {
         return;
       }
+      const files: string[] = [];
       for (const entry of entries) {
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) {
-          walk(full, depth + 1, inUploads || (depth === 1 && entry.name === 'uploads'));
+          await walk(full, depth + 1, inUploads || (depth === 1 && entry.name === 'uploads'));
           continue;
         }
-        try {
-          const size = fs.lstatSync(full).size;
+        files.push(full);
+      }
+      for (let i = 0; i < files.length; i += MEASURE_STAT_BATCH) {
+        const sizes = await Promise.all(
+          files.slice(i, i + MEASURE_STAT_BATCH).map(async (full) => {
+            try {
+              return (await fs.promises.lstat(full)).size;
+            } catch {
+              return 0; // vanished mid-walk
+            }
+          }),
+        );
+        for (const size of sizes) {
           total += size;
           if (!inUploads) withoutUploads += size;
-        } catch {
-          // vanished mid-walk
         }
       }
     };
-    walk(path.join(this.dataDir, 'bots'), 0, false);
+    await walk(path.join(this.dataDir, 'bots'), 0, false);
     return { total, withoutUploads };
   }
 
