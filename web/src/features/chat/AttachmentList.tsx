@@ -136,8 +136,10 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
           const isImage = att.kind === 'image' && Boolean(att.url);
           if (isImage) {
             const imageIndex = imageRows.findIndex((row) => row.index === index);
+            const thumbSize =
+              imageRows.length === 1 ? 'w-36 h-36 sm:w-40 sm:h-40' : 'w-24 h-24 sm:w-28 sm:h-28';
             return (
-              <li key={`${att.url}-${index}`} className="group relative max-w-[280px]">
+              <li key={`${att.url}-${index}`} className="group relative shrink-0">
                 <Hint label="点击查看大图">
                   <button
                     type="button"
@@ -146,13 +148,13 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
                         onOpenLightbox({ entryId, images: imageRows.map((row) => row.att), index: imageIndex });
                       }
                     }}
-                    className="cursor-zoom-in block"
+                    className="cursor-zoom-in block overflow-hidden rounded-[var(--radius-md)] border border-[var(--border-subtle)] shadow-xs hover:opacity-95 transition-opacity"
                     aria-label={`查看图片 ${att.name}`}
                   >
                     <img
                       src={att.url!}
                       alt={att.name}
-                      className="max-h-48 max-w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] object-cover shadow-xs hover:opacity-95 transition-opacity"
+                      className={`${thumbSize} block object-cover`}
                       loading="lazy"
                     />
                   </button>

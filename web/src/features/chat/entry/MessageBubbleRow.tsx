@@ -4,8 +4,23 @@ import { BotAvatarIcon } from '../../../components/BotAvatarIcon';
 import { MessageRenderer } from '../MessageRenderer';
 import { AttachmentList } from '../AttachmentList';
 import { MessageCopyButton } from '../MessageCopyButton';
-import { AlertCircle } from 'lucide-react';
+import { AlertCircle, ChevronDown, ChevronUp } from 'lucide-react';
 import { formatEntryTimestamp } from './rowModel';
+
+const USER_COLLAPSE_MAX_LINES = 6;
+const USER_COLLAPSE_MAX_CHARS = 280;
+
+function isLongUserText(text: string): boolean {
+  if (text.length > USER_COLLAPSE_MAX_CHARS) return true;
+  let lines = 1;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) {
+      lines += 1;
+      if (lines > USER_COLLAPSE_MAX_LINES) return true;
+    }
+  }
+  return false;
+}
 
 export interface MessageBubbleRowProps {
   entry: ThreadEntry;
@@ -29,6 +44,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
   onSelectBot,
   onOpenLightbox,
 }) => {
+  const [userExpanded, setUserExpanded] = React.useState(false);
   const isUser = entry.role === 'user';
   const isAssistantError = !isUser && Boolean(entry.error);
   const displayText = entry.text;
@@ -38,6 +54,8 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
   const formattedTs = displayTs > 0 ? formatEntryTimestamp(displayTs) : '刚刚';
 
   if (isUser) {
+    const collapsible = Boolean(displayText && isLongUserText(displayText));
+    const isCollapsed = collapsible && !userExpanded;
     return (
       <div className="group flex flex-col items-end gap-1.5">
         <div className="flex items-center gap-1.5 pr-1 text-[11px] text-[var(--text-muted)] select-none">
@@ -60,8 +78,39 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
 
         {displayText ? (
           <div className="flex flex-col items-end max-w-[min(85%,600px)]">
-            <div className="min-w-0 max-w-full px-4 py-2.5 rounded-[var(--radius-xl)] rounded-tr-[var(--radius-xs)] bg-[var(--bg-user-bubble)] text-[var(--text-user-bubble,var(--text-primary))] border border-[var(--border-user-bubble,var(--border-subtle))] shadow-xs whitespace-pre-wrap text-[14px] leading-[1.6] break-words font-sans select-text">
-              {displayText}
+            <div className="relative min-w-0 max-w-full rounded-[var(--radius-xl)] rounded-tr-[var(--radius-xs)] bg-[var(--bg-user-bubble)] text-[var(--text-user-bubble,var(--text-primary))] border border-[var(--border-user-bubble,var(--border-subtle))] shadow-xs overflow-hidden">
+              <div
+                className={
+                  isCollapsed
+                    ? 'px-4 pt-2.5 pb-8 max-h-[168px] overflow-hidden whitespace-pre-wrap text-[14px] leading-[1.6] break-words font-sans select-text'
+                    : 'px-4 py-2.5 whitespace-pre-wrap text-[14px] leading-[1.6] break-words font-sans select-text'
+                }
+              >
+                {displayText}
+              </div>
+              {collapsible && (
+                <div
+                  className={
+                    isCollapsed
+                      ? 'absolute inset-x-0 bottom-0 flex items-end justify-start px-4 pt-10 pb-2 bg-gradient-to-t from-[var(--bg-user-bubble)] via-[var(--bg-user-bubble)]/95 to-transparent'
+                      : 'flex items-center justify-start px-4 pb-2 pt-0.5'
+                  }
+                >
+                  <button
+                    type="button"
+                    onClick={() => setUserExpanded((prev) => !prev)}
+                    aria-expanded={userExpanded}
+                    className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer select-none"
+                  >
+                    <span>{userExpanded ? '收起' : '展开'}</span>
+                    {userExpanded ? (
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
+              )}
             </div>
             <div className="flex items-center pt-1 px-0.5 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity justify-end">
               <MessageCopyButton text={displayText} isBot={false} />

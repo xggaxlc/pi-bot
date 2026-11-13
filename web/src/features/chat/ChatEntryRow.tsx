@@ -64,6 +64,7 @@ export function chatEntryRowPropsEqual(prev: ChatEntryRowProps, next: ChatEntryR
     prev.showTurnHeader === next.showTurnHeader &&
     prev.turnStreaming === next.turnStreaming &&
     prev.hideBubbleHeader === next.hideBubbleHeader &&
+    prev.thinkingFolded === next.thinkingFolded &&
     prev.displayTs === next.displayTs &&
     prev.task === next.task &&
     prev.schedule === next.schedule &&
@@ -105,6 +106,7 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
   showTurnHeader = false,
   turnStreaming = false,
   hideBubbleHeader = false,
+  thinkingFolded = false,
   displayTs = 0,
   task,
   schedule,
@@ -300,7 +302,7 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
       displayTs={displayTs}
       activeBot={activeBot}
       allBots={allBots}
-      showThinking={showThinking}
+      showThinking={showThinking && !thinkingFolded}
       hideHeader={hideBubbleHeader}
       onSelectBot={onSelectBot}
       onOpenLightbox={onOpenLightbox}
