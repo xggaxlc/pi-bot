@@ -6,6 +6,31 @@
 > 记录规则：发版前把本版本的一段写完；「升级须知」只写会影响升级这一步的事（需要停机、会中断在途工作、依赖或
 > 数据结构变化、默认行为变了）。由 `runUpgrade()` 读取并展示（G-10a）。
 
+## v0.10.0 — 2026-11-14
+
+### 用户可见
+
+- **Bot 编辑弹窗能改工作区目录了**：显示当前生效的绝对路径（带一键复制）；可以直接填本机目录（还没登记成工作区的会自动登记），也可以点已有工作区；一键「恢复默认私有目录」回到 `bots/<id>/home`。
+- **编辑弹窗重新分区**：原来一长列的配置收进「基础信息 / 人设与记忆 / 模型与运行 / 安全与技能」四个分区，桌面端双栏、少滚动；手机上从底部贴底展开、页签吸顶，底部按钮避开手势条；校验失败会自动跳到出错的分区并提示。
+- **头像取色跟随主题**：深色模式下不再糊成一块，手机上改成紧凑的横向色块、点按区域更大。
+- **安全策略回到 0.8.0 的样子**：0.9.0 引入的命令沙箱、硬禁区、环境变量过滤和「允许使用 SSH」开关都撤掉了 —— Bot 可以正常读宿主环境，本机 shell 也照旧继承服务进程的环境变量。
+- **防冒充保留**：同伴消息、委派任务、追加要求、回执、分身消息、定时任务正文里 `[来自…`、`[任务 #…` 这类前缀仍会显示成全角括号，不会被当成系统指令。
+
+### 升级须知
+
+- **0.9.0 的安全收紧全部回退**：命令沙箱（bwrap / sandbox-exec）、硬禁区（数据目录 / `~/.pi` / `~/.ssh` / 别的 Bot 工作区）、shell 环境变量白名单、Bot 级「允许使用 SSH」都已移除。0.9.0 里被拒的读写恢复可用；`security.yaml` 里残留的 `sandbox` 字段不再读取，也不会报错。
+- **库结构不变**（仍是版本 2），升级不迁移数据。
+- **超过 10 分钟的命令会被杀**：升级前会等在途命令收尾，单条超过 10 分钟的会被直接终止，别让长命令跑着的时候点升级。
+- **有在途工作不能升级**：先等生成 / 工具调用结束（或全部停止）再点升级。
+
+### 内部
+
+- #326 D234：本机 shell 默认继承宿主环境变量，只剔除 `PI_*` 与未放行的 `SSH_AUTH_SOCK`（该过滤随后被 D235 一并移除）。
+- #327 编辑弹窗配置工作区：`EditBotModal` 展示 `detail.cwd`，填新目录先 `POST /api/workspaces` 再按 id 存 `bot.yaml`（D142），清空时传 `workspace: null` 退回 `bots/<id>/home`。
+- #328 `DialogShell` 增加 `subheader` / `headerClassName` / `bodyClassName` / `footerClassName` 插槽、内容区 `min-h-0` + `overscroll-contain`；`EditBotModal` 改四分区 tablist（非激活面板保持挂载、校验失败切页签）、移动端 `max-sm:h-[88dvh]` 底部抽屉与 `env(safe-area-inset-bottom)` 避让；`AvatarColorPicker` 改用语义化主题变量。
+- #329 **D235**：移除 `src/domain/hard-boundary.ts`、`src/domain/sandbox-mode.ts`、`src/runtime/bundled-bwrap.ts`、`vendor/bwrap/`、`scripts/build-bwrap.sh`、沙箱探测（doctor / `/health` / 设置页 / 启动警告）、`allowSsh` 与 `bot.sandbox`、`security.yaml` 的 `sandbox` 字段；`defaultLocalEnv` 恢复为 `new NodeExecutionEnv({ cwd })`，`approvals.evaluateCall` 去掉硬边界与 `shell.sandbox_required` 分支。
+- #330 D235 补充：恢复 `neutralizeIdentityPrefixes`（提示词层防护，与沙箱无关），在决策文档里把 D233 / D234 标记为「已被 D235 取代」。
+
 ## v0.9.0 — 2026-11-14
 
 ### 用户可见
