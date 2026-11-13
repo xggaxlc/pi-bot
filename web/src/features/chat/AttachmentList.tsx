@@ -117,7 +117,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
           event.preventDefault();
           setTarget({ index, name });
         }}
-        className="flex h-6 w-6 items-center justify-center rounded-full bg-white/95 text-zinc-500 border border-zinc-200 shadow-2xs hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 transition-colors cursor-pointer sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
+        className="flex h-6 w-6 items-center justify-center rounded-full bg-[var(--bg-elevated)]/95 text-[var(--text-secondary)] border border-[var(--border-subtle)] shadow-xs hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-500/30 hover:bg-rose-500/10 transition-colors cursor-pointer sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
       >
         <Trash2 className="w-3 h-3" />
       </button>
@@ -152,7 +152,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
                     <img
                       src={att.url!}
                       alt={att.name}
-                      className="max-h-48 max-w-full rounded-xl border border-zinc-200/80 object-cover shadow-2xs hover:opacity-95 transition-opacity"
+                      className="max-h-48 max-w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] object-cover shadow-xs hover:opacity-95 transition-opacity"
                       loading="lazy"
                     />
                   </button>
@@ -173,17 +173,17 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
                 href={att.url}
                 download={att.name}
                 data-attachment-file={att.name}
-                className="flex items-center gap-2.5 rounded-xl border border-zinc-200/80 bg-white/90 px-2.5 py-2 text-xs text-zinc-700 shadow-2xs hover:border-zinc-300 hover:bg-white transition-colors"
+                className="flex items-center gap-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-2 text-xs text-[var(--text-primary)] shadow-xs hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] transition-colors"
                 title={`下载 ${att.name}`}
               >
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-zinc-100 text-zinc-500">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-sm)] bg-[var(--bg-surface-2)] text-[var(--text-secondary)]">
                   <Icon className="w-4 h-4" />
                 </span>
                 <span className="min-w-0 flex flex-col leading-tight">
-                  <span className="truncate font-medium text-zinc-800">{att.name}</span>
-                  <span className="text-[10px] text-zinc-400 tabular-nums">{size ? `${size} · 下载` : '下载'}</span>
+                  <span className="truncate font-medium text-[var(--text-primary)]">{att.name}</span>
+                  <span className="text-[10px] text-[var(--text-muted)] tabular-nums">{size ? `${size} · 下载` : '下载'}</span>
                 </span>
-                <Download className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
+                <Download className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
               </a>
               {canDelete && <span className="absolute right-1 top-1">{deleteButton(index, att.name)}</span>}
             </li>
@@ -192,7 +192,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
       </ul>
 
       {error && (
-        <p role="alert" className="mt-1 text-[11px] text-rose-600 leading-relaxed">
+        <p role="alert" className="mt-1 text-[11px] text-rose-600 dark:text-rose-400 leading-relaxed">
           {error}
         </p>
       )}
@@ -205,7 +205,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
         title="删除这个附件？"
         description={
           <>
-            将删除「<span className="font-medium text-zinc-700">{target?.name}</span>」。
+            将删除「<span className="font-medium text-[var(--text-primary)]">{target?.name}</span>」。
             这条消息里不再显示它，磁盘上的文件也一并删除；历史记录不能恢复。
           </>
         }

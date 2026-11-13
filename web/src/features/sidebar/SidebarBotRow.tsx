@@ -3,6 +3,7 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { CalendarClock, MoreVertical, ShieldAlert } from 'lucide-react';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { Hint } from '../../components/Tooltip';
+import { cn } from '../../lib/utils';
 import { BotConfig, ScheduledTask } from '../../types';
 import {
   BOT_STATUS_CLASS,
@@ -25,7 +26,7 @@ interface SidebarBotRowProps {
   menuContent: React.ReactNode;
 }
 
-/** 渲染单个 Bot 行：头像、名称、状态/未读/运行/审批/定时徽标及操作菜单。 */
+/** 渲染单个 Bot 行：头像（含状态点）、名称、去噪后的单行副标题、至多 1 个右侧高优徽标及操作菜单。 */
 export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
   bot,
   isActive,
@@ -43,90 +44,129 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
   const enabledSchedulesCount = botSchedules.filter((s) => s.enabled).length;
   const scheduleTooltip = formatScheduleTooltip(botSchedules);
 
+  // 右侧至多保留 1 个最高优先级徽标：未读 > 待审批 > 定时任务
+  const renderRightBadge = () => {
+    if (unread > 0) {
+      return (
+        <span
+          role="status"
+          aria-label={unreadLabel}
+          title={unreadLabel}
+          className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-rose-500 text-white text-[10px] font-semibold leading-[18px] text-center tabular-nums shrink-0 shadow-xs"
+        >
+          {formatUnreadCount(unread)}
+        </span>
+      );
+    }
+
+    if (pendingApprovalsCount > 0) {
+      return (
+        <span className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-semibold border border-amber-500/25 animate-pulse">
+          <ShieldAlert className="w-2.5 h-2.5 shrink-0" />
+          <span>待审批</span>
+        </span>
+      );
+    }
+
+    if (runningSchedulesCount > 0 || enabledSchedulesCount > 0) {
+      return (
+        <Hint label={scheduleTooltip}>
+          <button
+            type="button"
+            aria-label={`${bot.name} 的定时任务`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenSchedules?.();
+            }}
+            className={cn(
+              'inline-flex shrink-0 whitespace-nowrap items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium border tabular-nums cursor-pointer transition-colors',
+              runningSchedulesCount > 0
+                ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/25'
+                : 'bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]',
+            )}
+          >
+            <CalendarClock className="w-2.5 h-2.5 flex-shrink-0" />
+            <span>{runningSchedulesCount > 0 ? `${runningSchedulesCount}运行` : enabledSchedulesCount}</span>
+          </button>
+        </Hint>
+      );
+    }
+
+    return null;
+  };
+
   return (
     <div
       onClick={onSelect}
-      className={`group relative w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-left transition-all cursor-pointer ${
+      className={cn(
+        'group relative w-full flex items-center justify-between px-2.5 py-2 rounded-[var(--radius-md)] text-left transition-all cursor-pointer border',
         isActive
-          ? 'bg-zinc-200/90 text-zinc-900 shadow-2xs font-medium'
-          : 'text-zinc-700 hover:bg-zinc-200/50'
-      }`}
+          ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-subtle)] shadow-xs font-medium'
+          : 'border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',
+      )}
     >
       <div className="flex items-center gap-2.5 min-w-0 flex-1">
-        <BotAvatarIcon avatar={bot.avatar} name={bot.name} size="md" />
+        {/* 头像 + 集成状态圆点 */}
+        <div className="relative shrink-0">
+          <BotAvatarIcon avatar={bot.avatar} name={bot.name} size="md" />
+          {status !== 'idle' && (
+            <span
+              aria-hidden="true"
+              className={cn(
+                'absolute -bottom-0.5 -right-0.5 flex h-2.5 w-2.5 items-center justify-center rounded-full ring-2',
+                isActive ? 'ring-[var(--bg-elevated)]' : 'ring-[var(--bg-canvas)]',
+              )}
+            >
+              {status === 'running' ? (
+                <>
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                </>
+              ) : (
+                <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-500" />
+              )}
+            </span>
+          )}
+        </div>
+
         <div className="flex-1 min-w-0">
-          <div className="text-xs font-medium flex min-w-0 items-center gap-1.5">
-            <span className="min-w-0 truncate">{bot.name}</span>
-            {/* 状态徽标（R-08）：空闲 / 在跑 / 需要你处理。文案在 `BOT_STATUS_LABEL`，判据在 `botStatusOf()`。 */}
+          <div className="flex min-w-0 items-center justify-between gap-1.5">
+            <span
+              className={cn(
+                'min-w-0 truncate text-[12.5px] leading-snug',
+                isActive ? 'font-semibold text-[var(--text-primary)]' : 'font-medium text-[var(--text-primary)]',
+              )}
+            >
+              {bot.name}
+            </span>
+            {renderRightBadge()}
+          </div>
+
+          <div className="mt-0.5 flex items-center gap-1 min-w-0 text-[11px] leading-tight">
+            {/* 状态标签（R-08）：空闲 / 在跑 / 需要你处理 */}
             <span
               data-bot-status={status}
               title={botStatusHint(status, unread)}
-              className={`shrink-0 whitespace-nowrap px-1.5 py-0.2 rounded-full text-[10px] font-medium border ${BOT_STATUS_CLASS[status]}`}
+              className={cn('shrink-0 whitespace-nowrap', BOT_STATUS_CLASS[status])}
             >
               {BOT_STATUS_LABEL[status]}
             </span>
-            {unread > 0 && (
-              // 只靠颜色不行：`aria-label` 把条数说出来，读到红色也读得到数字。
-              <span
-                role="status"
-                aria-label={unreadLabel}
-                title={unreadLabel}
-                className="min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] font-semibold leading-4 text-center tabular-nums shrink-0"
-              >
-                {formatUnreadCount(unread)}
-              </span>
-            )}
             {running && (
-              <span className="relative flex h-2 w-2 flex-shrink-0">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-              </span>
-            )}
-            {pendingApprovalsCount > 0 && (
-              <span className="flex shrink-0 whitespace-nowrap items-center gap-1 px-1.5 py-0.2 rounded-full bg-amber-100 text-amber-800 text-[10px] font-semibold border border-amber-200/80 animate-pulse">
-                <ShieldAlert className="w-2.5 h-2.5 text-amber-600 shrink-0" />
-                <span>待审批</span>
-              </span>
-            )}
-            {(runningSchedulesCount > 0 || enabledSchedulesCount > 0) && (
-              <Hint label={scheduleTooltip}>
-                <button
-                  type="button"
-                  aria-label={`${bot.name} 的定时任务`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onOpenSchedules?.();
-                  }}
-                  className={`flex shrink-0 whitespace-nowrap items-center gap-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-medium border tabular-nums cursor-pointer transition-colors ${
-                    runningSchedulesCount > 0
-                      ? 'bg-blue-100 text-blue-800 border-blue-200'
-                      : 'bg-white/80 text-zinc-600 border-zinc-200/90 hover:border-zinc-300'
-                  }`}
-                >
-                  <CalendarClock className="w-2.5 h-2.5 flex-shrink-0" />
-                  <span>{runningSchedulesCount > 0 ? `${runningSchedulesCount}运行` : enabledSchedulesCount}</span>
-                </button>
-              </Hint>
+              <span className="truncate text-[var(--text-muted)]">· 正在思考与回复…</span>
             )}
           </div>
-          {running && (
-            <div className="text-[11px] truncate mt-0.5 text-emerald-600 font-medium">
-              正在思考与回复…
-            </div>
-          )}
         </div>
       </div>
 
       {/* 操作菜单 ··· */}
       <div className="ml-1 flex-shrink-0" onClick={(e) => e.stopPropagation()}>
         <DropdownMenu.Root>
-          {/* 解耦双重 asChild：DropdownMenu.Trigger asChild 直接包裹真实 <button> 节点，消除 ref 竞争与合成事件覆盖 */}
           <DropdownMenu.Trigger asChild>
             <button
               aria-label="更多操作"
               title="更多操作"
               type="button"
-              className="w-6 h-6 rounded-md flex items-center justify-center opacity-70 md:opacity-30 md:group-hover:opacity-100 hover:bg-zinc-300/60 text-zinc-500 hover:text-zinc-800 transition-all cursor-pointer"
+              className="w-6 h-6 rounded-[var(--radius-xs)] flex items-center justify-center opacity-70 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[var(--bg-active)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-all cursor-pointer"
             >
               <MoreVertical className="w-3.5 h-3.5" />
             </button>
@@ -136,7 +176,7 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
             <DropdownMenu.Content
               align="end"
               sideOffset={4}
-              className="w-48 bg-white rounded-2xl shadow-xl border border-zinc-200 p-1.5 z-50 text-xs animate-in fade-in-50 zoom-in-95 outline-none select-none"
+              className="w-48 bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-lg)] shadow-lg border border-[var(--border-subtle)] p-1.5 z-50 text-xs animate-in fade-in outline-none select-none"
             >
               {menuContent}
             </DropdownMenu.Content>

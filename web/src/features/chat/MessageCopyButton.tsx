@@ -59,10 +59,10 @@ export const MessageCopyButton: React.FC<MessageCopyButtonProps> = React.memo(({
         type="button"
         onClick={handleCopy}
         aria-label={copied ? '已复制' : '复制全文'}
-        className="text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 rounded-md p-1 transition-colors cursor-pointer flex items-center justify-center"
+        className="text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] rounded-[var(--radius-xs)] p-1 transition-colors cursor-pointer flex items-center justify-center"
       >
         {copied ? (
-          <Check className="w-3.5 h-3.5 text-emerald-600" />
+          <Check className="w-3.5 h-3.5 text-emerald-500" />
         ) : (
           <Copy className="w-3.5 h-3.5" />
         )}

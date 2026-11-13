@@ -50,14 +50,14 @@ export const HandoffTraceMessage: React.FC<HandoffTraceMessageProps> = ({
     <div className="space-y-1.5 min-w-0">
       <div className="flex items-center gap-2 select-none min-w-0">
         <BotAvatarIcon avatar={executorBot?.avatar} name={executorName} size="xs" />
-        <span className="text-[11.5px] font-medium text-zinc-600 truncate">
+        <span className="text-[11.5px] font-medium text-[var(--text-secondary)] truncate">
           {entry.role === 'bot-file' ? '投递文件' : entry.role === 'assistant' ? '执行阶段产出' : '反馈消息'}
         </span>
-        <span className="ml-auto text-[10px] text-zinc-400 shrink-0">{formatTime(entry.ts)}</span>
+        <span className="ml-auto text-[10px] text-[var(--text-muted)] shrink-0">{formatTime(entry.ts)}</span>
       </div>
       <div
         data-handoff-bubble={entry.role}
-        className="rounded-2xl border border-zinc-200/80 bg-white p-3.5 shadow-2xs text-xs text-zinc-800 leading-relaxed min-w-0 break-words overflow-hidden space-y-2"
+        className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3.5 shadow-xs text-xs text-[var(--text-primary)] leading-relaxed min-w-0 break-words overflow-hidden space-y-2"
       >
         {hasAttachments && (
           <AttachmentList
@@ -68,7 +68,7 @@ export const HandoffTraceMessage: React.FC<HandoffTraceMessageProps> = ({
           />
         )}
         {body.error && (
-          <div className="flex items-start gap-1.5 text-rose-700 min-w-0 break-words [overflow-wrap:anywhere]">
+          <div className="flex items-start gap-1.5 text-rose-700 dark:text-rose-300 min-w-0 break-words [overflow-wrap:anywhere]">
             <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
             <span className="min-w-0">{body.error}</span>
           </div>
@@ -128,18 +128,18 @@ export const HandoffTraceItem: React.FC<HandoffTraceItemProps> = ({
     // 卡片正文却只画 `entry.text` —— 图被吞掉，只剩一个空琥珀框。附件也在这里画出来。
     if (!addendumText && addendumAttachments.length === 0) return null;
     return (
-      <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-950 space-y-1 shadow-2xs min-w-0 break-words">
-        <div className="flex items-center justify-between font-semibold text-[11px] text-amber-800 select-none min-w-0">
+      <div className="rounded-[var(--radius-md)] border border-amber-500/25 bg-amber-500/10 p-3 text-xs text-amber-950 dark:text-amber-200 space-y-1 shadow-xs min-w-0 break-words">
+        <div className="flex items-center justify-between font-semibold text-[11px] text-amber-800 dark:text-amber-300 select-none min-w-0">
           <div className="flex items-center gap-1.5 min-w-0">
-            <Send className="w-3 h-3 text-amber-600 shrink-0" />
+            <Send className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
             <span className="truncate">中途追加 / 纠偏指示</span>
           </div>
-          <span className="text-[10px] text-amber-600/80 font-normal shrink-0">
+          <span className="text-[10px] text-amber-700/80 dark:text-amber-400/80 font-normal shrink-0">
             {formatTime(entry.ts)}
           </span>
         </div>
         {addendumText ? (
-          <div className="whitespace-pre-wrap break-words min-w-0 leading-relaxed text-amber-900 pt-0.5">
+          <div className="whitespace-pre-wrap break-words min-w-0 leading-relaxed text-amber-900 dark:text-amber-100 pt-0.5">
             {addendumText}
           </div>
         ) : null}
@@ -170,17 +170,17 @@ export const HandoffTraceItem: React.FC<HandoffTraceItemProps> = ({
 
 /** 本地乐观展示已发送的追加指示 */
 export const HandoffOptimisticItem: React.FC<{ item: OptimisticInstruction }> = ({ item }) => (
-  <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-950 space-y-1 shadow-2xs animate-in fade-in min-w-0 break-words">
-    <div className="flex items-center justify-between font-semibold text-[11px] text-amber-800 select-none min-w-0">
+  <div className="rounded-[var(--radius-md)] border border-amber-500/25 bg-amber-500/10 p-3 text-xs text-amber-950 dark:text-amber-200 space-y-1 shadow-xs animate-in fade-in min-w-0 break-words">
+    <div className="flex items-center justify-between font-semibold text-[11px] text-amber-800 dark:text-amber-300 select-none min-w-0">
       <div className="flex items-center gap-1.5 min-w-0">
-        <Send className="w-3 h-3 text-amber-600 shrink-0" />
+        <Send className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
         <span className="truncate">中途追加指示 (已投递)</span>
       </div>
-      <span className="text-[10px] text-amber-600/80 font-normal shrink-0">
+      <span className="text-[10px] text-amber-700/80 dark:text-amber-400/80 font-normal shrink-0">
         {formatTime(item.ts)}
       </span>
     </div>
-    <div className="whitespace-pre-wrap break-words min-w-0 leading-relaxed text-amber-900 pt-0.5">
+    <div className="whitespace-pre-wrap break-words min-w-0 leading-relaxed text-amber-900 dark:text-amber-100 pt-0.5">
       {item.text}
     </div>
   </div>

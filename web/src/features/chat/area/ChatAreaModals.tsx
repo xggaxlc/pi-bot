@@ -262,11 +262,11 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
         description={
           <>
             <span className="block mb-2">确定要开启新话题吗？</span>
-            <span className="block text-zinc-500">· 当前上下文将被清空，智能体将开始新的对话。</span>
-            <span className="block text-zinc-500">· 历史消息仍保存在当前话题中，可随时在左侧查看。</span>
+            <span className="block text-[var(--text-secondary)]">· 当前上下文将被清空，智能体将开始新的对话。</span>
+            <span className="block text-[var(--text-secondary)]">· 历史消息仍保存在当前话题中，可随时在左侧查看。</span>
             <span className="block">· 记忆不受影响。</span>
             {resetError && (
-              <span role="alert" className="block mt-2 text-red-600 break-words">
+              <span role="alert" className="block mt-2 text-rose-600 dark:text-rose-400 break-words">
                 {resetError}
               </span>
             )}

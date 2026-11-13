@@ -77,9 +77,9 @@ const GroupNameForm: React.FC<GroupNameFormProps> = ({
   };
 
   return (
-    <form onSubmit={handleSubmit} className="mt-4 space-y-4 text-xs">
+    <form onSubmit={handleSubmit} className="px-5 py-4 space-y-4 text-xs">
       <div>
-        <label className="block font-semibold text-zinc-700 mb-1.5">{copy.label}</label>
+        <label className="block font-semibold text-[var(--text-primary)] mb-1.5">{copy.label}</label>
         <input
           ref={inputRef}
           type="text"
@@ -88,22 +88,22 @@ const GroupNameForm: React.FC<GroupNameFormProps> = ({
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder={copy.placeholder}
-          className="w-full px-3 py-2 rounded-xl border border-zinc-200 bg-zinc-50 focus:bg-white focus:border-zinc-400 outline-none text-zinc-800"
+          className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:border-[var(--border-strong)] focus:ring-2 focus:ring-[var(--border-subtle)] outline-none text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors"
         />
       </div>
 
       {error && (
-        <div className="px-3 py-2 rounded-xl border border-rose-100 bg-rose-50 text-rose-700">
+        <div role="alert" className="px-3 py-2 rounded-xl border border-rose-500/20 bg-rose-500/10 text-rose-600 dark:text-rose-400">
           {error}
         </div>
       )}
 
-      <div className="pt-2 flex justify-end gap-2">
+      <div className="pt-2 flex justify-end gap-2 pb-safe">
         <Dialog.Close asChild>
           <button
             type="button"
             disabled={loading}
-            className="px-3.5 py-1.5 rounded-xl border border-zinc-200 text-zinc-600 hover:bg-zinc-50 font-medium disabled:opacity-50"
+            className="h-8 px-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] text-xs font-medium disabled:opacity-50 transition-colors cursor-pointer"
           >
             取消
           </button>
@@ -111,7 +111,7 @@ const GroupNameForm: React.FC<GroupNameFormProps> = ({
         <button
           type="submit"
           disabled={loading || !trimmed}
-          className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition-colors disabled:opacity-50"
+          className="h-8 px-3.5 rounded-[var(--radius-md)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] hover:opacity-90 text-xs font-semibold transition-opacity disabled:opacity-45 cursor-pointer"
         >
           {loading ? copy.submitting : copy.submit}
         </button>
@@ -133,9 +133,9 @@ export const GroupNameModal: React.FC<GroupNameModalProps> = ({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 animate-in fade-in" />
+        <Dialog.Overlay className="fixed inset-0 bg-black/40 backdrop-blur-[2px] z-50" />
         <Dialog.Content
-          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[90vw] max-w-[360px] bg-white rounded-2xl shadow-xl z-50 p-4 sm:p-5 border border-zinc-200 outline-none"
+          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[90vw] max-w-[380px] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] shadow-[var(--shadow-lg)] z-50 border border-[var(--border-subtle)] outline-none overflow-hidden animate-dialog-in max-sm:top-auto max-sm:bottom-0 max-sm:left-0 max-sm:right-0 max-sm:translate-x-0 max-sm:translate-y-0 max-sm:w-full max-sm:max-w-none max-sm:rounded-t-2xl max-sm:rounded-b-none max-sm:animate-sheet-bottom"
           onOpenAutoFocus={(event) => {
             // 打开即聚焦并全选，便于直接覆盖输入
             event.preventDefault();
@@ -143,19 +143,20 @@ export const GroupNameModal: React.FC<GroupNameModalProps> = ({
             inputRef.current?.select();
           }}
         >
-          <div className="flex items-center justify-between pb-3 border-b border-zinc-100">
-            <Dialog.Title className="text-sm font-bold text-zinc-900 flex items-center gap-2">
+          <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-subtle)]">
+            <Dialog.Title className="text-[15px] font-semibold text-[var(--text-primary)] flex items-center gap-2 tracking-[-0.01em]">
               {mode === 'rename' ? (
-                <Pencil className="w-4 h-4 text-emerald-600" />
+                <Pencil className="w-4 h-4 text-[var(--accent-brand)]" />
               ) : (
-                <FolderPlus className="w-4 h-4 text-emerald-600" />
+                <FolderPlus className="w-4 h-4 text-[var(--accent-brand)]" />
               )}
               <span>{copy.title}</span>
             </Dialog.Title>
             <Dialog.Close asChild>
               <button
                 type="button"
-                className="p-1 rounded-full text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100"
+                aria-label="关闭"
+                className="p-1.5 rounded-[var(--radius-sm)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>

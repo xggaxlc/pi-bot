@@ -22,11 +22,11 @@ export const StaleWorkNotice: React.FC<{
 }> = ({ report, error }) => {
   if (error) {
     return (
-      <div className="flex items-start gap-3 p-3.5 rounded-xl bg-amber-50/70 border border-amber-200/80">
-        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+      <div className="flex items-start gap-3 p-3.5 rounded-[var(--radius-lg)] bg-amber-500/10 border border-amber-500/25">
+        <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
         <div className="min-w-0">
-          <div className="text-xs font-semibold text-amber-900">暂时查不到卡住的任务</div>
-          <p className="text-[11px] text-amber-700 mt-0.5 break-words">
+          <div className="text-xs font-semibold text-amber-900 dark:text-amber-200">暂时查不到卡住的任务</div>
+          <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5 break-words">
             {error}。这不代表没有——需要的时候刷新一次面板重查。
           </p>
         </div>
@@ -36,11 +36,11 @@ export const StaleWorkNotice: React.FC<{
   if (!report) return null;
   if (!report.ok) {
     return (
-      <div className="flex items-start gap-3 p-3.5 rounded-xl bg-amber-50/70 border border-amber-200/80">
-        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+      <div className="flex items-start gap-3 p-3.5 rounded-[var(--radius-lg)] bg-amber-500/10 border border-amber-500/25">
+        <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
         <div className="min-w-0">
-          <div className="text-xs font-semibold text-amber-900">无法判断有没有卡住的任务</div>
-          <p className="text-[11px] text-amber-700 mt-0.5 break-words">
+          <div className="text-xs font-semibold text-amber-900 dark:text-amber-200">无法判断有没有卡住的任务</div>
+          <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5 break-words">
             {report.error || '运行时没读出在跑的任务'}。这一次的结论是「没查成」，不是「没有」。
           </p>
         </div>
@@ -58,14 +58,14 @@ export const StaleWorkNotice: React.FC<{
   const label: Record<StaleWorkItem['kind'], string> = { task: '任务', subagent: '分身', schedule: '定时任务' };
 
   return (
-    <div className="rounded-2xl border border-amber-200/80 bg-amber-50/50 p-4 space-y-3">
+    <div className="rounded-[var(--radius-lg)] border border-amber-500/25 bg-amber-500/10 p-4 space-y-3">
       <div className="flex items-start gap-3">
-        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+        <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
         <div className="min-w-0">
-          <div className="text-xs font-semibold text-amber-900">
+          <div className="text-xs font-semibold text-amber-900 dark:text-amber-200">
             有 {report.total} 个运行中的任务卡住了，不会再有任何进展
           </div>
-          <p className="text-[11px] text-amber-700 mt-0.5">
+          <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5">
             它们占着这个 Bot 的并发名额：不取消，新的活就一直排不上。下面是运行时那边的判断依据。
           </p>
         </div>
@@ -74,26 +74,26 @@ export const StaleWorkNotice: React.FC<{
         {report.items.map((item) => (
           <li
             key={`${item.kind}:${item.id}`}
-            className="rounded-xl bg-white/80 border border-amber-200/70 px-3 py-2 space-y-1"
+            className="rounded-[var(--radius-md)] bg-[var(--bg-elevated)] border border-amber-500/25 px-3 py-2 space-y-1"
           >
             <div className="flex items-center gap-2 flex-wrap text-xs">
-              <span className="font-semibold text-amber-900">
+              <span className="font-semibold text-amber-900 dark:text-amber-200">
                 [{label[item.kind]}] {item.id}
               </span>
-              <span className="inline-flex items-center gap-1 text-[11px] text-amber-700">
+              <span className="inline-flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-300">
                 <Clock className="w-3 h-3" />
                 {`${age(item)}没动`}
               </span>
-              {item.botName && <span className="text-[11px] text-zinc-500">{item.botName}</span>}
-              {item.title && <span className="text-[11px] text-zinc-700 truncate">{item.title}</span>}
+              {item.botName && <span className="text-[11px] text-[var(--text-muted)]">{item.botName}</span>}
+              {item.title && <span className="text-[11px] text-[var(--text-secondary)] truncate">{item.title}</span>}
             </div>
-            <p className="text-[11px] text-amber-800 break-words">{item.detail}</p>
-            <p className="text-[11px] text-zinc-500">怎么清：{item.action}</p>
+            <p className="text-[11px] text-amber-800 dark:text-amber-300 break-words">{item.detail}</p>
+            <p className="text-[11px] text-[var(--text-muted)]">怎么清：{item.action}</p>
           </li>
         ))}
       </ul>
       {report.truncated && (
-        <p className="text-[11px] text-amber-700">只列了前 {report.items.length} 条，还有更多没列出。</p>
+        <p className="text-[11px] text-amber-700 dark:text-amber-300">只列了前 {report.items.length} 条，还有更多没列出。</p>
       )}
     </div>
   );

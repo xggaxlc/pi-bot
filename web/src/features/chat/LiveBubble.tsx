@@ -57,37 +57,37 @@ function LiveToolsSummary({ tools }: { tools: NonNullable<LiveStateView['tools']
   }
 
   return (
-    <div className="mt-2 pt-2 border-t border-zinc-200/70 text-xs select-none">
+    <div className="mt-2.5 pt-2 border-t border-[var(--border-subtle)] text-xs select-none">
       <button
         type="button"
         onClick={() => setOpen((prev) => !prev)}
-        className="inline-flex items-center gap-1.5 py-0.5 text-zinc-500 hover:text-zinc-800 transition-colors cursor-pointer text-left"
+        className="inline-flex items-center gap-1.5 py-0.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer text-left"
       >
-        <Wrench className={`w-3.5 h-3.5 text-zinc-400 flex-shrink-0 ${runningTool ? 'animate-pulse text-amber-500' : ''}`} />
+        <Wrench className={`w-3.5 h-3.5 flex-shrink-0 ${runningTool ? 'animate-pulse text-amber-500' : 'text-[var(--text-muted)]'}`} />
         <span className="font-medium truncate">{summaryText}</span>
-        {open ? <ChevronDown className="w-3.5 h-3.5 text-zinc-400" /> : <ChevronRight className="w-3.5 h-3.5 text-zinc-400" />}
+        {open ? <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" /> : <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />}
       </button>
 
       {open && (
-        <div className="mt-1.5 ml-1.5 pl-3 border-l-2 border-zinc-200/80 space-y-1.5 max-h-52 overflow-y-auto">
+        <div className="mt-1.5 ml-1.5 pl-3 border-l border-[var(--border-strong)] space-y-1.5 max-h-52 overflow-y-auto">
           {tools.map((t) => (
             <div key={t.callId} className="space-y-1">
-              <div className="flex items-center gap-1.5 text-zinc-600">
-                <span className="font-medium">{getToolLabel(t.name)}</span>
+              <div className="flex items-center gap-1.5 text-[var(--text-secondary)]">
+                <span className="font-medium text-[var(--text-primary)]">{getToolLabel(t.name)}</span>
                 <span
-                  className={`text-[10px] px-1.5 py-0.2 rounded ${
+                  className={`text-[10px] px-1.5 py-0.5 rounded-[var(--radius-xs)] font-medium ${
                     t.status === 'running'
-                      ? 'text-amber-600 bg-amber-50 animate-pulse'
+                      ? 'text-amber-700 dark:text-amber-300 bg-amber-500/10 animate-pulse'
                       : t.status === 'done'
-                        ? 'text-emerald-600 bg-emerald-50'
-                        : 'text-zinc-500 bg-zinc-100'
+                        ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/10'
+                        : 'text-[var(--text-muted)] bg-[var(--bg-surface-2)]'
                   }`}
                 >
                   {t.status === 'running' ? '执行中' : t.status === 'done' ? '完成' : '等待中'}
                 </span>
               </div>
               {t.output && (
-                <div className="p-2 rounded-lg bg-zinc-900 text-zinc-300 font-mono text-[11px] leading-relaxed max-h-36 overflow-auto whitespace-pre-wrap break-all select-text">
+                <div className="p-2.5 rounded-[var(--radius-md)] bg-[#191816] text-stone-300 border border-[var(--border-subtle)] font-mono text-[11px] leading-relaxed max-h-36 overflow-auto whitespace-pre-wrap break-all select-text">
                   {t.output}
                 </div>
               )}
@@ -119,7 +119,7 @@ export const LiveBubble = React.memo(function LiveBubble({
 
   return (
     <div className="flex items-start gap-3" data-live-bubble="">
-      <div className="mt-1 select-none">
+      <div className="mt-0.5 select-none shrink-0">
         <BotAvatarIcon
           avatar={activeBot?.avatar}
           name={activeBot?.name || 'Bot'}
@@ -127,8 +127,19 @@ export const LiveBubble = React.memo(function LiveBubble({
         />
       </div>
 
-      <div className="flex-1 min-w-0 max-w-[92%] sm:max-w-[85%] space-y-2">
-        <div className="min-w-0 max-w-full bg-[#f4f4f6] text-zinc-900 p-4 rounded-2xl rounded-tl-xs shadow-2xs">
+      <div className="flex-1 min-w-0 max-w-[760px] space-y-1.5">
+        <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)] select-none">
+          <span className="font-semibold text-[var(--text-primary)]">
+            {activeBot?.name || '智能体'}
+          </span>
+          <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--accent-brand)]">
+            <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-brand)] animate-pulse" />
+            <span>输出中</span>
+          </span>
+        </div>
+
+        {/* Editorial borderless streaming stream */}
+        <div className="w-full min-w-0 text-[14.5px] leading-[1.65] text-[var(--text-primary)]">
           <MessageRenderer
             content={partial}
             thinking={partialThinking}

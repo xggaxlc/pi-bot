@@ -161,21 +161,21 @@ function MessageRendererImpl({
   // 模型想表达结构就走工具 / 结构化字段（entry.taskId、通知…），纯文本一律当显示内容。
 
   return (
-    <div className="flex flex-col gap-2.5 w-full min-w-0 text-[13.5px] leading-relaxed select-text">
+    <div className="flex flex-col gap-2.5 w-full min-w-0 text-[14.5px] leading-[1.65] text-[var(--text-primary)] select-text">
       {/* 思考过程轻量折叠块（当开启思考过程展示时渲染） */}
       {showThinkingCard && reasoningText && (
         <div className="min-w-0">
           <button
             type="button"
             onClick={() => setThinkOpen(!thinkOpen)}
-            className="inline-flex items-center gap-1.5 py-0.5 text-xs text-zinc-500 hover:text-zinc-800 transition-colors cursor-pointer select-none"
+            className="inline-flex items-center gap-1.5 py-0.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer select-none"
           >
-            <Sparkles className={`w-3.5 h-3.5 text-amber-500/80 ${isStreaming && !mainContent ? 'animate-spin' : ''}`} />
+            <Sparkles className={`w-3.5 h-3.5 text-amber-500/90 ${isStreaming && !mainContent ? 'animate-spin' : ''}`} />
             <span className="font-medium">{isStreaming && !mainContent ? '正在深度思考…' : '已完成深度思考'}</span>
-            {thinkOpen ? <ChevronDown className="w-3.5 h-3.5 text-zinc-400" /> : <ChevronRight className="w-3.5 h-3.5 text-zinc-400" />}
+            {thinkOpen ? <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" /> : <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />}
           </button>
           {thinkOpen && (
-            <div className="mt-1 ml-1.5 pl-3 border-l-2 border-zinc-200/80 text-xs text-zinc-500 whitespace-pre-wrap [overflow-wrap:anywhere] font-mono max-h-60 overflow-y-auto">
+            <div className="mt-1.5 ml-1.5 pl-3 border-l-2 border-[var(--border-strong)] text-xs text-[var(--text-secondary)] whitespace-pre-wrap [overflow-wrap:anywhere] font-mono max-h-60 overflow-y-auto">
               {reasoningText}
             </div>
           )}
@@ -184,8 +184,8 @@ function MessageRendererImpl({
 
       {/* 当关闭思考过程展示，或流式中尚未产生思考正文时，展示唯一呼吸等待指示器 */}
       {showStreamingIndicator && (
-        <div className="flex items-center gap-2 text-xs text-zinc-400 py-1">
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+        <div className="flex items-center gap-2 text-xs text-[var(--text-muted)] py-1">
+          <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-brand)] animate-pulse shrink-0" />
           <span>正在生成回复…</span>
         </div>
       )}
@@ -196,7 +196,7 @@ function MessageRendererImpl({
           `.prose` 的 max-width 由 index.css 给成 100%，这里不再用 utilities 覆盖（同特异性、后者胜，覆盖只是噪音）。
           代码块与表格自己内部横滚（CodeBlock / table 的 overflow-x-auto），不受这里影响。 */}
       {mainContent ? (
-        <div className="prose prose-zinc min-w-0 text-zinc-800 [overflow-wrap:anywhere]">
+        <div className="prose min-w-0 text-[var(--text-primary)] [overflow-wrap:anywhere]">
           <ReactMarkdown
             remarkPlugins={remarkPlugins}
             components={components}
@@ -215,10 +215,10 @@ export const MessageRenderer = React.memo(MessageRendererImpl, messageRendererPr
 /** 代码块容器的内联样式（`SyntaxHighlighter.customStyle` 与纯文本兜底的 `<pre>` 共用，保证两种渲染外观一致）。 */
 const CODE_BLOCK_STYLE: React.CSSProperties = {
   margin: 0,
-  padding: '12px 14px',
-  backgroundColor: '#141416',
+  padding: '13px 15px',
+  backgroundColor: '#191816',
   fontSize: '12.5px',
-  lineHeight: 1.5,
+  lineHeight: 1.55,
 };
 
 const CodeBlock: React.FC<{ language: string; value: string }> = ({ language, value }) => {
@@ -250,10 +250,10 @@ const CodeBlock: React.FC<{ language: string; value: string }> = ({ language, va
   };
 
   return (
-    <div className="relative my-2 rounded-xl overflow-hidden border border-zinc-800 bg-[#141416] text-zinc-200 text-xs shadow-2xs">
-      <div className="flex items-center justify-between px-3.5 py-1.5 bg-[#1c1c1f] border-b border-zinc-800 text-zinc-400 select-none">
-        <span className="text-[11px] font-mono tracking-wider lowercase text-zinc-400 flex items-center gap-1.5">
-          <FileCode className="w-3.5 h-3.5 text-zinc-500" />
+    <div className="relative my-2.5 rounded-[var(--radius-lg)] overflow-hidden border border-stone-800/80 dark:border-[var(--border-subtle)] bg-[#191816] text-stone-200 text-xs shadow-xs">
+      <div className="flex items-center justify-between px-3.5 py-1.5 bg-[#22201d] border-b border-stone-800/80 text-stone-400 select-none">
+        <span className="text-[11px] font-mono tracking-wider lowercase text-stone-400 flex items-center gap-1.5">
+          <FileCode className="w-3.5 h-3.5 text-stone-500" />
           {language || 'code'}
         </span>
         <Hint label="复制代码">
@@ -261,7 +261,7 @@ const CodeBlock: React.FC<{ language: string; value: string }> = ({ language, va
             aria-label="复制代码"
             type="button"
             onClick={onCopy}
-            className="flex items-center gap-1 px-2 py-0.5 rounded text-[11px] hover:bg-zinc-700/60 text-zinc-400 hover:text-zinc-200 transition-colors"
+            className="flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-xs)] text-[11px] hover:bg-stone-700/60 text-stone-400 hover:text-stone-100 transition-colors cursor-pointer"
           >
             {copied ? (
               <>
@@ -326,7 +326,7 @@ function buildMarkdownComponents(allBots: BotConfig[], onSelectBot?: (botId: str
       // 紧凑行内代码
       return (
         <code
-          className="px-1.5 py-0.5 rounded-md bg-zinc-200/60 text-zinc-900 font-mono text-[12px] border border-zinc-300/40 [overflow-wrap:anywhere]"
+          className="px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-[var(--bg-surface-2)] text-[var(--text-primary)] font-mono text-[0.875em] border border-[var(--border-subtle)] [overflow-wrap:anywhere]"
           {...props}
         >
           {children}
@@ -349,7 +349,7 @@ function buildMarkdownComponents(allBots: BotConfig[], onSelectBot?: (botId: str
                       key={i}
                       type="button"
                       onClick={() => onSelectBot?.(bot.id)}
-                      className="inline-flex items-center gap-1 mx-1 px-1.5 py-0.2 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 transition-colors font-medium text-xs align-baseline"
+                      className="inline-flex items-center gap-1 mx-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)] border border-[var(--accent-brand)]/25 hover:brightness-95 transition-colors font-medium text-xs align-baseline cursor-pointer"
                     >
                       <BotAvatarIcon avatar={bot.avatar} name={bot.name} size="sm" className="w-3.5 h-3.5 text-[8px]" />
                       <span>{bot.name}</span>
@@ -366,14 +366,14 @@ function buildMarkdownComponents(allBots: BotConfig[], onSelectBot?: (botId: str
     },
     blockquote({ children }) {
       return (
-        <blockquote className="border-l-3 border-emerald-500 pl-3 my-2 text-zinc-600 bg-emerald-50/40 py-1 rounded-r-lg">
+        <blockquote className="border-l-[2.5px] border-[var(--accent-brand)]/60 pl-3.5 my-2.5 text-[var(--text-secondary)] bg-[var(--bg-surface-2)]/50 py-1.5 rounded-r-[var(--radius-sm)]">
           {children}
         </blockquote>
       );
     },
     table({ children }) {
       return (
-        <div className="my-3 overflow-x-auto rounded-lg border border-zinc-200">
+        <div className="my-3 overflow-x-auto rounded-[var(--radius-md)] border border-[var(--border-subtle)]">
           <table className="w-full text-left text-xs border-collapse">
             {children}
           </table>
@@ -381,10 +381,10 @@ function buildMarkdownComponents(allBots: BotConfig[], onSelectBot?: (botId: str
       );
     },
     th({ children }) {
-      return <th className="bg-zinc-100 px-3 py-2 font-semibold text-zinc-700 border-b border-zinc-200">{children}</th>;
+      return <th className="bg-[var(--bg-surface-2)] px-3 py-2 font-semibold text-[var(--text-primary)] border-b border-[var(--border-subtle)]">{children}</th>;
     },
     td({ children }) {
-      return <td className="px-3 py-2 border-b border-zinc-100 text-zinc-700">{children}</td>;
+      return <td className="px-3 py-2 border-b border-[var(--border-subtle)] text-[var(--text-secondary)]">{children}</td>;
     },
     a({ href, children }) {
       return (
@@ -392,7 +392,7 @@ function buildMarkdownComponents(allBots: BotConfig[], onSelectBot?: (botId: str
           href={href}
           target="_blank"
           rel="noreferrer"
-          className="text-blue-600 hover:underline font-medium"
+          className="text-[var(--accent-brand)] hover:underline font-medium"
         >
           {children}
         </a>
@@ -406,18 +406,18 @@ function buildMarkdownComponents(allBots: BotConfig[], onSelectBot?: (botId: str
           src={typeof src === 'string' ? src : undefined}
           alt={alt ?? ''}
           loading="lazy"
-          className="my-2 h-auto max-w-full rounded-lg"
+          className="my-2 h-auto max-w-full rounded-[var(--radius-md)]"
         />
       );
     },
     p({ children }) {
-      return <p className="mb-2 last:mb-0 leading-relaxed">{children}</p>;
+      return <p className="mb-2.5 last:mb-0 leading-[1.65]">{children}</p>;
     },
     ul({ children }) {
-      return <ul className="list-disc pl-4 mb-2 space-y-1">{children}</ul>;
+      return <ul className="list-disc pl-5 mb-2.5 space-y-1">{children}</ul>;
     },
     ol({ children }) {
-      return <ol className="list-decimal pl-4 mb-2 space-y-1">{children}</ol>;
+      return <ol className="list-decimal pl-5 mb-2.5 space-y-1">{children}</ol>;
     },
   };
 }

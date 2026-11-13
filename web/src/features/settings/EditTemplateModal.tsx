@@ -114,21 +114,21 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 animate-in fade-in" />
+        <Dialog.Overlay className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 animate-in fade-in" />
         <Dialog.Content
-          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[90vw] max-w-[520px] max-h-[90vh] max-h-[90dvh] bg-white rounded-2xl shadow-2xl z-50 flex flex-col overflow-hidden border border-zinc-200/90 outline-none overscroll-contain"
+          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[90vw] max-w-[520px] max-h-[90vh] max-h-[90dvh] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-2xl shadow-[var(--shadow-lg)] z-50 flex flex-col overflow-hidden border border-[var(--border-subtle)] outline-none overscroll-contain"
           aria-describedby="edit-template-description"
         >
-          <div className="flex items-center justify-between px-4 sm:px-6 pt-4 sm:pt-5 pb-3 sm:pb-4 border-b border-zinc-100 flex-shrink-0">
+          <div className="flex items-center justify-between px-4 sm:px-6 pt-4 sm:pt-5 pb-3 sm:pb-4 border-b border-[var(--border-subtle)] flex-shrink-0">
             <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-xl bg-zinc-100 flex items-center justify-center text-zinc-700">
+              <div className="w-8 h-8 rounded-xl bg-[var(--bg-surface-2)] flex items-center justify-center text-[var(--text-secondary)]">
                 {isCreate ? <Plus className="w-4 h-4" /> : <Pencil className="w-4 h-4" />}
               </div>
               <div>
-                <Dialog.Title className="text-sm font-semibold text-zinc-900 tracking-tight leading-none">
+                <Dialog.Title className="text-sm font-semibold text-[var(--text-primary)] tracking-tight leading-none">
                   {isCreate ? '新建模板' : '编辑模板'}
                 </Dialog.Title>
-                <Dialog.Description id="edit-template-description" className="text-[11px] text-zinc-400 mt-1">
+                <Dialog.Description id="edit-template-description" className="text-[11px] text-[var(--text-muted)] mt-1">
                   {isCreate
                     ? '创建自定义模板，作为新建智能体时的预填属性。'
                     : '修改模板名称与人设。基于该模板已创建的 Bot 不受影响。'}
@@ -138,7 +138,7 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
             <Dialog.Close asChild>
               <button
                 type="button"
-                className="rounded-full p-1.5 text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors"
+                className="rounded-full p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
                 aria-label="关闭"
               >
                 <X className="w-4 h-4" />
@@ -149,11 +149,11 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
           <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col overflow-hidden">
             <div className="flex-1 min-h-0 px-4 sm:px-6 pt-4 pb-12 space-y-4 text-xs overflow-y-auto overscroll-contain">
               {loading ? (
-                <p className="py-8 text-center text-zinc-400">正在读取…</p>
+                <p className="py-8 text-center text-[var(--text-muted)]">正在读取…</p>
               ) : (
                 <>
                   <div>
-                    <label htmlFor="edit-template-name" className="block font-medium text-zinc-700 mb-1">
+                    <label htmlFor="edit-template-name" className="block font-medium text-[var(--text-secondary)] mb-1">
                       名称
                     </label>
                     <input
@@ -163,14 +163,14 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
                       required
                       autoFocus
                       placeholder="例如：助理、开发工程师、VPS 助手…"
-                      className="w-full px-3 py-2 rounded-xl border border-zinc-200 bg-zinc-50/60 text-xs outline-none focus-visible:border-zinc-400 focus-visible:ring-2 focus-visible:ring-zinc-100"
+                      className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus-visible:border-[var(--border-strong)]"
                     />
                   </div>
 
                   {/* 头像与主题色 */}
                   <div>
-                    <label className="block font-medium text-zinc-700 mb-1 flex items-center gap-1.5">
-                      <Palette className="w-3.5 h-3.5 text-zinc-500" />
+                    <label className="block font-medium text-[var(--text-secondary)] mb-1 flex items-center gap-1.5">
+                      <Palette className="w-3.5 h-3.5 text-[var(--text-muted)]" />
                       <span>头像与主题色</span>
                     </label>
                     <AvatarColorPicker
@@ -183,7 +183,7 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
                   </div>
 
                   <div>
-                    <label htmlFor="edit-template-soul" className="block font-medium text-zinc-700 mb-1">
+                    <label htmlFor="edit-template-soul" className="block font-medium text-[var(--text-secondary)] mb-1">
                       人设（SOUL.md）
                     </label>
                     <textarea
@@ -193,24 +193,24 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
                       rows={8}
                       required
                       placeholder="编写该模板的人设指令与工作风格说明"
-                      className="box-border w-full p-3 pb-6 rounded-xl border border-zinc-200 bg-zinc-50/60 text-xs leading-relaxed outline-none h-48 sm:h-56 resize-none focus-visible:border-zinc-400 focus-visible:ring-2 focus-visible:ring-zinc-100"
+                      className="box-border w-full p-3 pb-6 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] leading-relaxed outline-none h-48 sm:h-56 resize-none focus-visible:border-[var(--border-strong)]"
                     />
                   </div>
                 </>
               )}
 
               {error && (
-                <p role="alert" className="text-[12px] text-red-600">
+                <p role="alert" className="text-[12px] text-red-600 dark:text-red-400">
                   {error}
                 </p>
               )}
             </div>
 
-            <div className="flex-shrink-0 px-4 sm:px-6 py-3 sm:py-3.5 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] border-t border-zinc-100 bg-[#fafafa] flex items-center justify-end gap-2">
+            <div className="flex-shrink-0 px-4 sm:px-6 py-3 sm:py-3.5 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] border-t border-[var(--border-subtle)] bg-[var(--bg-surface-2)] flex items-center justify-end gap-2">
               <Dialog.Close asChild>
                 <button
                   type="button"
-                  className="px-3 py-1.5 rounded-xl text-xs text-zinc-600 hover:bg-zinc-100 cursor-pointer"
+                  className="px-3 py-1.5 rounded-xl text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
                 >
                   取消
                 </button>
@@ -218,7 +218,7 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
               <button
                 type="submit"
                 disabled={loading || saving}
-                className="px-4 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 disabled:bg-zinc-300 text-white text-xs font-medium cursor-pointer"
+                className="px-4 py-1.5 rounded-xl bg-[var(--accent-brand)] hover:opacity-90 disabled:opacity-40 text-[var(--accent-brand-fg)] text-xs font-medium transition-opacity cursor-pointer"
               >
                 {saving ? (isCreate ? '创建中…' : '保存中…') : isCreate ? '创建' : '保存'}
               </button>

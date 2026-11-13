@@ -23,26 +23,26 @@ export const BotHandoffBanner: React.FC<BotHandoffBannerProps> = ({
         <button
           type="button"
           onClick={onClick}
-          className="group inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-[#f0f0f2]/90 hover:bg-[#e8e8eb] border border-zinc-200/70 text-xs text-zinc-500 shadow-2xs transition-all cursor-pointer"
+          className="group inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-[var(--bg-surface-2)] hover:bg-[var(--bg-active)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] shadow-xs transition-all cursor-pointer"
         >
-          <span className="font-normal text-[11.5px] text-zinc-400">
+          <span className="font-normal text-[11.5px] text-[var(--text-muted)]">
             {displayName ? '已发消息给' : '协作任务'}
           </span>
 
           {displayName && (
-            <div className="inline-flex items-center gap-1 font-semibold text-zinc-800">
+            <div className="inline-flex items-center gap-1 font-semibold text-[var(--text-primary)]">
               <BotAvatarIcon
                 name={displayName}
                 avatar={targetBot?.avatar}
                 size="xs"
               />
-              <span className="group-hover:text-emerald-700 transition-colors">
+              <span className="group-hover:text-[var(--accent-brand)] transition-colors">
                 {displayName}
               </span>
             </div>
           )}
 
-          <MessageSquareText className="w-3 h-3 text-zinc-400 group-hover:text-zinc-600 transition-colors ml-0.5 opacity-60 group-hover:opacity-100" />
+          <MessageSquareText className="w-3 h-3 text-[var(--text-muted)] group-hover:text-[var(--text-primary)] transition-colors ml-0.5 opacity-70 group-hover:opacity-100" />
         </button>
       </Hint>
     </div>

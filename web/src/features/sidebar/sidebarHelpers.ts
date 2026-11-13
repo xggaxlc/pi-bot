@@ -36,9 +36,9 @@ export const BOT_STATUS_LABEL: Record<BotStatus, string> = {
 
 /** 徽标配色（文案在 `BOT_STATUS_LABEL`；颜色只是加速辨认，不是判据）。 */
 export const BOT_STATUS_CLASS: Record<BotStatus, string> = {
-  idle: 'bg-white/70 text-zinc-500 border-zinc-200/90',
-  running: 'bg-emerald-50 text-emerald-700 border-emerald-200/80',
-  'needs-you': 'bg-rose-50 text-rose-700 border-rose-200/80',
+  idle: 'text-[var(--text-muted)]',
+  running: 'text-emerald-600 dark:text-emerald-400 font-medium',
+  'needs-you': 'text-rose-600 dark:text-rose-400 font-medium',
 };
 
 /**

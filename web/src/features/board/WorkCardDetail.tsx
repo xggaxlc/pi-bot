@@ -86,24 +86,24 @@ export const WorkCardDetail: React.FC<WorkCardDetailProps> = ({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 animate-in fade-in duration-150" />
+        <Dialog.Overlay className="fixed inset-0 bg-black/50 backdrop-blur-xs z-50 animate-in fade-in duration-150" />
         <Dialog.Content
           data-work-detail=""
-          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[92vw] max-w-xl max-h-[86vh] flex flex-col bg-white rounded-2xl border border-zinc-200 shadow-2xl z-50 animate-in zoom-in-95 duration-150 focus:outline-none"
+          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[92vw] max-w-xl max-h-[86vh] flex flex-col bg-[var(--bg-elevated)] rounded-[var(--radius-xl)] border border-[var(--border-subtle)] shadow-[var(--shadow-lg)] z-50 animate-in zoom-in-95 duration-150 focus:outline-none"
         >
-          <div className="flex items-start justify-between gap-3 px-5 pt-4 pb-3 border-b border-zinc-100">
+          <div className="flex items-start justify-between gap-3 px-5 pt-4 pb-3 border-b border-[var(--border-subtle)]">
             <div className="min-w-0">
-              <Dialog.Title className="text-sm font-semibold text-zinc-900 tracking-tight truncate">
+              <Dialog.Title className="text-sm font-semibold text-[var(--text-primary)] tracking-tight truncate">
                 {card.title}
               </Dialog.Title>
-              <Dialog.Description className="mt-1 flex items-center gap-1.5 text-[11px] text-zinc-400 min-w-0">
+              <Dialog.Description className="mt-1 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] min-w-0">
                 {card.direction === 'subagent' ? (
                   <span className="truncate">后台处理</span>
                 ) : (
                   <>
                     <span className="flex-shrink-0">{lead}</span>
                     <BotAvatarIcon avatar={peerBot?.avatar} name={peerName} size="xs" />
-                    <span className="truncate">{peerName}</span>
+                    <span className="truncate text-[var(--text-secondary)]">{peerName}</span>
                   </>
                 )}
                 <StatusBadge status={card.status} hint={task?.error || undefined} />
@@ -112,7 +112,7 @@ export const WorkCardDetail: React.FC<WorkCardDetailProps> = ({
             <Dialog.Close asChild>
               <button
                 type="button"
-                className="p-1 rounded-full text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors -mr-1"
+                className="p-1.5 rounded-full text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors -mr-1 cursor-pointer"
                 aria-label="关闭"
               >
                 <X className="w-4 h-4" />
@@ -121,21 +121,21 @@ export const WorkCardDetail: React.FC<WorkCardDetailProps> = ({
           </div>
 
           <div className="flex-1 min-h-0 overflow-y-auto px-5 py-3 select-text">
-            {card.latest ? <p className="text-[11px] text-zinc-500 mb-2 break-words">{card.latest}</p> : null}
+            {card.latest ? <p className="text-[11px] text-[var(--text-secondary)] mb-2 break-words">{card.latest}</p> : null}
             {failureText ? (
-              <p className="text-[11px] text-rose-600 mb-2 break-words" data-work-detail-failure="">
+              <p className="text-[11px] text-rose-600 dark:text-rose-400 mb-2 break-words" data-work-detail-failure="">
                 {failureText}
               </p>
             ) : null}
-            <ol className="space-y-2">
+            <ol className="space-y-2.5 border-l border-[var(--border-subtle)] pl-3 ml-1">
               {card.stages.map((stage) => (
                 <li key={stage.entryId} data-work-detail-stage="">
-                  <div className="flex items-center gap-2 text-[10.5px] text-zinc-400">
-                    <span className="font-medium text-zinc-500">{stage.label}</span>
+                  <div className="flex items-center gap-2 text-[10.5px] text-[var(--text-muted)]">
+                    <span className="font-medium text-[var(--text-secondary)]">{stage.label}</span>
                     {clock(stage.at) ? <span className="tabular-nums">{clock(stage.at)}</span> : null}
                   </div>
                   {stage.text ? (
-                    <p className="mt-0.5 text-[11.5px] text-zinc-600 whitespace-pre-wrap break-words">
+                    <p className="mt-0.5 text-[11.5px] text-[var(--text-primary)] whitespace-pre-wrap break-words">
                       {stage.text}
                     </p>
                   ) : null}
@@ -145,7 +145,7 @@ export const WorkCardDetail: React.FC<WorkCardDetailProps> = ({
           </div>
 
           {/* 手势区：`continueAffordance()` 给什么就画什么，绝不在附近再判一次。 */}
-          <div className="border-t border-zinc-100 px-5 py-3">
+          <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/40 rounded-b-[var(--radius-xl)] px-5 py-3">
             {affordance?.action === 'interject' ? (
               <div className="flex items-end gap-2">
                 <label className="sr-only" htmlFor="work-detail-interject">
@@ -158,14 +158,14 @@ export const WorkCardDetail: React.FC<WorkCardDetailProps> = ({
                   onChange={(event) => setText(event.target.value)}
                   rows={2}
                   placeholder={`插话给 ${peerName}（这一轮还在跑，这句话会递进这个任务的会话）`}
-                  className="flex-1 resize-none rounded-xl border border-zinc-200 px-3 py-2 text-xs text-zinc-800 focus:outline-none focus:ring-2 focus:ring-zinc-300"
+                  className="flex-1 resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)]"
                 />
                 <button
                   type="button"
                   onClick={send}
                   disabled={pending}
                   data-work-gesture="interject"
-                  className="inline-flex items-center gap-1 rounded-xl bg-zinc-900 px-3 py-2 text-xs font-medium text-white transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-default"
+                  className="inline-flex items-center gap-1 rounded-xl bg-[var(--accent-brand)] hover:opacity-90 px-3 py-2 text-xs font-medium text-[var(--accent-brand-fg)] transition-opacity cursor-pointer disabled:opacity-50 disabled:cursor-default"
                 >
                   {pending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
                   <span>{gesture?.verb}</span>
@@ -179,34 +179,34 @@ export const WorkCardDetail: React.FC<WorkCardDetailProps> = ({
                   onClick={send}
                   disabled={pending}
                   data-work-gesture="continue"
-                  className="inline-flex items-center gap-1 rounded-xl bg-zinc-900 px-3 py-2 text-xs font-medium text-white transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-default"
+                  className="inline-flex items-center gap-1 rounded-xl bg-[var(--accent-brand)] hover:opacity-90 px-3 py-2 text-xs font-medium text-[var(--accent-brand-fg)] transition-opacity cursor-pointer disabled:opacity-50 disabled:cursor-default"
                 >
                   {pending ? (
                     '继续中…'
                   ) : (
                     <>
                       <span>{gesture?.verb}</span>
-                      {gesture?.rest ? <span className="text-zinc-300">{gesture.rest}</span> : null}
+                      {gesture?.rest ? <span className="opacity-80">{gesture.rest}</span> : null}
                     </>
                   )}
                 </button>
                 {affordance.caveat ? (
-                  <span className="text-[11px] text-zinc-400">{affordance.caveat}</span>
+                  <span className="text-[11px] text-[var(--text-muted)]">{affordance.caveat}</span>
                 ) : null}
               </div>
             ) : null}
             {!affordance ? (
-              <p className="text-[11px] text-zinc-400" data-work-gesture-none="">
+              <p className="text-[11px] text-[var(--text-muted)]" data-work-gesture-none="">
                 这项工作时下没有可做的动作。
               </p>
             ) : null}
             {error ? (
-              <p role="alert" data-work-gesture-error="" className="mt-2 text-[11px] text-red-500 break-words">
+              <p role="alert" data-work-gesture-error="" className="mt-2 text-[11px] text-rose-600 dark:text-rose-400 break-words">
                 {error}
               </p>
             ) : null}
             {notice ? (
-              <p data-work-gesture-notice="" className="mt-2 text-[11px] text-zinc-500 break-words">
+              <p data-work-gesture-notice="" className="mt-2 text-[11px] text-[var(--text-secondary)] break-words">
                 {notice}
               </p>
             ) : null}

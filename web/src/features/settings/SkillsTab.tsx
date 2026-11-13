@@ -37,8 +37,8 @@ export const SkillsTab: React.FC<{ botId: string | null }> = ({ botId }) => {
 
   if (!botId) {
     return (
-      <div className="h-full min-h-[180px] flex flex-col items-center justify-center gap-1 text-center text-zinc-400 select-none">
-        <span className="text-xs">先选择一个 Bot</span>
+      <div className="h-full min-h-[180px] flex flex-col items-center justify-center gap-1 text-center text-[var(--text-muted)] select-none">
+        <span className="text-xs text-[var(--text-secondary)]">先选择一个 Bot</span>
         <span className="text-[11px]">技能清单要按 Bot 读取（私有目录因 Bot 而异）</span>
       </div>
     );
@@ -47,11 +47,11 @@ export const SkillsTab: React.FC<{ botId: string | null }> = ({ botId }) => {
   if (loading && !data) {
     return (
       <div className="space-y-3">
-        <div className="h-4 w-28 rounded bg-zinc-100 animate-pulse" />
-        <div className="h-3 w-64 rounded bg-zinc-100 animate-pulse" />
+        <div className="h-4 w-28 rounded bg-[var(--bg-surface-2)] animate-pulse" />
+        <div className="h-3 w-64 rounded bg-[var(--bg-surface-2)] animate-pulse" />
         <div className="space-y-2 pt-2">
           {[0, 1, 2, 3].map((row) => (
-            <div key={row} className="h-9 rounded-xl bg-zinc-50 animate-pulse" />
+            <div key={row} className="h-9 rounded-[var(--radius-lg)] bg-[var(--bg-surface-2)] animate-pulse" />
           ))}
         </div>
       </div>
@@ -61,12 +61,12 @@ export const SkillsTab: React.FC<{ botId: string | null }> = ({ botId }) => {
   if (error) {
     return (
       <div className="h-full min-h-[180px] flex flex-col items-center justify-center gap-2 text-center">
-        <AlertCircle className="w-4 h-4 text-red-500" />
-        <p className="text-[12px] text-red-600">{error}</p>
+        <AlertCircle className="w-4 h-4 text-rose-500" />
+        <p className="text-[12px] text-rose-600 dark:text-rose-400">{error}</p>
         <button
           type="button"
           onClick={() => void load()}
-          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-zinc-200 text-[11.5px] text-zinc-700 hover:bg-zinc-50"
+          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[11.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
         >
           <RefreshCw className="w-3 h-3" />
           重试
@@ -82,18 +82,18 @@ export const SkillsTab: React.FC<{ botId: string | null }> = ({ botId }) => {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <h3 className="font-medium text-zinc-800">技能</h3>
+        <h3 className="text-xs font-semibold text-[var(--text-primary)]">技能</h3>
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[10.5px] text-zinc-600">
+          <span className="rounded-full bg-[var(--bg-surface-2)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)]">
             共享 {data?.counts.shared ?? shared.length}
           </span>
-          <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10.5px] text-emerald-700">
+          <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10.5px] text-emerald-700 dark:text-emerald-300">
             进提示词 {visible}
           </span>
         </div>
       </div>
 
-      <p className="text-[11px] leading-relaxed text-zinc-400">
+      <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
         所有 Bot 共享的技能，来自实例共享目录 <span className="font-mono">{data?.roots.shared ?? '数据目录/skills'}</span>
         （Bot 提升技能时经你批准写入，或你手工放入）和 <span className="font-mono">{data?.roots.agents ?? '~/.agents/skills'}</span>
         （只读）；同名时实例共享优先。每个 Bot 自己的私有技能在它的编辑面板里。
@@ -102,8 +102,8 @@ export const SkillsTab: React.FC<{ botId: string | null }> = ({ botId }) => {
       <section className="space-y-1.5">
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <div className="flex items-center gap-1.5">
-            <h4 className="text-[11px] font-medium text-zinc-600">共享</h4>
-            <span className="rounded-full bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-500">只读</span>
+            <h4 className="text-[11px] font-medium text-[var(--text-secondary)]">共享</h4>
+            <span className="rounded-full bg-[var(--bg-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">只读</span>
           </div>
           {data && (
             <span className="flex flex-wrap items-center gap-1.5">
@@ -114,12 +114,12 @@ export const SkillsTab: React.FC<{ botId: string | null }> = ({ botId }) => {
         </div>
 
         {shared.length === 0 ? (
-          <p className="rounded-xl border border-dashed border-zinc-200 px-3 py-6 text-center text-[11px] leading-relaxed text-zinc-400">
+          <p className="rounded-[var(--radius-lg)] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-6 text-center text-[11px] leading-relaxed text-[var(--text-muted)]">
             这里还没有共享技能。把技能放进 <span className="font-mono">{data?.roots.shared ?? '数据目录/skills'}</span>
             /&lt;name&gt;/SKILL.md 即可，所有 Bot 下次对话就能用。
           </p>
         ) : (
-          <div className="divide-y divide-zinc-100 overflow-hidden rounded-xl border border-zinc-200/90">
+          <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
             {shared.map((skill) => (
               <SkillRow key={`${skill.source}:${skill.name}`} skill={skill} />
             ))}

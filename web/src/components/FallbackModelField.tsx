@@ -17,7 +17,7 @@ interface FallbackModelFieldProps {
  */
 export const FallbackModelField: React.FC<FallbackModelFieldProps> = ({ value, error, onChange }) => (
   <div>
-    <label htmlFor="edit-bot-fallback-model" className="block font-medium text-zinc-700 mb-1">
+    <label htmlFor="edit-bot-fallback-model" className="block font-medium text-[var(--text-primary)] mb-1">
       备用模型
     </label>
     <input
@@ -31,15 +31,15 @@ export const FallbackModelField: React.FC<FallbackModelFieldProps> = ({ value, e
       autoComplete="off"
       aria-invalid={error ? true : undefined}
       aria-describedby="edit-bot-fallback-model-hint"
-      className="w-full px-3 py-2 rounded-xl border border-zinc-200 bg-zinc-50/60 text-xs font-mono outline-none focus-visible:border-zinc-400 focus-visible:ring-2 focus-visible:ring-zinc-100 placeholder:text-zinc-400"
+      className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] placeholder:text-[var(--text-muted)] transition-colors"
     />
-    <ul id="edit-bot-fallback-model-hint" className="mt-1 space-y-0.5 text-[11px] text-zinc-400 leading-relaxed">
+    <ul id="edit-bot-fallback-model-hint" className="mt-1 space-y-0.5 text-[11px] text-[var(--text-muted)] leading-relaxed">
       {FALLBACK_MODEL_HINTS.map((hint) => (
         <li key={hint}>{hint}</li>
       ))}
     </ul>
     {error && (
-      <p role="alert" className="mt-1 text-[11px] text-red-600 leading-relaxed">
+      <p role="alert" className="mt-1 text-[11px] text-rose-600 dark:text-rose-400 leading-relaxed">
         {error}
       </p>
     )}

@@ -106,17 +106,17 @@ export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
     );
   }
   if (form.loading && !form.payload) {
-    return <div className="h-full flex items-center justify-center text-zinc-400">读取设置中…</div>;
+    return <div className="h-full flex items-center justify-center text-[var(--text-muted)]">读取设置中…</div>;
   }
   if (form.loadError) {
     return (
       <div className="h-full flex flex-col items-center justify-center gap-2 text-center">
-        <AlertCircle className="w-4 h-4 text-red-500" />
-        <p className="text-[12px] text-red-600">{form.loadError}</p>
+        <AlertCircle className="w-4 h-4 text-rose-500" />
+        <p className="text-[12px] text-rose-600 dark:text-rose-400">{form.loadError}</p>
         <button
           type="button"
           onClick={() => void form.load()}
-          className="px-3 py-1.5 rounded-xl border border-zinc-200 text-[11.5px] text-zinc-700 hover:bg-zinc-50 whitespace-nowrap shrink-0"
+          className="px-3 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[11.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
         >
           重新读取
         </button>

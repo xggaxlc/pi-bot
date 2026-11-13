@@ -17,10 +17,10 @@ export const LimitsTab: React.FC<LimitsTabProps> = ({
   disabled,
   onDraftChange,
 }) => (
-  <div className="space-y-4">
+  <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 shadow-[var(--shadow-xs)] space-y-4">
     <div>
-      <h3 className="font-medium text-zinc-800">运行限制</h3>
-      <p className="mt-1 text-[11px] text-zinc-400 leading-relaxed">
+      <h3 className="text-xs font-semibold text-[var(--text-primary)]">运行限制</h3>
+      <p className="mt-0.5 text-[11px] text-[var(--text-muted)] leading-relaxed">
         这些是断路器，不是工作流预算。列表来自服务端 schema，新增设置项会自动出现。
       </p>
     </div>
@@ -37,7 +37,7 @@ export const LimitsTab: React.FC<LimitsTabProps> = ({
       ))}
     </div>
     {specs.length === 0 && (
-      <p className="text-[11px] text-zinc-400">服务端没有 `limits` 分组的设置项。</p>
+      <p className="text-[11px] text-[var(--text-muted)]">服务端没有 `limits` 分组的设置项。</p>
     )}
   </div>
 );

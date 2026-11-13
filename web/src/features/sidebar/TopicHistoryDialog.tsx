@@ -1,10 +1,22 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { AlertCircle, CalendarClock, ChevronDown, ListChecks, MessageSquareText, RefreshCw, StickyNote, Wrench, X } from 'lucide-react';
+import {
+  AlertCircle,
+  CalendarClock,
+  ChevronDown,
+  ListChecks,
+  MessageSquareText,
+  RefreshCw,
+  StickyNote,
+  Wrench,
+  X,
+} from 'lucide-react';
 import { api } from '../../lib/api';
-import { MessageRenderer } from '../chat/MessageRenderer';
-import { AttachmentList } from '../chat/AttachmentList';
+import { cn } from '../../lib/utils';
 import type { BotConfig, HistoryPage, ThreadEntry, Topic } from '../../types';
+import { Button } from '../../ui/Button';
+import { AttachmentList } from '../chat/AttachmentList';
+import { MessageRenderer } from '../chat/MessageRenderer';
 
 interface TopicHistoryDialogProps {
   open: boolean;
@@ -160,32 +172,35 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs animate-in fade-in duration-150" />
-        {/* 移动端整屏覆盖（100dvh），桌面居中卡片。安全区靠 .pt-safe / .pb-safe 补，别再叠同方向的 pt- / pb- 工具类。 */}
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs animate-in fade-in" />
+        {/* 移动端整屏覆盖（100dvh），桌面居中卡片 */}
         <Dialog.Content
-          className="fixed inset-0 z-50 flex h-[100dvh] w-full flex-col bg-white outline-none
-                     sm:inset-auto sm:top-1/2 sm:left-1/2 sm:h-auto sm:max-h-[85dvh] sm:w-[92vw] sm:max-w-3xl
-                     sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-2xl sm:border sm:border-zinc-200 sm:shadow-2xl
-                     animate-in zoom-in-95 duration-150"
+          className={cn(
+            'fixed inset-0 z-50 flex h-[100dvh] w-full flex-col bg-[var(--bg-elevated)] text-[var(--text-primary)] outline-none',
+            'sm:inset-auto sm:top-1/2 sm:left-1/2 sm:h-auto sm:max-h-[85dvh] sm:w-[92vw] sm:max-w-3xl',
+            'sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-[var(--radius-xl)] sm:border sm:border-[var(--border-subtle)] sm:shadow-lg animate-dialog-in',
+          )}
         >
-          <div className="flex items-start justify-between gap-3 px-4 pt-[calc(0.75rem_+_env(safe-area-inset-top,0px))] pb-3 sm:px-5 sm:pt-4 border-b border-zinc-100">
+          <div className="flex items-start justify-between gap-3 px-4 pt-[calc(0.75rem_+_env(safe-area-inset-top,0px))] pb-3 sm:px-5 sm:pt-4 border-b border-[var(--border-subtle)]">
             <div className="min-w-0">
-              <Dialog.Title className="text-sm font-semibold text-zinc-900 tracking-tight">
+              <Dialog.Title className="text-[15px] font-semibold text-[var(--text-primary)] tracking-tight">
                 话题 {topic?.index ?? ''}
               </Dialog.Title>
-              <Dialog.Description className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-zinc-400">
+              <Dialog.Description className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--text-muted)]">
                 {startedAt && <span className="tabular-nums">{startedAt}</span>}
                 <span>{topic?.entryCount ?? 0} 条</span>
-                <span className="text-zinc-300">只读</span>
+                <span className="rounded-full bg-[var(--bg-surface-2)] px-1.5 py-px text-[10px] text-[var(--text-secondary)]">
+                  只读
+                </span>
               </Dialog.Description>
             </div>
             <Dialog.Close asChild>
               <button
                 type="button"
                 aria-label="关闭"
-                className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-800 sm:h-8 sm:w-8 sm:-mr-1"
+                className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
               >
-                <X className="h-[18px] w-[18px]" />
+                <X className="h-4 w-4" />
               </button>
             </Dialog.Close>
           </div>
@@ -194,25 +209,21 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
             {loading || (!done && entries.length === 0 && !error) ? (
               // 首帧 effect 还没跑：`loading` 尚未置 true，别在这一帧闪一下「没有内容」。
               <div className="space-y-3">
-                <div className="ml-auto h-14 w-3/5 animate-pulse rounded-2xl bg-zinc-100" />
-                <div className="h-20 w-4/5 animate-pulse rounded-2xl bg-zinc-50" />
-                <div className="ml-auto h-10 w-1/2 animate-pulse rounded-2xl bg-zinc-100" />
+                <div className="ml-auto h-14 w-3/5 animate-pulse rounded-[var(--radius-lg)] bg-[var(--bg-surface-2)]" />
+                <div className="h-20 w-4/5 animate-pulse rounded-[var(--radius-lg)] bg-[var(--bg-surface)]" />
+                <div className="ml-auto h-10 w-1/2 animate-pulse rounded-[var(--radius-lg)] bg-[var(--bg-surface-2)]" />
               </div>
             ) : error && entries.length === 0 ? (
               <div className="flex min-h-[160px] flex-col items-center justify-center gap-2 text-center">
-                <AlertCircle className="h-4 w-4 text-red-500" />
-                <p className="text-[12px] text-red-600">{error}</p>
-                <button
-                  type="button"
-                  onClick={() => void loadFirstPage()}
-                  className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 px-3 py-1.5 text-[11.5px] text-zinc-700 hover:bg-zinc-50"
-                >
+                <AlertCircle className="h-4 w-4 text-rose-500" />
+                <p className="text-xs text-rose-600 dark:text-rose-400">{error}</p>
+                <Button variant="outline" size="xs" onClick={() => void loadFirstPage()}>
                   <RefreshCw className="h-3 w-3" />
-                  重试
-                </button>
+                  <span>重试</span>
+                </Button>
               </div>
             ) : visible.length === 0 ? (
-              <p className="py-12 text-center text-[11.5px] text-zinc-400">该话题没有可显示的内容</p>
+              <p className="py-12 text-center text-xs text-[var(--text-muted)]">该话题没有可显示的内容</p>
             ) : (
               visible.map((entry) => (
                 <HistoryEntry
@@ -226,26 +237,26 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
             )}
           </div>
 
-          <div className="border-t border-zinc-100 px-4 py-2.5 pb-[calc(0.625rem_+_env(safe-area-inset-bottom,0px))] sm:px-5 flex items-center justify-center gap-2 text-[11px] text-zinc-400">
+          <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 pb-[calc(0.625rem_+_env(safe-area-inset-bottom,0px))] sm:px-5 sm:rounded-b-[var(--radius-xl)] flex items-center justify-center gap-2 text-[11px] text-[var(--text-muted)]">
             {done ? (
               <span>已到该话题末尾</span>
             ) : loading || loadingMore ? (
               <span className="inline-flex items-center gap-1.5">
-                <span className="h-3 w-3 animate-spin rounded-full border-2 border-zinc-300 border-t-transparent" />
+                <span className="h-3 w-3 animate-spin rounded-full border-2 border-[var(--border-strong)] border-t-transparent" />
                 加载中…
               </span>
             ) : (
-              <button
-                type="button"
+              <Button
+                variant="outline"
+                size="xs"
                 onClick={() => void loadMore()}
                 disabled={!prevCursor}
-                className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 px-3 py-1.5 text-[11.5px] text-zinc-700 transition-colors hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <ChevronDown className="h-3 w-3" />
-                加载更多
-              </button>
+                <span>加载更多</span>
+              </Button>
             )}
-            {error && entries.length > 0 && <span className="text-red-600">{error}</span>}
+            {error && entries.length > 0 && <span className="text-rose-600 dark:text-rose-400">{error}</span>}
           </div>
         </Dialog.Content>
       </Dialog.Portal>
@@ -285,12 +296,10 @@ const HistoryEntry: React.FC<{
     }
     return (
       <div className="flex flex-col items-end gap-1">
-        {/* 用户消息用纯文本，与主窗口一致（ChatArea 的 user 气泡）：`MessageRenderer` 的 `.prose`
-            会把文字颜色写死成 zinc-800，套在深色气泡上就是黑底黑字。 */}
-        <div className="max-w-[85%] sm:max-w-[75%] min-w-0 select-text whitespace-pre-wrap rounded-2xl rounded-tr-xs bg-zinc-900 px-4 py-3 text-sm leading-relaxed text-white break-words shadow-2xs font-sans">
+        <div className="max-w-[85%] sm:max-w-[75%] min-w-0 select-text whitespace-pre-wrap rounded-[var(--radius-lg)] rounded-tr-xs bg-[var(--bg-user-bubble)] border border-[var(--border-subtle)] px-4 py-3 text-sm leading-relaxed text-[var(--text-primary)] break-words shadow-xs font-sans">
           {entry.text}
         </div>
-        {stamp && <span className="px-1 text-[10px] text-zinc-400 tabular-nums">{stamp}</span>}
+        {stamp && <span className="px-1 text-[10px] text-[var(--text-muted)] tabular-nums">{stamp}</span>}
       </div>
     );
   }
@@ -306,7 +315,7 @@ const HistoryEntry: React.FC<{
 
     return (
       <div className="flex flex-col items-start gap-1">
-        <div className="max-w-[92%] sm:max-w-[85%] min-w-0 rounded-2xl rounded-tl-xs bg-[#f4f4f6] px-4 py-3 text-sm leading-relaxed text-zinc-900 break-words shadow-2xs">
+        <div className="max-w-[92%] sm:max-w-[85%] min-w-0 rounded-[var(--radius-lg)] rounded-tl-xs bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-4 py-3 text-sm leading-relaxed text-[var(--text-primary)] break-words shadow-xs">
           {hasAttachments && (
             <AttachmentList
               attachments={entry.attachments ?? []}
@@ -323,7 +332,7 @@ const HistoryEntry: React.FC<{
             showThinking={showThinking}
           />
         </div>
-        {stamp && <span className="px-1 text-[10px] text-zinc-400 tabular-nums">{stamp}</span>}
+        {stamp && <span className="px-1 text-[10px] text-[var(--text-muted)] tabular-nums">{stamp}</span>}
       </div>
     );
   }
@@ -333,7 +342,7 @@ const HistoryEntry: React.FC<{
     if (!entry.text?.trim() && (!entry.attachments || entry.attachments.length === 0)) return null;
     return (
       <div className="flex flex-col items-start gap-1">
-        <div className="max-w-[92%] sm:max-w-[85%] min-w-0 rounded-2xl rounded-tl-xs bg-[#f4f4f6] px-4 py-3 text-sm leading-relaxed text-zinc-900 break-words shadow-2xs space-y-2">
+        <div className="max-w-[92%] sm:max-w-[85%] min-w-0 rounded-[var(--radius-lg)] rounded-tl-xs bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-4 py-3 text-sm leading-relaxed text-[var(--text-primary)] break-words shadow-xs space-y-2">
           {entry.attachments && entry.attachments.length > 0 && (
             <AttachmentList
               attachments={entry.attachments}
@@ -344,17 +353,17 @@ const HistoryEntry: React.FC<{
           )}
           {entry.text?.trim() && <div className="whitespace-pre-wrap break-words">{entry.text}</div>}
         </div>
-        {stamp && <span className="px-1 text-[10px] text-zinc-400 tabular-nums">{stamp}</span>}
+        {stamp && <span className="px-1 text-[10px] text-[var(--text-muted)] tabular-nums">{stamp}</span>}
       </div>
     );
   }
 
   const { icon: Icon, text } = summaryOf(entry);
   return (
-    <div className="flex min-w-0 items-center gap-1.5 rounded-lg bg-zinc-50/80 px-2 py-1 text-[11px] text-zinc-500">
-      <Icon className="h-3 w-3 flex-shrink-0 text-zinc-400" />
+    <div className="flex min-w-0 items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--bg-surface-2)]/70 px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)]">
+      <Icon className="h-3 w-3 flex-shrink-0 text-[var(--text-muted)]" />
       <span className="min-w-0 flex-1 truncate">{text}</span>
-      {stamp && <span className="flex-shrink-0 text-[10px] text-zinc-400 tabular-nums">{stamp}</span>}
+      {stamp && <span className="flex-shrink-0 text-[10px] text-[var(--text-muted)] tabular-nums">{stamp}</span>}
     </div>
   );
 };

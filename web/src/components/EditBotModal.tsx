@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import * as Dialog from '@radix-ui/react-dialog';
-import { ChevronDown, Palette, Pencil, RefreshCw, X } from 'lucide-react';
+import { ChevronDown, Palette, Pencil, RefreshCw } from 'lucide-react';
 import { api } from '../lib/api';
 import type { BotConfig, BotSettingsPayload, SecurityPayload, SecurityPreset, SettingsPayload, SkillCatalog } from '../types';
 import { AvatarColorPicker } from './AvatarColorPicker';
@@ -8,6 +7,9 @@ import { DEFAULT_BOT_COLOR, DEFAULT_BOT_ICON } from '../lib/botIcons';
 import { CopyPath, SkillRow } from '../features/settings/SkillRow';
 import { FallbackModelField } from './FallbackModelField';
 import { saveBotFromEditor } from '../lib/fallbackModel';
+import { DialogShell } from '../ui/DialogShell';
+import { Button } from '../ui/Button';
+import { Surface } from '../ui/Surface';
 
 /** 全局安全策略的中文名：Bot 编辑面板要告诉用户「跟随全局」到底跟随的是什么。 */
 const SECURITY_PRESET_LABELS: Record<SecurityPreset, string> = {
@@ -283,363 +285,354 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
   };
 
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 animate-in fade-in" />
-        <Dialog.Content
-          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[90vw] max-w-[560px] max-h-[90vh] max-h-[90dvh] bg-white rounded-2xl shadow-2xl z-50 flex flex-col overflow-hidden border border-zinc-200/90 outline-none overscroll-contain"
-          aria-describedby="edit-bot-description"
-        >
-          <div className="flex items-center justify-between px-4 sm:px-6 pt-4 sm:pt-5 pb-3 sm:pb-4 border-b border-zinc-100 flex-shrink-0">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-xl bg-zinc-100 flex items-center justify-center text-zinc-700">
-                <Pencil className="w-4 h-4" />
-              </div>
-              <div>
-                <Dialog.Title className="text-sm font-semibold text-zinc-900 tracking-tight leading-none">
-                  编辑智能体
-                </Dialog.Title>
-                <Dialog.Description id="edit-bot-description" className="text-[11px] text-zinc-400 mt-1">
-                  名称、头像、人设和记忆。ID 不能改。
-                </Dialog.Description>
-              </div>
+    <DialogShell
+      open={open}
+      onOpenChange={onOpenChange}
+      maxWidthClassName="max-w-[560px]"
+      contentClassName="max-h-[90dvh] flex flex-col overflow-hidden overscroll-contain max-sm:top-auto max-sm:bottom-0 max-sm:left-0 max-sm:right-0 max-sm:translate-x-0 max-sm:translate-y-0 max-sm:w-full max-sm:max-w-none max-sm:rounded-t-2xl max-sm:rounded-b-none max-sm:animate-sheet-bottom"
+      title={
+        <span className="flex items-center gap-2.5">
+          <span className="w-7 h-7 rounded-xl bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--text-primary)]">
+            <Pencil className="w-3.5 h-3.5" />
+          </span>
+          <span>编辑智能体</span>
+        </span>
+      }
+      description={<span id="edit-bot-description">名称、头像、人设和记忆。ID 不能改。</span>}
+      footer={
+        <>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => onOpenChange(false)}
+          >
+            取消
+          </Button>
+          <Button
+            type="submit"
+            form="edit-bot-form"
+            variant="primary"
+            size="sm"
+            loading={saving}
+            disabled={loading}
+          >
+            {saving ? '保存中…' : '保存'}
+          </Button>
+        </>
+      }
+    >
+      <form id="edit-bot-form" onSubmit={handleSubmit} className="space-y-4 text-xs pb-4">
+        {loading ? (
+          <p className="py-8 text-center text-[var(--text-muted)]">正在读取…</p>
+        ) : (
+          <>
+            <div>
+              <label htmlFor="edit-bot-name" className="block font-medium text-[var(--text-primary)] mb-1">名称</label>
+              <input
+                id="edit-bot-name"
+                name="name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                maxLength={80}
+                required
+                autoFocus
+                autoComplete="off"
+                className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] transition-colors"
+              />
             </div>
-            <Dialog.Close asChild>
-              <button type="button" className="rounded-full p-1.5 text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors" aria-label="关闭">
-                <X className="w-4 h-4" />
-              </button>
-            </Dialog.Close>
-          </div>
 
-          <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            <div className="flex-1 min-h-0 px-4 sm:px-6 pt-4 pb-12 space-y-4 text-xs overflow-y-auto overscroll-contain">
-              {loading ? (
-                <p className="py-8 text-center text-zinc-400">正在读取…</p>
-              ) : (
-                <>
-                  <div>
-                    <label htmlFor="edit-bot-name" className="block font-medium text-zinc-700 mb-1">名称</label>
-                    <input
-                      id="edit-bot-name"
-                      name="name"
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      maxLength={80}
-                      required
-                      autoFocus
-                      autoComplete="off"
-                      className="w-full px-3 py-2 rounded-xl border border-zinc-200 bg-zinc-50/60 text-xs outline-none focus-visible:border-zinc-400 focus-visible:ring-2 focus-visible:ring-zinc-100"
-                    />
-                  </div>
+            {/* 头像与主题色 */}
+            <div>
+              <label className="block font-medium text-[var(--text-primary)] mb-1 flex items-center gap-1.5">
+                <Palette className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                <span>头像与主题色</span>
+              </label>
+              <AvatarColorPicker
+                icon={icon}
+                color={color}
+                botName={name}
+                onChangeIcon={setIcon}
+                onChangeColor={setColor}
+              />
+            </div>
 
-                  {/* 头像与主题色 */}
-                  <div>
-                    <label className="block font-medium text-zinc-700 mb-1 flex items-center gap-1.5">
-                      <Palette className="w-3.5 h-3.5 text-zinc-500" />
-                      <span>头像与主题色</span>
-                    </label>
-                    <AvatarColorPicker
-                      icon={icon}
-                      color={color}
-                      botName={name}
-                      onChangeIcon={setIcon}
-                      onChangeColor={setColor}
-                    />
-                  </div>
+            <div>
+              <label htmlFor="edit-bot-id" className="block font-medium text-[var(--text-primary)] mb-1">ID</label>
+              <input
+                id="edit-bot-id"
+                name="id"
+                value={bot?.id ?? ''}
+                readOnly
+                spellCheck={false}
+                autoCapitalize="off"
+                className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-xs font-mono text-[var(--text-muted)]"
+              />
+            </div>
 
-                  <div>
-                    <label htmlFor="edit-bot-id" className="block font-medium text-zinc-700 mb-1">ID</label>
-                    <input
-                      id="edit-bot-id"
-                      name="id"
-                      value={bot?.id ?? ''}
-                      readOnly
-                      spellCheck={false}
-                      autoCapitalize="off"
-                      className="w-full px-3 py-2 rounded-xl border border-zinc-200 bg-zinc-100 text-xs font-mono text-zinc-500"
-                    />
-                  </div>
+            <Surface variant="inset" className="px-3 py-2 text-[11px] text-[var(--text-secondary)] leading-relaxed">
+              <p>
+                模型：跟随全局（{globalModel || '自动'}） · 可在对话窗口临时切换
+                {bot?.model ? (
+                  <span className="block text-[10.5px] text-[var(--text-muted)]">
+                    当前会话模型：{bot.model.provider}/{bot.model.modelId}（在对话窗口切换）
+                  </span>
+                ) : (
+                  <span className="block text-[10.5px] text-[var(--text-muted)]">当前会话还没有指定模型，走全局默认。</span>
+                )}
+              </p>
+            </Surface>
 
-                  <p className="rounded-xl border border-zinc-200 bg-zinc-50/60 px-3 py-2 text-[11px] text-zinc-500 leading-relaxed">
-                    模型：跟随全局（{globalModel || '自动'}） · 可在对话窗口临时切换
-                    {bot?.model ? (
-                      <span className="block text-[10.5px] text-zinc-400">
-                        当前会话模型：{bot.model.provider}/{bot.model.modelId}（在对话窗口切换）
+            <FallbackModelField
+              value={fallbackDraft}
+              error={fallbackError}
+              onChange={(next) => {
+                setFallbackDraft(next);
+                if (fallbackError) setFallbackError('');
+              }}
+            />
+
+            <div>
+              <label htmlFor="edit-bot-soul" className="block font-medium text-[var(--text-primary)] mb-1">人设（SOUL）</label>
+              <textarea
+                id="edit-bot-soul"
+                name="soul"
+                value={soul}
+                onChange={(e) => setSoul(e.target.value)}
+                rows={5}
+                className="box-border w-full p-3 pb-6 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] leading-relaxed outline-none h-44 sm:h-52 resize-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] transition-colors"
+              />
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label htmlFor="edit-bot-memory" className="font-medium text-[var(--text-primary)]">记忆</label>
+                {memoryLimit > 0 && (
+                  <span className="text-[11px] text-[var(--text-muted)] font-mono">{memory.length}/{memoryLimit}</span>
+                )}
+              </div>
+              <textarea
+                id="edit-bot-memory"
+                name="memory"
+                value={memory}
+                onChange={(e) => setMemory(e.target.value)}
+                rows={6}
+                aria-describedby="edit-bot-memory-hint"
+                className="box-border w-full p-3 pb-6 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] leading-relaxed outline-none h-44 sm:h-52 resize-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] transition-colors"
+              />
+              <p id="edit-bot-memory-hint" className="mt-1 text-[11px] text-[var(--text-muted)] leading-relaxed">
+                这是这个 Bot 的记忆文件。保存会按你写的内容整份替换。清空再保存，等于删掉这些记忆。新话题和压缩不会删记忆。
+              </p>
+            </div>
+
+            <fieldset className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 space-y-2">
+              <legend className="px-1 font-medium text-[var(--text-primary)]">审批</legend>
+              <label className="flex items-start gap-2 cursor-pointer">
+                <input
+                  type="radio"
+                  name="approvalMode"
+                  value="inherit"
+                  className="mt-0.5 accent-[var(--accent-brand)]"
+                  checked={approvalMode === 'inherit'}
+                  onChange={() => setApprovalMode('inherit')}
+                />
+                <span className="min-w-0">
+                  <span className="block font-medium text-[var(--text-primary)]">
+                    跟随全局
+                    {globalSecurityPreset && (
+                      <span className="ml-1 font-normal text-[var(--text-secondary)]">
+                        （当前：{SECURITY_PRESET_LABELS[globalSecurityPreset]}）
                       </span>
-                    ) : (
-                      <span className="block text-[10.5px] text-zinc-400">当前会话还没有指定模型，走全局默认。</span>
                     )}
-                  </p>
+                  </span>
+                  <span className="block text-[11px] text-[var(--text-muted)]">
+                    不覆盖这个 Bot 的审批行为，完全按全局安全策略执行。
+                  </span>
+                  {globalSecurityPreset === 'open' && (
+                    <span className="mt-0.5 block text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+                      当前全局已开启全量免审批，所有工具操作直接放行，无需在此单独设置。
+                    </span>
+                  )}
+                </span>
+              </label>
+              <label className="flex items-start gap-2 cursor-pointer">
+                <input
+                  type="radio"
+                  name="approvalMode"
+                  value="off"
+                  className="mt-0.5 accent-[var(--accent-brand)]"
+                  checked={approvalMode === 'off'}
+                  onChange={() => setApprovalMode('off')}
+                />
+                <span className="min-w-0">
+                  <span className="block font-medium text-[var(--text-primary)]">强制不审批（直接放行）</span>
+                  <span className="block text-[11px] text-[var(--text-muted)]">
+                    需要询问的操作直接放行；明确拒绝的操作仍然拒绝。
+                  </span>
+                  {globalSecurityPreset === 'open' && (
+                    <span className="mt-0.5 block text-[11px] text-[var(--text-muted)]">
+                      全局已经是开放模式，这个选项和「跟随全局」效果相同。
+                    </span>
+                  )}
+                </span>
+              </label>
+            </fieldset>
 
-                  <FallbackModelField
-                    value={fallbackDraft}
-                    error={fallbackError}
-                    onChange={(next) => {
-                      setFallbackDraft(next);
-                      if (fallbackError) setFallbackError('');
-                    }}
-                  />
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label htmlFor="edit-bot-concurrency" className="font-medium text-[var(--text-primary)]">
+                  并发任务上限
+                </label>
+                {concurrencyDraft !== '' && (
+                  <button
+                    type="button"
+                    onClick={() => setConcurrencyDraft('')}
+                    className="text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline cursor-pointer"
+                  >
+                    重置为跟随全局（默认 {globalConcurrency}）
+                  </button>
+                )}
+              </div>
+              <input
+                id="edit-bot-concurrency"
+                name="concurrency"
+                type="number"
+                min={1}
+                max={10}
+                step={1}
+                value={concurrencyDraft}
+                onChange={(e) => setConcurrencyDraft(e.target.value)}
+                placeholder={`跟随全局（默认 ${globalConcurrency}）`}
+                className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] placeholder:text-[var(--text-muted)] transition-colors"
+              />
+              <p className="mt-1 text-[11px] text-[var(--text-muted)] leading-relaxed">
+                该 Bot 同时执行的任务上限（范围 1–10）。留空则跟随全局设置（当前：{globalConcurrency}）。
+              </p>
+            </div>
 
-                  <div>
-                    <label htmlFor="edit-bot-soul" className="block font-medium text-zinc-700 mb-1">人设（SOUL）</label>
-                    <textarea
-                      id="edit-bot-soul"
-                      name="soul"
-                      value={soul}
-                      onChange={(e) => setSoul(e.target.value)}
-                      rows={5}
-                      className="box-border w-full p-3 pb-6 rounded-xl border border-zinc-200 bg-zinc-50/60 text-xs leading-relaxed outline-none h-44 sm:h-52 resize-none focus-visible:border-zinc-400 focus-visible:ring-2 focus-visible:ring-zinc-100"
-                    />
-                  </div>
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label htmlFor="edit-bot-show-thinking" className="font-medium text-[var(--text-primary)]">
+                  思考过程展示
+                </label>
+                {showThinkingDraft !== 'inherit' && (
+                  <button
+                    type="button"
+                    onClick={() => setShowThinkingDraft('inherit')}
+                    className="text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline cursor-pointer"
+                  >
+                    重置为跟随全局（默认 {globalShowThinking ? '展示' : '隐藏'}）
+                  </button>
+                )}
+              </div>
+              <div className="relative">
+                <select
+                  id="edit-bot-show-thinking"
+                  value={showThinkingDraft}
+                  onChange={(e) => setShowThinkingDraft(e.target.value as 'inherit' | 'show' | 'hide')}
+                  className="w-full h-9 appearance-none px-3 py-1.5 pr-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
+                >
+                  <option value="inherit">跟随全局设置（当前默认：{globalShowThinking ? '展示' : '隐藏'}）</option>
+                  <option value="show">强制展示思考过程</option>
+                  <option value="hide">强制隐藏思考过程</option>
+                </select>
+                <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              </div>
+              <p className="mt-1 text-[11px] text-[var(--text-muted)] leading-relaxed">
+                是否在聊天中展示该 Bot 的深度思考折叠卡片。
+              </p>
+            </div>
 
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label htmlFor="edit-bot-memory" className="font-medium text-zinc-700">记忆</label>
-                      {memoryLimit > 0 && (
-                        <span className="text-[11px] text-zinc-400 font-mono">{memory.length}/{memoryLimit}</span>
-                      )}
-                    </div>
-                    <textarea
-                      id="edit-bot-memory"
-                      name="memory"
-                      value={memory}
-                      onChange={(e) => setMemory(e.target.value)}
-                      rows={6}
-                      aria-describedby="edit-bot-memory-hint"
-                      className="box-border w-full p-3 pb-6 rounded-xl border border-zinc-200 bg-zinc-50/60 text-xs leading-relaxed outline-none h-44 sm:h-52 resize-none focus-visible:border-zinc-400 focus-visible:ring-2 focus-visible:ring-zinc-100"
-                    />
-                    <p id="edit-bot-memory-hint" className="mt-1 text-[11px] text-zinc-400 leading-relaxed">
-                      这是这个 Bot 的记忆文件。保存会按你写的内容整份替换。清空再保存，等于删掉这些记忆。新话题和压缩不会删记忆。
-                    </p>
-                  </div>
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label htmlFor="edit-bot-show-tools" className="font-medium text-[var(--text-primary)]">
+                  工具调用展示
+                </label>
+                {showToolsDraft !== 'inherit' && (
+                  <button
+                    type="button"
+                    onClick={() => setShowToolsDraft('inherit')}
+                    className="text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline cursor-pointer"
+                  >
+                    重置为跟随全局（默认 {globalShowTools ? '展示' : '隐藏'}）
+                  </button>
+                )}
+              </div>
+              <div className="relative">
+                <select
+                  id="edit-bot-show-tools"
+                  value={showToolsDraft}
+                  onChange={(e) => setShowToolsDraft(e.target.value as 'inherit' | 'show' | 'hide')}
+                  className="w-full h-9 appearance-none px-3 py-1.5 pr-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
+                >
+                  <option value="inherit">跟随全局设置（当前默认：{globalShowTools ? '展示' : '隐藏'}）</option>
+                  <option value="show">强制展示工具调用</option>
+                  <option value="hide">强制隐藏工具调用</option>
+                </select>
+                <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              </div>
+              <p className="mt-1 text-[11px] text-[var(--text-muted)] leading-relaxed">
+                是否在聊天中展示该 Bot 的工具调用卡片（如执行终端命令、查看任务详情等）。
+              </p>
+            </div>
 
-                  <fieldset className="rounded-2xl border border-zinc-200 p-3 space-y-2">
-                    <legend className="px-1 font-medium text-zinc-700">审批</legend>
-                    <label className="flex items-start gap-2">
-                      <input
-                        type="radio"
-                        name="approvalMode"
-                        value="inherit"
-                        className="mt-0.5 accent-emerald-600"
-                        checked={approvalMode === 'inherit'}
-                        onChange={() => setApprovalMode('inherit')}
-                      />
-                      <span className="min-w-0">
-                        <span className="block font-medium text-zinc-800">
-                          跟随全局
-                          {globalSecurityPreset && (
-                            <span className="ml-1 font-normal text-zinc-500">
-                              （当前：{SECURITY_PRESET_LABELS[globalSecurityPreset]}）
-                            </span>
-                          )}
-                        </span>
-                        <span className="block text-[11px] text-zinc-400">
-                          不覆盖这个 Bot 的审批行为，完全按全局安全策略执行。
-                        </span>
-                        {globalSecurityPreset === 'open' && (
-                          <span className="mt-0.5 block text-[11px] text-emerald-600 font-medium">
-                            当前全局已开启全量免审批，所有工具操作直接放行，无需在此单独设置。
-                          </span>
-                        )}
-                      </span>
-                    </label>
-                    <label className="flex items-start gap-2">
-                      <input
-                        type="radio"
-                        name="approvalMode"
-                        value="off"
-                        className="mt-0.5 accent-emerald-600"
-                        checked={approvalMode === 'off'}
-                        onChange={() => setApprovalMode('off')}
-                      />
-                      <span className="min-w-0">
-                        <span className="block font-medium text-zinc-800">强制不审批（直接放行）</span>
-                        <span className="block text-[11px] text-zinc-400">
-                          需要询问的操作直接放行；明确拒绝的操作仍然拒绝。
-                        </span>
-                        {globalSecurityPreset === 'open' && (
-                          <span className="mt-0.5 block text-[11px] text-zinc-400">
-                            全局已经是开放模式，这个选项和「跟随全局」效果相同。
-                          </span>
-                        )}
-                      </span>
-                    </label>
-                  </fieldset>
+            <section className="space-y-2 border-t border-[var(--border-subtle)] pt-4" aria-labelledby="edit-bot-skills">
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <h3 id="edit-bot-skills" className="font-medium text-[var(--text-primary)]">技能</h3>
+                  {skills && (
+                    <span className="rounded-full bg-[var(--bg-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                      私有 {skills.counts.private}
+                    </span>
+                  )}
+                </div>
+                {skills && <CopyPath value={skills.roots.private} />}
+              </div>
 
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label htmlFor="edit-bot-concurrency" className="font-medium text-zinc-700">
-                        并发任务上限
-                      </label>
-                      {concurrencyDraft !== '' && (
-                        <button
-                          type="button"
-                          onClick={() => setConcurrencyDraft('')}
-                          className="text-[11px] text-zinc-500 hover:text-zinc-700 hover:underline cursor-pointer"
-                        >
-                          重置为跟随全局（默认 {globalConcurrency}）
-                        </button>
-                      )}
-                    </div>
-                    <input
-                      id="edit-bot-concurrency"
-                      name="concurrency"
-                      type="number"
-                      min={1}
-                      max={10}
-                      step={1}
-                      value={concurrencyDraft}
-                      onChange={(e) => setConcurrencyDraft(e.target.value)}
-                      placeholder={`跟随全局（默认 ${globalConcurrency}）`}
-                      className="w-full px-3 py-2 rounded-xl border border-zinc-200 bg-zinc-50/60 text-xs outline-none focus-visible:border-zinc-400 focus-visible:ring-2 focus-visible:ring-zinc-100 placeholder:text-zinc-400"
-                    />
-                    <p className="mt-1 text-[11px] text-zinc-400 leading-relaxed">
-                      该 Bot 同时执行的任务上限（范围 1–10）。留空则跟随全局设置（当前：{globalConcurrency}）。
-                    </p>
-                  </div>
-
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label htmlFor="edit-bot-show-thinking" className="font-medium text-zinc-700">
-                        思考过程展示
-                      </label>
-                      {showThinkingDraft !== 'inherit' && (
-                        <button
-                          type="button"
-                          onClick={() => setShowThinkingDraft('inherit')}
-                          className="text-[11px] text-zinc-500 hover:text-zinc-700 hover:underline cursor-pointer"
-                        >
-                          重置为跟随全局（默认 {globalShowThinking ? '展示' : '隐藏'}）
-                        </button>
-                      )}
-                    </div>
-                    <div className="relative">
-                      <select
-                        id="edit-bot-show-thinking"
-                        value={showThinkingDraft}
-                        onChange={(e) => setShowThinkingDraft(e.target.value as 'inherit' | 'show' | 'hide')}
-                        className="w-full h-8 appearance-none px-2.5 py-1.5 pr-8 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 outline-none focus-visible:border-zinc-400 focus-visible:ring-2 focus-visible:ring-zinc-100 cursor-pointer hover:border-zinc-300 transition-colors"
-                      >
-                        <option value="inherit">跟随全局设置（当前默认：{globalShowThinking ? '展示' : '隐藏'}）</option>
-                        <option value="show">强制展示思考过程</option>
-                        <option value="hide">强制隐藏思考过程</option>
-                      </select>
-                      <ChevronDown className="w-3.5 h-3.5 text-zinc-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    </div>
-                    <p className="mt-1 text-[11px] text-zinc-400 leading-relaxed">
-                      是否在聊天中展示该 Bot 的深度思考折叠卡片。
-                    </p>
-                  </div>
-
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label htmlFor="edit-bot-show-tools" className="font-medium text-zinc-700">
-                        工具调用展示
-                      </label>
-                      {showToolsDraft !== 'inherit' && (
-                        <button
-                          type="button"
-                          onClick={() => setShowToolsDraft('inherit')}
-                          className="text-[11px] text-zinc-500 hover:text-zinc-700 hover:underline cursor-pointer"
-                        >
-                          重置为跟随全局（默认 {globalShowTools ? '展示' : '隐藏'}）
-                        </button>
-                      )}
-                    </div>
-                    <div className="relative">
-                      <select
-                        id="edit-bot-show-tools"
-                        value={showToolsDraft}
-                        onChange={(e) => setShowToolsDraft(e.target.value as 'inherit' | 'show' | 'hide')}
-                        className="w-full h-8 appearance-none px-2.5 py-1.5 pr-8 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 outline-none focus-visible:border-zinc-400 focus-visible:ring-2 focus-visible:ring-zinc-100 cursor-pointer hover:border-zinc-300 transition-colors"
-                      >
-                        <option value="inherit">跟随全局设置（当前默认：{globalShowTools ? '展示' : '隐藏'}）</option>
-                        <option value="show">强制展示工具调用</option>
-                        <option value="hide">强制隐藏工具调用</option>
-                      </select>
-                      <ChevronDown className="w-3.5 h-3.5 text-zinc-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    </div>
-                    <p className="mt-1 text-[11px] text-zinc-400 leading-relaxed">
-                      是否在聊天中展示该 Bot 的工具调用卡片（如执行终端命令、查看任务详情等）。
-                    </p>
-                  </div>
-
-                  <section className="space-y-2 border-t border-zinc-100 pt-4" aria-labelledby="edit-bot-skills">
-                    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <h3 id="edit-bot-skills" className="font-medium text-zinc-700">技能</h3>
-                        {skills && (
-                          <span className="rounded-full bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-500">
-                            私有 {skills.counts.private}
-                          </span>
-                        )}
-                      </div>
-                      {skills && <CopyPath value={skills.roots.private} />}
-                    </div>
-
-                    {skillsLoading && !skills ? (
-                      <div className="space-y-1.5">
-                        {[0, 1].map((row) => (
-                          <div key={row} className="h-8 rounded-xl bg-zinc-50 animate-pulse" />
-                        ))}
-                      </div>
-                    ) : skillsError ? (
-                      <p className="flex flex-wrap items-center gap-2 text-[11px] text-red-600">
-                        {skillsError}
-                        <button
-                          type="button"
-                          onClick={() => setSkillsReload((n) => n + 1)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 px-2 py-0.5 text-[10.5px] text-zinc-700 hover:bg-zinc-50"
-                        >
-                          <RefreshCw className="w-3 h-3" />
-                          重试
-                        </button>
-                      </p>
-                    ) : (skills?.private.length ?? 0) === 0 ? (
-                      <p className="rounded-xl border border-dashed border-zinc-200 px-3 py-4 text-center text-[10.5px] leading-relaxed text-zinc-400">
-                        这个 Bot 还没有私有技能。把{' '}
-                        <span className="font-mono break-all">{skills?.roots.private ?? '~/.pi-bot/bots/<id>/skills'}/&lt;name&gt;/SKILL.md</span>{' '}
-                        放进去即可，下次对话自动生效。
-                      </p>
-                    ) : (
-                      <div className="divide-y divide-zinc-100 overflow-hidden rounded-xl border border-zinc-200/90">
-                        {skills?.private.map((skill) => (
-                          <SkillRow key={skill.name} skill={skill} />
-                        ))}
-                      </div>
-                    )}
-                    <p className="text-[10.5px] leading-relaxed text-zinc-400">
-                      只读展示：技能是磁盘上的目录，这里不新建也不删除。同名的会覆盖共享技能。
-                    </p>
-                  </section>
-
-                </>
-              )}
-
-              {error && (
-                <p role="alert" className="text-[12px] text-red-600">
-                  {error}
+              {skillsLoading && !skills ? (
+                <div className="space-y-1.5">
+                  {[0, 1].map((row) => (
+                    <div key={row} className="h-8 rounded-xl bg-[var(--bg-surface-2)] animate-pulse" />
+                  ))}
+                </div>
+              ) : skillsError ? (
+                <p className="flex flex-wrap items-center gap-2 text-[11px] text-rose-600 dark:text-rose-400">
+                  {skillsError}
+                  <button
+                    type="button"
+                    onClick={() => setSkillsReload((n) => n + 1)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 py-0.5 text-[10.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    重试
+                  </button>
                 </p>
+              ) : (skills?.private.length ?? 0) === 0 ? (
+                <p className="rounded-xl border border-dashed border-[var(--border-subtle)] px-3 py-4 text-center text-[10.5px] leading-relaxed text-[var(--text-muted)]">
+                  这个 Bot 还没有私有技能。把{' '}
+                  <span className="font-mono break-all">{skills?.roots.private ?? '~/.pi-bot/bots/<id>/skills'}/&lt;name&gt;/SKILL.md</span>{' '}
+                  放进去即可，下次对话自动生效。
+                </p>
+              ) : (
+                <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+                  {skills?.private.map((skill) => (
+                    <SkillRow key={skill.name} skill={skill} />
+                  ))}
+                </div>
               )}
-            </div>
+              <p className="text-[10.5px] leading-relaxed text-[var(--text-muted)]">
+                只读展示：技能是磁盘上的目录，这里不新建也不删除。同名的会覆盖共享技能。
+              </p>
+            </section>
+          </>
+        )}
 
-            <div className="flex-shrink-0 px-4 sm:px-6 py-3 sm:py-3.5 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] border-t border-zinc-100 bg-[#fafafa] flex items-center justify-end gap-2">
-              <Dialog.Close asChild>
-                <button type="button" className="px-3 py-1.5 rounded-xl text-xs text-zinc-600 hover:bg-zinc-100 cursor-pointer">
-                  取消
-                </button>
-              </Dialog.Close>
-              <button
-                type="submit"
-                disabled={loading || saving}
-                className="px-4 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 disabled:bg-zinc-300 text-white text-xs font-medium cursor-pointer"
-              >
-                {saving ? '保存中…' : '保存'}
-              </button>
-            </div>
-          </form>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+        {error && (
+          <p role="alert" className="text-[12px] text-rose-600 dark:text-rose-400">
+            {error}
+          </p>
+        )}
+      </form>
+    </DialogShell>
   );
 };

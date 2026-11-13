@@ -25,10 +25,10 @@ export const ApiKeyField: React.FC<ApiKeyFieldProps> = ({
 }) => (
   <div>
     <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
-      <label className="text-xs font-medium text-zinc-700">{label}</label>
+      <label className="text-xs font-medium text-[var(--text-secondary)]">{label}</label>
       {provider?.hasKey && (
         <span
-          className={`${badgeClassName} text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200/60 font-medium whitespace-nowrap shrink-0`}
+          className={`${badgeClassName} text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 px-2 py-0.5 rounded-full border border-emerald-200/60 dark:border-emerald-800/60 font-medium whitespace-nowrap shrink-0`}
         >
           {provider.apiKeyEnv ? `来自环境变量 $${provider.apiKeyEnv}` : `已配置: ${provider.apiKeyMask}`}
         </span>
@@ -40,12 +40,12 @@ export const ApiKeyField: React.FC<ApiKeyFieldProps> = ({
         value={apiKey}
         onChange={(e) => onApiKeyChange(e.target.value)}
         placeholder={placeholder}
-        className="w-full h-8 pl-2.5 pr-8 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 placeholder:font-sans placeholder:text-[11px] focus:outline-none focus:border-zinc-400 focus:ring-1 focus:ring-zinc-200 transition-all font-mono"
+        className="w-full h-8 pl-2.5 pr-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] placeholder:font-sans placeholder:text-[11px] focus:outline-none focus:border-[var(--border-strong)] transition-all font-mono"
       />
       <button
         type="button"
         onClick={onToggleShowApiKey}
-        className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 p-0.5"
+        className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] p-0.5 cursor-pointer"
         tabIndex={-1}
       >
         {showApiKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}

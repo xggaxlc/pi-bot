@@ -190,17 +190,17 @@ export const StopAllDialog: React.FC<StopAllDialogProps> = ({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 animate-in fade-in duration-150" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[92vw] max-w-md bg-white rounded-2xl p-4 sm:p-5 shadow-2xl border border-zinc-200/90 z-50 animate-in zoom-in-95 duration-150 focus:outline-none">
+        <Dialog.Overlay className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 animate-in fade-in duration-150" />
+        <Dialog.Content className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[92vw] max-w-md bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] p-4 sm:p-5 shadow-lg border border-[var(--border-subtle)] z-50 animate-dialog-in focus:outline-none">
           <div className="flex items-start gap-3.5">
-            <div className="w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0 bg-rose-50 text-rose-600 border border-rose-100">
+            <div className="w-9 h-9 rounded-[var(--radius-md)] flex items-center justify-center flex-shrink-0 bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20">
               <AlertTriangle className="w-4 h-4" />
             </div>
             <div className="flex-1 min-w-0 pt-0.5">
-              <Dialog.Title className="text-sm font-semibold text-zinc-900 tracking-tight">
+              <Dialog.Title className="text-sm font-semibold text-[var(--text-primary)] tracking-tight">
                 停止 {botName} 的全部工作？
               </Dialog.Title>
-              <Dialog.Description className="text-xs text-zinc-500 mt-1.5 leading-relaxed">
+              <Dialog.Description className="text-xs text-[var(--text-secondary)] mt-1.5 leading-relaxed">
                 停掉这个 Bot 发起的全部工作，停完不能恢复。
               </Dialog.Description>
             </div>
@@ -208,31 +208,31 @@ export const StopAllDialog: React.FC<StopAllDialogProps> = ({
               <button
                 type="button"
                 aria-label="关闭"
-                className="text-zinc-400 hover:text-zinc-700 transition-colors cursor-pointer"
+                className="text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </Dialog.Close>
           </div>
 
-          <div className="mt-3.5 text-xs text-zinc-600 leading-relaxed max-h-[46vh] overflow-y-auto pr-1">
-            {loading && <p className="text-zinc-500">正在看会停掉什么…</p>}
-            {previewError && <p className="text-rose-600">读取失败：{previewError}</p>}
+          <div className="mt-3.5 text-xs text-[var(--text-secondary)] leading-relaxed max-h-[46vh] overflow-y-auto pr-1">
+            {loading && <p className="text-[var(--text-muted)]">正在看会停掉什么…</p>}
+            {previewError && <p className="text-rose-600 dark:text-rose-400">读取失败：{previewError}</p>}
             {preview &&
               (nothingToStop ? (
-                <p className="text-zinc-500">现在没有在跑的工作。</p>
+                <p className="text-[var(--text-muted)]">现在没有在跑的工作。</p>
               ) : (
                 <>
                   {/* 三句：会停什么 / 不会停什么 / 排队的怎么办（07-web-copy §5.2「全部停止」）。 */}
-                  <p className="font-medium text-zinc-800">{stopSentence(preview, botId, botNameById)}</p>
+                  <p className="font-medium text-[var(--text-primary)]">{stopSentence(preview, botId, botNameById)}</p>
                   <p className="mt-1.5">{keepSentence(preview, botName)}</p>
                   <p className="mt-1.5">排队中的消息会保留。</p>
-                  {preview.truncated && <p className="mt-1 text-amber-700">还有未列出的工作，停完请再点一次。</p>}
+                  {preview.truncated && <p className="mt-1 text-amber-700 dark:text-amber-300">还有未列出的工作，停完请再点一次。</p>}
                 </>
               ))}
 
             {result && result.failed.length > 0 && (
-              <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-2 text-amber-900">
+              <div className="mt-3 rounded-[var(--radius-sm)] border border-amber-500/25 bg-amber-500/10 px-2.5 py-2 text-amber-900 dark:text-amber-200">
                 <p className="font-medium">停了 {result.stopped.tasks.length + result.stopped.subagents.length} 项，{result.failed.length} 项没停成：</p>
                 <ul className="mt-1 space-y-0.5">
                   {result.failed.map((item) => (
@@ -244,16 +244,16 @@ export const StopAllDialog: React.FC<StopAllDialogProps> = ({
               </div>
             )}
             {result && result.requeueFailed && (
-              <p className="mt-2 text-amber-700">排队消息没能全部放回队列，请检查输入框。</p>
+              <p className="mt-2 text-amber-700 dark:text-amber-300">排队消息没能全部放回队列，请检查输入框。</p>
             )}
-            {stopError && <p className="mt-2 text-rose-600">停止失败：{stopError}</p>}
+            {stopError && <p className="mt-2 text-rose-600 dark:text-rose-400">停止失败：{stopError}</p>}
           </div>
 
           <div className="mt-4 flex items-center justify-end gap-2">
             <Dialog.Close asChild>
               <button
                 type="button"
-                className="px-3 py-1.5 text-xs rounded-lg text-zinc-600 hover:bg-zinc-100 transition-colors cursor-pointer"
+                className="px-3 py-1.5 text-xs rounded-[var(--radius-sm)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
               >
                 取消
               </button>
@@ -262,9 +262,9 @@ export const StopAllDialog: React.FC<StopAllDialogProps> = ({
               type="button"
               onClick={() => void handleStop()}
               disabled={stopping || loading || Boolean(previewError) || nothingToStop}
-              className={`px-3 py-1.5 text-xs rounded-lg text-white transition-colors ${
+              className={`px-3 py-1.5 text-xs rounded-[var(--radius-sm)] text-white transition-colors ${
                 stopping || loading || Boolean(previewError) || nothingToStop
-                  ? 'bg-rose-300 cursor-not-allowed'
+                  ? 'bg-rose-400/50 cursor-not-allowed'
                   : 'bg-rose-600 hover:bg-rose-700 cursor-pointer'
               }`}
             >

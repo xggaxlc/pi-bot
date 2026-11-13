@@ -85,6 +85,10 @@ export interface ChatAreaProps {
   onDecideApproval?: (id: string, decision: 'allow' | 'deny' | 'always') => Promise<void>;
   /** 没配模型时打开设置的「模型厂商」页（G-14）。 */
   onOpenProviders?: () => void;
+  /** 可选：打开全局设置弹窗。 */
+  onOpenSettings?: () => void;
+  /** 可选：打开全局命令面板 (⌘K)。 */
+  onOpenCommandPalette?: () => void;
   topicsPanel?: TopicsPanelData;
   showThinking?: boolean;
   showTools?: boolean;
@@ -122,6 +126,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onEditQueue,
   onDecideApproval,
   onOpenProviders,
+  onOpenSettings,
+  onOpenCommandPalette,
   topicsPanel,
   showThinking = true,
   showTools = false,
@@ -185,7 +191,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const activeConversationId = liveState?.conversationId || entries[0]?.conversationId || null;
 
   return (
-    <div className="flex-1 h-full bg-[#fbfbfb] flex flex-col overflow-hidden relative">
+    <div className="flex-1 h-full md:h-[calc(100%-1rem)] md:my-2 md:mr-2 md:rounded-[var(--radius-xl)] md:border md:border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs flex flex-col overflow-hidden relative">
       <ChatHeaderBar
         activeBot={activeBot}
         unreadTotal={unreadTotal}
@@ -200,6 +206,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         rightPanelOpen={rightPanelOpen}
         hasRunningTasks={tasks.some((t) => t.status === 'running')}
         onOpenMobileMenu={onOpenMobileMenu}
+        onOpenCommandPalette={onOpenCommandPalette}
         onOpenSchedulesInspector={openSchedulesInspector}
         onOpenStopAll={() => ctrl.setStopAllOpen(true)}
         onOpenConfirmReset={() => ctrl.setConfirmResetOpen(true)}
@@ -218,51 +225,53 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             <div
               ref={scroll.scrollContainerRef}
               onScroll={scroll.handleScroll}
-              className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden px-3 sm:px-12 py-3 sm:py-6 space-y-3 sm:space-y-4"
+              className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden px-3 sm:px-6 lg:px-10 py-4 sm:py-6"
             >
-              {transcriptView.kind === 'loading' ? (
-                <TranscriptLoadingState />
-              ) : transcriptView.kind === 'error' ? (
-                <TranscriptErrorState message={transcriptView.message} onRetry={retryTranscriptView} />
-              ) : (
-                <>
-                  <ChatMessageList
-                    entries={entries}
-                    activeBot={activeBot}
-                    allBots={allBots}
-                    tasks={tasks}
-                    schedules={schedules}
-                    approvals={approvals}
-                    liveState={listLiveState}
-                    transcriptTruncated={transcriptTruncated}
-                    showThinking={showThinking}
-                    showTools={showTools}
-                    onSelectBot={onSelectBot}
-                    onSelectTask={ctrl.handleSelectTask}
-                    onOpenHandoff={ctrl.handleOpenHandoff}
-                    onOpenRunsDialog={ctrl.handleOpenRunsDialog}
-                    onDecideApproval={onDecideApproval}
-                    onOpenLightbox={ctrl.handleOpenLightbox}
-                    onOpenBotMessage={ctrl.handleOpenBotMessage}
-                    onOpenCompaction={ctrl.handleOpenCompaction}
-                    dismissedCompactionError={ctrl.dismissedCompactionError}
-                    onDismissCompactionError={ctrl.handleDismissCompactionError}
-                  />
-                  <LiveBubble
-                    running={Boolean(liveState?.running)}
-                    partial={liveState?.partial ?? ''}
-                    partialThinking={liveState?.partialThinking}
-                    tools={liveState?.tools}
-                    blockingCompaction={blockingCompaction}
-                    activeBot={activeBot}
-                    allBots={allBots}
-                    showThinking={showThinking}
-                    showTools={showTools}
-                    onSelectBot={onSelectBot}
-                  />
-                </>
-              )}
-              <div ref={scroll.messagesEndRef} />
+              <div className="max-w-[780px] mx-auto w-full min-h-full space-y-4 sm:space-y-5">
+                {transcriptView.kind === 'loading' ? (
+                  <TranscriptLoadingState />
+                ) : transcriptView.kind === 'error' ? (
+                  <TranscriptErrorState message={transcriptView.message} onRetry={retryTranscriptView} />
+                ) : (
+                  <>
+                    <ChatMessageList
+                      entries={entries}
+                      activeBot={activeBot}
+                      allBots={allBots}
+                      tasks={tasks}
+                      schedules={schedules}
+                      approvals={approvals}
+                      liveState={listLiveState}
+                      transcriptTruncated={transcriptTruncated}
+                      showThinking={showThinking}
+                      showTools={showTools}
+                      onSelectBot={onSelectBot}
+                      onSelectTask={ctrl.handleSelectTask}
+                      onOpenHandoff={ctrl.handleOpenHandoff}
+                      onOpenRunsDialog={ctrl.handleOpenRunsDialog}
+                      onDecideApproval={onDecideApproval}
+                      onOpenLightbox={ctrl.handleOpenLightbox}
+                      onOpenBotMessage={ctrl.handleOpenBotMessage}
+                      onOpenCompaction={ctrl.handleOpenCompaction}
+                      dismissedCompactionError={ctrl.dismissedCompactionError}
+                      onDismissCompactionError={ctrl.handleDismissCompactionError}
+                    />
+                    <LiveBubble
+                      running={Boolean(liveState?.running)}
+                      partial={liveState?.partial ?? ''}
+                      partialThinking={liveState?.partialThinking}
+                      tools={liveState?.tools}
+                      blockingCompaction={blockingCompaction}
+                      activeBot={activeBot}
+                      allBots={allBots}
+                      showThinking={showThinking}
+                      showTools={showTools}
+                      onSelectBot={onSelectBot}
+                    />
+                  </>
+                )}
+                <div ref={scroll.messagesEndRef} />
+              </div>
             </div>
 
             {scroll.showScrollToBottom && (
@@ -271,7 +280,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   type="button"
                   onClick={scroll.handleScrollToBottomClick}
                   aria-label="回到底部"
-                  className="absolute bottom-3 right-3 sm:right-6 z-20 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/95 backdrop-blur border border-zinc-200 text-zinc-600 shadow-md hover:bg-white hover:text-zinc-900 hover:border-zinc-300 active:scale-95 transition-all cursor-pointer select-none animate-in fade-in"
+                  className="absolute bottom-3 right-3 sm:right-6 z-20 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[var(--bg-elevated)]/95 backdrop-blur-md border border-[var(--border-strong)] text-[var(--text-secondary)] shadow-md hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] active:scale-95 transition-all cursor-pointer select-none animate-in fade-in"
                 >
                   <ArrowDown className="w-3.5 h-3.5" />
                   <span className="text-[11px] font-medium">
@@ -282,33 +291,39 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             )}
           </div>
 
-          <div className="p-2.5 sm:px-12 pb-[calc(0.625rem_+_env(safe-area-inset-bottom,0px))] bg-gradient-to-t from-[#fbfbfb] via-[#fbfbfb] to-transparent">
-            {liveState?.queue && liveState.queue.length > 0 && (
-              <QueuedMessagesPanel
-                queue={liveState.queue}
-                expanded={ctrl.queueExpanded}
-                onExpandedChange={ctrl.setQueueExpanded}
-                allBots={allBots}
-                onSteerQueue={onSteerQueue}
-                onInterruptQueue={onInterruptQueue}
-                onCancelQueue={onCancelQueue}
-                onEditQueue={onEditQueue}
-                onOpenLightbox={(images, index) => ctrl.setLightbox({ images, index })}
-                onPreviewFullText={(queueItem) => ctrl.setPreviewQueueId(queueItem.id)}
-              />
-            )}
+          <div className="px-3 sm:px-6 lg:px-10 pt-2 pb-[calc(0.625rem_+_env(safe-area-inset-bottom,0px))] bg-gradient-to-t from-[var(--bg-surface)] via-[var(--bg-surface)]/95 to-transparent">
+            <div className="max-w-[780px] mx-auto w-full">
+              {liveState?.queue && liveState.queue.length > 0 && (
+                <QueuedMessagesPanel
+                  queue={liveState.queue}
+                  expanded={ctrl.queueExpanded}
+                  onExpandedChange={ctrl.setQueueExpanded}
+                  allBots={allBots}
+                  onSteerQueue={onSteerQueue}
+                  onInterruptQueue={onInterruptQueue}
+                  onCancelQueue={onCancelQueue}
+                  onEditQueue={onEditQueue}
+                  onOpenLightbox={(images, index) => ctrl.setLightbox({ images, index })}
+                  onPreviewFullText={(queueItem) => ctrl.setPreviewQueueId(queueItem.id)}
+                />
+              )}
 
-            <ChatInputBar
-              activeBot={activeBot}
-              availableModels={availableModels}
-              onUpdateBot={onUpdateBot}
-              onSendMessage={ctrl.handleSendMessage}
-              running={Boolean(liveState?.running)}
-              onAbort={ctrl.handleAbort}
-              onOpenLightbox={(images, index) => ctrl.setLightbox({ images, index })}
-              onOpenProviders={onOpenProviders}
-              onBeforeSend={scroll.snapToBottomForSend}
-            />
+              <ChatInputBar
+                activeBot={activeBot}
+                availableModels={availableModels}
+                onUpdateBot={onUpdateBot}
+                onSendMessage={ctrl.handleSendMessage}
+                running={Boolean(liveState?.running)}
+                onAbort={ctrl.handleAbort}
+                onOpenLightbox={(images, index) => ctrl.setLightbox({ images, index })}
+                onOpenProviders={onOpenProviders}
+                onBeforeSend={scroll.snapToBottomForSend}
+                onSlashNewTopic={activeBot ? () => ctrl.setConfirmResetOpen(true) : undefined}
+                onSlashStopAll={activeBot && ctrl.stoppableCount > 0 ? () => ctrl.setStopAllOpen(true) : undefined}
+                onSlashSchedule={activeBot ? openSchedulesInspector : undefined}
+                onSlashSettings={onOpenSettings ?? onOpenProviders}
+              />
+            </div>
           </div>
         </div>
 

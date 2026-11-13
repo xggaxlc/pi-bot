@@ -182,7 +182,7 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
         (task.progress && task.progress !== '后台执行中' ? task.progress : '') ||
         '执行中断或失败';
       return (
-        <div className="text-[11px] text-rose-700 line-clamp-2 bg-rose-50/70 p-1.5 rounded-lg border border-rose-200/60 font-mono flex items-start gap-1.5">
+        <div className="text-[11px] text-rose-700 dark:text-rose-300 line-clamp-2 bg-rose-500/10 p-1.5 rounded-[var(--radius-md)] border border-rose-500/20 font-mono flex items-start gap-1.5">
           <AlertCircle className="w-3 h-3 text-rose-500 shrink-0 mt-0.5" />
           <span className="min-w-0 flex-1 break-words">{errorMsg}</span>
         </div>
@@ -194,8 +194,8 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
       const completedMsg =
         (task.progress && task.progress !== '后台执行中' ? task.progress : '') || '已完成';
       return (
-        <div className="text-[11px] text-emerald-700 line-clamp-2 bg-emerald-50/70 p-1.5 rounded-lg border border-emerald-200/60 font-mono flex items-start gap-1.5">
-          <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0 mt-0.5" />
+        <div className="text-[11px] text-emerald-700 dark:text-emerald-300 line-clamp-2 bg-emerald-500/10 p-1.5 rounded-[var(--radius-md)] border border-emerald-500/20 font-mono flex items-start gap-1.5">
+          <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
           <span className="min-w-0 flex-1 break-words">{completedMsg}</span>
         </div>
       );
@@ -205,14 +205,14 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
     if (task.status === 'running') {
       if (task.progress) {
         return (
-          <div className="text-[11px] text-zinc-600 line-clamp-2 bg-zinc-50 p-1.5 rounded-lg border border-zinc-100 font-mono flex items-start gap-1.5">
-            <Activity className="w-3 h-3 text-blue-500 shrink-0 mt-0.5 animate-pulse" />
+          <div className="text-[11px] text-[var(--text-secondary)] line-clamp-2 bg-[var(--bg-surface)] p-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] font-mono flex items-start gap-1.5">
+            <Activity className="w-3 h-3 text-sky-500 shrink-0 mt-0.5 animate-pulse" />
             <span className="min-w-0 flex-1 break-words">{task.progress}</span>
           </div>
         );
       }
       return (
-        <div className="text-[10.5px] text-zinc-400 italic bg-zinc-50/50 p-1.5 rounded border border-zinc-100">
+        <div className="text-[10.5px] text-[var(--text-muted)] italic bg-[var(--bg-surface)] p-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)]">
           正在后台处理中…
         </div>
       );
@@ -221,7 +221,7 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
     // 排队中
     if (task.status === 'queued') {
       return (
-        <div className="text-[11px] text-amber-700 line-clamp-2 bg-amber-50/60 p-1.5 rounded-lg border border-amber-200/60 font-mono flex items-start gap-1.5">
+        <div className="text-[11px] text-amber-700 dark:text-amber-300 line-clamp-2 bg-amber-500/10 p-1.5 rounded-[var(--radius-md)] border border-amber-500/20 font-mono flex items-start gap-1.5">
           <Clock className="w-3 h-3 text-amber-500 shrink-0 mt-0.5" />
           <span className="min-w-0 flex-1 break-words">{task.progress || '排队等待执行…'}</span>
         </div>
@@ -231,7 +231,7 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
     // 已取消或其它非运行态
     if (task.progress) {
       return (
-        <div className="text-[11px] text-zinc-500 line-clamp-2 bg-zinc-50 p-1.5 rounded-lg border border-zinc-100 font-mono flex items-start gap-1.5">
+        <div className="text-[11px] text-[var(--text-secondary)] line-clamp-2 bg-[var(--bg-surface)] p-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] font-mono flex items-start gap-1.5">
           <span className="min-w-0 flex-1 break-words">{task.progress}</span>
         </div>
       );
@@ -247,41 +247,41 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
       <div
         key={task.id}
         onClick={() => onSelectTask(task)}
-        className={`group p-2.5 rounded-xl border transition-all cursor-pointer space-y-2 ${
+        className={`group p-2.5 rounded-[var(--radius-lg)] border transition-all cursor-pointer space-y-2 ${
           isArchive
-            ? 'bg-zinc-50/60 border-zinc-200/60 hover:bg-white hover:border-zinc-300'
-            : 'bg-white border-zinc-200 hover:border-zinc-300 shadow-2xs hover:shadow-xs'
+            ? 'bg-[var(--bg-surface)] border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)] hover:border-[var(--border-strong)]'
+            : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] hover:border-[var(--border-strong)] shadow-[var(--shadow-xs)]'
         }`}
       >
         {/* 顶部标题与运行状态 */}
         <div className="flex items-start justify-between gap-1.5">
-          <h5 className="text-xs font-medium text-zinc-900 leading-snug line-clamp-2 group-hover:text-emerald-700 transition-colors">
+          <h5 className="text-xs font-medium text-[var(--text-primary)] leading-snug line-clamp-2 group-hover:text-[var(--accent-brand)] transition-colors">
             {task.title}
           </h5>
           <div className="shrink-0"><StatusBadge status={task.status} /></div>
         </div>
 
         {/* 属性胶囊与宿主 Bot */}
-        <div className="flex items-center gap-1.5 text-[10.5px] text-zinc-500">
-          <span className="px-1.5 py-0.5 rounded-md text-[9.5px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/70 inline-flex items-center gap-1 whitespace-nowrap shrink-0">
+        <div className="flex items-center gap-1.5 text-[10.5px] text-[var(--text-muted)]">
+          <span className="px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[9.5px] font-medium bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 inline-flex items-center gap-1 whitespace-nowrap shrink-0">
             <Cpu className="w-2.5 h-2.5 shrink-0" />
             私有分身
           </span>
 
-          <div className="flex items-center gap-1 font-medium text-zinc-700 truncate max-w-[110px]">
+          <div className="flex items-center gap-1 font-medium text-[var(--text-secondary)] truncate max-w-[110px]">
             <BotAvatarIcon avatar={toBot?.avatar} name={toBot?.name || task.toBotId} size="xs" />
             <span className="truncate">{toBot?.name || task.toBotId}</span>
           </div>
 
-          <span className="text-zinc-400 ml-auto font-mono text-[9.5px] whitespace-nowrap shrink-0">#{task.id.slice(-4)}</span>
+          <span className="text-[var(--text-muted)] ml-auto font-mono text-[9.5px] whitespace-nowrap shrink-0">#{task.id.slice(-4)}</span>
         </div>
 
         {/* 当前执行步骤或进展 */}
         {renderProgressContent(task)}
 
         {/* 底部查看提示与更新时间 */}
-        <div className="flex items-center justify-between text-[10px] text-zinc-400 group-hover:text-emerald-600 transition-colors pt-0.5">
-          <span className="text-[9.5px] text-zinc-400 whitespace-nowrap shrink-0">
+        <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)] group-hover:text-[var(--accent-brand)] transition-colors pt-0.5">
+          <span className="text-[9.5px] text-[var(--text-muted)] whitespace-nowrap shrink-0">
             {formatRelativeTime(task.updatedAt || task.createdAt)}
           </span>
           <span className="inline-flex items-center gap-0.5 font-medium whitespace-nowrap shrink-0">
@@ -300,11 +300,11 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
       subtitle={`${activeBot ? activeBot.name + ' 的' : ''}并行子任务`}
       badge={
         activeTasks.length > 0 ? (
-          <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-emerald-100 text-emerald-800 border border-emerald-200 whitespace-nowrap shrink-0">
+          <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 whitespace-nowrap shrink-0">
             {activeTasks.length} 进行中
           </span>
         ) : (
-          <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-zinc-100 text-zinc-500 whitespace-nowrap shrink-0">
+          <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-[var(--bg-surface-2)] text-[var(--text-muted)] whitespace-nowrap shrink-0">
             0
           </span>
         )
@@ -320,10 +320,10 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
             {activeTasks.map((task) => renderSubagentCard(task, false))}
           </div>
         ) : (
-          <div className="py-4 px-2 flex flex-col items-center justify-center text-center rounded-xl bg-zinc-50/50 border border-dashed border-zinc-200/70">
-            <Sparkles className="w-5 h-5 text-zinc-300 mb-1" />
-            <p className="text-xs text-zinc-500 font-medium">当前没有进行中的后台分身</p>
-            <p className="text-[10.5px] text-zinc-400 mt-0.5 max-w-[210px]">
+          <div className="py-4 px-2 flex flex-col items-center justify-center text-center rounded-[var(--radius-lg)] bg-[var(--bg-surface)] border border-dashed border-[var(--border-subtle)]">
+            <Sparkles className="w-5 h-5 text-[var(--text-muted)] opacity-60 mb-1" />
+            <p className="text-xs text-[var(--text-secondary)] font-medium">当前没有进行中的后台分身</p>
+            <p className="text-[10.5px] text-[var(--text-muted)] mt-0.5 max-w-[210px]">
               让 Bot 把耗时或可并行的工作交给分身在后台做，分身会在这里追踪。
             </p>
           </div>
@@ -331,18 +331,18 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
 
         {/* 历史归档折叠项 */}
         {archivedTasks.length > 0 && (
-          <div className="pt-2 border-t border-zinc-100">
+          <div className="pt-2 border-t border-[var(--border-subtle)]">
             <button
               type="button"
               onClick={() => setShowArchived((prev) => !prev)}
-              className="flex items-center justify-between w-full text-[11px] text-zinc-500 hover:text-zinc-800 py-1 transition-colors cursor-pointer select-none"
+              className="flex items-center justify-between w-full text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] py-1 transition-colors cursor-pointer select-none"
             >
               <span className="flex items-center gap-1 font-medium whitespace-nowrap shrink-0">
                 查看历史子 Agent
-                <span className="text-zinc-400 font-normal">({archivedTasks.length} 条)</span>
+                <span className="text-[var(--text-muted)] font-normal">({archivedTasks.length} 条)</span>
               </span>
               <ChevronDown
-                className={`w-3.5 h-3.5 text-zinc-400 shrink-0 transition-transform ${
+                className={`w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 transition-transform ${
                   showArchived ? 'rotate-180' : ''
                 }`}
               />

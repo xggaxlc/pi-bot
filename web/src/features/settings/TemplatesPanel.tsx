@@ -22,14 +22,14 @@ interface TemplateRowProps {
 }
 
 const TemplateRow: React.FC<TemplateRowProps> = ({ template, onUse, onEdit, onDelete }) => (
-  <div className="flex items-center gap-3 rounded-xl border border-zinc-200 bg-white px-3.5 py-3 shadow-2xs hover:border-zinc-300 transition-colors">
+  <div className="flex items-center gap-3 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3 shadow-[var(--shadow-xs)] hover:border-[var(--border-strong)] transition-colors">
     <BotAvatarIcon avatar={template.avatar} name={template.name} size="md" />
     <div className="min-w-0 flex-1">
       <div className="flex items-center gap-2">
-        <span className="truncate font-semibold text-zinc-900 text-xs">{template.name}</span>
+        <span className="truncate font-semibold text-[var(--text-primary)] text-xs">{template.name}</span>
       </div>
       {template.title && (
-        <p className="mt-0.5 truncate text-[11px] text-zinc-500">
+        <p className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
           {template.title}
         </p>
       )}
@@ -38,7 +38,7 @@ const TemplateRow: React.FC<TemplateRowProps> = ({ template, onUse, onEdit, onDe
       <button
         type="button"
         onClick={onUse}
-        className="flex items-center gap-1 rounded-lg border border-zinc-200 bg-zinc-50/80 px-2.5 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 hover:text-zinc-900 cursor-pointer transition-colors"
+        className="flex items-center gap-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
         title="用此模板新建 Bot"
       >
         <Plus className="h-3 w-3" />
@@ -47,17 +47,17 @@ const TemplateRow: React.FC<TemplateRowProps> = ({ template, onUse, onEdit, onDe
       <button
         type="button"
         onClick={onEdit}
-        className="flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 cursor-pointer transition-colors"
+        className="flex items-center gap-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition-colors"
         title="编辑模板"
         aria-label={`编辑 ${template.name}`}
       >
-        <Pencil className="h-3 w-3 text-zinc-500" />
+        <Pencil className="h-3 w-3 text-[var(--text-muted)]" />
         编辑
       </button>
       <button
         type="button"
         onClick={onDelete}
-        className="rounded-lg p-1.5 text-zinc-400 hover:bg-red-50 hover:text-red-600 cursor-pointer transition-colors"
+        className="rounded-[var(--radius-md)] p-1.5 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer transition-colors"
         title="删除模板"
         aria-label={`删除 ${template.name}`}
       >
@@ -99,7 +99,7 @@ export const TemplatesPanel: React.FC<TemplatesPanelProps> = ({ templates, onUse
   return (
     <div className="space-y-4">
       {error && (
-        <div className="flex items-start gap-2 rounded-xl bg-red-50 px-3 py-2 text-[11.5px] text-red-600">
+        <div className="flex items-start gap-2 rounded-[var(--radius-lg)] bg-rose-500/10 border border-rose-500/25 px-3 py-2 text-[11.5px] text-rose-700 dark:text-rose-300">
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
           <span>{error}</span>
         </div>
@@ -107,10 +107,10 @@ export const TemplatesPanel: React.FC<TemplatesPanelProps> = ({ templates, onUse
 
       <div className="flex items-center justify-between gap-3">
         <div>
-          <h3 className="font-medium text-zinc-800 text-xs">
-            全部模板 <span className="text-[11px] font-normal text-zinc-400">（{templates.length}）</span>
+          <h3 className="font-semibold text-[var(--text-primary)] text-xs">
+            全部模板 <span className="text-[11px] font-normal text-[var(--text-muted)]">（{templates.length}）</span>
           </h3>
-          <p className="mt-0.5 text-[11px] leading-relaxed text-zinc-400">
+          <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-muted)]">
             模板作为新建智能体时的预填属性。修改或删除模板不会影响已创建的 Bot。
           </p>
         </div>
@@ -120,7 +120,7 @@ export const TemplatesPanel: React.FC<TemplatesPanelProps> = ({ templates, onUse
             setEditingId(null);
             setModalOpen(true);
           }}
-          className="flex-shrink-0 flex items-center gap-1.5 rounded-xl bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 transition-colors shadow-2xs cursor-pointer"
+          className="flex-shrink-0 flex items-center gap-1.5 rounded-[var(--radius-md)] bg-[var(--accent-brand)] px-3 py-1.5 text-xs font-medium text-[var(--accent-brand-fg)] hover:opacity-90 transition-opacity shadow-[var(--shadow-xs)] cursor-pointer"
         >
           <Plus className="h-3.5 w-3.5" />
           <span>新建模板</span>
@@ -128,7 +128,7 @@ export const TemplatesPanel: React.FC<TemplatesPanelProps> = ({ templates, onUse
       </div>
 
       {templates.length === 0 ? (
-        <p className="rounded-xl bg-zinc-50 px-3 py-4 text-center text-[11px] text-zinc-400">
+        <p className="rounded-[var(--radius-lg)] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-5 text-center text-[11px] text-[var(--text-muted)]">
           这里还没有模板。可在智能体详情中将已配置好的 Bot 另存为模板。
         </p>
       ) : (

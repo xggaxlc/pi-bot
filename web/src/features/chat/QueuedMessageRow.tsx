@@ -110,7 +110,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
 
   if (isEditing) {
     return (
-      <div className="rounded-xl border border-zinc-200 bg-white px-2.5 py-1.5 shadow-2xs space-y-1.5">
+      <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-2 shadow-xs space-y-1.5">
         {draftImages.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 pt-0.5">
             {draftImages.map((image, index) => (
@@ -126,7 +126,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
                       src={image.url}
                       alt={image.name}
                       loading="lazy"
-                      className="w-7 h-7 rounded-md object-cover border border-zinc-200 hover:opacity-90 transition-opacity"
+                      className="w-7 h-7 rounded-[var(--radius-xs)] object-cover border border-[var(--border-subtle)] hover:opacity-90 transition-opacity"
                     />
                   </button>
                 </Hint>
@@ -137,7 +137,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
                       e.stopPropagation();
                       handleRemoveDraftImage(image.url);
                     }}
-                    className="absolute -top-1.5 -right-1.5 w-4 h-4 bg-zinc-600 hover:bg-zinc-800 text-white rounded-full flex items-center justify-center shadow-xs transition-colors"
+                    className="absolute -top-1.5 -right-1.5 w-4 h-4 bg-stone-700 hover:bg-stone-900 text-white rounded-full flex items-center justify-center shadow-xs transition-colors"
                     aria-label={`移除图片 ${image.name}`}
                   >
                     <X className="w-2.5 h-2.5" />
@@ -145,7 +145,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
                 </Hint>
               </div>
             ))}
-            <span className="text-[11px] text-zinc-400">点击查看大图，右上角可移除</span>
+            <span className="text-[11px] text-[var(--text-muted)]">点击查看大图，右上角可移除</span>
           </div>
         )}
         <label htmlFor={`queue-edit-${item.id}`} className="sr-only">编辑排队消息</label>
@@ -155,17 +155,17 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
           onChange={(e) => setEditDraft(e.target.value)}
           onKeyDown={handleKeyDown}
           rows={2}
-          className="w-full bg-zinc-50 border border-zinc-200 rounded-lg px-2.5 py-1.5 text-xs text-zinc-800 outline-none resize-y"
+          className="w-full bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-[var(--radius-sm)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none resize-y focus:border-[var(--accent-brand)]"
         />
         {actionError && (
-          <p role="alert" className="px-0.5 text-[11px] text-red-600 break-words">{actionError}</p>
+          <p role="alert" className="px-0.5 text-[11px] text-rose-600 dark:text-rose-400 break-words">{actionError}</p>
         )}
         <div className="flex justify-end gap-1.5">
           <button
             type="button"
             onClick={handleCancelEdit}
             disabled={saving}
-            className="px-2 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-100 rounded-full whitespace-nowrap shrink-0 cursor-pointer"
+            className="px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] rounded-full whitespace-nowrap shrink-0 cursor-pointer"
           >
             取消编辑
           </button>
@@ -173,7 +173,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
             type="button"
             onClick={() => void handleSave()}
             disabled={!editDraft.trim() || saving}
-            className="px-2.5 py-0.5 text-[11px] bg-zinc-900 text-white rounded-full disabled:bg-zinc-200 disabled:text-zinc-400 whitespace-nowrap shrink-0 cursor-pointer"
+            className="px-2.5 py-0.5 text-[11px] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] rounded-full disabled:bg-[var(--bg-surface-2)] disabled:text-[var(--text-muted)] whitespace-nowrap shrink-0 cursor-pointer"
           >
             {saving ? '保存中...' : '保存'}
           </button>
@@ -199,7 +199,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
   const extraImageCount = queueImages.length - shownImages.length;
 
   const row = (
-    <div className="rounded-xl border border-zinc-200/80 bg-white px-2.5 py-1.5 shadow-2xs flex items-center gap-2 text-xs">
+    <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 shadow-xs flex items-center gap-2 text-xs">
       {shownImages.length > 0 && (
         <div className="flex items-center gap-1 flex-shrink-0">
           {shownImages.map((image, imageIndex) => (
@@ -214,7 +214,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
                   src={image.url}
                   alt={image.name}
                   loading="lazy"
-                  className="w-6 h-6 rounded-md object-cover"
+                  className="w-6 h-6 rounded-[var(--radius-xs)] object-cover"
                 />
               </button>
             </Hint>
@@ -225,7 +225,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
                 type="button"
                 onClick={() => onOpenLightbox?.(queueImages, shownImages.length)}
                 aria-label={`查看其余 ${extraImageCount} 张图片`}
-                className="w-6 h-6 rounded-md bg-zinc-100 text-zinc-500 text-[10px] flex items-center justify-center flex-shrink-0 cursor-zoom-in hover:bg-zinc-200 transition-colors"
+                className="w-6 h-6 rounded-[var(--radius-xs)] bg-[var(--bg-surface-2)] text-[var(--text-secondary)] text-[10px] flex items-center justify-center flex-shrink-0 cursor-zoom-in hover:bg-[var(--bg-active)] transition-colors"
               >
                 +{extraImageCount}
               </button>
@@ -235,13 +235,13 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
       )}
 
       {origin === 'bot' && (
-        <span className="shrink-0 text-[11px] text-zinc-400 whitespace-nowrap">
+        <span className="shrink-0 text-[11px] text-[var(--text-muted)] whitespace-nowrap">
           收到 {fromName} 的消息{isSteerMode ? '' : '（排队中）'}
         </span>
       )}
 
       {origin === 'system' ? (
-        <div className="flex-1 min-w-0 px-1 py-0.5 text-xs text-zinc-800 leading-relaxed truncate">
+        <div className="flex-1 min-w-0 px-1 py-0.5 text-xs text-[var(--text-primary)] leading-relaxed truncate">
           {item.text}
         </div>
       ) : (
@@ -250,7 +250,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
             aria-label="查看完整内容"
             type="button"
             onClick={() => onPreviewFullText?.(item)}
-            className="flex-1 min-w-0 -mx-1 px-1 py-0.5 rounded-md text-left text-xs text-zinc-800 leading-relaxed truncate cursor-pointer hover:bg-zinc-50 transition-colors"
+            className="flex-1 min-w-0 -mx-1 px-1 py-0.5 rounded-[var(--radius-xs)] text-left text-xs text-[var(--text-primary)] leading-relaxed truncate cursor-pointer hover:bg-[var(--bg-hover)] transition-colors"
           >
             {item.text}
           </button>
@@ -260,12 +260,12 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
       <div className="flex items-center gap-1 shrink-0">
         {readOnly ? (
           isSteerMode ? (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-50 text-amber-700 border border-amber-200/80 rounded-full text-[11px] whitespace-nowrap shrink-0">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/25 rounded-full text-[11px] whitespace-nowrap shrink-0">
               <Zap className="w-3 h-3 shrink-0" />
               <span>干预中</span>
             </span>
           ) : origin === 'system' ? (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-zinc-100 text-zinc-600 rounded-full text-[11px] whitespace-nowrap shrink-0">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-[var(--bg-surface-2)] text-[var(--text-secondary)] rounded-full text-[11px] whitespace-nowrap shrink-0">
               <Clock className="w-3 h-3 shrink-0" />
               <span>排队中</span>
             </span>
@@ -273,12 +273,12 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
         ) : (
           <>
             {isSteerMode ? (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-50 text-amber-700 border border-amber-200/80 rounded-full text-[11px] whitespace-nowrap shrink-0">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/25 rounded-full text-[11px] whitespace-nowrap shrink-0">
                 <Zap className="w-3 h-3 shrink-0" />
                 <span>干预中</span>
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-zinc-100 text-zinc-600 rounded-full text-[11px] whitespace-nowrap shrink-0">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-[var(--bg-surface-2)] text-[var(--text-secondary)] rounded-full text-[11px] whitespace-nowrap shrink-0">
                 <Clock className="w-3 h-3 shrink-0" />
                 <span>排队中</span>
               </span>
@@ -289,7 +289,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
                 type="button"
                 disabled={pending || !onSaveEdit}
                 onClick={handleStartEdit}
-                className="inline-flex items-center gap-0.5 px-2 py-0.5 text-[11px] text-zinc-500 hover:bg-zinc-100 rounded-full disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-0.5 px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] rounded-full disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Pencil className="w-3 h-3 shrink-0" />
                 <span>编辑</span>
@@ -302,7 +302,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
                   type="button"
                   disabled={pending}
                   onClick={() => onSteerQueue(item.id)}
-                  className="px-2 py-0.5 text-[11px] text-amber-700 hover:bg-amber-50 rounded-full disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="px-2 py-0.5 text-[11px] text-amber-700 dark:text-amber-300 hover:bg-amber-500/10 rounded-full disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   干预
                 </button>
@@ -315,7 +315,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
                   type="button"
                   disabled={pending}
                   onClick={() => void handleInterrupt()}
-                  className="px-2 py-0.5 text-[11px] text-amber-800 hover:bg-amber-50 rounded-full disabled:opacity-40 font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                  className="px-2 py-0.5 text-[11px] text-amber-800 dark:text-amber-200 hover:bg-amber-500/10 rounded-full disabled:opacity-40 font-medium whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   打断
                 </button>
@@ -328,7 +328,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
                   type="button"
                   disabled={pending}
                   onClick={() => onCancelQueue(item.id)}
-                  className="inline-flex items-center px-1.5 py-0.5 text-[11px] text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 rounded-full disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] rounded-full disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <X className="w-3 h-3 shrink-0" />
                   <span className="sr-only">取消</span>
@@ -345,7 +345,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
   return (
     <div className="space-y-1">
       {row}
-      <p role="alert" className="px-2.5 text-[11px] text-red-600 break-words">{actionError}</p>
+      <p role="alert" className="px-2.5 text-[11px] text-rose-600 dark:text-rose-400 break-words">{actionError}</p>
     </div>
   );
 });

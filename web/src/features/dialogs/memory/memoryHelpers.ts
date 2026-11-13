@@ -43,19 +43,52 @@ export function formatEventTime(ts: number): string {
 }
 
 export function opLabel(op: string): { label: string; tone: string } {
-  if (op === 'add') return { label: '新增条目', tone: 'bg-emerald-50 text-emerald-700 border-emerald-200/70' };
-  if (op === 'replace') return { label: '合并替换', tone: 'bg-blue-50 text-blue-700 border-blue-200/70' };
-  if (op === 'remove') return { label: '删除条目', tone: 'bg-rose-50 text-rose-700 border-rose-200/70' };
-  if (op === 'edit') return { label: '整篇保存', tone: 'bg-amber-50 text-amber-700 border-amber-200/70' };
-  if (op === 'undo') return { label: '撤销恢复', tone: 'bg-zinc-100 text-zinc-700 border-zinc-200' };
-  if (op === 'search') return { label: '检索审计', tone: 'bg-zinc-100 text-zinc-500 border-zinc-200/70' };
+  if (op === 'add')
+    return {
+      label: '新增条目',
+      tone: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20',
+    };
+  if (op === 'replace')
+    return {
+      label: '合并替换',
+      tone: 'bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-500/20',
+    };
+  if (op === 'remove')
+    return {
+      label: '删除条目',
+      tone: 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/20',
+    };
+  if (op === 'edit')
+    return {
+      label: '整篇保存',
+      tone: 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/20',
+    };
+  if (op === 'undo')
+    return {
+      label: '撤销恢复',
+      tone: 'bg-[var(--bg-surface-2)] text-[var(--text-primary)] border-[var(--border-subtle)]',
+    };
+  if (op === 'search')
+    return {
+      label: '检索审计',
+      tone: 'bg-[var(--bg-surface-2)] text-[var(--text-muted)] border-[var(--border-subtle)]',
+    };
   if (op.startsWith('topic-delete:')) {
-    return { label: `删除主题 ${op.slice('topic-delete:'.length)}`, tone: 'bg-rose-50 text-rose-700 border-rose-200/70' };
+    return {
+      label: `删除主题 ${op.slice('topic-delete:'.length)}`,
+      tone: 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/20',
+    };
   }
   if (op.startsWith('topic:')) {
-    return { label: `写入主题 ${op.slice('topic:'.length)}`, tone: 'bg-indigo-50 text-indigo-700 border-indigo-200/70' };
+    return {
+      label: `写入主题 ${op.slice('topic:'.length)}`,
+      tone: 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/20',
+    };
   }
-  return { label: op, tone: 'bg-zinc-100 text-zinc-600 border-zinc-200' };
+  return {
+    label: op,
+    tone: 'bg-[var(--bg-surface-2)] text-[var(--text-secondary)] border-[var(--border-subtle)]',
+  };
 }
 
 export function sourceLabel(source: string): string {

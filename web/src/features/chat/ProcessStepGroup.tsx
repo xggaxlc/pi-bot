@@ -15,31 +15,31 @@ function ToolStepIcon({ toolName }: { toolName?: string }) {
   switch (toolName) {
     case 'bash':
     case 'powershell':
-      return <Terminal className="w-3.5 h-3.5 text-zinc-400 flex-shrink-0" />;
+      return <Terminal className="w-3.5 h-3.5 text-[var(--text-muted)] flex-shrink-0" />;
     case 'read':
     case 'read_file':
     case 'write':
     case 'edit':
     case 'list_dir':
-      return <FileText className="w-3.5 h-3.5 text-zinc-400 flex-shrink-0" />;
+      return <FileText className="w-3.5 h-3.5 text-[var(--text-muted)] flex-shrink-0" />;
     case 'web_search':
     case 'web_fetch':
-      return <Globe className="w-3.5 h-3.5 text-zinc-400 flex-shrink-0" />;
+      return <Globe className="w-3.5 h-3.5 text-[var(--text-muted)] flex-shrink-0" />;
     default:
-      return <Wrench className="w-3.5 h-3.5 text-zinc-400 flex-shrink-0" />;
+      return <Wrench className="w-3.5 h-3.5 text-[var(--text-muted)] flex-shrink-0" />;
   }
 }
 
 function StatusTag({ failed }: { failed?: boolean }) {
   if (failed) {
     return (
-      <span className="inline-flex items-center text-[10px] text-red-600 bg-red-50 px-1.5 py-0.2 rounded font-normal flex-shrink-0">
+      <span className="inline-flex items-center text-[10px] text-rose-700 dark:text-rose-300 bg-rose-500/10 border border-rose-500/20 px-1.5 py-0.5 rounded-[var(--radius-xs)] font-medium leading-none flex-shrink-0">
         失败
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center text-[10px] text-emerald-600 bg-emerald-50 px-1.5 py-0.2 rounded font-normal flex-shrink-0">
+    <span className="inline-flex items-center text-[10px] text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 px-1.5 py-0.5 rounded-[var(--radius-xs)] font-medium leading-none flex-shrink-0">
       完成
     </span>
   );
@@ -49,25 +49,31 @@ function ToolDetailRow({ item }: { item: ProcessGroupItem }) {
   const [detailOpen, setDetailOpen] = useState(false);
 
   return (
-    <div className="min-w-0">
+    <div className="min-w-0 relative pl-3">
+      <span
+        aria-hidden="true"
+        className={`absolute left-[-5px] top-[11px] w-2 h-2 rounded-full border border-[var(--bg-surface)] ${
+          item.failed ? 'bg-rose-500' : 'bg-[var(--border-strong)]'
+        }`}
+      />
       <button
         type="button"
         onClick={() => setDetailOpen((prev) => !prev)}
-        className="w-full flex items-center justify-between gap-2 py-1 px-2 -ml-2 rounded-md hover:bg-zinc-100/80 transition-colors text-left cursor-pointer"
+        className="w-full flex items-center justify-between gap-2 py-1 px-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] transition-colors text-left cursor-pointer"
       >
-        <div className="flex items-center gap-1.5 min-w-0 text-xs text-zinc-600">
+        <div className="flex items-center gap-1.5 min-w-0 text-xs text-[var(--text-secondary)]">
           <ToolStepIcon toolName={item.toolName} />
-          <span className="font-medium truncate">{getToolLabel(item.toolName)}</span>
+          <span className="font-medium text-[var(--text-primary)] truncate">{getToolLabel(item.toolName)}</span>
           <StatusTag failed={item.failed} />
         </div>
-        <span className="inline-flex items-center gap-0.5 text-[11px] text-zinc-400 flex-shrink-0">
+        <span className="inline-flex items-center gap-0.5 text-[11px] text-[var(--text-muted)] flex-shrink-0">
           <span>{detailOpen ? '收起' : '详情'}</span>
           {detailOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
         </span>
       </button>
 
       {detailOpen && (
-        <div className="mt-1 p-2.5 rounded-lg bg-zinc-900 text-zinc-300 font-mono text-[11px] leading-relaxed max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
+        <div className="mt-1 p-2.5 rounded-[var(--radius-md)] bg-[#191816] text-stone-300 border border-[var(--border-subtle)] font-mono text-[11px] leading-relaxed max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
           {item.text}
         </div>
       )}
@@ -91,7 +97,7 @@ export interface ProcessStepGroupProps {
 }
 
 /**
- * 时间线上的「中间过程折叠组」：把连续的 thinking-only 回合与工具调用收拢为一行轻量摘要，
+ * 时间线上的「中间过程折叠组」：把连续的 thinking-only 回合与工具调用收拢为一行轻量时间线轨道摘要，
  * 避免每个中间步骤单独占一个头像气泡或厚重卡片。
  */
 export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({ group }) => {
@@ -103,15 +109,15 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({ group }) => 
 
   const renderLeadIcon = () => {
     if (group.failedCount > 0) {
-      return <AlertCircle className="w-3.5 h-3.5 text-red-500 flex-shrink-0" />;
+      return <AlertCircle className="w-3.5 h-3.5 text-rose-500 flex-shrink-0" />;
     }
     if (isSingleTool) {
       return <ToolStepIcon toolName={singleItem.toolName} />;
     }
     if (group.toolCount > 0) {
-      return <Wrench className="w-3.5 h-3.5 text-zinc-400 flex-shrink-0" />;
+      return <Wrench className="w-3.5 h-3.5 text-[var(--text-muted)] flex-shrink-0" />;
     }
-    return <Sparkles className="w-3.5 h-3.5 text-amber-500/80 flex-shrink-0" />;
+    return <Sparkles className="w-3.5 h-3.5 text-amber-500/90 flex-shrink-0" />;
   };
 
   const toolPreview =
@@ -124,57 +130,61 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({ group }) => 
       <button
         type="button"
         onClick={() => setOpen((prev) => !prev)}
-        className="inline-flex items-center gap-1.5 max-w-full py-1 px-2 -ml-2 rounded-lg text-xs text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100/80 transition-colors cursor-pointer text-left"
+        className="inline-flex items-center gap-1.5 max-w-full py-1 px-2.5 -ml-2 rounded-[var(--radius-sm)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer text-left"
       >
         {renderLeadIcon()}
         {isSingleTool ? (
           <>
-            <span className="font-medium text-zinc-600 truncate">
+            <span className="font-medium text-[var(--text-secondary)] truncate">
               {getToolLabel(singleItem.toolName)}
             </span>
             <StatusTag failed={singleItem.failed} />
           </>
         ) : isSingleThinking ? (
-          <span className="font-medium text-zinc-600 truncate">已完成深度思考</span>
+          <span className="font-medium text-[var(--text-secondary)] truncate">已完成深度思考</span>
         ) : (
           <>
-            <span className="font-medium text-zinc-600 truncate">
+            <span className="font-medium text-[var(--text-secondary)] truncate">
               {formatGroupSummary(group)}
               {toolPreview && (
-                <span className="font-normal text-zinc-400">{toolPreview}</span>
+                <span className="font-normal text-[var(--text-muted)]">{toolPreview}</span>
               )}
             </span>
             {group.failedCount > 0 && (
-              <span className="inline-flex items-center text-[10px] text-red-600 bg-red-50 px-1.5 py-0.2 rounded font-normal flex-shrink-0">
+              <span className="inline-flex items-center text-[10px] text-rose-700 dark:text-rose-300 bg-rose-500/10 border border-rose-500/20 px-1.5 py-0.5 rounded-[var(--radius-xs)] font-medium leading-none flex-shrink-0">
                 {group.failedCount} 项失败
               </span>
             )}
           </>
         )}
-        <span className="inline-flex items-center gap-0.5 text-[11px] text-zinc-400 flex-shrink-0 ml-0.5">
+        <span className="inline-flex items-center gap-0.5 text-[11px] text-[var(--text-muted)] flex-shrink-0 ml-0.5">
           {open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
         </span>
       </button>
 
       {open && (
-        <div className="mt-1 ml-1.5 pl-3 border-l-2 border-zinc-200/80 max-w-2xl space-y-1.5">
+        <div className="mt-1 ml-1.5 pl-3 border-l border-[var(--border-strong)] max-w-2xl space-y-1.5">
           {isSingleTool ? (
-            <div className="p-2.5 rounded-lg bg-zinc-900 text-zinc-300 font-mono text-[11px] leading-relaxed max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
+            <div className="p-2.5 rounded-[var(--radius-md)] bg-[#191816] text-stone-300 border border-[var(--border-subtle)] font-mono text-[11px] leading-relaxed max-h-56 overflow-auto whitespace-pre-wrap break-all select-text">
               {singleItem.text}
             </div>
           ) : isSingleThinking ? (
-            <div className="py-1 text-xs text-zinc-500 whitespace-pre-wrap [overflow-wrap:anywhere] font-mono max-h-56 overflow-y-auto select-text">
+            <div className="py-1 text-xs text-[var(--text-secondary)] whitespace-pre-wrap [overflow-wrap:anywhere] font-mono max-h-56 overflow-y-auto select-text">
               {singleItem.text}
             </div>
           ) : (
             group.items.map((item) =>
               item.kind === 'thinking' ? (
-                <div key={item.key} className="py-1 space-y-0.5">
-                  <div className="flex items-center gap-1 text-[11px] text-zinc-400">
-                    <Sparkles className="w-3 h-3 text-amber-500/80" />
+                <div key={item.key} className="py-1 pl-3 relative space-y-0.5">
+                  <span
+                    aria-hidden="true"
+                    className="absolute left-[-5px] top-[9px] w-2 h-2 rounded-full bg-amber-500/80 border border-[var(--bg-surface)]"
+                  />
+                  <div className="flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
+                    <Sparkles className="w-3 h-3 text-amber-500/90" />
                     <span>思考过程</span>
                   </div>
-                  <div className="text-xs text-zinc-500 whitespace-pre-wrap [overflow-wrap:anywhere] font-mono max-h-48 overflow-y-auto select-text">
+                  <div className="text-xs text-[var(--text-secondary)] whitespace-pre-wrap [overflow-wrap:anywhere] font-mono max-h-48 overflow-y-auto select-text">
                     {item.text}
                   </div>
                 </div>

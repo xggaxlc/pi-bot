@@ -17,7 +17,7 @@ export interface MessageBubbleRowProps {
   onOpenLightbox?: (options: { entryId?: string; images?: ThreadAttachment[]; index: number }) => void;
 }
 
-/** 常规用户 / Bot 气泡行（含附件、思考、模型报错与复制按钮）。 */
+/** 常规用户（暖调右侧胶囊） / Bot（无框编辑流）消息行。 */
 export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
   entry,
   displayTs,
@@ -30,49 +30,69 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
   const isUser = entry.role === 'user';
   const isAssistantError = !isUser && Boolean(entry.error);
   const displayText = entry.text;
-  // 只推理、正文为空（或只有 toolCall）的 assistant 条目也要出气泡：否则思考卡片没处渲染，
-  // 这正是结构化 thinking 在 UI 里完全消失的原因。showThinking=false 时不为此破例。
+  // 只推理、正文为空（或只有 toolCall）的 assistant 条目也要出内容：否则思考卡片没处渲染。
+  // showThinking=false 时不为此破例。
   const hasThinking = !isUser && showThinking && Boolean(entry.thinking);
+  const formattedTs = displayTs > 0 ? formatEntryTimestamp(displayTs) : '刚刚';
 
-  return (
-    <div className={`group flex items-start gap-3 ${isUser ? 'flex-row-reverse' : 'flex-row'}`}>
-      <div className="mt-1 select-none">
-        {isUser ? (
-          <div className="w-8 h-8 rounded-full bg-zinc-900 text-white flex items-center justify-center font-bold text-xs shadow-2xs">
-            U
-          </div>
-        ) : (
-          <BotAvatarIcon
-            avatar={activeBot?.avatar}
-            name={activeBot?.name || 'Bot'}
-            size="md"
-          />
-        )}
-      </div>
-
-      <div
-        className={`flex-1 min-w-0 max-w-[92%] sm:max-w-[85%] space-y-1 ${
-          isUser ? 'items-end' : 'items-start'
-        }`}
-      >
-        <div
-          className={`flex items-center gap-1.5 text-[11px] text-zinc-400 select-none ${
-            isUser ? 'justify-end pr-1' : 'justify-start pl-1'
-          }`}
-        >
-          <span className="font-semibold text-zinc-700">
-            {isUser ? '你' : activeBot?.name || '智能体'}
-          </span>
+  if (isUser) {
+    return (
+      <div className="group flex flex-col items-end gap-1.5">
+        <div className="flex items-center gap-1.5 pr-1 text-[11px] text-[var(--text-muted)] select-none">
+          <span className="font-medium text-[var(--text-secondary)]">你</span>
           <span className="text-[10px]">·</span>
-          <span className="tabular-nums">
-            {displayTs > 0 ? formatEntryTimestamp(displayTs) : '刚刚'}
-          </span>
+          <span className="tabular-nums">{formattedTs}</span>
         </div>
 
         {entry.attachments && entry.attachments.length > 0 && (
           <AttachmentList
             attachments={entry.attachments}
-            align={isUser ? 'end' : 'start'}
+            align="end"
+            entryId={entry.id}
+            conversationId={entry.conversationId}
+            deletable={false}
+            onOpenLightbox={onOpenLightbox}
+            className="max-w-[min(85%,600px)]"
+          />
+        )}
+
+        {displayText ? (
+          <div className="flex flex-col items-end max-w-[min(85%,600px)]">
+            <div className="min-w-0 max-w-full px-4 py-2.5 rounded-[var(--radius-xl)] rounded-tr-[var(--radius-xs)] bg-[var(--bg-user-bubble)] text-[var(--text-user-bubble,var(--text-primary))] border border-[var(--border-subtle)] shadow-xs whitespace-pre-wrap text-[14px] leading-[1.6] break-words font-sans select-text">
+              {displayText}
+            </div>
+            <div className="flex items-center pt-1 px-0.5 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity justify-end">
+              <MessageCopyButton text={displayText} isBot={false} />
+            </div>
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  return (
+    <div className="group flex items-start gap-3">
+      <div className="mt-0.5 select-none shrink-0">
+        <BotAvatarIcon
+          avatar={activeBot?.avatar}
+          name={activeBot?.name || 'Bot'}
+          size="md"
+        />
+      </div>
+
+      <div className="flex-1 min-w-0 max-w-[760px] space-y-1.5">
+        <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] select-none">
+          <span className="font-semibold text-[var(--text-primary)]">
+            {activeBot?.name || '智能体'}
+          </span>
+          <span className="text-[10px]">·</span>
+          <span className="tabular-nums">{formattedTs}</span>
+        </div>
+
+        {entry.attachments && entry.attachments.length > 0 && (
+          <AttachmentList
+            attachments={entry.attachments}
+            align="start"
             entryId={entry.id}
             conversationId={entry.conversationId}
             deletable={entry.role === 'bot-file'}
@@ -83,48 +103,35 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
 
         {isAssistantError ? (
           <div className="flex flex-col items-start w-full">
-            <div className="min-w-0 max-w-full p-3.5 rounded-2xl bg-rose-50/90 border border-rose-200/80 text-rose-950 rounded-tl-xs shadow-2xs space-y-2">
-              <div className="flex items-center gap-2 text-xs font-semibold text-rose-800">
+            <div className="min-w-0 max-w-full p-3.5 rounded-[var(--radius-lg)] bg-rose-500/10 border border-rose-500/25 text-rose-900 dark:text-rose-200 space-y-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-rose-700 dark:text-rose-300">
                 <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
                 <span>模型调用失败</span>
               </div>
-              <div className="text-xs text-rose-700/90 font-mono whitespace-pre-wrap break-words bg-rose-100/50 p-2.5 rounded-xl border border-rose-200/50">
+              <div className="text-xs text-rose-800 dark:text-rose-200 font-mono whitespace-pre-wrap break-words bg-rose-500/10 p-2.5 rounded-[var(--radius-md)] border border-rose-500/20">
                 {entry.error || entry.text || '模型响应异常，未返回有效输出'}
               </div>
             </div>
-            <div className="flex items-center pt-0.5 px-0.5 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity justify-start">
+            <div className="flex items-center pt-1 px-0.5 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity justify-start">
               <MessageCopyButton text={entry.error || entry.text} isBot={true} />
             </div>
           </div>
         ) : (displayText || hasThinking) ? (
-          <div className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
-            <div
-              className={`min-w-0 max-w-full p-4 rounded-2xl ${
-                isUser
-                  ? 'bg-zinc-900 text-white rounded-tr-xs shadow-2xs whitespace-pre-wrap text-sm leading-relaxed break-words font-sans select-text selection:bg-blue-600/50 selection:text-white'
-                  : 'bg-[#f4f4f6] text-zinc-900 rounded-tl-xs shadow-2xs'
-              }`}
-            >
-              {isUser ? (
-                displayText
-              ) : (
-                <MessageRenderer
-                  content={entry.text}
-                  thinking={entry.thinking}
-                  allBots={allBots}
-                  onSelectBot={onSelectBot}
-                  showThinking={showThinking}
-                />
-              )}
+          <div className="flex flex-col items-start w-full min-w-0">
+            {/* Editorial borderless document stream */}
+            <div className="w-full min-w-0 text-[14.5px] leading-[1.65] text-[var(--text-primary)]">
+              <MessageRenderer
+                content={entry.text}
+                thinking={entry.thinking}
+                allBots={allBots}
+                onSelectBot={onSelectBot}
+                showThinking={showThinking}
+              />
             </div>
 
             {displayText && (
-              <div
-                className={`flex items-center pt-0.5 px-0.5 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity ${
-                  isUser ? 'justify-end' : 'justify-start'
-                }`}
-              >
-                <MessageCopyButton text={displayText} isBot={!isUser} />
+              <div className="flex items-center pt-1.5 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity justify-start">
+                <MessageCopyButton text={displayText} isBot={true} />
               </div>
             )}
           </div>

@@ -12,7 +12,10 @@ const QueuedMessageRow = lazy(() =>
 
 /** 排队行 chunk 没到时占位：与 `QueuedMessageRow` 的根节点同高（`py-1.5` + 一行文字），不跳版。 */
 const QueuedRowSkeleton: React.FC = () => (
-  <div className="h-8 animate-pulse rounded-xl border border-zinc-200/80 bg-zinc-100/70" aria-hidden="true" />
+  <div
+    className="h-8 animate-pulse rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]"
+    aria-hidden="true"
+  />
 );
 
 export interface QueuedMessagesPanelProps {
@@ -53,7 +56,7 @@ export const QueuedMessagesPanel: React.FC<QueuedMessagesPanelProps> = ({
   return (
     <div className="mb-2 space-y-1.5">
       {hasMultiQueue && expanded && (
-        <div className="flex items-center justify-between px-1 text-[11px] text-zinc-500 font-medium select-none">
+        <div className="flex items-center justify-between px-1 text-[11px] text-[var(--text-secondary)] font-medium select-none">
           <span className="flex items-center gap-1.5">
             <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
             <span>待处理队列（共 {queue.length} 条）</span>
@@ -61,7 +64,7 @@ export const QueuedMessagesPanel: React.FC<QueuedMessagesPanelProps> = ({
           <button
             type="button"
             onClick={() => onExpandedChange(false)}
-            className="inline-flex items-center gap-1 text-[11px] text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 px-2 py-0.5 rounded-md transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+            className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] px-2 py-0.5 rounded-[var(--radius-xs)] transition-colors cursor-pointer shrink-0 whitespace-nowrap"
           >
             <span>收起</span>
             <ChevronUp className="w-3 h-3 shrink-0" />
@@ -73,13 +76,13 @@ export const QueuedMessagesPanel: React.FC<QueuedMessagesPanelProps> = ({
         <button
           type="button"
           onClick={() => onExpandedChange(true)}
-          className="w-full py-1 px-2.5 rounded-xl bg-zinc-100/90 hover:bg-zinc-200/80 text-zinc-600 border border-zinc-200/60 text-[11px] font-medium flex items-center justify-between transition-colors cursor-pointer shadow-2xs select-none"
+          className="w-full py-1.5 px-3 rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] hover:bg-[var(--bg-active)] text-[var(--text-secondary)] border border-[var(--border-subtle)] text-[11px] font-medium flex items-center justify-between transition-colors cursor-pointer shadow-xs select-none"
         >
           <span className="flex items-center gap-1.5 whitespace-nowrap shrink-0">
             <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse shrink-0" />
             <span>↑ 还有 {hiddenCount} 条排队中</span>
           </span>
-          <span className="inline-flex items-center gap-0.5 text-zinc-500 hover:text-zinc-800 whitespace-nowrap shrink-0">
+          <span className="inline-flex items-center gap-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] whitespace-nowrap shrink-0">
             <span>点击展开</span>
             <ChevronDown className="w-3 h-3 shrink-0" />
           </span>

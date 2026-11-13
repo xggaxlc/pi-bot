@@ -78,15 +78,15 @@ export const SettingControl: React.FC<SettingControlProps> = ({
     <div className="flex items-start justify-between gap-3 py-0.5">
       <div className="min-w-0 flex-1 pr-2">
         <div className="flex items-center gap-1.5 flex-wrap">
-          <label htmlFor={id} className="text-xs font-medium text-zinc-700">
+          <label htmlFor={id} className="text-xs font-medium text-[var(--text-primary)]">
             {spec.label}
           </label>
           {overridden && (
-            <span className="rounded bg-zinc-100 px-1 text-[10px] text-zinc-500 align-middle">已改过</span>
+            <span className="rounded bg-[var(--accent-brand-soft)] px-1.5 py-0.5 text-[10px] text-[var(--accent-brand)] font-medium align-middle">已改过</span>
           )}
         </div>
-        {spec.hint && <p className="mt-0.5 text-[11px] text-zinc-400 leading-snug">{spec.hint}</p>}
-        {!spec.overridable && <p className="mt-0.5 text-[10.5px] text-zinc-400">不可按 Bot 覆盖</p>}
+        {spec.hint && <p className="mt-0.5 text-[11px] text-[var(--text-muted)] leading-snug">{spec.hint}</p>}
+        {!spec.overridable && <p className="mt-0.5 text-[10.5px] text-[var(--text-muted)]">不可按 Bot 覆盖</p>}
       </div>
 
       {spec.type === 'boolean' ? (
@@ -98,7 +98,7 @@ export const SettingControl: React.FC<SettingControlProps> = ({
           disabled={disabled}
           onClick={() => onChange(draft !== true)}
           className={`relative flex-shrink-0 w-9 h-5 rounded-full transition-colors cursor-pointer disabled:cursor-not-allowed mt-0.5 ${
-            draft === true ? 'bg-emerald-500' : 'bg-zinc-300'
+            draft === true ? 'bg-emerald-500' : 'bg-[var(--border-strong)]'
           }`}
         >
           <span
@@ -114,7 +114,7 @@ export const SettingControl: React.FC<SettingControlProps> = ({
           value={String(draft ?? '')}
           disabled={disabled}
           onChange={(e) => onChange(e.target.value)}
-          className="h-8 w-44 flex-shrink-0 px-2.5 py-1.5 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 outline-none transition-colors focus:border-zinc-400 disabled:bg-zinc-50"
+          className="h-8 w-44 flex-shrink-0 px-2.5 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--border-strong)] disabled:opacity-60"
         />
       ) : (
         <div className="relative flex-shrink-0">
@@ -128,12 +128,12 @@ export const SettingControl: React.FC<SettingControlProps> = ({
             step={1}
             disabled={disabled}
             onChange={(e) => onChange(e.target.value)}
-            className={`h-8 w-28 px-2.5 py-1.5 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 outline-none text-right tabular-nums transition-colors focus:border-zinc-400 disabled:bg-zinc-50 ${
+            className={`h-8 w-28 px-2.5 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none text-right tabular-nums transition-colors focus:border-[var(--border-strong)] disabled:opacity-60 ${
               spec.unit ? 'pr-8' : ''
             }`}
           />
           {spec.unit && (
-            <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10.5px] text-zinc-400 pointer-events-none select-none">
+            <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10.5px] text-[var(--text-muted)] pointer-events-none select-none">
               {spec.unit}
             </span>
           )}

@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import * as Dialog from '@radix-ui/react-dialog';
-import { AlertCircle, X, Bot, Palette, ChevronDown } from 'lucide-react';
+import { AlertCircle, Bot, Palette, ChevronDown } from 'lucide-react';
 import { BotAvatar, BotTemplateSummary, BotTemplateDetail } from '../types';
 import { api } from '../lib/api';
 import { AvatarColorPicker } from './AvatarColorPicker';
 import { DEFAULT_BOT_COLOR, DEFAULT_BOT_ICON } from '../lib/botIcons';
+import { DialogShell } from '../ui/DialogShell';
+import { Button } from '../ui/Button';
 
 interface CreateBotModalProps {
   open: boolean;
@@ -118,136 +119,128 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
   };
 
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 animate-in fade-in" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[90vw] max-w-[480px] max-h-[90vh] max-h-[90dvh] bg-white rounded-2xl shadow-xl z-50 flex flex-col overflow-hidden border border-zinc-200 outline-none overscroll-contain">
-          <div className="flex items-center justify-between px-4 sm:px-6 pt-4 sm:pt-5 pb-3 sm:pb-4 border-b border-zinc-100 flex-shrink-0">
-            <Dialog.Title className="text-base font-bold text-zinc-900 flex items-center gap-2">
-              <Bot className="w-5 h-5 text-emerald-600" />
-              <span>新建智能体 (Bot)</span>
-            </Dialog.Title>
-            <Dialog.Close asChild>
-              <button
-                type="button"
-                className="rounded-full p-1.5 text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors"
-                aria-label="关闭"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </Dialog.Close>
+    <DialogShell
+      open={open}
+      onOpenChange={onOpenChange}
+      maxWidthClassName="max-w-[480px]"
+      contentClassName="max-h-[90dvh] flex flex-col overflow-hidden overscroll-contain max-sm:top-auto max-sm:bottom-0 max-sm:left-0 max-sm:right-0 max-sm:translate-x-0 max-sm:translate-y-0 max-sm:w-full max-sm:max-w-none max-sm:rounded-t-2xl max-sm:rounded-b-none max-sm:animate-sheet-bottom"
+      title={
+        <span className="flex items-center gap-2">
+          <Bot className="w-5 h-5 text-[var(--accent-brand)]" />
+          <span>新建智能体 (Bot)</span>
+        </span>
+      }
+      footer={
+        <>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => onOpenChange(false)}
+          >
+            取消
+          </Button>
+          <Button
+            type="submit"
+            form="create-bot-form"
+            variant="primary"
+            size="sm"
+            loading={loading}
+            disabled={!name.trim()}
+          >
+            {loading ? '创建中…' : '立即创建'}
+          </Button>
+        </>
+      }
+    >
+      <form id="create-bot-form" onSubmit={handleSubmit} className="space-y-4 text-xs pb-4">
+        <div>
+          <label className="block font-semibold text-[var(--text-primary)] mb-1">从模板开始</label>
+          <div className="relative">
+            <select
+              value={templateId}
+              onChange={(e) => void handleSelectTemplate(e.target.value)}
+              className="w-full h-9 appearance-none px-3 py-1.5 pr-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
+            >
+              <option value="">空白 Bot</option>
+              {templates.map((template) => (
+                <option key={template.id} value={template.id}>
+                  {template.name}（{template.title || template.id}）
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           </div>
+          <p className="mt-1 text-[10.5px] leading-relaxed text-[var(--text-muted)]">
+            选择模板会自动预填名称、头像与人设，你可以在创建前任意修改。
+          </p>
+        </div>
 
-          <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            <div className="flex-1 min-h-0 px-4 sm:px-6 pt-4 pb-12 space-y-4 text-xs overflow-y-auto overscroll-contain">
-            <div>
-              <label className="block font-semibold text-zinc-700 mb-1">从模板开始</label>
-              <div className="relative">
-                <select
-                  value={templateId}
-                  onChange={(e) => void handleSelectTemplate(e.target.value)}
-                  className="w-full h-8 appearance-none px-2.5 py-1.5 pr-8 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 outline-none focus:border-zinc-400 cursor-pointer hover:border-zinc-300 transition-colors"
-                >
-                  <option value="">空白 Bot</option>
-                  {templates.map((template) => (
-                    <option key={template.id} value={template.id}>
-                      {template.name}（{template.title || template.id}）
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown className="w-3.5 h-3.5 text-zinc-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              </div>
-              <p className="mt-1 text-[10.5px] leading-relaxed text-zinc-400">
-                选择模板会自动预填名称、头像与人设，你可以在创建前任意修改。
-              </p>
-            </div>
+        <div>
+          <label className="block font-semibold text-[var(--text-primary)] mb-1">Bot 名字</label>
+          <input
+            type="text"
+            required
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="例如：VPS、运维助手、代码评审员…"
+            className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:border-[var(--border-strong)] focus:ring-2 focus:ring-[var(--border-subtle)] outline-none text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors"
+          />
+        </div>
 
-            <div>
-              <label className="block font-semibold text-zinc-700 mb-1">Bot 名字</label>
-              <input
-                type="text"
-                required
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="例如：VPS、运维助手、代码评审员…"
-                className="w-full px-3 py-2 rounded-xl border border-zinc-200 bg-zinc-50 focus:bg-white focus:border-zinc-400 outline-none text-zinc-800"
-              />
-            </div>
+        <div>
+          <label className="block font-semibold text-[var(--text-primary)] mb-1">归属分组</label>
+          <div className="relative">
+            <select
+              value={group}
+              onChange={(e) => setGroup(e.target.value)}
+              className="w-full h-9 appearance-none px-3 py-1.5 pr-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
+            >
+              <option value="">未分组</option>
+              {groups.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          </div>
+        </div>
 
-            <div>
-              <label className="block font-semibold text-zinc-700 mb-1">归属分组</label>
-              <div className="relative">
-                <select
-                  value={group}
-                  onChange={(e) => setGroup(e.target.value)}
-                  className="w-full h-8 appearance-none px-2.5 py-1.5 pr-8 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 outline-none focus:border-zinc-400 cursor-pointer hover:border-zinc-300 transition-colors"
-                >
-                  <option value="">未分组</option>
-                  {groups.map((g) => (
-                    <option key={g.id} value={g.id}>
-                      {g.name}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown className="w-3.5 h-3.5 text-zinc-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              </div>
-            </div>
+        {/* 头像与主题色 */}
+        <div>
+          <label className="block font-semibold text-[var(--text-primary)] mb-1.5 flex items-center gap-1.5">
+            <Palette className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+            <span>头像与主题色</span>
+          </label>
+          <AvatarColorPicker
+            icon={icon}
+            color={color}
+            botName={name}
+            onChangeIcon={setIcon}
+            onChangeColor={setColor}
+          />
+        </div>
 
-            {/* 头像与主题色 */}
-            <div>
-              <label className="block font-semibold text-zinc-700 mb-1.5 flex items-center gap-1.5">
-                <Palette className="w-3.5 h-3.5 text-zinc-500" />
-                <span>头像与主题色</span>
-              </label>
-              <AvatarColorPicker
-                icon={icon}
-                color={color}
-                botName={name}
-                onChangeIcon={setIcon}
-                onChangeColor={setColor}
-              />
-            </div>
+        {/* 人设编辑 */}
+        <div>
+          <label className="block font-semibold text-[var(--text-primary)] mb-1">人设（SOUL.md）</label>
+          <textarea
+            value={soul}
+            onChange={(e) => setSoul(e.target.value)}
+            rows={5}
+            placeholder="定义 Bot 的人设、目标与行为准则（留空则生成默认介绍）"
+            className="box-border w-full p-3 pb-6 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus:border-[var(--border-strong)] focus:ring-2 focus:ring-[var(--border-subtle)] outline-none text-[var(--text-primary)] placeholder:text-[var(--text-muted)] text-xs leading-relaxed h-44 sm:h-52 resize-none transition-colors"
+          />
+        </div>
 
-            {/* 人设编辑 */}
-            <div>
-              <label className="block font-semibold text-zinc-700 mb-1">人设（SOUL.md）</label>
-              <textarea
-                value={soul}
-                onChange={(e) => setSoul(e.target.value)}
-                rows={5}
-                placeholder="定义 Bot 的人设、目标与行为准则（留空则生成默认介绍）"
-                className="box-border w-full p-3 pb-6 rounded-xl border border-zinc-200 bg-zinc-50 focus:bg-white focus:border-zinc-400 outline-none text-zinc-800 text-xs leading-relaxed h-44 sm:h-52 resize-none"
-              />
-            </div>
-
-            {error && (
-              <p className="flex items-start gap-1.5 rounded-xl bg-red-50 px-3 py-2 text-[11.5px] text-red-600">
-                <AlertCircle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
-                <span>{error}</span>
-              </p>
-            )}
-            </div>
-
-            <div className="flex-shrink-0 px-4 sm:px-6 py-3 sm:py-3.5 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] border-t border-zinc-100 bg-[#fafafa] flex items-center justify-end gap-2">
-              <Dialog.Close asChild>
-                <button
-                  type="button"
-                  className="px-4 py-2 rounded-xl border border-zinc-200 text-zinc-600 hover:bg-zinc-100 text-xs font-medium cursor-pointer"
-                >
-                  取消
-                </button>
-              </Dialog.Close>
-              <button
-                type="submit"
-                disabled={loading || !name.trim()}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors disabled:opacity-50 cursor-pointer"
-              >
-                {loading ? '创建中…' : '立即创建'}
-              </button>
-            </div>
-          </form>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+        {error && (
+          <p role="alert" className="flex items-start gap-1.5 rounded-xl bg-rose-500/10 border border-rose-500/20 px-3 py-2 text-[11.5px] text-rose-600 dark:text-rose-400">
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
+            <span>{error}</span>
+          </p>
+        )}
+      </form>
+    </DialogShell>
   );
 };
