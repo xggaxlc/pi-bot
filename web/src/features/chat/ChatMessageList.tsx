@@ -300,6 +300,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
     workCards,
     reportStacks,
     processGroups,
+    showThinking,
   });
 
   const findTaskForEntry = (entry: ThreadEntry): BoardTask | undefined => {
@@ -392,6 +393,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
             !rows.slice(idx + 1).some((later) => !later.hidden)
           }
           hideBubbleHeader={row.hideBubbleHeader}
+          thinkingFolded={row.thinkingFolded}
           displayTs={row.displayTs}
           // 工作卡看的是看板行（卡片自己已经按 `tasks` 合并过状态）；其余分支按 `entry.taskId` 找，
           // 没有 `taskId` 的旧数据才退回表头（`lib/legacyTaskRef`）。

@@ -265,3 +265,50 @@ test('LiveBubble：showTools=false 不画工具摘要', async () => {
   );
   assert.equal(html.includes('执行中'), false);
 });
+
+test('过程组紧跟带思考与正文的回复时，末轮思考收进过程组，不再另画已完成深度思考', async () => {
+  const entries = [
+    entry({ role: 'user', text: '帮忙看下' }),
+    entry({ role: 'assistant', text: '', thinking: '先查一下' }),
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'remote_bash', text: 'ok' }),
+    entry({ role: 'assistant', text: '已合，master 97fedfe。', thinking: '最后整理结论' }),
+  ];
+  const html = await renderUi(
+    h(ChatMessageList, {
+      entries,
+      activeBot: BOT,
+      allBots: [BOT, PEER],
+      tasks: [],
+      liveState: null,
+      showThinking: true,
+      showTools: true,
+      onSelectBot: () => {},
+    }),
+  );
+  assert.equal(occurrences(html, 'data-process-group=""'), 1);
+  assert.match(html, /已完成思考与 1 次操作/);
+  assert.equal(html.includes('已完成深度思考'), false, '末轮思考应折叠进上方过程组');
+  assert.match(html, /已合，master 97fedfe/);
+});
+
+test('没有前置过程组时，带思考与正文的回复仍正常显示已完成深度思考', async () => {
+  const entries = [
+    entry({ role: 'user', text: '直接回答' }),
+    entry({ role: 'assistant', text: '这是答案。', thinking: '单独思考' }),
+  ];
+  const html = await renderUi(
+    h(ChatMessageList, {
+      entries,
+      activeBot: BOT,
+      allBots: [BOT, PEER],
+      tasks: [],
+      liveState: null,
+      showThinking: true,
+      showTools: true,
+      onSelectBot: () => {},
+    }),
+  );
+  assert.equal(occurrences(html, 'data-process-group=""'), 0);
+  assert.match(html, /已完成深度思考/);
+  assert.match(html, /这是答案/);
+});

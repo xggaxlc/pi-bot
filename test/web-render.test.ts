@@ -338,3 +338,17 @@ test('运行记录的跳过原因：skipped 不是失败，原因是人话', () 
   assert.equal(skipReasonLabel(null), '这次跳过');
   assert.equal(skipReasonLabel('未来的新原因'), '这次跳过', '不认识的 reason 不编造');
 });
+
+test('用户长消息默认折叠并带「展开」按钮，短消息不折叠', async () => {
+  const shortHtml = await renderUi(list([entry({ role: 'user', text: '帮我查一下今天的状态' })]));
+  assert.equal(shortHtml.includes('aria-expanded'), false, '短消息不显示展开按钮');
+
+  const longLines = Array.from({ length: 8 }, (_, i) => `${i + 1}. 这是第 ${i + 1} 条长消息内容`).join('\n');
+  const longHtml = await renderUi(list([entry({ role: 'user', text: longLines })]));
+  assert.match(longHtml, /aria-expanded="false"/, '多行长消息默认折叠');
+  assert.match(longHtml, />展开</);
+
+  const longSingleParagraph = '这是一段非常长的连续文本内容，'.repeat(25);
+  const longParaHtml = await renderUi(list([entry({ role: 'user', text: longSingleParagraph })]));
+  assert.match(longParaHtml, /aria-expanded="false"/, '超长单段消息也默认折叠');
+});

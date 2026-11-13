@@ -43,6 +43,8 @@ export interface ChatEntryRowModel {
   showTurnHeader?: boolean;
   /** 本轮前面已经有过带头像的块，隐藏重复的 Bot 头像与名字。 */
   hideBubbleHeader?: boolean;
+  /** 这一行的思考正文已经折叠进上一条过程组里，气泡内不再重复画「已完成深度思考」。 */
+  thinkingFolded?: boolean;
 }
 
 export interface ChatEntryRowProps {
@@ -61,6 +63,8 @@ export interface ChatEntryRowProps {
   collapsedIntoPrev?: boolean;
   /** 本轮前面已经有过带头像的块，隐藏重复的 Bot 头像与名字。 */
   hideBubbleHeader?: boolean;
+  /** 这一行的思考正文已折进上一条过程组，气泡内不再重复画。 */
+  thinkingFolded?: boolean;
   /** 本行过程组是本轮助手输出的首个可见块，由它承载 Bot 头像与名字。 */
   showTurnHeader?: boolean;
   /** 当前流式回合仍在进行中（紧随此过程组之后）。 */
@@ -141,8 +145,10 @@ export function buildChatEntryRows(params: {
   workCards: WorkCardLayout;
   reportStacks: ScheduledReportStacks;
   processGroups?: ProcessGroupLayout;
+  /** 是否显示思考过程；开启时将紧跟在过程组后的末轮思考也收进上一组，避免额外多出一条「已完成深度思考」。 */
+  showThinking?: boolean;
 }): ChatEntryRowModel[] {
-  const { entries, shownEntries, workCards, reportStacks, processGroups } = params;
+  const { entries, shownEntries, workCards, reportStacks, processGroups, showThinking = true } = params;
   const built: ChatEntryRowModel[] = shownEntries.map((entry, index) => {
     const isTaskDispatch = entry.role === 'note' || isDispatchToolEntry(entry);
     return {
@@ -163,9 +169,11 @@ export function buildChatEntryRows(params: {
   });
 
   let inAssistantTurn = false;
+  let prevProcessRow: ChatEntryRowModel | null = null;
   for (const row of built) {
     if (row.workCard) {
       inAssistantTurn = false;
+      prevProcessRow = null;
       continue;
     }
     if (row.hidden) continue;
@@ -174,6 +182,7 @@ export function buildChatEntryRows(params: {
         row.showTurnHeader = true;
         inAssistantTurn = true;
       }
+      prevProcessRow = row;
       continue;
     }
     const role = row.entry.role;
@@ -183,10 +192,34 @@ export function buildChatEntryRows(params: {
       } else {
         inAssistantTurn = true;
       }
+      if (
+        prevProcessRow?.processGroup &&
+        showThinking &&
+        role === 'assistant' &&
+        row.entry.thinking &&
+        !row.entry.error
+      ) {
+        const prevGroup = prevProcessRow.processGroup;
+        prevProcessRow.processGroup = {
+          ...prevGroup,
+          thinkingCount: prevGroup.thinkingCount + 1,
+          items: [
+            ...prevGroup.items,
+            {
+              key: `${row.rowKey}-trailing-thinking`,
+              kind: 'thinking',
+              text: row.entry.thinking,
+            },
+          ],
+        };
+        row.thinkingFolded = true;
+      }
+      prevProcessRow = null;
       continue;
     }
     if (role === 'tool') continue;
     inAssistantTurn = false;
+    prevProcessRow = null;
   }
 
   return built;
