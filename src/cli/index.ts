@@ -1,6 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
-import { formatSandboxFix, runDoctor } from './doctor.js';
+import { runDoctor } from './doctor.js';
 import { checkHttpHealth, formatUptime, getRuntimeLock } from './status.js';
 import { restartDaemon, startDaemon, stopDaemon } from './daemon.js';
 import { locateLogFile, tailLogs } from './logs.js';
@@ -124,14 +124,6 @@ export async function main(
         console.log(`ℹ️  [网络端口] ${result.port.message}`);
       } else {
         console.error(`❌ [网络端口] ${result.port.message}`);
-      }
-
-      // D233: command sandbox — a warning, never a failure.
-      if (result.sandbox.ok) {
-        console.log(`✅ [命令沙箱] ${result.sandbox.message}`);
-      } else {
-        console.error(`⚠️  [命令沙箱] ${result.sandbox.message}`);
-        if (result.sandbox.fix) for (const line of formatSandboxFix(result.sandbox.fix)) console.error(line);
       }
 
       console.log('');

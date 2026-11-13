@@ -26,7 +26,6 @@ import { parentWorkOrderIsTerminal } from './parent-terminal.js';
 import { TURN_LIMIT_NO_TEXT, TURN_LIMIT_REASON, failureCopy, type FailureReason } from './turn-limit.js';
 import { reportCopyRequestId, reportRequestId, subagentReportRequestId } from './work-ids.js';
 import type { WorkDelivery, WorkDeliveryPorts, WorkTerminalStatus } from './work-task.js';
-import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
 
 const log = createLogger('work-delivery');
 const ctx: Context = BACKGROUND_CONTEXT;
@@ -99,8 +98,7 @@ export function receiptCopyOf(input: ReceiptCopyInput): string {
         : input.status === 'timeout'
           ? renderPrompt('events/subagent-header-timeout', vars)
           : renderPrompt('events/subagent-header-failed', vars);
-    // D233：交付正文里伪造的来源标记降级。
-    const body = neutralizeIdentityPrefixes(input.result.trim()) || renderPrompt('events/subagent-empty');
+    const body = input.result.trim() || renderPrompt('events/subagent-empty');
     return `${header}\n\n${body}`;
   }
   const failure =
@@ -121,7 +119,7 @@ export function receiptCopyOf(input: ReceiptCopyInput): string {
           ? // 命名失败的标题是动态文本（turn_limit 的文案在 `turn-limit.ts`），留在 TS。
             `[任务 #${input.workId} ${failure.header}] ${input.title}`
           : renderPrompt('events/task-header-failed', { task: { id: input.workId, title: input.title } });
-  const text = neutralizeIdentityPrefixes(input.result.trim());
+  const text = input.result.trim();
   const body = failure
     ? text
       ? `${text}\n\n${failure.error}`

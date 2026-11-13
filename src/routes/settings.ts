@@ -5,10 +5,7 @@ import type { Hono } from 'hono';
 import { bool, num, obj, oneOf, opt, str, union, unknown } from '@earendil-works/pi-schema';
 import { effectiveCompaction, loadCompactionSettings, parseCompactionOverride } from '../domain/compaction.js';
 import type { CompactionPolicy } from '../domain/compaction.js';
-import { effectiveRules, loadSecurityPolicy, parseSandboxMode, SECURITY_PRESETS } from '../domain/security.js';
-import type { SecurityPolicy } from '../contracts/settings.js';
-import { detectSandbox } from '../runtime/sandbox-detect.js';
-import { sandboxStatus } from '../runtime/sandbox.js';
+import { effectiveRules, loadSecurityPolicy, SECURITY_PRESETS } from '../domain/security.js';
 import { readModelCompaction, resolveSettings, SETTINGS, getSpec } from '../domain/settings.js';
 import { UPLOADS_TRASH_RETENTION_DAYS, trashedUploadsUsage } from '../domain/uploads-trash.js';
 import { createLogger } from '../log.js';
@@ -48,9 +45,6 @@ const updateBotSettingsSchema = obj(
 const updateSecuritySchema = obj(
   {
     preset: oneOf(['strict', 'standard', 'open'] as const),
-    // D233：本机命令沙箱模式 auto / required / off（互斥），缺省 auto；只有网页（或人工改 security.yaml）能改。
-    // 布尔是第一版草稿的写法：false = off，true = auto。
-    sandbox: opt(union([oneOf(['auto', 'required', 'off'] as const), bool()])),
   },
   { open: true },
 );
@@ -274,16 +268,12 @@ export function registerSettings(app: Hono, platform: Platform): void {
     const botId = c.req.query('botId');
     const policy = loadSecurityPolicy();
     const bot = botId ? platform.store.getBot(botId) : undefined;
-    // D233：`?recheck=1` 真跑一次沙箱探测（用户按提示修完点「重新检测」），否则用缓存。
-    const detection = c.req.query('recheck') === '1' ? detectSandbox({ maxAgeMs: 0 }) : detectSandbox();
-    return c.json({ policy, effective: effectiveRules(policy, bot?.security), presets: SECURITY_PRESETS, sandbox: sandboxStatus(policy, detection) });
+    return c.json({ policy, effective: effectiveRules(policy, bot?.security), presets: SECURITY_PRESETS });
   });
 
   app.put('/api/security', async (c) => {
-    const body = (await parseJsonBody(c, updateSecuritySchema)) as { preset: SecurityPolicy['preset']; sandbox?: unknown };
-    const next: SecurityPolicy = { preset: body.preset };
-    if (body.sandbox !== undefined) next.sandbox = parseSandboxMode(body.sandbox);
-    platform.saveSecurity(next);
+    const body = await parseJsonBody(c, updateSecuritySchema);
+    platform.saveSecurity(body as never);
     return c.json(loadSecurityPolicy());
   });
 

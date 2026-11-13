@@ -49,7 +49,6 @@ import type {
   WorkTaskInput,
   WorkTerminalStatus,
 } from './work-task-types.js';
-import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
 
 export { awaitPhase, renderRoutineExecutionPrompt, routineExecRequestId };
 export {
@@ -491,8 +490,7 @@ async function runAssignment(
             {
               type: 'input',
               content: renderPrompt('events/task-spec', {
-                // D233：同伴写的正文里伪造的来源标记降级；进 entry 的原文不动。
-                task: { fromBotId: requireText(input, 'fromBotId'), id: input.workId, spec: neutralizeIdentityPrefixes(requireText(input, 'spec')) },
+                task: { fromBotId: requireText(input, 'fromBotId'), id: input.workId, spec: requireText(input, 'spec') },
               }),
               whenBusy: 'followUp',
               requestId: assignRequestId(input.workId),
@@ -544,7 +542,7 @@ async function runSubagent(
   const submission = await handle.submit(
     {
       type: 'input',
-      content: renderPrompt('events/subagent-spec', { run: { id: input.workId, title: input.title, spec: neutralizeIdentityPrefixes(spec) } }),
+      content: renderPrompt('events/subagent-spec', { run: { id: input.workId, title: input.title, spec } }),
       whenBusy: 'followUp',
       requestId: subagentSpecRequestId(input.workId),
       entry: {

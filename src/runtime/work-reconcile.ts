@@ -1,4 +1,3 @@
-import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
 import type { Context } from '@earendil-works/chord';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Harness, TaskId } from '@earendil-works/pi-durable';
@@ -77,16 +76,6 @@ export function revertContinueRow(deps: Pick<WorkDeps, 'db' | 'events'>, row: Bo
   if (next) deps.events.publish({ type: 'task', data: next });
 }
 
-/**
- * 执行方 Bot 被删时发回派活会话的那段话。标题和 Bot 名都是模型 / 用户写的：伪造的身份前缀中和掉（D233 评审 #4）。
- */
-export function executorGoneNotice(task: Pick<BoardTask, 'id' | 'title'>, botName: string): { header: string; body: string } {
-  return {
-    header: `[任务 #${task.id} 未完成] ${neutralizeIdentityPrefixes(task.title)}`,
-    body: `执行方 Bot「${neutralizeIdentityPrefixes(botName)}」已被删除，任务无法继续，已标记失败。需要的话请派给别的 Bot。`,
-  };
-}
-
 async function notifyDelegatorExecutorGone(
   harness: Harness,
   task: BoardTask,
@@ -94,7 +83,8 @@ async function notifyDelegatorExecutorGone(
 ): Promise<void> {
   const conversationId = task.fromConversationId;
   if (!conversationId) return;
-  const { header, body } = executorGoneNotice(task, botName);
+  const header = `[任务 #${task.id} 未完成] ${task.title}`;
+  const body = `执行方 Bot「${botName}」已被删除，任务无法继续，已标记失败。需要的话请派给别的 Bot。`;
   try {
     const conversation = await harness.conversation(conversationIdOf(conversationId), ctx);
     if (!conversation) return;

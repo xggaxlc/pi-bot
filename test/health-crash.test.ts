@@ -276,16 +276,3 @@ test('getHealthStatus 不吃未注入的探针：不假装 ok:false', () => {
   assert.equal(status.backup.ok, null);
   assert.equal(status.tasks.inFlight, 0);
 });
-
-test('D233：/health 的 sandbox 段只有分类不含路径；required 且不可用算 degraded，auto 下不可用不算', () => {
-  const down = { mode: 'auto' as const, available: false, kind: 'bwrap' as const, problem: 'apparmor' };
-  const auto = getHealthStatus({ probes: { sandbox: () => down } });
-  assert.deepEqual(auto.sandbox, down);
-  assert.equal(auto.status, 'ok');
-  const required = getHealthStatus({ probes: { sandbox: () => ({ ...down, mode: 'required' as const }) } });
-  assert.equal(required.status, 'degraded');
-  const fine = getHealthStatus({ probes: { sandbox: () => ({ mode: 'required' as const, available: true, kind: 'bwrap' as const, source: 'bundled' as const }) } });
-  assert.equal(fine.status, 'ok');
-  assert.ok(!JSON.stringify(fine).includes('/'), '不带路径');
-  assert.equal(getHealthStatus().sandbox, undefined, '没接探针时不出现');
-});

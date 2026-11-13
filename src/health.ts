@@ -143,19 +143,8 @@ export interface HealthStatus {
   backup: HealthBackupState;
   migrations: HealthMigrationState;
   checks: { db: HealthDbCheck; scheduler: 'up' | 'down' };
-  /** 本机命令沙箱（D233）。只有分类，不含路径和报错原文（`/health` 不需要登录）。没接探针时不出现。 */
-  sandbox?: HealthSandbox;
   /** How long building this response took, in ms. Present so "is /health still cheap" needs no profiling. */
   probeMs: number;
-}
-
-/** `/health` 的沙箱段：`required` 且不可用（本机 bash 全部拒绝）算 degraded；`auto` 下不可用只是防护弱一些，不算。 */
-export interface HealthSandbox {
-  mode: 'auto' | 'required' | 'off';
-  available: boolean;
-  kind?: 'bwrap' | 'seatbelt';
-  source?: 'system' | 'bundled';
-  problem?: string;
 }
 
 /** Where the numbers come from. Every hook is optional: a bare `getHealthStatus()` still answers. */
@@ -174,8 +163,6 @@ export interface HealthProbes {
   staleWork?: () => HealthStaleWork;
   /** 最近一轮「有启用的计划却没闹钟」自检（S-d 收尾）。同样是内存快照。 */
   schedules?: () => HealthSchedules;
-  /** 沙箱现状（D233）。服务里接的是带 10 分钟重探的缓存（`detectSandbox({ maxAgeMs })`）。 */
-  sandbox?: () => HealthSandbox;
 }
 
 /**
@@ -235,7 +222,6 @@ export function getHealthStatus(options: HealthOptions = {}): HealthStatus {
   const inFlight = Math.max(0, probes.inFlight?.() ?? 0);
   const staleWork = probes.staleWork?.() ?? UNPROBED_STALE_WORK;
   const schedules = probes.schedules?.() ?? UNPROBED_SCHEDULES;
-  const sandbox = probes.sandbox?.();
   // A deep check that failed is a degraded service; the plain endpoint only reports it (see the router).
   //
   // 卡住的行也算 degraded（G-31）：它永久占着 `runtime.concurrency`，永远不会有进展，只是**曾经**没人看得见。
@@ -248,9 +234,7 @@ export function getHealthStatus(options: HealthOptions = {}): HealthStatus {
     !staleWork.ok ||
     staleWork.total > 0 ||
     // 有启用的计划却没闹钟：它不会报错、只是永远不触发（S-d 收尾）。
-    schedules.withoutAlarm > 0 ||
-    // 必须有沙箱却起不来：本机 bash 全部被拒（D233）。
-    (sandbox !== undefined && sandbox.mode === 'required' && !sandbox.available);
+    schedules.withoutAlarm > 0;
   return {
     status: degraded ? 'degraded' : 'ok',
     uptime: Math.round(process.uptime() * 1000) / 1000,
@@ -262,7 +246,6 @@ export function getHealthStatus(options: HealthOptions = {}): HealthStatus {
     backup,
     migrations,
     checks: { db, scheduler },
-    ...(sandbox ? { sandbox } : {}),
     probeMs: Math.round((performance.now() - started) * 10) / 10,
   };
 }

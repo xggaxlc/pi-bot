@@ -52,7 +52,6 @@ const updateBotSchema = obj(
     defaultEnv: opt(nullable(str())),
     thinkingLevel: opt(nullable(oneOf(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const))),
     approvalMode: opt(nullable(str())),
-    sandbox: opt(nullable(obj({ allowSsh: opt(nullable(bool())) }))),
     pinned: opt(unknown()),
     group: opt(nullable(str())),
     workspace: opt(nullable(unknown())),
@@ -208,8 +207,6 @@ export function registerBots(app: Hono, platform: Platform): void {
     }
     if ('title' in patch && typeof patch.title === 'string') patch.title = patch.title.trim().slice(0, 80);
     if ('approvalMode' in patch && patch.approvalMode !== 'off') patch.approvalMode = undefined;
-    // D233：只存 `allowSsh: true`；关掉（`false` / `null` / 整个 `sandbox: null`）就是删掉这个键。
-    if ('sandbox' in patch) patch.sandbox = patch.sandbox?.allowSsh === true ? { allowSsh: true } : undefined;
     let targetPinned = existing.pinned;
     if ('pinned' in patch) {
       targetPinned = patch.pinned === true ? true : undefined;

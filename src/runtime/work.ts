@@ -51,7 +51,6 @@ import {
 } from './work-stop-all.js';
 import { cancelSubagentRun, spawnSubagentRun, steerSubagentRun } from './work-subagent.js';
 import type { WorkTask, WorkTaskInput } from './work-task.js';
-import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
 
 export type {
   StopAllFailure,
@@ -350,7 +349,7 @@ export class WorkService {
     const conversation = await this.deps.harness().conversation(conversationIdOf(execConversation), ctx);
     if (!conversation) return { ok: false, message: '任务会话不存在' };
     await this.deps.threads.ensureAgentChange(execConversation);
-    const text = renderPrompt('events/append', { task: { id: task.id }, text: neutralizeIdentityPrefixes(input.text) });
+    const text = renderPrompt('events/append', { task: { id: task.id }, text: input.text });
 
     let mode: 'steer' | 'followUp' = input.mode === 'followUp' ? 'followUp' : 'steer';
     let handoff: 'aborted' | 'already_placed' | 'settled' | 'not_found' = 'not_found';
