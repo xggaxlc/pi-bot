@@ -4,6 +4,7 @@ import { num, obj, opt, str } from '@earendil-works/pi-schema';
 import { conversationKey } from '../runtime/ids.js';
 import type { PluginServices } from '../runtime/services.js';
 import { defaultBashTimeoutSec, timeoutText } from './tool-timeout.js';
+import { renderPrompt } from '../prompts/render.js';
 
 /**
  * Upstream's own timeout failure, `Command timed out after 600 seconds`, thrown from `runCommand()` when the
@@ -30,9 +31,7 @@ export function createShellBashTool(services?: Pick<PluginServices, 'botIdOf'>) 
   const base = createBashTool();
   return {
     ...base,
-    description:
-      '在当前工作目录跑一条 shell 命令，返回合并后的 stdout 与 stderr；输出只留最后 2000 行 / 50KB，全文另存临时文件。'
-      + '改文件不要用它，用 edit。',
+    description: renderPrompt('tools/bash'),
     parameters: obj(
       {
         command: str({ description: '要执行的 shell 命令。' }),
