@@ -34,7 +34,7 @@ pi-durable，用只读连接读，不写。
   `bots-<stamp>.tar.tmp`，`tar -tf` 自检通过后 `rename` 成最终名**：同目录内 `rename` 是原子的，所以最终
   文件名只指向完整归档。tar 中途失败时 tmp 与最终名都删掉，进程被杀留下的 `*.tar.tmp` 由下一轮清（mtime
   超过 1 小时才动，避免断正在写的那份）。G-35 修的就是“失败留下 5,242,880 字节半成品”。
-- `last.json` —— `{ at, ok, attemptAt, note, includesUploads }`。`at` 是最后一次**成功**的时间（毫秒），
+- `daily-state.json` —— `{ at, ok, attemptAt, note, includesUploads }`。`at` 是最后一次**成功**的时间（毫秒），
   `ok` 是最近一次尝试的结果，`note` 是一句人话（超配额 / 失败原因）。**不写路径。**
 
 `<stamp>` 是 `2026-11-12T03-00-00-000Z`（UTC，冒号换成 `-`，见 `util/files.ts` 的 `fsStamp`）。一个
@@ -45,21 +45,28 @@ stamp 下的所有文件算一「份」：删就整份删，只删一半会留�
 
 ## `uploads/` 的 80% 规则
 
-`uploads/` 只在**没超配额 80%** 时进归档。超过 `uploads.quotaMb` 的 80%：归档只带元数据，日志、`last.json`
+`uploads/` 只在**没超配额 80%** 时进归档。超过 `uploads.quotaMb` 的 80%：归档只带元数据，日志、`daily-state.json`
 的 `note`、`GET /api/system/backup` 都写明「本次只备元数据，不含上传文件」。理由：附件本来就在磁盘上，
 七份副本会先把备份要保护的空间吃掉。归档生成后会 `tar -tf` 检查一遍，若 `--exclude` 没生效（`uploads/`
 仍在包里）这一轮按失败处理 —— 宁可报错，不要悄悄给出一个「说过不含却含」的包。
+
+## 空间上限与磁盘余量（G-37）
+
+整棵 `bots/`（含 `home/`）也按 `uploads.quotaMb` 的 80% 算：`uploads` 或整棵 `bots/` 超线先排除 `uploads/`。
+再算预计归档体积，若 `statfs` 的剩余空间 `< 2 ×` 体积（`DISK_FREE_MULTIPLIER`），或排除 `uploads/` 后仍超
+80%，**降级为仅元数据**：`home/` 与 `uploads/` 都不进包（`tar -tf` 自检，仍在包里按失败处理）。原因写进日志、
+`daily-state.json` 的 `note` 与 API。
 
 ## 什么时候跑
 
 - 在 `server.ts` 里 `platform.start()` 之后创建 `MaintenanceService`，`start()` 只 arm 一个 `unref()` 的定时器，
   **不挡监听**。
-- 没有 `last.json` 或最后一次成功超过 24 小时：启动 30 秒后在后台跑一轮（给启动时的 resume / reconcile 让路）。
-- 失败：只记日志（完整栈 + 原因），`last.json` 写 `ok:false`，**1 小时后重试**，进程不退出。
+- 没有 `daily-state.json` 或最后一次成功超过 24 小时：启动 30 秒后在后台跑一轮（给启动时的 resume / reconcile 让路）。
+- 失败：只记日志（完整栈 + 原因），`daily-state.json` 写 `ok:false`，**1 小时后重试**，进程不退出。
 - 同一时刻只允许一轮；24 小时内成功过就跳过（skip 也写日志、也出现在结果里）。
 - 不放进 Bot 的 `Scheduler`：定时任务要 Bot 和模型，而首用时没有模型（G-14 说的就是这个状态），备份却必须跑。
 
-可观测的三个出口：日志（`maintenance` scope）、`last.json`、`GET /api/system/backup`
+可观测的三个出口：日志（`maintenance` scope）、`daily-state.json`、`GET /api/system/backup`
 （`{ at, ok, attemptAt, includesUploads, note, retention }`，没有绝对路径）；`/health` 的
 `backup` 字段是同一份数据。
 

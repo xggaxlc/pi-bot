@@ -52,8 +52,18 @@ export const STALE_ARCHIVE_TMP_MS = HOUR;
 /** `<data>/backups/daily` — deliberately not `<data>/backups`, where the upgrade backups are pruned by count. */
 export const DAILY_BACKUP_DIR = path.join('backups', 'daily');
 
-/** `last.json`: the record `/health` and the settings screen read. No paths in it. */
-export const DAILY_STATE_FILE = 'last.json';
+/**
+ * `<data>/backups/daily-state.json`: the record `/health` and the settings screen read. No paths in it.
+ * Deliberately **outside** `daily/` (G-38): a read-only `daily/` must not stop a failed round from being recorded.
+ */
+export const DAILY_STATE_FILE = 'daily-state.json';
+
+/**
+ * Free disk space must be at least this multiple of the estimated archive size (G-37): the temp file and the
+ * renamed archive never coexist, but the previous days' sets do, and the disk also has to keep running the bot.
+ * Below it the archive drops `home/` and `uploads/` and carries metadata only.
+ */
+export const DISK_FREE_MULTIPLIER = 2;
 
 export interface DailyBackupState {
   /** Epoch ms of the last **successful** backup; `null` when none ever succeeded. */
@@ -72,7 +82,7 @@ export interface BotsArchive {
   file: string;
   bytes: number;
   includesUploads: boolean;
-  /** Why uploads were left out (over quota), for the log and `last.json`. */
+  /** Why uploads were left out (over quota), for the log and `daily-state.json`. */
   reason?: string;
 }
 
@@ -104,6 +114,8 @@ export interface MaintenanceDeps {
   quotaMb?: () => number;
   /** `bots/<id>/uploads` resolver; defaults to the real layout under `dataDir`. */
   dirOf?: (botId: string) => string;
+  /** Free-space probe for `<data>/backups/daily`; tests inject it instead of filling the disk. Default `fs.statfsSync`. */
+  statfs?: (dir: string) => { bavail: number; bsize: number };
   /**
    * P-e 前半（D176）：终态工单 / 分身的回收站扫描，由 `server.ts` 接到
    * `Platform.applyWorkItemRetention`。与 `pruneTrash`（Bot 目录）同一个 24 小时扫，不另起一条钟。
@@ -183,7 +195,7 @@ function listTar(file: string): Promise<string[]> {
   });
 }
 
-/** Every file the daily pass writes; `last.json` and stray temp files are left alone by the pruner. */
+/** Every file the daily pass writes; `daily-state.json` and stray temp files are left alone by the pruner. */
 const DAILY_FILE_RE =
   /^(bot|memory|runtime|bots)-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)(?:-\d+)?\.(db|tar)$/;
 
@@ -286,10 +298,10 @@ export class MaintenanceService {
   }
 
   private stateFile(): string {
-    return path.join(this.dir, DAILY_STATE_FILE);
+    return path.join(this.dataDir, 'backups', DAILY_STATE_FILE);
   }
 
-  /** `last.json` as last written. Cached: `/health` must not read a file per request. */
+  /** `daily-state.json` as last written. Cached: `/health` must not read a file per request. */
   lastBackup(): DailyBackupState | null {
     if (this.state === undefined) this.state = this.readState();
     return this.state;
@@ -310,10 +322,11 @@ export class MaintenanceService {
   private writeState(state: DailyBackupState): void {
     this.state = state;
     try {
+      ensureDir(path.dirname(this.stateFile()));
       writeTextAtomic(this.stateFile(), JSON.stringify(state, null, 2));
     } catch (error) {
       // A backup that worked but cannot record itself is still better than nothing; say so loudly.
-      log.warn('每日备份：写入 last.json 失败（/health 会继续显示上一次的记录）', error);
+      log.warn('每日备份：写入 daily-state.json 失败（/health 会继续显示上一次的记录）', error);
     }
   }
 
@@ -599,7 +612,7 @@ export class MaintenanceService {
    *
    * Above 80% of `uploads.quotaMb` the archive carries metadata only: the user's own uploads are already on disk
    * once, and seven copies of them is how the backup eats the space it is protecting (D152). The decision is
-   * written into the log line, `last.json` and the API so it is never a silent omission.
+   * written into the log line, `daily-state.json` and the API so it is never a silent omission.
    */
   private async archiveBots(stamp: string): Promise<BotsArchive | undefined> {
     if (!fs.existsSync(path.join(this.dataDir, 'bots'))) {
@@ -609,8 +622,24 @@ export class MaintenanceService {
     const usage = this.readUploadsUsage();
     const quotaBytes = usage.quotaMb * 1024 * 1024;
     const ratio = quotaBytes > 0 ? usage.totalBytes / quotaBytes : 0;
-    const overQuota = quotaBytes > 0 && ratio > UPLOADS_ARCHIVE_MAX_RATIO;
+    const limitBytes = quotaBytes * UPLOADS_ARCHIVE_MAX_RATIO;
+    const sizes = this.measureBots();
+    const botsRatio = quotaBytes > 0 ? sizes.total / quotaBytes : 0;
+    const overQuota = quotaBytes > 0 && (ratio > UPLOADS_ARCHIVE_MAX_RATIO || botsRatio > UPLOADS_ARCHIVE_MAX_RATIO);
     const includesUploads = !overQuota;
+    // G-37: second tier. Even without uploads the tree may be too big or the disk too tight: metadata only.
+    const estimated = includesUploads ? sizes.total : sizes.withoutUploads;
+    const free = this.freeBytes();
+    let degraded: string | undefined;
+    if (free !== undefined && free < estimated * DISK_FREE_MULTIPLIER) {
+      degraded = `磁盘剩余空间不足（剩 ${free} 字节，预计归档 ${estimated} 字节，需要 ${DISK_FREE_MULTIPLIER} 倍余量）`;
+    } else if (quotaBytes > 0 && sizes.withoutUploads > limitBytes) {
+      degraded = `bots 目录（不含 uploads）${sizes.withoutUploads} 字节，超过配额 ${usage.quotaMb} MB 的 ${Math.round(
+        UPLOADS_ARCHIVE_MAX_RATIO * 100,
+      )}%`;
+    }
+    const metadataOnly = degraded !== undefined;
+    const archiveUploads = includesUploads && !metadataOnly;
     ensureDir(this.dir);
     const name = `bots-${stamp}.tar`;
     const file = path.join(this.dir, name);
@@ -620,12 +649,16 @@ export class MaintenanceService {
     // directory is atomic, so the final name only ever points at a complete archive.
     const tmp = path.join(this.dir, `${name}.tmp`);
     const args = ['-cf', tmp];
-    if (!includesUploads) args.push('--exclude=bots/*/uploads', '--exclude=bots/*/uploads/*');
+    if (!archiveUploads) args.push('--exclude=bots/*/uploads', '--exclude=bots/*/uploads/*');
+    if (metadataOnly) args.push('--exclude=bots/*/home', '--exclude=bots/*/home/*');
     args.push('-C', this.dataDir, 'bots');
     try {
       await (this.deps.tar ?? runTar)(args);
       const members = await listTar(tmp);
-      if (!includesUploads && members.some((member) => /^bots\/[^/]+\/uploads(\/|$)/.test(member))) {
+      if (metadataOnly && members.some((member) => /^bots\/[^/]+\/home(\/|$)/.test(member))) {
+        throw new Error(`bots 归档应当不含 home，但里面仍然有（tar 的 --exclude 没有生效？）：${name}`);
+      }
+      if (!archiveUploads && members.some((member) => /^bots\/[^/]+\/uploads(\/|$)/.test(member))) {
         // A tar whose `--exclude` silently did not apply would be large, not corrupt — still not what we promised.
         throw new Error(`bots 归档应当不含 uploads，但里面仍然有（tar 的 --exclude 没有生效？）：${name}`);
       }
@@ -643,7 +676,9 @@ export class MaintenanceService {
       throw error;
     }
     const bytes = fs.statSync(file).size;
-    const reason = overQuota
+    const reason = metadataOnly
+      ? `${degraded}，本次仅备份元数据，不含上传文件，也不含 home/`
+      : overQuota
       ? `uploads 已占配额 ${usage.quotaMb} MB 的 ${Math.round(ratio * 100)}%（超过 ${Math.round(
           UPLOADS_ARCHIVE_MAX_RATIO * 100,
         )}%），本次只备元数据，不含上传文件`
@@ -656,7 +691,48 @@ export class MaintenanceService {
         )}%）`,
       );
     }
-    return { file: name, bytes, includesUploads, reason };
+    return { file: name, bytes, includesUploads: archiveUploads, reason };
+  }
+
+  private freeBytes(): number | undefined {
+    try {
+      ensureDir(this.dir);
+      const st = (this.deps.statfs ?? ((dir: string) => fs.statfsSync(dir)))(this.dir);
+      return Number(st.bavail) * Number(st.bsize);
+    } catch (error) {
+      log.warn('每日备份：读取磁盘剩余空间失败，跳过余量检查', error);
+      return undefined;
+    }
+  }
+
+  /** Whole `bots/` size and the part outside `bots/<id>/uploads`. `lstat` only: symlinks are counted, never followed. */
+  private measureBots(): { total: number; withoutUploads: number } {
+    let total = 0;
+    let withoutUploads = 0;
+    const walk = (dir: string, depth: number, inUploads: boolean): void => {
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(full, depth + 1, inUploads || (depth === 1 && entry.name === 'uploads'));
+          continue;
+        }
+        try {
+          const size = fs.lstatSync(full).size;
+          total += size;
+          if (!inUploads) withoutUploads += size;
+        } catch {
+          // vanished mid-walk
+        }
+      }
+    };
+    walk(path.join(this.dataDir, 'bots'), 0, false);
+    return { total, withoutUploads };
   }
 
   private readUploadsUsage(): { totalBytes: number; totalFiles: number; quotaMb: number; retentionDays: number } {

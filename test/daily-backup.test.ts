@@ -66,7 +66,7 @@ function dailyDir(dataDir: string): string {
   return path.join(dataDir, 'backups', 'daily');
 }
 
-test('跑一轮：三个库能通过 integrity_check，bots 归档里有 SOUL.md，last.json 记下成功', async () => {
+test('跑一轮：三个库能通过 integrity_check，bots 归档里有 SOUL.md，daily-state.json 记下成功', async () => {
   const dataDir = makeDataDir('happy');
   const service = new MaintenanceService({ dataDir, botIds: () => ['b1'], quotaMb: () => 2048 });
   const result = await service.runOnce({ force: true });
@@ -93,7 +93,7 @@ test('跑一轮：三个库能通过 integrity_check，bots 归档里有 SOUL.md
   assert.ok(members.includes('bots/b1/SOUL.md'), `归档里没有 SOUL.md: ${members.join(',')}`);
   assert.equal(result.bots?.includesUploads, true);
 
-  const state = JSON.parse(fs.readFileSync(path.join(dailyDir(dataDir), 'last.json'), 'utf8'));
+  const state = JSON.parse(fs.readFileSync(path.join(dataDir, 'backups', 'daily-state.json'), 'utf8'));
   assert.equal(state.ok, true);
   assert.equal(typeof state.at, 'number');
   assert.equal(service.lastBackup()?.ok, true);
@@ -146,7 +146,7 @@ test('保留策略：按天数删（即使份数没超），stamp 来自文件�
   assert.equal(fs.existsSync(path.join(dir, `bots-${freshStamp}.tar`)), true);
 });
 
-test('uploads 超过配额 80%：只备元数据，并在 last.json / 结果里写明原因', async () => {
+test('uploads 超过配额 80%：只备元数据，并在 daily-state.json / 结果里写明原因', async () => {
   // 配额 1 MB， uploads 1.2 MB → 超过 80%（0.8 MB）。
   const dataDir = makeDataDir('over-quota', 1_200_000);
   const service = new MaintenanceService({ dataDir, botIds: () => ['b1'], quotaMb: () => 1 });
@@ -163,7 +163,7 @@ test('uploads 超过配额 80%：只备元数据，并在 last.json / 结果里�
   );
   // 元数据还在：SOUL.md 必须在。
   assert.ok(members.includes('bots/b1/SOUL.md'));
-  const state = JSON.parse(fs.readFileSync(path.join(dailyDir(dataDir), 'last.json'), 'utf8'));
+  const state = JSON.parse(fs.readFileSync(path.join(dataDir, 'backups', 'daily-state.json'), 'utf8'));
   assert.equal(state.includesUploads, false);
   assert.match(state.note ?? '', /不含上传文件/);
 });
@@ -189,7 +189,7 @@ test('失败路径（磁盘满/校验失败）：不抛异常、记 ok:false、�
   assert.equal(failed.outcome, 'failed');
   assert.match(failed.error ?? '', /disk I\/O/);
 
-  const state = JSON.parse(fs.readFileSync(path.join(dailyDir(dataDir), 'last.json'), 'utf8'));
+  const state = JSON.parse(fs.readFileSync(path.join(dataDir, 'backups', 'daily-state.json'), 'utf8'));
   assert.equal(state.ok, false);
   assert.match(state.note ?? '', /备份失败/);
   // `at` 仍然是最后一次成功的时间，不是失败时间。
@@ -334,8 +334,8 @@ test('G-35：tar 中途失败 → 目录里没有 .tar / .tar.tmp，本轮写的
     `中断留下的 .tar.tmp 没被清掉: ${JSON.stringify(result.removed)}`,
   );
   assert.equal(fs.existsSync(path.join(dir, `bot-${oldStamp}.db`)), false);
-  // last.json 里仍然记着这次失败（面板不能显示上一次的 ok:true）。
-  const state = JSON.parse(fs.readFileSync(path.join(dir, 'last.json'), 'utf8'));
+  // daily-state.json 里仍然记着这次失败（面板不能显示上一次的 ok:true）。
+  const state = JSON.parse(fs.readFileSync(path.join(path.dirname(dir), 'daily-state.json'), 'utf8'));
   assert.equal(state.ok, false);
   assert.match(state.note ?? '', /备份失败/);
 });
@@ -369,4 +369,64 @@ test('G-35：archiveBots 只在完整写完时才用最终文件名（rename 原
     '完成后还留着 .tmp',
   );
   assert.ok(fs.existsSync(path.join(dir, `bots-${result.stamp}.tar`)));
+});
+
+test('G-37：uploads 没超但 bots 整体（含 home）超过配额 80%：home/uploads 都不进包，note 写明', async () => {
+  const dataDir = makeDataDir('bots-over');
+  const botDir = path.join(dataDir, 'bots', 'b1');
+  fs.mkdirSync(path.join(botDir, 'home'), { recursive: true });
+  fs.writeFileSync(path.join(botDir, 'home', 'big.bin'), Buffer.alloc(1_200_000, 3));
+  fs.writeFileSync(path.join(botDir, 'bot.yaml'), 'name: b1\n');
+  const service = new MaintenanceService({ dataDir, botIds: () => ['b1'], quotaMb: () => 1 });
+  const result = await service.runOnce({ force: true });
+
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.bots?.includesUploads, false);
+  const members = tarMembers(path.join(dailyDir(dataDir), `bots-${result.stamp}.tar`));
+  assert.equal(members.some((m) => /\/(home|uploads)(\/|$)/.test(m)), false, members.join(','));
+  assert.ok(members.includes('bots/b1/SOUL.md'));
+  assert.ok(members.includes('bots/b1/bot.yaml'));
+  const state = JSON.parse(fs.readFileSync(path.join(dataDir, 'backups', 'daily-state.json'), 'utf8'));
+  assert.match(state.note ?? '', /仅备份元数据/);
+});
+
+test('G-37：statfs 剩余空间 < 2×归档体积：降级为仅元数据并写明原因', async () => {
+  const dataDir = makeDataDir('low-disk', 1000);
+  const botDir = path.join(dataDir, 'bots', 'b1');
+  fs.mkdirSync(path.join(botDir, 'home'), { recursive: true });
+  fs.writeFileSync(path.join(botDir, 'home', 'big.bin'), Buffer.alloc(50_000, 3));
+  const service = new MaintenanceService({
+    dataDir,
+    botIds: () => ['b1'],
+    quotaMb: () => 2048,
+    statfs: () => ({ bavail: 10, bsize: 1024 }),
+  });
+  const result = await service.runOnce({ force: true });
+
+  assert.equal(result.ok, true, result.error);
+  assert.match(result.bots?.reason ?? '', /磁盘剩余空间不足/);
+  const members = tarMembers(path.join(dailyDir(dataDir), `bots-${result.stamp}.tar`));
+  assert.equal(members.some((m) => /\/(home|uploads)(\/|$)/.test(m)), false, members.join(','));
+  assert.ok(members.includes('bots/b1/SOUL.md'));
+  const state = JSON.parse(fs.readFileSync(path.join(dataDir, 'backups', 'daily-state.json'), 'utf8'));
+  assert.match(state.note ?? '', /磁盘剩余空间不足/);
+});
+
+test('G-38：daily 目录只读时失败仍写进 daily-state.json（不残留 ok:true）', async (t) => {
+  const dataDir = makeDataDir('ro-daily');
+  const service = new MaintenanceService({ dataDir, botIds: () => ['b1'], quotaMb: () => 2048 });
+  assert.equal((await service.runOnce({ force: true })).ok, true);
+  const stateFile = path.join(dataDir, 'backups', 'daily-state.json');
+  assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).ok, true);
+
+  const daily = dailyDir(dataDir);
+  fs.chmodSync(daily, 0o500);
+  t.after(() => fs.chmodSync(daily, 0o700));
+  if (process.getuid?.() === 0) return t.skip('root 不受目录权限限制');
+  const failed = await new MaintenanceService({ dataDir, botIds: () => ['b1'], quotaMb: () => 2048 }).runOnce({
+    force: true,
+  });
+  assert.equal(failed.ok, false);
+  assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).ok, false);
+  assert.equal(new MaintenanceService({ dataDir }).lastBackup()?.ok, false);
 });
