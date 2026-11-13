@@ -21,9 +21,10 @@
  * 阈值为什么是这两个数（实测，`origin/master` @ cbf5647）：
  *   - `MIN_SENTENCE = 12`：一句完整的话在这个提示词里最短也超过 12 字；12 以下开始出现「一次一个」
  *     「不要用 bash」这种界面短句，两个工具各写一份是正常的。规格 §1.1 定的也是 12。
- *   - `MIN_SHARED_RUN = 10`：9 会抓到假阳性 —— `spawn_subagent` 的描述说「已转到后台，完成后**会**回来」，
- *     DM 的 system 说「已转到后台，完成后回来」，只差一个字，规则上不是同一句（§1.2 也是这么判的）；
- *     10 到 12 之间命中集合完全相同（就是允许名单里那几串），所以 10 是「最灵敏、且不必为近邻句编豁免」的那个数。
+ *   - `MIN_SHARED_RUN = 10`：原先的理由（DM 与 `spawn_subagent` 各写一遍「已转到后台…」）在 P1 / D228 去掉了 ——
+ *     那句只留在工具描述里。重测（P1）：9 会抓到「定时任务的执行会话」「 shell 命令」这类术语表里的固定叫法，
+ *     8 再加上「读写主题记忆文件」「会回到这个会话。」—— 都是名词短语，同一个叫法在两处出现是术语统一的结果，
+ *     不是规则重复。所以 10 仍是「最灵敏、且不必给术语编豁免」的那个数。
  *
  * 允许名单（`ALLOWED`）与那条机器生成的豁免：
  *   - 机器生成的重复不许进名单，用**算的**：「能力清单」那一行由 `extractToolSummary()` 从同一份 description
@@ -120,7 +121,9 @@ function readSnapshot(scenario: string, dir: string): ParsedSnapshot {
 
   let cursor = 0;
   while (cursor < lines.length) {
-    const systemHeader = /^=== system · (.+?)（[^）]*）===$/.exec(lines[cursor]);
+    // 事件样本（D228）按一段 system 处理：规则只许在 `thread/*.md` 说一次，事件里再写一遍就是 system↔system 冲突。
+    const systemHeader =
+      /^=== system · (.+?)（[^）]*）===$/.exec(lines[cursor]) ?? /^=== (event · .+?)（[^）]*）===$/.exec(lines[cursor]);
     const toolsHeader = /^=== tools（.*）===$/.exec(lines[cursor]);
     if (!systemHeader && !toolsHeader) {
       cursor += 1;
@@ -540,5 +543,32 @@ test('反控：粘一句重复进快照副本 —— 三个方向（system↔des
     [...texts].sort(),
     [acrossGroups, acrossSections, acrossDescriptions].map((sentinel) => sentinel.replace(/[。！？]$/, '')).sort(),
     report('副本里的命中不止三句暗号：', conflicts),
+  );
+});
+
+test('事件样本也在扫（D228）：三个场景有 event 段；把 thread/*.md 的规则抄回事件就红', () => {
+  for (const scenario of ['subagent', 'work-order', 'routine']) {
+    const parsed = readSnapshot(scenario, SNAPSHOTS);
+    assert.ok(
+      parsed.sections.some((section) => section.name.startsWith('event · ')),
+      `${scenario}: 快照里没有事件样本（scripts/prompt-snapshot.ts 的 EVENT_SCENARIOS）`,
+    );
+  }
+  // P1 之前 task-spec 事件的最后一句，与 thread/task.md 的「回合结束即交付」同义重复。抄回去必须红。
+  const rule = '回合结束即交付：把结论写在最后一条回复里，不要另调结束工具。';
+  const original = fs.readFileSync(path.join(SNAPSHOTS, 'work-order.txt'), 'utf-8');
+  assert.ok(original.includes(rule), 'thread/task.md 里那句规则不在快照的 instructions 段里了，换一句当反控');
+  const dir = copyWith({
+    'work-order': (text) => {
+      const header = text.indexOf('=== event · ');
+      assert.ok(header >= 0, '夹具没找到 event 段');
+      const bodyStart = text.indexOf('\n', header) + 1;
+      return `${text.slice(0, bodyStart)}${rule}\n${text.slice(bodyStart)}`;
+    },
+  });
+  const conflicts = disallowed(readSnapshots(dir)).filter((conflict) => conflict.scenario === 'work-order');
+  assert.ok(
+    conflicts.some((conflict) => conflict.kind === 'system↔system' && conflict.text.startsWith('回合结束即交付')),
+    report('反控失败：事件里重复 thread 规则没被抓到', conflicts),
   );
 });

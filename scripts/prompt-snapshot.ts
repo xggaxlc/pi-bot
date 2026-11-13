@@ -53,6 +53,7 @@ const PLACEHOLDERS = [
   '<SCHEDULE_ID> 定时任务 id',
   '<TS> 时间戳',
   '<DATE> 日期',
+  '<TZ> 时区（只在事件样本里）',
 ];
 
 interface Options {
@@ -390,7 +391,7 @@ async function driveScenarios(input: DriveInput): Promise<DriveResult> {
       fromConversationId: assistantDm,
       toBotId: dev.id,
       title: '快照任务',
-      spec: 'SNAPSHOT-M4-WORK-ORDER 把结论写在工单会话里',
+      spec: 'SNAPSHOT-M4-WORK-ORDER 把结论写在任务会话里',
     });
     if (assigned.ok === false) throw new Error(`派工单失败：${assigned.message}`);
     if (assigned.task?.id) dynamicIds.push({ value: assigned.task.id, placeholder: '<TASK_ID>' });
@@ -435,6 +436,14 @@ const TIME_PATTERNS: { pattern: RegExp; placeholder: string }[] = [
   { pattern: /\d{4}\/\d{1,2}\/\d{1,2}/g, placeholder: '<DATE>' },
   { pattern: /\d{4}-\d{2}-\d{2}/g, placeholder: '<DATE>' },
 ];
+
+/** 第一条 user 消息就是平台事件的场景（DM 的第一条是用户正文，不收）。 */
+const EVENT_SCENARIOS: ReadonlySet<ScenarioName> = new Set(['subagent', 'work-order', 'routine']);
+
+/** 事件样本的额外归一化：定时任务触发里「当前时间：<TS>（时区）」的时区跟机器走。 */
+function normalizeEvent(text: string): string {
+  return text.replace(/<TS>（[^）\n]+）/g, '<TS>（<TZ>）');
+}
 
 function normalize(text: string, replacements: readonly Replacement[]): string {
   let out = text;
@@ -560,6 +569,15 @@ function renderSnapshot(name: ScenarioName, request: CapturedRequest, replacemen
   blocks.push(`=== tools（${tools} 个，紧凑 JSON ${toolsCompact.length} 字符；下面是格式化后的同一份）===`);
   blocks.push(toolsPretty);
   blocks.push('');
+  // 事件样本（P1 / D228）：任务 / 分身 / 定时任务的第一条 user 消息就是平台渲染的事件（spec / 触发），规则只许在
+  // `thread/*.md` 说一次，`test/prompt-dedup.test.ts` 拿这一段和 system 对比。**不计入预算**：它不是每轮都发的前缀。
+  // DM 场景的第一条是用户正文 + 前缀（带机器时区与星期），不进快照。
+  if (EVENT_SCENARIOS.has(name)) {
+    const event = normalizeEvent(normalize(request.firstUser, replacements));
+    blocks.push(`=== event · first-user（${event.length} 字符，不计入预算）===`);
+    blocks.push(event);
+    blocks.push('');
+  }
 
   const text = blocks.join('\n');
   return {
