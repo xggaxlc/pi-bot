@@ -48,9 +48,8 @@ import type {
   GlobalChange,
   ScheduledTask,
   ScheduledTaskRun,
-  TaskStatus,
 } from '../domain/types.js';
-import type { WorkDecision, WorkDecisionAnswer, WorkDecisionClosedReason } from '../domain/types.js';
+import type { WorkDecisionAnswer, WorkDecisionClosedReason } from '../domain/types.js';
 import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
 import { closeAllMcpClients, initMcp } from '../plugins/mcp.js';
 import { MemoryService } from '../memory/service.js';
@@ -69,14 +68,13 @@ import type { BotPurgeResult } from './delete-cascade.js';
 import type { TrashEntry } from '../domain/trash.js';
 import type { ThreadDoc } from './docs.js';
 import { EventBus } from './events.js';
-import type { ActivityReason, DmActivity } from './events.js';
 import { SchedulerService, type CreateScheduledTaskInput, type UpdateScheduledTaskPatch } from './scheduler.js';
 import { EnvironmentsPool } from './environments-pool.js';
 import { ConversationService } from './conversation-service.js';
 import { UploadsService } from './uploads-service.js';
 import type { DeleteAttachmentResult, UploadsRetentionResult } from './uploads-service.js';
 export type { DeleteAttachmentResult, UploadsRetentionResult } from './uploads-service.js';
-import { CollabService, codePoints } from './collab-service.js';
+import { CollabService } from './collab-service.js';
 import type { ReportToUserInput, ReportToUserResult } from './collab-service.js';
 import { WorkService } from './work.js';
 import type { StopAllPreview, StopAllResult } from './work.js';
@@ -95,6 +93,9 @@ import { WorkRuntime } from './work-runtime.js';
 import { StopAll } from './stop-all.js';
 import { CompactionGate } from './compaction-gate.js';
 import { RetentionService } from './retention-service.js';
+import { ActivityFeed } from './activity-feed.js';
+import { WorkDecisions } from './work-decisions.js';
+import { buildPluginServices } from './platform-services.js';
 import {
   acquirePlatformLock,
   createPlatformThreads,
@@ -198,6 +199,10 @@ export class Platform {
   private readonly collab: CollabService;
   /** 记忆的写路径 / 检索 / 展开：实现在 `memory/service.ts`（M-g），`Platform` 只转发。 */
   private readonly memoryService: MemoryService;
+  /** 侧栏未读推送（R-07 / D198）：实现在 `activity-feed.ts`。 */
+  private readonly activityFeed: ActivityFeed;
+  /** 决定卡状态投影与回答投递（D148）：实现在 `work-decisions.ts`。 */
+  private readonly decisions: WorkDecisions;
 
   async scanEnvironmentHostKey(envId: string): Promise<{ lines: string[]; fingerprints: string[] }> {
     const env = getEnvironment(envId);
@@ -286,7 +291,7 @@ export class Platform {
       whoIs: (conversationId) => this.whoIs(conversationId),
       ensureDmThread: (botId) => this.ensureDmThread(botId),
       refreshBeforeDispatch: (conversationId) => this.collab.refreshBeforeDispatch(conversationId),
-      noteActivity: (botIds) => this.noteActivity(botIds, 'task'),
+      noteActivity: (botIds) => this.activityFeed.noteActivity(botIds, 'task'),
     });
     this.uploads = new UploadsService({
       db: this.db,
@@ -322,7 +327,18 @@ export class Platform {
       // 协作那半边（第三刀）：`abort` 前后要认出「只是排队中的派发」（D42 / D118）。
       queuedHandoffs: (conversationId) => this.collab.queuedHandoffs(conversationId),
       markInterruptedHandoffs: (pending) => this.collab.markInterruptedHandoffs(pending),
-      onUnreadAppended: (conversationId) => this.noteEntryActivity(conversationId),
+      onUnreadAppended: (conversationId) => this.activityFeed.noteEntryActivity(conversationId),
+    });
+    this.activityFeed = new ActivityFeed({
+      db: this.db,
+      events: this.events,
+      conversations: this.conversations,
+      threads: () => this.threads,
+    });
+    this.decisions = new WorkDecisions({
+      db: this.db,
+      harness: () => this.harness,
+      entryOf: (conversation, entryId) => this.entryOf(conversation, entryId),
     });
     this.collab = new CollabService({
       db: this.db,
@@ -395,7 +411,7 @@ export class Platform {
       liveState: (conversationId) => this.liveState(conversationId),
       scheduleTaskMemoryDistill: (taskId) => this.scheduleTaskMemoryDistill(taskId),
       appendJournal: (input) => this.appendJournal(input),
-      noteWorkActivity: (workId) => this.noteWorkActivity(workId),
+      noteWorkActivity: (workId) => this.activityFeed.noteWorkActivity(workId),
     });
     this.stopAll = new StopAll({
       db: this.db,
@@ -437,64 +453,6 @@ export class Platform {
   markGlobal(what: GlobalChange): void {
     this.globalRevision += 1;
     this.events.publish({ type: 'global', data: { what, revision: this.globalRevision } });
-  }
-
-  // ------------------------------------------------------------------ activity
-  /**
-   * R-07（D198）：侧栏未读从「前端每 60 秒拉一次 `/api/unread`」改成「后端在写路径上推 `activity`」。
-   *
-   * 事件体是**受影响 Bot 的未读行**（与 `/api/unread` 的行同形）+ 行数 + 为什么发。已读水线只在浏览器里，
-   * 服务端没有它，所以不可能推出「真正未读几条」——推的是「按它自己重算」的那一份行，与轮询等价。
-   *
-   * 三条口径：
-   * 1. **只推 dm。** 工作会话 / 定时 worker 没有侧栏行（D53），它们的 entry 变化推了也是假的。
-   * 2. **不查全表。** 一行就是一行（`ConversationService.dmActivity`），不为一条事件快照整份索引。
-   * 3. **失败只 warn。** 这是提示通道，不是账本：事件丢了，下一次写路径或（段 1 还在的）轮询会补上。
-   */
-  private noteEntryActivity(conversationId: string): void {
-    void (async () => {
-      try {
-        const thread = await this.threads.thread(conversationId);
-        if (!thread || thread.kind !== 'dm' || thread.archived) return;
-        const row = await this.conversations.dmActivity(thread.conversationId, thread.botId);
-        this.publishActivity([row], 'entry');
-      } catch (error) {
-        log.warn(`publishing the activity of ${conversationId} failed`, error);
-      }
-    })();
-  }
-
-  /**
-   * 工单状态变了（`queued→running` / 终态）：侧栏那一行可能要变，推一条 `activity`。
-   *
-   * 同步入口（`WorkService` 的状态写手不能 await），所以这里是 fire-and-forget；`botIds` 去重、去掉没 dm 的。
-   */
-  private noteActivity(botIds: string[], reason: ActivityReason): void {
-    void (async () => {
-      try {
-        const rows = await Promise.all(
-          [...new Set(botIds.filter(Boolean))].map(async (botId) => {
-            const thread = await this.threads.dmThread(botId);
-            if (!thread) return undefined;
-            return await this.conversations.dmActivity(thread.conversationId, thread.botId);
-          }),
-        );
-        const bots = rows.filter((row): row is DmActivity => row !== undefined);
-        if (bots.length > 0) this.publishActivity(bots, reason);
-      } catch (error) {
-        log.warn(`publishing the activity of ${botIds.join(', ')} failed`, error);
-      }
-    })();
-  }
-
-  /** 一次工单状态变化：受影响的两行 = 执行方（那一行在跑）+ 派单方（它等回执 / 等你处理）。 */
-  private noteWorkActivity(workId: string): void {
-    const task = this.db.getTask(workId);
-    if (task) this.noteActivity([task.toBotId, task.fromBotId], 'task');
-  }
-
-  private publishActivity(bots: DmActivity[], reason: ActivityReason): void {
-    this.events.publish({ type: 'activity', data: { bots, total: bots.length, reason } });
   }
 
   /**
@@ -694,91 +652,20 @@ export class Platform {
   }
 
   private buildServices(): PluginServices {
-    const platform = this;
-    return {
+    return buildPluginServices({
+      platform: this,
       store: this.store,
       db: this.db,
       memory: this.memory,
       events: this.events,
       environmentsPool: this.environmentsPool,
-      whoIs: (conversationId) => platform.whoIs(conversationId),
-      botIdOf: (conversationId) => platform.threads.botIdOf(conversationId),
-      // 收口返回值不给插件层用（`Promise<void>`）：闹钟 / 工单的收尾只关心「记过了」。
-      recordUsage: async (conversationId) => {
-        await platform.usagePost(conversationId);
-      },
-      assignTask: (input) => platform.assignTask(input),
-      messageTask: (input) => platform.messageTask(input),
-      continueTask: (input) => platform.continueTask(input),
-      cancelTask: (input) => platform.cancelTask(input),
-      stopAllWork: (input) =>
-        platform.stopAllWork(input.botId, {
-          conversationId: input.conversationId,
-          reason: input.reason,
-          fromOwnRun: input.fromOwnRun,
-        }),
-      isBotDm: (botId, conversationId) => platform.isBotDm(botId, conversationId),
-      getTask: (taskId) => platform.db.getTask(taskId),
-      listTasks: (filter) => platform.db.listTasks(filter),
-      updateTaskProgress: (taskId, progress) => platform.updateTaskProgress(taskId, progress),
-      markTaskRunning: (taskId, input) => platform.work.markRunning(taskId, input),
-      markTaskSettled: (taskId, input) => platform.work.markSettled(taskId, input),
-      markTaskCancelled: (taskId) => platform.work.markCancelled(taskId),
-      markTaskFailed: (taskId, phase, error) => platform.work.markFailed(taskId, phase, error),
-      conversationBusy: (conversationId) => platform.conversationBusy(conversationId),
-      spawnSubagent: (input) => platform.collab.spawnSubagent(input),
-      cancelSubagent: (input) => platform.collab.cancelSubagent(input),
-      sendBotMessage: (input) => platform.sendBotMessage(input),
-      reportToUser: (input) => platform.reportToUser(input),
-      sendFile: (input) => platform.sendFile(input),
-      evaluateCall: (input) => platform.evaluateCall(input),
-      requestApproval: (input) => platform.requestApproval(input),
-      searchMemory: (input) => platform.searchMemory(input),
-      memoryView: (input) => platform.memoryView(input),
-      listSkills: (botId) => platform.listSkills(botId),
-      readSkill: (botId, name) => platform.readSkill(botId, name),
-      listSkillFiles: (botId, name) => platform.listSkillFiles(botId, name),
-      readSkillFile: (botId, name, file) => platform.readSkillFile(botId, name, file),
-      saveSkill: (input) => platform.saveSkill(input),
-      promoteSkill: (input) => platform.promoteSkill(input),
-      sessionRead: (input) => platform.sessionRead(input),
-      lastUserMessage: (conversationId) => platform.lastUserMessage(conversationId),
-      refreshThreadMemory: (conversationId) => platform.refreshMemory(conversationId),
-      markTaskDriver: (conversationId, taskId) => platform.markTaskDriver(conversationId, taskId),
-      clearTaskDriver: (conversationId, taskId) => platform.clearTaskDriver(conversationId, taskId),
-      allowThresholdCompaction: (conversationId) => platform.allowThresholdCompaction(conversationId),
-      maxTurnsOf: async (conversationId) => (await platform.liveState(conversationId)).maxTurns,
-      memoryConfig: (bot) => resolveMemoryConfig(bot),
-      initThread: (tx, conversationId, init) => platform.initThread(tx, conversationId, init),
-      ensureDmThread: (botId) => platform.ensureDmThread(botId),
-      conversationById: async (conversationId) =>
-        platform.harness.conversation(conversationIdOf(conversationId), ctx),
-      createTaskWorkerConversation: (input) => platform.createTaskWorkerConversation(input),
-      scheduleTaskMemoryDistill: (taskId) => platform.scheduleTaskMemoryDistill(taskId),
-      enqueueDmDistill: (conversationId, reason) => platform.enqueueDmDistill(conversationId, reason),
-      appendJournal: (input) => platform.appendJournal(input),
-      listScheduledTasks: (botId) => platform.listScheduledTasks(botId),
-      listScheduledTaskRuns: (scheduleId, limit) => platform.listScheduledTaskRuns(scheduleId, limit),
-      createScheduledTask: (input) => platform.createScheduledTask(input),
-      updateScheduledTask: (id, patch, actorBotId) => platform.updateScheduledTask(id, patch, actorBotId),
-      pauseScheduledTask: (id, actorBotId) => platform.pauseScheduledTask(id, actorBotId),
-      resumeScheduledTask: (id, actorBotId) => platform.resumeScheduledTask(id, actorBotId),
-      triggerScheduledTaskNow: (id, actorBotId) => platform.triggerScheduledTaskNow(id, actorBotId),
-      cancelScheduledTaskRun: (id, actorBotId) => platform.cancelScheduledTaskRun(id, actorBotId),
-      deleteScheduledTask: (id, actorBotId) => platform.deleteScheduledTask(id, actorBotId),
-      listModels: () => platform.models.list(),
-      defaultModelRef: () => platform.models.defaultModelRef(),
-      refreshBotThreads: async (botId: string) => {
-        const threads = await platform.listThreads(botId);
-        for (const thread of threads) {
-          try {
-            await platform.refreshMemory(thread.conversationId);
-          } catch (e) {
-            log.warn(`refreshing memory for ${thread.conversationId} failed`, e);
-          }
-        }
-      },
-    };
+      models: this.models,
+      work: this.work,
+      collab: this.collab,
+      usagePost: this.usagePost,
+      threads: () => this.threads,
+      harness: () => this.harness,
+    });
   }
 
   /**
@@ -1074,46 +961,12 @@ export class Platform {
     return await this.collab.reportToUser(input, options);
   }
 
-  /** The work's board status: a work order id or a private subagent id. `dm:<id>` has no row. */
-  private workStatusOf(workId: string): TaskStatus | undefined {
-    if (!workId || workId.startsWith('dm:')) return undefined;
-    return this.db.getTask(workId)?.status ?? this.db.getSubagent(workId)?.status;
-  }
-
-  /**
-   * Why a decision card can no longer be answered (`undefined` = still answerable).
-   *
-   * `superseded` is stored; the other three are read off the work's status at call time, so a card does not need
-   * a write when its work ends. An answered card is never closed — the answer is the record (§4).
-   */
-  private decisionClosedReason(row: WorkDecision): WorkDecisionClosedReason | undefined {
-    if (row.superseded) return 'superseded';
-    if (row.workId.startsWith('dm:')) return undefined;
-    const status = this.workStatusOf(row.workId);
-    // The work row is gone and nobody answered: treat it as stopped (nothing can be delivered any more).
-    if (!status) return 'stopped';
-    if (status === 'cancelled') return 'stopped';
-    if (status === 'failed') return 'failed';
-    if (status === 'timeout') return 'timeout';
-    return undefined;
-  }
-
-  /** Projection for `toThreadEntry` (`LiveViewDeps.decisionOf`): a decision card's answer / closed state. */
+  /** Projection for `toThreadEntry` (`LiveViewDeps.decisionOf`): implementation in `work-decisions.ts`. */
   decisionOf(progressId: string): { answeredWith?: WorkDecisionAnswer; closedReason?: WorkDecisionClosedReason } | undefined {
-    const row = this.db.getWorkDecision(progressId);
-    if (!row) return undefined;
-    if (row.answer) return { answeredWith: row.answer };
-    const closed = this.decisionClosedReason(row);
-    return closed ? { closedReason: closed } : undefined;
+    return this.decisions.decisionOf(progressId);
   }
 
-  /**
-   * `POST /api/work/:id/decisions/:progressId` (D148): record the user's answer and, while the work is still live,
-   * deliver it into the asking conversation as one structured input.
-   *
-   * Both the first write and an identical replay return 200; a different answer on an already answered card is
-   * 409 with the stored one. The answer never becomes a bubble in the parent timeline — the card itself changes.
-   */
+  /** `POST /api/work/:id/decisions/:progressId` (D148): implementation in `work-decisions.ts`. */
   async answerWorkDecision(input: {
     workId: string;
     progressId: string;
@@ -1121,80 +974,7 @@ export class Platform {
     text?: string;
     now?: number;
   }): Promise<{ status: number; body: Record<string, unknown> }> {
-    const now = input.now ?? Date.now();
-    const row = this.db.getWorkDecision(input.progressId);
-    if (!row) return { status: 404, body: { error: '决定卡不存在' } };
-    if (row.workId !== input.workId) return { status: 404, body: { error: '这张决定卡不属于这项工作' } };
-
-    const optionId = (input.optionId ?? '').trim();
-    const text = (input.text ?? '').trim();
-    if (optionId && text) return { status: 400, body: { error: '选项和自由输入只能有一个' } };
-    if (!optionId && !text) return { status: 400, body: { error: '要选择一项或写一句' } };
-    if (text && codePoints(text) > 200) return { status: 400, body: { error: '自由输入最长 200 字' } };
-
-    // The options live on the entry itself, so validating one means reading that entry (never a cached copy).
-    const parentConversation = await this.harness.conversation(conversationIdOf(row.parentConversationId), ctx);
-    const entry = parentConversation ? await this.entryOf(parentConversation, row.progressId) : undefined;
-    const options = Array.isArray((entry?.data as { options?: unknown } | undefined)?.options)
-      ? ((entry?.data as { options: Array<{ id?: unknown; label?: unknown }> }).options ?? [])
-      : [];
-    const chosen = optionId ? options.find((option) => String(option.id ?? '') === optionId) : undefined;
-    if (optionId && !chosen) return { status: 400, body: { error: '没有这个选项' } };
-
-    if (row.answer) {
-      const same = (row.answer.optionId ?? '') === optionId && (row.answer.text ?? '') === text;
-      return same
-        ? { status: 200, body: { answer: row.answer } }
-        : { status: 409, body: { error: '已经回答过', answer: row.answer } };
-    }
-    const closed = this.decisionClosedReason(row);
-    if (closed) return { status: 409, body: { error: '已关闭', closedReason: closed } };
-
-    const answer: WorkDecisionAnswer = { ...(optionId ? { optionId } : {}), ...(text ? { text } : {}), at: now };
-    const claimed = this.db.answerWorkDecision(input.progressId, answer);
-    if (!claimed) return { status: 404, body: { error: '决定卡不存在' } };
-    if (claimed.status === 'other') return { status: 409, body: { error: '已经回答过', answer: claimed.answer } };
-
-    const status = this.workStatusOf(row.workId);
-    if (claimed.status === 'inserted' && (status === 'queued' || status === 'running')) {
-      const content = optionId
-        ? `用户选择了「${String(chosen?.label ?? optionId)}」。按这个继续，不要再问一遍。`
-        : `用户写了「${text}」。按这个继续，不要再问一遍。`;
-      try {
-        const asker = await this.harness.conversation(conversationIdOf(row.askerConversationId), ctx);
-        if (!asker) throw new Error(`asker conversation ${row.askerConversationId} is gone`);
-        await asker.submit(
-          {
-            type: 'input',
-            requestId: `decision:${input.progressId}`,
-            whenBusy: 'followUp',
-            content,
-            entry: {
-              kind: 'app.work-answer',
-              data: {
-                progressId: input.progressId,
-                workId: row.workId,
-                ...(optionId ? { optionId } : {}),
-                ...(text ? { text } : {}),
-                at: now,
-              },
-            },
-          },
-          ctx,
-        );
-      } catch (error) {
-        // Nothing was delivered, so the card goes back to answerable. A retry reuses the same request id, so it
-        // cannot deliver twice; sqlite and pi-durable are deliberately not in one transaction.
-        log.warn(`decision ${input.progressId} could not be delivered`, error);
-        try {
-          this.db.deleteWorkDecision(input.progressId);
-        } catch (rollbackError) {
-          log.warn(`decision ${input.progressId} could not be rolled back`, rollbackError);
-        }
-        return { status: 500, body: { error: '没送出' } };
-      }
-    }
-    return { status: 200, body: { answer: claimed.answer } };
+    return await this.decisions.answerWorkDecision(input);
   }
 
   /**
