@@ -7,6 +7,7 @@ import type { MemoryOp, MemoryScope } from '../memory/store.js';
 import type { MemoryConfig } from '../memory/config.js';
 import { conversationKey } from '../runtime/ids.js';
 import { renderPrompt } from '../prompts/render.js';
+import { CAPACITY_REPLACE_ONLY_PCT } from '../contracts/memory.js';
 
 /**
  * Rules for when to write and when not to; fixed text, part of every prompt.
@@ -263,7 +264,7 @@ export function createMemoryPlugin(services: PluginServices) {
   return defineExtension({
     name: 'memory',
     tools: [memoryTool, memoryFiles, memorySearch, sessionRead],
-    sections: [section('memory-guide', () => renderPrompt('memory/guide')), userProfile, botMemorySection],
+    sections: [section('memory-guide', () => renderPrompt('memory/guide', { memory: { replaceOnlyPct: CAPACITY_REPLACE_ONLY_PCT } })), userProfile, botMemorySection],
     hooks: [snapshotAfterCompaction],
   });
 }

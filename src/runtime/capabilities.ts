@@ -9,111 +9,46 @@ export interface ToolCapabilityItem {
 }
 
 export interface CapabilityCategory {
-  id: string;
   label: string;
   items: ToolCapabilityItem[];
 }
 
 /**
- * Predefined capability categories and their standard tool groupings.
- * Ordered to provide a logical, consistent overview of capabilities.
+ * 能力清单的分类与说明（P1：表本身在 `prompts/kernel/capabilities.md`，这里只解析）。
+ *
+ * 格式只有两种行：`## 分类名`，以及 `- 工具名[/工具名…]：说明`（一组工具共用一句说明）。顺序就是清单顺序。
+ * 别的行一律报错 —— 写错的表不能悄悄少一类。
+ *
+ * 两条约束仍然有效（原先写在 TS 表里的注释）：
+ * - S-g：9 个 `routine_*` 里只有 `routine_list` 常驻，表里只写它；延迟的名字写进提示词就是让模型去调一个当轮
+ *   没有的工具（`test/prompt-resident-tools.test.ts` 会挂）。
+ * - D220：`routine_complete` 只在 `sched:` 执行会话的请求体里，所以那一项只在那里出现。
  */
-export const CAPABILITY_CATEGORIES: CapabilityCategory[] = [
-  {
-    id: 'platform-management',
-    label: '平台管理',
-    items: [
-      { names: ['platform'], summary: '平台配置与管理（Bot、分组与模型）' },
-    ],
-  },
-  {
-    id: 'task-collaboration',
-    label: '任务协作',
-    items: [
-      { names: ['assign_task'], summary: '派发正式任务，在对方的任务会话里执行并自动回执' },
-      { names: ['message_task'], summary: '向进行中的任务会话补话或改需求' },
-      { names: ['cancel_task'], summary: '中止任务及其任务会话' },
-    ],
-  },
-  {
-    id: 'background-execution',
-    label: '私有分身',
-    items: [
-      { names: ['spawn_subagent'], summary: '在当前会话名下开一个私有分身，跑完自动回投' },
-      { names: ['cancel_subagent'], summary: '中止一个自己的私有分身' },
-    ],
-  },
-  {
-    id: 'scheduled-tasks',
-    label: '定时任务',
-    // S-g：9 个 `routine_*` 里只有 `routine_list` 常驻，其余 `deferred`（P-d 那条延迟机制）。这里只写常驻的那个：
-    // 延迟的名字写进提示词就是让模型去调一个当轮没有的工具（`test/prompt-resident-tools.test.ts` 会挂）。
-    items: [
-      { names: ['routine_list'], summary: '列出属于你自己的定时计划；新建 / 改 / 触发先 tool_search' },
-      // D220：只在定时任务的执行会话（`sched:`）里提供，别的会话请求体里没有它，所以这一项只在那里出现。
-      { names: ['routine_complete'], summary: '结束本次定时执行：说明要不要找主对话，附一句结论' },
-    ],
-  },
-  {
-    id: 'code-and-engineering',
-    label: '代码与工程',
-    items: [
-      { names: ['bash'], summary: '执行 shell 命令' },
-      { names: ['read', 'write', 'edit'], summary: '文件读写与精确替换' },
-      { names: ['list_dir'], summary: '列出目录树' },
-    ],
-  },
-  {
-    id: 'remote-execution',
-    label: '远程机器执行',
-    items: [
-      { names: ['remote_bash'], summary: '在远程服务器执行 shell 命令' },
-    ],
-  },
-  {
-    id: 'memory-and-knowledge',
-    label: '记忆与知识',
-    items: [
-      { names: ['memory'], summary: '读写当前 Bot 长期记忆事实' },
-      { names: ['memory_files'], summary: '读写主题记忆文件' },
-      { names: ['memory_search'], summary: '语义与全文检索历史对话及记忆文件' },
-      { names: ['session_read'], summary: '翻阅会话历史细节' },
-    ],
-  },
-  {
-    id: 'task-board-and-comm',
-    label: '任务看板与协作',
-    items: [
-      { names: ['get_task', 'list_tasks'], summary: '查看任务状态与进度' },
-      { names: ['send_message'], summary: '发送普通即时消息给同伴' },
-      { names: ['send_file'], summary: '向当前会话投递一个文件（图片可预览，其它可下载）' },
-      { names: ['report_to_user'], summary: '向用户推送进度简报' },
-      { names: ['list_bots'], summary: '查看可协作的 Bot 列表' },
-    ],
-  },
-  {
-    id: 'skills',
-    label: '技能扩展',
-    items: [
-      { names: ['skill_list', 'skill_read'], summary: '查看与加载特定技能说明' },
-    ],
-  },
-  {
-    id: 'web',
-    label: '联网与检索',
-    items: [
-      { names: ['web_search'], summary: '联网搜索' },
-      { names: ['web_fetch'], summary: '抓取网页纯文本内容' },
-    ],
-  },
-  {
-    id: 'todo',
-    label: '待办管理',
-    items: [
-      { names: ['todo_write', 'todo_read'], summary: '查看与更新会话待办事项' },
-    ],
-  },
-];
+export function parseCapabilityTable(text: string): CapabilityCategory[] {
+  const categories: CapabilityCategory[] = [];
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    const heading = /^## (.+)$/.exec(line);
+    if (heading) {
+      categories.push({ label: heading[1]!.trim(), items: [] });
+      continue;
+    }
+    const item = /^- ([a-z0-9_]+(?:\/[a-z0-9_]+)*)：(.+)$/.exec(line);
+    const current = categories[categories.length - 1];
+    if (!item || !current) throw new Error(`prompts/kernel/capabilities.md 有一行看不懂：${JSON.stringify(raw)}`);
+    current.items.push({ names: item[1]!.split('/'), summary: item[2]!.trim() });
+  }
+  return categories;
+}
+
+let categoriesCache: CapabilityCategory[] | undefined;
+
+/** 解析后的能力分类（首次调用时读模板，之后复用）。 */
+export function capabilityCategories(): CapabilityCategory[] {
+  categoriesCache ??= parseCapabilityTable(renderPrompt('kernel/capabilities'));
+  return categoriesCache;
+}
 
 /**
  * Extract a concise summary from an unknown tool's description.
@@ -175,7 +110,7 @@ export const ROUTINE_SESSION_CAPABILITY_VIEW: CapabilityView = {
     'routine_run_now',
     'routine_cancel_run',
   ]),
-  summaries: { routine_list: '只读查看你自己的定时计划；这里不能新建、修改或触发' },
+  summaries: { routine_list: renderPrompt('kernel/capabilities-routine-list') },
 };
 
 /**
@@ -201,7 +136,7 @@ export function renderCapabilityPrompt(extensions: readonly Extension[], view: C
   const coveredTools = new Set<string>();
   const categoryLines: string[] = [];
 
-  for (const category of CAPABILITY_CATEGORIES) {
+  for (const category of capabilityCategories()) {
     const renderedItems: string[] = [];
     for (const item of category.items) {
       const available = item.names.filter((name) => toolMap.has(name));

@@ -161,7 +161,8 @@ test('full bot instructions include capability section before communication guid
   assert.ok(instructions.includes('memory（读写当前 Bot 长期记忆事实）'));
   assert.ok(instructions.includes('memory_search（语义与全文检索历史对话及记忆文件）'));
 
-  assert.ok(instructions.includes('- 任务看板与协作：'), 'includes task board & comm');
+  assert.ok(instructions.includes('- 沟通与投递：'), 'includes comm & delivery');
+  assert.equal(instructions.includes('任务看板与协作'), false, 'P1：两个近义分类合并了');
   assert.ok(instructions.includes('get_task/list_tasks（查看任务状态与进度）'));
   assert.ok(instructions.includes('send_message（发送普通即时消息给同伴）'));
   assert.ok(instructions.includes('report_to_user（向用户推送进度简报）'));
@@ -229,9 +230,9 @@ test('定时执行会话（sched:）的能力清单不列会被拒的工具，ro
     assert.ok(dm.includes(refused), `DM 仍列 ${refused}`);
     assert.equal(routine.includes(refused), false, `sched: 会话不列 ${refused}`);
   }
-  assert.ok(routine.includes('routine_list（只读查看你自己的定时计划；这里不能新建、修改或触发）'));
+  assert.ok(routine.includes('routine_list（只读查看你自己的定时任务；这里不能新建、修改或触发）'));
   assert.equal(routine.includes('新建 / 改 / 触发先 tool_search'), false);
-  assert.ok(dm.includes('routine_list（列出属于你自己的定时计划；新建 / 改 / 触发先 tool_search）'));
+  assert.ok(dm.includes('routine_list（列出属于你自己的定时任务；新建 / 改 / 触发先 tool_search）'));
   // assign_task 代码不拒（D121），清单照列；不派活是提示词层的约定（thread/routine.md）。
   assert.ok(routine.includes('assign_task（'));
   assert.ok(routine.includes('巡检类') && routine.includes('执行类'));

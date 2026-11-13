@@ -61,7 +61,7 @@ const NO_BOT_MESSAGE = '无法确定当前 Bot。这次没有写出。';
 const NO_PARENT_MESSAGE = '上一级会话已经不在了，进展没有写出。';
 const NO_WORK_MESSAGE = '当前会话没有对应的工作，进展没有写出。';
 const BAD_SESSION_MESSAGE = '这个会话不能向用户报进展。这次没有写出。';
-const ROUTINE_DECISION_MESSAGE = '定时运行不能向用户要决定。把需要拍板的事写进最终回复。这次没有写出。';
+const ROUTINE_DECISION_MESSAGE = '定时任务里不能向用户要决定。把需要拍板的事写进 routine_complete 的 summary（notify: true），交给主对话。这次没有写出。';
 
 /** 字数按 Unicode 码点算（`Array.from`），不按 UTF-16：一个 emoji 不是两个字的配额。 */
 export function codePoints(text: string): number {
@@ -514,7 +514,7 @@ export class CollabService {
           ? '已写到这条聊天。'
           : where === 'parent'
             ? '已写到上一级会话的工作卡，没有直接出现在用户的聊天里。'
-            : '已留在这次定时运行里，不会出现在聊天。要给人看的结论写在最终回复里。';
+            : '已留在这次执行的会话里，不会出现在主对话。要给用户看的结论写进 routine_complete 的 summary（notify: true）。';
     return { ok: true, code: 'written', message, progressId };
   }
 

@@ -70,7 +70,7 @@ test('send_file：安全约束没为了短丢掉，参数清单也没搬回描�
 
 test('spawn_subagent：必须保留的边界与唯一被允许的行为句都还在', () => {
   const text = renderPrompt('tools/spawn_subagent');
-  for (const must of ['assign_task', 'spec 必须自包含', '定时执行', '已转到后台，完成后会回来']) {
+  for (const must of ['assign_task', 'spec 必须自包含', '定时任务', '已转到后台，完成后会回来']) {
     assert.ok(text.includes(must), `spawn_subagent 的描述里少了「${must}」：${text}`);
   }
   // C1-e 的 `continueId` 不写进描述（§2.4），改由参数说明承载。

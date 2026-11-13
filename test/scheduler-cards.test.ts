@@ -34,7 +34,7 @@ const provider = http.createServer((req, res) => {
   req.on('end', () => {
     const bodyText = Buffer.concat(chunks).toString('utf8');
     seenPrompts.push(bodyText);
-    const isWake = bodyText.includes('[定时任务');
+    const isWake = /(?<!`)\[定时任务/.test(bodyText);
 
     // 只挂住 DM 的那一轮（worker 的执行 prompt 里没有这个标记），模拟用户正在跟 Bot 长聊。
     if (requestMode === 'hold-dm' && bodyText.includes('DM-BUSY')) {

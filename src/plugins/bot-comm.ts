@@ -21,7 +21,7 @@ export function createBotCommPlugin(services: PluginServices) {
     parameters: obj({
       to: str({ description: '目标 Bot id，list_bots 里能查。' }),
       title: str({ description: '一句话标题。' }),
-      spec: str({ description: '任务书，必须自包含：要什么、验收标准、相关路径。' }),
+      spec: str({ description: '任务书，必须自包含：要什么、验收标准、相关路径；对方看不到当前会话。' }),
       priority: opt(str({ description: 'low / normal / high，默认 normal。' })),
     }),
     execute: async (rawArgs, api, _ctx) => {
@@ -112,7 +112,7 @@ export function createBotCommPlugin(services: PluginServices) {
           output: [
             {
               type: 'text' as const,
-              text: '全部停止只能从主会话调用。要停当前任务用 cancel_task，要停一个分身用 cancel_subagent。',
+              text: '全部停止只能从主对话调用。要停当前任务用 cancel_task，要停一个分身用 cancel_subagent。',
             },
           ],
           isError: true,

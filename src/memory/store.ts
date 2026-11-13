@@ -7,6 +7,7 @@ import type { BotConfig } from '../domain/types.js';
 import type { MemoryProvider } from './provider.js';
 import { appendJournalLine, utcDay } from './journal.js';
 import {
+  CAPACITY_REPLACE_ONLY_PCT,
   CAPACITY_REPLACE_ONLY_RATIO,
   ENTRY_META_SOURCE,
   MEMORY_LIMITS,
@@ -188,7 +189,7 @@ export class MemoryStore {
         return {
           ok: false,
           message:
-            `已用 ${current.used}/${current.limit}（≥${Math.round(CAPACITY_REPLACE_ONLY_RATIO * 100)}%）：` +
+            `已用 ${current.used}/${current.limit}（≥${CAPACITY_REPLACE_ONLY_PCT}%）：` +
             '新增被拒绝。请先用 replace 合并同主题的已有条目，或先把细节写进主题文件（memory_files）再删掉被合并的条目。',
           view: current,
         };

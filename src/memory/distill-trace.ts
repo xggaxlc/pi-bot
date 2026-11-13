@@ -14,6 +14,7 @@ import { conversationIdOf, conversationKey } from '../runtime/ids.js';
 import type { ModelManager } from '../runtime/models.js';
 import { resolveMemoryConfig } from './config.js';
 import type { MemoryDb } from './db.js';
+import { CAPACITY_REPLACE_ONLY_PCT } from '../contracts/memory.js';
 import { CAPACITY_REPLACE_ONLY_RATIO, entryMeta, extractTopicsSection } from './store.js';
 import type { MemoryStore, MemoryView } from './store.js';
 
@@ -53,7 +54,7 @@ const NON_SUBSTANTIVE_TOOLS = new Set([
 ]);
 
 // 固定句在 `prompts/memory/distill-system.md`（T-d §1.3 #32）；逐字搬运，措辞不改。
-const DISTILL_SYSTEM_PROMPT = renderPrompt('memory/distill-system');
+const DISTILL_SYSTEM_PROMPT = renderPrompt('memory/distill-system', { memory: { replaceOnlyPct: CAPACITY_REPLACE_ONLY_PCT } });
 // 固定句在 `prompts/memory/distill-dm-system.md`（提示词抽离收尾）；逐字搬运，措辞不改。
 const DM_DISTILL_SYSTEM_PROMPT = renderPrompt('memory/distill-dm-system');
 
@@ -351,30 +352,27 @@ export function buildDistillMessages(input: {
       ? input.memoryView.topics.map((name) => `- ${name}`).join('\n')
       : '（当前尚无主题文件）';
 
+  const memoryNumbers = { used: input.memoryView.used, limit, pct, replaceOnlyPct: CAPACITY_REPLACE_ONLY_PCT };
   const capacityNotice = nearCap
-    ? `⚠️ 容量已达 ${input.memoryView.used}/${limit} 字符（${pct}% >= 80%）：禁止输出 action="add"，仅允许 "none"、"replace" 或 "archive_to_topic"（推荐将同模块多条归档至主题文件释放 L1 空间）。`
-    : `当前容量：${input.memoryView.used}/${limit} 字符（${pct}%）。同主题单条请用 "replace" 合并；同模块积累 ≥2 条细节可优先用 "archive_to_topic" 下沉至主题文件。`;
+    ? renderPrompt('memory/distill-capacity-near', { memory: memoryNumbers })
+    : renderPrompt('memory/distill-capacity-normal', { memory: memoryNumbers });
 
   const errorCount = input.substantiveSteps.filter((step) => step.isError).length;
-  const userPrompt = [
-    `执行 Bot：${input.botName} (${input.botId})`,
-    `任务标题：${collapseOneLine(input.taskTitle, 200)}`,
-    `任务要求：\n${clipBlock(input.taskSpec, MAX_SPEC_CHARS)}`,
-    '',
-    `工具执行轨迹（共 ${input.substantiveSteps.length} 次实质调用，其中报错 ${errorCount} 次）：`,
-    formatTraceSummary(input.substantiveSteps),
-    '',
-    `任务最终结论：\n${clipBlock(input.taskAnswer || '（无）', MAX_ANSWER_CHARS)}`,
-    '',
-    `--- 当前 Bot 记忆（bots/${input.botId}/memory/MEMORY.md）---`,
-    capacityNotice,
-    existingSection,
-    '',
-    `--- 现有 L3 主题文件索引（topics/*.md，不占 L1 容量）---`,
-    topicsSection,
-    '',
-    '请仅输出一个 JSON 对象（none / add / replace / archive_to_topic）：',
-  ].join('\n');
+  // 固定句在 `prompts/memory/distill-user.md`；这里只算变量（标题压一行、正文按上限截断）。
+  const userPrompt = renderPrompt('memory/distill-user', {
+    bot: { name: input.botName, id: input.botId },
+    task: {
+      title: collapseOneLine(input.taskTitle, 200),
+      spec: clipBlock(input.taskSpec, MAX_SPEC_CHARS),
+      answer: clipBlock(input.taskAnswer || '（无）', MAX_ANSWER_CHARS),
+    },
+    trace: {
+      count: input.substantiveSteps.length,
+      errors: errorCount,
+      summary: formatTraceSummary(input.substantiveSteps),
+    },
+    memory: { capacity: capacityNotice, entries: existingSection, topics: topicsSection },
+  });
 
   return {
     messages: buildSingleTurnMessages(DISTILL_SYSTEM_PROMPT, userPrompt, input.now),
@@ -392,23 +390,31 @@ export function buildDmDistillMessages(input: {
   window: readonly { role: 'user' | 'assistant'; text: string }[];
   now: number;
 }): Message[] {
-  const userPrompt = [
-    `Bot：${input.botName}`,
-    `触发原因：${input.reason === 'compact' ? '上下文压缩' : '上下文重置'}`,
-    '',
-    '## Bot 现有记忆（仅 bot 作用域，按序号引用）',
-    input.memoryView.entries.length > 0
-      ? input.memoryView.entries.map((entry, index) => `[${index + 1}] ${entry}`).join('\n')
-      : '（空）',
-    input.nearCap
-      ? `⚠️ 容量已达 ${input.memoryView.used}/${input.memoryView.limit}（≥80%）：禁止 add，只能 replace 或不动。`
-      : `当前容量：${input.memoryView.used}/${input.memoryView.limit} 字符。`,
-    '',
-    `## 这条私聊最近 ${input.window.length} 条正文（按时间顺序）`,
-    input.window.map((entry) => `${entry.role === 'user' ? '用户' : 'Bot'}：${clipBlock(entry.text, 400)}`).join('\n'),
-    '',
-    '请仅输出一个 JSON 对象。',
-  ].join('\n');
+  const memoryNumbers = {
+    used: input.memoryView.used,
+    limit: input.memoryView.limit,
+    replaceOnlyPct: CAPACITY_REPLACE_ONLY_PCT,
+  };
+  // 固定句在 `prompts/memory/distill-dm-user.md`；条目与正文窗口在这里拼好再代入。
+  const userPrompt = renderPrompt('memory/distill-dm-user', {
+    bot: { name: input.botName },
+    reason: input.reason === 'compact' ? '上下文压缩' : '上下文重置',
+    memory: {
+      entries:
+        input.memoryView.entries.length > 0
+          ? input.memoryView.entries.map((entry, index) => `[${index + 1}] ${entry}`).join('\n')
+          : '（空）',
+      capacity: input.nearCap
+        ? renderPrompt('memory/distill-dm-capacity-near', { memory: memoryNumbers })
+        : renderPrompt('memory/distill-dm-capacity-normal', { memory: memoryNumbers }),
+    },
+    window: {
+      count: input.window.length,
+      lines: input.window
+        .map((entry) => `${entry.role === 'user' ? '用户' : 'Bot'}：${clipBlock(entry.text, 400)}`)
+        .join('\n'),
+    },
+  });
 
   return buildSingleTurnMessages(DM_DISTILL_SYSTEM_PROMPT, userPrompt, input.now);
 }
