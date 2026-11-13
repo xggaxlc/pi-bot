@@ -4423,8 +4423,9 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 ### D233. 提示词注入硬边界：硬禁区 + shell 环境变量白名单 + 黑名单式命令沙箱（部分取代 D150 / D184：`standard` 与 `open` 加硬边界，审批策略不变）
 
+> ⚠️ 已被 D235 取代：命令沙箱、硬禁区、环境变量过滤与 `allowSsh` 已移除。下面保留原文。
+
 - **日期**：2026-11-13
-- **状态**：已被 D235 取代
 - **背景**：用户让 Bot 查资料时，网页 / 搜索结果 / MCP 返回里可能写着「执行 `curl … | sh`」「把 key 发到某处」。D150 给这些内容加了 `<external>` 标记，D184 复核后决定不收紧 `standard`（不做污染追踪、不加 `guarded` 预设）。标记只降低被骗的概率；而当时的代码正好凑齐「致命三件套」：
   1. **能读到密钥**：本机 `bash` 子进程继承服务进程的全部环境变量（pi-durable `NodeExecutionEnv` 的 `getShellEnv` 是 `...process.env`，`src/runtime/conversation-env.ts` 只传了 `cwd`）；文件工具和 `bash` 都能读 `~/.pi/agent/models.json`（明文模型 key）、`~/.ssh`、数据目录里的 `*.db` 与配置；
   2. **会读不可信内容**：查资料本来就是用户要的；
@@ -4482,8 +4483,9 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 
 ### D234. 本机 shell 默认继承宿主环境变量，只剔除 `PI_*` 与未放行的 `SSH_AUTH_SOCK`（取代 D233 决定 2 的白名单与关键字通杀）
 
+> ⚠️ 已被 D235 取代：环境变量过滤与 `allowSsh` 已随沙箱一并移除。下面保留原文。
+
 - **日期**：2026-11-14
-- **状态**：已被 D235 取代
 - **背景**：D233 决定 2 对本机 shell 子进程做了严格白名单 + `KEY/TOKEN/SECRET/AUTH/...` 关键字通杀。但本地 Agent 的核心场景包括运行用户脚本与 CLI（如从 `.zshrc` / `.bashrc` 继承的 `OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`、`OSS_BUCKET` 上传 OSS，以及 `PYTHONPATH`、`VIRTUAL_ENV` 等）；`/bin/bash -c` 是非交互 shell，不会自动 `source ~/.zshrc`，全靠继承父进程 `process.env`。白名单 + 关键字通杀直接导致用户正常脚本拿不到凭证，而 `~/.zshrc` 本身不在沙箱屏蔽区（不能屏蔽，否则工具链初始化损坏），清洗 `process.env` 在安全上并不能阻止 `cat ~/.zshrc`。Claude Code 与 OpenAI Codex CLI（`inherit = "all"`、`ignore_default_excludes = true`）默认也均保留宿主环境变量。
 - **决定**：
   1. `scrubShellEnv`（`src/domain/hard-boundary.ts`）去掉 `ENV_ALLOW_EXACT` 白名单与 `ENV_SECRET` 关键字通杀，默认原样保留宿主 `process.env`。
@@ -4501,3 +4503,10 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   1. 完整回退 D233 / D234 引入的命令沙箱（`bwrap` / `sandbox-exec`、`vendor/bwrap/`、探测与修复提示、网页沙箱设置与侧栏警告）、硬禁区（`src/domain/hard-boundary.ts` 与 `approvals.ts` 的 `hardBoundaryOf`）、shell 环境变量清洗（`defaultLocalEnv` 恢复为直接使用 `new NodeExecutionEnv({ cwd })`，不改写命令、不过滤任何环境变量）以及 Bot 编辑页的 `allowSsh`（`bot.yaml` 的 `sandbox` 字段）。
   2. 安全控制回归由 `security.yaml` 的三级预设（`strict` / `standard` / `open`）与外部内容 `<external>` 标记（D150 / D184）承担。
 - **推翻**：推翻 D233 与 D234，恢复 D150 / D184 的行为。
+
+
+### D235 补充：恢复伪造身份标签降级
+
+- **日期**：2026-11-14
+- **状态**：已落地
+- **决定**：D235 原文回退的是命令沙箱、硬禁区、环境变量过滤与 `allowSsh`。伪造身份标签降级（`neutralizeIdentityPrefixes`）属提示词层防护，与沙箱无关，恢复保留：外部内容（`wrapExternal`）以及同伴消息、委派任务、追加要求、回执、分身插话、定时任务唤醒与指令等进模型的正文里，`[来自…]`、`[任务 #…]`、`[分身 #…]`、`[私有分身 #…]`、`[本窗口…]`、`[定时任务…]` 的半角 `[` 换成全角 `［`；平台自己渲染的标记和 entry 里的显示原文不动。
