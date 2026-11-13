@@ -1,12 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { ChevronDown, Palette, Pencil, RefreshCw } from 'lucide-react';
 import { api } from '../lib/api';
-import type { BotConfig, BotSettingsPayload, SecurityPayload, SecurityPreset, SettingsPayload, SkillCatalog } from '../types';
+import type { BotConfig, BotSettingsPayload, SecurityPayload, SecurityPreset, SettingsPayload, SkillCatalog, WorkspaceConfig } from '../types';
 import { AvatarColorPicker } from './AvatarColorPicker';
 import { DEFAULT_BOT_COLOR, DEFAULT_BOT_ICON } from '../lib/botIcons';
 import { CopyPath, SkillRow } from '../features/settings/SkillRow';
 import { FallbackModelField } from './FallbackModelField';
-import { saveBotFromEditor } from '../lib/fallbackModel';
+import { fallbackModelError, saveBotFromEditor } from '../lib/fallbackModel';
 import { DialogShell } from '../ui/DialogShell';
 import { Button } from '../ui/Button';
 import { Surface } from '../ui/Surface';
@@ -20,6 +20,7 @@ const SECURITY_PRESET_LABELS: Record<SecurityPreset, string> = {
 
 interface BotEditorPayload extends BotConfig {
   soul?: string;
+  cwd?: string;
   memory?: { text: string; used: number; limit: number };
 }
 
@@ -81,6 +82,16 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
   const [skillsLoading, setSkillsLoading] = useState(false);
   const [skillsError, setSkillsError] = useState('');
   const [skillsReload, setSkillsReload] = useState(0);
+  /** 当前生效的工作目录绝对路径（后端 `resolveCwd` 返回）。 */
+  const [effectiveCwd, setEffectiveCwd] = useState('');
+  /** 已注册的工作目录列表（`GET /api/workspaces`）。 */
+  const [workspaces, setWorkspaces] = useState<WorkspaceConfig[]>([]);
+  /** 工作区输入框草稿（空串 = 使用默认私有目录 `bots/<id>/home`；非空 = 工作目录路径或 ID）。 */
+  const [workspaceDraft, setWorkspaceDraft] = useState('');
+  /** 打开弹窗时读到的 `bot.workspace` 原值（用于判断未改动或需要传 `null` 清空）。 */
+  const [loadedWorkspace, setLoadedWorkspace] = useState('');
+  /** 打开弹窗时 `bot.workspace` 匹配到的工作目录路径（用户输入原路径或原 ID 都算未改动）。 */
+  const [loadedWorkspacePath, setLoadedWorkspacePath] = useState('');
 
   useEffect(() => {
     if (!open || !bot) return;
@@ -96,6 +107,11 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
     // 列表里的值先垫上（读详情之前就别让用户看到一个假的空值），详情回来后再对一次。
     setFallbackDraft(bot.fallbackModel ?? '');
     setLoadedFallback(bot.fallbackModel ?? '');
+    setEffectiveCwd('');
+    setWorkspaces([]);
+    setWorkspaceDraft(bot.workspace ?? '');
+    setLoadedWorkspace(bot.workspace ?? '');
+    setLoadedWorkspacePath('');
 
     // 只读提示用：全局安全策略。用户需要看到「跟随全局」到底跟随的是什么。
     api<SecurityPayload>('/api/security')
@@ -115,21 +131,38 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
         if (!cancelled) setGlobalModel('');
       });
 
-    const loadDetail = api<BotEditorPayload>(`/api/bots/${encodeURIComponent(bot.id)}`)
-      .then((detail) => {
-        if (cancelled) return;
-        setName(detail.name ?? '');
-        if (detail.avatar?.icon) setIcon(detail.avatar.icon);
-        if (detail.avatar?.color) setColor(detail.avatar.color);
-        setSoul(detail.soul ?? '');
-        setMemory(detail.memory?.text ?? '');
-        setMemoryLimit(detail.memory?.limit ?? 0);
-        // 老 bot.yaml 里可能存着 `approvalMode: default`，读入时后端已归一化成 undefined（跟随全局）。
-        setApprovalMode(detail.approvalMode === 'off' ? 'off' : 'inherit');
-        setAllowSsh(detail.sandbox?.allowSsh === true);
-        setFallbackDraft(detail.fallbackModel ?? '');
-        setLoadedFallback(detail.fallbackModel ?? '');
-      });
+    const loadWorkspaces = api<WorkspaceConfig[]>('/api/workspaces').catch((): WorkspaceConfig[] => []);
+
+    const loadDetail = Promise.all([
+      api<BotEditorPayload>(`/api/bots/${encodeURIComponent(bot.id)}`),
+      loadWorkspaces,
+    ]).then(([detail, wsList]) => {
+      if (cancelled) return;
+      setName(detail.name ?? '');
+      if (detail.avatar?.icon) setIcon(detail.avatar.icon);
+      if (detail.avatar?.color) setColor(detail.avatar.color);
+      setSoul(detail.soul ?? '');
+      setMemory(detail.memory?.text ?? '');
+      setMemoryLimit(detail.memory?.limit ?? 0);
+      // 老 bot.yaml 里可能存着 `approvalMode: default`，读入时后端已归一化成 undefined（跟随全局）。
+      setApprovalMode(detail.approvalMode === 'off' ? 'off' : 'inherit');
+      setAllowSsh(detail.sandbox?.allowSsh === true);
+      setFallbackDraft(detail.fallbackModel ?? '');
+      setLoadedFallback(detail.fallbackModel ?? '');
+      setEffectiveCwd(detail.cwd ?? '');
+      const list = Array.isArray(wsList) ? wsList : [];
+      setWorkspaces(list);
+      const rawWs = typeof detail.workspace === 'string' ? detail.workspace.trim() : '';
+      setLoadedWorkspace(rawWs);
+      if (rawWs) {
+        const matched = list.find((w) => w.id === rawWs || w.path === rawWs);
+        setLoadedWorkspacePath(matched?.path ?? '');
+        setWorkspaceDraft(matched?.path ?? rawWs);
+      } else {
+        setLoadedWorkspacePath('');
+        setWorkspaceDraft('');
+      }
+    });
 
     const loadBotSettings = api<BotSettingsPayload>(`/api/bots/${encodeURIComponent(bot.id)}/settings`)
       .then((settings) => {
@@ -233,10 +266,36 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
       concurrencyValue = parsed;
     }
 
+    const fbInvalid = fallbackModelError(fallbackDraft);
+    if (fbInvalid) {
+      setFallbackError(fbInvalid);
+      return;
+    }
+
     setSaving(true);
     setError('');
     setFallbackError('');
     try {
+      const rawWs = workspaceDraft.trim();
+      let workspacePatch: { workspace?: string | null } = {};
+      if (!rawWs) {
+        if (loadedWorkspace) workspacePatch = { workspace: null };
+      } else if (rawWs !== loadedWorkspace && (!loadedWorkspacePath || rawWs !== loadedWorkspacePath)) {
+        const matched = workspaces.find((w) => w.id === rawWs || w.path === rawWs);
+        if (matched) {
+          workspacePatch = { workspace: matched.id };
+        } else if (rawWs.startsWith('/') || rawWs.startsWith('~')) {
+          const baseName = rawWs.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || bot.id;
+          const created = await api<WorkspaceConfig>('/api/workspaces', {
+            method: 'POST',
+            body: { name: baseName, path: rawWs },
+          });
+          workspacePatch = { workspace: created.id };
+        } else {
+          workspacePatch = { workspace: rawWs };
+        }
+      }
+
       // 校验、提交、保存后回读都在 `lib/fallbackModel.ts`：备用模型不合法时**一个请求都不发**，
       // 回读发现服务端把字段丢了（段 1 那个 `BOT_FIELDS` 坑）就当场报错、不关弹窗。
       const saved = await saveBotFromEditor(
@@ -257,6 +316,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
             approvalMode: approvalMode === 'off' ? 'off' : null,
             // 关掉时传 `null`（理由同上），后端删掉这个键。
             sandbox: allowSsh ? { allowSsh: true } : null,
+            ...workspacePatch,
           },
           settings: {
             overrides: {
@@ -373,6 +433,68 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                 autoCapitalize="off"
                 className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-xs font-mono text-[var(--text-muted)]"
               />
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label htmlFor="edit-bot-workspace" className="font-medium text-[var(--text-primary)]">
+                  工作区目录（Workspace）
+                </label>
+                {workspaceDraft.trim() !== '' && (
+                  <button
+                    type="button"
+                    onClick={() => setWorkspaceDraft('')}
+                    className="text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline cursor-pointer"
+                  >
+                    恢复默认私有目录
+                  </button>
+                )}
+              </div>
+              {effectiveCwd && (
+                <div className="mb-1.5 flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] px-2.5 py-1.5 text-[11px]">
+                  <span className="min-w-0 truncate text-[var(--text-secondary)]">
+                    当前生效：<code className="font-mono text-[var(--text-primary)]">{effectiveCwd}</code>
+                  </span>
+                  <CopyPath value={effectiveCwd} />
+                </div>
+              )}
+              <input
+                id="edit-bot-workspace"
+                name="workspace"
+                value={workspaceDraft}
+                onChange={(e) => setWorkspaceDraft(e.target.value)}
+                placeholder={`留空使用默认私有目录（bots/${bot?.id ?? 'id'}/home），或填本机目录路径`}
+                spellCheck={false}
+                autoCapitalize="off"
+                autoComplete="off"
+                className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] placeholder:font-sans placeholder:text-[var(--text-muted)] transition-colors"
+              />
+              {workspaces.length > 0 && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10.5px] text-[var(--text-muted)]">已有工作区：</span>
+                  {workspaces.map((ws) => {
+                    const active = workspaceDraft.trim() === ws.path || workspaceDraft.trim() === ws.id;
+                    return (
+                      <button
+                        key={ws.id}
+                        type="button"
+                        onClick={() => setWorkspaceDraft(ws.path)}
+                        title={ws.path}
+                        className={`px-2 py-0.5 rounded-md border text-[10.5px] font-mono cursor-pointer transition-colors ${
+                          active
+                            ? 'border-[var(--accent-brand)] bg-[var(--accent-brand-subtle)] text-[var(--text-primary)]'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                        }`}
+                      >
+                        {ws.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              <p className="mt-1 text-[11px] text-[var(--text-muted)] leading-relaxed">
+                Bot 执行命令、相对路径读写文件与 send_file 发送文件的默认目录；若目录下有 AGENTS.md 会自动加载。留空则使用该 Bot 独立的私有目录。
+              </p>
             </div>
 
             <Surface variant="inset" className="px-3 py-2 text-[11px] text-[var(--text-secondary)] leading-relaxed">
