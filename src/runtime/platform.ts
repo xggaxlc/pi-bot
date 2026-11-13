@@ -245,10 +245,7 @@ export class Platform {
     await this.environmentsPool.forgetHostKey(env);
   }
 
-  async probeEnvironment(
-    envId: string,
-    options?: { autoAccept?: boolean },
-  ): Promise<{
+  async probeEnvironment(envId: string): Promise<{
     platform: string;
     arch: string;
     home: string;
@@ -261,7 +258,7 @@ export class Platform {
   }> {
     const env = getEnvironment(envId);
     if (!env) throw new Error(`运行环境不存在: ${envId}`);
-    return await this.environmentsPool.probe(env, options);
+    return await this.environmentsPool.probe(env);
   }
 
   closeEnvironmentConnection(envId: string): void {
@@ -938,6 +935,7 @@ export class Platform {
     text: string;
     mode: 'steer' | 'followUp' | 'interrupt';
     fromBotId: string;
+    fromConversationId?: string;
   }): Promise<{ ok: boolean; message: string }> {
     return await this.collab.messageTask(input);
   }

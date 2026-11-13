@@ -19,14 +19,6 @@ import {
   type RemoteEnvironmentConfig,
 } from '../domain/environments.js';
 
-export interface ProbeOptions {
-  /**
-   * 未知主机是否自动信任（TOFU）。**默认 false**（D139）：新主机的密钥必须由人核对指纹后
-   * 走 `POST /api/environments/:id/accept` 接受。只有 CLI 这类“已经由人当场确认”的调用方显式传 `true`。
-   */
-  autoAccept?: boolean;
-}
-
 /** accept 的行与服务端实时扫描结果不一致（或重扫失败）：路由译成 409 `host_key_mismatch`（G-19 / D139）。 */
 export class HostKeyMismatchError extends Error {
   constructor(
@@ -187,7 +179,6 @@ export class EnvironmentsPool {
 
   async probe(
     env: RemoteEnvironmentConfig,
-    options?: ProbeOptions,
   ): Promise<{
     platform: string;
     arch: string;
@@ -202,7 +193,6 @@ export class EnvironmentsPool {
     if (env.enabled === false) {
       throw new Error(`远程机器环境 "${env.id}" 已停用`);
     }
-    const autoAccept = options?.autoAccept === true;
     const target = this.buildSshTarget(env);
 
     let connResult: Awaited<ReturnType<typeof connectSsh>> | undefined;
@@ -214,16 +204,9 @@ export class EnvironmentsPool {
           // 主机密钥变动（HostKeyChangedError）和其他 SSH 错误原样上抛：变化永不自动接受。
           throw err;
         }
-        if (!autoAccept) {
-          // 默认路径（D139）：不写 known_hosts，回指纹等人工确认。
-          throw await this.confirmationRequired(env, err);
-        }
-        const { lines } = await this.scanHostKey(env);
-        if (lines.length === 0) {
-          throw err;
-        }
-        await this.acceptHostKey(env, lines);
-        connResult = await this.doConnectSsh(target);
+        // 未知主机一律不在这里信任（D139 / D231）：不写 known_hosts，回指纹等人工核对；
+        // 只有 `POST /api/environments/:id/accept`（服务端重扫比对，G-19）才写入。
+        throw await this.confirmationRequired(env, err);
       }
 
       const { connection, remote } = connResult;

@@ -206,7 +206,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 ## 远程主机密钥（D139）
 
-`EnvironmentsPool.probe()` 的 `autoAccept` 默认 **false**。未知主机返回 409 `host_key_unknown` + sha256 指纹，只有用户点「我已核对，信任该主机」（`POST /api/environments/:id/accept`）才写 `ssh/known_hosts`。**不要为了少一步把默认值改回自动信任。** `environments.yaml` 里的 `hostKey` 只是审计/展示记录，**不是信任来源**（信任只看 `known_hosts`）。主机密钥**变化**永远不自动接受（409 `HostKeyChangedError`），换了机器就先 `forget` 再重新核对。
+`EnvironmentsPool.probe()` **没有自动信任这条路**（D139，D231 去掉了 `autoAccept`；路由收到 `autoAccept: true` 回 400 `auto_accept_unsupported`）。未知主机返回 409 `host_key_unknown` + sha256 指纹，只有用户点「我已核对，信任该主机」（`POST /api/environments/:id/accept`）才写 `ssh/known_hosts`。**不要为了少一步把自动信任加回来。** `environments.yaml` 里的 `hostKey` 只是审计/展示记录，**不是信任来源**（信任只看 `known_hosts`）。主机密钥**变化**永远不自动接受（409 `HostKeyChangedError`），换了机器就先 `forget` 再重新核对。
 
 新机器点「测试连接」后「在线」圆点保持灰色是有意的：到服务器上 `ssh-keygen -lf <hostkey>.pub` 核对一致再点确认。`host_key_changed` 说明远端密钥真的变了，不是网络抖动。
 

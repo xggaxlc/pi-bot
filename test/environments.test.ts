@@ -21,7 +21,7 @@ const {
   parseLocalSshConfig,
   sanitizeSshError,
 } = await import('../src/domain/environments.js');
-const { EnvironmentsPool } = await import('../src/runtime/environments-pool.js');
+const { EnvironmentsPool, HostKeyConfirmationRequiredError } = await import('../src/runtime/environments-pool.js');
 const { HostKeyUnknownError, HostKeyChangedError } = await import('@earendil-works/pi-env');
 const { renderRemoteEnvironmentsPrompt } = await import('../src/runtime/threads.js');
 const { resolveRemoteEnvironment } = await import('../src/plugins/remote-tools.js');
@@ -640,7 +640,7 @@ test('HTTP Routes: GET /api/environments/ssh-config returns host list and defaul
   }
 });
 
-test('EnvironmentsPool probe: 显式 autoAccept=true 时首次探测自动扫描并接受主机指纹（CLI 路径，D139）', async () => {
+test('EnvironmentsPool probe: 未知主机只回指纹不写 known_hosts，人工 accept 后再探测才连上（D139 / D231）', async () => {
   const pool = new EnvironmentsPool(data);
   const mockEnv = {
     id: 'auto-trust-box',
@@ -682,22 +682,34 @@ test('EnvironmentsPool probe: 显式 autoAccept=true 时首次探测自动扫描
     };
   };
 
-  // 1. 调用 probe 并显式传 autoAccept: true（默认已改为 false，D139）
-  const result = await pool.probe(mockEnv, { autoAccept: true });
+  const knownHostsPath = path.join(data, 'ssh', 'known_hosts');
+  const knownBefore = fs.existsSync(knownHostsPath) ? fs.readFileSync(knownHostsPath, 'utf8') : '';
+
+  // 1. 首次探测：没有自动信任这条路了（D231），回 HostKeyConfirmationRequiredError + 指纹，known_hosts 不变
+  await assert.rejects(
+    async () => await pool.probe(mockEnv),
+    (err: any) => {
+      assert.ok(err instanceof HostKeyConfirmationRequiredError);
+      assert.deepEqual(err.lines, [mockKeyLine]);
+      return true;
+    },
+  );
+  assert.equal(connectCount, 1);
+  const knownMid = fs.existsSync(knownHostsPath) ? fs.readFileSync(knownHostsPath, 'utf8') : '';
+  assert.equal(knownMid, knownBefore, '未人工确认前 known_hosts 必须不变');
+
+  // 2. 人工核对后接受（/accept 走的就是这个），再探测成功
+  await pool.acceptHostKey(mockEnv, [mockKeyLine]);
+  const result = await pool.probe(mockEnv);
 
   assert.equal(connectCount, 2);
   assert.equal(result.platform, 'linux');
   assert.equal(result.arch, 'arm64');
   assert.equal(result.daemonInfo?.version, '0.1.0');
-
-  // 验证真实写入了 isolated known_hosts 文件
-  const knownHostsPath = path.join(data, 'ssh', 'known_hosts');
-  assert.ok(fs.existsSync(knownHostsPath));
-  const knownHostsContent = fs.readFileSync(knownHostsPath, 'utf8');
-  assert.ok(knownHostsContent.includes(mockKeyLine));
+  assert.ok(fs.readFileSync(knownHostsPath, 'utf8').includes(mockKeyLine));
 });
 
-test('EnvironmentsPool auto-trust: intercepts and throws HostKeyChangedError on key mismatch (409)', async () => {
+test('EnvironmentsPool: 已有旧密钥时接受不同的新密钥抛 HostKeyChangedError（409），绝不静默覆盖', async () => {
   const pool = new EnvironmentsPool(data);
   const mockEnv = {
     id: 'conflict-box',
@@ -720,13 +732,9 @@ test('EnvironmentsPool auto-trust: intercepts and throws HostKeyChangedError on 
     fingerprints: ['256 SHA256:different-key (ED25519)'],
   });
 
-  pool['doConnectSsh'] = async () => {
-    throw new HostKeyUnknownError(`The host key of ${mockEnv.host} is not trusted yet`);
-  };
-
-  // 必须抛出 HostKeyChangedError，绝不静默覆盖（autoAccept 也不行）
+  // 必须抛出 HostKeyChangedError，绝不静默覆盖
   await assert.rejects(
-    async () => await pool.probe(mockEnv, { autoAccept: true }),
+    async () => await pool.acceptHostKey(mockEnv, [newKeyLine]),
     (err: any) => {
       assert.ok(err instanceof HostKeyChangedError);
       return true;
@@ -734,7 +742,7 @@ test('EnvironmentsPool auto-trust: intercepts and throws HostKeyChangedError on 
   );
 });
 
-test('HTTP Routes: POST /api/environments/:id/probe 默认不信任未知主机，显式 autoAccept 才自动信任，冲突返回 409', async () => {
+test('HTTP Routes: POST /api/environments/:id/probe 不信任未知主机，autoAccept:true 回 400，冲突返回 409（D231）', async () => {
   upsertEnvironment({
     id: 'api-trust-box',
     name: 'API Trust Box',
@@ -777,19 +785,18 @@ test('HTTP Routes: POST /api/environments/:id/probe 默认不信任未知主机�
       };
     };
 
-    // 1. 显式 autoAccept: true（CLI 等价）时，后端自动信任并返回 200 ok
+    // 1. 显式 autoAccept: true：D231 起直接 400，不连接、不扫描
     const res = await app.request('/api/environments/api-trust-box/probe', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ autoAccept: true }),
     });
-    assert.equal(res.status, 200);
+    assert.equal(res.status, 400);
     const data = await res.json();
-    assert.equal(data.ok, true);
-    assert.equal(data.platform, 'linux');
-    assert.equal(data.daemonInfo?.version, '1.0.0');
+    assert.equal(data.code, 'auto_accept_unsupported');
+    assert.equal(connectAttempts, 0);
 
-    // 2. 默认（不传）即 autoAccept: false：遇 HostKeyUnknownError 返回 409 host_key_unknown + 指纹
+    // 2. 默认（不传）：遇 HostKeyUnknownError 返回 409 host_key_unknown + 指纹
     pool['doConnectSsh'] = async () => {
       throw new HostKeyUnknownError('host key not trusted');
     };
