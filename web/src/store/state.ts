@@ -128,7 +128,7 @@ export const INITIAL_STATE: AppState = {
     models: [],
     statuses: {},
     templates: [],
-    version: '0.1.0',
+    version: '',
     compaction: DEFAULT_COMPACTION,
     globalSettings: {},
     activeBotId: null,

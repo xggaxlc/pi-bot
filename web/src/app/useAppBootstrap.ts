@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
 import { actions, pruneUnreadBots, store } from '../store/state';
 import type { ApprovalRequest, BoardTask, BootstrapData, TopicsPayload } from '../types';
@@ -46,9 +46,13 @@ export async function refreshTasksAndApprovals(): Promise<void> {
 }
 
 export function useAppBootstrap(conversationId: string | null) {
+  const [bootstrapping, setBootstrapping] = useState(true);
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
+
   const loadBootstrap = useCallback(async () => {
     try {
       const data = await api<BootstrapData>('/api/bootstrap');
+      setBootstrapError(null);
       if (data.version) setSystemVersion(data.version);
       const nextBots = data.bots || [];
       setBots(nextBots);
@@ -66,6 +70,9 @@ export function useAppBootstrap(conversationId: string | null) {
       if (data.settings?.values) setGlobalSettingsValues(data.settings.values);
     } catch (err) {
       console.error('Failed to load bootstrap data:', err);
+      setBootstrapError(err instanceof Error ? err.message : '连接工作区失败');
+    } finally {
+      setBootstrapping(false);
     }
   }, []);
 
@@ -113,5 +120,7 @@ export function useAppBootstrap(conversationId: string | null) {
     loadBootstrapRef,
     loadTasksAndApprovals,
     loadTopics,
+    bootstrapping,
+    bootstrapError,
   };
 }
