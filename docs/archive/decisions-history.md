@@ -4337,3 +4337,23 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - 快照字符数（system + tools）：assistant-dm 12830 → 12988、dev-dm 13073 → 13231、subagent 12653 → 12865、work-order 12970 → 13211、routine 13566 → 13841；全部在新预算内。
   - `npm run check` 全绿：deploy-facts 870 个文件 0 命中、`tsc` 0 错、`check:web` 通过、oxlint 0 error（1 条 master 上已有的 warning）、`npm test` **1765 / 1765 pass**。
 - **回滚**：revert。纯提示词 / 文案 / 测试 / 预算数字，无数据与配置迁移。
+
+### D229. Phase 5 备份与主机密钥补漏（G-19 / G-37 / G-38）：部分取代 D152.4/6/7，补充 D139.3；归档排除只认 Bot 顶层
+
+- **日期**：2026-11-13
+- **状态**：已实现，待合并（PR [#311](https://github.com/xggaxlc/pi-bot/pull/311)，分支 `refactor/phase5-security-and-backup`）
+- **背景**：#311 改了 D152 写死的几条备份行为、在 D139 的接受流程上加了服务端校验，但没记决策。评审还实测出一个真漏：降级为仅元数据时 `--exclude=bots/*/home` 在 GNU tar 下不锚定、`*` 跨 `/`，`bots/<id>/skills/foo/home/` 这类深层同名目录也被排掉，而自检只查 `^bots/[^/]+/home`，照样报 `ok:true`。`bots/<id>/memory/uploads/` 同理（排除 uploads 时）。bsdtar 的 `*` 同样跨 `/`（本机编译 bsdtar 3.7.7 复现）。
+- **决定**：
+  1. **部分取代 D152.4（80% 口径）**：除了 `uploads/` 超 `uploads.quotaMb` 的 80%，**整棵 `bots/`**（含 `home/`，`lstat` 统计、不跟符号链接，`measureBots`）超过同一配额的 80% 也排除 `uploads/`。这是**借用** `uploads.quotaMb` 当整棵 `bots/` 的尺子——它本来只是上传配额，没有另设配置项；以后若要单独的「备份体积上限」再加字段。
+  2. **新增磁盘余量检查**：三个库拷完之后，`statfs` 剩余空间 `< 2 ×`（`DISK_FREE_MULTIPLIER`）预计归档体积，或排除 `uploads/` 后仍超 80% → **降级为仅元数据**：每个 Bot **顶层**的 `home/` 与 `uploads/` 都不进包；原因写进日志、`daily-state.json` 的 `note` 与 API。拿不到 `statfs` 时跳过余量检查并记日志。
+  3. **排除只认 Bot 顶层，不用通配**：要排除时，逐个列出每个 `bots/<id>/` 下要保留的顶层条目（空 Bot 目录列它自己；`bots/` 下的散文件 / 符号链接原样列），NUL 分隔写进临时清单，`tar -cf … -C <data> --null -T <清单>`。GNU tar 与 bsdtar 同一条命令行，没有 argv 长度问题。不需要排除时照旧 `tar … bots`。
+  4. **自检能查出「少了」**：排除生效时，`tar -tf` 结果里不能有顶层 `home/` / `uploads/`；并且异步遍历 `bots/`（跳过被排除的顶层），每个目录 / 文件 / 符号链接都必须在包里。tar 开始后才 ctime 变化的（新建、改名）不算；路径里有非可打印 ASCII 或反斜杠的不比（`tar -t` 会转义，C locale 下中文变八进制）；socket / FIFO 不比（tar 本来就跳过）。缺了 → 这一轮失败、归档删除、1 小时后重试。
+  5. **部分取代 D152.6/7（状态文件位置）**：状态文件从 `backups/daily/last.json` 移到 `backups/daily-state.json`（在 `daily/` 外：`daily/` 只读时失败的一轮也能记下来，G-38）。内容口径不变。**一次性兼容**：新文件不存在时读旧的 `daily/last.json`（升级后不多跑一轮、`/health` 不闪「没有备份」）；新文件写成功后删除旧文件。
+  6. **补充 D139.3（接受主机密钥）**：`POST /api/environments/:id/accept` 不再信任客户端回传的行：服务端实时重扫一次，两边去空白、去重、排序后**逐行严格比对**，只把服务端扫到的行写进 `known_hosts`。重扫失败 / 结果为空 / 多给 / 少给 / 伪造 → 409 `host_key_mismatch`，不写任何东西；主机密钥变化仍是 `host_key_changed`。前端收到 `host_key_mismatch` 时清掉过期的确认块并自动重新探测，让用户核对新指纹。
+  7. D152、D139 原文不改，以本条为准。
+- **已知残留**：
+  - `POST /api/environments/:id/probe` 仍接受 `autoAccept: true`（`src/routes/environments.ts`），能绕过人工核对；本轮不改，后续要么只留给 CLI、要么在路由层拒绝。
+  - `measureBots` 在主线程同步遍历整棵 `bots/`（含 `home/`）：10 万文件约 235ms，`home/` 里有 `node_modules` 会到秒级。和 G-36 同类，后续挪到子进程或改异步。
+  - 一个 Bot 目录里只有被排除的 `home/` / `uploads/` 时，仅元数据的归档里不会有这个 Bot 的目录项（没有内容可备）。
+- **验证**：`npm run check` 全绿（deploy-facts 870 个文件 0 命中、`tsc` 0 错、`check:web` 通过、oxlint 0 error、`npm test` **1777 / 1777 pass**）。新增 `test/daily-backup.test.ts` 4 例：仅元数据时 `skills/foo/home`、`skills/foo/uploads`、`memory/uploads`、符号链接、空目录、空 Bot 都在包里且顶层 `home/` / `uploads/` 不在；只排除 uploads 时顶层 `home/` 与 `memory/uploads` 保留；用修之前的 `--exclude` 命令行跑，自检判失败且不留归档；升级后读旧 `last.json`、写新文件后删旧文件。`daily-backup.test.ts` 在 GNU tar 1.35 与 bsdtar 3.7.7、`C.UTF-8` 与 `C` locale 下都 19/19 通过。
+- **回滚**：revert。旧代码读 `daily/last.json`：若已被删，回滚后第一次启动会多跑一轮备份，不丢数据。

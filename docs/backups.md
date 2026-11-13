@@ -47,8 +47,13 @@ stamp 下的所有文件算一「份」：删就整份删，只删一半会留�
 
 `uploads/` 只在**没超配额 80%** 时进归档。超过 `uploads.quotaMb` 的 80%：归档只带元数据，日志、`daily-state.json`
 的 `note`、`GET /api/system/backup` 都写明「本次只备元数据，不含上传文件」。理由：附件本来就在磁盘上，
-七份副本会先把备份要保护的空间吃掉。归档生成后会 `tar -tf` 检查一遍，若 `--exclude` 没生效（`uploads/`
-仍在包里）这一轮按失败处理 —— 宁可报错，不要悄悄给出一个「说过不含却含」的包。
+七份副本会先把备份要保护的空间吃掉。
+
+**排除只针对每个 Bot 顶层的 `uploads/` / `home/`**（D229）：不用 `--exclude` 通配（GNU tar 不锚定、`*` 跨 `/`，
+bsdtar 的 `*` 也跨 `/`，会把 `skills/<x>/home/`、`memory/uploads/` 这类同名子目录一起丢掉），而是把要保留的
+顶层条目逐个写进清单，用 `--null -T` 交给 tar（GNU tar 与 bsdtar 同一条命令行）。归档生成后 `tar -tf` 自检两件事：
+顶层 `uploads/` / `home/` 确实不在包里；`bots/` 下其余目录、文件、符号链接都在包里（tar 开始后才新建 / 改名的、
+名字可能被 `tar -t` 转义的跳过）。任一不满足这一轮按失败处理 —— 宁可报错，也不悄悄交付一个和说明不符的包。
 
 ## 空间上限与磁盘余量（G-37）
 
@@ -56,6 +61,9 @@ stamp 下的所有文件算一「份」：删就整份删，只删一半会留�
 再算预计归档体积，若 `statfs` 的剩余空间 `< 2 ×` 体积（`DISK_FREE_MULTIPLIER`），或排除 `uploads/` 后仍超
 80%，**降级为仅元数据**：`home/` 与 `uploads/` 都不进包（`tar -tf` 自检，仍在包里按失败处理）。原因写进日志、
 `daily-state.json` 的 `note` 与 API。
+
+`daily-state.json` 在 `backups/` 下、不在 `daily/` 里（G-38）。升级后第一次启动若还没有它，会先读旧的
+`backups/daily/last.json`（不会多跑一轮、`/health` 不会显示「没有备份」），新文件写成功后删掉旧文件。
 
 ## 什么时候跑
 
