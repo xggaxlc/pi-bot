@@ -332,10 +332,10 @@ export class WorkService {
     // reaching into a private subagent — those are a different table and have no address.
     const execConversation = task.taskConversationId;
     if (!execConversation) {
-      return { ok: false, message: `任务 #${task.id} 的工单会话还没建好，稍后再试。` };
+      return { ok: false, message: `任务 #${task.id} 的任务会话还没建好，稍后再试。` };
     }
     const conversation = await this.deps.harness().conversation(conversationIdOf(execConversation), ctx);
-    if (!conversation) return { ok: false, message: '工单会话不存在' };
+    if (!conversation) return { ok: false, message: '任务会话不存在' };
     await this.deps.threads.ensureAgentChange(execConversation);
     const text = renderPrompt('events/append', { task: { id: task.id }, text: input.text });
 
@@ -365,7 +365,7 @@ export class WorkService {
     const when = change.used === 'steer' ? '它会在当前工具轮结束后看到。' : '它会在这一轮结束后被处理。';
     return {
       ok: true,
-      message: [`已投递到任务 #${task.id} 的工单会话（${change.used}）。`, withdrawnHandoff, previous, when]
+      message: [`已投递到任务 #${task.id} 的任务会话（${change.used}）。`, withdrawnHandoff, previous, when]
         .filter(Boolean)
         .join(''),
     };

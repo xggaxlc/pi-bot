@@ -207,7 +207,7 @@ export function createAssignmentTask(services: PluginServices) {
         let registered = false;
         try {
           const handle = await runtime.conversation(conversationIdOf(taskConversationId), ctx);
-          if (!handle) throw new Error(`工单会话丢失: ${taskConversationId}`);
+          if (!handle) throw new Error(`任务会话丢失: ${taskConversationId}`);
           const targetId = services.getTask(task.input.taskId)?.toBotId ?? '';
 
           services.updateTaskProgress(task.input.taskId, '执行中');
@@ -322,7 +322,7 @@ export function createAssignmentResumeTask(services: PluginServices) {
         let registered = false;
         try {
           const handle = await runtime.conversation(conversationIdOf(taskConversationId), ctx);
-          if (!handle) throw new Error(`工单会话丢失: ${taskConversationId}`);
+          if (!handle) throw new Error(`任务会话丢失: ${taskConversationId}`);
           services.markTaskDriver(taskConversationId, task.input.taskId);
           registered = true;
 

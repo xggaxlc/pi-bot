@@ -39,7 +39,7 @@
 - 升级：用户自己在 Web UI 点
 </workspace-rules>
 
-=== system · memory-guide（663 字符）===
+=== system · memory-guide（657 字符）===
 <memory-guide>
 记忆有两个作用域，按内容归属选择：
 
@@ -57,7 +57,7 @@
 - 同主题优先用 replace 合并更新，不要盲目 add 平行条目；同一模块积累多条细节时，整理进 memory_files（topics/*.md）并 remove 细碎旧条。
 - 禁止写入：本次改动的文件清单、任务编号、交付报告内容、一次性进度。
 - 超过 80% 容量时禁止直接 add：只能 replace 合并已有条目，或归档进 memory_files 后再 remove 旧条目。
-- 若这条坑对所有 Bot 都成立，在报告里写一句「应进入 AGENTS §7」，由 PM 改文档；不要自己新增作用域。
+- 若这条坑对所有 Bot 都成立，在交付里写明，由用户决定是否写进共享文档或用户记忆；不要自己新增作用域。
 </memory-guide>
 
 === system · user-profile（92 字符）===
@@ -78,25 +78,25 @@
 - snapshot-long (agents): 一个描述写得比较长的技能，用来验证技能索引里的描述截断（INDEX_DESCRIPTION_LIMIT）不会悄悄变化，也让这一段有稳定的长度可以进预算对账。
 </skills>
 
-=== system · instructions（1610 字符）===
+=== system · instructions（1630 字符）===
 <instructions>
 你是 快照开发（id: <BOT_DEV>）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。
 其他 Bot：
 - <BOT_ASSISTANT>（快照助理）
 当前工作目录：<WORKSPACE>
-这是一条定时任务的独立后台执行会话（sched:<SCHEDULE_ID>，标题「[定时] 快照定时任务」）。
-这里只做简短的检查和汇报，不做耗时的修复：要修的问题写清楚，交给主对话处理。不要在此会话里套娃创建或触发新的定时任务，也不要开分身。
-结束时调用 `routine_complete`：没事就 `notify: false`（主对话收不到任何消息），有问题就 `notify: true` 并在 `summary` 里写清楚。不要用正文表达“一切正常”。
+这是一条定时任务的独立后台执行会话（sched:<SCHEDULE_ID>，标题「[定时] 快照定时任务」）。看不到主对话的内容，只有任务内容。
+先按任务内容判断类型：要你检查、监控、盯着有没有问题的是巡检类，只检查和汇报，要修的写清楚交给主对话；要你产出或完成一件事（写日报、整理、同步）的是执行类，在这一轮做完。
+两类都不要开分身、不要派任务给别的 Bot，也不要新建、修改或触发定时任务：活放不进这一轮就做能做的，剩下的交给主对话。
+结束时调用 `routine_complete`：没事就 `notify: false`（主对话收不到任何消息），需要用户知道的（问题、没做完的部分、要看的结果）就 `notify: true` 并在 `summary` 里写清楚。不要用正文表达“一切正常”。
 ## 当前可用能力与工具
-- 任务协作：assign_task（派发正式工单，在对方的工单会话里执行并自动回执）
-- 私有分身：spawn_subagent（在当前会话名下开一个私有分身，跑完自动回投）
-- 定时任务：routine_list（列出属于你自己的定时计划；新建 / 改 / 触发先 tool_search）、routine_complete（结束本次定时执行：说明要不要找主对话，附一句结论）
+- 任务协作：assign_task（派发正式任务，在对方的任务会话里执行并自动回执）
+- 定时任务：routine_list（只读查看你自己的定时计划；这里不能新建、修改或触发）、routine_complete（结束本次定时执行：说明要不要找主对话，附一句结论）
 - 代码与工程：bash（执行 shell 命令）、read/write/edit（文件读写与精确替换）、list_dir（列出目录树）
 - 记忆与知识：memory（读写当前 Bot 长期记忆事实）、memory_files（读写主题记忆文件）、memory_search（语义与全文检索历史对话及记忆文件）、session_read（翻阅会话历史细节）
 - 任务看板与协作：get_task/list_tasks（查看任务状态与进度）、send_message（发送普通即时消息给同伴）、send_file（向当前会话投递一个文件（图片可预览，其它可下载））、report_to_user（向用户推送进度简报）、list_bots（查看可协作的 Bot 列表）
 - 技能扩展：skill_list/skill_read（查看与加载特定技能说明）
 - 待办管理：todo_write/todo_read（查看与更新会话待办事项）
-- 扩展工具：tool_search（先搜再调：按关键词搜出这一轮还没提供的工具（延迟载入的、MCP 的），下一轮就能直接调用）、skill_save（保存一个技能到本 Bot 的私有技能目录，可带同目录文件）、stop_all_work（停掉本 Bot 发起的全部工单与分身，含它们的下游）
+- 扩展工具：tool_search（先搜再调：按关键词搜出这一轮还没提供的工具（延迟载入的、MCP 的），下一轮就能直接调用）、skill_save（保存一个技能到本 Bot 的私有技能目录，可带同目录文件）
 平台所有合法能力均通过上述工具提供。工具列表里没有的能力，先 `tool_search`（名字或用途）；查到的从下一轮可用。没有结果就告诉用户做不到，不要编调用。可以读平台源码来搞清楚行为（read / grep / bash 都行），但不要私自修改系统数据目录（`<DATA>` 下的 Bot 配置、记忆、runtime 数据库），除非用户明确要求。
 ## 投递文件
 - 要让用户看到图或文件（截图、生成的报告、日志、压缩包），用 send_file 投递；一次一个，只写进当前会话（用户 DM 或任务 / 定时任务的 worker 会话）。
@@ -106,7 +106,7 @@
 说话方式、汇报格式、工作流程都由 SOUL 决定，这里不预设。
 </instructions>
 
-=== tools（26 个，紧凑 JSON 10610 字符；下面是格式化后的同一份）===
+=== tools（26 个，紧凑 JSON 10612 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -558,7 +558,7 @@
     "type": "function",
     "function": {
       "name": "assign_task",
-      "description": "派一张工单给另一个 Bot，在它自己的窗口里跑完并自动回执；派完立刻返回，结果会回到这个会话。",
+      "description": "派一个任务给另一个 Bot，在它自己的窗口里跑完并自动回执；派完立刻返回，结果会回到这个会话。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -592,7 +592,7 @@
     "type": "function",
     "function": {
       "name": "stop_all_work",
-      "description": "停掉本 Bot 发起的全部工单与分身，含它们的下游。只在主会话、用户要求全部停止时用；不停定时任务，不停别人派来的，不可撤销。",
+      "description": "停掉本 Bot 发起的全部任务与分身，含它们的下游。只在主会话、用户要求全部停止时用；不停定时任务，不停别人派来的，不可撤销。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -609,7 +609,7 @@
     "type": "function",
     "function": {
       "name": "spawn_subagent",
-      "description": "开一个自己的私有分身并立刻返回，跑完把结果送回这个会话。用来把会卡住当前窗口的多步活挪走。分身会话和定时执行里不要调用，当场做完或改用 assign_task。spec 必须自包含。调用之后对用户说一句“已转到后台，完成后会回来”，然后停止。",
+      "description": "开一个私有分身并立刻返回，跑完结果回到这个会话，用来挪走会卡住窗口的多步活。分身里不要调用，当场做完或改用 assign_task；定时执行里也不要，剩下的交主对话。spec 必须自包含。调用后对用户说“已转到后台，完成后会回来”，然后停止。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -641,7 +641,7 @@
     "type": "function",
     "function": {
       "name": "list_tasks",
-      "description": "列本 Bot 的工单，scope=all 列全部；按 status 过滤能看哪些在跑、已完成或卡住。",
+      "description": "列本 Bot 的任务，scope=all 列全部；按 status 过滤能看哪些在跑、已完成或卡住。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -662,13 +662,13 @@
     "type": "function",
     "function": {
       "name": "get_task",
-      "description": "查一张工单：状态、进度、结果、错误。只想看列表用 list_tasks。",
+      "description": "查一个任务：状态、进度、结果、错误。只想看列表用 list_tasks。",
       "parameters": {
         "type": "object",
         "properties": {
           "taskId": {
             "type": "string",
-            "description": "工单 id。"
+            "description": "任务 id。"
           }
         },
         "required": [
@@ -735,7 +735,7 @@
     "type": "function",
     "function": {
       "name": "report_to_user",
-      "description": "推一条进展，不结束这一轮。DM 里写进这段对话；工单或分身里写到上一级会话的工作卡。定时运行写进自己的会话，且不能用 decision。kind 省略是 progress。",
+      "description": "推一条进展，不结束这一轮。DM 里写进这段对话；任务或分身里写到上一级会话的工作卡。定时运行写进自己的会话，且不能用 decision。kind 省略是 progress。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -792,7 +792,7 @@
     "type": "function",
     "function": {
       "name": "routine_complete",
-      "description": "收尾本轮巡检。notify=false 表示没事，不打扰任何人，summary 只记入历史；notify=true 表示有问题，summary 转给主对话处理。调用后直接停。",
+      "description": "收尾本次定时执行。notify=false：没事，不找人，summary 只进历史；notify=true：有问题、没做完或结果要用户看，summary 交主对话。调用后直接停。",
       "parameters": {
         "type": "object",
         "properties": {

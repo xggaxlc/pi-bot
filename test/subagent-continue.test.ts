@@ -417,7 +417,7 @@ test('父会话是已终态的工单：拒绝续用，也不写新行', async ()
   const rowsBefore = platform.db.listSubagents({ botId: alpha.id, limit: 100 }).length;
   const refused = await continueRun(session, spawned.runId!, 'WO-R2 应该被拒');
   assert.equal(refused.ok, false);
-  assert.match(refused.message, /工单已经结束/);
+  assert.match(refused.message, /任务已经结束/);
   assert.equal(platform.db.listSubagents({ botId: alpha.id, limit: 100 }).length, rowsBefore, '没有新行');
   const sessionEntries = await transcript(String(runOf(spawned.runId!).subagentConversationId));
   assert.equal(sessionEntries.some((entry) => entry.text.includes('WO-R2')), false, '子会话没有新 input');
@@ -522,7 +522,7 @@ test('别的会话、别的 Bot、工单 id 来续用：各自命中对应文案
   assert.equal(asTask.ok, true, asTask.message);
   const refusedWorkOrder = await continueRun(alphaDm, asTask.task!.id, 'PERM-R5 工单 id');
   assert.equal(refusedWorkOrder.ok, false);
-  assert.match(refusedWorkOrder.message, /这是工单/);
+  assert.match(refusedWorkOrder.message, /这是任务/);
 
   // A conversation of the same bot that did not open this run: a work order executed by alpha.
   const inbound = await platform.assignTask({ fromConversationId: otherDm, toBotId: alpha.id, title: '给 alpha 的工单', spec: 'PERM-IN' });

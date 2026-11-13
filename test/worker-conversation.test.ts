@@ -144,5 +144,5 @@ test('messageTask addresses the work-order session, never the executor dm', asyn
     fromBotId: 'boss',
   });
   assert.equal(missing.ok, false);
-  assert.match(missing.message, /工单会话还没建好/);
+  assert.match(missing.message, /任务会话还没建好/);
 });

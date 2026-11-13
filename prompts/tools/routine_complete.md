@@ -1,1 +1,1 @@
-收尾本轮巡检。notify=false 表示没事，不打扰任何人，summary 只记入历史；notify=true 表示有问题，summary 转给主对话处理。调用后直接停。
+收尾本次定时执行。notify=false：没事，不找人，summary 只进历史；notify=true：有问题、没做完或结果要用户看，summary 交主对话。调用后直接停。

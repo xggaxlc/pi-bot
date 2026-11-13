@@ -316,8 +316,8 @@ test("deliver: 'wake' keeps the old behaviour: the same card, then a wake-up inp
   );
   const wakePrompt = seenPrompts.slice(promptsBefore).find((body) => body.includes('[定时任务已完成]'));
   assert.ok(wakePrompt, 'the wake-up input reaches the model');
-  assert.match(wakePrompt!, /巡检那一轮只做检查、不做修复/);
-  assert.match(wakePrompt!, /耗时的修复开后台任务或分身去做/);
+  assert.match(wakePrompt!, /巡检类只做了检查、没有修复/);
+  assert.match(wakePrompt!, /耗时的开后台任务或分身去做/);
   assert.match(wakePrompt!, /不要把长活放回定时任务里/);
 
   const dmEntries = await platform.transcript(alphaDm);
@@ -692,7 +692,9 @@ test('the run prompt teaches routine_complete instead of a text marker', async (
   assert.ok(execPrompt, 'the run prompt reaches the provider');
   assert.match(execPrompt!, /routine_complete/, 'the model is told to end with routine_complete');
   assert.match(execPrompt!, /notify: false/);
-  assert.match(execPrompt!, /不要在这里做耗时的修复/, 'the worker only inspects and reports');
+  assert.match(execPrompt!, /\*\*巡检类\*\*.*只做简短的检查和汇报，不在这里做耗时的修复/, 'inspection routines only inspect and report');
+  assert.match(execPrompt!, /\*\*执行类\*\*.*在这一轮把它做完/, 'execution routines finish the work in this run (D227)');
+  assert.match(execPrompt!, /两类都不开分身、不派任务给别的 Bot/, 'the anti-overlap rule holds for both kinds');
   assert.doesNotMatch(execPrompt!, /\[SILENT\]/, 'the retired marker is not taught anywhere');
   assert.doesNotMatch(execPrompt!, /给出清晰、完整的结果摘要/, 'the old "always summarise" instruction is gone');
 });

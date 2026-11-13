@@ -39,7 +39,7 @@
 - 升级：用户自己在 Web UI 点
 </workspace-rules>
 
-=== system · memory-guide（663 字符）===
+=== system · memory-guide（657 字符）===
 <memory-guide>
 记忆有两个作用域，按内容归属选择：
 
@@ -57,7 +57,7 @@
 - 同主题优先用 replace 合并更新，不要盲目 add 平行条目；同一模块积累多条细节时，整理进 memory_files（topics/*.md）并 remove 细碎旧条。
 - 禁止写入：本次改动的文件清单、任务编号、交付报告内容、一次性进度。
 - 超过 80% 容量时禁止直接 add：只能 replace 合并已有条目，或归档进 memory_files 后再 remove 旧条目。
-- 若这条坑对所有 Bot 都成立，在报告里写一句「应进入 AGENTS §7」，由 PM 改文档；不要自己新增作用域。
+- 若这条坑对所有 Bot 都成立，在交付里写明，由用户决定是否写进共享文档或用户记忆；不要自己新增作用域。
 </memory-guide>
 
 === system · user-profile（92 字符）===
@@ -84,11 +84,11 @@
 其他 Bot：
 - <BOT_ASSISTANT>（快照助理）
 当前工作目录：<WORKSPACE>
-这是工单 #<TASK_ID> 的专属会话（标题「快照工单」，委派深度 1）。
-你就是接单的 Bot，在这里执行这张工单。回合结束即交付：把结论写在最后一条回复里，不要另调结束工具。
+这是任务 #<TASK_ID> 的专属会话（标题「快照任务」，委派深度 1）。
+你就是接单的 Bot，在这里执行这个任务。回合结束即交付：把结论写在最后一条回复里，不要另调结束工具。
 耗时或可并行的子工作用 spawn_subagent 交给私有分身；分身跑完会回到这个会话。不要把任务派给自己。
 ## 当前可用能力与工具
-- 任务协作：assign_task（派发正式工单，在对方的工单会话里执行并自动回执）
+- 任务协作：assign_task（派发正式任务，在对方的任务会话里执行并自动回执）
 - 私有分身：spawn_subagent（在当前会话名下开一个私有分身，跑完自动回投）
 - 定时任务：routine_list（列出属于你自己的定时计划；新建 / 改 / 触发先 tool_search）
 - 代码与工程：bash（执行 shell 命令）、read/write/edit（文件读写与精确替换）、list_dir（列出目录树）
@@ -96,7 +96,7 @@
 - 任务看板与协作：get_task/list_tasks（查看任务状态与进度）、send_message（发送普通即时消息给同伴）、send_file（向当前会话投递一个文件（图片可预览，其它可下载））、report_to_user（向用户推送进度简报）、list_bots（查看可协作的 Bot 列表）
 - 技能扩展：skill_list/skill_read（查看与加载特定技能说明）
 - 待办管理：todo_write/todo_read（查看与更新会话待办事项）
-- 扩展工具：tool_search（先搜再调：按关键词搜出这一轮还没提供的工具（延迟载入的、MCP 的），下一轮就能直接调用）、skill_save（保存一个技能到本 Bot 的私有技能目录，可带同目录文件）、stop_all_work（停掉本 Bot 发起的全部工单与分身，含它们的下游）
+- 扩展工具：tool_search（先搜再调：按关键词搜出这一轮还没提供的工具（延迟载入的、MCP 的），下一轮就能直接调用）、skill_save（保存一个技能到本 Bot 的私有技能目录，可带同目录文件）、stop_all_work（停掉本 Bot 发起的全部任务与分身，含它们的下游）
 平台所有合法能力均通过上述工具提供。工具列表里没有的能力，先 `tool_search`（名字或用途）；查到的从下一轮可用。没有结果就告诉用户做不到，不要编调用。可以读平台源码来搞清楚行为（read / grep / bash 都行），但不要私自修改系统数据目录（`<DATA>` 下的 Bot 配置、记忆、runtime 数据库），除非用户明确要求。
 ## 投递文件
 - 要让用户看到图或文件（截图、生成的报告、日志、压缩包），用 send_file 投递；一次一个，只写进当前会话（用户 DM 或任务 / 定时任务的 worker 会话）。
@@ -558,7 +558,7 @@
     "type": "function",
     "function": {
       "name": "assign_task",
-      "description": "派一张工单给另一个 Bot，在它自己的窗口里跑完并自动回执；派完立刻返回，结果会回到这个会话。",
+      "description": "派一个任务给另一个 Bot，在它自己的窗口里跑完并自动回执；派完立刻返回，结果会回到这个会话。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -592,7 +592,7 @@
     "type": "function",
     "function": {
       "name": "stop_all_work",
-      "description": "停掉本 Bot 发起的全部工单与分身，含它们的下游。只在主会话、用户要求全部停止时用；不停定时任务，不停别人派来的，不可撤销。",
+      "description": "停掉本 Bot 发起的全部任务与分身，含它们的下游。只在主会话、用户要求全部停止时用；不停定时任务，不停别人派来的，不可撤销。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -609,7 +609,7 @@
     "type": "function",
     "function": {
       "name": "spawn_subagent",
-      "description": "开一个自己的私有分身并立刻返回，跑完把结果送回这个会话。用来把会卡住当前窗口的多步活挪走。分身会话和定时执行里不要调用，当场做完或改用 assign_task。spec 必须自包含。调用之后对用户说一句“已转到后台，完成后会回来”，然后停止。",
+      "description": "开一个私有分身并立刻返回，跑完结果回到这个会话，用来挪走会卡住窗口的多步活。分身里不要调用，当场做完或改用 assign_task；定时执行里也不要，剩下的交主对话。spec 必须自包含。调用后对用户说“已转到后台，完成后会回来”，然后停止。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -641,7 +641,7 @@
     "type": "function",
     "function": {
       "name": "list_tasks",
-      "description": "列本 Bot 的工单，scope=all 列全部；按 status 过滤能看哪些在跑、已完成或卡住。",
+      "description": "列本 Bot 的任务，scope=all 列全部；按 status 过滤能看哪些在跑、已完成或卡住。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -662,13 +662,13 @@
     "type": "function",
     "function": {
       "name": "get_task",
-      "description": "查一张工单：状态、进度、结果、错误。只想看列表用 list_tasks。",
+      "description": "查一个任务：状态、进度、结果、错误。只想看列表用 list_tasks。",
       "parameters": {
         "type": "object",
         "properties": {
           "taskId": {
             "type": "string",
-            "description": "工单 id。"
+            "description": "任务 id。"
           }
         },
         "required": [
@@ -735,7 +735,7 @@
     "type": "function",
     "function": {
       "name": "report_to_user",
-      "description": "推一条进展，不结束这一轮。DM 里写进这段对话；工单或分身里写到上一级会话的工作卡。定时运行写进自己的会话，且不能用 decision。kind 省略是 progress。",
+      "description": "推一条进展，不结束这一轮。DM 里写进这段对话；任务或分身里写到上一级会话的工作卡。定时运行写进自己的会话，且不能用 decision。kind 省略是 progress。",
       "parameters": {
         "type": "object",
         "properties": {

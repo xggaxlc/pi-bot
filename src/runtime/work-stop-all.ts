@@ -294,7 +294,7 @@ export async function cancelOwnedWork(
 ): Promise<void> {
   const session = task.taskConversationId;
   if (!session || session === task.conversationId) return;
-  const why = reason.trim() || '父工单已取消';
+  const why = reason.trim() || '父任务已取消';
   const children = deps.db.listTasks({
     status: ['queued', 'running'],
     fromConversationId: session,
