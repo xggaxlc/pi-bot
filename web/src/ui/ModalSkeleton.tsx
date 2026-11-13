@@ -15,16 +15,16 @@ export const ModalSkeleton: React.FC<{ label: string }> = ({ label }) => (
     role="status"
     aria-live="polite"
   >
-    <div className="flex w-[min(22rem,90vw)] flex-col gap-3 rounded-2xl border border-zinc-200/90 bg-white p-5 shadow-2xl">
-      <div className="flex items-center gap-2">
+    <div className="flex w-[min(22rem,90vw)] flex-col gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 shadow-lg">
+      <div className="flex items-center gap-2.5">
         <span
-          className="size-4 shrink-0 animate-spin rounded-full border-2 border-zinc-200 border-t-zinc-500"
+          className="size-4 shrink-0 animate-spin rounded-full border-2 border-[var(--border-strong)] border-t-[var(--text-secondary)]"
           aria-hidden="true"
         />
-        <span className="text-sm font-medium text-zinc-700">{label}</span>
+        <span className="text-sm font-medium text-[var(--text-primary)]">{label}</span>
       </div>
-      <div className="h-2 w-3/4 animate-pulse rounded bg-zinc-100" aria-hidden="true" />
-      <div className="h-2 w-1/2 animate-pulse rounded bg-zinc-100" aria-hidden="true" />
+      <div className="h-2 w-3/4 animate-pulse rounded bg-[var(--bg-surface-2)]" aria-hidden="true" />
+      <div className="h-2 w-1/2 animate-pulse rounded bg-[var(--bg-surface-2)]" aria-hidden="true" />
     </div>
   </div>
 );

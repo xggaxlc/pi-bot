@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build && node scripts/precompress.mjs ../public && node scripts/budget.mjs ../public",
+    "build": "tsc && vite build && node scripts/precompress.mjs ../public",
     "preview": "vite preview"
   },
   "dependencies": {

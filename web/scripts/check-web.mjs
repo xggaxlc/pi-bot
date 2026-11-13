@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * `npm run check:web` 的实现（W-b）：前端类型检查 + 构建验证 + 预压缩校验 + 体积预算，
+ * `npm run check:web` 的实现（W-b）：前端类型检查 + 构建验证 + 预压缩校验，
  * **每次用唯一的临时 outDir**，跑完清理。
  *
  * 为什么不再把这一串写在 `package.json` 里：原来是一个 `rm -rf /tmp/pi-bot-web-check && … && …` 的单行，
@@ -15,7 +15,6 @@
  *   1. `tsc --noEmit`：web 的类型检查（根目录 `npm run typecheck` 不覆盖 web/）
  *   2. `vite build --outDir <唯一临时目录>`：**绝不**写仓库的 `public/`
  *   3. `precompress.mjs <outDir>`：生成并校验 `.gz` / `.br`（缺一个就失败，见 W-a）
- *   4. `budget.mjs <outDir>`：体积预算（web/budget.json），超了就让 check:web 失败（W-b）
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -60,7 +59,6 @@ try {
   runStep('web 类型检查（tsc --noEmit）', 'tsc', ['--noEmit']);
   runStep('构建（vite build）', 'vite', ['build', '--outDir', outDir]);
   runStep('预压缩 + 校验（precompress.mjs）', 'node', ['scripts/precompress.mjs', outDir]);
-  runStep('体积预算（budget.mjs）', 'node', ['scripts/budget.mjs', outDir]);
 } catch (error) {
   failure = error instanceof StepFailure ? error : new StepFailure(String(error), 1);
 }

@@ -69,6 +69,6 @@ export const UpdateBadgeDot: React.FC = () => (
   <span
     role="img"
     aria-label="有新版本可更新"
-    className="ml-0.5 inline-block h-1.5 w-1.5 flex-shrink-0 rounded-full bg-amber-500 ring-2 ring-amber-500/20"
+    className="ml-0.5 inline-block h-1.5 w-1.5 flex-shrink-0 rounded-full bg-amber-500 dark:bg-amber-400 ring-2 ring-amber-500/25"
   />
 );

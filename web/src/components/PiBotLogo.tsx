@@ -78,7 +78,7 @@ export const PiBotLogo: React.FC<PiBotLogoProps> = ({
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       style={{ width: pixelSize, height: pixelSize }}
-      className={`inline-block select-none shadow-2xs ${className}`}
+      className={`inline-block select-none shadow-xs ${className}`}
       role="img"
       aria-label="Pi-Bot"
     >
@@ -88,13 +88,13 @@ export const PiBotLogo: React.FC<PiBotLogoProps> = ({
           <stop offset="100%" stopColor="#059669" />
         </linearGradient>
         <linearGradient id="pibot-badge-bg" x1="0" y1="0" x2="100" y2="100" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#18181b" />
-          <stop offset="100%" stopColor="#09090b" />
+          <stop offset="0%" stopColor="#1f1e1b" />
+          <stop offset="100%" stopColor="#111110" />
         </linearGradient>
       </defs>
       {/* Background container */}
       <rect width="100" height="100" rx="24" fill="url(#pibot-badge-bg)" />
-      <rect x="1" y="1" width="98" height="98" rx="23" stroke="#27272a" strokeWidth="2" />
+      <rect x="1" y="1" width="98" height="98" rx="23" stroke="#33312c" strokeWidth="2" />
 
       {/* Antenna */}
       <line x1="50" y1="15" x2="50" y2="25" stroke="#10b981" strokeWidth="4.5" strokeLinecap="round" />

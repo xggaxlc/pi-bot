@@ -55,7 +55,7 @@ export const BotAvatarIcon: React.FC<BotAvatarIconProps> = ({
       title={name}
     >
       <div
-        className={`${containerSizes} flex items-center justify-center text-white shadow-2xs ring-1 ring-black/10 dark:ring-white/10 transition-transform`}
+        className={`${containerSizes} flex items-center justify-center text-white shadow-xs ring-1 ring-black/10 dark:ring-white/12 transition-transform`}
         style={{ backgroundColor: color }}
         aria-hidden="true"
       >
@@ -63,7 +63,7 @@ export const BotAvatarIcon: React.FC<BotAvatarIconProps> = ({
       </div>
 
       {badge !== undefined && (
-        <span className="absolute -top-1 -right-1 bg-amber-500 text-white text-[10px] font-bold px-1.5 py-0.2 rounded-full min-w-4 text-center border-2 border-white dark:border-zinc-900 shadow-sm">
+        <span className="absolute -top-1 -right-1 bg-amber-500 text-white text-[10px] font-bold px-1.5 py-0.2 rounded-full min-w-4 text-center border-2 border-[var(--bg-surface)] shadow-xs">
           {badge}
         </span>
       )}

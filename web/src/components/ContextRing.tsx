@@ -21,9 +21,9 @@ export function formatTokens(value: number): string {
 
 /** 三档配色：<60% 中性，60%–85% 琥珀，>85% 红。 */
 function toneOf(ratio: number): { ring: string; track: string } {
-  if (ratio > 0.85) return { ring: 'text-red-500', track: 'text-red-100' };
-  if (ratio >= 0.6) return { ring: 'text-amber-500', track: 'text-amber-100' };
-  return { ring: 'text-zinc-400', track: 'text-zinc-200' };
+  if (ratio > 0.85) return { ring: 'text-rose-600 dark:text-rose-400', track: 'text-rose-500/20 dark:text-rose-400/20' };
+  if (ratio >= 0.6) return { ring: 'text-amber-600 dark:text-amber-400', track: 'text-amber-500/20 dark:text-amber-400/20' };
+  return { ring: 'text-[var(--text-secondary)]', track: 'text-[var(--border-strong)]' };
 }
 
 /**

@@ -16,17 +16,17 @@ export const InspectorSkeleton: React.FC = () => (
       role="status"
       aria-live="polite"
       aria-label="正在加载工作台面板"
-      className="fixed inset-y-0 right-0 z-50 w-[340px] max-w-[85vw] h-full h-[100dvh] flex flex-col bg-[#fcfcfd] border-l border-zinc-200/80 shadow-2xl md:static md:w-[360px] md:max-w-none md:shadow-none md:z-20 md:flex-shrink-0 select-none"
+      className="fixed inset-y-0 right-0 z-50 w-[340px] max-w-[85vw] h-full h-[100dvh] flex flex-col bg-[var(--bg-surface)] border-l border-[var(--border-subtle)] shadow-lg md:static md:w-[360px] md:max-w-none md:shadow-none md:z-20 md:flex-shrink-0 select-none"
     >
-      <div className="flex items-center justify-between px-4 py-3.5 pt-[calc(0.875rem_+_env(safe-area-inset-top,0px))] border-b border-zinc-200/70 bg-white flex-shrink-0">
-        <div className="flex items-center gap-2">
+      <div className="flex items-center justify-between px-4 py-3.5 pt-[calc(0.875rem_+_env(safe-area-inset-top,0px))] border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex-shrink-0">
+        <div className="flex items-center gap-2.5">
           <span
-            className="size-4 shrink-0 animate-spin rounded-full border-2 border-zinc-200 border-t-zinc-500"
+            className="size-4 shrink-0 animate-spin rounded-full border-2 border-[var(--border-strong)] border-t-[var(--text-secondary)]"
             aria-hidden="true"
           />
           <div>
-            <div className="text-[13px] font-semibold text-zinc-900 leading-none">正在加载工作台…</div>
-            <span className="text-[10px] text-zinc-400 mt-0.5 block">后台任务 · 协作 · 定时 · 运行状态</span>
+            <div className="text-[13px] font-semibold text-[var(--text-primary)] leading-none">正在加载工作台…</div>
+            <span className="text-[10px] text-[var(--text-muted)] mt-0.5 block">后台任务 · 协作 · 定时 · 运行状态</span>
           </div>
         </div>
       </div>
@@ -35,11 +35,11 @@ export const InspectorSkeleton: React.FC = () => (
         {[0, 1, 2].map((section) => (
           <div
             key={section}
-            className="rounded-xl border border-zinc-200/70 bg-white p-3 space-y-2.5"
+            className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 space-y-2.5"
           >
-            <div className="h-3 w-24 animate-pulse rounded bg-zinc-200/80" />
-            <div className="h-2.5 w-full animate-pulse rounded bg-zinc-100" />
-            <div className="h-2.5 w-2/3 animate-pulse rounded bg-zinc-100" />
+            <div className="h-3 w-24 animate-pulse rounded bg-[var(--bg-surface-2)]" />
+            <div className="h-2.5 w-full animate-pulse rounded bg-[var(--bg-surface-2)]" />
+            <div className="h-2.5 w-2/3 animate-pulse rounded bg-[var(--bg-surface-2)]" />
           </div>
         ))}
       </div>
