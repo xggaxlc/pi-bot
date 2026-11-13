@@ -24,6 +24,8 @@ import { chatLiveBannerKey, narrowChatLiveBanner } from '../../lib/liveBanner';
 import { pickCompactionHint } from '../../lib/compactionHint';
 import { ModalSkeleton } from '../../ui/ModalSkeleton';
 import { resolveTranscriptView } from '../../lib/transcriptLoad';
+import { MARKDOWN_RUNTIME_LOAD_ERROR, useMarkdownRuntimeState } from '../../lib/markdownRuntime';
+import { resolveInitialInspectorOpen } from '../../lib/inspectorDefault';
 import { closeWork, openWork } from '../../store/state';
 import { totalUnread } from '../../lib/unread';
 import { useSlice } from '../../store/useStore';
@@ -264,14 +266,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [previewBotMessage, setPreviewBotMessage] = useState<ThreadEntry | null>(null);
   const [previewCompaction, setPreviewCompaction] = useState<ThreadEntry | null>(null);
   const [dismissedCompactionError, setDismissedCompactionError] = useState<string | null>(null);
+  // 检查器默认收起（首屏不挂载它的各个区块）；用户手动开 / 关过就按 localStorage 记住的来。
   const [rightPanelOpen, setRightPanelOpen] = useState<boolean>(() => {
     try {
-      const saved = localStorage.getItem('pi-right-inspector-open');
-      if (saved !== null) return saved === 'true';
+      return resolveInitialInspectorOpen(localStorage.getItem('pi-right-inspector-open'));
     } catch {
-      // ignore
+      return resolveInitialInspectorOpen(null);
     }
-    return typeof window !== 'undefined' && window.innerWidth >= 1100;
   });
   const updateRightPanelOpen = (next: boolean) => {
     setRightPanelOpen(next);
@@ -356,6 +357,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const lastEntriesRef = useRef<ThreadEntry[] | null>(null);
   const followingRef = useRef(true);
   const lastDistanceRef = useRef(Number.POSITIVE_INFINITY);
+  // markdown / 高亮按需加载（`lib/markdownRuntime.ts`）。没到之前聊天区整体保持加载骨架，到了才一次性挂载列表。
+  const markdownRuntime = useMarkdownRuntimeState();
+  const markdownReady = markdownRuntime.status === 'ready';
+  const lastMarkdownReadyRef = useRef(markdownReady);
 
   const otherPendingApprovals = approvals.filter(
     (a) => a.botId !== activeBot?.id && a.status === 'pending'
@@ -419,8 +424,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     const entriesChanged = lastEntriesRef.current !== entries;
     lastBotIdRef.current = botId;
     lastEntriesRef.current = entries;
+    // 库刚到 = 列表刚刚一次性挂载（之前一直是加载骨架）：和首次挂载一样瞬时贴底，不等下一次 entries 变化。
+    const markdownJustReady = markdownReady && !lastMarkdownReadyRef.current;
+    lastMarkdownReadyRef.current = markdownReady;
 
-    if (firstMount || botChanged) {
+    if (firstMount || botChanged || (markdownJustReady && followingRef.current)) {
       instantUntilRef.current = Date.now() + INSTANT_WINDOW_MS;
       scrollToBottom(true);
       return;
@@ -432,7 +440,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     }
 
     scrollToBottom(Date.now() < instantUntilRef.current);
-  }, [entries, liveState?.partial, liveState?.running, liveState?.tools, activeBot?.id]);
+  }, [entries, liveState?.partial, liveState?.running, liveState?.tools, activeBot?.id, markdownReady]);
 
   const handleSendMessage = useCallback(async (text: string, mode?: SendMode, files?: File[]) => {
     followingRef.current = true;
@@ -581,12 +589,15 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   // 「这块区域该渲染什么」只在 `resolveTranscriptView` 里判断一次，JSX 不自己拼条件（否则那两个分支
   // 死掉也看不出来）。
+  // 「库还没到」算加载态（继续显示骨架），「库加载失败」算错误态（重试按钮重新拉库）；记录本身的错误优先。
+  const markdownRuntimeError = markdownRuntime.status === 'error' && !transcriptError;
   const transcriptView = resolveTranscriptView({
-    loading: transcriptLoading,
-    error: transcriptError,
+    loading: transcriptLoading || markdownRuntime.status === 'loading',
+    error: transcriptError || (markdownRuntimeError ? MARKDOWN_RUNTIME_LOAD_ERROR : null),
     hasEntries: entries.length > 0,
     running: Boolean(liveState && liveState.running),
   });
+  const retryTranscriptView = markdownRuntimeError ? markdownRuntime.retry : onRetryTranscript;
 
   return (
     <div className="flex-1 h-full bg-[#fbfbfb] flex flex-col overflow-hidden relative">
@@ -768,7 +779,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               {transcriptView.kind === 'loading' ? (
                 <TranscriptLoadingState />
               ) : transcriptView.kind === 'error' ? (
-                <TranscriptErrorState message={transcriptView.message} onRetry={onRetryTranscript} />
+                <TranscriptErrorState message={transcriptView.message} onRetry={retryTranscriptView} />
               ) : (
                 <>
                   <ChatMessageList

@@ -1,14 +1,15 @@
 {
-  "_comment": "前端体积预算（W-b，07-web-perf F12 / §5）。口径与量法见 web/scripts/budget.mjs 的文件头注释；数值按 W-b 落地时的实测值 +10% 定（不是拍脑袋的目标值）。改大之前先想清楚为什么，并在 PR 里写前后数字。",
-  "_measuredAt": "2026-11-10 · origin/master@aff18a9 + W-b（perf/web-code-split）",
+  "_comment": "前端体积预算（W-b，07-web-perf F12 / §5）。口径与量法见 web/scripts/budget.mjs 的文件头注释；数值 = 实测值 +10%（向上取整到 KiB），不是拍脑袋的目标值。改大之前先想清楚为什么，并在 PR 里写前后数字。",
+  "_measuredAt": "2026-11-13 · origin/master@da329ea + markdown/高亮按需加载（feat/web-lazy-markdown）",
   "_measured": {
-    "entryJsGzipKb": 55.8,
-    "initialJsGzipKb": 235.6,
-    "cssGzipKb": 11.6,
-    "largestLazyChunkJsGzipKb": 37.3
+    "entryJsGzipKb": 64.8,
+    "initialJsGzipKb": 152.3,
+    "cssGzipKb": 11.4,
+    "largestLazyChunkJsGzipKb": 56.7
   },
-  "entryJsGzipKb": 240,
-  "initialJsGzipKb": 260,
+  "_lazyChunkNote": "lazyChunkJsGzipKb 这笔预算（42 → 63）对应的是启动即预下载的 vendor-markdown（实测 56.7）：它从首屏挪出来，由 main.tsx 启动时就开始下载、与聊天记录并行，不是点开才加载的包。原先 42 的线是给 SettingsModal（38.5）这类点开才加载的弹窗定的。",
+  "entryJsGzipKb": 72,
+  "initialJsGzipKb": 168,
   "cssGzipKb": 13,
-  "lazyChunkJsGzipKb": 42
+  "lazyChunkJsGzipKb": 63
 }
