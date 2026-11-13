@@ -4,6 +4,7 @@ import { PATHS } from './config.js';
 import { createLogger } from './log.js';
 import { describeSchedule } from './domain/cron.js';
 import type { Decision } from './domain/security.js';
+import { scheduledDeliveryOf } from './domain/types.js';
 import type { TaskStatus, BoardTask, ScheduleKind, ScheduledContext, ScheduledDelivery, ScheduledRunStatus, ScheduledTask, ScheduledTaskRun, SubagentRun, WorkDecision, WorkDecisionAnswer } from './domain/types.js';
 import { openDb, type OpenDbOptions } from './util/db.js';
 import { renderPrompt } from './prompts/render.js';
@@ -1040,7 +1041,8 @@ export class BotDb {
         task.timezone,
         task.enabled ? 1 : 0,
         task.deleteAfterRun ? 1 : 0,
-        task.deliver === 'card' ? 'card' : 'wake',
+        // D220：三档原样写；不认识的值（旧调用方 / 夹具没传）按 `wake` 写，与这一列不存在时的含义一致。
+        scheduledDeliveryOf(task.deliver) ?? 'wake',
         task.context === 'continue' ? 'continue' : 'fresh',
         task.runningRunId ?? null,
         task.runtimeTaskId ?? null,
@@ -1293,6 +1295,18 @@ export class BotDb {
       .prepare("SELECT * FROM work_items WHERE id = ? AND kind = 'routine_run'")
       .get(id) as Record<string, unknown> | undefined;
     return row ? readRoutineRun(row as unknown as WorkItemRow, '') : undefined;
+  }
+
+  /**
+   * D220：一行定时运行的 `meta.notify`（`routine_complete` 的结构化结果）。`upsertScheduledTaskRun` 永不改 `meta`，
+   * 所以 `watch` 的检查行要靠这一个窄写口；主运行的那一份由终态写（`applyWorkStatus` 的 `notify`）一起写。
+   */
+  setScheduledRunNotify(id: string, notify: boolean): void {
+    this.db
+      .prepare(
+        "UPDATE work_items SET meta = json_set(COALESCE(meta, '{}'), '$.notify', json(?)) WHERE id = ? AND kind = 'routine_run'",
+      )
+      .run(notify ? 'true' : 'false', id);
   }
 
 
@@ -1600,8 +1614,8 @@ function toScheduledTask(row: Record<string, unknown>): ScheduledTask {
     createdBy: String(row.created_by) === 'bot' ? 'bot' : 'user',
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
-    // 旧库 / 旧行上的任何意外值都读成 `wake`——那正是这一列不存在时的行为。
-    deliver: String(row.deliver ?? '') === 'card' ? 'card' : 'wake',
+    // 旧库 / 旧行上的任何意外值都读成 `wake`——那正是这一列不存在时的行为。`if_needed` 是 D220 的第三档。
+    deliver: scheduledDeliveryOf(String(row.deliver ?? '')) ?? 'wake',
     // 同一条口径（S-e / D181）：只有字面量 `continue` 才是继续，其余一律 `fresh`。
     context: String(row.context ?? '') === 'continue' ? 'continue' : 'fresh',
   };

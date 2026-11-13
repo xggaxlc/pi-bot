@@ -20,7 +20,14 @@ import { appendJournalLine, firstSentence } from '../memory/journal.js';
 import { confirmReceipt, type ReceiptRecord } from './delivery-confirm.js';
 import { toReceiptRecord } from './delivery-ledger.js';
 import type { RoutineSettleInput, RoutineSettleResult, RoutineSettleStatus } from './routine-settle.js';
-import { scheduledReportRequestId, scheduledWakeRequestId } from './work-ids.js';
+import {
+  followUpInFlight,
+  shouldDeliverRunResult,
+  spawnedWorkIdsOf,
+  type WakeSubmissionStatus,
+} from './routine-outcome.js';
+import { RECEIPT_RETRY_SUFFIX, scheduledReportRequestId, scheduledWakeRequestId } from './work-ids.js';
+import { renderPrompt } from '../prompts/render.js';
 
 const log = createLogger('scheduler');
 const bgCtx = BACKGROUND_CONTEXT;
@@ -51,36 +58,23 @@ export interface ScheduledRunDelivery {
   status: ScheduledRunStatus;
   result: string;
   error: string;
+  /**
+   * D220：`routine_complete` 的 `notify`。`undefined` = 这一轮没调收尾工具（按正文空不空判）；`false` = 明确不找人。
+   * 失败 / 超时 / 取消不看它（一律投递）。
+   */
+  notify?: boolean;
+}
+
+/** `deliver` 里哪两档会叫醒主对话（`card` 只写卡片）。 */
+export function deliveryWakes(deliver: ScheduledDelivery): boolean {
+  return deliver === 'wake' || deliver === 'if_needed';
 }
 
 /**
- * The explicit "nothing to report" marker a scheduled run may emit as its whole answer (C3/D122).
- *
- * Before this existed, the only way for a run to say "nothing happened" was to *write something* — a model can't
- * produce an empty reply through the chat interface, so it wrote 「（无内容——按约定静默）」, the platform took that
- * as the result and posted it as the notification. The marker gives silence a first-class spelling; the wording is
- * in `executionPrompt` so the model knows it is allowed to say nothing at all.
+ * 投递判定（D122，D220 修订）在 `routine-outcome.ts`（叶子模块，`routine-task.ts` 也要用它）。这里再导出一次，
+ * 旧调用点（`scheduler.ts` 的 re-export、`work-runtime.ts`）不必改 import。`[SILENT]` 已删除：没有别名。
  */
-export const SILENT_MARKER = '[SILENT]';
-
-/**
- * Does this run's result deserve a message in the owning bot's DM? (C3/D122)
- *
- * - **Failures always report**: a timeout or a crash is exactly what a schedule exists to surface.
- * - **Empty/blank result on success = silent**: nothing worth waking the bot for, no entry, no wake-up round. The run
- *   record still lands in the schedule's history (`status`, `result: ''`), so the execution is auditable.
- * - **`[SILENT]` as the whole answer = silent**, case-insensitively: the documented marker, tolerated in lower case
- *   because models do not reliably preserve it.
- *
- * Anything else is delivered verbatim — including a short "all good" line, which the user asked for by writing a
- * prompt that wants it.
- */
-export function shouldDeliverRunResult(status: ScheduledRunStatus, result: string): boolean {
-  if (status !== 'completed') return true;
-  const text = (result ?? '').trim();
-  if (text.length === 0) return false;
-  return text.toUpperCase() !== SILENT_MARKER;
-}
+export { shouldDeliverRunResult } from './routine-outcome.js';
 
 function statusLabel(status: ScheduledRunStatus): string {
   switch (status) {
@@ -111,7 +105,7 @@ export class RoutineDelivery {
    *      the transcript immediately, even while the DM is mid-turn, and `notified_at` is stamped only after it settled.
    *      If this fails: `notified_at` stays null, the reason is logged, and **no wake-up is sent** — waking a Bot for a
    *      card that does not exist is how a notification becomes a phantom.
-   *   2. `deliver === 'wake'` only: `type: 'input'` with today's `promptForBot` **verbatim** (`whenBusy: 'followUp'`,
+   *   2. `deliver === 'wake'` / `'if_needed'` (D220): `type: 'input'` with the wake prompt (`whenBusy: 'followUp'`,
    *      `requestId: sched-notify:<runId>`). Its entry is the same kind with `data.wake: true` and nothing else —
    *      `toThreadEntry` drops it, so the transcript still shows exactly one card and never the internal prompt.
    *      Success stamps `woken_at`; failure only logs, leaving the card in place.
@@ -128,7 +122,7 @@ export class RoutineDelivery {
     const cardWritten = await this.writeReportCard(info, { deliver, runAt }, ctx);
     if (!cardWritten) return;
 
-    if (deliver === 'wake') await this.submitWake(info, ctx);
+    if (deliveryWakes(deliver)) await this.submitWake(info, ctx);
   }
 
   /**
@@ -143,19 +137,24 @@ export class RoutineDelivery {
         : '（执行未成功）';
   }
 
-  /** 叫醒用的内部提示词：与 S-a 之前**逐字相同**（T-d 的搬家表里没有这一段，本篇不改不搬）。 */
+  /**
+   * 叫醒用的内部提示词（D220 起在 `prompts/events/routine-wake.md`，取消了 S-a「逐字不改」的约束）。
+   *
+   * 告诉主对话这是一份**定时巡检汇报**：在主对话或后台任务里处理和修复，**不要**把长活塞回定时任务的 worker
+   * （那会让下一次触发叠在这一次上，D220 的动机）。
+   */
   private static wakePromptFor(info: ScheduledRunDelivery): string {
     const label = statusLabel(info.status);
-    return [
-      `[定时任务${label}] 「${info.title}」（#${info.scheduleId} · ${info.scheduleSummary}）`,
-      `触发方式：${info.trigger === 'manual' ? '手动立即触发' : '计划自动触发'}`,
-      `执行状态：${label}`,
-      ``,
-      `执行结果：`,
-      RoutineDelivery.bodyTextOf(info),
-      ``,
-      `（这是你自己的定时任务在独立后台会话中的执行通知。请基于上述结果向用户简要汇报结论或跟进必要动作；无需再次执行本次任务。）`,
-    ].join('\n');
+    return renderPrompt('events/routine-wake', {
+      routine: {
+        label,
+        title: info.title,
+        scheduleId: info.scheduleId,
+        schedule: info.scheduleSummary,
+        trigger: info.trigger === 'manual' ? '手动立即触发' : '计划自动触发',
+        body: RoutineDelivery.bodyTextOf(info),
+      },
+    });
   }
 
   /** Ensure the DM, subscribe to it and refresh before dispatch — shared by both delivery steps. */
@@ -249,6 +248,9 @@ export class RoutineDelivery {
         // 还在排队：不提交、也不盖章（停止还会把它撜掉）。
         if (verdict.action === 'observe') return true;
         if (verdict.action === 'submit') {
+          // D220：先在运行行上记「叫醒发出去过」（`meta.wake_requested_at`）。排队中的叫醒还没有 `woken_at`，
+          // 下一次巡检判「上一次跟进是否还在进行」时靠这个标记找到它。
+          this.markWakeRequested(info.runId, at);
           const submission = await dm.submit(
             {
               type: 'input',
@@ -283,6 +285,96 @@ export class RoutineDelivery {
       log.warn(`failed to wake bot ${info.botId} for scheduled run ${info.runId}`, error);
       return false;
     }
+  }
+
+  /** `meta.wake_requested_at` 的窄写（D220）：只写第一次，重放与 `:re` 不改。 */
+  private markWakeRequested(runId: string, at: number): void {
+    this.deps.db.db
+      .prepare(
+        `UPDATE work_items SET meta = json_set(COALESCE(meta, '{}'), '$.wake_requested_at', ?)
+          WHERE id = ? AND kind = 'routine_run' AND json_extract(meta, '$.wake_requested_at') IS NULL`,
+      )
+      .run(at, runId);
+  }
+
+  /**
+   * `meta.followup_suppressed_by`（D220）：这一轮该投递，但上一次跟进还在进行，所以没发卡片、没叫醒。
+   *
+   * 同一次写把送达账本的 `receipt` 从 `required` 改成 `waived`（H4 §2.3「不必再送」的理由之一）：否则巡检
+   * （`receipt='required' AND delivered_at IS NULL`）会在 30 秒后把这张被有意压下的卡片补发出去。
+   */
+  private markFollowUpSuppressed(runId: string, previousRunId: string, reason: string): void {
+    const db = this.deps.db.db;
+    db.prepare(
+      `UPDATE work_items
+          SET meta = json_set(COALESCE(meta, '{}'), '$.followup_suppressed_by', ?, '$.followup_suppressed_reason', ?)
+        WHERE id = ? AND kind = 'routine_run'`,
+    ).run(previousRunId, reason, runId);
+    db.prepare(
+      `UPDATE work_items SET meta = json_set(meta, '$.receipt', 'waived')
+        WHERE id = ? AND kind = 'routine_run' AND delivered_at IS NULL AND json_extract(meta, '$.receipt') = 'required'`,
+    ).run(runId);
+  }
+
+  /**
+   * 同一计划上一次叫醒的跟进还在不在进行（D220 第 4 条）。返回那一次的 run id 与原因；不在进行 → `undefined`。
+   *
+   * 找「上一次叫醒」只看运行行上的 `meta.wake_requested_at`（本文件 `submitWake` 写的），再按 requestId
+   * （`sched-notify:<runId>` 与它唯一的 `:re`）读 DM 里那条 input 的状态：
+   * - `queued` / `placed`：主对话还没跑完这一轮；
+   * - `done`：读这一轮（叫醒 input 到答案之间）的转录，`assign_task` / `spawn_subagent` 派出去的活还有没终态的
+   *   也算在进行。
+   *
+   * 主对话在和用户聊别的**不算**：判据只看那条叫醒 input 自己和它那一轮派出的活。读不到（DM 不在、底座抛错）
+   * 按「不在进行」处理——宁可多发一张卡，也不吞掉巡检结果。
+   */
+  async previousFollowUpInFlight(
+    info: Pick<ScheduledRunDelivery, 'scheduleId' | 'runId' | 'botId'>,
+    ctx: Context,
+  ): Promise<{ runId: string; reason: string } | undefined> {
+    const prior = this.deps.db.db
+      .prepare(
+        `SELECT id FROM work_items
+          WHERE kind = 'routine_run' AND schedule_id = ? AND id <> ?
+            AND json_extract(meta, '$.wake_requested_at') IS NOT NULL
+          ORDER BY json_extract(meta, '$.wake_requested_at') DESC, started_at DESC, id DESC
+          LIMIT 1`,
+      )
+      .get(info.scheduleId, info.runId) as { id?: unknown } | undefined;
+    if (!prior || typeof prior.id !== 'string') return undefined;
+    const priorRunId = prior.id;
+    try {
+      if (!this.deps.store.getBot(info.botId)) return undefined;
+      const dm = await this.deps.ensureDmThread(info.botId);
+      const base = scheduledWakeRequestId(priorRunId);
+      const records: SubmissionRecord[] = [];
+      for (const requestId of [base, `${base}${RECEIPT_RETRY_SUFFIX}`]) {
+        const record = await dm.commit(async (tx) => tx.submissionByRequest(dm.id, requestId), ctx);
+        if (record !== undefined && record.type === 'input') records.push(record);
+      }
+      const wake: WakeSubmissionStatus[] = records.map((record) => record.status as WakeSubmissionStatus);
+      const spawned: string[] = [];
+      for (const record of records) {
+        if (record.status !== 'done') continue;
+        const page = await dm.entries({ minEntryId: record.entry, maxEntryId: record.answer }, 500, undefined, ctx);
+        spawned.push(...spawnedWorkIdsOf(page.items));
+      }
+      const spawnedStatuses = spawned.length === 0 ? [] : this.workStatuses(spawned);
+      const reason = followUpInFlight({ wake, spawnedStatuses });
+      return reason === undefined ? undefined : { runId: priorRunId, reason };
+    } catch (error) {
+      log.warn(`scheduled run ${info.runId}: could not check the previous follow-up (${priorRunId})`, error);
+      return undefined;
+    }
+  }
+
+  /** 一组 `work_items` 的状态（工单 / 分身的 id 就是行 id）。 */
+  private workStatuses(ids: readonly string[]): string[] {
+    const placeholders = ids.map(() => '?').join(', ');
+    const rows = this.deps.db.db
+      .prepare(`SELECT status FROM work_items WHERE id IN (${placeholders})`)
+      .all(...ids) as { status?: unknown }[];
+    return rows.map((row) => String(row.status ?? ''));
   }
 
   /** `woken_at` 的窄写：已经有了就不再改（重放不把更晚的时刻盖上去）。 */
@@ -370,19 +462,35 @@ export class RoutineDelivery {
    * 两边一根句子都不各写一份。H4 换的是 `writeReportCard` / `submitWake` 的内部，这一层不动。
    */
   async deliverRunResult(info: ScheduledRunDelivery, ctx: Context = bgCtx): Promise<void> {
-    // Notification to the owning Bot's main DM thread — **unless the run asked to stay silent** (C3/D122). The run
-    // record is written either way, and `notifiedAt` stays null because nothing was notified: that is the truth
-    // of this run, not a gap to paper over.
-    if (shouldDeliverRunResult(info.status, info.result)) {
-      await this.notifyOwningBot(info, ctx);
-      // M-d: the run's result is on its way to the bot, so the day's journal gets the one-line version of it.
-      appendJournalLine({
-        botId: info.botId,
-        text: `定时任务「${info.title}」${statusLabel(info.status)}：${firstSentence(info.result)}`,
-        src: `routine/${info.runId}`,
-      });
-    } else {
-      log.info(`scheduled run ${info.runId} finished with nothing to report (empty result); nothing delivered to the bot dm`);
+    // Notification to the owning Bot's main DM thread — **unless the run has nothing for the user** (D122 / D220):
+    // `notify: false` from `routine_complete`, or an empty answer without it. The run record is written either way,
+    // and `notifiedAt` stays null because nothing was notified: that is the truth of this run, not a gap to paper over.
+    if (!shouldDeliverRunResult(info.status, info.result, info.notify)) {
+      log.info(
+        `scheduled run ${info.runId} finished with nothing for the user (${info.notify === false ? 'notify=false' : 'empty result'}); ` +
+          'nothing delivered to the bot dm',
+      );
+      return;
     }
+    // D220 第 4 条：同一计划上一次叫醒的跟进（修复）还在进行，这一次巡检只记执行记录：不发卡片、不再叫醒。
+    // 只拦计划触发；手动「立即运行」是人就在跟前要的结果，照常投递。
+    if (info.trigger === 'scheduled') {
+      const busy = await this.previousFollowUpInFlight(info, ctx);
+      if (busy) {
+        this.markFollowUpSuppressed(info.runId, busy.runId, busy.reason);
+        log.info(
+          `scheduled run ${info.runId}: previous follow-up of ${busy.runId} still in progress (${busy.reason}); ` +
+            'no card, no wake',
+        );
+        return;
+      }
+    }
+    await this.notifyOwningBot(info, ctx);
+    // M-d: the run's result is on its way to the bot, so the day's journal gets the one-line version of it.
+    appendJournalLine({
+      botId: info.botId,
+      text: `定时任务「${info.title}」${statusLabel(info.status)}：${firstSentence(info.result)}`,
+      src: `routine/${info.runId}`,
+    });
   }
 }

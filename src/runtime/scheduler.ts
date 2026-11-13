@@ -45,7 +45,7 @@ import { renderRoutineExecutionPrompt, type WorkTask } from './work-task.js';
 
 // 投递半边在 S-h 第一刀搬去了 `routine-delivery.ts`（规格 §4 的第 1 步）。这三个名字是它的公开面，
 // **在这里再导出**：`platform.ts` 与既有测试都还从 `scheduler.js` 取，签名与取值不变。
-export { SILENT_MARKER, shouldDeliverRunResult } from './routine-delivery.js';
+export { shouldDeliverRunResult } from './routine-delivery.js';
 export type { ScheduledRunDelivery } from './routine-delivery.js';
 // 计划与闹钟那一半（第二刀）搬去了 `routine-service.ts`；常量与 `app.routine` 的定义在 `routine-task.ts`（第三刀）。
 // 下面这些都是它们的公开面，**在这里再导出**：`platform.ts`、`services.ts`、`routes/`、既有测试的 import 都不变。

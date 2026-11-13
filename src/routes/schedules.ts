@@ -35,6 +35,7 @@ export function registerSchedules(app: Hono, platform: Platform): void {
       deleteAfterRun: body.deleteAfterRun,
       // S-e / D181：只有创建能定上下文；`continue` 才复用上一轮的 routine 会话。
       context: body.context,
+      deliver: body.deliver,
       createdBy: 'user',
     });
     if (result.ok === false) return c.json({ error: result.message }, 400);

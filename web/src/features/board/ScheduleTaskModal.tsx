@@ -3,6 +3,12 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { CalendarClock, Clock, Repeat, Timer, X } from 'lucide-react';
 import type { BotConfig, ScheduleKind, ScheduledTask } from '../../types';
 import type { ScheduleDraftPayload } from '../../lib/api';
+import {
+  DEFAULT_SCHEDULE_DELIVER,
+  SCHEDULE_DELIVER_OPTIONS,
+  normalizeScheduleDeliver,
+  type ScheduleDeliver,
+} from '../../lib/scheduleDeliver';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 
 interface ScheduleTaskModalProps {
@@ -70,6 +76,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
   const [prompt, setPrompt] = useState('');
   const [enabled, setEnabled] = useState(true);
   const [deleteAfterRun, setDeleteAfterRun] = useState(false);
+  const [deliver, setDeliver] = useState<ScheduleDeliver>(DEFAULT_SCHEDULE_DELIVER);
 
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [submitted, setSubmitted] = useState(false);
@@ -98,6 +105,8 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
       setPrompt(editingSchedule.prompt);
       setEnabled(editingSchedule.enabled);
       setDeleteAfterRun(editingSchedule.deleteAfterRun);
+      // 已有计划显示它自己的送达方式（D220：旧计划不迁移，仍是 `card` / `wake`）。
+      setDeliver(normalizeScheduleDeliver(editingSchedule.deliver));
     } else {
       setTitle('');
       setKind('cron');
@@ -108,6 +117,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
       setPrompt('');
       setEnabled(true);
       setDeleteAfterRun(false);
+      setDeliver(DEFAULT_SCHEDULE_DELIVER);
     }
   }, [open, editingSchedule, fallbackTz]);
 
@@ -151,6 +161,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
       timezone: timezone.trim() || fallbackTz,
       enabled,
       deleteAfterRun: kind === 'at' ? deleteAfterRun : false,
+      deliver,
     };
 
     if (kind === 'cron') {
@@ -454,13 +465,42 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
                 value={prompt}
                 onBlur={() => setTouched((prev) => ({ ...prev, prompt: true }))}
                 onChange={(e) => setPrompt(e.target.value)}
-                placeholder="描述到点时让该 Bot 自动执行的任务。每次触发都会在独立后台会话中运行，完成后结果会自动通知并唤醒当前 Bot 的主对话。"
+                placeholder="描述到点时让该 Bot 检查什么。每次触发都在独立后台会话中做一次简短检查，结果按下面的「送达方式」送到主对话；耗时的修复交给主对话处理。"
                 className="w-full rounded-xl border border-zinc-200 px-3 py-2 text-xs text-zinc-900 placeholder:text-zinc-400 leading-relaxed focus:outline-none focus:border-zinc-400 resize-y"
               />
               {showFieldError('prompt') && promptError && (
                 <p className="text-[11px] text-rose-600 mt-1">{promptError}</p>
               )}
             </div>
+
+            {/* 送达方式（D220 三档）：新建缺省「有问题才通知」，已有计划显示它自己的那一档。 */}
+            <fieldset>
+              <legend className="block text-xs font-medium text-zinc-700 mb-1">送达方式</legend>
+              <div className="space-y-1" role="radiogroup" aria-label="送达方式">
+                {SCHEDULE_DELIVER_OPTIONS.map((option) => (
+                  <label
+                    key={option.value}
+                    data-deliver={option.value}
+                    className={`flex items-start gap-2 rounded-xl border px-3 py-2 cursor-pointer transition-colors ${
+                      deliver === option.value ? 'border-zinc-900 bg-zinc-50' : 'border-zinc-200 hover:border-zinc-300'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="sched-deliver"
+                      value={option.value}
+                      checked={deliver === option.value}
+                      onChange={() => setDeliver(option.value)}
+                      className="mt-0.5 border-zinc-300 text-zinc-900 focus:ring-0"
+                    />
+                    <span>
+                      <span className="block text-xs font-medium text-zinc-800">{option.label}</span>
+                      <span className="block text-[10.5px] text-zinc-500 mt-0.5">{option.hint}</span>
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
 
             {/* 启用开关 */}
             <div className="flex items-center justify-between rounded-xl border border-zinc-200/80 bg-zinc-50/60 px-3 py-2.5">

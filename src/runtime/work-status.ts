@@ -87,7 +87,8 @@ const FIELDS_BY_TRANSITION: Record<string, readonly WorkStatusField[]> = {
   'queued->running': ['progress', 'sessionConversationId', 'runtimeTaskId', 'startedAt', 'deadlineAt'],
   'queued->failed': ['progress', 'error', 'failureReason'],
   'queued->cancelled': ['progress'],
-  'running->completed': ['progress', 'result'],
+  // D220：`notify` 只给定时运行的 `routine_complete` 收尾用（写 `meta.notify`），别的迁移带它就是 `unused-field`。
+  'running->completed': ['progress', 'result', 'notify'],
   'running->failed': ['progress', 'error', 'failureReason'],
   'running->timeout': ['progress', 'result', 'error'],
   'running->cancelled': ['progress'],
@@ -104,6 +105,7 @@ const OPTIONAL_FIELDS: readonly WorkStatusField[] = [
   'runtimeTaskId',
   'startedAt',
   'deadlineAt',
+  'notify',
 ];
 
 export type WorkStatusField =
@@ -114,7 +116,8 @@ export type WorkStatusField =
   | 'sessionConversationId'
   | 'runtimeTaskId'
   | 'startedAt'
-  | 'deadlineAt';
+  | 'deadlineAt'
+  | 'notify';
 
 /** 一次状态迁移的请求。`now` 必填：写口不读墙钟。 */
 export interface WorkStatusTransition {
@@ -140,6 +143,11 @@ export interface WorkStatusTransition {
   startedAt?: number | null;
   /** `queued->running` 的墙钟终点（与 checkpoint 的 `deadlineAt` 同一绝对时间）。 */
   deadlineAt?: number | null;
+  /**
+   * D220：定时运行这一轮是否要找人（`routine_complete` 的 `notify`）。只有 `running->completed` 读它，写进
+   * `meta.notify`；不传 = 模型没调收尾工具，`meta` 不动（投递判定按正文空不空）。
+   */
+  notify?: boolean;
   /** 事件的 `detail`（缺省空串）。 */
   detail?: string;
 }
@@ -359,6 +367,7 @@ export function applyWorkStatus(db: DatabaseSync, input: WorkStatusTransition): 
       set('result = ?', input.result ?? '');
       set("failure_reason = ''");
       set('completed_at = ?', input.now);
+      if (input.notify !== undefined) set("meta = json_set(COALESCE(meta, '{}'), '$.notify', json(?))", input.notify ? 'true' : 'false');
       break;
     case 'running->timeout':
       progress();

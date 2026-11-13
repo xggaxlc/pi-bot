@@ -39,7 +39,7 @@ export type WorkSessionIdentity = 'executor-task' | 'self-subagent' | 'self-sche
  *
  * - `delegator`：派单方会话（`cron` 派活回 DM，D121）。
  * - `parent`：父会话（分身的回执落在这里）。
- * - `owner-dm`：Bot 自己的 DM，**静默规则 D122 只在这一列上生效**（成功且正文是 `[SILENT]` 时不投卡片）。
+ * - `owner-dm`：Bot 自己的 DM，**静默规则 D122 只在这一列上生效**（成功且不需要找人（D220：`routine_complete({notify:false})` 或空正文）时不投卡片）。
  */
 export type WorkReceiptTarget = 'delegator' | 'parent' | 'owner-dm';
 

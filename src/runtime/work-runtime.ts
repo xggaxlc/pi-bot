@@ -263,6 +263,16 @@ export class WorkRuntime {
           );
           return page.items;
         }
+        if (query.range !== undefined) {
+          // D220：这一次执行的那一段（input → 答案，含两端），读 `routine_complete` 的结构化结果。
+          const page = await conversation.entries(
+            { order: 'ascending', minEntryId: query.range.min, maxEntryId: query.range.max },
+            500,
+            undefined,
+            entryCtx,
+          );
+          return page.items;
+        }
         const page = await conversation.entries({ order: 'ascending' }, query.limit ?? 200, undefined, entryCtx);
         return page.items;
       },
@@ -379,6 +389,7 @@ export class WorkRuntime {
       status: work.status,
       result: work.result,
       error: work.error,
+      ...(work.notify === undefined ? {} : { notify: work.notify }),
     };
     if (work.kind === 'routine_run' && work.status !== 'cancelled') {
       const settled = await this.deps.scheduler.settleWorkRun({

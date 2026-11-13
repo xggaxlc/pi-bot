@@ -63,6 +63,8 @@ export const PROMPT_NAMES: readonly string[] = [
   'events/routine',
   'events/routine-trigger-manual',
   'events/routine-trigger-scheduled',
+  // D220：叫醒主对话的巡检汇报（原先内联在 routine-delivery.ts，S-a 的「逐字不改」由 D220 取消）
+  'events/routine-wake',
   // 提交 10：distill.ts 的工作记忆提炼器 system 提示（§1.3 #32）
   'memory/distill-system',
   // 提示词抽离收尾：distill.ts 的会话（DM）记忆提炼器 system 提示（M-e），逐字搬运
@@ -89,6 +91,8 @@ export const PROMPT_NAMES: readonly string[] = [
   'tools/skill_read',
   'tools/skill_save',
   'tools/stop_all_work',
+  // D220：定时执行会话专用的结构化收尾
+  'tools/routine_complete',
   'tools/routine_list',
   'tools/routine_create',
   'tools/routine_update',

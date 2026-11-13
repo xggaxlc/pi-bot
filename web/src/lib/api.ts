@@ -127,6 +127,8 @@ export interface ScheduleDraftPayload {
   timezone?: string;
   enabled?: boolean;
   deleteAfterRun?: boolean;
+  /** D220：送达方式（三档）。创建不传 = `if_needed`；编辑不传 = 不改。 */
+  deliver?: 'card' | 'wake' | 'if_needed';
 }
 
 /** `POST /api/tasks/:id/continue` 的返回体（`src/runtime/work.ts` 的 `continueTask`）。 */

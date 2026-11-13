@@ -5,7 +5,7 @@
  * 开跑 / 对账 / 投递全部改走构造注入的 `this.deps.*`。
  *
  * **成环禁令**（规格 §4 写死）：本文件的 import 白名单只有 pi-durable 类型、db 行类型、以及叶子工具
- * （`../log.js`、`./ids.js`、`./assignment.js`、`../domain/cron.js`）；**不** import `routine-service.ts` /
+ * （`../log.js`、`./ids.js`、`./assignment.js`、`../domain/cron.js`，以及 D220 的 `./routine-outcome.js`）；**不** import `routine-service.ts` /
  * `scheduler.ts` / `platform.ts`。`wait` 里要写 run 行、要开跑、要投递 —— 一律构造注入，和 C1-i 禁止服务回指
  * `platform.ts` 同一条规则。执行提示的渲染也是注入的：`work-task.ts` → `work-kind.ts` → `scheduler.ts` 那条链
  * 反过来会把本文件绕成环。
@@ -30,6 +30,7 @@ import { createLogger } from '../log.js';
 import { lastAssistantText } from './assignment.js';
 import { conversationIdOf } from './ids.js';
 import type { ScheduledRunDelivery } from './routine-delivery.js';
+import { readRoutineCompletion, type RoutineCompletion } from './routine-outcome.js';
 
 const log = createLogger('scheduler');
 
@@ -43,8 +44,8 @@ export interface RoutineTaskDeps {
   timeoutMinFor: (botId: string) => number;
   /** `sr…` 行 id（`launchRun` 与本文件的 `overlap` 行同一个式子）。 */
   shortId: (prefix: string) => string;
-  /** 静默判定（`routine-delivery.ts` 的纯函数）：判定句子照旧，只是不再把它的模块拖进本文件的 import 图。 */
-  shouldDeliverRunResult: (status: ScheduledRunStatus, result: string) => boolean;
+  /** 投递判定（`routine-outcome.ts` 的纯函数，D122 / D220）：注入是为了不把投递模块拖进本文件的 import 图。 */
+  shouldDeliverRunResult: (status: ScheduledRunStatus, result: string, notify?: boolean) => boolean;
   /** 开一次主运行（`routine-service.ts` 的 `launchRun`）。 */
   launchRun: (
     schedule: ScheduledTask,
@@ -109,8 +110,9 @@ export const WATCH_CHECK_SLICE_MS = 3_000;
  * 检查会话的线程 key（S-f / D182）。
  *
  * **两个前缀约束，改一个就出事**：
- * 1. 必须以 `sched:` 开头——`threads.ts` 按这个前缀选 `thread/routine` 提示词段，而“整段只写 `[SILENT]`”的静默约定就在那段里。
- *    换成 `sched-check:<id>` 它就变成工单口吻，检查永远“有内容”，于是每 N 分钟白开一次主运行。
+ * 1. 必须以 `sched:` 开头——`threads.ts` 按这个前缀选 `thread/routine` 提示词段、并给这只会话挂上 `routine_complete`
+ *    （D220 的结构化收尾就在那里）。换成 `sched-check:<id>` 它就变成工单口吻、也没有收尾工具，检查永远“有内容”，
+ *    于是每 N 分钟白开一次主运行。
  * 2. 必须**不等于** `sched:<scheduleId>`——`reuseRoutineConversation()`（S-e 的 `continue`）按 `taskId` 精确匹配找“上一轮那只
  *    长会话”，检查会话混进去就会把 `continue` 的长会话换成一只短会话（正是本项要避免的）。
  */
@@ -322,8 +324,9 @@ export class RoutineTaskDefinition {
          * 模型轮（相位里不能睡死），也不把结果写进 `continue` 那只长会话。
          *
          * 结束的三种去向：
-         * - 空或整段 `[SILENT]` → 回 `wait`，**不创建主运行**（这一档历史里只多一行检查）；
-         * - 有内容且主运行不在跑 → 创建主运行（会话是独立的，不是这只短会话）；
+         * - `routine_complete({ notify: false })`，或没调收尾工具且正文为空 → 回 `wait`，**不创建主运行**
+         *   （这一档历史里只多一行检查，`summary` 记在那一行）；
+         * - `notify: true`，或没调收尾工具但有正文，且主运行不在跑 → 创建主运行（会话是独立的，不是这只短会话）；
          * - 抛错 / 超时 → **现有失败投递**，不当作静默。
          */
         check: async (task, runtime, ctx) => {
@@ -393,14 +396,21 @@ export class RoutineTaskDefinition {
             if (record.status === 'done' || record.status === 'unanswered') {
               const failure = await this.deps.liveFailure(conversationId);
               const ok = record.status === 'done' && !failure;
-              const result = ok
-                ? await this.readCheckAnswer(conversationId, record.status === 'done' ? record.answer : undefined, ctx)
-                : '';
+              // D220：这次检查（input → 答案）里调过 `routine_complete` 就以它为准，不读正文。
+              const completion =
+                ok && record.status === 'done'
+                  ? await this.readCheckCompletion(conversationId, record.entry, record.answer, ctx)
+                  : undefined;
+              const result = completion
+                ? completion.summary
+                : ok
+                  ? await this.readCheckAnswer(conversationId, record.status === 'done' ? record.answer : undefined, ctx)
+                  : '';
               await this.settleWatchCheck(
                 schedule,
                 cp,
                 ok
-                  ? { status: 'completed', result, error: '' }
+                  ? { status: 'completed', result, error: '', ...(completion ? { notify: completion.notify } : {}) }
                   : {
                       status: 'failed',
                       result: '',
@@ -514,6 +524,24 @@ export class RoutineTaskDefinition {
     this.deps.publish(disabled.botId, disabled);
   }
 
+  /** 这次检查的结构化收尾（D220）：只读这条 input 到它的答案之间。 */
+  private async readCheckCompletion(
+    conversationId: string,
+    inputEntry: EntryRecord['id'],
+    answer: EntryRecord['id'],
+    ctx: Context,
+  ): Promise<RoutineCompletion | undefined> {
+    const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
+    if (!conversation) return undefined;
+    const page = await conversation.entries(
+      { order: 'ascending', minEntryId: inputEntry, maxEntryId: answer },
+      500,
+      undefined,
+      ctx,
+    );
+    return readRoutineCompletion(page.items);
+  }
+
   /** 检查的答案正文：先读结算记录指向的那一条，读不到再按相位找第一条带助手文本的（与 `readAnswer` 同一个读法）。 */
   private async readCheckAnswer(
     conversationId: string,
@@ -538,12 +566,13 @@ export class RoutineTaskDefinition {
   /**
    * 一次检查的收尾（S-f / D182）：写检查行 → 放名额 → （失败就投递 / 有内容就开主运行）。
    *
-   * **静默判定不新写一套**：`shouldDeliverRunResult` 的“整段就是 `[SILENT]`”就在这里生效（混着正文的那一行不算）。
+   * **判定不新写一套**：`shouldDeliverRunResult`（D220）——`notify: false` 或「没调收尾工具且正文为空」不开主运行；
+   * `notify: true` 或「没调收尾工具但有正文」开主运行。不解析句子，`[SILENT]` 也只是普通正文。
    */
   private async settleWatchCheck(
     schedule: ScheduledTask,
     cp: Extract<RoutineCheckpoint, { phase: 'check' }>,
-    outcome: { status: 'completed' | 'failed'; result: string; error: string },
+    outcome: { status: 'completed' | 'failed'; result: string; error: string; notify?: boolean },
     ctx: Context,
   ): Promise<void> {
     const now = this.deps.now();
@@ -588,8 +617,11 @@ export class RoutineTaskDefinition {
       return;
     }
 
-    // 整段 `[SILENT]` / 空 = 静默：回到等待，**不创建主运行**。历史行也不写 `[SILENT]`（它不是结果）。
-    if (!this.deps.shouldDeliverRunResult('completed', outcome.result)) {
+    // D220：`notify` 记在检查行上（`upsertScheduledTaskRun` 永不改 `meta`，走窄写口）。
+    if (outcome.notify !== undefined) this.deps.db.setScheduledRunNotify(cp.checkRunId, outcome.notify);
+
+    // `notify: false` / 没调收尾工具且正文为空 = 不找人：回到等待，**不创建主运行**。`summary` 照样记在检查行上。
+    if (!this.deps.shouldDeliverRunResult('completed', outcome.result, outcome.notify)) {
       this.deps.db.upsertScheduledTaskRun({
         id: cp.checkRunId,
         scheduleId: schedule.id,
@@ -600,7 +632,7 @@ export class RoutineTaskDefinition {
         runtimeTaskId: null,
         startedAt: cp.startedAt,
         completedAt: now,
-        result: '',
+        result: outcome.result,
         error: '',
         notifiedAt: null,
         scheduledAt: null,

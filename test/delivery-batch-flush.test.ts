@@ -456,10 +456,10 @@ test('G. routine_run 不进候选；receiptForMerge 的三步顺序', async () =
   // 定时卡片的 id 反查不到工单 / 分身行 → 接线的 `resubmit` 必须走 `resubmitRoutineReceipt`（§7 的雷区）。
   assert.deepEqual(flushRowsByReceiptId(db, 'sched-report:rt1'), []);
 
-  const delivers = (status: string, result: string): boolean => {
+  const delivers = (status: string, result: string, notify?: boolean): boolean => {
     if (status !== 'completed') return true;
-    const text = result.trim();
-    return text.length > 0 && text.toUpperCase() !== '[SILENT]';
+    if (notify !== undefined) return notify;
+    return result.trim().length > 0;
   };
   const at = (to: string, extra: Record<string, unknown> = {}) =>
     ({ workId: 'w1', from: 'running', to, now: 0, ...extra }) as never;
@@ -482,7 +482,7 @@ test('G. routine_run 不进候选；receiptForMerge 的三步顺序', async () =
     '定时运行仍走 receiptForTransition（D122）',
   );
   assert.equal(
-    receiptForMerge({ workId: 'w1', from: 'running', to: 'completed', now: 0, result: '[SILENT]' }, 'routine_run', delivers),
+    receiptForMerge({ workId: 'w1', from: 'running', to: 'completed', now: 0, result: '一切正常', notify: false }, 'routine_run', delivers),
     'silent',
   );
 });

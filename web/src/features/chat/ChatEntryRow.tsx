@@ -244,7 +244,8 @@ export function shouldRenderChatEntry(
 ): boolean {
   const isUser = entry.role === 'user';
   const isAssistantError = !isUser && Boolean(entry.error);
-  const displayText = entry.text ?? '';
+  // 只有空白的正文不算正文（D220）：定时叫醒后主对话什么都没说时，不能留下一个空气泡。用户自己发的空白照旧。
+  const displayText = isUser ? entry.text ?? '' : (entry.text ?? '').trim();
   const hasThinking = !isUser && Boolean(options.showThinking && entry.thinking);
   const hasAttachments = Boolean(entry.attachments && entry.attachments.length > 0);
   const hasError = isAssistantError;

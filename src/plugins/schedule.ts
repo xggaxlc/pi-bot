@@ -1,7 +1,7 @@
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import type { ToolRegistration } from '@earendil-works/pi-durable';
 import { bool, obj, opt, str } from '@earendil-works/pi-schema';
-import type { ScheduledContext, ScheduledTask, ScheduledTaskRun } from '../domain/types.js';
+import { scheduledDeliveryOf, type ScheduledContext, type ScheduledDelivery, type ScheduledTask, type ScheduledTaskRun } from '../domain/types.js';
 import { AppThread } from '../runtime/docs.js';
 import { conversationKey } from '../runtime/ids.js';
 import type { PluginServices } from '../runtime/services.js';
@@ -48,10 +48,17 @@ function formatScheduleLine(task: ScheduledTask): string {
     : '从未执行';
   return [
     `- **${task.title}** (\`${task.id}\`) [${state}]`,
-    `  计划：${task.scheduleSummary} · ${rawSpec}`,
+    `  计划：${task.scheduleSummary} · ${rawSpec} · 送达：${deliverText(task.deliver)}`,
     `  下次触发：${nextStr} ｜ 上次执行：${lastStr}（累计 ${task.runCount} 次）`,
     `  指令摘要：${task.prompt.replace(/\s+/g, ' ').slice(0, 120)}${task.prompt.length > 120 ? '…' : ''}`,
   ].join('\n');
+}
+
+/** 送达方式的一句话（D220）：与前端 `scheduleDeliverLabel` 同一套说法。 */
+function deliverText(deliver: ScheduledDelivery): string {
+  if (deliver === 'if_needed') return '有问题才通知（没事不打扰；有事送卡片并叫醒你跟进）';
+  if (deliver === 'wake') return '送卡片并叫醒你跟进';
+  return '只送卡片';
 }
 
 /**
@@ -65,7 +72,14 @@ function skipReasonLabel(reason: string | null | undefined): string {
 }
 
 function formatRunLine(run: ScheduledTaskRun, tz?: string): string {
-  const notified = run.notifiedAt ? '已通知主对话' : '未通知';
+  // D220：没通知时说清楚是哪一种「没通知」——收尾说不用找人，还是上一次跟进还在进行。
+  const notified = run.notifiedAt
+    ? '已通知主对话'
+    : run.followUpSuppressedBy
+      ? `未通知（上一次跟进 ${run.followUpSuppressedBy} 还在进行）`
+      : run.notify === false
+        ? '未通知（无需找人）'
+        : '未通知';
   const statusText = run.status === 'skipped' ? '跳过' : run.status;
   const summary = (run.status === 'skipped'
     ? skipReasonLabel(run.skipReason)
@@ -197,6 +211,7 @@ export function createSchedulePlugin(services: PluginServices) {
       enabled: opt(bool({ description: '创建后是否立即启用，默认启用' })),
       deleteAfterRun: opt(bool({ description: 'kind=at：跑完自动删除这只计划' })),
       context: opt(str({ description: '运行上下文：fresh（默认，每次新会话）/ continue（复用上一轮的 routine 会话）' })),
+      deliver: opt(str({ description: '送达方式：if_needed（默认，有问题才通知：没事主对话零消息，有事送卡片并叫醒你跟进）/ wake（每次有结果都送卡片并叫醒）/ card（只送卡片，不叫醒）' })),
     }),
     execute: async (rawArgs, api, ctx) => {
       const refused = await refuseInRoutineWorker('routine_create', api, ctx);
@@ -212,6 +227,7 @@ export function createSchedulePlugin(services: PluginServices) {
         enabled?: boolean;
         deleteAfterRun?: boolean;
         context?: string;
+        deliver?: string;
       };
       const { bot } = await services.whoIs(conversationKey(api.conversationId));
       const res = await services.createScheduledTask({
@@ -229,6 +245,7 @@ export function createSchedulePlugin(services: PluginServices) {
         ...(args.context === 'fresh' || args.context === 'continue'
           ? { context: args.context satisfies ScheduledContext }
           : {}),
+        ...(scheduledDeliveryOf(args.deliver) ? { deliver: scheduledDeliveryOf(args.deliver) } : {}),
         createdBy: 'bot',
       });
       if (res.ok === false) {
@@ -247,7 +264,7 @@ export function createSchedulePlugin(services: PluginServices) {
               `- 计划：${s.scheduleSummary}（时区：${s.timezone}）\n` +
               `- 状态：${s.enabled ? '已启用' : '已暂停'}\n` +
               `- 下次执行：${formatTs(s.nextRunAt, s.timezone)}\n` +
-              `每次执行完毕后会自动发送结果通知回到当前主对话。`,
+              `- 送达：${deliverText(s.deliver)}`,
           },
         ],
         details: { scheduleId: s.id, title: s.title },
@@ -270,6 +287,7 @@ export function createSchedulePlugin(services: PluginServices) {
       timezone: opt(str({ description: '新的 IANA 时区' })),
       enabled: opt(bool({ description: 'true 启用 / false 暂停' })),
       deleteAfterRun: opt(bool({ description: 'kind=at：跑完是否自动删除' })),
+      deliver: opt(str({ description: '送达方式：if_needed（默认，有问题才通知：没事主对话零消息，有事送卡片并叫醒你跟进）/ wake（每次有结果都送卡片并叫醒）/ card（只送卡片，不叫醒）' })),
     }),
     execute: async (rawArgs, api, ctx) => {
       const refused = await refuseInRoutineWorker('routine_update', api, ctx);
@@ -286,6 +304,7 @@ export function createSchedulePlugin(services: PluginServices) {
         timezone?: string;
         enabled?: boolean;
         deleteAfterRun?: boolean;
+        deliver?: string;
       };
       const { bot } = await services.whoIs(conversationKey(api.conversationId));
       const res = await services.updateScheduledTask(
@@ -300,6 +319,7 @@ export function createSchedulePlugin(services: PluginServices) {
           timezone: args.timezone,
           enabled: args.enabled,
           deleteAfterRun: args.deleteAfterRun,
+          ...(scheduledDeliveryOf(args.deliver) ? { deliver: scheduledDeliveryOf(args.deliver) } : {}),
         },
         bot.id,
       );
@@ -311,7 +331,7 @@ export function createSchedulePlugin(services: PluginServices) {
         output: [
           {
             type: 'text' as const,
-            text: `已更新定时任务「${s.title}」（\`${s.id}\`）：${s.scheduleSummary}，状态：${s.enabled ? '启用中' : '已暂停'}，下次执行：${formatTs(s.nextRunAt, s.timezone)}。`,
+            text: `已更新定时任务「${s.title}」（\`${s.id}\`）：${s.scheduleSummary}，状态：${s.enabled ? '启用中' : '已暂停'}，下次执行：${formatTs(s.nextRunAt, s.timezone)}，送达：${deliverText(s.deliver)}。`,
           },
         ],
         details: { scheduleId: s.id, title: s.title },
