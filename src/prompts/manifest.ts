@@ -63,7 +63,7 @@ export const PROMPT_NAMES: readonly string[] = [
   'events/routine',
   'events/routine-trigger-manual',
   'events/routine-trigger-scheduled',
-  // D220：叫醒主对话的巡检汇报（原先内联在 routine-delivery.ts，S-a 的「逐字不改」由 D220 取消）
+  // D220：叫醒主对话的定时任务结果（D227 起巡检 / 执行两类共用）（原先内联在 routine-delivery.ts，S-a 的「逐字不改」由 D220 取消）
   'events/routine-wake',
   // 提交 10：distill.ts 的工作记忆提炼器 system 提示（§1.3 #32）
   'memory/distill-system',

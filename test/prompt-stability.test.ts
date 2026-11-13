@@ -116,7 +116,7 @@ const cwdDm = String((await platform.ensureDmThread(cwdBot.id)).id);
 test('DM 的 instructions 里没有近期工单列表，只有按需拉取的那句入口', async () => {
   const instructions = String((await agentDocOf(digestDm))?.instructions);
   // 旧版把 `kernel/recent-work` 的标题 + 每行 `#id | 标题 | 状态 | 结论` 拼进来。
-  assert.equal(instructions.includes('近期工单'), false, '摘要标题不再出现');
+  assert.equal(instructions.includes('近期任务'), false, '摘要标题不再出现');
   for (const id of ['#tdigest1', '#tdigest2', '#tdigest3', '#tdigest4', '#tdigest5']) {
     assert.equal(instructions.includes(id), false, `${id} 不在提示词里`);
   }
@@ -130,7 +130,7 @@ test('DM 的 instructions 里没有近期工单列表，只有按需拉取的那
 
   // 收益的口径（PR 里报的数就是这个）：旧版会追加的那一段有多长，现在就是省下的量。
   const legacy = platform.db.recentWorkDigest(digestBot.id);
-  assert.ok(legacy.startsWith('## 近期工单'), '旧格式的摘要还在 db 里（08-spec 明确不删这个函数）');
+  assert.ok(legacy.startsWith('## 近期任务'), '旧格式的摘要还在 db 里（08-spec 明确不删这个函数）');
   assert.ok(legacy.length > 400, `5 张工单的摘要 ${legacy.length} 字符，够大到值得搬走`);
   console.log(
     `# P-c 收益（test/prompt-stability）：instructions ${instructions.length} 字符，旧版会再拼 ${legacy.length + 1} 字符`,
@@ -273,7 +273,7 @@ test('旧版冻结的 DM 提示词（带摘要、frozenAt=0）在下一次运行
 
   assert.equal(await platform.threadService.ensureAgentChange(dm), true, '升级后第一次运行开始就重算');
   const migrated = String((await agentDocOf(dm))?.instructions);
-  assert.equal(migrated.includes('## 近期工单'), false, '摘要没了');
+  assert.equal(migrated.includes('## 近期任务'), false, '摘要没了');
   assert.equal(migrated.includes('#tlegacy1'), false, '工单 id 也没了');
   assert.ok(migrated.includes('问近期工作先 list_tasks'), '入口句进来了');
   const doc = await platform.harnessInstance.snapshot(AppThread, conversationIdOf(dm), ctx);

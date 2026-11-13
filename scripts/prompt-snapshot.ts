@@ -389,7 +389,7 @@ async function driveScenarios(input: DriveInput): Promise<DriveResult> {
     const assigned = await platform.assignTask({
       fromConversationId: assistantDm,
       toBotId: dev.id,
-      title: '快照工单',
+      title: '快照任务',
       spec: 'SNAPSHOT-M4-WORK-ORDER 把结论写在工单会话里',
     });
     if (assigned.ok === false) throw new Error(`派工单失败：${assigned.message}`);

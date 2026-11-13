@@ -300,7 +300,7 @@ test('run 阶段抛错：迁移的终态守卫让已完成的行不被改写', a
           fakeRuntime({ missingConversations: true }).runtime as never,
           ctx,
         ),
-      /工单会话丢失/,
+      /任务会话丢失/,
     );
   });
 

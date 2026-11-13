@@ -143,7 +143,7 @@ test('工单 spec / 回执：与搬迁前逐字相同（页脚是「汇报」，
     renderPrompt('events/task-spec', {
       task: { fromBotId: 'pi-bot-pm', id: 'tmwbflkas3iw', spec: '做完写回执' },
     }),
-    '[来自同伴智能体 pi-bot-pm 的委派任务 #tmwbflkas3iw]：\n做完写回执\n\n这是该工单的专属会话。做完把结论写在最后一条回复里：回合结束即交付。',
+    '[来自同伴智能体 pi-bot-pm 的委派任务 #tmwbflkas3iw]：\n做完写回执\n\n这是该任务的专属会话。做完把结论写在最后一条回复里：回合结束即交付。',
   );
   const task = { id: 'tmwbf123', title: '把结论写进工单' };
   assert.equal(renderPrompt('events/task-header-completed', { task }), '[任务 #tmwbf123 完成] 把结论写进工单');
@@ -157,7 +157,7 @@ test('追加要求 / 派单成功：与搬迁前逐字相同', () => {
   assert.equal(renderPrompt('events/append', { task: { id: 't1' }, text: '继续' }), '[任务 #t1 追加要求]：\n\n继续');
   assert.equal(
     renderPrompt('events/assign-result', { task: { id: 't1', title: '干活' }, target: { id: 'dev' } }),
-    '任务 #t1 已派给 dev（「干活」）。它在对方的工单会话里执行，完成或失败时会自动回到这个会话。',
+    '任务 #t1 已派给 dev（「干活」）。它在对方的任务会话里执行，完成或失败时会自动回到这个会话。',
   );
 });
 
@@ -173,7 +173,7 @@ test('开分身成功：返回值只说事实，不再下指令（T-f §2.5）',
   );
 });
 
-test('定时任务触发：触发方式两种字 + 整段执行提示（D220 改成 routine_complete 收尾，不再有 [SILENT]）', () => {
+test('定时任务触发：触发方式两种字 + 整段执行提示（D220 routine_complete 收尾；D227 巡检 / 执行两类）', () => {
   assert.equal(renderPrompt('events/routine-trigger-manual'), '手动立即触发');
   assert.equal(
     renderPrompt('events/routine-trigger-scheduled', { routine: { schedule: '每小时' } }),
@@ -188,11 +188,15 @@ test('定时任务触发：触发方式两种字 + 整段执行提示（D220 改
     '任务内容：',
     '看一遍 git status',
     '',
-    '这一轮只做**简短的检查和汇报**，不要在这里做耗时的修复：定时任务会按计划再次触发，长活会和下一次叠在一起。发现问题就讲清楚，交给主对话处理。',
+    '先按任务内容判断这一轮属于哪类：',
+    '- **巡检类**（检查、监控、看有没有问题）：只做简短的检查和汇报，不在这里做耗时的修复。发现问题就讲清楚，交给主对话处理。',
+    '- **执行类**（产出或完成一件事，比如写日报、整理、同步）：在这一轮把它做完。',
+    '',
+    '两类都不开分身、不派任务给别的 Bot：定时任务会按计划再次触发，长活会和下一次叠在一起。活太大、这一轮做不完，就做完能做的，把剩下的写进 summary 交给主对话。',
     '',
     '结束时调用 `routine_complete`：',
     '- 没有需要用户知道或处理的事：`routine_complete({ notify: false, summary: "一句结论" })`。主对话不会收到任何消息，结论只进执行记录。',
-    '- 有问题、有异常、有需要用户知道的变化：`routine_complete({ notify: true, summary: "问题是什么、影响、建议怎么处理" })`。它会送到主对话，由主对话里的你接手处理。',
+    '- 有问题、有异常、有没做完的部分，或者结果需要用户看到：`routine_complete({ notify: true, summary: "结果或问题、影响、建议怎么处理" })`。它会送到主对话，由主对话里的你接手处理。',
     '- 调用之后直接结束本轮，不要再输出正文。',
   ].join('\n');
   const rendered = renderPrompt('events/routine', {
@@ -216,8 +220,9 @@ test('定时任务触发：触发方式两种字 + 整段执行提示（D220 改
 test('工作记忆提炼器的 system 提示：行数 / 长度 / 转义与收尾逐字不变', () => {
   const text = renderPrompt('memory/distill-system');
   assert.equal(text.split('\n').length, 22);
-  assert.equal(text.length, 1488);
-  assert.ok(text.startsWith('你是 Bot 任务结束后的「工作记忆提炼器」（Hermes 学习循环）。'));
+  // D227：去掉「（Hermes 学习循环）」13 个字符，1488 → 1475。
+  assert.equal(text.length, 1475);
+  assert.ok(text.startsWith('你是 Bot 任务结束后的「工作记忆提炼器」。'));
   // 例子里的 JSON 带**字面**的 \n（两个字符）：搬进 md 时不能被解释成真换行。
   assert.ok(text.includes('"content":"- 要点1...\\n- 要点2...'));
   assert.ok(text.endsWith('","summary":"可选：确需留在 L1 的一句高频红线摘要（<=120字）；不需要则省略"}`'));

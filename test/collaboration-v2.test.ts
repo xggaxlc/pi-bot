@@ -327,7 +327,7 @@ test('the dm prompt no longer carries the recent work digest (D134 / D168)', asy
   });
   const instructions = String(change.instructions);
   assert.equal(instructions.includes('#tdigestv2'), false, '摘要不再进 dm 提示词（D134）');
-  assert.equal(instructions.includes('## 近期工单'), false);
+  assert.equal(instructions.includes('## 近期任务'), false);
   assert.match(instructions, /问近期工作先 list_tasks，要细节再 get_task。/, '改成按需拉取，路径写死在提示词里');
   assert.match(instructions, /spawn_subagent/);
   assert.equal(instructions.includes('continue_in_background'), false);

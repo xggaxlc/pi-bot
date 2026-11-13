@@ -140,7 +140,7 @@ export class RoutineDelivery {
   /**
    * 叫醒用的内部提示词（D220 起在 `prompts/events/routine-wake.md`，取消了 S-a「逐字不改」的约束）。
    *
-   * 告诉主对话这是一份**定时巡检汇报**：在主对话或后台任务里处理和修复，**不要**把长活塞回定时任务的 worker
+   * 告诉主对话这是定时任务送来的结果（D227：巡检类只检查没修、执行类做完了能做的）：在主对话或后台任务里接手，**不要**把长活塞回定时任务的 worker
    * （那会让下一次触发叠在这一次上，D220 的动机）。
    */
   private static wakePromptFor(info: ScheduledRunDelivery): string {

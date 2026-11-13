@@ -4,7 +4,7 @@ import type { RemoteEnvironmentConfig } from '../domain/environments.js';
 import { resolveSettings } from '../domain/settings.js';
 import type { BotConfig, ModelRef, ThinkingLevel, ThreadKind } from '../domain/types.js';
 import { renderPrompt } from '../prompts/render.js';
-import { renderCapabilityPrompt, rigidBehaviorGuidelines } from './capabilities.js';
+import { ROUTINE_SESSION_CAPABILITY_VIEW, renderCapabilityPrompt, rigidBehaviorGuidelines } from './capabilities.js';
 
 /**
  * The prompt facts whose **sources change while the process runs** (P-c / T-j, D168): the peer list and the configured
@@ -94,7 +94,7 @@ export function buildThreadInstructions(params: {
     // `thread.taskId` 缺省仍在这里写成 `'?'` 再传入（md 里不靠缺变量变空）。
     const threadVars = { thread: { taskId: thread.taskId ?? '?', title: thread.title, depth: thread.depth } };
     if (thread.taskId?.startsWith('sched:')) {
-      // 汇报约定（D220）在 md 里：只做短巡检，用 `routine_complete` 结构化收尾，不靠正文表达“没事”。
+      // 汇报约定（D220 / D227）在 md 里：巡检类只汇报、执行类当轮做完，都用 `routine_complete` 结构化收尾。
       lines.push(renderPrompt('thread/routine', threadVars));
     } else if (thread.taskId?.startsWith('sa')) {
       lines.push(renderPrompt('thread/subagent', threadVars));
@@ -107,7 +107,12 @@ export function buildThreadInstructions(params: {
     // 模型问「最近干了什么」时自己调 list_tasks / get_task —— dm.md 里那句就是这条按需路径的入口。
     lines.push(renderPrompt('thread/dm'));
   }
-  const capabilityPrompt = renderCapabilityPrompt(extensions);
+  // 定时执行会话：会被拒的工具不进清单，`routine_list` 换成只读口径（D227）。
+  const routineSession = thread.kind === 'task' && thread.taskId?.startsWith('sched:') === true;
+  const capabilityPrompt = renderCapabilityPrompt(
+    extensions,
+    routineSession ? ROUTINE_SESSION_CAPABILITY_VIEW : undefined,
+  );
   if (capabilityPrompt) {
     lines.push(capabilityPrompt);
     lines.push(rigidBehaviorGuidelines(PATHS.data));

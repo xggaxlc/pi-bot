@@ -125,7 +125,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 
 进模型的**固定句**在 `prompts/`，不在 TS 字符串里；`src/prompts/render.ts` 的 `renderPrompt(name, vars)` 负责取值与替换。口径来自 [`../archive/refactor/08-spec-prompt-move.md`](../archive/refactor/08-spec-prompt-move.md)（38 条纯搬家、0 条改措辞）。
 
-- **目录**：`kernel/`（每次请求的 system 段：`identity` / `cwd` / `peers` / `rigid` / `skills-index` / `capabilities-header` / `recent-work` / `send-file` / `conversation` / `workspace-preamble` / `remote-*` / `mcp-*`）、`thread/`（`routine` / `subagent` / `task` / `dm`）、`tools/`（本仓库自己的工具描述，一个工具一个文件、文件名 = 工具名；只有 `platform` 还写在 `src/plugins/platform.ts` 里，`test/prompt-extract-finish.test.ts` 盯着「新工具不许再内联」）、`events/`（按事件写进对话的文字）、`memory/`（`guide`、工作记忆提炼器与会话（DM）记忆提炼器的 system 提示）。`prompts/budget.json` 是长度预算，不是模板。
+- **目录**：`kernel/`（每次请求的 system 段：`identity` / `cwd` / `peers` / `rigid` / `skills-index` / `capabilities-header` / `recent-work` / `send-file` / `conversation` / `workspace-preamble` / `remote-*`）、`thread/`（`routine` / `subagent` / `task` / `dm`）、`tools/`（本仓库自己的工具描述，一个工具一个文件、文件名 = 工具名；只有 `platform` 还写在 `src/plugins/platform.ts` 里，`test/prompt-extract-finish.test.ts` 盯着「新工具不许再内联」）、`events/`（按事件写进对话的文字）、`memory/`（`guide`、工作记忆提炼器与会话（DM）记忆提炼器的 system 提示）。`prompts/budget.json` 是长度预算，不是模板。
 - **名单**：`src/prompts/manifest.ts` 列全部名字。`assertPrompts()` 挂在 `server.ts` 的 `if (!PI_BOT_NO_SERVE)` **之前**（所以 `import './server.ts'` 的测试也会自检）：缺文件、或剥换行后为空，把缺的路径一次列全并抛错，进程非 0 —— 不要渲染成空段继续跑。加一个 md 就同时加名字、调用点，同一个提交。
 - **模板只有两件事**：`{{a.b}}` 单次替换 + 独占一行的 `{{#if a.b}}`（没有 else / 嵌套 / `{{#unless}}`）。缺变量抛错（`{{#if}}` 的条件也抛）、假值只有 `''` 与 `false`、`0` 渲染成 `0`、只剥文件末尾一个 `\n`、**代入的文本不再扫描**（`{{env.lines}}` / `{{mcp.lines}}` / `{{run.spec}}` / `{{text}}` 由调用方拼好传入）。
 - **模块边界**：`render.ts` 不 import `config.ts`（那个模块 import 时解析 `PATHS`，`PI_BOT_TEST=1` 且无数据目录会抛）。路径类变量（`{{paths.data}}` / `{{paths.cwd}}`）由调用方传值。
@@ -147,7 +147,7 @@ node bin/pi-bot.mjs logs -f       # 追踪服务日志
 现在注入提示词的插件（`src/plugins/`）：
 
 - `identity`：`soul` 段读 Bot 的 `SOUL.md`；`workspace-rules` 段走 `src/domain/agents-md.ts`（T-k）：工作目录下依次找 `AGENTS.md`、`CLAUDE.md`，取第一个非空文件，按 `AGENTS.md` 顶部的「阅读约定」注入 —— 导语全文、带 `【必读】` 的章节全文、其余章节只留标题；存在 `AGENTS.local.md` 时整份追加。合计上限 8,000 字符，降级规则与缓存见下一节。
-- `memory`：`memory-guide` 段，正文在 `prompts/memory/guide.md`（T-d）：固定句不再埋在 `src/plugins/memory.ts`，标签仍由 `section()` 加（一层，不要手写第二层）。其中还有一句要求把通用坑写进旧版「已知坑」那一节（节号已经没了）。坑表现在在 [`pitfalls.md`](pitfalls.md)，AGENTS 只留索引。改正文会动提示词快照。
+- `memory`：`memory-guide` 段，正文在 `prompts/memory/guide.md`（T-d）：固定句不再埋在 `src/plugins/memory.ts`，标签仍由 `section()` 加（一层，不要手写第二层）。通用坑那一句（D227）只要求「在交付里写明，由用户决定是否写进共享文档或用户记忆」，不再点 AGENTS 节号、也不假设有 PM（这段会注入到每个部署的每个 Bot）。本仓库自己的坑表在 [`pitfalls.md`](pitfalls.md)，AGENTS 只留索引。改正文会动提示词快照。
 - `skills`：技能索引。缓存见下一节，冻结与 30 个阈值见「技能索引冻结（K-f / K-g）」，写入见「技能读取与写入（K-d）」。
 
 路由不要调用插件的内部函数来绕过 Service。底座 API（pi-durable）不许猜：先读 `node_modules/@earendil-works/*/dist/**/*.d.ts`。曾经写过不存在的 `harness.submissionByRequest`，编译失败，live 崩溃，用户失联。

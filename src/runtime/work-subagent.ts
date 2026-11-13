@@ -205,7 +205,8 @@ export async function spawnSubagentRun(
   if (taskId.startsWith('sched:')) {
     return {
       ok: false,
-      message: '定时任务的执行会话里不能再开分身。请在本轮直接做完，或用 assign_task 派给别的 Bot（回执会回到你的 DM）。',
+      message:
+        '定时任务的执行会话里不能开分身。执行类的活在这一轮做完能做的；做不完的、要修的，写进 routine_complete 的 summary（notify: true）交给主对话。',
     };
   }
   if (taskId.startsWith('sa')) {
@@ -241,7 +242,7 @@ export async function spawnSubagentRun(
     if (asTask) {
       return {
         ok: false,
-        message: `没有分身 ${continueId}。这是工单，续用和插话请用 message_task，不要用 spawn_subagent。`,
+        message: `没有分身 ${continueId}。这是任务，续用和插话请用 message_task，不要用 spawn_subagent。`,
       };
     }
     const byConversation = deps.db.subagentByConversation(continueId);
@@ -259,7 +260,7 @@ export async function spawnSubagentRun(
     return { ok: false, message: `只有开出分身 #${prev.id} 的那个会话能续用或插话。` };
   }
   if (parentWorkOrderIsTerminal(deps, input.conversationId)) {
-    return { ok: false, message: '这个工单已经结束，不能再续用或插话分身。' };
+    return { ok: false, message: '这个任务已经结束，不能再续用或插话分身。' };
   }
   // The chain is walked by id, one hop: a row is created with its predecessor, so the newest child is the tip.
   const child = deps.db.subagentContinuedBy(prev.id);

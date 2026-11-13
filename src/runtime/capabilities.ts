@@ -30,9 +30,9 @@ export const CAPABILITY_CATEGORIES: CapabilityCategory[] = [
     id: 'task-collaboration',
     label: '任务协作',
     items: [
-      { names: ['assign_task'], summary: '派发正式工单，在对方的工单会话里执行并自动回执' },
-      { names: ['message_task'], summary: '向进行中的工单会话补话或改需求' },
-      { names: ['cancel_task'], summary: '中止工单及其工单会话' },
+      { names: ['assign_task'], summary: '派发正式任务，在对方的任务会话里执行并自动回执' },
+      { names: ['message_task'], summary: '向进行中的任务会话补话或改需求' },
+      { names: ['cancel_task'], summary: '中止任务及其任务会话' },
     ],
   },
   {
@@ -145,6 +145,39 @@ export function rigidBehaviorGuidelines(dataDir: string): string {
   return renderPrompt('kernel/rigid', { paths: { data: dataDir } });
 }
 
+/** 某一类会话对能力清单的改写：去掉在那里一定会被拒的工具，或换一句更准确的说明。 */
+export interface CapabilityView {
+  /** 不进清单的工具名（请求体里仍可能有它，但在这类会话里调用必被拒）。 */
+  omit?: ReadonlySet<string>;
+  /** 按工具名替换说明（只对单工具条目生效）。 */
+  summaries?: Readonly<Record<string, string>>;
+}
+
+/**
+ * 定时执行会话（`sched:`）的能力清单（D227）：只去掉**代码里确实会拒**的那几个，别的不动。
+ *
+ * - `spawn_subagent`：`work-subagent.ts` 的 `spawnSubagentRun` 对 `sched:` 直接拒；
+ * - `stop_all_work`：`bot-comm.ts` 只在 Bot 的 DM 放行；
+ * - `routine_*` 里除 `routine_list` / `routine_history` 外全拒（`schedule.ts` 的 `refuseInRoutineWorker`）——
+ *   它们本来就是 `deferred`、不进清单，列在这里是为了将来谁把其中一个改成常驻时也不会被点名。
+ *
+ * `assign_task` **不在这里**：代码不拒（D121，回执改投 DM），只由提示词要求定时执行别派活（D227）。
+ */
+export const ROUTINE_SESSION_CAPABILITY_VIEW: CapabilityView = {
+  omit: new Set([
+    'spawn_subagent',
+    'stop_all_work',
+    'routine_create',
+    'routine_update',
+    'routine_pause',
+    'routine_resume',
+    'routine_delete',
+    'routine_run_now',
+    'routine_cancel_run',
+  ]),
+  summaries: { routine_list: '只读查看你自己的定时计划；这里不能新建、修改或触发' },
+};
+
 /**
  * Generate structured capability prompt lines based on available extensions and tools.
  * Neutral, objective, and automatically updates as extensions/tools change.
@@ -152,11 +185,12 @@ export function rigidBehaviorGuidelines(dataDir: string): string {
  * **`deferred` 的工具不进这份清单（P-d）**：它们不在当轮请求里，名字写在这里就是让模型去调一个它没有的工具。
  * 清单只列**当轮真的提供**的那一档；延迟的那一档由 `tool_search` 自己介绍（`prompts/kernel/rigid.md` 里那句）。
  */
-export function renderCapabilityPrompt(extensions: readonly Extension[]): string {
+export function renderCapabilityPrompt(extensions: readonly Extension[], view: CapabilityView = {}): string {
+  const omit = view.omit ?? new Set<string>();
   const toolMap = new Map<string, ToolRegistration>();
   for (const ext of extensions) {
     for (const tool of ext.tools ?? []) {
-      if (tool && tool.name && tool.deferred !== true) {
+      if (tool && tool.name && tool.deferred !== true && !omit.has(tool.name)) {
         toolMap.set(tool.name, tool as ToolRegistration);
       }
     }
@@ -173,7 +207,8 @@ export function renderCapabilityPrompt(extensions: readonly Extension[]): string
       const available = item.names.filter((name) => toolMap.has(name));
       if (available.length > 0) {
         for (const name of available) coveredTools.add(name);
-        renderedItems.push(`${available.join('/')}（${item.summary}）`);
+        const summary = (available.length === 1 ? view.summaries?.[available[0]] : undefined) ?? item.summary;
+        renderedItems.push(`${available.join('/')}（${summary}）`);
       }
     }
     if (renderedItems.length > 0) {

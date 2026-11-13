@@ -111,7 +111,7 @@ type ToolContext = Parameters<NonNullable<ToolRegistration['execute']>>[2];
 const READ_ONLY_IN_ROUTINE_WORKER = new Set(['routine_list', 'routine_history']);
 
 const WORKER_REFUSAL =
-  '不能在定时任务执行会话内部新建、修改、触发或删除定时计划（防止递归衍生）。请在最终回复里说明建议调整的计划，回到主对话后再决策。';
+  '不能在定时任务执行会话内部新建、修改、触发或删除定时计划（防止递归衍生）。把建议怎么调整写进 routine_complete 的 summary（notify: true），交给主对话决定。';
 
 /**
  * 递归衍生守卫（Hermes Agent 那套思路）：定时运行 worker 可以看计划，但从自动运行里改计划一律拒。

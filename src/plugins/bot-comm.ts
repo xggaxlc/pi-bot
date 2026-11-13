@@ -52,7 +52,7 @@ export function createBotCommPlugin(services: PluginServices) {
     deferred: true,
     description: renderPrompt('tools/message_task'),
     parameters: obj({
-      taskId: str({ description: '工单 id。' }),
+      taskId: str({ description: '任务 id。' }),
       text: str({ description: '要追加的话，可以借此改需求。' }),
       mode: opt(
         str({
@@ -81,7 +81,7 @@ export function createBotCommPlugin(services: PluginServices) {
     // 已取消，执行方照样跑完并产出结果）。
     description: renderPrompt('tools/cancel_task'),
     parameters: obj({
-      taskId: str({ description: '工单 id。' }),
+      taskId: str({ description: '任务 id。' }),
       reason: opt(str({ description: '可选，撤销的原因。' })),
     }),
     execute: async (rawArgs, api, _ctx) => {
@@ -112,7 +112,7 @@ export function createBotCommPlugin(services: PluginServices) {
           output: [
             {
               type: 'text' as const,
-              text: '全部停止只能从主会话调用。要停当前工单用 cancel_task，要停一个分身用 cancel_subagent。',
+              text: '全部停止只能从主会话调用。要停当前任务用 cancel_task，要停一个分身用 cancel_subagent。',
             },
           ],
           isError: true,
@@ -221,7 +221,7 @@ export function createBotCommPlugin(services: PluginServices) {
   const getTask = defineTool({
     name: 'get_task',
     description: renderPrompt('tools/get_task'),
-    parameters: obj({ taskId: str({ description: '工单 id。' }) }),
+    parameters: obj({ taskId: str({ description: '任务 id。' }) }),
     execute: async (rawArgs) => {
       const args = rawArgs as { taskId?: string };
       const task = services.getTask((args.taskId ?? '').trim());

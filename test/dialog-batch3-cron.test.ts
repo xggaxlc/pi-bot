@@ -394,7 +394,7 @@ test('cron worker 调 spawn_subagent：被拒，不建分身、不建看板行�
   const run = runsOf(scheduleId)[0]!;
   const workerCid = run.workerConversationId!;
   const workerTexts = await textsOf(workerCid);
-  const refusal = workerTexts.find((text) => text.includes('定时任务的执行会话里不能再开分身'));
+  const refusal = workerTexts.find((text) => text.includes('定时任务的执行会话里不能开分身'));
   assert.ok(
     refusal,
     `a cron worker cannot open a subagent: ${JSON.stringify(workerTexts.slice(-4))}`,
