@@ -15,7 +15,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
+import { h, importWeb, renderUi } from './helpers/web.js';
+import { findCalls, findAll, listWebSources, parseWebSource, textOf } from './helpers/web-ast.js';
 
 const { Sidebar, botStatusOf, BOT_STATUS_LABEL } = await importWeb<{
   Sidebar: any;
@@ -278,16 +279,40 @@ const { computeRunningBotIds } = await importWeb<{
 }>('app/useUnreadAndTasks');
 
 test('`web/src/app/` 里没有未读轮询了（定时器不许加回来），且 runningBotIds 合并任务与定时运行', () => {
-  const appFiles = ['app/App.tsx', 'app/useAppEvents.ts', 'app/useUnreadAndTasks.ts', 'app/useAppBootstrap.ts'];
+  // D226：这一条现在是**结构性的**「整个 app/ 目录里没有任何定时器」，不是「这四个文件里没有那两个字符串」。
+  // 旧写法连正则都只盯 `setInterval(...refreshUnread)`：把轮询挪进 `useEffect` 换个函数名、或改用
+  // `setTimeout` 自递归，它全是绿的。现在扫的是 `app/` 下**每一个文件**的每一个调用。
+  const appFiles = listWebSources().filter((file) => file.startsWith('app/'));
+  assert.ok(appFiles.length >= 4, `app/ 下应当有 4 个以上文件，实际 ${appFiles.length} 个`);
+
+  const intervals: string[] = [];
+  const unreadTimers: string[] = [];
+  const leftovers: string[] = [];
   for (const file of appFiles) {
-    const source = readWebSource(file);
-    assert.ok(!source.includes('UNREAD_POLL_MS'), `${file} 不许再有未读轮询间隔常量`);
-    assert.ok(!/setInterval\([^)]*refreshUnread/.test(source), `${file} 不许排 /api/unread 的定时器`);
+    const program = parseWebSource(file);
+    // 1) 一个 `setInterval` 都不许有：轮询就是这个形状（`global` 事件的 250ms 去抖用的是 `setTimeout`，那不是轮询）。
+    for (const call of findCalls(program, 'setInterval')) intervals.push(`${file}:${textOf(file, call.callee)}`);
+    // 2) `setTimeout` 允许（去抖），但**回调里不许出现任何拉未读的调用**。
+    for (const call of findCalls(program, 'setTimeout')) {
+      const callback = call.arguments?.[0];
+      if (callback === undefined) continue;
+      const pulls = findAll(callback, 'CallExpression').filter((inner) => /unread/i.test(textOf(file, inner.callee)));
+      for (const pull of pulls) unreadTimers.push(`${file}:${textOf(file, pull.callee)}`);
+    }
+    for (const identifier of findAll(program, 'Identifier', (node) => node.name === 'UNREAD_POLL_MS')) {
+      leftovers.push(`${file}:${identifier.start}`);
+    }
   }
-  const eventsSource = readWebSource('app/useAppEvents.ts');
-  const appSource = readWebSource('app/App.tsx');
-  assert.ok(eventsSource.includes('attachUnreadFeed('), 'SSE 上的未读接线应该在 useAppEvents 里');
-  assert.match(appSource, /useAppEvents\(/, 'App.tsx 必须挂载 useAppEvents');
+  assert.deepEqual(intervals, [], 'app/ 里不该有 setInterval：未读只由 SSE 的 activity / connected 事件驱动');
+  assert.deepEqual(unreadTimers, [], '定时器里不许拉未读（这就是被摘掉的那个轮询）');
+  assert.deepEqual(leftovers, [], 'UNREAD_POLL_MS 这个轮询间隔常量不许加回来');
+
+  assert.equal(
+    findCalls(parseWebSource('app/useAppEvents.ts'), 'attachUnreadFeed').length,
+    1,
+    'SSE 上的未读接线应该在 useAppEvents 里（且只接一次）',
+  );
+  assert.equal(findCalls(parseWebSource('app/App.tsx'), 'useAppEvents').length, 1, 'App.tsx 必须挂载 useAppEvents');
 
   // 行为验证：runningBotIds 合并运行中的看板任务与正在跑的定时任务
   const ids = computeRunningBotIds(

@@ -21,7 +21,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
+import { h, importWeb, renderUi } from './helpers/web.js';
+import { assertSettingsTabWiring } from './helpers/settings-tabs.js';
 
 const { MemoryTab, MemoryTabView, memoryEntriesOf, sortJournalByDayDesc } = await importWeb<{
   MemoryTab: any;
@@ -197,25 +198,17 @@ test('半截注释（只有 day / 只有 src）：不算注释、不剥、不崩
 const { TABS } = await importWeb<{ TABS: Array<{ id: string; label: string }> }>('features/settings/modal/tabs');
 
 test('页签接线：独立懒加载 chunk + Suspense，不静态 import；hash 路由认得这个页签', () => {
-  const modal = readWebSource('features/settings/SettingsModal.tsx');
-  const tabContent = readWebSource('features/settings/modal/SettingsTabContent.tsx');
-  const route = readWebSource('store/route.ts');
-
-  assert.match(
-    tabContent,
-    /const MemoryTab = lazy\(\(\) => import\('\.\.\/MemoryTab'\)\.then\(\(m\) => \(\{ default: m\.MemoryTab \}\)\)\);/,
-    '必须走 React.lazy（否则整页进设置弹窗那个 chunk，最大懒加载体积顶到预算硬线）',
-  );
-  for (const src of [modal, tabContent]) {
-    assert.doesNotMatch(src, /import\s*\{[^}]*\bMemoryTab\b[^}]*\}\s*from/, '不许静态 import');
-  }
-  assert.match(tabContent, /<Suspense fallback=\{<TabSkeleton label="正在读记忆…" \/>\}>/);
-  assert.ok(tabContent.includes('<MemoryTab botId={activeBot?.id ?? null} botName={activeBot?.name} />'), '挂在 memory 页签里');
+  // D226：四项一次查完（见 helpers/settings-tabs.ts），不再逐行钉源码排版。
+  assertSettingsTabWiring({
+    tabId: 'memory',
+    tag: 'MemoryTab',
+    module: 'features/settings/MemoryTab',
+    why: '否则整页进设置弹窗那个 chunk，最大懒加载体积顶到预算硬线',
+  });
   assert.ok(
     TABS.some((item) => item.id === 'memory' && item.label === '记忆'),
     'TABS 里要有一项 memory',
   );
-  assert.ok(route.includes("'memory'"), 'SETTINGS_TABS 也要有一项，否则 #/b/<id>/settings/memory 回不来');
 });
 
 // --------------------------------------------------------------------------- 容器

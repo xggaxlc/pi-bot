@@ -4243,3 +4243,43 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - 真浏览器冒烟：`npm run smoke:web` 通过（rolldown 产物 + 系统 Chrome）；另跑一版扩展 CDP 冒烟 16/16 —— 首页发消息拿到回复、设置页开合、右侧工作台面板开合、**启动时不下载** `SettingsModal` / `RightTaskPanel` 两个 chunk、展开时才下载、全程无未捕获异常 / console error。
   - 突变对照：把 `advancedChunks` 换回 `manualChunks` → 首屏 216.1 KiB 预算红（就是上面「冲突点」那条实测）。
 - **回滚**：三件互相独立，各自 revert 即可，无数据 / 迁移 / 契约改动。TS7 回退要连 `web/src/types/react-syntax-highlighter-types.d.ts` 一起 revert（留着只是多余，不报错）；rolldown 回退把 `"vite"` 换回 `^6.1.0` 并删掉 `advancedChunks` 那段、恢复 `manualChunks` 函数（文件里两段注释都写清了原因）；oxlint 回退删 `lint` 脚本 + `.oxlintrc.json` + pre-push/CI 那几行，行内 allow 注释留着无害。
+### D226. web 测试的拓扑断言改用 AST（`oxc-parser`），并补掉三处假绿
+
+- **日期**：2026-11-13
+- **状态**：已实现，待评审（分支 `feat/ast-assert`）
+- **背景**：
+  - `test/web-*.test.ts` 里有 40+ 条「钉源码结构」的断言 —— 调用顺序、祖先/包裹关系、条件挂载、导出接线 —— 一直写成 `readWebSource()` + 正则。#301 拆壳（`App.tsx` 拆成 `AppShell` / `ChatArea`）一次红了 23 条，产品行为一点没变；缩进、换行、多一层括号、把三元改成 `&&`，正则都会碎。
+  - 更贵的是**假绿**。D225 实测三处漏检：（a）`App.tsx` 的 `{createGroupOpen ? …}` 根本不在 `web-lazy-modals` 的挂载点名单里；（b）`Sidebar.tsx` 的条件是 `{onRenameGroup && groupToRename ? …}`，`LogicalExpression`，`cond ?` 这种形状的正则表达不出来；（c）`QueuedMessagesPanel` 的 `fallback={displayedQueue.map(...)}` 不是 `JSXElement`，`fallback={<Skeleton` 也匹配不到。
+  - 最刺眼的一次：把 `App.tsx` 的 `fallback={<ModalSkeleton … />}` 改成 `fallback={null}`（chunk 没到时白屏），旧版 `web-lazy-modals` **8/8 全绿**（本单复现过，见「验证」）。
+- **决定**：
+  1. 新增 `test/helpers/web-ast.ts`，依赖 `oxc-parser`（**0.158.0，pin 在 devDependencies**）。它只做**结构查询**：`parseWebSource` / `webAst` / `parseText` / `walk`（自己维护祖先链 —— oxc 没有 `parent` 指针）/ `findAll` / `findFirst` / `findCalls` / `memberPath` / `calleePath` / `unwrap` / `textOf` / `findMounts` / `findMountsIn` / `buildMountIndex` / `findLazyWirings` / `findStaticImports` / `findEventListenerHandler` / `jsxTagOf` / `jsxChildTags` / `jsxAttrText` / `appearsBefore`。解析结果按相对路径缓存，同一文件只解析一次（有断言）。
+  2. **只换拓扑类断言**；纯文案 / 字符串断言（文案原文、类名、`data-testid` 存在与否）继续用 `readWebSource()` + `includes` —— 那是「内容」不是「拓扑」，搬进 AST 只会更难读。本单换掉 10 条：
+     1. `web-lost-reply`「connected 处理器对首连也补拉」：在 `es.addEventListener('connected', …)` 的回调里比两个节点的源码位置，断言补拉排在 `if (first) return;` 之前（旧写法切 900 字符的源码窗口）。
+     2. `web-lost-reply`「onLoaded 走 applyTranscriptLoad（不是整表替换）」：取 `onLoaded` 属性值，断言 `applyTranscriptLoad(...)` 恰好一次、且其中每个 `setEntries(...)` 写的都是 `window.*`。
+     3. `web-lazy-modals`「每条 `React.lazy` 都指向真实具名导出」：接线从**整个 `web/src`** 扫出来，不再维护 6 个文件的清单。
+     4. `web-lazy-modals`「没有一处静态 import 懒加载模块」：`findStaticImports` 扫全量 `web/src`（旧写法只查 8 个文件）。
+     5. `web-lazy-modals`「懒弹窗只在条件满足时挂载」：换成挂载点索引 + 三种条件形态；并且把「条件/骨架缺失」本身变成断言（旧写法只验证名单里那 11 个条件存在）。
+     6. `web-error-boundary`「7 个挂载点都包了 ErrorBoundary，且边界里只有这一个挂载点」：`mountBlock()` 的 `indexOf` 切字符串换成祖先链 —— 包裹顺序是 `Suspense → ErrorBoundary`、边界的 `title` 属性、边界的**直接子元素**恰好是 `Suspense`、`Suspense` 的直接子元素恰好是那个懒组件。
+     7. `web-render-sidebar-status`「app/ 里没有未读轮询」：扫 `app/**` 每个文件 —— 不许有 `setInterval`；`setTimeout` 的回调里不许出现 unread 调用；`UNREAD_POLL_MS` 标识符不许回来（旧写法是 4 个文件 + 一条 `setInterval\([^)]*refreshUnread`）。
+     8. `web-render-schedule-tab`「页签接线」：走新的 `assertSettingsTabWiring()` —— 懒加载接线 / 不许静态 import / `if (tab === 'schedule')` 早退分支挂载 / `TabSkeleton` 兜底 / `SETTINGS_TABS` 里有这一项，五件事一次查完。
+     9. `web-render-memory-tab`「页签接线」：同上（`MemoryTab` / `memory`）。
+     10. `web-render-usage`「用量视图是独立 chunk」+「用量挂在 data 页签里」：`findLazyWirings` / `findStaticImports` / `findMounts`。
+  3. 三个洞的关法是**同一个动作**：挂载点与接线都从源码反推，没有手写名单可漏。
+     - 洞 1：`findLazyWirings` 扫全量 `web/src` 得到 31 条接线，`buildMountIndex` 扫全量建「标签 → 挂载点」索引。新增一条 `lazy()` 却没有挂载点 → 「每条 lazy 接线都至少有一个挂载点」红。
+     - 洞 2：`findMounts` 认三种条件形态 —— `cond ? …` 的 consequent、`a && b` 的右侧、`if (cond) return (…)` 的早退分支（设置页签那 9 个就是第三种）。
+     - 洞 3：兜底不再是 `fallback={<X` 正则，而是取 `Suspense` 的 `fallback` **表达式**，在里面找 JSX 标签（`fallback={list.map((i) => <RowSkeleton/>)}` 也能读出 `QueuedRowSkeleton`）；没写 `fallback` 或写成 `null` → `bareFallback: true`。
+  4. 四张名单，每条都写清理由，并且都配一条「不许腐烂」的断言（条目不再命中真实挂载点 / 接线就红）：`ALWAYS_MOUNTED`（3 条，父组件自己就不渲染）、`BARE_FALLBACK_BY_DESIGN`（1 条，内联展开的卡片详情）、`SSR_COVERED_ELSEWHERE`（4 条，指到别处已有的静态渲染用例）、`NO_RENDER_CASE_YET`（8 条，存量欠账）。
+  5. `jsxTagOf` **刻意不剥** `ParenthesizedExpression`：剥了就会把同一个挂载点数成两次（括号一次、里面的 `JSXElement` 一次），`{cond ? (<X/>) : null}` 立刻变成两个挂载点。要剥的地方自己 `unwrap`。
+- **取舍**：
+  - **不引 `oxc-walker`**：它给 `(node, parent, ctx)` 与作用域追踪，但没有完整祖先链，而「这个 JSX 挂在哪个条件里、外面包了谁」正是要祖先链的地方。自己维护一个栈 30 行就够，还少一个依赖。
+  - **`findMounts` 收路径而不是 `program`**（与 D225 记的草图不同）：条件原文、`fallback` 原文都要源码切片，路径式签名让 `textOf` 有地方取文本；缓存保证不重复解析。要喂合成源码时用 `findMountsIn(parseText(...), …)`。
+  - **不追求全量补齐存量**：扫全量才发现有 8 个懒加载模块（7 个设置页 + 按模型覆盖表）**没有任何**静态渲染用例 —— 旧口径只看 6 个文件，所以从来没红过。本单只让欠账可见（`NO_RENDER_CASE_YET`），补用例是另一单的量，不该混在「换断言」里。
+  - **解析开销断言用 best-of-5 的墙钟**（同时打 CPU）：共享机器上单轮墙钟会被别的进程抢，best-of-5 有 4 倍余量（实测最快 49.7 ms / 预算 200 ms），既能拦住「退化成反复解析 + 反复读盘」，又不至于 flaky。
+- **验证**：
+  - **旧口径复现**：`App.tsx` 的 `fallback={<ModalSkeleton … />}` → `fallback={null}`，旧版 `web-lazy-modals`（`git show HEAD:` 的原文件）**8/8 全绿**；新版精确红在「懒挂载点必须有真正的骨架」。
+  - **11 条突变对照**（改坏源码 → 只红对应用例，全部逐条跑过、跑完复原）：补拉挪到 `first` 早退之后 / `setEntries(orderEntries(result.entries))` 回来 / App 设置弹窗 `fallback={null}` / Sidebar 改名弹窗（`a && b ?` 那处）`fallback={null}` / 排队行 map 兜底 `null` / 新增一条 lazy 但不挂载 / 边界 `title` 改字 / `app/` 里加回一个 `setInterval` / `schedule` 早退条件改字 / 用量兜底 `null` / `memory` 早退条件改字。
+  - **解析**：`web/src` 全量 177 个 ts/tsx 文件 **0 解析错误**；40 个文件（345 KB）一轮最快 **49.7 ms**、中位 52.2 ms、最慢 74.7 ms（当时机器上还有别的任务在跑）。
+  - 新增 `test/web-ast-helper.test.ts`（9 例）钉 helper 自己：三个洞各一个正控（合成源码，不依赖产品代码现状）、两个负控（无条件挂载不许被说成有条件、`fallback={null}` 必须标成没骨架）、全量解析 0 错误、缓存只解析一次、解析开销。
+  - 门禁（jp-arm，`nice -n 10`）：`npm run typecheck` 1.19s；`npm run check:web` 18.8s（入口 59.5 / 首屏合计 147.0 / CSS 11.5 / 最大懒加载 56.7 KiB，全在预算内）；`npm test` **1738 tests / 1738 pass / 0 fail**，286s（`--test-concurrency=8`，D225 记的基线是 322s）。`test:empty-home` 按 D223 不再每单跑。
+  - **顺带踩到一个平台级坑**：`check:deploy-facts` 的 mDNS 规则把 JS 里「specifier 点 local」（读 `import` specifier 字段）当成 `xxx.local` 主机名，`npm run check:deploy-facts` 与 `test/deploy-facts.test.ts` 一起红。已改成解构取值。建议进 AGENTS §7：凡是要访问带 `local` 字段的对象，先解构，别写点号。
+- **回滚**：revert。只动 `test/**` 与 `package.json` 的 devDependencies，不碰产品代码、不碰 `web/budget.json`、无数据/配置迁移。`oxc-parser` 是原生模块（napi），装不上的表现是 `npm ci` 失败而不是测试假绿；生产 `npm ci --omit=dev` 不装它，所以回滚也不影响线上。

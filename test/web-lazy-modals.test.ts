@@ -4,19 +4,26 @@
  * （模块命名空间是 any 的兄弟），`vite build` 也不会报，只有**用户第一次点开那个弹窗**时才会炸出
  * "Cannot read properties of undefined"，而那时 chunk 已经下完了、界面一片白。
  *
- * 所以这里做两件事：
- * 1. 从 `App.tsx` / `ChatArea.tsx` / `inspector/CapabilitiesSection.tsx` 的源码里把每条 `React.lazy` 接线抓出来，
- *    逐条 `importWeb` 那个模块，断言它**真的有那个具名导出**、而且导出的东西是组件（函数 / 带 render 的类）。
- * 2. 断言懒加载是**真的延后**的：`lazy()` 的模块名不在入口的静态 import 里（源码层面），并且每个懒弹窗的挂载点
- *    都被 `open` 条件包住（`{open ? <Suspense>…` 形态，外面还可以有一层 `ErrorBoundary`，见 D221），否则一进
- *    页面就把 9 个 chunk 全拉下来、白拆。
+ * 所以这里做三件事（`web/src` 全局扫，不维护文件名单；实现见 `helpers/web-ast.ts`）：
+ * 1. 把**每一条** `React.lazy` 接线抓出来，逐条 `importWeb` 那个模块，断言它**真的有那个具名导出**、
+ *    而且导出的东西是组件（函数 / 带 render 的类）。
+ * 2. 断言懒加载是**真的延后**的：没有一处静态 import 了那些模块；每条接线都能反查到挂载点；
+ *    挂载点带条件（`{cond ? …}` / `cond && …` / `if (cond) return …`）且有真骨架 —— 否则一进页面就把
+ *    三十来个 chunk 全拉下来，白拆。
+ * 3. 白名单（`ALWAYS_MOUNTED` / `BARE_FALLBACK_BY_DESIGN`）每条都写理由，而且必须仍然命中挂载点。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import path from 'node:path';
 import test from 'node:test';
 
 import { h, importWeb, installSsrDialogPortal, readWebSource, renderUi, repoRoot } from './helpers/web.js';
+import {
+  buildMountIndex,
+  findLazyWirings,
+  findStaticImports,
+  listWebSources,
+  type LazyWiring,
+} from './helpers/web-ast.js';
 
 /**
  * G-20：弹窗**本体**要能静态渲染。必须在 import 任何弹窗之前装上（下面所有弹窗都是 `importWeb` 动态 import）。
@@ -25,19 +32,70 @@ import { h, importWeb, installSsrDialogPortal, readWebSource, renderUi, repoRoot
  */
 installSsrDialogPortal();
 
-/** 抓 `const X = lazy(() => import('./y/Z').then((m) => ({ default: m.Z })))` 这种接线（含多行写法）。 */
-const LAZY_RE =
-  /const\s+(\w+)\s*=\s*lazy\(\(\)\s*=>\s*\n?\s*import\('([^']+)'\)\.then\(\(m\)\s*=>\s*\(\{\s*default:\s*m\.(\w+)\s*\}\)\)\s*,?\s*\n?\s*\)/g;
+/**
+ * 懒加载接线里**哪些是挂载点、条件是什么、兜底是哪个骨架**，全部由 `test/helpers/web-ast.ts` 从 AST 反推
+ * （D226，D225 的 P1）。旧版是三条正则 + 两份手写名单（`SOURCES` 抓接线的文件、`sites` 列挂载点），
+ * 实测有三个洞：`App.tsx` 的 `{createGroupOpen ? …}` 不在 `sites` 里；`Sidebar.tsx` 的条件是
+ * `{onRenameGroup && groupToRename ? …}`（`LogicalExpression`，`cond ?` 写不出来）；`QueuedMessagesPanel` 的
+ * `fallback={displayedQueue.map(...)}` 不是 `JSXElement`。最刺眼的是：把 App 的 `fallback={<ModalSkeleton/>}`
+ * 改成 `fallback={null}`，旧版 8/8 全绿。
+ *
+ * 现在没有手写名单了 —— 接线从 `web/src` 里**扫出来**，挂载点从接线**反查**：
+ * 新增一条 `lazy()` 却不挂载、或挂载时不带条件 / 不带骨架，对应的断言都会红。
+ */
+const allWiring: LazyWiring[] = listWebSources().flatMap((file) => findLazyWirings(file));
+/** 标签名 → 全部挂载点。同样是扫出来的，扫不到就是空的。 */
+const mountsByTag = buildMountIndex(allWiring.map((wiring) => wiring.tag));
 
-interface Wiring {
-  /** 源码里的 const 名（也是 JSX 标签名）。 */
-  tag: string;
-  /** 相对 `web/src` 的模块路径（去掉 `./` / `../`）。 */
-  module: string;
-  /** `.then` 里取的具名导出。 */
-  exportName: string;
-  source: string;
-}
+/**
+ * 挂载点**不在条件里**也安全的例外 —— 每一条都要说清「为什么它不会在首屏被拉下来」，不许当下不红的垃圾桶。
+ * 判据是**父组件 / 所在分支本身**就不渲染，不是「这条先通融一下」。
+ */
+const ALWAYS_MOUNTED: Record<string, string> = {
+  'features/chat/area/QueuedMessagesPanel.tsx#QueuedMessageRow':
+    '排队行由 QueuedMessagesPanel 渲染，而它开头就 `if (!queue || queue.length === 0) return null`：没有排队消息时整个面板不挂载，chunk 不随首屏下。',
+  'features/settings/modal/DataTab.tsx#UsageSection':
+    'DataTab 只在「数据」页签激活时由 SettingsModal 渲染，而设置弹窗自己就是懒加载的：用量表格跟着 data 页签一起到，不进首屏。',
+  'features/settings/modal/ContextTab.tsx#ModelCompactionTable':
+    '同上：ContextTab 只在「上下文」页签激活时渲染，按模型覆盖那张表跟着页签一起到。',
+};
+
+/**
+ * `fallback` 是 `null` 的例外。留空的兜底等于「chunk 没到时这块不出内容」——弹窗上就是白屏，
+ * 所以只允许**内联**的小块，并且要写清为什么不会跳版。
+ */
+const BARE_FALLBACK_BY_DESIGN: Record<string, string> = {
+  'features/chat/entry/WorkCardRow.tsx#WorkCardDetail':
+    '卡片里的内联展开详情（不是弹窗）：父行已经渲染好，chunk 没到时只是这一块暂时不出内容，没有版式跳动。要做成「一行骨架」是产品改动，不在 D226 的范围（PR 回执里已报备）。',
+};
+
+/** 名单键：`<相对路径>#<标签>`。同一个标签可能在两个文件里各有一条接线（`GroupNameModal`），所以键里带路径。 */
+const keyOf = (entry: { relPath: string; tag: string }): string => `${entry.relPath}#${entry.tag}`;
+
+/** 别处已经有「本体静态渲染」用例的懒加载模块 —— 值是那个测试文件，改坏了知道去哪找。 */
+const SSR_COVERED_ELSEWHERE: Record<string, string> = {
+  'features/chat/entry/WorkCardRow.tsx#WorkCardDetail': 'test/web-render-workdetail.test.ts',
+  'features/settings/modal/DataTab.tsx#UsageSection': 'test/web-render-usage.test.ts',
+  'features/settings/modal/SettingsTabContent.tsx#ScheduleTab': 'test/web-render-schedule-tab.test.ts',
+  'features/settings/modal/SettingsTabContent.tsx#MemoryTab': 'test/web-render-memory-tab.test.ts',
+};
+
+/**
+ * **存量缺口**：能 import、能查到挂载点，但没有「本体渲染出来长什么样」的用例。
+ *
+ * 列在这里是为了让欠账可见，不是认可它安全。D226 把扫描范围从 6 个文件放大到整个 `web/src` 才看见这 8 个
+ * —— 旧口径从来没红过。补一条静态渲染用例就从这里删一行（「四张名单不许腐烂」会逼着删）。
+ */
+const NO_RENDER_CASE_YET: Record<string, string> = {
+  'features/settings/modal/SettingsTabContent.tsx#ProvidersTab': '模型厂商页：表单 + 列表，纯展示',
+  'features/settings/modal/SettingsTabContent.tsx#EnvironmentsTab': '远程机器页：表单 + 列表',
+  'features/settings/modal/SettingsTabContent.tsx#McpTab': 'MCP 服务页：表单 + 列表',
+  'features/settings/modal/SettingsTabContent.tsx#SecurityTab': '安全设置页：表单',
+  'features/settings/modal/SettingsTabContent.tsx#SkillsTab': '技能页：列表',
+  'features/settings/modal/SettingsTabContent.tsx#TemplatesPanel': '模板页：列表',
+  'features/settings/modal/SettingsTabContent.tsx#AboutTab': '关于页：纯文案',
+  'features/settings/modal/ContextTab.tsx#ModelCompactionTable': '按模型覆盖表：纯展示 + 草稿态',
+};
 
 /**
  * 能不能当元素类型用：函数 / 类组件，或被 `React.memo` / `forwardRef` 包过的对象。
@@ -49,38 +107,17 @@ const isComponentType = (value: unknown): boolean =>
   typeof value === 'function' ||
   (typeof value === 'object' && value !== null && typeof (value as { $$typeof?: unknown }).$$typeof === 'symbol');
 
-const SOURCES = [
-  'app/App.tsx',
-  'features/chat/ChatArea.tsx',
-  'features/chat/area/ChatAreaModals.tsx',
-  'features/chat/area/QueuedMessagesPanel.tsx',
-  'features/sidebar/Sidebar.tsx',
-  'features/inspector/CapabilitiesSection.tsx',
-];
-
-function collectWiring(sourceFile: string): Wiring[] {
-  const source = readWebSource(sourceFile);
-  const base = sourceFile.includes('/') ? sourceFile.slice(0, sourceFile.lastIndexOf('/')) : '';
-  const wiring: Wiring[] = [];
-  for (const match of source.matchAll(LAZY_RE)) {
-    const [, tag, rawModule, exportName] = match;
-    // 相对路径按源码文件所在目录归一化（`../MemoryManagerModal` 在 components/inspector/ 下）。
-    const normalized = path.posix.normalize(base ? path.posix.join(base, rawModule) : rawModule.replace(/^\.\//, ''));
-    wiring.push({ tag, module: normalized, exportName, source: sourceFile });
-  }
-  return wiring;
-}
-
-const allWiring = SOURCES.flatMap(collectWiring);
-
 test('懒加载接线：源码里能抓到的每一条 React.lazy 都指向真实存在的具名导出', async () => {
-  assert.ok(allWiring.length >= 9, `应当至少有 9 条 lazy 接线，实际 ${allWiring.length} 条：${JSON.stringify(allWiring.map((w) => w.tag))}`);
+  assert.ok(
+    allWiring.length >= 9,
+    `应当至少有 9 条 lazy 接线，实际 ${allWiring.length} 条：${JSON.stringify(allWiring.map((wiring) => wiring.tag))}`,
+  );
   for (const wiring of allWiring) {
     const imported = await importWeb<Record<string, unknown>>(wiring.module);
     const exported = imported[wiring.exportName];
     assert.ok(
       isComponentType(exported),
-      `${wiring.source} 的 ${wiring.tag} 取的是 ${wiring.module} 的 ${wiring.exportName}，但那个导出是 ${typeof exported}`,
+      `${wiring.relPath}:${wiring.line} 的 ${wiring.tag} 取的是 ${wiring.module} 的 ${wiring.exportName}，但那个导出是 ${typeof exported}`,
     );
   }
 });
@@ -104,58 +141,75 @@ test('懒加载接线：重弹窗与工作台面板一个都不少（设置 / Bo
   }
 });
 
-test('懒加载是真的延后：这些模块没有任何一处被静态 import（否则 chunk 会随入口一起下）', () => {
-  const lazyModules = [...new Set(allWiring.map((wiring) => wiring.module.split('/').pop()))];
-  const files = [
-    'app/App.tsx',
-    'features/chat/ChatArea.tsx',
-    'features/chat/area/ChatAreaModals.tsx',
-    'features/chat/area/QueuedMessagesPanel.tsx',
-    'features/inspector/CapabilitiesSection.tsx',
-    'features/chat/ChatMessageList.tsx',
-    'features/sidebar/Sidebar.tsx',
-    'features/board/RightTaskPanel.tsx',
-  ];
-  for (const file of files) {
-    const source = readWebSource(file);
-    for (const name of lazyModules) {
-      const staticImport = new RegExp(`import\\s*\\{[^}]*\\b${name}\\b[^}]*\\}\\s*from\\s*'\\.`);
-      assert.doesNotMatch(source, staticImport, `${file} 里不该再静态 import ${name}`);
+test('懒加载是真的延后：web/src 里没有任何一处静态 import 了懒加载模块', () => {
+  // 旧版只查 8 个文件，等于「换个文件静态 import 就漏」；现在整棵 web/src 都查。
+  const lazyExportNames = new Set(allWiring.map((wiring) => wiring.exportName));
+  const offenders: string[] = [];
+  for (const file of listWebSources()) {
+    for (const statement of findStaticImports(file)) {
+      if (statement.typeOnly || !statement.source.startsWith('.')) continue;
+      for (const name of statement.names) {
+        if (lazyExportNames.has(name)) {
+          offenders.push(`${file}:${statement.line} 静态 import 了 ${name}（来自 ${statement.source}）`);
+        }
+      }
     }
   }
+  assert.deepEqual(offenders, [], '这些静态 import 会把懒加载模块拖回入口 chunk（chunk 会随入口一起下）');
 });
 
-test('懒弹窗只在 open 时挂载（否则 React.lazy 的 chunk 一进页面就被拉下来）', () => {
-  const app = readWebSource('app/App.tsx');
-  const chatArea = readWebSource('features/chat/ChatArea.tsx');
-  const chatAreaModals = readWebSource('features/chat/area/ChatAreaModals.tsx');
-  const capabilities = readWebSource('features/inspector/CapabilitiesSection.tsx');
+test('每条 lazy 接线都至少有一个挂载点（新加 lazy 却忘了挂 → 这里红）', () => {
+  const orphans = allWiring
+    .filter((wiring) => (mountsByTag.get(wiring.tag) ?? []).length === 0)
+    .map((wiring) => `${wiring.relPath}:${wiring.line} ${wiring.tag} → ${wiring.module}`);
+  assert.deepEqual(orphans, [], '这些懒加载接线在 web/src 里找不到任何挂载点：多出来一个 chunk，或者挂载点忘了写');
+});
 
-  // 每个挂载点都必须写成 `{cond ? (<Suspense …>…) : null}`，并且包了 Suspense + 骨架。
-  const sites: Array<[string, string]> = [
-    [app, 'settingsOpen'],
-    [app, 'editingBot'],
-    [app, 'createBotOpen'],
-    [app, 'cloningBot'],
-    [chatArea, 'rightPanelOpen'],
-    [chatAreaModals, 'handoffOpen'],
-    [chatAreaModals, 'openTopic'],
-    [chatAreaModals, 'scheduleModalOpen'],
-    [chatAreaModals, 'runsDialogSchedule'],
-    [chatAreaModals, 'stopAllDialogOpen'],
-    [capabilities, 'memoryModalOpen'],
-  ];
-  for (const [source, condition] of sites) {
-    // D221：挂载点外面多了一层 `<ErrorBoundary>`（chunk 404 不许整页白），Suspense 仍必须在里面。
-    const pattern = new RegExp(`\\{${condition}\\s*\\?\\s*\\(\\s*\\n?\\s*(?:<ErrorBoundary\\b[^>]*>\\s*\\n?\\s*)?<Suspense`);
-    assert.match(source, pattern, `${condition} 的弹窗应当是 \`{${condition} ? <Suspense …>\` 条件挂载`);
+test('懒挂载点是条件挂载：{cond ? …} / cond && … / if (cond) return … 三种都认', () => {
+  const offenders: string[] = [];
+  for (const [tag, mounts] of mountsByTag) {
+    for (const mount of mounts) {
+      if (!mount.unconditional) continue;
+      const key = `${mount.relPath}#${tag}`;
+      if (ALWAYS_MOUNTED[key] !== undefined) continue;
+      offenders.push(`${key}:${mount.line}`);
+    }
   }
-  // 骨架不能省：白屏是“不能白屏”那条验收的直接对照。
-  assert.match(app, /fallback=\{<ModalSkeleton/, 'App 的懒弹窗都要有 ModalSkeleton 兜底');
-  assert.match(chatArea, /fallback=\{<InspectorSkeleton/, 'ChatArea 的工作台面板要有 InspectorSkeleton 兜底');
-  assert.match(chatAreaModals, /fallback=\{<ModalSkeleton/, 'ChatAreaModals 的懒弹窗都要有 ModalSkeleton 兜底');
-  assert.match(capabilities, /fallback=\{<ModalSkeleton/);
+  assert.deepEqual(
+    offenders,
+    [],
+    '这些挂载点没有条件，一进页面就会把 chunk 拉下来；真要常挂请写进 ALWAYS_MOUNTED 并说明理由',
+  );
 });
+
+test('懒挂载点必须有真正的骨架：Suspense 的 fallback 不许缺、不许是 null', () => {
+  // D225 实测的假绿就在这一句上：把 App 的 `fallback={<ModalSkeleton/>}` 改成 `fallback={null}`，旧正则版全绿。
+  const offenders: string[] = [];
+  for (const [tag, mounts] of mountsByTag) {
+    for (const mount of mounts) {
+      if (!mount.bareFallback) continue;
+      const key = `${mount.relPath}#${tag}`;
+      if (BARE_FALLBACK_BY_DESIGN[key] !== undefined) continue;
+      offenders.push(`${key}:${mount.line}（fallback=${mount.fallback ?? '缺失'}）`);
+    }
+  }
+  assert.deepEqual(offenders, [], 'chunk 没到时会白屏一下：这些懒挂载点缺 Suspense 兜底（或兜底就是 null）');
+});
+
+test('四张名单不许腐烂：每条都必须仍然命中真实的挂载点 / 接线', () => {
+  // 挂载点被删、条件被补上、骨架被加回来、模块被删之后，名单里那行就没人回来删 —— 这条负责逼着删。
+  const knownMounts = new Set<string>();
+  for (const [tag, mounts] of mountsByTag) for (const mount of mounts) knownMounts.add(keyOf({ ...mount, tag }));
+  const knownWirings = new Set(allWiring.map((wiring) => keyOf(wiring)));
+  const stale = [
+    ...Object.keys(ALWAYS_MOUNTED).filter((key) => !knownMounts.has(key)),
+    ...Object.keys(BARE_FALLBACK_BY_DESIGN).filter((key) => !knownMounts.has(key)),
+    ...Object.keys(SSR_COVERED_ELSEWHERE).filter((key) => !knownWirings.has(key)),
+    ...Object.keys(NO_RENDER_CASE_YET).filter((key) => !knownWirings.has(key)),
+  ];
+  assert.deepEqual(stale, [], '这些名单条目已经不对应任何挂载点 / 接线了（源码改过了），请删掉或改名');
+});
+
 
 test('Suspense 骨架组件本身可渲染（纯静态、不依赖 Radix）', async () => {
   const modalSkeleton = readWebSource('ui/ModalSkeleton.tsx');
@@ -387,14 +441,20 @@ const MODAL_CASES: ModalCase[] = [
 ];
 
 test('G-20 每个懒加载弹窗的本体都能静态渲染：不抛错，并真的渲染出 role="dialog" 与关键地标', async () => {
-  // 覆盖完整性：源码里抓到的每一条 lazy 接线都必须有渲染用例，否则新加一个弹窗会静默漏掉。
+  // 覆盖完整性：每一条 lazy 接线都要有「这个模块渲染出来长什么样」的用例，或者显式记一笔欠账。
   const covered = new Set(MODAL_CASES.map((modalCase) => `${modalCase.module}#${modalCase.exportName}`));
+  const missing: string[] = [];
   for (const wiring of allWiring) {
-    assert.ok(
-      covered.has(`${wiring.module}#${wiring.exportName}`),
-      `${wiring.source} 的 ${wiring.tag} 没有静态渲染用例（MODAL_CASES 里缺 ${wiring.module}#${wiring.exportName}）`,
-    );
+    if (covered.has(`${wiring.module}#${wiring.exportName}`)) continue;
+    const key = keyOf(wiring);
+    if (SSR_COVERED_ELSEWHERE[key] !== undefined || NO_RENDER_CASE_YET[key] !== undefined) continue;
+    missing.push(`${key}（${wiring.module}#${wiring.exportName}，第 ${wiring.line} 行）`);
   }
+  assert.deepEqual(
+    missing,
+    [],
+    '这些懒加载模块没有静态渲染用例：补进 MODAL_CASES，或写进 SSR_COVERED_ELSEWHERE / NO_RENDER_CASE_YET 并说清为什么',
+  );
 
   for (const modalCase of MODAL_CASES) {
     const name = `${modalCase.module}#${modalCase.exportName}`;
