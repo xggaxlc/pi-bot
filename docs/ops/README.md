@@ -30,3 +30,12 @@ Environment=PI_BOT_PORT=<port>
 - 探活：`GET /health` 永远 200（只代表进程活着，升级的 `waitForHealth` 也只看它）；要给监控看的深检查是
   `GET /health?deep=1`，失败返回 **503**。两者都不需要鉴权，正文里没有路径 / pid / 端口。
 - `pi-bot doctor` 不检查 systemd（worktree 和容器里没有这个单元，会误报）。
+
+## 命令沙箱（D233）
+
+本机 `bash` 的每条命令默认放进黑名单式沙箱（只遮数据目录、`~/.pi`、`~/.ssh`、`~/.aws`、`~/.gnupg`，网络放通）。
+
+- **Linux** 要装 bubblewrap（`apt install bubblewrap` / `dnf install bubblewrap`，需要 0.5 以上，`--perms` 从那一版开始有），并且内核允许非特权 user namespace。容器里跑、或 unit 里加了 `RestrictNamespaces=` 一类加固时常常起不来。
+- **macOS** 用系统自带的 `/usr/bin/sandbox-exec`，不用装东西（**未实测**，见 D233）。
+- 起不来不会阻止启动：启动日志一行 `WARN 命令沙箱不可用…`，`pi-bot doctor` 一行 `⚠️ [命令沙箱]`，运行时退回「命令文本里的禁区路径直接拒绝」，普通命令不会因此变成要审批。
+- 排障时可以在网页「设置 → 安全」里关掉，或手改 `<data-dir>/security.yaml` 加一行 `sandbox: false`。这个文件在硬禁区里，Bot 的工具改不了。

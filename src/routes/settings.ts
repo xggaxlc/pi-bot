@@ -6,6 +6,7 @@ import { bool, num, obj, oneOf, opt, str, union, unknown } from '@earendil-works
 import { effectiveCompaction, loadCompactionSettings, parseCompactionOverride } from '../domain/compaction.js';
 import type { CompactionPolicy } from '../domain/compaction.js';
 import { effectiveRules, loadSecurityPolicy, SECURITY_PRESETS } from '../domain/security.js';
+import { sandboxStatus } from '../runtime/sandbox.js';
 import { readModelCompaction, resolveSettings, SETTINGS, getSpec } from '../domain/settings.js';
 import { UPLOADS_TRASH_RETENTION_DAYS, trashedUploadsUsage } from '../domain/uploads-trash.js';
 import { createLogger } from '../log.js';
@@ -45,6 +46,8 @@ const updateBotSettingsSchema = obj(
 const updateSecuritySchema = obj(
   {
     preset: oneOf(['strict', 'standard', 'open'] as const),
+    // D233：本机命令沙箱的全局开关，缺省开；只有网页（或人工改 security.yaml）能关。
+    sandbox: opt(bool()),
   },
   { open: true },
 );
@@ -268,7 +271,7 @@ export function registerSettings(app: Hono, platform: Platform): void {
     const botId = c.req.query('botId');
     const policy = loadSecurityPolicy();
     const bot = botId ? platform.store.getBot(botId) : undefined;
-    return c.json({ policy, effective: effectiveRules(policy, bot?.security), presets: SECURITY_PRESETS });
+    return c.json({ policy, effective: effectiveRules(policy, bot?.security), presets: SECURITY_PRESETS, sandbox: sandboxStatus(policy) });
   });
 
   app.put('/api/security', async (c) => {

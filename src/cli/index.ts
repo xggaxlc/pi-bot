@@ -126,6 +126,13 @@ export async function main(
         console.error(`❌ [网络端口] ${result.port.message}`);
       }
 
+      // D233: command sandbox — a warning, never a failure.
+      if (result.sandbox.ok) {
+        console.log(`✅ [命令沙箱] ${result.sandbox.message}`);
+      } else {
+        console.error(`⚠️  [命令沙箱] ${result.sandbox.message}`);
+      }
+
       console.log('');
       if (result.allOk) {
         console.log('🎉 恭喜！当前环境全部自检项通过，可稳定运行 pi-bot。');

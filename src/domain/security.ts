@@ -90,18 +90,22 @@ export const DEFAULT_SECURITY: SecurityPolicy = {
 /** Global policy, read fresh so a hand edit of `data/security.yaml` takes effect without a restart. */
 export function loadSecurityPolicy(): SecurityPolicy {
   const raw = readYaml<Partial<SecurityPolicy>>(PATHS.security, {});
-  return {
+  const policy: SecurityPolicy = {
     preset: (raw.preset as SecurityPreset) ?? DEFAULT_SECURITY.preset,
   };
+  // D233: only an explicit `false` turns the command sandbox off; absent (every existing file) means on.
+  if (raw.sandbox === false) policy.sandbox = false;
+  return policy;
 }
 
 export function saveSecurityPolicy(policy: SecurityPolicy): void {
   const preset: SecurityPreset = (['strict', 'standard', 'open'] as const).includes(policy.preset)
     ? policy.preset
     : DEFAULT_SECURITY.preset;
-  writeYaml(PATHS.security, {
-    preset,
-  });
+  // D233: `sandbox` is kept when the payload leaves it out (an older client that only sends `preset` must not turn
+  // the sandbox back on, or off); written only when it is `false`, so a default file stays one line.
+  const sandbox = policy.sandbox ?? loadSecurityPolicy().sandbox;
+  writeYaml(PATHS.security, sandbox === false ? { preset, sandbox: false } : { preset });
 }
 
 /**

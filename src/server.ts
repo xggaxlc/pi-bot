@@ -51,6 +51,7 @@ import { DAILY_KEEP, DAILY_KEEP_DAYS, MaintenanceService } from './runtime/maint
 import { StaleWorkMonitor } from './runtime/stale-work.js';
 import { migrationStatus } from './runtime/migration-status.js';
 import { createLogger, runWithLogContext } from './log.js';
+import { sandboxStartupLine, sandboxStatus } from './runtime/sandbox.js';
 
 const log = createLogger('server');
 const app = new Hono();
@@ -423,6 +424,13 @@ app.use('/*', serveStatic({ root: './public', precompressed: true }));
 // 挂在 listen 之前（不是 try/catch 后继续），`import './server.ts'` 的测试也会跑到；进程宁可非 0 起不来，
 // 也不要带着一段空提示词安静地跑。
 assertPrompts();
+
+// D233：命令沙箱的现状启动时说一次（不可用时不阻止启动，运行时只剩命令文本拦截）。
+{
+  const line = sandboxStartupLine(sandboxStatus());
+  if (line.level === 'warn') log.warn(line.text);
+  else log.info(line.text);
+}
 
 const port = DEFAULTS.port;
 // In-process tests import this module and drive `app.request()` directly; listening would try to bind the

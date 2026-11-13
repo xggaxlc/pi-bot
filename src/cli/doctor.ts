@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { detectSandboxNow } from '../runtime/sandbox-detect.js';
+import type { SandboxDetection } from '../runtime/sandbox-detect.js';
 
 export interface DoctorResult {
   allOk: boolean;
@@ -16,6 +18,20 @@ export interface DoctorResult {
     message: string;
   };
   port: { ok: boolean; port: number; inUse: boolean; message: string };
+  /** D233：命令沙箱。只告警，不计入 `allOk`（没有沙箱也能跑，只是防护弱一些）。 */
+  sandbox: { ok: boolean; kind?: string; message: string };
+}
+
+export function checkSandbox(detect: () => SandboxDetection = detectSandboxNow): DoctorResult['sandbox'] {
+  const detection = detect();
+  if (detection.available) {
+    return { ok: true, kind: detection.kind, message: `命令沙箱可用（${detection.kind}）：本机 shell 看不到数据目录与密钥目录` };
+  }
+  return {
+    ok: false,
+    kind: detection.kind,
+    message: `命令沙箱不可用，本机 shell 只剩命令文本拦截：${detection.reason}`,
+  };
 }
 
 export function compareSemver(v1: string, v2: string): number {
@@ -163,6 +179,7 @@ export async function runDoctor(options?: {
   const sharpResult = await checkSharp();
   const dataDirResult = checkDataDir(dataDir);
   const portResult = await checkPort(port);
+  const sandboxResult = checkSandbox();
 
   const allOk = nodeResult.ok && sharpResult.ok && (dataDirResult.ok || !dataDirResult.exists) && portResult.ok;
 
@@ -172,5 +189,6 @@ export async function runDoctor(options?: {
     sharp: sharpResult,
     dataDir: dataDirResult,
     port: portResult,
+    sandbox: sandboxResult,
   };
 }

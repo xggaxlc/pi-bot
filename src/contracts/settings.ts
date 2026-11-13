@@ -118,6 +118,22 @@ export type SecurityPreset = 'strict' | 'standard' | 'open';
 
 export interface SecurityPolicy {
   preset: SecurityPreset;
+  /**
+   * 本机命令沙箱（D233）。缺省 = 开；只有写成 `false` 才关，用于排障。`security.yaml` 在硬禁区里，Bot 的工具
+   * 改不了它，只能网页设置页或人工改。
+   */
+  sandbox?: boolean;
+}
+
+/** 本机命令沙箱的现状（D233），`GET /api/security` 附带，只读。 */
+export interface SandboxStatus {
+  /** `security.yaml` 的开关。 */
+  enabled: boolean;
+  /** 这台机器能不能起沙箱。 */
+  available: boolean;
+  kind?: 'bwrap' | 'seatbelt';
+  /** 不可用时的原因。 */
+  reason?: string;
 }
 
 /** A bot's own override: preset override, everything else inherited. */
@@ -134,4 +150,5 @@ export interface SecurityPayload {
     dangerousPatterns: string[];
   };
   presets: Record<SecurityPreset, Record<Capability, Decision>>;
+  sandbox?: SandboxStatus;
 }

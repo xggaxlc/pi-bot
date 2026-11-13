@@ -52,6 +52,8 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
    * 点了没有效果的开关只会制造新的困惑。
    */
   const [approvalMode, setApprovalMode] = useState<'inherit' | 'off'>('inherit');
+  /** D233：本机 shell 能否用 SSH（ssh-agent 与 ~/.ssh）。缺省关。 */
+  const [allowSsh, setAllowSsh] = useState(false);
   /** 备用模型的输入框草稿（空串 = 不启用）。 */
   const [fallbackDraft, setFallbackDraft] = useState('');
   /** 打开弹窗时读到的备用模型：用来区分「从来没配」与「要清掉」（后者得显式写 null）。 */
@@ -124,6 +126,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
         setMemoryLimit(detail.memory?.limit ?? 0);
         // 老 bot.yaml 里可能存着 `approvalMode: default`，读入时后端已归一化成 undefined（跟随全局）。
         setApprovalMode(detail.approvalMode === 'off' ? 'off' : 'inherit');
+        setAllowSsh(detail.sandbox?.allowSsh === true);
         setFallbackDraft(detail.fallbackModel ?? '');
         setLoadedFallback(detail.fallbackModel ?? '');
       });
@@ -252,6 +255,8 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
             // 传 `null` 而不是 `undefined`：JSON 会丢掉 undefined，后端 PATCH 就会保留旧的 `off`，
             // 用户选了「跟随全局」却清不掉覆盖。`null` 落到 saveBot 里被跳过，等于删掉该字段。
             approvalMode: approvalMode === 'off' ? 'off' : null,
+            // 关掉时传 `null`（理由同上），后端删掉这个键。
+            sandbox: allowSsh ? { allowSsh: true } : null,
           },
           settings: {
             overrides: {
@@ -477,6 +482,25 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                 </span>
               </label>
             </fieldset>
+
+            <div>
+              <label className="flex items-start gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  name="allowSsh"
+                  className="mt-0.5 accent-[var(--accent-brand)]"
+                  checked={allowSsh}
+                  onChange={(e) => setAllowSsh(e.target.checked)}
+                />
+                <span className="min-w-0">
+                  <span className="block font-medium text-[var(--text-primary)]">允许使用 SSH</span>
+                  <span className="block text-[11px] text-[var(--text-muted)] leading-relaxed">
+                    打开后，这个 Bot 在本机命令行里能用你的 SSH 身份（ssh-agent 与 ~/.ssh），可以 SSH 方式 git push / pull
+                    或 ssh 到别的机器。只给确实要推代码的 Bot 打开。设置页「远程机器」那条路不受这个开关影响。
+                  </span>
+                </span>
+              </label>
+            </div>
 
             <div>
               <div className="flex items-center justify-between mb-1">

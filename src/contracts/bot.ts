@@ -46,6 +46,15 @@ export interface PluginOverride {
   config?: Record<string, Record<string, unknown>>;
 }
 
+/**
+ * D233：`allowSsh: true` 时，这个 Bot 的本机 shell 拿得到 `SSH_AUTH_SOCK`，沙箱和硬禁区都放行 `~/.ssh`，SSH 方式的
+ * `git push` / `git pull` / `ssh` 可以用。代价是这个 Bot 能以用户的 SSH 身份登录别的机器。只能在网页 Bot 设置里改，
+ * `platform` 工具改不了。
+ */
+export interface BotSandboxConfig {
+  allowSsh?: boolean;
+}
+
 export interface BotConfig {
   id: string;
   name: string;
@@ -73,6 +82,8 @@ export interface BotConfig {
    * `off`: do not ask; calls that would have asked are allowed. `deny` is unchanged.
    */
   approvalMode?: ApprovalMode;
+  /** 本机命令沙箱与硬禁区的 Bot 级开关（D233）。缺省 = 全部关。 */
+  sandbox?: BotSandboxConfig;
   /**
    * Bot-level settings overrides, layered over `<data>/settings.yaml` by `domain/settings.ts`.
    * Stored as written (nested groups or flat dotted keys), so no shape is lost on a round trip.

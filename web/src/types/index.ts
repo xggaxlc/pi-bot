@@ -68,6 +68,7 @@ export type {
   ScheduleKind,
   ScheduleSpec,
   SecurityOverride,
+  SandboxStatus,
   SecurityPayload,
   SecurityPolicy,
   SecurityPreset,

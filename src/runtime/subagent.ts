@@ -10,6 +10,7 @@ import { parentWorkOrderIsTerminal } from './parent-terminal.js';
 import { createLogger } from '../log.js';
 import { firstSentence } from '../memory/journal.js';
 import { renderPrompt } from '../prompts/render.js';
+import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
 
 const log = createLogger('subagent');
 
@@ -206,7 +207,7 @@ export function createSubagentTask(services: PluginServices) {
           {
             type: 'input',
             content: renderPrompt('events/subagent-spec', {
-              run: { id: task.input.runId, title: task.input.title, spec: task.input.spec },
+              run: { id: task.input.runId, title: task.input.title, spec: neutralizeIdentityPrefixes(task.input.spec) },
             }),
             whenBusy: 'followUp',
             requestId: subagentSpecRequestId(task.input.runId),
