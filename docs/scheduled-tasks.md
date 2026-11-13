@@ -120,16 +120,16 @@ UPDATE scheduled_tasks SET enabled = 0, next_run_at = NULL WHERE schedule_kind =
 
 ---
 
-### 2.2 在 cron 里派活（`assign_task`）：回执回到 DM，而不是这次 run 的 worker 会话
+### 2.2 定时任务的执行会话不派活（D230，取代 D121 的放行）
 
-定时任务的执行会话是**每轮新建、跑完即归档**的 `task` 会话（`sched:<scheduleId>`，`listThreads` 只列 dm），所以它不能当“派单方”：回执发过去没有读者。D121 起，cron 里调用 `assign_task` 时，看板行与 report 目标登记的是**该 Bot 的 DM**（`WorkService.receiptConversation`）：
+定时任务的执行会话（`sched:<scheduleId>`，`watch` 的检查会话 `sched:check:<scheduleId>` 同样）**不开分身、不派任务**，两条都由代码拒，拒绝前什么都不写：
 
-- 子任务完成 → `[任务 #id 完成]` 投进 DM → 真正唤醒 Bot 主线程 → Bot 能看到结果并决定下一步；用户在 DM 里也看得到「自己派出去的任务回来了」。
-- run 自己的执行不被扰动：它的 prompt、模型请求、会话仍是它自己的 worker 会话。
-- **看板任务的**工单会话不受影响：回执进的是派单方 DM，不进执行方的工单会话（D131）。
-- 反查取舍：cron 派出的行不再能靠 `fromConversationId` 区分是哪次 run 的，要追溯得看时间窗。这是有意的——run 的会话结束后没有读者，把它当归属只会制造僵尸收件人。
-- `spawn_subagent` 在 cron 执行会话里会被拒绝；拒绝文案指向「执行类在这一轮做完能做的，做不完的 / 要修的写进 `routine_complete` 的 summary（`notify: true`）交给主对话」（D227）。定时 run 自己的 `workerConversationId` 不变。
-- D227 起提示词要求定时执行**不要** `assign_task` 派活（同样是防叠）。代码层面不拒：模型仍然派了的话，上面 D121 的回执改投 DM 照常生效。
+- `spawn_subagent` → `spawnSubagentRun` 拒；`assign_task` → `WorkService.assignTask` 拒（D230）。两处文案同一口径：执行类在这一轮做完能做的；做不完的、要修的、需要别的 Bot 接手的，写进 `routine_complete` 的 summary（`notify: true`）交给主对话（D227）。
+- 理由：定时任务会按时再次触发，一轮里派出去的子任务活得比这一轮长，就会和下一次叠在一起跑（D227 的防叠）。巡检类、执行类都一样。
+- 能力清单（`ROUTINE_SESSION_CAPABILITY_VIEW`）不列 `assign_task`；工具描述写明「定时任务里不能用」。工具本身仍在请求里（工具集不按会话类型裁），调了就是上面的拒绝。
+- **被叫醒的主对话照常可以派**：`if_needed` / `wake` 把结果送进 Bot 的 DM，DM 不是 `sched:` 会话，`assign_task` / `spawn_subagent` 都放行，回执按普通 DM 派单回到 DM。D220 的「上一次修复还在进行」就是看这一轮主对话派出去的活。
+- **旧数据兼容**：D121 时期定时任务派出去、还没收尾的任务，看板行的 `fromConversationId` 在派发时就已经写成 DM，回执、停止全部工作、看板都按普通 DM 派单处理，不需要额外路由。`receiptConversation()`（只在派发时改写派单方）随之删除。
+- 不拦：`message_task`（只给已有任务追加话，不新建活）、`send_message`（单向传话，不建任务）。
 
 ---
 
