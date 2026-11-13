@@ -119,6 +119,13 @@ test('用户正文前缀：标签开头 + 当前时间，剥前缀的正则认�
 // §1.3 事件文本：等式对账（期望值 = 搬迁前 TS 表达式的值，本 PR 内不许改）
 // -----------------------------------------------------------------------------
 
+test('Bot 之间的单向传话：标记带显示名与 id，引导句逐字搬自 collab-service', () => {
+  assert.equal(
+    renderPrompt('events/bot-message', { message: { fromName: '开发', fromBotId: 'pi-bot-dev', text: '看下 {{x}} 日志' } }),
+    '[来自 开发（pi-bot-dev）的消息]\n看下 {{x}} 日志\n\n这是一条单向传话，你的回复不会自动回到对方。要回话请用 send_message；要对方交付一份结果请用 assign_task。',
+  );
+});
+
 test('分身 spec / 回执：与搬迁前逐字相同', () => {
   const run = { id: 'sa-fix', title: '快照分身' };
   assert.equal(

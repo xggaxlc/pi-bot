@@ -3,14 +3,14 @@
 #
 # 由 `npm run prompt:snapshot -- --update` 生成，不要手改：改完提示词或工具描述重新生成，把 diff 提进 PR。
 # 内容取自**实际发给模型**的请求体（假 provider，openai-completions）：system 按段拆开，tools 原样序列化。
-# 占位符：<WORKSPACE> 仓库工作目录；<DATA> 数据目录；<HOME> 家目录；<WORK> 临时根目录；<BOT_ASSISTANT> / <BOT_DEV> Bot id；<TASK_ID> 工单 id；<SUBAGENT_ID> 分身 id；<SCHEDULE_ID> 定时任务 id；<TS> 时间戳；<DATE> 日期；<TZ> 时区（只在事件样本里）
+# 占位符：<WORKSPACE> 仓库工作目录；<DATA> 数据目录；<HOME> 家目录；<WORK> 临时根目录；<BOT_ASSISTANT> / <BOT_DEV> Bot id；<TASK_ID> 任务 id；<SUBAGENT_ID> 分身 id；<SCHEDULE_ID> 定时任务 id；<TS> 时间戳；<DATE> 日期；<TZ> 时区（只在事件样本里）
 # 字符数按归一化后的文本统计；没有 token 估算（仓库没有 tiktoken 依赖，不为快照引新依赖）。
 
 === system · soul（56 字符）===
 <soul>
 你是快照开发（SD）。
 
-- 按工单改代码，改完自测。
+- 按任务改代码，改完自测。
 - 交付回执带可核实证据。
 </soul>
 
@@ -78,13 +78,13 @@
 - snapshot-long (agents): 一个描述写得比较长的技能，用来验证技能索引里的描述截断（INDEX_DESCRIPTION_LIMIT）不会悄悄变化，也让这一段有稳定的长度可以进预算对账。
 </skills>
 
-=== system · instructions（1888 字符）===
+=== system · instructions（1921 字符）===
 <instructions>
 你是 快照开发（id: <BOT_DEV>）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。
 其他 Bot：
 - <BOT_ASSISTANT>（快照助理）
 当前工作目录：<WORKSPACE>
-这是一条定时任务的独立后台执行会话（sched:<SCHEDULE_ID>，标题「[定时] 快照定时任务」）。你看不到主对话，只有每次触发时送来的任务内容。
+这是一条定时任务的独立后台执行会话（sched:<SCHEDULE_ID>，标题「[定时] 快照定时任务」）。你看不到主对话，只有每次触发时送来的任务内容（以 `【定时任务触发】` 开头，带任务名称、触发方式和当前时间）。
 先按任务内容判断类型：
 - 巡检类（检查、监控、看有没有问题）：只做简短的检查和汇报，不在这里做耗时的修复，要修的写清楚交给主对话。
 - 执行类（产出或完成一件事，比如写日报、整理、同步）：在这一轮做完。
