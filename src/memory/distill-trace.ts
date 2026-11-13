@@ -1,0 +1,641 @@
+import type { Context } from '@earendil-works/chord';
+import { clampThinkingLevel } from '@earendil-works/pi-ai';
+import type { Api, AssistantMessage, Message, Model } from '@earendil-works/pi-ai';
+import { defineTask } from '@earendil-works/pi-durable';
+import type { Conversation, Cursor, EntryRecord, Harness } from '@earendil-works/pi-durable';
+import type { BotDb } from '../db.js';
+import { resolvePluginIds } from '../domain/plugins.js';
+import type { DomainStore } from '../domain/store.js';
+import type { BoardTask, BotConfig, ModelRef } from '../domain/types.js';
+import { createLogger } from '../log.js';
+import { PLUGIN_META } from '../plugins/index.js';
+import { renderPrompt } from '../prompts/render.js';
+import { conversationIdOf, conversationKey } from '../runtime/ids.js';
+import type { ModelManager } from '../runtime/models.js';
+import { resolveMemoryConfig } from './config.js';
+import type { MemoryDb } from './db.js';
+import { CAPACITY_REPLACE_ONLY_RATIO, entryMeta, extractTopicsSection } from './store.js';
+import type { MemoryStore, MemoryView } from './store.js';
+
+const log = createLogger('memory-distill');
+
+/** Hard ceiling on a single distilled entry so background review never dumps bloated prose into `MEMORY.md`. */
+export const MAX_DISTILLED_ENTRY_CHARS = 300;
+
+/** Optional 1-line summary left in `MEMORY.md` when archiving multiple entries into `topics/*.md`. */
+export const MAX_DISTILLED_SUMMARY_CHARS = 180;
+
+/** Ceiling on one distilled L3 topic body chunk (`MemoryStore.writeTopic` further enforces `limits.topicFile`). */
+export const MAX_DISTILLED_TOPIC_CHARS = 4000;
+
+/** Once `MEMORY.md` reaches 80% of its character limit, distillation may only `replace`, `archive_to_topic`, or skip. */
+export { CAPACITY_REPLACE_ONLY_RATIO };
+
+export const DISTILL_MAX_OUTPUT_TOKENS = 1536;
+const ENTRY_PAGE_SIZE = 200;
+const MAX_DM_SCAN_PAGES = 8;
+const MAX_WORKER_SCAN_PAGES = 6;
+const MAX_SPEC_CHARS = 1200;
+const MAX_ANSWER_CHARS = 1500;
+const MAX_TRACE_CHARS = 5000;
+const MAX_TRACE_STEPS = 28;
+
+/**
+ * Orchestration/bookkeeping tools that hand work around or edit memory itself. A task whose only calls are in this
+ * set performed no substantive investigation or execution of its own, so distillation skips it (`no_tools`).
+ */
+const NON_SUBSTANTIVE_TOOLS = new Set([
+  'spawn_subagent',
+  'cancel_subagent',
+  'report_to_user',
+  'memory',
+  'memory_files',
+]);
+
+// 固定句在 `prompts/memory/distill-system.md`（T-d §1.3 #32）；逐字搬运，措辞不改。
+const DISTILL_SYSTEM_PROMPT = renderPrompt('memory/distill-system');
+// 固定句在 `prompts/memory/distill-dm-system.md`（提示词抽离收尾）；逐字搬运，措辞不改。
+const DM_DISTILL_SYSTEM_PROMPT = renderPrompt('memory/distill-dm-system');
+
+export interface TraceToolStep {
+  callId: string;
+  name: string;
+  args: Record<string, unknown>;
+  output: string;
+  isError: boolean;
+}
+
+export interface ExtractedTaskTrace {
+  steps: TraceToolStep[];
+  substantiveSteps: TraceToolStep[];
+  /** True when the bot already wrote (`add`/`replace`/`remove`) its own `bot` `MEMORY.md` during this task. */
+  botWroteOwnMemory: boolean;
+}
+
+export type DistillOutcome = {
+  status: 'applied' | 'none' | 'skipped';
+  action?: 'add' | 'replace' | 'archive_to_topic' | 'journal';
+  reason?: string;
+};
+
+export interface DistillDeps {
+  readonly db: BotDb;
+  readonly store: DomainStore;
+  readonly memory: MemoryStore;
+  readonly memoryDb: MemoryDb;
+  readonly models: ModelManager;
+  readonly harness: () => Harness;
+}
+
+/**
+ * Walk ascending DM records and keep only intervals belonging to `boardTaskId` (the initial hand-off plus any later
+ * `worker-done` turns for the same task, while skipping interleaved user turns or other tasks in the shared DM).
+ */
+export function collectDmTaskEntries(
+  records: readonly EntryRecord[],
+  boardTaskId: string,
+  runtimeTaskId?: string | null,
+): EntryRecord[] {
+  const collected: EntryRecord[] = [];
+  const runtimeKey = runtimeTaskId ? String(runtimeTaskId) : '';
+  let anchoredOnce = false;
+  let inInterval = false;
+
+  for (const record of records) {
+    const data = (record.data ?? {}) as { taskId?: string; direction?: string };
+    const isBotMessage = record.kind === 'app.bot-message';
+    const isRequest = isBotMessage && data.direction === 'request';
+    const isReply = isBotMessage && data.direction === 'reply';
+
+    if (isRequest && data.taskId === boardTaskId) {
+      anchoredOnce = true;
+      inInterval = true;
+    } else if (!anchoredOnce && runtimeKey && record.byTaskId !== undefined && String(record.byTaskId) === runtimeKey) {
+      anchoredOnce = true;
+      inInterval = true;
+    } else if (record.kind === 'app.chat') {
+      inInterval = false;
+    } else if (isRequest && data.taskId !== boardTaskId) {
+      inInterval = false;
+    } else if (isReply && data.taskId === boardTaskId) {
+      inInterval = false;
+      continue;
+    }
+
+    if (inInterval) collected.push(record);
+  }
+
+  return collected;
+}
+
+function collectAssistantToolCalls(
+  content: unknown,
+  callsById: Map<string, { name: string; args: Record<string, unknown> }>,
+): void {
+  if (!Array.isArray(content)) return;
+  for (const part of content) {
+    if (!part || typeof part !== 'object') continue;
+    const call = part as { type?: string; id?: string; name?: string; arguments?: unknown };
+    if (call.type !== 'toolCall' || typeof call.id !== 'string' || typeof call.name !== 'string') continue;
+    const args =
+      call.arguments && typeof call.arguments === 'object' && !Array.isArray(call.arguments)
+        ? (call.arguments as Record<string, unknown>)
+        : {};
+    callsById.set(call.id, { name: call.name, args });
+  }
+}
+
+/**
+ * Pair `assistant` tool calls with their `toolResult` verdicts across the task's execution entries.
+ */
+export function extractTaskTrace(records: readonly EntryRecord[]): ExtractedTaskTrace {
+  const callsById = new Map<string, { name: string; args: Record<string, unknown> }>();
+  const steps: TraceToolStep[] = [];
+
+  for (const record of records) {
+    for (const rawMessage of record.model ?? []) {
+      const message = rawMessage as {
+        role?: string;
+        content?: unknown;
+        toolCallId?: string;
+        toolName?: string;
+        isError?: boolean;
+      };
+      if (message.role === 'assistant') {
+        collectAssistantToolCalls(message.content, callsById);
+        continue;
+      }
+      if (message.role !== 'toolResult') continue;
+      const callId = typeof message.toolCallId === 'string' ? message.toolCallId : '';
+      const matched = callId ? callsById.get(callId) : undefined;
+      steps.push({
+        callId,
+        name: matched?.name || (typeof message.toolName === 'string' ? message.toolName : 'unknown'),
+        args: matched?.args ?? {},
+        output: extractPlainText(message.content),
+        isError: message.isError === true,
+      });
+    }
+  }
+
+  const botWroteOwnMemory = steps.some((step) => {
+    if (step.name !== 'memory' || step.isError) return false;
+    const scope = typeof step.args.scope === 'string' ? step.args.scope : 'bot';
+    const action = typeof step.args.action === 'string' ? step.args.action.toLowerCase() : '';
+    return scope === 'bot' && (action === 'add' || action === 'replace' || action === 'remove');
+  });
+
+  const substantiveSteps = steps.filter((step) => !NON_SUBSTANTIVE_TOOLS.has(step.name));
+  return { steps, substantiveSteps, botWroteOwnMemory };
+}
+
+/** Extract concatenated plain text from either a string or structured message content blocks. */
+export function extractPlainText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((part) =>
+      part && typeof part === 'object' && (part as { type?: unknown }).type === 'text'
+        ? String((part as { text?: unknown }).text ?? '')
+        : '',
+    )
+    .filter((text) => text.length > 0)
+    .join('\n');
+}
+
+/** Collapse whitespace into a single line truncated to `maxChars`. */
+export function collapseOneLine(text: string, maxChars: number): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxChars) return clean;
+  return `${clean.slice(0, maxChars)}…`;
+}
+
+/** Trim and clip a multi-line text block to `maxChars`, appending a truncation marker when needed. */
+export function clipBlock(text: string, maxChars: number): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  return `${trimmed.slice(0, maxChars)}…[已截断]`;
+}
+
+/** Extract the outermost `{...}` JSON object substring if present. */
+export function extractJsonObject(text: string): string | null {
+  if (text.startsWith('{') && text.endsWith('}')) return text;
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start >= 0 && end > start) return text.slice(start, end + 1);
+  return null;
+}
+
+/** Normalize raw LLM output into a plain JSON object record or return a structured invalid reason. */
+export function parseJsonObjectRecord(
+  rawText: string,
+  options: { stripFences?: boolean; malformedReason: string },
+): { record: Record<string, unknown> } | { errorReason: string } {
+  const trimmed = rawText.trim();
+  const source = options.stripFences
+    ? trimmed.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim()
+    : trimmed;
+  const candidate = extractJsonObject(source);
+  if (!candidate) return { errorReason: 'not_json' };
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(candidate);
+  } catch {
+    return { errorReason: options.malformedReason };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { errorReason: 'not_object' };
+  }
+  return { record: parsed as Record<string, unknown> };
+}
+
+/** Strip entry delimiter artifacts (`§`) and collapse excessive blank lines in distilled memory text. */
+export function normalizeEntryText(text: string): string {
+  return text.replace(/\n+§\n+/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function formatStepArgs(name: string, args: Record<string, unknown>): string {
+  if (name === 'bash' && typeof args.command === 'string') {
+    return `cmd=${JSON.stringify(collapseOneLine(args.command, 180))}`;
+  }
+  const pathArg = args.path ?? args.file_path ?? args.filePath;
+  if ((name === 'read' || name === 'write' || name === 'edit') && typeof pathArg === 'string') {
+    return `path=${JSON.stringify(collapseOneLine(pathArg, 140))}`;
+  }
+  if ((name === 'grep' || name === 'find' || name === 'web_search' || name === 'memory_search') && Object.keys(args).length > 0) {
+    return collapseOneLine(JSON.stringify(args), 160);
+  }
+  if (Object.keys(args).length === 0) return '';
+  return collapseOneLine(JSON.stringify(args), 150);
+}
+
+/**
+ * Select the most informative tool steps when a task ran dozens of calls: keep every error (`isError: true`),
+ * the initial discovery steps, and the final verification/fix steps.
+ */
+function selectRepresentativeSteps(steps: readonly TraceToolStep[]): TraceToolStep[] {
+  if (steps.length <= MAX_TRACE_STEPS) return [...steps];
+  const chosen = new Set<number>();
+  for (let i = 0; i < Math.min(6, steps.length); i += 1) chosen.add(i);
+  for (let i = 0; i < steps.length; i += 1) {
+    if (steps[i]!.isError && chosen.size < MAX_TRACE_STEPS - 8) chosen.add(i);
+  }
+  for (let i = Math.max(0, steps.length - 12); i < steps.length; i += 1) {
+    if (chosen.size >= MAX_TRACE_STEPS) break;
+    chosen.add(i);
+  }
+  return [...chosen].sort((a, b) => a - b).map((index) => steps[index]!);
+}
+
+function formatTraceSummary(steps: readonly TraceToolStep[]): string {
+  const selected = selectRepresentativeSteps(steps);
+  const lines: string[] = [];
+  let used = 0;
+  for (let i = 0; i < selected.length; i += 1) {
+    const step = selected[i]!;
+    const argText = formatStepArgs(step.name, step.args);
+    const status = step.isError ? 'ERROR' : 'OK';
+    const preview = collapseOneLine(step.output, step.isError ? 340 : 130);
+    const line = `${i + 1}. [${status}] ${step.name}(${argText})${preview ? ` -> ${preview}` : ''}`;
+    if (used + line.length > MAX_TRACE_CHARS) {
+      lines.push(`…（其余 ${steps.length - i} 次工具调用已省略）`);
+      break;
+    }
+    lines.push(line);
+    used += line.length + 1;
+  }
+  return lines.join('\n');
+}
+
+/** Check whether the bot's L1 `MEMORY.md` has reached the 80% replace-only threshold. */
+export function isNearMemoryCap(memoryView: MemoryView): boolean {
+  const limit = Math.max(1, memoryView.limit);
+  return memoryView.entries.length > 0 && memoryView.used >= Math.floor(limit * CAPACITY_REPLACE_ONLY_RATIO);
+}
+
+function buildSingleTurnMessages(systemPrompt: string, userPrompt: string, now: number): Message[] {
+  return [
+    { role: 'system', content: systemPrompt, timestamp: now },
+    { role: 'user', content: [{ type: 'text', text: userPrompt }], timestamp: now },
+  ];
+}
+
+/** Build the one-shot prompt messages and snapshot metadata for post-task memory distillation. */
+export function buildDistillMessages(input: {
+  taskTitle: string;
+  taskSpec: string;
+  taskAnswer: string;
+  botName: string;
+  botId: string;
+  substantiveSteps: readonly TraceToolStep[];
+  memoryView: MemoryView;
+  now: number;
+}): { messages: Message[]; nearCap: boolean; snapshotEntries: string[] } {
+  const snapshotEntries = [...input.memoryView.entries];
+  const limit = Math.max(1, input.memoryView.limit);
+  const nearCap = isNearMemoryCap(input.memoryView);
+  const pct = Math.min(100, Math.round((input.memoryView.used / limit) * 100));
+
+  const existingSection =
+    snapshotEntries.length === 0
+      ? '（当前为空）'
+      : snapshotEntries.map((entry, idx) => `[${idx + 1}] ${entry}`).join('\n\n');
+
+  const rawTopicsIndex = extractTopicsSection(input.memoryView.text)
+    .replace(/^<!--\s*topics\s*-->\s*/i, '')
+    .trim();
+  const topicsSection = rawTopicsIndex
+    ? rawTopicsIndex
+    : input.memoryView.topics.length > 0
+      ? input.memoryView.topics.map((name) => `- ${name}`).join('\n')
+      : '（当前尚无主题文件）';
+
+  const capacityNotice = nearCap
+    ? `⚠️ 容量已达 ${input.memoryView.used}/${limit} 字符（${pct}% >= 80%）：禁止输出 action="add"，仅允许 "none"、"replace" 或 "archive_to_topic"（推荐将同模块多条归档至主题文件释放 L1 空间）。`
+    : `当前容量：${input.memoryView.used}/${limit} 字符（${pct}%）。同主题单条请用 "replace" 合并；同模块积累 ≥2 条细节可优先用 "archive_to_topic" 下沉至主题文件。`;
+
+  const errorCount = input.substantiveSteps.filter((step) => step.isError).length;
+  const userPrompt = [
+    `执行 Bot：${input.botName} (${input.botId})`,
+    `任务标题：${collapseOneLine(input.taskTitle, 200)}`,
+    `任务要求：\n${clipBlock(input.taskSpec, MAX_SPEC_CHARS)}`,
+    '',
+    `工具执行轨迹（共 ${input.substantiveSteps.length} 次实质调用，其中报错 ${errorCount} 次）：`,
+    formatTraceSummary(input.substantiveSteps),
+    '',
+    `任务最终结论：\n${clipBlock(input.taskAnswer || '（无）', MAX_ANSWER_CHARS)}`,
+    '',
+    `--- 当前 Bot 记忆（bots/${input.botId}/memory/MEMORY.md）---`,
+    capacityNotice,
+    existingSection,
+    '',
+    `--- 现有 L3 主题文件索引（topics/*.md，不占 L1 容量）---`,
+    topicsSection,
+    '',
+    '请仅输出一个 JSON 对象（none / add / replace / archive_to_topic）：',
+  ].join('\n');
+
+  return {
+    messages: buildSingleTurnMessages(DISTILL_SYSTEM_PROMPT, userPrompt, input.now),
+    nearCap,
+    snapshotEntries,
+  };
+}
+
+/** Build the one-shot prompt messages for DM compaction/reset memory distillation. */
+export function buildDmDistillMessages(input: {
+  botName: string;
+  reason: 'compact' | 'reset';
+  memoryView: MemoryView;
+  nearCap: boolean;
+  window: readonly { role: 'user' | 'assistant'; text: string }[];
+  now: number;
+}): Message[] {
+  const userPrompt = [
+    `Bot：${input.botName}`,
+    `触发原因：${input.reason === 'compact' ? '上下文压缩' : '上下文重置'}`,
+    '',
+    '## Bot 现有记忆（仅 bot 作用域，按序号引用）',
+    input.memoryView.entries.length > 0
+      ? input.memoryView.entries.map((entry, index) => `[${index + 1}] ${entry}`).join('\n')
+      : '（空）',
+    input.nearCap
+      ? `⚠️ 容量已达 ${input.memoryView.used}/${input.memoryView.limit}（≥80%）：禁止 add，只能 replace 或不动。`
+      : `当前容量：${input.memoryView.used}/${input.memoryView.limit} 字符。`,
+    '',
+    `## 这条私聊最近 ${input.window.length} 条正文（按时间顺序）`,
+    input.window.map((entry) => `${entry.role === 'user' ? '用户' : 'Bot'}：${clipBlock(entry.text, 400)}`).join('\n'),
+    '',
+    '请仅输出一个 JSON 对象。',
+  ].join('\n');
+
+  return buildSingleTurnMessages(DM_DISTILL_SYSTEM_PROMPT, userPrompt, input.now);
+}
+
+async function readWorkerEntries(conversation: Conversation, ctx: Context): Promise<EntryRecord[]> {
+  const items: EntryRecord[] = [];
+  let cursor: Cursor | undefined;
+  for (let page = 0; page < MAX_WORKER_SCAN_PAGES; page += 1) {
+    const chunk = await conversation.entries({ order: 'ascending' }, ENTRY_PAGE_SIZE, cursor, ctx);
+    items.push(...chunk.items);
+    cursor = chunk.next;
+    if (!cursor) break;
+  }
+  return items;
+}
+
+/** Read up to `MAX_DM_SCAN_PAGES` recent DM entry pages and return them in ascending chronological order. */
+export async function readRecentDmEntriesAscending(conversation: Conversation, ctx: Context): Promise<EntryRecord[]> {
+  const pagesNewestFirst: EntryRecord[][] = [];
+  let cursor: Cursor | undefined;
+  for (let page = 0; page < MAX_DM_SCAN_PAGES; page += 1) {
+    const chunk = await conversation.entries({ order: 'descending' }, ENTRY_PAGE_SIZE, cursor, ctx);
+    if (chunk.items.length > 0) pagesNewestFirst.push([...chunk.items]);
+    cursor = chunk.next;
+    if (!cursor) break;
+  }
+  const chronological: EntryRecord[] = [];
+  for (let p = pagesNewestFirst.length - 1; p >= 0; p -= 1) {
+    const page = pagesNewestFirst[p]!;
+    for (let i = page.length - 1; i >= 0; i -= 1) {
+      chronological.push(page[i]!);
+    }
+  }
+  return chronological;
+}
+
+/**
+ * Gather the entries this work order actually produced (D131).
+ *
+ * A dedicated work-order session is read whole. A historical row whose session id is still the executor dm
+ * is read as that dm's task interval, so unrelated chat stays out. Conversations the harness task owns, and
+ * private subagents whose parent is the work-order session, are included: their conclusions are part of the work.
+ */
+export async function loadTaskExecutionEntries(
+  harness: Harness,
+  board: BoardTask,
+  ctx: Context,
+  db: { listSubagents(filter: { parentConversationId?: string; limit?: number }): { subagentConversationId: string | null }[] },
+): Promise<EntryRecord[]> {
+  const combined: EntryRecord[] = [];
+  const sessionIds = new Set<string>();
+
+  if (board.runtimeTaskId) {
+    const numericOwner = Number(board.runtimeTaskId);
+    if (Number.isFinite(numericOwner) && numericOwner > 0) {
+      const owned = await harness.commit(
+        async (tx) => (await tx.scanConversations({ ownerTaskId: numericOwner as never }, 20)).items,
+        ctx,
+      );
+      for (const item of owned) sessionIds.add(conversationKey(item.id));
+    }
+  }
+  if (board.taskConversationId) {
+    sessionIds.add(board.taskConversationId);
+    for (const run of db.listSubagents({ parentConversationId: board.taskConversationId, limit: 50 })) {
+      if (run.subagentConversationId) sessionIds.add(run.subagentConversationId);
+    }
+  }
+
+  const dedicated = Boolean(board.taskConversationId) && board.taskConversationId !== board.conversationId;
+  if (!dedicated && board.conversationId) {
+    const dm = await harness.conversation(conversationIdOf(board.conversationId), ctx);
+    if (dm) {
+      const dmEntries = await readRecentDmEntriesAscending(dm, ctx);
+      combined.push(...collectDmTaskEntries(dmEntries, board.id, board.runtimeTaskId));
+    }
+  }
+
+  for (const sessionId of sessionIds) {
+    if (!dedicated && sessionId === board.conversationId) continue;
+    const session = await harness.conversation(conversationIdOf(sessionId), ctx);
+    if (session) combined.push(...(await readWorkerEntries(session, ctx)));
+  }
+
+  return combined;
+}
+
+/** Collect 1-based indices of `MEMORY.md` entries carrying a `pin` marker (M-c). */
+export function collectPinnedIndices(memory: MemoryStore, bot: BotConfig): Set<number> {
+  return new Set(
+    memory
+      .entriesRaw('bot', bot)
+      .flatMap((entry, index) => (entryMeta(entry)?.pin ? [index + 1] : [])),
+  );
+}
+
+/** Build a state recorder that persists distillation settlement status into `memoryDb`. */
+export function createSettledMarker(
+  memoryDb: MemoryDb,
+  stateKey: string,
+): (outcome: DistillOutcome) => DistillOutcome {
+  return (outcome: DistillOutcome): DistillOutcome => {
+    memoryDb.setState(
+      stateKey,
+      JSON.stringify({ at: Date.now(), status: outcome.status, action: outcome.action, reason: outcome.reason }),
+    );
+    return outcome;
+  };
+}
+
+/** Verify the bot exists, has the memory plugin enabled, and permits automatic review distillation. */
+export function resolveDistillBot(
+  deps: DistillDeps,
+  botId: string,
+): { bot: BotConfig; reviewModel: ModelRef | null } | { skipped: DistillOutcome } {
+  const bot = deps.store.getBot(botId);
+  if (!bot) return { skipped: { status: 'skipped', reason: 'missing_bot' } };
+
+  if (!resolvePluginIds({ bot, known: PLUGIN_META }).includes('memory')) {
+    return { skipped: { status: 'skipped', reason: 'plugin_disabled' } };
+  }
+
+  const config = resolveMemoryConfig(bot);
+  if (config.autoReview !== 'review' && config.autoReview !== 'both') {
+    return { skipped: { status: 'skipped', reason: 'auto_review_off' } };
+  }
+
+  return { bot, reviewModel: config.reviewModel };
+}
+
+/** Resolve the chat model used for background memory distillation. */
+export function resolveReviewChatModel(
+  models: ModelManager,
+  bot: BotConfig,
+  reviewModel: ModelRef | null,
+): Model<Api> | undefined {
+  const ref = reviewModel ?? bot.model ?? models.defaultModelRef();
+  return models.findModel(ref);
+}
+
+function assistantResponseText(message: AssistantMessage): string {
+  return message.content
+    .flatMap((part) => (part.type === 'text' ? [part.text] : []))
+    .join('\n')
+    .trim();
+}
+
+/** Invoke the distillation review model once and normalize abort/error outcomes. */
+export async function invokeDistillModel(input: {
+  models: ModelManager;
+  model: Model<Api>;
+  messages: Message[];
+  signal?: AbortSignal;
+  logContext: string;
+}): Promise<{ rawText: string } | { settled: boolean; outcome: DistillOutcome }> {
+  const thinking = clampThinkingLevel(input.model, 'off');
+  const response = await input.models.models.completeSimple(
+    input.model,
+    { messages: input.messages },
+    {
+      cacheRetention: 'none',
+      maxTokens: DISTILL_MAX_OUTPUT_TOKENS,
+      signal: input.signal,
+      ...(thinking === 'off' ? {} : { reasoning: thinking }),
+    },
+  );
+
+  if (input.signal?.aborted) {
+    return { settled: false, outcome: { status: 'skipped', reason: 'aborted' } };
+  }
+  if (response.stopReason === 'error' || response.stopReason === 'aborted') {
+    log.warn(
+      `${input.logContext} model call ended with ${response.stopReason}${
+        response.errorMessage ? `: ${response.errorMessage}` : ''
+      }`,
+    );
+    return { settled: true, outcome: { status: 'skipped', reason: `model_${response.stopReason}` } };
+  }
+
+  return { rawText: assistantResponseText(response) };
+}
+
+/** Deduplicate concurrent in-flight distillation runs sharing the same idempotency key. */
+export function runSingleFlightDistill(
+  inFlight: Map<string, Promise<DistillOutcome>>,
+  key: string,
+  runner: () => Promise<DistillOutcome>,
+): Promise<DistillOutcome> {
+  const existing = inFlight.get(key);
+  if (existing) return existing;
+  const run = runner().finally(() => {
+    if (inFlight.get(key) === run) inFlight.delete(key);
+  });
+  inFlight.set(key, run);
+  return run;
+}
+
+/** Build a durable background distillation task definition (`app.memory.distill*`). */
+export function defineDistillTask<TInput>(options: {
+  name: string;
+  run: (input: TInput, ctx: Context, signal: AbortSignal) => Promise<DistillOutcome>;
+  errorMessage: (input: TInput) => string;
+}) {
+  return defineTask<TInput, { phase: 'distill' }, DistillOutcome, object>({
+    name: options.name,
+    version: 1,
+    initial: () => ({ phase: 'distill' }),
+    phases: {
+      distill: async (task, runtime, ctx) => {
+        let result: DistillOutcome;
+        try {
+          result = await options.run(task.input, ctx, runtime.signal);
+        } catch (error) {
+          if (runtime.signal.aborted) return;
+          log.warn(options.errorMessage(task.input), error);
+          result = { status: 'skipped', reason: 'exception' };
+        }
+        if (runtime.signal.aborted) return;
+
+        await runtime.commit(
+          () => ({ status: 'terminal', outcome: { status: 'completed', result } }),
+          ctx,
+        );
+      },
+    },
+    abort: async (_task, runtime, ctx) => {
+      await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'aborted' } }), ctx);
+    },
+  });
+}
