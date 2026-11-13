@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { BoardTask, BotConfig } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
+import { StatusBadge } from '../../ui/StatusBadge';
 import { InspectorSection } from './InspectorSection';
 
 export interface CollaborationsSectionProps {
@@ -49,47 +50,6 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
     () => collaborationTasks.filter((t) => t.status !== 'running' && t.status !== 'queued'),
     [collaborationTasks],
   );
-
-  const getStatusBadge = (status: BoardTask['status']) => {
-    switch (status) {
-      case 'running':
-        return (
-          <span className="flex items-center gap-1 text-[10.5px] text-blue-600 bg-blue-50 border border-blue-200/60 px-2 py-0.5 rounded-full font-medium whitespace-nowrap shrink-0">
-            <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse shrink-0" />
-            <span>执行中</span>
-          </span>
-        );
-      case 'queued':
-        return (
-          <span className="flex items-center gap-1 text-[10.5px] text-amber-600 bg-amber-50 border border-amber-200/60 px-2 py-0.5 rounded-full font-medium whitespace-nowrap shrink-0">
-            <Clock className="w-3 h-3 shrink-0" />
-            <span>排队中</span>
-          </span>
-        );
-      case 'completed':
-        return (
-          <span className="flex items-center gap-1 text-[10.5px] text-emerald-600 bg-emerald-50 border border-emerald-200/60 px-2 py-0.5 rounded-full font-medium whitespace-nowrap shrink-0">
-            <CheckCircle2 className="w-3 h-3 shrink-0" />
-            <span>已完成</span>
-          </span>
-        );
-      case 'failed':
-      case 'timeout':
-        return (
-          <span className="flex items-center gap-1 text-[10.5px] text-rose-600 bg-rose-50 border border-rose-200/60 px-2 py-0.5 rounded-full font-medium whitespace-nowrap shrink-0">
-            <AlertCircle className="w-3 h-3 shrink-0" />
-            <span>失败</span>
-          </span>
-        );
-      case 'cancelled':
-      default:
-        return (
-          <span className="flex items-center gap-1 text-[10.5px] text-zinc-500 bg-zinc-100 px-2 py-0.5 rounded-full font-medium whitespace-nowrap shrink-0">
-            已取消
-          </span>
-        );
-    }
-  };
 
   const formatRelativeTime = (ts?: number) => {
     if (!ts) return '';
@@ -138,7 +98,7 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
       return (
         <div className="text-[10.5px] text-zinc-400 italic bg-zinc-50/50 p-1.5 rounded-lg border border-zinc-100 flex items-center gap-1.5">
           <Activity className="w-3 h-3 text-blue-500 shrink-0 animate-pulse" />
-          <span className="min-w-0 flex-1 break-words">智能体协同执行中…</span>
+          <span className="min-w-0 flex-1 break-words">正在协作处理中…</span>
         </div>
       );
     }
@@ -184,7 +144,7 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
           <h5 className="text-xs font-medium text-zinc-900 leading-snug line-clamp-2 group-hover:text-emerald-700 transition-colors">
             {task.title}
           </h5>
-          <div className="shrink-0">{getStatusBadge(task.status)}</div>
+          <div className="shrink-0"><StatusBadge status={task.status} /></div>
         </div>
 
         {/* 智能体协作流向 (A ➔ B) */}
@@ -224,8 +184,8 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
     <InspectorSection
       id="collaborations"
       icon={ArrowLeftRight}
-      title="智能体协作 (Collaborations)"
-      subtitle={`${activeBot ? activeBot.name + ' 参与的' : ''}跨 Bot 派发与流转`}
+      title="智能体协作"
+      subtitle={`${activeBot ? activeBot.name + ' 参与的' : ''}跨智能体任务流转`}
       badge={
         activeTasks.length > 0 ? (
           <span className="px-1.5 py-0.5 rounded-full text-[9.5px] font-medium bg-blue-100 text-blue-800 border border-blue-200 whitespace-nowrap shrink-0">
@@ -248,9 +208,9 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
         ) : (
           <div className="py-4 px-2 flex flex-col items-center justify-center text-center rounded-xl bg-zinc-50/50 border border-dashed border-zinc-200/70">
             <Sparkles className="w-5 h-5 text-zinc-300 mb-1" />
-            <p className="text-xs text-zinc-500 font-medium">当前无进行中的跨 Bot 协作</p>
+            <p className="text-xs text-zinc-500 font-medium">当前没有进行中的协作任务</p>
             <p className="text-[10.5px] text-zinc-400 mt-0.5 max-w-[210px]">
-              当智能体之间互相派发任务时，流转与协同卡片将在此处追踪。
+              当智能体之间互相派发任务时，协作进度会显示在这里。
             </p>
           </div>
         )}

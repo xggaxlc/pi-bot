@@ -136,7 +136,7 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
             <div className="flex items-center justify-between text-[11px]">
               <span className="flex items-center gap-1 text-zinc-600 font-medium">
                 <BookOpen className="size-3 text-zinc-400" />
-                <span>Bot 长期记忆 (L1)</span>
+                <span>长期记忆</span>
               </span>
               <span className="inline-flex items-center gap-1 font-mono text-zinc-700 text-[10.5px] tabular-nums">
                 {memoryLoading && !memory ? (
@@ -167,7 +167,7 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
                 {entriesCount > 0 ? `已记录 ${entriesCount} 条事实条目` : '暂无事实条目 · 点击添加'}
               </span>
               <span>
-                {topicsCount > 0 ? `L3 主题 ${topicsCount} 篇 · 点击管理` : '点击查看 / 整理'}
+                {topicsCount > 0 ? `记忆主题 ${topicsCount} 篇 · 点击管理` : '点击查看 / 整理'}
               </span>
             </div>
           </button>
@@ -177,7 +177,7 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
             <div className="flex items-center justify-between text-[11px]">
               <span className="flex items-center gap-1 text-zinc-600 font-medium">
                 <Sparkles className="size-3 text-zinc-400" />
-                <span>已加载技能 (Skills)</span>
+                <span>可用技能</span>
               </span>
               <div className="flex items-center gap-1.5 text-[10.5px] font-mono tabular-nums">
                 <span className="text-indigo-600 bg-indigo-50 px-1.5 py-0.5 rounded font-medium">
