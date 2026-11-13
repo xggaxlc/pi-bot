@@ -459,14 +459,14 @@ test('失败信息能指到源文件:行号（红了要能直接去删，不用�
   const picture = report('合成副本里的重复：', disallowed(readSnapshots(dir)));
   assert.match(picture, /test\/__snapshots__\/prompts\/assistant-dm\.txt:\d+/, picture);
 
-  // 共用常量那一条：原文只在常量定义里写一次，description 是 `${SKILL_SAVE_HINT}` 拼出来的 ——
-  // 这正是它进允许名单的理由（K-d §4），所以这里顺带把「还在共用同一个常量」也锁住。
+  // 共用常量那一条：原文只在常量定义里写一次，description 由 `prompts/tools/skill_save.md` 的 `{{hint}}` 代入
+  // `SKILL_SAVE_HINT` 拼出来 —— 这正是它进允许名单的理由（K-d §4），所以这里顺带把「还在共用同一个常量」也锁住。
   const hint = sourceHits(ALLOWED[0].text).join('\n');
   assert.match(hint, /src\/domain\/skills-index\.ts:\d+/, hint);
   const skillsPlugin = fs.readFileSync(path.join(REPO_ROOT, 'src/plugins/skills.ts'), 'utf-8');
   assert.match(
     skillsPlugin,
-    /\$\{SKILL_SAVE_HINT\}/,
+    /renderPrompt\('tools\/skill_save', \{ hint: SKILL_SAVE_HINT \}\)/,
     'skill_save 的描述不再用 SKILL_SAVE_HINT 拼了：允许名单里那条的理由要跟着重写',
   );
 });

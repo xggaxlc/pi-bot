@@ -109,8 +109,7 @@ export function createBotCommPlugin(services: PluginServices) {
   const stopAllWork = defineTool({
     name: 'stop_all_work',
     // 中文比英文紧凑：五条边界（含下游 / 只在主会话 / 不停定时 / 不停别人的 / 不可撤销）都留在这 90 字里。
-    description:
-      '停掉本 Bot 发起的全部工单与分身，含它们的下游。只在主会话、用户要求全部停止时用；不停定时任务，不停别人派来的，不可撤销。',
+    description: renderPrompt('tools/stop_all_work'),
     parameters: obj({ reason: opt(str({ description: '可选，记下来的停止原因。' })) }),
     execute: async (rawArgs, api, _ctx) => {
       const args = rawArgs as { reason?: string };

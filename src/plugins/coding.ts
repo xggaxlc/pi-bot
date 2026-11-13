@@ -2,6 +2,7 @@ import path from 'node:path';
 import { createEditTool, createReadTool, createWriteTool } from '@earendil-works/pi-durable/tools';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { arr, num, obj, opt, str } from '@earendil-works/pi-schema';
+import { renderPrompt } from '../prompts/render.js';
 
 /**
  * File tools. Path containment is *not* checked here: every call goes through the `security`
@@ -17,7 +18,7 @@ const upstreamRead = createReadTool();
 export const readTool: typeof upstreamRead = {
   ...upstreamRead,
   // 说清干什么 + 什么时候不用；截断口径（2000 行 / 50KB）与续读方式见参数。
-  description: '读一个文件的内容（文本或图片）。不要用它改文件，也不要拿它列目录；读不完就用 offset 续读。',
+  description: renderPrompt('tools/read'),
   parameters: obj(
     {
       path: str({ description: '文件路径，相对工作目录或绝对路径。' }),
@@ -32,7 +33,7 @@ const upstreamWrite = createWriteTool();
 
 export const writeTool: typeof upstreamWrite = {
   ...upstreamWrite,
-  description: '写一个文件：不存在就创建，存在就整篇覆盖，父目录自动建。只改几行用 edit。',
+  description: renderPrompt('tools/write'),
   parameters: obj(
     {
       path: str({ description: '文件路径，相对工作目录或绝对路径。' }),
@@ -47,7 +48,7 @@ const upstreamEdit = createEditTool();
 export const editTool: typeof upstreamEdit = {
   ...upstreamEdit,
   // 规格 §2.4 定的 46 字。
-  description: '用精确替换改一个文件。两处改动碰在一起时合成一次替换，不要交叠。路径和每处替换的约束见参数。',
+  description: renderPrompt('tools/edit'),
   parameters: obj(
     {
       path: str({ description: '要改的文件路径，相对工作目录或绝对路径。' }),
@@ -73,7 +74,7 @@ interface ListArgs {
 
 const listDir = defineTool({
   name: 'list_dir',
-  description: '列一个目录下的文件与目录（跳过 node_modules、.git）。看单个文件的内容用 read。',
+  description: renderPrompt('tools/list_dir'),
   parameters: obj({
     path: opt(str({ description: '目录路径，相对工作目录，默认当前目录。' })),
     depth: opt(str({ description: '递归层数 1–3，默认 1。' })),
