@@ -415,14 +415,15 @@ type Waitable = {
   abort: (ctx: import('@earendil-works/chord').Context) => Promise<'aborted' | 'already_placed' | 'settled'>;
 };
 
-/** 等这一提交结算，墙钟从 `startedAt` 算（下限 1ms）。**函数体没动**：G3b 的 `app.work` 相位经注入端口调这一份。 */
+/** 等这一提交结算，墙钟从 `startedAt` 算（下限 1ms）。G3b 的 `app.work` 相位经注入端口调这一份。 */
 export async function waitBounded(
   submission: Waitable,
-  runtime: { setTimer: (fn: () => void, ms: number) => () => void; now: () => number },
+  runtime: { setTimer: (fn: () => void, ms: number) => () => void; now?: () => number },
   ctx: import('@earendil-works/chord').Context,
   startedAt: number,
   timeoutMs: number,
 ): Promise<{ timedOut: boolean; settled?: SettledSubmissionRecord }> {
-  const remaining = Math.max(1, timeoutMs - (Date.now() - startedAt));
+  const nowMs = runtime.now?.() ?? Date.now();
+  const remaining = Math.max(1, timeoutMs - (nowMs - startedAt));
   return waitSubmissionBounded(submission, runtime, ctx, remaining);
 }

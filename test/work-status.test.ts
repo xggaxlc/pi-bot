@@ -595,3 +595,55 @@ test('markStarted：续跑真流程（failed→running 清列 → createTask 回
     'markStarted 自己不再写事件',
   );
 });
+
+test('多轮续跑：running→failed / running→completed 按 resume_round 区分 event_key，不撞唯一约束', () => {
+  const db = freshDb();
+  seed(db, { kind: 'assignment', status: 'running', resume_round: 0 });
+
+  const fail0 = applyWorkStatus(db, {
+    workId: 'w1',
+    from: 'running',
+    to: 'failed',
+    now: T0 + 1_000,
+    error: 'reached turn limit',
+    failureReason: 'turn_limit',
+  });
+  assert.equal(fail0.applied, true);
+  assert.equal(fail0.event!.eventKey, 'terminal:failed');
+
+  const cont1 = applyWorkStatus(db, { workId: 'w1', from: 'failed', to: 'running', now: T0 + 2_000 });
+  assert.equal(cont1.applied, true);
+  assert.equal(cont1.event!.eventKey, 'continue:1');
+
+  const fail1 = applyWorkStatus(db, {
+    workId: 'w1',
+    from: 'running',
+    to: 'failed',
+    now: T0 + 3_000,
+    error: 'reached turn limit again',
+    failureReason: 'turn_limit',
+  });
+  assert.equal(fail1.applied, true);
+  assert.equal(fail1.event!.eventKey, 'terminal:failed:1');
+
+  const cont2 = applyWorkStatus(db, { workId: 'w1', from: 'failed', to: 'running', now: T0 + 4_000 });
+  assert.equal(cont2.applied, true);
+  assert.equal(cont2.event!.eventKey, 'continue:2');
+
+  const done2 = applyWorkStatus(db, {
+    workId: 'w1',
+    from: 'running',
+    to: 'completed',
+    now: T0 + 5_000,
+    result: '最终完成',
+  });
+  assert.equal(done2.applied, true);
+  assert.equal(done2.event!.eventKey, 'terminal:completed:2');
+
+  assert.deepEqual(
+    eventsOf(db).map((event) => event.event_key),
+    ['terminal:failed', 'continue:1', 'terminal:failed:1', 'continue:2', 'terminal:completed:2'],
+  );
+  assert.equal(rowOf(db).status, 'completed');
+  assert.equal(rowOf(db).resume_round, 2);
+});

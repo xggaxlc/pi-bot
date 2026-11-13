@@ -9,14 +9,13 @@
  * 1. {@link workKindPolicy}：`assignment` / `subagent` / `routine_run` 的**四行差异**（执行会话身份、回执目标、
  *    能不能续用、能不能再开分身）。三种工作项共用一个 `app.work` durable 任务，差异全在这张表里——把它抄进
  *    相位代码就等于又写了三个状态机，M1 那个「三个执行状态机重复」又要长回来。
- * 2. {@link routineClock}：定时运行的墙钟。**只转调** `scheduledRunClock()`（`scheduler.ts`，S-c 的落盘时钟），
- *    一行算术都不许在这里重写——重启后按真实起始算剩余、旧 checkpoint 只补写一次、过点不补跑，这三条全在
- *    那一份实现里（`test/routine-timeout-restart.test.ts` 锁着）。
+ * 2. {@link routineClock}：定时运行的墙钟。**只转调** {@link scheduledRunClock}（从 `scheduler.ts` 迁入本模块以
+ *    消除循环依赖）：一行算术都不许重写——重启后按真实起始算剩余、旧 checkpoint 只补写一次、过点不补跑，
+ *    这三条全在那一份实现里（`test/routine-timeout-restart.test.ts` 锁着）。
  *
  * **等待不在本文件**：`await` 相位用 `runtime.sleepUntil(now + 切片, checkpoint)` 切片（5 秒），禁止把
  * `defineRunTask` 里 `setTimer` 赛跑那段搬进新任务——那是「重启续满一个窗」的唯一来源。
  */
-import { scheduledRunClock } from './scheduler.js';
 import type { WorkItemKind } from './work-items-map.js';
 
 /** `work_items.kind`（七值 `status` 之外的三种工作项）。 */
@@ -103,6 +102,36 @@ export function workKindPolicy(kind: WorkKind): WorkKindPolicy {
     throw new Error(`work-kind: 未知的 kind ${String(kind)}（只有 ${WORK_KINDS.join(' / ')}）`);
   }
   return policy;
+}
+
+/**
+ * 一条定时运行还剩多少墙钟（S-c）——按**落盘的起始时刻**算，不再靠一个随进程消失的计时器。
+ *
+ * - `startedAt` 的来源，从可信到兜底：参数里的 `checkpoint.startedAt` → 库里这一行的 `startedAt`（`fallbackStartedAt`，
+ *   本项发布之前就开着的运行靠它拿到**真实起始时刻**，而不是重启时刻）→ `now`（行也没了，只能重新满窗）。
+ * - `stamped: true` = 这份 checkpoint 没有 `startedAt` / `deadlineAt`。调用方必须先把返回的 `startedAt` / `deadlineAt`
+ *   commit 掉再进入等待，而且**只写这一次**：补写第二次就等于每次重启都续一轮，正是本项要修的 bug。
+ * - `timeoutMs` 是硬上限：`deadlineAt` 比 `startedAt + timeoutMs` 还远（脏数据 / 手改过的库）时按后者算。
+ * - 时钟回拨把 `startedAt` 留在未来时，已用时间按 0 算（`remainingMs` 封顶 `timeoutMs`），不会因为时钟倒退把墙钟拉长。
+ * - 已经过点：`remainingMs === 0`，调用方直接按超时收尾——不补跑、不重新 `submit`。
+ */
+export function scheduledRunClock(
+  checkpoint: { startedAt?: number; deadlineAt?: number },
+  timeoutMs: number,
+  now: number,
+  fallbackStartedAt?: number,
+): { startedAt: number; deadlineAt: number; remainingMs: number; stamped: boolean } {
+  const hasStart = typeof checkpoint.startedAt === 'number' && Number.isFinite(checkpoint.startedAt);
+  const fallback =
+    typeof fallbackStartedAt === 'number' && Number.isFinite(fallbackStartedAt) && fallbackStartedAt > 0
+      ? fallbackStartedAt
+      : now;
+  const startedAt = hasStart ? checkpoint.startedAt! : fallback;
+  const ceiling = startedAt + timeoutMs;
+  const hasDeadline = typeof checkpoint.deadlineAt === 'number' && Number.isFinite(checkpoint.deadlineAt);
+  const deadlineAt = hasDeadline ? Math.min(checkpoint.deadlineAt!, ceiling) : ceiling;
+  const remainingMs = Math.min(Math.max(deadlineAt - now, 0), timeoutMs);
+  return { startedAt, deadlineAt, remainingMs, stamped: !hasStart || !hasDeadline };
 }
 
 /** `scheduledRunClock()` 的返回形状（`ReturnType` 取，别在这里重写一份字段表）。 */

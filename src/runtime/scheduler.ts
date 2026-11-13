@@ -40,7 +40,10 @@ import type {
 } from './routine-service.js';
 import { settleRoutine, type RoutineSettleInput, type RoutineSettleResult } from './routine-settle.js';
 import { RoutineTaskDefinition, type RoutineTask } from './routine-task.js';
+import { scheduledRunClock } from './work-kind.js';
 import { renderRoutineExecutionPrompt, type WorkTask } from './work-task.js';
+
+export { scheduledRunClock };
 
 // 投递半边在 S-h 第一刀搬去了 `routine-delivery.ts`（规格 §4 的第 1 步）。这三个名字是它的公开面，
 // **在这里再导出**：`platform.ts` 与既有测试都还从 `scheduler.js` 取，签名与取值不变。
@@ -107,36 +110,6 @@ type ScheduledRunCheckpoint =
 /** `timeoutMin` 的毫秒版，下限 1 分钟——`run` 相位一直用这个式子。 */
 export function runTimeoutMs(timeoutMin: number): number {
   return Math.max(1, timeoutMin) * 60_000;
-}
-
-/**
- * 一条 `app.scheduled_run` 还剩多少墙钟（S-c）——按**落盘的起始时刻**算，不再靠一个随进程消失的计时器。
- *
- * - `startedAt` 的来源，从可信到兜底：参数里的 `checkpoint.startedAt` → 库里这一行的 `startedAt`（`fallbackStartedAt`，
- *   本项发布之前就开着的运行靠它拿到**真实起始时刻**，而不是重启时刻）→ `now`（行也没了，只能重新满窗）。
- * - `stamped: true` = 这份 checkpoint 没有 `startedAt` / `deadlineAt`。调用方必须先把返回的 `startedAt` / `deadlineAt`
- *   commit 掉再进入等待，而且**只写这一次**：补写第二次就等于每次重启都续一轮，正是本项要修的 bug。
- * - `timeoutMs` 是硬上限：`deadlineAt` 比 `startedAt + timeoutMs` 还远（脏数据 / 手改过的库）时按后者算。
- * - 时钟回拨把 `startedAt` 留在未来时，已用时间按 0 算（`remainingMs` 封顶 `timeoutMs`），不会因为时钟倒退把墙钟拉长。
- * - 已经过点：`remainingMs === 0`，调用方直接按超时收尾——不补跑、不重新 `submit`。
- */
-export function scheduledRunClock(
-  checkpoint: { startedAt?: number; deadlineAt?: number },
-  timeoutMs: number,
-  now: number,
-  fallbackStartedAt?: number,
-): { startedAt: number; deadlineAt: number; remainingMs: number; stamped: boolean } {
-  const hasStart = typeof checkpoint.startedAt === 'number' && Number.isFinite(checkpoint.startedAt);
-  const fallback =
-    typeof fallbackStartedAt === 'number' && Number.isFinite(fallbackStartedAt) && fallbackStartedAt > 0
-      ? fallbackStartedAt
-      : now;
-  const startedAt = hasStart ? checkpoint.startedAt! : fallback;
-  const ceiling = startedAt + timeoutMs;
-  const hasDeadline = typeof checkpoint.deadlineAt === 'number' && Number.isFinite(checkpoint.deadlineAt);
-  const deadlineAt = hasDeadline ? Math.min(checkpoint.deadlineAt!, ceiling) : ceiling;
-  const remainingMs = Math.min(Math.max(deadlineAt - now, 0), timeoutMs);
-  return { startedAt, deadlineAt, remainingMs, stamped: !hasStart || !hasDeadline };
 }
 
 export type ScheduledRunTask = Task<

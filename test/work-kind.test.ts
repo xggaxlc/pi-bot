@@ -100,12 +100,21 @@ test('routineClock() 与 scheduledRunClock() 对同一输入逐字段相等（�
   assert.equal(late.remainingMs, 0, '过点不再等：调用方直接按超时收尾');
 });
 
-test('work-kind.ts 里没有第二份时钟算术，也没有 setTimer / sleepUntil', () => {
+test('work-kind.ts 拥有 scheduledRunClock 且不反向依赖 scheduler.ts，也没有 setTimer / sleepUntil', () => {
   const source = fs.readFileSync(new URL('../src/runtime/work-kind.ts', import.meta.url), 'utf8');
   const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-  assert.match(code, /import \{ scheduledRunClock \} from '\.\/scheduler\.js'/, '时钟只从 scheduler.js 来');
+  assert.equal(code.includes('./scheduler.js'), false, 'work-kind.ts 不再反向依赖 scheduler.ts');
+  assert.match(code, /export function scheduledRunClock\(/, 'work-kind.ts 拥有 scheduledRunClock');
   assert.match(code, /return scheduledRunClock\(/, 'routineClock 只是转调');
-  for (const banned of ['60_000', 'Math.min', 'Math.max', 'setTimer', 'sleepUntil']) {
+  for (const banned of ['60_000', 'setTimer', 'sleepUntil']) {
     assert.equal(code.includes(banned), false, `work-kind.ts 不该出现 ${banned}`);
   }
+
+  const schedulerSource = fs.readFileSync(new URL('../src/runtime/scheduler.ts', import.meta.url), 'utf8');
+  const schedulerCode = schedulerSource.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  assert.match(
+    schedulerCode,
+    /import\s*\{[^}]*\bscheduledRunClock\b[^}]*\}\s*from\s*'\.\/work-kind\.js'/,
+    'scheduler.ts 从 work-kind.js 导入 scheduledRunClock',
+  );
 });

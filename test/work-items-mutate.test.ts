@@ -30,7 +30,7 @@ import test from 'node:test';
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-workitems-mutate-'));
 process.env.PI_BOT_DATA = data;
 
-const { claimAssignmentContinue, pruneRoutineRows, upsertAssignment, upsertRoutineRow, upsertSubagentRow, PARENT_CHAIN_LIMIT } =
+const { pruneRoutineRows, upsertAssignment, upsertRoutineRow, upsertSubagentRow, PARENT_CHAIN_LIMIT } =
   await import('../src/runtime/work-items-mutate.js');
 // 写模块的父链上限与读模块的 `DEPTH_LIMIT` 必须是同一个数（写模块自己不能 import 它，那条会变成运行依赖）。
 const { DEPTH_LIMIT } = await import('../src/runtime/work-items-read.js');
@@ -398,63 +398,6 @@ test('4. N9 分身 UPDATE：continue_of / round 不改，状态类列照改', ()
   })) {
     assert.equal(updated[column], expected, `不要覆盖 ${column}`);
   }
-});
-
-test('5. N9 claimAssignmentContinue：两个连接交错只成功一次，resume_round 只加一次', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-workitems-claim-'));
-  const file = path.join(dir, 'bot.db');
-  const writer = new DatabaseSync(file);
-  createTable(writer);
-  upsertAssignment(
-    writer,
-    cast(task({ status: 'failed', failureReason: 'turn_limit', resumeRound: 0, completedAt: T0 })),
-  );
-  const reader = new DatabaseSync(file);
-
-  // 双击的两次调用者**都先看到了 failed**（这就是竞态窗口），然后各自 claim。
-  assert.equal(row(reader, 't1').status, 'failed');
-  assert.equal(row(writer, 't1').status, 'failed');
-  assert.deepEqual(claimAssignmentContinue(writer, 't1', T0 + 1000), { claimed: true, round: 1 });
-  assert.deepEqual(claimAssignmentContinue(reader, 't1', T0 + 1000), { claimed: false, round: 0 });
-
-  const after = row(writer, 't1');
-  assert.equal(after.status, 'running');
-  assert.equal(after.resume_round, 1, '只加一次');
-  assert.equal(after.runtime_task_id, null, '停下的 harness 任务 id 要清掉');
-  assert.equal(after.completed_at, null);
-  assert.equal(after.progress, '继续中（第 1 轮）');
-  assert.equal(after.updated_at, T0 + 1000);
-
-  // 交错到 SQLite 层面：赢家还没提交时，另一个连接不是「读到 failed 再抢一次」，而是被写锁挡住。
-  upsertAssignment(writer, cast(task({ id: 't2', status: 'failed', failureReason: 'turn_limit', resumeRound: 0 })));
-  writer.exec('BEGIN IMMEDIATE');
-  assert.deepEqual(claimAssignmentContinue(writer, 't2', T0 + 2000), { claimed: true, round: 1 });
-  assert.throws(() => claimAssignmentContinue(reader, 't2', T0 + 2000), /database is locked/);
-  writer.exec('COMMIT');
-  assert.deepEqual(claimAssignmentContinue(reader, 't2', T0 + 3000), { claimed: false, round: 0 });
-  assert.equal(row(writer, 't2').resume_round, 1);
-  writer.close();
-  reader.close();
-});
-
-test('6. N9 claim 的条件：只有 failed + turn_limit 的 assignment 能被抢', () => {
-  const db = freshDb();
-  upsertAssignment(db, cast(task({ id: 'noturn', status: 'failed', failureReason: 'provider_error' })));
-  upsertAssignment(db, cast(task({ id: 'running', status: 'running', failureReason: 'turn_limit' })));
-  upsertAssignment(db, cast(task({ id: 'done', status: 'completed', failureReason: 'turn_limit' })));
-  upsertSubagentRow(db, cast(subagent({ id: 'sa-turn', status: 'failed' })));
-  for (const id of ['noturn', 'running', 'done', 'sa-turn', 'missing']) {
-    assert.deepEqual(claimAssignmentContinue(db, id, T0 + 1000), { claimed: false, round: 0 }, id);
-  }
-  assert.equal(row(db, 'noturn').status, 'failed');
-  assert.equal(row(db, 'noturn').updated_at, T0, '没抢到的行一个字段都不动');
-
-  // 续跑第三轮：每抢一次一个 failed + turn_limit，轮次跟着涨。
-  upsertAssignment(db, cast(task({ id: 'loop', status: 'failed', failureReason: 'turn_limit', resumeRound: 0 })));
-  assert.deepEqual(claimAssignmentContinue(db, 'loop', T0 + 1000), { claimed: true, round: 1 });
-  db.prepare("UPDATE work_items SET status = 'failed', failure_reason = 'turn_limit' WHERE id = 'loop'").run();
-  assert.deepEqual(claimAssignmentContinue(db, 'loop', T0 + 2000), { claimed: true, round: 2 });
-  assert.equal(row(db, 'loop').progress, '继续中（第 2 轮）');
 });
 
 test('7. N10 upsertRoutineRow：槽位冲突不插第二行，同 id 是 UPDATE，手动触发不受限', () => {

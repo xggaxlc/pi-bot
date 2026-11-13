@@ -9,18 +9,12 @@
  * - 终态只有 `deps.apply` 一条写口；回执只走 `deps.delivery.*`。
  */
 import type { Context } from '@earendil-works/chord/context';
-import type { EntryId, SettledSubmissionRecord, SubmissionRecord } from '@earendil-works/pi-durable';
+import type { SettledSubmissionRecord } from '@earendil-works/pi-durable';
 import { createLogger } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
 import { waitBounded as waitBoundedOfWorkOrder } from './assignment.js';
 import { conversationIdOf } from './ids.js';
-import { readRoutineCompletion, type RoutineCompletion } from './routine-outcome.js';
-import {
-  readFirstAssistantAnswer,
-  readSessionAnswer,
-  readSessionProviderError,
-  sessionBusy,
-} from './session-probe.js';
+import { readSessionAnswer, readSessionProviderError, sessionBusy } from './session-probe.js';
 import { waitBounded as waitBoundedOfSubagent } from './subagent.js';
 import {
   MODEL_ERROR_REASON,
@@ -31,7 +25,14 @@ import {
   parseTurnLimitTurns,
 } from './turn-limit.js';
 import { assignRequestId, subagentSpecRequestId, taskContinueRequestId } from './work-ids.js';
-import { routineClock, workKindPolicy } from './work-kind.js';
+import { workKindPolicy } from './work-kind.js';
+import {
+  awaitPhase,
+  openRoutine,
+  renderRoutineExecutionPrompt,
+  routineExecRequestId,
+  type AwaitCheckpoint,
+} from './work-phase-routine.js';
 import type {
   WorkDelivery,
   WorkLedgerOutcome,
@@ -44,6 +45,8 @@ import type {
   WorkTaskInput,
   WorkTerminalStatus,
 } from './work-task.js';
+
+export { awaitPhase, renderRoutineExecutionPrompt, routineExecRequestId, type AwaitCheckpoint };
 
 const log = createLogger('work');
 
@@ -66,9 +69,6 @@ export type ReportCheckpoint = Omit<Extract<WorkTaskCheckpoint, { phase: 'report
 /** `run` / `drain` 的 checkpoint：两者的字段完全一样。 */
 export type RunCheckpoint = Extract<WorkTaskCheckpoint, { phase: 'run' | 'drain' }>;
 
-/** `await` 相位的 checkpoint（仅 `routine_run` 使用）。 */
-export type AwaitCheckpoint = Extract<WorkTaskCheckpoint, { phase: 'await' }>;
-
 /** 相位执行器所需的注入环境（由 `defineWorkTask` 构造）。 */
 export interface WorkPhaseEnv {
   deps: WorkTaskDeps;
@@ -81,30 +81,14 @@ export interface WorkPhaseEnv {
   ) => Promise<void>;
 }
 
-/** `routine_run` 的七个必填字段（其它 kind 缺它们不是错，本 kind 缺就是）。 */
-interface RoutineFields {
-  botId: string;
-  scheduleId: string;
-  runId: string;
-  prompt: string;
-  scheduleSummary: string;
-  timezone: string;
-  trigger: 'scheduled' | 'manual';
-}
-
 /** `timeoutMin` 的毫秒版，与 `scheduler.runTimeoutMs()` 同一个式子（下限 1 分钟）。 */
-function timeoutMsOf(timeoutMin: number): number {
+export function timeoutMsOf(timeoutMin: number): number {
   return Math.max(1, timeoutMin) * 60_000;
 }
 
 /** 超时收尾的错误文案：与 `defineRunTask` 的收尾逐字一致。 */
 export function timeoutTextOf(timeoutMin: number): string {
   return `超过单任务墙钟上限（${timeoutMin} 分钟）`;
-}
-
-/** 执行提示的 requestId：与 `defineRunTask` 逐字一致，重放不产生第二条。 */
-export function routineExecRequestId(runId: string): string {
-  return `sched-exec:${runId}`;
 }
 
 /** 行上的 inbound 卡（display-only）：requestId 与 `assignment.ts` 逐字一致，重放不插第二条。 */
@@ -121,22 +105,6 @@ export function requireText(input: WorkTaskInput, key: keyof WorkTaskInput): str
     throw new Error(`app.work：${String(input.kind)} 的 input 缺少 ${String(key)}`);
   }
   return value;
-}
-
-function routineFieldsOf(input: WorkTaskInput): RoutineFields {
-  const trigger = input.trigger;
-  if (trigger !== 'scheduled' && trigger !== 'manual') {
-    throw new Error(`app.work：routine_run 的 input 缺少 trigger（scheduled / manual）`);
-  }
-  return {
-    botId: requireText(input, 'botId'),
-    scheduleId: requireText(input, 'scheduleId'),
-    runId: requireText(input, 'runId'),
-    prompt: requireText(input, 'prompt'),
-    scheduleSummary: requireText(input, 'scheduleSummary'),
-    timezone: requireText(input, 'timezone'),
-    trigger,
-  };
 }
 
 /** 只把真有的字段写进去：checkpoint / delivery 里不出现 `undefined`（落盘与 `deepEqual` 都干净）。 */
@@ -216,96 +184,12 @@ async function settleCarryOf(
   return { failureReason: UNKNOWN_REASON };
 }
 
-/**
- * 定时运行 / 检查执行提示（`prompts/events/routine.md`）。
- *
- * `watch` 的检查与主运行共用同一个渲染函数，确保提示词语义一致。
- */
-export function renderRoutineExecutionPrompt(
-  input: { title: string; prompt: string; timezone: string; scheduleSummary: string; trigger: 'scheduled' | 'manual' },
-  at: number,
-): string {
-  const triggerLabel =
-    input.trigger === 'manual'
-      ? renderPrompt('events/routine-trigger-manual')
-      : renderPrompt('events/routine-trigger-scheduled', { routine: { schedule: input.scheduleSummary } });
-  let formattedNow = new Date(at).toISOString();
-  try {
-    formattedNow = new Date(at).toLocaleString('zh-CN', { timeZone: input.timezone, hour12: false });
-  } catch {
-    // keep ISO fallback（时区字符串坏了不能让一次定时运行直接失败）
-  }
-  return renderPrompt('events/routine', {
-    routine: {
-      title: input.title,
-      trigger: triggerLabel,
-      now: formattedNow,
-      timezone: input.timezone,
-      prompt: input.prompt,
-    },
-  });
-}
-
-function executionPromptOf(input: WorkTaskInput, routine: RoutineFields, at: number): string {
-  return renderRoutineExecutionPrompt(
-    {
-      title: input.title,
-      prompt: routine.prompt,
-      timezone: routine.timezone,
-      scheduleSummary: routine.scheduleSummary,
-      trigger: routine.trigger,
-    },
-    at,
-  );
-}
-
 /** 进 `report` 相位。终态写库与交付都在 `report`，一个地方算一次幂等。 */
-async function toReport(runtime: WorkRuntime, ctx: Context, checkpoint: ReportCheckpoint): Promise<void> {
+export async function toReport(runtime: WorkRuntime, ctx: Context, checkpoint: ReportCheckpoint): Promise<void> {
   await runtime.commit(
     () => ({ status: 'running' as const, checkpoint: { phase: 'report' as const, ...checkpoint } }),
     ctx,
   );
-}
-
-/** 读定时运行提交记录：`queued` / `placed` = 还没完，`done` / `unanswered` = 终态。 */
-async function readSubmission(
-  runtime: WorkRuntime,
-  workerCid: string,
-  runId: string,
-  ctx: Context,
-): Promise<SubmissionRecord | undefined> {
-  let record: SubmissionRecord | undefined;
-  await runtime.commit(async (tx) => {
-    record = await tx.submissionByRequest(conversationIdOf(workerCid), routineExecRequestId(runId));
-    return undefined;
-  }, ctx);
-  return record;
-}
-
-/** 结果正文：先读结算记录指向的那一条，读不到再按相位排前 200 条找第一条带助手文本的。 */
-async function readAnswer(
-  deps: WorkTaskDeps,
-  workerCid: string,
-  answerId: EntryId | undefined,
-  ctx: Context,
-): Promise<string> {
-  return readFirstAssistantAnswer(
-    (id) => deps.transcript(workerCid, { entryId: id }, ctx),
-    (limit) => deps.transcript(workerCid, { limit }, ctx),
-    answerId,
-  );
-}
-
-/** 这一次执行的结构化收尾（D220）：只读这条 input 的 entry 到它的答案之间。 */
-async function readCompletion(
-  deps: WorkTaskDeps,
-  workerCid: string,
-  inputEntry: EntryId,
-  answer: EntryId,
-  ctx: Context,
-): Promise<RoutineCompletion | undefined> {
-  const records = await deps.transcript(workerCid, { range: { min: inputEntry, max: answer } }, ctx);
-  return readRoutineCompletion(records);
 }
 
 /**
@@ -543,53 +427,6 @@ async function openSubagent(
 }
 
 /**
- * 定时运行的 `open`：建执行会话、落四列（`stampOpenColumns`）、进 `await`。
- */
-async function openRoutine(
-  deps: WorkTaskDeps,
-  input: WorkTaskInput,
-  runtime: WorkRuntime,
-  ctx: Context,
-  now: () => number,
-): Promise<void> {
-  const routine = routineFieldsOf(input);
-  const fallbackStart = deps.runStartedAt?.(routine.runId);
-  const startedAt = typeof fallbackStart === 'number' && fallbackStart > 0 ? fallbackStart : now();
-  const deadlineAt = startedAt + timeoutMsOf(input.timeoutMin);
-
-  const { conversationId } = await deps.createWorker({
-    botId: routine.botId,
-    workId: input.workId,
-    kind: 'routine_run',
-    title: `[定时] ${input.title}`,
-    runtimeTaskId: runtime.taskId,
-  });
-
-  deps.stampOpenColumns({
-    workId: input.workId,
-    sessionConversationId: conversationId,
-    runtimeTaskId: String(runtime.taskId),
-    startedAt,
-    deadlineAt,
-    now: now(),
-  });
-
-  await runtime.commit(
-    () => ({
-      status: 'running' as const,
-      checkpoint: {
-        phase: 'await' as const,
-        workerConversationId: conversationId,
-        startedAt,
-        deadlineAt,
-        submitted: false,
-      },
-    }),
-    ctx,
-  );
-}
-
-/**
  * `open` 相位入口：按 `workKindPolicy` 分发到工单 / 分身 / 定时运行，失败时把看板行写成 `failed`。
  */
 export async function openPhase(
@@ -608,130 +445,6 @@ export async function openPhase(
     failOpen(deps, input.workId, errorMessageOf(error), now());
     throw error;
   }
-}
-
-/** 将已结算的定时运行提交写入 `report` checkpoint。 */
-async function settleRoutineSubmission(
-  deps: WorkTaskDeps,
-  workerCid: string,
-  record: SettledSubmissionRecord,
-  runtime: WorkRuntime,
-  ctx: Context,
-): Promise<void> {
-  const failure = deps.liveFailure ? await deps.liveFailure(workerCid) : undefined;
-  const ok = record.status === 'done' && !failure;
-  const completion =
-    ok && record.type === 'input' && record.status === 'done'
-      ? await readCompletion(deps, workerCid, record.entry, record.answer, ctx)
-      : undefined;
-  const result = completion
-    ? completion.summary
-    : ok
-      ? await readAnswer(deps, workerCid, record.status === 'done' ? record.answer : undefined, ctx)
-      : '';
-  const error = ok
-    ? ''
-    : record.status === 'unanswered'
-      ? `运行未完成：${String(record.reason)}${failure ? `（${failure}）` : ''}`
-      : failure || '定时任务执行失败';
-
-  await toReport(runtime, ctx, {
-    workerConversationId: workerCid,
-    status: ok ? 'completed' : 'failed',
-    result,
-    error,
-    ...(completion ? { notify: completion.notify } : {}),
-  });
-}
-
-/**
- * `await` 相位入口（仅 `routine_run`）：校验墙钟、单次提交执行提示、轮询结算并用 5 秒 `sleepSlice` 切片等待。
- */
-export async function awaitPhase(
-  env: WorkPhaseEnv,
-  input: WorkTaskInput,
-  cp: AwaitCheckpoint,
-  runtime: WorkRuntime,
-  ctx: Context,
-): Promise<void> {
-  const { deps, now, sleepSlice } = env;
-  const routine = routineFieldsOf(input);
-  const workerCid = cp.workerConversationId;
-  const clock = routineClock(cp, timeoutMsOf(input.timeoutMin), now(), deps.runStartedAt?.(routine.runId));
-
-  const worker = await runtime.conversation(conversationIdOf(workerCid), ctx);
-  if (!worker) {
-    await toReport(runtime, ctx, {
-      workerConversationId: workerCid,
-      status: 'failed',
-      result: '',
-      error: `定时任务工作会话 ${workerCid} 不存在`,
-    });
-    return;
-  }
-
-  if (clock.remainingMs <= 0) {
-    await deps.abortWorker(workerCid, ctx);
-    deps.apply({
-      workId: input.workId,
-      from: 'running',
-      to: 'timeout',
-      now: now(),
-      result: '',
-      error: timeoutTextOf(input.timeoutMin),
-    });
-    await toReport(runtime, ctx, {
-      workerConversationId: workerCid,
-      status: 'timeout',
-      result: '',
-      error: timeoutTextOf(input.timeoutMin),
-    });
-    return;
-  }
-
-  let checkpoint = cp;
-  if (clock.stamped) {
-    checkpoint = { ...checkpoint, startedAt: clock.startedAt, deadlineAt: clock.deadlineAt };
-    await runtime.commit(() => ({ status: 'running' as const, checkpoint }), ctx);
-  }
-
-  if (!checkpoint.submitted) {
-    const executionPrompt = executionPromptOf(input, routine, now());
-    await worker.submit(
-      {
-        type: 'input',
-        content: executionPrompt,
-        whenBusy: 'followUp',
-        requestId: routineExecRequestId(routine.runId),
-        entry: {
-          kind: 'app.chat',
-          data: { author: 'system', text: executionPrompt, at: now() },
-        },
-      },
-      ctx,
-    );
-    checkpoint = { ...checkpoint, submitted: true };
-    await runtime.commit(() => ({ status: 'running' as const, checkpoint }), ctx);
-    await sleepSlice(runtime, checkpoint, clock.deadlineAt, ctx);
-    return;
-  }
-
-  const record = await readSubmission(runtime, workerCid, routine.runId, ctx);
-  if (record === undefined) {
-    await toReport(runtime, ctx, {
-      workerConversationId: workerCid,
-      status: 'failed',
-      result: '',
-      error: `定时任务工作会话 ${workerCid} 里找不到这次执行记录`,
-    });
-    return;
-  }
-  if (record.status === 'done' || record.status === 'unanswered') {
-    await settleRoutineSubmission(deps, workerCid, record, runtime, ctx);
-    return;
-  }
-
-  await sleepSlice(runtime, checkpoint, clock.deadlineAt, ctx);
 }
 
 /** 工单这一轮结算之后：墙钟超时 → `drain`（会话还忙）→ `report`。 */
@@ -829,7 +542,13 @@ async function runAssignment(
             ctx,
           );
 
-    const waited = await waitBoundedOfWorkOrder(submission, runtime, ctx, timeoutMsOf(input.timeoutMin));
+    const waited = await waitBoundedOfWorkOrder(
+      submission,
+      runtime,
+      ctx,
+      timeoutMsOf(input.timeoutMin),
+      checkpoint.startedAt,
+    );
     await settleAssignmentRun(deps, input, checkpoint, session, handle, waited, runtime, ctx, now);
   } finally {
     if (registered) deps.driver?.(conversationId, input.workId, false);

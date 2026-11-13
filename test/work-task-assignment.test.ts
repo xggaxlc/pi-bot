@@ -449,8 +449,8 @@ test('工单 open：行已被取消就抛错，不进 run（不让一张取消�
 
 // ------------------------------------------------------------------ 工单：run
 
-test('工单 run：spec 用 assign:<id>、注册/清理 driver、waitBounded 等满整窗', async () => {
-  // 起点在 10 分钟前：工单的 `waitBounded` **不读** startedAt，所以仍是整整 15 分钟。
+test('工单 run：spec 用 assign:<id>、注册/清理 driver、waitBounded 按 startedAt 算剩余墙钟', async () => {
+  // 起点在 10 分钟前：工单的 `waitBounded` 读 checkpoint.startedAt 与 runtime.now()，所以剩余 5 分钟。
   const startedAt = T0 - 10 * 60_000;
   const h = harness({ answer: '报表如下', settled: { status: 'done', answer: 42 } });
 
@@ -468,7 +468,11 @@ test('工单 run：spec 用 assign:<id>、注册/清理 driver、waitBounded 等
     { conversationId: ASSIGNMENT_CID, workId: ASSIGNMENT_ID, registered: true },
     { conversationId: ASSIGNMENT_CID, workId: ASSIGNMENT_ID, registered: false },
   ]);
-  assert.deepEqual(h.timers, [TIMEOUT_MS], '复用 assignment.ts 的 waitBounded：整窗，不按剩余时间算');
+  assert.deepEqual(
+    h.timers,
+    [TIMEOUT_MS - 10 * 60_000],
+    '复用 assignment.ts 的 waitBounded：按 checkpoint.startedAt 算剩余时间',
+  );
 
   assert.deepEqual(h.commits, [
     {
@@ -837,9 +841,8 @@ test('分身 open（续用轮，会话不在了）：不建会话、行变 faile
 });
 
 test('分身 run：spec 用 subagent:<runId>、不注册 driver、墙钟从这一轮的 startedAt 算', async () => {
-  // `subagent.ts` 的 `waitBounded` 读的是**真实** `Date.now()`（方案 §1.1：剩余 = timeoutMs − (now − startedAt)，
-  // 下限 1ms），所以这里给一个真实的「5 分钟前」，不能拿注入时钟 T0。
-  const startedAt = Date.now() - 5 * 60_000;
+  // `subagent.ts` 的 `waitBounded` 读的是 `runtime.now()`（这里注入时钟是 T0），所以起点相对 T0 取 5 分钟前。
+  const startedAt = T0 - 5 * 60_000;
   const h = harness({ input: subagentInput(), answer: '日志没问题', settled: { status: 'done', answer: 1 } });
 
   await h.runPhase('run', subagentRunCheckpoint({ startedAt }));
@@ -848,10 +851,10 @@ test('分身 run：spec 用 subagent:<runId>、不注册 driver、墙钟从这�
   assert.equal(h.submissions[0].requestId, subagentSpecRequestId(SUBAGENT_ID));
   assert.match(String(h.submissions[0].content), /查一下日志/);
   assert.deepEqual(h.drivers, [], '分身不注册 driver（message_task 到不了它）');
-  assert.equal(h.timers.length, 1);
-  assert.ok(
-    h.timers[0] <= TIMEOUT_MS - 5 * 60_000 && h.timers[0] > TIMEOUT_MS - 5 * 60_000 - 5_000,
-    `复用 subagent.ts 的 waitBounded：按剩余时间（约 10 分钟），实际 ${h.timers[0]}`,
+  assert.deepEqual(
+    h.timers,
+    [TIMEOUT_MS - 5 * 60_000],
+    '复用 subagent.ts 的 waitBounded：按 runtime.now() 与 startedAt 算剩余时间',
   );
 
   assert.deepEqual(h.commits, [
