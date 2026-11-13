@@ -390,6 +390,35 @@ test('G-37：uploads 没超但 bots 整体（含 home）超过配额 80%：home/
   assert.match(state.note ?? '', /仅备份元数据/);
 });
 
+test('G-37：uploads 50% + home 35% 合计超 80%、去掉 uploads 后没超：只排除 uploads，保留 home，文案不误报 uploads 占比', async () => {
+  const dataDir = makeDataDir('mixed-over', 524_288);
+  const botDir = path.join(dataDir, 'bots', 'b1');
+  fs.mkdirSync(path.join(botDir, 'home'), { recursive: true });
+  fs.writeFileSync(path.join(botDir, 'home', 'keep.bin'), Buffer.alloc(366_000, 3));
+  fs.writeFileSync(path.join(botDir, 'bot.yaml'), 'name: b1\n');
+  const service = new MaintenanceService({
+    dataDir,
+    botIds: () => ['b1'],
+    quotaMb: () => 1,
+    statfs: () => ({ bavail: 1_000_000_000, bsize: 4096 }),
+  });
+  const result = await service.runOnce({ force: true });
+
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.bots?.includesUploads, false);
+  const members = tarMembers(path.join(dailyDir(dataDir), `bots-${result.stamp}.tar`));
+  assert.equal(members.some((m) => /\/uploads(\/|$)/.test(m)), false, members.join(','));
+  assert.ok(members.includes('bots/b1/home/keep.bin'), members.join(','));
+  assert.ok(members.includes('bots/b1/SOUL.md'));
+  assert.ok(members.includes('bots/b1/bot.yaml'));
+  const state = JSON.parse(fs.readFileSync(path.join(dataDir, 'backups', 'daily-state.json'), 'utf8'));
+  for (const text of [result.bots?.reason ?? '', state.note ?? '']) {
+    assert.match(text, /bots 目录合计/);
+    assert.doesNotMatch(text, /uploads 已占配额/);
+    assert.doesNotMatch(text, /仅备份元数据/);
+  }
+});
+
 test('G-37：statfs 剩余空间 < 2×归档体积：降级为仅元数据并写明原因', async () => {
   const dataDir = makeDataDir('low-disk', 1000);
   const botDir = path.join(dataDir, 'bots', 'b1');

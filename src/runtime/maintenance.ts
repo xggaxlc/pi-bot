@@ -679,9 +679,13 @@ export class MaintenanceService {
     const reason = metadataOnly
       ? `${degraded}，本次仅备份元数据，不含上传文件，也不含 home/`
       : overQuota
-      ? `uploads 已占配额 ${usage.quotaMb} MB 的 ${Math.round(ratio * 100)}%（超过 ${Math.round(
-          UPLOADS_ARCHIVE_MAX_RATIO * 100,
-        )}%），本次只备元数据，不含上传文件`
+      ? ratio > UPLOADS_ARCHIVE_MAX_RATIO
+        ? `uploads 已占配额 ${usage.quotaMb} MB 的 ${Math.round(ratio * 100)}%（超过 ${Math.round(
+            UPLOADS_ARCHIVE_MAX_RATIO * 100,
+          )}%），本次只备元数据，不含上传文件`
+        : `bots 目录合计 ${sizes.total} 字节，占配额 ${usage.quotaMb} MB 的 ${Math.round(
+            botsRatio * 100,
+          )}%（超过 ${Math.round(UPLOADS_ARCHIVE_MAX_RATIO * 100)}%），本次不含上传文件`
       : undefined;
     if (reason) log.warn(`每日备份：${reason}`);
     else if (usage.totalBytes > 0) {

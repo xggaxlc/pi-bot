@@ -2,7 +2,7 @@
 
 本文件按 `git log`、`CHANGELOG.md` 与 `INDEX` 核对；有疑问以代码与决策索引为准。
 
-当前主线已到达 **`v0.7.1` + PR #288–#308 + Phase 4 / Phase 5 收口**（`master` 基线 2026-11-13，`v0.4.0` / `v0.5.0` / `v0.6.0` / `v0.7.0` / `v0.7.1` 均已发布；PR #301–#305 完成架构拆分与清理，PR #306–#307 升级 TS 7.0 / rolldown-vite / oxlint / oxc-parser AST 检查，Phase 4 完成 `src/` 与 `web/src/` `as any` 清零及 G-15/G-16/G-17 修复，PR #308 合入 Phase 4 收口，Phase 5 完成安全与备份缺口 G-18 / G-19 / G-37 / G-38 收口；`0.6.0` 停机迁移交接单见 [`release/rc-060.md`](release/rc-060.md)，Phase 3 划线见 [`archive/refactor/11-plan-060.md`](archive/refactor/11-plan-060.md)）。下面各节已按现行代码同步，不再保留旧基线 `4e3921c` 的过期「未开始」表述。
+当前主线已到达 **`v0.7.1` + PR #288–#308 + Phase 4 / Phase 5 收口**（`master` 基线 2026-11-13，`v0.4.0` / `v0.5.0` / `v0.6.0` / `v0.7.0` / `v0.7.1` 均已发布；PR #301–#305 完成架构拆分与清理，PR #306–#307 升级 TS 7.0 / rolldown-vite / oxlint / oxc-parser AST 检查，Phase 4 完成 `src/` 与 `web/src/` `as any` 清零及 G-15/G-16/G-17 修复，PR #308 合入 Phase 4 收口，Phase 5 完成安全与备份缺口 G-19 / G-37 / G-38 收口、G-18 锁定为契约；`0.6.0` 停机迁移交接单见 [`release/rc-060.md`](release/rc-060.md)，Phase 3 划线见 [`archive/refactor/11-plan-060.md`](archive/refactor/11-plan-060.md)）。下面各节已按现行代码同步，不再保留旧基线 `4e3921c` 的过期「未开始」表述。
 
 只记**状态**和**下一步**。方案原文在 [`archive/refactor/00-overview.md`](archive/refactor/00-overview.md)：那边的 Phase 表仍是 v0.2.0 基线的方案，完成标记不全（2026-11-12 只更新了结论第 9 点里的 G-2 / G-3，其余保持归档只读）；完成与否以本文件为准。
 
@@ -122,7 +122,7 @@
 
 ## 已知缺口
 
-历史全表见 [`archive/refactor/09-gaps.md`](archive/refactor/09-gaps.md)（G-1…G-60）。到 `v0.7.1` + PR #308 + Phase 4 / Phase 5 收口为止，关键体验与稳定性缺口（G-1a、G-15、G-16 / G-17、G-20、G-23…G-28、G-30 / G-31、G-54 / G-57、G-59、G-60）均已修复并有回归测试守卫（其中 G-15、G-16 / G-17 已在 Phase 4 修复，G-18、G-19、G-37 / G-38 已在 Phase 5 修复）。仍待按需处理的小项：
+历史全表见 [`archive/refactor/09-gaps.md`](archive/refactor/09-gaps.md)（G-1…G-60）。到 `v0.7.1` + PR #308 + Phase 4 / Phase 5 收口为止，关键体验与稳定性缺口（G-1a、G-15、G-16 / G-17、G-20、G-23…G-28、G-30 / G-31、G-54 / G-57、G-59、G-60）均已修复并有回归测试守卫（其中 G-15、G-16 / G-17 已在 Phase 4 修复，G-19、G-37 / G-38 已在 Phase 5 修复，G-18 以测试锁定为契约）。仍待按需处理的小项：
 
 | 项 | 级别 | 说明 |
 |---|---|---|

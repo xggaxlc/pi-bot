@@ -4,7 +4,7 @@
 > 范围：00–08 没覆盖的问题。每项都对照代码核实过；**查过、没发现实际问题的方向不列**（见 §3）。
 > 标注：【事实】读代码 / 实测；【推断】未运行验证；【待测】需实测（给测法）。实测都在临时数据目录、进程内 `app.request()` 完成，没有起监听端口，也没有连任何实例。
 > 档位：**体验 / 稳定（含安全）/ 可维护**；优先级 P0（Phase 0 就做）> P1 > P2 > P3。
-> 修订：第 2 轮 review——G-1 已由 PR #92 修复（D132），遗留风险拆成 G-1a/b/c；G-2、G-3 进 Phase 0；G-3、G-6 措辞修正；补“路径穿越已核实不存在”（见 [review-response-r2.md](review-response-r2.md)）。r3（2026-11-10）：并入 QA 验收发现的 G-15…G-19（对照 origin/master @ 61e3766 复核行号；建议相对 QA 草稿有取舍，见各条）。r4（2026-11-11）：并入 QA 验收 Phase 1 批次发现的 G-20…G-28（T-k / W-b / W-d / C1-c / C1-d 验收产出；行号对照 origin/master @ f7b1e04）。r5（2026-11-11）：G-23 / G-24 / G-25 标已修复（PR #157，`38d707e`）。r6（2026-11-11）：补 G-45（P3，停止文案不抽集中模块）。r7（2026-11-11）：G-54 标已修复（PR #197，`59d1e87`）；补 **G-57**（P2，观察期内改动旧行会让 `--cleanup` 前置在步骤 7 当天中止，绑步骤 7 之前）。r8（2026-11-11）：G-57 已修（PR #207 / D166，口径改成只验 `(id, kind)` 存在）；补 **G-58**（P3，新行闸不改，步骤 7 当天用 `--allow-newer-source` + 人工确认来路）。r8（2026-11-11）：G-57 标已修复（D166）——cleanup 口径只验「旧表每一行都在新账本（按 `(id, kind)`）」，`status` / `resume_round` / 定时槽位列退出对账；PM 推翻本卡原来「倾向口径①（迁移时快照）」。r9（2026-11-11）：G-59 标已修复（D170，PR #217）——「排队阶段取消」改走 `applyWorkStatus`，账本不再缺 `cancel`。r10（2026-11-11）：补 **G-60**（P1）——模型在 DM 里调 `stop_all_work` 会自锁（`await conversation.abort()` 等的是正在跑这个工具的那一轮），P-d 的「全部停掉」评测撞出来的。r11（2026-11-11）：G-60 标已修复（D177，PR #228）——自调用路径不再 abort 本会话（`fromOwnRun`），工具结果带 `control.terminate`，这一轮停在自己的边界上；按钮那条路没动。r12（2026-11-12）：G-4 / G-5 / G-6 复核关闭（D184，见 [g4-g6-review.md](../../specs/g4-g6-review.md)）。优先级表改标已复核关闭；各条下面的「证据」仍是当时的行号快照，不要再当现状。r13（2026-11-12）：G-1a 已修（D185）——Host 白名单闸门（默认含本机 hostname 与 FQDN，`PI_BOT_ALLOWED_HOSTS` 追加，其余 421，`/health` 豁免）；G-1b / G-1c 仍不做。r14（2026-11-13）：G-15 / G-16 / G-17 已在 Phase 4 修复——`inFlight.error` 写入升级报告并在 CLI 与关于页显示警告；`GET /api/tasks` 增加 `status` 白名单 400、读失败 500 隔离及前端错误态；SQL 下推 `status`/`botId` 并修正 `src/db.ts` D136→D137 注释。
+> 修订：第 2 轮 review——G-1 已由 PR #92 修复（D132），遗留风险拆成 G-1a/b/c；G-2、G-3 进 Phase 0；G-3、G-6 措辞修正；补“路径穿越已核实不存在”（见 [review-response-r2.md](review-response-r2.md)）。r3（2026-11-10）：并入 QA 验收发现的 G-15…G-19（对照 origin/master @ 61e3766 复核行号；建议相对 QA 草稿有取舍，见各条）。r4（2026-11-11）：并入 QA 验收 Phase 1 批次发现的 G-20…G-28（T-k / W-b / W-d / C1-c / C1-d 验收产出；行号对照 origin/master @ f7b1e04）。r5（2026-11-11）：G-23 / G-24 / G-25 标已修复（PR #157，`38d707e`）。r6（2026-11-11）：补 G-45（P3，停止文案不抽集中模块）。r7（2026-11-11）：G-54 标已修复（PR #197，`59d1e87`）；补 **G-57**（P2，观察期内改动旧行会让 `--cleanup` 前置在步骤 7 当天中止，绑步骤 7 之前）。r8（2026-11-11）：G-57 已修（PR #207 / D166，口径改成只验 `(id, kind)` 存在）；补 **G-58**（P3，新行闸不改，步骤 7 当天用 `--allow-newer-source` + 人工确认来路）。r8（2026-11-11）：G-57 标已修复（D166）——cleanup 口径只验「旧表每一行都在新账本（按 `(id, kind)`）」，`status` / `resume_round` / 定时槽位列退出对账；PM 推翻本卡原来「倾向口径①（迁移时快照）」。r9（2026-11-11）：G-59 标已修复（D170，PR #217）——「排队阶段取消」改走 `applyWorkStatus`，账本不再缺 `cancel`。r10（2026-11-11）：补 **G-60**（P1）——模型在 DM 里调 `stop_all_work` 会自锁（`await conversation.abort()` 等的是正在跑这个工具的那一轮），P-d 的「全部停掉」评测撞出来的。r11（2026-11-11）：G-60 标已修复（D177，PR #228）——自调用路径不再 abort 本会话（`fromOwnRun`），工具结果带 `control.terminate`，这一轮停在自己的边界上；按钮那条路没动。r12（2026-11-12）：G-4 / G-5 / G-6 复核关闭（D184，见 [g4-g6-review.md](../../specs/g4-g6-review.md)）。优先级表改标已复核关闭；各条下面的「证据」仍是当时的行号快照，不要再当现状。r13（2026-11-12）：G-1a 已修（D185）——Host 白名单闸门（默认含本机 hostname 与 FQDN，`PI_BOT_ALLOWED_HOSTS` 追加，其余 421，`/health` 豁免）；G-1b / G-1c 仍不做。r14（2026-11-13）：G-15 / G-16 / G-17 已在 Phase 4 修复——`inFlight.error` 写入升级报告并在 CLI 与关于页显示警告；`GET /api/tasks` 增加 `status` 白名单 400、读失败 500 隔离及前端错误态；SQL 下推 `status`/`botId` 并修正 `src/db.ts` D136→D137 注释。r15（2026-11-13）：G-19 / G-37 / G-38 已在 Phase 5 修复，G-18 已锁定为契约（维持现状）——`accept` 比对服务端实时扫描（不一致 409 `host_key_mismatch`）、`bots` 归档空间上限与 statfs 降级守卫、`daily-state.json` 移出 `daily/`（取代 `last.json`）、技能缓存键同 `mtime` 同 `size` 契约补测。
 
 ## 0. 按优先级排序
 
@@ -30,7 +30,7 @@
 | G-15 | ~~P2~~ **已修复**（Phase 4） | 稳定 | 在途检查读 `runtime.db` 失败时放行（D138 已决），但 `inFlight.error` 不进 CLI / 关于页警告 | 1 |
 | G-16 | ~~P2~~ **已修复**（Phase 4） | 体验 | `GET /api/tasks` 非法 `status` 回 200 空数组；读失败 500 带 SQLite 原文，前端当成没有工单 | 1 |
 | G-17 | ~~P2~~ **已修复**（Phase 4） | 可维护 | `GET /api/tasks` 先取最新 500 行再在 JS 里过滤，超过 500 条时按状态筛选会漏 | 1 |
-| G-18 | ~~P3~~ **已修复**（Phase 5） | 稳定 | 技能索引缓存键是 `mtimeMs:size`，同 mtime 同 size 的改写会漏；影响只到描述行 | 按需 |
+| G-18 | P3，**已锁定为契约（维持现状）**（Phase 5） | 稳定 | 技能索引缓存键是 `mtimeMs:size`，同 mtime 同 size 的改写会漏；影响只到描述行 | 按需 |
 | G-19 | ~~P2~~ **已修复**（Phase 5） | 稳定（安全） | `accept` 把客户端回传的 known_hosts 行直接写入，不跟服务端扫描比对 | 1 |
 | G-20 | P2 | 可维护 | 懒加载弹窗只验「chunk 能加载 + 具名导出存在」，不渲染本体：弹窗内部崩（缺 prop / hook 顺序 / 缺 Provider）抓不到 | 1 |
 | G-21 | P2 | 体验 | W-b 的体积预算已到 89% / 86% / 86%，首屏余量不足 12%，下一批前端加代码就会撞线 | 1 |
@@ -234,7 +234,7 @@
 
 **优先级。** P2。正确性，不是纯性能。未修。
 
-### G-18 技能索引缓存键是 `mtimeMs:size`，同秒同大小的改写会漏 — ~~P3~~ **已修复**（Phase 5）
+### G-18 技能索引缓存键是 `mtimeMs:size`，同秒同大小的改写会漏 — P3，**已锁定为契约（维持现状）**（Phase 5）
 
 **证据。** `stamp()` 拼的是 `mtimeMs` 和 `size`（`src/domain/skills-cache.ts:80`，函数在 :76-84），缺文件或 stat 失败是 `absent`。文件头已经把这写成已知限制（:27-29）：精度随文件系统，mtime 和 size 都不变的修改会被漏掉；影响只是提示词里的描述晚一轮，因为 `skill_read` 总是读文件本身。没有 `fs.watch`。测试在改写后若 mtime 没动会再写一次把 mtime 推开（`test/skills-cache.test.ts:36-43`），没有「同 mtime 同 size 不得失效」的锁。【事实：读代码】
 
@@ -386,6 +386,8 @@
 ### G-38 daily 目录不可写时面板仍显示成功 — ~~P3~~ **已修复**（Phase 5）
 
 **证据。** 【实测】daily 目录不可写 → 失败一轮后 `last.json` 的 sha256 **未变**，`/api/system/backup` 仍是成功态，只有日志里有错。
+
+> 已被取代（Phase 5）：`last.json` 已由 `<data>/backups/daily-state.json`（在 `daily/` 之外）取代，无兼容层。
 
 **建议。** 状态文件放到 daily 目录之外（如 `<data>/backups/daily-state.json`）。
 
