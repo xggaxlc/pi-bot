@@ -21,7 +21,7 @@
 import type { BoardTask } from '../types';
 import type { WorkCardView } from './workCard';
 import { api } from './api';
-import { createWorkGestureGate, type WorkGestureGate } from './workGesture';
+import { type WorkGestureGate } from './workGesture';
 
 /** 这张卡现在能做的手势。目前只有一个 —— 留着这个类型是为了与 `continue.ts` 的 `ContinueAction` 同形。 */
 export type StopAction = 'stop';

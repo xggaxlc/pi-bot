@@ -133,7 +133,6 @@ export function classifyStaleRunning(input: {
   botNames?: ReadonlyMap<string, string>;
   limit?: number;
 }): { total: number; truncated: boolean; items: StaleRunningItem[] } {
-  const minAgeMs = input.minAgeMs ?? STALE_RUNNING_MIN_AGE_MS;
   const sleepOverdueMs = input.sleepOverdueMs ?? STALE_SLEEP_OVERDUE_MS;
   const limit = Math.max(1, input.limit ?? HEALTH_STALE_WORK_ITEMS);
   const live = new Map(input.live.map((task) => [task.id, task]));

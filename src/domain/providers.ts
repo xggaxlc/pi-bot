@@ -440,7 +440,7 @@ export async function probeProvider(
   const cleanBase = baseUrl.trim().replace(/\/+$/, '');
   const customHeaders: Record<string, string> = {
     ...((saved.headers && typeof saved.headers === 'object' ? saved.headers : {}) as Record<string, string>),
-    ...(draft?.headers || {}),
+    ...draft?.headers,
   };
 
   let probeUrl: string;
@@ -629,7 +629,7 @@ export async function fetchProviderModels(
   const cleanBase = baseUrl.trim().replace(/\/+$/, '');
   const customHeaders: Record<string, string> = {
     ...((saved.headers && typeof saved.headers === 'object' ? saved.headers : {}) as Record<string, string>),
-    ...(input.headers || {}),
+    ...input.headers,
   };
 
   let url: string;

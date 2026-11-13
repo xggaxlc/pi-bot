@@ -95,7 +95,7 @@ const fakeModel = { provider: 'fake', modelId: 'fake-1' };
 const alpha = platform.store.createBot({ name: 'Alpha', model: fakeModel });
 const beta = platform.store.createBot({ name: 'Beta', model: fakeModel });
 const alphaDm = String((await platform.ensureDmThread(alpha.id)).id);
-const betaDm = String((await platform.ensureDmThread(beta.id)).id);
+await platform.ensureDmThread(beta.id);
 
 const scheduleTools = (
   platform as unknown as { extensions: Map<string, { tools?: { name: string }[] }> }

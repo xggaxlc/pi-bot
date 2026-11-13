@@ -85,7 +85,7 @@ export async function api<T>(endpoint: string, options?: ApiOptions): Promise<T>
     ...options,
     headers: {
       'Content-Type': 'application/json',
-      ...(options?.headers || {}),
+      ...options?.headers,
     },
     body: options?.body !== undefined ? (typeof options.body === 'string' ? options.body : JSON.stringify(options.body)) : undefined,
   });

@@ -7,7 +7,6 @@ import type { DomainStore } from '../domain/store.js';
 import type {
   WorkDecisionAnswer,
   WorkDecisionClosedReason,
-  WorkDecisionOption,
   WorkProgressKind,
 } from '../domain/types.js';
 import { WORK_PROGRESS_KINDS } from '../domain/types.js';

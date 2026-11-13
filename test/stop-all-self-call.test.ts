@@ -161,7 +161,6 @@ fs.writeFileSync(
 );
 
 const { platform } = await import('../src/server.js');
-const { conversationIdOf } = await import('../src/runtime/ids.js');
 
 const ctx = BACKGROUND_CONTEXT;
 const fakeModel = { provider: 'fake', modelId: 'fake-g60' };

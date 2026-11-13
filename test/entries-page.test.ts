@@ -43,8 +43,6 @@ const page = async (query: string): Promise<Page> => {
   return (await response.json()) as Page;
 };
 
-const pageIds = async (query: string): Promise<string[]> => (await page(query)).entries.map((entry) => entry.id);
-
 // Topic 1: five entries, then a reset, then topic 2: two entries. Everything before the reset must stay
 // reachable through /entries while the transcript (which reads `context()`) ends at the reset.
 await appendChat('t1-u1', 'user');
@@ -88,7 +86,7 @@ test('paging walks toward older entries until the beginning', async () => {
   assert.equal(first.prevCursor, null, 'nothing newer than the first page');
   assert.ok(first.nextCursor, 'more history exists');
 
-  const seen = [...first.entries.map((entry) => entry.text)];
+  const seen = first.entries.map((entry) => entry.text);
   let cursor: string | null = first.nextCursor;
   let pages = 1;
   while (cursor) {

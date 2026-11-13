@@ -4202,3 +4202,44 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - 突变对照：去掉分类判据 → 5 例红（含 SSR 那条）；去掉投影白名单里的 `work-batch` → 投影那条红。
   - 门禁：`npm run typecheck` / `npm run check:web` / `npm test` / `test:empty-home` 全绿；既有 `receipt-wording`、`web-components-robustness` 一字未改仍绿。
 - **回滚**：纯展示 + 读路径投影，revert 即可。库里已有的 `notice: 'work-batch'` 行不会因回滚消失，旧代码把它投影成 `undefined`，正是修复前的样子（「已发消息给 <自己>」）；不丢数据、不需要迁移。
+
+### D223. 门禁提速调研：并发是第一大口子，工具链不是
+
+- **日期**：2026-11-13
+- **状态**：调研完成（worktree `toolchain-research`，数据在 jp-arm 实测）。采纳清单见 **D224**
+- **问题**：一轮「改完 → 跑门禁 → 敢说绿」在 jp-arm 上要十几分钟，其中固定开销（typecheck 两遍 + web 构建 + 测试）占比高，怀疑是工具链太老。
+- **结论（有先后）**：
+  1. **并联跑测试是第一大口子，跟工具链无关**：`tsx --test` 默认按文件串行，单核吃满、其余核闲着。加 `--test-concurrency=8` 后一轮 **464s → 322s（约 −31%）**，先合进 master（`363f3d4`，PR #304）。机器是 4 核（`nproc=4`），并发 8 仍然赚 —— 测试大部分时间在等 I/O / 子进程，不是纯 CPU。
+  2. **工具链的固定开销第二，但量级完全不同**：TypeScript 5.x 是 JS 实现，typecheck 是纯开销；`vite build` 的 rollup 管线在 4 核上也就 6–7 秒。这两项换掉能省的时间是「秒」级，不是「分钟」级。
+- **实测（同一棵树上改前 / 改后，jp-arm 4 核）**：
+
+  | 项 | 改前 | 改后 | 说明 |
+  | --- | --- | --- | --- |
+  | 根 `tsc --noEmit` | 7.79s（TS 5.9.3） | 1.15s（TS 7.0.2） | Go 原生版 |
+  | `web/` `tsc --noEmit` | 9.40s（TS 5.9.3） | 1.15s（TS 7.0.2） | 深路径要 shim，见 D224 |
+  | `vite build` | 6.65s（vite 6.4.5） | 1.80s（rolldown-vite 7.3.1） | 自报耗时 |
+  | `npm run check:web` | 18.6s | 5.5s | 含构建 + 预压缩 + 预算 |
+  | lint | 无 | 0.18s（oxlint 1.93.0，618 文件） | 仓库此前没有任何 lint |
+
+- **采纳边界**：只换「成熟、行为可对拍」的三件（TS7 / rolldown-vite / oxlint）；跑测试的运行时（`tsx` + `node --test`）不动 —— 换测试运行器会改变用例语义，风险与收益不成比例。`empty-home` 这类「整套再跑一遍」的检查改成合并前跑（时间花在合并点一次，而不是每个 PR 一次）。
+- **风险与对策**：工具链升级会**少报错**是最坏结果，所以每件都要「同一棵树上报同一个码同一个位置」的对拍（见 D224 的准确性对拍一节）；做不到就回退那一项。
+
+### D224. 落地 D223 的工具链结论：TypeScript 7、rolldown-vite、oxlint，empty-home 降为合并前跑
+
+- **日期**：2026-11-13
+- **状态**：已实现，待评审（分支 `chore/toolchain-adopt`）
+- **背景**：
+  - D223 的调研（worktree `toolchain-research`，实测在本机 jp-arm）结论是两条，先后顺序不能反：**并发才是门禁的第一大口子，工具链不是**。master 先上了 `--test-concurrency=8`（`363f3d4`：一轮 464s → 322s，约 −31%），本次才处理工具链的固定开销（typecheck 16.9s → 2.4s，其中根 7.8s → 1.2s、web 9.4s → 1.2s；`vite build` 6.65s → 1.80s；`check:web` 18.6s → 5.5s）。
+  - 用户口径是「**直接用最新、不要兼容包袱**，目前只有我在用」。所以三件都上最新稳定版并**钉死版本号**，不用 `^` 浮动（避免下次 `npm ci` 悄悄换一个大版本）。
+  - 准确性是底线：任何一项只要让门禁**少报错 / 漏例**，就回退那一项。
+- **决定**：
+  1. **TypeScript 7.0.2**（Go 原生版）根与 `web/` 都钉成 `"7.0.2"`（根原来是 `^7.0.2` 的浮动范围）。`web/` 从 5.7.3 跨到 7.0.2，唯一阻塞是 `react-syntax-highlighter/dist/esm/**` 的 15 处 `TS7016`：这些深路径没有 `.d.ts`，类型全在 `@types/react-syntax-highlighter` 的 ambient `declare module` 里；TS5 在把 specifier 解析到真实 `.js` 之后仍会回落取 ambient 声明，**TS7 不回落**。解法是 `web/src/types/react-syntax-highlighter-types.d.ts`（一行 `import 'react-syntax-highlighter'` 把 `@types` 的声明拉进 program + 注释写明机理），**没有**关 `noImplicitAny`、**没有**写 `declare module '…: any'`；类型来源与 TS5 完全同一份。上游哪天补了真 `.d.ts`，删掉这个文件即可。
+  2. **`vite` → `rolldown-vite@7.3.1`**（npm alias：`"vite": "npm:rolldown-vite@7.3.1"`，`@vitejs/plugin-react` 4.7.0 的 peer 覆盖 `^7.0.0`，不用动）。**冲突点在 vendor 分组**：rolldown 收 `manualChunks` 但当兼容层处理，实测把 `vendor-markdown` / `vendor-highlight` 变成入口的**静态 import** —— 首屏 JS 216.1 KiB（预算 168）、「最大懒加载 chunk」反而只剩 16.1 KiB，等于把按需加载的 markdown/高亮又拖回首屏。改成原生 `advancedChunks.groups`（一组一个 `test(id)`，语义与原来「按包名归组」一一对应）后入口 `imports` 只剩 `vendor-react` / `vendor-radix` / `vendor-misc` + `rolldown-runtime`，四项预算全部**比替换前更好**：入口 59.5 → 56.9、首屏 147.0 → 140.6、CSS 11.5 → 11.3、最大懒加载 56.7 → 47.1 KiB（`web/budget.json` 一个数没动）。
+  3. **接 `oxlint@1.93.0`**：`npm run lint`（全仓 618 文件约 0.2 秒），串进 `npm run check`、pre-push 与 CI，**只报不拦**（warning 退出码 0，只有 error 才红）。调研时的 113 条 warning 全部清零，做法是逐条定性：能修的直接修（未使用的 import / 变量 / 参数、`[...arr]` 多余拷贝、`new Array(n)`、`(a?.b as any).c` 这类不安全可选链、无意义转义），**必须保留的写行内 `oxlint-disable-next-line` + 上一行写理由**（4 处：`platform.ts` / `scheduler.ts` 各一处「晚绑定 `this`」、`dialog-batch3-cron` 一处「遍历中 release 会删 key 所以必须先快照」、`thinking-levels-precision` 与 `web-render-isolation` 共三处「有意匹配控制字符 / `\u0000` 分隔符」）。**没有关掉任何整类规则。**
+  4. **`test:empty-home` 与 `prompt:snapshot` 从「每单必跑」降为「合并到 master 前由 PM 跑一次」**（`AGENTS.md` §4、`docs/ops/dev-workflow.md` §2.2 的口径同步改）。它们慢（empty-home = 整套测试再跑一遍），防的是「测试偷偷依赖本机状态」与「提示词快照漂了」，在合并点拦一次就够。
+- **准确性对拍**（这单的重点，证据留在 PR 里）：同一棵树上故意写错（临时探针文件，验证完即删、没进仓库）—— ① `const x: number = 'str'`：TS5.9.3 与 TS7.0.2 都报 `TS2322`，**同一文件同一行同一列**（根 `src/__tca_probe.ts(1,14)`、web `src/__tca_probe.tsx(10,7)`）；② 深路径样式当数字用 `const n: number = vscDarkPlus`：两版都 `TS2322`（证明 shim 之后类型仍是 `{[key: string]: CSSProperties}`，不是 `any`）；③ 给组件的两个 prop 都传错：两版都逐属性报 `TS2322`。唯一差异是「类组件 + JSX 属性」那种 `TS2769`：TS5 在元素起点报 1 条，TS7 按属性报 2 条 —— **同一文件同一行、同一个码，TS7 更细粒度，不是少报**。干净树两版都 0 错。
+- **验证**：
+  - 门禁（jp-arm，`flock` 串行）：`npm run typecheck` 1.2s 通过、`npm run check:web` 5.5s 通过（四行预算见决定 2）、`npm test` 1726 pass / 0 fail、`npm run lint` 0 warning 0 error、`npm run test:empty-home` 通过。
+  - 真浏览器冒烟：`npm run smoke:web` 通过（rolldown 产物 + 系统 Chrome）；另跑一版扩展 CDP 冒烟 16/16 —— 首页发消息拿到回复、设置页开合、右侧工作台面板开合、**启动时不下载** `SettingsModal` / `RightTaskPanel` 两个 chunk、展开时才下载、全程无未捕获异常 / console error。
+  - 突变对照：把 `advancedChunks` 换回 `manualChunks` → 首屏 216.1 KiB 预算红（就是上面「冲突点」那条实测）。
+- **回滚**：三件互相独立，各自 revert 即可，无数据 / 迁移 / 契约改动。TS7 回退要连 `web/src/types/react-syntax-highlighter-types.d.ts` 一起 revert（留着只是多余，不报错）；rolldown 回退把 `"vite"` 换回 `^6.1.0` 并删掉 `advancedChunks` 那段、恢复 `manualChunks` 函数（文件里两段注释都写清了原因）；oxlint 回退删 `lint` 脚本 + `.oxlintrc.json` + pre-push/CI 那几行，行内 allow 注释留着无害。

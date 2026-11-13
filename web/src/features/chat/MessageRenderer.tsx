@@ -313,7 +313,7 @@ const CodeBlock: React.FC<{ language: string; value: string }> = ({ language, va
 function buildMarkdownComponents(allBots: BotConfig[], onSelectBot?: (botId: string) => void): Components {
   return {
     // 代码块高亮与一键复制
-    code({ node, inline, className, children, ...props }: any) {
+    code({ inline, className, children, ...props }: any) {
       const match = /language-(\w+)/.exec(className || '');
       const codeString = String(children).replace(/\n$/, '');
       const hasMultipleLines = codeString.includes('\n');

@@ -10,9 +10,8 @@ import {
   sessionBusy,
   waitSubmissionBounded,
 } from './session-probe.js';
-import { TURN_LIMIT_NO_TEXT, TURN_LIMIT_REASON, MODEL_ERROR_REASON, PROVIDER_ERROR_REASON, UNKNOWN_REASON, failureCopy, parseTurnLimitTurns, turnLimitCopy } from './turn-limit.js';
+import { TURN_LIMIT_NO_TEXT, TURN_LIMIT_REASON, MODEL_ERROR_REASON, PROVIDER_ERROR_REASON, UNKNOWN_REASON, failureCopy, parseTurnLimitTurns } from './turn-limit.js';
 import { createLogger } from '../log.js';
-import { firstSentence } from '../memory/journal.js';
 import { renderPrompt } from '../prompts/render.js';
 
 const log = createLogger('assignment');

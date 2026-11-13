@@ -28,8 +28,7 @@ import test from 'node:test';
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-workitems-write-'));
 process.env.PI_BOT_DATA = data;
 
-const { BotDb } = await import('../src/db.js');
-const { openLegacyBotDb, seedLegacyBoardTables } = await import('./helpers/legacy-bot-db.js');
+const { openLegacyBotDb } = await import('./helpers/legacy-bot-db.js');
 const {
   WorkItemsWriteError,
   backfillWorkItems,

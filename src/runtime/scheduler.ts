@@ -16,7 +16,6 @@ import {
   type EntryRecord,
   type Harness,
   type SettledSubmissionRecord,
-  type SubmissionRecord,
   type Task,
   type TaskId,
 } from '@earendil-works/pi-durable';
@@ -232,6 +231,8 @@ export class SchedulerService {
     // 依赖一律**晚绑定**：`SchedulerDeps` 是调用方手里的那个对象，测试会在构造之后把它上面的 `harness` 之类换掉
     // （`test/scheduler-alarm-health.test.ts` 的 `withBrokenHarness`）。快照一份引用就等于绕过那次替换，
     // 换来的失败是「故障被静默吞掉」——正是那些用例要钉的东西。
+    // 同上：delivery 的回调必须指向「这个 scheduler」，不是构造时的一份复制。
+    // oxlint-disable-next-line typescript/no-this-alias
     const gateway = this;
     this.delivery = new RoutineDelivery({
       db: deps.db,

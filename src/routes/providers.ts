@@ -49,7 +49,7 @@ export function registerProviders(app: Hono, platform: Platform): void {
   app.put('/api/providers/:id', async (c) => {
     const rawId = c.req.param('id');
     const id = decodeURIComponent(rawId || '').trim();
-    if (!id || !/^[a-zA-Z0-9_\-]+$/.test(id)) {
+    if (!id || !/^[a-zA-Z0-9_-]+$/.test(id)) {
       return c.json({ error: '无效的厂商 ID，只允许英文字母、数字、下划线与连字符' }, 400);
     }
 

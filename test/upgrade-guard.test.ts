@@ -9,7 +9,7 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import { Hono } from 'hono';
 
 import type { execGit } from '../src/cli/update.js';
-import type { InFlightReport, UpgradeReport } from '../src/cli/upgrade-guard.js';
+import type { UpgradeReport } from '../src/cli/upgrade-guard.js';
 import type { BoardTask } from '../src/domain/types.js';
 
 /**

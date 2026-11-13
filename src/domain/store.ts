@@ -1,9 +1,8 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { PATHS, botDir, botHome, botMemoryDir, botSkillsDir, ensureDir } from '../config.js';
 import { createLogger } from '../log.js';
-import { ensureFile, readJson, readText, readYaml, writeJson, writeTextAtomic, writeYaml } from '../util/files.js';
+import { ensureFile, readJson, readText, readYaml, writeTextAtomic, writeYaml } from '../util/files.js';
 import {
   REPO_TEMPLATES_DIR,
   readBotTemplate,

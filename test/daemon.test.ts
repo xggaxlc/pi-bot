@@ -13,8 +13,6 @@ import {
   getDefaultDaemonConfig,
   isSystemdManaged,
   restartDaemon,
-  startDaemon,
-  stopDaemon,
   waitForLockRelease,
 } from '../src/cli/daemon.js';
 import { hasSystemdRun, runUpgrade } from '../src/cli/update.js';
@@ -115,7 +113,7 @@ test('runUpgrade detach 模式: Linux 下检测到 systemd-run 时使用 transie
 
     let spawnedCmd = '';
     let spawnedArgs: string[] = [];
-    (child_process as any).spawn = (cmd: string, args: string[], options: any) => {
+    (child_process as any).spawn = (cmd: string, args: string[], _options: any) => {
       spawnedCmd = cmd;
       spawnedArgs = args;
       return {

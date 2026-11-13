@@ -838,7 +838,6 @@ export class RoutineService {
     if (claim.claimed === false) {
       return { ok: false, message: `定时任务「${schedule.title}」的这个时间点已经认领过了，这次没有启动` };
     }
-    const activeRun = claim.run;
     const lockedSchedule = claim.schedule;
     this.deps.publish(lockedSchedule.botId, lockedSchedule);
 

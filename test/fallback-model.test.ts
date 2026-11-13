@@ -71,7 +71,6 @@ const providerPort = (provider.address() as { port: number }).port;
 
 /** 主模型支持到 `xhigh`；备用模型只到 `medium` —— 切过去之后思考档必须被重钳。 */
 const MAIN = { provider: 'fake', modelId: 'fb-main' };
-const SPARE = { provider: 'fake', modelId: 'fb-spare' };
 const SPARE_REF = 'fake/fb-spare';
 fs.writeFileSync(
   process.env.PI_MODELS_PATH,
