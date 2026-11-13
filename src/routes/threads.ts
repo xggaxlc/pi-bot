@@ -143,7 +143,7 @@ export function registerThreads(app: Hono, platform: Platform): void {
     const maxRecords = maxParam ? Number(maxParam) : undefined;
     const result = await platform.topics(
       conversationId,
-      Number.isFinite(maxRecords) && maxRecords > 0 ? maxRecords : undefined,
+      maxRecords !== undefined && Number.isFinite(maxRecords) && maxRecords > 0 ? maxRecords : undefined,
     );
     // `ok === false` rather than `!result.ok`: `strict: false` does not narrow the negated form.
     if (result.ok === false) {

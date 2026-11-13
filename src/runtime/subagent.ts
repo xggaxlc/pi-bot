@@ -5,7 +5,7 @@ import type { PluginServices } from './services.js';
 import type { TaskStatus } from '../domain/types.js';
 import { conversationIdOf } from './ids.js';
 import { subagentReportRequestId, subagentSpecRequestId } from './work-ids.js';
-import { ENTRY_PAGE, sessionAnswer } from './assignment.js';
+import { readSessionAnswer, sessionBusy, waitSubmissionBounded } from './session-probe.js';
 import { parentWorkOrderIsTerminal } from './parent-terminal.js';
 import { createLogger } from '../log.js';
 import { firstSentence } from '../memory/journal.js';
@@ -253,7 +253,7 @@ export function createSubagentTask(services: PluginServices) {
           await runtime.sleepUntil(runtime.now() + DRAIN_POLL_MS, { phase: 'drain', subagentConversationId, startedAt }, ctx);
           return;
         }
-        const answer = await readAnswer(services, subagentConversationId, ctx);
+        const answer = await readSessionAnswer(services, subagentConversationId, ctx);
         const status: TaskStatus = waited.settled?.status === 'done' && answer.trim() ? 'completed' : 'failed';
         await runtime.commit(
           () => ({
@@ -295,7 +295,7 @@ export function createSubagentTask(services: PluginServices) {
           await runtime.sleepUntil(runtime.now() + DRAIN_POLL_MS, task.state.checkpoint, ctx);
           return;
         }
-        const answer = await readAnswer(services, subagentConversationId, ctx);
+        const answer = await readSessionAnswer(services, subagentConversationId, ctx);
         const status: TaskStatus = answer.trim() ? 'completed' : 'failed';
         await runtime.commit(
           () => ({
@@ -408,31 +408,7 @@ function note(services: PluginServices, runId: string, progress: string): void {
   services.db.upsertSubagent({ ...row, progress, updatedAt: Date.now() });
 }
 
-/** 会话里最后一条助手文本；入参收窄成 `conversationById` 一个成员，**函数体没动**（G3b 的 `app.work` 也调它）。 */
-export async function readAnswer(
-  services: Pick<PluginServices, 'conversationById'>,
-  conversationId: string,
-  ctx: import('@earendil-works/chord').Context,
-): Promise<string> {
-  const conversation = await services.conversationById(conversationId);
-  if (!conversation) return '';
-  return sessionAnswer((query, cursor) => conversation.entries(query, ENTRY_PAGE, cursor, ctx));
-}
-
-/** Same meaning as `assignment.ts`: a live run, or a steer/followUp still in the inbox. A missing probe is "idle".
- * 入参收窄同上：`app.work` 的相位拿不到整份 `PluginServices`，函数体没动。 */
-export async function sessionBusy(
-  services: Pick<PluginServices, 'conversationBusy'>,
-  conversationId: string,
-): Promise<boolean> {
-  if (!services.conversationBusy) return false;
-  try {
-    return await services.conversationBusy(conversationId);
-  } catch (error) {
-    log.warn(`reading whether ${conversationId} is busy failed`, error);
-    return false;
-  }
-}
+export { readSessionAnswer as readAnswer, sessionBusy } from './session-probe.js';
 
 type Waitable = {
   wait: (ctx: import('@earendil-works/chord').Context) => Promise<SettledSubmissionRecord>;
@@ -448,26 +424,5 @@ export async function waitBounded(
   timeoutMs: number,
 ): Promise<{ timedOut: boolean; settled?: SettledSubmissionRecord }> {
   const remaining = Math.max(1, timeoutMs - (Date.now() - startedAt));
-  let settled: SettledSubmissionRecord | undefined;
-  const timedOut = await new Promise<boolean>((resolve) => {
-    const disarm = runtime.setTimer(() => resolve(true), remaining);
-    submission
-      .wait(ctx)
-      .then((record) => {
-        settled = record;
-        disarm();
-        resolve(false);
-      })
-      .catch(() => {
-        disarm();
-        resolve(false);
-      });
-  });
-  if (!timedOut) return { timedOut: false, settled };
-  const outcome = await submission.abort(ctx);
-  if (outcome === 'settled') {
-    settled = await submission.wait(ctx);
-    return { timedOut: false, settled };
-  }
-  return { timedOut: true, settled };
+  return waitSubmissionBounded(submission, runtime, ctx, remaining);
 }

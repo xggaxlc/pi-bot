@@ -1,0 +1,178 @@
+import React from 'react';
+import { FileText, Plus, Save, Trash2 } from 'lucide-react';
+import { cn } from './memoryHelpers';
+
+interface MemoryTopicsPanelProps {
+  topics: string[];
+  selectedTopic: string | null;
+  creatingTopic: boolean;
+  newTopicName: string;
+  onNewTopicNameChange: (value: string) => void;
+  topicText: string;
+  topicLimit: number;
+  topicLoading: boolean;
+  topicSaving: boolean;
+  topicError: string | null;
+  topicSavedHint: boolean;
+  onStartCreateTopic: () => void;
+  onSelectTopic: (name: string) => void;
+  onTopicTextChange: (value: string) => void;
+  onSaveTopic: () => void;
+  onRequestDeleteTopic: (name: string) => void;
+}
+
+export const MemoryTopicsPanel: React.FC<MemoryTopicsPanelProps> = ({
+  topics,
+  selectedTopic,
+  creatingTopic,
+  newTopicName,
+  onNewTopicNameChange,
+  topicText,
+  topicLimit,
+  topicLoading,
+  topicSaving,
+  topicError,
+  topicSavedHint,
+  onStartCreateTopic,
+  onSelectTopic,
+  onTopicTextChange,
+  onSaveTopic,
+  onRequestDeleteTopic,
+}) => (
+  <div className="flex-1 flex flex-col sm:flex-row min-h-0 overflow-hidden">
+    {/* Left list of L3 topic files */}
+    <div className="w-full sm:w-56 border-b sm:border-b-0 sm:border-r border-zinc-100 overflow-y-auto overscroll-contain p-3 space-y-2 max-h-44 sm:max-h-none shrink-0 bg-zinc-50/40">
+      <button
+        type="button"
+        onClick={onStartCreateTopic}
+        className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-zinc-900 text-white hover:bg-zinc-800 transition-colors cursor-pointer"
+      >
+        <Plus className="size-3.5" />
+        <span>新建主题文件</span>
+      </button>
+
+      {topics.length === 0 && !creatingTopic ? (
+        <div className="py-6 text-center text-[11px] text-zinc-400 px-2">
+          暂无主题文件。可将同一模块的细碎坑点归档至此，释放 L1 容量。
+        </div>
+      ) : (
+        <div className="space-y-1">
+          {topics.map((name) => {
+            const active = !creatingTopic && selectedTopic === name;
+            return (
+              <button
+                key={name}
+                type="button"
+                onClick={() => onSelectTopic(name)}
+                className={cn(
+                  'w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-left text-xs transition-colors cursor-pointer border',
+                  active
+                    ? 'bg-white border-zinc-300 text-zinc-900 font-medium shadow-2xs'
+                    : 'bg-transparent border-transparent text-zinc-600 hover:bg-white/70 hover:text-zinc-900',
+                )}
+              >
+                <FileText className="size-3.5 text-zinc-400 shrink-0" />
+                <span className="truncate">{name}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+
+    {/* Right topic editor */}
+    <div className="flex-1 min-w-0 overflow-y-auto overscroll-contain p-4 flex flex-col gap-3">
+      {!creatingTopic && !selectedTopic ? (
+        <div className="flex-1 flex flex-col items-center justify-center text-center gap-3 py-12">
+          <p className="text-xs text-zinc-500 max-w-sm">
+            L3 主题文件存放在 <code className="px-1 py-0.5 rounded bg-zinc-100">topics/*.md</code>，首行{' '}
+            <code className="px-1 py-0.5 rounded bg-zinc-100"># 标题</code> 会自动生成到 L1 索引且不占 L1 字符上限。
+          </p>
+          <button
+            type="button"
+            onClick={onStartCreateTopic}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-medium bg-zinc-900 text-white hover:bg-zinc-800 transition-colors cursor-pointer"
+          >
+            <Plus className="size-3.5" />
+            <span>新建第一篇主题文件</span>
+          </button>
+        </div>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {creatingTopic ? (
+              <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 flex-1 min-w-0">
+                <input
+                  type="text"
+                  value={newTopicName}
+                  onChange={(e) => onNewTopicNameChange(e.target.value)}
+                  placeholder="文件名（如 scheduler.md）"
+                  autoFocus
+                  className="w-60 max-w-full rounded-lg border border-zinc-200 px-2.5 py-1 text-xs font-mono text-zinc-800 focus:outline-none focus:border-zinc-400"
+                />
+                <span className="text-[11px] text-zinc-400 shrink-0">首行 `# 标题` 将作为索引摘要</span>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-xs font-mono font-semibold text-zinc-900 truncate">
+                  topics/{selectedTopic}
+                </span>
+                {topicSavedHint && (
+                  <span className="text-[11px] text-emerald-600 font-medium">已保存</span>
+                )}
+              </div>
+            )}
+
+            <div className="flex items-center gap-2 shrink-0">
+              <span
+                className={cn(
+                  'font-mono text-[11px] tabular-nums',
+                  topicText.length > topicLimit ? 'text-rose-600 font-semibold' : 'text-zinc-400',
+                )}
+              >
+                {topicText.length} / {topicLimit} 字符
+              </span>
+              {!creatingTopic && selectedTopic && (
+                <button
+                  type="button"
+                  aria-label={`删除主题文件 ${selectedTopic}`}
+                  onClick={() => onRequestDeleteTopic(selectedTopic)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs text-rose-600 hover:bg-rose-50 border border-rose-200/70 transition-colors cursor-pointer"
+                >
+                  <Trash2 className="size-3" />
+                  <span>删除</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onSaveTopic}
+                disabled={topicSaving || topicLoading || topicText.length > topicLimit}
+                className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-medium bg-zinc-900 text-white hover:bg-zinc-800 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <Save className="size-3" />
+                <span>{topicSaving ? '保存中…' : '保存主题'}</span>
+              </button>
+            </div>
+          </div>
+
+          {topicError && (
+            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+              {topicError}
+            </div>
+          )}
+
+          {topicLoading ? (
+            <div className="flex-1 rounded-xl bg-zinc-100 animate-pulse min-h-48" />
+          ) : (
+            <textarea
+              value={topicText}
+              onChange={(e) => onTopicTextChange(e.target.value)}
+              className="flex-1 min-h-60 w-full rounded-xl border border-zinc-200 bg-zinc-50/40 p-3 text-xs font-mono text-zinc-800 leading-relaxed focus:outline-none focus:ring-2 focus:ring-zinc-900/10 focus:border-zinc-400"
+              placeholder="# 主题标题&#10;&#10;- 记录详细约束、模块结构与排查路径…"
+            />
+          )}
+        </>
+      )}
+    </div>
+  </div>
+);

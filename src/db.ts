@@ -2,9 +2,7 @@ import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { PATHS } from './config.js';
 import { createLogger } from './log.js';
-import { describeSchedule } from './domain/cron.js';
-import type { Decision } from './domain/security.js';
-import type { TaskStatus, BoardTask, ScheduleKind, ScheduledContext, ScheduledDelivery, ScheduledRunStatus, ScheduledTask, ScheduledTaskRun, SubagentRun, WorkDecision, WorkDecisionAnswer } from './domain/types.js';
+import type { TaskStatus, BoardTask, ScheduledTask, ScheduledTaskRun, SubagentRun, WorkDecision } from './domain/types.js';
 import { openDb, type OpenDbOptions } from './util/db.js';
 import { renderPrompt } from './prompts/render.js';
 import {
@@ -12,7 +10,6 @@ import {
   assignmentByIdSql,
   assignmentListSql,
   readAssignment,
-  readRoutineRun,
   readSubagent,
   subagentListSql,
   type WorkItemRow,
@@ -23,30 +20,30 @@ import { createUsageSchema } from './runtime/usage-ledger.js';
 import { hasLegacyBoardTables, migrateLegacyBoardTables } from './db-legacy-board.js';
 import {
   claimAssignmentContinue,
-  deleteRoutineRow,
-  deleteRoutineRowsOfBot,
-  deleteRoutineRowsOfSchedule,
-  insertRoutineRowIfSlotFree,
-  pruneRoutineRows,
   setPendingChangeId,
   upsertAssignment,
-  upsertRoutineRow,
   upsertSubagentRow,
 } from './runtime/work-items-mutate.js';
+import * as approvalsRepo from './db/approvals.js';
+import * as auditRepo from './db/audit.js';
+import * as decisionsRepo from './db/decisions.js';
+import * as schedulesRepo from './db/schedules.js';
+import { TERMINAL_APPROVALS, type ApprovalRequest } from './db/approvals.js';
+import { AUDIT_ROWS, type AuditEntry, type AuditInput, type SkillEventEntry, type SkillEventInput } from './db/audit.js';
+import type { AnswerWorkDecisionResult, InsertWorkDecisionInput, WorkDecisionAnswerInput } from './db/decisions.js';
+import {
+  SCHEDULE_RUNS_PER_TASK,
+  type ClaimScheduledRunSlotInput,
+  type ClaimScheduledRunSlotResult,
+  type ScheduledTaskRunFilter,
+  type UpsertScheduledTaskInput,
+} from './db/schedules.js';
+
+export { TERMINAL_APPROVALS, type ApprovalRequest } from './db/approvals.js';
+export { AUDIT_ROWS, type AuditEntry } from './db/audit.js';
+export { SCHEDULE_RUNS_PER_TASK, SCHEDULED_RUN_BY_WORKER_SQL } from './db/schedules.js';
 
 const log = createLogger('db');
-
-/**
- * Retention (D43). `audit` is an append-only log and answered approvals are history: both grow forever, and
- * neither is the source of anything. Pending approvals are *never* trimmed here (they expire at start instead).
- */
-export const AUDIT_ROWS = 2000;
-export const TERMINAL_APPROVALS = 500;
-/**
- * How many terminal runs **per pool** one scheduled task keeps (`pruneScheduledTaskRuns`): real runs
- * (`completed` / `failed` / `timeout` / `cancelled`) and `skipped` slots each get their own window (G-46 / D157).
- */
-export const SCHEDULE_RUNS_PER_TASK = 50;
 
 /** Default page size of the board lists (`listTasks` / `listSubagents`) when the caller passes no `limit`. */
 export const BOARD_PAGE = 200;
@@ -188,10 +185,6 @@ export const TASK_BY_CONVERSATION_SQL =
 /** `subagentByConversation()` — the second half of the `whoIs()` fallback. */
 export const SUBAGENT_BY_CONVERSATION_SQL =
   "SELECT * FROM work_items WHERE kind = 'subagent' AND session_conversation_id = ? ORDER BY created_at DESC LIMIT 1";
-
-/** `scheduledRunByWorkerConversation()` — the cron half of the `whoIs()` fallback. */
-export const SCHEDULED_RUN_BY_WORKER_SQL =
-  "SELECT * FROM work_items WHERE kind = 'routine_run' AND session_conversation_id = ? ORDER BY started_at DESC, id DESC LIMIT 1";
 
 /**
  * One board row that says `running` but might have no worker behind it any more (G-31).
@@ -580,7 +573,6 @@ export class BotDb {
     return task;
   }
 
-
   /**
    * Claim one continuation of a task that stopped at its tool-round cap (D146), atomically.
    *
@@ -598,7 +590,6 @@ export class BotDb {
     return claimAssignmentContinue(this.db, taskId, Date.now());
   }
 
-
   /**
    * The token of the direction change still waiting in the work-order session (D55).
    *
@@ -613,12 +604,10 @@ export class BotDb {
     return token === null || token === undefined || token === '' ? undefined : String(token);
   }
 
-
   setPendingChange(taskId: string, token: string | null): void {
     // 令牌归这一句所有：`upsertAssignment` 的 UPDATE 不碰 `pending_change_id`（D55，一个会话一个令牌）。
     setPendingChangeId(this.db, taskId, token);
   }
-
 
   getTask(id: string): BoardTask | undefined {
     // `assignmentByIdSql`：`LIMIT 1` 的父链 CTE，顺带算 `depth`（不落列，§3.1）。
@@ -626,7 +615,6 @@ export class BotDb {
     const row = this.db.prepare(sql).get(...params) as Record<string, unknown> | undefined;
     return row ? readAssignment(row as unknown as WorkItemRow) : undefined;
   }
-
 
   /** Board rows whose harness task id is `runtimeTaskId`. No migration: the column already exists. */
   tasksByRuntimeId(runtimeTaskId: string): BoardTask[] {
@@ -643,7 +631,6 @@ export class BotDb {
     return tasks;
   }
 
-
   /**
    * Board rows, newest first. Every filter is pushed down to `WHERE … ORDER BY created_at DESC LIMIT n` (D136).
    *
@@ -656,7 +643,6 @@ export class BotDb {
     return rows.map((row) => readAssignment(row as unknown as WorkItemRow));
   }
 
-
   /**
    * The newest board row that ran in `conversationId` — its work-order session, else its executor dm (D53/D131).
    * One indexed lookup for the `whoIs()` fallback, which used to read a page of the board and scan it in JS.
@@ -668,7 +654,6 @@ export class BotDb {
     return row ? readAssignment(row as unknown as WorkItemRow) : undefined;
   }
 
-
   countRunning(botId: string): number {
     const row = this.db
       .prepare(
@@ -677,7 +662,6 @@ export class BotDb {
       .get(botId) as { n: number } | undefined;
     return row?.n ?? 0;
   }
-
 
   /**
    * The last few work orders this bot executed, as a prompt digest (D131). One line each, conclusion clipped,
@@ -703,7 +687,6 @@ export class BotDb {
     ].join('\n');
   }
 
-
   // ------------------------------------------------------------ subagents
   upsertSubagent(run: SubagentRun): SubagentRun {
     // `continue_of` / `round` 只在 INSERT 写：UPDATE 带着同一行走，重写链会让一个过期的副本把链重指（D149）。
@@ -712,14 +695,12 @@ export class BotDb {
     return run;
   }
 
-
   getSubagent(id: string): SubagentRun | undefined {
     const row = this.db
       .prepare("SELECT * FROM work_items WHERE id = ? AND kind = 'subagent'")
       .get(id) as Record<string, unknown> | undefined;
     return row ? readSubagent(row as unknown as WorkItemRow) : undefined;
   }
-
 
   /** Private subagent runs, newest first. Filters pushed down to SQL for the same reason as `listTasks` (D136). */
   listSubagents(filter: SubagentQuery = {}): SubagentRun[] {
@@ -728,7 +709,6 @@ export class BotDb {
     return rows.map((row) => readSubagent(row as unknown as WorkItemRow));
   }
 
-
   /** The newest private subagent whose own session is `conversationId` (the `whoIs()` fallback). */
   subagentByConversation(conversationId: string): SubagentRun | undefined {
     const row = this.db.prepare(SUBAGENT_BY_CONVERSATION_SQL).get(conversationId) as
@@ -736,7 +716,6 @@ export class BotDb {
       | undefined;
     return row ? readSubagent(row as unknown as WorkItemRow) : undefined;
   }
-
 
   /**
    * The round that continues `id` (`continue_of = ?`), newest first (D149).
@@ -754,7 +733,6 @@ export class BotDb {
     return row ? readSubagent(row as unknown as WorkItemRow) : undefined;
   }
 
-
   countRunningSubagents(botId: string): number {
     const row = this.db
       .prepare(
@@ -763,7 +741,6 @@ export class BotDb {
       .get(botId) as { n: number } | undefined;
     return row?.n ?? 0;
   }
-
 
   /**
    * Every conversation a board row, a private subagent or a recent cron run still points at (D131) — the set
@@ -805,833 +782,123 @@ export class BotDb {
 
   // -------------------------------------------------------------- approvals
   createApproval(approval: ApprovalRequest): ApprovalRequest {
-    this.db
-      .prepare(
-        `INSERT INTO approvals (id, bot_id, conversation_id, task_id, tool, capability, args, reason, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
-      )
-      .run(
-        approval.id,
-        approval.botId,
-        approval.conversationId,
-        approval.taskId,
-        approval.tool,
-        approval.capability,
-        JSON.stringify(approval.args),
-        approval.reason,
-        approval.createdAt,
-      );
-    return approval;
+    return approvalsRepo.createApproval(this.db, approval);
   }
-
   decideApproval(id: string, status: 'allowed' | 'denied' | 'expired', by = 'user'): ApprovalRequest | undefined {
-    this.db
-      .prepare('UPDATE approvals SET status = ?, decided_at = ?, decided_by = ? WHERE id = ? AND status = ?')
-      .run(status, Date.now(), by, id, 'pending');
-    return this.getApproval(id);
+    return approvalsRepo.decideApproval(this.db, id, status, by);
   }
-
   getApproval(id: string): ApprovalRequest | undefined {
-    const row = this.db.prepare('SELECT * FROM approvals WHERE id = ?').get(id) as Record<string, unknown> | undefined;
-    return row ? toApproval(row) : undefined;
+    return approvalsRepo.getApproval(this.db, id);
   }
-
   listApprovals(status?: string): ApprovalRequest[] {
-    const rows = status
-      ? (this.db.prepare('SELECT * FROM approvals WHERE status = ? ORDER BY created_at ASC').all(status) as Record<string, unknown>[])
-      : (this.db.prepare('SELECT * FROM approvals ORDER BY created_at DESC LIMIT 200').all() as Record<string, unknown>[]);
-    return rows.map(toApproval);
+    return approvalsRepo.listApprovals(this.db, status);
   }
-
-  /**
-   * Retention (D43): answered approvals are history. `pending` rows are left alone — a pending approval is live
-   * work for this process, not a record (leftovers from a previous process were already expired at start).
-   * Ordered by `created_at`, not by id: approval ids are opaque strings.
-   */
   pruneTerminalApprovals(keep = TERMINAL_APPROVALS): number {
-    if (keep < 0) return 0;
-    const result = this.db
-      .prepare(
-        `DELETE FROM approvals WHERE status <> 'pending' AND id NOT IN (
-           SELECT id FROM approvals WHERE status <> 'pending' ORDER BY created_at DESC, id DESC LIMIT ?
-         )`,
-      )
-      .run(keep);
-    return Number(result.changes ?? 0);
+    return approvalsRepo.pruneTerminalApprovals(this.db, keep);
   }
-
-  /** Approvals left pending by a restart can never be answered: the waiting hook is gone. */
   expirePendingApprovals(): number {
-    const result = this.db
-      .prepare("UPDATE approvals SET status = 'expired', decided_at = ? WHERE status = 'pending'")
-      .run(Date.now());
-    return Number(result.changes ?? 0);
+    return approvalsRepo.expirePendingApprovals(this.db);
   }
 
   // ------------------------------------------------------------------ audit
-  /**
-   * One line per `skill_save` (K-d) or `skill_promote` (op `promote`, D219). `summary` is a sentence about the save — never the body, never a
-   * helper's bytes: this is a log, not a backup.
-   */
-  recordSkillEvent(entry: {
-    botId: string;
-    name: string;
-    op: 'save' | 'promote';
-    overwrite: boolean;
-    conversationId?: string | null;
-    summary: string;
-  }): void {
-    this.db
-      .prepare(
-        'INSERT INTO skill_events (ts, bot_id, name, op, overwrite, conversation_id, summary) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      )
-      .run(
-        Date.now(),
-        entry.botId,
-        entry.name,
-        entry.op,
-        entry.overwrite ? 1 : 0,
-        entry.conversationId ?? null,
-        entry.summary.slice(0, 200),
-      );
+  recordSkillEvent(entry: SkillEventInput): void {
+    auditRepo.recordSkillEvent(this.db, entry);
   }
-
-  /** Newest first, for tests and the audit view; no production path reads it yet. */
-  listSkillEvents(botId: string, limit = 20): Array<{
-    id: number;
-    ts: number;
-    name: string;
-    op: string;
-    overwrite: number;
-    conversationId: string | null;
-    summary: string;
-  }> {
-    const rows = this.db
-      .prepare('SELECT * FROM skill_events WHERE bot_id = ? ORDER BY id DESC LIMIT ?')
-      .all(botId, limit) as Record<string, unknown>[];
-    return rows.map((row) => ({
-      id: Number(row.id),
-      ts: Number(row.ts),
-      name: String(row.name),
-      op: String(row.op),
-      overwrite: Number(row.overwrite),
-      conversationId: row.conversation_id === null ? null : String(row.conversation_id),
-      summary: String(row.summary),
-    }));
+  listSkillEvents(botId: string, limit = 20): SkillEventEntry[] {
+    return auditRepo.listSkillEvents(this.db, botId, limit);
   }
-
-  audit(entry: {
-    botId: string;
-    conversationId?: string | null;
-    taskId?: string | null;
-    tool: string;
-    capability: string;
-    decision: Decision | 'allowed' | 'denied' | 'expired';
-    detail?: string;
-  }): void {
-    this.db
-      .prepare(
-        'INSERT INTO audit (ts, bot_id, conversation_id, task_id, tool, capability, decision, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      )
-      .run(
-        Date.now(),
-        entry.botId,
-        entry.conversationId ?? null,
-        entry.taskId ?? null,
-        entry.tool,
-        entry.capability,
-        entry.decision,
-        entry.detail ?? '',
-      );
+  audit(entry: AuditInput): void {
+    auditRepo.audit(this.db, entry);
   }
-
-  /**
-   * Retention (D43): keep the newest `keep` audit rows. Ordered by `id`, not by `ts`: `id` is the AUTOINCREMENT
-   * primary key, so it is monotonic even when two rows share a millisecond.
-   */
   pruneAudit(keep = AUDIT_ROWS): number {
-    if (keep < 0) return 0;
-    // `OFFSET keep` (0-based) is the (keep+1)-th newest row: the first one that does **not** survive. Delete it and
-    // everything older, leaving exactly `keep` rows. Fewer rows than `keep` yields no boundary, and `id <= NULL`
-    // matches nothing.
-    const boundary = this.db.prepare('SELECT id FROM audit ORDER BY id DESC LIMIT 1 OFFSET ?').get(keep) as
-      | { id: number }
-      | undefined;
-    if (!boundary) return 0;
-    const result = this.db.prepare('DELETE FROM audit WHERE id <= ?').run(boundary.id);
-    return Number(result.changes ?? 0);
+    return auditRepo.pruneAudit(this.db, keep);
   }
-
   listAudit(limit = 200): AuditEntry[] {
-    const rows = this.db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT ?').all(limit) as Record<string, unknown>[];
-    return rows.map((row) => ({
-      id: Number(row.id),
-      ts: Number(row.ts),
-      botId: String(row.bot_id),
-      conversationId: row.conversation_id === null ? null : String(row.conversation_id),
-      taskId: row.task_id === null ? null : String(row.task_id),
-      tool: String(row.tool),
-      capability: String(row.capability),
-      decision: String(row.decision),
-      detail: String(row.detail),
-    }));
+    return auditRepo.listAudit(this.db, limit);
   }
 
   // --------------------------------------------------------- scheduled tasks
-  /**
-   * `deliver` is optional on purpose (D151): a caller that does not know about delivery — a test fixture, an old code
-   * path — writes `'wake'`, which is exactly what every row written before the column existed means. Only
-   * `SchedulerService.create()` explicitly asks for `'card'`.
-   */
-  /**
-   * `deliver` / `context` 是可选的（D151 / D181）：不知道这两件事的调用方（测试夹具、旧路径）写下的行就是
-   * `'wake'` + `'fresh'`，与这两列不存在时每一行的含义完全一致。只有 `SchedulerService.create()` 显式传值。
-   */
-  upsertScheduledTask(
-    task: Omit<ScheduledTask, 'scheduleSummary' | 'deliver' | 'context'> & {
-      scheduleSummary?: string;
-      deliver?: ScheduledDelivery;
-      /** 缺省 = `fresh`（列不存在时的行为）。`update` 传 `existing.context`，所以只有创建能改它。 */
-      context?: ScheduledContext;
-    },
-  ): ScheduledTask {
-    this.db
-      .prepare(
-        `INSERT INTO scheduled_tasks (
-           id, bot_id, title, prompt, schedule_kind, cron_expr, every_ms, at_ms, timezone,
-           enabled, delete_after_run, deliver, context, running_run_id, runtime_task_id, routine_task_id, check_run_id, next_run_at,
-           last_run_at, last_status, last_result, last_error, run_count, consecutive_failures,
-           created_by, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
-           title = excluded.title,
-           prompt = excluded.prompt,
-           schedule_kind = excluded.schedule_kind,
-           cron_expr = excluded.cron_expr,
-           every_ms = excluded.every_ms,
-           at_ms = excluded.at_ms,
-           timezone = excluded.timezone,
-           enabled = excluded.enabled,
-           delete_after_run = excluded.delete_after_run,
-           deliver = excluded.deliver,
-           context = excluded.context,
-           running_run_id = excluded.running_run_id,
-           runtime_task_id = excluded.runtime_task_id,
-           routine_task_id = excluded.routine_task_id,
-           check_run_id = excluded.check_run_id,
-           next_run_at = excluded.next_run_at,
-           last_run_at = excluded.last_run_at,
-           last_status = excluded.last_status,
-           last_result = excluded.last_result,
-           last_error = excluded.last_error,
-           run_count = excluded.run_count,
-           consecutive_failures = excluded.consecutive_failures,
-           updated_at = excluded.updated_at`,
-      )
-      .run(
-        task.id,
-        task.botId,
-        task.title,
-        task.prompt,
-        task.kind,
-        task.cronExpr,
-        task.everyMs ?? null,
-        task.atMs ?? null,
-        task.timezone,
-        task.enabled ? 1 : 0,
-        task.deleteAfterRun ? 1 : 0,
-        task.deliver === 'card' ? 'card' : 'wake',
-        task.context === 'continue' ? 'continue' : 'fresh',
-        task.runningRunId ?? null,
-        task.runtimeTaskId ?? null,
-        task.routineTaskId ?? null,
-        task.checkRunId ?? null,
-        task.nextRunAt ?? null,
-        task.lastRunAt ?? null,
-        task.lastStatus ?? null,
-        task.lastResult,
-        task.lastError,
-        task.runCount,
-        task.consecutiveFailures,
-        task.createdBy,
-        task.createdAt,
-        task.updatedAt,
-      );
-    return this.getScheduledTask(task.id)!;
+  upsertScheduledTask(task: UpsertScheduledTaskInput): ScheduledTask {
+    return schedulesRepo.upsertScheduledTask(this.db, task);
   }
-
   getScheduledTask(id: string): ScheduledTask | undefined {
-    const row = this.db.prepare('SELECT * FROM scheduled_tasks WHERE id = ?').get(id) as Record<string, unknown> | undefined;
-    return row ? toScheduledTask(row) : undefined;
+    return schedulesRepo.getScheduledTask(this.db, id);
   }
-
   listScheduledTasks(filter: { botId?: string; enabledOnly?: boolean } = {}): ScheduledTask[] {
-    const rows = this.db
-      .prepare('SELECT * FROM scheduled_tasks ORDER BY enabled DESC, COALESCE(next_run_at, 9999999999999) ASC, created_at DESC')
-      .all() as Record<string, unknown>[];
-    return rows.map(toScheduledTask).filter((item) => {
-      if (filter.botId && item.botId !== filter.botId) return false;
-      if (filter.enabledOnly && !item.enabled) return false;
-      return true;
-    });
+    return schedulesRepo.listScheduledTasks(this.db, filter);
   }
-
   listDueScheduledTasks(nowMs: number): ScheduledTask[] {
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM scheduled_tasks
-         WHERE enabled = 1 AND running_run_id IS NULL AND next_run_at IS NOT NULL AND next_run_at <= ?
-         ORDER BY next_run_at ASC, id ASC`,
-      )
-      .all(nowMs) as Record<string, unknown>[];
-    return rows.map(toScheduledTask);
+    return schedulesRepo.listDueScheduledTasks(this.db, nowMs);
   }
-
-  /**
-   * Schedules whose next slot came due **while their own previous run is still going** (S-b / D151).
-   *
-   * `listDueScheduledTasks` cannot see these rows — it filters `running_run_id IS NULL` — which is why the overlap
-   * case needs its own query; the tick records a `skipped` row for the slot and pushes `next_run_at` forward instead of
-   * silently losing it.
-   */
   listOverlappingScheduledTasks(nowMs: number): ScheduledTask[] {
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM scheduled_tasks
-         WHERE enabled = 1 AND running_run_id IS NOT NULL AND next_run_at IS NOT NULL AND next_run_at <= ?
-         ORDER BY next_run_at ASC, id ASC`,
-      )
-      .all(nowMs) as Record<string, unknown>[];
-    return rows.map(toScheduledTask);
+    return schedulesRepo.listOverlappingScheduledTasks(this.db, nowMs);
   }
-
-  /**
-   * The earliest due slot, **including** schedules that are still running (D151).
-   *
-   * The wake timer has to fire for the overlap case too: otherwise an overdue slot of a long-running schedule would sit
-   * there until some unrelated event ticked, and its `skipped` row would only show up much later. The tick always
-   * pushes `next_run_at` past now when it handles an overlap, so this cannot spin.
-   */
   earliestNextRunAt(): number | null {
-    const row = this.db
-      .prepare(
-        `SELECT MIN(next_run_at) AS next_at FROM scheduled_tasks
-         WHERE enabled = 1 AND next_run_at IS NOT NULL`,
-      )
-      .get() as { next_at: number | null } | undefined;
-    return row?.next_at === null || row?.next_at === undefined ? null : Number(row.next_at);
+    return schedulesRepo.earliestNextRunAt(this.db);
   }
-
   countRunningSchedules(botId: string): number {
-    const row = this.db
-      .prepare('SELECT COUNT(*) AS n FROM scheduled_tasks WHERE bot_id = ? AND running_run_id IS NOT NULL')
-      .get(botId) as { n: number } | undefined;
-    return row?.n ?? 0;
+    return schedulesRepo.countRunningSchedules(this.db, botId);
   }
-
-  /**
-   * How many scheduled runs are executing **right now, across every bot** — the `MAX_CONCURRENT_SCHEDULED_RUNS` gauge.
-   *
-   * 检查也算一个名额（S-f / D182）：`watch` 到点先跑检查，如果它不占位，四只 `watch` 就能同时把四个模型拉起来。
-   * 同一个计划同时跑主运行 + 检查时只算一个（按计划计，不按模型调用计）——与旧口径同一个粒度。
-   */
   countRunningScheduledTasks(): number {
-    const row = this.db
-      .prepare('SELECT COUNT(*) AS n FROM scheduled_tasks WHERE running_run_id IS NOT NULL OR check_run_id IS NOT NULL')
-      .get() as { n: number } | undefined;
-    return row?.n ?? 0;
+    return schedulesRepo.countRunningScheduledTasks(this.db);
   }
-
-  /**
-   * 记下这只计划正在跑的那一次**检查**（S-f / D182）。与 `setRoutineTaskId` 同形：`null` = 放掉名额。
-   */
   setCheckRunId(scheduleId: string, checkRunId: string | null): boolean {
-    const res = this.db.prepare('UPDATE scheduled_tasks SET check_run_id = ? WHERE id = ?').run(checkRunId, scheduleId);
-    return Number(res.changes ?? 0) > 0;
+    return schedulesRepo.setCheckRunId(this.db, scheduleId, checkRunId);
   }
-
-  /**
-   * 记下这只计划的 `app.routine`（S-d）。**缓存列，不是真值**：认领靠 `inspect()`，这一列只让 `pause` / `delete`
-   * 找得到该 abort 哪一只。`claimOnly` 用在 `wait` 相位里补写自己（只在空着时写，不覆盖别人先写的）。
-   */
   setRoutineTaskId(scheduleId: string, routineTaskId: string | null, options: { claimOnly?: boolean } = {}): boolean {
-    const sql = options.claimOnly
-      ? "UPDATE scheduled_tasks SET routine_task_id = ? WHERE id = ? AND (routine_task_id IS NULL OR routine_task_id = '')"
-      : 'UPDATE scheduled_tasks SET routine_task_id = ? WHERE id = ?';
-    const res = this.db.prepare(sql).run(routineTaskId, scheduleId);
-    return Number(res.changes ?? 0) > 0;
+    return schedulesRepo.setRoutineTaskId(this.db, scheduleId, routineTaskId, options);
   }
-
   deleteScheduledTask(id: string): boolean {
-    deleteRoutineRowsOfSchedule(this.db, id);
-    const res = this.db.prepare('DELETE FROM scheduled_tasks WHERE id = ?').run(id);
-    return Number(res.changes ?? 0) > 0;
+    return schedulesRepo.deleteScheduledTask(this.db, id);
   }
-
-
   deleteScheduledTasksByBot(botId: string): number {
-    deleteRoutineRowsOfBot(this.db, botId);
-    const res = this.db.prepare('DELETE FROM scheduled_tasks WHERE bot_id = ?').run(botId);
-    return Number(res.changes ?? 0);
+    return schedulesRepo.deleteScheduledTasksByBot(this.db, botId);
   }
-
-
   upsertScheduledTaskRun(run: ScheduledTaskRun): ScheduledTaskRun {
-    // 语句在 `work-items-mutate.ts` 的 `upsertRoutineRow`（`kind='routine_run'`，`meta` 只放 `trigger`，
-    // `delivered_at` ← `notified_at`，`created_at` 首插用 `started_at` 此后不变）。
-    const written = upsertRoutineRow(this.db, run);
-    if (!written) {
-      // 槽位 `(schedule_id, scheduled_at)` 已被**另一行**占着。今天这条会撞 `idx_scheduled_task_runs_slot` 的
-      // UNIQUE 约束抛错；写模块把它做成返回值（槽位冲突不能吃成「成功」），这里必须把它再抛出去——
-      // 返回一行其实没写进去的结果会让调用方以为运行已经在册。
-      throw new Error(
-        `定时运行槽位已被占用：schedule_id=${run.scheduleId} scheduled_at=${run.scheduledAt ?? 'null'}（行 id ${run.id} 没写进去）`,
-      );
-    }
-    return this.getScheduledTaskRun(run.id)!;
+    return schedulesRepo.upsertScheduledTaskRun(this.db, run);
   }
-
-
-  /**
-   * Write one run row **only if its `(schedule_id, scheduled_at)` slot is free** (S-b / D151).
-   *
-   * Used for both halves of the slot claim: the `running` row of a scheduled launch, and the `skipped` row of a slot
-   * that was not run. `INSERT OR IGNORE` turns the unique slot index into a boolean: `true` = this call created the row,
-   * `false` = the slot was already recorded (a replay, a second resolve of the same tick, a double reconcile). A manual
-   * trigger writes `scheduledAt: null`, which the partial index excludes, so it always gets a fresh row.
-   */
   insertScheduledTaskRunIfSlotFree(run: ScheduledTaskRun): boolean {
-    // `ON CONFLICT DO NOTHING`（主键与槽位索引都算「没写进去」），与今天 `INSERT OR IGNORE` 同语义：
-    // `true` = 这次调用创建了这一行，`false` = 槽位（或 id）已经有人占了。
-    return insertRoutineRowIfSlotFree(this.db, run);
+    return schedulesRepo.insertScheduledTaskRunIfSlotFree(this.db, run);
   }
-
-
-  /** The run that claimed `(scheduleId, scheduledAt)`, if any — the inverse lookup of the slot index. */
   scheduledRunBySlot(scheduleId: string, scheduledAt: number): ScheduledTaskRun | undefined {
-    const row = this.db
-      .prepare("SELECT * FROM work_items WHERE kind = 'routine_run' AND schedule_id = ? AND scheduled_at = ?")
-      .get(scheduleId, scheduledAt) as Record<string, unknown> | undefined;
-    return row ? readRoutineRun(row as unknown as WorkItemRow, '') : undefined;
+    return schedulesRepo.scheduledRunBySlot(this.db, scheduleId, scheduledAt);
   }
-
-
-  /**
-   * Claim a scheduled slot and advance the plan, in one `BEGIN IMMEDIATE` (S-b / D151).
-   *
-   * "Insert the `running` row **and** move `next_run_at` **and** take `running_run_id`" has to be one step: two ticks
-   * (or two processes) that both saw the same due row must not create two runs, and a crash between the insert and the
-   * advance must not replay the slot. The unique index is the real guard — `INSERT OR IGNORE` reports whether this
-   * call won, and the loser gets the winner's row back so the caller can carry on with it instead of starting a second
-   * task.
-   */
-  claimScheduledRunSlot(input: {
-    run: ScheduledTaskRun;
-    nextRunAt: number | null;
-    enabled: boolean;
-    now: number;
-  }): { claimed: true; run: ScheduledTaskRun; schedule: ScheduledTask } | { claimed: false; run: ScheduledTaskRun } {
-    // 事务结构不动（读槽位 → 插运行行 → 改计划）：C1-f2 只把「运行行」那一半换成 `work_items`
-    // （`insertScheduledTaskRunIfSlotFree` / `scheduledRunBySlot` / `deleteRoutineRow`），`scheduled_tasks` 的
-    // UPDATE 留在计划表上——计划不搬（规格 §2）。
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      const scheduledAt = input.run.scheduledAt ?? null;
-      const existing = scheduledAt === null ? undefined : this.scheduledRunBySlot(input.run.scheduleId, scheduledAt);
-      if (existing) {
-        // The slot is already claimed — by a concurrent tick, or by a process that inserted the run and died before
-        // advancing `next_run_at`. Advance the plan **only if it is still pointing at this slot** (the conditional
-        // `WHERE`), and never touch `running_run_id`: the winner owns it.
-        this.db
-          .prepare(
-            `UPDATE scheduled_tasks
-             SET next_run_at = ?, enabled = ?, updated_at = ?
-             WHERE id = ? AND next_run_at = ?`,
-          )
-          .run(input.nextRunAt ?? null, input.enabled ? 1 : 0, input.now, input.run.scheduleId, scheduledAt);
-        this.db.exec('COMMIT');
-        return { claimed: false, run: existing };
-      }
-
-      // The unique index is still the real guard: if another process slipped in between our SELECT and INSERT, the
-      // insert is ignored and we fall through to the “already claimed” answer instead of creating a second task.
-      const inserted = this.insertScheduledTaskRunIfSlotFree(input.run);
-      if (!inserted) {
-        const winner = scheduledAt === null ? undefined : this.scheduledRunBySlot(input.run.scheduleId, scheduledAt);
-        this.db.exec('COMMIT');
-        return { claimed: false, run: winner ?? input.run };
-      }
-      const updated = this.db
-        .prepare(
-          `UPDATE scheduled_tasks
-           SET next_run_at = ?, enabled = ?, running_run_id = ?, runtime_task_id = NULL,
-               last_status = 'running', updated_at = ?
-           WHERE id = ?`,
-        )
-        .run(input.nextRunAt ?? null, input.enabled ? 1 : 0, input.run.id, input.now, input.run.scheduleId);
-      if (Number(updated.changes ?? 0) === 0) {
-        // No such plan any more: the run row we just wrote is an orphan, so put it back to the way it was.
-        deleteRoutineRow(this.db, input.run.id);
-        this.db.exec('COMMIT');
-        return { claimed: false, run: input.run };
-      }
-      this.db.exec('COMMIT');
-      return {
-        claimed: true,
-        run: this.getScheduledTaskRun(input.run.id)!,
-        schedule: this.getScheduledTask(input.run.scheduleId)!,
-      };
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
+  claimScheduledRunSlot(input: ClaimScheduledRunSlotInput): ClaimScheduledRunSlotResult {
+    return schedulesRepo.claimScheduledRunSlot(this.db, input);
   }
-
-
   getScheduledTaskRun(id: string): ScheduledTaskRun | undefined {
-    const row = this.db
-      .prepare("SELECT * FROM work_items WHERE id = ? AND kind = 'routine_run'")
-      .get(id) as Record<string, unknown> | undefined;
-    return row ? readRoutineRun(row as unknown as WorkItemRow, '') : undefined;
+    return schedulesRepo.getScheduledTaskRun(this.db, id);
   }
-
-
-  /**
-   * Run history, newest first — the panel (`/api/schedules/:id/runs`, 30 rows) and `routine_history`
-   * (10 rows) both come through here.
-   *
-   * **`skipped` never gets the whole window (G-46 / D157).** A task that overlaps every tick writes one `skipped` row per tick,
-   * i.e. one per minute, and those rows are newer than every real result — a plain newest-first `LIMIT` then answers
-   * "30 skips" and hides exactly the runs the dialog was opened for. That is the read-side half of the bug prune had: it
-   * would fix the history in the database and still show nothing in the UI. So the newest `limit` real runs and at most
-   * **half the window** of skips are read as two queries and merged back into one newest-first list. A schedule with a
-   * few skips is unaffected: the real pool fills the window by itself. `running` counts as real (status `<> 'skipped'`),
-   * so an in-flight run is still shown.
-   *
-   * An explicit `status` filter means the caller asked about one pool, so the window split does not apply there (the
-   * filter itself is still applied in JS after the query, as before). Without `scheduleId` the global query is unchanged.
-   */
-  listScheduledTaskRuns(filter: { scheduleId?: string; botId?: string; status?: ScheduledRunStatus; limit?: number } = {}): ScheduledTaskRun[] {
-    const limit = filter.limit ?? (filter.scheduleId ? 50 : 200);
-    const rowsOf = (sql: string, ...params: (string | number)[]) =>
-      (this.db.prepare(sql).all(...params) as Record<string, unknown>[]).map((row) =>
-        readRoutineRun(row as unknown as WorkItemRow, ''),
-      );
-
-    let runs: ScheduledTaskRun[];
-    if (!filter.scheduleId) {
-      runs = rowsOf(
-        "SELECT * FROM work_items WHERE kind = 'routine_run' ORDER BY started_at DESC, id DESC LIMIT ?",
-        limit,
-      );
-    } else if (filter.status) {
-      runs = rowsOf(
-        `SELECT * FROM work_items WHERE kind = 'routine_run' AND schedule_id = ?
-         ORDER BY started_at DESC, id DESC LIMIT ?`,
-        filter.scheduleId,
-        limit,
-      );
-    } else {
-      const real = rowsOf(
-        `SELECT * FROM work_items
-         WHERE kind = 'routine_run' AND schedule_id = ? AND status <> 'skipped'
-         ORDER BY started_at DESC, id DESC LIMIT ?`,
-        filter.scheduleId,
-        limit,
-      );
-      const skipped = rowsOf(
-        `SELECT * FROM work_items
-         WHERE kind = 'routine_run' AND schedule_id = ? AND status = 'skipped'
-         ORDER BY started_at DESC, id DESC LIMIT ?`,
-        filter.scheduleId,
-        Math.ceil(limit / 2),
-      );
-      runs = [...real, ...skipped].sort(newestRunFirst).slice(0, limit);
-    }
-
-    return runs.filter((run) => {
-      if (filter.botId && run.botId !== filter.botId) return false;
-      if (filter.status && run.status !== filter.status) return false;
-      return true;
-    });
+  listScheduledTaskRuns(filter: ScheduledTaskRunFilter = {}): ScheduledTaskRun[] {
+    return schedulesRepo.listScheduledTaskRuns(this.db, filter);
   }
-
-
-  /**
-   * The newest cron run executed in `conversationId` (a `sched:` worker session) — the `whoIs()` fallback.
-   *
-   * The old path read the last 100 runs and scanned them in JS, so it lost the answer once a bot had run more than
-   * that; this one finds the row however old it is. `worker_conversation_id` belongs to one run, so "newest match"
-   * is the same run whenever the old window did contain it.
-   */
   scheduledRunByWorkerConversation(conversationId: string): ScheduledTaskRun | undefined {
-    const row = this.db.prepare(SCHEDULED_RUN_BY_WORKER_SQL).get(conversationId) as
-      | Record<string, unknown>
-      | undefined;
-    return row ? readRoutineRun(row as unknown as WorkItemRow, '') : undefined;
+    return schedulesRepo.scheduledRunByWorkerConversation(this.db, conversationId);
   }
-
+  pruneScheduledTaskRuns(keepPerSchedule = SCHEDULE_RUNS_PER_TASK): number {
+    return schedulesRepo.pruneScheduledTaskRuns(this.db, keepPerSchedule);
+  }
 
   // ------------------------------------------------- work decisions + progress rate (C1-d)
-
-  /** One decision card. The primary key is the `app.work-progress` entry id, without any prefix. */
-  insertWorkDecision(row: {
-    progressId: string;
-    workId: string;
-    parentConversationId: string;
-    askerConversationId: string;
-    createdAt: number;
-  }): void {
-    this.db
-      .prepare(
-        `INSERT INTO work_decisions (
-           progress_id, work_id, parent_conversation_id, asker_conversation_id, created_at
-         ) VALUES (?, ?, ?, ?, ?)`,
-      )
-      .run(row.progressId, row.workId, row.parentConversationId, row.askerConversationId, row.createdAt);
+  insertWorkDecision(row: InsertWorkDecisionInput): void {
+    decisionsRepo.insertWorkDecision(this.db, row);
   }
-
   getWorkDecision(progressId: string): WorkDecision | undefined {
-    const row = this.db.prepare('SELECT * FROM work_decisions WHERE progress_id = ?').get(progressId) as
-      | Record<string, unknown>
-      | undefined;
-    return row ? toWorkDecision(row) : undefined;
+    return decisionsRepo.getWorkDecision(this.db, progressId);
   }
-
-  /**
-   * A newer decision on the same work replaces the unanswered ones: mark them `superseded`.
-   *
-   * An answered row is never touched (the answer is the record). Returns the number of rows closed; the caller
-   * logs a failure instead of failing `report_to_user`.
-   */
   supersedeWorkDecisions(workId: string, keepProgressId: string): number {
-    const result = this.db
-      .prepare(
-        `UPDATE work_decisions SET closed_reason = 'superseded'
-         WHERE work_id = ? AND progress_id <> ? AND answered_at IS NULL AND closed_reason = ''`,
-      )
-      .run(workId, keepProgressId);
-    return Number(result.changes ?? 0);
+    return decisionsRepo.supersedeWorkDecisions(this.db, workId, keepProgressId);
   }
-
-  /**
-   * Record an answer inside one `BEGIN IMMEDIATE`, so 「读已有答案 → 没有就写」 is one step across processes.
-   *
-   * The row keeps its first answer forever: a second, different answer comes back `other` (409) instead of
-   * overwriting. `undefined` = no such card.
-   */
-  answerWorkDecision(
-    progressId: string,
-    answer: { optionId?: string; text?: string; at: number },
-  ): { status: 'inserted' | 'same' | 'other'; answer?: WorkDecisionAnswer } | undefined {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      const row = this.db
-        .prepare('SELECT answer_option_id, answer_text, answered_at FROM work_decisions WHERE progress_id = ?')
-        .get(progressId) as { answer_option_id?: unknown; answer_text?: unknown; answered_at?: unknown } | undefined;
-      if (!row) {
-        this.db.exec('ROLLBACK');
-        return undefined;
-      }
-      if (row.answered_at !== null && row.answered_at !== undefined) {
-        const existing: WorkDecisionAnswer = {
-          ...(String(row.answer_option_id ?? '') ? { optionId: String(row.answer_option_id) } : {}),
-          ...(String(row.answer_text ?? '') ? { text: String(row.answer_text) } : {}),
-          at: Number(row.answered_at),
-        };
-        const same = (existing.optionId ?? '') === (answer.optionId ?? '') && (existing.text ?? '') === (answer.text ?? '');
-        this.db.exec('COMMIT');
-        return { status: same ? 'same' : 'other', answer: existing };
-      }
-      this.db
-        .prepare(
-          `UPDATE work_decisions SET answer_option_id = ?, answer_text = ?, answered_at = ? WHERE progress_id = ?`,
-        )
-        .run(answer.optionId ?? '', answer.text ?? '', answer.at, progressId);
-      this.db.exec('COMMIT');
-      return { status: 'inserted', answer: { ...answer } };
-    } catch (error) {
-      try {
-        this.db.exec('ROLLBACK');
-      } catch {
-        // The transaction is already gone; the original error is the one worth reporting.
-      }
-      throw error;
-    }
+  answerWorkDecision(progressId: string, answer: WorkDecisionAnswerInput): AnswerWorkDecisionResult | undefined {
+    return decisionsRepo.answerWorkDecision(this.db, progressId, answer);
   }
-
-  /** Roll back a card whose answer could not be delivered (`submit` threw). */
   deleteWorkDecision(progressId: string): void {
-    this.db.prepare('DELETE FROM work_decisions WHERE progress_id = ?').run(progressId);
+    decisionsRepo.deleteWorkDecision(this.db, progressId);
   }
-
-  /** Last time a `progress` / `plan_change` was written for this bucket, or `undefined`. */
   lastProgressAt(bucket: string): number | undefined {
-    const row = this.db.prepare('SELECT last_at FROM work_progress_rate WHERE bucket = ?').get(bucket) as
-      | { last_at?: unknown }
-      | undefined;
-    return row === undefined ? undefined : Number(row.last_at);
+    return decisionsRepo.lastProgressAt(this.db, bucket);
   }
-
   markProgressAt(bucket: string, at: number): void {
-    this.db
-      .prepare(
-        `INSERT INTO work_progress_rate (bucket, last_at) VALUES (?, ?)
-         ON CONFLICT(bucket) DO UPDATE SET last_at = excluded.last_at`,
-      )
-      .run(bucket, at);
+    decisionsRepo.markProgressAt(this.db, bucket, at);
   }
-
-  /**
-   * Retention (D43, G-46 / D157): keep at most `keepPerSchedule` terminal runs per scheduled task **per pool**, plus drop
-   * orphan runs whose parent schedule was already removed. Live (`running`) rows are never touched.
-   *
-   * Two pools, because a skip is not a result. Until G-46 every status shared one window ordered by `started_at`, so a
-   * long task that overlaps every tick (one `skipped` row per tick, `recordOverlapSkip`) pushed its own results out of
-   * the history: 3 `completed` + 55 `skipped` pruned down to 0 completed / 50 skipped. Now:
-   *
-   * - **real pool** = every non-`running` row that is not `skipped` — `completed` / `failed` / `timeout` /
-   *   `cancelled`, and any status added later ("not skipped" is the safe default: an unknown status must not become
-   *   un-prunable garbage) — ordered by `started_at DESC`, i.e. when the run happened;
-   * - **skipped pool** = `skipped` only, ordered by **the slot** it replaces: `COALESCE(scheduled_at, started_at) DESC`.
-   *   `scheduled_at` is the `next_run_at` that was not run; `started_at` is only when we *noticed* — the tick time for
-   *   an overlap, the **restart** time for a `restart-miss` — so several skips can share one `started_at`, and ordering
-   *   by it would rank an old missed slot above a newer one (and let `id DESC` decide, which is random). The fallback
-   *   only covers a row with no slot: no writer produces a `skipped` row without one (manual triggers are never
-   *   skipped), so it is there for legacy/hand-made rows only.
-   *
-   * The two statements are disjoint (`status = 'skipped'` vs `status NOT IN ('running', 'skipped')`) and together
-   * cover every non-running row, so a second call removes nothing. No schema change and no migration: the window is a
-   * query, so the next prune of an existing database applies it.
-   */
-  pruneScheduledTaskRuns(keepPerSchedule = SCHEDULE_RUNS_PER_TASK): number {
-    // 语句搬到 `work-items-mutate.ts` 的 `pruneRoutineRows`：同样两池（真实池按 `started_at`、
-    // skipped 池按槽位 `COALESCE(scheduled_at, started_at)`）、`kind='routine_run'`、孤儿一并清，阈值不变
-    // （D43 / G-46 / D157）。`keep < 0` 仍然什么都不删。
-    return pruneRoutineRows(this.db, keepPerSchedule);
-  }
-}
-
-
-export interface ApprovalRequest {
-  id: string;
-  botId: string;
-  conversationId: string;
-  taskId: string | null;
-  tool: string;
-  capability: string;
-  args: Record<string, unknown>;
-  reason: string;
-  status: 'pending' | 'allowed' | 'denied' | 'expired';
-  createdAt: number;
-  decidedAt?: number | null;
-  decidedBy?: string | null;
-}
-
-export interface AuditEntry {
-  id: number;
-  ts: number;
-  botId: string;
-  conversationId: string | null;
-  taskId: string | null;
-  tool: string;
-  capability: string;
-  decision: string;
-  detail: string;
-}
-
-function toApproval(row: Record<string, unknown>): ApprovalRequest {
-  let args: Record<string, unknown> = {};
-  try {
-    args = JSON.parse(String(row.args ?? '{}')) as Record<string, unknown>;
-  } catch {
-    args = {};
-  }
-  return {
-    id: String(row.id),
-    botId: String(row.bot_id),
-    conversationId: String(row.conversation_id),
-    taskId: row.task_id === null ? null : String(row.task_id),
-    tool: String(row.tool),
-    capability: String(row.capability),
-    args,
-    reason: String(row.reason ?? ''),
-    status: String(row.status) as ApprovalRequest['status'],
-    createdAt: Number(row.created_at),
-    decidedAt: row.decided_at === null ? null : Number(row.decided_at),
-    decidedBy: row.decided_by === null ? null : String(row.decided_by),
-  };
-}
-
-function toScheduledTask(row: Record<string, unknown>): ScheduledTask {
-  const kind = String(row.schedule_kind) as ScheduleKind;
-  const cronExpr = String(row.cron_expr ?? '');
-  const everyMs = row.every_ms === null || row.every_ms === undefined ? null : Number(row.every_ms);
-  const atMs = row.at_ms === null || row.at_ms === undefined ? null : Number(row.at_ms);
-  const timezone = String(row.timezone ?? 'UTC');
-  return {
-    id: String(row.id),
-    botId: String(row.bot_id),
-    title: String(row.title),
-    prompt: String(row.prompt),
-    kind,
-    cronExpr,
-    everyMs,
-    atMs,
-    timezone,
-    scheduleSummary: describeSchedule({ kind, cronExpr, everyMs, atMs, timezone }),
-    enabled: Number(row.enabled) === 1,
-    deleteAfterRun: Number(row.delete_after_run) === 1,
-    runningRunId: row.running_run_id === null || row.running_run_id === undefined ? null : String(row.running_run_id),
-    runtimeTaskId: row.runtime_task_id === null || row.runtime_task_id === undefined ? null : String(row.runtime_task_id),
-    routineTaskId:
-      row.routine_task_id === null || row.routine_task_id === undefined ? null : String(row.routine_task_id),
-    checkRunId: row.check_run_id === null || row.check_run_id === undefined ? null : String(row.check_run_id),
-    nextRunAt: row.next_run_at === null || row.next_run_at === undefined ? null : Number(row.next_run_at),
-    lastRunAt: row.last_run_at === null || row.last_run_at === undefined ? null : Number(row.last_run_at),
-    lastStatus:
-      row.last_status === null || row.last_status === undefined
-        ? null
-        : (String(row.last_status) as ScheduledRunStatus),
-    lastResult: String(row.last_result ?? ''),
-    lastError: String(row.last_error ?? ''),
-    runCount: Number(row.run_count ?? 0),
-    consecutiveFailures: Number(row.consecutive_failures ?? 0),
-    createdBy: String(row.created_by) === 'bot' ? 'bot' : 'user',
-    createdAt: Number(row.created_at),
-    updatedAt: Number(row.updated_at),
-    // 旧库 / 旧行上的任何意外值都读成 `wake`——那正是这一列不存在时的行为。
-    deliver: String(row.deliver ?? '') === 'card' ? 'card' : 'wake',
-    // 同一条口径（S-e / D181）：只有字面量 `continue` 才是继续，其余一律 `fresh`。
-    context: String(row.context ?? '') === 'continue' ? 'continue' : 'fresh',
-  };
-}
-
-function toWorkDecision(row: Record<string, unknown>): WorkDecision {
-  const answeredAt = row.answered_at === null || row.answered_at === undefined ? undefined : Number(row.answered_at);
-  const optionId = row.answer_option_id === null || row.answer_option_id === undefined ? '' : String(row.answer_option_id);
-  const text = row.answer_text === null || row.answer_text === undefined ? '' : String(row.answer_text);
-  return {
-    progressId: String(row.progress_id),
-    workId: String(row.work_id),
-    parentConversationId: String(row.parent_conversation_id),
-    askerConversationId: String(row.asker_conversation_id),
-    superseded: String(row.closed_reason ?? '') === 'superseded',
-    answer:
-      answeredAt === undefined
-        ? undefined
-        : { ...(optionId ? { optionId } : {}), ...(text ? { text } : {}), at: answeredAt },
-    createdAt: Number(row.created_at),
-  };
-}
-
-/**
- * `ORDER BY started_at DESC, id DESC` in JS, for the one reader that merges two pool queries back into a single
- * newest-first list (`listScheduledTaskRuns`, G-46 / D157). Plain string compare, not `localeCompare`: that is SQLite's
- * default `BINARY` collation, and the `id` tiebreak only exists to keep the order stable (ids are random `shortId()`s).
- */
-function newestRunFirst(a: ScheduledTaskRun, b: ScheduledTaskRun): number {
-  if (a.startedAt !== b.startedAt) return b.startedAt - a.startedAt;
-  if (a.id === b.id) return 0;
-  return a.id < b.id ? 1 : -1;
 }
