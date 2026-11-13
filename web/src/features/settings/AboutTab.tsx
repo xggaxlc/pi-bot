@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useRef } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowUpCircle,
   Check,
   CheckCircle2,
@@ -19,7 +20,11 @@ import { StaleWorkNotice } from './StaleWorkNotice';
 import { getStaleWork, getSystemVersion, getUpdateStatus, triggerUpgrade } from '../../lib/api';
 import type { StaleWorkReport, SystemVersionInfo, UpdateCheckResult } from '../../types';
 
-export const AboutTab: React.FC = () => {
+export interface AboutTabProps {
+  initialInFlightWarning?: string | null;
+}
+
+export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = null }) => {
   const [versionInfo, setVersionInfo] = useState<SystemVersionInfo | null>(null);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   // 卡住的运行行（G-31）：打开面板查一次。失败要显示「查不到」，不能静默成「一切正常」。
@@ -35,6 +40,8 @@ export const AboutTab: React.FC = () => {
   const [upgradeError, setUpgradeError] = useState<string | null>(null);
   // 升级被拒时在途工作的总数：拒绝不是错误，别用报错的红框让人以为接口坏了（P-h / D138）。
   const [upgradeBlocked, setUpgradeBlocked] = useState<number | null>(null);
+  // 预检读 runtime.db 失败但按 D138 放行继续时的警告（G-15）。
+  const [inFlightWarning, setInFlightWarning] = useState<string | null>(initialInFlightWarning);
   const [upgradeCompleted, setUpgradeCompleted] = useState(false);
   const [countdown, setCountdown] = useState<number>(3);
 
@@ -122,11 +129,13 @@ export const AboutTab: React.FC = () => {
     setUpgradeStep(1);
     setUpgradeError(null);
     setUpgradeBlocked(null);
+    setInFlightWarning(null);
     setUpgradeCompleted(false);
     setCountdown(3);
 
     try {
       const res = await triggerUpgrade();
+      setInFlightWarning(res.inFlight?.error ?? null);
       if (!res.ok) {
         setUpgrading(false);
         // 有在途工作 → 升级被拒：消息里已经是一条一行的清单（`formatInFlightReport()` 拼的）。
@@ -179,9 +188,9 @@ export const AboutTab: React.FC = () => {
           }
         }
       }, 1500);
-    } catch (err: any) {
+    } catch (err: unknown) {
       setUpgrading(false);
-      setUpgradeError(err?.message || '发起平滑升级请求异常');
+      setUpgradeError(err instanceof Error ? err.message : '发起平滑升级请求异常');
     }
   };
 
@@ -471,6 +480,23 @@ export const AboutTab: React.FC = () => {
                 升级在后台脱钩执行，守护进程重启时可能会短暂断开网络，重连成功后将自动就绪。
               </p>
             )}
+          </div>
+        )}
+
+        {inFlightWarning && (
+          <div
+            role="status"
+            className="flex items-start gap-3 p-3.5 rounded-xl bg-amber-50/70 border border-amber-200/80"
+          >
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-amber-900">
+                在途工作预检未能读取 runtime.db，已按无在途工作继续升级（依赖备份兜底）
+              </div>
+              <p className="text-[11px] text-amber-700 mt-0.5 break-all">
+                原因：{inFlightWarning}
+              </p>
+            </div>
           </div>
         )}
 

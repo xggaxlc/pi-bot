@@ -42,7 +42,11 @@ pi-bot CLI - 生产运维与多平台守护管理工具 (v${CLI_VERSION})
 `);
 }
 
-export async function main(args: string[]): Promise<void> {
+export async function main(
+  args: string[],
+  deps: { runUpgrade?: typeof runUpgrade } = {},
+): Promise<void> {
+  const execUpgrade = deps.runUpgrade ?? runUpgrade;
   const cmd = args[0] || 'status';
 
   if (cmd === '-h' || cmd === '--help' || cmd === 'help') {
@@ -223,7 +227,10 @@ export async function main(args: string[]): Promise<void> {
 
       if (isDetach && !isForeground) {
         console.log('--- pi-bot 脱钩平滑升级 ---');
-        const res = await runUpgrade({ detach: true });
+        const res = await execUpgrade({ detach: true });
+        if (res.inFlight?.error) {
+          console.warn(`⚠️  在途检查未能读取 runtime.db（${res.inFlight.error}），已按无在途工作继续并依赖备份兜底`);
+        }
         if (res.ok) {
           console.log(`✅ ${res.message}`);
         } else {
@@ -234,12 +241,15 @@ export async function main(args: string[]): Promise<void> {
       }
 
       console.log('--- pi-bot 原生全自动平滑升级 ---');
-      const res = await runUpgrade({
+      const res = await execUpgrade({
         detach: false,
         onProgress: (step, total, msg) => {
           console.log(`[${step}/${total}] ${msg}`);
         },
       });
+      if (res.inFlight?.error) {
+        console.warn(`⚠️  在途检查未能读取 runtime.db（${res.inFlight.error}），已按无在途工作继续并依赖备份兜底`);
+      }
 
       if (res.ok) {
         console.log(`\n🎉 ${res.message}`);
