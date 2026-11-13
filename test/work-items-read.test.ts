@@ -36,9 +36,6 @@ process.env.PI_BOT_DATA = data;
 
 const { BOARD_PAGE } = await import('../src/db.js');
 const { executionConversationId } = await import('../src/domain/types.js');
-const { mapSubagentRunToWorkItem, mapScheduledRunToWorkItem, mapTaskToWorkItem } = await import(
-  '../src/runtime/work-items-map.js'
-);
 const {
   DEPTH_LIMIT,
   DEPTH_UNRESOLVED,
@@ -180,35 +177,6 @@ function planOf(db: DatabaseSync, query: { sql: string; params: (string | number
   return rows.map((row) => String(row.detail));
 }
 
-/** 一条生产形状的 `tasks` 源行（会话列在源表里是 TEXT）。 */
-function taskSource(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    id: 'tmw1',
-    from_bot_id: 'pi-bot-pm',
-    to_bot_id: 'pi-bot-2',
-    conversation_id: '2725',
-    from_conversation_id: '2697',
-    task_conversation_id: '3001',
-    runtime_task_id: 'rt-1',
-    status: 'completed',
-    title: '一张工单',
-    spec: '按规格做',
-    progress: '',
-    result: '完成',
-    error: '',
-    turns: 3,
-    cost: 0.5,
-    priority: 'normal',
-    pending_change_id: '',
-    created_at: T0,
-    updated_at: T0 + 60_000,
-    completed_at: T0 + 60_000,
-    failure_reason: '',
-    resume_round: 0,
-    ...overrides,
-  };
-}
-
 /** `read*` 的入参类型（`WorkItemRow`）不直接 import，从函数签名取，免得测试里再维护一份。 */
 type RowArg = Parameters<typeof readAssignment>[0];
 const asRow = (row: Record<string, unknown>): RowArg => row as unknown as RowArg;
@@ -232,17 +200,13 @@ test('1. 纯读：只有 import type，代码里没有写语句，read* 不改�
   assert.equal('pendingChange' in readAssignment(asRow(row)), false, 'D55 的 token 不进 BoardTask');
 });
 
-test('2. mapTaskToWorkItem → readAssignment：执行会话等于 DM 时 taskConversationId 不下发，conversationId 仍是 DM', () => {
+test('2. readAssignment：无工单会话时 taskConversationId 不下发，conversationId 仍是 DM', () => {
   const db = freshDb();
-  // 历史行：task_conversation_id 被 v2 回填成执行者 DM（路线 B）。
-  const mapped = mapTaskToWorkItem(
-    taskSource({ conversation_id: '2725', task_conversation_id: '2725' }) as Parameters<typeof mapTaskToWorkItem>[0],
-  );
-  assert.equal(mapped.session_conversation_id, null, '映射这一步已经把「等于 DM」收成 NULL');
-  insert(db, mapped as unknown as Record<string, unknown>);
+  const row = workItem({ id: 'tmw1', executor_dm_id: '2725', session_conversation_id: null });
+  insert(db, row);
 
-  const [row] = rowsOf(db, assignmentByIdSql(mapped.id));
-  const task = readAssignment(asRow(row));
+  const [fetched] = rowsOf(db, assignmentByIdSql('tmw1'));
+  const task = readAssignment(asRow(fetched));
   assert.equal(task.conversationId, '2725', 'conversationId 仍是执行者 DM');
   assert.equal(task.taskConversationId, undefined, '没有工单会话（不是 null，更不是 DM）');
   assert.notEqual(task.taskConversationId, task.conversationId, '填回 DM 会把「发送」按钮指错会话');
@@ -262,15 +226,13 @@ test('2. mapTaskToWorkItem → readAssignment：执行会话等于 DM 时 taskCo
 test('3. 专属工单会话 + 三代父链：depth 由 parent_work_id 数出来，SQL 与 assignmentDepth 一致', () => {
   const db = freshDb();
   const source = (id: string, session: string, from: string) =>
-    mapTaskToWorkItem(
-      taskSource({
-        id,
-        conversation_id: '2725',
-        task_conversation_id: session,
-        from_conversation_id: from,
-      }) as Parameters<typeof mapTaskToWorkItem>[0],
-    ) as unknown as Record<string, unknown>;
-  // 父链是回填 / 写入时按「来源会话 = 另一行的 session_conversation_id」填的；本单不重算，直接给定。
+    workItem({
+      id,
+      executor_dm_id: '2725',
+      session_conversation_id: session,
+      origin_conversation_id: from,
+    });
+  // 父链是写入时按「来源会话 = 另一行的 session_conversation_id」填的；本单不重算，直接给定。
   const rows = [
     source('t-root', '3001', '2697'),
     { ...source('t-child', '3101', '3001'), parent_work_id: 't-root' },
@@ -292,23 +254,16 @@ test('3. 专属工单会话 + 三代父链：depth 由 parent_work_id 数出来�
   assert.equal(rowsOf(db, assignmentByIdSql('t-child')).length, 1, 'by-id 只取一行');
 });
 
-test('4. failure_reason / resume_round 往返；A 未合时缺列读成空串 / 0', () => {
+test('4. failure_reason / resume_round 往返；缺省值读成空串 / 0', () => {
   const db = freshDb();
-  const failed = mapTaskToWorkItem(
-    taskSource({ id: 't-turn', status: 'failed', failure_reason: 'turn_limit', resume_round: 2 }) as Parameters<
-      typeof mapTaskToWorkItem
-    >[0],
-  );
-  // 映射还不拄五列（工单 A 的事）：这里手写上去，验的是读侧。
-  insert(db, { ...(failed as unknown as Record<string, unknown>), failure_reason: 'turn_limit', resume_round: 2 });
+  insert(db, workItem({ id: 't-turn', status: 'failed', failure_reason: 'turn_limit', resume_round: 2 }));
   const task = readAssignment(asRow(rowsOf(db, assignmentByIdSql('t-turn'))[0]));
   assert.equal(task.status, 'failed');
   assert.equal(task.failureReason, 'turn_limit');
   assert.equal(task.resumeRound, 2);
 
   // 旧行（五列用 DDL 默认值插入）读成「没被继续过」，不是 undefined / null。
-  const legacy = mapTaskToWorkItem(taskSource({ id: 't-legacy' }) as Parameters<typeof mapTaskToWorkItem>[0]);
-  insert(db, legacy as unknown as Record<string, unknown>);
+  insert(db, workItem({ id: 't-legacy' }));
   const old = readAssignment(asRow(rowsOf(db, assignmentByIdSql('t-legacy'))[0]));
   assert.equal(old.failureReason, '');
   assert.equal(old.resumeRound, 0);
@@ -342,11 +297,14 @@ test('5. executionConversationId：DM 与专属会话各命中一次，不互相
 test('6. 分身：continue_of / round 原样，subagentListSql 只命中 kind=subagent', () => {
   const db = freshDb();
   const subagentRow = (id: string, round: number, continueOf: string | null, session: string, at: number) =>
-    mapSubagentRunToWorkItem({
+    workItem({
       id,
-      bot_id: 'pi-bot-2',
-      parent_conversation_id: '2725',
-      subagent_conversation_id: session,
+      kind: 'subagent',
+      owner_bot_id: 'pi-bot-2',
+      executor_bot_id: 'pi-bot-2',
+      origin_conversation_id: '2725',
+      executor_dm_id: null,
+      session_conversation_id: session,
       runtime_task_id: `rt-${id}`,
       status: 'completed',
       title: `第 ${round} 轮分身`,
@@ -356,12 +314,13 @@ test('6. 分身：continue_of / round 原样，subagentListSql 只命中 kind=su
       error: '',
       turns: 2,
       cost: 0.1,
+      priority: null,
       continue_of: continueOf,
       round,
       created_at: at,
       updated_at: at + 1_000,
       completed_at: at + 1_000,
-    }) as unknown as Record<string, unknown>;
+    });
   insert(db, subagentRow('sa1', 1, null, '4001', T0));
   insert(db, subagentRow('sa2', 2, 'sa1', '4002', T0 + 10_000));
   // 同一个父会话上的一张工单：kind 过滤必须把它挡在外面。
@@ -402,24 +361,35 @@ test('6. 分身：continue_of / round 原样，subagentListSql 只命中 kind=su
 
 test('7. 定时运行：trigger / scheduled_at / notified_at / skip_reason，title 由调用方 JOIN 进来', () => {
   const db = freshDb();
-  const run = mapScheduledRunToWorkItem({
+  const run = workItem({
     id: 'sr_1',
+    kind: 'routine_run',
     schedule_id: 's1',
-    bot_id: 'pi-bot-2',
-    trigger: 'manual',
-    status: 'completed',
-    worker_conversation_id: '5001',
+    owner_bot_id: 'pi-bot-2',
+    executor_bot_id: 'pi-bot-2',
+    origin_conversation_id: null,
+    executor_dm_id: null,
+    session_conversation_id: '5001',
     runtime_task_id: 'rt-c',
+    status: 'completed',
     title: '迁移时拄下来的标题',
-    started_at: T0,
-    completed_at: T0 + 5_000,
-    notified_at: T0 + 6_000,
-    turns: 2,
-    cost: 0.1,
+    spec: '',
+    progress: '',
     result: 'ok',
     error: '',
-  }) as unknown as Record<string, unknown>;
-  insert(db, { ...run, scheduled_at: T0 - 1_000, woken_at: T0 + 7_000 });
+    turns: 2,
+    cost: 0.1,
+    priority: null,
+    started_at: T0,
+    delivered_at: T0 + 6_000,
+    created_at: T0,
+    updated_at: T0 + 5_000,
+    completed_at: T0 + 5_000,
+    meta: JSON.stringify({ trigger: 'manual' }),
+    scheduled_at: T0 - 1_000,
+    woken_at: T0 + 7_000,
+  });
+  insert(db, run);
 
   const [row] = db.prepare('SELECT * FROM work_items WHERE id = ?').all('sr_1') as unknown as Record<string, unknown>[];
   const mapped = readRoutineRun(asRow(row), '计划现在的名字');

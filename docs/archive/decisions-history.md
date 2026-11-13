@@ -4227,7 +4227,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 ### D224. 落地 D223 的工具链结论：TypeScript 7、rolldown-vite、oxlint，empty-home 降为合并前跑
 
 - **日期**：2026-11-13
-- **状态**：已实现，待评审（分支 `chore/toolchain-adopt`）
+- **状态**：已实现（已随 v0.8.0 合入 master；分支 `chore/toolchain-adopt`）
 - **背景**：
   - D223 的调研（worktree `toolchain-research`，实测在本机 jp-arm）结论是两条，先后顺序不能反：**并发才是门禁的第一大口子，工具链不是**。master 先上了 `--test-concurrency=8`（`363f3d4`：一轮 464s → 322s，约 −31%），本次才处理工具链的固定开销（typecheck 16.9s → 2.4s，其中根 7.8s → 1.2s、web 9.4s → 1.2s；`vite build` 6.65s → 1.80s；`check:web` 18.6s → 5.5s）。
   - 用户口径是「**直接用最新、不要兼容包袱**，目前只有我在用」。所以三件都上最新稳定版并**钉死版本号**，不用 `^` 浮动（避免下次 `npm ci` 悄悄换一个大版本）。
@@ -4246,7 +4246,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 ### D226. web 测试的拓扑断言改用 AST（`oxc-parser`），并补掉三处假绿
 
 - **日期**：2026-11-13
-- **状态**：已实现，待评审（分支 `feat/ast-assert`）
+- **状态**：已实现（已随 v0.8.0 合入 master；分支 `feat/ast-assert`）
 - **背景**：
   - `test/web-*.test.ts` 里有 40+ 条「钉源码结构」的断言 —— 调用顺序、祖先/包裹关系、条件挂载、导出接线 —— 一直写成 `readWebSource()` + 正则。#301 拆壳（`App.tsx` 拆成 `AppShell` / `ChatArea`）一次红了 23 条，产品行为一点没变；缩进、换行、多一层括号、把三元改成 `&&`，正则都会碎。
   - 更贵的是**假绿**。D225 实测三处漏检：（a）`App.tsx` 的 `{createGroupOpen ? …}` 根本不在 `web-lazy-modals` 的挂载点名单里；（b）`Sidebar.tsx` 的条件是 `{onRenameGroup && groupToRename ? …}`，`LogicalExpression`，`cond ?` 这种形状的正则表达不出来；（c）`QueuedMessagesPanel` 的 `fallback={displayedQueue.map(...)}` 不是 `JSXElement`，`fallback={<Skeleton` 也匹配不到。
@@ -4287,7 +4287,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 ### D227. 定时任务分「巡检类 / 执行类」两类（提示词层分类，不加字段）；定时会话口径统一；模型可见的「工单」改「任务」并加术语门禁
 
 - **日期**：2026-11-13
-- **状态**：已实现，待评审（分支 `fix/prompt-p0`）
+- **状态**：已实现（已随 v0.8.0 合入 master；分支 `fix/prompt-p0`）
 - **背景**：
   - D220 的提示词把**每一个**定时任务都当成巡检：「这一轮只做简短的检查和汇报，不要做耗时的修复」。可「每天写日报」「定时整理 / 同步」这类任务本身就是活，按 D220 的口径它们会被告知「这一轮别干活」。
   - 提示词审计发现定时会话里的指令互相打架：`spawn_subagent` 的描述和 `sched:` 里开分身被拒的提示都说「当场做完 / 改用 `assign_task`」，改计划被拒时说「在最终回复里说明」（D220 之前的口径），能力清单里还列着在那里必被拒的 `spawn_subagent` / `stop_all_work`，`routine_list` 那行还写着「新建 / 改 / 触发先 tool_search」。
@@ -4314,7 +4314,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 ### D228. 提示词术语表作为门禁唯一数据源；规则只在 `thread/*.md` 说一次，事件只带内容；模型可见文字全部进 `prompts/`
 
 - **日期**：2026-11-13
-- **状态**：已实现，待评审（分支 `fix/prompt-p1`）
+- **状态**：已实现（已随 v0.8.0 合入 master；分支 `fix/prompt-p1`）
 - **背景**：D227 之后的提示词审计（P1 项）：
   - 同一个概念有多种叫法：主对话 / DM / 主会话 / 主窗口 / 私聊 / 这段对话；定时任务 / 定时计划 / 定时运行 / 定时执行；`send-file` 里还有「worker 会话」。模型照抄给用户，界面上又只有一种叫法。
   - 同一条规则说两遍：任务 / 分身的 spec 事件末尾重复 `thread/task.md`、`thread/subagent.md` 的交付规则；定时任务的巡检 / 执行与 `routine_complete` 规则一半在 `events/routine`、一半在 `thread/routine`；「已转到后台，完成后回来」在 DM 与 `spawn_subagent` 各写一遍；任务回执页脚是「汇报或决定」、分身是「汇总，或决定」。
@@ -4341,7 +4341,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 ### D229. Phase 5 备份与主机密钥补漏（G-19 / G-37 / G-38）：部分取代 D152.4/6/7，补充 D139.3；归档排除只认 Bot 顶层
 
 - **日期**：2026-11-13
-- **状态**：已实现，待合并（PR [#311](https://github.com/xggaxlc/pi-bot/pull/311)，分支 `refactor/phase5-security-and-backup`）
+- **状态**：已实现（已随 v0.8.0 合入 master；PR [#311](https://github.com/xggaxlc/pi-bot/pull/311)，分支 `refactor/phase5-security-and-backup`）
 - **背景**：#311 改了 D152 写死的几条备份行为、在 D139 的接受流程上加了服务端校验，但没记决策。评审还实测出一个真漏：降级为仅元数据时 `--exclude=bots/*/home` 在 GNU tar 下不锚定、`*` 跨 `/`，`bots/<id>/skills/foo/home/` 这类深层同名目录也被排掉，而自检只查 `^bots/[^/]+/home`，照样报 `ok:true`。`bots/<id>/memory/uploads/` 同理（排除 uploads 时）。bsdtar 的 `*` 同样跨 `/`（本机编译 bsdtar 3.7.7 复现）。
 - **决定**：
   1. **部分取代 D152.4（80% 口径）**：除了 `uploads/` 超 `uploads.quotaMb` 的 80%，**整棵 `bots/`**（含 `home/`，`lstat` 统计、不跟符号链接，`measureBots`）超过同一配额的 80% 也排除 `uploads/`。这是**借用** `uploads.quotaMb` 当整棵 `bots/` 的尺子——它本来只是上传配额，没有另设配置项；以后若要单独的「备份体积上限」再加字段。
@@ -4361,7 +4361,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 ### D230. 定时任务的执行会话里代码拒 `assign_task`（取代 D121 的放行，落实 D227 的防叠）
 
 - **日期**：2026-11-13
-- **状态**：已实现，待评审（分支 `feat/routine-no-assign`）
+- **状态**：已实现（已随 v0.8.0 合入 master；分支 `feat/routine-no-assign`）
 - **背景**：D227 规定巡检类、执行类两类定时任务都不开分身、不派任务，免得一轮里派出去的活和下一次触发叠在一起。`spawn_subagent` 早就由代码拒（`spawnSubagentRun` 对 `sched:`），`assign_task` 却只有 `thread/routine.md` 一句话拦着；代码沿用 D121：允许派，把派单方改写成 Bot 的 DM。模型不听提示词时，派出去的任务照样会跨轮运行。
 - **决定**：
   1. **`WorkService.assignTask` 对 `sched:` 会话直接拒**：判据与 `spawnSubagentRun` 相同（`thread.taskId` 以 `sched:` 开头，主运行会话和 `watch` 的检查会话 `sched:check:` 都算），在任何写入之前返回，不建看板行、不开任务会话、不占对方并发。拒绝文案（模型可见，术语按 D228）：「定时任务的执行会话里不能派任务。执行类的活在这一轮做完能做的；做不完的、要修的、需要别的 Bot 接手的，写进 routine_complete 的 summary（notify: true）交给主对话。」放在 `WorkService` 而不是工具层，工具和界面两条派单入口都过这一道（界面派单走 DM，不受影响）。
@@ -4376,7 +4376,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 ### D231. 定时会话也拒 `message_task`（补充 D230，部分取代 D230.5）；探测接口去掉 `autoAccept`（收紧 D139 / D229）；`measureBots` 改异步
 
 - **日期**：2026-11-13
-- **状态**：已实现，待评审（分支 `fix/hostkey-measure-routine-msg`）
+- **状态**：已实现（已随 v0.8.0 合入 master；分支 `fix/hostkey-measure-routine-msg`）
 - **背景**：D230 拦了定时会话的 `assign_task`，但第 5 条有意放过 `message_task`。它对「因工具轮数上限停下」的任务会再开一轮，对进行中的任务会改它的计划——两种都让活跑出这次运行，正是 D227 防叠要挡的。另外 D229 留了两条已知残留：`POST /api/environments/:id/probe` 仍接受 `autoAccept: true`，能绕过 D139 的人工核对指纹；`measureBots` 在主线程同步遍历整棵 `bots/`，目录大时卡事件循环。
 - **决定**：
   1. **`WorkService.messageTask` 对 `sched:` 会话直接拒**（部分取代 D230.5 对 `message_task` 的放行；`send_message` 仍不拦）：判据与 D230 相同（`thread.taskId` 以 `sched:` 开头，`sched:check:` 也算）。`message_task` 工具把调用会话作为 `fromConversationId` 传下去；拒绝在查任务之前，不写任何东西（轮次上限的行不会被抢占成 running，`resumeRound` 不变）。拒绝文案（模型可见，术语按 D228）：「定时任务的执行会话里不能给已有任务补话，也不能让停住的任务继续。这一轮做完能做的；要追加要求或要它接着跑的，写进 routine_complete 的 summary（notify: true）交给主对话。」界面 / HTTP 的补话入口（`POST /api/tasks/:id/message`）是人在操作，不传会话，不受影响。
@@ -4387,3 +4387,25 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   6. D139、D229、D230 原文不改，以本条为准。
 - **测试**：`test/dialog-batch3-cron.test.ts` 新增 R7.1c「cron 会话 `tool_search` 后调 `message_task`：被拒，轮次上限的行仍是 failed / `resumeRound` 0，对方没收到请求」与 R7.1d「定时任务叫醒主对话后，主对话调 `message_task` 越过拦截、进入继续流程」；去掉拦截时 R7.1c 失败（已实测）。`capability-prompt.test.ts` 断言定时清单不列 `message_task` 且 `omit` 里有它。`environments-hostkey.test.ts` 原「显式 `autoAccept: true` 仍可自动信任」改为「回 400、不连接、不扫描、`known_hosts` 不变、不留指纹记录；`false` 照常 409」；`environments.test.ts` 三例改为「未知主机只回指纹 → 人工 accept 后再探测成功」「已有旧密钥时接受新密钥抛 `HostKeyChangedError`」「路由 `autoAccept: true` 回 400」。`daily-backup.test.ts` 新增 `measureBots` 例：返回 Promise、数值与同步口径一致（含悬空符号链接、`memory/uploads`），遍历期间 `setImmediate` 能转起来。
 - **回滚**：revert。无数据、配置迁移。
+
+### D232. v0.8.0 审计修复、移除 0.6 前旧三表迁移代码与运行时大文件拆分
+
+- **日期**：2026-11-13
+- **状态**：已实现（分支 `feat/d232-post-080-cleanup`）
+- **背景**：`v0.8.0` 合入主线后开展全仓审计，暴露出 5 项工作引擎/状态机漏洞（重启重算超时清零、续跑缺并发校验与回滚、多轮终态事件键碰撞、绕开状态机的死函数、跨文件循环依赖）与 3 项运行时性能/生命周期隐患（`models.json` 重复解析、`ConversationService.subscribe` 后台观察计数误停、MCP 串行连接阻塞与重连后旧 client 悬空）。同时实例已升级至 `v0.8.0`（`work_items` + `phase='cleaned'`），`< 0.6.0` 旧三表回填/对账/迁移 CLI 已完成历史使命，且 `work-task-phases.ts` / `upgrade-guard.ts` / `platform.ts` 三个单文件体量过大需要拆分。
+- **决定**：分三批落地：
+  1. **Batch 1 — 工作引擎修复、死代码清理与循环依赖拆解**：
+     - (a) **`runAssignment` 墙钟超时续算**：`waitBounded` 支持传入可选 `startedAt`，重放时从 `checkpoint.startedAt` 扣除已耗时间再调用 `runtime.setTimer(ctx, remaining)`，不再因重启把超时窗口清零；`src/runtime/subagent.ts` 同步复用 `runtime.now?.() ?? Date.now()`。
+     - (b) **`continueTask` 并发上限与回滚补齐**：在 `failed + turn_limit` 校验后、`failed -> running` 之前检查 `toBotId` 的 `runtime.concurrency` 上限（`running` 状态提前幂等返回）；若 `submitContinueRequest` 成功后 `createTask` 抛错，先尽力调用 `conv.abort(ctx)` 再执行 `revertContinueRow`。
+     - (c) **`work_item_events` 多轮事件键防碰撞**：`eventKeyOf(from, to, resumeRound)` 在 `resumeRound > 0` 时追加 `:${resumeRound}` 后缀（`cancel` / `terminal:completed` / `terminal:failed` / `terminal:timeout`），第 0 轮保持既有键名，防止二轮以上终态碰撞被幂等去重吞掉。
+     - (d) **删除绕开状态机的死函数**：移除无调用方的 `BotDb.claimTaskContinue`（`src/db.ts`）与 `claimAssignmentContinue`（`src/runtime/work-items-mutate.ts`）。
+     - (e) **拆解 `work-kind.ts <-> scheduler.ts` 循环依赖**：将 `scheduledRunClock` 实现迁入 `src/runtime/work-kind.ts`，`routineClock` 直接调用本地实现；`src/runtime/scheduler.ts` 改为从 `./work-kind.js` 导入并重导出。
+  2. **Batch 2 — 运行时缓存、订阅生命周期与 MCP 并行初始化**：
+     - (a) **`ModelManager` 缓存 `models.json`**：增加基于 `(path, mtimeMs, size)` 的内存缓存 `modelsJsonCache`（`reload()` 时失效），单次解析同时提供 `providers` 与 `thinkingLevels`；`resolveThinkingLevels()` 合并双读为单次调用。
+     - (b) **`ConversationService.subscribe` 区分 `pinned` 与 SSE 监听**：在订阅表记录 `pinned: boolean`（无 listener 的后台观察置 `pinned = true`），SSE 断开仅移除对应 `listener`，只有 `!pinned && listeners.size === 0` 时才停止底层订阅（包括复用已有订阅的路径），`unsubscribe()` 仍无条件停止。
+     - (c) **MCP 并行有界初始化与实时 client 解析**：`initMcp` 改为 `Promise.allSettled` + 单服超时上限（默认 15s）并行连接，连接后按确定顺序注册工具；`McpClientManager.getClient(name)` 与工具执行支持实时读取重连后的 `client`。
+  3. **Batch 3 — 移除 `< 0.6.0` 旧三表迁移代码与运行时大文件拆分**：
+     - (a) **移除 `< 0.6.0` 旧三表回填/对账/迁移 CLI**（部分取代 D155 / D161 / D214 的离线迁移与回填路径）：确认实例已升至 `v0.8.0` 后，删除 `scripts/migrate-work-items.ts`（及 `package.json` 的 `migrate:work-items` 脚本）、`src/cli/work-items-migrate.ts`、`src/db-legacy-board.ts`、`src/runtime/work-items-verify.ts` 及对应旧迁移测试，精简 `work-items-map.ts` / `work-items-write.ts`。**不再支持从 `< 0.6.0` 直接升级**（必须先经 `v0.8.0` 过渡）；`bootWorkItems()` 遇到「旧三表存在且没有 `work_items`」直接以 `WorkItemsBootError(5)` 拒绝启动，若 `work_items` 已存在但残留旧三表则清理旧表并置 `phase='cleaned'`，新装库初始化空账本与 `phase='cleaned'`。
+     - (b) **拆分 3 个超大文件**：`work-task-phases.ts` 抽出 `src/runtime/work-phase-routine.ts`（重导出保持调用兼容）；`upgrade-guard.ts` 抽出 `src/cli/upgrade-backup.ts`（重导出保持调用兼容）；`platform.ts` 抽出 `src/runtime/platform-facets.ts`（`Platform.prototype` 111 个公开方法签名与名称逐一不变）。
+- **文档与门禁**：同步更新 `docs/ROADMAP.md`、`docs/bot-collaboration-v2.md`、`docs/architecture/data-model.md`、`docs/memory-system.md`、`AGENTS.md` §5，并重生成 `docs/decisions/INDEX.md`。
+- **回滚**：Batch 1/2 及文件拆分可按批次 revert（无数据库 schema 变更）；Batch 3 移除的 `< 0.6.0` 迁移链路若需兼容老库，应先用 `v0.8.0` tag 完成 `work_items` 过渡后再升至本版。

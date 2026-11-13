@@ -100,6 +100,7 @@ export function mcpToolToDurableTool(
   serverName: string,
   tool: McpTool,
   client: McpClient,
+  manager?: McpClientManager,
 ): ToolRegistration {
   const name = sanitizeMcpToolName(serverName, tool.name);
   const description = tool.description || `MCP tool "${tool.name}" from server "${serverName}"`;
@@ -119,7 +120,8 @@ export function mcpToolToDurableTool(
       try {
         const args =
           rawArgs && typeof rawArgs === 'object' ? (rawArgs as Record<string, unknown>) : {};
-        const result = await client.callTool(tool.name, args);
+        const activeClient = manager?.getClient(serverName) ?? client;
+        const result = await activeClient.callTool(tool.name, args);
         const output = toLlmContent(result);
         const isError = Boolean(result.isError);
         // MCP 服务器的返回是第三方字节（G-4）：文本块各自包裹，非文本块（图片等）保留但补一条声明。
@@ -156,6 +158,7 @@ export function mcpToolToDurableTool(
  */
 export class McpClientManager {
   private readonly clients = new Map<string, McpClient>();
+  private readonly pendingClients = new Map<string, McpClient>();
   private readonly serverInfo = new Map<
     string,
     { tools: Array<{ name: string; description?: string }>; error?: string }
@@ -189,6 +192,15 @@ export class McpClientManager {
   }
 
   async disconnectServer(serverName: string): Promise<void> {
+    const pending = this.pendingClients.get(serverName);
+    if (pending) {
+      this.pendingClients.delete(serverName);
+      try {
+        await pending.close();
+      } catch (err) {
+        log.warn(`Error closing pending client for "${serverName}":`, err);
+      }
+    }
     const client = this.clients.get(serverName);
     if (client) {
       try {
@@ -240,30 +252,48 @@ export class McpClientManager {
       version: '1.0.0',
     });
 
+    this.pendingClients.set(serverName, client);
     try {
       await client.connect(transport);
+      if (this.pendingClients.get(serverName) !== client) {
+        await client.close().catch(() => {});
+        throw new Error(`MCP server "${serverName}" connection aborted`);
+      }
       this.clients.set(serverName, client);
       return client;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.serverInfo.set(serverName, { tools: [], error: message });
       throw err;
+    } finally {
+      if (this.pendingClients.get(serverName) === client) {
+        this.pendingClients.delete(serverName);
+      }
     }
   }
 
   async closeAll(): Promise<void> {
     const entries = Array.from(this.clients.entries());
+    const pendingEntries = Array.from(this.pendingClients.entries());
     this.clients.clear();
+    this.pendingClients.clear();
     this.serverInfo.clear();
-    await Promise.allSettled(
-      entries.map(async ([name, client]) => {
+    await Promise.allSettled([
+      ...entries.map(async ([name, client]) => {
         try {
           await client.close();
         } catch (error) {
           log.warn(`Error closing MCP client for "${name}":`, error);
         }
       }),
-    );
+      ...pendingEntries.map(async ([name, client]) => {
+        try {
+          await client.close();
+        } catch (error) {
+          log.warn(`Error closing pending MCP client for "${name}":`, error);
+        }
+      }),
+    ]);
   }
 }
 
@@ -290,10 +320,13 @@ function ensureExitHook(): void {
 
 ensureExitHook();
 
+export const DEFAULT_MCP_INIT_TIMEOUT_MS = 15_000;
+
 export interface CreateMcpPluginOptions {
   config?: McpConfigFile;
   configPath?: string;
   manager?: McpClientManager;
+  timeoutMs?: number;
 }
 
 /** Shared dynamic tools array for the MCP extension */
@@ -372,7 +405,7 @@ export async function upsertMcpServer(
       error: undefined,
     });
     for (const tool of serverTools) {
-      mcpTools.push(mcpToolToDurableTool(name, tool, client));
+      mcpTools.push(mcpToolToDurableTool(name, tool, client, globalMcpManager));
     }
     log.info(`MCP server "${name}" upserted and connected with ${serverTools.length} tool(s)`);
   } catch (error) {
@@ -442,7 +475,7 @@ export async function testMcpServer(
       error: undefined,
     });
     for (const tool of serverTools) {
-      mcpTools.push(mcpToolToDurableTool(name, tool, client));
+      mcpTools.push(mcpToolToDurableTool(name, tool, client, globalMcpManager));
     }
     const all = listMcpServersStatus(customPath);
     const status = all.find((s) => s.name === name)!;
@@ -467,29 +500,66 @@ export function createMcpPlugin(): Extension {
 }
 
 /**
- * Initializes MCP by connecting to configured servers in mcp.json
- * and populating the shared tools array.
+ * Initializes MCP by connecting to configured servers in mcp.json in parallel with a per-server
+ * timeout, and populating the shared tools array in config order.
  */
 export async function initMcp(options?: CreateMcpPluginOptions): Promise<ToolRegistration[]> {
   mcpTools.length = 0;
   const manager = options?.manager ?? globalMcpManager;
   const config = options?.config ?? loadMcpConfig(options?.configPath);
   const servers = config.mcpServers ?? {};
+  const timeoutMs = Math.max(1, options?.timeoutMs ?? DEFAULT_MCP_INIT_TIMEOUT_MS);
 
-  for (const [serverName, serverConfig] of Object.entries(servers)) {
-    if (!serverConfig || typeof serverConfig !== 'object') continue;
-    try {
-      const client = await manager.connectServer(serverName, serverConfig);
-      const serverTools = await client.listTools();
+  const entries = Object.entries(servers).filter(
+    (entry): entry is [string, McpServerConfig] => Boolean(entry[1] && typeof entry[1] === 'object'),
+  );
+
+  const settled = await Promise.allSettled(
+    entries.map(async ([serverName, serverConfig]) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let timedOut = false;
+      const work = (async () => {
+        const client = await manager.connectServer(serverName, serverConfig);
+        const serverTools = await client.listTools();
+        return { client, serverTools };
+      })();
+      // Prevent unhandled rejection if connectServer/listTools fails after timeout already won.
+      work.catch(() => {});
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          reject(new Error(`MCP server "${serverName}" initialization timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+        timer.unref?.();
+      });
+      try {
+        return await Promise.race([work, timeout]);
+      } catch (error) {
+        if (timedOut) {
+          await manager.disconnectServer(serverName).catch(() => {});
+        }
+        throw error;
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    }),
+  );
+
+  for (let i = 0; i < entries.length; i += 1) {
+    const [serverName] = entries[i]!;
+    const outcome = settled[i]!;
+    if (outcome.status === 'fulfilled') {
+      const { client, serverTools } = outcome.value;
       manager.setServerInfo(serverName, {
         tools: serverTools.map((t) => ({ name: t.name, description: t.description })),
         error: undefined,
       });
       for (const tool of serverTools) {
-        mcpTools.push(mcpToolToDurableTool(serverName, tool, client));
+        mcpTools.push(mcpToolToDurableTool(serverName, tool, client, manager));
       }
       log.info(`MCP server "${serverName}" connected with ${serverTools.length} tool(s)`);
-    } catch (error) {
+    } else {
+      const error = outcome.reason;
       const message = error instanceof Error ? error.message : String(error);
       manager.setServerInfo(serverName, { tools: [], error: message });
       log.warn(`Failed to initialize MCP server "${serverName}":`, error);

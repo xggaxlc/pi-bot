@@ -198,6 +198,7 @@ const {
   sanitizeMcpToolName,
   mcpToolToDurableTool,
   McpClientManager,
+  initMcp,
   createMcpPluginAsync,
   closeAllMcpClients,
   listMcpServersStatus,
@@ -599,4 +600,90 @@ rl.on("line", (line) => {
   await removeMcpServer('failing_srv');
   assert.equal(mcpTools.some((t) => t.name.startsWith('mcp_resilience_srv_')), false);
   assert.equal(mcpTools.some((t) => t.name.startsWith('mcp_failing_srv_')), false);
+});
+
+test('initMcp connects servers in parallel with per-server timeout, deterministic tool order, and live manager client lookup', async () => {
+  const savedTools = [...mcpTools];
+  const manager = new McpClientManager();
+
+  // Barrier proves serverA and serverB connect concurrently (sequential would deadlock).
+  let markBStarted!: () => void;
+  const bStarted = new Promise<void>((resolve) => {
+    markBStarted = resolve;
+  });
+
+  const makeFakeClient = (tag: string, toolName: string) =>
+    ({
+      connectionState: 'connected',
+      listTools: async () => [{ name: toolName, description: `${tag} tool`, inputSchema: { type: 'object', properties: {} } }],
+      callTool: async (name: string) => ({ content: [{ type: 'text', text: `${tag}:${name}` }], isError: false }),
+      close: async () => {},
+    }) as any;
+
+  const clientA = makeFakeClient('A1', 'alpha');
+  const clientB = makeFakeClient('B1', 'beta');
+  const clientA2 = makeFakeClient('A2', 'alpha');
+
+  let hangTimer: ReturnType<typeof setTimeout> | undefined;
+  let disconnectCalledFor: string[] = [];
+
+  const fakeManager = Object.assign(manager, {
+    connectServer: async (name: string) => {
+      if (name === 'alpha') {
+        await bStarted;
+        manager.register(name, clientA);
+        return clientA;
+      }
+      if (name === 'beta') {
+        markBStarted();
+        manager.register(name, clientB);
+        return clientB;
+      }
+      if (name === 'slow') {
+        return await new Promise<any>((resolve) => {
+          hangTimer = setTimeout(() => resolve(makeFakeClient('SLOW', 'never')), 10_000);
+          hangTimer.unref?.();
+        });
+      }
+      throw new Error(`unexpected server ${name}`);
+    },
+    disconnectServer: async (name: string) => {
+      disconnectCalledFor.push(name);
+    },
+  });
+
+  try {
+    const tools = await initMcp({
+      manager: fakeManager,
+      timeoutMs: 80,
+      config: {
+        mcpServers: {
+          alpha: { command: 'node', args: [] },
+          slow: { command: 'node', args: [] },
+          beta: { command: 'node', args: [] },
+        },
+      },
+    });
+
+    // Deterministic config order: alpha tools come before beta tools; slow timed out and was skipped.
+    assert.deepEqual(
+      tools.map((t) => t.name),
+      ['mcp_alpha_alpha', 'mcp_beta_beta'],
+    );
+    assert.ok(disconnectCalledFor.includes('slow'), 'timed out server should be disconnected');
+    assert.match(fakeManager.getServerError('slow') ?? '', /timed out/);
+    assert.equal(fakeManager.getServerTools('alpha').length, 1);
+    assert.equal(fakeManager.getServerTools('beta').length, 1);
+
+    // Live client lookup: replacing alpha's client in manager makes the existing tool execute against clientA2.
+    fakeManager.register('alpha', clientA2);
+    const alphaTool = tools.find((t) => t.name === 'mcp_alpha_alpha')!;
+    const res = await (alphaTool as any).execute({}, {} as any, {} as any);
+    assert.equal(res.isError, false);
+    assert.ok(String(res.output?.[0]?.text).includes('A2:alpha'), 'must use updated client from manager.getClient()');
+  } finally {
+    if (hangTimer !== undefined) clearTimeout(hangTimer);
+    mcpTools.length = 0;
+    mcpTools.push(...savedTools);
+  }
 });

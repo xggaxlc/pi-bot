@@ -69,3 +69,52 @@ test('platform.unsubscribe(conversationId) stops watch and drops subscription', 
   platform.unsubscribe(conversationId);
   assert.equal(subscriptions().has(conversationId), false, 'subscription must be removed after unsubscribe');
 });
+
+test('pinned subscriber + SSE listener disconnecting keeps subscription alive; unsubscribe() stops pinned subscriptions', async () => {
+  platform.store.createBot({ name: 'PinnedBot' });
+  const bot = platform.store.listBots().find((entry) => entry.name === 'PinnedBot')!;
+  const conversation = await platform.ensureDmThread(bot.id);
+  const conversationId = String(conversation.id);
+
+  // ensureDmThread already pinned it; calling subscribe without listener is also a pinned subscriber.
+  const disposePinned = platform.subscribe(conversationId);
+  const disposeSse = platform.subscribe(conversationId, { onEntries: () => {}, onLive: () => {} });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(subscriptions().has(conversationId), true);
+
+  // Disconnecting the SSE listener must keep the pinned subscription alive.
+  disposeSse();
+  assert.equal(subscriptions().has(conversationId), true, 'pinned subscription must stay alive after SSE disconnect');
+
+  // Calling the pinned disposer also keeps it alive.
+  disposePinned();
+  assert.equal(subscriptions().has(conversationId), true, 'pinned subscription stays alive until unsubscribe()');
+
+  // Unsubscribe unconditionally stops pinned subscriptions.
+  platform.unsubscribe(conversationId);
+  assert.equal(subscriptions().has(conversationId), false, 'unsubscribe() must stop pinned subscriptions');
+});
+
+test('SSE-only subscribers stop subscription when last listener disconnects even on second/reused subscribe path', async () => {
+  platform.store.createBot({ name: 'SseOnlyBot' });
+  const bot = platform.store.listBots().find((entry) => entry.name === 'SseOnlyBot')!;
+  const conversation = await platform.ensureDmThread(bot.id);
+  const conversationId = String(conversation.id);
+
+  // Clear the implicit DM pin from ensureDmThread so we can test SSE-only lifecycle cleanly.
+  platform.unsubscribe(conversationId);
+  assert.equal(subscriptions().has(conversationId), false);
+
+  const dispose1 = platform.subscribe(conversationId, { onEntries: () => {}, onLive: () => {} });
+  const dispose2 = platform.subscribe(conversationId, { onEntries: () => {}, onLive: () => {} });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(subscriptions().has(conversationId), true);
+
+  // Disconnecting first SSE listener leaves second listener active.
+  dispose1();
+  assert.equal(subscriptions().has(conversationId), true, 'subscription stays active while second SSE listener remains');
+
+  // Disconnecting the second (reused-path) SSE listener stops and removes the subscription.
+  dispose2();
+  assert.equal(subscriptions().has(conversationId), false, 'subscription must stop when last SSE listener disconnects');
+});
