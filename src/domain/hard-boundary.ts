@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { PATHS } from '../config.js';
 import { loadEnvironments, expandHome } from './environments.js';
 import { isInside } from './security.js';
+import { bundledBwrapDir } from '../runtime/bundled-bwrap.js';
 
 /**
  * 硬禁区（D233）：无论哪个安全预设（`open` 也算）、Bot 是否「不审批」，模型发起的工具调用都不许直接碰的路径。
@@ -37,6 +39,8 @@ export interface ZoneOptions {
   readonly identityFiles?: readonly string[];
   /** 环境变量来源；默认 `process.env`。 */
   readonly env?: NodeJS.ProcessEnv;
+  /** 自带 bwrap 的目录；默认 `vendor/bwrap`，`null` = 不加（测试）。 */
+  readonly bundledDir?: string | null;
 }
 
 function identityFilesFromEnvironments(): string[] {
@@ -74,7 +78,36 @@ export function protectedZones(options: ZoneOptions = {}): ProtectedZone[] {
   for (const file of options.identityFiles ?? identityFilesFromEnvironments()) {
     zones.push({ path: path.resolve(file), kind: 'file', label: '远程机器私钥' });
   }
+  // D233 补充：自带的 bwrap 不能被模型改掉（执行前另有 SHA256 校验，这里是第一道）。
+  const bundled = options.bundledDir === undefined ? bundledBwrapDir() : options.bundledDir;
+  if (bundled) zones.push({ path: path.resolve(bundled), kind: 'dir', label: 'pi-bot 自带的 bwrap' });
   return zones;
+}
+
+/**
+ * 文件工具的 `path` 实际落到哪里 —— **逐字对齐** pi-durable `NodeExecutionEnv` 的 `resolvePath`
+ * （`dist/env/node.js`，没有导出，只有异步的 `absolutePath` 包了它）：`~` / `~/x` 展开成 `os.homedir()`，
+ * `file://` 走 `fileURLToPath`（解析失败就当普通路径），然后相对 `cwd` 求绝对路径。
+ *
+ * 审批（`capabilityOf`）和硬禁区（`hardBoundaryOf`）都必须用它：按普通相对路径判，`file:///…/models.json` 和
+ * `~/x` 会被当成「工作区里的文件」，而工具真正读写的是工作区外（评审发现的绕过）。
+ * `test/hard-boundary.test.ts` 拿真的 `NodeExecutionEnv.absolutePath` 逐条对照，上游改了会挂。
+ *
+ * `home` 传 `null`：不知道 home 在哪（远程会话），`~` 开头的路径返回 `undefined`，调用方按「工作区外」处理。
+ */
+export function resolveToolPath(cwd: string, raw: string, home: string | null = os.homedir(), platform: NodeJS.Platform = process.platform): string | undefined {
+  let normalized = raw;
+  if (normalized === '~' || normalized.startsWith('~/') || (platform === 'win32' && normalized.startsWith('~\\'))) {
+    if (home === null) return undefined;
+    normalized = normalized === '~' ? home : path.join(home, normalized.slice(2));
+  } else if (normalized.startsWith('file://')) {
+    try {
+      normalized = fileURLToPath(normalized);
+    } catch {
+      // 和上游一样：坏 URL 当普通路径。
+    }
+  }
+  return path.isAbsolute(normalized) ? path.resolve(normalized) : path.resolve(cwd, normalized);
 }
 
 /** 一次判定的上下文：这次调用属于哪个 Bot、它的工作区和上传目录、是否放行 SSH。 */
@@ -170,6 +203,32 @@ const ZONE_SEGMENTS: ReadonlyArray<{ segment: string; next?: string; ssh?: boole
   { segment: '.gnupg' },
 ];
 
+/** 数据目录里一看名字就知道不该碰的文件：配置、密钥、数据库（含 WAL / SHM）。 */
+const SENSITIVE_DATA_NAME = /\.(db|db-wal|db-shm|db-journal|sqlite3?)$|^(bot|security|settings|environments|schedules|groups)\.ya?ml$|^(models|mcp|auth)\.json$|^\.env/i;
+
+/**
+ * 工作区在数据目录里时（`bots/<id>/home` 之类），命令里的 `..`、`../lib/foo.js` 会解析到工作区的上级，也就是数据目录
+ * 禁区里 —— 但那多半只是 `cd sub && … && cd ..`、heredoc 里的相对 import，不是要读平台数据（D233 评审：误伤）。
+ *
+ * 只对**相对路径**、只对**数据目录**这一块放宽；以下仍然拦：
+ * - 文件名一看就敏感（`bot.db`、`bot.yaml`、`security.yaml`、`models.json` …），存不存在都拦；
+ * - 解析后的目标在数据目录里真实存在，且不是当前工作区的祖先目录本身（别的 Bot 的目录、`../bot.yaml` 这类）。
+ * 其他禁区（`~/.ssh` 等）、绝对路径都不放宽。
+ */
+function relativeDataFalsePositive(token: string, target: string, hit: BoundaryHit, scope: BoundaryScope): boolean {
+  if (!hit.zone.data || path.isAbsolute(token) || !scope.workspace) return false;
+  if (SENSITIVE_DATA_NAME.test(path.basename(target))) return false;
+  let exists = true;
+  try {
+    fs.lstatSync(target);
+  } catch {
+    exists = false;
+  }
+  if (!exists) return true;
+  // `..`、`../..`：工作区自己的上级目录，`cd ..` 回来、`ls ..` 这一类。
+  return within(target, scope.workspace);
+}
+
 /**
  * 从命令文本里认出撞禁区的路径（没有沙箱时的兜底，有沙箱时也先跑一遍，给模型一个清楚的错误）。
  *
@@ -193,7 +252,7 @@ export function commandHit(command: string, scope: BoundaryScope & { home?: stri
     if (looksLikePath) {
       const target = path.resolve(scope.workspace || '/', token);
       const hit = pathHit(target, 'read', scope);
-      if (hit) return hit;
+      if (hit && !relativeDataFalsePositive(token, target, hit, scope)) return hit;
     }
     const segments = token.split('/');
     for (const { segment, next, ssh } of ZONE_SEGMENTS) {

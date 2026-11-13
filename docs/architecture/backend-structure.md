@@ -295,9 +295,10 @@ G-4 与 G-9 是同一份改动（PR #136，规格 [`../archive/refactor/09-spec-
 
 **命令沙箱 —— `src/runtime/sandbox.ts` + `sandbox-detect.ts`**
 
-- 黑名单式、不断网：Linux `bwrap --bind / / --die-with-parent`，禁区目录盖一个 tmpfs（`--perms 0000`；里面还要放回工作区 / 上传目录的给 `0111`，能穿过、列不出），禁区文件用 `/dev/null` 只读盖住，工作区 `--bind`、上传目录 `--ro-bind` 放回，`--chdir` 到原工作目录。**不加 `--new-session`**：超时靠杀进程组，新会话会漏掉子进程（有测试）。macOS 用 `sandbox-exec -p`，profile 是 `(allow default)` + 禁区 `deny file-read* file-write*` + 放回目录在后面 `allow`（Seatbelt 后写优先）+ 中间各级只给 `file-read-metadata`。**macOS 未实测**，只有生成结果的单测。
-- 探测进程内只做一次（真起一次 bwrap，带上 `--perms` / `--tmpfs`）。不可用（没装、user namespace 被禁、非 Linux / macOS）时：启动日志 `WARN`、`pi-bot doctor` 一行 `⚠️`，运行时只剩命令文本拦截 + 环境变量清洗，**不**改成每条命令都要审批。
-- 全局开关 `security.yaml` 的 `sandbox: false`（缺省开，只写 `false`）：网页「设置 → 安全」或人工改；文件本身在硬禁区里。`saveSecurityPolicy` 收到只有 `preset` 的旧请求时保留原值。`GET /api/security` 多带一个只读的 `sandbox: { enabled, available, kind?, reason? }`。
+- 黑名单式、不断网：Linux `bwrap --cap-drop ALL --bind / / --die-with-parent`，禁区目录盖一个 tmpfs（`--perms 0000`；里面还要放回工作区 / 上传目录的给 `0111`，能穿过、列不出），禁区文件用 `/dev/null` 只读盖住，工作区 `--bind`、上传目录 `--ro-bind` 放回，`--chdir` 到原工作目录。**不加 `--new-session`**：超时靠杀进程组，新会话会漏掉子进程（有测试）。macOS 用 `sandbox-exec -p`，profile 是 `(allow default)` + 禁区 `deny file-read* file-write*` + 放回目录在后面 `allow`（Seatbelt 后写优先）+ 中间各级只给 `file-read-metadata`。外部评审在 macOS 上实测通过；不存在的禁区也 `deny`。bwrap 遮不住不存在的路径，执行前把 `HOME` 下缺的 `.ssh` / `.aws` / `.gnupg` / `.pi` 建成空的 `0700`。
+- bwrap 查找顺序：系统 `PATH` 优先，起不来再用自带的 `vendor/bwrap/<linux-x64|linux-arm64>/bwrap`（`src/runtime/bundled-bwrap.ts`：静态编译的 0.13.1，每次执行前 `lstat` + SHA256 校验，丢了执行位补上；`vendor/bwrap/` 在硬禁区里）。
+- 探测（`detectSandboxNow` / 带缓存的 `detectSandbox`）真起一次 bwrap（带 `--perms` / `--tmpfs`），失败按现场事实分成 `missing` / `bundled-invalid` / `userns-disabled` / `container` / `apparmor` / `other`（其他平台 `unsupported`）；`src/runtime/sandbox-fix.ts` 给每类的中文修复步骤。启动日志、`/health` 的 `sandbox`（10 分钟缓存，只报类别）、`pi-bot doctor`（直接读数据目录的 `security.yaml`，不加载 `config.ts`）、`GET /api/security?recheck=1` 都用它；网页侧边栏底部在不可用时常驻警告入口。
+- 开关 `security.yaml` 的 `sandbox: auto | required | off`（`src/domain/sandbox-mode.ts`；缺省 `auto`、只在非 `auto` 时写；旧的 `false` / `true` 读作 `off` / `auto`）。`required` 且不可用时：`approvals.ts` 对本机 shell 工具直接 `deny`（`shell.sandbox_required`），`GuardedLocalEnv.exec` 再兜底返回 `shell_unavailable`。网页「设置 → 安全」或人工改；文件本身在硬禁区里。`saveSecurityPolicy` 收到只有 `preset` 的旧请求时保留原值。
 - Bot 级 `bot.yaml` 的 `sandbox.allowSsh: true`：只存 `true`，手写的其他值当没开；网页 Bot 设置里改，`platform` 工具改不了（它只碰 name / soul / group）；克隆不带走。
 
 **不做**（见 D233）：污染追踪、默认断网、域名白名单、同伴消息与记忆标成不可信、`skill_save` 审批。同伴消息、委派任务、追加要求、分身说明与回执正文只做一件事：正文里伪造的来源标记（`[来自…`、`[任务 #`、`[分身 #`、`[私有分身 #`、`[本窗口`、`[定时任务`）把半角 `[` 换成全角 `［`（`neutralizeIdentityPrefixes`，`wrapExternal` 里也跑）；进 entry 的显示原文不动。

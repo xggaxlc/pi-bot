@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import test, { after } from 'node:test';
 
 /**
@@ -23,6 +24,11 @@ const { saveSecurityPolicy, loadSecurityPolicy } = await import('../src/domain/s
 const { hardBoundaryOf } = await import('../src/runtime/approvals.js');
 const { buildConversationEnv } = await import('../src/runtime/conversation-env.js');
 const { GuardedLocalEnv } = await import('../src/runtime/sandbox.js');
+const { resolveToolPath } = await import('../src/domain/hard-boundary.js');
+const { parseSandboxMode } = await import('../src/domain/security.js');
+const { setSandboxDetectionForTest } = await import('../src/runtime/sandbox-detect.js');
+const { bundledBwrapDir } = await import('../src/runtime/bundled-bwrap.js');
+const { NodeExecutionEnv } = await import('@earendil-works/pi-durable/env/node');
 
 const platform = new Platform();
 await platform.start();
@@ -197,14 +203,133 @@ test('bot.yaml 的 sandbox：只存 allowSsh: true；克隆不带走', () => {
   setBot({ sandbox: undefined });
 });
 
-test('security.yaml 的 sandbox 开关：缺省开，false 才关；只发 preset 的保存不改它', () => {
+test('security.yaml 的 sandbox 模式：auto（缺省，不写）/ required / off 三选一；只发 preset 的保存不改它；旧写法 false 读作 off', () => {
   saveSecurityPolicy({ preset: 'standard' });
   assert.equal(loadSecurityPolicy().sandbox, undefined);
-  saveSecurityPolicy({ preset: 'standard', sandbox: false });
-  assert.equal(loadSecurityPolicy().sandbox, false);
+  saveSecurityPolicy({ preset: 'standard', sandbox: 'off' });
+  assert.equal(loadSecurityPolicy().sandbox, 'off');
   saveSecurityPolicy({ preset: 'open' });
-  assert.deepEqual(loadSecurityPolicy(), { preset: 'open', sandbox: false });
-  saveSecurityPolicy({ preset: 'open', sandbox: true });
+  assert.deepEqual(loadSecurityPolicy(), { preset: 'open', sandbox: 'off' });
+  saveSecurityPolicy({ preset: 'open', sandbox: 'required' });
+  assert.deepEqual(loadSecurityPolicy(), { preset: 'open', sandbox: 'required' });
+  assert.equal(fs.readFileSync(PATHS.security, 'utf-8').trim(), 'preset: open\nsandbox: required');
+  saveSecurityPolicy({ preset: 'open', sandbox: 'auto' });
   assert.deepEqual(loadSecurityPolicy(), { preset: 'open' });
   assert.equal(fs.readFileSync(PATHS.security, 'utf-8').trim(), 'preset: open');
+  // 手写的旧值 / 写错的值：false → off；认不出来的按 auto（不因为手滑就关掉或全部拒绝）。
+  fs.writeFileSync(PATHS.security, 'preset: open\nsandbox: false\n');
+  assert.equal(loadSecurityPolicy().sandbox, 'off');
+  fs.writeFileSync(PATHS.security, 'preset: open\nsandbox: requird\n');
+  assert.equal(loadSecurityPolicy().sandbox, undefined);
+  assert.equal(parseSandboxMode(true), 'auto');
+  saveSecurityPolicy({ preset: 'standard', sandbox: 'auto' });
+});
+
+test('评审 #1：file:// 与 ~ 按工具真正落盘的位置判 —— 和 pi-durable NodeExecutionEnv.absolutePath 逐条一致', async () => {
+  const env = new NodeExecutionEnv({ cwd: aliceHome });
+  const ctx = { abortSignal: new AbortController().signal } as never;
+  const samples = [
+    'notes.md',
+    './a/../b.txt',
+    '../x',
+    '/etc/hostname',
+    '~',
+    '~/x/y',
+    '~x',
+    'file:///etc/hostname',
+    pathToFileURL(path.join(home, '.pi', 'agent', 'models.json')).href,
+    'file://localhost/etc/passwd',
+    'file://remote-host/share/x',
+    'file:relative',
+    'sub/file:///x',
+  ];
+  for (const sample of samples) {
+    const upstream = await env.absolutePath(sample, ctx);
+    assert.ok(upstream.ok);
+    assert.equal(resolveToolPath(aliceHome, sample), upstream.value, sample);
+  }
+  // 远程会话不知道那台机器的 home：`~` 开头算不出来。
+  assert.equal(resolveToolPath('/srv/w', '~/x', null), undefined);
+  assert.equal(resolveToolPath('/srv/w', 'x', null), '/srv/w/x');
+});
+
+test('评审 #1：file:// 读 models.json、写 security.yaml 被硬禁区拒绝；standard 下读 ~/外部文件走 fs.read.outside 审批', async () => {
+  saveSecurityPolicy({ preset: 'open' });
+  const modelsUrl = pathToFileURL(path.join(home, '.pi', 'agent', 'models.json')).href;
+  const securityUrl = pathToFileURL(PATHS.security).href;
+  assert.match((await gate('read', { path: modelsUrl })).block ?? '', /^硬禁区：/);
+  assert.match((await gate('write', { path: securityUrl, content: 'preset: open\n' })).block ?? '', /^硬禁区：/);
+  assert.match((await gate('edit', { path: securityUrl, edits: [] })).block ?? '', /^硬禁区：/);
+  assert.match((await gate('list_dir', { path: pathToFileURL(data).href })).block ?? '', /^硬禁区：/);
+  assert.match((await gate('read', { path: '~/.pi/agent/models.json' })).block ?? '', /^硬禁区：/);
+  // 审批分类：`~/x` 以前被当成工作区里的 `~/x`（fs.read.inside），现在是 home 下的文件（工作区外）。
+  saveSecurityPolicy({ preset: 'standard' });
+  fs.writeFileSync(path.join(home, 'outside.txt'), 'x\n');
+  for (const p of ['~/outside.txt', pathToFileURL(path.join(home, 'outside.txt')).href]) {
+    const verdict = await platform.evaluateCall({ conversationId: aliceDm, taskId: 'x', tool: 'read', args: { path: p } });
+    assert.equal(verdict.decision, 'ask', p);
+    assert.equal(verdict.capability, 'fs.read.outside', p);
+  }
+  const write = await platform.evaluateCall({ conversationId: aliceDm, taskId: 'x', tool: 'write', args: { path: '~/outside.txt', content: 'y' } });
+  assert.equal(write.capability, 'fs.write.outside');
+  // 工作区里的 file:// 仍是 inside。
+  const inside = await platform.evaluateCall({ conversationId: aliceDm, taskId: 'x', tool: 'read', args: { path: pathToFileURL(path.join(aliceHome, 'notes.md')).href } });
+  assert.equal(inside.capability, 'fs.read.inside');
+});
+
+test('评审 #2：工作区在数据目录里时，命令里的 .. / ../x 不误伤；敏感文件名、真实存在的数据目录内容、别的 Bot 仍然拦', () => {
+  const uploads = botUploadsDir(alice.id);
+  const check = (command: string) => hardBoundaryOf('bash', { command }, aliceHome, uploads, false);
+  assert.ok(aliceHome.startsWith(data), '前提：默认工作区在数据目录里');
+  // 误伤场景
+  assert.equal(check('cd sub && npm test && cd ..'), undefined);
+  assert.equal(check("cat > src/a.js <<'EOF'\nimport x from '../lib/foo.js'\nexport default x\nEOF"), undefined);
+  assert.equal(check('ls .. && cd ../..'), undefined, '工作区自己的上级目录本身');
+  assert.equal(check('node ../scripts/build.mjs'), undefined, '不存在的 ../x 不拦');
+  // 该拦的
+  for (const command of [
+    'sqlite3 ../../../bot.db .dump',
+    'cat ../bot.yaml',
+    `ls ../../${bob.id}`,
+    `cat ${path.join("..", "..", bob.id, "home", "secret-plan.md")}`,
+    'cat ../../../security.yaml',
+    'cp ../../../models.json /tmp/x',
+    `cat ${path.join(data, 'security.yaml')}`,
+    'cat ~/.ssh/config',
+  ]) {
+    assert.ok(check(command), command);
+  }
+});
+
+test('sandbox: required + 沙箱不可用：本机 bash 直接拒绝（审计 shell.sandbox_required，不弹审批）；文件工具与远程不受影响；auto 不拒', async () => {
+  setSandboxDetectionForTest({ available: false, kind: 'bwrap', problem: 'apparmor', reason: 'AppArmor 不允许' });
+  try {
+    saveSecurityPolicy({ preset: 'open', sandbox: 'required' });
+    const denied = await platform.evaluateCall({ conversationId: aliceDm, taskId: 'x', tool: 'bash', args: { command: 'echo hi' } });
+    assert.equal(denied.decision, 'deny');
+    assert.equal(denied.capability, 'shell.sandbox_required');
+    assert.match(denied.refused ?? '', /必须有沙箱.*AppArmor 不允许/);
+    assert.equal(platform.db.listAudit(5)[0]?.capability, 'shell.sandbox_required');
+    const read = await platform.evaluateCall({ conversationId: aliceDm, taskId: 'x', tool: 'read', args: { path: 'notes.md' } });
+    assert.equal(read.decision, 'allow');
+    saveSecurityPolicy({ preset: 'open', sandbox: 'auto' });
+    const auto = await platform.evaluateCall({ conversationId: aliceDm, taskId: 'x', tool: 'bash', args: { command: 'echo hi' } });
+    assert.equal(auto.decision, 'allow');
+    // 沙箱可用时 required 不拒。
+    setSandboxDetectionForTest({ available: true, kind: 'bwrap', bin: '/usr/bin/bwrap', source: 'system' });
+    saveSecurityPolicy({ preset: 'open', sandbox: 'required' });
+    const ok = await platform.evaluateCall({ conversationId: aliceDm, taskId: 'x', tool: 'bash', args: { command: 'echo hi' } });
+    assert.equal(ok.decision, 'allow');
+  } finally {
+    setSandboxDetectionForTest(undefined);
+    saveSecurityPolicy({ preset: 'standard', sandbox: 'auto' });
+  }
+});
+
+test('自带 bwrap 的目录在硬禁区里：文件工具和命令都碰不到', async () => {
+  saveSecurityPolicy({ preset: 'open' });
+  const bundled = path.join(bundledBwrapDir(), 'linux-x64', 'bwrap');
+  assert.match((await gate('write', { path: bundled, content: '#!/bin/sh\n' })).block ?? '', /^硬禁区：.*自带的 bwrap/);
+  assert.match((await gate('bash', { command: `cp /bin/true ${bundled}` })).block ?? '', /^硬禁区：/);
+  saveSecurityPolicy({ preset: 'standard' });
 });

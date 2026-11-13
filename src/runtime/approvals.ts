@@ -4,7 +4,7 @@ import { botUploadsDir } from '../config.js';
 import type { ApprovalRequest, BotDb } from '../db.js';
 import { getEnvironment } from '../domain/environments.js';
 import { precheckPromote } from '../domain/skill-promote.js';
-import { commandHit, hardDenyMessage, pathHit } from '../domain/hard-boundary.js';
+import { commandHit, hardDenyMessage, pathHit, resolveToolPath } from '../domain/hard-boundary.js';
 import type { BoundaryHit } from '../domain/hard-boundary.js';
 import { ALWAYS_ASK, CAPABILITIES, effectiveRules, isDangerousCommand, isInside, loadSecurityPolicy, PROBLEMATIC } from '../domain/security.js';
 import type { Capability } from '../domain/security.js';
@@ -12,6 +12,7 @@ import type { DomainStore } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
 import type { EventBus } from './events.js';
 import { isLocalEnvId, resolveConversationEnvId } from './conversation-env.js';
+import { currentSandbox, sandboxRequiredMessage } from './sandbox.js';
 
 /**
  * What the security policy says about one tool call. `refused` is set when a read-only precheck already knows the
@@ -247,6 +248,24 @@ export function createApprovals(deps: ApprovalsDeps) {
         });
         return { decision: 'deny', capability, reason: refused, refused };
       }
+      // D233 补充：`security.yaml` 写了 `sandbox: required` 而本机沙箱起不来 → 本机 shell 一律拒绝，不退回命令文本拦截。
+      if (SHELL_TOOLS.has(input.tool)) {
+        const { mode, detection } = currentSandbox();
+        if (mode === 'required' && (!detection || !detection.available)) {
+          const capability = 'shell.sandbox_required';
+          const refused = sandboxRequiredMessage(detection && !detection.available ? detection.reason : '原因未知');
+          this.db.audit({
+            botId: bot.id,
+            conversationId: input.conversationId,
+            taskId: input.taskId,
+            tool: input.tool,
+            capability,
+            decision: 'deny',
+            detail: '必须有沙箱但本机沙箱不可用（未弹审批）',
+          });
+          return { decision: 'deny', capability, reason: refused, refused };
+        }
+      }
     }
 
     // 当全局策略 preset 为 'open' 时，具有绝对最高直通效力！
@@ -323,12 +342,15 @@ export function createApprovals(deps: ApprovalsDeps) {
     const scopeTag = remote === undefined ? '' : `[ssh:${remote.id}] `;
 
     if (FS_READ_TOOLS.has(tool) || FS_WRITE_TOOLS.has(tool)) {
-      const target = pathArg ? path.resolve(scopeRoot, pathArg) : scopeRoot;
+      // D233 评审：和工具真正落盘的位置一致（`~` 展开成 home、`file://` 转路径），见 `resolveToolPath`。远程会话不知道
+      // 那台机器的 home：`~` 开头的路径算不出来（`undefined`），一律按「工作区外」。
+      const resolved = pathArg ? resolveToolPath(scopeRoot, pathArg, remote === undefined ? undefined : null) : scopeRoot;
+      const target = resolved ?? pathArg ?? scopeRoot;
       // 机器上 cwd 不知道（id 拼错 / 机器已删）时，`isInside('' , …)` 不成立，于是按「工作区外」去问人，
       // 而不是拿本机目录当成基准放行。
-      const inWorkspace = scopeRoot !== '' && isInside(scopeRoot, target, realpathOf);
+      const inWorkspace = resolved !== undefined && scopeRoot !== '' && isInside(scopeRoot, target, realpathOf);
       // Pasted files live outside the workspace. Reading them is the point of attaching them.
-      const inUploads = FS_READ_TOOLS.has(tool) && remote === undefined && isInside(uploads, target, realpathOf);
+      const inUploads = resolved !== undefined && FS_READ_TOOLS.has(tool) && remote === undefined && isInside(uploads, target, realpathOf);
       const inside = inWorkspace || inUploads;
       const prefix = FS_WRITE_TOOLS.has(tool) ? 'fs.write' : 'fs.read';
       return {
@@ -409,7 +431,8 @@ export function hardBoundaryOf(
   const scope = { workspace, uploads, allowSsh };
   if (FS_READ_TOOLS.has(tool) || FS_WRITE_TOOLS.has(tool)) {
     const pathArg = typeof args.path === 'string' ? args.path : undefined;
-    const target = pathArg ? path.resolve(workspace, pathArg.replace(/^~(?=$|\/)/, process.env.HOME ?? '~')) : workspace;
+    // 与工具真正落盘的位置一致（`~`、`file://` 都展开），见 `resolveToolPath`。
+    const target = pathArg ? (resolveToolPath(workspace, pathArg) ?? workspace) : workspace;
     const hit = pathHit(target, FS_WRITE_TOOLS.has(tool) ? 'write' : 'read', scope);
     return hit ? { hit, via: 'file' } : undefined;
   }

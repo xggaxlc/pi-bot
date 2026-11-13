@@ -35,7 +35,14 @@ Environment=PI_BOT_PORT=<port>
 
 本机 `bash` 的每条命令默认放进黑名单式沙箱（只遮数据目录、`~/.pi`、`~/.ssh`、`~/.aws`、`~/.gnupg`，网络放通）。
 
-- **Linux** 要装 bubblewrap（`apt install bubblewrap` / `dnf install bubblewrap`，需要 0.5 以上，`--perms` 从那一版开始有），并且内核允许非特权 user namespace。容器里跑、或 unit 里加了 `RestrictNamespaces=` 一类加固时常常起不来。
-- **macOS** 用系统自带的 `/usr/bin/sandbox-exec`，不用装东西（**未实测**，见 D233）。
-- 起不来不会阻止启动：启动日志一行 `WARN 命令沙箱不可用…`，`pi-bot doctor` 一行 `⚠️ [命令沙箱]`，运行时退回「命令文本里的禁区路径直接拒绝」，普通命令不会因此变成要审批。
-- 排障时可以在网页「设置 → 安全」里关掉，或手改 `<data-dir>/security.yaml` 加一行 `sandbox: false`。这个文件在硬禁区里，Bot 的工具改不了。
+- **Linux** 不用另装：仓库自带静态编译的 bubblewrap 0.13.1（`vendor/bwrap/`，x86_64 与 arm64，来源与重编方法见 `vendor/bwrap/README.md`）。系统 `PATH` 里有能用的 `bwrap`（0.5 以上）时优先用系统的。自带的那份每次执行前都校验 SHA256，被改过就当不可用。
+- 内核要允许非特权 user namespace。常见起不来的情况：
+  - **Ubuntu 23.10 及以后**默认用 AppArmor 限制 user namespace。装了系统 bubblewrap 的，`/usr/bin/bwrap` 可以用 Ubuntu 自带的 `bwrap-userns-restrict` profile；用自带 bwrap 的，要给它的路径单写一份只加 `userns,` 的 profile。具体命令以网页「设置 → 安全」或 `pi-bot doctor` 给出的为准（里面带的是本机的实际路径）。
+  - 容器里跑：需要 `--security-opt seccomp=unconfined --security-opt apparmor=unconfined` 一类放宽，或者干脆不用沙箱；以 root 跑也行（沙箱里会丢掉全部能力）。
+  - 内核关了非特权 user namespace（`kernel.unprivileged_userns_clone=0` / `user.max_user_namespaces=0`），或 unit 里加了 `RestrictNamespaces=` 一类加固。
+- **macOS** 用系统自带的 `/usr/bin/sandbox-exec`，不用装东西（外部评审在 macOS 上实测通过，见 D233）。
+- 开关是 `<data-dir>/security.yaml` 的 `sandbox`，三选一，网页「设置 → 安全」里改：
+  - `auto`（缺省，不写）：能用就用，用不了只在启动日志 / `pi-bot doctor` / 网页侧边栏提示，运行时退回「命令文本里的禁区路径直接拒绝」，普通命令不会因此变成要审批；
+  - `required`：沙箱不可用时本机 `bash` 一律拒绝，不退回文本拦截，`/health` 显示 `degraded`；
+  - `off`：关掉（排障用）。
+  这个文件在硬禁区里，Bot 的工具改不了。

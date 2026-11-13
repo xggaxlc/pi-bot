@@ -1,14 +1,19 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { Context } from '@earendil-works/chord';
-import type { ExecutionError, Result, ShellExecOptions, ShellExecResult } from '@earendil-works/pi-durable/env';
+import { ExecutionError, err } from '@earendil-works/pi-durable/env';
+import type { Result, ShellExecOptions, ShellExecResult } from '@earendil-works/pi-durable/env';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { PATHS } from '../config.js';
-import { protectedZones, realpathOrUndefined, scrubShellEnv, within, workspaceExemptFromData } from '../domain/hard-boundary.js';
+import { protectedZones, realpathOrUndefined, resolveToolPath, scrubShellEnv, within, workspaceExemptFromData } from '../domain/hard-boundary.js';
 import type { ProtectedZone } from '../domain/hard-boundary.js';
-import { loadSecurityPolicy } from '../domain/security.js';
-import type { SandboxStatus, SecurityPolicy } from '../contracts/settings.js';
-import { detectSandbox } from './sandbox-detect.js';
+import { loadSecurityPolicy, sandboxModeOf } from '../domain/security.js';
+import type { SandboxMode, SandboxStatus, SecurityPolicy } from '../contracts/settings.js';
+import { verifyBundledBwrap } from './bundled-bwrap.js';
+import type { BundledCheck } from './bundled-bwrap.js';
+import { detectSandbox, sandboxCheckedAt } from './sandbox-detect.js';
+import { sandboxFix } from './sandbox-fix.js';
 import type { SandboxDetection } from './sandbox-detect.js';
 
 /**
@@ -42,6 +47,12 @@ interface Masks {
   /** 放回的目录（realpath）。 */
   rw: string[];
   ro: string[];
+  /**
+   * 现在还不存在的禁区（规范化后的路径：最近存在的祖先取 realpath + 剩余段）。Seatbelt 照样 deny（连创建都挡住，
+   * 免得 `mkdir -p ~/.ssh` 再写 `authorized_keys`）；bwrap 没法在不存在的路径上挂载，见 `precreateZoneDirs`。
+   */
+  missingDirs: string[];
+  missingFiles: string[];
 }
 
 function existingReal(target: string): string | undefined {
@@ -53,19 +64,29 @@ function existingReal(target: string): string | undefined {
 export function computeMasks(plan: SandboxPlan): Masks {
   const zones = plan.zones.filter((zone) => !(zone.ssh && plan.allowSsh));
   const dirs: string[] = [];
+  const missingDirs: string[] = [];
   for (const zone of zones) {
     if (zone.kind !== 'dir') continue;
     const real = existingReal(zone.path);
     if (real && !dirs.includes(real)) dirs.push(real);
+    if (!real) {
+      const normalized = realpathOrUndefined(zone.path) ?? path.resolve(zone.path);
+      if (!missingDirs.includes(normalized)) missingDirs.push(normalized);
+    }
   }
   // 父目录已经遮了就不再单独遮子目录（例如 `PI_BOT_DATA` 指到 `~/.pi` 下面）。
   dirs.sort((a, b) => a.length - b.length);
   const topDirs = dirs.filter((dir, index) => !dirs.slice(0, index).some((parent) => within(parent, dir)));
   const files: string[] = [];
+  const missingFiles: string[] = [];
   for (const zone of zones) {
     if (zone.kind !== 'file') continue;
     const real = existingReal(zone.path);
     if (real && !topDirs.some((dir) => within(dir, real)) && !files.includes(real)) files.push(real);
+    if (!real) {
+      const normalized = realpathOrUndefined(zone.path) ?? path.resolve(zone.path);
+      if (!missingFiles.includes(normalized) && !topDirs.some((dir) => within(dir, normalized)) && !missingDirs.some((dir) => within(dir, normalized))) missingFiles.push(normalized);
+    }
   }
   const dataReal = existingReal(plan.dataDir);
   const rw: string[] = [];
@@ -80,7 +101,34 @@ export function computeMasks(plan: SandboxPlan): Masks {
     files,
     rw,
     ro,
+    missingDirs: missingDirs.filter((dir) => !topDirs.some((parent) => within(parent, dir))),
+    missingFiles,
   };
+}
+
+/** 不存在时可以先建出来（空目录、0700）再遮的禁区：HOME 下这几个标准点目录，建个空的对它们的主人程序无害。 */
+const PRECREATE_NAMES = new Set(['.ssh', '.aws', '.gnupg', '.pi']);
+
+/**
+ * bwrap 只能遮已经存在的路径；不存在的禁区如果不处理，沙箱里就能 `mkdir -p ~/.ssh` 再写 `authorized_keys`（落到真
+ * 目录）。办法：执行前把 HOME 下缺的标准点目录建成空的 0700 目录，再照常遮掉。其他不存在的禁区（自定义位置的
+ * `PI_MODELS_PATH` 文件、默认 `~/.pi-bot` 之类）不建 —— 凭空建出来可能改变别的程序的行为 —— 列为残余风险（D233）。
+ * 返回实际建了的目录。
+ */
+export function precreateZoneDirs(plan: Pick<SandboxPlan, 'zones' | 'allowSsh'>, home: string = os.homedir()): string[] {
+  const made: string[] = [];
+  for (const zone of plan.zones) {
+    if (zone.kind !== 'dir' || (zone.ssh && plan.allowSsh)) continue;
+    if (path.dirname(path.resolve(zone.path)) !== path.resolve(home) || !PRECREATE_NAMES.has(path.basename(zone.path))) continue;
+    if (fs.existsSync(zone.path)) continue;
+    try {
+      fs.mkdirSync(zone.path, { mode: 0o700 });
+      made.push(zone.path);
+    } catch {
+      /* 建不了（只读 home 等）：沙箱里也一样建不了 */
+    }
+  }
+  return made;
 }
 
 /**
@@ -89,10 +137,12 @@ export function computeMasks(plan: SandboxPlan): Masks {
  * - 禁区文件用 `/dev/null` 只读盖住；
  * - 工作区 / 上传目录按原路径 bind 回来。
  * 不加 `--new-session`：`NodeExecutionEnv` 超时靠杀进程组，新会话会让组里的子进程漏掉。
+ * 永远 `--cap-drop ALL`：pi-bot 以 root 跑（常见于容器）时 bwrap 默认把 root 的能力带进沙箱，CAP_DAC_OVERRIDE 无视
+ * 0000/0111，CAP_SYS_ADMIN 甚至能 `umount` 掉遮罩看到原文件；非 root 时本来就没有能力，这个参数不影响。
  */
 export function bwrapArgs(plan: SandboxPlan): string[] {
   const masks = computeMasks(plan);
-  const args = ['--bind', '/', '/', '--die-with-parent'];
+  const args = ['--cap-drop', 'ALL', '--bind', '/', '/', '--die-with-parent'];
   for (const dir of masks.dirs) args.push('--perms', dir.traverse ? '0111' : '0000', '--tmpfs', dir.path);
   for (const file of masks.files) args.push('--ro-bind', '/dev/null', file);
   for (const dir of masks.rw) args.push('--bind', dir, dir);
@@ -113,7 +163,12 @@ function sbplString(value: string): string {
 export function seatbeltProfile(plan: SandboxPlan): string {
   const masks = computeMasks(plan);
   const lines = ['(version 1)', '(allow default)'];
-  const denied = [...masks.dirs.map((dir) => `(subpath ${sbplString(dir.path)})`), ...masks.files.map((file) => `(literal ${sbplString(file)})`)];
+  const denied = [
+    ...masks.dirs.map((dir) => `(subpath ${sbplString(dir.path)})`),
+    ...masks.missingDirs.map((dir) => `(subpath ${sbplString(dir)})`),
+    ...masks.files.map((file) => `(literal ${sbplString(file)})`),
+    ...masks.missingFiles.map((file) => `(literal ${sbplString(file)})`),
+  ];
   if (denied.length > 0) lines.push(`(deny file-read* file-write* ${denied.join(' ')})`);
   const ancestors = new Set<string>();
   for (const inner of [...masks.rw, ...masks.ro]) {
@@ -152,38 +207,79 @@ export interface LocalGuard {
 export interface GuardedEnvDeps {
   /** 测试注入；默认 `detectSandbox()`。 */
   readonly detect?: () => SandboxDetection;
-  /** 测试注入；默认读 `security.yaml` 的 `sandbox`（缺省开）。 */
-  readonly sandboxEnabled?: () => boolean;
+  /** 测试注入；默认读 `security.yaml` 的 `sandbox`（缺省 `auto`）。 */
+  readonly sandboxMode?: () => SandboxMode;
   /** 测试注入；默认 `process.env`。 */
   readonly sourceEnv?: () => NodeJS.ProcessEnv;
   readonly zones?: () => readonly ProtectedZone[];
   readonly dataDir?: string;
+  /** 测试注入；默认 `os.homedir()`（bwrap 前补建缺的 `~/.ssh` 等）。 */
+  readonly home?: string;
+  /** 测试注入；默认 `verifyBundledBwrap`（每条命令前对自带 bwrap 再校验一次）。 */
+  readonly verifyBundled?: (file: string) => BundledCheck;
 }
 
-/** 网页安全页与启动日志用的现状：开关 + 本机能不能起。 */
-export function sandboxStatus(policy: SecurityPolicy = loadSecurityPolicy(), detection: SandboxDetection = detectSandbox()): SandboxStatus {
-  const status: SandboxStatus = { enabled: policy.sandbox !== false, available: detection.available };
+/** 网页安全页、`/health`、启动日志用的现状：模式 + 本机能不能起 + 起不来时怎么修。 */
+export function sandboxStatus(policy: SecurityPolicy = loadSecurityPolicy(), detection: SandboxDetection = detectSandbox(), checkedAt: number | undefined = sandboxCheckedAt()): SandboxStatus {
+  const mode = sandboxModeOf(policy);
+  const status: SandboxStatus = { mode, enabled: mode !== 'off', available: detection.available, blocking: mode === 'required' && !detection.available };
   if (detection.kind) status.kind = detection.kind;
-  if (!detection.available) status.reason = detection.reason;
+  if (detection.source) status.source = detection.source;
+  if (detection.bin) status.bin = detection.bin;
+  if (checkedAt !== undefined) status.checkedAt = checkedAt;
+  if (!detection.available) {
+    status.problem = detection.problem;
+    status.reason = detection.reason;
+    const fix = sandboxFix(detection);
+    if (fix) status.fix = fix;
+  }
   return status;
 }
 
-/** 启动时说一次：开着且可用 → info；关着或起不来 → warn（运行时只剩命令文本拦截）。 */
-export function sandboxStartupLine(status: SandboxStatus): { level: 'info' | 'warn'; text: string } {
-  if (!status.enabled) return { level: 'warn', text: '命令沙箱已在 security.yaml 里关闭（sandbox: false）：本机 shell 只剩命令文本里的硬禁区拦截与环境变量清洗' };
-  if (!status.available) return { level: 'warn', text: `命令沙箱不可用，本机 shell 只剩命令文本里的硬禁区拦截与环境变量清洗：${status.reason ?? '原因未知'}` };
-  return { level: 'info', text: `命令沙箱已启用（${status.kind}）：本机 shell 看不到数据目录、~/.pi、~/.ssh、~/.aws、~/.gnupg` };
+/** 启动时说一次：可用 → info；关着、起不来 → warn；`required` 且起不来 → error（本机 bash 会全部拒绝）。 */
+export function sandboxStartupLine(status: SandboxStatus): { level: 'info' | 'warn' | 'error'; text: string } {
+  if (status.mode === 'off') return { level: 'warn', text: '命令沙箱已在 security.yaml 里关闭（sandbox: off）：本机 shell 只剩命令文本里的硬禁区拦截与环境变量清洗' };
+  if (!status.available) {
+    const why = `${status.reason ?? '原因未知'}（修复办法见网页「设置 → 安全」或 pi-bot doctor）`;
+    if (status.mode === 'required') return { level: 'error', text: `命令沙箱不可用，而 security.yaml 要求必须有沙箱（sandbox: required）：本机 bash 将全部拒绝执行。${why}` };
+    return { level: 'warn', text: `命令沙箱不可用，本机 shell 只剩命令文本里的硬禁区拦截与环境变量清洗：${why}` };
+  }
+  const which = status.kind === 'bwrap' ? `bwrap，${status.source === 'bundled' ? '自带' : '系统'}` : status.kind;
+  return { level: 'info', text: `命令沙箱已启用（${which}${status.mode === 'required' ? '，必须' : ''}）：本机 shell 看不到数据目录、~/.pi、~/.ssh、~/.aws、~/.gnupg` };
 }
 
-/** 全局开关：`security.yaml` 里 `sandbox: false` 才关（排障用）；缺省开。 */
-export function sandboxEnabledByPolicy(): boolean {
-  return loadSecurityPolicy().sandbox !== false;
+/** `security.yaml` 的 `sandbox` 现读（手改不用重启）。 */
+export function sandboxModeByPolicy(): SandboxMode {
+  return sandboxModeOf(loadSecurityPolicy());
+}
+
+/** `required` 模式下沙箱不可用时拒绝的话（模型和日志都看这句）。 */
+export function sandboxRequiredMessage(reason: string): string {
+  return `命令沙箱不可用，而安全设置要求必须有沙箱（security.yaml 里 sandbox: required），本机 bash 拒绝执行，不会退回命令文本拦截。原因：${reason}。请让管理员在网页「设置 → 安全」按提示修复，或把沙箱改回「自动」。`;
+}
+
+/**
+ * 这一刻的沙箱：缓存的探测结果；用的是自带 bwrap 时再校验一次 SHA256（被换掉就当不可用）。
+ * 模式是 `off` 时 `detection` 为空。
+ */
+export function currentSandbox(deps: Pick<GuardedEnvDeps, 'detect' | 'sandboxMode' | 'verifyBundled'> = {}): { mode: SandboxMode; detection?: SandboxDetection } {
+  const mode = (deps.sandboxMode ?? sandboxModeByPolicy)();
+  if (mode === 'off') return { mode };
+  const detection = (deps.detect ?? detectSandbox)();
+  if (detection.available && detection.source === 'bundled') {
+    const check = (deps.verifyBundled ?? ((file: string) => verifyBundledBwrap(file)))(detection.bin);
+    if (!check.ok) {
+      return { mode, detection: { available: false, kind: 'bwrap', problem: 'bundled-invalid', reason: check.reason, bin: detection.bin, source: 'bundled' } };
+    }
+  }
+  return { mode, detection };
 }
 
 /**
  * 本机执行环境（D233）。文件操作原样交给 `NodeExecutionEnv`（文件工具的禁区在 `approvals.ts` 判），只改 `exec`：
  * 1. 环境变量走白名单（`inheritEnv: false` + 清洗过的一份），API key 一类拿不到；
- * 2. 沙箱可用且没被关掉时，命令改成在 bwrap / sandbox-exec 里跑。
+ * 2. 沙箱可用且没被关掉时，命令改成在 bwrap / sandbox-exec 里跑；
+ * 3. `required` 模式下沙箱不可用：不执行，直接返回错误（审批层已经先拒了，这里是兜底）。
  */
 export class GuardedLocalEnv extends NodeExecutionEnv {
   private readonly guard: LocalGuard;
@@ -195,15 +291,20 @@ export class GuardedLocalEnv extends NodeExecutionEnv {
     this.deps = deps;
   }
 
-  /** 这条命令实际交给 `NodeExecutionEnv` 的命令与选项；单独拆出来便于测试。 */
-  prepareExec(command: string | readonly string[], options: ShellExecOptions | undefined): { command: string | readonly string[]; options: ShellExecOptions } {
+  /** 这条命令实际交给 `NodeExecutionEnv` 的命令与选项；单独拆出来便于测试。`refused` 有值 = 不许执行。 */
+  prepareExec(
+    command: string | readonly string[],
+    options: ShellExecOptions | undefined,
+  ): { command: string | readonly string[]; options: ShellExecOptions; refused?: string } {
     const source = (this.deps.sourceEnv ?? (() => process.env))();
     const env = { ...scrubShellEnv(source, { allowSsh: this.guard.allowSsh === true }), ...options?.env };
     const nextOptions: ShellExecOptions = { ...options, env, inheritEnv: false };
-    const enabled = (this.deps.sandboxEnabled ?? sandboxEnabledByPolicy)();
-    const detection = enabled ? (this.deps.detect ?? detectSandbox)() : undefined;
-    if (!detection || !detection.available) return { command, options: nextOptions };
-    const cwd = options?.cwd ? path.resolve(this.cwd, options.cwd) : this.cwd;
+    const { mode, detection } = currentSandbox(this.deps);
+    if (!detection || !detection.available) {
+      if (mode === 'required') return { command, options: nextOptions, refused: sandboxRequiredMessage(detection?.reason ?? '原因未知') };
+      return { command, options: nextOptions };
+    }
+    const cwd = options?.cwd ? (resolveToolPath(this.cwd, options.cwd) ?? this.cwd) : this.cwd;
     const dataDir = this.deps.dataDir ?? PATHS.data;
     const plan: SandboxPlan = {
       cwd,
@@ -213,6 +314,7 @@ export class GuardedLocalEnv extends NodeExecutionEnv {
       zones: (this.deps.zones ?? (() => protectedZones({ dataDir })))(),
       dataDir,
     };
+    if (detection.kind === 'bwrap') precreateZoneDirs(plan, this.deps.home);
     return { command: sandboxArgv(detection, plan, command), options: nextOptions };
   }
 
@@ -222,6 +324,7 @@ export class GuardedLocalEnv extends NodeExecutionEnv {
     context: Context,
   ): Promise<Result<ShellExecResult, ExecutionError>> {
     const prepared = this.prepareExec(command, options);
+    if (prepared.refused) return err(new ExecutionError('shell_unavailable', prepared.refused));
     return await super.exec(prepared.command, prepared.options, context);
   }
 }

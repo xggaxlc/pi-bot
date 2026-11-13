@@ -1,5 +1,6 @@
 import { PATHS } from '../config.js';
 import { readYaml, writeYaml } from '../util/files.js';
+import { parseSandboxMode, sandboxModeOf } from './sandbox-mode.js';
 import type { Capability, Decision, SecurityOverride, SecurityPolicy, SecurityPreset } from '../contracts/settings.js';
 
 export type { Capability, Decision, SecurityOverride, SecurityPolicy, SecurityPreset };
@@ -87,14 +88,17 @@ export const DEFAULT_SECURITY: SecurityPolicy = {
   preset: 'standard',
 };
 
+export { parseSandboxMode, sandboxModeOf } from './sandbox-mode.js';
+
 /** Global policy, read fresh so a hand edit of `data/security.yaml` takes effect without a restart. */
 export function loadSecurityPolicy(): SecurityPolicy {
   const raw = readYaml<Partial<SecurityPolicy>>(PATHS.security, {});
   const policy: SecurityPolicy = {
     preset: (raw.preset as SecurityPreset) ?? DEFAULT_SECURITY.preset,
   };
-  // D233: only an explicit `false` turns the command sandbox off; absent (every existing file) means on.
-  if (raw.sandbox === false) policy.sandbox = false;
+  // D233: absent (every existing file) means `auto`. `false` / `true` are the first draft's spelling of off / auto.
+  const sandbox = parseSandboxMode((raw as { sandbox?: unknown }).sandbox);
+  if (sandbox !== 'auto') policy.sandbox = sandbox;
   return policy;
 }
 
@@ -102,10 +106,10 @@ export function saveSecurityPolicy(policy: SecurityPolicy): void {
   const preset: SecurityPreset = (['strict', 'standard', 'open'] as const).includes(policy.preset)
     ? policy.preset
     : DEFAULT_SECURITY.preset;
-  // D233: `sandbox` is kept when the payload leaves it out (an older client that only sends `preset` must not turn
-  // the sandbox back on, or off); written only when it is `false`, so a default file stays one line.
-  const sandbox = policy.sandbox ?? loadSecurityPolicy().sandbox;
-  writeYaml(PATHS.security, sandbox === false ? { preset, sandbox: false } : { preset });
+  // D233: `sandbox` is kept when the payload leaves it out (an older client that only sends `preset` must not change
+  // it); written only when it is not `auto`, so a default file stays one line.
+  const sandbox = policy.sandbox === undefined ? sandboxModeOf(loadSecurityPolicy()) : parseSandboxMode(policy.sandbox);
+  writeYaml(PATHS.security, sandbox === 'auto' ? { preset } : { preset, sandbox });
 }
 
 /**

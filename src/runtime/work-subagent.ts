@@ -16,6 +16,7 @@ import { subagentSteerRequestId } from './work-ids.js';
 import { markStarted } from './work-status.js';
 import { configuredInt, tryAbortTask } from './work-reconcile.js';
 import type { WorkTaskInput } from './work-task.js';
+import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
 
 const log = createLogger('work');
 const ctx: Context = BACKGROUND_CONTEXT;
@@ -139,7 +140,8 @@ export async function steerSubagentRun(input: {
     input.conversation.submit(
       {
         type: 'input',
-        content: input.text,
+        // D233：进模型上下文的那份把伪造的身份前缀中和掉；界面显示的 entry 原文不变。
+        content: neutralizeIdentityPrefixes(input.text),
         whenBusy,
         requestId,
         entry: {

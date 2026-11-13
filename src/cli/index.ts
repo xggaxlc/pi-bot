@@ -1,6 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
-import { runDoctor } from './doctor.js';
+import { formatSandboxFix, runDoctor } from './doctor.js';
 import { checkHttpHealth, formatUptime, getRuntimeLock } from './status.js';
 import { restartDaemon, startDaemon, stopDaemon } from './daemon.js';
 import { locateLogFile, tailLogs } from './logs.js';
@@ -131,6 +131,7 @@ export async function main(
         console.log(`✅ [命令沙箱] ${result.sandbox.message}`);
       } else {
         console.error(`⚠️  [命令沙箱] ${result.sandbox.message}`);
+        if (result.sandbox.fix) for (const line of formatSandboxFix(result.sandbox.fix)) console.error(line);
       }
 
       console.log('');

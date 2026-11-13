@@ -1,12 +1,16 @@
 import React from 'react';
 import { AlertCircle, Check, Shield, ShieldAlert, ShieldCheck } from 'lucide-react';
 import type { Capability, Decision, SandboxStatus, SecurityPolicy, SecurityPreset } from '../../types';
+import { SandboxSection } from './SandboxSection';
 
 export interface SecurityTabProps {
   policy: SecurityPolicy | null;
   presets?: Record<SecurityPreset, Record<Capability, Decision>> | null;
-  /** D233：本机命令沙箱现状（只读部分）；开关本身在 `policy.sandbox`。 */
+  /** D233：本机命令沙箱现状（只读部分）；模式本身在 `policy.sandbox`。 */
   sandbox?: SandboxStatus | null;
+  sandboxRechecking?: boolean;
+  /** 真跑一次沙箱探测（`GET /api/security?recheck=1`）。 */
+  onRecheckSandbox?: () => void;
   loading: boolean;
   error?: string;
   disabled?: boolean;
@@ -57,6 +61,8 @@ const PRESET_OPTIONS: PresetOption[] = [
 export const SecurityTab: React.FC<SecurityTabProps> = ({
   policy,
   sandbox,
+  sandboxRechecking = false,
+  onRecheckSandbox,
   loading,
   error,
   disabled = false,
@@ -94,12 +100,6 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
   const handleSelectPreset = (preset: SecurityPreset) => {
     if (disabled || preset === currentPreset) return;
     onChange({ ...policy, preset });
-  };
-
-  const sandboxOn = policy.sandbox !== false;
-  const handleToggleSandbox = () => {
-    if (disabled) return;
-    onChange({ ...policy, sandbox: !sandboxOn });
   };
 
   return (
@@ -179,36 +179,17 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
         })}
       </div>
 
-      <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2">
-        <h3 className="text-sm font-semibold text-[var(--text-primary)]">硬禁区与命令沙箱</h3>
-        <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-          任何预设下（含开放），Bot 的工具都不能读写 pi-bot 数据目录（配置、数据库、其他 Bot 的工作区）、~/.pi、~/.ssh、~/.aws、~/.gnupg，命中直接拒绝、不弹审批；本机命令行也拿不到 API key 一类环境变量。
-          沙箱在系统层面把这些目录对命令行藏起来，网络照常可用。
-        </p>
-        {sandbox && (
-          <p className={`text-[11px] ${sandbox.available ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-300'}`}>
-            {sandbox.available
-              ? `本机沙箱可用（${sandbox.kind === 'seatbelt' ? 'macOS Seatbelt' : 'bubblewrap'}）。`
-              : `本机沙箱不可用，只剩命令文本拦截：${sandbox.reason ?? '原因未知'}`}
-          </p>
-        )}
-        <label className="flex items-start gap-2 cursor-pointer text-xs">
-          <input
-            type="checkbox"
-            name="sandbox"
-            className="mt-0.5 accent-[var(--accent-brand)]"
-            checked={sandboxOn}
-            disabled={disabled}
-            onChange={handleToggleSandbox}
-          />
-          <span className="min-w-0">
-            <span className="block font-medium text-[var(--text-primary)]">启用命令沙箱</span>
-            <span className="block text-[11px] text-[var(--text-muted)]">
-              仅在排查问题时关闭。关闭后硬禁区仍然生效，但只能靠识别命令文本里的路径，可以被绕过。
-            </span>
-          </span>
-        </label>
-      </div>
+      <SandboxSection
+        mode={policy.sandbox ?? 'auto'}
+        status={sandbox}
+        disabled={disabled}
+        rechecking={sandboxRechecking}
+        onModeChange={(mode) => {
+          if (disabled) return;
+          onChange({ ...policy, sandbox: mode });
+        }}
+        onRecheck={onRecheckSandbox}
+      />
     </div>
   );
 };

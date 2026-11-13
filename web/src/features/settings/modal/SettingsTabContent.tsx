@@ -163,6 +163,8 @@ export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
           policy={form.securityDraft}
           presets={form.securityPayload?.presets ?? null}
           sandbox={form.securityPayload?.sandbox ?? null}
+          sandboxRechecking={form.sandboxRechecking}
+          onRecheckSandbox={() => void form.recheckSandbox()}
           loading={form.securityLoading}
           error={form.securityError}
           disabled={form.saving}

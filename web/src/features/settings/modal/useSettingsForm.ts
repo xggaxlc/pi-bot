@@ -174,6 +174,20 @@ export function useSettingsForm({
     }
   }, []);
 
+  // D233：用户按提示修完沙箱后点「重新检测」：服务端真跑一次探测，只更新沙箱现状，不动未保存的草稿。
+  const [sandboxRechecking, setSandboxRechecking] = useState(false);
+  const recheckSandbox = useCallback(async () => {
+    setSandboxRechecking(true);
+    try {
+      const sec = await api<SecurityPayload>('/api/security?recheck=1');
+      setSecurityPayload((prev) => (prev ? { ...prev, sandbox: sec.sandbox } : sec));
+    } catch (err) {
+      setSecurityError(err instanceof Error ? err.message : '重新检测失败');
+    } finally {
+      setSandboxRechecking(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (!open) return;
     // 必须尊重调用方指定的 tab：「点击版本号看更新」给的就是 'about'。
@@ -331,8 +345,10 @@ export function useSettingsForm({
         const isSecurityChanged = JSON.stringify(securityDraft) !== JSON.stringify(securityPayload.policy);
         if (isSecurityChanged) {
           const updated = await api<SecurityPolicy>('/api/security', { method: 'PUT', body: securityDraft });
-          setSecurityPayload((prev) => (prev ? { ...prev, policy: updated } : null));
           setSecurityDraft(updated);
+          // 沙箱模式改了，「是否阻断」跟着变：整份现状重读一次（不重新探测）。
+          const sec = await api<SecurityPayload>('/api/security').catch(() => null);
+          setSecurityPayload((prev) => (sec ? { ...sec, policy: updated } : prev ? { ...prev, policy: updated } : null));
         }
       }
       if (Object.keys(values).length > 0 || Object.keys(modelPatch).length > 0) await load();
@@ -357,6 +373,8 @@ export function useSettingsForm({
     drafts,
     overrideDrafts,
     securityPayload,
+    sandboxRechecking,
+    recheckSandbox,
     securityDraft,
     securityLoading,
     securityError,
