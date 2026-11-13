@@ -2,7 +2,7 @@
  * H4b 收尾：`receipt_id` 已经写下、**来源会话却没了**的那条回执要收口（D172 的补完）。
  *
  * 坏窗口：批已经交出去（行上有 `receipt_id`），之后来源会话列被清空（迁移遗留）或被删。这时
- * `platform.receiptConversationOf` 解析不出会话 → 巡检的 `record()` 恒「没有记录」→ `resubmit` 抛 →
+ * `WorkReceipts.receiptConversationOf`（`work-receipts.ts`） 解析不出会话 → 巡检的 `record()` 恒「没有记录」→ `resubmit` 抛 →
  * 每扫一次记一条同样的错，行既不变 `waived` 也不变 `exhausted`，父会话永远收不到这条回执、也没有用户可见痕迹。
  *
  * 现在：**一次巡检**就收口成 `exhausted` + 一条 display-only 的「没送到」note（投这条回执主人的 dm），

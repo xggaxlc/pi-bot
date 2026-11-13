@@ -8,9 +8,9 @@
  *
  * 1. **任意一轮正常结束**：`generation` 的 `afterRun` 钩子（`src/plugins/usage.ts`）。DM 只有这一处能看见——
  *    它的 run 循环在 pi-durable 里，平台没有自己的「DM 轮末」回调。
- * 2. **工单 / 分身的终态**：`Platform.deliverTerminalWork` / 取消口。`afterRun` 在失败 / 中止时**不跑**，
+ * 2. **工单 / 分身的终态**：`WorkRuntime.deliverTerminalWork`（`work-runtime.ts`） / 取消口。`afterRun` 在失败 / 中止时**不跑**，
  *    所以那一笔花费要靠这里补上（否则会话再也不跑，这段花费就永远不入账）。
- * 3. **定时运行的终态**：`Platform.deliverRoutineWork`（completed / failed / cancelled 都走）。
+ * 3. **定时运行的终态**：`WorkRuntime.deliverRoutineWork`（completed / failed / cancelled 都走）。
  *
  * 2 / 3 与 1 会重复读同一个会话：**这是安全的**，游标就是幂等键，第二次读的差量恒为 0（段 1 的判据）。
  *
