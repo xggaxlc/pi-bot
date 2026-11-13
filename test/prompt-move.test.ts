@@ -100,11 +100,18 @@ test('远程环境段：没有启用的机器时整段不渲染', () => {
   assert.equal(renderRemoteEnvironmentsPrompt({ off: { id: 'off', name: 'off', enabled: false, cwd: '/x' } } as never), '');
 });
 
-test('用户正文前缀逐字不变：剥前缀的正则仍认同一串', () => {
-  const prefix = renderPrompt('events/user-prefix');
-  assert.equal(prefix, '[来自系统真实用户本人]：');
-  // `platform.ts` 的 `startsWith` 与 `live-view.ts` 的正则都对着这一串；前缀搬进 md 但字一个字没改。
+test('用户正文前缀：标签开头 + 当前时间，剥前缀的正则认得带时间与不带时间两种', () => {
+  const prefix = renderPrompt('events/user-prefix', {
+    message: { now: '2026/1/5 09:30:00', weekday: '周一', timezone: 'Etc/GMT-8' },
+  });
+  assert.equal(prefix, '[来自系统真实用户本人]（当前时间：2026/1/5 09:30:00 周一，Etc/GMT-8）：');
+  // `conversation-service.ts` 的 `startsWith` 只认标签本身，所以标签必须仍在最前面。
+  assert.ok(prefix.startsWith('[来自系统真实用户本人]'));
   assert.equal(cleanUserMessageText(`${prefix}\n你好`), '你好');
+  // 旧记录（没有时间那一版）照样剥干净。
+  assert.equal(cleanUserMessageText('[来自系统真实用户本人]：\n你好'), '你好');
+  // 缺变量直接抛，不会渲染出半截前缀。
+  assert.throws(() => renderPrompt('events/user-prefix'), /missing \{\{message\.now\}\}/);
 });
 
 // -----------------------------------------------------------------------------
