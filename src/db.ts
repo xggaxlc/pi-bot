@@ -505,7 +505,7 @@ export class BotDb {
    *
    * - `scheduled_tasks.deliver` 默认 `'wake'`：列不存在时写下的每一行都是旧行为（先卡片、再叫醒），所以旧计划
    *   升级后语义不变，不需要回填；`create()` 显式写 `'card'`。
-   * - `scheduled_task_runs` 那一半（三个可空列 + 槽位唯一索引）随旧三表搬进了 `db-legacy-board.ts`。
+   * - 定时运行的槽位列与唯一索引已统一在 `work_items` 中维护（D232 已移除旧三表迁移）。
    */
   private migrateScheduledDelivery(): void {
     const taskColumns = new Set(

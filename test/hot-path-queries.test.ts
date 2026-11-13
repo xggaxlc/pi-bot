@@ -326,7 +326,7 @@ test('re-opening the database re-applies the indexes without failing (idempotent
     ).map((row) => row.name);
   const before = indexNames(db);
   assert.ok(before.includes('idx_work_items_created_at'));
-  // 新装没有旧三表（schema v2），它们的热路径索引也不该在（只在老实例迁移时建，见 `src/db-legacy-board.ts`）。
+  // 新装没有旧三表（schema v2），它们的热路径索引也不该存在（D232 已移除旧三表）。
   assert.deepEqual(
     before.filter((name) => /^idx_(tasks|subagent_runs|scheduled_task_runs)_/.test(name)),
     [],

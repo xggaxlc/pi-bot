@@ -15,6 +15,7 @@ const { WorkService } = await import('../src/runtime/work.js');
 const { defineWorkTask } = await import('../src/runtime/work-task.js');
 const phases = await import('../src/runtime/work-task-phases.js');
 const routinePhases = await import('../src/runtime/work-phase-routine.js');
+const { createEmptyLedger } = await import('./helpers/workitems-ledger.js');
 
 after(() => {
   fs.rmSync(data, { recursive: true, force: true });
@@ -142,6 +143,7 @@ test('assignment waitBounded 与 runAssignment 重放：按 checkpoint.startedAt
 
 test('WorkService.continueTask：并发达上限时拒绝（不抢占、不提交）；running 幂等优先；createTask 抛错时 best-effort abort 并回滚', async () => {
   const db = new BotDb(path.join(data, 'work-continue.db'));
+  createEmptyLedger(db.db);
   try {
     const events: unknown[] = [];
     let submitCalls = 0;
