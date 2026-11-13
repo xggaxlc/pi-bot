@@ -499,3 +499,62 @@ test('route schemas validate invalid payloads while keeping pinned domain copy, 
   const decisionBadType = await jsonReq('/api/work/w-1/decisions/1', 'POST', { optionId: 123 });
   assert.equal(decisionBadType.status, 400);
 });
+
+test('POST /api/bots normalizes explicit null optional fields while still rejecting invalid non-null types', async () => {
+  const nullFieldsRes = await jsonReq('/api/bots', 'POST', {
+    name: 'NullFieldsBot',
+    title: null,
+    avatar: null,
+    soul: null,
+    model: null,
+    thinkingLevel: null,
+    group: null,
+    workspace: null,
+    template: null,
+  });
+  assert.equal(nullFieldsRes.status, 200);
+  const created = (await nullFieldsRes.json()) as {
+    id: string;
+    name: string;
+    title: string;
+    avatar: { icon?: string; color: string; shape?: string };
+    thinkingLevel?: string;
+    group?: string | null;
+    workspace?: string | null;
+  };
+  assert.equal(created.name, 'NullFieldsBot');
+  assert.equal(created.title, '');
+  assert.deepEqual(created.avatar, { icon: 'bot', color: '#10b981', shape: 'squircle' });
+  assert.equal(created.thinkingLevel, undefined);
+  assert.equal(created.group, null);
+  assert.equal(created.workspace, null);
+  assert.equal(platform.store.readSoul(created.id), '你是 NullFieldsBot。\n');
+
+  const tplNullRes = await jsonReq('/api/bots', 'POST', {
+    name: 'TplNullFieldsBot',
+    template: 'dev',
+    title: null,
+    avatar: null,
+    soul: null,
+    model: null,
+    thinkingLevel: null,
+  });
+  assert.equal(tplNullRes.status, 200);
+  const tplCreated = (await tplNullRes.json()) as { id: string; avatar: unknown };
+  const devTemplate = platform.store.getTemplate('dev')!;
+  assert.deepEqual(tplCreated.avatar, devTemplate.avatar);
+  assert.equal(platform.store.readSoul(tplCreated.id), devTemplate.soul);
+
+  // Invalid non-null values still return 400
+  for (const badBody of [
+    { name: 'BadTitle', title: 123 },
+    { name: 'BadAvatar', avatar: 'not-an-object' },
+    { name: 'BadSoul', soul: 123 },
+    { name: 'BadModel', model: { provider: 'pi-test', id: '1' } },
+    { name: 'BadThinking', thinkingLevel: 'bogus' },
+    { name: 'BadTemplate', template: 123 },
+  ]) {
+    const res = await jsonReq('/api/bots', 'POST', badBody);
+    assert.equal(res.status, 400, `expected 400 for ${JSON.stringify(badBody)}`);
+  }
+});

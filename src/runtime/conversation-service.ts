@@ -1,7 +1,5 @@
-import path from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context, JsonValue } from '@earendil-works/chord';
-import { InboxDoc } from '@earendil-works/pi-durable';
 import type {
   Conversation,
   ConversationId,
@@ -9,11 +7,10 @@ import type {
   Cursor,
   EntryRecord,
   Harness,
-  SubmissionId,
   TaskId,
   Tx,
 } from '@earendil-works/pi-durable';
-import { ATTACHMENT_GUIDE_TEXT, ATTACHMENT_NOTE_MARK, displayMessage, modelContent, storeAttachments } from '../attachments.js';
+import { displayMessage, modelContent, storeAttachments } from '../attachments.js';
 import type { IncomingFile, UserContent } from '../attachments.js';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
@@ -23,11 +20,13 @@ import { formatPromptClock } from '../domain/cron.js';
 import { resolveInstanceTimezone } from '../domain/settings.js';
 import { createLogger, runWithLogContext } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
+import { ConversationQueue } from './conversation-queue.js';
+import type { QueuedInput } from './conversation-queue.js';
 import { AppThread } from './docs.js';
 import type { ThreadDoc } from './docs.js';
 import { isUnknownConversation } from './delete-cascade.js';
 import { conversationIdOf, conversationKey } from './ids.js';
-import { countsAsUnread, QUEUED_FILE_LINE } from './live-view.js';
+import { countsAsUnread } from './live-view.js';
 import type { createLiveView } from './live-view.js';
 import type { LiveStateView, ThreadAttachment, ThreadEntry, ThreadListener } from './live-view.js';
 import type { DmActivity } from './events.js';
@@ -37,7 +36,8 @@ import { threadIndexRows } from './thread-index.js';
 import { TOPIC_MAX_RECORDS, TRANSCRIPT_LIMIT } from './thread-query.js';
 import type { HistoryPage, ThreadQuery, TopicsResult } from './thread-query.js';
 import type { ThreadService, ThreadSummary } from './threads.js';
-import { isHandoffRequest } from './work-ids.js';
+
+export type { QueuedInput };
 
 const log = createLogger('conversation');
 const ctx: Context = BACKGROUND_CONTEXT;
@@ -45,18 +45,6 @@ const ctx: Context = BACKGROUND_CONTEXT;
 /** 未读徽标的扫描粒度与页数上限：新到旧翻页，凑够 `limit` 条「有效回复」就停（见 `dmActivities`）。 */
 const UNREAD_SCAN_PAGE = 100;
 const UNREAD_SCAN_PAGES = 2;
-
-/**
- * One input waiting in a conversation's queue, snapshotted before an abort so it can be put back afterwards
- * (D118). `requestId` is what tells a hand-off (closed by the abort) from a message (replayed).
- */
-export interface QueuedInput {
-  id: string;
-  mode: 'steer' | 'followUp';
-  content: UserContent;
-  entry?: { kind: string; data?: unknown };
-  requestId?: string;
-}
 
 /**
  * `conversation-service.ts` 的依赖（C1-i 第二刀）。
@@ -92,7 +80,17 @@ export interface ConversationServiceDeps {
 
 /** 会话侧的一切：归属、建会话、发消息、队列、transcript 与订阅（C1-i 第二刀，纯搬移）。 */
 export class ConversationService {
-  constructor(private readonly deps: ConversationServiceDeps) {}
+  private readonly queue: ConversationQueue;
+
+  constructor(private readonly deps: ConversationServiceDeps) {
+    this.queue = new ConversationQueue({
+      harness: deps.harness,
+      liveState: (conversationId) => this.liveState(conversationId),
+      releaseApprovals: deps.releaseApprovals,
+      queuedHandoffs: deps.queuedHandoffs,
+      markInterruptedHandoffs: deps.markInterruptedHandoffs,
+    });
+  }
 
   async whoIs(conversationId: string): Promise<{ bot: BotConfig; thread: ThreadDoc | undefined }> {
     const thread = await this.deps.harness().snapshot(AppThread, conversationIdOf(conversationId), ctx);
@@ -343,51 +341,6 @@ export class ConversationService {
     });
   }
 
-  /** The queued inputs abort is about to drop, including image parts a text-only copy would lose. */
-  private async snapshotQueuedInputs(conversationId: string): Promise<QueuedInput[]> {
-    const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
-    if (!conversation) return [];
-    const watch = await conversation.watch(ctx);
-    let items: Array<{ id?: number; mode?: string; content?: UserContent; entry?: { kind: string; data?: unknown } }>;
-    try {
-      const inbox = watch.value.docs['pi.inbox'] as { items?: typeof items } | undefined;
-      items = inbox?.items ?? [];
-    } finally {
-      await watch.stop();
-    }
-    // The request id lives on the submission, not on the inbox item (an inbox item is `{ id, mode, content,
-    // entry }`), so one inspection maps every queued item. Only the caller decides what it means.
-    const inspection = await this.deps.harness().inspect(ctx);
-    const requestIdOf = new Map(inspection.submissions.map((submission) => [String(submission.id), submission.requestId]));
-    return items
-      .filter((item) => item && item.content !== undefined && item.id !== undefined)
-      .map((item) => ({
-        id: String(item.id),
-        mode: item.mode === 'steer' ? 'steer' as const : 'followUp' as const,
-        content: item.content as UserContent,
-        entry: item.entry,
-        requestId: requestIdOf.get(String(item.id)),
-      }));
-  }
-
-  /**
-   * Which of the snapshotted items the abort actually dropped: `unanswered` with reason `aborted`.
-   *
-   * Ground truth per item instead of a `live.running` guess, so nothing is replayed twice: an item still `queued`
-   * was never withdrawn and must stay where it is.
-   */
-  private async withdrawnQueuedItems<T extends { id: string }>(items: T[]): Promise<T[]> {
-    const dropped: T[] = [];
-    for (const item of items) {
-      // `Harness.submission(id)` hands back an awaitable handle (`Tx` has no by-id read; it only has the
-      // request-key lookup). A conversation's inbox is short, so one call per item is fine.
-      const handle = await this.deps.harness().submission(Number(item.id) as SubmissionId, ctx);
-      const record = await handle?.status(ctx);
-      if (record?.type === 'input' && record.status === 'unanswered' && record.reason === 'aborted') dropped.push(item);
-    }
-    return dropped;
-  }
-
   private async prepareUserInput(botId: string, text: string, files: IncomingFile[]): Promise<{ content: UserContent; entry: JsonValue }> {
     const saved = await storeAttachments(botId, files);
     // 当前时间放在**这条 user 消息的开头**，不进 system 前缀：写进历史后这一段就不再变，缓存只多一条消息；
@@ -409,70 +362,21 @@ export class ConversationService {
     return { content: built.content, entry };
   }
 
-  /**
-   * Stop the conversation and put back everything the abort dropped that still has to arrive (D118).
-   *
-   * `Conversation.abort()` withdraws **every** queued input, not just the running round, so an abort that only
-   * calls it silently eats queued messages — a finished task's reply, a `message_task` instruction, a
-   * `send_message`, the user's own text. Both abort entry points (`sendUserMessage` interrupt mode and the stop
-   * button's `abortThread`) go through here, and each replays the result with `requeueWithdrawn`. A queued
-   * hand-off is the one exception: it is closed by `markInterruptedHandoffs` (D42), never replayed as text.
-   *
-   * Nothing is dropped when the conversation is idle: a stop button pressed on an idle dm must not withdraw
-   * whatever the queue happens to hold.
-   *
-   * @returns `withdrawn` in queue order, so the caller decides what goes back first (the interrupting text does).
-   */
   async abortWithQueueRecovery(
     conversation: Conversation,
     conversationId: string,
     options: { queued?: QueuedInput[] } = {},
   ): Promise<{ interrupted: BoardTask[]; withdrawn: QueuedInput[] }> {
-    const live = await this.liveState(conversationId);
-    // Snapshot whatever is queued; which items were actually dropped is read back after the abort, per item.
-    const queued = options.queued ?? (await this.snapshotQueuedInputs(conversationId));
-    // Which hand-offs are only *queued* has to be recorded before the abort: afterwards a withdrawn queued
-    // hand-off and an aborted in-flight one both read `unanswered` / `aborted`.
-    const pendingHandoffs = await this.deps.queuedHandoffs(conversationId);
-    const stopping = live.running ? conversation.abort(ctx) : Promise.resolve();
-    // A tool waiting on approval never goes idle, so those prompts are declined as the abort starts.
-    if (live.running) this.deps.releaseApprovals(conversationId);
-    await stopping;
-    const interrupted = await this.deps.markInterruptedHandoffs(pendingHandoffs);
-    return { interrupted, withdrawn: await this.withdrawnQueuedItems(queued) };
+    return this.queue.abortWithQueueRecovery(conversation, conversationId, options);
   }
 
-  /**
-   * Put withdrawn queued inputs back in the order given, keeping images, mode and the entry that carries their
-   * author/text. Hand-offs are skipped by design: their board row already says "撤回，任务未执行" (D42).
-   *
-   * `progress` (停全部) counts how many user messages made it back and whether one of them failed halfway: the
-   * withdrawn list only exists in memory, so the caller has to be told rather than left guessing (§4). Without it
-   * the behaviour is unchanged — an error propagates, as it always did.
-   */
   async requeueWithdrawn(
     conversation: Conversation,
     items: QueuedInput[],
     context: Context,
     progress?: { requeuedUserMessages: number; requeueFailed: boolean },
   ): Promise<void> {
-    for (const item of items) {
-      if (isHandoffRequest(item.requestId)) continue;
-      if (isEmptyContent(item.content)) continue;
-      await conversation.submit(
-        {
-          type: 'input',
-          content: item.content,
-          whenBusy: item.mode,
-          entry: {
-            kind: item.entry?.kind ?? 'app.chat',
-            data: (item.entry?.data ?? { author: 'user' }) as JsonValue,
-          },
-        },
-        context,
-      );
-      if (progress && (item.entry?.kind ?? 'app.chat') === 'app.chat') progress.requeuedUserMessages += 1;
-    }
+    return this.queue.requeueWithdrawn(conversation, items, context, progress);
   }
 
   /**
@@ -487,8 +391,7 @@ export class ConversationService {
 
   /** Queued `app.chat` inputs — the user's own messages. Hand-offs, replies and `message_task` are not counted. */
   async queuedUserMessageCount(conversationId: string): Promise<number> {
-    const queued = await this.snapshotQueuedInputs(conversationId);
-    return queued.filter((item) => (item.entry?.kind ?? 'app.chat') === 'app.chat').length;
+    return this.queue.queuedUserMessageCount(conversationId);
   }
 
   /** A display-only `app.note` — the same shape `noteInterruptedHandoffs` uses: visible in the chat, never an input. */
@@ -512,254 +415,33 @@ export class ConversationService {
     });
   }
 
-  /**
-   * Say in the conversation itself that an abort dropped queued hand-offs — visible where the user is looking,
-   * and to the model on its next turn. An interrupt must never remove work silently.
-   */
   async noteInterruptedHandoffs(
     conversation: Conversation,
     interrupted: BoardTask[],
     context: Context,
   ): Promise<void> {
-    if (interrupted.length === 0) return;
-    await conversation.submit(
-      {
-        type: 'write',
-        entry: {
-          kind: 'app.note',
-          data: {
-            text: `用户打断：${interrupted.length} 个排队中的派发已被撤回，任务未执行（需要的话请重新派发）：${interrupted
-              .map((task) => `#${task.id}「${task.title}」`)
-              .join('、')}`,
-            level: 'warn',
-            at: Date.now(),
-          },
-        },
-      },
-      context,
-    );
+    return this.queue.noteInterruptedHandoffs(conversation, interrupted, context);
   }
 
   async steerQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
-    const cid = conversationIdOf(conversationId);
-    return (
-      (await this.deps.harness().commit(async (tx) => {
-        const inbox = await tx.doc(InboxDoc, cid);
-        const item = inbox.items.find((i: any) => String(i.id) === String(submissionId));
-        if (item && 'mode' in item) {
-          item.mode = 'steer';
-          return true;
-        }
-        return false;
-      }, ctx)) ?? false
-    );
+    return this.queue.steerQueueItem(conversationId, submissionId);
   }
 
-  /**
-   * Interrupt the current in-flight run and move this queued item to be executed immediately,
-   * keeping all other queued inputs in their original order behind it.
-   */
   async interruptQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
-    const cid = conversationIdOf(conversationId);
-    const conversation = await this.deps.harness().conversation(cid, ctx);
-    if (!conversation) return false;
-
-    const queued = await this.snapshotQueuedInputs(conversationId);
-    const target = queued.find((item) => String(item.id) === String(submissionId));
-    if (!target) return false;
-
-    // Same abort + recovery as every other stop path (D118): the queue snapshot above is reused so the target
-    // is found in the same id space that gets withdrawn.
-    const { interrupted, withdrawn } = await this.abortWithQueueRecovery(conversation, conversationId, { queued });
-
-    const targetWithdrawn = withdrawn.find((item) => String(item.id) === String(submissionId));
-    if (!targetWithdrawn) {
-      // Target was not withdrawn (e.g. already placed or completed): put the others back where they were.
-      await this.requeueWithdrawn(conversation, withdrawn, ctx);
-      await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
-      return false;
-    }
-
-    // Submit target item first so it executes immediately as a followUp
-    await conversation.submit(
-      {
-        type: 'input',
-        content: targetWithdrawn.content,
-        whenBusy: 'followUp',
-        entry: {
-          kind: targetWithdrawn.entry?.kind ?? 'app.chat',
-          data: (targetWithdrawn.entry?.data ?? { author: 'user' }) as JsonValue,
-        },
-      },
-      ctx,
-    );
-
-    // Replay remaining withdrawn items behind the target
-    await this.requeueWithdrawn(
-      conversation,
-      withdrawn.filter((item) => String(item.id) !== String(submissionId)),
-      ctx,
-    );
-
-    await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
-    return true;
+    return this.queue.interruptQueueItem(conversationId, submissionId);
   }
 
-  /** Rewrite a queued input that has not been placed yet. Placed entries stay immutable. */
   async editQueueItem(
     conversationId: string,
     submissionId: string,
     text: string,
     options?: { removeImageNames?: string[]; removeImageUrls?: string[]; keepImageUrls?: string[] },
   ): Promise<boolean> {
-    const next = text.trim();
-    if (!next) return false;
-    const cid = conversationIdOf(conversationId);
-    return (
-      (await this.deps.harness().commit(async (tx) => {
-        const inbox = await tx.doc(InboxDoc, cid);
-        const item = inbox.items.find((entry: { id: unknown }) => String(entry.id) === String(submissionId));
-        if (!item || !('content' in item)) return false;
-
-        const shouldKeep = (name: string, storedName: string, url?: string): boolean => {
-          if (options?.removeImageNames && options.removeImageNames.includes(name)) {
-            return false;
-          }
-          if (options?.removeImageUrls) {
-            const match = options.removeImageUrls.some(
-              (u) =>
-                (url && u === url) ||
-                (storedName && (u.includes(encodeURIComponent(storedName)) || u.includes(storedName))),
-            );
-            if (match) return false;
-          }
-          if (options?.keepImageUrls) {
-            const match = options.keepImageUrls.some(
-              (u) =>
-                (url && u === url) ||
-                (storedName && (u.includes(encodeURIComponent(storedName)) || u.includes(storedName))),
-            );
-            if (!match) return false;
-          }
-          return true;
-        };
-
-        const data = (item.entry?.data ?? undefined) as
-          | { text?: string; attachments?: ThreadAttachment[] }
-          | undefined;
-
-        if (Array.isArray(item.content)) {
-          let current = '';
-          for (const part of item.content) {
-            if (part?.type === 'text' && typeof part.text === 'string') {
-              current = part.text;
-              break;
-            }
-          }
-          const imageParts = item.content.filter(
-            (part: any) => part?.type === 'image',
-          ) as Array<{ type: 'image'; data: string; mimeType: string }>;
-
-          const at = current.indexOf(ATTACHMENT_NOTE_MARK);
-          if (at >= 0) {
-            const noteSection = current.slice(at);
-            const lines = noteSection.split('\n');
-            const keptLines: string[] = [];
-            const keptImageParts: Array<{ type: 'image'; data: string; mimeType: string }> = [];
-            const remainingFiles: Array<{ name: string; kind: 'image' | 'text' | 'file' }> = [];
-            let imgIdx = 0;
-
-            for (const line of lines) {
-              const match = QUEUED_FILE_LINE.exec(line.trim());
-              if (!match) continue;
-              const kind = match[1];
-              const name = (match[2] ?? '').trim();
-              const filePath = (match[5] ?? '').trim();
-              const storedName = path.basename(filePath);
-
-              if (kind === '图片') {
-                const imgPart = imageParts[imgIdx++];
-                if (shouldKeep(name, storedName)) {
-                  keptLines.push(line);
-                  if (imgPart) keptImageParts.push(imgPart);
-                  remainingFiles.push({ name, kind: 'image' });
-                }
-              } else {
-                keptLines.push(line);
-                remainingFiles.push({ name, kind: 'file' });
-              }
-            }
-
-            if (remainingFiles.length > 0) {
-              const display = displayMessage(next, remainingFiles);
-              const rewritten = `${display}${ATTACHMENT_NOTE_MARK}${ATTACHMENT_GUIDE_TEXT}\n${keptLines.join('\n')}`;
-              item.content = keptImageParts.length > 0 ? [{ type: 'text', text: rewritten }, ...keptImageParts] : rewritten;
-              if (data && typeof data === 'object') {
-                data.text = display;
-                if (data.attachments) {
-                  data.attachments = data.attachments.filter((att) => {
-                    if (att.kind !== 'image') return true;
-                    const stored = path.basename(att.url);
-                    return shouldKeep(att.name, stored, att.url);
-                  });
-                  if (data.attachments.length === 0) delete data.attachments;
-                }
-              }
-            } else {
-              item.content = next;
-              if (data && typeof data === 'object') {
-                data.text = next;
-                if (data.attachments) delete data.attachments;
-              }
-            }
-          } else {
-            let imgIdx = 0;
-            const keptImageParts: Array<{ type: 'image'; data: string; mimeType: string }> = [];
-            for (const imgPart of imageParts) {
-              const att = data?.attachments?.[imgIdx++];
-              const name = att?.name ?? '';
-              const stored = att?.url ? path.basename(att.url) : '';
-              if (shouldKeep(name, stored, att?.url)) {
-                keptImageParts.push(imgPart);
-              }
-            }
-            item.content = keptImageParts.length > 0 ? [{ type: 'text', text: next }, ...keptImageParts] : next;
-            if (data && typeof data === 'object') {
-              data.text = next;
-              if (data.attachments) {
-                data.attachments = data.attachments.filter((att) => {
-                  if (att.kind !== 'image') return true;
-                  const stored = path.basename(att.url);
-                  return shouldKeep(att.name, stored, att.url);
-                });
-                if (data.attachments.length === 0) delete data.attachments;
-              }
-            }
-          }
-        } else if (typeof item.content === 'string') {
-          item.content = keepAttachmentNote(item.content, next);
-          if (data && typeof data === 'object') data.text = next;
-        } else {
-          return false;
-        }
-        return true;
-      }, ctx)) ?? false
-    );
+    return this.queue.editQueueItem(conversationId, submissionId, text, options);
   }
 
   async cancelQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
-    const cid = conversationIdOf(conversationId);
-    return (
-      (await this.deps.harness().commit(async (tx) => {
-        const inbox = await tx.doc(InboxDoc, cid);
-        const idx = inbox.items.findIndex((i: any) => String(i.id) === String(submissionId));
-        if (idx >= 0) {
-          inbox.items.splice(idx, 1);
-          return true;
-        }
-        return false;
-      }, ctx)) ?? false
-    );
+    return this.queue.cancelQueueItem(conversationId, submissionId);
   }
 
   // ------------------------------------------------------------- transcript
@@ -977,16 +659,4 @@ export class ConversationService {
   private indexEntry(conversationId: string, record: EntryRecord): void {
     this.deps.live.indexEntry(conversationId, record);
   }
-}
-
-function isEmptyContent(content: UserContent): boolean {
-  if (typeof content === 'string') return content.trim().length === 0;
-  return content.length === 0;
-}
-
-/** The bubble shows the short text. The path note after the mark stays for the model. */
-function keepAttachmentNote(current: string, next: string): string {
-  const at = current.indexOf(ATTACHMENT_NOTE_MARK);
-  if (at < 0) return next;
-  return `${next}${current.slice(at)}`;
 }

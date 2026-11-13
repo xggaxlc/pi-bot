@@ -28,14 +28,14 @@ const createBotSchema = obj(
   {
     name: opt(str()),
     id: opt(unknown()),
-    title: opt(str()),
-    avatar: opt(obj({}, { open: true })),
-    soul: opt(str()),
-    model: opt(union([str(), modelRefSchema])),
-    thinkingLevel: opt(oneOf(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const)),
+    title: opt(nullable(str())),
+    avatar: opt(nullable(obj({}, { open: true }))),
+    soul: opt(nullable(str())),
+    model: opt(nullable(union([str(), modelRefSchema]))),
+    thinkingLevel: opt(nullable(oneOf(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const))),
     group: opt(nullable(str())),
     workspace: opt(nullable(unknown())),
-    template: opt(str()),
+    template: opt(nullable(str())),
   },
   { open: true },
 );
@@ -125,14 +125,14 @@ export function registerBots(app: Hono, platform: Platform): void {
     const body = (await parseJsonBody(c, createBotSchema)) as {
       name?: string;
       id?: string;
-      title?: string;
-      avatar?: BotConfig['avatar'];
-      soul?: string;
-      model?: BotConfig['model'] | string;
-      thinkingLevel?: BotConfig['thinkingLevel'];
+      title?: string | null;
+      avatar?: BotConfig['avatar'] | null;
+      soul?: string | null;
+      model?: BotConfig['model'] | string | null;
+      thinkingLevel?: BotConfig['thinkingLevel'] | null;
       group?: string | null;
       workspace?: string | null;
-      template?: string;
+      template?: string | null;
     };
     if (!body.name?.trim()) return c.json({ error: 'name 必填' }, 400);
     if (body.group && !platform.store.getGroup(body.group)) return c.json({ error: '组不存在' }, 400);
@@ -153,23 +153,24 @@ export function registerBots(app: Hono, platform: Platform): void {
       const resolvedModel = body.model
         ? (typeof body.model === 'string' ? platform.models.resolve(body.model) : body.model)
         : platform.models.defaultModelRef();
-      const bot = body.template
-        ? platform.store.createBotFromTemplate(body.template, {
+      const template = body.template ?? undefined;
+      const bot = template
+        ? platform.store.createBotFromTemplate(template, {
             name: body.name,
             id,
-            avatar: body.avatar,
-            soul: body.soul,
+            avatar: body.avatar ?? undefined,
+            soul: body.soul ?? undefined,
             group: body.group ?? null,
             workspace,
           })
         : platform.store.createBot({
             name: body.name,
             id,
-            title: body.title,
-            avatar: body.avatar,
-            soul: body.soul,
+            title: body.title ?? undefined,
+            avatar: body.avatar ?? undefined,
+            soul: body.soul ?? undefined,
             model: resolvedModel,
-            thinkingLevel: body.thinkingLevel,
+            thinkingLevel: body.thinkingLevel ?? undefined,
             group: body.group ?? null,
             workspace,
           });
