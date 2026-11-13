@@ -86,7 +86,7 @@ export function assertBotIdAvailable(id: string, taken: Set<string>): void {
   }
 }
 
-const BOT_FIELDS = ['id', 'name', 'title', 'avatar', 'model', 'fallbackModel', 'thinkingLevel', 'group', 'workspace', 'plugins', 'security', 'approvalMode', 'sandbox', 'overrides', 'defaultEnv', 'maxDepth', 'pinned', 'createdAt', 'updatedAt'];
+const BOT_FIELDS = ['id', 'name', 'title', 'avatar', 'model', 'fallbackModel', 'thinkingLevel', 'group', 'workspace', 'plugins', 'security', 'approvalMode', 'overrides', 'defaultEnv', 'maxDepth', 'pinned', 'createdAt', 'updatedAt'];
 
 /**
  * Single source of truth for the domain model, stored as readable files:
@@ -176,8 +176,6 @@ export class DomainStore {
       // is set to 'open' (YOLO mode), the global policy takes absolute precedence and completely overrides these.
       security: raw.security,
       approvalMode: raw.approvalMode === 'off' ? 'off' : undefined,
-      // D233：只认 `allowSsh: true`，手写的其他值（字符串 "true"、数字）一律当没开。
-      sandbox: raw.sandbox?.allowSsh === true ? { allowSsh: true } : undefined,
       overrides: raw.overrides,
       // R-d：缺省（老 bot.yaml 没有这个键）读作 `undefined`，与今天的 `local` 完全一致。空串也当缺省，
       // 与 `app.thread.env` 同一口径（trim 之后为空即没有选择）。
@@ -334,8 +332,6 @@ export class DomainStore {
       ...source,
       id,
       name: options.name,
-      // D233：SSH 放行是给某一个 Bot 的授权，克隆不带走。
-      sandbox: undefined,
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };

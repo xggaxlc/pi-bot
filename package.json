@@ -67,7 +67,6 @@
     "templates",
     "test",
     "tsconfig.json",
-    "vendor",
     "web",
     "!web/node_modules"
   ]

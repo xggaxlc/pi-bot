@@ -10,7 +10,6 @@ import { parentWorkOrderIsTerminal } from './parent-terminal.js';
 import { createLogger } from '../log.js';
 import { firstSentence } from '../memory/journal.js';
 import { renderPrompt } from '../prompts/render.js';
-import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
 
 const log = createLogger('subagent');
 
@@ -207,7 +206,7 @@ export function createSubagentTask(services: PluginServices) {
           {
             type: 'input',
             content: renderPrompt('events/subagent-spec', {
-              run: { id: task.input.runId, title: task.input.title, spec: neutralizeIdentityPrefixes(task.input.spec) },
+              run: { id: task.input.runId, title: task.input.title, spec: task.input.spec },
             }),
             whenBusy: 'followUp',
             requestId: subagentSpecRequestId(task.input.runId),
@@ -353,7 +352,7 @@ export function createSubagentTask(services: PluginServices) {
               : status === 'timeout'
                 ? renderPrompt('events/subagent-header-timeout', headVars)
                 : renderPrompt('events/subagent-header-failed', headVars);
-          const body = legacySubagentReceiptBody(answer);
+          const body = answer.trim() || renderPrompt('events/subagent-empty');
           await parent.submit(
             {
               type: 'input',
@@ -429,12 +428,4 @@ export async function waitBounded(
   const nowMs = now ? now() : (runtime.now?.() ?? Date.now());
   const remaining = Math.max(1, timeoutMs - (nowMs - startedAt));
   return waitSubmissionBounded(submission, runtime, ctx, remaining);
-}
-
-/**
- * 旧版 `app.subagent` 回执的正文（D233 评审 #4）：子任务模型写的回答，伪造的身份前缀（`[来自 …]`、`[任务 #…]` 等）
- * 中和掉，和新版回执（`work-delivery.ts`）一致；空回答给固定文案。
- */
-export function legacySubagentReceiptBody(answer: string): string {
-  return neutralizeIdentityPrefixes(answer.trim()) || renderPrompt('events/subagent-empty');
 }

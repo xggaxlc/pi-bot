@@ -1,16 +1,10 @@
 import React from 'react';
 import { AlertCircle, Check, Shield, ShieldAlert, ShieldCheck } from 'lucide-react';
-import type { Capability, Decision, SandboxStatus, SecurityPolicy, SecurityPreset } from '../../types';
-import { SandboxSection } from './SandboxSection';
+import type { Capability, Decision, SecurityPolicy, SecurityPreset } from '../../types';
 
 export interface SecurityTabProps {
   policy: SecurityPolicy | null;
   presets?: Record<SecurityPreset, Record<Capability, Decision>> | null;
-  /** D233：本机命令沙箱现状（只读部分）；模式本身在 `policy.sandbox`。 */
-  sandbox?: SandboxStatus | null;
-  sandboxRechecking?: boolean;
-  /** 真跑一次沙箱探测（`GET /api/security?recheck=1`）。 */
-  onRecheckSandbox?: () => void;
   loading: boolean;
   error?: string;
   disabled?: boolean;
@@ -60,9 +54,6 @@ const PRESET_OPTIONS: PresetOption[] = [
 
 export const SecurityTab: React.FC<SecurityTabProps> = ({
   policy,
-  sandbox,
-  sandboxRechecking = false,
-  onRecheckSandbox,
   loading,
   error,
   disabled = false,
@@ -99,7 +90,7 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
 
   const handleSelectPreset = (preset: SecurityPreset) => {
     if (disabled || preset === currentPreset) return;
-    onChange({ ...policy, preset });
+    onChange({ preset });
   };
 
   return (
@@ -178,18 +169,6 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
           );
         })}
       </div>
-
-      <SandboxSection
-        mode={policy.sandbox ?? 'auto'}
-        status={sandbox}
-        disabled={disabled}
-        rechecking={sandboxRechecking}
-        onModeChange={(mode) => {
-          if (disabled) return;
-          onChange({ ...policy, sandbox: mode });
-        }}
-        onRecheck={onRecheckSandbox}
-      />
     </div>
   );
 };

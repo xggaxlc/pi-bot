@@ -4,15 +4,12 @@ import { botUploadsDir } from '../config.js';
 import type { ApprovalRequest, BotDb } from '../db.js';
 import { getEnvironment } from '../domain/environments.js';
 import { precheckPromote } from '../domain/skill-promote.js';
-import { commandHit, hardDenyMessage, pathHit, resolveToolPath } from '../domain/hard-boundary.js';
-import type { BoundaryHit } from '../domain/hard-boundary.js';
 import { ALWAYS_ASK, CAPABILITIES, effectiveRules, isDangerousCommand, isInside, loadSecurityPolicy, PROBLEMATIC } from '../domain/security.js';
 import type { Capability } from '../domain/security.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
 import type { EventBus } from './events.js';
 import { isLocalEnvId, resolveConversationEnvId } from './conversation-env.js';
-import { currentSandbox, sandboxRequiredMessage } from './sandbox.js';
 
 /**
  * What the security policy says about one tool call. `refused` is set when a read-only precheck already knows the
@@ -229,45 +226,6 @@ export function createApprovals(deps: ApprovalsDeps) {
     // R-d：会话跑在哪台机器上，决定审批里的路径基准与 `[ssh:<id>]` 标记；本地会话这里是 `undefined`。
     const remote = remoteApprovalScope(thread?.env, bot.defaultEnv);
 
-    // D233: the hard boundary comes before every preset — `open`, 「不审批」 and 「始终允许」 included. A hit is a plain
-    // refusal: no approval card, no queue entry, one audit row. Only local calls: a remote session's paths and commands
-    // live on that machine (and `remote_bash` always does).
-    if (remote === undefined) {
-      const boundary = hardBoundaryOf(input.tool, input.args, this.store.resolveCwd(bot), botUploadsDir(bot.id), bot.sandbox?.allowSsh === true);
-      if (boundary) {
-        const capability = boundary.via === 'file' ? 'fs.hard_deny' : 'shell.hard_deny';
-        const refused = hardDenyMessage(boundary.hit, boundary.via);
-        this.db.audit({
-          botId: bot.id,
-          conversationId: input.conversationId,
-          taskId: input.taskId,
-          tool: input.tool,
-          capability,
-          decision: 'deny',
-          detail: `硬禁区（未弹审批）：${boundary.hit.zone.label} ${boundary.hit.target}`,
-        });
-        return { decision: 'deny', capability, reason: refused, refused };
-      }
-      // D233 补充：`security.yaml` 写了 `sandbox: required` 而本机沙箱起不来 → 本机 shell 一律拒绝，不退回命令文本拦截。
-      if (SHELL_TOOLS.has(input.tool)) {
-        const { mode, detection } = currentSandbox();
-        if (mode === 'required' && (!detection || !detection.available)) {
-          const capability = 'shell.sandbox_required';
-          const refused = sandboxRequiredMessage(detection && !detection.available ? detection.reason : '原因未知');
-          this.db.audit({
-            botId: bot.id,
-            conversationId: input.conversationId,
-            taskId: input.taskId,
-            tool: input.tool,
-            capability,
-            decision: 'deny',
-            detail: '必须有沙箱但本机沙箱不可用（未弹审批）',
-          });
-          return { decision: 'deny', capability, reason: refused, refused };
-        }
-      }
-    }
-
     // 当全局策略 preset 为 'open' 时，具有绝对最高直通效力！
     // 任何 Bot 的局部 security 覆盖、历史 approvalMode 字段或其他局部配置，绝对不得覆盖全局 open 模式。
     // 所有的工具调用（无论是 bash、高危命令、越界文件读写还是未识别工具）一律恒定返回 'allow'，绝不生成 approval 审批弹窗。
@@ -342,15 +300,12 @@ export function createApprovals(deps: ApprovalsDeps) {
     const scopeTag = remote === undefined ? '' : `[ssh:${remote.id}] `;
 
     if (FS_READ_TOOLS.has(tool) || FS_WRITE_TOOLS.has(tool)) {
-      // D233 评审：和工具真正落盘的位置一致（`~` 展开成 home、`file://` 转路径），见 `resolveToolPath`。远程会话不知道
-      // 那台机器的 home：`~` 开头的路径算不出来（`undefined`），一律按「工作区外」。
-      const resolved = pathArg ? resolveToolPath(scopeRoot, pathArg, remote === undefined ? undefined : null) : scopeRoot;
-      const target = resolved ?? pathArg ?? scopeRoot;
+      const target = pathArg ? path.resolve(scopeRoot, pathArg) : scopeRoot;
       // 机器上 cwd 不知道（id 拼错 / 机器已删）时，`isInside('' , …)` 不成立，于是按「工作区外」去问人，
       // 而不是拿本机目录当成基准放行。
-      const inWorkspace = resolved !== undefined && scopeRoot !== '' && isInside(scopeRoot, target, realpathOf);
+      const inWorkspace = scopeRoot !== '' && isInside(scopeRoot, target, realpathOf);
       // Pasted files live outside the workspace. Reading them is the point of attaching them.
-      const inUploads = resolved !== undefined && FS_READ_TOOLS.has(tool) && remote === undefined && isInside(uploads, target, realpathOf);
+      const inUploads = FS_READ_TOOLS.has(tool) && remote === undefined && isInside(uploads, target, realpathOf);
       const inside = inWorkspace || inUploads;
       const prefix = FS_WRITE_TOOLS.has(tool) ? 'fs.write' : 'fs.read';
       return {
@@ -413,35 +368,6 @@ export function createApprovals(deps: ApprovalsDeps) {
   };
 
   return approvals;
-}
-
-/**
- * D233: does this local tool call touch a protected zone? File tools by their resolved path (uploads are a read-only
- * exception, a qualifying workspace inside the data directory a read/write one); shell tools by the paths their command
- * text names. Every other tool — memory, skills, `platform`, `send_file` (confined to the bot root on its own) — is
- * not judged here.
- */
-export function hardBoundaryOf(
-  tool: string,
-  args: Record<string, unknown>,
-  workspace: string,
-  uploads: string,
-  allowSsh: boolean,
-): { hit: BoundaryHit; via: 'file' | 'command' } | undefined {
-  const scope = { workspace, uploads, allowSsh };
-  if (FS_READ_TOOLS.has(tool) || FS_WRITE_TOOLS.has(tool)) {
-    const pathArg = typeof args.path === 'string' ? args.path : undefined;
-    // 与工具真正落盘的位置一致（`~`、`file://` 都展开），见 `resolveToolPath`。
-    const target = pathArg ? (resolveToolPath(workspace, pathArg) ?? workspace) : workspace;
-    const hit = pathHit(target, FS_WRITE_TOOLS.has(tool) ? 'write' : 'read', scope);
-    return hit ? { hit, via: 'file' } : undefined;
-  }
-  if (SHELL_TOOLS.has(tool)) {
-    const command = typeof args.command === 'string' ? args.command : '';
-    const hit = commandHit(command, scope);
-    return hit ? { hit, via: 'command' } : undefined;
-  }
-  return undefined;
 }
 
 const FS_READ_TOOLS = new Set(['read', 'list_dir']);

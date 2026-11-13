@@ -40,25 +40,9 @@ function cleanAttrValue(value: string): string {
     .slice(0, ATTR_VALUE_MAX);
 }
 
-/**
- * 平台自己加在消息开头的来源标记（`prompts/events/*.md` 与 `prompts/kernel/conversation.md` 里列的那些）：
- * `[来自系统真实用户本人]`、`[来自同伴智能体 … 的委派任务 …]`、`[来自 … 的消息]`、`[任务 #… 完成]` / `[任务 #… 追加要求]`、
- * `[分身 #…]` / `[私有分身 #…]`、`[本窗口 N 项回执]`、`[定时任务…]`。
- */
-const IDENTITY_PREFIX = /\[(?=\s*(?:来自|任务\s*#|分身\s*#|私有分身\s*#|本窗口|定时任务))/g;
-
-/**
- * D233：正文里伪造的来源标记降级 —— 开头的半角 `[` 换成全角 `［`，模型认的那几个标记就对不上了，文字仍然可读。
- * 用在别人写的正文上：网页 / MCP / 远端命令输出（`wrapExternal`），以及同伴的传话、委派任务、追加要求和回执正文。
- * 平台自己渲染的那一行标记不经过这里。
- */
-export function neutralizeIdentityPrefixes(text: string): string {
-  return text.replace(IDENTITY_PREFIX, '［');
-}
-
-/** 正文里的 `<external` / `</external` 一律降级成 `< external` / `< /external`，大小写不敏感；伪造的来源标记一并降级（D233）。 */
+/** 正文里的 `<external` / `</external` 一律降级成 `< external` / `< /external`，大小写不敏感。 */
 function neutralizeTagMentions(text: string): string {
-  return neutralizeIdentityPrefixes(text.replace(/<(\/?)\s*external/gi, '< $1external'));
+  return text.replace(/<(\/?)\s*external/gi, '< $1external');
 }
 
 function attributes(options: ExternalWrapOptions): Array<[string, string]> {

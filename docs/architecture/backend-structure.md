@@ -273,35 +273,6 @@ G-4 与 G-9 是同一份改动（PR #136，规格 [`../archive/refactor/09-spec-
 
 **能挡什么、挡不住什么**：见 D150 决定 7/8。标记与防护都是**降低**提示注入成功率，不是沙箱：standard 预设下模型仍能直接跑 shell；工作区 `read` / 本地 `bash` 读到的恶意 README 不包；`PI_BOT_ALLOW_PRIVATE_FETCH=1` 打开时防护整段跳过；公网服务器再去请求内网也挡不住。
 
-（D233 起，「模型仍能直接跑 shell」那一半补上了系统层的边界：shell 拿不到密钥环境变量，也看不到硬禁区，见下一节。）
-
-## 提示词注入硬边界：硬禁区、环境变量白名单、命令沙箱（D233）
-
-动机是「致命三件套」：能读到密钥 + 会读不可信网页 + 能随便联网。D150 的标记只降低被骗的概率；这一节拆掉第一件，而且**不新增任何日常审批**（用户常开 `open`）。
-
-**硬禁区 —— `src/domain/hard-boundary.ts` + `src/runtime/approvals.ts` 的 `hardBoundaryOf`**
-
-- 范围（`protectedZones()`，每次现算）：数据目录 `PATHS.data`（配置、`*.db`、`bots/*/bot.yaml`、其他 Bot 的工作区与上传）、`~/.pi`（`models.json` 的明文模型 key）、`PI_MODELS_PATH` / `PI_MCP_CONFIG_PATH` 指向的文件、`~/.ssh`、`~/.aws`、`~/.gnupg`、默认的 `~/.pi-bot`（开发实例换了数据目录也挡生产数据）、`environments.yaml` 里每台远程机器的 `identityFile`。
-- 豁免只有三处：当前会话的工作区读写（只在它位于数据目录下至少两层、且不是某个 Bot 的根目录时 —— `bots/<id>/home` 可以，`bots/<id>` 不行）、当前 Bot 的 `uploads/` 只读、打开 `sandbox.allowSsh` 的 Bot 放行 `~/.ssh`。
-- 判在 `evaluateCall` 的**最前面**，`open` / 「不审批」/「始终允许」之前：命中返回 `deny` + `refused`（钩子直接 `block` 这句话），不弹审批卡、不进审批队列，审计一行，`capability` 是 `fs.hard_deny` 或 `shell.hard_deny`。
-- 文件工具（`read` / `list_dir` / `write` / `edit`）按解析后的路径判，复用 `isInside` 的 realpath 回溯（链接绕不过去）。`bash` / `powershell` 按命令文本判：展开 `~` / `$HOME` / `${HOME}`、去引号后切词，每个像路径的词按工作目录解析去比；另外目录段里出现 `.ssh` / `.aws` / `.gnupg` / `.pi-bot` / `.pi/agent` 也算。**这是文本匹配，绕得过去**（变量拼接、glob、编码后执行）—— 它是没有沙箱时的兜底，也是有沙箱时给模型的清楚报错。
-- 只判本机：远程会话（`app.thread.env` / `defaultEnv` 指向远程机器）的文件工具与 `bash`、以及 `remote_bash`，路径和命令都在那台机器上，不过这一层。记忆、技能、`platform`、`send_file` 这些专用工具也不过；服务自己的代码（读 `security.yaml`、远程连接读私钥）从来不经过 `evaluateCall`。
-
-**环境变量清洗 —— `scrubShellEnv`（D234 放宽）**
-
-- 本机 shell 子进程 `inheritEnv: false`，默认保留宿主环境变量（含用户在 `.zshrc` / `.bashrc` 里导出的 `OSS_*` 等 CLI 凭证与配置），仅剔掉：`PI_*`（含 `PI_BOT_*`、`PI_MODELS_PATH` 等自身内部变量）；`SSH_AUTH_SOCK` 只给打开 `allowSsh` 的 Bot。
-- pi-durable 1.5.0 的 `NodeExecutionEnv` 构造参数 `shellEnv` 是**叠在** `process.env` 上的，关不掉继承；能关的是每次 `exec` 的 `inheritEnv: false`。所以实现是子类 `GuardedLocalEnv` 只覆写 `exec`（`src/runtime/sandbox.ts`），不改 `node_modules`。
-
-**命令沙箱 —— `src/runtime/sandbox.ts` + `sandbox-detect.ts`**
-
-- 黑名单式、不断网：Linux `bwrap --cap-drop ALL --bind / / --die-with-parent`，禁区目录盖一个 tmpfs（`--perms 0000`；里面还要放回工作区 / 上传目录的给 `0111`，能穿过、列不出），禁区文件用 `/dev/null` 只读盖住，工作区 `--bind`、上传目录 `--ro-bind` 放回，`--chdir` 到原工作目录。**不加 `--new-session`**：超时靠杀进程组，新会话会漏掉子进程（有测试）。macOS 用 `sandbox-exec -p`，profile 是 `(allow default)` + 禁区 `deny file-read* file-write*` + 放回目录在后面 `allow`（Seatbelt 后写优先）+ 中间各级只给 `file-read-metadata`。外部评审在 macOS 上实测通过；不存在的禁区也 `deny`。bwrap 遮不住不存在的路径，执行前把 `HOME` 下缺的 `.ssh` / `.aws` / `.gnupg` / `.pi` 建成空的 `0700`。
-- bwrap 查找顺序：系统 `PATH` 优先，起不来再用自带的 `vendor/bwrap/<linux-x64|linux-arm64>/bwrap`（`src/runtime/bundled-bwrap.ts`：静态编译的 0.13.1，每次执行前 `lstat` + SHA256 校验，丢了执行位补上；`vendor/bwrap/` 在硬禁区里）。
-- 探测（`detectSandboxNow` / 带缓存的 `detectSandbox`）真起一次 bwrap（带 `--perms` / `--tmpfs`），失败按现场事实分成 `missing` / `bundled-invalid` / `userns-disabled` / `container` / `apparmor` / `other`（其他平台 `unsupported`）；`src/runtime/sandbox-fix.ts` 给每类的中文修复步骤。启动日志、`/health` 的 `sandbox`（10 分钟缓存，只报类别）、`pi-bot doctor`（直接读数据目录的 `security.yaml`，不加载 `config.ts`）、`GET /api/security?recheck=1` 都用它；网页侧边栏底部在不可用时常驻警告入口。
-- 开关 `security.yaml` 的 `sandbox: auto | required | off`（`src/domain/sandbox-mode.ts`；缺省 `auto`、只在非 `auto` 时写；旧的 `false` / `true` 读作 `off` / `auto`）。`required` 且不可用时：`approvals.ts` 对本机 shell 工具直接 `deny`（`shell.sandbox_required`），`GuardedLocalEnv.exec` 再兜底返回 `shell_unavailable`。网页「设置 → 安全」或人工改；文件本身在硬禁区里。`saveSecurityPolicy` 收到只有 `preset` 的旧请求时保留原值。
-- Bot 级 `bot.yaml` 的 `sandbox.allowSsh: true`：只存 `true`，手写的其他值当没开；网页 Bot 设置里改，`platform` 工具改不了（它只碰 name / soul / group）；克隆不带走。
-
-**不做**（见 D233）：污染追踪、默认断网、域名白名单、同伴消息与记忆标成不可信、`skill_save` 审批。同伴消息、委派任务、追加要求、分身说明与回执正文只做一件事：正文里伪造的来源标记（`[来自…`、`[任务 #`、`[分身 #`、`[私有分身 #`、`[本窗口`、`[定时任务`）把半角 `[` 换成全角 `［`（`neutralizeIdentityPrefixes`，`wrapExternal` 里也跑）；进 entry 的显示原文不动。
-
 
 ## 用量账本（G-7 / R-01）
 

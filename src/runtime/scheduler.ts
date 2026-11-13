@@ -8,7 +8,6 @@
  *
  * 网关的公开面在这些刀里没有变：`platform.ts` 里那组定时任务转发与既有测试的 import 都不用改。
  */
-import { neutralizeIdentityPrefixes } from '../plugins/external-content.js';
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord';
 import {
@@ -617,8 +616,7 @@ export class SchedulerService {
               trigger: triggerLabel,
               now: formattedNow,
               timezone: task.input.timezone,
-              // D233：同 `renderRoutineExecutionPrompt`。
-              prompt: neutralizeIdentityPrefixes(task.input.prompt),
+              prompt: task.input.prompt,
             },
           });
 
