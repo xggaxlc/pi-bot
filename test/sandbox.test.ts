@@ -64,14 +64,14 @@ const real = (p: string) => fs.realpathSync(p);
 test('环境变量白名单：PI_* 与像密钥的名字剔掉，系统变量 / 工具链路径 / 代理保留，SSH_AUTH_SOCK 只给 allowSsh', () => {
   const source = {
     PATH: '/usr/bin',
-    HOME: '/home/u',
+    HOME: '/home/user',
     LANG: 'C.UTF-8',
     LC_ALL: 'C.UTF-8',
     TZ: 'Asia/Shanghai',
     JAVA_HOME: '/opt/java',
-    GOPATH: '/home/u/go',
+    GOPATH: '/home/user/go',
     HTTPS_PROXY: 'http://127.0.0.1:7890',
-    PI_BOT_DATA: '/home/u/.pi-bot',
+    PI_BOT_DATA: '/home/user/.pi-bot',
     PI_MODELS_PATH: '/x/models.json',
     OPENAI_API_KEY: 'sk-1',
     ANTHROPIC_API_KEY: 'sk-2',
