@@ -118,3 +118,43 @@ test('SSE-only subscribers stop subscription when last listener disconnects even
   dispose2();
   assert.equal(subscriptions().has(conversationId), false, 'subscription must stop when last SSE listener disconnects');
 });
+
+test('SSE listener first, pinned subscriber added later: SSE disconnect keeps the pinned watch receiving entries', async () => {
+  platform.store.createBot({ name: 'SseThenPinBot' });
+  const bot = platform.store.listBots().find((entry) => entry.name === 'SseThenPinBot')!;
+  const conversation = await platform.ensureDmThread(bot.id);
+  const conversationId = String(conversation.id);
+
+  // Drop the implicit DM pin so the browser connection is the one that opens the subscription.
+  platform.unsubscribe(conversationId);
+  assert.equal(subscriptions().has(conversationId), false);
+
+  const disposeSse = platform.subscribe(conversationId, { onEntries: () => {}, onLive: () => {} });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const opened = subscriptions().get(conversationId) as { seen: Set<string>; pinned: boolean } | undefined;
+  assert.ok(opened, 'the SSE listener opened the subscription');
+  assert.equal(opened.pinned, false);
+
+  // A resident watch arrives on the existing (reused) path.
+  platform.subscribe(conversationId);
+  assert.equal(opened.pinned, true, 'reused path must mark the subscription pinned');
+
+  disposeSse();
+  assert.equal(subscriptions().get(conversationId), opened, 'same subscription stays after the browser disconnects');
+
+  const seenBefore = new Set(opened.seen);
+  await platform.harnessInstance.commit(async (tx) => {
+    await tx.appendEntry(conversation.id, {
+      kind: 'pi.user',
+      model: [{ role: 'user', content: '常驻观察仍在收' }],
+      data: { text: '常驻观察仍在收' },
+    } as never);
+  }, BACKGROUND_CONTEXT);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const fresh = [...opened.seen].filter((id) => !seenBefore.has(id));
+  assert.equal(fresh.length, 1, 'the pinned watch still processes appended entries after the SSE listener left');
+
+  platform.unsubscribe(conversationId);
+  assert.equal(subscriptions().has(conversationId), false);
+  assert.equal(unhandled.length, 0);
+});

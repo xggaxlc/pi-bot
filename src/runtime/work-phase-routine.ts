@@ -2,7 +2,8 @@
  * `app.work` v1 的定时运行（`routine_run`）相位与辅助函数（`openRoutine` / `awaitPhase`）。
  *
  * 从 [work-task-phases.ts](./work-task-phases.ts) 拆出，保持两份文件各司其职：本模块只管定时运行的开局、
- * 提示渲染、提交轮询与结算；工单 / 分身相位及共享终态写入留在 `work-task-phases.ts`。
+ * 提示渲染、提交轮询与结算；工单 / 分身相位及共享终态写入留在 `work-task-phases.ts`；
+ * 两边共用的小件在 [work-phase-common.ts](./work-phase-common.ts)，本文件不 import `work-task-phases.ts`。
  */
 import type { Context } from '@earendil-works/chord/context';
 import type { EntryId, SettledSubmissionRecord, SubmissionRecord } from '@earendil-works/pi-durable';
@@ -11,11 +12,17 @@ import { conversationIdOf } from './ids.js';
 import { readRoutineCompletion, type RoutineCompletion } from './routine-outcome.js';
 import { readFirstAssistantAnswer } from './session-probe.js';
 import { routineClock } from './work-kind.js';
-import { requireText, timeoutMsOf, timeoutTextOf, toReport, type WorkPhaseEnv } from './work-task-phases.js';
-import type { WorkRuntime, WorkTaskCheckpoint, WorkTaskDeps, WorkTaskInput } from './work-task.js';
+import {
+  requireText,
+  timeoutMsOf,
+  timeoutTextOf,
+  toReport,
+  type AwaitCheckpoint,
+  type WorkPhaseEnv,
+} from './work-phase-common.js';
+import type { WorkRuntime, WorkTaskDeps, WorkTaskInput } from './work-task-types.js';
 
-/** `await` 相位的 checkpoint（仅 `routine_run` 使用）。 */
-export type AwaitCheckpoint = Extract<WorkTaskCheckpoint, { phase: 'await' }>;
+export type { AwaitCheckpoint };
 
 /** `routine_run` 的七个必填字段（其它 kind 缺它们不是错，本 kind 缺就是）。 */
 interface RoutineFields {

@@ -390,7 +390,7 @@ export class WorkService {
    * 1. `apply(failed→running)` — one CAS flips `failed`+`turn_limit` to `running`, bumps `resume_round`, clears
    *    `completed_at` / `runtime_task_id`, and writes the single `continue:<round>` event. 0 rows means "already
    *    continuing" or "not this kind of failure", and **that** is what makes a double click open one round, not
-   *    the front-end. (G4b-wire 之前这里是 `claimTaskContinue`：两个都调会把 `resume_round` 加两次，
+   *    the front-end. (G4b-wire 之前另有一个旧占位函数，已删：两个都调会把 `resume_round` 加两次，
    *    `task-continue:<id>:<round>` 和 `continue:<round>` 就对不上了。)
    * 2. `submit({ type:'continue' })` — no user message, so the run resumes on the tool results it stopped on
    *    (`harness/types.d.ts` `SubmissionDraft` `type:'continue'`). The request id is the round, so the base hands
