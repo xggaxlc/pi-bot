@@ -431,6 +431,7 @@ async function openAssignment(
   const created = await deps.createWorker({
     botId: executorBotId,
     workId,
+    kind: 'assignment',
     title: input.title,
     runtimeTaskId: runtime.taskId,
   });
@@ -534,6 +535,7 @@ async function openSubagent(
   const created = await deps.createWorker({
     botId: requireText(input, 'botId'),
     workId,
+    kind: 'subagent',
     title: input.title,
     runtimeTaskId: runtime.taskId,
   });
@@ -558,6 +560,7 @@ async function openRoutine(
   const { conversationId } = await deps.createWorker({
     botId: routine.botId,
     workId: input.workId,
+    kind: 'routine_run',
     title: `[定时] ${input.title}`,
     runtimeTaskId: runtime.taskId,
   });

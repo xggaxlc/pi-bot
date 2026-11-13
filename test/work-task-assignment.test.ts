@@ -368,7 +368,7 @@ test('定义：首轮从 open 起；resume 直接从 run 起（没有 open，不
   // 续跑轮只有工单有：分身续用是**新行** + `reusedConversationId`（D149）。
   assert.throws(
     () => h.task.definition.initial({ ...subagentInput(), resume: true, sessionConversationId: SUBAGENT_CID } as never),
-    /只有工单有续跑轮/,
+    /只有任务有续跑轮/,
   );
   // 续跑轮缺会话 id 也不填空串。
   assert.throws(() => h.task.definition.initial({ ...assignmentInput(), resume: true } as never), /缺少 sessionConversationId/);
@@ -392,7 +392,7 @@ test('工单 open：建工单会话 + queued→running（不写 deadline_at，�
   await h.runPhase('open');
 
   assert.deepEqual(h.created, [
-    { botId: 'pi-bot-2', workId: ASSIGNMENT_ID, title: '写个报表', runtimeTaskId: 9001 },
+    { botId: 'pi-bot-2', workId: ASSIGNMENT_ID, kind: 'assignment', title: '写个报表', runtimeTaskId: 9001 },
   ]);
   assert.deepEqual(h.dmEnsured, ['pi-bot-2'], '执行方 dm 由 ensureDm 给，不读行上的目标');
 
@@ -780,7 +780,7 @@ test('分身 open：建分身会话 + queued→running + 进 run（没有 dm，�
 
   await h.runPhase('open');
 
-  assert.deepEqual(h.created, [{ botId: 'pi-bot-2', workId: SUBAGENT_ID, title: '查一下', runtimeTaskId: 9001 }]);
+  assert.deepEqual(h.created, [{ botId: 'pi-bot-2', workId: SUBAGENT_ID, kind: 'subagent', title: '查一下', runtimeTaskId: 9001 }]);
   assert.deepEqual(h.dmEnsured, [], '分身不碰 dm');
   assert.deepEqual(h.submissions, [], '分身没有 inbound 卡');
   const row = h.row();
