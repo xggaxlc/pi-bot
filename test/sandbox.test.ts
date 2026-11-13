@@ -65,7 +65,7 @@ const plan = (overrides: Partial<{ allowSsh: boolean; workspace: string }> = {})
 });
 const real = (p: string) => fs.realpathSync(p);
 
-test('环境变量白名单：PI_* 与像密钥的名字剔掉，系统变量 / 工具链路径 / 代理保留，SSH_AUTH_SOCK 只给 allowSsh', () => {
+test('环境变量清洗（D234）：剔掉 PI_*，SSH_AUTH_SOCK 只给 allowSsh，其余宿主变量（含用户 CLI 凭证与配置）原样保留', () => {
   const source = {
     PATH: '/usr/bin',
     HOME: '/home/user',
@@ -77,29 +77,35 @@ test('环境变量白名单：PI_* 与像密钥的名字剔掉，系统变量 / 
     HTTPS_PROXY: 'http://127.0.0.1:7890',
     PI_BOT_DATA: '/home/user/.pi-bot',
     PI_MODELS_PATH: '/x/models.json',
-    OPENAI_API_KEY: 'sk-1',
-    ANTHROPIC_API_KEY: 'sk-2',
+    OSS_ACCESS_KEY_ID: 'LTAI-xxx',
+    OSS_ACCESS_KEY_SECRET: 'oss-secret',
+    OSS_BUCKET: 'my-bucket',
     GITHUB_TOKEN: 'ghp_x',
-    AWS_SECRET_ACCESS_KEY: 'aws',
-    DB_PASSWORD: 'pw',
     SSH_AUTH_SOCK: '/tmp/ssh-agent.sock',
     RANDOM_THING: 'x',
   };
   const scrubbed = scrubShellEnv(source);
-  assert.deepEqual(Object.keys(scrubbed).sort(), ['GOPATH', 'HOME', 'HTTPS_PROXY', 'JAVA_HOME', 'LANG', 'LC_ALL', 'PATH', 'TZ']);
+  assert.equal(scrubbed.PI_BOT_DATA, undefined);
+  assert.equal(scrubbed.PI_MODELS_PATH, undefined);
+  assert.equal(scrubbed.SSH_AUTH_SOCK, undefined);
+  assert.equal(scrubbed.OSS_ACCESS_KEY_ID, 'LTAI-xxx');
+  assert.equal(scrubbed.OSS_ACCESS_KEY_SECRET, 'oss-secret');
+  assert.equal(scrubbed.OSS_BUCKET, 'my-bucket');
+  assert.equal(scrubbed.GITHUB_TOKEN, 'ghp_x');
+  assert.equal(scrubbed.RANDOM_THING, 'x');
   assert.equal(scrubShellEnv(source, { allowSsh: true }).SSH_AUTH_SOCK, '/tmp/ssh-agent.sock');
-  assert.equal(scrubShellEnv({ SECRET_HOME: '/x', TOKEN_DIR: '/y' }).SECRET_HOME, undefined, '像密钥的名字优先剔掉');
 });
 
-test('GuardedLocalEnv 真执行：子进程拿不到服务进程的密钥环境变量（沙箱关着也一样）', async () => {
+test('GuardedLocalEnv 真执行：子进程拿不到 PI_* 与未放行的 SSH_AUTH_SOCK，但保留宿主业务环境变量', async () => {
   const env = new GuardedLocalEnv(path.join(botA, 'home'), {}, {
     sandboxMode: () => 'off' as const,
-    sourceEnv: () => ({ ...process.env, PI_BOT_SECRET_SENTINEL: 'leak-1', FAKE_API_KEY: 'leak-2', SSH_AUTH_SOCK: '/tmp/agent' }),
+    sourceEnv: () => ({ ...process.env, PI_BOT_SECRET_SENTINEL: 'leak-1', OSS_ACCESS_KEY_ID: 'oss-ok-1', SSH_AUTH_SOCK: '/tmp/agent' }),
   });
   const { ok, out } = await execText(env, 'env', 10);
   assert.equal(ok, true);
   assert.ok(out.includes('PATH='), out);
-  assert.ok(!out.includes('leak-1') && !out.includes('leak-2') && !out.includes('SSH_AUTH_SOCK'), out);
+  assert.ok(out.includes('OSS_ACCESS_KEY_ID=oss-ok-1'), out);
+  assert.ok(!out.includes('leak-1') && !out.includes('SSH_AUTH_SOCK'), out);
 });
 
 test('prepareExec：沙箱不可用 / 被关掉时命令原样（不变成审批），只清洗环境变量', () => {

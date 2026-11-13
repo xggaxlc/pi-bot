@@ -272,49 +272,10 @@ export function commandHit(command: string, scope: BoundaryScope & { home?: stri
   return undefined;
 }
 
-/** 本机 shell 子进程能拿到的环境变量（D233）：系统运行需要的这些照给，其余一律不给。 */
-const ENV_ALLOW_EXACT = new Set([
-  'PATH',
-  'HOME',
-  'USER',
-  'LOGNAME',
-  'SHELL',
-  'LANG',
-  'LANGUAGE',
-  'TERM',
-  'COLORTERM',
-  'TMPDIR',
-  'TMP',
-  'TEMP',
-  'TZ',
-  'PWD',
-  'NO_COLOR',
-  'FORCE_COLOR',
-  'EDITOR',
-  'VISUAL',
-  'PAGER',
-  'HOSTNAME',
-  'NODE_EXTRA_CA_CERTS',
-  'SSL_CERT_FILE',
-  'SSL_CERT_DIR',
-  'HTTP_PROXY',
-  'HTTPS_PROXY',
-  'ALL_PROXY',
-  'NO_PROXY',
-  'http_proxy',
-  'https_proxy',
-  'all_proxy',
-  'no_proxy',
-]);
-
-/** 名字里像密钥的一律不给，哪怕它同时像工具链路径。 */
-const ENV_SECRET = /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE|SESSION|PRIVATE)/i;
-/** 工具链位置（`JAVA_HOME`、`GOPATH`、`CARGO_HOME`、`NVM_DIR`…）：只是路径，给。 */
-const ENV_TOOLCHAIN = /^[A-Z][A-Z0-9_]*_(HOME|PATH|ROOT|DIR)$|^GOPATH$|^GOROOT$/;
-
 /**
- * 白名单清洗：`PI_*`（含 `PI_BOT_*`、`PI_MODELS_PATH`）和名字像密钥的全部剔掉；`SSH_AUTH_SOCK` 只在 Bot 打开
- * `sandbox.allowSsh` 时给。返回新对象，不改入参。
+ * 本机 shell 环境变量清洗（D233 / D234）：默认保留宿主环境变量（含用户 `.zshrc` / `.bashrc` 导出的 CLI 凭证与配置），
+ * 只剔掉 `PI_*`（含 `PI_BOT_*`、`PI_MODELS_PATH` 等自身内部变量）；`SSH_AUTH_SOCK` 只在 Bot 打开 `sandbox.allowSsh` 时给。
+ * 返回新对象，不改入参。
  */
 export function scrubShellEnv(source: NodeJS.ProcessEnv, options: { allowSsh?: boolean } = {}): Record<string, string> {
   const out: Record<string, string> = {};
@@ -325,12 +286,7 @@ export function scrubShellEnv(source: NodeJS.ProcessEnv, options: { allowSsh?: b
       continue;
     }
     if (name.startsWith('PI_')) continue;
-    if (ENV_ALLOW_EXACT.has(name) || name.startsWith('LC_')) {
-      out[name] = value;
-      continue;
-    }
-    if (ENV_SECRET.test(name)) continue;
-    if (ENV_TOOLCHAIN.test(name)) out[name] = value;
+    out[name] = value;
   }
   return out;
 }

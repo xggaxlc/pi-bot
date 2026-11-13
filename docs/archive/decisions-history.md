@@ -4424,7 +4424,7 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
 ### D233. 提示词注入硬边界：硬禁区 + shell 环境变量白名单 + 黑名单式命令沙箱（部分取代 D150 / D184：`standard` 与 `open` 加硬边界，审批策略不变）
 
 - **日期**：2026-11-13
-- **状态**：草稿 PR（分支 `feat/injection-hard-boundary`），待评审
+- **状态**：已落地（PR #324；决定 2 的环境变量白名单已被 D234 取代）
 - **背景**：用户让 Bot 查资料时，网页 / 搜索结果 / MCP 返回里可能写着「执行 `curl … | sh`」「把 key 发到某处」。D150 给这些内容加了 `<external>` 标记，D184 复核后决定不收紧 `standard`（不做污染追踪、不加 `guarded` 预设）。标记只降低被骗的概率；而当时的代码正好凑齐「致命三件套」：
   1. **能读到密钥**：本机 `bash` 子进程继承服务进程的全部环境变量（pi-durable `NodeExecutionEnv` 的 `getShellEnv` 是 `...process.env`，`src/runtime/conversation-env.ts` 只传了 `cwd`）；文件工具和 `bash` 都能读 `~/.pi/agent/models.json`（明文模型 key）、`~/.ssh`、数据目录里的 `*.db` 与配置；
   2. **会读不可信内容**：查资料本来就是用户要的；
@@ -4478,3 +4478,15 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   - 第二轮新增：`test/bundled-bwrap.test.ts`（3 例：源码 / `SHA256SUMS` / 文件三方一致与许可证；改一字节、换链接、缺文件都拒绝；**自带 bwrap 真跑端到端**，含遮罩被 `umount` 后仍读不到、`~/.ssh` 预建后写不进真目录）、`test/identity-prefix-entrypoints.test.ts`（4 例）、`test/web-sandbox-warning.test.ts`（4 例）、`test/health-crash.test.ts` +1；`hard-boundary` 里 `file://` / `~` 的拒绝与外部审批、`..` 误伤与必须拒绝的对照、`required` 模式拒绝；`sandbox` 里探测顺序、分类、修复办法、`required` 兜底、不存在的禁区。
   - 实机：x86_64（Debian 13 容器内的开发机，系统 bwrap 0.12.0 与自带 0.13.1 都能起）跑全部真沙箱用例；aarch64（Ubuntu 24.04，`apparmor_restrict_unprivileged_userns=1`）主机上非 root 探测得到 `apparmor` 并给出修复命令、两个真沙箱用例按预期跳过；同一台机器的 Debian 容器里以 root 跑（无系统 bwrap，只用自带的 arm64 版）真沙箱用例全部通过。两个二进制用 `file` 确认 `statically linked, stripped`。
 - **回滚**：revert。没有表和列；`security.yaml` 里的 `sandbox`（`off` / `required` / 旧的 `false`）与 `bot.yaml` 里的 `sandbox.allowSsh` 旧代码不读，留着无害；`vendor/bwrap/` 随 revert 删掉。
+
+
+### D234. 本机 shell 默认继承宿主环境变量，只剔除 `PI_*` 与未放行的 `SSH_AUTH_SOCK`（取代 D233 决定 2 的白名单与关键字通杀）
+
+- **日期**：2026-11-14
+- **状态**：已落地
+- **背景**：D233 决定 2 对本机 shell 子进程做了严格白名单 + `KEY/TOKEN/SECRET/AUTH/...` 关键字通杀。但本地 Agent 的核心场景包括运行用户脚本与 CLI（如从 `.zshrc` / `.bashrc` 继承的 `OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`、`OSS_BUCKET` 上传 OSS，以及 `PYTHONPATH`、`VIRTUAL_ENV` 等）；`/bin/bash -c` 是非交互 shell，不会自动 `source ~/.zshrc`，全靠继承父进程 `process.env`。白名单 + 关键字通杀直接导致用户正常脚本拿不到凭证，而 `~/.zshrc` 本身不在沙箱屏蔽区（不能屏蔽，否则工具链初始化损坏），清洗 `process.env` 在安全上并不能阻止 `cat ~/.zshrc`。Claude Code 与 OpenAI Codex CLI（`inherit = "all"`、`ignore_default_excludes = true`）默认也均保留宿主环境变量。
+- **决定**：
+  1. `scrubShellEnv`（`src/domain/hard-boundary.ts`）去掉 `ENV_ALLOW_EXACT` 白名单与 `ENV_SECRET` 关键字通杀，默认原样保留宿主 `process.env`。
+  2. 只剔除两类变量：`PI_*`（`PI_BOT_DATA`、`PI_MODELS_PATH` 等 pi-bot 自身内部变量），以及未勾选 `sandbox.allowSsh` 时的 `SSH_AUTH_SOCK`。
+  3. 核心安全边界仍由文件系统硬禁区与内核沙箱（`bwrap` / `sandbox-exec` 遮蔽 `~/.pi-bot`、`~/.pi`、`~/.ssh`、`~/.aws`、`~/.gnupg`）承担。
+- **推翻**：取代 D233 决定 2 中「环境变量白名单 + 敏感词通杀」部分；D233 其余部分（硬禁区、命令沙箱、`allowSsh`、伪造身份标记降级）保持不变。
