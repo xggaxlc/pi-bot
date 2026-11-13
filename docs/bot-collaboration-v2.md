@@ -174,12 +174,12 @@ sequenceDiagram
 | 类别 | 工具名 | 参数 | 语义与变化说明 |
 |---|---|---|---|
 | **传话** | `send_message` | `(to, text, mode?)` | 往对方 DM 发即时消息；双方 DM 均写结构化 `app.bot-message`；不自动回传 |
-| **工单协作** | `assign_task` | `(to, title, spec, priority?)` | 跨 Bot 派发正式工单；**直接在独立 Task Session 启动**，结果自动回投当前会话（cron 派活仍按 D121 回投所属 Bot DM） |
-| **工单协作** | `message_task` | `(taskId, text, mode?)` | 向运行中的工单追加/修改要求；**直接打入该工单的 Task Session**（支持 `foldChange` 折叠排队旧指令） |
+| **工单协作** | `assign_task` | `(to, title, spec, priority?)` | 跨 Bot 派发正式工单；**直接在独立 Task Session 启动**，结果自动回投当前会话（**定时执行会话 `scheduled:<botId>:<scheduleId>` 等 `sched:` 前缀会话代码级禁止调用**：D230 已取代 D121 的放行，需跨 Bot 协作或后续处理应写入 `routine_complete` 的 summary 并在 `notify: true` 时交由主对话，或由各自专门的定时任务独立运行） |
+| **工单协作** | `message_task` | `(taskId, text, mode?)` | 向运行中的工单追加/修改要求；**直接打入该工单的 Task Session**（支持 `foldChange` 折叠排队旧指令；`sched:` 定时执行会话同样禁止调用，见 D231） |
 | **工单协作** | `cancel_task` | `(taskId, reason?)` | 中止工单；因 Task Session 归属 `app.assignment`，调用 `abortTask` **真正毫秒级中断执行** |
 > **停止的两档（R-12 / D203）**：工作卡上的「停止这一条」走 `POST /api/tasks/:id/cancel`，**只影响目标行**（以及它自己工单会话里派出去的下游，D131）——同一个会话里别的 `running` 工单一行都不碰，**不级联**；要一次停掉这个 Bot 发起的全部工作（含下游与分身）是「全部停止」（`stop_all_work`，D147）。
 
-| **私有分身** | `spawn_subagent` | `(title, spec, done?)` | *(替代原 `continue_in_background`)* 在当前 Bot 名下开启独立后台子会话执行耗时或并行子工作，跑完自动回投父会话。（可选保留 `cancel_subagent(id)` 供主动叫停分身） |
+| **私有分身** | `spawn_subagent` | `(title, spec, done?)` | *(替代原 `continue_in_background`)* 在当前 Bot 名下开启独立后台子会话执行耗时或并行子工作，跑完自动回投父会话；可从主对话或 Task Session 派生（`sched:` 定时执行会话禁止调用，见 [`scheduled-tasks.md`](scheduled-tasks.md) §2.2 / D227 / D230）。（可选保留 `cancel_subagent(id)` 供主动叫停分身） |
 
 > **直接下线的冗余工具**：
 > - `finish_task`（Task Session 回合结束即自动交付，彻底消灭漏调挂死）

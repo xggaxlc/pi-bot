@@ -2,11 +2,11 @@
 
 本文件按 `git log`、`CHANGELOG.md` 与 `INDEX` 核对；有疑问以代码与决策索引为准。
 
-当前主线已到达 **`v0.7.1` + PR #288–#308 + Phase 4 / Phase 5 收口**（`master` 基线 2026-11-13，`v0.4.0` / `v0.5.0` / `v0.6.0` / `v0.7.0` / `v0.7.1` 均已发布；PR #301–#305 完成架构拆分与清理，PR #306–#307 升级 TS 7.0 / rolldown-vite / oxlint / oxc-parser AST 检查，Phase 4 完成 `src/` 与 `web/src/` `as any` 清零及 G-15/G-16/G-17 修复，PR #308 合入 Phase 4 收口，Phase 5 完成安全与备份缺口 G-19 / G-37 / G-38 收口、G-18 锁定为契约；`0.6.0` 停机迁移交接单见 [`release/rc-060.md`](release/rc-060.md)，Phase 3 划线见 [`archive/refactor/11-plan-060.md`](archive/refactor/11-plan-060.md)）。下面各节已按现行代码同步，不再保留旧基线 `4e3921c` 的过期「未开始」表述。
+当前主线已发布 **`v0.8.0` 并完成 D227–D232 收口**（`master` 基线 2026-11-13，`v0.4.0`–`v0.8.0` 均已发布；PR #288–#315 落地 Phase 4 `as any` 清零与 G-15/G-16/G-17 修复、Phase 5 备份与主机密钥安全补漏 G-19/G-37/G-38、工具链升级 D224、AST 测试 D226、提示词与术语规范 D227/D228、定时执行会话禁派任务/禁补话 D230/D231；分支 `feat/d232-post-080-cleanup` 进一步完成 **D232** 审计修复、移除 `< 0.6.0` 旧三表迁移代码及三个运行时大文件拆分；`0.6.0` 停机迁移交接单见 [`release/rc-060.md`](release/rc-060.md)，Phase 3 划线见 [`archive/refactor/11-plan-060.md`](archive/refactor/11-plan-060.md)）。下面各节已按现行代码同步，不再保留旧基线 `4e3921c` 的过期「未开始」表述。
 
 只记**状态**和**下一步**。方案原文在 [`archive/refactor/00-overview.md`](archive/refactor/00-overview.md)：那边的 Phase 表仍是 v0.2.0 基线的方案，完成标记不全（2026-11-12 只更新了结论第 9 点里的 G-2 / G-3，其余保持归档只读）；完成与否以本文件为准。
 
-历史口径：W-g、W-h 的进展折叠、W-k 不重复计数，写在父项里；R-01…R-18 的细粒度拆单与实证见 [`specs/remaining-work-plan.md`](specs/remaining-work-plan.md) §11 / §12；所有决策索引见 [`decisions/INDEX.md`](decisions/INDEX.md)（已收录至 D226，不手改 INDEX，由脚本生成）。
+历史口径：W-g、W-h 的进展折叠、W-k 不重复计数，写在父项里；R-01…R-18 的细粒度拆单与实证见 [`specs/remaining-work-plan.md`](specs/remaining-work-plan.md) §11 / §12；所有决策索引见 [`decisions/INDEX.md`](decisions/INDEX.md)（已收录至 D232，不手改 INDEX，由脚本生成）。
 
 回滚：纯文档，revert 本 PR。没有数据迁移。
 
@@ -51,13 +51,13 @@
 | T-k / P-g AGENTS 按章节注入，上限 8,000 | 已落地。PR #123，D144 |
 | G-4 外部内容标记 | 已落地。PR #136，D150；D184 复核维持现状 |
 | G-9 `web_fetch` 内网防护 | 已落地。PR #136，D150 |
-| D-c 决策索引 | 已落地。PR #102，持续由 `scripts/decisions-index.mjs` 维护（已至 D226） |
+| D-c 决策索引 | 已落地。PR #102，持续由 `scripts/decisions-index.mjs` 维护（已至 D232） |
 | M-b / M-c / M-d / M-e 记忆四项 | 已落地。PR #168，D158；**PR #291**（D218）修正 journal 按实例时区切天与检索 |
-| S-a / S-b 定时结果直投、并发与错过 | 已落地。D151；**PR #299**（D220）改为 `routine_complete` 结构化收尾、删除 `[SILENT]`、新增 `if_needed`（「有问题才通知」）送达 |
+| S-a / S-b 定时结果直投、并发与错过 | 已落地。D151；**PR #299**（D220）改为 `routine_complete` 结构化收尾、删除 `[SILENT]`、新增 `if_needed`（「有问题才通知」）送达；**PR #309 / #312 / #314**（D227 / D230 / D231）划分巡检/执行两类并在 `sched:` 会话代码拒 `assign_task` / `message_task` |
 | G-5 / G-6 / G-14 备份 / 崩溃可观测 / 没配模型 | 已落地。D152 / D153 / D154（[`archive/refactor/09-spec-g4-g14.md`](archive/refactor/09-spec-g4-g14.md)）；D184 复核维持现状 |
 | T-d 提示词搬家 | 已落地。PR #160+，提示词集中于 `prompts/*.md` 与 `src/prompts/` |
 | T-e 提示词去重不变量 | 已落地。PR #279，D210（`test/prompt-dedup.test.ts`） |
-| T-f 工具描述 ≤ 90 字、补参数描述与提示词抽离收尾 | 已落地。PR #280 / #283（D212 / D215）+ **PR #295**（DM 提炼器与其余工具描述抽入 `prompts/tools/*.md` / `prompts/memory/distill-dm-system.md`，`memory` 参数只留 camelCase） |
+| T-f 工具描述 ≤ 90 字、补参数描述与提示词抽离收尾 | 已落地。PR #280 / #283（D212 / D215）、**PR #295**（DM 提炼器与其余工具描述抽入 `prompts/`）、**PR #309 / #310 / #313**（D227 / D228 术语表唯一数据源、`test/prompt-terms.test.ts` 门禁、规则去重与事件进快照） |
 | T-h 提示词行为评测 | 已落地。PR #171 / #172 / #285 / #286（D213 / D217：`blocking` 7–13 卡门禁、`observational` 1–6 只看趋势） |
 | W-i 继续交代 | 已落地。PR #255 / #256 / #259（R-05 / R-06，D190 / D192）；仅运行中插话与 `failed + turn_limit` 可继续，`completed` 的 `continueId` 续跑未做 |
 | W-j 定时结果卡与全局页 | 已落地。结果卡随 S-a / S-b（D151）；全局页 PR #267，D199 |
@@ -81,9 +81,9 @@
 
 | 项 | 状态 |
 |---|---|
-| C1-f / C1-f2 `work_items` 迁移、停机切换与自动步骤 7 | **已落地**。[`archive/refactor/01-spec-workitems-migration.md`](archive/refactor/01-spec-workitems-migration.md)：A/B/C/D 四张（#175 / #177 / #179 / #184）、`skipped`（#178）、`--allow-pruned-source`（#281，D214）已随 `0.4.0`–`0.6.0` 上线；**PR #296** 将旧三表兼容迁至 `src/db-legacy-board.ts`、新装不再建旧三表（`BOT_DB_SCHEMA_VERSION = 2`）、并在 `work-items-boot.ts` 接入启动自动步骤 7（`--cleanup`）。发版历史交接单见 [`release/rc-040.md`](release/rc-040.md) / [`release/rc-060.md`](release/rc-060.md) |
+| C1-f / C1-f2 `work_items` 迁移、停机切换与清理 | **已落地（`v0.8.0` 过渡完成，D232 清理旧迁移代码）**。A/B/C/D 四张（#175 / #177 / #179 / #184）、`skipped`（#178）、`--allow-pruned-source`（#281，D214）已随 `0.4.0`–`0.6.0` 上线；**PR #296**（`v0.8.0`）将新装升至 `BOT_DB_SCHEMA_VERSION = 2` 并接入启动自动步骤 7；**D232** 确认实例已升级至 `v0.8.0` 后整块移除 `< 0.6.0` 旧三表回填/对账/迁移 CLI 与 `src/db-legacy-board.ts`（残留无 `work_items` 的旧库启动以 exit=5 拒绝，需先经 `v0.8.0` 过渡）。历史规格与交接单见 [`archive/refactor/01-spec-workitems-migration.md`](archive/refactor/01-spec-workitems-migration.md)、[`release/rc-040.md`](release/rc-040.md) / [`release/rc-060.md`](release/rc-060.md) |
 | C1-g 通用 `app.work` | **已落地**。G1–G4b（#186 / #188 / #200 / v0.5.0 G4b-wire）全部切换完毕，5 处 `createTask` 指向 `app.work`（[`archive/refactor/c1g-g4b-plan.md`](archive/refactor/c1g-g4b-plan.md)）。注册表里仍保留 4 个旧定义服务在途旧任务收尾 |
-| C1-i 拆 `platform.ts` 与运行时模块化 | **已落地**。PR #234 / #235 / #237 拆出 `uploads-service.ts` / `conversation-service.ts` / `collab-service.ts`；**PR #294** 拆出 `platform-boot.ts` / `work-runtime.ts` / `work-receipts.ts` / `stop-all.ts` / `compaction-gate.ts` / `retention-service.ts`；**PR #300** 开启 TS `strict: true` 并拆分 `db/*`、`memory/distill-*.ts`、`runtime/session-probe.ts`；本批继续将 `buildServices()`、`work-decisions.ts`、`activity-feed.ts` 抽离，`Platform` 111 个公开成员一字不变 |
+| C1-i 拆 `platform.ts` 与运行时模块化 | **已落地**。PR #234 / #235 / #237 拆出 `uploads-service.ts` / `conversation-service.ts` / `collab-service.ts`；**PR #294** 拆出 `platform-boot.ts` / `work-runtime.ts` / `work-receipts.ts` / `stop-all.ts` / `compaction-gate.ts` / `retention-service.ts`；**PR #300 / #301 / #305** 开启 `strict: true` 并拆分 `db/*`、`memory/distill-*.ts`、`runtime/session-probe.ts`、`contracts/*`；**D232** 继续拆解 `work-task-phases.ts` → `work-phase-routine.ts`、`upgrade-guard.ts` → `upgrade-backup.ts`、`platform.ts` → `platform-facets.ts`（`Platform` 111 个公开方法面一字不变） |
 | S-c / S-d / M-g / S-h | **已落地**（[`archive/refactor/03-spec-phase2-rest.md`](archive/refactor/03-spec-phase2-rest.md)）：S-c 超时落盘（`app.work` / `routine-task.ts`）、S-d `app.routine`（PR #227 / #229，D175）+ `routine_complete`（PR #299，D220）、M-g `MemoryService`（PR #239）、S-h `scheduler.ts` 拆分（PR #243） |
 | P-b 线程索引改 SQL | **SQL 半边已落地**：`bot.db.thread_index` 投影表（PR #232，D178）。按需订阅那半边仍未做 |
 | D-d 文档治理 | **部分已落地**：PR #116 建 [`architecture/collab.md`](architecture/collab.md)、[`data-model.md`](architecture/data-model.md)、[`backend-structure.md`](architecture/backend-structure.md)、[`pitfalls.md`](architecture/pitfalls.md) 与本文件（见 [`architecture/README.md`](architecture/README.md)）；`memory-system.md` 等不独立搬家，随代码 PR 就地更新 |
@@ -122,18 +122,17 @@
 
 ## 已知缺口
 
-历史全表见 [`archive/refactor/09-gaps.md`](archive/refactor/09-gaps.md)（G-1…G-60）。到 `v0.7.1` + PR #308 + Phase 4 / Phase 5 收口为止，关键体验与稳定性缺口（G-1a、G-15、G-16 / G-17、G-20、G-23…G-28、G-30 / G-31、G-54 / G-57、G-59、G-60）均已修复并有回归测试守卫（其中 G-15、G-16 / G-17 已在 Phase 4 修复，G-19、G-37 / G-38 已在 Phase 5 修复，G-18 以测试锁定为契约）。仍待按需处理的小项：
+历史全表见 [`archive/refactor/09-gaps.md`](archive/refactor/09-gaps.md)（G-1…G-60）。到 **`v0.8.0` 与 D232 收口**为止，关键体验与稳定性缺口（G-1a、G-15、G-16 / G-17、G-19、G-20、G-23…G-28、G-30 / G-31、G-37 / G-38、G-54 / G-57、G-59、G-60）均已修复并有回归测试守卫（G-18 以测试锁定为契约；G-58 `--cleanup` 新行闸已随 D232 移除 `< 0.6.0` 迁移 CLI 一并退役）。仍待按需处理的小项：
 
 | 项 | 级别 | 说明 |
 |---|---|---|
 | G-1b / G-1c 局域网 GET / 无 Origin 调用不鉴权 | P3 | 局域网个人场景当前可接受，需要收紧时再加可选访问令牌 |
-| G-21 / G-22 首屏体积余量与统计口径 | P2 / P3 | `web/budget.json` 已于 PR #292 校准（实测 64.8 / 72 KiB 入口、152.3 / 168 KiB 首屏）；正随前端拆包继续降载 |
-| G-44 / G-45 日志统计 / 文案分散（G-37 / G-38 已在 Phase 5 修复） | P3 | 不影响运行正确性 |
-| G-58 `--cleanup` 新行闸 | P3 | 故意保留的保护闸，仅在旧库出现新写入时用 `--allow-newer-source` 人工核对 |
+| G-21 / G-22 首屏体积余量与统计口径 | P2 / P3 | `web/budget.json` 已于 PR #292 校准；随前端拆包继续降载 |
+| G-44 / G-45 日志统计 / 文案分散 | P3 | 不影响运行正确性 |
 
 ## 下一步
 
-1. **已完成（Phase 4 收口）**：`src/` 与 `web/src/` 内 `as any` 已清零（0 条）；`G-15`（升级预检读失败进 CLI / 关于页警告）与 `G-16 / G-17`（`GET /api/tasks` 状态校验、读失败隔离及 SQL 下推）已修复。
+1. **已完成（`v0.8.0` & D227–D232）**：`v0.8.0` 正式发布（D224–D231 全部合入 `master`），**D232** 完成 v0.8.0 审计修复（`runAssignment` 墙钟超时续算、`continueTask` 并发检查与 `abort` 回滚、`work_item_events` 多轮事件键防碰撞、删除死函数、`work-kind.ts <-> scheduler.ts` 解耦、`ModelManager` `models.json` 缓存、`ConversationService.subscribe` `pinned` 监听区分、MCP 并行超时初始化与实时 client 解析）、移除 `< 0.6.0` 旧三表迁移代码，并拆分 `work-task-phases.ts` / `upgrade-guard.ts` / `platform.ts`。
 2. **清理窗口到期后的遗留移除**：确认生产无在途旧任务后，在下一大版本按 [`archive/refactor/c1g-g4b-plan.md`](archive/refactor/c1g-g4b-plan.md) 移除注册表里保留的 4 个旧任务定义（`assignmentTask` / `assignmentResumeTask` / `subagentTask` / `scheduler.runTask`）。
 3. **暂缓 / 不再排期**：`T-g`（规格写明不做）、`R-04` 日预算（D195 不做）、`W-m` 技能页（D195 暂缓）、`G-1b / G-1c`（按需）。
 4. **后续按需排期**：`C1-b`（截止时间落盘，需先补实施规格）、`completed` 任务的 `continueId` 续跑、`P-b` 按需线程订阅、`G-10b`（依赖大版本升级流程），以及前端 `W-o` / `W-p` / `W-r2`–`W-u`。
