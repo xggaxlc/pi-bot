@@ -246,14 +246,13 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
                     const ts = entry.ts ?? 0;
                     const formattedTs = ts > 0 ? formatEntryTimestamp(ts) : '刚刚';
                     return (
-                      <div key={processGroup.id} className={!showTurnHeader ? 'pl-11' : undefined}>
-                        <ProcessStepGroup
-                          group={processGroup}
-                          turnHeader={
-                            showTurnHeader ? { activeBot, timestampLabel: formattedTs } : undefined
-                          }
-                        />
-                      </div>
+                      <ProcessStepGroup
+                        key={processGroup.id}
+                        group={processGroup}
+                        turnHeader={
+                          showTurnHeader ? { activeBot, timestampLabel: formattedTs } : undefined
+                        }
+                      />
                     );
                   }
                   if (

@@ -46,13 +46,13 @@ export const HandoffOutcomeCards: React.FC<HandoffOutcomeCardsProps> = ({
     )}
 
     {current.status === 'completed' && (
-      <div className="rounded-[var(--radius-lg)] border border-emerald-500/25 bg-emerald-500/10 p-4 space-y-2 shadow-xs min-w-0 break-words">
-        <div className="flex items-center justify-between text-xs min-w-0">
-          <div className="flex items-center gap-1.5 font-bold text-emerald-800 dark:text-emerald-300 min-w-0">
+      <div className="rounded-[var(--radius-lg)] border border-emerald-500/35 bg-[var(--bg-elevated)] p-4 space-y-3 shadow-xs min-w-0 break-words">
+        <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-emerald-500/15 text-xs min-w-0">
+          <div className="flex items-center gap-1.5 font-bold text-emerald-700 dark:text-emerald-300 min-w-0">
             <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <span className="truncate">任务执行结论</span>
           </div>
-          <div className="flex items-center gap-2 text-[10.5px] text-emerald-700 dark:text-emerald-400 shrink-0">
+          <div className="flex items-center gap-2 text-[10.5px] text-emerald-700/80 dark:text-emerald-400/80 shrink-0 tabular-nums">
             {formatDuration(current.createdAt, current.completedAt) && (
               <span>耗时 {formatDuration(current.createdAt, current.completedAt)}</span>
             )}
@@ -60,7 +60,7 @@ export const HandoffOutcomeCards: React.FC<HandoffOutcomeCardsProps> = ({
           </div>
         </div>
         {current.result ? (
-          <div className="text-xs text-[var(--text-primary)] leading-relaxed bg-[var(--bg-elevated)] rounded-[var(--radius-md)] p-3 border border-[var(--border-subtle)] min-w-0 break-words overflow-hidden">
+          <div className="text-xs text-[var(--text-primary)] leading-relaxed min-w-0 break-words overflow-hidden">
             <MessageRenderer
               content={current.result}
               allBots={allBots}
@@ -69,7 +69,7 @@ export const HandoffOutcomeCards: React.FC<HandoffOutcomeCardsProps> = ({
             />
           </div>
         ) : (
-          <div className="text-xs text-emerald-800 dark:text-emerald-300 leading-relaxed min-w-0 break-words">
+          <div className="text-xs text-emerald-700 dark:text-emerald-300 leading-relaxed min-w-0 break-words">
             已顺利交付目标产物，执行过程全部顺利完成。
           </div>
         )}
@@ -77,17 +77,17 @@ export const HandoffOutcomeCards: React.FC<HandoffOutcomeCardsProps> = ({
     )}
 
     {current.status === 'failed' && (
-      <div className="rounded-[var(--radius-lg)] border border-rose-500/25 bg-rose-500/10 p-4 space-y-2 shadow-xs min-w-0 break-words">
-        <div className="flex items-center justify-between text-xs min-w-0">
-          <div className="flex items-center gap-1.5 font-bold text-rose-800 dark:text-rose-300 min-w-0">
+      <div className="rounded-[var(--radius-lg)] border border-rose-500/35 bg-[var(--bg-elevated)] p-4 space-y-2.5 shadow-xs min-w-0 break-words">
+        <div className="flex items-center justify-between gap-2 pb-2 border-b border-rose-500/15 text-xs min-w-0">
+          <div className="flex items-center gap-1.5 font-bold text-rose-700 dark:text-rose-300 min-w-0">
             <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
             <span className="truncate">执行失败</span>
           </div>
-          <span className="text-[10.5px] text-rose-700 dark:text-rose-400 shrink-0">
+          <span className="text-[10.5px] text-rose-700/80 dark:text-rose-400/80 shrink-0 tabular-nums">
             {formatTime(current.completedAt || undefined)}
           </span>
         </div>
-        <div className="text-xs text-rose-900 dark:text-rose-200 leading-relaxed bg-[var(--bg-elevated)] rounded-[var(--radius-md)] p-3 border border-rose-500/20 font-mono min-w-0 break-words [overflow-wrap:anywhere]">
+        <div className="text-xs text-rose-800 dark:text-rose-200 leading-relaxed font-mono min-w-0 break-words [overflow-wrap:anywhere]">
           {current.error || '执行遇到错误中断'}
         </div>
       </div>

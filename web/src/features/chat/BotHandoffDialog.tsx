@@ -221,7 +221,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
               if (processGroup) {
                 return (
                   <div key={processGroup.id} className="min-w-0">
-                    <ProcessStepGroup group={processGroup} />
+                    <ProcessStepGroup group={processGroup} flush />
                   </div>
                 );
               }

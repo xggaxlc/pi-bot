@@ -332,3 +332,19 @@ test('buildFoldedProcessLayout：把紧跟过程组的末轮思考收进上一�
   assert.equal(group.toolCount, 1);
   assert.equal(group.items.at(-1).text, '总结一下');
 });
+
+test('新话题只有 divider（无可见消息）时，ChatMessageList 显示空态而不是全屏空白', async () => {
+  const html = await renderUi(
+    h(ChatMessageList, {
+      entries: [entry({ kind: 'pi.reset', role: 'divider', text: '新话题' })],
+      activeBot: BOT,
+      allBots: [BOT, PEER],
+      tasks: [],
+      liveState: null,
+      showThinking: true,
+      showTools: true,
+      onSelectBot: () => {},
+    }),
+  );
+  assert.match(html, /向 豆见 发起对话/);
+});
