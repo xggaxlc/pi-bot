@@ -17,7 +17,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
+import { h, importWeb, renderUi } from './helpers/web.js';
+import { assertSettingsTabWiring } from './helpers/settings-tabs.js';
 
 const { ScheduleTab, ScheduleTableView } = await importWeb<{ ScheduleTab: any; ScheduleTableView: any }>(
   'features/settings/ScheduleTab',
@@ -413,25 +414,18 @@ const { TABS } = await importWeb<{ TABS: Array<{ id: string; label: string }> }>
 const { TabSkeleton } = await importWeb<{ TabSkeleton: any }>('features/settings/modal/TabSkeleton');
 
 test('页签接线：独立懒加载 chunk + Suspense，不静态 import；hash 路由认得这个页签', async () => {
-  const modal = readWebSource('features/settings/SettingsModal.tsx');
-  const tabContent = readWebSource('features/settings/modal/SettingsTabContent.tsx');
-  const route = readWebSource('store/route.ts');
-
-  assert.match(
-    tabContent,
-    /const ScheduleTab = lazy\(\(\) => import\('\.\.\/ScheduleTab'\)\.then\(\(m\) => \(\{ default: m\.ScheduleTab \}\)\)\);/,
-    '必须走 React.lazy（否则整张总表进设置弹窗那个 chunk，最大懒加载体积顶到预算硬线）',
-  );
-  for (const src of [modal, tabContent]) {
-    assert.doesNotMatch(src, /import\s*\{[^}]*\bScheduleTab\b[^}]*\}\s*from/, '不许静态 import');
-  }
-  assert.match(tabContent, /<Suspense fallback=\{<TabSkeleton label="正在读定时任务…" \/>\}>/);
-  assert.ok(tabContent.includes('<ScheduleTab bots={form.bots} />'), '总表挂在 schedule 页签里');
+  // D226：一条 lazy 接线、不许静态 import、只在 schedule 页签挂载、带 TabSkeleton、SETTINGS_TABS 认得这个 id
+  // —— 五项一次查完，跨 `features/settings/**` 与 `store/route.ts` 四个文件，不再逐行钉源码排版。
+  assertSettingsTabWiring({
+    tabId: 'schedule',
+    tag: 'ScheduleTab',
+    module: 'features/settings/ScheduleTab',
+    why: '否则整张总表进设置弹窗那个 chunk，最大懒加载体积顶到预算硬线',
+  });
   assert.ok(
     TABS.some((item) => item.id === 'schedule' && item.label === '定时任务'),
     'TABS 里要有一项 schedule',
   );
-  assert.ok(route.includes("'schedule'"), 'SETTINGS_TABS 也要有一项，否则 #/b/<id>/settings/schedule 回不来');
 
   const skeletonHtml = await renderUi(h(TabSkeleton, { label: '正在读定时任务…' }));
   assert.ok(skeletonHtml.includes('role="status"') && skeletonHtml.includes('正在读定时任务…'));

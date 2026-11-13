@@ -47,6 +47,7 @@
   "devDependencies": {
     "@types/node": "^26.6.6",
     "@types/ws": "^8.18.2",
+    "oxc-parser": "0.158.0",
     "oxlint": "1.93.0",
     "tsx": "^4.23.15",
     "typescript": "7.0.2"

@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
+import { findLazyWirings, findMounts, findStaticImports } from './helpers/web-ast.js';
 
 const { UsageTableView } = await importWeb<{ UsageTableView: any }>('features/settings/UsageSection');
 const usageLib = await importWeb<{
@@ -224,25 +225,34 @@ test('页签数守卫：`TABS` 13 项（12 + R-10 的「记忆」），用量仍
   assert.ok(ids.includes('data'), 'data 页签还在');
   assert.ok(!ids.includes('usage'), '没有新增 usage 页签');
 
-  const dataTab = readWebSource('features/settings/modal/DataTab.tsx');
-  assert.ok(dataTab.includes('<UsageSection bots={bots} />'), '用量区块挂在 data 页签里');
+  // D226：用量区块挂在 data 页签的 DataTab 里（不是 SettingsTabContent 的早退分支里）。
+  const [usageMount] = findMounts('features/settings/modal/DataTab.tsx', 'UsageSection');
+  assert.ok(usageMount !== undefined, '用量区块挂在 data 页签里');
+  assert.ok(
+    (usageMount.fallback ?? '').includes('正在读用量'),
+    `data 页签里用量区块的兜底那句没了：${usageMount.fallback ?? '（没有 Suspense）'}`,
+  );
 });
 
 test('懒加载接线：用量视图是独立 chunk，不是设置弹窗的静态依赖', () => {
-  const modal = readWebSource('features/settings/SettingsModal.tsx');
-  const tabContent = readWebSource('features/settings/modal/SettingsTabContent.tsx');
-  const dataTab = readWebSource('features/settings/modal/DataTab.tsx');
   const section = readWebSource('features/settings/UsageSection.tsx');
+  const DATA_TAB = 'features/settings/modal/DataTab.tsx';
 
-  assert.match(
-    dataTab,
-    /const UsageSection = lazy\(\(\) => import\('\.\.\/UsageSection'\)\.then\(\(m\) => \(\{ default: m\.UsageSection \}\)\)\);/,
-    '必须走 React.lazy（否则表格进设置弹窗那个 chunk，最大懒加载体积顶到预算硬线）',
+  // D226：接线用 AST 看（哪条 lazy、指向哪个模块、外面有没有 Suspense），不再钉那一行源码的排版。
+  const wiring = findLazyWirings(DATA_TAB).find((item) => item.tag === 'UsageSection');
+  assert.ok(wiring !== undefined, '必须走 React.lazy（否则表格进设置弹窗那个 chunk，最大懒加载体积顶到预算硬线）');
+  assert.equal(wiring.module, 'features/settings/UsageSection', '懒加载的模块路径');
+  assert.equal(wiring.exportName, 'UsageSection', '.then 里取的具名导出');
+
+  const statics = ['features/settings/SettingsModal.tsx', 'features/settings/modal/SettingsTabContent.tsx', DATA_TAB].flatMap(
+    (file) =>
+      findStaticImports(file).filter((statement) => !statement.typeOnly && statement.names.includes('UsageSection')),
   );
-  for (const src of [modal, tabContent, dataTab]) {
-    assert.doesNotMatch(src, /import\s*\{[^}]*\bUsageSection\b[^}]*\}\s*from/, '不许静态 import UsageSection');
-  }
-  assert.match(dataTab, /<Suspense fallback=/, 'lazy 组件外面必须有 Suspense（chunk 还没下完时给一行字）');
+  assert.deepEqual(statics, [], '不许静态 import UsageSection（那它就进了设置弹窗的 chunk）');
+
+  const [usageMount] = findMounts(DATA_TAB, 'UsageSection');
+  assert.ok(usageMount?.suspense === true, 'lazy 组件外面必须有 Suspense（chunk 还没下完时给一行字）');
+  assert.equal(usageMount.bareFallback, false, 'Suspense 要有真兜底，不能是空 fallback');
 
   // 展示层不发请求：请求只在连服务的那一层（`api(` 只出现在 UsageSection 里）。
   assert.equal(countOf(section, 'api<UsagePayload>'), 1, '只有连服务那层发一次请求');

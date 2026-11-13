@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { importWeb, readWebSource } from './helpers/web.js';
+import { importWeb } from './helpers/web.js';
+import {
+  appearsBefore,
+  findCalls,
+  findAll,
+  findEventListenerHandler,
+  findFirst,
+  parseWebSource,
+  textOf,
+} from './helpers/web-ast.js';
 
 /**
  * 「页面刚打开就发消息，助手回复已落库、页面一直停在『正在生成回复…』」（PR #275 / D206 撞出的现场，W-q / D211）。
@@ -140,26 +149,59 @@ test('水位忽略乐观气泡（seq 是 MAX_SAFE_INTEGER），否则补拉永�
 
 // ------------------------------------------------------------------ 接线：规则真的在 App / useAppEvents 里被调用
 
+const EVENTS = 'app/useAppEvents.ts';
+const APP = 'app/App.tsx';
+
 test('App 的 connected 处理器对首连也补拉（不许再当成握手跳过）', () => {
-  const eventsSource = readWebSource('app/useAppEvents.ts');
-  const handler = eventsSource.slice(
-    eventsSource.indexOf("es.addEventListener('connected'"),
-    eventsSource.indexOf("es.addEventListener('connected'") + 900,
+  // D226：调用顺序与「在哪个回调里」都用 AST 看，不再切 900 个字符的源码窗口 —— 那个窗口一挪就切到隔壁处理器。
+  const connected = findEventListenerHandler(EVENTS, 'connected');
+  assert.ok(connected !== undefined, `${EVENTS} 里找不到 es.addEventListener('connected', …)`);
+  const { handler } = connected;
+
+  const catchUp = findCalls(handler, 'catchUpTranscriptRef.current');
+  assert.equal(catchUp.length, 1, 'connected 里必须恰好补拉一次（catchUpTranscriptRef.current(conversationId)）');
+  assert.equal(
+    textOf(EVENTS, catchUp[0].arguments?.[0]).replace(/\s+/g, ''),
+    'conversationId',
+    '补拉要带上当前会话',
   );
-  assert.ok(handler.includes('catchUpTranscriptRef.current(conversationId)'), 'connected 里必须补拉');
+
+  // 补拉必须排在「首连早退」之前：首连漏的那一次最狠（D211 的现场就是首连）。
+  const guard = findFirst(
+    handler,
+    'IfStatement',
+    (node) => node.consequent?.type === 'ReturnStatement' && textOf(EVENTS, node.test) === 'first',
+  );
+  assert.ok(guard !== undefined, 'connected 里 `if (first) return;` 那个早退守卫不见了');
   assert.ok(
-    handler.indexOf('catchUpTranscriptRef.current(conversationId)') < handler.indexOf('if (first) return;'),
-    '补拉必须排在 `first` 早退**之前**：首连漏的那一次最狠',
+    appearsBefore(catchUp[0], guard),
+    '补拉必须排在 `if (first) return;` 之前：首连漏的那一次最狠',
   );
-  const appSource = readWebSource('app/App.tsx');
-  assert.match(appSource, /useAppEvents\(/, 'App.tsx 必须挂载 useAppEvents');
+
+  assert.equal(findCalls(parseWebSource(APP), 'useAppEvents').length, 1, 'App.tsx 必须挂载 useAppEvents（且只挂一次）');
 });
 
 test('App 的首屏 onLoaded 走 applyTranscriptLoad（不是整表替换）', () => {
-  const source = readWebSource('app/App');
-  assert.ok(source.includes('applyTranscriptLoad('), 'onLoaded 必须用 applyTranscriptLoad');
-  assert.ok(
-    !/onLoaded: \(result\) => \{[\s\S]{0,600}?setEntries\(orderEntries\(result\.entries\)\)/.test(source),
-    'onLoaded 里不许再出现 setEntries(orderEntries(result.entries))（整表替换）',
+  const program = parseWebSource(APP);
+  const onLoaded = findAll(program, 'Property', (node) => (node.key?.name ?? node.key?.value) === 'onLoaded');
+  assert.equal(onLoaded.length, 1, 'App.tsx 里应当只有一个 onLoaded（首屏加载的落点）');
+  const loader = onLoaded[0].value;
+
+  assert.equal(
+    findCalls(loader, 'applyTranscriptLoad').length,
+    1,
+    'onLoaded 必须走 applyTranscriptLoad（它负责保住 SSE 已经给到的 live / entries）',
   );
+
+  // 整表替换的形状就是 `setEntries(orderEntries(result.entries))` / `setEntries(result.entries)`。
+  // 只允许把 applyTranscriptLoad 算出来的那份 window 写回状态。
+  const writes = findCalls(loader, 'setEntries');
+  assert.ok(writes.length > 0, 'onLoaded 至少要把算好的 entries 写回状态');
+  for (const write of writes) {
+    const written = textOf(APP, write.arguments?.[0]).replace(/\s+/g, '');
+    assert.ok(
+      written.startsWith('window.'),
+      `onLoaded 里的 setEntries 只能写 applyTranscriptLoad 的结果，实际写的是 ${written}`,
+    );
+  }
 });

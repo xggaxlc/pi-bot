@@ -6,7 +6,9 @@
  *
  * 判据分两层（基座同 W-c0：`test/helpers/web.ts`，react-dom/server，无 jsdom / RTL）：
  * 1. **作用域**：7 个懒加载挂载点外面都包了一层 `<ErrorBoundary title=…>`，且边界里只有那一个挂载点
- *    —— 所以挂掉时只换掉这一块，页面其余部分还活着（不是白页）。
+ *    —— 所以挂掉时只换掉这一块，页面其余部分还活着（不是白页）。这一层的结构断言走 AST（D226）：
+ *    旧的 `mountBlock` 是 `source.indexOf('{cond ? (')` 加 `source.indexOf(') : null}')` 切字符串，
+ *    多一层括号、换个书写顺序就切错，而且「边界里还有什么」只能靠 `<Tag` 的正则集合去猜。
  * 2. **兜底真的能渲染**：把边界推到错误状态（React 捕获后走的就是 `getDerivedStateFromError` 这条路）
  *    → 标题 + 那句错误 + 「重试加载」都画得出来，且不抛错。
  *
@@ -17,7 +19,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
+import { h, importWeb, renderUi } from './helpers/web.js';
+import type { AstNode } from './helpers/web-ast.js';
+import {
+  findLazyWirings,
+  findMounts,
+  findStaticImports,
+  jsxAttrText,
+  jsxChildTags,
+  jsxTagOf,
+} from './helpers/web-ast.js';
 
 interface BoundarySite {
   /** 相对 `web/src` 的源码文件。 */
@@ -55,59 +66,54 @@ const SITES: BoundarySite[] = [
   },
 ];
 
-/** 把 `{cond ? (…) : null}` 这一块原样切出来（含条件与收尾），后面按「块内有什么」断言。 */
-function mountBlock(source: string, condition: string): string {
-  const opener = `{${condition} ? (`;
-  const start = source.indexOf(opener);
-  assert.ok(start >= 0, `源码里找不到挂载条件 \`${opener}\``);
-  const end = source.indexOf(') : null}', start);
-  assert.ok(end > start, `挂载条件 \`${opener}\` 后面没有找到 \`) : null}\` 收尾`);
-  return source.slice(start, end + ') : null}'.length);
-}
-
 test('D221 作用域：7 个懒加载挂载点都包了 ErrorBoundary，且边界里只有这一个挂载点', () => {
-  const cache = new Map<string, string>();
-
   for (const site of SITES) {
-    let source = cache.get(site.source);
-    if (source === undefined) {
-      source = readWebSource(site.source);
-      cache.set(site.source, source);
-    }
-
     // 边界组件必须是静态 import：懒加载一个边界等于「chunk 挂了没人接」。
-    assert.match(
-      source,
-      /import \{ ErrorBoundary \} from '(?:\.\.\/)+components\/ErrorBoundary';/,
+    assert.equal(
+      findLazyWirings(site.source).some((wiring) => wiring.tag === 'ErrorBoundary'),
+      false,
+      `${site.source} 不许把 ErrorBoundary 也做成懒加载`,
+    );
+    assert.ok(
+      findStaticImports(site.source).some(
+        (statement) =>
+          !statement.typeOnly &&
+          /components\/ErrorBoundary$/.test(statement.source) &&
+          statement.names.includes('ErrorBoundary'),
+      ),
       `${site.source} 要静态 import ErrorBoundary（否则它自己也成了懒加载）`,
     );
 
-    const block = mountBlock(source, site.condition);
-    const compact = block.replace(/\s+/g, ' ');
+    const mounts = findMounts(site.source, site.tag, { withAncestors: true });
+    assert.equal(mounts.length, 1, `${site.source} 里 ${site.tag} 应当恰好有一个挂载点，实际 ${mounts.length} 个`);
+    const [mount] = mounts;
+    assert.equal(mount.condition, site.condition, `${site.tag} 的挂载条件不该是别的`);
+    assert.equal(mount.skeleton, site.skeleton, `${site.tag} 的骨架应当是 ${site.skeleton}`);
+    assert.equal(mount.bareFallback, false, `${site.condition} 的 Suspense 不能没有骨架`);
 
-    // 结构：`{cond ? ( <ErrorBoundary title="…"> <Suspense fallback=…> <Tag …/> </Suspense> </ErrorBoundary> ) : null}`
-    assert.match(
-      compact,
-      new RegExp(`^\\{${site.condition} \\? \\( <ErrorBoundary title="${site.title}"> <Suspense `),
-      `${site.condition} 的挂载点外面没有 \`<ErrorBoundary title="${site.title}">\`：${compact.slice(0, 160)}`,
-    );
-    assert.match(
-      compact,
-      /<\/Suspense> <\/ErrorBoundary> \) : null}$/,
-      `${site.condition} 的 \`</ErrorBoundary>\` 没有把 Suspense 一起关在里面（边界得在外面）：${compact.slice(-160)}`,
-    );
-    assert.ok(compact.includes(`<${site.tag} `), `${site.condition} 的边界里没包住 ${site.tag}`);
-
-    // 作用域最小化：块里只许出现边界 / Suspense / 骨架 / 那一个懒加载组件。
-    // 一旦有人把边界挪到页面层（顺手包住侧栏、对话区……），这里的集合就会多出别的组件。
-    const tags = [...compact.matchAll(/<([A-Z][A-Za-z0-9]*)[\s/>]/g)].map((match) => match[1]);
+    // 由内到外：Suspense 在内、ErrorBoundary 在外 —— 边界必须包住 Suspense，否则 chunk 抛的错没人接。
     assert.deepEqual(
-      [...new Set(tags)].sort(),
-      ['ErrorBoundary', 'Suspense', site.skeleton, site.tag].sort(),
-      `${site.condition} 的边界作用域不对（挂掉时会换掉不该换的东西）：${[...new Set(tags)].join(', ')}`,
+      mount.wrappers.slice(0, 2),
+      ['Suspense', 'ErrorBoundary'],
+      `${site.tag} 外面应当是 Suspense → ErrorBoundary，实际 ${mount.wrappers.join(' > ')}`,
     );
+
+    const boundary = (mount.ancestors ?? []).find((ancestor) => jsxTagOf(ancestor) === 'ErrorBoundary');
+    assert.ok(boundary !== undefined, `${site.tag} 外面找不到 ErrorBoundary`);
+    assert.equal(
+      jsxAttrText(site.source, boundary, 'title'),
+      site.title,
+      '边界卡片上的标题（用户据此知道是哪块挂了）',
+    );
+
+    // 作用域最小化：边界里**恰好**只有那个 Suspense，Suspense 里**恰好**只有那一个懒组件。
+    // 一旦有人把边界挪到页面层（顺手包住侧栏、对话区……），这里的直接子元素就会多出别的组件。
+    assert.deepEqual(jsxChildTags(boundary), ['Suspense'], `${site.condition} 的边界里不许再包别的东西`);
+    const suspense = (boundary.children as AstNode[]).find((child) => jsxTagOf(child) === 'Suspense');
+    assert.deepEqual(jsxChildTags(suspense), [site.tag], `${site.condition} 的 Suspense 里应当只有 ${site.tag}`);
   }
 });
+
 
 const { ErrorBoundary } = await importWeb<{ ErrorBoundary: any }>('components/ErrorBoundary');
 
