@@ -3,11 +3,9 @@ import { AgentDoc, AssistantEntry, LiveDoc, configure } from '@earendil-works/pi
 import type { AgentChange, Conversation, ConversationId, Cursor, EntryRecord, Extension, Tx } from '@earendil-works/pi-durable';
 import type { Harness } from '@earendil-works/pi-durable';
 import type { DatabaseSync } from 'node:sqlite';
-import { DEFAULTS, PATHS } from '../config.js';
 import { createLogger } from '../log.js';
 import type { DomainStore } from '../domain/store.js';
 import { resolvePluginIds } from '../domain/plugins.js';
-import { resolveSettings } from '../domain/settings.js';
 import type { PluginMeta } from '../domain/plugins.js';
 import type { MemoryStore } from '../memory/store.js';
 import type { BotConfig, ModelRef, ThinkingLevel, ThreadKind } from '../domain/types.js';
@@ -22,52 +20,26 @@ import {
   upsertThreadIndexRows,
 } from './thread-index.js';
 import { renderSkillIndex } from '../domain/skills-index.js';
-import { renderCapabilityPrompt, rigidBehaviorGuidelines } from './capabilities.js';
-import { loadEnvironments, type RemoteEnvironmentConfig } from '../domain/environments.js';
+import { loadEnvironments } from '../domain/environments.js';
 import { renderPrompt } from '../prompts/render.js';
 import { ROUTINE_WORKER_EXTENSION } from './routine-outcome.js';
 import { FallbackMarks, classifyModelFailure, fallbackNoteText } from './model-fallback.js';
 import { MODEL_ERROR_REASON } from './turn-limit.js';
+import {
+  buildAgentChange,
+  buildThreadInstructions,
+  renderRemoteEnvironmentsPrompt,
+  type PromptFacts,
+  type ThreadInstructionContext,
+} from './thread-instructions.js';
+
+export { renderRemoteEnvironmentsPrompt, type PromptFacts };
 
 const log = createLogger('threads');
 
 /** 翻多少页找「这个会话聊起来过没有」：一页 100 条，两页还全是失败的会话基本不存在。 */
 const ASSISTANT_SCAN_PAGES = 2;
 const ASSISTANT_SCAN_PAGE = 100;
-
-/** 提示词里描述「本机」时用真实平台，不要写死某个 OS：pi-bot 在 macOS / Linux 上都跑。 */
-function platformLabel(): string {
-  const map: Record<string, string> = { darwin: 'macOS', linux: 'Linux', win32: 'Windows' };
-  return map[process.platform] ?? process.platform;
-}
-
-export function renderRemoteEnvironmentsPrompt(environments: Record<string, RemoteEnvironmentConfig>): string {
-  const envList = Object.values(environments).filter((env) => env.enabled !== false);
-  if (envList.length === 0) return '';
-
-  const machineLines = envList.map((env) => {
-    // `desc` 的尾部空格仍由这里决定：有描述就是「描述 + 空格」，没有就是空串（md 里紧接 `(默认工作目录:`）。
-    const desc = env.description?.trim() ? `${env.description.trim()} ` : '';
-    return renderPrompt('kernel/remote-machine', { env: { id: env.id, name: env.name, desc, cwd: env.cwd } });
-  });
-
-  // 机器行由这里拼好再传入：渲染器不二次扫描，所以 env.lines 里的任何正文都是安全的。
-  return renderPrompt('kernel/remote-environments', {
-    host: { platform: platformLabel() },
-    env: { lines: machineLines.join('\n') },
-  });
-}
-
-/**
- * The prompt facts whose **sources change while the process runs** (P-c / T-j, D168): the peer list and the configured
- * remote machines. Frozen as the **rendered blocks**, so a re-render is a string copy.
- *
- * MCP 只剩「用到了再查」（P-d / D174）：服务器列表不再进提示词，MCP 工具全部 `deferred`，靠 `tool_search` 发现。
- */
-export interface PromptFacts {
-  readonly peers: string;
-  readonly remote: string;
-}
 
 export interface ThreadInit {
   botId: string;
@@ -266,7 +238,7 @@ export class ThreadService {
   /** The stored agent choices for one thread. */
   agentChangeFor(
     bot: BotConfig,
-    thread: { kind: ThreadKind; title: string; depth: number; taskId?: string },
+    thread: ThreadInstructionContext,
     /** Omitted at a freeze point, where the volatile facts are read live (see `liveFacts`). */
     facts: PromptFacts = this.liveFacts(bot),
     /** 真正要用的模型；缺省是 Bot 自己的主模型。只有备用模型（G-8）会传进来。 */
@@ -277,104 +249,38 @@ export class ThreadService {
     // §1.3): the cwd the tools run in and the "当前工作目录" line the model reads cannot disagree, because there is
     // only one lookup behind them. `workspace-rules` reads `input.agent.cwd`, so it follows the same value.
     const cwd = this.store.resolveCwd(bot);
-    // 所有 Bot 拿到同一套工具：派活/改口/中止对每个 Bot 都一样。
-    return {
-      model,
-      // 思考档按**真正要用的那个模型**重钳（G-8）：备用模型的上限比主模型低时（比如只到 `medium`），
-      // 写进 `pi.agent` 的必须是钳过的值，不是 `bot.yaml` 里那个主模型才支持的档。
-      thinkingLevel: this.effectiveThinkingLevel(bot, model),
+    return buildAgentChange({
+      bot,
+      thread,
       extensions,
       cwd,
-      maxTurns: this.maxTurnsFor(bot),
-      instructions: this.instructionsFor(bot, thread, extensions, cwd, facts),
-    };
+      facts,
+      model,
+      supportedThinkingLevels: this.supportedThinkingLevels,
+      clampThinkingLevel: this.clampThinkingLevel,
+    });
   }
 
-  /**
-   * The thinking level that actually reaches the model.
-   *
-   * A bot with no explicit level used to get a hard-coded `medium`, which models without a `medium` mapping
-   * silently dropped. Now it gets the **middle** of what that model supports (so `medium` whenever it
-   * exists), and every value — stored or defaulted — is clamped, so the agent doc records what the model
-   * will really run at rather than what `bot.yaml` says.
-   */
-  private effectiveThinkingLevel(bot: BotConfig, ref: ModelRef | undefined): ThinkingLevel {
-    const levels = this.supportedThinkingLevels(ref);
-    const middle = levels[Math.floor((levels.length - 1) / 2)] ?? 'medium';
-    return this.clampThinkingLevel(ref, bot.thinkingLevel ?? middle);
-  }
-
-  /**
-   * Tool-round cap for a bot: `runtime.maxTurns` from the settings registry (global value with the bot's own
-   * override on top), falling back to the built-in default only when the stored value is unusable.
-   *
-   * Read on every call rather than cached: `resolveSettings` is a synchronous yaml read, and a saved change
-   * must apply on the next thread create/refresh without a restart. `agentChangeFor` runs only there, not
-   * per request, so the two small reads are cheap.
-   */
-  private maxTurnsFor(bot: BotConfig): number {
-    const resolved = Number(resolveSettings(bot.id).values['runtime.maxTurns']);
-    return Number.isFinite(resolved) && resolved > 0 ? Math.floor(resolved) : DEFAULTS.maxTurns;
-  }
-
-  /** Everything the prompt needs beyond SOUL and memory: who you are and who your peers are. */
   /**
    * Prompt facts: who this bot is, who else exists, where it works, and what this thread is. Identity and
    * tone come from SOUL. Every bot is a peer of every other bot (see DECISIONS D21/D22).
    */
   instructionsFor(
     bot: BotConfig,
-    thread: { kind: ThreadKind; title: string; depth: number; taskId?: string },
+    thread: ThreadInstructionContext,
     extensions?: readonly Extension[],
     /** The cwd already resolved for this same change; recomputed only when a caller has none. */
     cwd?: string,
     /** The frozen prompt facts; read live only when a caller has none (a freeze point). */
     facts: PromptFacts = this.liveFacts(bot),
   ): string {
-    const exts = extensions ?? this.extensionsForThread(bot, thread);
-    const workspace = cwd ?? this.store.resolveCwd(bot);
-    const lines = [
-      renderPrompt('kernel/identity', { bot: { name: bot.name, id: bot.id } }),
-    ];
-    if (facts.peers) lines.push(facts.peers);
-    lines.push(renderPrompt('kernel/cwd', { paths: { cwd: workspace } }));
-    if (thread.kind === 'task') {
-      // 三种会话的固定句各一份 md（T-d §1.1 #11–#13）；分支留在这里，不搬进模板的 `{{#if}}`。
-      // `thread.taskId` 缺省仍在这里写成 `'?'` 再传入（md 里不靠缺变量变空）。
-      const threadVars = { thread: { taskId: thread.taskId ?? '?', title: thread.title, depth: thread.depth } };
-      if (thread.taskId?.startsWith('sched:')) {
-        // 汇报约定（D220）在 md 里：只做短巡检，用 `routine_complete` 结构化收尾，不靠正文表达“没事”。
-        lines.push(renderPrompt('thread/routine', threadVars));
-      } else if (thread.taskId?.startsWith('sa')) {
-        lines.push(renderPrompt('thread/subagent', threadVars));
-      } else {
-        lines.push(renderPrompt('thread/task', threadVars));
-      }
-    } else if (thread.kind === 'dm') {
-      // 固定句在 prompts/thread/dm.md（T-d）：改措辞只动 md，这里的结构是「哪些段会出现」。
-      // 近期工单摘要不再拼进这里（D134 / D168）：它随工单状态变，每轮重算就把整段 system 改写一遍，前缀缓存失效。
-      // 模型问「最近干了什么」时自己调 list_tasks / get_task —— dm.md 里那句就是这条按需路径的入口。
-      lines.push(renderPrompt('thread/dm'));
-    }
-    const capabilityPrompt = renderCapabilityPrompt(exts);
-    if (capabilityPrompt) {
-      lines.push(capabilityPrompt);
-      lines.push(rigidBehaviorGuidelines(PATHS.data));
-    }
-    // Only shown when the tool is actually registered: a bot without `bot-comm` must not be told to use it.
-    if (exts.some((ext) => (ext.tools ?? []).some((tool) => tool?.name === 'send_file'))) {
-      lines.push(renderPrompt('kernel/send-file'));
-    }
-
-    if (facts.remote) {
-      lines.push(facts.remote);
-    }
-
-    // MCP 段已删（P-d / D174）：MCP 工具全部 `deferred`，用 `tool_search` 发现；那段冻结文本会过时。
-
-    // 沟通风格：默认建议，写在这里而不是每个前台文案里，Bot 才能自己说出「收到了什么任务、在做什么」。
-    lines.push(renderPrompt('kernel/conversation'));
-    return lines.join('\n');
+    return buildThreadInstructions({
+      bot,
+      thread,
+      extensions: extensions ?? this.extensionsForThread(bot, thread),
+      cwd: cwd ?? this.store.resolveCwd(bot),
+      facts,
+    });
   }
 
   /** Write the thread identity (and freeze the memory snapshot) in the caller's commit. */
@@ -771,7 +677,7 @@ export class ThreadService {
         const bot = this.store.getBot(entry.botId);
         if (!bot) continue;
         doc.botId = bot.id;
-            doc.kind = entry.kind;
+        doc.kind = entry.kind;
         doc.taskId = entry.taskId ?? '';
         doc.title = entry.title || bot.name;
         doc.depth = entry.depth ?? 0;

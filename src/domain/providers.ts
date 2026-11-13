@@ -14,6 +14,7 @@ import type {
   ProviderSummary,
   ProviderSummaryModel,
 } from '../contracts/providers.js';
+import { executeProviderGet, resolveProviderModelsRequest } from './provider-probe.js';
 
 export type {
   FetchedModel,
@@ -398,6 +399,18 @@ export function deleteProvider(providerId: string, customPath?: string): boolean
   return true;
 }
 
+function buildProbeTarget(
+  providerId: string,
+  draft?: Pick<ProviderProbeInput, 'api' | 'baseUrl' | 'apiKey' | 'headers'>,
+  customPath?: string,
+) {
+  const data = readModelsJson(customPath);
+  const saved = (providerId ? data.providers?.[providerId] || {} : {}) as Record<string, unknown>;
+  const savedApiKey = typeof saved.apiKey === 'string' ? saved.apiKey : undefined;
+  const savedMask = maskApiKey(savedApiKey).apiKeyMask;
+  return resolveProviderModelsRequest({ providerId, saved, savedMask, draft });
+}
+
 /**
  * Lightweight connectivity probe for a provider.
  * Does not modify any configuration files.
@@ -407,29 +420,8 @@ export async function probeProvider(
   draft?: ProviderProbeInput,
   customPath?: string,
 ): Promise<ProbeResult> {
-  const data = readModelsJson(customPath);
-  const saved = (data.providers?.[providerId] || {}) as Record<string, unknown>;
-
-  const savedApiKey = typeof saved.apiKey === 'string' ? saved.apiKey : undefined;
-  const savedMask = maskApiKey(savedApiKey).apiKeyMask;
-
-  let apiKey: string | undefined = savedApiKey;
-  if (draft?.apiKey && draft.apiKey !== savedMask) {
-    apiKey = draft.apiKey;
-  }
-
-  let resolvedKey = apiKey;
-  if (resolvedKey?.startsWith('$')) {
-    const envVar = resolvedKey.slice(1);
-    resolvedKey = process.env[envVar] || '';
-  }
-
-  const api = draft?.api || (typeof saved.api === 'string' ? saved.api : 'openai-completions');
-  const baseUrl =
-    (draft?.baseUrl || (typeof saved.baseUrl === 'string' ? saved.baseUrl : '')) ||
-    defaultBaseUrl(providerId);
-
-  if (!baseUrl) {
+  const request = buildProbeTarget(providerId, draft, customPath);
+  if (!request) {
     return {
       ok: false,
       status: 400,
@@ -437,77 +429,15 @@ export async function probeProvider(
     };
   }
 
-  const cleanBase = baseUrl.trim().replace(/\/+$/, '');
-  const customHeaders: Record<string, string> = {
-    ...((saved.headers && typeof saved.headers === 'object' ? saved.headers : {}) as Record<string, string>),
-    ...(draft?.headers || {}),
-  };
-
-  let probeUrl: string;
-  const requestHeaders: Record<string, string> = { ...customHeaders };
-
-  if (api === 'anthropic-messages') {
-    probeUrl = `${cleanBase}/v1/models`;
-    if (resolvedKey) requestHeaders['x-api-key'] = resolvedKey;
-    requestHeaders['anthropic-version'] = '2023-06-01';
-  } else if (api === 'google-generative-ai') {
-    probeUrl = `${cleanBase}/v1beta/models${resolvedKey ? `?key=${encodeURIComponent(resolvedKey)}` : ''}`;
-  } else {
-    // OpenAI completions / responses / default
-    probeUrl = cleanBase.endsWith('/models') ? cleanBase : `${cleanBase}/models`;
-    if (resolvedKey) {
-      requestHeaders['authorization'] = `Bearer ${resolvedKey}`;
-    }
+  const outcome = await executeProviderGet(request, {
+    timeoutMs: 5000,
+    timeoutMessage: '探测请求超时（5 秒）',
+    httpErrorFallback: '请求失败',
+  });
+  if (!outcome.ok) {
+    return outcome;
   }
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error('探测请求超时（5 秒）')), 5000);
-
-  try {
-    const res = await fetch(probeUrl, {
-      method: 'GET',
-      headers: requestHeaders,
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-
-    if (res.ok) {
-      return { ok: true, status: res.status };
-    }
-    const text = await res.text().catch(() => '');
-    const snippet = text.slice(0, 200).trim();
-    return {
-      ok: false,
-      status: res.status,
-      error: `HTTP ${res.status}: ${res.statusText || snippet || '请求失败'}`,
-    };
-  } catch (err: any) {
-    clearTimeout(timer);
-    return {
-      ok: false,
-      status: 0,
-      error: err?.message || String(err),
-    };
-  }
-}
-
-function defaultBaseUrl(providerId: string): string {
-  switch (providerId) {
-    case 'openai':
-      return 'https://api.openai.com/v1';
-    case 'anthropic':
-      return 'https://api.anthropic.com';
-    case 'deepseek':
-      return 'https://api.deepseek.com';
-    case 'groq':
-      return 'https://api.groq.com/openai/v1';
-    case 'openrouter':
-      return 'https://openrouter.ai/api/v1';
-    case 'mistral':
-      return 'https://api.mistral.ai/v1';
-    default:
-      return '';
-  }
+  return { ok: true, status: outcome.res.status };
 }
 
 export function extractModelsFromResponse(raw: unknown): FetchedModel[] {
@@ -597,96 +527,37 @@ export async function fetchProviderModels(
   customPath?: string,
 ): Promise<FetchModelsResult> {
   const providerId = input.providerId || '';
-  const data = readModelsJson(customPath);
-  const saved = (providerId ? data.providers?.[providerId] || {} : {}) as Record<string, unknown>;
-
-  const savedApiKey = typeof saved.apiKey === 'string' ? saved.apiKey : undefined;
-  const savedMask = maskApiKey(savedApiKey).apiKeyMask;
-
-  let apiKey: string | undefined = savedApiKey;
-  if (input.apiKey && input.apiKey !== savedMask) {
-    apiKey = input.apiKey;
-  }
-
-  let resolvedKey = apiKey;
-  if (resolvedKey?.startsWith('$')) {
-    const envVar = resolvedKey.slice(1);
-    resolvedKey = process.env[envVar] || '';
-  }
-
-  const api = input.api || (typeof saved.api === 'string' ? saved.api : 'openai-completions');
-  const baseUrl =
-    (input.baseUrl || (typeof saved.baseUrl === 'string' ? saved.baseUrl : '')) ||
-    defaultBaseUrl(providerId);
-
-  if (!baseUrl) {
+  const request = buildProbeTarget(providerId, input, customPath);
+  if (!request) {
     return {
       ok: false,
-      error: `未配置 baseUrl，无法请求模型列表`,
+      error: '未配置 baseUrl，无法请求模型列表',
     };
   }
 
-  const cleanBase = baseUrl.trim().replace(/\/+$/, '');
-  const customHeaders: Record<string, string> = {
-    ...((saved.headers && typeof saved.headers === 'object' ? saved.headers : {}) as Record<string, string>),
-    ...(input.headers || {}),
+  const outcome = await executeProviderGet(request, {
+    timeoutMs: 10000,
+    timeoutMessage: '请求超时（10 秒）',
+    httpErrorFallback: '拉取模型列表失败',
+  });
+  if (!outcome.ok) {
+    return {
+      ok: false,
+      error: outcome.error,
+    };
+  }
+
+  const json = await outcome.res.json().catch(() => null);
+  if (!json) {
+    return {
+      ok: false,
+      error: '上游接口未返回有效的 JSON 数据',
+    };
+  }
+
+  const models = extractModelsFromResponse(json);
+  return {
+    ok: true,
+    models,
   };
-
-  let url: string;
-  const requestHeaders: Record<string, string> = { ...customHeaders };
-
-  if (api === 'anthropic-messages') {
-    url = `${cleanBase}/v1/models`;
-    if (resolvedKey) requestHeaders['x-api-key'] = resolvedKey;
-    requestHeaders['anthropic-version'] = '2023-06-01';
-  } else if (api === 'google-generative-ai') {
-    url = `${cleanBase}/v1beta/models${resolvedKey ? `?key=${encodeURIComponent(resolvedKey)}` : ''}`;
-  } else {
-    // OpenAI completions / responses / default
-    url = cleanBase.endsWith('/models') ? cleanBase : `${cleanBase}/models`;
-    if (resolvedKey) {
-      requestHeaders['authorization'] = `Bearer ${resolvedKey}`;
-    }
-  }
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error('请求超时（10 秒）')), 10000);
-
-  try {
-    const res = await fetch(url, {
-      method: 'GET',
-      headers: requestHeaders,
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-
-    if (!res.ok) {
-      const text = await res.text().catch(() => '');
-      const snippet = text.slice(0, 200).trim();
-      return {
-        ok: false,
-        error: `HTTP ${res.status}: ${res.statusText || snippet || '拉取模型列表失败'}`,
-      };
-    }
-
-    const json = await res.json().catch(() => null);
-    if (!json) {
-      return {
-        ok: false,
-        error: '上游接口未返回有效的 JSON 数据',
-      };
-    }
-
-    const models = extractModelsFromResponse(json);
-    return {
-      ok: true,
-      models,
-    };
-  } catch (err: any) {
-    clearTimeout(timer);
-    return {
-      ok: false,
-      error: err?.message || String(err),
-    };
-  }
 }
