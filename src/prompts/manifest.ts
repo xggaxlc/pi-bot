@@ -46,14 +46,14 @@ export const PROMPT_NAMES: readonly string[] = [
   'events/user-prefix',
   // 提交 6：subagent.ts 的分身 spec 与回执（§1.3 #24 / #26）
   'events/subagent-empty',
-  'events/subagent-footer',
   'events/subagent-header-completed',
   'events/subagent-header-failed',
   'events/subagent-header-timeout',
   'events/subagent-spec',
   // 提交 7：assignment.ts 的工单 spec 与回执（§1.3 #25 / #27）
   'events/task-empty',
-  'events/task-footer',
+  // P1 / D228：任务、分身、批量回执共用一个页脚（原 task-footer / subagent-footer 两种说法）
+  'events/receipt-footer',
   'events/task-header-completed',
   'events/task-header-failed',
   'events/task-header-timeout',

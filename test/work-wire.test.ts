@@ -41,7 +41,7 @@ const provider = http.createServer((req, res) => {
       res.on('close', () => held.delete(res));
       return;
     }
-    const isWake = body.includes('[定时任务');
+    const isWake = /(?<!`)\[定时任务/.test(body);
     const reply = isWake ? '好的，我看过了。' : 'WIRE-DONE 结论：一切正常。';
     if (res.destroyed || res.writableEnded) return;
     res.writeHead(200, { 'content-type': 'text/event-stream' });

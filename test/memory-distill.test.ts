@@ -68,7 +68,7 @@ function isDelegatorReceiptTurn(payload: ChatRequestPayload): boolean {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const m = messages[i]!;
     if (m.role === 'user') {
-      return textOfPayloadContent(m.content).includes('请据此向用户汇报或决定下一步');
+      return textOfPayloadContent(m.content).includes('请据此向用户汇报，或决定下一步');
     }
   }
   return false;

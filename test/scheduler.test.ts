@@ -39,7 +39,8 @@ const provider = http.createServer((req, res) => {
       res.end();
     };
 
-    const isDmReport = bodyText.includes('[定时任务');
+    // 系统提示的 kernel/conversation.md 里有 `[定时任务…]` 的说明（反引号包着），只认消息开头那种。
+    const isDmReport = /(?<!`)\[定时任务/.test(bodyText);
 
     if (requestMode === 'fail_worker' && !isDmReport) {
       res.writeHead(400, { 'content-type': 'application/json' });
@@ -619,7 +620,7 @@ test('empty result on success: the run is recorded but nothing is delivered to t
   // recover late and would pollute a global count.
   const newPrompts = seenPrompts
     .slice(promptsBefore)
-    .filter((body) => body.includes('[定时任务') && body.includes(schedule.id));
+    .filter((body) => /(?<!`)\[定时任务/.test(body) && body.includes(schedule.id));
   assert.deepEqual(newPrompts, [], 'a silent run must not wake the bot (no dm notification prompt was built)');
 });
 
@@ -688,12 +689,13 @@ test('the run prompt teaches routine_complete instead of a text marker', async (
     'prompt audit run settles',
   );
 
+  // D228：巡检 / 执行与 routine_complete 的规则在 system（thread/routine.md），事件只带任务内容；整份请求体都算。
   const execPrompt = seenPrompts.find((body) => body.includes('定时任务触发'));
   assert.ok(execPrompt, 'the run prompt reaches the provider');
   assert.match(execPrompt!, /routine_complete/, 'the model is told to end with routine_complete');
   assert.match(execPrompt!, /notify: false/);
-  assert.match(execPrompt!, /\*\*巡检类\*\*.*只做简短的检查和汇报，不在这里做耗时的修复/, 'inspection routines only inspect and report');
-  assert.match(execPrompt!, /\*\*执行类\*\*.*在这一轮把它做完/, 'execution routines finish the work in this run (D227)');
+  assert.match(execPrompt!, /巡检类（检查、监控、看有没有问题）：只做简短的检查和汇报，不在这里做耗时的修复/, 'inspection routines only inspect and report');
+  assert.match(execPrompt!, /执行类.*：在这一轮做完/, 'execution routines finish the work in this run (D227)');
   assert.match(execPrompt!, /两类都不开分身、不派任务给别的 Bot/, 'the anti-overlap rule holds for both kinds');
   assert.doesNotMatch(execPrompt!, /\[SILENT\]/, 'the retired marker is not taught anywhere');
   assert.doesNotMatch(execPrompt!, /给出清晰、完整的结果摘要/, 'the old "always summarise" instruction is gone');

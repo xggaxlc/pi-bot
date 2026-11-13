@@ -381,7 +381,7 @@ test('E. 窗口里只有 1 条：原 id、原形状（有 taskId），不是批'
   const data = only!.input.entry.data as { taskId?: string; batch?: unknown };
   assert.equal(data.taskId, 'solo', '单条形状与今天一样');
   assert.equal(data.batch, undefined, '不许套批外壳');
-  assert.match(only!.input.content, /请据此向用户汇报或决定下一步/);
+  assert.match(only!.input.content, /请据此向用户汇报，或决定下一步/);
 
   // 分身的单条用 `subagent-report:<id>`，不带轮次。
   const db2 = freshDb();

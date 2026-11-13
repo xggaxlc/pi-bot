@@ -616,7 +616,7 @@ async function reportWorkOrder(
       {
         type: 'input',
         // 拼接仍是 `${header}\n\n${body}\n\n${footer}`；页脚是「汇报」，不是分身的「汇总」。
-        content: `${header}\n\n${body}\n\n${renderPrompt('events/task-footer')}`,
+        content: `${header}\n\n${body}\n\n${renderPrompt('events/receipt-footer')}`,
         whenBusy: 'followUp',
         requestId: reportRequestId(input.taskId, round),
         entry: {

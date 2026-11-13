@@ -14,6 +14,7 @@ import { conversationIdOf, conversationKey } from '../runtime/ids.js';
 import type { ModelManager } from '../runtime/models.js';
 import { resolveMemoryConfig } from './config.js';
 import type { MemoryDb } from './db.js';
+import { CAPACITY_REPLACE_ONLY_PCT } from '../contracts/memory.js';
 import { CAPACITY_REPLACE_ONLY_RATIO, entryMeta, extractTopicsSection } from './store.js';
 import type { MemoryStore, MemoryView } from './store.js';
 
@@ -53,7 +54,7 @@ const NON_SUBSTANTIVE_TOOLS = new Set([
 ]);
 
 // 固定句在 `prompts/memory/distill-system.md`（T-d §1.3 #32）；逐字搬运，措辞不改。
-const DISTILL_SYSTEM_PROMPT = renderPrompt('memory/distill-system');
+const DISTILL_SYSTEM_PROMPT = renderPrompt('memory/distill-system', { memory: { replaceOnlyPct: CAPACITY_REPLACE_ONLY_PCT } });
 // 固定句在 `prompts/memory/distill-dm-system.md`（提示词抽离收尾）；逐字搬运，措辞不改。
 const DM_DISTILL_SYSTEM_PROMPT = renderPrompt('memory/distill-dm-system');
 
@@ -351,7 +352,7 @@ export function buildDistillMessages(input: {
       ? input.memoryView.topics.map((name) => `- ${name}`).join('\n')
       : '（当前尚无主题文件）';
 
-  const memoryNumbers = { used: input.memoryView.used, limit, pct };
+  const memoryNumbers = { used: input.memoryView.used, limit, pct, replaceOnlyPct: CAPACITY_REPLACE_ONLY_PCT };
   const capacityNotice = nearCap
     ? renderPrompt('memory/distill-capacity-near', { memory: memoryNumbers })
     : renderPrompt('memory/distill-capacity-normal', { memory: memoryNumbers });
@@ -389,7 +390,11 @@ export function buildDmDistillMessages(input: {
   window: readonly { role: 'user' | 'assistant'; text: string }[];
   now: number;
 }): Message[] {
-  const memoryNumbers = { used: input.memoryView.used, limit: input.memoryView.limit };
+  const memoryNumbers = {
+    used: input.memoryView.used,
+    limit: input.memoryView.limit,
+    replaceOnlyPct: CAPACITY_REPLACE_ONLY_PCT,
+  };
   // 固定句在 `prompts/memory/distill-dm-user.md`；条目与正文窗口在这里拼好再代入。
   const userPrompt = renderPrompt('memory/distill-dm-user', {
     bot: { name: input.botName },

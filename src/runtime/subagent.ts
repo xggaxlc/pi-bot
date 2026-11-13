@@ -357,7 +357,7 @@ export function createSubagentTask(services: PluginServices) {
             {
               type: 'input',
               // 拼接仍是 `${header}\n\n${body}\n\n${footer}`（§1.3 #26）。
-              content: `${header}\n\n${body}\n\n${renderPrompt('events/subagent-footer')}`,
+              content: `${header}\n\n${body}\n\n${renderPrompt('events/receipt-footer')}`,
               whenBusy: 'followUp',
               requestId: subagentReportRequestId(task.input.runId),
               entry: {

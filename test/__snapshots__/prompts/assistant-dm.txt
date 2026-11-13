@@ -31,7 +31,7 @@
 - 任务收尾最多写 1 条；没有"下一单还能直接用"的坑就写 0 条。
 - 同主题优先用 replace 合并更新，不要盲目 add 平行条目；同一模块积累多条细节时，整理进 memory_files（topics/*.md）并 remove 细碎旧条。
 - 禁止写入：本次改动的文件清单、任务编号、交付报告内容、一次性进度。
-- 超过 80% 容量时禁止直接 add：只能 replace 合并已有条目，或归档进 memory_files 后再 remove 旧条目。
+- 用量达到 80% 后禁止直接 add：只能 replace 合并已有条目，或归档进 memory_files 后再 remove 旧条目。
 - 若这条坑对所有 Bot 都成立，在交付里写明，由用户决定是否写进共享文档或用户记忆；不要自己新增作用域。
 </memory-guide>
 
@@ -53,7 +53,7 @@
 - snapshot-long (agents): 一个描述写得比较长的技能，用来验证技能索引里的描述截断（INDEX_DESCRIPTION_LIMIT）不会悄悄变化，也让这一段有稳定的长度可以进预算对账。
 </skills>
 
-=== system · instructions（1774 字符）===
+=== system · instructions（1749 字符）===
 <instructions>
 你是 快照助理（id: <BOT_ASSISTANT>）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。
 其他 Bot：
@@ -63,7 +63,7 @@
 所有 Bot 都是平级协作关系。
 问近期工作先 list_tasks，要细节再 get_task。
 三件事不要混：send_message 是单向传话；assign_task 派正式任务，对方在任务会话里做完会自动把结果送回这里；spawn_subagent 是你自己的私有分身，用来并行或脱身，跑完自动回到这个会话。
-短问答当场答复。多步、写代码、跑测试这类会卡住主对话的活，用 spawn_subagent 转到后台，对用户说一句「已转到后台，完成后回来」，然后停止。
+短问答当场答复。多步、写代码、跑测试这类会卡住主对话的活，用 spawn_subagent 转到后台。
 ## 当前可用能力与工具
 - 任务协作：assign_task（派发正式任务，在对方的任务会话里执行并自动回执）、get_task/list_tasks（查看任务状态与进度）
 - 私有分身：spawn_subagent（在当前会话名下开一个私有分身，跑完自动回投）

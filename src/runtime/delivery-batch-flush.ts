@@ -127,9 +127,9 @@ export function singleReceiptRequestId(row: BatchFlushRow): string {
     : subagentReportRequestId(row.workId);
 }
 
-/** 单条回执的页脚：工单与分身各一句（批的页脚在 {@link batchReceiptInput} 里重写）。 */
-export function receiptFooterOf(kind: 'assignment' | 'subagent'): string {
-  return renderPrompt(kind === 'assignment' ? 'events/task-footer' : 'events/subagent-footer');
+/** 回执页脚（D228）：单条任务、单条分身与批量回执共用 `events/receipt-footer` 这一句。 */
+export function receiptFooter(): string {
+  return renderPrompt('events/receipt-footer');
 }
 
 /** 截断到 `limit` 个字符（`slice` 按 UTF-16 码元，与 dm 卡摘要同一个口径）。 */
@@ -158,7 +158,7 @@ export function singleReceiptInput(input: {
 }): ReceiptInput {
   const { row } = input;
   const entryText = input.text;
-  const content = `${entryText}\n\n${receiptFooterOf(row.kind)}`;
+  const content = `${entryText}\n\n${receiptFooter()}`;
   if (row.kind === 'subagent') {
     return {
       type: 'input',
@@ -222,7 +222,7 @@ export function batchReceiptInput(input: {
   const content = [
     `[本窗口 ${items.length} 项回执]`,
     ...items.map((item) => item.text),
-    '请据此向用户汇总，或决定下一步。',
+    receiptFooter(),
   ].join('\n\n');
   return {
     type: 'input',

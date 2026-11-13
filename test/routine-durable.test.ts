@@ -38,7 +38,7 @@ const provider = http.createServer((req, res) => {
   req.on('data', (chunk: Buffer) => chunks.push(chunk));
   req.on('end', () => {
     const bodyText = Buffer.concat(chunks).toString('utf8');
-    const reply = bodyText.includes('[定时任务') ? '好的，我看过了。' : '巡检结果：0 告警。';
+    const reply = /(?<!`)\[定时任务/.test(bodyText) ? '好的，我看过了。' : '巡检结果：0 告警。';
     const respond = () => {
       if (res.destroyed || res.writableEnded) return;
       res.writeHead(200, { 'content-type': 'text/event-stream' });
