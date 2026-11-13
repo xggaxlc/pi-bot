@@ -48,7 +48,14 @@ const isComponentType = (value: unknown): boolean =>
   typeof value === 'function' ||
   (typeof value === 'object' && value !== null && typeof (value as { $$typeof?: unknown }).$$typeof === 'symbol');
 
-const SOURCES = ['app/App.tsx', 'features/chat/ChatArea.tsx', 'features/sidebar/Sidebar.tsx', 'features/inspector/CapabilitiesSection.tsx'];
+const SOURCES = [
+  'app/App.tsx',
+  'features/chat/ChatArea.tsx',
+  'features/chat/area/ChatAreaModals.tsx',
+  'features/chat/area/QueuedMessagesPanel.tsx',
+  'features/sidebar/Sidebar.tsx',
+  'features/inspector/CapabilitiesSection.tsx',
+];
 
 function collectWiring(sourceFile: string): Wiring[] {
   const source = readWebSource(sourceFile);
@@ -77,7 +84,7 @@ test('懒加载接线：源码里能抓到的每一条 React.lazy 都指向真�
   }
 });
 
-test('懒加载接线：9 个要求的重弹窗一个都不少（设置 / Bot 编辑 / 记忆 / 定时表单 / 工作详情 …）', () => {
+test('懒加载接线：重弹窗与工作台面板一个都不少（设置 / Bot 编辑 / 记忆 / 定时表单 / 工作台 / 全部停止 …）', () => {
   const modules = new Set(allWiring.map((wiring) => wiring.module));
   for (const required of [
     'features/settings/SettingsModal',
@@ -89,6 +96,8 @@ test('懒加载接线：9 个要求的重弹窗一个都不少（设置 / Bot �
     'features/board/ScheduleRunsDialog',
     'features/chat/BotHandoffDialog',
     'features/sidebar/TopicHistoryDialog',
+    'features/board/RightTaskPanel',
+    'features/chat/StopAllDialog',
   ]) {
     assert.ok(modules.has(required), `${required} 应当走 React.lazy（否则它整个进了首屏）`);
   }
@@ -99,6 +108,8 @@ test('懒加载是真的延后：这些模块没有任何一处被静态 import�
   const files = [
     'app/App.tsx',
     'features/chat/ChatArea.tsx',
+    'features/chat/area/ChatAreaModals.tsx',
+    'features/chat/area/QueuedMessagesPanel.tsx',
     'features/inspector/CapabilitiesSection.tsx',
     'features/chat/ChatMessageList.tsx',
     'features/sidebar/Sidebar.tsx',
@@ -116,6 +127,7 @@ test('懒加载是真的延后：这些模块没有任何一处被静态 import�
 test('懒弹窗只在 open 时挂载（否则 React.lazy 的 chunk 一进页面就被拉下来）', () => {
   const app = readWebSource('app/App.tsx');
   const chatArea = readWebSource('features/chat/ChatArea.tsx');
+  const chatAreaModals = readWebSource('features/chat/area/ChatAreaModals.tsx');
   const capabilities = readWebSource('features/inspector/CapabilitiesSection.tsx');
 
   // 每个挂载点都必须写成 `{cond ? (<Suspense …>…) : null}`，并且包了 Suspense + 骨架。
@@ -124,10 +136,12 @@ test('懒弹窗只在 open 时挂载（否则 React.lazy 的 chunk 一进页面�
     [app, 'editingBot'],
     [app, 'createBotOpen'],
     [app, 'cloningBot'],
-    [chatArea, 'handoffOpen'],
-    [chatArea, 'openTopic'],
-    [chatArea, 'scheduleModalOpen'],
-    [chatArea, 'runsDialogSchedule'],
+    [chatArea, 'rightPanelOpen'],
+    [chatAreaModals, 'handoffOpen'],
+    [chatAreaModals, 'openTopic'],
+    [chatAreaModals, 'scheduleModalOpen'],
+    [chatAreaModals, 'runsDialogSchedule'],
+    [chatAreaModals, 'stopAllDialogOpen'],
     [capabilities, 'memoryModalOpen'],
   ];
   for (const [source, condition] of sites) {
@@ -136,15 +150,26 @@ test('懒弹窗只在 open 时挂载（否则 React.lazy 的 chunk 一进页面�
   }
   // 骨架不能省：白屏是“不能白屏”那条验收的直接对照。
   assert.match(app, /fallback=\{<ModalSkeleton/, 'App 的懒弹窗都要有 ModalSkeleton 兜底');
-  assert.match(chatArea, /fallback=\{<ModalSkeleton/);
+  assert.match(chatArea, /fallback=\{<InspectorSkeleton/, 'ChatArea 的工作台面板要有 InspectorSkeleton 兜底');
+  assert.match(chatAreaModals, /fallback=\{<ModalSkeleton/, 'ChatAreaModals 的懒弹窗都要有 ModalSkeleton 兜底');
   assert.match(capabilities, /fallback=\{<ModalSkeleton/);
 });
 
-test('Suspense 骨架组件本身可渲染（纯静态、不依赖 Radix）', () => {
-  // 只断言文件在、导出了组件：真正渲染它需要 react-dom/server，那一层由 web-render* 的基座覆盖。
-  const source = readWebSource('ui/ModalSkeleton.tsx');
-  assert.match(source, /export const ModalSkeleton/);
-  assert.doesNotMatch(source, /@radix-ui/, '骨架不要引入 Radix：chunk 还没到时它必须能立刻渲染');
+test('Suspense 骨架组件本身可渲染（纯静态、不依赖 Radix）', async () => {
+  const modalSkeleton = readWebSource('ui/ModalSkeleton.tsx');
+  assert.match(modalSkeleton, /export const ModalSkeleton/);
+  assert.doesNotMatch(modalSkeleton, /@radix-ui/, '骨架不要引入 Radix：chunk 还没到时它必须能立刻渲染');
+
+  const inspectorSkeleton = readWebSource('ui/InspectorSkeleton.tsx');
+  assert.match(inspectorSkeleton, /export const InspectorSkeleton/);
+  assert.doesNotMatch(inspectorSkeleton, /@radix-ui/, '工作台骨架不要引入 Radix');
+
+  const { ModalSkeleton } = await importWeb<Record<string, unknown>>('ui/ModalSkeleton');
+  const { InspectorSkeleton } = await importWeb<Record<string, unknown>>('ui/InspectorSkeleton');
+  const modalHtml = await renderUi(h(ModalSkeleton as any, { label: '加载中…' }));
+  assert.ok(modalHtml.includes('role="status"') && modalHtml.includes('加载中…'));
+  const inspectorHtml = await renderUi(h(InspectorSkeleton as any));
+  assert.ok(inspectorHtml.includes('role="status"') && inspectorHtml.includes('正在加载工作台…'));
 });
 
 test('构建配置里 manualChunks 与 manifest 都在位（预算脚本靠 manifest 认入口）', () => {
@@ -341,6 +366,21 @@ const MODAL_CASES: ModalCase[] = [
     exportName: 'ExportBotDialog',
     props: { open: true, onOpenChange: noop, bot: BOT },
     landmarks: ['导出智能体「ALPHA」', '不含密钥'],
+  },
+  {
+    // Phase 2 首屏瘦身：右侧工作台面板按需懒加载。
+    module: 'features/board/RightTaskPanel',
+    exportName: 'RightTaskPanel',
+    dialog: false,
+    props: { open: true, onClose: noop, tasks: [], allBots: [BOT], activeBot: BOT, onSelectTask: noop },
+    landmarks: ['工作台', '后台任务 · 协作 · 定时 · 运行状态'],
+  },
+  {
+    // Phase 2 首屏瘦身：「全部停止」确认弹窗按需懒加载。
+    module: 'features/chat/StopAllDialog',
+    exportName: 'StopAllDialog',
+    props: { open: true, onOpenChange: noop, botId: BOT.id, botName: BOT.name, conversationId: 'conv-1', preview: null },
+    landmarks: ['全部工作？', '停掉这个 Bot 发起的全部工作'],
   },
 ];
 

@@ -1,0 +1,335 @@
+import type {
+  BoardTask,
+  BotConfig,
+  ScheduledTask,
+  ThreadAttachment,
+  ThreadEntry,
+} from '../../../types';
+import type { DecisionAnswerInput } from '../../../lib/decisionAnswer';
+import type { WorkCardLayout, WorkCardView } from '../../../lib/workCard';
+import type { ScheduledReportStack, ScheduledReportStacks } from '../../../lib/scheduled-report-stack';
+import type { ProcessGroupLayout, ProcessGroupView } from '../../../lib/processGroup';
+import { collapsesIntoDispatchCard, isDispatchToolEntry } from '../../../lib/dispatchCollapse';
+import {
+  classifyBotMessage,
+  SUBAGENT_DONE_LEAD,
+  WORKER_ROUND_LEAD,
+  workerRoundOutcomeLabel,
+} from '../../../lib/botMessageKind';
+
+/** 一行在时间线上的渲染形态：除了 `entry` 本身，其它都是**按位置**算出来的。 */
+export interface ChatEntryRowModel {
+  entry: ThreadEntry;
+  /** React key：`entry.id`，没有 id 的旧数据退回下标。 */
+  rowKey: string;
+  /** 在 `shownEntries` 里的下标（旧数据的 key 兜底与时间戳回溯都按它）。 */
+  index: number;
+  /** 这一行画成的工作卡（`buildWorkCardLayout` 的锚点行才有）。 */
+  workCard?: WorkCardView;
+  /** 这一行画成的中间过程折叠组（`buildProcessGroupLayout` 的锚点行才有）。 */
+  processGroup?: ProcessGroupView;
+  /** 不画：已被工作卡覆盖，或者已经折进上一张定时汇报卡 / 过程组。 */
+  hidden: boolean;
+  /** 定时汇报叠（这一叠的头那一行才有）。 */
+  reportStack?: ScheduledReportStack;
+  /** 这条派单已经由**上一条**工具卡画了（只有没有 `taskId` 的旧数据会这样）。 */
+  collapsedIntoPrev: boolean;
+  /** 这一行显示的时间（`entry.ts` 为 0 时按时间线顺序回溯）。 */
+  displayTs: number;
+}
+
+export interface ChatEntryRowProps {
+  entry: ThreadEntry;
+  /** {@link chatEntryRowKey} 的结果：React key、展开态、折叠判定的键。 */
+  rowKey: string;
+  /** 这一行画成的工作卡（锚点行）。 */
+  workCard?: WorkCardView;
+  /** 这一行画成的中间过程折叠组（锚点行）。 */
+  processGroup?: ProcessGroupView;
+  /** 不画：被工作卡覆盖 / 折进上一张定时汇报卡 / 过程组。 */
+  hidden?: boolean;
+  /** 定时汇报叠（头那一行）。 */
+  reportStack?: ScheduledReportStack;
+  /** 派单已折进上一条（旧数据）。 */
+  collapsedIntoPrev?: boolean;
+  /** 这一行显示的时间（父组件按 {@link resolveEntryDisplayTs} 算好）。 */
+  displayTs?: number;
+  /** 看板上这一行的工单（`entry.taskId` 对上的那条，或旧数据从表头认出来的）。 */
+  task?: BoardTask;
+  /** 定时任务行对应的计划（只用它的时区）。 */
+  schedule?: ScheduledTask;
+
+  activeBot: BotConfig | null;
+  allBots: BotConfig[];
+  showThinking?: boolean;
+  showTools?: boolean;
+
+  /** 工作卡展开态（受控）。 */
+  workCardExpanded?: boolean;
+  /** 报告块 / 定时汇报卡展开态（受控）。 */
+  reportExpanded?: boolean;
+  /** 「继续」在飞 / 失败（D146）。 */
+  continuePending?: boolean;
+  continueError?: string;
+  /** 「停止这一条」在飞 / 失败（R-12）。 */
+  stopPending?: boolean;
+  stopError?: string;
+  /** 决定卡的在飞态与结果话（`progressId → …`）。 */
+  decisionPending?: Record<string, boolean>;
+  decisionNotices?: Record<string, string>;
+
+  // 全部由父组件 `useCallback` 固定：身份变了整表重画，memo 就白做。
+  onSelectBot: (botId: string) => void;
+  onSelectTask?: (task: BoardTask) => void;
+  onOpenHandoff?: (entry: ThreadEntry, targetBot?: BotConfig) => void;
+  onOpenRunsDialog?: (scheduleId: string, runId?: string | null) => void;
+  onOpenLightbox?: (options: { entryId?: string; images?: ThreadAttachment[]; index: number }) => void;
+  onOpenBotMessage?: (entry: ThreadEntry) => void;
+  onOpenCompaction?: (entry: ThreadEntry) => void;
+  onToggleReport: (rowKey: string) => void;
+  onToggleWorkCard: (taskId: string) => void;
+  onContinueWork: (taskId: string) => void;
+  /** 工作卡上的「停止这一条」（R-12）：只停这一项。不给就不画按钮。 */
+  onStopWork?: (taskId: string) => void;
+  onAnswerDecision: (workId: string, progressId: string, answer: DecisionAnswerInput) => void;
+}
+
+/** 行身份：`entry.id` + `entry.seq`（`types/index.ts` 的 `seq` 是排序键；两者一起才是「同一行」）。 */
+export function chatEntryRowKey(entry: ThreadEntry, index: number): string {
+  return entry.id ? `${entry.id}\u0000${entry.seq ?? ''}` : `idx-${index}`;
+}
+
+/** 旧数据没有时间（`ts <= 0`）：按时间线顺序先向前、再向后找最近一条有时间戳的。 */
+export function resolveEntryDisplayTs(entries: readonly ThreadEntry[], index: number): number {
+  const own = entries[index]?.ts ?? 0;
+  if (own > 0) return own;
+  for (let i = index - 1; i >= 0; i -= 1) {
+    const prev = entries[i];
+    if (prev?.ts && prev.ts > 0) return prev.ts;
+  }
+  for (let i = index + 1; i < entries.length; i += 1) {
+    const next = entries[i];
+    if (next?.ts && next.ts > 0) return next.ts;
+  }
+  return 0;
+}
+
+/**
+ * 把「这一屏画哪些行、每行画成什么」一次算完。
+ *
+ * 纯函数：同样的输入（`entries` / `shownEntries` / 两份布局）给出同样的行模型，且**没变的 entry 还是同一个
+ * 对象** —— 这是行 memo 能跳过重画的前提（测试里数「追加一条消息时几行会变」就是在数它）。
+ */
+export function buildChatEntryRows(params: {
+  /** 原始 entries：派单折叠要看**上一条**（补丁只改内容、不增删，下标与 `shownEntries` 一一对应）。 */
+  entries: readonly ThreadEntry[];
+  /** 盖过决定补丁之后的 entries（`applyDecisionPatches`）。 */
+  shownEntries: readonly ThreadEntry[];
+  workCards: WorkCardLayout;
+  reportStacks: ScheduledReportStacks;
+  processGroups?: ProcessGroupLayout;
+}): ChatEntryRowModel[] {
+  const { entries, shownEntries, workCards, reportStacks, processGroups } = params;
+  return shownEntries.map((entry, index) => {
+    const isTaskDispatch = entry.role === 'note' || isDispatchToolEntry(entry);
+    return {
+      entry,
+      rowKey: chatEntryRowKey(entry, index),
+      index,
+      workCard: workCards.anchors.get(index),
+      processGroup: processGroups?.anchors.get(index),
+      hidden:
+        workCards.hidden.has(index) ||
+        reportStacks.folded.has(index) ||
+        Boolean(processGroups?.hidden.has(index)),
+      reportStack: reportStacks.stacks.get(index),
+      // 折叠判定只对「可能是那张重复卡」的行跑（正文不动，仍是要不要画的规则，不在这里改）。
+      collapsedIntoPrev: isTaskDispatch && collapsesIntoDispatchCard(entry, entries[index - 1]),
+      displayTs: entry.ts && entry.ts > 0 ? entry.ts : resolveEntryDisplayTs(entries, index),
+    };
+  });
+}
+
+const KNOWN_TASK_STATUSES: BoardTask['status'][] = [
+  'queued',
+  'running',
+  'completed',
+  'failed',
+  'cancelled',
+  'timeout',
+];
+
+/** `work-progress` 的种类前缀（C1-d / D148）。没折进工作卡的进展用这一行展示，不弃数据。 */
+export const PROGRESS_LABEL: Record<string, string> = {
+  progress: '进展',
+  result: '结论',
+  blocked: '卡住了',
+  plan_change: '换了做法',
+  decision: '需要你决定',
+};
+
+export const asTaskStatus = (value?: string): BoardTask['status'] =>
+  KNOWN_TASK_STATUSES.includes(value as BoardTask['status'])
+    ? (value as BoardTask['status'])
+    : 'queued';
+
+export function describeBotMessage(
+  entry: ThreadEntry,
+  activeBotId?: string | null,
+  getBot?: (id?: string) => BotConfig | undefined,
+) {
+  const isOutgoing = Boolean(activeBotId && entry.from === activeBotId);
+  const peerId = isOutgoing ? entry.to : entry.from;
+  const kind = classifyBotMessage(entry);
+  const peerBot = getBot ? getBot(peerId) : undefined;
+  const peerName = peerBot?.name ?? peerId ?? '';
+
+  // A background-round wake-up is **self-addressed** (from = to = the executor) and it is not a message anyone sent:
+  // the platform is telling the bot that its own round ended. 「已发消息给 <自己>」 read as if someone had actively
+  // written to it, and named the same bot on both ends (D123). No peer, and the tail carries the round outcome.
+  if (kind === 'worker-round' || kind === 'subagent-done') {
+    const outcome = workerRoundOutcomeLabel(entry.roundStatus);
+    return {
+      kind,
+      isOutgoing: false,
+      peerBot: undefined,
+      peerName: '',
+      lead: kind === 'subagent-done' ? SUBAGENT_DONE_LEAD : WORKER_ROUND_LEAD,
+      tail: outcome ? ` · ${outcome}` : '',
+    };
+  }
+
+  if (kind === 'task-reply') {
+    return {
+      kind,
+      isOutgoing,
+      peerBot,
+      peerName,
+      lead: isOutgoing ? '已向' : '收到来自',
+      tail: isOutgoing ? '交付任务成果' : '的任务回执',
+    };
+  }
+
+  return {
+    kind,
+    isOutgoing,
+    peerBot,
+    peerName,
+    lead: isOutgoing ? '已发消息给' : '收到来自',
+    tail: isOutgoing ? '' : '的消息',
+  };
+}
+
+/**
+ * 校验消息条目是否应当在外层渲染消息行。
+ * 若无文本、无可见思考、无附件、无错误，则直接返回 false，彻底避免外层孤立渲染头像与时间戳。
+ *
+ * 判空只看拿到的文本（视图层已经洗过，W-w）—— 不再自己剥一遍前缀。前缀 / 附件引导语 / 旧版本追加的
+ * 「图片：xxx」行归 `src/runtime/live-view.ts` 的 `cleanUserMessageText`（入口在 `:755`）：它是**唯一**
+ * 一份展示侧的上下文裁切，前端在 W-w 里把自己那份删了（两份实现会漂，多剥一层会把真正文吃掉）。
+ */
+export function shouldRenderChatEntry(
+  entry: ThreadEntry,
+  options: { showThinking?: boolean } = {},
+): boolean {
+  const isUser = entry.role === 'user';
+  const isAssistantError = !isUser && Boolean(entry.error);
+  // 只有空白的正文不算正文（D220）：定时叫醒后主对话什么都没说时，不能留下一个空气泡。用户自己发的空白照旧。
+  const displayText = isUser ? entry.text ?? '' : (entry.text ?? '').trim();
+  const hasThinking = !isUser && Boolean(options.showThinking && entry.thinking);
+  const hasAttachments = Boolean(entry.attachments && entry.attachments.length > 0);
+  const hasError = isAssistantError;
+
+  return Boolean(displayText || hasThinking || hasAttachments || hasError);
+}
+
+/** 时间线的时钟：60 秒内「刚刚」，当天「今天 HH:mm」，更早「M月D日 HH:mm」。 */
+export function formatEntryTimestamp(ts: number): string {
+  if (!ts || ts <= 0) return '';
+  const date = new Date(ts);
+  const now = new Date();
+  const diffMs = now.getTime() - date.getTime();
+  // 只有真正 60 秒以内发出的消息才显示「刚刚」
+  if (diffMs >= 0 && diffMs < 60_000) return '刚刚';
+  const isToday =
+    date.getDate() === now.getDate() &&
+    date.getMonth() === now.getMonth() &&
+    date.getFullYear() === now.getFullYear();
+
+  const hours = date.getHours().toString().padStart(2, '0');
+  const minutes = date.getMinutes().toString().padStart(2, '0');
+
+  return isToday ? `今天 ${hours}:${minutes}` : `${date.getMonth() + 1}月${date.getDate()}日 ${hours}:${minutes}`;
+}
+
+/** 按 id 找 Bot（`allBots` 是十个量级的数组，不为一行建一张 Map）。 */
+export function findBot(allBots: readonly BotConfig[], id?: string): BotConfig | undefined {
+  if (!id) return undefined;
+  return allBots.find((bot) => bot.id === id);
+}
+
+/** 派单横幅指向谁：看板行优先，其次结构化字段 `to` / `from`。 */
+export function resolveHandoffTarget(
+  entry: ThreadEntry,
+  task: BoardTask | undefined,
+  allBots: readonly BotConfig[],
+): BotConfig | undefined {
+  for (const id of [task?.toBotId, entry.to, entry.from]) {
+    const bot = findBot(allBots, id);
+    if (bot) return bot;
+  }
+  return undefined;
+}
+
+/** `allBots` 的内容指纹（与 `components/MessageRenderer` 的 `botsSignature` 同一口径）。 */
+export function botsContentKey(allBots: readonly BotConfig[] | undefined): string {
+  if (!allBots?.length) return '';
+  return allBots.map((bot) => `${bot.id}\u0000${bot.name}`).join('\u0001');
+}
+
+/**
+ * 工作卡的「打开详情」：有看板行就开真工单；分身开它的记录；都没有时给弹窗一个 BoardTask 形状的占位
+ * （和旧 task-card 分支一样：只用来显示，不是数据源）。
+ */
+export function openWorkDetail(params: {
+  card: WorkCardView;
+  entry: ThreadEntry;
+  task?: BoardTask;
+  activeBot: BotConfig | null;
+  allBots: readonly BotConfig[];
+  onSelectTask?: (task: BoardTask) => void;
+  onOpenHandoff?: (entry: ThreadEntry, targetBot?: BotConfig) => void;
+}): void {
+  const { card, entry, task, activeBot, allBots, onSelectTask, onOpenHandoff } = params;
+  if (task) {
+    onSelectTask?.(task);
+    return;
+  }
+  const peerBot = card.peerBotId ? findBot(allBots, card.peerBotId) : undefined;
+  if (card.direction === 'subagent') {
+    onOpenHandoff?.(entry, peerBot);
+    return;
+  }
+  const activeBotId = activeBot?.id ?? '';
+  // 合成行只为了打开详情（这一项活在时间线上，看板里没有行）。状态**可能未知**：如实留空，别编一个——
+  // 详情面板 / 弹窗会按 id 自己取（D189）。
+  onSelectTask?.({
+    id: card.taskId,
+    title: card.title,
+    spec: '',
+    priority: 'normal',
+    status: card.status as BoardTask['status'],
+    fromBotId: card.direction === 'inbound' ? card.peerBotId ?? '' : activeBotId,
+    fromConversationId: entry.conversationId,
+    toBotId: card.direction === 'inbound' ? activeBotId : card.peerBotId ?? '',
+    conversationId: null,
+    runtimeTaskId: null,
+    depth: 0,
+    progress: '',
+    result: '',
+    error: '',
+    createdAt: entry.ts || Date.now(),
+    updatedAt: entry.ts || Date.now(),
+    completedAt: null,
+  });
+}
