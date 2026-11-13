@@ -227,6 +227,21 @@ test('route schemas validate invalid payloads while keeping pinned domain copy, 
   const patchBotBadThinking = await jsonReq(`/api/bots/${bot.id}`, 'PATCH', { thinkingLevel: 'bogus' });
   assert.equal(patchBotBadThinking.status, 400);
 
+  // 换模型：真实 DTO 是 `{provider, modelId}`（`ModelRef`，见 `src/contracts/bot.ts`、`bot.yaml`）。
+  // 回归点：这张 schema 曾把字段写成 `id`，于是 UI 每次换模型都被判 400（`ModelSelector` 发的是 modelId）。
+  const patchBotModel = await jsonReq(`/api/bots/${bot.id}`, 'PATCH', { model: { provider: 'pi-test', modelId: '1' } });
+  assert.equal(patchBotModel.status, 200);
+  const botAfterModel = (await (await app.request(`http://localhost/api/bots/${bot.id}`)).json()) as {
+    model?: { provider: string; modelId: string };
+  };
+  assert.deepEqual(botAfterModel.model, { provider: 'pi-test', modelId: '1' });
+
+  // 错的形状（`{provider, id}`）必须被拒，不能静默写进 `bot.yaml`
+  const patchBotModelWrongShape = await jsonReq(`/api/bots/${bot.id}`, 'PATCH', {
+    model: { provider: 'pi-test', id: '1' },
+  });
+  assert.equal(patchBotModelWrongShape.status, 400);
+
   const stopAllBadType = await jsonReq(`/api/bots/${bot.id}/stop-all`, 'POST', { conversationId: 123 });
   assert.equal(stopAllBadType.status, 400);
 

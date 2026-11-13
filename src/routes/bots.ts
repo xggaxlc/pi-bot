@@ -17,7 +17,9 @@ const log = createLogger('bot-export');
 const modelRefSchema = obj(
   {
     provider: str(),
-    id: str(),
+    // 真实 DTO 是 `ModelRef { provider, modelId }`（`src/contracts/bot.ts`），`bot.yaml` 存的也是 `modelId`。
+    // 写成 `id` 会让 UI 换模型（`ModelSelector` 发 `{provider, modelId}`）每次都被这张 schema 判成 400。
+    modelId: str(),
   },
   { open: true },
 );
