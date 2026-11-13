@@ -33,7 +33,6 @@
  *
  * 本文件**不注册**（注册在 G4 的 `platform.ts`）。不注册等于没人跑，这是对的：G3 落地时行为为零。
  */
-import type { JsonValue } from '@earendil-works/chord';
 import type { Context } from '@earendil-works/chord/context';
 import {
   defineTask,
@@ -49,19 +48,14 @@ import {
 import { createLogger, runWithLogContext } from '../log.js';
 import type { LogContext } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
+import { waitBounded as waitBoundedOfWorkOrder } from './assignment.js';
+import { waitBounded as waitBoundedOfSubagent } from './subagent.js';
 import {
-  ENTRY_PAGE,
-  lastAssistantText,
+  readFirstAssistantAnswer,
   readSessionAnswer,
-  sessionBusy as sessionBusyOfWorkOrder,
-  sessionProviderError,
-  waitBounded as waitBoundedOfWorkOrder,
-} from './assignment.js';
-import {
-  readAnswer as readSubagentAnswer,
-  sessionBusy as sessionBusyOfSubagent,
-  waitBounded as waitBoundedOfSubagent,
-} from './subagent.js';
+  readSessionProviderError,
+  sessionBusy,
+} from './session-probe.js';
 import { conversationIdOf } from './ids.js';
 import {
   MODEL_ERROR_REASON,
@@ -148,7 +142,6 @@ export interface WorkTaskInput {
   parentConversationId?: string;
   /** 续用轮：上一轮的分身会话，`open` 复用而不新建。 */
   reusedConversationId?: string;
-  [key: string]: JsonValue;
 }
 
 /**
@@ -460,27 +453,10 @@ async function stopSession(
 }
 
 /**
- * 会话里最后一条供应商错误（`sessionProviderError` 是 `assignment.ts` 已导出的那一份）。
- * 读不到就算了：文案是加分项，不能因此把命名失败变成 fault。
- */
-async function providerErrorOf(deps: WorkTaskDeps, conversationId: string, ctx: Context): Promise<string> {
-  const conversationById = deps.session?.conversationById;
-  if (!conversationById) return '';
-  try {
-    const conversation = await conversationById(conversationId);
-    if (!conversation) return '';
-    return await sessionProviderError((query, cursor) => conversation.entries(query, ENTRY_PAGE, cursor, ctx));
-  } catch (error) {
-    log.warn(`app.work: 读 ${conversationId} 的供应商错误失败`, error);
-    return '';
-  }
-}
-
-/**
  * 这一轮的命名失败（D146），随 checkpoint 从 `run` 走到 `report`。
  *
  * 三支判定与文案逐字来自 `assignment.ts` 的 `settleCarry`（那个函数是私有的、入参是整份 `PluginServices`）：
- * 本文件不改规则，只读同一份结算记录（供应商原文改用已导出的 `sessionProviderError`）。**分身不走这里**：
+ * 本文件不改规则，只读同一份结算记录（供应商原文改用 `session-probe.ts` 的 `readSessionProviderError`）。**分身不走这里**：
  * 排空后只看文本，不给分身发明 `failureReason`。
  */
 async function settleCarryOf(
@@ -498,7 +474,7 @@ async function settleCarryOf(
   }
   const text =
     (settled.reason === MODEL_ERROR_REASON && detail ? detail : '') ||
-    (await providerErrorOf(deps, conversationId, ctx)) ||
+    (await readSessionProviderError(deps.session?.conversationById, conversationId, ctx)) ||
     '';
   if (settled.reason === MODEL_ERROR_REASON || text) {
     carryInto(carry, { failureReason: PROVIDER_ERROR_REASON, errorText: text || undefined });
@@ -602,17 +578,11 @@ async function readAnswer(
   answerId: EntryId | undefined,
   ctx: Context,
 ): Promise<string> {
-  if (answerId !== undefined) {
-    const exact = await deps.transcript(workerCid, { entryId: answerId }, ctx);
-    const exactText = lastAssistantText(exact[0]?.model ?? []);
-    if (exactText.trim()) return exactText.trim();
-  }
-  const all = await deps.transcript(workerCid, { limit: 200 }, ctx);
-  for (const record of all) {
-    const candidate = lastAssistantText(record.model ?? []);
-    if (candidate.trim()) return candidate.trim();
-  }
-  return '';
+  return readFirstAssistantAnswer(
+    (id) => deps.transcript(workerCid, { entryId: id }, ctx),
+    (limit) => deps.transcript(workerCid, { limit }, ctx),
+    answerId,
+  );
 }
 
 /**
@@ -964,7 +934,7 @@ async function settleAssignmentRun(
   if (maxTurns !== undefined) next.maxTurns = maxTurns;
 
   // 提交结算时还有一条 steer / followUp 在这条会话里：先排空，原因随 checkpoint 一起带走（D146）。
-  if (await sessionBusyOfWorkOrder(session, conversationId)) {
+  if (await sessionBusy(session, conversationId)) {
     await runtime.sleepUntil(now() + WORK_DRAIN_POLL_MS, { ...checkpoint, ...next, phase: 'drain' }, ctx);
     return;
   }
@@ -1009,7 +979,7 @@ async function drainAssignment(
     );
     return;
   }
-  if (await sessionBusyOfWorkOrder(session, conversationId)) {
+  if (await sessionBusy(session, conversationId)) {
     await runtime.sleepUntil(now() + WORK_DRAIN_POLL_MS, checkpoint, ctx);
     return;
   }
@@ -1076,11 +1046,11 @@ async function runSubagent(
     );
     return;
   }
-  if (await sessionBusyOfSubagent(session, conversationId)) {
+  if (await sessionBusy(session, conversationId)) {
     await runtime.sleepUntil(now() + WORK_DRAIN_POLL_MS, checkpoint, ctx);
     return;
   }
-  const result = await readSubagentAnswer(session, conversationId, ctx);
+  const result = await readSessionAnswer(session, conversationId, ctx);
   const status: WorkTerminalStatus = waited.settled?.status === 'done' && result.trim() ? 'completed' : 'failed';
   await toReport(
     runtime,
@@ -1114,11 +1084,11 @@ async function drainSubagent(
     );
     return;
   }
-  if (await sessionBusyOfSubagent(session, conversationId)) {
+  if (await sessionBusy(session, conversationId)) {
     await runtime.sleepUntil(now() + WORK_DRAIN_POLL_MS, checkpoint, ctx);
     return;
   }
-  const result = await readSubagentAnswer(session, conversationId, ctx);
+  const result = await readSessionAnswer(session, conversationId, ctx);
   const status: WorkTerminalStatus = result.trim() ? 'completed' : 'failed';
   await toReport(
     runtime,
@@ -1375,7 +1345,9 @@ export function defineWorkTask(deps: WorkTaskDeps): WorkTask {
           // D220：这一次执行（这条 input 到它的答案）里调过 `routine_complete` 就以它为准：结果 = `summary`，
           // 要不要找人 = `notify`。没调 → 照旧读最后一段助手正文（投递按正文空不空判，fail open）。
           const completion =
-            ok && record.status === 'done' ? await readCompletion(deps, workerCid, record.entry, record.answer, ctx) : undefined;
+            ok && record.type === 'input' && record.status === 'done'
+              ? await readCompletion(deps, workerCid, record.entry, record.answer, ctx)
+              : undefined;
           const result = completion
             ? completion.summary
             : ok

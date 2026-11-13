@@ -1,4 +1,4 @@
-import { defineExtension, defineTool, section } from '@earendil-works/pi-durable';
+import { defineExtension, defineTool, section, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { arr, bool, obj, opt, str } from '@earendil-works/pi-schema';
 import { AppSkills, AppThread } from '../runtime/docs.js';
 import { SKILL_FILE_MAX_BYTES, SKILL_FILE_MAX_SEGMENTS } from '../domain/skills.js';
@@ -53,17 +53,18 @@ export function createSkillsPlugin(services: PluginServices) {
       name: str({ description: '技能目录名，来自 skill_list。' }),
       file: opt(str({ description: '技能目录里的文件名；省略读 SKILL.md。' })),
     }),
-    execute: async (rawArgs, api, ctx) => {
+    execute: async (rawArgs, api, ctx): Promise<ToolExecutionResult> => {
       const args = rawArgs as { name?: string; file?: string };
+      const name = args.name ?? '';
       const thread = await api.snapshot(AppThread, api.conversationId, ctx);
       if (!thread?.botId) return { output: [{ type: 'text' as const, text: 'Error: 无法确定当前 Bot' }], isError: true };
       const file = (args.file ?? '').trim();
       // `file` is a helper inside the skill directory; `SKILL.md` or nothing is the body path below.
       if (file && file !== 'SKILL.md') {
-        const helper = services.readSkillFile(thread.botId, args.name ?? '', file);
+        const helper = services.readSkillFile(thread.botId, name, file);
         if (helper.ok === false) {
           return {
-            output: [{ type: 'text' as const, text: skillFileError(args.name ?? '', helper) }],
+            output: [{ type: 'text' as const, text: skillFileError(name, helper) }],
             isError: true,
           };
         }
@@ -71,13 +72,13 @@ export function createSkillsPlugin(services: PluginServices) {
           output: [
             {
               type: 'text' as const,
-              text: `# ${args.name} / ${helper.path}（${helper.bytes} 字节）\n\n${helper.text}`,
+              text: `# ${name} / ${helper.path}（${helper.bytes} 字节）\n\n${helper.text}`,
             },
           ],
-          details: { name: args.name, file: helper.path, bytes: helper.bytes },
+          details: { name, file: helper.path, bytes: helper.bytes },
         };
       }
-      const result = services.readSkill(thread.botId, args.name ?? '');
+      const result = services.readSkill(thread.botId, name);
       // `=== false` narrows; `!result.ok` does not under this project's `strict: false`.
       if (result.ok === false) {
         const text =
@@ -106,7 +107,7 @@ export function createSkillsPlugin(services: PluginServices) {
     // 只能留 39 字，否则五个场景的长度预算都要上调 —— T-l 禁止为了这件事动别的项（`prompts/budget.json`）。
     description: renderPrompt('tools/skill_list'),
     parameters: obj({ query: opt(str({ description: '按名称或描述过滤，省略列全部。' })) }),
-    execute: async (rawArgs, api, ctx) => {
+    execute: async (rawArgs, api, ctx): Promise<ToolExecutionResult> => {
       const thread = await api.snapshot(AppThread, api.conversationId, ctx);
       if (!thread?.botId) return { output: [{ type: 'text' as const, text: 'Error: 无法确定当前 Bot' }], isError: true };
       const skills = services.listSkills(thread.botId);
@@ -165,7 +166,7 @@ export function createSkillsPlugin(services: PluginServices) {
       ),
       overwrite: opt(bool({ description: '同名技能已存在时是否覆盖，默认 false。' })),
     }),
-    execute: async (rawArgs, api, ctx) => {
+    execute: async (rawArgs, api, ctx): Promise<ToolExecutionResult> => {
       const args = rawArgs as {
         name?: string;
         description?: string;
@@ -220,7 +221,7 @@ export function createSkillsPlugin(services: PluginServices) {
       name: str({ description: '要提升的私有技能目录名，来自 skill_list 里 (bot) 的那些。' }),
       overwrite: opt(bool({ description: '实例共享里已有同名技能时是否覆盖（旧版先备份），默认 false。' })),
     }),
-    execute: async (rawArgs, api, ctx) => {
+    execute: async (rawArgs, api, ctx): Promise<ToolExecutionResult> => {
       const args = rawArgs as { name?: string; overwrite?: boolean };
       const thread = await api.snapshot(AppThread, api.conversationId, ctx);
       if (!thread?.botId) return { output: [{ type: 'text' as const, text: 'Error: 无法确定当前 Bot' }], isError: true };

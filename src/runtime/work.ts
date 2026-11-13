@@ -43,6 +43,18 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** Read a floored integer bot setting with a minimum bound, falling back when missing or out of range. */
+function configuredInt(values: Readonly<Record<string, unknown>>, key: string, fallback: number, min: number): number {
+  const value = Number(values[key]);
+  return Number.isFinite(value) && value >= min ? Math.floor(value) : fallback;
+}
+
+/** Read a strictly positive numeric bot setting without flooring (preserves fractional test timeouts). */
+function positiveNumberSetting(values: Readonly<Record<string, unknown>>, key: string, fallback: number): number {
+  const value = Number(values[key]);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
 export const TERMINAL_TASK_STATUSES: readonly BoardTask['status'][] = ['completed', 'failed', 'cancelled', 'timeout'];
 
 /** The id a new subagent run gets: `sa` + time + random, the shape `spawn_subagent` has always returned (D131). */
@@ -331,12 +343,9 @@ export class WorkService {
     }
 
     const settings = resolveSettings(target.id).values;
-    const configured = (key: string, fallback: number, min: number): number => {
-      const value = Number(settings[key]);
-      return Number.isFinite(value) && value >= min ? Math.floor(value) : fallback;
-    };
     const depth = this.dispatchDepth(input.fromConversationId);
-    const maxDepth = configured(
+    const maxDepth = configuredInt(
+      settings,
       'runtime.maxDepth',
       Math.min(fromBot.maxDepth ?? DEFAULTS.maxDepth, target.maxDepth ?? DEFAULTS.maxDepth),
       1,
@@ -354,7 +363,7 @@ export class WorkService {
     }
 
     const running = this.deps.db.countRunning(target.id);
-    const limit = configured('runtime.concurrency', 2, 1);
+    const limit = configuredInt(settings, 'runtime.concurrency', 2, 1);
     if (running >= limit) {
       return { ok: false, message: `${target.id} 已经有 ${running} 个任务在跑（并发上限 ${limit}）。稍后再派，或先取消一个。` };
     }
@@ -385,7 +394,6 @@ export class WorkService {
     this.deps.db.upsertTask(board);
     this.deps.events.publish({ type: 'task', data: board });
 
-    const assignedTimeout = Number(settings['runtime.taskTimeoutMin']);
     // G4b-wire：工单首轮从 `app.assignment` 换到 `app.work`（`open → run → drain → report`）。
     // 字段对照见 c1g-g4b-plan.md §1.5 第一张表；depth / priority 不进 input（`open` 从行上读）。
     const workInput: WorkTaskInput = {
@@ -396,7 +404,7 @@ export class WorkService {
       fromBotId: fromBot.id,
       originConversationId: fromConversationId,
       executorBotId: target.id,
-      timeoutMin: Number.isFinite(assignedTimeout) && assignedTimeout > 0 ? assignedTimeout : DEFAULTS.taskTimeoutMin,
+      timeoutMin: positiveNumberSetting(settings, 'runtime.taskTimeoutMin', DEFAULTS.taskTimeoutMin),
     };
 
     try {
@@ -594,8 +602,11 @@ export class WorkService {
       return { ok: false, message: `任务 #${task.id} 的任务会话不在或正忙，这次没有继续；原因还在，可以再点一次。` };
     }
 
-    const resolved = Number(resolveSettings(running.toBotId).values['runtime.taskTimeoutMin']);
-    const timeoutMin = Number.isFinite(resolved) && resolved > 0 ? resolved : DEFAULTS.taskTimeoutMin;
+    const timeoutMin = positiveNumberSetting(
+      resolveSettings(running.toBotId).values,
+      'runtime.taskTimeoutMin',
+      DEFAULTS.taskTimeoutMin,
+    );
     // 续跑轮的 input（§1.5 第二张表）：同一行再起一轮，`initial` 直接从 `run` 起。
     const resumeInput: WorkTaskInput = {
       workId: running.id,
@@ -685,7 +696,10 @@ export class WorkService {
         this.admitTaskMessage(conversation, input, mode, context, {
           requestId: changeRequestId(input.taskId, token),
         }),
-      abortPrevious: () => this.deps.harness().abortSubmission(previousId, context, conversationId),
+      abortPrevious: () =>
+        previousId !== undefined
+          ? this.deps.harness().abortSubmission(previousId, context, conversationId)
+          : Promise.resolve('not_found' as const),
     });
   }
 
@@ -1209,15 +1223,11 @@ export class WorkService {
     }
 
     const settings = resolveSettings(bot.id).values;
-    const configured = (key: string, fallback: number, min: number): number => {
-      const value = Number(settings[key]);
-      return Number.isFinite(value) && value >= min ? Math.floor(value) : fallback;
-    };
-    const limit = configured('runtime.concurrency', 2, 1);
+    const limit = configuredInt(settings, 'runtime.concurrency', 2, 1);
     const title = (input.title ?? '').trim() || spec.split('\n')[0]!.slice(0, 40);
     const done = (input.done ?? '').trim();
     const fullSpec = done ? `${spec}\n\n完成标准：${done}` : spec;
-    const timeoutMin = configured('runtime.taskTimeoutMin', DEFAULTS.taskTimeoutMin, 1);
+    const timeoutMin = configuredInt(settings, 'runtime.taskTimeoutMin', DEFAULTS.taskTimeoutMin, 1);
     const continueId = (input.continueId ?? '').trim();
     if (!continueId) {
       const running = this.deps.db.countRunningSubagents(bot.id);
@@ -1432,6 +1442,15 @@ export class WorkService {
     };
   }
 
+  /** Best-effort harness task abort used during cancellation/reconciliation cleanup. */
+  private async tryAbortTask(runtimeTaskId: string, label: string): Promise<void> {
+    try {
+      await this.deps.harness().abortTask(Number(runtimeTaskId) as TaskId, ctx);
+    } catch (error) {
+      log.warn(`aborting ${label} failed`, error);
+    }
+  }
+
   async cancelSubagent(input: { runId: string; reason?: string; fromBotId?: string }): Promise<{ ok: boolean; message: string }> {
     const run = this.deps.db.getSubagent(input.runId);
     if (!run) return { ok: false, message: `没有分身 ${input.runId}` };
@@ -1442,11 +1461,7 @@ export class WorkService {
       return { ok: false, message: `分身 #${run.id} 已结束（${run.status}）。` };
     }
     if (run.runtimeTaskId) {
-      try {
-        await this.deps.harness().abortTask(Number(run.runtimeTaskId) as TaskId, ctx);
-      } catch (error) {
-        log.warn(`aborting subagent ${run.id} failed`, error);
-      }
+      await this.tryAbortTask(run.runtimeTaskId, `subagent ${run.id}`);
     }
     if (run.subagentConversationId) {
       try {
@@ -1483,11 +1498,7 @@ export class WorkService {
     let settled = 0;
     for (const row of rows) {
       if (row.runtimeTaskId) {
-        try {
-          await this.deps.harness().abortTask(Number(row.runtimeTaskId) as TaskId, ctx);
-        } catch (error) {
-          log.warn(`aborting the harness task of the deleted bot ${input.botId} (task ${row.id}) failed`, error);
-        }
+        await this.tryAbortTask(row.runtimeTaskId, `the harness task of the deleted bot ${input.botId} (task ${row.id})`);
       }
       const next = this.deps.db.upsertTask({
         ...row,
@@ -1568,11 +1579,7 @@ export class WorkService {
           result.failed += 1;
           log.warn(`reconciled board task ${row.id}: its executor ${row.toBotId} does not exist`);
           if (row.runtimeTaskId) {
-            try {
-              await this.deps.harness().abortTask(Number(row.runtimeTaskId) as TaskId, ctx);
-            } catch (error) {
-              log.warn(`aborting the harness task of the missing executor (task ${row.id}) failed`, error);
-            }
+            await this.tryAbortTask(row.runtimeTaskId, `the harness task of the missing executor (task ${row.id})`);
           }
           continue;
         }
@@ -1614,11 +1621,7 @@ export class WorkService {
         result.failed += 1;
         log.warn(`reconciled board task ${row.id}: ${reason}`);
         if (found) {
-          try {
-            await this.deps.harness().abortTask(Number(row.runtimeTaskId) as TaskId, ctx);
-          } catch (error) {
-            log.warn(`aborting the stale harness task of ${row.id} failed`, error);
-          }
+          await this.tryAbortTask(row.runtimeTaskId, `the stale harness task of ${row.id}`);
         }
       }
       if (result.skipped > 0) {
@@ -1662,11 +1665,7 @@ export class WorkService {
         result.failed += 1;
         log.warn(`reconciled subagent ${run.id}: ${reason}`);
         if (found) {
-          try {
-            await this.deps.harness().abortTask(Number(run.runtimeTaskId) as TaskId, ctx);
-          } catch (error) {
-            log.warn(`aborting the stale harness task of subagent ${run.id} failed`, error);
-          }
+          await this.tryAbortTask(run.runtimeTaskId, `the stale harness task of subagent ${run.id}`);
         }
       }
       if (result.skipped > 0) {

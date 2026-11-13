@@ -651,13 +651,14 @@ function chainReturnsTo(
   let current: WorkItemRef | undefined = start;
   for (let step = 0; step <= 100; step += 1) {
     if (current == null) return false;
-    if (current.id === targetId) return true;
-    if (seen.has(current.id)) return true;
-    seen.add(current.id);
+    const currentId = current.id;
+    if (currentId === targetId) return true;
+    if (seen.has(currentId)) return true;
+    seen.add(currentId);
     const origin = current.origin_conversation_id ?? null;
     if (origin == null) return false;
-    const next = workItems.filter(
-      (item) => item.session_conversation_id === origin && item.id !== current!.id,
+    const next: WorkItemRef[] = workItems.filter(
+      (item) => item.session_conversation_id === origin && item.id !== currentId,
     );
     current = next.length === 1 ? next[0] : undefined;
   }

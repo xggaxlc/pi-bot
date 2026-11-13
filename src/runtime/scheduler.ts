@@ -27,9 +27,9 @@ import type { DomainStore } from '../domain/store.js';
 import type { ScheduledRunStatus, ScheduledTask, ScheduledTaskRun } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
-import { lastAssistantText } from './assignment.js';
 import type { EventBus } from './events.js';
 import { conversationIdOf } from './ids.js';
+import { lastAssistantText } from './session-probe.js';
 import { RoutineDelivery } from './routine-delivery.js';
 import type { ScheduledRunDelivery } from './routine-delivery.js';
 import { shouldDeliverRunResult } from './routine-delivery.js';
@@ -182,7 +182,7 @@ async function extractRunStatsAndAnswer(
   listAll: (() => Promise<readonly EntryRecord[]>) | undefined,
 ): Promise<{ answer: string; turns?: number; cost?: number }> {
   let answer = '';
-  if (settled?.status === 'done' && readExact) {
+  if (settled?.status === 'done' && settled.answer !== undefined && readExact) {
     const exactItems = await readExact(settled.answer);
     answer = lastAssistantText(exactItems[0]?.model ?? []);
   }

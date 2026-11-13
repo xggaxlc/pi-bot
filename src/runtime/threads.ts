@@ -923,7 +923,7 @@ export class ThreadService {
 }
 
 /** 两个模型引用指向同一个模型？（任一方缺省 = 不是。） */
-function sameModel(a: ModelRef | undefined, b: ModelRef | undefined): boolean {
+function sameModel(a: ModelRef | null | undefined, b: ModelRef | null | undefined): boolean {
   if (!a || !b) return false;
   return a.provider === b.provider && a.modelId === b.modelId;
 }

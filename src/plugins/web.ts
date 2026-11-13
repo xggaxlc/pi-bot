@@ -1,4 +1,4 @@
-import { defineExtension, defineTool } from '@earendil-works/pi-durable';
+import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { obj, opt, str } from '@earendil-works/pi-schema';
 import { wrapExternal } from './external-content.js';
 import { guardedFetch, type GuardedFetchOptions } from './net-guard.js';
@@ -210,7 +210,7 @@ const webSearch = defineTool({
     query: str({ description: '搜索词。' }),
     count: opt(str({ description: '最多几条，1–10，默认 6。' })),
   }),
-  execute: async (rawArgs, _api, _ctx) => {
+  execute: async (rawArgs, _api, _ctx): Promise<ToolExecutionResult> => {
     const args = rawArgs as SearchArgs;
     const query = (args.query ?? '').trim();
     if (!query) return { output: [{ type: 'text' as const, text: 'Error: empty query' }], isError: true };
@@ -335,7 +335,7 @@ const fetchTool = (options: GuardedFetchOptions) =>
       url: str({ description: '要抓的网址，必须 http:// 或 https:// 开头。' }),
       maxChars: opt(str({ description: '最多返回多少字符，500–100000，默认 20000。' })),
     }),
-    execute: async (rawArgs, _api, _ctx) => {
+    execute: async (rawArgs, _api, _ctx): Promise<ToolExecutionResult> => {
       const args = rawArgs as FetchArgs;
       const target = (args.url ?? '').trim();
       if (!/^https?:\/\//i.test(target)) {
