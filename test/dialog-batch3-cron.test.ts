@@ -10,6 +10,8 @@
  *   - `assign_task` from a cron worker is refused before anything is written (D230, superseding D121's allowance):
  *     a child task would outlive the run and overlap the next trigger. The main conversation a routine wakes may
  *     still dispatch, and that receipt goes back to the DM like any DM dispatch;
+ *   - `message_task` from a cron worker is refused the same way (D231): it would steer a task, or resume one stopped
+ *     at the tool-round cap, past the end of the run. The woken main conversation may still use it;
  *   - `spawn_subagent` from a cron worker is refused: a scheduled run has no parent window to report a subagent to;
  *   - two consecutive triggers of one schedule get separate runs and separate worker conversations;
  *   - a failed or timed-out run converges (row final state, no quota leak) and the schedule can run again.
@@ -348,6 +350,123 @@ test('定时任务叫醒主对话后，主对话可以派任务：看板行挂�
   );
   const workerTexts = await textsOf(run.workerConversationId!);
   assert.equal(workerTexts.filter((text) => text.includes('完成]')).length, 0, 'the worker session never gets a receipt');
+});
+
+// ------------------------------------------------------------------ R7.1c message_task refused (D231)
+type BoardRowInput = Parameters<typeof platform.db.upsertTask>[0];
+const turnLimitRow = (id: string, fromBotId: string, fromConversationId: string, toBotId: string): BoardRowInput => ({
+  id,
+  title: `轮次上限 ${id}`,
+  spec: 'spec',
+  priority: 'normal',
+  // Stopped at the tool-round cap: the one terminal state `message_task` resumes in place (D146).
+  status: 'failed',
+  failureReason: 'turn_limit',
+  fromBotId,
+  fromConversationId,
+  toBotId,
+  conversationId: null,
+  runtimeTaskId: null,
+  depth: 1,
+  progress: '已派发',
+  result: '',
+  error: '',
+  createdAt: Date.now(),
+  updatedAt: Date.now(),
+  completedAt: Date.now(),
+  resumeRound: 0,
+});
+
+test('cron worker 调 message_task：被拒（D231），轮次上限停住的任务不会被续跑，运行照常收尾', async () => {
+  const owner = platform.store.createBot({ name: 'MsgOwner', model });
+  const child = platform.store.createBot({ name: 'MsgChild', model });
+  const ownerDm = String((await platform.ensureDmThread(owner.id)).id);
+  await platform.ensureDmThread(child.id);
+  const row = turnLimitRow('b3cron-msg-capped', owner.id, ownerDm, child.id);
+  platform.db.upsertTask(row);
+
+  resetScript((key, n) => {
+    if (key === 'cron') {
+      // `message_task` is deferred: load it with `tool_search` first, as the prompt tells the model to.
+      if (n === 1) return { kind: 'toolcalls', calls: [{ name: 'tool_search', args: { query: 'message_task' } }] };
+      return n === 2
+        ? {
+            kind: 'toolcalls',
+            calls: [{ name: 'message_task', args: { taskId: row.id, text: 'BATCH3-SUB 接着做', mode: 'steer' } }],
+          }
+        : { kind: 'answer', text: '没续上，交给主对话。' };
+    }
+    return { kind: 'answer', text: '好的' };
+  });
+
+  const scheduleId = await createSchedule(owner.id, 'R7.1c 补话被拒');
+  await triggerNow(scheduleId);
+  await waitRunSettled(scheduleId, 1);
+
+  const run = runsOf(scheduleId)[0]!;
+  assert.equal(run.status, 'completed');
+  const workerTexts = await textsOf(run.workerConversationId!);
+  assert.ok(
+    workerTexts.some((text) => text.includes('定时任务的执行会话里不能给已有任务补话') && text.includes('routine_complete')),
+    `the refusal points at routine_complete: ${JSON.stringify(workerTexts.slice(-4))}`,
+  );
+
+  // Refused before anything is written: the row is still the stopped one, no round was claimed.
+  const after = platform.db.getTask(row.id)!;
+  assert.equal(after.status, 'failed');
+  assert.equal(after.failureReason, 'turn_limit');
+  assert.equal(after.resumeRound, 0, 'no continue round was claimed');
+  assert.equal(counters.get('child') ?? 0, 0);
+  assert.equal(hungKeys('child:').length, 0);
+});
+
+test('定时任务叫醒主对话后，主对话照常能用 message_task（D231 只拦 sched: 会话）', async () => {
+  const owner = platform.store.createBot({ name: 'MsgWakeOwner', model });
+  const child = platform.store.createBot({ name: 'MsgWakeChild', model });
+  const ownerDm = String((await platform.ensureDmThread(owner.id)).id);
+  await platform.ensureDmThread(child.id);
+  // No work-order session on purpose: the continue path is entered (the claim is taken) and then reports that it
+  // has nowhere to submit — which is past the routine gate, the point of this test.
+  const row = turnLimitRow('b3cron-msg-wake', owner.id, ownerDm, child.id);
+  platform.db.upsertTask(row);
+
+  let wakeRounds = 0;
+  resetScript((key, n, first) => {
+    if (key === 'cron') {
+      return n === 1
+        ? {
+            kind: 'toolcalls',
+            calls: [{ name: 'routine_complete', args: { notify: true, summary: `任务 ${row.id} 停在轮次上限，需要继续` } }],
+          }
+        : { kind: 'answer', text: '需要继续' };
+    }
+    if (key === 'notify' && first.includes('R7.1d')) {
+      wakeRounds += 1;
+      if (wakeRounds === 1) return { kind: 'toolcalls', calls: [{ name: 'tool_search', args: { query: 'message_task' } }] };
+      return wakeRounds === 2
+        ? {
+            kind: 'toolcalls',
+            calls: [{ name: 'message_task', args: { taskId: row.id, text: '接着做', mode: 'steer' } }],
+          }
+        : { kind: 'answer', text: '已处理。' };
+    }
+    return { kind: 'answer', text: '好的' };
+  });
+
+  const scheduleId = await createSchedule(owner.id, 'R7.1d 叫醒后补话');
+  await triggerNow(scheduleId);
+  await waitRunSettled(scheduleId, 1);
+  assert.equal(runsOf(scheduleId)[0]!.status, 'completed');
+
+  await waitFor('the wake round called message_task', async () =>
+    (await textsOf(ownerDm)).some((text) => text.includes(`任务 #${row.id} 没有任务会话，无法继续`)),
+  );
+  const dmTexts = await textsOf(ownerDm);
+  assert.equal(
+    dmTexts.some((text) => text.includes('定时任务的执行会话里不能给已有任务补话')),
+    false,
+    'the DM is not a sched: session, so the routine gate does not fire there',
+  );
 });
 
 // ------------------------------------------------------------------ R7.2 spawn_subagent

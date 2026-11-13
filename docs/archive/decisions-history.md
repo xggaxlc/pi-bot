@@ -4372,3 +4372,18 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
   6. D121 原文不改；它的第 1 条（cron 派活登记 DM）由本条取代，其余（为什么不让 worker 会话别归档等）仍是背景。
 - **测试**：`test/dialog-batch3-cron.test.ts` R7.1 从「cron 派得出去、回执落 DM」改成「cron 派活被拒、不建看板行、对方没收到请求、运行照常收尾」；新增 R7.1b「定时任务 `notify:true` 叫醒主对话后，主对话派任务成功，看板行挂 DM，回执回到 DM，执行会话收不到」；R7.3 两次触发改成「各自独立、两次派活都被拒、没有子任务留下」。原 R7.1 里「深度按看板链算、受 `runtime.maxDepth` 限制」那段随之删除——深度上限由 DM 派单的既有测试覆盖。`capability-prompt.test.ts` 改为断言定时会话清单不列 `assign_task`。
 - **回滚**：revert。恢复 D121 行为（定时任务能派，派单方改写成 DM）。无数据、配置迁移。
+
+### D231. 定时会话也拒 `message_task`（补充 D230，部分取代 D230.5）；探测接口去掉 `autoAccept`（收紧 D139 / D229）；`measureBots` 改异步
+
+- **日期**：2026-11-13
+- **状态**：已实现，待评审（分支 `fix/hostkey-measure-routine-msg`）
+- **背景**：D230 拦了定时会话的 `assign_task`，但第 5 条有意放过 `message_task`。它对「因工具轮数上限停下」的任务会再开一轮，对进行中的任务会改它的计划——两种都让活跑出这次运行，正是 D227 防叠要挡的。另外 D229 留了两条已知残留：`POST /api/environments/:id/probe` 仍接受 `autoAccept: true`，能绕过 D139 的人工核对指纹；`measureBots` 在主线程同步遍历整棵 `bots/`，目录大时卡事件循环。
+- **决定**：
+  1. **`WorkService.messageTask` 对 `sched:` 会话直接拒**（部分取代 D230.5 对 `message_task` 的放行；`send_message` 仍不拦）：判据与 D230 相同（`thread.taskId` 以 `sched:` 开头，`sched:check:` 也算）。`message_task` 工具把调用会话作为 `fromConversationId` 传下去；拒绝在查任务之前，不写任何东西（轮次上限的行不会被抢占成 running，`resumeRound` 不变）。拒绝文案（模型可见，术语按 D228）：「定时任务的执行会话里不能给已有任务补话，也不能让停住的任务继续。这一轮做完能做的；要追加要求或要它接着跑的，写进 routine_complete 的 summary（notify: true）交给主对话。」界面 / HTTP 的补话入口（`POST /api/tasks/:id/message`）是人在操作，不传会话，不受影响。
+  2. **被叫醒的主对话照常可以用 `message_task`**：DM 不是 `sched:` 会话。
+  3. **提示词**：`ROUTINE_SESSION_CAPABILITY_VIEW.omit` 加 `message_task`（它是 `deferred`，现在本来就不进清单，列上是防将来改常驻）；`tools/message_task.md` 补「定时任务里不能用，剩下的交主对话」；`thread/routine.md` 的禁止清单加「不给已有任务补话」。
+  4. **探测接口不再自动信任主机密钥**（收紧 D139.1，处理 D229 已知残留第 1 条）：`EnvironmentsPool.probe()` 去掉 `autoAccept` 选项，未知主机一律回 `HostKeyConfirmationRequiredError`（409 `host_key_unknown` + 指纹），只有人工核对后的 `POST /api/environments/:id/accept`（D229.6 服务端重扫比对）写 `known_hosts`。路由对 `autoAccept: true` **显式回 400 `auto_accept_unsupported`**，不连接、不扫描、不写任何东西——不静默忽略，免得旧调用方以为已信任；`false` / 不传照常。D139 提到的「CLI 显式调用方」在代码里并不存在，前端 `probeEnvironment` 也去掉了这个参数。主机密钥变化仍是 409 `host_key_changed`。
+  5. **`measureBots` 改异步**（处理 D229 已知残留第 2 条）：`fs.promises.readdir` / `lstat`，每个目录的 `lstat` 按 64 个一批并发；口径不变（`lstat` 只计自身、不跟符号链接，只有 Bot 顶层 `uploads/` 算 uploads，读不了的目录和中途消失的条目算 0），80% 配额与 2 倍磁盘余量两道检查照旧。
+  6. D139、D229、D230 原文不改，以本条为准。
+- **测试**：`test/dialog-batch3-cron.test.ts` 新增 R7.1c「cron 会话 `tool_search` 后调 `message_task`：被拒，轮次上限的行仍是 failed / `resumeRound` 0，对方没收到请求」与 R7.1d「定时任务叫醒主对话后，主对话调 `message_task` 越过拦截、进入继续流程」；去掉拦截时 R7.1c 失败（已实测）。`capability-prompt.test.ts` 断言定时清单不列 `message_task` 且 `omit` 里有它。`environments-hostkey.test.ts` 原「显式 `autoAccept: true` 仍可自动信任」改为「回 400、不连接、不扫描、`known_hosts` 不变、不留指纹记录；`false` 照常 409」；`environments.test.ts` 三例改为「未知主机只回指纹 → 人工 accept 后再探测成功」「已有旧密钥时接受新密钥抛 `HostKeyChangedError`」「路由 `autoAccept: true` 回 400」。`daily-backup.test.ts` 新增 `measureBots` 例：返回 Promise、数值与同步口径一致（含悬空符号链接、`memory/uploads`），遍历期间 `setImmediate` 能转起来。
+- **回滚**：revert。无数据、配置迁移。

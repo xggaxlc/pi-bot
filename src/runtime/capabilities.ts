@@ -97,11 +97,14 @@ export interface CapabilityView {
  *   它们本来就是 `deferred`、不进清单，列在这里是为了将来谁把其中一个改成常驻时也不会被点名。
  *
  * - `assign_task`：`work.ts` 的 `assignTask` 对 `sched:` 直接拒（D230，取代 D121 的「允许、回执改投 DM」）；
+ * - `message_task`：`work.ts` 的 `messageTask` 对 `sched:` 直接拒（D231）——补话和「轮次上限后继续」都会让活跑出这次运行。
+ *   它和 `routine_*` 一样是 `deferred`，现在本来就不进清单；列在这里同样是防将来改成常驻。
  */
 export const ROUTINE_SESSION_CAPABILITY_VIEW: CapabilityView = {
   omit: new Set([
     'spawn_subagent',
     'assign_task',
+    'message_task',
     'stop_all_work',
     'routine_create',
     'routine_update',

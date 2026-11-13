@@ -75,6 +75,7 @@ export interface PluginServices {
     text: string;
     mode: 'steer' | 'followUp' | 'interrupt';
     fromBotId: string;
+    fromConversationId?: string;
   }): Promise<{ ok: boolean; message: string }>;
   /**
    * Resume a work order that stopped at its tool-round cap, in the same session (D146).

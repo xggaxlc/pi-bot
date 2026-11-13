@@ -63,12 +63,15 @@ export function createBotCommPlugin(services: PluginServices) {
     execute: async (rawArgs, api, _ctx) => {
       const args = rawArgs as { taskId?: string; text?: string; mode?: string };
       const mode = args.mode === 'followUp' || args.mode === 'interrupt' ? args.mode : 'steer';
-      const thread = await services.whoIs(conversationKey(api.conversationId));
+      const conversationId = conversationKey(api.conversationId);
+      const thread = await services.whoIs(conversationId);
       const result = await services.messageTask({
         taskId: (args.taskId ?? '').trim(),
         text: (args.text ?? '').trim(),
         mode,
         fromBotId: thread.bot.id,
+        // The calling session: a routine worker (`sched:`) is refused in `work.ts` (D231).
+        fromConversationId: conversationId,
       });
       return { output: [{ type: 'text' as const, text: result.message }], isError: !result.ok };
     },

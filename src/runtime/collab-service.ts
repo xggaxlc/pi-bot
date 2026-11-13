@@ -193,6 +193,7 @@ export class CollabService {
     text: string;
     mode: 'steer' | 'followUp' | 'interrupt';
     fromBotId: string;
+    fromConversationId?: string;
   }): Promise<{ ok: boolean; message: string }> {
     return this.deps.work.messageTask(input);
   }
