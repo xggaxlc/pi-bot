@@ -12,7 +12,7 @@ process.env.HOME = home;
 process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
-let requestMode: 'normal' | 'fail_worker' | 'hold' | 'silent_empty' | 'silent_marker' = 'normal';
+let requestMode: 'normal' | 'fail_worker' | 'hold' | 'silent_empty' | 'legacy_marker' = 'normal';
 let releaseHold: (() => void) | null = null;
 const seenPrompts: string[] = [];
 
@@ -52,12 +52,13 @@ const provider = http.createServer((req, res) => {
       return;
     }
 
-    // C3/D122: a run with nothing to report answers with an empty body — or with the explicit marker.
+    // D220: a run that never calls `routine_complete` and answers with an empty body stays silent (fail open
+    // otherwise). `legacy_marker` answers with the retired `[SILENT]` spelling, which is now ordinary text.
     if (requestMode === 'silent_empty' && !isDmReport) {
       respondOk('');
       return;
     }
-    if (requestMode === 'silent_marker' && !isDmReport) {
+    if (requestMode === 'legacy_marker' && !isDmReport) {
       respondOk('[SILENT]');
       return;
     }
@@ -214,10 +215,11 @@ test('scheduled run executes in an isolated worker and delivers a straight-to-ch
       kind: 'at',
       at: Date.now() + 60_000,
       timezone: 'Asia/Shanghai',
+      deliver: 'card',
     }),
   });
   const schedule = (await createRes.json()) as { id: string };
-  // 新计划默认直投（S-a / D151）：只写卡片，不叫醒。
+  // D220：新计划默认 `if_needed`；这一例显式选「只送到聊天」，只写卡片，不叫醒。
   assert.equal(platform.db.getScheduledTask(schedule.id)!.deliver, 'card');
 
   // Force schedule due now and run scheduler tick so automatic scheduling path is exercised end-to-end.
@@ -306,15 +308,17 @@ test("deliver: 'wake' keeps the old behaviour: the same card, then a wake-up inp
   assert.ok(run.notifiedAt && run.notifiedAt > 0, 'the card is delivered first');
   assert.ok(run.wokenAt && run.wokenAt > 0, 'and then the Bot is woken');
 
-  // The wake-up prompt is today's sentence, verbatim (T-d moves it; this change does not touch it). The Bot's round is
-  // a separate run, so wait for it to actually reach the model instead of racing the wake-up.
+  // D220 rewrote the wake-up instruction: fix things here (main DM) or in a background task, never back in the routine.
+  // The Bot's round is a separate run, so wait for it to actually reach the model instead of racing the wake-up.
   await waitFor(
     () => seenPrompts.slice(promptsBefore).some((body) => body.includes('[定时任务已完成]')),
     'the wake-up input reaches the model',
   );
   const wakePrompt = seenPrompts.slice(promptsBefore).find((body) => body.includes('[定时任务已完成]'));
   assert.ok(wakePrompt, 'the wake-up input reaches the model');
-  assert.match(wakePrompt!, /请基于上述结果向用户简要汇报结论或跟进必要动作；无需再次执行本次任务。/);
+  assert.match(wakePrompt!, /巡检那一轮只做检查、不做修复/);
+  assert.match(wakePrompt!, /耗时的修复开后台任务或分身去做/);
+  assert.match(wakePrompt!, /不要把长活放回定时任务里/);
 
   const dmEntries = await platform.transcript(alphaDm);
   const cards = dmEntries.filter((entry) => entry.role === 'scheduled-report' && entry.runId === run.id);
@@ -517,29 +521,34 @@ test('startup reconciliation recovers stale runs with DM notification, skips anc
   assert.equal(platform.db.listScheduledTasks({ botId: beta.id }).length, 0);
 });
 
-// ------------------------------------------------------------------ C3/D122 silence semantics
+// ------------------------------------------------------------------ D220 delivery semantics (amends C3/D122)
 
-test('shouldDeliverRunResult: empty or [SILENT] success stays silent, everything else is delivered', async () => {
-  const { shouldDeliverRunResult, SILENT_MARKER } = await import('../src/runtime/scheduler.js');
+test('shouldDeliverRunResult: failures always deliver; notify decides; otherwise empty = silent (no [SILENT])', async () => {
+  const scheduler = await import('../src/runtime/scheduler.js');
+  const { shouldDeliverRunResult } = scheduler;
 
-  // Failures always report — a schedule exists to surface them.
-  assert.equal(shouldDeliverRunResult('failed', ''), true, 'a failed run with no output still reports');
-  assert.equal(shouldDeliverRunResult('timeout', ''), true);
-  assert.equal(shouldDeliverRunResult('cancelled', ''), true);
+  // Failures always report — a schedule exists to surface them, whatever `notify` says.
+  for (const status of ['failed', 'timeout', 'cancelled'] as const) {
+    assert.equal(shouldDeliverRunResult(status, ''), true, `${status} with no output still reports`);
+    assert.equal(shouldDeliverRunResult(status, '', false), true, `${status} ignores notify:false`);
+  }
 
-  // Empty/blank success = silent.
+  // Explicit `routine_complete` wins over the text.
+  assert.equal(shouldDeliverRunResult('completed', '一切正常', false), false);
+  assert.equal(shouldDeliverRunResult('completed', '', true), true);
+  assert.equal(shouldDeliverRunResult('completed', '磁盘 95%', true), true);
+
+  // No tool call: empty/blank = silent, anything else is delivered (fail open, no NLP).
   assert.equal(shouldDeliverRunResult('completed', ''), false);
   assert.equal(shouldDeliverRunResult('completed', '   \n\t '), false);
   assert.equal(shouldDeliverRunResult('completed', undefined as unknown as string), false);
-
-  // Explicit marker = silent, tolerating case because models do not preserve it reliably.
-  assert.equal(SILENT_MARKER, '[SILENT]');
-  assert.equal(shouldDeliverRunResult('completed', '[SILENT]'), false);
-  assert.equal(shouldDeliverRunResult('completed', '  [silent]\n'), false);
-
-  // Anything else is delivered verbatim, including a one-liner "all good".
   assert.equal(shouldDeliverRunResult('completed', '所有服务健康'), true);
-  assert.equal(shouldDeliverRunResult('completed', '[SILENT] 但顺便发现了异常'), true, 'only the whole body counts');
+  assert.equal(shouldDeliverRunResult('completed', '无待处理反馈'), true, 'no guessing from sentences');
+
+  // The retired marker is plain text now: no alias, no constant.
+  assert.equal(shouldDeliverRunResult('completed', '[SILENT]'), true);
+  assert.equal(shouldDeliverRunResult('completed', '  [silent]\n'), true);
+  assert.equal('SILENT_MARKER' in scheduler, false, 'the marker constant is gone');
 });
 
 test('empty result on success: the run is recorded but nothing is delivered to the DM', async () => {
@@ -614,7 +623,7 @@ test('empty result on success: the run is recorded but nothing is delivered to t
   assert.deepEqual(newPrompts, [], 'a silent run must not wake the bot (no dm notification prompt was built)');
 });
 
-test('[SILENT] as the whole answer behaves exactly like an empty one', async () => {
+test('[SILENT] as the whole answer is ordinary text now: the run is delivered (D220, no compatibility)', async () => {
   // A bot of its own: earlier cases in this file delete `beta` (delete-cleanup) and would 404 the create call.
   const gamma = platform.store.createBot({ name: 'Gamma', model: fakeModel });
   const gammaDm = String((await platform.ensureDmThread(gamma.id)).id);
@@ -623,19 +632,18 @@ test('[SILENT] as the whole answer behaves exactly like an empty one', async () 
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       botId: gamma.id,
-      title: '静默巡检（标记）',
-      prompt: '巡检一下，没异常就回 [SILENT]',
+      title: '旧标记巡检',
+      prompt: '巡检一下',
       kind: 'every',
       every: '5m',
       enabled: false,
     }),
   });
-  const schedule = (await createRes.json()) as { id: string };
+  const schedule = (await createRes.json()) as { id: string; deliver: string };
   assert.equal(createRes.status, 200, `marker schedule create failed: ${JSON.stringify(schedule)}`);
+  assert.equal(schedule.deliver, 'if_needed', 'new schedules default to if_needed');
 
-  const reportsBefore = (await platform.transcript(gammaDm)).filter((entry) => entry.role === 'scheduled-report').length;
-  const promptsBefore = seenPrompts.length;
-  requestMode = 'silent_marker';
+  requestMode = 'legacy_marker';
   try {
     await app.request(`/api/schedules/${schedule.id}/run`, { method: 'POST' });
     await waitFor(
@@ -649,25 +657,16 @@ test('[SILENT] as the whole answer behaves exactly like an empty one', async () 
   const run = platform.db.listScheduledTaskRuns({ scheduleId: schedule.id })[0]!;
   assert.equal(run.status, 'completed');
   assert.equal(run.result, '[SILENT]');
-  assert.equal(run.notifiedAt, null);
-
-  await new Promise((resolve) => setTimeout(resolve, 600));
-  const dmEntries = await platform.transcript(gammaDm);
-  assert.equal(
-    dmEntries.filter((entry) => entry.role === 'scheduled-report').length,
-    reportsBefore,
-    'the marker is swallowed, not posted as a message',
-  );
-  assert.equal(
-    seenPrompts
-      .slice(promptsBefore)
-      .filter((body) => body.includes('[定时任务') && body.includes(schedule.id)).length,
-    0,
-    'no wake-up round for a marker-only run',
+  await waitFor(
+    async () =>
+      (await platform.transcript(gammaDm)).some(
+        (entry) => entry.role === 'scheduled-report' && (entry as { runId?: string }).runId === run.id,
+      ),
+    'the marker-only run is posted as an ordinary report',
   );
 });
 
-test('the run prompt teaches the silence contract instead of asking for a summary', async () => {
+test('the run prompt teaches routine_complete instead of a text marker', async () => {
   const createRes = await app.request('/api/schedules', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -691,7 +690,9 @@ test('the run prompt teaches the silence contract instead of asking for a summar
 
   const execPrompt = seenPrompts.find((body) => body.includes('定时任务触发'));
   assert.ok(execPrompt, 'the run prompt reaches the provider');
-  assert.match(execPrompt!, /不要输出任何内容/, 'the model is told that an empty reply means silence');
-  assert.match(execPrompt!, /\[SILENT\]/, 'and that the marker is the explicit spelling');
+  assert.match(execPrompt!, /routine_complete/, 'the model is told to end with routine_complete');
+  assert.match(execPrompt!, /notify: false/);
+  assert.match(execPrompt!, /不要在这里做耗时的修复/, 'the worker only inspects and reports');
+  assert.doesNotMatch(execPrompt!, /\[SILENT\]/, 'the retired marker is not taught anywhere');
   assert.doesNotMatch(execPrompt!, /给出清晰、完整的结果摘要/, 'the old "always summarise" instruction is gone');
 });

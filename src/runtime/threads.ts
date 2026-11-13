@@ -25,6 +25,7 @@ import { renderSkillIndex } from '../domain/skills-index.js';
 import { renderCapabilityPrompt, rigidBehaviorGuidelines } from './capabilities.js';
 import { loadEnvironments, type RemoteEnvironmentConfig } from '../domain/environments.js';
 import { renderPrompt } from '../prompts/render.js';
+import { ROUTINE_WORKER_EXTENSION } from './routine-outcome.js';
 import { FallbackMarks, classifyModelFailure, fallbackNoteText } from './model-fallback.js';
 import { MODEL_ERROR_REASON } from './turn-limit.js';
 
@@ -234,6 +235,17 @@ export class ThreadService {
   }
 
   /**
+   * 某一只会话的扩展（D220）：Bot 的插件选择，`sched:` 会话（定时运行 / 检查）再加上 `routine-worker`
+   * （`routine_complete`，结构化收尾）。别的会话没有它：DM / 工单 / 分身的请求体与快照一个字不变。
+   */
+  extensionsForThread(bot: BotConfig, thread: { kind: ThreadKind; taskId?: string }): Extension[] {
+    const extensions = this.extensionsFor(bot);
+    if (thread.kind !== 'task' || !thread.taskId?.startsWith('sched:')) return extensions;
+    const routineWorker = this.extensions.get(ROUTINE_WORKER_EXTENSION);
+    return routineWorker ? [...extensions, routineWorker] : extensions;
+  }
+
+  /**
    * The prompt facts whose **sources change while the process runs** (P-c / T-j, D168): the peer list, the configured
    * remote machines, and the MCP servers. Stored as the rendered blocks, so a freeze is a string copy and a re-render
    * never has to parse them again. Empty string = that block does not appear in the prompt at all.
@@ -260,7 +272,7 @@ export class ThreadService {
     /** 真正要用的模型；缺省是 Bot 自己的主模型。只有备用模型（G-8）会传进来。 */
     model: ModelRef | undefined = bot.model ?? this.defaultModel(),
   ): AgentChange {
-    const extensions = this.extensionsFor(bot);
+    const extensions = this.extensionsForThread(bot, thread);
     // Resolve the working directory **once** and feed the same string to both the agent and its prompt (T-b, 08
     // §1.3): the cwd the tools run in and the "当前工作目录" line the model reads cannot disagree, because there is
     // only one lookup behind them. `workspace-rules` reads `input.agent.cwd`, so it follows the same value.
@@ -319,7 +331,7 @@ export class ThreadService {
     /** The frozen prompt facts; read live only when a caller has none (a freeze point). */
     facts: PromptFacts = this.liveFacts(bot),
   ): string {
-    const exts = extensions ?? this.extensionsFor(bot);
+    const exts = extensions ?? this.extensionsForThread(bot, thread);
     const workspace = cwd ?? this.store.resolveCwd(bot);
     const lines = [
       renderPrompt('kernel/identity', { bot: { name: bot.name, id: bot.id } }),
@@ -331,7 +343,7 @@ export class ThreadService {
       // `thread.taskId` 缺省仍在这里写成 `'?'` 再传入（md 里不靠缺变量变空）。
       const threadVars = { thread: { taskId: thread.taskId ?? '?', title: thread.title, depth: thread.depth } };
       if (thread.taskId?.startsWith('sched:')) {
-        // 静默语义（C3/D122）在 md 里：以前模型只能用占位文字表达“没事”，平台又把占位文字当正文投递出去。
+        // 汇报约定（D220）在 md 里：只做短巡检，用 `routine_complete` 结构化收尾，不靠正文表达“没事”。
         lines.push(renderPrompt('thread/routine', threadVars));
       } else if (thread.taskId?.startsWith('sa')) {
         lines.push(renderPrompt('thread/subagent', threadVars));

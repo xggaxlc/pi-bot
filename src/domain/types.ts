@@ -280,13 +280,27 @@ export type ScheduledRunStatus = 'running' | 'completed' | 'failed' | 'timeout' 
 export type ScheduledRunSkipReason = 'overlap' | 'restart-miss';
 
 /**
- * How a finished run reaches the owning Bot's DM (S-a / D151).
+ * How a finished run reaches the owning Bot's DM (S-a / D151, D220).
  *
- * - `card`: one display-only card, no wake-up round. New schedules are created this way.
- * - `wake`: the same card, then an `input` that makes the Bot read it and report — the pre-S-a behaviour, kept as the
- *   default for every row that existed before the column did.
+ * All three are gated by the same delivery predicate (`shouldDeliverRunResult`): a run that says `notify: false`, or
+ * succeeds with an empty answer, puts **nothing** in the DM whatever the mode.
+ *
+ * - `card`: one display-only card, no wake-up round (not in the model's context).
+ * - `wake`: the same card, then an `input` that makes the Bot read it and follow up — the pre-S-a behaviour, kept as
+ *   the default for every row that existed before the column did.
+ * - `if_needed`（D220，「有问题才通知」）: new schedules are created this way. Same two steps as `wake` when there is
+ *   something to deliver (card + wake, so the result enters context and the main Bot can repair); nothing at all when
+ *   there is not. Existing rows are **not** migrated: they keep `card` / `wake`.
  */
-export type ScheduledDelivery = 'card' | 'wake';
+export type ScheduledDelivery = 'card' | 'wake' | 'if_needed';
+
+/** 三档的字面量（读库 / 路由 / 工具参数校验共用一份）。 */
+export const SCHEDULED_DELIVERIES: readonly ScheduledDelivery[] = ['card', 'wake', 'if_needed'];
+
+/** 库里 / 请求体里的值 → 送达方式；不认识的值返回 `undefined`（调用方决定缺省）。 */
+export function scheduledDeliveryOf(value: unknown): ScheduledDelivery | undefined {
+  return value === 'card' || value === 'wake' || value === 'if_needed' ? value : undefined;
+}
 
 /**
  * 定时运行的上下文（S-e / D181）：下一次到点是**新开一个会话**，还是接着上一次那个往下跑。
@@ -375,4 +389,15 @@ export interface ScheduledTaskRun {
   skipReason?: ScheduledRunSkipReason | null;
   /** Set once the wake-up `input` was accepted by the DM (only ever on a `wake` delivery, or via the follow endpoint). */
   wokenAt?: number | null;
+  /**
+   * D220：`routine_complete` 的 `notify`（`meta.notify`）。只在模型调过收尾工具时出现；缺席 = 没调，投递按正文空不空。
+   */
+  notify?: boolean;
+  /** D220：叫醒 input 第一次交出去的时刻（`meta.wake_requested_at`）。排队中的叫醒还没有 `wokenAt`，靠它找。 */
+  wakeRequestedAt?: number;
+  /**
+   * D220：这一轮本该投递，但同一计划上一次叫醒的跟进（`followUpSuppressedBy` 那一轮）还在进行，所以只记执行记录、
+   * 不发卡片、不叫醒（`meta.followup_suppressed_by`）。
+   */
+  followUpSuppressedBy?: string;
 }

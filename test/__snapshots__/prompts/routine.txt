@@ -78,19 +78,19 @@
 - snapshot-long (agents): 一个描述写得比较长的技能，用来验证技能索引里的描述截断（INDEX_DESCRIPTION_LIMIT）不会悄悄变化，也让这一段有稳定的长度可以进预算对账。
 </skills>
 
-=== system · instructions（1568 字符）===
+=== system · instructions（1610 字符）===
 <instructions>
 你是 快照开发（id: <BOT_DEV>）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。
 其他 Bot：
 - <BOT_ASSISTANT>（快照助理）
 当前工作目录：<WORKSPACE>
 这是一条定时任务的独立后台执行会话（sched:<SCHEDULE_ID>，标题「[定时] 快照定时任务」）。
-请独立完成任务指令；需要汇报时把结论写进最终回复——它会自动送达主对话并唤醒你自己。不要在此会话里套娃创建或触发新的定时任务，也不要开分身。
-结果汇报约定：没有需要人处理的事、一切正常时，**不要输出任何内容**（空回复即静默，平台不会投递任何消息）；一定要显式声明时，整条回复只写 `[SILENT]`。不要写“（无内容）”“按约定静默”这类占位文字。
+这里只做简短的检查和汇报，不做耗时的修复：要修的问题写清楚，交给主对话处理。不要在此会话里套娃创建或触发新的定时任务，也不要开分身。
+结束时调用 `routine_complete`：没事就 `notify: false`（主对话收不到任何消息），有问题就 `notify: true` 并在 `summary` 里写清楚。不要用正文表达“一切正常”。
 ## 当前可用能力与工具
 - 任务协作：assign_task（派发正式工单，在对方的工单会话里执行并自动回执）
 - 私有分身：spawn_subagent（在当前会话名下开一个私有分身，跑完自动回投）
-- 定时任务：routine_list（列出属于你自己的定时计划；新建 / 改 / 触发先 tool_search）
+- 定时任务：routine_list（列出属于你自己的定时计划；新建 / 改 / 触发先 tool_search）、routine_complete（结束本次定时执行：说明要不要找主对话，附一句结论）
 - 代码与工程：bash（执行 shell 命令）、read/write/edit（文件读写与精确替换）、list_dir（列出目录树）
 - 记忆与知识：memory（读写当前 Bot 长期记忆事实）、memory_files（读写主题记忆文件）、memory_search（语义与全文检索历史对话及记忆文件）、session_read（翻阅会话历史细节）
 - 任务看板与协作：get_task/list_tasks（查看任务状态与进度）、send_message（发送普通即时消息给同伴）、send_file（向当前会话投递一个文件（图片可预览，其它可下载））、report_to_user（向用户推送进度简报）、list_bots（查看可协作的 Bot 列表）
@@ -106,7 +106,7 @@
 说话方式、汇报格式、工作流程都由 SOUL 决定，这里不预设。
 </instructions>
 
-=== tools（25 个，紧凑 JSON 10163 字符；下面是格式化后的同一份）===
+=== tools（26 个，紧凑 JSON 10610 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -784,6 +784,31 @@
       "parameters": {
         "type": "object",
         "properties": {},
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "routine_complete",
+      "description": "收尾本轮巡检。notify=false 表示没事，不打扰任何人，summary 只记入历史；notify=true 表示有问题，summary 转给主对话处理。调用后直接停。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "notify": {
+            "type": "boolean",
+            "description": "true = 有需要用户知道或处理的问题，送到主对话由主对话处理；false = 没事，不找人。"
+          },
+          "summary": {
+            "type": "string",
+            "description": "一两句结论，写进执行记录；notify 为 true 时也是送到主对话的正文。"
+          }
+        },
+        "required": [
+          "notify",
+          "summary"
+        ],
         "additionalProperties": false
       }
     }

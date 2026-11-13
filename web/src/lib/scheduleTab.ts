@@ -9,11 +9,11 @@
  * 三条规矩：
  * 1. 暂停 / 恢复是**同一条 PATCH**（`enabled` 假 / 真），按钮文案由 `scheduleToggleLabel` 决定 ——
  *    已暂停的那条写「恢复」，写反了就是点一下继续停。
- * 2. 送达方式**只展示、不给控件**：`PATCH` 的 patch 类型（`ScheduleDraft`）里没有 `deliver`，
- *    创建时固定写 `'card'`，所以这里不画动作 —— 假 UI 比没有更糟。
+ * 2. 送达方式在这一页**只展示**：改它走创建 / 编辑弹窗（D220 起 `PATCH` 收 `deliver`，三档见 `lib/scheduleDeliver`）。
  * 3. 运行记录**只在展开时拉**，见 `createScheduleTabStore` 的 `toggleRuns`。
  */
 import { listScheduleRuns, listSchedules, runScheduleNow, updateSchedule } from './api';
+import { normalizeScheduleDeliver } from './scheduleDeliver';
 import { formatScheduleTime, reportStatusLabel } from './scheduleRun';
 import type { ScheduledTask, ScheduledTaskRun } from '../types';
 
@@ -49,9 +49,15 @@ export function scheduleStateLabel(
   return '已暂停';
 }
 
-/** 送达方式（只读一行）：`card` = 只写一张卡片，`wake` = 写完再叫醒 Bot 让它跟进。 */
+/**
+ * 送达方式（只读一行，D220 三档）：`if_needed` = 有问题才通知（没事不出声），`wake` = 写完卡片再叫醒 Bot 让它跟进，
+ * `card` = 只写一张卡片。不认识的值按 `wake`（与后端读库一致）。
+ */
 export function scheduleDeliverLabel(deliver?: string | null): string {
-  return deliver === 'wake' ? '写完卡片再叫醒 Bot' : '只写一张卡片';
+  const mode = normalizeScheduleDeliver(deliver);
+  if (mode === 'if_needed') return '有问题才通知（没事不出声）';
+  if (mode === 'card') return '只写一张卡片';
+  return '写完卡片再叫醒 Bot';
 }
 
 /** 下一次触发：停用就是没有下一次 —— 不要拿旧的 `nextRunAt` 假装还在排队。 */

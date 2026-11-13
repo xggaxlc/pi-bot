@@ -68,6 +68,7 @@ import {
 } from './turn-limit.js';
 import { assignRequestId, subagentSpecRequestId, taskContinueRequestId } from './work-ids.js';
 import { routineClock, workKindPolicy, type WorkKind } from './work-kind.js';
+import { readRoutineCompletion, type RoutineCompletion } from './routine-outcome.js';
 import type { WorkStatusOutcome, WorkStatusTransition } from './work-status.js';
 import type { WorkItemStatus } from './work-items-map.js';
 
@@ -184,6 +185,8 @@ export type WorkTaskCheckpoint =
       status: WorkTerminalStatus;
       result: string;
       error: string;
+      /** D220：定时运行调过 `routine_complete` 才有（`result` 已经是它的 `summary`）。 */
+      notify?: boolean;
     } & WorkSettleCarry);
 
 /** 任务终态的回执（harness 侧；台账侧的终态在 `work_items`）。 */
@@ -211,6 +214,8 @@ export interface WorkDelivery {
   status: WorkTerminalStatus;
   result: string;
   error: string;
+  /** D220：定时运行的 `routine_complete.notify`。没调收尾工具 / 别的 kind 缺席。 */
+  notify?: boolean;
   /** 工单：回执的收件人（派单方）与它的会话。轮次由适配器从行上读。 */
   fromBotId?: string;
   originConversationId?: string;
@@ -298,12 +303,12 @@ export interface WorkTaskDeps {
   /** 中止执行会话（`Platform.abortConversation`：先放审批，再 abort）。 */
   abortWorker(conversationId: string, ctx: Context): Promise<void>;
   /**
-   * 读执行会话的转录：`entryId` 给了就读那一条，否则升序前 `limit` 条（结果抽取用，与
-   * `defineRunTask` 里那两个闭包同一个读法）。
+   * 读执行会话的转录：`entryId` 给了就读那一条；`range` 给了就读这一段（含两端，D220 读这一次执行的
+   * `routine_complete`）；否则升序前 `limit` 条（结果抽取用，与 `defineRunTask` 里那两个闭包同一个读法）。
    */
   transcript(
     conversationId: string,
-    query: { entryId?: EntryId; limit?: number },
+    query: { entryId?: EntryId; range?: { min: EntryId; max: EntryId }; limit?: number },
     ctx: Context,
   ): Promise<readonly EntryRecord[]>;
   /** 执行会话里的实时失败（`Platform.liveState(id).failure`）。不给 = 不看（不会因此判成功）。 */
@@ -581,6 +586,20 @@ async function readAnswer(
 }
 
 /**
+ * 这一次执行的结构化收尾（D220）：只读这条 input 的 entry 到它的答案之间（`continue` 会话里还有上一轮的收尾）。
+ */
+async function readCompletion(
+  deps: WorkTaskDeps,
+  workerCid: string,
+  inputEntry: EntryId,
+  answer: EntryId,
+  ctx: Context,
+): Promise<RoutineCompletion | undefined> {
+  const records = await deps.transcript(workerCid, { range: { min: inputEntry, max: answer } }, ctx);
+  return readRoutineCompletion(records);
+}
+
+/**
  * 终态写入的字段按账本 §2.2 的「副作用」列逐个给：写口对不在该迁移字段表里的参数直接拒（`unused-field`），
  * 所以 `completed` 不带 `error`、`failed` 不带 `result`。
  *
@@ -591,7 +610,10 @@ function terminalWriteOf(workId: string, checkpoint: ReportCheckpoint, at: numbe
   const base: WorkLedgerWrite = { workId, from: 'running', to: checkpoint.status, now: at };
   switch (checkpoint.status) {
     case 'completed':
-      return { ...base, result: checkpoint.result };
+      // D220：调过 `routine_complete` 才带 `notify`（写 `meta.notify`）；不带 = 没调，写口不动 `meta`。
+      return checkpoint.notify === undefined
+        ? { ...base, result: checkpoint.result }
+        : { ...base, result: checkpoint.result, notify: checkpoint.notify };
     case 'timeout':
       return { ...base, result: checkpoint.result, error: checkpoint.error };
     case 'cancelled':
@@ -630,6 +652,7 @@ function deliveryOf(input: WorkTaskInput, workerConversationId: string, checkpoi
     result: checkpoint.result,
     error: checkpoint.error,
   };
+  if (checkpoint.notify !== undefined) delivery.notify = checkpoint.notify;
   if (input.scheduleId !== undefined) delivery.scheduleId = input.scheduleId;
   if (input.runId !== undefined) delivery.runId = input.runId;
   if (input.scheduleSummary !== undefined) delivery.scheduleSummary = input.scheduleSummary;
@@ -1319,7 +1342,17 @@ export function defineWorkTask(deps: WorkTaskDeps): WorkTask {
         if (record.status === 'done' || record.status === 'unanswered') {
           const failure = deps.liveFailure ? await deps.liveFailure(workerCid) : undefined;
           const ok = record.status === 'done' && !failure;
-          const result = ok ? await readAnswer(deps, workerCid, record.status === 'done' ? record.answer : undefined, ctx) : '';
+          // D220：这一次执行（这条 input 到它的答案）里调过 `routine_complete` 就以它为准：结果 = `summary`，
+          // 要不要找人 = `notify`。没调 → 照旧读最后一段助手正文（投递按正文空不空判，fail open）。
+          const completion =
+            ok && record.type === 'input' && record.status === 'done'
+              ? await readCompletion(deps, workerCid, record.entry, record.answer, ctx)
+              : undefined;
+          const result = completion
+            ? completion.summary
+            : ok
+              ? await readAnswer(deps, workerCid, record.status === 'done' ? record.answer : undefined, ctx)
+              : '';
           const error = ok
             ? ''
             : record.status === 'unanswered'
@@ -1330,6 +1363,7 @@ export function defineWorkTask(deps: WorkTaskDeps): WorkTask {
             status: ok ? 'completed' : 'failed',
             result,
             error,
+            ...(completion ? { notify: completion.notify } : {}),
           });
           return;
         }

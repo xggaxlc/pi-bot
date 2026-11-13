@@ -10,7 +10,7 @@
  * | 2 | 同一个终态走裸 `applyWorkStatus`（对照） | 没有 `receipt` 键 → 巡检永远不捞（证明接线不是装饰） |
  * | 3 | 静默运行（D122） | `receipt='silent'`，巡检不捞 |
  * | 4 | CAS 没命中（行已是别的终态） | 一个键都不写：这条回执不发 |
- * | 5 | `receiptForTransition` | 只有 `routine_run` 有键；completed+空 / `[SILENT]` = silent，别的状态 = required |
+ * | 5 | `receiptForTransition` | 只有 `routine_run` 有键；completed+空 / `notify:false` = silent，`[SILENT]` 只是普通正文（D220），别的状态 = required |
  * | 6 | 两个巡检抢同一行（§6 第 9 条） | `claim` 只赢一次：`attempts` 0→1 一次，只有一条提交 |
  * | 7 | `record()` 不存在的 id | `undefined`，不抛 |
  * | 8 | 重放 / 重启再扫（已送达） | `pending` 空，一次提交都没有（不产生第二条卡片 / 第二次叫醒） |
@@ -96,11 +96,11 @@ function rowOf(db: DatabaseSync, id = RUN): Record<string, any> {
 const completed = (result = '三条：一、二、三') =>
   ({ workId: RUN, from: 'running', to: 'completed', now: T0 + 60 * S, result }) as const;
 
-/** D122 的判定（测试里给一份参照，接线方注入的是 `shouldDeliverRunResult`）：失败一定要报。 */
-const delivers = (status: string, result: string): boolean => {
+/** D220 的判定（测试里给一份参照，接线方注入的是 `shouldDeliverRunResult`）：失败一定要报；`notify` 优先，没有就看正文是否为空。 */
+const delivers = (status: string, result: string, notify?: boolean): boolean => {
   if (status !== 'completed') return true;
-  const text = result.trim();
-  return text.length > 0 && text.toUpperCase() !== '[SILENT]';
+  if (notify !== undefined) return notify;
+  return result.trim().length > 0;
 };
 
 test('1. 终态写与 receipt=required 同一次写，巡检谓词捞得到', () => {
@@ -149,10 +149,12 @@ test('4. CAS 没命中（行已被先写入的终态拿走）：一个键都不�
   assert.equal(receiptStateOf(rowOf(db).meta).receipt, undefined, '被抢先的那条终态没有回执，也就不该有键');
 });
 
-test('5. receiptForTransition：只有 routine_run 有键；静默按 D122 判', () => {
+test('5. receiptForTransition：只有 routine_run 有键；静默按 D220 判', () => {
   assert.equal(receiptForTransition(completed(), 'routine_run', delivers), 'required');
   assert.equal(receiptForTransition(completed(''), 'routine_run', delivers), 'silent');
-  assert.equal(receiptForTransition(completed('[SILENT]'), 'routine_run', delivers), 'silent');
+  assert.equal(receiptForTransition(completed('[SILENT]'), 'routine_run', delivers), 'required', 'D220：[SILENT] 不再是记号');
+  assert.equal(receiptForTransition({ ...completed('一切正常'), notify: false }, 'routine_run', delivers), 'silent');
+  assert.equal(receiptForTransition({ ...completed(''), notify: true }, 'routine_run', delivers), 'required');
   assert.equal(
     receiptForTransition({ workId: 'w1', from: 'running', to: 'failed', now: T0, error: '炸了' }, 'routine_run', delivers),
     'required',

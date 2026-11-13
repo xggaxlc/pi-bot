@@ -6,7 +6,8 @@
  *   也不写「今天 / 明天」——服务器时区不可靠，03 E5）；
  * - 状态词四态：已完成 / 没完成 / 超时 / 已停止（失败和超时是红边）；
  * - 正文默认前 8 行纯文本，超过才有「展开剩余」，展开后整篇走 `MessageRenderer`；
- * - 送达那一行只说「直接送到聊天」/「送到聊天并让 Bot 跟进」；跟进按钮**只给** `deliver: 'card'` 且成功、
+ * - 送达那一行按三档说（D220，`lib/scheduleDeliver`）：「直接送到聊天」/「送到聊天并让 Bot 跟进」/
+ *   「有问题才通知 · 已送到聊天并让 Bot 跟进」；跟进按钮**只给** `deliver: 'card'` 且成功、
  *   正文非空的运行（缺失 `deliver` 的旧 entry 两者都不渲染）；
  * - 同一计划的连续汇报已经由 `lib/scheduled-report-stack.ts` 收成一叠，这里只多一段「此前 N 次」。
  *
@@ -25,6 +26,7 @@ import {
   reportStatusLabel,
 } from '../../lib/scheduleRun';
 import { MessageRenderer } from '../chat/MessageRenderer';
+import { reportDeliverLabel } from '../../lib/scheduleDeliver';
 
 export interface ScheduledReportCardProps {
   entry: ThreadEntry;
@@ -180,9 +182,7 @@ export const ScheduledReportCard: React.FC<ScheduledReportCardProps> = ({
         {/* 送达那一行：缺失 `deliver` 的旧 entry 不渲染（也不给跟进按钮）。 */}
         {entry.deliver && (
           <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-t border-zinc-100 text-[11px] text-zinc-500">
-            <span>
-              {entry.deliver === 'wake' ? '送到聊天并让 Bot 跟进' : '直接送到聊天'}
-            </span>
+            <span>{reportDeliverLabel(entry.deliver)}</span>
             {canFollow && (
               <button
                 type="button"

@@ -18,6 +18,7 @@ import { createLogger } from '../log.js';
 import { createDmDistillTask, createMemoryDistillTask } from '../memory/distill.js';
 import type { MemoryDb } from '../memory/db.js';
 import type { MemoryStore } from '../memory/store.js';
+import { ROUTINE_WORKER_EXTENSION } from './routine-outcome.js';
 import { PLUGIN_META } from '../plugins/index.js';
 import { createAssignmentResumeTask, createAssignmentTask } from './assignment.js';
 import { buildConversationEnv, resolveConversationEnvId } from './conversation-env.js';
@@ -61,6 +62,10 @@ export function createPluginRegistry(extensions: Map<string, Extension>): Return
     const extension = extensions.get(meta.id);
     if (extension) registry.install(extension);
   }
+  // D220：定时执行会话专用的收尾扩展。装进注册表（会话的 `pi.agent` 按名字解析扩展），但不在 `PLUGIN_META` 里，
+  // 所以默认选择里没有它；只有 `sched:` 会话的 `agentChangeFor` 把它加进去。
+  const routineWorker = extensions.get(ROUTINE_WORKER_EXTENSION);
+  if (routineWorker) registry.install(routineWorker);
   return registry;
 }
 

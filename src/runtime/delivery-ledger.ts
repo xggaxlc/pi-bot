@@ -246,7 +246,7 @@ export function readReceiptState(db: DatabaseSync, workId: string): ReceiptState
 export function receiptForMerge(
   change: WorkStatusTransition,
   kind: string | undefined,
-  delivers: (status: ScheduledRunStatus, result: string) => boolean,
+  delivers: (status: ScheduledRunStatus, result: string, notify?: boolean) => boolean,
 ): ReceiptState | undefined {
   const routine = receiptForTransition(change, kind, delivers);
   if (routine !== undefined) return routine;
@@ -422,18 +422,19 @@ function flushRowOf(row: Record<string, unknown>): BatchFlushRow {
 }
 
 /**
- * `routine_run` 的回执取舍：静默（D122）= `silent`，其余 `required`。别的 kind 不写键（本单边界，见文件头）。
+ * `routine_run` 的回执取舍：静默（D122 / D220：`notify: false`，或没调收尾工具且正文为空）= `silent`，其余 `required`。别的 kind 不写键（本单边界，见文件头）。
  *
  * `delivers` 由接线方给（`shouldDeliverRunResult`）：这是 D122 的判定，不在这份账本里另写一份。
  */
 export function receiptForTransition(
   change: WorkStatusTransition,
   kind: string | undefined,
-  delivers: (status: ScheduledRunStatus, result: string) => boolean,
+  delivers: (status: ScheduledRunStatus, result: string, notify?: boolean) => boolean,
 ): ReceiptState | undefined {
   if (kind !== 'routine_run') return undefined;
   const result = change.result ?? '';
-  return delivers(change.to as ScheduledRunStatus, result) ? 'required' : 'silent';
+  // D220：`notify` 来自 `routine_complete`（终态写同一次带过来）；没调收尾工具就是 `undefined`，按正文判。
+  return delivers(change.to as ScheduledRunStatus, result, change.notify) ? 'required' : 'silent';
 }
 
 /**

@@ -2,7 +2,7 @@
  * S-a 结果直投（D151 §2 / §5）：定时任务的运行结果是一条**卡片**，不是一条聊天。
  *
  * 这里钉四件事：
- *   1. `deliver: 'card'`（新计划的默认）只写一条 display-only entry——没有 `model`、没有 assistant 回合；
+ *   1. `deliver: 'card'`（D220 起新计划默认 `if_needed`，这里显式选 `card`）只写一条 display-only entry——没有 `model`、没有 assistant 回合；
  *   2. 失败也照样出卡，状态词对得上；
  *   3. 「让它跟进」可以把一条已经直投的运行变成一次叫醒，且**重放不会叫醒两次**；静默的运行 409；
  *   4. `deliver` / `runAt` 出现在这两个字段之前的老 entry 仍然投影成同一张卡（不迁移、不丢数据）。
@@ -100,7 +100,7 @@ async function createSchedule(botId: string, body: Record<string, unknown>): Pro
   const res = await app.request('/api/schedules', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ botId, kind: 'every', every: '5m', enabled: false, timezone: 'UTC', ...body }),
+    body: JSON.stringify({ botId, kind: 'every', every: '5m', enabled: false, timezone: 'UTC', deliver: 'card', ...body }),
   });
   assert.equal(res.status, 200, `create failed: ${await res.clone().text()}`);
   return (await res.json()) as { id: string };
@@ -147,7 +147,7 @@ after(async () => {
 test('a card-delivered run writes one display-only entry and never wakes the Bot', async () => {
   const bot = await newBot('CardAlpha');
   const schedule = await createSchedule(bot.id, { title: '健康巡检', prompt: '检查核心服务' });
-  assert.equal(platform.db.getScheduledTask(schedule.id)!.deliver, 'card', 'create() is card by default');
+  assert.equal(platform.db.getScheduledTask(schedule.id)!.deliver, 'card', 'this file pins deliver: card explicitly');
 
   const assistantsBefore = (await platform.transcript(bot.dm)).filter((entry) => entry.role === 'assistant').length;
   const run = await runNowAndSettle(schedule.id);

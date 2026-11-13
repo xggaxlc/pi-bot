@@ -233,6 +233,7 @@ export class WorkReceipts {
       status: run.status,
       result: run.result,
       error: run.error,
+      ...(run.notify === undefined ? {} : { notify: run.notify }),
     });
   }
 

@@ -164,10 +164,11 @@ export interface ThreadEntry {
   scheduleSummary?: string;
   trigger?: 'scheduled' | 'manual';
   /**
-   * `app.scheduled-report`: 这次**实际怎么送的** —— `card` 只送到聊天，`wake` 送到聊天后又叫醒了 Bot 跟进。
+   * `app.scheduled-report`: 这次**实际怎么送的** —— `card` 只送到聊天，`wake` 送到聊天后又叫醒了 Bot 跟进，
+   * `if_needed`（D220，有问题才通知）这次有问题，所以送到聊天并叫醒了 Bot。
    * 缺省 = 这次写入时还没有直投（旧 entry），不渲染送达那一行，也不给跟进按钮。
    */
-  deliver?: 'card' | 'wake';
+  deliver?: 'card' | 'wake' | 'if_needed';
   /**
    * `app.scheduled-report`: 计划触发时间（手动触发是开始时间）。缺省用 `ts`。
    * 卡片标题的时间用它，按计划时区显示；不要在正文里写「今天 / 明天」（服务器时区不可靠）。
@@ -464,10 +465,10 @@ export interface ScheduledTask {
   enabled: boolean;
   deleteAfterRun: boolean;
   /**
-   * 跑完的结果怎么送：`card` 只写一张卡片（新建计划默认），`wake` 写完卡片再叫醒 Bot 让它跟进（旧计划保持）。
-   * 读到不认识的值按 `wake` 处理。
+   * 跑完的结果怎么送（D220 三档）：`if_needed` 有问题才通知（新建计划默认），`wake` 写完卡片再叫醒 Bot 让它跟进，
+   * `card` 只写一张卡片。已有计划不迁移。读到不认识的值按 `wake` 处理。
    */
-  deliver: 'card' | 'wake';
+  deliver: 'card' | 'wake' | 'if_needed';
   runningRunId: string | null;
   runtimeTaskId: string | null;
   nextRunAt: number | null;
@@ -495,8 +496,12 @@ export interface ScheduledTaskRun {
   scheduledAt?: number | null;
   /** `skipped` 才有：`overlap`（上一次还在跑）/ `restart-miss`（停机超过宽限期，不补跑）。 */
   skipReason?: string | null;
-  /** 叫醒 Bot 的时间（`deliver: 'wake'` 且真的发出去过）；null = 没有叫醒过。 */
+  /** 叫醒 Bot 的时间（`deliver: 'wake'` / `'if_needed'` 且真的发出去过）；null = 没有叫醒过。 */
   wokenAt?: number | null;
+  /** D220：巡检用 `routine_complete` 收尾时说的「要不要找人」。缺席 = 没调收尾工具。 */
+  notify?: boolean;
+  /** D220：本该通知，但上一次叫醒的跟进（这个 run id）还在进行，所以只记了执行记录。 */
+  followUpSuppressedBy?: string;
   workerConversationId: string | null;
   runtimeTaskId: string | null;
   startedAt: number;

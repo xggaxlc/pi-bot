@@ -1,12 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { describeSchedule } from '../domain/cron.js';
-import type {
-  ScheduleKind,
-  ScheduledContext,
-  ScheduledDelivery,
-  ScheduledRunStatus,
-  ScheduledTask,
-  ScheduledTaskRun,
+import {
+  scheduledDeliveryOf,
+  type ScheduleKind,
+  type ScheduledContext,
+  type ScheduledDelivery,
+  type ScheduledRunStatus,
+  type ScheduledTask,
+  type ScheduledTaskRun,
 } from '../domain/types.js';
 import { readRoutineRun, type WorkItemRow } from '../runtime/work-items-read.js';
 import {
@@ -65,8 +66,8 @@ export function toScheduledTask(row: Record<string, unknown>): ScheduledTask {
     createdBy: String(row.created_by) === 'bot' ? 'bot' : 'user',
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
-    // 旧库 / 旧行上的任何意外值都读成 `wake`——那正是这一列不存在时的行为。
-    deliver: String(row.deliver ?? '') === 'card' ? 'card' : 'wake',
+    // 旧库 / 旧行上的任何意外值都读成 `wake`——那正是这一列不存在时的行为。`if_needed` 是 D220 的第三档。
+    deliver: scheduledDeliveryOf(String(row.deliver ?? '')) ?? 'wake',
     // 同一条口径（S-e / D181）：只有字面量 `continue` 才是继续，其余一律 `fresh`。
     context: String(row.context ?? '') === 'continue' ? 'continue' : 'fresh',
   };
@@ -156,7 +157,8 @@ export function upsertScheduledTask(db: DatabaseSync, task: UpsertScheduledTaskI
     task.timezone,
     task.enabled ? 1 : 0,
     task.deleteAfterRun ? 1 : 0,
-    task.deliver === 'card' ? 'card' : 'wake',
+    // D220：三档原样写；不认识的值（旧调用方 / 夹具没传）按 `wake` 写，与这一列不存在时的含义一致。
+    scheduledDeliveryOf(task.deliver) ?? 'wake',
     task.context === 'continue' ? 'continue' : 'fresh',
     task.runningRunId ?? null,
     task.runtimeTaskId ?? null,
@@ -518,4 +520,14 @@ export function pruneScheduledTaskRuns(db: DatabaseSync, keepPerSchedule = SCHED
   // skipped 池按槽位 `COALESCE(scheduled_at, started_at)`）、`kind='routine_run'`、孤儿一并清，阈值不变
   // （D43 / G-46 / D157）。`keep < 0` 仍然什么都不删。
   return pruneRoutineRows(db, keepPerSchedule);
+}
+
+/**
+ * D220：一行定时运行的 `meta.notify`（`routine_complete` 的结构化结果）。`upsertScheduledTaskRun` 永不改 `meta`，
+ * 所以 `watch` 的检查行要靠这一个窄写口；主运行的那一份由终态写（`applyWorkStatus` 的 `notify`）一起写。
+ */
+export function setScheduledRunNotify(db: DatabaseSync, id: string, notify: boolean): void {
+  db.prepare(
+    "UPDATE work_items SET meta = json_set(COALESCE(meta, '{}'), '$.notify', json(?)) WHERE id = ? AND kind = 'routine_run'",
+  ).run(notify ? 'true' : 'false', id);
 }

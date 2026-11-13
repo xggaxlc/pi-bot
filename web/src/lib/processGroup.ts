@@ -81,7 +81,8 @@ function isInvisibleEntry(
   if (entry.role !== 'assistant') return false;
   if (entry.error) return false;
   if (entry.attachments && entry.attachments.length > 0) return false;
-  if ((entry.text ?? '').length > 0) return false;
+  // 只有空白的正文等于没有正文（D220，与 `shouldRenderChatEntry` 同一条口径）。
+  if ((entry.text ?? '').trim().length > 0) return false;
   return !(options.showThinking && entry.thinking);
 }
 

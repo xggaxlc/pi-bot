@@ -313,6 +313,25 @@ export function readRoutineRun(row: WorkItemRow, title: string): ScheduledTaskRu
     scheduledAt: optionalInt(row.scheduled_at),
     skipReason: skipReasonOf(row.skip_reason),
     wokenAt: optionalInt(row.woken_at),
+    ...routineMetaOf(row.meta),
+  };
+}
+
+/** D220 的三个 `meta` 键：只在写过时出现（缺席不是 `undefined` 键，旧用例的 `deepEqual` 不受影响）。 */
+function routineMetaOf(meta: unknown): Pick<ScheduledTaskRun, 'notify' | 'wakeRequestedAt' | 'followUpSuppressedBy'> {
+  if (typeof meta !== 'string' || meta === '') return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(meta);
+  } catch {
+    return {};
+  }
+  if (parsed === null || typeof parsed !== 'object') return {};
+  const { notify, wake_requested_at: wakeRequestedAt, followup_suppressed_by: suppressedBy } = parsed as Record<string, unknown>;
+  return {
+    ...(typeof notify === 'boolean' ? { notify } : {}),
+    ...(typeof wakeRequestedAt === 'number' ? { wakeRequestedAt } : {}),
+    ...(typeof suppressedBy === 'string' && suppressedBy !== '' ? { followUpSuppressedBy: suppressedBy } : {}),
   };
 }
 

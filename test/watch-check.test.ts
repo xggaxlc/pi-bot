@@ -3,7 +3,7 @@
  *
  * | 用例 | 规格 §6 要求的判定 |
  * |---|---|
- * | 1 | 整段 `[SILENT]` → DM 无新 model run，历史里有检查记录 |
+ * | 1 | `routine_complete({ notify: false })` / 空正文 → DM 无新 model run，历史里有检查记录；`notify: true` 或有正文（含整段 `[SILENT]`，D220 起它只是普通正文）→ 开主运行 |
  * | 2 | 有内容 → 开了主运行，且主运行会话是**独立的**（不是检查那个短会话） |
  * | 3 | 主运行还在跑 + 检查有内容 → 不新开主运行、记一行 `skipped`、检查仍然跑了 |
  * | 4 | 检查抛错 → 走**失败投递**（不是静默） |
@@ -26,8 +26,13 @@ process.env.HOME = home;
 process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
-/** 模型这一轮说什么。每条用例自己改，检查与主运行共用同一个假 provider。 */
-let reply = '[SILENT]';
+/**
+ * 模型这一轮说什么。每条用例自己改，检查与主运行共用同一个假 provider。
+ *
+ * D220：`{ complete }` = 请求里有 `routine_complete` 工具时先调它（带这组参数），拿到工具结果后空答结束；
+ * 没有这个工具的请求（DM 的叫醒那一轮）照常空答。字符串 = 直接回这段正文。
+ */
+let reply: string | { complete: { notify: boolean; summary: string } } = '';
 /** `true` 时所有请求直接回 500：用来造「检查自己挂了」（失败投递那条路）。 */
 let failAll = false;
 
@@ -42,12 +47,50 @@ const provider = http.createServer((req, res) => {
       return;
     }
     res.writeHead(200, { 'content-type': 'text/event-stream' });
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as {
+      tools?: { function?: { name?: string } }[];
+      messages?: { role?: string }[];
+    };
+    const offersComplete = (body.tools ?? []).some((tool) => tool.function?.name === 'routine_complete');
+    const afterTool = body.messages?.at(-1)?.role === 'tool';
+    if (typeof reply !== 'string' && offersComplete && !afterTool) {
+      const call = {
+        id: `chunk-${Date.now()}`,
+        object: 'chat.completion.chunk',
+        created: 0,
+        model: 'fake-1',
+        choices: [
+          {
+            index: 0,
+            delta: {
+              role: 'assistant',
+              content: '',
+              tool_calls: [
+                {
+                  index: 0,
+                  id: `call_${Math.random().toString(36).slice(2, 8)}`,
+                  type: 'function',
+                  function: { name: 'routine_complete', arguments: JSON.stringify(reply.complete) },
+                },
+              ],
+            },
+            finish_reason: null,
+          },
+        ],
+      };
+      res.write(`data: ${JSON.stringify(call)}\n\n`);
+      res.write(`data: ${JSON.stringify({ ...call, choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })}\n\n`);
+      res.write('data: [DONE]\n\n');
+      res.end();
+      return;
+    }
+    const content = typeof reply === 'string' ? reply : '';
     const chunk = {
       id: `chunk-${Date.now()}`,
       object: 'chat.completion.chunk',
       created: 0,
       model: 'fake-1',
-      choices: [{ index: 0, delta: { role: 'assistant', content: reply }, finish_reason: null }],
+      choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: null }],
     };
     res.write(`data: ${JSON.stringify(chunk)}\n\n`);
     res.write(`data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`);
@@ -153,35 +196,59 @@ async function settle(scheduleId: string, want: (runs: ReturnType<typeof runsOf>
   await waitFor(() => want(runsOf(scheduleId)), `schedule ${scheduleId} runs to settle`);
 }
 
-test('1. 整段 [SILENT]：不创建主运行，历史里只有一行检查', async () => {
+test('1. routine_complete({ notify: false })：不创建主运行，历史里只有一行检查（summary 记在那一行）', async () => {
   releaseAllSlots();
   const botId = await newBot('watch-silent');
   const scheduleId = await createWatch(botId);
   const before = (await dmEntries(botId)).length;
-  reply = '[SILENT]';
+  reply = { complete: { notify: false, summary: '磁盘 41%，队列为空' } };
   const slot = Date.now();
   makeDue(scheduleId, slot);
 
   await pumpRoutines(platform);
   await settle(scheduleId, () => checkRunsOf(scheduleId).length === 1 && checkRunsOf(scheduleId)[0]!.status === 'completed');
 
-  const check = checkRunsOf(scheduleId)[0]!;
+  const check = checkRunsOf(scheduleId)[0]! as ReturnType<typeof checkRunsOf>[number] & { notify?: boolean };
   assert.equal(check.status, 'completed');
-  assert.equal(check.result, '', '静默的检查行不写正文');
-  assert.equal(mainRunsOf(scheduleId).length, 0, '整段 [SILENT] 不创建主运行');
+  assert.equal(check.result, '磁盘 41%，队列为空', '不找人的那一轮，summary 照样进执行记录');
+  assert.equal(check.notify, false, 'notify 记在检查行上（meta.notify），不是从正文猜的');
+  assert.equal(mainRunsOf(scheduleId).length, 0, 'notify=false 不创建主运行');
   assert.equal(platform.db.getScheduledTask(scheduleId)!.runCount, 0, '检查不是一次运行');
   assert.notEqual(platform.db.getScheduledTask(scheduleId)!.nextRunAt, slot, '这一档已经认掉了');
   assert.equal((await dmEntries(botId)).length, before, 'DM 里没有新 model run、也没有卡片');
+});
 
-  // 严格那一半（正控靠它）：**混着正文的 `[SILENT]` 不算静默**。把判定放宽成“包含 `[SILENT]`”时这个断言必挂。
-  const mixedId = await createWatch(botId, '看下磁盘和队列（混正文那条）');
-  reply = '巡检完毕，一切正常 [SILENT]';
-  const mixedSlot = Date.now();
-  makeDue(mixedId, mixedSlot);
+test('1b. 没调收尾工具：空正文不开主运行；有正文（含整段 [SILENT]）开主运行；notify=true 开主运行', async () => {
+  releaseAllSlots();
+  const botId = await newBot('watch-silent-b');
+
+  const emptyId = await createWatch(botId, '空正文那条');
+  reply = '';
+  makeDue(emptyId, Date.now());
   await pumpRoutines(platform);
-  await settle(mixedId, () => mainRunsOf(mixedId).length === 1);
-  assert.equal(checkRunsOf(mixedId).length, 1);
-  assert.equal(mainRunsOf(mixedId).length, 1, '混着正文的 [SILENT] 不是静默：要开主运行');
+  await settle(emptyId, () => checkRunsOf(emptyId).length === 1 && checkRunsOf(emptyId)[0]!.status === 'completed');
+  assert.equal(mainRunsOf(emptyId).length, 0, '没调工具且正文为空 = 不找人');
+
+  // D220：`[SILENT]` 不再是记号。整段写它、又没调收尾工具，就是一段普通正文：fail open，要开主运行。
+  releaseAllSlots();
+  const markerId = await createWatch(botId, '整段 [SILENT] 那条');
+  reply = '[SILENT]';
+  makeDue(markerId, Date.now());
+  await pumpRoutines(platform);
+  await settle(markerId, () => mainRunsOf(markerId).length === 1);
+  assert.equal(checkRunsOf(markerId)[0]!.result, '[SILENT]');
+  assert.equal(mainRunsOf(markerId).length, 1, '整段 [SILENT] 不再是静默：要开主运行');
+
+  releaseAllSlots();
+  const notifyId = await createWatch(botId, 'notify=true 那条');
+  reply = { complete: { notify: true, summary: '队列积压 12 条' } };
+  makeDue(notifyId, Date.now());
+  await pumpRoutines(platform);
+  await settle(notifyId, () => mainRunsOf(notifyId).length === 1);
+  const check = checkRunsOf(notifyId)[0]! as ReturnType<typeof checkRunsOf>[number] & { notify?: boolean };
+  assert.equal(check.result, '队列积压 12 条');
+  assert.equal(check.notify, true);
+  assert.equal(mainRunsOf(notifyId).length, 1, 'notify=true 开主运行');
 });
 
 test('2. 有内容：开主运行，且主运行会话与检查那个短会话是两个会话', async () => {
@@ -265,7 +332,7 @@ test('5. 满 3 个并发时检查也占名额：第 4 个等到有位子才跑',
     platform.db.upsertScheduledTask({ ...other, runningRunId: `sr_busy_${index}` });
   }
   const scheduleId = await createWatch(botId);
-  reply = '[SILENT]';
+  reply = '';
   const slot = Date.now();
   makeDue(scheduleId, slot);
 

@@ -173,7 +173,7 @@ export interface ThreadEntry {
    * `app.scheduled-report` only: how this run actually reached the chat (S-a / D151). `card` = 直投、不叫醒；
    * `wake` = 卡片 + 叫醒。**缺省 = 写入于该字段之前**：UI 不渲染送达行，也不渲染跟进按钮。
    */
-  deliver?: 'card' | 'wake';
+  deliver?: 'card' | 'wake' | 'if_needed';
   /** `app.scheduled-report` only: 计划触发时间（被认领的 `next_run_at`；手动触发是开始时间）。缺省用 `ts`。 */
   runAt?: number;
   error?: string;
@@ -822,7 +822,8 @@ export function createLiveView(deps: LiveViewDeps) {
         status: data.status,
         trigger: data.trigger === 'manual' ? 'manual' : 'scheduled',
         workerConversationId: data.workerConversationId || undefined,
-        deliver: data.deliver === 'card' || data.deliver === 'wake' ? data.deliver : undefined,
+        deliver:
+          data.deliver === 'card' || data.deliver === 'wake' || data.deliver === 'if_needed' ? data.deliver : undefined,
         runAt: typeof data.runAt === 'number' && Number.isFinite(data.runAt) ? data.runAt : undefined,
         error: data.error || undefined,
       };
@@ -876,7 +877,9 @@ export function createLiveView(deps: LiveViewDeps) {
       // A turn that only reasoned and then called a tool still carries that reasoning. Dropping it here used to
       // make the whole entry disappear from the transcript, so the reasoning had nowhere to render.
       if (!text.trim() && !thinking) return undefined;
-      return { ...base, role: 'assistant', text, thinking: thinking || undefined };
+      // D220：只有空白的正文按「没有正文」交出去（`''`）。否则前端判「有字」就画一个空气泡——定时叫醒之后
+      // 主对话什么都没说（只想了一下）时，时间线上留下的就是那个空泡。思考照常带着，由开关决定画不画。
+      return { ...base, role: 'assistant', text: text.trim() ? text : '', thinking: thinking || undefined };
     }
     if (message.role === 'toolResult') {
       // A tool result carries its own verdict (`isError`, pi-ai `ToolResultMessage`), so the UI never has to

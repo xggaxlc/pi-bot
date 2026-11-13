@@ -34,7 +34,7 @@ const CACHE_READ_TOKENS = 200;
 /** 日表该记的 input = 1200 − 200（cacheRead 单列一桶，不重复算）。 */
 const INPUT_PER_CALL = PROMPT_TOKENS - CACHE_READ_TOKENS;
 
-/** 定时运行那一轮的提示词里带上它 → provider 答 `[SILENT]`（见 `shouldDeliverRunResult`）。 */
+/** 定时运行那一轮的提示词里带上它 → provider 答空正文（D220：没调收尾工具且正文为空 = 不找人，见 `shouldDeliverRunResult`）。 */
 const SILENT_RUN_MARKER = 'SILENT-RUN-7F';
 
 let requestSeq = 0;
@@ -78,8 +78,8 @@ const provider = http.createServer((req, res) => {
           choices: [{ index: 0, delta, finish_reason: finish }],
         })}\n\n`,
       );
-    // 定时运行那一例要它**静默**（`[SILENT]` = 不叫醒所属 Bot）：否则收尾会往 DM 交一轮叫醒，多出一次请求。
-    const content = userText.includes(SILENT_RUN_MARKER) ? '[SILENT]' : `第 ${seq} 次响应`;
+    // 定时运行那一例要它**静默**（空正文 = 不叫醒所属 Bot）：否则收尾会往 DM 交一轮叫醒，多出一次请求。
+    const content = userText.includes(SILENT_RUN_MARKER) ? '' : `第 ${seq} 次响应`;
     chunk({ role: 'assistant', content }, null);
     chunk({}, 'stop');
     // `include_usage` 的那一个块：choices 为空、usage 在顶层（pi-ai 读的就是它）。
@@ -310,7 +310,7 @@ test('定时运行：另一个入口也记一行（deliverRoutineWork）', async
   const created = await platform.createScheduledTask({
     botId,
     title: '用量巡检',
-    // 提示词里带标记 → provider 答 `[SILENT]` → 这一轮不叫醒所属 Bot（否则 DM 那一轮会多记一次，断言就没法算准）。
+    // 提示词里带标记 → provider 答空正文 → 这一轮不叫醒所属 Bot（否则 DM 那一轮会多记一次，断言就没法算准）。
     prompt: `只回一句 ${SILENT_RUN_MARKER}`,
     kind: 'every',
     everyMs: 600_000,

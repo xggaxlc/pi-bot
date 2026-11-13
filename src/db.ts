@@ -869,6 +869,9 @@ export class BotDb {
   getScheduledTaskRun(id: string): ScheduledTaskRun | undefined {
     return schedulesRepo.getScheduledTaskRun(this.db, id);
   }
+  setScheduledRunNotify(id: string, notify: boolean): void {
+    schedulesRepo.setScheduledRunNotify(this.db, id, notify);
+  }
   listScheduledTaskRuns(filter: ScheduledTaskRunFilter = {}): ScheduledTaskRun[] {
     return schedulesRepo.listScheduledTaskRuns(this.db, filter);
   }

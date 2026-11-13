@@ -50,6 +50,8 @@ export const CAPABILITY_CATEGORIES: CapabilityCategory[] = [
     // 延迟的名字写进提示词就是让模型去调一个当轮没有的工具（`test/prompt-resident-tools.test.ts` 会挂）。
     items: [
       { names: ['routine_list'], summary: '列出属于你自己的定时计划；新建 / 改 / 触发先 tool_search' },
+      // D220：只在定时任务的执行会话（`sched:`）里提供，别的会话请求体里没有它，所以这一项只在那里出现。
+      { names: ['routine_complete'], summary: '结束本次定时执行：说明要不要找主对话，附一句结论' },
     ],
   },
   {

@@ -24,7 +24,13 @@ import {
   type ScheduleSpec,
 } from '../domain/cron.js';
 import type { DomainStore } from '../domain/store.js';
-import type { ScheduledContext, ScheduledTask, ScheduledTaskRun } from '../domain/types.js';
+import {
+  scheduledDeliveryOf,
+  type ScheduledContext,
+  type ScheduledDelivery,
+  type ScheduledTask,
+  type ScheduledTaskRun,
+} from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { applyWorkStatus } from './work-status.js';
 import type { RoutineSettleInput, RoutineSettleResult } from './routine-settle.js';
@@ -109,6 +115,8 @@ export interface CreateScheduledTaskInput extends ScheduleDraft {
    * 只有字面量 `'continue'` 才复用上一轮的 routine 会话。`update` / `resume` / HTTP PATCH 都不看这个字段。
    */
   context?: ScheduledContext;
+  /** 送达方式（D220）。不传 / 不认识 = `if_needed`（新计划的缺省）。 */
+  deliver?: ScheduledDelivery;
 }
 
 export interface UpdateScheduledTaskPatch extends ScheduleDraft {
@@ -116,6 +124,8 @@ export interface UpdateScheduledTaskPatch extends ScheduleDraft {
   prompt?: string;
   enabled?: boolean;
   deleteAfterRun?: boolean;
+  /** 送达方式（D220）：传了合法值才改，不传 / 不认识就保持原值（已有计划不迁移）。 */
+  deliver?: ScheduledDelivery;
   // 这里**没有** `context`，是有意的（S-e / D181）：创建之外的路子不许把现有计划翻成 `continue`。
   // 路由把请求体 cast 成这个类型，所以线上就算带着 `context` 也进不到 `update()` 的写口。
 }
@@ -376,9 +386,9 @@ export class RoutineService {
       timezone: spec.timezone,
       enabled,
       deleteAfterRun: Boolean(input.deleteAfterRun),
-      // New plans deliver a card and nothing else (S-a / D151 / C3-1). Existing rows keep the `'wake'` default, so an
-      // upgrade never changes what an already-running schedule does behind the user's back.
-      deliver: 'card',
+      // D220：新计划缺省「有问题才通知」（`if_needed`）：没事主对话零消息，有事卡片 + 叫醒。已有的行**不迁移**，
+      // 仍是 `card` / `wake`：升级不在用户背后改一只已经在跑的计划。
+      deliver: scheduledDeliveryOf(input.deliver) ?? 'if_needed',
       // 只有创建能定上下文（S-e / D181）：不传 / 传别的 = `fresh`，只有字面量 `'continue'` 才复用 routine 会话。
       context: input.context === 'continue' ? 'continue' : 'fresh',
       runningRunId: null,
@@ -487,11 +497,14 @@ export class RoutineService {
     // **正控**：把它改成 `((patch as { context?: ScheduledContext }).context ?? existing.context)`，
     // `test/schedule-context.test.ts` 的「update / resume 改不动 context」那条用例必须挂（实测：actual 'continue'）。
     const context = existing.context;
+    // D220：送达方式可以改（创建 / 编辑都能选三档）；不传或不认识的值保持原样。
+    const deliver = scheduledDeliveryOf(patch.deliver) ?? existing.deliver;
     const updated = this.deps.db.upsertScheduledTask({
       ...existing,
       title: title.slice(0, 120),
       prompt,
       context,
+      deliver,
       kind: spec.kind,
       cronExpr: spec.cronExpr,
       everyMs: spec.everyMs,

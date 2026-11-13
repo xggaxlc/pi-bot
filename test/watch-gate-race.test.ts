@@ -53,8 +53,8 @@ const provider = http.createServer((req, res) => {
         object: 'chat.completion.chunk',
         created: 0,
         model: 'fake-1',
-        // 每只 watch 的检查都说「没事」：这样不会开主运行，量到的并发只来自检查本身（G-61 的闸门）。
-        choices: [{ index: 0, delta: { role: 'assistant', content: '[SILENT]' }, finish_reason: null }],
+        // 每只 watch 的检查都说「没事」（空正文，D220）：这样不会开主运行，量到的并发只来自检查本身（G-61 的闸门）。
+        choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }],
       };
       res.write(`data: ${JSON.stringify(chunk)}\n\n`);
       res.write(`data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`);
