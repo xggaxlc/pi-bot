@@ -15,34 +15,22 @@ import { PATHS, ensureDir } from '../config.js';
 import type { IncomingFile } from '../attachments.js';
 import type { OutboundCode, OutboundSourceBytes } from '../outbound-files.js';
 import type { UploadsGcResult, UploadsUsage } from '../uploads-gc.js';
-import { HostKeyChangedError } from '@earendil-works/pi-env';
 import { BotDb } from '../db.js';
 import type { ApprovalRequest, TaskQuery } from '../db.js';
 import { bootWorkItems } from './work-items-boot.js';
 import type { WorkItemRetentionResult } from './retention-trash.js';
 import { DomainStore } from '../domain/store.js';
-import {
-  collapseWhitespace,
-  findSkill,
-  readSkill as readSkillBody,
-  readSkillHelper,
-  skillFileListing,
-  skillRootPaths,
-} from '../domain/skills.js';
 import type { Skill, SkillCatalog, SkillFileListing, SkillFileReadResult, SkillReadResult } from '../domain/skills.js';
-import { skillIndexCache } from '../domain/skills-cache.js';
-import { savePrivateSkill } from '../domain/skill-save.js';
 import type { SkillSaveInput, SkillSaveResult } from '../domain/skill-save.js';
-import { promoteAuditSummary, promotePrivateSkill } from '../domain/skill-promote.js';
 import type { SkillPromoteInput, SkillPromoteResult } from '../domain/skill-promote.js';
 import { saveCompactionSettings } from '../domain/compaction.js';
 import type { CompactionPolicy } from '../domain/compaction.js';
 import { writeBotOverrides, writeGlobalSettings, writeModelCompaction } from '../domain/settings.js';
-import { savePluginsFile, resolvePluginIds } from '../domain/plugins.js';
+import { savePluginsFile } from '../domain/plugins.js';
 import type { PluginsFile } from '../domain/plugins.js';
 import { saveSecurityPolicy } from '../domain/security.js';
 import type { SecurityPolicy } from '../domain/security.js';
-import { getEnvironment, type EnvironmentHostKeyRecord } from '../domain/environments.js';
+import type { EnvironmentHostKeyRecord } from '../domain/environments.js';
 import type {
   BotConfig,
   BoardTask,
@@ -51,27 +39,26 @@ import type {
   ScheduledTaskRun,
 } from '../domain/types.js';
 import type { WorkDecisionAnswer, WorkDecisionClosedReason } from '../domain/types.js';
-import { PLUGIN_META, buildExtensions } from '../plugins/index.js';
+import { buildExtensions } from '../plugins/index.js';
 import { closeAllMcpClients, initMcp } from '../plugins/mcp.js';
 import { MemoryService } from '../memory/service.js';
 import { MemoryStore } from '../memory/store.js';
 import { resolveMemoryConfig } from '../memory/config.js';
-import { createDmDistillTask, createMemoryDistillTask, dmDistillStateKey } from '../memory/distill.js';
+import type { createDmDistillTask, createMemoryDistillTask } from '../memory/distill.js';
 import { MemoryDb } from '../memory/db.js';
-import { appendJournalLine } from '../memory/journal.js';
 import type { MemoryScope } from '../memory/store.js';
 import { createLogger } from '../log.js';
 import { createApprovals } from './approvals.js';
 import type { ApprovalInput, Decision, EvaluationInput } from './approvals.js';
 import { createMigrations } from './migrations.js';
-import { AppThread } from './docs.js';
 import type { BotPurgeResult } from './delete-cascade.js';
 import type { TrashEntry } from '../domain/trash.js';
 import type { ThreadDoc } from './docs.js';
 import { EventBus } from './events.js';
 import { SchedulerService, type CreateScheduledTaskInput, type UpdateScheduledTaskPatch } from './scheduler.js';
-import { EnvironmentsPool, HostKeyMismatchError } from './environments-pool.js';
+import { EnvironmentsPool } from './environments-pool.js';
 import { ConversationService } from './conversation-service.js';
+import type { ThreadSubscription } from './conversation-service.js';
 import { UploadsService } from './uploads-service.js';
 import type { DeleteAttachmentResult, UploadsRetentionResult } from './uploads-service.js';
 export type { DeleteAttachmentResult, UploadsRetentionResult } from './uploads-service.js';
@@ -108,15 +95,30 @@ import {
   runBootRepairs,
 } from './platform-boot.js';
 
+import {
+  acceptEnvironmentHostKey as acceptEnvironmentHostKeyImpl,
+  appendJournal as appendJournalImpl,
+  closeEnvironmentConnection as closeEnvironmentConnectionImpl,
+  enqueueDmDistill as enqueueDmDistillImpl,
+  forgetEnvironmentHostKey as forgetEnvironmentHostKeyImpl,
+  lastUserMessage as lastUserMessageImpl,
+  listSkillFiles as listSkillFilesImpl,
+  listSkills as listSkillsImpl,
+  probeEnvironment as probeEnvironmentImpl,
+  promoteSkill as promoteSkillImpl,
+  promptPreview as promptPreviewImpl,
+  readSkillFile as readSkillFileImpl,
+  readSkill as readSkillImpl,
+  saveSkill as saveSkillImpl,
+  scanEnvironmentHostKey as scanEnvironmentHostKeyImpl,
+  skillCatalog as skillCatalogImpl,
+} from './platform-facets.js';
+
 const log = createLogger('platform');
 const ctx: Context = BACKGROUND_CONTEXT;
 
-/** 一轮提示词的翻页：一页 50 条、最多 20 页（R-18）。工具输出能把一条输入压得很深，但不必读完整份会话。 */
-const PROMPT_PREVIEW_PAGE = 50;
-const PROMPT_PREVIEW_SCAN_PAGES = 20;
-
 import type { LiveStateView, PromptPreviewView, ThreadEntry, ThreadListener } from './live-view.js';
-import { createLiveView, promptPreviewOf } from './live-view.js';
+import { createLiveView } from './live-view.js';
 
 
 export type {
@@ -181,7 +183,7 @@ export class Platform {
   private storage!: Awaited<ReturnType<typeof openNodeSqliteStorage>>;
   /** Pid file guarding `runtime.db` against a second owner still draining a shutdown (see `runtime-lock.ts`). */
   private runtimeLock?: RuntimeLock;
-  private readonly subscriptions = new Map<string, { listeners: Set<ThreadListener>; seen: Set<string>; stop: () => void }>();
+  private readonly subscriptions = new Map<string, ThreadSubscription>();
   /**
    * The conversation view (entries, live state, recall index). Built in the constructor because it reads the
    * stores created there; the few points where `Platform` feeds or clears its caches stay explicit.
@@ -211,38 +213,15 @@ export class Platform {
   private readonly decisions: WorkDecisions;
 
   async scanEnvironmentHostKey(envId: string): Promise<{ lines: string[]; fingerprints: string[] }> {
-    const env = getEnvironment(envId);
-    if (!env) throw new Error(`运行环境不存在: ${envId}`);
-    return await this.environmentsPool.scanHostKey(env);
+    return await scanEnvironmentHostKeyImpl(this.environmentsPool, envId);
   }
 
   async acceptEnvironmentHostKey(envId: string, lines: readonly string[]): Promise<EnvironmentHostKeyRecord | undefined> {
-    const env = getEnvironment(envId);
-    if (!env) throw new Error(`运行环境不存在: ${envId}`);
-    // G-19：不信任客户端回传的行，服务端实时再扫一次并逐行严格比对，只写服务端扫到的行。
-    let scanned: { lines: string[] };
-    try {
-      scanned = await this.environmentsPool.scanHostKey(env);
-    } catch (err) {
-      if (err instanceof HostKeyChangedError) throw err;
-      throw new HostKeyMismatchError(envId);
-    }
-    const norm = (xs: readonly string[]): string[] =>
-      [...new Set(xs.map((l) => l.trim()).filter((l) => l.length > 0))].sort();
-    const server = norm(scanned.lines);
-    const client = norm(lines);
-    if (server.length === 0 || server.length !== client.length || server.some((l, i) => l !== client[i])) {
-      throw new HostKeyMismatchError(envId);
-    }
-    await this.environmentsPool.acceptHostKey(env, scanned.lines);
-    // 指纹与接受时间由池在写 known_hosts 后落地（D139），这里读回给路由展示。
-    return getEnvironment(envId)?.hostKey;
+    return await acceptEnvironmentHostKeyImpl(this.environmentsPool, envId, lines);
   }
 
   async forgetEnvironmentHostKey(envId: string): Promise<void> {
-    const env = getEnvironment(envId);
-    if (!env) throw new Error(`运行环境不存在: ${envId}`);
-    await this.environmentsPool.forgetHostKey(env);
+    await forgetEnvironmentHostKeyImpl(this.environmentsPool, envId);
   }
 
   async probeEnvironment(envId: string): Promise<{
@@ -256,13 +235,11 @@ export class Platform {
       cwd: string;
     };
   }> {
-    const env = getEnvironment(envId);
-    if (!env) throw new Error(`运行环境不存在: ${envId}`);
-    return await this.environmentsPool.probe(env);
+    return await probeEnvironmentImpl(this.environmentsPool, envId);
   }
 
   closeEnvironmentConnection(envId: string): void {
-    this.environmentsPool.closeConnection(envId);
+    closeEnvironmentConnectionImpl(this.environmentsPool, envId);
   }
 
   constructor() {
@@ -705,10 +682,7 @@ export class Platform {
    * with): a replay finds the key and writes nothing. Journal failures are logged by the writer and never thrown.
    */
   appendJournal(input: { botId: string; text: string; src: string; onceKey?: string }): boolean {
-    if (input.onceKey && this.memoryDb.state(input.onceKey)) return false;
-    const written = appendJournalLine({ botId: input.botId, text: input.text, src: input.src });
-    if (written && input.onceKey) this.memoryDb.setState(input.onceKey, JSON.stringify({ at: Date.now() }));
-    return written;
+    return appendJournalImpl(this.memoryDb, input);
   }
 
   /**
@@ -720,30 +694,16 @@ export class Platform {
    * A failure here is logged and never blocks the compaction or reset that asked for it.
    */
   async enqueueDmDistill(conversationId: string, reason: 'compact' | 'reset'): Promise<void> {
-    try {
-      const thread = await this.harness.snapshot(AppThread, conversationIdOf(conversationId), ctx);
-      if (!thread || thread.kind !== 'dm') return;
-      const bot = this.store.getBot(thread.botId);
-      if (!bot) return;
-      if (!resolvePluginIds({ bot, known: PLUGIN_META }).includes('memory')) return;
-      const config = resolveMemoryConfig(bot);
-      if (config.autoReview !== 'review' && config.autoReview !== 'both') return;
-      const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
-      if (!conversation) return;
-      const newest = await conversation.entries({ order: 'descending' }, 1, undefined, ctx);
-      const headEntryId = newest.items[0] ? String(newest.items[0].id) : '';
-      if (!headEntryId) return;
-      if (this.memoryDb.state(dmDistillStateKey(conversationId, headEntryId))) return;
-      await this.harness.commit(async (tx) => {
-        await tx.createTask(
-          this.dmDistillTask,
-          { conversationId, reason, headEntryId },
-          { ownership: { kind: 'conversation' }, conversationId: conversationIdOf(conversationId), background: true },
-        );
-      }, ctx);
-    } catch (error) {
-      log.warn(`enqueueing dm distillation for ${conversationId} failed`, error);
-    }
+    await enqueueDmDistillImpl(
+      {
+        harness: this.harness,
+        store: this.store,
+        memoryDb: this.memoryDb,
+        dmDistillTask: this.dmDistillTask,
+      },
+      conversationId,
+      reason,
+    );
   }
 
   // -------------------------------------- 会话（C1-i 第二刀）：实现全在 `conversation-service.ts`
@@ -1149,40 +1109,11 @@ export class Platform {
    * 「没有」而不是把整个会话读完。
    */
   async promptPreview(conversationId: string): Promise<PromptPreviewView> {
-    const empty = (reason: 'no-round' | 'unavailable'): PromptPreviewView => ({ conversationId, at: 0, empty: reason });
-    try {
-      const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
-      if (!conversation) return empty('unavailable');
-      let cursor: Cursor | undefined;
-      for (let page = 0; page < PROMPT_PREVIEW_SCAN_PAGES; page += 1) {
-        const chunk = await conversation.entries({ order: 'descending' }, PROMPT_PREVIEW_PAGE, cursor, ctx);
-        for (const record of chunk.items) {
-          const found = promptPreviewOf(record);
-          if (found) return { conversationId, ...found };
-        }
-        cursor = chunk.next;
-        if (!cursor) break;
-      }
-      return empty('no-round');
-    } catch (error) {
-      log.warn(`reading the prompt preview of ${conversationId} failed`, error);
-      return empty('unavailable');
-    }
+    return await promptPreviewImpl(this.harness, conversationId);
   }
 
   async lastUserMessage(conversationId: string): Promise<string> {
-    try {
-      const conversation = await this.harness.conversation(conversationIdOf(conversationId), ctx);
-      if (!conversation) return '';
-      const page = await conversation.entries({ order: 'descending' }, 20, undefined, ctx);
-      for (const record of page.items) {
-        const entry = this.toThreadEntry(record);
-        if (entry?.role === 'user' && entry.text.trim()) return entry.text;
-      }
-    } catch (error) {
-      log.warn(`reading the last user message of ${conversationId} failed`, error);
-    }
-    return '';
+    return await lastUserMessageImpl(this.harness, (record) => this.toThreadEntry(record), conversationId);
   }
 
   /**
@@ -1192,30 +1123,26 @@ export class Platform {
    * `readdir + stat` instead of a `readFile` + YAML parse per skill.
    */
   listSkills(botId: string): Skill[] {
-    return skillIndexCache.indexFor(botId);
+    return listSkillsImpl(botId);
   }
 
   /** `listSkills` plus the shadowing between the three roots (D219), for the settings panel (`GET /api/skills/:botId`). */
   skillCatalog(botId: string): SkillCatalog & { roots: { private: string; shared: string; agents: string } } {
-    return { ...skillIndexCache.catalogFor(botId), roots: skillRootPaths(botId) };
+    return skillCatalogImpl(botId);
   }
 
   readSkill(botId: string, name: string): SkillReadResult {
-    return readSkillBody(this.listSkills(botId), name);
+    return readSkillImpl(botId, name);
   }
 
   /** Files next to a `SKILL.md` (K-b). Resolved from the cached index, listed from disk on every call. */
   listSkillFiles(botId: string, name: string): SkillFileListing {
-    const found = findSkill(this.listSkills(botId), name);
-    if (found.ok === false) return found;
-    return { ok: true, ...skillFileListing(found.skill) };
+    return listSkillFilesImpl(botId, name);
   }
 
   /** One helper file of a skill (K-b): same path rules as `skill_save`'s `files`, resolved before any read. */
   readSkillFile(botId: string, name: string, file: string): SkillFileReadResult {
-    const found = findSkill(this.listSkills(botId), name);
-    if (found.ok === false) return { ok: false, reason: found.reason, path: file };
-    return readSkillHelper(found.skill, file);
+    return readSkillFileImpl(botId, name, file);
   }
 
   /**
@@ -1224,19 +1151,7 @@ export class Platform {
    * No cache call afterwards: the new `SKILL.md` moves its own mtime/size, so the index key self-heals.
    */
   saveSkill(input: SkillSaveInput & { botId: string; conversationId?: string }): SkillSaveResult {
-    const { botId, conversationId, ...rest } = input;
-    const result = savePrivateSkill({ botId, ...rest });
-    if (result.ok === false) return result;
-    const description = collapseWhitespace(rest.description ?? '').slice(0, 60);
-    this.db.recordSkillEvent({
-      botId,
-      name: result.name,
-      op: 'save',
-      overwrite: !result.created,
-      conversationId: conversationId ?? null,
-      summary: `${result.created ? '新建' : '覆盖'}技能 ${result.name}（私有）：写入 ${result.written.join('、')}；描述「${description}」${result.overridesShared ? '；共享目录有同名技能，本 Bot 改用私有这份' : ''}`,
-    });
-    return result;
+    return saveSkillImpl(this.db, input);
   }
 
   /**
@@ -1245,18 +1160,7 @@ export class Platform {
    * `domain/skill-promote.ts`; only the audit row is here. Runs after the `skill.promote` approval.
    */
   promoteSkill(input: SkillPromoteInput & { botId: string; conversationId?: string }): SkillPromoteResult {
-    const { botId, conversationId, ...rest } = input;
-    const result = promotePrivateSkill({ botId, ...rest });
-    if (result.ok === false) return result;
-    this.db.recordSkillEvent({
-      botId,
-      name: result.name,
-      op: 'promote',
-      overwrite: result.replaced,
-      conversationId: conversationId ?? null,
-      summary: promoteAuditSummary(result),
-    });
-    return result;
+    return promoteSkillImpl(this.db, input);
   }
 
   // ---------------------------------------------------------------- status
