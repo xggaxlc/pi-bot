@@ -175,11 +175,11 @@ test('PUT /api/providers/:id adds a known provider with $ENV_VAR key, preserving
   const onDisk = readModelsJson(modelsJsonPath);
   assert.ok(onDisk.providers?.magpie, 'existing magpie provider must be preserved intact');
   assert.ok(
-    (onDisk.providers?.magpie as any).apiKey,
+    (onDisk.providers?.magpie as any)?.apiKey,
     'magpie apiKey must not be corrupted or lost',
   );
   assert.ok(onDisk.providers?.deepseek);
-  assert.equal((onDisk.providers?.deepseek as any).apiKey, '$DEEPSEEK_API_KEY');
+  assert.equal((onDisk.providers?.deepseek as any)?.apiKey, '$DEEPSEEK_API_KEY');
 
   // Verify file mode on disk is restricted (0o600)
   const stat = fs.statSync(modelsJsonPath);
@@ -245,11 +245,11 @@ test('PUT /api/providers/:id creates a custom provider with models, and preserve
   // Check on disk: the real secret key was NOT overwritten with the mask string!
   const onDisk = readModelsJson(modelsJsonPath);
   assert.equal(
-    (onDisk.providers?.['custom-company-llm'] as any).apiKey,
+    (onDisk.providers?.['custom-company-llm'] as any)?.apiKey,
     'sk-internal-secret-token-abcdef',
     'omitted/masked key submission must preserve existing raw secret',
   );
-  assert.equal((onDisk.providers?.['custom-company-llm'] as any).name, 'Company Internal LLM (Renamed)');
+  assert.equal((onDisk.providers?.['custom-company-llm'] as any)?.name, 'Company Internal LLM (Renamed)');
 });
 
 test('POST /api/providers/:id/probe verifies connectivity without mutating configuration', async () => {
@@ -302,7 +302,7 @@ test('POST /api/providers/:id/probe verifies connectivity without mutating confi
 
   // Ensure probe never changed models.json on disk
   const onDisk = readModelsJson(modelsJsonPath);
-  assert.equal((onDisk.providers?.['custom-company-llm'] as any).baseUrl, 'http://127.0.0.1:8080/v1');
+  assert.equal((onDisk.providers?.['custom-company-llm'] as any)?.baseUrl, 'http://127.0.0.1:8080/v1');
 });
 
 test('DELETE /api/providers/:id removes provider and hot-reloads catalog', async () => {

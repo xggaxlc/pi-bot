@@ -47,7 +47,7 @@ export const CustomEndpointSection: React.FC<CustomEndpointSectionProps> = ({
           type="text"
           value={id}
           disabled={!isCreate}
-          onChange={(e) => onIdChange(e.target.value.toLowerCase().replace(/[^a-z0-9_\-]/g, ''))}
+          onChange={(e) => onIdChange(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ''))}
           placeholder="例如：my-vllm、ollama"
           className="w-full h-8 px-2.5 rounded-lg border border-zinc-200 bg-white text-xs text-zinc-800 placeholder:text-zinc-400 placeholder:font-sans placeholder:text-[11px] focus:outline-none focus:border-zinc-400 disabled:bg-zinc-50 disabled:text-zinc-500 font-mono"
         />

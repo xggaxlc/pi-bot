@@ -165,7 +165,8 @@ test('only the task that registered may clear the driver', () => {
   platform.clearTaskDriver('conv-guard', 'task-b');
   assert.equal(platform.dispatchDepth('conv-guard'), 1, 'task-b cleared nothing (no row for task-a either)');
 
-  const row = chainedRow(2, { id: 'guard-a', conversationId: 'conv-guard' });
+  // 这一步会登记一行 driver（有副作用），不能因为返回值没人用就删掉整句。
+  chainedRow(2, { id: 'guard-a', conversationId: 'conv-guard' });
   platform.clearTaskDriver('conv-guard', 'task-b');
   assert.equal(platform.dispatchDepth('conv-guard'), 3, 'a foreign clear is ignored');
   platform.clearTaskDriver('conv-guard', 'task-a');

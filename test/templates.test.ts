@@ -43,7 +43,7 @@ test('1. 目录不存在时拷 7 个；目录已存在为空时不拷', () => {
 
 test('2. 改过 SOUL 再启动不被仓库覆盖', () => {
   fs.rmSync(PATHS.templates, { recursive: true, force: true });
-  const store1 = new DomainStore();
+  new DomainStore();
   const soulPath = path.join(PATHS.templates, 'bots', 'dev', 'SOUL.md');
   const customSoul = '# 自定义开发者人设\n\n测试改过之后不被覆盖。\n';
   fs.writeFileSync(soulPath, customSoul, 'utf-8');

@@ -416,6 +416,8 @@ test('第三刀：行模型是纯函数 —— 同一份 entries 再算一遍，
   }
 
   // 行身份 = entry.id + entry.seq（没有 id 的旧数据退回下标）。
+  // rowKey 的分隔符就是 \u0000，这里断言它存在。
+  // oxlint-disable-next-line eslint/no-control-regex
   assert.match(first[0].rowKey, /\u0000/, 'rowKey 带上 seq');
   const noId = { ...entries[0], id: '' };
   const noIdRows = layout([noId]);

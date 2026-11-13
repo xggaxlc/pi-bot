@@ -19,7 +19,6 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-watch-gate-race-home-'));
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-watch-gate-race-data-'));

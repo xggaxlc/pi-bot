@@ -114,7 +114,7 @@ const ctx: Context = BACKGROUND_CONTEXT;
 const PROMPT_PREVIEW_PAGE = 50;
 const PROMPT_PREVIEW_SCAN_PAGES = 20;
 
-import type { LiveStateView, PromptPreviewView, ThreadAttachment, ThreadEntry, ThreadListener } from './live-view.js';
+import type { LiveStateView, PromptPreviewView, ThreadEntry, ThreadListener } from './live-view.js';
 import { createLiveView, promptPreviewOf } from './live-view.js';
 
 
@@ -273,6 +273,9 @@ export class Platform {
     });
     // `harness` only exists once `start()` has run, so the read models reach it through a getter.
     this.threadQuery = new ThreadQuery({ harness: () => this.harness, live: this.live });
+    // 下面这些回调要晚绑定到「现在这个 platform」而不是某个快照；`this` 在箭头函数里指向外层，
+    // 所以先存一份。oxlint 的 no-this-alias 是防滥用，这里是有意为之（同 scheduler.ts）。
+    // oxlint-disable-next-line typescript/no-this-alias
     const self = this;
     this.work = new WorkService({
       db: this.db,

@@ -56,9 +56,6 @@ const reset = async (): Promise<void> => {
   assert.equal(response.status, 200, 'POST /reset');
 };
 
-const texts = (entries: Array<{ text: string; role: string }>) =>
-  entries.map((entry) => (entry.role === 'divider' ? `<divider:${entry.text}>` : entry.text));
-
 const dividerIndexes = (entries: Array<{ role: string; kind: string }>) =>
   entries.map((entry, index) => (entry.role === 'divider' && entry.kind === 'app.compaction' ? index : -1)).filter((index) => index >= 0);
 

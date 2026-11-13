@@ -92,7 +92,7 @@ test('editQueueItem removes specified image and updates text and attachments', a
   assert.equal(attsBefore[1]?.name, 'photo2.png');
 
   // Call editQueueItem removing photo1.png by keepImageUrls (keeping only photo2.png)
-  const photo2Url = attsBefore[1]?.url!;
+  const photo2Url = attsBefore[1]!.url;
   const success = await platform.editQueueItem(dmKey, submissionId, '修改后的文本：只看第二张', {
     keepImageUrls: [photo2Url],
   });
@@ -177,7 +177,7 @@ test('editQueueItem removes specified image via removeImageUrls option', async (
   const attsBefore = queuedAttachments(bot.id, itemBefore);
   assert.equal(attsBefore?.length, 2);
 
-  const picAUrl = attsBefore[0]?.url!;
+  const picAUrl = attsBefore[0]!.url;
   const res = await app.request(`/api/threads/${encodeURIComponent(dmKey)}/queue/${encodeURIComponent(submissionId)}`, {
     method: 'PATCH',
     headers: { 'content-type': 'application/json' },

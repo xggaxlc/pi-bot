@@ -126,7 +126,6 @@ const SubagentRunsPoller: React.FC<SubagentRunsPollerProps> = ({ botId, active, 
 const EMPTY_RUNS: SubagentRun[] = [];
 
 export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
-  tasks,
   allBots,
   activeBot,
   onSelectTask,

@@ -9,7 +9,7 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-remote-tools-test-'))
 process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
-const { app, platform } = await import('../src/server.js');
+const { platform } = await import('../src/server.js');
 const { saveEnvironments } = await import('../src/domain/environments.js');
 const { renderRemoteEnvironmentsPrompt } = await import('../src/runtime/threads.js');
 const {

@@ -1,4 +1,3 @@
-import type { ThreadEntry } from '../types';
 
 /**
  * Height the Spec body is clamped to while collapsed (px).

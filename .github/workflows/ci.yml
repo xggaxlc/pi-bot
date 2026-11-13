@@ -49,6 +49,10 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      # oxlint：全仓 0.2 秒。warning 只报不拦（退出码仍是 0），error 才会红。
+      - name: Lint (oxlint)
+        run: npm run lint
+
       # 与本地 pre-push 跑同一个脚本：web typecheck + vite build 到 /tmp（不写 public/）
       - name: Web typecheck and build (check:web)
         run: npm run check:web

@@ -344,7 +344,7 @@ const fetchTool = (options: GuardedFetchOptions) =>
       const limit = Math.min(Math.max(Number(args.maxChars ?? '20000') || 20000, 500), 100000);
       const fetched = await guardedFetch(target, {
         ...options,
-        headers: { 'User-Agent': BROWSER_UA, ...(options.headers ?? {}) },
+        headers: { 'User-Agent': BROWSER_UA, ...options.headers },
       });
       if (fetched.ok === false) {
         // 被防护拦下时 `message` 已经是完整的一句话，不再套「抓取失败」前缀。

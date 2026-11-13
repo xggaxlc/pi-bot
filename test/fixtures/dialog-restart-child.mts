@@ -100,7 +100,7 @@ if (role === 'lockhold' || role === 'lockprobe') {
           file,
           waitMs: 3_000,
           pollMs: 50,
-          onWait: (owner, waitedMs) => waited.push(owner),
+          onWait: (owner) => waited.push(owner),
         });
   const waitedMs = Date.now() - started;
   emit(

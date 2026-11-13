@@ -114,23 +114,6 @@ const submissionIdOf = (requestId: string): number | undefined => {
   }
 };
 
-/** Force a queued submission into `placed` (the state a live round has), leaving its id alone. */
-function markPlaced(submissionId: number): void {
-  const db = new DatabaseSync(path.join(data, 'runtime.db'));
-  db.exec('PRAGMA busy_timeout = 5000');
-  try {
-    const row = db.prepare('SELECT record FROM submissions WHERE id = ?').get(submissionId) as { record: string };
-    const record = { ...JSON.parse(row.record), status: 'placed', entry: 1 };
-    db.prepare('UPDATE submissions SET status = ?, record = ? WHERE id = ?').run(
-      'placed',
-      JSON.stringify(record),
-      submissionId,
-    );
-  } finally {
-    db.close();
-  }
-}
-
 const messageTask = (taskId: string, text: string) =>
   platform.messageTask({ taskId, text, mode: 'steer', fromBotId: boss.id });
 

@@ -3,7 +3,6 @@ import {
   acceptHostKey,
   connectSsh,
   forgetHostKey,
-  HostKeyChangedError,
   HostKeyUnknownError,
   scanHostKey,
   sshConnection,

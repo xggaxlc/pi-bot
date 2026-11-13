@@ -33,7 +33,7 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-workitems-boot-'));
 process.env.PI_BOT_DATA = root;
 
 const { BotDb } = await import('../src/db.js');
-const { openLegacyBotDb, seedLegacyBoardTables } = await import('./helpers/legacy-bot-db.js');
+const { openLegacyBotDb } = await import('./helpers/legacy-bot-db.js');
 const { WorkItemsBootError, bootWorkItems } = await import('../src/runtime/work-items-boot.js');
 type BackupOutcome = import('../src/cli/work-items-migrate.js').BackupOutcome;
 const { applyWorkStatus } = await import('../src/runtime/work-status.js');

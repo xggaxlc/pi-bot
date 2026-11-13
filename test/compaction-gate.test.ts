@@ -13,7 +13,6 @@ process.env.PI_BOT_NO_SERVE = '1';
 const { platform } = await import('../src/server.js');
 const { writeGlobalSettings } = await import('../src/domain/settings.js');
 const { saveCompactionSettings } = await import('../src/domain/compaction.js');
-const { conversationIdOf } = await import('../src/runtime/ids.js');
 
 const ctx = BACKGROUND_CONTEXT;
 const bot = platform.store.createBot({ name: 'Gate', model: { provider: 'nope', modelId: 'nope' } });

@@ -44,7 +44,6 @@ const HALF_SENTENCE = '我先把文件读完了，接下来';
 // ---------------------------------------------------------------- scripted provider
 
 /** One request → one reply. The key is the conversation, the number is that conversation's request count. */
-type Reply = { kind: 'answer'; text: string } | { kind: 'toolCall'; name: string; args: unknown };
 
 const requests = new Map<string, number>();
 
@@ -175,7 +174,7 @@ fs.writeFileSync(
   }),
 );
 
-const { app, platform } = await import('../src/server.js');
+const { platform } = await import('../src/server.js');
 const { defineTask } = await import('@earendil-works/pi-durable');
 const { writeGlobalSettings } = await import('../src/domain/settings.js');
 const { conversationIdOf } = await import('../src/runtime/ids.js');

@@ -77,7 +77,7 @@ export function resolveProviderModelsRequest(
   const cleanBase = baseUrl.trim().replace(/\/+$/, '');
   const customHeaders: Record<string, string> = {
     ...((saved.headers && typeof saved.headers === 'object' ? saved.headers : {}) as Record<string, string>),
-    ...(draft?.headers || {}),
+    ...draft?.headers,
   };
 
   let url: string;

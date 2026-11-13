@@ -148,7 +148,7 @@ export function useProviderForm({
     setMode('custom');
     const safeName = (initialName || searchQuery || '').trim();
     const generatedId = safeName
-      ? safeName.toLowerCase().replace(/[^a-z0-9_\-]/g, '')
+      ? safeName.toLowerCase().replace(/[^a-z0-9_-]/g, '')
       : '';
     setId(generatedId);
     setName(safeName || '自定义端点');

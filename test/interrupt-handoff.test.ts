@@ -122,16 +122,6 @@ async function drainQueue(): Promise<void> {
   }
 }
 
-/** What the interrupt's own `conversation.abort()` does to a queued input. */
-const withdraw = async (submissionId: string): Promise<void> => {
-  const outcome = await platform.harnessInstance.abortSubmission(
-    Number(submissionId) as never,
-    BACKGROUND_CONTEXT,
-    bossConversationId,
-  );
-  assert.equal(outcome, 'aborted', `fixture ${submissionId} must be withdrawn`);
-};
-
 /** What is queued in the dm right now, as the entry text of each item. */
 async function inboxTexts(): Promise<string[]> {
   const conversation = await platform.harnessInstance.conversation(bossConversationId, BACKGROUND_CONTEXT);
@@ -184,7 +174,7 @@ test('an interrupt leaves work that is already executing alone', async () => {
   const placed = await queueInput(`assign:${liveId}`, 'PLACED-MARK 正在跑的那一轮');
   markPlaced(placed);
   // A user's own queued message has no board row at all; it is replayed (asserted in the matrix test).
-  const userQueued = await queueInput(null, 'USERKEEP-MARK 用户自己的排队文本');
+  await queueInput(null, 'USERKEEP-MARK 用户自己的排队文本');
 
   await interrupt('再打断一次');
 

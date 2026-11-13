@@ -14,10 +14,8 @@ const {
   loadSecurityPolicy,
   saveSecurityPolicy,
   effectiveRules,
-  DEFAULT_SECURITY,
   SECURITY_PRESETS,
   CAPABILITIES,
-  isDangerousCommand,
   PROBLEMATIC,
 } = await import('../src/domain/security.js');
 

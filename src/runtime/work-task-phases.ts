@@ -9,7 +9,7 @@
  * - 终态只有 `deps.apply` 一条写口；回执只走 `deps.delivery.*`。
  */
 import type { Context } from '@earendil-works/chord/context';
-import type { EntryId, EntryRecord, SettledSubmissionRecord, SubmissionRecord } from '@earendil-works/pi-durable';
+import type { EntryId, SettledSubmissionRecord, SubmissionRecord } from '@earendil-works/pi-durable';
 import { createLogger } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
 import { waitBounded as waitBoundedOfWorkOrder } from './assignment.js';
