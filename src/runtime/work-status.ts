@@ -261,6 +261,7 @@ function rejectOf(input: WorkStatusTransition): WorkStatusRejection | undefined 
 
 /** 事件名（§2.2 的「事件」列）。`queued->running` 是唯一不写事件的那条。 */
 function eventKeyOf(from: WorkItemStatus, to: WorkItemStatus, resumeRound: number): string | null {
+  const roundSuffix = resumeRound > 0 ? `:${resumeRound}` : '';
   switch (transitionKey(from, to)) {
     case 'queued->running':
       return null;
@@ -268,13 +269,13 @@ function eventKeyOf(from: WorkItemStatus, to: WorkItemStatus, resumeRound: numbe
       return 'open-failed';
     case 'queued->cancelled':
     case 'running->cancelled':
-      return 'cancel';
+      return `cancel${roundSuffix}`;
     case 'running->completed':
-      return 'terminal:completed';
+      return `terminal:completed${roundSuffix}`;
     case 'running->failed':
-      return 'terminal:failed';
+      return `terminal:failed${roundSuffix}`;
     case 'running->timeout':
-      return 'terminal:timeout';
+      return `terminal:timeout${roundSuffix}`;
     case 'failed->running':
       // 轮次要等 UPDATE 的 RETURNING 才知道（`resume_round` 是 SQL 里加的），见 applyWorkStatus。
       return `continue:${resumeRound}`;

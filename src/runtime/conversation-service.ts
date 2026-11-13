@@ -58,6 +58,13 @@ const UNREAD_SCAN_PAGES = 2;
  * - `subscriptions`：订阅表**仍归 `Platform`**（`stop()` 关停时按原顺序扫一遍，`test/subscribe.test.ts` 也直接摸它），
  *   本服务只负责往里写。
  */
+export interface ThreadSubscription {
+  listeners: Set<ThreadListener>;
+  seen: Set<string>;
+  pinned: boolean;
+  stop: () => void;
+}
+
 export interface ConversationServiceDeps {
   db: BotDb;
   store: DomainStore;
@@ -66,7 +73,7 @@ export interface ConversationServiceDeps {
   threads: ThreadService;
   live: ReturnType<typeof createLiveView>;
   threadQuery: ThreadQuery;
-  subscriptions: Map<string, { listeners: Set<ThreadListener>; seen: Set<string>; stop: () => void }>;
+  subscriptions: Map<string, ThreadSubscription>;
   enqueueDmDistill: (conversationId: string, reason: 'compact' | 'reset') => Promise<void>;
   releaseApprovals: (conversationId: string) => void;
   queuedHandoffs: (conversationId: string) => Promise<Array<{ row: BoardTask; submissionId: number }>>;
@@ -562,8 +569,10 @@ export class ConversationService {
     const existing = this.deps.subscriptions.get(conversationId);
     if (existing) {
       if (listener) existing.listeners.add(listener);
+      else existing.pinned = true;
       return () => {
-        existing.listeners.delete(listener!);
+        if (listener) existing.listeners.delete(listener);
+        if (!existing.pinned && existing.listeners.size === 0) existing.stop();
       };
     }
 
@@ -573,13 +582,17 @@ export class ConversationService {
     let stopped = false;
     let watchHandle: { stop: () => Promise<unknown> } | undefined;
 
-    const subscription = {
+    const subscription: ThreadSubscription = {
       listeners,
       seen,
+      pinned: !listener,
       stop: () => {
+        if (stopped) return;
         stopped = true;
         void watchHandle?.stop();
-        this.deps.subscriptions.delete(conversationId);
+        if (this.deps.subscriptions.get(conversationId) === subscription) {
+          this.deps.subscriptions.delete(conversationId);
+        }
       },
     };
     this.deps.subscriptions.set(conversationId, subscription);
@@ -647,8 +660,8 @@ export class ConversationService {
     })();
 
     return () => {
-      listeners.delete(listener!);
-      if (listeners.size === 0) subscription.stop();
+      if (listener) listeners.delete(listener);
+      if (!subscription.pinned && listeners.size === 0) subscription.stop();
     };
   }
 

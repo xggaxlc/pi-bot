@@ -27,6 +27,17 @@ export class NoModelConfiguredError extends Error {
   }
 }
 
+interface ModelsJsonMeta {
+  providers: Set<string> | null;
+  thinkingLevels: Map<string, string[]>;
+}
+
+interface ModelsJsonCacheEntry extends ModelsJsonMeta {
+  path: string;
+  mtimeMs: number;
+  size: number;
+}
+
 /**
  * Model catalog. `ModelRuntime` implements pi-ai's `Models`, so it plugs straight into the Harness,
  * and it reads the same `~/.pi/agent/models.json` the Pi CLI uses. No provider heuristics: a bot's
@@ -35,6 +46,7 @@ export class NoModelConfiguredError extends Error {
 export class ModelManager {
   private runtime: ModelRuntime | undefined;
   private initialized = false;
+  private modelsJsonCache: ModelsJsonCacheEntry | null = null;
 
   async init(): Promise<void> {
     if (this.initialized) return;
@@ -60,6 +72,7 @@ export class ModelManager {
    * without needing to restart the server.
    */
   async reload(): Promise<void> {
+    this.modelsJsonCache = null;
     const modelsPath = resolveModelsJsonPath();
     const newRuntime = await ModelRuntime.create({
       modelsPath: fs.existsSync(modelsPath) ? modelsPath : undefined,
@@ -188,9 +201,10 @@ export class ModelManager {
         ...customLevels.filter((l) => l.toLowerCase() !== 'off'),
       ] as ThinkingLevel[];
     }
+    const thinkingLevels = this.configuredModelsThinkingLevels();
     const configured =
-      this.configuredModelsThinkingLevels().get(`${model.provider}/${model.id}`) ??
-      this.configuredModelsThinkingLevels().get(model.id);
+      thinkingLevels.get(`${model.provider}/${model.id}`) ??
+      thinkingLevels.get(model.id);
     if (Array.isArray(configured) && configured.length > 0) {
       return [
         'off',
@@ -200,26 +214,70 @@ export class ModelManager {
     return getSupportedThinkingLevels(model) as ThinkingLevel[];
   }
 
-  private configuredModelsThinkingLevels(): Map<string, string[]> {
+  private readModelsJsonMeta(): ModelsJsonMeta {
     const modelsPath = resolveModelsJsonPath();
-    if (!fs.existsSync(modelsPath)) return new Map();
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(modelsPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        this.modelsJsonCache = null;
+        return { providers: new Set(), thinkingLevels: new Map() };
+      }
+      log.warn('could not stat models.json', error);
+      return { providers: null, thinkingLevels: new Map() };
+    }
+
+    if (
+      this.modelsJsonCache &&
+      this.modelsJsonCache.path === modelsPath &&
+      this.modelsJsonCache.mtimeMs === stat.mtimeMs &&
+      this.modelsJsonCache.size === stat.size
+    ) {
+      return this.modelsJsonCache;
+    }
+
     try {
       const raw = JSON.parse(fs.readFileSync(modelsPath, 'utf8')) as {
         providers?: Record<string, { models?: Array<{ id: string; thinkingLevels?: string[] }> }>;
-      };
-      const map = new Map<string, string[]>();
-      for (const [providerId, provider] of Object.entries(raw.providers ?? {})) {
+      } | null;
+      const providers = new Set(Object.keys(raw?.providers ?? {}));
+      const thinkingLevels = new Map<string, string[]>();
+      for (const [providerId, provider] of Object.entries(raw?.providers ?? {})) {
         for (const m of provider?.models ?? []) {
           if (m?.id && Array.isArray(m.thinkingLevels)) {
-            map.set(`${providerId}/${m.id}`, m.thinkingLevels);
-            map.set(m.id, m.thinkingLevels);
+            thinkingLevels.set(`${providerId}/${m.id}`, m.thinkingLevels);
+            thinkingLevels.set(m.id, m.thinkingLevels);
           }
         }
       }
-      return map;
-    } catch {
-      return new Map();
+      this.modelsJsonCache = {
+        path: modelsPath,
+        mtimeMs: stat.mtimeMs,
+        size: stat.size,
+        providers,
+        thinkingLevels,
+      };
+      return this.modelsJsonCache;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        this.modelsJsonCache = null;
+        return { providers: new Set(), thinkingLevels: new Map() };
+      }
+      log.warn('could not read models.json providers', error);
+      this.modelsJsonCache = {
+        path: modelsPath,
+        mtimeMs: stat.mtimeMs,
+        size: stat.size,
+        providers: null,
+        thinkingLevels: new Map(),
+      };
+      return this.modelsJsonCache;
     }
+  }
+
+  private configuredModelsThinkingLevels(): Map<string, string[]> {
+    return this.readModelsJsonMeta().thinkingLevels;
   }
 
   /**
@@ -256,15 +314,7 @@ export class ModelManager {
    * calling a provider the user never configured.
    */
   private configuredProviderIds(): Set<string> | null {
-    const modelsPath = resolveModelsJsonPath();
-    if (!fs.existsSync(modelsPath)) return new Set();
-    try {
-      const raw = JSON.parse(fs.readFileSync(modelsPath, 'utf8')) as { providers?: Record<string, unknown> };
-      return new Set(Object.keys(raw.providers ?? {}));
-    } catch (error) {
-      log.warn('could not read models.json providers', error);
-      return null;
-    }
+    return this.readModelsJsonMeta().providers;
   }
 
   resolve(ref: ModelRef | string | undefined): ModelRef | undefined {

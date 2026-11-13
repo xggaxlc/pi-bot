@@ -13,9 +13,7 @@
  *    `ON CONFLICT(id) DO UPDATE`，UPDATE 列表覆盖该 kind 的**全部可变列**（含 `status` 与 §3.1 的五列）。
  *    哪些列永不覆盖写在各函数上：`id` / `kind` / `created_at` 这类「这一行是什么」的列由第一次写入定终身；
  *    把整个 `task` 展开重写一遍会让一个过期的副本把来源会话、轮次、改向令牌悄悄改掉。
- * 2. **`claimAssignmentContinue` 的原子性就是那条 `UPDATE` 的 `WHERE`。** 不先 `SELECT` 再 `UPDATE`：
- *    并发两次只有一个改得到行，另一个 `changes=0`，`resume_round` 只加一次（D146 的双击）。
- * 3. **定时运行的槽位唯一性在部分索引 `idx_work_items_routine_slot` 上**，不是主键
+ * 2. **定时运行的槽位唯一性在部分索引 `idx_work_items_routine_slot` 上**，不是主键
  *    （`(schedule_id, scheduled_at) WHERE kind='routine_run' AND scheduled_at IS NOT NULL`，工单 A 已建）。
  *    `upsertRoutineRow` 返回 `false` = 槽位已被**另一行**占掉、本次一行都没写；`true` = 这一行被写入
  *    （首插或更新）。
@@ -174,43 +172,6 @@ export function upsertAssignment(db: DatabaseSync, task: BoardTask): void {
 }
 
 /**
- * 抢一次「撞轮次上限后的继续」（D146），原子。
- *
- * 这条 `UPDATE` 自己就是幂等闸：`WHERE` 只匹配还停在 `failed` + `failure_reason='turn_limit'` 的行，
- * 双击的第二次 `changes=0`（`get()` 拿不到行），调用方答「已经继续过了」而不是再起一轮。
- * **不先 `SELECT` 再 `UPDATE`**：两步之间插进来的第二次点击会读到同一个 `failed`，两个都以为自己是赢家，
- * `resume_round` 就会加两次（而以轮次为键的 request id 会撞）。
- *
- * 列与 `db.ts` 的 `claimTaskContinue` 逐字一致：`status='running'`、`resume_round+1`、清 `completed_at`、
- * 进度写「继续中（第 N 轮）」、`runtime_task_id` 清空（停下的 harness 任务已经终态，续跑的 id 等
- * `createTask` 回来再写）。`now` 由调用方给，不读墙钟。
- *
- * `resume_round` 走 `COALESCE(..., 0) + 1`：列默认 0，但手写行 / 极旧的副本可能是 NULL，
- * 而 NULL 会跟着轮次传进 request id。
- */
-export function claimAssignmentContinue(
-  db: DatabaseSync,
-  taskId: string,
-  now: number,
-): { claimed: boolean; round: number } {
-  const row = db
-    .prepare(
-      `UPDATE work_items
-          SET status = 'running',
-              resume_round = COALESCE(resume_round, 0) + 1,
-              completed_at = NULL,
-              progress = '继续中（第 ' || (COALESCE(resume_round, 0) + 1) || ' 轮）',
-              runtime_task_id = NULL,
-              updated_at = ?
-        WHERE id = ? AND kind = 'assignment' AND status = 'failed' AND failure_reason = 'turn_limit'
-    RETURNING resume_round`,
-    )
-    .get(now, taskId) as { resume_round?: unknown } | undefined;
-  if (row === undefined) return { claimed: false, round: 0 };
-  return { claimed: true, round: Number(row.resume_round ?? 0) };
-}
-
-/**
  * 只改一行的 `progress`（**不改 `status`**）。
  *
  * 存在的理由：终态是 `applyWorkStatus` 的活（G1），而 `progress` 不入那张字段表（`work-status.ts`
@@ -218,7 +179,7 @@ export function claimAssignmentContinue(
  * 失败文案）要跟着搬，但**不能**再 `upsertTask` 整行写一遍——那会把 `status` 也写回去，成为第二个状态写口。
  * 所以这里只允许一条单列 UPDATE：`WHERE id = ?`，`changes=0` 返回 `false`。
  *
- * `now` 由调用方给，不读墙钟（与 `claimAssignmentContinue` / `markStarted` 同一条）。
+ * `now` 由调用方给，不读墙钟（与 `markStarted` 同一条）。
  */
 export function setWorkItemProgress(db: DatabaseSync, workId: string, progress: string, now: number): boolean {
   const result = db

@@ -405,6 +405,26 @@ export class WorkService {
   }): Promise<{ ok: boolean; message: string; already?: boolean; round?: number }> {
     const task = this.deps.db.getTask(input.taskId);
     if (!task) return { ok: false, message: `没有任务 ${input.taskId}` };
+    if (task.status === 'running') {
+      return {
+        ok: true,
+        already: true,
+        round: Number(task.resumeRound ?? 0),
+        message: '已经在继续这一轮。',
+      };
+    }
+    if (task.status !== 'failed' || task.failureReason !== TURN_LIMIT_REASON) {
+      return { ok: false, message: `任务 #${task.id} 不是轮次上限停住的，不能这样继续。` };
+    }
+    const settings = resolveSettings(task.toBotId).values;
+    const runningCount = this.deps.db.countRunning(task.toBotId);
+    const limit = configuredInt(settings, 'runtime.concurrency', 2, 1);
+    if (runningCount >= limit) {
+      return {
+        ok: false,
+        message: `${task.toBotId} 已经有 ${runningCount} 个任务在跑（并发上限 ${limit}）。等空出并发槽位后再点继续，或先取消一个。`,
+      };
+    }
     // 抢占只有这一处写口：`apply(failed→running)`（CAS + `continue:<round>` 事件同一个 SAVEPOINT）。
     const claim = applyWorkStatus(this.deps.db.db, { workId: task.id, from: 'failed', to: 'running', now: Date.now() });
     if (!claim.applied) {
@@ -494,6 +514,12 @@ export class WorkService {
       };
     } catch (error) {
       log.warn(`creating the resume task for ${task.id} (round ${round}) failed`, error);
+      try {
+        const conv = await this.deps.harness().conversation(conversationId, ctx);
+        await conv?.abort(ctx);
+      } catch (abortError) {
+        log.warn(`aborting continued session ${session} after createTask failure failed`, abortError);
+      }
       revertContinueRow(this.deps, running);
       return { ok: false, message: `任务 #${task.id} 的继续没建起来：${errorMessage(error)}` };
     }

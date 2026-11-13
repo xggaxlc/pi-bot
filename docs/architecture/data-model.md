@@ -80,11 +80,11 @@
 
 窗口默认最近 7 天、闭区间、含今天，按服务端时区切天：前端两个日期留空就不带 `from` / `to`，标题里直接显示响应回带的**实际生效**窗口，不自己算日期（否则跨零点 / 时区会和日表对不上）。失败按 `code` 分支（`invalid_from` / `invalid_to` / `invalid_range` / `usage_unavailable`），500 的 SQLite 原文只进服务端日志。
 
-### `work_items` 与 `work_ledger_meta`（C1-f，尚未上线）
+### `work_items`（统一工作账本，D155 / D232）
 
-规格以 [`../archive/refactor/01-spec-workitems-migration.md`](../archive/refactor/01-spec-workitems-migration.md) §1 为准；`src/db.ts` 里没有这两张表：建表 / 回填由启动闸门 [`src/runtime/work-items-boot.ts`](../../src/runtime/work-items-boot.ts) 的 `bootWorkItems()` 做（`Platform.start()` 调），停机迁移 CLI 走同一份写入层。至今落地的有行映射纯函数 [`src/runtime/work-items-map.ts`](../../src/runtime/work-items-map.ts)（C1-f 前半：三张源表 → `work_items` 行）、写入层 [`src/runtime/work-items-write.ts`](../../src/runtime/work-items-write.ts)（C1-f 中段：`backfillWorkItems()` 单事务建表 + 回填 + 索引 + 父链 + meta，`dropLegacyTables()` 是步骤 7），以及 CLI（C1-f 后段：`npm run migrate:work-items`，默认只报告 / `--apply` / `--verify-only` / `--cleanup` + 退出码矩阵 + 拒绝已知数据目录，见 D155）。步骤 5 的九项对账在 [`src/runtime/work-items-verify.ts`](../../src/runtime/work-items-verify.ts)，`--verify-only`、`--apply` 的提交前钩子、`--cleanup` 的前置共用同一份。
+历史迁移规格见 [`../archive/refactor/01-spec-workitems-migration.md`](../archive/refactor/01-spec-workitems-migration.md) §1；`src/db.ts` 不直接建这两张表，由启动闸门 [`src/runtime/work-items-boot.ts`](../../src/runtime/work-items-boot.ts) 的 `bootWorkItems()`（`Platform.start()` 调）与 `createEmptyLedger()` 负责初始化与清理。共享状态/类型常量在 [`src/runtime/work-items-map.ts`](../../src/runtime/work-items-map.ts)，DDL 建表在 [`src/runtime/work-items-write.ts`](../../src/runtime/work-items-write.ts)（`createWorkItemsSchema()`、`ensureWorkItemFiveColumns()`），状态转换与事件表 `work_item_events` 在 [`src/runtime/work-status.ts`](../../src/runtime/work-status.ts)。
 
-一行是什么：`tasks`、`subagent_runs`、`scheduled_task_runs` 三张表将来合成的一张工作账本，用 `kind`（`'assignment' | 'subagent' | 'routine_run'`）区分来源。`id` 原样保留（工单 `t…`、分身 `sa…`、定时运行 `sr_…`），不重排、不补前缀。
+一行是什么：统一承载跨 Bot 工单、私有分身、定时执行记录的工作账本，用 `kind`（`'assignment' | 'subagent' | 'routine_run'`）区分来源。`id` 原样保留（工单 `t…`、分身 `sa…`、定时运行 `sr_…`），不重排、不补前缀。
 
 列（分四组，名字逐字对齐 DDL）：
 
@@ -93,27 +93,31 @@
 - 内容：`title`、`spec`、`progress`、`result`、`error`、`turns`、`cost`、`priority`、`meta`（JSON，`CHECK json_valid`）
 - 时间：`started_at`、`deadline_at`、`delivered_at`、`created_at`、`updated_at`、`completed_at`
 
-`status` 六态，与今天的 `tasks.status` 同词：`queued`、`running`、`completed`、`failed`、`cancelled`、`timeout`。定时运行没有 `queued`；不新增 `unknown` 之类的状态来记迁移问题。
+`status` 七态（含 `skipped`）：`queued`、`running`、`completed`、`failed`、`cancelled`、`timeout`、`skipped`。定时运行没有 `queued`；`skipped` 只由定时运行（`overlap` / `restart-miss`，D151）写入，工单与分身永远不会是 `skipped`。
 
 **`session_conversation_id` 可以为 NULL**，三种来路：
 
-1. v2 升级把还空着的执行会话回填成了执行者 DM（`db.ts` 的 `migrateCollaborationV2`），同一 DM 上于是有多张工单。迁移时 `task_conversation_id = conversation_id` 的行写 NULL —— 路线 B，事实见 [`../archive/refactor/c1f-duplicate-conversations.md`](../archive/refactor/c1f-duplicate-conversations.md)。不新造会话 id，也不 `UPDATE` 旧表。执行方 DM 仍在 `executor_dm_id`。
-2. 映射之后仍然重复的执行会话写 NULL（重复检查打在映射后的列上，不打在源列上）。
-3. 源列本来就空。
+1. 早期 v2 升级把还空着的执行会话回填成了执行者 DM（同一 DM 上有多张历史工单），归并为 `work_items` 时将 `task_conversation_id = conversation_id` 归一化为 NULL（执行方 DM 仍在 `executor_dm_id`，背景见 [`../archive/refactor/c1f-duplicate-conversations.md`](../archive/refactor/c1f-duplicate-conversations.md)）。
+2. 重复的执行会话置 NULL。
+3. 本来就空（如部分历史记录）。
 
-工作树 / 级联取消靠 `session_conversation_id = 我的 origin_conversation_id` 认父，所以这一列**不允许一个值挂多行**；父候选不是唯一一行时宁可留 NULL 并报告，也不挑「最新的一条」。运行时已经把「等于 DM」当没有专属会话处理（`work.ts` 级联取消、`parent-terminal.ts`），迁移跟它对齐。
+工作树 / 级联取消靠 `session_conversation_id = 我的 origin_conversation_id` 认父，所以这一列**不允许一个值挂多行**；运行时把「等于 DM」当没有专属会话处理（`work.ts` 级联取消、`parent-terminal.ts`）。
 
-**不声明 SQLite 外键**：三张源表本来就没有 FK，硬加会让历史悬空 id 回填失败，删父行也会被卡住。父链、`schedule_id` 由迁移步骤 5 的查询检查。
+**不声明 SQLite 外键**：历史悬空 `parent_work_id` / `schedule_id` 不阻塞删除或归档，父链与调度关系由运行时约束与查询维护。
 
 索引（`idx_work_items_…`）：`(executor_bot_id, status)`、`(owner_bot_id, status)`、`origin_conversation_id`、`session_conversation_id`、`parent_work_id`、`created_at DESC`、`runtime_task_id`、`(schedule_id, started_at DESC)`。`session_conversation_id` 替掉旧的表达式索引 `idx_tasks_execution_conversation`，查询不要再写 `COALESCE`。
 
 **回收站 `work_items_trash`（P-e 前半，D176）。** 终态的工单 / 分身不直接删，先搬进同库这张表：`id`（原主键）、`row_json`（整行，`json_valid` 校验）、`trashed_at`。**没有索引**（表天生有界：只有「每 Bot 终态超过 500 的溢出部分」+ 只活 7 天）。**也没有** `bot_id` / `kind` 影子列：整行 JSON 里有，要按 Bot 数就 `json_extract(row_json, '$.executor_bot_id')`。搬行 = 一行一个 `BEGIN IMMEDIATE` 里「读整行 → 插 trash → 删原表」；物理删只删 `trashed_at` 满 7 天的，删前 `VACUUM INTO` 一份到 `backups/retention/`（失败就不删）。谓词与判据在 [`src/runtime/retention-trash.ts`](../../src/runtime/retention-trash.ts)，触发点是启动 `applyRetention()` 与 24 小时扫（`MaintenanceService.runOnce`），`runUpgrade` 不调。**不删 `runtime.db` 的 entry**（没有 GC 合同），**不碰 uploads**（保留期在全局设置，`UploadsGc` 每日跑）。
 
-`work_ledger_meta` 只有一行（`id = 1`）：`phase`（`'backfilled'` / `'cleaned'`）、三张源表各多少行（`tasks_n` / `subagent_n` / `routine_n`，也就是源库指纹）、`migrated_at`。回填那一遍写 `phase='backfilled'` 且 `ON CONFLICT(id) DO NOTHING`——第二遍不覆盖这一行。`phase='cleaned'` 表示旧三表已 DROP —— 那是**唯一不可回滚点**，只能靠备份恢复，详见规格 §4。
+`work_ledger_meta` 只有一行（`id = 1`）：`phase`（当前固定写为 `'cleaned'`）、三张旧源表指纹计数（`tasks_n` / `subagent_n` / `routine_n`，新装库全为 0）、`migrated_at`。
 
-**新装与老实例（`BOT_DB_SCHEMA_VERSION` 2）。** 旧三表的 DDL 与它们的一次性迁移都在 [`src/db-legacy-board.ts`](../../src/db-legacy-board.ts)，`BotDb.migrate()` 只在「`phase` 不是 `cleaned` 且旧表还在」时调它：新装的 `bot.db` 从来没有 `tasks` / `subagent_runs` / `scheduled_task_runs`，启动闸门直接写一行全 0、`phase='cleaned'` 的 meta。老实例回填之后由启动闸门自动做步骤 7（`cleanupLegacyAtBoot()`），与 `--cleanup` 同一组闸：回填满 7 天（`LEGACY_CLEANUP_SOAK_MS`，保留回滚到旧代码的余地；旧三表 0 行的库没有可回滚的东西，不等）→ cleanup 口径对账通过（D214 的裁剪缺口**不**自动放行，日志给出 `--allow-pruned-source=N` 的手动命令）→ 新做一套备份 → `dropLegacyTables()`。任何一道不过只写一行日志、保留旧表，**不挡启动**。`BOT_DB_SCHEMA_VERSION` 的规则见 `src/db.ts`：新装库的结构快照在 `test/fixtures/bot-db-schema.json`，结构变了不 bump，`test/db-schema-version.test.ts` 就红。
+**新装与老实例（`BOT_DB_SCHEMA_VERSION = 2`，D232）。** 确认实例已升至 `v0.8.0` 后，D232 已整块移除 `< v0.6.0` 的旧三表（`tasks` / `subagent_runs` / `scheduled_task_runs`）回填、对账与离线迁移 CLI（原 `scripts/migrate-work-items.ts`、`src/db-legacy-board.ts`、`src/runtime/work-items-verify.ts` 已删除），**不再支持从 `< 0.6.0` 直接升级**（必须先经 `v0.8.0` 完成过渡）：
 
-阈值口径（D155）：`migrated_at = max(时钟, 最新源行时间)`（`tasks.updated_at` / `subagent_runs.updated_at` / 运行的 `COALESCE(completed_at, started_at)`），它同时是 `--cleanup` 新行闸的水线：源表里有比它更新的行就拒绝 DROP。`phase='backfilled'` 之后再 `--apply` 只**补插**源表新增行（已有行永不覆盖），真的插进来了才把三个指纹与 `migrated_at` 一起刷新；空跑一遍一个字节都不写。
+- 新装库或已清理库：`bootWorkItems()` 确保 `work_items`、`work_item_events`、`work_ledger_meta`（`phase='cleaned'`）就绪；已清理库直接返回 `noop-cleaned`。
+- 残留旧三表且 `work_items` 已存在：`bootWorkItems()` 自动 `DROP` 残留旧三表并将 `work_ledger_meta.phase` 更新为 `'cleaned'`。
+- 残留旧三表且**没有** `work_items`（`< 0.6.0` 未过渡旧库）：`bootWorkItems()` 直接抛出 `WorkItemsBootError`（`exitCode = 5`）拒绝启动，提示先使用 `v0.8.0` 完成迁移。
+
+`BOT_DB_SCHEMA_VERSION` 的规则见 `src/db.ts`：新装库的结构快照在 `test/fixtures/bot-db-schema.json`，结构变了不 bump，`test/db-schema-version.test.ts` 就红。
 
 ## `memory.db` 表
 

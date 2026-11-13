@@ -17,9 +17,7 @@ import {
 import { createWorkItemTrashSchema } from './runtime/retention-trash.js';
 import { createThreadIndexSchema } from './runtime/thread-index.js';
 import { createUsageSchema } from './runtime/usage-ledger.js';
-import { hasLegacyBoardTables, migrateLegacyBoardTables } from './db-legacy-board.js';
 import {
-  claimAssignmentContinue,
   setPendingChangeId,
   upsertAssignment,
   upsertSubagentRow,
@@ -232,29 +230,7 @@ export class BotDb {
     }
   }
 
-  /**
-   * 旧三表（`tasks` / `subagent_runs` / `scheduled_task_runs`）要不要迁（C1-f2 工单 D，规格步骤 7）。
-   *
-   * - `work_ledger_meta.phase = 'cleaned'`（步骤 7 做过）：不迁、也不重建。建出来的空表会让看板像「没有工单」，
-   *   也会让「已经清干净」这个标记变成假的（状态表见 `work-items-boot.ts` 表头）。
-   * - 库里一张旧表都没有（新装）：不迁。新装从第一次启动起就是终态布局，`bootWorkItems()` 直接写 `phase=cleaned`。
-   * - 其余（老库：还没回填，或回填了还没做步骤 7）：迁，见 `db-legacy-board.ts`。
-   */
-  private legacyBoardTablesLive(): boolean {
-    try {
-      const row = this.db.prepare('SELECT phase FROM work_ledger_meta WHERE id = 1').get() as
-        | { phase?: string | null }
-        | undefined;
-      if (row?.phase === 'cleaned') return false;
-    } catch {
-      // 连 `work_ledger_meta` 都不存在：还没回填过（不是吞错，是探测「这张表有没有」）。
-    }
-    return hasLegacyBoardTables(this.db);
-  }
-
   private migrate(): void {
-    const legacy = this.legacyBoardTablesLive();
-
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS approvals (
         id TEXT PRIMARY KEY,
@@ -357,8 +333,6 @@ export class BotDb {
     `);
 
     this.migrateScheduledDelivery();
-    // 旧三表只在老库上还活着：建表、补列、一次性搬迁、热路径索引全在 `db-legacy-board.ts`，新装与步骤 7 之后都不进去。
-    if (legacy) migrateLegacyBoardTables(this.db);
     // P-e 前半（D176）：终态工单 / 分身的回收站（`runtime/retention-trash.ts`）。
     //
     // 纯增量表：旧代码不读它，`IF NOT EXISTS` 让每次 open 都是 no-op。老库第一次启动就在这里补上，不靠另一条迁移。
@@ -531,7 +505,7 @@ export class BotDb {
    *
    * - `scheduled_tasks.deliver` 默认 `'wake'`：列不存在时写下的每一行都是旧行为（先卡片、再叫醒），所以旧计划
    *   升级后语义不变，不需要回填；`create()` 显式写 `'card'`。
-   * - `scheduled_task_runs` 那一半（三个可空列 + 槽位唯一索引）随旧三表搬进了 `db-legacy-board.ts`。
+   * - 定时运行的槽位列与唯一索引已统一在 `work_items` 中维护（D232 已移除旧三表迁移）。
    */
   private migrateScheduledDelivery(): void {
     const taskColumns = new Set(
@@ -571,23 +545,6 @@ export class BotDb {
     // 读的时候数边。调用方（`work.ts` / `assignment.ts` / `subagent.ts`）一行不改。
     upsertAssignment(this.db, task);
     return task;
-  }
-
-  /**
-   * Claim one continuation of a task that stopped at its tool-round cap (D146), atomically.
-   *
-   * This single synchronous `UPDATE` **is** the idempotency guard: the `WHERE` only matches a row still `failed` for
-   * `turn_limit`, so the second click of a double-clicked button changes 0 rows and the caller answers "already"
-   * instead of starting a second round. `RETURNING` hands back the new `resume_round` without a second read, and that
-   * round is what keys the round's `task-continue:` / `report:` request ids.
-   *
-   * `runtime_task_id` is cleared here on purpose: the harness task that stopped is terminal, and the resume task's id
-   * is written once `createTask` returns.
-   */
-  claimTaskContinue(taskId: string): { claimed: boolean; round: number } {
-    // 语句在 `work-items-mutate.ts` 的 `claimAssignmentContinue`（多一个 `kind = 'assignment'`）。
-    // 「改 0 行 = 没抢到」的语义不变：`WHERE` 就是幂等闸，不先 SELECT 再 UPDATE。
-    return claimAssignmentContinue(this.db, taskId, Date.now());
   }
 
   /**

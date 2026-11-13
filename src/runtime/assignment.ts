@@ -686,15 +686,24 @@ type Waitable = {
 };
 
 /**
- * 等这一提交结算，最多等整窗（不读 `startedAt`）。**函数体没动**：G3b 的 `app.work` 相位经注入端口调这一份。
+ * 等这一提交结算；传了 `startedAt` 就按墙钟剩余算（下限 1ms），没传则等整窗。G3b 的 `app.work` 相位经注入端口调这一份。
  */
 export async function waitBounded(
   submission: Waitable,
-  runtime: { setTimer: (fn: () => void, ms: number) => () => void },
+  runtime: { setTimer: (fn: () => void, ms: number) => () => void; now?: () => number },
   ctx: import('@earendil-works/chord').Context,
   timeoutMs: number,
+  startedAt?: number,
 ): Promise<{ timedOut: boolean; settled?: SettledSubmissionRecord }> {
-  return waitSubmissionBounded(submission, runtime, ctx, timeoutMs);
+  const nowMs =
+    typeof (runtime as { now?: () => number }).now === 'function'
+      ? (runtime as { now: () => number }).now()
+      : Date.now();
+  const remaining =
+    typeof startedAt === 'number' && Number.isFinite(startedAt)
+      ? Math.max(1, timeoutMs - (nowMs - startedAt))
+      : timeoutMs;
+  return waitSubmissionBounded(submission, runtime, ctx, remaining);
 }
 
 async function stopSession(
