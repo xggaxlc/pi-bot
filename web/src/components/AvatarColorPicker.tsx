@@ -25,20 +25,20 @@ export const AvatarColorPicker: React.FC<AvatarColorPickerProps> = ({
 }) => {
   return (
     <div
-      className={`flex flex-col sm:flex-row items-center sm:items-start gap-3.5 p-3 rounded-xl border border-zinc-200/90 bg-zinc-50/70 ${className}`}
+      className={`flex flex-row items-start gap-3 p-2.5 sm:p-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/60 ${className}`}
     >
       {/* 实时头像预览 */}
       <div className="flex flex-col items-center gap-1 flex-shrink-0 pt-0.5">
         <BotAvatarIcon avatar={{ icon, color }} name={botName || 'Bot'} size="lg" />
-        <span className="text-[10px] text-zinc-400 font-medium">预览</span>
+        <span className="text-[10px] text-[var(--text-muted)] font-medium">预览</span>
       </div>
 
-      <div className="space-y-2.5 flex-1 min-w-0 w-full">
+      <div className="space-y-2.5 flex-1 min-w-0">
         {/* 图标网格 */}
         <div>
-          <div className="text-[11px] font-medium text-zinc-500 mb-1.5 flex items-center justify-between">
+          <div className="text-[11px] font-medium text-[var(--text-secondary)] mb-1.5 flex items-center justify-between gap-2">
             <span>选择头像图标</span>
-            <span className="text-[10px] text-zinc-400">
+            <span className="text-[10px] text-[var(--text-muted)] truncate">
               {BOT_ICONS.find((item) => item.id === icon)?.label || '智能助手'}
             </span>
           </div>
@@ -59,10 +59,10 @@ export const AvatarColorPicker: React.FC<AvatarColorPickerProps> = ({
                   aria-label={item.label}
                   aria-checked={selected}
                   role="radio"
-                  className={`w-7 h-7 rounded-lg flex items-center justify-center transition-all cursor-pointer ${
+                  className={`w-8 h-8 sm:w-7 sm:h-7 rounded-lg flex items-center justify-center transition-all cursor-pointer ${
                     selected
-                      ? 'bg-zinc-900 text-white shadow-xs scale-105 ring-2 ring-zinc-900/30'
-                      : 'bg-white text-zinc-600 border border-zinc-200/90 hover:bg-zinc-100 hover:text-zinc-900'
+                      ? 'bg-[var(--text-primary)] text-[var(--bg-elevated)] shadow-xs scale-105 ring-2 ring-[var(--border-strong)]'
+                      : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5" strokeWidth={selected ? 2.3 : 2} />
@@ -74,14 +74,14 @@ export const AvatarColorPicker: React.FC<AvatarColorPickerProps> = ({
 
         {/* 颜色调色板 */}
         <div>
-          <div className="text-[11px] font-medium text-zinc-500 mb-1.5 flex items-center justify-between">
+          <div className="text-[11px] font-medium text-[var(--text-secondary)] mb-1.5 flex items-center justify-between gap-2">
             <span>选择主题颜色</span>
-            <span className="text-[10px] text-zinc-400">
+            <span className="text-[10px] text-[var(--text-muted)] truncate">
               {BOT_COLORS.find((c) => c.value === color)?.label || color}
             </span>
           </div>
           <div
-            className="flex items-center gap-2 flex-wrap pt-0.5"
+            className="flex items-center gap-2.5 sm:gap-2 flex-wrap pt-0.5"
             role="radiogroup"
             aria-label="选择主题颜色"
           >
@@ -96,10 +96,10 @@ export const AvatarColorPicker: React.FC<AvatarColorPickerProps> = ({
                   aria-label={c.label}
                   aria-checked={selected}
                   role="radio"
-                  className={`w-5 h-5 rounded-full cursor-pointer transition-transform ${
+                  className={`w-6 h-6 sm:w-5 sm:h-5 rounded-full cursor-pointer transition-transform ${
                     selected
-                      ? 'scale-125 ring-2 ring-offset-2 ring-zinc-500 shadow-2xs'
-                      : 'hover:scale-110 ring-1 ring-black/15'
+                      ? 'scale-120 ring-2 ring-offset-2 ring-offset-[var(--bg-surface)] ring-[var(--text-secondary)] shadow-2xs'
+                      : 'hover:scale-110 ring-1 ring-black/15 dark:ring-white/20'
                   }`}
                   style={{ backgroundColor: c.value }}
                 />
