@@ -1,0 +1,1243 @@
+{
+  "version": 2,
+  "history": {
+    "1": "84e17be5383ff2a41f7b017049055b3468dc0afa7ce0c1be17e7c9e23486fba3",
+    "2": "81c177e47c1832b12e00a8eff0855832923f46d40d4f309e8972d862664cb39e"
+  },
+  "shape": [
+    {
+      "name": "approvals",
+      "columns": [
+        {
+          "name": "args",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "bot_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "capability",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "conversation_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "decided_at",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "decided_by",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 1
+        },
+        {
+          "name": "reason",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "status",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "task_id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "tool",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        }
+      ],
+      "indexes": [
+        {
+          "name": "approvals_status",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "status"
+          ],
+          "where": null
+        }
+      ]
+    },
+    {
+      "name": "audit",
+      "columns": [
+        {
+          "name": "bot_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "capability",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "conversation_id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "decision",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "detail",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 1
+        },
+        {
+          "name": "task_id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "tool",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "ts",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        }
+      ],
+      "indexes": [
+        {
+          "name": "audit_ts",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "ts"
+          ],
+          "where": null
+        }
+      ]
+    },
+    {
+      "name": "scheduled_tasks",
+      "columns": [
+        {
+          "name": "at_ms",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "bot_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "check_run_id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "consecutive_failures",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "context",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "created_by",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "cron_expr",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "delete_after_run",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "deliver",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "enabled",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "every_ms",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 1
+        },
+        {
+          "name": "last_error",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "last_result",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "last_run_at",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "last_status",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "next_run_at",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "prompt",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "routine_task_id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "run_count",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "running_run_id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "runtime_task_id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "schedule_kind",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "timezone",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "title",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        }
+      ],
+      "indexes": [
+        {
+          "name": "scheduled_tasks_bot",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "bot_id"
+          ],
+          "where": null
+        },
+        {
+          "name": "scheduled_tasks_due",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "enabled",
+            "next_run_at"
+          ],
+          "where": null
+        }
+      ]
+    },
+    {
+      "name": "skill_events",
+      "columns": [
+        {
+          "name": "bot_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "conversation_id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 1
+        },
+        {
+          "name": "name",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "op",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "overwrite",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "summary",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "ts",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        }
+      ],
+      "indexes": [
+        {
+          "name": "skill_events_bot",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "bot_id",
+            "ts"
+          ],
+          "where": null
+        }
+      ]
+    },
+    {
+      "name": "thread_index",
+      "columns": [
+        {
+          "name": "archived",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "bot_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "conversation_id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 1
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "depth",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "kind",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "purged_at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "task_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "title",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_thread_index_bot",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "bot_id",
+            "kind",
+            "archived",
+            "created_at"
+          ],
+          "where": null
+        }
+      ]
+    },
+    {
+      "name": "usage_cursor",
+      "columns": [
+        {
+          "name": "conversation_id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 1
+        },
+        {
+          "name": "last_entry_id",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "models",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "name": "usage_daily",
+      "columns": [
+        {
+          "name": "bot_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 2
+        },
+        {
+          "name": "cache_read",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "cache_write",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "calls",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "cost",
+          "type": "REAL",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "day",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 1
+        },
+        {
+          "name": "estimated",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "input",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "model",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 3
+        },
+        {
+          "name": "output",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "name": "work_decisions",
+      "columns": [
+        {
+          "name": "answer_option_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "answer_text",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "answered_at",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "asker_conversation_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "closed_reason",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "parent_conversation_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "progress_id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 1
+        },
+        {
+          "name": "work_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_work_decisions_work",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "work_id"
+          ],
+          "where": null
+        }
+      ]
+    },
+    {
+      "name": "work_item_events",
+      "columns": [
+        {
+          "name": "at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "detail",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "event_key",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "from_status",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 1
+        },
+        {
+          "name": "to_status",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "work_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "name": "work_items",
+      "columns": [
+        {
+          "name": "completed_at",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "continue_of",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "cost",
+          "type": "REAL",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "deadline_at",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "delivered_at",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "error",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "executor_bot_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "executor_dm_id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "failure_reason",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 1
+        },
+        {
+          "name": "kind",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "meta",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "origin_conversation_id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "owner_bot_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "parent_work_id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "pending_change_id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "priority",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "progress",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "purged_at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "result",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "resume_round",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "round",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "runtime_task_id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "schedule_id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "scheduled_at",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "session_conversation_id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "skip_reason",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "spec",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "started_at",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "status",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "title",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "turns",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "woken_at",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 0
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_work_items_created_at",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "created_at"
+          ],
+          "where": null
+        },
+        {
+          "name": "idx_work_items_executor_bot_id_status",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "executor_bot_id",
+            "status"
+          ],
+          "where": null
+        },
+        {
+          "name": "idx_work_items_executor_dm_id",
+          "unique": 0,
+          "partial": 1,
+          "columns": [
+            "executor_dm_id"
+          ],
+          "where": "WHERE kind = 'assignment'"
+        },
+        {
+          "name": "idx_work_items_origin_conversation_id",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "origin_conversation_id"
+          ],
+          "where": null
+        },
+        {
+          "name": "idx_work_items_owner_bot_id_status",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "owner_bot_id",
+            "status"
+          ],
+          "where": null
+        },
+        {
+          "name": "idx_work_items_parent_work_id",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "parent_work_id"
+          ],
+          "where": null
+        },
+        {
+          "name": "idx_work_items_routine_slot",
+          "unique": 1,
+          "partial": 1,
+          "columns": [
+            "schedule_id",
+            "scheduled_at"
+          ],
+          "where": "WHERE kind = 'routine_run' AND scheduled_at IS NOT NULL"
+        },
+        {
+          "name": "idx_work_items_runtime_task_id",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "runtime_task_id"
+          ],
+          "where": null
+        },
+        {
+          "name": "idx_work_items_schedule_id_started_at",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "schedule_id",
+            "started_at"
+          ],
+          "where": null
+        },
+        {
+          "name": "idx_work_items_session_conversation_id",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "session_conversation_id"
+          ],
+          "where": null
+        }
+      ]
+    },
+    {
+      "name": "work_items_trash",
+      "columns": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 1
+        },
+        {
+          "name": "row_json",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "trashed_at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "name": "work_ledger_meta",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 1
+        },
+        {
+          "name": "migrated_at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "phase",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "routine_n",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "subagent_n",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "tasks_n",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "name": "work_progress_rate",
+      "columns": [
+        {
+          "name": "bucket",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 1
+        },
+        {
+          "name": "last_at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        }
+      ],
+      "indexes": []
+    }
+  ]
+}

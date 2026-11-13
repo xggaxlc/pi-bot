@@ -54,7 +54,7 @@
 
 ### 用量账本 `usage_daily` / `usage_cursor`（G-7 / R-01）
 
-`usage_daily` 一天一个 Bot 一个模型一行（`PRIMARY KEY (day, bot_id, model)`）：四列 token（`input` / `output` / `cache_read` / `cache_write`）、`cost`、`calls`（**助手响应次数**，不是会话数）、`estimated`（这一天这个模型有没有一笔不是供应商实报，`MAX` 累积）。`day` 按 `resolveDefaultTimezone()` 切，改时区不重分历史行，也不回填。`usage_cursor` 每个会话一行：`models` 是上次读到的整份 `pi.usage.models` JSON，`last_entry_id` 是水位。pi-durable 只给会话级累积文档（没有 usage 事件流），采集只能靠「这次减上次」，游标就是幂等键 —— 同一次 commit 之后再读差量恒为 0。负差量（`replace` / 回滚 / 压缩重写）只 warn、该笔不入账、游标照常推进；`pi.usage.tools` 桶**不进表**（没有模型身份）。两张都是纯增量表（`IF NOT EXISTS`，不 bump `BOT_DB_SCHEMA_VERSION`），写法与判据在 [`src/runtime/usage-ledger.ts`](../../src/runtime/usage-ledger.ts)。
+`usage_daily` 一天一个 Bot 一个模型一行（`PRIMARY KEY (day, bot_id, model)`）：四列 token（`input` / `output` / `cache_read` / `cache_write`）、`cost`、`calls`（**助手响应次数**，不是会话数）、`estimated`（这一天这个模型有没有一笔不是供应商实报，`MAX` 累积）。`day` 按 `resolveDefaultTimezone()` 切，改时区不重分历史行，也不回填。`usage_cursor` 每个会话一行：`models` 是上次读到的整份 `pi.usage.models` JSON，`last_entry_id` 是水位。pi-durable 只给会话级累积文档（没有 usage 事件流），采集只能靠「这次减上次」，游标就是幂等键 —— 同一次 commit 之后再读差量恒为 0。负差量（`replace` / 回滚 / 压缩重写）只 warn、该笔不入账、游标照常推进；`pi.usage.tools` 桶**不进表**（没有模型身份）。两张都是纯增量表（`IF NOT EXISTS`），写法与判据在 [`src/runtime/usage-ledger.ts`](../../src/runtime/usage-ledger.ts)。
 
 #### 采集挂点（R-01 段 2 / D197）：什么时候写、为什么必须是差量
 
@@ -81,7 +81,7 @@
 
 ### `work_items` 与 `work_ledger_meta`（C1-f，尚未上线）
 
-规格以 [`../archive/refactor/01-spec-workitems-migration.md`](../archive/refactor/01-spec-workitems-migration.md) §1 为准；`src/db.ts` 里还没有这两张表，**建表 / 回填只在停机迁移时发生，启动不调用**。至今落地的有行映射纯函数 [`src/runtime/work-items-map.ts`](../../src/runtime/work-items-map.ts)（C1-f 前半：三张源表 → `work_items` 行）、写入层 [`src/runtime/work-items-write.ts`](../../src/runtime/work-items-write.ts)（C1-f 中段：`backfillWorkItems()` 单事务建表 + 回填 + 索引 + 父链 + meta，`dropLegacyTables()` 是步骤 7），以及 CLI（C1-f 后段：`npm run migrate:work-items`，默认只报告 / `--apply` / `--verify-only` / `--cleanup` + 退出码矩阵 + 拒绝已知数据目录，见 D155）。步骤 5 的九项对账在 [`src/runtime/work-items-verify.ts`](../../src/runtime/work-items-verify.ts)，`--verify-only`、`--apply` 的提交前钩子、`--cleanup` 的前置共用同一份。
+规格以 [`../archive/refactor/01-spec-workitems-migration.md`](../archive/refactor/01-spec-workitems-migration.md) §1 为准；`src/db.ts` 里没有这两张表：建表 / 回填由启动闸门 [`src/runtime/work-items-boot.ts`](../../src/runtime/work-items-boot.ts) 的 `bootWorkItems()` 做（`Platform.start()` 调），停机迁移 CLI 走同一份写入层。至今落地的有行映射纯函数 [`src/runtime/work-items-map.ts`](../../src/runtime/work-items-map.ts)（C1-f 前半：三张源表 → `work_items` 行）、写入层 [`src/runtime/work-items-write.ts`](../../src/runtime/work-items-write.ts)（C1-f 中段：`backfillWorkItems()` 单事务建表 + 回填 + 索引 + 父链 + meta，`dropLegacyTables()` 是步骤 7），以及 CLI（C1-f 后段：`npm run migrate:work-items`，默认只报告 / `--apply` / `--verify-only` / `--cleanup` + 退出码矩阵 + 拒绝已知数据目录，见 D155）。步骤 5 的九项对账在 [`src/runtime/work-items-verify.ts`](../../src/runtime/work-items-verify.ts)，`--verify-only`、`--apply` 的提交前钩子、`--cleanup` 的前置共用同一份。
 
 一行是什么：`tasks`、`subagent_runs`、`scheduled_task_runs` 三张表将来合成的一张工作账本，用 `kind`（`'assignment' | 'subagent' | 'routine_run'`）区分来源。`id` 原样保留（工单 `t…`、分身 `sa…`、定时运行 `sr_…`），不重排、不补前缀。
 
@@ -109,6 +109,8 @@
 **回收站 `work_items_trash`（P-e 前半，D176）。** 终态的工单 / 分身不直接删，先搬进同库这张表：`id`（原主键）、`row_json`（整行，`json_valid` 校验）、`trashed_at`。**没有索引**（表天生有界：只有「每 Bot 终态超过 500 的溢出部分」+ 只活 7 天）。**也没有** `bot_id` / `kind` 影子列：整行 JSON 里有，要按 Bot 数就 `json_extract(row_json, '$.executor_bot_id')`。搬行 = 一行一个 `BEGIN IMMEDIATE` 里「读整行 → 插 trash → 删原表」；物理删只删 `trashed_at` 满 7 天的，删前 `VACUUM INTO` 一份到 `backups/retention/`（失败就不删）。谓词与判据在 [`src/runtime/retention-trash.ts`](../../src/runtime/retention-trash.ts)，触发点是启动 `applyRetention()` 与 24 小时扫（`MaintenanceService.runOnce`），`runUpgrade` 不调。**不删 `runtime.db` 的 entry**（没有 GC 合同），**不碰 uploads**（保留期在全局设置，`UploadsGc` 每日跑）。
 
 `work_ledger_meta` 只有一行（`id = 1`）：`phase`（`'backfilled'` / `'cleaned'`）、三张源表各多少行（`tasks_n` / `subagent_n` / `routine_n`，也就是源库指纹）、`migrated_at`。回填那一遍写 `phase='backfilled'` 且 `ON CONFLICT(id) DO NOTHING`——第二遍不覆盖这一行。`phase='cleaned'` 表示旧三表已 DROP —— 那是**唯一不可回滚点**，只能靠备份恢复，详见规格 §4。
+
+**新装与老实例（`BOT_DB_SCHEMA_VERSION` 2）。** 旧三表的 DDL 与它们的一次性迁移都在 [`src/db-legacy-board.ts`](../../src/db-legacy-board.ts)，`BotDb.migrate()` 只在「`phase` 不是 `cleaned` 且旧表还在」时调它：新装的 `bot.db` 从来没有 `tasks` / `subagent_runs` / `scheduled_task_runs`，启动闸门直接写一行全 0、`phase='cleaned'` 的 meta。老实例回填之后由启动闸门自动做步骤 7（`cleanupLegacyAtBoot()`），与 `--cleanup` 同一组闸：回填满 7 天（`LEGACY_CLEANUP_SOAK_MS`，保留回滚到旧代码的余地；旧三表 0 行的库没有可回滚的东西，不等）→ cleanup 口径对账通过（D214 的裁剪缺口**不**自动放行，日志给出 `--allow-pruned-source=N` 的手动命令）→ 新做一套备份 → `dropLegacyTables()`。任何一道不过只写一行日志、保留旧表，**不挡启动**。`BOT_DB_SCHEMA_VERSION` 的规则见 `src/db.ts`：新装库的结构快照在 `test/fixtures/bot-db-schema.json`，结构变了不 bump，`test/db-schema-version.test.ts` 就红。
 
 阈值口径（D155）：`migrated_at = max(时钟, 最新源行时间)`（`tasks.updated_at` / `subagent_runs.updated_at` / 运行的 `COALESCE(completed_at, started_at)`），它同时是 `--cleanup` 新行闸的水线：源表里有比它更新的行就拒绝 DROP。`phase='backfilled'` 之后再 `--apply` 只**补插**源表新增行（已有行永不覆盖），真的插进来了才把三个指纹与 `migrated_at` 一起刷新；空跑一遍一个字节都不写。
 

@@ -43,6 +43,7 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-workitems-cli-'));
 process.env.PI_BOT_DATA = data;
 
 const { BotDb } = await import('../src/db.js');
+const { openLegacyBotDb, seedLegacyBoardTables } = await import('./helpers/legacy-bot-db.js');
 const { MIGRATE_EXIT, newerSourceHint, refuseKnownDataDir, runMigrate } = await import('../src/cli/work-items-migrate.js');
 const { rehearseDiffLine } = await import('../src/runtime/work-items-rehearse.js');
 const { createWorkItemsSchema, staleStatusCheckOf } = await import('../src/runtime/work-items-write.js');
@@ -165,7 +166,7 @@ function writeRuntimeDb(dir: string, options: { inFlight?: boolean } = {}): void
 /** 一份能直接迁移的数据目录：父工单 + 子工单 + 分身 + 计划与运行。 */
 function makeDataDir(name: string, options: { inFlight?: boolean } = {}): string {
   const dir = fs.mkdtempSync(path.join(data, `${name}-`));
-  const db = new BotDb(path.join(dir, 'bot.db'));
+  const db = openLegacyBotDb(path.join(dir, 'bot.db'));
   try {
     insert(db.db, 'tasks', taskRow());
     insert(
@@ -209,7 +210,7 @@ function sha256(file: string): string {
  */
 function makeRehearseDataDir(name: string): string {
   const dir = fs.mkdtempSync(path.join(data, `${name}-`));
-  const db = new BotDb(path.join(dir, 'bot.db'));
+  const db = openLegacyBotDb(path.join(dir, 'bot.db'));
   try {
     // 同一组重复会话：两张工单共用 5000
     insert(db.db, 'tasks', taskRow({ id: 'ta', from_conversation_id: '900', conversation_id: '100', task_conversation_id: '5000', runtime_task_id: 'rt-ta' }));

@@ -25,12 +25,13 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-db-workitems-'));
 process.env.PI_BOT_DATA = data;
 
 const { BotDb } = await import('../src/db.js');
+const { openLegacyBotDb, seedLegacyBoardTables } = await import('./helpers/legacy-bot-db.js');
 const { createEmptyLedger } = await import('./helpers/workitems-ledger.js');
 
 const T0 = 1_700_000_000_000;
 const file = path.join(fs.mkdtempSync(path.join(data, 'case-')), 'bot.db');
-const db = new BotDb(file);
-// 直接 `new BotDb()` 的夹具没有启动路径：补一份与 `bootWorkItems()` 空库首启一致的账本。
+const db = openLegacyBotDb(file);
+// 直接开 `BotDb` 的夹具没有启动路径：补一份与 `bootWorkItems()` 空库首启一致的账本（老布局 → phase=backfilled）。
 createEmptyLedger(db.db);
 
 const count = (table: string): number =>

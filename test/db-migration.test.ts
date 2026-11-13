@@ -10,6 +10,7 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-db-migration-'));
 process.env.PI_BOT_DATA = data;
 
 const { BotDb } = await import('../src/db.js');
+const { openLegacyBotDb } = await import('./helpers/legacy-bot-db.js');
 import { createEmptyLedger } from './helpers/workitems-ledger.js';
 
 /** The `tasks` table exactly as it was before P1 added `worker_conversation_id`. */
@@ -179,9 +180,20 @@ test('a P1 data dir moves self-runs into subagent_runs and flattens the change t
   again.close();
 });
 
-test('a fresh data dir is born with the v2 columns', () => {
+test('a fresh data dir has none of the legacy board tables (schema v2)', () => {
   const file = path.join(data, 'fresh.db');
   const db = new BotDb(file);
+  for (const table of ['tasks', 'subagent_runs', 'scheduled_task_runs']) {
+    assert.deepEqual(columnsOf(file, table), [], `a fresh bot.db must not create ${table}`);
+  }
+  // `scheduled_tasks` is not a legacy table: it keeps its delivery columns on a fresh install.
+  assert.ok(columnsOf(file, 'scheduled_tasks').length > 0);
+  db.close();
+});
+
+test('an old-layout data dir still ends up with the v2 columns', () => {
+  const file = path.join(data, 'old-layout.db');
+  const db = openLegacyBotDb(file);
   const columns = columnsOf(file);
   assert.ok(columns.includes('task_conversation_id'));
   assert.ok(columns.includes('pending_change_id'));

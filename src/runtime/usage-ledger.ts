@@ -44,7 +44,7 @@ const TOKEN_FIELDS = ['input', 'output', 'cacheRead', 'cacheWrite'] as const;
  * 建表。`migrate()` 每次 open 都调一遍：`CREATE TABLE IF NOT EXISTS` 让老 `bot.db` 在进程不停的情况下原地补齐，
  * 新库是 no-op，**不需要停机**。
  *
- * **不 bump `BOT_DB_SCHEMA_VERSION`**：这两张是纯增量表，旧代码不读它们（回滚口径见 09-spec §2：revert 之后
+ * 回滚安全：这两张是纯增量表，旧代码不读它们（回滚口径见 09-spec §2：revert 之后
  * `DROP TABLE usage_daily`），与 `work_items_trash` / `thread_index` 同一条口径。
  */
 export function createUsageSchema(db: DatabaseSync): void {
