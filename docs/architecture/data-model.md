@@ -114,8 +114,9 @@
 **新装与老实例（`BOT_DB_SCHEMA_VERSION = 2`，D232）。** 确认实例已升至 `v0.8.0` 后，D232 已整块移除 `< v0.6.0` 的旧三表（`tasks` / `subagent_runs` / `scheduled_task_runs`）回填、对账与离线迁移 CLI（原 `scripts/migrate-work-items.ts`、`src/db-legacy-board.ts`、`src/runtime/work-items-verify.ts` 已删除），**不再支持从 `< 0.6.0` 直接升级**（必须先经 `v0.8.0` 完成过渡）：
 
 - 新装库或已清理库：`bootWorkItems()` 确保 `work_items`、`work_item_events`、`work_ledger_meta`（`phase='cleaned'`）就绪；已清理库直接返回 `noop-cleaned`。
-- 残留旧三表且 `work_items` 已存在：`bootWorkItems()` 自动 `DROP` 残留旧三表并将 `work_ledger_meta.phase` 更新为 `'cleaned'`。
-- 残留旧三表且**没有** `work_items`（`< 0.6.0` 未过渡旧库）：`bootWorkItems()` 直接抛出 `WorkItemsBootError`（`exitCode = 5`）拒绝启动，提示先使用 `v0.8.0` 完成迁移。
+- 残留旧三表但**一行都没有**：没有东西可迁，`bootWorkItems()` 建空账本（已有行与 meta 不动）、删掉空的旧三表、置 `phase='cleaned'`（D232 补充）。
+- 残留旧三表有行且 `work_items` 已存在：只有 `work_ledger_meta.phase` 是 `'backfilled'` / `'cleaned'`（回填已做完）时，`bootWorkItems()` 才自动 `DROP` 残留旧三表并置 `'cleaned'`；没有 meta 行（迁移半截）抛 `WorkItemsBootError`（`exitCode = 5`），不动旧表。
+- 残留旧三表有行且**没有** `work_items`（`< 0.6.0` 未过渡旧库）：`bootWorkItems()` 直接抛出 `WorkItemsBootError`（`exitCode = 5`）拒绝启动，提示先使用 `v0.8.0` 完成迁移。
 
 `BOT_DB_SCHEMA_VERSION` 的规则见 `src/db.ts`：新装库的结构快照在 `test/fixtures/bot-db-schema.json`，结构变了不 bump，`test/db-schema-version.test.ts` 就红。
 

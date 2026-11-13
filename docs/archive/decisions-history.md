@@ -4409,3 +4409,14 @@ D63 上线约 3 小时后又复发了同一条链路，这次冲突 id 是 `4227
      - (b) **拆分 3 个超大文件**：`work-task-phases.ts` 抽出 `src/runtime/work-phase-routine.ts`（重导出保持调用兼容）；`upgrade-guard.ts` 抽出 `src/cli/upgrade-backup.ts`（重导出保持调用兼容）；`platform.ts` 抽出 `src/runtime/platform-facets.ts`（`Platform.prototype` 111 个公开方法签名与名称逐一不变）。
 - **文档与门禁**：同步更新 `docs/ROADMAP.md`、`docs/bot-collaboration-v2.md`、`docs/architecture/data-model.md`、`docs/memory-system.md`、`AGENTS.md` §5，并重生成 `docs/decisions/INDEX.md`。
 - **回滚**：Batch 1/2 及文件拆分可按批次 revert（无数据库 schema 变更）；Batch 3 移除的 `< 0.6.0` 迁移链路若需兼容老库，应先用 `v0.8.0` tag 完成 `work_items` 过渡后再升至本版。
+
+#### D232 补充（同日，#316 收尾）：启动闸门的两处收紧、时钟统一、断环
+
+- **日期**：2026-11-13
+- **状态**：已实现，待评审（分支 `chore/post-316-cleanup`）
+- **决定**：
+  1. **旧三表 0 行不再 exit 5**：`bootWorkItems()` 遇到旧三表存在但一行都没有（无论有没有 `work_items`）时，建空账本（已有行与 meta 不动）、在同一事务里删掉空的旧三表、置 `phase='cleaned'`。这与 D232 之前「旧三表 0 行走空账本」的结果一致，D232 Batch 3 把它误收成了 exit 5。
+  2. **有行的旧表只在回填做完后才删**：旧三表有行且 `work_items` 已在时，只有 `work_ledger_meta.phase` 是 `backfilled` / `cleaned` 才 `DROP`；没有 meta 行（迁移半截）一律 `WorkItemsBootError(5)`，不动旧表。旧三表有行且没有 `work_items` 仍是 exit 5（D232 原文）。生产已是 `cleaned`，这一条只是防御。
+  3. **墙钟同一个时钟**：`app.work` 的 `startedAt` 用注入的 `deps.now()` 写，剩余时间也必须用它算；`waitBounded`（`assignment.ts` / `subagent.ts`）增加可选的时钟参数，`app.work` 传 `deps.now`，不传才退到 `runtime.now()` / `Date.now()`（旧定义的调用方）。修正 D232 Batch 1 (a) 里「复用 `runtime.now?.() ?? Date.now()`」的口径。
+  4. **断掉 D232 拆文件带来的两条环**：相位共用的小件进 `src/runtime/work-phase-common.ts`，`app.work` 契约类型进 `src/runtime/work-task-types.ts`（`work-task.ts` 原样 re-export），`work-phase-routine.ts` 不再 import `work-task-phases.ts`；`platform-facets.ts` 不再 import `plugins/index`，由 `platform.ts` 注入 `PLUGIN_META`。孤立的 `src/runtime/work-items-rehearse.ts` 一并删除。`app.work` v1 的相位键不变。
+
