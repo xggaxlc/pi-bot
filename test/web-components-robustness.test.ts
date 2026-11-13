@@ -77,9 +77,13 @@ test('describeHandoff: robust title and status formatting across edge cases', ()
   const selfRes = describeHandoff({ status: 'running' }, { from: 'Architect', to: null });
   assert.equal(selfRes.title, 'Architect · 任务执行');
 
-  // 4. Unknown custom status fallback
+  // 4. Unknown custom status fallback (including Object.prototype property names)
   const customStRes = describeHandoff({ status: 'custom_status' as any }, { to: 'Tester' });
   assert.equal(customStRes.status, 'custom_status', 'Unknown status is preserved without crashing');
+  for (const protoKey of ['toString', 'constructor', 'valueOf'] as const) {
+    const protoRes = describeHandoff({ status: protoKey as any }, { to: 'Tester' });
+    assert.equal(protoRes.status, protoKey, `Prototype key ${protoKey} must fall back to literal status`);
+  }
 
   // 5. Extremely long bot name (stress test)
   const longName = 'Bot_'.repeat(50);

@@ -22,9 +22,9 @@
 | `collab-service.ts` / `work.ts` | 派单、插话、续跑、取消、分身、传话、报进展、启动对账（`work.ts` 保留编排入口） |
 | `work-stop-all.ts` / `work-subagent.ts` / `work-reconcile.ts` | 从 `work.ts` 拆出：「全部停止」预览与执行、分身的派生 / 插话 / 取消、启动对账与陈旧行巡检 |
 | `work-task-phases.ts` | `app.work` v1 的相位执行器（`open` / `await` / `run` / `drain` / `report` / `abort`），状态机入口与类型留在 `work-task.ts` |
-| `live-view.ts` / `live-view-entries.ts` | 实时视图投影 / 其用到的纯函数（消息文本清洗、未读判定、prompt 来源与预览、压缩与 usage 辅助） |
+| `live-view.ts` / `live-view-entries.ts` | 实时视图状态聚合 / entry 投影格式化（`formatThreadEntry`）、排队条目解析、附件删除缓存与文本/usage 辅助 |
 | `routine-service.ts` / `routine-alarms.ts` / `routine-runs.ts` | 定时运行服务入口 / 闹钟登记与审计（`RoutineAlarms`）/ 运行启动与收口（`RoutineRuns`） |
-| `thread-instructions.ts` | 随进程变化的提示词事实（同伴列表、远程机器）的渲染块冻结 |
+| `thread-instructions.ts` | 无状态拼装会话系统指令与 `AgentChange`（`thinking` / `maxTurns` / `renderRemoteEnvironmentsPrompt` / `buildThreadInstructions` / `buildAgentChange`），消费 `threads.ts` 冻结的 `PromptFacts` |
 | `work-runtime.ts` / `work-receipts.ts` | `app.work` 的依赖表（`buildWorkTask()`）、送达账本、回执巡检与刷桶器、回执重交与放弃 |
 | `work-decisions.ts` | 决定卡（`report_to_user` / D148）的状态投影与回答投递（`workStatusOf`、`decisionClosedReason`、`decisionOf`、`answerWorkDecision`） |
 | `platform-services.ts` | 把平台内部服务装配成插件层的 `PluginServices`（`buildPluginServices()`） |
@@ -41,7 +41,7 @@
 ### 拆分后的契约、仓储、提炼与前端模块
 
 - **`src/contracts/*`（前后端共享契约）**：纯 TypeScript 模块（`index.ts`、`bot.ts`、`environments.ts`、`mcp.ts`、`memory.ts`、`providers.ts`、`schedule.ts`、`settings.ts`、`system.ts`、`thread.ts`、`work.ts`），禁止引入 `node:*`、`hono` 或 `@earendil-works/*`。统一后端与前端的 DTO 及共享常量（如 `src/contracts/memory.ts` 中的 `ENTRY_META_SOURCE`、`MEMORY_LIMITS`、`PIN_REQUEST`、`CAPACITY_REPLACE_ONLY_RATIO`）；后端域模块与前端 `web/src/types/index.ts`、`web/src/lib/memoryMeta.ts` 均从此单一数据源重导出。
-- **`src/domain/store.ts` 的拆分**：模板在 `src/domain/templates.ts`，工作目录在 `src/domain/workspaces.ts`，provider 模型端点请求构造与探测在 `src/domain/provider-probe.ts`（`providers.ts` 保留已知 API / 供应商常量与配置读写）；`store.ts` 保留 Bot / 分组与 `BOT_FIELDS`。
+- **`src/domain/store.ts` 的拆分**：模板在 `src/domain/templates.ts`，工作目录在 `src/domain/workspaces.ts`，provider 模型端点请求构造与带超时 GET 执行在 `src/domain/provider-probe.ts`（`providers.ts` 保留已知 API / 供应商常量、配置读写与 `probeProvider` / `fetchProviderModels`）；`store.ts` 保留 Bot / 分组与 `BOT_FIELDS`。
 - **`src/db.ts` 与 `src/db/*`**：`BotDb` 保留 DDL（`BOT_DB_SCHEMA_VERSION = 2`）、`migrate()`、`probeHealth()` 与公开方法签名；按表拆分仓储到 `src/db/approvals.ts`（`approvals`）、`src/db/audit.ts`（`audit` / `skill_events`）、`src/db/decisions.ts`（`work_decisions` / 进展限频）、`src/db/schedules.ts`（`scheduled_tasks` / `routine_run`），并由 `src/db.ts` 委托与重导出。
 - **`src/memory/distill.ts` 与同级模块**：轨迹抽取、entry 过滤与共享模型调用辅助在 `src/memory/distill-trace.ts`，DM 记忆提炼在 `src/memory/distill-dm.ts`，任务提炼与全部公开符号重导出留在 `src/memory/distill.ts`。
 - **`src/runtime/session-probe.ts`**：汇总会话探活、有界等待与助手回复提取（`waitSubmissionBounded`、`sessionBusy`、`readSessionAnswer`、`readSessionProviderError`、`readFirstAssistantAnswer`、`lastAssistantText`），供 `assignment.ts`、`subagent.ts`、`routine-task.ts`、`work-task.ts` / `work-task-phases.ts`、`scheduler.ts` 复用；旧任务定义各自的 `waitBounded` 时窗语义保持不变。

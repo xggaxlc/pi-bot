@@ -111,6 +111,6 @@ export function describeHandoff(
     mode: 'record',
     title: `${targetName} · 任务执行`,
     origin: null,
-    status: HEADLINE_STATUS_LABEL[status] ?? status,
+    status: Object.prototype.hasOwnProperty.call(HEADLINE_STATUS_LABEL, status) ? HEADLINE_STATUS_LABEL[status] : status,
   };
 }

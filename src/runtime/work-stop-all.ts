@@ -3,10 +3,10 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { TaskId } from '@earendil-works/pi-durable';
 import type { BoardTask, SubagentRun } from '../domain/types.js';
 import { createLogger } from '../log.js';
+import { errorMessage } from './errors.js';
 import { conversationIdOf } from './ids.js';
 import type { WorkDeps } from './work.js';
 import { assignRequestId } from './work-ids.js';
-import { errorMessage } from './work-reconcile.js';
 import { applyWorkStatus } from './work-status.js';
 
 const log = createLogger('work');

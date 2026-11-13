@@ -133,7 +133,7 @@ export async function executeProviderGet(
     return {
       ok: false,
       status: 0,
-      error: err instanceof Error ? err.message : String(err),
+      error: err instanceof Error && err.message ? err.message : String(err),
     };
   }
 }

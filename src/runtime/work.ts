@@ -13,6 +13,7 @@ import { renderPrompt } from '../prompts/render.js';
 import { foldChange, type FoldedChange } from './change-fold.js';
 import type { ThreadDoc } from './docs.js';
 import type { EventBus } from './events.js';
+import { errorMessage } from './errors.js';
 import { conversationIdOf } from './ids.js';
 import type { StaleRunningReport } from './stale-work.js';
 import type { createSubagentTask } from './subagent.js';
@@ -22,7 +23,6 @@ import { changeRequestId, taskContinueRequestId } from './work-ids.js';
 import { setWorkItemProgress } from './work-items-mutate.js';
 import {
   configuredInt,
-  errorMessage,
   queryStaleRunningWork,
   reconcileBoardTaskRows,
   reconcileSubagentRunRows,

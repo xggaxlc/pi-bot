@@ -8,12 +8,13 @@ import { resolveSettings } from '../domain/settings.js';
 import type { SubagentRun } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
+import { errorMessage } from './errors.js';
 import { conversationIdOf } from './ids.js';
 import { parentWorkOrderIsTerminal } from './parent-terminal.js';
 import type { WorkDeps } from './work.js';
 import { subagentSteerRequestId } from './work-ids.js';
 import { markStarted } from './work-status.js';
-import { configuredInt, errorMessage, tryAbortTask } from './work-reconcile.js';
+import { configuredInt, tryAbortTask } from './work-reconcile.js';
 import type { WorkTaskInput } from './work-task.js';
 
 const log = createLogger('work');

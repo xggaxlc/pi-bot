@@ -4,6 +4,7 @@ import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
 import type { ScheduledTask } from '../domain/types.js';
 import { createLogger } from '../log.js';
+import { errorMessage } from './errors.js';
 import {
   ROUTINE_TASK_NAME,
   pickRoutine,
@@ -13,11 +14,6 @@ import {
 
 const log = createLogger('scheduler');
 const bgCtx = BACKGROUND_CONTEXT;
-
-/** 把抛出来的东西写成一句人话（给 `resume` / `create` 的回执用，不能再吞成 ok）。 */
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 /**
  * 一只「启用着、下次时间在未来、却没有活着的闹钟」的计划。`/health` 只放最小集合：没有路径、没有栈。
@@ -114,7 +110,7 @@ export class RoutineAlarms {
     try {
       await this.ensureRoutines();
     } catch (error) {
-      return { error: messageOf(error) };
+      return { error: errorMessage(error) };
     }
     const failure = this.ensureFailures.get(schedule.id);
     if (failure) return { error: failure };
@@ -231,7 +227,7 @@ export class RoutineAlarms {
       } catch (error) {
         // 建不出来不能把别的计划拖下水：这一只下一轮（或下一次启动）再试，日志里看得到原因。
         // 同一条原因也记下来——`resume()` / `create()` 靠它把失败说给调用方（不能只留在日志里）。
-        this.ensureFailures.set(schedule.id, messageOf(error));
+        this.ensureFailures.set(schedule.id, errorMessage(error));
         log.warn(`creating the routine task of schedule ${schedule.id} failed`, error);
       }
     }

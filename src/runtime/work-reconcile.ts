@@ -4,6 +4,7 @@ import type { Harness, TaskId } from '@earendil-works/pi-durable';
 import { STALE_RUNNING_LIST_LIMIT } from '../db.js';
 import type { BoardTask } from '../domain/types.js';
 import { createLogger } from '../log.js';
+import { errorMessage } from './errors.js';
 import { conversationIdOf } from './ids.js';
 import { HEALTH_STALE_WORK_ITEMS, STALE_RUNNING_MIN_AGE_MS, classifyStaleRunning } from './stale-work.js';
 import type { HarnessTaskView, StaleRunningReport } from './stale-work.js';
@@ -14,11 +15,6 @@ import { applyWorkStatus } from './work-status.js';
 
 const log = createLogger('work');
 const ctx: Context = BACKGROUND_CONTEXT;
-
-/** Extract `Error.message` only so reports and logs never leak stack traces. */
-export function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 /** Read a floored integer bot setting with a minimum bound, falling back when missing or out of range. */
 export function configuredInt(

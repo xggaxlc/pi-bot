@@ -25,6 +25,7 @@ import {
   type ScheduledTaskRun,
 } from '../domain/types.js';
 import { createLogger } from '../log.js';
+import { errorMessage } from './errors.js';
 import { RoutineAlarms, type AlarmAuditItem, type AlarmAuditReport } from './routine-alarms.js';
 import { RoutineRuns, shortId } from './routine-runs.js';
 import type { RoutineSettleInput, RoutineSettleResult } from './routine-settle.js';
@@ -91,18 +92,29 @@ export class RoutineService {
   private readonly runs: RoutineRuns;
 
   constructor(private readonly deps: RoutineServiceDeps) {
+    // 依赖保留晚绑定：`SchedulerService` 传入带 getter 的 `deps` 对象，测试可能在构造后替换 `db` / `store` / `ensureDmThread`。
     this.alarms = new RoutineAlarms({
-      db: deps.db,
-      store: deps.store,
-      harness: deps.harness,
-      ensureDmThread: deps.ensureDmThread,
-      routineTask: deps.routineTask,
-      now: deps.now,
+      get db() {
+        return deps.db;
+      },
+      get store() {
+        return deps.store;
+      },
+      harness: () => deps.harness(),
+      get ensureDmThread() {
+        return deps.ensureDmThread;
+      },
+      routineTask: () => deps.routineTask(),
+      now: () => deps.now(),
     });
     this.runs = new RoutineRuns({
-      db: deps.db,
-      harness: deps.harness,
-      ensureDmThread: deps.ensureDmThread,
+      get db() {
+        return deps.db;
+      },
+      harness: () => deps.harness(),
+      get ensureDmThread() {
+        return deps.ensureDmThread;
+      },
       createWorkTask: async (conversationId, runInput) =>
         this.deps.harness().commit(async (tx) => {
           const id = await tx.createTask(this.deps.workTask(), runInput, {
@@ -112,11 +124,11 @@ export class RoutineService {
           });
           return String(id);
         }, bgCtx),
-      settleWorkRun: deps.settleWorkRun,
-      notifyOwningBot: deps.notifyOwningBot,
-      now: deps.now,
-      publish: deps.publish,
-      timeoutMinFor: deps.timeoutMinFor,
+      settleWorkRun: (info) => deps.settleWorkRun(info),
+      notifyOwningBot: (info, ctx) => deps.notifyOwningBot(info, ctx),
+      now: () => deps.now(),
+      publish: (botId, schedule, deletedId) => deps.publish(botId, schedule, deletedId),
+      timeoutMinFor: (botId) => deps.timeoutMinFor(botId),
     });
   }
 
@@ -167,7 +179,7 @@ export class RoutineService {
     try {
       spec = normalizeScheduleSpec(input, { nowMs: now, minEveryMs: this.deps.minEveryMs });
     } catch (error) {
-      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+      return { ok: false, message: errorMessage(error) };
     }
 
     const enabled = input.enabled !== false;
