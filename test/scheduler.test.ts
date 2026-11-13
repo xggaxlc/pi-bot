@@ -6,6 +6,18 @@ import path from 'node:path';
 import test, { after } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 
+/** openai-completions 请求体里最后一条 user 消息的正文（content 是字符串或 `{ type: 'text' }` 片段数组）。 */
+function lastUserText(bodyText: string): string {
+  const body = JSON.parse(bodyText) as { messages?: { role: string; content: unknown }[] };
+  const last = [...(body.messages ?? [])].reverse().find((message) => message.role === 'user');
+  if (!last) return '';
+  if (typeof last.content === 'string') return last.content;
+  if (Array.isArray(last.content)) {
+    return last.content.map((part: { type?: string; text?: string }) => (part.type === 'text' ? (part.text ?? '') : '')).join('');
+  }
+  return '';
+}
+
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-sched-home-'));
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-sched-data-'));
 process.env.HOME = home;
@@ -39,8 +51,9 @@ const provider = http.createServer((req, res) => {
       res.end();
     };
 
-    // 系统提示的 kernel/conversation.md 里有 `[定时任务…]` 的说明（反引号包着），只认消息开头那种。
-    const isDmReport = /(?<!`)\[定时任务/.test(bodyText);
+    // 叫醒主对话的那条输入以 `[定时任务…]` 开头。只看**最后一条 user 消息的开头**：系统提示（kernel/conversation.md）
+    // 和更早的历史里也会出现这几个字，扫整个请求体会把它们误当成叫醒。
+    const isDmReport = lastUserText(bodyText).trimStart().startsWith('[定时任务');
 
     if (requestMode === 'fail_worker' && !isDmReport) {
       res.writeHead(400, { 'content-type': 'application/json' });
