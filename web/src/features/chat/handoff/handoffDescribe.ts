@@ -1,0 +1,116 @@
+import { BoardTask, BotConfig, SubagentRun } from '../../../types';
+
+/** 任务状态刷新间隔：只用来更新状态标签与执行条目。 */
+export const POLL_INTERVAL_MS = 1500;
+
+/** 任务已经不会再变的状态，到了这些就停轮询。 */
+export const TERMINAL_STATUSES: BoardTask['status'][] = ['completed', 'failed', 'cancelled', 'timeout'];
+
+const trimmed = (value?: string | null) => (value ?? '').trim();
+
+export function isSubagentId(id: string | undefined): boolean {
+  return Boolean(id && id.startsWith('sa'));
+}
+
+/** The dialog reads a board task. A subagent row is mapped onto that shape so the same console opens. */
+export function subagentAsTask(run: SubagentRun): BoardTask {
+  return {
+    id: run.id,
+    title: run.title,
+    spec: run.spec,
+    priority: 'normal',
+    status: run.status,
+    fromBotId: run.botId,
+    fromConversationId: run.parentConversationId,
+    toBotId: run.botId,
+    conversationId: run.parentConversationId,
+    taskConversationId: run.subagentConversationId ?? undefined,
+    runtimeTaskId: run.runtimeTaskId,
+    depth: 1,
+    progress: run.progress,
+    result: run.result,
+    error: run.error,
+    createdAt: run.createdAt,
+    updatedAt: run.updatedAt,
+    completedAt: run.completedAt,
+    turns: run.turns,
+    cost: run.cost,
+  };
+}
+
+/** 格式化时间戳 */
+export const formatTime = (ts?: number): string => {
+  if (!ts) return '';
+  const date = new Date(ts);
+  const now = new Date();
+  const hours = date.getHours().toString().padStart(2, '0');
+  const minutes = date.getMinutes().toString().padStart(2, '0');
+  const sameDay =
+    date.getDate() === now.getDate() &&
+    date.getMonth() === now.getMonth() &&
+    date.getFullYear() === now.getFullYear();
+  return sameDay ? `今天 ${hours}:${minutes}` : `${date.getMonth() + 1}月${date.getDate()}日 ${hours}:${minutes}`;
+};
+
+/** 计算执行耗时 */
+export const formatDuration = (start?: number, end?: number | null): string => {
+  if (!start) return '';
+  const finish = end || Date.now();
+  const elapsedSec = Math.max(0, Math.floor((finish - start) / 1000));
+  if (elapsedSec < 60) return `${elapsedSec}秒`;
+  const minutes = Math.floor(elapsedSec / 60);
+  const remainingSec = elapsedSec % 60;
+  return `${minutes}分${remainingSec}秒`;
+};
+
+/** 解析执行主体 Bot 与显示名 */
+export function resolveExecutor(
+  current: BoardTask | null,
+  fromBot: BotConfig | null,
+  toBot: BotConfig | null,
+  allBots: BotConfig[],
+): { executorBot: BotConfig | null | undefined; executorName: string } {
+  const executorBot =
+    allBots.find((b) => b.id === current?.toBotId) ||
+    toBot ||
+    allBots.find((b) => b.id === current?.fromBotId) ||
+    fromBot;
+  const executorName = executorBot?.name || current?.toBotId || current?.fromBotId || '智能体';
+  return { executorBot, executorName };
+}
+
+/**
+ * 历史辅助函数兼容保留（对外导出，保持旧引用稳健不破裂）
+ */
+export interface HandoffHeadline {
+  mode: 'cross' | 'one' | 'record';
+  title: string;
+  origin: string | null;
+  status: string;
+}
+
+const HEADLINE_STATUS_LABEL: Record<string, string> = {
+  completed: '已完成',
+  running: '执行中',
+  queued: '排队中',
+  failed: '执行失败',
+  cancelled: '已中止',
+  timeout: '执行超时',
+};
+
+export function describeHandoff(
+  task: { status: BoardTask['status']; conversationId?: string | null },
+  names: { from?: string | null; to?: string | null },
+): HandoffHeadline {
+  const from = trimmed(names.from);
+  const to = trimmed(names.to);
+  const status = task.status;
+  const targetName = to || from || '任务执行';
+
+  return {
+    mode: 'record',
+    title: `${targetName} · 任务执行`,
+    origin: null,
+    status: HEADLINE_STATUS_LABEL[status] ?? status,
+  };
+}
