@@ -276,8 +276,8 @@ export function currentSandbox(deps: Pick<GuardedEnvDeps, 'detect' | 'sandboxMod
 }
 
 /**
- * 本机执行环境（D233）。文件操作原样交给 `NodeExecutionEnv`（文件工具的禁区在 `approvals.ts` 判），只改 `exec`：
- * 1. 环境变量走白名单（`inheritEnv: false` + 清洗过的一份），API key 一类拿不到；
+ * 本机执行环境（D233 / D234）。文件操作原样交给 `NodeExecutionEnv`（文件工具的禁区在 `approvals.ts` 判），只改 `exec`：
+ * 1. 环境变量经 `scrubShellEnv` 清洗（`inheritEnv: false`，剔除 `PI_*` 与未放行的 `SSH_AUTH_SOCK`，其余宿主变量原样保留）；
  * 2. 沙箱可用且没被关掉时，命令改成在 bwrap / sandbox-exec 里跑；
  * 3. `required` 模式下沙箱不可用：不执行，直接返回错误（审批层已经先拒了，这里是兜底）。
  */

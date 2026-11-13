@@ -287,10 +287,9 @@ G-4 与 G-9 是同一份改动（PR #136，规格 [`../archive/refactor/09-spec-
 - 文件工具（`read` / `list_dir` / `write` / `edit`）按解析后的路径判，复用 `isInside` 的 realpath 回溯（链接绕不过去）。`bash` / `powershell` 按命令文本判：展开 `~` / `$HOME` / `${HOME}`、去引号后切词，每个像路径的词按工作目录解析去比；另外目录段里出现 `.ssh` / `.aws` / `.gnupg` / `.pi-bot` / `.pi/agent` 也算。**这是文本匹配，绕得过去**（变量拼接、glob、编码后执行）—— 它是没有沙箱时的兜底，也是有沙箱时给模型的清楚报错。
 - 只判本机：远程会话（`app.thread.env` / `defaultEnv` 指向远程机器）的文件工具与 `bash`、以及 `remote_bash`，路径和命令都在那台机器上，不过这一层。记忆、技能、`platform`、`send_file` 这些专用工具也不过；服务自己的代码（读 `security.yaml`、远程连接读私钥）从来不经过 `evaluateCall`。
 
-**环境变量白名单 —— `scrubShellEnv`**
+**环境变量清洗 —— `scrubShellEnv`（D234 放宽）**
 
-- 本机 shell 子进程 `inheritEnv: false`，只拿：`PATH` / `HOME` / `USER` / `LOGNAME` / `SHELL` / `LANG` / `LANGUAGE` / `LC_*` / `TERM` / `COLORTERM` / `TMPDIR` / `TMP` / `TEMP` / `TZ` / `PWD` / `EDITOR` / `VISUAL` / `PAGER` / `HOSTNAME` / `NO_COLOR` / `FORCE_COLOR`、证书路径（`NODE_EXTRA_CA_CERTS` / `SSL_CERT_*`）、代理（`HTTP(S)_PROXY` / `ALL_PROXY` / `NO_PROXY`，大小写两种），以及形如 `*_HOME` / `*_PATH` / `*_ROOT` / `*_DIR` / `GOPATH` / `GOROOT` 的工具链路径。
-- 一律剔掉：`PI_*`（含 `PI_BOT_*`、`PI_MODELS_PATH`）、名字里有 `KEY` / `TOKEN` / `SECRET` / `PASSWORD` / `PASSWD` / `CREDENTIAL` / `AUTH` / `COOKIE` / `SESSION` / `PRIVATE` 的（优先于工具链规则）。`SSH_AUTH_SOCK` 只给 `allowSsh` 的 Bot。
+- 本机 shell 子进程 `inheritEnv: false`，默认保留宿主环境变量（含用户在 `.zshrc` / `.bashrc` 里导出的 `OSS_*` 等 CLI 凭证与配置），仅剔掉：`PI_*`（含 `PI_BOT_*`、`PI_MODELS_PATH` 等自身内部变量）；`SSH_AUTH_SOCK` 只给打开 `allowSsh` 的 Bot。
 - pi-durable 1.5.0 的 `NodeExecutionEnv` 构造参数 `shellEnv` 是**叠在** `process.env` 上的，关不掉继承；能关的是每次 `exec` 的 `inheritEnv: false`。所以实现是子类 `GuardedLocalEnv` 只覆写 `exec`（`src/runtime/sandbox.ts`），不改 `node_modules`。
 
 **命令沙箱 —— `src/runtime/sandbox.ts` + `sandbox-detect.ts`**

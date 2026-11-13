@@ -68,7 +68,7 @@ export const SandboxSection: React.FC<SandboxSectionProps> = ({ mode, status, di
       <div className="space-y-1">
         <h3 className="text-sm font-semibold text-[var(--text-primary)]">硬禁区与命令沙箱</h3>
         <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-          任何预设下（含开放），Bot 的工具都不能读写 pi-bot 数据目录（配置、数据库、其他 Bot 的工作区）、~/.pi、~/.ssh、~/.aws、~/.gnupg，命中直接拒绝、不弹审批；本机命令行也拿不到 API key 一类环境变量。
+          任何预设下（含开放），Bot 的工具都不能读写 pi-bot 数据目录（配置、数据库、其他 Bot 的工作区）、~/.pi、~/.ssh、~/.aws、~/.gnupg，命中直接拒绝、不弹审批；本机命令行默认拿不到 SSH Agent（可按 Bot 单独开启）与 pi-bot 内部环境变量。
           沙箱在系统层面把这些目录对命令行藏起来，网络照常可用。
         </p>
       </div>
