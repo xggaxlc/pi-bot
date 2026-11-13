@@ -281,7 +281,13 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
    */
   const reportStacks = useMemo(() => stackScheduledReports(shownEntries), [shownEntries]);
   const processGroups = useMemo(() => {
-    const preHidden = new Set<number>([...workCards.hidden, ...reportStacks.folded]);
+    // 工作卡锚点、定时汇报叠的头、以及已经被它们折掉的行都是「屏障」：既不进过程组，也会把过程组切开。
+    const preHidden = new Set<number>([
+      ...workCards.hidden,
+      ...workCards.anchors.keys(),
+      ...reportStacks.folded,
+      ...reportStacks.stacks.keys(),
+    ]);
     return buildProcessGroupLayout(shownEntries, preHidden, { showThinking, showTools });
   }, [shownEntries, workCards.hidden, reportStacks.folded, showThinking, showTools]);
   /**

@@ -17,7 +17,7 @@ const TOOL_LABELS: Record<string, string> = {
 
 /** 将内部工具名映射为面向用户的简短中文标签。 */
 export function getToolLabel(toolName?: string): string {
-  if (!toolName) return 'tool';
+  if (!toolName) return '工具调用';
   return TOOL_LABELS[toolName] ?? toolName;
 }
 
@@ -66,6 +66,23 @@ export function isStandaloneProcessEntry(
   }
 
   return false;
+}
+
+/**
+ * 这一行在当前开关下本来就不画（`ChatEntryRow` 返回 null）：关掉工具时的非派单工具结果，
+ * 以及没有正文、没有附件、没有错误、（按当前开关）也没有可显示思考的 assistant 回合（常见于只发工具调用的那一轮）。
+ * 这类行对时间线不可见，不能把一个过程组从中间切成两段，所以聚合时当作「透明」跳过。
+ */
+function isInvisibleEntry(
+  entry: ThreadEntry,
+  options: { showThinking: boolean; showTools: boolean },
+): boolean {
+  if (entry.role === 'tool') return !isDispatchToolEntry(entry) && !options.showTools;
+  if (entry.role !== 'assistant') return false;
+  if (entry.error) return false;
+  if (entry.attachments && entry.attachments.length > 0) return false;
+  if ((entry.text ?? '').length > 0) return false;
+  return !(options.showThinking && entry.thinking);
 }
 
 function toProcessItem(entry: ThreadEntry, index: number): ProcessGroupItem {
@@ -151,6 +168,9 @@ export function buildProcessGroupLayout(
         hidden.add(i);
       }
       runItems.push(item);
+    } else if (isInvisibleEntry(entry, options)) {
+      // 不可见的行不打断当前组，也不开新组（它自己照旧渲染成 null）。
+      continue;
     } else {
       flush();
     }

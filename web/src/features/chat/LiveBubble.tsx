@@ -39,12 +39,17 @@ export interface LiveBubbleProps {
 function LiveToolsSummary({ tools }: { tools: NonNullable<LiveStateView['tools']> }) {
   const [open, setOpen] = useState(false);
   const runningTool = [...tools].reverse().find((t) => t.status === 'running');
-  const doneCount = tools.filter((t) => t.status !== 'running').length;
+  // 状态只有 pending / running / done（pi-durable 的 SlotProgress）。pending 是顺序轮里还没开始的调用，
+  // 不能算进「已完成」，也不能标「完成」。实时状态里没有成败，失败要等结果条目落进历史后由过程组标红。
+  const doneCount = tools.filter((t) => t.status === 'done').length;
+  const pendingCount = tools.filter((t) => t.status === 'pending').length;
 
   let summaryText: string;
   if (runningTool) {
     const label = getToolLabel(runningTool.name);
     summaryText = doneCount > 0 ? `${label} 执行中…（已完成 ${doneCount} 项）` : `${label} 执行中…`;
+  } else if (pendingCount > 0) {
+    summaryText = doneCount > 0 ? `等待执行 ${pendingCount} 项（已完成 ${doneCount} 项）` : `等待执行 ${pendingCount} 项`;
   } else if (tools.length === 1) {
     summaryText = `${getToolLabel(tools[0].name)} 完成`;
   } else {
@@ -73,10 +78,12 @@ function LiveToolsSummary({ tools }: { tools: NonNullable<LiveStateView['tools']
                   className={`text-[10px] px-1.5 py-0.2 rounded ${
                     t.status === 'running'
                       ? 'text-amber-600 bg-amber-50 animate-pulse'
-                      : 'text-emerald-600 bg-emerald-50'
+                      : t.status === 'done'
+                        ? 'text-emerald-600 bg-emerald-50'
+                        : 'text-zinc-500 bg-zinc-100'
                   }`}
                 >
-                  {t.status === 'running' ? '执行中' : '完成'}
+                  {t.status === 'running' ? '执行中' : t.status === 'done' ? '完成' : '等待中'}
                 </span>
               </div>
               {t.output && (
@@ -94,7 +101,7 @@ function LiveToolsSummary({ tools }: { tools: NonNullable<LiveStateView['tools']
 
 /**
  * 只在 `running` 时有输出。`React.memo` 用默认浅比较：props 全是原始值 / 稳定引用，父组件因为别的原因
- * （排队项展开、弹窗开关）重画时这里跳过；token 来了 `partial`变了才真重画 —— 这正是要的那一次。
+ * （排队项展开、弹窗开关）重画时这里跳过；token 来了 `partial` 变了才真重画 —— 这正是要的那一次。
  */
 export const LiveBubble = React.memo(function LiveBubble({
   running,

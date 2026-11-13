@@ -82,9 +82,11 @@ test('showTools=false 时只聚合 thinking-only；两者都关时不渲染过�
     showThinking: true,
     showTools: false,
   });
-  assert.equal(onlyThinking.anchors.size, 2, '被隐藏的工具隔开的两段思考各自成组');
-  assert.equal(onlyThinking.anchors.get(0).thinkingCount, 1);
-  assert.equal(onlyThinking.anchors.get(2).thinkingCount, 1);
+  // 关掉工具后那一行不可见，不该把一个过程组切成两行一模一样的摘要
+  assert.equal(onlyThinking.anchors.size, 1, '被隐藏的工具是透明的，两段思考合成一组');
+  assert.equal(onlyThinking.anchors.get(0).thinkingCount, 2);
+  assert.equal(onlyThinking.anchors.get(0).toolCount, 0);
+  assert.equal(onlyThinking.hidden.has(2), true);
 
   const neither = buildProcessGroupLayout(entries, new Set(), {
     showThinking: false,
@@ -134,4 +136,132 @@ test('LiveBubble 多工具流式时合并为单行摘要，不堆叠多张卡片
 
   assert.match(html, /终端命令调用 执行中…（已完成 1 项）/);
   assert.equal(html.includes('file content'), false, '折叠态不展开工具输出');
+});
+
+const ON = { showThinking: true, showTools: true };
+
+test('边界：用户消息、有正文的回复、带附件/报错的回合会切开过程组且自身不进组', () => {
+  const entries = [
+    entry({ role: 'assistant', text: '', thinking: 'a' }),
+    entry({ role: 'user', text: '继续' }),
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'bash', text: 'x' }),
+    entry({ role: 'assistant', text: '中间说一句' , thinking: 'b' }),
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'read', text: 'y' }),
+    entry({ role: 'assistant', text: '', thinking: 'c', error: '模型报错' }),
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'read', text: 'z' }),
+    entry({ role: 'assistant', text: '', thinking: 'd', attachments: [{ name: 'a.png' }] }),
+  ];
+  const layout = buildProcessGroupLayout(entries, new Set(), ON);
+  assert.deepEqual([...layout.anchors.keys()], [0, 2, 4, 6]);
+  for (const g of layout.anchors.values()) assert.equal(g.items.length, 1);
+  assert.equal(layout.hidden.size, 0);
+});
+
+test('只发工具调用、没有正文也没有思考的 assistant 回合不打断过程组', () => {
+  const entries = [
+    entry({ role: 'assistant', text: '' }),
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'bash', text: '1' }),
+    entry({ role: 'assistant', text: '' }),
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'bash', text: '2', failed: true }),
+    entry({ role: 'assistant', text: '' }),
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'read', text: '3' }),
+  ];
+  const layout = buildProcessGroupLayout(entries, new Set(), ON);
+  assert.equal(layout.anchors.size, 1);
+  const g = layout.anchors.get(1);
+  assert.equal(g.toolCount, 3);
+  assert.equal(g.failedCount, 1);
+  assert.deepEqual([...layout.hidden].sort((a: number, b: number) => a - b), [3, 5]);
+});
+
+test('showThinking=false：纯思考回合透明，工具照样聚成一组；思考正文不出现在组里', () => {
+  const entries = [
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'bash', text: '1' }),
+    entry({ role: 'assistant', text: '', thinking: '不该出现' }),
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'bash', text: '2' }),
+  ];
+  const layout = buildProcessGroupLayout(entries, new Set(), { showThinking: false, showTools: true });
+  assert.equal(layout.anchors.size, 1);
+  const g = layout.anchors.get(0);
+  assert.equal(g.thinkingCount, 0);
+  assert.equal(g.toolCount, 2);
+});
+
+test('屏障行（工作卡 / 定时汇报占用的下标）不进组且切开过程组', () => {
+  const entries = [
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'bash', text: '1' }),
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'bash', text: '2' }),
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'bash', text: '3' }),
+  ];
+  const layout = buildProcessGroupLayout(entries, new Set([1]), ON);
+  assert.deepEqual([...layout.anchors.keys()], [0, 2]);
+  assert.equal(layout.hidden.has(1), false, '屏障行由它自己的布局决定画不画');
+});
+
+test('时间线：派单横幅和工作卡照常渲染，过程组里只有普通工具', async () => {
+  const entries = [
+    entry({ role: 'user', text: '让同事做' }),
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'bash', text: 'ok' }),
+    entry({
+      kind: 'pi.tool-result',
+      role: 'tool',
+      toolName: 'assign_task',
+      isDispatch: true,
+      text: '已派单',
+      to: 'bot-b',
+      taskId: 't1',
+    }),
+    entry({ kind: 'pi.tool-result', role: 'tool', toolName: 'read', text: 'ok2' }),
+    entry({ role: 'assistant', text: '已经交给助手B了。' }),
+  ];
+  const html = await renderUi(
+    h(ChatMessageList, {
+      entries,
+      activeBot: BOT,
+      allBots: [BOT, PEER],
+      tasks: [],
+      liveState: null,
+      showThinking: true,
+      showTools: true,
+      onSelectBot: () => {},
+    }),
+  );
+  assert.equal(occurrences(html, 'data-process-group=""'), 2, '派单那一行把两次普通工具切成两组');
+  assert.match(html, /已经交给助手B了/);
+});
+
+test('LiveBubble：顺序轮里还没开始的调用显示「等待中」，不算已完成', async () => {
+  const html = await renderUi(
+    h(LiveBubble, {
+      running: true,
+      partial: '',
+      tools: [
+        { callId: 'c1', name: 'read', status: 'done', output: 'x' },
+        { callId: 'c2', name: 'bash', status: 'pending' },
+      ],
+      activeBot: BOT,
+      allBots: [BOT, PEER],
+      showThinking: true,
+      showTools: true,
+      onSelectBot: () => {},
+    }),
+  );
+  assert.match(html, /等待执行 1 项（已完成 1 项）/);
+  assert.equal(/已执行 2 项操作/.test(html), false);
+});
+
+test('LiveBubble：showTools=false 不画工具摘要', async () => {
+  const html = await renderUi(
+    h(LiveBubble, {
+      running: true,
+      partial: '正文',
+      tools: [{ callId: 'c1', name: 'bash', status: 'running' }],
+      activeBot: BOT,
+      allBots: [BOT, PEER],
+      showThinking: true,
+      showTools: false,
+      onSelectBot: () => {},
+    }),
+  );
+  assert.equal(html.includes('执行中'), false);
 });
