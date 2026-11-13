@@ -15,7 +15,7 @@ import {
   type RemoteEnvironmentConfig,
 } from '../domain/environments.js';
 import type { Platform } from '../runtime/platform.js';
-import { HostKeyConfirmationRequiredError } from '../runtime/environments-pool.js';
+import { HostKeyConfirmationRequiredError, HostKeyMismatchError } from '../runtime/environments-pool.js';
 import { parseJsonBody } from './http.js';
 
 const upsertEnvironmentSchema = obj({}, { open: true });
@@ -46,7 +46,7 @@ export function registerEnvironments(app: Hono, platform: Platform): void {
       cwd: env.cwd,
       hasIdentityFile: Boolean(env.identityFile),
       enabled: env.enabled !== false,
-      // 人工核对过的指纹记录（D138）：只用于展示“已核对”与接受时间，可靠性仍以 known_hosts 为准。
+      // 人工核对过的指纹记录（D139）：只用于展示“已核对”与接受时间，可靠性仍以 known_hosts 为准。
       ...(env.hostKey ? { hostKey: env.hostKey } : {}),
     };
   }
@@ -128,6 +128,9 @@ export function registerEnvironments(app: Hono, platform: Platform): void {
       if (err instanceof HostKeyChangedError) {
         return c.json({ error: '主机密钥与现有记录冲突，请先清除已知密钥', code: 'host_key_changed' }, 409);
       }
+      if (err instanceof HostKeyMismatchError) {
+        return c.json({ error: err.message, code: 'host_key_mismatch' }, 409);
+      }
       return c.json({ error: err instanceof Error ? err.message : String(err), code: 'accept_failed' }, 400);
     }
   });
@@ -152,7 +155,7 @@ export function registerEnvironments(app: Hono, platform: Platform): void {
     }
     const body = await parseJsonBody(c, probeEnvironmentSchema, { fallback: {} });
     try {
-      // 默认 **不** 自动信任未知主机密钥（D138）：没有显式 autoAccept=true 就必须人工核对指纹。
+      // 默认 **不** 自动信任未知主机密钥（D139）：没有显式 autoAccept=true 就必须人工核对指纹。
       const result = await platform.probeEnvironment(id, {
         autoAccept: body.autoAccept === true,
       });

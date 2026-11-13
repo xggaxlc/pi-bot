@@ -188,23 +188,31 @@ test('b. accept 之后：known_hosts 写入该主机、再 probe 成功、指纹
   const pool = platform.environmentsPool;
   const acceptedLine = keyLine('pi-env-accept-box');
 
-  // 1. 用户核对后调 accept（未确认前 known_hosts 里没有这台机器）
-  assert.ok(!knownHostsContent().includes('pi-env-accept-box'));
-  const acceptRes = await app.request('/api/environments/accept-box/accept', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ lines: [acceptedLine] }),
-  });
-  assert.equal(acceptRes.status, 200);
-  const acceptBody = await acceptRes.json();
-  assert.equal(acceptBody.ok, true);
-  assert.deepEqual(acceptBody.hostKey.fingerprints, [
-    { algorithm: 'ED25519', fingerprint: expectedFingerprint(), bits: 256 },
-  ]);
-  assert.ok(!Number.isNaN(Date.parse(acceptBody.hostKey.acceptedAt)), 'acceptedAt 必须是可解析的时间');
+  let acceptBody: any;
+  const origScanB = pool.scanHostKey.bind(pool);
+  try {
+    pool.scanHostKey = async () => ({ lines: [acceptedLine], fingerprints: [] });
+    // 1. 用户核对后调 accept（未确认前 known_hosts 里没有这台机器）
+    assert.ok(!knownHostsContent().includes('pi-env-accept-box'));
+    const acceptRes = await app.request('/api/environments/accept-box/accept', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ lines: [acceptedLine] }),
+    });
+    assert.equal(acceptRes.status, 200);
+    acceptBody = await acceptRes.json();
+    assert.equal(acceptBody.ok, true);
+    assert.deepEqual(acceptBody.hostKey.fingerprints, [
+      { algorithm: 'ED25519', fingerprint: expectedFingerprint(), bits: 256 },
+    ]);
+    assert.ok(!Number.isNaN(Date.parse(acceptBody.hostKey.acceptedAt)), 'acceptedAt 必须是可解析的时间');
 
-  // known_hosts 真的写进去了
-  assert.ok(knownHostsContent().includes(acceptedLine));
+    // known_hosts 真的写进去了
+    assert.ok(knownHostsContent().includes(acceptedLine));
+
+  } finally {
+    pool.scanHostKey = origScanB;
+  }
 
   // 2. 再 probe：主机已在 known_hosts 里，连接直接成功
   const origConnect = pool['doConnectSsh'].bind(pool);
@@ -349,4 +357,75 @@ test('probe 遇到「指纹读不出来」：仍回 409 host_key_unknown，不�
     pool.scanHostKey = origScan;
     pool['doConnectSsh'] = origConnect;
   }
+});
+
+async function postAccept(id: string, lines: string[]) {
+  return await app.request(`/api/environments/${id}/accept`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ lines }),
+  });
+}
+
+test('G-19. accept 的行与服务端扫描不一致 -> 409 host_key_mismatch，不写 known_hosts / hostKey', async () => {
+  upsertEnvironment(makeEnv('mismatch-box', 'mismatch.internal'));
+  const pool = platform.environmentsPool;
+  const real = keyLine('pi-env-mismatch-box');
+  const forged = keyLine('pi-env-mismatch-box', 'AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
+  const origScan = pool.scanHostKey.bind(pool);
+  const before = knownHostsContent();
+  try {
+    pool.scanHostKey = async () => ({ lines: [real], fingerprints: [] });
+    const res = await postAccept('mismatch-box', [forged]);
+    assert.equal(res.status, 409);
+    assert.equal((await res.json()).code, 'host_key_mismatch');
+    const extra = await postAccept('mismatch-box', [real, forged]);
+    assert.equal(extra.status, 409);
+  } finally {
+    pool.scanHostKey = origScan;
+  }
+  assert.equal(knownHostsContent(), before);
+  assert.equal(getEnvironment('mismatch-box')?.hostKey, undefined);
+});
+
+test('G-19. 服务端重扫失败或为空 -> 409 host_key_mismatch，不写 known_hosts', async () => {
+  upsertEnvironment(makeEnv('scanfail-box', 'scanfail.internal'));
+  const pool = platform.environmentsPool;
+  const origScan = pool.scanHostKey.bind(pool);
+  const before = knownHostsContent();
+  try {
+    pool.scanHostKey = async () => {
+      throw new Error('connection refused');
+    };
+    const res = await postAccept('scanfail-box', [keyLine('pi-env-scanfail-box')]);
+    assert.equal(res.status, 409);
+    assert.equal((await res.json()).code, 'host_key_mismatch');
+    pool.scanHostKey = async () => ({ lines: [], fingerprints: [] });
+    const empty = await postAccept('scanfail-box', [keyLine('pi-env-scanfail-box')]);
+    assert.equal(empty.status, 409);
+  } finally {
+    pool.scanHostKey = origScan;
+  }
+  assert.equal(knownHostsContent(), before);
+  assert.equal(getEnvironment('scanfail-box')?.hostKey, undefined);
+});
+
+test('G-19. 乱序 / 带空白 / 重复的相同集合可通过，写入的是服务端扫描行', async () => {
+  upsertEnvironment(makeEnv('order-box', 'order.internal'));
+  const pool = platform.environmentsPool;
+  const l1 = keyLine('pi-env-order-box');
+  const field = (b: Buffer) => Buffer.concat([Buffer.from([0, 0, 0, b.length]), b]);
+  const rsaBlob = Buffer.concat([field(Buffer.from('ssh-rsa')), field(Buffer.from([1, 0, 1])), field(Buffer.alloc(32, 7))]);
+  const l2 = `pi-env-order-box ssh-rsa ${rsaBlob.toString('base64')}`;
+  const origScan = pool.scanHostKey.bind(pool);
+  try {
+    pool.scanHostKey = async () => ({ lines: [l1, l2], fingerprints: [] });
+    const res = await postAccept('order-box', [`  ${l2} `, '', l1, l2]);
+    assert.equal(res.status, 200, JSON.stringify(await res.clone().json()));
+  } finally {
+    pool.scanHostKey = origScan;
+  }
+  const kh = knownHostsContent();
+  assert.ok(kh.includes(l1));
+  assert.ok(kh.includes(l2));
 });

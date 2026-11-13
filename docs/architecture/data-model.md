@@ -19,7 +19,8 @@
 | 目录 | 放什么 | 保留 |
 |---|---|---|
 | `backups/` | 升级前备份（`pi-bot update`） | 5 份 |
-| `backups/daily/` | 每日备份：`bot` / `memory` / `runtime` 三个 `.db` + `bots-<stamp>.tar` + `last.json` | **7 份且 7 天**，整份删 |
+| `backups/daily/` | 每日备份：`bot` / `memory` / `runtime` 三个 `.db` + `bots-<stamp>.tar` | **7 份且 7 天**，整份删 |
+| `backups/daily-state.json` | 每日备份最近一轮结果（`ok` / `note` / `includesUploads`），写在 `daily/` 外 | 单文件覆盖；`pruneBackups` 按 stamp 匹配，不会误删它 |
 | `backups/retention/` | 物理删 `work_items_trash` 之前的 `bot.db`（D176） | 2 份，按份数留 |
 | `trash/` | 删掉的 Bot，目录名 `<id>--<stamp>` | 7 天，按名字里的 stamp 计 |
 

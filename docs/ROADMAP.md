@@ -2,7 +2,7 @@
 
 本文件按 `git log`、`CHANGELOG.md` 与 `INDEX` 核对；有疑问以代码与决策索引为准。
 
-当前主线已到达 **`v0.7.1` + PR #288–#307 + Phase 4 收口**（`master` 基线 2026-11-13，`v0.4.0` / `v0.5.0` / `v0.6.0` / `v0.7.0` / `v0.7.1` 均已发布；PR #301–#305 完成架构拆分与清理，PR #306–#307 升级 TS 7.0 / rolldown-vite / oxlint / oxc-parser AST 检查，Phase 4 完成 `src/` 与 `web/src/` `as any` 清零及 G-15/G-16/G-17 修复；`0.6.0` 停机迁移交接单见 [`release/rc-060.md`](release/rc-060.md)，Phase 3 划线见 [`archive/refactor/11-plan-060.md`](archive/refactor/11-plan-060.md)）。下面各节已按现行代码同步，不再保留旧基线 `4e3921c` 的过期「未开始」表述。
+当前主线已到达 **`v0.7.1` + PR #288–#308 + Phase 4 / Phase 5 收口**（`master` 基线 2026-11-13，`v0.4.0` / `v0.5.0` / `v0.6.0` / `v0.7.0` / `v0.7.1` 均已发布；PR #301–#305 完成架构拆分与清理，PR #306–#307 升级 TS 7.0 / rolldown-vite / oxlint / oxc-parser AST 检查，Phase 4 完成 `src/` 与 `web/src/` `as any` 清零及 G-15/G-16/G-17 修复，PR #308 合入 Phase 4 收口，Phase 5 完成安全与备份缺口 G-19 / G-37 / G-38 收口、G-18 锁定为契约；`0.6.0` 停机迁移交接单见 [`release/rc-060.md`](release/rc-060.md)，Phase 3 划线见 [`archive/refactor/11-plan-060.md`](archive/refactor/11-plan-060.md)）。下面各节已按现行代码同步，不再保留旧基线 `4e3921c` 的过期「未开始」表述。
 
 只记**状态**和**下一步**。方案原文在 [`archive/refactor/00-overview.md`](archive/refactor/00-overview.md)：那边的 Phase 表仍是 v0.2.0 基线的方案，完成标记不全（2026-11-12 只更新了结论第 9 点里的 G-2 / G-3，其余保持归档只读）；完成与否以本文件为准。
 
@@ -122,15 +122,13 @@
 
 ## 已知缺口
 
-历史全表见 [`archive/refactor/09-gaps.md`](archive/refactor/09-gaps.md)（G-1…G-60）。到 `v0.7.1` + PR #307 + Phase 4 收口为止，关键体验与稳定性缺口（G-1a、G-15、G-16 / G-17、G-20、G-23…G-28、G-30 / G-31、G-54 / G-57、G-59、G-60）均已修复并有回归测试守卫（其中 G-15、G-16 / G-17 已在 Phase 4 修复）。仍待按需处理的小项：
+历史全表见 [`archive/refactor/09-gaps.md`](archive/refactor/09-gaps.md)（G-1…G-60）。到 `v0.7.1` + PR #308 + Phase 4 / Phase 5 收口为止，关键体验与稳定性缺口（G-1a、G-15、G-16 / G-17、G-20、G-23…G-28、G-30 / G-31、G-54 / G-57、G-59、G-60）均已修复并有回归测试守卫（其中 G-15、G-16 / G-17 已在 Phase 4 修复，G-19、G-37 / G-38 已在 Phase 5 修复，G-18 以测试锁定为契约）。仍待按需处理的小项：
 
 | 项 | 级别 | 说明 |
 |---|---|---|
 | G-1b / G-1c 局域网 GET / 无 Origin 调用不鉴权 | P3 | 局域网个人场景当前可接受，需要收紧时再加可选访问令牌 |
-| G-18 技能缓存键 `mtime+size` | P3 | 仅漏同秒同大小的描述改写 |
-| G-19 `accept` 信任客户端回传的 `known_hosts` 行 | P2 | 调用方已有局域网写接口权限，未升为阻塞项 |
 | G-21 / G-22 首屏体积余量与统计口径 | P2 / P3 | `web/budget.json` 已于 PR #292 校准（实测 64.8 / 72 KiB 入口、152.3 / 168 KiB 首屏）；正随前端拆包继续降载 |
-| G-37 / G-38 / G-44 / G-45 归档上限 / 日志统计 / 文案分散 | P2 / P3 | 不影响运行正确性 |
+| G-44 / G-45 日志统计 / 文案分散（G-37 / G-38 已在 Phase 5 修复） | P3 | 不影响运行正确性 |
 | G-58 `--cleanup` 新行闸 | P3 | 故意保留的保护闸，仅在旧库出现新写入时用 `--allow-newer-source` 人工核对 |
 
 ## 下一步
@@ -138,4 +136,4 @@
 1. **已完成（Phase 4 收口）**：`src/` 与 `web/src/` 内 `as any` 已清零（0 条）；`G-15`（升级预检读失败进 CLI / 关于页警告）与 `G-16 / G-17`（`GET /api/tasks` 状态校验、读失败隔离及 SQL 下推）已修复。
 2. **清理窗口到期后的遗留移除**：确认生产无在途旧任务后，在下一大版本按 [`archive/refactor/c1g-g4b-plan.md`](archive/refactor/c1g-g4b-plan.md) 移除注册表里保留的 4 个旧任务定义（`assignmentTask` / `assignmentResumeTask` / `subagentTask` / `scheduler.runTask`）。
 3. **暂缓 / 不再排期**：`T-g`（规格写明不做）、`R-04` 日预算（D195 不做）、`W-m` 技能页（D195 暂缓）、`G-1b / G-1c`（按需）。
-4. **后续按需排期**：`C1-b`（截止时间落盘，需先补实施规格）、`completed` 任务的 `continueId` 续跑、`P-b` 按需线程订阅、`G-10b`（依赖大版本升级流程）、`G-18` / `G-19` 低优缺口，以及前端 `W-o` / `W-p` / `W-r2`–`W-u`。
+4. **后续按需排期**：`C1-b`（截止时间落盘，需先补实施规格）、`completed` 任务的 `continueId` 续跑、`P-b` 按需线程订阅、`G-10b`（依赖大版本升级流程），以及前端 `W-o` / `W-p` / `W-r2`–`W-u`。
