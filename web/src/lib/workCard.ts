@@ -96,7 +96,7 @@ export function workStageKind(entry: ThreadEntry): WorkStageKind | undefined {
   if (!workGroupKey(entry)) return undefined;
   switch (entry.role) {
     case 'tool':
-      // 派单工具结果：`assign_task` / `delegate_task`。别的工具（bash / read / spawn_subagent …）
+      // 派单工具结果：`assign_task`。别的工具（bash / read / spawn_subagent …）
       // 不是「一项工作」，照旧各自渲染（开发者视图里也还在）。
       return isDispatchToolEntry(entry) ? 'dispatch' : undefined;
     case 'task-card':

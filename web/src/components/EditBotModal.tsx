@@ -560,7 +560,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                       <ChevronDown className="w-3.5 h-3.5 text-zinc-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     </div>
                     <p className="mt-1 text-[11px] text-zinc-400 leading-relaxed">
-                      是否在聊天中展示该 Bot 的工具调用卡片（如 bash、get_task 等）。
+                      是否在聊天中展示该 Bot 的工具调用卡片（如执行终端命令、查看任务详情等）。
                     </p>
                   </div>
 

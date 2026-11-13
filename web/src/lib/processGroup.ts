@@ -1,24 +1,74 @@
 import type { ThreadEntry } from '../types';
 import { isDispatchToolEntry } from './dispatchCollapse';
 
-const TOOL_LABELS: Record<string, string> = {
+/**
+ * 内部工具名 → 面向用户的简短中文标签。**界面不显示工具原名**（用语约定：不对用户报工具名），
+ * 所以注册表里的每个工具都要有一行；`test/web-tool-labels.test.ts` 拿真注册表核对，新加工具忘了这里会红。
+ * 原名只在开发者看得到的地方出现（详情里的参数 / 输出原文）。
+ */
+export const TOOL_LABELS: Readonly<Record<string, string>> = {
+  // 终端与文件
   bash: '终端命令调用',
   powershell: '终端命令调用',
+  remote_bash: '远程终端命令',
+  env_list: '查看远程环境',
   read: '文件读取',
   read_file: '文件读取',
   write: '文件写入/编辑',
   edit: '文件写入/编辑',
   list_dir: '目录扫描',
+  // 联网
   web_search: '联网检索',
   web_fetch: '网页抓取',
+  // 记忆与历史
+  memory: '记忆读写',
+  memory_files: '记忆文件',
+  memory_search: '搜索记忆',
+  session_read: '查看历史会话',
+  // 待办与技能
+  todo_write: '更新待办清单',
+  todo_read: '查看待办清单',
+  skill_list: '查看技能',
+  skill_read: '读取技能',
+  skill_save: '保存技能',
+  skill_promote: '技能设为共享',
+  tool_search: '查找可用工具',
+  platform: '平台管理',
+  // 协作：任务、分身、传话
   assign_task: '任务委派调度',
-  delegate_task: '任务委派调度',
+  message_task: '补充任务要求',
+  cancel_task: '取消任务',
+  stop_all_work: '全部停止',
+  list_tasks: '查看任务列表',
+  get_task: '查看任务详情',
+  spawn_subagent: '开分身',
+  cancel_subagent: '停止分身',
+  send_message: '给 Bot 传话',
+  send_file: '发送文件',
+  report_to_user: '向用户汇报',
+  list_bots: '查看 Bot 列表',
+  // 定时任务
+  routine_list: '查看定时任务',
+  routine_create: '新建定时任务',
+  routine_update: '修改定时任务',
+  routine_pause: '暂停定时任务',
+  routine_resume: '恢复定时任务',
+  routine_delete: '删除定时任务',
+  routine_run_now: '立即执行定时任务',
+  routine_cancel_run: '取消定时任务执行',
+  routine_history: '查看定时任务记录',
+  routine_complete: '定时任务收尾汇报',
 };
 
-/** 将内部工具名映射为面向用户的简短中文标签。 */
+/** MCP 工具的注册名是 `mcp_<服务>_<工具>`（`src/plugins/mcp.ts` 的 `sanitizeMcpToolName`），统一叫外部工具。 */
+const MCP_PREFIX = 'mcp_';
+
+/** 将内部工具名映射为面向用户的简短中文标签；不认识的工具统一叫「工具调用」，不露原名。 */
 export function getToolLabel(toolName?: string): string {
   if (!toolName) return '工具调用';
-  return TOOL_LABELS[toolName] ?? toolName;
+  if (Object.prototype.hasOwnProperty.call(TOOL_LABELS, toolName)) return TOOL_LABELS[toolName]!;
+  if (toolName.startsWith(MCP_PREFIX)) return '外部工具调用';
+  return '工具调用';
 }
 
 export interface ProcessGroupItem {
