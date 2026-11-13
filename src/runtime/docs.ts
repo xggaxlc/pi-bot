@@ -11,7 +11,8 @@ interface JsonDoc {
  * when it was opened. Written for every conversation by `conversationCreated`, then refined by the
  * creator in the same commit.
  */
-export interface ThreadDoc extends JsonDoc {
+// Declared as a `type` (same pattern as pi-durable's `LiveState`) so `env?: string` satisfies `JsonObject` under strict mode.
+export type ThreadDoc = {
   botId: string;
   kind: 'dm' | 'task' | 'group';
   taskId: string;
@@ -43,8 +44,8 @@ export interface ThreadDoc extends JsonDoc {
    * (`checkRecordVersion` throws for `version < definition.version` without a `migrate`), for a field whose absence
    * already means the right thing. Measured on a real `runtime.db`, see docs/decisions D169.
    */
-  env: string;
-}
+  env?: string;
+};
 
 export const AppThread = defineDoc<ThreadDoc>({
   kind: 'app.thread',
