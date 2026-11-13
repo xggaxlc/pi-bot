@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { PATHS, ensureDir } from '../config.js';
 import { TRASH_RETENTION_DAYS, expiredTrashEntries, pruneTrash } from '../domain/trash.js';
@@ -57,6 +58,8 @@ export const DAILY_BACKUP_DIR = path.join('backups', 'daily');
  * Deliberately **outside** `daily/` (G-38): a read-only `daily/` must not stop a failed round from being recorded.
  */
 export const DAILY_STATE_FILE = 'daily-state.json';
+/** Pre-G-38 name, inside `daily/`. Only read as an upgrade fallback and deleted once the new file is written. */
+export const LEGACY_DAILY_STATE_FILE = 'last.json';
 
 /**
  * Free disk space must be at least this multiple of the estimated archive size (G-37): the temp file and the
@@ -307,8 +310,16 @@ export class MaintenanceService {
     return this.state;
   }
 
+  /** Where the state lived before G-38 (`backups/daily/last.json`); read once as a fallback, removed on the next write. */
+  private legacyStateFile(): string {
+    return path.join(this.dir, LEGACY_DAILY_STATE_FILE);
+  }
+
   private readState(): DailyBackupState | null {
-    const raw = readJson<Partial<DailyBackupState> | null>(this.stateFile(), null);
+    // Upgrade path (D229): no `daily-state.json` yet, so the record still sits in the old place. Without this the
+    // first boot after the upgrade would show "no backup" on `/health` and redo a backup that is not due.
+    const file = fs.existsSync(this.stateFile()) ? this.stateFile() : this.legacyStateFile();
+    const raw = readJson<Partial<DailyBackupState> | null>(file, null);
     if (!raw || typeof raw !== 'object') return null;
     return {
       at: typeof raw.at === 'number' ? raw.at : null,
@@ -327,6 +338,13 @@ export class MaintenanceService {
     } catch (error) {
       // A backup that worked but cannot record itself is still better than nothing; say so loudly.
       log.warn('每日备份：写入 daily-state.json 失败（/health 会继续显示上一次的记录）', error);
+      return;
+    }
+    // The new file is written: the pre-G-38 copy is now stale and only misleads whoever looks into `daily/`.
+    try {
+      fs.rmSync(this.legacyStateFile(), { force: true });
+    } catch (error) {
+      log.warn('每日备份：删除旧的 daily/last.json 失败，下次再试', error);
     }
   }
 
@@ -648,20 +666,29 @@ export class MaintenanceService {
     // the directory and which the retention pass can only remove as part of a whole set. `rename` inside one
     // directory is atomic, so the final name only ever points at a complete archive.
     const tmp = path.join(this.dir, `${name}.tmp`);
-    const args = ['-cf', tmp];
-    if (!archiveUploads) args.push('--exclude=bots/*/uploads', '--exclude=bots/*/uploads/*');
-    if (metadataOnly) args.push('--exclude=bots/*/home', '--exclude=bots/*/home/*');
-    args.push('-C', this.dataDir, 'bots');
+    // What stays out is only ever a bot's **top-level** `home/` / `uploads/` (D229). No `--exclude` patterns:
+    // GNU tar does not anchor them and its `*` crosses `/`, and bsdtar's `*` crosses `/` too, so
+    // `bots/*/home` also dropped `bots/<id>/skills/foo/home/` and `bots/<id>/memory/uploads/`. Instead the kept
+    // top-level entries are listed explicitly (NUL-separated, via `-T`: no argv limit, any file name) — the
+    // same command line on GNU tar and bsdtar.
+    const skipTop = new Set<string>();
+    if (!archiveUploads) skipTop.add('uploads');
+    if (metadataOnly) skipTop.add('home');
+    let listDir: string | undefined;
+    const tarStarted = Date.now();
     try {
+      const args = ['-cf', tmp, '-C', this.dataDir];
+      if (skipTop.size === 0) {
+        args.push('bots');
+      } else {
+        listDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-bots-list-'));
+        const listFile = path.join(listDir, 'members');
+        const entries = this.keptBotEntries(skipTop);
+        fs.writeFileSync(listFile, entries.map((entry) => `${entry}\0`).join(''));
+        args.push('--null', '-T', listFile);
+      }
       await (this.deps.tar ?? runTar)(args);
-      const members = await listTar(tmp);
-      if (metadataOnly && members.some((member) => /^bots\/[^/]+\/home(\/|$)/.test(member))) {
-        throw new Error(`bots 归档应当不含 home，但里面仍然有（tar 的 --exclude 没有生效？）：${name}`);
-      }
-      if (!archiveUploads && members.some((member) => /^bots\/[^/]+\/uploads(\/|$)/.test(member))) {
-        // A tar whose `--exclude` silently did not apply would be large, not corrupt — still not what we promised.
-        throw new Error(`bots 归档应当不含 uploads，但里面仍然有（tar 的 --exclude 没有生效？）：${name}`);
-      }
+      if (skipTop.size > 0) await this.verifyBotsArchive(tmp, name, skipTop, tarStarted);
       fs.renameSync(tmp, file);
     } catch (error) {
       // Delete both names: the half-written temp and anything an older run left under the final name. A retry
@@ -674,6 +701,8 @@ export class MaintenanceService {
         }
       }
       throw error;
+    } finally {
+      if (listDir) fs.rmSync(listDir, { recursive: true, force: true });
     }
     const bytes = fs.statSync(file).size;
     const reason = metadataOnly
@@ -696,6 +725,85 @@ export class MaintenanceService {
       );
     }
     return { file: name, bytes, includesUploads: archiveUploads, reason };
+  }
+
+  /**
+   * `bots/<id>/<entry>` for every top-level entry that goes into the archive, relative to `dataDir`.
+   *
+   * A bot directory that is empty goes in as itself (recursion is harmless then); a bot directory that cannot
+   * be read fails the round — passing it whole would smuggle `home/` back in. Plain files and symlinks directly
+   * under `bots/` go in as they are (tar stores a symlink, never follows it).
+   */
+  private keptBotEntries(skipTop: Set<string>): string[] {
+    const root = path.join(this.dataDir, 'bots');
+    const out: string[] = [];
+    for (const bot of fs.readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const botRel = `bots/${bot.name}`;
+      if (!bot.isDirectory()) {
+        out.push(botRel);
+        continue;
+      }
+      const children = fs.readdirSync(path.join(root, bot.name));
+      if (children.length === 0) {
+        out.push(botRel);
+        continue;
+      }
+      for (const child of children.sort()) {
+        if (!skipTop.has(child)) out.push(`${botRel}/${child}`);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The archive self-check when something was left out (D229): no top-level `home/` / `uploads/` slipped in,
+   * **and** nothing else went missing — every directory, file and symlink under `bots/` outside the skipped
+   * top-level entries must be a member. Entries whose ctime is newer than the start of `tar` (created or
+   * renamed meanwhile) are not held against the archive, and neither are names `tar -t` may print escaped
+   * (anything but printable ASCII anywhere in the path, a backslash) or sockets/FIFOs tar skips. Async walk: no event-loop stall.
+   */
+  private async verifyBotsArchive(tmp: string, name: string, skipTop: Set<string>, startedMs: number): Promise<void> {
+    const members = new Set((await listTar(tmp)).map((member) => member.replace(/\/+$/, '')));
+    for (const member of members) {
+      const parts = member.split('/');
+      if (parts.length >= 3 && parts[0] === 'bots' && skipTop.has(parts[2]!)) {
+        throw new Error(`bots 归档应当不含 ${parts[2]}，但里面仍然有：${name}`);
+      }
+    }
+    const missing: string[] = [];
+    const plain = /^[\x20-\x5b\x5d-\x7e]+$/;
+    const walk = async (rel: string, depth: number): Promise<void> => {
+      let entries: fs.Dirent[];
+      try {
+        entries = await fs.promises.readdir(path.join(this.dataDir, rel), { withFileTypes: true });
+      } catch {
+        return; // vanished mid-check
+      }
+      for (const entry of entries) {
+        if (depth === 1 && skipTop.has(entry.name)) continue;
+        const childRel = `${rel}/${entry.name}`;
+        const isDir = entry.isDirectory();
+        // A bot directory itself is implicit (only its children are listed); escaped names cannot be compared.
+        const expected = (isDir ? depth > 0 : entry.isFile() || entry.isSymbolicLink()) && plain.test(childRel);
+        if (expected && !members.has(childRel)) {
+          try {
+            const st = await fs.promises.lstat(path.join(this.dataDir, childRel));
+            if (st.ctimeMs < startedMs) missing.push(childRel);
+          } catch {
+            // deleted after tar ran: fine
+          }
+          if (missing.length >= 5) return;
+        }
+        if (isDir) {
+          await walk(childRel, depth + 1);
+          if (missing.length >= 5) return;
+        }
+      }
+    };
+    await walk('bots', 0);
+    if (missing.length > 0) {
+      throw new Error(`bots 归档缺少本该在里面的内容（${missing.join('、')}）：${name}`);
+    }
   }
 
   private freeBytes(): number | undefined {

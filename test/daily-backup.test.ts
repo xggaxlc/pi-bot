@@ -459,3 +459,127 @@ test('G-38：daily 目录只读时失败仍写进 daily-state.json（不残留 o
   assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).ok, false);
   assert.equal(new MaintenanceService({ dataDir }).lastBackup()?.ok, false);
 });
+
+/** 嵌套在技能 / 记忆里、恰好叫 home / uploads 的目录（D229）：只有 Bot 顶层那两个才可能被排除。 */
+function addNestedLookalikes(botDir: string): void {
+  fs.mkdirSync(path.join(botDir, 'skills', 'foo', 'home'), { recursive: true });
+  fs.writeFileSync(path.join(botDir, 'skills', 'foo', 'home', 'SKILL.md'), '# nested home\n');
+  fs.mkdirSync(path.join(botDir, 'skills', 'foo', 'uploads'), { recursive: true });
+  fs.writeFileSync(path.join(botDir, 'skills', 'foo', 'uploads', 'note.md'), 'nested uploads\n');
+  fs.mkdirSync(path.join(botDir, 'memory', 'uploads'), { recursive: true });
+  fs.writeFileSync(path.join(botDir, 'memory', 'uploads', 'm.md'), 'memory uploads\n');
+  fs.mkdirSync(path.join(botDir, 'skills', 'empty'), { recursive: true });
+  fs.symlinkSync('foo', path.join(botDir, 'skills', 'link'));
+  // `tar -t` 可能把这类名字转义输出（C locale 下中文变八进制、反斜杠成双）：自检不能因此误报缺失。
+  fs.mkdirSync(path.join(botDir, 'skills', '技能', 'home'), { recursive: true });
+  fs.writeFileSync(path.join(botDir, 'skills', '技能', 'home', 'a.md'), 'zh\n');
+  fs.writeFileSync(path.join(botDir, 'skills', 'back\\slash.md'), 'bs\n');
+}
+
+test('D229：仅元数据时只排除 Bot 顶层的 home/uploads，技能和记忆里同名的子目录照样进包', async () => {
+  const dataDir = makeDataDir('nested-meta', 1000);
+  const botDir = path.join(dataDir, 'bots', 'b1');
+  fs.mkdirSync(path.join(botDir, 'home'), { recursive: true });
+  fs.writeFileSync(path.join(botDir, 'home', 'big.bin'), Buffer.alloc(1_200_000, 3));
+  addNestedLookalikes(botDir);
+  // 第二个 Bot 只有 SOUL.md，第三个是空目录：都要还在。
+  fs.mkdirSync(path.join(dataDir, 'bots', 'b2', 'home'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'bots', 'b2', 'SOUL.md'), '# b2\n');
+  fs.mkdirSync(path.join(dataDir, 'bots', 'b3'), { recursive: true });
+  const service = new MaintenanceService({ dataDir, botIds: () => ['b1', 'b2', 'b3'], quotaMb: () => 1 });
+  const result = await service.runOnce({ force: true });
+
+  assert.equal(result.ok, true, result.error);
+  assert.match(result.bots?.reason ?? '', /仅备份元数据/);
+  const members = tarMembers(path.join(dailyDir(dataDir), `bots-${result.stamp}.tar`));
+  const all = members.join(',');
+  assert.equal(members.some((m) => /^bots\/[^/]+\/(home|uploads)(\/|$)/.test(m)), false, all);
+  for (const want of [
+    'bots/b1/SOUL.md',
+    'bots/b1/skills/foo/home/SKILL.md',
+    'bots/b1/skills/foo/uploads/note.md',
+    'bots/b1/memory/uploads/m.md',
+    'bots/b1/skills/link',
+    'bots/b2/SOUL.md',
+  ]) {
+    assert.ok(members.includes(want), `缺 ${want}: ${all}`);
+  }
+  assert.ok(members.some((m) => m.replace(/\/$/, '') === 'bots/b1/skills/empty'), all);
+  assert.ok(members.some((m) => m.replace(/\/$/, '') === 'bots/b3'), all);
+});
+
+test('D229：只排除 uploads 时，顶层 home 和 memory/uploads 都保留', async () => {
+  const dataDir = makeDataDir('nested-uploads', 524_288);
+  const botDir = path.join(dataDir, 'bots', 'b1');
+  fs.mkdirSync(path.join(botDir, 'home'), { recursive: true });
+  fs.writeFileSync(path.join(botDir, 'home', 'keep.bin'), Buffer.alloc(366_000, 3));
+  addNestedLookalikes(botDir);
+  const service = new MaintenanceService({
+    dataDir,
+    botIds: () => ['b1'],
+    quotaMb: () => 1,
+    statfs: () => ({ bavail: 1_000_000_000, bsize: 4096 }),
+  });
+  const result = await service.runOnce({ force: true });
+
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.bots?.includesUploads, false);
+  assert.doesNotMatch(result.bots?.reason ?? '', /仅备份元数据/);
+  const members = tarMembers(path.join(dailyDir(dataDir), `bots-${result.stamp}.tar`));
+  const all = members.join(',');
+  assert.equal(members.some((m) => /^bots\/b1\/uploads(\/|$)/.test(m)), false, all);
+  for (const want of ['bots/b1/home/keep.bin', 'bots/b1/memory/uploads/m.md', 'bots/b1/skills/foo/uploads/note.md']) {
+    assert.ok(members.includes(want), `缺 ${want}: ${all}`);
+  }
+});
+
+test('D229：归档自检能发现嵌套内容缺失（旧的不锚定 --exclude 写法会被判失败，不再报 ok）', async () => {
+  const dataDir = makeDataDir('nested-selfcheck', 1000);
+  const botDir = path.join(dataDir, 'bots', 'b1');
+  fs.mkdirSync(path.join(botDir, 'home'), { recursive: true });
+  fs.writeFileSync(path.join(botDir, 'home', 'big.bin'), Buffer.alloc(1_200_000, 3));
+  addNestedLookalikes(botDir);
+  const service = new MaintenanceService({
+    dataDir,
+    botIds: () => ['b1'],
+    quotaMb: () => 1,
+    // 复现修之前的命令行：GNU tar 下 `bots/*/home` 不锚定、`*` 跨 `/`，连 skills/foo/home 一起丢。
+    tar: async (args) => {
+      const target = args[args.indexOf('-cf') + 1]!;
+      const out = spawnSync(
+        'tar',
+        ['-cf', target, '--exclude=bots/*/uploads', '--exclude=bots/*/home', '-C', dataDir, 'bots'],
+        { encoding: 'utf8' },
+      );
+      if (out.status !== 0) throw new Error(`tar 失败: ${out.stderr}`);
+    },
+  });
+  const result = await service.runOnce({ force: true });
+
+  assert.equal(result.ok, false);
+  assert.match(result.error ?? '', /缺少本该在里面的内容/);
+  assert.deepEqual(
+    fs.readdirSync(dailyDir(dataDir)).filter((name) => name.startsWith('bots-')),
+    [],
+    '自检失败后还留着归档',
+  );
+});
+
+test('D229：升级后先读旧的 daily/last.json，写出 daily-state.json 后删掉旧文件', async () => {
+  const dataDir = makeDataDir('legacy-state');
+  const legacy = path.join(dailyDir(dataDir), 'last.json');
+  fs.mkdirSync(path.dirname(legacy), { recursive: true });
+  const at = Date.now() - 60 * 60 * 1000;
+  fs.writeFileSync(legacy, JSON.stringify({ at, ok: true, attemptAt: at, includesUploads: true }));
+
+  const service = new MaintenanceService({ dataDir, botIds: () => ['b1'], quotaMb: () => 2048 });
+  assert.equal(service.lastBackup()?.at, at, '升级后第一眼就该看到旧记录，而不是「没有备份」');
+  assert.equal(service.lastBackup()?.ok, true);
+
+  const result = await service.runOnce({ force: true });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(fs.existsSync(legacy), false, '旧的 last.json 没删');
+  const state = JSON.parse(fs.readFileSync(path.join(dataDir, 'backups', 'daily-state.json'), 'utf8'));
+  assert.equal(state.ok, true);
+  assert.ok(state.at > at);
+});
